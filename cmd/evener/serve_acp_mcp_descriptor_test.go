@@ -1,0 +1,351 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"flag"
+	"fmt"
+	"io"
+	"net/http"
+	"os"
+	"path/filepath"
+	"sync"
+	"testing"
+	"time"
+
+	acp "github.com/coder/acp-go-sdk"
+
+	"primeradiant.com/evener/agent/schema"
+	"primeradiant.com/evener/appwire"
+	"primeradiant.com/evener/cmd/evener/internal/rvreg"
+	"primeradiant.com/evener/envvars/userdirs"
+	"primeradiant.com/evener/internal/testfs"
+	"primeradiant.com/evener/internal/testwait"
+	"primeradiant.com/evener/rendezvous"
+)
+
+// acpMCPFixture owns the isolated host state one ACP serve test boots from.
+// The harness registry is rewritten between boots so a case can add the MCP
+// overlay to a root that was already started.
+type acpMCPFixture struct {
+	t      *testing.T
+	root   string
+	exe    string
+	wd     string
+	state  string
+	run    string
+	ctx    context.Context
+	cancel context.CancelFunc
+}
+
+func newACPMCPFixture(t *testing.T) *acpMCPFixture {
+	t.Helper()
+	xdg := t.TempDir()
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	t.Setenv("XDG_DATA_HOME", t.TempDir())
+	t.Setenv("XDG_CACHE_HOME", t.TempDir())
+	t.Setenv("XDG_STATE_HOME", xdg)
+	t.Setenv("EVENER_HUB_TOKEN", "")
+	t.Setenv("EVENER_MODEL", "deliberately-invalid-native-model")
+	root, err := userdirs.DefaultStateRoot()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(root, 0700); err != nil {
+		t.Fatal(err)
+	}
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), testwait.Budget(t))
+	t.Cleanup(cancel)
+	return &acpMCPFixture{
+		t:      t,
+		root:   root,
+		exe:    exe,
+		wd:     testfs.CanonicalTempDir(t),
+		state:  t.TempDir(),
+		run:    t.TempDir(),
+		ctx:    ctx,
+		cancel: cancel,
+	}
+}
+
+// wireHarness is the manual fixture profile: the test binary itself, speaking
+// the wire protocol in the peer mode it is handed as its last argument.
+func (f *acpMCPFixture) wireHarness(mode string) string {
+	return fmt.Sprintf("[[harness]]\nid=%q\ncommand=%q\nargs=[%q,%q,%q]\n", "fixture", f.exe, "-test.run=^TestServeACPWirePeer$", "--", mode)
+}
+
+func (f *acpMCPFixture) writeHarnesses(body string) {
+	f.t.Helper()
+	if err := os.WriteFile(filepath.Join(f.root, "acp-harnesses.toml"), []byte(body), 0600); err != nil {
+		f.t.Fatal(err)
+	}
+}
+
+// installPiAdapter writes the Settings-managed "pi" adapter as a shell shim
+// that runs the wire peer. Managed recipe rows carry no arguments of their
+// own, so the shim supplies the peer mode.
+func (f *acpMCPFixture) installPiAdapter(mode string) {
+	f.t.Helper()
+	bin := filepath.Join(f.root, "harnesses", "pi", "bin")
+	if err := os.MkdirAll(bin, 0700); err != nil {
+		f.t.Fatal(err)
+	}
+	script := fmt.Sprintf("#!/bin/sh\nexec \"%s\" -test.run='^TestServeACPWirePeer$' -- '%s'\n", f.exe, mode)
+	if err := os.WriteFile(filepath.Join(bin, "pi-acp"), []byte(script), 0o755); err != nil {
+		f.t.Fatal(err)
+	}
+}
+
+// boot starts the real serve process over the real wire and returns the
+// registered entry plus a once-only owner close.
+func (f *acpMCPFixture) boot(extra ...string) (*appwire.Client, rendezvous.Entry, func()) {
+	t := f.t
+	t.Helper()
+	life, stop := context.WithCancel(t.Context())
+	deps := defaultServeDeps()
+	var diagnostic bytes.Buffer
+	deps.serveLogOut = &diagnostic
+	deps.notifyContext = func(context.Context, ...os.Signal) (context.Context, context.CancelFunc) { return life, stop }
+	deps.newFlagSet = func(name string, _ flag.ErrorHandling) *flag.FlagSet {
+		fs := flag.NewFlagSet(name, flag.ContinueOnError)
+		fs.SetOutput(io.Discard)
+		return fs
+	}
+	published := make(chan rendezvous.Entry, 1)
+	register := deps.register
+	deps.register = func(r *rvreg.Registration, dir string, entry rendezvous.Entry) error {
+		if err := register(r, dir, entry); err != nil {
+			return err
+		}
+		published <- entry
+		return nil
+	}
+	done := make(chan error, 1)
+	args := append([]string{"--addr", "127.0.0.1:0", "--dir", f.wd, "--state-dir", f.state, "--run-dir", f.run}, extra...)
+	go func() { done <- runServeWithDeps(args, deps) }()
+	var entry rendezvous.Entry
+	select {
+	case err := <-done:
+		stop()
+		t.Fatalf("serve exited before discovery: %v", err)
+	case entry = <-published:
+	case <-f.ctx.Done():
+		stop()
+		t.Fatal(f.ctx.Err())
+	}
+	transport, err := appwire.DialWebSocket(f.ctx, entry.Endpoint, http.DefaultClient)
+	if err != nil {
+		stop()
+		t.Fatal(err)
+	}
+	client := appwire.NewClient(transport)
+	client.Start(life)
+	if _, err := client.Initialize(f.ctx, appwire.InitializeParams{ClientInfo: appwire.ClientInfo{Name: "mcp-wire-test", Version: "1"}}); err != nil {
+		client.Close()
+		stop()
+		t.Fatal(err)
+	}
+	closeOwner := sync.OnceFunc(func() {
+		client.Close()
+		stop()
+		select {
+		case err := <-done:
+			if err != nil {
+				t.Errorf("worker shutdown: %v", err)
+			}
+		case <-time.After(testwait.Budget(t)):
+			t.Error("owner did not shut down")
+		}
+	})
+	t.Cleanup(closeOwner)
+	return client, entry, closeOwner
+}
+
+// recordedServers reads the descriptor list the peer saw on the wire.
+func (f *acpMCPFixture) recordedServers(name string) []acp.McpServer {
+	f.t.Helper()
+	raw, err := os.ReadFile(filepath.Join(f.wd, name))
+	if err != nil {
+		f.t.Fatalf("peer did not record %s: %v", name, err)
+	}
+	var servers []acp.McpServer
+	if err := json.Unmarshal(raw, &servers); err != nil {
+		f.t.Fatalf("%s is not a server list: %v (%s)", name, err, raw)
+	}
+	return servers
+}
+
+// completeTurn runs one ordinary prompt and waits for the peer's reply.
+func (f *acpMCPFixture) completeTurn(client *appwire.Client, entry rendezvous.Entry, text string) {
+	f.t.Helper()
+	response, err := client.TurnStart(f.ctx, appwire.TurnStartParams{
+		Ref:                entry.WorkspaceRef,
+		ExpectedInstanceID: entry.SessionID,
+		ClientMutationID:   "mcp-" + text,
+		Input:              []appwire.InputItem{{Type: "text", Text: text}},
+	})
+	if err != nil {
+		f.t.Fatalf("turn start: %v", err)
+	}
+	testwait.Until(f.t, "completed reply for "+text, func() bool {
+		page, err := client.ThreadRead(f.ctx, appwire.ThreadReadParams{
+			Ref:          entry.WorkspaceRef,
+			IncludeTurns: true,
+			ItemsView:    string(appwire.TurnItemsViewFull),
+		})
+		if err != nil {
+			return false
+		}
+		for _, turn := range page.Thread.Turns {
+			if turn.ID != response.Turn.ID || turn.Status != "completed" {
+				continue
+			}
+			for _, item := range turn.Items {
+				if item.Text == "echo:"+text {
+					return true
+				}
+			}
+		}
+		return false
+	})
+}
+
+func describeServers(servers []acp.McpServer) string {
+	raw, err := json.Marshal(servers)
+	if err != nil {
+		return fmt.Sprintf("%+v", servers)
+	}
+	return string(raw)
+}
+
+func assertSingleEvenerDescriptor(t *testing.T, servers []acp.McpServer) {
+	t.Helper()
+	if len(servers) != 1 {
+		t.Fatalf("recorded MCP servers = %s, want exactly one server named evener", describeServers(servers))
+	}
+	stdio := servers[0].Stdio
+	if stdio == nil {
+		t.Fatalf("recorded MCP server is not stdio: %s", describeServers(servers))
+	}
+	if stdio.Name != "evener" {
+		t.Fatalf("recorded MCP server name = %q, want evener", stdio.Name)
+	}
+	if !filepath.IsAbs(stdio.Command) {
+		t.Fatalf("recorded MCP command = %q, want an absolute path", stdio.Command)
+	}
+	if len(stdio.Env) != 1 {
+		t.Fatalf("recorded MCP env = %+v, want exactly one grant entry", stdio.Env)
+	}
+	if stdio.Env[0].Name == "" || stdio.Env[0].Value == "" {
+		t.Fatalf("recorded MCP grant is empty: %+v", stdio.Env[0])
+	}
+}
+
+func assertNoDescriptor(t *testing.T, servers []acp.McpServer) {
+	t.Helper()
+	if len(servers) != 0 {
+		t.Fatalf("recorded MCP servers = %s, want none", describeServers(servers))
+	}
+}
+
+func TestServeACPMCPDescriptorEmittedOnOptIn(t *testing.T) {
+	f := newACPMCPFixture(t)
+	f.writeHarnesses(f.wireHarness("acp-wire-peer") + "\n[mcp.fixture]\ntools = true\n")
+	_, _, closeOwner := f.boot("--acp-harness", "fixture")
+	defer closeOwner()
+	assertSingleEvenerDescriptor(t, f.recordedServers("session-new-mcp.json"))
+}
+
+func TestServeACPMCPDescriptorOnSupportedResume(t *testing.T) {
+	f := newACPMCPFixture(t)
+	f.writeHarnesses(f.wireHarness("acp-wire-resumable-peer") + "\n[mcp.fixture]\ntools = true\n")
+	_, entry, closeOwner := f.boot("--acp-harness", "fixture")
+	closeOwner()
+	_, _, closeResumed := f.boot("--resume", entry.SessionID)
+	defer closeResumed()
+	assertSingleEvenerDescriptor(t, f.recordedServers("session-resume-mcp.json"))
+}
+
+func TestServeACPMCPOptInMarkerAndProjectPersisted(t *testing.T) {
+	t.Run("opted in", func(t *testing.T) {
+		f := newACPMCPFixture(t)
+		f.writeHarnesses(f.wireHarness("acp-wire-peer") + "\n[mcp.fixture]\ntools = true\n")
+		client, entry, closeOwner := f.boot("--acp-harness", "fixture")
+		defer closeOwner()
+		f.completeTurn(client, entry, "opt-in-marker")
+		meta, err := schema.LoadSessionMeta(f.state, entry.SessionID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !meta.MCPToolsEnabled {
+			t.Fatalf("session meta MCPToolsEnabled = false, want true after an opted-in start")
+		}
+		if meta.Config.MemoryProjectID == "" {
+			t.Fatalf("session meta MemoryProjectID is empty after an opted-in start")
+		}
+	})
+	t.Run("plain start persists neither", func(t *testing.T) {
+		f := newACPMCPFixture(t)
+		f.writeHarnesses(f.wireHarness("acp-wire-peer"))
+		client, entry, closeOwner := f.boot("--acp-harness", "fixture")
+		defer closeOwner()
+		f.completeTurn(client, entry, "plain-marker")
+		meta, err := schema.LoadSessionMeta(f.state, entry.SessionID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if meta.MCPToolsEnabled {
+			t.Fatalf("session meta MCPToolsEnabled = true, want false on a plain start")
+		}
+		if meta.Config.MemoryProjectID != "" {
+			t.Fatalf("session meta MemoryProjectID = %q, want empty on a plain start", meta.Config.MemoryProjectID)
+		}
+	})
+}
+
+func TestServeACPMCPDescriptorAbsentWithoutOptIn(t *testing.T) {
+	f := newACPMCPFixture(t)
+	f.writeHarnesses(f.wireHarness("acp-wire-peer"))
+	_, _, closeOwner := f.boot("--acp-harness", "fixture")
+	defer closeOwner()
+	assertNoDescriptor(t, f.recordedServers("session-new-mcp.json"))
+}
+
+func TestServeACPMCPDescriptorAbsentOnMalformedOverlay(t *testing.T) {
+	f := newACPMCPFixture(t)
+	f.writeHarnesses(f.wireHarness("acp-wire-peer") + "\n[mcp.fixture]\ntools = 'yes'\n")
+	client, entry, closeOwner := f.boot("--acp-harness", "fixture")
+	defer closeOwner()
+	f.completeTurn(client, entry, "malformed-overlay")
+	assertNoDescriptor(t, f.recordedServers("session-new-mcp.json"))
+}
+
+func TestServeACPMCPDescriptorAbsentOnUngrantedRootResume(t *testing.T) {
+	f := newACPMCPFixture(t)
+	f.writeHarnesses(f.wireHarness("acp-wire-resumable-peer"))
+	_, entry, closeOwner := f.boot("--acp-harness", "fixture")
+	closeOwner()
+	f.writeHarnesses(f.wireHarness("acp-wire-resumable-peer") + "\n[mcp.fixture]\ntools = true\n")
+	_, _, closeResumed := f.boot("--resume", entry.SessionID)
+	defer closeResumed()
+	assertNoDescriptor(t, f.recordedServers("session-resume-mcp.json"))
+}
+
+func TestServeACPMCPDescriptorSuppressedForPi(t *testing.T) {
+	f := newACPMCPFixture(t)
+	f.installPiAdapter("acp-wire-peer")
+	if err := os.WriteFile(filepath.Join(f.root, "acp-harnesses-managed.toml"), []byte("enabled=['pi']\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	f.writeHarnesses("[mcp.pi]\ntools = true\n")
+	client, entry, closeOwner := f.boot("--acp-harness", "pi")
+	defer closeOwner()
+	f.completeTurn(client, entry, "pi-session")
+	assertNoDescriptor(t, f.recordedServers("session-new-mcp.json"))
+}

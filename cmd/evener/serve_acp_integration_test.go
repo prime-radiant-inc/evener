@@ -52,6 +52,16 @@ func TestServeACPWirePeer(t *testing.T) {
 		}
 	}
 	reply := func(id json.RawMessage, result any) { send(map[string]any{"id": id, "result": result}) }
+	// The outer test reads what the peer actually received, so an absent
+	// mcpServers field and an explicit empty list both record as [].
+	recordMCP := func(name string, raw json.RawMessage) {
+		if len(raw) == 0 || string(raw) == "null" {
+			raw = json.RawMessage("[]")
+		}
+		if err := os.WriteFile(name, raw, 0600); err != nil {
+			os.Exit(15)
+		}
+	}
 	var active json.RawMessage
 	for scan.Scan() {
 		var msg struct {
@@ -59,9 +69,10 @@ func TestServeACPWirePeer(t *testing.T) {
 			Method string
 			Result struct{ Outcome struct{ OptionID string } }
 			Params struct {
-				Prompt    []struct{ Text string }
-				CWD       string
-				SessionID string
+				Prompt     []struct{ Text string }
+				CWD        string
+				SessionID  string
+				McpServers json.RawMessage `json:"mcpServers"`
 			}
 		}
 		if json.Unmarshal(scan.Bytes(), &msg) != nil {
@@ -75,11 +86,13 @@ func TestServeACPWirePeer(t *testing.T) {
 			}
 			reply(msg.ID, map[string]any{"protocolVersion": 1, "agentCapabilities": caps})
 		case "session/resume":
+			recordMCP("session-resume-mcp.json", msg.Params.McpServers)
 			if !resumable || msg.Params.SessionID != "vendor-wire-id" {
 				os.Exit(12)
 			}
 			reply(msg.ID, struct{}{})
 		case "session/new":
+			recordMCP("session-new-mcp.json", msg.Params.McpServers)
 			cwd, err := os.Getwd()
 			if err != nil || msg.Params.CWD != cwd {
 				os.Exit(4)
