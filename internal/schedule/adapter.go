@@ -127,7 +127,7 @@ type Adapter interface {
 	ReadTarget(ctx context.Context, ref string) (Target, error)
 	CreateSession(ctx context.Context, in LaunchInput) (LaunchResult, error)
 	StartTurn(ctx context.Context, in TurnInput) (TurnResult, error)
-	PollTurn(ctx context.Context, ref, turnID string) (RunStatus, error)
+	PollTurn(ctx context.Context, ref, sessionID, turnID string) (RunStatus, error)
 	Interrupt(ctx context.Context, ref, instanceID, mutationID string) error
 	LookupCreated(ctx context.Context, mutationID string) (Created, bool, error)
 }
