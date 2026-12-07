@@ -209,10 +209,16 @@ final class DockTests: EvenerUITestCase {
 
         // Remove takes one out of the queue for good.
         tap("dock.send")
-        waitFor(element("dock.waiting.row", holding: second))
+        let queuedForRemoval = waitFor(element("dock.waiting.row", holding: second))
+        app.typeKey("f", modifierFlags: .command)
+        waitFor("find.field")
+        XCTAssertFalse(element("dock.field").exists)
+        waitFor(queuedForRemoval)
         tap("dock.waiting.more")
         tap("dock.waiting.remove")
-        waitUntilGone(element("dock.waiting.row", holding: second))
+        waitUntilGone(queuedForRemoval)
+        tap("find.done")
+        waitFor("dock.field")
         waitForField(second, gone: true)
         XCTAssertEqual(count(of: "transcript.row.user", holding: second), 0)
     }
@@ -249,11 +255,15 @@ final class DockTests: EvenerUITestCase {
 
     func testStopEndsTheRunningTurn() {
         launch("-demo", "approval-testing", "-session", "working")
+        tap("conversation.find")
+        waitFor("find.field")
+        XCTAssertFalse(element("dock.field").exists)
         let stop = waitFor("dock.stop")
         _ = XCTWaiter().wait(for: [XCTestExpectation(description: "Stop arms")], timeout: 1)
         stop.tap()
         waitUntilGone(element("dock.stop"))
         waitUntilGone(element("dock.facts"))
+        tap("find.done")
         XCTAssertFalse(waitFor("dock.send").isEnabled)
         shot("dock-stopped")
 

@@ -17,7 +17,8 @@ import SwiftUI
 /// streaming reply re-evaluates the liveness line and nothing else here.
 struct ConversationDock: View {
     let scope: SessionScope
-    let approvalPending: Bool
+    let showsComposer: Bool
+    let showsQuestion: Bool
 
     @Environment(\.dockRoom) private var room
     /// How many times the person resolved something in this conversation
@@ -29,7 +30,6 @@ struct ConversationDock: View {
     @ScaledMetric(relativeTo: .body) private var leastScrollHeight: CGFloat = dockScrollLeastHeight
 
     var body: some View {
-        let hasQuestion = !approvalPending && !scope.questions.batches.isEmpty
         GlassEffectContainer(spacing: Self.gap) {
             VStack(alignment: .leading, spacing: Self.gap) {
                 // Everything above the composer scrolls as one once it is
@@ -40,18 +40,18 @@ struct ConversationDock: View {
                 // part and a field in a card keeps the keyboard.
                 HuggingScroll(mostHeight: aboveDecisionsRoom) {
                     VStack(alignment: .leading, spacing: Self.gap) {
-                        if !approvalPending {
-                            if !hasQuestion && scope.presentation.isFollowing && scope.presentation.find == nil {
+                        if showsComposer {
+                            if !showsQuestion && scope.presentation.isFollowing {
                                 LivenessLine(scope: scope)
                             }
                             ChatFailureStatus(scope: scope)
                         }
                         WaitingMessages(scope: scope)
-                        if !approvalPending {
+                        if showsQuestion {
                             QuestionDock(scope: scope)
-                            if resolved > 0 {
-                                NextSession(scope: scope)
-                            }
+                        }
+                        if showsComposer && resolved > 0 {
+                            NextSession(scope: scope)
                         }
                     }
                 }
@@ -65,20 +65,18 @@ struct ConversationDock: View {
                     ? AnyLayout(HStackLayout(alignment: .bottom, spacing: Self.gap))
                     : AnyLayout(VStackLayout(alignment: .leading, spacing: Self.gap))
                 essentials {
-                    if approvalPending {
-                        if scope.composer.actions.stop.isAvailable {
-                            ApprovalStop(scope: scope)
-                        }
-                    } else {
-                        if hasQuestion {
-                            QuestionDockActions(scope: scope, answered: { resolved += 1 })
-                                .fixedSize(horizontal: verticalSizeClass == .compact, vertical: true)
-                                .accessibilityElement(children: .contain)
-                                .accessibilityIdentifier("dock.decisions")
-                        }
+                    if showsQuestion {
+                        QuestionDockActions(scope: scope, answered: { resolved += 1 })
+                            .fixedSize(horizontal: verticalSizeClass == .compact, vertical: true)
+                            .accessibilityElement(children: .contain)
+                            .accessibilityIdentifier("dock.decisions")
+                    }
+                    if showsComposer {
                         // The composer keeps its whole height whatever is above it.
                         ComposerBar(scope: scope)
                             .fixedSize(horizontal: false, vertical: true)
+                    } else if scope.composer.actions.stop.isAvailable {
+                        DockStop(scope: scope)
                     }
                 }
                 .onGeometryChange(for: CGFloat.self) { proxy in
@@ -88,7 +86,7 @@ struct ConversationDock: View {
                 }
             }
         }
-        .environment(\.joinedDecision, verticalSizeClass != .compact && hasQuestion)
+        .environment(\.joinedDecision, verticalSizeClass != .compact && showsQuestion && showsComposer)
         .padding(.horizontal, 12)
         .padding(.top, Self.topInset)
         .padding(.bottom, Self.bottomInset)
@@ -119,7 +117,7 @@ struct ConversationDock: View {
     /// with the keyboard up in landscape, puts the decision beside the
     /// composer and brings the details back when there is room.
     private var essentialHeight: CGFloat {
-        let lines = !approvalPending && !scope.questions.batches.isEmpty && verticalSizeClass != .compact ? leastScrollHeight : 0
+        let lines = showsQuestion && verticalSizeClass != .compact ? leastScrollHeight : 0
         return essentialsHeight + lines + Self.topInset + Self.bottomInset
     }
 

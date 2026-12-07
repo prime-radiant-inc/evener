@@ -470,8 +470,8 @@ private struct ComposerSubmission {
     }
 }
 
-/// Keeps interruption available while the composer is hidden for approval.
-struct ApprovalStop: View {
+/// Keeps interruption available while the composer is hidden.
+struct DockStop: View {
     let scope: SessionScope
     @State private var problem: ComposerProblem?
 
