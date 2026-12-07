@@ -96,12 +96,6 @@ type jobManager struct {
 	// the active set, surfaced by job_list so a fired-then-removed watch stays
 	// legible. Guarded by jm.mu.
 	watchHistory []watchHistoryEntry
-	// lastFedOffset records the highest stream end offset fed to the output
-	// matcher per job. The per-job output pump is single-goroutine, so this is
-	// monotone; a regression signals a caller bug and the offending chunk is
-	// dropped rather than corrupting the matcher's scan-offset accounting.
-	// Guarded by jm.mu.
-	lastFedOffset map[string]int64
 	// deliveredWatchSendIDs is the set of watch-send delivery IDs that have
 	// settled delivered, keyed by delivery_id. It is the delivered() oracle the
 	// self-influence depth metric consults so a coalesced-away (never delivered)
@@ -465,6 +459,14 @@ type runningJob struct {
 	terminal        *terminalJob
 	finalize        *finalizeAttempt
 	forwardDisabled bool
+	// lastFedOffset is the highest stream end offset fed to this job's output
+	// matcher, the monotone guard a regressed feed trips: the per-job output
+	// pump is single-goroutine, so this is monotone; a regression signals a
+	// caller bug and the offending chunk is dropped rather than corrupting the
+	// matcher's scan-offset accounting. It lives on the run so the guard dies
+	// with the job and a late feed from a draining pump cannot resurrect it
+	// for an exited job. Guarded by jm.mu.
+	lastFedOffset int64
 	// completion distinguishes a durable terminal close of done from teardown
 	// abandonment. Stop receipts must not treat both channel closes as the same
 	// lifecycle proof.
@@ -760,7 +762,6 @@ func newJobManagerWithRestore(stateDir, sessionID string, enqueue func(jobNotifi
 		store:                 store,
 		running:               make(map[string]*runningJob),
 		watches:               make(map[watchKey]*watchConfig),
-		lastFedOffset:         make(map[string]int64),
 		deliveredWatchSendIDs: make(map[string]struct{}),
 		deliveringWatchSends:  make(map[string]struct{}),
 		appendEvent:           store.Append,

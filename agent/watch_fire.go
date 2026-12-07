@@ -570,14 +570,19 @@ func (jm *jobManager) feedJobOutputWithProvenance(jobID string, chunk []byte, en
 
 	root := events.SessionEvent{SessionID: jm.sessionID, Provenance: provenance.Union(jobProvenanceForWatch(jm, jobID), p)}
 	jm.mu.Lock()
-	if last, ok := jm.lastFedOffset[jobID]; ok && endOffset < last {
-		jm.mu.Unlock()
-		jm.enqueueWatchNotifications([]jobNotification{
-			watchNotification(jobID, fmt.Sprintf("output dropped: feed offset regressed from %d to %d", last, endOffset)),
-		})
-		return
+	// The offset guard lives on the run: an exited job has no run to guard, so
+	// a late feed from a draining pump simply proceeds.
+	if run := jm.running[jobID]; run != nil {
+		if endOffset < run.lastFedOffset {
+			last := run.lastFedOffset
+			jm.mu.Unlock()
+			jm.enqueueWatchNotifications([]jobNotification{
+				watchNotification(jobID, fmt.Sprintf("output dropped: feed offset regressed from %d to %d", last, endOffset)),
+			})
+			return
+		}
+		run.lastFedOffset = endOffset
 	}
-	jm.lastFedOffset[jobID] = endOffset
 	jm.stampLastActivityLocked(jobID)
 	for _, cfg := range jm.watches {
 		if cfg.target != jobID || cfg.outputMatcher == nil {

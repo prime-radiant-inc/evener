@@ -36,6 +36,28 @@ func newTestJM(t *testing.T) *jobManager {
 	return jm
 }
 
+// Feeds arriving after a job's exit must not resurrect offset-guard state for
+// the exited job: a pump tail blocked on the manager lock while the job exited
+// must not re-arm the guard so a second late feed gets dropped. The offset
+// state lives on the run and dies with it.
+func TestLateFeedsAfterJobExitDoNotResurrectOffsetGuard(t *testing.T) {
+	t.Parallel()
+	jm := newTestJM(t)
+	var notified []jobNotification
+	jm.enqueue = func(n jobNotification) { notified = append(notified, n) }
+
+	rec, _ := jm.createShell(createShellOpts{Command: "x"})
+	runningJobByID(t, jm, rec.JobID)
+	jm.feedJobOutput(rec.JobID, []byte("hello\n"), 6)
+	finishRunningTestJob(t, jm, rec.JobID)
+	baseline := len(notified) // the job's own completion notice, if any
+	jm.feedJobOutput(rec.JobID, []byte("late1\n"), 11)
+	jm.feedJobOutput(rec.JobID, []byte("late2\n"), 5)
+	if len(notified) != baseline {
+		t.Fatalf("late feeds after exit produced %d new notifications (baseline %d); the offset guard must not outlive the job", len(notified), baseline)
+	}
+}
+
 func TestCreateJobOutputRetriesWithoutOverwritingCollision(t *testing.T) {
 	const owner = "02wMz5TxvEMoJEDTDGOTil"
 	jm, err := newJobManagerNoSync(t.TempDir(), owner, nil)
