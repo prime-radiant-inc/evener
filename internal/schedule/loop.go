@@ -377,7 +377,7 @@ func (l *Loop) RunNow(ctx context.Context, job Definition) (Run, error) {
 	res, err := l.adapter.StartTurn(ctx, TurnInput{
 		Ref:                targetRef,
 		ExpectedInstanceID: target.InstanceID,
-		ClientMutationID:   ClientMutationID(job.ID, slot, claimed.Attempt),
+		ClientMutationID:   dispatchMutationID(job.ID, claimed),
 		Input:              job.Prompt,
 	})
 	if err != nil {
@@ -434,10 +434,10 @@ func (l *Loop) launchManualCreate(ctx context.Context, job Definition, claimed R
 		Input:            job.Prompt,
 		Sandbox:          job.Sandbox,
 		NonInteractive:   true,
-		ClientMutationID: ClientMutationID(job.ID, claimed.Slot, claimed.Attempt),
+		ClientMutationID: dispatchMutationID(job.ID, claimed),
 	})
 	if err != nil {
-		if errors.Is(err, ErrTargetBusy) || errors.Is(err, ErrMutationRejected) {
+		if errors.Is(err, ErrTargetBusy) || errors.Is(err, ErrMutationRejected) || errors.Is(err, ErrLaunchRejected) {
 			clearActive()
 		}
 		return Run{}, err
@@ -505,7 +505,7 @@ func (l *Loop) cancelLockedPass(ctx context.Context, jobID string, fallbackDef *
 				return readErr
 			}
 			if readErr == nil && target.Exists {
-				if run.TurnID != "" && target.ActiveTurnID == run.TurnID {
+				if sameActiveTurn(run, target) {
 					instanceID := cmp.Or(run.InstanceID, target.InstanceID)
 					if err := l.adapter.Interrupt(ctx, targetRef, instanceID, interruptMutationID(jobID, run.RunID, "cancel")); err != nil && !errors.Is(err, ErrTargetMissing) {
 						return err
@@ -758,7 +758,7 @@ func (l *Loop) settleRunning(ctx context.Context, job loadedJob, js *JobState, n
 		if readErr != nil {
 			return js, nil //nolint:nilerr // transient ReadTarget error defers max_run interrupt until active turn can be confirmed
 		}
-		if run.TurnID == "" || target.ActiveTurnID != run.TurnID {
+		if !sameActiveTurn(run, target) {
 			// The run's turn is no longer active on this session: never send a
 			// session-scoped Interrupt that could kill a subsequent user turn.
 			reRS, reErr := l.adapter.PollTurn(ctx, targetRef, run.SessionID, run.TurnID)
@@ -831,6 +831,9 @@ func (l *Loop) dispatchActiveRun(ctx context.Context, job loadedJob, js *JobStat
 		return l.recordTerminalRun(ctx, job, run, StatusFailed, ReasonTargetMissing, "", now)
 	}
 	if readErr != nil {
+		if ctx.Err() != nil {
+			return js, ctx.Err()
+		}
 		if now.Sub(run.Slot) > job.def.Grace {
 			return l.recordTerminalRun(ctx, job, run, StatusMissed, ReasonGraceExpired, "", now)
 		}
@@ -879,10 +882,16 @@ func (l *Loop) tryAdoptLandedTurn(ctx context.Context, job loadedJob, js *JobSta
 		targetRef = js.TargetSession
 	}
 	run := *js.ActiveRun
-	mutID := ClientMutationID(job.def.ID, run.Slot, run.Attempt)
+	mutID := dispatchMutationID(job.def.ID, run)
 	res, found, lookupErr := l.adapter.LookupTurn(ctx, targetRef, mutID)
-	if lookupErr != nil || !found || strings.TrimSpace(res.TurnID) == "" {
-		return nil, false, nil //nolint:nilerr // unresolved lookup falls through to normal retry/grace checks
+	if lookupErr != nil {
+		if ctx.Err() != nil {
+			return nil, false, ctx.Err()
+		}
+		return nil, false, nil //nolint:nilerr // non-cancellation lookup error falls through to normal retry/grace checks
+	}
+	if !found || strings.TrimSpace(res.TurnID) == "" {
+		return nil, false, nil
 	}
 	updated, err := l.mutateJob(job.def.ID, job.def.KeepRuns, func(cur *JobState) bool {
 		if cur.ActiveRun == nil || cur.ActiveRun.RunID != run.RunID {
@@ -910,7 +919,7 @@ func (l *Loop) dispatchStartTurn(ctx context.Context, job loadedJob, js *JobStat
 	res, startErr := l.adapter.StartTurn(ctx, TurnInput{
 		Ref:                targetRef,
 		ExpectedInstanceID: target.InstanceID,
-		ClientMutationID:   ClientMutationID(job.def.ID, run.Slot, run.Attempt),
+		ClientMutationID:   dispatchMutationID(job.def.ID, run),
 		Input:              job.def.Prompt,
 	})
 	if startErr == nil {
@@ -1001,7 +1010,7 @@ func (l *Loop) createAndStart(ctx context.Context, job loadedJob, run Run, now t
 		Input:            job.def.Prompt,
 		Sandbox:          job.def.Sandbox,
 		NonInteractive:   true,
-		ClientMutationID: ClientMutationID(job.def.ID, run.Slot, run.Attempt),
+		ClientMutationID: dispatchMutationID(job.def.ID, run),
 	})
 	if err == nil {
 		dispatchedRef := normalizeRef(res.Ref, res.SessionID)
@@ -1021,6 +1030,10 @@ func (l *Loop) createAndStart(ctx context.Context, job loadedJob, run Run, now t
 			}
 			return true
 		})
+	}
+
+	if errors.Is(err, ErrLaunchRejected) {
+		return l.recordTerminalRun(ctx, job, run, StatusFailed, "", err.Error(), now)
 	}
 
 	if errors.Is(err, ErrMutationRejected) || errors.Is(err, ErrTargetBusy) {
@@ -1047,7 +1060,7 @@ func (l *Loop) reconcileJob(ctx context.Context, job loadedJob, run Run, targetS
 	case StatusClaimed:
 		var adoptedRef string
 		if run.SessionID == "" {
-			mutID := ClientMutationID(job.def.ID, run.Slot, run.Attempt)
+			mutID := dispatchMutationID(job.def.ID, run)
 			created, found, err := l.adapter.LookupCreated(ctx, mutID)
 			if err != nil {
 				return err
@@ -1066,7 +1079,16 @@ func (l *Loop) reconcileJob(ctx context.Context, job loadedJob, run Run, targetS
 		return err
 
 	case StatusPending:
+		js := &JobState{
+			TargetSession: targetSession,
+			ActiveRun:     &run,
+		}
 		if (!job.def.Enabled || pausedBy != "" || l.isDisabledOverride(job.def.ID)) && !run.Manual {
+			if _, ok, err := l.tryAdoptLandedTurn(ctx, job, js, now); err != nil {
+				return err
+			} else if ok {
+				return nil
+			}
 			if now.Sub(run.Slot) > job.def.Grace {
 				_, err := l.recordTerminalRun(ctx, job, run, StatusMissed, ReasonGraceExpired, "", now)
 				return err
@@ -1074,10 +1096,6 @@ func (l *Loop) reconcileJob(ctx context.Context, job loadedJob, run Run, targetS
 			return nil
 		}
 		// Pending runs have no turn_id and are retried, never polled.
-		js := &JobState{
-			TargetSession: targetSession,
-			ActiveRun:     &run,
-		}
 		_, err := l.dispatchActiveRun(ctx, job, js, now, true)
 		return err
 
@@ -1091,7 +1109,7 @@ func (l *Loop) reconcileJob(ctx context.Context, job loadedJob, run Run, targetS
 		if errors.Is(pollErr, ErrTargetMissing) {
 			var adoptedRef string
 			if job.def.Session == SessionSticky && targetSession == "" {
-				if created, found, err := l.adapter.LookupCreated(ctx, ClientMutationID(job.def.ID, run.Slot, run.Attempt)); err == nil && found {
+				if created, found, err := l.adapter.LookupCreated(ctx, dispatchMutationID(job.def.ID, run)); err == nil && found {
 					adoptedRef = normalizeRef(created.Ref, created.SessionID)
 				}
 			}
@@ -1723,6 +1741,24 @@ func formatRepairPrompt(def Definition, lastErr string) string {
 
 func sanitizeUntrustedData(s string) string {
 	return untrustedFenceRe.ReplaceAllString(s, "${1}_${2}")
+}
+
+func sameActiveTurn(run Run, target Target) bool {
+	if run.TurnID == "" || target.ActiveTurnID != run.TurnID {
+		return false
+	}
+	if run.InstanceID != "" && target.InstanceID != "" && target.InstanceID != run.InstanceID {
+		return false
+	}
+	return true
+}
+
+func dispatchMutationID(jobID string, run Run) string {
+	if run.Manual && run.RunID != "" {
+		sum := sha256.Sum256([]byte(fmt.Sprintf("%s|manual|%s|%d", jobID, run.RunID, run.Attempt)))
+		return hex.EncodeToString(sum[:])
+	}
+	return ClientMutationID(jobID, run.Slot, run.Attempt)
 }
 
 func interruptMutationID(jobID, runID, kind string) string {

@@ -3369,6 +3369,90 @@ created_at = "2026-12-07T07:00:00Z"
 			t.Fatalf("after max_run guard: active=%+v runs=%+v, want 1 succeeded", js.ActiveRun, js.Runs)
 		}
 	})
+
+	t.Run("thread_clear_turn_m1_collision_never_interrupts", func(t *testing.T) {
+		t.Parallel()
+
+		dir := t.TempDir()
+		store := NewStore(filepath.Join(dir, "state.json"))
+		anchor := time.Date(2026, 12, 7, 7, 0, 0, 0, time.UTC)
+		slot := time.Date(2026, 12, 7, 8, 0, 0, 0, time.UTC)
+		ref := "local:ws-clear-m1"
+
+		writeJobFile(t, dir, "clear-m1-cancel", `
+cron = "0 8 * * *"
+timezone = "UTC"
+session = "`+ref+`"
+prompt = "work"
+created_at = "2026-12-07T07:00:00Z"
+`, anchor)
+		writeJobFile(t, dir, "clear-m1-maxrun", `
+cron = "0 8 * * *"
+timezone = "UTC"
+session = "`+ref+`"
+prompt = "work"
+max_run = "5m"
+created_at = "2026-12-07T07:00:00Z"
+`, anchor)
+
+		fake := newFakeAdapter(slot.Add(time.Second))
+		fake.addTarget(ref, "inst-orig", false)
+		fake.onStart = func(in TurnInput) (TurnResult, error, bool) {
+			return TurnResult{
+				SessionID:  "sess-orig",
+				InstanceID: "inst-orig",
+				TurnID:     "turn_m1",
+			}, nil, true
+		}
+		loop := NewLoop(dir, store, fake)
+		if err := loop.Tick(context.Background()); err != nil {
+			t.Fatalf("start tick: %v", err)
+		}
+
+		// Simulate thread/clear: replacement session under the same ref has a new
+		// InstanceID AND its first user turn collides on deterministic "turn_m1".
+		// Saved history for sess-orig shows turn_m1 completed cleanly.
+		fake.addTarget(ref, "inst-replacement", true)
+		fake.setActiveTurn(ref, "turn_m1")
+		fake.setSavedSessionTurn("sess-orig", "turn_m1", RunStatus{
+			Status:     appwire.TurnStatusCompleted,
+			DaemonDead: true,
+		})
+
+		// 1. Cancel must see inst-replacement != inst-orig, never interrupt, and record succeeded.
+		if err := loop.Cancel(context.Background(), "clear-m1-cancel"); err != nil {
+			t.Fatalf("Cancel: %v", err)
+		}
+		if len(fake.interruptCalls) != 0 {
+			t.Fatalf("Cancel interrupted replacement turn_m1: %+v", fake.interruptCalls)
+		}
+		jsCancel := loadJobState(t, store, "clear-m1-cancel")
+		if jsCancel.ActiveRun != nil || len(jsCancel.Runs) != 1 || jsCancel.Runs[0].Status != StatusSucceeded {
+			t.Fatalf("clear-m1-cancel = %+v, want 1 succeeded (not cancelled)", jsCancel)
+		}
+
+		// 2. max_run with transient first PollTurn must also see inst-replacement != inst-orig,
+		// never interrupt, and settle succeeded via saved history.
+		polls := 0
+		fake.onPoll = func(r, sid, tid string) (RunStatus, error, bool) {
+			polls++
+			if polls == 1 {
+				return RunStatus{}, errors.New("transient poll error"), true
+			}
+			return RunStatus{}, nil, false
+		}
+		fake.advance(5 * time.Minute)
+		if err := loop.Tick(context.Background()); err != nil {
+			t.Fatalf("max_run tick: %v", err)
+		}
+		if len(fake.interruptCalls) != 0 {
+			t.Fatalf("max_run interrupted replacement turn_m1: %+v", fake.interruptCalls)
+		}
+		jsMax := loadJobState(t, store, "clear-m1-maxrun")
+		if jsMax.ActiveRun != nil || len(jsMax.Runs) != 1 || jsMax.Runs[0].Status != StatusSucceeded {
+			t.Fatalf("clear-m1-maxrun = %+v, want 1 succeeded (not interrupted)", jsMax)
+		}
+	})
 }
 
 func TestTick_UncertainStartResolvesViaLookupTurn(t *testing.T) {
@@ -3496,4 +3580,314 @@ created_at = "2026-12-07T07:00:00Z"
 			t.Fatalf("after resend: active_run = %+v, want running attempt=1", js.ActiveRun)
 		}
 	})
+}
+
+func TestTick_CreateSessionLaunchRefusalFailsImmediately(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	store := NewStore(filepath.Join(dir, "state.json"))
+	anchor := time.Date(2026, 12, 7, 7, 0, 0, 0, time.UTC)
+	slot := time.Date(2026, 12, 7, 8, 0, 0, 0, time.UTC)
+
+	writeJobFile(t, dir, "bad-model", `
+cron = "0 8 * * *"
+timezone = "UTC"
+session = "sticky"
+model = "unknown/nonexistent"
+cwd = "/srv/repo"
+prompt = "work"
+created_at = "2026-12-07T07:00:00Z"
+`, anchor)
+	writeJobFile(t, dir, "conflict-retry", `
+cron = "0 8 * * *"
+timezone = "UTC"
+session = "sticky"
+model = "anthropic/claude-sonnet-4.5"
+cwd = "/srv/repo"
+prompt = "work"
+created_at = "2026-12-07T07:00:00Z"
+`, anchor)
+
+	fake := newFakeAdapter(slot.Add(time.Second))
+	conflictOnce := true
+	fake.onCreate = func(in LaunchInput) (LaunchResult, error, bool) {
+		if in.JobID == "bad-model" {
+			return LaunchResult{}, fmt.Errorf("%w: unknown model %q", ErrLaunchRejected, in.Model), true
+		}
+		if in.JobID == "conflict-retry" && conflictOnce {
+			conflictOnce = false
+			return LaunchResult{}, ErrMutationRejected, true
+		}
+		return LaunchResult{}, nil, false
+	}
+
+	loop := NewLoop(dir, store, fake)
+	if err := loop.Tick(context.Background()); err != nil {
+		t.Fatalf("tick 1: %v", err)
+	}
+
+	// Non-conflict launch refusal: fails immediately on attempt 1 with error and increments fail_streak.
+	jsBad := loadJobState(t, store, "bad-model")
+	if jsBad.ActiveRun != nil {
+		t.Fatalf("bad-model stayed active after ErrLaunchRejected: %+v", jsBad.ActiveRun)
+	}
+	if jsBad.FailStreak != 1 {
+		t.Errorf("bad-model fail_streak = %d, want 1", jsBad.FailStreak)
+	}
+	if len(jsBad.Runs) != 1 || jsBad.Runs[0].Status != StatusFailed || jsBad.Runs[0].Error == "" || jsBad.Runs[0].Attempt != 1 {
+		t.Fatalf("bad-model runs = %+v, want 1 failed run on attempt 1 with error", jsBad.Runs)
+	}
+
+	// Conflict-style ErrMutationRejected still stays claimed with attempt=2 and succeeds on retry.
+	jsConf := loadJobState(t, store, "conflict-retry")
+	if jsConf.ActiveRun == nil || jsConf.ActiveRun.Status != StatusClaimed || jsConf.ActiveRun.Attempt != 2 {
+		t.Fatalf("conflict-retry active_run = %+v, want claimed attempt=2", jsConf.ActiveRun)
+	}
+	fake.advance(time.Minute)
+	if err := loop.Tick(context.Background()); err != nil {
+		t.Fatalf("tick 2: %v", err)
+	}
+	badCreates := 0
+	for _, c := range fake.createCalls {
+		if c.JobID == "bad-model" {
+			badCreates++
+		}
+	}
+	if badCreates != 1 {
+		t.Fatalf("bad-model CreateSession calls = %d, want 1", badCreates)
+	}
+	jsConf = loadJobState(t, store, "conflict-retry")
+	if jsConf.ActiveRun == nil || jsConf.ActiveRun.Status != StatusRunning || jsConf.ActiveRun.Attempt != 2 {
+		t.Fatalf("conflict-retry after retry = %+v, want running attempt=2", jsConf.ActiveRun)
+	}
+}
+
+func TestTick_ContextCanceledPreservedAndReconcileAdoptsPausedPending(t *testing.T) {
+	t.Parallel()
+
+	t.Run("canceled_ctx_during_LookupTurn_does_not_persist_missed", func(t *testing.T) {
+		t.Parallel()
+
+		dir := t.TempDir()
+		store := NewStore(filepath.Join(dir, "state.json"))
+		slot := time.Date(2026, 12, 7, 8, 0, 0, 0, time.UTC)
+		ref := "local:target-ctx"
+
+		writeJobFile(t, dir, "ctx-lookup", `
+cron = "0 8 * * *"
+timezone = "UTC"
+session = "`+ref+`"
+prompt = "work"
+grace = "5m"
+created_at = "2026-12-07T07:00:00Z"
+`, slot.Add(-time.Hour))
+		if err := store.Save(State{
+			Version: StateVersion,
+			Jobs: map[string]*JobState{
+				"ctx-lookup": {
+					LastSlot:  slot,
+					ActiveRun: &Run{RunID: "run_ctx1", Slot: slot, Status: StatusClaimed, Attempt: 1},
+				},
+			},
+		}); err != nil {
+			t.Fatalf("seed state: %v", err)
+		}
+
+		ctx, cancel := context.WithCancel(context.Background())
+		fake := newFakeAdapter(slot.Add(10 * time.Minute)) // past grace
+		fake.addTarget(ref, "inst-1", false)
+		fake.onLookupTurn = func(r, mutID string) (TurnResult, bool, error, bool) {
+			cancel()
+			return TurnResult{}, false, context.Canceled, true
+		}
+
+		loop := NewLoop(dir, store, fake)
+		if err := loop.Tick(ctx); !errors.Is(err, context.Canceled) {
+			t.Fatalf("Tick err = %v, want context.Canceled", err)
+		}
+		js := loadJobState(t, store, "ctx-lookup")
+		if js.ActiveRun == nil || js.ActiveRun.Status != StatusClaimed || len(js.Runs) != 0 {
+			t.Fatalf("canceled LookupTurn mutated state to missed: active=%+v runs=%+v", js.ActiveRun, js.Runs)
+		}
+	})
+
+	t.Run("canceled_ctx_during_ReadTarget_does_not_persist_missed", func(t *testing.T) {
+		t.Parallel()
+
+		dir := t.TempDir()
+		store := NewStore(filepath.Join(dir, "state.json"))
+		slot := time.Date(2026, 12, 7, 8, 0, 0, 0, time.UTC)
+		ref := "local:target-read-ctx"
+
+		writeJobFile(t, dir, "ctx-read", `
+cron = "0 8 * * *"
+timezone = "UTC"
+session = "`+ref+`"
+prompt = "work"
+grace = "5m"
+created_at = "2026-12-07T07:00:00Z"
+`, slot.Add(-time.Hour))
+		if err := store.Save(State{
+			Version: StateVersion,
+			Jobs: map[string]*JobState{
+				"ctx-read": {
+					LastSlot:  slot,
+					ActiveRun: &Run{RunID: "run_ctx2", Slot: slot, Status: StatusClaimed, Attempt: 1},
+				},
+			},
+		}); err != nil {
+			t.Fatalf("seed state: %v", err)
+		}
+
+		ctx, cancel := context.WithCancel(context.Background())
+		fake := newFakeAdapter(slot.Add(2 * time.Minute))
+		fake.addTarget(ref, "inst-1", false)
+		fake.onRead = func(r string) (Target, error, bool) {
+			fake.setNow(slot.Add(10 * time.Minute)) // past grace by the time ReadTarget fails
+			cancel()
+			return Target{}, context.Canceled, true
+		}
+
+		loop := NewLoop(dir, store, fake)
+		if err := loop.Tick(ctx); !errors.Is(err, context.Canceled) {
+			t.Fatalf("Tick err = %v, want context.Canceled", err)
+		}
+		js := loadJobState(t, store, "ctx-read")
+		if js.ActiveRun == nil || js.ActiveRun.Status != StatusClaimed || len(js.Runs) != 0 {
+			t.Fatalf("canceled ReadTarget mutated state to missed: active=%+v runs=%+v", js.ActiveRun, js.Runs)
+		}
+	})
+
+	t.Run("reconcile_paused_pending_adopts_landed_turn", func(t *testing.T) {
+		t.Parallel()
+
+		dir := t.TempDir()
+		store := NewStore(filepath.Join(dir, "state.json"))
+		slot := time.Date(2026, 12, 7, 8, 0, 0, 0, time.UTC)
+		ref := "local:target-reconcile-paused"
+
+		writeJobFile(t, dir, "paused-pend", `
+enabled = false
+cron = "0 8 * * *"
+timezone = "UTC"
+session = "`+ref+`"
+prompt = "work"
+grace = "5m"
+created_at = "2026-12-07T07:00:00Z"
+`, slot.Add(-time.Hour))
+		if err := store.Save(State{
+			Version: StateVersion,
+			Jobs: map[string]*JobState{
+				"paused-pend": {
+					LastSlot:  slot,
+					PausedBy:  PausedByUser,
+					ActiveRun: &Run{RunID: "run_pp1", Slot: slot, Status: StatusPending, Attempt: 1},
+				},
+			},
+		}); err != nil {
+			t.Fatalf("seed state: %v", err)
+		}
+
+		fake := newFakeAdapter(slot.Add(10 * time.Minute)) // past grace
+		fake.addTarget(ref, "inst-1", true)
+		mutID := ClientMutationID("paused-pend", slot, 1)
+		fake.setTurnReceipt(ref, mutID, TurnResult{
+			SessionID:  "target-reconcile-paused",
+			InstanceID: "inst-1",
+			TurnID:     "turn-landed-9",
+		})
+
+		loop := NewLoop(dir, store, fake)
+		if err := loop.Reconcile(context.Background()); err != nil {
+			t.Fatalf("Reconcile: %v", err)
+		}
+		js := loadJobState(t, store, "paused-pend")
+		if js.ActiveRun == nil || js.ActiveRun.Status != StatusRunning || js.ActiveRun.TurnID != "turn-landed-9" {
+			t.Fatalf("after Reconcile on paused pending with landed receipt: active=%+v runs=%+v, want running turn-landed-9", js.ActiveRun, js.Runs)
+		}
+		if len(fake.startCalls) != 0 {
+			t.Fatalf("Reconcile resent StartTurn: %+v", fake.startCalls)
+		}
+	})
+}
+
+func TestRunNow_SameSecondAsDueSlotUsesDistinctMutationID(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	store := NewStore(filepath.Join(dir, "state.json"))
+	anchor := time.Date(2026, 12, 7, 7, 0, 0, 0, time.UTC)
+	slot := time.Date(2026, 12, 7, 8, 0, 0, 0, time.UTC)
+	ref := "local:target-same-sec"
+
+	path := writeJobFile(t, dir, "same-sec", `
+cron = "0 8 * * *"
+timezone = "UTC"
+session = "`+ref+`"
+prompt = "work"
+created_at = "2026-12-07T07:00:00Z"
+`, anchor)
+	def, err := LoadDefinition(path)
+	if err != nil {
+		t.Fatalf("LoadDefinition: %v", err)
+	}
+
+	if err := store.Save(State{
+		Version: StateVersion,
+		Jobs: map[string]*JobState{
+			"same-sec": {LastSlot: anchor},
+		},
+	}); err != nil {
+		t.Fatalf("seed state: %v", err)
+	}
+
+	// Clock is at the EXACT due slot second (08:00:00Z).
+	fake := newFakeAdapter(slot)
+	fake.addTarget(ref, "inst-1", false)
+	loop := NewLoop(dir, store, fake)
+
+	// 1. First manual RunNow at 08:00:00Z.
+	m1, err := loop.RunNow(context.Background(), def)
+	if err != nil {
+		t.Fatalf("RunNow #1: %v", err)
+	}
+	fake.setTurn(ref, m1.TurnID, RunStatus{Status: appwire.TurnStatusCompleted})
+	// Clear via settle tick? Tick at 08:00:00Z would also claim the scheduled slot after settling!
+	// First settle m1 at 07:59:59 or check directly: better — advance nothing, settle via RunNow #2 test
+	// by settling m1 on a dedicated subtest or advancing back 0s? Actually: if we settle m1 at slot,
+	// Step 1 settles m1 AND Step 3 IMMEDIATELY fires the scheduled slot 08:00:00Z in the same Tick!
+	// Let's first test two manual runs in the same second at 07:30:00Z (no slot due), then RunNow + scheduled at 08:00:00Z!
+	if err := loop.Tick(context.Background()); err != nil {
+		t.Fatalf("Tick settling m1 and firing due slot: %v", err)
+	}
+	if len(fake.startCalls) != 2 {
+		t.Fatalf("startCalls = %d, want 2 (1 manual + 1 scheduled at same second)", len(fake.startCalls))
+	}
+	manualID := fake.startCalls[0].ClientMutationID
+	schedID := fake.startCalls[1].ClientMutationID
+	wantSchedID := ClientMutationID("same-sec", slot, 1)
+	if schedID != wantSchedID {
+		t.Errorf("scheduled ClientMutationID = %q, want %q", schedID, wantSchedID)
+	}
+	if manualID == schedID {
+		t.Fatalf("RunNow at exact slot second collided with scheduled ClientMutationID %q", schedID)
+	}
+
+	// Also verify two manual RunNow calls in the exact same second use distinct mutation IDs.
+	js := loadJobState(t, store, "same-sec")
+	fake.setTurn(ref, js.ActiveRun.TurnID, RunStatus{Status: appwire.TurnStatusCompleted})
+	if err := loop.Tick(context.Background()); err != nil {
+		t.Fatalf("settle scheduled run: %v", err)
+	}
+	m2, err := loop.RunNow(context.Background(), def)
+	if err != nil {
+		t.Fatalf("RunNow #2: %v", err)
+	}
+	if fake.startCalls[2].ClientMutationID == manualID || fake.startCalls[2].ClientMutationID == schedID {
+		t.Fatalf("second same-second RunNow collided: %q vs (%q, %q)", fake.startCalls[2].ClientMutationID, manualID, schedID)
+	}
+	if m2.TurnID == m1.TurnID {
+		t.Fatalf("second manual run reused turn %q", m1.TurnID)
+	}
 }

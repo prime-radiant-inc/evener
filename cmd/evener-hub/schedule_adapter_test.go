@@ -1948,3 +1948,28 @@ created_at = "2026-12-07T08:58:00Z"
 		t.Fatalf("parked queue depth = %d, want 1 (must remain parked)", q.Depth)
 	}
 }
+
+func TestScheduleAdapter_ClassifyCreateErrors(t *testing.T) {
+	// Non-conflict definitive launch/parameter refusals map to ErrLaunchRejected
+	// so the loop fails immediately instead of spinning for the whole grace window.
+	badModelErr := appwire.InvalidParams("unknown model").NotAccepted("mut-bad-model")
+	if got := classifyScheduleCreateError(badModelErr); !errors.Is(got, schedule.ErrLaunchRejected) {
+		t.Errorf("classifyScheduleCreateError(InvalidParams NotAccepted) = %v, want ErrLaunchRejected", got)
+	}
+	badCWDErr := appwire.HubLaunchError("cwd does not exist").NotAccepted("mut-bad-cwd")
+	if got := classifyScheduleCreateError(badCWDErr); !errors.Is(got, schedule.ErrLaunchRejected) {
+		t.Errorf("classifyScheduleCreateError(HubLaunchError NotAccepted) = %v, want ErrLaunchRejected", got)
+	}
+
+	// Conflict payload-hash collisions remain retryable with a new attempt id (ErrMutationRejected).
+	conflictErr := appwire.Conflict("payload hash mismatch").NotAccepted("mut-conflict")
+	if got := classifyScheduleCreateError(conflictErr); !errors.Is(got, schedule.ErrMutationRejected) {
+		t.Errorf("classifyScheduleCreateError(Conflict) = %v, want ErrMutationRejected", got)
+	}
+
+	// Unknown outcome stays uncertain (neither ErrLaunchRejected nor ErrMutationRejected).
+	unknownErr := appwire.MutationUnknown("mut-unknown", "lost response")
+	if got := classifyScheduleCreateError(unknownErr); errors.Is(got, schedule.ErrLaunchRejected) || errors.Is(got, schedule.ErrMutationRejected) {
+		t.Errorf("classifyScheduleCreateError(MutationUnknown) = %v, want uncertain", got)
+	}
+}
