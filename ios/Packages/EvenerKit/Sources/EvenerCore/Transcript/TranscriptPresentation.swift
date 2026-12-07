@@ -611,9 +611,15 @@ public final class TranscriptPresentation {
     /// Closes Find.
     public func endFind(keepingPassage: Bool = true) {
         if keepingPassage, let selected = find?.selected, place == selected.id.block,
-           let block = blocks.first(where: { $0.id == selected.id.block }),
-           case .prose = block.content {
-            readingPassage = selected
+           let block = blocks.first(where: { $0.id == selected.id.block }) {
+            switch block.content {
+            case .prose:
+                readingPassage = selected
+            case .row(let row, _):
+                if case .user = row.content { readingPassage = selected }
+            default:
+                break
+            }
         }
         stopSearchingEarlier()
         boardHitUnavailable = false
