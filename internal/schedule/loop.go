@@ -404,24 +404,17 @@ func (l *Loop) RunNow(ctx context.Context, job Definition) (Run, error) {
 			clearActive()
 			return Run{}, ErrTargetMissing
 		default:
+			if lookupRes, found, lookupErr := l.adapter.LookupTurn(ctx, targetRef, dispatchMutationID(job.ID, claimed)); lookupErr == nil && found && strings.TrimSpace(lookupRes.TurnID) != "" {
+				_, running, adoptErr := l.adoptTurnAsRunning(job, claimed, targetRef, lookupRes, target.InstanceID, now)
+				return running, adoptErr
+			}
+			clearActive()
 			return Run{}, err
 		}
 	}
 
-	var running Run
-	if _, err := l.mutateJob(job.ID, job.KeepRuns, func(js *JobState) bool {
-		if js.ActiveRun == nil || js.ActiveRun.RunID != claimed.RunID {
-			return false
-		}
-		js.ActiveRun.Status = StatusRunning
-		js.ActiveRun.Ref = targetRef
-		js.ActiveRun.SessionID = normalizeSessionID(res.SessionID, targetRef)
-		js.ActiveRun.InstanceID = cmp.Or(res.InstanceID, target.InstanceID)
-		js.ActiveRun.TurnID = res.TurnID
-		js.ActiveRun.StartedAt = now
-		running = *js.ActiveRun
-		return true
-	}); err != nil {
+	_, running, err := l.adoptTurnAsRunning(job, claimed, targetRef, res, target.InstanceID, now)
+	if err != nil {
 		return Run{}, err
 	}
 	return running, nil
@@ -441,33 +434,63 @@ func (l *Loop) launchManualCreate(ctx context.Context, job Definition, claimed R
 	if err != nil {
 		if errors.Is(err, ErrTargetBusy) || errors.Is(err, ErrMutationRejected) || errors.Is(err, ErrLaunchRejected) {
 			clearActive()
+			return Run{}, err
 		}
+		if created, found, lookupErr := l.adapter.LookupCreated(ctx, dispatchMutationID(job.ID, claimed)); lookupErr == nil && found && (created.Ref != "" || created.SessionID != "") {
+			_, running, adoptErr := l.adoptCreatedAsRunning(job, claimed, created, now, recreated)
+			return running, adoptErr
+		}
+		clearActive()
 		return Run{}, err
 	}
 
-	var running Run
-	if _, err := l.mutateJob(job.ID, job.KeepRuns, func(js *JobState) bool {
-		if js.ActiveRun == nil || js.ActiveRun.RunID != claimed.RunID {
-			return false
-		}
-		dispatchedRef := normalizeRef(res.Ref, res.SessionID)
-		js.ActiveRun.Status = StatusRunning
-		js.ActiveRun.Ref = dispatchedRef
-		js.ActiveRun.SessionID = normalizeSessionID(res.SessionID, res.Ref)
-		js.ActiveRun.InstanceID = res.InstanceID
-		js.ActiveRun.TurnID = res.TurnID
-		js.ActiveRun.Attempt = claimed.Attempt
-		js.ActiveRun.TargetRecreated = recreated
-		js.ActiveRun.StartedAt = now
-		if job.Session == SessionSticky {
-			js.TargetSession = dispatchedRef
-		}
-		running = *js.ActiveRun
-		return true
-	}); err != nil {
+	_, running, err := l.adoptCreatedAsRunning(job, claimed, Created(res), now, recreated)
+	if err != nil {
 		return Run{}, err
 	}
 	return running, nil
+}
+
+func (l *Loop) adoptTurnAsRunning(job Definition, run Run, targetRef string, res TurnResult, fallbackInstanceID string, now time.Time) (*JobState, Run, error) {
+	var running Run
+	updated, err := l.mutateJob(job.ID, job.KeepRuns, func(cur *JobState) bool {
+		if cur.ActiveRun == nil || cur.ActiveRun.RunID != run.RunID {
+			return false
+		}
+		cur.ActiveRun.Status = StatusRunning
+		cur.ActiveRun.Ref = targetRef
+		cur.ActiveRun.SessionID = normalizeSessionID(res.SessionID, targetRef)
+		cur.ActiveRun.InstanceID = cmp.Or(res.InstanceID, fallbackInstanceID, cur.ActiveRun.InstanceID)
+		cur.ActiveRun.TurnID = strings.TrimSpace(res.TurnID)
+		cur.ActiveRun.StartedAt = now
+		running = *cur.ActiveRun
+		return true
+	})
+	return updated, running, err
+}
+
+func (l *Loop) adoptCreatedAsRunning(job Definition, run Run, created Created, now time.Time, recreated bool) (*JobState, Run, error) {
+	var running Run
+	dispatchedRef := normalizeRef(created.Ref, created.SessionID)
+	updated, err := l.mutateJob(job.ID, job.KeepRuns, func(cur *JobState) bool {
+		if cur.ActiveRun == nil || cur.ActiveRun.RunID != run.RunID {
+			return false
+		}
+		cur.ActiveRun.Status = StatusRunning
+		cur.ActiveRun.Ref = dispatchedRef
+		cur.ActiveRun.SessionID = normalizeSessionID(created.SessionID, created.Ref)
+		cur.ActiveRun.InstanceID = created.InstanceID
+		cur.ActiveRun.TurnID = strings.TrimSpace(created.TurnID)
+		cur.ActiveRun.Attempt = run.Attempt
+		cur.ActiveRun.TargetRecreated = recreated
+		cur.ActiveRun.StartedAt = now
+		if job.Session == SessionSticky {
+			cur.TargetSession = dispatchedRef
+		}
+		running = *cur.ActiveRun
+		return true
+	})
+	return updated, running, err
 }
 
 // Cancel applies delete semantics to jobID: it waits for any in-flight pass on
@@ -592,9 +615,14 @@ func (l *Loop) tickJob(ctx context.Context, job loadedJob) error {
 	}
 
 	// Step 2: Retry a claimed or pending run — but never a paused scheduled run.
+	// Manual claimed runs reconcile by adoption only and never re-dispatch.
 	if js.ActiveRun != nil && (js.ActiveRun.Status == StatusClaimed || js.ActiveRun.Status == StatusPending) {
-		paused := !job.def.Enabled || js.PausedBy != "" || l.isDisabledOverride(job.def.ID)
-		if paused && !js.ActiveRun.Manual {
+		if js.ActiveRun.Manual {
+			js, err = l.reconcileManualActiveRun(ctx, job, js, now)
+			if err != nil {
+				return err
+			}
+		} else if !job.def.Enabled || js.PausedBy != "" || l.isDisabledOverride(job.def.ID) {
 			if adopted, ok, err := l.tryAdoptLandedTurn(ctx, job, js, now); err != nil {
 				return err
 			} else if ok {
@@ -922,6 +950,36 @@ func (l *Loop) tryAdoptLandedTurn(ctx context.Context, job loadedJob, js *JobSta
 	return updated, true, err
 }
 
+// reconcileManualActiveRun settles a manual claimed/pending run by adoption
+// only: if the turn or session already landed, transition it to running;
+// otherwise clear ActiveRun without recording (the caller already received an
+// error and manual runs never re-dispatch in the background).
+func (l *Loop) reconcileManualActiveRun(ctx context.Context, job loadedJob, js *JobState, now time.Time) (*JobState, error) {
+	run := *js.ActiveRun
+	if adopted, ok, err := l.tryAdoptLandedTurn(ctx, job, js, now); err != nil {
+		return js, err
+	} else if ok {
+		return adopted, nil
+	}
+	if run.SessionID == "" {
+		created, found, lookupErr := l.adapter.LookupCreated(ctx, dispatchMutationID(job.def.ID, run))
+		if lookupErr != nil && ctx.Err() != nil {
+			return js, ctx.Err()
+		}
+		if lookupErr == nil && found && (created.Ref != "" || created.SessionID != "") {
+			updated, _, err := l.adoptCreatedAsRunning(job.def, run, created, now, run.TargetRecreated)
+			return updated, err
+		}
+	}
+	return l.mutateJob(job.def.ID, job.def.KeepRuns, func(cur *JobState) bool {
+		if cur.ActiveRun == nil || cur.ActiveRun.RunID != run.RunID {
+			return false
+		}
+		cur.ActiveRun = nil
+		return true
+	})
+}
+
 func (l *Loop) dispatchStartTurn(ctx context.Context, job loadedJob, js *JobState, run Run, targetRef string, target Target, now time.Time, isSticky bool) (*JobState, bool, error) {
 	if !run.Manual {
 		if !l.beginScheduledDispatch(job.def.ID) {
@@ -1096,6 +1154,10 @@ func (l *Loop) reconcileJob(ctx context.Context, job loadedJob, run Run, targetS
 		js := &JobState{
 			TargetSession: targetSession,
 			ActiveRun:     &run,
+		}
+		if run.Manual {
+			_, err := l.reconcileManualActiveRun(ctx, job, js, now)
+			return err
 		}
 		if (!job.def.Enabled || pausedBy != "" || l.isDisabledOverride(job.def.ID)) && !run.Manual {
 			if _, ok, err := l.tryAdoptLandedTurn(ctx, job, js, now); err != nil {
