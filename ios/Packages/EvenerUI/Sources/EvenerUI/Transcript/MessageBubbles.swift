@@ -19,6 +19,7 @@ struct PersonBubble: View, Equatable {
     let message: UserMessage
     /// The words Find looks for, marked where they stand; "" for none.
     var findWords = ""
+    var findMatch: TranscriptMatch?
     var scope: SessionScope?
     var sourceItemKey: String?
     @Environment(AppModel.self) private var app
@@ -26,12 +27,13 @@ struct PersonBubble: View, Equatable {
     @State private var forkError: String?
 
     nonisolated static func == (lhs: PersonBubble, rhs: PersonBubble) -> Bool {
-        lhs.message == rhs.message && lhs.findWords == rhs.findWords && lhs.sourceItemKey == rhs.sourceItemKey && lhs.scope === rhs.scope
+        lhs.message == rhs.message && lhs.findWords == rhs.findWords && lhs.findMatch == rhs.findMatch
+            && lhs.sourceItemKey == rhs.sourceItemKey && lhs.scope === rhs.scope
     }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
-            SessionMarkdownText(message.text, style: .message, findWords: findWords, linkInk: Theme.onFill)
+            SessionMarkdownText(message.text, style: .message, findWords: findWords, findMatch: findMatch, linkInk: Theme.onFill)
                 .deliveredMessageBubble()
                 .contentShape(.contextMenuPreview, RoundedRectangle(cornerRadius: BubbleMetrics.corner, style: .continuous))
                 .messageMenu(text: message.text, fork: forkAction)

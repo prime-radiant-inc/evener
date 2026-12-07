@@ -207,7 +207,9 @@ or give the speech provider manager tools.
 The Swift iPhone client owns the S03 workspace. Its Board, conversation,
 workspace file browser and host settings use the paired hub's AppWire and file
 APIs. A Board question keeps its attention signal and opens the conversation
-to read and answer it. Project launch sets the working directory and the
+to read and answer it. A Board approval summary opens the pending decision in
+the live transcript. Stop stays available during the approval when the turn can
+be interrupted. Project launch sets the working directory and the
 project's owning host together. Archived sessions unfold within the project by
 local calendar recency and older months. They use bounded cursor pages and
 restart on a changed list revision. Tapping a session opens its transcript.
@@ -228,7 +230,11 @@ omitted items by position and version. A conversation manifest preserves item
 order and reuses unchanged body files. Clearing downloaded history removes the
 phone’s transcript copies across hubs and preserves drafts, queued input and
 the open conversation. Find can continue through every page of
-the conversation and navigate between occurrences in one tool result.
+the conversation and navigate between occurrences in one tool result. Find
+and historical search open more room for the transcript by hiding the idle
+composer. Closing Find restores the draft and keeps the reading place.
+Board search marks the match in its surrounding passage. A historical
+window shows its reading mode and a Live action to return to the conversation.
 Swift renders tool evidence from the recorded input, result and structured
 state. It lays out code, diffs, messages and fields at reading width. Agent
 reports preview the opening Markdown blocks. Shell commands show in full with

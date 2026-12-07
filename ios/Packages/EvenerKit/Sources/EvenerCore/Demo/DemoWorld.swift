@@ -38,6 +38,7 @@ final class DemoWorld {
     /// Directories the person created from the new-session form.
     var createdDirectories: Set<String> = []
     var agentInstructions = "Run the focused tests before submitting a change."
+    var delegatePageSize: Int?
     var transcriptDefaults = TranscriptDisplayDefaults(desktop: .init(config: .tools), mobile: .init(config: .intent))
     var globalLaunchLayer = LaunchConfigLayer()
     var projectLaunchLayers: [String: LaunchConfigLayer] = [:]

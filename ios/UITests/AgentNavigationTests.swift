@@ -5,17 +5,13 @@ final class AgentNavigationTests: EvenerUITestCase {
         launch("-demo", "idle", "-session", "working")
         let transcript = waitFor("transcript")
         let report = element("transcript.agentReport")
-        let header = element("transcript.card")
-        func canTapReportBody() -> Bool {
-            guard report.exists, header.exists else { return false }
-            let y = header.frame.maxY + 9
-            return y > app.navigationBars.firstMatch.frame.maxY && y < min(report.frame.maxY, element("dock.field").frame.minY)
-        }
-        for _ in 0..<12 where !canTapReportBody() { transcript.swipeDown() }
-        XCTAssertTrue(canTapReportBody())
-        let body = report.coordinate(withNormalizedOffset: .zero).withOffset(
-            CGVector(dx: 18, dy: header.frame.maxY - report.frame.minY + 9))
-        body.tap()
+        let detail = visibleTranscriptAction("transcript.reportDetail", searchEarlier: true)
+        detail.tap()
+        XCTAssertTrue(waitFor("transcript.reportText").exists)
+        detail.tap()
+        waitUntilGone(element("transcript.reportText"))
+        shot("transcript-agent-report")
+        visibleTranscriptAction("transcript.agentReport", searchEarlier: true).tap()
         waitUntilGone(report)
         let back = waitFor("BackButton")
         let fromReport = readIdentity()

@@ -28,7 +28,7 @@ extension DemoScenario {
             world.addCachePolicyQuestion()
             world.addRateLimitQuestion()
             world.addBillingClientApproval()
-            world.addToolInstallApproval()
+            world.addSnapshotFileApproval()
             world.addSchedulerFailure()
             world.addLinkCheckFailure()
             world.addSmokeTestRun()
@@ -37,6 +37,36 @@ extension DemoScenario {
             world.addRecentWork()
             world.addRetryBudgetSession(live: false)
             world.addStreamingExportsSession(live: false)
+        case .pagedActivity:
+            DemoScenario.idle.build(in: world)
+            world.delegatePageSize = 1
+        case .approvalTesting:
+            DemoScenario.standard.build(in: world)
+            let working = DemoSessionAlias.working.identity
+            world.sessions[DemoWorld.sessionID(title: working.title, in: working.project)]?.playback = nil
+
+            let approval = DemoSessionAlias.approval.identity
+            guard let session = world.sessions[DemoWorld.sessionID(title: approval.title, in: approval.project)] else {
+                return
+            }
+            let path = "/Users/demo/src/shared-schemas/billing/v2/tax.proto"
+            // Queue an independent request before the one that pauses the scripted turn.
+            session.escalations.insert(SandboxEscalationRequested(
+                threadId: session.id, ref: session.ref, escalationId: "esc_demo_tax_schema",
+                mode: "workspace-write", tool: "edit_file", kind: "file_tool",
+                deniedPath: path, requestedPath: path, command: ""), at: 0)
+        case .queuedApproval:
+            DemoScenario.approvalTesting.build(in: world)
+            let approval = DemoSessionAlias.approval.identity
+            guard let session = world.sessions[DemoWorld.sessionID(title: approval.title, in: approval.project)] else {
+                return
+            }
+            let text = "Update the billing client changelog."
+            session.queue.append(DemoQueueEntry(
+                id: "queue_\(session.nextQueueNumber)", clientMutationId: "demo-billing-changelog",
+                text: text, input: [InputItem(type: "text", text: text)]))
+            session.nextQueueNumber += 1
+            session.queueRevision += 1
         }
     }
 }

@@ -188,9 +188,15 @@ struct NotificationCard: View {
 
     var body: some View {
         let words = NotificationWords(notification, watchedJob: watchedJobTitle)
-        CardBody(words: words, action: action, agentProse: notification.source == .delegate,
-                 sourceJob: notification.watchId != nil || words.match != nil ? sourceJob : nil,
-                 headerIdentifier: headerIdentifier)
+        Group {
+            if isRoutineReport, let body = words.body, let action {
+                RoutineAgentReport(words: words, finding: body, openAgent: action)
+            } else {
+                CardBody(words: words, action: action, agentProse: notification.source == .delegate,
+                         sourceJob: notification.watchId != nil || words.match != nil ? sourceJob : nil,
+                         headerIdentifier: headerIdentifier)
+            }
+        }
         // A watch's notification names its job only by id; the session's
         // jobs say what it runs.
         .onAppear {
@@ -204,6 +210,17 @@ struct NotificationCard: View {
             jobs = nil
             watches?.release()
             watches = nil
+        }
+    }
+
+    private var isRoutineReport: Bool {
+        guard notification.source == .delegate, notification.concerns.isEmpty,
+              notification.error == nil, notification.excerpt.isEmpty,
+              notification.structuredResult == nil, notification.structuredResultValid != false,
+              notification.tone == .neutral || notification.tone == .success else { return false }
+        switch notification.headline {
+        case .delegateUpdate, .delegateOutcome(.completed): return true
+        default: return false
         }
     }
 
@@ -271,6 +288,58 @@ struct NotificationCard: View {
     }
 }
 
+/// The finding stays beside its parent reply. The agent and the original report
+/// are separate destinations so reading the evidence preserves the parent's position.
+private struct RoutineAgentReport: View {
+    let words: NotificationWords
+    let finding: String
+    let openAgent: () -> Void
+    @State private var expanded = false
+    @State private var content = MarkdownContent()
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack(spacing: 4) {
+                Button(action: openAgent) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        HStack(alignment: .firstTextBaseline, spacing: 6) {
+                            Text(verbatim: words.title).textStyle(.rowTitle).foregroundStyle(Theme.accentInk)
+                            words.outcome.textStyle(.caption).foregroundStyle(Theme.inkSecondary)
+                        }
+                        if !expanded {
+                            Text(verbatim: String(MarkdownLinks.inline(String(finding.prefix(512))).characters))
+                                .textStyle(.supporting)
+                                .foregroundStyle(Theme.inkSecondary).lineLimit(1)
+                        }
+                    }
+                    .frame(maxWidth: .infinity, minHeight: Metrics.minimumTarget, alignment: .leading)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(CardButtonStyle())
+                .accessibilityHint("Opens the agent transcript")
+                .accessibilityIdentifier("transcript.agentReport")
+                Button {
+                    expanded.toggle()
+                } label: {
+                    Image(systemName: expanded ? "text.justify.left" : "doc.text")
+                        .frame(width: Metrics.minimumTarget, height: Metrics.minimumTarget)
+                }
+                .foregroundStyle(Theme.inkSecondary)
+                .accessibilityLabel(expanded ? Text("Collapse report") : Text("Read full report"))
+                .accessibilityIdentifier("transcript.reportDetail")
+            }
+            if expanded {
+                MarkdownView(content, compactHeadings: true)
+                    .environment(\.wrapsToolContent, true)
+                    .accessibilityElement(children: .contain)
+                    .accessibilityIdentifier("transcript.reportText")
+                    .task(id: finding) { await content.update(finding, isStreaming: false).value }
+            }
+        }
+        .multilineTextAlignment(.leading)
+    }
+}
+
 private struct CardBody: View {
     let words: NotificationWords
     let action: (() -> Void)?
@@ -293,7 +362,10 @@ private struct CardBody: View {
         let shape = RoundedRectangle(cornerRadius: 16, style: .continuous)
         return VStack(alignment: .leading, spacing: 8) {
             if let action {
-                Button(action: action) { header.frame(minHeight: Metrics.minimumTarget).contentShape(Rectangle()) }
+                Button(action: action) {
+                    header.frame(maxWidth: .infinity, minHeight: Metrics.minimumTarget, alignment: .leading)
+                        .contentShape(Rectangle())
+                }
                     .buttonStyle(CardButtonStyle())
                     .accessibilityElement(children: .combine)
                     .accessibilityHint(words.match != nil ? Text("Opens watch details") : Text(""))
@@ -350,9 +422,13 @@ private struct CardBody: View {
 
     @ViewBuilder private var header: some View {
         if words.match != nil {
-            Text(verbatim: words.title)
-                .textStyle(.caption)
-                .foregroundStyle(action == nil ? Theme.inkSecondary : Theme.accentInk)
+            HStack(alignment: .firstTextBaseline) {
+                Text(verbatim: words.title).textStyle(.rowTitle).foregroundStyle(Theme.ink)
+                if action != nil {
+                    Spacer()
+                    Text("View watch").textStyle(.caption).foregroundStyle(Theme.accentInk)
+                }
+            }
         } else {
             ViewThatFits(in: .horizontal) {
                 HStack(alignment: .firstTextBaseline, spacing: 8) {

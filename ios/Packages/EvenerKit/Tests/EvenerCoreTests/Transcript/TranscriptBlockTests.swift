@@ -157,6 +157,36 @@ private func shape(_ blocks: [TranscriptBlock]) -> [String] {
         }
     }
 
+    @Test func repeatedFindWordsSelectTheirOwnAttributedText() async throws {
+        let source = "👩🏽‍💻 **café** and [CAFÉ](https://example.com)"
+        let blocks = await arrange([makeTurn([reply("result", source)])])
+        let block = try #require(blocks.first { $0.searchText.contains("café") })
+        guard case .prose(let prose) = block.content, case .paragraph(let text)? = prose.row?.content else {
+            Issue.record("Expected a paragraph for the Markdown reply")
+            return
+        }
+        let matches = TranscriptMatch.occurrences(of: "cafe", in: block.searchText, block: block.id)
+        try #require(matches.count == 2)
+        let first = try #require(matches[0].inlineRange(in: text))
+        let second = try #require(matches[1].inlineRange(in: text))
+        #expect(first.upperBound < second.lowerBound)
+        #expect(text[first].runs.first?.link == nil)
+        #expect(text[second].runs.first?.link?.host == "example.com")
+    }
+
+    @Test func sentMarkdownMatchesKeepTheirVisibleOccurrences() throws {
+        let source = "👩🏽‍💻 [Ledger](https://example.com/ledger) then ledger.\n\nRead the continuation."
+        let text = MarkdownLinks.inline(source, tracksSource: true)
+        let matches = TranscriptMatch.occurrences(of: "ledger", in: source, block: "message")
+        try #require(matches.count == 3)
+        let link = try #require(matches[0].inlineRange(in: text, markdownSource: source))
+        #expect(text[link].runs.first?.link?.host == "example.com")
+        #expect(matches[1].inlineRange(in: text, markdownSource: source) == nil)
+        let plain = try #require(matches[2].inlineRange(in: text, markdownSource: source))
+        #expect(link.upperBound < plain.lowerBound)
+        #expect(text[plain].runs.first?.link == nil)
+    }
+
     @Test func aFoldedNoticesCommentaryAndCanonicalToolChangesKeepTheirOwnSearchTargets() async throws {
         let notice = makeItem("quiet", "systemMessage", text: "Yield") {
             $0.eventKind = .quietYield

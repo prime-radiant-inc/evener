@@ -50,6 +50,7 @@ public struct CodeBlockView: View {
                 clearsCopyControl: language == nil
             )
         }
+        .accessibilityElement(children: .contain)
     }
 }
 

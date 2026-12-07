@@ -62,6 +62,28 @@ final class OverviewTests: EvenerUITestCase {
         waitFor("overview.agent")
     }
 
+    func testSearchingAgentsFindsAndOpensAResultOnAnotherPage() {
+        launch("-demo", "paged-activity", "-session", "working", "-sheet", "overview")
+        tap("overview.directory.agents")
+        waitFor("overview.more.agents")
+        tap("overview.agents.finished")
+        let firstPageAgent = element("overview.agent", holding: "backoff-load-test")
+        let result = element("overview.agent", holding: "retry-survey")
+        waitFor(firstPageAgent)
+        XCTAssertFalse(result.exists)
+
+        let search = waitFor(app.searchFields.firstMatch)
+        search.tap()
+        search.typeText("retry-survey")
+        waitFor(result)
+        XCTAssertFalse(firstPageAgent.exists)
+        result.tap()
+
+        let sheet = waitFor("sheet.overview")
+        waitFor(element("conversation.agentIdentity", holding: "retry-survey"))
+        waitFor(first("transcript.row.", in: sheet))
+    }
+
     func testReadOnlyAgentInfoKeepsItsTasksAndSubtreeInScope() {
         launch("-demo", "idle", "-session", "long", "-sheet", "overview")
         let sheet = waitFor("sheet.overview")

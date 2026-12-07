@@ -8,6 +8,7 @@ import SwiftUI
 /// loaded projects whose name or folder holds the words.
 struct BoardSearchResults: View {
     let hub: HubScope
+    let stopEditingSearch: () -> Void
 
     var body: some View {
         let search = hub.board.search
@@ -21,6 +22,8 @@ struct BoardSearchResults: View {
         LazyVStack(alignment: .leading, spacing: 0) {
             Toggle("Include subagents", isOn: Binding(get: { search.includesSubagents }, set: search.setIncludesSubagents))
                 .toggleStyle(.switch)
+                .frame(minHeight: Metrics.minimumTarget)
+                .contentShape(Rectangle())
                 .textStyle(.supporting)
                 .padding(.horizontal, Metrics.pageMargin)
                 .padding(.bottom, 12)
@@ -36,13 +39,14 @@ struct BoardSearchResults: View {
                         query: search.query,
                         age: BoardSearchAge(
                             result: found.result, boardRow: boardRows[found.result.ref], isLive: found.live),
-                        isLast: found.result.ref == sessions.last?.result.ref)
+                        isLast: found.result.ref == sessions.last?.result.ref,
+                        stopEditingSearch: stopEditingSearch)
                 }
             }
             if !projectsFirst && !projects.isEmpty {
                 projectSection(projects, groups: groups, followsSessions: !sessions.isEmpty)
             }
-            BoardSearchNote(search: search, catalog: hub.board.servesNavigation == false ? nil : hub.board.projects,
+            BoardSearchNote(search: search, connected: hub.session.isConnectionReady, catalog: hub.board.servesNavigation == false ? nil : hub.board.projects,
                             foundSomething: !(sessions.isEmpty && projects.isEmpty))
             if !search.includesSubagents, search.hasUnconfirmedRootScope(knownRoots: hub.board.knownSearchRoots) {
                 Text("Some older hub results lack session ancestry.")
@@ -70,10 +74,10 @@ struct BoardSearchResults: View {
 }
 
 /// The one line results need said about them: the hub could not be asked
-/// for sessions, or nothing matched. While the answer is on its way it says
-/// nothing.
+/// for sessions, the query is in flight, or nothing matched.
 private struct BoardSearchNote: View {
     let search: BoardSearch
+    let connected: Bool
     let catalog: NavigationPageState<NavigationProjectSummary>?
     /// Something is listed above this line.
     let foundSomething: Bool
@@ -97,6 +101,17 @@ private struct BoardSearchNote: View {
             .padding(.horizontal, Metrics.pageMargin)
             .padding(.top, 12)
             .accessibilityIdentifier("board.search.note")
+        } else if !foundSomething && search.results == nil && !search.query.isEmpty {
+            Group {
+                if connected {
+                    ProgressView("Searching conversations…")
+                } else {
+                    Text("Waiting for hub connection").textStyle(.supporting).foregroundStyle(Theme.inkSecondary)
+                }
+            }
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 16)
+                .accessibilityIdentifier("board.search.pending")
         }
     }
 }
@@ -140,6 +155,7 @@ private struct BoardSearchRow: View {
     let query: String
     let age: BoardSearchAge
     let isLast: Bool
+    let stopEditingSearch: () -> Void
 
     @Environment(AppModel.self) private var app
 
@@ -147,6 +163,7 @@ private struct BoardSearchRow: View {
         let result = found.result
         let state = BoardSearch.state(of: result)
         Button {
+            stopEditingSearch()
             app.openSearchResult(ref: result.ref, hit: found.firstHit, query: query)
         } label: {
             MarkedRow {

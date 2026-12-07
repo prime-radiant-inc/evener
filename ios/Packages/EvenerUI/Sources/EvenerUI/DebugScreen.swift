@@ -62,6 +62,8 @@ private struct DebugScreenReplacement: ViewModifier {
 ///
 /// - `-demo [standard|busy|idle|empty]`: run on the demo hub, with no
 ///   pairing. The scenario is `standard` when none is named.
+///   UI tests also use `approval-testing` for simultaneous requests and
+///   a working turn held for input.
 /// - `-session <which>`: open a session. `<which>` is a session ref, or one
 ///   of the demo's named sessions: `working`, `question`, `approval`,
 ///   `failed`, `long`.
@@ -148,6 +150,9 @@ struct DebugLaunch {
         case "busy": .busy
         case "idle": .idle
         case "empty": .empty
+        case "approval-testing": .approvalTesting
+        case "queued-approval": .queuedApproval
+        case "paged-activity": .pagedActivity
         default: nil
         }
     }

@@ -1,9 +1,11 @@
 # Session activity
 
 The Swift iPhone client's Overview opens a child conversation by its own
-qualified reference. The child's thread provides its draft and input
-capabilities. An activity context for a different session identity keeps the
-dock hidden while the transcript resynchronizes. The session's watch details
+qualified reference. The child transcript header shows its parent identity
+when the current thread and activity read can resolve it. The child's thread
+provides its draft and input capabilities. An activity context for a different
+session identity keeps the dock hidden while the transcript resynchronizes.
+The session's watch details
 use the daemon's cadence and delivery timestamps, and task details retain the
 agent's dependency order, prompt and progress notes.
 Watch tool rows show the recorded conditions and state. Transcript notices
@@ -13,6 +15,15 @@ An output-match notice shows the bytes that matched and preserves the
 delivered message and note. When the delivery includes surrounding output,
 the notice highlights the matched bytes within it. Watch details show the
 configured rule.
+
+On iPhone, the Board's pending sandbox approval summary opens the owning
+conversation at its live approval. The live transcript groups the operation,
+its target and scope, and both decision buttons together. If the card exceeds
+the transcript viewport, the jump starts at the operation and the reader
+scrolls to the decision buttons. The composer yields
+while any request is pending and restores its draft once the session has no
+pending requests. Queued-message controls stay available while the editor is
+hidden. Stop remains available when the turn can be interrupted.
 
 Native Board and command-palette search combine session names with the hub's
 indexed transcript hits. Search starts with top-level sessions and includes
@@ -25,7 +36,8 @@ With subagents included, running and ended delegates appear under their
 top-level conversation when the hub provides ancestry.
 
 Opening a transcript result seeks its exact indexed item in the existing
-conversation. When the hub supports position reads, the conversation opens
+conversation. Selecting a Board result dismisses the search keyboard and
+keeps the query available in the Board. When the hub supports position reads, the conversation opens
 around that result with its surrounding messages, using the indexed message's
 position and verified body. Earlier and Later extend the visible history with
 adjacent messages at positions returned by the hub. Live restores the previous
@@ -37,11 +49,29 @@ Leaving the conversation or cancelling stops the seek. If the indexed
 location no longer exists, Find opens with the original query and explains
 the lookup failure without selecting another message.
 
+Find distinguishes the selected occurrence within a reply and keeps the
+selected passage in view when the reader closes Find. The original message
+keeps its reading actions, including Copy and expand for code blocks.
+When matched prose or a sent message is taller than the reading area, Find and
+indexed search anchor the matched words. The rest of a plain passage remains
+in reading order around the match.
+While Find or indexed history has the reading surface, the draft editor yields
+and the current session's Stop and waiting-message controls stay available
+when there is work to interrupt or a message to manage.
+
 Session activity describes the delegates, shell jobs and watches owned by a
 conversation. Native tool evidence links to recorded jobs and watches and
 lets the reader expand the original result after live state changes.
 Evidence for file changes shows the recorded tool receipt after the submitted
 source or diff.
+
+Agents, Jobs and Saved links in iPhone Session details have collection search.
+Agents search their subtree by name, identifier or parent. Jobs search the
+owning session by description, command or identifier. Saved links search by
+title and URL. Searches walk available activity pages and indicate when results
+may be incomplete. An active search keeps its loaded matches across
+reconnects and resyncs and continues paging after the collection refreshes.
+
 The primary navigation rail reduces each navigation summary to a
 compact title row whose Live rows and flat-layout session rows always carry
 their status second line; its title HoverCard exposes the summary's project,

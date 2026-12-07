@@ -1,3 +1,4 @@
+import EvenerCore
 import EvenerDesign
 import EvenerMarkdown
 import SwiftUI
@@ -7,6 +8,16 @@ import SwiftUI
 // are found by the block.
 
 extension AttributedString {
+    func marking(
+        _ match: TranscriptMatch, markdownSource: String? = nil, ground: Color = Theme.selection, ink: Color = Theme.ink
+    ) -> AttributedString? {
+        guard let range = match.inlineRange(in: self, markdownSource: markdownSource) else { return nil }
+        var marked = self
+        marked[range].swiftUI.backgroundColor = ground
+        marked[range].swiftUI.foregroundColor = ink
+        return marked
+    }
+
     /// The text with every occurrence of `words` set on `ground` in `ink`,
     /// compared as Find compares: ignoring case and accents.
     func marking(_ words: String, ground: Color = Theme.selection, ink: Color = Theme.ink) -> AttributedString {
@@ -24,6 +35,22 @@ extension AttributedString {
 }
 
 extension MarkdownRow {
+    /// An inline selection keeps the actual Markdown runs, including links.
+    func marking(_ match: TranscriptMatch) -> MarkdownRow? {
+        var row = self
+        switch content {
+        case .paragraph(let text):
+            guard let marked = text.marking(match) else { return nil }
+            row.content = .paragraph(marked)
+        case .heading(let level, let text):
+            guard let marked = text.marking(match) else { return nil }
+            row.content = .heading(level: level, marked)
+        default:
+            return nil
+        }
+        return row
+    }
+
     /// The row with `words` marked in its prose.
     func marking(_ words: String) -> MarkdownRow {
         var row = self

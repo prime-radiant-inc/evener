@@ -7,11 +7,13 @@ import SwiftUI
 /// Tapping a delegate pushes its transcript; a running one can be stopped.
 ///
 /// Absent until the first read has rows, so it never shows empty.
-struct OverviewAgents: View {
+struct OverviewAgents<SearchStatus: View>: View {
     let store: SessionActivityStore
+    let query: SessionObjectQuery
     /// Whether the session's hub can stop a delegate directly.
     let canStop: Bool
     let open: (String) -> Void
+    @ViewBuilder let searchStatus: (Bool) -> SearchStatus
 
     @State private var confirming: SubagentRow?
     /// Stops this sheet asked for whose answer has not come back.
@@ -23,16 +25,17 @@ struct OverviewAgents: View {
         let triage = store.presentation.root.map(DelegateTriage.init)
         let priority = triage?.priority ?? []
         let finished = triage?.finished ?? []
-        if !priority.isEmpty || !finished.isEmpty || store.delegates.hasMore {
+        let visible = query.isActive ? (priority + finished).filter(query.matches) : priority
+        if !visible.isEmpty || (!query.isActive && (!finished.isEmpty || store.delegates.hasMore)) {
             Section {
-                agentRows(priority)
-                if store.delegates.hasMore {
+                agentRows(visible)
+                if !query.isActive && store.delegates.hasMore {
                     MoreActivity(title: moreTitle, loading: store.delegates.read.loading) {
                         await store.loadMore(.delegates)
                     }
                     .accessibilityIdentifier("overview.more.agents")
                 }
-                if !finished.isEmpty {
+                if !query.isActive && !finished.isEmpty {
                     OverviewDisclosure(isExpanded: $finishedExpanded) {
                         Text("^[\(finished.count) finished agent](inflect: true)")
                     }
@@ -70,6 +73,7 @@ struct OverviewAgents: View {
                 problem.message
             }
         }
+        if query.isActive { searchStatus(!visible.isEmpty) }
     }
 
     private var moreTitle: LocalizedStringResource {

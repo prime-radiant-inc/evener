@@ -177,17 +177,25 @@ final class TranscriptTests: EvenerUITestCase {
         shot("transcript-opened")
 
         // Every kind of row is somewhere up the page.
-        scrollBack(to: "transcript.card")
+        scrollBack(to: "transcript.agentReport")
         shot("transcript-card")
-        scrollBack(to: "transcript.row.thought")
+        // A fast page fling can pass the single short thought between two viewports.
+        let transcript = waitFor("transcript")
+        for _ in 0..<48 {
+            if onScreen("transcript.row.thought") != nil { break }
+            let middle = transcript.coordinate(withNormalizedOffset: CGVector(dx: 0.4, dy: 0.32))
+            let lower = transcript.coordinate(withNormalizedOffset: CGVector(dx: 0.4, dy: 0.70))
+            middle.press(forDuration: 0.04, thenDragTo: lower, withVelocity: .slow, thenHoldForDuration: 0.12)
+        }
+        XCTAssertNotNil(onScreen("transcript.row.thought"))
         shot("transcript-thought")
         scrollBack(to: "transcript.row.user")
         scrollBack(to: "transcript.step")
     }
 
     func testWatchNoticeOpensItsDetailsAndSourceJob() {
-        launch("-demo", "-session", "working")
-        scrollToWatchAction("transcript.watch.progress").tap()
+        readBackFromLiveWatch()
+        visibleTranscriptAction("transcript.watch.progress", searchEarlier: true).tap()
         let detail = waitFor("overview.watch.detail")
         waitFor("overview.watch.summary")
         XCTAssertFalse(detail.descendants(matching: .any)["overview.watch.removed"].exists)
@@ -196,14 +204,25 @@ final class TranscriptTests: EvenerUITestCase {
         waitFor("overview.watch")
         tap("BackButton")
         tap("sheet.overview.done")
-        scrollToWatchAction("transcript.watch.sourceJob").tap()
+        visibleTranscriptAction("transcript.watch.sourceJob").tap()
         waitFor("jobLog.output")
         XCTAssertEqual(waitFor("jobLog.command").label, "go test ./internal/dispatch/... -race -count=5")
     }
 
-    func testWatchMatchShowsTheDeliveredOutputAndItsSeparateRule() {
+    private func readBackFromLiveWatch() {
         launch("-demo", "-session", "working")
-        let notice = scrollToWatchAction("transcript.watch.match")
+        // The live turn follows its arriving output until the reader scrolls back.
+        // Both notifications have arrived once the match is present.
+        waitFor("transcript.watch.match")
+        let transcript = waitFor("transcript")
+        let middle = transcript.coordinate(withNormalizedOffset: CGVector(dx: 0.4, dy: 0.5))
+        middle.press(forDuration: 0.05, thenDragTo: middle.withOffset(CGVector(dx: 0, dy: 90)),
+                     withVelocity: .slow, thenHoldForDuration: 0.1)
+    }
+
+    func testWatchMatchShowsTheDeliveredOutputAndItsSeparateRule() {
+        readBackFromLiveWatch()
+        let notice = visibleTranscriptAction("transcript.watch.match", searchEarlier: true)
         let match = waitFor("transcript.watch.matchedOutput")
         XCTAssertTrue(match.label.contains("--- FAIL: TestRetryBudget/endpoint_07 (0.00s)"))
         waitFor("transcript.watch.note")
@@ -212,24 +231,6 @@ final class TranscriptTests: EvenerUITestCase {
         let rule = waitFor("overview.watch.outputRule")
         XCTAssertTrue(rule.label.contains("WARNING: DATA RACE"))
         shot("watch-match-rule")
-    }
-
-    private func scrollToWatchAction(_ identifier: String) -> XCUIElement {
-        let transcript = waitFor("transcript")
-        let target = element(identifier)
-        for _ in 0..<12 {
-            let area = readableArea()
-            if target.exists, area.contains(CGPoint(x: target.frame.midX, y: target.frame.midY)), target.isHittable {
-                return target
-            }
-            let earlier = target.exists && target.frame.midY < area.minY
-            let upper = transcript.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.34))
-            let lower = transcript.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.68))
-            (earlier ? upper : lower).press(forDuration: 0.04, thenDragTo: earlier ? lower : upper,
-                                            withVelocity: .slow, thenHoldForDuration: 0.12)
-        }
-        XCTFail("Watch action never entered the reading area: \(identifier)")
-        return target
     }
 
     func testChatVerbosityShowsConversationRowsInTheLongSession() {
@@ -302,10 +303,14 @@ final class TranscriptTests: EvenerUITestCase {
         waitUntilGone(first("transcript.opened", in: thought))
     }
 
-    func testAMessageOffersCopyAndShare() {
+    func testAMessageOffersCopyAndShare() throws {
         openLongConversation()
-        // The agent's reply, held.
-        scrollBack(to: "transcript.row.assistant").press(forDuration: 1.2)
+        // Use the reply after the person's message. The earlier code block has
+        // its own Copy control and contributes elements to the assistant row query.
+        let message = scrollBack(to: "transcript.row.user")
+        let assistantRows = onScreen(NSPredicate(format: "identifier == %@", "transcript.row.assistant"))
+        let reply = try XCTUnwrap(assistantRows.first { $0.elementType == .staticText && $0.frame.minY >= message.frame.maxY })
+        reply.press(forDuration: 1.2)
         waitFor("transcript.menu.copy")
         waitFor("transcript.menu.share")
         shot("transcript-reply-menu")
@@ -313,7 +318,7 @@ final class TranscriptTests: EvenerUITestCase {
         waitUntilGone(element("transcript.menu.copy"))
 
         // The person's own message, held.
-        scrollBack(to: "transcript.row.user").press(forDuration: 1.2)
+        message.press(forDuration: 1.2)
         waitFor("transcript.menu.copy")
         shot("transcript-message-menu")
         tap("transcript.menu.copy")
@@ -749,8 +754,15 @@ final class TranscriptTests: EvenerUITestCase {
 
     func testFindStepsThroughTheMatches() {
         openLongConversation()
+        let draft = "Keep this draft"
+        type(draft, into: "dock.field")
+        dismissTranscriptKeyboard()
         tap("conversation.find")
         type("budget", into: "find.field")
+        XCTAssertFalse(element("dock.field").exists)
+        XCTAssertFalse(element("transcript.jumpToLatest").exists)
+        let focusedMatch = waitFor("find.passage")
+        waitUntil("the highlighted result is visible") { focusedMatch.isHittable }
         let count = waitFor("find.count")
         let first = count.label
         shot("transcript-find")
@@ -758,10 +770,123 @@ final class TranscriptTests: EvenerUITestCase {
         tap("find.next")
         let moved = NSPredicate(format: "label != %@", first)
         wait(for: [expectation(for: moved, evaluatedWith: count)], timeout: Self.patience)
+        let passage = waitFor("find.passage")
+        let matchedProse = (passage.elementType == .staticText ? passage : waitFor(passage.staticTexts.firstMatch)).label
         shot("transcript-find-next")
 
         tap("find.done")
         waitUntilGone(element("find.field"))
+        XCTAssertEqual(waitFor("dock.field").value as? String, draft)
+        let restoredProse = element("transcript").staticTexts.matching(
+            NSPredicate(format: "label == %@", matchedProse)).firstMatch
+        waitUntil("the passage stays in the viewport after closing Find") { restoredProse.isHittable }
+        shot("transcript-find-closed")
+    }
+
+    func testClosingFindRestoresTheCodeBlockAtTheMatchedPassage() {
+        openLongConversation()
+        tap("conversation.find")
+        type("last_replay", into: "find.field")
+        let passage = waitFor("find.passage")
+        waitUntil("the code match is in view") { passage.isHittable }
+        tap("find.done")
+        waitUntilGone(element("find.field"))
+        waitUntil("the same passage stays in view") { passage.isHittable }
+        let expand = visibleTranscriptAction("markdown.block.expand", searchEarlier: true)
+        shot("find-restored-code-controls", wholeScreen: true)
+        XCTAssertTrue(expand.isHittable)
+    }
+
+    func testFindRevealsALateParagraphMatchAtTheLargestTextSize() {
+        launch("-demo", "-session", "long",
+               "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL")
+        tap("conversation.find")
+        let field = waitFor("find.field")
+        typeFindQuery("exists", in: field, using: waitFor(app.keyboards.firstMatch))
+        tap("find.count")
+        waitFor(first("find.result.")).tap()
+        let passage = waitFor("find.passage")
+        let transcript = waitFor("transcript")
+        let closeFind = waitFor("find.done")
+        waitUntil("the match fits in the readable transcript") {
+            let frame = passage.frame
+            let header = self.element("conversation.heading")
+            let top = max(transcript.frame.minY, header.frame.maxY)
+            let findControls = field.frame.union(closeFind.frame)
+            return passage.isHittable && frame.minY >= top && frame.maxY <= transcript.frame.maxY
+                && !frame.intersects(findControls)
+        }
+        shot("find-paragraph-largest-text", wholeScreen: true)
+        closeFind.tap()
+        waitUntilGone(field)
+        let editor = waitFor("dock.field")
+        waitUntil("the exact match remains in view after closing Find") {
+            let frame = passage.frame
+            let header = self.element("conversation.heading")
+            return passage.isHittable && frame.minY >= max(header.frame.maxY, transcript.frame.minY)
+                && frame.maxY <= editor.frame.minY
+        }
+    }
+
+    func testFindRevealsALateMatchInAMultilineSentMessage() {
+        openLongConversation()
+        let needle = "Record the verification marker"
+        let lines = (1...16).map { "Check replay stage \($0)" } + [needle]
+        type(lines.joined(separator: "\n"), into: "dock.field")
+        tap("dock.send")
+        waitFor(element("transcript.row.user", holding: needle))
+        dismissTranscriptKeyboard()
+        tap("conversation.find")
+        let field = waitFor("find.field")
+        let keyboard = waitFor(app.keyboards.firstMatch)
+        typeFindQuery("marker", in: field, using: keyboard)
+        shot("multiline-find-arrival", wholeScreen: true)
+        let passage = waitFor("find.passage")
+        let controls = field.frame.union(waitFor("find.done").frame)
+        waitUntil("the late match is visible above the keyboard") {
+            let frame = passage.frame
+            return passage.isHittable && frame.minY >= self.element("conversation.heading").frame.maxY
+                && frame.maxY <= keyboard.frame.minY && !frame.intersects(controls)
+        }
+        tap("find.done")
+        waitFor("dock.field")
+        waitUntil("the sent message match stays in view") { passage.isHittable }
+    }
+
+    func testFindKeepsTheContinuationOfALongSentMessage() {
+        openLongConversation()
+        let lines = (1...14).map { "Check replay stage \($0) against the delivery log." }
+        let continuation = "Read the delivery summary before retrying."
+        let message = (lines.prefix(9) + ["Record the checkpoint", continuation] + lines.suffix(5)).joined(separator: "\n")
+        type(message, into: "dock.field")
+        tap("dock.send")
+        waitFor(element("transcript.row.user", holding: continuation))
+        dismissTranscriptKeyboard()
+        tap("conversation.find")
+        let field = waitFor("find.field")
+        typeFindQuery("checkpoint", in: field, using: waitFor(app.keyboards.firstMatch))
+        let passage = waitFor("find.passage")
+        let transcript = waitFor("transcript")
+        let following = transcript.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", continuation)).firstMatch
+        waitUntil("the sent continuation follows the selected passage") {
+            following.exists && following.frame.minY >= passage.frame.maxY - 1
+        }
+    }
+
+    private func typeFindQuery(_ query: String, in field: XCUIElement, using keyboard: XCUIElement) {
+        for character in query {
+            keyboard.keys[String(character)].tap()
+        }
+        waitUntil("Find has the typed query") { field.value as? String == query }
+    }
+
+    private func dismissTranscriptKeyboard() {
+        let keyboard = app.keyboards.firstMatch
+        guard keyboard.exists else { return }
+        let start = waitFor("transcript").coordinate(withNormalizedOffset: CGVector(dx: 0.45, dy: 0.25))
+        let end = keyboard.coordinate(withNormalizedOffset: CGVector(dx: 0.45, dy: 0.4))
+        start.press(forDuration: 0.05, thenDragTo: end, withVelocity: .slow, thenHoldForDuration: 0.1)
+        waitUntilGone(keyboard)
     }
 
     // MARK: A failed turn
@@ -780,7 +905,7 @@ final class TranscriptTests: EvenerUITestCase {
 
         retry.tap()
         waitUntilGone(retry)
-        waitFor("dock.approval")
+        waitFor("transcript.approval")
     }
 
     private func setTranscriptVerbosity(_ preset: String) {

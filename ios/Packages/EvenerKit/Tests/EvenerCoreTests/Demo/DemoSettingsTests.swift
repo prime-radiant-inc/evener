@@ -329,7 +329,9 @@ struct DemoSettingsTests {
         #expect(working.status.type == "active")
         h.clock.advance(by: .seconds(120))
         let asked = try await h.client.next(.evenerSandboxEscalationRequested) { $0.threadId == read.thread.id }
-        #expect(!asked.command.isEmpty)
+        #expect(asked.kind == "file_tool")
+        #expect(asked.tool == "edit_file")
+        #expect(!asked.deniedPath.isEmpty)
         #expect(try await h.client.rows("needs_you").first { $0.ref == ref }?.approvalPending == true)
     }
 }

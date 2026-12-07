@@ -39,7 +39,10 @@ final class ShellTests: EvenerUITestCase {
         waitFor(first("conversation.needsYou.")).tap()
         waitFor("dock.field")
         XCTAssertNotEqual(element("dock.field").value as? String, draft)
-        waitFor("conversation.previousWorked")
+        for id in ["switchSession", "newSession", "previousWorked", "nextUnseen"] {
+            let action = waitFor("conversation.\(id)")
+            XCTAssertTrue(action.isHittable)
+        }
         shot("conversation-session-shortcuts", wholeScreen: true)
         tap("conversation.previousWorked")
         waitUntil("the original draft returns") { self.element("dock.field").value as? String == draft }
@@ -60,12 +63,36 @@ final class ShellTests: EvenerUITestCase {
         waitUntil("the original draft returns") { self.element("dock.field").value as? String == draft }
     }
 
+    func testFindKeepsTheSessionIdentityAndSuspendsSessionNavigation() {
+        launch("-demo", "-session", "long")
+        waitFor("conversation.nextUnseen")
+        tap("conversation.find")
+        waitFor("find.field")
+        waitUntilGone(element("conversation.switchSession"))
+        XCTAssertFalse(element("conversation.nextUnseen").isHittable)
+        XCTAssertFalse(element("conversation.overview").isHittable)
+        XCTAssertFalse(element("conversation.actions").isHittable)
+        waitFor("conversation.title")
+        waitFor("conversation.project")
+        shot("conversation-focused-find", wholeScreen: true)
+
+        tap("find.done")
+        waitFor("conversation.nextUnseen")
+        tap("conversation.overview")
+        waitFor("sheet.overview")
+    }
+
     private func enterDraft(_ draft: String) {
         let field = waitFor("dock.field")
         field.tap()
-        waitFor(app.keyboards.firstMatch)
+        let keyboard = waitFor(app.keyboards.firstMatch)
         field.typeText(draft)
         XCTAssertEqual(field.value as? String, draft)
+        // The native bottom toolbar can be covered by the keyboard.
+        let start = waitFor("transcript").coordinate(withNormalizedOffset: CGVector(dx: 0.45, dy: 0.25))
+        let end = keyboard.coordinate(withNormalizedOffset: CGVector(dx: 0.45, dy: 0.4))
+        start.press(forDuration: 0.05, thenDragTo: end, withVelocity: .slow, thenHoldForDuration: 0.1)
+        waitUntilGone(keyboard)
     }
 
     func testOpeningASessionAndSendingALine() {
@@ -153,6 +180,6 @@ final class ShellTests: EvenerUITestCase {
         // The approval's session is the conversation now, and the banner
         // has gone with the tap.
         waitUntilGone(element("alert.banner"))
-        waitFor("dock.approval.allow")
+        waitFor("transcript.approval.allow")
     }
 }

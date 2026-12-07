@@ -85,7 +85,9 @@ extension DemoWorld {
                             raw: .object(["items": .array(roster), "count": .int(Int64(roster.count)), "total": .int(Int64(roster.count))]))
         addHistory(session, [DemoTurnScript(input: .user("""
         Add a per-endpoint retry budget to the dispatcher so one failing receiver can't use up all our retry \
-        capacity. Plan it as tasks, and use delegates for the survey and the load test.
+        capacity. The [delivery runbook](https://docs.harbor.example/delivery) explains the retry envelope.
+
+        Plan it as tasks, and use delegates for the survey and the load test.
         """), rounds: [
             DemoRound(thinking: "Survey first, then design the budget type, then wire it in and load test it.",
                       prose: "I'll plan this as five tasks and start a delegate on the survey.", tools: [
@@ -541,16 +543,17 @@ extension DemoWorld {
         ])])
     }
 
-    /// tidewater: a busy-hub approval for a command.
-    func addToolInstallApproval() {
+    /// tidewater: the reference file lives in a shared snapshot directory.
+    func addSnapshotFileApproval() {
         let session = addSession("Set up snapshot tests for the station list", in: DemoProjects.tidewater,
                                  minutesAgo: 6)
+        let target = "/Users/demo/src/shared-snapshots/tidewater/stations.json"
+        let content = #"["Ferry Terminal", "Harbor Point"]"#
         addHistory(session, [DemoTurnScript(input: .user("Set up snapshot tests for the station list."), rounds: [
-            DemoRound(prose: "Snapshot tests need the image diff tool installed on this machine.", tools: [DemoTool(
-                name: "shell", arguments: DemoToolArguments.shell("brew install tidekit-snapshot"),
-                intent: "Install the snapshot diff tool", output: "==> Installing tidekit-snapshot\n", exitCode: 0,
-                escalation: DemoEscalation(kind: "shell", command: "brew install tidekit-snapshot"))]),
-            DemoRound(prose: "The tool is in place; next I'll record reference images."),
+            DemoRound(prose: "The station reference belongs in the shared snapshots directory.", tools: [DemoTool(
+                name: "write_file", arguments: DemoToolArguments.writeFile(target, content: content),
+                intent: "Save the station list reference", output: "Wrote the station list reference.",
+                escalation: DemoEscalation(kind: "file_tool", deniedPath: target))]),
         ])])
     }
 
@@ -570,10 +573,10 @@ extension DemoWorld {
         ], ending: .failed(DemoFailure(
             title: "The model provider is overloaded", message: "meridian returned 529 Overloaded after 3 retries.",
             hint: "Retry in a few minutes.", provider: "meridian", status: 529)))])
-        // Retried, the agent gets as far as the machine's crontab, which is
+        // Retried, the agent gets as far as the deployment schedule, which is
         // outside the project: a session that starts needing the person
         // while they are looking at something else.
-        let removeCron = "crontab -l | grep -v orchard-nightly | crontab -"
+        let schedule = "/Users/demo/src/deployment/cron/orchard.conf"
         session.afterRetry = DemoTurnScript(input: .none, rounds: [
             DemoRound(prose: "Picking the move back up. Registering the nightly jobs with the queue first.", tools: [
                 DemoTools.edit("orchard/scheduler.py",
@@ -581,11 +584,11 @@ extension DemoWorld {
                                new: "        queue.enqueue(job.module, schedule=job.schedule)",
                                "Enqueue nightly jobs instead of running them inline"),
             ]),
-            DemoRound(prose: "The jobs are on the queue. The old cron entry has to go, or they would run twice; it lives in your crontab, outside this project, so the sandbox will ask you first.",
+            DemoRound(prose: "The jobs are on the queue. The old cron entry has to go, or they would run twice; it lives in the deployment schedule, outside this project, so the sandbox will ask you first.",
                       tools: [DemoTool(
-                        name: "shell", arguments: DemoToolArguments.shell(removeCron),
-                        intent: "Remove the old cron entry", output: "", exitCode: 0,
-                        escalation: DemoEscalation(kind: "shell", command: removeCron))]),
+                        name: "edit_file", arguments: DemoToolArguments.editFile(schedule, old: "0 2 * * * orchard-nightly", new: ""),
+                        intent: "Remove the old cron entry", output: "Removed the nightly entry.",
+                        escalation: DemoEscalation(kind: "file_tool", deniedPath: schedule))]),
             DemoRound(prose: "The nightly jobs now run from the queue, and the cron entry is gone."),
         ])
     }
@@ -999,7 +1002,15 @@ extension DemoWorld {
                 ```
                 """),
             ]),
-            DemoTurnScript(input: .user("Can you check whether the replay worker respects the retry budget too?"), rounds: [
+            DemoTurnScript(input: .user("""
+                Can you check whether the replay worker respects the retry budget too?
+
+                Use https://docs.harbor.example/replay as the runbook.
+                Check the oldest pending delivery.
+                Check the retry budget for that endpoint.
+                Compare it with a healthy endpoint.
+                Capture the replay envelope metadata.
+                """), rounds: [
                 DemoRound(prose: "I'll hand the audit to a delegate and look at the replay metrics meanwhile.", tools: [
                     DemoTools.delegate("replay-budget-audit", prompt: auditTask, id: auditID, child: audit.id,
                                        "Audit the replay worker's budget use"),
@@ -1022,12 +1033,31 @@ extension DemoWorld {
                 This query finds endpoints that received bulk replays last week:
 
                 ```sql
-                SELECT endpoint_id, count(*) AS replays
-                FROM deliveries
-                WHERE source = 'replay' AND created_at > now() - interval '7 days'
-                GROUP BY endpoint_id
-                HAVING count(*) > 100
-                ORDER BY replays DESC;
+                WITH recent_replays AS (
+                    SELECT endpoint_id,
+                           created_at
+                    FROM deliveries
+                    WHERE source = 'replay'
+                      AND created_at > now() - interval '7 days'
+                ),
+                busy_endpoints AS (
+                    SELECT endpoint_id,
+                           count(*) AS replays
+                    FROM recent_replays
+                    GROUP BY endpoint_id
+                    HAVING count(*) > 100
+                )
+                SELECT recent.endpoint_id,
+                       busy.replays,
+                       min(recent.created_at) AS first_replay,
+                       max(recent.created_at) AS last_replay
+                FROM recent_replays AS recent
+                JOIN busy_endpoints AS busy
+                  ON busy.endpoint_id = recent.endpoint_id
+                GROUP BY recent.endpoint_id,
+                         busy.replays
+                ORDER BY busy.replays DESC,
+                         recent.endpoint_id;
                 ```
 
                 I suggest replays share the endpoint's budget, with a separate cap for bulk replays:
@@ -1038,6 +1068,15 @@ extension DemoWorld {
                   window: 10m
                   bulk_replay_cap: 200
                 ```
+
+                The replay worker should reserve capacity before it fetches the next batch, rather than after it has \
+                already loaded the payloads into memory. A reservation is local to an endpoint and expires when the \
+                scheduler releases the batch. An endpoint with spare capacity can keep moving while another one cools \
+                down. The dispatch ledger reconciliation records the remaining budget as each reservation settles. \
+                Keep the live delivery and replay counters separate in the ledger so a replay backlog cannot mask a \
+                rising failure rate for new webhook traffic. The recovery audit closes the loop by comparing settled \
+                reservations with delivered requests before the next rollout. If the totals disagree, we can pause replay \
+                for the affected endpoint and inspect its most recent reservations without stopping normal delivery.
 
                 Want me to make that change in this branch?
                 """),

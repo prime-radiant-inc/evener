@@ -4,11 +4,19 @@ The native iOS client for an Evener hub, written in Swift and SwiftUI. It
 speaks AppWire to the hub directly. There is no web view.
 
 On the Board, tap a section count under the hub name to jump to its sessions.
-In a conversation, the actions menu opens another waiting decision, returns
-to a recently opened session on this hub, or starts a new session. Switching
-keeps each session's draft and reading position. In a wide layout, opening a
-hub restores the most recently opened session when it is still available;
-otherwise the detail column asks you to choose from the Board. The Board stays
+In a conversation, the title has room to wrap above the transcript. The header
+shows the project when known, or the parent conversation for a delegate.
+In the native toolbar, **Sessions** opens the Board or switches to recent and
+needs-you conversations. **Previous worked** and **Next unseen** open their
+destinations directly when available. **New session** opens the launcher.
+These controls share the bottom toolbar on a phone with horizontal bars.
+When Duo uses its vertical rail, it combines them with the top toolbar.
+When the keyboard covers the bottom toolbar, swipe the transcript down to
+bring the controls back. Find hides session navigation and secondary toolbar
+actions while you search. Switching keeps each session's draft and reading
+position. In a wide layout, opening a hub restores the most recently opened
+session when it is still available. Otherwise the detail column asks you to
+choose from the Board. The Board stays
 available, and unread replies are not opened or marked read automatically.
 
 A waiting question shows its formatted prompt, answer choices and any reason
@@ -29,14 +37,12 @@ change how much room reading and browsing use. These appearance choices stay
 on the phone across launches and hub changes. **Settings → Transcript
 verbosity** changes this iPhone’s override immediately and edits the hub's
 mobile and desktop defaults, including custom reasoning, tool and diagnostic
-visibility. **New session** opens the launcher directly. **Sessions** opens
-the Board or switches to recent and needs-you conversations. The nearby arrows return to the previous worked
-session or continue to the next unseen session when available. Settings and
-Session details use Close to dismiss the sheet. Chat keeps user and assistant messages and authored
+visibility. Settings and Session details use Close to dismiss the sheet.
+Chat keeps user and assistant messages and authored
 steering visible. Chat hides timing, token count and cost rows while keeping
 those preferences for other presets. In Chat, the conversation dock shows the
-latest turn's failure details and offers Retry when eligible, alongside the
-existing questions and approvals.
+latest turn's failure details and offers Retry when eligible. Pending approvals
+and their recorded decisions remain visible in the transcript in Chat.
 **Settings → Keyboard shortcuts** edits the paired hub's
 shared bindings and the hardware keyboard's Return behavior on this phone.
 With the default bindings, press **⌘K** to switch sessions, browse the current
@@ -86,9 +92,12 @@ A session link opens its conversation. Bare canonical job, delegate and watch
 IDs are also tappable. File references resolve against the source session’s
 working directory, artifacts or scratch directory and open in the file reader.
 
-An approval card on the Board previews the blocked tool while its session loads.
-**Allow** and **Deny** appear with the live request and apply to the tool and
-target shown. If another request replaces it, that request needs its own decision.
+An approval row on the Board opens the pending decision in its conversation.
+Pending sandbox requests appear in the transcript with the operation, target,
+scope and decision buttons together. The composer and keyboard give way while
+a request is pending. Stop is available when the turn can be interrupted.
+Each request needs its own decision. After the last one clears, the composer
+returns with its unsent draft.
 
 Hold a Board row or open **Session settings** from the conversation menu to
 rename a session, pin it into a named section, or shut it down. Local
@@ -170,12 +179,12 @@ returns to the folder, search results or message you opened it from.
 
 Open **Find** (⌘F with a keyboard) and type to search downloaded text. Tap the
 result count beside the query to search the whole conversation, including older
-pages, thoughts and collapsed tool output. Each occurrence has its own location,
-even when several occur in one long result. Matches inside a recorded agent
-receipt show the field and matching value. Offline, Previous and Next cycle
-through downloaded matches. Find marks results as partial when more history
-or item text remains on the hub. The open results list searches the rest when
-the connection returns.
+pages, thoughts and collapsed tool output. Find distinguishes repeated
+occurrences and keeps the selected passage in view when you close it. Matches
+inside a recorded agent receipt show the field and matching value. Offline,
+Previous and Next cycle through downloaded matches. Find marks results as
+partial when more history or item text remains on the hub. The open results
+list searches the rest when the connection returns.
 To quote part of a message, touch and hold it, choose **Select text…**, select
 the passage, then tap **Quote in reply**. Evener appends it to that conversation’s
 draft. For a full block, choose **Quote in reply** directly from the message menu.
@@ -199,6 +208,10 @@ Three or more consecutive tool calls in a settled run share a summary.
 Show and Hide expand the summary in place. Tool titles, targets and previews
 start at the conversation margin. Failed calls stay visible when the run is
 collapsed. Full verbosity opens the run and shows short previews inline.
+
+Routine updates and successful reports show the agent and one line of its finding.
+Tap that row to open the child transcript. The document button expands the full
+report in place. Warnings, failures and reports with concerns retain their detail.
 
 A recorded job list preserves the order and status returned by the tool.
 Tap a shell job to read its log or an agent to read its transcript. Watch
@@ -390,7 +403,7 @@ carries an identifier: a dotted path, area first, in lower camel case.
 | `board.jump.needsYou`, `.working`, `.recent`, `.projects`, `board.jump.menu` | Section shortcuts, grouped into a menu when space is tight |
 | `board.section.projects`, `board.section.pin.<id>`, `board.project.<key>` | Projects, a pinned section, and a project's row |
 | `board.projectLaunch.<key>`, `board.project.archive`, `board.archive.bucket`, `board.archive.row.<ref>`, `board.archive.more` | Project launch and inline archive controls |
-| `board.card.<ref>`, `board.card.questionSummary`, `.allow`, `.deny`, `.retry` | A Needs-you card and its buttons; `board.deck.empty` is the line when there are none |
+| `board.card.<ref>`, `board.card.questionSummary`, `board.card.approvalSummary`, `board.card.retry` | A Needs-you card, its session summary or its Retry action; `board.deck.empty` is the line when there are none |
 | `board.rowAction.archive`, `board.rowAction.markRead` | A row's swipe and context-menu actions |
 | `board.search.results`, `board.search.row.<ref>`, `board.search.note` | Search results |
 | `board.invitation`, `board.invitation.newSession`, `board.note` | An empty hub's invitation; the line when the first read cannot land |
@@ -403,12 +416,13 @@ carries an identifier: a dotted path, area first, in lower camel case.
 | `transcript.card`, `transcript.image`, `transcript.seen`, `transcript.retry` | A delegate's, job's or watch's card; an image; the seen divider; Retry on a failure cap, in the dock in Chat |
 | `transcript.agentReport`, `transcript.agent.<target>`, `transcript.listAgent.<target>`, `evidence.agent.<target>` | A delegate’s full report, its tool step, and individual child transcripts in a recorded list or its details |
 | `transcript.pending`, `transcript.moreQueued` | A message waiting to reach the agent; the count of queued ones not shown |
-| `transcript.jumpToLatest`, `transcript.newBelow` | The control that leads back to the live end, and the same control once something arrived there |
+| `transcript.jumpToLatest`, `transcript.newBelow`, `transcript.jumpToApproval` | Return to the live end or jump directly to a pending approval from history |
 | `transcript.loading`, `transcript.unavailable` | What stands in for a transcript that is slow to load, or cannot be |
 | `imageViewer`, `imageViewer.done` | An image opened to the full screen |
 | `conversation.overview`, `conversation.find`, `conversation.actions`, `conversation.archive`, `conversation.manage` | Conversation tools and session actions |
 | `conversation.agentIdentity`, `conversation.identity.name`, `conversation.identity.parent`, `conversation.identity.close` | Child transcript title and its identity sheet |
 | `conversation.switchSession`, `conversation.newSession`, `conversation.previousWorked`, `conversation.nextUnseen` | Session switcher, launch entry, and direct shortcuts |
+| `conversation.heading`, `conversation.title`, `conversation.project`, `conversation.parent` | Transcript header, session title, and project or parent |
 | `board.rowAction.manage`, `session.settings.<command>`, `manage.close` | Shared session settings and commands |
 | `conversation.recent.<ref>`, `conversation.needsYou.<ref>` | Shortcuts to a previously opened session or a waiting decision |
 | `conversation.empty`, `conversation.landing.reply`, `.review`, `.resume`, `.newSession` | The unselected conversation column and its suggested action |
@@ -418,11 +432,11 @@ carries an identifier: a dotted path, area first, in lower camel case.
 | `dock.add`, `dock.add.photos`, `.camera`, `.files`, `.paste`; `dock.attachments`, `dock.attachment`, `dock.attachment.remove` | The "+" menu; the draft's attachment chips |
 | `dock.facts` | The liveness line |
 | `dock.waiting`, `dock.waiting.row`, `dock.waiting.steerNow`, `.sendNow`, `.edit`, `.remove`, `.discard`, `.more` | Messages waiting to reach the agent, and their actions |
-| `dock.approval`, `dock.approval.allow`, `dock.approval.deny` | The approval dock |
+| `transcript.approval`, `transcript.approval.details`, `transcript.approval.allow`, `transcript.approval.deny` | The current sandbox request, its scope and its decision buttons |
 | `dock.acp.permission`, `dock.acp.permission.option.<id>` | A harness permission choice the session waits on, and one button per offered option |
 | `dock.harness.reconnect`, `dock.harness.resume` | The bar a saved harness resumes from, and its Resume button |
 | `dock.harness.failure` | The explanation a failed harness generation leaves in place of the composer |
-| `dock.decisions` | Allow and Deny, and a question's Send, which stay in sight below the part of the dock that scrolls |
+| `dock.decisions` | The options for a harness permission choice and the Send action for a pending question |
 | `dock.question`, `dock.question.text`, `dock.question.option.<n>`, `.other`, `.otherField`, `.previous`, `.next`, `.count`, `.continue`, `.send` | The question dock |
 | `dock.next` | "Next: <session>" after something is resolved |
 | `sheet.overview`, `sheet.overview.done`, `overview.directory.<section>` | Session details and its category destinations |

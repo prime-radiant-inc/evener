@@ -287,9 +287,7 @@ extension DemoWorld {
 
     // MARK: Approvals
 
-    /// server/appwire_turn_handlers.go:104-106 and
-    /// agent/session_escalation.go:260-262: the decision unblocks the call,
-    /// and every subscriber hears the escalation leave the pending set.
+    /// The accepted decision becomes history before the waiting call resumes.
     func escalationResolve(_ params: SandboxEscalationResolveParams) throws -> EmptyResponse {
         let session = try session(ref: params.ref, threadID: params.threadId)
         guard let index = session.escalations.firstIndex(where: { $0.escalationId == params.escalationId }) else {
@@ -298,10 +296,23 @@ extension DemoWorld {
                 message: "sandbox escalation \"\(params.escalationId)\" is not pending (unknown or already resolved)",
                 data: ErrorData(evenerErrorInfo: .conflict))
         }
-        session.escalations.remove(at: index)
+        let request = session.escalations.remove(at: index)
+        let text = params.approve
+            ? "Allowed \(request.tool) to access \(request.deniedPath)"
+            : "Denied \(request.tool) access to \(request.deniedPath)"
+        let decision = ThreadItem(
+            type: DemoValue.systemMessage, text: text, description: "Approval", status: DemoValue.completed,
+            raw: .object(["approvalDecision": .object([
+                "escalationId": .string(request.escalationId),
+                "approved": .bool(params.approve),
+                "tool": .string(request.tool),
+                "kind": .string(request.kind),
+                "deniedPath": .string(request.deniedPath),
+            ])]), eventKind: .approvalDecision)
+        emitTurn(session, items: recordEntry(session, [decision], prefix: "item_approval_decision", at: nowMs))
         emit(.evenerSandboxEscalationResolved, SandboxEscalationResolved(
             threadId: session.id, ref: session.ref, escalationId: params.escalationId), toSubscribersOf: session.id)
-        resumeAfterEscalation(session, approved: params.approve)
+        settlePlaybackApproval(session, escalationID: request.escalationId, approved: params.approve)
         return EmptyResponse()
     }
 

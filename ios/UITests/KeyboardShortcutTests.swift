@@ -3,15 +3,32 @@ import XCTest
 final class KeyboardShortcutTests: EvenerUITestCase {
     func testASelectedSkillStaysInlineAndCanBeDeletedAsOnePiece() {
         launch("-demo", "idle", "-session", "working")
+        let add = waitFor("dock.add")
+        XCTAssertGreaterThanOrEqual(add.frame.width, 44)
+        XCTAssertGreaterThanOrEqual(add.frame.height, 44)
+        add.tap()
+        waitFor("dock.add.photos")
+        shot("composer-add-menu")
+        app.windows.firstMatch.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.25)).tap()
         let draft = waitFor("dock.field")
         draft.tap()
-        waitFor(app.keyboards.firstMatch)
+        let keyboard = waitFor(app.keyboards.firstMatch)
         draft.typeText("keep /")
         waitUntil("the draft contains the exact input before completion") {
             draft.value as? String == "keep /"
         }
         let results = waitFor("completion.results")
-        XCTAssertGreaterThanOrEqual(results.frame.height, 132)
+        let visibleBottom = min(keyboard.frame.minY, app.frame.maxY)
+        XCTAssertLessThanOrEqual(draft.frame.maxY, visibleBottom)
+        XCTAssertLessThanOrEqual(waitFor("dock.send").frame.maxY, visibleBottom)
+        for identifier in ["completion.skill.test-plan", "completion.skill.review-plan", "completion.command.review:changes"] {
+            let option = waitFor(identifier)
+            XCTAssertTrue(option.isHittable)
+            XCTAssertGreaterThanOrEqual(option.frame.height, 44)
+            XCTAssertGreaterThanOrEqual(option.frame.minY, results.frame.minY)
+            XCTAssertLessThanOrEqual(option.frame.maxY, results.frame.maxY)
+            XCTAssertLessThanOrEqual(option.frame.maxY, visibleBottom)
+        }
         shot("composer-completions")
         draft.typeText("test")
         tap("completion.skill.test-plan")
@@ -55,7 +72,9 @@ final class KeyboardShortcutTests: EvenerUITestCase {
         XCTAssertFalse(element("find.field").exists)
         draft.typeKey("g", modifierFlags: .command)
         waitFor("find.field")
-        XCTAssertEqual(draft.value as? String, "Keep my place.")
+        XCTAssertFalse(draft.exists)
+        tap("find.done")
+        XCTAssertEqual(waitFor("dock.field").value as? String, "Keep my place.")
     }
 
     func testFindStaysInItsConversationWhileSettingsOwnsTheKeyboard() {

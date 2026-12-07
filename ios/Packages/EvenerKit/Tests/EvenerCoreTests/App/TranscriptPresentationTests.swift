@@ -163,6 +163,41 @@ struct TranscriptPresentationTests {
         let match = try #require(presentation.find?.currentBlockID)
         #expect(scope.thread.model?.olderCursor != before)
         #expect(presentation.blocks.contains { $0.id == match && $0.searchText.contains("cmd/harbor") })
+
+        let passage = try #require(presentation.find?.selected)
+        presentation.leftEnd()
+        presentation.settled(on: passage.anchor)
+        presentation.endFind()
+        #expect(presentation.startBlockID == passage.anchor)
+        #expect(scope.transcript.readingBlock == passage.id.block)
+    }
+
+    @Test func closingFindKeepsTheSelectedPassageInALongUserMessage() async throws {
+        let (harness, scope) = try await longConversation()
+        let presentation = scope.presentation
+        let needle = "Keep the final paragraph in view"
+        let message = String(repeating: "Earlier context for this request.\n\n", count: 80) + needle
+        try scope.composer.setText(message)
+        try scope.composer.send()
+        try await harness.advancing(until: "the recorded user message is arranged") {
+            scope.transcript.pending.shown.isEmpty && presentation.blocks.contains { block in
+                guard case .row(let row, _) = block.content, case .user = row.content else { return false }
+                return block.searchText == message
+            }
+        }
+
+        presentation.beginFind()
+        presentation.setFindQuery(needle, near: nil)
+        let passage = try #require(presentation.find?.selected)
+        let block = try #require(presentation.blocks.first { $0.id == passage.id.block })
+        #expect(block.searchText == message)
+        presentation.leftEnd()
+        presentation.settled(on: passage.anchor)
+        presentation.endFind()
+
+        #expect(presentation.startBlockID == passage.anchor)
+        #expect(presentation.readingPassage == passage)
+        #expect(scope.transcript.readingBlock == block.id)
     }
 
     @Test func indexedSearchFollowsEveryPageToTheExactItemAndHydratesOnlyItsBody() async throws {
@@ -197,7 +232,7 @@ struct TranscriptPresentationTests {
         let block = try #require(presentation.blocks.first { $0.id == presentation.boardHitAnchor })
         #expect(block.position == position)
         #expect(block.searchText == body.text)
-        let passage = try #require(presentation.boardHitPassage)
+        let passage = try #require(presentation.readingPassage)
         #expect(passage.matched == "indexed message")
         #expect(presentation.startBlockID == passage.anchor)
         #expect(!presentation.isSeekingBoardHit)
@@ -236,7 +271,8 @@ struct TranscriptPresentationTests {
         let canonicalAnchor = scope.transcript.readingAnchor
         let body = Kit.item("target", 2)
         let hit = SearchHit(transcriptKey: body.transcriptKey, position: try #require(body.position))
-        presentation.revealBoardHit(hit, query: "entry 2")
+        let query = "entry 2"
+        presentation.revealBoardHit(hit, query: query)
         let method = WireMethod.evenerThreadHistoryTurnsList.name
         let positioned = try #require(await wire.next(method))
         let request = try positioned.params(as: ThreadTurnsListParams.self)
@@ -246,6 +282,9 @@ struct TranscriptPresentationTests {
         wire.reply(positioned, Kit.page([Kit.turn("preceding", 2, [preceding])], nextCursor: "window-older"))
         try await answerIndexedItem(body, on: wire)
         try await settled("the exact positioned result is displayed") { presentation.boardHitAnchor != nil }
+        let passage = try #require(presentation.readingPassage)
+        #expect(passage.matched == query)
+        #expect(presentation.boardHitScrollID == passage.anchor)
         #expect(presentation.showingLocatedHistory)
         #expect(presentation.blocks.contains { $0.position == hit.position })
         #expect(presentation.blocks.contains { $0.position == preceding.position })
@@ -596,8 +635,12 @@ struct TranscriptPresentationTests {
         presentation.setFindQuery(needle, near: thought.id)
         #expect(presentation.find?.currentBlockID == thought.id)
         #expect(presentation.blocks.first { $0.id == thought.id }?.searchText == needle)
+        let passage = try #require(presentation.find?.selected)
+        presentation.leftEnd()
+        presentation.settled(on: passage.anchor)
         presentation.endFind()
         #expect(presentation.blocks.first { $0.id == thought.id }?.searchText.isEmpty == true)
+        #expect(presentation.readingPassage == nil)
     }
 
     @Test func thePlaceThePersonSettledOnIsRememberedAndTheEndForgetsIt() async throws {

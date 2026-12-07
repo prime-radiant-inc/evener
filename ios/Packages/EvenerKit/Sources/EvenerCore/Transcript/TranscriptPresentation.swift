@@ -45,8 +45,8 @@ public final class TranscriptPresentation {
     public private(set) var find: TranscriptFind?
     public private(set) var resultReveals = 0
     public private(set) var boardHitAnchor: String?
-    public private(set) var boardHitPassage: TranscriptMatch?
-    public var boardHitScrollID: String? { boardHitPassage?.anchor ?? boardHitAnchor }
+    public private(set) var readingPassage: TranscriptMatch?
+    public var boardHitScrollID: String? { readingPassage?.anchor ?? boardHitAnchor }
     public private(set) var boardHitReveals = 0
     public private(set) var boardHitUnavailable = false
     public var isSeekingBoardHit: Bool { boardHit != nil }
@@ -163,8 +163,10 @@ public final class TranscriptPresentation {
     /// transcript saved, else the first block of the row it saved, else the first reply they have not seen
     /// when the transcript says to open there.
     public var startBlockID: String? {
-        if let selected = find?.selected, place == selected.id.block { return selected.anchor }
-        if let passage = boardHitPassage, place == passage.id.block { return passage.anchor }
+        if let passage = find?.selected ?? readingPassage, place == passage.id.block,
+           blocks.contains(where: { $0.id == passage.id.block }) {
+            return passage.anchor
+        }
         if let place, blocks.contains(where: { $0.id == place }) { return place }
         if let key = transcript.readingAnchor {
             let saved = transcript.readingBlock
@@ -181,6 +183,7 @@ public final class TranscriptPresentation {
     public func reachedEnd() {
         guard !showingLocatedHistory else { return }
         place = nil
+        readingPassage = nil
         transcript.readingAnchor = nil
         endWhenLeft = nil
         if !isFollowing { isFollowing = true }
@@ -197,13 +200,13 @@ public final class TranscriptPresentation {
     /// The person stopped scrolling with this block at the top, away from
     /// the live end. The place is saved, so it outlives the session's scope.
     public func settled(on blockID: String) {
-        if let selected = find?.selected ?? boardHitPassage,
-           blockID == selected.anchor || blockID == selected.anchor + "-after" {
+        if let selected = find?.selected ?? readingPassage, selected.containsAnchor(blockID) {
             settled(on: selected.id.block)
             return
         }
         guard let index = blocks.firstIndex(where: { $0.id == blockID }) else { return }
         place = blockID
+        if readingPassage?.id.block != blockID { readingPassage = nil }
         guard !showingLocatedHistory else { return }
         // A block no row stands behind is saved as the row above it.
         if let above = blocks[...index].last(where: { $0.rowKey != nil }) {
@@ -216,7 +219,8 @@ public final class TranscriptPresentation {
     /// Opens Find with no words yet.
     public func beginFind() {
         cancelBoardHit()
-        boardHitPassage = nil
+        boardHitAnchor = nil
+        readingPassage = nil
         if find == nil { find = TranscriptFind(query: "", results: [], current: nil) }
     }
 
@@ -227,10 +231,10 @@ public final class TranscriptPresentation {
         locatedHistoryAttempt = nil
         boardHitDiagnostic = ""
         boardHitAnchor = nil
-        boardHitPassage = nil
+        readingPassage = nil
         boardHit = hit
         boardHitQuery = query
-        if find != nil { endFind() }
+        if find != nil { endFind(keepingPassage: false) }
         arrange()
     }
 
@@ -276,18 +280,14 @@ public final class TranscriptPresentation {
             $0.rowKey == hit.transcriptKey || (source?.position != nil && $0.position == source?.position)
         }
         let match = terms.lazy.filter { !$0.isEmpty }.compactMap { term in
-            candidates.first { $0.searchText.localizedCaseInsensitiveContains(term) }.map { ($0, term) }
+            candidates.lazy.compactMap { TranscriptMatch.occurrences(of: term, in: $0).first }.first
         }.first
-        if let block = match?.0 ?? candidates.first {
+        if let blockID = match?.id.block ?? candidates.first?.id {
             cancelBoardHit()
             leftEnd()
-            settled(on: block.id)
-            boardHitAnchor = block.id
-            if let (_, term) = match, block.searchText.count > 480 {
-                boardHitPassage = TranscriptMatch.occurrences(of: term, in: block).first
-            } else {
-                boardHitPassage = nil
-            }
+            settled(on: blockID)
+            boardHitAnchor = blockID
+            readingPassage = match
             boardHitReveals += 1
             return
         }
@@ -427,7 +427,7 @@ public final class TranscriptPresentation {
         locatedHistoryFailed = false
         locatedHistory = nil
         boardHitAnchor = nil
-        boardHitPassage = nil
+        readingPassage = nil
         if let liveReadingPlace {
             place = liveReadingPlace.block
             isFollowing = liveReadingPlace.following
@@ -565,6 +565,12 @@ public final class TranscriptPresentation {
     /// the person is reading, else the last one before it.
     public func setFindQuery(_ query: String, near blockID: String?, selectsMatch: Bool = true) {
         guard find != nil else { return }
+        let selected = find?.selected
+        let near = if let blockID, let selected, selected.containsAnchor(blockID) {
+            selected.id.block
+        } else {
+            blockID
+        }
         boardHitUnavailable = false
         stopSearchingEarlier()
         searchFailed = false
@@ -575,7 +581,7 @@ public final class TranscriptPresentation {
         var current: Int?
         if selectsMatch, !matches.isEmpty {
             current = matches.count - 1
-            if let blockID, let from = blocks.firstIndex(where: { $0.id == blockID }) {
+            if let near, let from = blocks.firstIndex(where: { $0.id == near }) {
                 let later = Set(blocks[from...].map(\.id))
                 current = matches.firstIndex(where: { later.contains($0.id.block) }) ?? current
             }
@@ -604,7 +610,18 @@ public final class TranscriptPresentation {
     }
 
     /// Closes Find.
-    public func endFind() {
+    public func endFind(keepingPassage: Bool = true) {
+        if keepingPassage, let selected = find?.selected, place == selected.id.block,
+           let block = blocks.first(where: { $0.id == selected.id.block }) {
+            switch block.content {
+            case .prose:
+                readingPassage = selected
+            case .row(let row, _):
+                if case .user = row.content { readingPassage = selected }
+            default:
+                break
+            }
+        }
         stopSearchingEarlier()
         boardHitUnavailable = false
         find = nil
