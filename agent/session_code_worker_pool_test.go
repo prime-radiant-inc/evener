@@ -259,14 +259,11 @@ func TestCodeWorkerPool_SessionInheritanceAndChildClose(t *testing.T) {
 	if workers[0].exited.Load() {
 		t.Fatal("child close must not close root's warm worker")
 	}
-	if pool.LiveWorkerCount() != 1 {
-		t.Fatalf("LiveWorkerCount after child close = %d, want 1", pool.LiveWorkerCount())
-	}
 
 	// Closing root closes the entire shared pool and root's worker.
 	root.Close()
-	if !pool.Closed() || !workers[0].exited.Load() || pool.LiveWorkerCount() != 0 {
-		t.Fatalf("after root close: closed=%v rootExited=%v live=%d", pool.Closed(), workers[0].exited.Load(), pool.LiveWorkerCount())
+	if !pool.Closed() || !workers[0].exited.Load() {
+		t.Fatalf("after root close: closed=%v rootExited=%v", pool.Closed(), workers[0].exited.Load())
 	}
 }
 

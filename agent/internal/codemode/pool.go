@@ -98,12 +98,6 @@ type PoolConfig struct {
 	Clock clock.Clock
 }
 
-// NewWorkerSpawnFn builds a SpawnFn that wraps [exePath, "_code-worker"] with
-// wrapper (which may be nil for unconfined host parity) and launches it via exec.
-func NewWorkerSpawnFn(exec execenv.PipeArgvExecutor, wrapper *sandbox.CodeWorkerWrapper, exePath string, env []string) func(ctx context.Context) (*execenv.PipeHandle, error) {
-	return NewWorkerCommandSpawnFn(exec, wrapper, []string{exePath, "_code-worker"}, env)
-}
-
 // NewWorkerCommandSpawnFn builds a SpawnFn that wraps an explicit worker argv
 // slice with wrapper (which may be nil for unconfined host parity) and launches
 // it via exec.
@@ -463,23 +457,10 @@ func (p *WorkerPool) returnUnleasedWorker(sessionID string, w *workerEntry) {
 	p.mu.Unlock()
 }
 
-// ReserveDescendantSlot atomically reserves worker headroom before spawning a
-// child delegate that carries run_code. It returns an idempotent release
-// closure and ok=true when active + in-flight + reserved slots remain below
-// MaxLiveWorkers (evicting an oldest idle worker if needed to maintain
-// headroom).
-func (p *WorkerPool) ReserveDescendantSlot() (release func(), ok bool) {
-	return p.reserveDescendantSlot("")
-}
-
 // ReserveDescendantSlotFor atomically reserves worker headroom specifically
 // for descendant sessionID. While held, cold Acquire calls for other sessions
 // cannot consume the reserved slot, while sessionID itself can Acquire cleanly.
 func (p *WorkerPool) ReserveDescendantSlotFor(sessionID string) (release func(), ok bool) {
-	return p.reserveDescendantSlot(sessionID)
-}
-
-func (p *WorkerPool) reserveDescendantSlot(sessionID string) (release func(), ok bool) {
 	p.mu.Lock()
 	if p.closed {
 		p.mu.Unlock()
@@ -622,11 +603,6 @@ func (p *WorkerPool) LiveWorkerCount() int {
 	return len(p.workers)
 }
 
-// ActiveCPUCount returns the number of currently held CPU permits.
-func (p *WorkerPool) ActiveCPUCount() int {
-	return len(p.cpuSem)
-}
-
 func (p *WorkerPool) acquireCPUPermit(ctx context.Context) error {
 	if ctx == nil {
 		ctx = context.Background()
@@ -734,7 +710,7 @@ func (p *WorkerPool) onIdleTimer(gen uint64) {
 	p.mu.Unlock()
 
 	for _, w := range expired {
-		p.reapWorker(w, true)
+		go p.reapWorker(w, true)
 	}
 }
 

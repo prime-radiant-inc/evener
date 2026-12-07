@@ -27,8 +27,8 @@ func TestCompileCellRejectsReservedRuntimeGlobals(t *testing.T) {
 
 	for _, tc := range rejected {
 		t.Run(tc.name, func(t *testing.T) {
-			if _, err := codeworker.CompileCell(tc.code); err == nil {
-				t.Fatalf("CompileCell(%q) succeeded, want error rejecting reserved global binding", tc.code)
+			if _, _, err := codeworker.CompileCellMapped(tc.code); err == nil {
+				t.Fatalf("CompileCellMapped(%q) succeeded, want error rejecting reserved global binding", tc.code)
 			}
 		})
 	}
@@ -47,8 +47,8 @@ func TestCompileCellRejectsReservedRuntimeGlobals(t *testing.T) {
 
 	for _, tc := range allowed {
 		t.Run(tc.name, func(t *testing.T) {
-			if _, err := codeworker.CompileCell(tc.code); err != nil {
-				t.Fatalf("CompileCell(%q) unexpected error: %v", tc.code, err)
+			if _, _, err := codeworker.CompileCellMapped(tc.code); err != nil {
+				t.Fatalf("CompileCellMapped(%q) unexpected error: %v", tc.code, err)
 			}
 		})
 	}

@@ -564,13 +564,13 @@ func TestWorkerPool_ReserveDescendantSlot(t *testing.T) {
 	defer parent.Release()
 
 	// Active=1, MaxLiveWorkers=2 -> first reservation succeeds.
-	rel1, ok := pool.ReserveDescendantSlot()
+	rel1, ok := pool.ReserveDescendantSlotFor("")
 	if !ok || rel1 == nil {
 		t.Fatal("expected first ReserveDescendantSlot to succeed")
 	}
 
 	// Active=1 + Reserved=1 == MaxLiveWorkers -> second reservation fails.
-	if rel2, ok := pool.ReserveDescendantSlot(); ok || rel2 != nil {
+	if rel2, ok := pool.ReserveDescendantSlotFor(""); ok || rel2 != nil {
 		t.Fatal("expected second ReserveDescendantSlot to fail at cap")
 	}
 
@@ -585,7 +585,7 @@ func TestWorkerPool_ReserveDescendantSlot(t *testing.T) {
 	rel1()
 	rel1()
 
-	rel3, ok := pool.ReserveDescendantSlot()
+	rel3, ok := pool.ReserveDescendantSlotFor("")
 	if !ok || rel3 == nil {
 		t.Fatal("expected ReserveDescendantSlot to succeed after release with idle worker evictable")
 	}
@@ -700,7 +700,7 @@ func TestWorkerPool_CloseSessionWorkerAndClose(t *testing.T) {
 		if _, err := pool.Acquire(ctx, "after-close"); !errors.Is(err, ErrPoolClosed) {
 			t.Fatalf("Acquire after Close = %v, want ErrPoolClosed", err)
 		}
-		if _, ok := pool.ReserveDescendantSlot(); ok {
+		if _, ok := pool.ReserveDescendantSlotFor(""); ok {
 			t.Fatal("ReserveDescendantSlot after Close must return false")
 		}
 	})
@@ -1090,7 +1090,7 @@ func TestWorkerPool_NewWorkerSpawnFnConsumesWrapperAndExecutor(t *testing.T) {
 	execStub := &stubPipeArgvExecutor{handle: h}
 
 	var nilWrapper *sandbox.CodeWorkerWrapper
-	spawnFn := NewWorkerSpawnFn(execStub, nilWrapper, exe, []string{"FOO=bar"})
+	spawnFn := NewWorkerCommandSpawnFn(execStub, nilWrapper, []string{exe, "_code-worker"}, []string{"FOO=bar"})
 
 	pool := NewWorkerPool(PoolConfig{
 		BuildID: "wrap-test",
@@ -1116,6 +1116,10 @@ func TestWorkerPool_NewWorkerSpawnFnConsumesWrapperAndExecutor(t *testing.T) {
 	if !fw.exited.Load() {
 		t.Fatal("expected worker to exit on pool.Close")
 	}
+}
+
+func (p *WorkerPool) ActiveCPUCount() int {
+	return len(p.cpuSem)
 }
 
 func TestWorkerPool_DeadWorkerDuringCPUPermitWaitRespawnsWithoutWedging(t *testing.T) {

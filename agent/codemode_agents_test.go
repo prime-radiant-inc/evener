@@ -1077,7 +1077,7 @@ return { cappedStatus: capped.status, siblingStatus: sibling.status, siblingText
 		t.Fatalf("NewSession rootTight: %v", err)
 	}
 	t.Cleanup(rootTight.Close)
-	h1, err := rootTight.runInlineDelegate(tripwireCtx(t), "outer-cap-1", "cell-cap", InlineDelegateArgs{
+	h1, err := rootTight.runInlineDelegateWithOuterCtx(tripwireCtx(t), tripwireCtx(t), "outer-cap-1", "cell-cap", InlineDelegateArgs{
 		Prompt:    "HEALTHY_SIBLING_TASK",
 		AgentType: "explorer",
 	})
@@ -1085,7 +1085,7 @@ return { cappedStatus: capped.status, siblingStatus: sibling.status, siblingText
 		t.Fatalf("first inline delegate under MaxAgentRuns=1 failed: %v", err)
 	}
 	t.Cleanup(func() { _, _ = rootTight.codeAgents.Stop(context.Background(), h1.DelegateID) })
-	_, err2 := rootTight.runInlineDelegate(tripwireCtx(t), "outer-cap-2", "cell-cap", InlineDelegateArgs{
+	_, err2 := rootTight.runInlineDelegateWithOuterCtx(tripwireCtx(t), tripwireCtx(t), "outer-cap-2", "cell-cap", InlineDelegateArgs{
 		Prompt:    "HEALTHY_SIBLING_TASK",
 		AgentType: "explorer",
 	})

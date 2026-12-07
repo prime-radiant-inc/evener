@@ -471,15 +471,20 @@ func (w *worker) readInitBlobs(fr *codemodewire.FrameReader, expectedIDs []strin
 			return nil, fmt.Errorf("init blobs exceed max total byte cap (%d)", w.maxTotalBlobBytes)
 		}
 		if bufs[ch.BlobID] == nil {
-			bufs[ch.BlobID] = &bytes.Buffer{}
+			buf := &bytes.Buffer{}
+			if ch.TotalBytes > 0 {
+				buf.Grow(min(ch.TotalBytes, w.maxTotalBlobBytes-totalBytes+len(raw)))
+			}
+			bufs[ch.BlobID] = buf
 			kinds[ch.BlobID] = ch.Kind
 		}
 		bufs[ch.BlobID].Write(raw)
 		if ch.EOF {
 			result[ch.BlobID] = restoredBlob{
 				kind: kinds[ch.BlobID],
-				data: append([]byte(nil), bufs[ch.BlobID].Bytes()...),
+				data: bufs[ch.BlobID].Bytes(),
 			}
+			delete(bufs, ch.BlobID)
 			delete(remaining, ch.BlobID)
 		}
 	}

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"regexp"
 	"strings"
 
@@ -392,27 +393,18 @@ func attachArtifactRefToStructuredValue(val any, artifactRef string) any {
 	if existing, ok := m["artifactRef"].(string); ok && existing != "" {
 		return val
 	}
-	cloned := make(map[string]any, len(m)+1)
-	for k, v := range m {
-		cloned[k] = v
-	}
+	cloned := maps.Clone(m)
 	cloned["artifactRef"] = artifactRef
 	return cloned
 }
 
 func withCodeModeShellTimeoutParam(params map[string]any) map[string]any {
-	cloned := make(map[string]any, len(params))
-	for k, v := range params {
-		cloned[k] = v
-	}
+	cloned := maps.Clone(params)
 	props, ok := params["properties"].(map[string]any)
 	if !ok {
 		return cloned
 	}
-	clonedProps := make(map[string]any, len(props)+1)
-	for k, v := range props {
-		clonedProps[k] = v
-	}
+	clonedProps := maps.Clone(props)
 	clonedProps["timeout_ms"] = map[string]any{
 		"type":        "integer",
 		"description": "Optional per-command timeout in milliseconds (extends default cell timeout up to 1800000 when outer run_code timeout_ms is omitted).",
@@ -495,13 +487,8 @@ func (h *sessionCodeBridgeHost) ExecTool(ctx context.Context, req codemode.Bridg
 				if m, ok := val.(map[string]any); ok {
 					if txt, ok1 := m["text"].(string); ok1 {
 						if so, ok2 := m["stdout"].(string); ok2 && txt == so {
-							cloned := make(map[string]any, len(m))
-							for k, v := range m {
-								if k == "text" {
-									continue
-								}
-								cloned[k] = v
-							}
+							cloned := maps.Clone(m)
+							delete(cloned, "text")
 							val = cloned
 						}
 					}

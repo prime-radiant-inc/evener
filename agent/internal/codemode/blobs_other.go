@@ -9,6 +9,8 @@ import (
 	"os"
 	"path/filepath"
 	"sync"
+
+	"primeradiant.com/evener/execsupport/fsatomic"
 )
 
 var (
@@ -126,33 +128,7 @@ func confinedWriteRegularFileAtomic(wsRoot string, subdirs []string, name string
 	if _, _, err := checkRegularOrAbsent(finalPath); err != nil {
 		return err
 	}
-	tmpPath := filepath.Join(dir, ".tmp-"+randomTempSuffix())
-	f, err := os.OpenFile(tmpPath, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
-	if err != nil {
-		return err
-	}
-	cleanupTmp := true
-	defer func() {
-		if cleanupTmp {
-			_ = os.Remove(tmpPath)
-		}
-	}()
-	if _, err := f.Write(data); err != nil {
-		_ = f.Close()
-		return err
-	}
-	if err := f.Sync(); err != nil {
-		_ = f.Close()
-		return err
-	}
-	if err := f.Close(); err != nil {
-		return err
-	}
-	if err := os.Rename(tmpPath, finalPath); err != nil {
-		return err
-	}
-	cleanupTmp = false
-	return nil
+	return fsatomic.Write(finalPath, data, 0o600)
 }
 
 func confinedWriteBlobStream(wsRoot string, r io.Reader, maxBytes int64, sessionQuota int64) (string, int64, error) {

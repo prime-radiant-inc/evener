@@ -93,10 +93,10 @@ func TestInlineDelegate_HubOnlyManagerRefusedIdenticallyToDirectDelegate(t *test
 	if err == nil {
 		t.Fatal("agents.run on hub-only Manager succeeded, want refusal identical to direct delegate")
 	}
-	if _, runErr := root.runInlineDelegate(context.Background(), "outer-hub-2", "cell-hub-2", InlineDelegateArgs{
+	if _, runErr := root.runInlineDelegateWithOuterCtx(context.Background(), context.Background(), "outer-hub-2", "cell-hub-2", InlineDelegateArgs{
 		Prompt: "inline ordinary direct call",
 	}); runErr == nil {
-		t.Fatal("runInlineDelegate on hub-only Manager succeeded, want refusal")
+		t.Fatal("runInlineDelegateWithOuterCtx on hub-only Manager succeeded, want refusal")
 	}
 	if snap := root.delegateController.Snapshot(); len(snap.rows) != 0 {
 		t.Fatalf("hub-only Manager spawned %d delegate(s) after refusal, want 0", len(snap.rows))

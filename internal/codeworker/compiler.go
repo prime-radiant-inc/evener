@@ -35,16 +35,10 @@ func isReservedWorkspaceGlobal(name string) bool {
 	return false
 }
 
-// CompileCell promotes top-level declarations into the persistent workspace
-// object and wraps the cell body in an async IIFE with both synchronous
+// CompileCellMapped promotes top-level declarations into the persistent
+// workspace object, wraps the cell body in an async IIFE with both synchronous
 // `try { ... } finally { globalThis.__cellSettled = true; }` and outer
-// `.then/.catch` settlement latches.
-func CompileCell(code string) (string, error) {
-	compiled, _, err := CompileCellMapped(code)
-	return compiled, err
-}
-
-// CompileCellMapped behaves like CompileCell and also returns lineMap, where
+// `.then/.catch` settlement latches, and returns lineMap, where
 // lineMap[compiledLine] (1-based) is the corresponding 1-based line number in
 // the original cell code, or 0 for synthetic wrapper preamble/epilogue lines.
 func CompileCellMapped(code string) (string, []int, error) {

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"sync"
@@ -312,13 +313,8 @@ func extractNestedShellTimeoutMS(argsMap map[string]any, rawArgs json.RawMessage
 	if !ok || f < 1 || f > float64(codemode.MaxTimeoutMS) || f != float64(int(f)) {
 		return 0, false, rawArgs, fmt.Errorf("timeout_ms must be an integer between 1 and %d", codemode.MaxTimeoutMS)
 	}
-	cleaned := make(map[string]any, len(argsMap)-1)
-	for k, v := range argsMap {
-		if k == "timeout_ms" {
-			continue
-		}
-		cleaned[k] = v
-	}
+	cleaned := maps.Clone(argsMap)
+	delete(cleaned, "timeout_ms")
 	stripped, err := json.Marshal(cleaned)
 	if err != nil {
 		return 0, false, rawArgs, err

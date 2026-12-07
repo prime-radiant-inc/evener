@@ -145,17 +145,13 @@ func (s *Session) forwardInlineDelegateProgress(ctx context.Context, message str
 	return true
 }
 
-// runInlineDelegate authorizes and starts one InlineOnly cell-owned child
-// delegate strictly through the authorized local ordinary branch of canonical
-// delegate dispatch (PreToolUse/PostToolUse hooks, PreValidate, hub-only
-// Manager refusal), validating opts.schema with CompileUntrustedJSONSchema,
-// holding the shared codeEnvBarrier across environment selection, reserving
-// descendant code worker headroom, and attaching RegisterInlineWaiter before
-// CommitStart.
-func (s *Session) runInlineDelegate(ctx context.Context, outerCallID, cellID string, args InlineDelegateArgs) (InlineDelegateHandle, error) {
-	return s.runInlineDelegateWithOuterCtx(ctx, ctx, outerCallID, cellID, args)
-}
-
+// runInlineDelegateWithOuterCtx authorizes and starts one InlineOnly
+// cell-owned child delegate strictly through the authorized local ordinary
+// branch of canonical delegate dispatch (PreToolUse/PostToolUse hooks,
+// PreValidate, hub-only Manager refusal), validating opts.schema with
+// CompileUntrustedJSONSchema, holding the shared codeEnvBarrier across
+// environment selection, reserving descendant code worker headroom, and
+// attaching RegisterInlineWaiter before CommitStart.
 func (s *Session) runInlineDelegateWithOuterCtx(cellCtx, outerTurnCtx context.Context, outerCallID, cellID string, args InlineDelegateArgs) (InlineDelegateHandle, error) {
 	if s == nil {
 		return InlineDelegateHandle{}, codemode.ErrAgentsUnavailable

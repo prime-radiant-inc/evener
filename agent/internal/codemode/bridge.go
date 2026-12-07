@@ -20,6 +20,7 @@ import (
 
 	"primeradiant.com/evener/agent/codemodewire"
 	"primeradiant.com/evener/agent/internal/clock"
+	"primeradiant.com/evener/agent/internal/runetrim"
 	"primeradiant.com/evener/agent/internal/singlecall"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/llm"
@@ -795,18 +796,14 @@ func ExecuteCell(outerTurnCtx context.Context, req CellRequest) CellResult {
 	if timeoutMS <= 0 {
 		timeoutMS = limits.DefaultTimeoutMS
 	}
-	if timeoutMS > limits.MaxTimeoutMS {
-		timeoutMS = limits.MaxTimeoutMS
-	}
+	timeoutMS = min(timeoutMS, limits.MaxTimeoutMS)
 	var effectiveTimeoutMS atomic.Int64
 	effectiveTimeoutMS.Store(int64(timeoutMS))
 	maxOutputTokens := req.MaxOutputTokens
 	if maxOutputTokens <= 0 {
 		maxOutputTokens = limits.DefaultOutputTokens
 	}
-	if maxOutputTokens > limits.MaxOutputTokens {
-		maxOutputTokens = limits.MaxOutputTokens
-	}
+	maxOutputTokens = min(maxOutputTokens, limits.MaxOutputTokens)
 
 	cellGen := req.CellGen
 	if cellGen == 0 {
@@ -2070,12 +2067,9 @@ func appendBoundedOutput(buf *strings.Builder, current *int64, capped *bool, max
 		*current += int64(len(chunk))
 		return
 	}
-	cut := int(rem)
-	for cut > 0 && !utf8.RuneStart(chunk[cut]) {
-		cut--
-	}
-	buf.WriteString(chunk[:cut])
-	*current += int64(cut)
+	trimmed := runetrim.Cut(chunk, int(rem))
+	buf.WriteString(trimmed)
+	*current += int64(len(trimmed))
 	*capped = true
 }
 
@@ -2115,13 +2109,7 @@ func buildRawCellOutput(streamed string, done codemodewire.CellDonePayload, res 
 			trailer = marker
 		}
 		bodyBudget := max(int(maxBytes)-len(trailer), 0)
-		body := streamed
-		if len(body) > bodyBudget {
-			for bodyBudget > 0 && !utf8.RuneStart(body[bodyBudget]) {
-				bodyBudget--
-			}
-			body = body[:bodyBudget]
-		}
+		body := runetrim.Cut(streamed, bodyBudget)
 		out = body + trailer
 	}
 	return out
@@ -2159,24 +2147,18 @@ func projectCellOutput(raw string, maxTokens, maxCharsCap int, retain func([]byt
 		return raw, artifactRef, retentionFailed
 	}
 
-	headEnd := headLen
-	for headEnd > 0 && !utf8.RuneStart(raw[headEnd]) {
-		headEnd--
-	}
-	tailStart := len(raw) - tailLen
-	for tailStart < len(raw) && !utf8.RuneStart(raw[tailStart]) {
-		tailStart++
-	}
-	omitted := max(tailStart-headEnd, 0)
+	head := runetrim.Cut(raw, headLen)
+	tail := string(runetrim.TrimLeadingPartial([]byte(raw[len(raw)-tailLen:])))
+	omitted := max(len(raw)-len(tail)-len(head), 0)
 
 	var b strings.Builder
-	b.WriteString(raw[:headEnd])
+	b.WriteString(head)
 	fmt.Fprintf(&b, "\n... [%d bytes omitted] ...\n", omitted)
 	if retentionNote != "" {
 		b.WriteString(retentionNote)
 		b.WriteByte('\n')
 	}
-	b.WriteString(raw[tailStart:])
+	b.WriteString(tail)
 	return b.String(), artifactRef, retentionFailed
 }
 

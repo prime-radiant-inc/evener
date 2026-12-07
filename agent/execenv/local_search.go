@@ -411,8 +411,8 @@ func (e *LocalExecutionEnvironment) GrepStructured(ctx context.Context, pattern 
 		rows := make([]StructuredGrepRow, 0, len(kept))
 		for i, ent := range kept {
 			lines[i] = ent.line
-			if ent.row != nil {
-				rows = append(rows, *ent.row)
+			if ent.hasRow {
+				rows = append(rows, ent.row)
 			}
 		}
 		text := strings.Join(lines, "\n")
@@ -701,8 +701,9 @@ func grepDisplayPath(targetPath, displayRoot string) string {
 // parallel. A "--" between two files' lines is set again between them after
 // the sort; one inside a file stays where it is.
 type ripgrepEntry struct {
-	line string
-	row  *StructuredGrepRow
+	line   string
+	row    StructuredGrepRow
+	hasRow bool
 }
 
 func ripgrepOutputLines(stdout, dir, displayRoot string, oneFile, filesOnly bool) []string {
@@ -721,15 +722,15 @@ func ripgrepOutputLines(stdout, dir, displayRoot string, oneFile, filesOnly bool
 	return lines
 }
 
-func parseRipgrepValueRow(path, text, outputMode string) *StructuredGrepRow {
+func parseRipgrepValueRow(path, text, outputMode string) StructuredGrepRow {
 	switch outputMode {
 	case "files_with_matches":
-		return &StructuredGrepRow{Path: path}
+		return StructuredGrepRow{Path: path}
 	case "count":
 		if n, err := strconv.Atoi(text); err == nil {
-			return &StructuredGrepRow{Path: path, Count: n}
+			return StructuredGrepRow{Path: path, Count: n}
 		}
-		return &StructuredGrepRow{Path: path, Text: text}
+		return StructuredGrepRow{Path: path, Text: text}
 	default:
 		i := 0
 		for i < len(text) && text[i] >= '0' && text[i] <= '9' {
@@ -737,7 +738,7 @@ func parseRipgrepValueRow(path, text, outputMode string) *StructuredGrepRow {
 		}
 		if i > 0 && i < len(text) && (text[i] == ':' || text[i] == '-') {
 			if n, err := strconv.Atoi(text[:i]); err == nil && n > 0 {
-				return &StructuredGrepRow{
+				return StructuredGrepRow{
 					Path:      path,
 					Line:      n,
 					Text:      text[i+1:],
@@ -745,7 +746,7 @@ func parseRipgrepValueRow(path, text, outputMode string) *StructuredGrepRow {
 				}
 			}
 		}
-		return &StructuredGrepRow{Path: path, Text: text}
+		return StructuredGrepRow{Path: path, Text: text}
 	}
 }
 
@@ -758,8 +759,9 @@ func ripgrepOutputEntries(stdout, dir, displayRoot string, oneFile bool, outputM
 				return nil
 			}
 			return []ripgrepEntry{{
-				line: GrepPath(disp),
-				row:  &StructuredGrepRow{Path: disp},
+				line:   GrepPath(disp),
+				row:    StructuredGrepRow{Path: disp},
+				hasRow: true,
 			}}
 		}
 		rawLines := fileLines(stdout)
@@ -772,7 +774,7 @@ func ripgrepOutputEntries(stdout, dir, displayRoot string, oneFile bool, outputM
 				entries[i] = ripgrepEntry{line: l}
 				continue
 			}
-			entries[i] = ripgrepEntry{line: l, row: parseRipgrepValueRow(disp, l, outputMode)}
+			entries[i] = ripgrepEntry{line: l, row: parseRipgrepValueRow(disp, l, outputMode), hasRow: true}
 		}
 		return entries
 	}
@@ -792,8 +794,9 @@ func ripgrepOutputEntries(stdout, dir, displayRoot string, oneFile bool, outputM
 			disp := grepDisplayPath(path, displayRoot)
 			rel, rest = disp, afterPath
 			ent = ripgrepEntry{
-				line: GrepPath(disp),
-				row:  &StructuredGrepRow{Path: disp},
+				line:   GrepPath(disp),
+				row:    StructuredGrepRow{Path: disp},
+				hasRow: true,
 			}
 		case cut && strings.HasPrefix(path, prefix):
 			var text string
@@ -801,8 +804,9 @@ func ripgrepOutputEntries(stdout, dir, displayRoot string, oneFile bool, outputM
 			rel = disp
 			text, rest, _ = strings.Cut(afterPath, "\n")
 			ent = ripgrepEntry{
-				line: GrepPath(disp) + ripgrepPathSeparator(text) + text,
-				row:  parseRipgrepValueRow(disp, text, outputMode),
+				line:   GrepPath(disp) + ripgrepPathSeparator(text) + text,
+				row:    parseRipgrepValueRow(disp, text, outputMode),
+				hasRow: true,
 			}
 		default:
 			var line string
@@ -817,7 +821,7 @@ func ripgrepOutputEntries(stdout, dir, displayRoot string, oneFile bool, outputM
 			if n := len(blocks); n > 0 {
 				rel = blocks[n-1].rel
 			}
-			ent = ripgrepEntry{line: line, row: &StructuredGrepRow{Path: rel, Text: line}}
+			ent = ripgrepEntry{line: line, row: StructuredGrepRow{Path: rel, Text: line}, hasRow: true}
 		}
 		if n := len(blocks); n > 0 && blocks[n-1].rel == rel {
 			if pendingSeparator {

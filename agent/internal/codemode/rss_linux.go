@@ -8,9 +8,23 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 )
 
 const cgroupV2Root = "/sys/fs/cgroup"
+
+var (
+	selfCgroupOnce sync.Once
+	selfCgroupPath string
+	selfCgroupOK   bool
+)
+
+func cachedSelfCgroupV2Path() (string, bool) {
+	selfCgroupOnce.Do(func() {
+		selfCgroupPath, selfCgroupOK = readCgroupV2Path("/proc/self/cgroup")
+	})
+	return selfCgroupPath, selfCgroupOK
+}
 
 // measureSubtreeRSS measures resident memory in bytes for pid and all of its
 // descendants on Linux. When the worker lives inside a dedicated non-root
@@ -32,7 +46,7 @@ func readDedicatedCgroupV2Memory(pid int) (int64, bool) {
 	if !ok || workerCG == "" || workerCG == "/" || strings.Contains(workerCG, "..") {
 		return 0, false
 	}
-	selfCG, ok := readCgroupV2Path("/proc/self/cgroup")
+	selfCG, ok := cachedSelfCgroupV2Path()
 	if !ok || workerCG == selfCG {
 		// Shared cgroup with host daemon: memory.current would include the
 		// entire host/desktop slice rather than just the worker subtree.

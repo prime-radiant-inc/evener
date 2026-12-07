@@ -9,7 +9,8 @@ import (
 	"slices"
 	"strings"
 	"unicode"
-	"unicode/utf8"
+
+	"primeradiant.com/evener/agent/internal/runetrim"
 )
 
 const (
@@ -344,13 +345,9 @@ func capDescribeUTF8(s string, maxBytes int) string {
 	const suffix = "\n// ... truncated"
 	budget := maxBytes - len(suffix)
 	if budget <= 0 {
-		return s[:maxBytes]
+		return runetrim.Cut(s, maxBytes)
 	}
-	cut := budget
-	for cut > 0 && !utf8.RuneStart(s[cut]) {
-		cut--
-	}
-	return s[:cut] + suffix
+	return runetrim.Cut(s, budget) + suffix
 }
 
 func renderSchemaType(schema map[string]any, depth int) string {
@@ -597,7 +594,7 @@ func compactCatalogSummary(summary string) string {
 }
 
 func firstSentenceEnd(s string) int {
-	for i := 0; i < len(s); i++ {
+	for i := range len(s) {
 		c := s[i]
 		if c != '.' && c != '!' && c != '?' {
 			continue

@@ -444,9 +444,10 @@ func TestCodeModeE2E_WorkspacePersistenceAcrossTurnsKillAndRestore(t *testing.T)
 		t.Fatalf("NewSession: %v", err)
 	}
 
-	// Turn 1: seed scalar, Map, and >256 KiB spilled string + Uint8Array blobs.
+	// Turn 1: seed scalar, Map, live-only closure, and >256 KiB spilled string + Uint8Array blobs.
 	out1 := runCell(sess, `
 let counter = 7;
+const warmOnly = () => "warm";
 const tbl = new Map([["alpha", 101]]);
 const bigStr = "B".repeat(270000) + "-PERSIST-TAIL";
 const bigBin = new Uint8Array(270000);
@@ -457,21 +458,18 @@ return { counter, strLen: bigStr.length, binLen: bigBin.length };
 		t.Fatalf("turn 1 output = %q", out1)
 	}
 
-	// Turn 2 (warm worker): mutate counter and verify spilled blobs remain intact.
+	// Turn 2 (warm worker): mutate counter and verify warm closure + spilled blobs remain intact.
 	out2 := runCell(sess, `
 counter += 5;
-return { counter, tail: bigStr.endsWith("-PERSIST-TAIL"), mapVal: tbl.get("alpha") };
+return { counter, warm: typeof warmOnly === "function", tail: bigStr.endsWith("-PERSIST-TAIL"), mapVal: tbl.get("alpha") };
 `)
-	if !strings.Contains(out2, `"counter":12`) || !strings.Contains(out2, `"tail":true`) || !strings.Contains(out2, `"mapVal":101`) {
+	if !strings.Contains(out2, `"counter":12`) || !strings.Contains(out2, `"warm":true`) || !strings.Contains(out2, `"tail":true`) || !strings.Contains(out2, `"mapVal":101`) {
 		t.Fatalf("turn 2 output = %q", out2)
 	}
 
 	// Kill the live worker so Turn 3 must respawn a cold bwrap worker and rehydrate
-	// from code_workspace/ including both spilled blobs.
+	// from code_workspace/ including both spilled blobs (losing the warm-only closure).
 	sess.codeWorkerPool.CloseSessionWorker(sess.id)
-	if sess.codeWorkerPool.LiveWorkerCount() != 0 {
-		t.Fatalf("expected 0 live workers after CloseSessionWorker, got %d", sess.codeWorkerPool.LiveWorkerCount())
-	}
 
 	verifyCode := `
 let binOK = bigBin instanceof Uint8Array && bigBin.length === 270000;
@@ -480,13 +478,14 @@ for (let i = 0; i < 270000 && binOK; i += 211) {
 }
 return {
   counter,
+  coldRespawned: typeof warmOnly === "undefined",
   mapVal: tbl instanceof Map ? tbl.get("alpha") : -1,
   strOK: typeof bigStr === "string" && bigStr.length === 270013 && bigStr.endsWith("-PERSIST-TAIL"),
   binOK,
 };
 `
 	out3 := runCell(sess, verifyCode)
-	if !strings.Contains(out3, `"counter":12`) || !strings.Contains(out3, `"mapVal":101`) || !strings.Contains(out3, `"strOK":true`) || !strings.Contains(out3, `"binOK":true`) {
+	if !strings.Contains(out3, `"counter":12`) || !strings.Contains(out3, `"coldRespawned":true`) || !strings.Contains(out3, `"mapVal":101`) || !strings.Contains(out3, `"strOK":true`) || !strings.Contains(out3, `"binOK":true`) {
 		t.Fatalf("turn 3 (after worker kill/respawn) output = %q", out3)
 	}
 

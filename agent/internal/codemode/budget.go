@@ -187,9 +187,7 @@ func (b *RootCodeBudget) ReserveLLMQuery(estTokens int64) (func(actualTokens int
 	if b == nil {
 		return func(int64) {}, nil
 	}
-	if estTokens < 0 {
-		estTokens = 0
-	}
+	estTokens = max(estTokens, 0)
 
 	b.mu.Lock()
 	if err := b.checkDeadlineLocked(); err != nil {
@@ -243,14 +241,9 @@ func (b *RootCodeBudget) ReserveLLMQuery(estTokens int64) (func(actualTokens int
 	var once sync.Once
 	return func(actualTokens int64) {
 		once.Do(func() {
-			if actualTokens < 0 {
-				actualTokens = 0
-			}
+			actualTokens = max(actualTokens, 0)
 			b.mu.Lock()
-			b.tokensReserved -= estTokens
-			if b.tokensReserved < 0 {
-				b.tokensReserved = 0
-			}
+			b.tokensReserved = max(b.tokensReserved-estTokens, 0)
 			b.tokensSpent += actualTokens
 			b.mu.Unlock()
 			if parentReconcile != nil {
@@ -324,9 +317,7 @@ func (b *RootCodeBudget) ReserveModelTokens(estTokens int64) (func(actualTokens 
 	if b == nil {
 		return func(int64) {}, nil
 	}
-	if estTokens < 0 {
-		estTokens = 0
-	}
+	estTokens = max(estTokens, 0)
 
 	b.mu.Lock()
 	if err := b.checkDeadlineLocked(); err != nil {
@@ -365,14 +356,9 @@ func (b *RootCodeBudget) ReserveModelTokens(estTokens int64) (func(actualTokens 
 	var once sync.Once
 	return func(actualTokens int64) {
 		once.Do(func() {
-			if actualTokens < 0 {
-				actualTokens = 0
-			}
+			actualTokens = max(actualTokens, 0)
 			b.mu.Lock()
-			b.tokensReserved -= estTokens
-			if b.tokensReserved < 0 {
-				b.tokensReserved = 0
-			}
+			b.tokensReserved = max(b.tokensReserved-estTokens, 0)
 			b.tokensSpent += actualTokens
 			b.mu.Unlock()
 			if parentReconcile != nil {

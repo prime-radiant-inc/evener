@@ -7,9 +7,9 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"unicode/utf8"
 
 	"primeradiant.com/evener/agent/codemodewire"
+	"primeradiant.com/evener/agent/internal/runetrim"
 	"primeradiant.com/evener/agent/internal/singlecall"
 )
 
@@ -276,16 +276,10 @@ func boundReplyPreview(s string, maxChars int) string {
 	if trimmed == "" || maxChars <= 0 {
 		return ""
 	}
-	trimmed = strings.ReplaceAll(trimmed, "\r\n", " ")
-	trimmed = strings.ReplaceAll(trimmed, "\n", " ")
+	trimmed = runetrim.OneLine(trimmed)
 	if len(trimmed) <= maxChars {
 		return trimmed
 	}
 	const ellipsis = "..."
-	budget := max(maxChars-len(ellipsis), 0)
-	cut := budget
-	for cut > 0 && !utf8.RuneStart(trimmed[cut]) {
-		cut--
-	}
-	return trimmed[:cut] + ellipsis
+	return runetrim.Cut(trimmed, max(maxChars-len(ellipsis), 0)) + ellipsis
 }
