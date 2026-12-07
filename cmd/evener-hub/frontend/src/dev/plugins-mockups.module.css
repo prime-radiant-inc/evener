@@ -91,9 +91,10 @@
 
 .sheetFrame {
   position: relative;
-  contain: layout;
-  overflow: hidden;
-  width: min(420px, 100%);
+  /* The frame scopes the sheet only when its content sits inside an
+     OverlayPortalContext Provider value={false} (the WidgetGallery pattern);
+     a bare fixed-position panel portals to the body and escapes this frame
+     entirely. */
   min-height: 700px;
   border: 1px dashed var(--edge);
   border-radius: var(--radius-pane);
@@ -249,4 +250,11 @@
   right: var(--space-3);
   width: min(26rem, 92%);
   z-index: var(--z-raised);
+}
+
+/* The v3 group composition: no boxed wrap around the rows (the law's
+   never-a-box-inside-a-box rule; the credentials provider picker groups by
+   spacing steps). One space-2 step between marketplace groups. */
+.marketplaceGroupStack {
+  composes: stack2 from "../styles/surface.module.css";
 }

@@ -24,12 +24,12 @@ import {
 } from "../panes/settings/sections/marketplacesPlugins/marketplaceEdit";
 import mpStyles from "../panes/settings/sections/marketplacesPlugins/marketplacesPlugins.module.css";
 import psStyles from "../panes/spawn/pluginSelection.module.css";
-import surfaceStyles from "../styles/surface.module.css";
 import {
   Badge,
   Button,
   Card,
   Chip,
+  ConfirmDialog,
   Disclosure,
   EmptyState,
   Eyebrow,
@@ -47,6 +47,7 @@ import {
   Switch,
 } from "../widgets";
 import dialogStyles from "../widgets/dialog/dialog.module.css";
+import { OverlayPortalContext } from "../widgets/dialog/OverlayPanel";
 import sheetStyles from "../widgets/sheet/sheet.module.css";
 import styles from "./plugins-mockups.module.css";
 
@@ -1054,7 +1055,7 @@ const SOSUMI_MARKETPLACE = {
   name: "sosumi-ai",
   sourceKind: "github" as MarketplaceSourceKind,
   repo: "NSHipster/sosumi.ai",
-  sourceLabel: "github: NSHipster/sosumi.ai",
+  sourceLabel: "NSHipster/sosumi.ai",
   ref: "main",
   installLocation: "/home/jesse/.config/evener/plugins/marketplaces/sosumi-ai",
   lastUpdated: "12/7/2026, 9:58:00 AM",
@@ -1088,11 +1089,20 @@ const SUPERPOWERS_INSTALLED: MockPlugin[] = [
 
 const SUPERPOWERS_FOLDED: MockPlugin[] = [{ ...DOUBLE_SHOT_LATTE }];
 
+// The catalog-less directory-sourced group: a real marketplace on this
+// machine (simplify-code-dev), shown with no fold because its catalog is
+// empty - the header row alone stays reachable for management.
+const SIMPLIFY_CODE_DEV = {
+  name: "simplify-code-dev",
+  sourceKind: "directory",
+  sourceLabel: "/home/jesse/git/simplify-code",
+};
+
 function marketplaceMetaRows(): PropertyListRow[] {
   return [
     { label: "Install location", value: SOSUMI_MARKETPLACE.installLocation, mono: true },
     { label: "Ref", value: SOSUMI_MARKETPLACE.ref, mono: true },
-    { label: "Last updated", value: SOSUMI_MARKETPLACE.lastUpdated, mono: true },
+    { label: "Last updated", value: SOSUMI_MARKETPLACE.lastUpdated },
   ];
 }
 
@@ -1134,7 +1144,7 @@ function MarketplaceTodayList() {
         <ListRow
           label="sosumi-ai"
           chips={<Chip>github</Chip>}
-          meta={SOSUMI_MARKETPLACE.sourceLabel}
+          meta="github: NSHipster/sosumi.ai"
           aria-expanded
           onSelect={() => {}}
         />
@@ -1189,23 +1199,55 @@ function MarketplaceTodayList() {
 // unexposed: Ref is a read-only meta row, and a source change drops the
 // pins exactly as today. The action rows are horizontal, so the buttons stay
 // compact - the full-width slabs in today's shape are the wart being fixed.
-function MarketplaceSheetBody() {
+// Remove is dangerQuiet (the design-law critics' finding: the filled red
+// slab was the loudest control on the surface, contradicting the quiet
+// danger the law reserves for destruction behind its confirm dialog).
+// When draft/onDraftChange are wired (the live variant), the fields engage
+// and the source-dirty refetch note appears; otherwise the clean static
+// stand-in keeps Save disabled.
+interface MarketplaceDraft {
+  name: string;
+  kind: MarketplaceSourceKind;
+  url: string;
+  repo: string;
+  path: string;
+}
+
+function MarketplaceSheetBody({
+  draft,
+  onDraftChange,
+}: {
+  draft?: MarketplaceDraft;
+  onDraftChange?: (patch: Partial<MarketplaceDraft>) => void;
+}) {
   const ids = useId();
+  const value = draft ?? {
+    name: SOSUMI_MARKETPLACE.name,
+    kind: SOSUMI_MARKETPLACE.sourceKind,
+    url: "",
+    repo: SOSUMI_MARKETPLACE.repo,
+    path: "",
+  };
+  const change = onDraftChange ?? (() => {});
+  const sourceTouched = draft !== undefined && draft.kind !== SOSUMI_MARKETPLACE.sourceKind;
   return (
     <>
       <div className={mpStyles.sheetForm}>
         <FormRow label="Name" htmlFor={`${ids}-name`}>
-          <Input id={`${ids}-name`} value={SOSUMI_MARKETPLACE.name} onChange={() => {}} />
+          <Input id={`${ids}-name`} value={value.name} onChange={(event) => change({ name: event.target.value })} />
         </FormRow>
         <RadioGroup
           label="Source"
-          value={SOSUMI_MARKETPLACE.sourceKind}
-          onChange={() => {}}
+          value={value.kind}
+          onChange={(kind) => change({ kind: kind as MarketplaceSourceKind })}
           options={MARKETPLACE_SOURCE_OPTIONS}
         />
         <FormRow label="owner/repo" htmlFor={`${ids}-repo`}>
-          <Input id={`${ids}-repo`} value={SOSUMI_MARKETPLACE.repo} onChange={() => {}} />
+          <Input id={`${ids}-repo`} value={value.repo} onChange={(event) => change({ repo: event.target.value })} />
         </FormRow>
+        {sourceTouched && (
+          <InlineNotice>Saving re-fetches the marketplace. Installed plugins are unaffected.</InlineNotice>
+        )}
       </div>
       <div className={mpStyles.metaList}>
         <PropertyList rows={marketplaceMetaRows()} />
@@ -1217,7 +1259,7 @@ function MarketplaceSheetBody() {
       </div>
       <hr className={mpStyles.sheetDivider} />
       <div className={mpStyles.rowActions}>
-        <Button variant="danger" onClick={() => {}}>
+        <Button variant="dangerQuiet" onClick={() => {}}>
           Remove
         </Button>
       </div>
@@ -1250,40 +1292,66 @@ function StaticMarketplaceSheet() {
 }
 
 // The live wide marketplace sheet, pinned open so the real Sheet widget can
-// be interacted with (scrim, slide-in, Escape).
-function LiveMarketplaceSheet() {
-  const [open, setOpen] = useState(true);
+// be interacted with (scrim, slide-in, Escape). The draft state is owned
+// here so the prefilled fields genuinely engage the dirty-gated Save: type
+// in the Name field and Save lights up; change the source kind and the
+// refetch note appears.
+function LiveMarketplaceSheet({
+  open,
+  onClose,
+  onReopen,
+}: {
+  open: boolean;
+  onClose: () => void;
+  onReopen: () => void;
+}) {
+  const [draft, setDraft] = useState<MarketplaceDraft>({
+    name: SOSUMI_MARKETPLACE.name,
+    kind: SOSUMI_MARKETPLACE.sourceKind,
+    url: "",
+    repo: SOSUMI_MARKETPLACE.repo,
+    path: "",
+  });
+  const dirty = draft.name.trim() !== SOSUMI_MARKETPLACE.name.trim() || draft.kind !== SOSUMI_MARKETPLACE.sourceKind;
   return (
     <div className={styles.sheetFrameWide}>
       {!open && (
         <div className={styles.reopen}>
-          <Button variant="quiet" size="sm" onClick={() => setOpen(true)}>
+          <Button variant="quiet" size="sm" onClick={onReopen}>
             Reopen sheet
           </Button>
         </div>
       )}
       <Sheet
         open={open}
-        onClose={() => setOpen(false)}
+        onClose={onClose}
         title={SOSUMI_MARKETPLACE.name}
         side="right"
         size="wide"
         footer={
-          <Button variant="primary" disabled onClick={() => {}}>
+          <Button variant="primary" disabled={!dirty} onClick={() => {}}>
             Save
           </Button>
         }
       >
-        <MarketplaceSheetBody />
+        <MarketplaceSheetBody
+          draft={draft}
+          onDraftChange={(patch) => setDraft((current) => ({ ...current, ...patch }))}
+        />
       </Sheet>
     </div>
   );
 }
 
 // One marketplace's group in the unified Plugins segment (Jesse 2026-12-07):
-// the marketplace row that opens the management sheet, the installed plugin
-// rows flat beneath it (no fold), and the uninstalled catalog behind one
-// fold row per marketplace. Search expands every fold.
+// the marketplace's own framed row opens the management sheet, the installed
+// plugin rows flat beneath it (no fold), and the uninstalled catalog behind
+// one fold row per marketplace. v3: no boxed wrap around the rows - the law's
+// never-a-box-inside-a-box rule and the credentials provider picker's
+// spacing-steps precedent. A search expands every fold. The fold is skipped
+// for a catalog-less marketplace, and its summary reads "N more from <name>"
+// only when installed rows sit above it, else "Catalog (N)" - "more"
+// implies installed siblings.
 function MarketplaceGroup({
   name,
   sourceKind,
@@ -1291,6 +1359,10 @@ function MarketplaceGroup({
   installed,
   folded,
   foldOpen,
+  query,
+  onOpenSheet,
+  onOpenPlugin,
+  onInstall,
 }: {
   name: string;
   sourceKind: string;
@@ -1298,68 +1370,178 @@ function MarketplaceGroup({
   installed: MockPlugin[];
   folded: MockPlugin[];
   foldOpen: boolean;
+  query: string;
+  onOpenSheet: () => void;
+  onOpenPlugin: (plugin: MockPlugin) => void;
+  onInstall: (plugin: MockPlugin) => void;
 }) {
-  const [open, setOpen] = useState(foldOpen);
+  const [userOpen, setUserOpen] = useState(foldOpen);
+  const open = query !== "" || userOpen;
+  const foldSummary = installed.length > 0 ? `${folded.length} more from ${name}` : `Catalog (${folded.length})`;
+  const groupMatches =
+    name.toLowerCase().includes(query) ||
+    installed.some((plugin) => plugin.name.toLowerCase().includes(query)) ||
+    folded.some(
+      (plugin) => plugin.name.toLowerCase().includes(query) || (plugin.category ?? "").toLowerCase().includes(query),
+    );
+  if (query !== "" && !groupMatches) return null;
   return (
-    <div className={surfaceStyles.grouped}>
-      <div className={surfaceStyles.groupedRows}>
-        <ListRow label={name} chips={<Chip>{sourceKind}</Chip>} meta={sourceLabel} onSelect={() => {}} />
-        {installed.map((plugin) => (
-          <InstalledPluginRow key={plugin.name} plugin={plugin} />
-        ))}
-        <Disclosure open={open} onOpenChange={setOpen} summary={`${folded.length} more from ${name}`}>
+    <>
+      <ListRow label={name} chips={<Chip>{sourceKind}</Chip>} meta={sourceLabel} onSelect={onOpenSheet} />
+      {installed.map((plugin) => (
+        <ListRow
+          key={plugin.name}
+          leading={<StatusDot state={plugin.broken ? "failed" : "idle"} />}
+          label={plugin.name}
+          chips={statusChips(plugin)}
+          meta={`@ ${plugin.marketplace} · v${plugin.version || "unknown"} · ${countsSummary(plugin.contents)}`}
+          onSelect={() => onOpenPlugin(plugin)}
+        />
+      ))}
+      {folded.length > 0 && (
+        <Disclosure open={open} onOpenChange={setUserOpen} summary={foldSummary}>
           <ul aria-label={`${name} catalog`} className={mpStyles.treeChildren}>
             {folded.map((plugin) => (
               <li key={plugin.name}>
-                <CatalogPluginRow plugin={plugin} />
+                <ProposedCatalogPluginRow
+                  plugin={plugin}
+                  onOpen={() => onOpenPlugin(plugin)}
+                  onInstall={() => onInstall(plugin)}
+                />
               </li>
             ))}
           </ul>
         </Disclosure>
-      </div>
-    </div>
+      )}
+    </>
+  );
+}
+
+// The proposed catalog row: identity only - the description drops from the
+// row entirely (§10: "Display-only content a row does not carry (a plugin's
+// catalog description) is pulled lazily through the browse cache"), the
+// category rides the mono meta line, and the trailing Install renders quiet
+// so the one indigo fill on the surface is the sheet footer's Install (the
+// critics' finding: the shared row's filled primary Install stacks three
+// indigo pills on one surface, louder than today).
+function ProposedCatalogPluginRow({
+  plugin,
+  onOpen,
+  onInstall,
+}: {
+  plugin: MockPlugin;
+  onOpen: () => void;
+  onInstall: () => void;
+}) {
+  return (
+    <ListRow
+      data-kind="plugin-row"
+      data-mode="catalog"
+      label={plugin.name}
+      chips={plugin.installed ? <Chip kind="installed">Installed</Chip> : undefined}
+      meta={plugin.category ?? ""}
+      onSelect={onOpen}
+      trailingAction={
+        plugin.installed ? undefined : (
+          <Button variant="quiet" size="sm" onClick={onInstall}>
+            Install
+          </Button>
+        )
+      }
+    />
   );
 }
 
 // The unified Plugins segment: "Installed" renamed to "Plugins" and
 // organized by marketplace (Jesse 2026-12-07). The marketplaces segment
 // dissolves: the group header row opens the management sheet, and Add
-// marketplace sits at the segment's bottom.
-function PluginsSegmentList() {
+// marketplace sits at the segment's bottom. The filter matches marketplace
+// names, plugin names, and catalog categories, and a query expands every
+// fold; the compact EmptyState answers a no-match.
+function PluginsSegmentList({
+  onOpenSheet,
+  onOpenPlugin,
+  onInstall,
+}: {
+  onOpenSheet: () => void;
+  onOpenPlugin: (plugin: MockPlugin) => void;
+  onInstall: (plugin: MockPlugin) => void;
+}) {
+  const [segment, setSegment] = useState("plugins");
+  const [filter, setFilter] = useState("");
+  const query = filter.trim().toLowerCase();
   return (
     <div className={mpStyles.page}>
       <SegmentedControl
         label="View"
-        value="plugins"
-        onChange={() => {}}
+        value={segment}
+        onChange={(value) => setSegment(value)}
         options={[
           { value: "plugins", label: "Plugins (3)" },
           { value: "directories", label: "Directories (2)" },
         ]}
         fullWidth
       />
-      <p className={mpStyles.help}>
-        Installation makes a plugin available on this host. Enabled defaults apply to new sessions using the default
-        plugin selection; custom launches choose their own plugins. Existing sessions keep their selected plugins.
-      </p>
-      <div className={mpStyles.stack2}>
-        <MarketplaceGroup
-          name={SOSUMI_MARKETPLACE.name}
-          sourceKind="github"
-          sourceLabel={SOSUMI_MARKETPLACE.sourceLabel}
-          installed={[SOSUMI_INSTALLED]}
-          folded={SOSUMI_FOLDED}
-          foldOpen={false}
-        />
-        <MarketplaceGroup
-          name="superpowers-marketplace"
-          sourceKind="github"
-          sourceLabel="github: obra/superpowers-marketplace"
-          installed={SUPERPOWERS_INSTALLED}
-          folded={SUPERPOWERS_FOLDED}
-          foldOpen={false}
-        />
-      </div>
+      {segment === "plugins" ? (
+        <>
+          <div className={mpStyles.filterRow}>
+            <Input
+              aria-label="Filter plugins"
+              value={filter}
+              onChange={(event) => setFilter(event.target.value)}
+              placeholder="Filter plugins and marketplaces…"
+            />
+          </div>
+          <div className={styles.marketplaceGroupStack}>
+            <MarketplaceGroup
+              name={SOSUMI_MARKETPLACE.name}
+              sourceKind="github"
+              sourceLabel={SOSUMI_MARKETPLACE.sourceLabel}
+              installed={[SOSUMI_INSTALLED]}
+              folded={SOSUMI_FOLDED}
+              foldOpen={false}
+              query={query}
+              onOpenSheet={onOpenSheet}
+              onOpenPlugin={onOpenPlugin}
+              onInstall={onInstall}
+            />
+            <MarketplaceGroup
+              name="superpowers-marketplace"
+              sourceKind="github"
+              sourceLabel="obra/superpowers-marketplace"
+              installed={SUPERPOWERS_INSTALLED}
+              folded={SUPERPOWERS_FOLDED}
+              foldOpen={false}
+              query={query}
+              onOpenSheet={onOpenSheet}
+              onOpenPlugin={onOpenPlugin}
+              onInstall={onInstall}
+            />
+            <MarketplaceGroup
+              name={SIMPLIFY_CODE_DEV.name}
+              sourceKind={SIMPLIFY_CODE_DEV.sourceKind}
+              sourceLabel={SIMPLIFY_CODE_DEV.sourceLabel}
+              installed={[]}
+              folded={[]}
+              foldOpen={false}
+              query={query}
+              onOpenSheet={onOpenSheet}
+              onOpenPlugin={onOpenPlugin}
+              onInstall={onInstall}
+            />
+          </div>
+          {query !== "" && <EmptyState size="compact" title={`No plugins match "${filter.trim()}".`} />}
+        </>
+      ) : (
+        <ul aria-label="Plugin directories" className={mpStyles.list}>
+          <li>
+            <ListRow label="~/.config/evener/plugins" meta="/home/jesse/.config/evener/plugins" onSelect={() => {}} />
+          </li>
+          <li>
+            <ListRow label="~/.claude/plugins" meta="/home/jesse/.claude/plugins" onSelect={() => {}} />
+          </li>
+        </ul>
+      )}
       <Button variant="quiet" onClick={() => {}}>
         + Add marketplace
       </Button>
@@ -1369,9 +1551,15 @@ function PluginsSegmentList() {
 
 // The fold-open group for the stacked frame: the same group with its fold
 // open, so the frame can show what a catalog row's sheet opens over.
-function FoldOpenGroupList() {
+function FoldOpenGroupList({
+  onOpenPlugin,
+  onInstall,
+}: {
+  onOpenPlugin: (plugin: MockPlugin) => void;
+  onInstall: (plugin: MockPlugin) => void;
+}) {
   return (
-    <div className={mpStyles.stack2}>
+    <div className={styles.marketplaceGroupStack}>
       <MarketplaceGroup
         name={SOSUMI_MARKETPLACE.name}
         sourceKind="github"
@@ -1379,22 +1567,36 @@ function FoldOpenGroupList() {
         installed={[SOSUMI_INSTALLED]}
         folded={SOSUMI_FOLDED}
         foldOpen={true}
+        query=""
+        onOpenSheet={() => {}}
+        onOpenPlugin={onOpenPlugin}
+        onInstall={onInstall}
       />
     </div>
   );
 }
 
 function MarketplaceSection({ live }: { live: boolean }) {
+  const [marketplaceOpen, setMarketplaceOpen] = useState(false);
+  const [openedPlugin, setOpenedPlugin] = useState<MockPlugin | null>(null);
+  const [pluginOpen, setPluginOpen] = useState(false);
+  const [pendingInstall, setPendingInstall] = useState<MockPlugin | null>(null);
   return (
     <section id="marketplace" className={styles.section}>
       <h2 className={styles.sectionTitle}>6 · Plugins organized by marketplace</h2>
       <p className={styles.sectionNote}>
-        The revised 2026-12-07 shape: the Installed segment becomes Plugins and organizes by marketplace - installed
-        plugins list flat under each marketplace, the uninstalled catalog folded behind one row per marketplace, and a
-        search expands every fold. The catalog leaves the marketplace sheet (mixing the provider metadata with the
-        catalog felt weird), so the sheet is the marketplace&apos;s editor only, with compact action rows - the
-        full-width slabs in today&apos;s shape are the wart being fixed. Rendered from the real widgets and the real
-        section styles.
+        The revised 2026-12-07 shape after the three-critic review: the Installed segment becomes Plugins and organizes
+        by marketplace - installed plugins list flat under each marketplace, the uninstalled catalog folded behind one
+        row per marketplace, and a search expands every fold. No boxed wrap around the rows: the law&apos;s
+        never-a-box-inside-a-box rule, so each framed row stands on its own with spacing steps (the credentials provider
+        picker precedent), and the group&apos;s header row&apos;s own framing carries the hierarchy. The catalog leaves
+        the marketplace sheet, so the sheet is the marketplace&apos;s editor only. The row Install renders quiet so the
+        sheet footer&apos;s Install is the one indigo fill on a surface, Remove is dangerQuiet behind its confirm
+        dialog, the catalog row carries identity only (the description lives in the sheet it opens), and the timestamp
+        renders in sans tabular figures. Rendered from the real widgets and the real section styles; the central flows
+        are wired: the filter expands folds, the header row opens the management sheet, a folded row opens the plugin
+        sheet directly over the page, and the one install confirm is shared by the row&apos;s Install and the
+        sheet&apos;s Install.
       </p>
       <div className={styles.frameGrid}>
         <div className={styles.frameCell}>
@@ -1408,39 +1610,101 @@ function MarketplaceSection({ live }: { live: boolean }) {
         </div>
         <div className={styles.frameCell}>
           <p className={styles.frameLabel}>Proposed - the Plugins segment, organized by marketplace</p>
-          <PluginsSegmentList />
+          {live ? (
+            <OverlayPortalContext.Provider value={false}>
+              <PluginsSegmentList
+                onOpenSheet={() => setMarketplaceOpen(true)}
+                onOpenPlugin={(plugin) => {
+                  setOpenedPlugin(plugin);
+                  setPluginOpen(true);
+                }}
+                onInstall={(plugin) => setPendingInstall(plugin)}
+              />
+            </OverlayPortalContext.Provider>
+          ) : (
+            <PluginsSegmentList onOpenSheet={() => {}} onOpenPlugin={() => {}} onInstall={() => {}} />
+          )}
           <p className={styles.frameNote}>
             Installed rows sit flat under each marketplace group; each group&apos;s header row opens the
             marketplace&apos;s management sheet (the next frame); the uninstalled catalog sits behind one fold per
-            marketplace; and a search expands every fold. The marketplaces segment dissolves: Add marketplace sits at
-            this segment&apos;s bottom.
+            marketplace, and a search expands every fold. simplify-code-dev shows the catalog-less shape: the header row
+            alone, no fold (the fold would render "0 more from X" and expand to nothing). The marketplaces segment
+            dissolves: Add marketplace sits at this segment&apos;s bottom.
           </p>
         </div>
         <div className={styles.frameCell}>
           <p className={styles.frameLabel}>Proposed - the marketplace sheet, management only</p>
-          {live ? <LiveMarketplaceSheet /> : <StaticMarketplaceSheet />}
+          {live ? (
+            <OverlayPortalContext.Provider value={false}>
+              <LiveMarketplaceSheet
+                open={marketplaceOpen}
+                onClose={() => setMarketplaceOpen(false)}
+                onReopen={() => setMarketplaceOpen(true)}
+              />
+            </OverlayPortalContext.Provider>
+          ) : (
+            <StaticMarketplaceSheet />
+          )}
           <p className={styles.frameNote}>
             The sheet is the marketplace&apos;s editor: prefilled name and source (no Edit toggle, and the git ref stays
-            unexposed: Ref is a read-only meta row), the meta table, compact Refresh, and the quiet Remove under the
-            divider behind its existing confirm dialog. Save is dirty-gated, so a clean sheet shows it disabled. Escape,
-            the scrim, and Close dismiss it and restore focus to the opener row.
+            unexposed: Ref is a read-only meta row), the meta table, compact Refresh, and the dangerQuiet Remove under
+            the divider behind its existing confirm dialog. Save is dirty-gated: with Live sheets on, type in the Name
+            field and Save lights up. Escape, the scrim, and Close dismiss it and restore focus to the opener row.
           </p>
         </div>
         <div className={styles.frameCell}>
           <p className={styles.frameLabel}>Proposed - a folded catalog row opens the plugin sheet</p>
-          <FoldOpenGroupList />
           {live ? (
-            <LiveSheetFrame plugin={SOSUMI_FOLDED_FIRST} mode="catalog" />
+            <OverlayPortalContext.Provider value={false}>
+              <FoldOpenGroupList
+                onOpenPlugin={(plugin) => {
+                  setOpenedPlugin(plugin);
+                  setPluginOpen(true);
+                }}
+                onInstall={(plugin) => setPendingInstall(plugin)}
+              />
+              <div className={styles.sheetFrame}>
+                {!pluginOpen && (
+                  <div className={styles.reopen}>
+                    <Button variant="quiet" size="sm" onClick={() => setPluginOpen(true)}>
+                      Reopen sheet
+                    </Button>
+                  </div>
+                )}
+                <Sheet
+                  open={pluginOpen}
+                  onClose={() => setPluginOpen(false)}
+                  title={(openedPlugin ?? SOSUMI_FOLDED_FIRST).name}
+                  side="right"
+                  footer={detailFooter(openedPlugin ?? SOSUMI_FOLDED_FIRST, "catalog")}
+                >
+                  <DetailBody plugin={openedPlugin ?? SOSUMI_FOLDED_FIRST} mode="catalog" />
+                </Sheet>
+              </div>
+            </OverlayPortalContext.Provider>
           ) : (
-            <StaticSheet plugin={SOSUMI_FOLDED_FIRST} mode="catalog" />
+            <>
+              <FoldOpenGroupList onOpenPlugin={() => {}} onInstall={() => {}} />
+              <StaticSheet plugin={SOSUMI_FOLDED_FIRST} mode="catalog" />
+            </>
           )}
           <p className={styles.frameNote}>
             With the catalog out of the marketplace sheet there is no stacking: a folded catalog row opens the plugin
-            sheet directly over the page. The install confirm stays one flow shared by the row&apos;s Install and the
-            sheet&apos;s Install.
+            sheet directly over the page. The row carries identity only (the description lives in the sheet), and the
+            install confirm stays one flow shared by the row&apos;s Install and the sheet&apos;s Install.
           </p>
         </div>
       </div>
+      <ConfirmDialog
+        open={pendingInstall !== null}
+        title="Install plugin"
+        confirmLabel="Install"
+        onConfirm={() => setPendingInstall(null)}
+        onCancel={() => setPendingInstall(null)}
+      >
+        {pendingInstall !== null &&
+          `Install "${pendingInstall.name}" from ${pendingInstall.marketplace}? This makes it available on this host.`}
+      </ConfirmDialog>
     </section>
   );
 }
