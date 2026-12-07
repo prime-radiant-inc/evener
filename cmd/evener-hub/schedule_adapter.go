@@ -565,19 +565,20 @@ func classifyScheduleCreateError(err error) error {
 	if err == nil {
 		return nil
 	}
-	if data, ok := typedWireErrorData(err); ok {
-		if data.MutationOutcome == appwire.MutationOutcomeNotAccepted {
-			return fmt.Errorf("%w: %w", schedule.ErrMutationRejected, err)
-		}
-		if data.MutationOutcome == appwire.MutationOutcomeUnknown {
-			return err
-		}
+	wire, hasWire := wireErrorFromError(err)
+	data, hasData := typedWireErrorData(err)
+	if hasData && data.MutationOutcome == appwire.MutationOutcomeUnknown {
+		return err
 	}
-	if wire, ok := wireErrorFromError(err); ok {
-		switch wire.Code {
-		case appwire.CodeInvalidParams, appwire.CodeInvalidRequest, appwire.CodeConflict:
-			return fmt.Errorf("%w: %w", schedule.ErrMutationRejected, err)
-		}
+	// Conflict (such as a payload-hash collision on a reused ClientMutationID)
+	// stays retryable with a new attempt id; all other definitive launch or
+	// parameter refusals fail the run immediately.
+	if hasWire && wire.Code == appwire.CodeConflict {
+		return fmt.Errorf("%w: %w", schedule.ErrMutationRejected, err)
+	}
+	if (hasData && data.MutationOutcome == appwire.MutationOutcomeNotAccepted) ||
+		(hasWire && (wire.Code == appwire.CodeInvalidParams || wire.Code == appwire.CodeInvalidRequest)) {
+		return fmt.Errorf("%w: %w", schedule.ErrLaunchRejected, err)
 	}
 	return err
 }

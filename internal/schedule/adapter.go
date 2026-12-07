@@ -50,6 +50,11 @@ var (
 	// must advance attempt before retrying.
 	ErrMutationRejected = errors.New("schedule mutation rejected")
 
+	// ErrLaunchRejected reports a definitive non-conflict session launch or
+	// parameter refusal (such as bad cwd, unknown model/effort, or missing
+	// credentials) that will not succeed on retry.
+	ErrLaunchRejected = errors.New("schedule launch rejected")
+
 	// ErrActiveRun reports that a manual run was refused because the job already
 	// has a live active_run.
 	ErrActiveRun = errors.New("schedule job already has an active run")
