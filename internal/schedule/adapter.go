@@ -56,6 +56,11 @@ var (
 	// credentials) that will not succeed on retry.
 	ErrLaunchRejected = errors.New("schedule launch rejected")
 
+	// ErrMutationUnknown reports that the server recorded an uncertain creation
+	// or mutation outcome (MutationOutcomeUnknown) that cannot be resolved by
+	// replaying the same request and must be reconciled via LookupCreated.
+	ErrMutationUnknown = errors.New("schedule mutation outcome unknown")
+
 	// ErrActiveRun reports that a manual run was refused because the job already
 	// has a live active_run.
 	ErrActiveRun = errors.New("schedule job already has an active run")
