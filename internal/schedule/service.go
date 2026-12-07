@@ -414,8 +414,26 @@ func (s *Service) Delete(ctx context.Context, id string) error {
 		return err
 	}
 
+	path := s.jobPath(id)
+	var (
+		prev    loadedJob
+		hadPrev bool
+	)
 	s.writeMu.Lock()
-	err := os.Remove(s.jobPath(id))
+	if _, err := os.Stat(path); err != nil {
+		s.writeMu.Unlock()
+		if errors.Is(err, os.ErrNotExist) {
+			return fmt.Errorf("%w: %s", ErrNotFound, id)
+		}
+		return err
+	}
+	if s.loop != nil {
+		prev, hadPrev = s.loop.beginDelete(id)
+	}
+	err := os.Remove(path)
+	if err != nil && s.loop != nil {
+		s.loop.rollbackDelete(id, prev, hadPrev)
+	}
 	s.writeMu.Unlock()
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
@@ -425,7 +443,7 @@ func (s *Service) Delete(ctx context.Context, id string) error {
 	}
 
 	if s.loop != nil {
-		return s.loop.Cancel(ctx, id)
+		return s.loop.cancelDeleted(ctx, id, prev, hadPrev)
 	}
 	return nil
 }
