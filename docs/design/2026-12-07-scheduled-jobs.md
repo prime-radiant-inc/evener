@@ -524,7 +524,7 @@ Restart reconciliation, per job:
 2. `active_run` with a `session_id` whose daemon is alive: reattach and keep polling. Read the saved
    turn history before concluding anything: a turn that completed while the hub was down ends the run,
    and the turn's saved status decides `succeeded` or `failed`
-   (`cmd/evener-hub/session_tools.go:1251-1255`).
+   (`cmd/evener-hub/session_tools.go:1373`, saved-history fallback for a dead daemon).
 3. A `pending` run has no `turn_id`, so it is retried like any other pending run and bounded by its
    slot's `grace`, never polled.
 4. `active_run` whose session is gone, or a `claimed` run with no `session_id`: consult
