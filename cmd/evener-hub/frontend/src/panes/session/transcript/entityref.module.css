@@ -28,6 +28,54 @@
   outline-offset: 2px;
 }
 
+.proseLink[data-entity-link] {
+  position: relative;
+  padding-inline-start: calc(12px + var(--space-1));
+  color: inherit;
+  text-decoration: none;
+  overflow-wrap: anywhere;
+}
+
+.proseLink:hover,
+.proseLink:focus-visible {
+  color: var(--markdown-link, var(--accent-ink));
+}
+
+.proseLink:focus-visible {
+  outline: var(--markdown-focus-ring, var(--focus-ring));
+  outline-offset: 2px;
+}
+
+.linkGlyph {
+  position: absolute;
+  inset-inline-start: 0;
+  top: 0.32em;
+  width: 12px;
+  height: 12px;
+  color: var(--markdown-link, var(--accent-ink));
+}
+
+.watchGlyph {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+.linkWords {
+  text-decoration: underline;
+  text-decoration-thickness: 1px;
+  text-underline-offset: 0.16em;
+}
+
+.proseLink:has(.handle) {
+  display: inline-block;
+  max-width: 100%;
+}
+
+.identity {
+  overflow-wrap: anywhere;
+}
+
 .card {
   display: flex;
   min-width: 220px;

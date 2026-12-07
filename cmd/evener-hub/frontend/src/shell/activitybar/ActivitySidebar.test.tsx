@@ -35,6 +35,7 @@ import {
   activityWatch,
 } from "../../stores/sessionActivityTestUtils";
 import { resetThreadsStoreForTests, threadsStore } from "../../stores/threads";
+import { HoverCard } from "../../widgets";
 import buttonStyles from "../../widgets/button/button.module.css";
 import { resetDisclosureStoreForTests } from "../../widgets/disclosure/disclosureStore";
 import iconButtonStyles from "../../widgets/iconbutton/iconbutton.module.css";
@@ -455,22 +456,26 @@ test("desktop Overview places Hide Overview in a dedicated top chrome row above 
   expect(mobileHide.parentElement?.contains(mobileCrumbs)).toBe(true);
 });
 
-test("Escape dismisses only an unclaimed sidebar gesture", async () => {
+test("Escape dismisses an open preview before Overview, leaving focus on the link", async () => {
   const client = activityClient();
   connectionStore.getState().connect(client);
   installFocusedScope(ref);
   activitySidebarStore.getState().openWith("agents");
-  const claim = (event: KeyboardEvent) => event.preventDefault();
-  window.addEventListener("keydown", claim);
-  try {
-    mount();
-    await screen.findByRole("button", { name: /inspect/ });
-    fireEvent.keyDown(window, { key: "Escape" });
-    expect(activitySidebarStore.getState().open).toBe(true);
-  } finally {
-    window.removeEventListener("keydown", claim);
-  }
-  fireEvent.keyDown(window, { key: "Escape" });
+  mount();
+  await screen.findByRole("button", { name: /inspect/ });
+  render(
+    <HoverCard label={ref}>
+      <a href={`#${ref}`}>{ref}</a>
+    </HoverCard>,
+  );
+  const link = screen.getByRole("link", { name: ref });
+  act(() => link.focus());
+  await screen.findByRole("tooltip");
+  fireEvent.keyDown(link, { key: "Escape" });
+  expect(screen.queryByRole("tooltip")).toBeNull();
+  expect(document.activeElement).toBe(link);
+  expect(activitySidebarStore.getState().open).toBe(true);
+  fireEvent.keyDown(link, { key: "Escape" });
   expect(activitySidebarStore.getState().open).toBe(false);
 });
 

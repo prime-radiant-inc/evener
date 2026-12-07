@@ -25,7 +25,7 @@ import { jobStatusDotState } from "../../panes/session/chrome/activityFormat";
 import { ActivityTime } from "../../panes/session/chrome/activityTime";
 import { Disclosure, ListRow, SubagentDot, ToolIcon, type ToolIconTone } from "../../widgets";
 import { requireClass } from "../../widgets/internal/requireClass";
-import { WatchGlyph } from "../rail/RailRow";
+import { WatchGlyph } from "../rail/railIcons";
 
 import styles from "./activitybar.module.css";
 import { agentActivityTime, jobActivityTime, watchActivityTime } from "./activityTime";

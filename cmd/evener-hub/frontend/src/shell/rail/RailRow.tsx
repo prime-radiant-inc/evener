@@ -120,7 +120,7 @@ import { cadenceStateFor, SIGNAL_STATES } from "../sessionStatus";
 import { SHORT_VIEWPORT_QUERY, TIGHT_VIEWPORT_QUERY, useIsMobile, useMediaQuery } from "../useIsMobile";
 import styles from "./RailRow.module.css";
 import { type RailActivityRead, type RailStatus, useSessionActivityRead, workingStatus } from "./railActivity";
-import { HostGlyph, ICON, MoreIcon, PlusIcon, STROKE } from "./railIcons";
+import { HostGlyph, MoreIcon, PlusIcon } from "./railIcons";
 import {
   activeWatchCount,
   type BandRailNode,
@@ -1240,24 +1240,6 @@ function BandRow({ node, info }: { node: BandRailNode; info: TreeRowInfo }) {
         />
       }
     />
-  );
-}
-
-// The clock a watch row leads with, DRAWN rather than typed: the app's font
-// ranges stop at U+2215, so a "◷" (or any other clock code point) falls back
-// to a system font - and the rail's accessible name is name-from-content, so a
-// typed glyph would be announced as a stray character rather than as "watch"
-// aria-hidden because the visually-hidden "Watch:"
-// beside it is the word assistive tech should read.
-//
-// Exported for the activity sidebar's watch rows: the geometry lives here
-// once, and each caller passes its own module's class and its own test id.
-export function WatchGlyph({ className, testId }: { className: string; testId: string }) {
-  return (
-    <svg data-testid={testId} className={className} {...ICON} aria-hidden="true" focusable="false">
-      <circle cx="8" cy="8" r="6.25" {...STROKE} />
-      <path d="M8 4.5V8l2.5 1.5" {...STROKE} />
-    </svg>
   );
 }
 

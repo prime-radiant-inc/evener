@@ -19,14 +19,8 @@ export const SHOW_DELAY_MS = 300;
  * pointerup. */
 export const POINTER_CLICK_WINDOW_MS = 350;
 
-/** Whether the pointer that would hover or focus a floating label has no hover
- * capability. Hover shows nothing there: a tap fires it itself, and nothing
- * then fires a mouseleave to dismiss what it showed. The focus a tap takes is
- * ignored the same way, but keyboard and assistive-tech focus still shows a
- * label. Only an explicit touch affordance (HoverCard's long press) reveals a
- * label from a pointer. Tooltip and the un-enabled HoverCard already hide
- * themselves on touch via CSS. Optional-chained, so a browser without
- * matchMedia reads as hover-capable. */
+/** The primary input's hover capability. A touchscreen can also send touch
+ * events when this reports false. */
 export function isHoverless(): boolean {
   return typeof window !== "undefined" && !!window.matchMedia?.("(hover: none)")?.matches;
 }
@@ -44,6 +38,7 @@ interface UseFloatingLabelArgs {
   observe: RefObject<HTMLElement | null>;
   focusTarget?: () => HTMLElement | null;
   observeAnchor?: () => HTMLElement | null;
+  pointerCannotHover?: () => boolean;
 }
 
 interface FloatingLabelTriggerProps {
@@ -68,9 +63,10 @@ export function useFloatingLabel({
   observe,
   focusTarget,
   observeAnchor,
+  pointerCannotHover = isHoverless,
 }: UseFloatingLabelArgs): UseFloatingLabelResult {
   const [visible, setVisible] = useState(false);
-  const [pending, setPending] = useState(false);
+  const [pending, setPending] = useState<"hover" | { focused: Element; rect: DOMRect }>();
   const timerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const wrapperRef = useRef<HTMLSpanElement>(null);
   const activeRef = useRef({ hovered: false, wrapperFocused: false, externalFocused: false });
@@ -83,13 +79,13 @@ export function useFloatingLabel({
   // A focus that arrives while a pointer is pressed, or just after it lifts
   // (touch browsers send the compatibility mousedown/focus/click only after
   // pointerup), is the focus a press takes, not keyboard or assistive-tech
-  // focus; on a hoverless device it must not reveal a label the pointer cannot
+  // focus; a touch must not reveal a label the pointer cannot
   // then dismiss. The tracking is shared per Document, so the listener count
   // does not grow with the number of mounted labels.
   const pointerActivityRef = useRef<PointerActivityHandle | null>(null);
   const pointerTookFocus = useCallback(
-    () => isHoverless() && (pointerActivityRef.current?.isPointerFocus(POINTER_CLICK_WINDOW_MS) ?? false),
-    [],
+    () => pointerCannotHover() && (pointerActivityRef.current?.isPointerFocus(POINTER_CLICK_WINDOW_MS) ?? false),
+    [pointerCannotHover],
   );
   // biome-ignore lint/correctness/useExhaustiveDependencies: ownerDocument is the deliberate rebinding trigger; the node is authoritative at attach time
   useEffect(() => {
@@ -138,14 +134,23 @@ export function useFloatingLabel({
   // Re-triggering brings it straight back.
   useEffect(() => {
     if (!visible && !pending) return;
-    function dismiss() {
+    function dismiss(event: Event) {
+      // Tab can scroll the trigger into view before focus. Its scroller may
+      // still settle afterward without moving the focused link on screen.
+      if (!visible && event.type === "scroll" && pending && pending !== "hover") {
+        const scroller = event.target as Node | null;
+        if (scroller?.contains?.(pending.focused)) {
+          const { top, left } = pending.focused.getBoundingClientRect();
+          if (top === pending.rect.top && left === pending.rect.left) return;
+        }
+      }
       // Cancels the pending show too, not just the visible element: a trigger
       // that takes focus after a click can already have re-armed the delay, and
       // that timer would otherwise pop the element back 300ms after the scroll
       // that dismissed it.
       clearTimeout(timerRef.current);
       timerRef.current = undefined;
-      setPending(false);
+      setPending(undefined);
       setVisible(false);
     }
     // The wrapper's own window: a Dockview popout scrolls and resizes its own
@@ -153,12 +158,12 @@ export function useFloatingLabel({
     return watchViewport(ownerDocument, dismiss);
   }, [ownerDocument, pending, visible]);
 
-  const show = useCallback(() => {
+  const show = useCallback((focused?: Element) => {
     clearTimeout(timerRef.current);
-    setPending(true);
+    setPending(focused ? { focused, rect: focused.getBoundingClientRect() } : "hover");
     timerRef.current = setTimeout(() => {
       timerRef.current = undefined;
-      setPending(false);
+      setPending(undefined);
       setVisible(true);
     }, SHOW_DELAY_MS);
   }, []);
@@ -166,14 +171,14 @@ export function useFloatingLabel({
   const showImmediately = useCallback(() => {
     clearTimeout(timerRef.current);
     timerRef.current = undefined;
-    setPending(false);
+    setPending(undefined);
     setVisible(true);
   }, []);
 
   const hide = useCallback(() => {
     clearTimeout(timerRef.current);
     timerRef.current = undefined;
-    setPending(false);
+    setPending(undefined);
     setVisible(false);
   }, []);
 
@@ -227,7 +232,7 @@ export function useFloatingLabel({
     dismiss: hide,
     triggerProps: {
       onMouseEnter: () => {
-        if (isHoverless()) return;
+        if (pointerCannotHover()) return;
         const target = focusTarget?.();
         if (target && isInsideNestedModal(target, ownerDocumentOf(target).activeElement)) return;
         activeRef.current.hovered = true;
@@ -242,7 +247,7 @@ export function useFloatingLabel({
         if (pointerTookFocus()) return;
         if (event.currentTarget.contains(event.relatedTarget as Node | null)) return;
         activeRef.current.wrapperFocused = true;
-        show();
+        show(event.target);
       },
       onBlur: (event) => {
         if (event.currentTarget.contains(event.relatedTarget as Node | null)) return;

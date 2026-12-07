@@ -129,9 +129,9 @@ note rows, each clamped to two lines and to one on a short viewport. When both
 previews show, Usage keeps only its context line. On a short desktop card, a
 note preview takes the space of Project, Pinned, and the Repo and Branch pair.
 A card with no preview keeps those rows; Overview About keeps the full details.
-Hovering the title or focusing its tree row reveals that context; on a
-hoverless device, a long press on the title reveals it, and a tap activates the
-session. The card floats beside the sidebar, aligned with the row, with
+Hovering the title or focusing its tree row reveals that context. On a
+touchscreen, a finger hold reveals it and a tap opens the session, even with
+a mouse attached. The card floats beside the sidebar, aligned with the row, with
 viewport-aware above/below fallback in the sessions drawer or a narrow window.
 Scroll and resize cancel visible and pending reveals; a fresh gesture opens it
 at the new position. See the [placement contract](../web-ui/design-system.md).
@@ -1395,8 +1395,22 @@ human-readable labels: `job:<id>` for a shell job, `task:<id>` for a task,
 known hub source ID for remote sessions), and a relative path or
 `file:///abs/path` inside the session's served roots for a file. The
 transcript link parser also accepts raw scheme-less `job_`, `dlg_`, and
-`watch_` link targets alongside existing bare-id prose auto-linking. The
-browser transcript resolves each link in place (including quiet-yield notices):
+`watch_` link targets. In browser transcript prose, including questions and
+quiet-yield notices, an entity link has a leading kind glyph and underlined
+words. It shows the writer's Markdown label, then the entity's known title if
+the label is empty, then a short typed handle such as `job U89VhR6qIWFO`.
+A watch uses the same note for its title and its preview, including in saved transcripts.
+Screen readers announce the words and entity kind. Hover, focus, or long-press
+to see the full ID above the details. Escape closes the card, keeps focus on
+the link, and leaves Overview open. A bare ID becomes a link only when its
+owner and destination are unambiguous; a failed watch lookup or a clear that
+only echoes an unknown ID leaves it literal. Find matches the original bare ID,
+even when the link displays a title.
+Searching for all or part of the ID highlights the link; a phrase that spans
+the ID also highlights the matching words around it. Find can also highlight
+a phrase across an empty Markdown link; its generated label adds no search terms.
+Code stays literal.
+The browser resolves each link in place:
 a job opens its log beside (with its hover card when loaded), a delegate opens
 its conversation beside with its hover card when loaded (or the Overview Agents
 tab while unresolved), a task opens the Overview Tasks tab and reveals the
