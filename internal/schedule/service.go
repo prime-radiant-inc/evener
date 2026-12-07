@@ -760,8 +760,8 @@ func writeDefinitionFile(path string, def Definition) error {
 		CWD:            def.CWD,
 		Prompt:         def.Prompt,
 		Sandbox:        def.Sandbox,
-		Grace:          formatDuration(def.Grace),
-		MaxRun:         formatDuration(def.MaxRun),
+		Grace:          FormatDuration(def.Grace),
+		MaxRun:         FormatDuration(def.MaxRun),
 		KeepRuns:       def.KeepRuns,
 		DeclarationKey: def.DeclarationKey,
 		CreatedBy:      def.CreatedBy,
@@ -783,7 +783,7 @@ func writeDefinitionFile(path string, def Definition) error {
 	return nil
 }
 
-func formatDuration(d time.Duration) string {
+func FormatDuration(d time.Duration) string {
 	if d > 0 && d%time.Hour == 0 {
 		return fmt.Sprintf("%dh", d/time.Hour)
 	}

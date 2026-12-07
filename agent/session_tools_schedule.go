@@ -1,7 +1,6 @@
 package agent
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -11,15 +10,16 @@ import (
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/appwire"
+	"primeradiant.com/evener/internal/schedule"
 	"primeradiant.com/evener/llm"
 )
 
 const (
 	scheduleToolName = "schedule"
 
-	scheduleErrorTargetBusy    = "target_busy"
-	scheduleErrorActiveRun     = "active_run"
-	scheduleErrorTargetMissing = "target_missing"
+	scheduleErrorTargetBusy    = schedule.ReasonTargetBusy
+	scheduleErrorActiveRun     = schedule.ReasonActiveRun
+	scheduleErrorTargetMissing = schedule.ReasonTargetMissing
 	scheduleErrorNotFound      = "not_found"
 	scheduleErrorInvalidParams = "invalid_params"
 	scheduleErrorUnavailable   = "unavailable"
@@ -168,11 +168,9 @@ func decodeScheduleToolRequest(args map[string]any) (appwire.ScheduleRequest, er
 	if err != nil {
 		return appwire.ScheduleRequest{}, appwire.InvalidParams(err.Error())
 	}
-	var decoded scheduleToolArgs
-	dec := json.NewDecoder(bytes.NewReader(raw))
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(&decoded); err != nil {
-		return appwire.ScheduleRequest{}, appwire.InvalidParams(err.Error())
+	decoded, err := decodeManagerArguments[scheduleToolArgs](raw)
+	if err != nil {
+		return appwire.ScheduleRequest{}, err
 	}
 
 	req := appwire.ScheduleRequest{
