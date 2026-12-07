@@ -2,7 +2,7 @@ package main
 
 import (
 	"fmt"
-	"sort"
+	"slices"
 	"strings"
 
 	"primeradiant.com/evener/appwire"
@@ -117,7 +117,7 @@ func sourceFiles(model *catalogModel) map[string]string {
 	for name := range reg.structs {
 		structNames = append(structNames, name)
 	}
-	sort.Strings(structNames)
+	slices.Sort(structNames)
 	groups := map[string][]string{}
 	for _, name := range structNames {
 		letter := strings.ToUpper(name[:1])
@@ -138,7 +138,7 @@ func sourceFiles(model *catalogModel) map[string]string {
 	for name := range reg.enums {
 		enumNames = append(enumNames, name)
 	}
-	sort.Strings(enumNames)
+	slices.Sort(enumNames)
 	var enums strings.Builder
 	enums.WriteString(generatedHeader)
 	for _, name := range enumNames {

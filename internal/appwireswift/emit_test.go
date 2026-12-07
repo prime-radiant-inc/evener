@@ -10,7 +10,6 @@ import (
 	"path/filepath"
 	"reflect"
 	"slices"
-	"sort"
 	"strings"
 	"testing"
 	"time"
@@ -53,7 +52,7 @@ func assertDirHolds(t *testing.T, dir string, files map[string]string) {
 	for name := range files {
 		want = append(want, name)
 	}
-	sort.Strings(want)
+	slices.Sort(want)
 	if !slices.Equal(committed, want) {
 		t.Fatalf("%s holds %v, want %v: run `make generate`", dir, committed, want)
 	}
@@ -154,14 +153,14 @@ func TestWireFieldsMatchEncodingJSON(t *testing.T) {
 	for name := range members {
 		want = append(want, name)
 	}
-	sort.Strings(want)
+	slices.Sort(want)
 
 	var got []string
 	for _, f := range wireFields(reflect.TypeFor[flattening]()) {
 		got = append(got, f.name)
 	}
 	sorted := slices.Clone(got)
-	sort.Strings(sorted)
+	slices.Sort(sorted)
 	if !slices.Equal(sorted, want) {
 		t.Fatalf("wireFields = %v, encoding/json writes %v", got, want)
 	}
@@ -621,7 +620,7 @@ func TestErrorDataRootsCoverEveryErrorDataStruct(t *testing.T) {
 	for _, v := range errorDataRoots {
 		listed[reflect.TypeOf(v).Name()] = true
 	}
-	sort.Strings(found)
+	slices.Sort(found)
 	var missing []string
 	for _, name := range found {
 		if !listed[name] {

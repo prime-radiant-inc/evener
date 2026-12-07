@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"slices"
-	"sort"
 	"testing"
 
 	"primeradiant.com/evener/appwire"
@@ -254,7 +253,7 @@ func TestThreadReadAdvertisesRealSkillControls(t *testing.T) {
 			kept = append(kept, s.Name)
 		}
 	}
-	sort.Strings(kept)
+	slices.Sort(kept)
 	if !slices.Equal(kept, []string{"clean", "hidden"}) {
 		t.Fatalf("wire completion predicate kept = %v, want [clean hidden]", kept)
 	}

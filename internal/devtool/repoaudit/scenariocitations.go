@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -89,7 +90,7 @@ func scenarioSourceCitationsResolve(a *audit) {
 			"the detector is dead and this audit is checking nothing")
 	}
 	if len(findings) > 0 {
-		sort.Strings(findings)
+		slices.Sort(findings)
 		a.Fatalf("a scenario card that points into a source file must name a file "+
 			"that is still there — a package move, a rename, or a deleted "+
 			"component silently turns every citation into it into a pointer at "+
@@ -167,7 +168,7 @@ func scenarioSourceSymbolsAreDeclared(a *audit) {
 			"the detector is dead and this audit is checking nothing")
 	}
 	if len(findings) > 0 {
-		sort.Strings(findings)
+		slices.Sort(findings)
 		a.Fatalf("a scenario card's `file.go#symbol` anchor must name something "+
 			"that file still declares — a rename or a move to another file "+
 			"leaves the anchor parsing fine and pointing at nothing, which is "+
@@ -195,7 +196,7 @@ func scenarioCardFiles(a *audit) []string {
 		files = append(files, filepath.Join(scenarioDir, e.Name()))
 	}
 	files = append(files, "docs/developing-evener/agentic-testing.md")
-	sort.Strings(files)
+	slices.Sort(files)
 	return files
 }
 
@@ -607,7 +608,7 @@ func scenarioBareLineAnchorsResolve(a *audit) {
 			"why here.", checked, scenarioMinBareLineAnchors)
 	}
 	if len(findings) > 0 {
-		sort.Strings(findings)
+		slices.Sort(findings)
 		a.Fatalf("a bare `:NNN` anchor must resolve against a source path that "+
 			"is still there and still reaches the cited lines — a renamed file, "+
 			"or code deleted from under the anchor, leaves the citation parsing "+

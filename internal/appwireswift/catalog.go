@@ -3,7 +3,7 @@ package main
 import (
 	"fmt"
 	"reflect"
-	"sort"
+	"slices"
 	"strings"
 
 	"primeradiant.com/evener/agent/events"
@@ -231,7 +231,7 @@ func (r *registry) union(method string, arms []any) *unionModel {
 		for key := range literals {
 			keys = append(keys, key)
 		}
-		sort.Strings(keys)
+		slices.Sort(keys)
 		if keySet == "" {
 			keySet = strings.Join(keys, ",")
 		} else if keySet != strings.Join(keys, ",") {

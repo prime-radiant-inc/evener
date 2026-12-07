@@ -180,27 +180,11 @@ linters:
       # forbidigo bans the sort package's typed helpers everywhere the
       # sweep has reached. Each rule below covers a directory that still
       # calls them and is deleted when that directory's sweep slice
-      # lands; the last covers root-level gate tests until a test-file
-      # sweep reaches them.
+      # lands.
       - path: ^agent/
         linters:
           - forbidigo
       - path: ^cmd/
-        linters:
-          - forbidigo
-      - path: ^internal/
-        linters:
-          - forbidigo
-      - path: ^server/
-        linters:
-          - forbidigo
-      - path: ^fuzz/
-        linters:
-          - forbidigo
-      - path: ^tools/
-        linters:
-          - forbidigo
-      - path: ^[^/]+_test\.go$
         linters:
           - forbidigo
 

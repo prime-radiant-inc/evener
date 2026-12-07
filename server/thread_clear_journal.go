@@ -9,7 +9,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
-	"sort"
+	"slices"
 	"strings"
 
 	"primeradiant.com/evener/appwire"
@@ -181,7 +181,7 @@ func persistThreadClearJournal(path string, records map[string]threadClearRecord
 	for id := range records {
 		ids = append(ids, id)
 	}
-	sort.Strings(ids)
+	slices.Sort(ids)
 	journal := threadClearJournal{Records: make([]threadClearRecord, 0, len(ids))}
 	for _, id := range ids {
 		journal.Records = append(journal.Records, records[id])
