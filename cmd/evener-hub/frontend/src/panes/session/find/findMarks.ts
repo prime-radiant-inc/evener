@@ -74,13 +74,13 @@ function highlightRegistry(view: HighlightView | null): HighlightRegistry | null
 }
 
 // An entry's text as Find matches it - lowercased, whitespace collapsed, what
-// is hidden from readers left out - with, for each code unit, the text node
+// is hidden from readers left out - with, for each code unit, the DOM node
 // and offset it came from. Lowercasing can change length ("İ" becomes two
 // units) and a phrase can span elements (a colour run, a code block's line),
 // so only this mapping says where a match sits on screen.
 interface ReadText {
   text: string;
-  nodes: Text[];
+  nodes: Node[];
   nodeOf: number[];
   offsetOf: number[];
   endOffsetOf: number[];
@@ -99,7 +99,7 @@ function runsOn(element: Element, known: Map<Element, boolean>): boolean {
   return inline;
 }
 
-function readText(element: HTMLElement): ReadText {
+function readText(element: HTMLElement, needle: string): ReadText {
   const read: ReadText = { text: "", nodes: [], nodeOf: [], offsetOf: [], endOffsetOf: [] };
   let original = "";
   const put = (unit: string, node: number, offset: number, length = 1) => {
@@ -111,9 +111,11 @@ function readText(element: HTMLElement): ReadText {
   const known = new Map<Element, boolean>();
   // Set on entering a block or passing a line break since the last text.
   let broken = false;
+  let bareLabel: Element | null = null;
   const walker = element.ownerDocument.createTreeWalker(element, NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT, {
     acceptNode: (node) =>
-      node.nodeType === Node.ELEMENT_NODE && (node as Element).getAttribute("aria-hidden") === "true"
+      node.parentNode === bareLabel ||
+      (node.nodeType === Node.ELEMENT_NODE && (node as Element).getAttribute("aria-hidden") === "true")
         ? NodeFilter.FILTER_REJECT
         : NodeFilter.FILTER_ACCEPT,
   });
@@ -122,11 +124,14 @@ function readText(element: HTMLElement): ReadText {
     if (node.nodeType === Node.ELEMENT_NODE) {
       const inner = node as Element;
       if (inner.tagName === "BR" || !runsOn(inner, known)) broken = true;
-      continue;
+      if (inner.getAttribute("data-entity-host")?.toLowerCase() !== needle) continue;
+      const words = inner.textContent;
+      if (!words || words.toLowerCase().includes(needle)) continue;
+      bareLabel = inner;
     }
     const value = node.nodeValue ?? "";
     const previous = read.nodes.at(-1);
-    const index = read.nodes.push(node as Text) - 1;
+    const index = read.nodes.push(node) - 1;
     // Leaving a block separates words too: the blocks the previous text sat
     // in that this text does not.
     for (
@@ -141,6 +146,12 @@ function readText(element: HTMLElement): ReadText {
       original += " ";
     }
     broken = false;
+    if (node === bareLabel) {
+      // The original ID occupies the whole label; its children add no second match.
+      original += needle;
+      for (const unit of needle) put(unit, index, 0, node.childNodes.length);
+      continue;
+    }
     let offset = 0;
     for (const char of value) {
       if (/\s/.test(char)) {
@@ -166,7 +177,7 @@ function readText(element: HTMLElement): ReadText {
 
 function rangesIn(element: HTMLElement, needle: string, budget: number): Range[] {
   const ranges: Range[] = [];
-  const read = readText(element);
+  const read = readText(element, needle);
   for (
     let at = read.text.indexOf(needle);
     at >= 0 && ranges.length < budget;

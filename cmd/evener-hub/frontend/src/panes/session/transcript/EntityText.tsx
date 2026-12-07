@@ -40,7 +40,7 @@ export function enhanceEntityText(
     for (const match of ids(original)) {
       fragment.append(original.slice(cursor, match.start));
       const host = document.createElement("span");
-      host.setAttribute("data-entity-host", "");
+      host.setAttribute("data-entity-host", match.id);
       fragment.append(host);
       const kind = match.kind === "delegate" ? "agent" : match.kind;
       const href = kind === "watch" ? match.id : `${kind}:${match.id}`;
