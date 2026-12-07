@@ -6,14 +6,16 @@ speaks AppWire to the hub directly. There is no web view.
 On the Board, tap a section count under the hub name to jump to its sessions.
 In a conversation, the title has room to wrap above the transcript. The header
 shows the project when known, or the parent conversation for a delegate.
-In the native toolbar, **Sessions** opens the Board or switches to recent and
-needs-you conversations. **Previous worked** and **Next unseen** open their
-destinations directly when available. **New session** opens the launcher.
-These controls share the bottom toolbar on a phone with horizontal bars.
-When Duo uses its vertical rail, it combines them with the top toolbar.
-When the keyboard covers the bottom toolbar, swipe the transcript down to
-bring the controls back. Find hides session navigation and secondary toolbar
-actions while you search. Switching keeps each session's draft and reading
+**Needs you** floats over the content on the waiting or refused pill's
+line, above the composer: tapping opens the next session that needs you,
+holding lists every session that does, and it is gone when nothing does or
+while this conversation's own question is up. The pill and the rest of the
+dock's first row stop short of it, and it stays in reach with the keyboard
+up. When Duo uses its vertical rail, the button lives there with the
+conversation's other toolbar actions. Recent sessions and **New session**
+are the Board's own, and back to it is the system chevron or an edge
+swipe. Find hides the floating button and secondary toolbar actions while
+you search. Switching keeps each session's draft and reading
 position. In a wide layout, opening a hub restores the most recently opened
 session when it is still available. Otherwise the detail column asks you to
 choose from the Board. The Board stays
@@ -352,7 +354,7 @@ ios/scripts/capture-screen.sh --out ios/build/screenshots/overview.png -- -demo 
 | `-demo [scenario]` | Runs on the demo hub. The scenario is `standard` (the default), `busy`, `idle` or `empty`. |
 | `-session <which>` | Opens a session's conversation. `<which>` is a session ref, or one of the demo's named sessions: `working` (a goal, tasks, two delegates, a running job), `question`, `approval`, `failed`, `long` (a transcript that holds everything a transcript can), or `ended` (a stopped top-level session). |
 | `-sheet <name>` | Presents `new-session`, `overview`, `settings` or `add-hub`. `overview` is of the session `-session` names, else the demo's `working` one. |
-| `-push <what>` | Pushes inside the open conversation its first `delegate` transcript, its first `job` log, or the `evidence` of its first tool call. `evidence:<tool>` picks the first call of that tool (`evidence:shell`, `evidence:apply_patch`), and `evidence:failed` the first call that failed or exited non-zero. Without `-session` the demo's `working` session is opened. |
+| `-push <what>` | Pushes inside the open conversation its first `delegate` transcript, its first `job` log, or the `evidence` of its first tool call. `evidence:<tool>` picks the first call of that tool (`evidence:shell`, `evidence:apply_patch`), and `evidence:failed` the first call that failed or exited non-zero. `session:<which>` pushes that session's own transcript, as following a link to it does, taking what `-session` takes. Without `-session` the demo's `working` session is opened. |
 | `-alert` | Retries the demo's failed session. A few seconds later it asks for an approval, which raises the alert banner unless that session is the one on screen. |
 | `-fresh` | Runs as a fresh install that keeps nothing: no saved hubs, and nothing read from or written to the Keychain, user defaults or disk. Without `-demo` this is first run. |
 | `-reach <state>` | Runs, fresh, with one saved hub the app cannot talk to. `unreachable` never answers (the one quiet line), `refused` refuses the credential, `app-update` is a hub one protocol version ahead of the app, `hub-update` one behind. |
@@ -421,10 +423,9 @@ carries an identifier: a dotted path, area first, in lower camel case.
 | `imageViewer`, `imageViewer.done` | An image opened to the full screen |
 | `conversation.overview`, `conversation.find`, `conversation.actions`, `conversation.archive`, `conversation.manage` | Conversation tools and session actions |
 | `conversation.agentIdentity`, `conversation.identity.name`, `conversation.identity.parent`, `conversation.identity.close` | Child transcript title and its identity sheet |
-| `conversation.switchSession`, `conversation.newSession`, `conversation.previousWorked`, `conversation.nextUnseen` | Session switcher, launch entry, and direct shortcuts |
+| `conversation.needsYou`, `conversation.needsYou.<ref>` | The floating triage button and the sessions its hold lists |
 | `conversation.heading`, `conversation.title`, `conversation.project`, `conversation.parent` | Transcript header, session title, and project or parent |
 | `board.rowAction.manage`, `session.settings.<command>`, `manage.close` | Shared session settings and commands |
-| `conversation.recent.<ref>`, `conversation.needsYou.<ref>` | Shortcuts to a previously opened session or a waiting decision |
 | `conversation.empty`, `conversation.landing.reply`, `.review`, `.resume`, `.newSession` | The unselected conversation column and its suggested action |
 | `find.field`, `find.count`, `find.previous`, `find.next`, `find.done` | Find's bar |
 | `conversation.dock.bar`, `conversation.dock.belowFold` | The dock's region: in its bar, or below a Duo's fold |
@@ -438,7 +439,6 @@ carries an identifier: a dotted path, area first, in lower camel case.
 | `dock.harness.failure` | The explanation a failed harness generation leaves in place of the composer |
 | `dock.decisions` | The options for a harness permission choice and the Send action for a pending question |
 | `dock.question`, `dock.question.text`, `dock.question.option.<n>`, `.other`, `.otherField`, `.previous`, `.next`, `.count`, `.continue`, `.send` | The question dock |
-| `dock.next` | "Next: <session>" after something is resolved |
 | `sheet.overview`, `sheet.overview.done`, `overview.directory.<section>` | Session details and its category destinations |
 | `overview.sections`, `overview.jump.<section>`, `overview.more.agents`, `.jobs`, `.watches` | Section navigation and additional activity pages |
 | `overview.agent`, `overview.agent.stop`, `overview.agent.stop.confirm`, `overview.job`, `overview.watch`, `overview.task` | Overview rows; Stop on a running agent and its confirmation |

@@ -63,8 +63,16 @@ final class DockRoomTests: EvenerUITestCase {
                 .press(forDuration: 0.05, thenDragTo: origin.withOffset(CGVector(dx: x, dy: start - distance)))
         }
         XCTAssertTrue(topShows(target), "\(target) never came into sight", file: file, line: line)
-        // A tap on a scroll still moving only stops it.
-        settle()
+        // A tap on a scroll still moving only stops it. Wait for the option
+        // to hold the same frame for three looks, as a turn waits for the
+        // window; a dock settling after drags can outlast a fixed pause.
+        let last = LastFrame()
+        waitUntil("\(target) came to rest after the drags", file: file, line: line) {
+            let frame = target.frame
+            last.steady = frame == last.frame ? last.steady + 1 : 0
+            last.frame = frame
+            return last.steady >= 2
+        }
         target.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: 22, dy: 22)).tap()
     }
 
@@ -112,10 +120,9 @@ final class DockRoomTests: EvenerUITestCase {
     }
 
     /// Whether `control` shows whole between the top bar and what covers
-    /// the bottom of the screen, the keyboard when it is up, where a tap
-    /// reaches it with no scroll first. Above the composer or beside it, in
-    /// a short window, both count: beside it, a 44 pt control is taller
-    /// than the composer's field.
+    /// the bottom of the screen, the keyboard when it is up. Above the
+    /// composer or beside it, in a short window, both count: beside it, a
+    /// 44 pt control is taller than the composer's field.
     private func inSight(_ control: XCUIElement) -> Bool {
         guard control.exists else { return false }
         let top = barBottom
@@ -126,6 +133,27 @@ final class DockRoomTests: EvenerUITestCase {
             print("not in sight: \(control.frame) between \(top) and \(bottom)")
         }
         return shows
+    }
+
+    /// Whether a control of the transcript is where a tap reaches it: in
+    /// sight, and clear of the jump pill over the transcript's end, whose
+    /// glass covers the points it spans. A pill that is away leaves the
+    /// control to the window alone.
+    private func inSightClearOfThePill(_ control: XCUIElement) -> Bool {
+        guard inSight(control) else { return false }
+        guard let pill = jumpPill else { return true }
+        return control.frame.maxY <= pill.frame.minY
+    }
+
+    /// The pill over the transcript's end, whatever it offers back there.
+    /// Absent while the end is in sight, because the bar keeps its room but
+    /// the pill itself leaves.
+    private var jumpPill: XCUIElement? {
+        for identifier in ["transcript.jumpToApproval", "transcript.newBelow", "transcript.jumpToLatest"] {
+            let pill = element(identifier)
+            if pill.exists { return pill }
+        }
+        return nil
     }
 
     func testAQuestionsSendIsInSightWithoutScrolling() {
@@ -187,12 +215,14 @@ final class DockRoomTests: EvenerUITestCase {
 
     private func scrollToApprovalControl(_ control: XCUIElement, in transcript: XCUIElement) {
         for _ in 0..<8 {
-            if control.isHittable && inSight(control) { break }
+            if control.isHittable && inSightClearOfThePill(control) { break }
             let lower = transcript.coordinate(withNormalizedOffset: CGVector(dx: 0.4, dy: 0.66))
             let upper = transcript.coordinate(withNormalizedOffset: CGVector(dx: 0.4, dy: 0.44))
             lower.press(forDuration: 0.04, thenDragTo: upper, withVelocity: .slow, thenHoldForDuration: 0.12)
         }
-        waitUntil("the approval control is reachable by scrolling") { control.isHittable && self.inSight(control) }
+        waitUntil("the approval control is reachable by scrolling") {
+            control.isHittable && self.inSightClearOfThePill(control)
+        }
     }
 
     func testAQuestionIsAnsweredAtTheLargestTextSize() {

@@ -72,7 +72,9 @@ private struct DebugScreenReplacement: ViewModifier {
 /// - `-push <what>`: push inside the open conversation its first `delegate`
 ///   transcript, its first `job` log, or the `evidence` of its first tool
 ///   call; `evidence:<tool>` the first call of that tool, `evidence:failed`
-///   the first that failed. Without `-session` the demo's working session
+///   the first that failed. `session:<which>` pushes that session's own
+///   transcript, as following a link to it does; `<which>` takes what
+///   `-session` takes. Without `-session` the demo's working session
 ///   is opened.
 /// - `-alert`: retry the demo's failed session, which works for a few
 ///   seconds and then asks for an approval, raising the alert banner.
@@ -239,6 +241,13 @@ struct DebugLaunch {
                 router.push(.jobLog(ownerRef: job.ownerRef, jobId: job.jobId))
             }
             observation.release()
+        case let what where what.hasPrefix("session:"):
+            // `session:<which>` takes a demo session's name or a ref, as
+            // `-session` does, and pushes that session's transcript over
+            // the open conversation, leaving the opened one selected beneath.
+            let named = String(what.dropFirst("session:".count))
+            let ref = DemoSessionAlias(rawValue: named).map(DemoHub.ref(of:)) ?? named
+            router.push(.session(ref: ref))
         case let what where what == "evidence" || what.hasPrefix("evidence:"):
             // `evidence:<tool>` picks the first call of that tool;
             // `evidence:failed` the first that failed or exited non-zero.
