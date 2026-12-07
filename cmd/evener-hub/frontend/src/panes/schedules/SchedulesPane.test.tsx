@@ -64,7 +64,7 @@ test("while loading, renders no job rows and no empty state", async () => {
   await waitFor(() => expect(screen.getByTestId("empty-state")).toBeTruthy());
 });
 
-test("renders one accessible row per fixture job with schedule fields and non-mutating switches", async () => {
+test("renders one accessible row per fixture job with schedule fields and enable state", async () => {
   const nextIso = "2026-12-08T16:30:00Z";
   const endedIso = "2026-12-07T16:31:12Z";
   const jobs: ScheduleJobView[] = [
@@ -150,10 +150,6 @@ test("renders one accessible row per fixture job with schedule fields and non-mu
 
   expect(within(pinnedRow).getByText("pinned-check")).toBeTruthy();
   expect(within(pinnedRow).getByText("local:01J8Z4K7Q2")).toBeTruthy();
-
-  const user = userEvent.setup();
-  await user.click(morningSwitch);
-  expect(callsTo(client, "evener/hub/schedule/set_enabled")).toBe(0);
 });
 
 test("warns-and-keeps-row: surfaces server warning text while keeping cached job rows visible", async () => {

@@ -1,4 +1,4 @@
-import type { ScheduleJobView, ScheduleListResponse } from "@evener/appwire-client";
+import type { ScheduleJobView, ScheduleListResponse, ScheduleRun } from "@evener/appwire-client";
 import { callsTo, FakeClient, gateSettlements } from "@evener/appwire-client/testing/fakeClient";
 import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, expect, test } from "vitest";
@@ -141,4 +141,66 @@ test("waits for a connecting client to become ready before issuing the initial l
   await waitFor(() => expect(result.current.state.status).toBe("ready"));
   expect(callsTo(connecting, "evener/hub/schedule/list")).toBe(1);
   expect(result.current.state.jobs.map((job) => job.id)).toEqual(["after-ready"]);
+});
+
+test("runs, runNow, setEnabled, and deleteJob issue exact RPC params and update state after confirmation", async () => {
+  const manualRun: ScheduleRun = {
+    runId: "run_now_1",
+    slot: "2026-12-07T17:00:00Z",
+    manual: true,
+    status: "running",
+  };
+  client.on("evener/hub/schedule/list", () => ({
+    jobs: [
+      makeJob({ id: "morning", name: "Morning review", enabled: true }),
+      makeJob({ id: "nightly", name: "Nightly check", enabled: false }),
+    ],
+    warnings: [],
+    schedulesDir: "/tmp/schedules",
+  }));
+  client.on("evener/hub/schedule/runs", () => ({
+    runs: [{ runId: "run_hist_1", slot: "2026-12-07T16:30:00Z", status: "succeeded" }],
+  }));
+  client.on("evener/hub/schedule/run_now", () => ({ run: manualRun }));
+  client.on("evener/hub/schedule/set_enabled", () => ({}));
+  client.on("evener/hub/schedule/delete", () => ({}));
+
+  const { result } = renderHook(() => useSchedules());
+  await waitFor(() => expect(result.current.state.status).toBe("ready"));
+
+  const page = await result.current.runs("morning", 20, 40);
+  expect(page.map((run) => run.runId)).toEqual(["run_hist_1"]);
+  expect(client.calls.find((call) => call.method === "evener/hub/schedule/runs")?.params).toEqual({
+    id: "morning",
+    limit: 20,
+    offset: 40,
+  });
+
+  let started: ScheduleRun | undefined;
+  await act(async () => {
+    started = await result.current.runNow("morning");
+  });
+  expect(started).toEqual(manualRun);
+  expect(client.calls.find((call) => call.method === "evener/hub/schedule/run_now")?.params).toEqual({ id: "morning" });
+  expect(result.current.state.jobs.find((job) => job.id === "morning")?.activeRun).toEqual(manualRun);
+
+  await act(async () => {
+    await result.current.setEnabled("morning", false);
+  });
+  expect(client.calls.find((call) => call.method === "evener/hub/schedule/set_enabled")?.params).toEqual({
+    id: "morning",
+    enabled: false,
+  });
+  expect(result.current.state.jobs.find((job) => job.id === "morning")?.enabled).toBe(false);
+
+  await act(async () => {
+    await result.current.setEnabled("nightly", true);
+  });
+  expect(result.current.state.jobs.find((job) => job.id === "nightly")?.enabled).toBe(true);
+
+  await act(async () => {
+    await result.current.deleteJob("morning");
+  });
+  expect(client.calls.find((call) => call.method === "evener/hub/schedule/delete")?.params).toEqual({ id: "morning" });
+  expect(result.current.state.jobs.map((job) => job.id)).toEqual(["nightly"]);
 });
