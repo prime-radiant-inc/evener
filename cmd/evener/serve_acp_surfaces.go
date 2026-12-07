@@ -124,8 +124,15 @@ func (s *acpMCPService) markCommitted() {
 // answer admits one grant-checked call and answers with the refusal its state
 // requires. Anything else — wrong grant, wrong shape — is refused.
 func (s *acpMCPService) answer(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodPost || subtle.ConstantTimeCompare([]byte(r.Header.Get(reviewmcp.GrantHeader)), []byte(s.grant)) != 1 {
+	if r.Method != http.MethodPost {
 		http.Error(w, "refused", http.StatusForbidden)
+		return
+	}
+	if subtle.ConstantTimeCompare([]byte(r.Header.Get(reviewmcp.GrantHeader)), []byte(s.grant)) != 1 {
+		// A grant this binding does not admit is a binding refusal. Answering
+		// it in band lets the helper put the stable code on the wire; only an
+		// unreachable worker stays a transport error.
+		writeMCPRefusal(w, acpMCPBindingRefusalCode)
 		return
 	}
 	var call struct {
@@ -140,6 +147,10 @@ func (s *acpMCPService) answer(w http.ResponseWriter, r *http.Request) {
 	if !s.committed.Load() {
 		code = acpMCPBindingRefusalCode
 	}
+	writeMCPRefusal(w, code)
+}
+
+func writeMCPRefusal(w http.ResponseWriter, code int64) {
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(reviewmcp.Refusal{Code: code})
 }
