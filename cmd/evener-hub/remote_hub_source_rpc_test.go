@@ -1073,7 +1073,7 @@ func TestAnnotateThreadProjectsSkipsRemoteThreads(t *testing.T) {
 		{ID: "local-1", Source: "local", CWD: localDir},
 		{ID: "remote-1", Source: "h1", CWD: localDir, ProjectID: "remote-project-id", ProjectPath: "/remote/repo"},
 	}
-	annotateThreadProjects(threads)
+	annotateThreadProjects(threads, resolveThreadProject)
 	if threads[0].ProjectID != localProject.ID || threads[0].ProjectPath != localProject.CanonicalPath {
 		t.Fatalf("local project = (%q, %q), want (%q, %q)",
 			threads[0].ProjectID, threads[0].ProjectPath, localProject.ID, localProject.CanonicalPath)

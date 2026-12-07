@@ -184,6 +184,9 @@ func newWebServer(cfg hubcore.WebConfig, appwireTrace *appserver.WebSocketTrace)
 	if cfg.PluginManager == nil {
 		cfg.PluginManager = plugins.NewManager(cfg.PluginRoot)
 	}
+	if cfg.ProjectMapCache == nil {
+		cfg.ProjectMapCache = hubcore.NewProjectMapCache()
+	}
 	fHash, _ := frontendDistHash(distFS())
 	web := &WebServer{
 		cfg:                       cfg,

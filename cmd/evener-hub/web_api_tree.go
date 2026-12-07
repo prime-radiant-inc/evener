@@ -489,7 +489,7 @@ func (s *WebServer) navigationSnapshotInputs(ctx context.Context) navigationSnap
 	// orphan-live projection reuse this carried identity rather than resolving
 	// in grouping or rendering loops.
 	resolveStart := time.Now()
-	resolvedProjects := hubcore.ResolveProjectMap(metas, live)
+	resolvedProjects := s.cfg.ProjectMapCache.ResolveProjectMap(metas, live)
 	resolveDuration := time.Since(resolveStart)
 	projectCandidates := make(map[string]map[string]identifier.Project, len(resolvedProjects)+len(carriedProjectCandidates))
 	for path, project := range resolvedProjects {

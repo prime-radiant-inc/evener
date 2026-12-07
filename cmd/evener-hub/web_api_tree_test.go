@@ -2,11 +2,15 @@ package hub
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"testing"
 	"time"
+
+	"github.com/google/uuid"
 
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/appwire"
@@ -18,6 +22,64 @@ import (
 
 func buildTreeAtResolved(metas []schema.SessionMeta, live []hubcore.LiveEntry, decisions map[hubcore.ArchiveKey]bool, now time.Time) hubcore.Tree {
 	return hubcore.BuildTreeAt(metas, live, decisions, now, hubcore.ResolveProjectMap(metas, live))
+}
+
+// Navigation captures resolve projects through the server's cache: a warm
+// capture does a fraction of a cold one's resolution work while returning the
+// same identities. The cold capture is counted with a MemStats delta because
+// AllocsPerRun's warm-up run would itself populate the cache, and the server
+// is built through NewWebServer without an injected cache, so the default the
+// constructor owes every navigation capture is exercised here too.
+func TestNavigationWarmCapturesResolveThroughTheProjectMapCache(t *testing.T) {
+	root := t.TempDir()
+	const repos = 8
+	repoPaths := make([]string, repos)
+	for i := range repos {
+		repoPaths[i] = filepath.Join(root, fmt.Sprintf("repo-%02d", i))
+		if err := os.MkdirAll(filepath.Join(repoPaths[i], ".git"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	stateDir := filepath.Join(root, "projects", "nav-cache-0000000000")
+	now := time.Unix(1700000000, 0).UTC()
+	metas := make([]schema.SessionMeta, repos)
+	for i, path := range repoPaths {
+		metas[i] = schema.SessionMeta{
+			ID:        identifier.EncodeUUID(uuid.Must(uuid.NewV7())),
+			CreatedAt: now, UpdatedAt: now,
+			EnvInfo: schema.EnvironmentInfo{WorkingDir: path},
+		}
+		if err := schema.SaveSessionMeta(stateDir, metas[i]); err != nil {
+			t.Fatal(err)
+		}
+	}
+	cfg := hubcore.WebConfig{Past: newRebuiltPastIndex(t, filepath.Join(root, "projects", "*"))}
+	web := NewWebServer(cfg)
+	ctx := context.Background()
+
+	var before, after runtime.MemStats
+	runtime.GC()
+	runtime.ReadMemStats(&before)
+	web.navigationSnapshotInputs(ctx)
+	runtime.ReadMemStats(&after)
+	cold := after.Mallocs - before.Mallocs
+
+	warm := testing.AllocsPerRun(20, func() { web.navigationSnapshotInputs(ctx) })
+
+	snapshot := web.navigationSnapshotInputs(ctx)
+	reference := hubcore.ResolveProjectMap(metas, nil)
+	for path, want := range reference {
+		got, ok := snapshot.projects[path]
+		if !ok || got.ID != want.ID || got.CanonicalPath != want.CanonicalPath {
+			t.Fatalf("warm capture projects[%q] = %#v, want the fresh resolution %#v", path, got, want)
+		}
+	}
+	if len(reference) != repos {
+		t.Fatalf("reference resolution produced %d projects, want %d; the fixture stopped exercising the capture path", len(reference), repos)
+	}
+	if 2*warm >= float64(cold) {
+		t.Fatalf("warm capture made %.0f allocations against %d cold, want under half; the capture path is not using its cache", warm, cold)
+	}
 }
 
 // A project favorite is stored under (source, project ID). The navigation

@@ -743,6 +743,7 @@ func (r *hubRuntime) buildWeb(appwireTrace *appserver.WebSocketTrace, localHostN
 		PastIndexPath:             r.pastIndexDB,
 		Roster:                    r.roster,
 		Past:                      r.past,
+		ProjectMapCache:           hubcore.NewProjectMapCache(),
 		Archive:                   r.archive,
 		Favorite:                  r.favorite,
 		PinSections:               r.pinSections,
