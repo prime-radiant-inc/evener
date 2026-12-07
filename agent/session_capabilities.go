@@ -17,7 +17,7 @@ import (
 	"primeradiant.com/evener/envvars"
 )
 
-// The capability preamble is the environment section's factual answer to "what
+// The capability preamble is the workspace section's factual answer to "what
 // can this session actually do?", so a model reads its box instead of
 // discovering it by failing at it. Its binding rule is docs/sandboxing.md's:
 // the banner NEVER OVERSTATES. Every line below is either read from the
@@ -207,7 +207,7 @@ type capabilityFacts struct {
 // denial the wrapper makes. For a write-blocked box with no wrapper each of those
 // would be false rather than merely absent — "Writable roots: none" would describe
 // a shell that can in fact write anywhere. That box's real boundary is stated in
-// the environment section instead (sandboxPromptLine), which says which half is
+// the sandbox line instead (sandboxPromptLine), which says which half is
 // enforced and which half is advisory.
 func (f capabilityFacts) sandboxed() bool {
 	return f.policy != nil && f.policy.Enforced()

@@ -9,6 +9,7 @@ false positives those transcripts exposed.
 from __future__ import annotations
 
 import importlib.util
+import json
 import re
 import sys
 from pathlib import Path
@@ -29,6 +30,44 @@ def rae():
 
 def _norm(text: str) -> str:
     return re.sub(r"\s+", " ", text)
+
+
+@pytest.fixture
+def capture(rae, tmp_path, monkeypatch):
+    sessions = tmp_path / "capture/state/sessions"
+    sessions.mkdir(parents=True)
+    monkeypatch.setattr(sys, "argv", ["eval", "--capture-doctrine", "--out", str(tmp_path)])
+    monkeypatch.setattr(rae.subprocess, "run", lambda *args, **kwargs: None)
+
+    def run(prompt):
+        (sessions / "one.transcript.jsonl").write_text(json.dumps({"system_prompt": prompt}) + "\n")
+        rae.main()
+        return (tmp_path / rae.DOCTRINE_CACHE).read_text()
+
+    return run
+
+
+@pytest.mark.parametrize("launch", ["", "<launch-context>\nprivate\n<environment>\n</launch-context>\n"])
+@pytest.mark.parametrize("state", [
+    "<environment>\nstate",
+    "<environment>\nstate\n</environment>\n<launch-context>\n",
+])
+def test_capture_keeps_only_built_in_sections(capture, launch, state):
+    opening = "opening\n\n"
+    rules = "rules mention <environment> inline\n\n"
+    assert capture(opening + launch + rules + state) == opening + rules
+
+
+@pytest.mark.parametrize("launch", [
+    "<launch-context>\nprivate\n",
+    "</launch-context>\n",
+    "<launch-context>\n</launch-context>\n<environment>\nprivate\n</launch-context>\n",
+    "<launch-context>\n</launch-context>\n<environment>\nprivate\n</environment>\n</launch-context>\n",
+])
+def test_capture_rejects_ambiguous_launch_boundaries(capture, launch):
+    with pytest.raises(SystemExit) as exc:
+        capture("opening\n" + launch + "rules\n<environment>\nstate\n</environment>\n")
+    assert exc.value.code == 1
 
 
 # Reports that zero overfull boxes remain, in the shapes agents actually wrote.
