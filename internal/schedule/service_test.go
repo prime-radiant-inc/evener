@@ -1,6 +1,7 @@
 package schedule
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"os"
@@ -13,9 +14,6 @@ import (
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/internal/testwait"
 )
-
-func boolPtr(v bool) *bool { return &v }
-func intPtr(v int) *int    { return &v }
 
 func newTestService(t *testing.T, now time.Time) (string, *Store, *fakeAdapter, *Loop, *Service) {
 	t.Helper()
@@ -128,7 +126,7 @@ func TestCreate_DeclarationKeyUpserts(t *testing.T) {
 			Model:          "anthropic/claude-sonnet-4.5",
 			CWD:            "/srv/repo",
 			Prompt:         "v1",
-			Enabled:        boolPtr(false),
+			Enabled:        new(false),
 			CreatedBy:      "model:local:01J8Z4K7Q2",
 		})
 		if err != nil {
@@ -282,7 +280,7 @@ func TestCreate_DeclarationKeyUpserts(t *testing.T) {
 			Model:          "anthropic/claude-sonnet-4.5",
 			CWD:            "/srv/repo",
 			Prompt:         "sync v3",
-			Enabled:        boolPtr(true),
+			Enabled:        new(true),
 			CreatedBy:      "user",
 		})
 		if err != nil {
@@ -317,7 +315,7 @@ func TestUpdate_ReplacesWholeJob_ValidationShared(t *testing.T) {
 		Sandbox:        SandboxReadOnly,
 		Grace:          "2h",
 		MaxRun:         "15m",
-		KeepRuns:       intPtr(10),
+		KeepRuns:       new(10),
 		CreatedBy:      "model:local:01J8Z4K7Q2",
 	})
 	if err != nil {
@@ -399,7 +397,7 @@ func TestUpdate_ReplacesWholeJob_ValidationShared(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read after invalid updates: %v", err)
 	}
-	if string(afterBadBytes) != string(beforeBytes) {
+	if !bytes.Equal(afterBadBytes, beforeBytes) {
 		t.Fatalf("invalid Update modified on-disk file")
 	}
 
@@ -431,7 +429,7 @@ func TestUpdate_ReplacesWholeJob_ValidationShared(t *testing.T) {
 		Model:    "anthropic/claude-sonnet-4.5",
 		CWD:      "/srv/other",
 		Prompt:   "replaced prompt",
-		Enabled:  boolPtr(true),
+		Enabled:  new(true),
 	}); err != nil {
 		t.Fatalf("valid Update: %v", err)
 	}

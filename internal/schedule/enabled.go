@@ -238,7 +238,9 @@ func scanTOMLKeySegment(src []byte, start int) (string, int, error) {
 		}
 		unquoted, err := strconv.Unquote(string(src[start:end]))
 		if err != nil {
-			return string(src[start+1 : end-1]), end, nil
+			// Fall back to raw key bytes so unrelated quoted TOML keys with
+			// escapes strconv.Unquote rejects still advance past the key.
+			return string(src[start+1 : end-1]), end, nil //nolint:nilerr // deliberate fallback for unrelated quoted keys
 		}
 		return unquoted, end, nil
 	case '\'':
