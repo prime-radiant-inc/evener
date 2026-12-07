@@ -738,3 +738,30 @@ func TestRoutes_ListSurfacesFileAndReadOnlyStateWarningsInOneRead(t *testing.T) 
 		t.Fatalf("schedule/list Warnings = %v, want 2 warnings", listResp.Warnings)
 	}
 }
+
+func TestRoutes_BrokenDefinitionMapsToInvalidParams(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+	defer cancel()
+
+	hubStateRoot, _, _, _, _, client := newScheduleRPCWebFixture(t, nil)
+	schedDir := filepath.Join(hubStateRoot, "schedules")
+	if err := os.MkdirAll(schedDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(schedDir, "broken.toml"), []byte("cron = \"bad\"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	var runResp appwire.ScheduleRunNowResponse
+	err := client.Request(ctx, appwire.MethodEvenerHubScheduleRunNow, appwire.ScheduleRunNowParams{ID: "broken"}, &runResp)
+	var wireErr appwire.WireError
+	if !errors.As(err, &wireErr) || wireErr.Code != appwire.CodeInvalidParams {
+		t.Fatalf("run_now(broken) err = %v, want CodeInvalidParams", err)
+	}
+
+	var enableResp appwire.EmptyResponse
+	err = client.Request(ctx, appwire.MethodEvenerHubScheduleSetEnabled, appwire.ScheduleSetEnabledParams{ID: "broken", Enabled: true}, &enableResp)
+	if !errors.As(err, &wireErr) || wireErr.Code != appwire.CodeInvalidParams {
+		t.Fatalf("set_enabled(true, broken) err = %v, want CodeInvalidParams", err)
+	}
+}

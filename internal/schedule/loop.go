@@ -1591,6 +1591,21 @@ func (l *Loop) getJob(id string) (loadedJob, bool) {
 	return j, ok
 }
 
+// CachedDefinition returns the loop's last-good cached definition for id, if
+// one is held, reflecting any active disable override.
+func (l *Loop) CachedDefinition(id string) (Definition, bool) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	j, ok := l.jobs[id]
+	if !ok {
+		return Definition{}, false
+	}
+	if _, disabled := l.disabledAtHash[id]; disabled {
+		j.def.Enabled = false
+	}
+	return j.def, true
+}
+
 func (l *Loop) loadJobState(jobID string) (*JobState, error) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
