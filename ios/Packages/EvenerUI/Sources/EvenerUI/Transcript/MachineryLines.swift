@@ -2,54 +2,30 @@ import EvenerCore
 import EvenerDesign
 import SwiftUI
 
-// The transcript's machinery: one quiet line for each thought, tool call and
-// folded run. Every line is a control at least a tap target tall, and its
-// glyph sits in one column so a stack of lines reads as a list.
-
-/// The shape every machinery line shares: a glyph, what the line says, and
-/// what follows it at the trailing edge.
+/// The title, target and preview share the conversation's reading edge.
 struct MachineryLine<Detail: View>: View {
-    let symbol: String
-    var symbolInk: Color = Theme.inkTertiary
-    /// A fold's chevron points down while what it folds is open.
-    var symbolTurnedDown = false
-    /// A call leads to its evidence and gives its command or path a line of its own.
-    var opensEvidence = false
     let title: Text
+    var symbol: String?
+    var titleInk: Color = Theme.inkSecondary
+    var titleLineLimit: Int?
     @ViewBuilder let detail: Detail
 
-    // The glyph column is as wide as a footnote symbol needs at the text
-    // size in use, so the titles of a stack of lines share one edge.
-    @ScaledMetric(relativeTo: .footnote) private var glyphWidth: CGFloat = 20
-    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
-
     var body: some View {
-        // At the largest sizes a line holds a few words, so what follows the
-        // title goes under it instead of squeezing it.
-        let layout = opensEvidence || dynamicTypeSize.isAccessibilitySize
-            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 2))
-            : AnyLayout(HStackLayout(alignment: .firstTextBaseline, spacing: 8))
-        HStack(alignment: .firstTextBaseline, spacing: 8) {
-            Image(systemName: symbol)
-                .font(.system(.footnote, design: .default, weight: .regular))
-                .foregroundStyle(symbolInk)
-                .rotationEffect(.degrees(symbolTurnedDown ? 90 : 0))
-                .frame(width: glyphWidth)
-                .accessibilityHidden(true)
-            layout {
+        VStack(alignment: .leading, spacing: 2) {
+            HStack(alignment: .firstTextBaseline, spacing: 5) {
                 title
                     .textStyle(.supporting)
-                    .foregroundStyle(Theme.inkSecondary)
+                    .foregroundStyle(titleInk)
+                    .lineLimit(titleLineLimit)
                     .multilineTextAlignment(.leading)
-                detail
+                if let symbol {
+                    Image(systemName: symbol)
+                        .font(.caption)
+                        .foregroundStyle(Theme.inkTertiary)
+                        .accessibilityHidden(true)
+                }
             }
-            if opensEvidence {
-                Spacer(minLength: 0)
-                Image(systemName: "chevron.forward")
-                    .font(.caption2.weight(.semibold))
-                    .foregroundStyle(Theme.inkTertiary)
-                    .accessibilityHidden(true)
-            }
+            detail
         }
         .padding(.vertical, 6)
         .frame(maxWidth: .infinity, minHeight: Metrics.minimumTarget, alignment: .leading)
@@ -59,6 +35,7 @@ struct MachineryLine<Detail: View>: View {
 
 /// One tool call: its glyph, the agent's stated intent, and its target.
 struct StepLine: View, Equatable {
+    @Environment(AppModel.self) private var app
     let step: TranscriptRow
     let scope: SessionScope
     let agents: [InlineAgent]
@@ -74,6 +51,10 @@ struct StepLine: View, Equatable {
 
     var body: some View {
         if case .activity(let activity) = step.content {
+            let recordedJobs = activity.intentOnly ? nil : scope.recordedJobList(for: activity.item)
+            let recordedStatus = activity.intentOnly ? nil : scope.recordedJobStatus(for: activity.item)
+            let statusAgent: InlineAgent? = if case .agent(let agent) = recordedStatus?.destination { agent } else { nil }
+            let shellStatus: RecordedJob? = if case .log = recordedStatus?.destination { recordedStatus } else { nil }
             let words = StepWords(activity, cwd: scope.thread.model?.cwd)
             let failed = activity.state == .failed
             let summaryTarget: String? = if case .askUser(let headers) = activity.summary {
@@ -81,23 +62,51 @@ struct StepLine: View, Equatable {
             } else {
                 activity.item.outlineMeta?.summaryTarget
             }
-            let target = agents.count == 1 ? agents[0].name : (activity.intentOnly ? nil : (words.target ?? summaryTarget))
+            let agentName = agents.count == 1 ? agents[0].name : statusAgent?.name
+            let target = agentName ?? (activity.intentOnly ? nil : (words.target ?? summaryTarget))
+            // A command with no authored intent can speak for itself. The
+            // terminal symbol supplies the context on the compact row.
+            let commandTitle: String? = if case .shell = activity.summary, activity.intent == nil { target } else { nil }
+            let linksFile = file != nil && agents.isEmpty
             let label = MachineryLine(
-                symbol: failed ? "exclamationmark.triangle" : words.symbol,
-                symbolInk: failed ? Signal.failed.ink : Theme.inkTertiary,
-                opensEvidence: true,
-                title: Text(verbatim: words.intent)
+                title: commandTitle.map { Text(verbatim: $0).monospaced() } ?? Text(verbatim: words.intent),
+                symbol: words.symbol,
+                titleInk: failed ? Signal.failed.ink : Theme.accentInk,
+                titleLineLimit: commandTitle == nil ? nil : 2
             ) {
                 StepTarget(
-                    target: target, exitCode: activity.exitCode, failed: failed)
+                    target: commandTitle == nil && !linksFile ? target : nil, exitCode: activity.exitCode, failed: failed)
             }
-            if activity.toolName == "job_list", !agents.isEmpty {
+            if let list = recordedJobs {
+                Button(action: openEvidence) { label }
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("transcript.step")
+                RecordedJobRows(list: list, scope: scope, showEvidence: openEvidence)
+            } else if let job = shellStatus, let destination = job.destination {
+                HStack(spacing: 8) {
+                    Button {
+                        Task { await app.router.open(destination, from: scope) }
+                    } label: {
+                        RecordedJobRow(job: job, isAction: true)
+                            .textSelection(.disabled)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityHint(Text("Opens the job log"))
+                    .accessibilityIdentifier("transcript.job.\(job.id)")
+                    Button(action: openEvidence) {
+                        Label("Show tool details", systemImage: "doc.text.magnifyingglass")
+                            .labelStyle(.iconOnly)
+                            .frame(minWidth: Metrics.minimumTarget, minHeight: Metrics.minimumTarget)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("transcript.step")
+                }
+            } else if activity.toolName == "job_list", !agents.isEmpty {
                 Button(action: openEvidence) { label }
                     .buttonStyle(.plain)
                     .accessibilityIdentifier("transcript.step")
                 AgentTranscriptRows(agents: agents, identifier: "transcript.listAgent", showAll: openEvidence, open: openAgent)
-                    .padding(.leading, 28)
-            } else if let agent = agents.first {
+            } else if let agent = agents.first ?? statusAgent {
                 Button { openAgent(agent) } label: { label }
                     .buttonStyle(.plain)
                     .accessibilityElement(children: .combine)
@@ -105,7 +114,7 @@ struct StepLine: View, Equatable {
                     .accessibilityIdentifier("transcript.agent.\(agent.id)")
                     .contextMenu { evidenceAction }
             } else {
-                HStack(spacing: 4) {
+                VStack(alignment: .leading, spacing: 0) {
                     Button(action: openEvidence) { label }
                         .buttonStyle(.plain)
                         .accessibilityElement(children: .combine)
@@ -113,17 +122,23 @@ struct StepLine: View, Equatable {
                         .accessibilityIdentifier("transcript.step")
                     if let file {
                         Button { openFile(file) } label: {
-                            Label("Open \(file.name)", systemImage: "doc.text")
-                                .labelStyle(.iconOnly)
-                                .frame(width: Metrics.minimumTarget, height: Metrics.minimumTarget)
+                            Text(verbatim: target ?? file.name)
+                                .underline()
+                                .textStyle(.code)
+                                .multilineTextAlignment(.leading)
+                                .fixedSize(horizontal: false, vertical: true)
+                                .frame(minHeight: Metrics.minimumTarget, alignment: .leading)
+                                .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
                         .foregroundStyle(Theme.accentInk)
+                        .accessibilityHint(Text("Opens the current working file"))
                         .accessibilityIdentifier("transcript.step.file." + file.name)
                     }
                 }
             }
-            if expandsTools, !activity.intentOnly, agents.isEmpty || failed || activity.toolName == "job_list" {
+            if expandsTools, !activity.intentOnly, recordedJobs == nil, shellStatus == nil, statusAgent == nil,
+               agents.isEmpty || failed || activity.toolName == "job_list" {
                 InlineToolPreview(activity: activity, scope: scope)
             }
         }
@@ -148,15 +163,14 @@ struct AgentTranscriptRows: View {
         ForEach(displayed) { agent in
             Button { open(agent) } label: {
                 HStack(spacing: 8) {
-                    Image(systemName: "person").foregroundStyle(Theme.inkTertiary)
                     VStack(alignment: .leading, spacing: 2) {
-                        Text(verbatim: agent.name).textStyle(.supporting)
+                        Text(verbatim: agent.name).textStyle(.supporting).foregroundStyle(Theme.accentInk)
                         if (names[agent.name]?.count ?? 0) > 1, agent.name != agent.id {
                             Text(verbatim: agent.id).textStyle(.caption).foregroundStyle(Theme.inkSecondary)
                         }
                     }
+                    Image(systemName: "person").foregroundStyle(Theme.inkTertiary).accessibilityHidden(true)
                     Spacer()
-                    PushChevron()
                 }
                 .frame(minHeight: Metrics.minimumTarget)
                 .contentShape(Rectangle())
@@ -193,7 +207,8 @@ private struct StepTarget: View {
                 if let target {
                     Text(verbatim: target)
                         .textStyle(.code)
-                        .lineLimit(dynamicTypeSize.isAccessibilitySize ? 4 : 2)
+                        .lineLimit(dynamicTypeSize.isAccessibilitySize ? 4 : 1)
+                        .truncationMode(.middle)
                         .fixedSize(horizontal: false, vertical: true)
                 }
                 Group {
@@ -225,8 +240,8 @@ struct FoldLine: View, Equatable {
     var body: some View {
         Button(action: toggle) {
             MachineryLine(
-                symbol: "chevron.right", symbolTurnedDown: fold.isOpen,
-                title: Text(verbatim: MachineryWords.fold(fold.summary))
+                title: fold.isOpen ? Text("Hide \(MachineryWords.fold(fold.summary))") : Text("Show \(MachineryWords.fold(fold.summary))"),
+                titleInk: Theme.accentInk
             ) {
                 if fold.summary.failed > 0 {
                     Text("\(fold.summary.failed) failed", comment: "On a folded run of tool calls: how many of them failed.")
@@ -239,6 +254,7 @@ struct FoldLine: View, Equatable {
         .buttonStyle(.plain)
         .accessibilityElement(children: .combine)
         .accessibilityValue(foldedValue(fold.isOpen))
+        .accessibilityHint(Text(verbatim: MachineryWords.foldDetail(fold.summary)))
         .accessibilityIdentifier("transcript.fold")
     }
 }
@@ -257,9 +273,8 @@ struct ThoughtLine: View, Equatable {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             Button(action: toggle) {
-                // The chevron is part of the words, so it stays at their end
-                // where the largest sizes set a line's detail under it.
-                MachineryLine(symbol: "sparkle", title: Text("\(words) \(chevron)", comment: "A thought's line: its words, then the chevron that opens it.")) {
+                MachineryLine(title: text.isEmpty ? words : (isOpen ? Text("\(words) · Hide") : Text("\(words) · Show")),
+                              titleInk: text.isEmpty ? Theme.inkSecondary : Theme.accentInk) {
                     EmptyView()
                 }
             }
@@ -280,19 +295,11 @@ struct ThoughtLine: View, Equatable {
         MachineryWords.thought(duration: duration)
     }
 
-    private var chevron: Text {
-        Text(Image(systemName: isOpen ? "chevron.down" : "chevron.right"))
-            .font(.system(.caption2, design: .default, weight: .semibold))
-            .foregroundStyle(Theme.inkTertiary)
-    }
 }
 
-/// What a fold opens to: the text it held back, set quieter than a reply
-/// and hung under the line it belongs to.
+/// A thought reads from the same margin as the surrounding conversation.
 struct OpenedText: View {
     let text: String
-
-    @ScaledMetric(relativeTo: .footnote) private var indent: CGFloat = 28
 
     var body: some View {
         Text(verbatim: text)
@@ -301,7 +308,6 @@ struct OpenedText: View {
             .foregroundStyle(Theme.inkSecondary)
             .textSelection(.enabled)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.leading, indent)
             .padding(.bottom, 10)
             .accessibilityIdentifier("transcript.opened")
     }

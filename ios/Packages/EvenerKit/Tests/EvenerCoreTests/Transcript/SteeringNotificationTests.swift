@@ -157,9 +157,38 @@ private func notifications(_ fragments: [SteeringFragment]) -> [SteeringNotifica
     @Test func aWatchSendIsADeliveryWithNoOutcome() throws {
         let send = try #require(try parsed("job-watch-send").first)
         #expect(send.source == .watchSend)
-        #expect(send.headline == .watchDelivered)
+        #expect(send.headline == .outputMatched(job: "job_7"))
+        #expect(send.watchBody == .outputMatched(text: "PASS", job: "job_7"))
+        #expect(send.message == "CI finished: 3 checks passed.")
         #expect(send.outcome == nil)
         #expect(send.tone == .neutral)
+        let progress = notifications(parseSteeringNotifications(
+            #"<job-notification job_id="job_7" event="watch_send" trigger="progress_tick">Still running</job-notification>"#
+        )).first
+        #expect(progress?.headline == .watchProgress(job: "job_7"))
+        #expect(progress?.message == "Still running")
+
+        let frame = notifications(parseSteeringNotifications("""
+            <job-notification job_id="job_7" event="watch_send" trigger="output_match: PASS">
+            Watch frame
+            watch_id: watch_parent_7
+            trigger: output_match: PASS
+            note: Check the deployment.
+              Keep the logs.
+            provenance: external
+            event:
+              kind: communicate
+              message: CI finished.
+                All checks passed.
+            excerpt:
+            test integration ... PASS
+            </job-notification>
+            """)).first
+        #expect(frame?.watchBody == .outputMatched(text: "PASS", job: "job_7"))
+        #expect(frame?.watchId == "watch_parent_7")
+        #expect(frame?.watchNote == "Check the deployment.\nKeep the logs.")
+        #expect(frame?.message == "CI finished.\nAll checks passed.")
+        #expect(frame?.excerpt == "test integration ... PASS")
     }
 
     @Test func aMissedWatchDeliveryAndAFiringOnAFailedJobHaveDistinctOutcomes() throws {
@@ -343,12 +372,25 @@ private func notifications(_ fragments: [SteeringFragment]) -> [SteeringNotifica
             one("<job-notification \(attrs)>\n\(body)\n</job-notification>")
         }
         let matched = watch(#"job_id="job_1" event="watch" status="watch" reason="output_match: PASS &amp; ok""#)
-        #expect(matched?.watchBody == .outputMatched(pattern: "PASS & ok", job: "job_1"))
+        #expect(matched?.watchBody == .outputMatched(text: "PASS & ok", job: "job_1"))
         #expect(matched?.watchNote == "check CI")
+        let matchWithContext = watch(
+            #"job_id="job_1" event="watch" reason="output_match:     --- FAIL: TestRetryBudget (0.00s)  " watch_id="w_context""#,
+            "Job job_1 watch.\nNote: Verify retries.\nexcerpt:\n    --- FAIL: TestRetryBudget (0.00s)  ")
+        #expect(matchWithContext?.watchBody == .outputMatched(text: "    --- FAIL: TestRetryBudget (0.00s)  ", job: "job_1"))
+        #expect(matchWithContext?.watchTrigger == .outputMatch("    --- FAIL: TestRetryBudget (0.00s)  "))
+        #expect(matchWithContext?.watchNote == "Verify retries.")
+        #expect(matchWithContext?.excerpt == "    --- FAIL: TestRetryBudget (0.00s)  ")
+        let missing = watch(#"job_id="self" event="watch" reason="output_match:""#)
+        #expect(missing?.headline == .outputMatched(job: "self"))
+        #expect(missing?.watchBody == .outputMatched(text: nil, job: "self"))
 
         #expect(watch(#"job_id="self" event="watch" reason="event: tool_call""#)?.watchBody
             == .eventTriggered(event: "tool_call", job: "self"))
-        #expect(watch(#"job_id="job_1" event="watch" reason="progress_tick""#)?.watchBody == .progressTick(job: "job_1"))
+        let progress = watch(#"job_id="job_1" event="watch" reason="progress_tick" watch_id="w_progress""#)
+        #expect(progress?.headline == .watchProgress(job: "job_1"))
+        #expect(progress?.watchBody == .progressTick(job: "job_1"))
+        #expect(progress?.watchId == "w_progress")
 
         // A teardown keeps a body that already says why, else names its reason.
         #expect(watch(#"job_id="job_1" event="watch" reason="watch ended: job finished""#)?.watchBody

@@ -1656,12 +1656,12 @@ func testSavedReadsSurviveUnrelatedDiscoveryFailure(t *testing.T, incompatible b
 	if _, err := client.Initialize(t.Context(), appwire.InitializeParams{}); err != nil {
 		t.Fatal(err)
 	}
-	assertReadOnly := func(t *testing.T, thread appwire.Thread) {
+	assertReadOnly := func(t *testing.T, thread appwire.Thread, caps appwire.ThreadCapabilities) {
 		t.Helper()
 		if incompatible && thread.Status.Type != appwire.ThreadStatusRestartRequired {
 			t.Fatalf("confirmed incompatible daemon lost restart status: %+v", thread.Status)
 		}
-		if thread.ID != sessionID || thread.Evener.MutationStateAuthoritative || thread.Evener.Capabilities != readablePastCapabilities() {
+		if thread.ID != sessionID || thread.Evener.MutationStateAuthoritative || thread.Evener.Capabilities != caps {
 			t.Fatalf("saved snapshot grants authority or changes identity: %+v", thread)
 		}
 	}
@@ -1670,7 +1670,9 @@ func testSavedReadsSurviveUnrelatedDiscoveryFailure(t *testing.T, incompatible b
 		if err != nil {
 			t.Fatal(err)
 		}
-		assertReadOnly(t, read.Thread)
+		caps := readablePastCapabilities()
+		caps.WindowRead = true
+		assertReadOnly(t, read.Thread, caps)
 		if len(read.Thread.Turns) != 2 {
 			t.Fatalf("saved turns=%d", len(read.Thread.Turns))
 		}
@@ -1683,7 +1685,7 @@ func testSavedReadsSurviveUnrelatedDiscoveryFailure(t *testing.T, incompatible b
 		if len(listed.Data) != 1 {
 			t.Fatalf("saved rows=%d", len(listed.Data))
 		}
-		assertReadOnly(t, listed.Data[0])
+		assertReadOnly(t, listed.Data[0], readablePastCapabilities())
 	})
 	t.Run("mutation remains blocked", func(t *testing.T) {
 		var response any

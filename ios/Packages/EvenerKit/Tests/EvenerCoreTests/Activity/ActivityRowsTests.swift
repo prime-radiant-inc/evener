@@ -264,6 +264,28 @@ struct ActivityRowsTests {
 
     // MARK: Flat list
 
+    @Test func delegateTriagePromotesFailedBranchesThroughFinishedAncestors() throws {
+        let history = (0..<500).map { delegate("done-\($0)", owner: activityRef, child: "remote:done-\($0)") }
+        var running = delegate("running", owner: activityRef, child: "remote:running")
+        running.terminal = false
+        var parent = delegate("parent", owner: activityRef, child: "remote:parent")
+        parent.name = "parent"
+        let routineChild = delegate("routine", owner: "remote:parent", child: "remote:routine", parent: "parent")
+        var failed = delegate("failed", owner: "remote:parent", child: "remote:failed", parent: "parent")
+        failed.outcome = DelegateOutcome.failed.rawValue
+
+        let partial = try #require(project(history + [running, failed]).root)
+        #expect(DelegateTriage(partial).priority.map(\.delegateId) == ["failed", "running"])
+
+        let root = try #require(project(history + [running, parent, routineChild, failed]).root)
+        let triage = DelegateTriage(root)
+        #expect(triage.priority.map(\.delegateId) == ["parent", "failed", "running"])
+        #expect(triage.priority[1].depth == 1)
+        #expect(triage.priority[1].parentTitle == "parent")
+        #expect(triage.finished.count == 501)
+        #expect(triage.finished.last?.transcript(in: activityRef) == "remote:routine")
+    }
+
     @Test func theFlatListWalksDepthFirstNamesParentsAndListsEachOnce() {
         var parent = delegate("parent", owner: activityRef, child: "remote:parent")
         parent.name = "Fix race"

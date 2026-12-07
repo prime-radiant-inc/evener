@@ -34,14 +34,38 @@ final class ShellTests: EvenerUITestCase {
     func testReturningFromAnotherSessionsDecisionRestoresTheDraft() {
         launch("-demo", "-session", "long")
         let draft = "Check the retry budget before shipping"
-        type(draft, into: "dock.field")
-        tap("conversation.actions")
+        enterDraft(draft)
+        tap("conversation.switchSession")
         waitFor(first("conversation.needsYou.")).tap()
         waitFor("dock.field")
         XCTAssertNotEqual(element("dock.field").value as? String, draft)
-        tap("conversation.actions")
-        waitFor(first("conversation.recent.")).tap()
+        waitFor("conversation.previousWorked")
+        shot("conversation-session-shortcuts", wholeScreen: true)
+        tap("conversation.previousWorked")
         waitUntil("the original draft returns") { self.element("dock.field").value as? String == draft }
+
+        tap("conversation.newSession")
+        waitFor("newSession.prompt")
+    }
+
+    func testNextUnseenMovesToAnotherConversation() {
+        launch("-demo", "-session", "long")
+        waitFor("transcript")
+        let draft = "Check the retry budget before shipping"
+        enterDraft(draft)
+        shot("conversation-session-navigation", wholeScreen: true)
+        tap("conversation.nextUnseen")
+        waitUntil("the next session is open") { self.element("dock.field").value as? String != draft }
+        tap("conversation.previousWorked")
+        waitUntil("the original draft returns") { self.element("dock.field").value as? String == draft }
+    }
+
+    private func enterDraft(_ draft: String) {
+        let field = waitFor("dock.field")
+        field.tap()
+        waitFor(app.keyboards.firstMatch)
+        field.typeText(draft)
+        XCTAssertEqual(field.value as? String, draft)
     }
 
     func testOpeningASessionAndSendingALine() {
@@ -53,7 +77,7 @@ final class ShellTests: EvenerUITestCase {
         tap("board.jump.recent")
         let row = waitFor(first("board.row.", in: waitFor("board.section.recent")))
         row.tap()
-        waitFor("transcript")
+        let transcript = waitFor("transcript")
         waitFor(first("transcript.row."))
         shot("shell-conversation")
 
@@ -66,7 +90,14 @@ final class ShellTests: EvenerUITestCase {
         // row that showed it waiting is gone when the recorded one is there.
         waitFor(element("transcript.row.user", holding: message))
         waitUntilGone(element("transcript.pending", holding: message))
-        XCTAssertEqual(count(of: "transcript.row.user", holding: message), 1)
+        // Following the agent's reply can move the sent message out of the
+        // lazy list's rendered rows while the keyboard is up.
+        var recordedCopies = count(of: "transcript.row.user", holding: message)
+        for _ in 0..<6 where recordedCopies == 0 {
+            transcript.swipeDown()
+            recordedCopies = count(of: "transcript.row.user", holding: message)
+        }
+        XCTAssertEqual(recordedCopies, 1)
         shot("shell-conversation-sent")
     }
 
@@ -104,7 +135,7 @@ final class ShellTests: EvenerUITestCase {
 
     func testAToolCallsEvidenceIsPushed() {
         launch("-demo", "-session", "long", "-push", "evidence")
-        waitFor("evidence.kind")
+        waitFor("evidence")
         shot("shell-push-evidence")
     }
 

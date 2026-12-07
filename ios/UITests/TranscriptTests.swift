@@ -138,12 +138,18 @@ final class TranscriptTests: EvenerUITestCase {
         let readable = readableArea()
         XCTAssertGreaterThanOrEqual(source.frame.minX, readable.minX)
         XCTAssertLessThanOrEqual(source.frame.maxX, readable.maxX + 1)
+        let sourceText = source.staticTexts.firstMatch
+        XCTAssertTrue(sourceText.exists)
+        let sourceLeading = sourceText.frame.minX
         shot("inline-write-source")
 
         let file = scrollBack(to: "transcript.step.file.retry-budget.md")
         let call = onScreen(NSPredicate(format: "identifier == %@", "transcript.step"))
-            .first { $0.frame.minY <= file.frame.midY && $0.frame.maxY >= file.frame.midY }
+            .filter { $0.frame.maxY <= file.frame.minY + 1 }
+            .max { $0.frame.maxY < $1.frame.maxY }
         guard let call else { return XCTFail("The file action has no corresponding recorded tool row") }
+        XCTAssertEqual(sourceLeading, call.frame.minX, accuracy: 2)
+        XCTAssertEqual(file.frame.minX, call.frame.minX, accuracy: 2)
         call.tap()
         waitFor("evidence.writeSource")
         waitFor("evidence.writeReceipt")
@@ -179,14 +185,56 @@ final class TranscriptTests: EvenerUITestCase {
         scrollBack(to: "transcript.step")
     }
 
+    func testWatchNoticeOpensItsDetailsAndSourceJob() {
+        launch("-demo", "-session", "working")
+        scrollToWatchAction("transcript.watch.progress").tap()
+        let detail = waitFor("overview.watch.detail")
+        waitFor("overview.watch.summary")
+        XCTAssertFalse(detail.descendants(matching: .any)["overview.watch.removed"].exists)
+        shot("watch-notice-detail")
+        tap("BackButton")
+        waitFor("overview.watch")
+        tap("BackButton")
+        tap("sheet.overview.done")
+        scrollToWatchAction("transcript.watch.sourceJob").tap()
+        waitFor("jobLog.output")
+        XCTAssertEqual(waitFor("jobLog.command").label, "go test ./internal/dispatch/... -race -count=5")
+    }
+
+    func testWatchMatchShowsTheDeliveredOutputAndItsSeparateRule() {
+        launch("-demo", "-session", "working")
+        let notice = scrollToWatchAction("transcript.watch.match")
+        let match = waitFor("transcript.watch.matchedOutput")
+        XCTAssertTrue(match.label.contains("--- FAIL: TestRetryBudget/endpoint_07 (0.00s)"))
+        waitFor("transcript.watch.note")
+        shot("watch-match-notice")
+        notice.tap()
+        let rule = waitFor("overview.watch.outputRule")
+        XCTAssertTrue(rule.label.contains("WARNING: DATA RACE"))
+        shot("watch-match-rule")
+    }
+
+    private func scrollToWatchAction(_ identifier: String) -> XCUIElement {
+        let transcript = waitFor("transcript")
+        let target = element(identifier)
+        for _ in 0..<12 {
+            let area = readableArea()
+            if target.exists, area.contains(CGPoint(x: target.frame.midX, y: target.frame.midY)), target.isHittable {
+                return target
+            }
+            let earlier = target.exists && target.frame.midY < area.minY
+            let upper = transcript.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.34))
+            let lower = transcript.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.68))
+            (earlier ? upper : lower).press(forDuration: 0.04, thenDragTo: earlier ? lower : upper,
+                                            withVelocity: .slow, thenHoldForDuration: 0.12)
+        }
+        XCTFail("Watch action never entered the reading area: \(identifier)")
+        return target
+    }
+
     func testChatVerbosityShowsConversationRowsInTheLongSession() {
-        openLongConversation()
-        tap("conversation.actions")
-        tap("conversation.verbosity")
-        let chat = waitFor("settings.verbosity.chat")
-        chat.tap()
-        waitUntil("Chat is selected") { chat.isSelected }
-        tap("conversation.verbosity.done")
+        launch("-demo", "-session", "long", "-sheet", "settings")
+        setTranscriptVerbosity("chat")
 
         scrollBack(to: "transcript.row.user")
         XCTAssertNotNil(onScreen("transcript.row.assistant"))
@@ -198,6 +246,25 @@ final class TranscriptTests: EvenerUITestCase {
         XCTAssertNil(onScreen("transcript.step"))
         XCTAssertNil(onScreen("transcript.row.thought"))
         shot("transcript-chat-only")
+    }
+
+    func testInlineShellOutputRendersTerminalEscapes() throws {
+        launch("-demo", "-session", "long", "-sheet", "settings")
+        setTranscriptVerbosity("full")
+
+        let failedOutput = NSPredicate(format: "label CONTAINS %@ AND label CONTAINS %@",
+                                       "TestReplayCopiesHeaders", "X-Harbor-Signature")
+        let transcript = waitFor("transcript")
+        var output = onScreen(failedOutput).first
+        for _ in 0..<18 {
+            if output != nil { break }
+            transcript.swipeDown()
+            output = onScreen(failedOutput).first
+        }
+        let preview = try XCTUnwrap(output)
+        XCTAssertFalse(preview.label.contains("[31m"))
+        XCTAssertFalse(preview.label.contains("[0m"))
+        shot("transcript-inline-terminal")
     }
 
     func testAConversationWithNothingUnseenOpensAtTheLiveEnd() {
@@ -260,7 +327,7 @@ final class TranscriptTests: EvenerUITestCase {
         waitFor("transcript.jumpToLatest")
         let passage = readingRow().label
         step.tap()
-        waitFor("evidence.kind")
+        waitFor("evidence")
         tap("BackButton")
         waitFor("transcript.jumpToLatest")
         waitUntil("the parent passage is visible again") { self.row(reading: passage) != nil }
@@ -627,19 +694,26 @@ final class TranscriptTests: EvenerUITestCase {
 
     // MARK: Session actions
 
-    func testArchivingLeavesTheConversationForTheBoard() {
-        let session = openARestingSession()
-        waitFor("conversation.find")
-
-        // The session's actions live in the toolbar's menu, there for a
-        // session the Board can archive, as every demo session at rest is.
+    func testArchivingAStoppedForkLeavesTheConversationForTheBoard() {
+        launch("-demo", "-session", "ended")
+        waitFor(first("transcript.row."))
+        XCTAssertFalse(element("conversation.agentIdentity").exists)
+        // The fork carries a parent ref, but its organization location is top-level.
         tap("conversation.actions")
         shot("transcript-menu")
-        tap("conversation.archive")
+        let archive = waitFor("conversation.archive")
+        archive.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
 
         waitFor("board.title")
-        waitUntilGone(element(session))
+        waitUntilGone(element("transcript"))
         shot("transcript-archived")
+    }
+
+    func testLiveConversationDoesNotOfferArchive() {
+        openLongConversation()
+        tap("conversation.actions")
+        waitFor("conversation.manage")
+        XCTAssertFalse(element("conversation.archive").exists)
     }
 
     // MARK: Find
@@ -693,15 +767,10 @@ final class TranscriptTests: EvenerUITestCase {
     // MARK: A failed turn
 
     func testChatOffersRetryOutsideTheTranscript() {
-        launch("-demo", "-session", "failed")
+        launch("-demo", "-session", "failed", "-sheet", "settings")
+        setTranscriptVerbosity("chat")
         let transcript = waitFor("transcript")
         waitFor("transcript.retry")
-        tap("conversation.actions")
-        tap("conversation.verbosity")
-        let chat = waitFor("settings.verbosity.chat")
-        chat.tap()
-        waitUntil("Chat is selected") { chat.isSelected }
-        tap("conversation.verbosity.done")
 
         let dock = waitFor("conversation.dock.bar")
         let retry = waitFor(dock.buttons.matching(identifier: "transcript.retry").firstMatch)
@@ -712,6 +781,15 @@ final class TranscriptTests: EvenerUITestCase {
         retry.tap()
         waitUntilGone(retry)
         waitFor("dock.approval")
+    }
+
+    private func setTranscriptVerbosity(_ preset: String) {
+        tap("settings.verbosity")
+        let option = waitFor("settings.verbosity.\(preset)")
+        option.tap()
+        waitUntil("the transcript preference is selected") { option.isSelected }
+        tap("BackButton")
+        tap("sheet.settings.done")
     }
 
     func testAFailedTurnEndsInACapThatRetries() {
@@ -740,7 +818,8 @@ final class TranscriptTests: EvenerUITestCase {
         waitFor("overview.task.detail")
         XCTAssertFalse(element("overview.task.removed").exists)
         tap("BackButton")
-        waitFor("overview.task")
+        let linked = waitFor("overview.task.linked.4")
+        XCTAssertTrue(linked.isHittable)
         tap("sheet.overview.done")
 
         session.tap()

@@ -7,6 +7,7 @@ import {
   buildDehydratedInput,
   buildInput,
   CLIENT_ATTACHMENT_METADATA_KEYS,
+  type ComposerMention,
   estimatedInputAttachmentBytes,
   formatQuoteBlock,
   inputHasFileItems,
@@ -171,6 +172,52 @@ test("preserves complete repeated labels at shifted nonBMP UTF-16 offsets", () =
   expect(reconcileComposerMentions(before, "😀 /skillExtra /skill", mentions)).toEqual([
     { kind: "skill", name: "skill", offset: "😀 /skillExtra ".length },
   ]);
+});
+
+test("reconcile shifts and drops file mentions by the whole-mention rule", () => {
+  const mention = { kind: "file" as const, name: "@docs/a.md", offset: 0 };
+  expect(reconcileComposerMentions("@docs/a.md", "pre @docs/a.md", [mention])).toEqual([{ ...mention, offset: 4 }]);
+  expect(reconcileComposerMentions("@docs/a.md", "@docs/a.md!", [mention])).toEqual([mention]);
+  expect(reconcileComposerMentions("@docs/a.md", "x@docs/a.md", [mention])).toEqual([]);
+  expect(reconcileComposerMentions("@docs/a.md", "@docs/a.md", [])).toEqual([]);
+});
+
+test("input assembly never carries file mentions to the wire", () => {
+  const text = "see @docs/a.md /same";
+  const mentions: ComposerMention[] = [
+    { kind: "file", name: "@docs/a.md", offset: 4 },
+    { kind: "skill", name: "same", offset: 15 },
+  ];
+  const input = buildComposerInput(text, [], ["same"], [], mentions);
+  expect(input[0]?.mentions).toEqual([{ kind: "skill", name: "same", offset: 15 }]);
+  expect(input[0]?.text).toBe(text);
+});
+
+test("dehydrated queue and recovery assembly drops file mentions too", () => {
+  // The queue mutation and recovery records ride buildDehydratedComposerInput;
+  // the same choke point must keep editing-only file identity out of them.
+  const mentions: ComposerMention[] = [
+    { kind: "command", name: "review", offset: 0 },
+    { kind: "file", name: "@cmd/main.go", offset: 8 },
+  ];
+  const input = buildDehydratedComposerInput("/review @cmd/main.go", [], [], ["review"], mentions);
+  const textItem = input.find((item) => item.type === "text");
+  expect(textItem?.mentions).toEqual([{ kind: "command", name: "review", offset: 0 }]);
+  expect(textItem?.text).toBe("/review @cmd/main.go");
+});
+
+test("a file-only draft and its plain-text recovery assemble identical input items", () => {
+  // An unchanged resend must replay the same mutation identity, and the
+  // outbox judges that by comparing assembled input. Emitting `mentions: []`
+  // for a draft whose every mention is a file would make the file-only send
+  // differ from its own plain-text recovery, minting a fresh identity and
+  // letting a delivered message through twice.
+  const fileOnly = buildDehydratedComposerInput("see @docs/a.md", [], undefined, undefined, [
+    { kind: "file", name: "@docs/a.md", offset: 4 },
+  ]);
+  const plain = buildDehydratedComposerInput("see @docs/a.md", [], undefined, undefined, undefined);
+  expect(fileOnly).toEqual(plain);
+  expect("mentions" in (fileOnly[0] ?? {})).toBe(false);
 });
 
 // --- unified attachment input builders -------------------------------------

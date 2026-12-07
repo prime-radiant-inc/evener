@@ -1,11 +1,14 @@
 import { describe, expect, it } from "vitest";
 import {
   documentPositionToTextOffset,
+  extractMentionsInRange,
+  maskSkillAtoms,
   materializeSkillReferences,
   parseSkillDocument,
   patchSelectionText,
   serializeSkillDocument,
   stagedImageRangesAddedBy,
+  submissionMentions,
   textOffsetToDocumentPosition,
 } from "./skillDocument";
 
@@ -66,6 +69,78 @@ describe("skill document", () => {
       text: "Run /cleanup.v2",
       skillNames: [],
     });
+  });
+
+  it("creates a file atom only for a recorded complete mention", () => {
+    const recorded = parseSkillDocument({
+      text: "see @docs/a.md ok",
+      skillNames: [],
+      mentions: [{ kind: "file" as const, name: "@docs/a.md", offset: 4 }],
+    });
+    expect(recorded.content.childCount).toBe(3);
+    expect(recorded.content.child(1).type.name).toBe("file");
+    expect(recorded.textContent).toBe("see @docs/a.md ok");
+
+    const typed = parseSkillDocument({ text: "see @docs/a.md ok", skillNames: [] });
+    expect(typed.content.childCount).toBe(1);
+    expect(typed.textContent).toBe("see @docs/a.md ok");
+
+    const broken = parseSkillDocument({
+      text: "x@docs/a.md",
+      skillNames: [],
+      mentions: [{ kind: "file" as const, name: "@docs/a.md", offset: 1 }],
+    });
+    expect(broken.content.childCount).toBe(1);
+    expect(broken.textContent).toBe("x@docs/a.md");
+  });
+
+  it("round trips file atoms into the same text and their mention identities", () => {
+    const value = serializeSkillDocument(
+      parseSkillDocument({
+        text: "a @docs/a.md b",
+        skillNames: [],
+        mentions: [{ kind: "file" as const, name: "@docs/a.md", offset: 2 }],
+      }),
+    );
+    expect(value.text).toBe("a @docs/a.md b");
+    expect(value.mentions).toEqual([{ kind: "file", name: "@docs/a.md", offset: 2 }]);
+    expect(value.skillNames).toEqual([]);
+  });
+
+  it("masks file atom labels like skill atom labels", () => {
+    const value = {
+      text: "@docs/a.md end",
+      skillNames: [] as string[],
+      mentions: [{ kind: "file" as const, name: "@docs/a.md", offset: 0 }],
+    };
+    expect(maskSkillAtoms(value)).toBe("           end");
+  });
+
+  it("keeps a file mention across an edit before it and drops a collided label", () => {
+    const value = {
+      text: "@docs/a.md rest",
+      skillNames: [] as string[],
+      mentions: [{ kind: "file" as const, name: "@docs/a.md", offset: 0 }],
+    };
+    const shifted = patchSelectionText(value, "pre @docs/a.md rest");
+    expect(shifted.mentions).toEqual([{ kind: "file", name: "@docs/a.md", offset: 4 }]);
+    const dropped = patchSelectionText(value, "@docs/a.mdx rest");
+    expect(dropped.mentions ?? []).toEqual([]);
+  });
+
+  it("extracts skill mentions for queue carry but never file mentions", () => {
+    const value = {
+      text: "@docs/a.md /inspect",
+      skillNames: [] as string[],
+      commandNames: ["inspect"],
+      mentions: [
+        { kind: "file" as const, name: "@docs/a.md", offset: 0 },
+        { kind: "command" as const, name: "inspect", offset: 11 },
+      ],
+    };
+    expect(extractMentionsInRange(value, 0, value.text.length)).toEqual([
+      { kind: "command", name: "inspect", offset: 11 },
+    ]);
   });
 
   it("appends a missing reference without disturbing the draft's own whitespace", () => {
@@ -401,5 +476,47 @@ describe("kind-qualified staged marks", () => {
       if (anchor) anchored.push({ text: node.text ?? "", kind: anchor.attrs.kind });
     });
     expect(anchored).toEqual([{ text: "[file 1]", kind: "file" }]);
+  });
+
+  it("judges submission locations on the document a recovery restores", () => {
+    // A durable record never carries file identity, so the row a recovery
+    // restores renders file pills as prose. A submission must decide its
+    // skill and command locations on that same degraded document, or an
+    // unchanged resend serializes differently and the outbox mints a fresh
+    // mutation identity for work that may already have been delivered.
+    const sent = {
+      text: "/review @docs/a.md now",
+      skillNames: ["review"],
+      mentions: [
+        { kind: "skill" as const, name: "review", offset: 0 },
+        { kind: "file" as const, name: "@docs/a.md", offset: 8 },
+      ],
+    };
+    expect(submissionMentions(sent)).toBeUndefined();
+    // The recovered draft holds exactly the degraded document: names alone
+    // re-derive the unambiguous skill pill, so the resend agrees.
+    const recovered = {
+      text: "/review @docs/a.md now",
+      skillNames: ["review"],
+    };
+    expect(submissionMentions(recovered)).toBeUndefined();
+
+    // Same-spelling prose needs the location, on both the sent and the
+    // recovered document, so the resend still replays the same identity.
+    const ambiguousSent = {
+      text: "/review or /review @docs/a.md",
+      skillNames: ["review"],
+      mentions: [
+        { kind: "skill" as const, name: "review", offset: 0 },
+        { kind: "file" as const, name: "@docs/a.md", offset: 17 },
+      ],
+    };
+    expect(submissionMentions(ambiguousSent)).toEqual([{ kind: "skill", name: "review", offset: 0 }]);
+    const ambiguousRecovered = {
+      text: "/review or /review @docs/a.md",
+      skillNames: ["review"],
+      mentions: [{ kind: "skill" as const, name: "review", offset: 0 }],
+    };
+    expect(submissionMentions(ambiguousRecovered)).toEqual([{ kind: "skill", name: "review", offset: 0 }]);
   });
 });

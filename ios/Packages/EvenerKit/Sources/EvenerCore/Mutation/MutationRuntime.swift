@@ -442,6 +442,8 @@ public final class MutationRuntime {
         display: [InputItem]? = nil,
         attachments: [MutationAttachmentRef] = [],
         composerText: String? = nil,
+        composerMentions: [InputMention]? = nil,
+        composerAttachmentAnchors: [ComposerAttachmentAnchor]? = nil,
         submittedDraft: UUID? = nil,
         barrier: MutationStopBarrier
     ) throws -> MutationRecord {
@@ -470,7 +472,9 @@ public final class MutationRuntime {
             payload: payload,
             attachments: attachments,
             displayInput: display ?? input,
-            composerText: composerText)
+            composerText: composerText,
+            composerMentions: composerMentions,
+            composerAttachmentAnchors: composerAttachmentAnchors)
         intent.resumeForSend = verb == .resumeAndSend
         let record = try store.enqueue(intent, barrier: barrier, clientMutationId: nil, submittedDraft: submittedDraft)
         if intent.resumeForSend { openTargets[target.ref] = nil }
@@ -494,7 +498,9 @@ public final class MutationRuntime {
             payload: refused.payload,
             attachments: refused.attachments,
             displayInput: refused.displayInput,
-            composerText: refused.composerText)
+            composerText: refused.composerText,
+            composerMentions: refused.composerMentions,
+            composerAttachmentAnchors: refused.composerAttachmentAnchors)
         intent.resumeForSend = resumeForSend
         let record = try store.enqueue(intent, barrier: barrier, clientMutationId: refused.clientMutationId, submittedDraft: submittedDraft)
         if resumeForSend { openTargets[refused.targetRef] = nil }

@@ -155,6 +155,15 @@ struct NotificationWords {
     /// Output, set in SF Mono.
     var excerpt: String?
     var concerns: [String]
+    var match: WatchMatch?
+
+    struct WatchMatch {
+        let text: String?
+        let excerpt: String?
+        let note: String?
+        let message: String?
+        let subject: String?
+    }
 
     /// `watchedJob` is what the job a watch's notification names runs, when
     /// the session's activity knows; the card says it in place of the id.
@@ -184,6 +193,16 @@ struct NotificationWords {
         let output = notification.excerpt.trimmingCharacters(in: .whitespacesAndNewlines)
         excerpt = output.isEmpty || output == body ? nil : output
         concerns = notification.concerns
+        if case .outputMatched(let job) = notification.headline {
+            let matched: String? = if case .outputMatched(let text, _) = notification.watchBody { text } else { nil }
+            let subject = notification.intent ?? notification.description ?? watchedJob
+                ?? (job == "self" ? String(localized: "This session") : nil)
+            match = WatchMatch(text: matched, excerpt: output.isEmpty ? nil : notification.excerpt,
+                               note: notification.watchNote, message: notification.message, subject: subject)
+            title = String(localized: "Output matched")
+            body = nil
+            excerpt = nil
+        }
     }
 
     /// A watch's target in words: this session, what the job runs, or, when
@@ -215,7 +234,12 @@ struct NotificationWords {
         case .watchEnded: return Text("Watch ended", comment: "On a watch's card.")
         case .watchAutoCleared: return Text("Watch cleared", comment: "On a watch's card: the watch was cleared automatically.")
         case .watchDeliveryFailed: return Text("Watch delivery failed", comment: "On a watch's card.")
-        case .outputMatched(let job): return Text("Output matched on \(target(job))", comment: "On a watch's card. The placeholder is what a job runs (else its id), or the words this session.")
+        case .outputMatched: return Text("Output matched")
+        case .watchProgress(let job):
+            if let job {
+                return Text("Progress update on \(target(job))", comment: "On a periodic watch update. The placeholder names its source.")
+            }
+            return Text("Progress update", comment: "On a periodic watch update with no named source.")
         case .timerFired: return Text("Timer fired", comment: "On a watch's card.")
         case .watchEvent(let job, let event): return Text("\(toolNameWords(event).capitalizedSentence) on \(target(job))", comment: "On a watch's card. The first placeholder is an event's name, the second what a job runs (else its id) or the words this session.")
         case .watchFired(let job): return Text("Watch fired on \(target(job))", comment: "On a watch's card. The placeholder is what a job runs (else its id), or the words this session.")
@@ -235,8 +259,8 @@ struct NotificationWords {
     private static func body(_ notification: SteeringNotification) -> String? {
         var parts: [String] = []
         switch notification.watchBody {
-        case .outputMatched(let pattern, _):
-            parts.append(String(localized: "Matched \(pattern)", comment: "On a watch's card. The placeholder is the pattern the output matched."))
+        case .outputMatched:
+            break
         case .teardown(let reason), .reason(let reason):
             if !reason.isEmpty { parts.append(reason) }
         case .eventTriggered, .progressTick:

@@ -347,10 +347,15 @@ export type {
   FileMentionToken,
 } from "./fileMention";
 export {
+  completeFileMentionAt,
   createFileMentionStore,
   FILE_MENTION_DEBOUNCE_MS,
   FILE_MENTION_DEFAULT_LIMIT,
   FILE_MENTION_MAX_QUERY_LENGTH,
+  fileMentionExtendsAt,
+  formatFileMention,
+  isFileMentionSuffixBoundary,
+  isValidFileMentionBoundary,
   matchFileMentionPositions,
   parseFileMentionToken,
   rankFileMentions,

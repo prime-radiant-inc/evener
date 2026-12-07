@@ -31,7 +31,7 @@
 .card {
   display: flex;
   min-width: 220px;
-  max-width: 296px;
+  max-width: 536px;
   flex-direction: column;
   gap: var(--space-2);
 }

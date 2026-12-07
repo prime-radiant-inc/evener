@@ -88,6 +88,19 @@ public final class AppModel {
     /// The scope of the hub in use; nil while there is none, which is when
     /// the first-run screen shows.
     public private(set) var hub: HubScope?
+
+    /// Opens a hub search result through the normal session selection.
+    public func openSearchResult(ref: String, hit: SearchHit?, query: String) {
+        router.open(ref)
+        router.path = []
+        if let conversation = hub?.conversation, conversation.ref == ref {
+            if let hit { conversation.presentation.revealBoardHit(hit, query: query) }
+            else {
+                conversation.presentation.cancelBoardHit()
+                conversation.presentation.leaveLocatedHistory()
+            }
+        }
+    }
     /// The alert on show; it leaves by itself after `alertDuration`.
     public private(set) var alert: SessionAlert?
     /// How many alerts have been raised: it changes exactly when one

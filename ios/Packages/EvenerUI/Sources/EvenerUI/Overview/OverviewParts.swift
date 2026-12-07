@@ -54,6 +54,29 @@ struct MoreActivity: View {
     }
 }
 
+struct OverviewDisclosure<Label: View>: View {
+    @Binding var isExpanded: Bool
+    @ViewBuilder let label: () -> Label
+
+    var body: some View {
+        Button {
+            isExpanded.toggle()
+        } label: {
+            SwiftUI.Label {
+                label()
+            } icon: {
+                Image(systemName: isExpanded ? "chevron.down" : "chevron.right")
+            }
+            .textStyle(.supporting)
+            .frame(maxWidth: .infinity, minHeight: Metrics.minimumTarget, alignment: .leading)
+            .padding(.horizontal, Metrics.pageMargin)
+            .contentShape(Rectangle())
+        }
+        .accessibilityValue(isExpanded ? Text("Expanded") : Text("Collapsed"))
+        .overviewRow()
+    }
+}
+
 extension View {
     /// The person's row-density preference also applies to multiline inspector rows.
     func inspectorRowPadding(_ standard: CGFloat = 12) -> some View {

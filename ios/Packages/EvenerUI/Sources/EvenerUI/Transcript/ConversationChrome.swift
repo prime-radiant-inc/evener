@@ -38,7 +38,6 @@ struct TranscriptToolbar: ToolbarContent {
 private struct ConversationChrome: ViewModifier {
     let scope: SessionScope
     @State private var managing = false
-    @State private var showingTranscriptSettings = false
 
     @Environment(AppModel.self) private var app
 
@@ -49,32 +48,96 @@ private struct ConversationChrome: ViewModifier {
             .sheet(isPresented: $managing) {
                 if let hub = app.hub { BoardManagementSheet(hub: hub, target: .session(scope.ref, scope.boardRow?.summary)) }
             }
-            .sheet(isPresented: $showingTranscriptSettings) {
-                NavigationStack {
-                    TranscriptDisplaySettings(settings: app.settings, store: app.hub?.transcriptDisplay)
-                        .toolbar {
-                            ToolbarItem(placement: .cancellationAction) {
-                                Button { showingTranscriptSettings = false } label: { Label("Done", systemImage: "xmark") }
-                                    .accessibilityIdentifier("conversation.verbosity.done")
-                            }
-                        }
+            .safeAreaBar(edge: .top, spacing: 0) {
+                if let hub = app.hub {
+                    let items = SessionMenuItems(hub: hub, scope: scope, selected: app.router.selectedSession)
+                    SessionNavigationBar(app: app, items: items)
                 }
             }
             .toolbar {
                 TranscriptToolbar(scope: scope)
-                // The session's actions live in a menu of their own. The
-                // system's ToolbarOverflowMenu drops its items'
-                // accessibility identifiers; a Menu keeps them.
                 if let hub = app.hub {
                     ToolbarItem(placement: .topBarTrailing) {
-                        ConversationMenu(
-                            app: app, hub: hub, ref: scope.ref, menu: SessionMenuItems(hub: hub, scope: scope),
-                            managing: $managing, showingTranscriptSettings: $showingTranscriptSettings
-                        )
-                        .equatable()
+                        ConversationActions(app: app, hub: hub, scope: scope, managing: $managing)
                     }
                 }
             }
+    }
+}
+
+private struct ConversationActions: View {
+    let app: AppModel
+    let hub: HubScope
+    let scope: SessionScope
+    @Binding var managing: Bool
+    @State private var archiveCandidate: BoardRow?
+
+    var body: some View {
+        ConversationMenu(app: app, hub: hub, ref: scope.ref, archiveEnabled: archiveEnabled, managing: $managing)
+            .equatable()
+            .task(id: archiveRef) {
+                archiveCandidate = nil
+                guard let ref = archiveRef else { return }
+                let row = await hub.board.stoppedSessionToArchive(ref)
+                if !Task.isCancelled { archiveCandidate = row }
+            }
+    }
+
+    private var archiveEnabled: Bool? {
+        guard let row = archiveCandidate, row.ref == archiveRef else { return nil }
+        return !hub.board.isArchiving(row)
+    }
+
+    private var archiveRef: String? {
+        guard app.router.selectedSession == scope.ref, hub.reach == .connected,
+            let thread = scope.thread.model,
+            thread.status.type == ThreadStatusType.closed || thread.status.type == ThreadStatusType.notLoaded
+        else { return nil }
+        return scope.ref
+    }
+}
+
+/// Session switching stays visible when the Duo moves the system controls
+/// into its short vertical bar.
+private struct SessionNavigationBar: View {
+    let app: AppModel
+    let items: SessionMenuItems
+
+    var body: some View {
+        HStack(spacing: 4) {
+            SwitchSessionMenu(app: app, items: items)
+                .equatable()
+            Button { app.router.present(.newSession) } label: {
+                Label("New session", systemImage: "square.and.pencil")
+                    .labelStyle(.iconOnly)
+                    .frame(minWidth: Metrics.minimumTarget, minHeight: Metrics.minimumTarget)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .foregroundStyle(Theme.accent)
+            .accessibilityIdentifier("conversation.newSession")
+            Spacer(minLength: 0)
+            if let previous = items.previous {
+                shortcut("Previous worked session", symbol: "chevron.backward", id: "previousWorked", to: previous)
+            }
+            if let unseen = items.unseen {
+                shortcut("Next unseen session", symbol: "chevron.forward", id: "nextUnseen", to: unseen)
+            }
+        }
+        .font(.subheadline.weight(.medium))
+        .padding(.horizontal, Metrics.pageMargin)
+    }
+
+    private func shortcut(_ title: LocalizedStringKey, symbol: String, id: String, to ref: String) -> some View {
+        Button { app.router.open(ref) } label: {
+            Label(title, systemImage: symbol)
+                .labelStyle(.iconOnly)
+                .frame(minWidth: Metrics.minimumTarget, minHeight: Metrics.minimumTarget)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .foregroundStyle(Theme.accent)
+        .accessibilityIdentifier("conversation.\(id)")
     }
 }
 
@@ -84,27 +147,18 @@ private struct ConversationMenu: View, Equatable {
     let app: AppModel
     let hub: HubScope
     let ref: String
-    let menu: SessionMenuItems
+    let archiveEnabled: Bool?
     @Binding var managing: Bool
-    @Binding var showingTranscriptSettings: Bool
 
     nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
-        lhs.app === rhs.app && lhs.hub === rhs.hub && lhs.ref == rhs.ref && lhs.menu == rhs.menu
+        lhs.app === rhs.app && lhs.hub === rhs.hub && lhs.ref == rhs.ref && lhs.archiveEnabled == rhs.archiveEnabled
     }
 
     var body: some View {
         Menu {
-            SessionMenu(app: app, items: menu)
-            if let workspace = menu.files {
-                BrowseWorkspaceFilesButton(workspace: workspace)
-            }
             SessionSettingsButton { managing = true }
                 .accessibilityIdentifier("conversation.manage")
-            Button { showingTranscriptSettings = true } label: {
-                Label("Transcript verbosity", systemImage: "text.justify.left")
-            }
-            .accessibilityIdentifier("conversation.verbosity")
-            if let enabled = menu.archiveEnabled {
+            if let enabled = archiveEnabled {
                 ArchiveButton(app: app, hub: hub, ref: ref)
                     .disabled(!enabled)
             }
@@ -115,6 +169,7 @@ private struct ConversationMenu: View, Equatable {
                 Image(systemName: "ellipsis")
             }
         }
+        .menuOrder(.fixed)
         .accessibilityIdentifier("conversation.actions")
     }
 }
@@ -128,55 +183,62 @@ private struct SessionMenuItems: Equatable, Sendable {
         let subtitle: Text?
     }
 
-    let files: FileWorkspace?
     let recent: [Destination]
     let waiting: [Destination]
-    /// Nil when the session cannot be archived from the Board.
-    let archiveEnabled: Bool?
+    let previous: String?
+    let unseen: String?
 
-    @MainActor init(hub: HubScope, scope: SessionScope) {
-        files = FileWorkspace(scope.thread.model)
-        recent = hub.recentConversations.map {
+    @MainActor init(hub: HubScope, scope: SessionScope, selected: String?) {
+        let history = hub.recentConversations.filter { $0.ref != scope.ref && $0.ref != selected }
+        previous = history.first { $0.worked }?.ref
+        recent = history.map {
             Destination(id: $0.ref, title: Text(verbatim: $0.title), subtitle: Text("Recently opened"))
         }
-        let previous = Set(recent.map(\.id))
-        waiting = hub.deck.cards.lazy.filter { $0.ref != scope.ref && !previous.contains($0.ref) }
-            .prefix(3).map { Destination(id: $0.ref, title: $0.row.titleText, subtitle: $0.row.state.word) }
-        if let row = scope.boardRow, hub.board.canArchive(row) {
-            archiveEnabled = hub.reach == .connected && !hub.board.isArchiving(row)
-        } else {
-            archiveEnabled = nil
+        let recentRefs = Set(recent.map(\.id))
+        waiting = hub.deck.cards.lazy.filter {
+            $0.ref != scope.ref && $0.ref != selected && !recentRefs.contains($0.ref)
         }
+            .prefix(3).map { Destination(id: $0.ref, title: $0.row.titleText, subtitle: $0.row.state.word) }
+        let bands = hub.board.bands
+        unseen = (bands.needsYou + bands.working + bands.idle).first {
+            $0.ref != scope.ref && $0.ref != selected && $0.unseen
+        }?.ref
     }
 }
 
 /// Offers a way back after an interruption, and directly into another
 /// decision. A session appears once, even if it was just open and needs input.
-private struct SessionMenu: View {
+private struct SwitchSessionMenu: View, Equatable {
     let app: AppModel
     let items: SessionMenuItems
 
+    nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.app === rhs.app && lhs.items.recent == rhs.items.recent && lhs.items.waiting == rhs.items.waiting
+    }
+
     var body: some View {
-        destinations(items.recent, group: "recent")
-        destinations(items.waiting, group: "needsYou")
-        Button {
-            app.router.present(.newSession)
+        Menu {
+            Button("All sessions", systemImage: "list.bullet") { app.router.closeConversation() }
+            if !items.recent.isEmpty || !items.waiting.isEmpty { Divider() }
+            destinations(items.recent, group: "recent")
+            if !items.recent.isEmpty && !items.waiting.isEmpty { Divider() }
+            destinations(items.waiting, group: "needsYou")
         } label: {
-            Label("New session", systemImage: "square.and.pencil")
+            Label("Sessions", systemImage: "arrow.left.arrow.right")
+                .frame(minHeight: Metrics.minimumTarget)
+                .contentShape(Rectangle())
         }
-        .accessibilityIdentifier("conversation.newSession")
+        .menuOrder(.fixed)
+        .accessibilityIdentifier("conversation.switchSession")
     }
 
     @ViewBuilder private func destinations(_ entries: [SessionMenuItems.Destination], group: String) -> some View {
-        if !entries.isEmpty {
-            ForEach(entries) { entry in
-                Button { app.router.open(entry.id) } label: {
-                    entry.title
-                    entry.subtitle
-                }
-                .accessibilityIdentifier("conversation.\(group).\(entry.id)")
+        ForEach(entries) { entry in
+            Button { app.router.open(entry.id) } label: {
+                entry.title
+                entry.subtitle
             }
-            Divider()
+            .accessibilityIdentifier("conversation.\(group).\(entry.id)")
         }
     }
 }
@@ -191,12 +253,14 @@ private struct ArchiveButton: View {
     var body: some View {
         Button {
             Task {
-                guard let row = hub.row(for: ref) else { return }
-                // The Board confirms an archive against the hub while
-                // something shows it, and this conversation's header does.
+                // Keep the Board's binding while reading and confirming the archive.
                 let showing = hub.board.observe()
+                defer { showing.end() }
+                guard app.router.selectedSession == ref,
+                    let row = await hub.board.stoppedSessionToArchive(ref),
+                    app.router.selectedSession == ref
+                else { return }
                 let outcome = await hub.board.archive(row)
-                showing.end()
                 // Nothing was sent when the Board could not take it; the
                 // conversation stays as it is.
                 if outcome != .notTaken, app.router.selectedSession == row.ref { app.router.closeConversation() }
@@ -315,8 +379,7 @@ private struct TitleAndStateLine: ViewModifier {
     func body(content: Content) -> some View {
         let facts = ConversationFacts(scope)
         content
-            .navigationTitle(Text(verbatim: scope.title))
-            .navigationSubtitle(Text(verbatim: facts.line(now: now)))
+            .conversationTitle(scope: scope, stateLine: facts.line(now: now))
             .task(id: facts.workingSince) {
                 guard let since = facts.workingSince else { return }
                 now = .now

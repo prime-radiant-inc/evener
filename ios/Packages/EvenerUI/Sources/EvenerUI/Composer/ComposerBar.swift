@@ -24,6 +24,7 @@ struct ComposerBar: View {
     /// What the composer could not do, said once above it.
     @State private var problem: ComposerProblem?
     @State private var focused = false
+    @State private var selection: TextSelection?
     @State private var invoked: SessionCommand?
     @State private var invocationDraft: ComposerDraft?
     @State private var submissionError: String?
@@ -54,7 +55,8 @@ struct ComposerBar: View {
                 ComposerCapsule {
                     VStack(alignment: .leading, spacing: 8) {
                         AttachmentChips(composer: scope.composer, preparing: preparing)
-                        ComposerField(scope: scope, preparing: preparing > 0, focused: $focused, problem: $problem, send: send)
+                        ComposerField(scope: scope, preparing: preparing > 0, focused: $focused,
+                                      selection: $selection, problem: $problem, send: send)
                     }
                     .disabled(scope.composer.readIssue != nil)
                 } action: {
@@ -125,8 +127,24 @@ struct ComposerBar: View {
                 do {
                     // The store checks the count and the sizes, and says
                     // which limit a pick breaks.
-                    try composer.addAttachment(
-                        kind: prepared.kind, mediaType: prepared.mediaType, data: prepared.data, name: prepared.name)
+                    let text = composer.draft.text
+                    let range: Range<String.Index>
+                    if let selection, case .selection(let chosen) = selection.indices,
+                       chosen.lowerBound >= text.startIndex, chosen.upperBound <= text.endIndex,
+                       Range(NSRange(chosen, in: text), in: text) != nil {
+                        range = chosen
+                    } else {
+                        range = text.endIndex..<text.endIndex
+                    }
+                    let item = try composer.addAttachment(kind: prepared.kind, mediaType: prepared.mediaType,
+                                                          data: prepared.data, name: prepared.name, insertingAt: range)
+                    let updated = composer.draft.text
+                    if let anchor = composer.draft.attachmentAnchors.first(where: { $0.marker == item.marker }),
+                       let inserted = anchor.range(in: updated, attachment: item) {
+                        let end = inserted.upperBound
+                        let caret = end != updated.endIndex && updated[end].isWhitespace ? updated.index(after: end) : end
+                        selection = TextSelection(insertionPoint: caret)
+                    }
                 } catch ComposerSubmitError.attachments(let rejection) {
                     problem = .attachment(rejection, prepared.kind)
                 } catch {
@@ -302,6 +320,7 @@ private struct ComposerField: View {
     let scope: SessionScope
     let preparing: Bool
     var focused: Binding<Bool>
+    @Binding var selection: TextSelection?
     @Binding var problem: ComposerProblem?
     let send: () -> Void
 
@@ -311,7 +330,7 @@ private struct ComposerField: View {
             scope: scope, decision: actions.sendDecision.action,
             sends: actions.send.isAvailable && !preparing && !scope.runningComposerCommand,
             steers: actions.steer.isAvailable && !preparing && !scope.runningComposerCommand,
-            focused: focused, problem: $problem, send: send)
+            focused: focused, selection: $selection, problem: $problem, send: send)
     }
 }
 
@@ -325,32 +344,39 @@ private struct DraftField: View {
     let sends: Bool
     let steers: Bool
     var focused: Binding<Bool>
+    @Binding var selection: TextSelection?
     @Binding var problem: ComposerProblem?
     let send: () -> Void
 
     @Environment(\.dynamicTypeSize) private var typeSize
     @Environment(\.verticalSizeClass) private var verticalSizeClass
     @Environment(\.quoteFocus) private var quoteFocus
-    @State private var selection: TextSelection?
-    @State private var command: SessionCommand?
 
     var body: some View {
-        CompletionStrip(target: .session(scope), selection: $selection, focused: focused.wrappedValue, problem: $problem, command: $command)
+        CompletionStrip(target: .session(scope), selection: $selection, focused: focused.wrappedValue, problem: $problem)
         ComposerTextView(
-            text: Binding(
-                get: { composer.draft.text },
-                set: { text in
+            text: { composer.draft.text },
+            didEdit: { text, range in
                     guard text != composer.draft.text else { return }
                     do {
-                        try composer.setText(text)
+                        try composer.setText(text, replacing: range)
                         // A line about the draft as it was has been read
                         // once the person types on.
                         problem = nil
                     } catch {
                         problem = .draftNotSaved
                     }
-                }),
-            selection: $selection, focused: focused, lines: mostLines, enterToSend: app.settings.enterToSend,
+                },
+            selection: $selection, focused: focused, mentions: { composer.draft.mentions },
+            attachmentRanges: {
+                let draft = composer.draft
+                return draft.attachmentAnchors.compactMap { anchor in
+                    guard let item = draft.attachments.first(where: { $0.marker == anchor.marker }),
+                          let range = anchor.range(in: draft.text, attachment: item) else { return nil }
+                    return NSRange(range, in: draft.text)
+                }
+            },
+            lines: mostLines, enterToSend: app.settings.enterToSend,
             send: { if sends { send() } },
             steer: { if steers { ComposerSubmission(problem: $problem).run { try composer.steer() } } })
         .overlay(alignment: .topLeading) {
@@ -367,7 +393,6 @@ private struct DraftField: View {
             problem = nil
         }
         .accessibilityLabel(ComposerWords.placeholder(decision))
-        .sheet(item: $command) { SessionCommandSheet(command: $0, scope: scope) }
     }
 
     /// The capsule grows to this many lines and then scrolls: fewer where
