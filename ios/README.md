@@ -86,9 +86,11 @@ A session link opens its conversation. Bare canonical job, delegate and watch
 IDs are also tappable. File references resolve against the source session’s
 working directory, artifacts or scratch directory and open in the file reader.
 
-An approval card on the Board previews the blocked tool while its session loads.
-**Allow** and **Deny** appear with the live request and apply to the tool and
-target shown. If another request replaces it, that request needs its own decision.
+An approval row on the Board opens its conversation. Pending sandbox requests
+appear in the transcript with the operation, target, scope and decision buttons
+together. The composer and keyboard give way while a request is pending. Each
+request needs its own decision. After the last one clears, the composer returns
+with its unsent draft.
 
 Hold a Board row or open **Session settings** from the conversation menu to
 rename a session, pin it into a named section, or shut it down. Local
@@ -418,8 +420,8 @@ carries an identifier: a dotted path, area first, in lower camel case.
 | `dock.add`, `dock.add.photos`, `.camera`, `.files`, `.paste`; `dock.attachments`, `dock.attachment`, `dock.attachment.remove` | The "+" menu; the draft's attachment chips |
 | `dock.facts` | The liveness line |
 | `dock.waiting`, `dock.waiting.row`, `dock.waiting.steerNow`, `.sendNow`, `.edit`, `.remove`, `.discard`, `.more` | Messages waiting to reach the agent, and their actions |
-| `dock.approval`, `dock.approval.allow`, `dock.approval.deny` | The approval dock |
-| `dock.decisions` | Allow and Deny, and a question's Send, which stay in sight below the part of the dock that scrolls |
+| `transcript.approval`, `transcript.approval.details`, `transcript.approval.allow`, `transcript.approval.deny` | The current sandbox request, its scope and its decision buttons |
+| `dock.decisions` | The Send action for a pending question |
 | `dock.question`, `dock.question.text`, `dock.question.option.<n>`, `.other`, `.otherField`, `.previous`, `.next`, `.count`, `.continue`, `.send` | The question dock |
 | `dock.next` | "Next: <session>" after something is resolved |
 | `sheet.overview`, `sheet.overview.done`, `overview.directory.<section>` | Session details and its category destinations |

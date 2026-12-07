@@ -1,4 +1,3 @@
-import AppWireTypes
 import EvenerCore
 import EvenerDesign
 import SwiftUI
@@ -7,7 +6,7 @@ import SwiftUI
 // on. Both are named NeedsYouCard.
 private typealias DeckCard = EvenerCore.NeedsYouCard
 
-/// The sessions waiting for the person. Questions open their conversation.
+/// The sessions waiting for the person. Questions and approvals open their conversation.
 struct BoardDeck: View {
     let hub: HubScope
     /// Whether to say so when nothing needs the person. The Board leaves the
@@ -61,15 +60,13 @@ private struct BoardDeckCard: View {
     var body: some View {
         Group {
             switch card.row.state {
-            case .question, .awaitingAnswer:
+            case .question, .awaitingAnswer, .approval:
                 CardSurface(row: card.row, open: open) {
                     EmptyView()
                 } actions: {
                     EmptyView()
                 }
-                .accessibilityIdentifier("board.card.questionSummary")
-            case .approval:
-                ApprovalCard(card: card, open: open, resolved: resolved)
+                .accessibilityIdentifier(card.row.state == .approval ? "board.card.approvalSummary" : "board.card.questionSummary")
             case .failed:
                 FailedCard(card: card, open: open, resolved: resolved)
             case .warning, .restartNeeded, .working, .idle, .shutDown:
@@ -127,85 +124,6 @@ private struct CardReason: View {
     }
 }
 
-
-// MARK: An approval
-
-/// What the sandbox blocked, with Allow and Deny.
-private struct ApprovalCard: View {
-    let card: DeckCard
-    let open: () -> Void
-    let resolved: () -> Void
-
-    var body: some View {
-        let row = card.row
-        let request = card.approval
-        CardSurface(row: row, open: open) {
-            if let request {
-                ApprovalDetail(words: ApprovalWords(request))
-            } else if let approval = row.approval {
-                VStack(alignment: .leading, spacing: 6) {
-                    Group {
-                        if approval.tool.isEmpty {
-                            Text("Blocked by the sandbox", comment: "Says an approval is for something the sandbox blocked.")
-                        } else {
-                            Text(
-                                "The sandbox blocked \(Text(verbatim: approval.tool).font(.system(.subheadline, design: .monospaced)))",
-                                comment: "Says which tool an approval is for. The placeholder is the tool's name.")
-                        }
-                    }
-                    .textStyle(.supporting)
-                    .foregroundStyle(Theme.inkSecondary)
-                    if !approval.target.isEmpty {
-                        Text(verbatim: approval.target)
-                            .textStyle(.code)
-                            .foregroundStyle(Theme.ink)
-                    }
-                }
-            } else {
-                CardReason(row: row)
-            }
-        } actions: {
-            if let request { actions(for: request) }
-        }
-    }
-
-    private func actions(for request: SandboxEscalationRequested) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
-            BoardAdaptiveRow {
-                Button {
-                    decide(request, approve: false)
-                } label: {
-                    Text("Deny", comment: "Button that denies an approval.")
-                        .frame(maxWidth: .infinity)
-                }
-                .buttonStyle(.quiet)
-                .accessibilityIdentifier("board.card.deny")
-                Button {
-                    decide(request, approve: true)
-                } label: {
-                    Text("Allow", comment: "Button that allows an approval.")
-                        .frame(maxWidth: .infinity)
-                }
-                .buttonStyle(.ink)
-                .accessibilityIdentifier("board.card.allow")
-            }
-            .disabled(!card.isAnswerable)
-            if card.scope?.approvals.unconfirmed == true {
-                Text(
-                    "The hub didn't confirm that. Allow or deny again.",
-                    comment: "Shown under Allow and Deny when the last decision's outcome is unknown.")
-                    .textStyle(.caption)
-                    .foregroundStyle(Theme.inkSecondary)
-            }
-        }
-    }
-
-    private func decide(_ request: SandboxEscalationRequested, approve: Bool) {
-        Task {
-            if await card.resolve(request, approve: approve) { resolved() }
-        }
-    }
-}
 
 // MARK: A failed turn
 

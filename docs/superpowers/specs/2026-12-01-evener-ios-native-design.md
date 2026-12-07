@@ -135,9 +135,13 @@ shows a caret and nothing else animates.
 **Above the composer**, in this order when present: the liveness line at the
 live end, when the reader is outside Find and there is no pending decision
 ("Working · reading files", "Quiet for 40s", "Waiting on 2 agents"), queued
-messages (Edit, Remove, Steer now), the approval dock (Allow, Deny), and the
+messages (Edit, Remove, Steer now), and the
 question dock (one question at a time, options as buttons, multi-select where
 allowed, "Something else…" for free text, then Send answers).
+
+**Sandbox approvals.** Show the current request inline at the live end of the
+transcript. Keep the full target, permission scope, Allow once and Deny
+together. Hide the composer while any approval is pending and keep its draft.
 
 **Composer.** A glass capsule that grows with the text. Leading "+" menu:
 Photo Library, Camera, Files, Paste. Trailing action:

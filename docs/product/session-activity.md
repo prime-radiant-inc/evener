@@ -14,6 +14,11 @@ delivered message and note. When the delivery includes surrounding output,
 the notice highlights the matched bytes within it. Watch details show the
 configured rule.
 
+On iPhone, the Board opens the owning conversation for a pending sandbox
+approval. The live transcript groups the operation, its target and scope, and
+both decision buttons together. The composer yields while any request is
+pending and restores its draft once the session has no pending requests.
+
 Native Board and command-palette search combine session names with the hub's
 indexed transcript hits. Search starts with top-level sessions and includes
 subagents only when selected. One session appears once, with its newest
