@@ -448,9 +448,10 @@ func TestServeACPMCPToolsCallRefusedBeforeBinding(t *testing.T) {
 	t.Logf("pre-commit binding refusal code = %d", report.PreCommitErrorCode)
 }
 
-// TestServeACPMCPToolsNotImplementedAfterBinding is a TRUE RED: after the
-// binding commits, every one of the ten tools answers tools/call with a
-// JSON-RPC error carrying one stable not-implemented code, distinct from the
+// TestServeACPMCPToolsNotImplementedAfterBinding pins the post-binding refusal
+// per tool: the eight non-mutating tools answer the not-implemented refusal,
+// while the two unambiguous mutators answer the live-prompt refusal because a
+// completed turn leaves the parent idle. Every code stays distinct from the
 // pre-commit binding refusal.
 func TestServeACPMCPToolsNotImplementedAfterBinding(t *testing.T) {
 	f := newACPMCPFixture(t)
@@ -475,6 +476,9 @@ func TestServeACPMCPToolsNotImplementedAfterBinding(t *testing.T) {
 	if err := session.notify("notifications/initialized"); err != nil {
 		t.Fatalf("helper initialize notification: %v", err)
 	}
+	// The completed turn leaves the parent idle, so the two unambiguous
+	// mutators have no live prompt to belong to.
+	mutating := map[string]bool{"notes_agent_set": true, "memory_write": true}
 	codes := make(map[string]int, len(mcpHelperToolNames))
 	for i, tool := range mcpHelperToolNames {
 		_, class, code := session.call(10+i, "tools/call", map[string]any{
@@ -489,17 +493,19 @@ func TestServeACPMCPToolsNotImplementedAfterBinding(t *testing.T) {
 		}
 		codes[tool] = code
 	}
-	notImplemented := codes[mcpHelperToolNames[0]]
 	for _, tool := range mcpHelperToolNames {
-		if codes[tool] != notImplemented {
-			t.Fatalf("tools/call codes differ: %s=%d, %s=%d; want one stable not-implemented code",
-				mcpHelperToolNames[0], notImplemented, tool, codes[tool])
+		want := wantNotImplementedRefusalCode
+		if mutating[tool] {
+			want = wantLivePromptRefusalCode
+		}
+		if got := codes[tool]; got != want {
+			t.Fatalf("tools/call %s code = %d, want %d", tool, got, want)
+		}
+		if got := codes[tool]; got == pre.PreCommitErrorCode {
+			t.Fatalf("tools/call %s code %d equals the pre-commit binding refusal code; want distinct codes", tool, got)
 		}
 	}
-	if notImplemented == pre.PreCommitErrorCode {
-		t.Fatalf("not-implemented code %d equals the pre-commit binding refusal code; want distinct codes", notImplemented)
-	}
-	t.Logf("not-implemented code = %d, pre-commit binding refusal code = %d", notImplemented, pre.PreCommitErrorCode)
+	t.Logf("post-binding codes = %v, pre-commit binding refusal code = %d", codes, pre.PreCommitErrorCode)
 }
 
 // TestServeACPMCPDescriptorEnvPinsNamedPair is a TRUE RED: an opted-in
