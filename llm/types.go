@@ -1236,8 +1236,9 @@ func EffortReachesWire(tier string, res registry.Resolved) bool {
 	return false
 }
 
-// IntFromAny extracts an integer from a JSON-decoded value.
-// Handles json.Number, float64, and int; returns 0 for other types.
+// IntFromAny extracts an integer from a loosely typed numeric value.
+// Handles json.Number, float64, int, and int64 — provider-option decoding can
+// hand over int64 where a JSON decoder never would; returns 0 for other types.
 func IntFromAny(v any) int {
 	switch x := v.(type) {
 	case json.Number:
@@ -1247,6 +1248,8 @@ func IntFromAny(v any) int {
 		return int(x)
 	case int:
 		return x
+	case int64:
+		return int(x)
 	default:
 		return 0
 	}

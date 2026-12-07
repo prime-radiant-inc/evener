@@ -2,10 +2,35 @@ package llm
 
 import (
 	"encoding/json"
+	"math"
 	"strings"
 	"testing"
 	"time"
 )
+
+func TestIntFromAny(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name  string
+		value any
+		want  int
+	}{
+		{name: "json number", value: json.Number("42"), want: 42},
+		{name: "float64", value: float64(7), want: 7},
+		{name: "int", value: 9, want: 9},
+		{name: "int64", value: int64(131072), want: 131072},
+		{name: "json number out of range saturates", value: json.Number("99999999999999999999"), want: math.MaxInt64},
+		{name: "string", value: "12", want: 0},
+		{name: "nil", value: nil, want: 0},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := IntFromAny(tc.value); got != tc.want {
+				t.Errorf("IntFromAny(%#v) = %d, want %d", tc.value, got, tc.want)
+			}
+		})
+	}
+}
 
 func TestValidateReasoningEffort(t *testing.T) {
 	t.Parallel()
