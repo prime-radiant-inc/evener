@@ -6,10 +6,12 @@ import {
   formatByteCount,
   jobStatusDisplay,
 } from "@evener/appwire-client";
+import { connectJobOutputPeer } from "@evener/appwire-client/testing/jobOutputPeer";
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, beforeAll, beforeEach, expect, test, vi } from "vitest";
 import { accessibleName } from "../../../accessibleNameTestUtils";
 import { resetWorkspaceStoreForTests, workspaceStore } from "../../../shell/workspace";
+import { connectionStore, resetConnectionStoreForTests } from "../../../stores/connection";
 import { navigationStore } from "../../../stores/navigation/store";
 import { TranscriptRenderProvider } from "../../../transcriptDisplay/renderContext";
 import { EntityRef } from "./EntityRef";
@@ -27,6 +29,7 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   vi.useRealTimers();
+  resetConnectionStoreForTests();
 });
 
 function advance(ms: number) {
@@ -448,6 +451,224 @@ test("job card joins a legacy failed record to the display word by its reason", 
   expect(cardStatus()?.textContent).not.toBe(jobStatusDisplay("failed"));
 });
 
+test("job card pretty-prints a bounded command excerpt with an omission line", () => {
+  vi.useFakeTimers();
+  const command = [
+    "step-a",
+    "step-b",
+    "step-c",
+    "step-d",
+    "step-e",
+    "step-f",
+    "step-g",
+    "step-h",
+    "step-i",
+    "step-j",
+  ].join("\n");
+  render(<EntityRef view={jobView("job_excerpt", "Long build", {}, { command })} id="job_excerpt" />);
+
+  const card = focusCard();
+  const text = card.textContent ?? "";
+  expect(text).toContain("step-a");
+  expect(text).toContain("step-h");
+  expect(text).toContain("⋯ 2 more lines");
+  expect(text).not.toContain("step-i");
+  // The excerpt carries the block's token styling but not its copy control:
+  // the bubble stays non-interactive.
+  expect(card.querySelector("button")).toBeNull();
+  expect(card.querySelector('[data-shell-token-kind="command"]')).not.toBeNull();
+});
+
+async function tailCardView(
+  id: string,
+  overrides: Partial<ActivityJob>,
+): Promise<{ view: EntityView; peer: Awaited<ReturnType<typeof connectJobOutputPeer>>["peer"] }> {
+  const { client, peer } = await connectJobOutputPeer();
+  connectionStore.setState({ state: "ready", client });
+  return { view: jobView(id, "Compile the frontend", {}, overrides), peer };
+}
+
+const TAIL_PAGE_LINES =
+  "LANE 1/3: codex-jesse-fsck.com/gpt-6.2-sol (30 trials)\n[trial 1/5] arm=A task=git-bisect PASS (38s)\n[trial 2/5] arm=B task=git-bisect PASS (41s)\n[trial 3/5] arm=A task=git-bisect running…\n";
+
+test("a live job card fetches the latest tail and keeps the open-log trigger", async () => {
+  const { view, peer } = await tailCardView("job_tail_live", {
+    status: "running",
+    outcome: undefined,
+    terminal: false,
+    endedAt: undefined,
+    exitCode: undefined,
+  });
+  vi.useFakeTimers();
+  render(<EntityRef view={view} id="job_tail_live" />);
+
+  fireEvent.focus(screen.getByTestId("entity-trigger"));
+  advance(300);
+  const output = await peer.request("evener/jobs/output");
+  peer.reply(output, {
+    offsetBytes: 0,
+    bytesReturned: 190,
+    totalBytes: 190,
+    retainedStartBytes: 0,
+    encoding: "utf8",
+    data: TAIL_PAGE_LINES,
+    job: {
+      jobId: "job_tail_live",
+      ownerSessionId: "s",
+      ownerRef: "local:s",
+      type: "shell",
+      status: "running",
+      terminal: false,
+      background: true,
+      hasOutput: true,
+      description: "Compile the frontend",
+      command: "npm run build",
+      startedAt: "2026-09-13T20:00:00Z",
+      outputBytes: 190,
+    },
+  });
+  await act(async () => {});
+
+  const card = screen.getByRole("tooltip");
+  const tail = card.querySelector('[data-field="tail"]');
+  expect(tail).not.toBeNull();
+  expect(tail?.textContent).toContain("[trial 3/5] arm=A task=git-bisect running…");
+  expect(tail?.textContent).not.toContain("LANE 1/3");
+  // The tail is a preview, not the full read: the open-log affordance stays
+  // on the trigger.
+  expect(screen.getByRole("button", { name: "Open job log" })).toBeTruthy();
+});
+
+test("a settled job card fetches the final tail too", async () => {
+  const { view, peer } = await tailCardView("job_tail_done", {});
+  vi.useFakeTimers();
+  render(<EntityRef view={view} id="job_tail_done" />);
+
+  fireEvent.focus(screen.getByTestId("entity-trigger"));
+  advance(300);
+  const output = await peer.request("evener/jobs/output");
+  peer.reply(output, {
+    offsetBytes: 0,
+    bytesReturned: 190,
+    totalBytes: 190,
+    retainedStartBytes: 0,
+    encoding: "utf8",
+    data: TAIL_PAGE_LINES,
+    job: undefined,
+  });
+  await act(async () => {});
+
+  expect(screen.getByRole("tooltip").querySelector('[data-field="tail"]')).not.toBeNull();
+});
+
+test("a failed tail read falls back to the entity-view row's byte count", async () => {
+  const { view, peer } = await tailCardView("job_tail_fail", {});
+  vi.useFakeTimers();
+  render(<EntityRef view={view} id="job_tail_fail" />);
+
+  fireEvent.focus(screen.getByTestId("entity-trigger"));
+  advance(300);
+  const output = await peer.request("evener/jobs/output");
+  peer.fail(output, "read failed");
+  await act(async () => {});
+
+  const card = screen.getByRole("tooltip");
+  expect(card.querySelector('[data-field="tail"]')).toBeNull();
+  // The byte count rides the caption line when no tail renders.
+  expect(cardField(card, "meta")?.textContent).toContain(formatByteCount(12));
+});
+
+test("a job with no intent, task, or command names itself by its compact handle", () => {
+  vi.useFakeTimers();
+  render(
+    <EntityRef
+      view={jobView("job_03596RDbbLd3edN0mLdwAG_MVM479l0rYd5", "   ", {}, { command: "" })}
+      id="job_03596RDbbLd3edN0mLdwAG_MVM479l0rYd5"
+    />,
+  );
+
+  expect(focusCard().querySelector('[data-entity-kind="job"] > [class*="summary"]')?.textContent).toBe(
+    "job MVM479l0rYd5",
+  );
+});
+
+test("the card states the tail read's settlement over the entity row's older status", async () => {
+  const { view, peer } = await tailCardView("job_tail_settled_over_row", {
+    status: "running",
+    outcome: undefined,
+    terminal: false,
+    endedAt: undefined,
+    exitCode: undefined,
+  });
+  vi.useFakeTimers();
+  render(<EntityRef view={view} id="job_tail_settled_over_row" />);
+
+  fireEvent.focus(screen.getByTestId("entity-trigger"));
+  advance(300);
+  const output = await peer.request("evener/jobs/output");
+  peer.reply(output, {
+    offsetBytes: 0,
+    bytesReturned: 190,
+    totalBytes: 190,
+    retainedStartBytes: 0,
+    encoding: "utf8",
+    data: TAIL_PAGE_LINES,
+    job: {
+      jobId: "job_tail_settled_over_row",
+      ownerSessionId: "s",
+      ownerRef: "local:s",
+      type: "shell",
+      status: "command_exited_nonzero",
+      terminal: true,
+      background: true,
+      hasOutput: true,
+      description: "Compile the frontend",
+      command: "npm run build",
+      startedAt: "2026-09-13T20:00:00Z",
+      endedAt: "2026-09-13T20:01:00Z",
+      exitCode: 1,
+      outputBytes: 190,
+    },
+  });
+  await act(async () => {});
+
+  // One resolved projection: the head's status word and the caption's exit
+  // fact agree — the card never says running over its own failed exit code.
+  const status = cardStatus()?.textContent ?? "";
+  expect(status).not.toContain("running");
+  const card = screen.getByRole("tooltip");
+  expect(cardField(card, "meta")?.textContent).toContain("exit 1");
+});
+
+test("a one-line chain that formats wide renders through the bounded block", () => {
+  vi.useFakeTimers();
+  const chain = "step-a && step-b && step-c";
+  render(<EntityRef view={jobView("job_chain", chain, {}, { command: chain, description: chain })} id="job_chain" />);
+
+  // The formatter splits the chain across lines; the card never shows it as
+  // one raw unbounded summary line.
+  expect(cardField(focusCard(), "command")).not.toBeNull();
+});
+
+test("a description that merely repeats the command is not the card's intent", () => {
+  vi.useFakeTimers();
+  const command = "echo one && echo two\necho three";
+  render(
+    <EntityRef
+      view={jobView("job_repeated_command", command, {}, { command, description: command })}
+      id="job_repeated_command"
+    />,
+  );
+
+  const card = focusCard();
+  const summary = card.querySelector('[data-entity-kind="job"] > [class*="summary"]');
+  // The command's first FORMATTED line names the work: the summary never
+  // restates the whole raw command, and the bounded block owns the full text.
+  expect(summary?.textContent).toContain("echo one");
+  expect(summary?.textContent).not.toContain("echo three");
+  expect(cardField(card, "command")?.textContent).toContain("echo three");
+});
+
 test("falls back to the shared render-context entity map", () => {
   vi.useFakeTimers();
   const view = jobView("job_context", "From context");
@@ -483,11 +704,13 @@ test("job card carries normalized detail plus a stale caption", () => {
   const card = focusCard();
   const text = card.textContent;
   expect(text).toContain("completed");
-  expect(text).toContain("shell");
   expect(text).toContain("npm run build");
-  expect(text).toContain("1s");
-  expect(cardField(card, "exit")?.textContent).toMatch(/\b0\b/);
-  expect(cardField(card, "output")?.textContent).toBe(formatByteCount(12));
+  // The small facts sit on one caption line, not a stack of label rows.
+  const meta = cardField(card, "meta");
+  expect(meta?.textContent).toContain("shell");
+  expect(meta?.textContent).toContain(formatByteCount(12));
+  expect(cardField(card, "exit")).toBeNull();
+  expect(cardField(card, "output")).toBeNull();
   expect(text).toContain("stale");
 });
 

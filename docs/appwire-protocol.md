@@ -2773,6 +2773,7 @@ Underlying Go kind: `struct` (no struct fields).
 | `retainedStartBytes` | int64 |  |  |
 | `encoding` | string |  |  |
 | `data` | string |  |  |
+| `job` | \*[appwire.JobActivityJob](#jobactivityjob) | yes |  |
 
 
 ### `JobOutputPrunedErrorData`

@@ -315,7 +315,9 @@ test.each([
   expect(await screen.findByRole("heading", { name: "Verify the release package" })).toBeTruthy();
   const result = screen.getByTestId("joblog-status");
   expect(result.textContent).toContain(label);
-  expect(result.textContent).toContain(`Exit code ${exitCode}`);
+  // The shared strip states a failing exit; a clean run keeps its outcome word
+  // without a zero-exit marker.
+  expect(result.textContent).toContain(exitCode !== 0 ? `exit ${exitCode}` : label);
   expect(jobLogCommandText(screen.getByTestId("joblog-command"))).toBe("make verify-release");
   expect(await screen.findByText("finished")).toBeTruthy();
 });

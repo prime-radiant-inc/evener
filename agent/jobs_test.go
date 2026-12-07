@@ -451,7 +451,7 @@ func TestJobManagerReadOutputPagePagesBackwards(t *testing.T) {
 	_, _ = jm.running[rec.JobID].output.Append([]byte("0123456789"))
 
 	// An omitted selector reads the latest window.
-	w, found, err := jm.readOutputPage(rec.JobID, nil, 4)
+	w, _, found, err := jm.readOutputPage(rec.JobID, nil, 4)
 	if err != nil || !found {
 		t.Fatalf("tail window: %v", err)
 	}
@@ -461,7 +461,7 @@ func TestJobManagerReadOutputPagePagesBackwards(t *testing.T) {
 
 	// Each earlier page ends where the previous one began.
 	before := int64(6)
-	w, found, err = jm.readOutputPage(rec.JobID, &before, 4)
+	w, _, found, err = jm.readOutputPage(rec.JobID, &before, 4)
 	if err != nil || !found {
 		t.Fatalf("page: %v", err)
 	}
@@ -470,7 +470,7 @@ func TestJobManagerReadOutputPagePagesBackwards(t *testing.T) {
 	}
 
 	before = 2
-	w, found, err = jm.readOutputPage(rec.JobID, &before, 4)
+	w, _, found, err = jm.readOutputPage(rec.JobID, &before, 4)
 	if err != nil || !found {
 		t.Fatalf("head page: %v", err)
 	}
@@ -496,14 +496,14 @@ func TestJobManagerReadOutputPageTerminalLog(t *testing.T) {
 	// The terminal path pages through the on-disk log the same way the live
 	// path pages through the output store.
 	before := int64(6)
-	w, found, err := jm.readOutputPage(rec.JobID, &before, 6)
+	w, _, found, err := jm.readOutputPage(rec.JobID, &before, 6)
 	if err != nil || !found {
 		t.Fatalf("page: %v", err)
 	}
 	if string(w.Content) != "hello\n" || w.Start != 0 || w.End != 6 || w.TotalBytes != 12 {
 		t.Fatalf("terminal page = %+v, want hello\\n [0,6) of 12", w)
 	}
-	if _, found, err := jm.readOutputPage("job_missing", nil, 4); err != nil || found {
+	if _, _, found, err := jm.readOutputPage("job_missing", nil, 4); err != nil || found {
 		t.Fatalf("missing job found=%v err=%v, want false nil", found, err)
 	}
 }

@@ -1345,21 +1345,24 @@ func (jm *jobManager) readOutputHeadTail(jobID string, inlineMaxBytes, headBytes
 	return readJobOutputHeadTail(closedJobOutputEdgeReader(jm.outputPathForJob(rec, jobID), rec), inlineMaxBytes, headBytes, tailBytes)
 }
 
-// readOutputPage resolves the live owner first and reads one coherent raw page.
-func (jm *jobManager) readOutputPage(jobID string, beforeBytes *int64, maxBytes int) (jobstore.OutputWindowSnapshot, bool, error) {
+// readOutputPage resolves the live owner first and reads one coherent raw
+// page. The record it resolved is the projection's one source, so the rider
+// never pairs this page's bytes with a record a second lookup re-resolved
+// (settlement can land between the two).
+func (jm *jobManager) readOutputPage(jobID string, beforeBytes *int64, maxBytes int) (jobstore.OutputWindowSnapshot, *jobstore.JobRecord, bool, error) {
 	run, rec, err := jm.recordForRead(jobID)
 	if err != nil {
-		return jobstore.OutputWindowSnapshot{}, false, err
+		return jobstore.OutputWindowSnapshot{}, nil, false, err
 	}
 	if run != nil {
 		page, err := run.output.ReadPage(beforeBytes, maxBytes)
-		return page, true, err
+		return page, rec, true, err
 	}
 	if rec == nil {
-		return jobstore.OutputWindowSnapshot{}, false, nil
+		return jobstore.OutputWindowSnapshot{}, nil, false, nil
 	}
 	page, err := readJobOutputPageForRecord(jm.outputPathForJob(rec, jobID), rec, beforeBytes, maxBytes)
-	return page, true, err
+	return page, rec, true, err
 }
 
 func readJobOutputPageForRecord(path string, rec *jobstore.JobRecord, beforeBytes *int64, maxBytes int) (jobstore.OutputWindowSnapshot, error) {

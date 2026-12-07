@@ -60,6 +60,33 @@ function syntheticBoundaryEnd(raw: string, end: number): number | undefined {
   return next;
 }
 
+// The bounded excerpt a preview surface shows of a long command: the first
+// maxLines formatted lines plus a final omission line, returned as the raw
+// string ShellCommandBlock (a raw-string consumer) renders. The rejoin is
+// faithful to the original breaks — a physical newline consumed one \n
+// (restored), an operator break consumed nothing (the line's text already
+// carries the operator and trailing spaces, so the lines concatenate and
+// the formatter re-derives the same breaks and continuation indents).
+export function excerptShellCommand(raw: string, maxLines: number): string {
+  const lines = formatShellCommand(raw);
+  if (lines.length <= maxLines) return raw;
+  let excerpt = "";
+  let cursor = 0;
+  for (const line of lines.slice(0, maxLines)) {
+    excerpt += raw.slice(cursor, cursor + line.text.length);
+    cursor += line.text.length;
+    if (raw[cursor] === "\n") {
+      excerpt += "\n";
+      cursor += 1;
+    }
+  }
+  // The loop restores the physical break after the last kept line, so the
+  // omission line starts a line of its own either way.
+  return excerpt.endsWith("\n") || excerpt === ""
+    ? `${excerpt}⋯ ${lines.length - maxLines} more lines`
+    : `${excerpt}\n⋯ ${lines.length - maxLines} more lines`;
+}
+
 export function formatShellCommand(raw: string): ShellCommandLine[] {
   const lines: ShellCommandLine[] = [];
   let lineStart = 0;

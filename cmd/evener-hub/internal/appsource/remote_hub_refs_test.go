@@ -780,6 +780,47 @@ func TestRemoteHubJobsGetTranslatesTypedJobRefs(t *testing.T) {
 	}
 }
 
+// The output page's job rider is the same typed projection jobs/get
+// returns, so its session refs translate by the same rule; the page's own
+// bytes and a rider an older daemon omitted pass through untouched.
+func TestRemoteHubJobsOutputTranslatesTypedJobRefs(t *testing.T) {
+	source := &RemoteHubSource{id: "host"}
+	var response appwire.JobsOutputResponse
+	response.Data = appwire.JobOutputPage{OffsetBytes: 0, BytesReturned: 3, TotalBytes: 3, Encoding: "utf8", Data: "abc"}
+	response.Data.Job = &appwire.JobActivityJob{
+		OwnerSessionID: "sess_1", OwnerRef: "local:sess_1", TranscriptRef: "local:child",
+		Type: "shell", Status: "running", Terminal: false, Background: true, HasOutput: true,
+		Description: "echo local:sess_1", Command: "echo local:sess_1",
+		StartedAt: "2026-08-05T15:00:00Z", OutputBytes: 3,
+	}
+	if err := source.translateOutWithForwarded(&response, appwire.ThreadCapabilities{}); err != nil {
+		t.Fatal(err)
+	}
+	wantOwner, err := source.fromRemoteRefString("local:sess_1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantTranscript, err := source.fromRemoteRefString("local:child")
+	if err != nil {
+		t.Fatal(err)
+	}
+	job := response.Data.Job
+	if job == nil || job.OwnerRef != wantOwner || job.TranscriptRef != wantTranscript ||
+		job.Command != "echo local:sess_1" || response.Data.Data != "abc" {
+		t.Fatalf("translated output page = %+v", response.Data)
+	}
+
+	// An older daemon's response carries no rider; it passes through whole.
+	var bare appwire.JobsOutputResponse
+	bare.Data = appwire.JobOutputPage{TotalBytes: 3, Encoding: "utf8", Data: "abc"}
+	if err := source.translateOutWithForwarded(&bare, appwire.ThreadCapabilities{}); err != nil {
+		t.Fatal(err)
+	}
+	if bare.Data.Job != nil || bare.Data.Data != "abc" {
+		t.Fatalf("riderless page = %+v", bare.Data)
+	}
+}
+
 // TestRemoteHubJobsListPreservesUndecodableTreePayloads pins the second half of
 // the recognition boundary: a payload can satisfy activityTreeRecognized's
 // discriminator test — `revision` a non-negative integer, `root` an object

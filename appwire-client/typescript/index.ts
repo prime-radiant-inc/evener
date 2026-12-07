@@ -892,6 +892,7 @@ export {
   trailingBracketFooter,
 } from "./toolCallText";
 export {
+  backgroundJobIdOf,
   paintedJSONText,
   prettyJSON,
   type ShellOutput,

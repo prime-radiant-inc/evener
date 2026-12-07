@@ -871,6 +871,7 @@ public struct JobOutputPage: Codable, Hashable, Sendable {
     public var retainedStartBytes: Int
     public var encoding: String
     public var data: String
+    public var job: JobActivityJob?
 
     public init(
         offsetBytes: Int = 0,
@@ -878,7 +879,8 @@ public struct JobOutputPage: Codable, Hashable, Sendable {
         totalBytes: Int = 0,
         retainedStartBytes: Int = 0,
         encoding: String = "",
-        data: String = ""
+        data: String = "",
+        job: JobActivityJob? = nil
     ) {
         self.offsetBytes = offsetBytes
         self.bytesReturned = bytesReturned
@@ -886,6 +888,7 @@ public struct JobOutputPage: Codable, Hashable, Sendable {
         self.retainedStartBytes = retainedStartBytes
         self.encoding = encoding
         self.data = data
+        self.job = job
     }
 
     private enum CodingKeys: String, CodingKey {
@@ -895,6 +898,7 @@ public struct JobOutputPage: Codable, Hashable, Sendable {
         case retainedStartBytes
         case encoding
         case data
+        case job
     }
 
     public init(from decoder: any Decoder) throws {
@@ -909,6 +913,7 @@ public struct JobOutputPage: Codable, Hashable, Sendable {
         self.retainedStartBytes = try container.decodeIfPresent(Int.self, forKey: .retainedStartBytes) ?? 0
         self.encoding = try container.decodeIfPresent(String.self, forKey: .encoding) ?? ""
         self.data = try container.decodeIfPresent(String.self, forKey: .data) ?? ""
+        self.job = try container.decodeIfPresent(JobActivityJob.self, forKey: .job)
     }
 
     public func encode(to encoder: any Encoder) throws {
@@ -919,6 +924,7 @@ public struct JobOutputPage: Codable, Hashable, Sendable {
         try container.encode(self.retainedStartBytes, forKey: .retainedStartBytes)
         try container.encode(self.encoding, forKey: .encoding)
         try container.encode(self.data, forKey: .data)
+        try container.encodeIfPresent(self.job, forKey: .job)
     }
 }
 
