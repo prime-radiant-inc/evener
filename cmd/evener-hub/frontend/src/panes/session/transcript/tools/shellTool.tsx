@@ -71,7 +71,11 @@ const CLASS = {
 // the entity-view row stands in when the read fails or predates the rider, and
 // terminal evidence wins either way — an activity refresh can notice
 // settlement before the next tail read does.
-function useJobTailRead(jobId: string | undefined, ownerRef: string | undefined): LatestJobTail | undefined {
+function useJobTailRead(
+  jobId: string | undefined,
+  ownerRef: string | undefined,
+  now = useNowTick(30_000),
+): LatestJobTail | undefined {
   const entities = useEntityViews();
   const contextOwner = useEntityOwnerRef();
   const resolvedOwner = ownerRef ?? contextOwner;
@@ -84,11 +88,13 @@ function useJobTailRead(jobId: string | undefined, ownerRef: string | undefined)
   const readJob = read?.job;
   const job = entityJob?.terminal && !readJob?.terminal ? entityJob : (readJob ?? entityJob);
   const live = job?.terminal !== true;
-  // The strip re-renders on this tick with a fresh elapsed; a live row re-reads
-  // on the same cadence, so the tail stays honest even when no entity
-  // projection arrives to retrigger it (a row outside the paged activity map
-  // still updates). A settled row reads nothing more.
-  const tick = useNowTick(30_000);
+  // The strip re-renders on its own clock with a fresh elapsed; a live row
+  // re-reads on the same tick (the caller's when it supplies one), so the tail
+  // stays honest even when no entity projection arrives to retrigger it (a row
+  // outside the paged activity map still updates). A settled row reads nothing
+  // more.
+  const tick = now;
+  // biome-ignore lint/correctness/useExhaustiveDependencies: the entity projection and the clock's tick are the live-only refetch triggers — a new projection while the job is live re-reads the tail, the tick keeps a row outside the paged activity map updating, and both drop to undefined at settlement so the reads freeze
   useEffect(() => {
     if (jobId === undefined || resolvedOwner === undefined || !live) return;
     let cancelled = false;
@@ -148,10 +154,18 @@ function BackgroundedShellBody({
 // The backgrounded row's standalone status line: live, the strip the job
 // read supplies; settled, the outcome the read states. Foreground rows keep
 // the row's existing surfaces (the inline exit mark, the body's own footer).
+// The dispatcher holds no hooks of its own: a foreground row mounts no reader
+// and no clock at all, and a backgrounded row's strip and refresh share one
+// 30s tick.
 function ShellStatusLine({ item, sessionRef }: ToolStatusLineProps) {
   const jobId = backgroundJobIdOf(item);
-  const read = useJobTailRead(jobId, sessionRef);
+  if (jobId === undefined) return null;
+  return <BackgroundStatusLine jobId={jobId} sessionRef={sessionRef} />;
+}
+
+function BackgroundStatusLine({ jobId, sessionRef }: { jobId: string; sessionRef?: string }) {
   const now = useNowTick(30_000);
+  const read = useJobTailRead(jobId, sessionRef, now);
   const meta = read?.job;
   if (meta === undefined) return null;
   const strip = jobStatusStrip(meta, now);
