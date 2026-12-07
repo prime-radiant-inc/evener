@@ -84,9 +84,12 @@ func rpcError(err error, fallback string) error {
 
 // Open takes ownership of an unstarted command. A supplied SysProcAttr must
 // place it in its own process group. The context bounds negotiation only.
-func Open(ctx context.Context, cmd *exec.Cmd, cwd, resumeID string, observer Observer) (*Session, error) {
+func Open(ctx context.Context, cmd *exec.Cmd, cwd, resumeID string, mcpServers []acp.McpServer, observer Observer) (*Session, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
+	}
+	if mcpServers == nil {
+		mcpServers = []acp.McpServer{}
 	}
 	if cmd == nil || cmd.Process != nil || cmd.Env == nil || !filepath.IsAbs(cmd.Path) || !filepath.IsAbs(cmd.Dir) || !filepath.IsAbs(cwd) || cmd.Stdin != nil || cmd.Stdout != nil {
 		return nil, errors.New("ACP requires a configured command with unclaimed stdio")
@@ -131,7 +134,7 @@ func Open(ctx context.Context, cmd *exec.Cmd, cwd, resumeID string, observer Obs
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 	stopTimeout := context.AfterFunc(ctx, s.shutdown)
-	err = s.bind(ctx, cwd, resumeID)
+	err = s.bind(ctx, cwd, resumeID, mcpServers)
 	if !stopTimeout() || err != nil {
 		closeErr := s.Close()
 		ctxErr := ctx.Err()
@@ -143,7 +146,7 @@ func Open(ctx context.Context, cmd *exec.Cmd, cwd, resumeID string, observer Obs
 	return s, nil
 }
 
-func (s *Session) bind(ctx context.Context, cwd, resumeID string) error {
+func (s *Session) bind(ctx context.Context, cwd, resumeID string, mcpServers []acp.McpServer) error {
 	init, err := s.conn.Initialize(ctx, acp.InitializeRequest{ProtocolVersion: acp.ProtocolVersionNumber})
 	if err != nil {
 		return rpcError(err, "ACP initialization failed")
@@ -155,13 +158,13 @@ func (s *Session) bind(ctx context.Context, cwd, resumeID string) error {
 		if init.AgentCapabilities.SessionCapabilities.Resume == nil {
 			return errors.New("harness cannot resume ACP sessions")
 		}
-		_, err = s.conn.ResumeSession(ctx, acp.ResumeSessionRequest{SessionId: acp.SessionId(resumeID), Cwd: cwd})
+		_, err = s.conn.ResumeSession(ctx, acp.ResumeSessionRequest{SessionId: acp.SessionId(resumeID), Cwd: cwd, McpServers: mcpServers})
 		if err != nil {
 			return rpcError(err, "ACP resume failed")
 		}
 		return nil
 	}
-	r, err := s.conn.NewSession(ctx, acp.NewSessionRequest{Cwd: cwd, McpServers: []acp.McpServer{}})
+	r, err := s.conn.NewSession(ctx, acp.NewSessionRequest{Cwd: cwd, McpServers: mcpServers})
 	if err != nil || r.SessionId == "" {
 		return rpcError(err, "ACP new session failed")
 	}

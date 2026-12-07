@@ -108,7 +108,7 @@ func observationWorker(t *testing.T) (*acpWorker, acpprofile.Profile, string) {
 	cmd := exec.Command(os.Args[0], "-test.run=^TestACPObservationPeer$", "--", "observation-peer")
 	cmd.Dir = cwd
 	cmd.Env = []string{}
-	w.child, err = acpclient.Open(ctx, cmd, cwd, "", w)
+	w.child, err = acpclient.Open(ctx, cmd, cwd, "", nil, w)
 	if err != nil {
 		t.Fatal(err)
 	}

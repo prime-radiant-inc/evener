@@ -264,7 +264,7 @@ func TestPromptStreamsAndAsksBeforeCompletion(t *testing.T) {
 			if mode == "resume" {
 				resume, want = "saved-8", "saved-8"
 			}
-			s, err := Open(ctx, cmd, cmd.Dir, resume, o)
+			s, err := Open(ctx, cmd, cmd.Dir, resume, nil, o)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -314,7 +314,7 @@ func TestBadInitializeAndUnsupportedResumeDoNotBind(t *testing.T) {
 	for _, tc := range []struct{ mode, resume string }{{"bad-version", ""}, {"load-only", "saved-8"}} {
 		t.Run(tc.mode, func(t *testing.T) {
 			cmd := command(t, tc.mode)
-			s, err := Open(deadline(t), cmd, cmd.Dir, tc.resume, nil)
+			s, err := Open(deadline(t), cmd, cmd.Dir, tc.resume, nil, nil)
 			if err == nil {
 				_ = s.Close()
 				t.Fatal("opened incompatible peer")
@@ -339,7 +339,7 @@ func TestBindReportsAuthenticationWithoutVendorDiagnostics(t *testing.T) {
 				if method == "session/resume" {
 					resume = "saved-8"
 				}
-				s, err := Open(deadline(t), cmd, cmd.Dir, resume, nil)
+				s, err := Open(deadline(t), cmd, cmd.Dir, resume, nil, nil)
 				if err == nil {
 					_ = s.Close()
 					t.Fatal("bound rejected session")
@@ -367,7 +367,7 @@ func TestOpenClassifiesAHarnessThatNeverStarted(t *testing.T) {
 	cmd := exec.Command(launcher)
 	cmd.Dir = dir
 	cmd.Env = []string{}
-	s, err := Open(deadline(t), cmd, dir, "", nil)
+	s, err := Open(deadline(t), cmd, dir, "", nil, nil)
 	if err == nil {
 		_ = s.Close()
 		t.Fatal("opened a session for a harness that never started")
@@ -392,7 +392,7 @@ func TestCrashAndOrphanReleaseWaiters(t *testing.T) {
 			defer w.Close()
 			cmd.ExtraFiles = []*os.File{w}
 			ctx := deadline(t)
-			s, err := Open(ctx, cmd, cmd.Dir, "", nil)
+			s, err := Open(ctx, cmd, cmd.Dir, "", nil, nil)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -415,7 +415,7 @@ func TestHandshakeHonorsDeadlineAndReaps(t *testing.T) {
 	cmd := command(t, "stall")
 	ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
 	defer cancel()
-	if _, err := Open(ctx, cmd, cmd.Dir, "", nil); !errors.Is(err, context.DeadlineExceeded) {
+	if _, err := Open(ctx, cmd, cmd.Dir, "", nil, nil); !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatal(err)
 	}
 	if cmd.ProcessState == nil {
@@ -425,7 +425,7 @@ func TestHandshakeHonorsDeadlineAndReaps(t *testing.T) {
 func TestRejectInheritedEnvironment(t *testing.T) {
 	cmd := command(t, "stream")
 	cmd.Env = nil
-	if _, err := Open(deadline(t), cmd, cmd.Dir, "", nil); err == nil || cmd.Process != nil {
+	if _, err := Open(deadline(t), cmd, cmd.Dir, "", nil, nil); err == nil || cmd.Process != nil {
 		t.Fatalf("spawned with implicit environment: %v", err)
 	}
 }
@@ -434,7 +434,7 @@ func TestPeerErrorsArePrivate(t *testing.T) {
 		t.Run(mode, func(t *testing.T) {
 			cmd := command(t, mode)
 			ctx := deadline(t)
-			s, err := Open(ctx, cmd, cmd.Dir, "", nil)
+			s, err := Open(ctx, cmd, cmd.Dir, "", nil, nil)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -450,7 +450,7 @@ func TestPeerErrorsArePrivate(t *testing.T) {
 func TestMissingObserverNeverGrants(t *testing.T) {
 	cmd := command(t, "deny")
 	ctx := deadline(t)
-	s, err := Open(ctx, cmd, cmd.Dir, "", nil)
+	s, err := Open(ctx, cmd, cmd.Dir, "", nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -480,7 +480,7 @@ func (p *pausedContext) AfterFunc(f func()) func() bool {
 func TestCancelCannotOvertakePromptDispatch(t *testing.T) {
 	ctx := deadline(t)
 	c := command(t, "dispatch")
-	s, err := Open(ctx, c, c.Dir, "", nil)
+	s, err := Open(ctx, c, c.Dir, "", nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -509,7 +509,7 @@ func TestCancelCannotOvertakePromptDispatch(t *testing.T) {
 func TestStartPromptAdmitsBeforeReturning(t *testing.T) {
 	c := command(t, "dispatch")
 	ctx := deadline(t)
-	s, err := Open(ctx, c, c.Dir, "", nil)
+	s, err := Open(ctx, c, c.Dir, "", nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -562,7 +562,7 @@ func TestPromptPreservesFinalReplyAfterExit(t *testing.T) {
 	defer wr.Close()
 	c.ExtraFiles = []*os.File{rd}
 	ctx := deadline(t)
-	s, err := Open(ctx, c, c.Dir, "", nil)
+	s, err := Open(ctx, c, c.Dir, "", nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -585,7 +585,7 @@ func (failedAdmission) Update(context.Context, acp.SessionNotification) error {
 func TestUpdateFailureCannotCompletePrompt(t *testing.T) {
 	c := command(t, "lost-update")
 	ctx := deadline(t)
-	s, err := Open(ctx, c, c.Dir, "", failedAdmission{captureObserver()})
+	s, err := Open(ctx, c, c.Dir, "", nil, failedAdmission{captureObserver()})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -599,7 +599,7 @@ func TestUpdateFailureCannotCompletePrompt(t *testing.T) {
 func TestDirectUnadvertisedReadFails(t *testing.T) {
 	c := command(t, "unsupported")
 	ctx := deadline(t)
-	s, err := Open(ctx, c, c.Dir, "", nil)
+	s, err := Open(ctx, c, c.Dir, "", nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -615,7 +615,7 @@ func TestAbortedPromptReleasesWaiters(t *testing.T) {
 			c := command(t, "cancel")
 			ctx := deadline(t)
 			o := captureObserver()
-			s, err := Open(ctx, c, c.Dir, "", o)
+			s, err := Open(ctx, c, c.Dir, "", nil, o)
 			if err != nil {
 				t.Fatal(err)
 			}

@@ -22,6 +22,10 @@ type Profile struct {
 	mcpTools           bool
 }
 
+// MCPToolsEnabled reports whether this profile opted in to session-supplied
+// MCP tool surfaces.
+func (p Profile) MCPToolsEnabled() bool { return p.mcpTools }
+
 var recipes = map[string]Profile{
 	"opencode":    {Label: "OpenCode", Command: "opencode", Args: []string{"acp"}},
 	"pi":          {Label: "Pi", Command: "pi-acp"},

@@ -2,12 +2,19 @@ package main
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"errors"
 	"flag"
 	"fmt"
+	"os"
 	"path/filepath"
 	"time"
 
+	acp "github.com/coder/acp-go-sdk"
+
+	"primeradiant.com/evener/agent/execenv"
+	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/cmd/evener/internal/rvreg"
 	"primeradiant.com/evener/cmdutil"
@@ -35,6 +42,32 @@ func validateACPLaunch(fs *flag.FlagSet) error {
 		}
 	})
 	return err
+}
+
+// acpMCPGrantEnv carries the unguessable grant minted for one ACP binding.
+const acpMCPGrantEnv = "EVENER_MCP_GRANT"
+
+// evenerMCPServers returns the single stdio MCP descriptor that lets an
+// opted-in ACP harness launch this Evener executable. The grant is minted
+// fresh for the binding and is not derived from any persisted secret.
+func evenerMCPServers() ([]acp.McpServer, error) {
+	exe, err := os.Executable()
+	if err != nil {
+		return nil, err
+	}
+	exe, err = filepath.Abs(exe)
+	if err != nil {
+		return nil, err
+	}
+	var raw [32]byte
+	if _, err := rand.Read(raw[:]); err != nil {
+		return nil, err
+	}
+	return []acp.McpServer{{Stdio: &acp.McpServerStdio{
+		Name:    "evener",
+		Command: exe,
+		Env:     []acp.EnvVariable{{Name: acpMCPGrantEnv, Value: hex.EncodeToString(raw[:])}},
+	}}}, nil
 }
 
 func serveACP(ctx context.Context, cancel context.CancelFunc, deps serveDeps, profileID, resume, cwd, stateDir, runDir, addr string, replaySize int) (result error) {
@@ -65,6 +98,7 @@ func serveACP(ctx context.Context, cancel context.CancelFunc, deps serveDeps, pr
 		// vendor it left running before this worker spawns its own.
 		acpbridge.ReapVendorGroup(stateDir, id)
 	}
+	optedIn := false
 	open := func() (*acpclient.Session, error) {
 		root, err := userdirs.DefaultStateRoot()
 		if err != nil {
@@ -75,6 +109,28 @@ func serveACP(ctx context.Context, cancel context.CancelFunc, deps serveDeps, pr
 			return nil, err
 		}
 		w.turnObservation = profile.TurnObservation(root)
+		var servers []acp.McpServer
+		if resume != "" {
+			// A restored root keeps exactly the surfaces it started with; the
+			// current overlay never grants tools to a previously started thread.
+			meta, err := schema.LoadSessionMeta(stateDir, id)
+			if err != nil {
+				return nil, err
+			}
+			if profileID != "pi" && meta.MCPToolsEnabled {
+				servers, err = evenerMCPServers()
+				if err != nil {
+					return nil, err
+				}
+			}
+		} else if profile.MCPToolsEnabled() && profileID != "pi" {
+			// Pi stores the opt-in but does not forward session servers on this pin.
+			optedIn = true
+			servers, err = evenerMCPServers()
+			if err != nil {
+				return nil, err
+			}
+		}
 		vendorID := ""
 		if resume != "" {
 			vendorID = w.store.VendorID()
@@ -85,7 +141,7 @@ func serveACP(ctx context.Context, cancel context.CancelFunc, deps serveDeps, pr
 		cmd := profile.NewCommand(ctx, cwd)
 		startup, stop := context.WithTimeout(ctx, 45*time.Second)
 		defer stop()
-		return acpclient.Open(startup, cmd, cwd, vendorID, w)
+		return acpclient.Open(startup, cmd, cwd, vendorID, servers, w)
 	}
 	child, openErr := open()
 	if openErr != nil && resume == "" {
@@ -129,6 +185,19 @@ func serveACP(ctx context.Context, cancel context.CancelFunc, deps serveDeps, pr
 		}
 		if err := w.store.SetVendorID(child.ID()); err != nil {
 			return err
+		}
+		// Persist the surfaces this binding started with, so a resume keeps
+		// them and a plain ACP start records neither.
+		if optedIn {
+			meta, err := schema.LoadSessionMeta(stateDir, id)
+			if err != nil {
+				return err
+			}
+			meta.MCPToolsEnabled = true
+			meta.Config.MemoryProjectID = resolveMemoryProjectID(execenv.NewLocalExecutionEnvironment(cwd), deps.diagnosticOut())
+			if err := schema.SaveSessionMeta(stateDir, meta); err != nil {
+				return err
+			}
 		}
 	}
 	listener, err := deps.listen(ctx, "tcp", addr)
