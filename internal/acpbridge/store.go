@@ -10,6 +10,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"sync"
 	"time"
@@ -65,6 +66,7 @@ type journal struct {
 
 type Store struct {
 	mu                                sync.Mutex
+	metaMu                            sync.Mutex
 	disk                              journal
 	stateDir, journalPath, path, boot string
 	release                           func()
@@ -424,6 +426,30 @@ func (s *Store) Begin(id, text string, payload []byte) (Receipt, bool, error) {
 	return a.Receipt, true, nil
 }
 
+// UpdateMeta applies mutate to the session's indexed metadata under one lock
+// spanning the whole load-modify-save cycle, so two writers cannot interleave
+// load-to-save and overwrite each other's fields with a stale copy.
+// SaveSessionMeta preserves ObservedBy and Revision itself; a caller that
+// leaves them untouched keeps their current values. A mutate that changes
+// nothing performs no write. mutate must not call back into the Store.
+func (s *Store) UpdateMeta(mutate func(*schema.SessionMeta)) {
+	if s.stateDir == "" {
+		return
+	}
+	s.metaMu.Lock()
+	defer s.metaMu.Unlock()
+	meta, err := schema.LoadSessionMeta(s.stateDir, s.disk.ThreadID)
+	if err != nil {
+		return
+	}
+	updated := meta
+	mutate(&updated)
+	if reflect.DeepEqual(meta, updated) {
+		return
+	}
+	_ = schema.SaveSessionMeta(s.stateDir, updated)
+}
+
 // recordTitleFallback saves the first durably recorded prompt as the
 // session's OriginalPrompt — the display-name fallback the rail and archive
 // lists share with native sessions, so an ACP thread is titled by its task
@@ -432,15 +458,14 @@ func (s *Store) Begin(id, text string, payload []byte) (Receipt, bool, error) {
 // the title, never the turn. Only the first prompt defines the task; later
 // turns never redefine it.
 func (s *Store) recordTitleFallback(text string) {
-	if s.stateDir == "" || strings.TrimSpace(text) == "" {
+	if strings.TrimSpace(text) == "" {
 		return
 	}
-	meta, err := schema.LoadSessionMeta(s.stateDir, s.disk.ThreadID)
-	if err != nil || meta.OriginalPrompt != "" {
-		return
-	}
-	meta.OriginalPrompt = text
-	_ = schema.SaveSessionMeta(s.stateDir, meta)
+	s.UpdateMeta(func(meta *schema.SessionMeta) {
+		if meta.OriginalPrompt == "" {
+			meta.OriginalPrompt = text
+		}
+	})
 }
 
 func (s *Store) recordUser(a *admission) error {
@@ -593,23 +618,17 @@ func (s *Store) settle(a *admission, terminal bool) error {
 // the same warn-only contract for non-mutation meta saves. A meta file that
 // is missing or unreadable stays as it is; open is what creates it.
 func (s *Store) settleMeta() {
-	if s.stateDir == "" {
-		return
-	}
-	meta, err := schema.LoadSessionMeta(s.stateDir, s.disk.ThreadID)
-	if err != nil {
-		return
-	}
-	turns := 0
-	for _, a := range s.disk.Receipts {
-		if a.Method == appwire.MethodTurnStart {
-			turns++
+	s.UpdateMeta(func(meta *schema.SessionMeta) {
+		turns := 0
+		for _, a := range s.disk.Receipts {
+			if a.Method == appwire.MethodTurnStart {
+				turns++
+			}
 		}
-	}
-	meta.TurnCount = turns
-	meta.AcceptedInputTurns = turns
-	meta.UpdatedAt = time.Now().UTC()
-	_ = schema.SaveSessionMeta(s.stateDir, meta)
+		meta.TurnCount = turns
+		meta.AcceptedInputTurns = turns
+		meta.UpdatedAt = time.Now().UTC()
+	})
 }
 
 func (s *Store) Close() error {
