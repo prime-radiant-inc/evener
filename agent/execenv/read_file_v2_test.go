@@ -315,6 +315,39 @@ func TestReadFileLineClampingAndSingleLineEscape(t *testing.T) {
 		}
 	})
 
+	t.Run("stray continuation bytes across the byte cap are dropped from the shown row", func(t *testing.T) {
+		t.Parallel()
+		// The cut at the byte budget lands inside a run of stray UTF-8
+		// continuation bytes. The backward boundary walk cannot tell which of
+		// them the cut orphaned, so the shown row ends before the whole run
+		// instead of rendering orphaned bytes as replacement characters.
+		raw := append(bytes.Repeat([]byte("x"), 10), bytes.Repeat([]byte{0x80}, 59_990)...)
+		p := filepath.Join(dir, "stray-continuation.txt")
+		if err := os.WriteFile(p, append(append([]byte(nil), raw...), '\n'), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		off, lim := 1, 1
+		out, meta, err := env.ReadFileRichCtx(t.Context(), p, &off, &lim)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !meta.Truncated || meta.TruncatedBy != "chars" {
+			t.Fatalf("meta = %+v, want Truncated=true TruncatedBy=chars", meta)
+		}
+		body, _, ok := strings.Cut(out, "\n[")
+		if !ok {
+			t.Fatalf("overflow output has no footer: %.300q", out)
+		}
+		const prefix = "1\t"
+		if !strings.HasPrefix(body, prefix) || !strings.HasSuffix(body, "\n") {
+			t.Fatalf("overflow body is not one numbered line: %.120q", body)
+		}
+		content := strings.TrimSuffix(strings.TrimPrefix(body, prefix), "\n")
+		if content != strings.Repeat("x", 9) {
+			t.Fatalf("shown row = %q, want the 9 x bytes before the continuation run", content)
+		}
+	})
+
 	t.Run("long path around the footer cap keeps output within caps", func(t *testing.T) {
 		t.Parallel()
 		// A real filesystem rejects these paths, so the fixture lives in memory.
