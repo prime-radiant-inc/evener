@@ -72,6 +72,7 @@ func TestCut(t *testing.T) {
 		{"a€b", 2, "a"},
 		{"a€b", 4, "a€"},
 		{"😀😀", 5, "😀"},
+		{"xy\x96z", 2, "xy"},
 		{"€", 0, ""},
 		{"", 4, ""},
 	} {
@@ -88,10 +89,14 @@ func TestCutBytes(t *testing.T) {
 		want []byte
 	}{
 		{[]byte("a\U0001F600"), 2, []byte("a")},
-		// A run of continuation bytes at the cut edge is dropped whole: the walk
-		// cannot tell which of them a cut orphaned, so it steps back past all of
-		// them, exactly like Cut on the string side.
-		{[]byte{'a', 0x80, 0x81}, 2, []byte{}},
+		// A run of stray continuation bytes at the cut edge is dropped whole:
+		// the walk cannot tell which of them a cut orphaned. A complete rune
+		// that fits before the run is kept — 0x96 here is a CP1252 en dash, not
+		// UTF-8 — exactly like Cut on the string side.
+		{[]byte{'a', 0x80, 0x81}, 2, []byte("a")},
+		{[]byte{'x', 'y', 0x96, 'z'}, 2, []byte("xy")},
+		// Nothing fits before the run, so the whole budget's worth goes.
+		{[]byte{0x80, 0x81, 0x82}, 2, []byte{}},
 		{[]byte("\u20ac"), 0, nil},
 		{[]byte("ok"), -1, nil},
 		{[]byte{}, 4, []byte{}},

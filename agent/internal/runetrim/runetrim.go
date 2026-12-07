@@ -48,7 +48,9 @@ func TrimLeadingPartial(b []byte) []byte {
 }
 
 // cutAtMost bounds s to at most maxBytes bytes without splitting a rune: when
-// the limit lands inside a rune, the cut walks back to that rune's start.
+// the limit lands inside a rune, the cut walks back to that rune's start. A
+// stray continuation run — bytes that decode as no rune's tail, as in
+// non-UTF-8 output — is dropped whole, but a rune that fits before it is kept.
 func cutAtMost[S ~string | ~[]byte](s S, maxBytes int) S {
 	if len(s) <= maxBytes {
 		return s
@@ -56,6 +58,15 @@ func cutAtMost[S ~string | ~[]byte](s S, maxBytes int) S {
 	at := max(maxBytes, 0)
 	for at > 0 && !utf8.RuneStart(s[at]) {
 		at--
+	}
+	// The walk stops on an ASCII byte only when the budget edge landed in a
+	// stray continuation run (no lead byte precedes those bytes to stop it
+	// earlier). Keep that byte when it fits, so only bytes that cannot render
+	// whole go. Valid UTF-8 never reaches here: its walk stops on the
+	// straddling rune's lead byte, and an edge that lands on a rune start
+	// never moves.
+	if at < maxBytes && s[at] < utf8.RuneSelf {
+		at++
 	}
 	return s[:at]
 }

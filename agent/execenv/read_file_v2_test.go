@@ -319,8 +319,9 @@ func TestReadFileLineClampingAndSingleLineEscape(t *testing.T) {
 		t.Parallel()
 		// The cut at the byte budget lands inside a run of stray UTF-8
 		// continuation bytes. The backward boundary walk cannot tell which of
-		// them the cut orphaned, so the shown row ends before the whole run
-		// instead of rendering orphaned bytes as replacement characters.
+		// them the cut orphaned, so the shown row drops the whole run instead
+		// of rendering orphaned bytes as replacement characters, and keeps
+		// every x that fits before it.
 		raw := append(bytes.Repeat([]byte("x"), 10), bytes.Repeat([]byte{0x80}, 59_990)...)
 		p := filepath.Join(dir, "stray-continuation.txt")
 		if err := os.WriteFile(p, append(append([]byte(nil), raw...), '\n'), 0o644); err != nil {
@@ -343,8 +344,8 @@ func TestReadFileLineClampingAndSingleLineEscape(t *testing.T) {
 			t.Fatalf("overflow body is not one numbered line: %.120q", body)
 		}
 		content := strings.TrimSuffix(strings.TrimPrefix(body, prefix), "\n")
-		if content != strings.Repeat("x", 9) {
-			t.Fatalf("shown row = %q, want the 9 x bytes before the continuation run", content)
+		if content != strings.Repeat("x", 10) {
+			t.Fatalf("shown row = %q, want the 10 x bytes before the continuation run", content)
 		}
 	})
 
