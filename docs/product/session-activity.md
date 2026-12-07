@@ -1308,8 +1308,13 @@ human-readable labels: `job:<id>` for a shell job, `task:<id>` for a task,
 known hub source ID for remote sessions), and a relative path or
 `file:///abs/path` inside the session's served roots for a file. The
 transcript link parser also accepts raw scheme-less `job_`, `dlg_`, and
-`watch_` link targets alongside existing bare-id prose auto-linking. The
-browser transcript resolves each link in place (including quiet-yield notices):
+`watch_` link targets. In browser transcript prose, including questions and
+quiet-yield notices, an entity link has a leading kind glyph and underlined
+words. It shows the writer's Markdown label, then the entity's known title if
+the label is empty, then a short typed handle such as `job U89VhR6qIWFO`.
+Hover or focus the link to see its full ID. Bare IDs become links only when
+the transcript can identify their owner and destination unambiguously; code
+stays literal. The browser resolves each link in place:
 a job opens its log beside (with its hover card when loaded), a delegate opens
 its conversation beside with its hover card when loaded (or the Overview Agents
 tab while unresolved), a task opens the Overview Tasks tab and reveals the

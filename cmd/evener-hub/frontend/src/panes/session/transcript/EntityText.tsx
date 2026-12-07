@@ -2,7 +2,7 @@ import { findEntityIds } from "@evener/appwire-client";
 import { type ReactNode, type ReactPortal, type RefObject, useLayoutEffect, useState } from "react";
 import { createPortal } from "react-dom";
 import { MERMAID_DIAGRAM_ATTR } from "../../../widgets/mermaid/markers";
-import { EntityRef } from "./EntityRef";
+import { EntityLink } from "./EntityRef";
 import type { AnalysisCache } from "./messages/analysisCache";
 
 const ENTITY_SKIP_SELECTOR = `code, pre, script, style, a, [data-entity-host], [${MERMAID_DIAGRAM_ATTR}]`;
@@ -17,6 +17,7 @@ const entityEpochs = new WeakMap<HTMLElement, object>();
 export function enhanceEntityText(
   root: HTMLElement,
   analysis?: AnalysisCache,
+  sourcePaneId?: string,
 ): { portals: ReactNode[]; cleanup(): void } {
   const ids = (value: string) => (analysis ? analysis.entityIds(value) : findEntityIds(value));
   const epoch = {};
@@ -41,7 +42,15 @@ export function enhanceEntityText(
       const host = document.createElement("span");
       host.setAttribute("data-entity-host", "");
       fragment.append(host);
-      mounts.push(createPortal(<EntityRef id={match.id} />, host, `${mounts.length}:${match.id}`));
+      const kind = match.kind === "delegate" ? "agent" : match.kind;
+      const href = kind === "watch" ? match.id : `${kind}:${match.id}`;
+      mounts.push(
+        createPortal(
+          <EntityLink bare target={{ kind, id: match.id }} href={href} sourcePaneId={sourcePaneId} />,
+          host,
+          `${mounts.length}:${match.id}`,
+        ),
+      );
       cursor = match.end;
     }
     fragment.append(original.slice(cursor));

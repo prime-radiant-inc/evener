@@ -1288,22 +1288,25 @@ test("visible retained transcript resolves qualified job and stable delegate row
     ],
     page: { complete: true, issues: [] },
   }));
-  render(
+  const { container } = render(
     <ClientProvider client={fake}>
       <ReadOnlyTranscript params={{ ref }} paneId="retained" focused={false} />
     </ClientProvider>,
   );
-  await waitFor(() => expect(screen.getAllByTestId("entity-trigger")).toHaveLength(2));
-  expect(screen.getByText(otherJob).closest('[data-testid="entity-trigger"]')).toBeNull();
+  await waitFor(() => expect(container.querySelectorAll("a[data-entity-link]")).toHaveLength(2));
+  expect(screen.getByText(otherJob).closest("a")).toBeNull();
   await import("./index");
   act(() => {
     workspaceStore.getState().openPane("session", { ref });
   });
-  fireEvent.click(screen.getByRole("button", { name: "Open job log" }));
+  const jobLink = container.querySelector(`a[href="job:${jobId}"]`);
+  const agentLink = container.querySelector(`a[href="agent:${delegateId}"]`);
+  if (!jobLink || !agentLink) throw new Error("missing owned entity link");
+  fireEvent.click(jobLink);
   expect(workspaceStore.getState().panes.filter((p) => p.type === "transcript")).toEqual(
     expect.arrayContaining([expect.objectContaining({ params: { ref: "job:provided-ref", parentRef: ref } })]),
   );
-  fireEvent.click(screen.getByRole("button", { name: "Open delegate transcript" }));
+  fireEvent.click(agentLink);
   expect(workspaceStore.getState().panes.filter((p) => p.type === "session")).toEqual(
     expect.arrayContaining([expect.objectContaining({ params: { ref: "source:opaque-child" } })]),
   );

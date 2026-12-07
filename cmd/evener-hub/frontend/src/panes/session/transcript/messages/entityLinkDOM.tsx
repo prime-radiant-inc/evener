@@ -79,7 +79,7 @@ export function enhanceEntityLinks(
           title={title}
           longToken={longToken}
         >
-          {labelChildren(link)}
+          {link.textContent?.trim() ? labelChildren(link) : undefined}
         </EntityLink>,
         host,
         `entity-link-${portals.length}`,

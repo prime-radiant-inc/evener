@@ -28,6 +28,42 @@
   outline-offset: 2px;
 }
 
+.proseLink[data-entity-link] {
+  color: inherit;
+  text-decoration: none;
+  overflow-wrap: anywhere;
+}
+
+.proseLink:hover,
+.proseLink:focus-visible {
+  color: var(--markdown-link, var(--accent-ink));
+}
+
+.proseLink:focus-visible {
+  outline: var(--markdown-focus-ring, var(--focus-ring));
+  outline-offset: 2px;
+}
+
+.linkGlyph {
+  display: inline-block;
+  width: 12px;
+  height: 12px;
+  margin-inline-end: var(--space-1);
+  vertical-align: -0.06em;
+  color: var(--markdown-link, var(--accent-ink));
+}
+
+.linkWords {
+  text-decoration: underline;
+  text-decoration-thickness: 1px;
+  text-underline-offset: 0.16em;
+}
+
+/* Keep the glyph with the first word while the rest of the label wraps. */
+.linkWords::before {
+  content: "\2060";
+}
+
 .card {
   display: flex;
   min-width: 220px;
