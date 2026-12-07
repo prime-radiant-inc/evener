@@ -104,7 +104,8 @@ struct SessionObjectSearchTests {
         #expect(store.jobs.read.failure != nil)
         #expect(!store.jobs.complete)
         hub.on(.evenerThreadJobsList) { _ in jobsPage([activityJob("b")]) }
-        await clock.advance(by: .seconds(1))
+        await clock.waitForSleeper()
+        clock.advance(by: .seconds(1))
         await eventually { store.jobs.complete }
         #expect(store.jobs.rows.map(\.jobId) == ["a", "b"])
         observation.release()
