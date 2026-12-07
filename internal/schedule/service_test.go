@@ -1,0 +1,1058 @@
+package schedule
+
+import (
+	"context"
+	"errors"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"testing"
+	"time"
+
+	"primeradiant.com/evener/internal/testwait"
+)
+
+func boolPtr(v bool) *bool { return &v }
+func intPtr(v int) *int    { return &v }
+
+func newTestService(t *testing.T, now time.Time) (string, *Store, *fakeAdapter, *Loop, *Service) {
+	t.Helper()
+	dir := t.TempDir()
+	store := NewStore(filepath.Join(dir, "state.json"))
+	fake := newFakeAdapter(now)
+	loop := NewLoop(dir, store, fake)
+	svc := NewService(dir, store, loop)
+	return dir, store, fake, loop, svc
+}
+
+func TestCreate_MintsJobIDAndWritesFile(t *testing.T) {
+	t.Parallel()
+
+	now := time.Date(2026, 12, 7, 9, 0, 0, 0, time.UTC)
+	dir, _, _, _, svc := newTestService(t, now)
+	idRe := regexp.MustCompile(`^sch_[0-9a-hjkmnpqrstvwxyz]+$`)
+
+	res, err := svc.Create(context.Background(), JobInput{
+		Name:      "Morning review",
+		Cron:      "30 8 * * *",
+		Timezone:  "UTC",
+		Model:     "anthropic/claude-sonnet-4.5",
+		CWD:       "/srv/repo",
+		Prompt:    "check open PRs",
+		CreatedBy: "user",
+	})
+	if err != nil {
+		t.Fatalf("Create(user): %v", err)
+	}
+	if res.Outcome != CreateOutcomeCreated {
+		t.Fatalf("Outcome = %q, want %q", res.Outcome, CreateOutcomeCreated)
+	}
+	id := res.Job.Definition.ID
+	if !idRe.MatchString(id) {
+		t.Fatalf("minted id %q does not match %s", id, idRe)
+	}
+	if res.Job.Definition.CreatedBy != "user" {
+		t.Errorf("CreatedBy = %q, want user", res.Job.Definition.CreatedBy)
+	}
+	if !res.Job.Definition.Enabled {
+		t.Errorf("Enabled = false, want default true")
+	}
+	if res.Job.Definition.Session != SessionSticky {
+		t.Errorf("Session = %q, want %q", res.Job.Definition.Session, SessionSticky)
+	}
+	if len(res.Job.NextOccurrences) != 3 {
+		t.Fatalf("NextOccurrences len = %d, want 3", len(res.Job.NextOccurrences))
+	}
+
+	path := filepath.Join(dir, id+".toml")
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatalf("stat %s: %v", path, err)
+	}
+	if got := info.Mode().Perm(); got != 0o600 {
+		t.Errorf("file mode = %04o, want 0600", got)
+	}
+	if res.Job.ContentHash != fileSHA256(t, path) {
+		t.Errorf("ContentHash = %q, want %q", res.Job.ContentHash, fileSHA256(t, path))
+	}
+
+	loaded, err := LoadDefinition(path)
+	if err != nil {
+		t.Fatalf("LoadDefinition(%s): %v", path, err)
+	}
+	if loaded.ID != id || loaded.CreatedBy != "user" || loaded.Name != "Morning review" || !loaded.CreatedAt.Equal(now) {
+		t.Fatalf("reloaded definition = %+v", loaded)
+	}
+
+	// Verify caller identity passed by the Manager tool transport is preserved.
+	creator := "model:local:01J8Z4K7Q2"
+	resModel, err := svc.Create(context.Background(), JobInput{
+		Cron:      "0 10 * * *",
+		Timezone:  "UTC",
+		Model:     "anthropic/claude-sonnet-4.5",
+		CWD:       "/srv/repo",
+		Prompt:    "model created",
+		CreatedBy: creator,
+	})
+	if err != nil {
+		t.Fatalf("Create(model): %v", err)
+	}
+	if resModel.Job.Definition.CreatedBy != creator {
+		t.Errorf("CreatedBy = %q, want %q", resModel.Job.Definition.CreatedBy, creator)
+	}
+	reloadedModel, err := LoadDefinition(filepath.Join(dir, resModel.Job.Definition.ID+".toml"))
+	if err != nil {
+		t.Fatalf("reload model job: %v", err)
+	}
+	if reloadedModel.CreatedBy != creator {
+		t.Errorf("reloaded CreatedBy = %q, want %q", reloadedModel.CreatedBy, creator)
+	}
+}
+
+func TestCreate_DeclarationKeyUpserts(t *testing.T) {
+	t.Parallel()
+
+	t.Run("preserves_disabled_and_fail_streak_when_omitted", func(t *testing.T) {
+		t.Parallel()
+
+		now := time.Date(2026, 12, 7, 9, 0, 0, 0, time.UTC)
+		dir, store, _, _, svc := newTestService(t, now)
+
+		first, err := svc.Create(context.Background(), JobInput{
+			Name:           "PR review v1",
+			DeclarationKey: "pr-review",
+			Cron:           "0 8 * * *",
+			Timezone:       "UTC",
+			Model:          "anthropic/claude-sonnet-4.5",
+			CWD:            "/srv/repo",
+			Prompt:         "v1",
+			Enabled:        boolPtr(false),
+			CreatedBy:      "model:local:01J8Z4K7Q2",
+		})
+		if err != nil {
+			t.Fatalf("first Create: %v", err)
+		}
+		if first.Outcome != CreateOutcomeCreated {
+			t.Fatalf("first Outcome = %q, want %q", first.Outcome, CreateOutcomeCreated)
+		}
+		jobID := first.Job.Definition.ID
+
+		// Seed a non-zero fail_streak in state.
+		if err := store.Save(State{
+			Version: StateVersion,
+			Jobs: map[string]*JobState{
+				jobID: {
+					LastSlot:       now,
+					FailStreak:     3,
+					PausedBy:       PausedByUser,
+					PausedFileHash: first.Job.ContentHash,
+				},
+			},
+		}); err != nil {
+			t.Fatalf("seed state: %v", err)
+		}
+
+		// Second create with same declaration_key and Enabled omitted must update
+		// the same job and preserve enabled=false and fail_streak=3.
+		second, err := svc.Create(context.Background(), JobInput{
+			Name:           "PR review v2",
+			DeclarationKey: "pr-review",
+			Cron:           "30 8 * * *",
+			Timezone:       "UTC",
+			Model:          "anthropic/claude-sonnet-4.5",
+			CWD:            "/srv/repo",
+			Prompt:         "v2",
+			CreatedBy:      "user",
+		})
+		if err != nil {
+			t.Fatalf("second Create: %v", err)
+		}
+		if second.Outcome != CreateOutcomeUpdated {
+			t.Fatalf("second Outcome = %q, want %q", second.Outcome, CreateOutcomeUpdated)
+		}
+		if second.Job.Definition.ID != jobID {
+			t.Fatalf("upserted ID = %q, want %q", second.Job.Definition.ID, jobID)
+		}
+		if second.Job.Definition.Enabled {
+			t.Errorf("upserted Enabled = true, want preserved false")
+		}
+		if second.Job.Definition.Prompt != "v2" || second.Job.Definition.Cron != "30 8 * * *" {
+			t.Errorf("upserted fields not updated: %+v", second.Job.Definition)
+		}
+		if second.Job.FailStreak != 3 {
+			t.Errorf("upserted FailStreak = %d, want preserved 3", second.Job.FailStreak)
+		}
+
+		defs, errs := LoadDir(dir)
+		if len(errs) != 0 || len(defs) != 1 {
+			t.Fatalf("LoadDir after upsert: defs=%d errs=%v, want 1 def and 0 errs", len(defs), errs)
+		}
+	})
+
+	t.Run("preserves_fail_streak_pause_and_rewrites_paused_file_hash", func(t *testing.T) {
+		t.Parallel()
+
+		now := time.Date(2026, 12, 7, 7, 0, 0, 0, time.UTC)
+		dir, store, fake, loop, svc := newTestService(t, now)
+
+		created, err := svc.Create(context.Background(), JobInput{
+			DeclarationKey: "nightly-sync",
+			Cron:           "0 * * * *",
+			Timezone:       "UTC",
+			Model:          "anthropic/claude-sonnet-4.5",
+			CWD:            "/srv/repo",
+			Prompt:         "sync v1",
+			CreatedBy:      "user",
+		})
+		if err != nil {
+			t.Fatalf("initial Create: %v", err)
+		}
+		jobID := created.Job.Definition.ID
+		oldHash := created.Job.ContentHash
+
+		if err := store.Save(State{
+			Version: StateVersion,
+			Jobs: map[string]*JobState{
+				jobID: {
+					LastSlot:       now,
+					FailStreak:     5,
+					PausedBy:       PausedByFailStreak,
+					PausedFileHash: oldHash,
+					RepairSentAt:   now.Add(time.Minute),
+					RepairsTotal:   1,
+				},
+			},
+		}); err != nil {
+			t.Fatalf("seed paused state: %v", err)
+		}
+
+		// Upsert without setting Enabled: file bytes change, so paused_file_hash
+		// must be rewritten to the newly committed hash so Loop.Tick does NOT
+		// treat the upsert itself as a hand edit that un-pauses the job.
+		upserted, err := svc.Create(context.Background(), JobInput{
+			DeclarationKey: "nightly-sync",
+			Cron:           "0 * * * *",
+			Timezone:       "UTC",
+			Model:          "anthropic/claude-sonnet-4.5",
+			CWD:            "/srv/repo",
+			Prompt:         "sync v2",
+			CreatedBy:      "user",
+		})
+		if err != nil {
+			t.Fatalf("upsert Create: %v", err)
+		}
+		if upserted.Outcome != CreateOutcomeUpdated {
+			t.Fatalf("Outcome = %q, want %q", upserted.Outcome, CreateOutcomeUpdated)
+		}
+		newHash := fileSHA256(t, filepath.Join(dir, jobID+".toml"))
+		if newHash == oldHash {
+			t.Fatalf("test setup: file hash did not change across upsert")
+		}
+
+		js := loadJobState(t, store, jobID)
+		if js.PausedBy != PausedByFailStreak || js.FailStreak != 5 {
+			t.Fatalf("upsert cleared pause: paused_by=%q streak=%d, want fail_streak / 5", js.PausedBy, js.FailStreak)
+		}
+		if js.PausedFileHash != newHash {
+			t.Fatalf("paused_file_hash = %q, want committed hash %q", js.PausedFileHash, newHash)
+		}
+
+		// Next tick past 08:00 must NOT silently resume or fire the job.
+		fake.setNow(time.Date(2026, 12, 7, 8, 5, 0, 0, time.UTC))
+		if err := loop.Tick(context.Background()); err != nil {
+			t.Fatalf("Tick after upsert: %v", err)
+		}
+		if len(fake.createCalls) != 0 {
+			t.Fatalf("Tick silently resumed paused job after upsert: createCalls=%d", len(fake.createCalls))
+		}
+		js = loadJobState(t, store, jobID)
+		if js.PausedBy != PausedByFailStreak || js.FailStreak != 5 {
+			t.Fatalf("state after Tick = (paused_by=%q streak=%d), want preserved fail_streak / 5", js.PausedBy, js.FailStreak)
+		}
+
+		// Explicit enabled=true on upsert DOES resume and rebase last_slot to now.
+		resumeAt := time.Date(2026, 12, 7, 8, 30, 0, 0, time.UTC)
+		fake.setNow(resumeAt)
+		resumed, err := svc.Create(context.Background(), JobInput{
+			DeclarationKey: "nightly-sync",
+			Cron:           "0 * * * *",
+			Timezone:       "UTC",
+			Model:          "anthropic/claude-sonnet-4.5",
+			CWD:            "/srv/repo",
+			Prompt:         "sync v3",
+			Enabled:        boolPtr(true),
+			CreatedBy:      "user",
+		})
+		if err != nil {
+			t.Fatalf("explicit-enable upsert: %v", err)
+		}
+		if resumed.Outcome != CreateOutcomeUpdated {
+			t.Fatalf("Outcome = %q, want %q", resumed.Outcome, CreateOutcomeUpdated)
+		}
+		js = loadJobState(t, store, jobID)
+		if js.PausedBy != "" || js.FailStreak != 0 || !js.RepairSentAt.IsZero() || !js.LastSlot.Equal(resumeAt) {
+			t.Fatalf("explicit-enable upsert did not clear pause/rebase: %+v", js)
+		}
+	})
+}
+
+func TestUpdate_ReplacesWholeJob_ValidationShared(t *testing.T) {
+	t.Parallel()
+
+	now := time.Date(2026, 12, 7, 9, 0, 0, 0, time.UTC)
+	dir, store, fake, _, svc := newTestService(t, now)
+
+	created, err := svc.Create(context.Background(), JobInput{
+		Name:           "Initial",
+		DeclarationKey: "key-a",
+		Cron:           "0 8 * * *",
+		Timezone:       "UTC",
+		Session:        SessionSticky,
+		Model:          "anthropic/claude-sonnet-4.5",
+		Effort:         "high",
+		CWD:            "/srv/repo",
+		Prompt:         "initial prompt",
+		Sandbox:        SandboxReadOnly,
+		Grace:          "2h",
+		MaxRun:         "15m",
+		KeepRuns:       intPtr(10),
+		CreatedBy:      "model:local:01J8Z4K7Q2",
+	})
+	if err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+	id := created.Job.Definition.ID
+	beforeBytes, err := os.ReadFile(filepath.Join(dir, id+".toml"))
+	if err != nil {
+		t.Fatalf("read initial file: %v", err)
+	}
+
+	// Second job claiming key-b so Update can be tested against duplicate declaration_key.
+	if _, err := svc.Create(context.Background(), JobInput{
+		DeclarationKey: "key-b",
+		Cron:           "0 9 * * *",
+		Timezone:       "UTC",
+		Model:          "anthropic/claude-sonnet-4.5",
+		CWD:            "/srv/repo",
+		Prompt:         "other",
+		CreatedBy:      "user",
+	}); err != nil {
+		t.Fatalf("Create second job: %v", err)
+	}
+
+	// Invalid updates rejected by shared validate without touching disk.
+	invalidCases := []struct {
+		name string
+		in   JobInput
+	}{
+		{
+			name: "invalid_cron",
+			in: JobInput{
+				Cron:     "0 0 8 * * *", // 6-field seconds rejected
+				Timezone: "UTC",
+				Model:    "anthropic/claude-sonnet-4.5",
+				CWD:      "/srv/repo",
+				Prompt:   "bad cron",
+			},
+		},
+		{
+			name: "local_timezone",
+			in: JobInput{
+				Cron:     "0 8 * * *",
+				Timezone: "Local",
+				Model:    "anthropic/claude-sonnet-4.5",
+				CWD:      "/srv/repo",
+				Prompt:   "bad tz",
+			},
+		},
+		{
+			name: "sandbox_with_explicit_ref",
+			in: JobInput{
+				Cron:     "0 8 * * *",
+				Timezone: "UTC",
+				Session:  "local:01J8Z4K7Q2",
+				Sandbox:  SandboxReadOnly,
+				Prompt:   "bad sandbox",
+			},
+		},
+		{
+			name: "duplicate_declaration_key",
+			in: JobInput{
+				DeclarationKey: "key-b",
+				Cron:           "0 8 * * *",
+				Timezone:       "UTC",
+				Model:          "anthropic/claude-sonnet-4.5",
+				CWD:            "/srv/repo",
+				Prompt:         "dup key",
+			},
+		},
+	}
+	for _, tc := range invalidCases {
+		if err := svc.Update(context.Background(), id, tc.in); !errors.Is(err, ErrValidation) {
+			t.Errorf("%s: Update err = %v, want ErrValidation", tc.name, err)
+		}
+	}
+
+	afterBadBytes, err := os.ReadFile(filepath.Join(dir, id+".toml"))
+	if err != nil {
+		t.Fatalf("read after invalid updates: %v", err)
+	}
+	if string(afterBadBytes) != string(beforeBytes) {
+		t.Fatalf("invalid Update modified on-disk file")
+	}
+
+	// Whole-job replacement: omitted optional fields (Effort, Sandbox, Grace,
+	// MaxRun, KeepRuns, DeclarationKey) are replaced/defaulted, not patched.
+	// Also verify Update with enabled=true clears a streak pause.
+	if err := store.Save(State{
+		Version: StateVersion,
+		Jobs: map[string]*JobState{
+			id: {
+				LastSlot:       now,
+				FailStreak:     5,
+				PausedBy:       PausedByFailStreak,
+				PausedFileHash: created.Job.ContentHash,
+				RepairSentAt:   now.Add(time.Minute),
+			},
+		},
+	}); err != nil {
+		t.Fatalf("seed paused state: %v", err)
+	}
+	updateAt := now.Add(30 * time.Minute)
+	fake.setNow(updateAt)
+
+	if err := svc.Update(context.Background(), id, JobInput{
+		Name:     "Replaced",
+		Cron:     "15 10 * * *",
+		Timezone: "America/New_York",
+		Session:  SessionFresh,
+		Model:    "anthropic/claude-sonnet-4.5",
+		CWD:      "/srv/other",
+		Prompt:   "replaced prompt",
+		Enabled:  boolPtr(true),
+	}); err != nil {
+		t.Fatalf("valid Update: %v", err)
+	}
+
+	got, err := svc.Get(context.Background(), id)
+	if err != nil {
+		t.Fatalf("Get after Update: %v", err)
+	}
+	d := got.Definition
+	if d.Name != "Replaced" || d.Cron != "15 10 * * *" || d.Timezone != "America/New_York" ||
+		d.Session != SessionFresh || d.CWD != "/srv/other" || d.Prompt != "replaced prompt" {
+		t.Fatalf("updated fields mismatch: %+v", d)
+	}
+	if d.Effort != "" || d.Sandbox != "" || d.DeclarationKey != "" {
+		t.Errorf("omitted fields survived whole-job Update: effort=%q sandbox=%q key=%q", d.Effort, d.Sandbox, d.DeclarationKey)
+	}
+	if d.Grace != DefaultGrace || d.MaxRun != DefaultMaxRun || d.KeepRuns != DefaultKeepRuns {
+		t.Errorf("defaults not reapplied on whole-job Update: grace=%v max_run=%v keep_runs=%d", d.Grace, d.MaxRun, d.KeepRuns)
+	}
+	if d.CreatedBy != "model:local:01J8Z4K7Q2" || !d.CreatedAt.Equal(now) {
+		t.Errorf("creation metadata altered by Update: created_by=%q created_at=%v", d.CreatedBy, d.CreatedAt)
+	}
+
+	js := loadJobState(t, store, id)
+	if js.PausedBy != "" || js.FailStreak != 0 || !js.RepairSentAt.IsZero() || !js.LastSlot.Equal(updateAt) {
+		t.Fatalf("Update with enabled=true did not clear pause/rebase: %+v", js)
+	}
+
+	if err := svc.Update(context.Background(), "missing-job", JobInput{
+		Cron:     "0 8 * * *",
+		Timezone: "UTC",
+		Model:    "anthropic/claude-sonnet-4.5",
+		CWD:      "/srv/repo",
+		Prompt:   "x",
+	}); !errors.Is(err, ErrNotFound) {
+		t.Errorf("Update(missing-job) = %v, want ErrNotFound", err)
+	}
+}
+
+func TestDelete_InterruptsRunningOnly(t *testing.T) {
+	t.Parallel()
+
+	t.Run("pending_and_claimed_cancel_without_interrupt", func(t *testing.T) {
+		t.Parallel()
+
+		slot := time.Date(2026, 12, 7, 8, 0, 0, 0, time.UTC)
+		dir, store, fake, _, svc := newTestService(t, slot.Add(time.Minute))
+
+		baseTOML := `
+cron = "0 8 * * *"
+timezone = "UTC"
+session = "sticky"
+model = "anthropic/claude-sonnet-4.5"
+cwd = "/srv/repo"
+prompt = "work"
+created_at = "2026-12-07T07:00:00Z"
+`
+		writeJobFile(t, dir, "pend-job", baseTOML, slot)
+		writeJobFile(t, dir, "claim-job", baseTOML, slot)
+
+		if err := store.Save(State{
+			Version: StateVersion,
+			Jobs: map[string]*JobState{
+				"pend-job": {
+					LastSlot:      slot,
+					TargetSession: "local:sess-pend",
+					ActiveRun:     &Run{RunID: "run_p1", Slot: slot, Status: StatusPending, Attempt: 1},
+				},
+				"claim-job": {
+					LastSlot:  slot,
+					ActiveRun: &Run{RunID: "run_c1", Slot: slot, Status: StatusClaimed, Attempt: 1},
+				},
+			},
+		}); err != nil {
+			t.Fatalf("seed state: %v", err)
+		}
+
+		if err := svc.Delete(context.Background(), "pend-job"); err != nil {
+			t.Fatalf("Delete(pend-job): %v", err)
+		}
+		if err := svc.Delete(context.Background(), "claim-job"); err != nil {
+			t.Fatalf("Delete(claim-job): %v", err)
+		}
+
+		if len(fake.interruptCalls) != 0 {
+			t.Fatalf("Interrupt calls = %d, want 0 for pending/claimed runs", len(fake.interruptCalls))
+		}
+		for _, id := range []string{"pend-job", "claim-job"} {
+			if _, err := os.Stat(filepath.Join(dir, id+".toml")); !errors.Is(err, os.ErrNotExist) {
+				t.Errorf("%s.toml still exists after Delete: err=%v", id, err)
+			}
+			js := loadJobState(t, store, id)
+			if js.ActiveRun != nil || len(js.Runs) != 1 || js.Runs[0].Status != StatusCancelled {
+				t.Errorf("%s state after Delete = %+v, want nil active and 1 cancelled record", id, js)
+			}
+		}
+	})
+
+	t.Run("running_interrupts_adapter_and_keeps_record", func(t *testing.T) {
+		t.Parallel()
+
+		anchor := time.Date(2026, 12, 7, 7, 0, 0, 0, time.UTC)
+		slot := time.Date(2026, 12, 7, 8, 0, 0, 0, time.UTC)
+		dir, store, fake, loop, svc := newTestService(t, slot.Add(time.Second))
+
+		writeJobFile(t, dir, "run-job", `
+cron = "0 8 * * *"
+timezone = "UTC"
+session = "sticky"
+model = "anthropic/claude-sonnet-4.5"
+cwd = "/srv/repo"
+prompt = "work"
+created_at = "2026-12-07T07:00:00Z"
+`, anchor)
+
+		if err := loop.Tick(context.Background()); err != nil {
+			t.Fatalf("Tick: %v", err)
+		}
+		js := loadJobState(t, store, "run-job")
+		wantRef := js.TargetSession
+		wantInst := js.ActiveRun.InstanceID
+
+		if err := svc.Delete(context.Background(), "run-job"); err != nil {
+			t.Fatalf("Delete(run-job): %v", err)
+		}
+
+		if _, err := os.Stat(filepath.Join(dir, "run-job.toml")); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("run-job.toml still exists after Delete: err=%v", err)
+		}
+		if len(fake.interruptCalls) != 1 {
+			t.Fatalf("Interrupt calls = %d, want 1", len(fake.interruptCalls))
+		}
+		if fake.interruptCalls[0].ref != wantRef || fake.interruptCalls[0].instanceID != wantInst {
+			t.Fatalf("Interrupt call = %+v, want ref=%q instanceID=%q", fake.interruptCalls[0], wantRef, wantInst)
+		}
+		js = loadJobState(t, store, "run-job")
+		if js.ActiveRun != nil || len(js.Runs) != 1 || js.Runs[0].Status != StatusCancelled {
+			t.Fatalf("after Delete: active=%+v runs=%+v, want nil active and 1 cancelled", js.ActiveRun, js.Runs)
+		}
+
+		// Deleting a nonexistent job returns ErrNotFound.
+		if err := svc.Delete(context.Background(), "run-job"); !errors.Is(err, ErrNotFound) {
+			t.Errorf("second Delete(run-job) = %v, want ErrNotFound", err)
+		}
+	})
+
+	t.Run("waits_for_in_flight_dispatch_to_settle", func(t *testing.T) {
+		t.Parallel()
+
+		anchor := time.Date(2026, 12, 7, 7, 0, 0, 0, time.UTC)
+		slot := time.Date(2026, 12, 7, 8, 0, 0, 0, time.UTC)
+		dir, store, fake, loop, svc := newTestService(t, slot.Add(time.Second))
+
+		writeJobFile(t, dir, "inflight-del", `
+cron = "0 8 * * *"
+timezone = "UTC"
+session = "sticky"
+model = "anthropic/claude-sonnet-4.5"
+cwd = "/srv/repo"
+prompt = "slow-create"
+created_at = "2026-12-07T07:00:00Z"
+`, anchor)
+
+		enteredCreate := make(chan struct{})
+		releaseCreate := make(chan struct{})
+		fake.onCreate = func(in LaunchInput) (LaunchResult, error, bool) {
+			close(enteredCreate)
+			<-releaseCreate
+			return LaunchResult{}, nil, false
+		}
+
+		tickDone := make(chan error, 1)
+		go func() {
+			tickDone <- loop.Tick(context.Background())
+		}()
+		<-enteredCreate
+
+		delDone := make(chan error, 1)
+		go func() {
+			delDone <- svc.Delete(context.Background(), "inflight-del")
+		}()
+
+		// Prove Delete removes the file first and then blocks until the
+		// in-flight dispatch settles.
+		testwait.Until(t, "inflight-del.toml removed before settle", func() bool {
+			if _, err := os.Stat(filepath.Join(dir, "inflight-del.toml")); errors.Is(err, os.ErrNotExist) {
+				return true
+			}
+			select {
+			case err := <-delDone:
+				t.Fatalf("Delete returned before CreateSession settled: %v", err)
+			default:
+			}
+			return false
+		})
+
+		// Delete must still be waiting while CreateSession is blocked.
+		select {
+		case err := <-delDone:
+			t.Fatalf("Delete returned while CreateSession was still in flight: %v", err)
+		default:
+		}
+
+		close(releaseCreate)
+		if err := <-tickDone; err != nil {
+			t.Fatalf("Tick: %v", err)
+		}
+		if err := <-delDone; err != nil {
+			t.Fatalf("Delete: %v", err)
+		}
+		if len(fake.interruptCalls) != 1 {
+			t.Fatalf("Interrupt calls = %d, want 1 after in-flight dispatch settled", len(fake.interruptCalls))
+		}
+		js := loadJobState(t, store, "inflight-del")
+		if js.ActiveRun != nil || len(js.Runs) != 1 || js.Runs[0].Status != StatusCancelled {
+			t.Fatalf("after in-flight Delete: active=%+v runs=%+v, want cancelled", js.ActiveRun, js.Runs)
+		}
+	})
+}
+
+func TestSetEnabled_OnlyTouchesEnabledLine(t *testing.T) {
+	t.Parallel()
+
+	now := time.Date(2026, 12, 7, 9, 0, 0, 0, time.UTC)
+	dir, _, _, _, svc := newTestService(t, now)
+
+	original := strings.Join([]string{
+		"# Hand-written schedule with comments and custom alignment",
+		`name       = "Morning PR review"   # display name`,
+		`# enabled = false (commented out decoy)`,
+		`prompt     = """`,
+		`enabled = true`,
+		`Check open PRs.`,
+		`"""`,
+		`enabled    = true   # toggled by page`,
+		`cron       = "30 8 * * MON-FRI"`,
+		`timezone   = "America/Los_Angeles"`,
+		`model      = "anthropic/claude-sonnet-4.5"`,
+		`cwd        = "/srv/repo"`,
+		"# trailing comment",
+	}, "\n") + "\n"
+
+	path := writeJobFile(t, dir, "handcrafted", original, now)
+
+	if err := svc.SetEnabled(context.Background(), "handcrafted", false); err != nil {
+		t.Fatalf("SetEnabled(false): %v", err)
+	}
+	gotBytes, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read patched file: %v", err)
+	}
+	wantDisabled := strings.Replace(original, "enabled    = true   # toggled by page", "enabled    = false   # toggled by page", 1)
+	if string(gotBytes) != wantDisabled {
+		t.Fatalf("patched bytes differ outside enabled value:\ngot:\n%s\nwant:\n%s", gotBytes, wantDisabled)
+	}
+	def, err := LoadDefinition(path)
+	if err != nil {
+		t.Fatalf("LoadDefinition after disable: %v", err)
+	}
+	if def.Enabled {
+		t.Fatalf("reloaded Enabled = true, want false")
+	}
+
+	// Flipping back to true restores the exact original bytes.
+	if err := svc.SetEnabled(context.Background(), "handcrafted", true); err != nil {
+		t.Fatalf("SetEnabled(true): %v", err)
+	}
+	restoredBytes, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read restored file: %v", err)
+	}
+	if string(restoredBytes) != original {
+		t.Fatalf("restored bytes differ from original:\ngot:\n%s\nwant:\n%s", restoredBytes, original)
+	}
+}
+
+func TestSetEnabled_InsertsKeyWhenAbsent(t *testing.T) {
+	t.Parallel()
+
+	now := time.Date(2026, 12, 7, 9, 0, 0, 0, time.UTC)
+	dir, _, _, _, svc := newTestService(t, now)
+
+	// Valid file omitting `enabled`, including a multiline prompt decoy and no trailing newline.
+	original := strings.Join([]string{
+		"# Omitted enabled key defaults to true",
+		`cron = "0 8 * * *"`,
+		`timezone = "UTC"`,
+		`model = "anthropic/claude-sonnet-4.5"`,
+		`cwd = "/srv/repo"`,
+		`prompt = """`,
+		`enabled = true`,
+		`Review queue`,
+		`"""`,
+	}, "\n")
+
+	path := writeJobFile(t, dir, "no-enabled", original, now)
+
+	// Disabling inserts root `enabled = false` while preserving every original byte.
+	if err := svc.SetEnabled(context.Background(), "no-enabled", false); err != nil {
+		t.Fatalf("SetEnabled(false): %v", err)
+	}
+	gotBytes, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read patched file: %v", err)
+	}
+	if !strings.HasPrefix(string(gotBytes), original) {
+		t.Fatalf("original bytes were altered:\ngot:\n%s\nwant prefix:\n%s", gotBytes, original)
+	}
+	def, err := LoadDefinition(path)
+	if err != nil {
+		t.Fatalf("LoadDefinition after insert: %v", err)
+	}
+	if def.Enabled {
+		t.Fatalf("reloaded Enabled = true after disabling omitted-key file, want false")
+	}
+	if !strings.Contains(def.Prompt, "enabled = true") {
+		t.Fatalf("multiline prompt decoy was altered: %q", def.Prompt)
+	}
+
+	// Re-enabling rewrites the inserted key back to true.
+	if err := svc.SetEnabled(context.Background(), "no-enabled", true); err != nil {
+		t.Fatalf("SetEnabled(true): %v", err)
+	}
+	def, err = LoadDefinition(path)
+	if err != nil {
+		t.Fatalf("LoadDefinition after re-enable: %v", err)
+	}
+	if !def.Enabled {
+		t.Fatalf("reloaded Enabled = false after re-enabling, want true")
+	}
+
+	// Direct SetEnabledFile(path, true) on a file omitting enabled leaves bytes untouched.
+	untouchedPath := writeJobFile(t, dir, "still-omitted", original, now)
+	if err := SetEnabledFile(untouchedPath, true); err != nil {
+		t.Fatalf("SetEnabledFile(true) on omitted-key file: %v", err)
+	}
+	afterTrue, err := os.ReadFile(untouchedPath)
+	if err != nil {
+		t.Fatalf("read untouched file: %v", err)
+	}
+	if string(afterTrue) != original {
+		t.Fatalf("SetEnabledFile(true) modified file that already defaults to enabled")
+	}
+
+	// File with a table section inserts root `enabled = false` before the table header.
+	withTable := "cron = \"0 8 * * *\"\n[extra]\nenabled = true\n"
+	tablePath := writeJobFile(t, dir, "with-table", withTable, now)
+	if err := SetEnabledFile(tablePath, false); err != nil {
+		t.Fatalf("SetEnabledFile(false) with table: %v", err)
+	}
+	patchedTable, err := os.ReadFile(tablePath)
+	if err != nil {
+		t.Fatalf("read patched table file: %v", err)
+	}
+	wantTable := "cron = \"0 8 * * *\"\nenabled = false\n[extra]\nenabled = true\n"
+	if string(patchedTable) != wantTable {
+		t.Fatalf("table patch mismatch:\ngot:\n%s\nwant:\n%s", patchedTable, wantTable)
+	}
+}
+
+func TestSetEnabled_ClearsStreakPauseWhenEnabling(t *testing.T) {
+	t.Parallel()
+
+	anchor := time.Date(2026, 12, 7, 0, 0, 0, 0, time.UTC)
+	resumeAt := time.Date(2026, 12, 7, 9, 30, 0, 0, time.UTC)
+	dir, store, fake, loop, svc := newTestService(t, resumeAt)
+
+	path := writeJobFile(t, dir, "paused-job", `
+enabled = true
+cron = "0 * * * *"
+timezone = "UTC"
+session = "sticky"
+model = "anthropic/claude-sonnet-4.5"
+cwd = "/srv/repo"
+prompt = "hourly"
+created_at = "2026-12-07T00:00:00Z"
+`, anchor)
+	origHash := fileSHA256(t, path)
+
+	if err := store.Save(State{
+		Version: StateVersion,
+		Jobs: map[string]*JobState{
+			"paused-job": {
+				LastSlot:       time.Date(2026, 12, 7, 5, 0, 0, 0, time.UTC),
+				FailStreak:     5,
+				PausedBy:       PausedByFailStreak,
+				PausedFileHash: origHash,
+				RepairSentAt:   time.Date(2026, 12, 7, 5, 1, 0, 0, time.UTC),
+				RepairsTotal:   2,
+				RepairError:    "creator busy",
+			},
+		},
+	}); err != nil {
+		t.Fatalf("seed paused state: %v", err)
+	}
+
+	if err := svc.SetEnabled(context.Background(), "paused-job", true); err != nil {
+		t.Fatalf("SetEnabled(true): %v", err)
+	}
+
+	js := loadJobState(t, store, "paused-job")
+	if js.PausedBy != "" || js.PausedFileHash != "" || js.FailStreak != 0 || !js.RepairSentAt.IsZero() || js.RepairError != "" {
+		t.Fatalf("pause fields not cleared: %+v", js)
+	}
+	if !js.LastSlot.Equal(resumeAt) {
+		t.Fatalf("last_slot = %v, want rebased to %v", js.LastSlot, resumeAt)
+	}
+	if js.RepairsTotal != 2 {
+		t.Errorf("repairs_total = %d, want 2 preserved until a run succeeds", js.RepairsTotal)
+	}
+
+	// Tick right after resume must not backfill missed pause slots (06:00..09:00).
+	fake.setNow(resumeAt.Add(time.Second))
+	if err := loop.Tick(context.Background()); err != nil {
+		t.Fatalf("Tick after resume: %v", err)
+	}
+	if len(fake.createCalls) != 0 {
+		t.Fatalf("resume backfilled missed slots: createCalls=%d", len(fake.createCalls))
+	}
+
+	// Next slot at 10:00 fires normally.
+	slot10 := time.Date(2026, 12, 7, 10, 0, 0, 0, time.UTC)
+	fake.setNow(slot10.Add(time.Second))
+	if err := loop.Tick(context.Background()); err != nil {
+		t.Fatalf("10:00 Tick: %v", err)
+	}
+	js = loadJobState(t, store, "paused-job")
+	if js.ActiveRun == nil || js.ActiveRun.Status != StatusRunning || !js.ActiveRun.Slot.Equal(slot10) {
+		t.Fatalf("10:00 active_run = %+v, want running at %v", js.ActiveRun, slot10)
+	}
+}
+
+func TestList_IncludesNextThreeOccurrences(t *testing.T) {
+	t.Parallel()
+
+	// 2026-12-07 09:00 UTC = 04:00 EST (UTC-5) in America/New_York.
+	now := time.Date(2026, 12, 7, 9, 0, 0, 0, time.UTC)
+	dir, store, _, _, svc := newTestService(t, now)
+
+	nyPath := writeJobFile(t, dir, "ny-morning", `
+cron = "0 8 * * *"
+timezone = "America/New_York"
+model = "anthropic/claude-sonnet-4.5"
+cwd = "/srv/repo"
+prompt = "ny"
+created_at = "2026-12-07T00:00:00Z"
+`, now)
+
+	run1 := Run{RunID: "run_1", Slot: now.Add(-time.Hour), Status: StatusSucceeded, EndedAt: now.Add(-59 * time.Minute)}
+	run2 := Run{RunID: "run_2", Slot: now.Add(-2 * time.Hour), Status: StatusFailed, EndedAt: now.Add(-119 * time.Minute)}
+	run3 := Run{RunID: "run_3", Slot: now.Add(-3 * time.Hour), Status: StatusSucceeded, EndedAt: now.Add(-179 * time.Minute)}
+	if err := store.Save(State{
+		Version: StateVersion,
+		Jobs: map[string]*JobState{
+			"ny-morning": {
+				LastSlot:      now.Add(-time.Hour),
+				TargetSession: "local:sess-ny",
+				FailStreak:    1,
+				Runs:          []Run{run1, run2, run3},
+			},
+		},
+	}); err != nil {
+		t.Fatalf("seed state: %v", err)
+	}
+
+	views, err := svc.List(context.Background())
+	if err != nil {
+		t.Fatalf("List: %v", err)
+	}
+	if len(views) != 1 {
+		t.Fatalf("List len = %d, want 1", len(views))
+	}
+	v := views[0]
+	if v.Definition.ID != "ny-morning" {
+		t.Errorf("ID = %q, want ny-morning", v.Definition.ID)
+	}
+	if v.ContentHash != fileSHA256(t, nyPath) {
+		t.Errorf("ContentHash = %q, want %q", v.ContentHash, fileSHA256(t, nyPath))
+	}
+	wantOcc := []time.Time{
+		time.Date(2026, 12, 7, 13, 0, 0, 0, time.UTC),
+		time.Date(2026, 12, 8, 13, 0, 0, 0, time.UTC),
+		time.Date(2026, 12, 9, 13, 0, 0, 0, time.UTC),
+	}
+	if len(v.NextOccurrences) != 3 {
+		t.Fatalf("NextOccurrences len = %d, want 3 (%v)", len(v.NextOccurrences), v.NextOccurrences)
+	}
+	for i, want := range wantOcc {
+		if !v.NextOccurrences[i].Equal(want) {
+			t.Errorf("NextOccurrences[%d] = %v, want %v", i, v.NextOccurrences[i], want)
+		}
+	}
+	if v.LastRun == nil || v.LastRun.RunID != "run_1" || v.LastRun.Status != StatusSucceeded {
+		t.Fatalf("LastRun = %+v, want run_1 succeeded", v.LastRun)
+	}
+	if v.TargetSession != "local:sess-ny" || v.FailStreak != 1 {
+		t.Errorf("state projection mismatch: target=%q streak=%d", v.TargetSession, v.FailStreak)
+	}
+
+	// Get returns the same projection, and Runs paginates newest-first.
+	got, err := svc.Get(context.Background(), "ny-morning")
+	if err != nil {
+		t.Fatalf("Get: %v", err)
+	}
+	if got.ContentHash != v.ContentHash || len(got.NextOccurrences) != 3 {
+		t.Fatalf("Get projection mismatch: %+v", got)
+	}
+	page, err := svc.Runs(context.Background(), "ny-morning", 2, 1)
+	if err != nil {
+		t.Fatalf("Runs(2, 1): %v", err)
+	}
+	if len(page) != 2 || page[0].RunID != "run_2" || page[1].RunID != "run_3" {
+		t.Fatalf("Runs(2, 1) = %+v, want [run_2, run_3]", page)
+	}
+}
+
+func TestCreate_CreatesAtNineNeverBackfills(t *testing.T) {
+	t.Parallel()
+
+	nine := time.Date(2026, 12, 7, 9, 0, 0, 0, time.UTC)
+	_, store, fake, loop, svc := newTestService(t, nine)
+
+	res, err := svc.Create(context.Background(), JobInput{
+		Cron:      "0 8 * * *",
+		Timezone:  "UTC",
+		Model:     "anthropic/claude-sonnet-4.5",
+		CWD:       "/srv/repo",
+		Prompt:    "morning-only",
+		Grace:     "6h", // 08:00 is inside 6h grace if not anchored at 09:00!
+		CreatedBy: "user",
+	})
+	if err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+	id := res.Job.Definition.ID
+
+	js := loadJobState(t, store, id)
+	if !js.LastSlot.Equal(nine) {
+		t.Fatalf("initial last_slot = %v, want %v", js.LastSlot, nine)
+	}
+
+	// Tick at 09:01 must NOT claim or backfill the 08:00 slot.
+	fake.setNow(nine.Add(time.Minute))
+	if err := loop.Tick(context.Background()); err != nil {
+		t.Fatalf("09:01 Tick: %v", err)
+	}
+	if len(fake.createCalls) != 0 {
+		t.Fatalf("job created at 09:00 backfilled 08:00 slot: createCalls=%d", len(fake.createCalls))
+	}
+	js = loadJobState(t, store, id)
+	if js.ActiveRun != nil || len(js.Runs) != 0 {
+		t.Fatalf("unexpected run state at 09:01: active=%+v runs=%+v", js.ActiveRun, js.Runs)
+	}
+
+	// Next day at 08:00:05 fires normally for 2026-12-08T08:00:00Z.
+	nextDaySlot := time.Date(2026, 12, 8, 8, 0, 0, 0, time.UTC)
+	fake.setNow(nextDaySlot.Add(5 * time.Second))
+	if err := loop.Tick(context.Background()); err != nil {
+		t.Fatalf("next day Tick: %v", err)
+	}
+	js = loadJobState(t, store, id)
+	if js.ActiveRun == nil || !js.ActiveRun.Slot.Equal(nextDaySlot) || js.ActiveRun.Status != StatusRunning {
+		t.Fatalf("next day active_run = %+v, want running at %v", js.ActiveRun, nextDaySlot)
+	}
+}
+
+func TestService_RunNow_DelegatesAndSurfacesTypedErrors(t *testing.T) {
+	t.Parallel()
+
+	now := time.Date(2026, 12, 7, 9, 0, 0, 0, time.UTC)
+	_, store, fake, _, svc := newTestService(t, now)
+
+	res, err := svc.Create(context.Background(), JobInput{
+		Cron:      "0 8 * * *",
+		Timezone:  "UTC",
+		Model:     "anthropic/claude-sonnet-4.5",
+		CWD:       "/srv/repo",
+		Prompt:    "manual-work",
+		CreatedBy: "user",
+	})
+	if err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+	id := res.Job.Definition.ID
+
+	run, err := svc.RunNow(context.Background(), id)
+	if err != nil {
+		t.Fatalf("RunNow: %v", err)
+	}
+	if !run.Manual || run.Status != StatusRunning || run.TurnID == "" {
+		t.Fatalf("RunNow result = %+v, want manual running with turn_id", run)
+	}
+
+	// Second RunNow while active_run is set must fail with ErrActiveRun (and ErrTargetBusy)
+	// and must not clobber the existing active_run.
+	if _, err := svc.RunNow(context.Background(), id); !errors.Is(err, ErrActiveRun) || !errors.Is(err, ErrTargetBusy) {
+		t.Fatalf("RunNow while active_run set = %v, want ErrActiveRun + ErrTargetBusy", err)
+	}
+	js := loadJobState(t, store, id)
+	if js.ActiveRun == nil || js.ActiveRun.RunID != run.RunID {
+		t.Fatalf("active_run clobbered: got %+v, want %q", js.ActiveRun, run.RunID)
+	}
+
+	// Explicit busy target with no active_run returns ErrTargetBusy (not ErrActiveRun).
+	fake.addTarget("local:busy-target", "inst-b", true)
+	busyRes, err := svc.Create(context.Background(), JobInput{
+		Cron:      "0 8 * * *",
+		Timezone:  "UTC",
+		Session:   "local:busy-target",
+		Prompt:    "check",
+		CreatedBy: "user",
+	})
+	if err != nil {
+		t.Fatalf("Create busy-target job: %v", err)
+	}
+	_, err = svc.RunNow(context.Background(), busyRes.Job.Definition.ID)
+	if !errors.Is(err, ErrTargetBusy) || errors.Is(err, ErrActiveRun) {
+		t.Fatalf("RunNow on busy target = %v, want ErrTargetBusy and not ErrActiveRun", err)
+	}
+
+	// Missing job returns ErrNotFound.
+	if _, err := svc.RunNow(context.Background(), "nonexistent-job"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("RunNow(nonexistent-job) = %v, want ErrNotFound", err)
+	}
+}

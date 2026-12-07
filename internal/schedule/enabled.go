@@ -1,0 +1,363 @@
+package schedule
+
+import (
+	"bytes"
+	"errors"
+	"fmt"
+	"os"
+	"strconv"
+
+	"primeradiant.com/evener/execsupport/fsatomic"
+)
+
+// SetEnabledFile patches only the root-level `enabled` value in the TOML file
+// at path, preserving all other bytes (comments, whitespace, layout). When a
+// file omits the root `enabled` key and enabled is false, it inserts a root
+// `enabled = false` line without disturbing existing bytes.
+func SetEnabledFile(path string, enabled bool) error {
+	src, err := os.ReadFile(path)
+	if err != nil {
+		return err
+	}
+	perm := os.FileMode(stateFileMode)
+	if info, statErr := os.Stat(path); statErr == nil && info.Mode().Perm() != 0 {
+		perm = info.Mode().Perm()
+	}
+
+	out, changed, err := patchEnabledTOML(src, enabled)
+	if err != nil {
+		return fmt.Errorf("patch enabled in %s: %w", path, err)
+	}
+	if !changed {
+		return nil
+	}
+	if err := fsatomic.Write(path, out, perm); err != nil && !errors.Is(err, fsatomic.ErrPublished) {
+		return fmt.Errorf("write %s: %w", path, err)
+	}
+	return nil
+}
+
+func patchEnabledTOML(src []byte, enabled bool) ([]byte, bool, error) {
+	i := 0
+	if bytes.HasPrefix(src, []byte{0xEF, 0xBB, 0xBF}) {
+		i = 3
+	}
+
+	firstTableOffset := -1
+	for i < len(src) {
+		lineStart := i
+		i = skipHorizWS(src, i)
+		if i >= len(src) {
+			break
+		}
+		if src[i] == '\n' || src[i] == '\r' {
+			i = skipNewline(src, i)
+			continue
+		}
+		if src[i] == '#' {
+			i = skipNewline(src, skipToEOL(src, i))
+			continue
+		}
+		if src[i] == '[' {
+			firstTableOffset = lineStart
+			break
+		}
+
+		key, isDotted, next, err := scanTOMLKey(src, i)
+		if err != nil {
+			return nil, false, err
+		}
+		pos := skipHorizWS(src, next)
+		if pos >= len(src) || src[pos] != '=' {
+			return nil, false, errors.New("expected '=' after key")
+		}
+		valStart := skipHorizWS(src, pos+1)
+		valEnd, err := scanTOMLValue(src, valStart)
+		if err != nil {
+			return nil, false, err
+		}
+
+		if !isDotted && key == "enabled" {
+			cur := string(src[valStart:valEnd])
+			if cur != "true" && cur != "false" {
+				return nil, false, fmt.Errorf("root enabled value %q is not a boolean", cur)
+			}
+			want := "false"
+			if enabled {
+				want = "true"
+			}
+			if cur == want {
+				return src, false, nil
+			}
+			out := make([]byte, 0, len(src)-len(cur)+len(want))
+			out = append(out, src[:valStart]...)
+			out = append(out, want...)
+			out = append(out, src[valEnd:]...)
+			return out, true, nil
+		}
+
+		i = skipNewline(src, skipToEOL(src, valEnd))
+	}
+
+	// No root `enabled` key exists. Omitting `enabled` already defaults to true.
+	if enabled {
+		return src, false, nil
+	}
+
+	eol := "\n"
+	if bytes.Contains(src, []byte("\r\n")) {
+		eol = "\r\n"
+	}
+	insertion := "enabled = false" + eol
+
+	if firstTableOffset >= 0 {
+		prefix := ""
+		if firstTableOffset > 0 && src[firstTableOffset-1] != '\n' {
+			prefix = eol
+		}
+		out := make([]byte, 0, len(src)+len(prefix)+len(insertion))
+		out = append(out, src[:firstTableOffset]...)
+		out = append(out, prefix...)
+		out = append(out, insertion...)
+		out = append(out, src[firstTableOffset:]...)
+		return out, true, nil
+	}
+
+	prefix := ""
+	if len(src) > 0 && src[len(src)-1] != '\n' {
+		prefix = eol
+	}
+	out := make([]byte, 0, len(src)+len(prefix)+len(insertion))
+	out = append(out, src...)
+	out = append(out, prefix...)
+	out = append(out, insertion...)
+	return out, true, nil
+}
+
+func scanTOMLKey(src []byte, start int) (first string, dotted bool, end int, err error) {
+	seg, pos, err := scanTOMLKeySegment(src, start)
+	if err != nil {
+		return "", false, 0, err
+	}
+	first = seg
+	for {
+		wsEnd := skipHorizWS(src, pos)
+		if wsEnd < len(src) && src[wsEnd] == '.' {
+			dotted = true
+			nextStart := skipHorizWS(src, wsEnd+1)
+			_, pos, err = scanTOMLKeySegment(src, nextStart)
+			if err != nil {
+				return "", false, 0, err
+			}
+			continue
+		}
+		return first, dotted, pos, nil
+	}
+}
+
+func scanTOMLKeySegment(src []byte, start int) (string, int, error) {
+	if start >= len(src) {
+		return "", 0, errors.New("unexpected end of input while scanning key")
+	}
+	switch src[start] {
+	case '"':
+		end, err := scanBasicString(src, start)
+		if err != nil {
+			return "", 0, err
+		}
+		unquoted, err := strconv.Unquote(string(src[start:end]))
+		if err != nil {
+			return string(src[start+1 : end-1]), end, nil
+		}
+		return unquoted, end, nil
+	case '\'':
+		end, err := scanLiteralString(src, start)
+		if err != nil {
+			return "", 0, err
+		}
+		return string(src[start+1 : end-1]), end, nil
+	default:
+		i := start
+		for i < len(src) && isBareKeyChar(src[i]) {
+			i++
+		}
+		if i == start {
+			return "", 0, fmt.Errorf("invalid key character %q", src[start])
+		}
+		return string(src[start:i]), i, nil
+	}
+}
+
+func isBareKeyChar(b byte) bool {
+	return (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '_' || b == '-'
+}
+
+func scanTOMLValue(src []byte, start int) (int, error) {
+	if start >= len(src) {
+		return 0, errors.New("missing value")
+	}
+	switch src[start] {
+	case '"':
+		if start+2 < len(src) && src[start+1] == '"' && src[start+2] == '"' {
+			return scanMultilineBasicString(src, start)
+		}
+		return scanBasicString(src, start)
+	case '\'':
+		if start+2 < len(src) && src[start+1] == '\'' && src[start+2] == '\'' {
+			return scanMultilineLiteralString(src, start)
+		}
+		return scanLiteralString(src, start)
+	case '[':
+		return scanBracketed(src, start, '[', ']')
+	case '{':
+		return scanBracketed(src, start, '{', '}')
+	default:
+		i := start
+		for i < len(src) {
+			switch src[i] {
+			case ' ', '\t', '#', '\r', '\n':
+				return i, nil
+			}
+			i++
+		}
+		return i, nil
+	}
+}
+
+func scanBasicString(src []byte, start int) (int, error) {
+	i := start + 1
+	for i < len(src) {
+		switch src[i] {
+		case '\\':
+			i += 2
+		case '"':
+			return i + 1, nil
+		case '\n', '\r':
+			return 0, errors.New("unterminated basic string")
+		default:
+			i++
+		}
+	}
+	return 0, errors.New("unterminated basic string")
+}
+
+func scanLiteralString(src []byte, start int) (int, error) {
+	i := start + 1
+	for i < len(src) {
+		switch src[i] {
+		case '\'':
+			return i + 1, nil
+		case '\n', '\r':
+			return 0, errors.New("unterminated literal string")
+		default:
+			i++
+		}
+	}
+	return 0, errors.New("unterminated literal string")
+}
+
+func scanMultilineBasicString(src []byte, start int) (int, error) {
+	i := start + 3
+	for i < len(src) {
+		if src[i] == '\\' {
+			i += 2
+			continue
+		}
+		if src[i] == '"' && i+2 < len(src) && src[i+1] == '"' && src[i+2] == '"' {
+			q := 3
+			for i+q < len(src) && src[i+q] == '"' && q < 5 {
+				q++
+			}
+			return i + q, nil
+		}
+		i++
+	}
+	return 0, errors.New("unterminated multiline basic string")
+}
+
+func scanMultilineLiteralString(src []byte, start int) (int, error) {
+	i := start + 3
+	for i < len(src) {
+		if src[i] == '\'' && i+2 < len(src) && src[i+1] == '\'' && src[i+2] == '\'' {
+			q := 3
+			for i+q < len(src) && src[i+q] == '\'' && q < 5 {
+				q++
+			}
+			return i + q, nil
+		}
+		i++
+	}
+	return 0, errors.New("unterminated multiline literal string")
+}
+
+func scanBracketed(src []byte, start int, openCh, closeCh byte) (int, error) {
+	depth := 1
+	i := start + 1
+	for i < len(src) {
+		ch := src[i]
+		switch {
+		case ch == '#' && openCh == '[':
+			i = skipToEOL(src, i)
+		case ch == '"' && i+2 < len(src) && src[i+1] == '"' && src[i+2] == '"':
+			next, err := scanMultilineBasicString(src, i)
+			if err != nil {
+				return 0, err
+			}
+			i = next
+		case ch == '\'' && i+2 < len(src) && src[i+1] == '\'' && src[i+2] == '\'':
+			next, err := scanMultilineLiteralString(src, i)
+			if err != nil {
+				return 0, err
+			}
+			i = next
+		case ch == '"':
+			next, err := scanBasicString(src, i)
+			if err != nil {
+				return 0, err
+			}
+			i = next
+		case ch == '\'':
+			next, err := scanLiteralString(src, i)
+			if err != nil {
+				return 0, err
+			}
+			i = next
+		case ch == openCh:
+			depth++
+			i++
+		case ch == closeCh:
+			depth--
+			i++
+			if depth == 0 {
+				return i, nil
+			}
+		default:
+			i++
+		}
+	}
+	return 0, fmt.Errorf("unterminated %c...%c", openCh, closeCh)
+}
+
+func skipHorizWS(src []byte, i int) int {
+	for i < len(src) && (src[i] == ' ' || src[i] == '\t') {
+		i++
+	}
+	return i
+}
+
+func skipToEOL(src []byte, i int) int {
+	for i < len(src) && src[i] != '\n' && src[i] != '\r' {
+		i++
+	}
+	return i
+}
+
+func skipNewline(src []byte, i int) int {
+	if i < len(src) && src[i] == '\r' {
+		i++
+	}
+	if i < len(src) && src[i] == '\n' {
+		i++
+	}
+	return i
+}
