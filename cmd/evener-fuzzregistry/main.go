@@ -16,6 +16,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -241,7 +242,7 @@ func DiscoverWorkspace(root string) ([]Target, error) {
 		}
 	}
 	if len(issues) > 0 {
-		sort.Strings(issues)
+		slices.Sort(issues)
 		return nil, errors.New(strings.Join(issues, "\n"))
 	}
 	sortTargets(targets)
@@ -269,7 +270,7 @@ func CheckTargets(registered, discovered []Target) error {
 	if len(issues) == 0 {
 		return nil
 	}
-	sort.Strings(issues)
+	slices.Sort(issues)
 	return errors.New("fuzz target registry drift:\n  " + strings.Join(issues, "\n  "))
 }
 
@@ -323,7 +324,7 @@ func CheckSupportTargets(root string, registered []Target) error {
 	if len(issues) == 0 {
 		return nil
 	}
-	sort.Strings(issues)
+	slices.Sort(issues)
 	return errors.New("fuzz target registry drift:\n  " + strings.Join(issues, "\n  "))
 }
 

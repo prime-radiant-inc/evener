@@ -8,7 +8,7 @@ import (
 	"maps"
 	"net/http"
 	"net/url"
-	"sort"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -709,7 +709,7 @@ func (v *VoiceRealtime) Interrupt(ctx context.Context, generation uint64, played
 	for id := range items {
 		ids = append(ids, id)
 	}
-	sort.Strings(ids)
+	slices.Sort(ids)
 	for _, id := range ids {
 		ms := playedSamples[id] / 24
 		if err := v.write(ctx, map[string]any{"type": "conversation.item.truncate", "item_id": id, "content_index": 0, "audio_end_ms": ms}); err != nil {

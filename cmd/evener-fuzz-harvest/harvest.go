@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"io"
 	"path/filepath"
-	"sort"
+	"slices"
 )
 
 var gateRedactKnownSecrets = redactKnownSecrets
@@ -117,7 +117,7 @@ func (r *runner) summary() string {
 	for s := range r.stats {
 		surfaces = append(surfaces, s)
 	}
-	sort.Strings(surfaces)
+	slices.Sort(surfaces)
 	var b []byte
 	for _, s := range surfaces {
 		st := r.stats[s]

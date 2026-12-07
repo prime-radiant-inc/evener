@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -653,7 +654,7 @@ func testSetKey(listOutput string, parsed parsedFlags, goflags, skip string) str
 // than merely appearing in the source.
 func testSetKeyForParserVersion(listOutput string, parsed parsedFlags, goflags, skip, parserVersion string) string {
 	lines := strings.Split(strings.TrimRight(listOutput, "\n"), "\n")
-	sort.Strings(lines)
+	slices.Sort(lines)
 	return shortHash(strings.Join(lines, "\n") + "\n" + surveyLanePayload(parsed, goflags, skip, parserVersion))
 }
 

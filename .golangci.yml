@@ -184,9 +184,6 @@ linters:
       - path: ^agent/
         linters:
           - forbidigo
-      - path: ^cmd/
-        linters:
-          - forbidigo
 
       # Explanations are required for every suppression except these four
       # linters, whose existing bare suppressions (defer Close, best-effort

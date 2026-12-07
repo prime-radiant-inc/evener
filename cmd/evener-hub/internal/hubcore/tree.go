@@ -1652,7 +1652,7 @@ func sortedDecisionSources(sources map[string]bool) []string {
 	for source := range sources {
 		out = append(out, source)
 	}
-	sort.Strings(out)
+	slices.Sort(out)
 	return out
 }
 

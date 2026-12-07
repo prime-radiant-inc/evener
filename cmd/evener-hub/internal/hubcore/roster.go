@@ -756,7 +756,7 @@ func (r *Roster) publishListingLocked(bySess map[string]LiveEntry, byPID map[int
 			publication.statusChanges = append(publication.statusChanges, id)
 		}
 	}
-	sort.Strings(publication.statusChanges)
+	slices.Sort(publication.statusChanges)
 	r.bySess, r.byPID, r.unconfirmed, r.fingerprint = bySess, byPID, unconfirmed, fp
 	return publication
 }
@@ -1439,7 +1439,7 @@ func (r *Roster) ResidentEntries() []ResidentEntry {
 	for pid := range r.byPID {
 		pids = append(pids, pid)
 	}
-	sort.Ints(pids)
+	slices.Sort(pids)
 	for _, pid := range pids {
 		live := CloneLiveEntry(r.byPID[pid])
 		out = append(out, ResidentEntry{Entry: live.Entry, Confirmed: &live})
@@ -1538,7 +1538,7 @@ func (r *Roster) ReadSpawnedThread(ctx context.Context, entry rendezvous.Entry, 
 		for childID := range result.RunningSubagentStates {
 			result.RunningSubagentIDs = append(result.RunningSubagentIDs, childID)
 		}
-		sort.Strings(result.RunningSubagentIDs)
+		slices.Sort(result.RunningSubagentIDs)
 	}
 	return response, r.publishConfirmedEntry(entry, result, generation)
 }

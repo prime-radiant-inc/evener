@@ -34,7 +34,7 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"sort"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -135,7 +135,7 @@ func parseGoTestJSON(r io.Reader, expected []string) ([]string, error) {
 	for pkg := range pkgSeconds {
 		pkgs = append(pkgs, pkg)
 	}
-	sort.Strings(pkgs)
+	slices.Sort(pkgs)
 	for _, pkg := range pkgs {
 		rows = append(rows, "SUM\t"+pkg+"\t"+formatSeconds(pkgSeconds[pkg]))
 	}
@@ -143,7 +143,7 @@ func parseGoTestJSON(r io.Reader, expected []string) ([]string, error) {
 	for pkg := range pkgCPU {
 		cpuPkgs = append(cpuPkgs, pkg)
 	}
-	sort.Strings(cpuPkgs)
+	slices.Sort(cpuPkgs)
 	for _, pkg := range cpuPkgs {
 		rows = append(rows, "CPU\t"+pkg+"\t"+pkgCPU[pkg])
 	}
@@ -155,7 +155,7 @@ func parseGoTestJSON(r io.Reader, expected []string) ([]string, error) {
 		}
 	}
 	if len(missing) > 0 {
-		sort.Strings(missing)
+		slices.Sort(missing)
 		return nil, &missingTerminalEventError{packages: missing}
 	}
 	return rows, nil

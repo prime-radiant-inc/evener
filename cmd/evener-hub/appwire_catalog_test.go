@@ -5,7 +5,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"runtime"
-	"sort"
+	"slices"
 	"testing"
 
 	"primeradiant.com/evener/appwire"
@@ -113,7 +113,7 @@ func setDiff(want, got []string) (missing, extra []string) {
 			extra = append(extra, s)
 		}
 	}
-	sort.Strings(missing)
-	sort.Strings(extra)
+	slices.Sort(missing)
+	slices.Sort(extra)
 	return missing, extra
 }

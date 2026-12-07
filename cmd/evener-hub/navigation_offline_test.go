@@ -2,7 +2,7 @@ package hub
 
 import (
 	"encoding/json"
-	"sort"
+	"slices"
 	"testing"
 	"time"
 
@@ -106,7 +106,7 @@ func navigationProjectedSummary(t *testing.T, projection navigationProjection, r
 		for key := range projection.locations {
 			refs = append(refs, key)
 		}
-		sort.Strings(refs)
+		slices.Sort(refs)
 		t.Fatalf("no projected session for %q; projected refs: %v", ref, refs)
 	}
 	return *location.Session

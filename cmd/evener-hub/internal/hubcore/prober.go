@@ -5,7 +5,6 @@ import (
 	"errors"
 	"net/http"
 	"slices"
-	"sort"
 	"strings"
 	"time"
 
@@ -147,7 +146,7 @@ func (p *StatusProber) Probe(entry rendezvous.Entry) ProbeResult {
 			runningSubagentStates[id] = appwire.ThreadStatusIdle
 		}
 	}
-	sort.Strings(runningSubagentIDs)
+	slices.Sort(runningSubagentIDs)
 
 	// Lifecycle status is the explicit typed input to retirement UI: a
 	// detached control read that never marks activity. A failed lifecycle

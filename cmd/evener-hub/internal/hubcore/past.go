@@ -7,6 +7,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -503,7 +504,7 @@ func (i *PastIndex) reportSkips(skipped map[string]string) {
 	if len(fresh) == 0 {
 		return
 	}
-	sort.Strings(fresh)
+	slices.Sort(fresh)
 	named := fresh
 	if len(named) > maxReportedSkips {
 		named = named[:maxReportedSkips]
