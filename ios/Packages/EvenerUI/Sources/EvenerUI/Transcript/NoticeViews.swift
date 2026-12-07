@@ -295,6 +295,7 @@ private struct RoutineAgentReport: View {
     let finding: String
     let openAgent: () -> Void
     @State private var expanded = false
+    @State private var content = MarkdownContent()
 
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
@@ -306,7 +307,8 @@ private struct RoutineAgentReport: View {
                             words.outcome.textStyle(.caption).foregroundStyle(Theme.inkSecondary)
                         }
                         if !expanded {
-                            Text(verbatim: finding).textStyle(.supporting)
+                            Text(verbatim: String(MarkdownLinks.inline(String(finding.prefix(512))).characters))
+                                .textStyle(.supporting)
                                 .foregroundStyle(Theme.inkSecondary).lineLimit(1)
                         }
                     }
@@ -327,8 +329,11 @@ private struct RoutineAgentReport: View {
                 .accessibilityIdentifier("transcript.reportDetail")
             }
             if expanded {
-                SessionMarkdownText(finding, style: .supporting)
+                MarkdownView(content, compactHeadings: true)
+                    .environment(\.wrapsToolContent, true)
+                    .accessibilityElement(children: .contain)
                     .accessibilityIdentifier("transcript.reportText")
+                    .task(id: finding) { await content.update(finding, isStreaming: false).value }
             }
         }
         .multilineTextAlignment(.leading)
