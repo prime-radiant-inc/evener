@@ -136,29 +136,30 @@ function entityViews({
 const entities = entityViews();
 const turn = { id: "turn", status: "completed" as const, items: [] };
 
-function watchEntities(
-  result: Record<string, unknown> = {
-    watching: true,
-    source: "job_x",
-    condition: "output_match: ready",
-    deliveries: 2,
-    note: WATCH_NOTE,
-  },
-): ReadonlyMap<string, EntityView> {
-  const watchItem: ItemModel = {
-    id: "watch-item",
+const watchInspection = {
+  watching: true,
+  source: JOB,
+  condition: "output_match: ready",
+  deliveries: 2,
+  note: WATCH_NOTE,
+};
+const emptyWatchClear = { operation: "clear", watching: false, source: "", replaced_existing: false, fired: false };
+
+function watchEntities(...receipts: Record<string, unknown>[]): ReadonlyMap<string, EntityView> {
+  const items: ItemModel[] = receipts.map(({ operation = "inspect", ...result }, index) => ({
+    id: `watch-${index}`,
     turnId: "turn",
     type: "commandExecution",
     text: "",
     toolName: "job_watch",
-    argumentsJSON: `{"operation":"inspect","watch_id":"${WATCH}"}`,
+    argumentsJSON: JSON.stringify({ operation, watch_id: WATCH }),
     output: "",
     raw: { watch_id: WATCH, ...result },
     status: "completed",
-  };
+  }));
   return buildEntityView({
     sessionRef: thread.ref,
-    turns: [{ id: "turn", status: "completed", items: [watchItem] }],
+    turns: [{ id: "turn", status: "completed", items }],
     stale: false,
     ended: false,
   });
@@ -393,6 +394,32 @@ test("an ambiguous bare delegate stays literal alongside an authored link to the
   fireEvent.click(link);
   expect(activitySidebarStore.getState()).toMatchObject({ open: true, tab: "agents", ref: thread.ref });
 });
+
+test.each([
+  { evidence: "no match", receipts: [emptyWatchClear], bareLabels: [] },
+  { evidence: "a prior inspect", receipts: [watchInspection, emptyWatchClear], bareLabels: [WATCH_NOTE] },
+  {
+    evidence: "a prior terminal record",
+    receipts: [{ watching: false, end_reason: "job_completed", note: WATCH_NOTE }, emptyWatchClear],
+    bareLabels: [WATCH_NOTE],
+  },
+  {
+    evidence: "a matched clear",
+    receipts: [{ ...emptyWatchClear, source: "self" }],
+    bareLabels: [`watch ${WATCH.slice(-8)}`],
+  },
+])(
+  "a watch clear with $evidence preserves the authored link and only links a verified bare ID",
+  ({ receipts, bareLabels }) => {
+    const authored = "FIXTURE_AUTHORED_LABEL";
+    const { container } = render(agentMessage(`${WATCH}, [${authored}](${WATCH})`, watchEntities(...receipts)));
+
+    expect(entityLinks(container).map((link) => link.textContent)).toEqual([...bareLabels, authored]);
+    expect(screen.getByTestId("agent-bubble").textContent?.trim()).toBe(`${bareLabels[0] ?? WATCH}, ${authored}`);
+    fireEvent.click(screen.getByRole("link", { name: `${authored} watch` }));
+    expect(activitySidebarStore.getState()).toMatchObject({ open: true, tab: "watches", ref: thread.ref });
+  },
+);
 
 test("known untitled entities link by typed handle, retaining the job's whole suffix", () => {
   const unnamed = entityViews({ description: "", delegateName: "" });
@@ -669,7 +696,11 @@ test.each([
     focusedPaneId: sourcePaneId,
   });
   const label = authored ? "FIXTURE_WATCH_LABEL" : WATCH_NOTE;
-  render(agentMessage(authored ? `[${label}](${WATCH})` : WATCH, watchEntities(result), false, { sourcePaneId }));
+  render(
+    agentMessage(authored ? `[${label}](${WATCH})` : WATCH, watchEntities(result ?? watchInspection), false, {
+      sourcePaneId,
+    }),
+  );
   const link = screen.getByRole("link", { name: `${label} watch` });
   expect(link.getAttribute("href")).toBe(WATCH);
   expect(focusTooltip(link).querySelector('[data-entity-kind="watch"]')).not.toBeNull();

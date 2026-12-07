@@ -341,7 +341,10 @@ export function EntityLink({
   const scopeRef = routingRef ?? ownerRef ?? contextRef;
   const resolved = resolveEntityLink(entities, target, effectiveOwner, bare);
   useDelegateLookupDemand(target.kind === "agent" && Boolean(entities && effectiveOwner) && resolved === undefined);
-  const unverified = !resolved || (resolved.kind === "watch" && resolved.watch.state === "missing");
+  const watch = resolved?.kind === "watch" ? resolved.watch : undefined;
+  // Clear echoes unknown IDs. A matched clear has a source; the fold also retains earlier sources and end reasons.
+  const unverified =
+    !resolved || watch?.state === "missing" || (watch?.state === "cleared" && !watch.source && !watch.endReason);
   if (!effectiveOwner || !scopeRef || (bare && unverified)) {
     return <span>{children ?? (target.kind === "session" ? target.ref : target.id)}</span>;
   }
