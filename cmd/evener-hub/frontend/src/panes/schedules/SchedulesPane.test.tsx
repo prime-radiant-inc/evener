@@ -95,6 +95,7 @@ test("renders one accessible row per fixture job with schedule fields and enable
       cron: "@daily",
       timezone: "UTC",
       session: "fresh",
+      nextOccurrences: ["2026-12-08T00:00:00Z"],
       failStreak: 5,
       pausedBy: "fail_streak",
       lastRun: {
@@ -145,11 +146,46 @@ test("renders one accessible row per fixture job with schedule fields and enable
   expect(within(nightlyRow).getByText("failed")).toBeTruthy();
   expect(within(nightlyRow).getByText("5")).toBeTruthy();
   expect(within(nightlyRow).getByText(/fail_streak/)).toBeTruthy();
+  const nightlyTimes = Array.from(nightlyRow.querySelectorAll("time")).map((el) => el.getAttribute("dateTime"));
+  expect(nightlyTimes).not.toContain(new Date("2026-12-08T00:00:00Z").toISOString());
+  expect(nightlyTimes).toContain(new Date(endedIso).toISOString());
   const nightlySwitch = within(nightlyRow).getByRole("switch");
   expect(nightlySwitch.getAttribute("aria-checked")).toBe("false");
 
   expect(within(pinnedRow).getByText("pinned-check")).toBeTruthy();
   expect(within(pinnedRow).getByText("local:01J8Z4K7Q2")).toBeTruthy();
+});
+
+test("hides Next occurrence for disabled and streak-paused jobs even when nextOccurrences is populated", async () => {
+  const disabledNext = "2026-12-08T09:00:00Z";
+  const pausedNext = "2026-12-08T10:00:00Z";
+  client.on("evener/hub/schedule/list", () => ({
+    jobs: [
+      makeJob({
+        id: "disabled-job",
+        name: "Disabled job",
+        enabled: false,
+        pausedBy: "user",
+        nextOccurrences: [disabledNext],
+      }),
+      makeJob({
+        id: "paused-job",
+        name: "Streak paused job",
+        enabled: true,
+        pausedBy: "fail_streak",
+        nextOccurrences: [pausedNext],
+      }),
+    ],
+    warnings: [],
+    schedulesDir: "/tmp/schedules",
+  }));
+
+  renderPane();
+  const disabledRow = await screen.findByRole("listitem", { name: "Disabled job" });
+  const pausedRow = screen.getByRole("listitem", { name: "Streak paused job" });
+
+  expect(disabledRow.querySelectorAll("time")).toHaveLength(0);
+  expect(pausedRow.querySelectorAll("time")).toHaveLength(0);
 });
 
 test("warns-and-keeps-row: surfaces server warning text while keeping cached job rows visible", async () => {

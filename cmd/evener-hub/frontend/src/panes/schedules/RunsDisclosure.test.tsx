@@ -146,7 +146,7 @@ test("renders fixture runs by runId with slot, manual, status, reason, duration,
   const skipRow = screen.getByRole("listitem", { name: "run_skip_3" });
 
   expect(within(okRow).getByText("succeeded")).toBeTruthy();
-  expect(within(okRow).getByText("1m 11s")).toBeTruthy();
+  expect(within(okRow).getByText("1m11s")).toBeTruthy();
   expect(okRow.querySelector("time")?.getAttribute("dateTime")).toBe(new Date("2026-12-07T16:30:00Z").toISOString());
   expect(okRow.querySelector('[data-kind="manual"]')).not.toBeNull();
 
@@ -156,7 +156,7 @@ test("renders fixture runs by runId with slot, manual, status, reason, duration,
   expect(within(failRow).getByText(/3/)).toBeTruthy();
 
   expect(within(intRow).getByText("interrupted")).toBeTruthy();
-  expect(within(intRow).getByText("<1s")).toBeTruthy();
+  expect(within(intRow).getByText("0s")).toBeTruthy();
 
   expect(within(skipRow).getByText("skipped")).toBeTruthy();
   expect(within(skipRow).getByText("overlap_skip")).toBeTruthy();

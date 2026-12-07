@@ -1,5 +1,5 @@
 import type { ScheduleJobView, ScheduleRun } from "@evener/appwire-client";
-import { friendlyErrorMessage } from "@evener/appwire-client";
+import { friendlyErrorMessage, parseTimestampMs } from "@evener/appwire-client";
 import { useEffect, useRef, useState } from "react";
 import {
   Badge,
@@ -15,7 +15,7 @@ import {
   Timestamp,
   useToasts,
 } from "../../widgets";
-import { RunsDisclosure } from "./RunsDisclosure";
+import { RunsDisclosure, runStatusTone } from "./RunsDisclosure";
 import styles from "./schedulesPane.module.css";
 import { type RunNowRefusalCause, runNowRefusalCause } from "./useSchedules";
 
@@ -54,18 +54,6 @@ function activeRunTone(status: string): ChipTone {
   return "neutral";
 }
 
-function lastRunTone(status: string): ChipTone {
-  if (status === "succeeded") return "alive";
-  if (status === "failed" || status === "interrupted") return "danger";
-  return "neutral";
-}
-
-function parseIsoMs(iso: string | undefined): number | null {
-  if (!iso) return null;
-  const ms = Date.parse(iso);
-  return Number.isNaN(ms) ? null : ms;
-}
-
 function refusalMessageFor(cause: RunNowRefusalCause): string {
   return cause === "active_run"
     ? "A run is already active for this schedule."
@@ -99,10 +87,11 @@ export function JobRow({ job, now, onLoadRuns, onRunNow, onSetEnabled, onDelete,
 
   const displayName = job.name || job.id;
   const target = targetModeFor(job.session);
-  const nextIso = job.nextOccurrences?.[0];
-  const nextMs = parseIsoMs(nextIso);
-  const lastRunEndedMs = parseIsoMs(job.lastRun?.endedAt);
+  const nextIso = job.enabled && !job.pausedBy ? job.nextOccurrences?.[0] : undefined;
+  const nextMs = parseTimestampMs(nextIso);
+  const lastRunEndedMs = parseTimestampMs(job.lastRun?.endedAt);
   const failStreak = job.failStreak ?? 0;
+  const repairError = job.repairError?.trim() ?? "";
 
   const hasChips = job.activeRun !== undefined || job.lastRun !== undefined || failStreak > 0 || Boolean(job.pausedBy);
 
@@ -184,7 +173,7 @@ export function JobRow({ job, now, onLoadRuns, onRunNow, onSetEnabled, onDelete,
                 </Chip>
               )}
               {job.lastRun !== undefined && (
-                <Chip tone={lastRunTone(job.lastRun.status)} kind="last-run">
+                <Chip tone={runStatusTone(job.lastRun.status)} kind="last-run">
                   {job.lastRun.status}
                 </Chip>
               )}
@@ -210,7 +199,7 @@ export function JobRow({ job, now, onLoadRuns, onRunNow, onSetEnabled, onDelete,
               <span>{job.timezone}</span>
             </span>
             <span className={target.isExplicitRef ? styles.mono : undefined}>{target.label}</span>
-            {nextMs !== null && nextIso !== undefined && (
+            {nextMs !== undefined && nextIso !== undefined && (
               <span className={styles.metaItem}>
                 <span>Next</span>
                 {/* Timestamp collapses future instants (now - value < 10s) to "now",
@@ -220,7 +209,7 @@ export function JobRow({ job, now, onLoadRuns, onRunNow, onSetEnabled, onDelete,
                 </time>
               </span>
             )}
-            {lastRunEndedMs !== null && (
+            {lastRunEndedMs !== undefined && (
               <span className={styles.metaItem}>
                 <span>Last</span>
                 <Timestamp value={lastRunEndedMs} now={now} />
@@ -229,28 +218,37 @@ export function JobRow({ job, now, onLoadRuns, onRunNow, onSetEnabled, onDelete,
           </span>
         }
         action={
-          <span className={styles.rowActions}>
-            <Switch
-              checked={job.enabled}
-              pending={pendingAction === "toggle"}
-              disabled={pendingAction !== null && pendingAction !== "toggle"}
-              onChange={(next) => void handleToggle(next)}
-              label="Enabled"
-            />
-            <Button variant="secondary" size="xs" disabled={pendingAction !== null} onClick={() => void handleRunNow()}>
-              Run now
-            </Button>
-            <IconButton
-              label={`Delete ${displayName}`}
-              icon={<TrashIcon />}
-              variant="danger"
-              size="xs"
-              disabled={pendingAction !== null}
-              onClick={handleOpenDelete}
-            />
-          </span>
+          <Switch
+            checked={job.enabled}
+            pending={pendingAction === "toggle"}
+            disabled={pendingAction !== null && pendingAction !== "toggle"}
+            onChange={(next) => void handleToggle(next)}
+            label="Enabled"
+          />
         }
       />
+
+      <div className={styles.rowActions}>
+        <Button variant="secondary" size="xs" disabled={pendingAction !== null} onClick={() => void handleRunNow()}>
+          Run now
+        </Button>
+        <IconButton
+          label={`Delete ${displayName}`}
+          icon={<TrashIcon />}
+          variant="danger"
+          size="xs"
+          disabled={pendingAction !== null}
+          onClick={handleOpenDelete}
+        />
+      </div>
+
+      {repairError !== "" && (
+        <div className={styles.rowNotice}>
+          <InlineNotice tone="danger" data-kind="repair-error">
+            {repairError}
+          </InlineNotice>
+        </div>
+      )}
 
       {rowNotice !== null && (
         <div className={styles.rowNotice}>

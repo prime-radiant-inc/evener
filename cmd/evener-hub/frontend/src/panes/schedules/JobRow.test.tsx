@@ -332,3 +332,35 @@ test("expanded RunsDisclosure reloads when a refresh advances job.lastRun.runId"
   await user.click(within(screen.getByTestId("schedules-actions")).getByRole("button"));
   await within(row).findByRole("listitem", { name: "run_settled_9" });
 });
+
+test("surfaces non-empty repairError on the row and renders no repair notice when empty", async () => {
+  const repairMessage = "creator session local:gone is no longer present";
+  client.on("evener/hub/schedule/list", () => ({
+    jobs: [
+      makeJob({
+        id: "repair-failed",
+        name: "Repair failed job",
+        enabled: false,
+        pausedBy: "fail_streak",
+        failStreak: 5,
+        repairError: repairMessage,
+      }),
+      makeJob({
+        id: "healthy",
+        name: "Healthy job",
+        repairError: "",
+      }),
+    ],
+    warnings: [],
+    schedulesDir: "/tmp/schedules",
+  }));
+
+  renderPaneWithToasts();
+  const failedRow = await screen.findByRole("listitem", { name: "Repair failed job" });
+  const healthyRow = screen.getByRole("listitem", { name: "Healthy job" });
+
+  const repairAlert = within(failedRow).getByRole("alert");
+  expect(repairAlert.getAttribute("data-kind")).toBe("repair-error");
+  expect(repairAlert.textContent).toContain(repairMessage);
+  expect(within(healthyRow).queryByRole("alert")).toBeNull();
+});

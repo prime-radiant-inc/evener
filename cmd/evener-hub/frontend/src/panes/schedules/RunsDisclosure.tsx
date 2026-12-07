@@ -1,5 +1,5 @@
 import type { ScheduleRun } from "@evener/appwire-client";
-import { friendlyErrorMessage } from "@evener/appwire-client";
+import { formatElapsed, friendlyErrorMessage, parseTimestampMs } from "@evener/appwire-client";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { paneToURL } from "../../shell/routing";
 import { openSessionByRef } from "../../shell/sessionPlacement";
@@ -14,30 +14,8 @@ const STATUS_TONE: Record<string, ChipTone> = {
   interrupted: "danger",
 };
 
-function runStatusTone(status: string): ChipTone {
+export function runStatusTone(status: string): ChipTone {
   return STATUS_TONE[status] ?? "neutral";
-}
-
-function parseIsoMs(iso: string | undefined): number | null {
-  if (!iso) return null;
-  const ms = Date.parse(iso);
-  return Number.isNaN(ms) ? null : ms;
-}
-
-function formatRunDuration(startedAt: string | undefined, endedAt: string | undefined): string | null {
-  const startMs = parseIsoMs(startedAt);
-  const endMs = parseIsoMs(endedAt);
-  if (startMs === null || endMs === null) return null;
-  const elapsedMs = Math.max(0, endMs - startMs);
-  if (elapsedMs < 1000) return "<1s";
-  const totalSeconds = Math.floor(elapsedMs / 1000);
-  if (totalSeconds < 60) return `${totalSeconds}s`;
-  const minutes = Math.floor(totalSeconds / 60);
-  const seconds = totalSeconds % 60;
-  if (minutes < 60) return seconds === 0 ? `${minutes}m` : `${minutes}m ${seconds}s`;
-  const hours = Math.floor(minutes / 60);
-  const remainingMinutes = minutes % 60;
-  return remainingMinutes === 0 ? `${hours}h` : `${hours}h ${remainingMinutes}m`;
 }
 
 export interface RunsDisclosureProps {
@@ -163,8 +141,10 @@ export function RunsDisclosure({ jobId, jobName, latestRunId, now, onLoadRuns }:
         {runs.length > 0 && (
           <ul className={styles.runsList} aria-label={`Run history for ${jobName}`}>
             {runs.map((run) => {
-              const slotMs = parseIsoMs(run.slot);
-              const duration = formatRunDuration(run.startedAt, run.endedAt);
+              const slotMs = parseTimestampMs(run.slot);
+              const startMs = parseTimestampMs(run.startedAt);
+              const endMs = parseTimestampMs(run.endedAt);
+              const duration = startMs !== undefined && endMs !== undefined ? formatElapsed(endMs - startMs) : null;
               const collapsed = run.collapsedCount ?? 0;
               const runRef = run.ref?.trim() ?? "";
               const sessionUrl = runRef ? (paneToURL("session", { ref: runRef }) ?? undefined) : undefined;
@@ -172,7 +152,7 @@ export function RunsDisclosure({ jobId, jobName, latestRunId, now, onLoadRuns }:
               return (
                 <li key={run.runId} className={styles.runItem} aria-label={run.runId}>
                   <span className={styles.runMeta}>
-                    {slotMs !== null && <Timestamp value={slotMs} now={now} />}
+                    {slotMs !== undefined && <Timestamp value={slotMs} now={now} />}
                     <Chip tone={runStatusTone(run.status)} kind="run-status">
                       {run.status}
                     </Chip>
