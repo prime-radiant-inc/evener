@@ -654,3 +654,63 @@ func TestCallerNonReasoningRouteOmitsEffort(t *testing.T) {
 		t.Fatalf("ReasoningEffort = %v, want nil on non-reasoning route", *req.ReasoningEffort)
 	}
 }
+
+func TestCallerDefaultLowEffortWithoutUpscaling(t *testing.T) {
+	t.Parallel()
+
+	makeProfile := func(reasoning bool, levels []string) *provider.Profile {
+		base := provider.NewOpenAIProfile("custom-effort-probe")
+		res := base.Resolved()
+		res.Caps.Reasoning = &reasoning
+		res.Caps.EffortValues = levels
+		return provider.FromResolved(res, base.Registry())
+	}
+
+	cases := []struct {
+		name      string
+		reasoning bool
+		levels    []string
+		explicit  string
+		want      string // "" means nil
+	}{
+		{name: "picks low when supported", reasoning: true, levels: []string{"low", "medium", "high"}, want: "low"},
+		{name: "falls back to minimal when low absent", reasoning: true, levels: []string{"minimal", "medium", "high"}, want: "minimal"},
+		{name: "omits effort instead of rounding up to medium", reasoning: true, levels: []string{"medium", "high"}, want: ""},
+		{name: "picks low when reasoning route lists no ladder", reasoning: true, levels: nil, want: "low"},
+		{name: "omits effort on non-reasoning route", reasoning: false, levels: nil, want: ""},
+		{name: "explicit effort overrides DefaultLowEffort", reasoning: true, levels: []string{"low", "medium", "high"}, explicit: "high", want: "high"},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			adapter := &recordingAdapter{provider: "openai"}
+			caller := singlecall.New(singlecall.Config{
+				Client:        clientWith(adapter),
+				StaticProfile: makeProfile(tc.reasoning, tc.levels),
+			})
+			res := caller.Query(context.Background(), singlecall.Request{
+				Prompt:           "classify",
+				ReasoningEffort:  tc.explicit,
+				DefaultLowEffort: tc.explicit == "",
+			})
+			if res.Err != nil {
+				t.Fatalf("Query error: %v", res.Err)
+			}
+			got := adapter.Requests()[0].ReasoningEffort
+			if tc.want == "" {
+				if got != nil {
+					t.Fatalf("ReasoningEffort = %q, want nil", *got)
+				}
+				return
+			}
+			if got == nil || *got != tc.want {
+				gotStr := "<nil>"
+				if got != nil {
+					gotStr = *got
+				}
+				t.Fatalf("ReasoningEffort = %q, want %q", gotStr, tc.want)
+			}
+		})
+	}
+}

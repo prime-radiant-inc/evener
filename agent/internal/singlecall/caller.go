@@ -67,15 +67,18 @@ func (e *SchemaValidationError) Unwrap() error {
 
 // Request describes one zero-tool, single-shot completion.
 type Request struct {
-	Prompt          string
-	System          string
-	Model           string
-	ReasoningEffort string
-	Schema          map[string]any
-	MaxTokens       int
-	QueryID         string
-	CellID          string
-	ParentCallID    string
+	Prompt                  string
+	System                  string
+	Model                   string
+	ReasoningEffort         string
+	DefaultLowEffort        bool
+	Schema                  map[string]any
+	MaxTokens               int
+	MaxSchemaRepairs        int
+	AutoFastForSimpleSchema bool
+	QueryID                 string
+	CellID                  string
+	ParentCallID            string
 }
 
 // Result holds the outcome, parsed data, route provenance, attempt-group ID,
@@ -190,9 +193,13 @@ func (c *Caller) Query(ctx context.Context, req Request) Result {
 		return Result{Err: err}
 	}
 
-	effectiveModel := strings.TrimSpace(req.Model)
+	rawModel := strings.TrimSpace(req.Model)
+	effectiveModel := rawModel
 	if effectiveModel == "" || strings.EqualFold(effectiveModel, RouteSession) {
 		effectiveModel = strings.TrimSpace(c.DefaultModel)
+	}
+	if effectiveModel == "" && rawModel == "" && req.AutoFastForSimpleSchema && IsSimpleOutputSchema(req.Schema) {
+		effectiveModel = RouteFast
 	}
 	target, err := c.resolveTarget(ctx, base, effectiveModel)
 	if err != nil {
@@ -201,13 +208,67 @@ func (c *Caller) Query(ctx context.Context, req Request) Result {
 	requestedRoute := target.provider + "/" + target.model
 	llmReq := c.buildAllowlistRequest(req, target, normalizedEffort, wireSchema)
 
-	// Detach any inherited APIAttemptGroup so concurrent queries get distinct
-	// attempt groups and never settle a parent turn's group.
+	start := c.now()
+	resp, groupID, actualRoute, callErr := c.executeAttempt(ctx, base, target, requestedRoute, llmReq)
+
+	res := Result{
+		RequestedRoute: requestedRoute,
+		ActualRoute:    actualRoute,
+		AttemptGroupID: groupID,
+		Usage:          resp.Usage,
+		DurationMS:     max(c.now().Sub(start).Milliseconds(), 0),
+	}
+	if callErr != nil {
+		res.Err = callErr
+		return res
+	}
+	res.Text = resp.Text()
+	if compiledSchema != nil {
+		data, valErr := validateResponseJSON(res.Text, compiledSchema, wireSchema)
+		if valErr != nil && req.MaxSchemaRepairs > 0 && ctx.Err() == nil {
+			repairReq := llmReq
+			repairMsgs := make([]llm.Message, 0, len(llmReq.Messages)+2)
+			repairMsgs = append(repairMsgs, llmReq.Messages...)
+			repairMsgs = append(repairMsgs,
+				llm.Assistant(clipRepairReply(res.Text)),
+				llm.User(fmt.Sprintf("Your previous reply failed JSON Schema validation (%s). Reply with ONLY valid JSON matching the schema.", valErr.Error())),
+			)
+			repairReq.Messages = repairMsgs
+			repairReq.Tools, repairReq.ToolChoice, repairReq.WebSearch, repairReq.RequireNoTools = nil, nil, false, true
+			repairReq.PreviousResponseID, repairReq.ConversationID = "", ""
+
+			repairResp, repairGroupID, repairRoute, repairErr := c.executeAttempt(ctx, base, target, requestedRoute, repairReq)
+			res.Usage = addUsage(res.Usage, repairResp.Usage)
+			res.DurationMS = max(c.now().Sub(start).Milliseconds(), 0)
+			if repairGroupID != "" {
+				res.AttemptGroupID = repairGroupID
+			}
+			if repairRoute != "" {
+				res.ActualRoute = repairRoute
+			}
+			if repairErr != nil {
+				res.Err = repairErr
+				return res
+			}
+			res.Text = repairResp.Text()
+			data, valErr = validateResponseJSON(res.Text, compiledSchema, wireSchema)
+		}
+		if valErr != nil {
+			res.Err = valErr
+			return res
+		}
+		res.Data = data
+	}
+	return res
+}
+
+func (c *Caller) executeAttempt(ctx context.Context, base *provider.Profile, target resolvedRoute, requestedRoute string, llmReq llm.Request) (llm.Response, string, string, error) {
+	// Detach any inherited APIAttemptGroup so concurrent queries and repair
+	// follow-ups get distinct attempt groups and never settle a parent turn's group.
 	groupID := identifier.MustNewAgentCallID()
 	group := llm.NewAPIAttemptGroup(groupID)
 	callCtx := llm.WithAPIAttemptGroup(ctx, group)
 
-	start := c.now()
 	var (
 		resp        llm.Response
 		actualRoute = requestedRoute
@@ -223,28 +284,7 @@ func (c *Caller) Query(ctx context.Context, req Request) Result {
 		resp, callErr = c.client.Complete(callCtx, llmReq)
 	}
 	group.SettleResult(callCtx, callErr)
-
-	res := Result{
-		RequestedRoute: requestedRoute,
-		ActualRoute:    actualRoute,
-		AttemptGroupID: groupID,
-		Usage:          resp.Usage,
-		DurationMS:     max(c.now().Sub(start).Milliseconds(), 0),
-	}
-	if callErr != nil {
-		res.Err = callErr
-		return res
-	}
-	res.Text = resp.Text()
-	if compiledSchema != nil {
-		data, err := validateResponseJSON(res.Text, compiledSchema)
-		if err != nil {
-			res.Err = err
-			return res
-		}
-		res.Data = data
-	}
-	return res
+	return resp, groupID, actualRoute, callErr
 }
 
 func compileSchema(schema map[string]any) (*jsonschema.Schema, map[string]any, error) {
@@ -266,12 +306,17 @@ func compileSchema(schema map[string]any) (*jsonschema.Schema, map[string]any, e
 	return compiled, wire, nil
 }
 
-func validateResponseJSON(text string, compiled *jsonschema.Schema) (any, error) {
+func validateResponseJSON(text string, compiled *jsonschema.Schema, wireSchema map[string]any) (any, error) {
 	var parsed any
 	if err := json.Unmarshal([]byte(stripSingleJSONFence(text)), &parsed); err != nil {
 		return nil, &SchemaValidationError{Stage: "parse", Err: err}
 	}
 	if err := compiled.Validate(parsed); err != nil {
+		if coerced, changed := coerceLosslessToSchema(parsed, wireSchema); changed {
+			if err2 := compiled.Validate(coerced); err2 == nil {
+				return coerced, nil
+			}
+		}
 		return nil, &SchemaValidationError{Stage: "validate", Err: err}
 	}
 	return parsed, nil
@@ -381,6 +426,10 @@ func (c *Caller) buildAllowlistRequest(req Request, target resolvedRoute, normal
 	if normalizedEffort != "" && target.supportsReasoning {
 		clamped := llm.ClampReasoningEffort(normalizedEffort, target.effortLevels)
 		llmReq.ReasoningEffort = &clamped
+	} else if req.DefaultLowEffort && target.supportsReasoning {
+		if chosen := pickLowEffortWithoutUpscaling(target.effortLevels); chosen != "" {
+			llmReq.ReasoningEffort = &chosen
+		}
 	}
 	if c.adapterTimeout != nil {
 		llmReq.AdapterTimeout = c.adapterTimeout()
@@ -391,6 +440,28 @@ func (c *Caller) buildAllowlistRequest(req Request, target resolvedRoute, normal
 	llmReq.Tools, llmReq.ToolChoice, llmReq.WebSearch, llmReq.RequireNoTools = nil, nil, false, true
 	llmReq.PreviousResponseID, llmReq.ConversationID = "", ""
 	return llmReq
+}
+
+// pickLowEffortWithoutUpscaling returns "low" or "minimal" when the target
+// route explicitly supports that level (or lists no ladder, e.g. budget-only
+// reasoning routes), and "" otherwise so callers never round effort upward.
+func pickLowEffortWithoutUpscaling(supported []string) string {
+	if len(supported) == 0 {
+		return "low"
+	}
+	hasMinimal := false
+	for _, lvl := range supported {
+		switch strings.ToLower(strings.TrimSpace(lvl)) {
+		case "low":
+			return "low"
+		case "minimal":
+			hasMinimal = true
+		}
+	}
+	if hasMinimal {
+		return "minimal"
+	}
+	return ""
 }
 
 // stripSingleJSONFence removes at most one wrapping ``` or ```json fence.
