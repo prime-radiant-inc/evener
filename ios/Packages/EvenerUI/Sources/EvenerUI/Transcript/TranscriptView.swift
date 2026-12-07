@@ -460,9 +460,9 @@ private struct TranscriptPage: View {
         var contentHeight: CGFloat
 
         init(_ geometry: ScrollGeometry) {
-            viewportHeight = max(0, geometry.containerSize.height - geometry.contentInsets.top - geometry.contentInsets.bottom)
             // The visible rect runs under the bars once the scroll view
             // extends beneath them; their heights are its content insets.
+            viewportHeight = max(0, geometry.visibleRect.height - geometry.contentInsets.top - geometry.contentInsets.bottom)
             let readableBottom = geometry.visibleRect.maxY - geometry.contentInsets.bottom
             atEnd = geometry.contentSize.height - readableBottom < 24
             readableTop = geometry.visibleRect.minY + geometry.contentInsets.top
@@ -642,7 +642,6 @@ private struct TranscriptList: View {
         _ block: TranscriptBlock, match: TranscriptMatch, words: String, finding: Bool,
         inline: TranscriptBlockView?, useExactAnchor: Bool, navigating: Bool
     ) -> some View {
-        let splitStyle = splitStyle(for: block, finding: finding, inline: inline != nil)
         if let inline, !useExactAnchor {
             inline
                 .equatable()
@@ -654,7 +653,8 @@ private struct TranscriptList: View {
                 .id(match.anchor)
                 .accessibilityElement(children: .contain)
                 .accessibilityIdentifier("find.passage")
-        } else if navigating, let splitStyle, (useExactAnchor || block.searchText.count > 480),
+        } else if navigating, (useExactAnchor || block.searchText.count > 480),
+                  let splitStyle = splitStyle(for: block, finding: finding, inline: inline != nil),
                   let parts = match.surroundingText(in: block.searchText) {
             let before = String(parts.before) + (useExactAnchor ? match.before : "")
             let after = (useExactAnchor ? match.after : "") + String(parts.after)
@@ -689,8 +689,8 @@ private struct TranscriptList: View {
             return nil
         case .row(let row, _):
             guard case .user(let message) = row.content else { return nil }
-            let rendered = MarkdownLinks.inline(message.text)
-            guard String(rendered.characters) == message.text, match.inlineRange(in: rendered) != nil else { return nil }
+            let rendered = MarkdownLinks.inline(message.text, tracksSource: true)
+            guard match.inlineRange(in: rendered, markdownSource: message.text) != nil else { return nil }
             return TranscriptBlockView(block: block, isFound: true, findWords: "", matchedMessage: match,
                                        scope: scope, shelf: shelf, openImage: openImage)
         default: return nil
@@ -706,7 +706,8 @@ private struct TranscriptList: View {
             default: return finding ? .prose : nil
             }
         case .row(let row, _):
-            if case .user(let message) = row.content, inline, message.files.isEmpty, !message.steered {
+            if case .user(let message) = row.content, inline, message.files.isEmpty, !message.steered,
+               String(MarkdownLinks.inline(message.text).characters) == message.text {
                 return .message
             }
             return nil

@@ -41,6 +41,15 @@ final class SessionSearchTests: EvenerUITestCase {
         shot("board-indexed-long-prose-continuation")
     }
 
+    func testBoardIndexedMatchKeepsTheSentMarkdownBubble() {
+        openIndexedMessage("retry envelope", screenshot: "board-indexed-markdown-message")
+        let passage = waitFor("find.passage")
+        let bubble = waitFor(element("transcript.row.user", holding: "use delegates for the survey"))
+        waitUntil("the match and continuation are in the original bubble") {
+            passage.isHittable && bubble.isHittable && passage.frame.contains(bubble.frame)
+        }
+    }
+
     func testBoardRevealsALateIndexedParagraphMatchAtTheLargestTextSize() {
         openIndexedMessage("exists to stop", screenshot: "board-search-largest-text", largestText: true)
         let transcript = waitFor("transcript")

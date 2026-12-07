@@ -8,8 +8,10 @@ import SwiftUI
 // are found by the block.
 
 extension AttributedString {
-    func marking(_ match: TranscriptMatch, ground: Color = Theme.selection, ink: Color = Theme.ink) -> AttributedString? {
-        guard let range = match.inlineRange(in: self) else { return nil }
+    func marking(
+        _ match: TranscriptMatch, markdownSource: String? = nil, ground: Color = Theme.selection, ink: Color = Theme.ink
+    ) -> AttributedString? {
+        guard let range = match.inlineRange(in: self, markdownSource: markdownSource) else { return nil }
         var marked = self
         marked[range].swiftUI.backgroundColor = ground
         marked[range].swiftUI.foregroundColor = ink

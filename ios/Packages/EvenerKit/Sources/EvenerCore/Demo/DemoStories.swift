@@ -85,7 +85,9 @@ extension DemoWorld {
                             raw: .object(["items": .array(roster), "count": .int(Int64(roster.count)), "total": .int(Int64(roster.count))]))
         addHistory(session, [DemoTurnScript(input: .user("""
         Add a per-endpoint retry budget to the dispatcher so one failing receiver can't use up all our retry \
-        capacity. Plan it as tasks, and use delegates for the survey and the load test.
+        capacity. The [delivery runbook](https://docs.harbor.example/delivery) explains the retry envelope.
+
+        Plan it as tasks, and use delegates for the survey and the load test.
         """), rounds: [
             DemoRound(thinking: "Survey first, then design the budget type, then wire it in and load test it.",
                       prose: "I'll plan this as five tasks and start a delegate on the survey.", tools: [

@@ -59,11 +59,11 @@ struct SessionMarkdownText: View {
     }
 
     var body: some View {
-        var text = links(MarkdownLinks.inline(source))
+        var text = links(MarkdownLinks.inline(source, tracksSource: findMatch != nil))
         for run in text.runs where run.link != nil {
             text[run.range].swiftUI.underlineStyle = Text.LineStyle(pattern: .solid, color: linkInk)
         }
-        if let findMatch, let marked = text.marking(findMatch, ground: Theme.onFill, ink: Theme.accentFill) {
+        if let findMatch, let marked = text.marking(findMatch, markdownSource: source, ground: Theme.onFill, ink: Theme.accentFill) {
             text = marked
         } else if !findWords.isEmpty {
             text = text.marking(findWords, ground: Theme.onFill, ink: Theme.accentFill)

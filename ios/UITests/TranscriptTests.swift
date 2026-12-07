@@ -838,11 +838,16 @@ final class TranscriptTests: EvenerUITestCase {
         waitFor(element("transcript.row.user", holding: needle))
         dismissTranscriptKeyboard()
         tap("conversation.find")
-        type(needle, into: "find.field")
+        let field = waitFor("find.field")
+        let keyboard = waitFor(app.keyboards.firstMatch)
+        let query = "marker"
+        for character in query {
+            keyboard.keys[String(character)].tap()
+        }
+        waitUntil("Find has the typed query") { field.value as? String == query }
         shot("multiline-find-arrival", wholeScreen: true)
         let passage = waitFor("find.passage")
-        let keyboard = waitFor(app.keyboards.firstMatch)
-        let controls = waitFor("find.field").frame.union(waitFor("find.done").frame)
+        let controls = field.frame.union(waitFor("find.done").frame)
         waitUntil("the late match is visible above the keyboard") {
             let frame = passage.frame
             return passage.isHittable && frame.minY >= self.element("conversation.heading").frame.maxY

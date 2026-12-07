@@ -174,6 +174,19 @@ private func shape(_ blocks: [TranscriptBlock]) -> [String] {
         #expect(text[second].runs.first?.link?.host == "example.com")
     }
 
+    @Test func sentMarkdownMatchesKeepTheirVisibleOccurrences() throws {
+        let source = "👩🏽‍💻 [Ledger](https://example.com/ledger) then ledger.\n\nRead the continuation."
+        let text = MarkdownLinks.inline(source, tracksSource: true)
+        let matches = TranscriptMatch.occurrences(of: "ledger", in: source, block: "message")
+        try #require(matches.count == 3)
+        let link = try #require(matches[0].inlineRange(in: text, markdownSource: source))
+        #expect(text[link].runs.first?.link?.host == "example.com")
+        #expect(matches[1].inlineRange(in: text, markdownSource: source) == nil)
+        let plain = try #require(matches[2].inlineRange(in: text, markdownSource: source))
+        #expect(link.upperBound < plain.lowerBound)
+        #expect(text[plain].runs.first?.link == nil)
+    }
+
     @Test func aFoldedNoticesCommentaryAndCanonicalToolChangesKeepTheirOwnSearchTargets() async throws {
         let notice = makeItem("quiet", "systemMessage", text: "Yield") {
             $0.eventKind = .quietYield
