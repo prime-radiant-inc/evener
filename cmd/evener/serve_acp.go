@@ -2,8 +2,6 @@ package main
 
 import (
 	"context"
-	"crypto/rand"
-	"encoding/hex"
 	"errors"
 	"flag"
 	"fmt"
@@ -24,6 +22,7 @@ import (
 	"primeradiant.com/evener/internal/acpbridge"
 	"primeradiant.com/evener/internal/acpclient"
 	"primeradiant.com/evener/internal/acpprofile"
+	"primeradiant.com/evener/internal/reviewmcp"
 	"primeradiant.com/evener/server"
 )
 
@@ -44,13 +43,12 @@ func validateACPLaunch(fs *flag.FlagSet) error {
 	return err
 }
 
-// acpMCPGrantEnv carries the unguessable grant minted for one ACP binding.
-const acpMCPGrantEnv = "EVENER_MCP_GRANT"
-
 // evenerMCPServers returns the single stdio MCP descriptor that lets an
-// opted-in ACP harness launch this Evener executable. The grant is minted
-// fresh for the binding and is not derived from any persisted secret.
-func evenerMCPServers() ([]acp.McpServer, error) {
+// opted-in ACP harness launch this Evener executable. The helper receives the
+// address of the worker's private service and the grant for this one live
+// binding; the grant is minted fresh for the binding and is not derived from
+// any persisted secret.
+func evenerMCPServers(service *acpMCPService) ([]acp.McpServer, error) {
 	exe, err := os.Executable()
 	if err != nil {
 		return nil, err
@@ -59,14 +57,14 @@ func evenerMCPServers() ([]acp.McpServer, error) {
 	if err != nil {
 		return nil, err
 	}
-	var raw [32]byte
-	if _, err := rand.Read(raw[:]); err != nil {
-		return nil, err
-	}
 	return []acp.McpServer{{Stdio: &acp.McpServerStdio{
 		Name:    "evener",
 		Command: exe,
-		Env:     []acp.EnvVariable{{Name: acpMCPGrantEnv, Value: hex.EncodeToString(raw[:])}},
+		Args:    []string{"acp-mcp-helper"},
+		Env: []acp.EnvVariable{
+			{Name: reviewmcp.AddrEnv, Value: service.addr},
+			{Name: reviewmcp.GrantEnv, Value: service.grant},
+		},
 	}}}, nil
 }
 
@@ -83,6 +81,9 @@ func serveACP(ctx context.Context, cancel context.CancelFunc, deps serveDeps, pr
 		}
 	}
 	w := &acpWorker{ctx: ctx, id: id, stateDir: stateDir, profile: profileID}
+	// The private MCP service lives exactly as long as this worker's session.
+	var surfaces *acpMCPService
+	defer func() { surfaces.Close() }()
 	defer func() {
 		if w.store != nil {
 			result = errors.Join(result, w.store.Close())
@@ -118,7 +119,11 @@ func serveACP(ctx context.Context, cancel context.CancelFunc, deps serveDeps, pr
 				return nil, err
 			}
 			if profileID != "pi" && meta.MCPToolsEnabled {
-				servers, err = evenerMCPServers()
+				surfaces, err = startACPMCPService(ctx, deps.listen)
+				if err != nil {
+					return nil, err
+				}
+				servers, err = evenerMCPServers(surfaces)
 				if err != nil {
 					return nil, err
 				}
@@ -126,7 +131,11 @@ func serveACP(ctx context.Context, cancel context.CancelFunc, deps serveDeps, pr
 		} else if profile.MCPToolsEnabled() && profileID != "pi" {
 			// Pi stores the opt-in but does not forward session servers on this pin.
 			optedIn = true
-			servers, err = evenerMCPServers()
+			surfaces, err = startACPMCPService(ctx, deps.listen)
+			if err != nil {
+				return nil, err
+			}
+			servers, err = evenerMCPServers(surfaces)
 			if err != nil {
 				return nil, err
 			}
@@ -141,7 +150,14 @@ func serveACP(ctx context.Context, cancel context.CancelFunc, deps serveDeps, pr
 		cmd := profile.NewCommand(ctx, cwd)
 		startup, stop := context.WithTimeout(ctx, 45*time.Second)
 		defer stop()
-		return acpclient.Open(startup, cmd, cwd, vendorID, servers, w)
+		session, err := acpclient.Open(startup, cmd, cwd, vendorID, servers, w)
+		if err == nil {
+			// The binding exists only once the vendor accepted session/new (or
+			// its supported resume); until then every tool call is a binding
+			// refusal.
+			surfaces.markCommitted()
+		}
+		return session, err
 	}
 	child, openErr := open()
 	if openErr != nil && resume == "" {

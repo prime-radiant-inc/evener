@@ -462,25 +462,27 @@ func dispatchCLICommand(args []string, stdin io.Reader, stdout, stderr io.Writer
 			}
 			return nil
 		},
-		models:    runModels,
-		providers: runProviders,
-		copilot:   runGitHubCopilot,
+		models:       runModels,
+		providers:    runProviders,
+		copilot:      runGitHubCopilot,
+		acpMCPHelper: runACPMCPHelper,
 	})
 }
 
 type cliCommandRunners struct {
-	serve       func([]string) error
-	launchCheck func([]string, io.Reader, io.Writer, io.Writer) error
-	openAI      func([]string, io.Reader, io.Writer, io.Writer) error
-	copilot     func([]string, io.Reader, io.Writer, io.Writer) error
-	upgrade     func([]string, io.Reader, io.Writer, io.Writer) error
-	install     func([]string, io.Reader, io.Writer, io.Writer) error
-	plugin      func([]string, io.Reader, io.Writer, io.Writer) error
-	hub         func([]string, io.Reader, io.Writer, io.Writer) error
-	doctor      func([]string, io.Reader, io.Writer, io.Writer) error
-	migrate     func([]string, io.Reader, io.Writer, io.Writer) error
-	models      func([]string, io.Reader, io.Writer, io.Writer) error
-	providers   func([]string, io.Reader, io.Writer, io.Writer) error
+	serve        func([]string) error
+	launchCheck  func([]string, io.Reader, io.Writer, io.Writer) error
+	openAI       func([]string, io.Reader, io.Writer, io.Writer) error
+	copilot      func([]string, io.Reader, io.Writer, io.Writer) error
+	upgrade      func([]string, io.Reader, io.Writer, io.Writer) error
+	install      func([]string, io.Reader, io.Writer, io.Writer) error
+	plugin       func([]string, io.Reader, io.Writer, io.Writer) error
+	hub          func([]string, io.Reader, io.Writer, io.Writer) error
+	doctor       func([]string, io.Reader, io.Writer, io.Writer) error
+	migrate      func([]string, io.Reader, io.Writer, io.Writer) error
+	models       func([]string, io.Reader, io.Writer, io.Writer) error
+	providers    func([]string, io.Reader, io.Writer, io.Writer) error
+	acpMCPHelper func([]string, io.Reader, io.Writer, io.Writer) error
 }
 
 func dispatchCLICommandWith(args []string, stdin io.Reader, stdout, stderr io.Writer, runners cliCommandRunners) (bool, string, error) {
@@ -513,6 +515,8 @@ func dispatchCLICommandWith(args []string, stdin io.Reader, stdout, stderr io.Wr
 		return true, "evener models", runners.models(args[1:], stdin, stdout, stderr)
 	case "providers":
 		return true, "evener providers", runners.providers(args[1:], stdin, stdout, stderr)
+	case "acp-mcp-helper":
+		return true, "evener acp-mcp-helper", runners.acpMCPHelper(args[1:], stdin, stdout, stderr)
 	default:
 		return false, "", nil
 	}
