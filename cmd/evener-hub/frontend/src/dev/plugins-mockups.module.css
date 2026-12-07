@@ -224,3 +224,29 @@
   gap: var(--space-1);
   padding-inline-start: var(--space-5);
 }
+
+/* The marketplace sheet frames (2026-12-07 proposal): the real sheet's
+   wide geometry - 48rem plus its gutters - sized to content for the static
+   stand-in, and the stacked static pair, where the plugin sheet overlaps the
+   marketplace sheet's trailing corner to suggest the live overlay stacking. */
+.sheetFrameWide {
+  composes: sheetFrame;
+  width: min(50rem, 100%);
+}
+
+.staticSheetWide {
+  width: 100%;
+  max-width: min(50rem, 100%);
+}
+
+.stackWrap {
+  position: relative;
+}
+
+.stackTop {
+  position: absolute;
+  top: var(--space-5);
+  right: var(--space-3);
+  width: min(26rem, 92%);
+  z-index: var(--z-raised);
+}

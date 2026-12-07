@@ -14,10 +14,14 @@
 // illustrative - that read does not exist yet (open question 2).
 
 import type { PluginEntry } from "@evener/appwire-client";
-import { type ReactElement, type ReactNode, useState } from "react";
+import { type ReactElement, type ReactNode, useId, useState } from "react";
 import { CatalogPluginRow as SharedCatalogPluginRow } from "../panes/plugins/PluginRow";
 import { countsSummary as pluginCountsSummary } from "../panes/plugins/pluginCounts";
 import { pluginStatusChips } from "../panes/plugins/pluginStatusChips";
+import {
+  MARKETPLACE_SOURCE_OPTIONS,
+  type MarketplaceSourceKind,
+} from "../panes/settings/sections/marketplacesPlugins/marketplaceEdit";
 import mpStyles from "../panes/settings/sections/marketplacesPlugins/marketplacesPlugins.module.css";
 import psStyles from "../panes/spawn/pluginSelection.module.css";
 import {
@@ -28,11 +32,13 @@ import {
   Disclosure,
   EmptyState,
   Eyebrow,
+  FormRow,
   InlineNotice,
   Input,
   ListRow,
   PropertyList,
   type PropertyListRow,
+  RadioGroup,
   SegmentedControl,
   type SegmentedControlOption,
   Sheet,
@@ -1030,7 +1036,303 @@ function SpecSection() {
   );
 }
 
-const SECTIONS = new Set(["today", "rows", "sheets", "launcher", "spec"]);
+// ---------------------------------------------------------------------------
+// Section 6: the restored marketplace sheet (2026-12-07 proposal, option A).
+// Today's inline body beside the proposed sheet, so the container is the
+// only difference on screen: same catalog, same editor facts, same actions,
+// rendered from the real widgets and the real section styles exactly as the
+// implementation would compose them. Section 5's note said phase 2 was
+// deliberately not mocked; this is that mockup, shaped by the 2026-12-07
+// design doc on branch marketplace-detail-sheet.
+// ---------------------------------------------------------------------------
+
+// The real sosumi-ai marketplace from the screenshot that started this
+// redesign, with a catalog drawn from the fixture plugins (one marked
+// installed, to show the Installed chip inside a catalog).
+const SOSUMI_MARKETPLACE = {
+  name: "sosumi-ai",
+  sourceKind: "github" as MarketplaceSourceKind,
+  repo: "NSHipster/sosumi.ai",
+  sourceLabel: "github: NSHipster/sosumi.ai",
+  ref: "main",
+  installLocation: "/home/jesse/.config/evener/plugins/marketplaces/sosumi-ai",
+  lastUpdated: "12/7/2026, 9:58:00 AM",
+};
+
+const SOSUMI_CATALOG: MockPlugin[] = [ATLASSIAN, { ...DOUBLE_SHOT_LATTE, installed: true }, EPISODIC_MEMORY];
+
+function marketplaceMetaRows(): PropertyListRow[] {
+  return [
+    { label: "Install location", value: SOSUMI_MARKETPLACE.installLocation, mono: true },
+    { label: "Ref", value: SOSUMI_MARKETPLACE.ref, mono: true },
+    { label: "Last updated", value: SOSUMI_MARKETPLACE.lastUpdated, mono: true },
+  ];
+}
+
+function MarketplaceCatalogList() {
+  return (
+    <ul aria-label={`${SOSUMI_MARKETPLACE.name} plugins`} className={mpStyles.treeChildren}>
+      {SOSUMI_CATALOG.map((plugin) => (
+        <li key={plugin.name}>
+          <CatalogPluginRow plugin={plugin} />
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+// Today's shape: the inline body a marketplace row expands under itself - the
+// catalog, the meta table, Refresh and Edit, the loud full-width danger
+// Remove, and Hide details at the very bottom.
+function MarketplaceTodayList() {
+  return (
+    <ul aria-label="Marketplaces today" className={mpStyles.list}>
+      <li>
+        <ListRow
+          label="primeradiant"
+          chips={<Chip>url</Chip>}
+          meta="https://github.com/prime-radiant-inc/cc-plugin-primeradiant-ops"
+          onSelect={() => {}}
+        />
+      </li>
+      <li>
+        <ListRow
+          label="simplify-code-dev"
+          chips={<Chip>directory</Chip>}
+          meta="/home/jesse/git/simplify-code"
+          onSelect={() => {}}
+        />
+      </li>
+      <li>
+        <ListRow
+          label="sosumi-ai"
+          chips={<Chip>github</Chip>}
+          meta={SOSUMI_MARKETPLACE.sourceLabel}
+          aria-expanded
+          onSelect={() => {}}
+        />
+        <div className={mpStyles.marketplaceBody}>
+          <MarketplaceCatalogList />
+          <div className={mpStyles.metaList}>
+            <PropertyList rows={marketplaceMetaRows()} />
+          </div>
+          <div className={mpStyles.sheetActions}>
+            <Button variant="quiet" onClick={() => {}}>
+              Refresh
+            </Button>
+            <Button variant="quiet" onClick={() => {}}>
+              Edit
+            </Button>
+          </div>
+          <hr className={mpStyles.sheetDivider} />
+          <div className={mpStyles.sheetActions}>
+            <Button variant="danger" onClick={() => {}}>
+              Remove
+            </Button>
+            <Button variant="link" size="xs" type="button" onClick={() => {}}>
+              Hide details
+            </Button>
+          </div>
+        </div>
+      </li>
+      <li>
+        <ListRow
+          label="superpowers-marketplace"
+          chips={<Chip>github</Chip>}
+          meta="github: obra/superpowers-marketplace"
+          onSelect={() => {}}
+        />
+      </li>
+      <li>
+        <ListRow
+          label="toolsmith"
+          chips={<Chip>github</Chip>}
+          meta="github: prime-radiant-inc/toolsmith"
+          onSelect={() => {}}
+        />
+      </li>
+    </ul>
+  );
+}
+
+// The proposed sheet's body: the unified screen in the sheet container.
+// Catalog first (opening a marketplace is usually about its plugins), then
+// the prefilled editor - the sheet is the editor, so there is no Edit toggle,
+// and the git ref stays unexposed: Ref is a read-only meta row, and a source
+// change drops the pins exactly as today. Then the meta table, Refresh in the
+// actions row, and the quiet Remove under the divider behind its confirm
+// dialog.
+function MarketplaceSheetBody() {
+  const ids = useId();
+  return (
+    <>
+      <MarketplaceCatalogList />
+      <div className={mpStyles.sheetForm}>
+        <FormRow label="Name" htmlFor={`${ids}-name`}>
+          <Input id={`${ids}-name`} value={SOSUMI_MARKETPLACE.name} onChange={() => {}} />
+        </FormRow>
+        <RadioGroup
+          label="Source"
+          value={SOSUMI_MARKETPLACE.sourceKind}
+          onChange={() => {}}
+          options={MARKETPLACE_SOURCE_OPTIONS}
+        />
+        <FormRow label="owner/repo" htmlFor={`${ids}-repo`}>
+          <Input id={`${ids}-repo`} value={SOSUMI_MARKETPLACE.repo} onChange={() => {}} />
+        </FormRow>
+      </div>
+      <div className={mpStyles.metaList}>
+        <PropertyList rows={marketplaceMetaRows()} />
+      </div>
+      <div className={mpStyles.sheetActions}>
+        <Button variant="quiet" onClick={() => {}}>
+          Refresh
+        </Button>
+      </div>
+      <hr className={mpStyles.sheetDivider} />
+      <div className={mpStyles.sheetActions}>
+        <Button variant="danger" onClick={() => {}}>
+          Remove
+        </Button>
+      </div>
+    </>
+  );
+}
+
+// The static stand-in for the wide marketplace sheet, composed from the same
+// dialog and sheet classes minus the fixed-position geometry (the same trick
+// as StaticSheet), so a capture shows the body exactly as it would look.
+// The footer carries the dirty-gated Save: clean means disabled.
+function StaticMarketplaceSheet() {
+  return (
+    <div className={styles.staticWrap}>
+      <div className={`${dialogStyles.panel} ${sheetStyles.wide} ${styles.staticSheetWide}`}>
+        <header className={dialogStyles.header}>
+          <h2 className={dialogStyles.title}>{SOSUMI_MARKETPLACE.name}</h2>
+        </header>
+        <div className={dialogStyles.body}>
+          <MarketplaceSheetBody />
+        </div>
+        <div className={dialogStyles.footer}>
+          <Button variant="primary" disabled onClick={() => {}}>
+            Save
+          </Button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+// The live wide marketplace sheet, pinned open so the real Sheet widget can
+// be interacted with (scrim, slide-in, Escape). When stacked, the plugin
+// sheet opens over it in DOM order, the same OverlayPanel stacking the
+// credentials sheet already gives its confirm dialog: Escape unwinds one
+// level at a time and focus traps and restores down the stack.
+function LiveMarketplaceSheets({ stacked }: { stacked: boolean }) {
+  const [open, setOpen] = useState(true);
+  const [pluginOpen, setPluginOpen] = useState(stacked);
+  return (
+    <div className={styles.sheetFrameWide}>
+      {(!open || (stacked && !pluginOpen)) && (
+        <div className={styles.reopen}>
+          <Button
+            variant="quiet"
+            size="sm"
+            onClick={() => {
+              setOpen(true);
+              setPluginOpen(stacked);
+            }}
+          >
+            Reopen sheet{stacked ? "s" : ""}
+          </Button>
+        </div>
+      )}
+      <Sheet
+        open={open}
+        onClose={() => {
+          setOpen(false);
+          setPluginOpen(false);
+        }}
+        title={SOSUMI_MARKETPLACE.name}
+        side="right"
+        size="wide"
+        footer={
+          <Button variant="primary" disabled onClick={() => {}}>
+            Save
+          </Button>
+        }
+      >
+        <MarketplaceSheetBody />
+      </Sheet>
+      {stacked && (
+        <Sheet
+          open={pluginOpen}
+          onClose={() => setPluginOpen(false)}
+          title={ATLASSIAN.name}
+          side="right"
+          footer={detailFooter(ATLASSIAN, "catalog")}
+        >
+          <DetailBody plugin={ATLASSIAN} mode="catalog" />
+        </Sheet>
+      )}
+    </div>
+  );
+}
+
+function MarketplaceSection({ live }: { live: boolean }) {
+  return (
+    <section id="marketplace" className={styles.section}>
+      <h2 className={styles.sectionTitle}>6 · The restored marketplace sheet</h2>
+      <p className={styles.sectionNote}>
+        The container change picked on 2026-12-07 for the clunky desktop marketplaces screen: today&apos;s inline body
+        beside the proposed sheet, rendered from the real widgets and the real section styles. Everything the unified
+        screen carries today moves into the sheet: the catalog to install from, the prefilled editor (the sheet is the
+        editor - no Edit toggle, and the git ref stays unexposed: Ref is a read-only meta row), the meta table, Refresh,
+        and the quiet Remove behind its existing confirm dialog. Save is dirty-gated, so a clean sheet shows it
+        disabled. The list under the scrim stays put, and a catalog row opens the plugin sheet stacked over the
+        marketplace sheet.
+      </p>
+      <div className={styles.frameGrid}>
+        <div className={styles.frameCell}>
+          <p className={styles.frameLabel}>Today - the inline body in the 44rem column</p>
+          <MarketplaceTodayList />
+          <p className={styles.frameNote}>
+            The shape from the screenshot that started the redesign: the expanded body pushes superpowers-marketplace
+            and toolsmith down the scroll, the full-width danger Remove is the loudest control on the page, and Hide
+            details sits under the whole catalog.
+          </p>
+        </div>
+        <div className={styles.frameCell}>
+          <p className={styles.frameLabel}>Proposed - the MarketplaceSheet (side=right, wide)</p>
+          {live ? <LiveMarketplaceSheets stacked={false} /> : <StaticMarketplaceSheet />}
+          <p className={styles.frameNote}>
+            Rows are single tappable targets; the sheet carries the whole unified screen. Escape, the scrim, and Close
+            dismiss it and restore focus to the opener row, and switching settings segments closes it.
+          </p>
+        </div>
+        <div className={styles.frameCell}>
+          <p className={styles.frameLabel}>Proposed - a catalog row opens the plugin sheet, stacked</p>
+          {live ? (
+            <LiveMarketplaceSheets stacked />
+          ) : (
+            <div className={styles.stackWrap}>
+              <StaticMarketplaceSheet />
+              <div className={styles.stackTop}>
+                <StaticSheet plugin={ATLASSIAN} mode="catalog" />
+              </div>
+            </div>
+          )}
+          <p className={styles.frameNote}>
+            OverlayPanel stacking: each sheet traps and restores focus down the stack, and Escape unwinds one level at a
+            time. The install confirm stays one flow shared by the row&apos;s Install and the sheet&apos;s Install.
+          </p>
+        </div>
+      </div>
+    </section>
+  );
+}
+
+const SECTIONS = new Set(["today", "rows", "sheets", "launcher", "spec", "marketplace"]);
 
 export default function PluginsMockups() {
   const [liveSheets, setLiveSheets] = useState(false);
@@ -1060,6 +1362,7 @@ export default function PluginsMockups() {
           <SheetSection live={liveSheets} />
           <LauncherSection />
           <SpecSection />
+          <MarketplaceSection live={liveSheets} />
         </>
       )}
       {sectionParam === "today" && <TodaySection />}
@@ -1067,6 +1370,7 @@ export default function PluginsMockups() {
       {sectionParam === "sheets" && <SheetSection live={liveSheets} />}
       {sectionParam === "launcher" && <LauncherSection />}
       {sectionParam === "spec" && <SpecSection />}
+      {sectionParam === "marketplace" && <MarketplaceSection live={liveSheets} />}
     </div>
   );
 }

@@ -168,9 +168,12 @@ marketplace name, `open` keyed on the page's `selectedMarketplace`,
    InlineNotice actions. There is no Edit toggle: the sheet is the editor.
 3. **Meta table.** The PropertyList idiom: install location, Ref or
    Pinned to, last updated; mono values, truncating with ellipsis.
-4. **Footer.** Save (primary, dirty-gated, disabled while its RPC or the
-   page read is busy) and Refresh (quiet, disabled while in flight).
-5. **Danger zone.** Remove as a quiet danger Button behind its existing
+4. **Footer.** Save only (primary, dirty-gated, disabled while its RPC
+   or the page read is busy), following the credentials InstanceSheet's
+   shape.
+5. **Actions and danger zone.** Refresh (quiet, disabled while in
+   flight) in the body's action row after the meta table; under the
+   divider, Remove as a quiet danger Button behind its existing
    ConfirmDialog, nested over the sheet per §10's overlay stacking.
 
 The sheet reads its entry from the store by name (not a prop snapshot),
