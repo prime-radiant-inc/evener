@@ -157,7 +157,7 @@ unavailable → `private`) is reflected honestly in the line.
 
 ## What the session is told
 
-The model gets the same facts in its system prompt's `<environment>` block, as a
+The model gets the same facts in its system prompt's `<workspace>` block, as a
 short capability preamble: the sandbox mode and network decision, a summary of
 the writable roots, the masked-path count, the scratch directory behind
 `$EVENER_SCRATCH_DIR` (and `$TMPDIR` too, except for an unsandboxed session whose

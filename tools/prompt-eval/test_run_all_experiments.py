@@ -48,20 +48,25 @@ def capture(rae, tmp_path, monkeypatch):
 
 
 @pytest.mark.parametrize("launch", ["", "<launch-context>\nprivate\n<environment>\n</launch-context>\n"])
-def test_capture_keeps_only_built_in_sections(capture, launch):
+@pytest.mark.parametrize("state", [
+    "<environment>\nstate",
+    "<environment>\nstate\n</environment>\n<launch-context>\n",
+])
+def test_capture_keeps_only_built_in_sections(capture, launch, state):
     opening = "opening\n\n"
     rules = "rules mention <environment> inline\n\n"
-    assert capture(opening + launch + rules + "<environment>\nstate") == opening + rules
+    assert capture(opening + launch + rules + state) == opening + rules
 
 
 @pytest.mark.parametrize("launch", [
     "<launch-context>\nprivate\n",
     "</launch-context>\n",
     "<launch-context>\n</launch-context>\n<environment>\nprivate\n</launch-context>\n",
+    "<launch-context>\n</launch-context>\n<environment>\nprivate\n</environment>\n</launch-context>\n",
 ])
 def test_capture_rejects_ambiguous_launch_boundaries(capture, launch):
     with pytest.raises(SystemExit) as exc:
-        capture("opening\n" + launch + "rules\n<environment>\nstate")
+        capture("opening\n" + launch + "rules\n<environment>\nstate\n</environment>\n")
     assert exc.value.code == 1
 
 

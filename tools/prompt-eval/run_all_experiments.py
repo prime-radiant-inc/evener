@@ -610,6 +610,10 @@ def build_workspace(task: str, dest: Path) -> None:
 def extract_doctrine(prompt: str) -> str:
     """Keep built-in guidance on either side of the optional launch context."""
     lines = prompt.split("\n")
+    # The launch context ends before the real environment block. Project text
+    # may contain a look-alike closing line, so only discard past the last one.
+    last_close = max((i for i, line in enumerate(lines) if line == "</environment>"), default=len(lines))
+    del lines[last_close:]
     delimiters = ["<launch-context>", "</launch-context>"]
     markers = [i for i, line in enumerate(lines) if line in delimiters]
     if markers:
