@@ -276,3 +276,66 @@ test("reloads page 0 when latestRunId advances while expanded, and on next expan
   await screen.findByRole("listitem", { name: "run_fresh_2" });
   expect(callsTo(client, "evener/hub/schedule/runs")).toBe(3);
 });
+
+test("collapsing mid-flight and advancing latestRunId cancels the stale fetch so re-expanding refetches", async () => {
+  const settlements = gateSettlements(client, "evener/hub/schedule/runs");
+
+  const { rerender } = render(<Harness latestRunId={undefined} />);
+  const user = userEvent.setup();
+  const trigger = screen.getByLabelText("Run history for Morning PR review");
+
+  await user.click(trigger);
+  await waitFor(() => expect(settlements).toHaveLength(1));
+
+  // Collapse while page 0 is still in flight, then advance latestRunId.
+  await user.click(trigger);
+  rerender(<Harness latestRunId="run_new_2" />);
+
+  // Late stale settlement must not latch loadedRef with stale runs.
+  act(() => {
+    settlements[0]?.resolve({ runs: [makeRun({ runId: "run_stale_1" })] } satisfies ScheduleRunsResponse);
+  });
+  await Promise.resolve();
+
+  // Re-expanding must issue a fresh page-0 request.
+  await user.click(trigger);
+  await waitFor(() => expect(settlements).toHaveLength(2));
+  act(() => {
+    settlements[1]?.resolve({ runs: [makeRun({ runId: "run_new_2" })] } satisfies ScheduleRunsResponse);
+  });
+
+  await screen.findByRole("listitem", { name: "run_new_2" });
+  expect(screen.queryByRole("listitem", { name: "run_stale_1" })).toBeNull();
+});
+
+test("retrying a failed auto-reload replaces page 0 in newest-first order instead of appending", async () => {
+  const settlements = gateSettlements(client, "evener/hub/schedule/runs");
+
+  const { rerender } = render(<Harness latestRunId="run_1" />);
+  const user = userEvent.setup();
+  await user.click(screen.getByLabelText("Run history for Morning PR review"));
+  await waitFor(() => expect(settlements).toHaveLength(1));
+  act(() => {
+    settlements[0]?.resolve({ runs: [makeRun({ runId: "run_1" })] } satisfies ScheduleRunsResponse);
+  });
+  await screen.findByRole("listitem", { name: "run_1" });
+
+  // Advance latestRunId while open; auto-reload fails while run_1 stays rendered.
+  rerender(<Harness latestRunId="run_2" />);
+  await waitFor(() => expect(settlements).toHaveLength(2));
+  act(() => {
+    settlements[1]?.reject(new Error("temporary runs outage"));
+  });
+
+  const alert = await screen.findByRole("alert");
+  await user.click(within(alert).getByRole("button"));
+  await waitFor(() => expect(settlements).toHaveLength(3));
+
+  act(() => {
+    settlements[2]?.resolve({
+      runs: [makeRun({ runId: "run_2" }), makeRun({ runId: "run_1" })],
+    } satisfies ScheduleRunsResponse);
+  });
+  await screen.findByRole("listitem", { name: "run_2" });
+  expect(screen.getAllByRole("listitem").map((el) => el.getAttribute("aria-label"))).toEqual(["run_2", "run_1"]);
+});

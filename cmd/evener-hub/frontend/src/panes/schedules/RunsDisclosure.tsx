@@ -94,13 +94,13 @@ export function RunsDisclosure({ jobId, jobName, latestRunId, now, onLoadRuns }:
     if (lastSeenRunIdRef.current === latestRunId) return;
     lastSeenRunIdRef.current = latestRunId;
     if (!loadedRef.current && !inFlightRef.current) return;
+    generationRef.current += 1;
+    inFlightRef.current = false;
     loadedRef.current = false;
     setHasMore(false);
     setNextOffset(0);
     setLoadingMore(false);
     if (openRef.current) {
-      generationRef.current += 1;
-      inFlightRef.current = false;
       void loadPage(0, false);
     }
   }, [latestRunId, loadPage]);
@@ -196,7 +196,11 @@ export function RunsDisclosure({ jobId, jobName, latestRunId, now, onLoadRuns }:
           <InlineNotice
             tone="danger"
             action={
-              <Button variant="secondary" size="sm" onClick={() => void loadPage(nextOffset, true)}>
+              <Button
+                variant="secondary"
+                size="sm"
+                onClick={() => void (status === "error" ? loadPage(0, false) : loadPage(nextOffset, true))}
+              >
                 Retry
               </Button>
             }
