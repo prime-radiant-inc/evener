@@ -342,7 +342,7 @@ func (s *WebServer) remoteProjectHosts(ctx context.Context, project identifier.P
 	for host := range seen {
 		hosts = append(hosts, host)
 	}
-	sort.Strings(hosts)
+	slices.Sort(hosts)
 	return hosts
 }
 

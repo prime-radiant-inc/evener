@@ -9,7 +9,7 @@ import (
 	"io"
 	"maps"
 	"net/http"
-	"sort"
+	"slices"
 	"strconv"
 	"strings"
 	"text/tabwriter"
@@ -90,7 +90,7 @@ func runModelsList(args []string, stdout, stderr io.Writer) error {
 				names = append(names, inst.Name)
 			}
 		}
-		sort.Strings(names)
+		slices.Sort(names)
 	default:
 		for _, inst := range ranked {
 			names = append(names, inst.Name)
@@ -279,7 +279,7 @@ func runModelsInspect(args []string, stdout, stderr io.Writer) error {
 			pruned = append(pruned, k)
 		}
 	}
-	sort.Strings(pruned)
+	slices.Sort(pruned)
 	// A literal Authorization or x-api-key in `headers` is a credential
 	// wherever providers.toml wrote it, so the record and the request
 	// skeleton both carry it masked. So is the userinfo an endpoint URL may

@@ -5,7 +5,7 @@ import (
 	"encoding/hex"
 	"fmt"
 	"io/fs"
-	"sort"
+	"slices"
 )
 
 // frontendDistHash computes a deterministic SHA256 hash of the entire
@@ -31,7 +31,7 @@ func frontendDistHash(distFS fs.FS) (string, error) {
 	}
 
 	// Sort paths to ensure deterministic ordering.
-	sort.Strings(paths)
+	slices.Sort(paths)
 
 	// Hash each file's path and content in order.
 	for _, path := range paths {

@@ -5,7 +5,6 @@ import (
 	"path/filepath"
 	"reflect"
 	"slices"
-	"sort"
 	"strings"
 	"time"
 
@@ -584,7 +583,7 @@ func selectNavigationProjects(candidates map[string]map[string]identifier.Projec
 		for key := range byKey {
 			keys = append(keys, key)
 		}
-		sort.Strings(keys)
+		slices.Sort(keys)
 		for _, key := range keys {
 			identities[path] = append(identities[path], byKey[key])
 		}
@@ -775,7 +774,7 @@ func (s *WebServer) refreshRemoteThreadSnapshot(ctx context.Context) remoteThrea
 		for id := range incompleteIDs {
 			invalid = append(invalid, id)
 		}
-		sort.Strings(invalid)
+		slices.Sort(invalid)
 		sources[source.ID()] = hubcore.RemoteSourceSnapshot{
 			Threads:       append([]appwire.Thread(nil), normalized...),
 			Complete:      listComplete,

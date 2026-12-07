@@ -3,7 +3,7 @@ package hubcore
 import (
 	"fmt"
 	"os"
-	"sort"
+	"slices"
 	"strings"
 	"testing"
 
@@ -187,7 +187,7 @@ func walkTree(t *testing.T, fs afero.Fs) string {
 	if err != nil {
 		t.Fatalf("walk: %v", err)
 	}
-	sort.Strings(lines)
+	slices.Sort(lines)
 	return strings.Join(lines, "\n")
 }
 

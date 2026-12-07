@@ -14,6 +14,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"slices"
 	"sort"
 	"strings"
 	"unicode"
@@ -60,7 +61,7 @@ func covstmtRun(args []string, stdout, stderr io.Writer) int {
 			}
 		})
 		if len(stray) > 0 {
-			sort.Strings(stray)
+			slices.Sort(stray)
 			_, _ = fmt.Fprintf(stderr, "evener-dev dev covstmt: --gaps is required for %s\n", strings.Join(stray, ", "))
 			fs.Usage()
 			return 2

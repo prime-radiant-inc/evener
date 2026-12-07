@@ -785,7 +785,7 @@ func custodyOwnershipFrom(state snapshot) ([]custodyOwnership, error) {
 	for host := range names {
 		hosts = append(hosts, host)
 	}
-	sort.Strings(hosts)
+	slices.Sort(hosts)
 	ownership := make([]custodyOwnership, 0, len(hosts))
 	for _, host := range hosts {
 		pair := names[host]

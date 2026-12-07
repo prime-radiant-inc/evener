@@ -19,7 +19,6 @@ import (
 	"reflect"
 	"regexp"
 	"slices"
-	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -1804,7 +1803,7 @@ func effectiveAccessIdentity(key []byte, r *registry.Registry, name string, auth
 		for header := range authored.CredentialHeaders {
 			keys = append(keys, header)
 		}
-		sort.Strings(keys)
+		slices.Sort(keys)
 		b.WriteString("\x00credentialHeaders")
 		for _, header := range keys {
 			b.WriteByte(0)

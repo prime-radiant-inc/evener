@@ -590,7 +590,7 @@ func navigationMergeProjectSources(first, next []string) []string {
 			out = append(out, source)
 		}
 	}
-	sort.Strings(out)
+	slices.Sort(out)
 	return out
 }
 

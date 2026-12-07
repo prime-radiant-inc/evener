@@ -13,7 +13,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
-	"sort"
+	"slices"
 	"strings"
 	"time"
 
@@ -211,7 +211,7 @@ func discoverTranscripts(root string) ([]string, error) {
 	if err != nil {
 		return nil, fmt.Errorf("discover transcripts below %s: %w", root, err)
 	}
-	sort.Strings(paths)
+	slices.Sort(paths)
 	return paths, nil
 }
 

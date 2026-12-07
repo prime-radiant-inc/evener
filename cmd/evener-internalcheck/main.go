@@ -26,7 +26,6 @@ import (
 	"go/types"
 	"io"
 	"slices"
-	"sort"
 	"strings"
 
 	"golang.org/x/tools/go/packages"
@@ -131,7 +130,7 @@ func findLeaks() ([]string, error) {
 	for v := range violations {
 		out = append(out, v)
 	}
-	sort.Strings(out)
+	slices.Sort(out)
 	return out, nil
 }
 

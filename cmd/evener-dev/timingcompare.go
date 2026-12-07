@@ -17,7 +17,7 @@ import (
 	"io"
 	"math"
 	"os"
-	"sort"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -474,7 +474,7 @@ func runnerSlowdown(measured, budgets map[string]float64, staleUnits bool) float
 	if len(ratios) < timingSlowdownMinPackages {
 		return 1
 	}
-	sort.Float64s(ratios)
+	slices.Sort(ratios)
 	mid := len(ratios) / 2
 	var median float64
 	if len(ratios)%2 == 1 {
@@ -526,7 +526,7 @@ func blessedBudget(recorded *jsonObject, measured map[string]float64, full bool)
 			added = append(added, pkg)
 		}
 	}
-	sort.Strings(added)
+	slices.Sort(added)
 	order = append(order, added...)
 
 	out := newJSONObject()
@@ -573,7 +573,7 @@ func sortedKeys[V any](m map[string]V) []string {
 	for k := range m {
 		keys = append(keys, k)
 	}
-	sort.Strings(keys)
+	slices.Sort(keys)
 	return keys
 }
 

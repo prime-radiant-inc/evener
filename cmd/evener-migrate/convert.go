@@ -7,7 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
-	"sort"
+	"slices"
 	"strings"
 
 	"github.com/BurntSushi/toml"
@@ -92,7 +92,7 @@ func convertProvidersConfig(src []byte) ([]byte, []string, error) {
 	for name := range old.Instances {
 		names = append(names, name)
 	}
-	sort.Strings(names)
+	slices.Sort(names)
 
 	defaultName := old.Default
 	if defaultName == "" && len(names) > 0 {
@@ -199,7 +199,7 @@ func writeStringTable(b *strings.Builder, provider, key string, m map[string]str
 	for k := range m {
 		keys = append(keys, k)
 	}
-	sort.Strings(keys)
+	slices.Sort(keys)
 	for _, k := range keys {
 		fmt.Fprintf(b, "%q = %q\n", k, m[k])
 	}

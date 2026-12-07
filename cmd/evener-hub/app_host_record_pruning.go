@@ -13,6 +13,7 @@ import (
 	"fmt"
 	"maps"
 	"reflect"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -1041,7 +1042,7 @@ func (m *hubHostManager) enforceTombstoneCaps(records hostTOMLRecords, change ho
 		}
 		blocking = append(blocking, name)
 	}
-	sort.Strings(blocking)
+	slices.Sort(blocking)
 	return &hostTombstoneCapacityError{bound: bound, blockingNames: blocking}
 }
 

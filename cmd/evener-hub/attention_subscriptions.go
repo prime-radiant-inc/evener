@@ -2,7 +2,7 @@ package hub
 
 import (
 	"maps"
-	"sort"
+	"slices"
 	"sync"
 
 	"primeradiant.com/evener/appwire"
@@ -89,7 +89,7 @@ func sortedRosterIDs(entries map[string]appwire.AttentionEntry) []string {
 	for id := range entries {
 		ids = append(ids, id)
 	}
-	sort.Strings(ids)
+	slices.Sort(ids)
 	return ids
 }
 
