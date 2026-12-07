@@ -5,6 +5,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"strings"
 	"sync"
 	"syscall"
 	"time"
@@ -48,8 +49,18 @@ type commandRuntimeFactory interface {
 
 type systemCommandRuntimeFactory struct{}
 
+// shellStdinThresholdBytes switches POSIX shell scripts approaching Linux's
+// 128 KiB MAX_ARG_STRLEN limit from `bash -o pipefail -c <script>` to
+// `bash -o pipefail -s` fed on stdin (when the caller supplied no stdin),
+// preventing fork/exec E2BIG errors on large inline scripts.
+const shellStdinThresholdBytes = 120 << 10
+
 func (systemCommandRuntimeFactory) Shell(command string) commandRuntime {
-	return &systemCommandRuntime{cmd: shellCommand(command)}
+	rt := &systemCommandRuntime{cmd: shellCommand(command)}
+	if runtimeGOOS != "windows" && len(command) >= shellStdinThresholdBytes {
+		rt.oversizedScript = command
+	}
+	return rt
 }
 
 // Argv deliberately builds with plain exec.Command, not exec.CommandContext:
@@ -76,6 +87,7 @@ type systemCommandRuntime struct {
 	// Start execs the wrapper. A failure there is the sandbox's, not the
 	// program's refusal, and it keeps its plain start error.
 	wrapped          bool
+	oversizedScript  string
 	combinedOutput   io.Writer
 	outputReader     *os.File
 	outputDone       chan error
@@ -153,6 +165,12 @@ func (c *systemCommandRuntime) Args() []string { return c.cmd.Args }
 func (c *systemCommandRuntime) Configure(config commandRuntimeConfig) {
 	c.cmd.Dir = config.Dir
 	c.cmd.Stdin = config.Stdin
+	if c.oversizedScript != "" && config.Stdin == nil && len(c.cmd.Args) >= 4 && c.cmd.Args[len(c.cmd.Args)-2] == "-c" {
+		args := append([]string(nil), c.cmd.Args[:len(c.cmd.Args)-2]...)
+		args = append(args, "-s")
+		c.cmd.Args = args
+		c.cmd.Stdin = strings.NewReader(c.oversizedScript)
+	}
 	if config.SysProcAttr != nil {
 		c.cmd.SysProcAttr = config.SysProcAttr
 		c.ownsProcessGroup = false

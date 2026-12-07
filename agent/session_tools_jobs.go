@@ -218,6 +218,32 @@ func decodeDelegateArgs(args map[string]any) (delegateArgs, error) {
 	if resultSchema, ok := args["result_schema"].(map[string]any); ok {
 		a.ResultSchema = resultSchema
 	}
+	if rawTools, exists := args["tools"]; exists && rawTools != nil {
+		switch v := rawTools.(type) {
+		case []string:
+			for _, item := range v {
+				trimmed := strings.TrimSpace(item)
+				if trimmed == "" {
+					return delegateArgs{}, errors.New("invalid_request: tools entries must be non-empty strings")
+				}
+				a.Tools = append(a.Tools, trimmed)
+			}
+		case []any:
+			for _, rawItem := range v {
+				item, ok := rawItem.(string)
+				if !ok {
+					return delegateArgs{}, errors.New("invalid_request: tools entries must be strings")
+				}
+				trimmed := strings.TrimSpace(item)
+				if trimmed == "" {
+					return delegateArgs{}, errors.New("invalid_request: tools entries must be non-empty strings")
+				}
+				a.Tools = append(a.Tools, trimmed)
+			}
+		default:
+			return delegateArgs{}, errors.New("invalid_request: tools must be an array of strings")
+		}
+	}
 	taskList, err := delegateTaskListArg(args)
 	if err != nil {
 		return delegateArgs{}, err

@@ -184,6 +184,9 @@ type Aggregate struct {
 	Trigger            RunTrigger      `json:"trigger,omitempty"`
 	Phase              Phase           `json:"phase"`
 	CurrentRunOpen     bool            `json:"current_run_open"`
+	InlineOnly         bool            `json:"inline_only,omitempty"`
+	OwnerCellID        string          `json:"owner_cell_id,omitempty"`
+	OwnerCallID        string          `json:"owner_call_id,omitempty"`
 	PreparedTerminal   *TerminalPacket `json:"prepared_terminal,omitempty"`
 	Resumable          bool            `json:"resumable"`
 	NotResumableReason string          `json:"not_resumable_reason,omitempty"`
@@ -256,6 +259,9 @@ type PendingDelivery struct {
 	DeliveryID      string         `json:"delivery_id"`
 	Generation      uint64         `json:"generation"`
 	OwnerDelegateID string         `json:"owner_delegate_id,omitempty"`
+	InlineOnly      bool           `json:"inline_only,omitempty"`
+	OwnerCellID     string         `json:"owner_cell_id,omitempty"`
+	OwnerCallID     string         `json:"owner_call_id,omitempty"`
 	Packet          TerminalPacket `json:"packet"`
 }
 

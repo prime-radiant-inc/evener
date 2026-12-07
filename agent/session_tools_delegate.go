@@ -73,13 +73,31 @@ func delegateSendTool(ctx context.Context, s *Session, args map[string]any, maxC
 	if wait > 0 {
 		wait = int(clampJobBlockTimeout(wait).Milliseconds())
 	}
+	// Inline agents.send inside run_code supplies an explicit wait ceiling and
+	// capture slot via context so long-running resumed subagent turns are bounded
+	// by the cell timeout (or explicit opts.timeout_ms) rather than the 60s direct cap,
+	// and can unwrap StructuredResult with exact StructuredResultSource fidelity.
+	var sendSpec *inlineDelegateSendSpec
+	if spec, ok := ctx.Value(ctxInlineDelegateSendSpecKey{}).(*inlineDelegateSendSpec); ok && spec != nil {
+		sendSpec = spec
+		if spec.waitMS > 0 {
+			wait = spec.waitMS
+		}
+	}
 	outcome := (delegateRuntime{owner: s}).send(ctx, target, message, wait)
+	if sendSpec != nil {
+		copied := outcome.result
+		sendSpec.result = &copied
+	}
 	if outcome.result.Err != nil && outcome.result.DelegateID == "" {
 		return nil, outcome.result.Err
 	}
 	if outcome.commit != nil {
 		commits := append(slices.Clone(outcome.earlierCommits), outcome.commit)
-		callID, _ := ctx.Value(ctxToolCallID).(string)
+		callID, _ := ctx.Value(ctxOuterToolCallID).(string)
+		if callID == "" {
+			callID, _ = ctx.Value(ctxToolCallID).(string)
+		}
 		if callID == "" {
 			for _, commit := range commits {
 				_, _ = commit.Complete(false)
@@ -103,6 +121,11 @@ func delegateCreateTool(ctx context.Context, s *Session, args map[string]any, ma
 	decoded, err := decodeDelegateArgs(args)
 	if err != nil {
 		return "", err
+	}
+	if spec, ok := ctx.Value(ctxInlineDelegateSpecKey{}).(*inlineDelegateCreateSpec); ok && spec != nil {
+		if len(decoded.Tools) == 0 && len(spec.tools) > 0 {
+			decoded.Tools = append([]string(nil), spec.tools...)
+		}
 	}
 	result := s.createDelegate(ctx, decoded)
 	if result.Err != nil && result.DelegateID == "" {

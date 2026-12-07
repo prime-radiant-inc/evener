@@ -386,6 +386,50 @@ var defaultPreloadedTools = map[string]bool{
 	"update_goal":     true,
 	"tool_search":     true,
 	"session_control": true,
+	"run_code":        true,
+}
+
+// effectiveToolMode returns the session's active normalized tool mode.
+func (s *Session) effectiveToolMode() string {
+	if s == nil {
+		return ToolModeHybrid
+	}
+	switch strings.ToLower(strings.TrimSpace(s.cfg.ToolMode)) {
+	case ToolModeCodeModeOnly:
+		return ToolModeCodeModeOnly
+	case ToolModeDirect:
+		return ToolModeDirect
+	default:
+		return ToolModeHybrid
+	}
+}
+
+// isCodeModeOnlySurfaceLocked reports whether this session actively serves the
+// code_mode_only direct surface (ToolMode == code_mode_only and run_code is registered).
+func (s *Session) isCodeModeOnlySurfaceLocked() bool {
+	if s == nil || s.reg == nil {
+		return false
+	}
+	return s.effectiveToolMode() == ToolModeCodeModeOnly && s.reg.Get("run_code") != nil
+}
+
+func (s *Session) isCodeModeOnlySurface() bool {
+	if s == nil {
+		return false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.isCodeModeOnlySurfaceLocked()
+}
+
+func (s *Session) isCodeModeOnlyDirectToolLocked(canonicalName string) bool {
+	switch canonicalName {
+	case "run_code", "communicate", "ask_user", "compact_context", "use_skill":
+		return true
+	case "update_goal":
+		return s.hasGoalConfigured()
+	}
+	return canonicalName == s.resultToolName()
 }
 
 func (s *Session) isConfiguredPreloadToolLocked(canonicalName string, nameMap map[string]string) bool {
@@ -403,10 +447,11 @@ func (s *Session) isConfiguredPreloadToolLocked(canonicalName string, nameMap ma
 // isPreloadedToolLocked reports whether canonicalName is sent with its full
 // schema upfront rather than deferred as a minimal stub. Built-in tools in
 // defaultPreloadedTools, non-built-in tools (MCP, plugin, custom), configured
-// PreloadTools, the configured result tool, and role-required tools for Manager
-// and parent-observer sessions are preloaded in full.
+// PreloadTools, the configured result tool, code_mode_only direct tools, and
+// role-required tools for Manager and parent-observer sessions are preloaded
+// in full.
 func (s *Session) isPreloadedToolLocked(canonicalName string, nameMap map[string]string) bool {
-	if s == nil || s.resultToolOwnsToolSearch() || canonicalName == s.resultToolName() {
+	if s == nil || s.resultToolOwnsToolSearch() || canonicalName == s.resultToolName() || s.isCodeModeOnlySurfaceLocked() {
 		return true
 	}
 	if !s.coreToolNames[canonicalName] {
@@ -572,6 +617,9 @@ func (s *Session) rebuildToolDefsCache() {
 		if td.Name == "tool_search" && !s.resultToolOwnsToolSearch() {
 			continue
 		}
+		if td.Name == "run_code" && s.effectiveToolMode() == ToolModeDirect {
+			continue
+		}
 		// Never expose both apply_patch and edit_file in the same session; both
 		// stay registered in s.reg for mid-session model switching.
 		if (td.Name == "apply_patch" && included["edit_file"]) || (td.Name == "edit_file" && included["apply_patch"]) {
@@ -590,6 +638,8 @@ func (s *Session) rebuildToolDefsCache() {
 			td = s.sessionReadFileDefinition()
 		case "memory_read":
 			td = tool.MemoryDefinition(s.sessionReadFileDefinition(), "memory_read")
+		case "run_code":
+			td = defRunCodeForMode(s.isCodeModeOnlySurfaceLocked())
 		}
 		if s.hubEnabled && (td.Name == "job_list" || td.Name == "job_status") {
 			if mapped, ok := nameMap[td.Name]; ok {
@@ -598,6 +648,33 @@ func (s *Session) rebuildToolDefsCache() {
 		}
 		defs = append(defs, normalizeRegistryToolDefinition(td))
 		included[td.Name] = true
+	}
+	if s.isCodeModeOnlySurfaceLocked() {
+		filtered := defs[:0]
+		for _, td := range defs {
+			canonical := canonicalToolName(td.Name, nameMap)
+			if s.isCodeModeOnlyDirectToolLocked(canonical) {
+				filtered = append(filtered, td)
+			}
+		}
+		defs = filtered
+	} else if s.canRunCode() && s.effectiveToolMode() != ToolModeDirect && len(s.mcpTools) > 0 {
+		// In hybrid mode, connected MCP server tools are partitioned into
+		// run_code (tools.mcp__*) so Turn-1 req.Tools stays free of MCP
+		// catalog bloat while all built-in direct tools remain intact.
+		mcpSet := make(map[string]bool, len(s.mcpTools))
+		for _, m := range s.mcpTools {
+			mcpSet[m.Name] = true
+		}
+		filtered := defs[:0]
+		for _, td := range defs {
+			canonical := canonicalToolName(td.Name, nameMap)
+			if mcpSet[td.Name] || mcpSet[canonical] {
+				continue
+			}
+			filtered = append(filtered, td)
+		}
+		defs = filtered
 	}
 	// The registry holds what this session can call, by canonical name.
 	canMessageDelegates := s.reg.Get("delegate_send") != nil

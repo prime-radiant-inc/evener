@@ -1,10 +1,14 @@
 package agent
 
 import (
+	"context"
+	"errors"
 	"sort"
 	"strings"
 	"testing"
 
+	"primeradiant.com/evener/agent/execenv"
+	"primeradiant.com/evener/agent/internal/codemode"
 	"primeradiant.com/evener/agent/plugin"
 )
 
@@ -36,7 +40,16 @@ func bundledTypedAgentsForTest(t *testing.T) map[string]plugin.Agent {
 // and nothing reports it. Kata eb5m found the coordinator naming
 // job_read_output, unregistered since cf84923c6 (2026-06-23).
 func TestBundledAgentToolListsNameRegisteredTools(t *testing.T) {
-	registered := newTestSession(t).reg.RegisteredNames()
+	cfg := minimalTestSessionConfig(t)
+	cfg.CodeMode = true
+	pool := codemode.NewWorkerPool(codemode.PoolConfig{
+		SpawnFn: func(context.Context) (*execenv.PipeHandle, error) {
+			return nil, errors.New("unused stub")
+		},
+	})
+	t.Cleanup(pool.Close)
+	cfg.codeWorkerPool = pool
+	registered := newSession(t, withConfig(cfg)).reg.RegisteredNames()
 	var findings []string
 	for source, agent := range bundledTypedAgentsForTest(t) {
 		for _, name := range agent.Tools {

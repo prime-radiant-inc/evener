@@ -171,12 +171,17 @@ func Convert(header transcript.Header, entries []transcript.Entry, opts Options)
 			// tool-round structure, so look through them for this assistant's
 			// observation.
 			resultIndex := i + 1
-			for resultIndex < len(entries) && (entries[resultIndex].Turn.Kind == schema.TurnAttentionResolution || entries[resultIndex].Turn.Kind.TranscriptOnly()) {
+			for resultIndex < len(entries) && (entries[resultIndex].Turn.OriginalOrdinal != nil || entries[resultIndex].Turn.Kind == schema.TurnAttentionResolution || entries[resultIndex].Turn.Kind.TranscriptOnly()) {
 				resultIndex++
+			}
+			stepCacheMiss := 0
+			if step.Metrics != nil {
+				stepCacheMiss = turn.Usage.InputTokens
 			}
 			if resultIndex < len(entries) && entries[resultIndex].Turn.Kind == schema.TurnToolResults {
 				i = resultIndex
-				obs, errMap, durMap := convertToolResults(entries[resultIndex].Turn)
+				trTurn := entries[resultIndex].Turn
+				obs, errMap, durMap := convertToolResults(trTurn)
 				step.Observation = obs
 				if len(errMap) > 0 {
 					step.Extra["tool_errors"] = errMap
@@ -184,13 +189,19 @@ func Convert(header transcript.Header, entries []transcript.Entry, opts Options)
 				if len(durMap) > 0 {
 					step.Extra["tool_durations_ms"] = durMap
 				}
+				if len(trTurn.CodeCalls) > 0 {
+					step.Extra["code_calls"] = schema.CloneCodeCallEvidences(trTurn.CodeCalls)
+				}
+				if addStepMetricsUsage(&step.Metrics, trTurn.Usage) {
+					stepCacheMiss += trTurn.Usage.InputTokens
+				}
 			}
 
 			if step.Metrics != nil {
 				totalPrompt += step.Metrics.PromptTokens
 				totalCompletion += step.Metrics.CompletionTokens
 				totalCached += step.Metrics.CachedTokens
-				totalCacheMiss += turn.Usage.InputTokens
+				totalCacheMiss += stepCacheMiss
 			}
 
 			steps = append(steps, step)
@@ -267,12 +278,21 @@ func Convert(header transcript.Header, entries []transcript.Entry, opts Options)
 			if len(durMap) > 0 {
 				extra["tool_durations_ms"] = durMap
 			}
+			if len(turn.CodeCalls) > 0 {
+				extra["code_calls"] = schema.CloneCodeCallEvidences(turn.CodeCalls)
+			}
 			step := Step{
 				StepID:      stepID,
 				Source:      "agent",
 				Timestamp:   formatTimestamp(turn),
 				Observation: obs,
 				Extra:       extra,
+			}
+			if addStepMetricsUsage(&step.Metrics, turn.Usage) {
+				totalPrompt += step.Metrics.PromptTokens
+				totalCompletion += step.Metrics.CompletionTokens
+				totalCached += step.Metrics.CachedTokens
+				totalCacheMiss += turn.Usage.InputTokens
 			}
 			steps = append(steps, step)
 			stepID++
@@ -471,40 +491,65 @@ func convertAssistantTurn(turn schema.Turn, stepID int, opts Options) Step {
 	}
 
 	// Metrics from usage.
-	if turn.Usage.InputTokens > 0 || turn.Usage.OutputTokens > 0 {
-		cacheRead := optionalInt(turn.Usage.CacheReadTokens)
-		m := &StepMetrics{
-			// ATIF's prompt_tokens is every prompt token for the step, cached
-			// ones included, and cached_tokens is its cache-read subset.
-			// final_metrics.total_prompt_tokens sums this field; the old
-			// cache-miss-only figure is final_metrics.extra.cache_miss_tokens.
-			PromptTokens:     turn.Usage.InputTokens + cacheRead + optionalInt(turn.Usage.CacheWriteTokens) + optionalInt(turn.Usage.CacheWrite1hTokens),
-			CompletionTokens: turn.Usage.OutputTokens,
-			CachedTokens:     cacheRead,
-		}
-		extra := map[string]any{}
-		if turn.Usage.ReasoningTokens != nil {
-			extra["reasoning_tokens"] = *turn.Usage.ReasoningTokens
-		}
-		if turn.Usage.ReasoningTokensEstimated != nil {
-			extra["reasoning_tokens_estimated"] = *turn.Usage.ReasoningTokensEstimated
-		}
-		if turn.Usage.CacheWriteTokens != nil {
-			extra["cache_write_tokens"] = *turn.Usage.CacheWriteTokens
-		}
-		if turn.Usage.CacheWrite1hTokens != nil {
-			extra["cache_write_1h_tokens"] = *turn.Usage.CacheWrite1hTokens
-		}
-		if len(turn.Usage.Raw) > 0 {
-			extra["raw_usage"] = turn.Usage.Raw
-		}
-		if len(extra) > 0 {
-			m.Extra = extra
-		}
-		step.Metrics = m
-	}
+	addStepMetricsUsage(&step.Metrics, turn.Usage)
 
 	return step
+}
+
+func hasMetricsUsage(u llm.Usage) bool {
+	return u.InputTokens > 0 ||
+		u.OutputTokens > 0 ||
+		optionalInt(u.CacheReadTokens) > 0 ||
+		optionalInt(u.CacheWriteTokens) > 0 ||
+		optionalInt(u.CacheWrite1hTokens) > 0 ||
+		optionalInt(u.ReasoningTokens) > 0
+}
+
+func addStepMetricsUsage(dst **StepMetrics, u llm.Usage) bool {
+	if !hasMetricsUsage(u) {
+		return false
+	}
+	cacheRead := optionalInt(u.CacheReadTokens)
+	cacheWrite := optionalInt(u.CacheWriteTokens)
+	cacheWrite1h := optionalInt(u.CacheWrite1hTokens)
+	if *dst == nil {
+		*dst = &StepMetrics{}
+	}
+	m := *dst
+	// ATIF's prompt_tokens is every prompt token for the step, cached
+	// ones included, and cached_tokens is its cache-read subset.
+	// final_metrics.total_prompt_tokens sums this field; the old
+	// cache-miss-only figure is final_metrics.extra.cache_miss_tokens.
+	m.PromptTokens += u.InputTokens + cacheRead + cacheWrite + cacheWrite1h
+	m.CompletionTokens += u.OutputTokens
+	m.CachedTokens += cacheRead
+
+	addExtraInt := func(key string, val *int) {
+		if val == nil {
+			return
+		}
+		if m.Extra == nil {
+			m.Extra = map[string]any{}
+		}
+		if prev, ok := m.Extra[key].(int); ok {
+			m.Extra[key] = prev + *val
+		} else {
+			m.Extra[key] = *val
+		}
+	}
+	addExtraInt("reasoning_tokens", u.ReasoningTokens)
+	addExtraInt("reasoning_tokens_estimated", u.ReasoningTokensEstimated)
+	addExtraInt("cache_write_tokens", u.CacheWriteTokens)
+	addExtraInt("cache_write_1h_tokens", u.CacheWrite1hTokens)
+	if len(u.Raw) > 0 {
+		if m.Extra == nil {
+			m.Extra = map[string]any{}
+		}
+		if _, exists := m.Extra["raw_usage"]; !exists {
+			m.Extra["raw_usage"] = u.Raw
+		}
+	}
+	return true
 }
 
 // convertToolResults extracts observation results, error flags, and durations from a tool results turn.

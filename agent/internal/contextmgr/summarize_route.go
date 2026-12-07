@@ -7,6 +7,7 @@ import (
 
 	"primeradiant.com/evener/agent/diagnostic"
 	"primeradiant.com/evener/agent/internal/cheapmodel"
+	"primeradiant.com/evener/agent/internal/codemode"
 	"primeradiant.com/evener/agent/provider"
 	"primeradiant.com/evener/llm"
 )
@@ -229,8 +230,15 @@ func (cm *Manager) completeSummarization(ctx context.Context, profile *provider.
 	// rung ends without a success.
 	cheapRejected := false
 	for {
+		reconcileBudget, budgetErr := codemode.ChargeRootBudget(callCtx, codemode.EstimateLLMRequestTokens(req))
+		if budgetErr != nil {
+			apiErr = budgetErr
+			recordSample(routes[0], "cheap", llm.Response{}, apiErr, nil)
+			break
+		}
 		var previous []cheapmodel.AttemptFailure
 		resp, ranSessionModel, previous, apiErr = cm.cheap.CompleteConfiguredWithProvenance(callCtx, profile, req)
+		reconcileBudget(codemode.UsageBudgetTokens(resp.Usage))
 		if ranSessionModel {
 			recordSample(sessionRoute, "session", resp, apiErr, previous)
 		} else {
@@ -243,13 +251,20 @@ func (cm *Manager) completeSummarization(ctx context.Context, profile *provider.
 			break
 		}
 	}
-	if !ranSessionModel && len(routes) > 1 && callCtx.Err() == nil &&
+	if !ranSessionModel && len(routes) > 1 && callCtx.Err() == nil && !errors.Is(apiErr, codemode.ErrBudgetExceeded) &&
 		(rejected != nil || apiErr != nil && (shouldFallbackSummarizationModel(ctx, apiErr) || cheapRejected)) {
 		// More than one route means the second is the session model, distinct
 		// from the configured cheap one; the caller ran only the cheap one.
 		for {
 			req.Provider, req.Model = sessionRoute.provider, sessionRoute.model
+			reconcileBudget, budgetErr := codemode.ChargeRootBudget(callCtx, codemode.EstimateLLMRequestTokens(req))
+			if budgetErr != nil {
+				apiErr = budgetErr
+				recordSample(sessionRoute, "session", llm.Response{}, apiErr, nil)
+				break
+			}
 			resp, apiErr = cm.client.Complete(callCtx, req)
+			reconcileBudget(codemode.UsageBudgetTokens(resp.Usage))
 			recordSample(sessionRoute, "session", resp, apiErr, nil)
 			if !resample(route, rejected) {
 				break

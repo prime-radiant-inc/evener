@@ -215,7 +215,12 @@ func registerCommunicateTool(reg *tool.Registry, deps *toolDeps) error {
 			// fails the call; the result says where the update stands.
 			var update *delegateUpdateDelivery
 			if !endTurn && deps.postDelegateUpdate != nil {
-				update = deps.postDelegateUpdate(ctx, message)
+				if deps.inlineDelegateProgress != nil && deps.inlineDelegateProgress(ctx, message) {
+					// InlineOnly generation: recorded in child transcript and forwarded
+					// to cell activity telemetry without touching PendingDeliveries.
+				} else {
+					update = deps.postDelegateUpdate(ctx, message)
+				}
 			}
 
 			inbox := []string{}

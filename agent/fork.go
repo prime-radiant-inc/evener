@@ -5,12 +5,14 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"time"
 
 	"github.com/spf13/afero"
 
+	"primeradiant.com/evener/agent/internal/codemode"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/transcript"
 	"primeradiant.com/evener/identifier"
@@ -319,6 +321,33 @@ func resolveEffectiveSavedSystemPrompt(loadMeta func(id string) (schema.SessionM
 	return header, false
 }
 
+func collectWorkspaceGenIDs(entries []transcript.Entry) []string {
+	var genIDs []string
+	seen := make(map[string]struct{})
+	for _, entry := range entries {
+		for _, cc := range entry.Turn.CodeCalls {
+			if cc.WorkspaceGenID == "" {
+				continue
+			}
+			if _, dup := seen[cc.WorkspaceGenID]; dup {
+				continue
+			}
+			seen[cc.WorkspaceGenID] = struct{}{}
+			genIDs = append(genIDs, cc.WorkspaceGenID)
+		}
+	}
+	return genIDs
+}
+
+func isOSFilesystem(fs afero.Fs) bool {
+	switch fs.(type) {
+	case *afero.OsFs, afero.OsFs:
+		return true
+	default:
+		return false
+	}
+}
+
 func writeForkChildWithConfig(fs afero.Fs, stateDir, parentID string, parentHeader transcript.Header, parentMeta schema.SessionMeta, prefixEntries []transcript.Entry, divergenceTurn int, editedMessage *string, config *schema.ConfigSnapshot, options forkOptions, deps forkSessionDeps) (string, error) {
 	// Mint a new child session ID.
 	childID, err := identifier.NewSessionID()
@@ -385,10 +414,14 @@ func writeForkChildWithConfig(fs afero.Fs, stateDir, parentID string, parentHead
 	// Safety net for early error returns; the success path closes tw explicitly
 	// below and checks that error, after which this defer is a no-op.
 	published := false
+	var copiedWorkspaceDir string
 	defer func() {
 		_ = tw.Close()
 		if !published {
 			_ = fs.Remove(childTranscriptPath)
+			if copiedWorkspaceDir != "" {
+				_ = os.RemoveAll(copiedWorkspaceDir)
+			}
 		}
 	}()
 
@@ -423,6 +456,21 @@ func writeForkChildWithConfig(fs afero.Fs, stateDir, parentID string, parentHead
 
 	if err := tw.Close(); err != nil {
 		return "", fmt.Errorf("close child transcript: %w", err)
+	}
+
+	// Copy every code_workspace generation (and referenced blobs) named in the
+	// copied prefix under .gc.lock so forks, forks-of-forks, and asides remain
+	// self-contained even after the parent session is deleted.
+	if genIDs := collectWorkspaceGenIDs(prefixEntries); len(genIDs) > 0 && strings.TrimSpace(stateDir) != "" && isOSFilesystem(fs) {
+		srcSessionDir := schema.SessionWorkDir(stateDir, parentID)
+		dstSessionDir := schema.SessionWorkDir(stateDir, childID)
+		copiedWorkspaceDir = filepath.Join(dstSessionDir, codemode.WorkspaceDirName)
+		if err := codemode.CopyPrefixGenerations(srcSessionDir, dstSessionDir, genIDs); err != nil {
+			return "", fmt.Errorf("copy prefix code workspace: %w", err)
+		}
+		if err := codemode.NewWorkspaceStore(dstSessionDir).PromoteHead(genIDs[len(genIDs)-1]); err != nil {
+			return "", fmt.Errorf("promote forked code workspace head: %w", err)
+		}
 	}
 
 	// Build and save the child meta.

@@ -10,6 +10,7 @@ import (
 	"cmp"
 	"fmt"
 	"slices"
+	"strings"
 	"sync"
 	"unicode/utf8"
 
@@ -256,6 +257,8 @@ func (o *Overlay) Event(ev events.SessionEvent) []Change {
 		return o.appendOutput(data.CallID, data.Delta)
 	case events.ToolCallEndData:
 		return o.endTool(data)
+	case events.CodeCallActivityData:
+		return o.appendCodeCallActivity(data)
 	case events.ToolResultImagesPersistedData:
 		return o.releaseImages(data.CallIDs)
 	default:
@@ -595,6 +598,79 @@ func (o *Overlay) appendOutput(callID, text string) []Change {
 		return o.upsert(s)
 	}
 	return []Change{{Method: appwire.NotifyOverlayDelta, Params: appwire.OverlayDeltaParams{Key: s.item.Key, Field: appwire.OverlayDeltaOutput, Delta: text}}}
+}
+
+// appendCodeCallActivity appends one concise live progress line to a running
+// outer run_code tool card when nested tools, phases, or logs report activity.
+func (o *Overlay) appendCodeCallActivity(data events.CodeCallActivityData) []Change {
+	if data.OuterCallID == "" {
+		return nil
+	}
+	c, ok := o.calls.get(data.OuterCallID)
+	if !ok || c.covered {
+		return nil
+	}
+	s, ok := o.slots[c.toolKey]
+	if !ok || s.item.Item.Status != appwire.TurnStatusInProgress {
+		return nil
+	}
+	line := formatCodeCallActivityLine(data)
+	if line == "" {
+		return nil
+	}
+	return o.appendOutput(data.OuterCallID, line)
+}
+
+func formatCodeCallActivityLine(data events.CodeCallActivityData) string {
+	clean := func(s string) string {
+		return appwire.Excerpt(s, appwire.MaxIntentRunes)
+	}
+	switch data.Kind {
+	case "phase":
+		phase := clean(data.Phase)
+		intent := clean(data.Intent)
+		switch {
+		case phase != "" && intent != "" && intent != phase:
+			return fmt.Sprintf("[%s] %s\n", phase, intent)
+		case phase != "":
+			return fmt.Sprintf("[%s]\n", phase)
+		case intent != "":
+			return fmt.Sprintf("[phase] %s\n", intent)
+		default:
+			return ""
+		}
+	case "log":
+		if msg := clean(data.Intent); msg != "" {
+			return msg + "\n"
+		}
+		return ""
+	default:
+		name := clean(data.Name)
+		intent := clean(data.Intent)
+		switch data.Status {
+		case "", "started":
+			switch {
+			case name != "" && intent != "" && intent != name:
+				return fmt.Sprintf("• %s: %s\n", name, intent)
+			case intent != "":
+				return "• " + intent + "\n"
+			case name != "":
+				return "• " + name + "\n"
+			}
+		case "error":
+			if errText := clean(data.Error); errText != "" {
+				if name != "" {
+					return fmt.Sprintf("✗ %s: %s\n", name, errText)
+				}
+				return "✗ " + errText + "\n"
+			}
+		case "completed":
+			if handle := strings.TrimSpace(data.LaunchedHandle); handle != "" {
+				return "  ↳ " + handle + "\n"
+			}
+		}
+		return ""
+	}
 }
 
 func (o *Overlay) endTool(data events.ToolCallEndData) []Change {

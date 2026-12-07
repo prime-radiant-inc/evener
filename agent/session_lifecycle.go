@@ -252,6 +252,7 @@ func (s *Session) discardRestoredCandidate() {
 		if s.ownsArtifactStore && s.artifactStore != nil {
 			_ = s.artifactStore.Close()
 		}
+		s.closeCodeWorkerPool()
 		_ = s.closeOwnedDelegateStore()
 		// A discarded candidate is an ordinary end for its scratch: a named one
 		// is kept for the session's next restore, a disposable one removed.
@@ -2021,7 +2022,19 @@ func (s *Session) processOneInput(ctx context.Context, input string, images []Im
 		// Execute tool calls (possibly in parallel) and send results back.
 		s.noteParentJobActivity(jobPhaseToolRunning)
 		s.beginToolRound()
-		results, execErr := s.execToolBatch(roundCtx, calls, profile, resp.Finish.Reason)
+		dispatchProfile := usedProfile
+		if dispatchProfile == nil {
+			dispatchProfile = profile
+		}
+		var dispatchNameMap map[string]string
+		if dispatchProfile != nil {
+			dispatchNameMap = dispatchProfile.ToolNameMap()
+		}
+		var admitted *admittedDirectTools
+		if s.isCodeModeOnlySurface() || (s.cfg.CodeMode && s.effectiveToolMode() == ToolModeDirect) {
+			admitted = snapshotAdmittedDirectTools(req.Tools, dispatchNameMap)
+		}
+		results, execErr := s.execToolBatchWithAdmitted(roundCtx, calls, dispatchProfile, resp.Finish.Reason, admitted)
 		execErr = errors.Join(execErr, sessionLifecycleFault(ctx, "exec_tools"))
 		if execErr != nil {
 			return "", progressed, execErr
@@ -2034,7 +2047,10 @@ func (s *Session) processOneInput(ctx context.Context, input string, images []Im
 		// result. Credited from the executed results, not the proposed calls,
 		// so an unknown name or a rejected write never resets the no-progress
 		// streak. Accumulated as a turn-level OR across the turn's rounds.
-		progressed = progressed || s.toolResultsMadeProgress(results)
+		if s.toolResultsMadeProgress(results) {
+			progressed = true
+			s.hasMutated.Store(true)
+		}
 
 		timings.ToolExec = time.Since(tPhaseStart)
 

@@ -14,6 +14,7 @@ import (
 	"sync"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/agenttest"
@@ -1587,6 +1588,96 @@ func TestCompleteOrHandleKeptToolResultOverflow(t *testing.T) {
 		}
 		if !strings.Contains(res.Output, "line-060") {
 			t.Fatalf("inline output missing middle line:\n%s", res.Output)
+		}
+	})
+}
+
+func TestShellStructuredValue_UnwindowedAndCapped(t *testing.T) {
+	t.Parallel()
+
+	t.Run("12 KiB foreground shell preserves compact Output digest while StructuredValue carries full output", func(t *testing.T) {
+		t.Parallel()
+		dir := t.TempDir()
+		env := execenv.NewLocalExecutionEnvironment(dir)
+		s := newSession(t, withEnv(env))
+
+		// Emit 192 lines of 64 bytes each = 12288 bytes (12 KiB), well above the 6 KiB inline digest threshold.
+		res := s.reg.ExecuteCall(context.Background(), env, llm.ToolCallData{
+			ID:        "shell_12k",
+			Name:      "shell",
+			Arguments: json.RawMessage(`{"command":"awk 'BEGIN{for(i=0;i<192;i++) printf \"%063d\\n\", i}'"}`),
+		})
+		if res.IsError {
+			t.Fatalf("shell returned error: %s", res.Output)
+		}
+		if !strings.Contains(res.Output, "job:") || len(res.Output) >= 12288 {
+			t.Fatalf("direct shell Output should remain compact windowed digest with job: ref; len=%d output=%q", len(res.Output), res.Output)
+		}
+
+		sv, ok := res.StructuredValue.(map[string]any)
+		if !ok {
+			t.Fatalf("shell StructuredValue = %T (%#v), want map[string]any", res.StructuredValue, res.StructuredValue)
+		}
+		textVal, _ := sv["text"].(string)
+		stdoutVal, _ := sv["stdout"].(string)
+		if len(textVal) != 12288 {
+			t.Fatalf("StructuredValue[text] len = %d, want 12288", len(textVal))
+		}
+		if stdoutVal != textVal {
+			t.Fatalf("StructuredValue[stdout] != StructuredValue[text]")
+		}
+		if !strings.HasPrefix(textVal, strings.Repeat("0", 63)+"\n") || !strings.HasSuffix(textVal, strings.Repeat("0", 60)+"191\n") {
+			t.Fatalf("StructuredValue[text] missing expected head/tail content")
+		}
+		if sv["truncated"] != false {
+			t.Fatalf("StructuredValue[truncated] = %#v, want false", sv["truncated"])
+		}
+		if sv["exit_code"] != 0 {
+			t.Fatalf("StructuredValue[exit_code] = %#v, want 0", sv["exit_code"])
+		}
+		if sv["status"] != string(jobstore.StatusCompleted) || sv["mode"] != string(shellModeForeground) || sv["timed_out"] != false {
+			t.Fatalf("StructuredValue metadata = status:%#v mode:%#v timed_out:%#v", sv["status"], sv["mode"], sv["timed_out"])
+		}
+		if jobID, _ := sv["job_id"].(string); jobID == "" {
+			t.Fatalf("StructuredValue[job_id] = %#v, want non-empty job_id", sv["job_id"])
+		}
+		if total, _ := sv["total_bytes"].(int64); total != 12288 {
+			t.Fatalf("StructuredValue[total_bytes] = %#v, want int64(12288)", sv["total_bytes"])
+		}
+	})
+
+	t.Run("over 256 KiB output caps StructuredValue UTF-8 safely with truncated=true and job_id", func(t *testing.T) {
+		t.Parallel()
+		exitZero := 0
+		// Build > 256 KiB output containing multi-byte UTF-8 runes ('é' = 2 bytes, '🚀' = 4 bytes).
+		bigOut := "HEAD_MARKER\n" + strings.Repeat("é🚀abcd", 40_000) + "\nTAIL_MARKER\n"
+		st, err := marshalCompleteOrHandleResult(shellResult{
+			Type:       string(jobstore.JobShell),
+			Status:     string(jobstore.StatusCompleted),
+			ExitCode:   &exitZero,
+			Output:     bigOut,
+			TotalBytes: int64(len(bigOut)),
+			settle:     func(keep bool) string { return "job_big_256k" },
+		}, shellToolResultDefaultMaxChars, 0, false)
+		if err != nil {
+			t.Fatalf("marshalCompleteOrHandleResult: %v", err)
+		}
+		sv, ok := st.StructuredValue.(map[string]any)
+		if !ok {
+			t.Fatalf("StateResult.StructuredValue = %T, want map[string]any", st.StructuredValue)
+		}
+		textVal, _ := sv["text"].(string)
+		if len(textVal) > 256<<10 {
+			t.Fatalf("StructuredValue[text] len = %d, want <= %d", len(textVal), 256<<10)
+		}
+		if !utf8.ValidString(textVal) {
+			t.Fatal("StructuredValue[text] split a UTF-8 rune")
+		}
+		if !strings.HasPrefix(textVal, "HEAD_MARKER\n") || !strings.HasSuffix(textVal, "\nTAIL_MARKER\n") {
+			t.Fatal("StructuredValue[text] did not preserve head and tail markers")
+		}
+		if sv["stdout"] != textVal || sv["truncated"] != true || sv["job_id"] != "job_big_256k" || sv["exit_code"] != 0 {
+			t.Fatalf("StructuredValue = truncated:%#v job_id:%#v exit_code:%#v", sv["truncated"], sv["job_id"], sv["exit_code"])
 		}
 	})
 }

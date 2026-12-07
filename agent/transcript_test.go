@@ -3459,14 +3459,41 @@ func TestReadSessionTranscriptExpansionLosslesslyReturnsEverySemanticTurn(t *tes
 		PluginName: "plugin-1", ExitCode: 0, DurationMS: 12,
 	}
 
+	toolResults := turn(schema.TurnToolResults, llm.Message{Role: llm.RoleTool, Content: []llm.ContentPart{
+		{Kind: llm.ContentToolResult, ToolResult: &llm.ToolResultData{ToolCallID: "duplicate", Name: "inspect", Content: map[string]any{"paired": true}}},
+		{Kind: llm.ContentToolResult, ToolResult: &llm.ToolResultData{ToolCallID: "duplicate", Name: "inspect", Content: "duplicate-id-result"}},
+		{Kind: llm.ContentToolResult, ToolResult: &llm.ToolResultData{Name: "inspect", Content: "empty-id-result", ToolState: json.RawMessage(`{"state":"empty"}`)}},
+		{Kind: llm.ContentToolResult, ToolResult: &llm.ToolResultData{ToolCallID: "orphan", Name: "inspect", Content: "orphan-result", ImageData: []byte{0, 1, 2}, ImageMediaType: "image/png"}},
+	}})
+	subCacheRead := 17
+	toolResults.Usage = llm.Usage{InputTokens: 60, OutputTokens: 15, TotalTokens: 92, CacheReadTokens: &subCacheRead}
+	toolResults.CodeCalls = []schema.CodeCallEvidence{{
+		OuterCallID:    "duplicate",
+		ResultOrdinal:  0,
+		CellID:         "cell-lossless-1",
+		WorkspaceGenID: "gen-lossless-1",
+		DurationMS:     42,
+		Status:         "ok",
+		Phases:         []schema.CodePhaseRecord{{Phase: "load", TimestampMS: 1000}},
+		ToolCalls: []schema.CodeToolCallRecord{{
+			CallID: "inner-1", Tool: "read_file", Intent: "Inspecting input", Phase: "load",
+			ArgsPreview: `{"file_path":"a.go"}`, OK: true, DurationMS: 5,
+		}},
+		LLMCalls: []schema.CodeLLMCallRecord{{
+			QueryID: "q-1", AttemptGroupID: "ag-1", Intent: "Summarizing", Phase: "summarize",
+			RequestedRoute: "fast", ActualRoute: "openai/gpt-mini",
+			InputTokens: 60, OutputTokens: 15, CacheReadTokens: 17, TotalTokens: 92,
+			DurationMS: 20, Status: "ok",
+		}},
+		AgentCalls: []schema.CodeAgentCallRecord{{
+			DelegateID: "dlg_1", ChildSessionID: "sess_1", AgentType: "default",
+			Model: "openai/gpt-5", Intent: "Checking", Phase: "verify", Status: "completed", DurationMS: 12,
+		}},
+	}}
+
 	turns := []schema.Turn{
 		assistant,
-		turn(schema.TurnToolResults, llm.Message{Role: llm.RoleTool, Content: []llm.ContentPart{
-			{Kind: llm.ContentToolResult, ToolResult: &llm.ToolResultData{ToolCallID: "duplicate", Name: "inspect", Content: map[string]any{"paired": true}}},
-			{Kind: llm.ContentToolResult, ToolResult: &llm.ToolResultData{ToolCallID: "duplicate", Name: "inspect", Content: "duplicate-id-result"}},
-			{Kind: llm.ContentToolResult, ToolResult: &llm.ToolResultData{Name: "inspect", Content: "empty-id-result", ToolState: json.RawMessage(`{"state":"empty"}`)}},
-			{Kind: llm.ContentToolResult, ToolResult: &llm.ToolResultData{ToolCallID: "orphan", Name: "inspect", Content: "orphan-result", ImageData: []byte{0, 1, 2}, ImageMediaType: "image/png"}},
-		}}),
+		toolResults,
 		userInput,
 		turn(schema.TurnTool, llm.ToolResultNamed("legacy", "legacy_tool", map[string]any{"legacy": true}, false)),
 		steering,

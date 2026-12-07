@@ -1,6 +1,7 @@
 package chatcompletions
 
 import (
+	"errors"
 	"fmt"
 	"strings"
 
@@ -114,8 +115,26 @@ func buildBody(req llm.Request, res registry.Resolved, stream bool) (out map[str
 		body["stop"] = req.StopSequences
 	}
 	if req.ResponseFormat != nil {
+		if req.ResponseFormat.Type == "json_schema" {
+			if err := openaichat.CheckAcyclicSchema(req.ResponseFormat.JSONSchema, res.Instance); err != nil {
+				return nil, err
+			}
+		}
 		format := openaichat.ToChatResponseFormat(*req.ResponseFormat)
 		if caps.StructuredOutput != nil && !*caps.StructuredOutput && format["type"] == "json_schema" {
+			if req.ResponseFormat.NegotiateStrict {
+				instr, err := openaichat.JSONObjectFallbackInstruction(req.ResponseFormat.JSONSchema)
+				if err != nil {
+					if cfgErr, ok := errors.AsType[*llm.ConfigurationError](err); ok && cfgErr.ProviderInstance == "" {
+						cfgErr.ProviderInstance = res.Instance
+					}
+					return nil, err
+				}
+				if instr != "" {
+					msgs = appendChatSystemInstruction(msgs, caps, instr)
+					body["messages"] = msgs
+				}
+			}
 			format = map[string]any{"type": "json_object"}
 		}
 		body["response_format"] = format
@@ -150,6 +169,28 @@ func buildBody(req llm.Request, res registry.Resolved, stream bool) (out map[str
 	}
 	reconcileOutputField(body, maxTokensField(caps), req.MaxTokens, caps.MaxOutputTokens)
 	return body, nil
+}
+
+func appendChatSystemInstruction(msgs []map[string]any, caps registry.Caps, instr string) []map[string]any {
+	for _, m := range msgs {
+		role, _ := m["role"].(string)
+		if role != "system" && role != "developer" {
+			continue
+		}
+		if existing, ok := m["content"].(string); ok {
+			if existing == "" {
+				m["content"] = instr
+			} else {
+				m["content"] = existing + "\n\n" + instr
+			}
+			return msgs
+		}
+	}
+	systemRole := "system"
+	if caps.Fields[registry.FieldDeveloperRole] {
+		systemRole = "developer"
+	}
+	return append([]map[string]any{{"role": systemRole, "content": instr}}, msgs...)
 }
 
 // maxTokensField is the spelling Caps.MaxTokensField selects, max_tokens by

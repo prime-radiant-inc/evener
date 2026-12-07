@@ -38,6 +38,11 @@ type toolDeps struct {
 	// parent (Session.postDelegateUpdate); it returns nil for a root.
 	postDelegateUpdate func(ctx context.Context, message string) *delegateUpdateDelivery
 
+	// inlineDelegateProgress reports whether the running generation is
+	// InlineOnly and forwards concise progress telemetry to the owning cell
+	// without queueing a parent L1 PacketUpdate.
+	inlineDelegateProgress func(ctx context.Context, message string) bool
+
 	// steering queue access for the communicate handler.
 	steer               func(msg, kind string) error
 	steerTaskCompletion func(msg string, blockingDelegateIDs []string) error
@@ -335,6 +340,7 @@ func newToolDeps(s *Session) *toolDeps {
 		emit:                   s.emit,
 		deliverCommunicate:     s.deliverCommunicate,
 		postDelegateUpdate:     s.postDelegateUpdate,
+		inlineDelegateProgress: s.forwardInlineDelegateProgress,
 		steer:                  s.steerKind,
 		steerTaskCompletion:    s.steerTaskCompletion,
 		drainSteering:          s.drainSteeringForCommunicate,
@@ -549,6 +555,9 @@ func registerCoreTools(reg *tool.Registry, s *Session) error {
 		if err := register(rt); err != nil {
 			return err
 		}
+	}
+	if err := registerCodeModeTools(reg, s); err != nil {
+		return err
 	}
 	// The result tool registers LAST so its own registration sees every other
 	// intrinsic tool: a ResultToolName that names one of them is a collision,

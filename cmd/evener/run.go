@@ -73,6 +73,9 @@ type runConfig struct {
 	apiLog                      string        // --api-log on|off (default off)
 	preloadTools                []string      // --preload-tool tool names preloaded in full at session start
 	askResponder                string        // --ask-responder command; non-empty makes the session interactive
+	codeMode                    bool          // --code-mode
+	toolMode                    string        // --tool-mode hybrid|code_mode_only|direct
+	codeLLMModel                string        // --code-llm-model
 
 	// Resume options.
 	resume       string // session ID to resume
@@ -476,6 +479,9 @@ func run(ctx context.Context, cfg runConfig) error {
 	if cfg.maxRetainedTerminal >= 0 {
 		baseSessionCfg.MaxRetainedTerminal = cfg.maxRetainedTerminal
 	}
+	if err := applyCodeModeLaunchFlags(&baseSessionCfg, cfg.codeMode, cfg.toolMode, cfg.codeLLMModel); err != nil {
+		return err
+	}
 	if effort.Set {
 		baseSessionCfg.ReasoningEffort = effort.Value
 	}
@@ -514,6 +520,7 @@ func run(ctx context.Context, cfg runConfig) error {
 			CompactAtPercent:            cfg.compactAtPercent,
 			CommitProvenance:            cfg.commitProvenance,
 			PreloadTools:                baseSessionCfg.PreloadTools,
+			CodeWorkerCommand:           defaultCodeWorkerCommand(),
 			TurnEndsProcess:             baseSessionCfg.TurnEndsProcess,
 			// See RestoreSessionConfig.ExportATIFPath: the flag is json:"-" on
 			// SessionConfig, so restore cannot recover it from the saved meta.

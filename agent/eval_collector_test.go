@@ -80,6 +80,11 @@ func (c *evalCollector) ProcessEvent(ev events.SessionEvent) {
 			c.addUsage(d.Usage)
 		}
 
+	case events.EventSubLMUsage:
+		if d, ok := ev.Data.(events.SubLMUsageData); ok {
+			c.addUsage(d.Usage)
+		}
+
 	case events.EventContextCompaction:
 		c.metrics.CompactionEvents++
 		if d, ok := ev.Data.(events.ContextCompactionData); ok && d.Layer != "" {
@@ -101,10 +106,15 @@ func (c *evalCollector) ProcessEvent(ev events.SessionEvent) {
 	}
 }
 
-// addUsage accumulates token counts from an AssistantTextEndData usage record.
+// addUsage accumulates token counts from an assistant or sub-LM usage record.
 func (c *evalCollector) addUsage(u llm.Usage) {
 	c.metrics.TotalInputTokens += u.InputTokens
 	c.metrics.TotalOutputTokens += u.OutputTokens
+	if u.TotalTokens > 0 {
+		c.metrics.TotalTokens += u.TotalTokens
+	} else {
+		c.metrics.TotalTokens += u.InputTokens + u.OutputTokens
+	}
 	if u.CacheReadTokens != nil {
 		c.metrics.CacheReadTokens += *u.CacheReadTokens
 	}
@@ -121,7 +131,5 @@ func (c *evalCollector) Metrics() evalMetrics {
 	m := c.metrics
 	// Return a copy of the layers slice to prevent mutation.
 	m.CompactionLayers = append([]string{}, c.metrics.CompactionLayers...)
-	// Compute TotalTokens for spec compliance.
-	m.TotalTokens = m.TotalInputTokens + m.TotalOutputTokens
 	return m
 }

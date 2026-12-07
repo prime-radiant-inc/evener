@@ -337,6 +337,18 @@ func formatCheckpoint(data checkpointData, meta *CompactionMeta, maxChars int) s
 		fmt.Fprintf(&fixed, "Activated skills: %s\n", strings.Join(skillNames, ", "))
 	}
 
+	// Active code workspace generation and compact L2 variable manifest.
+	if meta != nil && (meta.CodeWorkspaceGenID != "" || meta.CodeWorkspaceManifest != "") {
+		switch {
+		case meta.CodeWorkspaceGenID != "" && meta.CodeWorkspaceManifest != "":
+			fmt.Fprintf(&fixed, "Code workspace: generation=%s; bindings: %s\n", meta.CodeWorkspaceGenID, meta.CodeWorkspaceManifest)
+		case meta.CodeWorkspaceGenID != "":
+			fmt.Fprintf(&fixed, "Code workspace: generation=%s\n", meta.CodeWorkspaceGenID)
+		default:
+			fmt.Fprintf(&fixed, "Code workspace: bindings: %s\n", meta.CodeWorkspaceManifest)
+		}
+	}
+
 	fixedStr := fixed.String()
 
 	// Budget for variable content (conversation + working notes as Markdown).

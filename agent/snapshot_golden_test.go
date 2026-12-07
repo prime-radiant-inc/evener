@@ -206,3 +206,37 @@ func TestConfigSnapshot_PreloadToolsRoundTrip(t *testing.T) {
 		t.Fatalf("snapshot JSON missing preload_tools field: %s", snapJSON)
 	}
 }
+
+// TestConfigSnapshot_CodeModeRoundTrip verifies CodeMode, ToolMode, and
+// CodeLLMModel round-trip through SessionConfig<->ConfigSnapshot while
+// engine-only CodeWorkerCommand is omitted from persisted JSON.
+func TestConfigSnapshot_CodeModeRoundTrip(t *testing.T) {
+	t.Parallel()
+	cfg := SessionConfig{
+		MaxSubagentDepth:  2,
+		CodeMode:          true,
+		ToolMode:          "code_only",
+		CodeLLMModel:      "openai/gpt-mini",
+		CodeWorkerCommand: []string{"/usr/local/bin/evener", "_code-worker"},
+	}
+	snap := cfg.toSnapshot()
+	out := configFromSnapshot(snap)
+	if out.CodeMode != cfg.CodeMode || out.ToolMode != cfg.ToolMode || out.CodeLLMModel != cfg.CodeLLMModel {
+		t.Fatalf("code mode config round-trip mismatch: got (%v, %q, %q), want (%v, %q, %q)",
+			out.CodeMode, out.ToolMode, out.CodeLLMModel, cfg.CodeMode, cfg.ToolMode, cfg.CodeLLMModel)
+	}
+	if len(out.CodeWorkerCommand) != 0 {
+		t.Fatalf("CodeWorkerCommand must not persist via snapshot, got %v", out.CodeWorkerCommand)
+	}
+	cfgJSON, err := json.Marshal(cfg)
+	if err != nil {
+		t.Fatalf("marshal cfg: %v", err)
+	}
+	snapJSON, err := json.Marshal(snap)
+	if err != nil {
+		t.Fatalf("marshal snap: %v", err)
+	}
+	if !bytes.Equal(cfgJSON, snapJSON) {
+		t.Fatalf("SessionConfig and ConfigSnapshot JSON diverge:\n cfg:  %s\n snap: %s", cfgJSON, snapJSON)
+	}
+}

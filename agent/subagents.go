@@ -553,6 +553,48 @@ func (s *Session) subagentToolNameCeilingAndExcluded(ctx context.Context, agent 
 	return kept, diffToolNames(ceiling, kept)
 }
 
+// narrowSubagentToolCeiling intersects an already-resolved role/parent ceiling
+// with caller-requested tool names (normalizing wire names to canonical names).
+// It never widens past ceiling, always retains resultToolName when present in
+// ceiling, and keeps the recovery reader when narrowed tools can truncate
+// output. Returned names are sorted and deduplicated so the narrowed list can
+// feed directly into subagentToolScopeIsReadOnly and durable descriptors.
+func (s *Session) narrowSubagentToolCeiling(ceiling, requested []string) []string {
+	if len(requested) == 0 || len(ceiling) == 0 {
+		return ceiling
+	}
+	allowedSet := make(map[string]bool, len(ceiling))
+	for _, name := range ceiling {
+		allowedSet[name] = true
+	}
+	selected := make(map[string]bool, len(requested)+2)
+	for _, raw := range requested {
+		trimmed := strings.TrimSpace(raw)
+		if trimmed == "" {
+			continue
+		}
+		canonical := s.canonicalToolName(trimmed)
+		if allowedSet[canonical] {
+			selected[canonical] = true
+		} else if allowedSet[trimmed] {
+			selected[trimmed] = true
+		}
+	}
+	resultName := s.resultToolName()
+	if allowedSet[resultName] {
+		selected[resultName] = true
+	}
+	narrowed := make([]string, 0, len(selected))
+	for name := range selected {
+		narrowed = append(narrowed, name)
+	}
+	if s.reg != nil && allowedSet["read_transcript"] && s.reg.RequiresOutputRecovery(narrowed) && !selected["read_transcript"] {
+		narrowed = append(narrowed, "read_transcript")
+	}
+	sort.Strings(narrowed)
+	return narrowed
+}
+
 // probeExclusionForSpawn resolves the CLI-MCP half of the exclusion a spawn
 // applies to its own ceiling, for the workspace that child will spawn in.
 //
@@ -1439,6 +1481,7 @@ func subagentConfigFromFrozenDescriptor(frozenConfig schema.ConfigSnapshot, pare
 	subCfg.ExportATIFPath = parentCfg.ExportATIFPath
 	subCfg.ExportATIFProviderHandles = parentCfg.ExportATIFProviderHandles
 	subCfg.ResolveProfile = parentCfg.ResolveProfile
+	subCfg.CodeWorkerCommand = append([]string(nil), parentCfg.CodeWorkerCommand...)
 	// The personal doc belongs to whoever is running the tree now — the hub's
 	// root — so a delegate reads the same file its live parent does.
 	subCfg.AgentsDocPath = parentCfg.AgentsDocPath
@@ -1489,6 +1532,13 @@ func (s *Session) prepareSubagentRunFromSelection(
 	subCfg.Manager = false
 	subCfg.artifactStore = s.artifactStore
 	subCfg.artifactStoreInherited = true
+	subCfg.codeWorkerPool = s.codeWorkerPool
+	subCfg.codeWorkerPoolInherited = true
+	subCfg.rootCodeBudget = s.rootCodeBudget
+	if inlineSpec, _ := ctx.Value(ctxInlineDelegateSpecKey{}).(*inlineDelegateCreateSpec); inlineSpec != nil && inlineSpec.childBudget != nil {
+		subCfg.rootCodeBudget = inlineSpec.childBudget
+	}
+	subCfg.rootCodeBudgetInherited = true
 	subCfg.MCPConfigFiles = nil
 	subCfg.MCPInline = nil
 	subCfg.spawn.sessionID = ""
@@ -1569,6 +1619,25 @@ func (s *Session) prepareSubagentRunFromSelection(
 	if err != nil {
 		return nil, err
 	}
+	// Resolve inherited ToolMode/CodeMode after computing the child's final
+	// effective tool policy/ceiling: when run_code is excluded, fall back to
+	// direct so authorized direct tools stay callable.
+	parentHasRunCode := s.reg != nil && s.reg.Get("run_code") != nil
+	childDropsRunCode := slices.Contains(subCfg.spawn.deniedToolNames, "run_code")
+	if frozen != nil {
+		childDropsRunCode = childDropsRunCode || (parentHasRunCode && !slices.Contains(subCfg.spawn.toolNameCeiling, "run_code"))
+	} else if !allTools {
+		if len(allowedTools) > 0 && !slices.Contains(allowedTools, "run_code") {
+			childDropsRunCode = true
+		} else if slices.Contains(deniedTools, "run_code") {
+			childDropsRunCode = true
+		}
+	}
+	roleName := ""
+	if agent != nil {
+		roleName = agent.Name
+	}
+	applyChildCodeToolMode(&subCfg.CodeMode, &subCfg.ToolMode, childDropsRunCode, roleName)
 
 	subEnv, ownsFreshEnv, hasPreparedEnv, err := s.prepareChildEnvironment(ctx, workingDir, subCfg.spawn.sessionID, allTools, allowedTools, frozen)
 	if err != nil {

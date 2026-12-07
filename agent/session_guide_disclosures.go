@@ -79,6 +79,43 @@ func (s *Session) classifyToolRoundDisclosures(calls []llm.ToolCallData, results
 			}
 		case "manage_worktree":
 			out.guideWants[2] = out.guideWants[2] || (!res.Rejected && !res.PrevalOnly)
+		case "run_code":
+			if res.Truncated || strings.Contains(res.Output, "artifact:") || strings.Contains(res.FullOutput, "artifact:") {
+				out.guideWants[1] = true
+				out.needReadTranscript = true
+			}
+			if res.CodeCallEvidence != nil {
+				if len(res.CodeCallEvidence.AgentCalls) > 0 {
+					out.guideWants[0] = true
+					out.needReadTranscript = true
+					if out.jobLeadNote == "" {
+						out.jobLeadNote = "Delegate started. Manage or inspect delegates directly:"
+					}
+				}
+				for _, tc := range res.CodeCallEvidence.ToolCalls {
+					if !tc.OK {
+						continue
+					}
+					switch tc.Tool {
+					case "delegate":
+						out.guideWants[0] = true
+						out.needReadTranscript = true
+						if out.jobLeadNote == "" {
+							out.jobLeadNote = "Delegate started. Manage or inspect delegates directly:"
+						}
+					case "shell":
+						if tc.LaunchedHandle != "" {
+							out.guideWants[0] = true
+							out.needReadTranscript = true
+							if out.jobLeadNote == "" {
+								out.jobLeadNote = "Background job started. Manage or inspect jobs directly:"
+							}
+						}
+					case "manage_worktree":
+						out.guideWants[2] = true
+					}
+				}
+			}
 		}
 	}
 	out.guideWants[1] = out.guideWants[1] && s.canInstructTool("read_transcript")

@@ -10,6 +10,8 @@ import (
 
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/transcript"
+	"primeradiant.com/evener/appwire"
+	"primeradiant.com/evener/internal/apptranscript"
 	"primeradiant.com/evener/llm"
 	"primeradiant.com/evener/llm/apilog"
 )
@@ -835,5 +837,134 @@ func TestRenderCount_Singular(t *testing.T) {
 	two := RenderCount(CountResult{Tool: "read_file", Calls: 2})
 	if strings.Replace(two, "2", "1", 1) == one {
 		t.Errorf("one call renders as %q, the plural form with its count swapped", one)
+	}
+}
+
+func TestDoctorAndApptranscript_ProjectCodeCallsWithoutShiftingTurnNumbers(t *testing.T) {
+	t.Parallel()
+
+	base := t.TempDir()
+	bucket := stateHomeBucket(base, hash1)
+	sid := sidA
+
+	subCache := 12
+	trTurn := schema.NewTurn(schema.TurnToolResults, llm.Message{
+		Role: llm.RoleTool,
+		Content: []llm.ContentPart{{
+			Kind: llm.ContentToolResult,
+			ToolResult: &llm.ToolResultData{
+				ToolCallID: "tc-run_code",
+				Name:       "run_code",
+				Content:    "summary ok",
+			},
+		}},
+	})
+	trTurn.Usage = llm.Usage{InputTokens: 40, OutputTokens: 10, CacheReadTokens: &subCache, TotalTokens: 62}
+	trTurn.CodeCalls = []schema.CodeCallEvidence{{
+		OuterCallID:    "tc-run_code",
+		ResultOrdinal:  0,
+		CellID:         "cell_9",
+		WorkspaceGenID: "gen_9",
+		DurationMS:     88,
+		Status:         "ok",
+		Phases:         []schema.CodePhaseRecord{{Phase: "load", TimestampMS: 100}},
+		ToolCalls: []schema.CodeToolCallRecord{
+			{CallID: "in_1", Tool: "read_file", OK: true},
+			{CallID: "in_2", Tool: "read_file", OK: true},
+			{CallID: "in_3", Tool: "grep_search", OK: true},
+		},
+		LLMCalls: []schema.CodeLLMCallRecord{
+			{QueryID: "q_1", ActualRoute: "openai/gpt-mini", InputTokens: 40, OutputTokens: 10, CacheReadTokens: 12, TotalTokens: 62, Status: "ok"},
+		},
+		AgentCalls: []schema.CodeAgentCallRecord{
+			{DelegateID: "dlg_1", AgentType: "default", Status: "completed"},
+		},
+		OmittedCalls: 1,
+	}}
+
+	turns := []schema.Turn{
+		schema.NewTurn(schema.TurnUserInput, llm.User("check files")),
+		schema.NewTurn(schema.TurnAssistant, llm.Message{
+			Role:    llm.RoleAssistant,
+			Content: []llm.ContentPart{toolCall("run_code", `{"code":"return 1"}`)},
+		}),
+		trTurn,
+		schema.NewTurn(schema.TurnAssistant, llm.Assistant("all checked")),
+	}
+	writeRichSession(t, bucket, sid, turns, nil, schema.SessionMeta{})
+
+	// 1. Doctor transcript keeps public turn numbers 0..3 unchanged and projects CodeCalls on turn 2.
+	res, err := Transcript(t.Context(), base, sid, TranscriptOpts{})
+	if err != nil {
+		t.Fatalf("Transcript: %v", err)
+	}
+	if res.TurnsTotal != 4 || res.TurnsRendered != 4 || len(res.Turns) != 4 {
+		t.Fatalf("turn counts = total=%d rendered=%d len=%d, want 4/4/4", res.TurnsTotal, res.TurnsRendered, len(res.Turns))
+	}
+	for i, ts := range res.Turns {
+		if ts.Turn == nil || *ts.Turn != i {
+			t.Fatalf("res.Turns[%d].Turn = %v, want %d", i, ts.Turn, i)
+		}
+	}
+	cc := res.Turns[2].CodeCalls
+	if len(cc) != 1 {
+		t.Fatalf("res.Turns[2].CodeCalls len = %d, want 1", len(cc))
+	}
+	if cc[0].OuterCallID != "tc-run_code" || cc[0].NestedTools != 3 || cc[0].NestedLLMCalls != 1 || cc[0].NestedAgents != 1 || cc[0].OmittedCalls != 1 {
+		t.Fatalf("CodeCallSummary = %+v, want outer=tc-run_code tools=3 llm=1 agents=1 omitted=1", cc[0])
+	}
+
+	// 2. Doctor Count keeps nested read_file calls strictly separate from provider calls.
+	rfCount, err := Count(t.Context(), base, sid, "read_file")
+	if err != nil {
+		t.Fatalf("Count(read_file): %v", err)
+	}
+	if rfCount.Calls != 0 {
+		t.Fatalf("read_file provider Calls = %d, want 0 (nested calls must not inflate provider count)", rfCount.Calls)
+	}
+	if rfCount.NestedCodeCalls != 2 {
+		t.Fatalf("read_file NestedCodeCalls = %d, want 2", rfCount.NestedCodeCalls)
+	}
+	rcCount, err := Count(t.Context(), base, sid, "run_code")
+	if err != nil {
+		t.Fatalf("Count(run_code): %v", err)
+	}
+	if rcCount.Calls != 1 || rcCount.NestedCodeCalls != 0 {
+		t.Fatalf("run_code Count = %+v, want Calls=1 NestedCodeCalls=0", rcCount)
+	}
+
+	// 3. Doctor TranscriptHealth also separates provider ToolCalls from nested code calls.
+	health, err := TranscriptHealth(t.Context(), base, sid)
+	if err != nil {
+		t.Fatalf("TranscriptHealth: %v", err)
+	}
+	if health.ToolCalls["run_code"] != 1 || health.ToolCalls["read_file"] != 0 {
+		t.Fatalf("health.ToolCalls = %#v, want run_code=1 read_file=0", health.ToolCalls)
+	}
+	if health.CodeNestedToolCalls["read_file"] != 2 || health.CodeNestedToolCalls["grep"] != 1 || health.CodeNestedLLMCalls != 1 || health.CodeNestedAgentCalls != 1 {
+		t.Fatalf("health nested counts = tools=%#v llm=%d agents=%d", health.CodeNestedToolCalls, health.CodeNestedLLMCalls, health.CodeNestedAgentCalls)
+	}
+
+	// 4. Apptranscript projects CodeCalls onto the run_code tool item and counts TurnToolResults.Usage without shifting turns.
+	tPath := filepath.Join(bucket, "sessions", sid+".transcript.jsonl")
+	reg := apptranscript.NewToolCallRegistry()
+	proj, err := apptranscript.ItemTurnProjectionFromFile(tPath, transcript.DefaultMaxLineBytes, func(turn schema.Turn, turnID string, turnIndex int) []appwire.ThreadItem {
+		items, _ := apptranscript.ProjectEntryParts(turnID, turnIndex, turn, reg, apptranscript.DefaultImageProjector, apptranscript.ToolResultOutputImages)
+		return items
+	})
+	if err != nil {
+		t.Fatalf("ItemTurnProjectionFromFile: %v", err)
+	}
+	if len(proj.Turns) != 1 || len(proj.Turns[0].Items) != 3 {
+		t.Fatalf("apptranscript turns/items = %d/%d, want 1/3", len(proj.Turns), len(proj.Turns[0].Items))
+	}
+	var rawObj struct {
+		CodeCall *schema.CodeCallEvidence `json:"code_call"`
+	}
+	if err := json.Unmarshal(proj.Turns[0].Items[1].Raw, &rawObj); err != nil {
+		t.Fatalf("unmarshal apptranscript tool item Raw: %v", err)
+	}
+	if rawObj.CodeCall == nil || rawObj.CodeCall.CellID != "cell_9" {
+		t.Fatalf("apptranscript projected code_call = %+v, want cell_9", rawObj.CodeCall)
 	}
 }

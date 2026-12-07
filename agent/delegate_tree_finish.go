@@ -460,6 +460,24 @@ func (c *delegateTreeController) generationFinishedPlansLocked(lease delegateLea
 	if delivery := c.newHeadDeliveryPlanLocked(lease.delegateID, deliveryID); delivery != nil {
 		plans.deliveries = append(plans.deliveries, *delivery)
 	}
+	// An InlineOnly generation whose waiter was already withdrawn before finish
+	// must never leave a stale PendingDelivery blocking future delegate_send or
+	// idle runtime reclamation.
+	if agg := c.durable[lease.delegateID]; agg != nil && agg.InlineOnly && deliveryID != "" &&
+		len(agg.PendingDeliveries) > 0 && agg.PendingDeliveries[0].DeliveryID == deliveryID &&
+		agg.PendingDeliveries[0].InlineOnly && !c.hasLiveInlineWaiterLocked(lease.delegateID, lease.generation) &&
+		c.deliveryClaims[deliveryID] == nil && !c.hasDeliveryReceiptLocked(deliveryID) {
+		if _, err := c.appendLocked(delegatestore.Event{
+			Kind:       delegatestore.EventDelegateDeliveryAcknowledged,
+			DelegateID: lease.delegateID,
+			DeliveryAcknowledged: &delegatestore.DeliveryAcknowledged{
+				DeliveryID: deliveryID,
+			},
+		}); err == nil {
+			c.evidenceVersion++
+			c.signalStopProgressLocked()
+		}
+	}
 	plans.deliveries = append(plans.deliveries, c.replayDeliveriesForOwnerLocked(lease.delegateID)...)
 	return plans, cancel
 }

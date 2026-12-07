@@ -15,6 +15,7 @@ import (
 
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/jobstore"
+	"primeradiant.com/evener/agent/internal/runetrim"
 	"primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/searchresult"
@@ -221,7 +222,7 @@ func registerShellTools(reg *tool.Registry, s *Session, deps *toolDeps) error {
 
 	// list_dir (Gemini-aligned)
 	_ = reg.Register(tool.RegisteredTool{
-		Definition: tool.DefListDir(), ReadOnly: true,
+		Definition: tool.DefListDir(), ReadOnly: true, ReplayPolicy: tool.ReplaySafe,
 		Exec: func(ctx context.Context, env execenv.ExecutionEnvironment, args map[string]any) (any, error) {
 			path := stringArg(args, "path")
 			depth := 1
@@ -281,13 +282,19 @@ func registerShellTools(reg *tool.Registry, s *Session, deps *toolDeps) error {
 				res.ToolName = s.providerVisibleToolName("list_dir")
 			}
 			res.Depth = depth
-			return formatDirListing(res), nil
+			return tool.StructuredResult{
+				Output: formatDirListing(res),
+				Value: map[string]any{
+					"entries":   res.Entries,
+					"truncated": res.Truncated || res.WalkTruncatedAt > 0,
+				},
+			}, nil
 		},
 	})
 
 	// grep
 	if err := register(tool.RegisteredTool{
-		Definition: tool.DefGrep(), ReadOnly: true,
+		Definition: tool.DefGrep(), ReadOnly: true, ReplayPolicy: tool.ReplaySafe,
 		Exec: execFileGrep,
 	}); err != nil {
 		return err
@@ -295,7 +302,7 @@ func registerShellTools(reg *tool.Registry, s *Session, deps *toolDeps) error {
 
 	// glob
 	if err := register(tool.RegisteredTool{
-		Definition: tool.DefGlob(), ReadOnly: true,
+		Definition: tool.DefGlob(), ReadOnly: true, ReplayPolicy: tool.ReplaySafe,
 		Exec: func(ctx context.Context, env execenv.ExecutionEnvironment, args map[string]any) (any, error) {
 			pat := stringArg(args, "pattern")
 			path := stringArg(args, "path")
@@ -318,6 +325,10 @@ func registerShellTools(reg *tool.Registry, s *Session, deps *toolDeps) error {
 			if err != nil {
 				return "", err
 			}
+			// StructuredValue["paths"] keeps raw pre-OneLinePath paths for
+			// programmatic callers, while direct Output uses sanitized lines.
+			paths := make([]string, len(matches))
+			copy(paths, matches)
 			for i, match := range matches {
 				matches[i] = execenv.OneLinePath(match)
 			}
@@ -334,10 +345,17 @@ func registerShellTools(reg *tool.Registry, s *Session, deps *toolDeps) error {
 			if truncatedAt > 0 {
 				notes = append(notes, fmt.Sprintf("Glob cap (%d candidate matches) reached before exclusions; narrow pattern or path to see more.", truncatedAt))
 			}
+			output := result
 			if len(notes) > 0 {
-				return searchresult.WithNotes(result, notes...), nil
+				output = searchresult.WithNotes(result, notes...)
 			}
-			return result, nil
+			return tool.StructuredResult{
+				Output: output,
+				Value: map[string]any{
+					"paths":     paths,
+					"truncated": truncatedAt > 0,
+				},
+			}, nil
 		},
 	}); err != nil {
 		return err
@@ -393,6 +411,9 @@ func parseShellToolArgs(ctx context.Context, args map[string]any) (shellArgs, er
 		// dispatch, which also supplies the env.WorkingDirectory() fallback.
 		WorkingDir: stringArg(args, "cwd"),
 	}
+	if strings.IndexByte(parsed.Command, 0) >= 0 {
+		return shellArgs{}, errors.New("shell command contains an embedded NUL byte (0x00); in JavaScript template literals \\x00 and \\0 evaluate to literal NUL bytes, so use String.raw`...`, escape as \\\\x00/\\\\0, or write scripts via write_file")
+	}
 	var ok bool
 	if parsed.MaxRuntimeMS, ok = shellIntArg(args, "max_runtime_ms"); !ok {
 		parsed.MaxRuntimeMS = 0
@@ -402,6 +423,16 @@ func parseShellToolArgs(ctx context.Context, args map[string]any) (shellArgs, er
 	}
 	if parsed.MaxRuntimeMS > 0 && parsed.MaxRuntimeMS < minShellMaxRuntimeMS {
 		parsed.MaxRuntimeMS = minShellMaxRuntimeMS
+	}
+	// Nested run_code tools.shell({ timeout_ms }) supplies an explicit per-command
+	// deadline via context so direct DefShell schema stays untouched. Give the
+	// foreground block window a small grace margin above MaxRuntimeMS so the
+	// explicit deadline kills and reports timed_out: true instead of auto-backgrounding.
+	if nestedMS, ok := nestedShellTimeoutMSFromContext(ctx); ok && nestedMS > 0 {
+		parsed.MaxRuntimeMS = nestedMS
+		if parsed.Mode == shellModeForeground {
+			parsed.BlockTimeoutMS = min(nestedMS+5000, maxShellBlockTimeoutMS)
+		}
 	}
 	return parsed, nil
 }
@@ -569,6 +600,7 @@ const (
 	shellToolResultDefaultMaxChars = 6_000
 	shellToolResultMinJSONChars    = 800
 	minShellMaxRuntimeMS           = 1000
+	maxShellStructuredBytes        = 256 << 10
 )
 
 func enforceShellToolJSONLimit(reg *tool.Registry) {
@@ -661,7 +693,8 @@ func marshalShellToolResult(res shellResult, maxChars, maxLines int, turnEndsPro
 		// A failed shell status means the machinery could not launch or
 		// finalize the command; the model and the no-progress signal must see
 		// that as a failed call, not a successful mutation.
-		IsError: res.Status == string(jobstore.StatusFailed),
+		IsError:         res.Status == string(jobstore.StatusFailed),
+		StructuredValue: shellStructuredValue(res, out),
 	}, nil
 }
 
@@ -708,7 +741,8 @@ func marshalCompleteOrHandleResult(res shellResult, maxChars, maxLines int, turn
 			// A failed shell status means the machinery could not finalize
 			// the command; the model and the no-progress signal must see that
 			// as a failed call, not a successful mutation.
-			IsError: res.Status == string(jobstore.StatusFailed),
+			IsError:         res.Status == string(jobstore.StatusFailed),
+			StructuredValue: shellStructuredValue(res, out),
 		}, nil
 	}
 
@@ -739,10 +773,55 @@ func marshalCompleteOrHandleResult(res shellResult, maxChars, maxLines int, turn
 		rendered = strings.TrimSuffix(digest, "\n") + " " + footer
 	}
 	return tool.StateResult{
-		Output:  rendered,
-		State:   out,
-		IsError: res.Status == string(jobstore.StatusFailed),
+		Output:          rendered,
+		State:           out,
+		IsError:         res.Status == string(jobstore.StatusFailed),
+		StructuredValue: shellStructuredValue(res, out),
 	}, nil
+}
+
+// boundShellStructuredOutput returns s unchanged when within maxBytes, or a
+// UTF-8-safe head+tail excerpt with an explicit omission marker strictly within
+// maxBytes.
+func boundShellStructuredOutput(s string, maxBytes int) string {
+	if len(s) <= maxBytes {
+		return s
+	}
+	const maxMarkerBytes = 64
+	if maxBytes <= maxMarkerBytes {
+		return runetrim.Cut(s, maxBytes)
+	}
+	bodyBudget := maxBytes - maxMarkerBytes
+	headBudget := bodyBudget / 2
+	tailBudget := bodyBudget - headBudget
+	head := runetrim.Cut(s, headBudget)
+	tail := string(runetrim.TrimLeadingPartial([]byte(s[len(s)-tailBudget:])))
+	if len(head)+len(tail) >= len(s) {
+		return runetrim.Cut(s, maxBytes)
+	}
+	omitted := len(s) - len(head) - len(tail)
+	return head + fmt.Sprintf("\n... [%d bytes omitted] ...\n", omitted) + tail
+}
+
+func shellStructuredValue(res shellResult, out shellToolResult) map[string]any {
+	structuredOut := boundShellStructuredOutput(res.Output, maxShellStructuredBytes)
+	sv := map[string]any{
+		"text":        structuredOut,
+		"stdout":      structuredOut,
+		"stderr":      "",
+		"status":      out.Status,
+		"mode":        out.Mode,
+		"truncated":   len(res.Output) > maxShellStructuredBytes || res.DroppedBytes > 0,
+		"total_bytes": res.TotalBytes,
+		"timed_out":   out.TimedOut || res.Reason == "run_timeout",
+	}
+	if out.ExitCode != nil {
+		sv["exit_code"] = *out.ExitCode
+	}
+	if out.JobID != "" {
+		sv["job_id"] = out.JobID
+	}
+	return sv
 }
 
 // shellSettleDisposition is the keep-vs-discard decision for a within-bound
@@ -992,7 +1071,179 @@ func runBufferedShell(ctx context.Context, env execenv.ExecutionEnvironment, dep
 
 func execFileGrep(ctx context.Context, env execenv.ExecutionEnvironment, args map[string]any) (any, error) {
 	g := parseFileGrepArgs(args)
-	return env.Grep(ctx, g.pattern, g.path, g.glob, g.caseInsensitive, g.maxResults, g.outputMode, g.contextLines)
+	if se, ok := env.(execenv.StructuredGrepExecutor); ok {
+		res, err := se.GrepStructured(ctx, g.pattern, g.path, g.glob, g.caseInsensitive, g.maxResults, g.outputMode, g.contextLines)
+		if err != nil {
+			return res.Text, err
+		}
+		_, notes := searchresult.Split(res.Text)
+		matches := make([]tool.GrepMatch, len(res.Rows))
+		for i, row := range res.Rows {
+			matches[i] = tool.GrepMatch{
+				Path:      row.Path,
+				Line:      row.Line,
+				Text:      row.Text,
+				Count:     row.Count,
+				IsContext: row.IsContext,
+			}
+		}
+		return tool.StructuredResult{
+			Output: res.Text,
+			Value: map[string]any{
+				"matches":   matches,
+				"truncated": searchresult.NotesReportTruncation(notes),
+			},
+		}, nil
+	}
+	out, err := env.Grep(ctx, g.pattern, g.path, g.glob, g.caseInsensitive, g.maxResults, g.outputMode, g.contextLines)
+	if err != nil {
+		return out, err
+	}
+	return tool.StructuredResult{
+		Output: out,
+		Value:  structuredGrepValue(out, g),
+	}, nil
+}
+
+func structuredGrepValue(out string, g fileGrepArgs) map[string]any {
+	entries, notes := searchresult.Split(out)
+	truncated := searchresult.NotesReportTruncation(notes)
+	mode := g.outputMode
+	if mode == "" {
+		mode = "content"
+	}
+	return map[string]any{
+		"matches":   parseGrepMatches(entries, mode, g.path),
+		"truncated": truncated,
+	}
+}
+
+func parseGrepMatches(entries, outputMode, fallbackPath string) []tool.GrepMatch {
+	if entries == "" {
+		return []tool.GrepMatch{}
+	}
+	lines := strings.Split(entries, "\n")
+	matches := make([]tool.GrepMatch, 0, len(lines))
+	for _, line := range lines {
+		switch outputMode {
+		case "files_with_matches":
+			if line == "" {
+				continue
+			}
+			matches = append(matches, tool.GrepMatch{Path: unquoteGrepPath(line)})
+		case "count":
+			if line == "" {
+				continue
+			}
+			if n, err := strconv.Atoi(line); err == nil {
+				matches = append(matches, tool.GrepMatch{Path: fallbackPath, Count: n})
+				continue
+			}
+			if idx := strings.LastIndexByte(line, ':'); idx > 0 {
+				if n, err := strconv.Atoi(line[idx+1:]); err == nil {
+					matches = append(matches, tool.GrepMatch{
+						Path:  unquoteGrepPath(line[:idx]),
+						Count: n,
+					})
+					continue
+				}
+			}
+			matches = append(matches, tool.GrepMatch{Text: line})
+		default: // "content"
+			if line == "--" || line == "" {
+				continue
+			}
+			matches = append(matches, parseGrepContentLine(line, fallbackPath))
+		}
+	}
+	return matches
+}
+
+func parseGrepContentLine(line, fallbackPath string) tool.GrepMatch {
+	// Quoted path prefix produced by execenv.GrepPath for paths with ':' or control chars.
+	if strings.HasPrefix(line, `"`) {
+		if prefix, err := strconv.QuotedPrefix(line); err == nil && len(prefix) < len(line) {
+			sep := line[len(prefix)]
+			if sep == ':' || sep == '-' {
+				if lineStr, text, ok := strings.Cut(line[len(prefix)+1:], string(sep)); ok {
+					if n, err := strconv.Atoi(lineStr); err == nil && n > 0 {
+						return tool.GrepMatch{
+							Path:      unquoteGrepPath(prefix),
+							Line:      n,
+							Text:      text,
+							IsContext: sep == '-',
+						}
+					}
+				}
+			}
+		}
+	}
+
+	// Single-file output omits the path prefix ("<line>:<text>" or "<line>-<text>").
+	if fallbackPath != "" {
+		i := 0
+		for i < len(line) && line[i] >= '0' && line[i] <= '9' {
+			i++
+		}
+		if i > 0 && i < len(line) && (line[i] == ':' || line[i] == '-') {
+			if n, err := strconv.Atoi(line[:i]); err == nil && n > 0 {
+				return tool.GrepMatch{
+					Path:      fallbackPath,
+					Line:      n,
+					Text:      line[i+1:],
+					IsContext: line[i] == '-',
+				}
+			}
+		}
+	}
+
+	// Multi-file "<path>:<line>:<text>" or context "<path>-<line>-<text>".
+	// Choose the earliest valid <sep><positive-int><sep> boundary so a colon
+	// inside context text or a hyphen inside a filename never steals the split.
+	cPos, cLine, cText := findGrepLineBoundary(line, ':')
+	dPos, dLine, dText := findGrepLineBoundary(line, '-')
+	switch {
+	case cPos > 0 && (dPos <= 0 || cPos < dPos):
+		return tool.GrepMatch{Path: line[:cPos], Line: cLine, Text: cText}
+	case dPos > 0:
+		return tool.GrepMatch{Path: line[:dPos], Line: dLine, Text: dText, IsContext: true}
+	default:
+		return tool.GrepMatch{Text: line}
+	}
+}
+
+// findGrepLineBoundary locates the first "<sep><digits><sep>" boundary after a
+// non-empty path prefix and returns the index of the first separator, the
+// parsed positive line number, and the trailing line text.
+func findGrepLineBoundary(line string, sep byte) (pos, lineNum int, text string) {
+	for i := 1; i < len(line); i++ {
+		if line[i] != sep {
+			continue
+		}
+		j := i + 1
+		for j < len(line) && line[j] >= '0' && line[j] <= '9' {
+			j++
+		}
+		if j > i+1 && j < len(line) && line[j] == sep {
+			if n, err := strconv.Atoi(line[i+1 : j]); err == nil && n > 0 {
+				return i, n, line[j+1:]
+			}
+		}
+	}
+	return -1, 0, ""
+}
+
+func unquoteGrepPath(p string) string {
+	if len(p) >= 2 && p[0] == '"' && p[len(p)-1] == '"' {
+		var s string
+		if err := json.Unmarshal([]byte(p), &s); err == nil {
+			return s
+		}
+		if u, err := strconv.Unquote(p); err == nil {
+			return u
+		}
+	}
+	return p
 }
 
 // fileGrepArgs are a grep tool call's arguments with their defaults applied.

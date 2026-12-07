@@ -22,6 +22,7 @@ import (
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/cheapmodel"
 	"primeradiant.com/evener/agent/internal/clock"
+	"primeradiant.com/evener/agent/internal/codemode"
 	"primeradiant.com/evener/agent/internal/contextmgr"
 	"primeradiant.com/evener/agent/internal/goal"
 	"primeradiant.com/evener/agent/internal/hooks"
@@ -196,16 +197,29 @@ type Session struct {
 	// a cross-package test that needs to tell two sessions' tally seams apart
 	// (SubagentTallyForTest) has no real value to seed short of running a
 	// whole delegate tree; this gives it one.
-	subagentTallyForTest     *appwire.SubagentTally
-	artifactStore            artifactStore
-	ownsArtifactStore        bool
-	client                   *llm.Client
-	cheap                    *cheapmodel.Caller
-	profile                  *provider.Profile
-	resolveProfile           func(ref string) (*provider.Profile, error) // cross-provider resolver; may be nil
-	savedModelFallbacks      bool                                        // true when cfg.ModelFallbacks came from persisted SessionMeta (not explicit CLI override)
-	delegateModelDescription string
-	modelSnapshot            *modelavailability.Snapshot
+	subagentTallyForTest      *appwire.SubagentTally
+	artifactStore             artifactStore
+	ownsArtifactStore         bool
+	codeWorkerPool            *codemode.WorkerPool
+	ownsCodeWorkerPool        bool
+	rootCodeBudget            *codemode.RootCodeBudget
+	codeLLMPromptCache        *codemode.PromptCache
+	codeWorkspace             *codemode.WorkspaceStore
+	lastCodeWorkspaceGenID    string
+	lastCodeWorkspaceManifest string
+	codeEnvBarrier            nestedCallScheduler
+	codeEscalationMu          sync.Mutex
+	taintedWorkerEpochs       map[uint64]bool
+	codeCellSeq               atomic.Uint64
+	codeAgents                codeAgentHost
+	hasMutated                atomic.Bool
+	client                    *llm.Client
+	cheap                     *cheapmodel.Caller
+	profile                   *provider.Profile
+	resolveProfile            func(ref string) (*provider.Profile, error) // cross-provider resolver; may be nil
+	savedModelFallbacks       bool                                        // true when cfg.ModelFallbacks came from persisted SessionMeta (not explicit CLI override)
+	delegateModelDescription  string
+	modelSnapshot             *modelavailability.Snapshot
 	// lastDroppedModelFallbacks records the cfg.ModelFallbacks entries dropped
 	// by the most recent SetModel's post-switch revalidation (entries that no
 	// longer validate against the new profile). Nil until a switch drops any.
@@ -3996,12 +4010,36 @@ func (s *Session) recordTranscriptLocked(t schema.Turn, door transcript.Door, pl
 // the entry's usage can be priced from the entry alone, unless t already
 // names one.
 func (s *Session) withEntryModel(t schema.Turn) schema.Turn {
+	// TurnToolResults carrying code-mode sub-LM usage leave Model empty so
+	// transcriptindex sums Usage without clobbering the span's model identity.
+	if t.Kind == schema.TurnToolResults && len(t.CodeCalls) > 0 {
+		return t
+	}
 	if t.Model == "" {
 		if profile := s.currentProfile(); profile != nil {
 			t.Model = profile.Model()
 		}
 	}
 	return t
+}
+
+// codeWorkspaceStore returns this session's generation-pinned code_workspace
+// store, lazily rooted at <stateDir>/sessions/<sessionID>/code_workspace/ (or
+// in-memory when stateDir is empty).
+func (s *Session) codeWorkspaceStore() *codemode.WorkspaceStore {
+	if s == nil {
+		return nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.codeWorkspace == nil {
+		sessionDir := ""
+		if strings.TrimSpace(s.stateDir) != "" && strings.TrimSpace(s.id) != "" {
+			sessionDir = schema.SessionWorkDir(s.stateDir, s.id)
+		}
+		s.codeWorkspace = codemode.NewWorkspaceStore(sessionDir)
+	}
+	return s.codeWorkspace
 }
 
 // writeTranscriptDurableLocked records t in the transcript through the durable

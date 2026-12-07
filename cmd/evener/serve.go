@@ -722,6 +722,9 @@ func runServeWithDeps(args []string, deps serveDeps) error {
 	if *lf.maxRetainedTerminal >= 0 {
 		sessionCfg.MaxRetainedTerminal = *lf.maxRetainedTerminal
 	}
+	if err := applyCodeModeLaunchFlags(&sessionCfg, *lf.codeMode, *lf.toolMode, *lf.codeLLMModel); err != nil {
+		return err
+	}
 	if effort.Set {
 		sessionCfg.ReasoningEffort = effort.Value
 	}
@@ -768,6 +771,7 @@ func runServeWithDeps(args []string, deps serveDeps) error {
 			CompactAtPercent:            *lf.compactAtPercent,
 			CommitProvenance:            *lf.commitProvenance,
 			PreloadTools:                sessionCfg.PreloadTools,
+			CodeWorkerCommand:           defaultCodeWorkerCommand(),
 			AgentsDocPath:               *agentsDoc,
 			// See RestoreSessionConfig.ExportATIFPath.
 			ExportATIFPath:            sessionCfg.ExportATIFPath,
@@ -1205,6 +1209,7 @@ func mapServePendingEscalations(data []events.SandboxEscalationRequestedData) []
 		out = append(out, appwire.SandboxEscalationRequested{
 			EscalationID: d.EscalationID, Mode: d.Mode, Tool: d.Tool, Kind: d.Kind,
 			DeniedPath: d.DeniedPath, RequestedPath: d.RequestedPath, Command: d.Command, OutputSoFar: d.OutputSoFar, PartiallyRan: d.PartiallyRan,
+			OuterCallID: d.OuterCallID, InnerCallID: d.InnerCallID,
 		})
 	}
 	return out

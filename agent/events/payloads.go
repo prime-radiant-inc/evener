@@ -415,6 +415,8 @@ type SandboxEscalationRequestedData struct {
 	Command       string `json:"command,omitempty"`
 	OutputSoFar   string `json:"output_so_far,omitempty"`
 	PartiallyRan  bool   `json:"partially_ran,omitempty"`
+	OuterCallID   string `json:"outer_call_id,omitempty"`
+	InnerCallID   string `json:"inner_call_id,omitempty"`
 }
 
 // SandboxEscalationResolvedData is the payload for an
@@ -1173,4 +1175,35 @@ type TurnStartedData struct {
 	// nothing shown (kata 2f41): worse than the absent buttons an unnameable
 	// turn already gets.
 	TurnID string `json:"turn_id,omitempty"`
+}
+
+// SubLMUsageData is the payload for an EventSubLMUsage event. It reports billed
+// token usage from one single-shot sub-LM completion (including schema-validation
+// failures where provider tokens were spent).
+type SubLMUsageData struct {
+	QueryID        string    `json:"query_id,omitempty"`
+	AttemptGroupID string    `json:"attempt_group_id,omitempty"`
+	CellID         string    `json:"cell_id,omitempty"`
+	OuterCallID    string    `json:"outer_call_id,omitempty"`
+	RequestedRoute string    `json:"requested_route,omitempty"`
+	ActualRoute    string    `json:"actual_route,omitempty"`
+	Usage          llm.Usage `json:"usage"`
+	DurationMS     int64     `json:"duration_ms,omitempty"`
+	Status         string    `json:"status,omitempty"`
+}
+
+// CodeCallActivityData is the payload for an EventCodeCallActivity event. It
+// reports live nested activity inside a run_code cell.
+type CodeCallActivityData struct {
+	OuterCallID    string `json:"outer_call_id,omitempty"`
+	InnerCallID    string `json:"inner_call_id,omitempty"`
+	CellID         string `json:"cell_id,omitempty"`
+	Kind           string `json:"kind"` // "tool" | "llm" | "agent" | "phase" | "log"
+	Name           string `json:"name,omitempty"`
+	Intent         string `json:"intent,omitempty"`
+	Phase          string `json:"phase,omitempty"`
+	Status         string `json:"status,omitempty"` // "started" | "completed" | "error"
+	DurationMS     int64  `json:"duration_ms,omitempty"`
+	Error          string `json:"error,omitempty"`
+	LaunchedHandle string `json:"launched_handle,omitempty"`
 }

@@ -338,10 +338,15 @@ func (s *Session) execToolSearch(_ context.Context, _ execenv.ExecutionEnvironme
 		visibleNames[i] = e.wire
 	}
 
+	mcpHint := ""
+	if s.canRunCode() && s.effectiveToolMode() == ToolModeHybrid && len(s.mcpTools) > 0 {
+		mcpHint = " MCP server tools live inside run_code: call await tools.search(query) or tools.list() inside run_code."
+	}
+
 	if len(matched) == 0 {
 		if len(unknown) > 0 {
 			return tool.StateResult{
-				Output:  fmt.Sprintf("tool_search: unknown tool(s) %s (available deferred tools: %s)", strings.Join(unknown, ", "), strings.Join(visibleNames, ", ")),
+				Output:  fmt.Sprintf("tool_search: unknown tool(s) %s (available deferred tools: %s).%s", strings.Join(unknown, ", "), strings.Join(visibleNames, ", "), mcpHint),
 				IsError: true,
 			}, nil
 		}
@@ -351,7 +356,7 @@ func (s *Session) execToolSearch(_ context.Context, _ execenv.ExecutionEnvironme
 			}, nil
 		}
 		return tool.StateResult{
-			Output: fmt.Sprintf("No deferred tools matched %q. Available deferred tools: %s", query, strings.Join(visibleNames, ", ")),
+			Output: fmt.Sprintf("No deferred tools matched %q. Available deferred tools: %s.%s", query, strings.Join(visibleNames, ", "), mcpHint),
 		}, nil
 	}
 

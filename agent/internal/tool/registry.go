@@ -405,15 +405,22 @@ type ExecResult struct {
 	// false.
 	Rejected bool
 
+	// ValidationRejected marks a registry refusal caused by invalid arguments,
+	// normalization, pre-validation, or JSON Schema validation (as opposed to
+	// breaker parking or unknown tool names). Always paired with Rejected=true.
+	// Never serialized.
+	ValidationRejected bool `json:"-"`
+
 	// DurationMS is the wall-clock duration of the tool execution in milliseconds.
 	DurationMS int64
 
 	// ImageData and ImageMediaType carry image bytes when a tool returns
 	// an ImageResult (e.g. read_file on a PNG). Providers include these
 	// alongside the text output so the model can "see" the image.
-	ImageData      []byte
-	ImageMediaType string
-	ImagePrompt    string // from the caller: what they hope to learn
+	ImageData       []byte
+	ImageMediaType  string
+	ImagePrompt     string // from the caller: what they hope to learn
+	ImageSourcePath string `json:"-"`
 
 	// ToolState is an optional JSON-encoded snapshot emitted alongside
 	// Output via the TOOL_CALL_END event. The LLM never sees this — it's a
@@ -421,12 +428,60 @@ type ExecResult struct {
 	// have to reconstruct state by replaying the whole event stream.
 	ToolState json.RawMessage
 
+	// StructuredValue carries a native Go structured result side-channel for
+	// programmatic consumers (such as code mode) while keeping model-facing
+	// Output unchanged. Never serialized.
+	StructuredValue any `json:"-"`
+
+	// PrivateEvidence marks results carrying private evidence that must not
+	// leave authorized contexts. Never serialized.
+	PrivateEvidence bool `json:"-"`
+
+	// BreakerHint carries non-parking repetition or failure advice appended to
+	// Output by the repeated-call breaker. Never serialized.
+	BreakerHint string `json:"-"`
+
+	// CodeCallEvidence carries structured run_code execution provenance
+	// (including workspace generation ID and sub-LM usage) from the tool
+	// executor to the session's DoorSynced TurnToolResults commit.
+	CodeCallEvidence *schema.CodeCallEvidence `json:"-"`
+
 	// Err is the raw error the tool executor returned, preserved verbatim so a
 	// caller can type-inspect it after FullOutput has already been rendered —
 	// M7's escalation seam recovers the typed sandbox.DeniedError via
 	// sandbox.AsDenied(res.Err). Nil on success. Never serialized (it rides only
 	// in-process, between ExecuteCall and its immediate caller).
 	Err error `json:"-"`
+}
+
+// ReplayPolicy classifies whether a tool call may be replayed automatically.
+type ReplayPolicy string
+
+const (
+	ReplaySafe       ReplayPolicy = "safe"
+	ReplayIdempotent ReplayPolicy = "idempotent"
+	ReplayNever      ReplayPolicy = "never"
+)
+
+// StructuredResult is returned by tool executors that carry a native Go
+// structured value alongside the model-facing text Output. dispatchedResult
+// unpacks Output as the direct model text and places Value on
+// ExecResult.StructuredValue without altering direct-call Output.
+type StructuredResult struct {
+	Output          string
+	Value           any
+	IsError         bool
+	PrivateEvidence bool
+}
+
+// GrepMatch represents one structured grep entry across content,
+// files_with_matches, and count output modes.
+type GrepMatch struct {
+	Path      string `json:"path,omitempty"`
+	Line      int    `json:"line,omitempty"`
+	Text      string `json:"text,omitempty"`
+	Count     int    `json:"count,omitempty"`
+	IsContext bool   `json:"is_context,omitempty"`
 }
 
 // ErrCompleteOutputExceedsLimit is the typed failure a StateResult with
@@ -452,6 +507,13 @@ type StateResult struct {
 	// fails with ErrCompleteOutputExceedsLimit instead of returning partial
 	// content. Only operations that promise complete content set it.
 	RequireCompleteOutput bool
+	// CodeCallEvidence carries structured run_code provenance for the owning
+	// TurnToolResults entry. Nil for non-code-mode tools.
+	CodeCallEvidence *schema.CodeCallEvidence
+	// StructuredValue carries a native Go structured result side-channel for
+	// programmatic consumers (such as code mode) while keeping model-facing
+	// Output unchanged. Never serialized.
+	StructuredValue any `json:"-"`
 }
 
 // TextResult is returned by executors that need different text for the model
@@ -464,17 +526,19 @@ type TextResult struct {
 	ReadPastEOF        bool
 	ReadUnnumberedTail bool
 	ReadClamped        bool
+	StructuredValue    any
 }
 
 // ImageResult is returned by tool executors (e.g. read_file) when a file is
 // an image. Text is the human-readable description sent as the tool output;
 // Data and MediaType carry the raw image for multimodal models.
 type ImageResult struct {
-	Text      string
-	Data      []byte
-	MediaType string
-	Prompt    string // what the caller hopes to learn from this image
-	ReadPages string
+	Text       string
+	Data       []byte
+	MediaType  string
+	Prompt     string // what the caller hopes to learn from this image
+	ReadPages  string
+	SourcePath string
 }
 
 // ParseImageResult checks if ReadFile output is an image response (the [image: ...]
@@ -498,16 +562,17 @@ func ParseImageResult(path, readFileOutput string) *ImageResult {
 		mt = "image/png"
 	}
 	return &ImageResult{
-		Text:      text,
-		Data:      data,
-		MediaType: mt,
+		Text:       text,
+		Data:       data,
+		MediaType:  mt,
+		SourcePath: path,
 	}
 }
 
 // ParseDocumentResult checks if ReadFile output is a document response (the [document: ...]
 // format produced by execenv.LocalExecutionEnvironment for PDFs). Returns an ImageResult so the
 // same vision side-channel pipeline handles both images and documents.
-func ParseDocumentResult(_ string, readFileOutput string) *ImageResult {
+func ParseDocumentResult(path string, readFileOutput string) *ImageResult {
 	if !strings.HasPrefix(readFileOutput, "[document:") {
 		return nil
 	}
@@ -521,9 +586,10 @@ func ParseDocumentResult(_ string, readFileOutput string) *ImageResult {
 		return nil
 	}
 	return &ImageResult{
-		Text:      text,
-		Data:      data,
-		MediaType: "application/pdf",
+		Text:       text,
+		Data:       data,
+		MediaType:  "application/pdf",
+		SourcePath: path,
 	}
 }
 
@@ -535,6 +601,10 @@ type RegisteredTool struct {
 	Schema     *jsonschema.Schema
 	Limit      schema.ToolOutputLimit
 	OmitIntent bool
+	// CodeForbidden excludes this tool from code-mode runtime bindings.
+	CodeForbidden bool
+	// ReplayPolicy classifies whether this tool is safe to replay.
+	ReplayPolicy ReplayPolicy
 	// CommunicateOutputBound disables default-envelope repairs on the result
 	// tool when its output schema or allowed decisions were explicitly bound.
 	CommunicateOutputBound bool
@@ -877,14 +947,14 @@ func (r *Registry) executeCall(ctx context.Context, env execenv.ExecutionEnviron
 	}
 
 	if err := ValidateRawArguments(replayed); err != nil {
-		return rejectedResult(name, callID, err.Error(), defaultToolLimit(name))
+		return validationRejectedResult(name, callID, err.Error(), defaultToolLimit(name))
 	}
 
 	var args map[string]any
 	if len(call.Arguments) > 0 {
 		if err := t.UnmarshalArguments(call.Arguments, &args); err != nil {
 			msg := fmt.Sprintf("invalid tool arguments JSON: %v", err)
-			return rejectedResult(name, callID, msg, t.Limit)
+			return validationRejectedResult(name, callID, msg, t.Limit)
 		}
 	}
 	if args == nil {
@@ -896,27 +966,27 @@ func (r *Registry) executeCall(ctx context.Context, env execenv.ExecutionEnviron
 	if name == "ask_user" {
 		normalized, err := NormalizeAskUserArgs(args)
 		if err != nil {
-			return rejectedResult(name, callID, err.Error(), t.Limit)
+			return validationRejectedResult(name, callID, err.Error(), t.Limit)
 		}
 		args = normalized
 	}
 	if t.NormalizeArgs != nil {
 		normalized, err := t.NormalizeArgs(args)
 		if err != nil {
-			return rejectedResult(name, callID, err.Error(), t.Limit)
+			return validationRejectedResult(name, callID, err.Error(), t.Limit)
 		}
 		args = normalized
 	}
 
 	if !prevalidated && t.PreValidate != nil {
 		if err := t.PreValidate(args); err != nil {
-			return rejectedResult(name, callID, err.Error(), t.Limit)
+			return validationRejectedResult(name, callID, err.Error(), t.Limit)
 		}
 	}
 
 	if err := t.Schema.Validate(args); err != nil {
 		msg := fmt.Sprintf("tool args schema validation failed: %v", err)
-		return rejectedResult(name, callID, msg, t.Limit)
+		return validationRejectedResult(name, callID, msg, t.Limit)
 	}
 
 	intent, _ := args["intent"].(string)
@@ -967,6 +1037,17 @@ func (r *Registry) executeCall(ctx context.Context, env execenv.ExecutionEnviron
 // call funnels through, so the breaker sees every executed result exactly once.
 func dispatchedResult(name, callID string, lim schema.ToolOutputLimit, v any, err error) ExecResult {
 	if err != nil {
+		if sr, ok := v.(StructuredResult); ok {
+			full := sr.Output
+			if strings.TrimSpace(full) == "" {
+				full = fmt.Sprintf("%v", err)
+			}
+			res := truncateResult(name, callID, full, true, lim)
+			res.Err = err
+			res.StructuredValue = sr.Value
+			res.PrivateEvidence = sr.PrivateEvidence
+			return res
+		}
 		full := ""
 		if v != nil {
 			full = toolValueToString(v)
@@ -993,8 +1074,29 @@ func dispatchedResult(name, callID string, lim schema.ToolOutputLimit, v any, er
 		res.ImageData = img.Data
 		res.ImageMediaType = img.MediaType
 		res.ImagePrompt = img.Prompt
+		res.ImageSourcePath = img.SourcePath
 		res.ReadPages = img.ReadPages
 		return res
+	}
+
+	if sr, ok := v.(StructuredResult); ok {
+		res := truncateResult(name, callID, sr.Output, sr.IsError, lim)
+		res.StructuredValue = sr.Value
+		res.PrivateEvidence = sr.PrivateEvidence
+		return res
+	}
+
+	if er, ok := v.(ExecResult); ok {
+		if er.ToolName == "" {
+			er.ToolName = name
+		}
+		if er.CallID == "" {
+			er.CallID = callID
+		}
+		if er.FullOutput == "" {
+			er.FullOutput = er.Output
+		}
+		return er
 	}
 
 	// StateResult carries an LLM-facing Output plus a JSON-serializable
@@ -1011,6 +1113,8 @@ func dispatchedResult(name, callID string, lim schema.ToolOutputLimit, v any, er
 			res.FullOutput = ""
 			res.RecoverableOutput = ""
 			res.Truncated = false
+		} else {
+			res.StructuredValue = st.StructuredValue
 		}
 		if st.State != nil {
 			if data, err := json.Marshal(st.State); err == nil {
@@ -1018,6 +1122,10 @@ func dispatchedResult(name, callID string, lim schema.ToolOutputLimit, v any, er
 			} else {
 				slog.Warn("tool StateResult.State marshal failed", "tool", name, "err", err)
 			}
+		}
+		if st.CodeCallEvidence != nil {
+			ev := st.CodeCallEvidence.Clone()
+			res.CodeCallEvidence = &ev
 		}
 		return res
 	}
@@ -1032,6 +1140,7 @@ func dispatchedResult(name, callID string, lim schema.ToolOutputLimit, v any, er
 		res.ReadPastEOF = text.ReadPastEOF
 		res.ReadUnnumberedTail = text.ReadUnnumberedTail
 		res.ReadClamped = text.ReadClamped
+		res.StructuredValue = text.StructuredValue
 		return res
 	}
 
@@ -1121,6 +1230,12 @@ func truncateResult(toolName, callID, full string, isErr bool, lim schema.ToolOu
 func rejectedResult(toolName, callID, full string, lim schema.ToolOutputLimit) ExecResult {
 	res := truncateResult(toolName, callID, full, true, lim)
 	res.Rejected = true
+	return res
+}
+
+func validationRejectedResult(toolName, callID, full string, lim schema.ToolOutputLimit) ExecResult {
+	res := rejectedResult(toolName, callID, full, lim)
+	res.ValidationRejected = true
 	return res
 }
 

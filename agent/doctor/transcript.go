@@ -183,6 +183,7 @@ type CountResult struct {
 	SessionID             string `json:"session_id"`
 	Tool                  string `json:"tool"`
 	Calls                 int    `json:"calls"`
+	NestedCodeCalls       int    `json:"nested_code_calls,omitempty"`
 	MentionsAssistantText int    `json:"mentions_assistant_text"`
 }
 
@@ -240,6 +241,22 @@ func Count(ctx context.Context, stateBase, selector, tool string) (CountResult, 
 			}
 			if e.Turn.Kind == schema.TurnAssistant && part.Kind == llm.ContentText {
 				res.MentionsAssistantText += countToolMentions(part.Text, mentionNames)
+			}
+		}
+		for _, cc := range e.Turn.CodeCalls {
+			for _, tc := range cc.ToolCalls {
+				resolved := resolver.canonicalize(tc.Tool)
+				if tool == resultTool {
+					if resolved == resultTool {
+						res.NestedCodeCalls++
+					}
+				} else if exactResolved {
+					if tc.Tool == tool {
+						res.NestedCodeCalls++
+					}
+				} else if resolved == target || (tc.Tool == tool && resolved != resultTool) {
+					res.NestedCodeCalls++
+				}
 			}
 		}
 	}
@@ -365,6 +382,9 @@ func RenderCount(r CountResult) string {
 		calls = "call"
 	}
 	out := fmt.Sprintf("%s: %d %s", r.Tool, r.Calls, calls)
+	if r.NestedCodeCalls > 0 {
+		out += fmt.Sprintf("  (%d nested inside run_code)", r.NestedCodeCalls)
+	}
 	if r.MentionsAssistantText > 0 {
 		out += fmt.Sprintf("  (%d textual mention(s) in assistant text — not invocations)",
 			r.MentionsAssistantText)
@@ -392,6 +412,24 @@ type ToolResultSummary struct {
 	IsError        bool   `json:"is_error,omitempty"`
 }
 
+// CodeCallSummary is the structural view of one run_code execution recorded on
+// a TurnToolResults entry. Nested counts are kept separate from provider tool calls.
+type CodeCallSummary struct {
+	OuterCallID    string   `json:"outer_call_id"`
+	ResultOrdinal  int      `json:"result_ordinal"`
+	CellID         string   `json:"cell_id,omitempty"`
+	WorkspaceGenID string   `json:"workspace_gen_id,omitempty"`
+	Status         string   `json:"status,omitempty"`
+	DurationMS     int64    `json:"duration_ms,omitempty"`
+	NestedTools    int      `json:"nested_tools,omitempty"`
+	NestedLLMCalls int      `json:"nested_llm_calls,omitempty"`
+	NestedAgents   int      `json:"nested_agents,omitempty"`
+	Phases         int      `json:"phases,omitempty"`
+	OmittedCalls   int      `json:"omitted_calls,omitempty"`
+	ToolNames      []string `json:"tool_names,omitempty"`
+	LLMRoutes      []string `json:"llm_routes,omitempty"`
+}
+
 // TurnSummary is the structural view of one transcript entry.
 type TurnSummary struct {
 	// Turn is the entry's turn number in read_transcript's coordinates, so a
@@ -403,6 +441,7 @@ type TurnSummary struct {
 	Role        string              `json:"role,omitempty"`
 	ToolCalls   []ToolCallSummary   `json:"tool_calls,omitempty"`
 	ToolResults []ToolResultSummary `json:"tool_results,omitempty"`
+	CodeCalls   []CodeCallSummary   `json:"code_calls,omitempty"`
 	Text        string              `json:"text,omitempty"`
 	// SteeringSource carries a steering turn's provenance so a caller can tell
 	// whether the person spoke or the harness did. Empty on non-steering turns.
@@ -569,8 +608,40 @@ func summarizeTurn(e transcript.Entry, resultTool string, textMax int) TurnSumma
 			})
 		}
 	}
+	if len(e.Turn.CodeCalls) > 0 {
+		ts.CodeCalls = summarizeCodeCalls(e.Turn.CodeCalls)
+	}
 	ts.Text = Truncate(strings.TrimSpace(text.String()), textMax)
 	return ts
+}
+
+func summarizeCodeCalls(codeCalls []schema.CodeCallEvidence) []CodeCallSummary {
+	out := make([]CodeCallSummary, 0, len(codeCalls))
+	for _, cc := range codeCalls {
+		summary := CodeCallSummary{
+			OuterCallID:    cc.OuterCallID,
+			ResultOrdinal:  cc.ResultOrdinal,
+			CellID:         cc.CellID,
+			WorkspaceGenID: cc.WorkspaceGenID,
+			Status:         cc.Status,
+			DurationMS:     cc.DurationMS,
+			NestedTools:    len(cc.ToolCalls),
+			NestedLLMCalls: len(cc.LLMCalls),
+			NestedAgents:   len(cc.AgentCalls),
+			Phases:         len(cc.Phases),
+			OmittedCalls:   cc.OmittedCalls,
+		}
+		for _, tc := range cc.ToolCalls {
+			summary.ToolNames = append(summary.ToolNames, tc.Tool)
+		}
+		for _, lc := range cc.LLMCalls {
+			if lc.ActualRoute != "" {
+				summary.LLMRoutes = append(summary.LLMRoutes, lc.ActualRoute)
+			}
+		}
+		out = append(out, summary)
+	}
+	return out
 }
 
 func toolResultContentText(content any) string {
@@ -611,6 +682,10 @@ func RenderTranscript(r TranscriptResult, format string) string {
 			if names := toolResultNames(t.ToolResults); names != "" {
 				fmt.Fprintf(&b, "  results: %s", names)
 			}
+			if len(t.CodeCalls) > 0 {
+				nt, nl, na := sumNestedCodeCallCounts(t.CodeCalls)
+				fmt.Fprintf(&b, "  code_calls: %d (nested tools=%d, llm=%d, agents=%d)", len(t.CodeCalls), nt, nl, na)
+			}
 			if t.Text != "" {
 				fmt.Fprintf(&b, "  %q", runetrim.OneLine(t.Text))
 			}
@@ -639,6 +714,17 @@ func RenderTranscript(r TranscriptResult, format string) string {
 			}
 			fmt.Fprintf(&b, "%s `%s`\n", label, runetrim.OneLine(tr.ContentPreview))
 		}
+		for _, cc := range t.CodeCalls {
+			fmt.Fprintf(&b, "  ↳ code_call %s", cc.OuterCallID)
+			if cc.Status != "" {
+				fmt.Fprintf(&b, " [%s]", cc.Status)
+			}
+			fmt.Fprintf(&b, " nested_tools=%d nested_llm=%d nested_agents=%d", cc.NestedTools, cc.NestedLLMCalls, cc.NestedAgents)
+			if cc.OmittedCalls > 0 {
+				fmt.Fprintf(&b, " omitted=%d", cc.OmittedCalls)
+			}
+			b.WriteString("\n")
+		}
 		b.WriteString("\n")
 	}
 	if r.RangeWarning != "" {
@@ -647,6 +733,15 @@ func RenderTranscript(r TranscriptResult, format string) string {
 	fmt.Fprintf(&b, "— turns_total=%d turns_rendered=%d elided=%d (session %s, result_tool=%s)\n",
 		r.TurnsTotal, r.TurnsRendered, r.Elided, r.SessionID, r.ResultTool)
 	return b.String()
+}
+
+func sumNestedCodeCallCounts(ccs []CodeCallSummary) (tools, llms, agents int) {
+	for _, cc := range ccs {
+		tools += cc.NestedTools
+		llms += cc.NestedLLMCalls
+		agents += cc.NestedAgents
+	}
+	return tools, llms, agents
 }
 
 func toolCallNames(tcs []ToolCallSummary) string {

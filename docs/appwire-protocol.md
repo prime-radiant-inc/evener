@@ -4092,6 +4092,8 @@ Underlying Go kind: `string` (no struct fields).
 | `command` | string | yes |  |
 | `outputSoFar` | string | yes |  |
 | `partiallyRan` | bool | yes |  |
+| `outerCallId` | string | yes |  |
+| `innerCallId` | string | yes |  |
 
 
 ### `SandboxEscalationResolveParams`

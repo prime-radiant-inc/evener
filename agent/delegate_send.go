@@ -484,6 +484,7 @@ func populateDelegateSendResult(result *sendMessageResult, packet delegatestore.
 	}
 	if len(packet.StructuredResult) != 0 || packet.StructuredResultValid != nil {
 		result.StructuredResultValidSet = true
+		result.StructuredResultSource = packet.StructuredResultSource
 		if packet.StructuredResultValid != nil {
 			result.StructuredResultValid = *packet.StructuredResultValid
 		}

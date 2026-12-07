@@ -2,22 +2,106 @@ package agent
 
 import (
 	"fmt"
+	"os"
+	"path/filepath"
+	"slices"
 
+	"primeradiant.com/evener/agent/internal/codemode"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/transcript"
+	"primeradiant.com/evener/llm"
 )
+
+type delegateForkSnapshot struct {
+	entries            []transcript.Entry
+	activeWorkspaceGen string
+}
 
 // snapshotDelegateContext takes an independent, durable conversation snapshot.
 // attentionMu excludes both appends and compaction publication while we read;
 // decoding the transcript gives the child its own message and content objects.
 func (s *Session) snapshotDelegateContext() ([]transcript.Entry, error) {
+	snap, err := s.snapshotDelegateContextWithWorkspace()
+	if err != nil {
+		return nil, err
+	}
+	return snap.entries, nil
+}
+
+// snapshotDelegateContextWithWorkspace reads the parent's completed transcript
+// prefix and captures its latest completed-round code_workspace generation ID
+// before delegateContextEntries strips parent-only metadata.
+func (s *Session) snapshotDelegateContextWithWorkspace() (delegateForkSnapshot, error) {
 	s.attentionMu.Lock()
 	defer s.attentionMu.Unlock()
 	data, err := readStrictChildTranscript(transcriptPath(s.stateDir, s.id), s.stateDir, s.id, s.strictTranscriptMaxLineBytes)
 	if err != nil {
-		return nil, fmt.Errorf("fork delegate context: %w", err)
+		return delegateForkSnapshot{}, fmt.Errorf("fork delegate context: %w", err)
 	}
-	return delegateContextEntries(data.Entries), nil
+	return delegateForkSnapshot{
+		entries:            delegateContextEntries(data.Entries),
+		activeWorkspaceGen: latestCompletedWorkspaceGenID(data.Entries),
+	}, nil
+}
+
+func latestCompletedWorkspaceGenID(entries []transcript.Entry) string {
+	completed := completedDelegateContext(entries)
+	var latest string
+	for _, entry := range completed {
+		for _, cc := range entry.Turn.CodeCalls {
+			if cc.WorkspaceGenID != "" {
+				latest = cc.WorkspaceGenID
+			}
+		}
+	}
+	return latest
+}
+
+// childHasCodeWorkspaceAccess reports whether a forked delegate child can use
+// a copied code_workspace/. When run_code is registered on either session,
+// child registry presence (and non-direct ToolMode) is authoritative. When
+// neither session has a worker command configured (unit tests), fall back to
+// child.cfg.CodeMode with non-direct ToolMode.
+func childHasCodeWorkspaceAccess(parent, child *Session) bool {
+	if child == nil {
+		return false
+	}
+	if child.reg != nil && child.reg.Get("run_code") != nil {
+		return child.effectiveToolMode() != ToolModeDirect
+	}
+	if parent != nil && parent.reg != nil && parent.reg.Get("run_code") != nil {
+		return false
+	}
+	return child.cfg.CodeMode && child.effectiveToolMode() != ToolModeDirect &&
+		!slices.Contains(child.cfg.spawn.deniedToolNames, "run_code") &&
+		(len(child.cfg.spawn.allowedToolNames) == 0 || slices.Contains(child.cfg.spawn.allowedToolNames, "run_code"))
+}
+
+func (s *Session) applyForkedDelegateWorkspace(child *Session, activeGenID string) error {
+	if child == nil || activeGenID == "" {
+		return nil
+	}
+	if childHasCodeWorkspaceAccess(s, child) {
+		srcSessionDir := schema.SessionWorkDir(s.stateDir, s.id)
+		dstSessionDir := schema.SessionWorkDir(child.stateDir, child.id)
+		if err := codemode.CopyPrefixGenerations(srcSessionDir, dstSessionDir, []string{activeGenID}); err != nil {
+			return fmt.Errorf("copy parent code workspace for forked delegate: %w", err)
+		}
+		if err := child.codeWorkspaceStore().PromoteHead(activeGenID); err != nil {
+			_ = os.RemoveAll(filepath.Join(dstSessionDir, codemode.WorkspaceDirName))
+			return fmt.Errorf("promote forked delegate code workspace head: %w", err)
+		}
+		return nil
+	}
+	notice := schema.NewTurn(schema.TurnSteering, llm.User("Parent code_workspace state was not copied to this delegate because this session does not have code workspace access; any variables referenced in inherited context are unavailable here."))
+	if err := child.appendTurnAfterTranscriptWrite(
+		notice,
+		func() error { return child.writeTranscriptSyncedLocked(notice) },
+		func() { child.history = append(child.history, notice) },
+	); err != nil {
+		return fmt.Errorf("record workspace-empty boundary notice: %w", err)
+	}
+	return nil
 }
 
 // delegateContextEntries is the conversation a forked delegate inherits from

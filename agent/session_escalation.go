@@ -173,6 +173,10 @@ func (s *Session) escalationAllowed(callName string, denied *sandbox.DeniedError
 // close it returns the original typed denial, exactly as a non-interactive session
 // already does. It NEVER touches s.history.
 func (s *Session) escalateOnSandboxDenial(ctx context.Context, callName string, res tool.ExecResult, rerun func(context.Context) tool.ExecResult) tool.ExecResult {
+	return s.escalateOnSandboxDenialWithIDs(ctx, callName, "", "", res, rerun)
+}
+
+func (s *Session) escalateOnSandboxDenialWithIDs(ctx context.Context, callName, outerCallID, innerCallID string, res tool.ExecResult, rerun func(context.Context) tool.ExecResult) tool.ExecResult {
 	denied, ok := sandbox.AsDenied(res.Err)
 	if !ok || !s.escalationAllowed(callName, denied) {
 		return res
@@ -187,6 +191,8 @@ func (s *Session) escalateOnSandboxDenial(ctx context.Context, callName string, 
 	ch := make(chan sandbox.EscalationDecision, 1)
 	req := sandbox.NewEscalationRequest(id, denied)
 	data := escalationRequestedData(req)
+	data.OuterCallID = outerCallID
+	data.InnerCallID = innerCallID
 
 	s.mu.Lock()
 	if s.closing {

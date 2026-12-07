@@ -991,3 +991,55 @@ func TestOverlayAccessorsStartCleanAndClosedIgnoresRecords(t *testing.T) {
 		t.Fatalf("a record after Close changed the snapshot: %d -> %d", len(before), len(after))
 	}
 }
+
+func TestCodeCallActivityAppendsProgressLinesToRunningOuterCall(t *testing.T) {
+	t.Parallel()
+	o := newOverlay()
+	o.Event(events.New(events.ExecutionStartedData{TurnID: "t_1"}))
+	o.Event(events.New(events.RoundStartedData{RoundID: "r_1"}))
+	o.Recorded(assistantRecord(0, "t_1", "r_1", callPart("c_rc", "run_code")))
+	o.Event(events.New(events.ToolCallStartData{ToolName: "run_code", CallID: "c_rc"}))
+
+	// Unknown outer call produces no changes.
+	none(t, o.Event(events.New(events.CodeCallActivityData{
+		OuterCallID: "c_unknown",
+		Kind:        "tool",
+		Name:        "read_file",
+		Intent:      "Reading file",
+		Status:      "started",
+	})))
+
+	// Phase and nested tool start append single-line deltas onto the running outer call.
+	dPhase := delta(t, one(t, o.Event(events.New(events.CodeCallActivityData{
+		OuterCallID: "c_rc",
+		Kind:        "phase",
+		Phase:       "scan",
+		Intent:      "Scanning repository",
+		Status:      "started",
+	}))))
+	if dPhase.Field != appwire.OverlayDeltaOutput || dPhase.Delta == "" || !strings.HasSuffix(dPhase.Delta, "\n") {
+		t.Fatalf("phase delta = %+v, want non-empty newline-terminated output delta", dPhase)
+	}
+
+	dTool := delta(t, one(t, o.Event(events.New(events.CodeCallActivityData{
+		OuterCallID: "c_rc",
+		InnerCallID: "inner_1",
+		Kind:        "tool",
+		Name:        "read_file",
+		Intent:      "Reading config",
+		Status:      "started",
+	}))))
+	if dTool.Field != appwire.OverlayDeltaOutput || dTool.Key != dPhase.Key || dTool.Delta == "" || !strings.HasSuffix(dTool.Delta, "\n") {
+		t.Fatalf("tool delta = %+v, want non-empty newline-terminated output delta on same key", dTool)
+	}
+
+	// Once the outer tool ends, late activity events are ignored.
+	o.Event(events.New(events.ToolCallEndData{ToolName: "run_code", CallID: "c_rc", Output: "done"}))
+	none(t, o.Event(events.New(events.CodeCallActivityData{
+		OuterCallID: "c_rc",
+		Kind:        "tool",
+		Name:        "read_file",
+		Intent:      "Late event",
+		Status:      "started",
+	})))
+}

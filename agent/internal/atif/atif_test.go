@@ -1811,3 +1811,123 @@ func TestConvertToATIF_UnknownTurnKind(t *testing.T) {
 		t.Errorf("FinalMetrics.TotalSteps = %d, want 1", traj.FinalMetrics.TotalSteps)
 	}
 }
+
+func TestConvertToATIF_CountsToolResultsSubLMUsageAndCodeCalls(t *testing.T) {
+	t.Parallel()
+	ts := time.Date(2026, 11, 28, 12, 0, 0, 0, time.UTC)
+	header := testHeader("sess-code-atif", "openai/gpt-5.2", "v1", "openai")
+
+	assistCacheRead := 20
+	subCacheRead := 35
+	subCacheWrite := 10
+	subReasoning := 8
+	origOrd := uint64(2)
+
+	codeCalls := []schema.CodeCallEvidence{{
+		OuterCallID:    "call_code_1",
+		ResultOrdinal:  0,
+		CellID:         "cell_1",
+		WorkspaceGenID: "gen_1",
+		DurationMS:     150,
+		Status:         "ok",
+		LLMCalls: []schema.CodeLLMCallRecord{
+			{
+				QueryID:         "q1",
+				RequestedRoute:  "fast",
+				ActualRoute:     "openai/gpt-mini",
+				InputTokens:     60,
+				OutputTokens:    20,
+				CacheReadTokens: 15,
+				TotalTokens:     95,
+				Status:          "ok",
+			},
+			{
+				QueryID:          "q2",
+				RequestedRoute:   "anthropic/claude-haiku-4-5-20251001",
+				ActualRoute:      "anthropic/claude-haiku-4-5-20251001",
+				InputTokens:      40,
+				OutputTokens:     30,
+				CacheReadTokens:  20,
+				CacheWriteTokens: 10,
+				ReasoningTokens:  8,
+				TotalTokens:      108,
+				Status:           "ok",
+			},
+		},
+	}}
+
+	toolResultsTurn := schema.Turn{
+		Kind:      schema.TurnToolResults,
+		Timestamp: ts.Add(2 * time.Second),
+		Message: llm.Message{
+			Role: llm.RoleTool,
+			Content: []llm.ContentPart{{
+				Kind: llm.ContentToolResult,
+				ToolResult: &llm.ToolResultData{
+					ToolCallID: "call_code_1",
+					Name:       "run_code",
+					Content:    "ok",
+					DurationMS: 150,
+				},
+			}},
+		},
+		CodeCalls: codeCalls,
+		Usage: llm.Usage{
+			InputTokens:      100,
+			OutputTokens:     50,
+			TotalTokens:      203,
+			CacheReadTokens:  &subCacheRead,
+			CacheWriteTokens: &subCacheWrite,
+			ReasoningTokens:  &subReasoning,
+		},
+	}
+	foldCopyTurn := toolResultsTurn
+	foldCopyTurn.OriginalOrdinal = &origOrd
+
+	entries := []transcript.Entry{
+		{Kind: "entry", Seq: 0, Turn: schema.Turn{Kind: schema.TurnUserInput, Message: llm.User("run analysis"), Timestamp: ts}},
+		{Kind: "entry", Seq: 1, Turn: schema.Turn{
+			Kind:      schema.TurnAssistant,
+			Timestamp: ts.Add(time.Second),
+			Message: llm.Message{Role: llm.RoleAssistant, Content: []llm.ContentPart{{
+				Kind:     llm.ContentToolCall,
+				ToolCall: &llm.ToolCallData{ID: "call_code_1", Name: "run_code", Arguments: json.RawMessage(`{"code":"return 1"}`)},
+			}}},
+			Usage: llm.Usage{InputTokens: 200, OutputTokens: 40, CacheReadTokens: &assistCacheRead, TotalTokens: 260},
+		}},
+		{Kind: "entry", Seq: 2, Turn: toolResultsTurn},
+		// Fold copy of TurnToolResults must NOT be double-counted.
+		{Kind: "entry", Seq: 3, Turn: foldCopyTurn},
+	}
+
+	traj := Convert(header, entries, Options{})
+	if len(traj.Steps) != 2 {
+		t.Fatalf("len(Steps) = %d, want 2", len(traj.Steps))
+	}
+	agentStep := traj.Steps[1]
+	if agentStep.Metrics == nil {
+		t.Fatal("agent step Metrics is nil")
+	}
+	// PromptTokens = (200 + 20) + (100 + 35 + 10) = 365
+	// CompletionTokens = 40 + 50 = 90
+	// CachedTokens = 20 + 35 = 55
+	if agentStep.Metrics.PromptTokens != 365 || agentStep.Metrics.CompletionTokens != 90 || agentStep.Metrics.CachedTokens != 55 {
+		t.Fatalf("step Metrics = %+v, want Prompt=365 Completion=90 Cached=55", agentStep.Metrics)
+	}
+	if agentStep.Metrics.Extra["cache_write_tokens"] != 10 || agentStep.Metrics.Extra["reasoning_tokens"] != 8 {
+		t.Fatalf("step Metrics.Extra = %#v, want cache_write_tokens=10 reasoning_tokens=8", agentStep.Metrics.Extra)
+	}
+	if traj.FinalMetrics.TotalPromptTokens != 365 || traj.FinalMetrics.TotalCompletionTokens != 90 || traj.FinalMetrics.TotalCachedTokens != 55 {
+		t.Fatalf("FinalMetrics = %+v, want Prompt=365 Completion=90 Cached=55", traj.FinalMetrics)
+	}
+	if traj.FinalMetrics.Extra["cache_miss_tokens"] != 300 {
+		t.Fatalf("FinalMetrics.Extra[cache_miss_tokens] = %v, want 300 (200+100)", traj.FinalMetrics.Extra["cache_miss_tokens"])
+	}
+	rawCodeCalls, ok := agentStep.Extra["code_calls"].([]schema.CodeCallEvidence)
+	if !ok || len(rawCodeCalls) != 1 || len(rawCodeCalls[0].LLMCalls) != 2 {
+		t.Fatalf("step.Extra[code_calls] = %#v, want 1 CodeCallEvidence with 2 LLMCalls", agentStep.Extra["code_calls"])
+	}
+	if rawCodeCalls[0].LLMCalls[0].ActualRoute != "openai/gpt-mini" || rawCodeCalls[0].LLMCalls[1].ActualRoute != "anthropic/claude-haiku-4-5-20251001" {
+		t.Fatalf("multi-model routes lost in ATIF code_calls: %+v", rawCodeCalls[0].LLMCalls)
+	}
+}

@@ -447,6 +447,98 @@ type DelegateDeliveryCommit struct {
 	DeliveryID string `json:"delivery_id"`
 }
 
+// CodeCallEvidence records structured execution provenance for one run_code
+// tool call on its owning TurnToolResults entry.
+type CodeCallEvidence struct {
+	OuterCallID       string                `json:"outer_call_id"`
+	ResultOrdinal     int                   `json:"result_ordinal"`
+	CellID            string                `json:"cell_id,omitempty"`
+	WorkspaceGenID    string                `json:"workspace_gen_id,omitempty"`
+	DurationMS        int64                 `json:"duration_ms,omitempty"`
+	Status            string                `json:"status,omitempty"`
+	WorkspaceManifest string                `json:"workspace_manifest,omitempty"`
+	Phases            []CodePhaseRecord     `json:"phases,omitempty"`
+	ToolCalls         []CodeToolCallRecord  `json:"tool_calls,omitempty"`
+	LLMCalls          []CodeLLMCallRecord   `json:"llm_calls,omitempty"`
+	AgentCalls        []CodeAgentCallRecord `json:"agent_calls,omitempty"`
+	OmittedCalls      int                   `json:"omitted_calls,omitempty"`
+}
+
+// Clone returns an independently mutable copy of CodeCallEvidence.
+func (e CodeCallEvidence) Clone() CodeCallEvidence {
+	out := e
+	out.Phases = append([]CodePhaseRecord(nil), e.Phases...)
+	out.ToolCalls = append([]CodeToolCallRecord(nil), e.ToolCalls...)
+	out.LLMCalls = append([]CodeLLMCallRecord(nil), e.LLMCalls...)
+	out.AgentCalls = append([]CodeAgentCallRecord(nil), e.AgentCalls...)
+	return out
+}
+
+// CloneCodeCallEvidences deep-copies a slice of CodeCallEvidence records.
+func CloneCodeCallEvidences(src []CodeCallEvidence) []CodeCallEvidence {
+	if len(src) == 0 {
+		return nil
+	}
+	out := make([]CodeCallEvidence, len(src))
+	for i := range src {
+		out[i] = src[i].Clone()
+	}
+	return out
+}
+
+// CodePhaseRecord records one named phase transition emitted by a code cell.
+type CodePhaseRecord struct {
+	Phase       string `json:"phase"`
+	TimestampMS int64  `json:"timestamp_ms"`
+}
+
+// CodeToolCallRecord records one nested host tool call issued from inside a code cell.
+type CodeToolCallRecord struct {
+	CallID         string `json:"call_id,omitempty"`
+	Tool           string `json:"tool"`
+	Intent         string `json:"intent,omitempty"`
+	Phase          string `json:"phase,omitempty"`
+	ArgsPreview    string `json:"args_preview,omitempty"`
+	OK             bool   `json:"ok"`
+	DurationMS     int64  `json:"duration_ms,omitempty"`
+	ErrorCode      string `json:"error_code,omitempty"`
+	LaunchedHandle string `json:"launched_handle,omitempty"`
+}
+
+// CodeLLMCallRecord records one sub-LM query issued from inside a code cell.
+type CodeLLMCallRecord struct {
+	QueryID          string `json:"query_id,omitempty"`
+	AttemptGroupID   string `json:"attempt_group_id,omitempty"`
+	Intent           string `json:"intent,omitempty"`
+	Phase            string `json:"phase,omitempty"`
+	RequestedRoute   string `json:"requested_route,omitempty"`
+	ActualRoute      string `json:"actual_route,omitempty"`
+	InputTokens      int    `json:"input_tokens,omitempty"`
+	OutputTokens     int    `json:"output_tokens,omitempty"`
+	CacheReadTokens  int    `json:"cache_read_tokens,omitempty"`
+	CacheWriteTokens int    `json:"cache_write_tokens,omitempty"`
+	ReasoningTokens  int    `json:"reasoning_tokens,omitempty"`
+	TotalTokens      int    `json:"total_tokens,omitempty"`
+	DurationMS       int64  `json:"duration_ms,omitempty"`
+	Status           string `json:"status,omitempty"`
+	Error            string `json:"error,omitempty"`
+}
+
+// CodeAgentCallRecord records one nested delegate spawn or wait issued from inside a code cell.
+type CodeAgentCallRecord struct {
+	DelegateID     string `json:"delegate_id,omitempty"`
+	ChildSessionID string `json:"child_session_id,omitempty"`
+	AgentType      string `json:"agent_type,omitempty"`
+	Model          string `json:"model,omitempty"`
+	Intent         string `json:"intent,omitempty"`
+	Phase          string `json:"phase,omitempty"`
+	Status         string `json:"status,omitempty"`
+	TranscriptRef  string `json:"transcript_ref,omitempty"`
+	Worktree       string `json:"worktree,omitempty"`
+	DurationMS     int64  `json:"duration_ms,omitempty"`
+	Mutated        bool   `json:"mutated,omitempty"`
+}
+
 // HookInfo is the persisted detail of one completed hook: the same fields the
 // live events.HookEndData carries, so a reloaded transcript describes the hook
 // exactly as the live session did rather than in a poorer summary of it.
@@ -614,6 +706,7 @@ type Turn struct {
 	// preserves the logical turn identity across live events and transcript
 	// recovery for both client input and daemon goal continuations.
 	ClientMutationID string              `json:"client_mutation_id,omitempty"`
+	CodeCalls        []CodeCallEvidence  `json:"code_calls,omitempty"`
 	CommandInput     *CommandInputRecord `json:"command_input,omitempty"`
 	// Communicate carries a delivered message on TurnCommunicate entries.
 	Communicate *CommunicateInfo `json:"communicate,omitempty"`
