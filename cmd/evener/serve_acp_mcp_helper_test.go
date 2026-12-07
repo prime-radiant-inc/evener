@@ -459,10 +459,11 @@ func TestServeACPMCPToolsCallRefusedBeforeBinding(t *testing.T) {
 	t.Logf("pre-commit binding refusal code = %d", report.PreCommitErrorCode)
 }
 
-// TestServeACPMCPToolsNotImplementedAfterBinding pins the post-binding refusal
-// per tool: the eight non-mutating tools answer the not-implemented refusal,
-// while the two unambiguous mutators answer the live-prompt refusal because a
-// completed turn leaves the parent idle. Every code stays distinct from the
+// TestServeACPMCPToolsNotImplementedAfterBinding pins the post-binding
+// admission per tool at an idle parent: notes_read is implemented and answers
+// a result, the remaining three reads answer the not-implemented refusal, and
+// every mutator answers the live-prompt refusal because a completed turn
+// leaves the parent idle. Every refusal code stays distinct from the
 // pre-commit binding refusal.
 func TestServeACPMCPToolsNotImplementedAfterBinding(t *testing.T) {
 	f := newACPMCPFixture(t)
@@ -488,13 +489,47 @@ func TestServeACPMCPToolsNotImplementedAfterBinding(t *testing.T) {
 		t.Fatalf("helper initialize notification: %v", err)
 	}
 	// A completed turn leaves the parent idle, so mutating tools have no live
-	// prompt to belong to.
-	codes := make(map[string]int, len(mcpHelperToolNames))
+	// prompt to belong to. The implemented read answers a result; the remaining
+	// reads are not implemented; every mutator is gated on a live prompt.
+	wantCode := map[string]int{
+		"task_list":       wantNotImplementedRefusalCode,
+		"memory_read":     wantNotImplementedRefusalCode,
+		"memory_search":   wantNotImplementedRefusalCode,
+		"notes_agent_set": wantLivePromptRefusalCode,
+		"urls_add":        wantLivePromptRefusalCode,
+		"urls_remove":     wantLivePromptRefusalCode,
+		"memory_write":    wantLivePromptRefusalCode,
+		"memory_edit":     wantLivePromptRefusalCode,
+		"memory_delete":   wantLivePromptRefusalCode,
+	}
+	codes := make(map[string]int, len(wantCode))
 	for i, tool := range mcpHelperToolNames {
-		_, class, code := session.call(10+i, "tools/call", map[string]any{
+		raw, class, code := session.call(10+i, "tools/call", map[string]any{
 			"name":      tool,
 			"arguments": map[string]any{},
 		}, mcpHelperCallWait)
+		if tool == "notes_read" {
+			if class != mcpReplyResult {
+				t.Errorf("tools/call %s outcome = %q with code %d, want a result now that it is implemented", tool, class, code)
+				continue
+			}
+			var result struct {
+				IsError bool `json:"isError"`
+			}
+			if json.Unmarshal(raw, &result) != nil {
+				t.Errorf("tools/call %s result is not an MCP tool result", tool)
+				continue
+			}
+			if result.IsError {
+				t.Errorf("tools/call %s result isError = true, want a successful result", tool)
+			}
+			continue
+		}
+		want, known := wantCode[tool]
+		if !known {
+			t.Errorf("tools/call %s has no post-binding expectation", tool)
+			continue
+		}
 		if class != mcpReplyError {
 			t.Errorf("tools/call %s outcome = %q, want a JSON-RPC error", tool, class)
 			continue
@@ -504,16 +539,6 @@ func TestServeACPMCPToolsNotImplementedAfterBinding(t *testing.T) {
 			continue
 		}
 		codes[tool] = code
-	}
-	for _, tool := range mcpHelperToolNames {
-		code, answered := codes[tool]
-		if !answered {
-			continue
-		}
-		want := wantNotImplementedRefusalCode
-		if slices.Contains(mcpMutatingToolNames, tool) {
-			want = wantLivePromptRefusalCode
-		}
 		if code != want {
 			t.Errorf("tools/call %s code = %d, want %d", tool, code, want)
 		}
