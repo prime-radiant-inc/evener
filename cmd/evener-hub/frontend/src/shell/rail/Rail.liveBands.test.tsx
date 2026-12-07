@@ -151,10 +151,9 @@ async function mountRail(
     return wireSnapshot(params, data, `"bands-${revision}"`, revision);
   });
   await client.connect();
-  // The rail's rows read the hub through the connection store, the way the
-  // shell wires the real client into it, so a scripted activity read reaches
-  // the rows the way a live hub's does.
-  connectionStore.setState({ state: "ready", client });
+  // The rail's rows read the hub through the connection store, wired the
+  // way the shell and the repo's own test utilities wire a client into it.
+  connectionStore.getState().connect(client);
   client.on("evener/activity/read", () => ({ sessions: initial.activity ?? [] }));
   await act(async () => initNavigation(client, capability()));
   const view = render(

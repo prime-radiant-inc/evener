@@ -344,18 +344,13 @@ Board card and alert for that session. A newer Live row that has resolved
 the approval, or a different session at the same ref, takes precedence.
 
 The rail's title card and its working rows are the navigation surfaces that
-also consume the [session pulse meter](pulse-meter.md). While the card is open
-on a working row, the [rail activity hook](../../cmd/evener-hub/frontend/src/shell/rail/railActivity.ts)
-reads `evener/activity/read` for that row's ref: immediately on open, then
-every ten seconds while the tab is visible. While a Live row works, its own
-second line asks for that ref on the same cadence, so the row names the
-session's latest tool intent over the job it is running, the way the phone
-Board's row does; the card keeps its own read while it is open. The timer
-pauses while the tab is hidden, and the next visible moment reads at once. A
-read older than two poll intervals (twenty seconds) is treated as absent, and
-the read is withheld while the connection is not ready or after the row stops
-working, so a resumed card or row asks afresh. A method-not-found answer means
-the hub predates the read: that surface stops asking and keeps its fallback.
+also consume the [session pulse meter](pulse-meter.md): while the card is
+open on a working row, and while a Live row works, each asks the [rail
+activity hook](../../cmd/evener-hub/frontend/src/shell/rail/railActivity.ts)
+for that row's ref on the read's documented cadence and ground rules, so a
+working row's second line names the session's latest tool intent over the
+job it is running, the way the phone Board's row does; the card keeps its
+own read while it is open.
 
 The card settles a working status in the phone Board's order: running
 subagents, then the shared quiet/stuck rule, then `latestIntent`, then the

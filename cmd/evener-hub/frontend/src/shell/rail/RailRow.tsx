@@ -538,8 +538,7 @@ function RailQuotaWait({ session }: { session: RailSession }): ReactNode {
 // phone Board's row does.
 // Only a row waiting out a usage limit counts down, so only that row reads the
 // rail's clock (RailWhyTicking): every other line stays asleep through a
-// tick, and a working row's pulse read refreshes its line on its own
-// ten-second cadence.
+// tick, and a working row's pulse read refreshes its line on its own cadence.
 
 // A host's plain name, plus the rail's one "(offline)" suffix where the
 // manifest says the host is unreachable.

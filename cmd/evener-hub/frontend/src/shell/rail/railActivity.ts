@@ -6,17 +6,19 @@
 // then the bare state word (#3637).
 //
 // The card this feeds mounts only while it is open (FloatingBubblePortal
-// renders nothing when hidden), so the read runs only while someone is
-// looking: once on open, then every RAIL_ACTIVITY_POLL_MS. A read older than
-// two intervals is treated as no read at all - the Board's staleness rule - so
-// a hub that has stopped answering cannot make a row read quiet or stuck from
-// the age of its last answer alone, and a read is withheld while the
-// connection is not ready (the Board gates on connected the same way). A
-// method-not-found answer means the hub predates the read; polling stops for
-// good and the card keeps the row's own facts. The same method-not-found
-// handling and staleness arithmetic live in
-// mobile-native's ActivityPoll, kept separate because this read is one
-// session's and lives exactly as long as one card.
+// renders nothing when hidden), so its read runs only while someone is
+// looking: once on open, then every RAIL_ACTIVITY_POLL_MS. A working Live
+// row's why line asks for its own ref on the same cadence while the row
+// works. A read older than two intervals is treated as no read at all - the
+// Board's staleness rule - so a hub that has stopped answering cannot make a
+// row read quiet or stuck from the age of its last answer alone, and a read
+// is withheld while the connection is not ready (the Board gates on
+// connected the same way). A method-not-found answer means the hub predates
+// the read; polling stops for good and the surface keeps the row's own
+// facts. The same method-not-found handling and staleness arithmetic live in
+// mobile-native's ActivityPoll, kept separate because each read is one
+// session's and lives exactly as long as its consumer: an open card, or a
+// working row's why line.
 import {
   compactDuration,
   decodeActivityRead,
