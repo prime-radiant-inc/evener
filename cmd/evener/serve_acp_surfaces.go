@@ -50,7 +50,11 @@ var acpMCPToolNames = []string{
 // its arguments is gated by its implementing task.
 var acpMCPMutatingTools = map[string]struct{}{
 	"notes_agent_set": {},
+	"urls_add":        {},
+	"urls_remove":     {},
 	"memory_write":    {},
+	"memory_edit":     {},
+	"memory_delete":   {},
 }
 
 // acpMCPSurfaceTool reports whether name is one of the tools this surface
