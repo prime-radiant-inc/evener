@@ -593,3 +593,73 @@ func TestIDs(t *testing.T) {
 		checkBatch(t, "sch_", NewJobID, true)
 	})
 }
+
+func TestSave_RunRefAdditiveJSON(t *testing.T) {
+	t.Parallel()
+
+	path := filepath.Join(t.TempDir(), "state.json")
+	store := NewStore(path)
+	slot := time.Date(2026, 12, 7, 8, 0, 0, 0, time.UTC)
+
+	st := State{
+		Version: StateVersion,
+		Jobs: map[string]*JobState{
+			"remote": {
+				LastSlot: slot,
+				ActiveRun: &Run{
+					RunID:     "run_claimed",
+					Slot:      slot,
+					Status:    "claimed",
+					Attempt:   1,
+					SessionID: "",
+					Ref:       "",
+				},
+				Runs: []Run{
+					{
+						RunID:     "run_dispatched",
+						Slot:      slot.Add(-time.Hour),
+						Status:    "succeeded",
+						Ref:       "mac-studio:01J8Z4K7Q2",
+						SessionID: "01J8Z4K7Q2",
+						TurnID:    "turn-1",
+						StartedAt: slot.Add(-time.Hour),
+						EndedAt:   slot.Add(-59 * time.Minute),
+					},
+				},
+			},
+		},
+	}
+
+	if err := store.Save(st); err != nil {
+		t.Fatalf("Save: %v", err)
+	}
+
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("ReadFile: %v", err)
+	}
+	var doc map[string]any
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		t.Fatalf("Unmarshal: %v", err)
+	}
+	jobObj := doc["jobs"].(map[string]any)["remote"].(map[string]any)
+	activeObj := jobObj["active_run"].(map[string]any)
+	if _, exists := activeObj["ref"]; exists {
+		t.Errorf("claimed run with empty Ref emitted json ref key: %v", activeObj)
+	}
+	runObj := jobObj["runs"].([]any)[0].(map[string]any)
+	if runObj["ref"] != "mac-studio:01J8Z4K7Q2" {
+		t.Errorf("dispatched run json ref = %v, want mac-studio:01J8Z4K7Q2", runObj["ref"])
+	}
+
+	got, reason := LoadState(path)
+	if reason != nil {
+		t.Fatalf("LoadState: %v", reason)
+	}
+	if got.Jobs["remote"].Runs[0].Ref != "mac-studio:01J8Z4K7Q2" {
+		t.Errorf("reloaded Ref = %q, want mac-studio:01J8Z4K7Q2", got.Jobs["remote"].Runs[0].Ref)
+	}
+	if got.Jobs["remote"].ActiveRun.Ref != "" {
+		t.Errorf("reloaded claimed ActiveRun.Ref = %q, want empty", got.Jobs["remote"].ActiveRun.Ref)
+	}
+}

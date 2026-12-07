@@ -55,9 +55,12 @@ type Definition struct {
 }
 
 // FileError associates a load or validation error with the path that failed.
+// When the file's root-level `enabled` key could be read lexically despite the
+// error, RootEnabled carries that value without masking Err.
 type FileError struct {
-	Path string
-	Err  error
+	Path        string
+	Err         error
+	RootEnabled *bool
 }
 
 func (e FileError) Error() string {
@@ -216,14 +219,19 @@ func LoadDir(dir string) ([]Definition, []FileError) {
 		fullPath := filepath.Join(dir, entry.Name())
 		def, err := LoadDefinition(fullPath)
 		if err != nil {
-			errs = append(errs, FileError{Path: fullPath, Err: err})
+			errs = append(errs, FileError{
+				Path:        fullPath,
+				Err:         err,
+				RootEnabled: ReadRootEnabled(fullPath),
+			})
 			continue
 		}
 		if def.DeclarationKey != "" {
 			if prev, dup := seenKeys[def.DeclarationKey]; dup {
 				errs = append(errs, FileError{
-					Path: fullPath,
-					Err:  fmt.Errorf("duplicate declaration_key %q (already claimed by %s)", def.DeclarationKey, prev),
+					Path:        fullPath,
+					Err:         fmt.Errorf("duplicate declaration_key %q (already claimed by %s)", def.DeclarationKey, prev),
+					RootEnabled: ReadRootEnabled(fullPath),
 				})
 				continue
 			}

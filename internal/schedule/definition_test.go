@@ -559,3 +559,67 @@ func TestLoadDir_DeclarationKeyUnique(t *testing.T) {
 		t.Fatalf("errs = %+v, want 1 error on %q", errs, laterPath)
 	}
 }
+
+func TestLoadDir_FileErrorReportsRootEnabled(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	badCronDisabled := writeTOML(t, dir, "01-bad-cron-disabled.toml", `
+enabled = false
+cron = "99 * * * *"
+timezone = "UTC"
+model = "anthropic/claude-sonnet-4.5"
+cwd = "/srv/repo"
+prompt = "broken"
+`)
+	badSyntaxDisabled := writeTOML(t, dir, "02-bad-syntax-disabled.toml", `
+cron = [unterminated
+enabled = false # inline comment
+timezone = "UTC"
+`)
+	badCronEnabled := writeTOML(t, dir, "03-bad-cron-enabled.toml", `
+enabled = true
+cron = "99 * * * *"
+timezone = "UTC"
+model = "anthropic/claude-sonnet-4.5"
+cwd = "/srv/repo"
+prompt = "broken"
+`)
+	badOmittedWithDecoys := writeTOML(t, dir, "04-omitted-with-decoys.toml", `
+cron = "99 * * * *"
+prompt = """
+enabled = false
+"""
+[extra]
+enabled = false
+`)
+
+	defs, errs := LoadDir(dir)
+	if len(defs) != 0 {
+		t.Fatalf("defs = %+v, want 0 valid defs", defs)
+	}
+	if len(errs) != 4 {
+		t.Fatalf("len(errs) = %d (%+v), want 4", len(errs), errs)
+	}
+
+	byPath := make(map[string]FileError, len(errs))
+	for _, fe := range errs {
+		if fe.Err == nil {
+			t.Errorf("FileError for %q masked Err (got nil)", fe.Path)
+		}
+		byPath[fe.Path] = fe
+	}
+
+	if fe := byPath[badCronDisabled]; fe.RootEnabled == nil || *fe.RootEnabled {
+		t.Errorf("badCronDisabled RootEnabled = %v, want *false", fe.RootEnabled)
+	}
+	if fe := byPath[badSyntaxDisabled]; fe.RootEnabled == nil || *fe.RootEnabled {
+		t.Errorf("badSyntaxDisabled RootEnabled = %v, want *false", fe.RootEnabled)
+	}
+	if fe := byPath[badCronEnabled]; fe.RootEnabled == nil || !*fe.RootEnabled {
+		t.Errorf("badCronEnabled RootEnabled = %v, want *true", fe.RootEnabled)
+	}
+	if fe := byPath[badOmittedWithDecoys]; fe.RootEnabled != nil {
+		t.Errorf("badOmittedWithDecoys RootEnabled = %v, want nil", *fe.RootEnabled)
+	}
+}
