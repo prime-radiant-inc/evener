@@ -538,6 +538,7 @@ private struct TranscriptList: View {
     let revealPassage: (String) -> Void
     /// A short source can wrap past the readable viewport at large sizes.
     @State private var measuredInline: (anchor: String, height: CGFloat)?
+    @State private var retainedExcerptAnchor: String?
     @Environment(\.readingBodyFont) private var bodyFont
     @Environment(\.comfortableSpacing) private var comfortableSpacing
 
@@ -562,11 +563,15 @@ private struct TranscriptList: View {
                                        measuredInline.anchor == selected.anchor, measuredInline.height > viewportHeight {
             selected.anchor
         } else { nil }
+        let exactAnchor = find == nil ? retainedExcerptAnchor : excerptAnchor
+        let findLayout: String? = if find != nil, let selected {
+            (excerptAnchor == nil ? "inline-" : "excerpt-") + selected.anchor
+        } else { nil }
         LazyVStack(alignment: .leading, spacing: 0) {
             if let selected, let index = selectedIndex {
                 ForEach(blocks[..<index]) { block in row(block, words: words) }
                 matchedRow(blocks[index], match: selected, words: words, finding: find != nil,
-                           inline: inline, useExactAnchor: excerptAnchor != nil)
+                           inline: inline, useExactAnchor: exactAnchor == selected.anchor)
                 ForEach(blocks[(index + 1)...]) { block in row(block, words: words) }
             } else {
                 ForEach(blocks) { block in row(block, words: words) }
@@ -587,7 +592,11 @@ private struct TranscriptList: View {
         }
         .onChange(of: bodyFont.pointSize) { measuredInline = nil }
         .onChange(of: comfortableSpacing) { measuredInline = nil }
-        .task(id: excerptAnchor) {
+        .onChange(of: presentation.boardHitReveals) { retainedExcerptAnchor = nil }
+        .task(id: findLayout) {
+            guard let selected, presentation.find?.selected?.anchor == selected.anchor else { return }
+            // Closing Find restores the row's controls around the same target.
+            retainedExcerptAnchor = excerptAnchor
             guard let excerptAnchor else { return }
             await Task.yield()
             guard !Task.isCancelled, presentation.find?.selected?.anchor == excerptAnchor else { return }

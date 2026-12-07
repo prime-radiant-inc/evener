@@ -756,8 +756,14 @@ final class TranscriptTests: EvenerUITestCase {
         openLongConversation()
         let draft = "Keep this draft"
         type(draft, into: "dock.field")
-        // The software keyboard covers the native toolbar while editing.
-        waitFor("dock.field").typeKey("f", modifierFlags: .command)
+        let keyboard = app.keyboards.firstMatch
+        if keyboard.exists {
+            let start = waitFor("transcript").coordinate(withNormalizedOffset: CGVector(dx: 0.45, dy: 0.25))
+            let end = keyboard.coordinate(withNormalizedOffset: CGVector(dx: 0.45, dy: 0.4))
+            start.press(forDuration: 0.05, thenDragTo: end, withVelocity: .slow, thenHoldForDuration: 0.1)
+            waitUntilGone(keyboard)
+        }
+        tap("conversation.find")
         type("budget", into: "find.field")
         XCTAssertFalse(element("dock.field").exists)
         XCTAssertFalse(element("transcript.jumpToLatest").exists)
@@ -818,6 +824,15 @@ final class TranscriptTests: EvenerUITestCase {
                 && !frame.intersects(findControls)
         }
         shot("find-paragraph-largest-text", wholeScreen: true)
+        closeFind.tap()
+        waitUntilGone(field)
+        let editor = waitFor("dock.field")
+        waitUntil("the exact match remains in view after closing Find") {
+            let frame = passage.frame
+            let header = self.element("conversation.heading")
+            return passage.isHittable && frame.minY >= max(header.frame.maxY, transcript.frame.minY)
+                && frame.maxY <= editor.frame.minY
+        }
     }
 
     // MARK: A failed turn
