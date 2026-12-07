@@ -9,12 +9,12 @@ import (
 	"primeradiant.com/evener/llm"
 )
 
-// CompleteSingleShot executes one clean, zero-tool, history-free single-shot
+// completeSingleShot executes one clean, zero-tool, history-free single-shot
 // completion routed through the session's active provider configuration and
 // shared cheap-model refusal cache. It always records billed token usage on
 // contextMgr (even when local schema validation fails) and never updates
 // context-pressure input measurements (RecordInputTokensFor).
-func (s *Session) CompleteSingleShot(ctx context.Context, req singlecall.Request) singlecall.Result {
+func (s *Session) completeSingleShot(ctx context.Context, req singlecall.Request) singlecall.Result {
 	if s == nil {
 		return singlecall.Result{Err: singlecall.ErrClientUnavailable}
 	}

@@ -35,14 +35,12 @@ func TestDispatchedResult_StructuredResultPreservesTextAndValue(t *testing.T) {
 			"truncated": false,
 		}
 		if err := reg.Register(RegisteredTool{
-			Tool: llm.Tool{
-				Definition: llm.ToolDefinition{
-					Name:        "structured_probe",
-					Description: "Returns a structured result",
-					Parameters:  map[string]any{"type": "object", "properties": map[string]any{}},
-				},
-				ReadOnly: true,
+			Definition: llm.ToolDefinition{
+				Name:        "structured_probe",
+				Description: "Returns a structured result",
+				Parameters:  map[string]any{"type": "object", "properties": map[string]any{}},
 			},
+			ReadOnly:      true,
 			CodeForbidden: true,
 			ReplayPolicy:  ReplaySafe,
 			Exec: func(context.Context, execenv.ExecutionEnvironment, map[string]any) (any, error) {
@@ -109,11 +107,11 @@ func TestDispatchedResult_StructuredResultPreservesTextAndValue(t *testing.T) {
 		sentinelErr := errors.New("tool_level_err")
 		wantVal := map[string]any{"code": 429, "retry": true}
 		if err := reg.Register(RegisteredTool{
-			Tool: llm.Tool{Definition: llm.ToolDefinition{
+			Definition: llm.ToolDefinition{
 				Name:        "mcp_err_probe",
 				Description: "Returns StructuredResult alongside an error",
 				Parameters:  map[string]any{"type": "object", "properties": map[string]any{}},
-			}},
+			},
 			ReplayPolicy: ReplayNever,
 			Exec: func(context.Context, execenv.ExecutionEnvironment, map[string]any) (any, error) {
 				return StructuredResult{
@@ -154,11 +152,11 @@ func TestDispatchedResult_StructuredResultPreservesTextAndValue(t *testing.T) {
 		reg := NewRegistry()
 		wantVal := map[string]any{"failed": true}
 		if err := reg.Register(RegisteredTool{
-			Tool: llm.Tool{Definition: llm.ToolDefinition{
+			Definition: llm.ToolDefinition{
 				Name:        "soft_err_probe",
 				Description: "Returns StructuredResult with IsError=true and nil error",
 				Parameters:  map[string]any{"type": "object", "properties": map[string]any{}},
-			}},
+			},
 			ReplayPolicy: ReplayIdempotent,
 			Exec: func(context.Context, execenv.ExecutionEnvironment, map[string]any) (any, error) {
 				return StructuredResult{
@@ -195,11 +193,11 @@ func TestDispatchedResult_StructuredResultPreservesTextAndValue(t *testing.T) {
 		reg := NewRegistry()
 		pngBytes := encodeMinimalPNG(t)
 		if err := reg.Register(RegisteredTool{
-			Tool: llm.Tool{Definition: llm.ToolDefinition{
+			Definition: llm.ToolDefinition{
 				Name:        "img_probe",
 				Description: "Returns ImageResult with SourcePath",
 				Parameters:  map[string]any{"type": "object", "properties": map[string]any{}},
-			}},
+			},
 			Exec: func(context.Context, execenv.ExecutionEnvironment, map[string]any) (any, error) {
 				return ImageResult{
 					Text:       "[image: png]",
@@ -226,11 +224,11 @@ func TestDispatchedResult_StructuredResultPreservesTextAndValue(t *testing.T) {
 
 		wantTextVal := map[string]any{"path": "a.txt", "offset": 1, "truncated": false}
 		if err := reg.Register(RegisteredTool{
-			Tool: llm.Tool{Definition: llm.ToolDefinition{
+			Definition: llm.ToolDefinition{
 				Name:        "text_probe",
 				Description: "Returns TextResult with StructuredValue",
 				Parameters:  map[string]any{"type": "object", "properties": map[string]any{}},
-			}},
+			},
 			Exec: func(context.Context, execenv.ExecutionEnvironment, map[string]any) (any, error) {
 				return TextResult{
 					Output:          "1\thello",
@@ -262,14 +260,12 @@ func TestDispatchedResult_StructuredResultPreservesTextAndValue(t *testing.T) {
 		reg := NewRegistry()
 		wantVal := map[string]any{"count": 1}
 		if err := reg.Register(RegisteredTool{
-			Tool: llm.Tool{
-				Definition: llm.ToolDefinition{
-					Name:        "repeat_probe",
-					Description: "Always returns the same structured result",
-					Parameters:  map[string]any{"type": "object", "properties": map[string]any{}},
-				},
-				ReadOnly: true,
+			Definition: llm.ToolDefinition{
+				Name:        "repeat_probe",
+				Description: "Always returns the same structured result",
+				Parameters:  map[string]any{"type": "object", "properties": map[string]any{}},
 			},
+			ReadOnly: true,
 			Exec: func(context.Context, execenv.ExecutionEnvironment, map[string]any) (any, error) {
 				return StructuredResult{
 					Output: "same-body",

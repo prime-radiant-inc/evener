@@ -53,7 +53,7 @@ func TestCompleteSingleShot_UsageAccountingAndPressureIsolation(t *testing.T) {
 	drainSessionEvents(sess)
 
 	// Seed history and an exact input measurement on contextMgr to verify
-	// CompleteSingleShot sends zero history and never perturbs RecordInputTokensFor.
+	// completeSingleShot sends zero history and never perturbs RecordInputTokensFor.
 	sess.mu.Lock()
 	sess.history = append(sess.history, schema.NewTurn(schema.TurnUserInput, llm.User("prior session turn")))
 	sess.mu.Unlock()
@@ -71,7 +71,7 @@ func TestCompleteSingleShot_UsageAccountingAndPressureIsolation(t *testing.T) {
 		"required": []any{"ok"},
 	}
 
-	res1 := sess.CompleteSingleShot(context.Background(), singlecall.Request{
+	res1 := sess.completeSingleShot(context.Background(), singlecall.Request{
 		Prompt: "first query",
 		Schema: okSchema,
 	})
@@ -83,7 +83,7 @@ func TestCompleteSingleShot_UsageAccountingAndPressureIsolation(t *testing.T) {
 	}
 
 	// Second call fails local schema validation, yet must STILL record billed usage.
-	res2 := sess.CompleteSingleShot(context.Background(), singlecall.Request{
+	res2 := sess.completeSingleShot(context.Background(), singlecall.Request{
 		Prompt: "second query",
 		Schema: okSchema,
 	})
@@ -148,7 +148,7 @@ func TestCompleteSingleShot_CrossProviderRouting(t *testing.T) {
 	t.Cleanup(func() { sess.Close() })
 	drainSessionEvents(sess)
 
-	res := sess.CompleteSingleShot(context.Background(), singlecall.Request{
+	res := sess.completeSingleShot(context.Background(), singlecall.Request{
 		Prompt: "cross-provider",
 		Model:  "anthropic/claude-haiku-4-5-20251001",
 	})
@@ -204,7 +204,7 @@ func TestCompleteSingleShot_FastRouteRefusalFallbackAndUsage(t *testing.T) {
 	t.Cleanup(func() { sess.Close() })
 	drainSessionEvents(sess)
 
-	res := sess.CompleteSingleShot(context.Background(), singlecall.Request{
+	res := sess.completeSingleShot(context.Background(), singlecall.Request{
 		Prompt: "fast query",
 		Model:  "fast",
 	})
@@ -219,7 +219,7 @@ func TestCompleteSingleShot_FastRouteRefusalFallbackAndUsage(t *testing.T) {
 	}
 
 	// A second fast call must reuse Session.cheap's refusal latch and skip cheapModel.
-	res2 := sess.CompleteSingleShot(context.Background(), singlecall.Request{
+	res2 := sess.completeSingleShot(context.Background(), singlecall.Request{
 		Prompt: "fast query 2",
 		Model:  "fast",
 	})
