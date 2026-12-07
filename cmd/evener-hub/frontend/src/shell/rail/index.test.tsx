@@ -328,7 +328,7 @@ test("phone Sessions drawer keeps New session while the rail chunk loads or fail
   const loadingCreate = screen.getByTestId("rail-new-session");
   await user.click(loadingCreate);
   expect(onClose).toHaveBeenCalledTimes(1);
-  expect(navigateSpy).toHaveBeenCalledWith("/new");
+  expect(navigateSpy).toHaveBeenCalledWith("/new", { ordinary: true });
 
   // A rejected chunk keeps Retry and New session together in the drawer fallback.
   onClose.mockClear();
@@ -338,7 +338,7 @@ test("phone Sessions drawer keeps New session while the rail chunk loads or fail
   expect(within(failure).getByRole("button", { name: "Retry" })).toBeTruthy();
   await user.click(within(failure).getByTestId("rail-new-session"));
   expect(onClose).toHaveBeenCalledTimes(1);
-  expect(navigateSpy).toHaveBeenCalledWith("/new");
+  expect(navigateSpy).toHaveBeenCalledWith("/new", { ordinary: true });
   unmount();
 
   // Edge-gutter and native-toolbar drawers own New session outside the rail and
