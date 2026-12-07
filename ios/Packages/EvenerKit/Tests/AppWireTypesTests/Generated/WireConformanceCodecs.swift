@@ -779,6 +779,22 @@ func conformanceRoundTrip(typeName: String, json: Data) throws -> ConformanceRes
         return try reencode(SandboxEscalationResolveParams.self, from: json)
     case "SandboxEscalationResolved":
         return try reencode(SandboxEscalationResolved.self, from: json)
+    case "ScheduleCreateResult":
+        return try reencode(ScheduleCreateResult.self, from: json)
+    case "ScheduleJobInput":
+        return try reencode(ScheduleJobInput.self, from: json)
+    case "ScheduleJobView":
+        return try reencode(ScheduleJobView.self, from: json)
+    case "ScheduleListResponse":
+        return try reencode(ScheduleListResponse.self, from: json)
+    case "ScheduleRequest":
+        return try reencode(ScheduleRequest.self, from: json)
+    case "ScheduleResponse":
+        return try reencode(ScheduleResponse.self, from: json)
+    case "ScheduleRun":
+        return try reencode(ScheduleRun.self, from: json)
+    case "ScheduleRunsResponse":
+        return try reencode(ScheduleRunsResponse.self, from: json)
     case "SearchHit":
         return try reencode(SearchHit.self, from: json)
     case "SearchParams":
@@ -2430,6 +2446,14 @@ func generatedTypeNamesAreUnambiguous() {
     let _: SandboxEscalationRequested? = nil
     let _: SandboxEscalationResolveParams? = nil
     let _: SandboxEscalationResolved? = nil
+    let _: ScheduleCreateResult? = nil
+    let _: ScheduleJobInput? = nil
+    let _: ScheduleJobView? = nil
+    let _: ScheduleListResponse? = nil
+    let _: ScheduleRequest? = nil
+    let _: ScheduleResponse? = nil
+    let _: ScheduleRun? = nil
+    let _: ScheduleRunsResponse? = nil
     let _: SearchHit? = nil
     let _: SearchParams? = nil
     let _: SearchResponse? = nil

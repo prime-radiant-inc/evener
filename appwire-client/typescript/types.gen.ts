@@ -4062,6 +4062,103 @@ export interface SandboxEscalationResolved {
   escalationId: string;
 }
 
+export interface ScheduleCreateResult {
+  job: ScheduleJobView;
+  outcome: string;
+}
+
+export interface ScheduleJobInput {
+  name?: string;
+  declarationKey?: string;
+  cron?: string;
+  timezone?: string;
+  session?: string;
+  model?: string;
+  effort?: string;
+  cwd?: string;
+  prompt?: string;
+  sandbox?: string;
+  grace?: string;
+  maxRun?: string;
+  keepRuns?: number;
+  enabled?: boolean;
+}
+
+export interface ScheduleJobView {
+  id: string;
+  name: string;
+  enabled: boolean;
+  cron: string;
+  timezone: string;
+  session: string;
+  model?: string;
+  effort?: string;
+  cwd?: string;
+  prompt: string;
+  sandbox?: string;
+  grace: string;
+  maxRun: string;
+  keepRuns: number;
+  declarationKey?: string;
+  createdBy: string;
+  createdAt?: string;
+  contentHash?: string;
+  nextOccurrences?: string[];
+  targetSession?: string;
+  failStreak?: number;
+  pausedBy?: string;
+  repairError?: string;
+  activeRun?: ScheduleRun;
+  lastRun?: ScheduleRun;
+}
+
+export interface ScheduleListResponse {
+  jobs: ScheduleJobView[];
+  warnings?: string[];
+  schedulesDir?: string;
+}
+
+export interface ScheduleRequest {
+  action: string;
+  id?: string;
+  job?: ScheduleJobInput;
+  limit?: number;
+  offset?: number;
+}
+
+export interface ScheduleResponse {
+  action: string;
+  list?: ScheduleListResponse;
+  job?: ScheduleJobView;
+  created?: ScheduleCreateResult;
+  run?: ScheduleRun;
+  runs?: ScheduleRunsResponse;
+  updated?: boolean;
+  deleted?: boolean;
+}
+
+export interface ScheduleRun {
+  runId: string;
+  slot: string;
+  manual?: boolean;
+  collapsedCount?: number;
+  status: string;
+  reason?: string;
+  sessionId?: string;
+  instanceId?: string;
+  ref?: string;
+  turnId?: string;
+  attempt?: number;
+  targetRecreated?: boolean;
+  startedAt?: string;
+  endedAt?: string;
+  error?: string;
+}
+
+export interface ScheduleRunsResponse {
+  runs: ScheduleRun[];
+}
+
 export interface SearchHit {
   /**
    * TranscriptKey and Position name the transcript item the message is, as
@@ -4669,6 +4766,7 @@ export interface SessionOperationRequest {
   steer?: TurnSteerParams;
   control?: SessionControlRequest;
   stop?: SessionStopRequest;
+  schedule?: ScheduleRequest;
 }
 
 export interface SessionOperationResponse {
@@ -4688,6 +4786,7 @@ export interface SessionOperationResponse {
   steer?: TurnSteerResponse;
   control?: SessionControlResponse;
   stop?: SessionStopResponse;
+  schedule?: ScheduleResponse;
   followUps?: SessionStatusFollowUp[];
 }
 
