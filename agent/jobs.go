@@ -1955,9 +1955,6 @@ func validateStructuredResultWithAddResource(value any, resultSchema any, addRes
 	if err != nil {
 		return err
 	}
-	if err := llm.ValidateUntrustedJSONSchemaBounds(b); err != nil {
-		return err
-	}
 	c := llm.NewClosedSchemaCompiler()
 	const schemaURI = "urn:evener:delegate-result-schema"
 	if err := addResource(c, schemaURI, bytes.NewReader(b)); err != nil {

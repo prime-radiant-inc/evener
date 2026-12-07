@@ -411,10 +411,9 @@ type ExecResult struct {
 	// ImageData and ImageMediaType carry image bytes when a tool returns
 	// an ImageResult (e.g. read_file on a PNG). Providers include these
 	// alongside the text output so the model can "see" the image.
-	ImageData       []byte
-	ImageMediaType  string
-	ImagePrompt     string // from the caller: what they hope to learn
-	ImageSourcePath string `json:"-"`
+	ImageData      []byte
+	ImageMediaType string
+	ImagePrompt    string // from the caller: what they hope to learn
 
 	// ToolState is an optional JSON-encoded snapshot emitted alongside
 	// Output via the TOOL_CALL_END event. The LLM never sees this — it's a
@@ -422,55 +421,12 @@ type ExecResult struct {
 	// have to reconstruct state by replaying the whole event stream.
 	ToolState json.RawMessage
 
-	// StructuredValue carries a native Go structured result side-channel for
-	// programmatic consumers (such as code mode) while keeping model-facing
-	// Output unchanged. Never serialized.
-	StructuredValue any `json:"-"`
-
-	// PrivateEvidence marks results carrying private evidence that must not
-	// leave authorized contexts. Never serialized.
-	PrivateEvidence bool `json:"-"`
-
-	// BreakerHint carries non-parking repetition or failure advice appended to
-	// Output by the repeated-call breaker. Never serialized.
-	BreakerHint string `json:"-"`
-
 	// Err is the raw error the tool executor returned, preserved verbatim so a
 	// caller can type-inspect it after FullOutput has already been rendered —
 	// M7's escalation seam recovers the typed sandbox.DeniedError via
 	// sandbox.AsDenied(res.Err). Nil on success. Never serialized (it rides only
 	// in-process, between ExecuteCall and its immediate caller).
 	Err error `json:"-"`
-}
-
-// ReplayPolicy classifies whether a tool call may be replayed automatically.
-type ReplayPolicy string
-
-const (
-	ReplaySafe       ReplayPolicy = "safe"
-	ReplayIdempotent ReplayPolicy = "idempotent"
-	ReplayNever      ReplayPolicy = "never"
-)
-
-// StructuredResult is returned by tool executors that carry a native Go
-// structured value alongside the model-facing text Output. dispatchedResult
-// unpacks Output as the direct model text and places Value on
-// ExecResult.StructuredValue without altering direct-call Output.
-type StructuredResult struct {
-	Output          string
-	Value           any
-	IsError         bool
-	PrivateEvidence bool
-}
-
-// GrepMatch represents one structured grep entry across content,
-// files_with_matches, and count output modes.
-type GrepMatch struct {
-	Path      string `json:"path,omitempty"`
-	Line      int    `json:"line,omitempty"`
-	Text      string `json:"text,omitempty"`
-	Count     int    `json:"count,omitempty"`
-	IsContext bool   `json:"is_context,omitempty"`
 }
 
 // ErrCompleteOutputExceedsLimit is the typed failure a StateResult with
@@ -508,19 +464,17 @@ type TextResult struct {
 	ReadPastEOF        bool
 	ReadUnnumberedTail bool
 	ReadClamped        bool
-	StructuredValue    any
 }
 
 // ImageResult is returned by tool executors (e.g. read_file) when a file is
 // an image. Text is the human-readable description sent as the tool output;
 // Data and MediaType carry the raw image for multimodal models.
 type ImageResult struct {
-	Text       string
-	Data       []byte
-	MediaType  string
-	Prompt     string // what the caller hopes to learn from this image
-	ReadPages  string
-	SourcePath string
+	Text      string
+	Data      []byte
+	MediaType string
+	Prompt    string // what the caller hopes to learn from this image
+	ReadPages string
 }
 
 // ParseImageResult checks if ReadFile output is an image response (the [image: ...]
@@ -544,17 +498,16 @@ func ParseImageResult(path, readFileOutput string) *ImageResult {
 		mt = "image/png"
 	}
 	return &ImageResult{
-		Text:       text,
-		Data:       data,
-		MediaType:  mt,
-		SourcePath: path,
+		Text:      text,
+		Data:      data,
+		MediaType: mt,
 	}
 }
 
 // ParseDocumentResult checks if ReadFile output is a document response (the [document: ...]
 // format produced by execenv.LocalExecutionEnvironment for PDFs). Returns an ImageResult so the
 // same vision side-channel pipeline handles both images and documents.
-func ParseDocumentResult(path string, readFileOutput string) *ImageResult {
+func ParseDocumentResult(_ string, readFileOutput string) *ImageResult {
 	if !strings.HasPrefix(readFileOutput, "[document:") {
 		return nil
 	}
@@ -568,10 +521,9 @@ func ParseDocumentResult(path string, readFileOutput string) *ImageResult {
 		return nil
 	}
 	return &ImageResult{
-		Text:       text,
-		Data:       data,
-		MediaType:  "application/pdf",
-		SourcePath: path,
+		Text:      text,
+		Data:      data,
+		MediaType: "application/pdf",
 	}
 }
 
@@ -583,10 +535,6 @@ type RegisteredTool struct {
 	Schema     *jsonschema.Schema
 	Limit      schema.ToolOutputLimit
 	OmitIntent bool
-	// CodeForbidden excludes this tool from code-mode runtime bindings.
-	CodeForbidden bool
-	// ReplayPolicy classifies whether this tool is safe to replay.
-	ReplayPolicy ReplayPolicy
 	// CommunicateOutputBound disables default-envelope repairs on the result
 	// tool when its output schema or allowed decisions were explicitly bound.
 	CommunicateOutputBound bool
@@ -1019,17 +967,6 @@ func (r *Registry) executeCall(ctx context.Context, env execenv.ExecutionEnviron
 // call funnels through, so the breaker sees every executed result exactly once.
 func dispatchedResult(name, callID string, lim schema.ToolOutputLimit, v any, err error) ExecResult {
 	if err != nil {
-		if sr, ok := v.(StructuredResult); ok {
-			full := sr.Output
-			if strings.TrimSpace(full) == "" {
-				full = fmt.Sprintf("%v", err)
-			}
-			res := truncateResult(name, callID, full, true, lim)
-			res.Err = err
-			res.StructuredValue = sr.Value
-			res.PrivateEvidence = sr.PrivateEvidence
-			return res
-		}
 		full := ""
 		if v != nil {
 			full = toolValueToString(v)
@@ -1056,15 +993,7 @@ func dispatchedResult(name, callID string, lim schema.ToolOutputLimit, v any, er
 		res.ImageData = img.Data
 		res.ImageMediaType = img.MediaType
 		res.ImagePrompt = img.Prompt
-		res.ImageSourcePath = img.SourcePath
 		res.ReadPages = img.ReadPages
-		return res
-	}
-
-	if sr, ok := v.(StructuredResult); ok {
-		res := truncateResult(name, callID, sr.Output, sr.IsError, lim)
-		res.StructuredValue = sr.Value
-		res.PrivateEvidence = sr.PrivateEvidence
 		return res
 	}
 
@@ -1103,7 +1032,6 @@ func dispatchedResult(name, callID string, lim schema.ToolOutputLimit, v any, er
 		res.ReadPastEOF = text.ReadPastEOF
 		res.ReadUnnumberedTail = text.ReadUnnumberedTail
 		res.ReadClamped = text.ReadClamped
-		res.StructuredValue = text.StructuredValue
 		return res
 	}
 
@@ -1437,9 +1365,6 @@ func compileSchemaWith(params map[string]any, addResource func(*jsonschema.Compi
 	}
 	b, err := json.Marshal(params)
 	if err != nil {
-		return nil, err
-	}
-	if err := llm.ValidateRegistryJSONSchemaBounds(b); err != nil {
 		return nil, err
 	}
 	// Use an absolute URI so the library never calls filepath.Abs → os.Getwd().

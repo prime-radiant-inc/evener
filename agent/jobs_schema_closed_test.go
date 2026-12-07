@@ -51,30 +51,29 @@ func TestValidateStructuredResult_RejectsExternalFileRef(t *testing.T) {
 	}
 }
 
-func TestValidateStructuredResult_EnforcesUntrustedSizeAndDepthCaps(t *testing.T) {
+func TestValidateStructuredResult_HonorsPersistedDeepAndLargeSchemas(t *testing.T) {
 	t.Parallel()
 
-	t.Run("rejects schema over 64 KiB", func(t *testing.T) {
+	t.Run("honors persisted schema over 64 KiB", func(t *testing.T) {
 		t.Parallel()
 		oversize := map[string]any{
 			"type":        "object",
 			"description": strings.Repeat("x", llm.MaxUntrustedSchemaBytes),
 		}
-		err := validateStructuredResult(map[string]any{}, oversize)
-		if !errors.Is(err, llm.ErrSchemaTooLarge) {
-			t.Fatalf("validateStructuredResult(>64 KiB) error = %v, want errors.Is(_, llm.ErrSchemaTooLarge)", err)
+		if err := validateStructuredResult(map[string]any{}, oversize); err != nil {
+			t.Fatalf("validateStructuredResult(>64 KiB persisted schema) error = %v, want nil", err)
 		}
 	})
 
-	t.Run("rejects schema deeper than 16", func(t *testing.T) {
+	t.Run("honors persisted schema deeper than 16", func(t *testing.T) {
 		t.Parallel()
 		deep := map[string]any{"type": "string"}
-		for range llm.MaxUntrustedSchemaDepth {
+		// 18 nested wrappers (even parity of "not" accepts strings) gives depth > 16.
+		for range llm.MaxUntrustedSchemaDepth + 2 {
 			deep = map[string]any{"not": deep}
 		}
-		err := validateStructuredResult("x", deep)
-		if !errors.Is(err, llm.ErrSchemaTooDeep) {
-			t.Fatalf("validateStructuredResult(depth 17) error = %v, want errors.Is(_, llm.ErrSchemaTooDeep)", err)
+		if err := validateStructuredResult("x", deep); err != nil {
+			t.Fatalf("validateStructuredResult(depth > 16 persisted schema) error = %v, want nil", err)
 		}
 	})
 

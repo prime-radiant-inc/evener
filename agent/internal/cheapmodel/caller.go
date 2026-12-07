@@ -126,6 +126,7 @@ func (c *Caller) run(ctx context.Context, profile *provider.Profile, cheap route
 }
 
 func (c *Caller) complete(ctx context.Context, profile *provider.Profile, cheap route, req llm.Request) (llm.Response, bool, []AttemptFailure, error) {
+	req.Tools, req.ToolChoice, req.WebSearch, req.RequireNoTools = nil, nil, false, true
 	if req.AdapterTimeout == nil {
 		req.AdapterTimeout = c.AdapterTimeout
 	}

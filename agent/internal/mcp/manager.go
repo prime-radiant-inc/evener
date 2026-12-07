@@ -602,10 +602,6 @@ func (m *Manager) registerConn(c *conn, reg *tool.Registry) *ServerOutcome {
 					return nil, err
 				}
 				body := mcpResultToString(result)
-				var structured any
-				if result != nil {
-					structured = result.StructuredContent
-				}
 				if result != nil && result.IsError {
 					// Channel B: the server reported a tool-level error (e.g. an
 					// upstream 4xx). Return it through the error path so the tool
@@ -620,16 +616,9 @@ func (m *Manager) registerConn(c *conn, reg *tool.Registry) *ServerOutcome {
 					// server is reachable and responding, just reporting an
 					// application-level error for this call.
 					c.recordError(errors.New(body))
-					return tool.StructuredResult{
-						Output:  body,
-						Value:   structured,
-						IsError: true,
-					}, errors.New("MCP tool reported an error")
+					return body, errors.New("MCP tool reported an error")
 				}
-				return tool.StructuredResult{
-					Output: body,
-					Value:  structured,
-				}, nil
+				return body, nil
 			},
 		}); err != nil {
 			outcome := failRegister(c, reg, added, fmt.Errorf("registering MCP tool %q: %w", td.Name, err))
@@ -1124,11 +1113,6 @@ func mcpResultToString(result *mcpsdk.CallToolResult) string {
 			} else {
 				parts = append(parts, string(b))
 			}
-		}
-	}
-	if len(parts) == 0 && result.StructuredContent != nil {
-		if b, err := json.Marshal(result.StructuredContent); err == nil {
-			parts = append(parts, string(b))
 		}
 	}
 

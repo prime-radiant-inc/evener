@@ -26,7 +26,7 @@ func registerFileTools(reg *tool.Registry, deps *toolDeps) error {
 	}
 	// read_file
 	if err := register(tool.RegisteredTool{
-		Definition: tool.DefReadFile(), ReadOnly: true, ReplayPolicy: tool.ReplaySafe,
+		Definition: tool.DefReadFile(), ReadOnly: true,
 		Exec: func(ctx context.Context, env execenv.ExecutionEnvironment, args map[string]any) (any, error) {
 			return execFileRead(ctx, env, args, deps.readGuard)
 		},
@@ -110,7 +110,6 @@ func execFileReadWith(ctx context.Context, args map[string]any, guard readGuard,
 					prepared.OriginalWidth, prepared.OriginalHeight, prepared.Width, prepared.Height, scale)
 			}
 			img.Prompt = visionAsk
-			img.SourcePath = path
 			return *img, nil
 		}
 		if doc := tool.ParseDocumentResult(path, result); doc != nil {
@@ -124,17 +123,12 @@ func execFileReadWith(ctx context.Context, args map[string]any, guard readGuard,
 			doc.Text = fmt.Sprintf("[document: pdf, pages %d-%d of %d total, %d bytes, base64 data follows]",
 				from, to, totalPages, len(sliced))
 			doc.Prompt = visionAsk
-			doc.SourcePath = path
 			return *doc, nil
 		}
 		if hasPages {
 			return "", errPagesOnNonPDF
 		}
 		guard.TrackRead(path)
-		startOffset := meta.StartLine
-		if startOffset == 0 && offset != nil {
-			startOffset = *offset
-		}
 		text := tool.TextResult{
 			Output:             result,
 			FullOutput:         result,
@@ -143,12 +137,6 @@ func execFileReadWith(ctx context.Context, args map[string]any, guard readGuard,
 			ReadPastEOF:        meta.PastEOF,
 			ReadUnnumberedTail: meta.TailMode && meta.StartLine == 0 && meta.EndLine == 0,
 			ReadClamped:        meta.ClampedLines > 0,
-			StructuredValue: map[string]any{
-				"path":      path,
-				"content":   result,
-				"offset":    startOffset,
-				"truncated": meta.Truncated,
-			},
 		}
 		return text, nil
 	}

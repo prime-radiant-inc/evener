@@ -803,14 +803,14 @@ func (w grepTreeWalk) runCounts() (excludedByIgnore, oversized int, err error) {
 // grepTruncationNote is the note on a grep result the cap cut short, so a
 // model never reads the results it got as all there are.
 func grepTruncationNote(maxResults int) string {
-	return searchresult.FormatTruncationNote(fmt.Sprintf("%d; narrow the path or glob_filter, or raise max_results", maxResults))
+	return fmt.Sprintf("[results truncated at %d; narrow the path or glob_filter, or raise max_results]", maxResults)
 }
 
 // grepRetainedTruncationNote is the note on a search whose retained output
 // crossed the byte budget: the results it returned are not all there are,
 // and the ones missing were cut for their size, not for lack of matches.
 func grepRetainedTruncationNote() string {
-	return searchresult.FormatTruncationNote(fmt.Sprintf("the %d-byte retained-output cap; later matches omitted", grepRetainedBytes))
+	return fmt.Sprintf("[results truncated at the %d-byte retained-output cap; later matches omitted]", grepRetainedBytes)
 }
 
 // grepOversizeNote is the note on a walk that left files larger than the

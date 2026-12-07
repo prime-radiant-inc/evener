@@ -624,11 +624,6 @@ type ResponseFormat struct {
 	Type       string         `json:"type"`                  // "text", "json", "json_schema"
 	JSONSchema map[string]any `json:"json_schema,omitempty"` // when type=json_schema
 	Strict     bool           `json:"strict,omitempty"`
-	// NegotiateStrict asks OpenAI-family adapters to determine wire strictness
-	// from JSONSchema via openaichat.StrictExpressible: strict=true with a
-	// StrictifyJSONSchema copy when expressible, else strict=false with the
-	// original schema.
-	NegotiateStrict bool `json:"negotiate_strict,omitempty"`
 }
 
 // Request is a provider-agnostic chat-completion request.

@@ -998,3 +998,38 @@ func TestCompleteRoutedMediaNeverFallsBackToAnInheritedRowProfile(t *testing.T) 
 		t.Fatalf("models = %v, want exactly the routed probe and no session call", got)
 	}
 }
+
+func TestCallerEnforcesRequireNoToolsOnPrimaryAndFallback(t *testing.T) {
+	t.Parallel()
+	var seen []llm.Request
+	var mu sync.Mutex
+	adapter := &contextTrackingAdapter{Provider: "openai"}
+	adapter.Respond = func(_ context.Context, req llm.Request) (llm.Response, error) {
+		mu.Lock()
+		seen = append(seen, req)
+		mu.Unlock()
+		if req.Model == "gpt-4.1-nano" {
+			return llm.Response{}, refusal(400, "The provided model identifier is invalid.")("openai", req.Model)
+		}
+		return llm.Response{Message: llm.Assistant("answered")}, nil
+	}
+	caller := cheapmodel.New(clientWith(adapter))
+	profile := provider.NewOpenAIProfile("main")
+	req := llm.Request{
+		Messages:  []llm.Message{llm.User("summarize")},
+		Tools:     []llm.ToolDefinition{{Name: "shell"}},
+		WebSearch: true,
+	}
+	if _, err := caller.Complete(context.Background(), profile, req); err != nil {
+		t.Fatalf("Complete: %v", err)
+	}
+	if len(seen) != 2 {
+		t.Fatalf("saw %d requests, want 2 (cheap probe + session fallback)", len(seen))
+	}
+	for i, got := range seen {
+		if !got.RequireNoTools || len(got.Tools) != 0 || got.ToolChoice != nil || got.WebSearch {
+			t.Fatalf("request %d did not enforce zero-tool boundary: RequireNoTools=%v Tools=%d ToolChoice=%v WebSearch=%v",
+				i, got.RequireNoTools, len(got.Tools), got.ToolChoice, got.WebSearch)
+		}
+	}
+}

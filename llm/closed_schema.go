@@ -43,18 +43,14 @@ func NewClosedSchemaCompiler() *jsonschema.Compiler {
 	return c
 }
 
-// ValidateUntrustedJSONSchemaBounds enforces MaxUntrustedSchemaBytes and
-// MaxUntrustedSchemaDepth iteratively without unbounded recursion.
-func ValidateUntrustedJSONSchemaBounds(raw []byte) error {
+func validateUntrustedJSONSchemaBounds(raw []byte) error {
 	if len(raw) > MaxUntrustedSchemaBytes {
 		return fmt.Errorf("%w: %d bytes exceeds %d", ErrSchemaTooLarge, len(raw), MaxUntrustedSchemaBytes)
 	}
 	return checkJSONNestingDepth(raw, MaxUntrustedSchemaDepth)
 }
 
-// ValidateRegistryJSONSchemaBounds enforces MaxRegistrySchemaBytes with no
-// untrusted nesting-depth cap so valid deeply nested MCP tool schemas compile.
-func ValidateRegistryJSONSchemaBounds(raw []byte) error {
+func validateRegistryJSONSchemaBounds(raw []byte) error {
 	if len(raw) > MaxRegistrySchemaBytes {
 		return fmt.Errorf("%w: %d bytes exceeds %d", ErrSchemaTooLarge, len(raw), MaxRegistrySchemaBytes)
 	}
@@ -64,7 +60,7 @@ func ValidateRegistryJSONSchemaBounds(raw []byte) error {
 // CompileUntrustedJSONSchema validates untrusted size and depth bounds and
 // compiles raw with a closed Draft 2020-12 compiler.
 func CompileUntrustedJSONSchema(uri string, raw []byte) (*jsonschema.Schema, error) {
-	if err := ValidateUntrustedJSONSchemaBounds(raw); err != nil {
+	if err := validateUntrustedJSONSchemaBounds(raw); err != nil {
 		return nil, err
 	}
 	return compileClosedJSONSchema(uri, raw)
@@ -73,7 +69,7 @@ func CompileUntrustedJSONSchema(uri string, raw []byte) (*jsonschema.Schema, err
 // CompileRegistryJSONSchema validates the registry byte cap and compiles raw
 // with a closed Draft 2020-12 compiler.
 func CompileRegistryJSONSchema(uri string, raw []byte) (*jsonschema.Schema, error) {
-	if err := ValidateRegistryJSONSchemaBounds(raw); err != nil {
+	if err := validateRegistryJSONSchemaBounds(raw); err != nil {
 		return nil, err
 	}
 	return compileClosedJSONSchema(uri, raw)

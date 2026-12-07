@@ -133,8 +133,8 @@ func TestPrepare_ForbidTools(t *testing.T) {
 					Method:       http.MethodPost,
 					URL:          "https://api.example.test/v1/responses",
 					Body:         tc.body,
+					Req:          llm.Request{RequireNoTools: true},
 					Res:          res,
-					ForbidTools:  true,
 					FinalizeBody: tc.finalize,
 				})
 				cfgErr, ok := errors.AsType[*llm.ConfigurationError](err)
@@ -220,11 +220,11 @@ func TestPrepare_ForbidTools(t *testing.T) {
 					Caps: registry.Caps{Fields: registry.Baseline(registry.ProtocolOpenAIResponses)},
 				}
 				p, err := Prepare(context.Background(), &Call{
-					Method:      http.MethodPost,
-					URL:         "https://api.example.test/v1/responses",
-					Body:        tc.body,
-					Res:         res,
-					ForbidTools: tc.forbidTools,
+					Method: http.MethodPost,
+					URL:    "https://api.example.test/v1/responses",
+					Body:   tc.body,
+					Req:    llm.Request{RequireNoTools: tc.forbidTools},
+					Res:    res,
 				})
 				if err != nil {
 					t.Fatalf("Prepare returned unexpected error: %v", err)

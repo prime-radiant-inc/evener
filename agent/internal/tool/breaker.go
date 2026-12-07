@@ -395,14 +395,12 @@ func failureParkText(name string, snippets []string) string {
 }
 
 // appendIntervention adds breaker text after the result body, separated by a
-// blank line, on both the model-facing output and the full output, and records
-// it on BreakerHint for structured callers.
+// blank line, on both the model-facing output and the full output.
 func appendIntervention(res *ExecResult, text string) {
 	res.Output += "\n\n" + text
 	if res.FullOutput != "" {
 		res.FullOutput += "\n\n" + text
 	}
-	res.BreakerHint = text
 }
 
 // breakerBypassKey marks a context whose dispatch the breaker must not judge.

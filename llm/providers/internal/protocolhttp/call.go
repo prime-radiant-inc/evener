@@ -54,10 +54,6 @@ type Call struct {
 	// preparer, immediately before the final body is marshaled. Its context
 	// carries the active attempt's deadline and cancellation.
 	FinalizeBody func(ctx context.Context, body map[string]any) error
-	// ForbidTools rejects the request before HTTP send if the wire body
-	// contains non-empty tool definitions, tool-choice controls, or native
-	// search fields after pruning, body constants, and finalization.
-	ForbidTools bool
 }
 
 // Prepared is a Call after prune → constants → auth → prepare.
@@ -74,12 +70,11 @@ type Prepared struct {
 // the final body. Steps 2–4 all edit c.Body in place, so c.Body is the
 // wire body afterwards, not the body the protocol built.
 func Prepare(ctx context.Context, c *Call) (*Prepared, error) {
-	forbidTools := c.ForbidTools || c.Req.RequireNoTools
 	var pruned []string
 	if c.Body != nil {
 		pruned = registry.Prune(c.Body, c.Res.Caps, c.Res.Protocol)
 		registry.ApplyBodyConstants(c.Body, c.Res.Transport.Body)
-		if forbidTools {
+		if c.Req.RequireNoTools {
 			if err := checkNoToolsInBody(c.Body, c.Res.Instance); err != nil {
 				return nil, err
 			}
@@ -121,7 +116,7 @@ func Prepare(ctx context.Context, c *Call) (*Prepared, error) {
 		}
 		bodyMutatedAfterCheck = true
 	}
-	if forbidTools && bodyMutatedAfterCheck && c.Body != nil {
+	if c.Req.RequireNoTools && bodyMutatedAfterCheck && c.Body != nil {
 		if err := checkNoToolsInBody(c.Body, c.Res.Instance); err != nil {
 			return nil, err
 		}
