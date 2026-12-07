@@ -326,9 +326,13 @@ test("a hoverless tap activates the row and opens no card", () => {
   expect(activate).toHaveBeenCalledOnce();
 });
 
-test("a hoverless long press opens the card and swallows the tap that follows", () => {
+test.each([
+  ["touch", true],
+  ["touch", false],
+  ["mouse", false],
+] as const)("a held %s pointer keeps its own menu and click behavior (hoverless: %s)", (pointerType, hoverless) => {
   vi.useFakeTimers();
-  installHoverlessMatchMedia();
+  if (hoverless) installHoverlessMatchMedia();
   const activate = vi.fn();
 
   render(
@@ -344,17 +348,37 @@ test("a hoverless long press opens the card and swallows the tap that follows", 
   );
   const trigger = screen.getByRole("button", { name: "Fix flaky test" });
 
-  fireEvent.pointerDown(trigger, { button: 0, clientX: 10, clientY: 10 });
+  const pointer = { button: 0, pointerType, pointerId: 1, clientX: 10, clientY: 10 };
+  fireEvent.pointerDown(trigger, pointer);
   act(() => vi.advanceTimersByTime(LONG_PRESS_MS));
 
+  if (pointerType === "mouse") {
+    expect(screen.queryByRole("tooltip")).toBeNull();
+    fireEvent.pointerUp(trigger, pointer);
+    fireEvent.click(trigger);
+    expect(activate).toHaveBeenCalledOnce();
+    fireEvent.pointerDown(trigger, { ...pointer, button: 2 });
+    expect(fireEvent.contextMenu(trigger, { button: 2 })).toBe(true);
+    return;
+  }
   const card = screen.getByRole("tooltip");
   expect(card.getAttribute("data-long-press-enabled")).toBe("true");
+  expect(fireEvent.contextMenu(trigger)).toBe(false);
 
-  fireEvent.pointerUp(trigger, { clientX: 10, clientY: 10 });
+  fireEvent.pointerUp(trigger, pointer);
   fireEvent.click(trigger);
 
   expect(activate).not.toHaveBeenCalled();
   expect(screen.getByRole("tooltip")).toBe(card);
+  if (!hoverless) {
+    // A browser may send no trailing click. The next keyboard activation is independent.
+    fireEvent.pointerDown(trigger, pointer);
+    act(() => vi.advanceTimersByTime(LONG_PRESS_MS));
+    fireEvent.pointerUp(trigger, pointer);
+    fireEvent.keyDown(trigger, { key: "Enter" });
+    fireEvent.click(trigger, { detail: 0 });
+    expect(activate).toHaveBeenCalledOnce();
+  }
 });
 
 test.each(["scroll", "resize"])("%s cancels a pending long press without swallowing the next click", (event) => {

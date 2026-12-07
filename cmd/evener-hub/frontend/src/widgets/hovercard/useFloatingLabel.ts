@@ -19,14 +19,8 @@ export const SHOW_DELAY_MS = 300;
  * pointerup. */
 export const POINTER_CLICK_WINDOW_MS = 350;
 
-/** Whether the pointer that would hover or focus a floating label has no hover
- * capability. Hover shows nothing there: a tap fires it itself, and nothing
- * then fires a mouseleave to dismiss what it showed. The focus a tap takes is
- * ignored the same way, but keyboard and assistive-tech focus still shows a
- * label. Only an explicit touch affordance (HoverCard's long press) reveals a
- * label from a pointer. Tooltip and the un-enabled HoverCard already hide
- * themselves on touch via CSS. Optional-chained, so a browser without
- * matchMedia reads as hover-capable. */
+/** The primary input's hover capability. A touchscreen can also send touch
+ * events when this reports false. */
 export function isHoverless(): boolean {
   return typeof window !== "undefined" && !!window.matchMedia?.("(hover: none)")?.matches;
 }
@@ -44,6 +38,7 @@ interface UseFloatingLabelArgs {
   observe: RefObject<HTMLElement | null>;
   focusTarget?: () => HTMLElement | null;
   observeAnchor?: () => HTMLElement | null;
+  pointerCannotHover?: () => boolean;
 }
 
 interface FloatingLabelTriggerProps {
@@ -68,6 +63,7 @@ export function useFloatingLabel({
   observe,
   focusTarget,
   observeAnchor,
+  pointerCannotHover = isHoverless,
 }: UseFloatingLabelArgs): UseFloatingLabelResult {
   const [visible, setVisible] = useState(false);
   const [pending, setPending] = useState<"hover" | { focused: Element; rect: DOMRect }>();
@@ -83,13 +79,13 @@ export function useFloatingLabel({
   // A focus that arrives while a pointer is pressed, or just after it lifts
   // (touch browsers send the compatibility mousedown/focus/click only after
   // pointerup), is the focus a press takes, not keyboard or assistive-tech
-  // focus; on a hoverless device it must not reveal a label the pointer cannot
+  // focus; a touch must not reveal a label the pointer cannot
   // then dismiss. The tracking is shared per Document, so the listener count
   // does not grow with the number of mounted labels.
   const pointerActivityRef = useRef<PointerActivityHandle | null>(null);
   const pointerTookFocus = useCallback(
-    () => isHoverless() && (pointerActivityRef.current?.isPointerFocus(POINTER_CLICK_WINDOW_MS) ?? false),
-    [],
+    () => pointerCannotHover() && (pointerActivityRef.current?.isPointerFocus(POINTER_CLICK_WINDOW_MS) ?? false),
+    [pointerCannotHover],
   );
   // biome-ignore lint/correctness/useExhaustiveDependencies: ownerDocument is the deliberate rebinding trigger; the node is authoritative at attach time
   useEffect(() => {
@@ -236,7 +232,7 @@ export function useFloatingLabel({
     dismiss: hide,
     triggerProps: {
       onMouseEnter: () => {
-        if (isHoverless()) return;
+        if (pointerCannotHover()) return;
         const target = focusTarget?.();
         if (target && isInsideNestedModal(target, ownerDocumentOf(target).activeElement)) return;
         activeRef.current.hovered = true;

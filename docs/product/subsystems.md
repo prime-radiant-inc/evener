@@ -282,8 +282,9 @@ the same one the phone Board reads, and
 [the rail's band layer](../../cmd/evener-hub/frontend/src/shell/rail/liveBands.ts)
 is the one order its rows, Alt-arrow cycling and reveal all follow
 ([attention navigation](attention-navigation.md#live-bands-on-the-rail)).
-HoverCard's shared
-floating layer owns the body portal, measurement and reveal/dismiss lifetime.
+HoverCard's shared floating layer owns the body portal, measurement and
+reveal/dismiss lifetime. The session title and transcript entity links opt in
+to finger holds on touchscreens, including those with a mouse or trackpad.
 It observes the visible card and its side-anchored row so placement follows
 sidebar resizing. Session cards float beside the rail
 with viewport-aware fallback; other floating descriptions keep their placement.

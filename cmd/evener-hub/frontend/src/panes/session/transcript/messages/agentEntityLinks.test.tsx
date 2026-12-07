@@ -2,16 +2,16 @@ import type { ActivityJob, ActivityTree, ItemModel, ThreadModel } from "@evener/
 import { buildEntityView, type EntityView } from "@evener/appwire-client";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { StrictMode, useCallback, useRef } from "react";
-import { afterEach, expect, test, vi } from "vitest";
+import { afterEach, expect, onTestFinished, test, vi } from "vitest";
 import {
   activitySidebarStore,
   resetActivitySidebarStoreForTests,
 } from "../../../../shell/activitybar/activitySidebarStore";
 import { documentPaneState, resetWorkspaceStoreForTests, workspaceStore } from "../../../../shell/workspace";
 import { TranscriptRenderProvider } from "../../../../transcriptDisplay/renderContext";
-import { installHoverlessMatchMedia } from "../../../../widgets/hovercard/hovercardTestUtils";
 import "../../../doc";
 import "../../index";
+import { installMobileViewport } from "../../testing/mobileViewport";
 import { useEntityTextEnhancement } from "../EntityText";
 import { AgentMessageItem } from "./AgentMessageItem";
 import { UserMessageItem } from "./UserMessageItem";
@@ -262,9 +262,9 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
-test.each(["focus", "touch"])("a job in agent prose exposes its ID on %s and opens separately", (input) => {
+test.each(["focus", "touch", "hybrid"])("a job in agent prose exposes its ID on %s and opens separately", (input) => {
   vi.useFakeTimers();
-  if (input === "touch") installHoverlessMatchMedia();
+  if (input !== "focus") onTestFinished(installMobileViewport(input === "hybrid" ? "(hover: hover)" : "(hover: none)"));
   const command = "printf 'step completed'\n".repeat(160);
   render(agentMessage(`Started ${JOB}.`, entityViews({ command })));
 
@@ -274,16 +274,16 @@ test.each(["focus", "touch"])("a job in agent prose exposes its ID on %s and ope
   expect(bubble.textContent).not.toContain(JOB);
   expect(bubble.querySelector("button")).toBeNull();
   const touch = { button: 0, pointerType: "touch", pointerId: 1 };
-  if (input === "touch") {
+  if (input !== "focus") {
     fireEvent.pointerDown(link, touch);
     advance(750);
   }
-  const card = input === "touch" ? screen.getByRole("tooltip") : focusTooltip(link);
+  const card = input === "focus" ? focusTooltip(link) : screen.getByRole("tooltip");
   const preview = card.textContent ?? "";
   expect(preview).toContain(JOB);
   expect(preview.indexOf(JOB)).toBeLessThan(preview.indexOf(JOB_TITLE));
   expect(preview.indexOf(JOB)).toBeLessThan(preview.indexOf(command));
-  if (input === "touch") {
+  if (input !== "focus") {
     fireEvent.pointerUp(link, touch);
     fireEvent.click(link);
     expect(workspaceStore.getState().panes.some((pane) => pane.type === "transcript")).toBe(false);
