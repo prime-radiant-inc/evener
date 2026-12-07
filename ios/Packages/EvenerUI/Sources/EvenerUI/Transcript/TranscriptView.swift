@@ -165,8 +165,12 @@ private struct TranscriptPage: View {
                 app.router.consumeApprovalReveal(for: scope.ref)
                 if hasApproval { showApproval() }
             }
-            .onChange(of: hasApproval) { _, pending in
-                if !pending, opening == TranscriptList.approvalID { goToEnd(animated: false) }
+            .onChange(of: hasApproval, initial: true) { _, pending in
+                if pending, opening == nil, presentation.isFollowing, presentation.find == nil, !presentation.showingLocatedHistory {
+                    showApproval()
+                } else if !pending, opening == TranscriptList.approvalID {
+                    goToEnd(animated: false)
+                }
             }
             // The way back to the end sits in a bar of its own just above
             // the dock, and the list scrolls clear of it.
