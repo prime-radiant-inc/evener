@@ -1575,3 +1575,91 @@ func TestCreate_MintJobIDStatErrorFailsFast(t *testing.T) {
 		t.Fatal("Delete against non-directory schedules path succeeded, want error")
 	}
 }
+
+func TestBrokenTOML_ServiceServesCachedDefinitionAndWrapsValidation(t *testing.T) {
+	t.Parallel()
+
+	now := time.Date(2026, 12, 7, 9, 0, 0, 0, time.UTC)
+	dir, _, _, loop, svc := newTestService(t, now)
+
+	created, err := svc.Create(context.Background(), JobInput{
+		Name:           "Cached Job",
+		DeclarationKey: "key-cached-job",
+		Cron:           "0 8 * * *",
+		Timezone:       "UTC",
+		Model:          "anthropic/claude-sonnet-4.5",
+		CWD:            "/srv/repo",
+		Prompt:         "run check",
+		CreatedBy:      "user",
+	})
+	if err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+	id := created.Job.Definition.ID
+	path := filepath.Join(dir, id+".toml")
+
+	// Break the file on disk while loop still holds the last-good definition.
+	if err := os.WriteFile(path, []byte("cron = \"not a valid cron\"\nprompt = \"broken\"\n"), 0o600); err != nil {
+		t.Fatalf("corrupt file: %v", err)
+	}
+
+	// ListWithWarnings merges cached definition and preserves the warning.
+	views, warnings, err := svc.ListWithWarnings(context.Background())
+	if err != nil {
+		t.Fatalf("ListWithWarnings: %v", err)
+	}
+	if len(views) != 1 || views[0].Definition.ID != id {
+		t.Fatalf("ListWithWarnings views = %+v, want cached view for %q", views, id)
+	}
+	if len(warnings) != 1 {
+		t.Fatalf("ListWithWarnings warnings = %v, want 1 file error warning", warnings)
+	}
+
+	// Get falls back to the loop's cached definition.
+	got, err := svc.Get(context.Background(), id)
+	if err != nil {
+		t.Fatalf("Get(broken cached job): %v", err)
+	}
+	if got.Definition.ID != id || got.Definition.Name != "Cached Job" {
+		t.Fatalf("Get = %+v, want cached definition", got.Definition)
+	}
+
+	// SetEnabled(true) on broken file returns ErrValidation (never raw error).
+	if err := svc.SetEnabled(context.Background(), id, true); !errors.Is(err, ErrValidation) {
+		t.Fatalf("SetEnabled(true) on broken file = %v, want ErrValidation", err)
+	}
+
+	// Create with the same declaration_key finds the cached definition and
+	// upserts the existing job rather than minting a duplicate file.
+	upserted, err := svc.Create(context.Background(), JobInput{
+		Name:           "Repaired Job",
+		DeclarationKey: "key-cached-job",
+		Cron:           "0 9 * * *",
+		Timezone:       "UTC",
+		Model:          "anthropic/claude-sonnet-4.5",
+		CWD:            "/srv/repo",
+		Prompt:         "repaired",
+		CreatedBy:      "user",
+	})
+	if err != nil {
+		t.Fatalf("Create(upsert broken cached job): %v", err)
+	}
+	if upserted.Outcome != CreateOutcomeUpdated || upserted.Job.Definition.ID != id {
+		t.Fatalf("Create upsert = (%q, %q), want (updated, %q)", upserted.Outcome, upserted.Job.Definition.ID, id)
+	}
+	if cachedDef, ok := loop.CachedDefinition(id); !ok || cachedDef.Name != "Repaired Job" {
+		t.Fatalf("CachedDefinition(%q) = (%+v, %v), want updated definition", id, cachedDef, ok)
+	}
+
+	// An uncached broken file maps Get and RunNow to ErrValidation.
+	uncachedPath := filepath.Join(dir, "never-cached.toml")
+	if err := os.WriteFile(uncachedPath, []byte("cron = \"bad\"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.Get(context.Background(), "never-cached"); !errors.Is(err, ErrValidation) {
+		t.Fatalf("Get(uncached broken) = %v, want ErrValidation", err)
+	}
+	if _, err := svc.RunNow(context.Background(), "never-cached"); !errors.Is(err, ErrValidation) {
+		t.Fatalf("RunNow(uncached broken) = %v, want ErrValidation", err)
+	}
+}

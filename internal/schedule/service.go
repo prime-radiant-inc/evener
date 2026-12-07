@@ -2,11 +2,13 @@ package schedule
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -117,7 +119,7 @@ func (s *Service) ListWithWarnings(ctx context.Context) ([]JobView, []string, er
 	if err := ctx.Err(); err != nil {
 		return nil, nil, err
 	}
-	defs, fileErrs := LoadDir(s.dir)
+	defs, fileErrs := s.loadEffectiveDefinitions()
 	st, roErr := s.loadStateForReadWithReason()
 	now := s.now()
 
@@ -148,6 +150,15 @@ func (s *Service) Get(ctx context.Context, id string) (JobView, error) {
 		if errors.Is(err, os.ErrNotExist) {
 			return JobView{}, fmt.Errorf("%w: %s", ErrNotFound, id)
 		}
+		if s.loop != nil {
+			if cached, ok := s.loop.CachedDefinition(id); ok {
+				if re := ReadRootEnabled(s.jobPath(id)); re != nil && !*re {
+					cached.Enabled = false
+				}
+				st := s.loadStateForRead()
+				return s.buildView(cached, st.Jobs[cached.ID], s.now()), nil
+			}
+		}
 		return JobView{}, err
 	}
 	st := s.loadStateForRead()
@@ -171,7 +182,7 @@ func (s *Service) Create(ctx context.Context, in JobInput) (CreateResult, error)
 
 	var existing *Definition
 	if in.DeclarationKey != "" {
-		defs, _ := LoadDir(s.dir)
+		defs, _ := s.loadEffectiveDefinitions()
 		for i := range defs {
 			if defs[i].DeclarationKey == in.DeclarationKey {
 				cp := defs[i]
@@ -326,6 +337,12 @@ func (s *Service) Update(ctx context.Context, id string, in JobInput) error {
 
 	now := s.now().Truncate(time.Second)
 	existing, existingErr := LoadDefinition(path)
+	if existingErr != nil && s.loop != nil {
+		if cached, ok := s.loop.CachedDefinition(id); ok {
+			existing = cached
+			existingErr = nil
+		}
+	}
 	createdBy := in.CreatedBy
 	createdAt := now
 	wasDisabled := false
@@ -338,7 +355,7 @@ func (s *Service) Update(ctx context.Context, id string, in JobInput) error {
 	}
 
 	if in.DeclarationKey != "" {
-		defs, _ := LoadDir(s.dir)
+		defs, _ := s.loadEffectiveDefinitions()
 		for _, other := range defs {
 			if other.ID != id && other.DeclarationKey == in.DeclarationKey {
 				return fmt.Errorf("%w: %w: %q already claimed by %s", ErrValidation, ErrDuplicateDeclarationKey, in.DeclarationKey, other.ID)
@@ -548,6 +565,45 @@ func (s *Service) now() time.Time {
 
 func (s *Service) jobPath(id string) string {
 	return filepath.Join(s.dir, id+".toml")
+}
+
+// loadEffectiveDefinitions merges the loop's cached last-good definitions for
+// any files that failed to parse or validate on disk while preserving fileErrs.
+func (s *Service) loadEffectiveDefinitions() ([]Definition, []FileError) {
+	defs, fileErrs := LoadDir(s.dir)
+	if s.loop == nil || len(fileErrs) == 0 {
+		return defs, fileErrs
+	}
+	seen := make(map[string]bool, len(defs))
+	for _, def := range defs {
+		seen[def.ID] = true
+	}
+	merged := false
+	for _, fe := range fileErrs {
+		if !strings.HasSuffix(fe.Path, ".toml") {
+			continue
+		}
+		id := strings.TrimSuffix(filepath.Base(fe.Path), ".toml")
+		if seen[id] {
+			continue
+		}
+		cached, ok := s.loop.CachedDefinition(id)
+		if !ok {
+			continue
+		}
+		if fe.RootEnabled != nil && !*fe.RootEnabled {
+			cached.Enabled = false
+		}
+		defs = append(defs, cached)
+		seen[id] = true
+		merged = true
+	}
+	if merged {
+		slices.SortFunc(defs, func(a, b Definition) int {
+			return cmp.Compare(a.ID, b.ID)
+		})
+	}
+	return defs, fileErrs
 }
 
 func (s *Service) mintJobID() (string, error) {

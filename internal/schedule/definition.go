@@ -113,6 +113,14 @@ func LoadDefinition(path string) (Definition, error) {
 		return Definition{}, err
 	}
 
+	def, err := parseDefinition(path, data)
+	if err != nil {
+		return Definition{}, fmt.Errorf("%w: %w", ErrValidation, err)
+	}
+	return def, nil
+}
+
+func parseDefinition(path string, data []byte) (Definition, error) {
 	var raw rawDefinition
 	md, err := toml.Decode(string(data), &raw)
 	if err != nil {
