@@ -1591,8 +1591,18 @@ func TestScheduleAdapter_ColdTargetRestoringAskStaysPending(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("setup StartTurn: %v", err)
 	}
-	testwait.Until(t, "session rests on ask_user", func() bool {
-		return daemon.currentSession().HasPendingAsk()
+	testwait.Until(t, "session finishes ask_user turn and rests awaiting answer", func() bool {
+		if !daemon.currentSession().HasPendingAsk() {
+			return false
+		}
+		daemon.mu.Lock()
+		inFlight := daemon.turnDone != nil
+		daemon.mu.Unlock()
+		if inFlight {
+			return false
+		}
+		tgt, readErr := f.adapter.ReadTarget(ctx, targetRef)
+		return readErr == nil && tgt.Busy && tgt.ActiveTurnID == ""
 	})
 	f.spawner.stopDaemon(sessionID)
 	f.cfg.Past.RefreshOne(sessionID)
@@ -1642,7 +1652,11 @@ created_at = "2026-12-07T08:58:00Z"
 	}
 	js := st.Jobs["cold-ask"]
 	if js == nil || js.ActiveRun == nil || js.ActiveRun.Status != schedule.StatusPending {
-		t.Fatalf("job state after tick on cold ask = %+v, want active_run status=pending", js)
+		var active any
+		if js != nil && js.ActiveRun != nil {
+			active = *js.ActiveRun
+		}
+		t.Fatalf("job state after tick on cold ask = %+v (active_run=%+v), want active_run status=pending", js, active)
 	}
 	if got := prov.callCount(); got != 1 {
 		t.Fatalf("provider calls = %d, want 1 (scheduled prompt must not answer restored ask_user)", got)
