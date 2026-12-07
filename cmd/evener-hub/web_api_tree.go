@@ -40,11 +40,22 @@ type navigationSnapshot struct {
 	ownershipErr error
 	metas        []schema.SessionMeta
 	live         []hubcore.LiveEntry
+	// resolvedLive is the live slice as project resolution saw it: each row
+	// still carrying its own reported project, before the selected winner
+	// overwrote it. The snapshot wake's drift probe re-runs the resolution
+	// over these rows.
+	resolvedLive []hubcore.LiveEntry
 	// acpThreadIDs names the threads a foreign harness owns, keyed by session
 	// ID: neither the saved archive nor the live owner accepts their rename,
 	// so every navigation row for one must not offer it.
-	acpThreadIDs      map[string]bool
-	projects          map[string]identifier.Project
+	acpThreadIDs map[string]bool
+	projects     map[string]identifier.Project
+	// resolvedProjects is the raw ResolveProjectMap result for this capture's
+	// working directories, before the state-dir fallback and remote
+	// candidates merge into projects. The snapshot wake retains it to detect
+	// identity drift: resolution reads the filesystem, and no hub store
+	// bumps when a checkout moves under a live session.
+	resolvedProjects  map[string]identifier.Project
 	projectIdentities map[string][]identifier.Project
 	projectConflicts  map[string]bool
 	// reportedProjects carries each remote thread's own project identity,
@@ -380,6 +391,14 @@ func sessionsUnderIncompatibleDaemons(past []hubcore.PastEntry, live []hubcore.L
 	return affected
 }
 
+// navigationSnapshotInputs deep-captures the roster snapshot, the past
+// index, the remote-thread fetch and project resolution into the inputs
+// both the navigation tree and the attention wake derive from. The wake
+// skips a rebuild on an unchanged navigation source revision
+// (runHubAttention's wakeRevisionGate), and that revision moves only
+// through the change hooks in wireNavigationInvalidation: an input added
+// here that the wake derives from needs a hook there that bumps it, or the
+// wake reads the change only when something else bumps.
 func (s *WebServer) navigationSnapshotInputs(ctx context.Context) navigationSnapshot {
 	var live []hubcore.LiveEntry
 	var unconfirmedOwnership bool
@@ -522,6 +541,8 @@ func (s *WebServer) navigationSnapshotInputs(ctx context.Context) navigationSnap
 		}
 	}
 	projects, projectIdentities, projectConflicts := selectNavigationProjects(projectCandidates)
+	resolvedLive := live
+	live = slices.Clone(live)
 	for i := range live {
 		if project, ok := projects[live[i].WorkingDir]; ok {
 			live[i].Project = project
@@ -537,8 +558,10 @@ func (s *WebServer) navigationSnapshotInputs(ctx context.Context) navigationSnap
 		ownershipErr:        ownershipErr,
 		metas:               metas,
 		live:                live,
+		resolvedLive:        resolvedLive,
 		acpThreadIDs:        acpThreadIDs,
 		projects:            projects,
+		resolvedProjects:    resolvedProjects,
 		projectIdentities:   projectIdentities,
 		projectConflicts:    projectConflicts,
 		reportedProjects:    reportedProjects,
