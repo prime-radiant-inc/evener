@@ -377,7 +377,8 @@ struct DemoHubTests {
         #expect(try await h.client.rows("needs_you").contains { $0.ref == row.ref } == false)
     }
 
-    @Test func approvingAnEscalationClearsItAndTheTurnFinishes() async throws {
+    @Test(arguments: [true, false])
+    func decidingAnEscalationRecordsOneReceiptAndTheTurnFinishes(approve: Bool) async throws {
         let h = try await DemoHarness()
         let row = try #require(try await h.client.rows("needs_you").first { $0.approvalPending })
         let read = try await h.client.history(row.ref)
@@ -386,20 +387,35 @@ struct DemoHubTests {
         #expect(read.overlay.contains { $0.kind == .tool })
 
         _ = try await h.client.call(.evenerSandboxEscalationResolve, SandboxEscalationResolveParams(
-            ref: row.ref, escalationId: escalation.escalationId, approve: true))
+            ref: row.ref, escalationId: escalation.escalationId, approve: approve))
+        let updated = try await h.client.history(row.ref).thread
+        #expect(updated.evener.pendingEscalations.isEmpty)
+        let decisions = updated.turns.flatMap(\.items).compactMap { ApprovalDecision(ItemModel(wire: $0)) }
+        #expect(decisions.count == 1)
+        let decision = try #require(decisions.first)
+        #expect(decision.escalationId == escalation.escalationId)
+        #expect(decision.approved == approve)
+        #expect(decision.tool == escalation.tool)
+        #expect(decision.kind == escalation.kind)
+        #expect(decision.deniedPath == escalation.deniedPath)
+        let delta = try await h.client.next(.historyUpdated) { update in
+            update.items.contains { ApprovalDecision(ItemModel(wire: $0)) == decision }
+        }
+        #expect(delta.threadId == read.thread.id)
         let resolved = try await h.client.next(.evenerSandboxEscalationResolved)
         #expect(resolved.escalationId == escalation.escalationId)
-        #expect(try await h.client.history(row.ref).thread.evener.pendingEscalations.isEmpty)
         h.clock.advance(by: .seconds(120))
         let done = try await h.client.next(.threadStatusChanged) { $0.threadId == read.thread.id && !$0.endedTurnId.isEmpty }
         #expect(done.status.type == "idle")
         do {
             _ = try await h.client.call(.evenerSandboxEscalationResolve, SandboxEscalationResolveParams(
-                ref: row.ref, escalationId: escalation.escalationId, approve: true))
+                ref: row.ref, escalationId: escalation.escalationId, approve: !approve))
             Issue.record("a resolved escalation was resolved again")
         } catch let error as WireCallError {
             #expect(error.code == -32013)
         }
+        let settled = try await h.client.history(row.ref).thread
+        #expect(settled.turns.flatMap(\.items).compactMap { ApprovalDecision(ItemModel(wire: $0)) } == [decision])
     }
 
     @Test func aFailedTurnCarriesItsErrorAndARetryStartsWork() async throws {
