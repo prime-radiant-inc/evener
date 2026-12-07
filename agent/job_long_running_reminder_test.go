@@ -3,6 +3,7 @@ package agent
 import (
 	"context"
 	"encoding/json"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -77,13 +78,13 @@ func TestIdleSessionIsWokenWithLongRunningJobReminder(t *testing.T) {
 	r := newReminderRig(t)
 	jobID := r.startShell(t)
 
-	r.advance(longRunningJobReminderInterval - time.Minute)
+	r.advance(longRunningJobSilenceInterval - time.Minute)
 	if got := len(r.woken); got != 0 {
-		t.Fatalf("woken %d times before the job was %v old", got, longRunningJobReminderInterval)
+		t.Fatalf("woken %d times before the job was %v old", got, longRunningJobSilenceInterval)
 	}
 
 	for tick := 1; tick <= 2; tick++ {
-		r.advance(longRunningJobReminderInterval)
+		r.advance(longRunningJobSilenceInterval)
 		if got := len(r.woken); got != 1 {
 			t.Fatalf("tick %d: wakes = %d, want 1", tick, got)
 		}
@@ -100,7 +101,7 @@ func TestLongRunningJobReminderIsOnePerSession(t *testing.T) {
 	r := newReminderRig(t)
 	ids := []string{r.startShell(t), r.startShell(t), r.startShell(t)}
 
-	r.advance(longRunningJobReminderInterval)
+	r.advance(longRunningJobSilenceInterval)
 
 	if got := len(r.woken); got != 1 {
 		t.Fatalf("wakes = %d, want 1", got)
@@ -126,7 +127,7 @@ func TestActiveTurnReceivesLongRunningJobReminder(t *testing.T) {
 	r.sess.registerTool("age_jobs", "test-only: let the running job pass the reminder age",
 		map[string]any{"type": "object", "properties": map[string]any{}},
 		func(context.Context, any) (any, error) {
-			r.advance(longRunningJobReminderInterval)
+			r.advance(longRunningJobSilenceInterval)
 			return "aged", nil
 		})
 
@@ -153,7 +154,7 @@ func TestNoReminderAfterLongJobsFinish(t *testing.T) {
 	r := newReminderRig(t)
 	first, second := r.startShell(t), r.startShell(t)
 
-	r.advance(longRunningJobReminderInterval)
+	r.advance(longRunningJobSilenceInterval)
 	if reminders := r.reminders(); len(reminders) != 1 || !listed(reminders[0], first) || !listed(reminders[0], second) {
 		t.Fatalf("first tick reminders = %+v, want one naming both jobs", reminders)
 	}
@@ -162,7 +163,7 @@ func TestNoReminderAfterLongJobsFinish(t *testing.T) {
 		t.Fatalf("stop %s: %v", first, err)
 	}
 	waitForShellDone(t, r.sess.jobManager, first)
-	r.advance(longRunningJobReminderInterval)
+	r.advance(longRunningJobSilenceInterval)
 	reminders := r.reminders()
 	if len(reminders) != 1 || listed(reminders[0], first) || !listed(reminders[0], second) {
 		t.Fatalf("second tick reminders = %+v, want one naming only %s", reminders, second)
@@ -176,8 +177,8 @@ func TestNoReminderAfterLongJobsFinish(t *testing.T) {
 	for len(r.woken) > 0 {
 		<-r.woken
 	}
-	r.advance(longRunningJobReminderInterval)
-	r.advance(longRunningJobReminderInterval)
+	r.advance(longRunningJobSilenceInterval)
+	r.advance(longRunningJobSilenceInterval)
 	if got := r.reminders(); len(got) != 0 {
 		t.Fatalf("reminders after every job finished = %+v, want none", got)
 	}
@@ -192,13 +193,13 @@ func TestPendingLongRunningJobReminderIsReplacedNotQueued(t *testing.T) {
 	first, second := r.startShell(t), r.startShell(t)
 
 	// Nothing drains the queue, as when an open question parks the session.
-	r.advance(longRunningJobReminderInterval)
+	r.advance(longRunningJobSilenceInterval)
 	if _, err := r.sess.jobManager.stop(first); err != nil {
 		t.Fatalf("stop %s: %v", first, err)
 	}
 	waitForShellDone(t, r.sess.jobManager, first)
-	r.advance(longRunningJobReminderInterval)
-	r.advance(longRunningJobReminderInterval)
+	r.advance(longRunningJobSilenceInterval)
+	r.advance(longRunningJobSilenceInterval)
 
 	reminders := r.reminders()
 	if len(reminders) != 1 {
@@ -224,7 +225,7 @@ func TestLongRunningJobReminderListsShellJobsOnly(t *testing.T) {
 		jm.mu.Unlock()
 	}()
 
-	r.advance(longRunningJobReminderInterval)
+	r.advance(longRunningJobSilenceInterval)
 
 	reminders := r.reminders()
 	if len(reminders) != 1 || !listed(reminders[0], shell) || listed(reminders[0], delegateID) {
@@ -242,7 +243,7 @@ func TestNoLongRunningJobReminderAfterClose(t *testing.T) {
 		<-r.woken
 	}
 	r.sess.drainJobNotifications()
-	r.advance(longRunningJobReminderInterval)
+	r.advance(longRunningJobSilenceInterval)
 
 	if got := r.reminders(); len(got) != 0 {
 		t.Fatalf("reminders after close = %+v, want none", got)
@@ -268,4 +269,187 @@ func TestForegroundShellThatCompletesNeverArmsTheReminder(t *testing.T) {
 	if got := r.clock.PendingCallbacks(); got != before {
 		t.Fatalf("armed clock callbacks after a completed foreground shell = %d, want %d", got, before)
 	}
+}
+
+func TestActiveShellOutputSuppressesLongRunningReminder(t *testing.T) {
+	t.Parallel()
+	r := newReminderRig(t)
+	jobID := r.startShell(t)
+
+	var offset int64
+	chunk := []byte("progress\n")
+	for step := range 9 {
+		r.advance(20 * time.Minute)
+		offset += int64(len(chunk))
+		r.sess.jobManager.feedJobOutput(jobID, chunk, offset)
+		if got := len(r.woken); got != 0 {
+			t.Fatalf("step %d: wakes = %d while shell produces output, want 0", step, got)
+		}
+		if got := r.reminders(); len(got) != 0 {
+			t.Fatalf("step %d: reminders = %+v while shell produces output, want none", step, got)
+		}
+	}
+
+	r.advance(longRunningJobSilenceInterval - time.Minute)
+	if got := len(r.woken); got != 0 {
+		t.Fatalf("wakes before %v of silence = %d, want 0", longRunningJobSilenceInterval, got)
+	}
+
+	r.advance(time.Minute)
+	if got := len(r.woken); got != 1 {
+		t.Fatalf("wakes after %v of silence = %d, want 1", longRunningJobSilenceInterval, got)
+	}
+	<-r.woken
+	reminders := r.reminders()
+	if len(reminders) != 1 || !listed(reminders[0], jobID) {
+		t.Fatalf("reminders after silence = %+v, want one naming %s", reminders, jobID)
+	}
+}
+
+func TestLongRunningReminderCapsAtTwoAndResetsOnNewOutput(t *testing.T) {
+	t.Parallel()
+	r := newReminderRig(t)
+	jobID := r.startShell(t)
+
+	r.advance(longRunningJobSilenceInterval)
+	if got := len(r.woken); got != 1 {
+		t.Fatalf("first wake count = %d, want 1", got)
+	}
+	<-r.woken
+	first := r.reminders()
+	if len(first) != 1 || !listed(first[0], jobID) {
+		t.Fatalf("first reminder = %+v, want one naming %s", first, jobID)
+	}
+	if len(first[0].finalSilenceReminderJobs) != 0 {
+		t.Fatalf("first reminder finalSilenceReminderJobs = %v, want empty", first[0].finalSilenceReminderJobs)
+	}
+
+	r.advance(longRunningJobSilenceInterval)
+	if got := len(r.woken); got != 1 {
+		t.Fatalf("second wake count = %d, want 1", got)
+	}
+	<-r.woken
+	second := r.reminders()
+	if len(second) != 1 || !listed(second[0], jobID) {
+		t.Fatalf("second reminder = %+v, want one naming %s", second, jobID)
+	}
+	if !slices.Equal(second[0].finalSilenceReminderJobs, []string{jobID}) {
+		t.Fatalf("second reminder finalSilenceReminderJobs = %v, want [%s]", second[0].finalSilenceReminderJobs, jobID)
+	}
+
+	// Past the two-reminder cap, the silent stretch emits no further wakes and drops its timer.
+	if got := r.clock.PendingCallbacks(); got != 0 {
+		t.Fatalf("pending clock callbacks after cap = %d, want 0", got)
+	}
+	r.advance(longRunningJobSilenceInterval)
+	r.advance(2 * time.Hour)
+	if got := len(r.woken); got != 0 {
+		t.Fatalf("wakes after cap = %d, want 0", got)
+	}
+	if got := r.reminders(); len(got) != 0 {
+		t.Fatalf("reminders after cap = %+v, want none", got)
+	}
+
+	// New output proves the job is alive and resets the cadence for a future silent stretch.
+	chunk := []byte("alive again\n")
+	r.sess.jobManager.feedJobOutput(jobID, chunk, int64(len(chunk)))
+	r.advance(longRunningJobSilenceInterval - time.Minute)
+	if got := len(r.woken); got != 0 {
+		t.Fatalf("wakes before fresh silence window = %d, want 0", got)
+	}
+	r.advance(time.Minute)
+	if got := len(r.woken); got != 1 {
+		t.Fatalf("wakes after fresh silence window = %d, want 1", got)
+	}
+	<-r.woken
+	restarted := r.reminders()
+	if len(restarted) != 1 || !listed(restarted[0], jobID) {
+		t.Fatalf("restarted reminder = %+v, want one naming %s", restarted, jobID)
+	}
+	if len(restarted[0].finalSilenceReminderJobs) != 0 {
+		t.Fatalf("restarted first reminder finalSilenceReminderJobs = %v, want empty", restarted[0].finalSilenceReminderJobs)
+	}
+}
+
+func TestLongRunningReminderPullsTimerForwardAndRearmsAfterCap(t *testing.T) {
+	t.Parallel()
+
+	t.Run("pulls timer forward for earlier promoted shell", func(t *testing.T) {
+		t.Parallel()
+		r := newReminderRig(t)
+		jm := r.sess.jobManager
+
+		// Job B starts in foreground at T=0 (not armed yet).
+		t0 := r.clock.Now()
+		r.advance(time.Minute)
+		// Job A starts in background at T=1m, arming the timer for T=56m.
+		jobA := r.startShell(t)
+
+		r.advance(time.Minute) // T=2m
+		const jobB = "job_promoted_earlier"
+		jm.mu.Lock()
+		jm.running[jobB] = &runningJob{
+			rec: &jobstore.JobRecord{
+				JobID:        jobB,
+				Type:         jobstore.JobShell,
+				Command:      "slow-build",
+				StartedAt:    t0,
+				LastActivity: &t0,
+			},
+		}
+		jm.mu.Unlock()
+		t.Cleanup(func() {
+			jm.mu.Lock()
+			delete(jm.running, jobB)
+			jm.mu.Unlock()
+		})
+		jm.armLongRunningReminder()
+
+		// At T=55m (53m later), Job B must wake before Job A's T=56m deadline.
+		r.advance(longRunningJobSilenceInterval - 2*time.Minute)
+		if got := len(r.woken); got != 1 {
+			t.Fatalf("wakes at T=55m = %d, want 1", got)
+		}
+		<-r.woken
+		first := r.reminders()
+		if len(first) != 1 || !listed(first[0], jobB) || listed(first[0], jobA) {
+			t.Fatalf("T=55m reminder = %+v, want only %s", first, jobB)
+		}
+
+		// One minute later (T=56m), Job A wakes on its own 55m silence mark.
+		r.advance(time.Minute)
+		if got := len(r.woken); got != 1 {
+			t.Fatalf("wakes at T=56m = %d, want 1", got)
+		}
+		<-r.woken
+		second := r.reminders()
+		if len(second) != 1 || !listed(second[0], jobA) || listed(second[0], jobB) {
+			t.Fatalf("T=56m reminder = %+v, want only %s", second, jobA)
+		}
+	})
+
+	t.Run("rearms timer for new job after earlier job hit cap", func(t *testing.T) {
+		t.Parallel()
+		r := newReminderRig(t)
+		jobA := r.startShell(t)
+
+		// Exhaust Job A's two reminders so the manager timer goes dormant.
+		r.advance(longRunningJobSilenceInterval)
+		<-r.woken
+		r.reminders()
+		r.advance(longRunningJobSilenceInterval)
+		<-r.woken
+		r.reminders()
+
+		jobB := r.startShell(t)
+		r.advance(longRunningJobSilenceInterval)
+		if got := len(r.woken); got != 1 {
+			t.Fatalf("wakes for new job after earlier cap = %d, want 1", got)
+		}
+		<-r.woken
+		got := r.reminders()
+		if len(got) != 1 || !listed(got[0], jobB) || listed(got[0], jobA) {
+			t.Fatalf("new-job reminder = %+v, want only %s", got, jobB)
+		}
+	})
 }

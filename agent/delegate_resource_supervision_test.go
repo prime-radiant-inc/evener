@@ -6022,12 +6022,12 @@ func TestLongRunningRemindersCarryDistinctDeliveryIDs(t *testing.T) {
 	r := newReminderRig(t)
 	r.startShell(t)
 
-	r.advance(longRunningJobReminderInterval)
+	r.advance(longRunningJobSilenceInterval)
 	first := r.reminders()
 	if len(first) != 1 {
 		t.Fatalf("first reminder count = %d, want 1", len(first))
 	}
-	r.advance(longRunningJobReminderInterval)
+	r.advance(longRunningJobSilenceInterval)
 	second := r.reminders()
 	if len(second) != 1 {
 		t.Fatalf("second reminder count = %d, want 1", len(second))
@@ -6075,14 +6075,14 @@ func TestLongRunningReminderAfterRestoreAppendsBesideThePreRestoreRow(t *testing
 		}
 		clock := agenttest.NewFakeClock()
 		jm.reminderClock = clock
-		startAt := clock.Now().Add(-2 * longRunningJobReminderInterval)
+		startAt := clock.Now().Add(-2 * longRunningJobSilenceInterval)
 		freezeClockAt(jm, startAt)
 		if _, err := jm.createShell(createShellOpts{Command: command}); err != nil {
 			t.Fatalf("create the long-running shell job: %v", err)
 		}
 		freezeClockAt(jm, clock.Now())
 		jm.armLongRunningReminder()
-		clock.Advance(longRunningJobReminderInterval)
+		clock.Advance(longRunningJobSilenceInterval)
 		clock.Drain()
 		// Crash rather than close: the runtime goes away, the store keeps what
 		// it appended, which is what a restart leaves behind.

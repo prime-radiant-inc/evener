@@ -237,13 +237,18 @@ type jobManager struct {
 	// Nil in production.
 	stableWatchArmFailure func(attentionID string) error
 	clock                 clock.Clock
-	// longRunningTimer is the armed reminder cadence for long-running shell
-	// jobs, nil while no shell job is running. Guarded by mu.
-	longRunningTimer clock.Timer
+	// longRunningTimer is the armed silence-reminder timer for background shell
+	// jobs, nil while no shell job has an upcoming silence reminder.
+	// longRunningTimerAt is the instant it is scheduled to fire and
+	// longRunningTimerGen fences stale callbacks after a pull-forward or stop.
+	// All three are guarded by mu.
+	longRunningTimer    clock.Timer
+	longRunningTimerAt  time.Time
+	longRunningTimerGen uint64
 	// reminderClock times that cadence. It is deliberately not clock: the
 	// job-lifecycle timers (foreground wait, finalize retry) must stay the only
 	// waiters on the job clock, or a test counting them with BlockUntil would
-	// see the 30-minute reminder instead.
+	// see the silence reminder instead.
 	reminderClock clock.Clock
 	// closeGrace bounds how long closeRuntimeState waits for each still-running
 	// job to finalize before abandoning it. Seeded from defaultCloseGrace at
@@ -469,6 +474,11 @@ type runningJob struct {
 	// delegateShell is the exact process receipt for a shell owned by a stable
 	// delegate generation. It remains nil for root-owned shells.
 	delegateShell *delegateShellReceipt
+	// silentRemindersSent and lastSilentReminderAt track automatic silence
+	// reminders emitted during the job's current continuous silent stretch.
+	// Reset when stampLastActivityLocked observes new output. Guarded by jm.mu.
+	silentRemindersSent  int
+	lastSilentReminderAt time.Time
 }
 
 // treeReservation is a single tree-counter slot held by a running delegate turn.
@@ -535,6 +545,11 @@ func (jm *jobManager) stampLastActivityLocked(jobID string) {
 	}
 	now := jm.now()
 	run.rec.LastActivity = &now
+	if run.silentRemindersSent > 0 {
+		run.silentRemindersSent = 0
+		run.lastSilentReminderAt = time.Time{}
+		jm.reconcileLongRunningTimerLocked(now)
+	}
 }
 
 // liveWorkHandle pairs a live job's launch-time working directory with a
@@ -664,6 +679,11 @@ type jobNotification struct {
 	// says the event was caused by the receiver's own message
 	// (ownMessageNotice).
 	ownMessageHops int
+	// finalSilenceReminderJobs names the shell job IDs in a long_running_jobs
+	// reminder that just reached longRunningJobMaxRemindersPerStretch for their
+	// current silent stretch; formatJobNotificationBlockWithCaps appends a
+	// system notification for them.
+	finalSilenceReminderJobs []string
 	// receiverSessionID/receiverNotify route no-send watch notifications for
 	// concrete descendant watches back to the ancestor session that installed
 	// them. They are in-memory only; active watches are not restored without a
