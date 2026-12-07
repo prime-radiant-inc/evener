@@ -152,6 +152,7 @@ struct DebugLaunch {
         case "empty": .empty
         case "approval-testing": .approvalTesting
         case "queued-approval": .queuedApproval
+        case "paged-activity": .pagedActivity
         default: nil
         }
     }

@@ -250,4 +250,6 @@ public enum DemoScenario: Sendable, CaseIterable {
     case approvalTesting
     /// A pending approval with a follow-up waiting behind the current turn.
     case queuedApproval
+    /// An idle conversation with its delegates split across pages.
+    case pagedActivity
 }

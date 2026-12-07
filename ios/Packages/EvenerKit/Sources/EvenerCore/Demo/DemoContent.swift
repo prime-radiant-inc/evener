@@ -37,6 +37,9 @@ extension DemoScenario {
             world.addRecentWork()
             world.addRetryBudgetSession(live: false)
             world.addStreamingExportsSession(live: false)
+        case .pagedActivity:
+            DemoScenario.idle.build(in: world)
+            world.delegatePageSize = 1
         case .approvalTesting:
             DemoScenario.standard.build(in: world)
             let working = DemoSessionAlias.working.identity
