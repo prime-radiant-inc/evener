@@ -934,6 +934,14 @@ func (l *Loop) dispatchActiveRun(ctx context.Context, job loadedJob, js *JobStat
 }
 
 func (l *Loop) tryAdoptLandedTurn(ctx context.Context, job loadedJob, js *JobState, now time.Time) (*JobState, bool, error) {
+	return l.adoptLandedTurn(ctx, job, js, now, false)
+}
+
+func (l *Loop) tryAdoptLandedTurnStrict(ctx context.Context, job loadedJob, js *JobState, now time.Time) (*JobState, bool, error) {
+	return l.adoptLandedTurn(ctx, job, js, now, true)
+}
+
+func (l *Loop) adoptLandedTurn(ctx context.Context, job loadedJob, js *JobState, now time.Time, strictLookup bool) (*JobState, bool, error) {
 	if js == nil || js.ActiveRun == nil {
 		return nil, false, nil
 	}
@@ -950,26 +958,21 @@ func (l *Loop) tryAdoptLandedTurn(ctx context.Context, job loadedJob, js *JobSta
 	mutID := dispatchMutationID(job.def.ID, run)
 	res, found, lookupErr := l.adapter.LookupTurn(ctx, targetRef, mutID)
 	if lookupErr != nil {
+		if errors.Is(lookupErr, ErrTargetMissing) {
+			return nil, false, nil
+		}
 		if ctx.Err() != nil {
 			return nil, false, ctx.Err()
+		}
+		if strictLookup {
+			return nil, false, lookupErr
 		}
 		return nil, false, nil //nolint:nilerr // non-cancellation lookup error falls through to normal retry/grace checks
 	}
 	if !found || strings.TrimSpace(res.TurnID) == "" {
 		return nil, false, nil
 	}
-	updated, err := l.mutateJob(job.def.ID, job.def.KeepRuns, func(cur *JobState) bool {
-		if cur.ActiveRun == nil || cur.ActiveRun.RunID != run.RunID {
-			return false
-		}
-		cur.ActiveRun.Status = StatusRunning
-		cur.ActiveRun.Ref = targetRef
-		cur.ActiveRun.SessionID = normalizeSessionID(res.SessionID, targetRef)
-		cur.ActiveRun.InstanceID = cmp.Or(res.InstanceID, cur.ActiveRun.InstanceID)
-		cur.ActiveRun.TurnID = strings.TrimSpace(res.TurnID)
-		cur.ActiveRun.StartedAt = now
-		return true
-	})
+	updated, _, err := l.adoptTurnAsRunning(job.def, run, targetRef, res, "", now)
 	return updated, true, err
 }
 
@@ -979,7 +982,7 @@ func (l *Loop) tryAdoptLandedTurn(ctx context.Context, job loadedJob, js *JobSta
 // error and manual runs never re-dispatch in the background).
 func (l *Loop) reconcileManualActiveRun(ctx context.Context, job loadedJob, js *JobState, now time.Time) (*JobState, error) {
 	run := *js.ActiveRun
-	if adopted, ok, err := l.tryAdoptLandedTurn(ctx, job, js, now); err != nil {
+	if adopted, ok, err := l.tryAdoptLandedTurnStrict(ctx, job, js, now); err != nil {
 		return js, err
 	} else if ok {
 		return adopted, nil
@@ -987,8 +990,11 @@ func (l *Loop) reconcileManualActiveRun(ctx context.Context, job loadedJob, js *
 	var adoptedStickyRef string
 	if run.SessionID == "" {
 		created, found, lookupErr := l.adapter.LookupCreated(ctx, dispatchMutationID(job.def.ID, run))
-		if lookupErr != nil && ctx.Err() != nil {
-			return js, ctx.Err()
+		if lookupErr != nil && !errors.Is(lookupErr, ErrTargetMissing) {
+			if ctx.Err() != nil {
+				return js, ctx.Err()
+			}
+			return js, lookupErr
 		}
 		if lookupErr == nil && found && (created.Ref != "" || created.SessionID != "") {
 			if strings.TrimSpace(created.TurnID) != "" {
@@ -1175,7 +1181,7 @@ func (l *Loop) reconcileJob(ctx context.Context, job loadedJob, run Run, targetS
 			TargetSession: targetSession,
 			ActiveRun:     &run,
 		}
-		if _, ok, err := l.tryAdoptLandedTurn(ctx, job, js, now); err != nil {
+		if _, ok, err := l.tryAdoptLandedTurnStrict(ctx, job, js, now); err != nil {
 			return err
 		} else if ok {
 			return nil
@@ -1184,10 +1190,10 @@ func (l *Loop) reconcileJob(ctx context.Context, job loadedJob, run Run, targetS
 		if run.SessionID == "" {
 			mutID := dispatchMutationID(job.def.ID, run)
 			created, found, err := l.adapter.LookupCreated(ctx, mutID)
-			if err != nil {
+			if err != nil && !errors.Is(err, ErrTargetMissing) {
 				return err
 			}
-			if found && (created.Ref != "" || created.SessionID != "") {
+			if err == nil && found && (created.Ref != "" || created.SessionID != "") {
 				if strings.TrimSpace(created.TurnID) != "" {
 					_, _, err := l.adoptCreatedAsRunning(job.def, run, created, now, run.TargetRecreated)
 					return err
