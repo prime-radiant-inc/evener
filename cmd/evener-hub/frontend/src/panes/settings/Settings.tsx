@@ -7,7 +7,7 @@ import { installKeybindings } from "../../shell/installKeybindings";
 import type { PaneProps } from "../../shell/paneRegistry";
 import { navigate, paneToURL } from "../../shell/routing";
 import { useIsMobile } from "../../shell/useIsMobile";
-import { workspaceStore } from "../../shell/workspace";
+import { useWorkspaceStore, workspaceStore } from "../../shell/workspace";
 import { prefsStore, usePrefsStore } from "../../stores/prefs";
 import { settingsHostStore } from "../../stores/settingsHost";
 import { useSettingsOverviewStore } from "../../stores/settingsOverview";
@@ -129,6 +129,7 @@ function showSettingsList(): void {
  */
 export default function Settings({ params, paneId }: PaneProps<SettingsPaneParams>) {
   const rememberedSection = usePrefsStore((s) => s.lastSettingsSection);
+  const isFocused = useWorkspaceStore((s) => s.focusedPaneId === paneId);
   // The route's selected host (component 07b's host-context): this pane is the
   // settings route's shell, so it is where a URL that names a host is adopted
   // and kept in step with back/forward.
@@ -214,6 +215,7 @@ export default function Settings({ params, paneId }: PaneProps<SettingsPaneParam
   // own Escape (see OverlayPanel/Menu), which the binding's
   // ignoreIfDefaultPrevented gate (default true) checks before closing.
   useEffect(() => {
+    if (!isFocused) return;
     installKeybindings();
     const registry = keybindingsRegistry.getState();
     const popScope = registry.pushScope(SETTINGS_SCOPE);
@@ -222,7 +224,7 @@ export default function Settings({ params, paneId }: PaneProps<SettingsPaneParam
       unregister();
       popScope();
     };
-  }, [handleClose]);
+  }, [handleClose, isFocused]);
 
   return (
     <PaneScaffold

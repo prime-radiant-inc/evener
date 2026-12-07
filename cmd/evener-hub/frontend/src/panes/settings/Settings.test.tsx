@@ -188,6 +188,28 @@ test("a non-Escape key does not close this pane", async () => {
   expect(workspaceStore.getState().panes.map((p) => p.id)).toContain("settings-1");
 });
 
+test("Escape does not close Settings while another pane is focused, and resumes once Settings regains focus", () => {
+  stubMatchMedia(false);
+  window.history.pushState({}, "", "/settings");
+  workspaceStore.setState({
+    panes: [
+      { id: "settings-1", type: "settings", params: {}, slot: "main" },
+      { id: "schedules-1", type: "schedules", params: {}, slot: "secondary" },
+    ],
+    focusedPaneId: "schedules-1",
+  });
+  render(<Settings params={{}} paneId="settings-1" focused={false} />);
+
+  fireEvent.keyDown(window, { key: "Escape" });
+  expect(workspaceStore.getState().panes.map((p) => p.id)).toContain("settings-1");
+  expect(window.location.pathname).toBe("/settings");
+
+  act(() => workspaceStore.getState().focusPane("settings-1"));
+  fireEvent.keyDown(window, { key: "Escape" });
+  expect(workspaceStore.getState().panes.map((p) => p.id)).not.toContain("settings-1");
+  expect(window.location.pathname).toBe("/");
+});
+
 test("bare params show the default (Appearance) section", async () => {
   stubMatchMedia(false);
   render(<Settings params={{}} paneId="settings-1" focused={true} />);
