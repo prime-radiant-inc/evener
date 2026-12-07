@@ -226,6 +226,7 @@ func newScheduleTestDaemon(t *testing.T, stateDir, workDir string, nonInteractiv
 	daemon.SetThreadEnvelopeSource(env)
 	daemon.RefreshThreadEnvelope()
 	daemon.WireTranscriptHistory(sess)
+	sess.SetExecutionStartedFunc(daemon.SetProcessingTurn)
 
 	loopCtx, stopLoop := context.WithCancel(context.Background())
 	td := &scheduleTestDaemon{
@@ -264,6 +265,9 @@ func newScheduleTestDaemon(t *testing.T, stateDir, workDir string, nonInteractiv
 			td.interrupts.Add(1)
 			return td.currentSession().InterruptClientMutation(waitCtx, params, td.cancelAndWaitRunner)
 		},
+	})
+	daemon.SetClientMutationStatusFunc(func(ids []string) []appwire.MutationReceipt {
+		return td.currentSession().ClientMutationStatus(ids)
 	})
 
 	httpSrv := httptest.NewServer(http.HandlerFunc(daemon.AppServer().ServeWebSocket))
@@ -403,6 +407,7 @@ func (d *scheduleTestDaemon) replaceInstance(t *testing.T) *agent.Session {
 	d.daemon.SetState("idle")
 	d.daemon.RefreshThreadEnvelope()
 	d.daemon.WireTranscriptHistory(next)
+	next.SetExecutionStartedFunc(d.daemon.SetProcessingTurn)
 	d.entry.ThreadID = next.ID()
 	d.entry.SessionID = next.ID()
 	d.entry.InstanceID = next.ID()
@@ -832,7 +837,12 @@ session = %q
 prompt = "DO-NOT-ANSWER-ASK"
 created_at = "2026-12-07T08:58:00Z"
 `, daemon.ref)
-	if err := os.WriteFile(filepath.Join(schedDir, "askguard.toml"), []byte(jobTOML), 0o600); err != nil {
+	jobPath := filepath.Join(schedDir, "askguard.toml")
+	if err := os.WriteFile(jobPath, []byte(jobTOML), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	anchor := time.Date(2026, 12, 7, 8, 58, 0, 0, time.UTC)
+	if err := os.Chtimes(jobPath, anchor, anchor); err != nil {
 		t.Fatal(err)
 	}
 
@@ -1356,5 +1366,93 @@ func TestAdapter_LookupCreatedReadsRecordDirectly(t *testing.T) {
 	}
 	if got.Ref != "local:sess-direct" || got.SessionID != "sess-direct" || got.InstanceID != "inst-direct" || got.TurnID != "turn-direct" {
 		t.Fatalf("LookupCreated = %+v, want exact snapshot fields", got)
+	}
+}
+
+func TestScheduleAdapter_ReadTargetActiveTurnIDAndLookupTurn(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+
+	turnEntered := make(chan struct{})
+	turnRelease := make(chan struct{})
+	var once sync.Once
+	prov := &scheduleScriptedProvider{
+		handler: func(ctx context.Context, callIndex int, req llm.Request) (llm.Response, error) {
+			if callIndex == 1 {
+				once.Do(func() { close(turnEntered) })
+				select {
+				case <-turnRelease:
+				case <-ctx.Done():
+					return llm.Response{}, ctx.Err()
+				}
+			}
+			return activityRelayTool("communicate", map[string]any{"message": "done", "next": "send_and_end_turn"}), nil
+		},
+	}
+
+	f := newScheduleAdapterFixture(t, prov)
+
+	created, err := f.adapter.CreateSession(ctx, schedule.LaunchInput{
+		JobID:            "job-lookup",
+		Model:            "openai/gpt-5.2",
+		CWD:              f.workDir,
+		Input:            "turn-1",
+		NonInteractive:   true,
+		ClientMutationID: schedule.ClientMutationID("job-lookup", time.Date(2026, 12, 7, 8, 0, 0, 0, time.UTC), 1),
+	})
+	if err != nil {
+		t.Fatalf("CreateSession: %v", err)
+	}
+	testwait.Until(t, "turn 1 completes", func() bool {
+		rs, pollErr := f.adapter.PollTurn(ctx, created.Ref, created.SessionID, created.TurnID)
+		return pollErr == nil && rs.Status == schedule.StatusSucceeded
+	})
+
+	// Idle session reports empty ActiveTurnID.
+	idleTarget, err := f.adapter.ReadTarget(ctx, created.Ref)
+	if err != nil || !idleTarget.Exists {
+		t.Fatalf("ReadTarget(idle) = (%+v, %v), want existing", idleTarget, err)
+	}
+	if idleTarget.ActiveTurnID != "" {
+		t.Fatalf("idle Target.ActiveTurnID = %q, want empty", idleTarget.ActiveTurnID)
+	}
+
+	// Unknown mutation id resolves not-found via LookupTurn.
+	unknownMutID := schedule.ClientMutationID("job-lookup", time.Date(2026, 12, 7, 9, 0, 0, 0, time.UTC), 1)
+	if got, found, err := f.adapter.LookupTurn(ctx, created.Ref, unknownMutID); err != nil || found {
+		t.Fatalf("LookupTurn(unknown) = (%+v, %v, %v), want not found", got, found, err)
+	}
+
+	// Start turn 2 (blocked in provider) and verify both ReadTarget.ActiveTurnID
+	// and LookupTurn(mut2) report turn 2's identity.
+	mut2 := schedule.ClientMutationID("job-lookup", time.Date(2026, 12, 7, 10, 0, 0, 0, time.UTC), 1)
+	started, err := f.adapter.StartTurn(ctx, schedule.TurnInput{
+		Ref:                created.Ref,
+		ExpectedInstanceID: idleTarget.InstanceID,
+		ClientMutationID:   mut2,
+		Input:              "turn-2",
+	})
+	if err != nil {
+		t.Fatalf("StartTurn(turn 2): %v", err)
+	}
+	defer close(turnRelease)
+
+	select {
+	case <-turnEntered:
+	case <-ctx.Done():
+		t.Fatal("turn 2 did not reach provider")
+	}
+
+	testwait.Until(t, "ReadTarget reports turn 2 ActiveTurnID", func() bool {
+		tgt, readErr := f.adapter.ReadTarget(ctx, created.Ref)
+		return readErr == nil && tgt.ActiveTurnID == started.TurnID
+	})
+
+	lookedUp, found, err := f.adapter.LookupTurn(ctx, created.Ref, mut2)
+	if err != nil || !found {
+		t.Fatalf("LookupTurn(mut2) = (%+v, %v, %v), want found", lookedUp, found, err)
+	}
+	if lookedUp.TurnID != started.TurnID || lookedUp.SessionID != started.SessionID {
+		t.Fatalf("LookupTurn(mut2) = %+v, want TurnID=%q SessionID=%q", lookedUp, started.TurnID, started.SessionID)
 	}
 }

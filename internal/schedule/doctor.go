@@ -155,20 +155,25 @@ func Doctor(ctx context.Context, in DoctorInput) ([]Finding, error) {
 			return nil, err
 		}
 		jobID := strings.TrimSuffix(filepath.Base(fe.Path), ".toml")
-		// LoadDir reports duplicate declaration_key errors without a sentinel;
-		// re-loading the single file distinguishes a valid file rejected only
-		// for duplicating another job's declaration_key from a TOML error.
-		if singleDef, singleErr := LoadDefinition(fe.Path); singleErr == nil && singleDef.DeclarationKey != "" {
+		if errors.Is(fe.Err, ErrDuplicateDeclarationKey) {
 			detail := map[string]string{
-				"path":            fe.Path,
-				"declaration_key": singleDef.DeclarationKey,
-				"error":           fe.Err.Error(),
+				"path":  fe.Path,
+				"error": fe.Err.Error(),
 			}
-			if owner := claimedDeclKey[singleDef.DeclarationKey]; owner != "" {
-				detail["claimed_by"] = owner
+			if dupErr, ok := errors.AsType[duplicateDeclarationKeyError](fe.Err); ok {
+				if dupErr.key != "" {
+					detail["declaration_key"] = dupErr.key
+				}
+				owner := claimedDeclKey[dupErr.key]
+				if owner == "" && dupErr.claimedBy != "" {
+					owner = strings.TrimSuffix(dupErr.claimedBy, ".toml")
+				}
+				if owner != "" {
+					detail["claimed_by"] = owner
+				}
 			}
 			findings = append(findings, Finding{
-				JobID:     singleDef.ID,
+				JobID:     jobID,
 				Condition: ConditionDuplicateDeclarationKey,
 				Severity:  SeverityFail,
 				Detail:    detail,

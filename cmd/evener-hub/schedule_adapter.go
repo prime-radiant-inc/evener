@@ -76,11 +76,12 @@ func (a *hubScheduleAdapter) ReadTarget(ctx context.Context, ref string) (schedu
 		instanceID = strings.TrimSpace(cmp.Or(resp.Thread.SessionID, resp.Thread.ID))
 	}
 	return schedule.Target{
-		InstanceID: instanceID,
-		Busy:       isScheduleThreadBusy(resp.Thread),
-		Exists:     true,
-		Cwd:        resp.Thread.CWD,
-		Model:      resp.Thread.ModelProvider,
+		InstanceID:   instanceID,
+		Busy:         isScheduleThreadBusy(resp.Thread),
+		Exists:       true,
+		Cwd:          resp.Thread.CWD,
+		Model:        resp.Thread.ModelProvider,
+		ActiveTurnID: strings.TrimSpace(resp.Thread.Evener.ActiveTurnID),
 	}, nil
 }
 
@@ -346,6 +347,54 @@ func (a *hubScheduleAdapter) LookupCreated(ctx context.Context, mutationID strin
 		InstanceID: instanceID,
 		TurnID:     turnID,
 	}, true, nil
+}
+
+func (a *hubScheduleAdapter) LookupTurn(ctx context.Context, ref, mutationID string) (schedule.TurnResult, bool, error) {
+	if err := ctx.Err(); err != nil {
+		return schedule.TurnResult{}, false, err
+	}
+	ref = strings.TrimSpace(ref)
+	mutationID = strings.TrimSpace(mutationID)
+	if ref == "" || mutationID == "" {
+		return schedule.TurnResult{}, false, nil
+	}
+	if err := deletionFenceError(a.cfg, ref, "", ""); err != nil {
+		return schedule.TurnResult{}, false, fmt.Errorf("%w: %w", schedule.ErrTargetMissing, err)
+	}
+	resp, err := hubMutationStatus(ctx, a.cfg, a.sources, appwire.MutationStatusParams{
+		Ref:               ref,
+		ClientMutationIDs: []string{mutationID},
+	})
+	if err != nil {
+		if isScheduleTargetMissingError(err) {
+			return schedule.TurnResult{}, false, fmt.Errorf("%w: %w", schedule.ErrTargetMissing, err)
+		}
+		return schedule.TurnResult{}, false, err
+	}
+	for _, receipt := range resp.Receipts {
+		if receipt.ClientMutationID != mutationID {
+			continue
+		}
+		if receipt.Disposition != appwire.MutationDispositionApplied && receipt.Disposition != appwire.MutationDispositionReplayed {
+			continue
+		}
+		turnID := strings.TrimSpace(receipt.TurnID)
+		if turnID == "" {
+			continue
+		}
+		sessionID := strings.TrimSpace(receipt.ThreadID)
+		if sessionID == "" {
+			if parsed, parseErr := appwire.ParseRef(ref); parseErr == nil {
+				sessionID = parsed.ThreadID
+			}
+		}
+		return schedule.TurnResult{
+			SessionID:  sessionID,
+			InstanceID: strings.TrimSpace(receipt.InstanceID),
+			TurnID:     turnID,
+		}, true, nil
+	}
+	return schedule.TurnResult{}, false, nil
 }
 
 func isScheduleThreadBusy(thread appwire.Thread) bool {
