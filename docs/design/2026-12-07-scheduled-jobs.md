@@ -265,7 +265,9 @@ flowchart TD
   E -- max_run --> I[Interrupt, record interrupted]
   E -- no --> O
   S1 -- no --> S2{active_run claimed or pending?}
-  S2 -- yes --> PA{Job paused or disabled?}
+  S2 -- yes --> AD{LookupTurn: receipt for the original mutation id?}
+  AD -- yes --> R2[Adopt the turn, record running]
+  AD -- no --> PA{Job paused or disabled?}
   PA -- yes --> WD[Paused: expires to missed at grace; no dispatch]
   PA -- no --> GC{Slot past grace?}
   GC -- yes --> MX[Record missed: grace_expired]
@@ -279,13 +281,16 @@ flowchart TD
   P --> O
   MX --> O
   WD --> O
+  R2 --> O
   Q --> O
   O -- no --> T
   O -- yes --> G{Within grace?}
   G -- no --> MS[Record missed, advance last_slot]
   G -- yes --> A{active_run set?}
   A -- yes --> SK[Record skipped: overlap, advance last_slot]
-  A -- no --> CL[Claim, advance last_slot, fsync]
+  A -- no --> EN{Enabled and not paused?}
+  EN -- no --> T
+  EN -- yes --> CL[Claim, advance last_slot, fsync]
   CL --> W{Mode is fresh, or sticky with no target session?}
   W -- yes --> C[Create with Input; turn 1 starts, record running]
   W -- no --> S[Read target, start turn, record running]
@@ -328,6 +333,20 @@ every later slot forever.
   `agent/session_tools_ask.go:304-311`). Waiting inside `grace` is what makes sticky default usable,
   and a second slot that arrives meanwhile is `skipped: overlap`.
 
+  Two more states read idle but are not. A queue parked by a Stop reads as resting
+  (`agent/session_state.go:72-76`), and a start releases the hold
+  (`agent/session_client_mutation.go:742-749`), so an unfenced scheduled fire would both consume
+  its slot and run the user's parked follow-up; only the user's own message may release a parked
+  queue. A cold target is worse: the saved read leaves `AskPending` false by design
+  (`cmd/evener-hub/app_threadread.go:1918-1925`), the daemon restores the unanswered question on
+  resume (`agent/session_init.go:1708-1730`), and a start carrying input retries after the resume
+  (`cmd/evener-hub/session_input.go:94-104`), so the scheduled prompt becomes the question's answer.
+  Busy therefore also means a resting queue with depth above zero, and a cold target whose saved
+  history shows an unanswered ask or awaiting-answer round. The start path resumes a cold target
+  without input, re-checks busy against the restored state, and delivers the prompt only when it is
+  idle; a restored question keeps an automatic fire `pending` inside `grace`, `run_now` returns
+  `target_busy`, and a repair records `repair_error`.
+
 ## 9. Launch
 
 Two paths, both already in the hub.
@@ -346,7 +365,9 @@ stripping a workspace-write floor.
 (`cmd/evener-hub/session_input.go:11`), the same call `createHubDelegate` uses
 (`agent/session_tools_hub.go:832-836`) and the repair turn uses (§10). It returns
 `TurnStartResponse{Turn{ID, Status}}`, so the run records a `turn_id` and can be polled and bounded.
-It cold-resumes a closed, retiring, or archived target without unarchiving it.
+It cold-resumes a closed, retiring, or archived target without unarchiving it, and a resume never
+carries input: the cold path restores state first (a pending question included), busy is re-checked
+against the restored session, and the prompt is delivered only when it is idle (§8).
 
 Polling is by session id and turn id, never by ref alone: `thread/clear` keeps the workspace ref and
 replaces the session (`docs/product/session-input.md:35-45`), so a poll that follows the ref into the
@@ -635,6 +656,8 @@ the scripted provider at the LLM boundary.
 | Sticky first fire, second fire | One session created; the second fire starts a turn in it |
 | Sticky target mid-turn at fire time | `pending`, then `running` when the turn ends |
 | Sticky target resting on a question | `pending`, not a silent answer |
+| Queue parked by a Stop (resting, depth > 0) | Busy for scheduled and repair starts; the hold is never released by a fire |
+| Cold target restoring a question on resume | Resumed without input, re-checked busy, never answered by the prompt |
 | Turn instance replaced by `thread/clear` | The fire reads the new instance and starts |
 | Busy target until the slot leaves `grace` | `missed: grace_expired`; `last_slot` advanced. `target_busy` is `run_now`'s refusal reason, never a missed-record reason (§8) |
 | Sticky target deleted, then a fire | One new session created; `target_recreated` recorded |
