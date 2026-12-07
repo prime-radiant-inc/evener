@@ -64,6 +64,8 @@ type Target struct {
 	Exists     bool
 	Cwd        string
 	Model      string
+	// ActiveTurnID is the target session's currently running turn id, empty when none.
+	ActiveTurnID string
 }
 
 // LaunchInput carries parameters for creating a new session whose initial turn
@@ -130,6 +132,7 @@ type Adapter interface {
 	PollTurn(ctx context.Context, ref, sessionID, turnID string) (RunStatus, error)
 	Interrupt(ctx context.Context, ref, instanceID, mutationID string) error
 	LookupCreated(ctx context.Context, mutationID string) (Created, bool, error)
+	LookupTurn(ctx context.Context, ref, mutationID string) (TurnResult, bool, error)
 }
 
 // ClientMutationID derives the deterministic idempotency key for a job slot

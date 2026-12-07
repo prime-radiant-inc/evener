@@ -33,25 +33,33 @@ type interruptCall struct {
 	mutationID string
 }
 
-type fakeAdapter struct {
-	mu             sync.Mutex
-	now            time.Time
-	seq            int
-	targets        map[string]*fakeTarget
-	savedSessions  map[string]map[string]RunStatus // sessionID -> turnID -> RunStatus
-	created        map[string]Created
-	createCalls    []LaunchInput
-	startCalls     []TurnInput
-	pollCalls      []pollCall
-	interruptCalls []interruptCall
-	lookupCalls    []string
+type lookupTurnCall struct {
+	ref        string
+	mutationID string
+}
 
-	onRead      func(ref string) (Target, error, bool)
-	onCreate    func(in LaunchInput) (LaunchResult, error, bool)
-	onStart     func(in TurnInput) (TurnResult, error, bool)
-	onPoll      func(ref, sessionID, turnID string) (RunStatus, error, bool)
-	onInterrupt func(ref, instanceID, mutationID string) (error, bool)
-	onLookup    func(mutationID string) (Created, bool, error, bool)
+type fakeAdapter struct {
+	mu              sync.Mutex
+	now             time.Time
+	seq             int
+	targets         map[string]*fakeTarget
+	savedSessions   map[string]map[string]RunStatus // sessionID -> turnID -> RunStatus
+	created         map[string]Created
+	turnReceipts    map[string]map[string]TurnResult // ref -> mutationID -> TurnResult
+	createCalls     []LaunchInput
+	startCalls      []TurnInput
+	pollCalls       []pollCall
+	interruptCalls  []interruptCall
+	lookupCalls     []string
+	lookupTurnCalls []lookupTurnCall
+
+	onRead       func(ref string) (Target, error, bool)
+	onCreate     func(in LaunchInput) (LaunchResult, error, bool)
+	onStart      func(in TurnInput) (TurnResult, error, bool)
+	onPoll       func(ref, sessionID, turnID string) (RunStatus, error, bool)
+	onInterrupt  func(ref, instanceID, mutationID string) (error, bool)
+	onLookup     func(mutationID string) (Created, bool, error, bool)
+	onLookupTurn func(ref, mutationID string) (TurnResult, bool, error, bool)
 }
 
 func newFakeAdapter(now time.Time) *fakeAdapter {
@@ -60,6 +68,7 @@ func newFakeAdapter(now time.Time) *fakeAdapter {
 		targets:       make(map[string]*fakeTarget),
 		savedSessions: make(map[string]map[string]RunStatus),
 		created:       make(map[string]Created),
+		turnReceipts:  make(map[string]map[string]TurnResult),
 	}
 }
 
@@ -111,6 +120,24 @@ func (f *fakeAdapter) setInstance(ref, instanceID string) {
 	}
 }
 
+func (f *fakeAdapter) setActiveTurn(ref, turnID string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if ft, ok := f.targets[ref]; ok {
+		ft.target.ActiveTurnID = turnID
+		ft.target.Busy = turnID != ""
+	}
+}
+
+func (f *fakeAdapter) setTurnReceipt(ref, mutationID string, res TurnResult) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.turnReceipts[ref] == nil {
+		f.turnReceipts[ref] = make(map[string]TurnResult)
+	}
+	f.turnReceipts[ref][mutationID] = res
+}
+
 func (f *fakeAdapter) setTurn(ref, turnID string, rs RunStatus) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -125,6 +152,11 @@ func (f *fakeAdapter) setTurn(ref, turnID string, rs RunStatus) {
 	ft.turns[turnID] = rs
 	if rs.Status != appwire.TurnStatusInProgress && rs.Status != StatusRunning {
 		ft.target.Busy = false
+		if ft.target.ActiveTurnID == turnID {
+			ft.target.ActiveTurnID = ""
+		}
+	} else {
+		ft.target.ActiveTurnID = turnID
 	}
 }
 
@@ -176,11 +208,12 @@ func (f *fakeAdapter) CreateSession(_ context.Context, in LaunchInput) (LaunchRe
 	turnID := fmt.Sprintf("turn_%d", f.seq)
 	ft := &fakeTarget{
 		target: Target{
-			InstanceID: instID,
-			Busy:       true,
-			Exists:     true,
-			Cwd:        in.CWD,
-			Model:      in.Model,
+			InstanceID:   instID,
+			Busy:         true,
+			Exists:       true,
+			Cwd:          in.CWD,
+			Model:        in.Model,
+			ActiveTurnID: turnID,
 		},
 		turns: map[string]RunStatus{
 			turnID: {Status: appwire.TurnStatusInProgress},
@@ -224,16 +257,24 @@ func (f *fakeAdapter) StartTurn(_ context.Context, in TurnInput) (TurnResult, er
 	f.seq++
 	turnID := fmt.Sprintf("turn_%d", f.seq)
 	ft.target.Busy = true
+	ft.target.ActiveTurnID = turnID
 	ft.turns[turnID] = RunStatus{Status: appwire.TurnStatusInProgress}
 	sessID := in.Ref
 	if parsed, err := appwire.ParseRef(in.Ref); err == nil {
 		sessID = parsed.ThreadID
 	}
-	return TurnResult{
+	res := TurnResult{
 		SessionID:  sessID,
 		InstanceID: ft.target.InstanceID,
 		TurnID:     turnID,
-	}, nil
+	}
+	if in.ClientMutationID != "" {
+		if f.turnReceipts[in.Ref] == nil {
+			f.turnReceipts[in.Ref] = make(map[string]TurnResult)
+		}
+		f.turnReceipts[in.Ref][in.ClientMutationID] = res
+	}
+	return res, nil
 }
 
 func (f *fakeAdapter) PollTurn(_ context.Context, ref, sessionID, turnID string) (RunStatus, error) {
@@ -288,6 +329,7 @@ func (f *fakeAdapter) Interrupt(_ context.Context, ref, instanceID, mutationID s
 		return ErrTargetMissing
 	}
 	ft.target.Busy = false
+	ft.target.ActiveTurnID = ""
 	for tid, rs := range ft.turns {
 		if rs.Status == appwire.TurnStatusInProgress || rs.Status == StatusRunning {
 			ft.turns[tid] = RunStatus{Status: appwire.TurnStatusInterrupted}
@@ -311,6 +353,31 @@ func (f *fakeAdapter) LookupCreated(_ context.Context, mutationID string) (Creat
 	defer f.mu.Unlock()
 	c, ok := f.created[mutationID]
 	return c, ok, nil
+}
+
+func (f *fakeAdapter) LookupTurn(_ context.Context, ref, mutationID string) (TurnResult, bool, error) {
+	f.mu.Lock()
+	f.lookupTurnCalls = append(f.lookupTurnCalls, lookupTurnCall{ref: ref, mutationID: mutationID})
+	hook := f.onLookupTurn
+	f.mu.Unlock()
+	if hook != nil {
+		if res, ok, err, handled := hook(ref, mutationID); handled {
+			return res, ok, err
+		}
+	}
+
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if byMut, ok := f.turnReceipts[ref]; ok {
+		if res, ok := byMut[mutationID]; ok {
+			return res, true, nil
+		}
+	}
+	ft, ok := f.targets[ref]
+	if !ok || !ft.target.Exists {
+		return TurnResult{}, false, ErrTargetMissing
+	}
+	return TurnResult{}, false, nil
 }
 
 func writeJobFile(t *testing.T, dir, id, body string, mtime time.Time) string {
@@ -3164,4 +3231,269 @@ created_at = "2026-12-07T07:00:00Z"
 	if len(fake.createCalls) != 1 {
 		t.Fatalf("post-resume createCalls = %d, want 1", len(fake.createCalls))
 	}
+}
+
+func TestCancel_InterruptsOnlyTheRunsTurn(t *testing.T) {
+	t.Parallel()
+
+	t.Run("interrupts_when_active_turn_matches", func(t *testing.T) {
+		t.Parallel()
+
+		dir := t.TempDir()
+		store := NewStore(filepath.Join(dir, "state.json"))
+		anchor := time.Date(2026, 12, 7, 7, 0, 0, 0, time.UTC)
+		slot := time.Date(2026, 12, 7, 8, 0, 0, 0, time.UTC)
+		ref := "local:shared-chat"
+
+		writeJobFile(t, dir, "match-cancel", `
+cron = "0 8 * * *"
+timezone = "UTC"
+session = "`+ref+`"
+prompt = "work"
+created_at = "2026-12-07T07:00:00Z"
+`, anchor)
+
+		fake := newFakeAdapter(slot.Add(time.Second))
+		fake.addTarget(ref, "inst-1", false)
+		loop := NewLoop(dir, store, fake)
+
+		if err := loop.Tick(context.Background()); err != nil {
+			t.Fatalf("Tick: %v", err)
+		}
+		if err := loop.Cancel(context.Background(), "match-cancel"); err != nil {
+			t.Fatalf("Cancel: %v", err)
+		}
+		if len(fake.interruptCalls) != 1 || fake.interruptCalls[0].ref != ref {
+			t.Fatalf("interruptCalls = %+v, want 1 interrupt on %q", fake.interruptCalls, ref)
+		}
+		js := loadJobState(t, store, "match-cancel")
+		if js.ActiveRun != nil || len(js.Runs) != 1 || js.Runs[0].Status != StatusCancelled {
+			t.Fatalf("after Cancel: active=%+v runs=%+v, want 1 cancelled", js.ActiveRun, js.Runs)
+		}
+	})
+
+	t.Run("different_active_turn_never_interrupted_records_outcome", func(t *testing.T) {
+		t.Parallel()
+
+		dir := t.TempDir()
+		store := NewStore(filepath.Join(dir, "state.json"))
+		anchor := time.Date(2026, 12, 7, 7, 0, 0, 0, time.UTC)
+		slot := time.Date(2026, 12, 7, 8, 0, 0, 0, time.UTC)
+		ref := "local:shared-chat"
+
+		writeJobFile(t, dir, "user-turn-safe", `
+cron = "0 8 * * *"
+timezone = "UTC"
+session = "`+ref+`"
+prompt = "work"
+created_at = "2026-12-07T07:00:00Z"
+`, anchor)
+
+		fake := newFakeAdapter(slot.Add(time.Second))
+		fake.addTarget(ref, "inst-1", false)
+		loop := NewLoop(dir, store, fake)
+
+		if err := loop.Tick(context.Background()); err != nil {
+			t.Fatalf("Tick: %v", err)
+		}
+		js := loadJobState(t, store, "user-turn-safe")
+		schedTurnID := js.ActiveRun.TurnID
+
+		// Scheduled turn finished cleanly and the user started a new turn on the same session.
+		fake.setTurn(ref, schedTurnID, RunStatus{Status: appwire.TurnStatusCompleted})
+		fake.setActiveTurn(ref, "user-turn-99")
+
+		fake.advance(10 * time.Second)
+		if err := loop.Cancel(context.Background(), "user-turn-safe"); err != nil {
+			t.Fatalf("Cancel: %v", err)
+		}
+		if len(fake.interruptCalls) != 0 {
+			t.Fatalf("Cancel killed user turn: interruptCalls = %+v, want 0", fake.interruptCalls)
+		}
+		js = loadJobState(t, store, "user-turn-safe")
+		if js.ActiveRun != nil || len(js.Runs) != 1 || js.Runs[0].Status != StatusSucceeded {
+			t.Fatalf("after Cancel with ended scheduled turn: active=%+v runs=%+v, want 1 succeeded", js.ActiveRun, js.Runs)
+		}
+	})
+
+	t.Run("max_run_never_interrupts_different_active_turn", func(t *testing.T) {
+		t.Parallel()
+
+		dir := t.TempDir()
+		store := NewStore(filepath.Join(dir, "state.json"))
+		anchor := time.Date(2026, 12, 7, 7, 0, 0, 0, time.UTC)
+		slot := time.Date(2026, 12, 7, 8, 0, 0, 0, time.UTC)
+		ref := "local:shared-maxrun"
+
+		writeJobFile(t, dir, "maxrun-safe", `
+cron = "0 8 * * *"
+timezone = "UTC"
+session = "`+ref+`"
+prompt = "work"
+max_run = "5m"
+created_at = "2026-12-07T07:00:00Z"
+`, anchor)
+
+		fake := newFakeAdapter(slot.Add(time.Second))
+		fake.addTarget(ref, "inst-1", false)
+		loop := NewLoop(dir, store, fake)
+
+		if err := loop.Tick(context.Background()); err != nil {
+			t.Fatalf("start tick: %v", err)
+		}
+		js := loadJobState(t, store, "maxrun-safe")
+		schedTurnID := js.ActiveRun.TurnID
+
+		// First PollTurn returns a transient error at max_run while the scheduled
+		// turn has actually finished and the user is running user-turn-77.
+		fake.setTurn(ref, schedTurnID, RunStatus{Status: appwire.TurnStatusCompleted})
+		fake.setActiveTurn(ref, "user-turn-77")
+		pollCount := 0
+		fake.onPoll = func(r, sid, tid string) (RunStatus, error, bool) {
+			pollCount++
+			if pollCount == 1 {
+				return RunStatus{}, errors.New("transient poll error"), true
+			}
+			return RunStatus{}, nil, false
+		}
+
+		fake.advance(5 * time.Minute)
+		if err := loop.Tick(context.Background()); err != nil {
+			t.Fatalf("max_run tick: %v", err)
+		}
+		if len(fake.interruptCalls) != 0 {
+			t.Fatalf("max_run interrupted user turn: interruptCalls = %+v, want 0", fake.interruptCalls)
+		}
+		js = loadJobState(t, store, "maxrun-safe")
+		if js.ActiveRun != nil || len(js.Runs) != 1 || js.Runs[0].Status != StatusSucceeded {
+			t.Fatalf("after max_run guard: active=%+v runs=%+v, want 1 succeeded", js.ActiveRun, js.Runs)
+		}
+	})
+}
+
+func TestTick_UncertainStartResolvesViaLookupTurn(t *testing.T) {
+	t.Parallel()
+
+	t.Run("landed_turn_adopts_receipt_before_grace_and_busy_without_resend", func(t *testing.T) {
+		t.Parallel()
+
+		dir := t.TempDir()
+		store := NewStore(filepath.Join(dir, "state.json"))
+		anchor := time.Date(2026, 12, 7, 7, 0, 0, 0, time.UTC)
+		slot := time.Date(2026, 12, 7, 8, 0, 0, 0, time.UTC)
+		ref := "local:target-lost-resp"
+
+		writeJobFile(t, dir, "lost-resp", `
+cron = "0 8 * * *"
+timezone = "UTC"
+session = "`+ref+`"
+prompt = "run-once"
+grace = "5m"
+created_at = "2026-12-07T07:00:00Z"
+`, anchor)
+
+		fake := newFakeAdapter(slot.Add(time.Second))
+		fake.addTarget(ref, "inst-1", false)
+		wantMutID := ClientMutationID("lost-resp", slot, 1)
+
+		// Simulate StartTurn landing on the daemon (receipt recorded, target busy)
+		// while its response is lost to a transport error.
+		fake.onStart = func(in TurnInput) (TurnResult, error, bool) {
+			fake.setTurnReceipt(ref, in.ClientMutationID, TurnResult{
+				SessionID:  "target-lost-resp",
+				InstanceID: "inst-1",
+				TurnID:     "turn-accepted-42",
+			})
+			fake.setTurn(ref, "turn-accepted-42", RunStatus{Status: appwire.TurnStatusInProgress})
+			fake.setActiveTurn(ref, "turn-accepted-42")
+			return TurnResult{}, errors.New("broken pipe"), true
+		}
+
+		loop := NewLoop(dir, store, fake)
+		if err := loop.Tick(context.Background()); err != nil {
+			t.Fatalf("tick 1 (lost response): %v", err)
+		}
+		js := loadJobState(t, store, "lost-resp")
+		if js.ActiveRun == nil || js.ActiveRun.Status != StatusClaimed || js.ActiveRun.Attempt != 1 {
+			t.Fatalf("after lost response: active_run = %+v, want claimed attempt=1", js.ActiveRun)
+		}
+		if len(fake.startCalls) != 1 {
+			t.Fatalf("startCalls after tick 1 = %d, want 1", len(fake.startCalls))
+		}
+
+		// Even past grace and with target busy, LookupTurn resolves the accepted
+		// turn BEFORE grace/busy checks -> run transitions to running with no resend.
+		fake.onStart = nil
+		fake.setNow(slot.Add(10 * time.Minute))
+		if err := loop.Tick(context.Background()); err != nil {
+			t.Fatalf("tick 2 (LookupTurn adoption): %v", err)
+		}
+		if len(fake.startCalls) != 1 {
+			t.Fatalf("StartTurn resent after LookupTurn found receipt: startCalls = %d, want 1", len(fake.startCalls))
+		}
+		if len(fake.lookupTurnCalls) != 1 || fake.lookupTurnCalls[0].ref != ref || fake.lookupTurnCalls[0].mutationID != wantMutID {
+			t.Fatalf("lookupTurnCalls = %+v, want 1 call for (%q, %q)", fake.lookupTurnCalls, ref, wantMutID)
+		}
+		js = loadJobState(t, store, "lost-resp")
+		if js.ActiveRun == nil || js.ActiveRun.Status != StatusRunning || js.ActiveRun.TurnID != "turn-accepted-42" || js.ActiveRun.Ref != ref {
+			t.Fatalf("after LookupTurn adoption: active_run = %+v, want running turn-accepted-42 ref=%q", js.ActiveRun, ref)
+		}
+	})
+
+	t.Run("not_found_proceeds_and_resends_same_mutation_id", func(t *testing.T) {
+		t.Parallel()
+
+		dir := t.TempDir()
+		store := NewStore(filepath.Join(dir, "state.json"))
+		anchor := time.Date(2026, 12, 7, 7, 0, 0, 0, time.UTC)
+		slot := time.Date(2026, 12, 7, 8, 0, 0, 0, time.UTC)
+		ref := "local:target-never-landed"
+
+		writeJobFile(t, dir, "never-landed", `
+cron = "0 8 * * *"
+timezone = "UTC"
+session = "`+ref+`"
+prompt = "run-once"
+grace = "10m"
+created_at = "2026-12-07T07:00:00Z"
+`, anchor)
+
+		fake := newFakeAdapter(slot.Add(time.Second))
+		fake.addTarget(ref, "inst-1", false)
+		wantMutID := ClientMutationID("never-landed", slot, 1)
+
+		// First StartTurn fails before reaching the daemon (no receipt stored).
+		first := true
+		fake.onStart = func(in TurnInput) (TurnResult, error, bool) {
+			if first {
+				first = false
+				return TurnResult{}, errors.New("dial timeout"), true
+			}
+			return TurnResult{}, nil, false
+		}
+
+		loop := NewLoop(dir, store, fake)
+		if err := loop.Tick(context.Background()); err != nil {
+			t.Fatalf("tick 1: %v", err)
+		}
+
+		// Tick 2 within grace: LookupTurn returns not found -> resends with exact same mutation id.
+		fake.advance(time.Minute)
+		if err := loop.Tick(context.Background()); err != nil {
+			t.Fatalf("tick 2: %v", err)
+		}
+		if len(fake.lookupTurnCalls) != 1 || fake.lookupTurnCalls[0].mutationID != wantMutID {
+			t.Fatalf("lookupTurnCalls = %+v, want 1 call for %q", fake.lookupTurnCalls, wantMutID)
+		}
+		if len(fake.startCalls) != 2 {
+			t.Fatalf("startCalls = %d, want 2", len(fake.startCalls))
+		}
+		if fake.startCalls[0].ClientMutationID != wantMutID || fake.startCalls[1].ClientMutationID != wantMutID {
+			t.Fatalf("mutation IDs = (%q, %q), want both %q", fake.startCalls[0].ClientMutationID, fake.startCalls[1].ClientMutationID, wantMutID)
+		}
+		js := loadJobState(t, store, "never-landed")
+		if js.ActiveRun == nil || js.ActiveRun.Status != StatusRunning || js.ActiveRun.Attempt != 1 {
+			t.Fatalf("after resend: active_run = %+v, want running attempt=1", js.ActiveRun)
+		}
+	})
 }

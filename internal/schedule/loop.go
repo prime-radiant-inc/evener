@@ -500,9 +500,50 @@ func (l *Loop) cancelLockedPass(ctx context.Context, jobID string, fallbackDef *
 	if run.Status == StatusRunning {
 		targetRef := refForRun(def, js, &run)
 		if targetRef != "" {
-			instanceID := l.resolveInstanceID(ctx, targetRef, run.InstanceID)
-			if err := l.adapter.Interrupt(ctx, targetRef, instanceID, interruptMutationID(jobID, run.RunID, "cancel")); err != nil && !errors.Is(err, ErrTargetMissing) {
-				return err
+			target, readErr := l.adapter.ReadTarget(ctx, targetRef)
+			if readErr != nil && !errors.Is(readErr, ErrTargetMissing) {
+				return readErr
+			}
+			if readErr == nil && target.Exists {
+				if run.TurnID != "" && target.ActiveTurnID == run.TurnID {
+					instanceID := cmp.Or(run.InstanceID, target.InstanceID)
+					if err := l.adapter.Interrupt(ctx, targetRef, instanceID, interruptMutationID(jobID, run.RunID, "cancel")); err != nil && !errors.Is(err, ErrTargetMissing) {
+						return err
+					}
+				} else {
+					// TurnInterruptParams is session-scoped: when this run's turn is
+					// no longer the session's active turn, never interrupt (a user turn
+					// may be running); poll the recorded turn to preserve its outcome.
+					rs, pollErr := l.adapter.PollTurn(ctx, targetRef, run.SessionID, run.TurnID)
+					if pollErr != nil && !errors.Is(pollErr, ErrTargetMissing) {
+						return pollErr
+					}
+					finalStatus := StatusCancelled
+					finalErr := ""
+					if pollErr == nil {
+						if terminal, ok := mapTurnStatus(rs.Status); ok {
+							finalStatus = terminal
+							finalErr = rs.Error
+						} else if rs.DaemonDead {
+							finalStatus = StatusInterrupted
+							finalErr = rs.Error
+						}
+					}
+					now := l.adapter.Now().UTC()
+					_, err := l.mutateJob(jobID, def.KeepRuns, func(cur *JobState) bool {
+						if cur.ActiveRun == nil || cur.ActiveRun.RunID != run.RunID {
+							return false
+						}
+						done := *cur.ActiveRun
+						done.Status = finalStatus
+						done.Error = finalErr
+						done.EndedAt = now
+						cur.Runs = append([]Run{done}, cur.Runs...)
+						cur.ActiveRun = nil
+						return true
+					})
+					return err
+				}
 			}
 		}
 	}
@@ -546,7 +587,11 @@ func (l *Loop) tickJob(ctx context.Context, job loadedJob) error {
 	if js.ActiveRun != nil && (js.ActiveRun.Status == StatusClaimed || js.ActiveRun.Status == StatusPending) {
 		paused := !job.def.Enabled || js.PausedBy != "" || l.isDisabledOverride(job.def.ID)
 		if paused && !js.ActiveRun.Manual {
-			if now.Sub(js.ActiveRun.Slot) > job.def.Grace {
+			if adopted, ok, err := l.tryAdoptLandedTurn(ctx, job, js, now); err != nil {
+				return err
+			} else if ok {
+				js = adopted
+			} else if now.Sub(js.ActiveRun.Slot) > job.def.Grace {
 				js, err = l.recordTerminalRun(ctx, job, *js.ActiveRun, StatusMissed, ReasonGraceExpired, "", now)
 				if err != nil {
 					return err
@@ -699,7 +744,31 @@ func (l *Loop) settleRunning(ctx context.Context, job loadedJob, js *JobState, n
 
 	// Still running (or poll had a transient error): enforce max_run from acceptance.
 	if !run.StartedAt.IsZero() && now.Sub(run.StartedAt) >= job.def.MaxRun {
-		instanceID := l.resolveInstanceID(ctx, targetRef, run.InstanceID)
+		target, readErr := l.adapter.ReadTarget(ctx, targetRef)
+		if errors.Is(readErr, ErrTargetMissing) || (readErr == nil && !target.Exists) {
+			return l.recordTerminalRun(ctx, job, run, StatusInterrupted, ReasonTargetMissing, "", now)
+		}
+		if readErr != nil {
+			return js, nil //nolint:nilerr // transient ReadTarget error defers max_run interrupt until active turn can be confirmed
+		}
+		if run.TurnID == "" || target.ActiveTurnID != run.TurnID {
+			// The run's turn is no longer active on this session: never send a
+			// session-scoped Interrupt that could kill a subsequent user turn.
+			reRS, reErr := l.adapter.PollTurn(ctx, targetRef, run.SessionID, run.TurnID)
+			if errors.Is(reErr, ErrTargetMissing) {
+				return l.recordTerminalRun(ctx, job, run, StatusInterrupted, ReasonTargetMissing, "", now)
+			}
+			if reErr == nil {
+				if terminal, ok := mapTurnStatus(reRS.Status); ok {
+					return l.recordTerminalRun(ctx, job, run, terminal, "", reRS.Error, now)
+				}
+				if reRS.DaemonDead {
+					return l.recordTerminalRun(ctx, job, run, StatusInterrupted, "", reRS.Error, now)
+				}
+			}
+			return js, nil
+		}
+		instanceID := cmp.Or(run.InstanceID, target.InstanceID)
 		intErr := l.adapter.Interrupt(ctx, targetRef, instanceID, interruptMutationID(job.def.ID, run.RunID, "max_run"))
 		if intErr == nil {
 			return l.recordTerminalRun(ctx, job, run, StatusInterrupted, "", "", now)
@@ -715,6 +784,17 @@ func (l *Loop) settleRunning(ctx context.Context, job loadedJob, js *JobState, n
 
 func (l *Loop) dispatchActiveRun(ctx context.Context, job loadedJob, js *JobState, now time.Time, isRetry bool) (*JobState, error) {
 	run := *js.ActiveRun
+	// On retry against an existing target, resolve an uncertain start via
+	// LookupTurn BEFORE grace and busy checks so a landed turn with a lost
+	// response transitions to running instead of expiring or resending.
+	if isRetry {
+		if adopted, ok, err := l.tryAdoptLandedTurn(ctx, job, js, now); err != nil {
+			return js, err
+		} else if ok {
+			return adopted, nil
+		}
+	}
+
 	// Check the slot's grace deadline first on every retry before attempting
 	// dispatch or reading the target, even if the target is idle now.
 	if isRetry && now.Sub(run.Slot) > job.def.Grace {
@@ -776,6 +856,40 @@ func (l *Loop) dispatchActiveRun(ctx context.Context, job loadedJob, js *JobStat
 	}
 	run.Attempt++
 	return l.createAndStart(ctx, job, run, now, true)
+}
+
+func (l *Loop) tryAdoptLandedTurn(ctx context.Context, job loadedJob, js *JobState, now time.Time) (*JobState, bool, error) {
+	if js == nil || js.ActiveRun == nil {
+		return nil, false, nil
+	}
+	isSticky := job.def.Session == SessionSticky
+	isFresh := job.def.Session == SessionFresh
+	if isFresh || (isSticky && js.TargetSession == "") {
+		return nil, false, nil
+	}
+	targetRef := job.def.Session
+	if isSticky {
+		targetRef = js.TargetSession
+	}
+	run := *js.ActiveRun
+	mutID := ClientMutationID(job.def.ID, run.Slot, run.Attempt)
+	res, found, lookupErr := l.adapter.LookupTurn(ctx, targetRef, mutID)
+	if lookupErr != nil || !found || strings.TrimSpace(res.TurnID) == "" {
+		return nil, false, nil //nolint:nilerr // unresolved lookup falls through to normal retry/grace checks
+	}
+	updated, err := l.mutateJob(job.def.ID, job.def.KeepRuns, func(cur *JobState) bool {
+		if cur.ActiveRun == nil || cur.ActiveRun.RunID != run.RunID {
+			return false
+		}
+		cur.ActiveRun.Status = StatusRunning
+		cur.ActiveRun.Ref = targetRef
+		cur.ActiveRun.SessionID = normalizeSessionID(res.SessionID, targetRef)
+		cur.ActiveRun.InstanceID = cmp.Or(res.InstanceID, cur.ActiveRun.InstanceID)
+		cur.ActiveRun.TurnID = strings.TrimSpace(res.TurnID)
+		cur.ActiveRun.StartedAt = now
+		return true
+	})
+	return updated, true, err
 }
 
 func (l *Loop) dispatchStartTurn(ctx context.Context, job loadedJob, js *JobState, run Run, targetRef string, target Target, now time.Time, isSticky bool) (*JobState, bool, error) {
@@ -1310,16 +1424,6 @@ func (l *Loop) confirmEnabled(jobID, fileHash string, keepRuns int, wasDisabled 
 func (l *Loop) jobFileMissing(jobID string) bool {
 	_, err := os.Stat(filepath.Join(l.dir, jobID+".toml"))
 	return errors.Is(err, os.ErrNotExist)
-}
-
-func (l *Loop) resolveInstanceID(ctx context.Context, targetRef, current string) string {
-	if current != "" || targetRef == "" {
-		return current
-	}
-	if target, err := l.adapter.ReadTarget(ctx, targetRef); err == nil && target.Exists {
-		return target.InstanceID
-	}
-	return ""
 }
 
 func (l *Loop) getJob(id string) (loadedJob, bool) {

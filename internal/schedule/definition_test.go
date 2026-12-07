@@ -1,6 +1,7 @@
 package schedule
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -557,6 +558,9 @@ func TestLoadDir_DeclarationKeyUnique(t *testing.T) {
 	}
 	if len(errs) != 1 || errs[0].Path != laterPath || errs[0].Err == nil {
 		t.Fatalf("errs = %+v, want 1 error on %q", errs, laterPath)
+	}
+	if !errors.Is(errs[0].Err, ErrDuplicateDeclarationKey) {
+		t.Fatalf("errs[0].Err = %v, want errors.Is(_, ErrDuplicateDeclarationKey)", errs[0].Err)
 	}
 }
 

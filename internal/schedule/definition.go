@@ -71,6 +71,19 @@ func (e FileError) Unwrap() error {
 	return e.Err
 }
 
+type duplicateDeclarationKeyError struct {
+	key       string
+	claimedBy string
+}
+
+func (e duplicateDeclarationKeyError) Error() string {
+	return fmt.Sprintf("%s: %q already claimed by %s", ErrDuplicateDeclarationKey, e.key, e.claimedBy)
+}
+
+func (e duplicateDeclarationKeyError) Unwrap() error {
+	return ErrDuplicateDeclarationKey
+}
+
 type rawDefinition struct {
 	ID             *string `toml:"id"`
 	Name           *string `toml:"name"`
@@ -230,7 +243,7 @@ func LoadDir(dir string) ([]Definition, []FileError) {
 			if prev, dup := seenKeys[def.DeclarationKey]; dup {
 				errs = append(errs, FileError{
 					Path:        fullPath,
-					Err:         fmt.Errorf("duplicate declaration_key %q (already claimed by %s)", def.DeclarationKey, prev),
+					Err:         duplicateDeclarationKeyError{key: def.DeclarationKey, claimedBy: prev},
 					RootEnabled: ReadRootEnabled(fullPath),
 				})
 				continue
