@@ -546,7 +546,7 @@ private struct TranscriptList: View {
         LazyVStack(alignment: .leading, spacing: 0) {
             if let selected, let index = blocks.firstIndex(where: { $0.id == selected.id.block }) {
                 ForEach(blocks[..<index]) { block in row(block, words: words) }
-                matchedRow(blocks[index], match: selected, words: words)
+                matchedRow(blocks[index], match: selected, words: words, finding: find != nil)
                 ForEach(blocks[(index + 1)...]) { block in row(block, words: words) }
             } else {
                 ForEach(blocks) { block in row(block, words: words) }
@@ -570,14 +570,16 @@ private struct TranscriptList: View {
             .id(block.id)
     }
 
-    @ViewBuilder private func matchedRow(_ block: TranscriptBlock, match: TranscriptMatch, words: String) -> some View {
+    @ViewBuilder private func matchedRow(
+        _ block: TranscriptBlock, match: TranscriptMatch, words: String, finding: Bool
+    ) -> some View {
         if block.searchText.count <= 480, let inline = inlinePassage(block, match: match) {
             inline
                 .equatable()
                 .id(match.anchor)
                 .accessibilityElement(children: .contain)
                 .accessibilityIdentifier("find.passage")
-        } else if block.searchText.count > 480, case .prose(let reply) = block.content,
+        } else if finding, block.searchText.count > 480, case .prose(let reply) = block.content,
                   let parts = match.surroundingText(in: block.searchText) {
             let code = if case .codeBlock? = reply.row?.content { true } else { false }
             if !parts.before.isEmpty {
@@ -590,6 +592,8 @@ private struct TranscriptList: View {
                 .accessibilityIdentifier("find.passage")
             if !parts.after.isEmpty { fragment(parts.after, code: code).id(match.afterAnchor) }
         } else {
+            // Retained passages keep their anchor beside the ordinary row,
+            // with the row's reading and message controls available again.
             row(block, words: words)
             FindPassage(result: match)
                 .textStyle(.message)

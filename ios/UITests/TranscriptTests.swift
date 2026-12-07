@@ -783,6 +783,20 @@ final class TranscriptTests: EvenerUITestCase {
         shot("transcript-find-closed")
     }
 
+    func testClosingFindRestoresTheCodeBlockAtTheMatchedPassage() {
+        openLongConversation()
+        tap("conversation.find")
+        type("last_replay", into: "find.field")
+        let passage = waitFor("find.passage")
+        waitUntil("the code match is in view") { passage.isHittable }
+        tap("find.done")
+        waitUntilGone(element("find.field"))
+        waitUntil("the same passage stays in view") { passage.isHittable }
+        let expand = visibleTranscriptAction("markdown.block.expand", searchEarlier: true)
+        shot("find-restored-code-controls", wholeScreen: true)
+        XCTAssertTrue(expand.isHittable)
+    }
+
     // MARK: A failed turn
 
     func testChatOffersRetryOutsideTheTranscript() {

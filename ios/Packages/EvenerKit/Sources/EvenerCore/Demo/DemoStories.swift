@@ -1023,12 +1023,31 @@ extension DemoWorld {
                 This query finds endpoints that received bulk replays last week:
 
                 ```sql
-                SELECT endpoint_id, count(*) AS replays
-                FROM deliveries
-                WHERE source = 'replay' AND created_at > now() - interval '7 days'
-                GROUP BY endpoint_id
-                HAVING count(*) > 100
-                ORDER BY replays DESC;
+                WITH recent_replays AS (
+                    SELECT endpoint_id,
+                           created_at
+                    FROM deliveries
+                    WHERE source = 'replay'
+                      AND created_at > now() - interval '7 days'
+                ),
+                busy_endpoints AS (
+                    SELECT endpoint_id,
+                           count(*) AS replays
+                    FROM recent_replays
+                    GROUP BY endpoint_id
+                    HAVING count(*) > 100
+                )
+                SELECT recent.endpoint_id,
+                       busy.replays,
+                       min(recent.created_at) AS first_replay,
+                       max(recent.created_at) AS last_replay
+                FROM recent_replays AS recent
+                JOIN busy_endpoints AS busy
+                  ON busy.endpoint_id = recent.endpoint_id
+                GROUP BY recent.endpoint_id,
+                         busy.replays
+                ORDER BY busy.replays DESC,
+                         recent.endpoint_id;
                 ```
 
                 I suggest replays share the endpoint's budget, with a separate cap for bulk replays:
