@@ -2,6 +2,7 @@ package agent
 
 import (
 	"fmt"
+	"maps"
 	"sort"
 	"strings"
 	"time"
@@ -222,9 +223,7 @@ func mergeLongRunningJobsReminder(prev, next jobNotification) jobNotification {
 		return next
 	}
 	merged := make(map[string]silentReminderSnapshot, len(next.longRunningReminder.listed)+len(prev.longRunningReminder.listed))
-	for id, snap := range next.longRunningReminder.listed {
-		merged[id] = snap
-	}
+	maps.Copy(merged, next.longRunningReminder.listed)
 	for id := range prev.longRunningReminder.listed {
 		if _, already := merged[id]; already {
 			continue
