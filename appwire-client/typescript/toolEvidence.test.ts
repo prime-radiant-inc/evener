@@ -218,3 +218,25 @@ test("extracts the job id from the baked background receipt", () => {
   expect(backgroundJobIdOf({ output: "ok\n[exit 0]" } as ItemModel)).toBeUndefined();
   expect(backgroundJobIdOf({} as ItemModel)).toBeUndefined();
 });
+
+test("extracts the id from both receipt wordings the daemon stamps", () => {
+  // A promoted foreground wait: the receipt says "still running as".
+  const promoted =
+    'waited\n[the foreground wait ended after 2s · read_transcript(transcript_ref="job:a") · completion arrives by notification — do not relaunch or poll · still running as job_prom_wait]';
+  expect(backgroundJobIdOf({ output: promoted } as ItemModel)).toBe("job_prom_wait");
+  // A direct background start: retention details precede the receipt so the
+  // id stays at the footer's tail.
+  const retained = "[4096 bytes dropped (retention cap) · running in background as job_direct_bg]";
+  expect(backgroundJobIdOf({ output: retained } as ItemModel)).toBe("job_direct_bg");
+});
+
+test("only the last footer-shaped bracket names the job", () => {
+  // A command's own stdout quoting a receipt earlier in the output loses to
+  // the daemon's later footer.
+  const decoyThenReal =
+    "echo '[running in background as job_decoy]'\n[running in background as job_decoy]\nbuild done\n[exit 0 · running in background as job_real]";
+  expect(backgroundJobIdOf({ output: decoyThenReal } as ItemModel)).toBe("job_real");
+  // A foreground footer after a decoy states no job at all.
+  const decoyThenExit = "[running in background as job_decoy]\nmore\n[exit 0]";
+  expect(backgroundJobIdOf({ output: decoyThenExit } as ItemModel)).toBeUndefined();
+});

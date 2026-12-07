@@ -1,6 +1,5 @@
 // Job output uses its owning session's byte pages, the workspace pane's
 // retained reader and the same virtual list as session transcripts.
-import { statedIntentOf } from "@evener/appwire-client";
 import type { Virtualizer } from "@tanstack/react-virtual";
 import { useEffect, useLayoutEffect, useMemo, useRef, useSyncExternalStore } from "react";
 import { useStore } from "zustand";
@@ -19,7 +18,7 @@ import {
   type VirtualListHandle,
 } from "../../widgets";
 import { requireClass } from "../../widgets/internal/requireClass";
-import { jobStatusStrip } from "../session/chrome/activityFormat";
+import { authoredIntentOf, firstCommandLine, jobStatusStrip } from "../session/chrome/activityFormat";
 import { useNowTick } from "../session/liveness";
 import { isAtBottom } from "../session/transcript/flow/scrollMetrics";
 import { type JobLogReader, type JobLogScrollCapture, retainedJobLogReader } from "./jobLogReader";
@@ -357,11 +356,12 @@ function JobLogBody({ reader, jobId, paneId }: { reader: JobLogReader; jobId: st
 
   const now = useNowTick(30_000);
   const strip = job ? jobStatusStrip(job, now) : undefined;
-  // The band is the "why": the stated intent, else the task. The command
-  // (the "what") rides the log as its preamble row and the pane title keeps
-  // the id, so the band never repeats either.
-  const intent = statedIntentOf(job) || job?.task?.trim() || undefined;
-  const title = intent || command?.split("\n")[0] || job?.task?.trim() || jobId;
+  // The band is the "why": the authored intent, else the task. A description
+  // that merely repeats the command is not authored intent — the command row
+  // already carries the full text right below — so the band falls to the
+  // task, and the pane title keeps the command's first line as its fallback.
+  const intent = authoredIntentOf(job) || job?.task?.trim() || undefined;
+  const title = intent || firstCommandLine(job?.command) || job?.task?.trim() || jobId;
   const { older, live } = snapshot.windows;
   const sourceBytes = jobLogSourceBytes(snapshot.windows);
   const newline = (end: number) =>

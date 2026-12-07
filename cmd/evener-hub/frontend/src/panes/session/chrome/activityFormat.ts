@@ -8,8 +8,10 @@ import {
   formatElapsed,
   formatTokenCount,
   isActivityFailure,
+  isValidActivityTimestamp,
   jobStatusDisplay,
   type SessionActivitySummary,
+  statedIntentOf,
 } from "@evener/appwire-client";
 import { quietFor } from "./activityTime";
 
@@ -75,6 +77,28 @@ export function compactJobHandle(jobId: string): string {
   return `job ${(jobId.split("_").pop() ?? jobId).slice(0, 16)}`;
 }
 
+// The first line of a command: the identity a job surface falls to when the
+// job states no intent of its own. The full command stays with the command
+// block that pretty-prints it.
+export function firstCommandLine(command: string | undefined): string | undefined {
+  const line = command?.split("\n")[0]?.trim();
+  return line ? line : undefined;
+}
+
+// A job's authored intent: the stated intent, minus a description that
+// merely repeats the command. The daemon fills an absent description with the
+// command at projection time, so a repeated command is not intent the model
+// stated — identity falls to the command's first line instead, and the
+// command block owns the full text.
+export function authoredIntentOf(
+  job: { description?: string; command?: string } | null | undefined,
+): string | undefined {
+  if (job === null || job === undefined) return undefined;
+  const intent = statedIntentOf(job);
+  if (intent === undefined) return undefined;
+  return job.command !== undefined && intent === job.command ? undefined : intent;
+}
+
 // The strip's own view of a job: the fields it reads, structural so both
 // the validated ActivityJob and the wire JobActivityJob feed it.
 export type JobStatusStripJob = {
@@ -95,14 +119,17 @@ export type JobStatusStripJob = {
 // state the clean outcome.
 export function jobStatusStrip(job: JobStatusStripJob, now: number): string | undefined {
   const word = jobStatusDisplay(job.status, job.reason);
-  const started = Date.parse(job.startedAt);
+  // The zero-time sentinel (an absent timestamp the projection serializes as
+  // 0001-01-01) is not a moment in time: validating keeps a finish-only record
+  // from stating a duration of millions of years.
+  const started = isValidActivityTimestamp(job.startedAt) ? Date.parse(job.startedAt) : Number.NaN;
   if (Number.isNaN(started)) return undefined;
   if (!job.terminal) {
     const quiet = quietFor(job.lastOutputAt, now);
     const elapsed = formatElapsed(now - started);
     return quiet === undefined ? `${word} ${elapsed}` : `${word} ${elapsed} · ${quiet}`;
   }
-  const ended = Date.parse(job.endedAt ?? "");
+  const ended = isValidActivityTimestamp(job.endedAt ?? "") ? Date.parse(job.endedAt ?? "") : Number.NaN;
   const failed = job.exitCode !== undefined && job.exitCode !== 0;
   const exit = failed ? ` · exit ${job.exitCode}` : "";
   if (Number.isNaN(ended)) return `${word}${exit}`;

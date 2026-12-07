@@ -2,7 +2,9 @@ import { expect, test } from "vitest";
 import { activitySummary } from "../../../stores/sessionActivityTestUtils";
 import {
   activityActionLabel,
+  authoredIntentOf,
   compactJobHandle,
+  firstCommandLine,
   formatUsagePair,
   isFailedStatus,
   jobStatusDisplay,
@@ -107,4 +109,34 @@ test("jobStatusStrip states a settled run's outcome, duration, and failing exit"
 test("compactJobHandle keeps a job readable by its id's final segment", () => {
   expect(compactJobHandle("job_sess_root_a1b2c3d4")).toBe("job a1b2c3d4");
   expect(compactJobHandle("weird")).toBe("job weird");
+});
+
+test("jobStatusStrip rejects a zero-sentinel timestamp", () => {
+  const now = Date.parse("2026-08-05T15:30:00Z");
+  const zeroTime = "0001-01-01T00:00:00Z";
+  // A zero start states no elapsed time at all.
+  expect(jobStatusStrip({ status: "running", startedAt: zeroTime, terminal: false }, now)).toBeUndefined();
+  // A finish-only retained record serializes the zero sentinel as its end:
+  // the outcome and the failing exit stay, the impossible duration does not.
+  expect(
+    jobStatusStrip(
+      { status: "failed", startedAt: "2026-08-05T15:10:00Z", endedAt: zeroTime, terminal: true, exitCode: 2 },
+      now,
+    ),
+  ).toBe("failed · exit 2");
+});
+
+test("authoredIntentOf drops a description that merely repeats the command", () => {
+  // The daemon fills an absent description with the command at projection
+  // time, so a repeated command is not intent the model stated.
+  expect(authoredIntentOf({ description: "make lint", command: "make lint" })).toBeUndefined();
+  expect(authoredIntentOf({ description: "release the lane", command: "make lint" })).toBe("release the lane");
+  expect(authoredIntentOf({ description: "   ", command: "make lint" })).toBeUndefined();
+  expect(authoredIntentOf({ command: "make lint" })).toBeUndefined();
+});
+
+test("firstCommandLine names a command's first line", () => {
+  expect(firstCommandLine("make lint\n# second")).toBe("make lint");
+  expect(firstCommandLine("\nmake lint")).toBeUndefined();
+  expect(firstCommandLine(undefined)).toBeUndefined();
 });

@@ -103,6 +103,26 @@ test("returns null when the tail sits inside the pruned region", async () => {
   expect(result).toBeNull();
 });
 
+test("returns the readable suffix when earlier output was pruned away", async () => {
+  const resultPromise = fetchLatestJobTail(JOB_ID, OWNER_REF);
+  const output = await peer.request("evener/jobs/output");
+  // A successful latest read from a job whose retention floor clipped its
+  // prefix: the page describes the retained window, not the whole log, and
+  // the tail is its own last lines.
+  peer.reply(output, {
+    offsetBytes: 120,
+    bytesReturned: 60,
+    totalBytes: 180,
+    retainedStartBytes: 120,
+    encoding: "utf8",
+    data: "pair 2/5 done.\npair 3/5 done.\npair 4/5 done.\npair 5/5 done.\n",
+    job: SETTLED_JOB,
+  });
+  const result = await resultPromise;
+  expect(result?.job).toEqual(SETTLED_JOB);
+  expect(result?.tail.map(lineText)).toEqual(["pair 3/5 done.", "pair 4/5 done.", "pair 5/5 done."]);
+});
+
 test("returns null on an unresolved scope (a torn journal tail)", async () => {
   const resultPromise = fetchLatestJobTail(JOB_ID, OWNER_REF);
   const output = await peer.request("evener/jobs/output");

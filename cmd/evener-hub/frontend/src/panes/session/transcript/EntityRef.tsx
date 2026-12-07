@@ -16,7 +16,6 @@ import {
   plainQuoteLine,
   sourceLabel,
   stableDelegateDisplayStatus,
-  statedIntentOf,
   watchTriggerPhrases,
 } from "@evener/appwire-client";
 import type { MouseEvent as ReactMouseEvent, ReactNode } from "react";
@@ -42,7 +41,13 @@ import {
   ShellCommandBlock,
 } from "../../../widgets";
 import { requireClass } from "../../../widgets/internal/requireClass";
-import { compactJobHandle, formatUsagePair, jobStatusDisplay } from "../chrome/activityFormat";
+import {
+  authoredIntentOf,
+  compactJobHandle,
+  firstCommandLine,
+  formatUsagePair,
+  jobStatusDisplay,
+} from "../chrome/activityFormat";
 import styles from "./entityref.module.css";
 import { fetchLatestJobTail, type LatestJobTail } from "./jobTail";
 import { openTranscript } from "./openTranscript";
@@ -159,7 +164,12 @@ function JobCard({ view, live }: { view: Extract<EntityView, { kind: "job" }>; l
     };
   }, [job.jobId, job.ownerRef]);
   const meta = read?.job ?? job;
-  const detail = statedIntentOf(meta) || meta.task || meta.command || compactJobHandle(meta.jobId);
+  // Identity and state both read the one resolved projection: a tail read
+  // that saw settlement must not leave the card stating the entity row's
+  // older status over the same facts. A description that merely repeats the
+  // command is not authored intent — the first line names the work, and the
+  // command block owns the full text.
+  const detail = authoredIntentOf(meta) || meta.task || firstCommandLine(meta.command) || compactJobHandle(meta.jobId);
   const command = job.command && job.command !== detail ? job.command : undefined;
   // A raw string bounded to the excerpt, rejoining the kept lines exactly as
   // the formatter broke them so the block re-derives the same indents.
@@ -177,12 +187,12 @@ function JobCard({ view, live }: { view: Extract<EntityView, { kind: "job" }>; l
   ]
     .filter((fact): fact is string => fact !== undefined && fact !== "")
     .join(" · ");
-  const statusKind = classifyJobStatus(job.status);
-  const failed = isActivityFailure(job.outcome, job.status);
+  const statusKind = classifyJobStatus(meta.status);
+  const failed = isActivityFailure(meta.outcome, meta.status);
   // The card states the same display word every other surface uses, so a
   // command-outcome run reads "Command failed", never the collapsed or raw
   // machine status.
-  const display = jobStatusDisplay(job.status, job.reason);
+  const display = jobStatusDisplay(meta.status, meta.reason);
   const status =
     live || failed || statusKind === "done" || statusKind === "failed" || statusKind === "stopped"
       ? display

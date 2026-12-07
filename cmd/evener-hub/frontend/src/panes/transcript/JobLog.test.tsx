@@ -769,6 +769,16 @@ test("the command is the log's scroll-away preamble inside the output's scroll s
   expect(getComputedStyle(pre as HTMLElement).overflowY).not.toBe("auto");
 });
 
+test("a description that repeats the command is not the pane's intent band", async () => {
+  mountJob();
+  const repeated = "make lint\n# second line";
+  await respond(HELLO, jobOutputMetadata({ command: repeated, description: repeated }));
+  // The command preamble row owns the full text; no band restates it above.
+  expect(screen.queryByTestId("joblog-intent")).toBeNull();
+  expect(jobLogCommandText(screen.getByTestId("joblog-command"))).toContain("make lint");
+  expect((await screen.findByRole("heading", { level: 2 })).textContent).toBe("make lint");
+});
+
 test("the pane body carries the full intent above the log", async () => {
   mountJob();
   await respond(

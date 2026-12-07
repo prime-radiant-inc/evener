@@ -1,4 +1,5 @@
-import { stripRedundantCd, TOOL_BODY_MAX_CHARS, tailFold, toolExitCode } from "@evener/appwire-client";
+import type { ActivityTree } from "@evener/appwire-client";
+import { buildEntityView, stripRedundantCd, TOOL_BODY_MAX_CHARS, tailFold, toolExitCode } from "@evener/appwire-client";
 import { connectJobOutputPeer } from "@evener/appwire-client/testing/jobOutputPeer";
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -6,6 +7,7 @@ import { afterEach, beforeAll, beforeEach, describe, expect, test, vi } from "vi
 import { resetWorkspaceStoreForTests, workspaceStore } from "../../../../shell/workspace";
 import { connectionStore, resetConnectionStoreForTests } from "../../../../stores/connection";
 import { resetThreadsStoreForTests, threadsStore } from "../../../../stores/threads";
+import { EntityViewsProvider } from "../../../../transcriptDisplay/entityViews";
 import { toolRendererFor } from "../toolRenderers";
 import "./shellTool";
 import type { ItemModel, ThreadModel } from "@evener/appwire-client";
@@ -726,6 +728,150 @@ test("a settled backgrounded row's status line states the outcome, duration, and
   const strip = view.container.querySelector("[data-shell-status]");
   expect(strip?.textContent).toContain("12m");
   expect(strip?.textContent).toContain("exit 1");
+});
+
+test("a read without a rider leaves the strip stating the entity row's status", async () => {
+  const peer = await connectedPeer();
+  const d = toolRendererFor("shell");
+  const StatusLine = d.statusLine;
+  if (StatusLine === undefined) throw new Error("shell descriptor has no status line");
+  const startedAt = new Date(Date.now() - 8 * 60_000).toISOString();
+  const lastOutputAt = new Date(Date.now() - 5 * 60_000).toISOString();
+  // An older daemon's output pages carry no job rider; the entity projection is
+  // the row's only statement of state.
+  const entityJob = {
+    jobId: BG_JOB_ID,
+    ownerSessionId: "s",
+    ownerRef: "local:s",
+    type: "shell",
+    status: "running",
+    terminal: false,
+    background: true,
+    hasOutput: true,
+    description: "run the lane",
+    command: "while ! test -e done; do sleep 2; done",
+    startedAt,
+    lastOutputAt,
+    outputBytes: 190,
+  };
+  const tree: ActivityTree = {
+    revision: 1,
+    root: {
+      kind: "session",
+      sessionId: "s",
+      ref: "local:s",
+      label: "root",
+      aggregate: "running",
+      counts: { active: 1, failed: 0, completed: 0, complete: false },
+      entries: [{ kind: "shell", job: entityJob }],
+      branch: {},
+    },
+  };
+  const entities = buildEntityView({ sessionRef: "local:s", tree, turns: [], stale: false, ended: false });
+  const view = render(
+    <EntityViewsProvider entities={entities} ownerRef="local:s">
+      <StatusLine item={backgroundedItem()} live={false} sessionRef="local:s" expanded={false} />
+    </EntityViewsProvider>,
+  );
+  const output = await peer.request("evener/jobs/output");
+  await act(async () => {
+    peer.reply(output, {
+      offsetBytes: 0,
+      bytesReturned: 190,
+      totalBytes: 190,
+      retainedStartBytes: 0,
+      encoding: "utf8",
+      data: TAIL_DATA,
+      job: undefined,
+    });
+  });
+  // The strip still states the run: the entity projection's elapsed and
+  // quietness, never a blank line.
+  const strip = view.container.querySelector("[data-shell-status]");
+  expect(strip?.textContent).toContain("8m");
+  expect(strip?.textContent).toContain("quiet 5m");
+});
+
+test("a live row outside the entity map re-reads on the tick, and settlement freezes the reads", async () => {
+  vi.useFakeTimers();
+  try {
+    const peer = await connectedPeer();
+    const d = toolRendererFor("shell");
+    const StatusLine = d.statusLine;
+    if (StatusLine === undefined) throw new Error("shell descriptor has no status line");
+    const startedAt = new Date(Date.now() - 8 * 60_000).toISOString();
+    const lastOutputAt = new Date(Date.now() - 5 * 60_000).toISOString();
+    const endedAt = new Date().toISOString();
+    const view = render(<StatusLine item={backgroundedItem()} live={false} sessionRef="local:s" expanded={false} />);
+
+    const first = await peer.request("evener/jobs/output");
+    peer.reply(first, {
+      offsetBytes: 0,
+      bytesReturned: 190,
+      totalBytes: 190,
+      retainedStartBytes: 0,
+      encoding: "utf8",
+      data: TAIL_DATA,
+      job: {
+        jobId: BG_JOB_ID,
+        ownerSessionId: "s",
+        ownerRef: "local:s",
+        type: "shell",
+        status: "running",
+        terminal: false,
+        background: true,
+        hasOutput: true,
+        description: "run the lane",
+        command: "while ! test -e done; do sleep 2; done",
+        startedAt,
+        lastOutputAt,
+        outputBytes: 190,
+      },
+    });
+    await act(async () => {});
+
+    // No entity projection will arrive for this row (none is installed), yet
+    // the live tail still re-reads on the shared clock's cadence.
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(30_000);
+    });
+    const second = await peer.request("evener/jobs/output", 1);
+    peer.reply(second, {
+      offsetBytes: 0,
+      bytesReturned: 190,
+      totalBytes: 190,
+      retainedStartBytes: 0,
+      encoding: "utf8",
+      data: TAIL_DATA,
+      job: {
+        jobId: BG_JOB_ID,
+        ownerSessionId: "s",
+        ownerRef: "local:s",
+        type: "shell",
+        status: "command_exited_nonzero",
+        terminal: true,
+        background: true,
+        hasOutput: true,
+        description: "run the lane",
+        command: "while ! test -e done; do sleep 2; done",
+        startedAt,
+        endedAt,
+        exitCode: 1,
+        outputBytes: 190,
+      },
+    });
+    await act(async () => {});
+    const strip = view.container.querySelector("[data-shell-status]");
+    expect(strip?.textContent).toContain("exit 1");
+
+    // A settled row reads nothing further: the clock can keep ticking.
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(60_000);
+    });
+    expect(peer.requests("evener/jobs/output")).toHaveLength(2);
+  } finally {
+    vi.useRealTimers();
+  }
 });
 
 test("a foreground row renders no standalone status line", () => {

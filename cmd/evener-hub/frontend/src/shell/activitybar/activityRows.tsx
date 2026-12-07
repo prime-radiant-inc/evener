@@ -20,7 +20,12 @@ import {
 } from "@evener/appwire-client";
 import type { ReactNode } from "react";
 import { ActivityWatchDetail, type ViewingSession } from "../../panes/session/chrome/ActivityWatchDetail";
-import { compactJobHandle, jobStatusDotState } from "../../panes/session/chrome/activityFormat";
+import {
+  authoredIntentOf,
+  compactJobHandle,
+  firstCommandLine,
+  jobStatusDotState,
+} from "../../panes/session/chrome/activityFormat";
 import { ActivityTime, quietFor } from "../../panes/session/chrome/activityTime";
 import { Disclosure, ListRow, SubagentDot, ToolIcon, type ToolIconTone } from "../../widgets";
 import { requireClass } from "../../widgets/internal/requireClass";
@@ -126,17 +131,14 @@ export function AgentRow({
   );
 }
 
-function firstCommandLine(command: string | undefined): string | undefined {
-  const line = command?.split("\n")[0]?.trim();
-  return line ? line : undefined;
-}
-
 // The Jobs tab's row: the intent names the work, the strip states what the
 // job is doing now (status word, elapsed, quietness). The label clamps to two
 // lines; the raw command and the entity id link stay out of the row — the
-// log pane owns the command, the tooltip owns the full id.
+// log pane owns the command, the tooltip owns the full id. A description that
+// merely repeats the command is not authored intent, so the row falls to the
+// command's first line instead of restating the whole command as the label.
 export function JobRow({ job, onOpen, now }: { job: JobActivityJob; onOpen?: () => void; now: number }) {
-  const intent = statedIntentOf(job);
+  const intent = authoredIntentOf(job);
   const label = intent || firstCommandLine(job.command) || compactJobHandle(job.jobId);
   const status = jobStatusDisplay(job.status, job.reason);
   const quiet = job.terminal ? undefined : quietFor(job.lastOutputAt, now);

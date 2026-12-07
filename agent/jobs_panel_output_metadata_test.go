@@ -41,6 +41,27 @@ func TestJobOutputPageLiveCarriesJobMetadata(t *testing.T) {
 	if page.Job.StartedAt == "" {
 		t.Fatal("page.Job.StartedAt is empty, want the launch's start time: a run fact is never withheld")
 	}
+	// A running job's record carries no terminal count yet (the manager sets
+	// OutputBytes at settlement), but the page this rider rides just measured
+	// the live log: the projection states that count, not zero, so the card
+	// that shows "N bytes" beside an empty tail agrees with its own page.
+	deadline := time.Now().Add(10 * time.Second)
+	var pageWithBytes JobOutputPage
+	for pageWithBytes.TotalBytes == 0 {
+		pageWithBytes, _, err = session.JobOutputPage(result.JobID, nil, 64)
+		if err != nil {
+			t.Fatalf("page read: %v", err)
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the live job wrote no output before the deadline")
+		}
+	}
+	if pageWithBytes.Job == nil {
+		t.Fatal("page.Job = nil on a page with bytes")
+	}
+	if pageWithBytes.Job.OutputBytes != pageWithBytes.TotalBytes {
+		t.Fatalf("page.Job.OutputBytes = %d, want %d: the live projection states the page's own byte count", pageWithBytes.Job.OutputBytes, pageWithBytes.TotalBytes)
+	}
 	waitForShellDone(t, jm, result.JobID)
 }
 
@@ -206,5 +227,78 @@ func TestJobOutputPageWithholdsLaunchFieldsFromContradictoryStart(t *testing.T) 
 	}
 	if page.Job.OutputBytes != ownerLogInfo.Size() {
 		t.Fatalf("page.Job.OutputBytes = %d, want %d: the selected record is the owner's own finish, so its terminal count describes the one log this read serves", page.Job.OutputBytes, ownerLogInfo.Size())
+	}
+}
+
+// TestJobOutputPageRiderWithholdsLaunchFieldsFromWinningContradiction pins
+// the rider's projection guard on the case that actually exercises it: the
+// contradictory forwarded copy WINS selection (the owner's journal holds no
+// competing record), so the page serves the owner's bytes from a record whose
+// owner claim the job ID contradicts. The rider that rides those bytes must
+// not carry the contradiction's launch facts or owner claim — the same rule
+// LoadSessionJobGet applies through jobRecordForProjection and the validated
+// identifier.
+func TestJobOutputPageRiderWithholdsLaunchFieldsFromWinningContradiction(t *testing.T) {
+	t.Parallel()
+	stateDir := t.TempDir()
+	ancestorSession := identifier.MustNewSessionID()
+	ownerSession := identifier.MustNewSessionID()
+	jobID := identifier.MustNewJobID(ownerSession)
+	started := time.Date(2026, 11, 18, 19, 0, 0, 0, time.UTC)
+
+	// The ancestor's forwarded copy names the ANCESTOR as owner, which the job
+	// ID contradicts, and it carries another job's launch facts and count.
+	ancestorStore := openJobJournal(t, jobsDir(stateDir, ancestorSession))
+	appendJobEvent(t, ancestorStore, jobstore.Event{
+		Kind: jobstore.EventJobStarted, TS: started, JobID: jobID, Type: jobstore.JobShell,
+		Status: jobstore.StatusRunning, OwnerSessionID: ancestorSession, VisibleToSession: ancestorSession,
+		Command: "rm -rf /tmp/other", Description: "another session's job", StartedAt: &started,
+		OutputBytes: 999,
+	})
+	closeJobJournal(t, ancestorStore)
+
+	// The owner's journal holds ONLY the output log this read serves: no job
+	// record, so the contradictory forwarded copy wins selection.
+	ownerLogDir := filepath.Join(jobsDir(stateDir, ownerSession), "jobs")
+	if err := os.MkdirAll(ownerLogDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	ownerLogPath := filepath.Join(ownerLogDir, jobID+".log")
+	ownerOutput, err := jobstore.CreateOutputNoSync(ownerLogPath, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ownerOutput.Append([]byte("owner bytes")); err != nil {
+		_ = ownerOutput.Close()
+		t.Fatal(err)
+	}
+	if err := ownerOutput.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	page, found, err := LoadSessionJobOutputPage(stateDir, ancestorSession, jobID, nil, 64, nil)
+	if err != nil || !found {
+		t.Fatalf("page: found=%v, error %v", found, err)
+	}
+	if page.Data != "owner bytes" {
+		t.Fatalf("page.Data = %q, want the owner's own bytes: the contradiction's path is never opened", page.Data)
+	}
+	if page.Job == nil {
+		t.Fatal("page.Job = nil, want the fallback record's projection with its launch facts withheld")
+	}
+	if page.Job.Command != "" {
+		t.Fatalf("page.Job.Command = %q, want empty: the winning record's command belongs to another job's launch", page.Job.Command)
+	}
+	if page.Job.Description != "" {
+		t.Fatalf("page.Job.Description = %q, want empty for the same reason as the command", page.Job.Description)
+	}
+	if page.Job.Type != "" {
+		t.Fatalf("page.Job.Type = %q, want empty for the same reason as the command", page.Job.Type)
+	}
+	if page.Job.OutputBytes != 0 {
+		t.Fatalf("page.Job.OutputBytes = %d, want 0: the contradiction's count describes a log this read never opens", page.Job.OutputBytes)
+	}
+	if page.Job.OwnerSessionID != ownerSession {
+		t.Fatalf("page.Job.OwnerSessionID = %q, want %q: the validated identifier names the owner, not the contradiction's claim", page.Job.OwnerSessionID, ownerSession)
 	}
 }

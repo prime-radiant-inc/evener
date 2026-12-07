@@ -66,8 +66,11 @@ const CLASS = {
 
 // One job-tail read shared by the row's two surfaces: the strip and the
 // expanded body each own their fetch (a bounded 512-byte read; the hub
-// answers from the journal), re-reading while the job is live and the
-// activity refresh lands a new entity projection, freezing at settlement.
+// answers from the journal), re-reading while the job is live, freezing at
+// settlement. The read carries the freshest owner-authoritative projection;
+// the entity-view row stands in when the read fails or predates the rider, and
+// terminal evidence wins either way — an activity refresh can notice
+// settlement before the next tail read does.
 function useJobTailRead(jobId: string | undefined, ownerRef: string | undefined): LatestJobTail | undefined {
   const entities = useEntityViews();
   const contextOwner = useEntityOwnerRef();
@@ -78,10 +81,16 @@ function useJobTailRead(jobId: string | undefined, ownerRef: string | undefined)
       : undefined;
   const entityJob = entityView?.kind === "job" ? entityView.row?.job : undefined;
   const [read, setRead] = useState<LatestJobTail | undefined>(undefined);
-  const live = (read?.job ?? entityJob)?.terminal !== true;
-  // biome-ignore lint/correctness/useExhaustiveDependencies: the entity projection is the refetch trigger — a new projection while the job is live re-reads the tail; at settlement the dep drops to undefined and the reads freeze
+  const readJob = read?.job;
+  const job = entityJob?.terminal && !readJob?.terminal ? entityJob : (readJob ?? entityJob);
+  const live = job?.terminal !== true;
+  // The strip re-renders on this tick with a fresh elapsed; a live row re-reads
+  // on the same cadence, so the tail stays honest even when no entity
+  // projection arrives to retrigger it (a row outside the paged activity map
+  // still updates). A settled row reads nothing more.
+  const tick = useNowTick(30_000);
   useEffect(() => {
-    if (jobId === undefined || resolvedOwner === undefined) return;
+    if (jobId === undefined || resolvedOwner === undefined || !live) return;
     let cancelled = false;
     fetchLatestJobTail(jobId, resolvedOwner).then((result) => {
       // A failed read changes nothing the entity-view row was not already
@@ -91,8 +100,11 @@ function useJobTailRead(jobId: string | undefined, ownerRef: string | undefined)
     return () => {
       cancelled = true;
     };
-  }, [jobId, resolvedOwner, live ? entityJob : undefined]);
-  return read;
+  }, [jobId, resolvedOwner, live, live ? tick : undefined, live ? entityJob : undefined]);
+  // The caller sees one resolved projection: the read's own rider when it
+  // carried one, else the entity row standing in whole.
+  if (read === undefined && job === undefined) return undefined;
+  return { tail: read?.tail ?? [], job };
 }
 
 // The backgrounded row's expanded body: the full pretty-printed command and

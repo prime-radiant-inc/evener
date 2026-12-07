@@ -1,4 +1,5 @@
 import type { JSX } from "react";
+import { Fragment } from "react";
 import { CodeBlock, CodeBlockPre } from "../codeblock";
 import { formatShellCommand, type ShellCommandToken, tokenizeShellCommand } from "./shellCommand";
 import styles from "./shellcommand.module.css";
@@ -54,18 +55,22 @@ export function ShellCommandBlock({ command, copyText, chromeless }: ShellComman
   const displayText = lines.map((line) => line.text).join("\n");
 
   // The chromeless host clips the lines itself (the --codeblock-* host
-  // seams), so no fold and no copy control render here.
+  // seams), so no fold and no copy control render here. A literal newline
+  // between the line spans keeps each formatted line on its own row, like
+  // the ordinary block's per-line rows.
   if (chromeless) {
     return (
       <CodeBlockPre>
         {lines.map((line, index) => (
-          <CommandLineSpan
-            // biome-ignore lint/suspicious/noArrayIndexKey: formatted command lines have no durable identity and stay in source order
-            key={index}
-            indent={line.indent}
-            lineTokens={tokens[index] ?? [{ text: line.text, kind: "plain" }]}
-            keyPrefix={`${index}`}
-          />
+          <Fragment key={index}>
+            {index > 0 ? "\n" : null}
+            <CommandLineSpan
+              // biome-ignore lint/suspicious/noArrayIndexKey: formatted command lines have no durable identity and stay in source order
+              indent={line.indent}
+              lineTokens={tokens[index] ?? [{ text: line.text, kind: "plain" }]}
+              keyPrefix={`${index}`}
+            />
+          </Fragment>
         ))}
       </CodeBlockPre>
     );

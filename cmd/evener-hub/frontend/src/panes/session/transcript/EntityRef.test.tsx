@@ -589,6 +589,72 @@ test("a job with no intent, task, or command names itself by its compact handle"
   );
 });
 
+test("the card states the tail read's settlement over the entity row's older status", async () => {
+  const { view, peer } = await tailCardView("job_tail_settled_over_row", {
+    status: "running",
+    outcome: undefined,
+    terminal: false,
+    endedAt: undefined,
+    exitCode: undefined,
+  });
+  vi.useFakeTimers();
+  render(<EntityRef view={view} id="job_tail_settled_over_row" />);
+
+  fireEvent.focus(screen.getByTestId("entity-trigger"));
+  advance(300);
+  const output = await peer.request("evener/jobs/output");
+  peer.reply(output, {
+    offsetBytes: 0,
+    bytesReturned: 190,
+    totalBytes: 190,
+    retainedStartBytes: 0,
+    encoding: "utf8",
+    data: TAIL_PAGE_LINES,
+    job: {
+      jobId: "job_tail_settled_over_row",
+      ownerSessionId: "s",
+      ownerRef: "local:s",
+      type: "shell",
+      status: "command_exited_nonzero",
+      terminal: true,
+      background: true,
+      hasOutput: true,
+      description: "Compile the frontend",
+      command: "npm run build",
+      startedAt: "2026-09-13T20:00:00Z",
+      endedAt: "2026-09-13T20:01:00Z",
+      exitCode: 1,
+      outputBytes: 190,
+    },
+  });
+  await act(async () => {});
+
+  // One resolved projection: the head's status word and the caption's exit
+  // fact agree — the card never says running over its own failed exit code.
+  const status = cardStatus()?.textContent ?? "";
+  expect(status).not.toContain("running");
+  const card = screen.getByRole("tooltip");
+  expect(cardField(card, "meta")?.textContent).toContain("exit 1");
+});
+
+test("a description that merely repeats the command is not the card's intent", () => {
+  vi.useFakeTimers();
+  const command = "echo one && echo two\necho three";
+  render(
+    <EntityRef
+      view={jobView("job_repeated_command", command, {}, { command, description: command })}
+      id="job_repeated_command"
+    />,
+  );
+
+  const card = focusCard();
+  const summary = card.querySelector('[data-entity-kind="job"] > [class*="summary"]');
+  // The first line names the work; the summary never restates the whole raw
+  // command, and the command block owns the full text.
+  expect(summary?.textContent).toBe("echo one && echo two");
+  expect(cardField(card, "command")?.textContent).toContain("echo three");
+});
+
 test("falls back to the shared render-context entity map", () => {
   vi.useFakeTimers();
   const view = jobView("job_context", "From context");

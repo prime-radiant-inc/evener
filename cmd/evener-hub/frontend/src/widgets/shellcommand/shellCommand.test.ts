@@ -338,6 +338,16 @@ test("chromeless renders the formatted lines without the copy control", () => {
   expect(container.querySelector('[data-shell-token-kind="operator"]')).toBeTruthy();
 });
 
+test("chromeless keeps the breaks between formatted lines", () => {
+  const command = "step-a && step-b\nstep-c";
+  const { container } = render(createElement(ShellCommandBlock, { command, chromeless: true }));
+
+  // The ordinary block renders each formatted line on its own row; the
+  // chromeless variant must not weld them into one continuous line.
+  const lines = formatShellCommand(command);
+  expect(container.querySelector("code")?.textContent).toBe(lines.map((line) => line.text).join("\n"));
+});
+
 test("an unclosed braced variable consumes the rest of a double-quoted word", () => {
   const lines = formatShellCommand('echo "${UNCLOSED"');
 

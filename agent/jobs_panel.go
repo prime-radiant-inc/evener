@@ -83,7 +83,16 @@ func (s *Session) JobOutputPage(jobID string, beforeBytes *int64, maxBytes int64
 	page, found, err := s.jobManager.readOutputPage(jobID, beforeBytes, clampJobPageBytes(maxBytes))
 	wirePage, found, err := jobOutputPageResult(page, found, err)
 	if err == nil && found {
-		job := projectActivityJob(rec, appwire.Ref{SourceID: "local", ThreadID: rec.OwnerSessionID}.String())
+		// The same projection rule jobs/get applies: a record whose owner claim the
+		// job ID contradicts states another job's launch, so its facts never ride
+		// the wire. A live record also carries no terminal byte count yet (the
+		// manager sets OutputBytes at settlement), but the page this rider rides
+		// just measured the log, so the projection states that count — a card
+		// showing "N bytes" agrees with its own page.
+		job := projectActivityJob(jobRecordForProjection(rec), appwire.Ref{SourceID: "local", ThreadID: rec.OwnerSessionID}.String())
+		if !rec.Status.IsTerminal() {
+			job.OutputBytes = wirePage.TotalBytes
+		}
 		wirePage.Job = &job
 	}
 	return wirePage, found, err
@@ -854,8 +863,15 @@ func LoadSessionJobOutputPage(stateDir, sessionID, jobID string, beforeBytes *in
 	}
 	page, err := readJobOutputPageForRecord(outPath, recordForOutputCheck, beforeBytes, clampJobPageBytes(maxBytes))
 	wirePage, found, err := jobOutputPageResult(page, true, err)
-	if err == nil && found {
-		job := projectActivityJob(read.record, appwire.Ref{SourceID: "local", ThreadID: read.record.OwnerSessionID}.String())
+	// The rider is the get read's projection under the same two rules it applies:
+	// launch facts are withheld from a contradictory record, and the validated
+	// identifier — not the record's own claim — names the owner. A status the
+	// durable history left unestablished omits the rider entirely: the bytes
+	// that landed stay readable, and a fragment of a record is not a basis for
+	// asserting the job is running.
+	if err == nil && found && !statusUnreadable(read) {
+		job := projectActivityJob(jobRecordForProjection(read.record), appwire.Ref{SourceID: "local", ThreadID: sessionID}.String())
+		job.OwnerSessionID = retainedJobOwnerSession(jobID, read)
 		wirePage.Job = &job
 	}
 	return wirePage, found, err

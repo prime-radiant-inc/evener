@@ -178,14 +178,27 @@ export function shellOutput(output: string): ShellOutput {
 }
 
 // The job a backgrounded shell receipt names, for surfaces that follow the
-// job after the tool call returned. The registry stamps the bracketed
-// receipt into item.output (readBracketed parses the same wording); the id
-// extraction keeps its own narrow regex so a caller needs neither the full
-// footer parse nor the tail window machinery. The id's shape is
-// job_<owner>_<suffix>, so the class must cross the interior underscore the
-// owner/suffix boundary writes.
+// job after the tool call returned. The daemon stamps the receipt as one
+// segment of the bracketed footer it ends the output with (both wordings —
+// "running in background as" for a direct start, "still running as" for a
+// promoted wait), appending it after any retention details, and a stale
+// daemon could append a byte-count line after the footer. So the id comes
+// from the LAST footer-shaped bracket in the tail window, never the first
+// match anywhere: a command's own stdout that quotes a receipt loses to the
+// daemon's later footer, and a foreground footer after a decoy states no job.
+// The id's shape is job_<owner>_<suffix>, so the class must cross the interior
+// underscore the owner/suffix boundary writes.
+const RECEIPT_JOB_RE = /(?:still running as|running in background as) (job_[A-Za-z0-9_]+)/;
+
 export function backgroundJobIdOf(item: ItemModel): string | undefined {
-  return /\[running in background as (job_[A-Za-z0-9_]+)\]/.exec(item.output ?? "")?.[1];
+  const text = (item.output ?? "").replace(/\r\n/g, "\n");
+  const tail = text.slice(tailStart(text));
+  let footer: RegExpMatchArray | undefined;
+  for (const match of tail.matchAll(BRACKETED_RE)) {
+    const segments = (match[1] ?? "").split(" · ");
+    if (FOOTER_FIRST_SEGMENT_RE.test(segments[0] ?? "")) footer = match;
+  }
+  return footer ? RECEIPT_JOB_RE.exec(footer[1] ?? "")?.[1] : undefined;
 }
 
 /** A fetched page as web_fetch reports it: the model's answer (or, when
