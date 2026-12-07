@@ -143,25 +143,13 @@ func handleScheduleList(ctx context.Context, schedules *hubSchedules) (appwire.S
 	if err != nil {
 		return appwire.ScheduleListResponse{}, err
 	}
-	views, err := svc.List(ctx)
+	views, warnings, err := svc.ListWithWarnings(ctx)
 	if err != nil {
 		return appwire.ScheduleListResponse{}, scheduleWireError(err)
 	}
 	jobs := make([]appwire.ScheduleJobView, 0, len(views))
 	for _, view := range views {
 		jobs = append(jobs, wireScheduleJobView(view))
-	}
-	var warnings []string
-	if schedules.dir != "" {
-		_, fileErrs := schedule.LoadDir(schedules.dir)
-		for _, fe := range fileErrs {
-			warnings = append(warnings, fe.Error())
-		}
-	}
-	if schedules.store != nil {
-		if _, roErr := schedules.store.Load(); roErr != nil {
-			warnings = append(warnings, roErr.Error())
-		}
 	}
 	return appwire.ScheduleListResponse{
 		Jobs:         jobs,
@@ -212,9 +200,6 @@ func scheduleWireError(err error) error {
 	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 		return err
 	}
-	if wire, ok := errors.AsType[appwire.WireError](err); ok {
-		return wire
-	}
 	switch {
 	case errors.Is(err, schedule.ErrActiveRun), errors.Is(err, schedule.ErrTargetBusy):
 		return appwire.WireError{
@@ -241,6 +226,9 @@ func scheduleWireError(err error) error {
 	case errors.Is(err, schedule.ErrReadOnly):
 		return appwire.Unavailable(err.Error())
 	default:
+		if wire, ok := errors.AsType[appwire.WireError](err); ok {
+			return wire
+		}
 		return appwire.InternalError(err.Error())
 	}
 }

@@ -106,18 +106,33 @@ func NewService(dir string, store *Store, loop *Loop) *Service {
 
 // List returns views for all valid schedule definitions in lexical id order.
 func (s *Service) List(ctx context.Context) ([]JobView, error) {
+	views, _, err := s.ListWithWarnings(ctx)
+	return views, err
+}
+
+// ListWithWarnings returns views for all valid schedule definitions in lexical
+// id order alongside definition-file and read-only state warnings from the same
+// single directory and state read.
+func (s *Service) ListWithWarnings(ctx context.Context) ([]JobView, []string, error) {
 	if err := ctx.Err(); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	defs, _ := LoadDir(s.dir)
-	st := s.loadStateForRead()
+	defs, fileErrs := LoadDir(s.dir)
+	st, roErr := s.loadStateForReadWithReason()
 	now := s.now()
 
 	views := make([]JobView, 0, len(defs))
 	for _, def := range defs {
 		views = append(views, s.buildView(def, st.Jobs[def.ID], now))
 	}
-	return views, nil
+	var warnings []string
+	for _, fe := range fileErrs {
+		warnings = append(warnings, fe.Error())
+	}
+	if roErr != nil {
+		warnings = append(warnings, roErr.Error())
+	}
+	return views, warnings, nil
 }
 
 // Get returns the view for a single schedule definition by id.
@@ -547,14 +562,19 @@ func (s *Service) mintJobID() (string, error) {
 }
 
 func (s *Service) loadStateForRead() State {
+	st, _ := s.loadStateForReadWithReason()
+	return st
+}
+
+func (s *Service) loadStateForReadWithReason() (State, error) {
 	if s.store == nil {
-		return emptyState()
+		return emptyState(), nil
 	}
-	st, _ := s.store.Load()
+	st, roErr := s.store.Load()
 	if st.Jobs == nil {
 		st.Jobs = make(map[string]*JobState)
 	}
-	return st
+	return st, roErr
 }
 
 func (s *Service) requireWritableState() error {

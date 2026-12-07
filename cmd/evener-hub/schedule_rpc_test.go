@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -19,6 +20,8 @@ import (
 	"primeradiant.com/evener/internal/schedule"
 	"primeradiant.com/evener/internal/testwait"
 	"primeradiant.com/evener/llm"
+	"primeradiant.com/evener/rendezvous"
+	daemonserver "primeradiant.com/evener/server"
 )
 
 func newScheduleRPCWebFixture(t *testing.T, prov *scheduleScriptedProvider) (hubStateRoot, workDir string, spawner *scheduleTestSpawner, web *WebServer, srvURL func() *appwire.Client, client *appwire.Client) {
@@ -635,5 +638,103 @@ created_at = "2026-12-07T00:00:00Z"
 	close(releaseTick)
 	if err := <-tickDone; err != nil {
 		t.Fatalf("Tick after spawn release: %v", err)
+	}
+}
+
+func TestRoutes_RunNowStartTurnBusyRacePreservesTargetBusyCause(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+	defer cancel()
+
+	hubStateRoot, _, _, web, _, client := newScheduleRPCWebFixture(t, nil)
+	schedDir := filepath.Join(hubStateRoot, "schedules")
+	if err := os.MkdirAll(schedDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	// Build a real daemon that reports idle on ReadThread, then races into
+	// Conflict("turn is already active") when StartTurn arrives.
+	const targetRef = "local:race-target"
+	const instID = "race-inst"
+	raceDaemon := daemonserver.NewServer(daemonserver.ServerConfig{HubToken: "schedule-test-token"})
+	identity, err := daemonserver.PrepareAppIdentityForRef("local", instID, targetRef, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	raceDaemon.ReplaceAppIdentity(identity, nil)
+	raceDaemon.SetState("idle")
+	raceDaemon.SetRetrySafeTurnFunctions(daemonserver.RetrySafeTurnFunctions{
+		Start: func(_ appwire.TurnStartParams) (appwire.TurnStartResponse, error) {
+			return appwire.TurnStartResponse{}, appwire.Conflict("turn is already active")
+		},
+	})
+	raceHTTP := httptest.NewServer(http.HandlerFunc(raceDaemon.AppServer().ServeWebSocket))
+	t.Cleanup(func() {
+		raceDaemon.Close()
+		raceHTTP.CloseClientConnections()
+		raceHTTP.Close()
+	})
+	raceEntry := rendezvous.Entry{
+		Protocol: appwire.ProtocolVersion, Endpoint: raceHTTP.URL, SourceID: appwire.LocalSourceID,
+		ThreadID: instID, SessionID: instID, WorkspaceRef: targetRef, InstanceID: instID,
+		HubToken: "schedule-test-token",
+	}
+	raceSrc := appsource.NewLocalDaemonSourceWithEntries(appwire.LocalSourceID, func() []appsource.LocalDaemonEntry {
+		return []appsource.LocalDaemonEntry{{Entry: raceEntry, SessionID: instID}}
+	}, raceHTTP.Client())
+	web.sources.Add(raceSrc)
+
+	jobTOML := fmt.Sprintf(`
+name = "Race Job"
+cron = "0 9 * * *"
+timezone = "UTC"
+session = %q
+prompt = "RACE-TOKEN"
+`, targetRef)
+	if err := os.WriteFile(filepath.Join(schedDir, "racejob.toml"), []byte(jobTOML), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	var resp appwire.ScheduleRunNowResponse
+	err = client.Request(ctx, appwire.MethodEvenerHubScheduleRunNow, appwire.ScheduleRunNowParams{ID: "racejob"}, &resp)
+	var wireErr appwire.WireError
+	if !errors.As(err, &wireErr) {
+		t.Fatalf("run_now race err = %T (%v), want WireError", err, err)
+	}
+	data, ok := appwire.DecodedErrorData(wireErr.Data)
+	if wireErr.Code != appwire.CodeConflict || !ok || data.Cause != schedule.ReasonTargetBusy {
+		t.Fatalf("run_now race wire error = code %d data %+v, want CodeConflict with cause %q", wireErr.Code, data, schedule.ReasonTargetBusy)
+	}
+}
+
+func TestRoutes_ListSurfacesFileAndReadOnlyStateWarningsInOneRead(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+	defer cancel()
+
+	hubStateRoot, _, _, web, _, client := newScheduleRPCWebFixture(t, nil)
+	schedDir := filepath.Join(hubStateRoot, "schedules")
+	if err := os.MkdirAll(schedDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(schedDir, "broken.toml"), []byte("cron = \"bad\"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(schedDir, "state.json"), []byte(`{"version": 99, "jobs": {}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	views, warnings, err := web.schedules.service.ListWithWarnings(ctx)
+	if err != nil {
+		t.Fatalf("ListWithWarnings: %v", err)
+	}
+	if len(views) != 0 || len(warnings) != 2 {
+		t.Fatalf("ListWithWarnings = (%d views, %v warnings), want 0 views and 2 warnings (broken file + read-only state)", len(views), warnings)
+	}
+
+	var listResp appwire.ScheduleListResponse
+	if err := client.Request(ctx, appwire.MethodEvenerHubScheduleList, appwire.EmptyParams{}, &listResp); err != nil {
+		t.Fatalf("schedule/list: %v", err)
+	}
+	if len(listResp.Warnings) != 2 {
+		t.Fatalf("schedule/list Warnings = %v, want 2 warnings", listResp.Warnings)
 	}
 }
