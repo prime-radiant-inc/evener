@@ -518,14 +518,7 @@ func classifyScheduleToolError(action, id string, err error) (any, error) {
 	case cause == scheduleErrorActiveRun:
 		code = scheduleErrorActiveRun
 	case cause == scheduleErrorTargetBusy:
-		// The hub maps both ErrActiveRun and ErrTargetBusy to CodeConflict with
-		// Cause "target_busy"; ErrActiveRun wraps an "active run" diagnostic so
-		// distinguish the two refusal classes for the model.
-		if strings.Contains(strings.ToLower(wire.Message), "active run") {
-			code = scheduleErrorActiveRun
-		} else {
-			code = scheduleErrorTargetBusy
-		}
+		code = scheduleErrorTargetBusy
 	case cause == scheduleErrorTargetMissing:
 		code = scheduleErrorTargetMissing
 	case hasData && data.EvenerErrorInfo == appwire.ErrorResourceNotFound:

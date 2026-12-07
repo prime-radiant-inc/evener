@@ -149,7 +149,7 @@ prompt = "ROUTE-RUN-NOW-TOKEN"
 		t.Fatal("manual run turn did not reach provider")
 	}
 
-	// 3. Second run_now while active_run is live must be refused with target_busy.
+	// 3. Second run_now while active_run is live must be refused with active_run.
 	var conflictResp appwire.ScheduleRunNowResponse
 	err := client.Request(ctx, appwire.MethodEvenerHubScheduleRunNow, appwire.ScheduleRunNowParams{ID: "morning"}, &conflictResp)
 	var wireErr appwire.WireError
@@ -157,8 +157,8 @@ prompt = "ROUTE-RUN-NOW-TOKEN"
 		t.Fatalf("second run_now err = %T (%v), want WireError", err, err)
 	}
 	data, ok := appwire.DecodedErrorData(wireErr.Data)
-	if wireErr.Code != appwire.CodeConflict || !ok || data.Cause != schedule.ReasonTargetBusy {
-		t.Fatalf("second run_now wire error = code %d data %+v, want CodeConflict with cause %q", wireErr.Code, data, schedule.ReasonTargetBusy)
+	if wireErr.Code != appwire.CodeConflict || !ok || data.Cause != "active_run" {
+		t.Fatalf("second run_now wire error = code %d data %+v, want CodeConflict with cause %q", wireErr.Code, data, "active_run")
 	}
 
 	// Complete the turn and let the loop settle it to terminal status.
