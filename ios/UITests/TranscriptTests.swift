@@ -179,21 +179,14 @@ final class TranscriptTests: EvenerUITestCase {
         // Every kind of row is somewhere up the page.
         scrollBack(to: "transcript.agentReport")
         shot("transcript-card")
-        scrollBack(to: "transcript.row.thought")
+        scrollBack(to: "transcript.row.thought", swipes: 48)
         shot("transcript-thought")
         scrollBack(to: "transcript.row.user")
         scrollBack(to: "transcript.step")
     }
 
     func testWatchNoticeOpensItsDetailsAndSourceJob() {
-        launch("-demo", "-session", "working")
-        // The live turn follows its arriving output until the reader scrolls back.
-        // Both notifications have arrived once the match is present.
-        waitFor("transcript.watch.match")
-        let transcript = waitFor("transcript")
-        let middle = transcript.coordinate(withNormalizedOffset: CGVector(dx: 0.4, dy: 0.5))
-        middle.press(forDuration: 0.05, thenDragTo: middle.withOffset(CGVector(dx: 0, dy: 90)),
-                     withVelocity: .slow, thenHoldForDuration: 0.1)
+        readBackFromLiveWatch()
         visibleTranscriptAction("transcript.watch.progress", searchEarlier: true).tap()
         let detail = waitFor("overview.watch.detail")
         waitFor("overview.watch.summary")
@@ -208,9 +201,20 @@ final class TranscriptTests: EvenerUITestCase {
         XCTAssertEqual(waitFor("jobLog.command").label, "go test ./internal/dispatch/... -race -count=5")
     }
 
-    func testWatchMatchShowsTheDeliveredOutputAndItsSeparateRule() {
+    private func readBackFromLiveWatch() {
         launch("-demo", "-session", "working")
-        let notice = visibleTranscriptAction("transcript.watch.match")
+        // The live turn follows its arriving output until the reader scrolls back.
+        // Both notifications have arrived once the match is present.
+        waitFor("transcript.watch.match")
+        let transcript = waitFor("transcript")
+        let middle = transcript.coordinate(withNormalizedOffset: CGVector(dx: 0.4, dy: 0.5))
+        middle.press(forDuration: 0.05, thenDragTo: middle.withOffset(CGVector(dx: 0, dy: 90)),
+                     withVelocity: .slow, thenHoldForDuration: 0.1)
+    }
+
+    func testWatchMatchShowsTheDeliveredOutputAndItsSeparateRule() {
+        readBackFromLiveWatch()
+        let notice = visibleTranscriptAction("transcript.watch.match", searchEarlier: true)
         let match = waitFor("transcript.watch.matchedOutput")
         XCTAssertTrue(match.label.contains("--- FAIL: TestRetryBudget/endpoint_07 (0.00s)"))
         waitFor("transcript.watch.note")
