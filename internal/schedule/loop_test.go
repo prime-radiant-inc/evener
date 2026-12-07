@@ -1,0 +1,2315 @@
+package schedule
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"primeradiant.com/evener/appwire"
+)
+
+type fakeTarget struct {
+	target Target
+	turns  map[string]RunStatus
+}
+
+type pollCall struct {
+	ref    string
+	turnID string
+}
+
+type interruptCall struct {
+	ref        string
+	instanceID string
+	mutationID string
+}
+
+type fakeAdapter struct {
+	mu             sync.Mutex
+	now            time.Time
+	seq            int
+	targets        map[string]*fakeTarget
+	created        map[string]Created
+	createCalls    []LaunchInput
+	startCalls     []TurnInput
+	pollCalls      []pollCall
+	interruptCalls []interruptCall
+	lookupCalls    []string
+
+	onRead      func(ref string) (Target, error, bool)
+	onCreate    func(in LaunchInput) (LaunchResult, error, bool)
+	onStart     func(in TurnInput) (TurnResult, error, bool)
+	onPoll      func(ref, turnID string) (RunStatus, error, bool)
+	onInterrupt func(ref, instanceID, mutationID string) (error, bool)
+	onLookup    func(mutationID string) (Created, bool, error, bool)
+}
+
+func newFakeAdapter(now time.Time) *fakeAdapter {
+	return &fakeAdapter{
+		now:     now.UTC(),
+		targets: make(map[string]*fakeTarget),
+		created: make(map[string]Created),
+	}
+}
+
+func (f *fakeAdapter) Now() time.Time {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.now
+}
+
+func (f *fakeAdapter) setNow(t time.Time) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.now = t.UTC()
+}
+
+func (f *fakeAdapter) advance(d time.Duration) time.Time {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.now = f.now.Add(d)
+	return f.now
+}
+
+func (f *fakeAdapter) addTarget(ref, instanceID string, busy bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.targets[ref] = &fakeTarget{
+		target: Target{
+			InstanceID: instanceID,
+			Busy:       busy,
+			Exists:     true,
+		},
+		turns: make(map[string]RunStatus),
+	}
+}
+
+func (f *fakeAdapter) setBusy(ref string, busy bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if ft, ok := f.targets[ref]; ok {
+		ft.target.Busy = busy
+	}
+}
+
+func (f *fakeAdapter) setInstance(ref, instanceID string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if ft, ok := f.targets[ref]; ok {
+		ft.target.InstanceID = instanceID
+	}
+}
+
+func (f *fakeAdapter) setTurn(ref, turnID string, rs RunStatus) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	ft, ok := f.targets[ref]
+	if !ok {
+		ft = &fakeTarget{
+			target: Target{InstanceID: "inst-1", Exists: true},
+			turns:  make(map[string]RunStatus),
+		}
+		f.targets[ref] = ft
+	}
+	ft.turns[turnID] = rs
+	if rs.Status != appwire.TurnStatusInProgress && rs.Status != StatusRunning {
+		ft.target.Busy = false
+	}
+}
+
+func (f *fakeAdapter) ReadTarget(_ context.Context, ref string) (Target, error) {
+	f.mu.Lock()
+	hook := f.onRead
+	f.mu.Unlock()
+	if hook != nil {
+		if t, err, handled := hook(ref); handled {
+			return t, err
+		}
+	}
+
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	ft, ok := f.targets[ref]
+	if !ok {
+		return Target{Exists: false}, nil
+	}
+	return ft.target, nil
+}
+
+func (f *fakeAdapter) CreateSession(_ context.Context, in LaunchInput) (LaunchResult, error) {
+	f.mu.Lock()
+	f.createCalls = append(f.createCalls, in)
+	hook := f.onCreate
+	f.mu.Unlock()
+	if hook != nil {
+		if res, err, handled := hook(in); handled {
+			return res, err
+		}
+	}
+
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.seq++
+	sessID := fmt.Sprintf("sess_%d", f.seq)
+	ref := "local:" + sessID
+	instID := fmt.Sprintf("inst_%d", f.seq)
+	turnID := fmt.Sprintf("turn_%d", f.seq)
+	ft := &fakeTarget{
+		target: Target{
+			InstanceID: instID,
+			Busy:       true,
+			Exists:     true,
+			Cwd:        in.CWD,
+			Model:      in.Model,
+		},
+		turns: map[string]RunStatus{
+			turnID: {Status: appwire.TurnStatusInProgress},
+		},
+	}
+	f.targets[ref] = ft
+	f.created[in.ClientMutationID] = Created{
+		Ref:        ref,
+		SessionID:  sessID,
+		InstanceID: instID,
+		TurnID:     turnID,
+	}
+	return LaunchResult{
+		Ref:        ref,
+		SessionID:  sessID,
+		InstanceID: instID,
+		TurnID:     turnID,
+	}, nil
+}
+
+func (f *fakeAdapter) StartTurn(_ context.Context, in TurnInput) (TurnResult, error) {
+	f.mu.Lock()
+	f.startCalls = append(f.startCalls, in)
+	hook := f.onStart
+	f.mu.Unlock()
+	if hook != nil {
+		if res, err, handled := hook(in); handled {
+			return res, err
+		}
+	}
+
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	ft, ok := f.targets[in.Ref]
+	if !ok || !ft.target.Exists {
+		return TurnResult{}, ErrTargetMissing
+	}
+	if ft.target.Busy {
+		return TurnResult{}, ErrTargetBusy
+	}
+	f.seq++
+	turnID := fmt.Sprintf("turn_%d", f.seq)
+	ft.target.Busy = true
+	ft.turns[turnID] = RunStatus{Status: appwire.TurnStatusInProgress}
+	sessID := in.Ref
+	if parsed, err := appwire.ParseRef(in.Ref); err == nil {
+		sessID = parsed.ThreadID
+	}
+	return TurnResult{
+		SessionID:  sessID,
+		InstanceID: ft.target.InstanceID,
+		TurnID:     turnID,
+	}, nil
+}
+
+func (f *fakeAdapter) PollTurn(_ context.Context, ref, turnID string) (RunStatus, error) {
+	f.mu.Lock()
+	f.pollCalls = append(f.pollCalls, pollCall{ref: ref, turnID: turnID})
+	hook := f.onPoll
+	f.mu.Unlock()
+	if hook != nil {
+		if rs, err, handled := hook(ref, turnID); handled {
+			return rs, err
+		}
+	}
+
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	ft, ok := f.targets[ref]
+	if !ok || !ft.target.Exists {
+		return RunStatus{}, ErrTargetMissing
+	}
+	if rs, ok := ft.turns[turnID]; ok {
+		return rs, nil
+	}
+	return RunStatus{Status: appwire.TurnStatusInProgress}, nil
+}
+
+func (f *fakeAdapter) Interrupt(_ context.Context, ref, instanceID, mutationID string) error {
+	f.mu.Lock()
+	f.interruptCalls = append(f.interruptCalls, interruptCall{
+		ref:        ref,
+		instanceID: instanceID,
+		mutationID: mutationID,
+	})
+	hook := f.onInterrupt
+	f.mu.Unlock()
+	if hook != nil {
+		if err, handled := hook(ref, instanceID, mutationID); handled {
+			return err
+		}
+	}
+
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	ft, ok := f.targets[ref]
+	if !ok {
+		return ErrTargetMissing
+	}
+	ft.target.Busy = false
+	for tid, rs := range ft.turns {
+		if rs.Status == appwire.TurnStatusInProgress || rs.Status == StatusRunning {
+			ft.turns[tid] = RunStatus{Status: appwire.TurnStatusInterrupted}
+		}
+	}
+	return nil
+}
+
+func (f *fakeAdapter) LookupCreated(_ context.Context, mutationID string) (Created, bool, error) {
+	f.mu.Lock()
+	f.lookupCalls = append(f.lookupCalls, mutationID)
+	hook := f.onLookup
+	f.mu.Unlock()
+	if hook != nil {
+		if c, ok, err, handled := hook(mutationID); handled {
+			return c, ok, err
+		}
+	}
+
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	c, ok := f.created[mutationID]
+	return c, ok, nil
+}
+
+func writeJobFile(t *testing.T, dir, id, body string, mtime time.Time) string {
+	t.Helper()
+	path := filepath.Join(dir, id+".toml")
+	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+		t.Fatalf("write job %s: %v", id, err)
+	}
+	if !mtime.IsZero() {
+		if err := os.Chtimes(path, mtime, mtime); err != nil {
+			t.Fatalf("chtimes %s: %v", id, err)
+		}
+	}
+	return path
+}
+
+func fileSHA256(t *testing.T, path string) string {
+	t.Helper()
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read %s for hash: %v", path, err)
+	}
+	sum := sha256.Sum256(data)
+	return hex.EncodeToString(sum[:])
+}
+
+func loadJobState(t *testing.T, store *Store, id string) *JobState {
+	t.Helper()
+	st, reason := store.Load()
+	if reason != nil {
+		t.Fatalf("store.Load unexpected read-only reason: %v", reason)
+	}
+	js := st.Jobs[id]
+	if js == nil {
+		t.Fatalf("state missing job %q", id)
+	}
+	return js
+}
+
+func TestTick_ClaimsAndCreatesStickyFirstFire(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	store := NewStore(filepath.Join(dir, "state.json"))
+	anchor := time.Date(2026, 12, 7, 7, 0, 0, 0, time.UTC)
+	slot1 := time.Date(2026, 12, 7, 8, 0, 0, 0, time.UTC)
+	slot2 := time.Date(2026, 12, 7, 9, 0, 0, 0, time.UTC)
+
+	writeJobFile(t, dir, "sticky-job", `
+cron = "0 * * * *"
+timezone = "UTC"
+session = "sticky"
+model = "anthropic/claude-sonnet-4.5"
+cwd = "/srv/repo"
+prompt = "check-status-v1"
+created_at = "2026-12-07T07:00:00Z"
+`, anchor)
+
+	// Also exercise session = "fresh" in the same dir to verify it creates a
+	// distinct session per fire and keeps target_session empty.
+	writeJobFile(t, dir, "fresh-job", `
+cron = "0 * * * *"
+timezone = "UTC"
+session = "fresh"
+model = "anthropic/claude-sonnet-4.5"
+cwd = "/srv/repo"
+prompt = "fresh-prompt"
+created_at = "2026-12-07T07:00:00Z"
+`, anchor)
+
+	fake := newFakeAdapter(slot1.Add(5 * time.Second))
+	// Prove that the claim (last_slot + active_run=claimed) is persisted before
+	// CreateSession runs and that the store mutex is NOT held during the RPC.
+	sawClaimOnDisk := false
+	fake.onCreate = func(in LaunchInput) (LaunchResult, error, bool) {
+		if in.JobID == "sticky-job" {
+			st, reason := store.Load()
+			if reason != nil {
+				t.Errorf("store.Load during CreateSession: %v", reason)
+			}
+			js := st.Jobs["sticky-job"]
+			if js == nil || js.ActiveRun == nil || js.ActiveRun.Status != StatusClaimed || !js.LastSlot.Equal(slot1) {
+				t.Errorf("state during CreateSession = %+v, want claimed at %v", js, slot1)
+			} else {
+				sawClaimOnDisk = true
+			}
+		}
+		return LaunchResult{}, nil, false
+	}
+
+	loop := NewLoop(dir, store, fake)
+	if err := loop.Tick(context.Background()); err != nil {
+		t.Fatalf("first Tick: %v", err)
+	}
+	if !sawClaimOnDisk {
+		t.Fatal("claim was not durably persisted before CreateSession")
+	}
+
+	js := loadJobState(t, store, "sticky-job")
+	if js.TargetSession == "" {
+		t.Fatal("sticky target_session empty after first fire")
+	}
+	if js.ActiveRun == nil || js.ActiveRun.Status != StatusRunning {
+		t.Fatalf("sticky active_run = %+v, want running", js.ActiveRun)
+	}
+	if len(fake.startCalls) != 0 {
+		t.Fatalf("StartTurn calls on first fire = %d, want 0", len(fake.startCalls))
+	}
+
+	freshJS := loadJobState(t, store, "fresh-job")
+	if freshJS.TargetSession != "" {
+		t.Fatalf("fresh target_session = %q, want empty", freshJS.TargetSession)
+	}
+	firstFreshSession := freshJS.ActiveRun.SessionID
+
+	// Complete both runs on the next tick.
+	fake.setTurn(js.TargetSession, js.ActiveRun.TurnID, RunStatus{Status: appwire.TurnStatusCompleted})
+	fake.setTurn("local:"+firstFreshSession, freshJS.ActiveRun.TurnID, RunStatus{Status: appwire.TurnStatusCompleted})
+	// Simulate thread/clear replacing the sticky session's instance before the second fire.
+	fake.setInstance(js.TargetSession, "inst-after-clear")
+
+	fake.setNow(slot1.Add(30 * time.Second))
+	if err := loop.Tick(context.Background()); err != nil {
+		t.Fatalf("settle Tick: %v", err)
+	}
+	js = loadJobState(t, store, "sticky-job")
+	if js.ActiveRun != nil || len(js.Runs) != 1 || js.Runs[0].Status != StatusSucceeded {
+		t.Fatalf("after settle: active=%+v runs=%+v, want 1 succeeded", js.ActiveRun, js.Runs)
+	}
+
+	// Second fire at slot2: sticky uses StartTurn on stored ref with the new
+	// instance id and never calls CreateSession again; fresh creates a second session.
+	stickyCreatesBefore := 0
+	for _, c := range fake.createCalls {
+		if c.JobID == "sticky-job" {
+			stickyCreatesBefore++
+		}
+	}
+	fake.setNow(slot2.Add(5 * time.Second))
+	if err := loop.Tick(context.Background()); err != nil {
+		t.Fatalf("second fire Tick: %v", err)
+	}
+
+	stickyCreatesAfter := 0
+	for _, c := range fake.createCalls {
+		if c.JobID == "sticky-job" {
+			stickyCreatesAfter++
+		}
+	}
+	if stickyCreatesBefore != 1 || stickyCreatesAfter != 1 {
+		t.Fatalf("sticky CreateSession count = %d->%d, want 1", stickyCreatesBefore, stickyCreatesAfter)
+	}
+	if len(fake.startCalls) != 1 {
+		t.Fatalf("StartTurn calls = %d, want 1", len(fake.startCalls))
+	}
+	sc := fake.startCalls[0]
+	if sc.Ref != js.TargetSession || sc.ExpectedInstanceID != "inst-after-clear" || sc.Input != "check-status-v1" {
+		t.Fatalf("StartTurn = %+v, want Ref=%q ExpectedInstanceID=inst-after-clear Input=check-status-v1", sc, js.TargetSession)
+	}
+	if sc.ClientMutationID != ClientMutationID("sticky-job", slot2, 1) {
+		t.Errorf("StartTurn ClientMutationID = %q, want %q", sc.ClientMutationID, ClientMutationID("sticky-job", slot2, 1))
+	}
+
+	freshJS = loadJobState(t, store, "fresh-job")
+	if freshJS.TargetSession != "" {
+		t.Errorf("fresh target_session after second fire = %q, want empty", freshJS.TargetSession)
+	}
+	if freshJS.ActiveRun == nil || freshJS.ActiveRun.SessionID == firstFreshSession {
+		t.Fatalf("fresh second fire active_run = %+v, want new session != %q", freshJS.ActiveRun, firstFreshSession)
+	}
+}
+
+func TestTick_CreateSendsInputAsTurn1(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	store := NewStore(filepath.Join(dir, "state.json"))
+	anchor := time.Date(2026, 12, 7, 7, 0, 0, 0, time.UTC)
+	slot := time.Date(2026, 12, 7, 8, 0, 0, 0, time.UTC)
+
+	writeJobFile(t, dir, "turn1", `
+cron = "0 8 * * *"
+timezone = "UTC"
+session = "sticky"
+model = "anthropic/claude-sonnet-4.5"
+effort = "high"
+cwd = "/srv/work"
+sandbox = "read-only"
+prompt = "payload-sentinel-turn-1"
+created_at = "2026-12-07T07:00:00Z"
+`, anchor)
+
+	fake := newFakeAdapter(slot.Add(time.Second))
+	loop := NewLoop(dir, store, fake)
+	if err := loop.Tick(context.Background()); err != nil {
+		t.Fatalf("Tick: %v", err)
+	}
+
+	if len(fake.createCalls) != 1 {
+		t.Fatalf("CreateSession calls = %d, want 1", len(fake.createCalls))
+	}
+	if len(fake.startCalls) != 0 {
+		t.Fatalf("StartTurn calls = %d, want 0 (create already sends Input as turn 1)", len(fake.startCalls))
+	}
+	in := fake.createCalls[0]
+	if in.Input != "payload-sentinel-turn-1" || !in.NonInteractive || in.Sandbox != "read-only" || in.Effort != "high" || in.CWD != "/srv/work" {
+		t.Fatalf("LaunchInput = %+v, unexpected fields", in)
+	}
+	js := loadJobState(t, store, "turn1")
+	if js.ActiveRun == nil || js.ActiveRun.Status != StatusRunning || js.ActiveRun.TurnID == "" {
+		t.Fatalf("active_run = %+v, want running with turn_id", js.ActiveRun)
+	}
+}
+
+func TestTick_OverlapRecordsSkipped(t *testing.T) {
+	t.Parallel()
+
+	// Pinning case: a "* * * * *" job with a 45-minute run must settle its run
+	// on tick step 1 (never starved by step 3's due slots) and record all 45
+	// overlapping minute slots as skipped with overlap_skip.
+	dir := t.TempDir()
+	store := NewStore(filepath.Join(dir, "state.json"))
+	start := time.Date(2026, 12, 7, 8, 0, 0, 0, time.UTC)
+
+	writeJobFile(t, dir, "every-min", `
+cron = "* * * * *"
+timezone = "UTC"
+session = "sticky"
+model = "anthropic/claude-sonnet-4.5"
+cwd = "/srv/repo"
+prompt = "minute-job"
+max_run = "50m"
+keep_runs = 60
+created_at = "2026-12-07T07:59:00Z"
+`, start.Add(-time.Minute))
+
+	fake := newFakeAdapter(start)
+	loop := NewLoop(dir, store, fake)
+
+	// Minute 0: claims and starts the long run.
+	if err := loop.Tick(context.Background()); err != nil {
+		t.Fatalf("tick 0: %v", err)
+	}
+	js := loadJobState(t, store, "every-min")
+	if js.ActiveRun == nil || js.ActiveRun.Status != StatusRunning {
+		t.Fatalf("tick 0 active_run = %+v, want running", js.ActiveRun)
+	}
+	origRunID := js.ActiveRun.RunID
+	targetRef := js.TargetSession
+	turnID := js.ActiveRun.TurnID
+
+	// Minutes 1..45: turn is still running; each tick polls (step 1) and then
+	// records the due minute slot as skipped: overlap_skip (step 3).
+	for m := 1; m <= 45; m++ {
+		fake.setNow(start.Add(time.Duration(m) * time.Minute))
+		if err := loop.Tick(context.Background()); err != nil {
+			t.Fatalf("tick %d: %v", m, err)
+		}
+	}
+
+	js = loadJobState(t, store, "every-min")
+	if js.ActiveRun == nil || js.ActiveRun.RunID != origRunID {
+		t.Fatalf("active_run after 45m = %+v, want %q still running", js.ActiveRun, origRunID)
+	}
+	if !js.LastSlot.Equal(start.Add(45 * time.Minute)) {
+		t.Fatalf("last_slot = %v, want %v", js.LastSlot, start.Add(45*time.Minute))
+	}
+	if len(js.Runs) != 45 {
+		t.Fatalf("len(Runs) = %d, want 45 skipped records", len(js.Runs))
+	}
+	for i, r := range js.Runs {
+		if r.Status != StatusSkipped || r.Reason != ReasonOverlapSkip {
+			t.Fatalf("Runs[%d] = (%q, %q), want (%q, %q)", i, r.Status, r.Reason, StatusSkipped, ReasonOverlapSkip)
+		}
+	}
+
+	// Minute 46: the long run finishes while slot 46 is ALSO due! Step 1 settles
+	// the long run as succeeded BEFORE step 3 evaluates slot 46, so slot 46 claims
+	// and starts a new turn rather than being starved.
+	fake.setTurn(targetRef, turnID, RunStatus{Status: appwire.TurnStatusCompleted})
+	fake.setNow(start.Add(46 * time.Minute))
+	if err := loop.Tick(context.Background()); err != nil {
+		t.Fatalf("tick 46: %v", err)
+	}
+
+	js = loadJobState(t, store, "every-min")
+	if js.ActiveRun == nil || js.ActiveRun.RunID == origRunID || js.ActiveRun.Status != StatusRunning {
+		t.Fatalf("tick 46 active_run = %+v, want new running run for minute 46", js.ActiveRun)
+	}
+	if len(js.Runs) != 46 || js.Runs[0].RunID != origRunID || js.Runs[0].Status != StatusSucceeded {
+		t.Fatalf("tick 46 Runs[0] = %+v (len %d), want settled %q succeeded", js.Runs[0], len(js.Runs), origRunID)
+	}
+}
+
+func TestTick_MissedOutsideGrace(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	store := NewStore(filepath.Join(dir, "state.json"))
+	anchor := time.Date(2026, 12, 7, 7, 0, 0, 0, time.UTC)
+
+	writeJobFile(t, dir, "short-grace", `
+cron = "0 8 * * *"
+timezone = "UTC"
+session = "sticky"
+model = "anthropic/claude-sonnet-4.5"
+cwd = "/srv/repo"
+prompt = "run"
+grace = "1m"
+created_at = "2026-12-07T07:00:00Z"
+`, anchor)
+
+	// 90 seconds after 08:00 exceeds grace=1m -> missed, last_slot advances, no launch.
+	slot := time.Date(2026, 12, 7, 8, 0, 0, 0, time.UTC)
+	fake := newFakeAdapter(slot.Add(90 * time.Second))
+	loop := NewLoop(dir, store, fake)
+
+	if err := loop.Tick(context.Background()); err != nil {
+		t.Fatalf("Tick: %v", err)
+	}
+
+	if len(fake.createCalls) != 0 || len(fake.startCalls) != 0 {
+		t.Fatalf("dispatched create=%d start=%d, want 0", len(fake.createCalls), len(fake.startCalls))
+	}
+	js := loadJobState(t, store, "short-grace")
+	if !js.LastSlot.Equal(slot) {
+		t.Errorf("last_slot = %v, want %v", js.LastSlot, slot)
+	}
+	if js.ActiveRun != nil {
+		t.Errorf("active_run = %+v, want nil", js.ActiveRun)
+	}
+	if len(js.Runs) != 1 || js.Runs[0].Status != StatusMissed || js.Runs[0].Reason != ReasonGraceExpired {
+		t.Fatalf("Runs = %+v, want 1 missed (grace_expired)", js.Runs)
+	}
+
+	// Next day at 08:00:05 (5s <= 1m grace) fires as a normal catch-up.
+	nextSlot := slot.Add(24 * time.Hour)
+	fake.setNow(nextSlot.Add(5 * time.Second))
+	if err := loop.Tick(context.Background()); err != nil {
+		t.Fatalf("next day Tick: %v", err)
+	}
+	js = loadJobState(t, store, "short-grace")
+	if js.ActiveRun == nil || js.ActiveRun.Status != StatusRunning || !js.ActiveRun.Slot.Equal(nextSlot) {
+		t.Fatalf("next day active_run = %+v, want running at %v", js.ActiveRun, nextSlot)
+	}
+}
+
+func TestTick_CatchUpInsideGrace_CollapsedCount(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	store := NewStore(filepath.Join(dir, "state.json"))
+	anchor := time.Date(2026, 12, 4, 9, 0, 0, 0, time.UTC)
+
+	writeJobFile(t, dir, "daily", `
+cron = "0 8 * * *"
+timezone = "UTC"
+session = "sticky"
+model = "anthropic/claude-sonnet-4.5"
+cwd = "/srv/repo"
+prompt = "daily-check"
+grace = "6h"
+created_at = "2026-12-04T09:00:00Z"
+`, anchor)
+
+	// Three daily slots in (Dec 4 09:00, Dec 7 09:00]: Dec 5 08:00, Dec 6 08:00, Dec 7 08:00.
+	// Dec 7 08:00 is 1h old (within 6h grace) -> one run with collapsed_count = 2.
+	latestSlot := time.Date(2026, 12, 7, 8, 0, 0, 0, time.UTC)
+	fake := newFakeAdapter(latestSlot.Add(time.Hour))
+	loop := NewLoop(dir, store, fake)
+
+	if err := loop.Tick(context.Background()); err != nil {
+		t.Fatalf("Tick: %v", err)
+	}
+	if len(fake.createCalls) != 1 {
+		t.Fatalf("CreateSession calls = %d, want 1", len(fake.createCalls))
+	}
+	js := loadJobState(t, store, "daily")
+	if js.ActiveRun == nil || !js.ActiveRun.Slot.Equal(latestSlot) || js.ActiveRun.CollapsedCount != 2 {
+		t.Fatalf("active_run = %+v, want slot=%v collapsed_count=2", js.ActiveRun, latestSlot)
+	}
+
+	// Settle, then jump clock backward by 1h: already-handled slot must never re-fire.
+	fake.setTurn(js.TargetSession, js.ActiveRun.TurnID, RunStatus{Status: appwire.TurnStatusCompleted})
+	fake.setNow(latestSlot.Add(2 * time.Hour))
+	if err := loop.Tick(context.Background()); err != nil {
+		t.Fatalf("settle Tick: %v", err)
+	}
+	fake.setNow(latestSlot.Add(time.Hour))
+	if err := loop.Tick(context.Background()); err != nil {
+		t.Fatalf("backward jump Tick: %v", err)
+	}
+	if len(fake.startCalls) != 0 {
+		t.Fatalf("backward clock jump started %d turns, want 0", len(fake.startCalls))
+	}
+}
+
+func TestTick_PendingThenRunning(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	store := NewStore(filepath.Join(dir, "state.json"))
+	anchor := time.Date(2026, 12, 7, 7, 0, 0, 0, time.UTC)
+	slot1 := time.Date(2026, 12, 7, 8, 0, 0, 0, time.UTC)
+	slot2 := time.Date(2026, 12, 7, 9, 0, 0, 0, time.UTC)
+
+	writeJobFile(t, dir, "sticky-busy", `
+cron = "0 * * * *"
+timezone = "UTC"
+session = "sticky"
+model = "anthropic/claude-sonnet-4.5"
+cwd = "/srv/repo"
+prompt = "hourly"
+grace = "6h"
+created_at = "2026-12-07T07:00:00Z"
+`, anchor)
+
+	if err := store.Save(State{
+		Version: StateVersion,
+		Jobs: map[string]*JobState{
+			"sticky-busy": {
+				LastSlot:      anchor,
+				TargetSession: "local:sess-existing",
+			},
+		},
+	}); err != nil {
+		t.Fatalf("seed state: %v", err)
+	}
+
+	fake := newFakeAdapter(slot1.Add(10 * time.Second))
+	fake.addTarget("local:sess-existing", "inst-1", true) // user mid-turn
+
+	loop := NewLoop(dir, store, fake)
+	if err := loop.Tick(context.Background()); err != nil {
+		t.Fatalf("tick 1: %v", err)
+	}
+
+	js := loadJobState(t, store, "sticky-busy")
+	if !js.LastSlot.Equal(slot1) {
+		t.Fatalf("last_slot = %v, want %v", js.LastSlot, slot1)
+	}
+	if js.ActiveRun == nil || js.ActiveRun.Status != StatusPending || !js.ActiveRun.Slot.Equal(slot1) {
+		t.Fatalf("active_run = %+v, want pending for %v", js.ActiveRun, slot1)
+	}
+	if len(fake.startCalls) != 0 {
+		t.Fatalf("StartTurn calls while busy = %d, want 0", len(fake.startCalls))
+	}
+
+	// While still pending at slot2, slot2 is recorded skipped: overlap_skip and
+	// last_slot advances to slot2 while the pending run for slot1 remains active.
+	fake.setNow(slot2.Add(5 * time.Second))
+	if err := loop.Tick(context.Background()); err != nil {
+		t.Fatalf("tick 2: %v", err)
+	}
+	js = loadJobState(t, store, "sticky-busy")
+	if !js.LastSlot.Equal(slot2) {
+		t.Fatalf("last_slot after overlap = %v, want %v", js.LastSlot, slot2)
+	}
+	if js.ActiveRun == nil || js.ActiveRun.Status != StatusPending || !js.ActiveRun.Slot.Equal(slot1) {
+		t.Fatalf("active_run after overlap = %+v, want pending for %v", js.ActiveRun, slot1)
+	}
+	if len(js.Runs) != 1 || js.Runs[0].Status != StatusSkipped || js.Runs[0].Reason != ReasonOverlapSkip {
+		t.Fatalf("Runs = %+v, want 1 skipped (overlap_skip)", js.Runs)
+	}
+
+	// Target becomes free within grace -> step 2 retries pending and transitions to running.
+	fake.setBusy("local:sess-existing", false)
+	fake.setNow(slot2.Add(time.Minute))
+	if err := loop.Tick(context.Background()); err != nil {
+		t.Fatalf("tick 3: %v", err)
+	}
+	js = loadJobState(t, store, "sticky-busy")
+	if js.ActiveRun == nil || js.ActiveRun.Status != StatusRunning || js.ActiveRun.TurnID == "" {
+		t.Fatalf("active_run after target free = %+v, want running", js.ActiveRun)
+	}
+	if len(fake.startCalls) != 1 {
+		t.Fatalf("StartTurn calls = %d, want 1", len(fake.startCalls))
+	}
+}
+
+func TestTick_PendingQuestionNotAnswered(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	store := NewStore(filepath.Join(dir, "state.json"))
+	anchor := time.Date(2026, 12, 7, 7, 0, 0, 0, time.UTC)
+	slot := time.Date(2026, 12, 7, 8, 0, 0, 0, time.UTC)
+
+	writeJobFile(t, dir, "ask-guard", `
+cron = "0 8 * * *"
+timezone = "UTC"
+session = "local:user-session"
+prompt = "scheduled-prompt-must-not-answer-ask"
+created_at = "2026-12-07T07:00:00Z"
+`, anchor)
+
+	fake := newFakeAdapter(slot.Add(time.Second))
+	// Adapter sets Target.Busy = true when resting on a pending question,
+	// awaiting answer, or live escalation.
+	fake.addTarget("local:user-session", "inst-q", true)
+
+	loop := NewLoop(dir, store, fake)
+	if err := loop.Tick(context.Background()); err != nil {
+		t.Fatalf("Tick 1: %v", err)
+	}
+	fake.advance(time.Minute)
+	if err := loop.Tick(context.Background()); err != nil {
+		t.Fatalf("Tick 2: %v", err)
+	}
+
+	if len(fake.startCalls) != 0 {
+		t.Fatalf("StartTurn called %d times while target busy with pending question, want 0", len(fake.startCalls))
+	}
+	js := loadJobState(t, store, "ask-guard")
+	if js.ActiveRun == nil || js.ActiveRun.Status != StatusPending {
+		t.Fatalf("active_run = %+v, want pending", js.ActiveRun)
+	}
+}
+
+func TestTick_BusyExpiresToMissed(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	store := NewStore(filepath.Join(dir, "state.json"))
+	anchor := time.Date(2026, 12, 7, 7, 0, 0, 0, time.UTC)
+	slot := time.Date(2026, 12, 7, 8, 0, 0, 0, time.UTC)
+
+	writeJobFile(t, dir, "busy-expire", `
+cron = "0 8 * * *"
+timezone = "UTC"
+session = "local:user-session"
+prompt = "daily"
+grace = "10m"
+created_at = "2026-12-07T07:00:00Z"
+`, anchor)
+
+	fake := newFakeAdapter(slot.Add(time.Second))
+	fake.addTarget("local:user-session", "inst-1", true)
+
+	loop := NewLoop(dir, store, fake)
+	if err := loop.Tick(context.Background()); err != nil {
+		t.Fatalf("Tick 1: %v", err)
+	}
+	js := loadJobState(t, store, "busy-expire")
+	if js.ActiveRun == nil || js.ActiveRun.Status != StatusPending {
+		t.Fatalf("after tick 1 active_run = %+v, want pending", js.ActiveRun)
+	}
+
+	// Advance past the 10m grace bound while target remains busy.
+	fake.setNow(slot.Add(10*time.Minute + time.Second))
+	if err := loop.Tick(context.Background()); err != nil {
+		t.Fatalf("Tick 2: %v", err)
+	}
+
+	js = loadJobState(t, store, "busy-expire")
+	if js.ActiveRun != nil {
+		t.Fatalf("active_run after grace expiry = %+v, want nil", js.ActiveRun)
+	}
+	if !js.LastSlot.Equal(slot) {
+		t.Errorf("last_slot = %v, want %v", js.LastSlot, slot)
+	}
+	if len(js.Runs) != 1 || js.Runs[0].Status != StatusMissed || js.Runs[0].Reason != ReasonTargetBusy {
+		t.Fatalf("Runs = %+v, want 1 missed (target_busy)", js.Runs)
+	}
+	if len(fake.startCalls) != 0 {
+		t.Fatalf("StartTurn calls = %d, want 0", len(fake.startCalls))
+	}
+}
+
+func TestTick_AttemptIncrementsOnDefinitiveRejection(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	store := NewStore(filepath.Join(dir, "state.json"))
+	anchor := time.Date(2026, 12, 7, 7, 0, 0, 0, time.UTC)
+	slot := time.Date(2026, 12, 7, 8, 0, 0, 0, time.UTC)
+
+	writeJobFile(t, dir, "retry-id", `
+cron = "0 8 * * *"
+timezone = "UTC"
+session = "local:target-1"
+prompt = "run-once"
+grace = "1h"
+created_at = "2026-12-07T07:00:00Z"
+`, anchor)
+
+	fake := newFakeAdapter(slot.Add(time.Second))
+	fake.addTarget("local:target-1", "inst-1", false)
+
+	// Script StartTurn responses:
+	// 1. Definitive rejection ErrTargetBusy -> attempt advances 1 -> 2.
+	// 2. Uncertain transport error -> attempt stays 2, same ClientMutationID.
+	// 3. Definitive rejection ErrMutationRejected -> attempt advances 2 -> 3.
+	// 4. Success -> running on attempt 3.
+	transportErr := errors.New("connection reset by peer")
+	callNum := 0
+	fake.onStart = func(in TurnInput) (TurnResult, error, bool) {
+		callNum++
+		switch callNum {
+		case 1:
+			return TurnResult{}, ErrTargetBusy, true
+		case 2:
+			return TurnResult{}, transportErr, true
+		case 3:
+			return TurnResult{}, ErrMutationRejected, true
+		default:
+			return TurnResult{}, nil, false
+		}
+	}
+
+	loop := NewLoop(dir, store, fake)
+
+	// Tick 1: claims with attempt=1, hits ErrTargetBusy -> pending, attempt=2.
+	if err := loop.Tick(context.Background()); err != nil {
+		t.Fatalf("tick 1: %v", err)
+	}
+	js := loadJobState(t, store, "retry-id")
+	if js.ActiveRun == nil || js.ActiveRun.Status != StatusPending || js.ActiveRun.Attempt != 2 {
+		t.Fatalf("after ErrTargetBusy: active_run = %+v, want pending attempt=2", js.ActiveRun)
+	}
+
+	// Tick 2: retries with attempt=2, hits uncertain transport error -> attempt stays 2.
+	fake.advance(time.Minute)
+	if err := loop.Tick(context.Background()); err != nil {
+		t.Fatalf("tick 2: %v", err)
+	}
+	js = loadJobState(t, store, "retry-id")
+	if js.ActiveRun == nil || js.ActiveRun.Attempt != 2 {
+		t.Fatalf("after transport error: active_run = %+v, want attempt=2 unchanged", js.ActiveRun)
+	}
+
+	// Tick 3: replays EXACT same attempt=2 mutation id, hits ErrMutationRejected -> attempt=3.
+	fake.advance(time.Minute)
+	if err := loop.Tick(context.Background()); err != nil {
+		t.Fatalf("tick 3: %v", err)
+	}
+	js = loadJobState(t, store, "retry-id")
+	if js.ActiveRun == nil || js.ActiveRun.Attempt != 3 {
+		t.Fatalf("after ErrMutationRejected: active_run = %+v, want attempt=3", js.ActiveRun)
+	}
+
+	// Tick 4: succeeds with attempt=3.
+	fake.advance(time.Minute)
+	if err := loop.Tick(context.Background()); err != nil {
+		t.Fatalf("tick 4: %v", err)
+	}
+	js = loadJobState(t, store, "retry-id")
+	if js.ActiveRun == nil || js.ActiveRun.Status != StatusRunning || js.ActiveRun.Attempt != 3 {
+		t.Fatalf("after success: active_run = %+v, want running attempt=3", js.ActiveRun)
+	}
+
+	if len(fake.startCalls) != 4 {
+		t.Fatalf("StartTurn calls = %d, want 4", len(fake.startCalls))
+	}
+	wantID1 := ClientMutationID("retry-id", slot, 1)
+	wantID2 := ClientMutationID("retry-id", slot, 2)
+	wantID3 := ClientMutationID("retry-id", slot, 3)
+	if fake.startCalls[0].ClientMutationID != wantID1 {
+		t.Errorf("call 0 mutationID = %q, want %q", fake.startCalls[0].ClientMutationID, wantID1)
+	}
+	if fake.startCalls[1].ClientMutationID != wantID2 {
+		t.Errorf("call 1 mutationID = %q, want %q", fake.startCalls[1].ClientMutationID, wantID2)
+	}
+	if fake.startCalls[2].ClientMutationID != wantID2 {
+		t.Errorf("call 2 mutationID = %q, want same %q after uncertain error", fake.startCalls[2].ClientMutationID, wantID2)
+	}
+	if fake.startCalls[3].ClientMutationID != wantID3 {
+		t.Errorf("call 3 mutationID = %q, want %q", fake.startCalls[3].ClientMutationID, wantID3)
+	}
+	if wantID1 == wantID2 || wantID2 == wantID3 {
+		t.Fatalf("mutation IDs did not change across attempts: %q %q %q", wantID1, wantID2, wantID3)
+	}
+}
+
+func TestTick_MaxRunInterrupts(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	store := NewStore(filepath.Join(dir, "state.json"))
+	anchor := time.Date(2026, 12, 7, 7, 0, 0, 0, time.UTC)
+	slot := time.Date(2026, 12, 7, 8, 0, 0, 0, time.UTC)
+
+	writeJobFile(t, dir, "bounded", `
+cron = "0 8 * * *"
+timezone = "UTC"
+session = "sticky"
+model = "anthropic/claude-sonnet-4.5"
+cwd = "/srv/repo"
+prompt = "long-work"
+max_run = "10m"
+created_at = "2026-12-07T07:00:00Z"
+`, anchor)
+
+	// Run is accepted at 08:00:30 (not 08:00:00); max_run is measured from acceptance.
+	acceptedAt := slot.Add(30 * time.Second)
+	fake := newFakeAdapter(acceptedAt)
+	loop := NewLoop(dir, store, fake)
+
+	if err := loop.Tick(context.Background()); err != nil {
+		t.Fatalf("start Tick: %v", err)
+	}
+	js := loadJobState(t, store, "bounded")
+	wantInstance := js.ActiveRun.InstanceID
+	wantRef := js.TargetSession
+
+	// At 08:10:00 (9m30s since acceptance, even though 10m since slot): still running!
+	fake.setNow(slot.Add(10 * time.Minute))
+	if err := loop.Tick(context.Background()); err != nil {
+		t.Fatalf("before max_run Tick: %v", err)
+	}
+	if len(fake.interruptCalls) != 0 {
+		t.Fatalf("interrupted before max_run from acceptance: calls=%+v", fake.interruptCalls)
+	}
+
+	// At 08:10:30 (10m since acceptance): Interrupt called, run recorded interrupted, fail_streak=1.
+	fake.setNow(acceptedAt.Add(10 * time.Minute))
+	if err := loop.Tick(context.Background()); err != nil {
+		t.Fatalf("at max_run Tick: %v", err)
+	}
+	if len(fake.interruptCalls) != 1 {
+		t.Fatalf("Interrupt calls = %d, want 1", len(fake.interruptCalls))
+	}
+	ic := fake.interruptCalls[0]
+	if ic.ref != wantRef || ic.instanceID != wantInstance || ic.mutationID == "" {
+		t.Fatalf("Interrupt call = %+v, want ref=%q instanceID=%q non-empty mutationID", ic, wantRef, wantInstance)
+	}
+
+	js = loadJobState(t, store, "bounded")
+	if js.ActiveRun != nil {
+		t.Fatalf("active_run after max_run = %+v, want nil", js.ActiveRun)
+	}
+	if js.FailStreak != 1 {
+		t.Errorf("fail_streak = %d, want 1", js.FailStreak)
+	}
+	if len(js.Runs) != 1 || js.Runs[0].Status != StatusInterrupted {
+		t.Fatalf("Runs = %+v, want 1 interrupted", js.Runs)
+	}
+}
+
+func TestTick_TurnStatusInterruptedMapsToInterrupted(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	store := NewStore(filepath.Join(dir, "state.json"))
+	anchor := time.Date(2026, 12, 7, 7, 0, 0, 0, time.UTC)
+	slot := time.Date(2026, 12, 7, 8, 0, 0, 0, time.UTC)
+
+	writeJobFile(t, dir, "user-stop", `
+cron = "0 8 * * *"
+timezone = "UTC"
+session = "sticky"
+model = "anthropic/claude-sonnet-4.5"
+cwd = "/srv/repo"
+prompt = "work"
+created_at = "2026-12-07T07:00:00Z"
+`, anchor)
+
+	fake := newFakeAdapter(slot.Add(time.Second))
+	loop := NewLoop(dir, store, fake)
+
+	if err := loop.Tick(context.Background()); err != nil {
+		t.Fatalf("start Tick: %v", err)
+	}
+	js := loadJobState(t, store, "user-stop")
+	// User presses Stop -> TurnStatusInterrupted.
+	fake.setTurn(js.TargetSession, js.ActiveRun.TurnID, RunStatus{Status: appwire.TurnStatusInterrupted})
+
+	fake.advance(30 * time.Second)
+	if err := loop.Tick(context.Background()); err != nil {
+		t.Fatalf("poll Tick: %v", err)
+	}
+
+	js = loadJobState(t, store, "user-stop")
+	if js.ActiveRun != nil {
+		t.Fatalf("active_run = %+v, want nil", js.ActiveRun)
+	}
+	if js.FailStreak != 1 {
+		t.Errorf("fail_streak = %d, want 1", js.FailStreak)
+	}
+	if len(js.Runs) != 1 || js.Runs[0].Status != StatusInterrupted {
+		t.Fatalf("Runs = %+v, want status=%q (not failed)", js.Runs, StatusInterrupted)
+	}
+}
+
+func TestTick_StickyTargetDeletedRecreates(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	store := NewStore(filepath.Join(dir, "state.json"))
+	anchor := time.Date(2026, 12, 7, 7, 0, 0, 0, time.UTC)
+	slot := time.Date(2026, 12, 7, 8, 0, 0, 0, time.UTC)
+
+	writeJobFile(t, dir, "sticky-recreate", `
+cron = "0 8 * * *"
+timezone = "UTC"
+session = "sticky"
+model = "anthropic/claude-sonnet-4.5"
+cwd = "/srv/repo"
+prompt = "recreate-me"
+created_at = "2026-12-07T07:00:00Z"
+`, anchor)
+
+	if err := store.Save(State{
+		Version: StateVersion,
+		Jobs: map[string]*JobState{
+			"sticky-recreate": {
+				LastSlot:      anchor,
+				TargetSession: "local:deleted-session",
+			},
+		},
+	}); err != nil {
+		t.Fatalf("seed state: %v", err)
+	}
+
+	fake := newFakeAdapter(slot.Add(time.Second))
+	// "local:deleted-session" is absent from fake.targets -> Exists: false.
+	loop := NewLoop(dir, store, fake)
+
+	if err := loop.Tick(context.Background()); err != nil {
+		t.Fatalf("Tick: %v", err)
+	}
+
+	if len(fake.createCalls) != 1 {
+		t.Fatalf("CreateSession calls = %d, want 1", len(fake.createCalls))
+	}
+	if len(fake.startCalls) != 0 {
+		t.Fatalf("StartTurn calls = %d, want 0", len(fake.startCalls))
+	}
+	js := loadJobState(t, store, "sticky-recreate")
+	if js.TargetSession == "" || js.TargetSession == "local:deleted-session" {
+		t.Fatalf("target_session = %q, want newly created ref", js.TargetSession)
+	}
+	if js.ActiveRun == nil || js.ActiveRun.Status != StatusRunning || !js.ActiveRun.TargetRecreated {
+		t.Fatalf("active_run = %+v, want running with target_recreated=true", js.ActiveRun)
+	}
+}
+
+func TestTick_ExplicitRefMissingFails(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	store := NewStore(filepath.Join(dir, "state.json"))
+	anchor := time.Date(2026, 12, 7, 7, 0, 0, 0, time.UTC)
+	slot := time.Date(2026, 12, 7, 8, 0, 0, 0, time.UTC)
+
+	writeJobFile(t, dir, "explicit-gone", `
+cron = "0 8 * * *"
+timezone = "UTC"
+session = "local:missing-ref"
+prompt = "hello"
+created_at = "2026-12-07T07:00:00Z"
+`, anchor)
+
+	fake := newFakeAdapter(slot.Add(time.Second))
+	loop := NewLoop(dir, store, fake)
+
+	if err := loop.Tick(context.Background()); err != nil {
+		t.Fatalf("Tick: %v", err)
+	}
+
+	if len(fake.createCalls) != 0 || len(fake.startCalls) != 0 {
+		t.Fatalf("create=%d start=%d, want 0", len(fake.createCalls), len(fake.startCalls))
+	}
+	js := loadJobState(t, store, "explicit-gone")
+	if js.ActiveRun != nil {
+		t.Fatalf("active_run = %+v, want nil", js.ActiveRun)
+	}
+	if js.FailStreak != 1 {
+		t.Errorf("fail_streak = %d, want 1", js.FailStreak)
+	}
+	if len(js.Runs) != 1 || js.Runs[0].Status != StatusFailed || js.Runs[0].Reason != ReasonTargetMissing {
+		t.Fatalf("Runs = %+v, want 1 failed (target_missing)", js.Runs)
+	}
+}
+
+func TestReconcile_ClaimedNoSessionAdoptsLookupCreated(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	store := NewStore(filepath.Join(dir, "state.json"))
+	slot1 := time.Date(2026, 12, 7, 8, 0, 0, 0, time.UTC)
+	slot2 := time.Date(2026, 12, 7, 9, 0, 0, 0, time.UTC)
+
+	writeJobFile(t, dir, "adopt-job", `
+cron = "0 * * * *"
+timezone = "UTC"
+session = "sticky"
+model = "anthropic/claude-sonnet-4.5"
+cwd = "/srv/repo"
+prompt = "hourly"
+created_at = "2026-12-07T07:00:00Z"
+`, slot1.Add(-time.Hour))
+
+	writeJobFile(t, dir, "notfound-job", `
+cron = "0 * * * *"
+timezone = "UTC"
+session = "sticky"
+model = "anthropic/claude-sonnet-4.5"
+cwd = "/srv/repo"
+prompt = "hourly"
+created_at = "2026-12-07T07:00:00Z"
+`, slot1.Add(-time.Hour))
+
+	if err := store.Save(State{
+		Version: StateVersion,
+		Jobs: map[string]*JobState{
+			"adopt-job": {
+				LastSlot: slot1,
+				ActiveRun: &Run{
+					RunID:   "run_adopt1",
+					Slot:    slot1,
+					Status:  StatusClaimed,
+					Attempt: 1,
+				},
+			},
+			"notfound-job": {
+				LastSlot: slot1,
+				ActiveRun: &Run{
+					RunID:   "run_nf1",
+					Slot:    slot1,
+					Status:  StatusClaimed,
+					Attempt: 1,
+				},
+			},
+		},
+	}); err != nil {
+		t.Fatalf("seed state: %v", err)
+	}
+
+	fake := newFakeAdapter(slot1.Add(30 * time.Second))
+	adoptedMutID := ClientMutationID("adopt-job", slot1, 1)
+	fake.created[adoptedMutID] = Created{
+		Ref:        "local:sess-adopted",
+		SessionID:  "sess-adopted",
+		InstanceID: "inst-adopted",
+		TurnID:     "turn-adopted",
+	}
+	fake.addTarget("local:sess-adopted", "inst-adopted", false)
+
+	loop := NewLoop(dir, store, fake)
+	if err := loop.Reconcile(context.Background()); err != nil {
+		t.Fatalf("Reconcile: %v", err)
+	}
+
+	// Adopted job: target_session set, run marked interrupted + 1 streak, no retry.
+	adopted := loadJobState(t, store, "adopt-job")
+	if adopted.TargetSession != "local:sess-adopted" {
+		t.Fatalf("adopt-job target_session = %q, want local:sess-adopted", adopted.TargetSession)
+	}
+	if adopted.ActiveRun != nil || adopted.FailStreak != 1 {
+		t.Fatalf("adopt-job active=%+v streak=%d, want nil / 1", adopted.ActiveRun, adopted.FailStreak)
+	}
+	if len(adopted.Runs) != 1 || adopted.Runs[0].Status != StatusInterrupted {
+		t.Fatalf("adopt-job runs = %+v, want 1 interrupted", adopted.Runs)
+	}
+
+	// Not-found job: target_session stays empty, run marked interrupted + 1 streak.
+	nf := loadJobState(t, store, "notfound-job")
+	if nf.TargetSession != "" || nf.ActiveRun != nil || nf.FailStreak != 1 {
+		t.Fatalf("notfound-job = %+v, want empty target, nil active, streak=1", nf)
+	}
+	if len(nf.Runs) != 1 || nf.Runs[0].Status != StatusInterrupted {
+		t.Fatalf("notfound-job runs = %+v, want 1 interrupted", nf.Runs)
+	}
+	if len(fake.createCalls) != 0 || len(fake.startCalls) != 0 {
+		t.Fatalf("Reconcile retried create=%d start=%d, want 0", len(fake.createCalls), len(fake.startCalls))
+	}
+
+	// Next fire on adopt-job at slot2 reuses adopted target_session via StartTurn,
+	// never calling CreateSession for adopt-job.
+	fake.setNow(slot2.Add(5 * time.Second))
+	if err := loop.Tick(context.Background()); err != nil {
+		t.Fatalf("next Tick: %v", err)
+	}
+	for _, c := range fake.createCalls {
+		if c.JobID == "adopt-job" {
+			t.Fatalf("adopt-job called CreateSession instead of reusing adopted target_session")
+		}
+	}
+	if len(fake.startCalls) != 1 || fake.startCalls[0].Ref != "local:sess-adopted" {
+		t.Fatalf("startCalls = %+v, want 1 StartTurn on local:sess-adopted", fake.startCalls)
+	}
+}
+
+func TestReconcile_DeadDaemonReadsSavedHistory(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	store := NewStore(filepath.Join(dir, "state.json"))
+	slot := time.Date(2026, 12, 7, 8, 0, 0, 0, time.UTC)
+
+	jobBody := `
+cron = "0 8 * * *"
+timezone = "UTC"
+session = "sticky"
+model = "anthropic/claude-sonnet-4.5"
+cwd = "/srv/repo"
+prompt = "work"
+created_at = "2026-12-07T07:00:00Z"
+`
+	for _, id := range []string{"saved-done", "dead-midturn", "deleted-running", "deleted-pending", "live-pending"} {
+		writeJobFile(t, dir, id, jobBody, slot.Add(-time.Hour))
+	}
+
+	if err := store.Save(State{
+		Version: StateVersion,
+		Jobs: map[string]*JobState{
+			"saved-done": {
+				LastSlot:      slot,
+				FailStreak:    2,
+				TargetSession: "local:sess-done",
+				ActiveRun: &Run{
+					RunID:      "run_done",
+					Slot:       slot,
+					Status:     StatusRunning,
+					SessionID:  "sess-done",
+					InstanceID: "inst-done",
+					TurnID:     "turn-done",
+					StartedAt:  slot.Add(time.Second),
+				},
+			},
+			"dead-midturn": {
+				LastSlot:      slot,
+				TargetSession: "local:sess-dead",
+				ActiveRun: &Run{
+					RunID:      "run_dead",
+					Slot:       slot,
+					Status:     StatusRunning,
+					SessionID:  "sess-dead",
+					InstanceID: "inst-dead",
+					TurnID:     "turn-dead",
+					StartedAt:  slot.Add(time.Second),
+				},
+			},
+			"deleted-running": {
+				LastSlot:      slot,
+				TargetSession: "local:sess-gone-run",
+				ActiveRun: &Run{
+					RunID:      "run_gone_r",
+					Slot:       slot,
+					Status:     StatusRunning,
+					SessionID:  "sess-gone-run",
+					InstanceID: "inst-gone",
+					TurnID:     "turn-gone",
+					StartedAt:  slot.Add(time.Second),
+				},
+			},
+			"deleted-pending": {
+				LastSlot:      slot,
+				TargetSession: "local:sess-gone-pend",
+				ActiveRun: &Run{
+					RunID:   "run_gone_p",
+					Slot:    slot,
+					Status:  StatusPending,
+					Attempt: 1,
+				},
+			},
+			"live-pending": {
+				LastSlot:      slot,
+				TargetSession: "local:sess-live-pend",
+				ActiveRun: &Run{
+					RunID:   "run_live_p",
+					Slot:    slot,
+					Status:  StatusPending,
+					Attempt: 1,
+				},
+			},
+		},
+	}); err != nil {
+		t.Fatalf("seed state: %v", err)
+	}
+
+	fake := newFakeAdapter(slot.Add(2 * time.Minute))
+	// Dead daemon whose saved history shows turn completed -> succeeded, not interrupted!
+	fake.addTarget("local:sess-done", "inst-done", false)
+	fake.setTurn("local:sess-done", "turn-done", RunStatus{
+		Status:     appwire.TurnStatusCompleted,
+		DaemonDead: true,
+	})
+	// Dead daemon whose saved history shows turn never finished -> interrupted + 1 streak.
+	fake.addTarget("local:sess-dead", "inst-dead", false)
+	fake.setTurn("local:sess-dead", "turn-dead", RunStatus{
+		Status:     appwire.TurnStatusInProgress,
+		DaemonDead: true,
+	})
+	// Live target now free for pending retry -> retried, never polled.
+	fake.addTarget("local:sess-live-pend", "inst-lp", false)
+	// deleted-running and deleted-pending targets are absent (deleted).
+
+	loop := NewLoop(dir, store, fake)
+	if err := loop.Reconcile(context.Background()); err != nil {
+		t.Fatalf("Reconcile: %v", err)
+	}
+
+	// 1. Saved history completed -> succeeded, streak cleared.
+	doneJS := loadJobState(t, store, "saved-done")
+	if doneJS.ActiveRun != nil || doneJS.FailStreak != 0 || len(doneJS.Runs) != 1 || doneJS.Runs[0].Status != StatusSucceeded {
+		t.Fatalf("saved-done = %+v, want succeeded and streak=0", doneJS)
+	}
+
+	// 2. Dead daemon mid-turn -> interrupted + 1 streak.
+	deadJS := loadJobState(t, store, "dead-midturn")
+	if deadJS.ActiveRun != nil || deadJS.FailStreak != 1 || len(deadJS.Runs) != 1 || deadJS.Runs[0].Status != StatusInterrupted {
+		t.Fatalf("dead-midturn = %+v, want interrupted and streak=1", deadJS)
+	}
+
+	// 3. Deleted target with running run -> interrupted immediately.
+	delRunJS := loadJobState(t, store, "deleted-running")
+	if delRunJS.ActiveRun != nil || delRunJS.FailStreak != 1 || len(delRunJS.Runs) != 1 ||
+		delRunJS.Runs[0].Status != StatusInterrupted || delRunJS.Runs[0].Reason != ReasonTargetMissing {
+		t.Fatalf("deleted-running = %+v, want interrupted (target_missing) streak=1", delRunJS)
+	}
+
+	// 4. Deleted target with pending run -> missed immediately, never polled.
+	delPendJS := loadJobState(t, store, "deleted-pending")
+	if delPendJS.ActiveRun != nil || len(delPendJS.Runs) != 1 ||
+		delPendJS.Runs[0].Status != StatusMissed || delPendJS.Runs[0].Reason != ReasonTargetMissing {
+		t.Fatalf("deleted-pending = %+v, want missed (target_missing)", delPendJS)
+	}
+
+	// 5. Pending run with live free target -> retried to running, never polled.
+	livePendJS := loadJobState(t, store, "live-pending")
+	if livePendJS.ActiveRun == nil || livePendJS.ActiveRun.Status != StatusRunning {
+		t.Fatalf("live-pending = %+v, want running after pending retry", livePendJS)
+	}
+	for _, pc := range fake.pollCalls {
+		if pc.ref == "local:sess-gone-pend" || pc.ref == "local:sess-live-pend" {
+			t.Errorf("PollTurn was called for pending run ref %q; pending runs must never be polled", pc.ref)
+		}
+	}
+}
+
+func TestReconcile_NoDoubleFire(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	store := NewStore(filepath.Join(dir, "state.json"))
+	anchor := time.Date(2026, 12, 7, 7, 0, 0, 0, time.UTC)
+	slot := time.Date(2026, 12, 7, 8, 0, 0, 0, time.UTC)
+
+	writeJobFile(t, dir, "once", `
+cron = "0 8 * * *"
+timezone = "UTC"
+session = "sticky"
+model = "anthropic/claude-sonnet-4.5"
+cwd = "/srv/repo"
+prompt = "fire-once"
+created_at = "2026-12-07T07:00:00Z"
+`, anchor)
+
+	fake := newFakeAdapter(slot.Add(5 * time.Second))
+	loop1 := NewLoop(dir, store, fake)
+	if err := loop1.Tick(context.Background()); err != nil {
+		t.Fatalf("initial Tick: %v", err)
+	}
+	js := loadJobState(t, store, "once")
+	fake.setTurn(js.TargetSession, js.ActiveRun.TurnID, RunStatus{Status: appwire.TurnStatusCompleted})
+	fake.advance(10 * time.Second)
+	if err := loop1.Tick(context.Background()); err != nil {
+		t.Fatalf("settle Tick: %v", err)
+	}
+
+	// Hub restarts with a fresh Loop over the same store and directory.
+	loop2 := NewLoop(dir, NewStore(filepath.Join(dir, "state.json")), fake)
+	if err := loop2.Reconcile(context.Background()); err != nil {
+		t.Fatalf("Reconcile after completed run: %v", err)
+	}
+	fake.advance(10 * time.Second)
+	if err := loop2.Tick(context.Background()); err != nil {
+		t.Fatalf("Tick after restart: %v", err)
+	}
+	if len(fake.createCalls) != 1 || len(fake.startCalls) != 0 {
+		t.Fatalf("double fire after restart: create=%d start=%d, want 1 / 0", len(fake.createCalls), len(fake.startCalls))
+	}
+
+	// Also verify restart with a live still-running session reattaches and finishes.
+	slot2 := slot.Add(24 * time.Hour)
+	fake.setNow(slot2.Add(5 * time.Second))
+	if err := loop2.Tick(context.Background()); err != nil {
+		t.Fatalf("slot2 Tick: %v", err)
+	}
+	js = loadJobState(t, store, "once")
+	liveTurnID := js.ActiveRun.TurnID
+
+	loop3 := NewLoop(dir, NewStore(filepath.Join(dir, "state.json")), fake)
+	if err := loop3.Reconcile(context.Background()); err != nil {
+		t.Fatalf("Reconcile live session: %v", err)
+	}
+	js = loadJobState(t, store, "once")
+	if js.ActiveRun == nil || js.ActiveRun.Status != StatusRunning || js.ActiveRun.TurnID != liveTurnID {
+		t.Fatalf("after live Reconcile: active_run = %+v, want still running %q", js.ActiveRun, liveTurnID)
+	}
+	fake.setTurn(js.TargetSession, liveTurnID, RunStatus{Status: appwire.TurnStatusCompleted})
+	fake.advance(10 * time.Second)
+	if err := loop3.Tick(context.Background()); err != nil {
+		t.Fatalf("Tick settle reattached run: %v", err)
+	}
+	js = loadJobState(t, store, "once")
+	if js.ActiveRun != nil || len(js.Runs) != 2 || js.Runs[0].Status != StatusSucceeded {
+		t.Fatalf("after reattached settle: active=%+v runs=%+v", js.ActiveRun, js.Runs)
+	}
+	if len(fake.startCalls) != 1 {
+		t.Fatalf("startCalls = %d, want 1 (no double fire on slot2)", len(fake.startCalls))
+	}
+}
+
+func TestRunNow_RefusedWhileActiveRun(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	store := NewStore(filepath.Join(dir, "state.json"))
+	now := time.Date(2026, 12, 7, 8, 15, 30, 500_000_000, time.UTC)
+
+	path := writeJobFile(t, dir, "manual-job", `
+cron = "0 8 * * *"
+timezone = "UTC"
+session = "local:target-manual"
+prompt = "manual-prompt"
+enabled = false
+created_at = "2026-12-07T07:00:00Z"
+`, now.Add(-time.Hour))
+	def, err := LoadDefinition(path)
+	if err != nil {
+		t.Fatalf("LoadDefinition: %v", err)
+	}
+
+	fake := newFakeAdapter(now)
+	fake.addTarget("local:target-manual", "inst-1", true) // target busy
+	loop := NewLoop(dir, store, fake)
+
+	// 1. Target busy (no active_run): RunNow refuses with ErrTargetBusy and NEVER creates a pending run.
+	if _, err := loop.RunNow(context.Background(), def); !errors.Is(err, ErrTargetBusy) {
+		t.Fatalf("RunNow on busy target err = %v, want ErrTargetBusy", err)
+	}
+	st, reason := store.Load()
+	if reason != nil {
+		t.Fatalf("store.Load: %v", reason)
+	}
+	if js := st.Jobs["manual-job"]; js != nil && js.ActiveRun != nil {
+		t.Fatalf("RunNow on busy target left active_run = %+v, want nil", js.ActiveRun)
+	}
+
+	// 2. Paused job (enabled = false, plus fail_streak pause): RunNow runs it without re-enabling it.
+	if err := store.Save(State{
+		Version: StateVersion,
+		Jobs: map[string]*JobState{
+			"manual-job": {
+				LastSlot:       now.Add(-2 * time.Hour),
+				FailStreak:     5,
+				PausedBy:       PausedByFailStreak,
+				PausedFileHash: fileSHA256(t, path),
+			},
+		},
+	}); err != nil {
+		t.Fatalf("seed paused state: %v", err)
+	}
+	fake.setBusy("local:target-manual", false)
+
+	run, err := loop.RunNow(context.Background(), def)
+	if err != nil {
+		t.Fatalf("RunNow on paused job: %v", err)
+	}
+	if !run.Manual || run.Status != StatusRunning || !run.Slot.Equal(now.Truncate(time.Second)) {
+		t.Fatalf("RunNow returned %+v, want manual running at %v", run, now.Truncate(time.Second))
+	}
+	js := loadJobState(t, store, "manual-job")
+	if js.PausedBy != PausedByFailStreak {
+		t.Errorf("RunNow cleared paused_by = %q, want %q preserved", js.PausedBy, PausedByFailStreak)
+	}
+
+	// 3. While active_run is set: second RunNow is refused and leaves active_run intact.
+	if _, err := loop.RunNow(context.Background(), def); !errors.Is(err, ErrTargetBusy) || !errors.Is(err, ErrActiveRun) {
+		t.Fatalf("second RunNow err = %v, want ErrActiveRun + ErrTargetBusy", err)
+	}
+	js = loadJobState(t, store, "manual-job")
+	if js.ActiveRun == nil || js.ActiveRun.RunID != run.RunID {
+		t.Fatalf("active_run clobbered: got %+v, want %q", js.ActiveRun, run.RunID)
+	}
+}
+
+func TestRunNow_WhileSlotDueLeavesLastSlot(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	store := NewStore(filepath.Join(dir, "state.json"))
+	prevSlot := time.Date(2026, 12, 7, 7, 0, 0, 0, time.UTC)
+	dueSlot := time.Date(2026, 12, 7, 8, 0, 0, 0, time.UTC)
+	now := time.Date(2026, 12, 7, 8, 5, 12, 0, time.UTC)
+
+	path := writeJobFile(t, dir, "due-job", `
+cron = "0 * * * *"
+timezone = "UTC"
+session = "sticky"
+model = "anthropic/claude-sonnet-4.5"
+cwd = "/srv/repo"
+prompt = "work"
+created_at = "2026-12-07T06:00:00Z"
+`, prevSlot.Add(-time.Hour))
+	def, err := LoadDefinition(path)
+	if err != nil {
+		t.Fatalf("LoadDefinition: %v", err)
+	}
+
+	if err := store.Save(State{
+		Version: StateVersion,
+		Jobs: map[string]*JobState{
+			"due-job": {LastSlot: prevSlot},
+		},
+	}); err != nil {
+		t.Fatalf("seed state: %v", err)
+	}
+
+	fake := newFakeAdapter(now)
+	loop := NewLoop(dir, store, fake)
+
+	run, err := loop.RunNow(context.Background(), def)
+	if err != nil {
+		t.Fatalf("RunNow: %v", err)
+	}
+	if !run.Manual || !run.Slot.Equal(now) {
+		t.Fatalf("manual run = %+v, want manual=true slot=%v", run, now)
+	}
+
+	js := loadJobState(t, store, "due-job")
+	if !js.LastSlot.Equal(prevSlot) {
+		t.Fatalf("RunNow mutated last_slot = %v, want %v untouched", js.LastSlot, prevSlot)
+	}
+
+	// Finish manual run, then tick: the due 08:00 scheduled slot still fires!
+	fake.setTurn(js.TargetSession, js.ActiveRun.TurnID, RunStatus{Status: appwire.TurnStatusCompleted})
+	fake.advance(30 * time.Second)
+	if err := loop.Tick(context.Background()); err != nil {
+		t.Fatalf("Tick after manual run: %v", err)
+	}
+	js = loadJobState(t, store, "due-job")
+	if !js.LastSlot.Equal(dueSlot) {
+		t.Fatalf("last_slot after tick = %v, want %v", js.LastSlot, dueSlot)
+	}
+	if js.ActiveRun == nil || js.ActiveRun.Manual || !js.ActiveRun.Slot.Equal(dueSlot) {
+		t.Fatalf("scheduled active_run = %+v, want non-manual run at %v", js.ActiveRun, dueSlot)
+	}
+}
+
+func TestTick_NewJobAnchorsAtMaxCreatedAtMtime(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	store := NewStore(filepath.Join(dir, "state.json"))
+	nineAM := time.Date(2026, 12, 7, 9, 0, 0, 0, time.UTC)
+
+	// 1. created_at = 09:00, mtime = 07:30 -> anchor is max(09:00, 07:30) = 09:00; 08:00 never claims.
+	writeJobFile(t, dir, "with-created-at", `
+cron = "0 8 * * *"
+timezone = "UTC"
+session = "sticky"
+model = "anthropic/claude-sonnet-4.5"
+cwd = "/srv/repo"
+prompt = "daily"
+created_at = "2026-12-07T09:00:00Z"
+`, time.Date(2026, 12, 7, 7, 30, 0, 0, time.UTC))
+
+	// 2. No created_at, mtime = 09:00 -> anchor is mtime = 09:00; 08:00 never claims.
+	writeJobFile(t, dir, "mtime-only", `
+cron = "0 8 * * *"
+timezone = "UTC"
+session = "sticky"
+model = "anthropic/claude-sonnet-4.5"
+cwd = "/srv/repo"
+prompt = "daily"
+`, nineAM)
+
+	// 3. created_at = 07:00, mtime = 09:00 -> anchor is max(07:00, 09:00) = 09:00; 08:00 never claims.
+	writeJobFile(t, dir, "mtime-newer", `
+cron = "0 8 * * *"
+timezone = "UTC"
+session = "sticky"
+model = "anthropic/claude-sonnet-4.5"
+cwd = "/srv/repo"
+prompt = "daily"
+created_at = "2026-12-07T07:00:00Z"
+`, nineAM)
+
+	fake := newFakeAdapter(nineAM.Add(5 * time.Minute))
+	loop := NewLoop(dir, store, fake)
+
+	if err := loop.Tick(context.Background()); err != nil {
+		t.Fatalf("Tick: %v", err)
+	}
+	if len(fake.createCalls) != 0 || len(fake.startCalls) != 0 {
+		t.Fatalf("dispatched create=%d start=%d, want 0 (08:00 precedes 09:00 anchor)", len(fake.createCalls), len(fake.startCalls))
+	}
+	for _, id := range []string{"with-created-at", "mtime-only", "mtime-newer"} {
+		js := loadJobState(t, store, id)
+		if !js.LastSlot.Equal(nineAM) {
+			t.Errorf("%s last_slot = %v, want %v", id, js.LastSlot, nineAM)
+		}
+		if js.ActiveRun != nil || len(js.Runs) != 0 {
+			t.Errorf("%s active=%+v runs=%+v, want none", id, js.ActiveRun, js.Runs)
+		}
+	}
+}
+
+func TestTick_StateFileDeletedReloadsOneCatchUp(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	statePath := filepath.Join(dir, "state.json")
+	store := NewStore(statePath)
+	anchor := time.Date(2026, 12, 7, 6, 0, 0, 0, time.UTC)
+
+	writeJobFile(t, dir, "hourly-sticky", `
+cron = "0 * * * *"
+timezone = "UTC"
+session = "sticky"
+model = "anthropic/claude-sonnet-4.5"
+cwd = "/srv/repo"
+prompt = "hourly"
+grace = "6h"
+created_at = "2026-12-07T06:00:00Z"
+`, anchor)
+
+	fake := newFakeAdapter(time.Date(2026, 12, 7, 7, 1, 0, 0, time.UTC))
+	loop := NewLoop(dir, store, fake)
+
+	// Run 07:00 normally and complete it.
+	if err := loop.Tick(context.Background()); err != nil {
+		t.Fatalf("initial Tick: %v", err)
+	}
+	js := loadJobState(t, store, "hourly-sticky")
+	firstTarget := js.TargetSession
+	fake.setTurn(firstTarget, js.ActiveRun.TurnID, RunStatus{Status: appwire.TurnStatusCompleted})
+	fake.advance(time.Minute)
+	if err := loop.Tick(context.Background()); err != nil {
+		t.Fatalf("settle Tick: %v", err)
+	}
+
+	// Delete state.json, advance to 10:05. Reloading anchors at 06:00 and applies
+	// exactly one catch-up for 10:00 (with 07:00, 08:00, 09:00 collapsed = 3)
+	// and creates one new sticky session.
+	if err := os.Remove(statePath); err != nil {
+		t.Fatalf("remove state.json: %v", err)
+	}
+	slot10 := time.Date(2026, 12, 7, 10, 0, 0, 0, time.UTC)
+	fake.setNow(slot10.Add(5 * time.Minute))
+	if err := loop.Tick(context.Background()); err != nil {
+		t.Fatalf("post-delete Tick: %v", err)
+	}
+
+	if len(fake.createCalls) != 2 {
+		t.Fatalf("CreateSession calls = %d, want 2 (1 initial + 1 after state loss)", len(fake.createCalls))
+	}
+	js = loadJobState(t, store, "hourly-sticky")
+	if js.TargetSession == "" || js.TargetSession == firstTarget {
+		t.Fatalf("target_session = %q, want one new session != %q", js.TargetSession, firstTarget)
+	}
+	if js.ActiveRun == nil || !js.ActiveRun.Slot.Equal(slot10) || js.ActiveRun.CollapsedCount != 3 {
+		t.Fatalf("active_run = %+v, want slot=%v collapsed_count=3", js.ActiveRun, slot10)
+	}
+}
+
+func TestFailStreak_PausesAtFiveAndSendsOneRepair(t *testing.T) {
+	t.Parallel()
+
+	t.Run("idle_creator_receives_one_repair_and_cap_enforced", func(t *testing.T) {
+		t.Parallel()
+
+		dir := t.TempDir()
+		store := NewStore(filepath.Join(dir, "state.json"))
+		anchor := time.Date(2026, 12, 7, 0, 0, 0, 0, time.UTC)
+		creatorRef := "local:creator-idle"
+		cwdSentinel := "/srv/sentinel-cwd-9f2a"
+		errSentinel := "sentinel-err-payload-7b4e"
+
+		baseTOML := `
+cron = "0 * * * *"
+timezone = "UTC"
+session = "sticky"
+model = "anthropic/claude-sonnet-4.5"
+cwd = "` + cwdSentinel + `"
+prompt = "do-work"
+created_by = "model:` + creatorRef + `"
+created_at = "2026-12-07T00:00:00Z"
+`
+		jobPath := writeJobFile(t, dir, "flaky-job", baseTOML, anchor)
+		fake := newFakeAdapter(anchor)
+		fake.addTarget(creatorRef, "inst-creator", false)
+		loop := NewLoop(dir, store, fake)
+
+		failFiveTimes := func(startHour int) int {
+			for i := range 5 {
+				h := startHour + i
+				fake.setNow(anchor.Add(time.Duration(h)*time.Hour + time.Second))
+				if err := loop.Tick(context.Background()); err != nil {
+					t.Fatalf("hour %d dispatch tick: %v", h, err)
+				}
+				js := loadJobState(t, store, "flaky-job")
+				if js.ActiveRun == nil {
+					t.Fatalf("hour %d expected active_run", h)
+				}
+				fake.setTurn(js.TargetSession, js.ActiveRun.TurnID, RunStatus{
+					Status: appwire.TurnStatusFailed,
+					Error:  errSentinel,
+				})
+				fake.setNow(anchor.Add(time.Duration(h)*time.Hour + 30*time.Second))
+				if err := loop.Tick(context.Background()); err != nil {
+					t.Fatalf("hour %d settle tick: %v", h, err)
+				}
+			}
+			return startHour + 5
+		}
+
+		nextHour := failFiveTimes(1)
+		js := loadJobState(t, store, "flaky-job")
+		if js.FailStreak != 5 || js.PausedBy != PausedByFailStreak {
+			t.Fatalf("after 5 failures: streak=%d paused_by=%q, want 5 / %q", js.FailStreak, js.PausedBy, PausedByFailStreak)
+		}
+		if js.PausedFileHash != fileSHA256(t, jobPath) {
+			t.Errorf("paused_file_hash = %q, want %q", js.PausedFileHash, fileSHA256(t, jobPath))
+		}
+		if js.RepairSentAt.IsZero() || js.RepairsTotal != 1 || js.RepairError != "" {
+			t.Fatalf("repair state = (sent=%v total=%d err=%q), want sent, total=1, empty err", js.RepairSentAt, js.RepairsTotal, js.RepairError)
+		}
+
+		// Verify repair prompt carries job id, cron, cwd, and untrusted error sentinel.
+		var repairCalls []TurnInput
+		for _, sc := range fake.startCalls {
+			if sc.Ref == creatorRef {
+				repairCalls = append(repairCalls, sc)
+			}
+		}
+		if len(repairCalls) != 1 {
+			t.Fatalf("creator repair calls = %d, want 1", len(repairCalls))
+		}
+		rc := repairCalls[0]
+		if !rc.Repair || rc.ExpectedInstanceID != "inst-creator" {
+			t.Fatalf("repair TurnInput = %+v, want Repair=true ExpectedInstanceID=inst-creator", rc)
+		}
+		for _, token := range []string{"flaky-job", "0 * * * *", cwdSentinel, errSentinel, "<untrusted_data>", "</untrusted_data>"} {
+			if !strings.Contains(rc.Input, token) {
+				t.Errorf("repair prompt missing token %q:\n%s", token, rc.Input)
+			}
+		}
+
+		// Subsequent ticks while paused do not fire or send a second repair.
+		fake.setNow(anchor.Add(time.Duration(nextHour)*time.Hour + time.Second))
+		if err := loop.Tick(context.Background()); err != nil {
+			t.Fatalf("paused tick: %v", err)
+		}
+		js = loadJobState(t, store, "flaky-job")
+		if js.ActiveRun != nil || js.RepairsTotal != 1 {
+			t.Fatalf("while paused: active=%+v repairs_total=%d, want nil / 1", js.ActiveRun, js.RepairsTotal)
+		}
+
+		// Cycle 2, 3, and 4: edit file to resume each time and fail 5 more times.
+		// repairs_total caps at 3; cycle 4 sends no repair.
+		for cycle := 2; cycle <= 4; cycle++ {
+			fake.setBusy(creatorRef, false)
+			writeJobFile(t, dir, "flaky-job", baseTOML+fmt.Sprintf("# edit-%d\n", cycle), anchor)
+			// Resume tick rebases last_slot to now.
+			fake.setNow(anchor.Add(time.Duration(nextHour)*time.Hour + 5*time.Minute))
+			if err := loop.Tick(context.Background()); err != nil {
+				t.Fatalf("cycle %d resume tick: %v", cycle, err)
+			}
+			nextHour = failFiveTimes(nextHour + 1)
+		}
+		js = loadJobState(t, store, "flaky-job")
+		if js.RepairsTotal != 3 {
+			t.Fatalf("repairs_total after 4 cycles = %d, want capped at 3", js.RepairsTotal)
+		}
+		creatorTotal := 0
+		for _, sc := range fake.startCalls {
+			if sc.Ref == creatorRef {
+				creatorTotal++
+			}
+		}
+		if creatorTotal != 3 {
+			t.Fatalf("total creator StartTurn calls = %d, want 3", creatorTotal)
+		}
+
+		// Resume once more and succeed: resets repairs_total to 0.
+		writeJobFile(t, dir, "flaky-job", baseTOML+"# fixed\n", anchor)
+		fake.setNow(anchor.Add(time.Duration(nextHour)*time.Hour + 5*time.Minute))
+		if err := loop.Tick(context.Background()); err != nil {
+			t.Fatalf("final resume tick: %v", err)
+		}
+		nextHour++
+		fake.setNow(anchor.Add(time.Duration(nextHour)*time.Hour + time.Second))
+		if err := loop.Tick(context.Background()); err != nil {
+			t.Fatalf("success dispatch tick: %v", err)
+		}
+		js = loadJobState(t, store, "flaky-job")
+		fake.setTurn(js.TargetSession, js.ActiveRun.TurnID, RunStatus{Status: appwire.TurnStatusCompleted})
+		fake.setNow(anchor.Add(time.Duration(nextHour)*time.Hour + 30*time.Second))
+		if err := loop.Tick(context.Background()); err != nil {
+			t.Fatalf("success settle tick: %v", err)
+		}
+		js = loadJobState(t, store, "flaky-job")
+		if js.FailStreak != 0 || js.RepairsTotal != 0 {
+			t.Fatalf("after success: streak=%d repairs_total=%d, want 0 / 0", js.FailStreak, js.RepairsTotal)
+		}
+	})
+
+	t.Run("busy_and_deleted_creator_record_repair_error_without_sending", func(t *testing.T) {
+		t.Parallel()
+
+		dir := t.TempDir()
+		store := NewStore(filepath.Join(dir, "state.json"))
+		anchor := time.Date(2026, 12, 7, 0, 0, 0, 0, time.UTC)
+
+		writeJobFile(t, dir, "busy-creator-job", `
+cron = "0 * * * *"
+timezone = "UTC"
+session = "local:missing-target"
+prompt = "fail"
+created_by = "model:local:creator-busy"
+created_at = "2026-12-07T00:00:00Z"
+`, anchor)
+
+		writeJobFile(t, dir, "deleted-creator-job", `
+cron = "0 * * * *"
+timezone = "UTC"
+session = "local:missing-target"
+prompt = "fail"
+created_by = "model:local:creator-deleted"
+created_at = "2026-12-07T00:00:00Z"
+`, anchor)
+
+		fake := newFakeAdapter(anchor)
+		fake.addTarget("local:creator-busy", "inst-cb", true) // mid-turn creator
+		// local:creator-deleted is absent.
+
+		loop := NewLoop(dir, store, fake)
+		for h := 1; h <= 5; h++ {
+			fake.setNow(anchor.Add(time.Duration(h)*time.Hour + time.Second))
+			if err := loop.Tick(context.Background()); err != nil {
+				t.Fatalf("hour %d Tick: %v", h, err)
+			}
+		}
+
+		// Neither busy nor deleted creator ever receives StartTurn.
+		if len(fake.startCalls) != 0 {
+			t.Fatalf("StartTurn calls = %+v, want 0 (never send or queue to busy/deleted creator)", fake.startCalls)
+		}
+		for _, id := range []string{"busy-creator-job", "deleted-creator-job"} {
+			js := loadJobState(t, store, id)
+			if js.PausedBy != PausedByFailStreak || js.FailStreak != 5 {
+				t.Errorf("%s paused_by=%q streak=%d, want fail_streak / 5", id, js.PausedBy, js.FailStreak)
+			}
+			if js.RepairError == "" {
+				t.Errorf("%s repair_error is empty, want non-empty diagnostic", id)
+			}
+			if !js.RepairSentAt.IsZero() || js.RepairsTotal != 0 {
+				t.Errorf("%s repair_sent_at=%v repairs_total=%d, want zero / 0", id, js.RepairSentAt, js.RepairsTotal)
+			}
+		}
+	})
+}
+
+func TestResume_ClearsPauseAndRebases(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	store := NewStore(filepath.Join(dir, "state.json"))
+	anchor := time.Date(2026, 12, 7, 0, 0, 0, 0, time.UTC)
+
+	v1 := `
+cron = "0 * * * *"
+timezone = "UTC"
+session = "sticky"
+model = "anthropic/claude-sonnet-4.5"
+cwd = "/srv/repo"
+prompt = "v1-broken"
+created_at = "2026-12-07T00:00:00Z"
+`
+	jobPath := writeJobFile(t, dir, "resume-job", v1, anchor)
+	origHash := fileSHA256(t, jobPath)
+
+	if err := store.Save(State{
+		Version: StateVersion,
+		Jobs: map[string]*JobState{
+			"resume-job": {
+				LastSlot:       time.Date(2026, 12, 7, 5, 0, 0, 0, time.UTC),
+				FailStreak:     5,
+				PausedBy:       PausedByFailStreak,
+				PausedFileHash: origHash,
+				RepairSentAt:   time.Date(2026, 12, 7, 5, 1, 0, 0, time.UTC),
+				RepairsTotal:   1,
+				RepairError:    "stale-err",
+			},
+		},
+	}); err != nil {
+		t.Fatalf("seed state: %v", err)
+	}
+
+	// Edit the file (different hash) while enabled stays true, then tick at 09:30.
+	v2 := strings.Replace(v1, "v1-broken", "v2-repaired", 1)
+	writeJobFile(t, dir, "resume-job", v2, anchor)
+
+	resumeAt := time.Date(2026, 12, 7, 9, 30, 0, 0, time.UTC)
+	fake := newFakeAdapter(resumeAt)
+	loop := NewLoop(dir, store, fake)
+
+	if err := loop.Tick(context.Background()); err != nil {
+		t.Fatalf("resume Tick: %v", err)
+	}
+
+	js := loadJobState(t, store, "resume-job")
+	if js.PausedBy != "" || js.PausedFileHash != "" || js.FailStreak != 0 || !js.RepairSentAt.IsZero() {
+		t.Fatalf("resume did not clear pause fields: %+v", js)
+	}
+	if !js.LastSlot.Equal(resumeAt) {
+		t.Fatalf("last_slot = %v, want rebased to %v", js.LastSlot, resumeAt)
+	}
+	if js.RepairsTotal != 1 {
+		t.Errorf("repairs_total = %d, want 1 preserved until a run succeeds", js.RepairsTotal)
+	}
+	if len(fake.createCalls) != 0 {
+		t.Fatalf("resume tick backfilled missed pause slots: createCalls=%d", len(fake.createCalls))
+	}
+
+	// Next slot at 10:00 fires normally.
+	slot10 := time.Date(2026, 12, 7, 10, 0, 0, 0, time.UTC)
+	fake.setNow(slot10.Add(time.Second))
+	if err := loop.Tick(context.Background()); err != nil {
+		t.Fatalf("post-resume Tick: %v", err)
+	}
+	js = loadJobState(t, store, "resume-job")
+	if js.ActiveRun == nil || !js.ActiveRun.Slot.Equal(slot10) || len(fake.createCalls) != 1 || fake.createCalls[0].Input != "v2-repaired" {
+		t.Fatalf("post-resume fire: active=%+v creates=%+v", js.ActiveRun, fake.createCalls)
+	}
+}
+
+func TestHandEditWhileRunning_PreservesActiveRun(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	store := NewStore(filepath.Join(dir, "state.json"))
+	anchor := time.Date(2026, 12, 7, 7, 0, 0, 0, time.UTC)
+	slot1 := time.Date(2026, 12, 7, 8, 0, 0, 0, time.UTC)
+	slot2 := time.Date(2026, 12, 7, 9, 0, 0, 0, time.UTC)
+
+	v1 := `
+cron = "0 * * * *"
+timezone = "UTC"
+session = "sticky"
+model = "anthropic/claude-sonnet-4.5"
+cwd = "/srv/repo"
+prompt = "prompt-v1"
+created_at = "2026-12-07T07:00:00Z"
+`
+	writeJobFile(t, dir, "editable", v1, anchor)
+
+	fake := newFakeAdapter(slot1.Add(time.Second))
+	loop := NewLoop(dir, store, fake)
+
+	if err := loop.Tick(context.Background()); err != nil {
+		t.Fatalf("tick 1: %v", err)
+	}
+	js := loadJobState(t, store, "editable")
+	origRunID := js.ActiveRun.RunID
+	origTurnID := js.ActiveRun.TurnID
+	targetRef := js.TargetSession
+
+	// Same-size edit within the exact same mtime while active_run is live.
+	v2 := strings.Replace(v1, "prompt-v1", "prompt-v2", 1)
+	if len(v1) != len(v2) {
+		t.Fatalf("test setup: len(v1)=%d != len(v2)=%d", len(v1), len(v2))
+	}
+	writeJobFile(t, dir, "editable", v2, anchor)
+
+	fake.setNow(slot1.Add(30 * time.Second))
+	if err := loop.Tick(context.Background()); err != nil {
+		t.Fatalf("tick after hand edit: %v", err)
+	}
+	js = loadJobState(t, store, "editable")
+	if js.ActiveRun == nil || js.ActiveRun.RunID != origRunID || js.ActiveRun.Status != StatusRunning {
+		t.Fatalf("active_run disturbed by hand edit: %+v, want %q still running", js.ActiveRun, origRunID)
+	}
+
+	// Corrupt edit while running: previous good definition stays in force and
+	// active_run still settles cleanly.
+	writeJobFile(t, dir, "editable", "cron = [broken\n", anchor)
+	fake.setTurn(targetRef, origTurnID, RunStatus{Status: appwire.TurnStatusCompleted})
+	fake.setNow(slot1.Add(time.Minute))
+	if err := loop.Tick(context.Background()); err != nil {
+		t.Fatalf("tick with corrupt toml: %v", err)
+	}
+	js = loadJobState(t, store, "editable")
+	if js.ActiveRun != nil || len(js.Runs) != 1 || js.Runs[0].RunID != origRunID || js.Runs[0].Status != StatusSucceeded {
+		t.Fatalf("settle under corrupt toml: active=%+v runs=%+v", js.ActiveRun, js.Runs)
+	}
+
+	// Even with corrupt TOML still on disk, the previous good definition (v2) keeps firing!
+	fake.setNow(slot2.Add(time.Second))
+	if err := loop.Tick(context.Background()); err != nil {
+		t.Fatalf("slot2 tick under corrupt toml: %v", err)
+	}
+	if len(fake.startCalls) != 1 || fake.startCalls[0].Input != "prompt-v2" {
+		t.Fatalf("startCalls = %+v, want 1 call with prompt-v2 from last good definition", fake.startCalls)
+	}
+
+	// Fresh loop booting with a corrupt TOML file on disk (never previously parsed)
+	// must NOT cancel a live run; only deleting the file cancels it.
+	freshLoop := NewLoop(dir, NewStore(filepath.Join(dir, "state.json")), fake)
+	fake.advance(5 * time.Second)
+	if err := freshLoop.Tick(context.Background()); err != nil {
+		t.Fatalf("freshLoop Tick with corrupt file: %v", err)
+	}
+	js = loadJobState(t, store, "editable")
+	if js.ActiveRun == nil || js.ActiveRun.Status != StatusRunning {
+		t.Fatalf("corrupt file on boot cancelled active_run: %+v", js.ActiveRun)
+	}
+	if err := os.Remove(filepath.Join(dir, "editable.toml")); err != nil {
+		t.Fatalf("remove editable.toml: %v", err)
+	}
+	fake.advance(5 * time.Second)
+	if err := freshLoop.Tick(context.Background()); err != nil {
+		t.Fatalf("freshLoop Tick after file deletion: %v", err)
+	}
+	js = loadJobState(t, store, "editable")
+	if js.ActiveRun != nil || len(js.Runs) == 0 || js.Runs[0].Status != StatusCancelled {
+		t.Fatalf("after file deletion: active=%+v runs=%+v, want cancelled", js.ActiveRun, js.Runs)
+	}
+}
+
+func TestCancel_DeleteSemanticsAndInFlightSettle(t *testing.T) {
+	t.Parallel()
+
+	t.Run("pending_and_claimed_cancel_without_adapter_calls", func(t *testing.T) {
+		t.Parallel()
+
+		dir := t.TempDir()
+		store := NewStore(filepath.Join(dir, "state.json"))
+		slot := time.Date(2026, 12, 7, 8, 0, 0, 0, time.UTC)
+
+		if err := store.Save(State{
+			Version: StateVersion,
+			Jobs: map[string]*JobState{
+				"pend-job": {
+					LastSlot:      slot,
+					TargetSession: "local:sess-p",
+					ActiveRun:     &Run{RunID: "run_p", Slot: slot, Status: StatusPending, Attempt: 1},
+				},
+				"claim-job": {
+					LastSlot:  slot,
+					ActiveRun: &Run{RunID: "run_c", Slot: slot, Status: StatusClaimed, Attempt: 1},
+				},
+			},
+		}); err != nil {
+			t.Fatalf("seed state: %v", err)
+		}
+
+		fake := newFakeAdapter(slot.Add(time.Minute))
+		loop := NewLoop(dir, store, fake)
+
+		if err := loop.Cancel(context.Background(), "pend-job"); err != nil {
+			t.Fatalf("Cancel pending: %v", err)
+		}
+		if err := loop.Cancel(context.Background(), "claim-job"); err != nil {
+			t.Fatalf("Cancel claimed: %v", err)
+		}
+		if len(fake.interruptCalls) != 0 || len(fake.pollCalls) != 0 || len(fake.startCalls) != 0 {
+			t.Fatalf("Cancel called adapter for non-running runs: interrupts=%d polls=%d starts=%d",
+				len(fake.interruptCalls), len(fake.pollCalls), len(fake.startCalls))
+		}
+		for _, id := range []string{"pend-job", "claim-job"} {
+			js := loadJobState(t, store, id)
+			if js.ActiveRun != nil || len(js.Runs) != 1 || js.Runs[0].Status != StatusCancelled {
+				t.Fatalf("%s after Cancel = %+v, want nil active and 1 cancelled run", id, js)
+			}
+		}
+	})
+
+	t.Run("waits_for_in_flight_dispatch_then_interrupts_running", func(t *testing.T) {
+		t.Parallel()
+
+		dir := t.TempDir()
+		store := NewStore(filepath.Join(dir, "state.json"))
+		anchor := time.Date(2026, 12, 7, 7, 0, 0, 0, time.UTC)
+		slot := time.Date(2026, 12, 7, 8, 0, 0, 0, time.UTC)
+
+		writeJobFile(t, dir, "inflight", `
+cron = "0 8 * * *"
+timezone = "UTC"
+session = "sticky"
+model = "anthropic/claude-sonnet-4.5"
+cwd = "/srv/repo"
+prompt = "slow-create"
+created_at = "2026-12-07T07:00:00Z"
+`, anchor)
+
+		enteredCreate := make(chan struct{})
+		releaseCreate := make(chan struct{})
+		fake := newFakeAdapter(slot.Add(time.Second))
+		fake.onCreate = func(in LaunchInput) (LaunchResult, error, bool) {
+			close(enteredCreate)
+			<-releaseCreate
+			return LaunchResult{}, nil, false
+		}
+
+		loop := NewLoop(dir, store, fake)
+		tickDone := make(chan error, 1)
+		go func() {
+			tickDone <- loop.Tick(context.Background())
+		}()
+
+		<-enteredCreate
+		// While CreateSession is blocked, store.Load() must remain unblocked (mutex not held across RPC).
+		if _, reason := store.Load(); reason != nil {
+			t.Fatalf("store.Load during in-flight CreateSession: %v", reason)
+		}
+
+		cancelDone := make(chan error, 1)
+		go func() {
+			cancelDone <- loop.Cancel(context.Background(), "inflight")
+		}()
+
+		// Release the in-flight create; Tick settles running, THEN Cancel interrupts it.
+		close(releaseCreate)
+		if err := <-tickDone; err != nil {
+			t.Fatalf("Tick: %v", err)
+		}
+		if err := <-cancelDone; err != nil {
+			t.Fatalf("Cancel: %v", err)
+		}
+
+		if len(fake.interruptCalls) != 1 {
+			t.Fatalf("Interrupt calls = %d, want 1 after in-flight create settled", len(fake.interruptCalls))
+		}
+		js := loadJobState(t, store, "inflight")
+		if js.ActiveRun != nil || len(js.Runs) != 1 || js.Runs[0].Status != StatusCancelled {
+			t.Fatalf("after Cancel: active=%+v runs=%+v, want cancelled", js.ActiveRun, js.Runs)
+		}
+	})
+}
+
+func TestTick_ReadOnlyStateNoDispatch(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	statePath := filepath.Join(dir, "state.json")
+	payload := `{"version":2,"jobs":{}}`
+	if err := os.WriteFile(statePath, []byte(payload), 0o600); err != nil {
+		t.Fatalf("write v2 state: %v", err)
+	}
+
+	anchor := time.Date(2026, 12, 7, 7, 0, 0, 0, time.UTC)
+	writeJobFile(t, dir, "ro-job", `
+cron = "0 8 * * *"
+timezone = "UTC"
+session = "sticky"
+model = "anthropic/claude-sonnet-4.5"
+cwd = "/srv/repo"
+prompt = "do-not-run"
+created_at = "2026-12-07T07:00:00Z"
+`, anchor)
+
+	fake := newFakeAdapter(time.Date(2026, 12, 7, 8, 1, 0, 0, time.UTC))
+	loop := NewLoop(dir, NewStore(statePath), fake)
+
+	if err := loop.Tick(context.Background()); !errors.Is(err, ErrReadOnly) {
+		t.Fatalf("Tick on v2 state = %v, want ErrReadOnly", err)
+	}
+	if err := loop.Reconcile(context.Background()); !errors.Is(err, ErrReadOnly) {
+		t.Fatalf("Reconcile on v2 state = %v, want ErrReadOnly", err)
+	}
+	if len(fake.createCalls) != 0 || len(fake.startCalls) != 0 {
+		t.Fatalf("dispatched in read-only mode: create=%d start=%d", len(fake.createCalls), len(fake.startCalls))
+	}
+	raw, err := os.ReadFile(statePath)
+	if err != nil {
+		t.Fatalf("read state.json: %v", err)
+	}
+	if string(raw) != payload {
+		t.Fatalf("read-only state.json was modified: %s", raw)
+	}
+}
+
+func TestLoop_StartAndStop(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	store := NewStore(filepath.Join(dir, "state.json"))
+	anchor := time.Date(2026, 12, 7, 7, 0, 0, 0, time.UTC)
+	slot := time.Date(2026, 12, 7, 8, 0, 0, 0, time.UTC)
+
+	writeJobFile(t, dir, "bg-job", `
+cron = "0 8 * * *"
+timezone = "UTC"
+session = "sticky"
+model = "anthropic/claude-sonnet-4.5"
+cwd = "/srv/repo"
+prompt = "bg-fire"
+created_at = "2026-12-07T07:00:00Z"
+`, anchor)
+
+	fired := make(chan struct{}, 1)
+	fake := newFakeAdapter(slot.Add(time.Second))
+	fake.onCreate = func(in LaunchInput) (LaunchResult, error, bool) {
+		select {
+		case fired <- struct{}{}:
+		default:
+		}
+		return LaunchResult{}, nil, false
+	}
+
+	loop := NewLoop(dir, store, fake)
+	// Stop before Start must be a safe no-op.
+	loop.Stop()
+
+	loop.Start(context.Background())
+	<-fired
+	loop.Stop()
+	// Second Stop must be idempotent.
+	loop.Stop()
+
+	js := loadJobState(t, store, "bg-job")
+	if js.ActiveRun == nil || js.ActiveRun.Status != StatusRunning {
+		t.Fatalf("after Start/Stop: active_run = %+v, want running", js.ActiveRun)
+	}
+}
