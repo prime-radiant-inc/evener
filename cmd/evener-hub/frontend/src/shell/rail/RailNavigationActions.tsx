@@ -11,7 +11,7 @@ export function useOpenRailDestination() {
     if (action === "hubs") tellIPhoneHost({ type: "hubMenu" });
     else {
       dismiss?.();
-      navigate("/settings");
+      navigate("/settings", { ordinary: true });
     }
   };
 }

@@ -17,10 +17,6 @@ const ROUTE_ENTRY_KEY = "__evenerRouteEntry";
 // entry is current.
 export const ATTENTION_ENTRY_STATE_KEY = "__evenerAttention";
 
-function attentionBound(state: unknown): boolean {
-  return !!state && typeof state === "object" && !!(state as Record<string, unknown>)[ATTENTION_ENTRY_STATE_KEY];
-}
-
 /** The per-entry identity for an app-built history entry, if this state has one. */
 export function routeHistoryEntryId(state: unknown): string | null {
   if (!state || typeof state !== "object") return null;
@@ -286,12 +282,13 @@ export function navigate(
   const target = options.carrySettingsHost === false ? pathname : withSettingsHost(pathname);
   const current = `${window.location.pathname}${window.location.search}${window.location.hash}`;
   const sameURL = current === target;
-  // An explicit ordinary activation (a rail press, say) at an attention-owned
-  // URL has to leave that binding behind: the target names the same URL, so a
-  // silent return would leave the attention placement in charge and the press
-  // would do nothing. Replace rather than push - the URL is already right.
-  const leavesAttention = sameURL && options.ordinary === true && attentionBound(window.history.state);
-  if (sameURL && !options.attentionEntry && !leavesAttention) return;
+  // An explicit ordinary activation (rail, palette, shortcut) at the current
+  // URL must leave any attention binding behind AND mint a fresh route-entry
+  // identity so AppShell returns focus to the routed primary pane when a
+  // secondary companion (such as Schedules) currently holds focus. Replace
+  // rather than push so history does not gain a duplicate entry.
+  const sameURLActivation = sameURL && options.ordinary === true;
+  if (sameURL && !options.attentionEntry && !sameURLActivation) return;
   const priorState = window.history.state && typeof window.history.state === "object" ? window.history.state : {};
   const state = {
     ...(options.attentionEntry ? { ...priorState, __evenerAttention: options.attentionEntry } : {}),
@@ -299,7 +296,7 @@ export function navigate(
     // context, and crypto.randomUUID() does not exist there.
     [ROUTE_ENTRY_KEY]: createSecureUUID(),
   };
-  const replace = options.replace === true || leavesAttention;
+  const replace = options.replace === true || sameURLActivation;
   if (replace) window.history.replaceState(state, "", target);
   else window.history.pushState(state, "", target);
   for (const observer of routeHistoryObservers) {

@@ -248,6 +248,20 @@ test("navigate is a no-op when already at the identical path and query", () => {
   expect(handler).not.toHaveBeenCalled();
 });
 
+test("ordinary same-URL navigate replaces history without pushing and notifies popstate", () => {
+  window.history.pushState({}, "", "/settings");
+  const historyBefore = window.history.length;
+  const beforeId = routeHistoryEntryId(window.history.state);
+  const handler = vi.fn();
+  window.addEventListener("popstate", handler);
+  navigate("/settings", { ordinary: true });
+  window.removeEventListener("popstate", handler);
+  expect(window.history.length).toBe(historyBefore);
+  expect(routeHistoryEntryId(window.history.state)).not.toBeNull();
+  expect(routeHistoryEntryId(window.history.state)).not.toBe(beforeId);
+  expect(handler).toHaveBeenCalledTimes(1);
+});
+
 test("ordinary session routes use navigation without an attention binding", () => {
   window.history.replaceState({ unrelated: "preserved" }, "", "/");
   const initialLength = history.length;

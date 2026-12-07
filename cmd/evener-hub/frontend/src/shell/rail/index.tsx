@@ -59,7 +59,7 @@ function DrawerFallbackCreateAction({ dismissNavigationChrome }: { dismissNaviga
       <RailCreateButton
         onCreate={() => {
           dismissNavigationChrome();
-          navigate("/new");
+          navigate("/new", { ordinary: true });
         }}
       />
     </div>

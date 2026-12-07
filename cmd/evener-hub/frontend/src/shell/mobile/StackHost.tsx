@@ -1189,7 +1189,7 @@ export function StackHost({ railSlot, routeDeferred = false, singlePane = false 
   };
   const openNewSessionFromDrawerGutter = () => {
     closePanel();
-    navigate("/new");
+    navigate("/new", { ordinary: true });
   };
   const drawerLeads = !actionsAtEdge && drawer !== null && !showBack && focusedSessionRef === undefined;
   const paletteTrigger = !singlePane ? (

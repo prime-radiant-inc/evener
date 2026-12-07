@@ -3018,3 +3018,85 @@ test.each([
     });
   },
 );
+
+test.each([
+  { route: "/settings", expectedMain: "settings", trigger: "rail-settings" },
+  { route: "/new", expectedMain: "spawn", trigger: "rail-new" },
+] as const)(
+  "same-URL activation of $expectedMain on $route while Schedules is focused hands focus back without pushing history",
+  async ({ route, expectedMain, trigger }) => {
+    const client = navClient();
+    client.on("evener/hub/schedule/list", () => ({
+      jobs: [],
+      warnings: [],
+      schedulesDir: "/tmp/evener/schedules",
+    }));
+    window.history.pushState({}, "", route);
+    render(<AppShell client={client} />);
+
+    await waitFor(() => expect(workspaceStore.getState().mainPane()?.type).toBe(expectedMain));
+
+    let schedulesId = "";
+    act(() => {
+      schedulesId = openSchedules();
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(workspaceStore.getState().focusedPaneId).toBe(schedulesId);
+
+    const historyBefore = window.history.length;
+    const user = userEvent.setup();
+    if (trigger === "rail-settings") {
+      await user.click(screen.getByTestId("rail-settings"));
+    } else {
+      await user.click(screen.getByRole("button", { name: /^(?:\+ )?New session$/ }));
+    }
+
+    await waitFor(() => {
+      const workspace = workspaceStore.getState();
+      expect(workspace.mainPane()?.type).toBe(expectedMain);
+      expect(workspace.focusedPaneId).toBe(workspace.mainPane()?.id);
+    });
+    expect(window.history.length).toBe(historyBefore);
+  },
+);
+
+test.each([
+  { route: "/settings", expectedMain: "settings" },
+  { route: "/new", expectedMain: "spawn" },
+] as const)(
+  "mobile StackHost returns focus from Schedules to $expectedMain on same-URL activation at $route",
+  async ({ route, expectedMain }) => {
+    vi.stubGlobal("innerWidth", 390);
+    installMobileViewport();
+    const client = navClient();
+    client.on("evener/hub/schedule/list", () => ({
+      jobs: [],
+      warnings: [],
+      schedulesDir: "/tmp/evener/schedules",
+    }));
+    window.history.pushState({}, "", route);
+    render(<AppShell client={client} />);
+
+    await waitFor(() => expect(workspaceStore.getState().mainPane()?.type).toBe(expectedMain));
+
+    let schedulesId = "";
+    act(() => {
+      schedulesId = openSchedules();
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(workspaceStore.getState().focusedPaneId).toBe(schedulesId);
+
+    act(() => {
+      navigate(route, { ordinary: true });
+    });
+    await waitFor(() => {
+      const workspace = workspaceStore.getState();
+      expect(workspace.mainPane()?.type).toBe(expectedMain);
+      expect(workspace.focusedPaneId).toBe(workspace.mainPane()?.id);
+    });
+  },
+);
