@@ -2165,3 +2165,147 @@ func TestScheduleAdapter_ConfiguredPeerUnreachableDefersNotTargetMissing(t *test
 		t.Fatalf("PollTurn(static RemoteHosts peer) = %v, want non-missing transport error", pollErr)
 	}
 }
+
+func TestScheduleAdapter_ParkedSteerIsBusy(t *testing.T) {
+	// Unit coverage across all three steering methods: non-incorporated steering
+	// on an otherwise idle thread (Queue.Depth == 0) must classify as busy.
+	for _, method := range []string{
+		appwire.MethodTurnSteer,
+		appwire.MethodTurnPromoteQueuedAsSteer,
+		appwire.MethodTurnDrainAsSteer,
+	} {
+		resting := appwire.Thread{
+			Status: appwire.ThreadStatus{Type: appwire.ThreadStatusIdle},
+			Evener: appwire.EvenerThread{
+				PendingMutations: []appwire.PendingMutation{{
+					ClientMutationID: "mut-parked-steer",
+					Method:           method,
+					ExecutionState:   "accepted",
+				}},
+			},
+		}
+		if !isScheduleThreadBusy(resting) {
+			t.Errorf("isScheduleThreadBusy(method=%q state=accepted) = false, want true", method)
+		}
+		incorporated := resting
+		incorporated.Evener.PendingMutations = []appwire.PendingMutation{{
+			ClientMutationID: "mut-inc-steer",
+			Method:           method,
+			ExecutionState:   "incorporated",
+		}}
+		if isScheduleThreadBusy(incorporated) {
+			t.Errorf("isScheduleThreadBusy(method=%q state=incorporated) = true, want false", method)
+		}
+	}
+
+	// End-to-end real session fixture: Stop while turn 1 runs with a pending
+	// steer leaves Queue.Depth == 0 and a parked steer in PendingMutations;
+	// ReadTarget must report Busy=true and Loop.Tick must keep the run pending.
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+	defer cancel()
+
+	turnEntered := make(chan struct{})
+	turnRelease := make(chan struct{})
+	var once sync.Once
+	prov := &scheduleScriptedProvider{
+		handler: func(callCtx context.Context, callIndex int, _ llm.Request) (llm.Response, error) {
+			if callIndex == 0 {
+				once.Do(func() { close(turnEntered) })
+				select {
+				case <-turnRelease:
+				case <-callCtx.Done():
+					return llm.Response{}, callCtx.Err()
+				}
+			}
+			return activityRelayTool("communicate", map[string]any{"message": "ok", "next": "send_and_end_turn"}), nil
+		},
+	}
+	f := newScheduleAdapterFixture(t, prov)
+	daemon := newScheduleTestDaemon(t, f.stateDir, f.workDir, false, prov)
+	f.spawner.addExistingDaemon(daemon)
+	defer close(turnRelease)
+
+	t0, err := f.adapter.ReadTarget(ctx, daemon.ref)
+	if err != nil {
+		t.Fatalf("initial ReadTarget: %v", err)
+	}
+	if _, err := f.adapter.StartTurn(ctx, schedule.TurnInput{
+		Ref:                daemon.ref,
+		ExpectedInstanceID: t0.InstanceID,
+		ClientMutationID:   "mut-steer-turn1",
+		Input:              "long turn",
+	}); err != nil {
+		t.Fatalf("StartTurn(1): %v", err)
+	}
+	<-turnEntered
+
+	if _, err := daemon.currentSession().AcceptClientMutationSteer(appwire.TurnSteerParams{
+		Ref:                daemon.ref,
+		ExpectedInstanceID: t0.InstanceID,
+		ClientMutationID:   "mut-parked-steer-1",
+		Input:              []appwire.InputItem{{Type: "text", Text: "PARKED-STEER-INPUT"}},
+	}); err != nil {
+		t.Fatalf("AcceptClientMutationSteer: %v", err)
+	}
+	if err := f.adapter.Interrupt(ctx, daemon.ref, t0.InstanceID, "mut-stop-steer"); err != nil {
+		t.Fatalf("Interrupt: %v", err)
+	}
+	testwait.Until(t, "session rests idle with parked steer", func() bool {
+		q, pending := daemon.currentSession().ClientMutationProjection()
+		daemon.daemon.RefreshThreadEnvelope()
+		tgt, readErr := f.adapter.ReadTarget(ctx, daemon.ref)
+		hasSteer := false
+		for _, p := range pending {
+			if p.Method == appwire.MethodTurnSteer && p.ExecutionState != "incorporated" {
+				hasSteer = true
+			}
+		}
+		return readErr == nil && q.Depth == 0 && hasSteer && tgt.ActiveTurnID == ""
+	})
+
+	parkedTarget, err := f.adapter.ReadTarget(ctx, daemon.ref)
+	if err != nil {
+		t.Fatalf("ReadTarget(parked steer): %v", err)
+	}
+	if !parkedTarget.Exists || !parkedTarget.Busy {
+		t.Fatalf("ReadTarget(parked steer) = %+v, want Exists=true Busy=true", parkedTarget)
+	}
+
+	schedDir := filepath.Join(f.root, "schedules")
+	if err := os.MkdirAll(schedDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Date(2026, 12, 7, 9, 0, 0, 0, time.UTC)
+	anchor := time.Date(2026, 12, 7, 8, 58, 0, 0, time.UTC)
+	f.adapter.now = func() time.Time { return now }
+	store := schedule.NewStore(filepath.Join(schedDir, "state.json"))
+	loop := schedule.NewLoop(schedDir, store, f.adapter)
+
+	jobPath := filepath.Join(schedDir, "parked-steer.toml")
+	jobTOML := fmt.Sprintf(`
+cron = "* * * * *"
+timezone = "UTC"
+session = %q
+prompt = "MUST-NOT-CLEAR-PARKED-STEER"
+created_at = "2026-12-07T08:58:00Z"
+`, daemon.ref)
+	if err := os.WriteFile(jobPath, []byte(jobTOML), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(jobPath, anchor, anchor); err != nil {
+		t.Fatal(err)
+	}
+
+	callsBefore := daemon.startCalls.Load()
+	if err := loop.Tick(ctx); err != nil {
+		t.Fatalf("loop.Tick: %v", err)
+	}
+	if got := daemon.startCalls.Load(); got != callsBefore {
+		t.Fatalf("StartTurn called on parked steer: calls %d -> %d", callsBefore, got)
+	}
+	st, _ := store.Load()
+	js := st.Jobs["parked-steer"]
+	if js == nil || js.ActiveRun == nil || js.ActiveRun.Status != schedule.StatusPending {
+		t.Fatalf("job state on parked steer = %+v, want active_run status=pending", js)
+	}
+}
