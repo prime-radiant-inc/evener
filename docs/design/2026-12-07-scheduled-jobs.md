@@ -263,8 +263,9 @@ flowchart TD
 - `claimed` is durable: the run is written and fsynced before the session starts, so a crash leaves a
   record to reconcile rather than a silent double fire.
 - The due slot is consumed on every branch, including `skipped`, or it re-evaluates every tick until
-  it falls out of range. `pending` is the exception: it holds the slot until the turn is accepted or
-  `grace` runs out.
+  it falls out of range. `pending` holds the run, not the slot: `last_slot` advanced at claim, and a
+  later slot is still `skipped` because `active_run` is set, so a pending run blocks the job until it
+  starts or expires.
 - A busy target is ordinary, not exceptional: the job's sticky session is also the user's chat, and
   the user may be mid-turn at 08:30. Waiting inside `grace` is what makes sticky default usable, and
   a second slot that arrives meanwhile is `skipped: overlap`.
