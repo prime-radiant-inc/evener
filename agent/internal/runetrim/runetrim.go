@@ -47,17 +47,50 @@ func TrimLeadingPartial(b []byte) []byte {
 	return b[i:]
 }
 
-// Cut bounds s to at most maxBytes bytes without splitting a rune: when the
-// limit lands inside a rune, the cut walks back to that rune's start.
-func Cut(s string, maxBytes int) string {
+// cutAtMost bounds s to at most maxBytes bytes without splitting a rune: when
+// the limit lands inside a rune, the cut walks back to that rune's start. A
+// stray continuation run — bytes that decode as no rune's tail, as in
+// non-UTF-8 output — is dropped whole, but a rune that fits before it is kept.
+func cutAtMost[S ~string | ~[]byte](s S, maxBytes int) S {
 	if len(s) <= maxBytes {
 		return s
 	}
-	cut := max(maxBytes, 0)
-	for cut > 0 && !utf8.RuneStart(s[cut]) {
-		cut--
+	at := max(maxBytes, 0)
+	for at > 0 && !utf8.RuneStart(s[at]) {
+		at--
 	}
-	return s[:cut]
+	// The walk can stop on a rune that still fits: when the budget edge lands
+	// in a stray continuation run (no lead byte precedes those bytes to stop
+	// it earlier), the rune before the run is complete inside the budget and
+	// belongs in the output, ASCII or multi-byte alike. Keep it when it
+	// decodes whole. A straddling rune fails that decode inside the budget and
+	// is dropped as before.
+	if at < maxBytes {
+		// DecodeRuneInString takes a concrete type, and only the first UTFMax
+		// bytes of the candidate rune can be inside the budget anyway.
+		end := min(at+utf8.UTFMax, maxBytes)
+		if r, size := utf8.DecodeRuneInString(string(s[at:end])); r != utf8.RuneError || size > 1 {
+			at += size
+		}
+	}
+	return s[:at]
+}
+
+// Cut bounds s to at most maxBytes bytes without splitting a rune: when the
+// limit lands inside a rune, the cut walks back to that rune's start.
+func Cut(s string, maxBytes int) string {
+	return cutAtMost(s, maxBytes)
+}
+
+// CutBytes is Cut for byte slices, so byte-oriented callers share one set of
+// boundary semantics. maxBytes <= 0 yields nil rather than an empty slice: a
+// zero budget reads as no content, never an empty token, at the call sites
+// that display it.
+func CutBytes(raw []byte, maxBytes int) []byte {
+	if maxBytes <= 0 {
+		return nil
+	}
+	return cutAtMost(raw, maxBytes)
 }
 
 // OneLine turns newlines into spaces and drops carriage returns so a summary
