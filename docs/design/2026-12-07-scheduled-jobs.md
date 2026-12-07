@@ -94,7 +94,12 @@ The filename stem is the job id: the tool mints `sch_` plus base32, and a hand-w
 `schedules/morning.toml` is the job `morning`. `id`, when present, must equal the stem.
 
 Unknown keys are errors. A file that fails to parse leaves the previous good definition in force: the
-hub keeps the last parse, reports the failure in doctor, and never fires a half-parsed job.
+hub keeps the last parse, reports the failure in doctor, and never fires a half-parsed job. One key
+still wins: an explicit root `enabled = false` disables its job even when another field fails
+validation, because the loader reads the root `enabled` from the broken file too. A user who breaks a
+cron line and then clicks Disable gets a stopped job, an intact broken edit, and the validation error
+in doctor; the cached definition keeps serving the other fields. `set_enabled` confirms Disable only
+once the job can no longer dispatch.
 
 `session` decides what a fire targets:
 
@@ -163,6 +168,7 @@ differs from the target session's, so the mismatch is visible instead of silent.
           "reason": "",
           "session_id": "01J8Z4K7Q2",
           "instance_id": "01J8Z4K7Q2-i3",
+          "ref": "local:01J8Z4K7Q2",
           "turn_id": "01J8Z4K7Q2-t9",
           "attempt": 1,
           "target_recreated": false,
@@ -188,6 +194,10 @@ differs from the target session's, so the mismatch is visible instead of silent.
   `running`), so overlap and restart reconciliation are a null check plus a status read.
 - `runs` holds terminal records only, newest first, bounded by `keep_runs`. `active_run` never counts
   against it and is never trimmed.
+- `ref` on a run is the target ref at dispatch time. A poll, a `max_run` interrupt, and a delete use
+  the run's `ref` with its recorded session and turn ids, so editing a job's target mid-run — even to
+  a session on another hub — cannot reroute a live run's polling (`cmd/evener-hub/app_sources.go:17-37`
+  selects the source by ref). An edited target applies to later runs only.
 - `attempt` counts dispatch attempts for one slot. It increments only on a definitive rejection, so a
   retry after a lost response reuses the mutation id and the daemon replays instead of starting a
   second turn (§9).
@@ -281,10 +291,13 @@ flowchart TD
 Every tick runs the same three steps in the same order, so no branch starves another:
 
 1. **Settle** a `running` run: poll, record terminal, or enforce `max_run`.
-2. **Retry** a `claimed` or `pending` run: check the slot's `grace` deadline first — an expired
-   slot records `missed: grace_expired` even if the target is idle now — then attempt dispatch against
-   the target, and keep waiting when it is busy. A target that frees up on a tick that also has a due
-   slot still gets its retry here.
+2. **Retry** a `claimed` or `pending` run — but never a paused one: the effective pause applies
+   before any retry, so a run that was pending when the user disabled the job expires to `missed`
+   instead of firing after Disable. Tracking a turn already accepted continues regardless of the
+   pause, and `run_now` still runs a paused job (§12). For an unpaused run: check the slot's `grace`
+   deadline first — an expired slot records `missed: grace_expired` even if the target is idle now —
+   then attempt dispatch against the target, and keep waiting when it is busy. A target that frees up
+   on a tick that also has a due slot still gets its retry here.
 3. **Then** decide the occurrence in `(last_slot, now]`: a slot with `active_run` still set is
    `skipped`, a free job claims.
 
@@ -446,7 +459,7 @@ Five AppWire methods serve it, beside the other hub endpoints:
 | --- | --- |
 | `evener/hub/schedule/list` | Jobs with definition, derived next fire, last run, and doctor warnings |
 | `evener/hub/schedule/runs` | One job's run records, paged |
-| `evener/hub/schedule/set_enabled` | Writes `enabled` in the TOML and clears a streak pause when enabling |
+| `evener/hub/schedule/set_enabled` | Writes `enabled` in the TOML, clears a streak pause when enabling, and confirms Disable only once the job can no longer dispatch |
 | `evener/hub/schedule/run_now` | Starts a manual run; refuses while `active_run` is set, and returns `target_busy` when the target is mid-turn |
 | `evener/hub/schedule/delete` | Removes the file and cancels a live run |
 
