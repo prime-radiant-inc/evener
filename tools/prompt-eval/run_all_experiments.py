@@ -619,9 +619,11 @@ def extract_doctrine(prompt: str) -> str:
         if "<environment>" in lines[:start]:
             raise ValueError("<launch-context> follows <environment> in the captured prompt")
         del lines[start:end + 1]
-    if "<environment>" not in lines:
-        raise ValueError("no <environment> block in the captured prompt")
-    return "".join(line + "\n" for line in lines[:lines.index("<environment>")])
+    try:
+        boundary = lines.index("<environment>")
+    except ValueError:
+        raise ValueError("no <environment> block in the captured prompt") from None
+    return "".join(line + "\n" for line in lines[:boundary])
 
 
 def render_doctrine(out: Path) -> str:
