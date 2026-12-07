@@ -122,7 +122,12 @@ differs from the target session's, so the mismatch is visible instead of silent.
   its own working directory (`cmd/evener-hub/spawn.go:1012-1017`), which is never what a job means.
 - `model` is required unless `session` is an explicit ref. Without one the hub rejects the start with
   `InvalidParams("model is required")` (`cmd/evener-hub/app_threadlifecycle.go:690-693`).
-- `session` is `sticky`, `fresh`, or a ref containing `:` that parses as a canonical session ref.
+- `session` is `sticky`, `fresh`, or a ref containing `:` that parses as a canonical session ref with
+  `appwire.ParseRef`.
+- `prompt` is required and non-empty. `name` defaults to the job id, and `enabled` defaults to true.
+- `sandbox` is `off` or `read-only`.
+- `grace`, `max_run`, and `keep_runs` are optional, defaulting to `6h`, `45m`, and `20`.
+- `created_at` is RFC3339 when present; a file without it anchors at the file's mtime.
 - `grace`, `max_run` parse as Go durations with a `1m` floor; `keep_runs` is at least 1.
 - The job id matches `[a-z0-9][a-z0-9._-]{0,63}` with no `..`, so it is a legal worktree and branch
   component later.
@@ -246,7 +251,7 @@ flowchart TD
   G -- no --> MS[Record missed, advance last_slot]
   G -- yes --> A{active_run set?}
   A -- no --> CL[Claim, advance last_slot, fsync]
-  CL --> W{Mode is fresh, or no target session?}
+  CL --> W{Mode is fresh, or sticky with no target session?}
   W -- yes --> C[Create with Input; turn 1 starts, record running]
   W -- no --> S[Read target, start turn, record running]
   A -- yes --> SK[Record skipped: overlap, advance last_slot]
@@ -272,6 +277,9 @@ flowchart TD
   it falls out of range. `pending` holds the run, not the slot: `last_slot` advanced at claim, and a
   later slot is still `skipped` because `active_run` is set, so a pending run blocks the job until it
   starts or expires.
+- The loop is one goroutine the hub starts at boot and stops on shutdown. The host lock the hub
+  already takes (`cmd/evener-hub/internal/hostlock`) means one hub, so one loop; a second tick from a
+  timer race is harmless because `last_slot` is the dedupe marker.
 - A busy target is ordinary, not exceptional: the job's sticky session is also the user's chat, and
   the user may be mid-turn at 08:30. Busy means a running turn, a pending question, an awaiting
   answer, or a live escalation. A session resting on `ask_user` has no active turn, so an unfenced
