@@ -18,8 +18,26 @@ final class SessionSearchTests: EvenerUITestCase {
         waitUntil("the live transcript is restored") { !earlier.exists }
     }
 
-    private func openIndexedMessage(_ needle: String, screenshot: String) {
-        launch("-demo", "idle")
+    func testBoardRevealsALateIndexedParagraphMatchAtTheLargestTextSize() {
+        openIndexedMessage("exists to stop", screenshot: "board-search-largest-text", largestText: true)
+        let transcript = waitFor("transcript")
+        let passage = waitFor("find.passage")
+        waitUntilGone(app.keyboards.firstMatch)
+        waitUntil("the indexed match fits in the readable transcript") {
+            let frame = passage.frame
+            let header = self.element("conversation.heading")
+            return passage.isHittable && frame.minY >= max(header.frame.maxY, transcript.frame.minY)
+                && frame.maxY <= transcript.frame.maxY
+        }
+        shot("board-indexed-largest-arrival", wholeScreen: true)
+    }
+
+    private func openIndexedMessage(_ needle: String, screenshot: String, largestText: Bool = false) {
+        if largestText {
+            launch("-demo", "idle", "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL")
+        } else {
+            launch("-demo", "idle")
+        }
         let field = app.searchFields.firstMatch
         if !field.exists {
             waitFor("board.newSession")
@@ -40,6 +58,7 @@ final class SessionSearchTests: EvenerUITestCase {
         shot(screenshot)
         row.tap()
         let transcript = waitFor("transcript")
+        if largestText { return }
         let matching = transcript.descendants(matching: .any).matching(
             NSPredicate(format: "label CONTAINS %@", needle)).firstMatch
         waitUntil("the matched message is in the viewport") {

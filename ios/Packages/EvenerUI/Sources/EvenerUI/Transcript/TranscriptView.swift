@@ -166,6 +166,9 @@ private struct TranscriptPage: View {
                 app.router.consumeApprovalReveal(for: scope.ref)
                 if hasApproval { showApproval() }
             }
+            .onChange(of: hasApproval) { _, pending in
+                if !pending, opening == TranscriptList.approvalID { goToEnd(animated: false) }
+            }
             // The way back to the end sits in a bar of its own just above
             // the dock, and the list scrolls clear of it.
             .safeAreaBar(edge: .bottom, spacing: 0) {
@@ -261,7 +264,7 @@ private struct TranscriptPage: View {
         return ScrollView {
             TranscriptList(scope: scope, presentation: presentation, shelf: shelf,
                            approvalDecided: approvalDecided, openImage: { viewing = $0 },
-                           viewportHeight: viewportHeight, revealPassage: show)
+                           viewportHeight: viewportHeight, revealPassage: revealMeasuredPassage)
                 .frame(maxWidth: measure, alignment: .leading)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(.horizontal, Metrics.pageMargin)
@@ -306,7 +309,11 @@ private struct TranscriptPage: View {
                     // list measures around it, and the end may pass through
                     // the screen meanwhile. That is not the person reading
                     // there: it neither forgets their place nor pins them.
-                    if !new.atEnd { presentation.leftEnd() }
+                    if new.atEnd, opening == TranscriptList.approvalID {
+                        presentation.reachedEnd()
+                    } else if !new.atEnd {
+                        presentation.leftEnd()
+                    }
                     return
                 }
                 if new.atEnd {
@@ -384,7 +391,7 @@ private struct TranscriptPage: View {
                 if let found { show(found.anchor) }
             }
             .onChange(of: presentation.find != nil) { _, searching in
-                if !searching {
+                if !searching, opening != TranscriptList.approvalID {
                     opening = nil
                     restoreReadingPlace()
                 }
@@ -393,13 +400,10 @@ private struct TranscriptPage: View {
                 if let found = presentation.find?.selected { show(found.anchor) }
             }
             .onChange(of: presentation.boardHitReveals) {
-                if let anchor = presentation.boardHitScrollID {
-                    opening = anchor
-                    position.scrollTo(id: anchor, anchor: .top)
-                }
+                showBoardHit()
             }
             .onChange(of: presentation.showingLocatedHistory) { _, showing in
-                if !showing {
+                if !showing, opening != TranscriptList.approvalID {
                     opening = nil
                     restoreReadingPlace()
                 }
@@ -421,6 +425,17 @@ private struct TranscriptPage: View {
                 stopReading?()
                 stopReading = nil
             }
+    }
+
+    private func revealMeasuredPassage(_ anchor: String) {
+        if presentation.find != nil { show(anchor) }
+        else { showBoardHit() }
+    }
+
+    private func showBoardHit() {
+        guard let anchor = presentation.boardHitScrollID else { return }
+        opening = anchor
+        position.scrollTo(id: anchor, anchor: .top)
     }
 
     /// A new line measure moves content above the reader. Hold the settled
@@ -475,8 +490,8 @@ private struct TranscriptPage: View {
     /// and measured. The bottom edge of a lazy list is only where the list
     /// guesses its unbuilt rows end, and a guess that changes can leave the
     /// screen below the last row.
-    private func pinToEnd(target: String = TranscriptList.endID) {
-        position.scrollTo(id: target, anchor: .bottom)
+    private func pinToEnd() {
+        position.scrollTo(id: TranscriptList.endID, anchor: .bottom)
     }
 
     private func keyboardScroll(by direction: CGFloat, page: Bool) {
@@ -490,17 +505,24 @@ private struct TranscriptPage: View {
     /// now on. They are following from the start of the move, so rows the
     /// list measures on the way, or a reply that grows meanwhile, keep the
     /// end coming back to them rather than leaving them short of it.
-    private func goToEnd(animated: Bool, target: String = TranscriptList.endID) {
+    private func goToEnd(animated: Bool) {
         presentation.leaveLocatedHistory()
         opening = nil
         presentation.reachedEnd()
-        withAnimation(animated && !reduceMotion ? .default : nil) { pinToEnd(target: target) }
+        withAnimation(animated && !reduceMotion ? .default : nil) { pinToEnd() }
     }
 
     private func showApproval() {
         presentation.cancelBoardHit()
         if presentation.find != nil { presentation.endFind() }
-        goToEnd(animated: true, target: TranscriptList.approvalID)
+        presentation.leaveLocatedHistory()
+        presentation.leftEnd()
+        opening = TranscriptList.approvalID
+        // The scroll view clamps to the content end when the whole card fits.
+        // A taller card starts with its operation and scope in view.
+        withAnimation(reduceMotion ? nil : .default) {
+            position.scrollTo(id: TranscriptList.approvalID, anchor: .top)
+        }
     }
 
     /// Brings the block Find is on to the middle of the screen.
@@ -547,6 +569,12 @@ private struct TranscriptList: View {
     static let endID = "transcript.end"
     static let approvalID = "transcript.activeApproval"
 
+    private var activePassageAnchor: String? {
+        if let find = presentation.find { return find.selected?.anchor }
+        guard presentation.boardHitAnchor != nil else { return nil }
+        return presentation.readingPassage?.anchor
+    }
+
     var body: some View {
         let find = presentation.find
         let words = find?.query.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
@@ -559,19 +587,20 @@ private struct TranscriptList: View {
                 return block.searchText.count <= 480 ? inlinePassage(block, match: match) : nil
             }
         }
-        let excerptAnchor: String? = if find != nil, let viewportHeight, let selected, inline != nil, let measuredInline,
+        let measuresInline = activePassageAnchor != nil
+        let excerptAnchor: String? = if measuresInline, let viewportHeight, let selected, inline != nil, let measuredInline,
                                        measuredInline.anchor == selected.anchor, measuredInline.height > viewportHeight {
             selected.anchor
         } else { nil }
-        let exactAnchor = find == nil ? retainedExcerptAnchor : excerptAnchor
-        let findLayout: String? = if find != nil, let selected {
+        let exactAnchor = measuresInline ? excerptAnchor : retainedExcerptAnchor
+        let passageLayout: String? = if measuresInline, let selected {
             (excerptAnchor == nil ? "inline-" : "excerpt-") + selected.anchor
         } else { nil }
         LazyVStack(alignment: .leading, spacing: 0) {
             if let selected, let index = selectedIndex {
                 ForEach(blocks[..<index]) { block in row(block, words: words) }
                 matchedRow(blocks[index], match: selected, words: words, finding: find != nil,
-                           inline: inline, useExactAnchor: exactAnchor == selected.anchor)
+                           inline: inline, useExactAnchor: exactAnchor == selected.anchor, measuresInline: measuresInline)
                 ForEach(blocks[(index + 1)...]) { block in row(block, words: words) }
             } else {
                 ForEach(blocks) { block in row(block, words: words) }
@@ -593,13 +622,13 @@ private struct TranscriptList: View {
         .onChange(of: bodyFont.pointSize) { measuredInline = nil }
         .onChange(of: comfortableSpacing) { measuredInline = nil }
         .onChange(of: presentation.boardHitReveals) { retainedExcerptAnchor = nil }
-        .task(id: findLayout) {
-            guard let selected, presentation.find?.selected?.anchor == selected.anchor else { return }
+        .task(id: passageLayout) {
+            guard let selected, activePassageAnchor == selected.anchor else { return }
             // Closing Find restores the row's controls around the same target.
-            retainedExcerptAnchor = excerptAnchor
+            if presentation.find != nil { retainedExcerptAnchor = excerptAnchor }
             guard let excerptAnchor else { return }
             await Task.yield()
-            guard !Task.isCancelled, presentation.find?.selected?.anchor == excerptAnchor else { return }
+            guard !Task.isCancelled, activePassageAnchor == excerptAnchor else { return }
             revealPassage(excerptAnchor)
         }
     }
@@ -612,13 +641,13 @@ private struct TranscriptList: View {
 
     @ViewBuilder private func matchedRow(
         _ block: TranscriptBlock, match: TranscriptMatch, words: String, finding: Bool,
-        inline: TranscriptBlockView?, useExactAnchor: Bool
+        inline: TranscriptBlockView?, useExactAnchor: Bool, measuresInline: Bool
     ) -> some View {
         if let inline, !useExactAnchor {
             inline
                 .equatable()
                 .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height in
-                    if finding, case .prose = block.content {
+                    if measuresInline, case .prose = block.content {
                         measuredInline = (match.anchor, height)
                     }
                 }

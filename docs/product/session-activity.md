@@ -18,7 +18,9 @@ configured rule.
 
 On iPhone, the Board's pending sandbox approval summary opens the owning
 conversation at its live approval. The live transcript groups the operation,
-its target and scope, and both decision buttons together. The composer yields
+its target and scope, and both decision buttons together. If the card exceeds
+the transcript viewport, the jump starts at the operation and the reader
+scrolls to the decision buttons. The composer yields
 while any request is pending and restores its draft once the session has no
 pending requests. Queued-message controls stay available while the editor is
 hidden. Stop remains available when the turn can be interrupted.
@@ -34,7 +36,8 @@ With subagents included, running and ended delegates appear under their
 top-level conversation when the hub provides ancestry.
 
 Opening a transcript result seeks its exact indexed item in the existing
-conversation. When the hub supports position reads, the conversation opens
+conversation. Selecting a Board result dismisses the search keyboard and
+keeps the query available in the Board. When the hub supports position reads, the conversation opens
 around that result with its surrounding messages, using the indexed message's
 position and verified body. Earlier and Later extend the visible history with
 adjacent messages at positions returned by the hub. Live restores the previous
@@ -49,8 +52,8 @@ the lookup failure without selecting another message.
 Find distinguishes the selected occurrence within a reply and keeps the
 selected passage in view when the reader closes Find. The original message
 keeps its reading actions, including Copy and expand for code blocks.
-When a reply's rendered paragraph is taller than the reading area, Find
-scrolls to the matched words inside that paragraph.
+When a reply's rendered paragraph is taller than the reading area, Find and
+indexed search scroll to the matched words inside that paragraph.
 While Find or indexed history has the reading surface, the draft editor yields
 and the current session's Stop and waiting-message controls stay available
 when there is work to interrupt or a message to manage.

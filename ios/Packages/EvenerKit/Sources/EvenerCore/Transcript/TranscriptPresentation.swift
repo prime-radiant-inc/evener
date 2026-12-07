@@ -219,6 +219,7 @@ public final class TranscriptPresentation {
     /// Opens Find with no words yet.
     public func beginFind() {
         cancelBoardHit()
+        boardHitAnchor = nil
         readingPassage = nil
         if find == nil { find = TranscriptFind(query: "", results: [], current: nil) }
     }

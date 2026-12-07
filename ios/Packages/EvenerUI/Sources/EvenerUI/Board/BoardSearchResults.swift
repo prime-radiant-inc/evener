@@ -8,6 +8,7 @@ import SwiftUI
 /// loaded projects whose name or folder holds the words.
 struct BoardSearchResults: View {
     let hub: HubScope
+    let stopEditingSearch: () -> Void
 
     var body: some View {
         let search = hub.board.search
@@ -38,7 +39,8 @@ struct BoardSearchResults: View {
                         query: search.query,
                         age: BoardSearchAge(
                             result: found.result, boardRow: boardRows[found.result.ref], isLive: found.live),
-                        isLast: found.result.ref == sessions.last?.result.ref)
+                        isLast: found.result.ref == sessions.last?.result.ref,
+                        stopEditingSearch: stopEditingSearch)
                 }
             }
             if !projectsFirst && !projects.isEmpty {
@@ -153,6 +155,7 @@ private struct BoardSearchRow: View {
     let query: String
     let age: BoardSearchAge
     let isLast: Bool
+    let stopEditingSearch: () -> Void
 
     @Environment(AppModel.self) private var app
 
@@ -160,6 +163,7 @@ private struct BoardSearchRow: View {
         let result = found.result
         let state = BoardSearch.state(of: result)
         Button {
+            stopEditingSearch()
             app.openSearchResult(ref: result.ref, hit: found.firstHit, query: query)
         } label: {
             MarkedRow {
