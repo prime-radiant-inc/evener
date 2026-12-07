@@ -30,8 +30,9 @@ function TaskTitle({ scopeRef, id, children }: { scopeRef: string; id: number; c
 function SessionTitle({ sessionRef, children }: { sessionRef: string; children: RenderTitle }) {
   const { thread } = useTranscriptRenderContext();
   const live = useThreadsStore((state) => state.threads.get(sessionRef)?.name);
-  const summary = useNavigationStore((state) => navigationSummaryFor(sessionRef, state)?.title);
-  return children(live?.trim() || (thread?.ref === sessionRef && thread.name?.trim()) || summary?.trim());
+  const threadTitle = live?.trim() || (thread?.ref === sessionRef && thread.name?.trim());
+  const title = useNavigationStore((state) => threadTitle || navigationSummaryFor(sessionRef, state)?.title?.trim());
+  return children(title);
 }
 
 export function EntityLinkLabel({
@@ -76,7 +77,14 @@ export function EntityLinkLabel({
       </TaskTitle>
     );
   if (target.kind === "session") return <SessionTitle sessionRef={target.ref}>{words}</SessionTitle>;
-  const title =
-    view?.kind === "job" ? statedIntentOf(view.row.job) : view?.kind === "delegate" ? view.name : view?.watch.note;
-  return words(title?.trim());
+  switch (view?.kind) {
+    case "job":
+      return words(statedIntentOf(view.row.job)?.trim());
+    case "delegate":
+      return words(view.name?.trim());
+    case "watch":
+      return words(view.watch.note?.trim());
+    default:
+      return words();
+  }
 }

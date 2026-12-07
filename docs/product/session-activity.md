@@ -1313,9 +1313,9 @@ quiet-yield notices, an entity link has a leading kind glyph and underlined
 words. It shows the writer's Markdown label, then the entity's known title if
 the label is empty, then a short typed handle such as `job U89VhR6qIWFO`.
 Screen readers announce the words and entity kind. Hover, focus, or long-press
-to see the full ID; Escape dismisses the card without moving focus. Bare IDs become links only when
-the transcript can identify their owner and destination unambiguously; code
-stays literal. The browser resolves each link in place:
+to see the full ID. Escape closes the card without moving focus. A bare ID
+becomes a link only when its owner and destination are unambiguous. Code stays
+literal. The browser resolves each link in place:
 a job opens its log beside (with its hover card when loaded), a delegate opens
 its conversation beside with its hover card when loaded (or the Overview Agents
 tab while unresolved), a task opens the Overview Tasks tab and reveals the
