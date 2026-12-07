@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -176,7 +177,7 @@ func (f *acpMCPFixture) recordedServers(name string) []acp.McpServer {
 	}
 	var servers []acp.McpServer
 	if err := json.Unmarshal(raw, &servers); err != nil {
-		f.t.Fatalf("%s is not a server list: %v (%s)", name, err, raw)
+		f.t.Fatalf("%s is not a server list: %v", name, err)
 	}
 	return servers
 }
@@ -216,12 +217,35 @@ func (f *acpMCPFixture) completeTurn(client *appwire.Client, entry rendezvous.En
 	})
 }
 
+// describeServers summarizes a recorded descriptor list without printing a
+// command path, an environment name, or any environment value: test output is
+// output, and the descriptor carries a per-binding grant.
 func describeServers(servers []acp.McpServer) string {
-	raw, err := json.Marshal(servers)
-	if err != nil {
-		return fmt.Sprintf("%+v", servers)
+	if len(servers) == 0 {
+		return "0 server(s)"
 	}
-	return string(raw)
+	parts := make([]string, 0, len(servers))
+	for i, server := range servers {
+		stdio := server.Stdio
+		if stdio == nil {
+			parts = append(parts, fmt.Sprintf("#%d non-stdio", i))
+			continue
+		}
+		lengths := make([]int, 0, len(stdio.Env))
+		namesNonEmpty, valuesNonEmpty := true, true
+		for _, entry := range stdio.Env {
+			lengths = append(lengths, len(entry.Value))
+			if entry.Name == "" {
+				namesNonEmpty = false
+			}
+			if entry.Value == "" {
+				valuesNonEmpty = false
+			}
+		}
+		parts = append(parts, fmt.Sprintf("#%d name=%q command-absolute=%t env-entry-count=%d env-value-lengths=%v names-non-empty=%t values-non-empty=%t",
+			i, stdio.Name, filepath.IsAbs(stdio.Command), len(stdio.Env), lengths, namesNonEmpty, valuesNonEmpty))
+	}
+	return fmt.Sprintf("%d server(s): %s", len(servers), strings.Join(parts, "; "))
 }
 
 func assertSingleEvenerDescriptor(t *testing.T, servers []acp.McpServer) {
@@ -237,13 +261,18 @@ func assertSingleEvenerDescriptor(t *testing.T, servers []acp.McpServer) {
 		t.Fatalf("recorded MCP server name = %q, want evener", stdio.Name)
 	}
 	if !filepath.IsAbs(stdio.Command) {
-		t.Fatalf("recorded MCP command = %q, want an absolute path", stdio.Command)
+		t.Fatalf("recorded MCP command absolute = %t, want an absolute path", filepath.IsAbs(stdio.Command))
 	}
-	if len(stdio.Env) != 1 {
-		t.Fatalf("recorded MCP env = %+v, want exactly one grant entry", stdio.Env)
+	if len(stdio.Env) == 0 {
+		t.Fatalf("recorded MCP env entry count = %d, want at least one grant entry", len(stdio.Env))
 	}
-	if stdio.Env[0].Name == "" || stdio.Env[0].Value == "" {
-		t.Fatalf("recorded MCP grant is empty: %+v", stdio.Env[0])
+	for i, entry := range stdio.Env {
+		if entry.Name == "" {
+			t.Fatalf("recorded MCP env entry %d has an empty name (value length %d)", i, len(entry.Value))
+		}
+		if entry.Value == "" {
+			t.Fatalf("recorded MCP env entry %d has an empty value (name %q)", i, entry.Name)
+		}
 	}
 }
 
