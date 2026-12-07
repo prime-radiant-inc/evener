@@ -62,8 +62,8 @@ test.each([false, true])(
     const id = "watch_02wMz5TxvEMoJEDTDGOTil";
     const fragment = id.slice(-8);
     const ownerRef = "local:02wMz5TxvEMoJEDTDGOTil";
-    const title = "FIXTURE_WATCH_NOTE";
-    const authored = "FIXTURE_AUTHORED";
+    const title = "Started watch worker";
+    const authored = "worker";
     const source = `[${authored}](${id}) Started ${id} today.${laterLiteral ? ` \`${id}\`` : ""}`;
     const items = Object.entries({ adjacent: id, message: source }).map(([key, text]) => ({
       id: key,
@@ -113,6 +113,7 @@ test.each([false, true])(
       projectThread(thread, makeTranscriptDisplayConfig({ kind: "preset", level: "chat" })),
     );
     for (const [query, ranges, matchesAdjacent] of [
+      ["Started watch", [`Started ${title}`], false],
       [authored, [authored], false],
       [id, laterLiteral ? [title, id] : [title], true],
       [fragment, laterLiteral ? [title, fragment] : [title], true],

@@ -99,7 +99,7 @@ function runsOn(element: Element, known: Map<Element, boolean>): boolean {
   return inline;
 }
 
-function readText(element: HTMLElement, needle: string): ReadText {
+function readText(element: HTMLElement): ReadText {
   const read: ReadText = { text: "", nodes: [], nodeOf: [], offsetOf: [], endOffsetOf: [] };
   let original = "";
   const put = (unit: string, node: number, offset: number, length = 1) => {
@@ -128,7 +128,7 @@ function readText(element: HTMLElement, needle: string): ReadText {
       value = inner.getAttribute("data-entity-host") ?? "";
       if (!value) continue;
       const words = inner.textContent;
-      if (!words || words === value || words.toLowerCase().includes(needle)) continue;
+      if (!words || words === value) continue;
       bareLabel = inner;
     }
     const previous = read.nodes.at(-1);
@@ -174,7 +174,7 @@ function readText(element: HTMLElement, needle: string): ReadText {
 
 function rangesIn(element: HTMLElement, needle: string, budget: number): Range[] {
   const ranges: Range[] = [];
-  const read = readText(element, needle);
+  const read = readText(element);
   for (
     let at = read.text.indexOf(needle);
     at >= 0 && ranges.length < budget;
