@@ -74,11 +74,6 @@ func Prepare(ctx context.Context, c *Call) (*Prepared, error) {
 	if c.Body != nil {
 		pruned = registry.Prune(c.Body, c.Res.Caps, c.Res.Protocol)
 		registry.ApplyBodyConstants(c.Body, c.Res.Transport.Body)
-		if c.Req.RequireNoTools {
-			if err := checkNoToolsInBody(c.Body, c.Res.Instance); err != nil {
-				return nil, err
-			}
-		}
 	}
 	httpReq, err := http.NewRequestWithContext(ctx, c.Method, c.URL, nil)
 	if err != nil {
@@ -103,20 +98,17 @@ func Prepare(ctx context.Context, c *Call) (*Prepared, error) {
 	if err := auth.Apply(ctx, httpReq, c.Res); err != nil {
 		return nil, err
 	}
-	bodyMutatedAfterCheck := false
 	if preparer, ok := auth.(llm.RequestPreparer); ok && c.Body != nil {
 		if err := preparer.PrepareRequest(ctx, httpReq, c.Body, c.Req, c.Res); err != nil {
 			return nil, err
 		}
-		bodyMutatedAfterCheck = true
 	}
 	if c.FinalizeBody != nil && c.Body != nil {
 		if err := c.FinalizeBody(ctx, c.Body); err != nil {
 			return nil, err
 		}
-		bodyMutatedAfterCheck = true
 	}
-	if c.Req.RequireNoTools && bodyMutatedAfterCheck && c.Body != nil {
+	if c.Req.RequireNoTools && c.Body != nil {
 		if err := checkNoToolsInBody(c.Body, c.Res.Instance); err != nil {
 			return nil, err
 		}

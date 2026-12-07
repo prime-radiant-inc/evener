@@ -433,3 +433,33 @@ func TestForkSummarizeErrorCarriesNoReplyText(t *testing.T) {
 		t.Fatalf("fork calls = %v, want three samples", got)
 	}
 }
+
+// When a cheap summary is rejected (for example, truncated at max_tokens) and
+// compaction falls back directly to the session model via cm.client.Complete,
+// both the cheap rung and the direct session fallback must enforce
+// RequireNoTools.
+func TestSummarizationSessionFallbackEnforcesRequireNoTools(t *testing.T) {
+	t.Parallel()
+	var seen []llm.Request
+	client, calls := summarizerScript(func(_ int, req llm.Request) (llm.Response, error) {
+		seen = append(seen, req)
+		if req.Model == "cheap-fixture" {
+			return llm.Response{
+				Message: llm.Assistant("partial"),
+				Finish:  llm.FinishReason{Reason: llm.FinishReasonLength},
+			}, nil
+		}
+		return acceptedSummaryReply, nil
+	})
+	profile := WithCheapModel(testProfile("openai", "active-fixture", 1000), "cheap-fixture")
+	cm := retryTestManager(client, profile)
+	if _, err := cm.completeSummarization(context.Background(), profile, "prompt", summaryAccept("")); err != nil {
+		t.Fatalf("completeSummarization: %v", err)
+	}
+	assertCallSequence(t, calls(), "cheap-fixture", "active-fixture")
+	for i, req := range seen {
+		if !req.RequireNoTools {
+			t.Fatalf("attempt %d (%s) RequireNoTools = false, want true", i, req.Model)
+		}
+	}
+}

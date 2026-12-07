@@ -155,6 +155,7 @@ func TestPrepare_ForbidTools(t *testing.T) {
 			forbidTools bool
 			body        map[string]any
 			constants   map[string]any
+			finalize    func(context.Context, map[string]any) error
 		}{
 			{
 				name:        "ordinary completion fields with parallel_tool_calls false",
@@ -205,6 +206,18 @@ func TestPrepare_ForbidTools(t *testing.T) {
 				body:        map[string]any{"model": "m"},
 				constants:   map[string]any{"tools": []any{map[string]any{"type": "web_search"}}},
 			},
+			{
+				name:        "FinalizeBody strips pinned tool_choice before final check",
+				forbidTools: true,
+				body:        map[string]any{"model": "m"},
+				constants:   map[string]any{"generation_config.tool_choice": "validated"},
+				finalize: func(_ context.Context, b map[string]any) error {
+					if genCfg, ok := b["generation_config"].(map[string]any); ok {
+						delete(genCfg, "tool_choice")
+					}
+					return nil
+				},
+			},
 		}
 
 		for _, tc := range cases {
@@ -220,11 +233,12 @@ func TestPrepare_ForbidTools(t *testing.T) {
 					Caps: registry.Caps{Fields: registry.Baseline(registry.ProtocolOpenAIResponses)},
 				}
 				p, err := Prepare(context.Background(), &Call{
-					Method: http.MethodPost,
-					URL:    "https://api.example.test/v1/responses",
-					Body:   tc.body,
-					Req:    llm.Request{RequireNoTools: tc.forbidTools},
-					Res:    res,
+					Method:       http.MethodPost,
+					URL:          "https://api.example.test/v1/responses",
+					Body:         tc.body,
+					Req:          llm.Request{RequireNoTools: tc.forbidTools},
+					Res:          res,
+					FinalizeBody: tc.finalize,
 				})
 				if err != nil {
 					t.Fatalf("Prepare returned unexpected error: %v", err)

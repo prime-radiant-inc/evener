@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -251,6 +252,27 @@ func TestProtocolComplete_RequireNoToolsRejectsInjectedWireTools(t *testing.T) {
 	if hits.Load() != 0 {
 		t.Fatalf("HTTP hits = %d, want 0", hits.Load())
 	}
+
+	t.Run("allows transport-pinned tool_choice stripped by FinalizeBody", func(t *testing.T) {
+		t.Parallel()
+		srv2, seen := protoServer(t, http.StatusOK, interactionsJSON)
+		req2 := llm.Request{Model: "gemini-3.8-flash", Messages: []llm.Message{llm.User("hi")}, RequireNoTools: true}
+		res2 := protoLive(srv2)
+		res2.Transport.Body = map[string]any{
+			"generation_config.tool_choice": "validated",
+		}
+		res2.Caps.Fields = maps.Clone(res2.Caps.Fields)
+		res2.Caps.Fields["generation_config.tool_choice"] = false
+
+		if _, err := (&Protocol{Client: srv2.Client()}).Complete(context.Background(), req2, res2); err != nil {
+			t.Fatalf("Complete err = %v, want nil when FinalizeBody strips disabled generation_config.tool_choice", err)
+		}
+		if genCfg, ok := seen.body["generation_config"].(map[string]any); ok {
+			if _, exists := genCfg["tool_choice"]; exists {
+				t.Fatalf("wire body still contained generation_config.tool_choice: %v", seen.body)
+			}
+		}
+	})
 }
 
 func TestProtocolCompleteStorePolicyBlocks2xxFailedSignatureRetry(t *testing.T) {
