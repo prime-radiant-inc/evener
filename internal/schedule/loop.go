@@ -1085,27 +1085,24 @@ func (l *Loop) createAndStart(ctx context.Context, job loadedJob, run Run, now t
 		ClientMutationID: dispatchMutationID(job.def.ID, run),
 	})
 	if err == nil {
-		dispatchedRef := normalizeRef(res.Ref, res.SessionID)
-		return l.mutateJob(job.def.ID, job.def.KeepRuns, func(cur *JobState) bool {
-			if cur.ActiveRun == nil || cur.ActiveRun.RunID != run.RunID {
-				return false
-			}
-			cur.ActiveRun.Status = StatusRunning
-			cur.ActiveRun.Ref = dispatchedRef
-			cur.ActiveRun.SessionID = normalizeSessionID(res.SessionID, res.Ref)
-			cur.ActiveRun.InstanceID = res.InstanceID
-			cur.ActiveRun.TurnID = res.TurnID
-			cur.ActiveRun.TargetRecreated = recreated
-			cur.ActiveRun.StartedAt = now
-			if job.def.Session == SessionSticky {
-				cur.TargetSession = dispatchedRef
-			}
-			return true
-		})
+		updated, _, mErr := l.adoptCreatedAsRunning(job.def, run, Created(res), now, recreated)
+		return updated, mErr
 	}
 
 	if errors.Is(err, ErrLaunchRejected) {
 		return l.recordTerminalRun(ctx, job, run, StatusFailed, "", err.Error(), now)
+	}
+
+	if errors.Is(err, ErrMutationUnknown) {
+		created, found, lookupErr := l.adapter.LookupCreated(ctx, dispatchMutationID(job.def.ID, run))
+		if lookupErr != nil && ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		if lookupErr == nil && found && (created.Ref != "" || created.SessionID != "") {
+			updated, _, mErr := l.adoptCreatedAsRunning(job.def, run, created, now, recreated)
+			return updated, mErr
+		}
+		return l.recordTerminalRun(ctx, job, run, StatusInterrupted, "", err.Error(), now)
 	}
 
 	if errors.Is(err, ErrMutationRejected) || errors.Is(err, ErrTargetBusy) {

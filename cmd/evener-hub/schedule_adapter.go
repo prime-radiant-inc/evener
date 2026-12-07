@@ -606,7 +606,7 @@ func classifyScheduleCreateError(err error) error {
 	wire, hasWire := wireErrorFromError(err)
 	data, hasData := typedWireErrorData(err)
 	if hasData && data.MutationOutcome == appwire.MutationOutcomeUnknown {
-		return err
+		return fmt.Errorf("%w: %w", schedule.ErrMutationUnknown, err)
 	}
 	// Conflict (such as a payload-hash collision on a reused ClientMutationID)
 	// stays retryable with a new attempt id; all other definitive launch or

@@ -1982,10 +1982,17 @@ func TestScheduleAdapter_ClassifyCreateErrors(t *testing.T) {
 		t.Errorf("classifyScheduleCreateError(Conflict) = %v, want ErrMutationRejected", got)
 	}
 
-	// Unknown outcome stays uncertain (neither ErrLaunchRejected nor ErrMutationRejected).
+	// Typed MutationUnknown maps to ErrMutationUnknown so createAndStart checks
+	// LookupCreated and adopts or interrupts instead of wedging for 6h.
 	unknownErr := appwire.MutationUnknown("mut-unknown", "lost response")
-	if got := classifyScheduleCreateError(unknownErr); errors.Is(got, schedule.ErrLaunchRejected) || errors.Is(got, schedule.ErrMutationRejected) {
-		t.Errorf("classifyScheduleCreateError(MutationUnknown) = %v, want uncertain", got)
+	if got := classifyScheduleCreateError(unknownErr); !errors.Is(got, schedule.ErrMutationUnknown) {
+		t.Errorf("classifyScheduleCreateError(MutationUnknown) = %v, want ErrMutationUnknown", got)
+	}
+
+	// Plain transport error stays unwrapped (replay same mutation id).
+	plainErr := errors.New("eof")
+	if got := classifyScheduleCreateError(plainErr); errors.Is(got, schedule.ErrMutationUnknown) || errors.Is(got, schedule.ErrLaunchRejected) || errors.Is(got, schedule.ErrMutationRejected) {
+		t.Errorf("classifyScheduleCreateError(plain eof) = %v, want unwrapped transport error", got)
 	}
 }
 

@@ -4072,3 +4072,123 @@ created_at = "2026-12-07T07:00:00Z"
 		}
 	})
 }
+
+func TestTick_CreateSessionMutationUnknownAdoptsOrInterrupts(t *testing.T) {
+	t.Parallel()
+
+	t.Run("mutation_unknown_found_adopts_as_running_and_sticky_target", func(t *testing.T) {
+		t.Parallel()
+		dir := t.TempDir()
+		store := NewStore(filepath.Join(dir, "state.json"))
+		anchor := time.Date(2026, 12, 7, 7, 0, 0, 0, time.UTC)
+		slot := time.Date(2026, 12, 7, 8, 0, 0, 0, time.UTC)
+		writeJobFile(t, dir, "unk-adopt", `
+cron = "0 * * * *"
+timezone = "UTC"
+session = "sticky"
+model = "anthropic/claude-sonnet-4.5"
+cwd = "/srv/repo"
+prompt = "go"
+created_at = "2026-12-07T07:00:00Z"
+`, anchor)
+
+		fake := newFakeAdapter(slot.Add(time.Second))
+		fake.onCreate = func(in LaunchInput) (LaunchResult, error, bool) {
+			fake.created[in.ClientMutationID] = Created{
+				Ref:        "local:sess-unk-adopted",
+				SessionID:  "sess-unk-adopted",
+				InstanceID: "inst-unk",
+				TurnID:     "turn-unk",
+			}
+			return LaunchResult{}, fmt.Errorf("%w: spawn outcome unknown", ErrMutationUnknown), true
+		}
+		loop := NewLoop(dir, store, fake)
+		if err := loop.Tick(context.Background()); err != nil {
+			t.Fatalf("Tick: %v", err)
+		}
+		js := loadJobState(t, store, "unk-adopt")
+		if js.ActiveRun == nil || js.ActiveRun.Status != StatusRunning || js.ActiveRun.TurnID != "turn-unk" || js.ActiveRun.Ref != "local:sess-unk-adopted" {
+			t.Fatalf("active_run = %+v, want adopted running", js.ActiveRun)
+		}
+		if js.TargetSession != "local:sess-unk-adopted" {
+			t.Fatalf("TargetSession = %q, want local:sess-unk-adopted", js.TargetSession)
+		}
+		if js.FailStreak != 0 {
+			t.Fatalf("FailStreak = %d, want 0", js.FailStreak)
+		}
+	})
+
+	t.Run("mutation_unknown_not_found_interrupts_and_increments_streak", func(t *testing.T) {
+		t.Parallel()
+		dir := t.TempDir()
+		store := NewStore(filepath.Join(dir, "state.json"))
+		anchor := time.Date(2026, 12, 7, 7, 0, 0, 0, time.UTC)
+		slot := time.Date(2026, 12, 7, 8, 0, 0, 0, time.UTC)
+		writeJobFile(t, dir, "unk-int", `
+cron = "0 * * * *"
+timezone = "UTC"
+session = "fresh"
+model = "anthropic/claude-sonnet-4.5"
+cwd = "/srv/repo"
+prompt = "go"
+created_at = "2026-12-07T07:00:00Z"
+`, anchor)
+
+		fake := newFakeAdapter(slot.Add(time.Second))
+		fake.onCreate = func(LaunchInput) (LaunchResult, error, bool) {
+			return LaunchResult{}, fmt.Errorf("%w: post-start spawn failed", ErrMutationUnknown), true
+		}
+		loop := NewLoop(dir, store, fake)
+		if err := loop.Tick(context.Background()); err != nil {
+			t.Fatalf("Tick: %v", err)
+		}
+		js := loadJobState(t, store, "unk-int")
+		if js.ActiveRun != nil {
+			t.Fatalf("ActiveRun = %+v, want nil (must not wedge in claimed)", js.ActiveRun)
+		}
+		if js.FailStreak != 1 {
+			t.Fatalf("FailStreak = %d, want 1", js.FailStreak)
+		}
+		if len(js.Runs) != 1 || js.Runs[0].Status != StatusInterrupted || js.Runs[0].Error == "" {
+			t.Fatalf("Runs = %+v, want 1 interrupted run with error", js.Runs)
+		}
+	})
+
+	t.Run("plain_transport_error_keeps_claimed_and_replays_same_id", func(t *testing.T) {
+		t.Parallel()
+		dir := t.TempDir()
+		store := NewStore(filepath.Join(dir, "state.json"))
+		anchor := time.Date(2026, 12, 7, 7, 0, 0, 0, time.UTC)
+		slot := time.Date(2026, 12, 7, 8, 0, 0, 0, time.UTC)
+		writeJobFile(t, dir, "plain-err", `
+cron = "0 * * * *"
+timezone = "UTC"
+session = "fresh"
+model = "anthropic/claude-sonnet-4.5"
+cwd = "/srv/repo"
+prompt = "go"
+created_at = "2026-12-07T07:00:00Z"
+`, anchor)
+
+		fake := newFakeAdapter(slot.Add(time.Second))
+		fake.onCreate = func(LaunchInput) (LaunchResult, error, bool) {
+			return LaunchResult{}, errors.New("temporary transport eof"), true
+		}
+		loop := NewLoop(dir, store, fake)
+		if err := loop.Tick(context.Background()); err != nil {
+			t.Fatalf("Tick 1: %v", err)
+		}
+		js := loadJobState(t, store, "plain-err")
+		if js.ActiveRun == nil || js.ActiveRun.Status != StatusClaimed || js.ActiveRun.Attempt != 1 {
+			t.Fatalf("after plain transport err: ActiveRun = %+v, want claimed attempt=1", js.ActiveRun)
+		}
+		fake.onCreate = nil
+		fake.advance(time.Minute)
+		if err := loop.Tick(context.Background()); err != nil {
+			t.Fatalf("Tick 2: %v", err)
+		}
+		if len(fake.createCalls) != 2 || fake.createCalls[0].ClientMutationID != fake.createCalls[1].ClientMutationID {
+			t.Fatalf("createCalls = %+v, want 2 calls with identical ClientMutationID", fake.createCalls)
+		}
+	})
+}
