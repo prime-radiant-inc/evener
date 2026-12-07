@@ -48,10 +48,9 @@ Gross added production Go lines, measured at every boundary, on top of deliverab
 | Child topology: lineage fields, env union, per-child vendor claims, admission, `McpServers: []` | 400 |
 | Server wiring: appDescendants projection, delegate-list and stop handlers, subagent tally, child archive capability and resume refusal | 350 |
 | The four MCP tools, budgets and typed refusals | 300 |
-| The R2 owner-read service reused (the 160 remaining spine lines, counted) | 100 |
-| **Total** | **2,500** |
+| **Total** | **2,400** |
 
-Qualification fixtures are `*_test.go` and count zero. Stop early with the measured shortfall if estimates move past the ceiling.
+No spine lines are budgeted here: the worker-side private Unix-socket service is owned and generalized by deliverable 1 (`reviewer_read_service.go` at 02cad911de, 88 lines, measured), and this deliverable registers its delegate operations on that same dispatcher. Qualification fixtures are `*_test.go` and count zero. Stop early with the measured shortfall if estimates move past the ceiling.
 
 ## Qualification and evidence
 
@@ -60,7 +59,7 @@ Qualification fixtures are `*_test.go` and count zero. Stop early with the measu
 | Caller | As deliverable 1 (Codex first; others unqualified until a real delegated call succeeds). |
 | Child harness | The four loopback harnesses (OpenCode, Pi, Claude, Codex): one real child launch, one settled report, one follow-up, one stop, and hub-restart recovery each. Antigravity unqualified as a child without a loopback route or an explicit live-account opt-in. |
 
-Evidence before "built": a real installed Codex adapter completes one delegated run end to end, plus one cross-harness run (a Codex parent with a Claude or OpenCode child); disconnect-after-settle reads the byte-identical report and equals the stored packet, with single-child and single-prompt dispatch counts; >32 KiB reports page through the cursor and invalid cursors are refused; child `request_permission` auto-cancels with its observation recorded; a SIGKILLed parent worker leaves child vendor groups that the reap removes; conflicting `request_id` reuse refused, equal-key races and stop-vs-send at the commit fence, the parent interrupt lease cancelling only the active turn's run; generation-1 reports immutable after a generation-2 follow-up; `not_resumable` after worker restart without `sessionCapabilities.resume`; revoked or invalid opt-in keeps `delegate_read`, `delegate_stop` and human Stop available while refusing new starts and sends; `McpServers: []` proven on children; grant distinct from secrets in every leak check; observed-activity cap breach cancels with its reason; plain ACP hosting including Pi unchanged; native parents receive deliveries exactly once.
+Evidence before "built": a real installed Codex adapter completes one delegated run end to end, plus one cross-harness run (a Codex parent with a Claude or OpenCode child); disconnect-after-settle reads the byte-identical report and equals the stored packet, with single-child and single-prompt dispatch counts; >32 KiB reports page through the cursor and invalid cursors are refused; child `request_permission` auto-cancels with its observation recorded; a SIGKILLed parent worker leaves child vendor groups that the reap removes; conflicting `request_id` reuse refused, equal-key races and stop-vs-send at the commit fence, the parent interrupt lease cancelling only the active turn's run; generation-1 reports immutable after a generation-2 follow-up; `not_resumable` after worker restart without `sessionCapabilities.resume`; revoked or invalid opt-in keeps `delegate_read`, `delegate_stop` and human Stop available while refusing new starts and sends — through the revoked-policy binding deliverable 1 already supplies on resume, which refuses every surface tool and keeps the delegation read/stop operations callable; `McpServers: []` proven on children; grant distinct from secrets in every leak check; observed-activity cap breach cancels with its reason; plain ACP hosting including Pi unchanged; native parents receive deliveries exactly once.
 
 ## Source map for reviewers
 
