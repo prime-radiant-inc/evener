@@ -60,8 +60,8 @@ Agents, Jobs and Saved links in iPhone Session details have collection search.
 Agents search their subtree by name, identifier or parent. Jobs search the
 owning session by description, command or identifier. Saved links search by
 title and URL. Searches walk available activity pages and indicate when results
-may be incomplete. An active search keeps its loaded matches across a
-reconnect and continues paging after the collection refreshes.
+may be incomplete. An active search keeps its loaded matches across
+reconnects and resyncs and continues paging after the collection refreshes.
 
 The primary navigation rail reduces each navigation summary to a
 one-line status and title; its title HoverCard exposes the summary's project,

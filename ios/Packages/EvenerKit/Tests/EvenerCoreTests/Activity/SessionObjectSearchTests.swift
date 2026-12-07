@@ -93,17 +93,30 @@ struct SessionObjectSearchTests {
         #expect(!store.jobs.complete)
     }
 
-    @Test func anActiveSearchResumesAfterReconnectingToTheSameCollection() async throws {
-        var losesConnection = true
+    enum PagingInterruption: CaseIterable {
+        case reconnect, resync
+    }
+
+    @Test(arguments: PagingInterruption.allCases)
+    func anActiveSearchResumesAfterRefreshingTheSameCollection(_ interruption: PagingInterruption) async throws {
+        let stalePage = Held<SessionJobsResponse>()
+        var firstContinuation = true
         hub.on(.evenerThreadJobsList) { [hub] params in
             if params.cursor.isEmpty { return jobsPage([activityJob("release-1")], next: "page-2") }
-            if losesConnection {
-                hub.isConnected = false
-                throw HubConnectionError.connectionLost
+            if firstContinuation {
+                firstContinuation = false
+                switch interruption {
+                case .reconnect:
+                    hub.isConnected = false
+                    throw HubConnectionError.connectionLost
+                case .resync:
+                    return try await stalePage.value()
+                }
             }
             return jobsPage([activityJob("release-2")])
         }
-        let store = store(.session)
+        let subscriptions = FakeSubscriptions()
+        let store = SessionActivityStore(hub: hub, subscriptions: subscriptions, ref: activityRef, scope: .session, clock: clock)
         let observation = store.observe(.jobs)
         defer { observation.release() }
         hub.emit(.connected(generation: 1))
@@ -112,14 +125,22 @@ struct SessionObjectSearchTests {
         let originalContext = try #require(store.jobs.context)
         let originalScan = try #require(store.searchScanID(for: store.jobs, matching: query))
 
-        await store.loadRemaining(.jobs)
-        #expect(store.jobs.rows.map(\.jobId) == ["release-1"])
-        #expect(!store.jobs.complete)
-
-        losesConnection = false
-        hub.generation = 2
-        hub.isConnected = true
-        hub.emit(.connected(generation: 2))
+        let search = Task { await store.loadRemaining(.jobs) }
+        switch interruption {
+        case .reconnect:
+            await search.value
+            #expect(store.jobs.rows.map(\.jobId) == ["release-1"])
+            #expect(!store.jobs.complete)
+            hub.generation = 2
+            hub.isConnected = true
+            hub.emit(.connected(generation: 2))
+        case .resync:
+            await eventually { stalePage.entered == 1 }
+            hub.emit(.resync(ThreadResyncParams(threadId: "wire-root", ref: activityRef)))
+            await eventually { subscriptions.reads.count == 1 }
+            stalePage.resolve(jobsPage([activityJob("stale-page")]))
+            await search.value
+        }
         await eventually { hub.count(.evenerThreadJobsList) == 3 && !store.jobs.read.loading }
         #expect(store.jobs.context == originalContext)
         #expect(store.jobs.rows.map(\.jobId) == ["release-1"])

@@ -122,12 +122,12 @@ public final class SessionActivityStore {
     /// Whether reads may start: the connection was ready when this store
     /// last looked, and no read has since failed for want of it.
     @ObservationIgnored private var online = false
-    private var connectedGeneration: Int?
+    @ObservationIgnored private var connectedGeneration: Int?
     @ObservationIgnored private var lease: (any ThreadSubscriptionLease)?
     @ObservationIgnored private var disposed = false
     /// Bumped by everything that makes a read in flight stale: a reconnect, a
     /// resync, a replaced session, disposal.
-    @ObservationIgnored private var generation = 0
+    private var generation = 0
     @ObservationIgnored private var runtimeThreadId: String?
     @ObservationIgnored private var statusRevision = 0
     @ObservationIgnored private var statusUpdate: ThreadSubscriptionStatus?
@@ -210,16 +210,16 @@ public final class SessionActivityStore {
 
     public struct SearchScanID: Equatable, Sendable {
         fileprivate let context: SessionActivityContext
-        fileprivate let connection: Int?
+        fileprivate let readGeneration: Int
     }
 
-    /// Reconnects restart a scan even when the hub serves the same collection.
+    /// A new read generation restarts a scan even for the same collection.
     public func searchScanID<Row>(
         for collection: ActivityCollection<Row>, matching query: SessionObjectQuery
     ) -> SearchScanID? {
         guard query.isActive, collection.hasMore, !collection.read.unavailable,
               collection.read.failure == nil, let context = collection.context else { return nil }
-        return SearchScanID(context: context, connection: connectedGeneration)
+        return SearchScanID(context: context, readGeneration: generation)
     }
 
     /// Extend the shared collection for a search, stopping when its view leaves
