@@ -6,7 +6,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
-	"sort"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -42,7 +42,7 @@ func ceilingMapNames(t *testing.T) []string {
 	if len(names) == 0 {
 		t.Fatal("testing-budget.json's perTestCeiling names no tests to check")
 	}
-	sort.Strings(names)
+	slices.Sort(names)
 	return names
 }
 

@@ -13,7 +13,6 @@ import (
 	"regexp"
 	"runtime"
 	"slices"
-	"sort"
 	"strings"
 	"sync"
 
@@ -109,9 +108,9 @@ func execsupportStaysInLibraryScope(a *audit) {
 		"primeradiant.com/evener/llm",
 		"primeradiant.com/evener/llm/registry",
 	}, allExecsupportPackages...)
-	sort.Strings(wantLibraries)
+	slices.Sort(wantLibraries)
 	actualLibraries := append([]string(nil), libraryPackages...)
-	sort.Strings(actualLibraries)
+	slices.Sort(actualLibraries)
 	if !reflect.DeepEqual(actualLibraries, wantLibraries) {
 		a.Fatalf("libraryPackages = %v, want %v", actualLibraries, wantLibraries)
 	}
@@ -179,7 +178,7 @@ func sortedInventoryGOOSes(inventories map[string]execsupportInventory) []string
 	for goos := range inventories {
 		gooses = append(gooses, goos)
 	}
-	sort.Strings(gooses)
+	slices.Sort(gooses)
 	return gooses
 }
 
@@ -258,7 +257,7 @@ func newExecsupportInventory(packages []goListPackage) execsupportInventory {
 	for _, pkg := range packages {
 		paths = append(paths, pkg.ImportPath)
 	}
-	sort.Strings(paths)
+	slices.Sort(paths)
 	return execsupportInventory{packages: packages, paths: paths}
 }
 
@@ -310,7 +309,7 @@ func packageGoFiles(pkg goListPackage) []string {
 	files = append(files, pkg.CgoFiles...)
 	files = append(files, pkg.TestGoFiles...)
 	files = append(files, pkg.XTestGoFiles...)
-	sort.Strings(files)
+	slices.Sort(files)
 	return files
 }
 

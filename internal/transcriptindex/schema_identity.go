@@ -5,7 +5,7 @@ import (
 	"encoding/hex"
 	"fmt"
 	"reflect"
-	"sort"
+	"slices"
 	"strings"
 
 	"primeradiant.com/evener/agent/transcript"
@@ -165,6 +165,6 @@ func schemaFields(t reflect.Type) []string {
 		}
 	}
 	walk("", t, 0)
-	sort.Strings(fields)
+	slices.Sort(fields)
 	return fields
 }

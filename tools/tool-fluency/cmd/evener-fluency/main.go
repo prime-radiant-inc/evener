@@ -662,7 +662,7 @@ func selectionSummary(cfg runConfig, probes []probeFile) string {
 	for _, p := range probes {
 		ids = append(ids, p.ID)
 	}
-	sort.Strings(ids)
+	slices.Sort(ids)
 	return fmt.Sprintf("[evener-fluency] model=%s probe-filter=%q probes-dir=%s selected=%d out=%s\n  probes: %s\n",
 		cfg.model, cfg.probeFilter, cfg.probesDir, len(ids), cfg.outDir, strings.Join(ids, ", "))
 }
@@ -1491,7 +1491,7 @@ func walkTranscripts(ctx context.Context, stateDir string, opts doctor.Transcrip
 	if err != nil {
 		return err
 	}
-	sort.Strings(matches)
+	slices.Sort(matches)
 	for _, path := range matches {
 		id, ok := strings.CutSuffix(filepath.Base(path), schema.SessionTranscriptSuffix)
 		if !ok || id == "" {
@@ -1949,7 +1949,7 @@ func formatCounts(counts map[string]int) string {
 	for name := range counts {
 		names = append(names, name)
 	}
-	sort.Strings(names)
+	slices.Sort(names)
 	parts := make([]string, 0, len(names))
 	for _, name := range names {
 		parts = append(parts, fmt.Sprintf("%s:%d", name, counts[name]))

@@ -7,7 +7,7 @@ import (
 	"go/token"
 	"io/fs"
 	"path/filepath"
-	"sort"
+	"slices"
 	"strings"
 )
 
@@ -95,7 +95,7 @@ func noTestMintsItsOwnCanonicalTempDir(a *audit) {
 			a.Fatalf("walk %s: %v", root, err)
 		}
 	}
-	sort.Strings(offenders)
+	slices.Sort(offenders)
 	for _, offender := range offenders {
 		a.Errorf("%s mints a temp dir and resolves its symlinks in one function; "+
 			"call internal/testfs.CanonicalTempDir instead, so #2497's rule has one source", offender)

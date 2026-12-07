@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"reflect"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -67,7 +68,7 @@ func buildCorpus(model *catalogModel) []byte {
 	for name := range reg.structs {
 		structNames = append(structNames, name)
 	}
-	sort.Strings(structNames)
+	slices.Sort(structNames)
 	for _, name := range structNames {
 		t := reg.structs[name].goType
 		add(name, "full", "", newFiller(reg).value(t, 0, "value").Interface())
@@ -104,7 +105,7 @@ func buildCorpus(model *catalogModel) []byte {
 	for name := range reg.enums {
 		enumNames = append(enumNames, name)
 	}
-	sort.Strings(enumNames)
+	slices.Sort(enumNames)
 	for _, name := range enumNames {
 		add(name, "known", "", reg.enums[name].values[0].value)
 		add(name, "unknown", "", corpusUnknownValue)

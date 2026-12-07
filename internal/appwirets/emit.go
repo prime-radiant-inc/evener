@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"reflect"
 	"slices"
-	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -502,7 +501,7 @@ func EmitCatalog() string {
 	b.WriteString("\n")
 
 	names := append([]string(nil), reg.order...)
-	sort.Strings(names)
+	slices.Sort(names)
 	for _, name := range names {
 		b.WriteString(emitInterface(name, reg.types[name]))
 		b.WriteString("\n")

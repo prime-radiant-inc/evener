@@ -5,7 +5,7 @@ import (
 	"context"
 	"io"
 	"os"
-	"sort"
+	"slices"
 	"strings"
 	"time"
 
@@ -102,7 +102,7 @@ func (s *Server) handleAppThreadList(_ context.Context, params appwire.ThreadLis
 	for id := range s.appDescendants {
 		ids = append(ids, id)
 	}
-	sort.Strings(ids)
+	slices.Sort(ids)
 	for _, id := range ids {
 		projection := s.appDescendants[id]
 		thread := projection.thread

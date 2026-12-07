@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -517,7 +518,7 @@ func (m *Manager) UpdateAll(ctx context.Context) ([]InstallEntry, error) {
 	for key := range reg.Plugins {
 		keys = append(keys, key)
 	}
-	sort.Strings(keys)
+	slices.Sort(keys)
 
 	var updated []InstallEntry
 	var errs []string

@@ -7,7 +7,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
-	"sort"
+	"slices"
 	"strings"
 	"time"
 )
@@ -139,7 +139,7 @@ func (m *Manager) Doctor() ([]DoctorFinding, error) {
 	for key := range reg.Plugins {
 		keys = append(keys, key)
 	}
-	sort.Strings(keys)
+	slices.Sort(keys)
 	for _, key := range keys {
 		entries := reg.Plugins[key]
 		if len(entries) == 0 {
@@ -155,7 +155,7 @@ func (m *Manager) Doctor() ([]DoctorFinding, error) {
 	for name := range mk {
 		names = append(names, name)
 	}
-	sort.Strings(names)
+	slices.Sort(names)
 	for _, name := range names {
 		findings = append(findings, m.doctorMarketplace(name, mk[name]))
 	}

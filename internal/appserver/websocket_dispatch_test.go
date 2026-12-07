@@ -8,7 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
-	"sort"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -796,7 +796,7 @@ func seenMarkers(seen map[string]bool) []string {
 	for marker := range seen {
 		markers = append(markers, marker)
 	}
-	sort.Strings(markers)
+	slices.Sort(markers)
 	return markers
 }
 

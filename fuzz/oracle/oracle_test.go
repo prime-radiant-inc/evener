@@ -2,7 +2,7 @@ package oracle_test
 
 import (
 	"encoding/json"
-	"sort"
+	"slices"
 	"strings"
 	"testing"
 
@@ -109,7 +109,7 @@ func TestIdempotent(t *testing.T) {
 	// sort-and-dedup is idempotent: the second pass changes nothing.
 	normalize := func(s []int) []int {
 		out := append([]int(nil), s...)
-		sort.Ints(out)
+		slices.Sort(out)
 		return dedup(out)
 	}
 	in := []int{3, 1, 2, 3, 1}

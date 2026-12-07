@@ -11,7 +11,6 @@ import (
 	"path/filepath"
 	"reflect"
 	"slices"
-	"sort"
 	"strconv"
 	"strings"
 	"testing"
@@ -314,7 +313,7 @@ func TestRegistryDiscoversSharedNestedTypesOnce(t *testing.T) {
 	}
 
 	gotNames := append([]string(nil), reg.order...)
-	sort.Strings(gotNames)
+	slices.Sort(gotNames)
 	wantNames := []string{"A", "Branch", "C", "Leaf"}
 	if !reflect.DeepEqual(gotNames, wantNames) {
 		t.Fatalf("registered names = %v, want %v", gotNames, wantNames)

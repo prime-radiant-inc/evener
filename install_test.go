@@ -16,6 +16,7 @@ import (
 	"path"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"sort"
 	"strings"
 	"syscall"
@@ -1237,7 +1238,7 @@ func expectedBundledAgents(t *testing.T, repoRoot string) []string {
 		}
 		names = append(names, agent.Name)
 	}
-	sort.Strings(names)
+	slices.Sort(names)
 	return names
 }
 
@@ -1268,7 +1269,7 @@ func expectedBundledSkills(t *testing.T, repoRoot string) []string {
 		}
 		names = append(names, descriptor.CatalogName)
 	}
-	sort.Strings(names)
+	slices.Sort(names)
 	return names
 }
 
@@ -1286,7 +1287,7 @@ func assertContainsAll(t *testing.T, label string, got, want []string) {
 		}
 	}
 	if len(missing) > 0 {
-		sort.Strings(got)
+		slices.Sort(got)
 		t.Fatalf("%s missing %v; got %v", label, missing, got)
 	}
 }
@@ -1296,9 +1297,9 @@ func assertSameSet(t *testing.T, label string, got, want []string) {
 
 	got = append([]string(nil), got...)
 	want = append([]string(nil), want...)
-	sort.Strings(got)
-	sort.Strings(want)
-	if strings.Join(got, "\x00") != strings.Join(want, "\x00") {
+	slices.Sort(got)
+	slices.Sort(want)
+	if !slices.Equal(got, want) {
 		t.Fatalf("%s = %v, want %v", label, got, want)
 	}
 }
