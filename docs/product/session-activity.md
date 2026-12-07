@@ -47,6 +47,13 @@ conversation. Native tool evidence links to recorded jobs and watches and
 lets the reader expand the original result after live state changes.
 Evidence for file changes shows the recorded tool receipt after the submitted
 source or diff.
+
+Agents, Jobs and Saved links in iPhone Session details have collection search.
+Agents search their subtree by name, identifier or parent. Jobs search the
+owning session by description, command or identifier. Saved links search by
+title and URL. Searches walk available activity pages and indicate when results
+may be incomplete.
+
 The primary navigation rail reduces each navigation summary to a
 one-line status and title; its title HoverCard exposes the summary's project,
 host, branch, model, running-job, subagent, watch, task progress (settled of

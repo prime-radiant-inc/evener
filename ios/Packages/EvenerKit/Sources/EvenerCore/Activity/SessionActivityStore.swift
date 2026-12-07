@@ -208,6 +208,26 @@ public final class SessionActivityStore {
         await request(resource, .page, explicit: true)?.value
     }
 
+    /// Extend the shared collection for a search, stopping when its view leaves
+    /// or the current read cannot advance. The observed store retries read failures.
+    public func loadRemaining(_ kind: ActivityCollectionKind) async {
+        guard !disposed, !Task.isCancelled, hub.isConnected else { return }
+        let resource = Resource(kind)
+        let read = reads[resource]!
+        if let inFlight = read.inFlight {
+            await inFlight.value
+        } else if read.sessionId == nil {
+            await load(kind)
+        }
+        let searchGeneration = generation
+        var visited: Set<String> = []
+        while !Task.isCancelled, !disposed, hub.isConnected, generation == searchGeneration,
+              readState(resource).failure == nil, !readState(resource).unavailable,
+              let cursor = read.cursor, visited.insert(cursor).inserted {
+            await loadMore(kind)
+        }
+    }
+
     /// Find a watch within its receiving session without changing the owning scope.
     public func revealWatch(_ id: String, receiverRef: String) async {
         guard !disposed, !Task.isCancelled, hub.isConnected else { return }

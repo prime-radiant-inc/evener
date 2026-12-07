@@ -87,11 +87,17 @@ private struct OverviewPage: View {
     let section: OverviewSection?
     var taskID: Int? = nil
     @Environment(AppModel.self) private var app
+    @State private var searchText = ""
+    @State private var finishedScan: SessionActivityContext?
+
+    private var query: SessionObjectQuery { SessionObjectQuery(searchText) }
 
     var body: some View {
         page
             .modifier(InspectorDemand(scope: scope, section: section))
             .id(InspectorPage.overview(ref: scope.ref, section: section, taskID: taskID))
+            .onChange(of: section) { searchText = "" }
+            .onChange(of: scope.ref) { searchText = "" }
     }
 
     @ViewBuilder private var page: some View {
@@ -183,7 +189,29 @@ private struct OverviewPage: View {
         return Text(counts.total, format: .number)
     }
 
-    private func category(_ section: OverviewSection) -> some View {
+    @ViewBuilder private func category(_ section: OverviewSection) -> some View {
+        switch section {
+        case .agents:
+            categoryList(section)
+                .searchable(text: $searchText, placement: .navigationBarDrawer(displayMode: .always), prompt: "Search agents")
+                .task(id: scanContext(scope.delegates.delegates)) {
+                    await searchPages(scope.delegates, kind: .delegates, context: scanContext(scope.delegates.delegates))
+                }
+        case .jobs:
+            categoryList(section)
+                .searchable(text: $searchText, placement: .navigationBarDrawer(displayMode: .always), prompt: "Search jobs")
+                .task(id: scanContext(scope.activity.jobs)) {
+                    await searchPages(scope.activity, kind: .jobs, context: scanContext(scope.activity.jobs))
+                }
+        case .links:
+            categoryList(section)
+                .searchable(text: $searchText, placement: .navigationBarDrawer(displayMode: .always), prompt: "Search saved links")
+        default:
+            categoryList(section)
+        }
+    }
+
+    private func categoryList(_ section: OverviewSection) -> some View {
         ScrollViewReader { reader in
             PaperList(.flat) { rows(for: section) }
                 .task(id: visibleTaskID) {
@@ -245,15 +273,19 @@ private struct OverviewPage: View {
                     .foregroundStyle(Theme.inkSecondary)
                     .accessibilityIdentifier("overview.agent.unavailable")
             }
-            OverviewAgents(store: scope.delegates, canStop: scope.thread.model?.capabilities.stopSubagent == true) { ref in
+            OverviewAgents(store: scope.delegates, query: query, canStop: scope.thread.model?.capabilities.stopSubagent == true) { ref in
                 app.router.push(.delegate(ref: ref))
+            } searchStatus: { hasMatches in
+                searchStatus(scope.delegates.delegates, hasMatches: hasMatches)
             }
-            collectionStatus(scope.delegates.delegates, empty: "No agents")
+            if !query.isActive { collectionStatus(scope.delegates.delegates, empty: "No agents") }
         case .jobs:
-            OverviewJobs(store: scope.activity) { row in
+            OverviewJobs(store: scope.activity, query: query) { row in
                 app.router.push(.jobLog(ownerRef: row.ownerRef, jobId: row.job.jobId))
+            } searchStatus: { hasMatches in
+                searchStatus(scope.activity.jobs, hasMatches: hasMatches)
             }
-            collectionStatus(scope.activity.jobs, empty: "No jobs")
+            if !query.isActive { collectionStatus(scope.activity.jobs, empty: "No jobs") }
         case .watches:
             OverviewWatches(scope: scope)
             collectionStatus(scope.activity.watches, empty: "No watches")
@@ -268,9 +300,12 @@ private struct OverviewPage: View {
             } else { threadStatus }
         case .links:
             if let model = scope.thread.model {
-                if model.sessionUrls.isEmpty { message("No saved links") }
-                else {
-                    OverviewLinks(notes: scope.notes, links: model.sessionUrls, writable: model.capabilities.sharedNotes)
+                let links = model.sessionUrls.filter(query.matches)
+                if links.isEmpty {
+                    if query.isActive { message("No matching saved links").accessibilityIdentifier("overview.search.empty") }
+                    else { message("No saved links") }
+                } else {
+                    OverviewLinks(notes: scope.notes, links: links, writable: model.capabilities.sharedNotes)
                         .sessionMarkdownLinks(scope: scope)
                 }
             } else { threadStatus }
@@ -284,6 +319,41 @@ private struct OverviewPage: View {
             if let model = scope.thread.model {
                 OverviewAbout(model: model, scope: scope, host: host)
             } else { threadStatus }
+        }
+    }
+
+    private func scanContext<Row>(_ collection: ActivityCollection<Row>) -> SessionActivityContext? {
+        guard query.isActive, collection.hasMore, !collection.read.unavailable, collection.read.failure == nil else { return nil }
+        return collection.context
+    }
+
+    private func searchPages(
+        _ store: SessionActivityStore, kind: ActivityCollectionKind, context: SessionActivityContext?
+    ) async {
+        guard !Task.isCancelled else { return }
+        finishedScan = nil
+        guard let context else { return }
+        await store.loadRemaining(kind)
+        if !Task.isCancelled { finishedScan = context }
+    }
+
+    @ViewBuilder private func searchStatus<Row>(_ collection: ActivityCollection<Row>, hasMatches: Bool) -> some View {
+        if collection.read.failure != nil || collection.read.unavailable || !collection.issues.isEmpty {
+            message("Some search results may be missing")
+                .accessibilityIdentifier("overview.search.incomplete")
+        } else if collection.complete && !collection.read.pending {
+            if !hasMatches {
+                message("No matches").accessibilityIdentifier("overview.search.empty")
+            }
+        } else if collection.read.loading || collection.context == nil
+                    || (collection.hasMore && finishedScan != collection.context) {
+            ProgressView("Searching…")
+                .frame(maxWidth: .infinity)
+                .listRowSeparator(.hidden)
+                .accessibilityIdentifier("overview.search.loading")
+        } else {
+            message("Some search results may be missing")
+                .accessibilityIdentifier("overview.search.incomplete")
         }
     }
 
