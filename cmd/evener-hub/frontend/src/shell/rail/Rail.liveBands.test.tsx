@@ -374,11 +374,18 @@ test.each([
       updated_at,
     });
     const quiet = session("quiet", { updated_at });
+    // A finished session outside Live: the flat drawer reserves the same
+    // status line for it, so it keeps the same steady rhythm too.
+    const resting = session("resting", { project: "Maintenance", live: false, updated_at });
     await mountRail({
       live: [asked, quiet],
       sources: [{ id: "local", label: "This host", kind: "local", online: true }, remote],
+      project: {
+        summary: { key: "maintenance", name: "Maintenance", session_count: 1, default_expanded: true },
+        sessions: [resting],
+      },
     });
-    for (const entry of [asked, quiet]) {
+    for (const entry of [asked, quiet, resting]) {
       const row = within(rowFor(entry.ref));
       const target = within(row.getByTestId("rail-row-title"));
       expect(row.getAllByTestId("rail-row-time")).toHaveLength(1);
@@ -388,8 +395,8 @@ test.each([
       if (flat) {
         const status = target.getByTestId("rail-row-status");
         const inStatus = within(status);
-        // An idle row's flat status keeps its state word rather than a blank line.
-        expect(inStatus.getByTestId("rail-row-why-text").dataset.whyKind).toBe(entry === quiet ? "state" : "reason");
+        // Every flat session row keeps a status word rather than a blank line.
+        expect(inStatus.getByTestId("rail-row-why-text").dataset.whyKind).toBe(entry === asked ? "reason" : "state");
         if (entry === asked) {
           expect(inStatus.queryByTestId("rail-row-why-host")).toBeNull();
           expect(target.getByTestId("rail-row-why-host").textContent).toBe(remote.label);

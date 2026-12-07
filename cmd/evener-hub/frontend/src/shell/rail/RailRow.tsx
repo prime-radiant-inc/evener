@@ -4,8 +4,9 @@
 // one compact line: an outdented status indicator when action or work is
 // present, the title, a trailing disclosure chevron, and the age/actions
 // slot. Session context that used to make rows taller lives in the title's
-// HoverCard; a row in one of Live's bands always adds one second line saying
-// why it is there (RailWhy). Pure presentation: every
+// HoverCard; a row in one of Live's bands - or any session row in the flat
+// layout - always adds one second line saying why it is there (RailWhy).
+// Pure presentation: every
 // mutation goes back out through the `actions` prop, which Rail.tsx
 // implements against actions.ts + the tree store's refresh().
 //
@@ -522,9 +523,10 @@ function RailQuotaWait({ session }: { session: RailSession }): ReactNode {
   );
 }
 
-// RailWhy is a Live row's second line: why the row sits in its band, then its
-// host where the band has to name it (liveBandNodes). Every Live row keeps
-// this line, so the band reads at a steady two-line rhythm: it prints what
+// RailWhy is a session row's status second line: why a Live row sits in its
+// band, then its host where the band has to name it (liveBandNodes). Every
+// Live row keeps this line, so the band reads at a steady two-line rhythm,
+// and the flat layout's session rows keep the same line: it prints what
 // the band header and the dot do not already say - which kind of attention a
 // Needs-you row wants, and what a working row is waiting on or running - and
 // falls back to the row's state word when there is nothing more specific.

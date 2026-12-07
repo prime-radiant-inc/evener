@@ -1,5 +1,5 @@
 import { LOCAL_HOST, type Source } from "@evener/appwire-client";
-import { boardState, hostLabeler, whyLine } from "@evener/appwire-client/state/navigation";
+import { boardState, hostLabeler, stateWord, whyLine } from "@evener/appwire-client/state/navigation";
 import { cadenceStateFor, SIGNAL_STATES } from "../sessionStatus";
 import { effectiveSessionState, type RailNode, type SessionRailNode } from "./railNodes";
 
@@ -45,7 +45,9 @@ function matchesSession(node: SessionRailNode, ctx: RailFilterContext): boolean 
   const signalState = cadenceStateFor(effectiveState, flags);
   const state = node.live ?? boardState({ ...session, state: effectiveState }, false);
   const line = whyLine({ row: session, state }, undefined, 0, ctx.now);
-  const whyText = line === null ? undefined : line.kind === "reason" ? line.word : line.text;
+  // The status word the row displays (RailWhyLine's state-word fallback) stays
+  // searchable, so the matcher reads the same line the row renders.
+  const whyText = line === null ? stateWord(state) : line.kind === "reason" ? line.word : line.text;
   const notStarted = session.dormant === true && !SIGNAL_STATES.has(signalState) ? "Not started" : undefined;
   return hasMatch(query, whyText, notStarted);
 }
