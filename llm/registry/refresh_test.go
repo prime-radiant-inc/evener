@@ -8,7 +8,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
-	"sort"
+	"slices"
 	"testing"
 	"time"
 )
@@ -34,7 +34,7 @@ func subsetFixture(t *testing.T, n int) []byte {
 	for id := range all {
 		ids = append(ids, id)
 	}
-	sort.Strings(ids)
+	slices.Sort(ids)
 	for _, id := range ids[:n] {
 		delete(all, id)
 	}
