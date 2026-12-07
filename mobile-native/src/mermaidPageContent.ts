@@ -60,11 +60,15 @@ async function renderDiagram(message: RenderMessage): Promise<void> {
 		mermaid.initialize({
 			startOnLoad: false,
 			securityLevel: "strict",
+			// Without this, a parse failure makes mermaid draw its own error diagram
+			// into a temp div appended to the WebView body and leave it there on
+			// throw; the page's {type:"error"} post is the only failure UI.
+			suppressErrorRendering: true,
 			theme: "default",
 			themeVariables: message.theme ?? {},
 			dompurifyConfig: { FORBID_TAGS: [...MERMAID_FORBID_TAGS] },
 		});
-		// Fixed id: mermaid removes its temporary render element each call.
+		// Fixed id: the temp element is removed on every outcome, so reuse is safe.
 		const { svg } = await mermaid.render("mermaid-diagram", message.source);
 		const container = document.getElementById("mermaid-container");
 		if (!container) throw new Error("mermaid container missing");

@@ -47,3 +47,22 @@ test("Mermaid fences render SVG on initial load and client navigation", async ({
   await expect(page.locator(".vp-doc svg .node")).toHaveCount(3);
   expect(errors).toEqual([]);
 });
+
+test("A fence mermaid cannot parse stays raw, leaks no error diagram, and does not stall later fences", async ({
+  page,
+}) => {
+  const errors = [];
+  page.on("pageerror", (error) => errors.push(error.message));
+  await page.goto("http://127.0.0.1:4174/evener/broken");
+  // The good fence after the broken one still renders: the loop did not stall.
+  await expect(page.locator(".vp-doc .mermaid-diagram svg .node")).toHaveCount(1);
+  // The broken fence stays as its raw code block: no error diagram replaces it.
+  await expect(page.locator(".vp-doc .language-mermaid")).toHaveCount(1);
+  // Mermaid's temporary render element never leaks into the page body. The
+  // good-fence wait above guarantees the sequential loop already attempted the
+  // broken fence, so this reads the settled failure, not a pre-render page.
+  expect(
+    await page.evaluate(() => document.querySelectorAll('[id^="devener-diagram-"]').length),
+  ).toBe(0);
+  expect(errors).toEqual([]);
+});
