@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"primeradiant.com/evener/appwire"
+	"primeradiant.com/evener/identifier"
 )
 
 // Machine-checkable condition codes emitted by Doctor.
@@ -457,8 +458,8 @@ func inspectJobTarget(ctx context.Context, def Definition, targetMode, targetSes
 	var findings []Finding
 	if defCWD := strings.TrimSpace(def.CWD); defCWD != "" {
 		if sessCWD := strings.TrimSpace(info.CWD); sessCWD != "" {
-			cleanFile := filepath.Clean(defCWD)
-			cleanSess := filepath.Clean(sessCWD)
+			cleanFile := identifier.ResolveClean(defCWD)
+			cleanSess := identifier.ResolveClean(sessCWD)
 			if cleanFile != cleanSess {
 				findings = append(findings, Finding{
 					JobID:     def.ID,

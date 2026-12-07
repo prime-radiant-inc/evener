@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -915,4 +916,72 @@ created_at = "2026-12-01T00:00:00Z"
 			t.Fatal("expected context error, got nil")
 		}
 	})
+}
+
+func TestSchedules_SymlinkedCWDMatchesCanonicalSessionCWD(t *testing.T) {
+	t.Parallel()
+
+	now := scheduleFixtureNow()
+	createdAt := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+
+	root := t.TempDir()
+	schedDir := filepath.Join(root, "schedules")
+	realDir := filepath.Join(root, "real-work")
+	linkDir := filepath.Join(root, "link-work")
+	if err := os.MkdirAll(realDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(realDir, linkDir); err != nil {
+		t.Fatalf("Symlink: %v", err)
+	}
+	canonicalDir := identifier.ResolveClean(realDir)
+
+	sid := identifier.MustNewSessionID()
+	bucket := filepath.Join(root, "projects", "project-symlink-0123456789")
+	if err := os.MkdirAll(filepath.Join(bucket, "sessions"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := schema.SaveSessionMeta(bucket, schema.SessionMeta{
+		ID:        sid,
+		ProfileID: "anthropic",
+		Model:     "claude-sonnet-4.5",
+		EnvInfo:   schema.EnvironmentInfo{WorkingDir: canonicalDir},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	writeScheduleTOML(t, schedDir, "sym-job", fmt.Sprintf(`
+id = "sym-job"
+enabled = true
+cron = "0 20 * * *"
+timezone = "UTC"
+session = "sticky"
+model = "anthropic/claude-sonnet-4.5"
+cwd = %q
+prompt = "check"
+created_at = "2026-12-01T00:00:00Z"
+`, linkDir), createdAt)
+	writeScheduleState(t, schedDir, schedule.State{
+		Version: schedule.StateVersion,
+		Jobs: map[string]*schedule.JobState{
+			"sym-job": {
+				LastSlot:      now.Add(-time.Hour),
+				TargetSession: "local:" + sid,
+			},
+		},
+	})
+
+	findings, err := Schedules(context.Background(), schedule.DoctorInput{
+		SchedulesDir: schedDir,
+		StateRoot:    root,
+		Now:          func() time.Time { return now },
+	})
+	if err != nil {
+		t.Fatalf("Schedules: %v", err)
+	}
+	for _, f := range findings {
+		if f.Condition == schedule.ConditionTargetCWDDiffers {
+			t.Fatalf("false-flagged target_cwd_differs on symlinked cwd: %+v", f)
+		}
+	}
 }
