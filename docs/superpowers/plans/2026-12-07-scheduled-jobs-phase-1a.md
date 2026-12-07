@@ -83,7 +83,7 @@
 
 **Interfaces:**
 - Consumes: `execsupport/fsatomic.Write` (treat `ErrPublished` as success, spec §6).
-- Produces: `type JobState struct` (JSON: `last_slot, fail_streak, paused_by, paused_file_hash, repair_sent_at, repairs_total, repair_error, target_session, active_run *Run, runs []Run`), `type Run struct` (`run_id, slot, manual, collapsed_count, status, reason, session_id, instance_id, turn_id, attempt, target_recreated, started_at, ended_at, error`), `type State struct{Version int; Jobs map[string]*JobState}`.
+- Produces: `type JobState struct` (JSON: `last_slot, fail_streak, paused_by, paused_file_hash, repair_sent_at, repairs_total, repair_error, target_session, active_run *Run, runs []Run`), `type Run struct` (`run_id, slot, manual, collapsed_count, status, reason, session_id, instance_id, ref, turn_id, attempt, target_recreated, started_at, ended_at, error`) — `ref` is the dispatch ref the run pins so a later target edit cannot reroute it (spec §6), `type State struct{Version int; Jobs map[string]*JobState}`.
 - Produces: `LoadState(path string) (State, ReadOnlyReason error)` — version != 1 → read-only with the reason; corrupt JSON → read-only with that reason.
 - Produces: `Store.Save(state State) error` — atomic write, owner-only mode (0600), `keep_runs` trim keeps newest `keep_runs` terminal records and never trims `active_run`.
 - Produces: `func NewRunID() string` (`run_` + base32) and `func NewJobID() string` (`sch_` + base32).
@@ -189,7 +189,7 @@ HEAD, so it cannot pass before the commit exists, and the catalog refuses a meth
 - Test: `agent/doctor/schedules_test.go`
 
 **Interfaces:**
-- Consumes: `internal/schedule` (Tasks 1–5), `agent/doctor`'s existing locate/state-dir plumbing (`agent/doctor/locate.go:36-50`).
+- Consumes: `internal/schedule` (Tasks 1–5), `agent/doctor`'s existing locate/state-dir plumbing (`agent/doctor/locate.go:36-50`). Existence and setting comparisons apply only to targets resolving in local state; a target on another host reports as not checkable offline (spec §13).
 - Produces: `Doctor(ctx, DoctorInput) ([]Finding, error)` — every condition in spec §13, each finding machine-checkable (job id, condition, detail), rendered by `agent/doctor/schedules.go` like the existing subcommands.
 
 - [ ] **Step 1: Failing tests:** `TestDoctor_ReportsEverySpecCondition` (build one real directory per §13 bullet; assert one finding each, no copy matching), `TestDoctor_ReadOnlyNeverWrites` (directory bytes unchanged after a run).
