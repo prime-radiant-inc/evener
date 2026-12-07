@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	"strings"
+	"sync"
 	"testing"
 
 	"primeradiant.com/evener/agent/schema"
@@ -358,5 +359,289 @@ func TestServeACPMCPLiveParentNotesAgentSetSucceeds(t *testing.T) {
 	}
 	if got := stringField(t, result.structured(t, "notes_agent_set"), "agentNote"); got != agentNote {
 		t.Fatalf("notes_agent_set agentNote = %q, want %q", got, agentNote)
+	}
+}
+
+// loadSessionMeta reads the persisted session meta the surface writes through
+// the Store's atomic seam, failing on a read error.
+func loadSessionMeta(t *testing.T, stateDir, sessionID string) schema.SessionMeta {
+	t.Helper()
+	meta, err := schema.LoadSessionMeta(stateDir, sessionID)
+	if err != nil {
+		t.Fatalf("load session meta: %v", err)
+	}
+	return meta
+}
+
+// countSessionURLs counts the persisted entries whose canonical URL is want.
+func countSessionURLs(meta schema.SessionMeta, want string) int {
+	count := 0
+	for _, entry := range meta.SessionURLs {
+		if entry.URL == want {
+			count++
+		}
+	}
+	return count
+}
+
+// TestServeACPMCPNotesAgentSetResendAfterLostReply pins that a client retry of
+// a notes_agent_set whose reply was lost re-applies the same note: the resent
+// call succeeds, answers the same stored note, and the durable meta holds one
+// agent whiteboard with that value rather than a duplicated effect.
+func TestServeACPMCPNotesAgentSetResendAfterLostReply(t *testing.T) {
+	f := newACPMCPFixture(t)
+	f.writeHarnesses(f.wireHarness("acp-wire-mcp-peer") + "\n[mcp.fixture]\ntools = true\n")
+	client, entry, closeOwner := f.boot("--acp-harness", "fixture")
+	defer closeOwner()
+
+	f.completeTurn(client, entry, "mcp-retry-agent-set")
+
+	stdio := requireEvenerStdio(t, f.recordedServers("session-new-mcp.json"))
+	session := launchMCPHelperAfterBinding(t, stdio)
+	defer session.close()
+	initializeMCPHelper(t, session)
+
+	hold := f.startHeldTurn(client, entry)
+	defer f.cancelHeldTurn(client, entry, hold.Turn)
+
+	const agentNote = "Now: retry notes_agent_set.\nNext: none."
+	first, class, code := callNotesTool(t, session, 10, "notes_agent_set", map[string]any{"note": agentNote})
+	if class != mcpReplyResult || first.IsError {
+		t.Fatalf("first notes_agent_set outcome = %q with code %d, isError = %t, want a successful result",
+			class, code, first.IsError)
+	}
+	if got := stringField(t, first.structured(t, "notes_agent_set"), "agentNote"); got != agentNote {
+		t.Fatalf("first notes_agent_set agentNote = %q, want %q", got, agentNote)
+	}
+
+	// Resend the same logical call, as a client that lost the reply would.
+	resent, class, code := callNotesTool(t, session, 11, "notes_agent_set", map[string]any{"note": agentNote})
+	if class != mcpReplyResult || resent.IsError {
+		t.Fatalf("resent notes_agent_set outcome = %q with code %d, isError = %t, want a successful result",
+			class, code, resent.IsError)
+	}
+	if got := stringField(t, resent.structured(t, "notes_agent_set"), "agentNote"); got != agentNote {
+		t.Fatalf("resent notes_agent_set agentNote = %q, want the stored %q", got, agentNote)
+	}
+
+	meta := loadSessionMeta(t, f.state, entry.SessionID)
+	if meta.AgentNote != agentNote {
+		t.Fatalf("durable agent whiteboard = %q, want the single stored %q", meta.AgentNote, agentNote)
+	}
+}
+
+// TestServeACPMCPURLsAddResendKeepsEntry pins that a client retry of a urls_add
+// whose reply was lost answers the original entry: the same id, exactly one
+// entry for the canonical URL, and the durable entry's original id, addedBy and
+// addedAt, so the retry neither mints a fresh id nor bumps addedAt.
+func TestServeACPMCPURLsAddResendKeepsEntry(t *testing.T) {
+	f := newACPMCPFixture(t)
+	f.writeHarnesses(f.wireHarness("acp-wire-mcp-peer") + "\n[mcp.fixture]\ntools = true\n")
+	client, entry, closeOwner := f.boot("--acp-harness", "fixture")
+	defer closeOwner()
+
+	f.completeTurn(client, entry, "mcp-retry-urls-add")
+
+	stdio := requireEvenerStdio(t, f.recordedServers("session-new-mcp.json"))
+	session := launchMCPHelperAfterBinding(t, stdio)
+	defer session.close()
+	initializeMCPHelper(t, session)
+
+	hold := f.startHeldTurn(client, entry)
+	defer f.cancelHeldTurn(client, entry, hold.Turn)
+
+	const addedURL = "https://example.com/retry-add"
+	first, class, code := callNotesTool(t, session, 10, "urls_add", map[string]any{"url": addedURL})
+	if class != mcpReplyResult || first.IsError {
+		t.Fatalf("first urls_add outcome = %q with code %d, isError = %t, want a successful result",
+			class, code, first.IsError)
+	}
+	firstFields := first.structured(t, "urls_add")
+	id := stringField(t, firstFields, "id")
+	if id == "" {
+		t.Fatalf("first urls_add returned an empty entry id")
+	}
+	canonical := stringField(t, firstFields, "url")
+	original := waitSessionURL(t, f.state, entry.SessionID, id)
+	if original.AddedBy != "agent" {
+		t.Fatalf("session meta URL %s added_by = %q, want agent", id, original.AddedBy)
+	}
+	if original.AddedAt == 0 {
+		t.Fatalf("session meta URL %s has no added_at", id)
+	}
+
+	// Resend the same call, as a client that lost the reply would.
+	resent, class, code := callNotesTool(t, session, 11, "urls_add", map[string]any{"url": addedURL})
+	if class != mcpReplyResult || resent.IsError {
+		t.Fatalf("resent urls_add outcome = %q with code %d, isError = %t, want a successful result",
+			class, code, resent.IsError)
+	}
+	if got := stringField(t, resent.structured(t, "urls_add"), "id"); got != id {
+		t.Fatalf("resent urls_add id = %q, want the original %q", got, id)
+	}
+
+	again := waitSessionURL(t, f.state, entry.SessionID, id)
+	if again.ID != original.ID || again.AddedBy != original.AddedBy || again.AddedAt != original.AddedAt {
+		t.Fatalf("retry changed the durable entry: original id/addedBy/addedAt = %q/%q/%d, after retry = %q/%q/%d",
+			original.ID, original.AddedBy, original.AddedAt, again.ID, again.AddedBy, again.AddedAt)
+	}
+	if got := countSessionURLs(loadSessionMeta(t, f.state, entry.SessionID), canonical); got != 1 {
+		t.Fatalf("session meta holds %d entries for %q after the retry, want exactly 1", got, canonical)
+	}
+}
+
+// TestServeACPMCPURLsRemoveResendRefused pins that a client retry of a
+// urls_remove whose success reply was lost answers a tool-level error result —
+// not a JSON-RPC error — because the entry is already gone. The durable meta
+// no longer holds it and the rest of the URL list stays intact.
+func TestServeACPMCPURLsRemoveResendRefused(t *testing.T) {
+	f := newACPMCPFixture(t)
+	f.writeHarnesses(f.wireHarness("acp-wire-mcp-peer") + "\n[mcp.fixture]\ntools = true\n")
+	client, entry, closeOwner := f.boot("--acp-harness", "fixture")
+	defer closeOwner()
+
+	f.completeTurn(client, entry, "mcp-retry-urls-remove")
+
+	stdio := requireEvenerStdio(t, f.recordedServers("session-new-mcp.json"))
+	session := launchMCPHelperAfterBinding(t, stdio)
+	defer session.close()
+	initializeMCPHelper(t, session)
+
+	hold := f.startHeldTurn(client, entry)
+	defer f.cancelHeldTurn(client, entry, hold.Turn)
+
+	adds := []struct {
+		url string
+		id  string
+	}{
+		{url: "https://example.com/retry-remove"},
+		{url: "https://example.com/retry-keep"},
+	}
+	for i := range adds {
+		added, class, code := callNotesTool(t, session, 10+i, "urls_add", map[string]any{"url": adds[i].url})
+		if class != mcpReplyResult || added.IsError {
+			t.Fatalf("urls_add %d outcome = %q with code %d, isError = %t, want a successful result",
+				i, class, code, added.IsError)
+		}
+		adds[i].id = stringField(t, added.structured(t, "urls_add"), "id")
+		if adds[i].id == "" {
+			t.Fatalf("urls_add %d returned an empty entry id", i)
+		}
+	}
+	removedID, keptID := adds[0].id, adds[1].id
+
+	removed, class, code := callNotesTool(t, session, 20, "urls_remove", map[string]any{"id": removedID})
+	if class != mcpReplyResult || removed.IsError {
+		t.Fatalf("first urls_remove outcome = %q with code %d, isError = %t, want a successful result",
+			class, code, removed.IsError)
+	}
+	if got := stringField(t, removed.structured(t, "urls_remove"), "id"); got != removedID {
+		t.Fatalf("first urls_remove id = %q, want %q", got, removedID)
+	}
+	waitSessionURLGone(t, f.state, entry.SessionID, removedID)
+
+	// Resend the same removal, as a client that lost the success reply would.
+	resent, class, code := callNotesTool(t, session, 21, "urls_remove", map[string]any{"id": removedID})
+	if class != mcpReplyResult {
+		t.Fatalf("resent urls_remove outcome = %q with code %d, want a tool result with isError, not a JSON-RPC error", class, code)
+	}
+	if !resent.IsError {
+		t.Fatalf("resent urls_remove isError = false, want the tool-level refusal for an unknown id")
+	}
+
+	meta := loadSessionMeta(t, f.state, entry.SessionID)
+	if len(meta.SessionURLs) != 1 || meta.SessionURLs[0].ID != keptID {
+		t.Fatalf("session meta URL ids after the resent removal = %d entries, want only %q to remain",
+			len(meta.SessionURLs), keptID)
+	}
+}
+
+// TestServeACPMCPConcurrentToolCallsKeepBothEffects pins the seam against a
+// lost update: two helpers issue one mutating call each concurrently, and once
+// both answers are in, the durable meta holds both effects.
+func TestServeACPMCPConcurrentToolCallsKeepBothEffects(t *testing.T) {
+	f := newACPMCPFixture(t)
+	f.writeHarnesses(f.wireHarness("acp-wire-mcp-peer") + "\n[mcp.fixture]\ntools = true\n")
+	client, entry, closeOwner := f.boot("--acp-harness", "fixture")
+	defer closeOwner()
+
+	f.completeTurn(client, entry, "mcp-concurrent")
+
+	stdio := requireEvenerStdio(t, f.recordedServers("session-new-mcp.json"))
+	sessions := [2]*mcpSession{
+		launchMCPHelperAfterBinding(t, stdio),
+		launchMCPHelperAfterBinding(t, stdio),
+	}
+	for _, session := range sessions {
+		defer session.close()
+		initializeMCPHelper(t, session)
+	}
+
+	hold := f.startHeldTurn(client, entry)
+	defer f.cancelHeldTurn(client, entry, hold.Turn)
+
+	concurrentURLs := [2]string{
+		"https://example.com/concurrent-a",
+		"https://example.com/concurrent-b",
+	}
+	type addOutcome struct {
+		raw   json.RawMessage
+		class mcpReplyClass
+		code  int
+	}
+	var outcomes [2]addOutcome
+	start := make(chan struct{})
+	var wg sync.WaitGroup
+	for i := range concurrentURLs {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			<-start
+			raw, class, code := sessions[i].call(10, "tools/call", map[string]any{
+				"name":      "urls_add",
+				"arguments": map[string]any{"url": concurrentURLs[i]},
+			}, mcpHelperCallWait)
+			outcomes[i] = addOutcome{raw: raw, class: class, code: code}
+		}(i)
+	}
+	close(start)
+	wg.Wait()
+
+	ids := make([]string, len(concurrentURLs))
+	canonical := make([]string, len(concurrentURLs))
+	for i := range concurrentURLs {
+		if outcomes[i].class != mcpReplyResult {
+			t.Fatalf("concurrent urls_add %d outcome = %q with code %d, want a result", i, outcomes[i].class, outcomes[i].code)
+		}
+		var result mcpNotesToolResult
+		if err := json.Unmarshal(outcomes[i].raw, &result); err != nil {
+			t.Fatalf("concurrent urls_add %d result is not an MCP tool result: %v", i, err)
+		}
+		if result.IsError {
+			t.Fatalf("concurrent urls_add %d isError = true, want a successful result", i)
+		}
+		fields := result.structured(t, "urls_add")
+		ids[i] = stringField(t, fields, "id")
+		canonical[i] = stringField(t, fields, "url")
+		if ids[i] == "" {
+			t.Fatalf("concurrent urls_add %d returned an empty entry id", i)
+		}
+	}
+	if ids[0] == ids[1] {
+		t.Fatalf("concurrent adds minted the same entry id %q, want distinct entries", ids[0])
+	}
+
+	// Both answers are in: the durable meta must hold both effects.
+	for i := range concurrentURLs {
+		waitSessionURL(t, f.state, entry.SessionID, ids[i])
+	}
+	meta := loadSessionMeta(t, f.state, entry.SessionID)
+	for i := range concurrentURLs {
+		if got := countSessionURLs(meta, canonical[i]); got != 1 {
+			t.Fatalf("session meta holds %d entries for %q after concurrent adds, want exactly 1", got, canonical[i])
+		}
+	}
+	if len(meta.SessionURLs) != len(concurrentURLs) {
+		t.Fatalf("session meta holds %d URL entries after two concurrent adds, want %d", len(meta.SessionURLs), len(concurrentURLs))
 	}
 }
