@@ -21,11 +21,9 @@
 // treatment in ToolCallItem, a distinct signal from a nonzero exit.
 
 import {
-  type ActivityJob,
   AnsiTailBuffer,
   backgroundJobIdOf,
   findEntityView,
-  formatElapsed,
   parseArgs,
   shellCommand,
   shellOutput,
@@ -40,8 +38,7 @@ import { useEntityOwnerRef, useEntityViews } from "../../../../transcriptDisplay
 import { useOptionalTranscriptRenderContext } from "../../../../transcriptDisplay/renderContext";
 import { AnsiLineContent, CodeBlock, OpenButton, ShellCommandBlock } from "../../../../widgets";
 import { requireClass } from "../../../../widgets/internal/requireClass";
-import { jobStatusDisplay } from "../../chrome/activityFormat";
-import { quietFor } from "../../chrome/activityTime";
+import { jobStatusStrip } from "../../chrome/activityFormat";
 import { useNowTick } from "../../liveness";
 import { fetchLatestJobTail, type LatestJobTail } from "../jobTail";
 import { openTranscript } from "../openTranscript";
@@ -66,26 +63,6 @@ const CLASS = {
   tailLine: requireClass(styles.tailLine, "shellTool.module.css", "tailLine"),
   statusLine: requireClass(styles.statusLine, "shellTool.module.css", "statusLine"),
 };
-
-// The strip a backgrounded run's row states: while live, the run's elapsed
-// and its quietness; settled, the outcome word joined to the run's duration
-// and a failing exit code. The wording rides the app's own status vocabulary
-// (jobStatusDisplay), so the row never invents a second word for a state.
-function shellJobStrip(job: ActivityJob, now: number): string | undefined {
-  const word = jobStatusDisplay(job.status, job.reason);
-  const started = Date.parse(job.startedAt);
-  if (Number.isNaN(started)) return undefined;
-  if (!job.terminal) {
-    const quiet = quietFor(job.lastOutputAt, now);
-    const elapsed = formatElapsed(now - started);
-    return quiet === undefined ? `${word} ${elapsed}` : `${word} ${elapsed} · ${quiet}`;
-  }
-  const ended = Date.parse(job.endedAt ?? "");
-  if (Number.isNaN(ended)) return word;
-  const failed = job.exitCode !== undefined && job.exitCode !== 0;
-  const duration = formatElapsed(ended - started);
-  return failed ? `${word} after ${duration} · exit ${job.exitCode}` : `${word} in ${duration}`;
-}
 
 // One job-tail read shared by the row's two surfaces: the strip and the
 // expanded body each own their fetch (a bounded 512-byte read; the hub
@@ -165,7 +142,7 @@ function ShellStatusLine({ item, sessionRef }: ToolStatusLineProps) {
   const now = useNowTick(30_000);
   const meta = read?.job;
   if (meta === undefined) return null;
-  const strip = shellJobStrip(meta, now);
+  const strip = jobStatusStrip(meta, now);
   if (strip === undefined) return null;
   return (
     <span className={CLASS.statusLine} data-shell-status>

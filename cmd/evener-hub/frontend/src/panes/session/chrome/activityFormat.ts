@@ -5,10 +5,13 @@
 
 import {
   type ActivityUsage,
+  formatElapsed,
   formatTokenCount,
   isActivityFailure,
+  jobStatusDisplay,
   type SessionActivitySummary,
 } from "@evener/appwire-client";
+import { quietFor } from "./activityTime";
 
 /** "Overview · N active": subagents running at every depth (the subtree
  * count, useSubagentCounts) plus the session's own running jobs, once both
@@ -70,4 +73,38 @@ export { jobStatusDisplay } from "@evener/appwire-client";
 // per the entity link label convention (a job id is job_<owner>_<suffix>).
 export function compactJobHandle(jobId: string): string {
   return `job ${(jobId.split("_").pop() ?? jobId).slice(0, 16)}`;
+}
+
+// The strip's own view of a job: the fields it reads, structural so both
+// the validated ActivityJob and the wire JobActivityJob feed it.
+export type JobStatusStripJob = {
+  status: string;
+  reason?: string;
+  startedAt: string;
+  endedAt?: string;
+  lastOutputAt?: string;
+  terminal: boolean;
+  exitCode?: number;
+};
+
+// The one strip every job surface states a run's state with: while live, the
+// run's elapsed and its quietness; settled, the outcome word joined to the
+// run's duration and a failing exit code. The wording rides the app's own
+// status vocabulary (jobStatusDisplay), so no surface invents a second word
+// for a state. A zero exit drops — the surfaces' own status words already
+// state the clean outcome.
+export function jobStatusStrip(job: JobStatusStripJob, now: number): string | undefined {
+  const word = jobStatusDisplay(job.status, job.reason);
+  const started = Date.parse(job.startedAt);
+  if (Number.isNaN(started)) return undefined;
+  if (!job.terminal) {
+    const quiet = quietFor(job.lastOutputAt, now);
+    const elapsed = formatElapsed(now - started);
+    return quiet === undefined ? `${word} ${elapsed}` : `${word} ${elapsed} · ${quiet}`;
+  }
+  const ended = Date.parse(job.endedAt ?? "");
+  const failed = job.exitCode !== undefined && job.exitCode !== 0;
+  const exit = failed ? ` · exit ${job.exitCode}` : "";
+  if (Number.isNaN(ended)) return `${word}${exit}`;
+  return `${word} ${failed ? "after" : "in"} ${formatElapsed(ended - started)}${exit}`;
 }

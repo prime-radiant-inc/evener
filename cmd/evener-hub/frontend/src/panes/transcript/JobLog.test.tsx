@@ -744,7 +744,51 @@ test("failed terminal output keeps its true status, full command and exit code",
       command: "go test ./... -run Failure -count=1",
     }),
   );
-  expect(screen.getByTestId("joblog-status").textContent).toBe("failed · Exit code 2");
+  expect(screen.getByTestId("joblog-status").textContent).toBe("failed · exit 2");
   expect(jobLogCommandText(screen.getByTestId("joblog-command"))).toBe("go test ./... -run Failure -count=1");
   expect(screen.getByText("FAILURE_OUTPUT")).toBeTruthy();
+});
+
+// --- the pane as one window onto the log ------------------------------
+
+test("the command is the log's scroll-away preamble inside the output's scroll surface", async () => {
+  mountJob();
+  await respond(HELLO, jobOutputMetadata({ command: "go test ./..." }));
+  const content = screen.getByTestId("joblog-content");
+  const command = screen.getByTestId("joblog-command");
+  // One scroll surface: the command rides the output's own scroller, ahead
+  // of the output rows in reading order.
+  expect(content.contains(command)).toBe(true);
+  const firstOutput = content.querySelector("[data-joblog-kind=output]");
+  expect(firstOutput).not.toBeNull();
+  expect((command.compareDocumentPosition(firstOutput as Node) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0).toBe(true);
+  // No nested scroll: the command's block never gets its own scrollbar.
+  const pre = command.querySelector("pre");
+  expect(pre).not.toBeNull();
+  expect(getComputedStyle(pre as HTMLElement).maxHeight).toBe("none");
+  expect(getComputedStyle(pre as HTMLElement).overflowY).not.toBe("auto");
+});
+
+test("the pane body carries the full intent above the log", async () => {
+  mountJob();
+  await respond(
+    HELLO,
+    jobOutputMetadata({ description: "Containerized TB 4.1 targeted n≥5 paired AB/BA on galaxy's-edge" }),
+  );
+  const band = screen.getByTestId("joblog-intent");
+  expect(band.textContent).toBe("Containerized TB 4.1 targeted n≥5 paired AB/BA on galaxy's-edge");
+  // The intent is the body's top band, outside the log's scroll surface.
+  expect(screen.getByTestId("joblog-content").contains(band)).toBe(false);
+});
+
+test("the metadata line carries refresh, copy job id, and jump to latest", async () => {
+  mountJob();
+  await respond(textPage(0, "line\n".repeat(8)));
+  expect(screen.getByRole("button", { name: /refresh/i })).toBeTruthy();
+  expect(screen.getByRole("button", { name: /copy job id/i })).toBeTruthy();
+  const scroller = port();
+  await act(async () => scroll(scroller, 0));
+  expect(scroller.scrollTop).toBe(0);
+  await act(async () => fireEvent.click(screen.getByRole("button", { name: /jump to latest/i })));
+  expect(scroller.scrollTop).toBeGreaterThan(0);
 });
