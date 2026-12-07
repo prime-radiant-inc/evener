@@ -204,11 +204,11 @@ private func shape(_ blocks: [TranscriptBlock]) -> [String] {
     }
 
     @Test func aShortRunShowsEveryCall() async {
-        let blocks = await arrange([makeTurn([user("u"), tool("a"), tool("b"), tool("c")])])
+        let blocks = await arrange([makeTurn([user("u"), tool("a"), tool("b")])])
 
-        #expect(shape(blocks) == ["user", "step:a", "step:b", "step:c"])
+        #expect(shape(blocks) == ["user", "step:a", "step:b"])
         // Machinery keeps close to the machinery above it.
-        #expect(blocks.map(\.lead) == [.first, .follows, .continues, .continues])
+        #expect(blocks.map(\.lead) == [.first, .follows, .continues])
     }
 
     @Test func whatComesUnderMachinerySaysSo() async {
@@ -227,7 +227,7 @@ private func shape(_ blocks: [TranscriptBlock]) -> [String] {
     }
 
     @Test func aLongSettledRunFoldsAndNeverHidesAFailedCall() async {
-        let steps = [tool("a"), tool("b"), tool("c", failed: true), tool("d"), tool("e"), tool("f")]
+        let steps = [tool("a"), tool("b"), tool("c", failed: true)]
         let blocks = await arrange([makeTurn([user("u")] + steps)])
 
         #expect(shape(blocks) == ["user", "fold", "step:c"])
@@ -235,8 +235,11 @@ private func shape(_ blocks: [TranscriptBlock]) -> [String] {
             Issue.record("the run did not fold")
             return
         }
-        #expect(fold.summary.steps == 6)
+        #expect(fold.summary.steps == 3)
         #expect(fold.summary.failed == 1)
+        let failures = ["a", "b", "c"].map { tool($0, failed: true) }
+        let allFailed = await arrange([makeTurn(failures)])
+        #expect(shape(allFailed) == ["step:a", "step:b", "step:c"])
     }
 
     @Test func anOpenedFoldShowsEveryCallInPlace() async {
@@ -299,6 +302,18 @@ private func shape(_ blocks: [TranscriptBlock]) -> [String] {
         let blocks = await arrange(turns, warnings: [placed, unplaced])
 
         #expect(shape(blocks) == ["user", "warning", "prose0", "prose1", "warning"])
+    }
+
+    @Test func shellSearchMatchesAcrossTerminalColorChanges() async {
+        let phrase = "failure in phase two"
+        var command = tool("colored", "shell")
+        command.output = "failure\u{1b}[31m in phase\u{1b}[0m two"
+        var file = tool("source", "read_file")
+        file.output = command.output
+        let rows = await arrange([makeTurn([command, file])])
+        let matches = rows.flatMap { TranscriptMatch.occurrences(of: phrase, in: $0.searchText, block: $0.id) }
+        #expect(matches.count == 1)
+        #expect(rows.first { $0.id == matches.first?.id.block }?.searchText.contains(phrase) == true)
     }
 
     @Test func aBlocksSearchTextIsWhatItShows() async {

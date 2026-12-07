@@ -2,6 +2,15 @@ import SwiftUI
 import UIKit
 
 extension EnvironmentValues {
+    @Entry public var readingTextScale: CGFloat = 1
+    @Entry public var readingCodeScale: CGFloat = 1
+    /// Native text editors and the transcript’s keyboard scroll use the same body metrics.
+    public var readingBodyFont: UIFont {
+        let traits = UITraitCollection(preferredContentSizeCategory: UIContentSizeCategory(dynamicTypeSize))
+        let font = UIFont.preferredFont(forTextStyle: .body, compatibleWith: traits)
+        return font.withSize(font.pointSize * readingTextScale)
+    }
+
     /// The spacing chosen for transcript blocks, Markdown paragraphs and lists.
     @Entry public var comfortableSpacing = true
     /// An absolute size so nested code views apply the preference exactly once.

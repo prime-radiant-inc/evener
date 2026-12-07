@@ -16,10 +16,11 @@ struct CompletionStrip: View {
     @Binding var problem: ComposerProblem?
     @State private var files: [FileSearchItem] = []
     @State private var filesFailed = false
-    @Binding var command: SessionCommand?
 
     @State private var launchCatalog: [CatalogSelection] = []
     @State private var catalogFailed = false
+    @ScaledMetric(relativeTo: .subheadline) private var rowHeight: CGFloat = 44
+    @Environment(\.verticalSizeClass) private var verticalSizeClass
 
     private var text: String {
         switch target {
@@ -30,14 +31,23 @@ struct CompletionStrip: View {
 
     private var selections: [CatalogSelection] {
         switch target {
-        case .session(let scope): scope.composer.draft.selections
+        case .session(let scope): scope.composer.draft.separateSelections
         case .launch(let launch): launch.selections
         }
     }
 
+    private var mentions: [InputMention] {
+        switch target {
+        case .session(let scope): scope.composer.draft.mentions
+        case .launch(let launch): launch.promptMentions
+        }
+    }
+
     private var controls: [SessionCommand] {
-        guard case .session(let scope) = target else { return [] }
-        return SessionCommand.allCases.filter(scope.supports)
+        guard case .session(let scope) = target, scope.composer.draft.acceptsSessionCommand,
+              let range = tokenRange, range.lowerBound == text.startIndex else { return [] }
+        let hasArgument = text[range.upperBound...].contains { !$0.isWhitespace }
+        return SessionCommand.allCases.filter { (!hasArgument || $0.acceptsArgument) && scope.supports($0) }
     }
 
     private var launchContext: [String]? {
@@ -70,6 +80,7 @@ struct CompletionStrip: View {
         let start = text[..<caret].lastIndex(where: \.isWhitespace).map { text.index(after: $0) } ?? text.startIndex
         guard start < caret, text[start] == "/" else { return nil }
         let end = text[caret...].firstIndex(where: \.isWhitespace) ?? text.endIndex
+        if mentions.contains(where: { $0.range(in: text) == start..<end }) { return nil }
         return start..<end
     }
 
@@ -100,26 +111,31 @@ struct CompletionStrip: View {
             .font(.caption).buttonStyle(.borderless).scrollIndicators(.hidden)
         }
         if let token {
-            ScrollView(.horizontal) {
-                HStack(spacing: 14) {
+            let query = String(token.dropFirst())
+            let commands = controls.filter { matches($0.rawValue, query) }
+            let offered = catalog.filter { matches($0.name, query) && !selections.contains($0) }
+            let rows = token.first == "/" ? commands.count + offered.count + (catalogFailed ? 1 : 0) : files.count + (filesFailed ? 1 : 0)
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 0) {
                     if token.first == "/" {
-                        let query = String(token.dropFirst())
-                        ForEach(controls.filter { matches($0.rawValue, query) }) { action in
+                        ForEach(commands) { action in
                             Button {
-                                if replaceToken(with: "") { command = action }
+                                _ = replaceToken(with: "/" + action.rawValue + (tokenRange?.upperBound == text.endIndex ? " " : ""))
                             } label: {
-                                Label("/" + action.rawValue, systemImage: action.icon)
+                                row(Label("/" + action.rawValue, systemImage: action.icon))
                             }
+                            .accessibilityIdentifier("completion.builtin." + action.rawValue)
                         }
-                        ForEach(catalog.filter { matches($0.name, query) && !selections.contains($0) }, id: \.self) { item in
+                        ForEach(offered, id: \.self) { item in
                             Button {
-                                _ = replaceToken(with: "", item: item)
+                                let replacement = "/" + item.name + (tokenRange?.upperBound == text.endIndex ? " " : "")
+                                _ = replaceToken(with: replacement, item: item)
                             } label: {
-                                Label("/" + item.name, systemImage: item.icon)
+                                row(Label("/" + item.name, systemImage: item.icon))
                             }
                             .accessibilityIdentifier("completion." + item.identifier)
                         }
-                        if catalogFailed { Text("Command catalog unavailable").foregroundStyle(Theme.inkSecondary) }
+                        if catalogFailed { row(Text("Command catalog unavailable").foregroundStyle(Theme.inkSecondary)) }
                     } else {
                         ForEach(files, id: \.path) { item in
                             Button {
@@ -129,14 +145,17 @@ struct CompletionStrip: View {
                                     try edit(insertion.text, selection: nil)
                                     selection = TextSelection(insertionPoint: insertion.caret)
                                 } catch { problem = .draftNotSaved }
-                            } label: { Label(item.path, systemImage: item.kind == "dir" ? "folder" : "doc") }
+                            } label: { row(Label(item.path, systemImage: item.kind == "dir" ? "folder" : "doc")) }
                             .accessibilityIdentifier("completion.file." + item.path)
                         }
-                        if filesFailed { Text("File search unavailable").foregroundStyle(Theme.inkSecondary) }
+                        if filesFailed { row(Text("File search unavailable").foregroundStyle(Theme.inkSecondary)) }
                     }
                 }
             }
-            .font(.subheadline).buttonStyle(.borderless).scrollIndicators(.hidden)
+            .frame(height: min(CGFloat(rows) * rowHeight, verticalSizeClass == .compact ? 110 : 220))
+            .font(.subheadline)
+            .buttonStyle(.borderless)
+            .accessibilityIdentifier("completion.results")
             .task(id: launchContext) {
                 guard case .launch(let launch) = target, launchContext != nil else { return }
                 launchCatalog = []
@@ -164,6 +183,11 @@ struct CompletionStrip: View {
         }
     }
 
+    private func row(_ content: some View) -> some View {
+        content.frame(maxWidth: .infinity, minHeight: rowHeight, alignment: .leading)
+            .contentShape(Rectangle())
+    }
+
     private func matches(_ name: String, _ query: String) -> Bool {
         query.isEmpty || name.localizedCaseInsensitiveContains(query)
     }
@@ -174,7 +198,13 @@ struct CompletionStrip: View {
         let offset = text.distance(from: text.startIndex, to: range.lowerBound) + replacement.count
         let next = text.replacingCharacters(in: range, with: replacement)
         do {
-            try edit(next, selection: item)
+            if case .session(let scope) = target {
+                if let item { try scope.composer.insertSelection(item, replacing: range, with: replacement) }
+                else { try scope.composer.setText(next, replacing: NSRange(range, in: text)) }
+            } else if case .launch(let launch) = target {
+                if let item { launch.insertSelection(item, replacing: range, with: replacement) }
+                else { launch.setPrompt(next, replacing: NSRange(range, in: text)) }
+            }
             selection = TextSelection(insertionPoint: next.index(next.startIndex, offsetBy: offset))
             return true
         } catch { problem = .draftNotSaved; return false }

@@ -530,6 +530,7 @@ Underlying Go kind: `string` (no struct fields).
 | `projectKey` | string |  |  |
 | `cursor` | string | yes |  |
 | `limit` | int | yes |  |
+| `sortKey` | string | yes |  |
 | `revision` | string | yes |  |
 
 
@@ -541,6 +542,7 @@ Underlying Go kind: `string` (no struct fields).
 | `nextCursor` | string | yes |  |
 | `total` | int |  |  |
 | `catalog` | string | yes |  |
+| `sortKey` | string | yes |  |
 | `revision` | string | yes |  |
 | `unchanged` | bool | yes |  |
 
@@ -4016,6 +4018,7 @@ Underlying Go kind: `string` (no struct fields).
 |-------|---------|-----------|----------|
 | `query` | string | yes |  |
 | `scope` | string | yes |  |
+| `sessionKind` | string | yes |  |
 
 
 ### `SearchResponse`
@@ -4026,6 +4029,7 @@ Underlying Go kind: `string` (no struct fields).
 | `past` | [][appwire.SearchResult](#searchresult) |  |  |
 | `inSessions` | [][appwire.SearchResult](#searchresult) | yes |  |
 | `scope` | string | yes |  |
+| `sessionKind` | string | yes |  |
 
 
 ### `SearchResult`
@@ -4042,6 +4046,7 @@ Underlying Go kind: `string` (no struct fields).
 | `approvalPending` | bool | yes |  |
 | `awaitingAnswer` | bool | yes |  |
 | `archived` | bool | yes |  |
+| `isSubagent` | bool | yes |  |
 | `hits` | [][appwire.SearchHit](#searchhit) | yes |  |
 | `hitCount` | int | yes |  |
 | `topLevel` | \*[appwire.SearchTopLevel](#searchtoplevel) | yes |  |

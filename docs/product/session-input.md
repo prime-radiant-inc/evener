@@ -4,6 +4,13 @@ Ordinary user text and its optional voice presentation evidence are one durable
 input. The daemon's existing mutation journal owns acceptance, replay and
 recovery. Text remains byte-identical; evidence is never concatenated into it.
 
+The iPhone conversation composer keeps selected slash references in the draft
+text beside the exact UTF-16 locations and kinds selected by the user. An
+identically spelled occurrence typed as prose carries no selection. The
+outgoing text item keeps those locations after attachment marker translation,
+and the separate skill or command item determines activation. Deleting a pill
+clears that occurrence and keeps any other explicitly selected occurrences.
+
 ## File attachments
 
 A `{type:"file"}` input item carries bytes the client selected and a name; the

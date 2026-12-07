@@ -388,13 +388,16 @@ type SessionSeenSetResponse struct {
 // between Projects and Archived projects is read from the one holding it now
 // (a test-runs hint has no such fallback); with no hint, the first of
 // projects, archived_projects and test_runs holding the key. Cursor is the
-// previous page's NextCursor, bound to the same hint and key; Limit defaults
+// previous page's NextCursor, bound to the same hint, key and order; Limit defaults
 // to 50.
 type ArchivedListParams struct {
 	Catalog    string `json:"catalog,omitempty"`
 	ProjectKey string `json:"projectKey"`
 	Cursor     string `json:"cursor,omitempty"`
 	Limit      int    `json:"limit,omitempty"`
+	// SortKey is "lastActivity" for most recent activity first, or omitted
+	// for most recent creation first. Continue with the same sort key.
+	SortKey string `json:"sortKey,omitempty"`
 	// Revision is the revision of the list the caller holds (a response's
 	// Revision). When it is still the list's, the response says Unchanged and
 	// carries no rows. An older hub ignores it and answers the page.
@@ -413,6 +416,8 @@ type ArchivedListResponse struct {
 	NextCursor string          `json:"nextCursor,omitempty"`
 	Total      int             `json:"total"`
 	Catalog    string          `json:"catalog,omitempty"`
+	// SortKey confirms the non-default order the hub applied.
+	SortKey string `json:"sortKey,omitempty"`
 	// Revision fingerprints the whole list read, the same on every page of it;
 	// it changes when any row a page could show changes. An older hub sends
 	// none. It vouches for the rows a client holds only when every page it
@@ -434,6 +439,8 @@ type SearchParams struct {
 	// older hub ignores it and answers as for all; SearchResponse.Scope says
 	// whether it was applied.
 	Scope string `json:"scope,omitempty"`
+	// SessionKind selects root sessions or includes subagents in all search groups.
+	SessionKind string `json:"sessionKind,omitempty"`
 }
 
 // The search scopes (S14, spec 7.4).
@@ -446,6 +453,11 @@ const (
 	// SearchScopeArchived is the sessions the rail files as archived, live or
 	// ended.
 	SearchScopeArchived = "archived"
+)
+
+const (
+	SearchSessionKindRoot = "root"
+	SearchSessionKindAll  = "all"
 )
 
 // SearchResult is one session hit from the hub's live or past search index.
@@ -473,6 +485,8 @@ type SearchResult struct {
 	// decision, its project's, or two weeks without activity (S14). Absent
 	// when it is not, and from an older hub.
 	Archived bool `json:"archived,omitempty"`
+	// IsSubagent identifies a child even when its top-level ancestor cannot be resolved.
+	IsSubagent bool `json:"isSubagent,omitempty"`
 	// Hits are the session's newest messages that match the search, newest
 	// first, and HitCount how many match in all. Only an InSessions result
 	// carries them (S14).
@@ -481,9 +495,7 @@ type SearchResult struct {
 	// TopLevel names the top-level session this hit groups under when the
 	// hit is a subagent session: its first non-subagent ancestor, then
 	// through fork supersessions to the row the navigation tree would show.
-	// Present only on a Past result whose session is a subagent and whose
-	// ancestry resolves; absent from an older hub and from every Live
-	// result, and ignored by clients that do not group.
+	// Present when a child’s ancestry resolves in a scoped search or in the Past group.
 	TopLevel *SearchTopLevel `json:"topLevel,omitempty"`
 }
 
@@ -538,6 +550,8 @@ type SearchResponse struct {
 	// Scope is the scope the answer applied. An older hub leaves it out, so a
 	// client knows it offers no Archived scope and no message hits.
 	Scope string `json:"scope,omitempty"`
+	// SessionKind echoes the explicit lineage scope applied before limiting results.
+	SessionKind string `json:"sessionKind,omitempty"`
 }
 
 // ActivityReadParams selects the sessions evener/activity/read reports. Refs

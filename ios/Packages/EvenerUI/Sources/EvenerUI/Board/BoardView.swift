@@ -49,11 +49,15 @@ struct BoardView: View {
         .background(Theme.paper, ignoresSafeAreaEdges: .all)
         .searchable(
             text: $searchText, isPresented: $isSearching,
-            prompt: Text("Search sessions and projects", comment: "Prompt of the Board's search field."))
+            prompt: Text("Search sessions and messages", comment: "Prompt of the Board's search field."))
         .searchToolbarBehavior(.minimize)
         .onChange(of: searchText) { hub.board.search.setQuery(searchText) }
         .onChange(of: isSearching) {
-            if !isSearching { searchText = "" }
+            if !isSearching {
+                searchText = ""
+                hub.board.search.setQuery("")
+                hub.board.search.setIncludesSubagents(false)
+            }
         }
         .onAppear {
             hub.board.search.setQuery(searchText)

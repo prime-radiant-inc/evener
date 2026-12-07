@@ -1,7 +1,6 @@
 import XCTest
 
-/// The Board, driven on the demo hub: answering where a card lies, and
-/// archiving a row.
+/// Board navigation and session actions on the demo hub.
 final class BoardTests: EvenerUITestCase {
     /// The Needs-you cards on screen; a card's identifier ends in its
     /// session's ref.
@@ -9,47 +8,13 @@ final class BoardTests: EvenerUITestCase {
         app.descendants(matching: .any).matching(NSPredicate(format: "identifier BEGINSWITH %@", "board.card.local:"))
     }
 
-    func testAnOptionOnAQuestionCardAnswersIt() {
-        launch("-demo")
-        waitFor("board.section.needsYou")
-        waitFor(cards.firstMatch)
-        let before = cards.count
-
-        // A card's buttons come alive once its session's thread is read.
-        let option = waitFor("board.card.option")
-        wait(for: option, toBe: "isEnabled == true")
-        shot("board-deck")
-        // A tap only chooses; Send sends.
-        option.tap()
-        XCTAssertTrue(option.isSelected)
-        XCTAssertEqual(cards.count, before)
-        shot("board-deck-chosen")
-        tap("board.card.send")
-
-        // The card leaves, and the ones behind it stay.
-        wait(for: cards, toBe: "count == \(before - 1)")
-        shot("board-deck-answered")
-    }
-
-    func testDraggingAcrossAQuestionCardsOptionsChoosesAndSendsNothing() {
-        launch("-demo")
-        let card = waitFor(card(holding: "board.card.option"))
-        let identifier = card.identifier
-        let options = card.descendants(matching: .any).matching(identifier: "board.card.option")
-        wait(for: options.firstMatch, toBe: "isEnabled == true")
-        for index in 0..<2 {
-            let option = options.element(boundBy: index)
-            func point(_ x: CGFloat, _ y: CGFloat) -> XCUICoordinate {
-                option.coordinate(withNormalizedOffset: CGVector(dx: x, dy: y))
-            }
-            // Leftward, short and down: a rightward swipe is the system's.
-            point(0.85, 0.5).press(forDuration: 0.05, thenDragTo: point(0.15, 0.5))
-            point(0.5, 0.2).press(forDuration: 0.05, thenDragTo: point(0.5, 0.8))
-        }
-        shot("board-card-dragged")
-        XCTAssertTrue(element(identifier).exists, "a drag answered the card")
-        XCTAssertFalse(options.element(boundBy: 0).isSelected, "a drag chose an option")
-        XCTAssertFalse(options.element(boundBy: 1).isSelected, "a drag chose an option")
+    func testQuestionCardOpensItsConversation() {
+        launch("-demo", "busy")
+        let card = waitFor(card(holding: "board.card.questionSummary"))
+        XCTAssertFalse(card.links.firstMatch.exists)
+        XCTAssertFalse(card.descendants(matching: .any).matching(identifier: "board.card.option").firstMatch.exists)
+        waitFor(card.buttons.firstMatch).tap()
+        waitFor("dock.question.option.0")
     }
 
     func testARowsMenuArchivesIt() {
@@ -84,16 +49,11 @@ final class BoardTests: EvenerUITestCase {
         waitFor(element(identifier, holding: suffix))
     }
 
-    func testPreviewReadsTaskProgressAndNotesWithoutEnteringTheConversation() {
+    func testBoardRowOpensItsConversationDirectly() {
         launch("-demo", "idle")
-        let row = element("board.row.local:c269559a2e7c03c7d327c7")
-        row.scrollIntoView(in: app)
-        row.press(forDuration: 1.2)
-        tap("board.rowAction.preview")
-        waitFor("board.preview.tasks")
-        waitFor("board.preview.note.human")
-        waitFor("board.preview.note.agent")
-        XCTAssertFalse(element("dock.field").exists)
+        let row = waitFor(first("board.row.", in: waitFor("board.section.recent")))
+        row.tap()
+        waitFor("dock.field")
     }
 
     func testForkingFromBoardSessionSettingsOpensTheChild() {
@@ -110,41 +70,6 @@ final class BoardTests: EvenerUITestCase {
         waitFor(child)
     }
 
-    func testAQuestionDocumentOpensFromTheBoardAndBackReturnsToTheQuestion() {
-        launch("-demo", "busy")
-        let question = waitFor(card(holding: "board.card.option"))
-        waitFor(question.links.firstMatch).tap()
-        waitFor("file.contents")
-        waitFor("file.save")
-        waitFor(app.buttons["BackButton"].firstMatch).tap()
-        waitFor("dock.question.option.0")
-        XCTAssertFalse(element("dock.question.send").isEnabled)
-    }
-
-    func testASessionsTwoQuestionsAreAnsweredOnItsCard() {
-        launch("-demo", "busy")
-        waitFor("board.section.needsYou")
-        let card = waitFor(card(holding: "board.card.option"))
-        let identifier = card.identifier
-        let option = card.descendants(matching: .any).matching(identifier: "board.card.option").firstMatch
-        wait(for: option, toBe: "isEnabled == true")
-        shot("board-two-questions-first")
-
-        // The first question takes one answer; the card moves on to the
-        // second, whose options switch on and off and are sent together.
-        option.tap()
-        let send = waitFor(element(identifier).descendants(matching: .any).matching(identifier: "board.card.send").firstMatch)
-        XCTAssertFalse(send.isEnabled, "Send answers is live before any option is on")
-        let options = element(identifier).descendants(matching: .any).matching(identifier: "board.card.option")
-        options.element(boundBy: 0).tap()
-        options.element(boundBy: 1).tap()
-        wait(for: send, toBe: "isEnabled == true")
-        shot("board-two-questions-second")
-        send.tap()
-
-        waitUntilGone(element(identifier))
-        shot("board-two-questions-answered")
-    }
 
     func testAllowOnAnApprovalCardResolvesIt() {
         launch("-demo")
@@ -176,15 +101,6 @@ final class BoardTests: EvenerUITestCase {
         card.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.15)).tap()
         waitFor("transcript")
         shot("board-card-opened")
-    }
-
-    func testSomethingElseOpensTheConversation() {
-        launch("-demo")
-        let card = waitFor(card(holding: "board.card.somethingElse"))
-        let somethingElse = card.descendants(matching: .any).matching(identifier: "board.card.somethingElse").firstMatch
-        somethingElse.scrollIntoView(in: app)
-        somethingElse.tap()
-        waitFor("transcript")
     }
 
     func testMarkAsReadClearsARowsUnreadReply() {
@@ -234,6 +150,39 @@ final class BoardTests: EvenerUITestCase {
         // Sessions read on demand land under the project.
         waitFor(first("board.row.", in: element("board.section.projects")))
         shot("board-project-open")
+    }
+
+    func testProjectLaunchOpensNewSessionWithItsProject() {
+        launch("-demo", "idle")
+        let launch = element("board.projectLaunch.proj-7f3a91c2e0")
+        launch.scrollIntoView(in: app)
+        waitFor(launch).tap()
+        waitFor("newSession.project")
+        shot("board-project-launch")
+    }
+
+    func testArchivedProjectSessionsUnfoldInlineAndOpenTheTranscript() {
+        launch("-demo", "idle")
+        let project = element("board.project.proj-7f3a91c2e0")
+        project.scrollIntoView(in: app)
+        waitFor(project).tap()
+        let row = first("board.row.", in: waitFor("board.section.projects"))
+        row.scrollIntoView(in: app)
+        waitFor(row)
+        let ref = String(row.identifier.dropFirst("board.row.".count))
+        row.press(forDuration: 1.2)
+        tap("board.rowAction.archive")
+        let fold = element("board.project.archive")
+        fold.scrollIntoView(in: app)
+        waitFor(fold).tap()
+        let archived = element("board.archive.row.\(ref)")
+        archived.scrollIntoView(in: app)
+        waitFor(archived)
+        XCTAssertTrue(element("board.archive.bucket").exists)
+        XCTAssertTrue(fold.exists)
+        shot("board-archive-inline")
+        archived.tap()
+        waitFor("transcript")
     }
 
     func testWorkingShortcutOpensASessionBeyondTheDeck() {

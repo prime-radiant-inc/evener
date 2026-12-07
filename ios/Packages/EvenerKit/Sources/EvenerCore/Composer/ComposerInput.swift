@@ -63,20 +63,32 @@ public enum ComposerInput {
         text: String,
         attachments: [ComposerAttachment] = [],
         skillNames: [String] = [],
-        commandNames: [String] = []
+        commandNames: [String] = [],
+        catalog: [CatalogSelection] = [],
+        mentions: [InputMention] = [],
+        attachmentAnchors: [ComposerAttachmentAnchor]? = nil
     ) -> [InputItem] {
-        let translated = translateAttachmentMarkers(text, attachments: attachments)
+        let translated = translateAttachmentMarkers(text, attachments: attachments, anchors: attachmentAnchors)
         var input: [InputItem] = []
         if !translated.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            input.append(InputItem(type: InputItemTypeValue.text, text: translated))
+            let positions = mentions.compactMap { mention -> InputMention? in
+                guard let selection = CatalogSelection(mention), catalog.contains(selection),
+                      let range = mention.range(in: text) else { return nil }
+                let prefix = String(text[..<range.lowerBound])
+                let offset = translateAttachmentMarkers(prefix, attachments: attachments, anchors: attachmentAnchors).utf16.count
+                return mention.shifted(by: offset - mention.offset)
+            }
+            input.append(InputItem(type: InputItemTypeValue.text, text: translated, mentions: positions))
         }
         for attachment in attachments {
             input.append(attachmentItem(attachment))
         }
-        for name in canonicalNames(skillNames) {
+        let selectedSkills = catalog.compactMap { if case .skill(let name) = $0 { name } else { nil as String? } }
+        let selectedCommands = catalog.compactMap { if case .command(let name) = $0 { name } else { nil as String? } }
+        for name in canonicalNames(skillNames + selectedSkills) {
             input.append(InputItem(type: InputItemTypeValue.skill, name: name))
         }
-        for name in canonicalNames(commandNames) {
+        for name in canonicalNames(commandNames + selectedCommands) {
             input.append(InputItem(type: InputItemTypeValue.command, name: name))
         }
         return input
@@ -115,7 +127,11 @@ public enum ComposerInput {
     /// anchor with no staged attachment stays verbatim: prose naming an
     /// attachment that is not there would invent one. Text with no anchors
     /// comes back byte for byte.
-    public static func translateAttachmentMarkers(_ text: String, attachments: [ComposerAttachment]) -> String {
+    public static func translateAttachmentMarkers(_ text: String, attachments: [ComposerAttachment],
+                                                   anchors: [ComposerAttachmentAnchor]? = nil) -> String {
+        if let anchors {
+            return replacingAttachmentAnchors(in: text, anchors: anchors, attachments: attachments, with: attachmentReference)
+        }
         var staged: [String: ComposerAttachment] = [:]
         for attachment in attachments {
             staged["\(attachment.kind.rawValue):\(attachment.marker)"] = attachment
@@ -126,11 +142,27 @@ public enum ComposerInput {
             guard let marker = Int(match.output.2),
                 let attachment = staged["\(kind):\(marker)"]
             else { return String(match.output.0) }
-            if let name = attachment.name, !name.isEmpty {
-                return "(attached \(kind) \(marker): \(name))"
-            }
-            return "(attached \(kind) \(marker))"
+            return attachmentReference(attachment)
         }
+    }
+
+    static func replacingAttachmentAnchors(in text: String, anchors: [ComposerAttachmentAnchor],
+                                           attachments: [ComposerAttachment],
+                                           with replacement: (ComposerAttachment) -> String?) -> String {
+        var translated = text
+        for anchor in anchors.sorted(by: { $0.offset > $1.offset }) {
+            guard let attachment = attachments.first(where: { $0.marker == anchor.marker }),
+                  let range = anchor.range(in: translated, attachment: attachment),
+                  let replacement = replacement(attachment) else { continue }
+            translated.replaceSubrange(range, with: replacement)
+        }
+        return translated
+    }
+
+    private static func attachmentReference(_ attachment: ComposerAttachment) -> String {
+        let label = "attached \(attachment.kind.rawValue) \(attachment.marker)"
+        if let name = attachment.name, !name.isEmpty { return "(\(label): \(name))" }
+        return "(\(label))"
     }
 
     /// Text going back into a draft: after exactly one blank line, with the

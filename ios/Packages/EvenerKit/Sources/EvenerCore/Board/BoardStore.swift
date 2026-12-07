@@ -304,6 +304,25 @@ public final class BoardStore {
 
     // MARK: Projects
 
+    /// A host-grouped project targets its own host. A merged project uses
+    /// the same owner order as the web rail, with this hub first.
+    public func launchHost(for project: NavigationProjectSummary, on host: String?) -> String? {
+        guard !project.isArchived, project.key != "no-project", !project.workingDir.isEmpty else { return nil }
+        let owners = project.sources.isEmpty ? [LaunchHost.local] : project.sources
+        let sources = manifest?.sources ?? []
+        if let host {
+            guard owners.contains(host),
+                LaunchHost.isLocal(host) || sources.contains(where: { $0.id == host && $0.online })
+            else { return nil }
+            return host
+        }
+        if owners.contains(LaunchHost.local) { return LaunchHost.local }
+        return sources.filter { $0.online && owners.contains($0.id) }.min {
+            let order = $0.label.localizedCompare($1.label)
+            return order == .orderedSame ? $0.id < $1.id : order == .orderedAscending
+        }?.id
+    }
+
     /// Projects is on screen: read the catalog, once per connection.
     public func showProjects() {
         projectsShown = true
@@ -393,6 +412,23 @@ public final class BoardStore {
     /// its own whose ref the hub's navigation can confirm the change by.
     public func canArchive(_ row: BoardRow) -> Bool {
         BoardArchive.target(row.summary) != nil
+    }
+
+    /// A stopped session can be archived from its conversation. A source
+    /// going offline does not stop its sessions.
+    public func stoppedSessionToArchive(_ ref: String) async -> BoardRow? {
+        let generation = session.generation
+        guard session.servesNavigationReads,
+            let location = try? await BoardOrganization(session: session).location(ref),
+            session.generation == generation, !Task.isCancelled,
+            location.topLevel, location.tier != BoardArchive.archivedTier,
+            let row = location.session, row.ref == ref, !row.offline, !row.dormant,
+            BoardArchive.target(row) != nil
+        else { return nil }
+        switch Attention.normalize(row.state) {
+        case WireSessionState.ended, WireSessionState.notLoaded: return BoardClassifier().row(row)
+        default: return nil
+        }
     }
 
     /// An archive or unarchive of `row` is on its way or unresolved; the
@@ -520,6 +556,10 @@ public final class BoardStore {
     func fleetRow(_ ref: String) -> NavigationSessionSummary? {
         loadedSummaries.first { $0.ref == ref }
     }
+
+    /// Navigation publishes top-level rows. Older search replies do not mark
+    /// the ancestry of message hits, so only these already known refs qualify.
+    public var knownSearchRoots: Set<String> { Set(loadedSummaries.map(\.ref)) }
 
     private var loadedSummaries: [NavigationSessionSummary] {
         guard let readers else { return [] }

@@ -206,13 +206,21 @@ or give the speech provider manager tools.
 
 The Swift iPhone client owns the S03 workspace. Its Board, conversation,
 workspace file browser and host settings use the paired hub's AppWire and file
-APIs. Directory listings run on the selected host, recursive file search uses
+APIs. A Board question keeps its attention signal and opens the conversation
+to read and answer it. Project launch sets the working directory and the
+project's owning host together. Archived sessions unfold within the project by
+local calendar recency and older months. They use bounded cursor pages and
+restart on a changed list revision. Tapping a session opens its transcript.
+Directory listings run on the selected host, recursive file search uses
 the session reference, and preview, save and share use the session-owned document
-route. Its Session details sheet owns scoped activity navigation while the
-conversation retains the reader's place and draft. Returning to the Board while
+route. Its Session details sheet owns scoped activity navigation, delegate
+triage, and task-link focus while the conversation retains the reader's place
+and draft. Returning to the Board while
 wide stays on the Board; if the Board is selected when the window widens from
 compact, the most recent session reopens. Session input and drafts persist per
-hub on the device. The Share extension saves incoming files, photos,
+hub on the device. New Session and the conversation composer share an editor
+for inline catalog commands, skills and attachment markers. Sending preserves
+the visible text and the exact occurrences selected from the catalog. The Share extension saves incoming files, photos,
 URLs and text until the user adds them to a draft. Recent conversations share a
 100 MB on-device history budget. With outline support the online subscription
 revalidates the saved history. Reading, opening details and searching fetch
@@ -224,13 +232,19 @@ the conversation and navigate between occurrences in one tool result.
 Swift renders tool evidence from the recorded input, result and structured
 state. It lays out code, diffs, messages and fields at reading width. Agent
 reports preview the opening Markdown blocks. Shell commands show in full with
-Bash syntax coloring above their terminal output. Agent navigation resolves a producer-local child
-reference against the owning session’s host.
+Bash syntax coloring above their wrapped terminal output. Evidence presents
+the failed or running state once, alongside the recorded input and result.
+Recorded delegate evidence shows the assignment before the child transcript
+link and the returned status after it. Agent navigation resolves a
+producer-local child reference against the owning session’s host.
 Appearance, text size, code size and spacing are device preferences shared
-across hubs and screens. The hub owns separate mobile and desktop transcript
-defaults and shared keyboard bindings. The phone can override its reading
-settings locally. Its native settings also operate controller updates, inspect
-and retire resident daemons, and approve a selected client’s pairing key.
+across hubs and screens. Text and code sizes include two compact choices.
+The smallest text choice also sizes native controls, while iOS accessibility
+text sizes remain the minimum. Settings holds this iPhone’s transcript
+verbosity override and the hub’s separate mobile and desktop defaults.
+The hub owns shared keyboard bindings. Native Settings operates controller
+updates, inspects and retires resident daemons, and approves a selected
+client’s pairing key.
 A fresh hub read establishes the current identity
 before a resumed send is dispatched.
 The host owns its credentials, plugin registry, agent instructions and

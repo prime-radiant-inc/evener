@@ -66,7 +66,7 @@ public final class HubScope {
     public private(set) var conversation: SessionScope?
     /// Conversations the person left on this hub. A shortcut needs a name
     /// and a route, never another live thread subscription.
-    public private(set) var recentConversations: [(ref: String, title: String)] = []
+    public private(set) var recentConversations: [(ref: String, title: String, worked: Bool)] = []
 
     /// The most of an image this app reads: its own bound, since the hub's
     /// route sets none.
@@ -293,7 +293,11 @@ public final class HubScope {
         if let conversation {
             if rememberConversation {
                 let title = conversation.title
-                recentConversations.insert((conversation.ref, title.isEmpty ? conversation.ref : title), at: 0)
+                let thread = conversation.thread.model
+                let row = row(for: conversation.ref)
+                let worked = thread?.lastTurnEndedAt != nil || thread?.runningTurnId != nil
+                    || row?.turnEndedAt != nil || row?.lastMessage != nil
+                recentConversations.insert((conversation.ref, title.isEmpty ? conversation.ref : title, worked), at: 0)
                 recentConversations = Array(recentConversations.prefix(4))
             }
             conversation.leftFront()

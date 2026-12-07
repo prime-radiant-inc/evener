@@ -66,14 +66,22 @@ extension DemoWorld {
             markSeen(loadTest)
         }
 
-        let roster: [JSONValue] = session.delegates.map { delegate in
+        addFinishedJob(to: session, command: "go vet ./...", intent: "Vet the dispatcher package", minutesAgo: 34,
+                       output: "", exitCode: 0)
+        let check = session.jobs.last!.row
+        var roster: [JSONValue] = session.delegates.map { delegate in
             let row = delegate.row
             return .object(["type": .string("delegate"), "id": .string(row.delegateId), "name": .string(row.name),
                             "description": .string(row.description), "status": .string(row.status),
                             "transcript_ref": .string(row.childRef)])
         }
-        let list = DemoTool(name: "job_list", arguments: "{}", intent: "Check the survey and load test",
-                            output: session.delegates.map { $0.row.name + " · " + $0.row.status }.joined(separator: "\n"),
+        let shell: JSONValue = .object(["type": "shell", "id": .string(check.jobId), "description": .string(check.description),
+                                       "status": .string(check.status), "owner_session_id": .string(check.ownerSessionId),
+                                       "transcript_ref": .string(check.transcriptRef)])
+        roster.insert(shell, at: 1)
+        let list = DemoTool(name: "job_list", arguments: "{}", intent: "Check the survey, vet run, and load test",
+                            output: roster.map { ($0["name"]?.stringValue ?? $0["description"]?.stringValue ?? "") + " · " + ($0["status"]?.stringValue ?? "") }
+                                .joined(separator: "\n"),
                             raw: .object(["items": .array(roster), "count": .int(Int64(roster.count)), "total": .int(Int64(roster.count))]))
         addHistory(session, [DemoTurnScript(input: .user("""
         Add a per-endpoint retry budget to the dispatcher so one failing receiver can't use up all our retry \
@@ -116,8 +124,6 @@ extension DemoWorld {
         session.humanNote = "Keep the default generous; ops will tune it per customer."
         session.urls = [SessionURL(id: "url_1", url: "https://git.harbor.example/harbor/harbor/pulls/412",
                                    label: "Draft pull request", addedBy: "agent", addedAt: nowMs - 30 * 60_000)]
-        addFinishedJob(to: session, command: "go vet ./...", intent: "Vet the dispatcher package", minutesAgo: 34,
-                       output: "", exitCode: 0)
         guard live else {
             markSeen(session)
             return
@@ -136,18 +142,20 @@ extension DemoWorld {
             ownerRef: session.ref, sourceRef: session.ref, receiverRef: session.ref, state: .armed,
             watch: EvenerWatchInfo(id: watchID,
                                    source: job.jobId, target: "self", note: "Tell me if the race run fails",
-                                   outputMatch: "FAIL|DATA RACE", deliveries: 0,
+                                   outputMatch: #"(?m)^(?:--- FAIL:|WARNING: DATA RACE)[^\n]*"#, deliveries: 0,
                                    createdAt: DemoTime.rfc3339(nowMs - 2 * 60_000), active: true))]
-        keepWorking(session, retryBudgetTurns(watchFire: Self.watchFire(jobID: job.jobId, watchID: watchID)))
+        keepWorking(session, retryBudgetTurns(
+            progress: Self.watchFire(jobID: job.jobId, watchID: watchID, reason: "progress_tick"),
+            match: Self.watchFire(jobID: job.jobId, watchID: watchID,
+                                  reason: "output_match: --- FAIL: TestRetryBudget/endpoint_07 (0.00s)")))
     }
 
-    /// A watch's progress tick as it reaches its receiver: a job
-    /// notification that names its job only by id (agent/job_notify.go).
-    static func watchFire(jobID: String, watchID: String) -> ThreadItem {
+    /// The daemon sends the matched bytes in the reason even when it sends no separate excerpt.
+    static func watchFire(jobID: String, watchID: String, reason: String) -> ThreadItem {
         ThreadItem(
             type: DemoValue.steering,
             text: """
-                <job-notification job_id="\(jobID)" event="watch" status="watch" reason="progress_tick" watch_id="\(watchID)">
+                <job-notification job_id="\(jobID)" event="watch" status="watch" reason="\(reason)" output_bytes="0" watch_id="\(watchID)">
                 Job \(jobID) watch.
                 Note: Tell me if the race run fails
                 </job-notification>
@@ -155,14 +163,14 @@ extension DemoWorld {
             status: DemoValue.completed, steeringKind: SteeringKind.notification.rawValue)
     }
 
-    private func retryBudgetTurns(watchFire: ThreadItem) -> [DemoTurnScript] {
+    private func retryBudgetTurns(progress: ThreadItem, match: ThreadItem) -> [DemoTurnScript] {
         let goal = DemoInput.steering(
             "Continue toward the goal: every outbound webhook respects a per-endpoint retry budget.",
             kind: .goalObjective)
         return [
             DemoTurnScript(input: goal, rounds: [
-                DemoRound(preface: [watchFire], prose: "The race run is still going, and nothing has failed yet."),
-                DemoRound(thinking: "The scheduler needs to ask the budget before it enqueues a retry.",
+                DemoRound(preface: [progress], prose: "The race run is still going, and nothing has failed yet."),
+                DemoRound(preface: [match], thinking: "The scheduler needs to ask the budget before it enqueues a retry.",
                           prose: "Wiring the budget check into the retry scheduler.", tools: [
                             DemoTools.read("internal/dispatch/retry.go", "Read the retry scheduler", """
                             func (s *Scheduler) ScheduleRetry(d Delivery) error {
@@ -726,11 +734,12 @@ extension DemoWorld {
             if seen { markSeen(session) }
         }
 
-        for (project, title, minutesAgo) in [
-            (DemoProjects.harbor, "Write the receiver signing guide", 7_200),
-            (DemoProjects.orchard, "Prototype the dedupe heuristic", 12_900),
+        for (project, title, minutesAgo, forkedFrom) in [
+            (DemoProjects.harbor, "Write the receiver signing guide", 7_200, DemoSessionAlias.long as DemoSessionAlias?),
+            (DemoProjects.orchard, "Prototype the dedupe heuristic", 12_900, nil),
         ] {
             let session = addSession(title, in: project, minutesAgo: minutesAgo)
+            if let origin = forkedFrom?.identity { session.forkedFromID = Self.sessionID(title: origin.title, in: origin.project) }
             addHistory(session, [exchange("\(title).", [], answer: "Done; the notes are in the pull request.")])
             markSeen(session)
             session.status = .ended

@@ -48,7 +48,8 @@ extension DemoWorld {
         return ThreadCapabilities(
             send: open && session.status != .working, steer: open, interrupt: open, compact: open, clear: open,
             forkFromTurn: open && session.isTopLevel, changeModel: open && session.isTopLevel, queue: open, goal: open,
-            sharedNotes: open, skillInput: open, commandInput: open, fileInput: open, stopSubagent: open)
+            sharedNotes: open, skillInput: open, commandInput: open, fileInput: open, stopSubagent: open,
+            pageBefore: true)
     }
 
     func queueState(_ session: DemoSession) -> QueueState {
@@ -89,7 +90,8 @@ extension DemoWorld {
                                       calls: session.pendingAskCalls, bootGeneration: session.bootGeneration)
                     : nil,
                 manager: session.manager, ref: session.ref, instanceId: session.instanceID,
-                parentRef: session.parentID.map { "\(DemoValue.localSource):\($0)" } ?? "",
+                parentRef: (session.parentID ?? session.forkedFromID).map { "\(DemoValue.localSource):\($0)" } ?? "",
+                kind: session.threadKind,
                 profile: session.model.provider,
                 turnCount: session.turns.count, activeTurnId: session.activeTurnID ?? "",
                 contextPressure: Double(session.contextUsed) / 200_000, contextUsed: session.contextUsed,
@@ -227,6 +229,9 @@ extension DemoWorld {
             else { throw DemoWireError.transcriptCursorStale }
             before = cursor.before
         } else if let position = params.before {
+            guard flattened(session).contains(where: { $0.item.position == position }) else {
+                throw DemoWireError.transcriptCursorStale
+            }
             before = position
         } else {
             // appwire/paging.go:177-182.

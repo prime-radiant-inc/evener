@@ -11,15 +11,18 @@ struct ReadingPreferences: ViewModifier {
     @Environment(\.scenePhase) private var scenePhase
 
     func body(content: Content) -> some View {
-        let text = size(from: systemSize, by: settings?.textSize.offset ?? 0)
-        let code = size(from: text, by: settings?.codeSize.offset ?? 0)
+        let offset = settings?.textSize.offset ?? 0
+        let text = size(offset: offset)
+        let code = size(offset: offset + (settings?.codeSize.offset ?? 0))
         content
-            .dynamicTypeSize(text)
-            .environment(\.readingCodeDynamicType, code)
+            .dynamicTypeSize(text.category)
+            .environment(\.readingTextScale, text.scale)
+            .environment(\.readingCodeScale, code.scale)
+            .environment(\.readingCodeDynamicType, code.category)
             .environment(\.comfortableSpacing, settings?.spacing != .compact)
             .background {
                 ReadingWindowStyle(appearance: settings?.appearance ?? .system,
-                                   category: text == systemSize ? nil : UIContentSizeCategory(text))
+                                   category: text.category == systemSize ? nil : UIContentSizeCategory(text.category))
                     .frame(width: 0, height: 0)
                     .accessibilityHidden(true)
             }
@@ -35,17 +38,23 @@ struct ReadingPreferences: ViewModifier {
         systemSize = DynamicTypeSize(UIApplication.shared.preferredContentSizeCategory) ?? .large
     }
 
-    private func size(from base: DynamicTypeSize, by offset: Int) -> DynamicTypeSize {
+    private func size(offset: Int) -> (category: DynamicTypeSize, scale: CGFloat) {
         let sizes = DynamicTypeSize.allCases
-        guard let index = sizes.firstIndex(of: base) else { return base }
-        let adjusted = sizes[min(max(sizes.startIndex, index + offset), sizes.endIndex - 1)]
-        return systemSize.isAccessibilitySize ? max(systemSize, adjusted) : adjusted
+        guard let base = sizes.firstIndex(of: systemSize) else { return (systemSize, 1) }
+        let index = base + offset
+        let category = sizes[min(max(0, index), sizes.count - 1)]
+        if systemSize.isAccessibilitySize { return (max(systemSize, category), 1) }
+        // UIKit has no category below extra small. Offer two further reading sizes
+        // while leaving the system controls and their hit targets at that category.
+        return (category, index >= 0 ? 1 : index == -1 ? 0.90 : 0.80)
     }
 }
 
 private extension AppTextSize {
     var offset: Int {
         switch self {
+        case .smallest: -5
+        case .verySmall: -3
         case .smaller: -1
         case .system: 0
         case .larger: 1
@@ -57,6 +66,8 @@ private extension AppTextSize {
 private extension AppCodeSize {
     var offset: Int {
         switch self {
+        case .smallest: -5
+        case .verySmall: -3
         case .smaller: -1
         case .followText: 0
         case .larger: 1

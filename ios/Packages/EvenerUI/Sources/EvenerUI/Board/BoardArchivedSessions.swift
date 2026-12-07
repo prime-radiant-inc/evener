@@ -9,7 +9,6 @@ struct BoardArchivedSessions: View {
     let host: String?
 
     @Environment(AppModel.self) private var app
-    @Environment(\.dismiss) private var dismiss
     @State private var archive: ArchivedSessionList
     @State private var restoreError: String?
 
@@ -21,42 +20,67 @@ struct BoardArchivedSessions: View {
     }
 
     var body: some View {
-        NavigationStack {
-            PaperList {
-                ForEach(archive.rows.filter { host == nil || $0.hostId == host }) { row in
-                    Button {
-                        dismiss()
-                        app.router.open(row.ref)
-                    } label: {
-                        VStack(alignment: .leading, spacing: 4) {
-                            row.titleText.textStyle(.rowTitle)
-                            if let last = row.lastMessage { Text(verbatim: last).textStyle(.supporting).lineLimit(2).foregroundStyle(Theme.inkSecondary) }
+        let rows = archive.rows.filter { host == nil || $0.hostId == host }
+        TimelineView(.everyMinute) { timeline in
+            let groups = Dictionary(grouping: rows) {
+                ArchiveRecency(date: $0.updatedAt ?? $0.createdAt, now: timeline.date)
+            }
+            LazyVStack(alignment: .leading, spacing: 0) {
+                if archive.pages > 0, !archive.orderedByActivity, !rows.isEmpty || !archive.cursor.isEmpty {
+                    Text("This hub pages archived sessions by creation date.")
+                        .textStyle(.caption)
+                        .foregroundStyle(Theme.inkSecondary)
+                        .padding(.leading, Metrics.rowTextInset + BoardMetrics.nestedIndent)
+                }
+                ForEach(ArchiveRecency.ordered(groups.keys), id: \.self) { bucket in
+                    if let bucketRows = groups[bucket] {
+                        bucket.title
+                            .textStyle(.caption)
+                            .foregroundStyle(Theme.inkSecondary)
+                            .accessibilityAddTraits(.isHeader)
+                            .accessibilityIdentifier("board.archive.bucket")
+                            .padding(.leading, Metrics.rowTextInset + BoardMetrics.nestedIndent)
+                            .padding(.top, 8)
+                        ForEach(bucketRows) { row in
+                            Button {
+                                app.router.open(row.ref)
+                            } label: {
+                                BoardSessionRowLabel(row: row, isNested: true)
+                            }
+                            .buttonStyle(BoardRowButtonStyle(isSelected: false))
+                            .contextMenu { restoreButton(row) }
+                            .accessibilityIdentifier("board.archive.row.\(row.ref)")
                         }
                     }
-                    .swipeActions { restoreButton(row) }
-                    .contextMenu { restoreButton(row) }
                 }
-                if !archive.cursor.isEmpty {
-                    Button("Load more sessions") { Task { await archive.read(more: true) } }
-                        .disabled(archive.busy)
+                VStack(alignment: .leading, spacing: 0) {
+                    if !archive.cursor.isEmpty {
+                        Button("Load more sessions") { Task { await archive.read(more: true) } }
+                            .disabled(archive.busy)
+                            .accessibilityIdentifier("board.archive.more")
+                            .frame(minHeight: Metrics.minimumTarget)
+                    }
+                    if archive.busy { ProgressView() }
+                    if let error = restoreError ?? archive.error {
+                        Text(verbatim: error).foregroundStyle(Theme.inkSecondary)
+                    }
+                    if archive.error != nil, archive.cursor.isEmpty {
+                        Button("Retry") { Task { await archive.read(more: false) } }
+                            .frame(minHeight: Metrics.minimumTarget)
+                    }
+                    if !archive.busy, archive.pages > 0, rows.isEmpty, archive.cursor.isEmpty {
+                        Text("No archived sessions").foregroundStyle(Theme.inkSecondary)
+                    }
                 }
-                if archive.busy { ProgressView() }
-                if let error = restoreError ?? archive.error { Text(verbatim: error).foregroundStyle(Theme.inkSecondary) }
-                if !archive.busy, archive.pages > 0, archive.rows.isEmpty {
-                    Text("No archived sessions").foregroundStyle(Theme.inkSecondary)
-                }
+                .textStyle(.supporting)
+                .padding(.leading, Metrics.rowTextInset + BoardMetrics.nestedIndent)
             }
-            .navigationTitle("Archived sessions")
-            .navigationSubtitle(project.name)
-            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Close", systemImage: "xmark") { dismiss() } } }
-            .refreshable { await archive.read(more: false) }
-            .task(id: hub.session.generation) {
-                // The archive has no invalidation of its own. A revision check
-                // also catches changes another device made while the sheet stays open.
-                while !Task.isCancelled {
-                    await archive.read(more: false)
-                    do { try await Task.sleep(for: .seconds(30)) } catch { return }
-                }
+        }
+        .task(id: hub.session.generation) {
+            // The archive's revision check catches changes made elsewhere.
+            while !Task.isCancelled {
+                if !archive.busy { await archive.read(more: false) }
+                do { try await Task.sleep(for: .seconds(30)) } catch { return }
             }
         }
     }
@@ -69,7 +93,9 @@ struct BoardArchivedSessions: View {
                     defer { observation.end() }
                     let outcome = await hub.board.unarchive(row)
                     switch outcome {
-                    case .confirmed: await archive.read(more: false)
+                    case .confirmed:
+                        restoreError = nil
+                        await archive.read(more: false)
                     case .notTaken: restoreError = String(localized: "The hub couldn't restore this session.")
                     case .unconfirmed: restoreError = String(localized: "Waiting for the hub to confirm the restore.")
                     }
@@ -78,5 +104,17 @@ struct BoardArchivedSessions: View {
             .disabled(hub.board.isArchiving(row))
         }
     }
+}
 
+private extension ArchiveRecency {
+    var title: Text {
+        switch self {
+        case .today: Text("Today")
+        case .yesterday: Text("Yesterday")
+        case .pastWeek: Text("Past week")
+        case .pastMonth: Text("Past month")
+        case .month(let date): Text(date, format: .dateTime.month(.wide).year())
+        case .undated: Text("Date unknown")
+        }
+    }
 }

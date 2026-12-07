@@ -19,7 +19,7 @@ struct NewSessionSheet: View {
     let hub: HubScope
 
     @Environment(AppModel.self) private var app
-    @FocusState private var promptFocused: Bool
+    @State private var promptFocused = false
     @State private var confirmingCancel = false
     @State private var focusedOnOpen = false
     /// A start has been out long enough to say so. Most land before.
@@ -34,7 +34,7 @@ struct NewSessionSheet: View {
                 // while that draft's start is out; a field that looked
                 // editable then would show text the draft never got.
                 let editable = launch.storageLoaded && !launch.submitting
-                PromptSection(launch: launch, focused: $promptFocused)
+                PromptSection(launch: launch, focused: $promptFocused, start: start)
                     .disabled(!editable)
                 LaunchStatusSection(launch: launch, slowStart: slowStart)
                 // A picker that opens takes the prompt's focus away. Otherwise
@@ -180,34 +180,67 @@ struct NewSessionSheet: View {
 /// The first message: the largest thing on the sheet, growing with its text.
 private struct PromptSection: View {
     let launch: LaunchStore
-    var focused: FocusState<Bool>.Binding
+    @Binding var focused: Bool
+    let start: () -> Void
 
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @State private var selection: TextSelection?
     @State private var completionProblem: ComposerProblem?
 
     var body: some View {
+        let mentions = launch.promptMentions
+        let attachmentRanges = launch.promptAttachmentAnchors.compactMap { anchor -> NSRange? in
+            guard let item = launch.stagedAttachments.first(where: { $0.marker == anchor.marker }),
+                  let range = anchor.range(in: launch.prompt, attachment: item) else { return nil }
+            return NSRange(range, in: launch.prompt)
+        }
         Section {
-            TextField(
-                text: Binding(get: { launch.prompt }, set: { launch.setPrompt($0) }), selection: $selection,
-                prompt: Text("What should the agent do?", comment: "Placeholder of the New session prompt."),
-                axis: .vertical
-            ) {
-                Text("Prompt", comment: "Accessibility label of the New session prompt.")
+            ComposerTextView(
+                text: { launch.prompt }, didEdit: { launch.setPrompt($0, replacing: $1) },
+                selection: $selection,
+                focused: $focused,
+                mentions: { mentions },
+                attachmentRanges: { attachmentRanges },
+                accessibilityIdentifier: "newSession.prompt",
+                accessibilityLabel: String(localized: "Prompt", comment: "Accessibility label of the New session prompt."),
+                minLines: dynamicTypeSize.isAccessibilitySize ? 2 : 3,
+                lines: dynamicTypeSize.isAccessibilitySize ? 4 : 8,
+                enterToSend: false, send: {}, steer: {}, commandReturn: start
+            )
+            .overlay(alignment: .topLeading) {
+                if launch.prompt.isEmpty {
+                    Text("What should the agent do?", comment: "Placeholder of the New session prompt.")
+                        .textStyle(.message)
+                        .foregroundStyle(.placeholder)
+                        .allowsHitTesting(false)
+                        .accessibilityHidden(true)
+                }
             }
-            .textStyle(.message)
-            .foregroundStyle(Theme.ink)
-            // Keep the project and agent settings in reach with the keyboard
-            // open. A longer prompt scrolls in the editor.
-            .lineLimit(dynamicTypeSize.isAccessibilitySize ? 2...4 : 3...8)
-            .focused(focused)
             .padding(.vertical, 4)
-            .accessibilityIdentifier("newSession.prompt")
-            CompletionStrip(target: .launch(launch), selection: $selection, focused: focused.wrappedValue,
-                            problem: $completionProblem, command: .constant(nil))
-            LaunchAttachmentRow(launch: launch)
+            CompletionStrip(target: .launch(launch), selection: $selection, focused: focused,
+                            problem: $completionProblem)
+            LaunchAttachmentRow(launch: launch, selection: $selection) { symbol in
+                insert(symbol)
+                focused = true
+            }
         }
     }
+
+    private func insert(_ text: String) {
+        let prompt = launch.prompt
+        let range = launchPromptRange(selection, in: prompt)
+        let offset = prompt.distance(from: prompt.startIndex, to: range.lowerBound) + text.count
+        let next = prompt.replacingCharacters(in: range, with: text)
+        launch.setPrompt(next, replacing: NSRange(range, in: prompt))
+        selection = TextSelection(insertionPoint: next.index(next.startIndex, offsetBy: offset))
+    }
+}
+
+func launchPromptRange(_ selection: TextSelection?, in text: String) -> Range<String.Index> {
+    if let selection, case .selection(let range) = selection.indices,
+       range.lowerBound >= text.startIndex, range.upperBound <= text.endIndex,
+       Range(NSRange(range, in: text), in: text) != nil { return range }
+    return text.endIndex..<text.endIndex
 }
 
 // MARK: Status

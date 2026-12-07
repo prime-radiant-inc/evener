@@ -28,6 +28,10 @@ const (
 // keeps only the sessions params.Scope admits, and every result says whether
 // the rail files it as archived.
 func hubSearch(ctx context.Context, cfg hubcore.WebConfig, params appwire.SearchParams, now time.Time) (appwire.SearchResponse, error) {
+	kind := params.SessionKind
+	if kind != "" && kind != appwire.SearchSessionKindRoot && kind != appwire.SearchSessionKindAll {
+		return appwire.SearchResponse{}, appwire.InvalidParams(`sessionKind must be "root" or "all"`)
+	}
 	scope := params.Scope
 	if scope == "" {
 		scope = appwire.SearchScopeAll
@@ -51,7 +55,7 @@ func hubSearch(ctx context.Context, cfg hubcore.WebConfig, params appwire.Search
 		log.Info(fmt.Sprintf("search: archive decisions: %v", err))
 		decisions = map[hubcore.ArchiveKey]bool{}
 	}
-	resp := appwire.SearchResponse{Live: []appwire.SearchResult{}, Past: []appwire.SearchResult{}, Scope: scope}
+	resp := appwire.SearchResponse{Live: []appwire.SearchResult{}, Past: []appwire.SearchResult{}, Scope: scope, SessionKind: kind}
 	q := strings.ToLower(strings.TrimSpace(params.Query))
 	var entries []hubcore.LiveEntry
 	if cfg.Roster != nil {
@@ -63,19 +67,6 @@ func hubSearch(ctx context.Context, cfg hubcore.WebConfig, params appwire.Search
 	// has before its meta reaches the past index.
 	running := hubcore.RunningSubagentIDs(entries)
 	rosterParents := hubcore.RunningSubagentParents(entries)
-	// lineage is the past index's lineage view at the moment it is asked
-	// for. Sessions fold into the index mid-query — MatchIDs' and
-	// liveSearchResult's Find probes load on-disk-but-unindexed metas — so a
-	// view captured before those probes ran would miss them: the Live filter
-	// would admit a live subagent on the first query against a stale index,
-	// and a fork continuation folded in mid-query would not supersede the
-	// original as a past child's anchor.
-	lineage := func() *hubcore.RootIndex {
-		if cfg.Past == nil {
-			return hubcore.NewRootIndex(nil)
-		}
-		return cfg.Past.RootIndex()
-	}
 	// A live session's meta sits in the past index too, so a prompt or
 	// working-directory match there lists it here, live. Resolve every live
 	// session's own past-index match in one lookup, ahead of the bounded Past
@@ -97,33 +88,39 @@ func hubSearch(ctx context.Context, cfg hubcore.WebConfig, params appwire.Search
 	var live []appwire.SearchResult
 	isLive := map[string]bool{}
 	liveResultByID := map[string]appwire.SearchResult{}
-	if cfg.Roster != nil {
-		// A subagent is not a navigation row: the roots-only tree gives one no
-		// top-level row and lets an orphan (its parent not live) vanish (#3082).
-		// The Live group mirrors the Board's Live section, so it omits subagents
-		// too, the same way it omits an archived session. Without this, a
-		// subagent's raw turn-ended "awaiting" state (its normal resting state,
-		// with no real ask_pending) reached the palette as a needs-you dot it
-		// does not need (#2574). A subagent is one its meta marks, or one a live
-		// entry reports as its running child — the same `isSubagent` rule the
-		// tree builds rows by.
-		for _, le := range entries {
-			if le.SessionID == "" {
-				continue
-			}
-			isLive[le.SessionID] = true
-			result := liveSearchResult(cfg, le, decisions, now)
-			live = append(live, result)
-			liveResultByID[le.SessionID] = result
-			if q != "" && !strings.Contains(strings.ToLower(le.SessionID), q) && !strings.Contains(strings.ToLower(result.Title), q) && !pastMatched[le.SessionID] {
-				continue
-			}
-			if lineage().IsSubagent(le.SessionID) || running[le.SessionID] {
-				continue
-			}
-			if searchScopeAdmits(scope, result.Archived, true) {
-				resp.Live = append(resp.Live, result)
-			}
+	for _, le := range entries {
+		if le.SessionID == "" {
+			continue
+		}
+		isLive[le.SessionID] = true
+		result := liveSearchResult(cfg, le, decisions, now)
+		live = append(live, result)
+		liveResultByID[le.SessionID] = result
+	}
+	// Read lineage after the live metadata probes, which can fold an
+	// unindexed subagent or fork continuation into the past index.
+	var roots *hubcore.RootIndex
+	if cfg.Past == nil {
+		roots = hubcore.NewRootIndex(nil)
+	} else {
+		roots = cfg.Past.RootIndex()
+	}
+	isChild := func(id string) bool { return roots.IsSubagent(id) || running[id] }
+	admitSessionKind := func(id string) bool {
+		return kind != appwire.SearchSessionKindRoot || (roots.TopLevel(id) && !running[id])
+	}
+	for _, result := range live {
+		id := result.ID
+		if q != "" && !strings.Contains(strings.ToLower(id), q) && !strings.Contains(strings.ToLower(result.Title), q) && !pastMatched[id] {
+			continue
+		}
+		// With no explicit scope, Live still omits subagents; Past and
+		// indexed message results keep their historical coverage.
+		if !admitSessionKind(id) || (kind == "" && isChild(id)) {
+			continue
+		}
+		if searchScopeAdmits(scope, result.Archived, true) {
+			resp.Live = append(resp.Live, result)
 		}
 	}
 	roster := searchRoster{isLive: isLive, liveResultByID: liveResultByID, running: running, parentOf: rosterParents}
@@ -135,32 +132,32 @@ func hubSearch(ctx context.Context, cfg hubcore.WebConfig, params appwire.Search
 	// own prompt match is answered separately above, so it never depended on this
 	// fetch's width.
 	if cfg.Past != nil {
-		// Read after the Live group's probes, so metas folded into the
-		// index mid-query shape these annotations too.
-		roots := cfg.Past.RootIndex()
 		pastMatches := cfg.Past.SearchAdmitted(q, searchPastLimit, func(e hubcore.PastEntry) bool {
-			return !isLive[e.Meta.ID] && searchScopeAdmits(scope, pastArchived(e, decisions, now), false)
+			return admitSessionKind(e.Meta.ID) && !isLive[e.Meta.ID] && searchScopeAdmits(scope, pastArchived(e, decisions, now), false)
 		})
 		for _, e := range pastMatches {
-			result := pastSearchResult(e, decisions, now)
-			// A matching subagent names the top-level session it groups
-			// under, so clients nest it instead of filing it as a primary
-			// result. Unresolvable ancestry keeps today's flat row: the
-			// match is never lost to the grouping.
-			if roots.IsSubagent(e.Meta.ID) {
-				if tl, ok := searchTopLevelFor(cfg, roots, roster, e.Meta.ID, decisions, now); ok {
-					result.TopLevel = tl
-				}
-			}
-			resp.Past = append(resp.Past, result)
+			resp.Past = append(resp.Past, pastSearchResult(e, decisions, now))
 		}
 	}
-	resp.InSessions, err = searchInSessions(ctx, cfg, params.Query, scope, live, decisions, now)
+	resp.InSessions, err = searchInSessions(ctx, cfg, params.Query, scope, live, decisions, now, admitSessionKind)
 	if err != nil {
 		// Same reasoning as the archive store above: a flaky message index
 		// costs the In sessions group, not the whole query.
 		log.Info(fmt.Sprintf("search: message index: %v", err))
 		resp.InSessions = nil
+	}
+	groups := [][]appwire.SearchResult{resp.Past}
+	if kind == appwire.SearchSessionKindAll {
+		groups = append(groups, resp.Live, resp.InSessions)
+	}
+	for _, group := range groups {
+		for i := range group {
+			result := &group[i]
+			if isChild(result.ID) {
+				result.IsSubagent = true
+				result.TopLevel, _ = searchTopLevelFor(cfg, roots, roster, result.ID, decisions, now)
+			}
+		}
 	}
 	return resp, nil
 }
@@ -317,17 +314,18 @@ type searchRoster struct {
 // the Live group already built, ended from the past index otherwise — so a
 // client renders the anchor exactly as that session's row.
 func searchTopLevelFor(cfg hubcore.WebConfig, roots *hubcore.RootIndex, roster searchRoster, id string, decisions map[hubcore.ArchiveKey]bool, now time.Time) (*appwire.SearchTopLevel, bool) {
-	// The Past fetch that calls here has already run, so an absent index is
-	// not a state the walk's steps need to handle.
-	if cfg.Past == nil {
-		return nil, false
-	}
 	// Lookup, not Find: the walk is asked about ids it will never resolve —
 	// an orphan's missing parent, on every debounced query — and Find's
 	// cache-miss path disk-probes, while Lookup is a pure map read of what
 	// the index already folded in.
+	lookup := func(id string) (hubcore.PastEntry, bool) {
+		if cfg.Past == nil {
+			return hubcore.PastEntry{}, false
+		}
+		return cfg.Past.Lookup(id)
+	}
 	parentOf := func(aid string) string {
-		if pe, ok := cfg.Past.Lookup(aid); ok && pe.Meta.IsSubagent && pe.Meta.ParentSessionID != "" {
+		if pe, ok := lookup(aid); ok && pe.Meta.IsSubagent && pe.Meta.ParentSessionID != "" {
 			return pe.Meta.ParentSessionID
 		}
 		return roster.parentOf[aid]
@@ -339,7 +337,7 @@ func searchTopLevelFor(cfg hubcore.WebConfig, roots *hubcore.RootIndex, roster s
 		return roots.IsSubagent(aid) || roster.running[aid]
 	}
 	known := func(aid string) bool {
-		if _, ok := cfg.Past.Lookup(aid); ok {
+		if _, ok := lookup(aid); ok {
 			return true
 		}
 		return roster.isLive[aid]
@@ -350,7 +348,7 @@ func searchTopLevelFor(cfg hubcore.WebConfig, roots *hubcore.RootIndex, roster s
 	}
 	result, ok := roster.liveResultByID[walk.Top]
 	if !ok {
-		pe, indexed := cfg.Past.Lookup(walk.Top)
+		pe, indexed := lookup(walk.Top)
 		if !indexed {
 			return nil, false
 		}
@@ -379,7 +377,7 @@ func topLevelFromResult(result appwire.SearchResult) *appwire.SearchTopLevel {
 // match query and scope admits, live ones first in the Live order, then ended
 // ones newest first, at most searchInSessionsLimit, each with its newest hits
 // and their snippets. Without a message index there is no group.
-func searchInSessions(ctx context.Context, cfg hubcore.WebConfig, query, scope string, live []appwire.SearchResult, decisions map[hubcore.ArchiveKey]bool, now time.Time) ([]appwire.SearchResult, error) {
+func searchInSessions(ctx context.Context, cfg hubcore.WebConfig, query, scope string, live []appwire.SearchResult, decisions map[hubcore.ArchiveKey]bool, now time.Time, admitSessionKind func(string) bool) ([]appwire.SearchResult, error) {
 	if cfg.MessageSearch == nil {
 		return nil, nil
 	}
@@ -390,7 +388,7 @@ func searchInSessions(ctx context.Context, cfg hubcore.WebConfig, query, scope s
 	var chosen []appwire.SearchResult
 	seen := map[string]bool{}
 	take := func(result appwire.SearchResult, isLive bool) {
-		if searchScopeAdmits(scope, result.Archived, isLive) {
+		if admitSessionKind(result.ID) && searchScopeAdmits(scope, result.Archived, isLive) {
 			result.HitCount = matches[result.ID].Count
 			chosen = append(chosen, result)
 		}

@@ -101,7 +101,9 @@ extension BoardRow {
         switch state {
         case .working:
             return reason?.words(spoken: spoken)
-        case .failed, .question, .approval, .awaitingAnswer, .warning, .restartNeeded:
+        case .question, .awaitingAnswer:
+            return state.word?.fontWeight(.semibold).foregroundStyle(Signal.needsYou.ink)
+        case .failed, .approval, .warning, .restartNeeded:
             guard let word = state.word, let signal = state.signal else { return needsYouReason }
             return Text(
                 "\(word.fontWeight(.semibold).foregroundStyle(signal.ink))  \(needsYouReason)",
@@ -134,7 +136,9 @@ extension BoardRow {
         case .working:
             parts.append(Text("Working", comment: "Spoken state of a session whose agent is working."))
             if let line = reason?.words(spoken: true) { parts.append(line) }
-        case .failed, .question, .approval, .awaitingAnswer, .warning, .restartNeeded:
+        case .question, .awaitingAnswer:
+            if let word = state.word { parts.append(word) }
+        case .failed, .approval, .warning, .restartNeeded:
             if let word = state.word { parts.append(word) }
             parts.append(needsYouReason)
         case .idle, .shutDown:

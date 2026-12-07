@@ -4,13 +4,15 @@ import SwiftUI
 
 struct LaunchAttachmentRow: View {
     let launch: LaunchStore
+    @Binding var selection: TextSelection?
+    let insert: (String) -> Void
     @State private var error: String?
 
     var body: some View {
         HStack {
             AddMenu(count: launch.stagedAttachments.count, acceptsFiles: launch.acceptsFiles,
                     preparing: launch.preparingAttachments, stage: stage,
-                    pasteText: { launch.setPrompt(launch.prompt + $0) })
+                    pasteText: insert, insert: insert)
             Text("Attach to first message")
                 .foregroundStyle(Theme.inkSecondary)
             Spacer()
@@ -22,8 +24,7 @@ struct LaunchAttachmentRow: View {
                 Text(verbatim: item.name ?? item.markerText).lineLimit(1)
                 Spacer()
                 Button(role: .destructive) {
-                    launch.setStagedAttachments(launch.stagedAttachments.filter { $0.marker != item.marker })
-                    launch.setPrompt(launch.prompt.replacingOccurrences(of: item.markerText, with: ""))
+                    launch.removeAttachment(marker: item.marker)
                 } label: { Label("Remove attachment", systemImage: "xmark.circle") }
                     .labelStyle(.iconOnly)
             }
@@ -35,7 +36,8 @@ struct LaunchAttachmentRow: View {
     private func stage(_ sources: [AttachmentSource]) {
         error = nil
         let reads = sources.map { source in
-            (source, launch.prepareAttachment {
+            (source, launch.prepareAttachment(insertingAt: { text in launchPromptRange(selection, in: text) },
+                                               didStage: moveCaret) {
                 let item = try await source.prepared()
                 return ComposerAttachment(marker: 0, kind: item.kind, mediaType: item.mediaType, data: item.data, name: item.name)
             })
@@ -53,5 +55,14 @@ struct LaunchAttachmentRow: View {
                 }
             }
         }
+    }
+
+    private func moveCaret(after item: ComposerAttachment) {
+        let prompt = launch.prompt
+        guard let anchor = launch.promptAttachmentAnchors.first(where: { $0.marker == item.marker }),
+              let range = anchor.range(in: prompt, attachment: item) else { return }
+        let end = range.upperBound
+        let caret = end != prompt.endIndex && prompt[end].isWhitespace ? prompt.index(after: end) : end
+        selection = TextSelection(insertionPoint: caret)
     }
 }

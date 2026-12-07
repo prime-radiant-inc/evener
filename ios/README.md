@@ -22,12 +22,17 @@ Open the recorded question in the transcript to reread its prompt and choices.
 **Settings → Appearance** controls the Board, conversations, session details,
 hub settings and editors on this iPhone. Choose System, Light or Dark. Text
 size follows iPhone Dynamic Type by default. Adjust it for Evener, or size
-code separately for commands, files, diffs and logs. Compact and Comfortable
-spacing change how much room reading and browsing use. These appearance choices
-stay on the phone across launches and hub changes. **Settings → Transcript
-verbosity** edits the hub's mobile and desktop defaults, including custom
-reasoning, tool and diagnostic visibility. Choose a phone override to use a
-different view here. Chat keeps user and assistant messages and authored
+code separately for commands, files, diffs and logs. Smallest and Very small
+are available for both, with Smallest text also sizing native controls.
+Accessibility text sizes remain the minimum. Compact and Comfortable spacing
+change how much room reading and browsing use. These appearance choices stay
+on the phone across launches and hub changes. **Settings → Transcript
+verbosity** changes this iPhone’s override immediately and edits the hub's
+mobile and desktop defaults, including custom reasoning, tool and diagnostic
+visibility. **New session** opens the launcher directly. **Sessions** opens
+the Board or switches to recent and needs-you conversations. The nearby arrows return to the previous worked
+session or continue to the next unseen session when available. Settings and
+Session details use Close to dismiss the sheet. Chat keeps user and assistant messages and authored
 steering visible. Chat hides timing, token count and cost rows while keeping
 those preferences for other presets. In Chat, the conversation dock shows the
 latest turn's failure details and offers Retry when eligible, alongside the
@@ -37,6 +42,7 @@ shared bindings and the hardware keyboard's Return behavior on this phone.
 With the default bindings, press **⌘K** to switch sessions, browse the current
 workspace's files or open a command. **⌘F** searches the active transcript.
 When Return sends the draft, **Shift-Return** inserts a line break at the caret.
+In New session, **Return** inserts a line break and **⌘Return** starts the session when Start is enabled.
 **Settings → Session alerts** controls failure alerts, questions and approvals,
 haptics, and whether alerts wait while you read a document or edit a message.
 
@@ -176,6 +182,30 @@ draft. For a full block, choose **Quote in reply** directly from the message men
 Notes, link changes and compaction requests have native evidence views showing
 the recorded text, additional arguments and diagnostics.
 
+Expanded tool steps show changed lines for edits, submitted source for writes,
+and recorded diagnostics for failures. Tap the tool title for its complete
+recorded evidence. A linked file path opens the current working file.
+
+In New Session or a conversation, choose a catalog skill or command to
+insert it as an inline pill. Its slash reference stays in the draft text and
+travels with the structured selection when sent. Backspace removes the pill
+in one step. Staging an attachment inserts a matching pill at the caret.
+Deleting its marker leaves the attachment staged, while removing its tile
+removes its marked reference. File mentions retain their editable text. The
+completion list scrolls vertically. Choosing a built-in session action such as
+`/goal` inserts its invocation so you can edit the argument before sending.
+
+Three or more consecutive tool calls in a settled run share a summary.
+Show and Hide expand the summary in place. Tool titles, targets and previews
+start at the conversation margin. Failed calls stay visible when the run is
+collapsed. Full verbosity opens the run and shows short previews inline.
+
+A recorded job list preserves the order and status returned by the tool.
+Tap a shell job to read its log or an agent to read its transcript. Watch
+previews show the recorded condition and note. When a watch matches output,
+the transcript shows the actual text that fired it, with surrounding log output
+when supplied. Open the watch for its rule or the source job for its log.
+
 Tap a task to read its dependencies, prompt and progress notes, or a watch
 to see its recipient, schedule and recent deliveries. A live delegate opens
 its own conversation and draft. About includes token usage, estimated cost
@@ -307,7 +337,7 @@ ios/scripts/capture-screen.sh --out ios/build/screenshots/overview.png -- -demo 
 | Argument | What it does |
 |---|---|
 | `-demo [scenario]` | Runs on the demo hub. The scenario is `standard` (the default), `busy`, `idle` or `empty`. |
-| `-session <which>` | Opens a session's conversation. `<which>` is a session ref, or one of the demo's named sessions: `working` (a goal, tasks, two delegates, a running job), `question`, `approval`, `failed`, `long` (a transcript that holds everything a transcript can). |
+| `-session <which>` | Opens a session's conversation. `<which>` is a session ref, or one of the demo's named sessions: `working` (a goal, tasks, two delegates, a running job), `question`, `approval`, `failed`, `long` (a transcript that holds everything a transcript can), or `ended` (a stopped top-level session). |
 | `-sheet <name>` | Presents `new-session`, `overview`, `settings` or `add-hub`. `overview` is of the session `-session` names, else the demo's `working` one. |
 | `-push <what>` | Pushes inside the open conversation its first `delegate` transcript, its first `job` log, or the `evidence` of its first tool call. `evidence:<tool>` picks the first call of that tool (`evidence:shell`, `evidence:apply_patch`), and `evidence:failed` the first call that failed or exited non-zero. Without `-session` the demo's `working` session is opened. |
 | `-alert` | Retries the demo's failed session. A few seconds later it asks for an approval, which raises the alert banner unless that session is the one on screen. |
@@ -359,7 +389,8 @@ carries an identifier: a dotted path, area first, in lower camel case.
 | `board.row.<ref>` | A session's row; `first("board.row.", in:)` finds one in a section |
 | `board.jump.needsYou`, `.working`, `.recent`, `.projects`, `board.jump.menu` | Section shortcuts, grouped into a menu when space is tight |
 | `board.section.projects`, `board.section.pin.<id>`, `board.project.<key>` | Projects, a pinned section, and a project's row |
-| `board.card.<ref>`, `board.card.option`, `.send`, `.somethingElse`, `.allow`, `.deny`, `.retry` | A Needs-you card and its buttons; `board.deck.empty` is the line when there are none |
+| `board.projectLaunch.<key>`, `board.project.archive`, `board.archive.bucket`, `board.archive.row.<ref>`, `board.archive.more` | Project launch and inline archive controls |
+| `board.card.<ref>`, `board.card.questionSummary`, `.allow`, `.deny`, `.retry` | A Needs-you card and its buttons; `board.deck.empty` is the line when there are none |
 | `board.rowAction.archive`, `board.rowAction.markRead` | A row's swipe and context-menu actions |
 | `board.search.results`, `board.search.row.<ref>`, `board.search.note` | Search results |
 | `board.invitation`, `board.invitation.newSession`, `board.note` | An empty hub's invitation; the line when the first read cannot land |
@@ -368,14 +399,16 @@ carries an identifier: a dotted path, area first, in lower camel case.
 | `transcript.menu.quote` | Appends a quoted passage to the conversation draft |
 | `transcript.row.user`, `.assistant`, `.thought`, `.notice`, `.note`, `.warning`, `.failure`, `.time` | A row of the transcript by kind; a reply is one `.assistant` element for each paragraph, list item or block |
 | `transcript.step`, `transcript.fold`, `transcript.opened` | A tool call's line; the line a long run folds to; the text a thought or a notice opens to |
+| `transcript.step.file.<name>`, `transcript.toolChanges`, `transcript.writeSource` | The current working file link, changed lines and submitted source in expanded tool steps |
 | `transcript.card`, `transcript.image`, `transcript.seen`, `transcript.retry` | A delegate's, job's or watch's card; an image; the seen divider; Retry on a failure cap, in the dock in Chat |
 | `transcript.agentReport`, `transcript.agent.<target>`, `transcript.listAgent.<target>`, `evidence.agent.<target>` | A delegate’s full report, its tool step, and individual child transcripts in a recorded list or its details |
 | `transcript.pending`, `transcript.moreQueued` | A message waiting to reach the agent; the count of queued ones not shown |
 | `transcript.jumpToLatest`, `transcript.newBelow` | The control that leads back to the live end, and the same control once something arrived there |
 | `transcript.loading`, `transcript.unavailable` | What stands in for a transcript that is slow to load, or cannot be |
 | `imageViewer`, `imageViewer.done` | An image opened to the full screen |
-| `conversation.overview`, `conversation.find`, `conversation.actions`, `conversation.archive`, `conversation.newSession`, `conversation.manage` | Conversation tools and session actions |
-| `conversation.verbosity.done` | Closes the conversation’s transcript verbosity sheet |
+| `conversation.overview`, `conversation.find`, `conversation.actions`, `conversation.archive`, `conversation.manage` | Conversation tools and session actions |
+| `conversation.agentIdentity`, `conversation.identity.name`, `conversation.identity.parent`, `conversation.identity.close` | Child transcript title and its identity sheet |
+| `conversation.switchSession`, `conversation.newSession`, `conversation.previousWorked`, `conversation.nextUnseen` | Session switcher, launch entry, and direct shortcuts |
 | `board.rowAction.manage`, `session.settings.<command>`, `manage.close` | Shared session settings and commands |
 | `conversation.recent.<ref>`, `conversation.needsYou.<ref>` | Shortcuts to a previously opened session or a waiting decision |
 | `conversation.empty`, `conversation.landing.reply`, `.review`, `.resume`, `.newSession` | The unselected conversation column and its suggested action |
@@ -395,7 +428,7 @@ carries an identifier: a dotted path, area first, in lower camel case.
 | `overview.note`, `overview.note.count`, `overview.agentNote`, `overview.link`, `overview.link.remove` | Overview notes and links |
 | `overview.about.goal`, `.context`, `.directory`, `.host`, `.branch`, `.model`, `.effort` | Overview's About facts |
 | `overview.copy` | Copy in the long-press menu of a fact or the agent's note |
-| `conversation.files`, `files.folder.<name>`, `files.file.<name>`, `files.result.<path>`, `files.showHidden`, `files.more` | Workspace folders, recursive search and hidden files |
+| `overview.directory.files`, `files.folder.<name>`, `files.file.<name>`, `files.result.<path>`, `files.showHidden`, `files.more` | The inspected workspace, folders, recursive search and hidden files |
 | `file.contents`, `file.save`, `file.share`, `file.closeBeside` | Current contents, full-file exports and closing the companion reader |
 | `settings.launchField.browse`, `hostPath.parent`, `hostPath.entry.<name>`, `hostPath.useFolder` | Choosing a configuration path on its host |
 | `sheet.newSession.cancel`, `newSession.keepDraft`, `.deleteDraft`, `newSession.prompt`, `.host`, `.project`, `.model`, `.access`, `.start`, `.problem`, `.storageProblem`, `.starting` | New session |
@@ -404,8 +437,7 @@ carries an identifier: a dotted path, area first, in lower camel case.
 | `sheet.settings.done`, `settings.openAtUnread`, `settings.alertHaptics`, `settings.hubs`, `settings.leaveDemo` | Settings |
 | `settings.hub`, `settings.hub.reach`, `settings.hub.address`, `settings.hub.version`, `settings.appVersion` | Settings: the hub in use, and this app's version |
 | `settings.acknowledgements`, `settings.acknowledgements.list`, `settings.acknowledgement.<name>`, `settings.license`, `settings.license.end` | Settings: the third-party code and its licenses |
-| `evidence`, `evidence.kind`, `evidence.header`, `evidence.subject`, `evidence.facts`, `evidence.state`, `evidence.error`, `evidence.note` | A tool call's evidence: the page, its heading, what it acted on, its facts, its state word when it failed or runs, a returned error, a line saying what there is not |
-| `evidence.commandDisclosure` | Expand or collapse the full shell command above its recorded output |
+| `evidence`, `evidence.header`, `evidence.subject`, `evidence.intent`, `evidence.facts`, `evidence.state`, `evidence.error`, `evidence.note` | A tool call’s evidence page, input, agent intent, outcome and other recorded details |
 | `evidence.files`, `evidence.jump.file.<index>` | A multi-file patch's changed files and their diff destinations |
 | `evidence.diff`, `evidence.diff.file.<index>`, `evidence.output`, `evidence.code`, `evidence.parameters`, `evidence.page`, `evidence.arguments`, `evidence.image`, `evidence.openPage` | The edit diff, each file in a patch, tool output and evidence actions |
 | `evidence.copy`, `evidence.copyItem`, `evidence.share`, `evidence.missing` | The Copy menu and its items; Share; the line shown when the call is gone |

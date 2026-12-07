@@ -56,15 +56,18 @@ public enum ConversationPush: Hashable, Sendable {
 /// Categories and the items they open share the inspector's navigation stack.
 public enum InspectorPage: Hashable, Sendable {
     case task(ref: String, id: Int)
-    case overview(ref: String, section: OverviewSection?)
+    case watch(ref: String, id: String, recorded: WatchToolResult? = nil)
+    case overview(ref: String, section: OverviewSection?, taskID: Int? = nil)
     case conversation(ConversationPush)
 
     /// The resumed conversation has its own job IDs, transcript rows, and working files.
     fileprivate func followingResume(from source: String, to destination: String) -> Self? {
         switch self {
         case .task(let ref, _) where ref == source: nil
+        case .watch(let ref, _, _) where ref == source: nil
         case let .conversation(.session(ref)): .conversation(.session(ref: ref == source ? destination : ref))
-        case let .overview(ref, section): .overview(ref: ref == source ? destination : ref, section: section)
+        case let .overview(ref, section, taskID):
+            .overview(ref: ref == source ? destination : ref, section: section, taskID: ref == source ? nil : taskID)
         case let .conversation(.delegate(ref)): .conversation(.delegate(ref: ref == source ? destination : ref))
         case let .conversation(.jobLog(ref, _)) where ref == source: nil
         case let .conversation(.evidence(ref, _)) where ref == source: nil

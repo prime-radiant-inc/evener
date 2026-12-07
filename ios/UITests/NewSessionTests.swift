@@ -11,10 +11,13 @@ final class NewSessionTests: EvenerUITestCase {
     func testSelectedSkillAndFileMentionReachTheFirstTurn() {
         launch("-demo", "-sheet", "new-session")
         waitFor("newSession.project")
+        waitFor(app.keyboards.firstMatch)
         type("/test", into: "newSession.prompt")
         tap("completion.skill.test-plan")
-        waitFor("completion.selected.test-plan")
-        type("@README", into: "newSession.prompt")
+        let prompt = waitFor("newSession.prompt")
+        waitUntil("the skill stays inline at the insertion point") { (prompt.value as? String)?.contains("/test-plan") == true }
+        prompt.typeText("@README")
+        waitUntil("typing continues after the inline skill") { prompt.value as? String == "/test-plan @README" }
         tap("completion.file.README.md")
         tap("newSession.start")
         waitFor("dock.field")
@@ -96,6 +99,24 @@ final class NewSessionTests: EvenerUITestCase {
         // At the larger text sizes the new session's row starts below the fold.
         scrollUntilVisible(rows.firstMatch)
         XCTAssertEqual(rows.count, 1)
+    }
+
+    func testCommandReturnStartsTheFocusedPromptWhileReturnAddsALine() {
+        launch("-demo", "-sheet", "new-session")
+        waitFor("newSession.project")
+        waitFor(app.keyboards.firstMatch)
+        let editor = waitFor("newSession.prompt")
+        editor.typeText("Review the harbor")
+        editor.typeText("\n")
+        editor.typeText("Check its changelog")
+        waitUntil("plain Return adds a line break to the prompt") {
+            editor.value as? String == "Review the harbor\nCheck its changelog"
+        }
+        waitUntil(waitFor("newSession.start"), is: "isEnabled == true")
+        // XCTest synthesizes the hardware Return key from a line feed.
+        editor.typeKey("\n", modifierFlags: .command)
+        waitUntilGone(editor)
+        waitFor("dock.field")
     }
 
     func testTheDraftSurvivesClosingTheSheetUntilDeleted() {

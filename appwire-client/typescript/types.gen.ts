@@ -95,6 +95,11 @@ export interface ArchivedListParams {
   cursor?: string;
   limit?: number;
   /**
+   * SortKey is "lastActivity" for most recent activity first, or omitted
+   * for most recent creation first. Continue with the same sort key.
+   */
+  sortKey?: string;
+  /**
    * Revision is the revision of the list the caller holds (a response's
    * Revision). When it is still the list's, the response says Unchanged and
    * carries no rows. An older hub ignores it and answers the page.
@@ -107,6 +112,10 @@ export interface ArchivedListResponse {
   nextCursor?: string;
   total: number;
   catalog?: string;
+  /**
+   * SortKey confirms the non-default order the hub applied.
+   */
+  sortKey?: string;
   /**
    * Revision fingerprints the whole list read, the same on every page of it;
    * it changes when any row a page could show changes. An older hub sends
@@ -4085,6 +4094,10 @@ export interface SearchParams {
    * whether it was applied.
    */
   scope?: string;
+  /**
+   * SessionKind selects root sessions or includes subagents in all search groups.
+   */
+  sessionKind?: string;
 }
 
 export interface SearchResponse {
@@ -4101,6 +4114,10 @@ export interface SearchResponse {
    * client knows it offers no Archived scope and no message hits.
    */
   scope?: string;
+  /**
+   * SessionKind echoes the explicit lineage scope applied before limiting results.
+   */
+  sessionKind?: string;
 }
 
 export interface SearchResult {
@@ -4133,6 +4150,10 @@ export interface SearchResult {
    */
   archived?: boolean;
   /**
+   * IsSubagent identifies a child even when its top-level ancestor cannot be resolved.
+   */
+  isSubagent?: boolean;
+  /**
    * Hits are the session's newest messages that match the search, newest
    * first, and HitCount how many match in all. Only an InSessions result
    * carries them (S14).
@@ -4143,9 +4164,7 @@ export interface SearchResult {
    * TopLevel names the top-level session this hit groups under when the
    * hit is a subagent session: its first non-subagent ancestor, then
    * through fork supersessions to the row the navigation tree would show.
-   * Present only on a Past result whose session is a subagent and whose
-   * ancestry resolves; absent from an older hub and from every Live
-   * result, and ignored by clients that do not group.
+   * Present when a child’s ancestry resolves in a scoped search or in the Past group.
    */
   topLevel?: SearchTopLevel;
 }

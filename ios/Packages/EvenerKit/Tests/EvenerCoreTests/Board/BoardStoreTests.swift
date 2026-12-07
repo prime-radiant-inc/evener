@@ -148,6 +148,24 @@ extension SentFrame {
 @MainActor
 @Suite(.timeLimit(.minutes(1)))
 struct BoardStoreTests {
+    @Test func conversationArchiveRequiresAnUnarchivedStoppedRoot() async throws {
+        let (_, hub) = try await AppHarness.exploring()
+        let board = hub.board
+        let running = DemoHub.ref(of: .working)
+        let idle = DemoHub.ref(of: .long)
+        let stopped = DemoHub.ref(of: .ended)
+
+        #expect(await board.stoppedSessionToArchive(running) == nil)
+        #expect(await board.stoppedSessionToArchive(idle) == nil)
+        let candidate = await board.stoppedSessionToArchive(stopped)
+        let row = try #require(candidate)
+        #expect(row.ref == stopped)
+        let showing = board.observe()
+        defer { showing.end() }
+        #expect(await board.archive(row) == .confirmed)
+        #expect(await board.stoppedSessionToArchive(stopped) == nil)
+    }
+
     let liveKey = NavigationResourceKey.section(.live, offset: 0, limit: 50)
     let needsYouKey = NavigationResourceKey.section(.needsYou, offset: 0, limit: 50)
 

@@ -156,6 +156,9 @@ public struct MutationIntent: Hashable, Sendable {
     /// The composer's text as typed, markers intact, for a refused message to
     /// go back into the composer.
     public var composerText: String?
+    /// Offsets in the original composer text, before attachment expansion.
+    public var composerMentions: [InputMention]?
+    public var composerAttachmentAnchors: [ComposerAttachmentAnchor]?
 
     public init(
         targetRef: String,
@@ -164,7 +167,9 @@ public struct MutationIntent: Hashable, Sendable {
         payload: MutationPayload,
         attachments: [MutationAttachmentRef] = [],
         displayInput: [InputItem]? = nil,
-        composerText: String? = nil
+        composerText: String? = nil,
+        composerMentions: [InputMention]? = nil,
+        composerAttachmentAnchors: [ComposerAttachmentAnchor]? = nil
     ) {
         self.targetRef = targetRef
         self.threadId = threadId
@@ -173,6 +178,8 @@ public struct MutationIntent: Hashable, Sendable {
         self.attachments = attachments
         self.displayInput = displayInput
         self.composerText = composerText
+        self.composerMentions = composerMentions
+        self.composerAttachmentAnchors = composerAttachmentAnchors
     }
 }
 
@@ -214,6 +221,8 @@ public struct MutationRecord: Codable, Hashable, Sendable, Identifiable {
     public var attachments: [MutationAttachmentRef]
     public var displayInput: [InputItem]?
     public var composerText: String?
+    public var composerMentions: [InputMention]?
+    public var composerAttachmentAnchors: [ComposerAttachmentAnchor]?
     /// Gap-free per target, in enqueue order.
     public var intentSequence: Int
     public var createdAt: Date
@@ -276,6 +285,8 @@ public struct MutationRecord: Codable, Hashable, Sendable, Identifiable {
         attachments = intent.attachments
         displayInput = intent.displayInput
         composerText = intent.composerText
+        composerMentions = intent.composerMentions
+        composerAttachmentAnchors = intent.composerAttachmentAnchors
         self.intentSequence = intentSequence
         self.createdAt = createdAt
         self.state = state

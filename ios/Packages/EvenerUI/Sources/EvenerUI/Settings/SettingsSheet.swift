@@ -63,16 +63,8 @@ struct SettingsSheet: View {
             .navigationTitle(Text("Settings", comment: "Title of the Settings sheet."))
             .toolbarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .confirmationAction) {
-                    Button {
-                        app.router.dismissSheet()
-                    } label: {
-                        Label {
-                            Text("Done", comment: "Button that closes a sheet.")
-                        } icon: {
-                            Image(systemName: "checkmark")
-                        }
-                    }
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("Close", systemImage: "xmark") { app.router.dismissSheet() }
                     .accessibilityIdentifier("sheet.settings.done")
                     .cancelShortcut(.closeSettings, in: app.hub?.keyboardShortcuts)
                 }

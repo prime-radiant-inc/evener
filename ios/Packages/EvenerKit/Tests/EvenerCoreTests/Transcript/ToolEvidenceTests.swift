@@ -130,11 +130,26 @@ import Testing
         }
         #expect(questions.first?.header == "Deploy")
         #expect(questions.first?.options.isEmpty == false)
-        guard case .watch(let operation, _) = try evidence("call_watch_list") else {
+        guard case .watch(let operation, let state) = try evidence("call_watch_list") else {
             Issue.record("not a watch")
             return
         }
         #expect(operation == "list")
+        let list = try #require(WatchToolResult(operation: operation, state: state))
+        #expect(list.rows.map(\.id) == ["watch_fixture_1", "watch_fixture_2"])
+        #expect(list.rows.map(\.source) == ["self", "self"])
+        #expect(list.rows.map(\.state) == [.watching, .watching])
+        for (callID, expected) in [("call_watch_timer", WatchToolResult.Row.State.watching),
+                                   ("call_watch_inspect", .watching), ("call_watch_clear", .cleared)] {
+            guard case .watch(let operation, let state) = try evidence(callID) else {
+                Issue.record("Missing watch result for \(callID)")
+                continue
+            }
+            let row = try #require(WatchToolResult(operation: operation, state: state)?.rows.first)
+            #expect(row.id == "watch_fixture_1")
+            #expect(row.state == expected)
+            if operation == "create" { #expect(row.delay == 300) }
+        }
     }
 
     @Test func mcpAndUnknownToolsShowTheirRawArgumentsAndOutput() throws {

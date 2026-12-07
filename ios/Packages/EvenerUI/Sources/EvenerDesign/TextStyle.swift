@@ -117,8 +117,19 @@ public struct TextStyle: Sendable {
 
 extension View {
     /// Sets the text in this view in one of the app's named styles.
-    @ViewBuilder public func textStyle(_ style: TextStyle) -> some View {
-        let styled = font(style.font).lineHeight(style.lineHeight)
+    public func textStyle(_ style: TextStyle) -> some View {
+        modifier(ReadingTextStyle(style: style))
+    }
+}
+
+private struct ReadingTextStyle: ViewModifier {
+    let style: TextStyle
+    @Environment(\.readingTextScale) private var textScale
+    @Environment(\.readingCodeScale) private var codeScale
+
+    @ViewBuilder func body(content: Content) -> some View {
+        let scale = style.usesCodeSize ? codeScale : textScale
+        let styled = content.font(style.font.scaled(by: scale)).lineHeight(style.lineHeight)
         if style.usesCodeSize { styled.readingCodeSize() } else { styled }
     }
 }

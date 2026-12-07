@@ -10,7 +10,7 @@ import Foundation
 
 /// A settled run of more calls than this folds to one line that opens in
 /// place. Shorter runs show every call: a line each costs less than the fold.
-public let runFoldLimit = 4
+public let runFoldLimit = 2
 
 /// One block of the transcript.
 public struct TranscriptBlock: Identifiable, Equatable, Sendable {
@@ -179,6 +179,7 @@ extension TranscriptBlock {
                 }
             case .run(let run):
                 let folds = row.id != liveRunID && run.steps.count > runFoldLimit
+                    && run.steps.contains(where: { !$0.isFailedStep })
                 var showsSteps = true
                 if folds {
                     let id = "fold:\(run.key)"
@@ -356,7 +357,11 @@ extension TranscriptRow {
                 fields += activity.summary?.searchTerms ?? []
                 fields += arguments.sorted(by: { $0.key < $1.key }).map { $0.value.displayText }
                 if arguments.isEmpty { fields.append(item.argumentsJSON) }
-                fields += [item.outlineMeta?.summaryTarget, item.outlineMeta?.summaryDetail, item.output, item.text]
+                let output = item.output.map { text in
+                    toolFamily(item.toolName ?? "") == .shell && text.contains("\u{1b}")
+                        ? TerminalOutput(parsing: text).plainText : text
+                }
+                fields += [item.outlineMeta?.summaryTarget, item.outlineMeta?.summaryDetail, output, item.text]
             }
             fields.append(item.error)
             var seen = Set<String>()

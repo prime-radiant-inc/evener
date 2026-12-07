@@ -12,7 +12,24 @@ struct EvidenceBody: View {
     let activity: Activity
     let evidence: ToolEvidence
     let patchFiles: [DiffFile]
+    let jobs: RecordedJobList?
+    let agents: [InlineAgent]
     @Environment(AppModel.self) private var app
+
+    var showsAssignmentRequest: Bool {
+        if case .raw = evidence { return activity.toolName == "delegate" }
+        return false
+    }
+
+    @ViewBuilder var agentRows: some View {
+        if jobs == nil, !agents.isEmpty {
+            VStack(alignment: .leading, spacing: 0) {
+                AgentTranscriptRows(agents: agents, identifier: "evidence.agent") { agent in
+                    Task { await app.router.open(agent, from: scope) }
+                }
+            }
+        }
+    }
 
     var body: some View {
         switch evidence {
@@ -21,6 +38,7 @@ struct EvidenceBody: View {
             DiffView(diff)
                 .accessibilityElement(children: .contain)
                 .accessibilityIdentifier("evidence.diff")
+            fileReceipt()
         case .patch:
             ForEach(patchFiles.indices, id: \.self) { index in
                 VStack(alignment: .leading, spacing: 8) {
@@ -31,6 +49,7 @@ struct EvidenceBody: View {
                     .accessibilityIdentifier("evidence.diff.file.\(index)")
                     .id(index)
             }
+            fileReceipt()
         case .written(let path, let content):
             openFile(path)
             if activity.state == .completed, let content {
@@ -47,11 +66,7 @@ struct EvidenceBody: View {
             } else if activity.state == .completed && activity.item.bodyOmitted != true {
                 EvidenceNote(Text("The call carried no content", comment: "Evidence: a file write whose arguments held no text."))
             }
-            if activity.item.error?.isEmpty != false, let receipt = activity.item.output, !receipt.isEmpty {
-                EvidenceSection(Text("Recorded result")) { ToolResultContent(parts: ToolPayload(activity.item).result, scope: scope) }
-                    .accessibilityElement(children: .contain)
-                    .accessibilityIdentifier("evidence.writeReceipt")
-            }
+            fileReceipt(identifier: "evidence.writeReceipt")
         case .command(let command):
             CommandEvidenceView(command: command, running: activity.state == .running)
         case .file(let path, let content, let images):
@@ -76,20 +91,65 @@ struct EvidenceBody: View {
                 QuestionEvidenceView(question: questions[index], position: index + 1)
             }
         case .watch(let operation, let state):
-            EvidenceSection(Text("Watch \(operation)", comment: "Evidence: heading over a job watch's state. The variable is the operation: create, list, inspect or clear.")) {
-                ToolValueContent(value: state)
+            EvidenceSection(Text("Watches")) {
+                if let watches = WatchToolResult(operation: operation, state: state) {
+                    WatchToolRows(result: watches, scope: scope)
+                    recordedResult(state)
+                } else {
+                    ToolValueContent(value: state)
+                }
             }
         case .raw:
+            if let job = scope.recordedJobStatus(for: activity.item), let destination = job.destination, case .log = destination {
+                Button {
+                    Task { await app.router.open(destination, from: scope) }
+                } label: {
+                    Label("Open job log", systemImage: "terminal")
+                }
+                .accessibilityIdentifier("evidence.job.\(job.id)")
+            }
             recordedCall
         case .housekeeping(let fields):
             housekeeping(fields)
         }
     }
 
+    @ViewBuilder private func fileReceipt(identifier: String = "evidence.fileReceipt") -> some View {
+        if activity.item.error?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty != false {
+            let parts = ToolPayload(activity.item).result
+            if !parts.isEmpty {
+                EvidenceSection(Text("Recorded result")) { ToolResultContent(parts: parts, scope: scope) }
+                    .accessibilityElement(children: .contain)
+                    .accessibilityIdentifier(identifier)
+            }
+        }
+    }
+
     @ViewBuilder private var recordedCall: some View {
         let payload = ToolPayload(activity.item)
         let parts = payload.resultsFollowingAgentRows(in: scope, item: activity.item)
-        if !parts.isEmpty, activity.item.error?.isEmpty != false {
+        if let input = payload.input, input != .object([:]) {
+            if showsAssignmentRequest, case .object(let fields) = input,
+               let prompt = fields["prompt"]?.stringValue, !prompt.isEmpty {
+                EvidenceMarkdown(title: Text("Assignment"), source: prompt)
+                    .accessibilityElement(children: .contain)
+                    .accessibilityIdentifier("evidence.assignment")
+                let names = agents.map(\.name)
+                let other = fields.filter { key, value in
+                    key != "prompt" && !(key == "name" && value.stringValue.map(names.contains) == true)
+                }
+                if !other.isEmpty { arguments(.object(other)) }
+            } else {
+                arguments(input)
+            }
+        }
+        if showsAssignmentRequest { agentRows }
+        if let error = activity.item.error?.trimmingCharacters(in: .whitespacesAndNewlines), !error.isEmpty {
+            EvidenceError(text: error, parts: payload.result, scope: scope)
+        } else if let jobs {
+            RecordedJobRows(list: jobs, scope: scope)
+            if let raw = activity.item.raw { recordedResult(raw) }
+        } else if !parts.isEmpty, activity.item.error?.isEmpty != false {
             EvidenceSection(payload.isError ? Text("Error") : Text("Result")) {
                 ToolResultContent(parts: parts, scope: scope)
             }
@@ -99,14 +159,24 @@ struct EvidenceBody: View {
             EvidenceNote(Text("No output"))
         }
         EvidenceImages(scope: scope, images: Self.uniqueImages((activity.item.outputImages ?? []) + activity.images.map(\.image)))
-        if let input = payload.input, input != .object([:]) {
-            EvidenceSection(Text("Arguments")) { ToolValueContent(value: input) }
-                .accessibilityElement(children: .contain)
-                .accessibilityIdentifier("evidence.arguments")
-        }
-        if !payload.metadata.isEmpty {
+        if jobs == nil, !payload.metadata.isEmpty {
             DisclosureGroup("Result details") { ToolValueContent(value: .object(payload.metadata)) }
         }
+    }
+
+    private func recordedResult(_ value: JSONValue) -> some View {
+        DisclosureGroup {
+            ToolValueContent(value: value)
+        } label: {
+            Text("Recorded result")
+                .accessibilityIdentifier("evidence.recordedResult")
+        }
+    }
+
+    private func arguments(_ input: JSONValue) -> some View {
+        EvidenceSection(Text("Arguments")) { ToolValueContent(value: input) }
+            .accessibilityElement(children: .contain)
+            .accessibilityIdentifier("evidence.arguments")
     }
 
     @ViewBuilder private func housekeeping(_ fields: HousekeepingEvidence) -> some View {
@@ -220,7 +290,7 @@ struct EvidenceSection<Content: View>: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             title
-                .textStyle(.state)
+                .font(.subheadline.weight(.semibold))
                 .foregroundStyle(Theme.inkSecondary)
                 .accessibilityAddTraits(.isHeader)
             content
@@ -265,14 +335,10 @@ private struct CommandEvidenceView: View {
     var body: some View {
         if command.output.text.isEmpty {
             if !running {
-                EvidenceNote(noOutput)
+                EvidenceNote(Text("No output"))
             }
         } else {
-            CommandOutputView(
-                TerminalOutput(parsing: command.output.text),
-                exitStatus: running ? nil : command.exitCode,
-                surface: .plain
-            )
+            CommandOutputView(TerminalOutput(parsing: command.output.text), title: "Output")
                 .accessibilityElement(children: .contain)
                 .accessibilityIdentifier("evidence.output")
         }
@@ -281,14 +347,6 @@ private struct CommandEvidenceView: View {
         }
         if command.output.stillRunning {
             EvidenceNote(Text("The command kept running as a background job", comment: "Evidence: the command outlived the call and became a background job."))
-        }
-    }
-
-    private var noOutput: Text {
-        if let code = command.exitCode {
-            Text("No output · exit \(code)", comment: "Evidence: a command printed nothing. The variable is its exit status.")
-        } else {
-            Text("No output", comment: "Evidence: a command printed nothing.")
         }
     }
 }
@@ -317,7 +375,7 @@ private struct SearchEvidenceView: View {
             EvidenceSection(Text("Results")) { ToolProse(source: search.lines.joined(separator: "\n"), compact: false) }
                 .accessibilityIdentifier("evidence.output")
         } else {
-            CommandOutputView(TerminalOutput(parsing: search.lines.joined(separator: "\n")))
+            CommandOutputView(TerminalOutput(parsing: search.lines.joined(separator: "\n")), title: "Results")
                 .accessibilityIdentifier("evidence.output")
         }
     }

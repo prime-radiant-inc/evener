@@ -241,6 +241,11 @@ public final class SessionTranscript {
         if inFront, let model { decideOpening(model) }
     }
 
+    func rows(inLocatedHistory turns: [TurnModel], hasEarlier: Bool) -> [TranscriptRow] {
+        let timeline = TranscriptTimelineCache().timeline(turns: turns, openAskCalls: [], cwd: thread.model?.cwd, verbosity: verbosity)
+        return TranscriptRows.session(timeline, turns: turns, olderToLoad: hasEarlier, calendar: calendar, verbosity: verbosity)
+    }
+
     /// The conversation came to the front: where it opens is decided afresh,
     /// now if the thread is loaded and otherwise when it loads.
     /// `openAtUnread` is the person's setting as it stands now.

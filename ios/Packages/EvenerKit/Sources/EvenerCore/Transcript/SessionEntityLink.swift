@@ -98,7 +98,10 @@ extension AppRouter {
             push(.jobLog(ownerRef: "\(scope.ref[..<colon]):\(owner)", jobId: id), fromBoard: boardSource)
         case .task(let id):
             present(.overview(ref: scope.ref, section: .tasks))
-            inspectorPath.append(.task(ref: scope.ref, id: id))
+            inspectorPath.replaceSubrange((inspectorPath.count - 1)..., with: [
+                .overview(ref: scope.ref, section: .tasks, taskID: id),
+                .task(ref: scope.ref, id: id),
+            ])
         case .agent(let id):
             let selection = selectedSession
             let sourcePath = path
@@ -115,8 +118,8 @@ extension AppRouter {
                 present(.overview(ref: scope.ref, section: .agents))
                 unresolvedAgentID = id
             }
-        case .watch:
-            present(.overview(ref: scope.ref, section: .watches))
+        case .watch(let id):
+            openWatch(id, receiverRef: scope.ref)
         case .session(let ref):
             if ref == scope.ref, fromBoard {
                 open(ref)
@@ -125,5 +128,10 @@ extension AppRouter {
                 push(.session(ref: ref), fromBoard: boardSource)
             }
         }
+    }
+
+    public func openWatch(_ id: String, receiverRef: String, recorded: WatchToolResult? = nil) {
+        present(.overview(ref: receiverRef, section: .watches))
+        inspectorPath.append(.watch(ref: receiverRef, id: id, recorded: recorded))
     }
 }

@@ -53,6 +53,7 @@ public struct SteeringNotification: Hashable, Sendable {
         case watchDeliveryFailed
         /// An output_match watch fired on `job` ("self" is this session).
         case outputMatched(job: String)
+        case watchProgress(job: String?)
         case timerFired
         case watchEvent(job: String, event: String)
         case watchFired(job: String)
@@ -86,8 +87,8 @@ public struct SteeringNotification: Hashable, Sendable {
     public enum WatchBody: Hashable, Sendable {
         /// `prose` is the content: show it as sent.
         case prose
-        /// Output matching `pattern` fired on `job` ("self" is this session).
-        case outputMatched(pattern: String, job: String)
+        /// The matched output bytes, when supplied, and the job that produced them.
+        case outputMatched(text: String?, job: String)
         /// The watched `event` fired on `job`.
         case eventTriggered(event: String, job: String)
         /// A progress tick on `job`.
@@ -462,9 +463,10 @@ private func parseDelegateNotification(_ block: String) -> SteeringNotification?
     return legacy
 }
 
-private func splitExcerpt(_ body: String) -> (prose: String, excerpt: String) {
+private func splitExcerpt(_ body: String, preservingExcerpt: Bool = false) -> (prose: String, excerpt: String) {
     guard let marker = body.range(of: "\nexcerpt:\n") else { return (body.trimmed, "") }
-    return (String(body[..<marker.lowerBound]).trimmed, String(body[marker.upperBound...]).trimmed)
+    let excerpt = String(body[marker.upperBound...])
+    return (String(body[..<marker.lowerBound]).trimmed, preservingExcerpt ? excerpt : excerpt.trimmed)
 }
 
 // MARK: - Job frames
@@ -501,8 +503,15 @@ private func isLongRunningJobsReminder(_ attrs: [String: String], _ source: Stee
     source == .watch && (attrs["job_id"] ?? "").trimmed.isEmpty && (attrs["reason"] ?? "").trimmed == "long_running_jobs"
 }
 
-// Value patterns are dot-all: a matched output or event can span lines.
-private let outputMatchReason = pattern(#"^output_match:\s*([\s\S]+)$"#)
+// A matched output can include indentation and span lines. Only the
+// producer's delimiter belongs to the notification rather than the output.
+private func outputMatchText(_ raw: String) -> String? {
+    let reason = decodeAttributeEntities(raw)
+    let prefix = "output_match: "
+    guard reason.hasPrefix(prefix) else { return nil }
+    return String(reason.dropFirst(prefix.count)).nonEmpty
+}
+
 private let eventReason = pattern(#"^event:\s*([\s\S]+)$"#)
 
 private func capture(_ regex: NSRegularExpression, _ text: String) -> String? {
@@ -517,7 +526,13 @@ private func timerFromProse(_ prose: String) -> Int? {
 private func jobHeadline(
     _ attrs: [String: String], _ source: SteeringNotification.Source, bodyText: String
 ) -> SteeringNotification.Headline {
-    if source == .watchSend { return .watchDelivered }
+    if source == .watchSend {
+        let trigger = decodeAttributeEntities(attrs["trigger"] ?? "").trimmed
+        let job = (attrs["job_id"] ?? "").trimmed
+        if trigger == "progress_tick" { return .watchProgress(job: job.nonEmpty) }
+        if trigger.hasPrefix("output_match:"), !job.isEmpty { return .outputMatched(job: job) }
+        return .watchDelivered
+    }
     if isLongRunningJobsReminder(attrs, source) { return .longRunningJobs }
     if source == .watch {
         let reason = decodeAttributeEntities(attrs["reason"] ?? "").trimmed
@@ -525,7 +540,8 @@ private func jobHeadline(
         if reason.hasPrefix("watch cleared:") { return .watchAutoCleared }
         if isWatchDeliveryFailure(reason) { return .watchDeliveryFailed }
         let job = (attrs["job_id"] ?? "").trimmed
-        if capture(outputMatchReason, reason) != nil, !job.isEmpty { return .outputMatched(job: job) }
+        if reason == "progress_tick" { return .watchProgress(job: job.nonEmpty) }
+        if reason.hasPrefix("output_match:"), !job.isEmpty { return .outputMatched(job: job) }
         if bodyText.range(of: "timer fired", options: [.anchored, .caseInsensitive]) != nil {
             return .timerFired
         }
@@ -554,7 +570,7 @@ private func watchTrigger(_ attrs: [String: String], prose: String) -> SteeringN
     if reason.hasPrefix("watch ended:") { return .ended(reason: reason) }
     if reason.hasPrefix("watch cleared:") { return .autoCleared(reason: reason) }
     if isWatchDeliveryFailure(reason) { return .deliveryFailed(reason: reason) }
-    if let match = capture(outputMatchReason, reason) { return .outputMatch(match) }
+    if let match = outputMatchText(attrs["reason"] ?? "") { return .outputMatch(match) }
     if let event = capture(eventReason, reason) { return .event(event) }
     if reason == "progress_tick" { return .progressTick }
     if reason == "after" || reason == "repeat", let seconds = timerFromProse(prose) {
@@ -589,7 +605,7 @@ private func watchBody(_ attrs: [String: String], decodedBody: String) -> Steeri
         return decodedBody.contains(reason) ? .prose : .teardown(reason: reason)
     }
     if decodedBody.range(of: "timer fired", options: [.anchored, .caseInsensitive]) != nil { return .prose }
-    if let pattern = capture(outputMatchReason, reason) { return .outputMatched(pattern: pattern, job: jobId) }
+    if reason.hasPrefix("output_match:") { return .outputMatched(text: outputMatchText(attrs["reason"] ?? ""), job: jobId) }
     if let event = capture(eventReason, reason) { return .eventTriggered(event: event, job: jobId) }
     if reason == "progress_tick" { return .progressTick(job: jobId) }
     // The reference falls back to the body only when the reason and the note
@@ -617,20 +633,26 @@ private func jobTone(
 private func parseJobNotification(_ block: String) -> SteeringNotification? {
     guard let match = jobFrame.firstMatch(in: block) else { return nil }
     let attrs = attributes(match.group(1, in: block) ?? "")
-    let bodyText = (match.group(2, in: block) ?? "").trimmed
+    let rawBody = match.group(2, in: block) ?? ""
+    let bodyText = rawBody.trimmed
     var source: SteeringNotification.Source = .job
     if attrs["event"] == "watch" || attrs["status"] == "watch" { source = .watch }
     if attrs["event"] == "watch_send" { source = .watchSend }
     // A watch delivers the completed job's identity with the originating
     // watch's id; a watch_id on anything but the send rail makes it a watch.
     if source != .watchSend, !(attrs["watch_id"] ?? "").trimmed.isEmpty { source = .watch }
+    let headline = jobHeadline(attrs, source, bodyText: source == .watch ? bodyText : "")
     let watchCompletion = source == .watch && attrs["event"] != "watch" && attrs["status"] != "watch"
+    let watchMatch: Bool = if case .outputMatched = headline { true } else { false }
     var prose = ""
     var excerpt = ""
-    if source == .watch && !watchCompletion {
+    if source == .watch && !watchCompletion && !watchMatch {
         prose = decodeNotificationEntities(bodyText)
     } else {
-        let split = splitExcerpt(bodyText)
+        // The producer adds one line break before the closing tag. A match
+        // excerpt can end in significant whitespace of its own.
+        let matchBody = rawBody.last?.isNewline == true ? String(rawBody.dropLast()) : rawBody
+        let split = splitExcerpt(watchMatch ? matchBody : bodyText, preservingExcerpt: watchMatch)
         prose = decodeNotificationEntities(split.prose)
         excerpt = decodeNotificationEntities(split.excerpt)
     }
@@ -640,7 +662,7 @@ private func parseJobNotification(_ block: String) -> SteeringNotification? {
     let (disposition, exitCode) = jobDisposition(attrs, communicate)
     let tone = jobTone(attrs, communicate, disposition, source)
     var notification = SteeringNotification(
-        source: source, headline: jobHeadline(attrs, source, bodyText: source == .watch ? bodyText : ""), tone: tone,
+        source: source, headline: headline, tone: tone,
         rawText: block)
     if source == .job {
         switch disposition {
@@ -657,6 +679,28 @@ private func parseJobNotification(_ block: String) -> SteeringNotification? {
         notification.watchTrigger = watchTrigger(attrs, prose: bodyText)
         notification.watchNote = watchNote(prose)
         if !watchCompletion { notification.watchBody = watchBody(attrs, decodedBody: prose) }
+    } else if source == .watchSend {
+        if case .outputMatched(let job) = headline {
+            notification.watchBody = .outputMatched(text: outputMatchText(attrs["trigger"] ?? ""), job: job)
+        }
+        let frameHeader = "Watch frame\n"
+        if prose.hasPrefix(frameHeader) {
+            let firstField = prose.dropFirst(frameHeader.count).prefix(while: { $0 != "\n" })
+            if notification.watchId == nil, firstField.hasPrefix("watch_id: ") {
+                notification.watchId = String(firstField.dropFirst("watch_id: ".count)).trimmed.nonEmpty
+            }
+            notification.watchNote = watchFrameField(prose, prefix: "note: ", continuedWith: "  ")
+            if let event = prose.range(of: "\nevent:\n") {
+                let details = String(prose[event.upperBound...])
+                if details.hasPrefix("  kind: communicate\n") {
+                    notification.message = watchFrameField(details, prefix: "  message: ", continuedWith: "    ")
+                } else if details.hasPrefix("  kind: assistant.message\n") {
+                    notification.message = watchFrameField(details, prefix: "  text: ", continuedWith: "    ")
+                }
+            }
+        } else {
+            notification.message = prose.nonEmpty
+        }
     }
     notification.intent = decodeAttributeEntities(attrs["intent"] ?? "").trimmed.nonEmpty
     notification.description = decodeAttributeEntities(attrs["description"] ?? "").trimmed.nonEmpty
@@ -669,9 +713,18 @@ private func parseJobNotification(_ block: String) -> SteeringNotification? {
     // A watch's body is its content; every other job's body only repeats the
     // head.
     notification.prose = source == .watch ? prose.nonEmpty : nil
-    notification.message = communicate?.message.nonEmpty
+    notification.message = communicate?.message.nonEmpty ?? notification.message
     notification.concerns = communicate?.concerns ?? []
     return notification
+}
+
+/// A send frame indents continuation lines one level below the field.
+private func watchFrameField(_ frame: String, prefix: String, continuedWith indent: String) -> String? {
+    let lines = frame.split(separator: "\n", omittingEmptySubsequences: false)
+    guard let field = lines.firstIndex(where: { $0.hasPrefix(prefix) }) else { return nil }
+    let value = String(lines[field].dropFirst(prefix.count))
+    let continuation = lines.dropFirst(field + 1).prefix(while: { $0.hasPrefix(indent) })
+    return ([value] + continuation.map { String($0.dropFirst(indent.count)) }).joined(separator: "\n").trimmed.nonEmpty
 }
 
 // MARK: - Observer callbacks

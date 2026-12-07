@@ -333,24 +333,16 @@ struct PushedView: View {
         switch push {
         case .session(let ref), .delegate(let ref):
             SessionScopeReader(hub: hub, ref: ref) { scope in
-                let isChild = push == .delegate(ref: ref) || scope.thread.model?.parentRef?.isEmpty == false
-                    || scope.activity.context?.delegateId.isEmpty == false
+                let isChild = push == .delegate(ref: ref) || scope.isDelegateConversation
                 if !isChild || scope.canDriveDelegate {
                     ConversationView(scope: scope)
                         .id(scope.thread.model?.imageSessionId)
                 } else {
                     TranscriptView(scope: scope)
                         .sessionMarkdownLinks(scope: scope)
-                        .navigationTitle(Text(verbatim: scope.title))
+                        .conversationTitle(scope: scope)
                         .toolbarTitleDisplayMode(.inline)
-                        .toolbar {
-                            TranscriptToolbar(scope: scope)
-                            if let workspace = FileWorkspace(scope.thread.model) {
-                                ToolbarItem(placement: .topBarTrailing) {
-                                    BrowseWorkspaceFilesButton(workspace: workspace)
-                                }
-                            }
-                        }
+                        .toolbar { TranscriptToolbar(scope: scope) }
                 }
             }
         case .jobLog(let ownerRef, let jobId):
