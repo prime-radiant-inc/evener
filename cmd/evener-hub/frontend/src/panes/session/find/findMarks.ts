@@ -111,10 +111,10 @@ function readText(element: HTMLElement): ReadText {
   const known = new Map<Element, boolean>();
   // Set on entering a block or passing a line break since the last text.
   let broken = false;
-  let bareLabel: Element | null = null;
+  let mappedLabel: Element | null = null;
   const walker = element.ownerDocument.createTreeWalker(element, NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT, {
     acceptNode: (node) =>
-      node.parentNode === bareLabel ||
+      node.parentNode === mappedLabel ||
       (node.nodeType === Node.ELEMENT_NODE && (node as Element).getAttribute("aria-hidden") === "true")
         ? NodeFilter.FILTER_REJECT
         : NodeFilter.FILTER_ACCEPT,
@@ -125,11 +125,16 @@ function readText(element: HTMLElement): ReadText {
     if (node.nodeType === Node.ELEMENT_NODE) {
       const inner = node as Element;
       if (inner.tagName === "BR" || !runsOn(inner, known)) broken = true;
-      value = inner.getAttribute("data-entity-host") ?? "";
-      if (!value) continue;
+      const host = inner.getAttribute("data-entity-host");
+      if (host === null) continue;
+      // Named bare IDs and generated Markdown labels stand in for their source.
+      const source = host || inner.getAttribute("data-find-source");
+      if (source === null) continue;
+      value = source;
       const words = inner.textContent;
       if (!words || words === value) continue;
-      bareLabel = inner;
+      mappedLabel = inner;
+      if (!value) continue;
     }
     const previous = read.nodes.at(-1);
     const index = read.nodes.push(node) - 1;
@@ -148,7 +153,7 @@ function readText(element: HTMLElement): ReadText {
     }
     broken = false;
     // Every character of the original ID points to the whole displayed label.
-    const labelEnd = node === bareLabel ? node.childNodes.length : 0;
+    const labelEnd = node === mappedLabel ? node.childNodes.length : 0;
     let offset = 0;
     for (const char of value) {
       if (/\s/.test(char)) {

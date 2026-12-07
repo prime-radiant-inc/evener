@@ -57,14 +57,18 @@ test("the current entry's words and the other matches are painted separately", (
 });
 
 test.each([false, true])(
-  "a bare ID lands on its label without painting an authored destination (later literal: %s)",
+  "Find paints authored words and bare IDs across generated entity link labels (later literal: %s)",
   (laterLiteral) => {
     const id = "watch_02wMz5TxvEMoJEDTDGOTil";
     const fragment = id.slice(-8);
     const ownerRef = "local:02wMz5TxvEMoJEDTDGOTil";
     const title = "Started watch worker";
     const authored = "worker";
-    const source = `[${authored}](${id}) Started ${id} today.${laterLiteral ? ` \`${id}\`` : ""}`;
+    const literalTask = "TASK 7";
+    const unresolved = "watch_02wAx5TxvEXaQEDTDGTAbc";
+    const source =
+      `[**${authored}**](${id}) Started ${id} today.${laterLiteral ? ` \`${id}\`` : ""} ${unresolved}. ` +
+      `See [](task:7) below. ${literalTask}. Read[ ](task:8)on.`;
     const items = Object.entries({ adjacent: id, message: source }).map(([key, text]) => ({
       id: key,
       turnId: "t",
@@ -112,7 +116,15 @@ test.each([false, true])(
     const rows = transcriptRowsForProjection(
       projectThread(thread, makeTranscriptDisplayConfig({ kind: "preset", level: "chat" })),
     );
+    const unlabeled = message.querySelector('a[href="task:7"]');
+    expect(unlabeled).not.toBeNull();
+    const whitespace = message.querySelector('a[href="task:8"]');
+    expect(whitespace).not.toBeNull();
     for (const [query, ranges, matchesAdjacent] of [
+      [literalTask, [literalTask], false],
+      ["See below", [`See ${unlabeled?.textContent} below`], false],
+      ["Read on", [`Read${whitespace?.textContent}on`], false],
+      [unresolved.slice(-8), [unresolved.slice(-8)], false],
       ["Started watch", [`Started ${title}`], false],
       [authored, [authored], false],
       [id, laterLiteral ? [title, id] : [title], true],
