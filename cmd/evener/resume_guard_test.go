@@ -166,11 +166,6 @@ func TestRunRefusesACPSavedSession(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if tc.flag == "--resume-last" {
-				parent := identifier.MustNewSessionID()
-				saveMeta(t, dir, schema.SessionMeta{ID: parent, UpdatedAt: meta.UpdatedAt.Add(-time.Second)})
-				saveMeta(t, dir, schema.SessionMeta{ID: identifier.MustNewSessionID(), IsSubagent: true, ParentSessionID: parent, UpdatedAt: meta.UpdatedAt.Add(time.Second)})
-			}
 			switch tc.damage {
 			case "missing-marker":
 				meta.ACPHarness = ""
@@ -209,6 +204,67 @@ func TestRunRefusesACPSavedSession(t *testing.T) {
 				if err := reopened.Close(); err != nil {
 					t.Fatal(err)
 				}
+			}
+		})
+	}
+}
+
+// TestRunResumeLastResolvesPastForeignHarness pins the native command's
+// implicit --resume-last against records this process cannot own: whether the
+// newest record belongs to a foreign harness directly or is a delegate whose
+// fallback would otherwise land on one, the answer is the newest root a
+// native resume can own — never a refusal while a resumable native session
+// exists (roborev).
+func TestRunResumeLastResolvesPastForeignHarness(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		delegate bool
+	}{
+		{"newest foreign harness", false},
+		{"delegate over foreign harness", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("TMPDIR", testfs.CanonicalTempDir(t))
+			installRunScriptedProvider(t, &scriptedProvider{name: "openai"})
+			oldEnsure, oldRestore := runEnsureUserConfigDirs, runRestoreSession
+			t.Cleanup(func() { runEnsureUserConfigDirs, runRestoreSession = oldEnsure, oldRestore })
+			runEnsureUserConfigDirs = func() error { return nil }
+			var gotID string
+			runRestoreSession = func(_ *llm.Client, _ *provider.Profile, _ execenv.ExecutionEnvironment, meta schema.SessionMeta, _ agent.RestoreSessionConfig) (*agent.Session, error) {
+				gotID = meta.ID
+				return nil, errRestoreReached
+			}
+
+			stateDir := testfs.CanonicalTempDir(t)
+			root := identifier.MustNewSessionID()
+			saveMeta(t, stateDir, schema.SessionMeta{ID: root, ProfileID: "openai", Model: "gpt-test", UpdatedAt: time.Unix(100, 0).UTC()})
+			foreign := identifier.MustNewSessionID()
+			store, err := acpbridge.Open(stateDir, foreign, "pi", stateDir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := store.Close(); err != nil {
+				t.Fatal(err)
+			}
+			foreignMeta, err := schema.LoadSessionMeta(stateDir, foreign)
+			if err != nil {
+				t.Fatal(err)
+			}
+			foreignMeta.UpdatedAt = time.Unix(200, 0).UTC()
+			saveMeta(t, stateDir, foreignMeta)
+			if tc.delegate {
+				saveMeta(t, stateDir, schema.SessionMeta{ID: identifier.MustNewSessionID(), ProfileID: "openai", Model: "gpt-test", IsSubagent: true, ParentSessionID: root, UpdatedAt: time.Unix(300, 0).UTC()})
+			}
+
+			err = run(context.Background(), runConfig{
+				workDir: stateDir, stateDir: stateDir, noDefaultMarketplaces: true, resumeLast: true,
+				stdout: &bytes.Buffer{}, stderr: &bytes.Buffer{},
+			})
+			if err == nil || !errors.Is(err, errRestoreReached) {
+				t.Fatalf("run --resume-last = %v, want the native root resumed", err)
+			}
+			if gotID != root {
+				t.Fatalf("run --resume-last resumed %q, want the newest native root %q", gotID, root)
 			}
 		})
 	}

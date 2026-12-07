@@ -271,11 +271,12 @@ func run(ctx context.Context, cfg runConfig) error {
 		}
 	}
 	reclaimScratch(cfg.workDir)
-	// An implicit --resume-last that lands on a delegate resolves to the newest
-	// resumable root, so a recently-touched delegate does not make it useless; an
-	// explicit id is still refused below.
-	if meta != nil && meta.IsSubagent && cfg.resume == "" && cfg.resumeWith == "" && cfg.resumeLast {
-		if root, ok := latestResumableRootMeta(stateDir); ok {
+	// An implicit --resume-last that lands on a record this process cannot
+	// own — a delegate, or a foreign harness's thread — resolves to the newest
+	// root a native resume can own, so a recently-touched delegate or ACP
+	// thread does not make it useless; an explicit id is still refused below.
+	if meta != nil && cfg.resume == "" && cfg.resumeWith == "" && cfg.resumeLast {
+		if root, ok := latestNativeResumableRootMeta(stateDir); ok {
 			meta = &root
 		}
 	}
