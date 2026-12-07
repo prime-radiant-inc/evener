@@ -46,13 +46,15 @@ struct SessionMarkdownText: View {
     let source: String
     let style: TextStyle
     var findWords = ""
+    let findMatch: TranscriptMatch?
     let linkInk: Color
     @Environment(\.markdownLinks) private var links
 
-    init(_ source: String, style: TextStyle = .message, findWords: String = "", linkInk: Color = Theme.accentInk) {
+    init(_ source: String, style: TextStyle = .message, findWords: String = "", findMatch: TranscriptMatch? = nil, linkInk: Color = Theme.accentInk) {
         self.source = source
         self.style = style
         self.findWords = findWords
+        self.findMatch = findMatch
         self.linkInk = linkInk
     }
 
@@ -61,7 +63,12 @@ struct SessionMarkdownText: View {
         for run in text.runs where run.link != nil {
             text[run.range].swiftUI.underlineStyle = Text.LineStyle(pattern: .solid, color: linkInk)
         }
-        return Text(findWords.isEmpty ? text : text.marking(findWords, ground: Theme.onFill, ink: Theme.accentFill))
+        if let findMatch, let marked = text.marking(findMatch, ground: Theme.onFill, ink: Theme.accentFill) {
+            text = marked
+        } else if !findWords.isEmpty {
+            text = text.marking(findWords, ground: Theme.onFill, ink: Theme.accentFill)
+        }
+        return Text(text)
             .textStyle(style)
             .tint(linkInk)
             .textSelection(.enabled)

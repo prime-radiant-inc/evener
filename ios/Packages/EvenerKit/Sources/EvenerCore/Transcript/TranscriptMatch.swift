@@ -16,6 +16,25 @@ public struct TranscriptMatch: Identifiable, Hashable, Sendable {
     public let agentReceiptField: String?
     private let passageStart: Int
     public var anchor: String { "find:\(id.block):\(id.occurrence)" }
+    public var afterAnchor: String { anchor + "-after" }
+
+    func containsAnchor(_ anchor: String) -> Bool {
+        anchor == self.anchor || anchor == afterAnchor
+    }
+
+    /// The exact occurrence when the rendered text keeps the source offsets.
+    public func inlineRange(in text: AttributedString) -> Range<AttributedString.Index>? {
+        let source = String(text.characters)
+        let start = passageStart + before.utf16.count
+        let end = start + matched.utf16.count
+        guard end <= source.utf16.count else { return nil }
+        let lower = String.Index(utf16Offset: start, in: source)
+        let upper = String.Index(utf16Offset: end, in: source)
+        guard source[lower..<upper] == matched,
+              let first = AttributedString.Index(lower, within: text),
+              let last = AttributedString.Index(upper, within: text) else { return nil }
+        return first..<last
+    }
 
     /// The surrounding source for a tall Markdown block. The active passage
     /// gets its own scroll target, even in a single paragraph with no newline.

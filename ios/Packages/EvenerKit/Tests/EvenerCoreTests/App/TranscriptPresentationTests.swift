@@ -163,6 +163,13 @@ struct TranscriptPresentationTests {
         let match = try #require(presentation.find?.currentBlockID)
         #expect(scope.thread.model?.olderCursor != before)
         #expect(presentation.blocks.contains { $0.id == match && $0.searchText.contains("cmd/harbor") })
+
+        let passage = try #require(presentation.find?.selected)
+        presentation.leftEnd()
+        presentation.settled(on: passage.anchor)
+        presentation.endFind()
+        #expect(presentation.startBlockID == passage.anchor)
+        #expect(scope.transcript.readingBlock == passage.id.block)
     }
 
     @Test func indexedSearchFollowsEveryPageToTheExactItemAndHydratesOnlyItsBody() async throws {
@@ -197,7 +204,7 @@ struct TranscriptPresentationTests {
         let block = try #require(presentation.blocks.first { $0.id == presentation.boardHitAnchor })
         #expect(block.position == position)
         #expect(block.searchText == body.text)
-        let passage = try #require(presentation.boardHitPassage)
+        let passage = try #require(presentation.readingPassage)
         #expect(passage.matched == "indexed message")
         #expect(presentation.startBlockID == passage.anchor)
         #expect(!presentation.isSeekingBoardHit)
@@ -247,7 +254,7 @@ struct TranscriptPresentationTests {
         wire.reply(positioned, Kit.page([Kit.turn("preceding", 2, [preceding])], nextCursor: "window-older"))
         try await answerIndexedItem(body, on: wire)
         try await settled("the exact positioned result is displayed") { presentation.boardHitAnchor != nil }
-        let passage = try #require(presentation.boardHitPassage)
+        let passage = try #require(presentation.readingPassage)
         #expect(passage.matched == query)
         #expect(presentation.boardHitScrollID == passage.anchor)
         #expect(presentation.showingLocatedHistory)

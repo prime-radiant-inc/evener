@@ -1,5 +1,6 @@
 import EvenerCore
 import EvenerDesign
+import EvenerMarkdown
 import SwiftUI
 
 /// One session's transcript, set to be read for a long stretch: what the
@@ -110,6 +111,7 @@ private struct TranscriptPage: View {
 
     private var hasApproval: Bool { approvalDecided != nil && !scope.approvals.pending.isEmpty }
 
+    @Environment(AppModel.self) private var app
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.dynamicTypeSize) private var textSize
     @Environment(\.readingCodeDynamicType) private var codeSize
@@ -158,6 +160,11 @@ private struct TranscriptPage: View {
 
     var body: some View {
         followed
+            .onChange(of: canRevealBoardApproval, initial: true) { _, canReveal in
+                guard canReveal else { return }
+                app.router.consumeApprovalReveal(for: scope.ref)
+                if hasApproval { showApproval() }
+            }
             // The way back to the end sits in a bar of its own just above
             // the dock, and the list scrolls clear of it.
             .safeAreaBar(edge: .bottom, spacing: 0) {
@@ -200,6 +207,11 @@ private struct TranscriptPage: View {
             .fullScreenCover(item: $viewing) { image in
                 ImageViewer(image: image, shelf: shelf)
             }
+    }
+
+    private var canRevealBoardApproval: Bool {
+        approvalDecided != nil && app.router.pendingApprovalReveal == scope.ref
+            && scope.thread.model != nil && !scope.thread.isReading && scope.thread.readFailure == nil
     }
 
     @ViewBuilder private var unavailableBoardHit: some View {
@@ -529,7 +541,7 @@ private struct TranscriptList: View {
     var body: some View {
         let find = presentation.find
         let words = find?.query.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        let selected = find == nil ? presentation.boardHitPassage : find?.selected
+        let selected = find == nil ? presentation.readingPassage : find?.selected
         let blocks = presentation.blocks
         LazyVStack(alignment: .leading, spacing: 0) {
             if let selected, let index = blocks.firstIndex(where: { $0.id == selected.id.block }) {
@@ -559,15 +571,14 @@ private struct TranscriptList: View {
     }
 
     @ViewBuilder private func matchedRow(_ block: TranscriptBlock, match: TranscriptMatch, words: String) -> some View {
-        if block.searchText.count <= 480, Self.canMarkWords(in: block) {
-            // Keep the paragraph's links and Markdown when the whole row
-            // can be shown as a passage.
-            TranscriptBlockView(block: block, isFound: true, findWords: match.matched, scope: scope, shelf: shelf, openImage: openImage)
+        if block.searchText.count <= 480, let inline = inlinePassage(block, match: match) {
+            inline
                 .equatable()
                 .id(match.anchor)
                 .accessibilityElement(children: .contain)
                 .accessibilityIdentifier("find.passage")
-        } else if case .prose(let reply) = block.content, let parts = match.surroundingText(in: block.searchText) {
+        } else if block.searchText.count > 480, case .prose(let reply) = block.content,
+                  let parts = match.surroundingText(in: block.searchText) {
             let code = if case .codeBlock? = reply.row?.content { true } else { false }
             if !parts.before.isEmpty {
                 fragment(parts.before, code: code).id(block.id)
@@ -577,7 +588,7 @@ private struct TranscriptList: View {
                 .padding(.vertical, 6)
                 .id(match.anchor)
                 .accessibilityIdentifier("find.passage")
-            if !parts.after.isEmpty { fragment(parts.after, code: code).id(match.anchor + "-after") }
+            if !parts.after.isEmpty { fragment(parts.after, code: code).id(match.afterAnchor) }
         } else {
             row(block, words: words)
             FindPassage(result: match)
@@ -588,16 +599,21 @@ private struct TranscriptList: View {
         }
     }
 
-    private static func canMarkWords(in block: TranscriptBlock) -> Bool {
+    private func inlinePassage(_ block: TranscriptBlock, match: TranscriptMatch) -> TranscriptBlockView? {
         switch block.content {
         case .prose(let reply):
-            switch reply.row?.content {
-            case .paragraph, .heading, .listItem, .blockQuote: true
-            default: false
+            if let marked = reply.row?.marking(match) {
+                return TranscriptBlockView(block: block, isFound: true, findWords: "", matchedProse: marked,
+                                           scope: scope, shelf: shelf, openImage: openImage)
             }
+            return nil
         case .row(let row, _):
-            if case .user = row.content { true } else { false }
-        default: false
+            guard case .user(let message) = row.content else { return nil }
+            let rendered = MarkdownLinks.inline(message.text)
+            guard String(rendered.characters) == message.text, match.inlineRange(in: rendered) != nil else { return nil }
+            return TranscriptBlockView(block: block, isFound: true, findWords: "", matchedMessage: match,
+                                       scope: scope, shelf: shelf, openImage: openImage)
+        default: return nil
         }
     }
 

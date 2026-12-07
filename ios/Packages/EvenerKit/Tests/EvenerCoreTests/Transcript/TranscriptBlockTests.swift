@@ -157,6 +157,23 @@ private func shape(_ blocks: [TranscriptBlock]) -> [String] {
         }
     }
 
+    @Test func repeatedFindWordsSelectTheirOwnAttributedText() async throws {
+        let source = "👩🏽‍💻 **café** and [CAFÉ](https://example.com)"
+        let blocks = await arrange([makeTurn([reply("result", source)])])
+        let block = try #require(blocks.first { $0.searchText.contains("café") })
+        guard case .prose(let prose) = block.content, case .paragraph(let text)? = prose.row?.content else {
+            Issue.record("Expected a paragraph for the Markdown reply")
+            return
+        }
+        let matches = TranscriptMatch.occurrences(of: "cafe", in: block.searchText, block: block.id)
+        try #require(matches.count == 2)
+        let first = try #require(matches[0].inlineRange(in: text))
+        let second = try #require(matches[1].inlineRange(in: text))
+        #expect(first.upperBound < second.lowerBound)
+        #expect(text[first].runs.first?.link == nil)
+        #expect(text[second].runs.first?.link?.host == "example.com")
+    }
+
     @Test func aFoldedNoticesCommentaryAndCanonicalToolChangesKeepTheirOwnSearchTargets() async throws {
         let notice = makeItem("quiet", "systemMessage", text: "Yield") {
             $0.eventKind = .quietYield

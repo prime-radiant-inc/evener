@@ -16,10 +16,11 @@ delivered message and note. When the delivery includes surrounding output,
 the notice highlights the matched bytes within it. Watch details show the
 configured rule.
 
-On iPhone, the Board opens the owning conversation for a pending sandbox
-approval. The live transcript groups the operation, its target and scope, and
-both decision buttons together. The composer yields while any request is
-pending and restores its draft once the session has no pending requests.
+On iPhone, the Board's pending sandbox approval summary opens the owning
+conversation at its live approval. The live transcript groups the operation,
+its target and scope, and both decision buttons together. The composer yields
+while any request is pending and restores its draft once the session has no
+pending requests. Stop remains available when the turn can be interrupted.
 
 Native Board and command-palette search combine session names with the hub's
 indexed transcript hits. Search starts with top-level sessions and includes
@@ -44,6 +45,9 @@ Leaving the conversation or cancelling stops the seek. If the indexed
 location no longer exists, Find opens with the original query and explains
 the lookup failure without selecting another message.
 
+Find distinguishes the selected occurrence within a reply and keeps the
+selected passage in view when the reader closes Find.
+
 Session activity describes the delegates, shell jobs and watches owned by a
 conversation. Native tool evidence links to recorded jobs and watches and
 lets the reader expand the original result after live state changes.
@@ -54,7 +58,8 @@ Agents, Jobs and Saved links in iPhone Session details have collection search.
 Agents search their subtree by name, identifier or parent. Jobs search the
 owning session by description, command or identifier. Saved links search by
 title and URL. Searches walk available activity pages and indicate when results
-may be incomplete.
+may be incomplete. An active search keeps its loaded matches across a
+reconnect and continues paging after the collection refreshes.
 
 The primary navigation rail reduces each navigation summary to a
 one-line status and title; its title HoverCard exposes the summary's project,

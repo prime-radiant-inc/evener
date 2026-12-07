@@ -92,11 +92,12 @@ A session link opens its conversation. Bare canonical job, delegate and watch
 IDs are also tappable. File references resolve against the source session’s
 working directory, artifacts or scratch directory and open in the file reader.
 
-An approval row on the Board opens its conversation. Pending sandbox requests
-appear in the transcript with the operation, target, scope and decision buttons
-together. The composer and keyboard give way while a request is pending. Each
-request needs its own decision. After the last one clears, the composer returns
-with its unsent draft.
+An approval row on the Board opens the pending decision in its conversation.
+Pending sandbox requests appear in the transcript with the operation, target,
+scope and decision buttons together. The composer and keyboard give way while
+a request is pending. Stop is available when the turn can be interrupted.
+Each request needs its own decision. After the last one clears, the composer
+returns with its unsent draft.
 
 Hold a Board row or open **Session settings** from the conversation menu to
 rename a session, pin it into a named section, or shut it down. Local
@@ -178,12 +179,12 @@ returns to the folder, search results or message you opened it from.
 
 Open **Find** (⌘F with a keyboard) and type to search downloaded text. Tap the
 result count beside the query to search the whole conversation, including older
-pages, thoughts and collapsed tool output. Each occurrence has its own location,
-even when several occur in one long result. Matches inside a recorded agent
-receipt show the field and matching value. Offline, Previous and Next cycle
-through downloaded matches. Find marks results as partial when more history
-or item text remains on the hub. The open results list searches the rest when
-the connection returns.
+pages, thoughts and collapsed tool output. Find distinguishes repeated
+occurrences and keeps the selected passage in view when you close it. Matches
+inside a recorded agent receipt show the field and matching value. Offline,
+Previous and Next cycle through downloaded matches. Find marks results as
+partial when more history or item text remains on the hub. The open results
+list searches the rest when the connection returns.
 To quote part of a message, touch and hold it, choose **Select text…**, select
 the passage, then tap **Quote in reply**. Evener appends it to that conversation’s
 draft. For a full block, choose **Quote in reply** directly from the message menu.

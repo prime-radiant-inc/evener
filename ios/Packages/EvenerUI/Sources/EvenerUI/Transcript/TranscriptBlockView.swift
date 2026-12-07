@@ -18,6 +18,8 @@ struct TranscriptBlockView: View, Equatable {
     /// The words Find looks for, marked where they stand; "" while Find is
     /// closed or empty.
     let findWords: String
+    var matchedProse: MarkdownRow?
+    var matchedMessage: TranscriptMatch?
     let scope: SessionScope
     let shelf: TranscriptImageShelf
     let openImage: (AttachmentImage) -> Void
@@ -29,6 +31,7 @@ struct TranscriptBlockView: View, Equatable {
 
     nonisolated static func == (lhs: TranscriptBlockView, rhs: TranscriptBlockView) -> Bool {
         lhs.block == rhs.block && lhs.isFound == rhs.isFound && lhs.findWords == rhs.findWords
+            && lhs.matchedProse == rhs.matchedProse && lhs.matchedMessage == rhs.matchedMessage
             && lhs.scope === rhs.scope
     }
 
@@ -54,7 +57,7 @@ struct TranscriptBlockView: View, Equatable {
     @ViewBuilder private var content: some View {
         switch block.content {
         case .prose(let prose):
-            ReplyRowView(prose: prose, findWords: findWords, passage: { block.searchText })
+            ReplyRowView(prose: prose, findWords: findWords, matched: matchedProse, passage: { block.searchText })
         case .row(let row, let isOpen):
             rowContent(row, isOpen: isOpen)
         case .fold(let fold):
@@ -94,7 +97,7 @@ struct TranscriptBlockView: View, Equatable {
                     label.foregroundStyle(Theme.inkSecondary)
                 }
             }
-            PersonBubble(message: message, findWords: findWords, scope: scope, sourceItemKey: row.transcriptKey)
+            PersonBubble(message: message, findWords: findWords, findMatch: matchedMessage, scope: scope, sourceItemKey: row.transcriptKey)
                 .equatable()
         case .note(let text):
             NoteLine(text: text)
@@ -243,12 +246,13 @@ struct TranscriptBlockView: View, Equatable {
 private struct ReplyRowView: View {
     let prose: ReplyRow
     let findWords: String
+    let matched: MarkdownRow?
     let passage: () -> String
 
     var body: some View {
         if let row = prose.row {
             MarkdownRowView(
-                findWords.isEmpty ? row : row.marking(findWords),
+                matched ?? (findWords.isEmpty ? row : row.marking(findWords)),
                 trailsCaret: prose.isLast && prose.reply.isStreaming
             )
                 .equatable()
