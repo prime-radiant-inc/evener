@@ -19,6 +19,8 @@ final class KeyboardShortcutTests: EvenerUITestCase {
         }
         let results = waitFor("completion.results")
         let visibleBottom = min(keyboard.frame.minY, app.frame.maxY)
+        XCTAssertLessThanOrEqual(draft.frame.maxY, visibleBottom)
+        XCTAssertLessThanOrEqual(waitFor("dock.send").frame.maxY, visibleBottom)
         for identifier in ["completion.skill.test-plan", "completion.skill.review-plan", "completion.command.review:changes"] {
             let option = waitFor(identifier)
             XCTAssertTrue(option.isHittable)

@@ -100,7 +100,8 @@ struct ConversationFrame<Transcript: View, Dock: View>: View {
                 .scrollEdgeEffectStyle(.soft, for: .bottom)
                 // Dragging the transcript down takes the keyboard with it.
                 .scrollDismissesKeyboard(.interactively)
-                .safeAreaBar(edge: .bottom, spacing: 0) {
+                // The draft and its actions sit inside the keyboard's safe area.
+                .safeAreaInset(edge: .bottom, spacing: 0) {
                     if showsDock {
                         DockRegion(arrangement: arrangement, height: proxy.size.height) { dock }
                     }
