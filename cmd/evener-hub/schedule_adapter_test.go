@@ -1987,3 +1987,116 @@ func TestScheduleAdapter_ClassifyCreateErrors(t *testing.T) {
 		t.Errorf("classifyScheduleCreateError(MutationUnknown) = %v, want uncertain", got)
 	}
 }
+
+type faultReadSource struct {
+	*appsource.LocalDaemonSource
+	mu      sync.Mutex
+	readErr error
+}
+
+func (s *faultReadSource) setReadErr(err error) {
+	s.mu.Lock()
+	s.readErr = err
+	s.mu.Unlock()
+}
+
+func (s *faultReadSource) ReadThread(ctx context.Context, params appwire.ThreadReadParams) (appwire.ThreadReadResponse, error) {
+	s.mu.Lock()
+	err := s.readErr
+	s.mu.Unlock()
+	if err != nil {
+		return appwire.ThreadReadResponse{}, err
+	}
+	return s.LocalDaemonSource.ReadThread(ctx, params)
+}
+
+func TestScheduleAdapter_PollTurnLiveReadErrorDoesNotClaimDaemonDead(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+	defer cancel()
+
+	turn2Entered := make(chan struct{})
+	turn2Release := make(chan struct{})
+	var once sync.Once
+	prov := &scheduleScriptedProvider{
+		handler: func(callCtx context.Context, callIndex int, _ llm.Request) (llm.Response, error) {
+			if callIndex == 1 {
+				once.Do(func() { close(turn2Entered) })
+				select {
+				case <-turn2Release:
+				case <-callCtx.Done():
+					return llm.Response{}, callCtx.Err()
+				}
+			}
+			return activityRelayTool("communicate", map[string]any{"message": "ok", "next": "send_and_end_turn"}), nil
+		},
+	}
+
+	f := newScheduleAdapterFixture(t, prov)
+	daemon := newScheduleTestDaemon(t, f.stateDir, f.workDir, true, prov)
+	f.spawner.addExistingDaemon(daemon)
+	faultSrc := &faultReadSource{LocalDaemonSource: f.source}
+	f.sources.Add(faultSrc)
+	f.operations.sources = f.sources
+	f.adapter.sources = f.sources
+	defer close(turn2Release)
+
+	// Complete turn 1 so the session exists in Past with terminal history for turn 1.
+	t1, err := f.adapter.StartTurn(ctx, schedule.TurnInput{
+		Ref:                daemon.ref,
+		ExpectedInstanceID: daemon.entry.InstanceID,
+		ClientMutationID:   "mut-poll-b1-t1",
+		Input:              "turn 1",
+	})
+	if err != nil {
+		t.Fatalf("StartTurn(1): %v", err)
+	}
+	testwait.Until(t, "turn 1 completes", func() bool {
+		rs, pollErr := f.adapter.PollTurn(ctx, daemon.ref, daemon.entry.SessionID, t1.TurnID)
+		return pollErr == nil && rs.Status == schedule.StatusSucceeded
+	})
+	testwait.Until(t, "daemon idle before turn 2", func() bool {
+		tgt, readErr := f.adapter.ReadTarget(ctx, daemon.ref)
+		return readErr == nil && !tgt.Busy && tgt.ActiveTurnID == ""
+	})
+	f.cfg.Past.RefreshOne(daemon.entry.SessionID)
+
+	// Start turn 2 and hold it in flight.
+	t2, err := f.adapter.StartTurn(ctx, schedule.TurnInput{
+		Ref:                daemon.ref,
+		ExpectedInstanceID: daemon.entry.InstanceID,
+		ClientMutationID:   "mut-poll-b1-t2",
+		Input:              "turn 2",
+	})
+	if err != nil {
+		t.Fatalf("StartTurn(2): %v", err)
+	}
+	<-turn2Entered
+
+	// Case 1: transient live-read error while session exists in Past must NOT claim DaemonDead.
+	transientErr := appwire.SessionUnavailable("local daemon unavailable: connection reset")
+	faultSrc.setReadErr(transientErr)
+	if rs, pollErr := f.adapter.PollTurn(ctx, daemon.ref, daemon.entry.SessionID, t2.TurnID); pollErr == nil || rs.DaemonDead {
+		t.Fatalf("PollTurn(transient live err) = (%+v, %v), want error and DaemonDead=false", rs, pollErr)
+	}
+
+	// Case 2: context.Canceled on live read while session exists in Past must NOT claim DaemonDead.
+	faultSrc.setReadErr(context.Canceled)
+	if rs, pollErr := f.adapter.PollTurn(ctx, daemon.ref, daemon.entry.SessionID, t2.TurnID); !errors.Is(pollErr, context.Canceled) || rs.DaemonDead {
+		t.Fatalf("PollTurn(ctx.Canceled) = (%+v, %v), want context.Canceled and DaemonDead=false", rs, pollErr)
+	}
+
+	// Case 3: transient live-read error for turn 1 (which HAS saved terminal history) DOES settle.
+	faultSrc.setReadErr(transientErr)
+	if rs, pollErr := f.adapter.PollTurn(ctx, daemon.ref, daemon.entry.SessionID, t1.TurnID); pollErr != nil || rs.Status != schedule.StatusSucceeded {
+		t.Fatalf("PollTurn(saved terminal turn on live err) = (%+v, %v), want StatusSucceeded", rs, pollErr)
+	}
+
+	// Case 4: genuinely dead local daemon (no live entry, saved session exists, turn 2 not terminal)
+	// reports DaemonDead=true rather than ErrTargetMissing.
+	faultSrc.setReadErr(nil)
+	f.spawner.stopDaemon(daemon.entry.SessionID)
+	f.cfg.Past.RefreshOne(daemon.entry.SessionID)
+	if rs, pollErr := f.adapter.PollTurn(ctx, daemon.ref, daemon.entry.SessionID, "turn-unrecorded-dead"); pollErr != nil || !rs.DaemonDead {
+		t.Fatalf("PollTurn(dead local daemon, unrecorded turn) = (%+v, %v), want DaemonDead=true, nil err", rs, pollErr)
+	}
+}

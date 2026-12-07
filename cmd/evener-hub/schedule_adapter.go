@@ -319,6 +319,7 @@ func (a *hubScheduleAdapter) PollTurn(ctx context.Context, ref, sessionID, turnI
 		// reading the replacement session's turns (spec §9).
 		if sessionID != "" && liveSessionID != "" && liveSessionID != sessionID {
 			if rs, found, _ := pollSavedTurn(ctx, a.cfg, ref, sessionID, turnID); found {
+				rs.DaemonDead = true
 				return rs, nil
 			}
 			if parsed, parseErr := appwire.ParseRef(ref); parseErr == nil && parsed.SourceID != appwire.LocalSourceID {
@@ -390,12 +391,19 @@ func (a *hubScheduleAdapter) PollTurn(ctx context.Context, ref, sessionID, turnI
 		return schedule.RunStatus{}, fmt.Errorf("%w: %w", schedule.ErrTargetMissing, liveErr)
 	}
 
-	// Read saved turn history before concluding anything when the live daemon
-	// is unreachable or dead (spec §14).
-	if rs, turnFound, sessionFound := pollSavedTurn(ctx, a.cfg, ref, sessionID, turnID); turnFound {
+	// On a live-read error, settle only on saved terminal evidence (spec §14).
+	// A non-terminal saved entry or a mere past-store hit is not proof that a
+	// live daemon died; only a local route miss confirmed absent by the roster
+	// establishes DaemonDead.
+	rs, turnFound, sessionFound := pollSavedTurn(ctx, a.cfg, ref, sessionID, turnID)
+	if turnFound && isTerminalRunStatus(rs.Status) {
 		return rs, nil
-	} else if sessionFound {
-		return schedule.RunStatus{DaemonDead: true}, nil
+	}
+	if sessionFound && isDeadSessionError(liveErr) {
+		if a.cfg.Roster == nil || rosterEstablishesAbsence(ctx, a.cfg, appwire.ThreadReadParams{Ref: ref, ThreadID: sessionID}) {
+			return schedule.RunStatus{DaemonDead: true}, nil
+		}
+		return schedule.RunStatus{}, liveErr
 	}
 
 	if isScheduleTargetMissingError(liveErr) {
@@ -629,6 +637,15 @@ func mapWireTurnStatus(status string) string {
 	}
 }
 
+func isTerminalRunStatus(status string) bool {
+	switch status {
+	case schedule.StatusSucceeded, schedule.StatusFailed, schedule.StatusInterrupted:
+		return true
+	default:
+		return false
+	}
+}
+
 func findTurnStatus(turns []appwire.Turn, turnID string) (status, errMsg string, found bool) {
 	if turnID == "" {
 		return "", "", false
@@ -678,7 +695,7 @@ func pollSavedTurn(ctx context.Context, cfg hubcore.WebConfig, ref, sessionID, t
 		return schedule.RunStatus{}, false, true
 	}
 	if mapped, errMsg, found := findTurnStatus(resp.Thread.Turns, turnID); found {
-		return schedule.RunStatus{Status: mapped, Error: errMsg, DaemonDead: true}, true, true
+		return schedule.RunStatus{Status: mapped, Error: errMsg}, true, true
 	}
 	cursor := resp.OlderCursor
 	for page := 0; page < maxSavedTurnPollPages && cursor != ""; page++ {
@@ -691,7 +708,7 @@ func pollSavedTurn(ctx context.Context, cfg hubcore.WebConfig, ref, sessionID, t
 			break
 		}
 		if mapped, errMsg, found := findTurnStatus(listed.Data, turnID); found {
-			return schedule.RunStatus{Status: mapped, Error: errMsg, DaemonDead: true}, true, true
+			return schedule.RunStatus{Status: mapped, Error: errMsg}, true, true
 		}
 		if listed.NextCursor == "" || listed.NextCursor == cursor {
 			break
