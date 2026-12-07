@@ -262,7 +262,7 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
-test.each(["focus", "touch", "hybrid"])("a job in agent prose exposes its ID on %s and opens separately", (input) => {
+test.each(["focus", "touch", "hybrid", "mouse"])("a job link previews its ID on %s and opens separately", (input) => {
   vi.useFakeTimers();
   if (input !== "focus") onTestFinished(installMobileViewport(input === "hybrid" ? "(hover: hover)" : "(hover: none)"));
   const command = "printf 'step completed'\n".repeat(160);
@@ -274,7 +274,12 @@ test.each(["focus", "touch", "hybrid"])("a job in agent prose exposes its ID on 
   expect(bubble.textContent).not.toContain(JOB);
   expect(bubble.querySelector("button")).toBeNull();
   const touch = { button: 0, pointerType: "touch", pointerId: 1 };
-  if (input !== "focus") {
+  const hold = input === "touch" || input === "hybrid";
+  if (input === "mouse") {
+    fireEvent.pointerOver(link, { pointerType: "mouse" });
+    fireEvent.mouseOver(link);
+    advance(750);
+  } else if (hold) {
     fireEvent.pointerDown(link, touch);
     advance(750);
   }
@@ -283,7 +288,7 @@ test.each(["focus", "touch", "hybrid"])("a job in agent prose exposes its ID on 
   expect(preview).toContain(JOB);
   expect(preview.indexOf(JOB)).toBeLessThan(preview.indexOf(JOB_TITLE));
   expect(preview.indexOf(JOB)).toBeLessThan(preview.indexOf(command));
-  if (input !== "focus") {
+  if (hold) {
     fireEvent.pointerUp(link, touch);
     fireEvent.click(link);
     expect(workspaceStore.getState().panes.some((pane) => pane.type === "transcript")).toBe(false);

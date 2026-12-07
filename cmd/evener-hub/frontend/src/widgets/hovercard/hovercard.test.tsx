@@ -330,6 +330,7 @@ test.each([
   ["touch", true],
   ["touch", false],
   ["mouse", false],
+  ["mouse", true],
 ] as const)("a held %s pointer keeps its own menu and click behavior (hoverless: %s)", (pointerType, hoverless) => {
   vi.useFakeTimers();
   if (hoverless) installHoverlessMatchMedia();
@@ -349,6 +350,11 @@ test.each([
   const trigger = screen.getByRole("button", { name: "Fix flaky test" });
 
   const pointer = { button: 0, pointerType, pointerId: 1, clientX: 10, clientY: 10 };
+  if (pointerType === "mouse") {
+    fireEvent.pointerDown(trigger, { ...pointer, button: 2 });
+    expect(fireEvent.contextMenu(trigger, { button: 2 })).toBe(true);
+    fireEvent.pointerUp(trigger, { ...pointer, button: 2 });
+  }
   fireEvent.pointerDown(trigger, pointer);
   act(() => vi.advanceTimersByTime(LONG_PRESS_MS));
 
@@ -357,8 +363,6 @@ test.each([
     fireEvent.pointerUp(trigger, pointer);
     fireEvent.click(trigger);
     expect(activate).toHaveBeenCalledOnce();
-    fireEvent.pointerDown(trigger, { ...pointer, button: 2 });
-    expect(fireEvent.contextMenu(trigger, { button: 2 })).toBe(true);
     return;
   }
   const card = screen.getByRole("tooltip");
@@ -532,7 +536,7 @@ test("the focus a hoverless tap takes opens no card, and the tap still activates
   fireEvent.focus(row);
   expect(screen.queryByRole("tooltip")).toBeNull();
 
-  await user.click(trigger);
+  await user.pointer({ keys: "[TouchA]", target: trigger });
   expect(screen.queryByRole("tooltip")).toBeNull();
   expect(activate).toHaveBeenCalledOnce();
 });

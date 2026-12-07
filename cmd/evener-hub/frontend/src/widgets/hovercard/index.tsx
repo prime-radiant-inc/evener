@@ -38,9 +38,14 @@ const CLASS = {
  * card even when a mouse is attached. A tap activates the wrapped control;
  * the one click a lifted long press still sends is swallowed. */
 export function HoverCard({ label, children, focusTarget, longPressEnabled, block, sideAnchor }: HoverCardProps) {
-  const finger = useRef(false);
-  // A touch browser can follow pointerup with ordinary mouse and focus events.
-  const touchInput = useCallback(() => isHoverless() || (!!longPressEnabled && finger.current), [longPressEnabled]);
+  const pointer = useRef("");
+  // Compatibility mouse and focus events belong to the pointer that preceded them.
+  const touchInput = useCallback(() => {
+    if (longPressEnabled && (pointer.current === "mouse" || pointer.current === "touch")) {
+      return pointer.current === "touch";
+    }
+    return isHoverless();
+  }, [longPressEnabled]);
   const {
     visible,
     mounted,
@@ -113,15 +118,15 @@ export function HoverCard({ label, children, focusTarget, longPressEnabled, bloc
       {...triggerProps}
       {...longPress.handlers}
       onPointerEnter={(event) => {
-        finger.current = event.pointerType === "touch";
+        pointer.current = event.pointerType;
       }}
       onPointerDown={(event) => {
-        finger.current = event.pointerType === "touch";
+        pointer.current = event.pointerType;
         if (!longPressEnabled || !touchInput()) return clearClickSuppression();
         longPress.handlers.onPointerDown(event);
       }}
       onKeyDownCapture={(event) => {
-        finger.current = false;
+        pointer.current = "";
         if (event.key === "Enter" || event.key === " ") clearClickSuppression();
       }}
       onClickCapture={(event) => {
