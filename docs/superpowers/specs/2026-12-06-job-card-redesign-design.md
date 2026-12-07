@@ -11,7 +11,7 @@ Jesse's 2026-12-06 complaints, pinned to code while reproducing the real job (`j
 3. **Weird output**: the transcript's backgrounded `shell` tool call's expanded body renders `item.output` raw — the daemon bakes its own narration (`<system-reminder>` text) and the `[running in background as job_…]` receipt into `item.output` (`agent/session_tools_shell.go`), so the long job-id token wraps mid-token next to the agent's own words and a "13132 bytes" footer.
 4. **Hover card**: EntityRef's JobCard shows the raw command string (mono, not pretty-printed), a byte count, and no live output. The bubble is non-interactive (`pointer-events: none`), so open/copy actions live on the trigger, never inside the bubble.
 
-Also found while reproducing: the sidebar Jobs tab row loses its description (and the EntityRef link) after an activity refresh — the initial jobs read carries `description`, a later read does not. Investigate whether the wire genuinely drops it or the frontend drops it; if genuine, the row's fallback handles it (below).
+Also found while reproducing: the sidebar Jobs tab row loses its description (and the EntityRef link) after an activity refresh — the initial jobs read carries `description`, a later read does not. Investigated against current code and closed: the wire carries the description on every read (see the non-goals section above for the evidence); the observation matched the stale Nov-29 hub build, and the row's fallback chain owns any residual case.
 
 Jesse's rulings (2026-12-06): no collapse of the card (content is always visible, never hidden behind a click); approve this design's pick (below); **no wire addition** — the frontend consumes existing wire routes and fields only.
 
@@ -40,7 +40,7 @@ Jesse's rulings (2026-12-06): no collapse of the card (content is always visible
 - Every production symbol needs a production caller.
 - CSS tweaks get no automated width tests; visual review against the running app or the dev gallery is the sanctioned check.
 - Biome runs from `cmd/evener-hub/frontend` for web files; never from the repo root (the root resolves an unrelated biome@0.3.3 that checks nothing).
-- The sidebar row's description loss on refresh needs investigation: whether the wire's refreshed jobs read genuinely drops `description` (then the row's fallback handles it) or the frontend drops it. [open detail: investigate]
+- The sidebar row's description loss on refresh: investigated and closed — the wire does not drop it. Two consecutive live reads of a running job return the same description (pinned by `TestSessionActivityJobsDescriptionSurvivesRefresh`, agent/session_activity_background_test.go); the projection falls back Description→Command→Task (`projectActivityJob`, agent/jobs_activity.go:1856), so a shell job always carries one, and the truncation clips rather than empties. The reported loss matches the stale Nov-29 hub build (which also rendered the EntityRef link the current row never had). The row's fallback chain (intent → command first line → compact handle) owns any residual case.
 
 ## Approaches
 

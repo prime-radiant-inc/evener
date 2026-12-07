@@ -13,7 +13,6 @@ import {
   delegateWaitText,
   delegateWorkText,
   isFailedDelegateOutcome,
-  jobIsFailed,
   jobStatusDisplay,
   statedIntentOf,
   watchMeta,
@@ -22,7 +21,7 @@ import {
 import type { ReactNode } from "react";
 import { ActivityWatchDetail, type ViewingSession } from "../../panes/session/chrome/ActivityWatchDetail";
 import { jobStatusDotState } from "../../panes/session/chrome/activityFormat";
-import { ActivityTime } from "../../panes/session/chrome/activityTime";
+import { ActivityTime, quietFor } from "../../panes/session/chrome/activityTime";
 import { Disclosure, ListRow, SubagentDot, ToolIcon, type ToolIconTone } from "../../widgets";
 import { requireClass } from "../../widgets/internal/requireClass";
 import { WatchGlyph } from "../rail/RailRow";
@@ -32,8 +31,9 @@ import { agentActivityTime, jobActivityTime, watchActivityTime } from "./activit
 
 const CLASS = {
   rowGlyph: requireClass(styles.rowGlyph, "activitybar.module.css", "rowGlyph"),
-  rowMeta: requireClass(styles.rowMeta, "activitybar.module.css", "rowMeta"),
-  rowMono: requireClass(styles.rowMono, "activitybar.module.css", "rowMono"),
+  rowIntent: requireClass(styles.rowIntent, "activitybar.module.css", "rowIntent"),
+  rowIntentMono: requireClass(styles.rowIntentMono, "activitybar.module.css", "rowIntentMono"),
+  rowChip: requireClass(styles.rowChip, "activitybar.module.css", "rowChip"),
   watchSummary: requireClass(styles.watchSummary, "activitybar.module.css", "watchSummary"),
   watchGlyph: requireClass(styles.watchGlyph, "activitybar.module.css", "watchGlyph"),
 };
@@ -126,11 +126,27 @@ export function AgentRow({
   );
 }
 
+// The compact typed handle keeps identity readable when neither intent nor
+// command names the work: the id's final underscore segment, per the entity
+// link label convention (a job id is job_<owner>_<suffix>).
+function compactJobHandle(jobId: string): string {
+  return `job ${(jobId.split("_").pop() ?? jobId).slice(0, 16)}`;
+}
+
+function firstCommandLine(command: string | undefined): string | undefined {
+  const line = command?.split("\n")[0]?.trim();
+  return line ? line : undefined;
+}
+
+// The Jobs tab's row: the intent names the work, the strip states what the
+// job is doing now (status word, elapsed, quietness). The label clamps to two
+// lines; the raw command and the entity id link stay out of the row — the
+// log pane owns the command, the tooltip owns the full id.
 export function JobRow({ job, onOpen, now }: { job: JobActivityJob; onOpen?: () => void; now: number }) {
-  const description = statedIntentOf(job);
+  const intent = statedIntentOf(job);
+  const label = intent || firstCommandLine(job.command) || compactJobHandle(job.jobId);
   const status = jobStatusDisplay(job.status, job.reason);
-  const successful = job.terminal && job.status === "completed" && !jobIsFailed(job);
-  const failed = jobIsFailed(job);
+  const quiet = job.terminal ? undefined : quietFor(job.lastOutputAt, now);
   return (
     <ListRow
       variant="plain"
@@ -141,18 +157,23 @@ export function JobRow({ job, onOpen, now }: { job: JobActivityJob; onOpen?: () 
         </span>
       }
       label={
-        <span className={description ? undefined : CLASS.rowMono} title={job.command}>
+        <span className={intent ? CLASS.rowIntent : CLASS.rowIntentMono} title={job.jobId}>
           <RowStatus wireStatus={job.status} />
-          {description || job.command?.trim() || job.jobId}
+          {label}
         </span>
       }
-      chips={<ActivityTime value={jobActivityTime(job)} now={now} />}
-      meta={
-        successful ? undefined : (
-          <span data-activity-meta data-failed={failed || undefined}>
+      chips={
+        <>
+          <span className={CLASS.rowChip} data-activity-word>
             {status}
           </span>
-        )
+          <ActivityTime value={jobActivityTime(job)} now={now} />
+          {quiet === undefined ? null : (
+            <span className={CLASS.rowChip} data-activity-quiet>
+              {quiet}
+            </span>
+          )}
+        </>
       }
       onSelect={onOpen}
       data-activity-anchor={activityNodeID({ ...job, kind: "shell" })}

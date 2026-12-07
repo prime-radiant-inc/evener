@@ -2,6 +2,7 @@ package agent
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -72,6 +73,50 @@ func TestSessionActivityBackgroundEligibilityMatchesPagesAndCounts(t *testing.T)
 	if err != nil || !summary.Jobs.Known || summary.Jobs.Total != 3 || summary.Jobs.Active != 3 {
 		t.Errorf("counts disagree: %+v, error %v", summary.Jobs, err)
 	}
+}
+
+// TestSessionActivityJobsDescriptionSurvivesRefresh pins the sidebar's
+// reported description loss: the sidebar's merged snapshot replaces a row
+// wholesale when a refresh read returns it (sessionActivityStore mergeRows),
+// so a refresh read must carry the same launch description the initial read
+// carried. Both reads here run while the job is live, so both take the
+// running-record projection override the sidebar's refresh takes.
+func TestSessionActivityJobsDescriptionSurvivesRefresh(t *testing.T) {
+	t.Parallel()
+	s := newSession(t, withDir(t.TempDir()), withConfig(SessionConfig{
+		StateDir: t.TempDir(), AgentsDocPath: filepath.Join(t.TempDir(), "no-AGENTS.md"),
+		testOnly: testConfig{skipGitSnapshot: true, minimalSystemPrompt: true, noSyncJobStore: true},
+	}))
+	jm := s.jobManager
+	result := runShell(context.Background(), jm, s.env.(execenv.StreamingExecutor), shellArgs{
+		Command: "sleep 2", Description: "hold the door", Background: true,
+	})
+	if result.JobID == "" || !result.RunningInBackground {
+		t.Fatalf("background start = %+v", result)
+	}
+	params := appwire.SessionActivityListParams{Ref: encodeRef("", s.ID())}
+	readRow := func(read int) appwire.JobActivityJob {
+		page, err := s.ListActivityJobs(context.Background(), params)
+		if err != nil {
+			t.Fatalf("read %d: %v", read, err)
+		}
+		for _, job := range page.Jobs {
+			if job.JobID == result.JobID {
+				return job
+			}
+		}
+		t.Fatalf("read %d: job %s missing from the activity page", read, result.JobID)
+		return appwire.JobActivityJob{}
+	}
+	first := readRow(1)
+	if first.Description == "" {
+		t.Fatalf("initial read carries no description: %+v", first)
+	}
+	second := readRow(2)
+	if second.Description != first.Description {
+		t.Fatalf("refresh changed the description: first=%q second=%q", first.Description, second.Description)
+	}
+	waitForShellDone(t, jm, result.JobID)
 }
 
 func TestSessionActivityBackgroundExcludedGapHasBoundedContinuation(t *testing.T) {
