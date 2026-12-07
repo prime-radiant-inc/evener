@@ -37,7 +37,8 @@ import (
 func TestServeACPWirePeer(t *testing.T) {
 	mode := os.Args[len(os.Args)-1]
 	resumable := mode == "acp-wire-resumable-peer"
-	if !resumable && mode != "acp-wire-peer" {
+	mcpHelper := mode == "acp-wire-mcp-peer"
+	if !resumable && !mcpHelper && mode != "acp-wire-peer" {
 		return
 	}
 	if os.WriteFile("peer-pid", []byte(strconv.Itoa(os.Getpid())), 0600) != nil {
@@ -93,6 +94,11 @@ func TestServeACPWirePeer(t *testing.T) {
 			reply(msg.ID, struct{}{})
 		case "session/new":
 			recordMCP("session-new-mcp.json", msg.Params.McpServers)
+			if mcpHelper {
+				// Still unanswered: no binding has committed, so the helper must
+				// serve the static surface and refuse every tool call.
+				probeMCPHelperBeforeBinding(msg.Params.McpServers)
+			}
 			cwd, err := os.Getwd()
 			if err != nil || msg.Params.CWD != cwd {
 				os.Exit(4)

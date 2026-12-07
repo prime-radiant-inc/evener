@@ -54,6 +54,13 @@ func productEvenerEnvVars() []envvars.Var {
 // their own TestMain creates land inside it too: several are killed by a signal
 // or leave through os.Exit on purpose and never reach their own cleanup.
 func TestMain(m *testing.M) {
+	// The vendor launches the executable named in its MCP descriptor. In this
+	// package that executable is this test binary, so route the real product
+	// subcommand before the testing package consumes the arguments.
+	if len(os.Args) > 1 && os.Args[1] == "acp-mcp-helper" {
+		mainWithDeps(defaultMainDeps())
+		os.Exit(0)
+	}
 	// When evener dev cli-shards launches this binary as a shard, its
 	// -test.run regex arrives through a file (see shardrun). Apply it first:
 	// flag.Parse must run before it, and the EVENER_* sweep below would
