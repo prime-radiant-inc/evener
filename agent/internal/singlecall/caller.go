@@ -234,11 +234,9 @@ func (c *Caller) Query(ctx context.Context, req Request) Result {
 				llm.User(fmt.Sprintf("Your previous reply failed JSON Schema validation (%s). Reply with ONLY valid JSON matching the schema.", valErr.Error())),
 			)
 			repairReq.Messages = repairMsgs
-			repairReq.Tools, repairReq.ToolChoice, repairReq.WebSearch, repairReq.RequireNoTools = nil, nil, false, true
-			repairReq.PreviousResponseID, repairReq.ConversationID = "", ""
 
 			repairResp, repairGroupID, repairRoute, repairErr := c.executeAttempt(ctx, base, target, requestedRoute, repairReq)
-			res.Usage = addUsage(res.Usage, repairResp.Usage)
+			res.Usage = res.Usage.Add(repairResp.Usage)
 			res.DurationMS = max(c.now().Sub(start).Milliseconds(), 0)
 			if repairGroupID != "" {
 				res.AttemptGroupID = repairGroupID

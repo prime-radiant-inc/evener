@@ -1,12 +1,13 @@
 package singlecall
 
 import (
+	"maps"
 	"math"
+	"slices"
 	"strconv"
 	"strings"
-	"unicode/utf8"
 
-	"primeradiant.com/evener/llm"
+	"primeradiant.com/evener/agent/internal/runetrim"
 )
 
 const (
@@ -157,10 +158,7 @@ func coerceLosslessToSchema(val any, schema map[string]any) (any, bool) {
 				continue
 			}
 			if !changed {
-				cloned = make(map[string]any, len(m))
-				for mk, mv := range m {
-					cloned[mk] = mv
-				}
+				cloned = maps.Clone(m)
 				changed = true
 			}
 			cloned[k] = next
@@ -185,7 +183,7 @@ func coerceLosslessToSchema(val any, schema map[string]any) (any, bool) {
 				continue
 			}
 			if !changed {
-				cloned = append([]any(nil), arr...)
+				cloned = slices.Clone(arr)
 				changed = true
 			}
 			cloned[i] = next
@@ -282,34 +280,6 @@ func parseLosslessNumber(raw string, requireInteger bool) (float64, bool) {
 	return n, true
 }
 
-func addUsage(a, b llm.Usage) llm.Usage {
-	out := llm.Usage{
-		InputTokens:  a.InputTokens + b.InputTokens,
-		OutputTokens: a.OutputTokens + b.OutputTokens,
-		TotalTokens:  a.TotalTokens + b.TotalTokens,
-	}
-	out.ReasoningTokens = addOptionalInt(a.ReasoningTokens, b.ReasoningTokens)
-	out.CacheReadTokens = addOptionalInt(a.CacheReadTokens, b.CacheReadTokens)
-	out.CacheWriteTokens = addOptionalInt(a.CacheWriteTokens, b.CacheWriteTokens)
-	out.CacheWrite1hTokens = addOptionalInt(a.CacheWrite1hTokens, b.CacheWrite1hTokens)
-	out.ReasoningTokensEstimated = addOptionalInt(a.ReasoningTokensEstimated, b.ReasoningTokensEstimated)
-	return out
-}
-
-func addOptionalInt(a, b *int) *int {
-	if a == nil && b == nil {
-		return nil
-	}
-	sum := 0
-	if a != nil {
-		sum += *a
-	}
-	if b != nil {
-		sum += *b
-	}
-	return &sum
-}
-
 func isASCIIDigits(s string) bool {
 	if s == "" {
 		return false
@@ -326,9 +296,5 @@ func clipRepairReply(s string) string {
 	if len(s) <= maxRepairPrevReplyBytes {
 		return s
 	}
-	cut := maxRepairPrevReplyBytes
-	for cut > 0 && !utf8.RuneStart(s[cut]) {
-		cut--
-	}
-	return s[:cut] + "\n...[truncated]"
+	return runetrim.Cut(s, maxRepairPrevReplyBytes) + "\n...[truncated]"
 }

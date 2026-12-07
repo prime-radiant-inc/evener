@@ -115,29 +115,29 @@ func buildBody(req llm.Request, res registry.Resolved, stream bool) (out map[str
 		body["stop"] = req.StopSequences
 	}
 	if req.ResponseFormat != nil {
-		if req.ResponseFormat.Type == "json_schema" && openaichat.CyclicSchema(req.ResponseFormat.JSONSchema) {
-			return nil, &llm.ConfigurationError{
-				ProviderInstance: res.Instance,
-				Message:          "response_format json_schema contains a cycle",
-				Cause:            openaichat.ErrCyclicSchema,
-			}
-		}
-		format := openaichat.ToChatResponseFormat(*req.ResponseFormat)
-		if caps.StructuredOutput != nil && !*caps.StructuredOutput && format["type"] == "json_schema" {
-			instr, err := openaichat.JSONObjectFallbackInstruction(req.ResponseFormat.JSONSchema)
-			if err != nil {
-				if cfgErr, ok := errors.AsType[*llm.ConfigurationError](err); ok && cfgErr.ProviderInstance == "" {
-					cfgErr.ProviderInstance = res.Instance
+		if req.ResponseFormat.Type == "json_schema" {
+			if caps.StructuredOutput != nil && !*caps.StructuredOutput {
+				instr, err := openaichat.JSONObjectFallbackInstruction(req.ResponseFormat.JSONSchema)
+				if err != nil {
+					if cfgErr, ok := errors.AsType[*llm.ConfigurationError](err); ok && cfgErr.ProviderInstance == "" {
+						cfgErr.ProviderInstance = res.Instance
+					}
+					return nil, err
 				}
-				return nil, err
+				if instr != "" {
+					msgs = appendChatSystemInstruction(msgs, caps, instr)
+					body["messages"] = msgs
+				}
+				body["response_format"] = map[string]any{"type": "json_object"}
+			} else {
+				if err := openaichat.CheckAcyclicSchema(req.ResponseFormat.JSONSchema, res.Instance); err != nil {
+					return nil, err
+				}
+				body["response_format"] = openaichat.ToChatResponseFormat(*req.ResponseFormat)
 			}
-			if instr != "" {
-				msgs = appendChatSystemInstruction(msgs, caps, instr)
-				body["messages"] = msgs
-			}
-			format = map[string]any{"type": "json_object"}
+		} else {
+			body["response_format"] = openaichat.ToChatResponseFormat(*req.ResponseFormat)
 		}
-		body["response_format"] = format
 	}
 	if !optionCarriesReasoning {
 		applyThinkingFormat(body, req, caps)

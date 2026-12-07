@@ -17,18 +17,15 @@ func toResponsesResponseFormat(rf llm.ResponseFormat, structured bool) (any, str
 	case "json":
 		return map[string]any{"type": "json"}, "", nil
 	case "json_schema":
-		if openaichat.CyclicSchema(rf.JSONSchema) {
-			return nil, "", &llm.ConfigurationError{
-				Message: "response_format json_schema contains a cycle",
-				Cause:   openaichat.ErrCyclicSchema,
-			}
-		}
 		if !structured {
 			instr, err := openaichat.JSONObjectFallbackInstruction(rf.JSONSchema)
 			if err != nil {
 				return nil, "", err
 			}
 			return map[string]any{"type": "json_object"}, instr, nil
+		}
+		if err := openaichat.CheckAcyclicSchema(rf.JSONSchema, ""); err != nil {
+			return nil, "", err
 		}
 		schema := rf.JSONSchema
 		strict := rf.Strict

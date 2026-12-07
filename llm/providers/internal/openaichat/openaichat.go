@@ -34,6 +34,19 @@ func NegotiateJSONSchema(schema map[string]any) (map[string]any, bool) {
 	return schema, false
 }
 
+// CheckAcyclicSchema returns a typed ConfigurationError when schema contains a
+// Go reference cycle. Passing an empty instance leaves ProviderInstance unset.
+func CheckAcyclicSchema(schema map[string]any, instance string) error {
+	if CyclicSchema(schema) {
+		return &llm.ConfigurationError{
+			ProviderInstance: instance,
+			Message:          "response_format json_schema contains a cycle",
+			Cause:            ErrCyclicSchema,
+		}
+	}
+	return nil
+}
+
 // JSONObjectFallbackInstruction builds a bounded system-prompt instruction for
 // routes that downgrade json_schema to json_object mode. Non-object roots
 // cannot be satisfied by json_object and return a typed ConfigurationError
@@ -42,11 +55,8 @@ func JSONObjectFallbackInstruction(schema map[string]any) (string, error) {
 	if schema == nil {
 		return "", nil
 	}
-	if CyclicSchema(schema) {
-		return "", &llm.ConfigurationError{
-			Message: "response_format json_schema contains a cycle",
-			Cause:   ErrCyclicSchema,
-		}
+	if err := CheckAcyclicSchema(schema, ""); err != nil {
+		return "", err
 	}
 	if !isObjectRootSchema(schema) {
 		return "", &llm.ConfigurationError{

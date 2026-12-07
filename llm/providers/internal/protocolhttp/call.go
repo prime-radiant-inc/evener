@@ -74,11 +74,12 @@ type Prepared struct {
 // the final body. Steps 2–4 all edit c.Body in place, so c.Body is the
 // wire body afterwards, not the body the protocol built.
 func Prepare(ctx context.Context, c *Call) (*Prepared, error) {
+	forbidTools := c.ForbidTools || c.Req.RequireNoTools
 	var pruned []string
 	if c.Body != nil {
 		pruned = registry.Prune(c.Body, c.Res.Caps, c.Res.Protocol)
 		registry.ApplyBodyConstants(c.Body, c.Res.Transport.Body)
-		if c.ForbidTools {
+		if forbidTools {
 			if err := checkNoToolsInBody(c.Body, c.Res.Instance); err != nil {
 				return nil, err
 			}
@@ -107,17 +108,20 @@ func Prepare(ctx context.Context, c *Call) (*Prepared, error) {
 	if err := auth.Apply(ctx, httpReq, c.Res); err != nil {
 		return nil, err
 	}
+	bodyMutatedAfterCheck := false
 	if preparer, ok := auth.(llm.RequestPreparer); ok && c.Body != nil {
 		if err := preparer.PrepareRequest(ctx, httpReq, c.Body, c.Req, c.Res); err != nil {
 			return nil, err
 		}
+		bodyMutatedAfterCheck = true
 	}
 	if c.FinalizeBody != nil && c.Body != nil {
 		if err := c.FinalizeBody(ctx, c.Body); err != nil {
 			return nil, err
 		}
+		bodyMutatedAfterCheck = true
 	}
-	if c.ForbidTools && c.Body != nil {
+	if forbidTools && bodyMutatedAfterCheck && c.Body != nil {
 		if err := checkNoToolsInBody(c.Body, c.Res.Instance); err != nil {
 			return nil, err
 		}
