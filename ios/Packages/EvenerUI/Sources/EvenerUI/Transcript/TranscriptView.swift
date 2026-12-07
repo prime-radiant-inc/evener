@@ -461,8 +461,8 @@ private struct TranscriptPage: View {
     /// and measured. The bottom edge of a lazy list is only where the list
     /// guesses its unbuilt rows end, and a guess that changes can leave the
     /// screen below the last row.
-    private func pinToEnd() {
-        position.scrollTo(id: TranscriptList.endID, anchor: .bottom)
+    private func pinToEnd(target: String = TranscriptList.endID) {
+        position.scrollTo(id: target, anchor: .bottom)
     }
 
     private func keyboardScroll(by direction: CGFloat, page: Bool) {
@@ -476,22 +476,17 @@ private struct TranscriptPage: View {
     /// now on. They are following from the start of the move, so rows the
     /// list measures on the way, or a reply that grows meanwhile, keep the
     /// end coming back to them rather than leaving them short of it.
-    private func goToEnd(animated: Bool) {
+    private func goToEnd(animated: Bool, target: String = TranscriptList.endID) {
         presentation.leaveLocatedHistory()
         opening = nil
         presentation.reachedEnd()
-        withAnimation(animated && !reduceMotion ? .default : nil) { pinToEnd() }
+        withAnimation(animated && !reduceMotion ? .default : nil) { pinToEnd(target: target) }
     }
 
     private func showApproval() {
         presentation.cancelBoardHit()
         if presentation.find != nil { presentation.endFind() }
-        presentation.leaveLocatedHistory()
-        opening = nil
-        presentation.reachedEnd()
-        withAnimation(reduceMotion ? nil : .default) {
-            position.scrollTo(id: TranscriptList.approvalID, anchor: .bottom)
-        }
+        goToEnd(animated: true, target: TranscriptList.approvalID)
     }
 
     /// Brings the block Find is on to the middle of the screen.

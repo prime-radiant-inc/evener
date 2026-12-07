@@ -11,7 +11,8 @@ struct OverviewJobs<SearchStatus: View>: View {
     @ViewBuilder let searchStatus: (Bool) -> SearchStatus
 
     var body: some View {
-        let jobs = jobRows.filter(query.matches)
+        let rows = jobRows
+        let jobs = query.isActive ? rows.filter(query.matches) : rows
         if !jobs.isEmpty || (!query.isActive && store.jobs.hasMore) {
             Section {
                 ForEach(jobs) { job in

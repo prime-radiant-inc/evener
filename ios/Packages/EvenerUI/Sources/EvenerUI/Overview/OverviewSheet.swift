@@ -192,16 +192,18 @@ private struct OverviewPage: View {
     @ViewBuilder private func category(_ section: OverviewSection) -> some View {
         switch section {
         case .agents:
+            let context = scanContext(scope.delegates.delegates)
             categoryList(section)
                 .searchable(text: $searchText, placement: .navigationBarDrawer(displayMode: .always), prompt: "Search agents")
-                .task(id: scanContext(scope.delegates.delegates)) {
-                    await searchPages(scope.delegates, kind: .delegates, context: scanContext(scope.delegates.delegates))
+                .task(id: context) {
+                    await searchPages(scope.delegates, kind: .delegates, context: context)
                 }
         case .jobs:
+            let context = scanContext(scope.activity.jobs)
             categoryList(section)
                 .searchable(text: $searchText, placement: .navigationBarDrawer(displayMode: .always), prompt: "Search jobs")
-                .task(id: scanContext(scope.activity.jobs)) {
-                    await searchPages(scope.activity, kind: .jobs, context: scanContext(scope.activity.jobs))
+                .task(id: context) {
+                    await searchPages(scope.activity, kind: .jobs, context: context)
                 }
         case .links:
             categoryList(section)
@@ -300,7 +302,8 @@ private struct OverviewPage: View {
             } else { threadStatus }
         case .links:
             if let model = scope.thread.model {
-                let links = model.sessionUrls.filter(query.matches)
+                let query = query
+                let links = query.isActive ? model.sessionUrls.filter(query.matches) : model.sessionUrls
                 if links.isEmpty {
                     if query.isActive { message("No matching saved links").accessibilityIdentifier("overview.search.empty") }
                     else { message("No saved links") }
@@ -338,15 +341,13 @@ private struct OverviewPage: View {
     }
 
     @ViewBuilder private func searchStatus<Row>(_ collection: ActivityCollection<Row>, hasMatches: Bool) -> some View {
-        if collection.read.failure != nil || collection.read.unavailable || !collection.issues.isEmpty {
-            message("Some search results may be missing")
-                .accessibilityIdentifier("overview.search.incomplete")
-        } else if collection.complete && !collection.read.pending {
+        let incomplete = collection.read.failure != nil || collection.read.unavailable || !collection.issues.isEmpty
+        if !incomplete && collection.complete && !collection.read.pending {
             if !hasMatches {
                 message("No matches").accessibilityIdentifier("overview.search.empty")
             }
-        } else if collection.read.loading || collection.context == nil
-                    || (collection.hasMore && finishedScan != collection.context) {
+        } else if !incomplete && (collection.read.loading || collection.context == nil
+                    || (collection.hasMore && finishedScan != collection.context)) {
             ProgressView("Searching…")
                 .frame(maxWidth: .infinity)
                 .listRowSeparator(.hidden)
