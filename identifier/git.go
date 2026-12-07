@@ -100,6 +100,14 @@ func ResolveCleanOK(path string) (string, bool) {
 	return filepath.Clean(path), false
 }
 
+// mainCheckoutLocal discovers the main checkout behind cwd, walking up to
+// the first .git entry. Every path it reads on the stat-guardable arms — the
+// .git entries on the walk, a pointer file's bytes and the admin directory
+// it names, the selected root — is mirrored in hubcore's ProjectMapCache
+// guards, which memoize resolutions and re-validate this read set per
+// capture; change what this function reads and that mirror must move with
+// it. Resolutions that fall through to the git binary are never memoized,
+// because no stat guard can mirror what it reads.
 func mainCheckoutLocal(cwd string) (string, bool, error) {
 	dir := filepath.Clean(cwd)
 	for {

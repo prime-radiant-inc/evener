@@ -676,7 +676,7 @@ func BuildTree(metas []schema.SessionMeta, live []LiveEntry, decisions map[Archi
 // at the tree ingestion boundary. Failed resolutions are intentionally absent;
 // pathless entries remain in the presentation-only no-project bucket.
 func ResolveProjectMap(metas []schema.SessionMeta, live []LiveEntry) map[string]identifier.Project {
-	projects, _ := resolveProjectMap(metas, live, false)
+	projects, _ := resolveProjectMap(nil, metas, live, false)
 	return projects
 }
 
@@ -685,16 +685,18 @@ func ResolveProjectMap(metas []schema.SessionMeta, live []LiveEntry) map[string]
 // resolved. Destructive callers use this form so they cannot act on a partial
 // view of canonical project membership.
 func ResolveProjectMapStrict(metas []schema.SessionMeta, live []LiveEntry) (map[string]identifier.Project, error) {
-	return resolveProjectMap(metas, live, true)
+	return resolveProjectMap(nil, metas, live, true)
 }
 
-func resolveProjectMap(metas []schema.SessionMeta, live []LiveEntry, strict bool) (map[string]identifier.Project, error) {
+func resolveProjectMap(cache *ProjectMapCache, metas []schema.SessionMeta, live []LiveEntry, strict bool) (map[string]identifier.Project, error) {
 	projects := make(map[string]identifier.Project)
 	// failedPaths records paths whose non-strict resolution failed earlier in
 	// this call, so a missing path repeated across many entries costs one
 	// resolution attempt. Successful paths are already represented by projects.
 	// The set lives here, not in a package-level cache, so a directory recreated
-	// between captures resolves on the next capture.
+	// between captures resolves on the next capture; a nil cache keeps that
+	// freshness for every capture, and a ProjectMapCache preserves it by
+	// re-validating each answer's stat guards on every hit.
 	var failedPaths map[string]struct{}
 	for _, m := range metas {
 		path := EffectiveWorkingDir(m)
@@ -707,7 +709,7 @@ func resolveProjectMap(metas []schema.SessionMeta, live []LiveEntry, strict bool
 		if _, ok := failedPaths[path]; ok {
 			continue
 		}
-		project, err := identifier.ResolveProject(path)
+		project, err := resolveProjectForMap(cache, path)
 		if err != nil {
 			if strict {
 				return nil, fmt.Errorf("resolve project %q: %w", path, err)
@@ -735,7 +737,7 @@ func resolveProjectMap(metas []schema.SessionMeta, live []LiveEntry, strict bool
 		if _, ok := failedPaths[path]; ok {
 			continue
 		}
-		project, err := identifier.ResolveProject(path)
+		project, err := resolveProjectForMap(cache, path)
 		if err != nil {
 			if strict {
 				return nil, fmt.Errorf("resolve project %q: %w", path, err)
@@ -749,6 +751,15 @@ func resolveProjectMap(metas []schema.SessionMeta, live []LiveEntry, strict bool
 		projects[path] = project
 	}
 	return projects, nil
+}
+
+// resolveProjectForMap resolves one working directory, through cache when one
+// is threaded and a guarded answer is stored.
+func resolveProjectForMap(cache *ProjectMapCache, path string) (identifier.Project, error) {
+	if cache == nil {
+		return identifier.ResolveProject(path)
+	}
+	return cache.ResolveProject(path)
 }
 
 // treeMetasWithLive combines indexed metadata with live-only project sessions.
