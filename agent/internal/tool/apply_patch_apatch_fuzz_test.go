@@ -23,7 +23,7 @@ package tool
 import (
 	"os"
 	"path/filepath"
-	"sort"
+	"slices"
 	"strings"
 	"testing"
 
@@ -191,7 +191,7 @@ func apatch_treeEqual(a, b map[string]string) bool {
 	for k := range a {
 		keys = append(keys, k)
 	}
-	sort.Strings(keys)
+	slices.Sort(keys)
 	for _, k := range keys {
 		if bv, ok := b[k]; !ok || bv != a[k] {
 			return false

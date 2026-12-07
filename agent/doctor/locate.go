@@ -4,7 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"sort"
+	"slices"
 	"strings"
 
 	"primeradiant.com/evener/agent/internal/bucketref"
@@ -108,7 +108,7 @@ func locateAcrossBuckets(buckets []bucket, stateRoot string, sel selector) (Path
 		for _, b := range found {
 			projectIDs = append(projectIDs, b.projectID)
 		}
-		sort.Strings(projectIDs)
+		slices.Sort(projectIDs)
 		return Paths{}, fmt.Errorf("session %s is ambiguous across %d buckets: %s (disambiguate with proj:<project-id>:%s)",
 			sel.sid, len(found), strings.Join(projectIDs, ", "), sel.sid)
 	}

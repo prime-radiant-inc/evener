@@ -1549,7 +1549,7 @@ func watchClearEventsForRecords(watches map[string]*jobstore.WatchRecord, ts tim
 		}
 		watchIDs = append(watchIDs, watchID)
 	}
-	sort.Strings(watchIDs)
+	slices.Sort(watchIDs)
 	events := make([]jobstore.Event, 0, len(watchIDs))
 	for _, watchID := range watchIDs {
 		watch := watches[watchID]

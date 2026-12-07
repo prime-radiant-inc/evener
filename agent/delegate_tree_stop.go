@@ -341,7 +341,7 @@ func (c *delegateTreeController) stopSubtreeLocked(actor delegateActor, targetID
 	for deliveryID := range c.deliveryClaims {
 		claimIDs = append(claimIDs, deliveryID)
 	}
-	sort.Strings(claimIDs)
+	slices.Sort(claimIDs)
 	for _, deliveryID := range claimIDs {
 		claim := c.deliveryClaims[deliveryID]
 		if claim == nil {
@@ -362,7 +362,7 @@ func (c *delegateTreeController) stopSubtreeLocked(actor delegateActor, targetID
 	for id := range members {
 		ids = append(ids, id)
 	}
-	sort.Strings(ids)
+	slices.Sort(ids)
 	for _, id := range ids {
 		updates.updates = append(updates.updates, c.capturedPlanLocked(id))
 	}
@@ -694,7 +694,7 @@ func (c *delegateTreeController) closeRuntimeTree(ctx context.Context) error {
 		}
 	}
 	c.mu.Unlock()
-	sort.Strings(roots)
+	slices.Sort(roots)
 	for _, rootID := range roots {
 		if _, joined := joinedMembers[rootID]; joined {
 			continue

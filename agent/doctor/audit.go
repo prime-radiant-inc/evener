@@ -684,7 +684,7 @@ func sortedNonReproKeys(sessions map[string]nonReproSession) []string {
 	for k := range sessions {
 		keys = append(keys, k)
 	}
-	sort.Strings(keys)
+	slices.Sort(keys)
 	return keys
 }
 

@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"reflect"
 	"slices"
-	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -590,7 +589,7 @@ func (c *delegateTreeController) ReplayDeliveries() []delegateDeliveryPlan {
 	for id := range c.durable {
 		ids = append(ids, id)
 	}
-	sort.Strings(ids)
+	slices.Sort(ids)
 	plans := make([]delegateDeliveryPlan, 0, len(ids))
 	for _, id := range ids {
 		aggregate := c.durable[id]
@@ -1109,7 +1108,7 @@ func (c *delegateTreeController) replayDeliveriesForOwnerLocked(ownerDelegateID 
 	for id := range c.durable {
 		ids = append(ids, id)
 	}
-	sort.Strings(ids)
+	slices.Sort(ids)
 	plans := make([]delegateDeliveryPlan, 0)
 	for _, id := range ids {
 		aggregate := c.durable[id]

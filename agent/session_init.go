@@ -10,7 +10,6 @@ import (
 	"path/filepath"
 	"runtime"
 	"slices"
-	"sort"
 	"strings"
 	"sync"
 	"testing"
@@ -2345,7 +2344,7 @@ func (s *Session) initPlugins(sessionStartKind plugin.SessionStartKind, runSessi
 			s.unsupportedPluginHookEvents[event] = true
 			unsupported = append(unsupported, string(event))
 		}
-		sort.Strings(unsupported)
+		slices.Sort(unsupported)
 		for _, event := range unsupported {
 			s.pendingHookWarnings = append(s.pendingHookWarnings, events.WarningData{
 				Source:     "hooks",
@@ -2363,7 +2362,7 @@ func (s *Session) initPlugins(sessionStartKind plugin.SessionStartKind, runSessi
 		for event := range p.UnknownHooks {
 			unknown = append(unknown, event)
 		}
-		sort.Strings(unknown)
+		slices.Sort(unknown)
 		for _, event := range unknown {
 			s.pendingHookWarnings = append(s.pendingHookWarnings, events.WarningData{
 				Source:     "hooks",
@@ -2802,7 +2801,7 @@ func unsupportedHandlerTypeWarnings(p plugin.Instance) []events.WarningData {
 	for event := range p.Hooks {
 		eventNames = append(eventNames, string(event))
 	}
-	sort.Strings(eventNames)
+	slices.Sort(eventNames)
 
 	var out []events.WarningData
 	for _, event := range eventNames {
@@ -2885,7 +2884,7 @@ func commandUnenforcedFieldWarnings(p plugin.Instance) []events.WarningData {
 	for name := range p.Commands {
 		names = append(names, name)
 	}
-	sort.Strings(names)
+	slices.Sort(names)
 
 	var out []events.WarningData
 	for _, name := range names {

@@ -3,7 +3,7 @@ package doctor
 import (
 	"context"
 	"fmt"
-	"sort"
+	"slices"
 	"strings"
 
 	"primeradiant.com/evener/agent/internal/delegatestore"
@@ -169,7 +169,7 @@ func observerChildren(stateBase string, paths Paths) []TreeNode {
 		return nil
 	}
 	observers := append([]string(nil), meta.ObservedBy...)
-	sort.Strings(observers)
+	slices.Sort(observers)
 	nodes := make([]TreeNode, 0, len(observers))
 	for _, obs := range observers {
 		node := TreeNode{SessionID: obs, Edge: "observer"}

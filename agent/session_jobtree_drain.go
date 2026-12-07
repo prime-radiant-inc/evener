@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"slices"
-	"sort"
 	"strings"
 	"time"
 
@@ -524,7 +523,7 @@ func (s *Session) backgroundDrainState() (undisposed, background []string, sole,
 	if len(background) == 0 || len(background) != len(all) {
 		return nil, background, false, false, nil
 	}
-	sort.Strings(background)
+	slices.Sort(background)
 	undisposed = make([]string, 0, len(background))
 	allWatched = true
 	for _, id := range background {
@@ -543,7 +542,7 @@ func (s *Session) backgroundDrainState() (undisposed, background []string, sole,
 	if len(undisposed) == 0 {
 		return nil, background, false, allWatched, nil
 	}
-	sort.Strings(undisposed)
+	slices.Sort(undisposed)
 	return undisposed, background, true, allWatched, nil
 }
 
@@ -1097,7 +1096,7 @@ func (s *Session) subtreeUndisposableStoppedDelegates() []string {
 		}
 		ids = append(ids, child.subtreeUndisposableStoppedDelegates()...)
 	}
-	sort.Strings(ids)
+	slices.Sort(ids)
 	return ids
 }
 

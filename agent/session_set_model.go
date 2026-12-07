@@ -3,7 +3,7 @@ package agent
 import (
 	"context"
 	"fmt"
-	"sort"
+	"slices"
 	"strings"
 	"time"
 
@@ -289,7 +289,7 @@ func cappedModelIDs(models []registry.Resolved) []string {
 		seen[row.ModelID] = true
 		ids = append(ids, row.ModelID)
 	}
-	sort.Strings(ids)
+	slices.Sort(ids)
 	if len(ids) == 0 {
 		return nil
 	}
