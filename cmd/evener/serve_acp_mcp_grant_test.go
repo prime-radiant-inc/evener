@@ -120,9 +120,9 @@ func TestServeACPMCPWrongGrantRefusedWithBindingCode(t *testing.T) {
 	defer valid.close()
 	initializeMCPHelper(t, valid)
 	validClass, validCode := callNotesRead(valid)
-	if validClass != mcpReplyError || validCode == pre.PreCommitErrorCode || validCode == 0 {
-		t.Fatalf("valid-grant post-commit tools/call outcome = %q with code %d, want a nonzero refusal distinct from the binding refusal %d",
-			validClass, validCode, pre.PreCommitErrorCode)
+	if validClass != mcpReplyResult {
+		t.Fatalf("valid-grant post-commit tools/call outcome = %q with code %d, want the notes-read result",
+			validClass, validCode)
 	}
 
 	// Same length, different bytes: the doctored grant must read as no admitted

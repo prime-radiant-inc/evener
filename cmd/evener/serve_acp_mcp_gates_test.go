@@ -147,15 +147,15 @@ func TestServeACPMCPLivePromptRefusedOnIdleParent(t *testing.T) {
 	}
 	t.Logf("idle mutator codes %v = %v", mcpMutatingToolNames, codes)
 
-	// CONTROL (a): reads carry no live-prompt gate. While idle, notes_read is
-	// still the not-implemented refusal, never the live-prompt refusal.
+	// CONTROL (a): reads carry no live-prompt gate. While idle, notes_read
+	// answers a result, never the live-prompt refusal.
 	class, code := callMCPTool(session, 30, "notes_read")
-	if class != mcpReplyError || code == wantLivePromptRefusalCode || code == 0 {
-		t.Fatalf("idle read tools/call outcome = %q with code %d, want a nonzero JSON-RPC error other than the live-prompt refusal %d",
-			class, code, wantLivePromptRefusalCode)
+	if class == mcpReplyError && code == wantLivePromptRefusalCode {
+		t.Fatalf("idle read tools/call code = %d, want anything but the live-prompt refusal %d",
+			code, wantLivePromptRefusalCode)
 	}
-	if code != wantNotImplementedRefusalCode {
-		t.Fatalf("idle read tools/call code = %d, want the not-implemented refusal %d", code, wantNotImplementedRefusalCode)
+	if class != mcpReplyResult {
+		t.Fatalf("idle read tools/call outcome = %q with code %d, want a result", class, code)
 	}
 
 	// CONTROL (b): while a prompt is live, a mutator is not refused for want of
@@ -242,6 +242,12 @@ func assertOptedInPolicyKeepsNormalSurface(t *testing.T) {
 
 	for i, tool := range mcpHelperToolNames {
 		class, code := callMCPTool(session, 10+i, tool)
+		if tool == "notes_read" {
+			if class != mcpReplyResult {
+				t.Fatalf("opted-in tools/call %s outcome = %q with code %d, want a result", tool, class, code)
+			}
+			continue
+		}
 		if class != mcpReplyError {
 			t.Fatalf("opted-in tools/call %s outcome = %q, want a JSON-RPC error", tool, class)
 		}
@@ -253,9 +259,11 @@ func assertOptedInPolicyKeepsNormalSurface(t *testing.T) {
 		}
 	}
 	class, code := callMCPTool(session, 30, "notes_read")
-	if class != mcpReplyError || code != wantNotImplementedRefusalCode {
-		t.Fatalf("opted-in idle read outcome = %q with code %d, want the not-implemented refusal %d",
-			class, code, wantNotImplementedRefusalCode)
+	if class == mcpReplyError && code == wantBindingRefusalCode {
+		t.Fatalf("opted-in idle read code = %d, want anything but the binding refusal %d", code, wantBindingRefusalCode)
+	}
+	if class != mcpReplyResult {
+		t.Fatalf("opted-in idle read outcome = %q with code %d, want a result", class, code)
 	}
 }
 

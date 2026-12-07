@@ -121,10 +121,11 @@ func serveACP(ctx context.Context, cancel context.CancelFunc, deps serveDeps, pr
 				return nil, err
 			}
 			if profileID != "pi" && meta.MCPToolsEnabled {
-				surfaces, err = startACPMCPService(ctx, deps.listen, !profile.MCPToolsEnabled(), w.promptLive)
+				surfaces, err = startACPMCPService(ctx, deps.listen, !profile.MCPToolsEnabled(), w.promptLive, cwd)
 				if err != nil {
 					return nil, err
 				}
+				surfaces.bindStore(w.store)
 				servers, err = evenerMCPServers(surfaces)
 				if err != nil {
 					return nil, err
@@ -133,7 +134,7 @@ func serveACP(ctx context.Context, cancel context.CancelFunc, deps serveDeps, pr
 		} else if profile.MCPToolsEnabled() && profileID != "pi" {
 			// Pi stores the opt-in but does not forward session servers on this pin.
 			optedIn = true
-			surfaces, err = startACPMCPService(ctx, deps.listen, false, w.promptLive)
+			surfaces, err = startACPMCPService(ctx, deps.listen, false, w.promptLive, cwd)
 			if err != nil {
 				return nil, err
 			}
@@ -201,6 +202,7 @@ func serveACP(ctx context.Context, cancel context.CancelFunc, deps serveDeps, pr
 		if err != nil {
 			return err
 		}
+		surfaces.bindStore(w.store)
 		if err := w.store.SetVendorID(child.ID()); err != nil {
 			return err
 		}
