@@ -541,6 +541,14 @@ func isScheduleThreadBusy(thread appwire.Thread) bool {
 	if ev.Queue.Depth > 0 {
 		return true
 	}
+	for _, pending := range ev.PendingMutations {
+		switch pending.Method {
+		case appwire.MethodTurnSteer, appwire.MethodTurnPromoteQueuedAsSteer, appwire.MethodTurnDrainAsSteer:
+			if pending.ExecutionState != "incorporated" {
+				return true
+			}
+		}
+	}
 	return len(ev.PendingEscalations) > 0
 }
 
