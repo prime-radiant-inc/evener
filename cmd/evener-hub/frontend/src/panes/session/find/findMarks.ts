@@ -120,16 +120,17 @@ function readText(element: HTMLElement, needle: string): ReadText {
         : NodeFilter.FILTER_ACCEPT,
   });
   for (let node = walker.nextNode(); node !== null; node = walker.nextNode()) {
+    let value = node.nodeValue ?? "";
     // By node type, not class: another window's elements are another realm's.
     if (node.nodeType === Node.ELEMENT_NODE) {
       const inner = node as Element;
       if (inner.tagName === "BR" || !runsOn(inner, known)) broken = true;
-      if (!inner.getAttribute("data-entity-host")?.toLowerCase().includes(needle)) continue;
+      value = inner.getAttribute("data-entity-host") ?? "";
+      if (!value) continue;
       const words = inner.textContent;
-      if (!words || words.toLowerCase().includes(needle)) continue;
+      if (!words || words === value || words.toLowerCase().includes(needle)) continue;
       bareLabel = inner;
     }
-    const value = node.nodeValue ?? "";
     const previous = read.nodes.at(-1);
     const index = read.nodes.push(node) - 1;
     // Leaving a block separates words too: the blocks the previous text sat
@@ -146,12 +147,8 @@ function readText(element: HTMLElement, needle: string): ReadText {
       original += " ";
     }
     broken = false;
-    if (node === bareLabel) {
-      // The original ID occupies the whole label; its children add no second match.
-      original += needle;
-      for (const unit of needle) put(unit, index, 0, node.childNodes.length);
-      continue;
-    }
+    // Every character of the original ID points to the whole displayed label.
+    const labelEnd = node === bareLabel ? node.childNodes.length : 0;
     let offset = 0;
     for (const char of value) {
       if (/\s/.test(char)) {
@@ -163,7 +160,7 @@ function readText(element: HTMLElement, needle: string): ReadText {
         original += char;
         const lowered = char.toLowerCase();
         for (let unit = 0; unit < lowered.length; unit += 1) {
-          put(lowered.charAt(unit), index, offset, char.length);
+          put(lowered.charAt(unit), index, labelEnd ? 0 : offset, labelEnd || char.length);
         }
       }
       offset += char.length;
@@ -184,12 +181,14 @@ function rangesIn(element: HTMLElement, needle: string, budget: number): Range[]
     at = read.text.indexOf(needle, at + needle.length)
   ) {
     const last = at + needle.length - 1;
-    const startNode = read.nodes[read.nodeOf[at] ?? -1];
-    const endNode = read.nodes[read.nodeOf[last] ?? -1];
-    if (startNode === undefined || endNode === undefined) continue;
+    const start = read.nodes[read.nodeOf[at] ?? -1];
+    const end = read.nodes[read.nodeOf[last] ?? -1];
+    if (start === undefined || end === undefined) continue;
+    // Repeated fragments of one ID can point to the same visible label.
+    if (start === end && start.nodeType === Node.ELEMENT_NODE && ranges.at(-1)?.startContainer === start) continue;
     const range = element.ownerDocument.createRange();
-    range.setStart(startNode, read.offsetOf[at] ?? 0);
-    range.setEnd(endNode, read.endOffsetOf[last] ?? 0);
+    range.setStart(start, read.offsetOf[at] ?? 0);
+    range.setEnd(end, read.endOffsetOf[last] ?? 0);
     ranges.push(range);
   }
   return ranges;

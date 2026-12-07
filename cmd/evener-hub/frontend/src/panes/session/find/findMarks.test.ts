@@ -64,7 +64,7 @@ test.each([false, true])(
     const ownerRef = "local:02wMz5TxvEMoJEDTDGOTil";
     const title = "FIXTURE_WATCH_NOTE";
     const authored = "FIXTURE_AUTHORED";
-    const source = `[${authored}](${id}) ${id}${laterLiteral ? ` \`${id}\`` : ""}`;
+    const source = `[${authored}](${id}) Started ${id} today.${laterLiteral ? ` \`${id}\`` : ""}`;
     const items = Object.entries({ adjacent: id, message: source }).map(([key, text]) => ({
       id: key,
       turnId: "t",
@@ -112,19 +112,22 @@ test.each([false, true])(
     const rows = transcriptRowsForProjection(
       projectThread(thread, makeTranscriptDisplayConfig({ kind: "preset", level: "chat" })),
     );
-    for (const [query, ranges] of [
-      [authored, [authored]],
-      [id, laterLiteral ? [title, id] : [title]],
-      [fragment, laterLiteral ? [title, fragment] : [title]],
+    for (const [query, ranges, matchesAdjacent] of [
+      [authored, [authored], false],
+      [id, laterLiteral ? [title, id] : [title], true],
+      [fragment, laterLiteral ? [title, fragment] : [title], true],
+      ["m", laterLiteral ? [title, "M", "M"] : [title], true],
+      [`Started ${id}`, [`Started ${title}`], false],
+      [`${fragment} today`, [`${title} today`], false],
     ] as const) {
       const hits = findHits(rows, query);
-      expect(hits.map((found) => found.itemId)).toEqual(query === authored ? ["message"] : ["adjacent", "message"]);
+      expect(hits.map((found) => found.itemId)).toEqual(matchesAdjacent ? ["adjacent", "message"] : ["message"]);
       const marked = markTranscript(el, hits, "message", findNeedle(query));
       expect(marked.current).toBe(message);
       expect(marked.focus?.toString()).toBe(ranges[0]);
       expect(message.contains(marked.focus?.commonAncestorContainer ?? null)).toBe(true);
       expect(painted("evener-find-current")).toEqual(ranges);
-      expect(painted("evener-find")).toEqual(query === authored ? [] : [title]);
+      expect(painted("evener-find")).toEqual(matchesAdjacent ? [title] : []);
     }
     unmount();
   },
