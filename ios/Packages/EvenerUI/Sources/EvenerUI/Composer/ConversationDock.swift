@@ -19,6 +19,7 @@ struct ConversationDock: View {
     let scope: SessionScope
     let showsComposer: Bool
     let showsQuestion: Bool
+    let revealDraft: () -> Void
 
     @Environment(\.dockRoom) private var room
     /// How many times the person resolved something in this conversation
@@ -48,7 +49,7 @@ struct ConversationDock: View {
                             }
                             ChatFailureStatus(scope: scope)
                         }
-                        WaitingMessages(scope: scope)
+                        WaitingMessages(scope: scope, revealDraft: revealDraft)
                         AcpPermissionDock(scope: scope)
                         if showsQuestion {
                             QuestionDock(scope: scope)

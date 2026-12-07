@@ -25,7 +25,9 @@ struct ConversationView: View {
         ConversationFrame(showsDock: showsDock) {
             TranscriptView(scope: scope, approvalDecided: { resolved += 1 })
         } dock: {
-            ConversationDock(scope: scope, showsComposer: showsComposer, showsQuestion: showsQuestion, resolved: $resolved)
+            ConversationDock(
+                scope: scope, showsComposer: showsComposer, showsQuestion: showsQuestion,
+                revealDraft: revealDraft, resolved: $resolved)
         }
         .haptic(.cardResolved, trigger: resolved, isEnabled: app.settings.alertHaptics)
         .task(id: approvals.unconfirmed) {
@@ -41,7 +43,7 @@ struct ConversationView: View {
         .environment(\.messageQuotes, MessageQuoteActions(quote: { text in
             do {
                 try scope.composer.appendQuote(text)
-                revealQuotedDraft()
+                revealDraft()
             } catch { quoteFailed = true }
         }, select: { selecting = MessageSelection(source: $0, scope: scope) }))
         .environment(\.quoteFocus, $quoteFocus)
@@ -49,7 +51,7 @@ struct ConversationView: View {
         .sheet(item: $selecting, onDismiss: {
             if focusAfterSelection {
                 focusAfterSelection = false
-                revealQuotedDraft()
+                revealDraft()
             }
         }) { message in
             QuoteSelectionSheet(source: message.source) { text in
@@ -60,7 +62,7 @@ struct ConversationView: View {
         .alert("Couldn’t save the quote to your draft", isPresented: $quoteFailed) { Button("OK") {} }
     }
 
-    private func revealQuotedDraft() {
+    private func revealDraft() {
         if scope.presentation.find != nil { scope.presentation.endFind() }
         scope.presentation.leaveLocatedHistory()
         quoteFocus = true

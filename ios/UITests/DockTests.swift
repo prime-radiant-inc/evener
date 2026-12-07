@@ -196,27 +196,29 @@ final class DockTests: EvenerUITestCase {
         waitFor(element("transcript.row.user", holding: message))
         shot("dock-steered-now")
 
-        // Edit brings a queued message back into the draft.
+        // Editing from Find returns to the draft without losing text already there.
         let second = "Second thought"
+        let draft = "Keep this draft"
+        let restored = draft + "\n\n" + second
         type(second, into: "dock.field")
         tap("dock.send")
         waitFor(element("dock.waiting.row", holding: second))
+        type(draft, into: "dock.field")
+        dismissQueueKeyboard()
+        tap("conversation.find")
+        let find = waitFor("find.field")
+        XCTAssertFalse(element("dock.field").exists)
         tap("dock.waiting.more")
         shot("dock-queued-menu")
         tap("dock.waiting.edit")
         waitUntilGone(element("dock.waiting.row", holding: second))
-        waitForField(second)
+        waitUntilGone(find)
+        waitForField(restored)
 
         // Remove takes one out of the queue for good.
         tap("dock.send")
         let queuedForRemoval = waitFor(element("dock.waiting.row", holding: second))
-        let keyboard = app.keyboards.firstMatch
-        if keyboard.exists {
-            let start = waitFor("transcript").coordinate(withNormalizedOffset: CGVector(dx: 0.45, dy: 0.25))
-            let end = keyboard.coordinate(withNormalizedOffset: CGVector(dx: 0.45, dy: 0.4))
-            start.press(forDuration: 0.05, thenDragTo: end, withVelocity: .slow, thenHoldForDuration: 0.1)
-            waitUntilGone(keyboard)
-        }
+        dismissQueueKeyboard()
         tap("conversation.find")
         waitFor("find.field")
         XCTAssertFalse(element("dock.field").exists)
@@ -228,6 +230,15 @@ final class DockTests: EvenerUITestCase {
         waitFor("dock.field")
         waitForField(second, gone: true)
         XCTAssertEqual(count(of: "transcript.row.user", holding: second), 0)
+    }
+
+    private func dismissQueueKeyboard() {
+        let keyboard = app.keyboards.firstMatch
+        guard keyboard.exists else { return }
+        let start = waitFor("transcript").coordinate(withNormalizedOffset: CGVector(dx: 0.45, dy: 0.25))
+        let end = keyboard.coordinate(withNormalizedOffset: CGVector(dx: 0.45, dy: 0.4))
+        start.press(forDuration: 0.05, thenDragTo: end, withVelocity: .slow, thenHoldForDuration: 0.1)
+        waitUntilGone(keyboard)
     }
 
     func testSteerAllDeliversQueuedMessagesTogetherWhileStopRemainsAvailable() {

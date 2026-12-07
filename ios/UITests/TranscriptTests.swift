@@ -853,6 +853,26 @@ final class TranscriptTests: EvenerUITestCase {
         waitUntil("the sent message match stays in view") { passage.isHittable }
     }
 
+    func testFindKeepsTheContinuationOfALongSentMessage() {
+        openLongConversation()
+        let lines = (1...14).map { "Check replay stage \($0) against the delivery log." }
+        let continuation = "Read the delivery summary before retrying."
+        let message = (lines.prefix(9) + ["Record the checkpoint", continuation] + lines.suffix(5)).joined(separator: "\n")
+        type(message, into: "dock.field")
+        tap("dock.send")
+        waitFor(element("transcript.row.user", holding: continuation))
+        dismissTranscriptKeyboard()
+        tap("conversation.find")
+        let field = waitFor("find.field")
+        typeFindQuery("checkpoint", in: field, using: waitFor(app.keyboards.firstMatch))
+        let passage = waitFor("find.passage")
+        let transcript = waitFor("transcript")
+        let following = transcript.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", continuation)).firstMatch
+        waitUntil("the sent continuation follows the selected passage") {
+            following.exists && following.frame.minY >= passage.frame.maxY - 1
+        }
+    }
+
     private func typeFindQuery(_ query: String, in field: XCUIElement, using keyboard: XCUIElement) {
         for character in query {
             keyboard.keys[String(character)].tap()

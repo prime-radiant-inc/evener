@@ -64,6 +64,22 @@ final class SessionSearchTests: EvenerUITestCase {
         XCTAssertTrue(bubble.exists)
     }
 
+    func testBoardIndexedMatchKeepsTheTallLinkedReply() {
+        openIndexedMessage("sliding ten-minute window", screenshot: "board-indexed-linked-reply", largestText: true)
+        let passage = waitFor("find.passage")
+        let transcript = waitFor("transcript")
+        let reply = element("transcript.row.assistant", holding: "load test the budget")
+        waitUntilGone(app.keyboards.firstMatch)
+        for _ in 0..<6 {
+            if reply.exists { break }
+            let top = transcript.coordinate(withNormalizedOffset: CGVector(dx: 0.4, dy: 0.50))
+            let lower = transcript.coordinate(withNormalizedOffset: CGVector(dx: 0.4, dy: 0.65))
+            top.press(forDuration: 0.04, thenDragTo: lower, withVelocity: .slow, thenHoldForDuration: 0.12)
+        }
+        XCTAssertTrue(reply.exists)
+        XCTAssertTrue(passage.exists)
+    }
+
     func testBoardRevealsALateIndexedParagraphMatchAtTheLargestTextSize() {
         openIndexedMessage("exists to stop", screenshot: "board-search-largest-text", largestText: true)
         let transcript = waitFor("transcript")

@@ -675,7 +675,7 @@ private struct TranscriptList: View {
                 .accessibilityElement(children: .contain)
                 .accessibilityIdentifier("find.passage")
         } else if navigating, (useExactAnchor || block.searchText.count > 480),
-                  let splitStyle = splitStyle(for: block, finding: finding, inline: inline != nil),
+                  let splitStyle = splitStyle(for: block, finding: finding),
                   let parts = match.surroundingText(in: block.searchText) {
             let before = String(parts.before) + (useExactAnchor ? match.before : "")
             let after = (useExactAnchor ? match.after : "") + String(parts.after)
@@ -718,24 +718,27 @@ private struct TranscriptList: View {
         }
     }
 
-    private func splitStyle(for block: TranscriptBlock, finding: Bool, inline: Bool) -> PassageStyle? {
+    private func splitStyle(for block: TranscriptBlock, finding: Bool) -> PassageStyle? {
         switch block.content {
         case .prose(let reply):
             switch reply.row?.content {
-            case .paragraph: return .prose
+            case .paragraph(let text): return canSplit(text) ? .prose : nil
             case .codeBlock: return finding ? .code : nil
             default: return finding ? .prose : nil
             }
         case .row(let row, _):
-            guard case .user(let message) = row.content, inline, message.files.isEmpty, !message.steered else { return nil }
-            let rendered = links(MarkdownLinks.inline(message.text))
-            // Verbatim fragments cannot carry the bubble's links.
-            guard rendered.characters.elementsEqual(message.text),
-                  rendered.runs[\.link].allSatisfy({ url, _ in url == nil }) else { return nil }
+            guard case .user(let message) = row.content, message.files.isEmpty, !message.steered else { return nil }
+            let rendered = MarkdownLinks.inline(message.text)
+            guard rendered.characters.elementsEqual(message.text), canSplit(rendered) else { return nil }
             return .message
         default:
             return nil
         }
+    }
+
+    private func canSplit(_ text: AttributedString) -> Bool {
+        // Verbatim fragments cannot keep the original row's links or inline styling.
+        links(text).runs.allSatisfy { $0.link == nil && $0.inlinePresentationIntent == nil }
     }
 
     private func fragment(_ text: String, style: PassageStyle) -> some View {
