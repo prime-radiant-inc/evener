@@ -15,6 +15,8 @@ import (
 // discovery subset is pinned by cmd/evener-hub/host_request_methods.txt and
 // integration tests on both sides of the proxy.
 var hostRequestMethods = map[string]struct{}{
+	MethodEvenerHarnessList:   {},
+	MethodEvenerHarnessAction: {},
 	// Provider instances (hubInstancesController, app_instances.go). The
 	// settings panes drive these five handlers remotely; the catalog's newer
 	// evener/instance/setModelDisabled and evener/instance/refreshModels are

@@ -304,6 +304,7 @@ type Spawner interface {
 
 // SpawnRequest carries the per-spawn knobs passed directly from the caller.
 type SpawnRequest struct {
+	ACPHarness    string
 	Project       identifier.Project
 	Resolved      launchconfig.Resolved
 	WorkingDir    string
@@ -321,6 +322,7 @@ type SpawnRequest struct {
 
 // ResumeRequest carries the resolved state needed to resume a saved session.
 type ResumeRequest struct {
+	ACPHarness    string
 	Project       identifier.Project
 	SessionID     string
 	WorkingDir    string

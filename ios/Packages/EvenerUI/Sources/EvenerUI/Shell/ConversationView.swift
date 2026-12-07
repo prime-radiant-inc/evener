@@ -20,7 +20,7 @@ struct ConversationView: View {
         let hasApproval = !approvals.pending.isEmpty
         let showsComposer = !isReading && !hasApproval
         let showsQuestion = !hasApproval && !scope.questions.batches.isEmpty
-        let showsDock = showsComposer || showsQuestion
+        let showsDock = showsComposer || showsQuestion || !scope.acpPermissions.pending.isEmpty
             || scope.composer.actions.stop.isAvailable || WaitingMessages.hasEntries(in: scope)
         ConversationFrame(showsDock: showsDock) {
             TranscriptView(scope: scope, approvalDecided: { resolved += 1 })

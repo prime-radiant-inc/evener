@@ -44,6 +44,7 @@ var daemonRetirementAccessKinds = map[string]string{
 	appwire.MethodTurnCancelQueued:               "mutation",
 	appwire.MethodGoalSet:                        "mutation",
 	appwire.MethodEvenerSandboxEscalationResolve: "mutation",
+	appwire.MethodEvenerACPPermissionResolve:     "mutation",
 	appwire.MethodEvenerDelegateStop:             "mutation",
 	appwire.MethodEvenerJobsStop:                 "mutation",
 	appwire.MethodNotesHumanSet:                  "mutation",

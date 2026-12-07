@@ -338,6 +338,16 @@ export class MutationOutboxSQLite<A extends MutationAttachmentRef = MutationAtta
 		return record;
 	}
 
+	// An attempted row may already be on the wire. Only never-attempted rows
+	// can be held for the user's explicit Send now.
+	cancelUnattempted(targetRef: string): void {
+		this.db.runSync(
+			`UPDATE ${TABLES.outbox} SET state = 'canceled'
+			 WHERE target_ref = ? AND state IN ('submitting', 'blockedUnknown') AND attempted = 0`,
+			targetRef,
+		);
+	}
+
 	// Stop's combined durable write (the port's enqueueInterruptAndCancel):
 	// the ref's cancelable rows turn "canceled" in the same savepoint that
 	// enqueues the turn/interrupt record, so the user's click is the cancel
@@ -349,15 +359,7 @@ export class MutationOutboxSQLite<A extends MutationAttachmentRef = MutationAtta
 	async enqueueInterruptAndCancel(intent: MutationIntent<A>): Promise<MutationOutboxRecord<A>> {
 		if (!intent.targetRef.trim()) throw new Error("targetRef is required");
 		return this.transaction("mutation_outbox_enqueue_interrupt", () => {
-			// The rows a Stop may honestly cancel: still waiting ("submitting"
-			// or "blockedUnknown") and proven unattempted by the flag the
-			// dispatcher's pre-transport write sets. An attempted row may
-			// already be on the wire; it stays in-flight/uncertain, not canceled.
-			this.db.runSync(
-				`UPDATE ${TABLES.outbox} SET state = 'canceled'
-				 WHERE target_ref = ? AND state IN ('submitting', 'blockedUnknown') AND attempted = 0`,
-				intent.targetRef,
-			);
+			this.cancelUnattempted(intent.targetRef);
 			// One Stop, one bump, inside the Stop's own cancel transaction.
 			this.db.runSync(
 				`INSERT INTO mutation_sequence (target_ref, last_sequence, stop_epoch) VALUES (?, 0, 1)

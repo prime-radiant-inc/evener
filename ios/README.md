@@ -433,7 +433,10 @@ carries an identifier: a dotted path, area first, in lower camel case.
 | `dock.facts` | The liveness line |
 | `dock.waiting`, `dock.waiting.row`, `dock.waiting.steerNow`, `.sendNow`, `.edit`, `.remove`, `.discard`, `.more` | Messages waiting to reach the agent, and their actions |
 | `transcript.approval`, `transcript.approval.details`, `transcript.approval.allow`, `transcript.approval.deny` | The current sandbox request, its scope and its decision buttons |
-| `dock.decisions` | The Send action for a pending question |
+| `dock.acp.permission`, `dock.acp.permission.option.<id>` | A harness permission choice the session waits on, and one button per offered option |
+| `dock.harness.reconnect`, `dock.harness.resume` | The bar a saved harness resumes from, and its Resume button |
+| `dock.harness.failure` | The explanation a failed harness generation leaves in place of the composer |
+| `dock.decisions` | The options for a harness permission choice and the Send action for a pending question |
 | `dock.question`, `dock.question.text`, `dock.question.option.<n>`, `.other`, `.otherField`, `.previous`, `.next`, `.count`, `.continue`, `.send` | The question dock |
 | `dock.next` | "Next: <session>" after something is resolved |
 | `sheet.overview`, `sheet.overview.done`, `overview.directory.<section>` | Session details and its category destinations |

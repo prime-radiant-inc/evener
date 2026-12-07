@@ -5,6 +5,7 @@ import (
 	"fmt"
 
 	"primeradiant.com/evener/agent/schema"
+	"primeradiant.com/evener/internal/acpbridge"
 )
 
 // errBareDelegateResume is the sentinel a bare resume of a delegate returns.
@@ -94,6 +95,32 @@ func latestResumableRootMeta(stateDir string) (schema.SessionMeta, bool) {
 		if !meta.IsSubagent {
 			return meta, true
 		}
+	}
+	return schema.SessionMeta{}, false
+}
+
+// latestNativeResumableRootMeta returns the newest session meta a native
+// resume can own: the first by UpdatedAt descending that is neither a
+// delegate nor a foreign harness's thread. The native command's implicit
+// --resume-last must not dead-end on either record while an ownable root
+// exists (roborev): `serve --resume-last` can adopt a foreign record and
+// keeps the plain predicate above.
+//
+// It reports false when no candidate qualifies, so the caller keeps the
+// record it had and the existing refusals still name it.
+func latestNativeResumableRootMeta(stateDir string) (schema.SessionMeta, bool) {
+	list, err := schema.ListSessionMetas(stateDir)
+	if err != nil {
+		return schema.SessionMeta{}, false
+	}
+	for _, meta := range list {
+		if meta.IsSubagent {
+			continue
+		}
+		if profile, _ := acpbridge.ProfileForSession(stateDir, meta); profile != "" {
+			continue
+		}
+		return meta, true
 	}
 	return schema.SessionMeta{}, false
 }

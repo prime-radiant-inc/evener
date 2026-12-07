@@ -102,7 +102,7 @@ func ToArgs(r Resolved) []string {
 	}
 	// Emit --sandbox-net only alongside a non-off mode: evener ignores the flag without
 	// a sandbox, so passing it alone would be a silent no-op.
-	if e.SandboxNet != nil && !sandboxModeIsOff(e.Sandbox) {
+	if e.SandboxNet != nil && !SandboxIsOff(e.Sandbox) {
 		add("--sandbox-net", onOff(*e.SandboxNet))
 	}
 	for _, d := range e.SkillsDirs {

@@ -1,10 +1,13 @@
 package hub
 
 import (
+	"os/exec"
 	"slices"
 	"testing"
 
 	"primeradiant.com/evener/cmd/evener-hub/internal/hubcore"
+	"primeradiant.com/evener/execsupport/procgroup"
+	"primeradiant.com/evener/internal/acpbridge"
 )
 
 // TestReapCrashedSessionJobsVisitsEachCrashedSessionOnce pins the hub's startup
@@ -61,4 +64,46 @@ func TestReapDepartedSessionReapsOnlySessionsStillGone(t *testing.T) {
 	}
 	// A hub wired without the seam reaps nothing and must not panic.
 	reapDepartedSession(nil, nil, gone)
+}
+
+// TestReapSessionJobsEndsClaimedVendorGroup pins the composed seam: a
+// departed session's reap covers the ACP vendor process group its worker
+// claimed at spawn, and a session the roster still holds is skipped — its new
+// worker reaps the old vendor when it takes the session's livelock.
+func TestReapSessionJobsEndsClaimedVendorGroup(t *testing.T) {
+	if !procgroup.ProcessGroupsSupported {
+		t.Skip("process groups are unsupported on this platform")
+	}
+	dir := t.TempDir()
+	cmd := exec.Command("sh", "-c", "sleep 300")
+	cmd.SysProcAttr = procgroup.SysProcAttr()
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		procgroup.Kill(cmd.Process.Pid)
+		_, _ = cmd.Process.Wait()
+	})
+	started, ok := procgroup.ProcessStartTime(cmd.Process.Pid)
+	if !ok {
+		t.Fatal("no vendor identity")
+	}
+	if err := acpbridge.SaveVendorGroup(dir, "thread", cmd.Process.Pid, started); err != nil {
+		t.Fatal(err)
+	}
+	if reaped := reapSessionJobs(dir, "thread", func(string) bool { return true }); reaped != 0 {
+		t.Fatalf("still-live session reaped %d groups", reaped)
+	}
+	if reaped := reapSessionJobs(dir, "thread", nil); reaped != 1 {
+		t.Fatalf("reaped %d groups, want the claimed vendor", reaped)
+	}
+	// The killed vendor is a child of this test process: reap it before
+	// reading its identity back.
+	_, _ = cmd.Process.Wait()
+	if _, ok := procgroup.ProcessStartTime(cmd.Process.Pid); ok {
+		t.Fatal("claimed vendor survived the reap")
+	}
+	if reaped := reapSessionJobs(dir, "thread", nil); reaped != 0 {
+		t.Fatalf("spent claim reaped %d groups", reaped)
+	}
 }

@@ -209,7 +209,8 @@ type ContextMetrics struct {
 
 // ServerConfig holds configuration for the HTTP server.
 type ServerConfig struct {
-	AppReplaySize int // default: 1000
+	AppReplaySize int    // default: 1000
+	ACPHarness    string // trusted host profile; empty for the native agent
 	HubToken      string
 	AllowedHost   string
 	StateDir      string
@@ -235,6 +236,7 @@ type taskPublicationCursor struct {
 
 // Server is the HTTP server that bridges an agent.Session to AppWire clients.
 type Server struct {
+	acpHarness  string
 	mux         *http.ServeMux
 	appServer   *appserver.Server
 	appNotifier *appserver.Notifier
@@ -274,10 +276,8 @@ type Server struct {
 	// published if the execution is abandoned, and discarded when its
 	// EXECUTION_STARTED arrives.
 	appDeferredTerminalNotifications []pendingAppNotification
-	// appTurnEndStated records that the published turn's interrupted
-	// SESSION_END already stated the resting state while processing stays set
-	// for the turn to unwind, so the end of processing publishes that state
-	// rather than its idle placeholder.
+	// appTurnEndStated preserves a resting state already published by an
+	// interrupted SESSION_END or a harness failure while its turn unwinds.
 	appTurnEndStated bool
 	// appEnvelope is the daemon's one materialized thread envelope: every value
 	// a thread snapshot reports about the live session other than its identity
@@ -365,6 +365,8 @@ type Server struct {
 	// pending sandbox-exemption escalation (M7) to the session, unblocking the
 	// waiting tool-exec goroutine. nil when no session is attached.
 	sandboxEscalationResolveFunc func(escalationID string, approve bool) error
+	acpPermissionResolver        func(string, string) error
+	acpPermissions               []appwire.ACPPermission
 	// delegateStopFunc ends one delegate's current run at the user's request
 	// (S6). nil when no session is attached.
 	delegateStopFunc func(delegateID string) (appwire.DelegateStopOutcome, error)
@@ -419,8 +421,10 @@ func NewServer(cfg ServerConfig) *Server {
 	}
 
 	var runtime *Server
+	native := cfg.ACPHarness == ""
 	s := &Server{
-		mux: http.NewServeMux(),
+		acpHarness: cfg.ACPHarness,
+		mux:        http.NewServeMux(),
 		appServer: appserver.NewServer(appserver.ServerConfig{
 			ServerName: "evener-serve",
 			Version:    buildinfo.Version(),
@@ -430,19 +434,19 @@ func NewServer(cfg ServerConfig) *Server {
 				return runtime.resolveSubscriptionAdmission(msg)
 			},
 			Features: appwire.FeatureSet{
-				VoicePresentationContextV1: true,
+				VoicePresentationContextV1: native,
 				ConversationProvenance:     true,
-				FileInput:                  true,
+				FileInput:                  native,
 				MutationStatusV1:           true,
 				ThreadList:                 true,
 				ThreadTurnsList:            true,
 				TurnStart:                  true,
-				TurnSteer:                  true,
-				ThreadClear:                true,
+				TurnSteer:                  native,
+				ThreadClear:                native,
 				ThreadShutdown:             true,
 				ForkFromTurn:               false,
-				Tasks:                      true,
-				ModelList:                  true,
+				Tasks:                      native,
+				ModelList:                  native,
 				DirectoryComplete:          false,
 				HistoryOutlineV1:           true,
 			},

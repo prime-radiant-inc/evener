@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  atomLabel,
   documentPositionToTextOffset,
   extractMentionsInRange,
   maskSkillAtoms,
@@ -222,12 +223,15 @@ describe("skill document", () => {
     expect(textOffsetToDocumentPosition(doc, -1)).toBe(0);
     expect(textOffsetToDocumentPosition(doc, 100)).toBe(6);
   });
-  it("marks exactly the adopted occurrences and round trips them", () => {
+  it("atoms exactly the adopted occurrences and round trips them", () => {
     // Only marker 2 is adopted: marker 1 is prose the same text spells, and a
-    // marker the caller did not name must never gain a mark.
+    // marker the caller did not name must never become an atom.
     const doc = parseSkillDocument({ text: "a [image 1] b [image 2]", skillNames: [], adoptedImageMarkers: [2] });
-    const marked = doc.content.content.filter((node) => node.marks.some((mark) => mark.type.name === "stagedAnchor"));
-    expect(marked.map((node) => node.text)).toEqual(["[image 2]"]);
+    expect(doc.childCount).toBe(2);
+    expect(doc.child(0).isText).toBe(true);
+    expect(doc.child(0).text).toBe("a [image 1] b ");
+    expect(doc.child(1).type.name).toBe("attachment");
+    expect(doc.child(1).attrs).toMatchObject({ marker: 2, staged: false });
     expect(serializeSkillDocument(doc)).toEqual({
       text: "a [image 1] b [image 2]",
       skillNames: [],
@@ -236,17 +240,13 @@ describe("skill document", () => {
     });
   });
 
-  it("keeps the mark on the literal only, not on text that follows it", () => {
-    // A mark that leaked past its own occurrence would refuse a person's prose.
+  it("keeps the atom to the literal only, not on text that follows it", () => {
+    // An atom that swallowed following prose would eat text the person typed.
     const doc = parseSkillDocument({ text: "[image 1] tail", skillNames: [], adoptedImageMarkers: [1] });
-    const runs = doc.content.content.map((node) => ({
-      text: node.text,
-      marked: node.marks.some((mark) => mark.type.name === "stagedAnchor"),
-    }));
-    expect(runs).toEqual([
-      { text: "[image 1]", marked: true },
-      { text: " tail", marked: false },
-    ]);
+    expect(doc.childCount).toBe(2);
+    expect(doc.child(0).type.name).toBe("attachment");
+    expect(doc.child(1).isText).toBe(true);
+    expect(doc.child(1).text).toBe(" tail");
   });
 
   it("drops the adoption when the occurrence is gone and restores nothing it did not mark", () => {
@@ -298,7 +298,7 @@ describe("skill document", () => {
   // no image behind it, so the literal the person typed stays unmarked - that
   // distinction is the whole fix: without it any reader of the record has to
   // guess, and deleting "the first [image 1]" removes the wrong one.
-  it("marks only the occurrence an explicit range names, not an identical literal", () => {
+  it("atoms only the occurrence an explicit range names, not an identical literal", () => {
     const text = "[image 1] tail [image 1]";
     const doc = parseSkillDocument({
       text,
@@ -306,10 +306,11 @@ describe("skill document", () => {
       adoptedImageMarkers: [1],
       adoptedImageRanges: [{ marker: 1, start: 15, end: 24 }],
     });
-    const marked = doc.content.content
-      .filter((node) => node.marks.some((mark) => mark.type.name === "stagedAnchor"))
-      .map((node) => node.text);
-    expect(marked).toEqual(["[image 1]"]);
+    expect(doc.childCount).toBe(2);
+    expect(doc.child(0).isText).toBe(true);
+    expect(doc.child(0).text).toBe("[image 1] tail ");
+    expect(doc.child(1).type.name).toBe("attachment");
+    expect(doc.child(1).attrs).toMatchObject({ marker: 1, staged: false });
     // Round trip: the same ranges come back, still naming the adopted one.
     expect(serializeSkillDocument(doc)).toEqual({
       text,
@@ -386,7 +387,7 @@ describe("skill document", () => {
 });
 
 describe("kind-qualified staged marks", () => {
-  it("keeps [image 1] and [file 1] distinct on their marks and through serialization", () => {
+  it("keeps [image 1] and [file 1] distinct in their atoms and through serialization", () => {
     const value = {
       text: "[image 1] and [file 1]",
       skillNames: [],
@@ -397,16 +398,10 @@ describe("kind-qualified staged marks", () => {
     };
 
     const doc = parseSkillDocument(value);
-    const marks: { name: string; marker: number; kind: string }[] = [];
-    doc.forEach((node) => {
-      for (const mark of node.marks) {
-        marks.push({ name: mark.type.name, marker: mark.attrs.marker, kind: mark.attrs.kind });
-      }
-    });
-    expect(marks).toEqual([
-      { name: "stagedImage", marker: 1, kind: "image" },
-      { name: "stagedImage", marker: 1, kind: "file" },
-    ]);
+    expect(doc.child(0).type.name).toBe("attachment");
+    expect(doc.child(0).attrs).toMatchObject({ marker: 1, kind: "image" });
+    expect(doc.child(2).type.name).toBe("attachment");
+    expect(doc.child(2).attrs).toMatchObject({ marker: 1, kind: "file" });
 
     expect(serializeSkillDocument(doc)).toEqual({
       text: "[image 1] and [file 1]",
@@ -418,16 +413,15 @@ describe("kind-qualified staged marks", () => {
     });
   });
 
-  it("carries a file kind through an adopted anchor mark", () => {
+  it("carries a file kind through an adopted attachment atom", () => {
     const doc = parseSkillDocument({
       text: "[file 1]",
       skillNames: [],
       adoptedImageRanges: [{ kind: "file", marker: 1, start: 0, end: 8 }],
     });
 
-    const mark = doc.firstChild?.marks[0];
-    expect(mark?.type.name).toBe("stagedAnchor");
-    expect(mark?.attrs).toEqual({ marker: 1, kind: "file" });
+    expect(doc.child(0).type.name).toBe("attachment");
+    expect(doc.child(0).attrs).toEqual({ marker: 1, kind: "file", staged: false });
     expect(serializeSkillDocument(doc).adoptedImageRanges).toEqual([{ kind: "file", marker: 1, start: 0, end: 8 }]);
   });
 
@@ -450,12 +444,11 @@ describe("kind-qualified staged marks", () => {
     // number must not enter it, or re-parsing would adopt the typed prose.
     expect(value.adoptedImageMarkers).toBeUndefined();
 
-    const anchored: { text: string; kind: string }[] = [];
+    const atoms: { label: string; kind: string }[] = [];
     parseSkillDocument(value).forEach((node) => {
-      const anchor = node.marks.find((mark) => mark.type.name === "stagedAnchor");
-      if (anchor) anchored.push({ text: node.text ?? "", kind: anchor.attrs.kind });
+      if (node.type.name === "attachment") atoms.push({ label: atomLabel(node), kind: String(node.attrs.kind) });
     });
-    expect(anchored).toEqual([{ text: "[file 1]", kind: "file" }]);
+    expect(atoms).toEqual([{ label: "[file 1]", kind: "file" }]);
   });
 
   it("patchSelectionText keeps a file anchor's number out of the legacy image markers", () => {
@@ -470,12 +463,11 @@ describe("kind-qualified staged marks", () => {
     expect(patched.adoptedImageRanges).toEqual([{ kind: "file", marker: 1, start: 0, end: 8 }]);
     expect(patched.adoptedImageMarkers).toBeUndefined();
 
-    const anchored: { text: string; kind: string }[] = [];
+    const atoms: { label: string; kind: string }[] = [];
     parseSkillDocument(patched).forEach((node) => {
-      const anchor = node.marks.find((mark) => mark.type.name === "stagedAnchor");
-      if (anchor) anchored.push({ text: node.text ?? "", kind: anchor.attrs.kind });
+      if (node.type.name === "attachment") atoms.push({ label: atomLabel(node), kind: String(node.attrs.kind) });
     });
-    expect(anchored).toEqual([{ text: "[file 1]", kind: "file" }]);
+    expect(atoms).toEqual([{ label: "[file 1]", kind: "file" }]);
   });
 
   it("judges submission locations on the document a recovery restores", () => {
@@ -518,5 +510,59 @@ describe("kind-qualified staged marks", () => {
       mentions: [{ kind: "skill" as const, name: "review", offset: 0 }],
     };
     expect(submissionMentions(ambiguousRecovered)).toEqual([{ kind: "skill", name: "review", offset: 0 }]);
+  });
+});
+
+describe("attachment atoms", () => {
+  it("parses a recorded occurrence into an indivisible atom that serializes to the literal", () => {
+    const doc = parseSkillDocument({
+      text: "see [image 1] now",
+      skillNames: [],
+      stagedImageRanges: [{ marker: 1, start: 4, end: 13 }],
+    });
+    const atom = doc.child(1);
+    expect(atom.isText).toBe(false);
+    expect(atom.type.name).toBe("attachment");
+    expect(atom.isAtom).toBe(true);
+    expect(atom.attrs).toMatchObject({ marker: 1, kind: "image", staged: true });
+    expect(serializeSkillDocument(doc)).toEqual({
+      text: "see [image 1] now",
+      skillNames: [],
+      stagedImageRanges: [{ marker: 1, start: 4, end: 13 }],
+    });
+  });
+
+  it("parses an adopted occurrence as an atom this composer does not back", () => {
+    const value = serializeSkillDocument(
+      parseSkillDocument({ text: "[image 1] tail", skillNames: [], adoptedImageMarkers: [1] }),
+    );
+    expect(value).toEqual({
+      text: "[image 1] tail",
+      skillNames: [],
+      adoptedImageMarkers: [1],
+      adoptedImageRanges: [{ marker: 1, start: 0, end: 9 }],
+    });
+  });
+
+  it("keeps a typed literal text because no record names it", () => {
+    const doc = parseSkillDocument({ text: "see [image 1] now", skillNames: [] });
+    expect(doc.childCount).toBe(1);
+    expect(doc.child(0).isText).toBe(true);
+    expect(serializeSkillDocument(doc)).toEqual({ text: "see [image 1] now", skillNames: [] });
+  });
+
+  it("carries a file marker's kind and literal", () => {
+    const doc = parseSkillDocument({
+      text: "a [file 2] b",
+      skillNames: [],
+      stagedImageRanges: [{ marker: 2, kind: "file", start: 2, end: 10 }],
+    });
+    expect(doc.child(1).type.name).toBe("attachment");
+    expect(doc.child(1).attrs).toMatchObject({ marker: 2, kind: "file", staged: true });
+    expect(serializeSkillDocument(doc)).toEqual({
+      text: "a [file 2] b",
+      skillNames: [],
+      stagedImageRanges: [{ marker: 2, kind: "file", start: 2, end: 10 }],
+    });
   });
 });

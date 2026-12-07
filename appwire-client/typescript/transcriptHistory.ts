@@ -1229,7 +1229,16 @@ export function applyReadResponse<M extends ThreadModel>(
       : {}),
     turns,
   };
-  const { runningTurnId: _previous, servingFacts: _previousFacts, ...base } = model;
+  const {
+    runningTurnId: _previous,
+    servingFacts: _previousFacts,
+    pendingAcpPermissions: _previousPermissions,
+    harness: _previousHarness,
+    // Fresh-authoritative with the harness identity: a read without the
+    // title means the serving owner no longer reports a failed generation.
+    failureTitle: _previousFailureTitle,
+    ...base
+  } = model;
   // The spread keeps any field this read omits. A snapshot that no longer
   // advertises a served root (artifacts, scratch) must clear the previous
   // one, or link actions stay aimed at a directory the hub no longer serves.
@@ -1804,7 +1813,16 @@ export function applyReadModel<M extends ThreadModel>(
     runningTurnId: freshRunningTurnId,
     ...fields
   } = fresh;
-  const { runningTurnId: _previous, servingFacts: _previousFacts, ...base } = model;
+  const {
+    runningTurnId: _previous,
+    servingFacts: _previousFacts,
+    pendingAcpPermissions: _previousPermissions,
+    harness: _previousHarness,
+    // Fresh-authoritative with the harness identity: a read without the
+    // title means the serving owner no longer reports a failed generation.
+    failureTitle: _previousFailureTitle,
+    ...base
+  } = model;
   // Same rule as applyReadResponse: a freshly hydrated model that carries no
   // served root (artifacts, scratch) must clear the previous one, or the
   // spread keeps it and link actions stay aimed at a directory the snapshot

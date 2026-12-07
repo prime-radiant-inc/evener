@@ -137,10 +137,35 @@ public final class LaunchStore {
     public var usesEvenerHarness: Bool {
         harness.isEmpty || harness == "evener" || harnesses.contains { $0.id == harness && $0.kind == "evener" }
     }
+    /// A harness the loaded descriptor list identifies as foreign — an
+    /// installed ACP harness. The native-option rules key on this, never on
+    /// "not known native": before the list loads, a restored draft's harness
+    /// id classifies nothing, so its saved native choices still start (the
+    /// hub is the authority on what a foreign start may carry).
+    public var knownForeignHarness: Bool {
+        harnesses.contains { $0.id == harness && $0.kind != "evener" }
+    }
     public var acceptsFiles: Bool {
         session.features.fileInput && harnesses.contains { $0.id == (harness.isEmpty ? "evener" : harness) && $0.fileInput }
     }
-    public var filesUnsupported: Bool { !acceptsFiles && stagedAttachments.contains { $0.kind == .file } }
+    /// Whether a staged attachment cannot ride a start as the form stands: a
+    /// file on a harness without file input, or any attachment at all on an
+    /// installed harness, which takes text only whatever its descriptor
+    /// offers (the rule keys on the harness identity, as the phone's does).
+    public var attachmentsUnsupported: Bool {
+        (!acceptsFiles && stagedAttachments.contains { $0.kind == .file })
+            || (knownForeignHarness && !stagedAttachments.isEmpty)
+    }
+    /// A confinement the draft remembers that the chosen installed harness
+    /// cannot honor: a real sandbox choice, not the no-sandbox "off". The
+    /// hub refuses any launch override on a foreign harness, so dropping it
+    /// would start unrestricted without anyone choosing that; instead Start
+    /// holds until the Access choice is cleared.
+    public var heldHarnessConfinement: AccessMode? {
+        guard knownForeignHarness, let mode = accessMode else { return nil }
+        let value = mode.rawValue.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return value.isEmpty || value == "off" ? nil : mode
+    }
     /// The first message's attachments as the composer stages them, with
     /// the markers the prompt's anchors name.
     public private(set) var stagedAttachments: [ComposerAttachment] = []
@@ -405,12 +430,14 @@ public final class LaunchStore {
     public var startBlockReason: StartBlock? {
         startBlock(StartGateInput(
             ready: isReady,
-            busy: !storageLoaded || submitting || loadingModels || movingHost || awaitingModelList || filesUnsupported || preparingAttachments > 0,
+            busy: !storageLoaded || submitting || loadingModels || movingHost || awaitingModelList
+                || attachmentsUnsupported || preparingAttachments > 0,
             cwd: cwd,
             hasFirstMessage: hasFirstMessage,
             reach: hostReach,
-            unconfirmedModel: modelsFailed ? model : nil,
-            startMayRepeat: startMayRepeat
+            unconfirmedModel: !knownForeignHarness && modelsFailed ? model : nil,
+            startMayRepeat: startMayRepeat,
+            acpConfinement: heldHarnessConfinement
         ))
     }
 
@@ -418,7 +445,7 @@ public final class LaunchStore {
     /// (`start()` refuses before then). Until that list loads, or fails and
     /// says so, Start waits for it.
     private var awaitingModelList: Bool {
-        model != nil && loadedContext != currentPlace && !modelsFailed
+        !knownForeignHarness && model != nil && loadedContext != currentPlace && !modelsFailed
     }
 
     private var hasFirstMessage: Bool { !trimmed(prompt).isEmpty || !stagedAttachments.isEmpty || !selections.isEmpty }
@@ -1141,9 +1168,14 @@ public final class LaunchStore {
     public func start() async -> LaunchOutcome {
         let generation = connection
         guard isReady, !retired, !submitting, !startMayRepeat, !movingHost, !refreshingModels,
-              !trimmed(cwd).isEmpty, hasFirstMessage, storageLoaded, !filesUnsupported, preparingAttachments == 0,
-              model == nil || loadedContext == currentPlace
+              !trimmed(cwd).isEmpty, hasFirstMessage, storageLoaded, !attachmentsUnsupported, preparingAttachments == 0,
+              heldHarnessConfinement == nil, model == nil || knownForeignHarness || loadedContext == currentPlace
         else { return .blocked }
+        // The hub refuses a foreign harness start that carries any native
+        // launch option (prepareLocalSpawn), so an installed harness starts
+        // with only the host, harness, project and prompt: a draft that
+        // still remembers native choices sends none of them.
+        let acpHarness = knownForeignHarness
         let setup = startedSetup()
         let reasoningEffort = model?.reasoningEffortLevels.contains(reasoning) == true ? reasoning : ""
         var params = ThreadStartParams(
@@ -1151,10 +1183,11 @@ public final class LaunchStore {
             source: LaunchHost.isLocal(source) ? "" : source,
             cwd: trimmed(cwd),
             input: encodeFirstMessage(promptDraft),
-            modelProvider: model?.provider ?? "",
-            model: model?.model ?? "",
-            reasoningEffort: reasoningEffort,
-            launchOverrides: launchOverrides, manager: manager
+            modelProvider: acpHarness ? "" : model?.provider ?? "",
+            model: acpHarness ? "" : model?.model ?? "",
+            reasoningEffort: acpHarness ? "" : reasoningEffort,
+            launchOverrides: acpHarness ? nil : launchOverrides,
+            manager: acpHarness ? false : manager
         )
         update {
             submitting = true

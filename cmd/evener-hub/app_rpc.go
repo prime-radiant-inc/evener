@@ -214,7 +214,7 @@ var (
 // turnStartResumeExplicit and sessionAdmitsResumeRequired (app_sources.go).
 func resumeTurnStartThreadResume(ctx context.Context, cfg hubcore.WebConfig, sources *appsource.Registry, params appwire.ThreadResumeParams) (appwire.ThreadResumeResponse, error) {
 	if turnStartResumeExplicit(ctx, cfg, params.Ref, params.Session) {
-		return hubThreadResume(ctx, cfg, sources, params)
+		return resumeThread(ctx, cfg, sources, params, resumeBeforeSend, "")
 	}
 	return hubThreadAutoResume(ctx, cfg, sources, params)
 }
@@ -1376,6 +1376,9 @@ func newHubAppServerWithNavigationAndTrace(cfg hubcore.WebConfig, sources *appso
 	registerThreadHandlers(server, cfg, sources, relay, hubLog, sessionControlOwners{navigation: navigation, resolve: resolve})
 	registerThreadNameSetHandler(server, cfg, sources, navigation)
 	registerAuthHandlers(server, authController)
+	h := &harnessAdmin{cfg: cfg}
+	appserver.HandleTyped(server.Router(), appwire.MethodEvenerHarnessList, h.list)
+	appserver.HandleTyped(server.Router(), appwire.MethodEvenerHarnessAction, h.action)
 	// The instance CRUD/list surface belongs to the editable user layer, the
 	// same shape it had when a path-less hub built no controller at all. The
 	// controller above is still constructed whenever a registry is wired: the
@@ -1794,6 +1797,7 @@ func registerThreadHandlers(
 		err = adoptCallerMutationResult(&resp.Receipt, err, params.ClientMutationID)
 		return resp, err
 	})
+	appserver.HandleTyped(server.Router(), appwire.MethodEvenerACPPermissionResolve, operations.resolveACPPermission)
 	appserver.HandleTyped(server.Router(), appwire.MethodEvenerSandboxEscalationResolve, func(ctx context.Context, params appwire.SandboxEscalationResolveParams) (appwire.EmptyResponse, error) {
 		if params.ManagerProof != nil {
 			return appwire.EmptyResponse{}, appwire.InvalidParams("actor metadata is not a human approval argument")
@@ -2278,7 +2282,8 @@ func registerMiscHandlers(server *appserver.Server, cfg hubcore.WebConfig, sourc
 		return hubGitHead(ctx, cfg, params), nil
 	})
 	appserver.HandleTyped(server.Router(), appwire.MethodEvenerHarnessesList, func(context.Context, appwire.HarnessListParams) (appwire.HarnessListResponse, error) {
-		return appwire.HarnessListResponse{Data: launchHarnessDescriptors()}, nil
+		list, err := launchHarnessDescriptors()
+		return appwire.HarnessListResponse{Data: list}, err
 	})
 	appserver.HandleTyped(server.Router(), appwire.MethodEvenerCommandList, func(ctx context.Context, _ appwire.EmptyParams) (appwire.CommandListResponse, error) {
 		return hubCommandList(ctx, cfg)

@@ -73,10 +73,13 @@ may be incomplete. An active search keeps its loaded matches across
 reconnects and resyncs and continues paging after the collection refreshes.
 
 The primary navigation rail reduces each navigation summary to a
-one-line status and title; its title HoverCard exposes the summary's project,
+compact title row whose Live rows and flat-layout session rows always carry
+their status second line; its title HoverCard exposes the summary's project,
 host, branch, model, running-job, subagent, watch, task progress (settled of
 total, plus the task in progress), session id, start time, pin-section, tier
-and age context.
+and age context. A pending [ACP permission](acp-harnesses.md) puts the session
+in Needs You. The owning hub passes `waitingOnApproval` in its shallow list so
+a connected hub can show the same state without fetching the harness's choices.
 Those context rows remain a navigation-domain read. The card's status line is
 the exception: on a working row it reads that session's pulse from the
 hub-level [`evener/activity/read`](pulse-meter.md) while the card is open.

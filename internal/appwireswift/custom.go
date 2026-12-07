@@ -34,9 +34,13 @@ var shapePreservingJSON = map[reflect.Type]string{
 	reflect.TypeFor[appwire.SessionDelegatesResponse](): "encode writes nil delegates as []",
 	reflect.TypeFor[appwire.SessionJobsResponse]():      "encode writes nil jobs as []",
 	reflect.TypeFor[appwire.SessionWatchesResponse]():   "encode writes nil watches as []",
-	reflect.TypeFor[hubapi.NavigationEntityRecord]():    "decode only rejects unknown fields and trailing JSON",
-	reflect.TypeFor[hubapi.NavigationOrderContainer]():  "decode only rejects unknown fields and trailing JSON",
-	reflect.TypeFor[hubapi.NavigationDelta]():           "encode writes nil arrays as []",
+	// The resolve request is a human-only procedure: decode rejects the
+	// actor metadata nothing on this wire ever writes, so the generated
+	// three-field type is the whole wire shape.
+	reflect.TypeFor[appwire.ACPPermissionResolveParams](): "decode only rejects unknown fields",
+	reflect.TypeFor[hubapi.NavigationEntityRecord]():      "decode only rejects unknown fields and trailing JSON",
+	reflect.TypeFor[hubapi.NavigationOrderContainer]():    "decode only rejects unknown fields and trailing JSON",
+	reflect.TypeFor[hubapi.NavigationDelta]():             "encode writes nil arrays as []",
 	// NavigationSnapshot also writes nil metadata as {}; fieldOverrides gives
 	// the Swift field that zero value.
 	reflect.TypeFor[hubapi.NavigationSnapshot](): "encode writes nil arrays as [] and nil metadata as {}",

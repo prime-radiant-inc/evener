@@ -160,6 +160,14 @@ extension ThreadSyncState {
                 $0.lastFrameAt = now
             }
 
+        case .acpPermissionsChanged(let params):
+            // The harness's whole pending set, replaced at once: a live
+            // frame is the authority on what still waits.
+            update {
+                $0.pendingAcpPermissions = params.permissions
+                $0.lastFrameAt = now
+            }
+
         case .jobStarted, .jobFinished:
             // No job list lives here: the stamp tells the jobs panel its list
             // went stale.

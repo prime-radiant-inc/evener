@@ -60,10 +60,10 @@ type promptData struct {
 	Today           string
 	Model           string // from profile, not EnvironmentInfo
 	KnowledgeCutoff string
-	// ResourceCapsJSON is an omitted-when-empty machine payload for the environment
-	// section. It is derived from the trusted structured environment snapshot.
+	// ResourceCapsJSON carries the shared host limits from the trusted environment
+	// snapshot. The launch prompt omits this block when the limits are unknown.
 	ResourceCapsJSON string
-	// Sandbox is the pre-rendered environment-section sandbox line for a sandboxed
+	// Sandbox is the pre-rendered workspace sandbox line for a sandboxed
 	// session ("<mode> (network on|off) — fixed for this session", plus the
 	// scratch directory path when one has been provisioned); empty when the
 	// session is unsandboxed, so the line is omitted (byte-identical to today).

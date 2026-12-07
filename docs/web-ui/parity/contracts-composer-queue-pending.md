@@ -153,11 +153,16 @@ except where a line says so itself.
   composition, or an attachment-batch restore puts the mention back as
   ordinary text. Submitting sends the mention text with no file mention
   metadata.
-- Staged and adopted attachment markers ("[image 1]", "[file 2]") render as
-  the same chip capsule slash-command and @file atoms get. The mark, not the
-  spelling, decides: an identical typed literal beside a marked occurrence
-  stays prose, and the chip is presentation only — serialized text, wire input
-  and marker provenance are unchanged.
+- A recorded attachment marker ("[image 1]", "[file 2]") is an indivisible
+  attachment atom like the skill, command, and file chips: the caret cannot
+  enter it, Backspace removes it whole, and undo restores it with its
+  provenance. Its serialized label is the exact literal, so wire text and
+  queue entries are byte-identical; the node view hides the brackets and
+  capitalizes the rest, so the chip reads "Image 1". The record, not the
+  spelling, decides: an identical typed literal beside it stays prose, and
+  Send still refuses while an atom names bytes the composer does not hold.
+  A marker change patches the atom surgically - a whole-document rebuild
+  would collapse interior positions and erase undo history.
 - Backspace/Delete remove an atom in one step. Undo/redo restore its kind and
   canonical name. IME composition refuses completion without dismissing the menu.
 - Command atoms submit `{type: "command", name}` with empty arguments, while

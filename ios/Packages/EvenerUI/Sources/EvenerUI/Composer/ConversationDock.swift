@@ -28,6 +28,8 @@ struct ConversationDock: View {
     /// The height of the composer and a question's Send when present.
     @State private var essentialsHeight: CGFloat = 0
     @ScaledMetric(relativeTo: .body) private var leastScrollHeight: CGFloat = dockScrollLeastHeight
+    private var showsAcpPermission: Bool { !scope.acpPermissions.pending.isEmpty }
+    private var showsDecision: Bool { showsQuestion || showsAcpPermission }
 
     var body: some View {
         GlassEffectContainer(spacing: Self.gap) {
@@ -41,12 +43,13 @@ struct ConversationDock: View {
                 HuggingScroll(mostHeight: aboveDecisionsRoom) {
                     VStack(alignment: .leading, spacing: Self.gap) {
                         if showsComposer {
-                            if !showsQuestion && scope.presentation.isFollowing {
+                            if !showsDecision && scope.presentation.isFollowing {
                                 LivenessLine(scope: scope)
                             }
                             ChatFailureStatus(scope: scope)
                         }
                         WaitingMessages(scope: scope)
+                        AcpPermissionDock(scope: scope)
                         if showsQuestion {
                             QuestionDock(scope: scope)
                         }
@@ -65,14 +68,21 @@ struct ConversationDock: View {
                     ? AnyLayout(HStackLayout(alignment: .bottom, spacing: Self.gap))
                     : AnyLayout(VStackLayout(alignment: .leading, spacing: Self.gap))
                 essentials {
-                    if showsQuestion {
-                        QuestionDockActions(scope: scope, answered: { resolved += 1 })
-                            .fixedSize(horizontal: verticalSizeClass == .compact, vertical: true)
-                            .accessibilityElement(children: .contain)
-                            .accessibilityIdentifier("dock.decisions")
+                    if showsDecision {
+                        VStack(alignment: .trailing, spacing: Self.gap) {
+                            AcpPermissionDockActions(scope: scope, decided: { resolved += 1 })
+                            if showsQuestion {
+                                QuestionDockActions(scope: scope, answered: { resolved += 1 })
+                            }
+                        }
+                        .fixedSize(horizontal: verticalSizeClass == .compact, vertical: true)
+                        .accessibilityElement(children: .contain)
+                        .accessibilityIdentifier("dock.decisions")
                     }
                     if showsComposer {
                         // The composer keeps its whole height whatever is above it.
+                        HarnessReconnectBar(scope: scope)
+                        HarnessFailureBar(scope: scope)
                         ComposerBar(scope: scope)
                             .fixedSize(horizontal: false, vertical: true)
                     } else if scope.composer.actions.stop.isAvailable {
@@ -86,7 +96,7 @@ struct ConversationDock: View {
                 }
             }
         }
-        .environment(\.joinedDecision, verticalSizeClass != .compact && showsQuestion && showsComposer)
+        .environment(\.joinedDecision, verticalSizeClass != .compact && showsQuestion && !showsAcpPermission && showsComposer)
         .padding(.horizontal, 12)
         .padding(.top, Self.topInset)
         .padding(.bottom, Self.bottomInset)
@@ -117,7 +127,7 @@ struct ConversationDock: View {
     /// with the keyboard up in landscape, puts the decision beside the
     /// composer and brings the details back when there is room.
     private var essentialHeight: CGFloat {
-        let lines = showsQuestion && verticalSizeClass != .compact ? leastScrollHeight : 0
+        let lines = showsDecision && verticalSizeClass != .compact ? leastScrollHeight : 0
         return essentialsHeight + lines + Self.topInset + Self.bottomInset
     }
 

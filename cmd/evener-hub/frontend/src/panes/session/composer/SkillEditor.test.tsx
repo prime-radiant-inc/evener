@@ -653,41 +653,32 @@ describe("SkillEditor real ProseMirror view", () => {
     expect(changed.mock.lastCall?.[0]).toEqual({ text: ">[image 1] tail", skillNames: [] });
   });
 
-  // At the editor boundary. Serialization already refuses to call "[image 1"
-  // an adopted occurrence, but the mark survives the edit that broke the
-  // literal. A repair that trusted the mark would delete the fragment the
-  // person is still editing, and the command chip after it, in the same
-  // transaction - then report that deletion as the value.
-  it("repairs only intact marked occurrences, preserving an edited fragment and the chip after it, in one undo", () => {
-    const text = "[image 1] /inspect [image 2]";
+  // The repair deletes exactly the adopted atoms a record names. A typed
+  // literal that spells the same marker stays prose, and the command chip
+  // between the two keeps its identity, because each deletion is one atom
+  // position rather than a text splice.
+  it("repairs only adopted atoms, preserving a typed literal and the chip between them, in one undo", () => {
+    const text = "[image 1] /inspect [image 1]";
     const result = mount({
       text,
       skillNames: [],
       commandNames: ["inspect"],
       mentions: [{ kind: "command", name: "inspect", offset: text.indexOf("/inspect") }],
-      adoptedImageMarkers: [1, 2],
-      adoptedImageRanges: [
-        { marker: 1, start: 0, end: 9 },
-        { marker: 2, start: 19, end: 28 },
-      ],
+      adoptedImageMarkers: [1],
+      adoptedImageRanges: [{ marker: 1, start: 0, end: 9 }],
     });
+    // Only the recorded occurrence is an atom; the identical typed spelling
+    // beside it stays plain text.
+    expect(result.editor.querySelectorAll("[data-attachment-marker]")).toHaveLength(1);
     expect(result.editor.querySelectorAll("[data-command-name]")).toHaveLength(1);
-
-    // Delete the closing bracket of the FIRST reference.
-    act(() => result.ref.current?.setSelection(8, 9));
-    key(result.editor, "Backspace");
-    expect(result.value().text).toBe("[image 1 /inspect [image 2]");
-    // Serialization no longer calls the broken fragment adopted; the intact
-    // second reference still is.
-    expect(result.value().adoptedImageMarkers).toEqual([2]);
 
     let removed = 0;
     act(() => {
       removed = result.ref.current?.removeStagedAnchors() ?? 0;
     });
-    // ONE intact occurrence, not the marked fragment beside it.
+    // ONE adopted occurrence, never the typed literal beside it.
     expect(removed).toBe(1);
-    expect(result.value().text).toBe("[image 1 /inspect ");
+    expect(result.value().text).toBe(" /inspect [image 1]");
     expect(result.value().commandNames).toEqual(["inspect"]);
     // Nothing adopted is serialized as no adoption at all.
     expect(result.value().adoptedImageRanges ?? []).toEqual([]);
@@ -695,8 +686,8 @@ describe("SkillEditor real ProseMirror view", () => {
 
     // One undo restores the whole repair in a single step.
     key(result.editor, "z", { ctrlKey: true });
-    expect(result.value().text).toBe("[image 1 /inspect [image 2]");
-    expect(result.value().adoptedImageMarkers).toEqual([2]);
+    expect(result.value().text).toBe("[image 1] /inspect [image 1]");
+    expect(result.value().adoptedImageMarkers).toEqual([1]);
   });
 
   it("replaceTextRange inserts plain text in one undoable step while preserving skill/command atoms and image marks", () => {
@@ -873,5 +864,91 @@ describe("attachment marker pills", () => {
 
     const typed = mount({ text: "see [image 1] and [file 2] plus [image 3]", skillNames: [] });
     expect(typed.editor.querySelectorAll("[data-attachment-marker]")).toHaveLength(0);
+  });
+
+  it("shows the label without brackets while keeping the wire literal in the chip", () => {
+    const result = mount({
+      text: "[image 1] tail",
+      skillNames: [],
+      stagedImageRanges: [{ marker: 1, start: 0, end: 9 }],
+    });
+    const chip = result.editor.querySelector<HTMLElement>('[data-attachment-marker="1"]');
+    // The chip's DOM text is the wire literal, so copy and the serialized draft
+    // agree; the brackets are presentation, hidden by the chip's own CSS.
+    expect(chip?.textContent).toBe("[image 1]");
+    expect(chip?.getAttribute("aria-label")).toBe("Image 1");
+    expect(chip?.getAttribute("contenteditable")).toBe("false");
+    expect(chip?.querySelector("[data-attachment-label]")?.textContent).toBe("image 1");
+  });
+
+  it("removes an attachment chip whole with Backspace and restores it with undo", () => {
+    const result = mount({
+      text: "[image 1] tail",
+      skillNames: [],
+      stagedImageRanges: [{ marker: 1, start: 0, end: 9 }],
+    });
+    act(() => result.ref.current?.setSelection(9));
+    key(result.editor, "Backspace");
+    expect(result.value().text).toBe(" tail");
+    expect(result.value().stagedImageRanges).toBeUndefined();
+    key(result.editor, "z", { ctrlKey: true });
+    expect(result.value().text).toBe("[image 1] tail");
+    expect(result.value().stagedImageRanges).toEqual([{ marker: 1, start: 0, end: 9 }]);
+  });
+
+  // A patch whose boundary lands inside a chip must extend to the chip's
+  // whole span, but never shrink to it: the parts of the change outside the
+  // chip still have to apply, or the settled echo would silently revert them.
+  it("applies an external change that rewrites a chip and the text after it", () => {
+    const ref = createRef<SkillEditorHandle>();
+    const changed = vi.fn();
+    const result = render(
+      <SkillEditor
+        ref={ref}
+        value={{ text: "see [image 1] tail", skillNames: [], stagedImageRanges: [{ marker: 1, start: 4, end: 13 }] }}
+        onChange={changed}
+        aria-label="Message"
+      />,
+    );
+    expect(result.getByRole("textbox").textContent).toBe("see [image 1] tail");
+    result.rerender(
+      <SkillEditor
+        ref={ref}
+        value={{ text: "see [image 12] TAIL", skillNames: [], stagedImageRanges: [{ marker: 12, start: 4, end: 14 }] }}
+        onChange={changed}
+        aria-label="Message"
+      />,
+    );
+    const editor = result.getByRole("textbox");
+    expect(editor.textContent).toBe("see [image 12] TAIL");
+    expect(editor.querySelectorAll("[data-attachment-marker]")).toHaveLength(1);
+    // The whole value applied, so the editor reports no disagreeing state back.
+    expect(changed).not.toHaveBeenCalled();
+  });
+
+  it("applies an external change that rewrites the text before a chip and the chip", () => {
+    const ref = createRef<SkillEditorHandle>();
+    const changed = vi.fn();
+    const result = render(
+      <SkillEditor
+        ref={ref}
+        value={{ text: "x AAA [image 1]y", skillNames: [], stagedImageRanges: [{ marker: 1, start: 6, end: 15 }] }}
+        onChange={changed}
+        aria-label="Message"
+      />,
+    );
+    expect(result.getByRole("textbox").textContent).toBe("x AAA [image 1]y");
+    result.rerender(
+      <SkillEditor
+        ref={ref}
+        value={{ text: "x BBB [image 12]y", skillNames: [], stagedImageRanges: [{ marker: 12, start: 6, end: 16 }] }}
+        onChange={changed}
+        aria-label="Message"
+      />,
+    );
+    const editor = result.getByRole("textbox");
+    expect(editor.textContent).toBe("x BBB [image 12]y");
+    expect(editor.querySelectorAll("[data-attachment-marker]")).toHaveLength(1);
+    expect(changed).not.toHaveBeenCalled();
   });
 });

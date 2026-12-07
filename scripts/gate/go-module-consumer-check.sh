@@ -4,8 +4,9 @@
 # workspace.
 #
 # The check builds a scratch consumer whose go.mod requires just the module
-# under test, plus a directory replace for every workspace module, and then
-# runs the documented readonly probe:
+# under test, plus a directory replace for every workspace module and every
+# versioned replace the module itself declares against another repository,
+# and then runs the documented readonly probe:
 #
 #   GOWORK=off GOFLAGS= GOPROXY=off go list -mod=readonly -deps <packages>
 #
@@ -67,6 +68,12 @@ die() {
 	printf 'go-module-consumer-check: %s\n' "$*" >&2
 	exit 2
 }
+
+# Replaces are read from `go mod edit -json` through jq. A missing jq must
+# fail loudly here: inside the read loop its absence would read as "the
+# module declares no replaces" and silently judge the upstream requirements
+# instead of the pinned forks.
+command -v jq >/dev/null 2>&1 || die "jq is required to read a module's replaces"
 
 # An explicit GOWORK wins (the tests use one); otherwise the checkout's own
 # go.work is the workspace. Do not ask `go env`, which needs a usable module
@@ -202,6 +209,36 @@ while [ "$i" -lt "${#resolved_targets[@]}" ]; do
 		edit_args+=(-replace="${paths[$r]}@v0.0.0=${dirs[$r]}")
 		r=$((r + 1))
 	done
+	# A replace the module itself declares against another repository (a
+	# pinned fork) never propagates to a consumer: Go applies replaces only in
+	# the main module, so without these lines the offline probe judges the
+	# module cache instead of the requirement — the replaced requirement
+	# resolves at its upstream version, which `go mod download all` under the
+	# same replaces never fetched. Directory replaces stay out (the consumer
+	# already replaces every workspace module, and a relative path would not
+	# resolve from the scratch directory), as does a replace onto a workspace
+	# module. The replaces are read through go's own parser (`go mod edit -json`),
+	# so every syntax it accepts is carried; a directory replace (no version on
+	# the new module) stays out because the consumer already replaces every
+	# workspace module and a relative path would not resolve from the scratch
+	# directory, as does a replace onto a workspace module.
+	while IFS='|' read -r old oldver new newver; do
+		case "$new" in
+		./* | ../*) continue ;;
+		esac
+		if printf '%s\n' "${paths[@]}" | grep -qxf "$new"; then
+			continue
+		fi
+		if [ -n "$oldver" ]; then
+			old="$old@$oldver"
+		fi
+		edit_args+=(-replace="$old=$new@$newver")
+	done < <(GOWORK=off GOFLAGS= go mod edit -json "$dir/go.mod" | jq -r '
+		.Replace[]?
+		| select(.New.Version != null and .New.Version != "")
+		| [.Old.Path, (.Old.Version // ""), .New.Path, .New.Version]
+		| join("|")
+	')
 	(
 		cd "$consumer" || exit 2
 		GOWORK=off GOFLAGS= go mod edit "${edit_args[@]}"

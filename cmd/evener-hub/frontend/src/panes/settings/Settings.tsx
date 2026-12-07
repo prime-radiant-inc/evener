@@ -20,6 +20,7 @@ import { AgentsSection } from "./sections/agents";
 import { AgentsDocHostScope } from "./sections/agentsDoc";
 import { ClientsSection } from "./sections/clients";
 import { CredentialsHostScope } from "./sections/credentials/CredentialsHostScope";
+import { ExternalHarnessesSection } from "./sections/externalHarnesses";
 import { HostsSection } from "./sections/hosts";
 import { HubSection } from "./sections/hub";
 import { InputShortcutsSection } from "./sections/inputShortcuts";
@@ -69,6 +70,7 @@ const SECTION_COMPONENTS: Record<string, ComponentType<{ sectionId: string }>> =
   // renders that host's own read-only listing.
   credentials: CredentialsHostScope,
   agents: AgentsSection,
+  "external-harnesses": ExternalHarnessesSection,
   "agents-md": AgentsDocHostScope,
   "launch-evener": LaunchServerHostScope,
   project: ProjectHostScope,
