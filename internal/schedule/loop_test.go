@@ -2995,3 +2995,173 @@ created_at = "2026-12-07T07:00:00Z"
 		t.Fatalf("after settling manual run: active=%+v runs=%+v, want manual succeeded", js.ActiveRun, js.Runs)
 	}
 }
+
+func TestTick_PrepareJobStatePreservesConcurrentDisable(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	store := NewStore(filepath.Join(dir, "state.json"))
+	anchor := time.Date(2026, 12, 7, 7, 0, 0, 0, time.UTC)
+	now := time.Date(2026, 12, 7, 8, 5, 0, 0, time.UTC)
+
+	body := `
+enabled = true
+cron = "0 * * * *"
+timezone = "UTC"
+session = "sticky"
+model = "anthropic/claude-sonnet-4.5"
+cwd = "/srv/repo"
+prompt = "hourly"
+created_at = "2026-12-07T07:00:00Z"
+`
+	path := writeJobFile(t, dir, "race-prepare", body, anchor)
+	origHash := fileSHA256(t, path)
+	def, err := LoadDefinition(path)
+	if err != nil {
+		t.Fatalf("LoadDefinition: %v", err)
+	}
+	cron, err := ParseCron(def.Cron)
+	if err != nil {
+		t.Fatalf("ParseCron: %v", err)
+	}
+
+	if err := store.Save(State{
+		Version: StateVersion,
+		Jobs: map[string]*JobState{
+			"race-prepare": {LastSlot: anchor},
+		},
+	}); err != nil {
+		t.Fatalf("seed state: %v", err)
+	}
+
+	fake := newFakeAdapter(now)
+	loop := NewLoop(dir, store, fake)
+
+	// Simulate confirmDisabled landing right between tickJob's unlocked check and
+	// prepareJobState acquiring l.mu.
+	if err := SetEnabledFile(path, false); err != nil {
+		t.Fatalf("SetEnabledFile(false): %v", err)
+	}
+	disabledHash := fileSHA256(t, path)
+	if err := loop.confirmDisabled(context.Background(), "race-prepare", disabledHash, def.KeepRuns); err != nil {
+		t.Fatalf("confirmDisabled: %v", err)
+	}
+
+	staleJob := loadedJob{
+		def:       def, // stale Enabled = true
+		cron:      cron,
+		loc:       time.UTC,
+		fileHash:  origHash,
+		fileMtime: anchor,
+	}
+	js, err := loop.prepareJobState(staleJob, now)
+	if err != nil {
+		t.Fatalf("prepareJobState: %v", err)
+	}
+	if js.PausedBy != PausedByUser {
+		t.Fatalf("prepareJobState wiped PausedBy = %q, want %q preserved", js.PausedBy, PausedByUser)
+	}
+	if !js.LastSlot.Equal(anchor) {
+		t.Fatalf("prepareJobState rebased LastSlot = %v, want %v untouched", js.LastSlot, anchor)
+	}
+}
+
+func TestTick_StaleRefreshDoesNotEvictConcurrentDisable(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	store := NewStore(filepath.Join(dir, "state.json"))
+	anchor := time.Date(2026, 12, 7, 7, 0, 0, 0, time.UTC)
+	slot1 := time.Date(2026, 12, 7, 8, 0, 0, 0, time.UTC)
+	slot2 := time.Date(2026, 12, 7, 9, 0, 0, 0, time.UTC)
+
+	body := `
+enabled = true
+cron = "0 * * * *"
+timezone = "UTC"
+session = "sticky"
+model = "anthropic/claude-sonnet-4.5"
+cwd = "/srv/repo"
+prompt = "hourly"
+created_at = "2026-12-07T07:00:00Z"
+`
+	path := writeJobFile(t, dir, "race-refresh", body, anchor)
+	origHash := fileSHA256(t, path)
+	def, err := LoadDefinition(path)
+	if err != nil {
+		t.Fatalf("LoadDefinition: %v", err)
+	}
+	cron, err := ParseCron(def.Cron)
+	if err != nil {
+		t.Fatalf("ParseCron: %v", err)
+	}
+
+	fake := newFakeAdapter(anchor.Add(time.Minute))
+	loop := NewLoop(dir, store, fake)
+
+	// Seed initial cached definition.
+	if err := loop.Tick(context.Background()); err != nil {
+		t.Fatalf("initial tick: %v", err)
+	}
+
+	// Snapshot generation before LoadDir (simulating refreshDefinitions starting
+	// before SetEnabled(false) runs).
+	genBefore := loop.snapshotJobGenerations()
+	staleLoaded := map[string]loadedJob{
+		"race-refresh": {
+			def:       def, // stale Enabled = true
+			cron:      cron,
+			loc:       time.UTC,
+			fileHash:  origHash,
+			fileMtime: anchor,
+		},
+	}
+
+	// Concurrent Disable writes enabled=false (new hash H2) and calls confirmDisabled.
+	if err := SetEnabledFile(path, false); err != nil {
+		t.Fatalf("SetEnabledFile(false): %v", err)
+	}
+	disabledHash := fileSHA256(t, path)
+	if err := loop.confirmDisabled(context.Background(), "race-refresh", disabledHash, def.KeepRuns); err != nil {
+		t.Fatalf("confirmDisabled: %v", err)
+	}
+
+	// Stale refresh finishes and merges under l.mu: generation mismatch must
+	// discard the stale Enabled=true snapshot and keep the disabled override.
+	merged, _ := loop.applyDefinitions(genBefore, staleLoaded, nil)
+	if merged["race-refresh"].def.Enabled {
+		t.Fatalf("stale refresh re-enabled race-refresh: merged=%+v", merged["race-refresh"].def)
+	}
+	if !loop.isDisabledOverride("race-refresh") {
+		t.Fatalf("stale refresh evicted disabledAtHash override")
+	}
+
+	// Advancing to slot1 and ticking must NOT dispatch the disabled job.
+	fake.setNow(slot1.Add(time.Second))
+	if err := loop.Tick(context.Background()); err != nil {
+		t.Fatalf("tick while disabled: %v", err)
+	}
+	if len(fake.createCalls) != 0 {
+		t.Fatalf("disabled job dispatched after stale refresh: createCalls=%d", len(fake.createCalls))
+	}
+
+	// A later genuine hand edit back to enabled=true (different hash after the
+	// disable generation) DOES resume the job and fire at slot2.
+	reEnabledBody := body + "# hand-re-enabled\n"
+	writeJobFile(t, dir, "race-refresh", reEnabledBody, anchor)
+	fake.setNow(slot1.Add(30 * time.Minute))
+	if err := loop.Tick(context.Background()); err != nil {
+		t.Fatalf("resume tick: %v", err)
+	}
+	js := loadJobState(t, store, "race-refresh")
+	if js.PausedBy != "" {
+		t.Fatalf("later hand edit did not resume job: paused_by=%q", js.PausedBy)
+	}
+	fake.setNow(slot2.Add(time.Second))
+	if err := loop.Tick(context.Background()); err != nil {
+		t.Fatalf("post-resume fire tick: %v", err)
+	}
+	if len(fake.createCalls) != 1 {
+		t.Fatalf("post-resume createCalls = %d, want 1", len(fake.createCalls))
+	}
+}

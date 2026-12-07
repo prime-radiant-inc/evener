@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/internal/testwait"
 )
 
@@ -949,7 +950,7 @@ created_at = "2026-12-07T07:00:00Z"
 			t.Fatalf("initial tick: %v", err)
 		}
 		js := loadJobState(t, store, "broken-disable")
-		fake.setTurn(js.TargetSession, js.ActiveRun.TurnID, RunStatus{Status: StatusSucceeded})
+		fake.setTurn(js.TargetSession, js.ActiveRun.TurnID, RunStatus{Status: appwire.TurnStatusCompleted})
 		fake.setNow(slot1.Add(30 * time.Second))
 		if err := loop.Tick(context.Background()); err != nil {
 			t.Fatalf("settle tick: %v", err)
@@ -976,6 +977,154 @@ created_at = "2026-12-07T07:00:00Z"
 		}
 		if len(fake.startCalls) != 0 {
 			t.Fatalf("StartTurn calls after disabling broken file = %+v, want 0", fake.startCalls)
+		}
+	})
+
+	t.Run("same_job_inflight_dispatch_blocks_disable_until_settled", func(t *testing.T) {
+		t.Parallel()
+
+		anchor := time.Date(2026, 12, 7, 7, 0, 0, 0, time.UTC)
+		slot := time.Date(2026, 12, 7, 8, 0, 0, 0, time.UTC)
+		dir, store, fake, loop, svc := newTestService(t, slot.Add(time.Second))
+
+		writeJobFile(t, dir, "same-job", `
+enabled = true
+cron = "0 * * * *"
+timezone = "UTC"
+session = "sticky"
+model = "anthropic/claude-sonnet-4.5"
+cwd = "/srv/repo"
+prompt = "slow-create"
+created_at = "2026-12-07T07:00:00Z"
+`, anchor)
+
+		enteredCreate := make(chan struct{})
+		releaseCreate := make(chan struct{})
+		fake.onCreate = func(in LaunchInput) (LaunchResult, error, bool) {
+			close(enteredCreate)
+			<-releaseCreate
+			return LaunchResult{}, nil, false
+		}
+
+		tickDone := make(chan error, 1)
+		go func() {
+			tickDone <- loop.Tick(context.Background())
+		}()
+		<-enteredCreate
+
+		// Deterministically prove SetEnabled(false) on the SAME dispatching job
+		// waits on the per-job dispatch barrier instead of returning early while
+		// CreateSession is still in flight: pass a live ctx, wait until
+		// confirmDisabled has fenced the job and is waiting on the barrier,
+		// verify it has not returned yet, then cancel that ctx.
+		waitCtx, cancelWait := context.WithCancel(context.Background())
+		canceledDone := make(chan error, 1)
+		go func() {
+			canceledDone <- svc.SetEnabled(waitCtx, "same-job", false)
+		}()
+		testwait.Until(t, "confirmDisabled fenced same-job before cancel", func() bool {
+			return loop.isDisabledOverride("same-job")
+		})
+		select {
+		case err := <-canceledDone:
+			close(releaseCreate)
+			<-tickDone
+			t.Fatalf("SetEnabled(false) returned before same-job dispatch settled: %v", err)
+		default:
+		}
+		cancelWait()
+		if err := <-canceledDone; !errors.Is(err, context.Canceled) {
+			close(releaseCreate)
+			<-tickDone
+			t.Fatalf("SetEnabled(waitCtx, false) after cancel = %v, want context.Canceled", err)
+		}
+
+		disableDone := make(chan error, 1)
+		go func() {
+			disableDone <- svc.SetEnabled(context.Background(), "same-job", false)
+		}()
+
+		close(releaseCreate)
+		if err := <-tickDone; err != nil {
+			t.Fatalf("Tick: %v", err)
+		}
+		if err := <-disableDone; err != nil {
+			t.Fatalf("SetEnabled(false): %v", err)
+		}
+
+		js := loadJobState(t, store, "same-job")
+		if js.PausedBy != PausedByUser {
+			t.Fatalf("paused_by = %q, want %q", js.PausedBy, PausedByUser)
+		}
+		if js.ActiveRun == nil || js.ActiveRun.Status != StatusRunning {
+			t.Fatalf("active_run = %+v, want settled running turn before Disable returned", js.ActiveRun)
+		}
+	})
+
+	t.Run("same_job_disable_during_ReadTarget_stops_StartTurn", func(t *testing.T) {
+		t.Parallel()
+
+		anchor := time.Date(2026, 12, 7, 7, 0, 0, 0, time.UTC)
+		slot := time.Date(2026, 12, 7, 8, 0, 0, 0, time.UTC)
+		dir, store, fake, loop, svc := newTestService(t, slot.Add(time.Second))
+
+		writeJobFile(t, dir, "read-race", `
+enabled = true
+cron = "0 8 * * *"
+timezone = "UTC"
+session = "local:target-race"
+prompt = "work"
+created_at = "2026-12-07T07:00:00Z"
+`, anchor)
+		fake.addTarget("local:target-race", "inst-1", false)
+
+		enteredRead := make(chan struct{})
+		releaseRead := make(chan struct{})
+		fake.onRead = func(ref string) (Target, error, bool) {
+			close(enteredRead)
+			<-releaseRead
+			return Target{}, nil, false
+		}
+
+		tickDone := make(chan error, 1)
+		go func() {
+			tickDone <- loop.Tick(context.Background())
+		}()
+		<-enteredRead
+
+		// Disable while Tick is inside ReadTarget (before StartTurn): Disable
+		// succeeds immediately and StartTurn must never be called.
+		if err := svc.SetEnabled(context.Background(), "read-race", false); err != nil {
+			close(releaseRead)
+			<-tickDone
+			t.Fatalf("SetEnabled(false) during ReadTarget: %v", err)
+		}
+		close(releaseRead)
+		if err := <-tickDone; err != nil {
+			t.Fatalf("Tick: %v", err)
+		}
+		if len(fake.startCalls) != 0 {
+			t.Fatalf("StartTurn called %d times after SetEnabled(false) during ReadTarget, want 0", len(fake.startCalls))
+		}
+		js := loadJobState(t, store, "read-race")
+		if js.PausedBy != PausedByUser {
+			t.Fatalf("paused_by = %q, want %q", js.PausedBy, PausedByUser)
+		}
+	})
+
+	t.Run("broken_unterminated_multiline_can_be_disabled", func(t *testing.T) {
+		t.Parallel()
+
+		anchor := time.Date(2026, 12, 7, 7, 0, 0, 0, time.UTC)
+		dir, _, _, _, svc := newTestService(t, anchor)
+		path := writeJobFile(t, dir, "unterm", "cron = \"0 8 * * *\"\nprompt = \"\"\"\nline inside broken string\n", anchor)
+
+		if err := svc.SetEnabled(context.Background(), "unterm", false); err != nil {
+			t.Fatalf("SetEnabled(false) on unterminated multiline file: %v", err)
+		}
+		got := ReadRootEnabled(path)
+		if got == nil || *got {
+			t.Fatalf("ReadRootEnabled after SetEnabled(false) = %v, want *false", got)
 		}
 	})
 }
