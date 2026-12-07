@@ -25,7 +25,7 @@ import (
 	"primeradiant.com/evener/llm"
 )
 
-// Typed error codes surfaced on NestedToolOutcome.ErrorCode and
+// Typed error codes surfaced on nestedToolOutcome.ErrorCode and
 // schema.CodeToolCallRecord.ErrorCode.
 const (
 	codeErrRejected      = "rejected"
@@ -227,9 +227,9 @@ type NestedMedia struct {
 	SourcePath string
 }
 
-// NestedToolOutcome holds the structured result, audit record, and side-channel
+// nestedToolOutcome holds the structured result, audit record, and side-channel
 // observations produced by one Session.execNestedTool call.
-type NestedToolOutcome struct {
+type nestedToolOutcome struct {
 	Result          tool.ExecResult
 	Record          schema.CodeToolCallRecord
 	OK              bool
@@ -327,7 +327,7 @@ func extractNestedShellTimeoutMS(argsMap map[string]any, rawArgs json.RawMessage
 // PostToolUse/PostToolUseFailure hook parity, dual call IDs for delegate_send,
 // serialized sandbox escalation paused against cell timers, conservative
 // terminal job extraction, media capture, and live nested activity reporting.
-func (s *Session) execNestedTool(cellCtx, outerTurnCtx context.Context, outerCallID, cellID string, pauseTimer func(bool), req NestedToolRequest) NestedToolOutcome {
+func (s *Session) execNestedTool(cellCtx, outerTurnCtx context.Context, outerCallID, cellID string, pauseTimer func(bool), req NestedToolRequest) nestedToolOutcome {
 	if req.Ticket != nil {
 		defer req.Ticket.Release()
 	}
@@ -356,7 +356,7 @@ func (s *Session) execNestedTool(cellCtx, outerTurnCtx context.Context, outerCal
 	intent := resolveNestedToolIntent(canonical, argsMap)
 	argsPreview := nestedToolArgsPreview(rawArgs)
 
-	failOutcome := func(code, msg string, res tool.ExecResult) NestedToolOutcome {
+	failOutcome := func(code, msg string, res tool.ExecResult) nestedToolOutcome {
 		if res.CallID == "" {
 			res.CallID = innerCallID
 		}
@@ -370,7 +370,7 @@ func (s *Session) execNestedTool(cellCtx, outerTurnCtx context.Context, outerCal
 			res.FullOutput = msg
 		}
 		res.IsError = true
-		return NestedToolOutcome{
+		return nestedToolOutcome{
 			Result:       res,
 			OK:           false,
 			ErrorCode:    code,
@@ -557,7 +557,7 @@ func (s *Session) execNestedTool(cellCtx, outerTurnCtx context.Context, outerCal
 		LaunchedHandle: launchedHandle,
 	})
 
-	return NestedToolOutcome{
+	return nestedToolOutcome{
 		Result:          res,
 		OK:              !res.IsError,
 		ErrorCode:       errCode,
@@ -733,11 +733,11 @@ func extractNestedMedia(args map[string]any, result tool.ExecResult) *NestedMedi
 	}
 }
 
-// ApplyForwardedMedia attaches at most one image or PDF payload onto an outer
+// applyForwardedMedia attaches at most one image or PDF payload onto an outer
 // run_code ExecResult, preserving ImageSourcePath for downstream vision
 // descriptions. It returns false without modifying outer when media is empty or
 // outer already carries an image attachment.
-func ApplyForwardedMedia(outer *tool.ExecResult, media *NestedMedia) bool {
+func applyForwardedMedia(outer *tool.ExecResult, media *NestedMedia) bool {
 	if outer == nil || media == nil || len(media.Data) == 0 || len(outer.ImageData) > 0 {
 		return false
 	}
@@ -816,11 +816,11 @@ func ParseCodeSettledJobsFooter(output string) []NestedSettledJob {
 	return normalizeSettledJobs(payload.Jobs)
 }
 
-// AttachCodeSettledJobs records host-trusted settled terminal jobs onto an
+// attachCodeSettledJobs records host-trusted settled terminal jobs onto an
 // outer run_code ToolState AND appends the non-truncatable structured footer to
 // Output/FullOutput. Both must survive persistence for outer-round settlement
 // to consume the pending job notification.
-func AttachCodeSettledJobs(res *tool.ExecResult, jobs []NestedSettledJob) {
+func attachCodeSettledJobs(res *tool.ExecResult, jobs []NestedSettledJob) {
 	if res == nil {
 		return
 	}

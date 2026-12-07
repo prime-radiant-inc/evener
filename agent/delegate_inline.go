@@ -47,9 +47,9 @@ type inlineDelegateCreateSpec struct {
 	handle      *InlineDelegateHandle
 }
 
-// InlineDelegateArgs configures one cell-owned inline delegate launch via
+// inlineDelegateArgs configures one cell-owned inline delegate launch via
 // runInlineDelegate / agents.run / agents.spawn.
-type InlineDelegateArgs struct {
+type inlineDelegateArgs struct {
 	Prompt              string
 	AgentType           string
 	Model               string
@@ -152,7 +152,7 @@ func (s *Session) forwardInlineDelegateProgress(ctx context.Context, message str
 // CompileUntrustedJSONSchema, holding the shared codeEnvBarrier across
 // environment selection, reserving descendant code worker headroom, and
 // attaching RegisterInlineWaiter before CommitStart.
-func (s *Session) runInlineDelegateWithOuterCtx(cellCtx, outerTurnCtx context.Context, outerCallID, cellID string, args InlineDelegateArgs) (InlineDelegateHandle, error) {
+func (s *Session) runInlineDelegateWithOuterCtx(cellCtx, outerTurnCtx context.Context, outerCallID, cellID string, args inlineDelegateArgs) (InlineDelegateHandle, error) {
 	if s == nil {
 		return InlineDelegateHandle{}, codemode.ErrAgentsUnavailable
 	}
@@ -357,7 +357,7 @@ func (h *sessionCodeAgentHost) missingHandleErrorLocked(id string) error {
 	return fmt.Errorf("unknown inline agent handle %q", id)
 }
 
-func inlineArgsFromBridge(req codemode.BridgeAgentRunRequest) InlineDelegateArgs {
+func inlineArgsFromBridge(req codemode.BridgeAgentRunRequest) inlineDelegateArgs {
 	var allowance *int
 	if req.DelegationAllowance != nil {
 		v := *req.DelegationAllowance
@@ -368,7 +368,7 @@ func inlineArgsFromBridge(req codemode.BridgeAgentRunRequest) InlineDelegateArgs
 		cp := *req.Budget
 		budget = &cp
 	}
-	return InlineDelegateArgs{
+	return inlineDelegateArgs{
 		Prompt:              req.Prompt,
 		AgentType:           req.AgentType,
 		Model:               req.Model,

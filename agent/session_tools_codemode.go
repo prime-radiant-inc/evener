@@ -332,7 +332,7 @@ func (s *Session) execRunCode(outerTurnCtx context.Context, args map[string]any)
 	}
 
 	if cellRes.ForwardedMedia != nil {
-		ApplyForwardedMedia(&outerRes, &NestedMedia{
+		applyForwardedMedia(&outerRes, &NestedMedia{
 			Data:       cellRes.ForwardedMedia.Data,
 			MediaType:  cellRes.ForwardedMedia.MediaType,
 			Prompt:     cellRes.ForwardedMedia.Prompt,
@@ -344,7 +344,7 @@ func (s *Session) execRunCode(outerTurnCtx context.Context, args map[string]any)
 		for i, j := range cellRes.SettledJobs {
 			jobs[i] = NestedSettledJob{JobID: j.JobID, Status: j.Status}
 		}
-		AttachCodeSettledJobs(&outerRes, jobs)
+		attachCodeSettledJobs(&outerRes, jobs)
 	}
 	return outerRes, nil
 }

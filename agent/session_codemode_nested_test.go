@@ -57,7 +57,7 @@ func TestNestedScheduler_SerializesEditsAndOrdersReadAfterWrite(t *testing.T) {
 		})
 
 		var wg sync.WaitGroup
-		outcomes := make([]NestedToolOutcome, 2)
+		outcomes := make([]nestedToolOutcome, 2)
 		wg.Add(2)
 		go func() {
 			defer wg.Done()
@@ -158,7 +158,7 @@ func TestNestedScheduler_SerializesEditsAndOrdersReadAfterWrite(t *testing.T) {
 		<-readEntered
 
 		// Queue a write behind the two active reads, then a read behind that write.
-		writeDone := make(chan NestedToolOutcome, 1)
+		writeDone := make(chan nestedToolOutcome, 1)
 		go func() {
 			writeDone <- sess.execNestedTool(context.Background(), context.Background(), "outer_2", "cell_2", nil, NestedToolRequest{
 				CallID:    "write_1",
@@ -175,7 +175,7 @@ func TestNestedScheduler_SerializesEditsAndOrdersReadAfterWrite(t *testing.T) {
 			return len(sched.queue) == 1
 		})
 
-		readAfterWriteDone := make(chan NestedToolOutcome, 1)
+		readAfterWriteDone := make(chan nestedToolOutcome, 1)
 		readArgs, _ := json.Marshal(map[string]any{"file_path": target, "intent": "Reading updated file"})
 		go func() {
 			readAfterWriteDone <- sess.execNestedTool(context.Background(), context.Background(), "outer_2", "cell_2", nil, NestedToolRequest{
@@ -259,7 +259,7 @@ func TestNestedScheduler_SerializesEditsAndOrdersReadAfterWrite(t *testing.T) {
 			t.Fatal(err)
 		}
 
-		readDone := make(chan NestedToolOutcome, 1)
+		readDone := make(chan nestedToolOutcome, 1)
 		go func() {
 			readDone <- sess.execNestedTool(context.Background(), context.Background(), "outer_3", "cell_3", nil, NestedToolRequest{
 				CallID:    "slow_read_1",
@@ -270,7 +270,7 @@ func TestNestedScheduler_SerializesEditsAndOrdersReadAfterWrite(t *testing.T) {
 		}()
 		<-readEntered
 
-		wtDone := make(chan NestedToolOutcome, 1)
+		wtDone := make(chan nestedToolOutcome, 1)
 		go func() {
 			wtDone <- sess.execNestedTool(context.Background(), context.Background(), "outer_3", "cell_3", nil, NestedToolRequest{
 				CallID:    "wt_1",
@@ -915,7 +915,7 @@ func TestExecNestedTool_EscalationPausesCellTimerSerializesCardsAndCarriesOuterI
 	cellCtx, cancelCell := context.WithCancel(outerTurnCtx)
 	defer cancelCell()
 
-	outCh := make(chan NestedToolOutcome, 2)
+	outCh := make(chan nestedToolOutcome, 2)
 	for _, tc := range []struct {
 		innerID string
 		path    string
@@ -966,7 +966,7 @@ func TestExecNestedTool_EscalationPausesCellTimerSerializesCardsAndCarriesOuterI
 
 	res1 := <-outCh
 	res2 := <-outCh
-	for _, r := range []NestedToolOutcome{res1, res2} {
+	for _, r := range []nestedToolOutcome{res1, res2} {
 		if !r.OK {
 			t.Fatalf("approved nested escalation failed: %+v", r)
 		}
@@ -1015,7 +1015,7 @@ func TestExecNestedTool_EscalationPausesCellTimerSerializesCardsAndCarriesOuterI
 	}
 	var paused2 atomic.Int32
 	outer2, cancelOuter2 := context.WithCancel(context.Background())
-	cancelOutCh := make(chan NestedToolOutcome, 1)
+	cancelOutCh := make(chan nestedToolOutcome, 1)
 	go func() {
 		cancelOutCh <- sess2.execNestedTool(context.Background(), outer2, "outer_cancel", "cell_cancel", func(p bool) {
 			if p {
@@ -1094,7 +1094,7 @@ func TestExecNestedTool_JobSettlementConservativeOnSwallowedResult(t *testing.T)
 	// Case 2: JS threw (IsError: true even with footer attached) -> notification stays pending.
 	threwCall := llm.ToolCallData{ID: "outer_rc_throw", Name: "run_code", Type: "function"}
 	threw := tool.ExecResult{ToolName: "run_code", CallID: threwCall.ID, Output: "Error: boom", IsError: true}
-	AttachCodeSettledJobs(&threw, []NestedSettledJob{*out.SettledJob})
+	attachCodeSettledJobs(&threw, []NestedSettledJob{*out.SettledJob})
 	if err := s.persistToolResults(context.Background(), []llm.ToolCallData{threwCall}, []tool.ExecResult{threw}); err != nil {
 		t.Fatalf("persistToolResults (threw): %v", err)
 	}
@@ -1115,7 +1115,7 @@ func TestExecNestedTool_JobSettlementConservativeOnSwallowedResult(t *testing.T)
 	// Case 4: Output truncated away footer -> notification stays pending.
 	truncCall := llm.ToolCallData{ID: "outer_rc_trunc", Name: "run_code", Type: "function"}
 	trunc := tool.ExecResult{ToolName: "run_code", CallID: truncCall.ID, Output: "body"}
-	AttachCodeSettledJobs(&trunc, []NestedSettledJob{*out.SettledJob})
+	attachCodeSettledJobs(&trunc, []NestedSettledJob{*out.SettledJob})
 	trunc.Output = "body-truncated" // footer stripped by overflow
 	if err := s.persistToolResults(context.Background(), []llm.ToolCallData{truncCall}, []tool.ExecResult{trunc}); err != nil {
 		t.Fatalf("persistToolResults (trunc): %v", err)
@@ -1127,7 +1127,7 @@ func TestExecNestedTool_JobSettlementConservativeOnSwallowedResult(t *testing.T)
 	// Case 5: Surfaced in non-truncatable outer footer -> notification settles!
 	surfacedCall := llm.ToolCallData{ID: "outer_rc_ok", Name: "run_code", Type: "function"}
 	surfaced := tool.ExecResult{ToolName: "run_code", CallID: surfacedCall.ID, Output: "summary"}
-	AttachCodeSettledJobs(&surfaced, []NestedSettledJob{*out.SettledJob})
+	attachCodeSettledJobs(&surfaced, []NestedSettledJob{*out.SettledJob})
 	if err := s.persistToolResults(context.Background(), []llm.ToolCallData{surfacedCall}, []tool.ExecResult{surfaced}); err != nil {
 		t.Fatalf("persistToolResults (surfaced): %v", err)
 	}
@@ -1165,16 +1165,16 @@ func TestExecNestedTool_MediaForwardingCapturesSourcePathAndCapsAtOne(t *testing
 	}
 
 	var outer tool.ExecResult
-	if !ApplyForwardedMedia(&outer, out.Media) {
-		t.Fatal("first ApplyForwardedMedia returned false, want true")
+	if !applyForwardedMedia(&outer, out.Media) {
+		t.Fatal("first applyForwardedMedia returned false, want true")
 	}
 	if outer.ImageSourcePath != imgPath || outer.ImageMediaType != "image/png" || len(outer.ImageData) == 0 {
 		t.Fatalf("outer image fields = {path:%q type:%q len:%d}", outer.ImageSourcePath, outer.ImageMediaType, len(outer.ImageData))
 	}
 	// Second image attachment in the same cell is refused (max 1 per cell).
 	second := &NestedMedia{Data: []byte("other"), MediaType: "image/png", SourcePath: "other.png"}
-	if ApplyForwardedMedia(&outer, second) {
-		t.Fatal("second ApplyForwardedMedia returned true, want false (1-image cap)")
+	if applyForwardedMedia(&outer, second) {
+		t.Fatal("second applyForwardedMedia returned true, want false (1-image cap)")
 	}
 	if outer.ImageSourcePath != imgPath {
 		t.Fatalf("outer.ImageSourcePath mutated to %q, want %q", outer.ImageSourcePath, imgPath)
