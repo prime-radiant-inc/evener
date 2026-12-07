@@ -1312,7 +1312,8 @@ transcript link parser also accepts raw scheme-less `job_`, `dlg_`, and
 quiet-yield notices, an entity link has a leading kind glyph and underlined
 words. It shows the writer's Markdown label, then the entity's known title if
 the label is empty, then a short typed handle such as `job U89VhR6qIWFO`.
-Hover or focus the link to see its full ID. Bare IDs become links only when
+Screen readers announce the words and entity kind. Hover, focus, or long-press
+to see the full ID; Escape dismisses the card without moving focus. Bare IDs become links only when
 the transcript can identify their owner and destination unambiguously; code
 stays literal. The browser resolves each link in place:
 a job opens its log beside (with its hover card when loaded), a delegate opens

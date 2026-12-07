@@ -1,4 +1,5 @@
 import { type EntityLinkTarget, type EntityView, statedIntentOf } from "@evener/appwire-client";
+import type { ReactNode } from "react";
 import { WatchGlyph } from "../../../shell/rail/railIcons";
 import { useNavigationStore } from "../../../stores/navigation/store";
 import { useTasksPanelStore } from "../../../stores/tasksPanel";
@@ -10,57 +11,72 @@ import styles from "./entityref.module.css";
 
 const icons = { job: "job", agent: "delegate", session: "transcript", task: "tasks" } as const;
 
-export function EntityLinkGlyph({ kind }: { kind: EntityLinkTarget["kind"] }) {
-  return kind === "watch" ? (
-    <WatchGlyph className={styles.linkGlyph} />
-  ) : (
-    <span className={styles.linkGlyph}>
-      <ToolIcon kind={icons[kind]} size={12} />
-    </span>
-  );
+function suffix(target: EntityLinkTarget) {
+  if (target.kind === "task") return target.id;
+  if (target.kind === "session") return target.ref.slice(target.ref.indexOf(":") + 1).slice(-8);
+  return target.kind === "job" ? target.id.slice(target.id.lastIndexOf("_") + 1) : target.id.slice(-8);
 }
 
-function Handle({ kind, suffix }: { kind: EntityLinkTarget["kind"]; suffix: string | number }) {
-  return (
-    <>
-      {kind} <code>{suffix}</code>
-    </>
-  );
-}
+type RenderTitle = (title?: string) => ReactNode;
 
-function TaskLabel({ scopeRef, id }: { scopeRef: string; id: number }) {
+function TaskTitle({ scopeRef, id, children }: { scopeRef: string; id: number; children: RenderTitle }) {
   const current = useTranscriptRenderContext().thread?.tasks?.current;
   const title = useTasksPanelStore(
     (state) => state.entries.get(scopeRef)?.rows?.find((row) => row.id === id)?.description,
   );
-  return title?.trim() || (current?.id === id && current.description.trim()) || <Handle kind="task" suffix={id} />;
+  return children(title?.trim() || (current?.id === id ? current.description.trim() : undefined));
 }
 
-function SessionLabel({ sessionRef }: { sessionRef: string }) {
+function SessionTitle({ sessionRef, children }: { sessionRef: string; children: RenderTitle }) {
   const { thread } = useTranscriptRenderContext();
   const live = useThreadsStore((state) => state.threads.get(sessionRef)?.name);
   const summary = useNavigationStore((state) => navigationSummaryFor(sessionRef, state)?.title);
-  const id = sessionRef.slice(sessionRef.indexOf(":") + 1);
-  return (
-    live?.trim() ||
-    (thread?.ref === sessionRef && thread.name?.trim()) ||
-    summary?.trim() || <Handle kind="session" suffix={id.slice(-8)} />
-  );
+  return children(live?.trim() || (thread?.ref === sessionRef && thread.name?.trim()) || summary?.trim());
 }
 
 export function EntityLinkLabel({
+  id,
   target,
   view,
   scopeRef,
+  children,
 }: {
+  id: string;
   target: EntityLinkTarget;
   view?: EntityView;
   scopeRef: string;
+  children?: ReactNode;
 }) {
-  if (target.kind === "task") return <TaskLabel scopeRef={scopeRef} id={target.id} />;
-  if (target.kind === "session") return <SessionLabel sessionRef={target.ref} />;
+  const { kind } = target;
+  const words = (name?: ReactNode) => (
+    <span className={name ? undefined : styles.handle}>
+      <span
+        className={styles.linkGlyph}
+        id={`${id}-kind`}
+        role="img"
+        aria-hidden="true"
+        aria-label={name ? kind : undefined}
+      >
+        {kind === "watch" ? <WatchGlyph className={styles.watchGlyph} /> : <ToolIcon kind={icons[kind]} size={12} />}
+      </span>
+      <span id={id} className={styles.linkWords}>
+        {name || (
+          <>
+            {kind} <code>{suffix(target)}</code>
+          </>
+        )}
+      </span>
+    </span>
+  );
+  if (children) return words(children);
+  if (target.kind === "task")
+    return (
+      <TaskTitle scopeRef={scopeRef} id={target.id}>
+        {words}
+      </TaskTitle>
+    );
+  if (target.kind === "session") return <SessionTitle sessionRef={target.ref}>{words}</SessionTitle>;
   const title =
     view?.kind === "job" ? statedIntentOf(view.row.job) : view?.kind === "delegate" ? view.name : view?.watch.note;
-  const suffix = target.kind === "job" ? target.id.slice(target.id.lastIndexOf("_") + 1) : target.id.slice(-8);
-  return title?.trim() || <Handle kind={target.kind} suffix={suffix} />;
+  return words(title?.trim());
 }

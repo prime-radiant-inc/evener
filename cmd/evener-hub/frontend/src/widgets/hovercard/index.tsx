@@ -64,6 +64,15 @@ export function HoverCard({ label, children, focusTarget, longPressEnabled, bloc
   });
   const { cancel: cancelLongPress, clearClickSuppression } = longPress;
 
+  useEffect(() => {
+    if (!visible) return;
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === "Escape") dismiss();
+    };
+    ownerDocument.addEventListener("keydown", onKey, true);
+    return () => ownerDocument.removeEventListener("keydown", onKey, true);
+  }, [dismiss, ownerDocument, visible]);
+
   // Turning long-press mode off mid-gesture clears the press and its listeners.
   useEffect(() => {
     if (!longPressEnabled) cancelLongPress();

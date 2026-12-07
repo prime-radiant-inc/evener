@@ -54,11 +54,18 @@ test("the plain-node gallery child keeps the automatic description association",
   const trigger = screen.getByRole("button", { name: "job_01HZX7P9" });
   expect(trigger.getAttribute("aria-describedby")).toBeNull();
 
-  fireEvent.focus(trigger);
+  act(() => trigger.focus());
   act(() => vi.advanceTimersByTime(300));
 
   const card = screen.getByRole("tooltip");
   expect(trigger.getAttribute("aria-describedby")).toBe(card.id);
+  fireEvent.keyDown(trigger, { key: "Escape" });
+  expect(screen.queryByRole("tooltip")).toBeNull();
+  expect(document.activeElement).toBe(trigger);
+  fireEvent.mouseEnter(trigger);
+  act(() => vi.advanceTimersByTime(SHOW_DELAY_MS));
+  expect(trigger.getAttribute("aria-describedby")).toBe(screen.getByRole("tooltip").id);
+  fireEvent.mouseLeave(trigger);
   fireEvent.blur(trigger);
   expect(screen.queryByRole("tooltip")).toBeNull();
   expect(trigger.getAttribute("aria-describedby")).toBeNull();

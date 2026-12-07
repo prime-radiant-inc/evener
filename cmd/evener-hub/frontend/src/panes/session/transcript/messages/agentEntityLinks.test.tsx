@@ -262,7 +262,7 @@ test("a job in agent prose opens from its description and exposes its canonical 
   vi.useFakeTimers();
   render(agentMessage(`Started ${JOB}.`));
 
-  const link = screen.getByRole("link", { name: JOB_TITLE });
+  const link = screen.getByRole("link", { name: `${JOB_TITLE} job` });
   expect(link.getAttribute("href")).toBe(`job:${JOB}`);
   const bubble = screen.getByTestId("agent-bubble");
   expect(bubble.textContent).not.toContain(JOB);
@@ -288,7 +288,7 @@ test("an id inside an existing Markdown link stays literal while a prose id link
   const link = screen.getByRole("link", { name: JOB });
   expect(link.textContent).toBe(JOB);
   expect(entityLinks(link)).toHaveLength(0);
-  expect(entityLinks(container)).toEqual([screen.getByRole("link", { name: JOB_TITLE })]);
+  expect(entityLinks(container)).toEqual([screen.getByRole("link", { name: `${JOB_TITLE} job` })]);
   expect(container.querySelectorAll("[data-entity-host]")).toHaveLength(1);
 
   fireEvent.click(screen.getByRole("button", { name: "Open beside: README.md" }));
@@ -356,7 +356,7 @@ test("an ambiguous bare delegate stays literal alongside an authored link to the
   const authored = "FIXTURE_AUTHORED_LABEL";
   const { container } = render(agentMessage(`${DELEGATE}, [${authored}](${DELEGATE})`, ambiguous));
 
-  const link = screen.getByRole("link", { name: authored });
+  const link = screen.getByRole("link", { name: `${authored} agent` });
   expect(entityLinks(container)).toEqual([link]);
   expect(screen.getByTestId("agent-bubble").textContent?.trim()).toBe(`${DELEGATE}, ${authored}`);
   fireEvent.click(link);
@@ -384,7 +384,7 @@ test("an unresolved id gains one affordance without changing surrounding text", 
 
   rerender(agentMessage(source));
   expect(bubble.textContent).toBe(`${source.replace(JOB, JOB_TITLE)}\n`);
-  expect(entityLinks(container)).toEqual([screen.getByRole("link", { name: JOB_TITLE })]);
+  expect(entityLinks(container)).toEqual([screen.getByRole("link", { name: `${JOB_TITLE} job` })]);
 });
 
 test("a pre-existing entity host subtree is not wrapped", () => {
@@ -443,7 +443,7 @@ test.each([false, true])(
     const link = screen.getByRole("link", { name: filename });
     expect(link.querySelector("[data-entity-host]")).toBeNull();
     if (resolved) {
-      const delegate = screen.getByRole("link", { name: DELEGATE_NAME });
+      const delegate = screen.getByRole("link", { name: `${DELEGATE_NAME} agent` });
       expect(entityLinks(container)).toEqual([delegate]);
       expect(delegate.getAttribute("href")).toBe(`agent:${DELEGATE}`);
       fireEvent.click(delegate);
@@ -521,7 +521,7 @@ test.each([
 ])("a %s job link keeps its destination, shows a card, and opens the job transcript", (_kind, href) => {
   vi.useFakeTimers();
   render(agentMessage(`Waiting for [shootout](${href}) to finish.`));
-  const link = screen.getByRole("link", { name: "shootout" });
+  const link = screen.getByRole("link", { name: "shootout job" });
   expect(link.getAttribute("href")).toBe(href);
   expect(link.getAttribute("target")).toBeNull();
   expect(link.getAttribute("data-entity-link")).toBe("job");
@@ -534,7 +534,7 @@ test.each([
 test("a raw entity id link is never held as a file click while cwd is missing", () => {
   render(agentMessage(`[shootout](${JOB})`, entities, false, { snapshot: { ...thread, cwd: "" } }));
 
-  fireEvent.click(screen.getByRole("link", { name: "shootout" }));
+  fireEvent.click(screen.getByRole("link", { name: "shootout job" }));
   expect(transcriptPanes()).toMatchObject([{ params: { ref: `job:${JOB}`, parentRef: thread.ref } }]);
   expect(workspaceStore.getState().panes.some((pane) => pane.type === "doc")).toBe(false);
 });
@@ -545,7 +545,7 @@ test.each([
 ])("a %s delegate link shows a card and opens the child session", (_kind, href) => {
   vi.useFakeTimers();
   render(agentMessage(`Ask the [reviewer](${href}).`));
-  const link = screen.getByRole("link", { name: "reviewer" });
+  const link = screen.getByRole("link", { name: "reviewer agent" });
   expect(focusTooltip(link).querySelector('[data-entity-kind="delegate"]')).not.toBeNull();
 
   fireEvent.click(link);
@@ -563,7 +563,7 @@ test("an unresolved delegate link asks for more delegates and falls back to the 
   );
   await waitFor(() => expect(requestMoreDelegates).toHaveBeenCalled());
 
-  fireEvent.click(screen.getByRole("link", { name: "missing" }));
+  fireEvent.click(screen.getByRole("link", { name: "missing agent" }));
   expect(activitySidebarStore.getState()).toMatchObject({ open: true, tab: "agents", ref: thread.ref });
   expect(workspaceStore.getState().panes.some((pane) => pane.type === "session")).toBe(false);
 });
@@ -571,7 +571,7 @@ test("an unresolved delegate link asks for more delegates and falls back to the 
 test("a task link opens the tasks tab and records the requested task reveal", () => {
   render(agentMessage(`[open task](task:7) and [done task](task:8)`));
 
-  fireEvent.click(screen.getByRole("link", { name: "open task" }));
+  fireEvent.click(screen.getByRole("link", { name: "open task task" }));
   expect(activitySidebarStore.getState()).toMatchObject({
     open: true,
     tab: "tasks",
@@ -580,7 +580,7 @@ test("a task link opens the tasks tab and records the requested task reveal", ()
   });
   const firstSeq = activitySidebarStore.getState().taskReveal?.seq;
 
-  fireEvent.click(screen.getByRole("link", { name: "done task" }));
+  fireEvent.click(screen.getByRole("link", { name: "done task task" }));
   expect(activitySidebarStore.getState()).toMatchObject({
     open: true,
     tab: "tasks",
@@ -610,7 +610,7 @@ test("unlabeled task and session links pick up the matching description and titl
 test("a session link opens its conversation beside", () => {
   render(agentMessage("[child session](session:local:child)"));
 
-  fireEvent.click(screen.getByRole("link", { name: "child session" }));
+  fireEvent.click(screen.getByRole("link", { name: "child session session" }));
   expect(workspaceStore.getState().panes).toEqual(
     expect.arrayContaining([expect.objectContaining({ type: "session", params: { ref: "local:child" } })]),
   );
@@ -634,7 +634,7 @@ test.each([false, true])("a watch link opens its source column's watches tab (au
   });
   const label = authored ? "FIXTURE_WATCH_LABEL" : WATCH_NOTE;
   render(agentMessage(authored ? `[${label}](${WATCH})` : WATCH, watchEntities(), false, { sourcePaneId }));
-  const link = screen.getByRole("link", { name: label });
+  const link = screen.getByRole("link", { name: `${label} watch` });
   expect(link.getAttribute("href")).toBe(WATCH);
   expect(focusTooltip(link).querySelector('[data-entity-kind="watch"]')).not.toBeNull();
   fireEvent.click(link);
@@ -643,8 +643,9 @@ test.each([false, true])("a watch link opens its source column's watches tab (au
 });
 
 test("an entity link keeps its inline label formatting", () => {
-  render(agentMessage(`[**${JOB}**](job:${JOB})`));
-  const link = screen.getByRole("link", { name: JOB });
+  render(agentMessage(`[**${JOB}**](job:${JOB}) and [${JOB}](task:7)`));
+  const link = screen.getByRole("link", { name: `${JOB} job` });
+  expect(screen.getByRole("link", { name: `${JOB} task` }).getAttribute("href")).toBe("task:7");
   expect(link.querySelector("strong")?.textContent).toBe(JOB);
 
   fireEvent.click(link);
@@ -679,7 +680,7 @@ test.each([`job:${JOB}`, JOB])("an entity link degrades without a session contex
 
 test("a middle click on an entity link never opens a pane or navigates", () => {
   render(agentMessage(`[shootout](job:${JOB})`));
-  const link = screen.getByRole("link", { name: "shootout" });
+  const link = screen.getByRole("link", { name: "shootout job" });
   const middle = new MouseEvent("auxclick", { bubbles: true, cancelable: true, button: 1 });
   fireEvent(link, middle);
   expect(middle.defaultPrevented).toBe(true);
@@ -690,10 +691,10 @@ test("a streaming entity link survives StrictMode and unmount restores its DOM",
   const initial = `Waiting for [shootout](job:${JOB}).`;
   const final = `${initial} Still waiting.`;
   const { container, rerender, unmount } = render(<StrictMode>{agentMessage(initial, entities, true)}</StrictMode>);
-  expect(screen.getAllByRole("link", { name: "shootout" })).toHaveLength(1);
+  expect(screen.getAllByRole("link", { name: "shootout job" })).toHaveLength(1);
 
   rerender(<StrictMode>{agentMessage(final, entities, true)}</StrictMode>);
-  expect(screen.getAllByRole("link", { name: "shootout" })).toHaveLength(1);
+  expect(screen.getAllByRole("link", { name: "shootout job" })).toHaveLength(1);
   expect(container.querySelectorAll("[data-entity-host]")).toHaveLength(1);
 
   const bubble = screen.getByTestId("agent-bubble");
@@ -720,7 +721,7 @@ test("a file link beside an entity link still opens the document pane", () => {
     reopen: 0,
   });
 
-  fireEvent.click(screen.getByRole("link", { name: "shootout" }));
+  fireEvent.click(screen.getByRole("link", { name: "shootout job" }));
   expect(transcriptPanes()).toHaveLength(1);
 });
 
@@ -729,7 +730,7 @@ test("a job link for a delegate-owned job routes to the delegate's same-source s
   const childJob = `job_${childSessionId}_000000000456`;
   render(agentMessage(`[delegate run](job:${childJob})`, new Map()));
 
-  fireEvent.click(screen.getByRole("link", { name: "delegate run" }));
+  fireEvent.click(screen.getByRole("link", { name: "delegate run job" }));
   expect(transcriptPanes()).toMatchObject([
     { params: { ref: `job:${childJob}`, parentRef: `local:${childSessionId}` } },
   ]);
@@ -738,7 +739,7 @@ test("a job link for a delegate-owned job routes to the delegate's same-source s
 test("an entity link preserves markdown title and data-long-token attributes", () => {
   const longLabel = "benchmark_cross_model_decision_grade_shootout";
   render(agentMessage(`[${longLabel}](job:${JOB} "Run log")`));
-  const link = screen.getByRole("link", { name: longLabel });
+  const link = screen.getByRole("link", { name: `${longLabel} job` });
   expect(link.getAttribute("title")).toBe("Run log");
   expect(link.getAttribute("data-long-token")).toBe("");
 });

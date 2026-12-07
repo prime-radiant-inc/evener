@@ -19,7 +19,7 @@ import {
   statedIntentOf,
   watchTriggerPhrases,
 } from "@evener/appwire-client";
-import type { MouseEvent as ReactMouseEvent, ReactNode } from "react";
+import { type MouseEvent as ReactMouseEvent, type ReactNode, useId } from "react";
 import { activitySidebarStore } from "../../../shell/activitybar/activitySidebarStore";
 import { publishFocusedPaneURL } from "../../../shell/attentionHistory";
 import { paneToURL } from "../../../shell/routing";
@@ -33,7 +33,7 @@ import {
 import { Eyebrow, HoverCard, OpenButton, PropertyList, type PropertyListRow } from "../../../widgets";
 import { requireClass } from "../../../widgets/internal/requireClass";
 import { formatUsagePair, jobStatusDisplay } from "../chrome/activityFormat";
-import { EntityLinkGlyph, EntityLinkLabel } from "./EntityLinkLabel";
+import { EntityLinkLabel } from "./EntityLinkLabel";
 import styles from "./entityref.module.css";
 import { openTranscript } from "./openTranscript";
 import { classifyJobStatus } from "./tools/subagentModuleStore";
@@ -331,6 +331,7 @@ export function EntityLink({
   longToken,
   children,
 }: EntityLinkProps) {
+  const labelId = useId();
   const entities = useEntityViews();
   const contextRef = useEntityOwnerRef();
   const routingRef = useEntityRoutingRef();
@@ -358,7 +359,10 @@ export function EntityLink({
     }
   };
   return (
-    <HoverCard longPressEnabled label={resolved ? <EntityCard view={resolved} /> : <code>{href}</code>}>
+    <HoverCard
+      longPressEnabled
+      label={resolved ? <EntityCard view={resolved} /> : <code className={styles.identity}>{href}</code>}
+    >
       {({ describedBy }) => (
         <a
           href={href}
@@ -366,6 +370,7 @@ export function EntityLink({
           className={styles.proseLink}
           data-entity-link={target.kind}
           data-long-token={longToken ? "" : undefined}
+          aria-labelledby={`${labelId} ${labelId}-kind`}
           aria-describedby={describedBy}
           onClick={(event) => {
             event.preventDefault();
@@ -380,10 +385,9 @@ export function EntityLink({
             event.stopPropagation();
           }}
         >
-          <EntityLinkGlyph kind={target.kind} />
-          <span className={styles.linkWords}>
-            {children ?? <EntityLinkLabel target={target} view={resolved} scopeRef={scopeRef} />}
-          </span>
+          <EntityLinkLabel id={labelId} target={target} view={resolved} scopeRef={scopeRef}>
+            {children}
+          </EntityLinkLabel>
         </a>
       )}
     </HoverCard>
