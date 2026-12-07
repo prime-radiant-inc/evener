@@ -47,17 +47,34 @@ func TrimLeadingPartial(b []byte) []byte {
 	return b[i:]
 }
 
-// Cut bounds s to at most maxBytes bytes without splitting a rune: when the
-// limit lands inside a rune, the cut walks back to that rune's start.
-func Cut(s string, maxBytes int) string {
+// cutAtMost bounds s to at most maxBytes bytes without splitting a rune: when
+// the limit lands inside a rune, the cut walks back to that rune's start.
+func cutAtMost[S ~string | ~[]byte](s S, maxBytes int) S {
 	if len(s) <= maxBytes {
 		return s
 	}
-	cut := max(maxBytes, 0)
-	for cut > 0 && !utf8.RuneStart(s[cut]) {
-		cut--
+	at := max(maxBytes, 0)
+	for at > 0 && !utf8.RuneStart(s[at]) {
+		at--
 	}
-	return s[:cut]
+	return s[:at]
+}
+
+// Cut bounds s to at most maxBytes bytes without splitting a rune: when the
+// limit lands inside a rune, the cut walks back to that rune's start.
+func Cut(s string, maxBytes int) string {
+	return cutAtMost(s, maxBytes)
+}
+
+// CutBytes is Cut for byte slices, so byte-oriented callers share one set of
+// boundary semantics. maxBytes <= 0 yields nil rather than an empty slice: a
+// zero budget reads as no content, never an empty token, at the call sites
+// that display it.
+func CutBytes(raw []byte, maxBytes int) []byte {
+	if maxBytes <= 0 {
+		return nil
+	}
+	return cutAtMost(raw, maxBytes)
 }
 
 // OneLine turns newlines into spaces and drops carriage returns so a summary

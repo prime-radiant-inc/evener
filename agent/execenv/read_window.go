@@ -16,6 +16,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/spf13/afero"
+	"primeradiant.com/evener/agent/internal/runetrim"
 )
 
 // A read_file call that names an offset or a limit renders only the lines it
@@ -134,25 +135,6 @@ func clampLineBytes(raw []byte, maxRunes int) (prefix []byte, clamped bool, tota
 		return raw, false, runes
 	}
 	return raw[:cutPos], true, runes
-}
-
-// truncateLineUTF8Bytes slices raw at the last valid rune boundary <= maxBytes.
-func truncateLineUTF8Bytes(raw []byte, maxBytes int) []byte {
-	if maxBytes <= 0 {
-		return nil
-	}
-	if len(raw) <= maxBytes {
-		return raw
-	}
-	pos := 0
-	for pos < len(raw) {
-		_, size := utf8.DecodeRune(raw[pos:])
-		if pos+size > maxBytes {
-			break
-		}
-		pos += size
-	}
-	return raw[:pos]
 }
 
 func digitCount(n int) int {
@@ -295,7 +277,7 @@ func renderPreparedRows(rows []preparedRow, unnumbered bool, maxBytes int, tailK
 			effectiveMax = min(maxBytes, max(0, maxTotal-headerReserve-footerLen))
 		}
 		budget := max(0, effectiveMax-rowPrefixLen(r.num, unnumbered)-1)
-		r.content = truncateLineUTF8Bytes(raw, budget)
+		r.content = runetrim.CutBytes(raw, budget)
 		r.clamped = false
 		stoppedByBytes = true
 		singleLineOverflow = true

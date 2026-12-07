@@ -81,6 +81,27 @@ func TestCut(t *testing.T) {
 	}
 }
 
+func TestCutBytes(t *testing.T) {
+	for _, tc := range []struct {
+		in   []byte
+		max  int
+		want []byte
+	}{
+		{[]byte("a\U0001F600"), 2, []byte("a")},
+		// A run of continuation bytes at the cut edge is dropped whole: the walk
+		// cannot tell which of them a cut orphaned, so it steps back past all of
+		// them, exactly like Cut on the string side.
+		{[]byte{'a', 0x80, 0x81}, 2, []byte{}},
+		{[]byte("\u20ac"), 0, nil},
+		{[]byte("ok"), -1, nil},
+		{[]byte{}, 4, []byte{}},
+	} {
+		if got := CutBytes(tc.in, tc.max); !bytes.Equal(got, tc.want) {
+			t.Errorf("CutBytes(%x, %d) = %x, want %x", tc.in, tc.max, got, tc.want)
+		}
+	}
+}
+
 func TestOneLine(t *testing.T) {
 	for _, tc := range []struct{ name, in, want string }{
 		{"newline becomes a space", "a\nb", "a b"},
