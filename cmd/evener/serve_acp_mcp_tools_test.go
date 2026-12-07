@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"strings"
 	"sync"
 	"testing"
@@ -643,5 +644,71 @@ func TestServeACPMCPConcurrentToolCallsKeepBothEffects(t *testing.T) {
 	}
 	if len(meta.SessionURLs) != len(concurrentURLs) {
 		t.Fatalf("session meta holds %d URL entries after two concurrent adds, want %d", len(meta.SessionURLs), len(concurrentURLs))
+	}
+}
+
+// TestServeACPMCPMutatorsRefuseWhenMetaSaveFails pins that a mutator whose
+// durable save fails answers a tool-level error result, never a success that
+// claims a change the session meta does not hold. The fault is the session's
+// own tombstone: LoadSessionMeta still reads the existing meta file, while
+// SaveSessionMeta refuses with ErrSessionDeleted (schema.writeSessionMetaLocked
+// checks the tombstone at save time only, not at load time).
+func TestServeACPMCPMutatorsRefuseWhenMetaSaveFails(t *testing.T) {
+	f := newACPMCPFixture(t)
+	f.writeHarnesses(f.wireHarness("acp-wire-mcp-peer") + "\n[mcp.fixture]\ntools = true\n")
+	client, entry, closeOwner := f.boot("--acp-harness", "fixture")
+	defer closeOwner()
+
+	f.completeTurn(client, entry, "mcp-save-fault")
+
+	stdio := requireEvenerStdio(t, f.recordedServers("session-new-mcp.json"))
+	session := launchMCPHelperAfterBinding(t, stdio)
+	defer session.close()
+	initializeMCPHelper(t, session)
+
+	hold := f.startHeldTurn(client, entry)
+	defer f.cancelHeldTurn(client, entry, hold.Turn)
+
+	if err := schema.TombstoneSessionMeta(f.state, entry.SessionID); err != nil {
+		t.Fatalf("tombstone the session meta: %v", err)
+	}
+	// Run before the deferred turn interrupt, so settling the held turn is not
+	// itself refused by the tombstone.
+	defer func() {
+		if err := schema.UntombstoneSessionMeta(f.state, entry.SessionID); err != nil {
+			t.Errorf("untombstone the session meta: %v", err)
+		}
+	}()
+
+	// Prove the fault is load-succeeds-save-fails before relying on it.
+	meta, err := schema.LoadSessionMeta(f.state, entry.SessionID)
+	if err != nil {
+		t.Fatalf("load session meta under the tombstone: %v", err)
+	}
+	if err := schema.SaveSessionMeta(f.state, meta); !errors.Is(err, schema.ErrSessionDeleted) {
+		t.Fatalf("save session meta under the tombstone = %v, want ErrSessionDeleted", err)
+	}
+
+	cases := []struct {
+		name      string
+		tool      string
+		arguments map[string]any
+	}{
+		{"notes_agent_set", "notes_agent_set", map[string]any{"note": "Now: the save fails."}},
+		{"urls_add", "urls_add", map[string]any{"url": "https://example.com/save-fault"}},
+	}
+	for i, tc := range cases {
+		result, class, code := callNotesTool(t, session, 40+i, tc.tool, tc.arguments)
+		if class != mcpReplyResult {
+			t.Fatalf("%s under a failed meta save outcome = %q with code %d, want a tool result", tc.name, class, code)
+		}
+		if !result.IsError {
+			t.Errorf("%s under a failed meta save isError = false (structuredContent present: %t), want a tool-level error result",
+				tc.name, len(result.StructuredContent) != 0)
+			continue
+		}
+		if len(result.StructuredContent) != 0 && string(result.StructuredContent) != "null" {
+			t.Errorf("%s under a failed meta save carried a success payload, want none", tc.name)
+		}
 	}
 }
