@@ -15,6 +15,7 @@ import (
 	"primeradiant.com/evener/agent/transcript"
 	"primeradiant.com/evener/identifier"
 	"primeradiant.com/evener/internal/plugins"
+	"primeradiant.com/evener/internal/schedule"
 	"primeradiant.com/evener/llm"
 	"primeradiant.com/evener/llm/apilog"
 )
@@ -200,7 +201,7 @@ func TestRun_Help(t *testing.T) {
 	got := out.String()
 	// Match the SUBCOMMANDS block's own line shape ("  <name>  <description>"),
 	// not a bare substring: "jobs" and "watches" also appear in the prose above it.
-	for _, sub := range []string{"locate", "transcript", "apilog", "jobs", "mutations", "watches", "tree", "plugins", "lifecycle"} {
+	for _, sub := range []string{"locate", "transcript", "apilog", "jobs", "mutations", "watches", "tree", "plugins", "schedules", "lifecycle"} {
 		if !strings.Contains(got, "\n  "+sub+" ") {
 			t.Errorf("help should list subcommand %q; got:\n%s", sub, got)
 		}
@@ -676,6 +677,200 @@ func TestRun_APILogHealthHuman(t *testing.T) {
 		if !strings.Contains(outStr, want) {
 			t.Errorf("apilog --health output missing %q; got:\n%s", want, outStr)
 		}
+	}
+}
+
+func TestRun_SchedulesWithHubConfig(t *testing.T) {
+	hubRoot := t.TempDir()
+	schedDir := filepath.Join(hubRoot, "schedules")
+	if err := os.MkdirAll(schedDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	sid := identifier.MustNewSessionID()
+	bucket := filepath.Join(hubRoot, "projects", "project-sched-0123456789")
+	if err := os.MkdirAll(filepath.Join(bucket, "sessions"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	mustWrite(t, filepath.Join(bucket, "sessions", sid+".transcript.jsonl"),
+		`{"kind":"header","format_version":2,"session_id":"`+sid+`"}`+"\n")
+	if err := schema.SaveSessionMeta(bucket, schema.SessionMeta{
+		ID:        sid,
+		ProfileID: "openai",
+		Model:     "gpt-5.2",
+		EnvInfo:   schema.EnvironmentInfo{WorkingDir: "/work/old"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	mustWrite(t, filepath.Join(schedDir, "morning.toml"), `
+id = "morning"
+enabled = true
+cron = "0 8 * * *"
+timezone = "America/New_York"
+session = "sticky"
+model = "openai/gpt-5.2"
+cwd = "/work/new"
+prompt = "morning check"
+`)
+	mustWrite(t, filepath.Join(schedDir, "state.json"),
+		`{"version":1,"jobs":{"morning":{"last_slot":"2099-01-01T00:00:00Z","target_session":"local:`+sid+`","runs":[]}}}`+"\n")
+
+	hubToml := filepath.Join(t.TempDir(), "hub.toml")
+	mustWrite(t, hubToml, fmt.Sprintf("hub_state_root = %q\n", hubRoot))
+
+	var out, errb bytes.Buffer
+	if code := run([]string{"schedules", "--hub-config", hubToml, "--json"}, &out, &errb); code != 0 {
+		t.Fatalf("schedules --json exit %d, stderr=%s", code, errb.String())
+	}
+	var findings []schedule.Finding
+	if err := json.Unmarshal(out.Bytes(), &findings); err != nil {
+		t.Fatalf("invalid json: %v\n%s", err, out.String())
+	}
+	var sawSummary, sawCWDDiff bool
+	for _, f := range findings {
+		if f.JobID == "morning" && f.Condition == schedule.ConditionJobSummary {
+			sawSummary = true
+		}
+		if f.JobID == "morning" && f.Condition == schedule.ConditionTargetCWDDiffers &&
+			f.Detail["file"] == "/work/new" && f.Detail["session"] == "/work/old" {
+			sawCWDDiff = true
+		}
+	}
+	if !sawSummary || !sawCWDDiff {
+		t.Fatalf("expected job_summary and target_cwd_differs; got %+v", findings)
+	}
+
+	out.Reset()
+	errb.Reset()
+	if code := run([]string{"schedules", "--hub-config", hubToml}, &out, &errb); code != 0 {
+		t.Fatalf("schedules human exit %d, stderr=%s", code, errb.String())
+	}
+	if !strings.Contains(out.String(), "morning") || !strings.Contains(out.String(), schedule.ConditionTargetCWDDiffers) {
+		t.Errorf("schedules human output missing job id or condition token:\n%s", out.String())
+	}
+}
+
+func TestRun_SchedulesDirAndStateDirFlags(t *testing.T) {
+	schedDir := t.TempDir()
+	stateDir := t.TempDir()
+	missingSID := identifier.MustNewSessionID()
+
+	mustWrite(t, filepath.Join(schedDir, "explicit.toml"), `
+id = "explicit"
+enabled = true
+cron = "0 8 * * *"
+timezone = "UTC"
+session = "local:`+missingSID+`"
+prompt = "ping"
+`)
+	mustWrite(t, filepath.Join(schedDir, "state.json"),
+		`{"version":1,"jobs":{"explicit":{"last_slot":"2099-01-01T00:00:00Z","runs":[]}}}`+"\n")
+
+	// Without --state-dir: lists job, reports session check unavailable instead of false missing.
+	var out, errb bytes.Buffer
+	if code := run([]string{"schedules", "--schedules-dir", schedDir, "--json"}, &out, &errb); code != 0 {
+		t.Fatalf("schedules without --state-dir exit %d, stderr=%s", code, errb.String())
+	}
+	var withoutState []schedule.Finding
+	if err := json.Unmarshal(out.Bytes(), &withoutState); err != nil {
+		t.Fatalf("invalid json: %v\n%s", err, out.String())
+	}
+	var sawUnavailable, sawMissing bool
+	for _, f := range withoutState {
+		if f.JobID == "explicit" && f.Condition == schedule.ConditionSessionCheckUnavailable {
+			sawUnavailable = true
+		}
+		if f.JobID == "explicit" && f.Condition == schedule.ConditionExplicitSessionMissing {
+			sawMissing = true
+		}
+	}
+	if !sawUnavailable || sawMissing {
+		t.Fatalf("without --state-dir: want session_check_unavailable and no missing; got %+v", withoutState)
+	}
+
+	// With --state-dir: runs local session existence check and finds explicit_session_missing.
+	out.Reset()
+	errb.Reset()
+	if code := run([]string{"schedules", "--schedules-dir", schedDir, "--state-dir", stateDir, "--json"}, &out, &errb); code != 0 {
+		t.Fatalf("schedules with --state-dir exit %d, stderr=%s", code, errb.String())
+	}
+	var withState []schedule.Finding
+	if err := json.Unmarshal(out.Bytes(), &withState); err != nil {
+		t.Fatalf("invalid json: %v\n%s", err, out.String())
+	}
+	sawMissing = false
+	for _, f := range withState {
+		if f.JobID == "explicit" && f.Condition == schedule.ConditionExplicitSessionMissing {
+			sawMissing = true
+		}
+	}
+	if !sawMissing {
+		t.Fatalf("with --state-dir: want explicit_session_missing; got %+v", withState)
+	}
+}
+
+func TestRun_SchedulesDefaultHubConfigFallback(t *testing.T) {
+	xdgConfig := t.TempDir()
+	xdgState := t.TempDir()
+	t.Setenv("XDG_CONFIG_HOME", xdgConfig)
+	t.Setenv("XDG_STATE_HOME", xdgState)
+	t.Setenv("EVENER_STATE_DIR", "")
+
+	schedDir := filepath.Join(xdgState, "evener", "schedules")
+	if err := os.MkdirAll(schedDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	mustWrite(t, filepath.Join(schedDir, "default-job.toml"), `
+id = "default-job"
+enabled = true
+cron = "0 8 * * *"
+timezone = "UTC"
+session = "fresh"
+model = "openai/gpt-5.2"
+cwd = "/work/default"
+prompt = "default check"
+`)
+
+	var out, errb bytes.Buffer
+	if code := run([]string{"schedules", "--json"}, &out, &errb); code != 0 {
+		t.Fatalf("schedules default exit %d, stderr=%s", code, errb.String())
+	}
+	var findings []schedule.Finding
+	if err := json.Unmarshal(out.Bytes(), &findings); err != nil {
+		t.Fatalf("invalid json: %v\n%s", err, out.String())
+	}
+	if len(findings) == 0 || findings[0].JobID != "default-job" || findings[0].Condition != schedule.ConditionJobSummary {
+		t.Fatalf("expected default-job summary; got %+v", findings)
+	}
+}
+
+func TestRun_SchedulesFlagErrors(t *testing.T) {
+	var out, errb bytes.Buffer
+	if code := run([]string{"schedules", "--hub-config", "/a", "--schedules-dir", "/b"}, &out, &errb); code != 1 {
+		t.Errorf("mutually exclusive flags exit = %d, want 1", code)
+	}
+	out.Reset()
+	errb.Reset()
+	if code := run([]string{"schedules", "--hub-config", filepath.Join(t.TempDir(), "missing.toml")}, &out, &errb); code != 1 {
+		t.Errorf("missing explicit --hub-config exit = %d, want 1", code)
+	}
+	badCfg := filepath.Join(t.TempDir(), "hub.toml")
+	mustWrite(t, badCfg, "hub_state_root = [invalid\n")
+	out.Reset()
+	errb.Reset()
+	if code := run([]string{"schedules", "--hub-config", badCfg}, &out, &errb); code != 1 {
+		t.Errorf("invalid --hub-config exit = %d, want 1", code)
+	}
+	out.Reset()
+	errb.Reset()
+	if code := run([]string{"schedules", "local:abc"}, &out, &errb); code != 2 {
+		t.Errorf("stray selector exit = %d, want 2", code)
+	}
+	out.Reset()
+	errb.Reset()
+	if code := run([]string{"schedules", "--definitely-invalid"}, &out, &errb); code != 2 {
+		t.Errorf("invalid flag exit = %d, want 2", code)
 	}
 }
 
