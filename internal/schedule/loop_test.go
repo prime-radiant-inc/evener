@@ -4778,3 +4778,163 @@ created_at = "2026-12-07T07:00:00Z"
 		}
 	})
 }
+
+func TestReconcile_TransientLookupErrorsDeferWithoutMutatingActiveRun(t *testing.T) {
+	t.Parallel()
+
+	t.Run("reconcile_claimed_transient_LookupTurn_defers_while_target_missing_interrupts", func(t *testing.T) {
+		t.Parallel()
+		dir := t.TempDir()
+		store := NewStore(filepath.Join(dir, "state.json"))
+		slot := time.Date(2026, 12, 7, 8, 0, 0, 0, time.UTC)
+
+		writeJobFile(t, dir, "peer-reconnecting", `
+cron = "0 * * * *"
+timezone = "UTC"
+session = "peer-a:sess-remote"
+prompt = "go"
+created_at = "2026-12-07T07:00:00Z"
+`, slot.Add(-time.Hour))
+		writeJobFile(t, dir, "target-deleted", `
+cron = "0 * * * *"
+timezone = "UTC"
+session = "local:sess-deleted"
+prompt = "go"
+created_at = "2026-12-07T07:00:00Z"
+`, slot.Add(-time.Hour))
+
+		remoteRun := Run{RunID: "run_peer_1", Slot: slot, Status: StatusClaimed, Attempt: 1}
+		deletedRun := Run{RunID: "run_del_1", Slot: slot, Status: StatusClaimed, Attempt: 1}
+		if err := store.Save(State{
+			Version: StateVersion,
+			Jobs: map[string]*JobState{
+				"peer-reconnecting": {LastSlot: slot, ActiveRun: &remoteRun},
+				"target-deleted":    {LastSlot: slot, ActiveRun: &deletedRun},
+			},
+		}); err != nil {
+			t.Fatal(err)
+		}
+
+		transientErr := errors.New("source peer-a reconnecting")
+		fake := newFakeAdapter(slot.Add(15 * time.Second))
+		fake.addTarget("peer-a:sess-remote", "inst-r1", true)
+		fake.onLookupTurn = func(ref, mutID string) (TurnResult, bool, error, bool) {
+			switch ref {
+			case "peer-a:sess-remote":
+				return TurnResult{}, false, transientErr, true
+			case "local:sess-deleted":
+				return TurnResult{}, false, ErrTargetMissing, true
+			default:
+				return TurnResult{}, false, nil, false
+			}
+		}
+
+		loop := NewLoop(dir, store, fake)
+		if err := loop.Reconcile(context.Background()); !errors.Is(err, transientErr) {
+			t.Fatalf("Reconcile err = %v, want transientErr", err)
+		}
+
+		// Transient lookup error leaves peer-reconnecting's ActiveRun untouched.
+		peerJS := loadJobState(t, store, "peer-reconnecting")
+		if peerJS.ActiveRun == nil || peerJS.ActiveRun.Status != StatusClaimed || peerJS.FailStreak != 0 || len(peerJS.Runs) != 0 {
+			t.Fatalf("peer-reconnecting after transient LookupTurn = %+v (active=%+v), want untouched claimed", peerJS, peerJS.ActiveRun)
+		}
+
+		// Deleted target still falls through to StatusInterrupted.
+		delJS := loadJobState(t, store, "target-deleted")
+		if delJS.ActiveRun != nil || delJS.FailStreak != 1 || len(delJS.Runs) != 1 || delJS.Runs[0].Status != StatusInterrupted {
+			t.Fatalf("target-deleted after ErrTargetMissing = %+v, want interrupted streak=1", delJS)
+		}
+
+		// Once peer finishes reconnecting, next Tick adopts the landed turn as running.
+		fake.onLookupTurn = nil
+		fake.setTurnReceipt("peer-a:sess-remote", dispatchMutationID("peer-reconnecting", remoteRun), TurnResult{
+			SessionID:  "sess-remote",
+			InstanceID: "inst-r1",
+			TurnID:     "turn-remote-landed",
+		})
+		fake.advance(5 * time.Second)
+		if err := loop.Tick(context.Background()); err != nil {
+			t.Fatalf("Tick after peer reconnect: %v", err)
+		}
+		peerJS = loadJobState(t, store, "peer-reconnecting")
+		if peerJS.ActiveRun == nil || peerJS.ActiveRun.Status != StatusRunning || peerJS.ActiveRun.TurnID != "turn-remote-landed" {
+			t.Fatalf("peer-reconnecting after reconnect Tick = %+v, want adopted running", peerJS.ActiveRun)
+		}
+	})
+
+	t.Run("reconcileManualActiveRun_defers_on_transient_lookup_and_clears_on_not_found", func(t *testing.T) {
+		t.Parallel()
+		dir := t.TempDir()
+		store := NewStore(filepath.Join(dir, "state.json"))
+		now := time.Date(2026, 12, 7, 8, 5, 0, 0, time.UTC)
+
+		writeJobFile(t, dir, "man-start-err", `
+cron = "0 9 * * *"
+timezone = "UTC"
+enabled = false
+session = "peer-b:sess-mb"
+prompt = "go"
+created_at = "2026-12-07T07:00:00Z"
+`, now.Add(-time.Hour))
+		writeJobFile(t, dir, "man-create-err", `
+cron = "0 9 * * *"
+timezone = "UTC"
+enabled = false
+session = "fresh"
+model = "anthropic/claude-sonnet-4.5"
+cwd = "/srv/repo"
+prompt = "go"
+created_at = "2026-12-07T07:00:00Z"
+`, now.Add(-time.Hour))
+
+		startRun := Run{RunID: "run_ms_1", Slot: now, Manual: true, Status: StatusClaimed, Attempt: 1}
+		createRun := Run{RunID: "run_mc_1", Slot: now, Manual: true, Status: StatusClaimed, Attempt: 1}
+		if err := store.Save(State{
+			Version: StateVersion,
+			Jobs: map[string]*JobState{
+				"man-start-err":  {LastSlot: now.Add(-time.Hour), PausedBy: PausedByUser, ActiveRun: &startRun},
+				"man-create-err": {LastSlot: now.Add(-time.Hour), PausedBy: PausedByUser, ActiveRun: &createRun},
+			},
+		}); err != nil {
+			t.Fatal(err)
+		}
+
+		turnErr := errors.New("peer-b temporary outage")
+		createErr := errors.New("creation store temporary io error")
+		fake := newFakeAdapter(now.Add(time.Minute))
+		fake.addTarget("peer-b:sess-mb", "inst-mb", false)
+		fake.onLookupTurn = func(ref, mutID string) (TurnResult, bool, error, bool) {
+			return TurnResult{}, false, turnErr, true
+		}
+		fake.onLookup = func(mutID string) (Created, bool, error, bool) {
+			return Created{}, false, createErr, true
+		}
+
+		loop := NewLoop(dir, store, fake)
+		err := loop.Tick(context.Background())
+		if !errors.Is(err, turnErr) || !errors.Is(err, createErr) {
+			t.Fatalf("Tick err = %v, want both turnErr and createErr", err)
+		}
+		if js := loadJobState(t, store, "man-start-err"); js.ActiveRun == nil || js.ActiveRun.RunID != "run_ms_1" {
+			t.Fatalf("man-start-err ActiveRun = %+v, want preserved run_ms_1 on transient LookupTurn error", js.ActiveRun)
+		}
+		if js := loadJobState(t, store, "man-create-err"); js.ActiveRun == nil || js.ActiveRun.RunID != "run_mc_1" {
+			t.Fatalf("man-create-err ActiveRun = %+v, want preserved run_mc_1 on transient LookupCreated error", js.ActiveRun)
+		}
+
+		// Clean not-found on the next tick clears both ActiveRuns without recording.
+		fake.onLookupTurn = nil
+		fake.onLookup = nil
+		fake.advance(time.Minute)
+		if err := loop.Tick(context.Background()); err != nil {
+			t.Fatalf("Tick on clean not-found: %v", err)
+		}
+		if js := loadJobState(t, store, "man-start-err"); js.ActiveRun != nil || len(js.Runs) != 0 {
+			t.Fatalf("man-start-err after clean not-found = %+v, want ActiveRun=nil and 0 runs", js)
+		}
+		if js := loadJobState(t, store, "man-create-err"); js.ActiveRun != nil || len(js.Runs) != 0 {
+			t.Fatalf("man-create-err after clean not-found = %+v, want ActiveRun=nil and 0 runs", js)
+		}
+	})
+}
