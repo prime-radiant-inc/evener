@@ -21,7 +21,11 @@
 // treatment in ToolCallItem, a distinct signal from a nonzero exit.
 
 import {
+  type ActivityJob,
   AnsiTailBuffer,
+  backgroundJobIdOf,
+  findEntityView,
+  formatElapsed,
   parseArgs,
   shellCommand,
   shellOutput,
@@ -30,12 +34,21 @@ import {
   TOOL_BODY_MAX_CHARS,
   tailFoldNote,
 } from "@evener/appwire-client";
-import { useRef } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useThreadsStore } from "../../../../stores/threads";
+import { useEntityOwnerRef, useEntityViews } from "../../../../transcriptDisplay/entityViews";
 import { useOptionalTranscriptRenderContext } from "../../../../transcriptDisplay/renderContext";
-import { CodeBlock, ShellCommandBlock } from "../../../../widgets";
-import type { ToolRenderProps } from "../toolRenderers";
+import { AnsiLineContent, CodeBlock, OpenButton, ShellCommandBlock } from "../../../../widgets";
+import { requireClass } from "../../../../widgets/internal/requireClass";
+import { jobStatusDisplay } from "../../chrome/activityFormat";
+import { quietFor } from "../../chrome/activityTime";
+import { useNowTick } from "../../liveness";
+import { fetchLatestJobTail, type LatestJobTail } from "../jobTail";
+import { openTranscript } from "../openTranscript";
+import type { ToolRenderProps, ToolStatusLineProps } from "../toolRenderers";
 import { registerToolRenderer } from "../toolRenderers";
+
+import styles from "./shellTool.module.css";
 
 // shellCommand, stripRedundantCd and the summary: @evener/appwire-client's
 // toolSummaries.
@@ -48,9 +61,145 @@ import { registerToolRenderer } from "../toolRenderers";
 
 // The row summary owns collapsed command presentation. The expanded body owns
 // a readable formatted command block and the output block independently.
+
+const CLASS = {
+  tailLine: requireClass(styles.tailLine, "shellTool.module.css", "tailLine"),
+  statusLine: requireClass(styles.statusLine, "shellTool.module.css", "statusLine"),
+};
+
+// The strip a backgrounded run's row states: while live, the run's elapsed
+// and its quietness; settled, the outcome word joined to the run's duration
+// and a failing exit code. The wording rides the app's own status vocabulary
+// (jobStatusDisplay), so the row never invents a second word for a state.
+function shellJobStrip(job: ActivityJob, now: number): string | undefined {
+  const word = jobStatusDisplay(job.status, job.reason);
+  const started = Date.parse(job.startedAt);
+  if (Number.isNaN(started)) return undefined;
+  if (!job.terminal) {
+    const quiet = quietFor(job.lastOutputAt, now);
+    const elapsed = formatElapsed(now - started);
+    return quiet === undefined ? `${word} ${elapsed}` : `${word} ${elapsed} · ${quiet}`;
+  }
+  const ended = Date.parse(job.endedAt ?? "");
+  if (Number.isNaN(ended)) return word;
+  const failed = job.exitCode !== undefined && job.exitCode !== 0;
+  const duration = formatElapsed(ended - started);
+  return failed ? `${word} after ${duration} · exit ${job.exitCode}` : `${word} in ${duration}`;
+}
+
+// One job-tail read shared by the row's two surfaces: the strip and the
+// expanded body each own their fetch (a bounded 512-byte read; the hub
+// answers from the journal), re-reading while the job is live and the
+// activity refresh lands a new entity projection, freezing at settlement.
+function useJobTailRead(jobId: string | undefined, ownerRef: string | undefined): LatestJobTail | undefined {
+  const entities = useEntityViews();
+  const contextOwner = useEntityOwnerRef();
+  const resolvedOwner = ownerRef ?? contextOwner;
+  const entityView =
+    entities && resolvedOwner && jobId !== undefined
+      ? findEntityView(entities, "job", jobId, resolvedOwner)
+      : undefined;
+  const entityJob = entityView?.kind === "job" ? entityView.row?.job : undefined;
+  const [read, setRead] = useState<LatestJobTail | undefined>(undefined);
+  const live = (read?.job ?? entityJob)?.terminal !== true;
+  // biome-ignore lint/correctness/useExhaustiveDependencies: the entity projection is the refetch trigger — a new projection while the job is live re-reads the tail; at settlement the dep drops to undefined and the reads freeze
+  useEffect(() => {
+    if (jobId === undefined || resolvedOwner === undefined) return;
+    let cancelled = false;
+    fetchLatestJobTail(jobId, resolvedOwner).then((result) => {
+      // A failed read changes nothing the entity-view row was not already
+      // showing, so it never re-renders the surface.
+      if (!cancelled && result !== null) setRead(result);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [jobId, resolvedOwner, live ? entityJob : undefined]);
+  return read;
+}
+
+// The backgrounded row's expanded body: the full pretty-printed command and
+// the job's latest tail — never the baked receipt dump the registry stamped
+// into item.output — plus the open-log affordance. The tail is auto-visible
+// with the body; the row's own disclosure chevron keeps its default (no
+// auto-expand).
+function BackgroundedShellBody({
+  item,
+  sessionRef,
+  command,
+  rawCommand,
+}: {
+  item: ToolRenderProps["item"];
+  sessionRef?: string;
+  command: string;
+  rawCommand: string;
+}) {
+  const jobId = backgroundJobIdOf(item);
+  const read = useJobTailRead(jobId, sessionRef);
+  if (jobId === undefined) return null;
+  const tail = read?.tail.length ? read.tail : undefined;
+  return (
+    <>
+      {command !== "" && <ShellCommandBlock command={command} copyText={rawCommand} />}
+      {tail !== undefined && (
+        <div>
+          {tail.map((line, index) => (
+            // biome-ignore lint/suspicious/noArrayIndexKey: parsed tail lines have no durable identity and stay in source order
+            <span key={index} className={CLASS.tailLine}>
+              <AnsiLineContent line={line} />
+            </span>
+          ))}
+        </div>
+      )}
+      <OpenButton label="Open job log" onClick={() => openTranscript(`job:${jobId}`, sessionRef)} />
+    </>
+  );
+}
+
+// The backgrounded row's standalone status line: live, the strip the job
+// read supplies; settled, the outcome the read states. Foreground rows keep
+// the row's existing surfaces (the inline exit mark, the body's own footer).
+function ShellStatusLine({ item, sessionRef }: ToolStatusLineProps) {
+  const jobId = backgroundJobIdOf(item);
+  const read = useJobTailRead(jobId, sessionRef);
+  const now = useNowTick(30_000);
+  const meta = read?.job;
+  if (meta === undefined) return null;
+  const strip = shellJobStrip(meta, now);
+  if (strip === undefined) return null;
+  return (
+    <span className={CLASS.statusLine} data-shell-status>
+      {strip}
+    </span>
+  );
+}
+
+// The dispatcher holds no hooks of its own so the early return cannot change
+// a hook order; each branch owns its hooks in its own component.
 function ShellBodyContent({ item, live, cwd, sessionRef }: ToolRenderProps) {
   const rawCommand = shellCommand(parseArgs(item.argumentsJSON));
   const command = stripRedundantCd(rawCommand, cwd);
+  if (backgroundJobIdOf(item) !== undefined) {
+    return <BackgroundedShellBody item={item} sessionRef={sessionRef} command={command} rawCommand={rawCommand} />;
+  }
+  return (
+    <ForegroundShellBody item={item} live={live} sessionRef={sessionRef} command={command} rawCommand={rawCommand} />
+  );
+}
+
+function ForegroundShellBody({
+  item,
+  live,
+  sessionRef,
+  command,
+  rawCommand,
+}: {
+  item: ToolRenderProps["item"];
+  live: boolean;
+  sessionRef: string | undefined;
+  command: string;
+  rawCommand: string;
+}) {
   const output = item.output ?? "";
   const buffer = useRef<{ itemId: string; sessionRef?: string; live: boolean; tail: AnsiTailBuffer } | undefined>(
     undefined,
@@ -138,6 +287,7 @@ registerToolRenderer({
   // code's line instead (see ShellBodyContent's exitFooter).
   summary: shellSummary,
   body: ShellBody,
+  statusLine: ShellStatusLine,
   // The row summary IS the raw one-line command; the expanded body renders
   // that same command pretty-printed. Showing both on an open row duplicated
   // the call, so while expanded the summary text swaps to this placeholder:

@@ -5,6 +5,7 @@
 // pretty-printed (as painted, for the argument blocks both clients show).
 // Shared by the web's tool bodies and the phone's step evidence.
 
+import type { ItemModel } from "./model";
 import { parseJSONObject, str } from "./toolCallText";
 
 /** Text pretty-printed when the whole of it is a JSON object or array;
@@ -174,6 +175,17 @@ export function shellOutput(output: string): ShellOutput {
     if (read) return read;
   }
   return { text: withoutTrailingNewlines(text) };
+}
+
+// The job a backgrounded shell receipt names, for surfaces that follow the
+// job after the tool call returned. The registry stamps the bracketed
+// receipt into item.output (readBracketed parses the same wording); the id
+// extraction keeps its own narrow regex so a caller needs neither the full
+// footer parse nor the tail window machinery. The id's shape is
+// job_<owner>_<suffix>, so the class must cross the interior underscore the
+// owner/suffix boundary writes.
+export function backgroundJobIdOf(item: ItemModel): string | undefined {
+  return /\[running in background as (job_[A-Za-z0-9_]+)\]/.exec(item.output ?? "")?.[1];
 }
 
 /** A fetched page as web_fetch reports it: the model's answer (or, when

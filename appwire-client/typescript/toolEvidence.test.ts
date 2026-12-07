@@ -2,9 +2,11 @@
 
 import { expect, test } from "vitest";
 import memoryCalls from "../../agent/testdata/toolwire/memory.json?raw";
+import type { ItemModel } from "./model";
 import { wireThread } from "./testing/notifications";
 import { toolWireStep } from "./testing/toolWireFixtures";
 import {
+  backgroundJobIdOf,
   MAX_OUTPUT_TAIL_CUTS,
   OUTPUT_TAIL_WINDOW,
   outputTails,
@@ -207,4 +209,12 @@ test("pretty-prints JSON, and nothing else", () => {
   expect(prettyJSON('{"issues":[]}')).toBe('{\n  "issues": []\n}');
   expect(prettyJSON("compacted")).toBeUndefined();
   expect(prettyJSON("42")).toBeUndefined();
+});
+
+test("extracts the job id from the baked background receipt", () => {
+  const id = "job_03596RDbbLd3edN0mLdwAG_MVM479l0rYd5";
+  const receipt = `system-reminder: shell backgrounded\n[running in background as ${id}]\n13132 bytes`;
+  expect(backgroundJobIdOf({ output: receipt } as ItemModel)).toBe(id);
+  expect(backgroundJobIdOf({ output: "ok\n[exit 0]" } as ItemModel)).toBeUndefined();
+  expect(backgroundJobIdOf({} as ItemModel)).toBeUndefined();
 });

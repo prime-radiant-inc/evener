@@ -1,18 +1,32 @@
 import { stripRedundantCd, TOOL_BODY_MAX_CHARS, tailFold, toolExitCode } from "@evener/appwire-client";
-import { cleanup, render, screen } from "@testing-library/react";
+import { connectJobOutputPeer } from "@evener/appwire-client/testing/jobOutputPeer";
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, test, vi } from "vitest";
+import { resetWorkspaceStoreForTests, workspaceStore } from "../../../../shell/workspace";
+import { connectionStore, resetConnectionStoreForTests } from "../../../../stores/connection";
 import { resetThreadsStoreForTests, threadsStore } from "../../../../stores/threads";
 import { toolRendererFor } from "../toolRenderers";
 import "./shellTool";
 import type { ItemModel, ThreadModel } from "@evener/appwire-client";
 
+// The pane registry registers on import, so opening a pane in a test needs
+// the session index loaded first (EntityRef.test.tsx's own pattern).
+beforeAll(async () => {
+  await import("../../");
+});
+
 afterEach(() => {
   cleanup();
   vi.restoreAllMocks();
+  resetConnectionStoreForTests();
+  resetWorkspaceStoreForTests();
 });
 
-beforeEach(() => resetThreadsStoreForTests());
+beforeEach(() => {
+  resetThreadsStoreForTests();
+  resetWorkspaceStoreForTests();
+});
 
 // Mirrors fileOpenBeside.test.tsx's own seedThreadCwd - the by-ref threads
 // store selector ShellBody and ToolCallItem's summary() call site both read.
@@ -560,4 +574,171 @@ describe("stripRedundantCd", () => {
   test("prefix-only command (nothing after &&) is untouched", () => {
     expect(stripRedundantCd("cd /Users/jesse/work && ", cwd)).toBe("cd /Users/jesse/work && ");
   });
+});
+
+// --- backgrounded rows ------------------------------------------------
+
+const BG_JOB_ID = "job_03596RDbbLd3edN0mLdwAG_MVM479l0rYd5";
+
+function backgroundedItem(overrides: Partial<ItemModel> = {}): ItemModel {
+  return withCommand("while ! test -e done; do sleep 2; done", {
+    id: "item_bg",
+    status: "completed",
+    // The daemon's baked receipt: the footer the registry stamps when a
+    // command moves to the background.
+    output: `system-reminder: shell moved to the background\n[running in background as ${BG_JOB_ID}]\n13132 bytes`,
+    ...overrides,
+  });
+}
+
+const TAIL_DATA =
+  "LANE 1/3: codex-jesse-fsck.com/gpt-6.2-sol (30 trials)\n[trial 1/5] arm=A task=git-bisect PASS (38s)\n[trial 2/5] arm=B task=git-bisect PASS (41s)\n[trial 3/5] arm=A task=git-bisect running…\n";
+
+async function connectedPeer() {
+  const { client, peer } = await connectJobOutputPeer();
+  connectionStore.setState({ state: "ready", client });
+  return peer;
+}
+
+test("a backgrounded row's body shows the pretty command, the fetched tail, and an open-log affordance", async () => {
+  const peer = await connectedPeer();
+  const d = toolRendererFor("shell");
+  const Body = d.body;
+  if (Body === undefined) throw new Error("shell descriptor has no body");
+  const view = render(<Body item={backgroundedItem()} live={false} sessionRef="local:s" />);
+
+  // The raw baked dump never renders: no receipt line, no byte footer, no
+  // system-reminder narration.
+  const text = view.container.textContent ?? "";
+  expect(text).not.toContain("running in background as");
+  expect(text).not.toContain("13132 bytes");
+  expect(text).not.toContain("system-reminder");
+  // The full pretty-printed command is the body's lead, broken at its own
+  // shell operators like any expanded row's command.
+  expect(text).toContain("while ! test -e done;");
+  expect(text).toContain("do sleep 2;");
+
+  const output = await peer.request("evener/jobs/output");
+  peer.reply(output, {
+    offsetBytes: 0,
+    bytesReturned: 190,
+    totalBytes: 190,
+    retainedStartBytes: 0,
+    encoding: "utf8",
+    data: TAIL_DATA,
+    job: undefined,
+  });
+  await act(async () => {});
+
+  // The fetched tail is auto-visible with the body: the last lines, not the
+  // first.
+  expect(view.container.textContent).toContain("[trial 3/5] arm=A task=git-bisect running…");
+  expect(view.container.textContent).not.toContain("LANE 1/3");
+
+  fireEvent.click(screen.getByRole("button", { name: "Open job log" }));
+  // Opening the log opens the owning session beside it (openTranscript's own
+  // placement rule); the job log pane is the transcript one of the two.
+  const transcriptPanes = workspaceStore.getState().panes.filter((pane) => pane.type === "transcript");
+  expect(transcriptPanes).toEqual([
+    expect.objectContaining({ type: "transcript", params: { ref: `job:${BG_JOB_ID}`, parentRef: "local:s" } }),
+  ]);
+});
+
+test("a backgrounded row's status line states the live strip from the job read", async () => {
+  const peer = await connectedPeer();
+  const d = toolRendererFor("shell");
+  const startedAt = new Date(Date.now() - 8 * 60_000).toISOString();
+  const lastOutputAt = new Date(Date.now() - 5 * 60_000).toISOString();
+  const StatusLine = d.statusLine;
+  if (StatusLine === undefined) throw new Error("shell descriptor has no status line");
+  const view = render(<StatusLine item={backgroundedItem()} live={false} sessionRef="local:s" expanded={false} />);
+
+  const output = await peer.request("evener/jobs/output");
+  peer.reply(output, {
+    offsetBytes: 0,
+    bytesReturned: 190,
+    totalBytes: 190,
+    retainedStartBytes: 0,
+    encoding: "utf8",
+    data: TAIL_DATA,
+    job: {
+      jobId: BG_JOB_ID,
+      ownerSessionId: "s",
+      ownerRef: "local:s",
+      type: "shell",
+      status: "running",
+      terminal: false,
+      background: true,
+      hasOutput: true,
+      description: "run the lane",
+      command: "while ! test -e done; do sleep 2; done",
+      startedAt,
+      lastOutputAt,
+      outputBytes: 190,
+    },
+  });
+  await act(async () => {});
+
+  // The strip names the elapsed run and its quietness; both come from the
+  // read's own timestamps, so the strip asserts the fixture's numbers.
+  const strip = view.container.querySelector("[data-shell-status]");
+  expect(strip?.textContent).toContain("quiet 5m");
+  expect(strip?.textContent).toMatch(/8m/);
+});
+
+test("a settled backgrounded row's status line states the outcome, duration, and exit", async () => {
+  const peer = await connectedPeer();
+  const d = toolRendererFor("shell");
+  const startedAt = new Date(Date.now() - 20 * 60_000).toISOString();
+  const endedAt = new Date(Date.now() - 8 * 60_000).toISOString();
+  const StatusLine = d.statusLine;
+  if (StatusLine === undefined) throw new Error("shell descriptor has no status line");
+  const view = render(<StatusLine item={backgroundedItem()} live={false} sessionRef="local:s" expanded={false} />);
+
+  const output = await peer.request("evener/jobs/output");
+  peer.reply(output, {
+    offsetBytes: 0,
+    bytesReturned: 190,
+    totalBytes: 190,
+    retainedStartBytes: 0,
+    encoding: "utf8",
+    data: TAIL_DATA,
+    job: {
+      jobId: BG_JOB_ID,
+      ownerSessionId: "s",
+      ownerRef: "local:s",
+      type: "shell",
+      status: "command_exited_nonzero",
+      terminal: true,
+      background: true,
+      hasOutput: true,
+      description: "run the lane",
+      command: "while ! test -e done; do sleep 2; done",
+      startedAt,
+      endedAt,
+      exitCode: 1,
+      outputBytes: 190,
+    },
+  });
+  await act(async () => {});
+
+  // The outcome word joins the run's duration and the failing exit code.
+  const strip = view.container.querySelector("[data-shell-status]");
+  expect(strip?.textContent).toContain("12m");
+  expect(strip?.textContent).toContain("exit 1");
+});
+
+test("a foreground row renders no standalone status line", () => {
+  const d = toolRendererFor("shell");
+  const StatusLine = d.statusLine;
+  if (StatusLine === undefined) throw new Error("shell descriptor has no status line");
+  const view = render(
+    <StatusLine
+      item={withCommand("go test ./...", { output: "ok\n[exit 0]" })}
+      live={false}
+      sessionRef="local:s"
+      expanded={false}
+    />,
+  );
+  expect(view.container.querySelector("[data-shell-status]")).toBeNull();
 });
