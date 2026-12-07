@@ -845,3 +845,33 @@ describe("SkillEditor real ProseMirror view", () => {
     });
   });
 });
+
+describe("attachment marker pills", () => {
+  it("renders staged and adopted markers as chips while a typed literal stays prose", () => {
+    const result = mount({
+      text: "see [image 1] and [file 2] plus [image 3]",
+      skillNames: [],
+      stagedImageRanges: [
+        { marker: 1, start: 4, end: 13 },
+        { marker: 2, kind: "file", start: 18, end: 26 },
+      ],
+      adoptedImageMarkers: [3],
+      adoptedImageRanges: [{ marker: 3, start: 32, end: 41 }],
+    });
+    const pills = result.editor.querySelectorAll<HTMLElement>("[data-attachment-marker]");
+    expect(pills).toHaveLength(3);
+    expect(pills[0]?.textContent).toBe("[image 1]");
+    expect(pills[0]?.dataset.attachmentKind).toBe("image");
+    expect(pills[1]?.textContent).toBe("[file 2]");
+    expect(pills[1]?.dataset.attachmentKind).toBe("file");
+    expect(pills[2]?.textContent).toBe("[image 3]");
+    expect(pills[2]?.dataset.attachmentKind).toBe("image");
+    // The chips are presentation only: rendering marked occurrences reports no
+    // value change, so the draft keeps exactly the text and ranges it mounted with.
+    expect(result.changed).not.toHaveBeenCalled();
+    result.unmount();
+
+    const typed = mount({ text: "see [image 1] and [file 2] plus [image 3]", skillNames: [] });
+    expect(typed.editor.querySelectorAll("[data-attachment-marker]")).toHaveLength(0);
+  });
+});
