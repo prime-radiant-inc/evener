@@ -255,10 +255,11 @@ flowchart TD
   E -- max_run --> I[Interrupt, record interrupted]
   E -- no --> O
   S1 -- no --> S2{active_run claimed or pending?}
-  S2 -- yes --> B{Target free?}
+  S2 -- yes --> GC{Slot past grace?}
+  GC -- yes --> MX[Record missed: grace_expired]
+  GC -- no --> B{Target free?}
   B -- yes --> ST[Create or start turn, record running]
-  B -- no, within grace --> P[Keep waiting]
-  B -- no, past grace --> MX[Record missed: target_busy]
+  B -- no --> P[Keep waiting]
   S2 -- no --> Q[Nothing to settle or retry]
   RT --> O{Occurrence in last_slot..now?}
   I --> O
@@ -280,7 +281,10 @@ flowchart TD
 Every tick runs the same three steps in the same order, so no branch starves another:
 
 1. **Settle** a `running` run: poll, record terminal, or enforce `max_run`.
-2. **Retry** a `claimed` or `pending` run against its target.
+2. **Retry** a `claimed` or `pending` run: check the slot's `grace` deadline first — an expired
+   slot records `missed: grace_expired` even if the target is idle now — then attempt dispatch against
+   the target, and keep waiting when it is busy. A target that frees up on a tick that also has a due
+   slot still gets its retry here.
 3. **Then** decide the occurrence in `(last_slot, now]`: a slot with `active_run` still set is
    `skipped`, a free job claims.
 
@@ -327,6 +331,12 @@ stripping a workspace-write floor.
 (`agent/session_tools_hub.go:832-836`) and the repair turn uses (§10). It returns
 `TurnStartResponse{Turn{ID, Status}}`, so the run records a `turn_id` and can be polled and bounded.
 It cold-resumes a closed, retiring, or archived target without unarchiving it.
+
+Polling is by session id and turn id, never by ref alone: `thread/clear` keeps the workspace ref and
+replaces the session (`docs/product/session-input.md:35-45`), so a poll that follows the ref into the
+replacement can miss the completed turn and leave the run active. The run records its session at
+dispatch, and a poll whose ref now resolves to a replacement reads the original session's saved
+history for the old turn. Later fires keep using the workspace ref.
 
 `ExpectedInstanceID` is required: the daemon refuses a start without one with
 `InvalidParams("expectedInstanceId is required")` (`server/appwire_thread_settings.go:174-185`, through
@@ -393,7 +403,11 @@ so fail-five → repair → resume cannot loop.
   scan.
 - `declaration_key` makes `create` an upsert: an existing key updates that job, preserving `enabled`
   and `fail_streak` unless the call sets them, and the response says created or updated. It is the
-  duplicate suppression Jesse asked for; there is no natural-key matching on name or target.
+  duplicate suppression Jesse asked for; there is no natural-key matching on name or target. An
+  upsert that preserves a failure pause also rewrites `paused_file_hash` to the committed file's
+  hash: the §10 resume rule reads a changed hash as a hand edit, and without this the upsert itself
+  would silently resume a job the operator left paused. Explicit enables and later hand edits resume
+  the job as before.
 - `update` replaces the whole job: the tool sends every field, validation is shared with `create`, and
   there is no partial patch and no `clear` list. `null` is not used, because Evener's argument repair
   deletes it from optional fields before the handler sees it
