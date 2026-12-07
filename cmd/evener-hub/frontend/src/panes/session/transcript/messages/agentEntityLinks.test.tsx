@@ -9,6 +9,7 @@ import {
 } from "../../../../shell/activitybar/activitySidebarStore";
 import { documentPaneState, resetWorkspaceStoreForTests, workspaceStore } from "../../../../shell/workspace";
 import { TranscriptRenderProvider } from "../../../../transcriptDisplay/renderContext";
+import { installHoverlessMatchMedia } from "../../../../widgets/hovercard/hovercardTestUtils";
 import "../../../doc";
 import "../../index";
 import { useEntityTextEnhancement } from "../EntityText";
@@ -257,11 +258,13 @@ afterEach(() => {
   cleanup();
   resetWorkspaceStoreForTests();
   resetActivitySidebarStoreForTests();
+  vi.unstubAllGlobals();
   vi.useRealTimers();
 });
 
-test("a job in agent prose opens from its description and exposes its canonical ID on focus", () => {
+test.each(["focus", "touch"])("a job in agent prose exposes its ID on %s and opens separately", (input) => {
   vi.useFakeTimers();
+  if (input === "touch") installHoverlessMatchMedia();
   const command = "printf 'step completed'\n".repeat(160);
   render(agentMessage(`Started ${JOB}.`, entityViews({ command })));
 
@@ -270,10 +273,24 @@ test("a job in agent prose opens from its description and exposes its canonical 
   const bubble = screen.getByTestId("agent-bubble");
   expect(bubble.textContent).not.toContain(JOB);
   expect(bubble.querySelector("button")).toBeNull();
-  const preview = focusTooltip(link).textContent ?? "";
+  const touch = { button: 0, pointerType: "touch", pointerId: 1 };
+  if (input === "touch") {
+    fireEvent.pointerDown(link, touch);
+    advance(750);
+  }
+  const card = input === "touch" ? screen.getByRole("tooltip") : focusTooltip(link);
+  const preview = card.textContent ?? "";
   expect(preview).toContain(JOB);
   expect(preview.indexOf(JOB)).toBeLessThan(preview.indexOf(JOB_TITLE));
   expect(preview.indexOf(JOB)).toBeLessThan(preview.indexOf(command));
+  if (input === "touch") {
+    fireEvent.pointerUp(link, touch);
+    fireEvent.click(link);
+    expect(workspaceStore.getState().panes.some((pane) => pane.type === "transcript")).toBe(false);
+    expect(link.getAttribute("aria-describedby")).toBe(card.id);
+    fireEvent.pointerDown(link, touch);
+    fireEvent.pointerUp(link, touch);
+  }
   fireEvent.click(link);
   const transcriptPanes = workspaceStore.getState().panes.filter((pane) => pane.type === "transcript");
   expect(transcriptPanes).toMatchObject([{ type: "transcript", params: { ref: `job:${JOB}`, parentRef: thread.ref } }]);

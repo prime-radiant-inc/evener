@@ -1316,8 +1316,8 @@ Screen readers announce the words and entity kind. Hover, focus, or long-press
 to see the full ID above the details. Escape closes the card, keeps focus on
 the link, and leaves Overview open. A bare ID becomes a link only when its
 owner and destination are unambiguous; a failed watch lookup leaves the ID
-literal. Searching for the full bare ID in Find highlights the link's visible
-label. Code stays literal. The browser resolves each link in place:
+literal. Searching for all or part of a bare ID in Find highlights its link.
+Code stays literal. The browser resolves each link in place:
 a job opens its log beside (with its hover card when loaded), a delegate opens
 its conversation beside with its hover card when loaded (or the Overview Agents
 tab while unresolved), a task opens the Overview Tasks tab and reveals the

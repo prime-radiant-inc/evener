@@ -124,7 +124,7 @@ function readText(element: HTMLElement, needle: string): ReadText {
     if (node.nodeType === Node.ELEMENT_NODE) {
       const inner = node as Element;
       if (inner.tagName === "BR" || !runsOn(inner, known)) broken = true;
-      if (inner.getAttribute("data-entity-host")?.toLowerCase() !== needle) continue;
+      if (!inner.getAttribute("data-entity-host")?.toLowerCase().includes(needle)) continue;
       const words = inner.textContent;
       if (!words || words.toLowerCase().includes(needle)) continue;
       bareLabel = inner;

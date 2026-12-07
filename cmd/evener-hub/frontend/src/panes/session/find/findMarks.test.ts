@@ -60,6 +60,7 @@ test.each([false, true])(
   "a bare ID lands on its label without painting an authored destination (later literal: %s)",
   (laterLiteral) => {
     const id = "watch_02wMz5TxvEMoJEDTDGOTil";
+    const fragment = id.slice(-8);
     const ownerRef = "local:02wMz5TxvEMoJEDTDGOTil";
     const title = "FIXTURE_WATCH_NOTE";
     const authored = "FIXTURE_AUTHORED";
@@ -114,15 +115,16 @@ test.each([false, true])(
     for (const [query, ranges] of [
       [authored, [authored]],
       [id, laterLiteral ? [title, id] : [title]],
+      [fragment, laterLiteral ? [title, fragment] : [title]],
     ] as const) {
       const hits = findHits(rows, query);
-      expect(hits.map((found) => found.itemId)).toEqual(query === id ? ["adjacent", "message"] : ["message"]);
+      expect(hits.map((found) => found.itemId)).toEqual(query === authored ? ["message"] : ["adjacent", "message"]);
       const marked = markTranscript(el, hits, "message", findNeedle(query));
       expect(marked.current).toBe(message);
       expect(marked.focus?.toString()).toBe(ranges[0]);
       expect(message.contains(marked.focus?.commonAncestorContainer ?? null)).toBe(true);
       expect(painted("evener-find-current")).toEqual(ranges);
-      expect(painted("evener-find")).toEqual(query === id ? [title] : []);
+      expect(painted("evener-find")).toEqual(query === authored ? [] : [title]);
     }
     unmount();
   },
