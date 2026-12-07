@@ -144,7 +144,6 @@ differs from the target session's, so the mismatch is visible instead of silent.
       "repairs_total": 0,
       "repair_error": "",
       "target_session": "local:01J8Z4K7Q2",
-      "target_instance": "01J8Z4K7Q2-i3",
       "active_run": null,
       "runs": [
         {
@@ -174,7 +173,9 @@ differs from the target session's, so the mismatch is visible instead of silent.
   does nothing. It is written in the same atomic write as the run record that consumes the slot,
   before dispatch.
 - `target_session` is the sticky job's session ref, empty until the first fire creates it. For an
-  explicit ref it is unused, and for `fresh` it stays empty.
+  explicit ref it is unused, and for `fresh` it stays empty. The instance id is not stored: a
+  `thread/clear` replaces the instance while keeping the ref, so each fire reads the thread and takes
+  the live instance (§9).
 - `active_run` is the one live run, or null. It carries its own status (`claimed`, `pending`, or
   `running`), so overlap and restart reconciliation are a null check plus a status read.
 - `runs` holds terminal records only, newest first, bounded by `keep_runs`. `active_run` never counts
@@ -240,35 +241,43 @@ Every decision is a state transition in one pass; nothing blocks the loop.
 ```mermaid
 flowchart TD
   T[Tick: min next due, now + 60s] --> L[Load definitions + state]
-  L --> P{Live run?}
-  P -- claimed or pending --> B{Target free?}
-  B -- yes --> S[Start turn, record running]
-  B -- no, slot within grace --> T
-  B -- no, slot past grace --> MX[Record missed: target_busy]
-  P -- running --> E{Turn ended or max_run passed?}
-  E -- ended --> R[Record terminal]
-  E -- max_run --> I[Interrupt, record interrupted]
-  E -- no --> T
-  P -- none --> O{Occurrence in last_slot..now?}
-  O -- no --> T
+  L --> O{Occurrence in last_slot..now?}
   O -- yes --> G{Within grace?}
   G -- no --> MS[Record missed, advance last_slot]
-  G -- yes --> A[Record claimed + last_slot, fsync]
-  A --> W{Target exists?}
-  W -- no, sticky --> C[Create session, store ref]
-  W -- yes --> S
-  C --> S
+  G -- yes --> A{active_run set?}
+  A -- no --> CL[Claim, advance last_slot, fsync]
+  CL --> W{Mode is fresh, or no target session?}
+  W -- yes --> C[Create with Input; turn 1 starts, record running]
+  W -- no --> S[Read target, start turn, record running]
+  A -- yes --> SK[Record skipped: overlap, advance last_slot]
+  O -- no --> R{active_run claimed or pending?}
+  R -- yes --> B{Target free?}
+  B -- yes --> S
+  B -- no, within grace --> T
+  B -- no, past grace --> MX[Record missed: target_busy]
+  R -- no --> V{running?}
+  V -- yes --> E{Turn ended or max_run passed?}
+  E -- ended --> RT[Record terminal]
+  E -- max_run --> I[Interrupt, record interrupted]
+  V -- no --> TT[T]
 ```
 
 - `claimed` is durable: the run is written and fsynced before the session starts, so a crash leaves a
   record to reconcile rather than a silent double fire.
+- A created session starts its turn inside the create call: `hubThreadStart` sends `params.Input` as
+  turn 1 in `finishLocalThreadStart` (`cmd/evener-hub/app_threadlifecycle.go:513-517`). That run goes
+  straight to `running`, and only an existing target takes the separate `Start` path. Sending `Input`
+  and then also calling `Start` would dispatch the prompt twice.
 - The due slot is consumed on every branch, including `skipped`, or it re-evaluates every tick until
   it falls out of range. `pending` holds the run, not the slot: `last_slot` advanced at claim, and a
   later slot is still `skipped` because `active_run` is set, so a pending run blocks the job until it
   starts or expires.
 - A busy target is ordinary, not exceptional: the job's sticky session is also the user's chat, and
-  the user may be mid-turn at 08:30. Waiting inside `grace` is what makes sticky default usable, and
-  a second slot that arrives meanwhile is `skipped: overlap`.
+  the user may be mid-turn at 08:30. Busy means a running turn, a pending question, an awaiting
+  answer, or a live escalation. A session resting on `ask_user` has no active turn, so an unfenced
+  start would be recorded as its answer (`agent/session_client_mutation_ask.go:88-90`,
+  `agent/session_tools_ask.go:304-311`). Waiting inside `grace` is what makes sticky default usable,
+  and a second slot that arrives meanwhile is `skipped: overlap`.
 
 ## 9. Launch
 
@@ -284,28 +293,34 @@ sets it. A job that omits `sandbox` inherits the user's `launch.toml` layers ins
 stripping a workspace-write floor.
 
 **A turn in an existing session** goes through `sessionOperations.Start` with
-`SessionOperationRequest{Start: &TurnStartParams{Ref, ClientMutationID, Input}}`
-(`cmd/evener-hub/session_input.go:11`), the same call `createHubDelegate` uses to start a delegate's
-first turn (`agent/session_tools_hub.go:832-836`) and the repair turn uses (§10). It returns
+`SessionOperationRequest{Start: &TurnStartParams{Ref, ExpectedInstanceID, ClientMutationID, Input}}`
+(`cmd/evener-hub/session_input.go:11`), the same call `createHubDelegate` uses
+(`agent/session_tools_hub.go:832-836`) and the repair turn uses (§10). It returns
 `TurnStartResponse{Turn{ID, Status}}`, so the run records a `turn_id` and can be polled and bounded.
 It cold-resumes a closed, retiring, or archived target without unarchiving it.
+
+`ExpectedInstanceID` is required: the daemon refuses a start without one with
+`InvalidParams("expectedInstanceId is required")` (`server/appwire_thread_settings.go:174-185`, through
+`server/appwire_turn_handlers.go:384-398`). Each fire reads the target first (`ReadThread`, no turns)
+and passes its current instance, which is also how a `thread/clear` replacement is picked up: the read
+returns the new instance, and a stale-instance rejection between read and start is answered by
+reading once more and retrying.
 
 The busy case is explicit: the daemon refuses a start while a turn is active with
 `Conflict("turn is already active")` (`agent/session_client_mutation.go:717-735`). The run becomes
 `pending` and the next tick retries. `Queue` is not used for this, because it returns only a receipt
 and no turn id (`appwire/types_turn.go:1246-1248`), which would leave completion and `max_run`
-unobservable.
-
-`ExpectedInstanceID` is not sent for a scheduled turn. The job owns the ref, not the instance, and a
-`thread/clear` replacement should keep receiving the job's prompt rather than fail the run.
+unobservable. `Queue` requires the same instance id, so a queued repair reads the target first too.
 
 `ClientMutationID` is `sha256(job id | slot | attempt)`. A retry after a definitive rejection
 increments `attempt`, because the daemon replays a settled rejection for a repeated id. A retry after
 an uncertain outcome reuses the same id, so acceptance replays instead of starting a second turn.
 
 The start returns when the turn is accepted, not when it ends. Each tick polls the live run's
-`turn_id` and writes `succeeded` or `failed` when it ends; the same tick enforces `max_run` by
-interrupting the run's session past its limit.
+`turn_id` and writes `succeeded`, `failed`, or `interrupted` when it ends. A user pressing Stop ends
+the turn as `TurnStatusInterrupted` (`appwire/types_protocol.go:406-409`), which is the run's
+`interrupted`, not its `failed`. The same tick enforces `max_run` by interrupting the session past its
+limit.
 
 ## 10. Failure and repair
 
@@ -317,8 +332,10 @@ The pause sends one repair turn into the session that created the job when `crea
 a prompt carrying the job id, cron, cwd, and last error, with the error marked as untrusted data.
 Delivery uses the same `sessionOperations.Start` path, with `ManagerProof = nil`
 (`cmd/evener-hub/session_input.go`), and falls back to `sessionOperations.Queue` when the creator is
-mid-turn, since a repair needs no completion tracking. A deleted creator or one awaiting an answer
-records `repair_error`, which doctor and `list` show.
+mid-turn, since a repair needs no completion tracking. Both read the creator's instance first (§9). A
+creator resting on a question, awaiting an answer, or holding a live escalation is not a repair
+target, because the repair prompt would be recorded as the answer; the pause records `repair_error`
+without sending. A deleted creator records `repair_error` too, which doctor and `list` show.
 
 A repair turn never clears the streak. Resuming is a property of the file: `set_enabled` to `true` on
 the page, `update` with `enabled = true` from the tool, or a hand edit that changes the file's hash
@@ -346,9 +363,13 @@ so fail-five → repair → resume cannot loop.
   (`agent/internal/tool/repair/repair.go:557-596,663-672`).
 - `list` and `get` return a content hash. Phase 1 does not check it on write: a Manager update racing a
   simultaneous hand edit is last-writer-wins, and the next scan reports the file that won.
-- Delete removes the file, stops future fires, and cancels the live run by interrupting the run's
-  session (`TurnInterruptParams` with `ExpectedInstanceID`; a sticky run interrupts the job's own
-  session, which is the session the user is also in, so the page says so before it does it).
+- Delete removes the file, stops future fires, and cancels the live run. Only a `running` run is
+  interrupted (`TurnInterruptParams` with `ExpectedInstanceID`); `claimed` and `pending` cancel
+  without an interrupt, because there is no turn to stop. A sticky run's session is the user's own,
+  so delete interrupts the user's turn when they are talking to it, and the page says so first.
+- The store mutex is not held across a spawn or a turn RPC. `SpawnTimeout` is 30 seconds
+  (`cmd/evener-hub/config.go:214-216`), so holding it across a create would stall `list` and
+  `set_enabled` for that long; the tick writes the claim, releases, dispatches, and writes again.
 
 ### 11.1 Schedules page
 
@@ -371,7 +392,7 @@ Five AppWire methods serve it, beside the other hub endpoints:
 | `evener/hub/schedule/list` | Jobs with definition, derived next fire, last run, and doctor warnings |
 | `evener/hub/schedule/runs` | One job's run records, paged |
 | `evener/hub/schedule/set_enabled` | Writes `enabled` in the TOML and clears a streak pause when enabling |
-| `evener/hub/schedule/run_now` | Starts a manual run; returns `target_busy` when the target is mid-turn |
+| `evener/hub/schedule/run_now` | Starts a manual run; refuses while `active_run` is set, and returns `target_busy` when the target is mid-turn |
 | `evener/hub/schedule/delete` | Removes the file and cancels a live run |
 
 `set_enabled` is the page's only definition write, and it rewrites one key, so it cannot clobber a
@@ -381,15 +402,20 @@ concurrent edit to the rest of the file the way a whole-job `update` could.
 
 The page is not the only caller that lives outside the hub. The `schedule` tool runs in a session
 daemon, and every session tool reaches the hub through one multiplexed request:
-`evener/hub/session-tools/input` carrying a `SessionOperationRequest` arm
-(`appwire/session_tools.go:84-102`), which is how `createHubDelegate` starts a session
-(`agent/session_tools_hub.go:832-836`). So the tool needs an arm beside `Create` and `Start`:
+`SessionOperationRequest` (`appwire/session_tools.go:84-102`) sent over the reverse-RPC method
+`evener/runtime/session/invoke` (`appwire/session_tools.go:26`), which lands in
+`sessionOperations.Invoke` (`cmd/evener-hub/session_tools.go:467`). `evener/hub/session-tools/input`
+takes the same request but is the peer-bridge endpoint: it requires a bridge origin, so it is not the
+local daemon's route (`cmd/evener-hub/session_tools.go:303-315`). The tool needs an arm beside
+`Create` and `Start`:
 
 ```go
 Schedule *ScheduleRequest `json:"schedule,omitempty"`
 ```
 
-with `action`, `id`, `job`, `limit`, and `offset`, validated by the same code as the page methods.
+with `action`, `id`, `job`, `limit`, and `offset`, validated by the same code as the page methods, and
+added to the one-operation count and the presence switch in `SessionOperationRequest.Validate()`
+(`appwire/session_tools.go:118-130`).
 
 The five hub methods and the arm are two transports over one `internal/schedule` service, not two
 implementations: the arm validates, then calls the service method the page's route calls. That keeps
@@ -442,23 +468,39 @@ One tool, action enum, flat job object. Shape follows Goose's `manage_schedule` 
 `create` returns the resolved next three occurrences so the model can show the user what it actually
 scheduled. `update` requires the whole job. `run_now` starts a run with `manual = true`, slot set to
 the current second, `last_slot` untouched, and returns `target_busy` when the session is mid-turn; it
-runs a paused job without re-enabling it. The tool reaches the handler through the `Schedule` arm on
-`SessionOperationRequest` (§11.2), so a Manager session and the page share one code path.
+refuses while `active_run` is set, and it runs a paused job without re-enabling it. The tool reaches
+the handler through the `Schedule` arm on `SessionOperationRequest` (§11.2), so a Manager session and
+the page share one code path.
+
+The schema sets `additionalProperties: false` at every object level and is registered with
+`Strict: &false`: the definition test walks every registered tool for the first
+(`agent/internal/tool/definitions_test.go:70-72`), and the provider-schema test pins the second
+(`agent/session_tools_hub_provider_schema_test.go:93-95`).
 
 ## 13. Doctor
 
-`evener doctor schedules [--hub-config PATH | --schedules-dir PATH] [--json]`, read-only, wired into
-`cmd/evener-doctor` and backed by `internal/schedule.Doctor()`. It reports:
+`evener doctor schedules [--hub-config PATH | --schedules-dir PATH] [--state-dir PATH] [--json]`,
+read-only, wired into `cmd/evener-doctor` and backed by `internal/schedule.Doctor()`. It reports:
 
 - every job with its next fire, target mode, and last run summary;
 - enabled jobs whose next fire is older than `grace`;
 - live runs past `max_run`, and pending runs whose slot has left `grace`;
 - sticky jobs whose stored session is gone, and explicit-ref jobs whose session is missing;
-- a job whose file `cwd` differs from its target session's;
+- a job whose file `cwd`, `model`, or `sandbox` differs from its target session's;
 - jobs paused by the failure streak, with `repair_error` when delivery failed;
 - state or definitions in read-only mode after a version mismatch;
 - TOML parse errors, and duplicate `declaration_key`s;
-- state entries with no file.
+- state entries with no file; unreadable or corrupt `state.json`.
+
+`internal/schedule` cannot import `cmd/evener-hub` (package main), so the hub config loader moves to a
+package both can use, or `cmd/evener-doctor` resolves `hub.toml` itself and passes values in. Which one
+depends on whether `LoadConfig` (`cmd/evener-hub/config.go:269`) can move without dragging the hub's
+dependencies into the doctor binary; the narrower option is for `cmd/evener-doctor` to resolve the
+file and pass `stateRoot` and `schedulesDir`.
+
+`--state-dir` is required alongside `--schedules-dir` for the session checks: a session id resolves
+through the project buckets under the state root (`agent/doctor/locate.go:36-50`), and without it the
+doctor can list jobs but not tell whether their sessions exist.
 
 ## 14. State machine
 
@@ -466,26 +508,32 @@ One live run at a time, plus terminal records.
 
 | State | Entered when | Leaves to |
 | --- | --- | --- |
-| `claimed` | Run record and `last_slot` written, fsynced | `pending`, `running`, `failed`, `interrupted` |
-| `pending` | The target was mid-turn | `running`, `missed`, `interrupted` |
+| `claimed` | Run record and `last_slot` written, fsynced | `pending`, `running`, `failed`, `cancelled`, `interrupted` |
+| `pending` | The target was busy: a running turn, a pending question, an awaiting answer, or a live escalation | `running`, `missed`, `cancelled`, `interrupted` |
 | `running` | The turn was accepted | `succeeded`, `failed`, `cancelled`, `interrupted` |
 | `succeeded` | Turn ended cleanly | — |
 | `failed` | Turn ended in error, or the explicit target was missing | — |
 | `skipped` | A slot arrived while `active_run` was set | — |
 | `missed` | Latest slot older than `grace`, or a pending run's slot expired | — |
-| `interrupted` | Restart found a run whose session was gone, or `max_run` expired | — |
+| `interrupted` | Restart found a run whose session was gone, `max_run` expired, or the user pressed Stop | — |
 | `cancelled` | The job was deleted, or its file was | — |
 
 Restart reconciliation, per job:
 
 1. `active_run` null: nothing to do.
-2. `active_run` with a `session_id` whose daemon is alive: reattach and keep polling.
-3. `active_run` whose session is gone, or a `claimed` run with no `session_id`: `interrupted`,
-   `fail_streak` incremented, `active_run` cleared. There is no retry: one crash can drop one slot,
-   and `last_slot` guarantees it is not re-fired. This is the trade that removes the creation-store
-   key dance, the attempt counter for creates, and the duplicate-spawn risk.
-4. A `claimed` run that did create a session adopts it into `target_session`, so a sticky job's next
-   fire reuses the session the interrupted run left behind instead of orphaning it.
+2. `active_run` with a `session_id` whose daemon is alive: reattach and keep polling. Read the saved
+   turn history before concluding anything: a turn that completed while the hub was down ends the run,
+   and the turn's saved status decides `succeeded` or `failed`
+   (`cmd/evener-hub/session_tools.go:1251-1255`).
+3. A `pending` run has no `turn_id`, so it is retried like any other pending run and bounded by its
+   slot's `grace`, never polled.
+4. `active_run` whose session is gone, or a `claimed` run with no `session_id`: consult
+   `CreationStore.LookupExisting` (`cmd/evener-hub/app_threadlifecycle.go:144`) for what the crash
+   created. A found session is adopted into `target_session` and the run is `interrupted`; a not-found
+   record is `interrupted` outright. Either way `fail_streak` increments and `active_run` clears. There
+   is no retry: one crash can drop one slot, and `last_slot` guarantees it is not re-fired.
+5. A deleted target ends a live run immediately: `pending` becomes `missed` and `running` becomes
+   `interrupted`, without waiting for `max_run`.
 
 ## 15. Tests
 
@@ -502,6 +550,8 @@ the scripted provider at the LLM boundary.
 | Forward clock jump of 9h, backward jump of 1h | Exactly one catch-up; no re-fire of handled slots |
 | Sticky first fire, second fire | One session created; the second fire starts a turn in it |
 | Sticky target mid-turn at fire time | `pending`, then `running` when the turn ends |
+| Sticky target resting on a question | `pending`, not a silent answer |
+| Turn instance replaced by `thread/clear` | The fire reads the new instance and starts |
 | Busy target until the slot leaves `grace` | `missed: target_busy`; `last_slot` advanced |
 | Sticky target deleted, then a fire | One new session created; `target_recreated` recorded |
 | Sticky target archived | Turn delivered; the session is not unarchived |
@@ -516,8 +566,9 @@ the scripted provider at the LLM boundary.
 | Corrupt TOML | Previous definition keeps firing; doctor names the file |
 | State file deleted | Reloads at `max(created_at, mtime)`; one catch-up; sticky creates one new session |
 | State file with an unknown version | Read-only; no dispatch; no overwrite |
-| Delete with a run live | File removed, run cancelled, terminal record kept |
+| Delete with a run live | File removed, `running` interrupted, `pending` cancelled, records kept |
 | `run_now` while a scheduled slot is due | Manual record only; `last_slot` unchanged |
+| `run_now` while `active_run` is set | Refused with `target_busy`; no second live run |
 | Failure streak reaches 5 | Paused, one repair turn, `paused_file_hash` recorded |
 | Hand edit after an auto-pause | `paused_by` and `fail_streak` cleared, `last_slot` rebased |
 | Repair turn to a cold or archived creator | Delivered; the session is not unarchived |
@@ -557,15 +608,23 @@ Two features left this design entirely:
 
 Two PRs. Phase 1a is the Go facility; 1b is the page, on the RPC boundary 1a establishes.
 
-Phase 1a: about 2,900–3,900 lines including tests, all Go.
+Phase 1a: about 3,000–4,100 lines including tests, all Go.
 
 - definitions, cron, zone/DST enumeration, reload: ~700
 - state store, run records, target session, pending: ~420
 - loop, catch-up, skip, pending retry, reconcile, `max_run`, `run_now`, pause and repair: ~880
-- hub adapter, create path, turn-in-session path, turn polling: ~520
-- appwire types, five page methods, and the `SessionOperationRequest` arm: ~380
+- hub adapter, create path, turn-in-session path, target read, turn polling: ~540
+- appwire types, five page methods, and the `SessionOperationRequest` arm: ~390
 - Manager tool: ~330
-- doctor: ~320
+- doctor: ~340
+- the lexical `enabled` patcher: ~60. `BurntSushi/toml` cannot preserve comments on a single-key
+  rewrite (`cmd/evener-hub/internal/launchconfig/io.go:46`), and `set_enabled` must not strip a
+  hand-written file, so it edits the one line and leaves the rest of the bytes alone.
+- generated surfaces: an AppWire method added with `ScopeHub` regenerates TypeScript, Swift, and
+  `docs/appwire-protocol.md`, all of which `make lint-generated` diffs against HEAD
+  (`make/linting.mk:240`), and the host-admin proxy and bridge guards need their entries too
+  (`cmd/evener-hub/app_host_admin_test.go:493-644`). Roughly 150 lines of generated churn plus the
+  guard entries.
 
 Phase 1b: about 700–1,000 lines, mostly frontend.
 
