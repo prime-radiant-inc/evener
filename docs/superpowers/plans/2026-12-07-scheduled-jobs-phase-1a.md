@@ -100,14 +100,14 @@
 **Interfaces:**
 - Consumes: Tasks 1–3.
 - Produces: `type Adapter interface { Now() time.Time; ReadTarget(ctx, ref) (Target, error); CreateSession(ctx, in LaunchInput) (LaunchResult, error); StartTurn(ctx, in TurnInput) (TurnResult, error); QueueTurn(ctx, in TurnInput) error; PollTurn(ctx, ref, turnID) (RunStatus, error); Interrupt(ctx, ref, instanceID, mutationID) error; LookupCreated(ctx, mutationID) (Created, bool, error) }` with `Target{InstanceID, Busy, Exists, Cwd, Model}`, typed errors `ErrTargetBusy`, `ErrTargetMissing`, `ErrMutationRejected` (definitive) vs transport errors (uncertain).
-- Produces: `type Loop struct` with `Tick(ctx)` (one pass, spec §8 diagram), `Reconcile(ctx)` (spec §14), `RunNow(ctx, job) (Run, error)`, and `Stop()`.
+- Produces: `type Loop struct` with `Tick(ctx)` (one pass, spec §8 diagram), `Reconcile(ctx)` (spec §14), `RunNow(ctx, job) (Run, error)`, `Cancel(ctx, jobID) error` (spec §11 delete: interrupt only a `running` run; `claimed`/`pending` cancel with no Adapter call), and `Stop()`.
 - Produces: statuses `claimed, pending, running, succeeded, failed, skipped, missed, interrupted, cancelled` and reasons `overlap_skip, target_busy, target_missing, grace_expired`.
 
 The pinning behaviors (spec §8, §14): occurrence check first; claim writes `last_slot` + run before dispatch; `pending` retry only when no slot is due; `max_run` via `PollTurn` each tick; fail streak pauses at 5 and calls the repair path once; restart marks a dead run `interrupted` +1 streak, adopts `LookupCreated` into `target_session`, never re-fires `last_slot`; busy covers running turn, pending question, awaiting answer, escalation.
 
-- [ ] **Step 1: Failing tests** with a fake adapter and `t.TempDir()`: `TestTick_ClaimsAndCreatesStickyFirstFire` (then second fire calls `StartTurn` on the stored ref, never `CreateSession` twice), `TestTick_CreateSendsInputAsTurn1` (fake counts `LaunchInput.Input` dispatched once), `TestTick_OverlapRecordsSkipped`, `TestTick_MissedOutsideGrace`, `TestTick_CatchUpInsideGrace_CollapsedCount`, `TestTick_PendingThenRunning`, `TestTick_PendingQuestionNotAnswered` (Target busy via pending question → pending, and `StartTurn` never called), `TestTick_BusyExpiresToMissed`, `TestTick_AttemptIncrementsOnDefinitiveRejection` (busy → attempt 2; uncertain error → attempt unchanged, same mutation id), `TestTick_MaxRunInterrupts`, `TestTick_TurnStatusInterruptedMapsToInterrupted`, `TestTick_StickyTargetDeletedRecreates` (`target_recreated` true), `TestTick_ExplicitRefMissingFails`, `TestReconcile_ClaimedNoSessionAdoptsLookupCreated`, `TestReconcile_DeadDaemonReadsSavedHistory` (saved turn completed → `succeeded`, not `interrupted`), `TestReconcile_NoDoubleFire`, `TestRunNow_RefusedWhileActiveRun`, `TestRunNow_WhileSlotDueLeavesLastSlot`, `TestTick_NewJobAnchorsAtMaxCreatedAtMtime` (a job with no state entry created at 09:00 never claims an 08:00 slot; a file with no `created_at` anchors at mtime), `TestTick_StateFileDeletedReloadsOneCatchUp`, `TestFailStreak_PausesAtFiveAndSendsOneRepair` (queue used when creator mid-turn; no send when awaiting answer → `repair_error`), `TestResume_ClearsPauseAndRebases`, `TestHandEditWhileRunning_PreservesActiveRun` (definition reload keeps the live run).
+- [ ] **Step 1: Failing tests** with a fake adapter and `t.TempDir()`: `TestTick_ClaimsAndCreatesStickyFirstFire` (then second fire calls `StartTurn` on the stored ref, never `CreateSession` twice), `TestTick_CreateSendsInputAsTurn1` (fake counts `LaunchInput.Input` dispatched once), `TestTick_OverlapRecordsSkipped`, `TestTick_MissedOutsideGrace`, `TestTick_CatchUpInsideGrace_CollapsedCount`, `TestTick_PendingThenRunning`, `TestTick_PendingQuestionNotAnswered` (Target busy via pending question → pending, and `StartTurn` never called), `TestTick_BusyExpiresToMissed`, `TestTick_AttemptIncrementsOnDefinitiveRejection` (busy → attempt 2; uncertain error → attempt unchanged, same mutation id), `TestTick_MaxRunInterrupts`, `TestTick_TurnStatusInterruptedMapsToInterrupted`, `TestTick_StickyTargetDeletedRecreates` (`target_recreated` true), `TestTick_ExplicitRefMissingFails`, `TestReconcile_ClaimedNoSessionAdoptsLookupCreated`, `TestReconcile_DeadDaemonReadsSavedHistory` (saved turn completed → `succeeded`, not `interrupted`), `TestReconcile_NoDoubleFire`, `TestRunNow_RefusedWhileActiveRun`, `TestRunNow_WhileSlotDueLeavesLastSlot`, `TestTick_NewJobAnchorsAtMaxCreatedAtMtime` (a job with no state entry created at 09:00 never claims an 08:00 slot; a file with no `created_at` anchors at mtime), `TestTick_StateFileDeletedReloadsOneCatchUp`, `TestFailStreak_PausesAtFiveAndSendsOneRepair` (idle creator: one repair sent; mid-turn creator: nothing sent and `repair_error` recorded — a repair is never queued, spec §10), `TestResume_ClearsPauseAndRebases`, `TestHandEditWhileRunning_PreservesActiveRun` (definition reload keeps the live run).
 - [ ] **Step 2:** `go test ./internal/schedule -count=1` → FAIL.
-- [ ] **Step 3: Implement** the §8 diagram order and §14 rules; the repair prompt carries job id, cron, cwd, last error with the error marked untrusted; the store mutex is released around every Adapter call.
+- [ ] **Step 3: Implement** the §8 three-step tick order (settle the running run, then retry claimed/pending, then decide the occurrence — no branch may starve another, including a `* * * * *` job with a 45-minute run) and the §14 rules; the repair prompt carries job id, cron, cwd, last error with the error marked untrusted and is never queued; the store mutex is released around every Adapter call.
 - [ ] **Step 4:** → PASS; `go test ./internal/schedule -count=1 -race` clean.
 - [ ] **Step 5: Commit** `feat(schedule): dispatch loop, pending retry, reconciliation, repair`.
 
@@ -118,35 +118,43 @@ The pinning behaviors (spec §8, §14): occurrence check first; claim writes `la
 - Test: `internal/schedule/service_test.go`
 
 **Interfaces:**
-- Consumes: Tasks 1–4.
+- Consumes: Tasks 1–4, including `Loop.RunNow` and `Loop.Cancel` for the run-now and delete semantics.
 - Produces: `type Service struct` with `List(ctx) ([]JobView, error)`, `Get(ctx, id) (JobView, error)`, `Create(ctx, JobInput) (CreateResult, error)`, `Update(ctx, id, JobInput) error`, `Delete(ctx, id) error`, `RunNow(ctx, id) (Run, error)`, `SetEnabled(ctx, id, bool) error`, `Runs(ctx, id, limit, offset) ([]Run, error)`. `JobView` includes the content hash and next three occurrences. `CreateResult` says created or updated (`declaration_key` upsert preserving `enabled` and `fail_streak`, spec §11).
-- Produces: `SetEnabledFile(path string, enabled bool) error` — edits only the `enabled = ...` line lexically, preserving every other byte including comments (spec §17).
+- Produces: `SetEnabledFile(path string, enabled bool) error` — a lexical patcher that rewrites the
+  root `enabled` value when a line exists, and inserts a root `enabled = false` when disabling a file
+  that omits the key; every other byte, including comments, is preserved (spec §17).
+- `Service.Delete` delegates cancellation to `Loop.Cancel` and waits for an in-progress dispatch to
+  settle before returning (spec §11).
 
-- [ ] **Step 1: Failing tests:** `TestCreate_MintsJobIDAndWritesFile` (stem matches `sch_` regex, `created_by = user`... use the caller identity the transport passes), `TestCreate_DeclarationKeyUpserts` (second create updates, preserves enabled/streak, result says updated), `TestUpdate_ReplacesWholeJob_ValidationShared` (invalid cron rejected by the same `validate`), `TestDelete_InterruptsRunningOnly` (pending → cancelled without an Adapter interrupt call; running → interrupt called), `TestSetEnabled_OnlyTouchesEnabledLine` (hand-written file with comments: every byte outside the `enabled` value unchanged), `TestSetEnabled_ClearsStreakPauseWhenEnabling`, `TestList_IncludesNextThreeOccurrences`, `TestCreate_CreatesAtNineNeverBackfills` (job created 09:00 does not claim an 08:00 slot — via the loop's next tick assertion or `last_slot` init).
+- [ ] **Step 1: Failing tests:** `TestCreate_MintsJobIDAndWritesFile` (stem matches `sch_` regex, `created_by = user`... use the caller identity the transport passes), `TestCreate_DeclarationKeyUpserts` (second create updates, preserves enabled/streak, result says updated), `TestUpdate_ReplacesWholeJob_ValidationShared` (invalid cron rejected by the same `validate`), `TestDelete_InterruptsRunningOnly` (pending → cancelled without an Adapter interrupt call; running → interrupt called), `TestSetEnabled_OnlyTouchesEnabledLine` (hand-written file with comments: every byte outside the `enabled` value unchanged), `TestSetEnabled_InsertsKeyWhenAbsent` (a valid file omitting `enabled` can be disabled, and reloading the file keeps the job disabled), `TestSetEnabled_ClearsStreakPauseWhenEnabling`, `TestList_IncludesNextThreeOccurrences`, `TestCreate_CreatesAtNineNeverBackfills` (job created 09:00 does not claim an 08:00 slot — via the loop's next tick assertion or `last_slot` init).
 - [ ] **Step 2:** → FAIL. **Step 3: Implement.** **Step 4:** → PASS. **Step 5: Commit** `feat(schedule): service with upsert, lexical enabled patch, delete semantics`.
 
-### Task 6: AppWire types, session-tools arm, codegen
+### Task 6: AppWire request types and the session-tools arm
+
+The five hub methods and their codegen land in Task 7 with their route registrations, catalog
+entries, and proxy decisions, in one commit — `make lint-generated` diffs generated files against
+HEAD, so it cannot pass before the commit exists, and the catalog refuses a method with no route
+(`cmd/evener-hub/appwire_catalog_test.go:21-35`).
 
 **Files:**
-- Create: `appwire/types_schedule.go`
+- Create: `appwire/types_schedule.go` (request/response types only; no `MethodEvenerHubSchedule*` constants yet)
 - Modify: `appwire/session_tools.go:84-102,118-130` (add the `Schedule *ScheduleRequest` arm to the struct, the presence list, and `Validate`)
-- Modify: `appwire/protocol.go` (five `MethodEvenerHubSchedule*` constants, `ScopeHub`)
-- Modify: generated outputs by running `make generate`: `appwire-client/typescript/types.gen.ts`, `ios/Packages/EvenerKit/.../Generated`, `docs/appwire-protocol.md`
 - Test: `appwire/session_tools_validate_test.go` (extend the existing table if one exists; otherwise new)
 
 **Interfaces:**
-- Produces: `MethodEvenerHubScheduleList = "evener/hub/schedule/list"`, `...Runs`, `...SetEnabled`, `...RunNow`, `...Delete` (spec §11.1 table), params/response types mirroring `Service`'s methods, and `ScheduleRequest{Action, ID, Job, Limit, Offset}` with actions `list,get,create,update,delete,run_now,runs` (spec §12).
+- Produces: `ScheduleRequest{Action, ID, Job, Limit, Offset}` with actions `list,get,create,update,delete,run_now,runs` (spec §12), plus the response types that mirror `Service`'s methods, for Task 7's routes and Task 8's tool.
 
 - [ ] **Step 1: Failing test:** `SessionOperationRequest` with only `Schedule` set passes `Validate`, and a request with `Schedule` plus any other arm fails (extend the existing one-operation test).
-- [ ] **Step 2:** → FAIL. **Step 3: Implement** the types, the arm, the constants, then run `make generate` from the repo root and stage the regenerated files.
-- [ ] **Step 4:** `go test ./appwire -count=1` → PASS; `make lint-generated` → clean diff; `go build ./cmd/evener-hub ./cmd/evener-doctor` → clean.
-- [ ] **Step 5: Commit** `feat(appwire): schedule methods and the session-tools arm`.
+- [ ] **Step 2:** → FAIL. **Step 3: Implement** the types and the arm; no protocol constants, no codegen.
+- [ ] **Step 4:** `go test ./appwire -count=1` → PASS; `go build ./cmd/evener-hub` → clean.
+- [ ] **Step 5: Commit** `feat(appwire): schedule request types and the session-tools arm`.
 
 ### Task 7: Hub adapter, routes, boot wiring, arm dispatch
 
 **Files:**
 - Create: `cmd/evener-hub/schedule_adapter.go`, `cmd/evener-hub/schedule_routes.go`, `cmd/evener-hub/schedule_wiring.go`
 - Modify: `cmd/evener-hub/app_rpc.go` (register the five routes beside the other hub endpoints, ~line 1537 pattern), `cmd/evener-hub/session_tools.go` (dispatch the `Schedule` arm inside `sessionOperations.Invoke`, ~line 467 pattern), `cmd/evener-hub/main.go` or the hub start path (start/stop the loop goroutine)
+- Modify: `appwire/protocol.go` (the five `MethodEvenerHubSchedule*` constants, `ScopeHub`), the method catalog with an explicit proxy decision per method (`cmd/evener-hub/app_host_admin_test.go:493-644`, `cmd/evener-hub/appwire_catalog_test.go:21-35`), and the generated outputs from `make generate` (`appwire-client/typescript/types.gen.ts`, `ios/Packages/EvenerKit/.../Generated`, `docs/appwire-protocol.md`)
 - Test: `cmd/evener-hub/schedule_adapter_test.go`, `cmd/evener-hub/schedule_rpc_test.go`
 
 **Interfaces:**
@@ -156,7 +164,7 @@ The pinning behaviors (spec §8, §14): occurrence check first; claim writes `la
 - [ ] **Step 1: Failing tests** (scripted provider, real store dir): `TestAdapter_CreateSendsInputOnce`, `TestAdapter_StartTurnRequiresInstanceID` (a nil/empty instance is never sent), `TestAdapter_TargetPendingQuestionIsBusy`, `TestAdapter_StaleInstanceRetriesReadOnce`, `TestRoutes_ListRunsSetEnabledRunNowDelete` (each RPC reflects the files and state), `TestArm_DispatchesToService`, `TestLoop_WiredAtBootAndStoppedAtShutdown` (hub start/stop leaves no goroutine), `TestRPC_StoreNotHeldAcrossSpawn` (a slow create does not block a concurrent `list`; use the scripted provider's delay).
 - [ ] **Step 2:** → FAIL. **Step 3: Implement**; keep the adapter thin — policy stays in `internal/schedule`.
 - [ ] **Step 4:** `go test ./cmd/evener-hub -run 'Schedule|Adapter' -count=1` → PASS; `go vet ./cmd/evener-hub` clean.
-- [ ] **Step 5: Commit** `feat(hub): scheduled-jobs adapter, routes, boot wiring`.
+- [ ] **Step 5: Commit** the routes, catalog, proxy decisions, and generated files together as `feat(hub): scheduled-jobs adapter, routes, methods, boot wiring`; then run `make lint-generated` against that commit and confirm a clean diff. `lint-generated` compares generated files with HEAD, so it can only run after the commit lands.
 
 ### Task 8: Manager `schedule` tool
 

@@ -103,8 +103,9 @@ hub keeps the last parse, reports the failure in doctor, and never fires a half-
   sends a turn into it. Continuity is the point: a job that says "since the last run" means it.
 - `fresh` starts a new session per fire, as the earlier design did. Bounded context per run, and the
   run's session is the durable record of that fire.
-- An explicit ref (`local:01J8Z4K7Q2`) points the job at a session the user already owns. `model` and
-  `cwd` are then optional and unused; the session keeps its own.
+- An explicit ref (`local:01J8Z4K7Q2`) points the job at a session the user already owns. `model`,
+  `cwd`, and `sandbox` are then unused and `sandbox` is an error (§5); the session keeps its own
+  working directory, model, and policy.
 
 For `sticky`, `model` and `cwd` apply at creation and are not re-applied afterwards: changing them
 edits what the next *new* target would be, not the live one. Doctor warns when the file's `cwd`
@@ -125,7 +126,9 @@ differs from the target session's, so the mismatch is visible instead of silent.
 - `session` is `sticky`, `fresh`, or a ref containing `:` that parses as a canonical session ref with
   `appwire.ParseRef`.
 - `prompt` is required and non-empty. `name` defaults to the job id, and `enabled` defaults to true.
-- `sandbox` is `off` or `read-only`.
+- `sandbox` is `off` or `read-only`, and is refused when `session` is an explicit ref: the target
+  runs with the session's existing policy, and a setting that silently does nothing is an error, not a
+  default.
 - `grace`, `max_run`, and `keep_runs` are optional, defaulting to `6h`, `45m`, and `20`.
 - `created_at` is RFC3339 when present; a file without it anchors at the file's mtime.
 - `grace`, `max_run` parse as Go durations with a `1m` floor; `keep_runs` is at least 1.
@@ -246,26 +249,44 @@ Every decision is a state transition in one pass; nothing blocks the loop.
 ```mermaid
 flowchart TD
   T[Tick: min next due, now + 60s] --> L[Load definitions + state]
-  L --> O{Occurrence in last_slot..now?}
+  L --> S1{active_run running?}
+  S1 -- yes --> E{Turn ended or max_run passed?}
+  E -- ended --> RT[Record terminal, clear active_run]
+  E -- max_run --> I[Interrupt, record interrupted]
+  E -- no --> O
+  S1 -- no --> S2{active_run claimed or pending?}
+  S2 -- yes --> B{Target free?}
+  B -- yes --> ST[Create or start turn, record running]
+  B -- no, within grace --> P[Keep waiting]
+  B -- no, past grace --> MX[Record missed: target_busy]
+  S2 -- no --> Q[Nothing to settle or retry]
+  RT --> O{Occurrence in last_slot..now?}
+  I --> O
+  ST --> O
+  P --> O
+  MX --> O
+  Q --> O
+  O -- no --> T
   O -- yes --> G{Within grace?}
   G -- no --> MS[Record missed, advance last_slot]
   G -- yes --> A{active_run set?}
+  A -- yes --> SK[Record skipped: overlap, advance last_slot]
   A -- no --> CL[Claim, advance last_slot, fsync]
   CL --> W{Mode is fresh, or sticky with no target session?}
   W -- yes --> C[Create with Input; turn 1 starts, record running]
   W -- no --> S[Read target, start turn, record running]
-  A -- yes --> SK[Record skipped: overlap, advance last_slot]
-  O -- no --> R{active_run claimed or pending?}
-  R -- yes --> B{Target free?}
-  B -- yes --> S
-  B -- no, within grace --> T
-  B -- no, past grace --> MX[Record missed: target_busy]
-  R -- no --> V{running?}
-  V -- yes --> E{Turn ended or max_run passed?}
-  E -- ended --> RT[Record terminal]
-  E -- max_run --> I[Interrupt, record interrupted]
-  V -- no --> TT[T]
 ```
+
+Every tick runs the same three steps in the same order, so no branch starves another:
+
+1. **Settle** a `running` run: poll, record terminal, or enforce `max_run`.
+2. **Retry** a `claimed` or `pending` run against its target.
+3. **Then** decide the occurrence in `(last_slot, now]`: a slot with `active_run` still set is
+   `skipped`, a free job claims.
+
+A `* * * * *` job with a 45-minute run is the case that forces this order: every tick has a due slot,
+so any ordering that reaches the occurrence first would never poll the run, never clear it, and skip
+every later slot forever.
 
 - `claimed` is durable: the run is written and fsynced before the session starts, so a crash leaves a
   record to reconcile rather than a silent double fire.
@@ -314,11 +335,17 @@ and passes its current instance, which is also how a `thread/clear` replacement 
 returns the new instance, and a stale-instance rejection between read and start is answered by
 reading once more and retrying.
 
+`NonInteractive` and `sandbox` are creation-time properties; `TurnStartParams` carries neither
+(`appwire/types_turn.go:1006-1019`). They apply when the schedule creates its sticky session. An
+existing target runs with its own autonomy and sandbox, which is why §5 refuses a `sandbox` override
+on an explicit ref and why a user who wants a restricted target creates one by launching a session
+with that policy first.
+
 The busy case is explicit: the daemon refuses a start while a turn is active with
 `Conflict("turn is already active")` (`agent/session_client_mutation.go:717-735`). The run becomes
-`pending` and the next tick retries. `Queue` is not used for this, because it returns only a receipt
-and no turn id (`appwire/types_turn.go:1246-1248`), which would leave completion and `max_run`
-unobservable. `Queue` requires the same instance id, so a queued repair reads the target first too.
+`pending` and the next tick retries. `Queue` is never used for a run: it returns only a receipt and
+no turn id (`appwire/types_turn.go:1246-1248`), which would leave completion and `max_run`
+unobservable.
 
 `ClientMutationID` is `sha256(job id | slot | attempt)`. A retry after a definitive rejection
 increments `attempt`, because the daemon replays a settled rejection for a repeated id. A retry after
@@ -339,11 +366,13 @@ the file's current hash.
 The pause sends one repair turn into the session that created the job when `created_by = model:<ref>`:
 a prompt carrying the job id, cron, cwd, and last error, with the error marked as untrusted data.
 Delivery uses the same `sessionOperations.Start` path, with `ManagerProof = nil`
-(`cmd/evener-hub/session_input.go`), and falls back to `sessionOperations.Queue` when the creator is
-mid-turn, since a repair needs no completion tracking. Both read the creator's instance first (§9). A
-creator resting on a question, awaiting an answer, or holding a live escalation is not a repair
-target, because the repair prompt would be recorded as the answer; the pause records `repair_error`
-without sending. A deleted creator records `repair_error` too, which doctor and `list` show.
+(`cmd/evener-hub/session_input.go`), reading the creator's instance first (§9). A creator that is
+mid-turn is not a repair target either: the current turn can end with a question, and the daemon
+drains queued user input as a reply at that boundary (`agent/session_lifecycle.go:427-455`), so a
+queued repair would answer the question on the user's behalf. No repair is ever queued. A busy
+creator — mid-turn, resting on a question, awaiting an answer, or holding a live escalation — records
+`repair_error` without sending, and a deleted creator records `repair_error` too, which doctor and
+`list` show.
 
 A repair turn never clears the streak. Resuming is a property of the file: `set_enabled` to `true` on
 the page, `update` with `enabled = true` from the tool, or a hand edit that changes the file's hash
@@ -371,7 +400,11 @@ so fail-five → repair → resume cannot loop.
   (`agent/internal/tool/repair/repair.go:557-596,663-672`).
 - `list` and `get` return a content hash. Phase 1 does not check it on write: a Manager update racing a
   simultaneous hand edit is last-writer-wins, and the next scan reports the file that won.
-- Delete removes the file, stops future fires, and cancels the live run. Only a `running` run is
+- Delete removes the file first, so future fires stop on the next scan, and then cancels the live
+  run. A dispatch already in progress is not abandoned mid-RPC: the loop finishes its pass, and
+  delete waits for that settle before it reports, because `thread/start` detaches from caller
+  cancellation once admitted (`cmd/evener-hub/app_threadlifecycle.go:173-183`) and a create that
+  already returned would otherwise start turn one after delete claims success. A `running` run is
   interrupted (`TurnInterruptParams` with `ExpectedInstanceID`); `claimed` and `pending` cancel
   without an interrupt, because there is no turn to stop. A sticky run's session is the user's own,
   so delete interrupts the user's turn when they are talking to it, and the page says so first.
