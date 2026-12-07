@@ -79,6 +79,26 @@ func tierEligible(entry LiveEntry, roots *RootIndex, runningSubagents map[string
 	return true
 }
 
+// NewAttentionSources builds the root index and meta lookup DeriveAttention
+// constructs per call, so a path deriving more than once over the same metas
+// — the hub wake derives the watcher's attention with archive decisions and
+// the roster's without — pays for them once and serves every derive through
+// DeriveAttentionFromRoots. The lookup reads through pointers into metas:
+// finish every derive before mutating or reallocating the slice, or later
+// derives observe the change.
+func NewAttentionSources(metas []schema.SessionMeta) (*RootIndex, func(id string) (schema.SessionMeta, bool)) {
+	metaByID := make(map[string]*schema.SessionMeta, len(metas))
+	for i := range metas {
+		metaByID[metas[i].ID] = &metas[i]
+	}
+	return NewRootIndex(metas), func(id string) (schema.SessionMeta, bool) {
+		if m, ok := metaByID[id]; ok {
+			return *m, true
+		}
+		return schema.SessionMeta{}, false
+	}
+}
+
 // DeriveAttention computes the attention map + summary over the same inputs
 // BuildTree consumes. Only tier-eligible sessions (live, top-level, not
 // manually archived — tierEligible above) carry attention; everything else
@@ -90,22 +110,12 @@ func tierEligible(entry LiveEntry, roots *RootIndex, runningSubagents map[string
 // just as it stays in the tier. Cheap by construction — in-memory inputs
 // only, no disk, no BuildTree (spec v5 watcher section).
 func DeriveAttention(metas []schema.SessionMeta, live []LiveEntry, decisions map[ArchiveKey]bool) (map[string]appwire.AttentionEntry, appwire.AttentionSummary) {
-	metaByID := make(map[string]*schema.SessionMeta, len(metas))
-	for i := range metas {
-		metaByID[metas[i].ID] = &metas[i]
-	}
-	return DeriveAttentionFromRoots(NewRootIndex(metas), func(id string) (schema.SessionMeta, bool) {
-		if m, ok := metaByID[id]; ok {
-			return *m, true
-		}
-		return schema.SessionMeta{}, false
-	}, live, decisions)
+	roots, meta := NewAttentionSources(metas)
+	return DeriveAttentionFromRoots(roots, meta, live, decisions)
 }
 
-// DeriveAttentionFromRoots is DeriveAttention over a prebuilt RootIndex, with
-// meta looking up the persisted meta for a live session (titles only), so a
-// caller that already holds the past index's RootIndex pays nothing per call
-// for the lineage pass.
+// DeriveAttentionFromRoots is DeriveAttention over a prebuilt sources pair
+// from NewAttentionSources.
 func DeriveAttentionFromRoots(roots *RootIndex, meta func(id string) (schema.SessionMeta, bool), live []LiveEntry, decisions map[ArchiveKey]bool) (map[string]appwire.AttentionEntry, appwire.AttentionSummary) {
 	runningSubagents := RunningSubagentIDs(live)
 	out := make(map[string]appwire.AttentionEntry, len(live))
