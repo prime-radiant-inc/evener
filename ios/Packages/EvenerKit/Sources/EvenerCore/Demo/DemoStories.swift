@@ -1002,7 +1002,15 @@ extension DemoWorld {
                 ```
                 """),
             ]),
-            DemoTurnScript(input: .user("Can you check whether the replay worker respects the retry budget too?"), rounds: [
+            DemoTurnScript(input: .user("""
+                Can you check whether the replay worker respects the retry budget too?
+
+                Use https://docs.harbor.example/replay as the runbook.
+                Check the oldest pending delivery.
+                Check the retry budget for that endpoint.
+                Compare it with a healthy endpoint.
+                Capture the replay envelope metadata.
+                """), rounds: [
                 DemoRound(prose: "I'll hand the audit to a delegate and look at the replay metrics meanwhile.", tools: [
                     DemoTools.delegate("replay-budget-audit", prompt: auditTask, id: auditID, child: audit.id,
                                        "Audit the replay worker's budget use"),

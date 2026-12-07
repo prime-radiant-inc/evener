@@ -50,6 +50,20 @@ final class SessionSearchTests: EvenerUITestCase {
         }
     }
 
+    func testBoardIndexedMatchKeepsTheTallSentBubbleWithABareLink() {
+        openIndexedMessage("envelope metadata", screenshot: "board-indexed-bare-link", largestText: true)
+        let passage = waitFor("find.passage")
+        let transcript = waitFor("transcript")
+        let bubble = element("transcript.row.user", holding: "https://docs.harbor.example/replay")
+        waitUntilGone(app.keyboards.firstMatch)
+        XCTAssertTrue(passage.exists)
+        for _ in 0..<6 {
+            if bubble.exists { break }
+            transcript.swipeDown()
+        }
+        XCTAssertTrue(bubble.exists)
+    }
+
     func testBoardRevealsALateIndexedParagraphMatchAtTheLargestTextSize() {
         openIndexedMessage("exists to stop", screenshot: "board-search-largest-text", largestText: true)
         let transcript = waitFor("transcript")

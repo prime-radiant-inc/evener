@@ -72,7 +72,9 @@ final class KeyboardShortcutTests: EvenerUITestCase {
         XCTAssertFalse(element("find.field").exists)
         draft.typeKey("g", modifierFlags: .command)
         waitFor("find.field")
-        XCTAssertEqual(draft.value as? String, "Keep my place.")
+        XCTAssertFalse(draft.exists)
+        tap("find.done")
+        XCTAssertEqual(waitFor("dock.field").value as? String, "Keep my place.")
     }
 
     func testFindStaysInItsConversationWhileSettingsOwnsTheKeyboard() {

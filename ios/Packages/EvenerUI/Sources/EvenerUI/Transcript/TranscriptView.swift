@@ -264,18 +264,26 @@ private struct TranscriptPage: View {
     /// The list, in a column of readable width.
     private var list: some View {
         let demand = presentation.visibleDemand(for: visibleBlocks)
-        return ScrollView {
-            TranscriptList(scope: scope, presentation: presentation, shelf: shelf,
-                           approvalDecided: approvalDecided, openImage: { viewing = $0 },
-                           viewportHeight: viewportHeight, revealPassage: revealMeasuredPassage)
-                .frame(maxWidth: measure, alignment: .leading)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.horizontal, Metrics.pageMargin)
-                // The list ends in its own margin, which is what the live
-                // end is pinned by.
-                .padding(.top, 16)
+        return ScrollViewReader { scroll in
+            ScrollView {
+                TranscriptList(scope: scope, presentation: presentation, shelf: shelf,
+                               approvalDecided: approvalDecided, openImage: { viewing = $0 },
+                               viewportHeight: viewportHeight, revealPassage: { anchor in
+                    revealMeasuredPassage(anchor)
+                    if presentation.find == nil {
+                        // The indexed anchor may now belong to a new passage view.
+                        scroll.scrollTo(anchor, anchor: .center)
+                    }
+                })
+                    .frame(maxWidth: measure, alignment: .leading)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, Metrics.pageMargin)
+                    // The list ends in its own margin, which is what the live
+                    // end is pinned by.
+                    .padding(.top, 16)
+            }
+            .scrollPosition($position)
         }
-        .scrollPosition($position)
         .shortcutCommands([
             .find: { if presentation.find == nil { presentation.beginFind() } },
             .lineUp: { keyboardScroll(by: -1, page: false) }, .lineDown: { keyboardScroll(by: 1, page: false) },
@@ -574,6 +582,7 @@ private struct TranscriptList: View {
     @State private var retainedExcerptAnchor: String?
     @Environment(\.readingBodyFont) private var bodyFont
     @Environment(\.comfortableSpacing) private var comfortableSpacing
+    @Environment(\.markdownLinks) private var links
 
     /// The identity of the row the list ends in: the margin under the last
     /// block.
@@ -718,11 +727,12 @@ private struct TranscriptList: View {
             default: return finding ? .prose : nil
             }
         case .row(let row, _):
-            if case .user(let message) = row.content, inline, message.files.isEmpty, !message.steered,
-               String(MarkdownLinks.inline(message.text).characters) == message.text {
-                return .message
-            }
-            return nil
+            guard case .user(let message) = row.content, inline, message.files.isEmpty, !message.steered else { return nil }
+            let rendered = links(MarkdownLinks.inline(message.text))
+            // Verbatim fragments cannot carry the bubble's links.
+            guard rendered.characters.elementsEqual(message.text),
+                  rendered.runs[\.link].allSatisfy({ url, _ in url == nil }) else { return nil }
+            return .message
         default:
             return nil
         }

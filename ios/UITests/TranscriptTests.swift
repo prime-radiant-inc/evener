@@ -802,8 +802,7 @@ final class TranscriptTests: EvenerUITestCase {
                "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL")
         tap("conversation.find")
         let field = waitFor("find.field")
-        field.tap()
-        field.typeText("exists to stop")
+        typeFindQuery("exists", in: field, using: waitFor(app.keyboards.firstMatch))
         tap("find.count")
         waitFor(first("find.result.")).tap()
         let passage = waitFor("find.passage")
@@ -840,11 +839,7 @@ final class TranscriptTests: EvenerUITestCase {
         tap("conversation.find")
         let field = waitFor("find.field")
         let keyboard = waitFor(app.keyboards.firstMatch)
-        let query = "marker"
-        for character in query {
-            keyboard.keys[String(character)].tap()
-        }
-        waitUntil("Find has the typed query") { field.value as? String == query }
+        typeFindQuery("marker", in: field, using: keyboard)
         shot("multiline-find-arrival", wholeScreen: true)
         let passage = waitFor("find.passage")
         let controls = field.frame.union(waitFor("find.done").frame)
@@ -856,6 +851,13 @@ final class TranscriptTests: EvenerUITestCase {
         tap("find.done")
         waitFor("dock.field")
         waitUntil("the sent message match stays in view") { passage.isHittable }
+    }
+
+    private func typeFindQuery(_ query: String, in field: XCUIElement, using keyboard: XCUIElement) {
+        for character in query {
+            keyboard.keys[String(character)].tap()
+        }
+        waitUntil("Find has the typed query") { field.value as? String == query }
     }
 
     private func dismissTranscriptKeyboard() {
