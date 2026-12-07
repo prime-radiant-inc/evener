@@ -566,7 +566,7 @@ func jobNotifications(notifs []deliverableJobNotification) []jobNotification {
 func (s *Session) formatJobNotificationReminder(jobNotifs []deliverableJobNotification) string {
 	blocks := make([]string, 0, len(jobNotifs))
 	for _, n := range jobNotifs {
-		blocks = append(blocks, formatJobNotificationBlock(n.notification, s.terminalNotificationExcerpt(n.notification), s.canInstructTool("read_transcript")))
+		blocks = append(blocks, formatJobNotificationBlockWithCaps(n.notification, s.terminalNotificationExcerpt(n.notification), s.canInstructTool("read_transcript"), s.canInstructTool("job_watch")))
 	}
 	return strings.Join(blocks, "\n")
 }

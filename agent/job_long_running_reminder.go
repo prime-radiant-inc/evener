@@ -178,3 +178,14 @@ func longRunningJobsNotification(jobs []*jobstore.JobRecord, finalJobIDs []strin
 func (n jobNotification) isLongRunningJobsReminder() bool {
 	return n.isWatch() && n.JobID == "" && n.WatchID == "" && n.Reason == longRunningJobsReason
 }
+
+// longRunningJobsFinalNotice renders the trailing system notification appended
+// when one or more listed jobs just reached longRunningJobMaxRemindersPerStretch
+// for their current silent stretch.
+func longRunningJobsFinalNotice(jobIDs []string, canWatch bool) string {
+	joined := strings.Join(jobIDs, ", ")
+	if canWatch {
+		return systemNotificationf("This is the final automatic silence reminder for %s unless new output arrives. Exit still wakes you automatically; set a watch or timer with job_watch if you want another check-in.", joined)
+	}
+	return systemNotificationf("This is the final automatic silence reminder for %s unless new output arrives. Exit still wakes you automatically.", joined)
+}

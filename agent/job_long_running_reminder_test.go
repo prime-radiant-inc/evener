@@ -453,3 +453,71 @@ func TestLongRunningReminderPullsTimerForwardAndRearmsAfterCap(t *testing.T) {
 		}
 	})
 }
+
+func TestFinalLongRunningReminderEmitsSystemNotificationForCappedJobsOnly(t *testing.T) {
+	t.Parallel()
+	r := newReminderRig(t)
+	jobA := r.startShell(t)
+
+	// First wake for jobA must not carry a final-wake system notification.
+	r.advance(longRunningJobSilenceInterval)
+	<-r.woken
+	first := r.reminders()
+	if len(first) != 1 {
+		t.Fatalf("first reminder count = %d, want 1", len(first))
+	}
+	firstRendered := formatJobNotificationBlockWithCaps(first[0], notificationExcerpt{}, false, true)
+	if strings.Contains(firstRendered, llm.SystemNotificationOpenTag) {
+		t.Fatalf("first reminder unexpectedly carried %s:\n%s", llm.SystemNotificationOpenTag, firstRendered)
+	}
+
+	// Start jobB at T=55m; at T=110m jobA hits its second (final) reminder while
+	// jobB hits its first. One block lists both jobs; the trailing system
+	// notification names only jobA.
+	jobB := r.startShell(t)
+	r.advance(longRunningJobSilenceInterval)
+	<-r.woken
+	second := r.reminders()
+	if len(second) != 1 {
+		t.Fatalf("second reminder count = %d, want 1", len(second))
+	}
+	if !slices.Equal(second[0].finalSilenceReminderJobs, []string{jobA}) {
+		t.Fatalf("finalSilenceReminderJobs = %v, want [%s]", second[0].finalSilenceReminderJobs, jobA)
+	}
+
+	withWatch := formatJobNotificationBlockWithCaps(second[0], notificationExcerpt{}, false, true)
+	if !strings.Contains(withWatch, jobA) || !strings.Contains(withWatch, jobB) {
+		t.Fatalf("second reminder must list both %s and %s:\n%s", jobA, jobB, withWatch)
+	}
+	_, tailWithWatch, found := strings.Cut(withWatch, llm.SystemNotificationOpenTag)
+	if !found {
+		t.Fatalf("second reminder missing %s:\n%s", llm.SystemNotificationOpenTag, withWatch)
+	}
+	if !strings.Contains(tailWithWatch, jobA) || strings.Contains(tailWithWatch, jobB) {
+		t.Fatalf("final system-notification tail must name only %s, got:\n%s", jobA, tailWithWatch)
+	}
+	if !strings.Contains(tailWithWatch, "job_watch") {
+		t.Fatalf("canWatch=true final system-notification tail missing job_watch:\n%s", tailWithWatch)
+	}
+
+	withoutWatch := formatJobNotificationBlockWithCaps(second[0], notificationExcerpt{}, false, false)
+	_, tailWithoutWatch, found := strings.Cut(withoutWatch, llm.SystemNotificationOpenTag)
+	if !found {
+		t.Fatalf("canWatch=false second reminder missing %s:\n%s", llm.SystemNotificationOpenTag, withoutWatch)
+	}
+	if !strings.Contains(tailWithoutWatch, jobA) || strings.Contains(tailWithoutWatch, "job_watch") {
+		t.Fatalf("canWatch=false final system-notification tail must name %s and omit job_watch, got:\n%s", jobA, tailWithoutWatch)
+	}
+
+	// Verify live Session rendering honors tool revocation on job_watch.
+	r.sess.reg.Remove("job_watch")
+	refreshModelFacingCaches(r.sess)
+	liveRendered := r.sess.formatJobNotificationReminder([]deliverableJobNotification{{notification: second[0]}})
+	_, liveTail, found := strings.Cut(liveRendered, llm.SystemNotificationOpenTag)
+	if !found {
+		t.Fatalf("live session final reminder missing %s:\n%s", llm.SystemNotificationOpenTag, liveRendered)
+	}
+	if !strings.Contains(liveTail, jobA) || strings.Contains(liveTail, "job_watch") {
+		t.Fatalf("live session with unregistered job_watch must name %s and omit job_watch, got:\n%s", jobA, liveTail)
+	}
+}
