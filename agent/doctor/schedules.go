@@ -100,9 +100,9 @@ func locateScheduleSession(stateBase, rawRef string, sel selector) (bucketDir, s
 	}
 }
 
-// resolveScheduleBuckets extends resolveBuckets with a hub_state_root layout
-// (<stateBase>/projects/*) when hub.toml names a custom hub_state_root that is
-// not rooted under <stateHome>/evener.
+// resolveScheduleBuckets extends resolveBuckets with a flat
+// <stateBase>/projects/* layout when state_glob or --state-dir names a
+// directory that is not rooted under <stateHome>/evener.
 func resolveScheduleBuckets(stateBase string) ([]bucket, error) {
 	if !isDir(filepath.Join(stateBase, "evener", "projects")) &&
 		userdirs.StateHomeForBucketDir(stateBase) == "" &&

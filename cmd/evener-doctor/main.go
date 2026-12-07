@@ -691,7 +691,10 @@ func resolveScheduleDoctorPaths(hubConfigFlag, schedulesDirFlag, stateDirFlag st
 	switch {
 	case stateDirFlag != "":
 		stateRoot = stateDirFlag
-	case stateRootFromGlob(cfg.StateGlob) != "":
+	case strings.TrimSpace(cfg.StateGlob) != "":
+		// When hub.toml specifies a custom state_glob that does not map to a
+		// projects/* root, keep stateRoot empty so doctor reports session checks
+		// unavailable instead of scanning the ambient root.
 		stateRoot = stateRootFromGlob(cfg.StateGlob)
 	default:
 		stateRoot, err = doctor.ResolveStateBase("")
