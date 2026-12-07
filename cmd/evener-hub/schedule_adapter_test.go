@@ -22,6 +22,7 @@ import (
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/cmd/evener-hub/internal/appsource"
+	"primeradiant.com/evener/cmd/evener-hub/internal/hostreg"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hubcore"
 	"primeradiant.com/evener/internal/appserver"
 	"primeradiant.com/evener/internal/schedule"
@@ -1244,7 +1245,7 @@ func TestAdapter_ClassifyStartTurnUnknownConflictStaysUncertain(t *testing.T) {
 			MutationOutcome: appwire.MutationOutcomeUnknown,
 		},
 	}
-	got := classifyScheduleStartTurnError(unknownConflict)
+	got := classifyScheduleStartTurnError(hubcore.WebConfig{}, "local:sess-1", unknownConflict)
 	if errors.Is(got, schedule.ErrMutationRejected) || errors.Is(got, schedule.ErrTargetBusy) || errors.Is(got, schedule.ErrTargetMissing) {
 		t.Fatalf("classifyScheduleStartTurnError(CodeConflict + MutationOutcomeUnknown) = %v, want unwrapped uncertain error", got)
 	}
@@ -2098,5 +2099,69 @@ func TestScheduleAdapter_PollTurnLiveReadErrorDoesNotClaimDaemonDead(t *testing.
 	f.cfg.Past.RefreshOne(daemon.entry.SessionID)
 	if rs, pollErr := f.adapter.PollTurn(ctx, daemon.ref, daemon.entry.SessionID, "turn-unrecorded-dead"); pollErr != nil || !rs.DaemonDead {
 		t.Fatalf("PollTurn(dead local daemon, unrecorded turn) = (%+v, %v), want DaemonDead=true, nil err", rs, pollErr)
+	}
+}
+
+func TestScheduleAdapter_ConfiguredPeerUnreachableDefersNotTargetMissing(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+
+	hosts, err := hostreg.New([]hostreg.Host{{Name: "peer-a", SSH: "peer-a.example"}})
+	if err != nil {
+		t.Fatalf("hostreg.New: %v", err)
+	}
+
+	f := newScheduleAdapterFixture(t, nil)
+	f.cfg.RemoteHostRegistry = hosts
+	f.operations.cfg = f.cfg
+	f.adapter.cfg = f.cfg
+
+	// Configured host "peer-a" has no appsource registered yet (e.g. startup
+	// reconnect window): ReadTarget, PollTurn, Interrupt, and LookupTurn must
+	// classify ErrSourceNotFound as a transient transport error, never missing.
+	const configuredRef = "peer-a:sess-remote-1"
+	if tgt, readErr := f.adapter.ReadTarget(ctx, configuredRef); readErr == nil || errors.Is(readErr, schedule.ErrTargetMissing) || tgt.Exists {
+		t.Fatalf("ReadTarget(configured unreachable peer) = (%+v, %v), want non-missing transport error", tgt, readErr)
+	}
+	if rs, pollErr := f.adapter.PollTurn(ctx, configuredRef, "sess-remote-1", "turn_m1"); pollErr == nil || errors.Is(pollErr, schedule.ErrTargetMissing) || rs.DaemonDead {
+		t.Fatalf("PollTurn(configured unreachable peer) = (%+v, %v), want non-missing transport error", rs, pollErr)
+	}
+	if intErr := f.adapter.Interrupt(ctx, configuredRef, "inst-1", "mut-peer-int"); intErr == nil || errors.Is(intErr, schedule.ErrTargetMissing) {
+		t.Fatalf("Interrupt(configured unreachable peer) = %v, want non-missing transport error", intErr)
+	}
+	if _, found, lookupErr := f.adapter.LookupTurn(ctx, configuredRef, "mut-peer-1"); lookupErr == nil || errors.Is(lookupErr, schedule.ErrTargetMissing) || found {
+		t.Fatalf("LookupTurn(configured unreachable peer) = (found=%v, err=%v), want non-missing transport error", found, lookupErr)
+	}
+
+	// Unconfigured host "ghost" classifies as target-missing.
+	const unconfiguredRef = "ghost:sess-remote-2"
+	if tgt, readErr := f.adapter.ReadTarget(ctx, unconfiguredRef); readErr != nil || tgt.Exists {
+		t.Fatalf("ReadTarget(unconfigured host) = (%+v, %v), want Exists=false, nil", tgt, readErr)
+	}
+	if _, pollErr := f.adapter.PollTurn(ctx, unconfiguredRef, "sess-remote-2", "turn_m1"); !errors.Is(pollErr, schedule.ErrTargetMissing) {
+		t.Fatalf("PollTurn(unconfigured host) = %v, want ErrTargetMissing", pollErr)
+	}
+	if _, _, lookupErr := f.adapter.LookupTurn(ctx, unconfiguredRef, "mut-ghost-1"); !errors.Is(lookupErr, schedule.ErrTargetMissing) {
+		t.Fatalf("LookupTurn(unconfigured host) = %v, want ErrTargetMissing", lookupErr)
+	}
+
+	// Once "peer-a" is removed from the live host registry, it classifies as missing.
+	if err := hosts.Remove("peer-a"); err != nil {
+		t.Fatalf("hosts.Remove: %v", err)
+	}
+	if tgt, readErr := f.adapter.ReadTarget(ctx, configuredRef); readErr != nil || tgt.Exists {
+		t.Fatalf("ReadTarget(removed host) = (%+v, %v), want Exists=false, nil", tgt, readErr)
+	}
+	if _, pollErr := f.adapter.PollTurn(ctx, configuredRef, "sess-remote-1", "turn_m1"); !errors.Is(pollErr, schedule.ErrTargetMissing) {
+		t.Fatalf("PollTurn(removed host) = %v, want ErrTargetMissing", pollErr)
+	}
+
+	// Static RemoteHosts fallback when RemoteHostRegistry is nil.
+	f.cfg.RemoteHostRegistry = nil
+	f.cfg.RemoteHosts = []hostreg.Host{{Name: "peer-static", SSH: "peer-static.example"}}
+	f.operations.cfg = f.cfg
+	f.adapter.cfg = f.cfg
+	if _, pollErr := f.adapter.PollTurn(ctx, "peer-static:sess-3", "sess-3", "turn_m1"); pollErr == nil || errors.Is(pollErr, schedule.ErrTargetMissing) {
+		t.Fatalf("PollTurn(static RemoteHosts peer) = %v, want non-missing transport error", pollErr)
 	}
 }
