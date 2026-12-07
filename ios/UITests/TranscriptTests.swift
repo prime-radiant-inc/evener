@@ -756,13 +756,7 @@ final class TranscriptTests: EvenerUITestCase {
         openLongConversation()
         let draft = "Keep this draft"
         type(draft, into: "dock.field")
-        let keyboard = app.keyboards.firstMatch
-        if keyboard.exists {
-            let start = waitFor("transcript").coordinate(withNormalizedOffset: CGVector(dx: 0.45, dy: 0.25))
-            let end = keyboard.coordinate(withNormalizedOffset: CGVector(dx: 0.45, dy: 0.4))
-            start.press(forDuration: 0.05, thenDragTo: end, withVelocity: .slow, thenHoldForDuration: 0.1)
-            waitUntilGone(keyboard)
-        }
+        dismissTranscriptKeyboard()
         tap("conversation.find")
         type("budget", into: "find.field")
         XCTAssertFalse(element("dock.field").exists)
@@ -833,6 +827,39 @@ final class TranscriptTests: EvenerUITestCase {
             return passage.isHittable && frame.minY >= max(header.frame.maxY, transcript.frame.minY)
                 && frame.maxY <= editor.frame.minY
         }
+    }
+
+    func testFindRevealsALateMatchInAMultilineSentMessage() {
+        openLongConversation()
+        let needle = "Record the verification marker"
+        let lines = (1...16).map { "Check replay stage \($0)" } + [needle]
+        type(lines.joined(separator: "\n"), into: "dock.field")
+        tap("dock.send")
+        waitFor(element("transcript.row.user", holding: needle))
+        dismissTranscriptKeyboard()
+        tap("conversation.find")
+        type(needle, into: "find.field")
+        shot("multiline-find-arrival", wholeScreen: true)
+        let passage = waitFor("find.passage")
+        let keyboard = waitFor(app.keyboards.firstMatch)
+        let controls = waitFor("find.field").frame.union(waitFor("find.done").frame)
+        waitUntil("the late match is visible above the keyboard") {
+            let frame = passage.frame
+            return passage.isHittable && frame.minY >= self.element("conversation.heading").frame.maxY
+                && frame.maxY <= keyboard.frame.minY && !frame.intersects(controls)
+        }
+        tap("find.done")
+        waitFor("dock.field")
+        waitUntil("the sent message match stays in view") { passage.isHittable }
+    }
+
+    private func dismissTranscriptKeyboard() {
+        let keyboard = app.keyboards.firstMatch
+        guard keyboard.exists else { return }
+        let start = waitFor("transcript").coordinate(withNormalizedOffset: CGVector(dx: 0.45, dy: 0.25))
+        let end = keyboard.coordinate(withNormalizedOffset: CGVector(dx: 0.45, dy: 0.4))
+        start.press(forDuration: 0.05, thenDragTo: end, withVelocity: .slow, thenHoldForDuration: 0.1)
+        waitUntilGone(keyboard)
     }
 
     // MARK: A failed turn
