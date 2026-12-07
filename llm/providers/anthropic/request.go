@@ -107,7 +107,7 @@ func reconcileThinkingContract(body map[string]any, req llm.Request, res registr
 	thinkingBudget := finalThinkingBudget(body)
 	requestutil.ReconcileOutputField(body, "max_tokens", req.MaxTokens, res.Caps.MaxOutputTokens)
 	if thinkingBudget > 0 {
-		mt := intFromAny(body["max_tokens"])
+		mt := llm.IntFromAny(body["max_tokens"])
 		if mt <= thinkingBudget {
 			return anthropicThinkingBudgetError(req, res, thinkingBudget+1, mt)
 		}
@@ -148,7 +148,7 @@ func finalThinkingBudget(body map[string]any) int {
 	if typ, _ := thinking["type"].(string); !strings.EqualFold(strings.TrimSpace(typ), "enabled") {
 		return 0
 	}
-	return intFromAny(thinking["budget_tokens"])
+	return llm.IntFromAny(thinking["budget_tokens"])
 }
 
 func anthropicThinkingBudgetError(req llm.Request, res registry.Resolved, requiredOutput, maximum int) error {
