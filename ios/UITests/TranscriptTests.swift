@@ -780,7 +780,7 @@ final class TranscriptTests: EvenerUITestCase {
 
         retry.tap()
         waitUntilGone(retry)
-        waitFor("dock.approval")
+        waitFor("transcript.approval")
     }
 
     private func setTranscriptVerbosity(_ preset: String) {

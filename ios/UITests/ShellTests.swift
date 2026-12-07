@@ -153,6 +153,6 @@ final class ShellTests: EvenerUITestCase {
         // The approval's session is the conversation now, and the banner
         // has gone with the tap.
         waitUntilGone(element("alert.banner"))
-        waitFor("dock.approval.allow")
+        waitFor("transcript.approval.allow")
     }
 }

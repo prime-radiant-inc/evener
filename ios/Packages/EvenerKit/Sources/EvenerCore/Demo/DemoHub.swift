@@ -246,4 +246,6 @@ public enum DemoScenario: Sendable, CaseIterable {
     /// The standard projects and history with nothing running and nothing
     /// waiting.
     case idle
+    /// Holds a working turn and has a conversation with simultaneous approvals.
+    case approvalTesting
 }

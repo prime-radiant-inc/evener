@@ -39,14 +39,19 @@ extension DemoScenario {
             world.addStreamingExportsSession(live: false)
         case .approvalTesting:
             DemoScenario.standard.build(in: world)
-            world.sessions[DemoWorld.sessionID(title: DemoSessionAlias.working.identity.title, in: DemoProjects.harbor)]?.playback = nil
-            if let session = world.sessions[DemoWorld.sessionID(title: DemoSessionAlias.approval.identity.title, in: DemoProjects.ledgerline)] {
-                let path = "/Users/demo/src/shared-schemas/billing/v2/tax.proto"
-                session.escalations.insert(SandboxEscalationRequested(
-                    threadId: session.id, ref: session.ref, escalationId: "esc_demo_tax_schema",
-                    mode: "workspace-write", tool: "edit_file", kind: "file_tool",
-                    deniedPath: path, requestedPath: path, command: ""), at: 0)
+            let working = DemoSessionAlias.working.identity
+            world.sessions[DemoWorld.sessionID(title: working.title, in: working.project)]?.playback = nil
+
+            let approval = DemoSessionAlias.approval.identity
+            guard let session = world.sessions[DemoWorld.sessionID(title: approval.title, in: approval.project)] else {
+                return
             }
+            let path = "/Users/demo/src/shared-schemas/billing/v2/tax.proto"
+            // Queue an independent request before the one that pauses the scripted turn.
+            session.escalations.insert(SandboxEscalationRequested(
+                threadId: session.id, ref: session.ref, escalationId: "esc_demo_tax_schema",
+                mode: "workspace-write", tool: "edit_file", kind: "file_tool",
+                deniedPath: path, requestedPath: path, command: ""), at: 0)
         }
     }
 }
