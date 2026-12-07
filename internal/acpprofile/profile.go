@@ -19,6 +19,7 @@ type Profile struct {
 	Args               []string
 	env                []string
 	binDir             string
+	mcpTools           bool
 }
 
 var recipes = map[string]Profile{
@@ -47,11 +48,12 @@ func Load(stateDir string) ([]Profile, error) {
 	return out, nil
 }
 
-func manualProfiles(stateDir string) ([]Profile, error) {
+func manualProfiles(stateDir string) ([]Profile, map[string]bool, error) {
 	if !filepath.IsAbs(stateDir) {
-		return nil, errors.New("ACP profile registry requires an absolute host state directory")
+		return nil, nil, errors.New("ACP profile registry requires an absolute host state directory")
 	}
 	var config struct {
+		MCP     toml.Primitive `toml:"mcp"`
 		Harness []struct {
 			ID, Label, Command string
 			Args, Env          []string
@@ -59,31 +61,47 @@ func manualProfiles(stateDir string) ([]Profile, error) {
 	}
 	md, err := toml.DecodeFile(filepath.Join(stateDir, "acp-harnesses.toml"), &config)
 	if errors.Is(err, os.ErrNotExist) {
-		return nil, nil
+		return nil, nil, nil
 	}
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	if keys := md.Undecoded(); len(keys) > 0 {
-		return nil, fmt.Errorf("unknown ACP registry key %q", keys[0])
+	// The MCP overlay is decoded per block; its keys stay hidden behind the
+	// top-level Primitive and must not fail the registry as unknown keys.
+	keys := slices.DeleteFunc(md.Undecoded(), func(key toml.Key) bool {
+		return len(key) > 0 && key[0] == "mcp"
+	})
+	if len(keys) > 0 {
+		return nil, nil, fmt.Errorf("unknown ACP registry key %q", keys[0])
+	}
+	toolOptIns := map[string]bool{}
+	if md.IsDefined("mcp") {
+		var blocks map[string]toml.Primitive
+		if err := md.PrimitiveDecode(config.MCP, &blocks); err == nil {
+			for id, block := range blocks {
+				if tools, ok := decodeMCPTools(&md, block); ok {
+					toolOptIns[id] = tools
+				}
+			}
+		}
 	}
 	seen := map[string]bool{}
 	var out []Profile
 	for _, h := range config.Harness {
 		if !profileID.MatchString(h.ID) || h.ID == "evener" || h.ID == "local" || seen[h.ID] {
-			return nil, fmt.Errorf("invalid or duplicate ACP profile id %q", h.ID)
+			return nil, nil, fmt.Errorf("invalid or duplicate ACP profile id %q", h.ID)
 		}
 		seen[h.ID] = true
-		p := Profile{ID: h.ID, Label: h.Label, Args: h.Args, env: h.Env}
+		p := Profile{ID: h.ID, Label: h.Label, Args: h.Args, env: h.Env, mcpTools: toolOptIns[h.ID]}
 		if h.Command != "" {
 			if !filepath.IsAbs(h.Command) {
-				return nil, fmt.Errorf("ACP profile %q needs an absolute executable", h.ID)
+				return nil, nil, fmt.Errorf("ACP profile %q needs an absolute executable", h.ID)
 			}
 			p.Command, _ = exec.LookPath(h.Command)
 		} else {
 			recipe, ok := recipes[h.ID]
 			if !ok || h.Args != nil {
-				return nil, fmt.Errorf("ACP profile %q needs an explicit executable", h.ID)
+				return nil, nil, fmt.Errorf("ACP profile %q needs an explicit executable", h.ID)
 			}
 			p.Args = slices.Clone(recipe.Args)
 			if p.Label == "" {
@@ -96,7 +114,29 @@ func manualProfiles(stateDir string) ([]Profile, error) {
 		}
 		out = append(out, p)
 	}
-	return out, nil
+	return out, toolOptIns, nil
+}
+
+// decodeMCPTools decodes one [mcp.<id>] block. The allowlist is exactly
+// "tools", a boolean; any other key, or a non-boolean value, fails this
+// profile's policy without affecting the rest of the registry.
+func decodeMCPTools(md *toml.MetaData, block toml.Primitive) (bool, bool) {
+	var keys map[string]toml.Primitive
+	if err := md.PrimitiveDecode(block, &keys); err != nil {
+		return false, false
+	}
+	if len(keys) != 1 {
+		return false, false
+	}
+	tools, ok := keys["tools"]
+	if !ok {
+		return false, false
+	}
+	var enabled bool
+	if err := md.PrimitiveDecode(tools, &enabled); err != nil {
+		return false, false
+	}
+	return enabled, true
 }
 
 func Lookup(stateDir, id string) (Profile, error) {
