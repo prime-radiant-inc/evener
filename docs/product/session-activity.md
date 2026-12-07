@@ -880,6 +880,14 @@ visible complete glyph by its source-byte offset and pixel position within the
 pane body. When pages arrive or window trimming repairs a row, restoration uses
 the existing virtualizer's row measurement and scroll-offset APIs.
 
+The pane is one window onto the log. The job's command is the log's first row
+and scrolls away with the output inside the log's own scroll surface — no
+capped command block and no second scrollbar. The body's band above the log
+carries the full wrapping intent (the pane title stays the one-line tab
+label), the shared status strip every job surface states state with, and one
+metadata line: Refresh, Copy job ID, and Jump to latest, which returns to the
+log's live tail.
+
 Scrolling loads adjacent pages in either direction. Evicted retained text can
 be fetched again. An unloaded interval remains a paging boundary until its
 bytes have been read, including pages containing only terminal controls.
@@ -1195,7 +1203,9 @@ per-session persistence without changing another category's disclosure or scroll
 
 The composer names its receiving conversation even when a child or output pane
 has focus. Job rows and output tabs use the job description when present, and
-output details retain the command and exit status. Each output pane publishes
+an output pane's body carries the full intent in its band above the log, the
+command as the log's own scroll-away preamble, and the settled status and exit
+code through the shared status strip. Each output pane publishes
 its already loaded title through the [pane chrome store](../../cmd/evener-hub/frontend/src/shell/chromeStore.ts);
 tab naming adds no metadata request. Closing Overview returns keyboard focus to
 its visible, connected opener or a visible session-actions control for the intended
@@ -1228,8 +1238,13 @@ folds every terminal background job under Completed, including failed,
 cancelled, stopped, killed and unknown outcomes. Current jobs remain outside
 the fold. Terminal Jobs and Agents glyphs use ordinary quiet color while their
 non-success status text retains the actual outcome. Successful settled Agents
-and Jobs use one compact title-and-time line; live work, failed, cancelled,
-stopped, exhausted and unknown outcomes keep their context line. Live input and
+use one compact title-and-time line; live work, failed, cancelled, stopped,
+exhausted and unknown outcomes keep their context line. A Jobs row leads with
+the job's stated intent, clamped to two lines, falling back to the command's
+first line and then a compact job handle; the raw command stays out of the row
+(the log pane owns it), while every row keeps a status word chip that retains
+the actual outcome, the elapsed or settled time, and — while live and quiet — a
+quietness chip. Live input and
 approval requests retain attention color. Closing history leaves the existing
 visible page boundary active, so current work on later pages remains discoverable.
 Opening output uses the returned job owner and transcript ref in a secondary pane.
