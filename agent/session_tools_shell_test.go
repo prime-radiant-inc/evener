@@ -1910,6 +1910,63 @@ func TestShellStructuredValue_UnwindowedAndCapped(t *testing.T) {
 		if !strings.Contains(toRes.Output, "timed_out=true") {
 			t.Fatalf("timed-out buffered shell Output lost timeout text: %q", toRes.Output)
 		}
+
+		// Launch failure (moved/removed session working directory) vs real exit 127:
+		// a runner launch error returns status="failed", while an actual exit 127
+		// (or CommandStartError) returns status="command_exited_nonzero".
+		exit127Res := sBuf.reg.ExecuteCall(context.Background(), bufEnv, llm.ToolCallData{
+			ID:        "shell_buf_exit127",
+			Name:      "shell",
+			Arguments: json.RawMessage(`{"command":"exit 127"}`),
+		})
+		exit127SV := exit127Res.StructuredValue.(map[string]any)
+		if exit127SV["exit_code"] != 127 || exit127SV["status"] != string(jobstore.StatusCommandExitedNonzero) {
+			t.Fatalf("exit 127 buffered shell = exit_code:%#v status:%#v, want 127/%q", exit127SV["exit_code"], exit127SV["status"], jobstore.StatusCommandExitedNonzero)
+		}
+
+		vanishingDir := filepath.Join(t.TempDir(), "moved-cwd")
+		if err := os.Mkdir(vanishingDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		vanishingLocal := execenv.NewLocalExecutionEnvironment(vanishingDir)
+		t.Cleanup(vanishingLocal.Cleanup)
+		vanishingBuf := bufferedOnlyEnv{ExecutionEnvironment: vanishingLocal}
+		sVanish := newSession(t, withEnv(vanishingBuf))
+		if err := os.Remove(vanishingDir); err != nil {
+			t.Fatal(err)
+		}
+		launchRes := sVanish.reg.ExecuteCall(context.Background(), vanishingBuf, llm.ToolCallData{
+			ID:        "shell_buf_launch_fail",
+			Name:      "shell",
+			Arguments: json.RawMessage(`{"command":"echo hi | cat"}`),
+		})
+		if !launchRes.IsError {
+			t.Fatalf("moved-cwd buffered shell IsError = false, want true (output=%q)", launchRes.Output)
+		}
+		launchSV, ok := launchRes.StructuredValue.(map[string]any)
+		if !ok {
+			t.Fatalf("moved-cwd buffered shell StructuredValue = %T, want map[string]any (output=%q)", launchRes.StructuredValue, launchRes.Output)
+		}
+		if launchSV["status"] != string(jobstore.StatusFailed) {
+			t.Fatalf("moved-cwd buffered shell status = %#v, want %q (exit_code=%#v output=%q)", launchSV["status"], jobstore.StatusFailed, launchSV["exit_code"], launchRes.Output)
+		}
+
+		// CommandStartError represents a shell-equivalent 126/127 exit, not a runner failure.
+		refusalEnv := &clippedExecStubEnv{
+			ExecutionEnvironment: localEnv,
+			res:                  execenv.ExecResult{ExitCode: 126},
+			err:                  &execenv.CommandStartError{Status: 126, Err: os.ErrPermission},
+		}
+		sRefusal := newSession(t, withEnv(refusalEnv))
+		refusalRes := sRefusal.reg.ExecuteCall(context.Background(), refusalEnv, llm.ToolCallData{
+			ID:        "shell_buf_start_refusal",
+			Name:      "shell",
+			Arguments: json.RawMessage(`{"command":"echo refused"}`),
+		})
+		refusalSV := refusalRes.StructuredValue.(map[string]any)
+		if refusalSV["status"] != string(jobstore.StatusCommandExitedNonzero) {
+			t.Fatalf("CommandStartError buffered shell status = %#v, want %q", refusalSV["status"], jobstore.StatusCommandExitedNonzero)
+		}
 	})
 }
 

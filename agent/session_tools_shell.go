@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"maps"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -1078,8 +1079,12 @@ func runBufferedShell(ctx context.Context, env execenv.ExecutionEnvironment, dep
 		stopStatus = jobstore.StatusCancelled
 	}
 	var waitErr error
-	if err != nil && !errors.Is(err, execenv.ErrOutputTruncated) && res.ExitCode == 0 {
-		waitErr = err
+	if err != nil && !errors.Is(err, execenv.ErrOutputTruncated) {
+		_, isExitErr := errors.AsType[*exec.ExitError](err)
+		_, isStartRefusal := errors.AsType[*execenv.CommandStartError](err)
+		if !isExitErr && !isStartRefusal {
+			waitErr = err
+		}
 	}
 	status, _ := shellTerminalDecisionWithSignal(stopStatus, "", res.ExitCode, "", res.TimedOut, waitErr)
 
