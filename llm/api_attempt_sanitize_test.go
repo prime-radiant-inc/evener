@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -744,5 +745,16 @@ func TestCredentialValueVariantsEmpty(t *testing.T) {
 		if v == "" {
 			t.Fatal("empty variant should not be included")
 		}
+	}
+}
+
+// The longest variant sorts first, then lexicographic order, so a shorter
+// variant never precedes a longer one whose bytes it could hide inside.
+func TestCredentialValueVariantsLongestFirst(t *testing.T) {
+	t.Parallel()
+	got := credentialValueVariants([]string{"a/b c"})
+	want := []string{"a%2Fb%20c", "a%2Fb+c", "a/b c"}
+	if !slices.Equal(got, want) {
+		t.Fatalf("variants = %q, want %q", got, want)
 	}
 }

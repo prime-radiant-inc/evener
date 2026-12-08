@@ -1,11 +1,12 @@
 package anthropic
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
-	"sort"
+	"slices"
 
 	"primeradiant.com/evener/llm"
 	"primeradiant.com/evener/llm/providers/internal/protocolhttp"
@@ -103,7 +104,7 @@ func (p *Protocol) ListModels(ctx context.Context, res registry.Resolved) ([]reg
 		}
 		afterID = page.LastID
 	}
-	sort.Slice(rows, func(i, j int) bool { return rows[i].ID < rows[j].ID })
+	slices.SortFunc(rows, func(a, b registry.Model) int { return cmp.Compare(a.ID, b.ID) })
 	return rows, nil
 }
 

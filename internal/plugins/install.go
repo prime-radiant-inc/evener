@@ -1,12 +1,12 @@
 package plugins
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
-	"sort"
 	"strings"
 	"time"
 )
@@ -493,11 +493,11 @@ func (m *Manager) List(ctx context.Context) ([]ListItem, error) {
 			UpdateAvailable: m.updateAvailable(key, e.GitCommitSha),
 		})
 	}
-	sort.Slice(out, func(i, j int) bool {
-		if out[i].Plugin != out[j].Plugin {
-			return out[i].Plugin < out[j].Plugin
+	slices.SortFunc(out, func(a, b ListItem) int {
+		if c := cmp.Compare(a.Plugin, b.Plugin); c != 0 {
+			return c
 		}
-		return out[i].Marketplace < out[j].Marketplace
+		return cmp.Compare(a.Marketplace, b.Marketplace)
 	})
 	return out, nil
 }

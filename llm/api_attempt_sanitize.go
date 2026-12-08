@@ -1,11 +1,12 @@
 package llm
 
 import (
+	"cmp"
 	"encoding/json"
 	"net/http"
 	"net/textproto"
 	"net/url"
-	"sort"
+	"slices"
 	"strings"
 
 	apilog "primeradiant.com/evener/llm/apilog"
@@ -397,11 +398,11 @@ func credentialValueVariants(values []string) []string {
 			variants = append(variants, variant)
 		}
 	}
-	sort.Slice(variants, func(i, j int) bool {
-		if len(variants[i]) == len(variants[j]) {
-			return variants[i] < variants[j]
+	slices.SortFunc(variants, func(a, b string) int {
+		if c := cmp.Compare(len(b), len(a)); c != 0 {
+			return c
 		}
-		return len(variants[i]) > len(variants[j])
+		return cmp.Compare(a, b)
 	})
 	return variants
 }

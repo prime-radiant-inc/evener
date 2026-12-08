@@ -1,13 +1,13 @@
 package transcriptindex
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
 	"slices"
-	"sort"
 	"strings"
 
 	"primeradiant.com/evener/agent/events"
@@ -419,7 +419,7 @@ func (b *builder) communicateContext(callID string) (strRef, error) {
 	if len(list) == 0 {
 		return strRef{}, nil
 	}
-	sort.Slice(list, func(i, j int) bool { return list[i].Ordinal < list[j].Ordinal })
+	slices.SortFunc(list, func(a, b contextEntry) int { return cmp.Compare(a.Ordinal, b.Ordinal) })
 	return b.x.strings.put(encodeContextEntries(list))
 }
 

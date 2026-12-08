@@ -1,11 +1,12 @@
 package imagerepair
 
 import (
+	"cmp"
 	"context"
 	"encoding/binary"
 	"image/color"
 	"math"
-	"sort"
+	"slices"
 )
 
 // This is deliberately not a general CMM. ICC.1:2022 sections 8.3.3/8.4.3
@@ -68,11 +69,11 @@ func parseICC(ctx context.Context, p []byte) (*iccTransform, bool) {
 		tags[name] = p[off : off+size]
 		ranges = append(ranges, iccTag{int(off), int(off + size)})
 	}
-	sort.Slice(ranges, func(i, j int) bool {
-		if ranges[i].start == ranges[j].start {
-			return ranges[i].end < ranges[j].end
+	slices.SortFunc(ranges, func(a, b iccTag) int {
+		if c := cmp.Compare(a.start, b.start); c != 0 {
+			return c
 		}
-		return ranges[i].start < ranges[j].start
+		return cmp.Compare(a.end, b.end)
 	})
 	for i := 1; i < len(ranges); i++ {
 		a, b := ranges[i-1], ranges[i]
