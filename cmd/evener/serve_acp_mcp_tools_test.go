@@ -669,6 +669,22 @@ func TestServeACPMCPMutatorsRefuseWhenMetaSaveFails(t *testing.T) {
 	hold := f.startHeldTurn(client, entry)
 	defer f.cancelHeldTurn(client, entry, hold.Turn)
 
+	// Seed a URL entry before the tombstone: under the fault every save fails,
+	// so urls_remove needs an existing id to target. The add itself succeeds
+	// because it runs before the fault is installed.
+	seeded, class, code := callNotesTool(t, session, 39, "urls_add", map[string]any{
+		"url": "https://example.com/save-fault-seed",
+	})
+	if class != mcpReplyResult || seeded.IsError {
+		t.Fatalf("seed urls_add outcome = %q with code %d, isError = %t, want a successful result",
+			class, code, seeded.IsError)
+	}
+	seededID := stringField(t, seeded.structured(t, "urls_add"), "id")
+	if seededID == "" {
+		t.Fatalf("seed urls_add returned an empty entry id")
+	}
+	waitSessionURL(t, f.state, entry.SessionID, seededID)
+
 	if err := schema.TombstoneSessionMeta(f.state, entry.SessionID); err != nil {
 		t.Fatalf("tombstone the session meta: %v", err)
 	}
@@ -696,6 +712,7 @@ func TestServeACPMCPMutatorsRefuseWhenMetaSaveFails(t *testing.T) {
 	}{
 		{"notes_agent_set", "notes_agent_set", map[string]any{"note": "Now: the save fails."}},
 		{"urls_add", "urls_add", map[string]any{"url": "https://example.com/save-fault"}},
+		{"urls_remove", "urls_remove", map[string]any{"id": seededID}},
 	}
 	for i, tc := range cases {
 		result, class, code := callNotesTool(t, session, 40+i, tc.tool, tc.arguments)
