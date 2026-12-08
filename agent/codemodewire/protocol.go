@@ -3,6 +3,7 @@ package codemodewire
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -10,6 +11,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+
+	"primeradiant.com/evener/agent/internal/linecap"
 )
 
 const (
@@ -289,7 +292,10 @@ func NewFrameReader(r io.Reader, maxBytes int) *FrameReader {
 // ReadFrame reads and decodes the next non-empty NDJSON frame.
 func (r *FrameReader) ReadFrame() (Frame, error) {
 	for {
-		line, err := r.readBoundedLine()
+		line, _, consumed, err := linecap.ReadLine(context.Background(), r.br, r.maxBytes)
+		if errors.Is(err, linecap.ErrTooLong) || (err == nil && consumed > int64(r.maxBytes)) {
+			return Frame{}, fmt.Errorf("%w: exceeds %d bytes", ErrFrameTooLarge, r.maxBytes)
+		}
 		if err != nil {
 			return Frame{}, err
 		}
@@ -302,46 +308,5 @@ func (r *FrameReader) ReadFrame() (Frame, error) {
 			return Frame{}, fmt.Errorf("decode frame: %w", err)
 		}
 		return f, nil
-	}
-}
-
-func (r *FrameReader) readBoundedLine() ([]byte, error) {
-	var buf []byte
-	for {
-		frag, err := r.br.ReadSlice('\n')
-		if errors.Is(err, bufio.ErrBufferFull) {
-			if len(buf)+len(frag) > r.maxBytes {
-				// Discard remainder of the oversized line without buffering it.
-				r.discardUntilNewline()
-				return nil, fmt.Errorf("%w: exceeds %d bytes", ErrFrameTooLarge, r.maxBytes)
-			}
-			buf = append(buf, frag...)
-			continue
-		}
-		if err != nil {
-			if errors.Is(err, io.EOF) && len(buf)+len(frag) > 0 {
-				if len(buf)+len(frag) > r.maxBytes {
-					return nil, fmt.Errorf("%w: exceeds %d bytes", ErrFrameTooLarge, r.maxBytes)
-				}
-				return append(buf, frag...), nil
-			}
-			return nil, err
-		}
-		if len(buf)+len(frag) > r.maxBytes {
-			return nil, fmt.Errorf("%w: exceeds %d bytes", ErrFrameTooLarge, r.maxBytes)
-		}
-		if len(buf) == 0 {
-			return frag, nil
-		}
-		return append(buf, frag...), nil
-	}
-}
-
-func (r *FrameReader) discardUntilNewline() {
-	for {
-		_, err := r.br.ReadSlice('\n')
-		if !errors.Is(err, bufio.ErrBufferFull) {
-			return
-		}
 	}
 }

@@ -3,6 +3,7 @@ package codemodewire_test
 import (
 	"bytes"
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -62,6 +63,35 @@ func TestFrameReader_EnforcesMaxBytes(t *testing.T) {
 	_, err := fr.ReadFrame()
 	if !errors.Is(err, codemodewire.ErrFrameTooLarge) {
 		t.Fatalf("ReadFrame err = %v, want ErrFrameTooLarge", err)
+	}
+
+	// Exact boundary including trailing newline: payload+newline == maxBytes succeeds,
+	// payload+newline == maxBytes+1 fails with ErrFrameTooLarge.
+	validLine := `{"type":"shutdown","req_id":"r1"}` // 33 bytes
+	exactFR := codemodewire.NewFrameReader(strings.NewReader(validLine+"\n"), len(validLine)+1)
+	got, err := exactFR.ReadFrame()
+	if err != nil || got.Type != codemodewire.FrameShutdown || got.ReqID != "r1" {
+		t.Fatalf("exact boundary ReadFrame = (%+v, %v), want shutdown r1", got, err)
+	}
+
+	tooLongByNewline := codemodewire.NewFrameReader(strings.NewReader(validLine+"\n"), len(validLine))
+	if _, err := tooLongByNewline.ReadFrame(); !errors.Is(err, codemodewire.ErrFrameTooLarge) {
+		t.Fatalf("newline-over-limit err = %v, want ErrFrameTooLarge", err)
+	}
+
+	// Blank-line skipping, unterminated trailing frame, and clean io.EOF.
+	stream := "\n   \r\n" + validLine + "\n\n" + `{"type":"shutdown","req_id":"r2"}`
+	blankFR := codemodewire.NewFrameReader(strings.NewReader(stream), 256)
+	f1, err := blankFR.ReadFrame()
+	if err != nil || f1.ReqID != "r1" {
+		t.Fatalf("frame 1 = (%+v, %v), want r1", f1, err)
+	}
+	f2, err := blankFR.ReadFrame()
+	if err != nil || f2.ReqID != "r2" {
+		t.Fatalf("frame 2 = (%+v, %v), want r2", f2, err)
+	}
+	if _, err := blankFR.ReadFrame(); !errors.Is(err, io.EOF) {
+		t.Fatalf("frame 3 err = %v, want io.EOF", err)
 	}
 }
 
