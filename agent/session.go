@@ -357,6 +357,9 @@ type Session struct {
 	// from restored history on resume alongside notesLastProjected.
 	// Guarded by mu.
 	notesEverProjected bool
+	// pendingToolPreviews holds bounded one-turn previews keyed by ToolCallID
+	// until the next consuming assistant turn settles. Guarded by mu.
+	pendingToolPreviews map[string]string
 
 	// Memory environments are independent of workspace policy and cwd.
 	memoryMu            sync.Mutex

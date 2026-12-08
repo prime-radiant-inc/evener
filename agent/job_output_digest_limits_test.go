@@ -200,7 +200,7 @@ func TestShellToolDigestLineLimitKeepsLongFinalDiagnostic(t *testing.T) {
 	if !strings.Contains(*out.Output, "offset_bytes=") {
 		t.Fatalf("digest lost its offset_bytes hint under the 10-line limit:\n%s", *out.Output)
 	}
-	marker := regexp.MustCompile(`omitted \[(\d+),(\d+)\); read more with read_transcript\(offset_bytes=(\d+)\)`).FindStringSubmatch(*out.Output)
+	marker := regexp.MustCompile(`omitted \[(\d+),(\d+)\);.*read_transcript\([^)]*offset_bytes=(\d+)`).FindStringSubmatch(*out.Output)
 	if marker == nil {
 		t.Fatalf("digest marker lacks its omitted lifetime range:\n%s", *out.Output)
 	}

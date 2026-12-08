@@ -513,6 +513,7 @@ func (s *Session) execTool(ctx context.Context, call llm.ToolCallData, finishRea
 		return skippedToolResult(call, err)
 	}
 	outputRef := s.retainToolArtifact(&res)
+	outputRef = s.stageToolOutputFold(call, &res, outputRef)
 	// Emit output deltas (best-effort). Even for non-streaming tools, this gives consumers a uniform
 	// incremental event pattern that mirrors provider LLM streaming.
 	full := res.FullOutput
@@ -818,9 +819,10 @@ func (s *Session) appendCanceledToolResults(calls []llm.ToolCallData, results []
 		})
 	}
 	persistedParts := projectToolResultsForTranscript(calls, results, parts)
+	liveParts := s.stageLiveToolResultParts(results, parts)
 	s.appendTurnWithTranscriptMessage(
 		schema.TurnToolResults,
-		llm.Message{Role: llm.RoleTool, Content: parts},
+		llm.Message{Role: llm.RoleTool, Content: liveParts},
 		llm.Message{Role: llm.RoleTool, Content: persistedParts},
 	)
 }
@@ -860,7 +862,8 @@ func (s *Session) appendToolResults(ctx context.Context, calls []llm.ToolCallDat
 			return
 		}
 		persistedParts := projectToolResultsForTranscript(calls, results, parts)
-		live := llm.Message{Role: llm.RoleTool, Content: parts}
+		liveParts := s.stageLiveToolResultParts(results, parts)
+		live := llm.Message{Role: llm.RoleTool, Content: liveParts}
 		persisted := llm.Message{Role: llm.RoleTool, Content: persistedParts}
 		if len(commits) != 0 {
 			persistErr = s.appendToolResultsWithDeliveryCommitsDurably(live, persisted, commits, skillState)

@@ -309,6 +309,7 @@ func (s *Session) prepareModelRequestWithError(ctx context.Context, round int, t
 	for id := range s.pendingToolResultDocuments {
 		suppressedDocuments[id] = struct{}{}
 	}
+	unfoldedPreviews := s.snapshotPendingToolPreviewsLocked()
 	afterSnapshot := s.cfg.testOnly.afterModelHistorySnapshot
 	s.mu.Unlock()
 	s.attentionMu.Unlock()
@@ -461,13 +462,14 @@ func (s *Session) prepareModelRequestWithError(ctx context.Context, round int, t
 
 	req = s.buildModelRequest(profile, sys, history, toolDefs, reasoningEffort, toolDefsJSONBytes)
 	req = s.attachFullHistoryInputEstimate(req, historyTurns, len(sys))
+	baseReq := req
 	// The round's route is priced here, once: the tool list the builder emits is
 	// the same list for this request at every admission and estimate below, so
 	// initial admission, the continuation shadow, continuation planning, the
 	// skill rebuild, and final admission all reuse one measurement. It rides the
 	// round's one handoff to the model call.
 	route := s.priceRoundRoute(profile, req)
-	s.setRoundFallbackSource(sys, untrimmedHistory, presentedTurns, scope, route)
+	s.setRoundFallbackSourceWithPreviews(sys, untrimmedHistory, presentedTurns, scope, route, unfoldedPreviews)
 	var budget llm.TokenBudget
 	if req, budget, err = route.admit(req); err != nil {
 		return profile, sys, history, req, nil, reasoningEffort, err
@@ -580,8 +582,9 @@ func (s *Session) prepareModelRequestWithError(ctx context.Context, round int, t
 		}
 		presentedTurns = append(slices.Clip(presentedTurns), appended...)
 		req = s.buildModelRequest(profile, sys, history, toolDefs, reasoningEffort, toolDefsJSONBytes)
-		s.setRoundFallbackSource(sys, untrimmedHistory, presentedTurns, scope, route)
+		s.setRoundFallbackSourceWithPreviews(sys, untrimmedHistory, presentedTurns, scope, route, unfoldedPreviews)
 		req = s.attachFullHistoryInputEstimate(req, historyTurns, len(sys))
+		baseReq = req
 		budgetedReq, budgeted, budgetErr := route.admit(req)
 		if budgetErr != nil {
 			return true, budgetErr
@@ -632,6 +635,10 @@ func (s *Session) prepareModelRequestWithError(ctx context.Context, round int, t
 		if _, err := rebuildForAppendedSkillTurns(); err != nil {
 			return profile, sys, history, req, fullHistory, reasoningEffort, err
 		}
+	}
+	if ovReq, ovBudget, ok := s.tryOverlayPendingToolPreviews(profile, route, baseReq, presentedTurns, unfoldedPreviews); ok {
+		req, fullHistory, deltaTurns, budget = ovReq, nil, nil, ovBudget
+		s.warnOutputReduction(profile, budget)
 	}
 	// Stage the mid-turn attention this round's request presents. The guard
 	// inside is the single gate, whichever path built the history; staging
@@ -1557,11 +1564,12 @@ func isProviderTerminalError(err error) bool {
 // rather than two: route is the resolved row admission decides against with the
 // byte count of the tool list it emits, measured once during preparation.
 type roundFallbackSource struct {
-	system  string
-	history []llm.Message
-	turns   []schema.Turn
-	scope   replayScope
-	route   roundRoute
+	system   string
+	history  []llm.Message
+	turns    []schema.Turn
+	scope    replayScope
+	route    roundRoute
+	previews map[string]string
 }
 
 // setRoundFallbackSource records the source the fallback chain lays its own
@@ -1569,8 +1577,12 @@ type roundFallbackSource struct {
 // the primary's projections replace the slice they return rather than the
 // messages it holds, so this remains the unprojected input either way.
 func (s *Session) setRoundFallbackSource(system string, history []llm.Message, turns []schema.Turn, scope replayScope, route roundRoute) {
+	s.setRoundFallbackSourceWithPreviews(system, history, turns, scope, route, nil)
+}
+
+func (s *Session) setRoundFallbackSourceWithPreviews(system string, history []llm.Message, turns []schema.Turn, scope replayScope, route roundRoute, previews map[string]string) {
 	s.mu.Lock()
-	s.roundFallbackSource = roundFallbackSource{system: system, history: history, turns: turns, scope: scope, route: route}
+	s.roundFallbackSource = roundFallbackSource{system: system, history: history, turns: turns, scope: scope, route: route, previews: previews}
 	s.roundFallbackSourceSet = true
 	s.mu.Unlock()
 }
@@ -1880,7 +1892,7 @@ func (s *Session) recordResponseUsage(resp llm.Response, req llm.Request, answer
 	tokens, record := effectiveRecordedInputTokens(
 		resp.Usage,
 		req.FullHistoryInputTokensEstimate,
-		responseHasServerWebSearch(resp.Message.Content),
+		responseHasServerWebSearch(resp.Message.Content) || req.UncachedTailMessages > 0,
 	)
 	if record {
 		// The check and the recording are one critical section: a publication
@@ -2035,6 +2047,9 @@ func (s *Session) emitAssistantResponse(ctx context.Context, resp llm.Response, 
 		s.emit(textEndData)
 		s.mu.Lock()
 		s.modelResponses++
+		if !skipHistory && resp.Finish.Reason != llm.FinishReasonPauseTurn && (len(resp.ToolCalls()) > 0 || acceptedReply || quietYield) {
+			s.clearPendingToolPreviewsLocked()
+		}
 		s.mu.Unlock()
 	}); err != nil {
 		return err
@@ -2396,6 +2411,7 @@ func (s *Session) callModelWithFallback(ctx context.Context, profile *provider.P
 			}
 			// Re-lay it out: the primary's expansion dropped this row's reasoning. A
 			// test that seeds no turns keeps the round's history.
+			fbBaseReq := req
 			if len(fallbackSource.turns) > 0 {
 				scope := fallbackSource.scope
 				scope.Instance, scope.Model, scope.WireID, scope.Protocol = fbProfile.ID(), fbProfile.Model(), fbProfile.Resolved().WireID, fbProfile.Protocol()
@@ -2403,14 +2419,18 @@ func (s *Session) callModelWithFallback(ctx context.Context, profile *provider.P
 				fallbackTurns := expandHistory(fallbackSource.turns, scope)
 				fallbackHistory = s.requestMessages(fallbackSource.system,
 					s.projectUserImagesForTarget(fbProfile, fallbackTurns, fallbackSource.turns, scope))
+				fbBaseReq.UncachedTailMessages = 0
 			}
-			fbReq, fallbackRoute, ok := s.responsesContinuationFallbackRequest(fbProfile, req, fallbackHistory, origEffort)
+			fbReq, fallbackRoute, ok := s.responsesContinuationFallbackRequest(fbProfile, fbBaseReq, fallbackHistory, origEffort)
 			if !ok {
 				break
 			}
 			var budget llm.TokenBudget
 			fbReq, budget, budgetErr := fallbackRoute.admit(fbReq)
 			if budgetErr == nil {
+				if ovReq, ovBudget, ovOK := s.tryOverlayPendingToolPreviews(fbProfile, fallbackRoute, fbReq, fallbackSource.turns, fallbackSource.previews); ovOK {
+					fbReq, budget = ovReq, ovBudget
+				}
 				s.warnOutputReduction(fbProfile, budget)
 			}
 			// Group-transition reset (spec: "Group-transition reset"): OnReset
@@ -2454,7 +2474,11 @@ func (s *Session) callModelWithFallback(ctx context.Context, profile *provider.P
 						}
 						s.mu.Unlock()
 						if len(appended) > 0 {
-							fbReq.Messages = append(fbReq.Messages, expandHistory(appended, replayScope{})...)
+							extra := expandHistory(appended, replayScope{})
+							fbReq.Messages = append(fbReq.Messages, extra...)
+							if fbReq.UncachedTailMessages > 0 {
+								fbReq.UncachedTailMessages += len(extra)
+							}
 						}
 						var retryRecord groupRecord
 						modelResp, err = s.callModel(callCtx, policy, fallbackRoute, fbReq, &retryRecord)

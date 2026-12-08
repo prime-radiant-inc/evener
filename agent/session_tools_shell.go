@@ -728,7 +728,11 @@ func marshalCompleteOrHandleResult(res shellResult, maxChars, maxLines int, turn
 	if maxChars > 0 {
 		charBudget = max(maxChars-(len([]rune(footer))+1), 1)
 	}
-	digest := shellInlineDigestWithin(res.Output, res.TotalBytes, res.DroppedBytes, maxLines, charBudget)
+	ref := ""
+	if jobID != "" {
+		ref = shellTranscriptRef(jobID)
+	}
+	digest := shellInlineDigestWithinWithRef(res.Output, res.TotalBytes, res.DroppedBytes, maxLines, charBudget, ref)
 	peekTruncated := true
 	out.Output = &digest
 	out.Truncated = &peekTruncated
@@ -738,10 +742,19 @@ func marshalCompleteOrHandleResult(res shellResult, maxChars, maxLines int, turn
 		// the registry keeps exit status, job reference, and offset_bytes together.
 		rendered = strings.TrimSuffix(digest, "\n") + " " + footer
 	}
+	isErr := res.Status == string(jobstore.StatusFailed)
+	var uncachedTurnOutput string
+	// Every disp.Keep completion (byte, char, or line bound) replaces rendered
+	// with a compact digest, so every retained foreground completion receives a
+	// bounded one-turn preview before folding to that digest on the next turn.
+	if !isErr && ref != "" && len(res.Output) > 0 && maxLines != 1 {
+		uncachedTurnOutput = formatOneTurnPreview(res.Output, res.TotalBytes, res.DroppedBytes, ref, footer)
+	}
 	return tool.StateResult{
-		Output:  rendered,
-		State:   out,
-		IsError: res.Status == string(jobstore.StatusFailed),
+		Output:             rendered,
+		UncachedTurnOutput: uncachedTurnOutput,
+		State:              out,
+		IsError:            isErr,
 	}, nil
 }
 
