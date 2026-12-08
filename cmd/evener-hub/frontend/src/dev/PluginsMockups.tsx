@@ -16,6 +16,7 @@
 import type { PluginEntry } from "@evener/appwire-client";
 import type { PluginComponentsEntry } from "@evener/appwire-client/state/extensions";
 import { type ReactElement, type ReactNode, useId, useState } from "react";
+import { PluginDetail, pluginMetadataRows } from "../panes/plugins/PluginDetail";
 import {
   CatalogPluginRow as SharedCatalogPluginRow,
   InstalledPluginRow as SharedInstalledPluginRow,
@@ -516,33 +517,36 @@ function ContentsRow({ label, names }: { label: string; names: string[] }) {
 function DetailBody({ plugin, mode, diagnostics }: { plugin: MockPlugin; mode: SheetMode; diagnostics?: ReactNode }) {
   const chips = mode !== "catalog" || plugin.installed ? statusChips(plugin) : [];
   const present = CONTENT_KINDS.filter(([key]) => plugin.contents[key].length > 0);
-  const metaRows: PropertyListRow[] = [];
-  if (mode !== "catalog") metaRows.push({ label: "Version", value: `v${plugin.version || "unknown"}`, mono: true });
-  metaRows.push({ label: "Marketplace", value: plugin.marketplace });
-  metaRows.push({ label: "Source", value: plugin.source, mono: true });
-  if (mode === "catalog" && plugin.author !== undefined) metaRows.push({ label: "Author", value: plugin.author });
+  const metaRows = pluginMetadataRows({
+    ...(mode !== "catalog" ? { version: `v${plugin.version || "unknown"}` } : {}),
+    marketplace: plugin.marketplace,
+    source: plugin.source,
+    ...(mode === "catalog" && plugin.author !== undefined ? { author: plugin.author } : {}),
+  });
   return (
-    <>
-      {chips.length > 0 && <div className={mpStyles.chipRow}>{chips}</div>}
-      <p className={mpStyles.sheetDesc}>{plugin.description}</p>
-      {mode !== "catalog" && (
-        <div className={styles.contents}>
-          <Eyebrow as="h3">Contents</Eyebrow>
-          {present.length === 0 ? (
-            <p className={styles.noContents}>Manifest only - no skills, agents, commands, hooks, or MCP servers.</p>
-          ) : (
-            <div className={styles.contentsList}>
-              {present.map(([key, label]) => (
-                <ContentsRow key={key} label={label} names={plugin.contents[key]} />
-              ))}
-            </div>
-          )}
-          {diagnostics}
-        </div>
-      )}
-      <div className={mpStyles.metaList}>
-        <PropertyList rows={metaRows} />
-      </div>
+    <PluginDetail
+      mode={mode}
+      description={plugin.description}
+      chips={chips.length > 0 ? chips : undefined}
+      contents={
+        mode !== "catalog" ? (
+          <div className={styles.contents}>
+            <Eyebrow as="h3">Contents</Eyebrow>
+            {present.length === 0 ? (
+              <p className={styles.noContents}>Manifest only - no skills, agents, commands, hooks, or MCP servers.</p>
+            ) : (
+              <div className={styles.contentsList}>
+                {present.map(([key, label]) => (
+                  <ContentsRow key={key} label={label} names={plugin.contents[key]} />
+                ))}
+              </div>
+            )}
+            {diagnostics}
+          </div>
+        ) : undefined
+      }
+      metadata={metaRows}
+    >
       {mode === "installed" && (
         <div className={mpStyles.switchRows}>
           <Switch
@@ -554,7 +558,7 @@ function DetailBody({ plugin, mode, diagnostics }: { plugin: MockPlugin; mode: S
           <Switch checked={plugin.autoUpgrade} onChange={() => {}} label="Auto-upgrade" />
         </div>
       )}
-    </>
+    </PluginDetail>
   );
 }
 
@@ -691,9 +695,9 @@ function TodayBrowseNode() {
           <li key={p.name}>
             <Card variant="outlined">
               <div className={mpStyles.row}>
-                <div className={mpStyles.rowMain}>
-                  <div className={mpStyles.rowText}>{p.name}</div>
-                  <div className={mpStyles.rowMeta}>{p.description}</div>
+                <div className={styles.rowMain}>
+                  <div className={styles.rowText}>{p.name}</div>
+                  <div className={styles.rowMeta}>{p.description}</div>
                 </div>
                 <div className={mpStyles.rowActions}>
                   {p.installed ? (
@@ -771,8 +775,8 @@ function TodaySection() {
         </div>
         <div className={styles.column}>
           <Eyebrow as="h3">Browse (settings)</Eyebrow>
-          <ul aria-label="Marketplace browse tree today" className={mpStyles.tree}>
-            <li className={mpStyles.treeNode}>
+          <ul aria-label="Marketplace browse tree today" className={styles.tree}>
+            <li className={styles.treeNode}>
               <TodayBrowseNode />
             </li>
           </ul>
@@ -800,7 +804,7 @@ const SEGMENT_OPTIONS: SegmentedControlOption[] = [
 function BrowseTreeNode({ marketplace, plugins }: { marketplace: string; plugins: MockPlugin[] }) {
   const [open, setOpen] = useState(true);
   return (
-    <li className={mpStyles.treeNode}>
+    <li className={styles.treeNode}>
       <Disclosure open={open} onOpenChange={setOpen} summary={marketplace}>
         <ul aria-label={`${marketplace} plugins`} className={mpStyles.treeChildren}>
           {plugins.map((p) => (
@@ -863,7 +867,7 @@ function SettingsDemo() {
           <div className={mpStyles.filterRow}>
             <Input aria-label="Filter plugins" value="" onChange={() => {}} placeholder="Filter plugins…" />
           </div>
-          <ul aria-label="Marketplace browse tree" className={mpStyles.tree}>
+          <ul aria-label="Marketplace browse tree" className={styles.tree}>
             {BROWSE_TREES.map((node) => (
               <BrowseTreeNode key={node.marketplace} marketplace={node.marketplace} plugins={node.plugins} />
             ))}
@@ -1214,7 +1218,7 @@ function MarketplaceTodayList() {
           aria-expanded
           onSelect={() => {}}
         />
-        <div className={mpStyles.marketplaceBody}>
+        <div className={styles.marketplaceBody}>
           <MarketplaceCatalogList />
           <div className={mpStyles.metaList}>
             <PropertyList rows={marketplaceMetaRows()} />
