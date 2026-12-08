@@ -1,7 +1,6 @@
 package agent
 
 import (
-	"fmt"
 	"maps"
 	"slices"
 	"strings"
@@ -403,11 +402,7 @@ func foldTranscriptGrepResults(
 			if !ok || len(raw) <= oneTurnGrepFoldMinBytes {
 				continue
 			}
-			footer := fmt.Sprintf("Read with: read_transcript(transcript_ref=\"current\", expand_turn=%d)", pubSeq)
-			if strings.Contains(raw, "\nFull output: artifact:") {
-				footer = fmt.Sprintf("Saved turn: read_transcript(transcript_ref=\"current\", expand_turn=%d)", pubSeq)
-			}
-			digest := shellInlineDigestWithinWithRef(raw, int64(len(raw)), 0, 0, shellToolResultDefaultMaxChars, "") + "\n" + footer
+			digest := shellInlineDigestForTranscriptTurn(raw, pubSeq, shellToolResultDefaultMaxChars)
 			if out == nil {
 				out = slices.Clone(turns)
 			}

@@ -54,6 +54,24 @@ func assembleOutputDigestWithRef(head, tail []byte, total, dropped int64, transc
 	return b.String()
 }
 
+// assembleTranscriptTurnDigest renders a head+tail digest backed by a saved
+// session transcript turn, using read_transcript(transcript_ref="current",
+// expand_turn=N) as the sole recovery instruction without raw byte offsets.
+func assembleTranscriptTurnDigest(head, tail []byte, total int64, expandTurn int) string {
+	total = max(total, 0)
+	omitStart := min(int64(len(head)), total)
+	omitEnd := max(total-int64(len(tail)), omitStart)
+	var b strings.Builder
+	b.Write(head)
+	if len(head) > 0 && head[len(head)-1] != '\n' {
+		b.WriteByte('\n')
+	}
+	fmt.Fprintf(&b, "…[%s elided; call read_transcript(transcript_ref=\"current\", expand_turn=%d)]…\n",
+		humanBytes(omitEnd-omitStart), expandTurn)
+	b.Write(tail)
+	return b.String()
+}
+
 // humanBytes formats a byte count as a short human-readable string. Counts past
 // the largest named unit (TB) stay in TB rather than overflowing the unit table,
 // so an extreme int64 renders honestly instead of panicking.
@@ -101,6 +119,26 @@ func shellInlineDigestWithin(full string, total, dropped int64, lineBudget, char
 }
 
 func shellInlineDigestWithinWithRef(full string, total, dropped int64, lineBudget, charBudget int, transcriptRef string) string {
+	headBudget, tailBudget := shellDigestHalfBytes, shellDigestHalfBytes
+	if transcriptRef != "" {
+		headBudget = max(shellDigestHalfBytes-(len(transcriptRef)+32), 192)
+	}
+	return shellInlineDigestCustom(full, headBudget, tailBudget, lineBudget, charBudget, func(head, tail []byte) string {
+		return assembleOutputDigestWithRef(head, tail, total, dropped, transcriptRef)
+	})
+}
+
+func shellInlineDigestForTranscriptTurn(full string, expandTurn, charBudget int) string {
+	if idx := strings.LastIndex(full, "\nFull output: artifact:"); idx >= 0 {
+		full = full[:idx]
+	}
+	headBudget := max(shellDigestHalfBytes-48, 192)
+	return shellInlineDigestCustom(full, headBudget, shellDigestHalfBytes, 0, charBudget, func(head, tail []byte) string {
+		return assembleTranscriptTurnDigest(head, tail, int64(len(full)), expandTurn)
+	})
+}
+
+func shellInlineDigestCustom(full string, headBudget, tailBudget, lineBudget, charBudget int, assemble func(head, tail []byte) string) string {
 	headLines, tailLines := shellDigestLines, shellDigestLines
 	if lineBudget > 0 {
 		// The digest path always renders a job footer line. Keep at least one
@@ -115,13 +153,9 @@ func shellInlineDigestWithinWithRef(full string, total, dropped int64, lineBudge
 			headLines, tailLines = min(avail/2, shellDigestLines), min(avail-avail/2, shellDigestLines)
 		}
 	}
-	headBudget, tailBudget := shellDigestHalfBytes, shellDigestHalfBytes
-	if transcriptRef != "" {
-		headBudget = max(shellDigestHalfBytes-(len(transcriptRef)+32), 192)
-	}
 	head, headCount, tail, tailCount := shellInlineDigestSlices(full, headBudget, tailBudget, headLines, tailLines)
 	for {
-		digest := assembleOutputDigestWithRef(head, tail, total, dropped, transcriptRef)
+		digest := assemble(head, tail)
 		if charBudget <= 0 || len([]rune(digest)) <= charBudget {
 			return digest
 		}

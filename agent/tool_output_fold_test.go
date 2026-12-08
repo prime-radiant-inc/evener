@@ -19,9 +19,10 @@ import (
 )
 
 var (
-	jobRefTokenRe      = regexp.MustCompile(`job:job_[A-Za-z0-9_]+`)
-	offsetBytesTokenRe = regexp.MustCompile(`offset_bytes=(\d+)`)
-	expandTurnTokenRe  = regexp.MustCompile(`expand_turn=(\d+)`)
+	jobRefTokenRe        = regexp.MustCompile(`job:job_[A-Za-z0-9_]+`)
+	offsetBytesTokenRe   = regexp.MustCompile(`offset_bytes=(\d+)`)
+	expandTurnTokenRe    = regexp.MustCompile(`expand_turn=(\d+)`)
+	readTranscriptCallRe = regexp.MustCompile(`read_transcript\([^)]*\)`)
 )
 
 func TestToolOutputFold_ShellDeliversOneTurnPreviewThenFoldsWithRecoverableJobRef(t *testing.T) {
@@ -991,7 +992,11 @@ func TestToolOutputFold_ForkContextAndResumeFoldConsumedGrepWithWorkingTranscrip
 		if len(resumedGrep) >= 3500 {
 			t.Fatalf("resumed grep len = %d, want compact digest < 3500", len(resumedGrep))
 		}
-		m := expandTurnTokenRe.FindStringSubmatch(resumedGrep)
+		calls := readTranscriptCallRe.FindAllString(resumedGrep, -1)
+		if len(calls) != 1 || strings.Contains(resumedGrep, "offset_bytes=") || strings.Contains(resumedGrep, "<ref>") {
+			t.Fatalf("resumed grep digest should advertise sole current+expand_turn recovery call, got calls=%v:\n%s", calls, resumedGrep)
+		}
+		m := expandTurnTokenRe.FindStringSubmatch(calls[0])
 		if len(m) != 2 {
 			t.Fatalf("resumed grep digest missing expand_turn recovery ref:\n%s", resumedGrep)
 		}
@@ -1040,7 +1045,11 @@ func TestToolOutputFold_ForkContextAndResumeFoldConsumedGrepWithWorkingTranscrip
 		if len(inheritedGrep) >= 3500 {
 			t.Fatalf("fork_context inherited grep len = %d, want compact digest < 3500", len(inheritedGrep))
 		}
-		if expandTurnTokenRe.FindString(inheritedGrep) == "" {
+		childCalls := readTranscriptCallRe.FindAllString(inheritedGrep, -1)
+		if len(childCalls) != 1 || strings.Contains(inheritedGrep, "offset_bytes=") || strings.Contains(inheritedGrep, "<ref>") {
+			t.Fatalf("fork_context grep digest should advertise sole current+expand_turn recovery call, got calls=%v:\n%s", childCalls, inheritedGrep)
+		}
+		if expandTurnTokenRe.FindString(childCalls[0]) == "" {
 			t.Fatalf("fork_context grep digest missing expand_turn recovery ref:\n%s", inheritedGrep)
 		}
 		recoveredInChild := toolResultTextForCall(capRes.secondReq, "child_read_tx")
