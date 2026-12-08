@@ -61,6 +61,16 @@ func (a *hubScheduleAdapter) ReadTarget(ctx context.Context, ref string) (schedu
 	return target, err
 }
 
+func isUnconfirmedPollRead(resp appwire.ThreadReadResponse) bool {
+	if resp.Thread.Status.Type == appwire.ThreadStatusRestartRequired {
+		return true
+	}
+	if resp.ServingFacts != nil && (resp.ServingFacts.FallbackReason != "" || resp.ServingFacts.ServingFactsUnavailableReason != "") {
+		return true
+	}
+	return false
+}
+
 func isColdThreadRead(resp appwire.ThreadReadResponse) bool {
 	return resp.BootGeneration == appwire.DaemonlessBootGeneration ||
 		resp.Thread.Status.Type == appwire.ThreadStatusClosed ||
@@ -362,10 +372,14 @@ func (a *hubScheduleAdapter) PollTurn(ctx context.Context, ref, sessionID, turnI
 	var liveResp appwire.ThreadReadResponse
 	var liveErr error
 	useOutline := true
+	pollCtx := ctx
 	if srcErr != nil {
 		liveErr = srcErr
 	} else {
-		liveResp, liveErr = source.ReadThread(ctx, appwire.ThreadReadParams{
+		if source.ID() != appwire.LocalSourceID {
+			pollCtx = appwire.WithHistoryServingFacts(ctx)
+		}
+		liveResp, liveErr = source.ReadThread(pollCtx, appwire.ThreadReadParams{
 			Ref:          ref,
 			IncludeTurns: true,
 			ItemsView:    appwire.ItemsViewOutline,
@@ -374,7 +388,7 @@ func (a *hubScheduleAdapter) PollTurn(ctx context.Context, ref, sessionID, turnI
 		})
 		if appwire.IsOutlineUnsupported(liveErr) {
 			useOutline = false
-			liveResp, liveErr = source.ReadThread(ctx, appwire.ThreadReadParams{
+			liveResp, liveErr = source.ReadThread(pollCtx, appwire.ThreadReadParams{
 				Ref:          ref,
 				IncludeTurns: true,
 				Subscribe:    false,
@@ -409,12 +423,16 @@ func (a *hubScheduleAdapter) PollTurn(ctx context.Context, ref, sessionID, turnI
 		daemonDead := liveResp.BootGeneration == appwire.DaemonlessBootGeneration ||
 			liveResp.Thread.Status.Type == appwire.ThreadStatusClosed ||
 			liveResp.Thread.Status.Type == appwire.ThreadStatusNotLoaded
+		unconfirmed := isUnconfirmedPollRead(liveResp)
 		if status, errMsg, found := findTurnStatus(liveResp.Thread.Turns, turnID); found {
-			return schedule.RunStatus{
-				Status:     status,
-				Error:      errMsg,
-				DaemonDead: daemonDead,
-			}, nil
+			if !unconfirmed || isTerminalRunStatus(status) {
+				return schedule.RunStatus{
+					Status:     status,
+					Error:      errMsg,
+					DaemonDead: daemonDead,
+				}, nil
+			}
+			return schedule.RunStatus{}, appwire.RetryableSessionUnavailable("remote thread liveness unconfirmed")
 		}
 		if !daemonDead && turnID != "" && (liveResp.Thread.Evener.ActiveTurnID == turnID || hasPendingTurnMutation(liveResp.Thread.Evener.PendingMutations, turnID)) {
 			return schedule.RunStatus{Status: schedule.StatusRunning, DaemonDead: false}, nil
@@ -429,26 +447,31 @@ func (a *hubScheduleAdapter) PollTurn(ctx context.Context, ref, sessionID, turnI
 					listParams.ItemsView = appwire.ItemsViewOutline
 					listParams.ItemLimit = appwire.OutlineTranscriptItemPageLimit
 				}
-				listed, listErr := source.ListTurns(ctx, listParams)
+				listed, listErr := source.ListTurns(pollCtx, listParams)
 				if useOutline && appwire.IsOutlineUnsupported(listErr) {
 					useOutline = false
 					listParams.ItemsView = ""
 					listParams.ItemLimit = 0
-					listed, listErr = source.ListTurns(ctx, listParams)
+					listed, listErr = source.ListTurns(pollCtx, listParams)
 				}
 				if listErr != nil {
 					if rs, found, _, savedErr := a.pollSavedTurn(ctx, ref, cmp.Or(sessionID, liveSessionID), turnID); savedErr == nil && found {
-						rs.DaemonDead = daemonDead
-						return rs, nil
+						if !unconfirmed || isTerminalRunStatus(rs.Status) {
+							rs.DaemonDead = daemonDead
+							return rs, nil
+						}
 					}
 					return schedule.RunStatus{}, listErr
 				}
 				if status, errMsg, found := findTurnStatus(listed.Data, turnID); found {
-					return schedule.RunStatus{
-						Status:     status,
-						Error:      errMsg,
-						DaemonDead: daemonDead,
-					}, nil
+					if !unconfirmed || isTerminalRunStatus(status) {
+						return schedule.RunStatus{
+							Status:     status,
+							Error:      errMsg,
+							DaemonDead: daemonDead,
+						}, nil
+					}
+					return schedule.RunStatus{}, appwire.RetryableSessionUnavailable("remote thread liveness unconfirmed")
 				}
 				if listed.NextCursor == "" || listed.NextCursor == cursor {
 					break
@@ -461,8 +484,14 @@ func (a *hubScheduleAdapter) PollTurn(ctx context.Context, ref, sessionID, turnI
 			return schedule.RunStatus{}, savedErr
 		}
 		if found {
-			rs.DaemonDead = daemonDead
-			return rs, nil
+			if !unconfirmed || isTerminalRunStatus(rs.Status) {
+				rs.DaemonDead = daemonDead
+				return rs, nil
+			}
+			return schedule.RunStatus{}, appwire.RetryableSessionUnavailable("remote thread liveness unconfirmed")
+		}
+		if unconfirmed {
+			return schedule.RunStatus{}, appwire.RetryableSessionUnavailable("remote thread liveness unconfirmed")
 		}
 		if daemonDead {
 			return schedule.RunStatus{DaemonDead: true}, nil

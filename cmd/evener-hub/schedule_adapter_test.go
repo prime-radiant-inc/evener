@@ -4114,3 +4114,135 @@ func TestScheduleAdapter_StartTurnReverifiesLocalLiveBusyBeforeSendingInput(t *t
 		}
 	})
 }
+
+func TestScheduleAdapter_RemotePollTurnDefersOnUnconfirmedServingFacts(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+	defer cancel()
+
+	var mu sync.Mutex
+	var reply appwire.ThreadHistoryReadResponse
+	var olderPeer bool
+
+	remoteSrv := appserver.NewServer(appserver.ServerConfig{ServerName: "remote-par4-w1", Version: "test", SourceID: "local"})
+	t.Cleanup(func() { _ = remoteSrv.Shutdown(context.Background()) })
+	appserver.HandleTyped(remoteSrv.Router(), appwire.MethodThreadHistoryRead, func(_ context.Context, _ appwire.ThreadReadParams) (appwire.ThreadHistoryReadResponse, error) {
+		mu.Lock()
+		defer mu.Unlock()
+		if olderPeer {
+			return appwire.ThreadHistoryReadResponse{}, appwire.MethodNotFound(appwire.MethodThreadHistoryRead)
+		}
+		return reply, nil
+	})
+	appserver.HandleTyped(remoteSrv.Router(), appwire.MethodThreadRead, func(_ context.Context, _ appwire.ThreadReadParams) (appwire.ThreadReadResponse, error) {
+		mu.Lock()
+		defer mu.Unlock()
+		return reply.ThreadReadResponse, nil
+	})
+	remoteHTTP := httptest.NewServer(http.HandlerFunc(remoteSrv.ServeWebSocket))
+	t.Cleanup(func() {
+		remoteHTTP.CloseClientConnections()
+		remoteHTTP.Close()
+	})
+	remoteClient := dialHubRPC(t, remoteHTTP)
+	t.Cleanup(func() { _ = remoteClient.Close() })
+	mustInitializeHubClient(t, remoteClient)
+
+	f := newScheduleAdapterFixture(t, nil)
+	remoteSrc := appsource.NewRemoteHubSource("peer-w1", nil, func(context.Context, string) (*appwire.Client, error) {
+		return remoteClient, nil
+	})
+	remoteSrc.SetHostOnline(func() bool { return true })
+	f.sources.Add(remoteSrc)
+	f.operations.sources = f.sources
+	f.adapter.sources = f.sources
+
+	const ref = "peer-w1:sess-w1"
+
+	// 1. Remote hub fell back to saved history after a transient live-read error
+	// (FallbackReason: "live-read-failed") and the turn is not terminal yet -> MUST defer.
+	mu.Lock()
+	reply = appwire.ThreadHistoryReadResponse{
+		ThreadReadResponse: appwire.ThreadReadResponse{
+			BootGeneration: appwire.DaemonlessBootGeneration,
+			Thread: appwire.Thread{
+				ID:        "sess-w1",
+				SessionID: "sess-w1",
+				Status:    appwire.ThreadStatus{Type: appwire.ThreadStatusNotLoaded},
+				Evener:    appwire.EvenerThread{Ref: "local:sess-w1", InstanceID: "inst-w1"},
+				Turns:     []appwire.Turn{{ID: "turn-w1", Status: appwire.TurnStatusInProgress}},
+			},
+		},
+		HistoryServingFacts: appwire.HistoryServingFacts{
+			ServedFrom:     "saved-index",
+			FallbackReason: "live-read-failed",
+			AsOf:           "2026-12-08T17:00:00Z",
+		},
+	}
+	mu.Unlock()
+	if rs, err := f.adapter.PollTurn(ctx, ref, "sess-w1", "turn-w1"); err == nil || rs.DaemonDead || rs.Status == schedule.StatusInterrupted {
+		t.Fatalf("PollTurn(remote live-read-failed non-terminal) = (%+v, %v), want retryable error (defer)", rs, err)
+	}
+
+	// 2. Same FallbackReason: "live-read-failed", but saved history carries a terminal
+	// outcome -> MUST settle with that terminal outcome.
+	mu.Lock()
+	reply.Thread.Turns = []appwire.Turn{{ID: "turn-w1", Status: appwire.TurnStatusCompleted}}
+	mu.Unlock()
+	if rs, err := f.adapter.PollTurn(ctx, ref, "sess-w1", "turn-w1"); err != nil || rs.Status != schedule.StatusSucceeded {
+		t.Fatalf("PollTurn(remote live-read-failed terminal saved) = (%+v, %v), want StatusSucceeded", rs, err)
+	}
+
+	// 3. Sessionless ThreadStatusRestartRequired (BootGeneration "", no turns) -> MUST defer,
+	// never fall through to bottom StatusInterrupted.
+	mu.Lock()
+	reply = appwire.ThreadHistoryReadResponse{
+		ThreadReadResponse: appwire.ThreadReadResponse{
+			BootGeneration: "",
+			Thread: appwire.Thread{
+				ID:        "sess-w1",
+				SessionID: "sess-w1",
+				Status:    appwire.ThreadStatus{Type: appwire.ThreadStatusRestartRequired},
+				Evener:    appwire.EvenerThread{Ref: "local:sess-w1"},
+			},
+		},
+		HistoryServingFacts: appwire.HistoryServingFacts{
+			ServedFrom: "live-daemon",
+			AsOf:       "2026-12-08T17:00:00Z",
+		},
+	}
+	mu.Unlock()
+	if rs, err := f.adapter.PollTurn(ctx, ref, "sess-w1", "turn-w1"); err == nil || rs.DaemonDead || rs.Status == schedule.StatusInterrupted {
+		t.Fatalf("PollTurn(remote restart-required) = (%+v, %v), want retryable error (defer)", rs, err)
+	}
+
+	// 4. Roster-confirmed archived remote session (FallbackReason == "") -> settles DaemonDead:true.
+	mu.Lock()
+	reply = appwire.ThreadHistoryReadResponse{
+		ThreadReadResponse: appwire.ThreadReadResponse{
+			BootGeneration: appwire.DaemonlessBootGeneration,
+			Thread: appwire.Thread{
+				ID:        "sess-w1",
+				SessionID: "sess-w1",
+				Status:    appwire.ThreadStatus{Type: appwire.ThreadStatusNotLoaded},
+				Evener:    appwire.EvenerThread{Ref: "local:sess-w1"},
+			},
+		},
+		HistoryServingFacts: appwire.HistoryServingFacts{
+			ServedFrom: "saved-index",
+			AsOf:       "2026-12-08T17:00:00Z",
+		},
+	}
+	mu.Unlock()
+	if rs, err := f.adapter.PollTurn(ctx, ref, "sess-w1", "turn-w1"); err != nil || !rs.DaemonDead {
+		t.Fatalf("PollTurn(remote confirmed archived) = (%+v, %v), want DaemonDead=true, nil err", rs, err)
+	}
+
+	// 5. Older remote peer without MethodThreadHistoryRead (ServingFactsUnavailableReason: "older-source")
+	// with daemonless projection and no terminal turn -> MUST defer.
+	mu.Lock()
+	olderPeer = true
+	mu.Unlock()
+	if rs, err := f.adapter.PollTurn(ctx, ref, "sess-w1", "turn-w1"); err == nil || rs.DaemonDead {
+		t.Fatalf("PollTurn(older remote peer daemonless non-terminal) = (%+v, %v), want retryable error (defer)", rs, err)
+	}
+}
