@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"primeradiant.com/evener/agent"
+	"primeradiant.com/evener/agent/codemodewire"
 	"primeradiant.com/evener/buildinfo"
 	doctorcmd "primeradiant.com/evener/cmd/evener-doctor"
 	hubcmd "primeradiant.com/evener/cmd/evener-hub"
@@ -24,6 +25,7 @@ import (
 	"primeradiant.com/evener/cmd/evener/internal/launchcheck"
 	"primeradiant.com/evener/cmdutil"
 	"primeradiant.com/evener/envvars"
+	"primeradiant.com/evener/internal/codeworker"
 )
 
 // Alias for brevity within flag definitions.
@@ -141,6 +143,16 @@ func mainWithDeps(deps mainDeps) {
 	// Quick flags that don't need full flag.Parse().
 	if len(deps.args) > 0 && deps.args[0] == "--version" {
 		_, _ = fmt.Fprintln(deps.stdout, "evener", buildinfo.VersionLong())
+		return
+	}
+
+	if len(deps.args) > 0 && deps.args[0] == "_code-worker" {
+		exePath, _ := os.Executable()
+		buildID := codemodewire.BuildIdentity(buildinfo.VersionLong(), exePath)
+		if err := codeworker.Run(deps.stdin, deps.stdout, buildID); err != nil {
+			_, _ = fmt.Fprintf(deps.stderr, "evener _code-worker: %v\n", err)
+			deps.exit(1)
+		}
 		return
 	}
 
