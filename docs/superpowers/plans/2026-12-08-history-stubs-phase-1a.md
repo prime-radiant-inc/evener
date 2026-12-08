@@ -104,10 +104,15 @@ This plan is the daemon-side twin of that shape and does not change the wire pro
    write: `append([]schema.Turn{}, s.history...)` copies the structs, not the part slice or
    the `ToolResult` pointers, so restoring a field through a shared part would refill the
    resident stub's bodies while its `BodyStub` stayed set, and the sweep would then skip it.
-5. **Stubs re-read their own entry.** Never a post-marker copy (`OriginalOrdinal != 0`,
-   `session_compaction.go:624`) and never an identity match. A recorded line is immutable:
-   the only truncation is a torn tail at open (`transcript.go:1083`, :1247), which is
-   already outside every recorded range.
+5. **A stub re-reads the exact line it was built from.** For a live turn that is the line
+   its append wrote, never a later post-marker copy (the copies carry `OriginalOrdinal`,
+   `session_compaction.go:659-664`, and `retainedFoldReplayTail` skips them at :624). For a
+   restored turn there is no live append: the resident message came from the post-marker
+   retained line that `resumeHistoryIndexedWithSuperseded` read
+   (`transcript_read.go:152-157`), so that exact line is its source. A message the restore
+   projection rewrites keeps no range at all. A recorded line is immutable: the only
+   truncation is a torn tail at open (`transcript.go:1083`, :1247), which is already outside
+   every recorded range.
 6. **Nothing target-dependent is stubbed, and there is no session-wide target.** Stored
    parts are the answer for every resolved row, so an estimate needs no equivalence check
    and a model switch changes nothing. A later milestone may stub tool calls and media by
@@ -237,17 +242,22 @@ keeps it from becoming dead code that only tests exercise.
 
 One pull request, because a stub without its readers is a memory bug rather than a phase:
 between minting a stub and converting the last body reader, some path gets an empty payload.
-The estimator branch, the fold readers, the body readers, and the turn-end sweep therefore
+The estimator branch, the fold readers, the body readers, and the settlement sweep therefore
 land together. There is no enable flag and no inert production symbol: the sweep's caller is
 in the same change.
 
 **Files:**
-- Create: `agent/history_stub_mint.go`, `agent/history_stub_mint_test.go` — `stubPayloads`,
-  the sweep, and the eligibility predicate
-- Modify: `agent/schema/turn.go` — only if a payload field needs a helper beside the type
+- Create: `agent/history_stub_mint.go`, `agent/history_stub_mint_test.go` — the sweep and
+  the eligibility predicate
+- Modify: `agent/schema/turn.go` (`func (t *Turn) stubPayloads()`, beside the
+  `stored()`/`stubbed()` that Task 1 declares there: a method on a `schema` type cannot be
+  defined in package `agent`)
 - Modify: `agent/internal/contextmgr/pressure.go` (`estimateTokenPartsFor` gains the stub
   branch; export `EstimateTokenPartsFor`)
-- Modify: `agent/session.go` (the turn-end caller of the sweep)
+- Modify: `agent/session_state.go:564` (`finishProcessingAtBoundary` calls the sweep after
+  its locked transition releases `s.mu`, with the in-flight floor passed as
+  `len(s.history)`; not from inside `endTurnLocked` at :719, which requires `s.mu` and so
+  cannot take `attentionMu` in the ordinary order)
 - Modify: `agent/session_compaction.go:312,321-323` (fold readers)
 - Modify the body readers: `agent/session_model_call.go:287,378,386,530` (hydrate the own
   snapshot at :300 and the selected delegate projection after the :378/:386 branch, before
@@ -263,26 +273,31 @@ in the same change.
   see a stubbed turn because their parts are never stubbed.
 
 **Interfaces:**
-- Produces: `func (t *Turn) stubPayloads()` — the drop described in *What a stub is*,
-  written as a fresh `Message.Content` slice so any earlier copy of the turn keeps its own
-  bodies.
-- Produces: `func (s *Session) stubResidentHistoryLocked(res registry.Resolved) int` — the
-  sweep, called from the turn end under both locks. `res` prices the stored parts and is
-  not retained, because no eligible part is target-dependent.
+- Produces: `func (t *Turn) stubPayloads()` in `agent/schema/turn.go` — the drop described
+  in *What a stub is*, written as a fresh `Message.Content` slice so any earlier copy of the
+  turn keeps its own bodies.
+- Produces: `func (s *Session) stubResidentHistoryLocked(res registry.Resolved, inFlightFrom int) int`
+  — the sweep, called by `finishProcessingAtBoundary` (`session_state.go:564`) after its
+  unlock under both locks, with the in-flight floor as a parameter. `res` prices the stored
+  parts and is not retained, because no eligible part is target-dependent.
 - Produces: `contextmgr.EstimateTokenPartsFor(res, turns) llm.TokenParts`, whose stub branch
   is `if t.BodyStub != nil { parts = parts.Add(t.BodyStub.Parts); continue }` before the
   projection.
 
 **Semantics:** the sweep walks history backwards, skipping, in order: a turn without
 `Stored`; a turn with any part outside the eligible kinds of *What a stub is*; a turn at or
-after `turnHistoryBaseline`; the last `PreserveRecentTurns` (6) turn-bearing entries,
-counted as `attentionTransparentTurnCount` counts them (`pressure.go:462`); the measurement
-anchor (`requestMeasurement.length-1`); any `TurnEnvironment` turn; the newest
-`TurnCheckpoint`/`TurnSummary`; and any turn already stubbed. Every other turn is priced
-with `EstimateTokenPartsFor` and then reduced by `stubPayloads`. A hydration clears
-`BodyStub` and keeps `Stored`, so a full turn a fold installs from a hydrated request
-snapshot (`session_compaction.go:127`, fed by the copy at `session_model_call.go:685`) is
-eligible at the next turn end and gets stubbed again.
+after the `inFlightFrom` floor the caller passes; the last `PreserveRecentTurns` (6)
+turn-bearing entries, counted as `attentionTransparentTurnCount` counts them
+(`pressure.go:462`); the measurement anchor (`requestMeasurement.length-1`); any
+`TurnEnvironment` turn; the newest `TurnCheckpoint`/`TurnSummary`; and any turn already
+stubbed. The floor is a parameter because the settle points differ: an intermediate settle
+passes `turnHistoryBaseline`, and the processed boundary passes `len(s.history)` — the turn
+that just finished is no longer in flight, so its older bodies become eligible at once
+instead of waiting for the next prompt, while the recent tail and the anchor stay resident.
+Every other turn is priced with `EstimateTokenPartsFor` and then reduced by `stubPayloads`.
+A hydration clears `BodyStub` and keeps `Stored`, so a full turn a fold installs from a
+hydrated request snapshot (`session_compaction.go:127`, fed by the copy at
+`session_model_call.go:685`) is eligible at the next settle and gets stubbed again.
 
 - [ ] **Step 1: Failing tests** in `agent/history_stub_mint_test.go` and
   `agent/history_stub_readers_test.go`:
@@ -293,8 +308,11 @@ eligible at the next turn end and gets stubbed again.
   `TestStubSweep_SkipsTargetDependentParts` (an image part, a PDF tool result, a document,
   a thinking part, and a tool-call part each stay resident),
   `TestStubSweep_StoresTheProjectsAnswer`,
+  `TestStubSweep_ReclaimsTheCompletedTurnAtSettlement` (a task whose early tool results
+  fall outside the recent tail is swept at the processed boundary, with the anchor and the
+  tail still resident),
   `TestStubSweep_RestubsAHydratedFullTurn` (a hydrated slice published as the next history
-  is stubbed again on the following turn end).
+  is stubbed again at the following settle).
   estimate: `TestEstimate_StubbedEqualsHydrated`,
   `TestEstimate_StubbedEqualsHydratedAcrossTargets` (a Responses row and an OpenAI Chat row
   give the hydrated answer for each, the proof that no stored part is target-dependent),
@@ -356,7 +374,9 @@ without changing `transcript.Entry`. Ordinary restore calls
 `resumeHistoryIndexedWithSuperseded` directly (`session_init.go:1162-1165`), which is why
 the stamp lives there rather than in the `ResumeHistory` wrapper. The escape pass is the only
 later rewrite of a resumed message, and it copies the turn, so the range is dropped there
-explicitly.
+explicitly. A restored turn therefore names the post-marker retained line it was read from —
+the one line whose message the resident turn is, which is what Constraint 5 allows for a
+restored turn; live turns keep the line their own append wrote.
 
 - [ ] **Step 1: Failing tests:** `TestResumeScan_ReportsEntryRanges` (open a real writer,
   append two entries, reopen, assert each reported range decodes to that entry),
