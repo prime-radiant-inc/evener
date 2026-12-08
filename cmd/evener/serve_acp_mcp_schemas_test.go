@@ -101,7 +101,7 @@ func TestServeACPMCPToolsAdvertiseTypedArgumentSchemas(t *testing.T) {
 	var listed struct {
 		Tools []struct {
 			Name        string          `json:"name"`
-			InputSchema json.RawMessage `json:"inputSchema"`
+			InputSchema json.RawMessage `json:"inputSchema"` //nolint:tagliatelle // the MCP tools/list wire key is camelCase
 		} `json:"tools"`
 	}
 	if err := json.Unmarshal(raw, &listed); err != nil {
@@ -208,7 +208,7 @@ func TestServeACPMCPTaskListSchemaOmitsReasoningEffortAtEveryLevel(t *testing.T)
 	var listed struct {
 		Tools []struct {
 			Name        string          `json:"name"`
-			InputSchema json.RawMessage `json:"inputSchema"`
+			InputSchema json.RawMessage `json:"inputSchema"` //nolint:tagliatelle // the MCP tools/list wire key is camelCase
 		} `json:"tools"`
 	}
 	if err := json.Unmarshal(raw, &listed); err != nil {
