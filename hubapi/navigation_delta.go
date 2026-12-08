@@ -2,10 +2,11 @@ package hubapi
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/json"
 	"errors"
 	"io"
-	"sort"
+	"slices"
 )
 
 const (
@@ -341,11 +342,11 @@ func (delta NavigationDelta) Validate(resource string) error {
 func validNavigationKey(key string) bool { return key != "" && len(key) <= 2048 }
 
 func SortNavigationSnapshot(snapshot *NavigationSnapshot) {
-	sort.Slice(snapshot.Entities, func(i, j int) bool {
-		if snapshot.Entities[i].Kind == snapshot.Entities[j].Kind {
-			return snapshot.Entities[i].Key < snapshot.Entities[j].Key
+	slices.SortFunc(snapshot.Entities, func(a, b NavigationEntityRecord) int {
+		if c := cmp.Compare(a.Kind, b.Kind); c != 0 {
+			return c
 		}
-		return snapshot.Entities[i].Kind < snapshot.Entities[j].Kind
+		return cmp.Compare(a.Key, b.Key)
 	})
-	sort.Slice(snapshot.Containers, func(i, j int) bool { return snapshot.Containers[i].Key < snapshot.Containers[j].Key })
+	slices.SortFunc(snapshot.Containers, func(a, b NavigationOrderContainer) int { return cmp.Compare(a.Key, b.Key) })
 }

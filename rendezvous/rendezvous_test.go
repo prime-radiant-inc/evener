@@ -1,11 +1,12 @@
 package rendezvous
 
 import (
+	"cmp"
 	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
-	"sort"
+	"slices"
 	"strings"
 	"syscall"
 	"testing"
@@ -146,7 +147,7 @@ func TestList_ReturnsAllEntries(t *testing.T) {
 	if len(got) != 2 {
 		t.Fatalf("got %d entries, want 2", len(got))
 	}
-	sort.Slice(got, func(i, j int) bool { return got[i].PID < got[j].PID })
+	slices.SortFunc(got, func(a, b Entry) int { return cmp.Compare(a.PID, b.PID) })
 	if got[0].PID != e1.PID || got[0].Address != e1.Address {
 		t.Fatalf("entry[0] mismatch: got %#v, want %#v", got[0], e1)
 	}

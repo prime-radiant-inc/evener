@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -16,7 +17,6 @@ import (
 	"reflect"
 	"regexp"
 	"slices"
-	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -206,7 +206,7 @@ func catalogTools(reg *registry.Registry, modelRef string) ([]catalogTool, error
 	for _, def := range defs {
 		out = append(out, catalogTool{Name: def.Name, Description: def.Description, Strict: def.Strict})
 	}
-	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
+	slices.SortFunc(out, func(a, b catalogTool) int { return cmp.Compare(a.Name, b.Name) })
 	return out, nil
 }
 
@@ -648,7 +648,7 @@ func loadProbes(dir, filter string) ([]probeFile, error) {
 	if err != nil {
 		return nil, err
 	}
-	sort.Slice(probes, func(i, j int) bool { return probes[i].ID < probes[j].ID })
+	slices.SortFunc(probes, func(a, b probeFile) int { return cmp.Compare(a.ID, b.ID) })
 	return probes, nil
 }
 

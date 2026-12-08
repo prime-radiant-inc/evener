@@ -2,11 +2,12 @@ package rendezvous
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
-	"sort"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -70,7 +71,7 @@ func requireListMatchesModel(t *testing.T, dir string, model map[int]Entry) {
 		want = append(want, e)
 	}
 	byPID := func(entries []Entry) {
-		sort.Slice(entries, func(i, j int) bool { return entries[i].PID < entries[j].PID })
+		slices.SortFunc(entries, func(a, b Entry) int { return cmp.Compare(a.PID, b.PID) })
 	}
 	byPID(got)
 	byPID(want)

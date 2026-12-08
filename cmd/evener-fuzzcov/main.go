@@ -17,6 +17,7 @@ package fuzzcov
 
 import (
 	"bufio"
+	"cmp"
 	"errors"
 	"flag"
 	"fmt"
@@ -24,7 +25,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
-	"sort"
+	"slices"
 	"strings"
 )
 
@@ -223,7 +224,7 @@ func gapMap(universe map[string]string, fuzzed, ignore map[string]bool) [][2]str
 		}
 		out = append(out, [2]string{imp, sig})
 	}
-	sort.Slice(out, func(i, j int) bool { return out[i][0] < out[j][0] })
+	slices.SortFunc(out, func(a, b [2]string) int { return cmp.Compare(a[0], b[0]) })
 	return out
 }
 
