@@ -11,12 +11,14 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/cmd/evener-hub/internal/appsource"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hubcore"
+	"primeradiant.com/evener/internal/appserver"
 	"primeradiant.com/evener/internal/schedule"
 	"primeradiant.com/evener/internal/testwait"
 	"primeradiant.com/evener/llm"
@@ -795,5 +797,123 @@ prompt = "hello"
 	var wireErr appwire.WireError
 	if !errors.As(err, &wireErr) || wireErr.Code != appwire.CodeUnavailable {
 		t.Fatalf("schedule/runs on corrupt state err = %v (resp=%+v), want CodeUnavailable", err, runsResp)
+	}
+}
+
+func TestArm_RunNowRemoteSendsPlainTurnStartNotSessionToolsInput(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+	defer cancel()
+
+	var plainStarts, wrappedInputs atomic.Int32
+	var seenProof atomic.Bool
+
+	remoteSrv := appserver.NewServer(appserver.ServerConfig{ServerName: "remote-w3", Version: "test", SourceID: "local"})
+	t.Cleanup(func() { _ = remoteSrv.Shutdown(context.Background()) })
+	appserver.HandleTyped(remoteSrv.Router(), appwire.MethodEvenerThreadMetadataRead, func(_ context.Context, p appwire.ThreadMetadataReadParams) (appwire.ThreadReadResponse, error) {
+		return appwire.ThreadReadResponse{
+			BootGeneration: "live-w3",
+			Thread: appwire.Thread{
+				ID:        "sess-remote-w3",
+				SessionID: "sess-remote-w3",
+				Status:    appwire.ThreadStatus{Type: appwire.ThreadStatusIdle},
+				Evener:    appwire.EvenerThread{Ref: p.Ref, InstanceID: "inst-w3"},
+			},
+		}, nil
+	})
+	appserver.HandleTyped(remoteSrv.Router(), appwire.MethodThreadRead, func(_ context.Context, p appwire.ThreadReadParams) (appwire.ThreadReadResponse, error) {
+		return appwire.ThreadReadResponse{
+			BootGeneration: "live-w3",
+			Thread: appwire.Thread{
+				ID:        "sess-remote-w3",
+				SessionID: "sess-remote-w3",
+				Status:    appwire.ThreadStatus{Type: appwire.ThreadStatusIdle},
+				Evener:    appwire.EvenerThread{Ref: p.Ref, InstanceID: "inst-w3"},
+			},
+		}, nil
+	})
+	appserver.HandleTyped(remoteSrv.Router(), appwire.MethodTurnStart, func(_ context.Context, p appwire.TurnStartParams) (appwire.TurnStartResponse, error) {
+		plainStarts.Add(1)
+		if p.ManagerProof != nil {
+			seenProof.Store(true)
+		}
+		return appwire.TurnStartResponse{
+			Turn:    appwire.Turn{ID: "turn-plain-w3", Status: appwire.TurnStatusInProgress},
+			Receipt: appwire.MutationReceipt{ThreadID: "sess-remote-w3", InstanceID: "inst-w3", TurnID: "turn-plain-w3", ClientMutationID: p.ClientMutationID},
+		}, nil
+	})
+	appserver.HandleTyped(remoteSrv.Router(), appwire.MethodHubSessionToolsInput, func(_ context.Context, p appwire.SessionToolsInput) (appwire.TurnStartResponse, error) {
+		wrappedInputs.Add(1)
+		return appwire.TurnStartResponse{
+			Turn:    appwire.Turn{ID: "turn-wrapped-w3", Status: appwire.TurnStatusInProgress},
+			Receipt: appwire.MutationReceipt{ThreadID: "sess-remote-w3", InstanceID: "inst-w3", TurnID: "turn-wrapped-w3"},
+		}, nil
+	})
+
+	remoteHTTP := httptest.NewServer(http.HandlerFunc(remoteSrv.ServeWebSocket))
+	t.Cleanup(func() {
+		remoteHTTP.CloseClientConnections()
+		remoteHTTP.Close()
+	})
+	remoteClient := dialHubRPC(t, remoteHTTP)
+	t.Cleanup(func() { _ = remoteClient.Close() })
+	mustInitializeHubClient(t, remoteClient)
+
+	_, _, _, web, _, _ := newScheduleRPCWebFixture(t, nil)
+	remoteSrc := appsource.NewRemoteHubSource("peer-w3", nil, func(context.Context, string) (*appwire.Client, error) {
+		return remoteClient, nil
+	})
+	remoteSrc.SetHostOnline(func() bool { return true })
+	web.sources.Add(remoteSrc)
+
+	ops := web.schedules.operations
+	manager := appwire.ManagerView{Ref: "local:mgr-w3", InstanceID: "mgr-w3", Manager: true}
+	mgrCtx := context.WithValue(ctx, sessionBindingContextKey{}, appwire.SessionBinding{BindingID: "bind-w3", Ref: manager.Ref})
+
+	// 1. Create remote-target job and trigger run_now via Manager schedule arm:
+	// must send plain turn/start with ManagerProof == nil (0 session-tools/input).
+	createResp, err := ops.Invoke(mgrCtx, manager, appwire.SessionOperationRequest{
+		Schedule: &appwire.ScheduleRequest{
+			Action: appwire.ScheduleActionCreate,
+			Job: &appwire.ScheduleJobInput{
+				Name:     "Remote W3 Job",
+				Cron:     "0 9 * * *",
+				Timezone: "UTC",
+				Session:  "peer-w3:sess-remote-w3",
+				Prompt:   "run scheduled remote",
+			},
+		},
+	})
+	if err != nil || createResp.Schedule == nil || createResp.Schedule.Created == nil {
+		t.Fatalf("Invoke(create remote job) = (%+v, %v)", createResp.Schedule, err)
+	}
+	runResp, err := ops.Invoke(mgrCtx, manager, appwire.SessionOperationRequest{
+		Schedule: &appwire.ScheduleRequest{Action: appwire.ScheduleActionRunNow, ID: createResp.Schedule.Created.Job.ID},
+	})
+	if err != nil || runResp.Schedule == nil || runResp.Schedule.Run == nil {
+		t.Fatalf("Invoke(run_now remote) = (%+v, %v)", runResp.Schedule, err)
+	}
+	if got := plainStarts.Load(); got != 1 {
+		t.Fatalf("plain turn/start count for Manager schedule run_now = %d, want 1", got)
+	}
+	if got := wrappedInputs.Load(); got != 0 {
+		t.Fatalf("session-tools/input count for Manager schedule run_now = %d, want 0", got)
+	}
+	if seenProof.Load() {
+		t.Fatal("scheduled turn/start carried non-nil ManagerProof")
+	}
+
+	// 2. Manager Start arm on the same remote ref still wraps via session-tools/input.
+	if _, err := ops.Invoke(mgrCtx, manager, appwire.SessionOperationRequest{
+		Start: &appwire.TurnStartParams{
+			Ref:                "peer-w3:sess-remote-w3",
+			ExpectedInstanceID: "inst-w3",
+			ClientMutationID:   "mut-mgr-start-w3",
+			Input:              []appwire.InputItem{{Type: "text", Text: "manager direct input"}},
+		},
+	}); err != nil {
+		t.Fatalf("Invoke(Manager Start remote): %v", err)
+	}
+	if got := wrappedInputs.Load(); got != 1 {
+		t.Fatalf("session-tools/input count after Manager Start = %d, want 1", got)
 	}
 }

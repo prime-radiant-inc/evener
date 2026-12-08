@@ -180,6 +180,7 @@ func (a *hubScheduleAdapter) StartTurn(ctx context.Context, in schedule.TurnInpu
 	if a.operations == nil {
 		return schedule.TurnResult{}, appwire.Unavailable("session operations unavailable")
 	}
+	ctx = appsource.WithManagerInputCaller(ctx, "")
 	expectedInstanceID := strings.TrimSpace(in.ExpectedInstanceID)
 	if expectedInstanceID == "" {
 		return schedule.TurnResult{}, fmt.Errorf("%w: expectedInstanceId is required", schedule.ErrMutationRejected)

@@ -665,7 +665,7 @@ func (o *sessionOperations) Invoke(ctx context.Context, caller appwire.ManagerVi
 		}
 		response.Stop = &stop
 	} else if request.Schedule != nil {
-		sched, err := handleScheduleArm(ctx, o.schedules, caller, *request.Schedule)
+		sched, err := handleScheduleArm(appsource.WithManagerInputCaller(ctx, ""), o.schedules, caller, *request.Schedule)
 		if err != nil {
 			return response, err
 		}
