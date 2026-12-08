@@ -6469,3 +6469,75 @@ func TestCancel_LivePollInNonMatchingActiveTurnBranchDefers(t *testing.T) {
 		t.Fatalf("state after completion cleanup = %+v, want cleared ActiveRun + StatusSucceeded", js)
 	}
 }
+
+func TestTick_CreateLookupCreatedTransientErrorDoesNotStarveStep3(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	store := NewStore(filepath.Join(dir, "state.json"))
+	anchor := time.Date(2026, 12, 7, 7, 59, 0, 0, time.UTC)
+	slot1 := time.Date(2026, 12, 7, 8, 0, 0, 0, time.UTC)
+	slot2 := time.Date(2026, 12, 7, 8, 1, 0, 0, time.UTC)
+	writeJobFile(t, dir, "create-step3", `
+cron = "* * * * *"
+timezone = "UTC"
+session = "fresh"
+model = "anthropic/claude-sonnet-4.5"
+cwd = "/srv/repo"
+prompt = "go"
+grace = "10m"
+created_at = "2026-12-07T07:59:00Z"
+`, anchor)
+
+	lookupErr := errors.New("daemon lookup transiently unavailable")
+	fake := newFakeAdapter(slot1.Add(time.Second))
+	fake.onCreate = func(LaunchInput) (LaunchResult, error, bool) {
+		return LaunchResult{}, fmt.Errorf("%w: spawn uncertain", ErrMutationUnknown), true
+	}
+	fake.onLookup = func(string) (Created, bool, error, bool) {
+		return Created{}, false, lookupErr, true
+	}
+
+	loop := NewLoop(dir, store, fake)
+	// Tick 1: claims slot1, hits ErrMutationUnknown + transient LookupCreated error.
+	_ = loop.Tick(context.Background())
+
+	// Tick 2 at slot2+1s while LookupCreated still errors: Step 3 MUST record
+	// overlap_skip for slot2 and advance LastSlot while keeping slot1 claimed.
+	fake.setNow(slot2.Add(time.Second))
+	if err := loop.Tick(context.Background()); err != nil {
+		t.Fatalf("Tick 2 (Step 2 create transient lookup): %v", err)
+	}
+	js := loadJobState(t, store, "create-step3")
+	if js.ActiveRun == nil || js.ActiveRun.Status != StatusClaimed || !js.ActiveRun.Slot.Equal(slot1) {
+		t.Fatalf("ActiveRun after Tick 2 = %+v, want preserved claimed slot1", js.ActiveRun)
+	}
+	if !js.LastSlot.Equal(slot2) {
+		t.Fatalf("LastSlot after Tick 2 = %v, want %v (Step 3 starved)", js.LastSlot, slot2)
+	}
+	if len(js.Runs) != 1 || js.Runs[0].Status != StatusSkipped || js.Runs[0].Reason != ReasonOverlapSkip || !js.Runs[0].Slot.Equal(slot2) {
+		t.Fatalf("Runs after Tick 2 = %+v, want 1 overlap_skip for slot2", js.Runs)
+	}
+	if d := loop.nextWakeDelay(); d <= minWakeInterval {
+		t.Fatalf("nextWakeDelay() = %v, want > %v", d, minWakeInterval)
+	}
+
+	// Lookup recovers with not-found: slot1 settles as interrupted (+1 streak),
+	// and already-consumed slot2 does NOT dispatch an overlapping run.
+	fake.onLookup = nil
+	createsBeforeRecovery := len(fake.createCalls)
+	fake.advance(5 * time.Second)
+	if err := loop.Tick(context.Background()); err != nil {
+		t.Fatalf("Tick 3 (recovery): %v", err)
+	}
+	js = loadJobState(t, store, "create-step3")
+	if js.ActiveRun != nil {
+		t.Fatalf("ActiveRun after recovery = %+v, want nil (must not dispatch overlapping slot2)", js.ActiveRun)
+	}
+	if js.FailStreak != 1 || len(js.Runs) != 2 || js.Runs[0].Status != StatusInterrupted || !js.Runs[0].Slot.Equal(slot1) {
+		t.Fatalf("state after recovery = (streak=%d, runs=%+v), want interrupted slot1 + streak=1", js.FailStreak, js.Runs)
+	}
+	if len(fake.createCalls) != createsBeforeRecovery+1 {
+		t.Fatalf("CreateSession calls = %d, want %d (only the retry for slot1, no dispatch for slot2)", len(fake.createCalls), createsBeforeRecovery+1)
+	}
+}

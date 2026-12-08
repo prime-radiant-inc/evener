@@ -750,9 +750,15 @@ func (l *Loop) tickJob(ctx context.Context, job loadedJob) error {
 				}
 			}
 		} else {
-			js, err = l.dispatchActiveRun(ctx, job, js, now, true)
+			updated, err := l.dispatchActiveRun(ctx, job, js, now, true)
 			if err != nil {
-				return err
+				if ctx.Err() != nil || errors.Is(err, ErrReadOnly) {
+					return err
+				}
+				// Transient dispatch/lookup error: keep pre-branch JobState so
+				// Step 3 still records overlap_skip and advances last_slot.
+			} else {
+				js = updated
 			}
 		}
 	}
