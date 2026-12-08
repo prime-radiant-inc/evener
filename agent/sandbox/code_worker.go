@@ -100,6 +100,7 @@ func (w *CodeWorkerWrapper) Wrap(argv []string) (name string, args []string, err
 			"--unshare-net",
 			"--die-with-parent",
 			"--new-session",
+			"--as-pid-1",
 			"--tmpfs", "/",
 			"--dev", "/dev",
 			"--proc", "/proc",

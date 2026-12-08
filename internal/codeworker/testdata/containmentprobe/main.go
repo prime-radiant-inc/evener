@@ -9,6 +9,7 @@ import (
 )
 
 type probeReport struct {
+	PID              int      `json:"pid"`
 	Env              []string `json:"env"`
 	AnthropicAPIKey  string   `json:"anthropic_api_key"`
 	RootEntries      []string `json:"root_entries"`
@@ -18,6 +19,7 @@ type probeReport struct {
 
 func main() {
 	var rep probeReport
+	rep.PID = os.Getpid()
 	rep.Env = os.Environ()
 	slices.Sort(rep.Env)
 	rep.AnthropicAPIKey = os.Getenv("ANTHROPIC_API_KEY")

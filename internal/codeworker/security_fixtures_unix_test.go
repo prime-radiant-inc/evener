@@ -17,6 +17,7 @@ import (
 )
 
 type containmentProbeReport struct {
+	PID              int      `json:"pid"`
 	Env              []string `json:"env"`
 	AnthropicAPIKey  string   `json:"anthropic_api_key"`
 	RootEntries      []string `json:"root_entries"`

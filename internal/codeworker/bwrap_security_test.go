@@ -37,4 +37,7 @@ func TestBwrapCodeWorker_OSContainmentEnforcesZeroFSZeroNetZeroEnv(t *testing.T)
 	if !slices.Equal(rep.RootEntries, []string{"dev", "evener", "proc"}) {
 		t.Fatalf("static bwrap worker root entries = %v, want strictly [dev evener proc]", rep.RootEntries)
 	}
+	if rep.PID != 1 {
+		t.Fatalf("bwrap worker pid = %d, want 1 (--as-pid-1 eliminates abandoned bwrap reaper)", rep.PID)
+	}
 }

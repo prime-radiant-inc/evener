@@ -150,7 +150,7 @@ func TestCodeWorkerWrapperLinuxStaticELF(t *testing.T) {
 	if name != "/usr/bin/bwrap" {
 		t.Fatalf("name = %q, want /usr/bin/bwrap", name)
 	}
-	for _, flag := range []string{"--unshare-user", "--unshare-pid", "--unshare-net", "--die-with-parent", "--new-session"} {
+	for _, flag := range []string{"--unshare-user", "--unshare-pid", "--unshare-net", "--die-with-parent", "--new-session", "--as-pid-1"} {
 		if !slices.Contains(args, flag) {
 			t.Errorf("missing bwrap flag %s in %v", flag, args)
 		}
