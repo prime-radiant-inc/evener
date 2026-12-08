@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -25,6 +26,40 @@ var openTranscriptFile = func(path, root string) (io.ReadCloser, error) {
 		return execenv.OpenRegularBeneathRoot(path, root)
 	}
 	return execenv.OpenRegularNoFollow(path)
+}
+
+// readTranscriptEntryAt decodes the single entry line occupying
+// [offset, offset+length) in a transcript file. A recorded line is immutable,
+// so this is the one read a stubbed turn needs to restore its payloads.
+func readTranscriptEntryAt(ctx context.Context, path, root string, offset, length int64) (transcript.Entry, error) {
+	if err := ctx.Err(); err != nil {
+		return transcript.Entry{}, err
+	}
+	if offset < 0 || length <= 0 {
+		return transcript.Entry{}, fmt.Errorf("read transcript entry: invalid range offset=%d length=%d", offset, length)
+	}
+	f, err := openTranscriptFile(path, root)
+	if err != nil {
+		return transcript.Entry{}, fmt.Errorf("open transcript: %w", err)
+	}
+	defer func() { _ = f.Close() }()
+	if offset > 0 {
+		// The confined open hands back a regular file, so the range read starts
+		// at its entry instead of streaming and discarding everything before
+		// it. A seam-held reader that cannot seek still lands on the entry.
+		if seeker, ok := f.(io.Seeker); ok {
+			if _, err := seeker.Seek(offset, io.SeekStart); err != nil {
+				return transcript.Entry{}, fmt.Errorf("seek to transcript entry at %d: %w", offset, err)
+			}
+		} else if _, err := io.CopyN(io.Discard, f, offset); err != nil {
+			return transcript.Entry{}, fmt.Errorf("seek to transcript entry at %d: %w", offset, err)
+		}
+	}
+	line := make([]byte, length)
+	if _, err := io.ReadFull(f, line); err != nil {
+		return transcript.Entry{}, fmt.Errorf("read transcript entry at %d: %w", offset, err)
+	}
+	return transcript.DecodeEntry(bytes.TrimSpace(line))
 }
 
 // readTranscript reads a semantic transcript-v2 JSONL file. Only an incomplete

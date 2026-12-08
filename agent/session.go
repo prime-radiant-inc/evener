@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -3482,7 +3483,10 @@ func isTrailingSteeringTurn(turn schema.Turn) bool {
 	return turn.Kind == schema.TurnSteering
 }
 
-func insertBeforeTrailingSteering(history []schema.Turn, turn schema.Turn) ([]schema.Turn, bool) {
+// insertBeforeTrailingSteering places the environment turn before the
+// history's trailing steering turns, reporting the index it landed at so the
+// append can stamp that turn's transcript range there.
+func insertBeforeTrailingSteering(history []schema.Turn, turn schema.Turn) ([]schema.Turn, int, bool) {
 	idx := len(history)
 	for i, h := range slices.Backward(history) {
 		if isTrailingSteeringTurn(h) {
@@ -3494,9 +3498,9 @@ func insertBeforeTrailingSteering(history []schema.Turn, turn schema.Turn) ([]sc
 		}
 	}
 	if idx == len(history) {
-		return append(history, turn), false
+		return append(history, turn), len(history), false
 	}
-	return slices.Insert(history, idx, turn), true
+	return slices.Insert(history, idx, turn), idx, true
 }
 
 // envRuntimeDrifted reports whether a runtime fact the launch prompt stated has moved.
@@ -3642,11 +3646,17 @@ func (s *Session) appendEnvironmentContextWithPlacement(publishEvent, beforeTrai
 		func() error { return s.writeTranscriptSyncedLocked(turn) },
 		func() {
 			if beforeTrailingGoal {
+				var at int
 				var inserted bool
-				s.history, inserted = insertBeforeTrailingSteering(s.history, turn)
+				s.history, at, inserted = insertBeforeTrailingSteering(s.history, turn)
 				if inserted {
 					s.bumpHistoryRevisionLocked()
 				}
+				// The append helper stamps the last element; that is the trailing
+				// steering turn here, whose message differs from this persisted
+				// environment turn, so its guard refuses that stamp and this one
+				// is the placement's own.
+				s.stampStoredLocked(at, turn.Message)
 				return
 			}
 			s.history = append(s.history, turn)
@@ -3801,6 +3811,7 @@ func (s *Session) appendTurnAfterTranscriptWriteLocked(persisted schema.Turn, wr
 	appendLocked()
 	s.logPairPersistedLocked(persisted)
 	s.markLastPairOrdinalLocked()
+	s.stampStoredLocked(len(s.history)-1, persisted.Message)
 	s.mu.Unlock()
 	return nil
 }
@@ -3857,6 +3868,22 @@ func (s *Session) markLastPairOrdinalLocked() {
 		ordinal:  s.lastRecorded.ordinal,
 		recorded: true,
 	}
+}
+
+// stampStoredLocked marks the resident turn at index as written by the write
+// lastRecorded reports, but only when that turn's live message is exactly the
+// persisted form the write carried: Stored is the licence to re-read and drop
+// the turn's payload, so a projected turn must never carry it. The caller
+// holds s.mu inside the pair's attentionMu hold, so lastRecorded is that
+// pair's own record.
+func (s *Session) stampStoredLocked(index int, persistedMessage llm.Message) {
+	if !s.lastRecorded.recorded || index < 0 || index >= len(s.history) {
+		return
+	}
+	if !reflect.DeepEqual(s.history[index].Message, persistedMessage) {
+		return
+	}
+	s.history[index].Stored = &schema.TurnStored{Offset: s.lastRecorded.offset, Length: s.lastRecorded.length}
 }
 
 // clearLastPairPersistedLocked empties the most recently logged pair's ref. The
@@ -3921,6 +3948,7 @@ func (s *Session) recordTurnOn(bound context.Context, warn func(events.WarningDa
 	persisted.SkillState = persisted.SkillState.Clone()
 	s.attentionMu.Lock()
 	s.mu.Lock()
+	index := len(s.history)
 	s.history = append(s.history, live)
 	s.logPairPersistedLocked(persisted)
 	s.lastRecorded = recordedOrdinal{}
@@ -3929,6 +3957,7 @@ func (s *Session) recordTurnOn(bound context.Context, warn func(events.WarningDa
 	if err == nil {
 		s.mu.Lock()
 		s.markLastPairOrdinalLocked()
+		s.stampStoredLocked(index, persisted.Message)
 		s.mu.Unlock()
 	} else {
 		// The write recorded nothing and failed: the ordinary Append door

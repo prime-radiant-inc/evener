@@ -58,6 +58,9 @@ func TestGoalContinuationPersistsDisplayAndModelInput(t *testing.T) {
 		t.Fatalf("persisted %d entries, want one continuation", len(entries))
 	}
 	persisted := entries[0].Turn
+	// The daemon stamps the resident turn's own byte range; the recorded entry
+	// it points at carries no such field.
+	live.Stored = nil
 	if !reflect.DeepEqual(live, withoutRecordedIdentity(persisted)) {
 		t.Fatal("persisted continuation differs from live model history")
 	}
