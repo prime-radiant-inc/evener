@@ -1827,17 +1827,32 @@ created_at = "2026-12-07T07:00:00Z"
 			t.Fatal("rollbackDelete left deleting barrier set")
 		}
 
-		// cancelDeleted clears the barrier even when acquirePass fails on ctx.Err().
+		// cancelDeleted clears the barrier immediately when acquirePass fails on
+		// ctx.Err() with no pass active, and defers clear until releasePass when a
+		// pass is active.
 		prev, hadPrev = loop.beginDelete("interleaved-del")
-		loop.passSem <- struct{}{}
 		canceledCtx, cancel := context.WithCancel(context.Background())
 		cancel()
 		if err := loop.cancelDeleted(canceledCtx, "interleaved-del", prev, hadPrev); !errors.Is(err, context.Canceled) {
+			t.Fatalf("cancelDeleted(canceled, no active pass) = %v, want context.Canceled", err)
+		}
+		if loop.isDeleting("interleaved-del") {
+			t.Fatal("cancelDeleted(canceled, no active pass) leaked deleting barrier")
+		}
+
+		prev, hadPrev = loop.beginDelete("interleaved-del")
+		if err := loop.acquirePass(context.Background()); err != nil {
+			t.Fatalf("acquirePass: %v", err)
+		}
+		if err := loop.cancelDeleted(canceledCtx, "interleaved-del", prev, hadPrev); !errors.Is(err, context.Canceled) {
 			t.Fatalf("cancelDeleted(canceled) = %v, want context.Canceled", err)
 		}
-		<-loop.passSem
+		if !loop.isDeleting("interleaved-del") {
+			t.Fatal("cancelDeleted(canceled) cleared deleting barrier while pass was still active")
+		}
+		loop.releasePass()
 		if loop.isDeleting("interleaved-del") {
-			t.Fatal("cancelDeleted(canceled) left deleting barrier set")
+			t.Fatal("releasePass did not clear deferred deleting barrier on pass exit")
 		}
 
 		// Normal Service.Delete completion removes the file and clears the barrier.
@@ -1846,6 +1861,80 @@ created_at = "2026-12-07T07:00:00Z"
 		}
 		if loop.isDeleting("interleaved-del") {
 			t.Fatal("completed Service.Delete left deleting barrier set")
+		}
+	})
+
+	t.Run("cancelDeleted_ctx_cancel_mid_pass_prevents_dispatch_and_clears_on_pass_exit", func(t *testing.T) {
+		t.Parallel()
+		anchor := time.Date(2026, 12, 7, 7, 0, 0, 0, time.UTC)
+		slot := time.Date(2026, 12, 7, 8, 0, 0, 0, time.UTC)
+		dir, store, fake, loop, svc := newTestService(t, slot.Add(time.Second))
+		fake.addTarget("local:sess-midcancel", "inst-mc", false)
+
+		writeJobFile(t, dir, "aaa-blocker", `
+cron = "0 * * * *"
+timezone = "UTC"
+session = "fresh"
+model = "anthropic/claude-sonnet-4.5"
+cwd = "/srv/repo"
+prompt = "block"
+created_at = "2026-12-07T07:00:00Z"
+`, anchor)
+		writeJobFile(t, dir, "zzz-cancel-del", `
+cron = "0 * * * *"
+timezone = "UTC"
+session = "local:sess-midcancel"
+prompt = "must-not-fire-after-canceled-delete"
+created_at = "2026-12-07T07:00:00Z"
+`, anchor)
+
+		entered := make(chan struct{})
+		release := make(chan struct{})
+		fake.onCreate = func(in LaunchInput) (LaunchResult, error, bool) {
+			if in.JobID == "aaa-blocker" {
+				close(entered)
+				<-release
+			}
+			return LaunchResult{}, nil, false
+		}
+
+		tickDone := make(chan error, 1)
+		go func() { tickDone <- loop.Tick(context.Background()) }()
+		<-entered
+
+		delCtx, cancelDel := context.WithCancel(context.Background())
+		delDone := make(chan error, 1)
+		go func() { delDone <- svc.Delete(delCtx, "zzz-cancel-del") }()
+
+		testwait.Until(t, "zzz-cancel-del file removed by Delete", func() bool {
+			_, err := os.Stat(filepath.Join(dir, "zzz-cancel-del.toml"))
+			return errors.Is(err, os.ErrNotExist)
+		})
+		// Cancel Delete caller ctx while Tick still holds the pre-delete pass.
+		cancelDel()
+		if err := <-delDone; !errors.Is(err, context.Canceled) {
+			t.Fatalf("Delete(canceled mid-pass) = %v, want context.Canceled", err)
+		}
+		if !loop.isDeleting("zzz-cancel-del") {
+			t.Fatal("deleting barrier cleared before active pre-delete Tick exited")
+		}
+
+		close(release)
+		if err := <-tickDone; err != nil {
+			t.Fatalf("Tick: %v", err)
+		}
+		if loop.isDeleting("zzz-cancel-del") {
+			t.Fatal("deleting barrier leaked after active pre-delete Tick exited")
+		}
+		fake.mu.Lock()
+		starts := len(fake.startCalls)
+		fake.mu.Unlock()
+		if starts != 0 {
+			t.Fatalf("StartTurn calls for deleted job after canceled Delete = %d, want 0", starts)
+		}
+		st, _ := store.Load()
+		if js := st.Jobs["zzz-cancel-del"]; js != nil && (js.ActiveRun != nil || len(js.Runs) != 0) {
+			t.Fatalf("zzz-cancel-del state = %+v, want no run dispatched or recorded", js)
 		}
 	})
 }

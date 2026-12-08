@@ -52,13 +52,15 @@ type Loop struct {
 	// mu protects jobs, jobGen, disabledAtHash, per-job dispatch barrier state,
 	// and short read-modify-write transitions on store. mu is never held across
 	// any Adapter call.
-	mu              sync.Mutex
-	jobs            map[string]loadedJob
-	jobGen          map[string]uint64
-	disabledAtHash  map[string]string
-	deleting        map[string]bool
-	dispatchingJob  string
-	dispatchingDone chan struct{}
+	mu                      sync.Mutex
+	jobs                    map[string]loadedJob
+	jobGen                  map[string]uint64
+	disabledAtHash          map[string]string
+	deleting                map[string]bool
+	clearDeletingOnPassExit map[string]bool
+	passActive              bool
+	dispatchingJob          string
+	dispatchingDone         chan struct{}
 
 	runMu   sync.Mutex
 	started bool
@@ -70,14 +72,15 @@ type Loop struct {
 // runtime state via store, and performing session operations through adapter.
 func NewLoop(dir string, store *Store, adapter Adapter) *Loop {
 	return &Loop{
-		dir:            dir,
-		store:          store,
-		adapter:        adapter,
-		passSem:        make(chan struct{}, 1),
-		jobs:           make(map[string]loadedJob),
-		jobGen:         make(map[string]uint64),
-		disabledAtHash: make(map[string]string),
-		deleting:       make(map[string]bool),
+		dir:                     dir,
+		store:                   store,
+		adapter:                 adapter,
+		passSem:                 make(chan struct{}, 1),
+		jobs:                    make(map[string]loadedJob),
+		jobGen:                  make(map[string]uint64),
+		disabledAtHash:          make(map[string]string),
+		deleting:                make(map[string]bool),
+		clearDeletingOnPassExit: make(map[string]bool),
 	}
 }
 
@@ -182,8 +185,14 @@ func (l *Loop) nextWakeDelay() time.Duration {
 }
 
 func (l *Loop) acquirePass(ctx context.Context) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	select {
 	case l.passSem <- struct{}{}:
+		l.mu.Lock()
+		l.passActive = true
+		l.mu.Unlock()
 		return nil
 	case <-ctx.Done():
 		return ctx.Err()
@@ -191,7 +200,14 @@ func (l *Loop) acquirePass(ctx context.Context) error {
 }
 
 func (l *Loop) releasePass() {
+	l.mu.Lock()
+	l.passActive = false
+	for id := range l.clearDeletingOnPassExit {
+		delete(l.deleting, id)
+		delete(l.clearDeletingOnPassExit, id)
+	}
 	<-l.passSem
+	l.mu.Unlock()
 }
 
 // Tick executes one complete dispatch pass across all definitions in fixed
@@ -1590,6 +1606,7 @@ func (l *Loop) confirmCreated(def Definition, fileHash string, fileMtime, now ti
 
 	l.jobGen[def.ID]++
 	delete(l.deleting, def.ID)
+	delete(l.clearDeletingOnPassExit, def.ID)
 	l.jobs[def.ID] = loaded
 	if !def.Enabled {
 		l.disabledAtHash[def.ID] = fileHash
@@ -1801,6 +1818,7 @@ func (l *Loop) beginDelete(jobID string) (loadedJob, bool) {
 	defer l.mu.Unlock()
 	l.jobGen[jobID]++
 	l.deleting[jobID] = true
+	delete(l.clearDeletingOnPassExit, jobID)
 	prev, ok := l.jobs[jobID]
 	delete(l.jobs, jobID)
 	delete(l.disabledAtHash, jobID)
@@ -1811,6 +1829,7 @@ func (l *Loop) rollbackDelete(jobID string, prev loadedJob, hadPrev bool) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	delete(l.deleting, jobID)
+	delete(l.clearDeletingOnPassExit, jobID)
 	if hadPrev {
 		l.jobs[jobID] = prev
 	}
@@ -1820,7 +1839,11 @@ func (l *Loop) rollbackDelete(jobID string, prev loadedJob, hadPrev bool) {
 func (l *Loop) cancelDeleted(ctx context.Context, jobID string, prev loadedJob, hadPrev bool) error {
 	if err := l.acquirePass(ctx); err != nil {
 		l.mu.Lock()
-		delete(l.deleting, jobID)
+		if !l.passActive && len(l.passSem) == 0 {
+			delete(l.deleting, jobID)
+		} else {
+			l.clearDeletingOnPassExit[jobID] = true
+		}
 		l.mu.Unlock()
 		return err
 	}
@@ -1834,6 +1857,7 @@ func (l *Loop) cancelDeleted(ctx context.Context, jobID string, prev loadedJob, 
 	err := l.cancelLockedPass(ctx, jobID, fallback)
 	l.mu.Lock()
 	delete(l.deleting, jobID)
+	delete(l.clearDeletingOnPassExit, jobID)
 	l.mu.Unlock()
 	return err
 }
