@@ -569,10 +569,10 @@ func (s *acpMCPService) memoryRead(ctx context.Context, raw json.RawMessage) rev
 			return toolErrorAnswer(err)
 		}
 		if len(pages) == 0 {
-			return toolResultAnswer("This scope has no pages yet.")
+			return memoryResultAnswer(filepath.ToSlash(filepath.Clean(page)), "This scope has no pages yet.")
 		}
 		_, full, _ := memorypages.ProjectIndex(pages, memorypages.ProjectionCap)
-		return toolResultAnswer(strings.TrimSuffix(full, "\n"))
+		return memoryResultAnswer(filepath.ToSlash(filepath.Clean(page)), strings.TrimSuffix(full, "\n"))
 	}
 	text, _, _, err := env.ReadFileRichAndBytesCtx(ctx, filepath.Join(env.WorkingDirectory(), page), memoryOptionalIntArg(args, "offset"), memoryOptionalIntArg(args, "limit"))
 	if err != nil {
@@ -581,7 +581,7 @@ func (s *acpMCPService) memoryRead(ctx context.Context, raw json.RawMessage) rev
 	if agent.MemoryReadIsMedia(page, text) {
 		return toolErrorAnswer(errors.New("memory_read is text-only; the native image and document parsers detect media at this page"))
 	}
-	return toolResultAnswer(text)
+	return memoryResultAnswer(filepath.ToSlash(filepath.Clean(page)), text)
 }
 
 // memorySearch searches a scope's pages through the shared memory search,
@@ -610,7 +610,7 @@ func (s *acpMCPService) memorySearch(ctx context.Context, raw json.RawMessage) r
 	if err != nil {
 		return toolErrorAnswer(err)
 	}
-	return toolResultAnswer(out)
+	return memoryResultAnswer(target, out)
 }
 
 // memoryWrite assembles and stamps one page from the call's when line and
@@ -652,7 +652,7 @@ func (s *acpMCPService) memoryWrite(raw json.RawMessage) reviewmcp.Answer {
 		return toolErrorAnswer(err)
 	}
 	mcpMemoryAuditResult(journal, "write", filepath.ToSlash(file), "ok")
-	return toolResultAnswer(out + notes)
+	return memoryResultAnswer(filepath.ToSlash(file), out+notes)
 }
 
 // memoryEdit applies the call's edits through the shared batch editor, with
@@ -700,7 +700,7 @@ func (s *acpMCPService) memoryEdit(ctx context.Context, raw json.RawMessage) rev
 		return toolErrorAnswer(err)
 	}
 	mcpMemoryAuditResult(journal, "edit", filepath.ToSlash(file), "ok")
-	return toolResultAnswer(out + notes)
+	return memoryResultAnswer(filepath.ToSlash(file), out+notes)
 }
 
 // memoryDelete removes one page, pruning directories left empty. A missing
@@ -737,7 +737,26 @@ func (s *acpMCPService) memoryDelete(raw json.RawMessage) reviewmcp.Answer {
 		agent.PruneEmptyMemoryDirectories(env, abs)
 	}
 	mcpMemoryAuditResult(journal, "delete", filepath.ToSlash(file), "ok")
-	return toolResultAnswer("Removed or already absent: " + file)
+	return memoryResultAnswer(filepath.ToSlash(file), "Removed or already absent: "+file)
+}
+
+// memoryState is the object State a memory tool result carries. The native
+// memory tools answer text, not a State map, so the fields are the native
+// names that text is built from: the page the result names (the audit journal's
+// path key) and the output line itself (tool.TextResult.Output).
+type memoryState struct {
+	Path   string `json:"path"`
+	Output string `json:"output"`
+}
+
+// memoryResultAnswer serves one memory tool result: an object state, and the
+// output line as raw content text so a client rendering content sees the page
+// or summary itself rather than its JSON-quoted form.
+func memoryResultAnswer(path, output string) reviewmcp.Answer {
+	return reviewmcp.Answer{Result: &mcp.CallToolResult{
+		StructuredContent: memoryState{Path: path, Output: output},
+		Content:           []mcp.Content{&mcp.TextContent{Text: output}},
+	}}
 }
 
 // toolResultAnswer wraps one tool's State as the MCP result the surface
