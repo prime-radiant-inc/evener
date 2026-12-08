@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"primeradiant.com/evener/agent/schema"
+	"primeradiant.com/evener/execsupport/fsatomic"
 )
 
 // mcpMemoryAuditName is the per-session journal beside the session state. It
@@ -25,7 +26,7 @@ type mcpMemoryAuditWriter struct {
 // newMCPMemoryAuditWriter returns the production writer: a first append that
 // creates the journal also syncs its parent directory.
 func newMCPMemoryAuditWriter() *mcpMemoryAuditWriter {
-	return &mcpMemoryAuditWriter{syncDir: syncParentDir}
+	return &mcpMemoryAuditWriter{syncDir: fsatomic.SyncDir}
 }
 
 // mcpMemoryAuditAttempt durably appends the fail-closed attempt record for one
@@ -88,17 +89,9 @@ func (w *mcpMemoryAuditWriter) append(path string, record map[string]any) error 
 		return err
 	}
 	if created {
-		return w.syncDir(filepath.Dir(path))
+		if err := w.syncDir(filepath.Dir(path)); err != nil && !fsatomic.SyncUnsupported(err) {
+			return err
+		}
 	}
 	return nil
-}
-
-// syncParentDir opens dir and syncs it, making a new directory entry durable.
-func syncParentDir(dir string) error {
-	entry, err := os.Open(dir)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = entry.Close() }()
-	return entry.Sync()
 }
