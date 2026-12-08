@@ -64,6 +64,7 @@ final class BoardTests: EvenerUITestCase {
         tap("session.settings.aside")
         tap("session.aside.confirm")
         tap("conversation.overview")
+        tap("conversation.overview.details")
         tap("overview.directory.about")
         let child = element("overview.about.sessionID", holding: "sess-fork-")
         child.scrollIntoView(in: app)
@@ -99,6 +100,7 @@ final class BoardTests: EvenerUITestCase {
                 && !self.element("transcript.jumpToApproval").exists
         }
         tap("conversation.overview")
+        tap("conversation.overview.details")
         tap("overview.directory.about")
         let session = element("overview.about.sessionID", holding: sessionID)
         session.scrollIntoView(in: app)

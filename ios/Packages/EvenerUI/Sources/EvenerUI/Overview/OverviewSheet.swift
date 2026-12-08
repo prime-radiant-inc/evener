@@ -229,18 +229,9 @@ private struct OverviewPage: View {
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
                     Menu {
-                        ForEach(OverviewSection.allCases, id: \.self) { destination in
-                            Button {
-                                guard section != destination, let current = app.router.inspectorPath.indices.last else { return }
-                                app.router.inspectorPath[current] = .overview(ref: scope.ref, section: destination)
-                            } label: {
-                                Label {
-                                    Text(destination.title)
-                                } icon: {
-                                    Image(systemName: destination == section ? "checkmark" : destination.symbol)
-                                }
-                            }
-                            .accessibilityIdentifier("overview.jump.\(destination.rawValue)")
+                        OverviewSectionMenuItems(current: section, identifierPrefix: "overview.jump") { destination in
+                            guard section != destination, let current = app.router.inspectorPath.indices.last else { return }
+                            app.router.inspectorPath[current] = .overview(ref: scope.ref, section: destination)
                         }
                     } label: {
                         Label("Switch section", systemImage: "list.bullet")
