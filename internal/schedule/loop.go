@@ -1462,6 +1462,11 @@ func (l *Loop) applyDefinitions(genBefore map[string]uint64, loaded map[string]l
 			}
 		}
 	}
+	// Never resurrect a job whose delete barrier is active, even when LoadDir
+	// snapshotted genBefore after beginDelete and read the file before os.Remove.
+	for id := range l.deleting {
+		delete(merged, id)
+	}
 
 	// Preserve the last good definition when a file still exists on disk but
 	// failed to parse or validate; record evicted definitions so callers can
@@ -1498,7 +1503,7 @@ func (l *Loop) applyDefinitions(genBefore map[string]uint64, loaded map[string]l
 		}
 	}
 	for id := range l.deleting {
-		if l.jobGen[id] == genBefore[id] {
+		if l.jobFileMissing(id) {
 			delete(l.deleting, id)
 		}
 	}
@@ -1814,6 +1819,9 @@ func (l *Loop) rollbackDelete(jobID string, prev loadedJob, hadPrev bool) {
 
 func (l *Loop) cancelDeleted(ctx context.Context, jobID string, prev loadedJob, hadPrev bool) error {
 	if err := l.acquirePass(ctx); err != nil {
+		l.mu.Lock()
+		delete(l.deleting, jobID)
+		l.mu.Unlock()
 		return err
 	}
 	defer l.releasePass()

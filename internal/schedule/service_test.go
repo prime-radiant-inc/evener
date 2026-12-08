@@ -1789,4 +1789,63 @@ created_at = "2026-12-07T07:00:00Z"
 			t.Fatalf("StartTurn calls after Delete during ReadTarget = %d, want 0", starts)
 		}
 	})
+
+	t.Run("tick_between_beginDelete_and_remove_keeps_barrier_and_never_dispatches", func(t *testing.T) {
+		t.Parallel()
+		anchor := time.Date(2026, 12, 7, 7, 0, 0, 0, time.UTC)
+		slot := time.Date(2026, 12, 7, 8, 0, 0, 0, time.UTC)
+		dir, _, fake, loop, svc := newTestService(t, slot.Add(time.Second))
+		fake.addTarget("local:sess-inter", "inst-inter", false)
+
+		writeJobFile(t, dir, "interleaved-del", `
+cron = "0 * * * *"
+timezone = "UTC"
+session = "local:sess-inter"
+prompt = "must-not-resurrect"
+created_at = "2026-12-07T07:00:00Z"
+`, anchor)
+
+		// Simulate the window between beginDelete and os.Remove: the file is
+		// still on disk when a Tick runs refreshDefinitions + applyDefinitions.
+		prev, hadPrev := loop.beginDelete("interleaved-del")
+		if err := loop.Tick(context.Background()); err != nil {
+			t.Fatalf("Tick between beginDelete and remove: %v", err)
+		}
+		if !loop.isDeleting("interleaved-del") {
+			t.Fatal("applyDefinitions cleared deleting barrier while file still existed on disk")
+		}
+		if len(fake.startCalls) != 0 {
+			t.Fatalf("StartTurn calls while deleting barrier held = %d, want 0", len(fake.startCalls))
+		}
+		if _, ok := loop.CachedDefinition("interleaved-del"); ok {
+			t.Fatal("applyDefinitions resurrected deleting job into Loop.jobs")
+		}
+
+		// Rollback clears the barrier cleanly.
+		loop.rollbackDelete("interleaved-del", prev, hadPrev)
+		if loop.isDeleting("interleaved-del") {
+			t.Fatal("rollbackDelete left deleting barrier set")
+		}
+
+		// cancelDeleted clears the barrier even when acquirePass fails on ctx.Err().
+		prev, hadPrev = loop.beginDelete("interleaved-del")
+		loop.passSem <- struct{}{}
+		canceledCtx, cancel := context.WithCancel(context.Background())
+		cancel()
+		if err := loop.cancelDeleted(canceledCtx, "interleaved-del", prev, hadPrev); !errors.Is(err, context.Canceled) {
+			t.Fatalf("cancelDeleted(canceled) = %v, want context.Canceled", err)
+		}
+		<-loop.passSem
+		if loop.isDeleting("interleaved-del") {
+			t.Fatal("cancelDeleted(canceled) left deleting barrier set")
+		}
+
+		// Normal Service.Delete completion removes the file and clears the barrier.
+		if err := svc.Delete(context.Background(), "interleaved-del"); err != nil {
+			t.Fatalf("Service.Delete: %v", err)
+		}
+		if loop.isDeleting("interleaved-del") {
+			t.Fatal("completed Service.Delete left deleting barrier set")
+		}
+	})
 }
