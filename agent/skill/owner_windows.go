@@ -3,10 +3,10 @@
 package skill
 
 import (
-	"crypto/sha256"
-	"encoding/hex"
 	"io/fs"
 	"os/user"
+
+	"primeradiant.com/evener/internal/shorthash"
 )
 
 // processOwnerTag names the current user for the private cache directory, using
@@ -16,8 +16,7 @@ func processOwnerTag() string {
 	if err != nil || current.Uid == "" {
 		return "user"
 	}
-	sum := sha256.Sum256([]byte(current.Uid))
-	return hex.EncodeToString(sum[:8])
+	return shorthash.Sum([]byte(current.Uid))
 }
 
 // cacheDirOwnedByCurrentUser cannot be checked from fs.FileInfo: Windows ACLs
