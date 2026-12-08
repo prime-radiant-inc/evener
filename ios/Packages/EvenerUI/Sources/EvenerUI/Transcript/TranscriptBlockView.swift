@@ -60,11 +60,10 @@ struct TranscriptBlockView: View, Equatable {
             ReplyRowView(prose: prose, findWords: findWords, matched: matchedProse, passage: { block.searchText })
         case .row(let row, let isOpen):
             rowContent(row, isOpen: isOpen)
-        case .fold(let fold):
-            FoldLine(fold: fold, toggle: toggle)
-                .equatable()
-        case .step(let step):
-            stepLine(step)
+        case .actionGroup(let count, let isOpen):
+            ActionGroupLine(count: count, isOpen: isOpen, toggle: toggle)
+        case .step(let step, let isOpen):
+            stepLine(step, isOpen: isOpen)
         case .seenDivider:
             SeenDivider()
         case .pending(let pending):
@@ -108,7 +107,7 @@ struct TranscriptBlockView: View, Equatable {
             } else {
                 // A delegate's start, an answered question, an item of a kind
                 // this build does not know: each a line of its own.
-                stepLine(row)
+                stepLine(row, isOpen: isOpen)
             }
         case .notice(let notice):
             NoticeView(
@@ -159,14 +158,14 @@ struct TranscriptBlockView: View, Equatable {
     }
 
     @ViewBuilder
-    private func stepLine(_ step: TranscriptRow) -> some View {
-        StepLine(step: step, scope: scope, agents: scope.inlineAgents(for: step), expandsTools: scope.transcript.verbosity.expandsTools,
+    private func stepLine(_ step: TranscriptRow, isOpen: Bool) -> some View {
+        StepLine(step: step, scope: scope, agents: isOpen ? scope.inlineAgents(for: step) : [], isOpen: isOpen, toggle: toggle,
                  file: workingFile(in: step), openFile: { app.router.push(.document($0)) },
                  openAgent: openAgent) {
             app.router.push(.evidence(ref: scope.ref, rowKey: step.key))
         }
             .equatable()
-        if case .activity(let activity) = step.content, !activity.images.isEmpty {
+        if isOpen, case .activity(let activity) = step.content, !activity.images.isEmpty {
             ImageStrip(
                 images: activity.images, fromSender: false, shelf: shelf,
                 read: { [scope] in try await scope.imageData(for: $0) }, open: openImage
@@ -225,7 +224,7 @@ struct TranscriptBlockView: View, Equatable {
 
     private var isMachinery: Bool {
         switch block.content {
-        case .fold, .step:
+        case .actionGroup, .step:
             return true
         case .row(let row, _):
             switch row.content {

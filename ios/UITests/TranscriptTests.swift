@@ -283,6 +283,7 @@ final class TranscriptTests: EvenerUITestCase {
         shot("intent-actions")
         action.coordinate(withNormalizedOffset: CGVector(dx: 0.95, dy: 0.5)).tap()
         waitFor("transcript.step.input")
+        waitFor("transcript.toolOutput")
         let evidence = waitFor("transcript.step.evidence")
         XCTAssertTrue(group.exists)
         XCTAssertFalse(element("evidence").exists)
@@ -298,17 +299,20 @@ final class TranscriptTests: EvenerUITestCase {
     func testToolsShowsTheInputAndActivityAlsoShowsTheResult() {
         openRoundingConversation("tools")
         waitFor("transcript.step.input")
+        XCTAssertFalse(element("transcript.toolOutput").exists)
         XCTAssertFalse(element("transcript.step.evidence").exists)
         XCTAssertFalse(element("transcript.actionGroup").exists)
         shot("tools-action")
 
         openRoundingConversation("activity")
         waitFor("transcript.step.input")
+        waitFor("transcript.toolOutput")
         waitFor("transcript.step.evidence")
         XCTAssertFalse(element("transcript.actionGroup").exists)
         shot("activity-action")
         tap("transcript.step")
         waitUntilGone(element("transcript.step.evidence"))
+        XCTAssertFalse(element("transcript.toolOutput").exists)
         XCTAssertTrue(element("transcript.step.input").exists)
     }
 
