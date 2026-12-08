@@ -671,12 +671,12 @@ func (e *cellEditor) rewriteVarDecl(stmt *gotreesitter.Node, inBlock, topLevel b
 			}
 			continue
 		}
-		if topLevel && e.isRedundantBuiltinRequireDecl(nameNode, valNode) {
+		if topLevel && kind == "const" && e.isRedundantBuiltinRequireDecl(nameNode, valNode) {
 			// `const fs = require('fs')` re-binds a name the runtime global
 			// already provides: drop the declarator instead of rejecting it or
-			// polluting the workspace snapshot. Top level only — a nested
-			// block may shadow require while `var` hoists the name for the
-			// whole cell — and newline-padded so line numbers stay 1:1.
+			// polluting the workspace snapshot. Only `const` qualifies (reassignment
+			// to a `let` or `var` would overwrite the writable runtime global),
+			// top level only, and newline-padded so line numbers stay 1:1.
 			dStart, dEnd := e.span(decl)
 			e.addEdit(dStart, dEnd, "void 0"+strings.Repeat("\n", strings.Count(e.code[dStart:dEnd], "\n")))
 			continue
