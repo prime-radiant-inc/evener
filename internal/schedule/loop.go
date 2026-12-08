@@ -1446,11 +1446,21 @@ func (l *Loop) recordTerminalRunWithAdopt(ctx context.Context, job loadedJob, ru
 			cur.RepairError = ""
 		case StatusFailed, StatusInterrupted:
 			cur.FailStreak++
+			effectiveEnabled := job.def.Enabled
+			effectiveHash := job.fileHash
+			effectiveCreatedBy := job.def.CreatedBy
+			if cached, ok := l.jobs[job.def.ID]; ok {
+				effectiveEnabled = cached.def.Enabled
+				if cached.fileHash != "" {
+					effectiveHash = cached.fileHash
+				}
+				effectiveCreatedBy = cached.def.CreatedBy
+			}
 			_, disabledOverride := l.disabledAtHash[job.def.ID]
-			if cur.FailStreak >= failStreakLimit && cur.PausedBy == "" && job.def.Enabled && !disabledOverride && !l.deleting[job.def.ID] {
+			if cur.FailStreak >= failStreakLimit && cur.PausedBy == "" && effectiveEnabled && !disabledOverride && !l.deleting[job.def.ID] {
 				cur.PausedBy = PausedByFailStreak
-				cur.PausedFileHash = job.fileHash
-				if ref, ok := creatorSessionRef(job.def.CreatedBy); ok && cur.RepairSentAt.IsZero() && cur.RepairsTotal < repairsTotalCap {
+				cur.PausedFileHash = effectiveHash
+				if ref, ok := creatorSessionRef(effectiveCreatedBy); ok && cur.RepairSentAt.IsZero() && cur.RepairsTotal < repairsTotalCap {
 					shouldSendRepair = true
 					creatorRef = ref
 				}
@@ -1483,8 +1493,8 @@ func (l *Loop) sendRepair(ctx context.Context, job loadedJob, creatorRef string,
 		// Repairs are never queued: a busy creator records repair_error without sending.
 		return l.recordRepairError(job, "creator session is busy")
 	}
-	if l.isDeleting(job.def.ID) {
-		return l.loadJobState(job.def.ID)
+	if curJS, ok, err := l.stillPausedForRepair(job.def.ID); err != nil || !ok {
+		return curJS, err
 	}
 
 	prompt := formatRepairPrompt(job.def, lastErrorText(failedRun))
@@ -1500,6 +1510,9 @@ func (l *Loop) sendRepair(ctx context.Context, job loadedJob, creatorRef string,
 	}
 
 	return l.mutateJob(job.def.ID, job.def.KeepRuns, func(cur *JobState) bool {
+		if l.deleting[job.def.ID] || cur.PausedBy != PausedByFailStreak {
+			return false
+		}
 		cur.RepairSentAt = now
 		cur.RepairsTotal++
 		cur.RepairError = ""
@@ -1507,8 +1520,26 @@ func (l *Loop) sendRepair(ctx context.Context, job loadedJob, creatorRef string,
 	})
 }
 
+func (l *Loop) stillPausedForRepair(jobID string) (*JobState, bool, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+
+	st, roErr := l.store.Load()
+	if roErr != nil {
+		return nil, false, roErr
+	}
+	js := cloneJobState(st.Jobs[jobID])
+	if l.deleting[jobID] || js == nil || js.PausedBy != PausedByFailStreak {
+		return js, false, nil
+	}
+	return js, true, nil
+}
+
 func (l *Loop) recordRepairError(job loadedJob, msg string) (*JobState, error) {
 	return l.mutateJob(job.def.ID, job.def.KeepRuns, func(cur *JobState) bool {
+		if l.deleting[job.def.ID] || cur.PausedBy != PausedByFailStreak {
+			return false
+		}
 		cur.RepairError = msg
 		return true
 	})

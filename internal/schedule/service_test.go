@@ -2397,3 +2397,215 @@ func TestRunNow_BrokenFileFallsBackToCachedDefinition(t *testing.T) {
 		t.Fatalf("RunNow(missing id) = %v, want ErrNotFound", err)
 	}
 }
+
+func TestFailStreak_LivePausedFileHashAndSendRepairRaces(t *testing.T) {
+	t.Parallel()
+
+	t.Run("concurrent_upsert_during_poll_preserves_fail_streak_pause_on_next_tick", func(t *testing.T) {
+		t.Parallel()
+		slot := time.Date(2026, 12, 7, 8, 0, 0, 0, time.UTC)
+		dir, store, fake, loop, svc := newTestService(t, slot.Add(10*time.Second))
+		fake.addTarget("local:sess-w7u", "inst-w7u", false)
+
+		created, err := svc.Create(context.Background(), JobInput{
+			Name:           "W7 Upsert",
+			DeclarationKey: "w7-upsert-key",
+			Cron:           "0 * * * *",
+			Timezone:       "UTC",
+			Session:        "local:sess-w7u",
+			Prompt:         "v1",
+			CreatedBy:      "user",
+		})
+		if err != nil {
+			t.Fatalf("Create: %v", err)
+		}
+		id := created.Job.Definition.ID
+		if err := store.Save(State{
+			Version: StateVersion,
+			Jobs: map[string]*JobState{
+				id: {
+					LastSlot:   slot,
+					FailStreak: 4,
+					ActiveRun: &Run{
+						RunID:      "run_w7u_5",
+						Slot:       slot,
+						Status:     StatusRunning,
+						Ref:        "local:sess-w7u",
+						SessionID:  "sess-w7u",
+						InstanceID: "inst-w7u",
+						TurnID:     "turn-w7u-5",
+						Attempt:    1,
+						StartedAt:  slot,
+					},
+				},
+			},
+		}); err != nil {
+			t.Fatal(err)
+		}
+
+		pollEntered := make(chan struct{})
+		pollRelease := make(chan struct{})
+		var once sync.Once
+		fake.onPoll = func(_, _, turnID string) (RunStatus, error, bool) {
+			if turnID == "turn-w7u-5" {
+				once.Do(func() {
+					close(pollEntered)
+					<-pollRelease
+				})
+				return RunStatus{Status: appwire.TurnStatusFailed, Error: "boom"}, nil, true
+			}
+			return RunStatus{}, nil, false
+		}
+
+		tickDone := make(chan error, 1)
+		go func() { tickDone <- loop.Tick(context.Background()) }()
+		<-pollEntered
+
+		// Concurrent upsert (Enabled omitted) rewrites the TOML file while PollTurn is in flight.
+		if _, err := svc.Create(context.Background(), JobInput{
+			Name:           "W7 Upsert",
+			DeclarationKey: "w7-upsert-key",
+			Cron:           "0 * * * *",
+			Timezone:       "UTC",
+			Session:        "local:sess-w7u",
+			Prompt:         "v2-concurrent-upsert",
+			CreatedBy:      "user",
+		}); err != nil {
+			t.Fatalf("concurrent upsert: %v", err)
+		}
+		close(pollRelease)
+		if err := <-tickDone; err != nil {
+			t.Fatalf("Tick 1: %v", err)
+		}
+
+		wantHash := fileSHA256(t, filepath.Join(dir, id+".toml"))
+		js := loadJobState(t, store, id)
+		if js.PausedBy != PausedByFailStreak || js.PausedFileHash != wantHash {
+			t.Fatalf("after Tick 1: PausedBy=%q PausedFileHash=%q, want (%q, %q)", js.PausedBy, js.PausedFileHash, PausedByFailStreak, wantHash)
+		}
+
+		// Next tick must keep the fail_streak pause instead of clearing it as a hand edit.
+		fake.onPoll = nil
+		fake.advance(time.Hour)
+		if err := loop.Tick(context.Background()); err != nil {
+			t.Fatalf("Tick 2: %v", err)
+		}
+		js = loadJobState(t, store, id)
+		if js.PausedBy != PausedByFailStreak || js.FailStreak != 5 {
+			t.Fatalf("after Tick 2: PausedBy=%q FailStreak=%d, want fail_streak pause preserved with streak=5", js.PausedBy, js.FailStreak)
+		}
+	})
+
+	t.Run("concurrent_enable_during_sendRepair_skips_turn_and_metadata_writes", func(t *testing.T) {
+		t.Parallel()
+		for _, tc := range []struct {
+			name        string
+			blockOn     string // "read" or "start_ok" or "start_err"
+			wantStarts  int
+		}{
+			{name: "enable_during_ReadTarget_skips_StartTurn", blockOn: "read", wantStarts: 0},
+			{name: "enable_during_StartTurn_success_skips_RepairSentAt", blockOn: "start_ok", wantStarts: 1},
+			{name: "enable_during_StartTurn_error_skips_RepairError", blockOn: "start_err", wantStarts: 1},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				anchor := time.Date(2026, 12, 7, 7, 0, 0, 0, time.UTC)
+				slot := time.Date(2026, 12, 7, 8, 0, 0, 0, time.UTC)
+				dir, store, fake, loop, svc := newTestService(t, slot.Add(10*time.Second))
+				writeJobFile(t, dir, "w7-rep", `
+cron = "0 * * * *"
+timezone = "UTC"
+session = "local:sess-work"
+prompt = "run"
+created_by = "model:local:sess-creator"
+created_at = "2026-12-07T07:00:00Z"
+`, anchor)
+				if err := store.Save(State{
+					Version: StateVersion,
+					Jobs: map[string]*JobState{
+						"w7-rep": {
+							LastSlot:   slot,
+							FailStreak: 4,
+							ActiveRun: &Run{
+								RunID:      "run_w7r_5",
+								Slot:       slot,
+								Status:     StatusRunning,
+								Ref:        "local:sess-work",
+								SessionID:  "sess-work",
+								InstanceID: "inst-work",
+								TurnID:     "turn-w7r-5",
+								Attempt:    1,
+								StartedAt:  slot,
+							},
+						},
+					},
+				}); err != nil {
+					t.Fatal(err)
+				}
+				fake.addTarget("local:sess-work", "inst-work", false)
+				fake.addTarget("local:sess-creator", "inst-creator", false)
+				fake.setTurn("local:sess-work", "turn-w7r-5", RunStatus{Status: appwire.TurnStatusFailed, Error: "boom"})
+
+				entered := make(chan struct{})
+				release := make(chan struct{})
+				var once sync.Once
+				if tc.blockOn == "read" {
+					fake.onRead = func(ref string) (Target, error, bool) {
+						if ref == "local:sess-creator" {
+							once.Do(func() {
+								close(entered)
+								<-release
+							})
+						}
+						return Target{}, nil, false
+					}
+				} else {
+					fake.onStart = func(in TurnInput) (TurnResult, error, bool) {
+						if in.Repair {
+							once.Do(func() {
+								close(entered)
+								<-release
+							})
+							if tc.blockOn == "start_err" {
+								return TurnResult{}, errors.New("creator spawn timeout"), true
+							}
+						}
+						return TurnResult{}, nil, false
+					}
+				}
+
+				tickDone := make(chan error, 1)
+				go func() { tickDone <- loop.Tick(context.Background()) }()
+				<-entered
+
+				// User clicks Enable while sendRepair is in flight.
+				if err := svc.SetEnabled(context.Background(), "w7-rep", true); err != nil {
+					t.Fatalf("SetEnabled(true): %v", err)
+				}
+				close(release)
+				if err := <-tickDone; err != nil {
+					t.Fatalf("Tick: %v", err)
+				}
+
+				var repairStarts int
+				fake.mu.Lock()
+				for _, sc := range fake.startCalls {
+					if sc.Repair {
+						repairStarts++
+					}
+				}
+				fake.mu.Unlock()
+				if repairStarts != tc.wantStarts {
+					t.Fatalf("repair StartTurn calls = %d, want %d", repairStarts, tc.wantStarts)
+				}
+				js := loadJobState(t, store, "w7-rep")
+				if js.PausedBy != "" || js.FailStreak != 0 {
+					t.Fatalf("resumed job state = (PausedBy=%q, FailStreak=%d), want active with streak=0", js.PausedBy, js.FailStreak)
+				}
+				if !js.RepairSentAt.IsZero() || js.RepairsTotal != 0 || js.RepairError != "" {
+					t.Fatalf("resumed job repair metadata = (sent=%v, total=%d, err=%q), want all cleared", js.RepairSentAt, js.RepairsTotal, js.RepairError)
+				}
+			})
+		}
+	})
+}
