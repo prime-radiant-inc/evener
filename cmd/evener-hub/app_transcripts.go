@@ -81,11 +81,18 @@ func hubThreadTranscriptList(ctx context.Context, cfg hubcore.WebConfig, sources
 	if cfg.Past != nil {
 		_, _ = cfg.Past.Rebuild()
 		for _, entry := range cfg.Past.All() {
+			row := entry.Row()
+			// addTarget takes only a subagent whose parent is the requested root,
+			// so settle both questions on the row and project the thread only for
+			// the rows that can become a target.
+			if !row.IsSubagent || localAppRef(row.ParentSessionID) != rootRef {
+				continue
+			}
 			thread, err := pastEntryThread(ctx, cfg, entry, false)
 			if err != nil {
 				return appwire.ThreadTranscriptListResponse{}, err
 			}
-			addTarget(thread, entry.Row().TurnCount)
+			addTarget(thread, row.TurnCount)
 		}
 	}
 

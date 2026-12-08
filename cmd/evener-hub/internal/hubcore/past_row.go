@@ -149,16 +149,10 @@ func (i *PastIndex) Len() int {
 	return len(i.all)
 }
 
-// MetaFor returns the full metadata the index holds for entry. A caller that
-// reaches a field outside the resident row set goes through it, so the fields a
-// detail read needs are declared in one place instead of read off PastEntry.
-func (i *PastIndex) MetaFor(entry PastEntry) (schema.SessionMeta, error) {
-	return entry.MetaFor()
-}
-
-// MetaFor returns the full metadata of the session this entry names. Detail
-// readers that hold only an entry (a transcript read, a resume payload) call it
-// without the index; the index method above is the same seam at the index level.
+// MetaFor returns the full metadata of the session this entry names. It is the
+// one seam a detail reader crosses; a reader that only needs row fields calls
+// Row instead, and the fields a detail read needs are declared here rather than
+// read off PastEntry at each call site.
 func (e PastEntry) MetaFor() (schema.SessionMeta, error) {
 	return e.Meta, nil
 }

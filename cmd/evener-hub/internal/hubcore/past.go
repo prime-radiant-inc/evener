@@ -569,26 +569,10 @@ func (i *PastIndex) UpdateMeta(id string, meta schema.SessionMeta) bool {
 	return i.publishAndSignal(all, gen)
 }
 
-// sortPastEntries orders entries by the rail's order, building each entry's
-// order key once because building it copies the row's meta and allocates a
-// truncated title.
+// sortPastEntries orders entries by the rail's order, the rule the live rail
+// and the web tree share.
 func sortPastEntries(entries []PastEntry) {
-	if len(entries) < 2 {
-		return
-	}
-	keyed := make([]keyedPastEntry, len(entries))
-	for n := range entries {
-		keyed[n] = keyedPastEntry{entry: entries[n], key: sessionRowOrderKey(entries[n].Row())}
-	}
-	sort.SliceStable(keyed, func(a, b int) bool { return SessionOrderLess(keyed[a].key, keyed[b].key) })
-	for n := range keyed {
-		entries[n] = keyed[n].entry
-	}
-}
-
-type keyedPastEntry struct {
-	entry PastEntry
-	key   SessionOrderKey
+	sort.SliceStable(entries, func(a, b int) bool { return sessionRowLess(entries[a].Row(), entries[b].Row()) })
 }
 
 // insertSorted returns a new slice with pe inserted at its sorted position

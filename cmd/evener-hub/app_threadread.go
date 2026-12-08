@@ -82,11 +82,7 @@ func pastEntryCost(cfg hubcore.WebConfig, entry hubcore.PastEntry) *registry.Cos
 // already answer from, so both projections agree on them for the same row. A
 // row the registry cannot resolve reports an empty ladder, no support claim
 // and no default rather than a guess.
-func pastEntryReasoningFacts(cfg hubcore.WebConfig, entry hubcore.PastEntry) (effort string, levels []string, supportsReasoning bool, defaultEffort string) {
-	meta, metaErr := cfg.Past.MetaFor(entry)
-	if metaErr != nil {
-		return "", nil, false, ""
-	}
+func pastEntryReasoningFacts(cfg hubcore.WebConfig, entry hubcore.PastEntry, meta schema.SessionMeta) (effort string, levels []string, supportsReasoning bool, defaultEffort string) {
 	row := entry.Row()
 	effort = meta.Config.ReasoningEffort
 	if cfg.Registry == nil {
@@ -1852,18 +1848,18 @@ func (e listOwnershipError) Error() string { return e.err.Error() }
 func (e listOwnershipError) Unwrap() error { return e.err }
 
 func pastEntryThreadForList(ctx context.Context, cfg hubcore.WebConfig, entry hubcore.PastEntry) (appwire.Thread, error) {
-	return pastEntryThreadSummary(ctx, cfg, entry, listedACPHarness)
+	meta, err := entry.MetaFor()
+	if err != nil {
+		return appwire.Thread{}, err
+	}
+	return pastEntryThreadSummary(ctx, cfg, entry, meta, listedACPHarness)
 }
 
-func pastEntryThreadSummary(ctx context.Context, cfg hubcore.WebConfig, entry hubcore.PastEntry, archiveHarness func(hubcore.PastEntry) (string, error)) (appwire.Thread, error) {
+func pastEntryThreadSummary(ctx context.Context, cfg hubcore.WebConfig, entry hubcore.PastEntry, meta schema.SessionMeta, archiveHarness func(hubcore.PastEntry) (string, error)) (appwire.Thread, error) {
 	if err := ctx.Err(); err != nil {
 		return appwire.Thread{}, err
 	}
 	row := entry.Row()
-	meta, metaErr := cfg.Past.MetaFor(entry)
-	if metaErr != nil {
-		return appwire.Thread{}, metaErr
-	}
 	// A single unreadable or undecodable mutations journal must not fail the
 	// whole roster. Every sibling per-entry read in this function degrades
 	// instead (pastEntryCost returns nil, ownership errors are swallowed,
@@ -1938,7 +1934,7 @@ func pastEntryThreadSummary(ctx context.Context, cfg hubcore.WebConfig, entry hu
 	// footer's effort control renders beside the model picker on a cold
 	// session too. A row the registry cannot resolve stays honestly absent: no
 	// fabricated ladder, no invented capability, no guessed default.
-	reasoningEffort, reasoningEffortLevels, supportsReasoning, defaultReasoningEffort := pastEntryReasoningFacts(cfg, entry)
+	reasoningEffort, reasoningEffortLevels, supportsReasoning, defaultReasoningEffort := pastEntryReasoningFacts(cfg, entry, meta)
 	thread := appwire.Thread{
 		ID:            row.ID,
 		SessionID:     row.ID,
@@ -2047,15 +2043,15 @@ type pastEntryThreadProjection struct {
 }
 
 func projectPastEntryThread(ctx context.Context, cfg hubcore.WebConfig, entry hubcore.PastEntry, projection pastEntryThreadProjection) (appwire.Thread, error) {
-	thread, err := pastEntryThreadSummary(ctx, cfg, entry, savedACPHarness)
-	if err != nil {
-		return appwire.Thread{}, err
-	}
-	row := entry.Row()
 	meta, err := entry.MetaFor()
 	if err != nil {
 		return appwire.Thread{}, err
 	}
+	thread, err := pastEntryThreadSummary(ctx, cfg, entry, meta, savedACPHarness)
+	if err != nil {
+		return appwire.Thread{}, err
+	}
+	row := entry.Row()
 	branch, origin := row.GitBranch, sanitizeGitRemote(meta.EnvInfo.GitOriginURL)
 	if branch != "" || origin != "" {
 		thread.GitInfo = &appwire.GitInfo{Branch: branch, OriginURL: origin}
