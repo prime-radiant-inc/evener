@@ -201,7 +201,7 @@ func refreshHubMessageSearchOnce(ctx context.Context, index *hubcore.MessageSear
 func messageSearchSessions(entries []hubcore.PastEntry) []hubcore.MessageSearchSession {
 	sessions := make([]hubcore.MessageSearchSession, 0, len(entries))
 	for _, entry := range entries {
-		sessions = append(sessions, hubcore.MessageSearchSession{ID: entry.Meta.ID, TranscriptPath: pastTranscriptPath(entry)})
+		sessions = append(sessions, hubcore.MessageSearchSession{ID: entry.Row().ID, TranscriptPath: pastTranscriptPath(entry)})
 	}
 	return sessions
 }

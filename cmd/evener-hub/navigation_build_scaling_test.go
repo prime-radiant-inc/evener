@@ -274,7 +274,11 @@ func TestNavigationOwnershipWalksOnlyAffectedSessions(t *testing.T) {
 	daemon := web.cfg.Roster.List()[0]
 	child, grandchild := mustSessionID(t), mustSessionID(t)
 	now := time.Now()
-	metas := web.cfg.Past.AllMetas()
+	rows := web.cfg.Past.Rows()
+	metas := make([]schema.SessionMeta, 0, len(rows)+2)
+	for _, row := range rows {
+		metas = append(metas, row.Meta())
+	}
 	metas = append(metas,
 		schema.SessionMeta{ID: child, ParentSessionID: daemon.SessionID, JobTreeRootSessionID: daemon.SessionID, CreatedAt: now.Add(-time.Hour), UpdatedAt: now},
 		schema.SessionMeta{ID: grandchild, ParentSessionID: child, JobTreeRootSessionID: daemon.SessionID, CreatedAt: now.Add(-time.Hour), UpdatedAt: now},

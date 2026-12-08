@@ -12,14 +12,14 @@ func savedACPHarness(entry hubcore.PastEntry) (string, error) {
 	if entry.StateDir == "" {
 		return "", nil
 	}
-	return acpbridge.ProfileForSession(entry.StateDir, entry.Meta)
+	return acpbridge.ProfileForSession(entry.StateDir, entry.Row().Meta())
 }
 
 func listedACPHarness(entry hubcore.PastEntry) (string, error) {
 	// The indexed owner is sufficient to label a read-only row. Without it,
 	// check the journal: even a damaged marker distinguishes a foreign archive.
-	if entry.Meta.ACPHarness != "" {
-		return entry.Meta.ACPHarness, nil
+	if row := entry.Row(); row.ACPHarness != "" {
+		return row.ACPHarness, nil
 	}
 	return savedACPHarness(entry)
 }
@@ -78,5 +78,5 @@ func savedACPResume(ctx context.Context, cfg hubcore.WebConfig, id string) (hubc
 	if profile == "" || err != nil {
 		return hubcore.ResumeRequest{}, err
 	}
-	return hubcore.ResumeRequest{ACPHarness: profile, SessionID: id, StateDir: entry.StateDir, WorkingDir: entry.Meta.EnvInfo.WorkingDir}, nil
+	return hubcore.ResumeRequest{ACPHarness: profile, SessionID: id, StateDir: entry.StateDir, WorkingDir: entry.Row().WorkingDir}, nil
 }

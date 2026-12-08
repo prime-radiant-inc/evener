@@ -611,19 +611,20 @@ func (o *sessionOperations) activity(ctx context.Context, p appwire.SessionActiv
 }
 
 func retainedActivityParams(e hubcore.PastEntry, p appwire.SessionActivityRequest) appwire.SessionActivityListParams {
-	return appwire.SessionActivityListParams{Ref: appwire.Ref{SourceID: "local", ThreadID: e.Meta.ID}.String(), Scope: p.Scope, Cursor: p.Cursor, Limit: p.Limit}
+	return appwire.SessionActivityListParams{Ref: appwire.Ref{SourceID: "local", ThreadID: e.Row().ID}.String(), Scope: p.Scope, Cursor: p.Cursor, Limit: p.Limit}
 }
 func loadRetainedActivitySummary(ctx context.Context, e hubcore.PastEntry, p appwire.SessionActivityRequest) (appwire.SessionActivitySummary, error) {
-	return agent.LoadSessionActivitySummary(ctx, e.StateDir, e.Meta.ID, appwire.SessionActivityReadParams{Ref: appwire.Ref{SourceID: "local", ThreadID: e.Meta.ID}.String(), Scope: p.Scope})
+	row := e.Row()
+	return agent.LoadSessionActivitySummary(ctx, e.StateDir, row.ID, appwire.SessionActivityReadParams{Ref: appwire.Ref{SourceID: "local", ThreadID: row.ID}.String(), Scope: p.Scope})
 }
 func loadRetainedActivityDelegates(ctx context.Context, e hubcore.PastEntry, p appwire.SessionActivityRequest) (appwire.SessionDelegatesResponse, error) {
-	return agent.LoadSessionActivityDelegates(ctx, e.StateDir, e.Meta.ID, retainedActivityParams(e, p))
+	return agent.LoadSessionActivityDelegates(ctx, e.StateDir, e.Row().ID, retainedActivityParams(e, p))
 }
 func loadRetainedActivityJobs(ctx context.Context, e hubcore.PastEntry, p appwire.SessionActivityRequest) (appwire.SessionJobsResponse, error) {
-	return agent.LoadSessionActivityJobs(ctx, e.StateDir, e.Meta.ID, retainedActivityParams(e, p))
+	return agent.LoadSessionActivityJobs(ctx, e.StateDir, e.Row().ID, retainedActivityParams(e, p))
 }
 func loadRetainedActivityWatches(ctx context.Context, e hubcore.PastEntry, p appwire.SessionActivityRequest) (appwire.SessionWatchesResponse, error) {
-	return agent.LoadSessionActivityWatches(ctx, e.StateDir, e.Meta.ID, retainedActivityParams(e, p))
+	return agent.LoadSessionActivityWatches(ctx, e.StateDir, e.Row().ID, retainedActivityParams(e, p))
 }
 
 func (o *sessionOperations) taskInstance(ctx context.Context, ref string) (string, error) {

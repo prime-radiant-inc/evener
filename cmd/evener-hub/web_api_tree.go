@@ -365,9 +365,10 @@ func sessionsUnderIncompatibleDaemons(past []hubcore.PastEntry, live []hubcore.L
 	}
 	linked := make(map[string][]string, len(past))
 	for _, entry := range past {
-		for _, owner := range []string{entry.Meta.ParentSessionID, entry.Meta.JobTreeRootSessionID} {
+		row := entry.Row()
+		for _, owner := range []string{row.ParentSessionID, row.JobTreeRootSessionID} {
 			if owner != "" {
-				linked[owner] = append(linked[owner], entry.Meta.ID)
+				linked[owner] = append(linked[owner], row.ID)
 			}
 		}
 	}
@@ -383,7 +384,7 @@ func sessionsUnderIncompatibleDaemons(past []hubcore.PastEntry, live []hubcore.L
 	}
 	var affected []hubcore.PastEntry
 	for _, entry := range past {
-		if reached[entry.Meta.ID] {
+		if reached[entry.Row().ID] {
 			affected = append(affected, entry)
 		}
 	}
@@ -416,7 +417,7 @@ func (s *WebServer) navigationSnapshotInputs(ctx context.Context) navigationSnap
 		pastEntries = s.cfg.Past.All()
 		metas = make([]schema.SessionMeta, 0, len(pastEntries))
 		for _, entry := range pastEntries {
-			metas = append(metas, entry.Meta)
+			metas = append(metas, entry.Row().Meta())
 		}
 	}
 	// The indexed harness label is the row-scope ownership fact the archived
@@ -424,8 +425,9 @@ func (s *WebServer) navigationSnapshotInputs(ctx context.Context) navigationSnap
 	// read for the sessions the index has not labeled.
 	acpThreadIDs := make(map[string]bool, len(pastEntries))
 	for _, entry := range pastEntries {
-		if entry.Meta.ACPHarness != "" {
-			acpThreadIDs[entry.Meta.ID] = true
+		row := entry.Row()
+		if row.ACPHarness != "" {
+			acpThreadIDs[row.ID] = true
 		}
 	}
 	// Healthy navigation snapshots need no persisted ownership scan.
@@ -441,24 +443,25 @@ func (s *WebServer) navigationSnapshotInputs(ctx context.Context) navigationSnap
 			roots = s.cfg.Past.RootIndex()
 		}
 		for _, past := range sessionsUnderIncompatibleDaemons(pastEntries, live, unconfirmed) {
-			if roots.IsSubagent(past.Meta.ID) || running[past.Meta.ID] {
+			row := past.Row()
+			if roots.IsSubagent(row.ID) || running[row.ID] {
 				continue
 			}
-			owner, incompatible, err := restartRequiredDaemon(ctx, s.cfg, "", past.Meta.ID)
+			owner, incompatible, err := restartRequiredDaemon(ctx, s.cfg, "", row.ID)
 			if err != nil {
 				if ownershipErr == nil {
 					ownershipErr = err
 				}
 				continue
 			}
-			if !incompatible || owner.SessionID == past.Meta.ID || localSpawnWorkspaceRef(owner.Entry) == localAppRef(past.Meta.ID) {
+			if !incompatible || owner.SessionID == row.ID || localSpawnWorkspaceRef(owner.Entry) == localAppRef(row.ID) {
 				continue
 			}
 			entry := owner.Entry
-			entry.ThreadID = past.Meta.ID
-			entry.WorkspaceRef = localAppRef(past.Meta.ID)
-			entry.WorkingDir = hubcore.EffectiveWorkingDir(past.Meta)
-			child := hubcore.LiveEntry{Entry: entry, SessionID: past.Meta.ID, Status: owner.Status}
+			entry.ThreadID = row.ID
+			entry.WorkspaceRef = localAppRef(row.ID)
+			entry.WorkingDir = hubcore.EffectiveWorkingDir(row.Meta())
+			child := hubcore.LiveEntry{Entry: entry, SessionID: row.ID, Status: owner.Status}
 			live = append(live, child)
 		}
 
@@ -523,7 +526,7 @@ func (s *WebServer) navigationSnapshotInputs(ctx context.Context) navigationSnap
 	// resolution failed on. A path that did resolve keeps its resolved
 	// identity; the fallback never overrides it.
 	for _, entry := range pastEntries {
-		path := hubcore.EffectiveWorkingDir(entry.Meta)
+		path := hubcore.EffectiveWorkingDir(entry.Row().Meta())
 		if path == "" {
 			continue
 		}

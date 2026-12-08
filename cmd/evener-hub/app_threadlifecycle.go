@@ -1607,9 +1607,10 @@ func resumeRequestForConfig(cfg hubcore.WebConfig, id string) (hubcore.ResumeReq
 			// Task 18's resume re-entry (not this `--dir`) takes it back
 			// into the worktree, honoring the lock/validation rules there
 			// (native worktree tools spec §7 "Hub consumers").
-			req.WorkingDir = hubcore.EffectiveWorkingDir(pe.Meta)
+			row := pe.Row()
+			req.WorkingDir = hubcore.EffectiveWorkingDir(row.Meta())
 			req.StateDir = pe.StateDir
-			provider := strings.TrimSpace(pe.Meta.ProfileID)
+			provider := strings.TrimSpace(row.ProfileID)
 			if provider == "" {
 				return hubcore.ResumeRequest{}, fmt.Errorf("session %s has no provider profile: cannot resume", id)
 			}
@@ -1618,10 +1619,10 @@ func resumeRequestForConfig(cfg hubcore.WebConfig, id string) (hubcore.ResumeReq
 				return hubcore.ResumeRequest{}, fmt.Errorf("resolve resume project: %w", projectErr)
 			}
 			req.Project = project
-			if pe.Meta.Model != "" {
+			if row.Model != "" {
 				req.Provider = provider
 				req.Resolved = launchconfig.Resolved{Effective: launchconfig.Layer{
-					Model: provider + "/" + pe.Meta.Model,
+					Model: provider + "/" + row.Model,
 				}}
 			}
 			// The resumed daemon still honors the api_log launch option
@@ -1894,8 +1895,9 @@ func (f forkRequest) buildForkResponse(childID, originalInput string) appwire.Th
 	profile := f.modelOverride.Provider
 	if (model == "" || profile == "") && f.cfg.Past != nil {
 		if pe, ok := f.cfg.Past.Find(childID); ok {
-			model = cmp.Or(model, pe.Meta.Model)
-			profile = cmp.Or(profile, pe.Meta.ProfileID)
+			row := pe.Row()
+			model = cmp.Or(model, row.Model)
+			profile = cmp.Or(profile, row.ProfileID)
 		}
 	}
 	resp.Thread.ModelProvider = model
