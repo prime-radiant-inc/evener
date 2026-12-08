@@ -34,17 +34,27 @@ func TrimTrailingPartial(b []byte) []byte {
 	return b
 }
 
+func trimLeadingPartial[S ~string | ~[]byte](s S) S {
+	i := 0
+	for i < len(s) && i < utf8.UTFMax-1 && !utf8.RuneStart(s[i]) {
+		i++
+	}
+	return s[i:]
+}
+
 // TrimLeadingPartial drops UTF-8 continuation bytes left dangling at the START
 // of a byte slice cut at an arbitrary offset. It drops at most three: that is the
 // longest continuation run a 4-byte rune can leave behind a cut, so output that
 // is not UTF-8 at all keeps every byte past that bound instead of having a whole
 // run of 0x80-0xBF bytes eaten.
 func TrimLeadingPartial(b []byte) []byte {
-	i := 0
-	for i < len(b) && i < utf8.UTFMax-1 && !utf8.RuneStart(b[i]) {
-		i++
-	}
-	return b[i:]
+	return trimLeadingPartial(b)
+}
+
+// TrimLeadingPartialString is TrimLeadingPartial for a string slice, avoiding a
+// round-trip through []byte.
+func TrimLeadingPartialString(s string) string {
+	return trimLeadingPartial(s)
 }
 
 // cutAtMost bounds s to at most maxBytes bytes without splitting a rune: when
