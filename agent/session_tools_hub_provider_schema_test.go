@@ -289,20 +289,13 @@ func TestManagerProviderSchemasDefineRequiredPropertiesOnGoogleWire(t *testing.T
 	})
 
 	t.Run("hub_only_manager_tools", func(t *testing.T) {
-		compose := func(def llm.ToolDefinition, err error) llm.ToolDefinition {
-			t.Helper()
-			if err != nil {
-				t.Fatalf("compose hub-only definition: %v", err)
-			}
-			return def
-		}
 		hubOnly := []llm.ToolDefinition{
-			compose(managerReadDefinition(tool.DefJobStatusNamed(tool.DefaultResultToolName), false)),
-			compose(managerReadDefinition(tool.DefJobListNamed(tool.DefaultResultToolName), false)),
-			compose(managerReadDefinition(tool.DefReadTranscript(), false)),
-			compose(managerReadDefinition(tool.DefModelList(), false)),
-			compose(managerDelegateDefinition(tool.DefDelegate(), false)),
-			compose(managerSendDefinition(tool.DefDelegateSendNamed(tool.DefaultResultToolName), false)),
+			managerReadDefinition(tool.DefJobStatusNamed(tool.DefaultResultToolName), false),
+			managerReadDefinition(tool.DefJobListNamed(tool.DefaultResultToolName), false),
+			managerReadDefinition(tool.DefReadTranscript(), false),
+			managerReadDefinition(tool.DefModelList(), false),
+			managerDelegateDefinition(tool.DefDelegate(), false),
+			managerSendDefinition(tool.DefDelegateSendNamed(tool.DefaultResultToolName), false),
 		}
 		names := make([]string, len(hubOnly))
 		for i, td := range hubOnly {

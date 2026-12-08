@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"primeradiant.com/evener/agent/execenv"
+	"primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/appwire"
 )
 
@@ -39,12 +40,7 @@ func (s *Session) composeHubStopTool() {
 		return
 	}
 	registered := *base
-	params, cloneErr := cloneToolParams(registered.Definition.Parameters)
-	if cloneErr != nil {
-		// The ordinary registration stays; a Manager branch composed from
-		// a failed clone would serve a corrupt schema.
-		return
-	}
+	params := tool.CloneSchemaMap(registered.Definition.Parameters)
 	registered.Definition.Parameters = managerStopSchema(params)
 	// Requiring every property would require both target and hub, an invalid call.
 	registered.Definition = withStrictOff(registered.Definition)
