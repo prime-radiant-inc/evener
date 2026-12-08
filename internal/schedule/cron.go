@@ -5,6 +5,7 @@ package schedule
 import (
 	"errors"
 	"fmt"
+	"math"
 	"math/bits"
 	"strconv"
 	"strings"
@@ -376,21 +377,33 @@ func (s CronSchedule) Occurrences(after, until time.Time, loc *time.Location, co
 // itself is already a valid match <= until.
 func (s CronSchedule) latestOccurrence(cur, until time.Time, loc *time.Location) time.Time {
 	hi := until
+	if hi.In(loc).Year() >= maxCronYear {
+		// Next() never emits matches in year >= maxCronYear (in loc); Jan 2 UTC
+		// bounds the last valid local minute across all timezone offsets.
+		capHi := time.Date(maxCronYear, time.January, 2, 0, 0, 0, 0, time.UTC)
+		if capHi.Before(hi) && !capHi.Before(cur) {
+			hi = capHi
+		}
+	}
+	base := hi
 	step := time.Minute
 	for {
-		cand := until.Add(-step)
+		cand := base.Add(-step)
 		if !cand.After(cur) {
 			break
 		}
-		if next := s.Next(cand, loc); !next.IsZero() && !next.After(until) {
+		if next := s.Next(cand, loc); !next.IsZero() && !next.After(hi) {
 			cur = next
 			break
 		}
 		hi = cand
+		if step > math.MaxInt64/2 {
+			break
+		}
 		step *= 2
 	}
-	for hi.Sub(cur) > time.Hour {
-		mid := cur.Add(hi.Sub(cur) / 2)
+	for hi.Unix()-cur.Unix() > 3600 {
+		mid := time.Unix(cur.Unix()+(hi.Unix()-cur.Unix())/2, 0).UTC()
 		if next := s.Next(mid, loc); !next.IsZero() && !next.After(hi) {
 			cur = next
 		} else {

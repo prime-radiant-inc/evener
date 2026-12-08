@@ -522,3 +522,61 @@ func TestOccurrences_BoundedOnLargeClockGap(t *testing.T) {
 		t.Fatalf("recent parity mismatch: capped=(%v,%d) uncapped=(%v,%d)", sCap, cCap, sRaw, cRaw)
 	}
 }
+
+func TestOccurrences_PastMaxCronYearTerminatesWithoutOverflow(t *testing.T) {
+	t.Parallel()
+
+	everyMin, err := ParseCron("* * * * *")
+	if err != nil {
+		t.Fatalf("ParseCron: %v", err)
+	}
+
+	type result struct {
+		slots     []time.Time
+		collapsed int
+	}
+	runBounded := func(t *testing.T, loc *time.Location, after, until time.Time, capN int) ([]time.Time, int) {
+		t.Helper()
+		ch := make(chan result, 1)
+		go func() {
+			s, c := everyMin.Occurrences(after, until, loc, capN)
+			ch <- result{slots: s, collapsed: c}
+		}()
+		select {
+		case res := <-ch:
+			return res.slots, res.collapsed
+		case <-time.After(2 * time.Second):
+			t.Fatalf("Occurrences(%s, %s, %s) hung (>2s; int64 Duration overflow)", after, until, loc)
+			return nil, 0
+		}
+	}
+
+	after := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	until := time.Date(3300, 1, 1, 0, 0, 0, 0, time.UTC)
+
+	slots, collapsed := runBounded(t, time.UTC, after, until, 1000)
+	wantUTC := time.Date(2999, 12, 31, 23, 59, 0, 0, time.UTC)
+	if len(slots) != 1 || !slots[0].Equal(wantUTC) || collapsed != 1000 {
+		t.Fatalf("UTC year-3300 Occurrences = (%v, %d), want ([%s], 1000)", slots, collapsed, wantUTC)
+	}
+
+	// Negative-offset timezone whose 2999-12-31 23:59 falls on 3000-01-01 UTC.
+	ny, err := time.LoadLocation("America/New_York")
+	if err != nil {
+		t.Fatalf("LoadLocation: %v", err)
+	}
+	slots, collapsed = runBounded(t, ny, after, until, 1000)
+	wantNY := time.Date(2999, 12, 31, 23, 59, 0, 0, ny).UTC()
+	if len(slots) != 1 || !slots[0].Equal(wantNY) || collapsed != 1000 {
+		t.Fatalf("NY year-3300 Occurrences = (%v, %d), want ([%s], 1000)", slots, collapsed, wantNY)
+	}
+
+	// Ordinary recent case remains unchanged.
+	rAfter := time.Date(2026, 12, 7, 15, 0, 0, 0, time.UTC)
+	rUntil := time.Date(2026, 12, 7, 15, 5, 30, 0, time.UTC)
+	slots, collapsed = everyMin.Occurrences(rAfter, rUntil, time.UTC, 1000)
+	wantRecent := time.Date(2026, 12, 7, 15, 5, 0, 0, time.UTC)
+	if len(slots) != 1 || !slots[0].Equal(wantRecent) || collapsed != 4 {
+		t.Fatalf("recent Occurrences = (%v, %d), want ([%s], 4)", slots, collapsed, wantRecent)
+	}
+}
