@@ -138,7 +138,7 @@ func execFileReadWith(ctx context.Context, args map[string]any, guard readGuard,
 			"path":      path,
 			"content":   result,
 			"offset":    startOffset,
-			"truncated": meta.Truncated,
+			"truncated": meta.Truncated || meta.ClampedLines > 0,
 			"numbered":  !unnumberedTail,
 		}
 		if meta.StartLine > 0 && meta.EndLine >= meta.StartLine {

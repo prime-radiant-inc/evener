@@ -423,4 +423,68 @@ func TestBuiltinReadTools_PopulateStructuredValueAndImageSourcePath(t *testing.T
 			t.Fatalf("grep oversized StructuredValue[truncated] = %#v, want true (output=%q)", sv["truncated"], res.Output)
 		}
 	})
+
+	t.Run("read_file sets truncated=true when long lines are clamped within the window", func(t *testing.T) {
+		longDir := t.TempDir()
+		longLine := strings.Repeat("a", 2500) + "\n"
+		if err := os.WriteFile(filepath.Join(longDir, "minified.js"), []byte(longLine), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		longEnv := execenv.NewLocalExecutionEnvironment(longDir)
+		res := reg.ExecuteCall(t.Context(), longEnv, llm.ToolCallData{
+			ID:        "rf_clamped_line",
+			Name:      "read_file",
+			Arguments: json.RawMessage(`{"file_path":"minified.js"}`),
+		})
+		if res.IsError {
+			t.Fatalf("read_file clamped error: %s", res.Output)
+		}
+		sv, ok := res.StructuredValue.(map[string]any)
+		if !ok {
+			t.Fatalf("read_file clamped StructuredValue = %T, want map[string]any", res.StructuredValue)
+		}
+		if sv["truncated"] != true {
+			t.Fatalf("read_file clamped StructuredValue[truncated] = %#v, want true", sv["truncated"])
+		}
+	})
+
+	t.Run("grep_search bounds single matching line whose JSON encoding exceeds 2 MiB", func(t *testing.T) {
+		escDir := t.TempDir()
+		// 400 KiB of '<' fits easily under grep's 16 MiB file cap and 8 MiB
+		// retained-output cap, but expands 6x (\u003c) to ~2.4 MiB in json.Marshal.
+		body := "needle_big_json " + strings.Repeat("<", 400_000) + "\n"
+		if err := os.WriteFile(filepath.Join(escDir, "escaped.txt"), []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		escEnv := execenv.NewLocalExecutionEnvironment(escDir)
+		res := reg.ExecuteCall(t.Context(), escEnv, llm.ToolCallData{
+			ID:        "grep_encoded_cap",
+			Name:      "grep",
+			Arguments: json.RawMessage(`{"pattern":"needle_big_json","output_mode":"content"}`),
+		})
+		if res.IsError {
+			t.Fatalf("grep encoded cap error: %s", res.Output)
+		}
+		sv, ok := res.StructuredValue.(map[string]any)
+		if !ok {
+			t.Fatalf("grep encoded cap StructuredValue = %T, want map[string]any", res.StructuredValue)
+		}
+		if sv["truncated"] != true {
+			t.Fatalf("grep encoded cap StructuredValue[truncated] = %#v, want true", sv["truncated"])
+		}
+		matches, ok := sv["matches"].([]tool.GrepMatch)
+		if !ok || len(matches) != 1 {
+			t.Fatalf("grep encoded cap matches = %#v, want 1 truncated match", sv["matches"])
+		}
+		if matches[0].Path != "escaped.txt" || matches[0].Line != 1 {
+			t.Fatalf("grep encoded cap match meta = path:%q line:%d, want escaped.txt:1", matches[0].Path, matches[0].Line)
+		}
+		encoded, err := json.Marshal(sv)
+		if err != nil {
+			t.Fatalf("json.Marshal(sv): %v", err)
+		}
+		if len(encoded) > maxGrepStructuredEncodedBytes {
+			t.Fatalf("encoded StructuredValue len = %d, want <= %d", len(encoded), maxGrepStructuredEncodedBytes)
+		}
+	})
 }
