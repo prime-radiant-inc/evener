@@ -2441,6 +2441,88 @@ func TestScheduleAdapter_MaxTurnsExhaustionMapsToLaunchRejected(t *testing.T) {
 	}
 }
 
+func TestScheduleAdapter_RemoteDaemonRestartRequiredDefersWithoutAttemptChurn(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+	defer cancel()
+
+	restartWire := appwire.WireError{
+		Code:    appwire.CodeConflict,
+		Message: "Session restart required: daemon uses an incompatible protocol.",
+		Data:    appwire.ErrorData{EvenerErrorInfo: appwire.ErrorConflict, Cause: "daemonRestartRequired"},
+	}
+
+	// 1. Bare wire Conflict carrying Cause: "daemonRestartRequired" defers raw
+	// (neither ErrMutationRejected nor ErrLaunchRejected nor ErrTargetBusy).
+	got := classifyScheduleStartTurnError(hubcore.WebConfig{}, "peer-rr:sess-rr", restartWire)
+	if errors.Is(got, schedule.ErrMutationRejected) || errors.Is(got, schedule.ErrLaunchRejected) || errors.Is(got, schedule.ErrTargetBusy) {
+		t.Fatalf("classifyScheduleStartTurnError(remote daemonRestartRequired) = %v, want raw deferred error", got)
+	}
+	if !isDaemonRestartRequiredError(got) {
+		t.Fatalf("classifyScheduleStartTurnError(remote daemonRestartRequired) lost cause: %v", got)
+	}
+
+	// 2. Local twin wrapped in sessionRecoveryAdmissionError stays ErrLaunchRejected.
+	localErr := sessionRecoveryAdmissionError{restartWire}
+	if gotLocal := classifyScheduleStartTurnError(hubcore.WebConfig{}, "local:sess-rr", localErr); !errors.Is(gotLocal, schedule.ErrLaunchRejected) {
+		t.Fatalf("classifyScheduleStartTurnError(local sessionRecoveryAdmissionError) = %v, want ErrLaunchRejected", gotLocal)
+	}
+
+	// 3. End-to-end remote StartTurn on a ThreadStatusRestartRequired target:
+	// forwards Automatic: true on MethodThreadResume and defers raw on refusal.
+	var resumeSawAutomatic atomic.Bool
+	var resumeCalls atomic.Int32
+	remoteSrv := appserver.NewServer(appserver.ServerConfig{ServerName: "remote-par5-w8", Version: "test", SourceID: "local"})
+	t.Cleanup(func() { _ = remoteSrv.Shutdown(context.Background()) })
+	readReply := func(_ context.Context, _ appwire.ThreadReadParams) (appwire.ThreadReadResponse, error) {
+		return appwire.ThreadReadResponse{
+			BootGeneration: appwire.DaemonlessBootGeneration,
+			Thread: appwire.Thread{
+				ID:        "sess-rr",
+				SessionID: "sess-rr",
+				Status:    appwire.ThreadStatus{Type: appwire.ThreadStatusRestartRequired},
+				Evener:    appwire.EvenerThread{Ref: "local:sess-rr"},
+			},
+		}, nil
+	}
+	appserver.HandleTyped(remoteSrv.Router(), appwire.MethodThreadRead, readReply)
+	appserver.HandleTyped(remoteSrv.Router(), appwire.MethodEvenerThreadMetadataRead, readReply)
+	appserver.HandleTyped(remoteSrv.Router(), appwire.MethodThreadResume, func(_ context.Context, params appwire.ThreadResumeParams) (appwire.ThreadResumeResponse, error) {
+		resumeCalls.Add(1)
+		resumeSawAutomatic.Store(params.Automatic)
+		return appwire.ThreadResumeResponse{}, restartWire
+	})
+	remoteHTTP := httptest.NewServer(http.HandlerFunc(remoteSrv.ServeWebSocket))
+	t.Cleanup(func() {
+		remoteHTTP.CloseClientConnections()
+		remoteHTTP.Close()
+	})
+	remoteClient := dialHubRPC(t, remoteHTTP)
+	t.Cleanup(func() { _ = remoteClient.Close() })
+	mustInitializeHubClient(t, remoteClient)
+
+	f := newScheduleAdapterFixture(t, nil)
+	remoteSrc := appsource.NewRemoteHubSource("peer-rr", nil, func(context.Context, string) (*appwire.Client, error) {
+		return remoteClient, nil
+	})
+	remoteSrc.SetHostOnline(func() bool { return true })
+	f.sources.Add(remoteSrc)
+	f.operations.sources = f.sources
+	f.adapter.sources = f.sources
+
+	_, err := f.adapter.StartTurn(ctx, schedule.TurnInput{
+		Ref:                "peer-rr:sess-rr",
+		ExpectedInstanceID: "sess-rr",
+		ClientMutationID:   "mut-rr-1",
+		Input:              "scheduled ping",
+	})
+	if err == nil || errors.Is(err, schedule.ErrMutationRejected) || errors.Is(err, schedule.ErrLaunchRejected) || errors.Is(err, schedule.ErrTargetBusy) {
+		t.Fatalf("StartTurn(remote restartRequired) = %v, want raw deferred error", err)
+	}
+	if !isDaemonRestartRequiredError(err) || resumeCalls.Load() != 1 || !resumeSawAutomatic.Load() {
+		t.Fatalf("StartTurn err=%v (restartRequired=%v) remote MethodThreadResume calls=%d automatic=%v, want restartRequired + 1 / true", err, isDaemonRestartRequiredError(err), resumeCalls.Load(), resumeSawAutomatic.Load())
+	}
+}
+
 func TestScheduleAdapter_InterruptConflictMapsToErrInterruptConflict(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()

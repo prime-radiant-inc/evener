@@ -988,6 +988,9 @@ func classifyScheduleStartTurnError(cfg hubcore.WebConfig, ref string, err error
 		if strings.Contains(wire.Message, "max_turns exhausted at limit") {
 			return fmt.Errorf("%w: %w", schedule.ErrLaunchRejected, err)
 		}
+		if isDaemonRestartRequiredError(err) {
+			return err
+		}
 		return fmt.Errorf("%w: %w", schedule.ErrMutationRejected, err)
 	}
 	if hasData && (data.Cause == appwire.JournaledRejectionCause || data.MutationOutcome == appwire.MutationOutcomeNotAccepted) {
