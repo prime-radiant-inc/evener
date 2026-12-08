@@ -518,6 +518,53 @@ func TestBuiltinReadTools_PopulateStructuredValueAndImageSourcePath(t *testing.T
 		if len(encoded) > maxGrepStructuredEncodedBytes {
 			t.Fatalf("encoded StructuredValue len = %d, want <= %d", len(encoded), maxGrepStructuredEncodedBytes)
 		}
+
+		// Oversized leading context line followed by a small matching directive:
+		// shortening row 0 must charge the budget and continue collecting row 1.
+		bundleDir := t.TempDir()
+		bundleBody := strings.Repeat("a", 3<<20) + "\n//# sourceMappingURL=app.js.map\n"
+		if err := os.WriteFile(filepath.Join(bundleDir, "bundle.js"), []byte(bundleBody), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		bundleEnv := execenv.NewLocalExecutionEnvironment(bundleDir)
+		t.Cleanup(bundleEnv.Cleanup)
+		wantBundleRaw, err := bundleEnv.Grep(t.Context(), "sourceMappingURL", "", "", false, execenv.DefaultGrepMaxResults, "content", 1)
+		if err != nil {
+			t.Fatalf("bundleEnv.Grep: %v", err)
+		}
+		ctxRes := reg.ExecuteCall(t.Context(), bundleEnv, llm.ToolCallData{
+			ID:        "grep_oversized_ctx_then_match",
+			Name:      "grep",
+			Arguments: json.RawMessage(`{"pattern":"sourceMappingURL","output_mode":"content","context_lines":1}`),
+		})
+		if ctxRes.IsError {
+			t.Fatalf("grep oversized context error: %s", ctxRes.Output)
+		}
+		if ctxRes.FullOutput != wantBundleRaw {
+			t.Fatalf("grep oversized context FullOutput mismatch (len=%d, want %d)", len(ctxRes.FullOutput), len(wantBundleRaw))
+		}
+		ctxSV := ctxRes.StructuredValue.(map[string]any)
+		if ctxSV["truncated"] != true {
+			t.Fatalf("grep oversized context StructuredValue[truncated] = %#v, want true", ctxSV["truncated"])
+		}
+		ctxMatches, ok := ctxSV["matches"].([]tool.GrepMatch)
+		if !ok || len(ctxMatches) != 2 {
+			t.Fatalf("grep oversized context matches len = %d, want 2 (context + directive)", len(ctxMatches))
+		}
+		if ctxMatches[0].Path != "bundle.js" || ctxMatches[0].Line != 1 || !ctxMatches[0].IsContext {
+			t.Fatalf("row 0 = %+v, want bundle.js:1 context", ctxMatches[0])
+		}
+		wantDirective := tool.GrepMatch{Path: "bundle.js", Line: 2, Text: "//# sourceMappingURL=app.js.map"}
+		if ctxMatches[1] != wantDirective {
+			t.Fatalf("row 1 = %+v, want %+v", ctxMatches[1], wantDirective)
+		}
+		ctxEncoded, err := json.Marshal(ctxSV)
+		if err != nil {
+			t.Fatalf("json.Marshal(ctxSV): %v", err)
+		}
+		if len(ctxEncoded) > maxGrepStructuredEncodedBytes {
+			t.Fatalf("encoded ctxSV len = %d, want <= %d", len(ctxEncoded), maxGrepStructuredEncodedBytes)
+		}
 	})
 
 	t.Run("read_file empty and past-EOF reads return empty unnumbered structured content while preserving Output and unnumbered tails", func(t *testing.T) {

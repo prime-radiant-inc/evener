@@ -1061,6 +1061,7 @@ func boundGrepStructuredMatches(all []tool.GrepMatch) ([]tool.GrepMatch, bool) {
 	}
 
 	usedBytes := envelopeBytes
+	truncated := false
 	for i := range all {
 		mBytes := jsonEncodedBytes(all[i]) + 1
 		if i == 0 && usedBytes+mBytes > maxGrepStructuredEncodedBytes {
@@ -1071,14 +1072,16 @@ func boundGrepStructuredMatches(all []tool.GrepMatch) ([]tool.GrepMatch, bool) {
 			if usedBytes+mBytes > maxGrepStructuredEncodedBytes {
 				return []tool.GrepMatch{}, true
 			}
-			return all[:1], true
+			usedBytes += mBytes
+			truncated = true
+			continue
 		}
 		if usedBytes+mBytes > maxGrepStructuredEncodedBytes {
 			return all[:i], true
 		}
 		usedBytes += mBytes
 	}
-	return all, false
+	return all, truncated
 }
 
 func execFileGrep(ctx context.Context, env execenv.ExecutionEnvironment, args map[string]any) (any, error) {
