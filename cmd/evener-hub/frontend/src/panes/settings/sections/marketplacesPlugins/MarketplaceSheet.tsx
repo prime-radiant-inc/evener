@@ -115,13 +115,25 @@ export function MarketplaceSheet({
   // continuation - an edit re-clones the repo, so seconds pass in which the
   // user can dismiss the sheet or open another marketplace.
   const liveName = useRef(marketplaceName);
+  // The host's extensions store the page has selected RIGHT NOW, readable from
+  // the same continuations: a host switch or a replacement registration swaps
+  // it while a save is in flight.
+  const liveStore = useRef(store);
   // Synced in an effect, not during render: a render can be thrown away or
   // replayed under concurrent rendering, so a ref written there can end up
-  // holding a name that was never committed. Only the async continuations
-  // read it, and they run long after this commit.
+  // holding a value that was never committed. Only the async continuations
+  // read them, and they run long after this commit.
+  const alive = useRef(true);
+  useEffect(() => {
+    alive.current = true;
+    return () => {
+      alive.current = false;
+    };
+  }, []);
   useEffect(() => {
     liveName.current = marketplaceName;
-  }, [marketplaceName]);
+    liveStore.current = store;
+  }, [marketplaceName, store]);
 
   function seed(current: MarketplaceEntry): void {
     setBaseline(current);
@@ -167,17 +179,18 @@ export function MarketplaceSheet({
     }
   }, [entry, baseline, dirty]);
 
-  // The rename is over once the page has re-selected under the new name, so
-  // this effect exists precisely to fire on a changed name - which the
-  // dependency rule reads as one dependency too many, because clearing a ref
-  // is all the body does. It must clear BEFORE the close-on-vanish effect
-  // reads the ref in the same commit: a rename the page has already
-  // re-selected, onto a name a concurrent remove took back out of the list,
-  // is a vanished entry that has to close.
-  // biome-ignore lint/correctness/useExhaustiveDependencies: `marketplaceName` changing is the whole trigger, not an extra dependency
+  // The rename is over once the page has re-selected under the new name, the
+  // host's store has swapped, or the connection was replaced - none of those
+  // still owns the suppression - so this effect exists precisely to fire on
+  // any of the three changing, which the dependency rule reads as extra
+  // dependencies, because clearing a ref is all the body does. It must clear
+  // BEFORE the close-on-vanish effect reads the ref in the same commit: a
+  // rename the page has already re-selected, onto a name a concurrent remove
+  // took back out of the list, is a vanished entry that has to close.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: `marketplaceName`, `store`, and `connectionClient` changing are the whole trigger, not extra dependencies
   useEffect(() => {
     pendingRename.current = null;
-  }, [marketplaceName]);
+  }, [marketplaceName, store, connectionClient]);
   useEffect(() => {
     if (
       open &&
@@ -211,6 +224,18 @@ export function MarketplaceSheet({
   async function handleSave(): Promise<void> {
     if (entry === undefined || params === null || !canSave) return;
     setFormError(null);
+    // The continuation belongs to the mounted sheet that issued the save: a
+    // host switch remounts the whole host-scoped subtree, and a continuation
+    // from the unmounted instance must not re-select, reseed, or error onto
+    // the sheet that replaced it - same for a replacement connection's
+    // rebuilt store. The toast still reports wherever the user has navigated.
+    const saveStore = store;
+    const saveClient = connectionClient;
+    const stillOwnsSheet = (): boolean =>
+      alive.current &&
+      liveName.current === entry.name &&
+      liveStore.current === saveStore &&
+      connectionStore.getState().client === saveClient;
     if (params.newName !== undefined) pendingRename.current = params.newName;
     try {
       await store.getState().editMarketplace(params);
@@ -228,11 +253,11 @@ export function MarketplaceSheet({
         // sheet the page has moved on it would show this marketplace's name
         // and source under another one's title, with Save armed to rename
         // that one to this.
-        if (liveName.current === entry.name) {
-          const refreshed = store.getState().marketplaces?.find((m) => m.name === entry.name);
+        if (stillOwnsSheet()) {
+          const refreshed = saveStore.getState().marketplaces?.find((m) => m.name === entry.name);
           if (refreshed !== undefined) seed(refreshed);
         }
-      } else if (liveName.current === entry.name) {
+      } else if (stillOwnsSheet()) {
         onRenamed(entry.name, params.newName);
       } else {
         // The page moved on while the rename was in flight: re-selecting the
@@ -247,7 +272,7 @@ export function MarketplaceSheet({
       const message = wasBusyRefused ? HUB_WRITE_BUSY : errorText(err);
       // Inline only while this sheet still shows the form that caused it; the
       // toast carries the failure either way.
-      if (liveName.current === entry.name) setFormError(message);
+      if (stillOwnsSheet()) setFormError(message);
       toasts.push("error", wasBusyRefused ? HUB_WRITE_BUSY : `Save failed: ${message}`);
     }
   }

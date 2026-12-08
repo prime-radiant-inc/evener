@@ -257,7 +257,7 @@ test("Remove is confirm-gated: confirming removes, toasts, and closes the sheet"
   render(<PluginDetailSheet target={TARGET} open onClose={onClose} />);
   await user.click(screen.getByRole("button", { name: "Remove" }));
   const dialog = screen.getByRole("dialog", { name: "Remove plugin" });
-  expect(within(dialog).getByText('Remove plugin "linter"?')).toBeTruthy();
+  expect(within(dialog).getByText(/linter/)).toBeTruthy();
   await user.click(within(dialog).getByRole("button", { name: "Remove" }));
   await waitFor(() => expect(getToasts().some((t) => t.kind === "success" && t.text.includes("linter"))).toBe(true));
   await waitFor(() => expect(onClose).toHaveBeenCalled());

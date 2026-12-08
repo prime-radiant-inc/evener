@@ -4,10 +4,12 @@
 // a rule) with the marketplace's management as one explicit quiet Manage
 // control, so a marketplace never reads as a peer of its plugins. Installed
 // plugins list flat under the header; the uninstalled catalog folds behind
-// one row per marketplace, and a search query expands every fold. The
-// marketplaces segment is gone: adding lives here too - the Add form below
-// the groups - and the one shared install confirm sits behind the plugin
-// sheet's footer Install.
+// one row per marketplace, and a search query expands every fold. Installed
+// plugins whose marketplace registration is gone keep their own group - the
+// remove confirm promises they stay installed - with nothing to manage and no
+// catalog behind it. The marketplaces segment is gone: adding lives here too
+// - the Add form below the groups - and the one shared install confirm sits
+// behind the plugin sheet's footer Install.
 
 import type { AppwireClientLike, MarketplaceEntry, MarketplaceSourceInput, PluginEntry } from "@evener/appwire-client";
 import { marketplaceSourceLabel, marketplaceSourceTakesRef } from "@evener/appwire-client";
@@ -88,6 +90,11 @@ function groupMatchesQuery(
   return catalog.plugins.some((p) => pluginMatchesQuery(p, query));
 }
 
+/** An orphan group's catalog answer: its marketplace registration is gone, so
+ * nothing is pending behind it and its filter answer comes from its name and
+ * its installed rows alone. */
+const NO_CATALOG: MarketplaceCatalogEntry = { status: "loaded", plugins: [] };
+
 /** The fold's summary names what remains to install: uncounted until the
  * catalog loads, the count with the group's name when installed rows sit
  * above it, the plain count otherwise. */
@@ -99,7 +106,8 @@ function foldSummaryText(name: string, installedAbove: number, folded: number, l
 /** One marketplace's group: the header line, its installed rows flat, and the
  * uninstalled catalog behind one fold. */
 function PluginGroup({
-  marketplace,
+  header,
+  name,
   installed,
   query,
   selectedPlugin,
@@ -107,7 +115,12 @@ function PluginGroup({
   onOpenMarketplace,
   onOpenPlugin,
 }: {
-  marketplace: MarketplaceEntry;
+  /** The registered marketplace, or null for an orphan group - installed
+   * plugins whose marketplace registration is gone. An orphan keeps the
+   * group shape (header, flat rows, the sheet opener) but has nothing to
+   * manage and no catalog to fold. */
+  header: MarketplaceEntry | null;
+  name: string;
   installed: PluginEntry[];
   query: string;
   selectedPlugin: PluginDetailTarget | null;
@@ -120,25 +133,32 @@ function PluginGroup({
   const pluginComponents = useExtensionsHostState((s) => s.pluginComponents);
   const [userOpen, setUserOpen] = useState(false);
   const open = query !== "" || userOpen;
-  const name = marketplace.name;
   const cache = browseCatalogs.get(name);
 
   // First open lazily fetches the catalog (browseMarketplace no-ops once a
   // cache entry exists, loaded or in flight), and a catalog retired out from
   // under an open fold - a marketplace change from another client - is
-  // re-asked by the fold it left spinning, not by anything else.
+  // re-asked by the fold it left spinning, not by anything else. An orphan
+  // group never asks: there is no marketplace registration to browse.
   useEffect(() => {
-    if (!open) return;
+    if (!open || header === null) return;
     if (cache === undefined) void store.getState().browseMarketplace(name);
-  }, [open, cache, name, store]);
+  }, [open, header, cache, name, store]);
 
   const installedNames = new Set(installed.map((entry) => entry.plugin));
   const folded = cache?.status === "loaded" ? cache.plugins.filter((p) => !installedNames.has(p.name)) : [];
+  // A query that names this marketplace keeps its whole group; any other
+  // query narrows both lists to the matches, the way find-a-plugin expects.
+  const narrow = query !== "" && !marketplaceMatchesQuery(name, query);
+  const shownInstalled = narrow ? installed.filter((p) => pluginMatchesQuery(p, query)) : installed;
+  const shownFolded =
+    narrow && cache?.status === "loaded" ? folded.filter((p) => pluginMatchesQuery(p, query)) : folded;
   // A closed fold with nothing left to show is skipped outright - it would
   // read "0 more" and expand to nothing; an OPEN one keeps its place, so a
   // catalog that lands empty says so under the fold instead of vanishing.
-  const showFold = cache?.status !== "loaded" || folded.length > 0 || open;
-  const summary = foldSummaryText(name, installed.length, folded.length, cache?.status === "loaded");
+  // Under a narrowing query the same skip hides a fold with no match left.
+  const showFold = header !== null && (cache?.status !== "loaded" || shownFolded.length > 0 || (open && !narrow));
+  const summary = foldSummaryText(name, shownInstalled.length, shownFolded.length, cache?.status === "loaded");
   /** One pair-selection test for both row kinds: the open sheet names this
    * marketplace and this plugin. */
   const isSelected = (pluginName: string): boolean =>
@@ -150,18 +170,22 @@ function PluginGroup({
     <div className={CLASS.group} data-marketplace={name}>
       <div className={CLASS.groupHeaderLine}>
         <span className={CLASS.groupHeaderName}>{name}</span>
-        <Chip>{marketplace.source.kind}</Chip>
-        <span className={CLASS.groupHeaderSource}>{marketplaceSourceLabel(marketplace.source)}</span>
-        <Button
-          variant="quiet"
-          size="sm"
-          aria-current={sheetOpen ? "true" : undefined}
-          onClick={() => onOpenMarketplace(name)}
-        >
-          Manage
-        </Button>
+        {header !== null && (
+          <>
+            <Chip>{header.source.kind}</Chip>
+            <span className={CLASS.groupHeaderSource}>{marketplaceSourceLabel(header.source)}</span>
+            <Button
+              variant="quiet"
+              size="sm"
+              aria-current={sheetOpen ? "true" : undefined}
+              onClick={() => onOpenMarketplace(name)}
+            >
+              Manage
+            </Button>
+          </>
+        )}
       </div>
-      {installed.map((entry) => (
+      {shownInstalled.map((entry) => (
         <InstalledPluginRow
           key={`${entry.plugin}/${entry.marketplace}`}
           entry={entry}
@@ -181,12 +205,12 @@ function PluginGroup({
               <li>
                 <InlineNotice tone="danger">{`Failed to browse: ${cache.error}`}</InlineNotice>
               </li>
-            ) : folded.length === 0 ? (
+            ) : shownFolded.length === 0 ? (
               <li>
                 <EmptyState size="compact" reason="empty" title="This marketplace has no more plugins." />
               </li>
             ) : (
-              folded.map((p) => (
+              shownFolded.map((p) => (
                 <li key={p.name}>
                   <CatalogPluginRow
                     plugin={p}
@@ -218,6 +242,7 @@ export function PluginsSection({
 }: PluginsSectionProps) {
   const store = useExtensionsHostStore();
   const marketplaces = useExtensionsHostState((s) => s.marketplaces) ?? [];
+  const marketplacesAbsent = useExtensionsHostState((s) => s.marketplaces === null);
   const plugins = useExtensionsHostState((s) => s.plugins) ?? [];
   const browseCatalogs = useExtensionsHostState((s) => s.browseCatalogs);
   const hubWriteBusy = useExtensionsHostState((s) => s.hubWriteBusy);
@@ -248,7 +273,13 @@ export function PluginsSection({
   // matches depend on have answered.
   const filterGeneration = useRef(0);
   useEffect(() => {
-    if (trimmedQuery === "") return;
+    if (trimmedQuery === "") {
+      // A cleared query retires any settle still in flight, so a fresh query
+      // never starts under the old settle's loading face.
+      filterGeneration.current += 1;
+      setFilterLoading(false);
+      return;
+    }
     const timer = setTimeout(() => {
       void (async () => {
         // The generation counter is the one staleness gate: a newer keystroke
@@ -296,17 +327,30 @@ export function PluginsSection({
     }
   }
 
-  const groups = marketplaces.map((m) => ({
-    marketplace: m,
-    installed: plugins.filter((p) => p.marketplace === m.name),
-  }));
+  // Installed plugins whose marketplace registration is gone keep their own
+  // group under the name they answer to: the remove confirm promises they
+  // stay installed, and the segment's count already includes them. An orphan
+  // group has nothing to manage and no catalog to fold.
+  const registeredNames = new Set(marketplaces.map((m) => m.name));
+  const orphanNames = [
+    ...new Set(plugins.filter((p) => !registeredNames.has(p.marketplace)).map((p) => p.marketplace)),
+  ];
+  const groups: { header: MarketplaceEntry | null; name: string; installed: PluginEntry[] }[] = [
+    ...marketplaces.map((m) => ({
+      header: m,
+      name: m.name,
+      installed: plugins.filter((p) => p.marketplace === m.name),
+    })),
+    ...orphanNames.map((name) => ({ header: null, name, installed: plugins.filter((p) => p.marketplace === name) })),
+  ];
   // One matching pass: the visible groups ARE the matches, so the not-found
-  // EmptyState reads off the same filter the groups render from.
+  // EmptyState reads off the same filter the groups render from. An orphan
+  // group answers from its name and its installed rows alone.
   const visibleGroups =
     trimmedQuery === ""
       ? groups
       : groups.filter((g) =>
-          groupMatchesQuery(g.marketplace.name, g.installed, browseCatalogs.get(g.marketplace.name), query),
+          groupMatchesQuery(g.name, g.installed, g.header === null ? NO_CATALOG : browseCatalogs.get(g.name), query),
         );
   const anyMatch = trimmedQuery === "" || visibleGroups.length > 0;
 
@@ -355,25 +399,26 @@ export function PluginsSection({
         />
       </div>
       {trimmedQuery !== "" && filterLoading && <Loader label="Loading marketplaces" />}
-      {marketplaces.length === 0 ? (
-        <EmptyState size="compact" reason="empty" title="No marketplaces yet. Add one below." />
-      ) : (
+      {groups.length > 0 ? (
         <div className={CLASS.groups}>
           {visibleGroups.map((g) => (
             <PluginGroup
-              key={g.marketplace.name}
-              marketplace={g.marketplace}
+              key={g.name}
+              header={g.header}
+              name={g.name}
               installed={g.installed}
               query={query}
               selectedPlugin={selectedPlugin}
-              sheetOpen={selectedMarketplace === g.marketplace.name}
+              sheetOpen={selectedMarketplace === g.name}
               onOpenMarketplace={onOpenMarketplace}
               onOpenPlugin={onOpenPlugin}
             />
           ))}
         </div>
+      ) : marketplacesAbsent ? null : (
+        <EmptyState size="compact" reason="empty" title="No marketplaces yet. Add one below." />
       )}
-      {trimmedQuery !== "" && marketplaces.length > 0 && !anyMatch && (
+      {trimmedQuery !== "" && groups.length > 0 && !anyMatch && (
         <EmptyState size="compact" title={`No plugins match "${trimmedQuery}".`} />
       )}
       {addOpen ? (

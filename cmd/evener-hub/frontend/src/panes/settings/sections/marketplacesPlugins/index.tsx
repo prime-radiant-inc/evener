@@ -209,8 +209,11 @@ function MarketplacesPluginsBody({ host }: { host: string }) {
         />
       )}
       {activeSegment === "directories" && <PluginsDirsSection host={host} />}
+      {/* Either list landing is enough to render the segment: installed
+          plugins still list while a failed marketplace read shows its own
+          notice - the healthy half stays usable. */}
       {activeSegment === "plugins" &&
-        (marketplaces === null ? (
+        (marketplaces === null && plugins === null ? (
           marketplacesError === null && <Skeleton />
         ) : (
           <PluginsSection

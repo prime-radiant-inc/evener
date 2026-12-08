@@ -1,5 +1,6 @@
 import type { MarketplaceEntry } from "@evener/appwire-client";
 import { WireError } from "@evener/appwire-client";
+import type { FakeClient } from "@evener/appwire-client/testing/fakeClient";
 import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
@@ -135,6 +136,54 @@ test("a rename saves through editMarketplace and the re-selected new name keeps 
   view.rerender(<MarketplaceSheet {...props} marketplaceName="acme-2" />);
   expect(screen.getByRole("dialog", { name: "acme-2" })).toBeTruthy();
   expect(onClose).not.toHaveBeenCalled();
+});
+
+test("a rename resolved after the connection was replaced does not reselect the replaced sheet", async () => {
+  const user = userEvent.setup();
+  const first = connectReadyFakeClient();
+  let releaseEdit!: (resp: { marketplaces: MarketplaceEntry[] }) => void;
+  const editGate = new Promise<{ marketplaces: MarketplaceEntry[] }>((resolve) => {
+    releaseEdit = resolve;
+  });
+  first.on("evener/marketplace/edit", () => editGate);
+  first.on("evener/marketplace/browse", () => ({ name: "acme-2", plugins: [] }));
+  const editMarketplace = vi.spyOn(extensionsStore.getState(), "editMarketplace");
+  const browseMarketplace = vi.spyOn(extensionsStore.getState(), "browseMarketplace");
+  const { view, props, onRenamed } = renderSheet();
+  await user.clear(field("Name"));
+  await user.type(field("Name"), "acme-2");
+  await user.click(saveButton());
+  const editCall = editMarketplace.mock.results[0];
+  if (editCall?.type !== "return") throw new Error("the save did not start its edit");
+
+  // The hub connection is replaced while the rename is in flight; the sheet
+  // now belongs to the new connection's registry. Act-wrapped, with the
+  // replacement's list reads answered and drained: the store reconciles its
+  // lists against the new registration, and those updates belong inside the
+  // test's act scope, not after it.
+  let second!: FakeClient;
+  await act(async () => {
+    second = connectReadyFakeClient();
+    second.on("evener/marketplace/list", () => ({ marketplaces: [ACME] }));
+    second.on("evener/plugin/list", () => ({ plugins: [] }));
+    await new Promise((resolve) => {
+      setTimeout(resolve, 0);
+    });
+  });
+  view.rerender(<MarketplaceSheet {...props} connectionClient={connectionStore.getState().client ?? null} />);
+
+  // The completed save still reports, but its continuation no longer owns the
+  // replaced sheet: no re-select, no seeding onto the new connection's form.
+  await act(async () => {
+    releaseEdit({ marketplaces: [{ ...ACME, name: "acme-2" }] });
+    await editCall.value;
+    const browse = browseMarketplace.mock.results[0];
+    if (browse?.type === "return") await browse.value;
+  });
+  await waitFor(() => expect(getToasts().some((t) => t.kind === "success")).toBe(true));
+  expect(onRenamed).not.toHaveBeenCalled();
+  expect(field("Name").value).toBe("acme");
+  expect(second.calls.filter((c) => c.method === "evener/marketplace/edit")).toHaveLength(0);
 });
 
 test("a source save reseeds the form from the refreshed entry", async () => {

@@ -64,7 +64,11 @@ export function PluginDetailSheet({ target, open, onClose, onInstall }: PluginDe
   // The mode this sheet opened in decides what vanishing means: an installed
   // sheet closes when its entry disappears (its own remove completing, or
   // another client's), a catalog sheet when its catalog does. Re-derive on a
-  // target switch - the page can replace the open pair without closing.
+  // target switch - the page can replace the open pair without closing - and
+  // adopt installed mode the moment the plugin is installed: a sheet that
+  // re-modes in place (its own install landing, or another client's) is an
+  // installed editor from then on, so its remove closes it and a retired
+  // catalog refills instead of closing.
   const targetKey = target === null ? "" : `${target.marketplace}/${target.plugin}`;
   const opened = useRef<{ key: string; mode: "installed" | "catalog" } | null>(null);
   // Synced in an effect, not during render: a render can be thrown away or
@@ -72,9 +76,9 @@ export function PluginDetailSheet({ target, open, onClose, onInstall }: PluginDe
   // holding a mode that was never committed. Declared above the vanish
   // effect, it runs first in the same commit the vanish effect reads it in.
   useEffect(() => {
-    if (target !== null && (opened.current === null || opened.current.key !== targetKey)) {
-      opened.current = { key: targetKey, mode };
-    }
+    if (target === null) return;
+    if (mode === "installed") opened.current = { key: targetKey, mode: "installed" };
+    else if (opened.current === null || opened.current.key !== targetKey) opened.current = { key: targetKey, mode };
   }, [target, mode, targetKey]);
 
   const marketplaceEntry =

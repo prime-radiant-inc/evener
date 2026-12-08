@@ -1295,7 +1295,7 @@ function MarketplaceSheetBody({
   return (
     <>
       <div className={mpStyles.sheetForm}>
-        <FormRow label="Name" htmlFor={`${ids}-name}`}>
+        <FormRow label="Name" htmlFor={`${ids}-name`}>
           <Input id={`${ids}-name`} value={value.name} onChange={(event) => change({ name: event.target.value })} />
         </FormRow>
         <MarketplaceSourceFields value={value} onChange={(patch) => change(patch)} />

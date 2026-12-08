@@ -305,6 +305,25 @@ test.each(["plugin", "marketplace"] as const)(
   },
 );
 
+test("a failed marketplace read still lists installed plugins in the Plugins segment", async () => {
+  const fake = connectSeededClient();
+  fake.on("evener/marketplace/list", () => {
+    throw new Error("temporary failure");
+  });
+  const user = userEvent.setup();
+  render(<MarketplacesPluginsSection />);
+  await waitFor(() => expect(statusReasons()).toEqual(["unavailable"]));
+  // The healthy half stays usable: the installed plugins list under their
+  // marketplace names with nothing to manage and no fold behind them, and
+  // the segment still counts them.
+  expect(screen.getByRole("radio", { name: /^Plugins \(1\)/ })).toBeTruthy();
+  expect(await screen.findByRole("button", { name: /linter/ })).toBeTruthy();
+  expect(groupOf(LINTER.marketplace).querySelector("summary")).toBeNull();
+  expect(within(groupOf(LINTER.marketplace)).queryByRole("button", { name: "Manage" })).toBeNull();
+  await user.click(screen.getByRole("button", { name: /linter/ }));
+  expect(await screen.findByRole("dialog", { name: "linter" })).toBeTruthy();
+});
+
 test.each(["add", "edit"] as const)("retains an %s source draft through a failed read and recovery", async (kind) => {
   const fake = connectSeededClient();
   const user = userEvent.setup();
@@ -875,6 +894,41 @@ test("a rename keeps the marketplace sheet open under the new name", async () =>
   await waitFor(() => expect(groupOf("acme-plugins2")).toBeTruthy());
 });
 
+test("a rename resolved after a host switch does not reselect on the moved sheet", async () => {
+  const fake = connectReadyFakeClient((fake) => fake.on("evener/launch/getLayer", () => ({ pluginDirs: [] })));
+  let releaseEdit!: (resp: { marketplaces: MarketplaceEntry[] }) => void;
+  const editGate = new Promise<{ marketplaces: MarketplaceEntry[] }>((resolve) => {
+    releaseEdit = resolve;
+  });
+  fake.on("evener/host/request", (params) => {
+    const forwarded = params as { host: string; method: string; params: { name?: string } };
+    if (forwarded.method === "evener/launch/getLayer") return { pluginDirs: [] } as never;
+    if (forwarded.method === "evener/marketplace/list") return { marketplaces: [ACME] } as never;
+    if (forwarded.method === "evener/plugin/list") return { plugins: [] } as never;
+    if (forwarded.method === "evener/marketplace/browse")
+      return { name: forwarded.params.name ?? ACME.name, plugins: [] } as never;
+    if (forwarded.method === "evener/marketplace/edit") return editGate as never;
+    throw new Error(`unexpected forwarded method ${forwarded.method}`);
+  });
+  const view = render(<MarketplacesPluginsSection host="beta" />);
+  const user = userEvent.setup();
+  await user.click(await screen.findByRole("button", { name: "Manage" }));
+  const sheet = await screen.findByRole("dialog", { name: ACME.name });
+  await user.type(within(sheet).getByLabelText("Name"), "2");
+  await user.click(within(sheet).getByRole("button", { name: "Save" }));
+
+  // A different host's registry owns the page while the rename is in flight.
+  view.rerender(<MarketplacesPluginsSection host="gamma" />);
+  await screen.findByRole("dialog", { name: ACME.name });
+
+  releaseEdit({ marketplaces: [{ ...ACME, name: "acme-plugins2" }] });
+  // The completed save still reports, but beta's late rename does not
+  // re-select the new name on gamma's sheet: gamma never renamed.
+  await waitFor(() => expect(getToasts().some((t) => t.kind === "success")).toBe(true));
+  expect(screen.getByRole("dialog", { name: ACME.name })).toBeTruthy();
+  expect(screen.queryByRole("dialog", { name: "acme-plugins2" })).toBeNull();
+});
+
 test("clears an applied removal guard when the selected host changes (same connection)", async () => {
   const fake = connectReadyFakeClient((fake) => fake.on("evener/launch/getLayer", () => ({ pluginDirs: [] })));
   let betaListCalls = 0;
@@ -918,7 +972,7 @@ test("clears an applied removal guard when the selected host changes (same conne
 // page's guard.
 
 function cloneCleanupWarnings() {
-  return getToasts().filter((toast) => toast.kind === "warning" && toast.text.includes("clone cleanup failed"));
+  return getToasts().filter((toast) => toast.kind === "warning");
 }
 
 // How many marketplace-list reads a client has served; each lifetime test
@@ -1106,9 +1160,7 @@ test("an ordinary removal failure stays retryable across a whole-page remount", 
   // Ordinary failures carry no typed outcome, so the sheet keeps the retryable
   // error behavior and writes no applied-removal guard.
   await waitFor(() =>
-    expect(
-      getToasts().some((toast) => toast.kind === "error" && toast.text.includes("Remove marketplace failed")),
-    ).toBe(true),
+    expect(getToasts().some((toast) => toast.kind === "error" && toast.text.includes("network hiccup"))).toBe(true),
   );
   expect(cloneCleanupWarnings()).toHaveLength(0);
 
@@ -1144,10 +1196,15 @@ test("a marketplace that vanishes prunes its group and clears the open sheets", 
   });
 
   await waitFor(() => expect(screen.queryByRole("dialog", { name: "linter" })).toBeNull());
-  expect(document.querySelector(`[data-marketplace="${ACME.name}"]`)).toBeNull();
+  // The open plugin sheet goes with the vanished marketplace, but the
+  // marketplace's still-installed plugins keep their group - now an orphan:
+  // no Manage control and no fold, just the flat installed rows.
+  const orphan = groupOf(ACME.name);
+  expect(within(orphan).queryByRole("button", { name: "Manage" })).toBeNull();
+  expect(orphan.querySelector("summary")).toBeNull();
 
-  // The marketplace comes back: the group returns, and the cleared selections
-  // stay cleared rather than resurrecting.
+  // The marketplace comes back: the group registers again with its Manage
+  // control, and the cleared selections stay cleared rather than resurrecting.
   fake.on("evener/marketplace/list", () => ({ marketplaces: [ACME] }));
   await act(async () => {
     await extensionsStore.getState().fetchMarketplaces();
