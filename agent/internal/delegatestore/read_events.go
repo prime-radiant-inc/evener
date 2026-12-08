@@ -12,13 +12,21 @@ import (
 )
 
 // DefaultMaxLineBytes is the per-line cap ScanEvents/ScanEventsFrom apply
-// when a call leaves ScanLimits.MaxLineBytes at 0. 128 MiB — a
-// delegate_created event embeds the full frozen role prompt and skill
-// bodies (agent/internal/delegatestore/record.go), so a single legitimate
-// batch line is larger than jobstore's, but still nowhere near this: it
-// exists to bound a single pathologically long or corrupt line's memory
-// cost, independent of however large the surrounding file legitimately is.
-const DefaultMaxLineBytes = 128 << 20
+// when a call leaves ScanLimits.MaxLineBytes at 0. A batch line holds either a
+// descriptor (delegate_created) or one terminal packet (a settle), and every
+// megabyte-sized field comes from a capped tool argument: a delegate call's
+// 2 MiB covers the brief, task list and result schema, a communicate call's
+// 2 MiB covers the report text, and a structured result is capped separately
+// at MaxTerminalStructuredResultBytes (1 MiB). A terminal packet repeats the
+// brief in its metadata, and JSON encoding escapes <, >, & and control bytes
+// to six bytes each, so the largest legitimate line stays under six times the
+// two 2 MiB fields plus the 1 MiB result — about 25 MiB — leaving room for the
+// frozen role prompt and skill bodies. The cap exists to bound a single
+// pathologically long or corrupt line's memory cost, independent of however
+// large the surrounding file legitimately is. (jobstore's 8 MiB is safe there
+// because a job event carries no descriptor and no metadata copy of the
+// brief.)
+const DefaultMaxLineBytes = 32 << 20
 
 // openScanEventsFile opens a journal for scanning; a test swaps it to
 // observe the reads a scan issues. Production never assigns it.

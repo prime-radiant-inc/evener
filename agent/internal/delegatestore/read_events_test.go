@@ -146,6 +146,19 @@ func TestReadEventsRejectsUnknownVersionWithoutMutation(t *testing.T) {
 // scan-limit and cancellation tests can control the exact line count.
 func writeDelegateJournal(t *testing.T, path string, n int) {
 	t.Helper()
+	events := make([]Event, n)
+	for i := range n {
+		events[i] = createdEvent(fmt.Sprintf("dlg_%d", i), "")
+	}
+	writeDelegateJournalEvents(t, path, events...)
+}
+
+// writeDelegateJournalEvents writes a valid version header followed by one
+// batch line per event, so a test that needs a line's exact record shape (a
+// descriptor or a terminal packet rather than a bare delegate-created event)
+// can build it directly.
+func writeDelegateJournalEvents(t *testing.T, path string, events ...Event) {
+	t.Helper()
 	var buf bytes.Buffer
 	header, err := json.Marshal(versionRecord{Version: CurrentVersion})
 	if err != nil {
@@ -153,8 +166,7 @@ func writeDelegateJournal(t *testing.T, path string, n int) {
 	}
 	buf.Write(header)
 	buf.WriteByte('\n')
-	for i := range n {
-		event := createdEvent(fmt.Sprintf("dlg_%d", i), "")
+	for i, event := range events {
 		event.Seq = uint64(i + 1)
 		batch, err := json.Marshal(batchRecord{Events: []Event{event}})
 		if err != nil {
@@ -442,6 +454,73 @@ func TestScanEvents_RefusesOversizedTerminatedLineViaMaxLineBytes(t *testing.T) 
 	_, _, err = ScanEvents(context.Background(), path, ScanLimits{MaxLineBytes: 100})
 	if !errors.Is(err, ErrLineTooLong) {
 		t.Fatalf("ScanEvents error = %v, want ErrLineTooLong", err)
+	}
+}
+
+// TestScanEvents_DefaultLineCapFitsLegitimateEvents pins the default per-line
+// cap to the records this journal actually carries. One settle batch holds a
+// terminal_prepared packet: its message is a communicate call's text and its
+// metadata repeats the delegate's brief, and both arrive as tool arguments
+// capped at 2 MiB. json.Marshal expands <, >, & and control bytes sixfold, so
+// a report or brief made of those bytes keeps a wholly legitimate line past
+// eight megabytes while its own argument stays far inside its cap. The default
+// must accept that line, refuse one no batch could produce, and stay a floor a
+// caller can raise.
+func TestScanEvents_DefaultLineCapFitsLegitimateEvents(t *testing.T) {
+	dir := t.TempDir()
+	legitimateMessage, err := json.Marshal(strings.Repeat("&", 1<<20))
+	if err != nil {
+		t.Fatal(err)
+	}
+	legitimate := filepath.Join(dir, "legitimate.jsonl")
+	writeDelegateJournalEvents(t, legitimate, Event{
+		Kind:       EventDelegateTerminalPrepared,
+		DelegateID: "dlg_legitimate",
+		TerminalPrepared: &TerminalPrepared{
+			Generation: 1,
+			Packet: TerminalPacket{
+				Kind:     PacketReported,
+				Message:  legitimateMessage,
+				Metadata: json.RawMessage(`{"task":"` + strings.Repeat("&", 512<<10) + `"}`),
+			},
+		},
+	})
+	info, err := os.Stat(legitimate)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Size() <= 8<<20 {
+		t.Fatalf("legitimate fixture is %d bytes; it must exceed the eight-megabyte bound a job-event journal can use, or it does not exercise a real delegate line", info.Size())
+	}
+	events, diagnostics, err := ScanEvents(context.Background(), legitimate, ScanLimits{})
+	if err != nil {
+		t.Fatalf("ScanEvents over a legitimate multi-megabyte packet: %v", err)
+	}
+	if len(events) != 1 || diagnostics.TornTail {
+		t.Fatalf("got %d events and TornTail=%v, want the one legitimate event and no torn tail", len(events), diagnostics.TornTail)
+	}
+
+	overCapMessage, err := json.Marshal(strings.Repeat("x", 33<<20))
+	if err != nil {
+		t.Fatal(err)
+	}
+	overCap := filepath.Join(dir, "over-cap.jsonl")
+	writeDelegateJournalEvents(t, overCap, Event{
+		Kind:       EventDelegateTerminalPrepared,
+		DelegateID: "dlg_over_cap",
+		TerminalPrepared: &TerminalPrepared{
+			Generation: 1,
+			Packet:     TerminalPacket{Kind: PacketReported, Message: overCapMessage},
+		},
+	})
+	_, _, err = ScanEvents(context.Background(), overCap, ScanLimits{})
+	if !errors.Is(err, ErrLineTooLong) {
+		t.Fatalf("ScanEvents error over a line past the default cap = %v, want ErrLineTooLong", err)
+	}
+
+	// The default is a floor a caller can raise, not an absolute refusal.
+	if _, _, err := ScanEvents(context.Background(), overCap, ScanLimits{MaxLineBytes: 2 * DefaultMaxLineBytes}); err != nil {
+		t.Fatalf("ScanEvents with an explicit higher MaxLineBytes: %v", err)
 	}
 }
 
