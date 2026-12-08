@@ -4643,3 +4643,154 @@ func TestScheduleAdapter_RemoteStartTurnHonorsForceStopFenceAndNoFoldedResume(t 
 		}
 	})
 }
+
+func TestScheduleAdapter_RemotePostClearUnconfirmedFallbackNeverClaimsDaemonDead(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+	defer cancel()
+
+	var mu sync.Mutex
+	var refReply appwire.ThreadHistoryReadResponse
+	var altReply appwire.ThreadHistoryReadResponse
+	var altErr error
+	var altUsedHistoryRead atomic.Bool
+
+	remoteSrv := appserver.NewServer(appserver.ServerConfig{ServerName: "remote-par5-w2", Version: "test", SourceID: "local"})
+	t.Cleanup(func() { _ = remoteSrv.Shutdown(context.Background()) })
+	appserver.HandleTyped(remoteSrv.Router(), appwire.MethodThreadHistoryRead, func(_ context.Context, p appwire.ThreadReadParams) (appwire.ThreadHistoryReadResponse, error) {
+		mu.Lock()
+		defer mu.Unlock()
+		if p.Ref == "" && p.ThreadID == "sess-s2" {
+			altUsedHistoryRead.Store(true)
+			if altErr != nil {
+				return appwire.ThreadHistoryReadResponse{}, altErr
+			}
+			return altReply, nil
+		}
+		return refReply, nil
+	})
+	appserver.HandleTyped(remoteSrv.Router(), appwire.MethodThreadRead, func(_ context.Context, p appwire.ThreadReadParams) (appwire.ThreadReadResponse, error) {
+		mu.Lock()
+		defer mu.Unlock()
+		if p.Ref == "" && p.ThreadID == "sess-s2" {
+			if altErr != nil {
+				return appwire.ThreadReadResponse{}, altErr
+			}
+			return altReply.ThreadReadResponse, nil
+		}
+		return refReply.ThreadReadResponse, nil
+	})
+	remoteHTTP := httptest.NewServer(http.HandlerFunc(remoteSrv.ServeWebSocket))
+	t.Cleanup(func() {
+		remoteHTTP.CloseClientConnections()
+		remoteHTTP.Close()
+	})
+	remoteClient := dialHubRPC(t, remoteHTTP)
+	t.Cleanup(func() { _ = remoteClient.Close() })
+	mustInitializeHubClient(t, remoteClient)
+
+	f := newScheduleAdapterFixture(t, nil)
+	remoteSrc := appsource.NewRemoteHubSource("peer-w2p", nil, func(context.Context, string) (*appwire.Client, error) {
+		return remoteClient, nil
+	})
+	remoteSrc.SetHostOnline(func() bool { return true })
+	f.sources.Add(remoteSrc)
+	f.operations.sources = f.sources
+	f.adapter.sources = f.sources
+
+	const ref = "peer-w2p:sess-s1"
+
+	// Primary read returns an unconfirmed live-read-failed fallback carrying the
+	// pre-clear session S1 while the run belongs to replacement session S2.
+	mu.Lock()
+	refReply = appwire.HistoryReadResponse(appwire.ThreadReadResponse{
+		BootGeneration: appwire.DaemonlessBootGeneration,
+		Thread: appwire.Thread{
+			ID:        "sess-s1",
+			SessionID: "sess-s1",
+			Status:    appwire.ThreadStatus{Type: appwire.ThreadStatusNotLoaded},
+			Evener:    appwire.EvenerThread{Ref: "local:sess-s1"},
+		},
+		ServingFacts: &appwire.HistoryServingFacts{
+			ServedFrom:     "saved-index",
+			FallbackReason: "live-read-failed",
+			AsOf:           "2026-12-08T21:00:00Z",
+		},
+	})
+	// Case 1: Alt read by bare ThreadID=sess-s2 succeeds against LIVE S2 running turn-s2.
+	// PollTurn MUST return StatusRunning with DaemonDead=false (never DaemonDead=true).
+	altReply = appwire.HistoryReadResponse(appwire.ThreadReadResponse{
+		BootGeneration: "live-s2",
+		Thread: appwire.Thread{
+			ID:        "sess-s2",
+			SessionID: "sess-s2",
+			Status:    appwire.ThreadStatus{Type: appwire.ThreadStatusActive},
+			Evener:    appwire.EvenerThread{Ref: "local:sess-s2", InstanceID: "inst-s2", ActiveTurnID: "turn-s2"},
+			Turns:     []appwire.Turn{{ID: "turn-s2", Status: appwire.TurnStatusInProgress}},
+		},
+		ServingFacts: &appwire.HistoryServingFacts{
+			ServedFrom: "live-daemon",
+			AsOf:       "2026-12-08T21:00:00Z",
+		},
+	})
+	mu.Unlock()
+
+	rs, err := f.adapter.PollTurn(ctx, ref, "sess-s2", "turn-s2")
+	if err != nil || rs.Status != schedule.StatusRunning || rs.DaemonDead {
+		t.Fatalf("PollTurn(post-clear fallback + live alt S2) = (%+v, %v), want StatusRunning DaemonDead=false", rs, err)
+	}
+	if !altUsedHistoryRead.Load() {
+		t.Fatal("alt read did not request ServingFacts via MethodThreadHistoryRead")
+	}
+
+	// Case 2: Alt read also returns an unconfirmed saved fallback without terminal turn -> defer.
+	mu.Lock()
+	altReply = appwire.HistoryReadResponse(appwire.ThreadReadResponse{
+		BootGeneration: appwire.DaemonlessBootGeneration,
+		Thread: appwire.Thread{
+			ID:        "sess-s2",
+			SessionID: "sess-s2",
+			Status:    appwire.ThreadStatus{Type: appwire.ThreadStatusNotLoaded},
+			Evener:    appwire.EvenerThread{Ref: "local:sess-s2"},
+		},
+		ServingFacts: &appwire.HistoryServingFacts{
+			ServedFrom:     "saved-index",
+			FallbackReason: "live-read-failed",
+			AsOf:           "2026-12-08T21:00:00Z",
+		},
+	})
+	mu.Unlock()
+	if rs, err := f.adapter.PollTurn(ctx, ref, "sess-s2", "turn-s2"); err == nil || rs.DaemonDead {
+		t.Fatalf("PollTurn(unconfirmed primary + unconfirmed alt) = (%+v, %v), want retryable error (defer)", rs, err)
+	}
+
+	// Case 3: Alt read errors transiently while primary was unconfirmed -> defer.
+	mu.Lock()
+	altErr = appwire.Unavailable("temporary peer error")
+	mu.Unlock()
+	if rs, err := f.adapter.PollTurn(ctx, ref, "sess-s2", "turn-s2"); err == nil || rs.DaemonDead {
+		t.Fatalf("PollTurn(unconfirmed primary + transient alt err) = (%+v, %v), want error (defer)", rs, err)
+	}
+
+	// Case 4: Alt read carries terminal saved outcome -> settles StatusSucceeded.
+	mu.Lock()
+	altErr = nil
+	altReply = appwire.HistoryReadResponse(appwire.ThreadReadResponse{
+		BootGeneration: appwire.DaemonlessBootGeneration,
+		Thread: appwire.Thread{
+			ID:        "sess-s2",
+			SessionID: "sess-s2",
+			Status:    appwire.ThreadStatus{Type: appwire.ThreadStatusNotLoaded},
+			Evener:    appwire.EvenerThread{Ref: "local:sess-s2"},
+			Turns:     []appwire.Turn{{ID: "turn-s2", Status: appwire.TurnStatusCompleted}},
+		},
+		ServingFacts: &appwire.HistoryServingFacts{
+			ServedFrom:     "saved-index",
+			FallbackReason: "live-read-failed",
+			AsOf:           "2026-12-08T21:00:00Z",
+		},
+	})
+	mu.Unlock()
+	if rs, err := f.adapter.PollTurn(ctx, ref, "sess-s2", "turn-s2"); err != nil || rs.Status != schedule.StatusSucceeded {
+		t.Fatalf("PollTurn(unconfirmed primary + terminal alt) = (%+v, %v), want StatusSucceeded", rs, err)
+	}
+}
