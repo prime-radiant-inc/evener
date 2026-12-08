@@ -71,14 +71,17 @@ type WebConfig struct {
 	// builds exactly one, in the startup WebConfig; NewWebServer defaults a
 	// nil field to a fresh cache for literal-constructed servers.
 	ProjectMapCache *ProjectMapCache
-	Spawner         Spawner            // optional; nil disables spawn
-	ResumeLocks     *ResumeLocks       // shared session ownership and recovery authority; web construction loads from HubStateRoot when nil
-	DeletionStore   *DeletionStore     // host-authoritative deletion fences; production persists this under HubStateRoot
-	PastPerPage     int                // results per page for /past; defaults to 50 when zero
-	StateDir        string             // root of the projects/<sha> state directory; needed for ForkSession
-	CredsStore      *credentials.Store // credentials store; passed to auth controller
-	PluginDirs      []string           // explicit plugin dirs; when empty, default to ~/.config/evener/plugins/*
-	PluginRoot      string             // internal/plugins.Manager store root; "" → plugins.DefaultRoot() (~/.config/evener/plugins). Distinct from PluginDirs above: this is the marketplace/install registry root, not the explicit --plugin-dir scan list. Tests/sandboxes point this inside their own temp root so plugin/marketplace mutations never touch the real store.
+	Spawner         Spawner        // optional; nil disables spawn
+	ResumeLocks     *ResumeLocks   // shared session ownership and recovery authority; web construction loads from HubStateRoot when nil
+	DeletionStore   *DeletionStore // host-authoritative deletion fences; production persists this under HubStateRoot
+	PastPerPage     int            // results per page for /past; defaults to 50 when zero
+	// NavigationCacheBytes is the byte budget for the navigation delta
+	// history; zero uses the service default (64 MiB).
+	NavigationCacheBytes int64
+	StateDir             string             // root of the projects/<sha> state directory; needed for ForkSession
+	CredsStore           *credentials.Store // credentials store; passed to auth controller
+	PluginDirs           []string           // explicit plugin dirs; when empty, default to ~/.config/evener/plugins/*
+	PluginRoot           string             // internal/plugins.Manager store root; "" → plugins.DefaultRoot() (~/.config/evener/plugins). Distinct from PluginDirs above: this is the marketplace/install registry root, not the explicit --plugin-dir scan list. Tests/sandboxes point this inside their own temp root so plugin/marketplace mutations never touch the real store.
 	// PluginManager, when set, is the hub's own already-wired *plugins.Manager
 	// for PluginRoot — constructed once per server by newWebServer, so the
 	// appRPC server and every consumer reached through it (the plugin CRUD
