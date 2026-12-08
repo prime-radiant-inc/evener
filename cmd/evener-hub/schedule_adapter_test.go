@@ -3927,3 +3927,60 @@ created_at = "2026-12-07T07:00:00Z"
 		}
 	})
 }
+
+func TestScheduleAdapter_ReadTargetRejectsUnconfirmedColdFallbackAfterRefresh(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+	defer cancel()
+
+	prov := &scheduleScriptedProvider{}
+	f := newScheduleAdapterFixture(t, prov)
+	daemon := newScheduleTestDaemon(t, f.stateDir, f.workDir, true, prov)
+	f.spawner.addExistingDaemon(daemon)
+	sessionID := daemon.entry.SessionID
+	targetRef := daemon.ref
+	// Stop daemon and index in Past so readCore(LiveOnly=false) serves a saved cold projection.
+	f.spawner.stopDaemon(sessionID)
+	f.cfg.Past.RefreshOne(sessionID)
+
+	// Stale roster starts empty (appears absent during LiveOnly:true probe).
+	// During the LiveOnly:false re-read's roster refresh, a malformed claim
+	// appears (OwnershipError != nil, so absence is now unconfirmed while
+	// readCore still serves the saved cold projection via isDaemonDiscoveryError).
+	runDir := t.TempDir()
+	roster := hubcore.NewRoster(runDir, nil).SetProcessAlive(func(int) bool { return true })
+	roster.Refresh()
+	f.cfg.StateDir = ""
+	f.cfg.Roster = roster
+	f.operations.cfg = f.cfg
+	f.adapter.cfg = f.cfg
+
+	prevRefresh := hubRosterRefresh
+	var refreshCalls atomic.Int32
+	hubRosterRefresh = func(rctx context.Context, r *hubcore.Roster) error {
+		if refreshCalls.Add(1) == 1 {
+			// First refresh happens inside the LiveOnly:false re-read: inject a
+			// malformed claim so Roster records OwnershipError != nil.
+			_ = os.WriteFile(filepath.Join(runDir, "99999.json"), []byte("{"), 0o600)
+			_ = r.RefreshAndWait(rctx)
+			return nil
+		}
+		return prevRefresh(rctx, r)
+	}
+	t.Cleanup(func() { hubRosterRefresh = prevRefresh })
+
+	if tgt, err := f.adapter.ReadTarget(ctx, targetRef); err == nil {
+		t.Fatalf("ReadTarget(cold fallback with unconfirmed absence after refresh) = (%+v, nil), want deferrable error (refreshCalls=%d, ownershipErr=%v, unconfirmed=%d)", tgt, refreshCalls.Load(), roster.OwnershipError(), len(roster.UnconfirmedEntries()))
+	}
+	if roster.OwnershipError() == nil {
+		t.Fatal("test setup did not trigger Roster OwnershipError during LiveOnly:false refresh")
+	}
+
+	// When roster confirms absence (clean runDir), ReadTarget still serves the true cold projection.
+	hubRosterRefresh = prevRefresh
+	_ = os.Remove(filepath.Join(runDir, "99999.json"))
+	roster.Refresh()
+	tgt, err := f.adapter.ReadTarget(ctx, targetRef)
+	if err != nil || !tgt.Exists || tgt.Busy {
+		t.Fatalf("ReadTarget(confirmed daemonless cold session) = (%+v, %v), want Exists=true Busy=false", tgt, err)
+	}
+}

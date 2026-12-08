@@ -116,7 +116,11 @@ func (a *hubScheduleAdapter) readTargetWithLiveness(ctx context.Context, ref str
 					LiveOnly:     false,
 				}, false, true)
 				if savedErr == nil {
-					return targetFromThreadRead(savedResp), isColdThreadRead(savedResp), nil
+					cold := isColdThreadRead(savedResp)
+					if cold && isLocalDeadSessionUnconfirmed(ctx, a.cfg, ref) {
+						return schedule.Target{}, true, appwire.RetryableSessionUnavailable("local session absence unconfirmed")
+					}
+					return targetFromThreadRead(savedResp), cold, nil
 				}
 				err = savedErr
 			}
