@@ -732,7 +732,11 @@ func (s *Service) buildView(def Definition, js *JobState, now time.Time) JobView
 					anchor = js.LastSlot
 				}
 				if !anchor.IsZero() && anchor.Before(now) {
-					if due, _ := cron.Occurrences(anchor, now, loc, 1); len(due) > 0 && now.Sub(due[0]) <= def.Grace {
+					lo := anchor
+					if minAnchor := now.Add(-def.Grace).Add(-time.Second); minAnchor.After(lo) {
+						lo = minAnchor
+					}
+					if due, _ := cron.Occurrences(lo, now, loc, 1); len(due) > 0 && now.Sub(due[0]) <= def.Grace {
 						out = append(out, due[0])
 					}
 				}

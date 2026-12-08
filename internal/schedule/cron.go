@@ -354,6 +354,12 @@ func (s CronSchedule) Occurrences(after, until time.Time, loc *time.Location, co
 		latest = next
 		count++
 		cur = next
+		if collapseCap > 0 && count > collapseCap {
+			// collapsed is already saturated at collapseCap; jump directly to
+			// the latest match in [cur, until] without walking intermediate matches.
+			latest = s.latestOccurrence(cur, until, loc)
+			break
+		}
 	}
 	if count == 0 {
 		return nil, 0
@@ -364,6 +370,41 @@ func (s CronSchedule) Occurrences(after, until time.Time, loc *time.Location, co
 		collapsed = collapseCap
 	}
 	return []time.Time{latest}, collapsed
+}
+
+// latestOccurrence returns the largest match in [cur, until], given that cur
+// itself is already a valid match <= until.
+func (s CronSchedule) latestOccurrence(cur, until time.Time, loc *time.Location) time.Time {
+	hi := until
+	step := time.Minute
+	for {
+		cand := until.Add(-step)
+		if !cand.After(cur) {
+			break
+		}
+		if next := s.Next(cand, loc); !next.IsZero() && !next.After(until) {
+			cur = next
+			break
+		}
+		hi = cand
+		step *= 2
+	}
+	for hi.Sub(cur) > time.Hour {
+		mid := cur.Add(hi.Sub(cur) / 2)
+		if next := s.Next(mid, loc); !next.IsZero() && !next.After(hi) {
+			cur = next
+		} else {
+			hi = mid
+		}
+	}
+	for {
+		next := s.Next(cur, loc)
+		if next.IsZero() || next.After(hi) {
+			break
+		}
+		cur = next
+	}
+	return cur
 }
 
 func (s CronSchedule) matchDay(dom, dow int) bool {

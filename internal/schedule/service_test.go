@@ -2609,3 +2609,46 @@ created_at = "2026-12-07T07:00:00Z"
 		}
 	})
 }
+
+func TestBuildView_LargeClockGapAnchorClamped(t *testing.T) {
+	t.Parallel()
+
+	now := time.Date(2026, 12, 7, 15, 42, 37, 0, time.UTC)
+	_, store, _, _, svc := newTestService(t, now)
+	created, err := svc.Create(context.Background(), JobInput{
+		Name:      "RTC Jump",
+		Cron:      "* * * * *",
+		Timezone:  "UTC",
+		Model:     "anthropic/claude-sonnet-4.5",
+		CWD:       "/srv/repo",
+		Prompt:    "go",
+		Grace:     "10m",
+		CreatedBy: "user",
+	})
+	if err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+	id := created.Job.Definition.ID
+	if err := store.Save(State{
+		Version: StateVersion,
+		Jobs: map[string]*JobState{
+			id: {LastSlot: time.Date(1970, 1, 1, 0, 0, 0, 0, time.UTC)},
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	start := time.Now()
+	view, err := svc.Get(context.Background(), id)
+	elapsed := time.Since(start)
+	if err != nil {
+		t.Fatalf("Get: %v", err)
+	}
+	wantDue := time.Date(2026, 12, 7, 15, 42, 0, 0, time.UTC)
+	if len(view.NextOccurrences) == 0 || !view.NextOccurrences[0].Equal(wantDue) {
+		t.Fatalf("NextOccurrences = %v, want NextOccurrences[0]=%s", view.NextOccurrences, wantDue)
+	}
+	if elapsed > 200*time.Millisecond {
+		t.Fatalf("Get with 56-year LastSlot took %v, want bounded (<200ms)", elapsed)
+	}
+}

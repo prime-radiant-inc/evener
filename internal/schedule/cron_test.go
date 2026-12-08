@@ -456,3 +456,69 @@ func TestOccurrences_WindowAndCollapse(t *testing.T) {
 		t.Fatalf("cap 1000 = (%v, %d), want ([%s], 1000)", slots, collapsed, end)
 	}
 }
+
+func TestOccurrences_BoundedOnLargeClockGap(t *testing.T) {
+	t.Parallel()
+
+	everyMin, err := ParseCron("* * * * *")
+	if err != nil {
+		t.Fatalf("ParseCron: %v", err)
+	}
+
+	// 10-year jump on * * * * * (~5.26M minutes) must return exact latest + capped
+	// collapse count in bounded time rather than walking millions of Next calls.
+	after := time.Date(2016, 1, 1, 0, 0, 0, 0, time.UTC)
+	until := time.Date(2026, 12, 7, 15, 42, 37, 0, time.UTC)
+	wantLatest := time.Date(2026, 12, 7, 15, 42, 0, 0, time.UTC)
+
+	start := time.Now()
+	slots, collapsed := everyMin.Occurrences(after, until, time.UTC, 1000)
+	elapsed := time.Since(start)
+	if len(slots) != 1 || !slots[0].Equal(wantLatest) || collapsed != 1000 {
+		t.Fatalf("10-year Occurrences = (%v, %d), want ([%s], 1000)", slots, collapsed, wantLatest)
+	}
+	if elapsed > 200*time.Millisecond {
+		t.Fatalf("10-year Occurrences took %v, want bounded (<200ms)", elapsed)
+	}
+
+	// Sparse schedule (leap day over 56 years) and DST-aware schedule match exact latest.
+	leapDay, err := ParseCron("0 0 29 2 *")
+	if err != nil {
+		t.Fatalf("ParseCron leap: %v", err)
+	}
+	slots, collapsed = leapDay.Occurrences(
+		time.Date(1970, 1, 1, 0, 0, 0, 0, time.UTC),
+		time.Date(2026, 12, 7, 0, 0, 0, 0, time.UTC),
+		time.UTC,
+		5,
+	)
+	wantLeap := time.Date(2024, 2, 29, 0, 0, 0, 0, time.UTC)
+	if len(slots) != 1 || !slots[0].Equal(wantLeap) || collapsed != 5 {
+		t.Fatalf("leap-day 56-year Occurrences = (%v, %d), want ([%s], 5)", slots, collapsed, wantLeap)
+	}
+
+	ny, err := time.LoadLocation("America/New_York")
+	if err != nil {
+		t.Fatalf("LoadLocation: %v", err)
+	}
+	biz, err := ParseCron("*/5 9-17 * * 1-5")
+	if err != nil {
+		t.Fatalf("ParseCron biz: %v", err)
+	}
+	// Saturday afternoon: latest match was Friday 17:55 EST = 22:55 UTC.
+	satUntil := time.Date(2026, 12, 5, 18, 0, 0, 0, time.UTC)
+	wantBiz := time.Date(2026, 12, 4, 22, 55, 0, 0, time.UTC)
+	slots, collapsed = biz.Occurrences(time.Date(1970, 1, 1, 0, 0, 0, 0, time.UTC), satUntil, ny, 10)
+	if len(slots) != 1 || !slots[0].Equal(wantBiz) || collapsed != 10 {
+		t.Fatalf("NY business hours 56-year Occurrences = (%v, %d), want ([%s], 10)", slots, collapsed, wantBiz)
+	}
+
+	// Normal recent-anchor case is identical to uncapped walk.
+	recentAfter := time.Date(2026, 12, 7, 15, 0, 0, 0, time.UTC)
+	recentUntil := time.Date(2026, 12, 7, 15, 7, 30, 0, time.UTC)
+	sCap, cCap := everyMin.Occurrences(recentAfter, recentUntil, time.UTC, 1000)
+	sRaw, cRaw := everyMin.Occurrences(recentAfter, recentUntil, time.UTC, 0)
+	if len(sCap) != 1 || len(sRaw) != 1 || !sCap[0].Equal(sRaw[0]) || cCap != cRaw || cCap != 6 {
+		t.Fatalf("recent parity mismatch: capped=(%v,%d) uncapped=(%v,%d)", sCap, cCap, sRaw, cRaw)
+	}
+}
