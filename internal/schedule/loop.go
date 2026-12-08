@@ -281,6 +281,9 @@ func (l *Loop) Reconcile(ctx context.Context) error {
 		if js == nil || js.ActiveRun == nil {
 			continue
 		}
+		if js.ActiveRun.Status == StatusClaimed && !js.ActiveRun.Manual {
+			l.setBootReconciling(jobID, js.ActiveRun.RunID)
+		}
 		job, hasDef := jobs[jobID]
 		if !hasDef {
 			if l.jobFileMissing(jobID) {
@@ -291,17 +294,15 @@ func (l *Loop) Reconcile(ctx context.Context) error {
 				}
 				if err := l.cancelLockedPass(ctx, jobID, fallback); err != nil {
 					errs = append(errs, err)
+				} else {
+					l.clearBootReconciling(jobID, js.ActiveRun.RunID)
 				}
 			}
 			continue
 		}
 		err := l.reconcileJob(ctx, job, *js.ActiveRun, js.TargetSession, js.PausedBy)
-		if js.ActiveRun.Status == StatusClaimed {
-			if err != nil {
-				l.setBootReconciling(jobID, js.ActiveRun.RunID)
-			} else {
-				l.clearBootReconciling(jobID, js.ActiveRun.RunID)
-			}
+		if js.ActiveRun.Status == StatusClaimed && err == nil {
+			l.clearBootReconciling(jobID, js.ActiveRun.RunID)
 		}
 		if err != nil {
 			errs = append(errs, err)

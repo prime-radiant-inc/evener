@@ -6078,3 +6078,85 @@ created_at = "2026-12-07T07:00:00Z"
 		}
 	})
 }
+
+func TestReconcile_BrokenDefinitionAtBootArmsBootReconciling(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	store := NewStore(filepath.Join(dir, "state.json"))
+	anchor := time.Date(2026, 12, 7, 7, 0, 0, 0, time.UTC)
+	slot := time.Date(2026, 12, 7, 8, 0, 0, 0, time.UTC)
+
+	// Both definitions are unparseable at boot while state.json holds StatusClaimed runs.
+	writeJobFile(t, dir, "broken-start", `cron = "not a cron"`, anchor)
+	writeJobFile(t, dir, "broken-create", `cron = "not a cron"`, anchor)
+
+	rStart := Run{RunID: "run_nb4_s", Slot: slot, Status: StatusClaimed, Attempt: 1}
+	rCreate := Run{RunID: "run_nb4_c", Slot: slot, Status: StatusClaimed, Attempt: 1}
+	if err := store.Save(State{
+		Version: StateVersion,
+		Jobs: map[string]*JobState{
+			"broken-start":  {LastSlot: slot, ActiveRun: &rStart},
+			"broken-create": {LastSlot: slot, ActiveRun: &rCreate},
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	fake := newFakeAdapter(slot.Add(2 * time.Minute)) // well within 6h grace
+	fake.addTarget("local:sess-nb4", "inst-nb4", false)
+	fake.created[dispatchMutationID("broken-create", rCreate)] = Created{
+		Ref:        "local:sess-nb4-created",
+		SessionID:  "sess-nb4-created",
+		InstanceID: "inst-nb4-created",
+		TurnID:     "turn-nb4-landed",
+	}
+
+	loop := NewLoop(dir, store, fake)
+	if err := loop.Reconcile(context.Background()); err != nil {
+		t.Fatalf("Reconcile(broken defs): %v", err)
+	}
+	// Tick while files remain broken must not dispatch anything.
+	if err := loop.Tick(context.Background()); err != nil {
+		t.Fatalf("Tick(still broken): %v", err)
+	}
+	if len(fake.startCalls) != 0 || len(fake.createCalls) != 0 {
+		t.Fatalf("dispatched while files broken: start=%d create=%d", len(fake.startCalls), len(fake.createCalls))
+	}
+
+	// Repair both definitions within grace. Next Tick must take reconcileJob
+	// semantics (never re-dispatching the crashed slot).
+	writeJobFile(t, dir, "broken-start", `
+cron = "0 8 * * *"
+timezone = "UTC"
+session = "local:sess-nb4"
+prompt = "must-not-redispatch"
+created_at = "2026-12-07T07:00:00Z"
+`, anchor)
+	writeJobFile(t, dir, "broken-create", `
+cron = "0 8 * * *"
+timezone = "UTC"
+session = "fresh"
+model = "anthropic/claude-sonnet-4.5"
+cwd = "/srv/repo"
+prompt = "must-not-recreate"
+created_at = "2026-12-07T07:00:00Z"
+`, anchor)
+
+	fake.advance(time.Minute)
+	if err := loop.Tick(context.Background()); err != nil {
+		t.Fatalf("Tick(after repair): %v", err)
+	}
+	if len(fake.startCalls) != 0 || len(fake.createCalls) != 0 {
+		t.Fatalf("Tick re-dispatched crashed slot after repair: start=%d create=%d, want 0/0", len(fake.startCalls), len(fake.createCalls))
+	}
+
+	jsS := loadJobState(t, store, "broken-start")
+	if jsS.ActiveRun != nil || jsS.FailStreak != 1 || len(jsS.Runs) != 1 || jsS.Runs[0].Status != StatusInterrupted {
+		t.Fatalf("broken-start after repair = %+v, want interrupted streak=1", jsS)
+	}
+	jsC := loadJobState(t, store, "broken-create")
+	if jsC.ActiveRun == nil || jsC.ActiveRun.Status != StatusRunning || jsC.ActiveRun.TurnID != "turn-nb4-landed" {
+		t.Fatalf("broken-create after repair = %+v, want adopted running turn-nb4-landed", jsC.ActiveRun)
+	}
+}
