@@ -184,7 +184,10 @@ extension TranscriptBlock {
                             }
                         }
                     } else if first.isFailedStep {
-                        append(first.key, .row(first, isOpen: isOpen(first.key)), row: first, joins: .other)
+                        append(
+                            first.key,
+                            .row(first, isOpen: isOpen(first.key, byDefault: verbosity.stepDetailsOpenByDefault)),
+                            row: first, joins: .other)
                         lastBlock[first.transcriptKey ?? first.id] = blocks.count - 1
                     } else {
                         append(
@@ -195,8 +198,9 @@ extension TranscriptBlock {
                     }
                 }
             case .activity(let activity):
-                let showThought = verbosity.vector.thinkingOpenByDefault && activity.family == .reasoning
-                append(row.key, .row(row, isOpen: isOpen(row.key, byDefault: showThought)), row: row, joins: .machinery(row.turnId))
+                let opens = activity.family == .reasoning
+                    ? verbosity.vector.thinkingOpenByDefault : verbosity.stepDetailsOpenByDefault
+                append(row.key, .row(row, isOpen: isOpen(row.key, byDefault: opens)), row: row, joins: .machinery(row.turnId))
             case .failure(let failure):
                 // A thought its turn cut short is still a thought.
                 let joins: Group

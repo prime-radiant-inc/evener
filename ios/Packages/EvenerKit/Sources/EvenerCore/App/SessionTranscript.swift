@@ -46,8 +46,6 @@ public final class SessionTranscript {
     public private(set) var rows: [TranscriptRow] = []
     private(set) var searchRows: [TranscriptRow]?
     public private(set) var verbosity: TranscriptVerbosity = .tools
-    /// The run still growing in the turn in progress, by row id.
-    public private(set) var liveRunID: String?
     /// Nil until the conversation is in front and its thread has loaded.
     public private(set) var opening: TranscriptOpening?
 
@@ -236,7 +234,6 @@ public final class SessionTranscript {
         self.timeline = timeline
         if rows != self.rows { self.rows = rows }
         if recorded != self.recorded { self.recorded = recorded }
-        liveRunID = TranscriptRows.liveRunID(rows, activeTurnId: model?.runningTurnId)
         loaded = true
         if inFront, let model { decideOpening(model) }
     }

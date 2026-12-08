@@ -163,14 +163,6 @@ extension TranscriptRows {
         return out
     }
 
-    /// The run still growing: the last run of the turn in progress.
-    public static func liveRunID(_ rows: [TranscriptRow], activeTurnId: String?) -> String? {
-        guard let activeTurnId else { return nil }
-        return rows.last { row in
-            if case .run = row.content { return row.turnId == activeTurnId }
-            return false
-        }?.id
-    }
 }
 
 /// A run's key from its first step: the step's own key, else the run's
