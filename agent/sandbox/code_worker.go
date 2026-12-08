@@ -37,7 +37,7 @@ type CodeWorkerWrapper struct {
 func NewCodeWorkerWrapper(facts HostFacts, exePath string) (*CodeWorkerWrapper, error) {
 	switch facts.OS {
 	case "linux":
-		if !facts.BwrapCapable || facts.BwrapPath == "" {
+		if !facts.BwrapAvailable() || facts.BwrapPath == "" {
 			return nil, nil
 		}
 		if !filepath.IsAbs(facts.BwrapPath) {

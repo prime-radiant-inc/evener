@@ -2,6 +2,7 @@ package sandbox
 
 import (
 	"bytes"
+	"context"
 	"debug/elf"
 	"encoding/binary"
 	"os"
@@ -335,5 +336,54 @@ func TestCodeWorkerSeatbeltPolicyNoInterpolationAndNonSymlink(t *testing.T) {
 	}
 	if _, hasLink := paramFor(params, "EXE_LINK"); hasLink {
 		t.Fatalf("non-symlinked path must not emit EXE_LINK param: %+v", params)
+	}
+}
+
+func TestCodeWorkerWrapperLinuxBwrapRecheckStates(t *testing.T) {
+	t.Parallel()
+	exe := filepath.Join(t.TempDir(), "evener")
+	if err := os.WriteFile(exe, []byte("stub"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	// Pending or passed recheck must select the bwrap wrapper rather than
+	// falling back to unconfined host execution.
+	var runs int
+	pending := HostFacts{
+		OS:           "linux",
+		BwrapPath:    "/usr/bin/bwrap",
+		BwrapRecheck: scriptedRecheck(&runs, CheckPassed),
+	}
+	w, err := NewCodeWorkerWrapper(pending, exe)
+	if err != nil {
+		t.Fatalf("NewCodeWorkerWrapper(pending recheck): %v", err)
+	}
+	if w == nil {
+		t.Fatal("expected non-nil bwrap wrapper when BwrapRecheck is pending")
+	}
+	name, _, err := w.Wrap([]string{exe, "_code-worker"})
+	if err != nil || name != "/usr/bin/bwrap" {
+		t.Fatalf("Wrap(pending recheck) = (%q, %v), want /usr/bin/bwrap", name, err)
+	}
+
+	// After the recheck passes, BwrapCapable remains false on the HostFacts value
+	// while BwrapAvailable() stays true; wrapper must still select bwrap.
+	pending.BwrapRecheck.Outcome(context.Background())
+	wPassed, err := NewCodeWorkerWrapper(pending, exe)
+	if err != nil || wPassed == nil {
+		t.Fatalf("NewCodeWorkerWrapper(passed recheck) = (%v, %v), want non-nil wrapper", wPassed, err)
+	}
+
+	// After a recheck definitively fails, fall back cleanly to nil.
+	var failRuns int
+	failed := HostFacts{
+		OS:           "linux",
+		BwrapPath:    "/usr/bin/bwrap",
+		BwrapRecheck: scriptedRecheck(&failRuns, CheckFailed),
+	}
+	failed.BwrapRecheck.Outcome(context.Background())
+	wFailed, err := NewCodeWorkerWrapper(failed, exe)
+	if err != nil || wFailed != nil {
+		t.Fatalf("NewCodeWorkerWrapper(failed recheck) = (%v, %v), want (nil, nil)", wFailed, err)
 	}
 }

@@ -12,8 +12,8 @@ import (
 func requireLinuxBwrapFacts(t *testing.T) sandbox.HostFacts {
 	t.Helper()
 	facts := sandbox.RealProber{}.Probe()
-	if facts.OS != "linux" || !facts.BwrapCapable || facts.BwrapPath == "" {
-		t.Skipf("real bwrap unavailable on host: os=%q capable=%v path=%q", facts.OS, facts.BwrapCapable, facts.BwrapPath)
+	if facts.OS != "linux" || !facts.BwrapAvailable() || facts.BwrapPath == "" {
+		t.Skipf("real bwrap unavailable on host: os=%q available=%v path=%q", facts.OS, facts.BwrapAvailable(), facts.BwrapPath)
 	}
 	return facts
 }
