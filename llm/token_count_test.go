@@ -1776,3 +1776,26 @@ func TestEstimateInputTokens_ToolCallArgsBillWhatTheWireSends(t *testing.T) {
 		}
 	}
 }
+
+func TestIsImageMediaType(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		mediaType string
+		want      bool
+	}{
+		// An empty media type reads as the image default the tool layer
+		// applies, so it must classify as an image.
+		{"", true},
+		{"image/png", true},
+		// Spelling is trimmed and case-folded before the prefix test.
+		{"  IMAGE/PNG  ", true},
+		{"application/pdf", false},
+		{"text/plain", false},
+		// Without the slash it is not an image media type at all.
+		{"imagepng", false},
+	} {
+		if got := IsImageMediaType(tc.mediaType); got != tc.want {
+			t.Errorf("IsImageMediaType(%q) = %v, want %v", tc.mediaType, got, tc.want)
+		}
+	}
+}

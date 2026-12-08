@@ -57,3 +57,16 @@ func TestManagerJobWatchOrdinaryBranchDecidedAtCompose(t *testing.T) {
 		t.Fatalf("held wrapper result = %v, want the composed ordinary tool's result", got)
 	}
 }
+
+// withStrictOff pins the composed adapters' contract: the Manager schema's
+// optional and mutually exclusive branches must not be strictified.
+func TestWithStrictOff(t *testing.T) {
+	t.Parallel()
+	def := withStrictOff(llm.ToolDefinition{Name: "hub_branch_tool", Parameters: map[string]any{"type": "object"}})
+	if def.Name != "hub_branch_tool" {
+		t.Fatalf("withStrictOff lost the definition: %+v", def)
+	}
+	if def.Strict == nil || *def.Strict {
+		t.Fatal("composed definition must carry an explicit non-strict flag")
+	}
+}

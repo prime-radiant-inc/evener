@@ -11,7 +11,6 @@ import (
 	"path"
 	"path/filepath"
 	"runtime"
-	"strconv"
 	"strings"
 	"time"
 
@@ -929,17 +928,12 @@ func createTargetCommand(p string) string {
 // truncated evener at the final path, and the trap removes the temp file on any
 // failure (a failed cat, a byte-count mismatch, chmod, or mv, or a dropped
 // connection) so repeated failures do not accumulate evener.tmp.* files in the
-// install directory.
-//
-// The byte-count check is what makes a truncated transfer a failure rather than
-// silent corruption: ssh reports a dropped stream as a successful EOF, so `cat`
-// exits 0 on a partial transfer and the mv would otherwise install a truncated
-// binary over a working one. size is the staged file's length, compared against
-// the remote temp file before the rename.
+// install directory. size is the staged file's length, compared against the
+// remote temp file before the rename.
 func pushBinaryRemote(target string, size int64) string {
 	tmp := "tmp=$(mktemp " + shellquote.RemoteWord(target+deployTempSuffix+"XXXXXX") + ") || exit 1"
 	cleanup := "trap 'rm -f \"$tmp\"' EXIT"
-	verify := "v=$(wc -c < \"$tmp\" | tr -d '[:space:]') && [ \"$v\" = " + strconv.FormatInt(size, 10) + " ]"
+	verify := remoteinstall.VerifyByteCount(size)
 	return tmp + "; " + cleanup + "; cat > \"$tmp\" && " + verify + " && chmod +x \"$tmp\" && mv \"$tmp\" " + shellquote.RemoteWord(target)
 }
 

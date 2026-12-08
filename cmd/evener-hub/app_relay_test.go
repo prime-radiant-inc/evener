@@ -618,7 +618,7 @@ func TestHubRelayAnnouncesGoneWhenARetainedDaemonsPIDIsReused(t *testing.T) {
 	// The daemon crashes and its PID is reused: the endpoint stops answering,
 	// the process (here, still the fixture's) is no longer the daemon.
 	identity.Store(int32(hubcore.ProcessNotOwner))
-	daemon.server.Close()
+	daemon.CloseEndpoint()
 	hub.roster.Refresh()
 	awaitRelayResync(t, hub.client.Notifications(), "reused", "local:reused", 10*time.Second)
 }
