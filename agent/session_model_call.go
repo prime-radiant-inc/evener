@@ -475,7 +475,7 @@ func (s *Session) prepareModelRequestWithError(ctx context.Context, round int, t
 	s.setRoundFallbackSource(sys, untrimmedHistory, presentedTurns, scope, route)
 	var budget llm.TokenBudget
 	req, budget, err = route.admit(req)
-	if err != nil && req.UncachedTailMessages > 0 && isLocalContextCompactionError(err) && s.clearPendingToolPreviews() {
+	if previewNeedsDigestRetry(profile, req, budget, err) && s.clearPendingToolPreviews() {
 		scope.unfoldedPreviews = nil
 		uncachedTailCount = 0
 		history = expandHistory(presentedTurns, scope)
@@ -2442,7 +2442,7 @@ func (s *Session) callModelWithFallback(ctx context.Context, profile *provider.P
 			}
 			var budget llm.TokenBudget
 			fbReq, budget, budgetErr := fallbackRoute.admit(fbReq)
-			if budgetErr != nil && fbReq.UncachedTailMessages > 0 && isLocalContextCompactionError(budgetErr) && len(fallbackSource.turns) > 0 {
+			if previewNeedsDigestRetry(fbProfile, fbReq, budget, budgetErr) && len(fallbackSource.turns) > 0 {
 				digestScope := fallbackSource.scope
 				digestScope.unfoldedPreviews = nil
 				digestScope.uncachedTailOut = nil
@@ -3383,37 +3383,21 @@ func expandHistory(historyTurns []schema.Turn, scope replayScope) []llm.Message 
 			}
 			resolveToolResults(t.Message)
 		case schema.TurnTool:
-			allowPreview := hasPreviews && i > lastConsumingIdx
 			msg := scope.stripToolResultMedia(scope.projectToolResultMedia(scope.projectTurnMessage(t, inFlight)))
-			if (scope.omitsLegacyWebSearchTool(inFlight) && len(omittedWebSearchCallIDs) > 0) || allowPreview {
+			if scope.omitsLegacyWebSearchTool(inFlight) && len(omittedWebSearchCallIDs) > 0 {
 				var cloned []llm.ContentPart
 				for idx, p := range msg.Content {
-					if p.Kind != llm.ContentToolResult || p.ToolResult == nil {
-						continue
-					}
-					_, paired := omittedWebSearchCallIDs[p.ToolResult.ToolCallID]
-					omitWS := scope.omitsLegacyWebSearchTool(inFlight) && paired
-					preview, hasPreview := "", false
-					if allowPreview && !omitWS {
-						preview, hasPreview = scope.unfoldedPreviews[p.ToolResult.ToolCallID]
-					}
-					if !omitWS && !hasPreview {
-						continue
-					}
-					if cloned == nil {
-						cloned = slices.Clone(msg.Content)
-						msg.Content = cloned
-					}
-					tr := *p.ToolResult
-					if omitWS {
-						tr.Content = omittedWebSearchToolOutputText
-					} else if hasPreview && preview != "" {
-						tr.Content = preview
-						if firstUncachedIdx < 0 {
-							firstUncachedIdx = len(history)
+					if p.Kind == llm.ContentToolResult && p.ToolResult != nil {
+						if _, paired := omittedWebSearchCallIDs[p.ToolResult.ToolCallID]; paired {
+							if cloned == nil {
+								cloned = slices.Clone(msg.Content)
+								msg.Content = cloned
+							}
+							tr := *p.ToolResult
+							tr.Content = omittedWebSearchToolOutputText
+							cloned[idx].ToolResult = &tr
 						}
 					}
-					cloned[idx].ToolResult = &tr
 				}
 			}
 			history = append(history, msg)

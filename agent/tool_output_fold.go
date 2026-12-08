@@ -7,8 +7,10 @@ import (
 
 	"primeradiant.com/evener/agent/internal/runetrim"
 	"primeradiant.com/evener/agent/internal/tool"
+	"primeradiant.com/evener/agent/provider"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/llm"
+	"primeradiant.com/evener/llm/registry"
 )
 
 const (
@@ -179,7 +181,7 @@ func (s *Session) prunePendingToolPreviewsLocked() {
 	surviving := make(map[string]struct{}, len(s.pendingToolPreviews))
 	for i := range s.history {
 		t := &s.history[i]
-		if t.Kind != schema.TurnToolResults && t.Kind != schema.TurnTool {
+		if t.Kind != schema.TurnToolResults {
 			continue
 		}
 		for _, p := range t.Message.Content {
@@ -208,6 +210,24 @@ func (s *Session) clearPendingToolPreviews() bool {
 	}
 	s.clearPendingToolPreviewsLocked()
 	return true
+}
+
+func previewNeedsDigestRetry(profile *provider.Profile, req llm.Request, budget llm.TokenBudget, admitErr error) bool {
+	if req.UncachedTailMessages <= 0 {
+		return false
+	}
+	if admitErr != nil {
+		return isLocalContextCompactionError(admitErr)
+	}
+	if !budget.LimitedOutput || req.MaxTokens == nil || *req.MaxTokens > llm.MinimumThinkingBudgetTokens || profile == nil {
+		return false
+	}
+	res := profile.Resolved()
+	if res.Protocol != registry.ProtocolAnthropic || req.ReasoningEffort == nil || *req.ReasoningEffort == "" || *req.ReasoningEffort == llm.ReasoningEffortNone {
+		return false
+	}
+	shape := registry.StringValue(res.Caps.ThinkingShape)
+	return (shape == "budget" || shape == "budget+effort") && llm.ReasoningBudget(*req.ReasoningEffort) > 0
 }
 
 // isConsumingHistoryTurn reports whether t settled a model turn that consumed

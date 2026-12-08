@@ -556,6 +556,69 @@ func TestToolOutputFold_LocalContextBudgetAdmissionRetriesWithDigest(t *testing.
 			t.Fatalf("fallback digest missing recoverable job ref:\n%s", fbDelivered)
 		}
 	})
+
+	t.Run("anthropic_budget_thinking_min_output_retries_with_digest", func(t *testing.T) {
+		t.Parallel()
+		btDir := t.TempDir()
+		if err := os.WriteFile(filepath.Join(btDir, "tight.log"), []byte(strings.Join(lines, "\n")+"\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+
+		btc := llm.NewClient()
+		var btSess *Session
+		btAdapter := newFakeAdapter("anthropic",
+			func(req llm.Request) llm.Response {
+				// Preview request totals ~14,731 tokens (including tool schemas);
+				// window=15,200 leaves ~469 output tokens (1..1024), so route.admit
+				// succeeds while starving Anthropic budget thinking unless retried with digest.
+				btSess.profile = withContextWindow(btSess.currentProfile(), 15_200)
+				return agenttest.ToolCallResponse(llm.ToolCallData{
+					ID:        "sh_bt",
+					Name:      "shell",
+					Arguments: json.RawMessage(`{"command":"cat tight.log","intent":"Inspecting tight log"}`),
+					Type:      "function",
+				})
+			},
+			func(llm.Request) llm.Response {
+				return agenttest.ToolCallResponse(communicateCall("done_bt", "ok"))
+			},
+		)
+		btc.Register(btAdapter)
+
+		prof := newAnthropicProfile("claude-opus-4-5")
+		res := prof.Resolved()
+		res.Caps.ThinkingShape = new("budget")
+		res.Caps.Reasoning = new(true)
+		prof = prof.WithResolved(res)
+
+		btSess = newSession(t, withClient(btc), withProfile(prof), withDir(btDir), withConfig(SessionConfig{
+			StateDir:         t.TempDir(),
+			MemoryStateRoot:  t.TempDir(),
+			MemoryProjectID:  "fold-bt-min-out",
+			AgentsDocPath:    filepath.Join(t.TempDir(), "no-AGENTS.md"),
+			ReasoningEffort:  "medium",
+			CompactAtPercent: 99,
+		}))
+		defer btSess.Close()
+
+		if _, err := btSess.ProcessInput(tripwireCtx(t), "inspect tight.log", nil); err != nil {
+			t.Fatalf("ProcessInput: %v", err)
+		}
+		btReqs := btAdapter.Requests()
+		if len(btReqs) < 2 {
+			t.Fatalf("requests = %d, want >= 2", len(btReqs))
+		}
+		if btReqs[1].MaxTokens == nil || *btReqs[1].MaxTokens <= llm.MinimumThinkingBudgetTokens {
+			gotMT := 0
+			if btReqs[1].MaxTokens != nil {
+				gotMT = *btReqs[1].MaxTokens
+			}
+			t.Fatalf("Turn k MaxTokens = %d, want > %d so Anthropic budget thinking does not reject", gotMT, llm.MinimumThinkingBudgetTokens)
+		}
+		if strings.Contains(toolResultTextForCall(btReqs[1], "sh_bt"), "TIGHT_BUDGET_MIDDLE_9912") {
+			t.Fatal("budget-thinking starvation should have fallen back to digest")
+		}
+	})
 }
 
 func TestToolOutputFold_CompactionPreservesSurvivingPendingPreview(t *testing.T) {
