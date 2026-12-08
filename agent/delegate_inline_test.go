@@ -151,6 +151,7 @@ func TestInlineDelegate_PacketUpdateNeverLeaksL1WakeOrDeadlocks(t *testing.T) {
 		}
 	}()
 
+	// TRIPWIRE: scripted in-process provider settles in milliseconds; 15s only fires on a hang.
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 
@@ -302,6 +303,7 @@ func TestInlineDelegate_ParallelSpawnAbortAvoidsStopSlotBusyAndDeliveriesSelfDea
 	}()
 	select {
 	case <-teardownDone:
+	// TRIPWIRE: TeardownCell stops scripted in-process children immediately; 15s only fires on deadlock.
 	case <-time.After(15 * time.Second):
 		t.Fatal("TeardownCell deadlocked or timed out stopping parallel children B and C")
 	}
@@ -1008,4 +1010,105 @@ func newInlineTestSession(t *testing.T, adapter *inlineBlockingAdapter, configur
 	t.Cleanup(sess.Close)
 	adapter.setRootID(sess.ID())
 	return sess
+}
+
+func TestInlineDelegate_SendFollowUpIsInlineOnlyAndTornDownByTeardownCell(t *testing.T) {
+	t.Parallel()
+	childBlocked := make(chan struct{})
+	childStopped := make(chan struct{})
+	adapter := &inlineBlockingAdapter{
+		childScripts: []func(context.Context, llm.Request) (llm.Response, error){
+			// Generation 1 (agents.run): complete immediately.
+			func(context.Context, llm.Request) (llm.Response, error) {
+				return agenttest.ToolCallResponse(llm.ToolCallData{
+					ID:        "gen1-comm",
+					Name:      "communicate",
+					Arguments: json.RawMessage(`{"message":"gen1 done","next":"send_and_end_turn"}`),
+				}), nil
+			},
+			// Generation 2 (agents.send): send progress update first.
+			func(context.Context, llm.Request) (llm.Response, error) {
+				return agenttest.ToolCallResponse(llm.ToolCallData{
+					ID:        "gen2-prog",
+					Name:      "communicate",
+					Arguments: json.RawMessage(`{"message":"gen2 progress","next":"send_and_continue"}`),
+				}), nil
+			},
+			// Generation 2 round 2: block until torn down by TeardownCell.
+			func(ctx context.Context, _ llm.Request) (llm.Response, error) {
+				close(childBlocked)
+				<-ctx.Done()
+				close(childStopped)
+				return llm.Response{}, ctx.Err()
+			},
+		},
+	}
+
+	var (
+		mu             sync.Mutex
+		progressEvents int
+		parentWakes    int
+	)
+	root := newInlineTestSession(t, adapter, func(cfg *SessionConfig) {
+		cfg.CodeMode = true
+	})
+	root.SetNotifyFunc(func() {
+		mu.Lock()
+		parentWakes++
+		mu.Unlock()
+	})
+	go func() {
+		for ev := range root.Events() {
+			if act, ok := ev.Data.(events.CodeCallActivityData); ok && act.Kind == "agent" && act.Status == "progress" {
+				mu.Lock()
+				progressEvents++
+				mu.Unlock()
+			}
+		}
+	}()
+
+	runRes, err := root.codeAgents.Run(tripwireCtx(t), tripwireCtx(t), "outer-send-1", "cell-send-1", codemode.BridgeAgentRunRequest{
+		Prompt: "first gen",
+	})
+	if err != nil {
+		t.Fatalf("agents.run: %v", err)
+	}
+
+	sendCellCtx, cancelSendCell := context.WithCancel(tripwireCtx(t))
+	sendDone := make(chan error, 1)
+	go func() {
+		_, sendErr := root.codeAgents.Send(sendCellCtx, tripwireCtx(t), "outer-send-1", "cell-send-1", codemode.BridgeAgentSendRequest{
+			DelegateID: runRes.DelegateID,
+			Message:    "second gen",
+		})
+		sendDone <- sendErr
+	}()
+
+	select {
+	case <-childBlocked:
+	// TRIPWIRE: scripted in-process child emits progress and blocks immediately; 10s only fires on hang.
+	case <-time.After(10 * time.Second):
+		t.Fatal("follow-up generation did not reach round 2")
+	}
+
+	mu.Lock()
+	gotProgress, gotWakes := progressEvents, parentWakes
+	mu.Unlock()
+	if gotProgress == 0 {
+		t.Fatalf("follow-up progress events = %d, want >= 1 (InlineOnly progress forwarding)", gotProgress)
+	}
+	if gotWakes != 0 {
+		t.Fatalf("parent L1 wakes during agents.send follow-up = %d, want 0", gotWakes)
+	}
+
+	// Cancel cell wait and run TeardownCell: follow-up generation must be stopped cleanly.
+	cancelSendCell()
+	<-sendDone
+	root.codeAgents.TeardownCell(context.Background(), "outer-send-1", "cell-send-1")
+	select {
+	case <-childStopped:
+	// TRIPWIRE: TeardownCell cancels the follow-up generation immediately; 5s only fires if leaked.
+	case <-time.After(5 * time.Second):
+		t.Fatal("TeardownCell did not stop in-flight agents.send follow-up generation")
+	}
 }

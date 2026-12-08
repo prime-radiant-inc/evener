@@ -454,15 +454,6 @@ type ExecResult struct {
 	Err error `json:"-"`
 }
 
-// ReplayPolicy classifies whether a tool call may be replayed automatically.
-type ReplayPolicy string
-
-const (
-	ReplaySafe       ReplayPolicy = "safe"
-	ReplayIdempotent ReplayPolicy = "idempotent"
-	ReplayNever      ReplayPolicy = "never"
-)
-
 // StructuredResult is returned by tool executors that carry a native Go
 // structured value alongside the model-facing text Output. dispatchedResult
 // unpacks Output as the direct model text and places Value on
@@ -603,8 +594,6 @@ type RegisteredTool struct {
 	OmitIntent bool
 	// CodeForbidden excludes this tool from code-mode runtime bindings.
 	CodeForbidden bool
-	// ReplayPolicy classifies whether this tool is safe to replay.
-	ReplayPolicy ReplayPolicy
 	// CommunicateOutputBound disables default-envelope repairs on the result
 	// tool when its output schema or allowed decisions were explicitly bound.
 	CommunicateOutputBound bool

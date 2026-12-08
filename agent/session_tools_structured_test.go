@@ -368,7 +368,7 @@ func TestBuiltinReadTools_PopulateStructuredValueAndImageSourcePath(t *testing.T
 		datedEnv := execenv.NewLocalExecutionEnvironment(datedDir)
 		res := reg.ExecuteCall(t.Context(), datedEnv, llm.ToolCallData{
 			ID:        "grep_dated",
-			Name:      "grep_search",
+			Name:      "grep",
 			Arguments: json.RawMessage(`{"pattern":"needle-hit","context_lines":1}`),
 		})
 		if res.IsError {

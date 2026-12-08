@@ -573,8 +573,8 @@ func TestBufferedShellHonorsMaxRuntime(t *testing.T) {
 	if env.timeoutMS != 1000 {
 		t.Fatalf("ExecCommand timeout = %d, want max_runtime_ms cap 1000", env.timeoutMS)
 	}
-	if !strings.Contains(out, "max_runtime_ms") {
-		t.Fatalf("timeout output = %q, want max_runtime_ms guidance", out)
+	if !strings.Contains(out.Output, "max_runtime_ms") {
+		t.Fatalf("timeout output = %q, want max_runtime_ms guidance", out.Output)
 	}
 }
 
@@ -1618,16 +1618,21 @@ func TestShellStructuredValue_UnwindowedAndCapped(t *testing.T) {
 		if !ok {
 			t.Fatalf("shell StructuredValue = %T (%#v), want map[string]any", res.StructuredValue, res.StructuredValue)
 		}
-		textVal, _ := sv["text"].(string)
-		stdoutVal, _ := sv["stdout"].(string)
-		if len(textVal) != 12288 {
-			t.Fatalf("StructuredValue[text] len = %d, want 12288", len(textVal))
+		outputVal, _ := sv["output"].(string)
+		if len(outputVal) != 12288 {
+			t.Fatalf("StructuredValue[output] len = %d, want 12288", len(outputVal))
 		}
-		if stdoutVal != textVal {
-			t.Fatalf("StructuredValue[stdout] != StructuredValue[text]")
+		if _, hasStdout := sv["stdout"]; hasStdout {
+			t.Fatalf("streaming StructuredValue should not fabricate stdout: %#v", sv)
 		}
-		if !strings.HasPrefix(textVal, strings.Repeat("0", 63)+"\n") || !strings.HasSuffix(textVal, strings.Repeat("0", 60)+"191\n") {
-			t.Fatalf("StructuredValue[text] missing expected head/tail content")
+		if _, hasStderr := sv["stderr"]; hasStderr {
+			t.Fatalf("streaming StructuredValue should not fabricate stderr: %#v", sv)
+		}
+		if _, hasText := sv["text"]; hasText {
+			t.Fatalf("streaming StructuredValue should not duplicate output into text: %#v", sv)
+		}
+		if !strings.HasPrefix(outputVal, strings.Repeat("0", 63)+"\n") || !strings.HasSuffix(outputVal, strings.Repeat("0", 60)+"191\n") {
+			t.Fatalf("StructuredValue[output] missing expected head/tail content")
 		}
 		if sv["truncated"] != false {
 			t.Fatalf("StructuredValue[truncated] = %#v, want false", sv["truncated"])
@@ -1666,18 +1671,87 @@ func TestShellStructuredValue_UnwindowedAndCapped(t *testing.T) {
 		if !ok {
 			t.Fatalf("StateResult.StructuredValue = %T, want map[string]any", st.StructuredValue)
 		}
-		textVal, _ := sv["text"].(string)
-		if len(textVal) > 256<<10 {
-			t.Fatalf("StructuredValue[text] len = %d, want <= %d", len(textVal), 256<<10)
+		outputVal, _ := sv["output"].(string)
+		if len(outputVal) > 256<<10 {
+			t.Fatalf("StructuredValue[output] len = %d, want <= %d", len(outputVal), 256<<10)
 		}
-		if !utf8.ValidString(textVal) {
-			t.Fatal("StructuredValue[text] split a UTF-8 rune")
+		if !utf8.ValidString(outputVal) {
+			t.Fatal("StructuredValue[output] split a UTF-8 rune")
 		}
-		if !strings.HasPrefix(textVal, "HEAD_MARKER\n") || !strings.HasSuffix(textVal, "\nTAIL_MARKER\n") {
-			t.Fatal("StructuredValue[text] did not preserve head and tail markers")
+		if !strings.HasPrefix(outputVal, "HEAD_MARKER\n") || !strings.HasSuffix(outputVal, "\nTAIL_MARKER\n") {
+			t.Fatal("StructuredValue[output] did not preserve head and tail markers")
 		}
-		if sv["stdout"] != textVal || sv["truncated"] != true || sv["job_id"] != "job_big_256k" || sv["exit_code"] != 0 {
+		if _, hasStdout := sv["stdout"]; hasStdout {
+			t.Fatalf("streaming StructuredValue should not fabricate stdout: %#v", sv)
+		}
+		if sv["truncated"] != true || sv["job_id"] != "job_big_256k" || sv["exit_code"] != 0 {
 			t.Fatalf("StructuredValue = truncated:%#v job_id:%#v exit_code:%#v", sv["truncated"], sv["job_id"], sv["exit_code"])
+		}
+	})
+
+	t.Run("streaming exposes combined output without fake stdout/stderr while buffered separates stdout and stderr", func(t *testing.T) {
+		t.Parallel()
+		dir := t.TempDir()
+		streamEnv := execenv.NewLocalExecutionEnvironment(dir)
+		sStream := newSession(t, withEnv(streamEnv))
+
+		const cmd = `printf '{"ok":true}\n'; printf 'WARN: noisy\n' >&2`
+		argsJSON, _ := json.Marshal(map[string]any{"command": cmd})
+
+		// 1. Streaming path merges stdout+stderr on one pipe: must expose combined
+		// "output" without labeling it "stdout" or fabricating an empty "stderr".
+		streamRes := sStream.reg.ExecuteCall(context.Background(), streamEnv, llm.ToolCallData{
+			ID:        "shell_stream_combined",
+			Name:      "shell",
+			Arguments: argsJSON,
+		})
+		if streamRes.IsError {
+			t.Fatalf("streaming shell returned error: %s", streamRes.Output)
+		}
+		streamSV, ok := streamRes.StructuredValue.(map[string]any)
+		if !ok {
+			t.Fatalf("streaming StructuredValue = %T, want map[string]any", streamRes.StructuredValue)
+		}
+		combined, hasOutput := streamSV["output"].(string)
+		if !hasOutput || !strings.Contains(combined, `{"ok":true}`) || !strings.Contains(combined, "WARN: noisy") {
+			t.Fatalf("streaming StructuredValue[output] = %#v (has=%v), want combined stdout+stderr", streamSV["output"], hasOutput)
+		}
+		if _, hasStdout := streamSV["stdout"]; hasStdout {
+			t.Fatalf("streaming StructuredValue fabricated stdout on combined pipe: %#v", streamSV)
+		}
+		if _, hasStderr := streamSV["stderr"]; hasStderr {
+			t.Fatalf("streaming StructuredValue fabricated stderr on combined pipe: %#v", streamSV)
+		}
+
+		// 2. Buffered-only ExecutionEnvironment captures stdout and stderr separately.
+		type bufferedOnlyEnv struct {
+			execenv.ExecutionEnvironment
+		}
+		bufEnv := bufferedOnlyEnv{ExecutionEnvironment: streamEnv}
+		sBuf := newSession(t, withEnv(bufEnv))
+		bufRes := sBuf.reg.ExecuteCall(context.Background(), bufEnv, llm.ToolCallData{
+			ID:        "shell_buffered_split",
+			Name:      "shell",
+			Arguments: argsJSON,
+		})
+		if bufRes.IsError {
+			t.Fatalf("buffered shell returned error: %s", bufRes.Output)
+		}
+		bufSV, ok := bufRes.StructuredValue.(map[string]any)
+		if !ok {
+			t.Fatalf("buffered StructuredValue = %T (%#v), want map[string]any", bufRes.StructuredValue, bufRes.StructuredValue)
+		}
+		if gotStdout, _ := bufSV["stdout"].(string); gotStdout != "{\"ok\":true}\n" {
+			t.Fatalf("buffered StructuredValue[stdout] = %q, want exact JSON stdout", gotStdout)
+		}
+		if gotStderr, _ := bufSV["stderr"].(string); gotStderr != "WARN: noisy\n" {
+			t.Fatalf("buffered StructuredValue[stderr] = %q, want exact stderr warning", gotStderr)
+		}
+		if gotOut, _ := bufSV["output"].(string); !strings.Contains(gotOut, `{"ok":true}`) || !strings.Contains(gotOut, "WARN: noisy") {
+			t.Fatalf("buffered StructuredValue[output] = %q, want combined output", gotOut)
+		}
+		if bufSV["exit_code"] != 0 || bufSV["timed_out"] != false || bufSV["truncated"] != false {
+			t.Fatalf("buffered StructuredValue metadata = %#v", bufSV)
 		}
 	})
 }

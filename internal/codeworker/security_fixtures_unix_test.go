@@ -99,7 +99,7 @@ import (
 	"encoding/json"
 	"net"
 	"os"
-	"sort"
+	"slices"
 	"time"
 )
 
@@ -114,13 +114,13 @@ type probeReport struct {
 func main() {
 	var rep probeReport
 	rep.Env = os.Environ()
-	sort.Strings(rep.Env)
+	slices.Sort(rep.Env)
 	rep.AnthropicAPIKey = os.Getenv("ANTHROPIC_API_KEY")
 	if entries, err := os.ReadDir("/"); err == nil {
 		for _, e := range entries {
 			rep.RootEntries = append(rep.RootEntries, e.Name())
 		}
-		sort.Strings(rep.RootEntries)
+		slices.Sort(rep.RootEntries)
 	}
 	if len(os.Args) > 1 {
 		if _, err := os.ReadFile(os.Args[1]); err == nil {

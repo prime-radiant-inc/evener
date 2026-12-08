@@ -932,18 +932,6 @@ func ExecuteCell(outerTurnCtx context.Context, req CellRequest) CellResult {
 		return out
 	}
 
-	// Active spawned agent handles holding a timer pause reference.
-	activeSpawnedAgents := make(map[string]bool)
-	releaseAllSpawnPauses := func() {
-		stateMu.Lock()
-		n := len(activeSpawnedAgents)
-		clear(activeSpawnedAgents)
-		stateMu.Unlock()
-		for range n {
-			timer.Pause(false)
-		}
-	}
-
 	// Main-loop-owned ingress & blob state.
 	var outputBuf strings.Builder
 	var outputBytes int64
@@ -1602,10 +1590,6 @@ func ExecuteCell(outerTurnCtx context.Context, req CellRequest) CellResult {
 				}
 				if spawned.ID != "" {
 					stateMu.Lock()
-					if !activeSpawnedAgents[spawned.ID] {
-						activeSpawnedAgents[spawned.ID] = true
-						timer.Pause(true)
-					}
 					launchedHandles = append(launchedHandles, spawned.ID)
 					stateMu.Unlock()
 				}
@@ -1627,12 +1611,10 @@ func ExecuteCell(outerTurnCtx context.Context, req CellRequest) CellResult {
 			hostCallWG.Go(func() {
 				untrack := trackInFlight(frame.ReqID, "agents.wait")
 				defer untrack()
+				timer.Pause(true)
+				defer timer.Pause(false)
 				aRes, err := req.Host.AgentWait(cellCtx, args.ID)
 				stateMu.Lock()
-				wasActive := activeSpawnedAgents[args.ID]
-				if wasActive {
-					delete(activeSpawnedAgents, args.ID)
-				}
 				if err == nil {
 					if aRes.Record != nil {
 						agentCalls = append(agentCalls, *aRes.Record)
@@ -1650,9 +1632,6 @@ func ExecuteCell(outerTurnCtx context.Context, req CellRequest) CellResult {
 					}
 				}
 				stateMu.Unlock()
-				if wasActive {
-					timer.Pause(false)
-				}
 				if err != nil {
 					sendReply(frame.ReqID, classifyAgentErrorResponse("agents.wait", err))
 					return
@@ -1674,15 +1653,6 @@ func ExecuteCell(outerTurnCtx context.Context, req CellRequest) CellResult {
 			inFlight++
 			hostCallWG.Go(func() {
 				out, err := req.Host.AgentStop(cellCtx, args.ID)
-				stateMu.Lock()
-				wasActive := activeSpawnedAgents[args.ID]
-				if wasActive {
-					delete(activeSpawnedAgents, args.ID)
-				}
-				stateMu.Unlock()
-				if wasActive {
-					timer.Pause(false)
-				}
 				if err != nil {
 					sendReply(frame.ReqID, classifyAgentErrorResponse("agents.stop", err))
 					return
@@ -1820,7 +1790,6 @@ loop:
 	cancelledInFlight := snapshotInFlightLabels()
 	close(loopDone)
 	timer.Stop()
-	releaseAllSpawnPauses()
 	cellCancel()
 
 	// If the worker has not yet sent cell_done (timeout, cancel, hookStop),

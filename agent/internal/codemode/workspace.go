@@ -96,7 +96,6 @@ type WorkspaceStore struct {
 	mu             sync.Mutex
 	stagedGenID    string
 	stagedSnapshot []byte
-	stagedBlobs    []string
 
 	// In-memory backing store (used when sessionDir == "").
 	memBlobs          map[string][]byte
@@ -267,7 +266,6 @@ func (w *WorkspaceStore) StageGeneration(snapshot []byte, blobHashes []string) (
 		w.memGenerations[genID] = rec
 		w.stagedGenID = genID
 		w.stagedSnapshot = append([]byte(nil), snapshot...)
-		w.stagedBlobs = deduped
 		return genID, nil
 	}
 
@@ -304,7 +302,6 @@ func (w *WorkspaceStore) StageGeneration(snapshot []byte, blobHashes []string) (
 	w.mu.Lock()
 	w.stagedGenID = genID
 	w.stagedSnapshot = append([]byte(nil), snapshot...)
-	w.stagedBlobs = deduped
 	w.mu.Unlock()
 	return genID, nil
 }
@@ -328,7 +325,6 @@ func (w *WorkspaceStore) PromoteHead(genID string) error {
 		w.memHeadGenID = genID
 		w.stagedGenID = ""
 		w.stagedSnapshot = nil
-		w.stagedBlobs = nil
 		return nil
 	}
 
@@ -360,7 +356,6 @@ func (w *WorkspaceStore) PromoteHead(genID string) error {
 	w.mu.Lock()
 	w.stagedGenID = ""
 	w.stagedSnapshot = nil
-	w.stagedBlobs = nil
 	w.mu.Unlock()
 	return nil
 }
@@ -374,7 +369,6 @@ func (w *WorkspaceStore) ClearStagedHead() {
 	w.mu.Lock()
 	w.stagedGenID = ""
 	w.stagedSnapshot = nil
-	w.stagedBlobs = nil
 	w.mu.Unlock()
 }
 

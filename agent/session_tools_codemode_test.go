@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -918,12 +919,14 @@ func TestRunCode_ToolsShellSupportsTimeoutMS(t *testing.T) {
 			t.Fatalf("nested shell with timeout_ms failed: code=%q msg=%q", out.ErrorCode, out.ErrorMessage)
 		}
 		sv, ok := out.StructuredValue.(map[string]any)
-		if !ok || !strings.Contains(fmt.Sprint(sv["stdout"]), "timeout-ok") {
+		if !ok || !strings.Contains(fmt.Sprint(sv["output"]), "timeout-ok") {
 			t.Fatalf("unexpected structured output: %#v", out.StructuredValue)
 		}
-		stderrVal, hasStderr := sv["stderr"].(string)
-		if !hasStderr || stderrVal != "" {
-			t.Fatalf("expected stderr to be empty string on shell structured output, got has=%v val=%#v", hasStderr, sv["stderr"])
+		if _, hasStdout := sv["stdout"]; hasStdout {
+			t.Fatalf("streaming shell should not fabricate stdout on combined stream: %#v", sv)
+		}
+		if _, hasStderr := sv["stderr"]; hasStderr {
+			t.Fatalf("streaming shell should not fabricate stderr on combined stream: %#v", sv)
 		}
 	})
 
@@ -1123,5 +1126,49 @@ func TestRunCode_LLMQueryCacheAutoFastAndOneShotRepair(t *testing.T) {
 	mu.Unlock()
 	if finalCalls != 4 {
 		t.Fatalf("total outbound calls = %d, want 4 (1 dedup + 1 nocache + 2 repair)", finalCalls)
+	}
+}
+
+func TestSearchArtifactLines_BoundsEncodedResultUnderFrameLimit(t *testing.T) {
+	t.Parallel()
+
+	// 150 consecutive 4 KiB matching lines with contextLines=10 produces >10 MiB of
+	// overlapping Before/After JSON when unbounded, exceeding the 4 MiB wire frame cap.
+	var logBuf strings.Builder
+	pad := strings.Repeat("x", 4000)
+	for i := range 150 {
+		fmt.Fprintf(&logBuf, "ERR line=%03d %s\n", i+1, pad)
+	}
+	re := regexp.MustCompile(`^ERR `)
+	matches, truncated, err := searchArtifactLines(strings.NewReader(logBuf.String()), re, 150, 10)
+	if err != nil {
+		t.Fatalf("searchArtifactLines: %v", err)
+	}
+	if !truncated {
+		t.Fatalf("expected truncated=true when overlapping context exceeds encoded budget (got %d matches)", len(matches))
+	}
+	if len(matches) == 0 {
+		t.Fatal("expected at least one match to fit within encoded budget")
+	}
+	raw, err := json.Marshal(map[string]any{
+		"matches":   matches,
+		"truncated": truncated,
+	})
+	if err != nil {
+		t.Fatalf("marshal search result: %v", err)
+	}
+	if len(raw) >= codemodewire.MaxFrameBytes {
+		t.Fatalf("encoded search result = %d bytes, want < %d (MaxFrameBytes)", len(raw), codemodewire.MaxFrameBytes)
+	}
+	frame, err := codemodewire.NewFrame(codemodewire.FrameHostResponse, 1, 1, "req-art-search", codemodewire.HostResponsePayload{
+		OK:     true,
+		Result: raw,
+	})
+	if err != nil {
+		t.Fatalf("NewFrame(host_response): %v", err)
+	}
+	var wire bytes.Buffer
+	if err := codemodewire.WriteFrame(&wire, frame); err != nil {
+		t.Fatalf("WriteFrame(host_response) rejected search result: %v (payload=%d bytes)", err, len(raw))
 	}
 }

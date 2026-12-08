@@ -244,6 +244,7 @@ func TestPrefixCopy_ForkAsideAndDelegateForkContext(t *testing.T) {
 		}
 		select {
 		case <-adapter.entered:
+		// TRIPWIRE: scripted in-process child enters adapter immediately; 10s only fires on a hang.
 		case <-time.After(10 * time.Second):
 			t.Fatal("child did not issue a request")
 		}
@@ -311,6 +312,7 @@ func TestPrefixCopy_ForkAsideAndDelegateForkContext(t *testing.T) {
 		}
 		select {
 		case <-adapter.entered:
+		// TRIPWIRE: scripted in-process child enters adapter immediately; 10s only fires on a hang.
 		case <-time.After(10 * time.Second):
 			t.Fatal("child did not issue a request")
 		}

@@ -274,6 +274,14 @@ func (runtime delegateRuntime) send(ctx context.Context, delegateID, message str
 			guarded = resident
 		}
 	}
+	var sendSpec *inlineDelegateSendSpec
+	if spec, ok := ctx.Value(ctxInlineDelegateSendSpecKey{}).(*inlineDelegateSendSpec); ok && spec != nil {
+		sendSpec = spec
+		if err := s.delegateController.markReservationInlineOnly(reservation, sendSpec.cellID, sendSpec.outerCallID); err != nil {
+			_ = s.delegateController.AbortStart(reservation)
+			return failed(err)
+		}
+	}
 	var waiter *delegateInlineWaiter
 	if maxWaitMS > 0 {
 		waiter, err = s.delegateController.RegisterInlineWaiter(reservation)
@@ -359,6 +367,9 @@ func (runtime delegateRuntime) send(ctx context.Context, delegateID, message str
 		guarded = sub
 	}
 	bindDelegateActivity(sub.sess, s.delegateController, started.lease)
+	if sendSpec != nil && sendSpec.onCommitted != nil {
+		sendSpec.onCommitted(delegateID, started.lease.generation, waiter, sub.sess)
+	}
 	if restored {
 		if err := sub.sess.runDeferredRestoreSideEffects(); err != nil {
 			s.emit(warningDataFromError("restored delegate side effects incomplete", err))

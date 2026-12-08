@@ -422,11 +422,17 @@ func TestNestedShellResultOmitsDuplicateTextMirrorAtJSBoundary(t *testing.T) {
 	if !ok {
 		t.Fatalf("got.Value type = %T, want map[string]any", got.Value)
 	}
-	stdout, _ := valMap["stdout"].(string)
-	if !strings.Contains(stdout, "dedup-probe") {
-		t.Fatalf("valMap[stdout] = %q, want output containing dedup-probe", stdout)
+	output, _ := valMap["output"].(string)
+	if !strings.Contains(output, "dedup-probe") {
+		t.Fatalf("valMap[output] = %q, want output containing dedup-probe", output)
 	}
 	if _, hasText := valMap["text"]; hasText {
-		t.Fatalf("JS bridge shell value duplicated stdout into enumerable \"text\" key: keys=%v", valMap)
+		t.Fatalf("JS bridge shell value duplicated output into enumerable \"text\" key: keys=%v", valMap)
+	}
+	if _, hasStdout := valMap["stdout"]; hasStdout {
+		t.Fatalf("streaming shell value fabricated stdout on combined pipe: keys=%v", valMap)
+	}
+	if _, hasStderr := valMap["stderr"]; hasStderr {
+		t.Fatalf("streaming shell value fabricated stderr on combined pipe: keys=%v", valMap)
 	}
 }

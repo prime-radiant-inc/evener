@@ -506,19 +506,15 @@ func (s *Session) execNestedTool(cellCtx, outerTurnCtx context.Context, outerCal
 	res := s.dispatchToolCall(dispatchCtx, call, false)
 
 	// Serialize sandbox escalations to at most 1 pending card per cell, pause the
-	// cell wall-clock timer while awaiting the human, and wait on outerTurnCtx
-	// rather than cellCtx so human latency never trips cell timeout while turn
-	// Stop / session close cancels immediately.
+	// cell wall-clock timer while awaiting the human so human latency never trips
+	// the cell timeout, and wait on dispatchCtx (derived from cellCtx) so cell
+	// cancellation or sibling failure unblocks the waiter and clears the card.
 	if denied, ok := sandbox.AsDenied(res.Err); ok && s.escalationAllowed(call.Name, denied) {
 		escMu := req.EscalationMu
 		if escMu == nil {
 			escMu = &s.codeEscalationMu
 		}
-		escParentCtx := outerTurnCtx
-		if hasNestedShellTimeout {
-			escParentCtx = withNestedShellTimeoutMS(escParentCtx, nestedShellTimeoutMS)
-		}
-		res = s.escalateNestedSandboxDenial(escParentCtx, escMu, pauseTimer, outerCallID, call, res)
+		res = s.escalateNestedSandboxDenial(dispatchCtx, escMu, pauseTimer, outerCallID, call, res)
 	}
 
 	artifactRef := s.retainToolArtifact(&res)
@@ -598,17 +594,17 @@ func nestedDispatchContext(cellCtx, outerTurnCtx context.Context, outerCallID, i
 	return ctx
 }
 
-func (s *Session) escalateNestedSandboxDenial(outerTurnCtx context.Context, escMu *sync.Mutex, pauseTimer func(bool), outerCallID string, call llm.ToolCallData, res tool.ExecResult) tool.ExecResult {
+func (s *Session) escalateNestedSandboxDenial(dispatchCtx context.Context, escMu *sync.Mutex, pauseTimer func(bool), outerCallID string, call llm.ToolCallData, res tool.ExecResult) tool.ExecResult {
 	escMu.Lock()
 	defer escMu.Unlock()
-	if outerTurnCtx.Err() != nil || s.isClosingOrClosed() {
+	if dispatchCtx.Err() != nil || s.isClosingOrClosed() {
 		return res
 	}
 	if pauseTimer != nil {
 		pauseTimer(true)
 		defer pauseTimer(false)
 	}
-	escCtx := context.WithValue(outerTurnCtx, ctxToolCallID, call.ID)
+	escCtx := context.WithValue(dispatchCtx, ctxToolCallID, call.ID)
 	if outerCallID != "" {
 		escCtx = context.WithValue(escCtx, ctxOuterToolCallID, outerCallID)
 	}

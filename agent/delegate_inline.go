@@ -35,8 +35,11 @@ type ctxInlineDelegateSpecKey struct{}
 type ctxInlineDelegateSendSpecKey struct{}
 
 type inlineDelegateSendSpec struct {
-	waitMS int
-	result *sendMessageResult
+	waitMS      int
+	cellID      string
+	outerCallID string
+	onCommitted func(delegateID string, generation uint64, waiter *delegateInlineWaiter, child *Session)
+	result      *sendMessageResult
 }
 
 type inlineDelegateCreateSpec struct {
@@ -459,7 +462,43 @@ func (h *sessionCodeAgentHost) Send(cellCtx, outerTurnCtx context.Context, outer
 	prep := prepareResult{Call: call}
 
 	dispatchCtx := nestedDispatchContext(cellCtx, outerTurnCtx, outerCallID, innerCallID)
-	sendSpec := &inlineDelegateSendSpec{waitMS: waitMS}
+	var sendHandle *InlineDelegateHandle
+	sendSpec := &inlineDelegateSendSpec{
+		waitMS:      waitMS,
+		cellID:      cellID,
+		outerCallID: outerCallID,
+		onCommitted: func(delegateID string, generation uint64, waiter *delegateInlineWaiter, child *Session) {
+			handle := &InlineDelegateHandle{
+				DelegateID:  delegateID,
+				Generation:  generation,
+				OuterCallID: outerCallID,
+				CellID:      cellID,
+				Intent:      intent,
+				Phase:       req.Phase,
+				StartedAt:   s.sclock().Now(),
+				state: &inlineDelegateState{
+					waiter:       waiter,
+					childSession: child,
+				},
+			}
+			if child != nil {
+				handle.ChildSessionID = child.ID()
+			}
+			h.mu.Lock()
+			if prev := h.byID[delegateID]; prev != nil {
+				handle.HasSchema = prev.HasSchema
+				handle.Isolation = prev.Isolation
+				handle.WorktreePath = prev.WorktreePath
+				if handle.ChildSessionID == "" {
+					handle.ChildSessionID = prev.ChildSessionID
+				}
+			}
+			h.byID[delegateID] = handle
+			h.cells[cellID] = append(h.cells[cellID], handle)
+			sendHandle = handle
+			h.mu.Unlock()
+		},
+	}
 	dispatchCtx = context.WithValue(dispatchCtx, ctxInlineDelegateSendSpecKey{}, sendSpec)
 
 	if early, _ := s.runPreToolHooks(dispatchCtx, &call, prep); early != nil {
@@ -533,6 +572,11 @@ func (h *sessionCodeAgentHost) Send(cellCtx, outerTurnCtx context.Context, outer
 			LaunchedHandle: target,
 		})
 		return codemode.BridgeAgentResult{}, err
+	}
+	if sendHandle != nil && sendHandle.state != nil {
+		sendHandle.state.mu.Lock()
+		sendHandle.state.settled = true
+		sendHandle.state.mu.Unlock()
 	}
 
 	var childSessionID string

@@ -909,8 +909,6 @@ func TestExecNestedTool_EscalationPausesCellTimerSerializesCardsAndCarriesOuterI
 		pauseTransitions.Unlock()
 	}
 
-	// cellCtx has a short cancel that fires while waiting on the human, proving
-	// escalation waits on outerTurnCtx (not cellCtx).
 	outerTurnCtx := t.Context()
 	cellCtx, cancelCell := context.WithCancel(outerTurnCtx)
 	defer cancelCell()
@@ -948,8 +946,6 @@ func TestExecNestedTool_EscalationPausesCellTimerSerializesCardsAndCarriesOuterI
 		t.Fatalf("paused = %d while awaiting human, want 1", paused.Load())
 	}
 
-	// Canceling cellCtx while waiting on the first card must NOT abort escalation.
-	cancelCell()
 	if err := sess.ResolveSandboxEscalation(ids1[0], true); err != nil {
 		t.Fatalf("resolve first escalation: %v", err)
 	}
@@ -1015,9 +1011,10 @@ func TestExecNestedTool_EscalationPausesCellTimerSerializesCardsAndCarriesOuterI
 	}
 	var paused2 atomic.Int32
 	outer2, cancelOuter2 := context.WithCancel(context.Background())
+	cell2, _ := context.WithCancel(outer2)
 	cancelOutCh := make(chan nestedToolOutcome, 1)
 	go func() {
-		cancelOutCh <- sess2.execNestedTool(context.Background(), outer2, "outer_cancel", "cell_cancel", func(p bool) {
+		cancelOutCh <- sess2.execNestedTool(cell2, outer2, "outer_cancel", "cell_cancel", func(p bool) {
 			if p {
 				paused2.Add(1)
 			} else {
@@ -1034,6 +1031,40 @@ func TestExecNestedTool_EscalationPausesCellTimerSerializesCardsAndCarriesOuterI
 	cancelOut := <-cancelOutCh
 	if cancelOut.OK || cancelOut.ErrorCode != codeErrSandboxDenied || paused2.Load() != 0 {
 		t.Fatalf("outer cancel outcome = ok:%v code:%q paused:%d, want sandbox_denied and paused=0", cancelOut.OK, cancelOut.ErrorCode, paused2.Load())
+	}
+
+	// Prove cancelling cellCtx alone (while outerTurnCtx stays live, e.g. sibling
+	// Promise.all failure) immediately unblocks the pending escalation waiter and clears the card.
+	var paused3 atomic.Int32
+	outer3 := context.Background()
+	cell3, cancelCell3 := context.WithCancel(outer3)
+	cellCancelCh := make(chan nestedToolOutcome, 1)
+	go func() {
+		cellCancelCh <- sess2.execNestedTool(cell3, outer3, "outer_cell_cancel", "cell_cancel_only", func(p bool) {
+			if p {
+				paused3.Add(1)
+			} else {
+				paused3.Add(-1)
+			}
+		}, NestedToolRequest{
+			CallID: "inner_cell_cancel_1",
+			Tool:   "read_file",
+			Args:   json.RawMessage(`{}`),
+		})
+	}()
+	_ = awaitPending(t, sess2, 1)
+	cancelCell3()
+	select {
+	case cellCancelOut := <-cellCancelCh:
+		if cellCancelOut.OK || cellCancelOut.ErrorCode != codeErrSandboxDenied || paused3.Load() != 0 {
+			t.Fatalf("cell cancel outcome = ok:%v code:%q paused:%d, want sandbox_denied and paused=0", cellCancelOut.OK, cellCancelOut.ErrorCode, paused3.Load())
+		}
+	// TRIPWIRE: cancelling cellCtx unblocks the in-process approval waiter immediately; 2s only fires on hang.
+	case <-time.After(2 * time.Second):
+		t.Fatal("nested escalation wait hung after cellCtx cancellation while outerTurnCtx remained live")
+	}
+	if pending := sess2.PendingEscalations(); len(pending) != 0 {
+		t.Fatalf("pending escalations after cellCtx cancel = %d, want 0", len(pending))
 	}
 }
 
@@ -1191,7 +1222,7 @@ func TestExecNestedTool_ValidationErrorReturnsValidationCodeAndInlineDTS(t *test
 		shellOut := sess.execNestedTool(context.Background(), context.Background(), "outer_val", "cell_val", nil, NestedToolRequest{
 			CallID: "inner_shell_val",
 			Tool:   "shell",
-			Args:   json.RawMessage(`{"command":"echo hi","timeout_ms":1000}`),
+			Args:   json.RawMessage(`{"command":"echo hi","bogus_timeout":1000}`),
 		})
 		if shellOut.OK || shellOut.ErrorCode != codeErrValidation {
 			t.Fatalf("shell invalid args outcome = {OK:%v ErrorCode:%q ErrorMessage:%q}, want OK=false ErrorCode=%q",
@@ -1231,7 +1262,7 @@ func TestExecNestedTool_ValidationErrorReturnsValidationCodeAndInlineDTS(t *test
 				_ = codemodewire.DecodePayload(rf, &hr)
 				return hr
 			}
-			shellResp = call("hc_shell_val", "shell", map[string]any{"command": "echo hi", "timeout_ms": 1000})
+			shellResp = call("hc_shell_val", "shell", map[string]any{"command": "echo hi", "bogus_timeout": 1000})
 			readResp = call("hc_read_val", "read_file", map[string]any{"path": "x.txt"})
 
 			done, _ := codemodewire.NewFrame(codemodewire.FrameCellDone, epoch, evalFrame.CellGen, evalFrame.ReqID, codemodewire.CellDonePayload{
@@ -1282,7 +1313,7 @@ func TestExecNestedTool_ValidationErrorReturnsValidationCodeAndInlineDTS(t *test
 		// Wire-renamed OpenAI session (shell -> exec_command) also resolves canonical name for inline .d.ts.
 		var renamedResp codemodewire.HostResponsePayload
 		pool2 := newTestCodeWorkerPoolStub(t, func(epoch uint64, evalFrame codemodewire.Frame, fr *codemodewire.FrameReader, send func(codemodewire.Frame) error) {
-			raw, _ := json.Marshal(map[string]any{"name": "shell", "args": map[string]any{"command": "echo hi", "timeout_ms": 1000}})
+			raw, _ := json.Marshal(map[string]any{"name": "shell", "args": map[string]any{"command": "echo hi", "bogus_timeout": 1000}})
 			hc, _ := codemodewire.NewFrame(codemodewire.FrameHostCall, epoch, evalFrame.CellGen, "hc_renamed_val", codemodewire.HostCallPayload{
 				Method: "tool",
 				Args:   raw,

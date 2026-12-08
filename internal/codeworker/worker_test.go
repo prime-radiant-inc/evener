@@ -946,19 +946,18 @@ func TestWorker_CompilerEdgeCasesAndIsolation(t *testing.T) {
 		t.Fatalf("unexpected HostError capture: %+v", errInfo)
 	}
 
-	// 5. reset_workspace clears promoted bindings cleanly.
-	h.send(codemodewire.FrameResetWorkspace, 0, "reset-1", codemodewire.ResetWorkspacePayload{})
-	rf := h.readFrame()
-	if rf.Type != codemodewire.FrameCellDone {
-		t.Fatalf("expected cell_done for reset_workspace, got %q", rf.Type)
+	// 5. workspace.reset() clears promoted bindings cleanly.
+	doneReset, _ := h.evalSimple(5, `workspace.reset(); return workspace.keys().length === 0;`)
+	if !doneReset.OK {
+		t.Fatalf("cell 5 (workspace.reset) failed: %+v", doneReset)
 	}
-	done5, _ := h.evalSimple(5, `return typeof c === "undefined" && workspace.keys().length === 0;`)
-	if !done5.OK {
-		t.Fatalf("cell 5 failed: %+v", done5)
+	done6, _ := h.evalSimple(6, `return typeof c === "undefined" && workspace.keys().length === 0;`)
+	if !done6.OK {
+		t.Fatalf("cell 6 failed: %+v", done6)
 	}
 	var resetOK bool
-	if err := json.Unmarshal(done5.Result, &resetOK); err != nil || !resetOK {
-		t.Fatalf("reset check = %q, want true", string(done5.Result))
+	if err := json.Unmarshal(done6.Result, &resetOK); err != nil || !resetOK {
+		t.Fatalf("reset check = %q, want true", string(done6.Result))
 	}
 }
 
@@ -1281,4 +1280,242 @@ func TestWorker_RemapsStackLineNumbersToOriginalCellLines(t *testing.T) {
 			t.Fatalf("error did not remap hoisted function line to original line 4 (cell:4):\n%s", done.Error)
 		}
 	})
+}
+
+func TestWorker_SparseArrayCheckpointRoundTripPreservesHolesAndNodeBudget(t *testing.T) {
+	t.Parallel()
+	h1 := startWorker(t, "sparse-v1", 1)
+	h1.initOK(nil, nil)
+
+	h1.send(codemodewire.FrameEvalCell, 1, "c1", codemodewire.EvalCellPayload{
+		Code: `
+const tbl = new Array(100000);
+tbl[42] = "hit";
+tbl[99999] = "end";
+return { len: tbl.length, has0: 0 in tbl, at42: tbl[42] };
+`,
+	})
+	f1 := h1.readFrame()
+	var done1 codemodewire.CellDonePayload
+	if err := codemodewire.DecodePayload(f1, &done1); err != nil {
+		t.Fatalf("decode done1: %v", err)
+	}
+	if !done1.OK || done1.CheckpointError != "" || len(done1.WorkspaceSnapshot) == 0 {
+		t.Fatalf("cell 1 done = ok:%v cpErr:%q snapLen:%d", done1.OK, done1.CheckpointError, len(done1.WorkspaceSnapshot))
+	}
+
+	h2 := startWorker(t, "sparse-v1", 2)
+	h2.send(codemodewire.FrameInit, 0, "", codemodewire.InitPayload{
+		ProtocolVersion:   codemodewire.ProtocolVersion,
+		BuildID:           "sparse-v1",
+		WorkspaceSnapshot: done1.WorkspaceSnapshot,
+	})
+	readyFrame := h2.readFrame()
+	var ready codemodewire.ReadyPayload
+	if err := codemodewire.DecodePayload(readyFrame, &ready); err != nil {
+		t.Fatalf("decode ready: %v", err)
+	}
+	if !ready.OK {
+		t.Fatalf("cold restore failed on saved 100k sparse array: code=%q err=%q", ready.ErrorCode, ready.Error)
+	}
+
+	h2.send(codemodewire.FrameEvalCell, 1, "c2", codemodewire.EvalCellPayload{
+		Code: `return { len: tbl.length, has0: 0 in tbl, has42: 42 in tbl, at42: tbl[42], atEnd: tbl[99999] };`,
+	})
+	f2 := h2.readFrame()
+	var done2 codemodewire.CellDonePayload
+	if err := codemodewire.DecodePayload(f2, &done2); err != nil {
+		t.Fatalf("decode done2: %v", err)
+	}
+	if !done2.OK || !strings.Contains(string(done2.Result), `"len":100000`) || !strings.Contains(string(done2.Result), `"has0":false`) || !strings.Contains(string(done2.Result), `"at42":"hit"`) || !strings.Contains(string(done2.Result), `"atEnd":"end"`) {
+		t.Fatalf("restored sparse array result = %s (ok=%v err=%q)", string(done2.Result), done2.OK, done2.Error)
+	}
+}
+
+func TestWorker_DeduplicatedBlobsKeepIndependentU8CopiesAndSeparateStringKind(t *testing.T) {
+	t.Parallel()
+	h1 := startWorker(t, "dedup-v1", 1)
+	h1.send(codemodewire.FrameInit, 0, "init-1", codemodewire.InitPayload{
+		ProtocolVersion:         codemodewire.ProtocolVersion,
+		BuildID:                 "dedup-v1",
+		BlobSpillThresholdBytes: 1024,
+	})
+	var ready1 codemodewire.ReadyPayload
+	if err := codemodewire.DecodePayload(h1.readFrame(), &ready1); err != nil || !ready1.OK {
+		t.Fatalf("init1: %+v err=%v", ready1, err)
+	}
+
+	h1.send(codemodewire.FrameEvalCell, 1, "c1", codemodewire.EvalCellPayload{
+		Code: `
+const s = "A".repeat(2048);
+const a = new Uint8Array(2048);
+const b = new Uint8Array(2048);
+a.fill(65);
+b.fill(65);
+const alias = a;
+return { sameBytes: a[0] === 65 && b[0] === 65 };
+`,
+	})
+	// Collect streamed blobs and cell_done, simulating host content-hash deduplication
+	// where all three >1 KiB values collapse to a single content hash "hash_aaaa".
+	blobBufs := map[string]*bytes.Buffer{}
+	var done1 codemodewire.CellDonePayload
+	for {
+		f := h1.readFrame()
+		if f.Type == codemodewire.FrameBlobChunk {
+			var ch codemodewire.BlobChunkPayload
+			if err := codemodewire.DecodePayload(f, &ch); err != nil {
+				t.Fatalf("decode blob chunk: %v", err)
+			}
+			raw, err := base64.StdEncoding.DecodeString(ch.DataBase64)
+			if err != nil {
+				t.Fatalf("decode b64: %v", err)
+			}
+			if blobBufs[ch.BlobID] == nil {
+				blobBufs[ch.BlobID] = &bytes.Buffer{}
+			}
+			blobBufs[ch.BlobID].Write(raw)
+			continue
+		}
+		if f.Type == codemodewire.FrameCellDone {
+			if err := codemodewire.DecodePayload(f, &done1); err != nil {
+				t.Fatalf("decode done1: %v", err)
+			}
+			break
+		}
+	}
+	if !done1.OK || len(blobBufs) == 0 {
+		t.Fatalf("cell 1 done = ok:%v err:%q blobs:%d", done1.OK, done1.Error, len(blobBufs))
+	}
+	// Rewrite every worker-local blob id in snapshot to one shared content hash.
+	const sharedHash = "shared_content_hash_aaaa"
+	rewritten := string(done1.WorkspaceSnapshot)
+	var sharedBytes []byte
+	for oldID, buf := range blobBufs {
+		rewritten = strings.ReplaceAll(rewritten, `"`+oldID+`"`, `"`+sharedHash+`"`)
+		sharedBytes = buf.Bytes()
+	}
+
+	h2 := startWorker(t, "dedup-v1", 2)
+	h2.send(codemodewire.FrameInit, 0, "", codemodewire.InitPayload{
+		ProtocolVersion:         codemodewire.ProtocolVersion,
+		BuildID:                 "dedup-v1",
+		BlobSpillThresholdBytes: 1024,
+		WorkspaceSnapshot:       json.RawMessage(rewritten),
+		BlobIDs:                 []string{sharedHash},
+	})
+	h2.send(codemodewire.FrameBlobChunk, 0, "", codemodewire.BlobChunkPayload{
+		BlobID:     sharedHash,
+		Kind:       "string",
+		Seq:        0,
+		DataBase64: base64.StdEncoding.EncodeToString(sharedBytes),
+		TotalBytes: len(sharedBytes),
+		EOF:        true,
+	})
+	var ready codemodewire.ReadyPayload
+	if err := codemodewire.DecodePayload(h2.readFrame(), &ready); err != nil {
+		t.Fatalf("decode ready: %v", err)
+	}
+	if !ready.OK {
+		t.Fatalf("cold restore with shared content hash failed: code=%q err=%q", ready.ErrorCode, ready.Error)
+	}
+
+	h2.send(codemodewire.FrameEvalCell, 1, "c2", codemodewire.EvalCellPayload{
+		Code: `
+a[0] = 99;
+return {
+  strType: typeof s,
+  strLen: s.length,
+  aIsU8: a instanceof Uint8Array,
+  bIsU8: b instanceof Uint8Array,
+  a0: a[0],
+  b0: b[0],
+  aliasSame: alias === a && alias[0] === 99,
+};
+`,
+	})
+	var done2 codemodewire.CellDonePayload
+	for {
+		f := h2.readFrame()
+		if f.Type == codemodewire.FrameBlobChunk {
+			continue
+		}
+		if f.Type == codemodewire.FrameCellDone {
+			if err := codemodewire.DecodePayload(f, &done2); err != nil {
+				t.Fatalf("decode done2: %v", err)
+			}
+			break
+		}
+	}
+	got := string(done2.Result)
+	if !done2.OK ||
+		!strings.Contains(got, `"strType":"string"`) ||
+		!strings.Contains(got, `"aIsU8":true`) ||
+		!strings.Contains(got, `"bIsU8":true`) ||
+		!strings.Contains(got, `"a0":99`) ||
+		!strings.Contains(got, `"b0":65`) ||
+		!strings.Contains(got, `"aliasSame":true`) {
+		t.Fatalf("dedup restore result = %s (ok=%v err=%q)", got, done2.OK, done2.Error)
+	}
+}
+
+func TestWorker_ChunksLargeConsoleOutputAndLargeReturnOver4MiB(t *testing.T) {
+	t.Parallel()
+	h := startWorker(t, "large-out-v1", 1)
+	h.initOK(nil, nil)
+
+	// 1. console.log > 4 MiB must stream in bounded FrameCellOutput chunks, never drop silently.
+	h.send(codemodewire.FrameEvalCell, 1, "c-print", codemodewire.EvalCellPayload{
+		Code: `console.log("P".repeat(4_500_000)); return "printed";`,
+	})
+	var printedBytes int
+	var done1 codemodewire.CellDonePayload
+	for {
+		f := h.readFrame()
+		if f.Type == codemodewire.FrameCellOutput {
+			var out codemodewire.CellOutputPayload
+			if err := codemodewire.DecodePayload(f, &out); err != nil {
+				t.Fatalf("decode cell_output: %v", err)
+			}
+			printedBytes += len(out.Data)
+			continue
+		}
+		if f.Type == codemodewire.FrameCellDone {
+			if err := codemodewire.DecodePayload(f, &done1); err != nil {
+				t.Fatalf("decode done1: %v", err)
+			}
+			break
+		}
+	}
+	if !done1.OK || printedBytes < 4_500_000 {
+		t.Fatalf("large console.log: ok=%v printedBytes=%d, want >= 4500000", done1.OK, printedBytes)
+	}
+
+	// 2. Returning a > 4 MiB string must stream in bounded chunks and keep cell_done valid (worker stays alive).
+	h.send(codemodewire.FrameEvalCell, 2, "c-ret", codemodewire.EvalCellPayload{
+		Code: `return "R".repeat(4_500_000);`,
+	})
+	var retStreamed int
+	var done2 codemodewire.CellDonePayload
+	for {
+		f := h.readFrame()
+		if f.Type == codemodewire.FrameCellOutput {
+			var out codemodewire.CellOutputPayload
+			if err := codemodewire.DecodePayload(f, &out); err != nil {
+				t.Fatalf("decode ret cell_output: %v", err)
+			}
+			retStreamed += len(out.Data)
+			continue
+		}
+		if f.Type == codemodewire.FrameCellDone {
+			if err := codemodewire.DecodePayload(f, &done2); err != nil {
+				t.Fatalf("decode done2: %v", err)
+			}
+			break
+		}
+	}
+	totalRet := retStreamed + len(done2.Result) + len(done2.ResultText)
+	if !done2.OK || totalRet < 4_500_000 {
+		t.Fatalf("large return: ok=%v totalRet=%d err=%q, want >= 4500000", done2.OK, totalRet, done2.Error)
+	}
 }

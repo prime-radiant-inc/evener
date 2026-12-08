@@ -591,7 +591,7 @@ func (s *Session) narrowSubagentToolCeiling(ceiling, requested []string) []strin
 	if s.reg != nil && allowedSet["read_transcript"] && s.reg.RequiresOutputRecovery(narrowed) && !selected["read_transcript"] {
 		narrowed = append(narrowed, "read_transcript")
 	}
-	sort.Strings(narrowed)
+	slices.Sort(narrowed)
 	return narrowed
 }
 

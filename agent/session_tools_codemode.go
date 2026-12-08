@@ -18,6 +18,7 @@ import (
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/artifactstore"
 	"primeradiant.com/evener/agent/internal/codemode"
+	"primeradiant.com/evener/agent/internal/runetrim"
 	"primeradiant.com/evener/agent/internal/singlecall"
 	"primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/agent/sandbox"
@@ -27,13 +28,14 @@ import (
 )
 
 const (
-	defaultArtifactReadBytes = 256 << 10
-	maxArtifactReadBytes     = 2 << 20
-	defaultArtifactLineCount = 500
-	maxArtifactLineCount     = 5000
-	defaultArtifactSearchCap = 100
-	maxArtifactSearchCap     = 1000
-	maxArtifactLineBytes     = 512 << 10
+	defaultArtifactReadBytes      = 256 << 10
+	maxArtifactReadBytes          = 2 << 20
+	defaultArtifactLineCount      = 500
+	maxArtifactLineCount          = 5000
+	defaultArtifactSearchCap      = 100
+	maxArtifactSearchCap          = 1000
+	maxArtifactLineBytes          = 512 << 10
+	maxArtifactSearchEncodedBytes = 2 << 20
 )
 
 // codeAgentHost is the optional inline-delegate host seam populated by Task 12
@@ -172,7 +174,7 @@ const (
 
 	runCodeOnlyDescription = `Run plain ES2020 async JS in a persistent QuickJS workspace (no TS/Node/fs/require/fetch/import; top-level await/return and const/let/var/function survive turns & compaction; never bind reserved globals: tools, artifacts, llm, agents, workspace, phase, communicate, console, store, load, exit).
 APIs (pass intent on nested calls; call phase(name) at stage boundaries):
-- tools.shell({command,cwd?,mode?,timeout_ms?,intent}) -> {stdout,stderr,exit_code,truncated,artifactRef?}
+- tools.shell({command,cwd?,mode?,timeout_ms?,intent}) -> {output,exit_code,truncated,artifactRef?} (buffered envs also populate stdout,stderr)
 - tools.read_file({file_path,offset?,limit?,intent}) -> returns {content,raw,truncated,artifactRef?} (result.raw strips line numbers)
 - tools.apply_patch({patch,intent}) | tools.edit_file({file_path,edits:[{old_string,new_string,replace_all?}],intent}) | tools.write_file({file_path,content,intent}) (new files/short scripts; use String.raw for backslashes/\x00)
 - tools.web_fetch({url,question,intent}) | tools.task_list({add?,update?,intent}) | tools.grep/glob/list_dir | await tools.search(q) -> {tools}, describe(n), list(); invoke MCP/other tools as tools.<name>(args)
@@ -228,7 +230,6 @@ func registerCodeModeTools(reg *tool.Registry, s *Session) error {
 		Limit:         schema.ToolOutputLimit{MaxChars: codemode.MaxCellOutputTokens * 4, Strategy: schema.TruncHeadTail},
 		ReadOnly:      false,
 		CodeForbidden: true,
-		ReplayPolicy:  tool.ReplayNever,
 		Exec: func(ctx context.Context, _ execenv.ExecutionEnvironment, args map[string]any) (any, error) {
 			return s.execRunCode(ctx, args)
 		},
@@ -480,21 +481,7 @@ func (h *sessionCodeBridgeHost) ExecTool(ctx context.Context, req codemode.Bridg
 	}
 	if out.OK {
 		if out.StructuredValue != nil {
-			val := attachArtifactRefToStructuredValue(out.StructuredValue, out.ArtifactRef)
-			// Deduplicate shell's redundant "text" mirror at the JS bridge boundary;
-			// bootstrap.js exposes a non-enumerable .text getter returning .stdout.
-			if h.session.canonicalToolName(req.Name) == "shell" {
-				if m, ok := val.(map[string]any); ok {
-					if txt, ok1 := m["text"].(string); ok1 {
-						if so, ok2 := m["stdout"].(string); ok2 && txt == so {
-							cloned := maps.Clone(m)
-							delete(cloned, "text")
-							val = cloned
-						}
-					}
-				}
-			}
-			res.Value = val
+			res.Value = attachArtifactRefToStructuredValue(out.StructuredValue, out.ArtifactRef)
 		} else {
 			envelope := map[string]any{
 				"text":      out.Result.Output,
@@ -825,6 +812,14 @@ type artifactSearchMatch struct {
 	After      []string `json:"after,omitempty"`
 }
 
+func jsonEncodedBytes(v any) int {
+	b, err := json.Marshal(v)
+	if err != nil {
+		return 0
+	}
+	return len(b)
+}
+
 func searchArtifactLines(r io.Reader, re *regexp.Regexp, limit, contextLines int) ([]artifactSearchMatch, bool, error) {
 	br := bufio.NewReaderSize(r, 32<<10)
 	matches := make([]artifactSearchMatch, 0)
@@ -837,6 +832,8 @@ func searchArtifactLines(r io.Reader, re *regexp.Regexp, limit, contextLines int
 	var byteOffset int64
 	lineNum := 0
 	truncated := false
+	budgetFull := false
+	usedBytes := len(`{"matches":[],"truncated":false}`)
 
 	for {
 		raw, err := br.ReadString('\n')
@@ -846,22 +843,33 @@ func searchArtifactLines(r io.Reader, re *regexp.Regexp, limit, contextLines int
 			byteOffset += int64(len(raw))
 			text := strings.TrimSuffix(strings.TrimSuffix(raw, "\n"), "\r")
 			if len(text) > maxArtifactLineBytes {
-				text = text[:maxArtifactLineBytes]
+				text = runetrim.Cut(text, maxArtifactLineBytes)
 			}
 
-			// Feed trailing context for recent matches.
+			// Feed trailing context for recent matches within the encoded frame budget.
 			nextPending := pending[:0]
-			for _, p := range pending {
-				matches[p.idx].After = append(matches[p.idx].After, text)
-				p.remaining--
-				if p.remaining > 0 {
-					nextPending = append(nextPending, p)
+			if len(pending) > 0 {
+				// First element adds ,"after":[...] (11 bytes) + string; subsequent add , + string.
+				// +12 is strictly >= the exact JSON delta for any appended After entry.
+				afterDelta := jsonEncodedBytes(text) + 12
+				for _, p := range pending {
+					if usedBytes+afterDelta <= maxArtifactSearchEncodedBytes {
+						matches[p.idx].After = append(matches[p.idx].After, text)
+						usedBytes += afterDelta
+						p.remaining--
+						if p.remaining > 0 {
+							nextPending = append(nextPending, p)
+						}
+					} else {
+						truncated = true
+						budgetFull = true
+					}
 				}
 			}
 			pending = nextPending
 
 			if re.MatchString(text) {
-				if len(matches) >= limit {
+				if len(matches) >= limit || budgetFull {
 					truncated = true
 					if len(pending) == 0 {
 						break
@@ -875,9 +883,35 @@ func searchArtifactLines(r io.Reader, re *regexp.Regexp, limit, contextLines int
 					if contextLines > 0 && len(beforeRing) > 0 {
 						m.Before = append([]string(nil), beforeRing...)
 					}
-					matches = append(matches, m)
-					if contextLines > 0 {
-						pending = append(pending, pendingAfter{idx: len(matches) - 1, remaining: contextLines})
+					mBytes := jsonEncodedBytes(m) + 1
+					if len(matches) == 0 && usedBytes+mBytes > maxArtifactSearchEncodedBytes {
+						// Even the first match overflows the frame budget: trim oldest Before lines,
+						// then UTF-8-safely shrink Text if a single escaped line still exceeds budget.
+						truncated = true
+						for len(m.Before) > 0 && usedBytes+mBytes > maxArtifactSearchEncodedBytes {
+							m.Before = m.Before[1:]
+							mBytes = jsonEncodedBytes(m) + 1
+						}
+						if len(m.Before) == 0 {
+							m.Before = nil
+						}
+						for len(m.Text) > 0 && usedBytes+mBytes > maxArtifactSearchEncodedBytes {
+							m.Text = runetrim.Cut(m.Text, len(m.Text)/2)
+							mBytes = jsonEncodedBytes(m) + 1
+						}
+					}
+					if usedBytes+mBytes > maxArtifactSearchEncodedBytes {
+						truncated = true
+						budgetFull = true
+						if len(pending) == 0 {
+							break
+						}
+					} else {
+						matches = append(matches, m)
+						usedBytes += mBytes
+						if contextLines > 0 && !budgetFull {
+							pending = append(pending, pendingAfter{idx: len(matches) - 1, remaining: contextLines})
+						}
 					}
 				}
 			}

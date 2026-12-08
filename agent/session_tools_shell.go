@@ -222,7 +222,7 @@ func registerShellTools(reg *tool.Registry, s *Session, deps *toolDeps) error {
 
 	// list_dir (Gemini-aligned)
 	_ = reg.Register(tool.RegisteredTool{
-		Definition: tool.DefListDir(), ReadOnly: true, ReplayPolicy: tool.ReplaySafe,
+		Definition: tool.DefListDir(), ReadOnly: true,
 		Exec: func(ctx context.Context, env execenv.ExecutionEnvironment, args map[string]any) (any, error) {
 			path := stringArg(args, "path")
 			depth := 1
@@ -294,7 +294,7 @@ func registerShellTools(reg *tool.Registry, s *Session, deps *toolDeps) error {
 
 	// grep
 	if err := register(tool.RegisteredTool{
-		Definition: tool.DefGrep(), ReadOnly: true, ReplayPolicy: tool.ReplaySafe,
+		Definition: tool.DefGrep(), ReadOnly: true,
 		Exec: execFileGrep,
 	}); err != nil {
 		return err
@@ -302,7 +302,7 @@ func registerShellTools(reg *tool.Registry, s *Session, deps *toolDeps) error {
 
 	// glob
 	if err := register(tool.RegisteredTool{
-		Definition: tool.DefGlob(), ReadOnly: true, ReplayPolicy: tool.ReplaySafe,
+		Definition: tool.DefGlob(), ReadOnly: true,
 		Exec: func(ctx context.Context, env execenv.ExecutionEnvironment, args map[string]any) (any, error) {
 			pat := stringArg(args, "pattern")
 			path := stringArg(args, "path")
@@ -806,9 +806,7 @@ func boundShellStructuredOutput(s string, maxBytes int) string {
 func shellStructuredValue(res shellResult, out shellToolResult) map[string]any {
 	structuredOut := boundShellStructuredOutput(res.Output, maxShellStructuredBytes)
 	sv := map[string]any{
-		"text":        structuredOut,
-		"stdout":      structuredOut,
-		"stderr":      "",
+		"output":      structuredOut,
 		"status":      out.Status,
 		"mode":        out.Mode,
 		"truncated":   len(res.Output) > maxShellStructuredBytes || res.DroppedBytes > 0,
@@ -1029,14 +1027,14 @@ func applyShellTimeoutPolicy(deps *toolDeps, args shellArgs) shellArgs {
 	return args
 }
 
-func runBufferedShell(ctx context.Context, env execenv.ExecutionEnvironment, deps *toolDeps, args shellArgs) (string, error) {
+func runBufferedShell(ctx context.Context, env execenv.ExecutionEnvironment, deps *toolDeps, args shellArgs) (tool.StructuredResult, error) {
 	if args.Mode == shellModeDetached {
-		return "", errors.New("invalid_request: detached execution is not yet available")
+		return tool.StructuredResult{}, errors.New("invalid_request: detached execution is not yet available")
 	}
 	// A non-streaming environment has no job manager, so it cannot background a
 	// command; making that explicit beats silently running it in the foreground.
 	if args.Background {
-		return "", errors.New("invalid_request: background requires a streaming execution environment")
+		return tool.StructuredResult{}, errors.New("invalid_request: background requires a streaming execution environment")
 	}
 	args = applyShellTimeoutPolicy(deps, args)
 	timeout := args.BlockTimeoutMS
@@ -1066,7 +1064,38 @@ func runBufferedShell(ctx context.Context, env execenv.ExecutionEnvironment, dep
 		fmt.Fprintf(&b, "[ERROR: Command timed out after %dms. Partial output is shown above.\nYou can retry with a longer timeout by setting the %s parameter.]\n", timeout, timeoutParam)
 	}
 	fmt.Fprintf(&b, "exit_code=%d duration_ms=%d timed_out=%t\n", res.ExitCode, res.DurationMS, res.TimedOut)
-	return b.String(), err
+
+	status := string(jobstore.StatusCompleted)
+	switch {
+	case errors.Is(err, context.Canceled) && !res.TimedOut:
+		status = string(jobstore.StatusCancelled)
+	case res.TimedOut:
+		status = string(jobstore.StatusCommandKilled)
+	case res.ExitCode != 0:
+		status = string(jobstore.StatusCommandExitedNonzero)
+	case err != nil && !errors.Is(err, execenv.ErrOutputTruncated):
+		status = string(jobstore.StatusFailed)
+	}
+	combined := res.Stdout
+	if combined != "" && res.Stderr != "" && !strings.HasSuffix(combined, "\n") {
+		combined += "\n"
+	}
+	combined += res.Stderr
+	sv := map[string]any{
+		"output":      boundShellStructuredOutput(combined, maxShellStructuredBytes),
+		"stdout":      boundShellStructuredOutput(res.Stdout, maxShellStructuredBytes),
+		"stderr":      boundShellStructuredOutput(res.Stderr, maxShellStructuredBytes),
+		"status":      status,
+		"mode":        string(shellModeForeground),
+		"exit_code":   res.ExitCode,
+		"truncated":   len(res.Stdout) > maxShellStructuredBytes || len(res.Stderr) > maxShellStructuredBytes || errors.Is(err, execenv.ErrOutputTruncated),
+		"total_bytes": int64(len(res.Stdout) + len(res.Stderr)),
+		"timed_out":   res.TimedOut,
+	}
+	return tool.StructuredResult{
+		Output: b.String(),
+		Value:  sv,
+	}, err
 }
 
 func execFileGrep(ctx context.Context, env execenv.ExecutionEnvironment, args map[string]any) (any, error) {

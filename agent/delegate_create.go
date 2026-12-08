@@ -999,8 +999,10 @@ func applyChildCodeToolMode(codeMode *bool, toolMode *string, childDropsRunCode 
 		return
 	}
 	if childDropsRunCode {
+		if *codeMode || strings.TrimSpace(*toolMode) != "" {
+			*toolMode = ToolModeDirect
+		}
 		*codeMode = false
-		*toolMode = ToolModeDirect
 		return
 	}
 	// Explorer keeps direct read/search/shell tools upfront alongside run_code

@@ -607,7 +607,7 @@ func (c *delegateTreeController) ReplayDeliveries() []delegateDeliveryPlan {
 	for id := range c.durable {
 		ids = append(ids, id)
 	}
-	sort.Strings(ids)
+	slices.Sort(ids)
 	plans := make([]delegateDeliveryPlan, 0, len(ids))
 	for _, id := range ids {
 		aggregate := c.durable[id]

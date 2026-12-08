@@ -42,7 +42,6 @@ func TestDispatchedResult_StructuredResultPreservesTextAndValue(t *testing.T) {
 			},
 			ReadOnly:      true,
 			CodeForbidden: true,
-			ReplayPolicy:  ReplaySafe,
 			Exec: func(context.Context, execenv.ExecutionEnvironment, map[string]any) (any, error) {
 				return StructuredResult{
 					Output:          "alpha\nbeta",
@@ -56,12 +55,12 @@ func TestDispatchedResult_StructuredResultPreservesTextAndValue(t *testing.T) {
 
 		// Verify RegisteredTool metadata survives Get and Clone.
 		gotTool := reg.Get("structured_probe")
-		if gotTool == nil || !gotTool.CodeForbidden || gotTool.ReplayPolicy != ReplaySafe {
-			t.Fatalf("Get metadata = %+v, want CodeForbidden=true ReplayPolicy=%q", gotTool, ReplaySafe)
+		if gotTool == nil || !gotTool.CodeForbidden {
+			t.Fatalf("Get metadata = %+v, want CodeForbidden=true", gotTool)
 		}
 		clonedTool := reg.Clone().Get("structured_probe")
-		if clonedTool == nil || !clonedTool.CodeForbidden || clonedTool.ReplayPolicy != ReplaySafe {
-			t.Fatalf("Clone metadata = %+v, want CodeForbidden=true ReplayPolicy=%q", clonedTool, ReplaySafe)
+		if clonedTool == nil || !clonedTool.CodeForbidden {
+			t.Fatalf("Clone metadata = %+v, want CodeForbidden=true", clonedTool)
 		}
 
 		res := reg.ExecuteCall(t.Context(), nil, llm.ToolCallData{
@@ -112,7 +111,6 @@ func TestDispatchedResult_StructuredResultPreservesTextAndValue(t *testing.T) {
 				Description: "Returns StructuredResult alongside an error",
 				Parameters:  map[string]any{"type": "object", "properties": map[string]any{}},
 			},
-			ReplayPolicy: ReplayNever,
 			Exec: func(context.Context, execenv.ExecutionEnvironment, map[string]any) (any, error) {
 				return StructuredResult{
 					Output:          "[MCP Error] rate limited",
@@ -157,7 +155,6 @@ func TestDispatchedResult_StructuredResultPreservesTextAndValue(t *testing.T) {
 				Description: "Returns StructuredResult with IsError=true and nil error",
 				Parameters:  map[string]any{"type": "object", "properties": map[string]any{}},
 			},
-			ReplayPolicy: ReplayIdempotent,
 			Exec: func(context.Context, execenv.ExecutionEnvironment, map[string]any) (any, error) {
 				return StructuredResult{
 					Output:  "soft failure",

@@ -1254,3 +1254,73 @@ func TestCodeModeBridge_DefaultTimeoutAndNestedShellExtension(t *testing.T) {
 		}
 	})
 }
+
+func TestCodeModeBridge_AgentSpawnDoesNotPauseCellTimeoutAfterReturningToJS(t *testing.T) {
+	t.Parallel()
+	pool := NewWorkerPool(PoolConfig{
+		MaxActiveCPU:   2,
+		MaxLiveWorkers: 2,
+		BuildID:        "spawn-timeout",
+		SpawnFn: func(ctx context.Context) (*execenv.PipeHandle, error) {
+			return spawnScriptedWorker("spawn-timeout", func(epoch uint64, eval codemodewire.Frame, fr *codemodewire.FrameReader, send func(codemodewire.Frame) error) {
+				hc, _ := codemodewire.NewFrame(codemodewire.FrameHostCall, epoch, eval.CellGen, "hc-spawn", codemodewire.HostCallPayload{
+					Method: "agent_spawn",
+					Args:   json.RawMessage(`{"prompt":"background helper"}`),
+				})
+				_ = send(hc)
+				// Read agent_spawn reply, then simulate JS looping locally without calling wait/stop.
+				_, _ = fr.ReadFrame()
+				// Wait for cancel_cell from host timeout.
+				for {
+					f, err := fr.ReadFrame()
+					if err != nil {
+						return
+					}
+					if f.Type == codemodewire.FrameCancelCell {
+						done, _ := codemodewire.NewFrame(codemodewire.FrameCellDone, epoch, eval.CellGen, eval.ReqID, codemodewire.CellDonePayload{
+							OK:        false,
+							ErrorCode: codemodewire.ErrCodeInterrupted,
+							Error:     "interrupted",
+						})
+						_ = send(done)
+						return
+					}
+				}
+			}), nil
+		},
+	})
+	defer pool.Close()
+
+	lease, err := pool.Acquire(context.Background(), "sess-spawn-timeout")
+	if err != nil {
+		t.Fatalf("Acquire: %v", err)
+	}
+	defer lease.Release()
+
+	host := &stubBridgeHost{
+		agentSpawn: func(context.Context, BridgeAgentRunRequest) (BridgeAgentSpawnResult, error) {
+			return BridgeAgentSpawnResult{ID: "dlg_spawned_1"}, nil
+		},
+	}
+
+	doneCh := make(chan CellResult, 1)
+	go func() {
+		doneCh <- ExecuteCell(context.Background(), CellRequest{
+			CellID:    "cell-spawn-timeout",
+			CellGen:   1,
+			Code:      "await agents.spawn({prompt:'bg'}); while(true){}",
+			TimeoutMS: 80,
+			Limits:    CellLimits{CancelDrainTimeout: 200 * time.Millisecond},
+			Lease:     lease,
+			Host:      host,
+		})
+	}()
+	select {
+	case res := <-doneCh:
+		if res.OK || res.Status != "timeout" {
+			t.Fatalf("cell after agents.spawn = ok:%v status:%q err:%q, want timeout", res.OK, res.Status, res.ErrorMessage)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("cell hung past 80ms timeout because agents.spawn left the cell timer paused")
+	}
+}

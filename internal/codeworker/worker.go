@@ -10,12 +10,17 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"modernc.org/quickjs"
 	"primeradiant.com/evener/agent/codemodewire"
 )
 
-const defaultMemoryLimitBytes = 256 << 20
+const (
+	defaultMemoryLimitBytes      = 256 << 20
+	maxCellOutputChunkBytes      = 256 << 10
+	maxInlineCellDoneResultBytes = 1 << 20
+)
 
 type cellOutcome struct {
 	settled    bool
@@ -139,26 +144,6 @@ func Run(in io.Reader, out io.Writer, buildID string) error {
 		switch frame.Type {
 		case codemodewire.FrameShutdown:
 			return nil
-		case codemodewire.FrameResetWorkspace:
-			if frame.WorkerEpoch != w.workerEpoch {
-				continue
-			}
-			if _, err := w.vm.Call("__evenerResetWs__"); err != nil {
-				if sendErr := w.sendFrame(codemodewire.FrameCellDone, frame.CellGen, frame.ReqID, codemodewire.CellDonePayload{
-					OK:        false,
-					ErrorCode: codemodewire.ErrCodeRuntime,
-					Error:     err.Error(),
-				}); sendErr != nil {
-					return sendErr
-				}
-				continue
-			}
-			if err := w.sendFrame(codemodewire.FrameCellDone, frame.CellGen, frame.ReqID, codemodewire.CellDonePayload{
-				OK:       true,
-				Manifest: []codemodewire.ManifestEntry{},
-			}); err != nil {
-				return err
-			}
 		case codemodewire.FrameEvalCell:
 			if frame.WorkerEpoch != w.workerEpoch {
 				continue
@@ -261,10 +246,7 @@ func (w *worker) registerBindings() error {
 		if w.cellSettled || w.activeCellGen == 0 || w.isCancelled(w.activeCellGen) || w.isJSCellSettled() {
 			return
 		}
-		_ = w.sendFrame(codemodewire.FrameCellOutput, w.activeCellGen, w.activeCellReqID, codemodewire.CellOutputPayload{
-			Channel: channel,
-			Data:    data,
-		})
+		_ = w.emitChunkedCellOutput(w.activeCellGen, w.activeCellReqID, channel, data)
 	}, false); err != nil {
 		return err
 	}
@@ -642,6 +624,21 @@ func (w *worker) evalCell(frame codemodewire.Frame, incoming <-chan readResult) 
 		Result:     w.outcome.resultJSON,
 		ResultText: w.outcome.resultText,
 	}
+	// Stream large return values through bounded cell_output chunks so cell_done
+	// stays well below MaxFrameBytes even alongside a 2 MiB workspace snapshot.
+	if len(donePayload.Result) > maxInlineCellDoneResultBytes || len(donePayload.ResultText) > maxInlineCellDoneResultBytes {
+		streamText := string(donePayload.Result)
+		if streamText == "" {
+			streamText = donePayload.ResultText
+		}
+		if streamText != "" {
+			if err := w.emitChunkedCellOutput(cellGen, frame.ReqID, "result", streamText); err != nil {
+				return err
+			}
+		}
+		donePayload.Result = nil
+		donePayload.ResultText = ""
+	}
 	if !payload.SkipSnapshot {
 		snap, blobIDs, manifest, cpErr, err := w.snapshotAndStreamBlobs(cellGen, frame.ReqID)
 		if err != nil {
@@ -900,6 +897,34 @@ func (w *worker) rollbackAddedWorkspaceKeys(preKeys map[string]bool) {
 		return
 	}
 	_, _ = w.vm.Call("__evenerDeleteWsKeys__", string(b))
+}
+
+func (w *worker) emitChunkedCellOutput(cellGen uint64, reqID, channel, data string) error {
+	if len(data) <= maxCellOutputChunkBytes {
+		return w.sendFrame(codemodewire.FrameCellOutput, cellGen, reqID, codemodewire.CellOutputPayload{
+			Channel: channel,
+			Data:    data,
+		})
+	}
+	for len(data) > 0 {
+		n := min(len(data), maxCellOutputChunkBytes)
+		if n < len(data) {
+			for n > 0 && !utf8.RuneStart(data[n]) {
+				n--
+			}
+			if n == 0 {
+				_, n = utf8.DecodeRuneInString(data)
+			}
+		}
+		if err := w.sendFrame(codemodewire.FrameCellOutput, cellGen, reqID, codemodewire.CellOutputPayload{
+			Channel: channel,
+			Data:    data[:n],
+		}); err != nil {
+			return err
+		}
+		data = data[n:]
+	}
+	return nil
 }
 
 func (w *worker) sendFrame(typ codemodewire.FrameType, cellGen uint64, reqID string, payload any) error {

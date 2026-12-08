@@ -307,14 +307,6 @@ const cloneBootstrapJS = `
     }
   };
 
-  globalThis.__evenerResetWs__ = function() {
-    const ws = globalThis.__evener_ws__;
-    for (const k of Object.keys(ws)) {
-      delete ws[k];
-    }
-    globalThis.__evener_ws__ = Object.create(null);
-  };
-
   // Default no-op cell phase reset hook; overridden by bootstrap.js when
   // loaded so warm workers never leak phase() state into subsequent cells.
   globalThis.__evenerResetCellPhase__ = function() {};
@@ -425,10 +417,37 @@ const cloneBootstrapJS = `
         return { $t: "set", id, v: vals };
       }
       if (Array.isArray(v)) {
-        const arr = new Array(v.length);
-        for (let i = 0; i < v.length; i++) {
-          if (!(i in v) || isLiveOnly(v[i])) {
-            arr[i] = { $t: "undef" };
+        const len = v.length;
+        const ownKeys = Object.keys(v);
+        let sparse = ownKeys.length < len;
+        if (!sparse && len > 0) {
+          for (let i = 0; i < len; i++) {
+            if (!(i in v)) {
+              sparse = true;
+              break;
+            }
+          }
+        }
+        if (sparse) {
+          const entries = [];
+          for (let i = 0; i < ownKeys.length; i++) {
+            const k = ownKeys[i];
+            const idx = Number(k);
+            if (!Number.isInteger(idx) || idx < 0 || idx >= len || String(idx) !== k) {
+              continue;
+            }
+            const ev = v[idx];
+            if (isLiveOnly(ev)) {
+              continue;
+            }
+            entries.push([idx, encode(ev)]);
+          }
+          return { $t: "sarr", id, l: len, e: entries };
+        }
+        const arr = new Array(len);
+        for (let i = 0; i < len; i++) {
+          if (isLiveOnly(v[i])) {
+            arr[i] = encode(undefined);
           } else {
             arr[i] = encode(v[i]);
           }
@@ -604,14 +623,34 @@ const cloneBootstrapJS = `
         }
         case "blob": {
           const bid = node.blob_id || node.id;
-          if (!(bid in blobs)) {
+          const typedKey = node.kind ? (node.kind + ":" + bid) : bid;
+          const hasTyped = typedKey in blobs;
+          if (!hasTyped && !(bid in blobs)) {
             throw new Error("missing spilled blob " + bid);
           }
-          const val = blobs[bid];
-          if (node.kind === "uint8array" && node.id !== undefined) {
-            refs.set(node.id, val);
+          const raw = hasTyped ? blobs[typedKey] : blobs[bid];
+          if (node.kind === "uint8array") {
+            const copy = raw.slice();
+            if (node.id !== undefined) {
+              refs.set(node.id, copy);
+            }
+            return copy;
           }
-          return val;
+          return raw;
+        }
+        case "sarr": {
+          const len = Number(node.l);
+          if (!Number.isInteger(len) || len < 0 || len > 0xffffffff) {
+            throw new Error("invalid sparse array length: " + String(node.l));
+          }
+          const a = new Array(len);
+          refs.set(node.id, a);
+          const entries = node.e || [];
+          for (let i = 0; i < entries.length; i++) {
+            const pair = entries[i];
+            a[pair[0]] = decode(pair[1]);
+          }
+          return a;
         }
         case "arr": {
           const a = [];
@@ -822,6 +861,61 @@ func (w *worker) emitU8SpillChunks(cellGen uint64, reqID string, idx int, bm spi
 	return nil
 }
 
+func collectNeededBlobKinds(snapshot json.RawMessage, blobs map[string]restoredBlob) map[string]map[string]bool {
+	needed := make(map[string]map[string]bool)
+	add := func(id, kind string) {
+		if id == "" || kind == "" {
+			return
+		}
+		if needed[id] == nil {
+			needed[id] = make(map[string]bool)
+		}
+		needed[id][kind] = true
+	}
+	var env struct {
+		Blobs []struct {
+			ID   string `json:"id"`
+			Kind string `json:"kind"`
+		} `json:"blobs"`
+	}
+	if json.Unmarshal(snapshot, &env) == nil {
+		for _, bm := range env.Blobs {
+			add(bm.ID, bm.Kind)
+		}
+	}
+	var root any
+	if json.Unmarshal(snapshot, &root) == nil {
+		var walk func(any)
+		walk = func(v any) {
+			switch x := v.(type) {
+			case map[string]any:
+				if x["$t"] == "blob" {
+					bid, _ := x["blob_id"].(string)
+					if bid == "" {
+						bid, _ = x["id"].(string)
+					}
+					kind, _ := x["kind"].(string)
+					add(bid, kind)
+				}
+				for _, child := range x {
+					walk(child)
+				}
+			case []any:
+				for _, elem := range x {
+					walk(elem)
+				}
+			}
+		}
+		walk(root)
+	}
+	for id, b := range blobs {
+		if len(needed[id]) == 0 && b.kind != "" {
+			add(id, b.kind)
+		}
+	}
+	return needed
+}
+
 func (w *worker) restoreWorkspace(snapshot json.RawMessage, blobs map[string]restoredBlob) ([]codemodewire.ManifestEntry, error) {
 	if _, err := w.vm.Call("__evenerBeginRestoreBlobs__"); err != nil {
 		return nil, fmt.Errorf("begin restore blobs: %w", err)
@@ -830,25 +924,30 @@ func (w *worker) restoreWorkspace(snapshot json.RawMessage, blobs map[string]res
 		_, _ = w.vm.Call("__evenerClearRestoreBlobs__")
 	}()
 
+	neededKinds := collectNeededBlobKinds(snapshot, blobs)
 	for id, b := range blobs {
-		switch b.kind {
-		case "string":
-			if _, err := w.vm.Call("__evenerPutRestoreString__", id, string(b.data)); err != nil {
-				return nil, fmt.Errorf("put restore string %s: %w", id, err)
-			}
-		case "uint8array":
-			if _, err := w.vm.Call("__evenerAllocRestoreU8__", id, len(b.data)); err != nil {
-				return nil, fmt.Errorf("alloc restore u8 %s: %w", id, err)
-			}
-			for offset := 0; offset < len(b.data); offset += codemodewire.MaxBlobChunkBytes {
-				end := min(offset+codemodewire.MaxBlobChunkBytes, len(b.data))
-				b64 := base64.StdEncoding.EncodeToString(b.data[offset:end])
-				if _, err := w.vm.Call("__evenerWriteRestoreU8Chunk__", id, offset, b64); err != nil {
-					return nil, fmt.Errorf("write restore u8 %s: %w", id, err)
+		kinds := neededKinds[id]
+		for kind := range kinds {
+			typedKey := kind + ":" + id
+			switch kind {
+			case "string":
+				if _, err := w.vm.Call("__evenerPutRestoreString__", typedKey, string(b.data)); err != nil {
+					return nil, fmt.Errorf("put restore string %s: %w", id, err)
 				}
+			case "uint8array":
+				if _, err := w.vm.Call("__evenerAllocRestoreU8__", typedKey, len(b.data)); err != nil {
+					return nil, fmt.Errorf("alloc restore u8 %s: %w", id, err)
+				}
+				for offset := 0; offset < len(b.data); offset += codemodewire.MaxBlobChunkBytes {
+					end := min(offset+codemodewire.MaxBlobChunkBytes, len(b.data))
+					b64 := base64.StdEncoding.EncodeToString(b.data[offset:end])
+					if _, err := w.vm.Call("__evenerWriteRestoreU8Chunk__", typedKey, offset, b64); err != nil {
+						return nil, fmt.Errorf("write restore u8 %s: %w", id, err)
+					}
+				}
+			default:
+				return nil, fmt.Errorf("unknown restored blob kind %q", kind)
 			}
-		default:
-			return nil, fmt.Errorf("unknown restored blob kind %q", b.kind)
 		}
 	}
 

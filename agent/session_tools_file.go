@@ -26,7 +26,7 @@ func registerFileTools(reg *tool.Registry, deps *toolDeps) error {
 	}
 	// read_file
 	if err := register(tool.RegisteredTool{
-		Definition: tool.DefReadFile(), ReadOnly: true, ReplayPolicy: tool.ReplaySafe,
+		Definition: tool.DefReadFile(), ReadOnly: true,
 		Exec: func(ctx context.Context, env execenv.ExecutionEnvironment, args map[string]any) (any, error) {
 			return execFileRead(ctx, env, args, deps.readGuard)
 		},

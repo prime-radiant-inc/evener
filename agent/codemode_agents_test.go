@@ -321,7 +321,7 @@ func TestCodeModeAgentsE2E_DirectVsNestedReadOnlyParityAndMCPPreserved(t *testin
 	netOff := false
 	rp, err := sandbox.Resolve(sandbox.SandboxPolicy{Mode: sandbox.ModeReadOnly, Network: &netOff}, facts, wsDir)
 	if err != nil {
-		t.Fatalf("sandbox.Resolve(ModeReadOnly): %v", err)
+		t.Skipf("real read-only sandbox unavailable on this host: %v", err)
 	}
 	if err := env.EnableSandbox(&rp); err != nil {
 		t.Fatalf("EnableSandbox(ModeReadOnly): %v", err)

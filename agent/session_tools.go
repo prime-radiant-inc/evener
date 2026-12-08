@@ -334,7 +334,7 @@ func (a *admittedDirectTools) visibleRegisteredNames(reg *tool.Registry) []strin
 		seen[wire] = true
 		out = append(out, wire)
 	}
-	sort.Strings(out)
+	slices.Sort(out)
 	return out
 }
 

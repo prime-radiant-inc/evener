@@ -46,17 +46,16 @@ const (
 type FrameType string
 
 const (
-	FrameInit           FrameType = "init"
-	FrameReady          FrameType = "ready"
-	FrameEvalCell       FrameType = "eval_cell"
-	FrameHostCall       FrameType = "host_call"
-	FrameHostResponse   FrameType = "host_response"
-	FrameCellOutput     FrameType = "cell_output"
-	FrameBlobChunk      FrameType = "blob_chunk"
-	FrameCancelCell     FrameType = "cancel_cell"
-	FrameResetWorkspace FrameType = "reset_workspace"
-	FrameCellDone       FrameType = "cell_done"
-	FrameShutdown       FrameType = "shutdown"
+	FrameInit         FrameType = "init"
+	FrameReady        FrameType = "ready"
+	FrameEvalCell     FrameType = "eval_cell"
+	FrameHostCall     FrameType = "host_call"
+	FrameHostResponse FrameType = "host_response"
+	FrameCellOutput   FrameType = "cell_output"
+	FrameBlobChunk    FrameType = "blob_chunk"
+	FrameCancelCell   FrameType = "cancel_cell"
+	FrameCellDone     FrameType = "cell_done"
+	FrameShutdown     FrameType = "shutdown"
 )
 
 // Structured error codes carried on ReadyPayload and CellDonePayload.
@@ -165,10 +164,7 @@ type CancelCellPayload struct {
 	Reason string `json:"reason,omitempty"`
 }
 
-// ResetWorkspacePayload clears persistent workspace bindings inside the live VM.
-type ResetWorkspacePayload struct{}
-
-// CellDonePayload marks completion of an eval_cell or reset_workspace request.
+// CellDonePayload marks completion of an eval_cell request.
 type CellDonePayload struct {
 	OK                bool            `json:"ok"`
 	Result            json.RawMessage `json:"result,omitempty"`

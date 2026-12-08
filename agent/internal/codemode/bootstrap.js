@@ -370,12 +370,20 @@
   }
   function __evenerDecorateToolResult__(toolName, val) {
     if (!val || typeof val !== "object" || Array.isArray(val)) return val;
-    if ((toolName === "shell" || toolName === "run_shell_command") && typeof val.stdout === "string" && !Object.prototype.hasOwnProperty.call(val, "text")) {
-      Object.defineProperty(val, "text", {
-        get() { return this.stdout; },
-        enumerable: false,
-        configurable: true,
-      });
+    if ((toolName === "shell" || toolName === "run_shell_command") && !Object.prototype.hasOwnProperty.call(val, "text")) {
+      if (typeof val.output === "string") {
+        Object.defineProperty(val, "text", {
+          get() { return this.output; },
+          enumerable: false,
+          configurable: true,
+        });
+      } else if (typeof val.stdout === "string") {
+        Object.defineProperty(val, "text", {
+          get() { return this.stdout; },
+          enumerable: false,
+          configurable: true,
+        });
+      }
     } else if (toolName === "read_file" && typeof val.content === "string" && !Object.prototype.hasOwnProperty.call(val, "raw")) {
       let cachedRaw;
       Object.defineProperty(val, "raw", {
