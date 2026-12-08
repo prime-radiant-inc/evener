@@ -189,7 +189,7 @@ func (a *hubScheduleAdapter) StartTurn(ctx context.Context, in schedule.TurnInpu
 		}
 	}
 	if err != nil && isStaleInstanceError(err) {
-		target, readErr := a.ReadTarget(ctx, in.Ref)
+		target, cold, readErr := a.readTargetWithLiveness(ctx, in.Ref)
 		if readErr != nil {
 			return schedule.TurnResult{}, readErr
 		}
@@ -199,11 +199,20 @@ func (a *hubScheduleAdapter) StartTurn(ctx context.Context, in schedule.TurnInpu
 		if target.Busy {
 			return schedule.TurnResult{}, schedule.ErrTargetBusy
 		}
+		if cold {
+			liveTarget, resumeErr := a.resumeWithoutInputAndCheckBusy(ctx, in.Ref, false, params)
+			if resumeErr != nil {
+				return schedule.TurnResult{}, resumeErr
+			}
+			target = liveTarget
+		}
 		refreshed := strings.TrimSpace(target.InstanceID)
-		if refreshed == "" || refreshed == params.ExpectedInstanceID {
+		if !cold && (refreshed == "" || refreshed == params.ExpectedInstanceID) {
 			return schedule.TurnResult{}, fmt.Errorf("%w: %w", schedule.ErrMutationRejected, err)
 		}
-		params.ExpectedInstanceID = refreshed
+		if refreshed != "" {
+			params.ExpectedInstanceID = refreshed
+		}
 		resp, _, err = a.startOnLiveDaemon(ctx, params)
 	}
 	if err != nil {
@@ -276,6 +285,9 @@ func (a *hubScheduleAdapter) resumeWithoutInputAndCheckBusy(ctx context.Context,
 		_, resumeErr = resumeTurnStartThread(ctx, a.cfg, a.sources, appwire.ThreadResumeParams{Ref: ref})
 	}
 	if resumeErr != nil {
+		if isDeadSessionError(resumeErr) && (isLocalSessionKnownInPast(a.cfg, ref) || isLocalDeadSessionUnconfirmed(ctx, a.cfg, ref)) {
+			return schedule.Target{}, resumeErr
+		}
 		if isScheduleTargetMissingError(a.cfg, ref, resumeErr) {
 			return schedule.Target{}, fmt.Errorf("%w: %w", schedule.ErrTargetMissing, resumeErr)
 		}
@@ -436,10 +448,23 @@ func (a *hubScheduleAdapter) Interrupt(ctx context.Context, ref, instanceID, mut
 	if err == nil {
 		return nil
 	}
-	// A stale-instance refusal proves the pinned instance was replaced (such as
-	// by thread/clear): do not re-read or interrupt the replacement session's
-	// unrelated turn.
-	if isStaleInstanceError(err) || isScheduleTargetMissingError(a.cfg, ref, err) {
+	// A stale-instance refusal (thread/clear) or a dead local daemon whose
+	// session still exists in Past means the turn already moved off this
+	// instance without the session being deleted: map to ErrInterruptConflict
+	// so the loop polls saved history instead of discarding the turn's outcome.
+	if isStaleInstanceError(err) {
+		return fmt.Errorf("%w: %w", schedule.ErrInterruptConflict, err)
+	}
+	if isDeadSessionError(err) {
+		if isLocalSessionKnownInPast(a.cfg, ref) {
+			return fmt.Errorf("%w: %w", schedule.ErrInterruptConflict, err)
+		}
+		if isLocalDeadSessionUnconfirmed(ctx, a.cfg, ref) {
+			return err
+		}
+		return fmt.Errorf("%w: %w", schedule.ErrTargetMissing, err)
+	}
+	if isScheduleTargetMissingError(a.cfg, ref, err) {
 		return fmt.Errorf("%w: %w", schedule.ErrTargetMissing, err)
 	}
 	if isInterruptPendingOrQuiescedError(err) {
@@ -616,6 +641,29 @@ func isConfiguredRemoteHost(cfg hubcore.WebConfig, sourceID string) bool {
 	return false
 }
 
+func isLocalSessionKnownInPast(cfg hubcore.WebConfig, ref string) bool {
+	parsed, err := appwire.ParseRef(ref)
+	if err != nil || parsed.SourceID != appwire.LocalSourceID {
+		return false
+	}
+	if hubKnowsRef(cfg, ref) {
+		return true
+	}
+	if cfg.Past != nil && parsed.ThreadID != "" {
+		cfg.Past.RefreshOne(parsed.ThreadID)
+		return hubKnowsRef(cfg, ref)
+	}
+	return false
+}
+
+func isLocalDeadSessionUnconfirmed(ctx context.Context, cfg hubcore.WebConfig, ref string) bool {
+	parsed, err := appwire.ParseRef(ref)
+	if err != nil || parsed.SourceID != appwire.LocalSourceID {
+		return false
+	}
+	return cfg.Roster != nil && !rosterEstablishesAbsence(ctx, cfg, appwire.ThreadReadParams{Ref: ref})
+}
+
 func isStaleInstanceError(err error) bool {
 	wire, ok := wireErrorFromError(err)
 	if !ok || wire.Code != appwire.CodeConflict {
@@ -668,6 +716,9 @@ func classifyScheduleCreateError(err error) error {
 func classifyScheduleStartTurnError(cfg hubcore.WebConfig, ref string, err error) error {
 	if err == nil {
 		return nil
+	}
+	if isDeadSessionError(err) && (isLocalSessionKnownInPast(cfg, ref) || isLocalDeadSessionUnconfirmed(context.Background(), cfg, ref)) {
+		return err
 	}
 	if isScheduleTargetMissingError(cfg, ref, err) {
 		return fmt.Errorf("%w: %w", schedule.ErrTargetMissing, err)

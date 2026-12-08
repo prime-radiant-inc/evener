@@ -5602,3 +5602,75 @@ created_at = "2026-12-07T07:00:00Z"
 		}
 	})
 }
+
+func TestInterruptConflictAtMaxRunAndCancelPreservesCompletedOutcome(t *testing.T) {
+	t.Parallel()
+
+	t.Run("max_run_interrupt_conflict_polls_and_records_succeeded_without_streak", func(t *testing.T) {
+		t.Parallel()
+		dir := t.TempDir()
+		store := NewStore(filepath.Join(dir, "state.json"))
+		slot := time.Date(2026, 12, 7, 8, 0, 0, 0, time.UTC)
+		writeJobFile(t, dir, "maxrun-done", `
+cron = "0 8 * * *"
+timezone = "UTC"
+session = "local:sess-mr"
+prompt = "go"
+max_run = "5m"
+created_at = "2026-12-07T07:00:00Z"
+`, slot.Add(-time.Hour))
+		if err := store.Save(State{
+			Version: StateVersion,
+			Jobs: map[string]*JobState{
+				"maxrun-done": {
+					LastSlot: slot,
+					ActiveRun: &Run{
+						RunID:      "run_mr_1",
+						Slot:       slot,
+						Status:     StatusRunning,
+						Ref:        "local:sess-mr",
+						SessionID:  "sess-mr",
+						InstanceID: "inst-mr",
+						TurnID:     "turn-mr-1",
+						Attempt:    1,
+						StartedAt:  slot,
+					},
+				},
+			},
+		}); err != nil {
+			t.Fatal(err)
+		}
+
+		fake := newFakeAdapter(slot.Add(10 * time.Minute)) // past 5m max_run
+		fake.addTarget("local:sess-mr", "inst-mr", true)
+		fake.setActiveTurn("local:sess-mr", "turn-mr-1")
+		polls := 0
+		fake.onPoll = func(ref, sessionID, turnID string) (RunStatus, error, bool) {
+			polls++
+			if polls == 1 {
+				// First PollTurn saw in-progress right before the turn finished / cleared.
+				return RunStatus{Status: appwire.TurnStatusInProgress}, nil, true
+			}
+			// Second PollTurn (after Interrupt returned ErrInterruptConflict) reads saved completed outcome.
+			return RunStatus{Status: appwire.TurnStatusCompleted, DaemonDead: true}, nil, true
+		}
+		fake.onInterrupt = func(ref, instanceID, mutationID string) (error, bool) {
+			return fmt.Errorf("%w: thread instance is stale", ErrInterruptConflict), true
+		}
+
+		loop := NewLoop(dir, store, fake)
+		if err := loop.Tick(context.Background()); err != nil {
+			t.Fatalf("Tick: %v", err)
+		}
+		js := loadJobState(t, store, "maxrun-done")
+		if js.ActiveRun != nil {
+			t.Fatalf("ActiveRun = %+v, want nil (settled from saved poll after ErrInterruptConflict)", js.ActiveRun)
+		}
+		if js.FailStreak != 0 {
+			t.Fatalf("FailStreak = %d, want 0 (completed turn must not bump fail_streak)", js.FailStreak)
+		}
+		if len(js.Runs) != 1 || js.Runs[0].Status != StatusSucceeded || js.Runs[0].Reason != "" {
+			t.Fatalf("Runs = %+v, want 1 succeeded with empty reason", js.Runs)
+		}
+	})
+}

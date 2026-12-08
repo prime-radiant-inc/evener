@@ -888,24 +888,15 @@ func (l *Loop) settleRunning(ctx context.Context, job loadedJob, js *JobState, n
 		if !sameActiveTurn(run, target) {
 			// The run's turn is no longer active on this session: never send a
 			// session-scoped Interrupt that could kill a subsequent user turn.
-			reRS, reErr := l.adapter.PollTurn(ctx, targetRef, run.SessionID, run.TurnID)
-			if errors.Is(reErr, ErrTargetMissing) {
-				return l.recordTerminalRun(ctx, job, run, StatusInterrupted, ReasonTargetMissing, "", now)
-			}
-			if reErr == nil {
-				if terminal, ok := mapTurnStatus(reRS.Status); ok {
-					return l.recordTerminalRun(ctx, job, run, terminal, "", reRS.Error, now)
-				}
-				if reRS.DaemonDead {
-					return l.recordTerminalRun(ctx, job, run, StatusInterrupted, "", reRS.Error, now)
-				}
-			}
-			return js, nil
+			return l.settleAfterSkippedInterrupt(ctx, job, js, run, targetRef, now)
 		}
 		instanceID := cmp.Or(run.InstanceID, target.InstanceID)
 		intErr := l.adapter.Interrupt(ctx, targetRef, instanceID, interruptMutationID(job.def.ID, run.RunID, "max_run"))
 		if intErr == nil {
 			return l.recordTerminalRun(ctx, job, run, StatusInterrupted, "", "", now)
+		}
+		if errors.Is(intErr, ErrInterruptConflict) {
+			return l.settleAfterSkippedInterrupt(ctx, job, js, run, targetRef, now)
 		}
 		if errors.Is(intErr, ErrTargetMissing) {
 			return l.recordTerminalRun(ctx, job, run, StatusInterrupted, ReasonTargetMissing, "", now)
@@ -913,6 +904,22 @@ func (l *Loop) settleRunning(ctx context.Context, job loadedJob, js *JobState, n
 		return js, nil
 	}
 
+	return js, nil
+}
+
+func (l *Loop) settleAfterSkippedInterrupt(ctx context.Context, job loadedJob, js *JobState, run Run, targetRef string, now time.Time) (*JobState, error) {
+	reRS, reErr := l.adapter.PollTurn(ctx, targetRef, run.SessionID, run.TurnID)
+	if errors.Is(reErr, ErrTargetMissing) {
+		return l.recordTerminalRun(ctx, job, run, StatusInterrupted, ReasonTargetMissing, "", now)
+	}
+	if reErr == nil {
+		if terminal, ok := mapTurnStatus(reRS.Status); ok {
+			return l.recordTerminalRun(ctx, job, run, terminal, "", reRS.Error, now)
+		}
+		if reRS.DaemonDead {
+			return l.recordTerminalRun(ctx, job, run, StatusInterrupted, "", reRS.Error, now)
+		}
+	}
 	return js, nil
 }
 

@@ -1192,7 +1192,7 @@ func TestAdapter_InterruptRequiresInstanceID(t *testing.T) {
 		return pollErr == nil && rs.Status == schedule.StatusInterrupted
 	})
 
-	// Stale instanceID after thread/clear must return ErrTargetMissing without
+	// Stale instanceID after thread/clear must return ErrInterruptConflict without
 	// re-reading or interrupting the replacement session's unrelated turn.
 	staleInstanceID := res.InstanceID
 	releaseReplacement.Store(true)
@@ -1214,8 +1214,8 @@ func TestAdapter_InterruptRequiresInstanceID(t *testing.T) {
 
 	readsBeforeStale := countingSrc.reads.Load()
 	interruptsBeforeStale := daemon.interrupts.Load()
-	if err := f.adapter.Interrupt(ctx, daemon.ref, staleInstanceID, "mut-interrupt-stale"); !errors.Is(err, schedule.ErrTargetMissing) {
-		t.Fatalf("Interrupt(stale instance) err = %v, want ErrTargetMissing", err)
+	if err := f.adapter.Interrupt(ctx, daemon.ref, staleInstanceID, "mut-interrupt-stale"); !errors.Is(err, schedule.ErrInterruptConflict) {
+		t.Fatalf("Interrupt(stale instance) err = %v, want ErrInterruptConflict", err)
 	}
 	if got := countingSrc.reads.Load() - readsBeforeStale; got != 0 {
 		t.Fatalf("Interrupt(stale instance) issued %d ReadThread calls, want 0", got)
@@ -2820,4 +2820,205 @@ func TestScheduleAdapter_PollTurnRemoteDeadSessionNotWedgedByLocalRoster(t *test
 	if rs, pollErr := f.adapter.PollTurn(ctx, "local:sess-local-unconfirmed", "sess-local-unconfirmed", "turn_m1"); pollErr == nil || errors.Is(pollErr, schedule.ErrTargetMissing) || rs.DaemonDead {
 		t.Fatalf("PollTurn(local sessionless, incomplete roster) = (%+v, %v), want deferred error", rs, pollErr)
 	}
+}
+
+type staleOnceLocalSource struct {
+	*appsource.LocalDaemonSource
+	once    sync.Once
+	onStale func()
+}
+
+func (s *staleOnceLocalSource) StartTurn(ctx context.Context, params appwire.TurnStartParams) (appwire.TurnStartResponse, error) {
+	triggered := false
+	s.once.Do(func() {
+		triggered = true
+		if s.onStale != nil {
+			s.onStale()
+		}
+	})
+	if triggered {
+		return appwire.TurnStartResponse{}, appwire.Conflict("thread instance is stale").NotAccepted(params.ClientMutationID)
+	}
+	return s.LocalDaemonSource.StartTurn(ctx, params)
+}
+
+type remoteStaleColdSource struct {
+	appsource.Source
+	id          string
+	readCount   atomic.Int32
+	startCount  atomic.Int32
+	resumeCount atomic.Int32
+}
+
+func (s *remoteStaleColdSource) ID() string { return s.id }
+
+func (s *remoteStaleColdSource) SubscribeThread(ctx context.Context, _ appwire.ThreadReadParams) (<-chan appwire.Notification, error) {
+	ch := make(chan appwire.Notification)
+	go func() {
+		<-ctx.Done()
+		close(ch)
+	}()
+	return ch, nil
+}
+
+func (s *remoteStaleColdSource) ReadThread(_ context.Context, params appwire.ThreadReadParams) (appwire.ThreadReadResponse, error) {
+	s.readCount.Add(1)
+	if s.startCount.Load() == 0 {
+		// Initial remote check + prepareRelay before first StartTurn: live idle target.
+		return appwire.ThreadReadResponse{
+			BootGeneration: "live-1",
+			Thread: appwire.Thread{
+				ID:        "sess-rc",
+				SessionID: "sess-rc",
+				Status:    appwire.ThreadStatus{Type: appwire.ThreadStatusIdle},
+				Evener:    appwire.EvenerThread{Ref: params.Ref, InstanceID: "inst-old"},
+			},
+		}, nil
+	}
+	if s.resumeCount.Load() == 0 {
+		// After stale StartTurn, before ResumeThread: replacement session is cold (saved read shows Busy=false).
+		return appwire.ThreadReadResponse{
+			BootGeneration: appwire.DaemonlessBootGeneration,
+			Thread: appwire.Thread{
+				ID:        "sess-rc2",
+				SessionID: "sess-rc2",
+				Status:    appwire.ThreadStatus{Type: appwire.ThreadStatusClosed},
+				Evener:    appwire.EvenerThread{Ref: params.Ref, InstanceID: "inst-new"},
+			},
+		}, nil
+	}
+	// Post-resume live read: restored session is resting on ask_user (Busy=true).
+	return appwire.ThreadReadResponse{
+		BootGeneration: "live-2",
+		Thread: appwire.Thread{
+			ID:        "sess-rc2",
+			SessionID: "sess-rc2",
+			Status:    appwire.ThreadStatus{Type: appwire.ThreadStatusAwaiting},
+			Evener:    appwire.EvenerThread{Ref: params.Ref, InstanceID: "inst-new", AskPending: true},
+		},
+	}, nil
+}
+
+func (s *remoteStaleColdSource) StartTurn(_ context.Context, params appwire.TurnStartParams) (appwire.TurnStartResponse, error) {
+	n := s.startCount.Add(1)
+	if n == 1 {
+		return appwire.TurnStartResponse{}, appwire.Conflict("thread instance is stale").NotAccepted(params.ClientMutationID)
+	}
+	return appwire.TurnStartResponse{}, errors.New("StartTurn must not forward input to cold remote target before resume+busy check")
+}
+
+func (s *remoteStaleColdSource) ResumeThread(_ context.Context, params appwire.ThreadResumeParams) (appwire.ThreadResumeResponse, error) {
+	s.resumeCount.Add(1)
+	return appwire.ThreadResumeResponse{
+		Thread: appwire.Thread{
+			ID:        "sess-rc2",
+			SessionID: "sess-rc2",
+			Status:    appwire.ThreadStatus{Type: appwire.ThreadStatusAwaiting},
+			Evener:    appwire.EvenerThread{Ref: params.Ref, InstanceID: "inst-new", AskPending: true},
+		},
+	}, nil
+}
+
+func TestScheduleAdapter_StaleRetryResumesColdAndInterruptNeverMisclassifiesSavedSession(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+	defer cancel()
+
+	t.Run("local_cold_sticky_at_stale_retry_resumes_instead_of_recreating", func(t *testing.T) {
+		f := newScheduleAdapterFixture(t, nil)
+		daemon := newScheduleTestDaemon(t, f.stateDir, f.workDir, true, nil)
+		f.spawner.addExistingDaemon(daemon)
+		origID := daemon.entry.SessionID
+		origRef := daemon.ref
+
+		// Complete turn 1 so the session is persisted in Past.
+		t1, err := f.adapter.StartTurn(ctx, schedule.TurnInput{
+			Ref:                origRef,
+			ExpectedInstanceID: origID,
+			ClientMutationID:   "mut-w4-t1",
+			Input:              "turn 1",
+		})
+		if err != nil {
+			t.Fatalf("StartTurn(1): %v", err)
+		}
+		testwait.Until(t, "turn 1 completes", func() bool {
+			rs, pollErr := f.adapter.PollTurn(ctx, origRef, origID, t1.TurnID)
+			return pollErr == nil && rs.Status == schedule.StatusSucceeded
+		})
+		testwait.Until(t, "daemon idle", func() bool {
+			tgt, readErr := f.adapter.ReadTarget(ctx, origRef)
+			return readErr == nil && !tgt.Busy && tgt.ActiveTurnID == ""
+		})
+		f.cfg.Past.RefreshOne(origID)
+
+		// First StartTurn returns stale-instance AND stops the daemon so the
+		// target is cold (still in Past) when the stale-retry path runs.
+		staleSrc := &staleOnceLocalSource{
+			LocalDaemonSource: f.source,
+			onStale: func() {
+				f.spawner.stopDaemon(origID)
+				f.cfg.Past.RefreshOne(origID)
+			},
+		}
+		f.sources.Add(staleSrc)
+		f.operations.sources = f.sources
+		f.adapter.sources = f.sources
+
+		res, err := f.adapter.StartTurn(ctx, schedule.TurnInput{
+			Ref:                origRef,
+			ExpectedInstanceID: "stale-old-instance",
+			ClientMutationID:   "mut-w4-t2",
+			Input:              "turn 2 after cold stale retry",
+		})
+		if err != nil {
+			t.Fatalf("StartTurn(local cold at stale retry) err = %v, want resumed success (not ErrTargetMissing)", err)
+		}
+		if res.SessionID != origID || res.TurnID == "" {
+			t.Fatalf("StartTurn result = %+v, want resumed session %q with TurnID", res, origID)
+		}
+	})
+
+	t.Run("remote_cold_at_stale_retry_resumes_without_input_and_checks_busy", func(t *testing.T) {
+		f := newScheduleAdapterFixture(t, nil)
+		remoteSrc := &remoteStaleColdSource{id: "peer-w4"}
+		f.sources.Add(remoteSrc)
+		f.operations.sources = f.sources
+		f.adapter.sources = f.sources
+
+		_, err := f.adapter.StartTurn(ctx, schedule.TurnInput{
+			Ref:                "peer-w4:sess-rc",
+			ExpectedInstanceID: "inst-old",
+			ClientMutationID:   "mut-w4-remote-stale",
+			Input:              "PROMPT-MUST-NOT-BE-FORWARDED-BEFORE-RESUME",
+		})
+		if !errors.Is(err, schedule.ErrTargetBusy) {
+			t.Fatalf("StartTurn(remote cold ask at stale retry) = %v, want ErrTargetBusy", err)
+		}
+		if got := remoteSrc.resumeCount.Load(); got != 1 {
+			t.Fatalf("ResumeThread calls = %d, want 1 (must resume cold remote without input)", got)
+		}
+		if got := remoteSrc.startCount.Load(); got != 1 {
+			t.Fatalf("StartTurn calls = %d, want 1 (must not forward input after cold resume saw Busy=true)", got)
+		}
+	})
+
+	t.Run("dead_local_session_in_past_not_target_missing_on_start_or_interrupt", func(t *testing.T) {
+		f := newScheduleAdapterFixture(t, nil)
+		daemon := newScheduleTestDaemon(t, f.stateDir, f.workDir, true, nil)
+		origID := daemon.entry.SessionID
+		origRef := daemon.ref
+		daemon.close()
+		f.cfg.Past.RefreshOne(origID)
+
+		deadErr := appwire.SessionUnavailable("thread not found: " + origID)
+		if got := classifyScheduleStartTurnError(f.cfg, origRef, deadErr); errors.Is(got, schedule.ErrTargetMissing) {
+			t.Fatalf("classifyScheduleStartTurnError(dead local in Past) = %v, want non-ErrTargetMissing", got)
+		}
+		if got := f.adapter.Interrupt(ctx, origRef, origID, "mut-w4-int-dead-past"); !errors.Is(got, schedule.ErrInterruptConflict) {
+			t.Fatalf("Interrupt(dead local in Past) = %v, want ErrInterruptConflict (poll saved history, not target_missing)", got)
+		}
+		// Truly missing session still maps to ErrTargetMissing.
+		if got := f.adapter.Interrupt(ctx, "local:truly-gone", "inst-gone", "mut-w4-int-gone"); !errors.Is(got, schedule.ErrTargetMissing) {
+			t.Fatalf("Interrupt(truly missing) = %v, want ErrTargetMissing", got)
+		}
+	})
 }
