@@ -180,9 +180,9 @@ the request path go through the reader later tasks fill.
   and its round-trip test can stand up a stub by hand; nothing mints one yet.
 - Modify: `agent/session.go`: `recordedOrdinal` (`session_execution.go:431`) gains
   `offset`/`length`; `appendTurnAfterTranscriptWriteLocked` (`:3781`) and `recordTurnOn`
-  (`:3916`) stamp the appended turn. Those two are the only append doors: the ordinary
-  user paths (`session_lifecycle.go:2269,2499`) and assistant replies (`session.go:4270`)
-  all reach the first, and `recordTurn`/`recordTurnOn` routes through the second.
+  (`:3916`) stamp the appended turn. The ordinary user paths (`session_lifecycle.go:2269,2499`)
+  and assistant replies (`session.go:4270`) reach the first, and `recordTurn`/`recordTurnOn`
+  routes through the second; every one of them reports the range its write produced.
 - Modify: `agent/transcript_read.go` (`readTranscriptEntryAt`)
 - Create: `agent/history_stub.go`, `agent/history_stub_test.go`
 - Modify: `agent/session_model_call.go:286-300` and `:530` (hydrate the captured snapshot)
@@ -273,6 +273,35 @@ in the same change.
   (`session_set_model.go:43`) and `orphanedToolResultMediaCount` (`session.go:3092`) never
   see a stubbed turn because their parts are never stubbed.
 
+**Append-site inventory.** `rg -n '\.Record\(' agent --glob '!*_test.go'`, read against the
+funnel definitions (`recordTranscriptLocked` `session.go:3995` over the `writer.Record` at
+`:4008`, `recordTranscriptOnlyThrough` `session_execution.go:449`,
+`appendTurnAfterTranscriptWriteLocked` `:3781`, `recordTurn` `:3901`, `recordTurnOn` `:3916`),
+enumerates every write to a session transcript:
+
+| Site | Enclosing path | Route | Range at write |
+|---|---|---|---|
+| `session.go:4008` | `recordTranscriptLocked` | the funnel | returned |
+| `session_execution.go:134,376,502` | direct `recordTranscriptLocked` callers | the funnel | returned |
+| `session_execution.go:441,449` | `recordTranscriptOnlyAt` → `recordTranscriptOnlyThrough` | the funnel | returned |
+| `session_compaction.go:459,512` | fold writers | the funnel | returned |
+| `delegate_tree_steer.go:461` | steer writer | the funnel | returned |
+| `session_init.go:703-715` | `NewSession`, delegate fork-context seeding | **outside** | discarded (`_`) |
+| `fork.go:401,418` | `writeForkChildWithConfig` | outside | discarded; the child's own resume read supplies it |
+| `session.go:4157` | `attachTranscript`, draining `pendingTranscriptTurns` | outside | taken by `noteRecordedLocked`, never stamped |
+| `session_attention.go:468` | `appendColdDelegateAttentionMessageDurablyWithOpen` | outside | no session object in this process |
+| `session_attention.go:628` | `appendDelegateAttentionMessageDurably` | outside | `rec.Turn` retained, never stamped |
+| `session_attention.go:2661,2708` | attention resolution writers | outside | no resident turn |
+
+The delegate fork-context seeding at `session_init.go:703-715` is the one bypass that leaves
+a turn this session holds as resident history with no other source for its range:
+`NewSession` seeds history from `inheritedContext` through `escapeInheritedHistory` at
+`:573`, the resume scan has already finished by then, and the loop discards the
+`transcript.Record` each `tw.Record` returns. Task 3 stamps those. Every other outside site
+either runs with no session object (`fork.go`, `:468`), retains a turn the sweep never stubs
+because it carries no `Stored` (`session.go:4157`, `:628`), or writes entries that never
+become resident turns (`:2661`, `:2708`).
+
 **Interfaces:**
 - Produces: `func stubPayloads(t *schema.Turn)` in `agent/history_stub_mint.go` — the drop
   described in *What a stub is*, run in package `agent` on a `schema.Turn` and written as a
@@ -347,7 +376,7 @@ hydrated request snapshot (`session_compaction.go:127`, fed by the copy at
   → PASS. `go test ./agent -run 'Compaction|Fold|Replay' -count=1` → PASS.
 - [ ] **Step 5: Commit** `perf(agent): stub retained turn bodies between turns`.
 
-### Task 3: Resume provenance, refusal, and footprint
+### Task 3: Resume and seeding provenance, refusal, and footprint
 
 **Files:**
 - Modify: `agent/transcript/transcript.go:1171` (`scanForResumeCounting` reports each
@@ -361,7 +390,10 @@ hydrated request snapshot (`session_compaction.go:127`, fed by the copy at
   into the resume build, and clear `Stored` after
   `escapeHistoryWithSessionProvenance` at :1187 for every turn whose `Message` the
   projection rewrote — notes context and steering,
-  `agent/session_notes_selfecho.go:352-357`)
+  `agent/session_notes_selfecho.go:352-357`; also stamp the inherited fork-context turns:
+  `inheritedContext` arrives at `:511`, seeds history through `escapeInheritedHistory` at
+  `:573`, and is written raw in the `:703-715` loop, where each `tw.Record` already returns
+  its `transcript.Record`)
 - Modify: `agent/history_stub.go` (the refusal path)
 - Test: `agent/history_stub_resume_test.go`, `agent/history_stub_footprint_test.go`
 
@@ -384,6 +416,16 @@ explicitly. A restored turn therefore names the post-marker retained line it was
 the one line whose message the resident turn is, which is what Constraint 5 allows for a
 restored turn; live turns keep the line their own append wrote.
 
+Delegate fork-context seeding is the same mapping one level removed: the loop at
+`session_init.go:703-715` writes the raw `inheritedContext` entries in order and each
+`tw.Record` answers the `transcript.Record` for the line it wrote, so pairing the two by
+position gives a range to every inherited message the escape pass left alone. The resident
+turns come from `escapeInheritedHistory` at `:573`, not from the raw entries, so the loop
+stamps a turn only when its `Message` is the one it wrote; an entry
+`escapeNotesHistoryTurns` rewrote keeps no range, and neither does the synthetic steering
+boundary turn appended at `:575`. An unstamped turn is never stubbed, so both stay
+resident.
+
 - [ ] **Step 1: Failing tests:** `TestResumeScan_ReportsEntryRanges` (open a real writer,
   append two entries, reopen, assert each reported range decodes to that entry),
   `TestRestore_StampsStoredOnRetainedTurns` (through the session restore entry point, not
@@ -392,6 +434,12 @@ restored turn; live turns keep the line their own append wrote.
   with `Stored == nil` and the model request keeps the escaped text),
   `TestHydrate_ReportsATornEntry` (truncate the file inside a stub's range),
   `TestStubSweep_StatelessSessionNeverStubs`,
+  `TestForkContext_SeedingStampsUnchangedInheritedTurns` (a delegate started with
+  `fork_context: true`; the inherited text turns carry `Stored`, an entry the notes escape
+  rewrote and the synthetic steering boundary turn do not),
+  `TestForkContext_SweepThenHydrateIsDeepEqual` (that delegate settles one turn below the
+  threshold, its older inherited messages are stubbed, and hydrating them reproduces the
+  inherited text),
   `TestStubSweep_DropsExactlyThePayloadBytes` (a 4 MiB tool result; assert the resident
   tool result's `Content` is nil and the stub's `Parts.Chars` matches the pre-sweep answer).
 - [ ] **Step 2:** → FAIL. **Step 3: Implement.**
