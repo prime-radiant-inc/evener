@@ -2816,4 +2816,76 @@ created_at = "2026-12-07T07:00:00Z"
 			t.Fatalf("state after Delete = %+v, want cleared ActiveRun + run with TurnID=turn-w5r2-landed Ref=%q", js, ref)
 		}
 	})
+
+	t.Run("queued_tick_ahead_of_cancelDeleted_still_interrupts_landed_turn", func(t *testing.T) {
+		t.Parallel()
+		anchor := time.Date(2026, 12, 7, 7, 0, 0, 0, time.UTC)
+		slot := time.Date(2026, 12, 7, 8, 0, 0, 0, time.UTC)
+		ref := "peer-w5r:sess-queued"
+		dir, store, fake, loop, svc := newTestService(t, slot.Add(time.Minute))
+		fake.addTarget(ref, "inst-w5r3", false)
+
+		writeJobFile(t, dir, "w5r-queued", `
+cron = "0 8 * * *"
+timezone = "UTC"
+session = "`+ref+`"
+prompt = "go"
+created_at = "2026-12-07T07:00:00Z"
+`, anchor)
+
+		// Tick 1 caches definition in l.jobs and leaves an uncertain claimed run
+		// (ActiveRun.Ref == "", StartUncertain == true) whose turn landed on peer.
+		fake.onStart = func(in TurnInput) (TurnResult, error, bool) {
+			fake.setTurnReceipt(ref, in.ClientMutationID, TurnResult{
+				SessionID:  "sess-queued",
+				InstanceID: "inst-w5r3",
+				TurnID:     "turn-w5r3-landed",
+			})
+			fake.setActiveTurn(ref, "turn-w5r3-landed")
+			return TurnResult{}, errors.New("connection reset"), true
+		}
+		if err := loop.Tick(context.Background()); err != nil {
+			t.Fatalf("Tick 1: %v", err)
+		}
+		fake.onStart = nil
+
+		// Hold the pass semaphore (simulating an in-flight pass while a queued Tick
+		// runs ahead of cancelDeleted after Service.Delete finishes beginDelete + os.Remove).
+		if err := loop.acquirePass(context.Background()); err != nil {
+			t.Fatalf("acquirePass: %v", err)
+		}
+		delDone := make(chan error, 1)
+		go func() { delDone <- svc.Delete(context.Background(), "w5r-queued") }()
+		testwait.Until(t, "w5r-queued.toml removed while pass held", func() bool {
+			_, err := os.Stat(filepath.Join(dir, "w5r-queued.toml"))
+			return errors.Is(err, os.ErrNotExist)
+		})
+
+		// Simulate the queued Tick winning passSem ahead of cancelDeleted:
+		// refreshDefinitions finds w5r-queued in neither jobs nor removed, so
+		// deleted-job cleanup invokes cancelLockedPass with nil fallback.
+		jobs, removed := loop.refreshDefinitions()
+		if _, inJobs := jobs["w5r-queued"]; inJobs {
+			t.Fatal("w5r-queued still in jobs after Delete")
+		}
+		if _, inRemoved := removed["w5r-queued"]; inRemoved {
+			t.Fatal("w5r-queued unexpectedly in removed after beginDelete evicted l.jobs")
+		}
+		if err := loop.cancelLockedPass(context.Background(), "w5r-queued", nil); err != nil {
+			loop.releasePass()
+			t.Fatalf("queued tick cancelLockedPass(nil fallback): %v", err)
+		}
+		loop.releasePass()
+		if err := <-delDone; err != nil {
+			t.Fatalf("Delete: %v", err)
+		}
+
+		if len(fake.interruptCalls) != 1 || fake.interruptCalls[0].ref != ref {
+			t.Fatalf("interruptCalls = %+v, want 1 interrupt on %q (queued tick must not drop landed turn as plain cancelled)", fake.interruptCalls, ref)
+		}
+		js := loadJobState(t, store, "w5r-queued")
+		if js.ActiveRun != nil || len(js.Runs) != 1 || js.Runs[0].TurnID != "turn-w5r3-landed" || js.Runs[0].Ref != ref {
+			t.Fatalf("state after queued-tick delete race = %+v, want cleared ActiveRun + run with TurnID=turn-w5r3-landed Ref=%q", js, ref)
+		}
+	})
 }

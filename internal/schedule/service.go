@@ -449,6 +449,9 @@ func (s *Service) Delete(ctx context.Context, id string) error {
 				cancelHadPrev = true
 			}
 		}
+		if cancelHadPrev {
+			s.loop.persistDeleteTargetRef(id, cancelPrev.def)
+		}
 	}
 	err := os.Remove(path)
 	if err != nil && s.loop != nil {

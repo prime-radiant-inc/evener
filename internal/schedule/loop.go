@@ -2098,16 +2098,23 @@ func (l *Loop) rollbackDelete(jobID string, prev loadedJob, hadPrev bool) {
 	l.jobGen[jobID]++
 }
 
+func (l *Loop) persistDeleteTargetRef(jobID string, def Definition) {
+	if def.Session == "" || def.Session == SessionSticky || def.Session == SessionFresh {
+		return
+	}
+	_, _ = l.mutateJob(jobID, def.KeepRuns, func(cur *JobState) bool {
+		if cur.ActiveRun == nil || cur.ActiveRun.Ref != "" {
+			return false
+		}
+		cur.ActiveRun.Ref = def.Session
+		return true
+	})
+}
+
 func (l *Loop) cancelDeleted(ctx context.Context, jobID string, prev loadedJob, hadPrev bool) error {
 	if err := l.acquirePass(ctx); err != nil {
-		if hadPrev && prev.def.Session != "" && prev.def.Session != SessionSticky && prev.def.Session != SessionFresh {
-			_, _ = l.mutateJob(jobID, prev.def.KeepRuns, func(cur *JobState) bool {
-				if cur.ActiveRun == nil || cur.ActiveRun.Ref != "" {
-					return false
-				}
-				cur.ActiveRun.Ref = prev.def.Session
-				return true
-			})
+		if hadPrev {
+			l.persistDeleteTargetRef(jobID, prev.def)
 		}
 		l.mu.Lock()
 		if !l.passActive && len(l.passSem) == 0 {
