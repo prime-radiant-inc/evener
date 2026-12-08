@@ -80,19 +80,32 @@ func hubThreadTranscriptList(ctx context.Context, cfg hubcore.WebConfig, sources
 	}
 	if cfg.Past != nil {
 		_, _ = cfg.Past.Rebuild()
-		for _, entry := range cfg.Past.All() {
-			row := entry.Row()
-			// addTarget takes only a subagent whose parent is the requested root,
-			// so settle both questions on the row and project the thread only for
-			// the rows that can become a target.
+		for _, row := range cfg.Past.Rows() {
+			// A saved target is a subagent of the requested root; everything it
+			// carries (ref, title, status, turn count) is a row fact, so the row
+			// answers it without projecting the thread.
 			if !row.IsSubagent || localAppRef(row.ParentSessionID) != rootRef {
 				continue
 			}
-			thread, err := pastEntryThread(ctx, cfg, entry, false)
-			if err != nil {
+			ref := localAppRef(row.ID)
+			if _, ok := seen[ref]; ok {
+				continue
+			}
+			status, _, err := pastRowThreadStatus(ctx, cfg, row)
+			if err != nil && !isDaemonDiscoveryError(err) {
 				return appwire.ThreadTranscriptListResponse{}, err
 			}
-			addTarget(thread, row.TurnCount)
+			_, name := pastRowThreadTitle(row)
+			seen[ref] = struct{}{}
+			targets = append(targets, appwire.ThreadTranscriptTarget{
+				Ref:       ref,
+				ThreadID:  row.ID,
+				Title:     name,
+				Kind:      "subagent",
+				Status:    status,
+				Source:    appwire.LocalSourceID,
+				TurnsUsed: row.TurnCount,
+			})
 		}
 	}
 

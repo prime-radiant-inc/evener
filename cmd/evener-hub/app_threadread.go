@@ -1847,6 +1847,51 @@ func (e listOwnershipError) Error() string { return e.err.Error() }
 
 func (e listOwnershipError) Unwrap() error { return e.err }
 
+// pastRowThreadTitle is the pane title and the wire Name a saved row serves.
+// title is the display name (generated name, else prompt, else the id). name,
+// the wire Name field, feeds the pane header and browser tab title (kata b309)
+// as well as the TUI's tree title: unlike title, a session with neither a
+// generated name nor a prompt gets the same short form the rail row already
+// renders (kspb's nodeTitle), rather than SessionDisplayName's bare-ID last
+// resort, which is unreadable in a one-line title.
+func pastRowThreadTitle(row hubcore.PastRow) (title, name string) {
+	title = schema.SessionDisplayName(row.Meta())
+	name = title
+	if name == "" || name == strings.TrimSpace(row.ID) {
+		name = hubcore.ShortID(strings.TrimSpace(row.ID))
+	}
+	return title, name
+}
+
+// pastRowThreadStatus is the status a saved row reports: the roster's live
+// subagent state when it has one, else not-loaded, with the restart-required
+// ownership walk overriding it. The walk's discovery failure is reported apart
+// from other errors so a caller can degrade the row to read-only; any other
+// failure must reach the caller.
+func pastRowThreadStatus(ctx context.Context, cfg hubcore.WebConfig, row hubcore.PastRow) (status string, discoveryFailure bool, err error) {
+	status = appwire.ThreadStatusNotLoaded
+	if cfg.Roster != nil {
+		if subState, live := cfg.Roster.SubagentState(row.ID); live {
+			// subState is already AppWire vocabulary (the daemon's projected
+			// thread status); "" means an old daemon carried no per-descendant
+			// states, so keep the historical listed-means-working fallback.
+			subState = strings.TrimSpace(subState)
+			if subState == "" {
+				subState = appwire.ThreadStatusActive
+			}
+			status = subState
+		}
+	}
+	_, required, err := restartRequiredDaemon(ctx, cfg, localAppRef(row.ID), row.ID)
+	if err != nil {
+		return status, isDaemonDiscoveryError(err), err
+	}
+	if required {
+		status = appwire.ThreadStatusRestartRequired
+	}
+	return status, false, nil
+}
+
 func pastEntryThreadForList(ctx context.Context, cfg hubcore.WebConfig, entry hubcore.PastEntry) (appwire.Thread, error) {
 	meta, err := entry.MetaFor()
 	if err != nil {
@@ -1873,20 +1918,7 @@ func pastEntryThreadSummary(ctx context.Context, cfg hubcore.WebConfig, entry hu
 	} else {
 		meta.HumanNote = ""
 	}
-	title := schema.SessionDisplayName(meta)
-	if title == "" {
-		title = row.ID
-	}
-	// name is the wire Name field, which feeds the pane header and browser
-	// tab title (kata b309) as well as the TUI's tree title. Unlike Preview
-	// (title, above — the full-text fallback), a session with neither a
-	// generated name nor a prompt gets the same short form the rail row
-	// already renders (kspb's nodeTitle), rather than SessionDisplayName's
-	// bare-ID last resort, which is unreadable in a one-line title.
-	name := title
-	if name == "" || name == strings.TrimSpace(row.ID) {
-		name = hubcore.ShortID(strings.TrimSpace(row.ID))
-	}
+	title, name := pastRowThreadTitle(row)
 	cwd := row.WorkingDir
 	ref := appwire.Ref{SourceID: appwire.LocalSourceID, ThreadID: row.ID}.String()
 	parentRef := ""
@@ -1901,19 +1933,7 @@ func pastEntryThreadSummary(ctx context.Context, cfg hubcore.WebConfig, entry hu
 	}
 	createdAt := hubcore.OrderCreatedAt(row.CreatedAt, row.UpdatedAt)
 	updatedAt := hubcore.OrderUpdatedAt(row.UpdatedAt, row.CreatedAt)
-	status := appwire.ThreadStatusNotLoaded
-	if cfg.Roster != nil {
-		if subState, live := cfg.Roster.SubagentState(row.ID); live {
-			// subState is already AppWire vocabulary (the daemon's projected
-			// thread status); "" means an old daemon carried no per-descendant
-			// states, so keep the historical listed-means-working fallback.
-			subState = strings.TrimSpace(subState)
-			if subState == "" {
-				subState = appwire.ThreadStatusActive
-			}
-			status = subState
-		}
-	}
+	status, discoveryFailure, statusErr := pastRowThreadStatus(ctx, cfg, row)
 	// cumulativeUsage is the persisted full-session token total; the cost stamp
 	// derives its "~$X.XX" from it at the session model's price (empty when
 	// there is no usage or the model is uncataloged), mirroring the per-turn
@@ -1983,15 +2003,14 @@ func pastEntryThreadSummary(ctx context.Context, cfg hubcore.WebConfig, entry hu
 		thread.ModelProvider = ""
 	}
 	thread = applyThreadResumeRequirement(ctx, cfg, ref, row.ID, thread)
-	if _, required, ownershipErr := restartRequiredDaemon(ctx, cfg, ref, row.ID); ownershipErr != nil {
-		if !isDaemonDiscoveryError(ownershipErr) {
+	if statusErr != nil {
+		if !discoveryFailure {
 			// The filled row rides beside the error so the roster projection can
 			// answer it read-only; every strict read returns the error.
-			return thread, listOwnershipError{err: ownershipErr}
+			return thread, listOwnershipError{err: statusErr}
 		}
 		thread.Evener.Capabilities = readablePastCapabilities()
-	} else if required {
-		thread.Status.Type = appwire.ThreadStatusRestartRequired
+	} else if status == appwire.ThreadStatusRestartRequired {
 		thread.Evener.Capabilities = readablePastCapabilities()
 	} else {
 		thread = applyHubCapabilities(cfg, thread)
