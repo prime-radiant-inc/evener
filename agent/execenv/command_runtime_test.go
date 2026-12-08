@@ -229,7 +229,9 @@ func TestOversizedShellScriptPreservesStdin(t *testing.T) {
 
 	const body = "stdin_data=$(cat)\nprintf 'STDIN_LEN=%d AFTER=ok\\n' \"${#stdin_data}\"\n"
 	smallCmd := "# small\n" + body
-	largeCmd := "# " + strings.Repeat("p", shellStdinThresholdBytes+1024) + "\n" + body
+	// Exceed Linux's 128 KiB MAX_ARG_STRLEN single-argv limit so this covers both
+	// E2BIG avoidance and stdin preservation in one test.
+	largeCmd := "# " + strings.Repeat("p", 140<<10) + "\n" + body
 
 	smallRes, err := env.ExecCommand(context.Background(), smallCmd, 10_000, "", nil)
 	if err != nil {

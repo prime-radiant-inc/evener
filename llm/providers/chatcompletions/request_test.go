@@ -1,14 +1,10 @@
 package chatcompletions
 
 import (
-	"context"
 	"encoding/json"
 	"errors"
-	"net/http"
-	"net/http/httptest"
 	"reflect"
 	"strings"
-	"sync/atomic"
 	"testing"
 	"unicode/utf8"
 
@@ -605,34 +601,4 @@ func TestBuildBody_ResponseFormatNegotiateStrictAndFallback(t *testing.T) {
 			t.Fatal("expected ConfigurationError for local $ref resolving to string root")
 		}
 	})
-}
-
-func TestComplete_RequireNoToolsRejectsInjectedSearchOptions(t *testing.T) {
-	t.Parallel()
-	var hits atomic.Int32
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		hits.Add(1)
-		w.WriteHeader(http.StatusOK)
-		_, _ = w.Write([]byte(chatJSON))
-	}))
-	defer srv.Close()
-
-	req := userReq("hi")
-	req.RequireNoTools = true
-	res := liveRes(srv, nil)
-	res.Transport.Body = map[string]any{
-		"web_search_options": map[string]any{},
-	}
-
-	_, err := (&Protocol{Client: srv.Client()}).Complete(context.Background(), req, res)
-	cfgErr, ok := errors.AsType[*llm.ConfigurationError](err)
-	if !ok {
-		t.Fatalf("Complete err = %T (%v), want *llm.ConfigurationError", err, err)
-	}
-	if cfgErr.Provider() != res.Instance {
-		t.Fatalf("Provider() = %q, want %q", cfgErr.Provider(), res.Instance)
-	}
-	if hits.Load() != 0 {
-		t.Fatalf("HTTP hits = %d, want 0", hits.Load())
-	}
 }

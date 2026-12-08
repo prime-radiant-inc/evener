@@ -96,13 +96,28 @@ func allowsObjectRootSchema(root, cur map[string]any, visited map[string]struct{
 		}
 	}
 	if constVal, exists := cur["const"]; exists {
-		if _, ok := constVal.(map[string]any); !ok {
+		decoded, ok := encodedScalarValue(constVal)
+		if !ok {
+			return false
+		}
+		if _, isObj := decoded.(map[string]any); !isObj {
 			return false
 		}
 	}
-	if rawEnum, ok := cur["enum"].([]any); ok && len(rawEnum) > 0 {
-		if !slices.ContainsFunc(rawEnum, func(v any) bool { _, ok := v.(map[string]any); return ok }) {
-			return false
+	if rawEnum, exists := cur["enum"]; exists {
+		if members, ok := enumMembers(rawEnum); ok && len(members) > 0 {
+			if !slices.ContainsFunc(members, func(v any) bool { _, isObj := v.(map[string]any); return isObj }) {
+				return false
+			}
+		}
+	}
+	if rawAnyOf, exists := cur["anyOf"]; exists {
+		if branches, ok := schemaBranches(rawAnyOf); ok && len(branches) > 0 {
+			if !slices.ContainsFunc(branches, func(b map[string]any) bool {
+				return allowsObjectRootSchema(root, b, visited)
+			}) {
+				return false
+			}
 		}
 	}
 	if ref, ok := cur["$ref"].(string); ok && strings.HasPrefix(ref, "#/") {
@@ -111,6 +126,7 @@ func allowsObjectRootSchema(root, cur map[string]any, visited map[string]struct{
 		}
 		if _, seen := visited[ref]; !seen {
 			visited[ref] = struct{}{}
+			defer delete(visited, ref)
 			if target := resolveLocalJSONPointer(root, ref); target != nil {
 				if !allowsObjectRootSchema(root, target, visited) {
 					return false

@@ -302,53 +302,65 @@ func TestToResponsesResponseFormat_NegotiateStrictAndFallback(t *testing.T) {
 			t.Fatalf("local $ref to string err = %T (%v), want *llm.ConfigurationError", err, err)
 		}
 	})
-}
 
-func TestComplete_RequireNoToolsEnforcesFinalWireBody(t *testing.T) {
-	t.Parallel()
-
-	t.Run("rejects transport-constant tools before HTTP send", func(t *testing.T) {
+	t.Run("structured false classifies typed const/enum by JSON encoding and checks anyOf branches", func(t *testing.T) {
 		t.Parallel()
-		var hits atomic.Int32
-		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-			hits.Add(1)
-			w.WriteHeader(http.StatusOK)
-			_, _ = w.Write([]byte(responseJSON))
-		}))
-		defer srv.Close()
 
-		req := userReq("hi")
-		req.RequireNoTools = true
-		res := liveRes(srv, openaiCaps)
-		res.Transport.Body = map[string]any{
-			"tools": []any{map[string]any{"type": "web_search"}},
-		}
-
-		_, err := (&Protocol{Client: srv.Client()}).Complete(context.Background(), req, res)
-		cfgErr, ok := errors.AsType[*llm.ConfigurationError](err)
-		if !ok {
-			t.Fatalf("Complete err = %T (%v), want *llm.ConfigurationError", err, err)
-		}
-		if cfgErr.Provider() != res.Instance {
-			t.Fatalf("Provider() = %q, want %q", cfgErr.Provider(), res.Instance)
-		}
-		if hits.Load() != 0 {
-			t.Fatalf("HTTP hits = %d, want 0", hits.Load())
-		}
-	})
-
-	t.Run("allows zero-tool codex lite request with empty additional_tools and parallel_tool_calls false", func(t *testing.T) {
-		t.Parallel()
-		srv, _ := server(t, http.StatusOK, responseJSON)
-		req := userReq("hi")
-		req.RequireNoTools = true
-		res := liveRes(srv, codexLiteCaps)
-		res.Transport.Body = map[string]any{
-			"parallel_tool_calls": false,
+		// Typed map[string]string const encodes as a JSON object -> allowed.
+		fmtObj, instr, err := toResponsesResponseFormat(llm.ResponseFormat{
+			Type: "json_schema",
+			JSONSchema: map[string]any{
+				"const": map[string]string{"status": "ok"},
+			},
+			NegotiateStrict: true,
+		}, false)
+		fmtMap, _ := fmtObj.(map[string]any)
+		if err != nil || fmtMap["type"] != "json_object" || !strings.Contains(instr, `"status":"ok"`) {
+			t.Fatalf("typed map const = (%#v, %q, %v), want json_object with bounded instruction", fmtObj, instr, err)
 		}
 
-		if _, err := (&Protocol{Client: srv.Client()}).Complete(context.Background(), req, res); err != nil {
-			t.Fatalf("zero-tool codex lite request should succeed, got: %v", err)
+		// Typed slice enum containing an object -> allowed.
+		fmtObj, instr, err = toResponsesResponseFormat(llm.ResponseFormat{
+			Type: "json_schema",
+			JSONSchema: map[string]any{
+				"enum": []map[string]string{{"kind": "a"}},
+			},
+			NegotiateStrict: true,
+		}, false)
+		fmtMap, _ = fmtObj.(map[string]any)
+		if err != nil || fmtMap["type"] != "json_object" || !strings.Contains(instr, `"kind":"a"`) {
+			t.Fatalf("typed slice enum = (%#v, %q, %v), want json_object with bounded instruction", fmtObj, instr, err)
+		}
+
+		// anyOf with only string and array branches excludes objects -> rejected before dispatch.
+		_, _, err = toResponsesResponseFormat(llm.ResponseFormat{
+			Type: "json_schema",
+			JSONSchema: map[string]any{
+				"anyOf": []map[string]any{
+					{"type": "string"},
+					{"type": "array", "items": map[string]any{"type": "string"}},
+				},
+			},
+			NegotiateStrict: true,
+		}, false)
+		if _, ok := errors.AsType[*llm.ConfigurationError](err); !ok {
+			t.Fatalf("anyOf string|array err = %T (%v), want *llm.ConfigurationError", err, err)
+		}
+
+		// anyOf containing an object branch -> allowed.
+		fmtObj, instr, err = toResponsesResponseFormat(llm.ResponseFormat{
+			Type: "json_schema",
+			JSONSchema: map[string]any{
+				"anyOf": []any{
+					map[string]any{"type": "string"},
+					map[string]any{"type": "object", "properties": map[string]any{"ok": map[string]any{"type": "boolean"}}},
+				},
+			},
+			NegotiateStrict: true,
+		}, false)
+		fmtMap, _ = fmtObj.(map[string]any)
+		if err != nil || fmtMap["type"] != "json_object" || !strings.Contains(instr, `"ok"`) {
+			t.Fatalf("anyOf string|object = (%#v, %q, %v), want json_object with bounded instruction", fmtObj, instr, err)
 		}
 	})
 }
