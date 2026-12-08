@@ -978,6 +978,7 @@ func (l *Loop) dispatchActiveRun(ctx context.Context, job loadedJob, js *JobStat
 		if ok {
 			return adopted, nil
 		}
+		run.StartUncertain = false
 	}
 
 	// Check the slot's grace deadline first on every retry before attempting
@@ -1064,6 +1065,11 @@ func (l *Loop) tryAdoptLandedTurn(ctx context.Context, job loadedJob, js *JobSta
 	res, found, lookupErr := l.adapter.LookupTurn(ctx, targetRef, mutID)
 	if lookupErr != nil {
 		if errors.Is(lookupErr, ErrTargetMissing) {
+			if run.StartUncertain {
+				if _, err := l.setStartUncertain(job, run.RunID, false); err != nil {
+					return nil, false, err
+				}
+			}
 			return nil, false, nil
 		}
 		if ctx.Err() != nil {
@@ -1072,6 +1078,11 @@ func (l *Loop) tryAdoptLandedTurn(ctx context.Context, job loadedJob, js *JobSta
 		return nil, false, lookupErr
 	}
 	if !found || strings.TrimSpace(res.TurnID) == "" {
+		if run.StartUncertain {
+			if _, err := l.setStartUncertain(job, run.RunID, false); err != nil {
+				return nil, false, err
+			}
+		}
 		return nil, false, nil
 	}
 	updated, _, err := l.adoptTurnAsRunning(job.def, run, targetRef, res, "", now)
@@ -1226,11 +1237,15 @@ func (l *Loop) dispatchStartTurn(ctx context.Context, job loadedJob, js *JobStat
 }
 
 func (l *Loop) markStartUncertain(job loadedJob, runID string) (*JobState, error) {
+	return l.setStartUncertain(job, runID, true)
+}
+
+func (l *Loop) setStartUncertain(job loadedJob, runID string, uncertain bool) (*JobState, error) {
 	return l.mutateJob(job.def.ID, job.def.KeepRuns, func(cur *JobState) bool {
-		if cur.ActiveRun == nil || cur.ActiveRun.RunID != runID || cur.ActiveRun.StartUncertain {
+		if cur.ActiveRun == nil || cur.ActiveRun.RunID != runID || cur.ActiveRun.StartUncertain == uncertain {
 			return false
 		}
-		cur.ActiveRun.StartUncertain = true
+		cur.ActiveRun.StartUncertain = uncertain
 		return true
 	})
 }

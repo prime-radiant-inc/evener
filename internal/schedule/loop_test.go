@@ -6686,3 +6686,121 @@ created_at = "2026-12-07T07:00:00Z"
 		}
 	})
 }
+
+func TestTick_StartUncertainClearedOnProvenLookupAbsence(t *testing.T) {
+	t.Parallel()
+
+	t.Run("proven_absence_clears_flag_stops_redundant_lookups_and_expires_on_later_outage", func(t *testing.T) {
+		t.Parallel()
+		dir := t.TempDir()
+		store := NewStore(filepath.Join(dir, "state.json"))
+		anchor := time.Date(2026, 12, 7, 7, 0, 0, 0, time.UTC)
+		slot := time.Date(2026, 12, 7, 8, 0, 0, 0, time.UTC)
+		ref := "peer-w9:sess-w9"
+		writeJobFile(t, dir, "w9-clear", `
+cron = "0 8 * * *"
+timezone = "UTC"
+session = "`+ref+`"
+prompt = "go"
+grace = "10m"
+created_at = "2026-12-07T07:00:00Z"
+`, anchor)
+
+		fake := newFakeAdapter(slot.Add(time.Minute))
+		fake.addTarget(ref, "inst-w9", false)
+		fake.onStart = func(TurnInput) (TurnResult, error, bool) {
+			return TurnResult{}, errors.New("broken pipe"), true
+		}
+
+		loop := NewLoop(dir, store, fake)
+		// Tick 1: StartTurn fails with uncertain transport error -> StartUncertain=true.
+		if err := loop.Tick(context.Background()); err != nil {
+			t.Fatalf("Tick 1: %v", err)
+		}
+		if js := loadJobState(t, store, "w9-clear"); js.ActiveRun == nil || !js.ActiveRun.StartUncertain {
+			t.Fatalf("after Tick 1: ActiveRun = %+v, want StartUncertain=true", js.ActiveRun)
+		}
+
+		// Tick 2 (within grace): LookupTurn proves receipt absence (found=false, err=nil),
+		// and target is now Busy -> transitions to StatusPending with StartUncertain=false.
+		fake.onStart = nil
+		fake.setBusy(ref, true)
+		fake.advance(time.Minute)
+		if err := loop.Tick(context.Background()); err != nil {
+			t.Fatalf("Tick 2: %v", err)
+		}
+		js := loadJobState(t, store, "w9-clear")
+		if js.ActiveRun == nil || js.ActiveRun.Status != StatusPending || js.ActiveRun.StartUncertain {
+			t.Fatalf("after Tick 2 (proven absence): ActiveRun = %+v, want StatusPending with StartUncertain=false", js.ActiveRun)
+		}
+		lookupsAfterTick2 := len(fake.lookupTurnCalls)
+		if lookupsAfterTick2 != 1 {
+			t.Fatalf("LookupTurn calls after Tick 2 = %d, want 1", lookupsAfterTick2)
+		}
+
+		// Tick 3 (still within grace, still busy): must NOT call LookupTurn redundantly.
+		fake.advance(time.Minute)
+		if err := loop.Tick(context.Background()); err != nil {
+			t.Fatalf("Tick 3: %v", err)
+		}
+		if len(fake.lookupTurnCalls) != lookupsAfterTick2 {
+			t.Fatalf("redundant LookupTurn after proven absence (%d -> %d)", lookupsAfterTick2, len(fake.lookupTurnCalls))
+		}
+
+		// Tick 4 (past grace, peer goes offline): skips LookupTurn and expires missed: grace_expired.
+		offlineErr := errors.New("peer-w9 offline")
+		fake.onRead = func(string) (Target, error, bool) { return Target{}, offlineErr, true }
+		fake.onLookupTurn = func(string, string) (TurnResult, bool, error, bool) { return TurnResult{}, false, offlineErr, true }
+		fake.setNow(slot.Add(15 * time.Minute))
+		if err := loop.Tick(context.Background()); err != nil {
+			t.Fatalf("Tick 4 (past grace offline): %v", err)
+		}
+		if len(fake.lookupTurnCalls) != lookupsAfterTick2 {
+			t.Fatalf("LookupTurn called past grace after proven absence (%d -> %d)", lookupsAfterTick2, len(fake.lookupTurnCalls))
+		}
+		js = loadJobState(t, store, "w9-clear")
+		if js.ActiveRun != nil || len(js.Runs) != 1 || js.Runs[0].Status != StatusMissed || js.Runs[0].Reason != ReasonGraceExpired {
+			t.Fatalf("after Tick 4: state = %+v, want cleared ActiveRun + missed: grace_expired", js)
+		}
+	})
+
+	t.Run("unconfirmed_start_still_defers_while_lookup_errors", func(t *testing.T) {
+		t.Parallel()
+		dir := t.TempDir()
+		store := NewStore(filepath.Join(dir, "state.json"))
+		anchor := time.Date(2026, 12, 7, 7, 0, 0, 0, time.UTC)
+		slot := time.Date(2026, 12, 7, 8, 0, 0, 0, time.UTC)
+		ref := "peer-w9b:sess-w9b"
+		writeJobFile(t, dir, "w9-keep", `
+cron = "0 8 * * *"
+timezone = "UTC"
+session = "`+ref+`"
+prompt = "go"
+grace = "10m"
+created_at = "2026-12-07T07:00:00Z"
+`, anchor)
+
+		fake := newFakeAdapter(slot.Add(time.Minute))
+		fake.addTarget(ref, "inst-w9b", false)
+		fake.onStart = func(TurnInput) (TurnResult, error, bool) {
+			return TurnResult{}, errors.New("connection reset"), true
+		}
+		loop := NewLoop(dir, store, fake)
+		if err := loop.Tick(context.Background()); err != nil {
+			t.Fatalf("Tick 1: %v", err)
+		}
+
+		fake.onStart = nil
+		fake.onLookupTurn = func(string, string) (TurnResult, bool, error, bool) {
+			return TurnResult{}, false, errors.New("peer still unreachable"), true
+		}
+		fake.setNow(slot.Add(15 * time.Minute))
+		if err := loop.Tick(context.Background()); err != nil {
+			t.Fatalf("Tick 2: %v", err)
+		}
+		js := loadJobState(t, store, "w9-keep")
+		if js.ActiveRun == nil || !js.ActiveRun.StartUncertain || len(js.Runs) != 0 {
+			t.Fatalf("unconfirmed start after transient lookup err = %+v, want preserved StartUncertain=true", js)
+		}
+	})
+}
