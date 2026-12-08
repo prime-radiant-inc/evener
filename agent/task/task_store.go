@@ -177,6 +177,27 @@ func cloneTasks(tasks []Task) []Task {
 	return cloned
 }
 
+// taskFileWriter is one task file's writer serialization point. Every
+// TaskStore that mutates that file joins it, so the whole load-modify-save
+// cycle is one critical section across store instances. generation advances on
+// each successful save; a store whose last load or save saw an older value
+// refreshes from disk before staging its next mutation.
+type taskFileWriter struct {
+	mu         sync.Mutex
+	generation uint64
+}
+
+// taskFileWriters is the process-wide registry of task-file writer seams. The
+// key is the cleaned store path, so every store instance in this process over
+// the same file (the native session, an ACP surface call, a hub handler that
+// runs here) joins the same seam. A writer in another process does not.
+var taskFileWriters sync.Map // map[string]*taskFileWriter
+
+func taskFileWriterFor(path string) *taskFileWriter {
+	writer, _ := taskFileWriters.LoadOrStore(filepath.Clean(path), &taskFileWriter{})
+	return writer.(*taskFileWriter)
+}
+
 // TaskStore manages a persistent list of tasks stored as JSON.
 type TaskStore struct {
 	mu                    sync.Mutex
@@ -189,6 +210,13 @@ type TaskStore struct {
 	now                   func() time.Time
 	fs                    afero.Fs
 	loadErr               error
+	// fileGeneration is the writer generation this store's loaded state came
+	// from. A different value means another writer saved since, so the store
+	// must refresh before it stages a mutation. known is false until the store
+	// has loaded or saved at all; an unloaded store keeps its historical
+	// stage-from-memory behavior.
+	fileGeneration      uint64
+	fileGenerationKnown bool
 }
 
 // beforeMutationPublicationWaitHook, when non-nil, runs when MutateAndPublish
@@ -259,12 +287,23 @@ func (s *TaskStore) stamp() *time.Time {
 func (s *TaskStore) Load() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	writer := taskFileWriterFor(s.path)
+	writer.mu.Lock()
+	defer writer.mu.Unlock()
+	return s.loadLocked(writer)
+}
 
+// loadLocked reads the task file and adopts its writer generation. Callers
+// must hold s.mu and the file writer seam, so the bytes and generation describe
+// the same save.
+func (s *TaskStore) loadLocked(writer *taskFileWriter) error {
 	data, err := afero.ReadFile(s.fs, s.path)
 	if os.IsNotExist(err) {
 		s.tasks = nil
 		s.nextID = 1
 		s.loadErr = nil
+		s.fileGeneration = writer.generation
+		s.fileGenerationKnown = true
 		return nil
 	}
 	if err != nil {
@@ -292,7 +331,8 @@ func (s *TaskStore) Load() error {
 	}
 	s.tasks = tasks
 	s.loadErr = nil
-
+	s.fileGeneration = writer.generation
+	s.fileGenerationKnown = true
 	// Set nextID to max existing ID + 1.
 	maxID := 0
 	for _, t := range tasks {
@@ -320,6 +360,38 @@ func (s *TaskStore) loadErrorLocked() error {
 
 func (s *TaskStore) ensureAvailableLocked() error {
 	return s.loadErrorLocked()
+}
+
+// beginMutationLocked joins the file-level writer seam and refreshes the store
+// from disk when another writer saved since this store last loaded or saved.
+// The seam stays held until the caller saves, so load-modify-save is one
+// critical section across every store instance over the file. Callers must
+// hold s.mu and must release the returned writer.
+func (s *TaskStore) beginMutationLocked() (*taskFileWriter, error) {
+	writer := taskFileWriterFor(s.path)
+	writer.mu.Lock()
+	if !s.fileGenerationKnown {
+		s.fileGeneration = writer.generation
+		s.fileGenerationKnown = true
+		return writer, nil
+	}
+	if s.fileGeneration == writer.generation {
+		return writer, nil
+	}
+	if err := s.loadLocked(writer); err != nil {
+		writer.mu.Unlock()
+		return nil, err
+	}
+	return writer, nil
+}
+
+// commitSavedLocked advances the shared writer generation after a successful
+// save, so other store instances refresh before their next mutation. Callers
+// must hold s.mu and the returned writer.
+func (s *TaskStore) commitSavedLocked(writer *taskFileWriter) {
+	writer.generation++
+	s.fileGeneration = writer.generation
+	s.fileGenerationKnown = true
 }
 
 // save writes the task list to disk atomically.
@@ -474,6 +546,11 @@ func (s *TaskStore) stagedLocked() *TaskStore {
 func (s *TaskStore) Append(items []TaskInput) ([]Task, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	writer, err := s.beginMutationLocked()
+	if err != nil {
+		return nil, err
+	}
+	defer writer.mu.Unlock()
 	if err := s.ensureAvailableLocked(); err != nil {
 		return nil, err
 	}
@@ -487,6 +564,7 @@ func (s *TaskStore) Append(items []TaskInput) ([]Task, error) {
 	}
 	s.tasks = staged.tasks
 	s.nextID = staged.nextID
+	s.commitSavedLocked(writer)
 	return cloneTasks(added), nil
 }
 
@@ -637,6 +715,11 @@ func ExpandParentTasks(templates, parentTasks []TaskTemplate) []TaskTemplate {
 func (s *TaskStore) PopulateFromTemplates(templates []TaskTemplate, parentTasks []TaskTemplate) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	writer, err := s.beginMutationLocked()
+	if err != nil {
+		return err
+	}
+	defer writer.mu.Unlock()
 
 	if err := s.ensureAvailableLocked(); err != nil {
 		return err
@@ -681,6 +764,7 @@ func (s *TaskStore) PopulateFromTemplates(templates []TaskTemplate, parentTasks 
 	}
 	s.tasks = staged.tasks
 	s.nextID = staged.nextID
+	s.commitSavedLocked(writer)
 	return nil
 }
 
@@ -691,6 +775,11 @@ func (s *TaskStore) PopulateFromTemplates(templates []TaskTemplate, parentTasks 
 func (s *TaskStore) Update(updates []TaskUpdate) (TaskUpdateSnapshot, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	writer, err := s.beginMutationLocked()
+	if err != nil {
+		return TaskUpdateSnapshot{}, err
+	}
+	defer writer.mu.Unlock()
 
 	if err := s.ensureAvailableLocked(); err != nil {
 		return TaskUpdateSnapshot{}, err
@@ -705,6 +794,7 @@ func (s *TaskStore) Update(updates []TaskUpdate) (TaskUpdateSnapshot, error) {
 		return TaskUpdateSnapshot{}, fmt.Errorf("save: %w", err)
 	}
 	s.tasks = staged.tasks
+	s.commitSavedLocked(writer)
 	return TaskUpdateSnapshot{
 		Before:  before,
 		After:   cloneTasks(staged.tasks),
@@ -856,6 +946,11 @@ func (s *TaskStore) updateLocked(updates []TaskUpdate) (map[int]bool, error) {
 func (s *TaskStore) ApplyBatch(adds []TaskInput, updates []TaskUpdate) (TaskUpdateSnapshot, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	writer, err := s.beginMutationLocked()
+	if err != nil {
+		return TaskUpdateSnapshot{}, err
+	}
+	defer writer.mu.Unlock()
 
 	if err := s.ensureAvailableLocked(); err != nil {
 		return TaskUpdateSnapshot{}, err
@@ -877,6 +972,7 @@ func (s *TaskStore) ApplyBatch(adds []TaskInput, updates []TaskUpdate) (TaskUpda
 	}
 	s.tasks = staged.tasks
 	s.nextID = staged.nextID
+	s.commitSavedLocked(writer)
 	return TaskUpdateSnapshot{Before: before, After: cloneTasks(s.tasks), Settled: settled}, nil
 }
 
