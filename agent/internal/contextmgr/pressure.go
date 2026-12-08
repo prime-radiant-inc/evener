@@ -442,6 +442,13 @@ func estimateTokenPartsFor(res registry.Resolved, turns []schema.Turn) llm.Token
 		if t.Kind == schema.TurnAttentionResolution {
 			continue
 		}
+		// A stubbed turn's stored parts are its price under every resolved row,
+		// so the branch is a read rather than a projection. It stands before the
+		// projection because the parts already account for it.
+		if t.BodyStub != nil {
+			parts = parts.Add(t.BodyStub.Parts)
+			continue
+		}
 		message := llm.TrimThinkingForReplayMessage(t.Message, dropPlainThinking)
 		if foreignReasoningTurn(res, t) {
 			parts = parts.Add(estimator.PartsForeignReasoning(message))
@@ -450,6 +457,14 @@ func estimateTokenPartsFor(res registry.Resolved, turns []schema.Turn) llm.Token
 		}
 	}
 	return parts
+}
+
+// EstimateTokenPartsFor is the estimator's additive decomposition over turns
+// under res, for a caller that must store a turn's share before the walk that
+// would price it. Summing Parts across slices and calling Total once gives
+// exactly the whole-slice answer.
+func EstimateTokenPartsFor(res registry.Resolved, turns []schema.Turn) llm.TokenParts {
+	return estimateTokenPartsFor(res, turns)
 }
 
 // foreignReasoningTurn reports a turn whose reasoning another deployment issued:

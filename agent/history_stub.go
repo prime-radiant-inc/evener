@@ -64,6 +64,62 @@ func (s *Session) hydrateTurn(ctx context.Context, t schema.Turn) (schema.Turn, 
 	return t, nil
 }
 
+// hydrateCapturedTurnsBestEffort hydrates the stubs in a captured history copy,
+// leaving a turn whose record cannot be read as the stub it was. A cold reader
+// holds no cancellation to propagate and no request to fail: it answers from the
+// bytes a range names, or from the residue that priced them, and never from
+// invented payload.
+func (s *Session) hydrateCapturedTurnsBestEffort(turns []schema.Turn) []schema.Turn {
+	for i := range turns {
+		if turns[i].BodyStub == nil {
+			continue
+		}
+		if hydrated, err := s.hydrateTurn(context.Background(), turns[i]); err == nil {
+			turns[i] = hydrated
+		}
+	}
+	return turns
+}
+
+// hydrateResidentTurns copies the resident turns a structural predicate matches
+// and hydrates the copies outside the session lock. A reader that needs payloads
+// captures the turns it will read instead of reading the transcript under s.mu.
+func (s *Session) hydrateResidentTurns(match func(schema.Turn) bool) []schema.Turn {
+	s.mu.Lock()
+	var matched []schema.Turn
+	for _, turn := range s.history {
+		if match(turn) {
+			matched = append(matched, turn)
+		}
+	}
+	s.mu.Unlock()
+	return s.hydrateCapturedTurnsBestEffort(matched)
+}
+
+// hydrateResidentTurn is hydrateResidentTurns for a reader that needs one turn:
+// the first resident match, or the newest when newest is set.
+func (s *Session) hydrateResidentTurn(newest bool, match func(schema.Turn) bool) (schema.Turn, bool) {
+	s.mu.Lock()
+	index := -1
+	for offset := range len(s.history) {
+		i := offset
+		if newest {
+			i = len(s.history) - 1 - offset
+		}
+		if match(s.history[i]) {
+			index = i
+			break
+		}
+	}
+	if index < 0 {
+		s.mu.Unlock()
+		return schema.Turn{}, false
+	}
+	turn := s.history[index]
+	s.mu.Unlock()
+	return s.hydrateCapturedTurnsBestEffort([]schema.Turn{turn})[0], true
+}
+
 // hydrateCapturedTurns hydrates the stubbed turns in a captured history slice.
 // It copies the slice only when it holds a stub, so the common all-resident
 // path is one scan and the caller keeps its own slice.
