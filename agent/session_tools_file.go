@@ -57,17 +57,17 @@ func registerFileTools(reg *tool.Registry, deps *toolDeps) error {
 
 func execFileRead(ctx context.Context, env execenv.ExecutionEnvironment, args map[string]any, guard readGuard) (any, error) {
 	if rr, ok := env.(execenv.RichFileReader); ok {
-		return execFileReadWith(ctx, args, guard, func(path string, offset, limit *int) (string, execenv.ReadFileMeta, error) {
+		return execFileReadWithMeta(ctx, args, guard, true, func(path string, offset, limit *int) (string, execenv.ReadFileMeta, error) {
 			return rr.ReadFileRichCtx(ctx, path, offset, limit)
 		})
 	}
 	if ce, ok := env.(execenv.ContextualFileReader); ok {
-		return execFileReadWith(ctx, args, guard, func(path string, offset, limit *int) (string, execenv.ReadFileMeta, error) {
+		return execFileReadWithMeta(ctx, args, guard, false, func(path string, offset, limit *int) (string, execenv.ReadFileMeta, error) {
 			text, err := ce.ReadFileCtx(ctx, path, offset, limit)
 			return text, execenv.ReadFileMeta{}, err
 		})
 	}
-	return execFileReadWith(ctx, args, guard, func(path string, offset, limit *int) (string, execenv.ReadFileMeta, error) {
+	return execFileReadWithMeta(ctx, args, guard, false, func(path string, offset, limit *int) (string, execenv.ReadFileMeta, error) {
 		text, err := env.ReadFile(path, offset, limit)
 		return text, execenv.ReadFileMeta{}, err
 	})
@@ -79,6 +79,10 @@ func execFileRead(ctx context.Context, env execenv.ExecutionEnvironment, args ma
 // page slicing) that runs on the result here; the read itself already carries
 // the caller's context.
 func execFileReadWith(ctx context.Context, args map[string]any, guard readGuard, read func(path string, offset, limit *int) (string, execenv.ReadFileMeta, error)) (any, error) {
+	return execFileReadWithMeta(ctx, args, guard, true, read)
+}
+
+func execFileReadWithMeta(ctx context.Context, args map[string]any, guard readGuard, richMeta bool, read func(path string, offset, limit *int) (string, execenv.ReadFileMeta, error)) (any, error) {
 	path := fmt.Sprint(args["file_path"])
 	offset := optionalIntArg(args, "offset")
 	limit := optionalIntArg(args, "limit")
@@ -134,12 +138,17 @@ func execFileReadWith(ctx context.Context, args map[string]any, guard readGuard,
 			startOffset = *offset
 		}
 		unnumberedTail := meta.TailMode && meta.StartLine == 0 && meta.EndLine == 0
+		noLines := meta.PastEOF || (richMeta && meta.StartLine == 0 && meta.EndLine == 0 && !meta.TailMode)
+		structuredContent := result
+		if noLines {
+			structuredContent = ""
+		}
 		sv := map[string]any{
 			"path":      path,
-			"content":   result,
+			"content":   structuredContent,
 			"offset":    startOffset,
 			"truncated": meta.Truncated || meta.ClampedLines > 0,
-			"numbered":  !unnumberedTail,
+			"numbered":  !unnumberedTail && !noLines,
 		}
 		if meta.StartLine > 0 && meta.EndLine >= meta.StartLine {
 			sv["start_line"] = meta.StartLine

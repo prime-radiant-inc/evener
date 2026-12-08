@@ -287,7 +287,7 @@ func TestBuiltinReadTools_PopulateStructuredValueAndImageSourcePath(t *testing.T
 		if !ok {
 			t.Fatalf("read_file StructuredValue = %T, want map[string]any", res.StructuredValue)
 		}
-		if sv["path"] != "notes.txt" || sv["content"] != wantFull || sv["offset"] != 1 || sv["truncated"] != false {
+		if sv["path"] != "notes.txt" || sv["content"] != wantFull || sv["offset"] != 1 || sv["truncated"] != false || sv["numbered"] != true || sv["start_line"] != 1 || sv["end_line"] != 5 {
 			t.Fatalf("read_file full StructuredValue = %#v", sv)
 		}
 
@@ -485,6 +485,141 @@ func TestBuiltinReadTools_PopulateStructuredValueAndImageSourcePath(t *testing.T
 		}
 		if len(encoded) > maxGrepStructuredEncodedBytes {
 			t.Fatalf("encoded StructuredValue len = %d, want <= %d", len(encoded), maxGrepStructuredEncodedBytes)
+		}
+	})
+
+	t.Run("read_file empty and past-EOF reads return empty unnumbered structured content while preserving Output and unnumbered tails", func(t *testing.T) {
+		edgeDir := t.TempDir()
+		if err := os.WriteFile(filepath.Join(edgeDir, "empty.txt"), nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(edgeDir, "short.txt"), []byte("one\ntwo\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		// >2 MiB file triggers ReadFileRichCtx's unnumbered backward tail scan on negative offset.
+		hugeTailBody := strings.Repeat("tail-line-0123456789abcdef\n", 85_000)
+		if err := os.WriteFile(filepath.Join(edgeDir, "huge_tail.txt"), []byte(hugeTailBody), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		edgeEnv := execenv.NewLocalExecutionEnvironment(edgeDir)
+		t.Cleanup(edgeEnv.Cleanup)
+
+		// 1. Empty file (unwindowed, windowed, and tail).
+		for _, tc := range []struct {
+			name   string
+			args   string
+			offset *int
+			limit  *int
+		}{
+			{name: "empty_default", args: `{"file_path":"empty.txt"}`},
+			{name: "empty_windowed", args: `{"file_path":"empty.txt","offset":1,"limit":10}`, offset: new(1), limit: new(10)},
+			{name: "empty_tail", args: `{"file_path":"empty.txt","offset":-5}`, offset: new(-5)},
+		} {
+			wantNotice, _, err := edgeEnv.ReadFileRichCtx(t.Context(), "empty.txt", tc.offset, tc.limit)
+			if err != nil {
+				t.Fatalf("%s ReadFileRichCtx: %v", tc.name, err)
+			}
+			if wantNotice == "" {
+				t.Fatalf("%s expected non-empty display notice from rich reader", tc.name)
+			}
+			res := reg.ExecuteCall(t.Context(), edgeEnv, llm.ToolCallData{
+				ID:        "rf_" + tc.name,
+				Name:      "read_file",
+				Arguments: json.RawMessage(tc.args),
+			})
+			if res.IsError {
+				t.Fatalf("%s read_file error: %s", tc.name, res.Output)
+			}
+			if res.Output != wantNotice {
+				t.Fatalf("%s Output = %q, want preserved display notice %q", tc.name, res.Output, wantNotice)
+			}
+			sv, ok := res.StructuredValue.(map[string]any)
+			if !ok {
+				t.Fatalf("%s StructuredValue = %T, want map[string]any", tc.name, res.StructuredValue)
+			}
+			if sv["content"] != "" {
+				t.Fatalf("%s StructuredValue[content] = %q, want empty string", tc.name, sv["content"])
+			}
+			if sv["numbered"] != false {
+				t.Fatalf("%s StructuredValue[numbered] = %#v, want false", tc.name, sv["numbered"])
+			}
+			if _, hasStart := sv["start_line"]; hasStart {
+				t.Fatalf("%s unexpected start_line = %#v", tc.name, sv["start_line"])
+			}
+		}
+
+		// 2. Past EOF (windowed and offset-only).
+		for _, tc := range []struct {
+			name   string
+			args   string
+			offset *int
+			limit  *int
+		}{
+			{name: "past_eof_offset", args: `{"file_path":"short.txt","offset":99}`, offset: new(99)},
+			{name: "past_eof_window", args: `{"file_path":"short.txt","offset":99,"limit":10}`, offset: new(99), limit: new(10)},
+		} {
+			wantNotice, _, err := edgeEnv.ReadFileRichCtx(t.Context(), "short.txt", tc.offset, tc.limit)
+			if err != nil {
+				t.Fatalf("%s ReadFileRichCtx: %v", tc.name, err)
+			}
+			if wantNotice == "" {
+				t.Fatalf("%s expected non-empty past-EOF notice from rich reader", tc.name)
+			}
+			res := reg.ExecuteCall(t.Context(), edgeEnv, llm.ToolCallData{
+				ID:        "rf_" + tc.name,
+				Name:      "read_file",
+				Arguments: json.RawMessage(tc.args),
+			})
+			if res.IsError {
+				t.Fatalf("%s read_file error: %s", tc.name, res.Output)
+			}
+			if res.Output != wantNotice {
+				t.Fatalf("%s Output = %q, want preserved notice %q", tc.name, res.Output, wantNotice)
+			}
+			if !res.ReadPastEOF {
+				t.Fatalf("%s ReadPastEOF = false, want true", tc.name)
+			}
+			sv := res.StructuredValue.(map[string]any)
+			if sv["content"] != "" {
+				t.Fatalf("%s StructuredValue[content] = %q, want empty string", tc.name, sv["content"])
+			}
+			if sv["numbered"] != false {
+				t.Fatalf("%s StructuredValue[numbered] = %#v, want false", tc.name, sv["numbered"])
+			}
+			if sv["offset"] != 99 {
+				t.Fatalf("%s StructuredValue[offset] = %#v, want 99", tc.name, sv["offset"])
+			}
+		}
+
+		// 3. Unnumbered huge-file tail retains file content and reports numbered=false.
+		tailOff := -5
+		wantTail, wantMeta, err := edgeEnv.ReadFileRichCtx(t.Context(), "huge_tail.txt", &tailOff, nil)
+		if err != nil {
+			t.Fatalf("huge_tail ReadFileRichCtx: %v", err)
+		}
+		if !wantMeta.TailMode || wantMeta.StartLine != 0 || wantMeta.EndLine != 0 {
+			t.Fatalf("huge_tail fixture meta = %+v, want unnumbered tail", wantMeta)
+		}
+		tailRes := reg.ExecuteCall(t.Context(), edgeEnv, llm.ToolCallData{
+			ID:        "rf_huge_tail",
+			Name:      "read_file",
+			Arguments: json.RawMessage(`{"file_path":"huge_tail.txt","offset":-5}`),
+		})
+		if tailRes.IsError {
+			t.Fatalf("huge_tail read_file error: %s", tailRes.Output)
+		}
+		if tailRes.Output != wantTail {
+			t.Fatalf("huge_tail Output mismatch")
+		}
+		tsv := tailRes.StructuredValue.(map[string]any)
+		if tsv["content"] != wantTail || tsv["content"] == "" {
+			t.Fatalf("huge_tail StructuredValue[content] mismatch (len=%d, want %d)", len(tsv["content"].(string)), len(wantTail))
+		}
+		if tsv["numbered"] != false {
+			t.Fatalf("huge_tail StructuredValue[numbered] = %#v, want false", tsv["numbered"])
+		}
+		if !tailRes.ReadUnnumberedTail {
+			t.Fatalf("huge_tail ReadUnnumberedTail = false, want true")
 		}
 	})
 }
