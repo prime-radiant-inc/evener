@@ -485,6 +485,10 @@ type StateResult struct {
 	// fails with ErrCompleteOutputExceedsLimit instead of returning partial
 	// content. Only operations that promise complete content set it.
 	RequireCompleteOutput bool
+	// StructuredValue carries a native Go structured result side-channel for
+	// programmatic consumers (such as code mode) while keeping model-facing
+	// Output unchanged. Never serialized.
+	StructuredValue any `json:"-"`
 }
 
 // TextResult is returned by executors that need different text for the model
@@ -1060,6 +1064,8 @@ func dispatchedResult(name, callID string, lim schema.ToolOutputLimit, v any, er
 			res.FullOutput = ""
 			res.RecoverableOutput = ""
 			res.Truncated = false
+		} else {
+			res.StructuredValue = st.StructuredValue
 		}
 		if st.State != nil {
 			if data, err := json.Marshal(st.State); err == nil {
