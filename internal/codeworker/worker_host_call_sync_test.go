@@ -475,3 +475,54 @@ func TestWorker_HostCallSyncDeliversOneParkedReplyPerDrainSoSecondRejectsOnSettl
 		t.Fatalf("second parked async call state = %q, want \"rejected\" after first parked reply settled the cell", state)
 	}
 }
+
+func TestWorker_HostCallSyncEnforcesMaxOutstandingHostCalls(t *testing.T) {
+	t.Parallel()
+	h := startWorker(t, "build-sync", 3)
+	h.initOK(nil, nil)
+
+	h.send(codemodewire.FrameEvalCell, 1, "cell-sync-limit", codemodewire.EvalCellPayload{
+		Code: `
+			const ps = [];
+			for (let i = 0; i < 32; i++) {
+				ps.push(__hostCall("asyncOp", "{}"));
+			}
+			const syncEnv = JSON.parse(__hostCallSync("sync33", "{}"));
+			const settled = await Promise.all(ps);
+			return [syncEnv.ok, syncEnv.error ? syncEnv.error.code : "", settled.length];
+		`,
+	})
+	var reqIDs []string
+	for range codemodewire.MaxOutstandingHostCalls {
+		f := h.readFrame()
+		if f.Type != codemodewire.FrameHostCall {
+			t.Fatalf("expected async host_call, got %q", f.Type)
+		}
+		var hc codemodewire.HostCallPayload
+		if err := codemodewire.DecodePayload(f, &hc); err != nil {
+			t.Fatalf("decode host_call: %v", err)
+		}
+		if hc.Method != "asyncOp" {
+			t.Fatalf("unexpected method %q within first 32 calls", hc.Method)
+		}
+		reqIDs = append(reqIDs, f.ReqID)
+	}
+	for _, id := range reqIDs {
+		h.send(codemodewire.FrameHostResponse, 1, id, codemodewire.HostResponsePayload{OK: true, Result: json.RawMessage(`1`)})
+	}
+	f := h.readFrame()
+	if f.Type != codemodewire.FrameCellDone {
+		t.Fatalf("sync33 emitted a 33rd frame %q (req_id=%q) instead of returning a limit envelope", f.Type, f.ReqID)
+	}
+	var done codemodewire.CellDonePayload
+	if err := codemodewire.DecodePayload(f, &done); err != nil || !done.OK {
+		t.Fatalf("cell failed: err=%v done=%+v", err, done)
+	}
+	var got []any
+	if err := json.Unmarshal(done.Result, &got); err != nil || len(got) != 3 {
+		t.Fatalf("decode result: err=%v got=%v", err, got)
+	}
+	if got[0] != false || got[1] != "max_outstanding_host_calls" || got[2] != float64(32) {
+		t.Fatalf("result = %v, want [false max_outstanding_host_calls 32]", got)
+	}
+}

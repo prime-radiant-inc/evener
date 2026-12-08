@@ -21,6 +21,7 @@ func TestWorkerRestoreDecodesReservedEntriesBeforeSuppressingPublish(t *testing.
 	ready := h.sendInit(codemodewire.InitPayload{
 		ProtocolVersion:   codemodewire.ProtocolVersion,
 		BuildID:           "test-restore",
+		BootstrapJS:       "globalThis.fs = { builtIn: true };",
 		WorkspaceSnapshot: snapshot,
 	}, nil)
 	for _, e := range ready.Manifest {

@@ -233,3 +233,34 @@ func TestCompileCellBlankedImportPreservesStatementBoundaryBeforeArrayLiteral(t 
 		t.Fatalf("ASI import result = %q (err=%v), want %q", got, err, "start|function")
 	}
 }
+
+func TestDefaultWorkerKeepsNodeGlobalNamesUsableForDeclarationsStoreAndRestore(t *testing.T) {
+	t.Parallel()
+	h := startWorker(t, "test-default-no-node-globals", 1)
+	h.initOK(nil, nil)
+
+	done1, blobs := h.evalSimple(1, `
+		const path = 'reports/summary.txt';
+		const fs = 42;
+		store('Buffer', 'raw');
+		return [path, fs, load('Buffer')].join('|');
+	`)
+	if !done1.OK {
+		t.Fatalf("default worker rejected Node global names without BootstrapJS: code=%q err=%q", done1.ErrorCode, done1.Error)
+	}
+	var got1 string
+	if err := json.Unmarshal(done1.Result, &got1); err != nil || got1 != "reports/summary.txt|42|raw" {
+		t.Fatalf("cell 1 result = %q (err=%v), want %q", got1, err, "reports/summary.txt|42|raw")
+	}
+
+	h2 := startWorker(t, "test-default-no-node-globals", 2)
+	h2.initOK(done1.WorkspaceSnapshot, blobs)
+	done2, _ := h2.evalSimple(2, `return [path, fs, load('Buffer')].join('|');`)
+	if !done2.OK {
+		t.Fatalf("restored default worker cell failed: code=%q err=%q", done2.ErrorCode, done2.Error)
+	}
+	var got2 string
+	if err := json.Unmarshal(done2.Result, &got2); err != nil || got2 != "reports/summary.txt|42|raw" {
+		t.Fatalf("restored cell result = %q (err=%v), want %q", got2, err, "reports/summary.txt|42|raw")
+	}
+}

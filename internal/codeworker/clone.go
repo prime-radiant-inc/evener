@@ -148,7 +148,7 @@ const cloneBootstrapJS = `
     throw marker;
   };
 
-  const RESERVED_WS_KEYS = {
+  const CORE_RESERVED_WS_KEYS = {
     tools: true,
     artifacts: true,
     llm: true,
@@ -160,18 +160,24 @@ const cloneBootstrapJS = `
     store: true,
     load: true,
     exit: true,
-    fs: true,
-    path: true,
-    Buffer: true,
-    process: true,
-    require: true,
     __cellSettled: true,
     __hostCall: true,
     __hostCallSync: true,
   };
 
+  const OPTIONAL_NODE_WS_KEYS = {
+    fs: true,
+    path: true,
+    Buffer: true,
+    process: true,
+    require: true,
+  };
+
   function isReservedWsKey(k) {
-    return Object.prototype.hasOwnProperty.call(RESERVED_WS_KEYS, k) || k.startsWith("__evener");
+    if (Object.prototype.hasOwnProperty.call(CORE_RESERVED_WS_KEYS, k) || k.startsWith("__evener")) {
+      return true;
+    }
+    return Object.prototype.hasOwnProperty.call(OPTIONAL_NODE_WS_KEYS, k) && typeof globalThis[k] !== "undefined";
   }
 
   globalThis.store = function(key, val) {
