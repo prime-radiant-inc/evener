@@ -174,9 +174,10 @@ the request path go through the reader later tasks fill.
 **Files:**
 - Modify: `agent/schema/turn.go` — `type TurnStored struct { Offset, Length int64 }`,
   `Turn.Stored *TurnStored`, `type TurnBodyStub struct { Parts llm.TokenParts }`,
-  `Turn.BodyStub *TurnBodyStub`, `Turn.stored()`, `Turn.stubbed()`; both fields are
-  `json:"-"`. The stub type and field land here so the reader below compiles and its
-  round-trip test can stand up a stub by hand; nothing mints one yet.
+  `Turn.BodyStub *TurnBodyStub`; both fields are `json:"-"`. The reader and the sweep test
+  the fields directly rather than through accessors, so package `schema` declares no helper
+  without a `schema` caller. The stub type and field land here so the reader below compiles
+  and its round-trip test can stand up a stub by hand; nothing mints one yet.
 - Modify: `agent/session.go`: `recordedOrdinal` (`session_execution.go:431`) gains
   `offset`/`length`; `appendTurnAfterTranscriptWriteLocked` (`:3781`) and `recordTurnOn`
   (`:3916`) stamp the appended turn. Those two are the only append doors: the ordinary
@@ -250,9 +251,9 @@ in the same change.
 - Create: `agent/history_stub_mint.go`, `agent/history_stub_mint_test.go` — the sweep, the
   eligibility predicate, and the drop itself as a package-level
   `stubPayloads(t *schema.Turn)`. `Turn` is declared in package `schema`, so the drop is a
-  function in `agent` that takes the turn, beside the `stored()`/`stubbed()` methods Task 1
-  declares on the type in `agent/schema/turn.go`; an unexported method written there could
-  not be called from `agent`
+  function in `agent` that takes the turn and writes the `Stored` and `BodyStub` fields
+  Task 1 declares on the type in `agent/schema/turn.go`; an unexported method written there
+  could not be called from `agent`, and would have no caller in its own package
 - Modify: `agent/internal/contextmgr/pressure.go` (`estimateTokenPartsFor` gains the stub
   branch; export `EstimateTokenPartsFor`)
 - Modify: `agent/session_state.go:564` (`finishProcessingAtBoundary` calls the sweep after
