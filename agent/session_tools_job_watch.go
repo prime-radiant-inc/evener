@@ -14,10 +14,13 @@ import (
 	"primeradiant.com/evener/llm"
 )
 
-func managerWatchDefinition(def llm.ToolDefinition) llm.ToolDefinition {
+func managerWatchDefinition(def llm.ToolDefinition) (llm.ToolDefinition, error) {
 	var params map[string]any
-	encoded, _ := json.Marshal(def.Parameters)
-	_ = json.Unmarshal(encoded, &params)
+	clone, err := cloneToolParams(def.Parameters)
+	if err != nil {
+		return llm.ToolDefinition{}, err
+	}
+	params = clone
 	target := hubWatchSelectorSchema(map[string]any{"ref": map[string]any{"type": "string"}}, []string{"ref"})
 	params["properties"].(map[string]any)["hub"] = map[string]any{
 		"type": "object",
@@ -30,7 +33,7 @@ func managerWatchDefinition(def llm.ToolDefinition) llm.ToolDefinition {
 	}
 	def.Description += " In a Manager session, operation=create and hub={ref,events,completion} watches one local or remote session. A hub create takes the ordinary `note` payload (it comes back with every fire) and `every` where the hub object selects exactly one event kind (each Nth matching observation fires); ordinary arguments a session watch cannot express are refused naming the argument. hub={scope:\"top_level\"} is one aggregate global roster watch with fixed events: new, needs_you, error, disappeared; events and completion cannot be selected for this scope. Re-register the same roster watch — hub={\"scope\":\"top_level\"} with the same note — after resync for a fresh snapshot. Completion fires when the watched turn is accepted as ended, including targets that do not offer an end reason, such as delegates and headless sessions. Active or question-pending watches retain their turn across reconnect; fresh idle watches catch up only with the latest recorded work. Connection loss suspends, target replacement ends a target watch, and Manager runtime restart requires re-registration."
 	def.Parameters = params
-	return def
+	return def, nil
 }
 
 func jobWatchToolWithContext(ctx context.Context, s *Session, args map[string]any, maxChars int) (any, error) {

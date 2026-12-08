@@ -39,13 +39,15 @@ func (s *Session) composeHubStopTool() {
 		return
 	}
 	registered := *base
-	var params map[string]any
-	raw, _ := json.Marshal(registered.Definition.Parameters)
-	_ = json.Unmarshal(raw, &params)
+	params, cloneErr := cloneToolParams(registered.Definition.Parameters)
+	if cloneErr != nil {
+		// The ordinary registration stays; a Manager branch composed from
+		// a failed clone would serve a corrupt schema.
+		return
+	}
 	registered.Definition.Parameters = managerStopSchema(params)
 	// Requiring every property would require both target and hub, an invalid call.
-	strictFalse := false
-	registered.Definition.Strict = &strictFalse
+	registered.Definition = withStrictOff(registered.Definition)
 	registered.Definition.Description += " With Manager enabled, hub={mode,arguments} selects interrupt, delegate (dlg_ ID, one run only, children survive), owned_delegate (dlg_ ID, recursive owned subtree), job (job_ ID, only that shell job plus immediate children when includeChildren is true), shutdown, or force-stop on a source-qualified session."
 	registered.Schema = nil
 	registered.Execute = nil

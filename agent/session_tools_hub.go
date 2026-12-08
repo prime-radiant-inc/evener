@@ -19,11 +19,42 @@ import (
 	"primeradiant.com/evener/llm"
 )
 
-func managerReadDefinition(def llm.ToolDefinition, ordinary bool) llm.ToolDefinition {
+// cloneToolParams copies one registered tool's parameter schema into a plain
+// map the composed definition can edit without aliasing the registration.
+// The json round-trip is the deep copy, so a schema json cannot encode is
+// reported instead of silently composed as an empty one. Provider has its own
+// seam-wired copy (deepCopyJSONMap) whose marshal/unmarshal swap-vars the
+// profile fuzz tests inject failures through; this one takes real errors at
+// compose time instead.
+func cloneToolParams(params any) (map[string]any, error) {
+	data, err := json.Marshal(params)
+	if err != nil {
+		return nil, err
+	}
+	var clone map[string]any
+	if err := json.Unmarshal(data, &clone); err != nil {
+		return nil, err
+	}
+	return clone, nil
+}
+
+// withStrictOff marks a composed Manager definition non-strict: its schema
+// carries optional and mutually exclusive ordinary/Manager branches, which
+// strictification would turn into required-everything.
+func withStrictOff(def llm.ToolDefinition) llm.ToolDefinition {
+	strictFalse := false
+	def.Strict = &strictFalse
+	return def
+}
+
+func managerReadDefinition(def llm.ToolDefinition, ordinary bool) (llm.ToolDefinition, error) {
 	var params map[string]any
 	if ordinary {
-		data, _ := json.Marshal(def.Parameters)
-		_ = json.Unmarshal(data, &params)
+		clone, err := cloneToolParams(def.Parameters)
+		if err != nil {
+			return llm.ToolDefinition{}, err
+		}
+		params = clone
 	} else {
 		params = map[string]any{"type": "object", "properties": map[string]any{}, "additionalProperties": false}
 	}
@@ -143,14 +174,14 @@ func managerReadDefinition(def llm.ToolDefinition, ordinary bool) llm.ToolDefini
 	}
 	// Strictification requires every property, breaking optional arguments and
 	// mutually exclusive ordinary/Manager branches. Keep the validated schema.
-	strictFalse := false
-	def.Strict = &strictFalse
 	def.Parameters = params
-	return def
+	return withStrictOff(def), nil
 }
 
 // composeHubRegistry runs under s.mu. Rebuild from the original registrations
 // so repeated composition never grants an ordinary branch to a synthetic tool.
+// A definition that cannot be composed leaves the tool's ordinary
+// registration in place; its Manager branch is not registered.
 func (s *Session) composeHubRegistry() {
 	if s.hubRegistry != s.reg {
 		s.hubOrdinary = nil
@@ -198,7 +229,11 @@ func (s *Session) composeHubRegistry() {
 			continue
 		}
 		ordinary := s.hubOrdinaryAvailable(name)
-		registered.Definition = managerReadDefinition(registered.Definition, ordinary)
+		composed, err := managerReadDefinition(registered.Definition, ordinary)
+		if err != nil {
+			continue
+		}
+		registered.Definition = composed
 		registered.Schema = nil
 		registered.Limit = schema.ToolOutputLimit{MaxChars: transcriptToolMaxChars}
 		registered.ReadOnly = true
@@ -253,14 +288,17 @@ func (s *Session) composeHubRegistry() {
 // managerDelegateDefinition keeps the owned-delegate contract on calls without
 // hub. A hub call creates a top-level session instead; none of its result is an
 // owned delegate report or an acknowledgement of one.
-func managerDelegateDefinition(def llm.ToolDefinition, ordinary bool) llm.ToolDefinition {
+func managerDelegateDefinition(def llm.ToolDefinition, ordinary bool) (llm.ToolDefinition, error) {
 	// The registered definition is the single source for property schemas and
 	// descriptions. The hub-only variant prunes to what hub creation accepts,
 	// so its closed top level declares nothing else; the ordinary variant
 	// keeps the owned-delegate surface for the ordinary arm's branch.
 	var params map[string]any
-	data, _ := json.Marshal(def.Parameters)
-	_ = json.Unmarshal(data, &params)
+	clone, err := cloneToolParams(def.Parameters)
+	if err != nil {
+		return llm.ToolDefinition{}, err
+	}
+	params = clone
 	props := params["properties"].(map[string]any)
 	if !ordinary {
 		for name := range props {
@@ -308,10 +346,8 @@ func managerDelegateDefinition(def llm.ToolDefinition, ordinary bool) llm.ToolDe
 		effort["description"] = "Reasoning effort for the created session (low, medium, or high). Absent keeps the hub's launch default."
 	}
 	def.Description += " In a Manager session, hub={cwd,model,watch} creates an independent top-level session, attaches the requested watch and reads its initial state before sending prompt; reasoning_effort sets the created session's reasoning effort, and the other owned-delegate arguments do not apply to hub creation and are refused. hub.host names any host the hub can reach; absent means this hub. Creation, watch and input are reported separately. A failed watch leaves the created session empty; an unknown launch is never retried, and an unknown or unreachable host is refused by the hub. Hub results are not owned delegate reports."
-	strictFalse := false
-	def.Strict = &strictFalse
 	def.Parameters = params
-	return def
+	return withStrictOff(def), nil
 }
 
 func hubWatchSelectorSchema(extraProperties map[string]any, required []string) map[string]any {
@@ -350,7 +386,11 @@ func (s *Session) composeHubDelegateTool() {
 	base := s.hubOrdinary[name]
 	registered := *base
 	ordinary := s.hubOrdinaryAvailable(name)
-	registered.Definition = managerDelegateDefinition(registered.Definition, ordinary)
+	composed, err := managerDelegateDefinition(registered.Definition, ordinary)
+	if err != nil {
+		return
+	}
+	registered.Definition = composed
 	// The capability roster is written HERE, once, for the same reason the
 	// ordinary definition writes it: this schema is what a Manager request
 	// serves. composeHubRegistry re-runs on every rebuildToolDefsCache, so the
@@ -867,7 +907,11 @@ func (s *Session) composeHubWatchTool() {
 		registered.Definition = tool.DefJobWatchNamed(availableEventKindNames(), s.resultToolName())
 	}
 	ordinary := s.hubOrdinaryAvailable(name)
-	registered.Definition = managerWatchDefinition(registered.Definition)
+	composed, err := managerWatchDefinition(registered.Definition)
+	if err != nil {
+		return
+	}
+	registered.Definition = composed
 	registered.Schema = nil
 	registered.Execute = nil
 	registered.Exec = func(ctx context.Context, env execenv.ExecutionEnvironment, args map[string]any) (any, error) {
@@ -882,7 +926,7 @@ func (s *Session) composeHubWatchTool() {
 	_ = s.reg.Register(registered)
 }
 
-func managerSendDefinition(def llm.ToolDefinition, ordinary bool) llm.ToolDefinition {
+func managerSendDefinition(def llm.ToolDefinition, ordinary bool) (llm.ToolDefinition, error) {
 	manager := map[string]any{
 		"type": "object", "additionalProperties": false,
 		"properties": map[string]any{
@@ -912,9 +956,10 @@ func managerSendDefinition(def llm.ToolDefinition, ordinary bool) llm.ToolDefini
 	}
 	def.Description += " To send to a session on your Manager hub, set to to its canonical source-qualified ref and supply input_mode, client_mutation_id, expected_instance_id, and exactly one of message or typed input. Optionally supply both expected_ask_revision (zero is valid) and expected_ask_boot_generation to fence an answer against the observed pending set; omission keeps unfenced input behavior. These ask fields are not accepted on owned-delegate messages. The result is a human input receipt, not an owned delegate report. A notification does not answer a pending question."
 	if ordinary {
-		var ordinarySchema map[string]any
-		encoded, _ := json.Marshal(def.Parameters)
-		_ = json.Unmarshal(encoded, &ordinarySchema)
+		ordinarySchema, err := cloneToolParams(def.Parameters)
+		if err != nil {
+			return llm.ToolDefinition{}, err
+		}
 		properties := ordinarySchema["properties"].(map[string]any)
 		for key, value := range manager["properties"].(map[string]any) {
 			if _, present := properties[key]; !present {
@@ -931,47 +976,57 @@ func managerSendDefinition(def llm.ToolDefinition, ordinary bool) llm.ToolDefini
 	} else {
 		def.Parameters = manager
 	}
-	strictFalse := false
-	def.Strict = &strictFalse
-	return def
+	return withStrictOff(def), nil
+}
+
+// composeHubSendTool composes delegate_send's Manager branch beside its
+// ordinary one. A definition that cannot be composed is not registered: the
+// tool keeps its ordinary registration rather than a Manager branch built
+// from a failed clone.
+func (s *Session) composeHubSendTool() {
+	const send = "delegate_send"
+	if s.hubToolDenied(send) {
+		s.reg.Remove(send)
+		return
+	}
+	base := s.hubOrdinary[send]
+	var registered tool.RegisteredTool
+	if base != nil {
+		registered = *base
+	} else {
+		registered.Definition = tool.DefDelegateSendNamed(s.resultToolName())
+	}
+	ordinary := s.hubOrdinaryAvailable(send)
+	composed, err := managerSendDefinition(registered.Definition, ordinary)
+	if err != nil {
+		return
+	}
+	registered.Definition = composed
+	registered.Schema = nil
+	registered.Execute = nil
+	registered.UnmarshalArgs = unmarshalManagerQuestionArguments
+	registered.PreValidate = managerQuestionPrevalidator(registered.PreValidate)
+	registered.Exec = func(ctx context.Context, env execenv.ExecutionEnvironment, args map[string]any) (any, error) {
+		to, _ := args["to"].(string)
+		if _, err := appwire.ParseRef(to); err == nil {
+			return s.invokeHubInput(ctx, args)
+		}
+		if !ordinary || strings.Contains(to, ":") {
+			return nil, appwire.InvalidParams("a canonical session ref is required for Manager input")
+		}
+		if _, present := args["expected_ask_revision"]; present {
+			return nil, appwire.InvalidParams("ask identity requires a Manager session ref")
+		}
+		if _, present := args["expected_ask_boot_generation"]; present {
+			return nil, appwire.InvalidParams("ask identity requires a Manager session ref")
+		}
+		return base.Exec(ctx, env, args)
+	}
+	_ = s.reg.Register(registered)
 }
 
 func (s *Session) composeHubInputTools() {
-	const send = "delegate_send"
-	if !s.hubToolDenied(send) {
-		base := s.hubOrdinary[send]
-		var registered tool.RegisteredTool
-		if base != nil {
-			registered = *base
-		} else {
-			registered.Definition = tool.DefDelegateSendNamed(s.resultToolName())
-		}
-		ordinary := s.hubOrdinaryAvailable(send)
-		registered.Definition = managerSendDefinition(registered.Definition, ordinary)
-		registered.Schema = nil
-		registered.Execute = nil
-		registered.UnmarshalArgs = unmarshalManagerQuestionArguments
-		registered.PreValidate = managerQuestionPrevalidator(registered.PreValidate)
-		registered.Exec = func(ctx context.Context, env execenv.ExecutionEnvironment, args map[string]any) (any, error) {
-			to, _ := args["to"].(string)
-			if _, err := appwire.ParseRef(to); err == nil {
-				return s.invokeHubInput(ctx, args)
-			}
-			if !ordinary || strings.Contains(to, ":") {
-				return nil, appwire.InvalidParams("a canonical session ref is required for Manager input")
-			}
-			if _, present := args["expected_ask_revision"]; present {
-				return nil, appwire.InvalidParams("ask identity requires a Manager session ref")
-			}
-			if _, present := args["expected_ask_boot_generation"]; present {
-				return nil, appwire.InvalidParams("ask identity requires a Manager session ref")
-			}
-			return base.Exec(ctx, env, args)
-		}
-		_ = s.reg.Register(registered)
-	} else {
-		s.reg.Remove(send)
-	}
+	s.composeHubSendTool()
 	const control = "session_control"
 	if s.hubToolDenied(control) {
 		return
