@@ -72,6 +72,40 @@ test("a wrap row's value wraps in full instead of truncating, and only that row'
   expect(wrap).toContain("overflow: visible");
 });
 
+test("a tabular row's value aligns its figures in the UI face, and only that row's", () => {
+  render(
+    <PropertyList
+      rows={[
+        { label: "Last updated", value: "3 days ago", tabular: true },
+        { label: "Marketplace", value: "evener-official" },
+      ]}
+    />,
+  );
+  const [updated, marketplace] = screen.getAllByRole("definition");
+  expect(classesOf(updated!).some((name) => name.includes("tabular"))).toBe(true);
+  expect(classesOf(marketplace!).some((name) => name.includes("tabular"))).toBe(false);
+  // The faces law: operational figures stay on the sans face and buy column
+  // alignment with tabular figures, never by switching to the mono face.
+  const tabular = topRuleBlock(CSS, ".tabular");
+  expect(tabular).toContain("font-variant-numeric: tabular-nums");
+  expect(tabular).not.toMatch(/--font-mono/);
+});
+
+test("a stacked tabular row's value carries the tabular class too", () => {
+  render(
+    <PropertyList
+      layout="stacked"
+      rows={[
+        { label: "Spawn timeout", value: "30s", tabular: true },
+        { label: "Listen address", value: "127.0.0.1:7433", mono: true },
+      ]}
+    />,
+  );
+  const [timeout, address] = screen.getAllByRole("definition");
+  expect(classesOf(timeout!).some((name) => name.includes("tabular"))).toBe(true);
+  expect(classesOf(address!).some((name) => name.includes("tabular"))).toBe(false);
+});
+
 test("eyebrowLabels labels rows with the eyebrow recipe, and only when asked", () => {
   const { rerender } = render(
     <PropertyList rows={[{ label: "Was", value: "https://old.example", mono: true, wrap: true }]} />,

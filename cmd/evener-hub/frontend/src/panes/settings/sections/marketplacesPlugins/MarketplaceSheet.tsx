@@ -439,9 +439,8 @@ export function MarketplaceSheet({
                     : []),
                   {
                     label: "Last updated",
-                    // Sans by design: the timestamp is prose, not machine text;
-                    // tabular figures wait on a PropertyList knob the widget
-                    // does not have yet.
+                    // Sans by design: the timestamp is prose, not machine
+                    // text, and its figures align by the row's tabular flag.
                     value: (
                       <span
                         data-testid="marketplace-last-updated"
@@ -450,6 +449,7 @@ export function MarketplaceSheet({
                         {lastUpdatedText(entry.lastUpdated)}
                       </span>
                     ),
+                    tabular: true,
                   },
                 ]}
               />

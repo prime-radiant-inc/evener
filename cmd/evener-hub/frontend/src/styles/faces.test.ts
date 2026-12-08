@@ -29,6 +29,7 @@ test.each([
   ["shell/rail/RailRow.module.css", ".time"],
   ["panes/session/transcript/messages/turnseparator.module.css", ".row"],
   ["widgets/timestamp/timestamp.module.css", ".time"],
+  ["widgets/propertylist/propertylist.module.css", ".tabular"],
 ])("%s %s is sans with tabular figures", (path, selector) => {
   const body = rule(path, selector);
   expect(body).not.toMatch(/--font-mono/);
