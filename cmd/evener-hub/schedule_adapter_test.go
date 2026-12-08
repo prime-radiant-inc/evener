@@ -3036,3 +3036,129 @@ func TestScheduleAdapter_StaleRetryResumesColdAndInterruptNeverMisclassifiesSave
 		}
 	})
 }
+
+func TestScheduleAdapter_PollSavedTurnPropagatesRetryableIndexErrors(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+	defer cancel()
+
+	f := newScheduleAdapterFixture(t, nil)
+	f.cfg.Roster = hubcore.NewRoster("", nil)
+	f.adapter.cfg = f.cfg
+
+	// Complete Turn 1 on a real local daemon, then stop it so it lives only in Past.
+	daemon := newScheduleTestDaemon(t, f.stateDir, f.workDir, true, nil)
+	f.spawner.addExistingDaemon(daemon)
+	origID := daemon.entry.SessionID
+	origRef := daemon.ref
+	t1, err := f.adapter.StartTurn(ctx, schedule.TurnInput{
+		Ref:                origRef,
+		ExpectedInstanceID: origID,
+		ClientMutationID:   "mut-w6-t1",
+		Input:              "completed before exit",
+	})
+	if err != nil {
+		t.Fatalf("StartTurn: %v", err)
+	}
+	testwait.Until(t, "turn 1 completes before daemon exits", func() bool {
+		rs, pollErr := f.adapter.PollTurn(ctx, origRef, origID, t1.TurnID)
+		return pollErr == nil && rs.Status == schedule.StatusSucceeded
+	})
+	testwait.Until(t, "daemon idle before stop", func() bool {
+		tgt, readErr := f.adapter.ReadTarget(ctx, origRef)
+		return readErr == nil && !tgt.Busy && tgt.ActiveTurnID == ""
+	})
+	f.spawner.stopDaemon(origID)
+	f.cfg.Past.RefreshOne(origID)
+
+	// Wire a real Loop with the completed run still marked StatusRunning.
+	schedDir := filepath.Join(f.root, "schedules")
+	if err := os.MkdirAll(schedDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Date(2026, 12, 7, 9, 0, 0, 0, time.UTC)
+	anchor := time.Date(2026, 12, 7, 8, 0, 0, 0, time.UTC)
+	f.adapter.now = func() time.Time { return now }
+	jobPath := filepath.Join(schedDir, "w6-job.toml")
+	jobTOML := fmt.Sprintf(`
+cron = "0 8 * * *"
+timezone = "UTC"
+session = %q
+prompt = "hello"
+created_at = "2026-12-07T08:00:00Z"
+`, origRef)
+	if err := os.WriteFile(jobPath, []byte(jobTOML), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(jobPath, anchor, anchor); err != nil {
+		t.Fatal(err)
+	}
+	store := schedule.NewStore(filepath.Join(schedDir, "state.json"))
+	if err := store.Save(schedule.State{
+		Version: schedule.StateVersion,
+		Jobs: map[string]*schedule.JobState{
+			"w6-job": {
+				LastSlot: anchor,
+				ActiveRun: &schedule.Run{
+					RunID:      "run_w6_1",
+					Slot:       anchor,
+					Status:     schedule.StatusRunning,
+					Ref:        origRef,
+					SessionID:  origID,
+					InstanceID: origID,
+					TurnID:     t1.TurnID,
+					Attempt:    1,
+					StartedAt:  anchor,
+				},
+			},
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	loop := schedule.NewLoop(schedDir, store, f.adapter)
+
+	// 1. Retryable TranscriptIndexRebuilding error on saved read must defer
+	// (no DaemonDead, no interrupted terminal record).
+	var injectErr atomic.Pointer[error]
+	rebuildingErr := error(appwire.TranscriptIndexRebuilding())
+	injectErr.Store(&rebuildingErr)
+	f.adapter.readSavedOwned = func(rctx context.Context, cfg hubcore.WebConfig, params appwire.ThreadReadParams, entry hubcore.PastEntry, opts func(*transcriptWindowPackOptions)) (appwire.ThreadReadResponse, bool, error) {
+		if p := injectErr.Load(); p != nil {
+			return appwire.ThreadReadResponse{}, false, *p
+		}
+		return pastEntryItemReadResponseOwned(rctx, cfg, params, entry, opts)
+	}
+
+	if err := loop.Tick(ctx); err != nil {
+		t.Fatalf("Tick 1 (rebuilding): %v", err)
+	}
+	st, _ := store.Load()
+	js := st.Jobs["w6-job"]
+	if js == nil || js.ActiveRun == nil || js.ActiveRun.Status != schedule.StatusRunning || len(js.Runs) != 0 || js.FailStreak != 0 {
+		t.Fatalf("after TranscriptIndexRebuilding tick: js = %+v, want ActiveRun still running, 0 runs, streak=0", js)
+	}
+
+	// 2. Once rebuild completes, next Tick reads saved history and records StatusSucceeded.
+	injectErr.Store(nil)
+	now = now.Add(time.Minute)
+	if err := loop.Tick(ctx); err != nil {
+		t.Fatalf("Tick 2 (after rebuild): %v", err)
+	}
+	st, _ = store.Load()
+	js = st.Jobs["w6-job"]
+	if js.ActiveRun != nil || len(js.Runs) != 1 || js.Runs[0].Status != schedule.StatusSucceeded || js.FailStreak != 0 {
+		t.Fatalf("after rebuild complete tick: js = %+v, want succeeded, streak=0", js)
+	}
+
+	// 3. Permanently failed history (TranscriptHistoryFailed) keeps DaemonDead=true treatment.
+	permErr := error(appwire.TranscriptHistoryFailed(0))
+	injectErr.Store(&permErr)
+	if rs, pollErr := f.adapter.PollTurn(ctx, origRef, origID, t1.TurnID); pollErr != nil || !rs.DaemonDead {
+		t.Fatalf("PollTurn(TranscriptHistoryFailed) = (%+v, %v), want DaemonDead=true, nil err", rs, pollErr)
+	}
+
+	// 4. Roster-confirmed local absence with clean saved read missing the turn still settles DaemonDead=true.
+	injectErr.Store(nil)
+	if rs, pollErr := f.adapter.PollTurn(ctx, origRef, origID, "turn-absent"); pollErr != nil || !rs.DaemonDead {
+		t.Fatalf("PollTurn(absent turn, confirmed absence) = (%+v, %v), want DaemonDead=true, nil err", rs, pollErr)
+	}
+}

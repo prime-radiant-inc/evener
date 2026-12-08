@@ -26,6 +26,9 @@ type hubScheduleAdapter struct {
 	relays     *hubRelay
 	operations *sessionOperations
 	now        func() time.Time
+	// readSavedOwned defaults to pastEntryItemReadResponseOwned; tests override
+	// it to deterministically inject retryable transcript-index errors.
+	readSavedOwned func(context.Context, hubcore.WebConfig, appwire.ThreadReadParams, hubcore.PastEntry, func(*transcriptWindowPackOptions)) (appwire.ThreadReadResponse, bool, error)
 }
 
 var _ schedule.Adapter = (*hubScheduleAdapter)(nil)
@@ -330,7 +333,11 @@ func (a *hubScheduleAdapter) PollTurn(ctx context.Context, ref, sessionID, turnI
 		// behind it: resolve the original session's saved history instead of
 		// reading the replacement session's turns (spec §9).
 		if sessionID != "" && liveSessionID != "" && liveSessionID != sessionID {
-			if rs, found, _ := pollSavedTurn(ctx, a.cfg, ref, sessionID, turnID); found {
+			rs, found, _, savedErr := a.pollSavedTurn(ctx, ref, sessionID, turnID)
+			if savedErr != nil {
+				return schedule.RunStatus{}, savedErr
+			}
+			if found {
 				rs.DaemonDead = true
 				return rs, nil
 			}
@@ -366,7 +373,7 @@ func (a *hubScheduleAdapter) PollTurn(ctx context.Context, ref, sessionID, turnI
 					Cursor: cursor,
 				})
 				if listErr != nil {
-					if rs, found, _ := pollSavedTurn(ctx, a.cfg, ref, cmp.Or(sessionID, liveSessionID), turnID); found {
+					if rs, found, _, savedErr := a.pollSavedTurn(ctx, ref, cmp.Or(sessionID, liveSessionID), turnID); savedErr == nil && found {
 						rs.DaemonDead = daemonDead
 						return rs, nil
 					}
@@ -386,7 +393,11 @@ func (a *hubScheduleAdapter) PollTurn(ctx context.Context, ref, sessionID, turnI
 				cursor = listed.NextCursor
 			}
 		}
-		if rs, found, _ := pollSavedTurn(ctx, a.cfg, ref, cmp.Or(sessionID, liveSessionID), turnID); found {
+		rs, found, _, savedErr := a.pollSavedTurn(ctx, ref, cmp.Or(sessionID, liveSessionID), turnID)
+		if savedErr != nil {
+			return schedule.RunStatus{}, savedErr
+		}
+		if found {
 			rs.DaemonDead = daemonDead
 			return rs, nil
 		}
@@ -407,7 +418,10 @@ func (a *hubScheduleAdapter) PollTurn(ctx context.Context, ref, sessionID, turnI
 	// A non-terminal saved entry or a mere past-store hit is not proof that a
 	// live daemon died; only a local route miss confirmed absent by the roster
 	// establishes DaemonDead.
-	rs, turnFound, sessionFound := pollSavedTurn(ctx, a.cfg, ref, sessionID, turnID)
+	rs, turnFound, sessionFound, savedErr := a.pollSavedTurn(ctx, ref, sessionID, turnID)
+	if savedErr != nil {
+		return schedule.RunStatus{}, savedErr
+	}
 	if turnFound && isTerminalRunStatus(rs.Status) {
 		return rs, nil
 	}
@@ -815,7 +829,16 @@ func hasPendingTurnMutation(pending []appwire.PendingMutation, turnID string) bo
 	return false
 }
 
-func pollSavedTurn(ctx context.Context, cfg hubcore.WebConfig, ref, sessionID, turnID string) (status schedule.RunStatus, turnFound, sessionFound bool) {
+func isPermanentSavedHistoryFailure(err error) bool {
+	if err == nil {
+		return false
+	}
+	data, ok := typedWireErrorData(err)
+	return ok && data.EvenerErrorInfo == appwire.ErrorTranscriptHistoryFailed
+}
+
+func (a *hubScheduleAdapter) pollSavedTurn(ctx context.Context, ref, sessionID, turnID string) (status schedule.RunStatus, turnFound, sessionFound bool, err error) {
+	cfg := a.cfg
 	readParams := appwire.ThreadReadParams{
 		Ref:          ref,
 		ThreadID:     sessionID,
@@ -829,14 +852,24 @@ func pollSavedTurn(ctx context.Context, cfg hubcore.WebConfig, ref, sessionID, t
 		}
 	}
 	if !ok {
-		return schedule.RunStatus{}, false, false
+		return schedule.RunStatus{}, false, false, nil
 	}
-	resp, ok, err := pastEntryItemReadResponseOwned(ctx, cfg, readParams, entry, nil)
-	if err != nil || !ok {
-		return schedule.RunStatus{}, false, true
+	readOwned := a.readSavedOwned
+	if readOwned == nil {
+		readOwned = pastEntryItemReadResponseOwned
+	}
+	resp, ok, readErr := readOwned(ctx, cfg, readParams, entry, nil)
+	if readErr != nil {
+		if isPermanentSavedHistoryFailure(readErr) {
+			return schedule.RunStatus{}, false, true, nil
+		}
+		return schedule.RunStatus{}, false, true, readErr
+	}
+	if !ok {
+		return schedule.RunStatus{}, false, true, nil
 	}
 	if mapped, errMsg, found := findTurnStatus(resp.Thread.Turns, turnID); found {
-		return schedule.RunStatus{Status: mapped, Error: errMsg}, true, true
+		return schedule.RunStatus{Status: mapped, Error: errMsg}, true, true, nil
 	}
 	cursor := resp.OlderCursor
 	for page := 0; page < maxSavedTurnPollPages && cursor != ""; page++ {
@@ -845,16 +878,22 @@ func pollSavedTurn(ctx context.Context, cfg hubcore.WebConfig, ref, sessionID, t
 			ThreadID: sessionID,
 			Cursor:   cursor,
 		})
-		if listErr != nil || !listedOK {
+		if listErr != nil {
+			if isPermanentSavedHistoryFailure(listErr) {
+				break
+			}
+			return schedule.RunStatus{}, false, true, listErr
+		}
+		if !listedOK {
 			break
 		}
 		if mapped, errMsg, found := findTurnStatus(listed.Data, turnID); found {
-			return schedule.RunStatus{Status: mapped, Error: errMsg}, true, true
+			return schedule.RunStatus{Status: mapped, Error: errMsg}, true, true, nil
 		}
 		if listed.NextCursor == "" || listed.NextCursor == cursor {
 			break
 		}
 		cursor = listed.NextCursor
 	}
-	return schedule.RunStatus{}, false, true
+	return schedule.RunStatus{}, false, true, nil
 }
