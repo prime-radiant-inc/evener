@@ -105,6 +105,22 @@ func memoryResultText(t *testing.T, result mcpMemoryToolResult) string {
 	return b.String()
 }
 
+// memoryResultOutput is the one output field a memory result's structuredContent
+// carries, so a count observes the page once rather than once per carrier.
+func memoryResultOutput(t *testing.T, result mcpMemoryToolResult) string {
+	t.Helper()
+	if len(result.StructuredContent) == 0 || string(result.StructuredContent) == "null" {
+		t.Fatalf("memory result carries no structuredContent")
+	}
+	var state struct {
+		Output string `json:"output"`
+	}
+	if err := json.Unmarshal(result.StructuredContent, &state); err != nil {
+		t.Fatalf("memory result structuredContent is not an object: %v", err)
+	}
+	return state.Output
+}
+
 // requireMemorySuccess pins that the tool ran and answered a successful result.
 func requireMemorySuccess(t *testing.T, result mcpMemoryToolResult, class mcpReplyClass, code int, label string) {
 	t.Helper()
@@ -602,9 +618,29 @@ func TestServeACPMCPMemoryWriteRetryIdempotent(t *testing.T) {
 		"when":      "when the retry matters",
 		"body":      "# Retry\n\nopaque-retry-write",
 	}
-	for i := range 2 {
-		result, class, code := memoryCall(t, session, 10+i, "memory_write", arguments)
-		requireMemorySuccess(t, result, class, code, "retried memory_write")
+	first, class, code := memoryCall(t, session, 10, "memory_write", arguments)
+	requireMemorySuccess(t, first, class, code, "first memory_write")
+
+	// The recovery contract: a caller that lost the reply reads the page first
+	// and sees the write already landed exactly once.
+	recovered, class, code := memoryCall(t, session, 11, "memory_read", map[string]any{
+		"scope":     "personal",
+		"file_path": "retry-write.md",
+	})
+	requireMemorySuccess(t, recovered, class, code, "memory_read after the lost reply")
+	if got := strings.Count(memoryResultOutput(t, recovered), "opaque-retry-write"); got != 1 {
+		t.Fatalf("read-first memory_read holds %d copies of the body, want exactly 1", got)
+	}
+
+	resent, class, code := memoryCall(t, session, 12, "memory_write", arguments)
+	requireMemorySuccess(t, resent, class, code, "resent memory_write")
+	afterRetry, class, code := memoryCall(t, session, 13, "memory_read", map[string]any{
+		"scope":     "personal",
+		"file_path": "retry-write.md",
+	})
+	requireMemorySuccess(t, afterRetry, class, code, "memory_read after the retry")
+	if got := strings.Count(memoryResultOutput(t, afterRetry), "opaque-retry-write"); got != 1 {
+		t.Fatalf("post-retry memory_read holds %d copies of the body, want exactly 1", got)
 	}
 
 	path := filepath.Join(dir, "retry-write.md")
@@ -643,11 +679,30 @@ func TestServeACPMCPMemoryDeleteRetryIdempotent(t *testing.T) {
 		t.Fatalf("first memory_delete left the page on disk: %v", err)
 	}
 
-	resent, class, code := memoryCall(t, session, 11, "memory_delete", arguments)
+	// The recovery contract: a caller that lost the reply reads the page first;
+	// the read refuses because the durable page is already gone.
+	recovered, class, code := memoryCall(t, session, 11, "memory_read", map[string]any{
+		"scope":     "personal",
+		"file_path": "retry-delete.md",
+	})
+	if class != mcpReplyResult || !recovered.IsError {
+		t.Fatalf("read-first memory_read outcome = %q with code %d, isError = %t, want the tool-level refusal for the removed page",
+			class, code, recovered.IsError)
+	}
+
+	resent, class, code := memoryCall(t, session, 12, "memory_delete", arguments)
 	// The native rule: an already-absent page is a no-op success.
 	requireMemorySuccess(t, resent, class, code, "resent memory_delete")
 	if _, err := os.Stat(filepath.Join(dir, "retry-delete.md")); !os.IsNotExist(err) {
 		t.Fatalf("resent memory_delete recreated or left the page: %v", err)
+	}
+	afterRetry, class, code := memoryCall(t, session, 13, "memory_read", map[string]any{
+		"scope":     "personal",
+		"file_path": "retry-delete.md",
+	})
+	if class != mcpReplyResult || !afterRetry.IsError {
+		t.Fatalf("post-retry memory_read outcome = %q with code %d, isError = %t, want the page to stay gone",
+			class, code, afterRetry.IsError)
 	}
 }
 
@@ -684,8 +739,27 @@ func TestServeACPMCPMemoryEditRetryMatrix(t *testing.T) {
 		t.Fatalf("first memory_edit persisted %q, want the replacement", afterFirst)
 	}
 
-	resent, class, code := memoryCall(t, session, 11, "memory_edit", arguments)
+	// The recovery contract: a caller that lost the reply reads the page first
+	// and sees the replacement already applied.
+	recovered, class, code := memoryCall(t, session, 11, "memory_read", map[string]any{
+		"scope":     "personal",
+		"file_path": "retry-edit.md",
+	})
+	requireMemorySuccess(t, recovered, class, code, "memory_read after the lost reply")
+	if text := memoryResultText(t, recovered); !strings.Contains(text, "opaque-new") || strings.Contains(text, "opaque-old") {
+		t.Fatalf("read-first memory_read = %q, want the replacement without the old string", text)
+	}
+
+	resent, class, code := memoryCall(t, session, 12, "memory_edit", arguments)
 	requireMemoryRefusal(t, resent, class, code, "resent memory_edit after the old string was replaced")
+	afterRetry, class, code := memoryCall(t, session, 13, "memory_read", map[string]any{
+		"scope":     "personal",
+		"file_path": "retry-edit.md",
+	})
+	requireMemorySuccess(t, afterRetry, class, code, "memory_read after the refused retry")
+	if text := memoryResultText(t, afterRetry); !strings.Contains(text, "opaque-new") || strings.Contains(text, "opaque-old") {
+		t.Fatalf("post-retry memory_read = %q, want the replacement unchanged", text)
+	}
 	afterResent, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatalf("resent memory_edit lost the page: %v", err)

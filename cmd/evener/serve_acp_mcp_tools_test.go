@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"primeradiant.com/evener/agent/schema"
+	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/internal/testwait"
 )
 
@@ -415,14 +416,34 @@ func TestServeACPMCPNotesAgentSetResendAfterLostReply(t *testing.T) {
 		t.Fatalf("first notes_agent_set agentNote = %q, want %q", got, agentNote)
 	}
 
+	// The recovery contract: a caller that lost the reply reads the surface
+	// before deciding to re-apply, and the read shows the effect already landed.
+	recovered, class, code := callNotesTool(t, session, 11, "notes_read", map[string]any{})
+	if class != mcpReplyResult || recovered.IsError {
+		t.Fatalf("notes_read after the lost reply outcome = %q with code %d, isError = %t, want a successful result",
+			class, code, recovered.IsError)
+	}
+	if got := stringField(t, recovered.structured(t, "notes_read"), "agentNote"); got != agentNote {
+		t.Fatalf("read-first notes_read agentNote = %q, want the applied %q", got, agentNote)
+	}
+
 	// Resend the same logical call, as a client that lost the reply would.
-	resent, class, code := callNotesTool(t, session, 11, "notes_agent_set", map[string]any{"note": agentNote})
+	resent, class, code := callNotesTool(t, session, 12, "notes_agent_set", map[string]any{"note": agentNote})
 	if class != mcpReplyResult || resent.IsError {
 		t.Fatalf("resent notes_agent_set outcome = %q with code %d, isError = %t, want a successful result",
 			class, code, resent.IsError)
 	}
 	if got := stringField(t, resent.structured(t, "notes_agent_set"), "agentNote"); got != agentNote {
 		t.Fatalf("resent notes_agent_set agentNote = %q, want the stored %q", got, agentNote)
+	}
+
+	afterRetry, class, code := callNotesTool(t, session, 13, "notes_read", map[string]any{})
+	if class != mcpReplyResult || afterRetry.IsError {
+		t.Fatalf("notes_read after the retry outcome = %q with code %d, isError = %t, want a successful result",
+			class, code, afterRetry.IsError)
+	}
+	if got := stringField(t, afterRetry.structured(t, "notes_read"), "agentNote"); got != agentNote {
+		t.Fatalf("post-retry notes_read agentNote = %q, want the single stored %q", got, agentNote)
 	}
 
 	meta := loadSessionMeta(t, f.state, entry.SessionID)
@@ -471,14 +492,33 @@ func TestServeACPMCPURLsAddResendKeepsEntry(t *testing.T) {
 		t.Fatalf("session meta URL %s has no added_at", id)
 	}
 
+	// The recovery contract: a caller that lost the reply reads the surface
+	// before deciding to re-apply, and the read lists the entry already there.
+	recovered, class, code := callNotesTool(t, session, 12, "notes_read", map[string]any{})
+	if class != mcpReplyResult || recovered.IsError {
+		t.Fatalf("notes_read after the lost reply outcome = %q with code %d, isError = %t, want a successful result",
+			class, code, recovered.IsError)
+	}
+	if got := urlList(t, recovered.structured(t, "notes_read")); len(got) != 1 || got[0].ID != id {
+		t.Fatalf("read-first notes_read lists %v, want the single added entry %q", got, id)
+	}
+
 	// Resend the same call, as a client that lost the reply would.
-	resent, class, code := callNotesTool(t, session, 11, "urls_add", map[string]any{"url": addedURL})
+	resent, class, code := callNotesTool(t, session, 13, "urls_add", map[string]any{"url": addedURL})
 	if class != mcpReplyResult || resent.IsError {
 		t.Fatalf("resent urls_add outcome = %q with code %d, isError = %t, want a successful result",
 			class, code, resent.IsError)
 	}
 	if got := stringField(t, resent.structured(t, "urls_add"), "id"); got != id {
 		t.Fatalf("resent urls_add id = %q, want the original %q", got, id)
+	}
+	afterRetry, class, code := callNotesTool(t, session, 14, "notes_read", map[string]any{})
+	if class != mcpReplyResult || afterRetry.IsError {
+		t.Fatalf("notes_read after the retry outcome = %q with code %d, isError = %t, want a successful result",
+			class, code, afterRetry.IsError)
+	}
+	if got := urlList(t, afterRetry.structured(t, "notes_read")); len(got) != 1 || got[0].ID != id || got[0].URL != canonical {
+		t.Fatalf("post-retry notes_read lists %v, want only the original entry %q (%q)", got, id, canonical)
 	}
 
 	again := waitSessionURL(t, f.state, entry.SessionID, id)
@@ -541,13 +581,32 @@ func TestServeACPMCPURLsRemoveResendRefused(t *testing.T) {
 	}
 	waitSessionURLGone(t, f.state, entry.SessionID, removedID)
 
+	// The recovery contract: a caller that lost the success reply reads the
+	// surface first, and the read shows the removal already landed.
+	recovered, class, code := callNotesTool(t, session, 22, "notes_read", map[string]any{})
+	if class != mcpReplyResult || recovered.IsError {
+		t.Fatalf("notes_read after the lost reply outcome = %q with code %d, isError = %t, want a successful result",
+			class, code, recovered.IsError)
+	}
+	if got := urlList(t, recovered.structured(t, "notes_read")); len(got) != 1 || got[0].ID != keptID {
+		t.Fatalf("read-first notes_read lists %v, want only the kept entry %q", got, keptID)
+	}
+
 	// Resend the same removal, as a client that lost the success reply would.
-	resent, class, code := callNotesTool(t, session, 21, "urls_remove", map[string]any{"id": removedID})
+	resent, class, code := callNotesTool(t, session, 23, "urls_remove", map[string]any{"id": removedID})
 	if class != mcpReplyResult {
 		t.Fatalf("resent urls_remove outcome = %q with code %d, want a tool result with isError, not a JSON-RPC error", class, code)
 	}
 	if !resent.IsError {
 		t.Fatalf("resent urls_remove isError = false, want the tool-level refusal for an unknown id")
+	}
+	afterRetry, class, code := callNotesTool(t, session, 24, "notes_read", map[string]any{})
+	if class != mcpReplyResult || afterRetry.IsError {
+		t.Fatalf("notes_read after the retry outcome = %q with code %d, isError = %t, want a successful result",
+			class, code, afterRetry.IsError)
+	}
+	if got := urlList(t, afterRetry.structured(t, "notes_read")); len(got) != 1 || got[0].ID != keptID {
+		t.Fatalf("post-retry notes_read lists %v, want only the kept entry %q", got, keptID)
 	}
 
 	meta := loadSessionMeta(t, f.state, entry.SessionID)
@@ -644,6 +703,96 @@ func TestServeACPMCPConcurrentToolCallsKeepBothEffects(t *testing.T) {
 	}
 	if len(meta.SessionURLs) != len(concurrentURLs) {
 		t.Fatalf("session meta holds %d URL entries after two concurrent adds, want %d", len(meta.SessionURLs), len(concurrentURLs))
+	}
+}
+
+// TestServeACPMCPHumanMutationRetryReplays pins the retry-replay contract the
+// ACP root's headless human mutations share with the native daemon: a settled
+// clientMutationId answers its settled receipt first, so a retried human-note
+// save and URL removal do not re-apply. The retry's receipt reports the replay
+// and a subsequent surface read shows the durable state the first attempt
+// produced.
+func TestServeACPMCPHumanMutationRetryReplays(t *testing.T) {
+	f := newACPMCPFixture(t)
+	f.writeHarnesses(f.wireHarness("acp-wire-mcp-peer") + "\n[mcp.fixture]\ntools = true\n")
+	client, entry, closeOwner := f.boot("--acp-harness", "fixture")
+	defer closeOwner()
+
+	f.completeTurn(client, entry, "mcp-human-mutation")
+
+	stdio := requireEvenerStdio(t, f.recordedServers("session-new-mcp.json"))
+	session := launchMCPHelperAfterBinding(t, stdio)
+	defer session.close()
+	initializeMCPHelper(t, session)
+
+	// A human-note save settles under its client mutation ID and replays.
+	const note = "opaque human whiteboard"
+	setParams := appwire.NotesHumanSetParams{
+		Ref:                entry.WorkspaceRef,
+		ExpectedInstanceID: entry.SessionID,
+		ClientMutationID:   "human-note-ack",
+		Note:               note,
+	}
+	var first appwire.NotesHumanSetResponse
+	if err := client.Request(f.ctx, appwire.MethodNotesHumanSet, setParams, &first); err != nil {
+		t.Fatalf("first human note save: %v", err)
+	}
+	if first.Receipt.Disposition != appwire.MutationDispositionApplied {
+		t.Fatalf("first human note disposition = %q, want %q", first.Receipt.Disposition, appwire.MutationDispositionApplied)
+	}
+	var replay appwire.NotesHumanSetResponse
+	if err := client.Request(f.ctx, appwire.MethodNotesHumanSet, setParams, &replay); err != nil {
+		t.Fatalf("replayed human note save: %v", err)
+	}
+	if replay.Receipt.Disposition != appwire.MutationDispositionReplayed {
+		t.Fatalf("retried human note disposition = %q, want %q", replay.Receipt.Disposition, appwire.MutationDispositionReplayed)
+	}
+	if replay.Note != first.Note {
+		t.Fatalf("replayed human note = %q, want the settled %q", replay.Note, first.Note)
+	}
+	read, class, code := callNotesTool(t, session, 10, "notes_read", map[string]any{})
+	if class != mcpReplyResult || read.IsError {
+		t.Fatalf("notes_read after the human note outcome = %q with code %d, isError = %t, want a successful result",
+			class, code, read.IsError)
+	}
+	if got := stringField(t, read.structured(t, "notes_read"), "humanNote"); got != first.Note {
+		t.Fatalf("notes_read humanNote = %q, want the settled %q", got, first.Note)
+	}
+
+	// A URL removal settles under its client mutation ID and replays.
+	hold := f.startHeldTurn(client, entry)
+	defer f.cancelHeldTurn(client, entry, hold.Turn)
+	added, class, code := callNotesTool(t, session, 11, "urls_add", map[string]any{
+		"url": "https://example.com/human-retry-remove",
+	})
+	if class != mcpReplyResult || added.IsError {
+		t.Fatalf("seed urls_add outcome = %q with code %d, isError = %t, want a successful result",
+			class, code, added.IsError)
+	}
+	id := stringField(t, added.structured(t, "urls_add"), "id")
+	if id == "" {
+		t.Fatalf("seed urls_add returned an empty entry id")
+	}
+
+	removeParams := appwire.UrlsRemoveParams{
+		Ref:                entry.WorkspaceRef,
+		ExpectedInstanceID: entry.SessionID,
+		ClientMutationID:   "human-url-ack",
+		ID:                 id,
+	}
+	if err := client.Request(f.ctx, appwire.MethodUrlsRemove, removeParams, &appwire.UrlsRemoveResponse{}); err != nil {
+		t.Fatalf("first human url removal: %v", err)
+	}
+	if err := client.Request(f.ctx, appwire.MethodUrlsRemove, removeParams, &appwire.UrlsRemoveResponse{}); err != nil {
+		t.Fatalf("replayed human url removal: %v", err)
+	}
+	gone, class, code := callNotesTool(t, session, 12, "notes_read", map[string]any{})
+	if class != mcpReplyResult || gone.IsError {
+		t.Fatalf("notes_read after the human url removal outcome = %q with code %d, isError = %t, want a successful result",
+			class, code, gone.IsError)
+	}
+	if urls := urlList(t, gone.structured(t, "notes_read")); len(urls) != 0 {
+		t.Fatalf("notes_read after the replayed removal lists %v, want the URL gone", urls)
 	}
 }
 

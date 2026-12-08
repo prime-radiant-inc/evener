@@ -85,6 +85,28 @@ func decodeTaskState(t *testing.T, result mcpNotesToolResult) []observedTask {
 	return tasks
 }
 
+// retriedTasks returns the observed tasks carrying the retry tests' shared
+// description, in list order.
+func retriedTasks(tasks []observedTask) []observedTask {
+	var matched []observedTask
+	for _, task := range tasks {
+		if task.Description == "retried add" {
+			matched = append(matched, task)
+		}
+	}
+	return matched
+}
+
+// taskNotesByID returns one observed task's notes, or nil when the id is absent.
+func taskNotesByID(tasks []observedTask, id int) []string {
+	for _, task := range tasks {
+		if task.ID == id {
+			return task.Notes
+		}
+	}
+	return nil
+}
+
 // assertTaskEntriesMatchStore compares the observed entries to a store view on
 // the fields the contract names: ids, types, descriptions, statuses, dependency
 // links, notes, and ordering.
@@ -391,14 +413,42 @@ func TestServeACPMCPTaskRetriedAddDuplicates(t *testing.T) {
 			"prompt":      "verify the retry",
 		}},
 	}
-	for i := range 2 {
-		result, class, code := taskCall(t, session, 10+i, arguments)
-		if class != mcpReplyResult {
-			t.Fatalf("retried add %d outcome = %q with code %d, want a task result", i+1, class, code)
-		}
-		if result.IsError {
-			t.Fatalf("retried add %d isError = true, want a successful mutation", i+1)
-		}
+	first, class, code := taskCall(t, session, 10, arguments)
+	if class != mcpReplyResult {
+		t.Fatalf("first add outcome = %q with code %d, want a task result", class, code)
+	}
+	if first.IsError {
+		t.Fatalf("first add isError = true, want a successful mutation")
+	}
+
+	// The recovery contract: a caller that lost the reply reads the surface
+	// before deciding to re-apply, and sees the task it appended.
+	recovered, class, code := taskCall(t, session, 11, map[string]any{})
+	if class != mcpReplyResult || recovered.IsError {
+		t.Fatalf("task_list after the lost reply outcome = %q with code %d, isError = %t, want a successful read",
+			class, code, recovered.IsError)
+	}
+	if got := retriedTasks(decodeTaskState(t, recovered)); len(got) != 1 {
+		t.Fatalf("read-first task_list lists %d retried add task(s), want the one already appended", len(got))
+	}
+
+	// Re-applying without reading duplicates the task, the documented behavior.
+	second, class, code := taskCall(t, session, 12, arguments)
+	if class != mcpReplyResult || second.IsError {
+		t.Fatalf("retried add outcome = %q with code %d, isError = %t, want a successful mutation",
+			class, code, second.IsError)
+	}
+	afterRetry, class, code := taskCall(t, session, 13, map[string]any{})
+	if class != mcpReplyResult || afterRetry.IsError {
+		t.Fatalf("task_list after the retry outcome = %q with code %d, isError = %t, want a successful read",
+			class, code, afterRetry.IsError)
+	}
+	readBack := retriedTasks(decodeTaskState(t, afterRetry))
+	if len(readBack) != 2 {
+		t.Fatalf("post-retry task_list lists %d retried add task(s), want the documented duplicate", len(readBack))
+	}
+	if readBack[0].ID == readBack[1].ID {
+		t.Fatalf("retried add tasks share id %d, want a new store-assigned id each time", readBack[0].ID)
 	}
 
 	oracle := loadTaskStore(t, f.state, entry.SessionID)
@@ -432,14 +482,36 @@ func TestServeACPMCPTaskRetriedUpdateDuplicatesNote(t *testing.T) {
 	arguments := map[string]any{
 		"update": []any{map[string]any{"id": 1, "notes": "retried note"}},
 	}
-	for i := range 2 {
-		result, class, code := taskCall(t, session, 10+i, arguments)
-		if class != mcpReplyResult {
-			t.Fatalf("retried update %d outcome = %q with code %d, want a task result", i+1, class, code)
-		}
-		if result.IsError {
-			t.Fatalf("retried update %d isError = true, want a successful mutation", i+1)
-		}
+	first, class, code := taskCall(t, session, 10, arguments)
+	if class != mcpReplyResult || first.IsError {
+		t.Fatalf("first update outcome = %q with code %d, isError = %t, want a successful mutation",
+			class, code, first.IsError)
+	}
+
+	// The recovery contract: a caller that lost the reply reads the surface and
+	// sees the note it appended before choosing to re-apply.
+	recovered, class, code := taskCall(t, session, 11, map[string]any{})
+	if class != mcpReplyResult || recovered.IsError {
+		t.Fatalf("task_list after the lost reply outcome = %q with code %d, isError = %t, want a successful read",
+			class, code, recovered.IsError)
+	}
+	if got := taskNotesByID(decodeTaskState(t, recovered), 1); !slices.Equal(got, []string{"retried note"}) {
+		t.Fatalf("read-first task_list notes for task 1 = %v, want the appended note", got)
+	}
+
+	// Re-applying without reading appends the note line again.
+	second, class, code := taskCall(t, session, 12, arguments)
+	if class != mcpReplyResult || second.IsError {
+		t.Fatalf("retried update outcome = %q with code %d, isError = %t, want a successful mutation",
+			class, code, second.IsError)
+	}
+	afterRetry, class, code := taskCall(t, session, 13, map[string]any{})
+	if class != mcpReplyResult || afterRetry.IsError {
+		t.Fatalf("task_list after the retry outcome = %q with code %d, isError = %t, want a successful read",
+			class, code, afterRetry.IsError)
+	}
+	if got := taskNotesByID(decodeTaskState(t, afterRetry), 1); !slices.Equal(got, []string{"retried note", "retried note"}) {
+		t.Fatalf("post-retry task_list notes for task 1 = %v, want the retried note appended twice", got)
 	}
 
 	oracle := loadTaskStore(t, f.state, entry.SessionID)

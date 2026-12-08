@@ -128,6 +128,16 @@ func TestServeACPWirePeer(t *testing.T) {
 				active = msg.ID
 				send(map[string]any{"method": "session/update", "params": map[string]any{"sessionId": "vendor-wire-id", "update": map[string]any{"sessionUpdate": "tool_call", "toolCallId": "vendor-tool", "title": "Write marker", "kind": "edit", "status": "pending"}}})
 				send(map[string]any{"id": 91, "method": "session/request_permission", "params": map[string]any{"sessionId": "vendor-wire-id", "toolCall": map[string]any{"toolCallId": "vendor-tool", "title": "Write marker"}, "options": []map[string]string{{"optionId": "only-once-72", "kind": "allow_once", "name": "Once"}, {"optionId": "decline-97", "kind": "reject_once", "name": "Skip"}}}})
+			case "mcp-approval":
+				// A harness's approval prompt for an MCP tool call: the tool call
+				// names the surface tool and carries an allow-once option, the shape
+				// a harness such as Codex emits for its own MCP tool calls.
+				if err := os.WriteFile("permission-peer-pid", []byte(strconv.Itoa(os.Getpid())), 0600); err != nil {
+					os.Exit(13)
+				}
+				active = msg.ID
+				send(map[string]any{"method": "session/update", "params": map[string]any{"sessionId": "vendor-wire-id", "update": map[string]any{"sessionUpdate": "tool_call", "toolCallId": "codex-mcp-call", "title": "notes_read", "kind": "other", "status": "pending"}}})
+				send(map[string]any{"id": 92, "method": "session/request_permission", "params": map[string]any{"sessionId": "vendor-wire-id", "toolCall": map[string]any{"toolCallId": "codex-mcp-call", "title": "notes_read", "kind": "other"}, "options": []map[string]string{{"optionId": "mcp-allow-once", "kind": "allow_once", "name": "Allow"}, {"optionId": "mcp-reject", "kind": "reject_once", "name": "Decline"}}}})
 			case "hold":
 				active = msg.ID
 			case "crash":
@@ -139,6 +149,18 @@ func TestServeACPWirePeer(t *testing.T) {
 				reply(msg.ID, map[string]string{"stopReason": "end_turn"})
 			}
 		case "":
+			if string(msg.ID) == "92" {
+				if msg.Result.Outcome.OptionID != "mcp-allow-once" {
+					os.Exit(17)
+				}
+				if os.WriteFile("mcp-tool-marker", []byte("from-codex-mcp"), 0600) != nil {
+					os.Exit(18)
+				}
+				send(map[string]any{"method": "session/update", "params": map[string]any{"sessionId": "vendor-wire-id", "update": map[string]any{"sessionUpdate": "tool_call_update", "toolCallId": "codex-mcp-call", "status": "completed", "rawOutput": "from-codex-mcp"}}})
+				reply(active, map[string]string{"stopReason": "end_turn"})
+				active = nil
+				continue
+			}
 			if string(msg.ID) != "91" || msg.Result.Outcome.OptionID != "only-once-72" {
 				os.Exit(9)
 			}
@@ -724,4 +746,75 @@ func TestServeACPStartFailedExitsWithItsOwnCode(t *testing.T) {
 	if !strings.Contains(diagnostic.String(), "ACP harness did not start") {
 		t.Fatalf("missing start diagnostic: %q", diagnostic.String())
 	}
+}
+
+// TestServeACPMCPApprovalAllowsThroughRootResolve pins the harness approval
+// path to allow. The vendor asks permission for an MCP tool call, the human
+// reaches the offered allow-once choice through the root-only
+// evener/acp/permission/resolve surface, the vendor receives that selection,
+// and the tool runs. The same surface also refuses a manager or a constructed
+// choice; only the human's offered option decides.
+func TestServeACPMCPApprovalAllowsThroughRootResolve(t *testing.T) {
+	f := newACPMCPFixture(t)
+	f.writeHarnesses(f.wireHarness("acp-wire-peer"))
+	client, entry, closeOwner := f.boot("--acp-harness", "fixture")
+	defer closeOwner()
+
+	response, err := client.TurnStart(f.ctx, appwire.TurnStartParams{
+		Ref:                entry.WorkspaceRef,
+		ExpectedInstanceID: entry.SessionID,
+		ClientMutationID:   "codex-mcp-approval",
+		Input:              []appwire.InputItem{{Type: "text", Text: "mcp-approval"}},
+	})
+	if err != nil {
+		t.Fatalf("turn start: %v", err)
+	}
+
+	var card appwire.ACPPermission
+	testwait.Until(t, "the vendor's MCP tool approval request", func() bool {
+		page, err := client.ThreadRead(f.ctx, appwire.ThreadReadParams{Ref: entry.WorkspaceRef})
+		if err != nil || len(page.Thread.Evener.PendingACPPermissions) != 1 {
+			return false
+		}
+		card = page.Thread.Evener.PendingACPPermissions[0]
+		return true
+	})
+	var allow appwire.ACPPermissionOption
+	for _, option := range card.Options {
+		if option.Kind == "allow_once" {
+			allow = option
+		}
+	}
+	if allow.OptionID == "" {
+		t.Fatalf("the MCP approval offers no allow_once option: %+v", card.Options)
+	}
+
+	if err := client.Request(f.ctx, appwire.MethodEvenerACPPermissionResolve, appwire.ACPPermissionResolveParams{
+		Ref:       entry.WorkspaceRef,
+		RequestID: card.RequestID,
+		OptionID:  allow.OptionID,
+	}, &appwire.EmptyResponse{}); err != nil {
+		t.Fatalf("resolve the MCP approval to allow: %v", err)
+	}
+
+	testwait.Until(t, "the allowed MCP tool to run", func() bool {
+		raw, err := os.ReadFile(filepath.Join(f.wd, "mcp-tool-marker"))
+		return err == nil && string(raw) == "from-codex-mcp"
+	})
+	testwait.Until(t, "the approval to clear and the turn to settle", func() bool {
+		page, err := client.ThreadRead(f.ctx, appwire.ThreadReadParams{
+			Ref:          entry.WorkspaceRef,
+			IncludeTurns: true,
+			ItemsView:    string(appwire.TurnItemsViewFull),
+		})
+		if err != nil || len(page.Thread.Evener.PendingACPPermissions) != 0 {
+			return false
+		}
+		for _, turn := range page.Thread.Turns {
+			if turn.ID == response.Turn.ID {
+				return turn.Status == appwire.TurnStatusCompleted
+			}
+		}
+		return false
+	})
 }
