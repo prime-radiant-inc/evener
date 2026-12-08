@@ -201,3 +201,82 @@ func TestHeadlessClientMutationURLRemoveIsReflectedWithoutSteering(t *testing.T)
 		t.Fatalf("unknown URL id left a journal record: %+v", snapshot.Journal["urls-missing"])
 	}
 }
+
+// A urls/remove retry after a successful removal, serving the caller's current
+// (post-removal) metadata list, replays the journaled success the way the
+// native daemon's TestRemoveSessionURLRetryReplaysSuccess does: the entry is
+// gone, but the outer client mutation ID still owns a completed removal.
+func TestHeadlessClientMutationURLRemoveRetryReplaysSuccess(t *testing.T) {
+	t.Parallel()
+	var persisted schema.SessionMeta
+	store, stateDir := newHeadlessStoreForTest(t, HeadlessClientMutationConfig{
+		NoSteering: true,
+		UpdateMeta: func(mutate func(*schema.SessionMeta)) error {
+			mutate(&persisted)
+			return nil
+		},
+	})
+	urls := []schema.SessionURL{
+		{ID: "u1", URL: "https://example.test/a"},
+		{ID: "u2", URL: "https://example.test/b"},
+	}
+
+	removed, err := store.RemoveSessionURL("urls-retry", "u1", urls)
+	if err != nil || !removed {
+		t.Fatalf("first remove = %t, %v, want removed", removed, err)
+	}
+	current := append([]schema.SessionURL(nil), persisted.SessionURLs...)
+	if len(current) != 1 || current[0].ID != "u2" {
+		t.Fatalf("post-removal urls = %+v, want only u2", current)
+	}
+
+	replayed, err := store.RemoveSessionURL("urls-retry", "u1", current)
+	if err != nil || !replayed {
+		t.Fatalf("retry remove = %t, %v, want replayed success", replayed, err)
+	}
+	if len(persisted.SessionURLs) != 1 || persisted.SessionURLs[0].ID != "u2" {
+		t.Fatalf("urls after retry = %+v, want only u2", persisted.SessionURLs)
+	}
+	snapshot := loadHeadlessSnapshot(t, stateDir)
+	record := snapshot.Journal["urls-retry"]
+	if record.OperationState != clientMutationOperationApplied || record.ProjectionState != appwire.MutationProjectionReflected {
+		t.Fatalf("retry journal record = %+v, want an applied reflected removal", record)
+	}
+}
+
+// Reusing an outer client mutation ID for a different URL entry id conflicts
+// on the journaled payload without touching the stored list, matching the
+// native daemon's TestRemoveSessionURLReusedIDWithDifferentInputConflicts.
+func TestHeadlessClientMutationURLRemoveReusedIDWithDifferentIDConflicts(t *testing.T) {
+	t.Parallel()
+	var persisted schema.SessionMeta
+	store, _ := newHeadlessStoreForTest(t, HeadlessClientMutationConfig{
+		NoSteering: true,
+		UpdateMeta: func(mutate func(*schema.SessionMeta)) error {
+			mutate(&persisted)
+			return nil
+		},
+	})
+	urls := []schema.SessionURL{
+		{ID: "u1", URL: "https://example.test/a"},
+		{ID: "u2", URL: "https://example.test/b"},
+	}
+
+	removed, err := store.RemoveSessionURL("urls-reuse", "u1", urls)
+	if err != nil || !removed {
+		t.Fatalf("first remove = %t, %v, want removed", removed, err)
+	}
+	current := append([]schema.SessionURL(nil), persisted.SessionURLs...)
+
+	conflicted, err := store.RemoveSessionURL("urls-reuse", "u2", current)
+	if conflicted || err == nil {
+		t.Fatalf("reused ID with a different entry = %t, %v, want a conflict", conflicted, err)
+	}
+	var wire appwire.WireError
+	if !errors.As(err, &wire) || wire.Code != appwire.CodeInvalidRequest {
+		t.Fatalf("reused ID error = %v, want an invalid-request wire error", err)
+	}
+	if len(persisted.SessionURLs) != 1 || persisted.SessionURLs[0].ID != "u2" {
+		t.Fatalf("urls after conflict = %+v, want only u2", persisted.SessionURLs)
+	}
+}
