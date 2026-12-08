@@ -489,10 +489,9 @@ func TestServeACPMCPToolsNotImplementedAfterBinding(t *testing.T) {
 		t.Fatalf("helper initialize notification: %v", err)
 	}
 	// A completed turn leaves the parent idle, so mutating tools have no live
-	// prompt to belong to. The implemented read answers a result; the remaining
+	// prompt to belong to. The implemented reads answer a result; the remaining
 	// reads are not implemented; every mutator is gated on a live prompt.
 	wantCode := map[string]int{
-		"task_list":       wantNotImplementedRefusalCode,
 		"memory_read":     wantNotImplementedRefusalCode,
 		"memory_search":   wantNotImplementedRefusalCode,
 		"notes_agent_set": wantLivePromptRefusalCode,
@@ -508,7 +507,7 @@ func TestServeACPMCPToolsNotImplementedAfterBinding(t *testing.T) {
 			"name":      tool,
 			"arguments": map[string]any{},
 		}, mcpHelperCallWait)
-		if tool == "notes_read" {
+		if tool == "notes_read" || tool == "task_list" {
 			if class != mcpReplyResult {
 				t.Errorf("tools/call %s outcome = %q with code %d, want a result now that it is implemented", tool, class, code)
 				continue

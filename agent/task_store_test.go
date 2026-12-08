@@ -1476,7 +1476,7 @@ func TestTaskListTool_UpdateAutoAdvanceFiresSteeringNotOutput(t *testing.T) {
 	if !strings.Contains(updateRes.Output, "Progress") {
 		t.Fatalf("tool response should include Progress: %s", updateRes.Output)
 	}
-	var updateState []taskToolState
+	var updateState []TaskToolState
 	if err := json.Unmarshal(updateRes.ToolState, &updateState); err != nil {
 		t.Fatalf("decode update ToolState: %v; raw=%s", err, updateRes.ToolState)
 	}
@@ -1544,7 +1544,7 @@ func TestTaskListTool_UpdateNonCurrentLeavesExistingCurrentMarkerFalse(t *testin
 	if res.IsError {
 		t.Fatalf("complete non-current: %s", res.Output)
 	}
-	var state []taskToolState
+	var state []TaskToolState
 	if err := json.Unmarshal(res.ToolState, &state); err != nil {
 		t.Fatalf("decode ToolState: %v; raw=%s", err, res.ToolState)
 	}
@@ -1597,7 +1597,7 @@ func TestTaskListTool_ManualInProgressFiresSteering(t *testing.T) {
 	}
 	assertStartedMarker := func(toolState []byte, want bool) {
 		t.Helper()
-		var state []taskToolState
+		var state []TaskToolState
 		if err := json.Unmarshal(toolState, &state); err != nil {
 			t.Fatalf("decode ToolState: %v; raw=%s", err, toolState)
 		}

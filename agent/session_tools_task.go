@@ -107,7 +107,7 @@ func formatAddedTaskIDs(added []taskpkg.Task) string {
 	return " (" + strings.Join(parts, ", ") + ")"
 }
 
-// taskToolState is the task-list mutation snapshot carried to human clients.
+// TaskToolState is the task-list mutation snapshot carried to human clients.
 // Started is present for every in_progress task in a mutation snapshot. It is
 // true only when this call transitioned that task into progress (explicitly or
 // by auto-advance), letting the frontend distinguish that from an existing
@@ -117,14 +117,16 @@ func formatAddedTaskIDs(added []taskpkg.Task) string {
 // when this call transitioned that task into its terminal status (the
 // pre-call status differed), so the frontend can render a re-asserted settle
 // as an annotation rather than as fresh news.
-type taskToolState struct {
+type TaskToolState struct {
 	taskpkg.Task
 	Started *bool `json:"started,omitempty"`
 	Settled *bool `json:"settled,omitempty"`
 }
 
-func taskToolStateSnapshot(tasks []taskpkg.Task, started map[int]bool, settled map[int]bool) []taskToolState {
-	snapshot := make([]taskToolState, len(tasks))
+// TaskToolStateSnapshot renders the native task_list State: each task plus the
+// started/settled markers for the statuses those markers describe.
+func TaskToolStateSnapshot(tasks []taskpkg.Task, started map[int]bool, settled map[int]bool) []TaskToolState {
+	snapshot := make([]TaskToolState, len(tasks))
 	for i, task := range tasks {
 		snapshot[i].Task = task
 		switch task.Status {
@@ -149,8 +151,113 @@ func mutateAndPublishTaskStore(store *taskpkg.TaskStore, mutation func(epoch, re
 	return result, err
 }
 
-// decodeTaskArgs converts a presence-based task_list call into typed inputs:
-// whichever array is present is the operation, both can appear in one call.
+// TaskToolMutation is the headless outcome of applying one task_list mutation.
+// After is the final store snapshot, including a completed task's
+// auto-advanced successor; Added holds the tasks this call appended; and
+// Started/Settled are the transition markers TaskToolStateSnapshot renders.
+// CompletedAny, ManualStartedID and AutoAdvancedID let the native session
+// reproduce its steering. A surface that returns the snapshot inline ignores
+// them and observes the same current and next task through the snapshot.
+type TaskToolMutation struct {
+	After           []taskpkg.Task
+	Added           []taskpkg.Task
+	Started         map[int]bool
+	Settled         map[int]bool
+	CompletedAny    bool
+	ManualStartedID int
+	AutoAdvancedID  int
+	AutoAdvanceErr  error
+}
+
+// ApplyTaskToolMutation applies one decoded task_list mutation headlessly:
+// add-only appends, add+update and update-only apply as one batch, and a
+// settled task auto-advances the first eligible open task when the caller
+// started none and nothing is current. It performs no steering, event
+// publication, or output formatting; its callers own those.
+func ApplyTaskToolMutation(store *taskpkg.TaskStore, adds []taskpkg.TaskInput, updates []taskpkg.TaskUpdate, beforeAutoAdvance func()) (TaskToolMutation, error) {
+	if len(updates) == 0 {
+		added, err := store.Append(adds)
+		if err != nil {
+			return TaskToolMutation{}, err
+		}
+		return TaskToolMutation{After: store.View(), Added: added}, nil
+	}
+
+	var snapshot taskpkg.TaskUpdateSnapshot
+	var err error
+	if len(adds) == 0 {
+		snapshot, err = store.Update(updates)
+	} else {
+		snapshot, err = store.ApplyBatch(adds, updates)
+	}
+	if err != nil {
+		return TaskToolMutation{}, err
+	}
+	result := TaskToolMutation{
+		After:   snapshot.After,
+		Settled: snapshot.Settled,
+		Started: make(map[int]bool),
+	}
+
+	// Classify each ID from the final status the store applied, so duplicate
+	// entries cannot steer a task that ended completed or suppress
+	// auto-advance after the final state is known.
+	previous := make(map[int]taskpkg.TaskStatus, len(snapshot.Before))
+	for _, task := range snapshot.Before {
+		previous[task.ID] = task.Status
+	}
+	afterByID := make(map[int]taskpkg.Task, len(snapshot.After))
+	for _, task := range snapshot.After {
+		afterByID[task.ID] = task
+	}
+	seenIDs := make(map[int]struct{}, len(updates))
+	for _, u := range updates {
+		if _, seen := seenIDs[u.ID]; seen {
+			continue
+		}
+		seenIDs[u.ID] = struct{}{}
+		if snapshot.Settled[u.ID] {
+			result.CompletedAny = true
+		}
+		if afterByID[u.ID].Status == taskpkg.TaskInProgress && previous[u.ID] != taskpkg.TaskInProgress {
+			result.Started[u.ID] = true
+			result.ManualStartedID = u.ID
+		}
+	}
+	if len(adds) > 0 && len(snapshot.After) >= len(snapshot.Before) {
+		result.Added = snapshot.After[len(snapshot.Before):]
+	}
+
+	// Auto-advance unless the agent already picked what to do next, or
+	// another task is still the current one. Starting a second in_progress
+	// task would be refused by the store, so leave the active task alone.
+	summary := taskpkg.Summarize(result.After)
+	if result.CompletedAny && result.ManualStartedID == 0 && summary.Current == nil {
+		eligible := store.NextEligible()
+		if len(eligible) > 0 {
+			next := eligible[0]
+			if beforeAutoAdvance != nil {
+				beforeAutoAdvance()
+			}
+			auto, err := store.Update([]taskpkg.TaskUpdate{{ID: next.ID, Status: taskpkg.TaskInProgress}})
+			if err != nil {
+				result.AutoAdvanceErr = err
+			} else {
+				result.After = auto.After
+				result.Started[next.ID] = true
+				result.AutoAdvancedID = next.ID
+			}
+		}
+	}
+	return result, nil
+}
+
+// DecodeTaskListArgs converts a presence-based task_list call into typed
+// inputs: whichever array is present is the operation, both can appear in one
+// call. It is the shared decode for the native handler and the ACP surface.
+// When withReasoningEffort is false the per-task reasoning_effort override is
+// not read, because a surface session gets effort from Evener's provider
+// profiles instead.
 // Decoding is strict — a wrong-typed field is an error naming the entry, and
 // an update entry that sets none of status/notes/depends_on/reasoning_effort
 // is rejected rather than silently no-opping. No fmt.Sprint coercion: the
@@ -171,7 +278,7 @@ func mutateAndPublishTaskStore(store *taskpkg.TaskStore, mutation func(epoch, re
 // Placeholder update fields follow the one rule in normalizeTaskListArgs.
 // Dispatch already ran it as the tool's NormalizeArgs; it is idempotent, so
 // decoding runs it again and a direct caller gets the same reading.
-func decodeTaskArgs(args map[string]any) (adds []taskpkg.TaskInput, updates []taskpkg.TaskUpdate, err error) {
+func DecodeTaskListArgs(args map[string]any, withReasoningEffort bool) (adds []taskpkg.TaskInput, updates []taskpkg.TaskUpdate, err error) {
 	for _, retired := range []string{"action", "tasks", "updates"} {
 		if _, supplied := args[retired]; supplied {
 			return nil, nil, fmt.Errorf("task_list no longer takes %s; use add and/or update, or a bare call to view", retired)
@@ -226,10 +333,12 @@ func decodeTaskArgs(args map[string]any) (adds []taskpkg.TaskInput, updates []ta
 			}
 			input.DependsOn = depIDs
 		}
-		if re, ok := m["reasoning_effort"].(string); ok {
-			input.ReasoningEffort, err = validateTaskEffort(re)
-			if err != nil {
-				return nil, nil, err
+		if withReasoningEffort {
+			if re, ok := m["reasoning_effort"].(string); ok {
+				input.ReasoningEffort, err = validateTaskEffort(re)
+				if err != nil {
+					return nil, nil, err
+				}
 			}
 		}
 		adds = append(adds, input)
@@ -273,10 +382,12 @@ func decodeTaskArgs(args map[string]any) (adds []taskpkg.TaskInput, updates []ta
 				u.DependsOn = &depIDs
 			}
 		}
-		if re, ok := m["reasoning_effort"].(string); ok {
-			u.ReasoningEffort, err = validateTaskEffort(re)
-			if err != nil {
-				return nil, nil, err
+		if withReasoningEffort {
+			if re, ok := m["reasoning_effort"].(string); ok {
+				u.ReasoningEffort, err = validateTaskEffort(re)
+				if err != nil {
+					return nil, nil, err
+				}
 			}
 		}
 		if u.Status == "" && u.Notes == "" && u.DependsOn == nil && u.ReasoningEffort == "" {
@@ -285,6 +396,12 @@ func decodeTaskArgs(args map[string]any) (adds []taskpkg.TaskInput, updates []ta
 		updates = append(updates, u)
 	}
 	return adds, updates, nil
+}
+
+// decodeTaskArgs is the native handler's decode: the same arguments, with the
+// per-task reasoning_effort override.
+func decodeTaskArgs(args map[string]any) ([]taskpkg.TaskInput, []taskpkg.TaskUpdate, error) {
+	return DecodeTaskListArgs(args, true)
 }
 
 // taskListUpdateFields is every field an update entry may carry; each one but
@@ -603,86 +720,29 @@ func registerTaskTools(reg *tool.Registry, deps *toolDeps) {
 			}
 
 			return mutateAndPublishTaskStore(store, func(epoch, revision uint64) (any, error) {
+				mutation, err := ApplyTaskToolMutation(store, adds, updates, deps.taskGuard.beforeAutoAdvance)
+				if err != nil {
+					return nil, err
+				}
 				if len(updates) == 0 {
-					added, err := store.Append(adds)
-					if err != nil {
-						return nil, err
-					}
 					// Adds only: terse acknowledgement with assigned task IDs.
 					// Newly added tasks stay open until started. The current
 					// task is announced via a separate SYSTEM-REMINDER steering
 					// message when the agent actually transitions one to
 					// in_progress, either manually or via auto-advance.
-					tasks := store.View()
-					summary := taskpkg.Summarize(tasks)
-					taskUpdate := taskUpdatedData(summary, "", epoch, revision)
-					deps.emit(taskUpdate)
+					summary := taskpkg.Summarize(mutation.After)
+					deps.emit(taskUpdatedData(summary, "", epoch, revision))
 					return tool.StateResult{
-						Output: fmt.Sprintf("Added %d task(s)%s. Progress: %s.", len(added), formatAddedTaskIDs(added), summary.ProgressText()),
-						State:  tasks,
+						Output: fmt.Sprintf("Added %d task(s)%s. Progress: %s.", len(mutation.Added), formatAddedTaskIDs(mutation.Added), summary.ProgressText()),
+						State:  mutation.After,
 					}, nil
 				}
-				var mutation taskpkg.TaskUpdateSnapshot
-				if len(adds) == 0 {
-					// Keep update-only validation order and snapshot behavior exactly
-					// as before; ApplyBatch is needed only where additions and
-					// updates must commit together.
-					mutation, err = store.Update(updates)
-				} else {
-					mutation, err = store.ApplyBatch(adds, updates)
-				}
-				if err != nil {
-					return nil, err
-				}
 
-				// Classify each ID from the final status the store applied, so
-				// duplicate entries cannot steer a task that ended completed or
-				// suppress auto-advance after the final state is known. Note:
-				// mutation.Before is the pre-combined-batch state. ApplyBatch
-				// enforces that every update target pre-existed the call, so its
-				// status is the caller's true pre-call status.
-				previous := make(map[int]taskpkg.TaskStatus, len(mutation.Before))
-				for _, task := range mutation.Before {
-					previous[task.ID] = task.Status
-				}
-				// afterByID serves the classification below and the steering
-				// lookup: one pass over the snapshot instead of a scan per
-				// purpose. Final statuses come from the snapshot, not the raw
-				// entries: an empty-status entry (no change) must classify
-				// by the task's resulting status.
+				// afterByID serves the steering lookup: one pass over the
+				// snapshot instead of a scan per purpose.
 				afterByID := make(map[int]taskpkg.Task, len(mutation.After))
 				for _, t := range mutation.After {
 					afterByID[t.ID] = t
-				}
-				started := make(map[int]bool)
-				// The store reports which task IDs this batch actually
-				// transitioned into a terminal status - the same per-update
-				// rule that mints CompletedAt - so the snapshot's marker and
-				// the stamp cannot disagree (a round-trip batch restamps AND
-				// reports; a reassertion does neither).
-				settled := mutation.Settled
-				var completedAny bool
-				var manuallyStartedID int
-				seenIDs := make(map[int]struct{}, len(updates))
-				for _, u := range updates {
-					if _, seen := seenIDs[u.ID]; seen {
-						continue
-					}
-					seenIDs[u.ID] = struct{}{}
-					status := afterByID[u.ID].Status
-					// Only a real settle counts as completion for the
-					// auto-advance and steering below: an annotation that
-					// re-asserts an already-terminal status must not start
-					// the next task as if work had finished.
-					if settled[u.ID] {
-						completedAny = true
-					}
-					if status == taskpkg.TaskInProgress {
-						if previous[u.ID] != taskpkg.TaskInProgress {
-							started[u.ID] = true
-							manuallyStartedID = u.ID
-						}
-					}
 				}
 
 				var postCommitErr error
@@ -690,90 +750,70 @@ func registerTaskTools(reg *tool.Registry, deps *toolDeps) {
 				// If the agent explicitly started a task, fire its current-task
 				// steering so the SYSTEM-REMINDER for the new task shows up on
 				// the next turn.
-				if manuallyStartedID != 0 {
+				if mutation.ManualStartedID != 0 {
 					// Inside the task_list handler: the tool is registered by
 					// construction, so the steering may name it.
-					if err := deps.steer(formatCurrentTaskSteering(afterByID[manuallyStartedID], true), events.SteeringKindCurrentTask); err != nil {
+					if err := deps.steer(formatCurrentTaskSteering(afterByID[mutation.ManualStartedID], true), events.SteeringKindCurrentTask); err != nil {
 						postCommitErr = fmt.Errorf("post-commit current-task steering failed: %w", err)
 						postCommitAdvice = "The task update was committed, but the current-task reminder was not delivered; inspect the committed task state before choosing the next update."
 					}
 				}
-
-				var addedTasks []taskpkg.Task
-				if len(adds) > 0 && len(mutation.After) >= len(mutation.Before) {
-					addedTasks = mutation.After[len(mutation.Before):]
+				// Auto-advance ran in the shared mutation. A success is
+				// announced with the same current-task steering as a manual
+				// start; a failure is post-commit advice, never a tool error.
+				if mutation.AutoAdvanceErr != nil {
+					postCommitErr = fmt.Errorf("post-commit auto-advance failed: %w", mutation.AutoAdvanceErr)
+					postCommitAdvice = "The terminal update was committed, but the next-task update failed; inspect the committed task state and resolve the reported cause before choosing the next task update."
+				} else if mutation.AutoAdvancedID != 0 {
+					if err := deps.steer(formatCurrentTaskSteering(afterByID[mutation.AutoAdvancedID], true), events.SteeringKindCurrentTask); err != nil {
+						postCommitErr = fmt.Errorf("post-commit auto-advance steering failed: %w", err)
+						postCommitAdvice = "The terminal update and auto-advance were committed, but the current-task reminder was not delivered; inspect the committed task state before choosing the next update."
+					}
 				}
 
-				if !completedAny && manuallyStartedID == 0 {
-					summary := taskpkg.Summarize(mutation.After)
+				summary := taskpkg.Summarize(mutation.After)
+				if !mutation.CompletedAny && mutation.ManualStartedID == 0 {
 					deps.emit(taskUpdatedData(summary, "", epoch, revision))
 					return tool.StateResult{
 						// Every successful mutation output carries Progress:
 						// the card's footer (aggregate, meter, and the
 						// Open-list affordance) renders from it, so a mixed
 						// add + non-terminal update must not lose the footer.
-						Output: fmt.Sprintf("%s Progress: %s.", formatMutationAck(addedTasks, updates), summary.ProgressText()),
-						State:  taskToolStateSnapshot(mutation.After, started, settled),
+						Output: fmt.Sprintf("%s Progress: %s.", formatMutationAck(mutation.Added, updates), summary.ProgressText()),
+						State:  TaskToolStateSnapshot(mutation.After, mutation.Started, mutation.Settled),
 					}, nil
 				}
 
 				var msg strings.Builder
-				msg.WriteString(formatMutationAck(addedTasks, updates))
+				msg.WriteString(formatMutationAck(mutation.Added, updates))
 				msg.WriteString(" ")
-				finalTasks := mutation.After
-				summary := taskpkg.Summarize(finalTasks)
-
-				if completedAny {
-					// Auto-advance unless the agent already picked what to do
-					// next, or another task is still the current one. Starting
-					// a second in_progress task would be refused by the store,
-					// and the completed update already succeeded, so leave the
-					// active task alone instead of attempting it.
-					if manuallyStartedID == 0 && summary.Current == nil {
-						eligible := store.NextEligible()
-						if len(eligible) > 0 {
-							next := eligible[0]
-							if hook := deps.taskGuard.beforeAutoAdvance; hook != nil {
-								hook()
-							}
-							auto, err := store.Update([]taskpkg.TaskUpdate{{ID: next.ID, Status: taskpkg.TaskInProgress}})
-							if err != nil {
-								postCommitErr = fmt.Errorf("post-commit auto-advance failed: %w", err)
-								postCommitAdvice = "The terminal update was committed, but the next-task update failed; inspect the committed task state and resolve the reported cause before choosing the next task update."
+				if mutation.CompletedAny && mutation.ManualStartedID == 0 && summary.Current == nil {
+					// No eligible task and nothing remains open or in_progress:
+					// signal the agent that the list is exhausted. A successful
+					// auto-advance leaves a current task, and a failed one has
+					// its own reported cause, so neither reaches this branch.
+					if len(store.NextEligible()) == 0 && summary.NoActionableTasks() && summary.Total > 0 {
+						var blockingDelegateIDs []string
+						if deps.blockingDelegateIDs != nil {
+							blockingDelegateIDs = deps.blockingDelegateIDs()
+						}
+						if err := deps.sendTaskCompletionSteering(taskReminderTerminalWhileDelegatesRun(deps.resultToolName(), blockingDelegateIDs, summary.AllDone()), blockingDelegateIDs); err != nil {
+							postCommitErr = fmt.Errorf("post-commit task-completion steering failed: %w", err)
+							postCommitAdvice = "The terminal update was committed, but the completion reminder was not delivered; inspect the committed task state before choosing the next task update."
+						} else if len(blockingDelegateIDs) == 0 {
+							if summary.AllDone() {
+								msg.WriteString("All tasks complete. ")
 							} else {
-								finalTasks = auto.After
-								summary = taskpkg.Summarize(finalTasks)
-								started[next.ID] = true
-								if err := deps.steer(formatCurrentTaskSteering(next, true), events.SteeringKindCurrentTask); err != nil {
-									postCommitErr = fmt.Errorf("post-commit auto-advance steering failed: %w", err)
-									postCommitAdvice = "The terminal update and auto-advance were committed, but the current-task reminder was not delivered; inspect the committed task state before choosing the next update."
-								}
+								msg.WriteString("No actionable tasks remain. ")
 							}
-						} else if summary.NoActionableTasks() && summary.Total > 0 {
-							// No eligible task and nothing remains open or in_progress:
-							// signal the agent that the list is exhausted.
-							var blockingDelegateIDs []string
-							if deps.blockingDelegateIDs != nil {
-								blockingDelegateIDs = deps.blockingDelegateIDs()
-							}
-							if err := deps.sendTaskCompletionSteering(taskReminderTerminalWhileDelegatesRun(deps.resultToolName(), blockingDelegateIDs, summary.AllDone()), blockingDelegateIDs); err != nil {
-								postCommitErr = fmt.Errorf("post-commit task-completion steering failed: %w", err)
-								postCommitAdvice = "The terminal update was committed, but the completion reminder was not delivered; inspect the committed task state before choosing the next update."
-							} else if len(blockingDelegateIDs) == 0 {
-								if summary.AllDone() {
-									msg.WriteString("All tasks complete. ")
-								} else {
-									msg.WriteString("No actionable tasks remain. ")
-								}
+						} else {
+							if summary.AllDone() {
+								msg.WriteString("All tasks complete; waiting for delegate(s) ")
 							} else {
-								if summary.AllDone() {
-									msg.WriteString("All tasks complete; waiting for delegate(s) ")
-								} else {
-									msg.WriteString("No actionable tasks remain; waiting for delegate(s) ")
-								}
-								msg.WriteString(strings.Join(blockingDelegateIDs, ", "))
-								msg.WriteString(". ")
+								msg.WriteString("No actionable tasks remain; waiting for delegate(s) ")
 							}
+							msg.WriteString(strings.Join(blockingDelegateIDs, ", "))
+							msg.WriteString(". ")
 						}
 					}
 				}
@@ -787,7 +827,7 @@ func registerTaskTools(reg *tool.Registry, deps *toolDeps) {
 					msg.WriteString(" ")
 				}
 				fmt.Fprintf(&msg, "Progress: %s.", summary.ProgressText())
-				return tool.StateResult{Output: msg.String(), State: taskToolStateSnapshot(finalTasks, started, settled)}, nil
+				return tool.StateResult{Output: msg.String(), State: TaskToolStateSnapshot(mutation.After, mutation.Started, mutation.Settled)}, nil
 			})
 		},
 	})

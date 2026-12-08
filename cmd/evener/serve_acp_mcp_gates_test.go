@@ -242,7 +242,7 @@ func assertOptedInPolicyKeepsNormalSurface(t *testing.T) {
 
 	for i, tool := range mcpHelperToolNames {
 		class, code := callMCPTool(session, 10+i, tool)
-		if tool == "notes_read" {
+		if tool == "notes_read" || tool == "task_list" {
 			if class != mcpReplyResult {
 				t.Fatalf("opted-in tools/call %s outcome = %q with code %d, want a result", tool, class, code)
 			}

@@ -21,6 +21,7 @@ import (
 
 	"primeradiant.com/evener/agent"
 	"primeradiant.com/evener/agent/schema"
+	taskpkg "primeradiant.com/evener/agent/task"
 	"primeradiant.com/evener/internal/acpbridge"
 	"primeradiant.com/evener/internal/reviewmcp"
 )
@@ -75,6 +76,46 @@ func acpMCPSurfaceTool(name string) bool {
 func acpMCPMutatingTool(name string) bool {
 	_, mutating := acpMCPMutatingTools[name]
 	return mutating
+}
+
+// acpMCPCallMutates reports whether one admitted call changes durable state.
+// Most surface tools are classified by name. task_list is mutating only when
+// its arguments carry an add or update operation, so a bare view stays a read
+// with no live-prompt gate.
+func acpMCPCallMutates(tool string, arguments json.RawMessage) bool {
+	if tool == "task_list" {
+		return taskListArgumentsMutate(arguments)
+	}
+	return acpMCPMutatingTool(tool)
+}
+
+// taskListArgumentsMutate reports whether a task_list call carries a non-empty
+// add or update array. A bare call and empty arrays are views. A present
+// wrong-typed add/update is still an attempted mutation and is gated.
+func taskListArgumentsMutate(raw json.RawMessage) bool {
+	if len(raw) == 0 || string(raw) == "null" {
+		return false
+	}
+	var args struct {
+		Add    json.RawMessage `json:"add"`
+		Update json.RawMessage `json:"update"`
+	}
+	if json.Unmarshal(raw, &args) != nil {
+		return false
+	}
+	for _, field := range []json.RawMessage{args.Add, args.Update} {
+		if len(field) == 0 || string(field) == "null" {
+			continue
+		}
+		var entries []json.RawMessage
+		if json.Unmarshal(field, &entries) != nil {
+			return true
+		}
+		if len(entries) > 0 {
+			return true
+		}
+	}
+	return false
 }
 
 // acpMCPTools is the surface's schema table. The shapes are intentionally
@@ -140,12 +181,16 @@ type acpMCPService struct {
 	store atomic.Pointer[acpbridge.Store]
 	// cwd is the session working directory bare URL paths resolve against.
 	cwd string
+	// stateDir and sessionID name the worker's session, so task_list reads the
+	// same file-backed task store the native session uses.
+	stateDir  string
+	sessionID string
 }
 
 // startACPMCPService opens the private listener through the serve deps' own
 // seam, so the service shares the worker's lifecycle. A failed setup admits
 // nothing.
-func startACPMCPService(ctx context.Context, listen func(context.Context, string, string) (net.Listener, error), surfaceRevoked bool, promptLive func() bool, cwd string) (*acpMCPService, error) {
+func startACPMCPService(ctx context.Context, listen func(context.Context, string, string) (net.Listener, error), surfaceRevoked bool, promptLive func() bool, cwd, stateDir, sessionID string) (*acpMCPService, error) {
 	// A Unix socket address is length-bounded, so the service's directory must
 	// be short: the ambient temp dir can be far longer than the limit.
 	dir, err := os.MkdirTemp("/tmp", "evr-")
@@ -157,7 +202,7 @@ func startACPMCPService(ctx context.Context, listen func(context.Context, string
 		_ = os.RemoveAll(dir)
 		return nil, err
 	}
-	s := &acpMCPService{dir: dir, addr: listener.Addr().String(), grant: rand.Text(), finished: make(chan struct{}), surfaceRevoked: surfaceRevoked, promptLive: promptLive, cwd: cwd}
+	s := &acpMCPService{dir: dir, addr: listener.Addr().String(), grant: rand.Text(), finished: make(chan struct{}), surfaceRevoked: surfaceRevoked, promptLive: promptLive, cwd: cwd, stateDir: stateDir, sessionID: sessionID}
 	s.server = &http.Server{Handler: http.HandlerFunc(s.answer)}
 	go func() {
 		defer close(s.finished)
@@ -216,7 +261,7 @@ func (s *acpMCPService) answer(w http.ResponseWriter, r *http.Request) {
 		writeMCPRefusal(w, acpMCPBindingRefusalCode)
 	case !s.committed.Load():
 		writeMCPRefusal(w, acpMCPBindingRefusalCode)
-	case s.promptLive != nil && acpMCPMutatingTool(call.Tool) && !s.promptLive():
+	case s.promptLive != nil && acpMCPCallMutates(call.Tool, call.Arguments) && !s.promptLive():
 		writeMCPRefusal(w, acpMCPLivePromptRefusalCode)
 	default:
 		if !s.answerSurfaceTool(w, call.Tool, call.Arguments) {
@@ -267,6 +312,8 @@ func (s *acpMCPService) answerSurfaceTool(w http.ResponseWriter, tool string, ar
 		writeMCPAnswer(w, s.urlsAdd(arguments))
 	case "urls_remove":
 		writeMCPAnswer(w, s.urlsRemove(arguments))
+	case "task_list":
+		writeMCPAnswer(w, s.taskList(arguments))
 	default:
 		return false
 	}
@@ -393,6 +440,42 @@ func (s *acpMCPService) urlsRemove(raw json.RawMessage) reviewmcp.Answer {
 		return toolErrorAnswer(fmt.Errorf("urls_remove: save session meta: %w", saveErr))
 	}
 	return toolResultAnswer(acpMCPURLRemoveAnswer{ID: args.ID})
+}
+
+// taskList answers the native task_list contract over the session's
+// file-backed task store. Each call loads the store fresh, the native lazy
+// store semantics, so the durable file is always the source of truth. A bare
+// call answers the task list; add and update apply through the shared headless
+// mutation and answer the native started/settled snapshot, which carries the
+// completed task and the auto-advanced current task inline. Native store
+// refusals are tool-level errors.
+func (s *acpMCPService) taskList(raw json.RawMessage) reviewmcp.Answer {
+	args := map[string]any{}
+	if len(raw) > 0 && string(raw) != "null" {
+		if err := json.Unmarshal(raw, &args); err != nil {
+			return toolErrorAnswer(fmt.Errorf("task_list: decode arguments: %w", err))
+		}
+	}
+	adds, updates, err := agent.DecodeTaskListArgs(args, false)
+	if err != nil {
+		return toolErrorAnswer(err)
+	}
+	store := taskpkg.NewTaskStore(s.stateDir, s.sessionID)
+	if err := store.Load(); err != nil {
+		return toolErrorAnswer(err)
+	}
+	if len(adds) == 0 && len(updates) == 0 {
+		tasks, err := store.ViewWithError()
+		if err != nil {
+			return toolErrorAnswer(err)
+		}
+		return toolResultAnswer(tasks)
+	}
+	mutation, err := agent.ApplyTaskToolMutation(store, adds, updates, nil)
+	if err != nil {
+		return toolErrorAnswer(err)
+	}
+	return toolResultAnswer(agent.TaskToolStateSnapshot(mutation.After, mutation.Started, mutation.Settled))
 }
 
 // toolResultAnswer wraps one tool's State as the MCP result the surface
