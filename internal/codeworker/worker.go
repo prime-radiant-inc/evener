@@ -69,6 +69,7 @@ type worker struct {
 	cancelMu        sync.Mutex
 	cancelActiveGen uint64
 	cancelledGens   map[uint64]bool
+	cancelShutdown  bool
 	cancelNotify    chan struct{}
 }
 
@@ -434,8 +435,12 @@ func (w *worker) readLoop(fr *codemodewire.FrameReader, out chan<- readResult) {
 	for {
 		f, err := fr.ReadFrame()
 		if err != nil {
+			w.recordShutdown()
 			out <- readResult{err: err}
 			return
+		}
+		if f.Type == codemodewire.FrameShutdown {
+			w.recordShutdown()
 		}
 		if f.Type == codemodewire.FrameCancelCell && f.WorkerEpoch == w.workerEpoch && f.CellGen != 0 {
 			w.recordCancel(f.CellGen)
@@ -462,7 +467,7 @@ func (w *worker) evalCell(frame codemodewire.Frame, incoming <-chan readResult) 
 
 	w.cancelMu.Lock()
 	w.cancelActiveGen = cellGen
-	alreadyCancelled := cellGen != 0 && w.cancelledGens[cellGen]
+	alreadyCancelled := w.cancelShutdown || (cellGen != 0 && w.cancelledGens[cellGen])
 	w.cancelMu.Unlock()
 
 	defer func() {
@@ -480,6 +485,10 @@ func (w *worker) evalCell(frame codemodewire.Frame, incoming <-chan readResult) 
 	_, _ = w.vm.Call("__evenerResetCellPhase__")
 
 	if alreadyCancelled {
+		if w.isShutdownPending() {
+			w.shutdownRequested = true
+			return nil
+		}
 		return w.finishAfterCancel(frame, preKeys)
 	}
 
@@ -498,6 +507,10 @@ func (w *worker) evalCell(frame codemodewire.Frame, incoming <-chan readResult) 
 
 	pVal, evalErr := w.evalValueInterruptible(cellGen, compiled)
 	if evalErr != nil {
+		if w.isShutdownPending() {
+			w.shutdownRequested = true
+			return nil
+		}
 		if w.isCancelled(cellGen) || isInterruptError(evalErr) {
 			return w.finishAfterCancel(frame, preKeys)
 		}
@@ -506,10 +519,18 @@ func (w *worker) evalCell(frame codemodewire.Frame, incoming <-chan readResult) 
 	defer pVal.Free()
 
 	for {
+		if w.isShutdownPending() {
+			w.shutdownRequested = true
+			return nil
+		}
 		if w.isCancelled(cellGen) {
 			return w.finishAfterCancel(frame, preKeys)
 		}
 		_, drainErr := w.drainJobsInterruptible(cellGen)
+		if w.isShutdownPending() {
+			w.shutdownRequested = true
+			return nil
+		}
 		if w.isCancelled(cellGen) || isInterruptError(drainErr) {
 			return w.finishAfterCancel(frame, preKeys)
 		}
@@ -863,6 +884,27 @@ func (w *worker) isJSCellSettled() bool {
 	return b
 }
 
+func (w *worker) recordShutdown() {
+	w.cancelMu.Lock()
+	w.cancelShutdown = true
+	active := w.cancelActiveGen != 0
+	w.cancelMu.Unlock()
+	if active {
+		w.vm.Interrupt()
+		select {
+		case w.cancelNotify <- struct{}{}:
+		default:
+		}
+	}
+}
+
+func (w *worker) isShutdownPending() bool {
+	w.cancelMu.Lock()
+	s := w.cancelShutdown
+	w.cancelMu.Unlock()
+	return s
+}
+
 func (w *worker) recordCancel(cellGen uint64) {
 	w.cancelMu.Lock()
 	w.cancelledGens[cellGen] = true
@@ -878,11 +920,8 @@ func (w *worker) recordCancel(cellGen uint64) {
 }
 
 func (w *worker) isCancelled(cellGen uint64) bool {
-	if cellGen == 0 {
-		return false
-	}
 	w.cancelMu.Lock()
-	c := w.cancelledGens[cellGen]
+	c := w.cancelShutdown || (cellGen != 0 && w.cancelledGens[cellGen])
 	w.cancelMu.Unlock()
 	return c
 }

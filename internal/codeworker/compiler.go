@@ -231,6 +231,11 @@ func tokenizeJS(src string) ([]jsToken, error) {
 		case tokTemplateHead, tokTemplateMid:
 			return true
 		case tokIdent:
+			// Member names such as `portfolio.return` are property accesses, not statement keywords.
+			if len(toks) >= 2 && toks[len(toks)-2].kind == tokPunct &&
+				(toks[len(toks)-2].text == "." || toks[len(toks)-2].text == "?.") {
+				return false
+			}
 			switch prev.text {
 			case "return", "throw", "case", "in", "of", "instanceof",
 				"typeof", "void", "delete", "new", "yield", "await",
@@ -751,6 +756,18 @@ func rewriteCellReturns(src string) string {
 		// Rewrite top-level cell `return <expr>`.
 		if t.kind == tokIdent && t.text == "return" && !afterMember {
 			next := p.peek(1)
+			// Skip object/iterator shorthand methods named `return(...) { ... }`.
+			if next.kind == tokPunct && next.text == "(" {
+				saved := p.pos
+				p.pos++ // now at '('
+				if p.skipBalanced() == nil && p.cur().kind == tokPunct && p.cur().text == "{" {
+					if p.skipBalanced() != nil {
+						break
+					}
+					continue
+				}
+				p.pos = saved
+			}
 			isPropKey := next.kind == tokPunct && next.text == ":"
 			isBare := next.kind == tokEOF || next.nlBefore || (next.kind == tokPunct && (next.text == ";" || next.text == "}"))
 			if !isPropKey && !isBare {

@@ -7,6 +7,7 @@ import (
 	"io"
 	"strings"
 	"testing"
+	"time"
 	"unicode/utf8"
 
 	"primeradiant.com/evener/agent/codemodewire"
@@ -1599,6 +1600,120 @@ func TestWorker_Round1Fixes_ProtoRestoreBoundedErrorRetainedResolverAndForAwait(
 		}
 		if !sawHostCall || !done.OK || string(done.Result) != `"for-await-ok"` {
 			t.Fatalf("for await direct return = sawHostCall:%v ok:%v result:%s err:%q, want for-await-ok", sawHostCall, done.OK, string(done.Result), done.Error)
+		}
+	})
+}
+
+func TestWorker_Round2Fixes_SubarraySharingShutdownInterruptAndReturnKeywordContexts(t *testing.T) {
+	t.Parallel()
+
+	t.Run("Uint8Array subarray shares backing ArrayBuffer after restore while independent arrays stay isolated", func(t *testing.T) {
+		t.Parallel()
+		h1 := startWorker(t, "build-subarr", 1)
+		h1.initOK(nil, nil)
+		done1, blobs := h1.evalSimple(1, `
+			const base = new Uint8Array([10, 20, 30, 40, 50]);
+			const view = base.subarray(1, 4);
+			const indep = new Uint8Array([10, 20, 30, 40, 50]);
+			return [base.length, view.length, indep.length];
+		`)
+		if !done1.OK {
+			t.Fatalf("cell 1 failed: %+v", done1)
+		}
+
+		h2 := startWorker(t, "build-subarr", 2)
+		h2.initOK(done1.WorkspaceSnapshot, blobs)
+		done2, _ := h2.evalSimple(2, `
+			view[0] = 99;
+			indep[1] = 77;
+			return {
+				same_buf: view.buffer === base.buffer,
+				base_at_1: base[1],
+				indep_at_1: indep[1],
+				view_offset: view.byteOffset,
+				view_len: view.byteLength,
+			};
+		`)
+		if !done2.OK {
+			t.Fatalf("cell 2 failed: %+v", done2)
+		}
+		var got struct {
+			SameBuf    bool `json:"same_buf"`
+			BaseAt1    int  `json:"base_at_1"`
+			IndepAt1   int  `json:"indep_at_1"`
+			ViewOffset int  `json:"view_offset"`
+			ViewLen    int  `json:"view_len"`
+		}
+		if err := json.Unmarshal(done2.Result, &got); err != nil {
+			t.Fatalf("unmarshal: %v (%s)", err, string(done2.Result))
+		}
+		if !got.SameBuf || got.BaseAt1 != 99 || got.IndepAt1 != 77 || got.ViewOffset != 1 || got.ViewLen != 3 {
+			t.Fatalf("restored subarray state = %+v, want same_buf=true base_at_1=99 indep_at_1=77 offset=1 len=3", got)
+		}
+	})
+
+	t.Run("shutdown frame interrupts non-terminating loop and exits worker cleanly", func(t *testing.T) {
+		t.Parallel()
+		h := startWorker(t, "build-shut-loop", 1)
+		h.initOK(nil, nil)
+
+		h.send(codemodewire.FrameEvalCell, 1, "c-inf", codemodewire.EvalCellPayload{
+			Code: `while (true) {}`,
+		})
+		h.send(codemodewire.FrameShutdown, 0, "shut-1", codemodewire.ShutdownPayload{Reason: "test_shutdown"})
+		select {
+		case <-h.doneCh:
+		// TRIPWIRE: FrameShutdown interrupts the active QuickJS loop immediately; 3s only fires on hang.
+		case <-time.After(3 * time.Second):
+			t.Fatal("worker hung in infinite loop after FrameShutdown")
+		}
+	})
+
+	t.Run("stdin EOF interrupts non-terminating loop and exits worker cleanly", func(t *testing.T) {
+		t.Parallel()
+		h := startWorker(t, "build-eof-loop", 1)
+		h.initOK(nil, nil)
+
+		h.send(codemodewire.FrameEvalCell, 1, "c-inf-eof", codemodewire.EvalCellPayload{
+			Code: `while (true) {}`,
+		})
+		_ = h.inW.Close()
+		select {
+		case <-h.doneCh:
+		// TRIPWIRE: stdin EOF interrupts the active QuickJS loop immediately; 3s only fires on hang.
+		case <-time.After(3 * time.Second):
+			t.Fatal("worker hung in infinite loop after stdin EOF")
+		}
+	})
+
+	t.Run("member division after .return and iterator return() method compile and run cleanly", func(t *testing.T) {
+		t.Parallel()
+		h := startWorker(t, "build-ret-ctx", 1)
+		h.initOK(nil, nil)
+
+		done1, _ := h.evalSimple(1, `
+			const portfolio = { return: 250 };
+			const iter = {
+				closed: false,
+				next() { return { value: 1, done: false }; },
+				return() { this.closed = true; return { value: undefined, done: true }; },
+			};
+			const closedRes = iter.return();
+			return { pct: portfolio.return / 100, closed: iter.closed, done: closedRes.done };
+		`)
+		if !done1.OK {
+			t.Fatalf("cell failed: %+v", done1)
+		}
+		var got struct {
+			Pct    float64 `json:"pct"`
+			Closed bool    `json:"closed"`
+			Done   bool    `json:"done"`
+		}
+		if err := json.Unmarshal(done1.Result, &got); err != nil {
+			t.Fatalf("unmarshal: %v (%s)", err, string(done1.Result))
+		}
+		if got.Pct != 2.5 || !got.Closed || !got.Done {
+			t.Fatalf("got = %+v, want pct=2.5 closed=true done=true", got)
 		}
 	})
 }

@@ -393,12 +393,29 @@ const cloneBootstrapJS = `
         return { $t: "regexp", id, s: v.source, f: v.flags };
       }
       if (v instanceof Uint8Array) {
-        if (v.byteLength > spillThreshold) {
-          const blobID = "blob_" + cellGen + "_" + (spills.length + 1);
-          recordSpill({ id: blobID, kind: "uint8array", bytes: v.byteLength, value: v });
-          return { $t: "blob", id, kind: "uint8array", blob_id: blobID, bytes: v.byteLength };
+        nodeCount++;
+        if (nodeCount > maxNodes) {
+          throw new Error("checkpoint_limit_exceeded: max_checkpoint_nodes");
         }
-        return { $t: "u8", id, b64: u8ToBase64(v) };
+        const buf = v.buffer;
+        let bufNode;
+        if (seen.has(buf)) {
+          bufNode = { $t: "ref", id: seen.get(buf) };
+        } else {
+          const bufID = nextID++;
+          seen.set(buf, bufID);
+          const fullView = (v.byteOffset === 0 && v.byteLength === buf.byteLength)
+            ? v
+            : new Uint8Array(buf);
+          if (buf.byteLength > spillThreshold) {
+            const blobID = "blob_" + cellGen + "_" + (spills.length + 1);
+            recordSpill({ id: blobID, kind: "uint8array", bytes: buf.byteLength, value: fullView });
+            bufNode = { $t: "blob", id: bufID, kind: "uint8array", blob_id: blobID, bytes: buf.byteLength };
+          } else {
+            bufNode = { $t: "u8", id: bufID, b64: u8ToBase64(fullView) };
+          }
+        }
+        return { $t: "u8v", id, buf: bufNode, o: v.byteOffset, l: v.byteLength };
       }
       if (v instanceof Map) {
         const entries = [];
@@ -621,6 +638,14 @@ const cloneBootstrapJS = `
           const u = base64ToU8(node.b64 || "");
           if (node.id !== undefined) refs.set(node.id, u);
           return u;
+        }
+        case "u8v": {
+          const base = decode(node.buf);
+          const offset = Number(node.o) || 0;
+          const length = Number(node.l) || 0;
+          const view = new Uint8Array(base.buffer, base.byteOffset + offset, length);
+          if (node.id !== undefined) refs.set(node.id, view);
+          return view;
         }
         case "blob": {
           const typedKey = node.kind + ":" + node.blob_id;
