@@ -1036,8 +1036,8 @@ created_at = "2026-12-07T07:00:00Z"
 		t.Fatalf("tick 3: %v", err)
 	}
 	js = loadJobState(t, store, "retry-id")
-	if js.ActiveRun == nil || js.ActiveRun.Status != StatusClaimed || js.ActiveRun.Attempt != 3 {
-		t.Fatalf("after ErrMutationRejected: active_run = %+v, want claimed attempt=3", js.ActiveRun)
+	if js.ActiveRun == nil || js.ActiveRun.Status != StatusPending || js.ActiveRun.Attempt != 3 {
+		t.Fatalf("after ErrMutationRejected on pending run: active_run = %+v, want pending attempt=3", js.ActiveRun)
 	}
 
 	// Tick 4: succeeds with attempt=3.
