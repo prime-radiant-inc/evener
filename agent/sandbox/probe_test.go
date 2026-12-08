@@ -24,6 +24,38 @@ func TestParseGitCeilingDirs(t *testing.T) {
 	}
 }
 
+// TestEnvironLookup pins the one env-slicing helper both lookup contracts
+// compose from: the last assignment wins in either mode, npm's mode matches its
+// lowercased configuration keys case-insensitively, and the exact mode
+// distinguishes an explicitly empty value from an unset name.
+func TestEnvironLookup(t *testing.T) {
+	t.Parallel()
+	environ := []string{"PATH=/bin", "npm_config_cache=/one", "NPM_CONFIG_CACHE=/two", "GIT=", "malformed", "path=/last"}
+	for _, tc := range []struct {
+		name string
+		fold bool
+		key  string
+		want string
+		set  bool
+	}{
+		{name: "fold matches the npm spelling, last assignment wins", fold: true, key: "NPM_CONFIG_CACHE", want: "/two", set: true},
+		{name: "fold matches either case, last assignment wins", fold: true, key: "Path", want: "/last", set: true},
+		{name: "fold finds a key stored only in another case", fold: true, key: "git", want: "", set: true},
+		{name: "exact does not match another case", fold: false, key: "PATH", want: "/bin", set: true},
+		{name: "exact finds no other-case key", fold: false, key: "git", want: "", set: false},
+		{name: "explicitly empty is set", fold: false, key: "GIT", want: "", set: true},
+		{name: "absent name is unset", fold: false, key: "HOME", want: "", set: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			got, set := environLookup(environ, tc.key, tc.fold)
+			if got != tc.want || set != tc.set {
+				t.Errorf("environLookup(_, %q, fold=%v) = (%q, %v), want (%q, %v)", tc.key, tc.fold, got, set, tc.want, tc.set)
+			}
+		})
+	}
+}
+
 // The capability probe must exercise the exact version-gated flags Wrap emits,
 // so an older bwrap that lacks --argv0 / --new-session (Ubuntu 22.04 = 0.6.1,
 // Debian 12 = 0.8.0) fails the probe and is reported not-capable — rather than

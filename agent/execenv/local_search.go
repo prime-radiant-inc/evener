@@ -385,15 +385,11 @@ func (e *LocalExecutionEnvironment) Grep(ctx context.Context, pattern string, pa
 		// rg skips over-cap files by --max-filesize without a trace in its
 		// output, so the same omission note the native walk's finishWalk
 		// composes is composed here, from ripgrep's own views of the tree.
-		oversized, cerr := e.grepRgOversizeCount(grepCtx, rg, dir, globFilters)
+		oversized, cerr := bestEffortCount(ctx, func() (int, error) {
+			return e.grepRgOversizeCount(grepCtx, rg, dir, globFilters)
+		})
 		if cerr != nil {
-			if cancelErr := ctx.Err(); cancelErr != nil {
-				return "", cancelErr
-			}
-			// A listing that failed another way is no note: the disclosure
-			// is best-effort and must not assert a count it could not
-			// obtain — a failed listing is not an empty one.
-			oversized = 0
+			return "", cerr
 		}
 		notes = grepOmissionNotes(notes, "", oversized, 0)
 		if err := ctx.Err(); err != nil {
@@ -409,12 +405,11 @@ func (e *LocalExecutionEnvironment) Grep(ctx context.Context, pattern string, pa
 		// A directory whose only matching files were over-cap was not
 		// searched to its end: the empty says so rather than reading as
 		// "genuinely no matches".
-		oversized, cerr := e.grepRgOversizeCount(grepCtx, rg, dir, globFilters)
+		oversized, cerr := bestEffortCount(ctx, func() (int, error) {
+			return e.grepRgOversizeCount(grepCtx, rg, dir, globFilters)
+		})
 		if cerr != nil {
-			if cancelErr := ctx.Err(); cancelErr != nil {
-				return "", cancelErr
-			}
-			oversized = 0
+			return "", cerr
 		}
 		if err := ctx.Err(); err != nil {
 			return "", err
@@ -424,14 +419,11 @@ func (e *LocalExecutionEnvironment) Grep(ctx context.Context, pattern string, pa
 		// ripgrep's ignore rules differ (it honors .ignore and global
 		// excludes, and needs a git repository for .gitignore), so a count
 		// from rg's listings would not read the same as the fallback's.
-		ignored, ierr := e.countNativeExcluded(grepCtx, dir, globFilters)
+		ignored, ierr := bestEffortCount(ctx, func() (int, error) {
+			return e.countNativeExcluded(grepCtx, dir, globFilters)
+		})
 		if ierr != nil {
-			if cancelErr := ctx.Err(); cancelErr != nil {
-				return "", cancelErr
-			}
-			// A walk that failed another way is no note: the disclosure is
-			// best-effort and must not assert a count it could not obtain.
-			ignored = 0
+			return "", ierr
 		}
 		notes := grepOmissionNotes(nil, "", oversized, ignored)
 		if len(notes) > 0 {
@@ -451,6 +443,22 @@ func grepContextLines(contextLines []int) int {
 		return contextLines[0]
 	}
 	return 0
+}
+
+// bestEffortCount reads one disclosure count for the search's omission notes.
+// A count that failed without the search's cancellation is no note: the
+// disclosure is best-effort and must not assert a count it could not obtain —
+// a failed listing is not an empty one — so it reads as zero; a count that
+// failed because the search was cancelled reports the cancellation instead.
+func bestEffortCount(ctx context.Context, count func() (int, error)) (int, error) {
+	n, err := count()
+	if err != nil {
+		if cancelErr := ctx.Err(); cancelErr != nil {
+			return 0, cancelErr
+		}
+		return 0, nil
+	}
+	return n, nil
 }
 
 // grepRgOversizeCount reports how many candidate files ripgrep leaves out of
