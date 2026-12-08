@@ -262,7 +262,14 @@ const cloneBootstrapJS = `
     } catch (_) {
       // fall through to text representation
     }
-    globalThis.__evenerOnCellResolve__("", String(val));
+    let text;
+    try {
+      text = String(val);
+    } catch (err) {
+      globalThis.__evenerFinishReject__(err);
+      return;
+    }
+    globalThis.__evenerOnCellResolve__("", text);
   };
 
   globalThis.__evenerFinishReject__ = function(err) {
@@ -425,10 +432,10 @@ const cloneBootstrapJS = `
       if (Array.isArray(v)) {
         const len = v.length;
         const ownKeys = Object.keys(v);
-        let sparse = ownKeys.length < len;
+        let sparse = ownKeys.length !== len;
         if (!sparse && len > 0) {
           for (let i = 0; i < len; i++) {
-            if (!(i in v)) {
+            if (!Object.prototype.hasOwnProperty.call(v, i)) {
               sparse = true;
               break;
             }
@@ -438,15 +445,13 @@ const cloneBootstrapJS = `
           const entries = [];
           for (let i = 0; i < ownKeys.length; i++) {
             const k = ownKeys[i];
-            const idx = Number(k);
-            if (!Number.isInteger(idx) || idx < 0 || idx >= len || String(idx) !== k) {
-              continue;
-            }
-            const ev = v[idx];
+            const ev = v[k];
             if (isLiveOnly(ev)) {
               continue;
             }
-            entries.push([idx, encode(ev)]);
+            const idx = Number(k);
+            const key = (Number.isInteger(idx) && idx >= 0 && idx < len && String(idx) === k) ? idx : k;
+            entries.push([key, encode(ev)]);
           }
           return { $t: "sarr", id, l: len, e: entries };
         }
@@ -675,7 +680,12 @@ const cloneBootstrapJS = `
           const entries = node.e || [];
           for (let i = 0; i < entries.length; i++) {
             const pair = entries[i];
-            a[pair[0]] = decode(pair[1]);
+            Object.defineProperty(a, pair[0], {
+              value: decode(pair[1]),
+              enumerable: true,
+              writable: true,
+              configurable: true,
+            });
           }
           return a;
         }

@@ -1828,3 +1828,204 @@ func TestWorker_Round3Fixes_ArrayBufferRestoreClassPropAndMultilineDestructureLi
 		}
 	})
 }
+
+func TestWorker_Round4Fixes_ArrayPropsKeywordMemberNullProtoReturnAndCatchMethod(t *testing.T) {
+	t.Parallel()
+
+	t.Run("arrays with enumerable named properties preserve properties holes and shared refs across restore", func(t *testing.T) {
+		t.Parallel()
+		h1 := startWorker(t, "build-arr-props", 1)
+		h1.initOK(nil, nil)
+		done1, blobs := h1.evalSimple(1, `
+			const rows = [10, 20];
+			rows.source = "db";
+			const sparse = [1, , 3];
+			sparse.meta = sparse;
+			return [rows.length, rows.source];
+		`)
+		if !done1.OK {
+			t.Fatalf("cell 1 failed: %+v", done1)
+		}
+
+		h2 := startWorker(t, "build-arr-props", 2)
+		h2.initOK(done1.WorkspaceSnapshot, blobs)
+		done2, _ := h2.evalSimple(2, `
+			return {
+				rows_is_arr: Array.isArray(rows),
+				rows_len: rows.length,
+				rows_vals: [rows[0], rows[1]],
+				rows_source: rows.source,
+				sparse_is_arr: Array.isArray(sparse),
+				sparse_len: sparse.length,
+				sparse_has_hole: !(1 in sparse),
+				sparse_self: sparse.meta === sparse,
+			};
+		`)
+		if !done2.OK {
+			t.Fatalf("cell 2 failed: %+v", done2)
+		}
+		var got struct {
+			RowsIsArr     bool   `json:"rows_is_arr"`
+			RowsLen       int    `json:"rows_len"`
+			RowsVals      []int  `json:"rows_vals"`
+			RowsSource    string `json:"rows_source"`
+			SparseIsArr   bool   `json:"sparse_is_arr"`
+			SparseLen     int    `json:"sparse_len"`
+			SparseHasHole bool   `json:"sparse_has_hole"`
+			SparseSelf    bool   `json:"sparse_self"`
+		}
+		if err := json.Unmarshal(done2.Result, &got); err != nil {
+			t.Fatalf("unmarshal: %v (%s)", err, string(done2.Result))
+		}
+		if !got.RowsIsArr || got.RowsLen != 2 || len(got.RowsVals) != 2 || got.RowsVals[0] != 10 || got.RowsVals[1] != 20 || got.RowsSource != "db" || !got.SparseIsArr || got.SparseLen != 3 || !got.SparseHasHole || !got.SparseSelf {
+			t.Fatalf("restored arrays with props = %+v", got)
+		}
+	})
+
+	t.Run("semicolon-free keyword member access before return compiles and persists binding", func(t *testing.T) {
+		t.Parallel()
+		h := startWorker(t, "build-kw-member", 1)
+		h.initOK(nil, nil)
+		done1, _ := h.evalSimple(1, strings.Join([]string{
+			`const row = { class: "primary" }`,
+			`const label = row.class`,
+			`return label`,
+		}, "\n"))
+		if !done1.OK || string(done1.Result) != `"primary"` {
+			t.Fatalf("cell 1 = ok:%v result:%s err:%q", done1.OK, string(done1.Result), done1.Error)
+		}
+		done2, _ := h.evalSimple(2, `return label;`)
+		if !done2.OK || string(done2.Result) != `"primary"` {
+			t.Fatalf("cell 2 = ok:%v result:%s err:%q", done2.OK, string(done2.Result), done2.Error)
+		}
+	})
+
+	t.Run("returning null-prototype dictionary with BigInt rejects cleanly instead of unsettled_promise", func(t *testing.T) {
+		t.Parallel()
+		h := startWorker(t, "build-null-proto", 1)
+		h.initOK(nil, nil)
+		done, _ := h.evalSimple(1, `
+			const dict = Object.create(null);
+			dict.n = 1n;
+			return dict;
+		`)
+		if done.OK {
+			t.Fatalf("expected runtime error, got ok result: %s", string(done.Result))
+		}
+		if done.ErrorCode != "runtime_error" {
+			t.Fatalf("ErrorCode = %q, want runtime_error (err: %q)", done.ErrorCode, done.Error)
+		}
+	})
+
+	t.Run("shorthand catch method return is never rewritten as a cell return", func(t *testing.T) {
+		t.Parallel()
+		src := strings.Join([]string{
+			`const handler = {`,
+			`  catch() {`,
+			`    return "inner-catch";`,
+			`  },`,
+			`};`,
+			`return Promise.resolve().then(() => globalThis.__hostCall("tool", JSON.stringify({ name: "read_file", args: { got: handler.catch() } })));`,
+		}, "\n")
+		compiled, _, err := codeworker.CompileCellMapped(src)
+		if err != nil {
+			t.Fatalf("CompileCellMapped: %v", err)
+		}
+		if strings.Contains(compiled, `__evener_ret__(("inner-catch"))`) || strings.Contains(compiled, `__evener_ret__(( "inner-catch"))`) {
+			t.Fatalf("shorthand catch() method return was rewritten as cell return:\n%s", compiled)
+		}
+
+		h := startWorker(t, "build-catch-method", 1)
+		h.initOK(nil, nil)
+		h.send(codemodewire.FrameEvalCell, 1, "c-catch-method", codemodewire.EvalCellPayload{Code: src})
+		var sawHostCall bool
+		var done codemodewire.CellDonePayload
+		for {
+			f := h.readFrame()
+			if f.Type == codemodewire.FrameHostCall {
+				sawHostCall = true
+				h.send(codemodewire.FrameHostResponse, 1, f.ReqID, codemodewire.HostResponsePayload{
+					OK:     true,
+					Result: json.RawMessage(`"catch-method-ok"`),
+				})
+				continue
+			}
+			if f.Type == codemodewire.FrameCellDone {
+				if err := codemodewire.DecodePayload(f, &done); err != nil {
+					t.Fatalf("decode done: %v", err)
+				}
+				break
+			}
+		}
+		if !sawHostCall || !done.OK || string(done.Result) != `"catch-method-ok"` {
+			t.Fatalf("catch method cell = sawHostCall:%v ok:%v result:%s err:%q", sawHostCall, done.OK, string(done.Result), done.Error)
+		}
+	})
+
+	t.Run("control flow returns async generators and trailing comments compile accurately", func(t *testing.T) {
+		t.Parallel()
+		cases := []struct {
+			name string
+			src  string
+			want string
+		}{
+			{
+				name: "switch case return promise",
+				src:  `switch (1) { case 1: return Promise.resolve().then(() => globalThis.__hostCall("tool", "{}")); }`,
+				want: `"ok"`,
+			},
+			{
+				name: "labeled for-await return promise",
+				src:  `outer: for await (const x of [1]) { return Promise.resolve().then(() => globalThis.__hostCall("tool", "{}")); }`,
+				want: `"ok"`,
+			},
+			{
+				name: "try catch finally return promise",
+				src:  `try { throw new Error("x"); } catch { return Promise.resolve().then(() => globalThis.__hostCall("tool", "{}")); }`,
+				want: `"ok"`,
+			},
+			{
+				name: "finally return promise",
+				src:  `try { const a = 1; } finally { return Promise.resolve().then(() => globalThis.__hostCall("tool", "{}")); }`,
+				want: `"ok"`,
+			},
+			{
+				name: "trailing line comment after const and hoisted async generator",
+				src: strings.Join([]string{
+					`const first = await af() // trailing comment`,
+					`let second = 0 // another comment`,
+					`for await (const v of ag()) { second += v; }`,
+					`return first + second // return comment`,
+					`async function af() { return 10; }`,
+					`async function* ag() { yield 20; yield 12; }`,
+				}, "\n"),
+				want: `42`,
+			},
+		}
+		for i, tc := range cases {
+			h := startWorker(t, "build-cf-"+tc.name, uint64(i+1))
+			h.initOK(nil, nil)
+			h.send(codemodewire.FrameEvalCell, uint64(i+1), tc.name, codemodewire.EvalCellPayload{Code: tc.src})
+			var done codemodewire.CellDonePayload
+			for {
+				f := h.readFrame()
+				if f.Type == codemodewire.FrameHostCall {
+					h.send(codemodewire.FrameHostResponse, uint64(i+1), f.ReqID, codemodewire.HostResponsePayload{
+						OK:     true,
+						Result: json.RawMessage(`"ok"`),
+					})
+					continue
+				}
+				if f.Type == codemodewire.FrameCellDone {
+					if err := codemodewire.DecodePayload(f, &done); err != nil {
+						t.Fatalf("%s: decode done: %v", tc.name, err)
+					}
+					break
+				}
+			}
+			if !done.OK || string(done.Result) != tc.want {
+				t.Fatalf("%s: got ok:%v result:%s err:%q, want %s", tc.name, done.OK, string(done.Result), done.Error, tc.want)
+			}
+		}
+	})
+}
