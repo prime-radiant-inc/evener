@@ -48,6 +48,7 @@ final class DockTests: EvenerUITestCase {
         waitForField(command, gone: true)
         XCTAssertFalse(element("transcript.row.user", holding: command).exists)
         tap("conversation.overview")
+        tap("conversation.overview.details")
         tap("overview.directory.about")
         waitFor(element("overview.about.goal", holding: objective))
     }
@@ -79,6 +80,7 @@ final class DockTests: EvenerUITestCase {
         tap("manage.close")
         waitForField(message)
         tap("conversation.overview")
+        tap("conversation.overview.details")
         tap("overview.directory.about")
         waitFor(element("overview.about.goal", holding: objective))
     }
