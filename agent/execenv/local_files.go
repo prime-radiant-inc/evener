@@ -12,6 +12,7 @@ import (
 	"strings"
 
 	"github.com/spf13/afero"
+	"primeradiant.com/evener/agent/internal/lineend"
 	"primeradiant.com/evener/agent/internal/tool/repair"
 )
 
@@ -380,12 +381,14 @@ func (e *LocalExecutionEnvironment) EditFileBatchWithCtx(ctx context.Context, pa
 	}
 	// Replacements follow the file's first line ending, as they always have.
 	useCRLF := len(crlfLines) > 0 && crlfLines[0]
-	lfText := strings.ReplaceAll(raw, "\r\n", "\n")
+	// CRLF-only on purpose: crlfLines is indexed by the newlines of lfText, and
+	// a lone CR is content, not a newline (lineend.NormalizeCRLF, not Normalize).
+	lfText := lineend.NormalizeCRLF(raw)
 
 	prepared := make([]preparedEdit, len(edits))
 	for i, ed := range edits {
-		oldLF := strings.ReplaceAll(ed.OldString, "\r\n", "\n")
-		newLF := strings.ReplaceAll(ed.NewString, "\r\n", "\n")
+		oldLF := lineend.NormalizeCRLF(ed.OldString)
+		newLF := lineend.NormalizeCRLF(ed.NewString)
 		if bom != "" {
 			if trimmed, ok := strings.CutPrefix(oldLF, bom); ok && trimmed != "" {
 				oldLF = trimmed
