@@ -5294,3 +5294,166 @@ created_at = "2026-12-07T07:00:00Z"
 		}
 	})
 }
+
+func TestReconcile_BootDeferredClaimedRunKeepsReconcileSemanticsAcrossTicks(t *testing.T) {
+	t.Parallel()
+
+	t.Run("within_grace_never_redispatches_and_interrupts_on_not_found", func(t *testing.T) {
+		t.Parallel()
+		dir := t.TempDir()
+		store := NewStore(filepath.Join(dir, "state.json"))
+		slot := time.Date(2026, 12, 7, 8, 0, 0, 0, time.UTC)
+		writeJobFile(t, dir, "boot-start", `
+cron = "0 * * * *"
+timezone = "UTC"
+session = "peer-w1:sess-w1"
+prompt = "go"
+grace = "6h"
+created_at = "2026-12-07T07:00:00Z"
+`, slot.Add(-time.Hour))
+		writeJobFile(t, dir, "boot-create", `
+cron = "0 * * * *"
+timezone = "UTC"
+session = "fresh"
+model = "anthropic/claude-sonnet-4.5"
+cwd = "/srv/repo"
+prompt = "go"
+grace = "6h"
+created_at = "2026-12-07T07:00:00Z"
+`, slot.Add(-time.Hour))
+
+		rStart := Run{RunID: "run_bw1_s", Slot: slot, Status: StatusClaimed, Attempt: 1}
+		rCreate := Run{RunID: "run_bw1_c", Slot: slot, Status: StatusClaimed, Attempt: 1}
+		if err := store.Save(State{
+			Version: StateVersion,
+			Jobs: map[string]*JobState{
+				"boot-start":  {LastSlot: slot, ActiveRun: &rStart},
+				"boot-create": {LastSlot: slot, ActiveRun: &rCreate},
+			},
+		}); err != nil {
+			t.Fatal(err)
+		}
+
+		transientErr := errors.New("peer reconnecting")
+		fake := newFakeAdapter(slot.Add(5 * time.Minute)) // well within 6h grace
+		fake.addTarget("peer-w1:sess-w1", "inst-w1", false)
+		fake.onLookupTurn = func(ref, mutID string) (TurnResult, bool, error, bool) {
+			return TurnResult{}, false, transientErr, true
+		}
+		fake.onLookup = func(mutID string) (Created, bool, error, bool) {
+			return Created{}, false, transientErr, true
+		}
+
+		loop := NewLoop(dir, store, fake)
+		if err := loop.Reconcile(context.Background()); !errors.Is(err, transientErr) {
+			t.Fatalf("Reconcile err = %v, want transientErr", err)
+		}
+
+		// Subsequent Tick while error persists must NOT re-dispatch or expire either run.
+		fake.advance(time.Minute)
+		_ = loop.Tick(context.Background())
+		if len(fake.startCalls) != 0 || len(fake.createCalls) != 0 {
+			t.Fatalf("Tick re-dispatched boot-deferred claimed runs while lookup errored: start=%d create=%d, want 0/0", len(fake.startCalls), len(fake.createCalls))
+		}
+		for _, id := range []string{"boot-start", "boot-create"} {
+			js := loadJobState(t, store, id)
+			if js.ActiveRun == nil || js.ActiveRun.Status != StatusClaimed || len(js.Runs) != 0 {
+				t.Fatalf("%s during persistent lookup error = %+v, want claimed with 0 runs", id, js)
+			}
+		}
+
+		// Once lookup succeeds with not-found, Tick reconciles per §14 (interrupted,
+		// streak=1, ZERO StartTurn/CreateSession retries of the crashed slot).
+		fake.onLookupTurn = nil
+		fake.onLookup = nil
+		fake.advance(time.Minute)
+		if err := loop.Tick(context.Background()); err != nil {
+			t.Fatalf("Tick after lookup clears: %v", err)
+		}
+		if len(fake.startCalls) != 0 || len(fake.createCalls) != 0 {
+			t.Fatalf("Tick retried crashed slot after lookup cleared: start=%d create=%d, want 0/0", len(fake.startCalls), len(fake.createCalls))
+		}
+		for _, id := range []string{"boot-start", "boot-create"} {
+			js := loadJobState(t, store, id)
+			if js.ActiveRun != nil || js.FailStreak != 1 || len(js.Runs) != 1 || js.Runs[0].Status != StatusInterrupted {
+				t.Fatalf("%s after lookup not-found = %+v, want interrupted streak=1", id, js)
+			}
+		}
+	})
+
+	t.Run("past_grace_not_expired_while_transient_then_adopts_landed_turn", func(t *testing.T) {
+		t.Parallel()
+		dir := t.TempDir()
+		store := NewStore(filepath.Join(dir, "state.json"))
+		slot := time.Date(2026, 12, 7, 8, 0, 0, 0, time.UTC)
+		writeJobFile(t, dir, "boot-past-grace", `
+cron = "0 8 * * *"
+timezone = "UTC"
+session = "peer-w1:sess-pg"
+prompt = "go"
+grace = "10m"
+created_at = "2026-12-07T07:00:00Z"
+`, slot.Add(-time.Hour))
+		writeJobFile(t, dir, "boot-manual-defer", `
+cron = "0 8 * * *"
+timezone = "UTC"
+session = "peer-w1:sess-man"
+prompt = "manual"
+grace = "10m"
+created_at = "2026-12-07T07:00:00Z"
+`, slot.Add(-time.Hour))
+
+		pgRun := Run{RunID: "run_bw1_pg", Slot: slot, Status: StatusClaimed, Attempt: 1}
+		manRun := Run{RunID: "run_bw1_man", Slot: slot, Manual: true, Status: StatusClaimed, Attempt: 1}
+		if err := store.Save(State{
+			Version: StateVersion,
+			Jobs: map[string]*JobState{
+				"boot-past-grace":   {LastSlot: slot, ActiveRun: &pgRun},
+				"boot-manual-defer": {LastSlot: slot, ActiveRun: &manRun},
+			},
+		}); err != nil {
+			t.Fatal(err)
+		}
+
+		transientErr := errors.New("peer still attaching")
+		fake := newFakeAdapter(slot.Add(time.Hour)) // well past 10m grace
+		fake.addTarget("peer-w1:sess-pg", "inst-pg", true)
+		fake.addTarget("peer-w1:sess-man", "inst-man", false)
+		fake.onLookupTurn = func(ref, mutID string) (TurnResult, bool, error, bool) {
+			return TurnResult{}, false, transientErr, true
+		}
+
+		loop := NewLoop(dir, store, fake)
+		if err := loop.Reconcile(context.Background()); !errors.Is(err, transientErr) {
+			t.Fatalf("Reconcile err = %v, want transientErr", err)
+		}
+
+		// Tick while transient error persists must NOT expire past-grace run to missed.
+		fake.advance(time.Minute)
+		_ = loop.Tick(context.Background())
+		pgJS := loadJobState(t, store, "boot-past-grace")
+		if pgJS.ActiveRun == nil || pgJS.ActiveRun.Status != StatusClaimed || len(pgJS.Runs) != 0 {
+			t.Fatalf("boot-past-grace during transient error = %+v, want claimed with 0 runs", pgJS)
+		}
+
+		// Error clears: past-grace landed turn adopts as running; manual unlanded run clears with 0 runs.
+		fake.onLookupTurn = nil
+		fake.setTurnReceipt("peer-w1:sess-pg", dispatchMutationID("boot-past-grace", pgRun), TurnResult{
+			SessionID:  "sess-pg",
+			InstanceID: "inst-pg",
+			TurnID:     "turn-pg-landed",
+		})
+		fake.advance(time.Minute)
+		if err := loop.Tick(context.Background()); err != nil {
+			t.Fatalf("Tick after reconnect: %v", err)
+		}
+		pgJS = loadJobState(t, store, "boot-past-grace")
+		if pgJS.ActiveRun == nil || pgJS.ActiveRun.Status != StatusRunning || pgJS.ActiveRun.TurnID != "turn-pg-landed" {
+			t.Fatalf("boot-past-grace after reconnect = %+v, want adopted running turn-pg-landed", pgJS.ActiveRun)
+		}
+		manJS := loadJobState(t, store, "boot-manual-defer")
+		if manJS.ActiveRun != nil || len(manJS.Runs) != 0 || manJS.FailStreak != 0 {
+			t.Fatalf("boot-manual-defer after clean not-found = %+v, want cleared ActiveRun, 0 runs, streak=0", manJS)
+		}
+	})
+}

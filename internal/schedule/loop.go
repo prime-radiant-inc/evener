@@ -58,6 +58,7 @@ type Loop struct {
 	disabledAtHash          map[string]string
 	deleting                map[string]bool
 	clearDeletingOnPassExit map[string]bool
+	bootReconciling         map[string]string
 	passActive              bool
 	dispatchingJob          string
 	dispatchingDone         chan struct{}
@@ -81,6 +82,7 @@ func NewLoop(dir string, store *Store, adapter Adapter) *Loop {
 		disabledAtHash:          make(map[string]string),
 		deleting:                make(map[string]bool),
 		clearDeletingOnPassExit: make(map[string]bool),
+		bootReconciling:         make(map[string]string),
 	}
 }
 
@@ -293,7 +295,15 @@ func (l *Loop) Reconcile(ctx context.Context) error {
 			}
 			continue
 		}
-		if err := l.reconcileJob(ctx, job, *js.ActiveRun, js.TargetSession, js.PausedBy); err != nil {
+		err := l.reconcileJob(ctx, job, *js.ActiveRun, js.TargetSession, js.PausedBy)
+		if js.ActiveRun.Status == StatusClaimed {
+			if err != nil {
+				l.setBootReconciling(jobID, js.ActiveRun.RunID)
+			} else {
+				l.clearBootReconciling(jobID, js.ActiveRun.RunID)
+			}
+		}
+		if err != nil {
 			errs = append(errs, err)
 		}
 	}
@@ -672,6 +682,15 @@ func (l *Loop) tickJob(ctx context.Context, job loadedJob) error {
 	if js.ActiveRun != nil && (js.ActiveRun.Status == StatusClaimed || js.ActiveRun.Status == StatusPending) {
 		if js.ActiveRun.Manual {
 			js, err = l.reconcileManualActiveRun(ctx, job, js, now)
+			if err != nil {
+				return err
+			}
+		} else if js.ActiveRun.Status == StatusClaimed && l.isBootReconciling(job.def.ID, js.ActiveRun.RunID) {
+			if err := l.reconcileJob(ctx, job, *js.ActiveRun, js.TargetSession, js.PausedBy); err != nil {
+				return err
+			}
+			l.clearBootReconciling(job.def.ID, js.ActiveRun.RunID)
+			js, err = l.loadJobState(job.def.ID)
 			if err != nil {
 				return err
 			}
@@ -1813,6 +1832,26 @@ func (l *Loop) isDeleting(jobID string) bool {
 	return l.deleting[jobID]
 }
 
+func (l *Loop) setBootReconciling(jobID, runID string) {
+	l.mu.Lock()
+	l.bootReconciling[jobID] = runID
+	l.mu.Unlock()
+}
+
+func (l *Loop) clearBootReconciling(jobID, runID string) {
+	l.mu.Lock()
+	if l.bootReconciling[jobID] == runID {
+		delete(l.bootReconciling, jobID)
+	}
+	l.mu.Unlock()
+}
+
+func (l *Loop) isBootReconciling(jobID, runID string) bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return runID != "" && l.bootReconciling[jobID] == runID
+}
+
 // beginDelete marks jobID as deleting under l.mu and evicts it from l.jobs so
 // any in-flight tick stops before starting a new dispatch, returning any
 // previously cached job for rollback or Cancel fallback.
@@ -1822,6 +1861,7 @@ func (l *Loop) beginDelete(jobID string) (loadedJob, bool) {
 	l.jobGen[jobID]++
 	l.deleting[jobID] = true
 	delete(l.clearDeletingOnPassExit, jobID)
+	delete(l.bootReconciling, jobID)
 	prev, ok := l.jobs[jobID]
 	delete(l.jobs, jobID)
 	delete(l.disabledAtHash, jobID)
