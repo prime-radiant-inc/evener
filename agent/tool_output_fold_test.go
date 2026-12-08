@@ -1058,3 +1058,105 @@ func TestToolOutputFold_ForkContextAndResumeFoldConsumedGrepWithWorkingTranscrip
 		}
 	})
 }
+
+func TestToolOutputFold_StrategyOnlyOutputLimitPreservesRegistryResultAcrossLiveAndRebuild(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	stateDir := t.TempDir()
+	memDir := t.TempDir()
+	noAgents := filepath.Join(t.TempDir(), "no-AGENTS.md")
+
+	// ~25 KiB across 160 lines (< 200 line cap, > 20,000 char cap):
+	// Strategy: tail drops HEAD_ONLY_SENTINEL_1102 and keeps TAIL_ONLY_SENTINEL_9904.
+	var grepLines []string
+	for i := range 160 {
+		tag := "row"
+		if i == 2 {
+			tag = "HEAD_ONLY_SENTINEL_1102"
+		}
+		if i == 157 {
+			tag = "TAIL_ONLY_SENTINEL_9904"
+		}
+		grepLines = append(grepLines, fmt.Sprintf("TAILMATCH %04d %s %s", i, tag, strings.Repeat("t", 140)))
+	}
+	if err := os.WriteFile(filepath.Join(dir, "tailcorpus.txt"), []byte(strings.Join(grepLines, "\n")+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	c := llm.NewClient()
+	adapter := newFakeAdapter("anthropic",
+		func(llm.Request) llm.Response {
+			return agenttest.ToolCallResponse(llm.ToolCallData{
+				ID:        "grep_tail",
+				Name:      "grep",
+				Arguments: json.RawMessage(`{"pattern":"TAILMATCH","max_results":180,"intent":"Searching tail corpus"}`),
+				Type:      "function",
+			})
+		},
+		func(llm.Request) llm.Response {
+			return agenttest.ToolCallResponse(communicateCall("done_tail", "ok"))
+		},
+	)
+	c.Register(adapter)
+
+	sess := newSession(t, withClient(c), withProfile(newAnthropicProfile("claude-test")), withDir(dir), withConfig(SessionConfig{
+		StateDir:        stateDir,
+		MemoryStateRoot: memDir,
+		MemoryProjectID: "fold-grep-tail-strategy",
+		AgentsDocPath:   noAgents,
+		ToolOutputLimits: map[string]schema.ToolOutputLimit{
+			"grep": {Strategy: schema.TruncTail},
+		},
+	}))
+	defer sess.Close()
+
+	if _, err := sess.ProcessInput(tripwireCtx(t), "search tailcorpus", nil); err != nil {
+		t.Fatalf("ProcessInput: %v", err)
+	}
+	reqs := adapter.Requests()
+	if len(reqs) < 2 {
+		t.Fatalf("requests = %d, want >= 2", len(reqs))
+	}
+	liveOut := toolResultTextForCall(reqs[1], "grep_tail")
+	if strings.Contains(liveOut, "HEAD_ONLY_SENTINEL_1102") || !strings.Contains(liveOut, "TAIL_ONLY_SENTINEL_9904") {
+		t.Fatalf("live request ignored Strategy=tail override (len=%d)", len(liveOut))
+	}
+	if reqs[1].UncachedTailMessages != 0 {
+		t.Fatalf("live request UncachedTailMessages = %d, want 0 when explicit Strategy override is set", reqs[1].UncachedTailMessages)
+	}
+
+	savedMeta, err := schema.LoadSessionMeta(stateDir, sess.ID())
+	if err != nil {
+		t.Fatalf("LoadSessionMeta: %v", err)
+	}
+	rc := llm.NewClient()
+	ra := newFakeAdapter("anthropic",
+		func(llm.Request) llm.Response {
+			return agenttest.ToolCallResponse(communicateCall("done_resumed_tail", "ok"))
+		},
+	)
+	rc.Register(ra)
+	restored, err := RestoreSessionFromMetaWithConfig(
+		rc,
+		newAnthropicProfile("claude-test"),
+		execenv.NewLocalExecutionEnvironment(dir),
+		savedMeta,
+		RestoreSessionConfig{StateDir: stateDir, MemoryStateRoot: memDir},
+	)
+	if err != nil {
+		t.Fatalf("RestoreSessionFromMetaWithConfig: %v", err)
+	}
+	defer restored.Close()
+
+	if _, err := restored.ProcessInput(tripwireCtx(t), "follow up", nil); err != nil {
+		t.Fatalf("restored ProcessInput: %v", err)
+	}
+	rReqs := ra.Requests()
+	if len(rReqs) < 1 {
+		t.Fatal("restored session issued no requests")
+	}
+	resumedOut := toolResultTextForCall(rReqs[0], "grep_tail")
+	if resumedOut != liveOut {
+		t.Fatalf("resumed grep output changed under Strategy=tail override: got len=%d want len=%d", len(resumedOut), len(liveOut))
+	}
+}

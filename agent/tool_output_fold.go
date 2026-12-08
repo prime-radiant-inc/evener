@@ -63,7 +63,7 @@ func hasExplicitToolOutputLimitInMap(limits map[string]schema.ToolOutputLimit, t
 		return false
 	}
 	lim, ok := limits[toolName]
-	return ok && (lim.MaxChars > 0 || lim.MaxLines > 0)
+	return ok && (lim.MaxChars > 0 || lim.MaxLines > 0 || lim.Strategy != "")
 }
 
 func (s *Session) hasExplicitToolOutputLimit(toolName string) bool {
