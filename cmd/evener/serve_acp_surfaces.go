@@ -22,6 +22,7 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"primeradiant.com/evener/agent"
+	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/memorypages"
 	"primeradiant.com/evener/agent/schema"
@@ -186,16 +187,22 @@ type acpMCPService struct {
 	store atomic.Pointer[acpbridge.Store]
 	// cwd is the session working directory bare URL paths resolve against.
 	cwd string
-	// stateDir and sessionID name the worker's session, so task_list reads the
-	// same file-backed task store the native session uses.
+	// stateDir and sessionID name the worker's session, so the memory audit
+	// journal and the shared task store point at the same durable session.
 	stateDir  string
 	sessionID string
+	// tasks is the one TaskStore this serve root shares, so the cursor seeded
+	// at resume and every later surface mutation publish from one incarnation.
+	tasks *taskpkg.TaskStore
+	// emit publishes a surface mutation's event after its durable write lands.
+	// It is nil until the worker's server exists.
+	emit func(events.SessionEvent)
 }
 
 // startACPMCPService opens the private listener through the serve deps' own
 // seam, so the service shares the worker's lifecycle. A failed setup admits
 // nothing.
-func startACPMCPService(ctx context.Context, listen func(context.Context, string, string) (net.Listener, error), surfaceRevoked bool, promptLive func() bool, cwd, stateDir, sessionID string) (*acpMCPService, error) {
+func startACPMCPService(ctx context.Context, listen func(context.Context, string, string) (net.Listener, error), surfaceRevoked bool, promptLive func() bool, cwd, stateDir, sessionID string, tasks *taskpkg.TaskStore, emit func(events.SessionEvent)) (*acpMCPService, error) {
 	// A Unix socket address is length-bounded, so the service's directory must
 	// be short: the ambient temp dir can be far longer than the limit.
 	dir, err := os.MkdirTemp("/tmp", "evr-")
@@ -207,7 +214,7 @@ func startACPMCPService(ctx context.Context, listen func(context.Context, string
 		_ = os.RemoveAll(dir)
 		return nil, err
 	}
-	s := &acpMCPService{dir: dir, addr: listener.Addr().String(), grant: rand.Text(), finished: make(chan struct{}), surfaceRevoked: surfaceRevoked, promptLive: promptLive, cwd: cwd, stateDir: stateDir, sessionID: sessionID}
+	s := &acpMCPService{dir: dir, addr: listener.Addr().String(), grant: rand.Text(), finished: make(chan struct{}), surfaceRevoked: surfaceRevoked, promptLive: promptLive, cwd: cwd, stateDir: stateDir, sessionID: sessionID, tasks: tasks, emit: emit}
 	s.server = &http.Server{Handler: http.HandlerFunc(s.answer)}
 	go func() {
 		defer close(s.finished)
@@ -357,6 +364,10 @@ func (s *acpMCPService) applyMeta(mutate func(*schema.SessionMeta)) (bool, error
 // worker's Store has opened the session meta.
 var errMemoryMetaUnavailable = errors.New("session metadata is not available")
 
+// errTaskStoreUnavailable is the tool error task_list answers before the
+// shared task store exists for this serve root.
+var errTaskStoreUnavailable = errors.New("the task list is not available")
+
 // metaUnavailable is the tool error a surface answers before the worker's
 // Store has opened the session meta.
 func metaUnavailable() reviewmcp.Answer {
@@ -407,6 +418,7 @@ func (s *acpMCPService) notesAgentSet(raw json.RawMessage) reviewmcp.Answer {
 	if saveErr != nil {
 		return toolErrorAnswer(fmt.Errorf("notes_agent_set: save session meta: %w", saveErr))
 	}
+	s.publishNotes()
 	return toolResultAnswer(acpMCPAgentNoteAnswer{AgentNote: stored})
 }
 
@@ -434,6 +446,7 @@ func (s *acpMCPService) urlsAdd(raw json.RawMessage) reviewmcp.Answer {
 	if saveErr != nil {
 		return toolErrorAnswer(fmt.Errorf("urls_add: save session meta: %w", saveErr))
 	}
+	s.publishURLs()
 	return toolResultAnswer(entry)
 }
 
@@ -458,6 +471,7 @@ func (s *acpMCPService) urlsRemove(raw json.RawMessage) reviewmcp.Answer {
 	if saveErr != nil {
 		return toolErrorAnswer(fmt.Errorf("urls_remove: save session meta: %w", saveErr))
 	}
+	s.publishURLs()
 	return toolResultAnswer(acpMCPURLRemoveAnswer{ID: args.ID})
 }
 
@@ -479,7 +493,10 @@ func (s *acpMCPService) taskList(raw json.RawMessage) reviewmcp.Answer {
 	if err != nil {
 		return toolErrorAnswer(err)
 	}
-	store := taskpkg.NewTaskStore(s.stateDir, s.sessionID)
+	store := s.tasks
+	if store == nil {
+		return toolErrorAnswer(errTaskStoreUnavailable)
+	}
 	if err := store.Load(); err != nil {
 		return toolErrorAnswer(err)
 	}
@@ -490,11 +507,79 @@ func (s *acpMCPService) taskList(raw json.RawMessage) reviewmcp.Answer {
 		}
 		return toolResultAnswer(tasks)
 	}
-	mutation, err := agent.ApplyTaskToolMutation(store, adds, updates, nil)
+	var mutation agent.TaskToolMutation
+	var epoch, revision uint64
+	err = store.MutateAndPublish(func(publishedEpoch, publishedRevision uint64) error {
+		epoch, revision = publishedEpoch, publishedRevision
+		var applyErr error
+		mutation, applyErr = agent.ApplyTaskToolMutation(store, adds, updates, nil)
+		return applyErr
+	})
 	if err != nil {
 		return toolErrorAnswer(err)
 	}
+	s.publishTaskUpdate(mutation.After, epoch, revision)
 	return toolResultAnswer(agent.TaskToolStateSnapshot(mutation.After, mutation.Started, mutation.Settled))
+}
+
+// publishNotes pushes the notes carrier from the durable snapshot. It is called
+// only after a successful save, so a refused or failed mutation publishes
+// nothing.
+func (s *acpMCPService) publishNotes() {
+	if s.emit == nil {
+		return
+	}
+	meta, read := s.metaSnapshot()
+	if !read {
+		return
+	}
+	s.emit(events.New(events.NotesUpdatedData{HumanNote: meta.HumanNote, AgentNote: meta.AgentNote}))
+}
+
+// publishURLs pushes the URL carrier from the durable snapshot, after a
+// successful save.
+func (s *acpMCPService) publishURLs() {
+	if s.emit == nil {
+		return
+	}
+	meta, read := s.metaSnapshot()
+	if !read {
+		return
+	}
+	urls := make([]events.SessionURLData, 0, len(meta.SessionURLs))
+	for _, entry := range meta.SessionURLs {
+		urls = append(urls, events.SessionURLData{
+			ID:      entry.ID,
+			URL:     entry.URL,
+			Label:   entry.Label,
+			AddedBy: entry.AddedBy,
+			AddedAt: entry.AddedAt,
+		})
+	}
+	s.emit(events.New(events.UrlsUpdatedData{URLs: urls}))
+}
+
+// publishTaskUpdate pushes the task carrier after the mutation's durable save.
+// The cursor names the shared store this surface mutates, so the resumed root's
+// event stream accepts the update.
+func (s *acpMCPService) publishTaskUpdate(tasks []taskpkg.Task, epoch, revision uint64) {
+	if s.emit == nil {
+		return
+	}
+	summary := taskpkg.Summarize(tasks)
+	data := events.TaskUpdatedData{
+		Total:                   summary.Total,
+		Done:                    summary.Done,
+		Cancelled:               summary.Cancelled,
+		Remaining:               summary.Remaining,
+		TaskStoreOwnerSessionID: s.sessionID,
+		TaskPublicationEpoch:    epoch,
+		TaskPublicationRevision: revision,
+	}
+	if summary.Current != nil {
+		data.Current = &events.TaskSummaryData{ID: summary.Current.ID, Description: summary.Current.Description}
+	}
+	s.emit(events.New(data))
 }
 
 // memoryArguments decodes one memory call's argument object.

@@ -258,6 +258,17 @@ func (s *TaskStore) MutateAndPublish(fn func(epoch, revision uint64) error) erro
 	return fn(s.publicationEpoch, s.publicationRevision)
 }
 
+// PublicationCursor returns this store incarnation's publication epoch and the
+// newest revision it has published. A producer outside the session (a resumed
+// root seeding its event-routing cursor) reads it so later MutateAndPublish
+// events from this same shared store carry a cursor the consumer accepts. The
+// values are process-local routing metadata, not durable state.
+func (s *TaskStore) PublicationCursor() (epoch, revision uint64) {
+	s.mutationPublicationMu.Lock()
+	defer s.mutationPublicationMu.Unlock()
+	return s.publicationEpoch, s.publicationRevision
+}
+
 // SetClock overrides the store's time source. Used by tests for deterministic
 // timestamps; returns the store for call chaining.
 func (s *TaskStore) SetClock(now func() time.Time) *TaskStore {

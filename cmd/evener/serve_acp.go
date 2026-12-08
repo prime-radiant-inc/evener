@@ -84,6 +84,9 @@ func serveACP(ctx context.Context, cancel context.CancelFunc, deps serveDeps, pr
 		}
 	}
 	w := &acpWorker{ctx: ctx, id: id, stateDir: stateDir, profile: profileID}
+	// One TaskStore per serve root: the resume seed reads this incarnation's
+	// cursor and every surface mutation publishes from the same one.
+	tasks := taskpkg.NewTaskStore(stateDir, id)
 	// The private MCP service lives exactly as long as this worker's session.
 	var surfaces *acpMCPService
 	defer func() { surfaces.Close() }()
@@ -124,7 +127,7 @@ func serveACP(ctx context.Context, cancel context.CancelFunc, deps serveDeps, pr
 				return nil, err
 			}
 			if profileID != "pi" && meta.MCPToolsEnabled {
-				surfaces, err = startACPMCPService(ctx, deps.listen, !profile.MCPToolsEnabled(), w.promptLive, cwd, stateDir, id)
+				surfaces, err = startACPMCPService(ctx, deps.listen, !profile.MCPToolsEnabled(), w.promptLive, cwd, stateDir, id, tasks, w.emit)
 				if err != nil {
 					return nil, err
 				}
@@ -137,7 +140,7 @@ func serveACP(ctx context.Context, cancel context.CancelFunc, deps serveDeps, pr
 		} else if profile.MCPToolsEnabled() && profileID != "pi" {
 			// Pi stores the opt-in but does not forward session servers on this pin.
 			optedIn = true
-			surfaces, err = startACPMCPService(ctx, deps.listen, false, w.promptLive, cwd, stateDir, id)
+			surfaces, err = startACPMCPService(ctx, deps.listen, false, w.promptLive, cwd, stateDir, id, tasks, w.emit)
 			if err != nil {
 				return nil, err
 			}
@@ -244,20 +247,39 @@ func serveACP(ctx context.Context, cancel context.CancelFunc, deps serveDeps, pr
 		if err != nil {
 			return err
 		}
-		srv.SetNotesHumanSetFunc(headless.SetHumanNote)
+		srv.SetNotesHumanSetFunc(func(clientMutationID, note string) (appwire.NotesHumanSetResponse, error) {
+			response, err := headless.SetHumanNote(clientMutationID, note)
+			if err != nil {
+				return response, err
+			}
+			if meta, err := schema.LoadSessionMeta(stateDir, id); err != nil {
+				serveLogf(deps.serveDiag, id, "ACP notes/human/set: read saved whiteboard: %v", err)
+			} else {
+				srv.RecordAppEvent(events.New(events.NotesUpdatedData{HumanNote: meta.HumanNote, AgentNote: meta.AgentNote}))
+			}
+			return response, nil
+		})
 		srv.SetUrlsRemoveFunc(func(clientMutationID, urlID string) (bool, error) {
 			meta, err := schema.LoadSessionMeta(stateDir, id)
 			if err != nil {
 				return false, err
 			}
-			return headless.RemoveSessionURL(clientMutationID, urlID, meta.SessionURLs)
+			removed, err := headless.RemoveSessionURL(clientMutationID, urlID, meta.SessionURLs)
+			if err != nil || !removed {
+				return removed, err
+			}
+			if updated, err := schema.LoadSessionMeta(stateDir, id); err != nil {
+				serveLogf(deps.serveDiag, id, "ACP urls/remove: read saved URL list: %v", err)
+			} else {
+				srv.RecordAppEvent(events.New(events.UrlsUpdatedData{URLs: sessionURLEventData(updated.SessionURLs)}))
+			}
+			return true, nil
 		})
 		srv.SetTasksFunc(func() []appwire.Task {
-			store := taskpkg.NewTaskStore(stateDir, id)
-			if err := store.Load(); err != nil {
+			if err := tasks.Load(); err != nil {
 				return nil
 			}
-			return store.View()
+			return tasks.View()
 		})
 	}
 	ref := appwire.Ref{SourceID: "local", ThreadID: id}.String()
@@ -269,22 +291,38 @@ func serveACP(ctx context.Context, cancel context.CancelFunc, deps serveDeps, pr
 	w.store.SetHistoryHooks(hooks.Recorded, hooks.Published)
 	srv.ReplaceAppIdentity(prepared.WithRecordedLength(w.store.RecordedLength()).WithBootGeneration(w.store.BootGeneration()), nil)
 	if resume != "" {
-		// ACP has no native session to sample, so seed the envelope's
-		// shared-notes carriers from the persisted whiteboard. A resumed root
-		// keeps serving its saved notes even when the harness could not restore
-		// the session; without this seed its thread/read would report none.
+		// ACP has no native session to sample, so seed the envelope from the
+		// persisted whiteboard and task list. A resumed root keeps serving its
+		// saved state even when the harness could not restore the session;
+		// without this seed its thread/read would report none. The task seed
+		// also installs the shared store's publication cursor, so later task
+		// updates pass the event stream's fence.
+		seed := server.AppResumeSeed{TaskStoreOwnerSessionID: id}
 		if meta, err := schema.LoadSessionMeta(stateDir, id); err != nil {
 			serveLogf(deps.serveDiag, id, "ACP resume: read saved whiteboard: %v", err)
 		} else {
-			srv.RecordAppEvent(events.New(events.NotesUpdatedData{HumanNote: meta.HumanNote, AgentNote: meta.AgentNote}))
-			if len(meta.SessionURLs) > 0 {
-				urls := make([]events.SessionURLData, 0, len(meta.SessionURLs))
-				for _, entry := range meta.SessionURLs {
-					urls = append(urls, events.SessionURLData{ID: entry.ID, URL: entry.URL, Label: entry.Label, AddedBy: entry.AddedBy, AddedAt: entry.AddedAt})
-				}
-				srv.RecordAppEvent(events.New(events.UrlsUpdatedData{URLs: urls}))
+			seed.HumanNote = meta.HumanNote
+			seed.AgentNote = meta.AgentNote
+			for _, entry := range meta.SessionURLs {
+				seed.URLs = append(seed.URLs, appwire.SessionURL{ID: entry.ID, URL: entry.URL, Label: entry.Label, AddedBy: entry.AddedBy, AddedAt: entry.AddedAt})
 			}
 		}
+		if err := tasks.Load(); err != nil {
+			serveLogf(deps.serveDiag, id, "ACP resume: read saved task list: %v", err)
+		} else {
+			summary := taskpkg.Summarize(tasks.View())
+			seed.Tasks = &appwire.TaskAggregate{
+				Total:     summary.Total,
+				Done:      summary.Done,
+				Cancelled: summary.Cancelled,
+				Remaining: summary.Remaining,
+			}
+			if summary.Current != nil {
+				seed.Tasks.Current = &appwire.TaskSummary{ID: summary.Current.ID, Description: summary.Current.Description}
+			}
+			seed.TaskPublicationEpoch, seed.TaskPublicationRevision = tasks.PublicationCursor()
+		}
+		srv.SeedAppResumeState(seed)
 	}
 	w.srv = srv
 	w.child = child
@@ -310,4 +348,20 @@ func serveACP(ctx context.Context, cancel context.CancelFunc, deps serveDeps, pr
 		w.observeExit(child)
 	}
 	return serveOwnerHTTP(ctx, cancel, deps, srv, listener, w.close)
+}
+
+// sessionURLEventData converts a persisted URL list into the event payload's
+// entries, shared by the resume seed and the human remove verb.
+func sessionURLEventData(urls []schema.SessionURL) []events.SessionURLData {
+	entries := make([]events.SessionURLData, 0, len(urls))
+	for _, entry := range urls {
+		entries = append(entries, events.SessionURLData{
+			ID:      entry.ID,
+			URL:     entry.URL,
+			Label:   entry.Label,
+			AddedBy: entry.AddedBy,
+			AddedAt: entry.AddedAt,
+		})
+	}
+	return entries
 }

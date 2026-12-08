@@ -48,6 +48,11 @@ type acpWorker struct {
 
 func (w *acpWorker) emit(event events.SessionEvent) {
 	event.SessionID = w.id
+	// A surface call can reach a tool before setup installs the server. There
+	// are no subscribers then, so the event has nowhere to go.
+	if w.srv == nil {
+		return
+	}
 	w.srv.RecordAppEvent(event)
 }
 
