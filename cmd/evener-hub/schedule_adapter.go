@@ -413,19 +413,22 @@ func (a *hubScheduleAdapter) PollTurn(ctx context.Context, ref, sessionID, turnI
 	if isTargetDeletedError(liveErr) {
 		return schedule.RunStatus{}, fmt.Errorf("%w: %w", schedule.ErrTargetMissing, liveErr)
 	}
+	if errors.Is(liveErr, context.Canceled) || errors.Is(liveErr, context.DeadlineExceeded) {
+		return schedule.RunStatus{}, liveErr
+	}
 
 	// On a live-read error, settle only on saved terminal evidence (spec §14).
 	// A non-terminal saved entry or a mere past-store hit is not proof that a
 	// live daemon died; only a local route miss confirmed absent by the roster
 	// establishes DaemonDead.
 	rs, turnFound, sessionFound, savedErr := a.pollSavedTurn(ctx, ref, sessionID, turnID)
-	if savedErr != nil {
-		return schedule.RunStatus{}, savedErr
-	}
-	if turnFound && isTerminalRunStatus(rs.Status) {
+	if savedErr == nil && turnFound && isTerminalRunStatus(rs.Status) {
 		return rs, nil
 	}
 	if isDeadSessionError(liveErr) {
+		if savedErr != nil {
+			return schedule.RunStatus{}, savedErr
+		}
 		isLocal := true
 		if parsed, parseErr := appwire.ParseRef(ref); parseErr == nil && parsed.SourceID != appwire.LocalSourceID {
 			isLocal = false

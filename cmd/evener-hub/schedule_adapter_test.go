@@ -3161,6 +3161,18 @@ created_at = "2026-12-07T08:00:00Z"
 	if rs, pollErr := f.adapter.PollTurn(ctx, origRef, origID, "turn-absent"); pollErr != nil || !rs.DaemonDead {
 		t.Fatalf("PollTurn(absent turn, confirmed absence) = (%+v, %v), want DaemonDead=true, nil err", rs, pollErr)
 	}
+
+	// 5. A canceled live read must preserve context.Canceled rather than
+	// surfacing a concurrent TranscriptIndexLocked error from Past.
+	lockedErr := error(appwire.TranscriptIndexLocked())
+	injectErr.Store(&lockedErr)
+	faultSrc := &faultReadSource{LocalDaemonSource: f.source}
+	faultSrc.setReadErr(context.Canceled)
+	f.sources.Add(faultSrc)
+	f.adapter.sources = f.sources
+	if rs, pollErr := f.adapter.PollTurn(ctx, origRef, origID, t1.TurnID); !errors.Is(pollErr, context.Canceled) || rs.DaemonDead {
+		t.Fatalf("PollTurn(ctx.Canceled + TranscriptIndexLocked) = (%+v, %v), want context.Canceled and DaemonDead=false", rs, pollErr)
+	}
 }
 
 type remoteInterruptTestSource struct {
