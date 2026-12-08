@@ -69,7 +69,7 @@ export function rowText(
 		case "notice":
 			return row.notifications
 				? row.notifications.map((fragment) => fragmentText(fragment, delegates)).join("\n")
-				: [row.label, row.text].filter(Boolean).join("\n");
+				: [row.label, row.text, row.commentary].filter(Boolean).join("\n");
 		case "assistant":
 			return row.markdown;
 		case "failure":

@@ -277,7 +277,7 @@ describe("finding words in a delegate or job notification", () => {
 		expect(findMatches([group], "quokka-reasoning-body")).toEqual([0]);
 	});
 
-	it("resolves selectedKey onto the containing details group when a standalone wake folds", () => {
+	it("resolves selectedKey onto the containing details group when a member's commentary carries the hit", () => {
 		const q1: Extract<TimelineRow, { kind: "notice" }> = {
 			kind: "notice",
 			id: "qy_1",
@@ -286,15 +286,15 @@ describe("finding words in a delegate or job notification", () => {
 			family: "lifecycle",
 			tone: "system",
 			eventKind: "quiet_yield",
-			label: "Ended turn quietly",
-			text: "quokka-folded-prose",
-			rendersMarkdown: true,
+			text: "Ended turn quietly",
+			commentary: "quokka-folded-prose",
 		};
 		const q2: Extract<TimelineRow, { kind: "notice" }> = {
 			...q1,
 			id: "qy_2",
 			turnId: "t2",
 			text: "other",
+			commentary: undefined,
 		};
 		const foldedRows: TimelineRow[] = [
 			{ kind: "details", id: "quiet-yields:qy_1", entries: [q1, q2], summary: "2 quiet yields" },
@@ -315,9 +315,7 @@ describe("finding words in a delegate or job notification", () => {
 			family: "lifecycle",
 			tone: "system",
 			eventKind: "quiet_yield",
-			label: "Ended turn quietly",
 			text,
-			rendersMarkdown: true,
 		});
 		const priorHitRow: Extract<TimelineRow, { kind: "assistant" }> = {
 			kind: "assistant",
@@ -348,9 +346,7 @@ describe("finding words in a delegate or job notification", () => {
 			family: "lifecycle",
 			tone: "system",
 			eventKind: "quiet_yield",
-			label: "Ended turn quietly",
 			text,
-			rendersMarkdown: true,
 		});
 		const w1 = q("qy_m1", "t1", "quokka-repeat alpha");
 		const w2 = q("qy_m2", "t2", "quokka-repeat beta");

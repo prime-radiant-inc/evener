@@ -77,8 +77,9 @@ export function systemMessageTexts(
   }
   if (isQuietYield(item)) {
     const words = systemEventWords(item);
-    const label = markdownAsRead(words.label ?? words.text);
-    return words.rendersMarkdown ? [label, markdownAsRead(words.text)] : [label];
+    return words.commentary === undefined
+      ? [markdownAsRead(words.text)]
+      : [markdownAsRead(words.text), markdownAsRead(words.commentary)];
   }
   return [noticeText(item)];
 }
@@ -92,16 +93,13 @@ export interface SystemNoticePlacement {
   readonly opensIgnoreBaseline?: boolean;
 }
 
-/** Where a notice rendered as its own row puts its words: a quiet line's
- * Markdown or a scaffold's text sits behind its own disclosure, and a
- * scaffold's notes snapshot ignores the expand-all baseline. The row plan has
- * already decided the notice's grouping, so this reads the item alone rather
- * than reclassifying the turn the row came from. */
+/** Where a notice rendered as its own row puts its words: a scaffold's text
+ * sits behind its own disclosure, and a notes snapshot ignores the
+ * expand-all baseline. A quiet yield renders flat, so a hit opens nothing.
+ * The row plan has already decided the notice's grouping, so this reads the
+ * item alone rather than reclassifying the turn the row came from. */
 export function standaloneSystemNoticePlacement(item: ItemModel): SystemNoticePlacement | null {
   if (item.type !== "systemMessage") return null;
-  if (isQuietYield(item) && systemEventWords(item).rendersMarkdown) {
-    return { opens: [item.id], opensIgnoreBaseline: true };
-  }
   if (isScaffoldItem(item)) {
     return { opens: [item.id], ...(item.eventKind === "notes-context" ? { opensIgnoreBaseline: true } : {}) };
   }
@@ -112,16 +110,10 @@ export function standaloneSystemNoticePlacement(item: ItemModel): SystemNoticePl
 export function groupedSystemNoticePlacement(
   item: ItemModel,
   groupId: string,
-  matchesText: (rendered: string) => boolean,
   ignoreGroupBaseline = false,
 ): SystemNoticePlacement {
   if (isScaffoldItem(item)) {
     return { opens: [groupId, item.id], ...(ignoreGroupBaseline ? { opensIgnoreBaseline: true } : {}) };
   }
-  if (!isQuietYield(item)) return { opens: [groupId], ...(ignoreGroupBaseline ? { opensIgnoreBaseline: true } : {}) };
-  const words = systemEventWords(item);
-  if (words.rendersMarkdown && matchesText(markdownAsRead(words.text))) {
-    return { opens: [groupId, item.id], opensIgnoreBaseline: true };
-  }
-  return { opens: [groupId], opensIgnoreBaseline: true };
+  return { opens: [groupId], ...(ignoreGroupBaseline ? { opensIgnoreBaseline: true } : {}) };
 }
