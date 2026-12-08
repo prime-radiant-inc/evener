@@ -58,6 +58,13 @@
   gap: var(--space-2);
 }
 
+/* Right-aligns one control on an action line; Button takes no className,
+   so the alignment rides a wrapper span. */
+.actionEnd {
+  display: inline-flex;
+  margin-left: auto;
+}
+
 /* The layout inside the add form's outlined Card. */
 .addForm {
   composes: stack3 from "../../../../styles/surface.module.css";
