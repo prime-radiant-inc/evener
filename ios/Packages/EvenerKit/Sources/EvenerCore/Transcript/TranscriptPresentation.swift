@@ -98,7 +98,6 @@ public final class TranscriptPresentation {
     @ObservationIgnored private let transcript: SessionTranscript
     @ObservationIgnored private let thread: ThreadStore
     @ObservationIgnored private var replies: [String: Reply] = [:]
-    @ObservationIgnored private var summaries: [String: (steps: [TranscriptRow], summary: RunSummary)] = [:]
     /// Disclosures the person toggled away from the preset's default.
     @ObservationIgnored private var opened: Set<String> = []
     public private(set) var arrangedVerbosity: TranscriptVerbosity?
@@ -149,10 +148,24 @@ public final class TranscriptPresentation {
         try? await thread.hydrateBodies(at: demand.map(\.position))
     }
 
-    /// Opens what the block folds, or folds it again: a long run, a thought,
-    /// a notice that holds text.
+    /// Opens what the block folds, or folds it again: an action group, a
+    /// thought, a notice that holds text.
     public func toggle(_ blockID: String) {
-        if opened.remove(blockID) == nil { opened.insert(blockID) }
+        if opened.remove(blockID) != nil {
+            arrange()
+            return
+        }
+        // Collapsing a group hides its members; reopening starts them folded.
+        if let index = blocks.firstIndex(where: { $0.id == blockID }),
+           case .actionGroup = blocks[index].content
+        {
+            var next = index + 1
+            while next < blocks.count, case .step = blocks[next].content {
+                opened.remove(blocks[next].id)
+                next += 1
+            }
+        }
+        opened.insert(blockID)
         arrange()
     }
 
@@ -756,6 +769,8 @@ public final class TranscriptPresentation {
                     case .activity, .user, .notice, .note, .failure: viewport[block.id] = body
                     default: break
                     }
+                case .step(let row, let open):
+                    if open, case .activity = row.content { viewport[block.id] = body }
                 default: break
                 }
             }
@@ -799,7 +814,6 @@ public final class TranscriptPresentation {
             _ = transcript.rows
             _ = transcript.searchRows
             _ = transcript.verbosity
-            _ = transcript.liveRunID
             _ = transcript.opening
             _ = transcript.loaded
             _ = transcript.displayInstance
@@ -855,14 +869,12 @@ public final class TranscriptPresentation {
 
         let arranged = TranscriptBlock.arrange(
             rows: rows,
-            liveRunID: showingLocatedHistory ? nil : transcript.liveRunID,
             opened: opened,
             matchingFind: foldsMatchingFind(in: rows),
             verbosity: transcript.verbosity,
             dividerTurnId: showingLocatedHistory ? nil : transcript.opening?.boundary.dividerTurnId,
             pending: showingLocatedHistory ? nil : transcript.pending,
             warnings: showingLocatedHistory ? [] : thread.unplacedWarnings,
-            summary: { [self] in summary(of: $0) },
             reply: { [replies] in replies[$0]?.content })
         // If the preset hides the passage itself, keep the nearest surviving
         // passage. This work is only needed when the person changes presets.
@@ -916,8 +928,8 @@ public final class TranscriptPresentation {
         }
     }
 
-    /// Only folds containing the query open for Find. Clearing the query restores
-    /// the folds the reader opened personally.
+    /// Only the disclosures containing the query open for Find. Clearing the
+    /// query restores the disclosures the reader opened personally.
     private func foldsMatchingFind(in rows: [TranscriptRow]) -> Set<String> {
         guard let query = find?.query.trimmingCharacters(in: .whitespacesAndNewlines), !query.isEmpty else { return [] }
         func matches(_ row: TranscriptRow) -> Bool {
@@ -927,7 +939,17 @@ public final class TranscriptPresentation {
         for row in rows {
             switch row.content {
             case .run(let run):
-                if run.steps.count > runFoldLimit && run.steps.contains(where: matches) { result.insert("fold:\(run.key)") }
+                guard transcript.verbosity.arrangesActionGroups else { break }
+                for (index, span) in actionSpans(in: run, groups: true).enumerated()
+                    where span.steps.contains(where: matches)
+                {
+                    if span.isActionGroup, let first = span.steps.first {
+                        result.insert(index == 0 ? actionGroupID(run.key) : actionGroupID(first.key))
+                        result.formUnion(span.steps.filter(matches).map(\.key))
+                    } else {
+                        result.formUnion(span.steps.filter(matches).map(\.key))
+                    }
+                }
             case .activity, .failure, .notice:
                 if matches(row) { result.insert(row.key) }
             default: break
@@ -980,17 +1002,5 @@ public final class TranscriptPresentation {
         if !showingLocatedHistory, held.count != replies.count {
             replies = replies.filter { held.contains($0.key) }
         }
-        // A transcript holds at most a run a row; more summaries than that
-        // are runs long gone.
-        if summaries.count > rows.count { summaries.removeAll(keepingCapacity: true) }
-    }
-
-    /// A run's summary, read from its calls' arguments once and kept while
-    /// the run's calls stay the same.
-    private func summary(of run: Run) -> RunSummary {
-        if let known = summaries[run.key], known.steps == run.steps { return known.summary }
-        let summary = run.summary
-        summaries[run.key] = (run.steps, summary)
-        return summary
     }
 }

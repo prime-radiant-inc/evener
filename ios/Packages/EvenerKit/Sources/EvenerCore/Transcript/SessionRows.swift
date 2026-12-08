@@ -14,8 +14,9 @@ import Foundation
 /// A turn that starts this long after the one before it gets a time marker.
 public let timeMarkerGap: TimeInterval = 10 * 60
 
-/// A subagent and a question are rows of their own, never steps.
-private let ownRowTools: Set<String> = ["delegate", "ask_user"]
+/// A subagent and a question are rows of their own, never steps or ordinary
+/// actions.
+let ownRowToolNames: Set<String> = ["delegate", "ask_user"]
 
 /// The label the reference reads a step's tool by: its name, else its
 /// intent, else the generic tool; an unknown item is the generic activity.
@@ -29,7 +30,7 @@ private func stepLabel(_ activity: Activity) -> String {
 
 private func isStep(_ row: TranscriptRow) -> Bool {
     guard case .activity(let activity) = row.content else { return false }
-    return activity.family != .reasoning && !ownRowTools.contains(stepLabel(activity))
+    return activity.family != .reasoning && !ownRowToolNames.contains(stepLabel(activity))
 }
 
 /// Lower detail levels keep ongoing work in the dock. Expanded calls and
@@ -38,7 +39,7 @@ private func inLivenessLine(_ row: TranscriptRow, verbosity: TranscriptVerbosity
     guard case .activity(let activity) = row.content else { return false }
     if activity.family == .tool && verbosity.expandsTools { return false }
     if activity.family == .reasoning && (verbosity.vector.reasoning || verbosity.vector.thinkingOpenByDefault) { return false }
-    return activity.state == .running && !ownRowTools.contains(stepLabel(activity))
+    return activity.state == .running && !ownRowToolNames.contains(stepLabel(activity))
 }
 
 extension TranscriptRows {
