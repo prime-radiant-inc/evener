@@ -182,20 +182,50 @@ func cloneTasks(tasks []Task) []Task {
 // cycle is one critical section across store instances. generation advances on
 // each successful save; a store whose last load or save saw an older value
 // refreshes from disk before staging its next mutation.
+//
+// This mutex covers one process. lock, the outer layer, also takes the file's
+// cross-process advisory lock; see lockTaskStoreCrossProcess for the lock file
+// convention, its stale-lock recovery, and the joiner contract every other
+// writer of the file is bound by.
 type taskFileWriter struct {
 	mu         sync.Mutex
 	generation uint64
+	// releaseOS releases the cross-process lock taken by lock. It is set only
+	// while mu is held and cleared by unlock.
+	releaseOS func()
 }
 
 // taskFileWriters is the process-wide registry of task-file writer seams. The
 // key is the cleaned store path, so every store instance in this process over
 // the same file (the native session, an ACP surface call, a hub handler that
-// runs here) joins the same seam. A writer in another process does not.
+// runs here) joins the same seam. A writer in another process joins the same
+// file through the cross-process lock lock takes, not through this registry.
 var taskFileWriters sync.Map // map[string]*taskFileWriter
 
 func taskFileWriterFor(path string) *taskFileWriter {
 	writer, _ := taskFileWriters.LoadOrStore(filepath.Clean(path), &taskFileWriter{})
 	return writer.(*taskFileWriter)
+}
+
+// lock joins the file's writer seam for one whole load-modify-save cycle: it
+// takes the cross-process advisory lock for path first, then the in-process
+// mutex, so the flock is the outer layer over the same-process serialization.
+// Callers must release it with unlock.
+func (w *taskFileWriter) lock(fs afero.Fs, path string) error {
+	release, err := lockTaskStoreCrossProcess(fs, path)
+	if err != nil {
+		return err
+	}
+	w.mu.Lock()
+	w.releaseOS = release
+	return nil
+}
+
+// unlock releases both layers taken by lock.
+func (w *taskFileWriter) unlock() {
+	w.releaseOS()
+	w.releaseOS = nil
+	w.mu.Unlock()
 }
 
 // TaskStore manages a persistent list of tasks stored as JSON.
@@ -376,11 +406,15 @@ func (s *TaskStore) ensureAvailableLocked() error {
 // beginMutationLocked joins the file-level writer seam and refreshes the store
 // from disk when another writer saved since this store last loaded or saved.
 // The seam stays held until the caller saves, so load-modify-save is one
-// critical section across every store instance over the file. Callers must
-// hold s.mu and must release the returned writer.
+// critical section across every store instance over the file, and the
+// cross-process lock inside writer.lock extends that section to writers in
+// other processes. Callers must hold s.mu and must release the returned writer
+// with writer.unlock.
 func (s *TaskStore) beginMutationLocked() (*taskFileWriter, error) {
 	writer := taskFileWriterFor(s.path)
-	writer.mu.Lock()
+	if err := writer.lock(s.fs, s.path); err != nil {
+		return nil, fmt.Errorf("lock task store: %w", err)
+	}
 	if !s.fileGenerationKnown {
 		s.fileGeneration = writer.generation
 		s.fileGenerationKnown = true
@@ -390,7 +424,7 @@ func (s *TaskStore) beginMutationLocked() (*taskFileWriter, error) {
 		return writer, nil
 	}
 	if err := s.loadLocked(writer); err != nil {
-		writer.mu.Unlock()
+		writer.unlock()
 		return nil, err
 	}
 	return writer, nil
@@ -561,7 +595,7 @@ func (s *TaskStore) Append(items []TaskInput) ([]Task, error) {
 	if err != nil {
 		return nil, err
 	}
-	defer writer.mu.Unlock()
+	defer writer.unlock()
 	if err := s.ensureAvailableLocked(); err != nil {
 		return nil, err
 	}
@@ -730,7 +764,7 @@ func (s *TaskStore) PopulateFromTemplates(templates []TaskTemplate, parentTasks 
 	if err != nil {
 		return err
 	}
-	defer writer.mu.Unlock()
+	defer writer.unlock()
 
 	if err := s.ensureAvailableLocked(); err != nil {
 		return err
@@ -790,7 +824,7 @@ func (s *TaskStore) Update(updates []TaskUpdate) (TaskUpdateSnapshot, error) {
 	if err != nil {
 		return TaskUpdateSnapshot{}, err
 	}
-	defer writer.mu.Unlock()
+	defer writer.unlock()
 
 	if err := s.ensureAvailableLocked(); err != nil {
 		return TaskUpdateSnapshot{}, err
@@ -961,7 +995,7 @@ func (s *TaskStore) ApplyBatch(adds []TaskInput, updates []TaskUpdate) (TaskUpda
 	if err != nil {
 		return TaskUpdateSnapshot{}, err
 	}
-	defer writer.mu.Unlock()
+	defer writer.unlock()
 
 	if err := s.ensureAvailableLocked(); err != nil {
 		return TaskUpdateSnapshot{}, err
