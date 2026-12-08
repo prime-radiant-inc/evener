@@ -11,11 +11,16 @@ import (
 	"primeradiant.com/evener/agent/internal/runetrim"
 )
 
+// OmissionMarkerPlain is the bare omission disclosure, without the newline
+// framing a stream boundary needs. OmissionMarker composes it for captures;
+// mid-line truncations show it bare so a newline can't split the line.
+const OmissionMarkerPlain = "[... %d bytes omitted ...]"
+
 // OmissionMarker joins the retained head and tail of a stream whose capture
 // tripped the cap, in the same family as the registry truncator's head+tail
 // "[... N lines omitted ...]" marker: the reader keeps the beginning and the
 // end of the output plus an explicit count of what is missing.
-const OmissionMarker = "\n[... %d bytes omitted ...]\n"
+const OmissionMarker = "\n" + OmissionMarkerPlain + "\n"
 
 // DefaultCapBytes is the per-stream bound New falls back to for a non-positive
 // cap. 8 MiB matches execenv's grep retained-output budget and the streamed
