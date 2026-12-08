@@ -44,7 +44,14 @@ func readTranscriptEntryAt(ctx context.Context, path, root string, offset, lengt
 	}
 	defer func() { _ = f.Close() }()
 	if offset > 0 {
-		if _, err := io.CopyN(io.Discard, f, offset); err != nil {
+		// The confined open hands back a regular file, so the range read starts
+		// at its entry instead of streaming and discarding everything before
+		// it. A seam-held reader that cannot seek still lands on the entry.
+		if seeker, ok := f.(io.Seeker); ok {
+			if _, err := seeker.Seek(offset, io.SeekStart); err != nil {
+				return transcript.Entry{}, fmt.Errorf("seek to transcript entry at %d: %w", offset, err)
+			}
+		} else if _, err := io.CopyN(io.Discard, f, offset); err != nil {
 			return transcript.Entry{}, fmt.Errorf("seek to transcript entry at %d: %w", offset, err)
 		}
 	}

@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
+	"os"
 	"reflect"
 	"testing"
 
@@ -133,6 +135,66 @@ func TestStored_StampedOnInsertedEnvironmentTurn(t *testing.T) {
 	}
 	if entry.Turn.Kind != schema.TurnEnvironment || !reflect.DeepEqual(entry.Turn.Message, environment.Message) {
 		t.Fatal("inserted environment turn range decodes to a different turn")
+	}
+}
+
+// recordingSeekFile reports whether anything read it before it sought.
+type recordingSeekFile struct {
+	*os.File
+	readBeforeSeek bool
+	seeked         bool
+}
+
+func (f *recordingSeekFile) Read(p []byte) (int, error) {
+	if !f.seeked {
+		f.readBeforeSeek = true
+	}
+	return f.File.Read(p)
+}
+
+func (f *recordingSeekFile) Seek(offset int64, whence int) (int64, error) {
+	f.seeked = true
+	return f.File.Seek(offset, whence)
+}
+
+// TestReadTranscriptEntryAt_SeeksToTheRange pins that a stubbed turn's read
+// touches only its own record: the confined open hands back a regular file, so
+// the reader jumps to the recorded offset instead of streaming the transcript
+// from the top first. Not parallel: it swaps the package's transcript opener.
+func TestReadTranscriptEntryAt_SeeksToTheRange(t *testing.T) {
+	s := newHistoryStubTestSession(t)
+	first := schema.NewTurn(schema.TurnUserInput, llm.User("first"))
+	s.recordTurn(first, first)
+	second := schema.NewTurn(schema.TurnAssistant, llm.Assistant("second"))
+	s.recordTurn(second, second)
+	stored := residentLastTurn(t, s).Stored
+	if stored == nil {
+		t.Fatal("resident turn carries no Stored")
+	}
+	originalOpen := openTranscriptFile
+	var opened *recordingSeekFile
+	openTranscriptFile = func(path, root string) (io.ReadCloser, error) {
+		f, err := originalOpen(path, root)
+		if err != nil {
+			return nil, err
+		}
+		opened = &recordingSeekFile{File: f.(*os.File)}
+		return opened, nil
+	}
+	t.Cleanup(func() { openTranscriptFile = originalOpen })
+
+	entry, err := readTranscriptEntryAt(context.Background(), s.TranscriptPath(), s.stateDir, stored.Offset, stored.Length)
+	if err != nil {
+		t.Fatalf("read turn range: %v", err)
+	}
+	if entry.Turn.Kind != schema.TurnAssistant || !reflect.DeepEqual(entry.Turn.Message, second.Message) {
+		t.Fatal("range decodes to a different turn")
+	}
+	if opened == nil || !opened.seeked {
+		t.Fatal("the range read never sought to its entry")
+	}
+	if opened.readBeforeSeek {
+		t.Fatal("the range read read bytes before seeking to its entry")
 	}
 }
 
