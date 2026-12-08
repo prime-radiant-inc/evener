@@ -1827,15 +1827,78 @@ func TestShellStructuredValue_UnwindowedAndCapped(t *testing.T) {
 			t.Fatalf("clipped capture StructuredValue unexpectedly included total_bytes=%#v", clipSV["total_bytes"])
 		}
 	})
+
+	t.Run("buffered shell classifies signalled command as command_killed while preserving nonzero exit and cancellation precedence", func(t *testing.T) {
+		t.Parallel()
+		if runtime.GOOS == "windows" {
+			t.Skip("POSIX SIGTERM test")
+		}
+		// Wrap LocalExecutionEnvironment behind execenv.ExecutionEnvironment alone
+		// so runShell takes the buffered ExecCommand path backed by the real local runner.
+		localEnv := execenv.NewLocalExecutionEnvironment(t.TempDir())
+		t.Cleanup(localEnv.Cleanup)
+		bufEnv := struct{ execenv.ExecutionEnvironment }{ExecutionEnvironment: localEnv}
+		sBuf := newSession(t, withEnv(bufEnv))
+
+		sigRes := sBuf.reg.ExecuteCall(context.Background(), bufEnv, llm.ToolCallData{
+			ID:        "shell_buf_sigterm",
+			Name:      "shell",
+			Arguments: json.RawMessage(`{"command":"kill -TERM $$"}`),
+		})
+		sigSV, ok := sigRes.StructuredValue.(map[string]any)
+		if !ok {
+			t.Fatalf("signalled buffered shell StructuredValue = %T, want map[string]any (output=%q)", sigRes.StructuredValue, sigRes.Output)
+		}
+		if sigSV["exit_code"] != -1 {
+			t.Fatalf("signalled buffered shell exit_code = %#v, want -1 (output=%q)", sigSV["exit_code"], sigRes.Output)
+		}
+		if sigSV["status"] != string(jobstore.StatusCommandKilled) {
+			t.Fatalf("signalled buffered shell status = %#v, want %q", sigSV["status"], jobstore.StatusCommandKilled)
+		}
+		if sigSV["timed_out"] != false {
+			t.Fatalf("signalled buffered shell timed_out = %#v, want false", sigSV["timed_out"])
+		}
+
+		nzRes := sBuf.reg.ExecuteCall(context.Background(), bufEnv, llm.ToolCallData{
+			ID:        "shell_buf_nonzero",
+			Name:      "shell",
+			Arguments: json.RawMessage(`{"command":"exit 7"}`),
+		})
+		nzSV := nzRes.StructuredValue.(map[string]any)
+		if nzSV["exit_code"] != 7 || nzSV["status"] != string(jobstore.StatusCommandExitedNonzero) {
+			t.Fatalf("nonzero buffered shell = exit_code:%#v status:%#v, want 7/%q", nzSV["exit_code"], nzSV["status"], jobstore.StatusCommandExitedNonzero)
+		}
+
+		// Cancellation precedence: a cancelled context still reports cancelled even if exit_code < 0.
+		cancelEnv := &clippedExecStubEnv{
+			ExecutionEnvironment: localEnv,
+			res:                  execenv.ExecResult{ExitCode: -1},
+			err:                  context.Canceled,
+		}
+		sCancel := newSession(t, withEnv(cancelEnv))
+		cancelRes := sCancel.reg.ExecuteCall(context.Background(), cancelEnv, llm.ToolCallData{
+			ID:        "shell_buf_cancel",
+			Name:      "shell",
+			Arguments: json.RawMessage(`{"command":"echo waiting"}`),
+		})
+		cancelSV, ok := cancelRes.StructuredValue.(map[string]any)
+		if !ok {
+			t.Fatalf("cancelled buffered shell StructuredValue = %T, want map[string]any (output=%q)", cancelRes.StructuredValue, cancelRes.Output)
+		}
+		if cancelSV["status"] != string(jobstore.StatusCancelled) {
+			t.Fatalf("cancelled buffered shell status = %#v, want %q", cancelSV["status"], jobstore.StatusCancelled)
+		}
+	})
 }
 
 type clippedExecStubEnv struct {
 	execenv.ExecutionEnvironment
 	res execenv.ExecResult
+	err error
 }
 
 func (c *clippedExecStubEnv) ExecCommand(context.Context, string, int, string, map[string]string) (execenv.ExecResult, error) {
-	return c.res, nil
+	return c.res, c.err
 }
 
 // TestCompleteOrHandleKeptNoNotification pins spec §6.4(d): a within-bound

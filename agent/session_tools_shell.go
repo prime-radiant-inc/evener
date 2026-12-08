@@ -1061,6 +1061,8 @@ func runBufferedShell(ctx context.Context, env execenv.ExecutionEnvironment, dep
 		status = string(jobstore.StatusCancelled)
 	case res.TimedOut:
 		status = string(jobstore.StatusCommandKilled)
+	case res.ExitCode < 0:
+		status = string(jobstore.StatusCommandKilled)
 	case res.ExitCode != 0:
 		status = string(jobstore.StatusCommandExitedNonzero)
 	case err != nil && !errors.Is(err, execenv.ErrOutputTruncated):
