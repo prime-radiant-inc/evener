@@ -1058,8 +1058,8 @@ func ValidateOptionalClientMutationID(id string) error {
 }
 
 type ThreadResumeParams struct {
-	Ref       string `json:"ref,omitempty"`
-	Session   string `json:"sessionId,omitempty"`
+	Ref     string `json:"ref,omitempty"`
+	Session string `json:"sessionId,omitempty"`
 	// Automatic marks an automation-initiated resume (such as a scheduled
 	// job). The receiving hub enforces the Force-Stop ResumeRequired fence
 	// instead of treating the request as an explicit user resume.
