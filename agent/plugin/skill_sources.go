@@ -8,6 +8,8 @@ import (
 
 // SkillSources selects plugin identities using manifests alone. The first valid
 // manifest reserves its name even if unrelated components cannot be loaded.
+// Every directory is resolved and absolutized, so a symlinked plugin and its
+// target collide under one name rather than loading twice.
 func SkillSources(dirs []string) ([]skill.PluginSource, []skill.Diagnostic) {
 	var sources []skill.PluginSource
 	var diagnostics []skill.Diagnostic
