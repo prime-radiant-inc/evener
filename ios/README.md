@@ -22,7 +22,9 @@ choose from the Board. The Board stays
 available, and unread replies are not opened or marked read automatically.
 
 A waiting question shows its formatted prompt, answer choices and any reason
-or fallback the agent provided. You can answer from the Board or conversation.
+or fallback the agent provided. Its card is a row of the transcript, so it
+scrolls with the conversation, and its Send stays above the composer. You can
+answer from the Board or conversation.
 The dock and transcript use the choices recorded when the tool ran, including
 edits from a pre-tool hook. When an outline omits that result, the dock fetches
 the call and presents the complete set in transcript order. A later turn can ask

@@ -4,8 +4,10 @@ import SwiftUI
 
 /// What sits under a conversation's transcript, from top to bottom, each
 /// part present only when it has something to say: the liveness line, the
-/// latest failure in Chat, messages waiting to reach the agent, the question,
-/// and the composer. The Needs you button floats over this first row, on the
+/// latest failure in Chat, messages waiting to reach the agent, a harness
+/// permission choice, and the composer. A question's card is a row of the
+/// transcript; the dock keeps only the Send that resolves it, so sending is
+/// always in reach. The Needs you button floats over this first row, on the
 /// way to the next session that needs the person; beside a system rail it
 /// lives in the rail instead.
 ///
@@ -36,7 +38,6 @@ struct ConversationDock: View {
     @Environment(\.verticalSizeClass) private var verticalSizeClass
     /// The height of the composer and a question's Send when present.
     @State private var essentialsHeight: CGFloat = 0
-    @ScaledMetric(relativeTo: .body) private var leastScrollHeight: CGFloat = dockScrollLeastHeight
     private var showsAcpPermission: Bool { !scope.acpPermissions.pending.isEmpty }
     private var showsDecision: Bool { showsQuestion || showsAcpPermission }
     @Environment(AppModel.self) private var app
@@ -60,9 +61,6 @@ struct ConversationDock: View {
                         }
                         WaitingMessages(scope: scope, revealDraft: revealDraft)
                         AcpPermissionDock(scope: scope)
-                        if showsQuestion {
-                            QuestionDock(scope: scope)
-                        }
                     }
                     // The first row keeps its trailing edge clear when the
                     // floating triage button is out on its line: the intent
@@ -117,7 +115,6 @@ struct ConversationDock: View {
                 }
             }
         }
-        .environment(\.joinedDecision, verticalSizeClass != .compact && showsQuestion && !showsAcpPermission && showsComposer)
         .padding(.horizontal, 12)
         .padding(.top, Self.topInset)
         .padding(.bottom, Self.bottomInset)
@@ -161,13 +158,11 @@ struct ConversationDock: View {
         dockHeight.map { max(0, $0 - essentialsHeight - Self.topInset - Self.bottomInset) }
     }
 
-    /// What the dock always keeps: the decisions and the composer, and,
-    /// beside a question, a few lines of its details. A short window, as
-    /// with the keyboard up in landscape, puts the decision beside the
-    /// composer and brings the details back when there is room.
+    /// What the dock always keeps: the decisions and the composer. A short
+    /// window, as with the keyboard up in landscape, puts the decision
+    /// beside the composer; a question's details scroll with the transcript.
     private var essentialHeight: CGFloat {
-        let lines = showsDecision && verticalSizeClass != .compact ? leastScrollHeight : 0
-        return essentialsHeight + lines + Self.topInset + Self.bottomInset
+        essentialsHeight + Self.topInset + Self.bottomInset
             + (reservesTriageLine ? Metrics.minimumTarget + Self.triageClearance : 0)
     }
 

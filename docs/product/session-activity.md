@@ -1019,11 +1019,13 @@ tapping opens the next session that needs attention in the Board's order,
 holding lists every session that does, and the control is gone when nothing
 does or while the open conversation's own question waits for its answer. From
 a conversation pushed over another, the queue keeps the one beneath, and the
-tap returns to it when it is the next that needs attention. The
-first row of the dock stops short of it, and it stays in reach with the
-keyboard up. Where the device draws a vertical rail, as the Duo cover and
-open poses do, the control lives in the rail with the conversation's other
-toolbar actions. The Board keeps recent conversations and New session; the
+tap returns to it when it is the next that needs attention. The first row of
+the dock stops short of it, and it stays in reach with the keyboard up. The
+question's card is a row of the transcript and scrolls with it, while its
+Send stays above the composer. Where the device draws a vertical rail, as
+the Duo cover and open poses do, the control lives in the rail with the
+conversation's other toolbar actions. The Board keeps recent conversations
+and New session; the
 system chevron and edge swipe return there. The session
 actions offer Archive for an eligible stopped top-level session, including a
 fork continuation. Delegate identity comes from the thread type or the

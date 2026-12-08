@@ -19,13 +19,18 @@ import SwiftUI
 struct TranscriptView: View {
     let scope: SessionScope
     var approvalDecided: (() -> Void)? = nil
+    /// Whether the session waits on a question. The dock computes this and
+    /// hands it here, so the question's card rides in the page it belongs to.
+    var showsQuestion: Bool = false
     @Environment(AppModel.self) private var app
 
     var body: some View {
         let presentation = scope.presentation
         ZStack {
             if presentation.isReady {
-                TranscriptPage(scope: scope, presentation: presentation, approvalDecided: approvalDecided)
+                TranscriptPage(
+                    scope: scope, presentation: presentation, approvalDecided: approvalDecided,
+                    showsQuestion: showsQuestion)
             } else {
                 TranscriptWaiting(scope: scope)
             }
@@ -108,6 +113,7 @@ private struct TranscriptPage: View {
     let scope: SessionScope
     let presentation: TranscriptPresentation
     let approvalDecided: (() -> Void)?
+    let showsQuestion: Bool
 
     private var hasApproval: Bool { approvalDecided != nil && !scope.approvals.pending.isEmpty }
 
@@ -140,10 +146,14 @@ private struct TranscriptPage: View {
     /// The last of the content is in sight.
     @State private var isAtEnd = false
 
-    init(scope: SessionScope, presentation: TranscriptPresentation, approvalDecided: (() -> Void)?) {
+    init(
+        scope: SessionScope, presentation: TranscriptPresentation, approvalDecided: (() -> Void)?,
+        showsQuestion: Bool
+    ) {
         self.scope = scope
         self.presentation = presentation
         self.approvalDecided = approvalDecided
+        self.showsQuestion = showsQuestion
         // The scroll view's first layout is already at the place it opens
         // at, so it never passes the live end on the way and takes the
         // person for someone reading there.
@@ -266,21 +276,34 @@ private struct TranscriptPage: View {
         let demand = presentation.visibleDemand(for: visibleBlocks)
         return ScrollViewReader { scroll in
             ScrollView {
-                TranscriptList(scope: scope, presentation: presentation, shelf: shelf,
-                               approvalDecided: approvalDecided, openImage: { viewing = $0 },
-                               viewportHeight: viewportHeight, revealPassage: { anchor in
-                    revealMeasuredPassage(anchor)
-                    if presentation.find == nil {
-                        // The indexed anchor may now belong to a new passage view.
-                        scroll.scrollTo(anchor, anchor: .center)
+                VStack(alignment: .leading, spacing: 0) {
+                    TranscriptList(scope: scope, presentation: presentation, shelf: shelf,
+                                   approvalDecided: approvalDecided, openImage: { viewing = $0 },
+                                   viewportHeight: viewportHeight, revealPassage: { anchor in
+                        revealMeasuredPassage(anchor)
+                        if presentation.find == nil {
+                            // The indexed anchor may now belong to a new passage view.
+                            scroll.scrollTo(anchor, anchor: .center)
+                        }
+                    })
+                    if showsQuestion {
+                        // A question is a row of the page it belongs to: it
+                        // scrolls with the conversation above it. The dock
+                        // keeps only the Send that resolves it.
+                        QuestionDock(scope: scope)
+                            .id(TranscriptList.questionID)
                     }
-                })
-                    .frame(maxWidth: measure, alignment: .leading)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.horizontal, Metrics.pageMargin)
-                    // The list ends in its own margin, which is what the live
-                    // end is pinned by.
-                    .padding(.top, 16)
+                    Color.clear
+                        .frame(height: 16)
+                        .id(TranscriptList.endID)
+                        .accessibilityHidden(true)
+                }
+                .frame(maxWidth: measure, alignment: .leading)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, Metrics.pageMargin)
+                // The list ends in its own margin, which is what the live
+                // end is pinned by.
+                .padding(.top, 16)
             }
             .scrollPosition($position)
         }
@@ -587,6 +610,9 @@ private struct TranscriptList: View {
     /// The identity of the row the list ends in: the margin under the last
     /// block.
     static let endID = "transcript.end"
+    /// The identity of the question's card, which sits below the list inside
+    /// the same scroll.
+    static let questionID = "transcript.question"
     static let approvalID = "transcript.activeApproval"
 
     private var activePassageAnchor: String? {
@@ -629,10 +655,6 @@ private struct TranscriptList: View {
                 TranscriptApproval(approvals: scope.approvals, decided: approvalDecided)
                     .id(Self.approvalID)
             }
-            Color.clear
-                .frame(height: 16)
-                .id(Self.endID)
-                .accessibilityHidden(true)
         }
         .multilineTextAlignment(.leading)
         .scrollTargetLayout()

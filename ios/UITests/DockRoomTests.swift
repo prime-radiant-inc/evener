@@ -46,9 +46,10 @@ final class DockRoomTests: EvenerUITestCase {
         return bar.exists ? bar.frame.maxY : 0
     }
 
-    /// Drags the dock's scroll up until the top of `target` shows, a few
-    /// times at most, and taps it there: at the largest sizes one option
-    /// can be taller than the room the dock has.
+    /// Drags the transcript, where a question's card scrolls with the rows,
+    /// until the top of `target` shows, a few times at most, and taps it
+    /// there: at the largest sizes one option can be taller than the room
+    /// above the dock.
     private func scrollDockAndTap(_ target: XCUIElement, file: StaticString = #filePath, line: UInt = #line) {
         let origin = app.windows.firstMatch.coordinate(withNormalizedOffset: .zero)
         for _ in 0..<8 where !topShows(target) {
@@ -92,7 +93,10 @@ final class DockRoomTests: EvenerUITestCase {
         settle()
         shot("room-own-words-keyboard")
         assertAboveKeyboard(field)
-        XCTAssertTrue(someTranscriptRowShows())
+        // The question is part of the transcript now, so its card is what
+        // keeps the reading room above the dock while the field is typed in.
+        XCTAssertTrue(
+            element("dock.question.option.2").isHittable, "the question's card is not readable above Send")
         // Send is in sight under the field, above the composer, to tap when
         // the answer is done.
         let send = element("dock.question.send")

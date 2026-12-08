@@ -38,7 +38,7 @@ struct ConversationView: View {
             || scope.composer.actions.stop.isAvailable || WaitingMessages.hasEntries(in: scope)
         let showsDock = holdsDockContent || needsYou != nil
         ConversationFrame(showsDock: showsDock, holdsOnlyTheQueue: !holdsDockContent) {
-            TranscriptView(scope: scope, approvalDecided: { resolved += 1 })
+            TranscriptView(scope: scope, approvalDecided: { resolved += 1 }, showsQuestion: showsQuestion)
         } dock: {
             ConversationDock(
                 scope: scope, needsYou: needsYou, showsComposer: showsComposer, showsQuestion: showsQuestion,
