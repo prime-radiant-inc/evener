@@ -1222,7 +1222,7 @@ func (c *delegateTreeController) reconcileRuntimeLostFromEvidenceLocked() (deleg
 	for id := range c.durable {
 		ids = append(ids, id)
 	}
-	sort.Strings(ids)
+	slices.Sort(ids)
 	for _, id := range ids {
 		for {
 			agg := c.durable[id]

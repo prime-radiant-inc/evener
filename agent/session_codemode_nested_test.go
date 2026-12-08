@@ -1011,7 +1011,8 @@ func TestExecNestedTool_EscalationPausesCellTimerSerializesCardsAndCarriesOuterI
 	}
 	var paused2 atomic.Int32
 	outer2, cancelOuter2 := context.WithCancel(context.Background())
-	cell2, _ := context.WithCancel(outer2)
+	cell2, cancelCell2 := context.WithCancel(outer2)
+	defer cancelCell2()
 	cancelOutCh := make(chan nestedToolOutcome, 1)
 	go func() {
 		cancelOutCh <- sess2.execNestedTool(cell2, outer2, "outer_cancel", "cell_cancel", func(p bool) {
