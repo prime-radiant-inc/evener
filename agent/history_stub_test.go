@@ -93,6 +93,49 @@ func TestStored_StampedFromTheWrittenRecord(t *testing.T) {
 	}
 }
 
+// TestStored_StampedOnInsertedEnvironmentTurn pins the environment append
+// that lands before a trailing steering turn rather than at the end of
+// history: its write still reports a range, so the resident turn must carry it
+// wherever the append placed it.
+func TestStored_StampedOnInsertedEnvironmentTurn(t *testing.T) {
+	t.Parallel()
+	s := newHistoryStubTestSession(t)
+	ctx := context.Background()
+
+	steering := schema.NewTurn(schema.TurnSteering, llm.User("steer"))
+	s.recordTurn(steering, steering)
+	if err := s.appendEnvironmentContextWithPlacement(true, true); err != nil {
+		t.Fatalf("append environment context: %v", err)
+	}
+
+	s.mu.Lock()
+	history := append([]schema.Turn{}, s.history...)
+	s.mu.Unlock()
+	var environment *schema.Turn
+	for i := range history {
+		if history[i].Kind != schema.TurnEnvironment {
+			continue
+		}
+		environment = &history[i]
+		if i != len(history)-2 || history[i+1].Kind != schema.TurnSteering {
+			t.Fatalf("environment turn at %d of %d, want immediately before the trailing steering turn", i, len(history))
+		}
+	}
+	if environment == nil {
+		t.Fatal("no environment turn was appended")
+	}
+	if environment.Stored == nil {
+		t.Fatal("inserted environment turn carries no Stored")
+	}
+	entry, err := readTranscriptEntryAt(ctx, s.TranscriptPath(), s.stateDir, environment.Stored.Offset, environment.Stored.Length)
+	if err != nil {
+		t.Fatalf("read inserted environment turn range: %v", err)
+	}
+	if entry.Turn.Kind != schema.TurnEnvironment || !reflect.DeepEqual(entry.Turn.Message, environment.Message) {
+		t.Fatal("inserted environment turn range decodes to a different turn")
+	}
+}
+
 // TestStored_AbsentWhenLiveAndPersistedDiffer covers both sites that hand the
 // transcript a different message from the live one: Stored is the licence to
 // stub, so a turn whose written form differs must not carry it.

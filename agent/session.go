@@ -3483,7 +3483,10 @@ func isTrailingSteeringTurn(turn schema.Turn) bool {
 	return turn.Kind == schema.TurnSteering
 }
 
-func insertBeforeTrailingSteering(history []schema.Turn, turn schema.Turn) ([]schema.Turn, bool) {
+// insertBeforeTrailingSteering places the environment turn before the
+// history's trailing steering turns, reporting the index it landed at so the
+// append can stamp that turn's transcript range there.
+func insertBeforeTrailingSteering(history []schema.Turn, turn schema.Turn) ([]schema.Turn, int, bool) {
 	idx := len(history)
 	for i, h := range slices.Backward(history) {
 		if isTrailingSteeringTurn(h) {
@@ -3495,9 +3498,9 @@ func insertBeforeTrailingSteering(history []schema.Turn, turn schema.Turn) ([]sc
 		}
 	}
 	if idx == len(history) {
-		return append(history, turn), false
+		return append(history, turn), len(history), false
 	}
-	return slices.Insert(history, idx, turn), true
+	return slices.Insert(history, idx, turn), idx, true
 }
 
 // envRuntimeDrifted reports whether a runtime fact the launch prompt stated has moved.
@@ -3643,11 +3646,17 @@ func (s *Session) appendEnvironmentContextWithPlacement(publishEvent, beforeTrai
 		func() error { return s.writeTranscriptSyncedLocked(turn) },
 		func() {
 			if beforeTrailingGoal {
+				var at int
 				var inserted bool
-				s.history, inserted = insertBeforeTrailingSteering(s.history, turn)
+				s.history, at, inserted = insertBeforeTrailingSteering(s.history, turn)
 				if inserted {
 					s.bumpHistoryRevisionLocked()
 				}
+				// The append helper stamps the last element; that is the trailing
+				// steering turn here, whose message differs from this persisted
+				// environment turn, so its guard refuses that stamp and this one
+				// is the placement's own.
+				s.stampStoredLocked(at, turn.Message)
 				return
 			}
 			s.history = append(s.history, turn)
