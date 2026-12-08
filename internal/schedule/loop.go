@@ -695,8 +695,13 @@ func (l *Loop) tickJob(ctx context.Context, job loadedJob) error {
 				return err
 			}
 		} else if !job.def.Enabled || js.PausedBy != "" || l.isDisabledOverride(job.def.ID) {
-			if adopted, ok, err := l.tryAdoptLandedTurn(ctx, job, js, now); err != nil {
-				return err
+			adopted, ok, err := l.tryAdoptLandedTurn(ctx, job, js, now)
+			if err != nil {
+				if ctx.Err() != nil || errors.Is(err, ErrReadOnly) {
+					return err
+				}
+				// Transient LookupTurn error: defer grace expiry until receipt
+				// absence is proved without starving subsequent ticks.
 			} else if ok {
 				js = adopted
 			} else if now.Sub(js.ActiveRun.Slot) > job.def.Grace {
@@ -909,9 +914,16 @@ func (l *Loop) dispatchActiveRun(ctx context.Context, job loadedJob, js *JobStat
 	// LookupTurn BEFORE grace and busy checks so a landed turn with a lost
 	// response transitions to running instead of expiring or resending.
 	if isRetry {
-		if adopted, ok, err := l.tryAdoptLandedTurn(ctx, job, js, now); err != nil {
-			return js, err
-		} else if ok {
+		adopted, ok, err := l.tryAdoptLandedTurn(ctx, job, js, now)
+		if err != nil {
+			if ctx.Err() != nil || errors.Is(err, ErrReadOnly) {
+				return js, err
+			}
+			// Transient LookupTurn error: defer Step 2 without expiring to
+			// missed so Step 3 still tracks overlap and advances last_slot.
+			return js, nil
+		}
+		if ok {
 			return adopted, nil
 		}
 	}
@@ -983,14 +995,6 @@ func (l *Loop) dispatchActiveRun(ctx context.Context, job loadedJob, js *JobStat
 }
 
 func (l *Loop) tryAdoptLandedTurn(ctx context.Context, job loadedJob, js *JobState, now time.Time) (*JobState, bool, error) {
-	return l.adoptLandedTurn(ctx, job, js, now, false)
-}
-
-func (l *Loop) tryAdoptLandedTurnStrict(ctx context.Context, job loadedJob, js *JobState, now time.Time) (*JobState, bool, error) {
-	return l.adoptLandedTurn(ctx, job, js, now, true)
-}
-
-func (l *Loop) adoptLandedTurn(ctx context.Context, job loadedJob, js *JobState, now time.Time, strictLookup bool) (*JobState, bool, error) {
 	if js == nil || js.ActiveRun == nil {
 		return nil, false, nil
 	}
@@ -1013,10 +1017,7 @@ func (l *Loop) adoptLandedTurn(ctx context.Context, job loadedJob, js *JobState,
 		if ctx.Err() != nil {
 			return nil, false, ctx.Err()
 		}
-		if strictLookup {
-			return nil, false, lookupErr
-		}
-		return nil, false, nil //nolint:nilerr // non-cancellation lookup error falls through to normal retry/grace checks
+		return nil, false, lookupErr
 	}
 	if !found || strings.TrimSpace(res.TurnID) == "" {
 		return nil, false, nil
@@ -1031,7 +1032,7 @@ func (l *Loop) adoptLandedTurn(ctx context.Context, job loadedJob, js *JobState,
 // error and manual runs never re-dispatch in the background).
 func (l *Loop) reconcileManualActiveRun(ctx context.Context, job loadedJob, js *JobState, now time.Time) (*JobState, error) {
 	run := *js.ActiveRun
-	if adopted, ok, err := l.tryAdoptLandedTurnStrict(ctx, job, js, now); err != nil {
+	if adopted, ok, err := l.tryAdoptLandedTurn(ctx, job, js, now); err != nil {
 		return js, err
 	} else if ok {
 		return adopted, nil
@@ -1237,7 +1238,7 @@ func (l *Loop) reconcileJob(ctx context.Context, job loadedJob, run Run, targetS
 			_, err := l.reconcileManualActiveRun(ctx, job, js, now)
 			return err
 		}
-		if _, ok, err := l.tryAdoptLandedTurnStrict(ctx, job, js, now); err != nil {
+		if _, ok, err := l.tryAdoptLandedTurn(ctx, job, js, now); err != nil {
 			return err
 		} else if ok {
 			return nil

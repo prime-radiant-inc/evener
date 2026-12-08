@@ -5457,3 +5457,148 @@ created_at = "2026-12-07T07:00:00Z"
 		}
 	})
 }
+
+func TestTick_TransientLookupTurnErrorDefersPastGraceWithoutExpiring(t *testing.T) {
+	t.Parallel()
+
+	t.Run("unpaused_past_grace_defers_without_starving_step3_then_adopts_or_expires", func(t *testing.T) {
+		t.Parallel()
+		dir := t.TempDir()
+		store := NewStore(filepath.Join(dir, "state.json"))
+		slot1 := time.Date(2026, 12, 7, 8, 0, 0, 0, time.UTC)
+		slot2 := time.Date(2026, 12, 7, 9, 0, 0, 0, time.UTC)
+		writeJobFile(t, dir, "w2-adopt", `
+cron = "0 * * * *"
+timezone = "UTC"
+session = "peer-w2:sess-a"
+prompt = "go"
+grace = "10m"
+created_at = "2026-12-07T07:00:00Z"
+`, slot1.Add(-time.Hour))
+		writeJobFile(t, dir, "w2-expire", `
+cron = "0 * * * *"
+timezone = "UTC"
+session = "peer-w2:sess-e"
+prompt = "go"
+grace = "10m"
+created_at = "2026-12-07T07:00:00Z"
+`, slot1.Add(-time.Hour))
+
+		runA := Run{RunID: "run_w2_a", Slot: slot1, Status: StatusPending, Attempt: 1}
+		runE := Run{RunID: "run_w2_e", Slot: slot1, Status: StatusClaimed, Attempt: 1}
+		if err := store.Save(State{
+			Version: StateVersion,
+			Jobs: map[string]*JobState{
+				"w2-adopt":  {LastSlot: slot1, ActiveRun: &runA},
+				"w2-expire": {LastSlot: slot1, ActiveRun: &runE},
+			},
+		}); err != nil {
+			t.Fatal(err)
+		}
+
+		transientErr := errors.New("peer-w2 temporarily unreachable")
+		fake := newFakeAdapter(slot2.Add(5 * time.Minute)) // past 10m grace for slot1, within 10m grace for slot2
+		fake.addTarget("peer-w2:sess-a", "inst-a", true)
+		fake.addTarget("peer-w2:sess-e", "inst-e", false)
+		fake.onLookupTurn = func(ref, mutID string) (TurnResult, bool, error, bool) {
+			return TurnResult{}, false, transientErr, true
+		}
+
+		loop := NewLoop(dir, store, fake)
+		if err := loop.Tick(context.Background()); err != nil {
+			t.Fatalf("Tick with transient LookupTurn error: %v", err)
+		}
+
+		// Neither run expired to missed, and Step 3 still recorded overlap skip for slot2.
+		jsA := loadJobState(t, store, "w2-adopt")
+		if jsA.ActiveRun == nil || jsA.ActiveRun.RunID != "run_w2_a" || jsA.ActiveRun.Status != StatusPending {
+			t.Fatalf("w2-adopt ActiveRun during transient error = %+v, want preserved pending run_w2_a", jsA.ActiveRun)
+		}
+		if !jsA.LastSlot.Equal(slot2) || len(jsA.Runs) != 1 || jsA.Runs[0].Status != StatusSkipped {
+			t.Fatalf("w2-adopt Step 3 did not advance slot2: last_slot=%v runs=%+v", jsA.LastSlot, jsA.Runs)
+		}
+		jsE := loadJobState(t, store, "w2-expire")
+		if jsE.ActiveRun == nil || jsE.ActiveRun.RunID != "run_w2_e" || jsE.ActiveRun.Status != StatusClaimed {
+			t.Fatalf("w2-expire ActiveRun during transient error = %+v, want preserved claimed run_w2_e", jsE.ActiveRun)
+		}
+
+		// Error clears: w2-adopt finds receipt -> running; w2-expire gets not-found -> missed: grace_expired.
+		fake.onLookupTurn = nil
+		fake.setTurnReceipt("peer-w2:sess-a", dispatchMutationID("w2-adopt", runA), TurnResult{
+			SessionID:  "sess-a",
+			InstanceID: "inst-a",
+			TurnID:     "turn-w2-landed",
+		})
+		fake.advance(time.Minute)
+		if err := loop.Tick(context.Background()); err != nil {
+			t.Fatalf("Tick after lookup clears: %v", err)
+		}
+		jsA = loadJobState(t, store, "w2-adopt")
+		if jsA.ActiveRun == nil || jsA.ActiveRun.Status != StatusRunning || jsA.ActiveRun.TurnID != "turn-w2-landed" {
+			t.Fatalf("w2-adopt after lookup clears = %+v, want running turn-w2-landed", jsA.ActiveRun)
+		}
+		jsE = loadJobState(t, store, "w2-expire")
+		if jsE.ActiveRun != nil || len(jsE.Runs) < 1 || jsE.Runs[0].Status != StatusMissed || jsE.Runs[0].Reason != ReasonGraceExpired {
+			t.Fatalf("w2-expire after clean not-found = %+v, want missed: grace_expired", jsE)
+		}
+	})
+
+	t.Run("paused_tick_and_reconcile_pending_defer_on_transient_lookup_error", func(t *testing.T) {
+		t.Parallel()
+		dir := t.TempDir()
+		store := NewStore(filepath.Join(dir, "state.json"))
+		slot1 := time.Date(2026, 12, 7, 8, 0, 0, 0, time.UTC)
+		writeJobFile(t, dir, "w2-paused", `
+enabled = false
+cron = "0 8 * * *"
+timezone = "UTC"
+session = "peer-w2:sess-p"
+prompt = "go"
+grace = "10m"
+created_at = "2026-12-07T07:00:00Z"
+`, slot1.Add(-time.Hour))
+
+		runP := Run{RunID: "run_w2_p", Slot: slot1, Status: StatusPending, Attempt: 1}
+		if err := store.Save(State{
+			Version: StateVersion,
+			Jobs: map[string]*JobState{
+				"w2-paused": {LastSlot: slot1, PausedBy: PausedByUser, ActiveRun: &runP},
+			},
+		}); err != nil {
+			t.Fatal(err)
+		}
+
+		transientErr := errors.New("peer-w2 down")
+		fake := newFakeAdapter(slot1.Add(time.Hour))
+		fake.addTarget("peer-w2:sess-p", "inst-p", true)
+		fake.onLookupTurn = func(ref, mutID string) (TurnResult, bool, error, bool) {
+			return TurnResult{}, false, transientErr, true
+		}
+
+		loop := NewLoop(dir, store, fake)
+		if err := loop.Reconcile(context.Background()); !errors.Is(err, transientErr) {
+			t.Fatalf("Reconcile paused pending err = %v, want transientErr", err)
+		}
+		if js := loadJobState(t, store, "w2-paused"); js.ActiveRun == nil || js.ActiveRun.Status != StatusPending {
+			t.Fatalf("w2-paused after Reconcile transient err = %+v, want preserved pending", js)
+		}
+		if err := loop.Tick(context.Background()); err != nil {
+			t.Fatalf("Tick paused pending transient err: %v", err)
+		}
+		if js := loadJobState(t, store, "w2-paused"); js.ActiveRun == nil || js.ActiveRun.Status != StatusPending || len(js.Runs) != 0 {
+			t.Fatalf("w2-paused after Tick transient err = %+v, want preserved pending with 0 runs", js)
+		}
+
+		// ErrTargetMissing falls through to missed: grace_expired.
+		fake.onLookupTurn = func(ref, mutID string) (TurnResult, bool, error, bool) {
+			return TurnResult{}, false, ErrTargetMissing, true
+		}
+		fake.advance(time.Minute)
+		if err := loop.Tick(context.Background()); err != nil {
+			t.Fatalf("Tick paused pending ErrTargetMissing: %v", err)
+		}
+		if js := loadJobState(t, store, "w2-paused"); js.ActiveRun != nil || len(js.Runs) != 1 || js.Runs[0].Status != StatusMissed || js.Runs[0].Reason != ReasonGraceExpired {
+			t.Fatalf("w2-paused after ErrTargetMissing = %+v, want missed: grace_expired", js)
+		}
+	})
+}
