@@ -1015,3 +1015,102 @@ func TestServeACPMCPMemoryResumeResolvesFreshStateRoot(t *testing.T) {
 		t.Fatalf("resumed memory_read result text = %q, want the page from the moved state root", text)
 	}
 }
+
+// TestServeACPMCPMemoryResultsCarryObjectStateAndRawText pins the memory tools'
+// wire shape. The pinned SDK requires structuredContent to marshal to a JSON
+// object, so each result carries an object whose path names the page (or the
+// search target) and whose output is the native result text, and
+// content[0].text is that same text RAW: a harness rendering content text must
+// see the page, never the JSON-quoted form.
+//
+// The native memory tools return text rather than a State map, so the object
+// fields are the native names the result text is built from: path (the page
+// the native result names, also the audit record's key) and output
+// (tool.TextResult.Output, the field a native read carries its text in).
+func TestServeACPMCPMemoryResultsCarryObjectStateAndRawText(t *testing.T) {
+	f, client, entry, session := bootMemorySurface(t)
+	projectID := memoryProjectID(t, f, entry.SessionID)
+	dir := memoryScopeDir(t, f.root, projectID, "personal")
+	writeMemoryFixture(t, dir, "wire-read.md", memoryPageFixture("wire shaping matters", "wire read page", "opaque-wire-read body"))
+	writeMemoryFixture(t, dir, "wire-search.md", memoryPageFixture("wire search matters", "wire search page", "opaque-wire-search"))
+	writeMemoryFixture(t, dir, "wire-edit.md", memoryPageFixture("wire edit matters", "wire edit page", "keep opaque-wire-before close"))
+	writeMemoryFixture(t, dir, "wire-delete.md", memoryPageFixture("wire delete matters", "wire delete page", "opaque-wire-delete"))
+	hold := f.startHeldTurn(client, entry)
+	defer f.cancelHeldTurn(client, entry, hold.Turn)
+
+	cases := []struct {
+		label     string
+		tool      string
+		arguments map[string]any
+		path      string
+		carries   string
+	}{
+		{"memory_read page", "memory_read", map[string]any{
+			"scope":     "personal",
+			"file_path": "wire-read.md",
+		}, "wire-read.md", "opaque-wire-read"},
+		{"memory_read index", "memory_read", map[string]any{
+			"scope":     "personal",
+			"file_path": "MEMORY.md",
+		}, "MEMORY.md", "- [wire-read.md](wire-read.md)"},
+		{"memory_search", "memory_search", map[string]any{
+			"scope":   "personal",
+			"pattern": "opaque-wire-search",
+		}, ".", "opaque-wire-search"},
+		{"memory_write", "memory_write", map[string]any{
+			"scope":     "personal",
+			"file_path": "wire-write.md",
+			"when":      "wire write matters",
+			"body":      "# Wire\n\nopaque-wire-write",
+		}, "wire-write.md", "opaque-wire-write"},
+		{"memory_edit", "memory_edit", map[string]any{
+			"scope":     "personal",
+			"file_path": "wire-edit.md",
+			"edits": []any{map[string]any{
+				"old_string": "opaque-wire-before",
+				"new_string": "opaque-wire-after",
+			}},
+		}, "wire-edit.md", "opaque-wire-after"},
+		{"memory_delete", "memory_delete", map[string]any{
+			"scope":     "personal",
+			"file_path": "wire-delete.md",
+		}, "wire-delete.md", "Removed or already absent: wire-delete.md"},
+	}
+	for i, tc := range cases {
+		result, class, code := memoryCall(t, session, 20+i, tc.tool, tc.arguments)
+		if class != mcpReplyResult || result.IsError {
+			t.Errorf("%s outcome = %q with code %d and isError = %t, want a successful tool result", tc.label, class, code, result.IsError)
+			continue
+		}
+		object := map[string]any{}
+		if err := json.Unmarshal(result.StructuredContent, &object); err != nil {
+			t.Errorf("%s structuredContent is not a JSON object: %v (raw %q)", tc.label, err, result.StructuredContent)
+			continue
+		}
+		if got := object["path"]; got != tc.path {
+			t.Errorf("%s structuredContent path = %v, want %q", tc.label, got, tc.path)
+		}
+		output, ok := object["output"].(string)
+		if !ok {
+			t.Errorf("%s structuredContent output = %v, want the raw result text", tc.label, object["output"])
+			continue
+		}
+		if len(result.Content) == 0 || result.Content[0].Type != "text" {
+			t.Errorf("%s carries no content text", tc.label)
+			continue
+		}
+		text := result.Content[0].Text
+		if output != text {
+			t.Errorf("%s content[0].text = %q, want the structuredContent output %q", tc.label, text, output)
+		}
+		if strings.HasPrefix(text, "\"") {
+			t.Errorf("%s content[0].text = %q, want the raw text, not a JSON-quoted form", tc.label, text)
+		}
+		if strings.Contains(text, "\\n") {
+			t.Errorf("%s content[0].text carries escaped newlines instead of the raw text: %q", tc.label, text)
+		}
+		if !strings.Contains(text, tc.carries) {
+			t.Errorf("%s content[0].text = %q, want it to carry %q", tc.label, text, tc.carries)
+		}
+	}
+}

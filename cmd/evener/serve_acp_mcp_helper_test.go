@@ -528,6 +528,17 @@ func TestServeACPMCPToolsNotImplementedAfterBinding(t *testing.T) {
 			// isError, distinct from the protocol-level not-implemented refusal.
 			if class != mcpReplyResult {
 				t.Errorf("tools/call %s outcome = %q with code %d, want a tool result now that it is implemented", tool, class, code)
+				continue
+			}
+			var result struct {
+				IsError bool `json:"isError"`
+			}
+			if json.Unmarshal(raw, &result) != nil {
+				t.Errorf("tools/call %s result is not an MCP tool result", tool)
+				continue
+			}
+			if !result.IsError {
+				t.Errorf("tools/call %s result isError = false, want the tool-level refusal these empty arguments earn", tool)
 			}
 			continue
 		}
