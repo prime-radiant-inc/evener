@@ -579,7 +579,7 @@ func (s *Service) Runs(ctx context.Context, id string, limit, offset int) ([]Run
 	if offset >= len(js.Runs) {
 		return []Run{}, nil
 	}
-	end := min(offset+limit, len(js.Runs))
+	end := offset + min(limit, len(js.Runs)-offset)
 	out := make([]Run, end-offset)
 	copy(out, js.Runs[offset:end])
 	return out, nil

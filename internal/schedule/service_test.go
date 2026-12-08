@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"math"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -2650,5 +2651,48 @@ func TestBuildView_LargeClockGapAnchorClamped(t *testing.T) {
 	}
 	if elapsed > 200*time.Millisecond {
 		t.Fatalf("Get with 56-year LastSlot took %v, want bounded (<200ms)", elapsed)
+	}
+}
+
+func TestRuns_MaxIntLimitWithPositiveOffsetDoesNotOverflow(t *testing.T) {
+	t.Parallel()
+
+	now := time.Date(2026, 12, 7, 10, 0, 0, 0, time.UTC)
+	_, store, _, _, svc := newTestService(t, now)
+	created, err := svc.Create(context.Background(), JobInput{
+		Name:      "Runs Overflow",
+		Cron:      "0 * * * *",
+		Timezone:  "UTC",
+		Model:     "anthropic/claude-sonnet-4.5",
+		CWD:       "/srv/repo",
+		Prompt:    "go",
+		CreatedBy: "user",
+	})
+	if err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+	id := created.Job.Definition.ID
+	if err := store.Save(State{
+		Version: StateVersion,
+		Jobs: map[string]*JobState{
+			id: {
+				LastSlot: now,
+				Runs: []Run{
+					{RunID: "run_3", Slot: now, Status: StatusSucceeded, EndedAt: now},
+					{RunID: "run_2", Slot: now.Add(-time.Hour), Status: StatusSucceeded, EndedAt: now.Add(-time.Hour)},
+					{RunID: "run_1", Slot: now.Add(-2 * time.Hour), Status: StatusSucceeded, EndedAt: now.Add(-2 * time.Hour)},
+				},
+			},
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	got, err := svc.Runs(context.Background(), id, math.MaxInt, 1)
+	if err != nil {
+		t.Fatalf("Runs(limit=MaxInt, offset=1): %v", err)
+	}
+	if len(got) != 2 || got[0].RunID != "run_2" || got[1].RunID != "run_1" {
+		t.Fatalf("Runs(limit=MaxInt, offset=1) = %+v, want [run_2, run_1]", got)
 	}
 }
