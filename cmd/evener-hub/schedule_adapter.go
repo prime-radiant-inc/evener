@@ -462,14 +462,23 @@ func (a *hubScheduleAdapter) Interrupt(ctx context.Context, ref, instanceID, mut
 	if err == nil {
 		return nil
 	}
-	// A stale-instance refusal (thread/clear) or a dead local daemon whose
-	// session still exists in Past means the turn already moved off this
-	// instance without the session being deleted: map to ErrInterruptConflict
-	// so the loop polls saved history instead of discarding the turn's outcome.
+	// A typed target-deleted refusal is authoritative: never downgrade it to a
+	// poll fallback.
+	if isTargetDeletedError(err) {
+		return fmt.Errorf("%w: %w", schedule.ErrTargetMissing, err)
+	}
+	// A stale-instance refusal (thread/clear), a dead remote daemon on a
+	// reachable peer, or a dead local daemon whose session still exists in
+	// Past means the turn already moved off this instance without the session
+	// being proved deleted: map to ErrInterruptConflict so the loop polls
+	// saved history instead of discarding the turn's outcome.
 	if isStaleInstanceError(err) {
 		return fmt.Errorf("%w: %w", schedule.ErrInterruptConflict, err)
 	}
 	if isDeadSessionError(err) {
+		if parsed, parseErr := appwire.ParseRef(ref); parseErr == nil && parsed.SourceID != appwire.LocalSourceID {
+			return fmt.Errorf("%w: %w", schedule.ErrInterruptConflict, err)
+		}
 		if isLocalSessionKnownInPast(a.cfg, ref) {
 			return fmt.Errorf("%w: %w", schedule.ErrInterruptConflict, err)
 		}

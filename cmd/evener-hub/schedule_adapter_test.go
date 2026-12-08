@@ -3162,3 +3162,251 @@ created_at = "2026-12-07T08:00:00Z"
 		t.Fatalf("PollTurn(absent turn, confirmed absence) = (%+v, %v), want DaemonDead=true, nil err", rs, pollErr)
 	}
 }
+
+type remoteInterruptTestSource struct {
+	appsource.Source
+	id          string
+	onRead      func(appwire.ThreadReadParams) (appwire.ThreadReadResponse, error)
+	onInterrupt func(appwire.TurnInterruptParams) (appwire.TurnInterruptResponse, error)
+}
+
+func (s *remoteInterruptTestSource) ID() string { return s.id }
+
+func (s *remoteInterruptTestSource) ReadThread(_ context.Context, params appwire.ThreadReadParams) (appwire.ThreadReadResponse, error) {
+	if s.onRead != nil {
+		return s.onRead(params)
+	}
+	return appwire.ThreadReadResponse{}, errors.New("unexpected ReadThread")
+}
+
+func (s *remoteInterruptTestSource) InterruptTurn(_ context.Context, params appwire.TurnInterruptParams) (appwire.TurnInterruptResponse, error) {
+	if s.onInterrupt != nil {
+		return s.onInterrupt(params)
+	}
+	return appwire.TurnInterruptResponse{}, errors.New("unexpected InterruptTurn")
+}
+
+func TestScheduleAdapter_RemoteDeadInterruptPollsSavedOutcome(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+	defer cancel()
+
+	t.Run("cold_saved_remote_at_max_run_polls_saved_outcome", func(t *testing.T) {
+		f := newScheduleAdapterFixture(t, nil)
+		ref := "peer-nb3:sess-mr"
+		var interrupted atomic.Bool
+		remoteSrc := &remoteInterruptTestSource{
+			id: "peer-nb3",
+			onRead: func(params appwire.ThreadReadParams) (appwire.ThreadReadResponse, error) {
+				if !interrupted.Load() {
+					// Before Interrupt: initial PollTurn and ReadTarget see the turn active.
+					return appwire.ThreadReadResponse{
+						BootGeneration: "live-1",
+						Thread: appwire.Thread{
+							ID:        "sess-mr",
+							SessionID: "sess-mr",
+							Status:    appwire.ThreadStatus{Type: appwire.ThreadStatusActive},
+							Evener:    appwire.EvenerThread{Ref: ref, InstanceID: "inst-mr", ActiveTurnID: "turn-mr"},
+							Turns:     []appwire.Turn{{ID: "turn-mr", Status: appwire.TurnStatusInProgress}},
+						},
+					}, nil
+				}
+				// After Interrupt returned dead-session: remote Past serves the completed turn.
+				return appwire.ThreadReadResponse{
+					BootGeneration: appwire.DaemonlessBootGeneration,
+					Thread: appwire.Thread{
+						ID:        "sess-mr",
+						SessionID: "sess-mr",
+						Status:    appwire.ThreadStatus{Type: appwire.ThreadStatusClosed},
+						Evener:    appwire.EvenerThread{Ref: ref, InstanceID: "inst-mr"},
+						Turns:     []appwire.Turn{{ID: "turn-mr", Status: appwire.TurnStatusCompleted}},
+					},
+				}, nil
+			},
+			onInterrupt: func(appwire.TurnInterruptParams) (appwire.TurnInterruptResponse, error) {
+				interrupted.Store(true)
+				return appwire.TurnInterruptResponse{}, appwire.SessionUnavailable("thread not found: sess-mr")
+			},
+		}
+		f.sources.Add(remoteSrc)
+		f.operations.sources = f.sources
+		f.adapter.sources = f.sources
+
+		schedDir := filepath.Join(f.root, "schedules")
+		if err := os.MkdirAll(schedDir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		slot := time.Date(2026, 12, 7, 8, 0, 0, 0, time.UTC)
+		now := slot.Add(2 * time.Hour) // past 1h max_run
+		f.adapter.now = func() time.Time { return now }
+		jobPath := filepath.Join(schedDir, "nb3-maxrun.toml")
+		jobTOML := fmt.Sprintf(`
+cron = "0 8 * * *"
+timezone = "UTC"
+session = %q
+prompt = "go"
+max_run = "1h"
+created_at = "2026-12-07T07:00:00Z"
+`, ref)
+		if err := os.WriteFile(jobPath, []byte(jobTOML), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		store := schedule.NewStore(filepath.Join(schedDir, "state.json"))
+		if err := store.Save(schedule.State{
+			Version: schedule.StateVersion,
+			Jobs: map[string]*schedule.JobState{
+				"nb3-maxrun": {
+					LastSlot: slot,
+					ActiveRun: &schedule.Run{
+						RunID:      "run_nb3_mr",
+						Slot:       slot,
+						Status:     schedule.StatusRunning,
+						Ref:        ref,
+						SessionID:  "sess-mr",
+						InstanceID: "inst-mr",
+						TurnID:     "turn-mr",
+						Attempt:    1,
+						StartedAt:  slot,
+					},
+				},
+			},
+		}); err != nil {
+			t.Fatal(err)
+		}
+
+		loop := schedule.NewLoop(schedDir, store, f.adapter)
+		if err := loop.Tick(ctx); err != nil {
+			t.Fatalf("Tick: %v", err)
+		}
+		st, _ := store.Load()
+		js := st.Jobs["nb3-maxrun"]
+		if js.ActiveRun != nil || len(js.Runs) != 1 || js.Runs[0].Status != schedule.StatusSucceeded || js.Runs[0].Reason != "" || js.FailStreak != 0 {
+			t.Fatalf("nb3-maxrun state = %+v, want succeeded with empty reason and streak=0", js)
+		}
+	})
+
+	t.Run("cold_saved_remote_at_cancel_polls_saved_outcome", func(t *testing.T) {
+		f := newScheduleAdapterFixture(t, nil)
+		ref := "peer-nb3:sess-del"
+		var interrupted atomic.Bool
+		remoteSrc := &remoteInterruptTestSource{
+			id: "peer-nb3",
+			onRead: func(params appwire.ThreadReadParams) (appwire.ThreadReadResponse, error) {
+				if !interrupted.Load() {
+					return appwire.ThreadReadResponse{
+						BootGeneration: "live-1",
+						Thread: appwire.Thread{
+							ID:        "sess-del",
+							SessionID: "sess-del",
+							Status:    appwire.ThreadStatus{Type: appwire.ThreadStatusActive},
+							Evener:    appwire.EvenerThread{Ref: ref, InstanceID: "inst-del", ActiveTurnID: "turn-del"},
+							Turns:     []appwire.Turn{{ID: "turn-del", Status: appwire.TurnStatusInProgress}},
+						},
+					}, nil
+				}
+				return appwire.ThreadReadResponse{
+					BootGeneration: appwire.DaemonlessBootGeneration,
+					Thread: appwire.Thread{
+						ID:        "sess-del",
+						SessionID: "sess-del",
+						Status:    appwire.ThreadStatus{Type: appwire.ThreadStatusClosed},
+						Evener:    appwire.EvenerThread{Ref: ref, InstanceID: "inst-del"},
+						Turns:     []appwire.Turn{{ID: "turn-del", Status: appwire.TurnStatusCompleted}},
+					},
+				}, nil
+			},
+			onInterrupt: func(appwire.TurnInterruptParams) (appwire.TurnInterruptResponse, error) {
+				interrupted.Store(true)
+				return appwire.TurnInterruptResponse{}, appwire.SessionUnavailable("thread not found: sess-del")
+			},
+		}
+		f.sources.Add(remoteSrc)
+		f.operations.sources = f.sources
+		f.adapter.sources = f.sources
+
+		schedDir := filepath.Join(f.root, "schedules")
+		if err := os.MkdirAll(schedDir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		slot := time.Date(2026, 12, 7, 8, 0, 0, 0, time.UTC)
+		f.adapter.now = func() time.Time { return slot.Add(time.Minute) }
+		store := schedule.NewStore(filepath.Join(schedDir, "state.json"))
+		if err := store.Save(schedule.State{
+			Version: schedule.StateVersion,
+			Jobs: map[string]*schedule.JobState{
+				"nb3-del": {
+					LastSlot: slot,
+					ActiveRun: &schedule.Run{
+						RunID:      "run_nb3_del",
+						Slot:       slot,
+						Status:     schedule.StatusRunning,
+						Ref:        ref,
+						SessionID:  "sess-del",
+						InstanceID: "inst-del",
+						TurnID:     "turn-del",
+						Attempt:    1,
+						StartedAt:  slot,
+					},
+				},
+			},
+		}); err != nil {
+			t.Fatal(err)
+		}
+
+		loop := schedule.NewLoop(schedDir, store, f.adapter)
+		if err := loop.Cancel(ctx, "nb3-del"); err != nil {
+			t.Fatalf("Cancel: %v", err)
+		}
+		st, _ := store.Load()
+		js := st.Jobs["nb3-del"]
+		if js.ActiveRun != nil || len(js.Runs) != 1 || js.Runs[0].Status != schedule.StatusSucceeded {
+			t.Fatalf("nb3-del state after Cancel = %+v, want succeeded outcome preserved (not cancelled)", js)
+		}
+	})
+
+	t.Run("unreachable_remote_defers_and_deleted_remote_returns_target_missing", func(t *testing.T) {
+		f := newScheduleAdapterFixture(t, nil)
+		f.cfg.RemoteHosts = []hostreg.Host{{Name: "peer-down"}}
+		f.adapter.cfg = f.cfg
+
+		// Disconnected configured peer -> raw error (neither ErrTargetMissing nor ErrInterruptConflict).
+		if err := f.adapter.Interrupt(ctx, "peer-down:sess-1", "inst-1", "mut-unreach-1"); err == nil || errors.Is(err, schedule.ErrTargetMissing) || errors.Is(err, schedule.ErrInterruptConflict) {
+			t.Fatalf("Interrupt(disconnected configured peer) = %v, want raw deferrable error", err)
+		}
+
+		// Connected peer returning transport error -> raw deferrable error.
+		transportErr := errors.New("dial tcp: connection reset")
+		downSrc := &remoteInterruptTestSource{
+			id: "peer-down",
+			onInterrupt: func(appwire.TurnInterruptParams) (appwire.TurnInterruptResponse, error) {
+				return appwire.TurnInterruptResponse{}, transportErr
+			},
+		}
+		f.sources.Add(downSrc)
+		if err := f.adapter.Interrupt(ctx, "peer-down:sess-1", "inst-1", "mut-unreach-2"); !errors.Is(err, transportErr) || errors.Is(err, schedule.ErrTargetMissing) || errors.Is(err, schedule.ErrInterruptConflict) {
+			t.Fatalf("Interrupt(remote transport error) = %v, want raw transportErr", err)
+		}
+
+		// Truly deleted remote target (typed TargetDeleted and ResourceNotFound) -> ErrTargetMissing.
+		delErr := appwire.WireError{
+			Code:    appwire.CodeInvalidParams,
+			Message: "target deleted",
+			Data:    appwire.ErrorData{MutationOutcome: appwire.MutationOutcomeTargetDeleted},
+		}
+		delSrc := &remoteInterruptTestSource{
+			id: "peer-del",
+			onInterrupt: func(appwire.TurnInterruptParams) (appwire.TurnInterruptResponse, error) {
+				return appwire.TurnInterruptResponse{}, delErr
+			},
+		}
+		f.sources.Add(delSrc)
+		if err := f.adapter.Interrupt(ctx, "peer-del:sess-gone", "inst-gone", "mut-del-1"); !errors.Is(err, schedule.ErrTargetMissing) {
+			t.Fatalf("Interrupt(remote TargetDeleted) = %v, want ErrTargetMissing", err)
+		}
+		delSrc.onInterrupt = func(appwire.TurnInterruptParams) (appwire.TurnInterruptResponse, error) {
+			return appwire.TurnInterruptResponse{}, appwire.ResourceNotFound("session gone")
+		}
+		if err := f.adapter.Interrupt(ctx, "peer-del:sess-gone", "inst-gone", "mut-del-2"); !errors.Is(err, schedule.ErrTargetMissing) {
+			t.Fatalf("Interrupt(remote ResourceNotFound) = %v, want ErrTargetMissing", err)
+		}
+	})
+}
