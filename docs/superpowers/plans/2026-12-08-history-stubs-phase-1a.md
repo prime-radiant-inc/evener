@@ -100,6 +100,10 @@ This plan is the daemon-side twin of that shape and does not change the wire pro
    checking that the entry's parts align one for one with the stub's. Returning the decoded
    turn would silently rewrite `TurnID` and `Model`. A hydrated turn also clears
    `BodyStub` and keeps `Stored`, so it is a full turn that the next sweep may reduce again.
+   Both directions build a fresh `Message.Content` slice with fresh part values before they
+   write: `append([]schema.Turn{}, s.history...)` copies the structs, not the part slice or
+   the `ToolResult` pointers, so restoring a field through a shared part would refill the
+   resident stub's bodies while its `BodyStub` stayed set, and the sweep would then skip it.
 5. **Stubs re-read their own entry.** Never a post-marker copy (`OriginalOrdinal != 0`,
    `session_compaction.go:624`) and never an identity match. A recorded line is immutable:
    the only truncation is a torn tail at open (`transcript.go:1083`, :1247), which is
@@ -134,8 +138,15 @@ This plan is the daemon-side twin of that shape and does not change the wire pro
    (`agent/session_model_call.go:285-304`) holds `attentionMu` and `s.mu` while it captures
    the snapshot, the anchor, the coverage and the baseline, and
    `delegateModelHistorySnapshotWithCoverageLocked` (`agent/delegate_tree_steer.go:489-505`)
-   does the same. Both capture first, release, then hydrate the captured slice (Task 2). A
-   hydration that took `s.mu` under either hold deadlocks.
+   does the same. The delegate projection has two capture paths — the ordinary one at
+   `session_model_call.go:386` and the automatic attention drive at :378, which reaches the
+   locked helper directly through `delegateAutomaticAttentionHistorySnapshotWithCoverage`
+   (`session_attention.go:1016`, call at :1023) — so hydration belongs at the one place both
+   converge: on `projection.turns` in `prepareModelRequestWithError`, after the branch and
+   before `presentedBoundary` and `CompleteModelRequest`, which preserves the drive's
+   held-row filtering and the coverage and boundary captured with its turns. The own-history
+   path hydrates its snapshot after the same unlock (:300). A hydration that took `s.mu`
+   under either hold deadlocks.
 4. **Provenance must survive a fold and a restart.** `publishFoldedHistory`
    (`session_compaction.go:120`) replaces history wholesale and merges `s.history[snapLen:]`
    back at :127; the retained turns keep their `Stored`. `ResumeHistory`
@@ -180,9 +191,9 @@ the request path go through the reader later tasks fill.
 - Produces: `func (s *Session) hydrateTurn(ctx context.Context, t schema.Turn) (schema.Turn, error)`
   and `func (s *Session) hydrateCapturedTurns(ctx context.Context, turns []schema.Turn) ([]schema.Turn, error)`
   — the second copies only when the slice holds a stub, so the common path is one scan.
-  `hydrateTurn` returns `t` with its payload fields restored from the decoded entry, clears
-  `t.BodyStub`, keeps `t.Stored`, and refuses when the entry's parts do not align one for
-  one with the stub's.
+  `hydrateTurn` returns `t` with `Message.Content` rebuilt as a fresh slice of fresh parts
+  carrying the decoded payloads, clears `t.BodyStub`, keeps `t.Stored`, and refuses when the
+  entry's parts do not align one for one with the stub's. The source stub is never mutated.
 - Produces: `func (s *Session) stampStoredLocked(index int, persistedMessage llm.Message)` —
   stamps `Stored` from `s.lastRecorded` at `index` only when the resident turn's `Message`
   is `DeepEqual` to `persistedMessage`.
@@ -206,7 +217,8 @@ changes. `hydrateTurn` returns `errNoStoredBytes` for a turn without `Stored`.
   still carry the range they were written at, and that it decodes to the same turn);
   `TestHydrate_RestoresPayloadsOntoTheResidentTurn` (fill a stub by hand, hydrate,
   `DeepEqual`; a placement-stamped append proves `TurnID` and `Model` come from the
-  resident turn, not the entry);
+  resident turn, not the entry; assert the source stub's parts are still empty, which fails
+  if the copy shares the part slice or a `ToolResult` pointer);
   `TestHydrate_RefusesATurnWithNoStored`.
 - [ ] **Step 2:** `go test ./agent -run 'Stored|Hydrate' -count=1` → FAIL (undefined
   symbols).
@@ -237,11 +249,12 @@ in the same change.
   branch; export `EstimateTokenPartsFor`)
 - Modify: `agent/session.go` (the turn-end caller of the sweep)
 - Modify: `agent/session_compaction.go:312,321-323` (fold readers)
-- Modify the body readers: `agent/session_model_call.go:287,530`, `agent/session_tool_round.go:488`,
-  `agent/delegate_tree_steer.go:500`, `agent/session.go:3437` (`extractOriginalPrompt`),
-  `agent/session_notifications.go:478`, `agent/subagents.go:2510,3703`,
-  `agent/jobs_activity.go:778`, `agent/session_guide_disclosures.go:97`,
-  `agent/session_skill_reload.go:615`
+- Modify the body readers: `agent/session_model_call.go:287,378,386,530` (hydrate the own
+  snapshot at :300 and the selected delegate projection after the :378/:386 branch, before
+  `presentedBoundary` and `CompleteModelRequest`), `agent/session_tool_round.go:488`,
+  `agent/session.go:3437` (`extractOriginalPrompt`), `agent/session_notifications.go:478`,
+  `agent/subagents.go:2510,3703`, `agent/jobs_activity.go:778`,
+  `agent/session_guide_disclosures.go:97`, `agent/session_skill_reload.go:615`
 - Not modified, with the reason: `maybeNudgeSelfCompact` (`session_self_compact.go:223`) and
   `skillReloadReminderFits` (`session_skill_reload.go:731`) only estimate, and the
   estimator branch covers them; `repairOrphanedToolResults` (`history_repair.go:166`) reads
@@ -250,7 +263,9 @@ in the same change.
   see a stubbed turn because their parts are never stubbed.
 
 **Interfaces:**
-- Produces: `func (t *Turn) stubPayloads()` — the drop described in *What a stub is*.
+- Produces: `func (t *Turn) stubPayloads()` — the drop described in *What a stub is*,
+  written as a fresh `Message.Content` slice so any earlier copy of the turn keeps its own
+  bodies.
 - Produces: `func (s *Session) stubResidentHistoryLocked(res registry.Resolved) int` — the
   sweep, called from the turn end under both locks. `res` prices the stored parts and is
   not retained, because no eligible part is target-dependent.
@@ -288,6 +303,9 @@ eligible at the next turn end and gets stubbed again.
   rounds and readers: `TestRound_StubbedHistorySendsIdenticalRequest`,
   `TestAfterAction_StubbedHistoryReceivesFullTurns`,
   `TestSingleTurnReaders_HydrateThemselves` (table over the seven cold readers),
+  `TestDelegateAutomaticAttention_HydratesTheProjection` (a stubbed delegate history through
+  `delegateAutomaticAttentionHistorySnapshotWithCoverage`, assert the request carries full
+  older turns and the held-row filter still applies),
   `TestHydration_DoesNotTakeTheSessionLock` (a transcript read blocked on a channel while a
   concurrent append completes under `attentionMu`),
   `TestIdentityReaders_NeedNoBodies` (table over `residentAttentionTurnIDsLocked` :908,
@@ -391,7 +409,7 @@ it needs:
 | Sites | Reader | Needs |
 | --- | --- | --- |
 | `context_metrics.go:39,41,42,44,45,54,55,56` | `ContextStatus` | COUNT copy of the unwalked tail, stub `Parts` for the stubbed prefix |
-| `delegate_tree_steer.go:500` | `delegateModelHistorySnapshotWithCoverageLocked` | BODY (hydrate after the unlock) |
+| `delegate_tree_steer.go:500` | `delegateModelHistorySnapshotWithCoverageLocked` | BODY (hydrated at the `prepareModelRequestWithError` convergence, after both locks) |
 | `history_repair.go:166` | `repairOrphanedToolResults` | IDS (tool-call and result IDs, which a stub keeps) |
 | `jobs_activity.go:778` | `liveActivitySessionLabel` | BODY (first user input) |
 | `session_attention.go:911,912` | `residentAttentionTurnIDsLocked` | IDS |
