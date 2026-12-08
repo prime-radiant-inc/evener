@@ -865,6 +865,10 @@ type RestoreSessionConfig struct {
 	// preloaded in full on resume, merged with any saved PreloadTools.
 	// Empty preserves the saved list unchanged.
 	PreloadTools []string
+	// CodeMode, when non-nil, overrides the persisted CodeMode setting on
+	// resume (for example upgrading an older session with --code-mode). Nil
+	// preserves the saved setting from SessionMeta.
+	CodeMode *bool
 	// CodeWorkerCommand supplies the _code-worker subprocess argv for a
 	// restored CodeMode session. Engine-only like SessionConfig.CodeWorkerCommand,
 	// so launchers pass it on resume just like ExportATIFPath.
@@ -1110,6 +1114,9 @@ func RestoreSessionFromMetaWithConfig(client *llm.Client, profile *provider.Prof
 	cfg.TurnEndsProcess = restoreCfg.TurnEndsProcess
 	cfg.ExportATIFPath = restoreCfg.ExportATIFPath
 	cfg.ExportATIFProviderHandles = restoreCfg.ExportATIFProviderHandles
+	if restoreCfg.CodeMode != nil {
+		cfg.CodeMode = *restoreCfg.CodeMode
+	}
 	if len(restoreCfg.CodeWorkerCommand) > 0 {
 		cfg.CodeWorkerCommand = append([]string(nil), restoreCfg.CodeWorkerCommand...)
 	}

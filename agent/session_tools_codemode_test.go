@@ -7,6 +7,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"primeradiant.com/evener/agent/codemodewire"
 	"primeradiant.com/evener/agent/events"
@@ -164,39 +165,12 @@ func TestRunCode_ToolRegistrationAndExecution(t *testing.T) {
 			t.Fatalf("run_code ReadOnly = true, want false")
 		}
 
-		var activity []events.CodeCallActivityData
-		var actMu sync.Mutex
-		ctx, cancel := context.WithCancel(context.Background())
-		evDone := make(chan struct{})
-		go func() {
-			defer close(evDone)
-			for {
-				select {
-				case ev, ok := <-sess.Events():
-					if !ok {
-						return
-					}
-					if ev.Kind == events.EventCodeCallActivity {
-						if d, ok := ev.Data.(events.CodeCallActivityData); ok {
-							actMu.Lock()
-							activity = append(activity, d)
-							actMu.Unlock()
-						}
-					}
-				case <-ctx.Done():
-					return
-				}
-			}
-		}()
-
 		res := sess.execTool(context.Background(), llm.ToolCallData{
 			ID:        "outer_rc_1",
 			Name:      "run_code",
 			Type:      "function",
 			Arguments: json.RawMessage(`{"code":"await phase('inspect'); return 'cell complete';","intent":"Running integration cell"}`),
 		}, "")
-		cancel()
-		<-evDone
 
 		if res.IsError {
 			t.Fatalf("run_code failed: %s", res.Output)
@@ -211,17 +185,30 @@ func TestRunCode_ToolRegistrationAndExecution(t *testing.T) {
 			t.Fatal("expected staged WorkspaceGenID on CodeCallEvidence")
 		}
 
-		actMu.Lock()
+		// Drain buffered events synchronously now that execTool has returned so
+		// event collection never races with context cancellation.
 		sawPhase, sawLog := false, false
-		for _, a := range activity {
-			if a.Kind == "phase" && a.Phase == "inspect" {
-				sawPhase = true
-			}
-			if a.Kind == "log" && a.Intent == "checking workspace" {
-				sawLog = true
+		for {
+			select {
+			case ev, ok := <-sess.Events():
+				if !ok {
+					goto doneDrain
+				}
+				if ev.Kind == events.EventCodeCallActivity {
+					if d, ok := ev.Data.(events.CodeCallActivityData); ok {
+						if d.Kind == "phase" && d.Phase == "inspect" {
+							sawPhase = true
+						}
+						if d.Kind == "log" && d.Intent == "checking workspace" {
+							sawLog = true
+						}
+					}
+				}
+			default:
+				goto doneDrain
 			}
 		}
-		actMu.Unlock()
+	doneDrain:
 		if !sawPhase || !sawLog {
 			t.Fatalf("expected phase and log EventCodeCallActivity events, got sawPhase=%v sawLog=%v", sawPhase, sawLog)
 		}
@@ -292,6 +279,81 @@ func TestRunCode_ToolRegistrationAndExecution(t *testing.T) {
 		}
 		if !strings.Contains(res2.Output, "artifact:") {
 			t.Fatalf("expected tight-limit overflow to retain full output in artifactstore:\n%s", res2.Output)
+		}
+	})
+
+	t.Run("restore applies explicit CodeMode override and preserves saved CodeMode when nil", func(t *testing.T) {
+		t.Parallel()
+		stateDir := t.TempDir()
+		workDir := t.TempDir()
+		pool, _ := newSessionCodeWorkerPoolForTest(t)
+
+		// Saved session created without CodeMode.
+		const preCodeID = "02wMz5Txv1C3Hut0M8GCeA"
+		metaOff := schema.SessionMeta{
+			ID:        preCodeID,
+			ProfileID: "openai",
+			Model:     "gpt-5.2",
+			Config:    schema.ConfigSnapshot{CodeMode: false},
+			CreatedAt: time.Unix(1, 0).UTC(),
+			UpdatedAt: time.Unix(2, 0).UTC(),
+		}
+		if err := schema.SaveSessionMeta(stateDir, metaOff); err != nil {
+			t.Fatalf("SaveSessionMeta(off): %v", err)
+		}
+
+		enable := true
+		restoredOn, err := RestoreSessionFromMetaWithConfig(
+			newArtifactTestClient(),
+			NewOpenAIProfile("gpt-5.2"),
+			execenv.NewLocalExecutionEnvironment(workDir),
+			metaOff,
+			RestoreSessionConfig{
+				StateDir:       stateDir,
+				CodeMode:       &enable,
+				codeWorkerPool: pool,
+				testOnly:       testConfig{skipGitSnapshot: true, minimalSystemPrompt: true, noSyncJobStore: true},
+			},
+		)
+		if err != nil {
+			t.Fatalf("RestoreSessionFromMetaWithConfig(enable): %v", err)
+		}
+		defer restoredOn.Close()
+		if restoredOn.reg.Get("run_code") == nil {
+			t.Fatal("expected run_code registered when restoring a non-CodeMode session with explicit CodeMode=true")
+		}
+
+		// Saved session with CodeMode=true restored with CodeMode=nil keeps run_code.
+		const savedOnID = "02wMz5Txv1C3Hut0M8GCeB"
+		metaOn := schema.SessionMeta{
+			ID:        savedOnID,
+			ProfileID: "openai",
+			Model:     "gpt-5.2",
+			Config:    schema.ConfigSnapshot{CodeMode: true},
+			CreatedAt: time.Unix(1, 0).UTC(),
+			UpdatedAt: time.Unix(2, 0).UTC(),
+		}
+		if err := schema.SaveSessionMeta(stateDir, metaOn); err != nil {
+			t.Fatalf("SaveSessionMeta(on): %v", err)
+		}
+		pool2, _ := newSessionCodeWorkerPoolForTest(t)
+		restoredKeep, err := RestoreSessionFromMetaWithConfig(
+			newArtifactTestClient(),
+			NewOpenAIProfile("gpt-5.2"),
+			execenv.NewLocalExecutionEnvironment(workDir),
+			metaOn,
+			RestoreSessionConfig{
+				StateDir:       stateDir,
+				codeWorkerPool: pool2,
+				testOnly:       testConfig{skipGitSnapshot: true, minimalSystemPrompt: true, noSyncJobStore: true},
+			},
+		)
+		if err != nil {
+			t.Fatalf("RestoreSessionFromMetaWithConfig(keep): %v", err)
+		}
+		defer restoredKeep.Close()
+		if restoredKeep.reg.Get("run_code") == nil {
+			t.Fatal("expected run_code preserved when restoring a CodeMode=true session with CodeMode=nil")
 		}
 	})
 }

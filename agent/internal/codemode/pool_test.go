@@ -696,17 +696,52 @@ func TestWorkerPool_SubtreeRSSWatchdogKillsInnerAllocatingChild(t *testing.T) {
 	}
 	env := execenv.NewLocalExecutionEnvironment(t.TempDir())
 
-	// Measure our own test binary's baseline RSS so the ceiling works reliably
-	// under both normal builds and -race builds (which have larger TSan RSS).
-	selfRSS, err := measureSubtreeRSS(os.Getpid())
-	if err != nil || selfRSS <= 0 {
-		t.Fatalf("measureSubtreeRSS(self): rss=%d err=%v", selfRSS, err)
-	}
-	// Grandchild allocates allocBytes (> ceiling) and touches every page while
-	// the parent wrapper stays at baseline (~selfRSS, well below ceiling). Leave
-	// room for both helper processes' baseline Go/-race runtime overhead.
+	// Measure an idle helper process's own baseline RSS rather than os.Getpid()
+	// so parallel blob quota tests allocating 32 MiB in the parent test process
+	// never inflate the ceiling above the helper subtree's 64 MiB allocation.
 	const allocBytes = 64 << 20
-	ceiling := 2*selfRSS + (24 << 20)
+	probeHandle, err := env.SpawnPipeArgv(
+		context.Background(),
+		exePath,
+		[]string{"-test.run=^TestHelperRSSSubtreeWorker$"},
+		[]string{
+			"GO_WANT_HELPER_RSS_WORKER=parent",
+			"RSS_HELPER_ALLOC_BYTES=" + strconv.Itoa(allocBytes),
+		},
+	)
+	if err != nil {
+		t.Fatalf("spawn baseline probe helper: %v", err)
+	}
+	probeInit, err := codemodewire.NewFrame(codemodewire.FrameInit, 1, 0, "probe-init", codemodewire.InitPayload{
+		ProtocolVersion: codemodewire.ProtocolVersion,
+		BuildID:         "rss-probe",
+	})
+	if err != nil {
+		probeHandle.Kill()
+		_, _ = probeHandle.Wait()
+		t.Fatalf("NewFrame(probe init): %v", err)
+	}
+	if err := codemodewire.WriteFrame(probeHandle.Stdin, probeInit); err != nil {
+		probeHandle.Kill()
+		_, _ = probeHandle.Wait()
+		t.Fatalf("WriteFrame(probe init): %v", err)
+	}
+	probeReader := codemodewire.NewFrameReader(probeHandle.Stdout, codemodewire.MaxFrameBytes)
+	if _, err := probeReader.ReadFrame(); err != nil {
+		probeHandle.Kill()
+		_, _ = probeHandle.Wait()
+		t.Fatalf("ReadFrame(probe ready): %v", err)
+	}
+	baselineRSS, err := measureSubtreeRSS(probeHandle.PID)
+	probeHandle.Kill()
+	_, _ = probeHandle.Wait()
+	if err != nil || baselineRSS <= 0 {
+		t.Fatalf("measureSubtreeRSS(probe helper): rss=%d err=%v", baselineRSS, err)
+	}
+
+	// Grandchild allocates allocBytes (> ceiling) and touches every page while
+	// the parent wrapper and idle grandchild stay near 2*baselineRSS.
+	ceiling := 2*baselineRSS + (24 << 20)
 
 	pool := NewWorkerPool(PoolConfig{
 		MaxActiveCPU:     2,
@@ -787,8 +822,20 @@ func TestWorkerPool_SubtreeRSSWatchdogKillsInnerAllocatingChild(t *testing.T) {
 	}
 
 	// Next ReadFrame blocks until the RSS watchdog detects the grandchild's RSS
-	// and kills the process group.
-	_, err = lease.ReadFrame()
+	// and kills the process group. Bound the wait so a broken watchdog fails
+	// promptly instead of hanging until the package timeout.
+	readErrCh := make(chan error, 1)
+	go func() {
+		_, rErr := lease.ReadFrame()
+		readErrCh <- rErr
+	}()
+	select {
+	case err = <-readErrCh:
+	case <-time.After(15 * time.Second):
+		lease.Discard()
+		<-readErrCh
+		t.Fatalf("RSS watchdog did not kill subtree within 15s (ceiling=%d, baseline=%d)", ceiling, baselineRSS)
+	}
 	if !errors.Is(err, ErrWorkerRSSExceeded) {
 		t.Fatalf("ReadFrame after grandchild allocation = %v, want ErrWorkerRSSExceeded", err)
 	}

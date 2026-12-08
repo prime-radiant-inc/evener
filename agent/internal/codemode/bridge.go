@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"primeradiant.com/evener/agent/codemodewire"
@@ -411,6 +412,18 @@ func ExecuteCell(outerTurnCtx context.Context, req CellRequest) CellResult {
 	}
 
 	cellTimer := clk.NewTimer(time.Duration(timeoutMS) * time.Millisecond)
+	var timedOutFlag atomic.Bool
+	timerStop := make(chan struct{})
+	timerDone := make(chan struct{})
+	go func() {
+		defer close(timerDone)
+		select {
+		case <-cellTimer.C():
+			timedOutFlag.Store(true)
+			cellCancel()
+		case <-timerStop:
+		}
+	}()
 
 	frameCh := make(chan frameRead, 32)
 	stopRead := make(chan struct{})
@@ -731,16 +744,23 @@ loop:
 				inFlight--
 			}
 			if err := writeHostResponse(rep); err != nil {
-				pipeErr = err
+				switch {
+				case timedOutFlag.Load():
+					timedOut = true
+				case outerTurnCtx.Err() != nil:
+					outerCanceled = true
+				default:
+					pipeErr = err
+				}
 				break loop
 			}
 
-		case <-cellTimer.C():
-			timedOut = true
-			break loop
-
-		case <-outerTurnCtx.Done():
-			outerCanceled = true
+		case <-cellCtx.Done():
+			if timedOutFlag.Load() {
+				timedOut = true
+			} else {
+				outerCanceled = true
+			}
 			break loop
 		}
 	}
@@ -749,13 +769,16 @@ loop:
 	// the loop signal so host-call goroutines cannot block on replyCh.
 	cancelledInFlight := snapshotInFlightLabels()
 	close(loopDone)
+	close(timerStop)
 	cellTimer.Stop()
 	cellCancel()
+	<-timerDone
 
 	// If the worker has not yet sent cell_done (timeout or cancel), send
-	// cancel_cell and drain up to CancelDrainTimeout; discard the worker if it
-	// does not settle cleanly.
-	discardWorker := false
+	// cancel_cell and drain up to CancelDrainTimeout; discard the worker on
+	// any timeout/cancel so partial mutations to pre-existing workspace keys
+	// can never leak into a later cell.
+	discardWorker := timedOut || outerCanceled
 	var cancelWriteDone chan struct{}
 	if !gotCellDone && pipeErr == nil {
 		reason := "canceled"
@@ -905,17 +928,41 @@ loop:
 
 	rawOutput := buildRawCellOutput(outputBuf.String(), donePayload, res, outputCapped, checkpointWarning, limits.MaxUncompressedOutputBytes)
 	res.FullOutput = rawOutput
-	projected, retainedRef, retentionFailed := projectCellOutput(rawOutput, maxOutputTokens, req.MaxOutputChars, req.Host.RetainArtifact)
-	res.RetainedArtifactRef = retainedRef
-	res.RetentionFailed = retentionFailed
 
 	manifestText := FormatWorkspaceManifest(donePayload.Manifest, ManifestMaxChars)
 	res.WorkspaceManifest = manifestText
-	if manifestText != "" {
+
+	maxChars := maxOutputTokens * 4
+	if req.MaxOutputChars > 0 && req.MaxOutputChars < maxChars {
+		maxChars = req.MaxOutputChars
+	}
+	footer := ""
+	bodyLimit := maxChars
+	if manifestText != "" && maxChars > 0 {
+		sepLen := 0
+		if rawOutput != "" && !strings.HasSuffix(rawOutput, "\n") {
+			sepLen = 1
+		}
+		if len(rawOutput)+sepLen+len(manifestText) <= maxChars {
+			footer = manifestText
+			bodyLimit = maxChars - sepLen - len(footer)
+		} else if maxChars > len(manifestText)+160 {
+			// Reserve space for the workspace manifest footer when the budget
+			// comfortably holds both the overflow/artifact notice and footer.
+			footer = manifestText
+			bodyLimit = maxChars - 1 - len(footer)
+		}
+	}
+
+	projected, retainedRef, retentionFailed := projectCellOutput(rawOutput, bodyLimit, req.Host.RetainArtifact)
+	res.RetainedArtifactRef = retainedRef
+	res.RetentionFailed = retentionFailed
+
+	if footer != "" {
 		if projected != "" && !strings.HasSuffix(projected, "\n") {
 			projected += "\n"
 		}
-		projected += manifestText
+		projected += footer
 	}
 	res.Output = projected
 
@@ -997,38 +1044,60 @@ func buildRawCellOutput(streamed string, done codemodewire.CellDonePayload, res 
 	return strings.Join(parts, "\n")
 }
 
-func projectCellOutput(raw string, maxTokens, maxCharsCap int, retain func([]byte) (string, error)) (projected, artifactRef string, retentionFailed bool) {
-	if maxTokens <= 0 {
-		maxTokens = DefaultOutputTokens
-	}
-	maxChars := maxTokens * 4
-	if maxCharsCap > 0 && maxCharsCap < maxChars {
-		maxChars = maxCharsCap
+func projectCellOutput(raw string, maxChars int, retain func([]byte) (string, error)) (projected, artifactRef string, retentionFailed bool) {
+	if maxChars <= 0 {
+		maxChars = DefaultOutputTokens * 4
 	}
 	if len(raw) <= maxChars {
 		return raw, "", false
 	}
 
 	var retentionNote string
+	var compactNotice string
 	if retain != nil {
 		ref, err := retain([]byte(raw))
 		if err != nil {
 			retentionFailed = true
 			retentionNote = fmt.Sprintf("[retention_failed: %v]", err)
+			compactNotice = "[truncated; retention_failed]"
 		} else if ref != "" {
 			artifactRef = ref
 			retentionNote = fmt.Sprintf("[full output retained: %s]", ref)
+			compactNotice = fmt.Sprintf("[truncated; %s]", ref)
 		}
 	}
-
-	noticeReserve := len(retentionNote) + 128
-	bodyBudget := max(maxChars-noticeReserve, 256)
-	headLen := (bodyBudget * 6) / 10
-	tailLen := bodyBudget - headLen
-	if headLen+tailLen >= len(raw) {
-		return raw, artifactRef, retentionFailed
+	if compactNotice == "" {
+		compactNotice = "[truncated]"
 	}
 
+	// Reserve exact space for the omission marker and retention note so the
+	// projected string never exceeds maxChars.
+	maxMarker := fmt.Sprintf("\n... [%d bytes omitted] ...\n", len(raw))
+	overhead := len(maxMarker)
+	if retentionNote != "" {
+		overhead += len(retentionNote) + 1
+	}
+
+	bodyBudget := maxChars - overhead
+	if bodyBudget < 24 {
+		// Tight budget: emit a bounded preview prefix plus compact artifact
+		// reference rather than raising the budget past maxChars.
+		if len(compactNotice) >= maxChars {
+			return runetrim.Cut(compactNotice, maxChars), artifactRef, retentionFailed
+		}
+		headBudget := maxChars - len(compactNotice) - 1
+		if headBudget <= 0 {
+			return compactNotice, artifactRef, retentionFailed
+		}
+		head := runetrim.Cut(raw, headBudget)
+		if head == "" {
+			return compactNotice, artifactRef, retentionFailed
+		}
+		return head + "\n" + compactNotice, artifactRef, retentionFailed
+	}
+
+	headLen := (bodyBudget * 6) / 10
+	tailLen := bodyBudget - headLen
 	head := runetrim.Cut(raw, headLen)
 	tail := runetrim.TrimLeadingPartialString(raw[len(raw)-tailLen:])
 	omitted := max(len(raw)-len(tail)-len(head), 0)

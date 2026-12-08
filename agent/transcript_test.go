@@ -3465,7 +3465,7 @@ func TestReadSessionTranscriptExpansionLosslesslyReturnsEverySemanticTurn(t *tes
 		{Kind: llm.ContentToolResult, ToolResult: &llm.ToolResultData{Name: "inspect", Content: "empty-id-result", ToolState: json.RawMessage(`{"state":"empty"}`)}},
 		{Kind: llm.ContentToolResult, ToolResult: &llm.ToolResultData{ToolCallID: "orphan", Name: "inspect", Content: "orphan-result", ImageData: []byte{0, 1, 2}, ImageMediaType: "image/png"}},
 	}})
-	toolResults.CodeCalls = []schema.CodeCallEvidence{{
+	toolResults.CodeCalls = schema.NewCodeCalls([]schema.CodeCallEvidence{{
 		OuterCallID:    "duplicate",
 		ResultOrdinal:  0,
 		CellID:         "cell-lossless-1",
@@ -3473,7 +3473,7 @@ func TestReadSessionTranscriptExpansionLosslesslyReturnsEverySemanticTurn(t *tes
 		DurationMS:     42,
 		Status:         "completed",
 		Phases:         []schema.CodePhaseRecord{{Phase: "load", TimestampMS: 1000}},
-	}}
+	}})
 
 	turns := []schema.Turn{
 		assistant,

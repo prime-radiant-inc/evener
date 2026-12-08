@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -27,11 +26,13 @@ func TestCLI_CodeModeFlagsReachSessionConfig(t *testing.T) {
 		oldEnsure := runEnsureUserConfigDirs
 		oldResolve := runResolvePlugins
 		oldNew := runNewSession
+		oldRestore := runRestoreSession
 		oldExe := codeWorkerExecutable
 		t.Cleanup(func() {
 			runEnsureUserConfigDirs = oldEnsure
 			runResolvePlugins = oldResolve
 			runNewSession = oldNew
+			runRestoreSession = oldRestore
 			codeWorkerExecutable = oldExe
 		})
 		runEnsureUserConfigDirs = func() error { return nil }
@@ -61,6 +62,7 @@ func TestCLI_CodeModeFlagsReachSessionConfig(t *testing.T) {
 			workDir:               t.TempDir(),
 			stateDir:              t.TempDir(),
 			codeMode:              *flags.codeMode,
+			codeModeExplicit:      explicitBoolFlag(fs, "code-mode", *flags.codeMode),
 			noDefaultMarketplaces: true,
 			stdout:                &bytes.Buffer{},
 			stderr:                &bytes.Buffer{},
@@ -73,6 +75,42 @@ func TestCLI_CodeModeFlagsReachSessionConfig(t *testing.T) {
 		}
 		if len(got.CodeWorkerCommand) != 2 || got.CodeWorkerCommand[0] != "/opt/evener/bin/evener" || got.CodeWorkerCommand[1] != "_code-worker" {
 			t.Fatalf("run CodeWorkerCommand = %v, want [/opt/evener/bin/evener _code-worker]", got.CodeWorkerCommand)
+		}
+
+		// Resume with explicit --code-mode propagates RestoreSessionConfig.CodeMode=&true.
+		stateDir := t.TempDir()
+		const sessionID = "02wMz5Txv1C3Hut0M8GCeD"
+		if err := schema.SaveSessionMeta(stateDir, schema.SessionMeta{
+			ID:        sessionID,
+			ProfileID: "openai",
+			Model:     "gpt-test",
+			Config:    schema.ConfigSnapshot{CodeMode: false},
+			CreatedAt: time.Unix(1, 0).UTC(),
+			UpdatedAt: time.Unix(2, 0).UTC(),
+		}); err != nil {
+			t.Fatalf("SaveSessionMeta: %v", err)
+		}
+		var gotRestore agent.RestoreSessionConfig
+		runRestoreSession = func(_ *llm.Client, _ *provider.Profile, _ execenv.ExecutionEnvironment, _ schema.SessionMeta, restoreCfg agent.RestoreSessionConfig) (*agent.Session, error) {
+			gotRestore = restoreCfg
+			return nil, stopCreate
+		}
+		err = run(context.Background(), runConfig{
+			prompt:                "hello",
+			resume:                sessionID,
+			workDir:               t.TempDir(),
+			stateDir:              stateDir,
+			codeMode:              *flags.codeMode,
+			codeModeExplicit:      explicitBoolFlag(fs, "code-mode", *flags.codeMode),
+			noDefaultMarketplaces: true,
+			stdout:                &bytes.Buffer{},
+			stderr:                &bytes.Buffer{},
+		})
+		if !errors.Is(err, stopCreate) {
+			t.Fatalf("run resume error = %v, want %v", err, stopCreate)
+		}
+		if gotRestore.CodeMode == nil || !*gotRestore.CodeMode {
+			t.Fatalf("run resume RestoreSessionConfig.CodeMode = %v, want &true", gotRestore.CodeMode)
 		}
 	})
 
@@ -109,7 +147,8 @@ func TestCLI_CodeModeFlagsReachSessionConfig(t *testing.T) {
 			t.Fatalf("serve CodeWorkerCommand = %v, want [/opt/evener/bin/evener _code-worker]", got.CodeWorkerCommand)
 		}
 
-		// Resume passes CodeWorkerCommand on RestoreSessionConfig.
+		// Resume without --code-mode leaves RestoreSessionConfig.CodeMode nil
+		// (preserving saved metadata) and still passes CodeWorkerCommand.
 		stateDir := t.TempDir()
 		const sessionID = "02wMz5Txv1C3Hut0M8GCeC"
 		if err := schema.SaveSessionMeta(stateDir, schema.SessionMeta{
@@ -135,8 +174,26 @@ func TestCLI_CodeModeFlagsReachSessionConfig(t *testing.T) {
 		}, deps); !errors.Is(err, errStop) {
 			t.Fatalf("serve resume error = %v, want %v", err, errStop)
 		}
+		if gotRestore.CodeMode != nil {
+			t.Fatalf("serve resume without --code-mode set CodeMode=%v, want nil", *gotRestore.CodeMode)
+		}
 		if len(gotRestore.CodeWorkerCommand) != 2 || gotRestore.CodeWorkerCommand[0] != "/opt/evener/bin/evener" || gotRestore.CodeWorkerCommand[1] != "_code-worker" {
 			t.Fatalf("serve RestoreSessionConfig.CodeWorkerCommand = %v, want [/opt/evener/bin/evener _code-worker]", gotRestore.CodeWorkerCommand)
+		}
+
+		// Resume WITH explicit --code-mode passes CodeMode=&true.
+		gotRestore = agent.RestoreSessionConfig{}
+		if err := runServeWithDeps([]string{
+			"--resume", sessionID,
+			"--code-mode",
+			"--dir", filepath.Clean(stateDir),
+			"--state-dir", stateDir,
+			"--run-dir", t.TempDir(),
+		}, deps); !errors.Is(err, errStop) {
+			t.Fatalf("serve resume --code-mode error = %v, want %v", err, errStop)
+		}
+		if gotRestore.CodeMode == nil || !*gotRestore.CodeMode {
+			t.Fatalf("serve resume --code-mode CodeMode = %v, want &true", gotRestore.CodeMode)
 		}
 	})
 }
@@ -147,12 +204,11 @@ func TestCodeMode_RealQuickJSWorkerEndToEndPersistenceAndRestore(t *testing.T) {
 	}
 	t.Parallel()
 
-	binPath := filepath.Join(t.TempDir(), "evener")
-	build := exec.Command("go", "build", "-o", binPath, ".")
-	build.Env = append(os.Environ(), "CGO_ENABLED=0")
-	if out, err := build.CombinedOutput(); err != nil {
-		t.Fatalf("build static evener binary for real _code-worker test: %v\n%s", err, out)
+	exePath, err := os.Executable()
+	if err != nil {
+		t.Fatalf("os.Executable: %v", err)
 	}
+	workerCmd := []string{exePath, "_code-worker"}
 
 	stateDir := t.TempDir()
 	workDir := t.TempDir()
@@ -223,7 +279,7 @@ func TestCodeMode_RealQuickJSWorkerEndToEndPersistenceAndRestore(t *testing.T) {
 	sess1, err := agent.NewSession(client, profile, execenv.NewLocalExecutionEnvironment(workDir), agent.SessionConfig{
 		StateDir:          stateDir,
 		CodeMode:          true,
-		CodeWorkerCommand: []string{binPath, "_code-worker"},
+		CodeWorkerCommand: workerCmd,
 		ForceRealIO:       true,
 	})
 	if err != nil {
@@ -242,7 +298,7 @@ func TestCodeMode_RealQuickJSWorkerEndToEndPersistenceAndRestore(t *testing.T) {
 	}
 	sess2, err := agent.RestoreSessionFromMetaWithConfig(client, profile, execenv.NewLocalExecutionEnvironment(workDir), meta, agent.RestoreSessionConfig{
 		StateDir:          stateDir,
-		CodeWorkerCommand: []string{binPath, "_code-worker"},
+		CodeWorkerCommand: workerCmd,
 		ForceRealIO:       true,
 	})
 	if err != nil {

@@ -376,7 +376,7 @@ func reconcileSkillCompactionReceipts(entries []transcript.Entry, snapshot *sche
 // L2 variable manifest from Turn.CodeCalls.
 func latestCommittedWorkspaceFromTranscript(entries []transcript.Entry) (genID, manifest string) {
 	for _, entry := range entries {
-		for _, cc := range entry.Turn.CodeCalls {
+		for _, cc := range entry.Turn.CodeCalls.Slice() {
 			if cc.WorkspaceGenID != "" {
 				genID = cc.WorkspaceGenID
 				if cc.WorkspaceManifest != "" {

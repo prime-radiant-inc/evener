@@ -137,3 +137,20 @@ func applyCodeModeLaunchFlags(cfg *agent.SessionConfig, codeMode bool) {
 		cfg.CodeWorkerCommand = defaultCodeWorkerCommand()
 	}
 }
+
+// explicitBoolFlag returns a pointer to val when flag name was explicitly
+// supplied on fs, or nil when it was omitted so resume paths can distinguish
+// an explicit override from an unset default.
+func explicitBoolFlag(fs *flag.FlagSet, name string, val bool) *bool {
+	visited := false
+	fs.Visit(func(f *flag.Flag) {
+		if f.Name == name {
+			visited = true
+		}
+	})
+	if !visited {
+		return nil
+	}
+	v := val
+	return &v
+}

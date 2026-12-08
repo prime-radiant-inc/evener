@@ -447,6 +447,36 @@ type DelegateDeliveryCommit struct {
 	DeliveryID string `json:"delivery_id"`
 }
 
+// CodeCalls is a slice of CodeCallEvidence stored via pointer on Turn so
+// non-code-mode turns carry an 8-byte pointer instead of a 24-byte slice header.
+type CodeCalls []CodeCallEvidence
+
+// NewCodeCalls returns a pointer to a deep-copied non-empty CodeCalls slice,
+// or nil when entries is empty.
+func NewCodeCalls(entries []CodeCallEvidence) *CodeCalls {
+	if len(entries) == 0 {
+		return nil
+	}
+	c := CodeCalls(CloneCodeCallEvidences(entries))
+	return &c
+}
+
+// Slice returns the underlying CodeCallEvidence slice, or nil for a nil receiver.
+func (c *CodeCalls) Slice() []CodeCallEvidence {
+	if c == nil {
+		return nil
+	}
+	return *c
+}
+
+// Clone returns an independently mutable deep copy, or nil when empty.
+func (c *CodeCalls) Clone() *CodeCalls {
+	if c == nil || len(*c) == 0 {
+		return nil
+	}
+	return NewCodeCalls(*c)
+}
+
 // CodeCallEvidence records structured execution provenance for one run_code
 // tool call on its owning TurnToolResults entry.
 type CodeCallEvidence struct {
@@ -668,7 +698,7 @@ type Turn struct {
 	// preserves the logical turn identity across live events and transcript
 	// recovery for both client input and daemon goal continuations.
 	ClientMutationID string              `json:"client_mutation_id,omitempty"`
-	CodeCalls        []CodeCallEvidence  `json:"code_calls,omitempty"`
+	CodeCalls        *CodeCalls          `json:"code_calls,omitempty"`
 	CommandInput     *CommandInputRecord `json:"command_input,omitempty"`
 	// Communicate carries a delivered message on TurnCommunicate entries.
 	Communicate *CommunicateInfo `json:"communicate,omitempty"`

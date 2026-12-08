@@ -74,6 +74,7 @@ type runConfig struct {
 	preloadTools                []string      // --preload-tool tool names preloaded in full at session start
 	askResponder                string        // --ask-responder command; non-empty makes the session interactive
 	codeMode                    bool          // --code-mode
+	codeModeExplicit            *bool         // non-nil when --code-mode was explicitly passed on CLI
 
 	// Resume options.
 	resume       string // session ID to resume
@@ -516,6 +517,7 @@ func run(ctx context.Context, cfg runConfig) error {
 			CompactAtPercent:            cfg.compactAtPercent,
 			CommitProvenance:            cfg.commitProvenance,
 			PreloadTools:                baseSessionCfg.PreloadTools,
+			CodeMode:                    cfg.codeModeExplicit,
 			CodeWorkerCommand:           defaultCodeWorkerCommand(),
 			TurnEndsProcess:             baseSessionCfg.TurnEndsProcess,
 			// See RestoreSessionConfig.ExportATIFPath: the flag is json:"-" on

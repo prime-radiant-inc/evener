@@ -844,11 +844,12 @@ func (s *Session) appendCanceledToolResults(calls []llm.ToolCallData, results []
 	persistedParts := projectToolResultsForTranscript(calls, results, parts)
 	liveParts := s.stageLiveToolResultParts(results, parts)
 	liveTurn := s.newToolResultsTurn(llm.Message{Role: llm.RoleTool, Content: liveParts})
-	persistedTurn := s.newToolResultsTurn(llm.Message{Role: llm.RoleTool, Content: persistedParts})
+	persistedTurn := liveTurn
+	persistedTurn.Message = llm.Message{Role: llm.RoleTool, Content: persistedParts}
 	codeCalls, lastGenID := codeCallsFromResults(results)
 	if len(codeCalls) > 0 {
-		liveTurn.CodeCalls = codeCalls
-		persistedTurn.CodeCalls = schema.CloneCodeCallEvidences(codeCalls)
+		liveTurn.CodeCalls = schema.NewCodeCalls(codeCalls)
+		persistedTurn.CodeCalls = liveTurn.CodeCalls.Clone()
 	}
 	if lastGenID != "" {
 		_ = s.commitToolResultsSynced(liveTurn, persistedTurn, nil, false, lastGenID)
@@ -905,11 +906,12 @@ func (s *Session) appendToolResults(ctx context.Context, calls []llm.ToolCallDat
 		persisted := llm.Message{Role: llm.RoleTool, Content: persistedParts}
 		liveTurn := s.newToolResultsTurn(live)
 		liveTurn.SkillState = skillState.Clone()
-		persistedTurn := s.newToolResultsTurn(persisted)
+		persistedTurn := liveTurn
+		persistedTurn.Message = persisted
 		persistedTurn.SkillState = skillState.Clone()
 		if len(codeCalls) > 0 {
-			liveTurn.CodeCalls = schema.CloneCodeCallEvidences(codeCalls)
-			persistedTurn.CodeCalls = schema.CloneCodeCallEvidences(codeCalls)
+			liveTurn.CodeCalls = schema.NewCodeCalls(codeCalls)
+			persistedTurn.CodeCalls = liveTurn.CodeCalls.Clone()
 		}
 		if len(commits) != 0 || skillState != nil || workspaceCommit {
 			persistErr = s.commitToolResultsSynced(liveTurn, persistedTurn, commits, skillState != nil, lastGenID)
@@ -1065,7 +1067,7 @@ func (s *Session) commitToolResultsSynced(liveTurn, persistedTurn schema.Turn, c
 		},
 		func() {
 			s.history = append(s.history, liveTurn)
-			s.recordCommittedCodeWorkspaceLocked(liveTurn.CodeCalls)
+			s.recordCommittedCodeWorkspaceLocked(liveTurn.CodeCalls.Slice())
 		},
 	); err != nil {
 		abortDelegateToolCallDeliveryCommits(commits)

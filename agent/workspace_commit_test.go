@@ -122,8 +122,9 @@ func TestWorkspaceCommit_DoorSyncedAtomicAndMultiCellBatchRecovery(t *testing.T)
 		if found == nil {
 			t.Fatal("missing TurnToolResults in transcript")
 		}
-		if len(found.CodeCalls) != 1 || found.CodeCalls[0].OuterCallID != "call-code" || found.CodeCalls[0].ResultOrdinal != 0 || found.CodeCalls[0].WorkspaceGenID != g1 {
-			t.Fatalf("persisted CodeCalls = %+v, want outer_call_id=call-code ordinal=0 gen=%q", found.CodeCalls, g1)
+		foundCalls := found.CodeCalls.Slice()
+		if len(foundCalls) != 1 || foundCalls[0].OuterCallID != "call-code" || foundCalls[0].ResultOrdinal != 0 || foundCalls[0].WorkspaceGenID != g1 {
+			t.Fatalf("persisted CodeCalls = %+v, want outer_call_id=call-code ordinal=0 gen=%q", foundCalls, g1)
 		}
 		if found.SkillState == nil || len(found.SkillState.Obligations) != 1 {
 			t.Fatalf("persisted SkillState = %+v, want 1 obligation preserved", found.SkillState)
@@ -377,8 +378,53 @@ func TestWorkspaceCommit_DoorSyncedAtomicAndMultiCellBatchRecovery(t *testing.T)
 				found = &data.Entries[i].Turn
 			}
 		}
-		if found == nil || len(found.CodeCalls) != 2 || found.CodeCalls[1].WorkspaceGenID != g3 {
+		if found == nil || len(found.CodeCalls.Slice()) != 2 || found.CodeCalls.Slice()[1].WorkspaceGenID != g3 {
 			t.Fatalf("canceled round persisted CodeCalls = %+v, want 2 records ending at %q", found, g3)
+		}
+	})
+
+	t.Run("live and persisted TurnToolResults share exact Timestamp for compaction tail matching", func(t *testing.T) {
+		t.Parallel()
+		stateDir := t.TempDir()
+		s := newSession(t, withConfig(SessionConfig{StateDir: stateDir, ForceRealIO: true}))
+		defer s.Close()
+
+		calls := []llm.ToolCallData{{ID: "call-ts-1", Name: "read_file", Type: "function"}}
+		results := []tool.ExecResult{{ToolName: "read_file", CallID: "call-ts-1", Output: "ok"}}
+		parts := []llm.ContentPart{{Kind: llm.ContentToolResult, ToolResult: &llm.ToolResultData{ToolCallID: "call-ts-1", Name: "read_file", Content: "ok"}}}
+		if err := s.appendToolResults(context.Background(), calls, results, parts); err != nil {
+			t.Fatalf("appendToolResults: %v", err)
+		}
+
+		// Also exercise appendCanceledToolResults.
+		cancelCalls := []llm.ToolCallData{{ID: "call-ts-2", Name: "read_file", Type: "function"}}
+		s.appendCanceledToolResults(cancelCalls, nil, context.Canceled)
+
+		data, err := readTranscriptFull(context.Background(), transcriptPath(stateDir, s.id), "")
+		if err != nil {
+			t.Fatalf("readTranscriptFull: %v", err)
+		}
+		var persistedTurns []schema.Turn
+		for _, e := range data.Entries {
+			if e.Turn.Kind == schema.TurnToolResults {
+				persistedTurns = append(persistedTurns, e.Turn)
+			}
+		}
+		s.mu.Lock()
+		var liveTurns []schema.Turn
+		for _, h := range s.history {
+			if h.Kind == schema.TurnToolResults {
+				liveTurns = append(liveTurns, h)
+			}
+		}
+		s.mu.Unlock()
+		if len(liveTurns) != 2 || len(persistedTurns) != 2 {
+			t.Fatalf("tool result turn counts live=%d persisted=%d, want 2/2", len(liveTurns), len(persistedTurns))
+		}
+		for i := range liveTurns {
+			if !liveTurns[i].Timestamp.Equal(persistedTurns[i].Timestamp) {
+				t.Fatalf("turn %d live Timestamp (%v) != persisted Timestamp (%v)", i, liveTurns[i].Timestamp, persistedTurns[i].Timestamp)
+			}
 		}
 	})
 }

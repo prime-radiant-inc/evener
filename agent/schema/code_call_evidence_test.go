@@ -25,7 +25,7 @@ func TestTurnCodeCalls_JSONRoundTrip(t *testing.T) {
 				},
 			}},
 		},
-		CodeCalls: []CodeCallEvidence{{
+		CodeCalls: NewCodeCalls([]CodeCallEvidence{{
 			OuterCallID:       "call-code-1",
 			ResultOrdinal:     0,
 			CellID:            "cell_01",
@@ -34,7 +34,7 @@ func TestTurnCodeCalls_JSONRoundTrip(t *testing.T) {
 			Status:            "completed",
 			WorkspaceManifest: "[workspace] rows=array(10)",
 			Phases:            []CodePhaseRecord{{Phase: "load", TimestampMS: 1700000000000}},
-		}},
+		}}),
 	}
 
 	raw, err := json.Marshal(orig)
@@ -45,10 +45,11 @@ func TestTurnCodeCalls_JSONRoundTrip(t *testing.T) {
 	if err := json.Unmarshal(raw, &decoded); err != nil {
 		t.Fatalf("unmarshal Turn with CodeCalls: %v", err)
 	}
-	if len(decoded.CodeCalls) != 1 {
-		t.Fatalf("decoded CodeCalls len = %d, want 1", len(decoded.CodeCalls))
+	decodedCalls := decoded.CodeCalls.Slice()
+	if len(decodedCalls) != 1 {
+		t.Fatalf("decoded CodeCalls len = %d, want 1", len(decodedCalls))
 	}
-	got := decoded.CodeCalls[0]
+	got := decodedCalls[0]
 	if got.OuterCallID != "call-code-1" || got.CellID != "cell_01" || got.WorkspaceGenID != "gen_01" || got.Status != "completed" {
 		t.Fatalf("header mismatch: %+v", got)
 	}
@@ -57,10 +58,10 @@ func TestTurnCodeCalls_JSONRoundTrip(t *testing.T) {
 	}
 
 	// Mutating Clone must never mutate the original.
-	cloned := CloneCodeCallEvidences(orig.CodeCalls)
-	cloned[0].Phases[0].Phase = "mutated"
-	if orig.CodeCalls[0].Phases[0].Phase != "load" {
-		t.Fatal("CloneCodeCallEvidences aliased Phases slice")
+	cloned := orig.CodeCalls.Clone()
+	cloned.Slice()[0].Phases[0].Phase = "mutated"
+	if orig.CodeCalls.Slice()[0].Phases[0].Phase != "load" {
+		t.Fatal("CodeCalls.Clone aliased Phases slice")
 	}
 }
 

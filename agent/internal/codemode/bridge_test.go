@@ -535,6 +535,55 @@ func TestCodeModeBridge_MaxOutputTokensClampedAndRespectsMaxOutputChars(t *testi
 			t.Fatal("expected overflow retention into artifactstore under MaxOutputChars")
 		}
 	})
+
+	t.Run("small max_output_tokens=32 honors 128-byte budget including manifest and keeps artifact ref", func(t *testing.T) {
+		t.Parallel()
+		mediumOut := strings.Repeat("M", 200)
+		pool := NewWorkerPool(PoolConfig{
+			MaxActiveCPU:   2,
+			MaxLiveWorkers: 2,
+			BuildID:        "small-budget-test",
+			SpawnFn: func(ctx context.Context) (*execenv.PipeHandle, error) {
+				return spawnScriptedWorker("small-budget-test", func(epoch uint64, eval codemodewire.Frame, fr *codemodewire.FrameReader, send func(codemodewire.Frame) error) {
+					out, _ := codemodewire.NewFrame(codemodewire.FrameCellOutput, epoch, eval.CellGen, eval.ReqID, codemodewire.CellOutputPayload{
+						Channel: "text",
+						Data:    mediumOut,
+					})
+					_ = send(out)
+					done, _ := codemodewire.NewFrame(codemodewire.FrameCellDone, epoch, eval.CellGen, eval.ReqID, codemodewire.CellDonePayload{
+						OK:       true,
+						Manifest: []codemodewire.ManifestEntry{{Name: "rows", Type: "array", Preview: "[1,2,3,4,5]"}},
+					})
+					_ = send(done)
+				}), nil
+			},
+		})
+		defer pool.Close()
+
+		lease, err := pool.Acquire(context.Background(), "sess-small-budget")
+		if err != nil {
+			t.Fatalf("Acquire: %v", err)
+		}
+		defer lease.Release()
+
+		res := ExecuteCell(context.Background(), CellRequest{
+			CellID:          "cell-small-budget",
+			CellGen:         1,
+			Code:            "text('M'.repeat(200))",
+			MaxOutputTokens: 32, // 128-byte budget
+			Lease:           lease,
+			Host:            &stubBridgeHost{},
+		})
+		if !res.OK {
+			t.Fatalf("expected OK, got err=%q", res.ErrorMessage)
+		}
+		if len(res.Output) > 128 {
+			t.Fatalf("projected Output len = %d, want <= 128 (max_output_tokens=32): %q", len(res.Output), res.Output)
+		}
+		if !strings.Contains(res.Output, "artifact:") {
+			t.Fatalf("expected artifact reference in projected Output, got: %q", res.Output)
+		}
+	})
 }
 
 func TestCodeModeBridge_SleepHostCallAndCancel(t *testing.T) {
@@ -772,5 +821,167 @@ func TestCodeModeBridge_ChunkedCellOutputConcatenatesChunksVerbatim(t *testing.T
 	jsonPart := strings.TrimPrefix(res.FullOutput, "log-header\n")
 	if !json.Valid([]byte(jsonPart)) {
 		t.Fatal("chunked JSON return was corrupted into invalid JSON")
+	}
+}
+
+func TestCodeModeBridge_TimeoutAndCancelAlwaysDiscardWorkerEvenOnCleanAck(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name      string
+		cancelCtx bool
+		wantStat  string
+	}{
+		{name: "timeout_clean_ack", cancelCtx: false, wantStat: "timeout"},
+		{name: "outer_cancel_clean_ack", cancelCtx: true, wantStat: "canceled"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			pool := NewWorkerPool(PoolConfig{
+				MaxActiveCPU:   2,
+				MaxLiveWorkers: 2,
+				BuildID:        "discard-ack-test",
+				SpawnFn: func(ctx context.Context) (*execenv.PipeHandle, error) {
+					return spawnScriptedWorker("discard-ack-test", func(epoch uint64, eval codemodewire.Frame, fr *codemodewire.FrameReader, send func(codemodewire.Frame) error) {
+						hc, _ := codemodewire.NewFrame(codemodewire.FrameHostCall, epoch, eval.CellGen, "hc-sleep", codemodewire.HostCallPayload{
+							Method: "sleep",
+							Args:   json.RawMessage(`{"ms":60000}`),
+						})
+						_ = send(hc)
+						// Wait for cancel_cell and respond cleanly with cell_done.
+						for {
+							f, err := fr.ReadFrame()
+							if err != nil {
+								return
+							}
+							if f.Type == codemodewire.FrameCancelCell {
+								done, _ := codemodewire.NewFrame(codemodewire.FrameCellDone, epoch, eval.CellGen, eval.ReqID, codemodewire.CellDonePayload{
+									OK:        false,
+									ErrorCode: "canceled",
+									Error:     "cell canceled",
+								})
+								_ = send(done)
+								return
+							}
+						}
+					}), nil
+				},
+			})
+			defer pool.Close()
+
+			lease, err := pool.Acquire(context.Background(), "sess-"+tc.name)
+			if err != nil {
+				t.Fatalf("Acquire: %v", err)
+			}
+			defer lease.Release()
+
+			ctx := context.Background()
+			timeoutMS := 40
+			if tc.cancelCtx {
+				var cancel context.CancelFunc
+				ctx, cancel = context.WithCancel(ctx)
+				timeoutMS = 5000
+				time.AfterFunc(40*time.Millisecond, cancel)
+			}
+
+			res := ExecuteCell(ctx, CellRequest{
+				CellID:    "cell-" + tc.name,
+				CellGen:   1,
+				Code:      "existingKey = 'mutated'; await sleep(60000);",
+				TimeoutMS: timeoutMS,
+				Lease:     lease,
+				Host:      &stubBridgeHost{},
+			})
+			if res.OK || res.Status != tc.wantStat {
+				t.Fatalf("status = (%v, %q), want (false, %q)", res.OK, res.Status, tc.wantStat)
+			}
+			if !res.DiscardWorker {
+				t.Fatalf("DiscardWorker = false after %s with clean cancel_cell ack, want true so mutated worker state is never reused", tc.name)
+			}
+		})
+	}
+}
+
+func TestCodeModeBridge_CPUPermitWaitHonorsCellTimeout(t *testing.T) {
+	defer goleak.VerifyNone(t, goleak.IgnoreCurrent())
+
+	sleepStarted := make(chan struct{})
+	pool := NewWorkerPool(PoolConfig{
+		MaxActiveCPU:   1,
+		MaxLiveWorkers: 2,
+		BuildID:        "permit-timeout-test",
+		SpawnFn: func(ctx context.Context) (*execenv.PipeHandle, error) {
+			return spawnScriptedWorker("permit-timeout-test", func(epoch uint64, eval codemodewire.Frame, fr *codemodewire.FrameReader, send func(codemodewire.Frame) error) {
+				hc, _ := codemodewire.NewFrame(codemodewire.FrameHostCall, epoch, eval.CellGen, "hc-short-sleep", codemodewire.HostCallPayload{
+					Method: "sleep",
+					Args:   json.RawMessage(`{"ms":30}`),
+				})
+				_ = send(hc)
+				select {
+				case <-sleepStarted:
+				default:
+					close(sleepStarted)
+				}
+				_, _ = fr.ReadFrame()
+			}), nil
+		},
+	})
+	defer pool.Close()
+
+	lease1, err := pool.Acquire(context.Background(), "sess-permit-1")
+	if err != nil {
+		t.Fatalf("Acquire(lease1): %v", err)
+	}
+	defer lease1.Release()
+
+	// Once cell 1 enters sleep and releases its CPU permit, grab the sole CPU
+	// permit via a sibling session and hold it past cell 1's timeout_ms.
+	permitHeld := make(chan *WorkerLease, 1)
+	go func() {
+		<-sleepStarted
+		l2, l2Err := pool.Acquire(context.Background(), "sess-permit-2")
+		if l2Err == nil {
+			permitHeld <- l2
+		}
+	}()
+	defer func() {
+		select {
+		case l2 := <-permitHeld:
+			l2.Release()
+		default:
+		}
+	}()
+
+	start := time.Now()
+	doneCh := make(chan CellResult, 1)
+	go func() {
+		doneCh <- ExecuteCell(context.Background(), CellRequest{
+			CellID:    "cell-permit-timeout",
+			CellGen:   1,
+			Code:      "await sleep(30);",
+			TimeoutMS: 80,
+			Limits:    CellLimits{CancelDrainTimeout: 50 * time.Millisecond},
+			Lease:     lease1,
+			Host:      &stubBridgeHost{},
+		})
+	}()
+
+	select {
+	case res := <-doneCh:
+		if res.OK || res.Status != "timeout" {
+			t.Fatalf("status = (%v, %q, code=%q, err=%q), want (false, timeout)", res.OK, res.Status, res.ErrorCode, res.ErrorMessage)
+		}
+		if elapsed := time.Since(start); elapsed > 2*time.Second {
+			t.Fatalf("cell blocked on CPU permit took %v to time out", elapsed)
+		}
+	case <-time.After(1500 * time.Millisecond):
+		// Unblock sibling so test exits cleanly on red failure.
+		select {
+		case l2 := <-permitHeld:
+			l2.Release()
+		default:
+		}
+		<-doneCh
+		t.Fatal("ExecuteCell remained blocked in AcquireCPUPermit past timeout_ms")
 	}
 }
