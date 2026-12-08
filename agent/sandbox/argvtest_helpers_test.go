@@ -39,9 +39,8 @@ func materializeWorkspace(t *testing.T, kind WorkspaceKind) string {
 }
 
 // canonicalTempDir returns a fresh t.TempDir by its canonical path: symlinks
-// resolved, the spelling Resolve gives every root it is handed. On macOS
-// t.TempDir is under /var, a symlink to /private/var, so a path a test builds
-// from the raw spelling never matches what Resolve emits.
+// resolved, the spelling Resolve gives every root it is handed. The macOS
+// /var symlink mechanics live in testfs.CanonicalTempDir's doc.
 func canonicalTempDir(t *testing.T) string {
 	t.Helper()
 	return testfs.CanonicalTempDir(t)
