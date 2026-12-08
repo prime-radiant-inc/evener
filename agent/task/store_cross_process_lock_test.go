@@ -136,6 +136,63 @@ func TestTaskStoreCrossProcessWriterHonorsStoreLock(t *testing.T) {
 	}
 }
 
+// TestTaskStoreMutationKeepsCrossProcessSave pins the freshness half of the
+// cross-process contract: a writer in another process saves through its own
+// store instance, so this process's writer generation cannot see that save.
+// A store that has already loaded must refresh under the file lock before it
+// stages its own mutation, or its save silently drops the other process's
+// task.
+func TestTaskStoreMutationKeepsCrossProcessSave(t *testing.T) {
+	dir := t.TempDir()
+	const sessionID = "cross-process-freshness"
+	parent := NewTaskStore(dir, sessionID)
+	if err := parent.Load(); err != nil {
+		t.Fatalf("parent load the task store: %v", err)
+	}
+	if _, err := parent.Append([]TaskInput{{
+		Type:        TaskTypeImplement,
+		Description: "parent task",
+		Prompt:      "write from the parent",
+	}}); err != nil {
+		t.Fatalf("parent append its task: %v", err)
+	}
+
+	helper := startTaskStoreLockHelper(t, dir, sessionID)
+	select {
+	case <-helper.done:
+		if err := helper.err(); err != nil {
+			t.Fatalf("second-process writer failed: %v\n%s", err, helper.output())
+		}
+	case <-time.After(testwait.Budget(t)):
+		t.Fatalf("second-process writer did not complete")
+	}
+
+	if _, err := parent.Append([]TaskInput{{
+		Type:        TaskTypeVerify,
+		Description: "parent second task",
+		Prompt:      "write from the parent again",
+	}}); err != nil {
+		t.Fatalf("parent append after the second-process save: %v", err)
+	}
+
+	oracle := NewTaskStore(dir, sessionID)
+	if err := oracle.Load(); err != nil {
+		t.Fatalf("load the durable task store: %v", err)
+	}
+	var wantParent, wantHelper int
+	for _, task := range oracle.View() {
+		switch task.Description {
+		case "parent task", "parent second task":
+			wantParent++
+		case "cross-process writer task":
+			wantHelper++
+		}
+	}
+	if wantParent != 2 || wantHelper != 1 {
+		t.Fatalf("durable task store holds parent=%d helper=%d task(s), want parent=2 helper=1: %v", wantParent, wantHelper, oracle.View())
+	}
+}
+
 // TestTaskStoreWriterCreatesStoreLockFile pins the lock-file convention the
 // cross-process contract implies: an uncontended writer still creates the
 // store's sidecar lock file, and today's behavior is otherwise unchanged (the

@@ -95,26 +95,22 @@ func acpMCPCallMutates(tool string, arguments json.RawMessage) bool {
 	return acpMCPMutatingTool(tool)
 }
 
-// taskListArgumentsMutate reports whether a task_list call carries a non-empty
-// add or update array. A bare call and empty arrays are views. A present
+// taskListArgumentsMutate reports whether a task_list call carries an add or
+// update operation. It decodes with the same keys the handler reads, so a
+// payload the handler treats as a bare view is never gated as a mutation. A
+// bare call, an empty array, and a null or absent field are views; a present
 // wrong-typed add/update is still an attempted mutation and is gated.
 func taskListArgumentsMutate(raw json.RawMessage) bool {
-	if len(raw) == 0 || string(raw) == "null" {
+	args, err := toolArguments(raw)
+	if err != nil {
 		return false
 	}
-	var args struct {
-		Add    json.RawMessage `json:"add"`
-		Update json.RawMessage `json:"update"`
-	}
-	if json.Unmarshal(raw, &args) != nil {
-		return false
-	}
-	for _, field := range []json.RawMessage{args.Add, args.Update} {
-		if len(field) == 0 || string(field) == "null" {
-			continue
-		}
-		var entries []json.RawMessage
-		if json.Unmarshal(field, &entries) != nil {
+	for _, field := range []any{args["add"], args["update"]} {
+		entries, ok := field.([]any)
+		if !ok {
+			if field == nil {
+				continue
+			}
 			return true
 		}
 		if len(entries) > 0 {
@@ -206,6 +202,21 @@ func acpMCPMemoryEditProperties() map[string]any {
 	}
 }
 
+// acpMCPToolDescriptions says what each surface tool does, so a harness's
+// tool list names the operations and not just the surface's existence.
+var acpMCPToolDescriptions = map[string]string{
+	"notes_read":      "Read the session's human and agent notes.",
+	"notes_agent_set": "Set the session's agent note.",
+	"urls_add":        "Add a labeled URL to the session's link list.",
+	"urls_remove":     "Remove a URL from the session's link list by id.",
+	"task_list":       "Read the session's task list; with add or update, mutate it.",
+	"memory_read":     "Read a personal or project memory page, or the memory index.",
+	"memory_write":    "Write or append to a memory page.",
+	"memory_edit":     "Edit a memory page with string replacements.",
+	"memory_search":   "Search memory pages for matching lines.",
+	"memory_delete":   "Delete a memory page.",
+}
+
 // acpMCPTools is the surface's schema table. Each tool advertises the argument
 // fields its handler reads.
 func acpMCPTools() []reviewmcp.Tool {
@@ -213,7 +224,7 @@ func acpMCPTools() []reviewmcp.Tool {
 	for _, name := range acpMCPToolNames {
 		tools = append(tools, reviewmcp.Tool{
 			Name:        name,
-			Description: "Evener MCP surface.",
+			Description: acpMCPToolDescriptions[name],
 			InputSchema: acpMCPInputSchemas[name],
 		})
 	}
@@ -656,7 +667,6 @@ func (s *acpMCPService) publishTaskUpdate(tasks []taskpkg.Task, epoch, revision 
 	s.emit(events.New(data))
 }
 
-// memoryArguments decodes one memory call's argument object.
 // toolArguments decodes one tool call's arguments; a bare call or null is empty.
 func toolArguments(raw json.RawMessage) (map[string]any, error) {
 	args := map[string]any{}

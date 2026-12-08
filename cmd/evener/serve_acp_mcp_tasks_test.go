@@ -139,6 +139,21 @@ func assertTaskEntriesMatchStore(t *testing.T, got []observedTask, want []taskpk
 	}
 }
 
+// TestServeACPMCPTaskListGateMatchesHandlerDecode pins that the live-prompt
+// gate reads a task_list payload with the same keys the handler decodes: a
+// call whose mutation fields the handler ignores is a bare view, so it stays
+// answerable at an idle parent instead of taking the mutating tools'
+// needs-a-live-prompt refusal.
+func TestServeACPMCPTaskListGateMatchesHandlerDecode(t *testing.T) {
+	_, _, _, session := bootMCPSurface(t, "mcp-task-gate-decode")
+
+	_, class, code := taskCall(t, session, 10, map[string]any{"ADD": []any{map[string]any{"id": 1}}})
+	if class != mcpReplyResult {
+		t.Fatalf("task_list with a handler-ignored ADD key at an idle parent outcome = %q with code %d, want the bare view's tool result",
+			class, code)
+	}
+}
+
 // taskCall relays one task_list call and returns the tool result when the
 // surface answered one.
 func taskCall(t *testing.T, session *mcpSession, id int, arguments map[string]any) (mcpNotesToolResult, mcpReplyClass, int) {

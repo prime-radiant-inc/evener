@@ -239,6 +239,78 @@ func TestServeACPMCPResumeAcceptsTaskUpdatePush(t *testing.T) {
 	t.Fatalf("no evener/task/updated push for the resumed thread reached the subscriber")
 }
 
+// TestServeACPMCPFreshSessionTaskUpdatePush pins the fresh-start half of the
+// publication-cursor contract: a session that starts rather than resumes also
+// has no session-start event to establish the shared task store's publication
+// cursor, so the fresh path must seed it too. Without the seed the event
+// stream's fence rejects every task update the surface publishes, and a
+// subscribed client never sees the thread's task progress move.
+func TestServeACPMCPFreshSessionTaskUpdatePush(t *testing.T) {
+	f, client, entry, session := bootMCPSurface(t, "mcp-fresh-task-push")
+	recorder := recordResumeNotifications(client)
+	if _, err := client.ThreadRead(t.Context(), appwire.ThreadReadParams{Ref: entry.WorkspaceRef, Subscribe: true}); err != nil {
+		t.Fatalf("subscribe to the fresh thread: %v", err)
+	}
+	hold := f.startHeldTurn(client, entry)
+	defer func() {
+		if !t.Failed() {
+			f.cancelHeldTurn(client, entry, hold.Turn)
+		}
+	}()
+
+	result, class, code := taskCall(t, session, 10, map[string]any{
+		"add": []any{map[string]any{"type": "implement", "description": "fresh session task", "prompt": "work it"}},
+	})
+	if class != mcpReplyResult || result.IsError {
+		t.Fatalf("task_list add on a fresh opted-in root outcome = %q with code %d isError=%t, want a successful mutation",
+			class, code, result.IsError)
+	}
+
+	testwait.UntilSeen(t, "the accepted task update push", func() (bool, string) {
+		accepted := hasNotification(recorder, appwire.NotifyEvenerTaskUpdated, func(params appwire.TaskUpdatedParams) bool {
+			return params.Ref == entry.WorkspaceRef
+		})
+		return accepted, fmt.Sprintf("evener/task/updated=%t", accepted)
+	})
+}
+
+// TestServeACPMCPHistoryOnlyResumeServesHumanVerbs pins that a resumed opted-in
+// root whose harness cannot be restored still serves its saved-state verbs: the
+// persisted opt-in outlives the profile that recorded it, and notes/human/set
+// reaches the saved whiteboard through the headless journal, not through the
+// harness.
+func TestServeACPMCPHistoryOnlyResumeServesHumanVerbs(t *testing.T) {
+	f, _, entry, closeOwner := startResumableOptedInRoot(t)
+	closeOwner()
+	// A registry without the fixture harness makes the resume's profile
+	// lookup fail before the MCP service could start, which is exactly the
+	// history-only leg under test.
+	f.writeHarnesses("")
+	client, resumed, closeResumed := f.boot("--resume", entry.SessionID)
+	defer closeResumed()
+
+	const note = "edited from the history-only worker"
+	response, err := client.NotesHumanSet(t.Context(), appwire.NotesHumanSetParams{
+		Ref:                resumed.WorkspaceRef,
+		ExpectedInstanceID: resumed.SessionID,
+		ClientMutationID:   "mcp-history-only-notes",
+		Note:               note,
+	})
+	if err != nil {
+		t.Fatalf("notes/human/set on a history-only resumed root: %v", err)
+	}
+	if response.Note != note {
+		t.Fatalf("notes/human/set answered note %q, want the submitted %q", response.Note, note)
+	}
+	meta, err := schema.LoadSessionMeta(f.state, entry.SessionID)
+	if err != nil {
+		t.Fatalf("reload the saved session meta: %v", err)
+	}
+	if meta.HumanNote != note {
+		t.Fatalf("saved human note = %q, want the submitted note persisted", meta.HumanNote)
+	}
+}
+
 // TestServeACPMCPResumeSurfaceUpdatesReachSubscriber pins that the notes and
 // URL mutations which land through an opted-in ACP root's surface are published
 // to subscribed clients. Both writer paths are covered: the helper's

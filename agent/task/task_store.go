@@ -241,12 +241,28 @@ type TaskStore struct {
 	fs                    afero.Fs
 	loadErr               error
 	// fileGeneration is the writer generation this store's loaded state came
-	// from. A different value means another writer saved since, so the store
-	// must refresh before it stages a mutation. known is false until the store
-	// has loaded or saved at all; an unloaded store keeps its historical
-	// stage-from-memory behavior.
+	// from. A different value means another writer in this process saved since,
+	// so the store must refresh before it stages a mutation. known is false
+	// until the store has loaded or saved at all; an unloaded store keeps its
+	// historical stage-from-memory behavior.
 	fileGeneration      uint64
 	fileGenerationKnown bool
+	// fileStamp is the task file's own identity this store's loaded or saved
+	// state came from. The writer generation only sees saves this process
+	// made: a writer in another process saves through its own instance, so the
+	// file can change without the generation moving. The stamp is what
+	// notices. It is compared only while the cross-process file lock is held,
+	// so the stat is stable.
+	fileStamp      taskFileStamp
+	fileStampKnown bool
+}
+
+// taskFileStamp identifies one saved generation of the task file by the
+// filesystem's own view of it.
+type taskFileStamp struct {
+	modTime time.Time
+	size    int64
+	exists  bool
 }
 
 // beforeMutationPublicationWaitHook, when non-nil, runs when MutateAndPublish
@@ -338,6 +354,12 @@ func (s *TaskStore) Load() error {
 // must hold s.mu and the file writer seam, so the bytes and generation describe
 // the same save.
 func (s *TaskStore) loadLocked(writer *taskFileWriter) error {
+	// Adopt the file's identity before reading it, so the stamp names the
+	// bytes this load produced. A save that lands between the stat and the
+	// read leaves a stamp that no longer names the file, which the next
+	// mutation treats as changed and reloads again — the safe direction.
+	stamp, statOK := s.statFileStamp()
+	s.fileStamp, s.fileStampKnown = stamp, statOK
 	data, err := afero.ReadFile(s.fs, s.path)
 	if os.IsNotExist(err) {
 		s.tasks = nil
@@ -403,9 +425,23 @@ func (s *TaskStore) ensureAvailableLocked() error {
 	return s.loadErrorLocked()
 }
 
+// statFileStamp reads the task file's current identity. A file that does not
+// exist reports a known-absent stamp; any other unreadable stat reports
+// not-ok, which callers treat as carrying no freshness evidence.
+func (s *TaskStore) statFileStamp() (taskFileStamp, bool) {
+	info, err := s.fs.Stat(s.path)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return taskFileStamp{}, true
+		}
+		return taskFileStamp{}, false
+	}
+	return taskFileStamp{modTime: info.ModTime(), size: info.Size(), exists: true}, true
+}
+
 // beginMutationLocked joins the file-level writer seam and refreshes the store
-// from disk when another writer saved since this store last loaded or saved.
-// The seam stays held until the caller saves, so load-modify-save is one
+// from disk when the file changed since this store last loaded or saved. The
+// seam stays held until the caller saves, so load-modify-save is one
 // critical section across every store instance over the file, and the
 // cross-process lock inside writer.lock extends that section to writers in
 // other processes. Callers must hold s.mu and must release the returned writer
@@ -415,27 +451,46 @@ func (s *TaskStore) beginMutationLocked() (*taskFileWriter, error) {
 	if err := writer.lock(s.fs, s.path); err != nil {
 		return nil, fmt.Errorf("lock task store: %w", err)
 	}
-	// A store that never loaded adopts the writer's generation without a
-	// read; one that already holds the current generation needs no refresh.
-	if s.fileGenerationKnown && s.fileGeneration != writer.generation {
-		if err := s.loadLocked(writer); err != nil {
-			writer.unlock()
-			return nil, err
-		}
+	if !s.fileGenerationKnown && !s.fileStampKnown {
+		// An unloaded store keeps its historical stage-from-memory behavior;
+		// adopt the writer's generation without a read.
+		s.fileGeneration = writer.generation
+		s.fileGenerationKnown = true
 		return writer, nil
 	}
-	s.fileGeneration = writer.generation
-	s.fileGenerationKnown = true
+	// Both freshness signals are read under the file lock: the in-process
+	// writer generation for saves this process made, and the file's own
+	// identity for saves a writer in another process made through its own
+	// instance. Any change reloads before the mutation stages.
+	stamp, statOK := s.statFileStamp()
+	if statOK {
+		if s.fileStampKnown && stamp == s.fileStamp && s.fileGeneration == writer.generation {
+			return writer, nil
+		}
+	} else if s.fileGeneration == writer.generation {
+		// The stat itself could not be read (an absent file reports a
+		// known-absent stamp, not this), so it carries no freshness evidence
+		// either way and the in-process generation is the only signal left.
+		return writer, nil
+	}
+	if err := s.loadLocked(writer); err != nil {
+		writer.unlock()
+		return nil, err
+	}
 	return writer, nil
 }
 
 // commitSavedLocked advances the shared writer generation after a successful
-// save, so other store instances refresh before their next mutation. Callers
-// must hold s.mu and the returned writer.
+// save, so other store instances refresh before their next mutation. The
+// saved file's identity is adopted with it, so this store's own save is not
+// mistaken for a cross-process change on the next mutation. Callers must
+// hold s.mu and the returned writer.
 func (s *TaskStore) commitSavedLocked(writer *taskFileWriter) {
 	writer.generation++
 	s.fileGeneration = writer.generation
 	s.fileGenerationKnown = true
+	stamp, statOK := s.statFileStamp()
+	s.fileStamp, s.fileStampKnown = stamp, statOK
 }
 
 // save writes the task list to disk atomically.

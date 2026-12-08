@@ -48,7 +48,10 @@ func TestTaskStore_RejectedMutationPreservesPublishedState(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			store.SetFs(fault.FS(base, fault.FromBytes(taskFaultPlan(failAt))))
+			// A store that has already saved stats the file for cross-process
+			// freshness before it stages, so that stat is the fault schedule's
+			// first operation on the mutation path.
+			store.SetFs(fault.FS(base, fault.FromBytes(taskFaultPlan(failAt+1))))
 			if _, err := store.Update([]TaskUpdate{{ID: added[0].ID, Status: TaskDone, Notes: "done"}}); err == nil {
 				t.Fatalf("Update fault %d unexpectedly succeeded", failAt)
 			}
@@ -195,7 +198,8 @@ func TestTaskStore_ApplyBatchRejectedMutationPreservesPublishedState(t *testing.
 			if err != nil {
 				t.Fatal(err)
 			}
-			store.SetFs(fault.FS(base, fault.FromBytes(taskFaultPlan(failAt))))
+			// The mutation path's first operation is the same freshness stat.
+			store.SetFs(fault.FS(base, fault.FromBytes(taskFaultPlan(failAt+1))))
 			if _, err := store.ApplyBatch(
 				[]TaskInput{{Description: "new", Prompt: "prompt"}},
 				[]TaskUpdate{{ID: added[0].ID, Status: TaskDone}},

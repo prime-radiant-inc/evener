@@ -233,6 +233,16 @@ func serveACP(ctx context.Context, cancel context.CancelFunc, deps serveDeps, pr
 	defer func() { _ = listener.Close() }() // Serve closes the listener; setup errors must close it too.
 	token := envvars.EVENERHubToken.Getenv()
 	mcpToolsEnabled := surfaces != nil
+	if !mcpToolsEnabled && resume != "" && profileID != "pi" {
+		// A resumed root that opted in keeps its human-verb and task surfaces
+		// even when the harness could not be restored: the persisted opt-in
+		// outlives the profile that recorded it, and the verbs below serve
+		// the saved state through the headless journal and the file-backed
+		// stores, not through the harness.
+		if meta, err := schema.LoadSessionMeta(stateDir, id); err == nil {
+			mcpToolsEnabled = meta.MCPToolsEnabled
+		}
+	}
 	srv := server.NewServer(server.ServerConfig{ACPHarness: profileID, MCPToolsEnabled: mcpToolsEnabled, AppReplaySize: replaySize, HubToken: token, AllowedHost: listener.Addr().String(), StateDir: stateDir})
 	defer srv.Close()
 	if mcpToolsEnabled {
@@ -319,8 +329,16 @@ func serveACP(ctx context.Context, cancel context.CancelFunc, deps serveDeps, pr
 			seed.TaskPublicationEpoch, seed.TaskPublicationRevision = tasks.PublicationCursor()
 		}
 		srv.SeedAppResumeState(seed)
+	} else {
+		// A fresh ACP root has no session-start event either, so the event
+		// fence would drop every task update the surface publishes. Seed the
+		// shared store's publication cursor, with the empty list a new thread
+		// starts from.
+		seed := server.AppResumeSeed{TaskStoreOwnerSessionID: id, Tasks: &appwire.TaskAggregate{}}
+		seed.TaskPublicationEpoch, seed.TaskPublicationRevision = tasks.PublicationCursor()
+		srv.SeedAppResumeState(seed)
 	}
-	w.srv = srv
+	w.srv.Store(srv)
 	w.child = child
 	srv.UpdateSessionInfo(id, "", "")
 	srv.SetWorkingDir(cwd)

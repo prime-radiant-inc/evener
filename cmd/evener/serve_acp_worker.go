@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	acp "github.com/coder/acp-go-sdk"
@@ -37,24 +38,27 @@ type acpWorker struct {
 	profile         string
 	turnObservation acpprofile.TurnObservation
 	store           *acpbridge.Store
-	srv             *server.Server
-	mu              sync.Mutex // Serializes admission, observed items, and the terminal boundary.
-	child           *acpclient.Session
-	active          *acpRun
-	dead            bool
-	pending         map[string]*acpPendingPermission
-	nextPermission  uint64
-	wg              sync.WaitGroup
+	// srv is the serve path's server, installed once setup finishes. The
+	// MCP surface reads it from its HTTP goroutines, which can serve calls
+	// before the install, so both sides go through the atomic pointer and an
+	// early emit just sees nil.
+	srv            atomic.Pointer[server.Server]
+	mu             sync.Mutex // Serializes admission, observed items, and the terminal boundary.
+	child          *acpclient.Session
+	active         *acpRun
+	dead           bool
+	pending        map[string]*acpPendingPermission
+	nextPermission uint64
+	wg             sync.WaitGroup
 }
 
 func (w *acpWorker) emit(event events.SessionEvent) {
 	event.SessionID = w.id
 	// A surface call can reach a tool before setup installs the server. There
 	// are no subscribers then, so the event has nowhere to go.
-	if w.srv == nil {
-		return
+	if srv := w.srv.Load(); srv != nil {
+		srv.RecordAppEvent(event)
 	}
-	w.srv.RecordAppEvent(event)
 }
 
 func (w *acpWorker) Update(_ context.Context, n acp.SessionNotification) error {
@@ -124,7 +128,7 @@ func (w *acpWorker) start(p appwire.TurnStartParams) (appwire.TurnStartResponse,
 	stop := make(chan struct{})
 	run := &acpRun{id: r.TurnID, updates: newACPUpdates(r.TurnID, w.emit, w.store.Append), done: make(chan struct{}), stop: stop}
 	w.active = run
-	w.srv.SetProcessingTurn(run.id)
+	w.srv.Load().SetProcessingTurn(run.id)
 	w.emit(events.New(events.ExecutionStartedData{TurnID: run.id}))
 	results, err := w.child.StartPrompt(w.ctx, text)
 	if err != nil {
@@ -170,7 +174,7 @@ func (w *acpWorker) settleLocked(run *acpRun, result acpclient.PromptResult) {
 	err := w.store.Finish(run.id, status, reason)
 	if err != nil {
 		status = acpbridge.StatusUncertain
-		w.srv.SetClientMutationStatusFunc(w.receiptsExcept(run.id, ""))
+		w.srv.Load().SetClientMutationStatusFunc(w.receiptsExcept(run.id, ""))
 	}
 	if loginRequired || status == acpbridge.StatusCompleted {
 		w.turnObservation.RecordLoginRequired(loginRequired)
@@ -180,14 +184,14 @@ func (w *acpWorker) settleLocked(run *acpRun, result acpclient.PromptResult) {
 			w.wg.Go(func() { _ = w.child.Close() })
 		}
 		w.dead = true
-		w.srv.SetACPHarnessFailure("The last turn's outcome is unknown. Check the workspace. Start a new thread to continue.")
+		w.srv.Load().SetACPHarnessFailure("The last turn's outcome is unknown. Check the workspace. Start a new thread to continue.")
 	} else if run.harnessExited {
-		w.srv.SetACPHarnessFailure(acpHarnessExited)
+		w.srv.Load().SetACPHarnessFailure(acpHarnessExited)
 	}
 	w.emit(events.New(events.ExecutionEndedData{TurnID: run.id, Status: acpWireTurnStatus(status)}))
 	w.active = nil
 	close(run.done)
-	w.srv.SetProcessing(false)
+	w.srv.Load().SetProcessing(false)
 }
 
 // A failed journal rename may be visible without a successful sync. Only the
@@ -215,12 +219,12 @@ func (w *acpWorker) receiptsExcept(failedTurn, failedMutation string) func([]str
 
 // Admission cannot be proven once its journal or transcript write faults.
 func (w *acpWorker) retireLocked(failedTurn, failedMutation string) {
-	w.srv.SetClientMutationStatusFunc(w.receiptsExcept(failedTurn, failedMutation))
+	w.srv.Load().SetClientMutationStatusFunc(w.receiptsExcept(failedTurn, failedMutation))
 	if !w.dead {
 		w.wg.Go(func() { _ = w.child.Close() })
 	}
 	w.dead = true
-	w.srv.SetACPHarnessFailure("The harness could not record this turn. Saved history is available; start a new thread to continue.")
+	w.srv.Load().SetACPHarnessFailure("The harness could not record this turn. Saved history is available; start a new thread to continue.")
 }
 
 func (w *acpWorker) interrupt(_ context.Context, p appwire.TurnInterruptParams) (appwire.TurnInterruptResponse, error) {
@@ -282,7 +286,7 @@ func (w *acpWorker) observeExit(child *acpclient.Session) {
 		defer w.mu.Unlock()
 		if !w.dead && w.ctx.Err() == nil {
 			if w.active == nil {
-				w.srv.SetACPHarnessFailure(acpHarnessExited)
+				w.srv.Load().SetACPHarnessFailure(acpHarnessExited)
 			} else {
 				// Settlement publishes the exit after recording the turn's outcome.
 				w.active.harnessExited = true
