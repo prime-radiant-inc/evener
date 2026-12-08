@@ -18,8 +18,8 @@ let fetchModelCatalog: typeof catalogClientModule.fetchModelCatalog;
 
 // The path kinds render PathField, whose completion loader is the extensions
 // store's own completePaths - so a test that OPENS a picker panel needs a
-// connected client behind it (the same convention dirListSetting.test.tsx and
-// MarketplacesSection.test.tsx use).
+// connected client behind it (the same convention dirListSetting.test.tsx
+// and the marketplacesPlugins tests use).
 beforeEach(() => {
   resetConnectionStoreForTests();
   resetExtensionsStoreForTests();
