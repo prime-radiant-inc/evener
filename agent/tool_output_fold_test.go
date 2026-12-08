@@ -10,9 +10,12 @@ import (
 	"strings"
 	"testing"
 
+	"primeradiant.com/evener/agent/events"
+	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/agenttest"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/llm"
+	"primeradiant.com/evener/llm/registry"
 )
 
 var (
@@ -486,5 +489,130 @@ func TestToolOutputFold_LocalContextBudgetAdmissionRetriesWithDigest(t *testing.
 	}
 	if jobRefTokenRe.FindString(delivered) == "" {
 		t.Fatalf("tight-budget digest missing recoverable job ref:\n%s", delivered)
+	}
+
+	t.Run("fallback_route_retries_with_digest", func(t *testing.T) {
+		t.Parallel()
+		fbDir := t.TempDir()
+		if err := os.WriteFile(filepath.Join(fbDir, "tight.log"), []byte(strings.Join(lines, "\n")+"\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+
+		fbc := llm.NewClient()
+		permErr := llm.ErrorFromHTTPStatus("lunaroute", 403, "primary quota exceeded", nil, nil)
+		primaryCalls := 0
+		var fbDelivered string
+		fbAdapter := &agenttest.ModelTrackingAdapter{
+			Provider: "lunaroute",
+			Respond: func(req llm.Request) (llm.Response, error) {
+				if req.Model == "tiny-fallback" {
+					fbDelivered = toolResultTextForCall(req, "sh_fb")
+					return agenttest.ToolCallResponse(communicateCall("done_fb", "ok")), nil
+				}
+				primaryCalls++
+				if primaryCalls == 1 {
+					return agenttest.ToolCallResponse(llm.ToolCallData{
+						ID:        "sh_fb",
+						Name:      "shell",
+						Arguments: json.RawMessage(`{"command":"cat tight.log","intent":"Inspecting tight log"}`),
+						Type:      "function",
+					}), nil
+				}
+				return llm.Response{}, permErr
+			},
+		}
+		fbc.Register(fbAdapter)
+
+		primary := resolveTestProfile("lunaroute", lunarouteInstance(map[string]registry.Model{
+			"tiny-fallback": {
+				Caps: registry.Caps{Reasoning: new(false), ContextWindow: new(9_500)},
+			},
+		}), "glm-5.2-nvfp4")
+
+		policy := llm.RetryPolicy{MaxRetries: 0}
+		fbSess, err := NewSession(fbc, withTestSessionNamer(fbc, primary), execenv.NewLocalExecutionEnvironment(fbDir), SessionConfig{
+			StateDir:        t.TempDir(),
+			MemoryStateRoot: t.TempDir(),
+			MemoryProjectID: "fold-fb-tight",
+			AgentsDocPath:   filepath.Join(t.TempDir(), "no-AGENTS.md"),
+			LLMRetryPolicy:  &policy,
+			ModelFallbacks:  []string{"tiny-fallback"},
+		})
+		if err != nil {
+			t.Fatalf("NewSession: %v", err)
+		}
+		defer fbSess.Close()
+
+		if _, err := fbSess.ProcessInput(tripwireCtx(t), "inspect tight.log", nil); err != nil {
+			t.Fatalf("ProcessInput failed on smaller fallback instead of retrying with digest: %v", err)
+		}
+		if primaryCalls != 2 {
+			t.Fatalf("primaryCalls = %d, want 2 (fallback must admit digest directly without compacting and re-hitting failed primary)", primaryCalls)
+		}
+		if fbDelivered == "" || strings.Contains(fbDelivered, "TIGHT_BUDGET_MIDDLE_9912") {
+			t.Fatalf("fallback request missing digest or still carried preview (len=%d)", len(fbDelivered))
+		}
+		if jobRefTokenRe.FindString(fbDelivered) == "" {
+			t.Fatalf("fallback digest missing recoverable job ref:\n%s", fbDelivered)
+		}
+	})
+}
+
+func TestToolOutputFold_CompactionPreservesSurvivingPendingPreview(t *testing.T) {
+	t.Parallel()
+	sess, _ := newCompactableSession(t)
+	drainSessionEvents(sess)
+
+	seedNumberedSessionHistory(t, sess, 12)
+	sess.mu.Lock()
+	inFlightBase := len(sess.history)
+	sess.history = append(sess.history,
+		schema.Turn{Kind: schema.TurnUserInput, Message: llm.User("inspect latest")},
+		schema.Turn{
+			Kind: schema.TurnAssistant,
+			Message: llm.Message{
+				Role: llm.RoleAssistant,
+				Content: []llm.ContentPart{
+					{Kind: llm.ContentToolCall, ToolCall: &llm.ToolCallData{ID: "surviving_call", Name: "shell", Arguments: []byte(`{}`)}},
+				},
+			},
+		},
+		schema.Turn{
+			Kind: schema.TurnToolResults,
+			Message: llm.Message{
+				Role: llm.RoleTool,
+				Content: []llm.ContentPart{
+					{Kind: llm.ContentToolResult, ToolResult: &llm.ToolResultData{ToolCallID: "surviving_call", Name: "shell", Content: "COMPACT_DIGEST"}},
+				},
+			},
+		},
+	)
+	sess.turnHistoryBaseline = inFlightBase
+	sess.pendingToolPreviews = map[string]string{
+		"evicted_old_call": "OLD_PREVIEW_DROPPED",
+		"surviving_call":   "SURVIVING_FULL_PREVIEW_BODY",
+	}
+	sess.mu.Unlock()
+
+	if err := sess.Compact(tripwireCtx(t)); err != nil {
+		t.Fatalf("Compact: %v", err)
+	}
+
+	_, _, _, req, _, _, err := sess.prepareModelRequestWithError(tripwireCtx(t), 1, &events.RoundTimings{})
+	if err != nil {
+		t.Fatalf("prepareModelRequestWithError: %v", err)
+	}
+	got := toolResultTextForCall(req, "surviving_call")
+	if got != "SURVIVING_FULL_PREVIEW_BODY" {
+		t.Fatalf("surviving tool result after compaction = %q, want SURVIVING_FULL_PREVIEW_BODY", got)
+	}
+	if req.UncachedTailMessages < 1 {
+		t.Fatalf("UncachedTailMessages after compaction = %d, want >= 1", req.UncachedTailMessages)
+	}
+	sess.mu.Lock()
+	_, keptEvicted := sess.pendingToolPreviews["evicted_old_call"]
+	sess.mu.Unlock()
+	if keptEvicted {
+		t.Fatal("evicted_old_call was not pruned from pendingToolPreviews during compaction")
 	}
 }

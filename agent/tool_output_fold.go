@@ -172,6 +172,31 @@ func (s *Session) clearPendingToolPreviewsLocked() {
 	}
 }
 
+func (s *Session) prunePendingToolPreviewsLocked() {
+	if len(s.pendingToolPreviews) == 0 {
+		return
+	}
+	surviving := make(map[string]struct{}, len(s.pendingToolPreviews))
+	for i := range s.history {
+		t := &s.history[i]
+		if t.Kind != schema.TurnToolResults && t.Kind != schema.TurnTool {
+			continue
+		}
+		for _, p := range t.Message.Content {
+			if p.Kind == llm.ContentToolResult && p.ToolResult != nil && p.ToolResult.ToolCallID != "" {
+				if _, tracked := s.pendingToolPreviews[p.ToolResult.ToolCallID]; tracked {
+					surviving[p.ToolResult.ToolCallID] = struct{}{}
+				}
+			}
+		}
+	}
+	for id := range s.pendingToolPreviews {
+		if _, ok := surviving[id]; !ok {
+			delete(s.pendingToolPreviews, id)
+		}
+	}
+}
+
 func (s *Session) clearPendingToolPreviews() bool {
 	if s == nil {
 		return false

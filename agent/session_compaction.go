@@ -381,7 +381,7 @@ func (s *Session) publishFoldTransaction(snapLen, snapRevision, snapAppends int,
 	// the provider measured is still the one resident.
 	if commit.actualCompaction {
 		s.disclosedToolSchemas = nil
-		s.pendingToolPreviews = nil
+		s.prunePendingToolPreviewsLocked()
 		if s.contextMgr != nil {
 			s.contextMgr.ClearInputMeasurement()
 		}

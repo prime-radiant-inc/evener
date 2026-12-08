@@ -2424,6 +2424,7 @@ func (s *Session) callModelWithFallback(ctx context.Context, profile *provider.P
 			}
 			// Re-lay it out: the primary's expansion dropped this row's reasoning. A
 			// test that seeds no turns keeps the round's history.
+			fbBaseReq := req
 			if len(fallbackSource.turns) > 0 {
 				var fbUncached int
 				scope := fallbackSource.scope
@@ -2433,14 +2434,30 @@ func (s *Session) callModelWithFallback(ctx context.Context, profile *provider.P
 				fallbackTurns := expandHistory(fallbackSource.turns, scope)
 				fallbackHistory = s.requestMessages(fallbackSource.system,
 					s.projectUserImagesForTarget(fbProfile, fallbackTurns, fallbackSource.turns, scope))
-				req.UncachedTailMessages = fbUncached
+				fbBaseReq.UncachedTailMessages = fbUncached
 			}
-			fbReq, fallbackRoute, ok := s.responsesContinuationFallbackRequest(fbProfile, req, fallbackHistory, origEffort)
+			fbReq, fallbackRoute, ok := s.responsesContinuationFallbackRequest(fbProfile, fbBaseReq, fallbackHistory, origEffort)
 			if !ok {
 				break
 			}
 			var budget llm.TokenBudget
 			fbReq, budget, budgetErr := fallbackRoute.admit(fbReq)
+			if budgetErr != nil && fbReq.UncachedTailMessages > 0 && isLocalContextCompactionError(budgetErr) && len(fallbackSource.turns) > 0 {
+				digestScope := fallbackSource.scope
+				digestScope.unfoldedPreviews = nil
+				digestScope.uncachedTailOut = nil
+				digestScope.Instance, digestScope.Model, digestScope.WireID, digestScope.Protocol = fbProfile.ID(), fbProfile.Model(), fbProfile.Resolved().WireID, fbProfile.Protocol()
+				digestScope.canonicalModel = func(model string) string { return s.canonicalModelID(fbProfile.ID(), model) }
+				digestTurns := expandHistory(fallbackSource.turns, digestScope)
+				digestHistory := s.requestMessages(fallbackSource.system,
+					s.projectUserImagesForTarget(fbProfile, digestTurns, fallbackSource.turns, digestScope))
+				digestBaseReq := req
+				digestBaseReq.UncachedTailMessages = 0
+				if digestReq, digestRoute, digestOK := s.responsesContinuationFallbackRequest(fbProfile, digestBaseReq, digestHistory, origEffort); digestOK {
+					fbReq, fallbackRoute = digestReq, digestRoute
+					fbReq, budget, budgetErr = fallbackRoute.admit(fbReq)
+				}
+			}
 			if budgetErr == nil {
 				s.warnOutputReduction(fbProfile, budget)
 			}
