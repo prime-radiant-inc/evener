@@ -3,6 +3,7 @@ package hub
 import (
 	"context"
 	"errors"
+	"strings"
 
 	"primeradiant.com/evener/agent"
 	"primeradiant.com/evener/appwire"
@@ -43,7 +44,21 @@ func hubMutationStatus(ctx context.Context, cfg hubcore.WebConfig, sources *apps
 			return appwire.MutationStatusResponse{}, srcErr
 		}
 	}
-	if entry, ok := pastEntryForRead(cfg, appwire.ThreadReadParams{Ref: params.Ref, ThreadID: params.ThreadID}); ok {
+	readParams := appwire.ThreadReadParams{Ref: params.Ref, ThreadID: params.ThreadID}
+	resolvedDifferent := false
+	if strings.TrimSpace(params.ThreadID) == "" {
+		if threadID, ok := localPastThreadID(readParams); ok {
+			target, resolveErr := resolveMutationStatusTarget(cfg, threadID)
+			if resolveErr != nil {
+				return appwire.MutationStatusResponse{}, appwire.Unavailable("resolve persisted mutation status target: " + resolveErr.Error())
+			}
+			if target != "" && target != threadID {
+				readParams.ThreadID = target
+				resolvedDifferent = true
+			}
+		}
+	}
+	if entry, ok := pastEntryForRead(cfg, readParams); ok {
 		receipts, err := agent.ReadPersistedClientMutationStatus(entry.StateDir, entry.Meta.ID, params.ClientMutationIDs)
 		if err != nil {
 			return appwire.MutationStatusResponse{}, appwire.InternalError("read persisted mutation status: " + err.Error())
@@ -53,5 +68,38 @@ func hubMutationStatus(ctx context.Context, cfg hubcore.WebConfig, sources *apps
 		}
 		return appwire.MutationStatusResponse{Receipts: receipts}, nil
 	}
+	if resolvedDifferent && cfg.Past != nil && !cfg.Past.ConfirmAbsent(readParams.ThreadID) {
+		return appwire.MutationStatusResponse{}, appwire.Unavailable("persisted mutation status for resolved session is unavailable")
+	}
 	return appwire.MutationStatusResponse{}, srcErr
+}
+
+// resolveMutationStatusTarget follows the hub's post-clear ownership chain
+// (ResumeLocks redirects and retained rendezvous aliases) so a cold lookup by
+// bare workspace ref reads the replacement session's persisted journal instead
+// of falsely proving absence against the pre-clear session.
+func resolveMutationStatusTarget(cfg hubcore.WebConfig, threadID string) (string, error) {
+	if cfg.ResumeLocks == nil && cfg.RunDir == "" {
+		return threadID, nil
+	}
+	resolveCfg := cfg
+	if resolveCfg.ResumeLocks == nil {
+		resolveCfg.ResumeLocks = hubcore.NewResumeLocks()
+	}
+	visited := make(map[string]bool)
+	current := threadID
+	for {
+		if visited[current] {
+			return "", errors.New("completed session aliases contain a cycle")
+		}
+		visited[current] = true
+		target, _, err := resumeOwnershipStep(resolveCfg, current)
+		if err != nil {
+			return "", err
+		}
+		if target == current {
+			return current, nil
+		}
+		current = target
+	}
 }
