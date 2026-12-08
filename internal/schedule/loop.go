@@ -477,7 +477,7 @@ func (l *Loop) launchManualCreate(ctx context.Context, job Definition, claimed R
 		ClientMutationID: dispatchMutationID(job.ID, claimed),
 	})
 	if err != nil {
-		if errors.Is(err, ErrTargetBusy) || errors.Is(err, ErrMutationRejected) || errors.Is(err, ErrLaunchRejected) {
+		if errors.Is(err, ErrTargetBusy) || errors.Is(err, ErrMutationRejected) || errors.Is(err, ErrLaunchRejected) || errors.Is(err, ErrTargetMissing) {
 			clearActive()
 			return Run{}, err
 		}
@@ -1279,6 +1279,10 @@ func (l *Loop) createAndStart(ctx context.Context, job loadedJob, run Run, now t
 
 	if errors.Is(err, ErrLaunchRejected) {
 		return l.recordTerminalRun(ctx, job, run, StatusFailed, "", err.Error(), now)
+	}
+
+	if errors.Is(err, ErrTargetMissing) {
+		return l.recordTerminalRun(ctx, job, run, StatusInterrupted, ReasonTargetMissing, err.Error(), now)
 	}
 
 	if errors.Is(err, ErrMutationUnknown) {

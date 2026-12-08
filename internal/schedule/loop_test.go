@@ -6804,3 +6804,75 @@ created_at = "2026-12-07T07:00:00Z"
 		}
 	})
 }
+
+func TestCreate_TargetMissingTerminatesInsteadOfSpinning(t *testing.T) {
+	t.Parallel()
+
+	t.Run("scheduled_create_ErrTargetMissing_records_interrupted_target_missing", func(t *testing.T) {
+		t.Parallel()
+		dir := t.TempDir()
+		store := NewStore(filepath.Join(dir, "state.json"))
+		anchor := time.Date(2026, 12, 7, 7, 0, 0, 0, time.UTC)
+		slot := time.Date(2026, 12, 7, 8, 0, 0, 0, time.UTC)
+		writeJobFile(t, dir, "create-del", `
+cron = "0 8 * * *"
+timezone = "UTC"
+session = "fresh"
+model = "anthropic/claude-sonnet-4.5"
+cwd = "/srv/repo"
+prompt = "go"
+created_at = "2026-12-07T07:00:00Z"
+`, anchor)
+
+		fake := newFakeAdapter(slot.Add(time.Minute))
+		fake.onCreate = func(LaunchInput) (LaunchResult, error, bool) {
+			return LaunchResult{}, fmt.Errorf("%w: target deleted", ErrTargetMissing), true
+		}
+		loop := NewLoop(dir, store, fake)
+		if err := loop.Tick(context.Background()); err != nil {
+			t.Fatalf("Tick: %v", err)
+		}
+		js := loadJobState(t, store, "create-del")
+		if js.ActiveRun != nil {
+			t.Fatalf("ActiveRun after create ErrTargetMissing = %+v, want nil (must not spin through grace)", js.ActiveRun)
+		}
+		if len(js.Runs) != 1 || js.Runs[0].Status != StatusInterrupted || js.Runs[0].Reason != ReasonTargetMissing {
+			t.Fatalf("Runs after create ErrTargetMissing = %+v, want interrupted: target_missing", js.Runs)
+		}
+	})
+
+	t.Run("manual_create_ErrTargetMissing_clears_active_without_lookup", func(t *testing.T) {
+		t.Parallel()
+		dir := t.TempDir()
+		store := NewStore(filepath.Join(dir, "state.json"))
+		anchor := time.Date(2026, 12, 7, 7, 0, 0, 0, time.UTC)
+		writeJobFile(t, dir, "man-create-del", `
+cron = "0 8 * * *"
+timezone = "UTC"
+session = "fresh"
+model = "anthropic/claude-sonnet-4.5"
+cwd = "/srv/repo"
+prompt = "go"
+created_at = "2026-12-07T07:00:00Z"
+`, anchor)
+		def, err := LoadDefinition(filepath.Join(dir, "man-create-del.toml"))
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		fake := newFakeAdapter(anchor.Add(5 * time.Minute))
+		fake.onCreate = func(LaunchInput) (LaunchResult, error, bool) {
+			return LaunchResult{}, fmt.Errorf("%w: target deleted", ErrTargetMissing), true
+		}
+		loop := NewLoop(dir, store, fake)
+		if _, err := loop.RunNow(context.Background(), def); !errors.Is(err, ErrTargetMissing) {
+			t.Fatalf("RunNow(create ErrTargetMissing) = %v, want ErrTargetMissing", err)
+		}
+		if len(fake.lookupCalls) != 0 {
+			t.Fatalf("LookupCreated calls = %d, want 0 on definitive ErrTargetMissing", len(fake.lookupCalls))
+		}
+		if js := loadJobState(t, store, "man-create-del"); js != nil && js.ActiveRun != nil {
+			t.Fatalf("ActiveRun after manual create ErrTargetMissing = %+v, want nil", js.ActiveRun)
+		}
+	})
+}

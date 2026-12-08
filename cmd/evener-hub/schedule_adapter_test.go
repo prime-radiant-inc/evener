@@ -4403,3 +4403,60 @@ func TestScheduleAdapter_StartTurnRefusesResumeRequiredFence(t *testing.T) {
 		}
 	})
 }
+
+func TestScheduleAdapter_ClassifyCreateTargetDeletedAndPartialCreatedRef(t *testing.T) {
+	// 1. TargetDeleted on create maps to ErrTargetMissing (not raw uncertain).
+	delErr := appwire.WireError{
+		Code:    appwire.CodeUnavailable,
+		Message: "target is being deleted",
+		Data: appwire.ErrorData{
+			MutationOutcome:  appwire.MutationOutcomeTargetDeleted,
+			RetryDisposition: appwire.RetryDispositionNone,
+		},
+	}
+	if got := classifyScheduleCreateError(delErr); !errors.Is(got, schedule.ErrTargetMissing) {
+		t.Fatalf("classifyScheduleCreateError(TargetDeleted) = %v, want ErrTargetMissing", got)
+	}
+
+	// 2. Post-spawn partial error carrying CreatedRef with CodeConflict or
+	// MutationOutcomeNotAccepted maps to ErrMutationUnknown so createAndStart
+	// adopts the spawned session via LookupCreated instead of advancing Attempt
+	// or failing without adoption.
+	partialConflict := keyedThreadStartPartialError(
+		appwire.Conflict("initial turn conflict"),
+		"mut-partial-1", "local:sess-spawned-1", "inst-spawned-1",
+	)
+	if got := classifyScheduleCreateError(partialConflict); !errors.Is(got, schedule.ErrMutationUnknown) {
+		t.Fatalf("classifyScheduleCreateError(partial Conflict with CreatedRef) = %v, want ErrMutationUnknown", got)
+	}
+	partialNotAccepted := keyedThreadStartPartialError(
+		appwire.InvalidParams("bad initial turn").NotAccepted("mut-partial-2"),
+		"mut-partial-2", "local:sess-spawned-2", "inst-spawned-2",
+	)
+	if got := classifyScheduleCreateError(partialNotAccepted); !errors.Is(got, schedule.ErrMutationUnknown) {
+		t.Fatalf("classifyScheduleCreateError(partial NotAccepted with CreatedRef) = %v, want ErrMutationUnknown", got)
+	}
+
+	// 3. Genuine payload-hash Conflict WITHOUT CreatedRef still maps to ErrMutationRejected.
+	plainConflict := appwire.Conflict("clientMutationId reused with different payload")
+	if got := classifyScheduleCreateError(plainConflict); !errors.Is(got, schedule.ErrMutationRejected) {
+		t.Fatalf("classifyScheduleCreateError(plain Conflict) = %v, want ErrMutationRejected", got)
+	}
+
+	// 4. Spawned-state partial error with MutationOutcomeUnknown (cleared RetryDisposition)
+	// stays raw/unclassified so same-ID replay finishes Turn 1.
+	spawnedUnknown := keyedThreadStartPartialError(
+		appwire.WireError{
+			Code:    appwire.CodeUnavailable,
+			Message: "initial turn outcome unknown",
+			Data: appwire.ErrorData{
+				MutationOutcome:  appwire.MutationOutcomeUnknown,
+				RetryDisposition: appwire.RetryDispositionBlocked,
+			},
+		},
+		"mut-partial-unk", "local:sess-spawned-3", "inst-spawned-3",
+	)
+	if got := classifyScheduleCreateError(spawnedUnknown); errors.Is(got, schedule.ErrMutationUnknown) || errors.Is(got, schedule.ErrLaunchRejected) || errors.Is(got, schedule.ErrMutationRejected) {
+		t.Fatalf("classifyScheduleCreateError(spawned MutationOutcomeUnknown replayable) = %v, want raw unwrapped", got)
+	}
+}

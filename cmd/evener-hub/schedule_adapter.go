@@ -3,6 +3,7 @@ package hub
 import (
 	"cmp"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
@@ -834,6 +835,9 @@ func classifyScheduleCreateError(err error) error {
 	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 		return err
 	}
+	if isTargetDeletedError(err) {
+		return fmt.Errorf("%w: %w", schedule.ErrTargetMissing, err)
+	}
 	wire, hasWire := wireErrorFromError(err)
 	data, hasData := typedWireErrorData(err)
 	if hasData && (data.RetryDisposition == appwire.RetryDispositionAutomatic || data.EvenerErrorInfo == appwire.ErrorConnectionBackpressure) {
@@ -848,6 +852,12 @@ func classifyScheduleCreateError(err error) error {
 		}
 		return err
 	}
+	// A post-spawn partial error carrying CreatedRef names a session already
+	// committed to CreationStore: reconcile via LookupCreated so the spawned
+	// session is adopted instead of advancing Attempt or failing bare.
+	if hasThreadStartPartialCreatedRef(err) {
+		return fmt.Errorf("%w: %w", schedule.ErrMutationUnknown, err)
+	}
 	// Conflict (such as a payload-hash collision on a reused ClientMutationID)
 	// stays retryable with a new attempt id; all other definitive launch or
 	// parameter refusals fail the run immediately.
@@ -859,6 +869,28 @@ func classifyScheduleCreateError(err error) error {
 		return fmt.Errorf("%w: %w", schedule.ErrLaunchRejected, err)
 	}
 	return err
+}
+
+func hasThreadStartPartialCreatedRef(err error) bool {
+	wire, ok := wireErrorFromError(err)
+	if !ok || wire.Data == nil {
+		return false
+	}
+	switch d := wire.Data.(type) {
+	case appwire.ThreadStartPartialErrorData:
+		return strings.TrimSpace(d.CreatedRef) != ""
+	case *appwire.ThreadStartPartialErrorData:
+		return d != nil && strings.TrimSpace(d.CreatedRef) != ""
+	}
+	raw, marshalErr := json.Marshal(wire.Data)
+	if marshalErr != nil {
+		return false
+	}
+	var partial appwire.ThreadStartPartialErrorData
+	if err := json.Unmarshal(raw, &partial); err != nil {
+		return false
+	}
+	return strings.TrimSpace(partial.CreatedRef) != ""
 }
 
 func classifyScheduleStartTurnError(cfg hubcore.WebConfig, ref string, err error) error {
