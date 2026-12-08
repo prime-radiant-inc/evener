@@ -2499,9 +2499,9 @@ func TestFailStreak_LivePausedFileHashAndSendRepairRaces(t *testing.T) {
 	t.Run("concurrent_enable_during_sendRepair_skips_turn_and_metadata_writes", func(t *testing.T) {
 		t.Parallel()
 		for _, tc := range []struct {
-			name        string
-			blockOn     string // "read" or "start_ok" or "start_err"
-			wantStarts  int
+			name       string
+			blockOn    string // "read" or "start_ok" or "start_err"
+			wantStarts int
 		}{
 			{name: "enable_during_ReadTarget_skips_StartTurn", blockOn: "read", wantStarts: 0},
 			{name: "enable_during_StartTurn_success_skips_RepairSentAt", blockOn: "start_ok", wantStarts: 1},
