@@ -64,6 +64,14 @@ func TestServeACPMCPNotesHumanSetRegisteredOnOptIn(t *testing.T) {
 // list. An unwired owner answers Unavailable instead.
 func TestServeACPMCPUrlsRemoveRegisteredOnOptIn(t *testing.T) {
 	f, client, entry := bootACPMCPSurfaceRoot(t, true)
+	// The completed turn is observable before the worker's post-turn settle
+	// updates the same session meta, and that update's load-modify-save can
+	// erase an entry seeded ahead of it. Seed only once the settle's turn
+	// count has landed, so the list urls/remove reads holds the entry.
+	testwait.Until(t, "the worker's post-turn session meta settle", func() bool {
+		meta, err := schema.LoadSessionMeta(f.state, entry.SessionID)
+		return err == nil && meta.TurnCount >= 1
+	})
 	meta, err := schema.LoadSessionMeta(f.state, entry.SessionID)
 	if err != nil {
 		t.Fatalf("load session meta: %v", err)
