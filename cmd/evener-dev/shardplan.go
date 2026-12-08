@@ -1,8 +1,6 @@
 package dev
 
 import (
-	"crypto/sha256"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"regexp"
@@ -11,6 +9,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"primeradiant.com/evener/internal/shorthash"
 )
 
 // testCost is one top-level test and its surveyed wall-clock cost.
@@ -655,7 +655,7 @@ func testSetKey(listOutput string, parsed parsedFlags, goflags, skip string) str
 func testSetKeyForParserVersion(listOutput string, parsed parsedFlags, goflags, skip, parserVersion string) string {
 	lines := strings.Split(strings.TrimRight(listOutput, "\n"), "\n")
 	slices.Sort(lines)
-	return shortHash(strings.Join(lines, "\n") + "\n" + surveyLanePayload(parsed, goflags, skip, parserVersion))
+	return shorthash.Sum([]byte(strings.Join(lines, "\n") + "\n" + surveyLanePayload(parsed, goflags, skip, parserVersion)))
 }
 
 // surveyLaneKey names the lane a survey was measured in: everything in
@@ -663,7 +663,7 @@ func testSetKeyForParserVersion(listOutput string, parsed parsedFlags, goflags, 
 // their tests the same way, so one can price the tests it shares with the
 // other's test set.
 func surveyLaneKey(parsed parsedFlags, goflags, skip string) string {
-	return shortHash(surveyLanePayload(parsed, goflags, skip, surveyParserVersion))
+	return shorthash.Sum([]byte(surveyLanePayload(parsed, goflags, skip, surveyParserVersion)))
 }
 
 func surveyLanePayload(parsed parsedFlags, goflags, skip, parserVersion string) string {
@@ -672,11 +672,6 @@ func surveyLanePayload(parsed parsedFlags, goflags, skip, parserVersion string) 
 		"short\x00" + strconv.FormatBool(parsed.short) + "\n" +
 		"goflags\x00" + goflags + "\n" +
 		"skip\x00" + skip + "\n"
-}
-
-func shortHash(payload string) string {
-	sum := sha256.Sum256([]byte(payload))
-	return hex.EncodeToString(sum[:])[:16]
 }
 
 // costsFromOlderSurvey prices the named tests from a survey of a different

@@ -1,8 +1,6 @@
 package agent
 
 import (
-	"crypto/sha256"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"slices"
@@ -11,6 +9,7 @@ import (
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/internal/jobstore"
 	"primeradiant.com/evener/agent/provenance"
+	"primeradiant.com/evener/internal/shorthash"
 )
 
 type expiredJobWatch struct {
@@ -292,8 +291,7 @@ func restartCancelledCallbackWatchAttentionID(receiverSessionID string, cancelle
 		origins = append(origins, watch.WatchID+"@"+watch.Generation)
 	}
 	slices.Sort(origins)
-	sum := sha256.Sum256([]byte(strings.Join(origins, "\n")))
-	return watchSendAttentionPrefix + "restart_cancelled_callback_watches:" + receiverSessionID + ":" + hex.EncodeToString(sum[:8])
+	return watchSendAttentionPrefix + "restart_cancelled_callback_watches:" + receiverSessionID + ":" + shorthash.Sum([]byte(strings.Join(origins, "\n")))
 }
 
 // watchFrameOrigin identifies the watch config a durable watch-send frame came

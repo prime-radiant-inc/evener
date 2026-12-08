@@ -328,7 +328,7 @@ func TestSnapshotWakeUnarchivesProjectUsedByANewSession(t *testing.T) {
 	defer server.Close()
 	store := newArchiveDecisionStore(t)
 	project := archiveProject(t, store, "", decided)
-	runHubAttention(t.Context(), web, store, hubcore.NewAttentionWatcher(func(appwire.AttentionChangedPayload) {}))
+	runHubAttention(t.Context(), web, store, hubcore.NewAttentionWatcher(func(appwire.AttentionChangedPayload) {}), &wakeRevisionGate{})
 	assertProjectUnarchived(t, store, project)
 	if archived, ok := derived[project]; !ok || archived {
 		t.Fatalf("attention derive saw project decision = (%t, present=%t), want the unarchived flag", archived, ok)

@@ -16,6 +16,7 @@ import (
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/envvars/userdirs"
 	"primeradiant.com/evener/identifier"
+	"primeradiant.com/evener/internal/shorthash"
 )
 
 const (
@@ -36,7 +37,7 @@ func newBucketUnder(t *testing.T, stateHome string) string {
 	t.Helper()
 	// Use a unique name based on a random temp dir suffix to avoid collisions.
 	tmp := t.TempDir()
-	projectID := "test-" + hexHash(tmp)[:10]
+	projectID := "test-" + shorthash.Sum([]byte(tmp))[:10]
 	dir := filepath.Join(stateHome, "evener", "projects", projectID)
 	if err := os.MkdirAll(filepath.Join(dir, "sessions"), 0o755); err != nil {
 		t.Fatalf("newBucketUnder: %v", err)
@@ -95,7 +96,7 @@ func newConfiguredBucket(t *testing.T) string {
 	if err != nil {
 		t.Fatalf("configured state root: %v", err)
 	}
-	projectID := "test-" + hexHash(t.TempDir())[:10]
+	projectID := "test-" + shorthash.Sum([]byte(t.TempDir()))[:10]
 	dir := filepath.Join(root, "projects", projectID)
 	if err := os.MkdirAll(filepath.Join(dir, "sessions"), 0o755); err != nil {
 		t.Fatalf("newConfiguredBucket: %v", err)
