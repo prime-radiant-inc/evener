@@ -127,6 +127,7 @@ const cloneBootstrapJS = `
     if (v instanceof RegExp) return { name, type: "regexp", preview: String(v).slice(0, 80) };
     if (v instanceof Map) return { name, type: "map", preview: "Map(" + v.size + ")" };
     if (v instanceof Set) return { name, type: "set", preview: "Set(" + v.size + ")" };
+    if (v instanceof ArrayBuffer) return { name, type: "arraybuffer", preview: "ArrayBuffer(" + v.byteLength + ")" };
     if (v instanceof Uint8Array) return { name, type: "uint8array", preview: "Uint8Array(" + v.byteLength + ")" };
     if (Array.isArray(v)) return { name, type: "array", preview: "Array(" + v.length + ")" };
     const keys = Object.keys(v);
@@ -392,29 +393,17 @@ const cloneBootstrapJS = `
       if (v instanceof RegExp) {
         return { $t: "regexp", id, s: v.source, f: v.flags };
       }
+      if (v instanceof ArrayBuffer) {
+        const fullView = new Uint8Array(v);
+        if (v.byteLength > spillThreshold) {
+          const blobID = "blob_" + cellGen + "_" + (spills.length + 1);
+          recordSpill({ id: blobID, kind: "uint8array", bytes: v.byteLength, value: fullView });
+          return { $t: "blob", id, kind: "uint8array", ab: true, blob_id: blobID, bytes: v.byteLength };
+        }
+        return { $t: "ab", id, b64: u8ToBase64(fullView) };
+      }
       if (v instanceof Uint8Array) {
-        nodeCount++;
-        if (nodeCount > maxNodes) {
-          throw new Error("checkpoint_limit_exceeded: max_checkpoint_nodes");
-        }
-        const buf = v.buffer;
-        let bufNode;
-        if (seen.has(buf)) {
-          bufNode = { $t: "ref", id: seen.get(buf) };
-        } else {
-          const bufID = nextID++;
-          seen.set(buf, bufID);
-          const fullView = (v.byteOffset === 0 && v.byteLength === buf.byteLength)
-            ? v
-            : new Uint8Array(buf);
-          if (buf.byteLength > spillThreshold) {
-            const blobID = "blob_" + cellGen + "_" + (spills.length + 1);
-            recordSpill({ id: blobID, kind: "uint8array", bytes: buf.byteLength, value: fullView });
-            bufNode = { $t: "blob", id: bufID, kind: "uint8array", blob_id: blobID, bytes: buf.byteLength };
-          } else {
-            bufNode = { $t: "u8", id: bufID, b64: u8ToBase64(fullView) };
-          }
-        }
+        const bufNode = encode(v.buffer);
         return { $t: "u8v", id, buf: bufNode, o: v.byteOffset, l: v.byteLength };
       }
       if (v instanceof Map) {
@@ -634,6 +623,11 @@ const cloneBootstrapJS = `
           if (node.id !== undefined) refs.set(node.id, r);
           return r;
         }
+        case "ab": {
+          const ab = base64ToU8(node.b64 || "").buffer;
+          if (node.id !== undefined) refs.set(node.id, ab);
+          return ab;
+        }
         case "u8": {
           const u = base64ToU8(node.b64 || "");
           if (node.id !== undefined) refs.set(node.id, u);
@@ -643,7 +637,9 @@ const cloneBootstrapJS = `
           const base = decode(node.buf);
           const offset = Number(node.o) || 0;
           const length = Number(node.l) || 0;
-          const view = new Uint8Array(base.buffer, base.byteOffset + offset, length);
+          const view = base instanceof ArrayBuffer
+            ? new Uint8Array(base, offset, length)
+            : new Uint8Array(base.buffer, base.byteOffset + offset, length);
           if (node.id !== undefined) refs.set(node.id, view);
           return view;
         }
@@ -661,10 +657,11 @@ const cloneBootstrapJS = `
               consumedU8.add(typedKey);
               u8 = raw;
             }
+            const out = node.ab ? u8.buffer : u8;
             if (node.id !== undefined) {
-              refs.set(node.id, u8);
+              refs.set(node.id, out);
             }
-            return u8;
+            return out;
           }
           return raw;
         }

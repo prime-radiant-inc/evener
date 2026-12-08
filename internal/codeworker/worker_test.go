@@ -1717,3 +1717,114 @@ func TestWorker_Round2Fixes_SubarraySharingShutdownInterruptAndReturnKeywordCont
 		}
 	})
 }
+
+func TestWorker_Round3Fixes_ArrayBufferRestoreClassPropAndMultilineDestructureLines(t *testing.T) {
+	t.Parallel()
+
+	t.Run("standalone ArrayBuffer and Uint8Array view survive restore with shared storage", func(t *testing.T) {
+		t.Parallel()
+		h1 := startWorker(t, "build-ab", 1)
+		h1.initOK(nil, nil)
+		done1, blobs := h1.evalSimple(1, `
+			const buffer = new ArrayBuffer(8);
+			const view = new Uint8Array(buffer, 2, 4);
+			view.set([11, 22, 33, 44]);
+			const indep = new Uint8Array([11, 22, 33, 44]);
+			return [buffer.byteLength, view.length];
+		`)
+		if !done1.OK {
+			t.Fatalf("cell 1 failed: %+v", done1)
+		}
+
+		h2 := startWorker(t, "build-ab", 2)
+		h2.initOK(done1.WorkspaceSnapshot, blobs)
+		done2, _ := h2.evalSimple(2, `
+			const full = new Uint8Array(buffer);
+			view[1] = 88;
+			indep[1] = 55;
+			return {
+				is_ab: buffer instanceof ArrayBuffer,
+				same_buf: view.buffer === buffer,
+				full_at_3: full[3],
+				view_bytes: Array.from(view),
+				indep_at_1: indep[1],
+			};
+		`)
+		if !done2.OK {
+			t.Fatalf("cell 2 failed: %+v", done2)
+		}
+		var got struct {
+			IsAB      bool  `json:"is_ab"`
+			SameBuf   bool  `json:"same_buf"`
+			FullAt3   int   `json:"full_at_3"`
+			ViewBytes []int `json:"view_bytes"`
+			IndepAt1  int   `json:"indep_at_1"`
+		}
+		if err := json.Unmarshal(done2.Result, &got); err != nil {
+			t.Fatalf("unmarshal: %v (%s)", err, string(done2.Result))
+		}
+		if !got.IsAB || !got.SameBuf || got.FullAt3 != 88 || got.IndepAt1 != 55 || len(got.ViewBytes) != 4 || got.ViewBytes[0] != 11 || got.ViewBytes[1] != 88 {
+			t.Fatalf("restored ArrayBuffer+view = %+v", got)
+		}
+	})
+
+	t.Run("unquoted class property key does not hide subsequent promise return", func(t *testing.T) {
+		t.Parallel()
+		h := startWorker(t, "build-class-prop", 1)
+		h.initOK(nil, nil)
+
+		h.send(codemodewire.FrameEvalCell, 1, "c-class-prop", codemodewire.EvalCellPayload{
+			Code: `
+				const meta = { class: "widget", function: "fn" };
+				return Promise.resolve().then(() => globalThis.__hostCall("tool", JSON.stringify({ name: "read_file", args: meta })));
+			`,
+		})
+		var sawHostCall bool
+		var done codemodewire.CellDonePayload
+		for {
+			f := h.readFrame()
+			if f.Type == codemodewire.FrameHostCall {
+				sawHostCall = true
+				h.send(codemodewire.FrameHostResponse, 1, f.ReqID, codemodewire.HostResponsePayload{
+					OK:     true,
+					Result: json.RawMessage(`"class-prop-ok"`),
+				})
+				continue
+			}
+			if f.Type == codemodewire.FrameCellDone {
+				if err := codemodewire.DecodePayload(f, &done); err != nil {
+					t.Fatalf("decode done: %v", err)
+				}
+				break
+			}
+		}
+		if !sawHostCall || !done.OK || string(done.Result) != `"class-prop-ok"` {
+			t.Fatalf("class prop return = sawHostCall:%v ok:%v result:%s err:%q", sawHostCall, done.OK, string(done.Result), done.Error)
+		}
+	})
+
+	t.Run("multiline destructuring default throw reports exact failing line", func(t *testing.T) {
+		t.Parallel()
+		h := startWorker(t, "build-ml-destr", 1)
+		h.initOK(nil, nil)
+
+		// Line 1: function boom() { throw new Error("kaboom"); }
+		// Line 2: const {
+		// Line 3:   a,
+		// Line 4:   b = boom(),
+		// Line 5: } = {};
+		done, _ := h.evalSimple(1, strings.Join([]string{
+			`function boom() { throw new Error("kaboom"); }`,
+			`const {`,
+			`  a,`,
+			`  b = boom(),`,
+			`} = {};`,
+		}, "\n"))
+		if done.OK {
+			t.Fatal("expected boom() to throw")
+		}
+		if !strings.Contains(done.Error, "(cell:4") {
+			t.Fatalf("multiline destructuring stack should point to cell:4, got:\n%s", done.Error)
+		}
+	})
+}

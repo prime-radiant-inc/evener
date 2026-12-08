@@ -689,48 +689,55 @@ func rewriteCellReturns(src string) string {
 		prev := p.peek(-1)
 		afterMember := prev.kind == tokPunct && (prev.text == "." || prev.text == "?.")
 
-		// Skip nested function bodies completely.
+		// Skip nested function bodies completely (ignore object property keys like `{ function: ... }`).
 		if t.kind == tokIdent && t.text == "function" && !afterMember {
-			p.pos++
-			if p.cur().kind == tokPunct && p.cur().text == "*" {
+			next := p.peek(1)
+			if next.kind != tokPunct || next.text != ":" {
 				p.pos++
-			}
-			if p.cur().kind == tokIdent {
-				p.pos++
-			}
-			if p.cur().kind == tokPunct && p.cur().text == "(" {
-				if p.skipBalanced() != nil {
-					break
+				if p.cur().kind == tokPunct && p.cur().text == "*" {
+					p.pos++
 				}
-			}
-			if p.cur().kind == tokPunct && p.cur().text == "{" {
-				if p.skipBalanced() != nil {
-					break
+				if p.cur().kind == tokIdent {
+					p.pos++
 				}
+				if p.cur().kind == tokPunct && p.cur().text == "(" {
+					if p.skipBalanced() != nil {
+						break
+					}
+				}
+				if p.cur().kind == tokPunct && p.cur().text == "{" {
+					if p.skipBalanced() != nil {
+						break
+					}
+				}
+				continue
 			}
-			continue
 		}
 
-		// Skip class bodies completely.
+		// Skip class declaration/expression bodies completely (ignore object
+		// property keys `{ class: ... }` and method names `{ class() {} }`).
 		if t.kind == tokIdent && t.text == "class" && !afterMember {
-			p.pos++
-			for p.cur().kind != tokEOF {
-				ct := p.cur()
-				if ct.kind == tokPunct && ct.text == "{" {
-					if p.skipBalanced() != nil {
-						return src
-					}
-					break
-				}
-				if ct.kind == tokPunct && (ct.text == "(" || ct.text == "[") {
-					if p.skipBalanced() != nil {
-						return src
-					}
-					continue
-				}
+			next := p.peek(1)
+			if next.kind == tokIdent || (next.kind == tokPunct && next.text == "{") {
 				p.pos++
+				for p.cur().kind != tokEOF {
+					ct := p.cur()
+					if ct.kind == tokPunct && ct.text == "{" {
+						if p.skipBalanced() != nil {
+							return src
+						}
+						break
+					}
+					if ct.kind == tokPunct && (ct.text == "(" || ct.text == "[") {
+						if p.skipBalanced() != nil {
+							return src
+						}
+						continue
+					}
+					p.pos++
+				}
+				continue
 			}
-			continue
 		}
 
 		// Skip arrow function block bodies completely.
@@ -975,13 +982,33 @@ func (p *cellParser) isVarDecl() bool {
 	}
 }
 
+// writeGapNewlines emits the exact number of source newlines between prevEnd
+// and nextStart so compiled declarations preserve 1:1 line numbers with source.
+func (p *cellParser) writeGapNewlines(b *strings.Builder, prevEnd, nextStart int) {
+	if prevEnd < 0 || nextStart <= prevEnd || nextStart > len(p.src) {
+		return
+	}
+	for range strings.Count(p.src[prevEnd:nextStart], "\n") {
+		b.WriteByte('\n')
+	}
+}
+
 func (p *cellParser) parseVarDecl() error {
 	declStart := p.pos
 	declKind := p.cur().text // const, let, var
-	p.pos++                  // consume keyword
+	lastEnd := p.cur().end
+	p.pos++ // consume keyword
 
-	var exprs []string
+	var b strings.Builder
+	b.WriteString(";(")
+	first := true
 	for {
+		if !first {
+			b.WriteString(", ")
+		}
+		first = false
+		p.writeGapNewlines(&b, lastEnd, p.cur().start)
+
 		patStr, simpleIdent, err := p.parseBindingPattern()
 		if err != nil {
 			if _, ok := errors.AsType[reservedGlobalBindingError](err); ok {
@@ -991,19 +1018,32 @@ func (p *cellParser) parseVarDecl() error {
 			p.pos = declStart
 			return p.copyUntilStmtEnd()
 		}
+		patEnd := p.toks[p.pos-1].end
 
 		if p.cur().kind == tokPunct && p.cur().text == "=" {
 			p.pos++ // consume '='
 			initStart := p.pos
 			p.scanExpression(true)
-			initSrc := p.slice(initStart, p.pos)
-			exprs = append(exprs, "("+patStr+" = "+initSrc+")")
+			b.WriteByte('(')
+			b.WriteString(patStr)
+			b.WriteString(" = ")
+			if initStart < p.pos {
+				p.writeGapNewlines(&b, patEnd, p.toks[initStart].start)
+				b.WriteString(p.slice(initStart, p.pos))
+				lastEnd = p.toks[p.pos-1].end
+			} else {
+				lastEnd = patEnd
+			}
+			b.WriteByte(')')
 		} else if simpleIdent != "" && declKind != "const" {
 			if declKind == "var" {
-				exprs = append(exprs, fmt.Sprintf("(%q in %s ? undefined : (%s.%s = undefined))", simpleIdent, wsIdent, wsIdent, simpleIdent))
+				fmt.Fprintf(&b, "(%q in %s ? undefined : (%s.%s = undefined))", simpleIdent, wsIdent, wsIdent, simpleIdent)
 			} else {
-				exprs = append(exprs, "("+patStr+" = undefined)")
+				b.WriteByte('(')
+				b.WriteString(patStr)
+				b.WriteString(" = undefined)")
 			}
+			lastEnd = patEnd
 		} else {
 			// Initializer-less const declarations (e.g. `const x;`) and
 			// initializer-less destructuring declarations (`let [x];`, `var { a };`)
@@ -1024,7 +1064,8 @@ func (p *cellParser) parseVarDecl() error {
 		break
 	}
 
-	p.appendBody(declStart, ";("+strings.Join(exprs, ", ")+");")
+	b.WriteString(");")
+	p.appendBody(declStart, b.String())
 	return nil
 }
 
@@ -1051,12 +1092,14 @@ func (p *cellParser) parseBindingPattern() (rewritten string, simpleIdent string
 }
 
 func (p *cellParser) parseObjectPattern() (string, error) {
+	lastEnd := p.cur().end
 	p.pos++ // consume '{'
 	var b strings.Builder
 	b.WriteByte('{')
 	first := true
 	for p.cur().kind != tokEOF {
 		if p.cur().kind == tokPunct && p.cur().text == "}" {
+			p.writeGapNewlines(&b, lastEnd, p.cur().start)
 			p.pos++
 			b.WriteByte('}')
 			return b.String(), nil
@@ -1065,16 +1108,20 @@ func (p *cellParser) parseObjectPattern() (string, error) {
 			b.WriteString(", ")
 		}
 		first = false
+		p.writeGapNewlines(&b, lastEnd, p.cur().start)
 
 		// Rest property: ...ident
 		if p.cur().kind == tokPunct && p.cur().text == "..." {
+			restEnd := p.cur().end
 			p.pos++
+			b.WriteString("...")
+			p.writeGapNewlines(&b, restEnd, p.cur().start)
 			sub, _, err := p.parseBindingPattern()
 			if err != nil {
 				return "", err
 			}
-			b.WriteString("...")
 			b.WriteString(sub)
+			lastEnd = p.toks[p.pos-1].end
 			if p.cur().kind == tokPunct && p.cur().text == "," {
 				p.pos++
 			}
@@ -1088,22 +1135,29 @@ func (p *cellParser) parseObjectPattern() (string, error) {
 				return "", err
 			}
 			b.WriteString(p.slice(kStart, p.pos))
+			lastEnd = p.toks[p.pos-1].end
 			if p.cur().kind != tokPunct || p.cur().text != ":" {
 				return "", errors.New("SyntaxError: expected ':' after computed property in destructuring")
 			}
 			p.pos++
 			b.WriteString(": ")
+			p.writeGapNewlines(&b, lastEnd, p.cur().start)
 			sub, _, err := p.parseBindingPattern()
 			if err != nil {
 				return "", err
 			}
 			b.WriteString(sub)
+			lastEnd = p.toks[p.pos-1].end
 			if p.cur().kind == tokPunct && p.cur().text == "=" {
 				p.pos++
 				dStart := p.pos
 				p.scanPatternDefault('}')
 				b.WriteString(" = ")
-				b.WriteString(p.slice(dStart, p.pos))
+				if dStart < p.pos {
+					p.writeGapNewlines(&b, lastEnd, p.toks[dStart].start)
+					b.WriteString(p.slice(dStart, p.pos))
+					lastEnd = p.toks[p.pos-1].end
+				}
 			}
 			if p.cur().kind == tokPunct && p.cur().text == "," {
 				p.pos++
@@ -1117,17 +1171,20 @@ func (p *cellParser) parseObjectPattern() (string, error) {
 			return "", fmt.Errorf("SyntaxError: unexpected property key %q in object destructuring", keyTok.text)
 		}
 		p.pos++
+		lastEnd = keyTok.end
 
 		if p.cur().kind == tokPunct && p.cur().text == ":" {
 			// Explicit key: pattern [= default]
 			p.pos++
 			b.WriteString(keyTok.text)
 			b.WriteString(": ")
+			p.writeGapNewlines(&b, lastEnd, p.cur().start)
 			sub, _, err := p.parseBindingPattern()
 			if err != nil {
 				return "", err
 			}
 			b.WriteString(sub)
+			lastEnd = p.toks[p.pos-1].end
 		} else if keyTok.kind == tokIdent {
 			// Shorthand { a } or { a = def }
 			if isReservedWorkspaceGlobal(keyTok.text) {
@@ -1147,7 +1204,11 @@ func (p *cellParser) parseObjectPattern() (string, error) {
 			dStart := p.pos
 			p.scanPatternDefault('}')
 			b.WriteString(" = ")
-			b.WriteString(p.slice(dStart, p.pos))
+			if dStart < p.pos {
+				p.writeGapNewlines(&b, lastEnd, p.toks[dStart].start)
+				b.WriteString(p.slice(dStart, p.pos))
+				lastEnd = p.toks[p.pos-1].end
+			}
 		}
 		if p.cur().kind == tokPunct && p.cur().text == "," {
 			p.pos++
@@ -1157,31 +1218,41 @@ func (p *cellParser) parseObjectPattern() (string, error) {
 }
 
 func (p *cellParser) parseArrayPattern() (string, error) {
+	lastEnd := p.cur().end
 	p.pos++ // consume '['
 	var b strings.Builder
 	b.WriteByte('[')
 	for p.cur().kind != tokEOF {
 		if p.cur().kind == tokPunct && p.cur().text == "]" {
+			p.writeGapNewlines(&b, lastEnd, p.cur().start)
 			p.pos++
 			b.WriteByte(']')
 			return b.String(), nil
 		}
 		// Elision [ , b ]
 		if p.cur().kind == tokPunct && p.cur().text == "," {
+			p.writeGapNewlines(&b, lastEnd, p.cur().start)
+			lastEnd = p.cur().end
 			p.pos++
 			b.WriteString(", ")
 			continue
 		}
+		p.writeGapNewlines(&b, lastEnd, p.cur().start)
 		// Rest element [...rest]
 		if p.cur().kind == tokPunct && p.cur().text == "..." {
+			restEnd := p.cur().end
 			p.pos++
+			b.WriteString("...")
+			p.writeGapNewlines(&b, restEnd, p.cur().start)
 			sub, _, err := p.parseBindingPattern()
 			if err != nil {
 				return "", err
 			}
-			b.WriteString("...")
 			b.WriteString(sub)
+			lastEnd = p.toks[p.pos-1].end
 			if p.cur().kind == tokPunct && p.cur().text == "," {
+				p.writeGapNewlines(&b, lastEnd, p.cur().start)
+				lastEnd = p.cur().end
 				p.pos++
 				b.WriteString(", ")
 			}
@@ -1192,14 +1263,21 @@ func (p *cellParser) parseArrayPattern() (string, error) {
 			return "", err
 		}
 		b.WriteString(sub)
+		lastEnd = p.toks[p.pos-1].end
 		if p.cur().kind == tokPunct && p.cur().text == "=" {
 			p.pos++
 			dStart := p.pos
 			p.scanPatternDefault(']')
 			b.WriteString(" = ")
-			b.WriteString(p.slice(dStart, p.pos))
+			if dStart < p.pos {
+				p.writeGapNewlines(&b, lastEnd, p.toks[dStart].start)
+				b.WriteString(p.slice(dStart, p.pos))
+				lastEnd = p.toks[p.pos-1].end
+			}
 		}
 		if p.cur().kind == tokPunct && p.cur().text == "," {
+			p.writeGapNewlines(&b, lastEnd, p.cur().start)
+			lastEnd = p.cur().end
 			p.pos++
 			b.WriteString(", ")
 		}
