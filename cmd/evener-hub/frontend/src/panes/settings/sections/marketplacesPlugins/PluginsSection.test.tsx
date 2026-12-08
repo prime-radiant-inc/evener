@@ -954,3 +954,29 @@ test("a retired catalog refills a sheet that installed in place", async () => {
   await waitFor(() => expect(screen.getByText("Lints code freshly")).toBeTruthy());
   expect(screen.getByRole("dialog", { name: "linter" })).toBeTruthy();
 });
+
+test("reopening a removed plugin's catalog row offers Install, not an instant close", async () => {
+  const user = userEvent.setup();
+  const fake = connectReadyFakeClient();
+  extensionsStore.setState({
+    marketplaces: [MARKETPLACE_A],
+    plugins: [INSTALLED_LINTER],
+    browseCatalogs: seededCatalogs({ "acme-plugins": [{ name: "linter" }] }),
+  });
+  fake.on("evener/plugin/remove", () => ({ plugins: [] }));
+  renderSection();
+  // Remove from the installed sheet; the removal closes it.
+  await user.click(within(groupOf("acme-plugins")).getByRole("button", { name: /linter/ }));
+  const sheetDialog = await screen.findByRole("dialog", { name: "linter" });
+  await user.click(within(sheetDialog).getByRole("button", { name: "Remove" }));
+  const removeConfirm = screen.getByRole("dialog", { name: "Remove plugin" });
+  await user.click(within(removeConfirm).getByRole("button", { name: "Remove" }));
+  await waitFor(() => expect(screen.queryByRole("dialog", { name: "linter" })).toBeNull());
+  // The catalog still offers the plugin: reopening its row shows the catalog
+  // editor with its footer Install, not a stale installed-mode vanish.
+  await user.click(foldSummary("acme-plugins"));
+  await user.click(within(groupOf("acme-plugins")).getByRole("button", { name: /linter/ }));
+  const reopened = await screen.findByRole("dialog", { name: "linter" });
+  await waitFor(() => expect(within(reopened).getByRole("button", { name: "Install" })).toBeTruthy());
+  expect(screen.getByRole("dialog", { name: "linter" })).toBeTruthy();
+});

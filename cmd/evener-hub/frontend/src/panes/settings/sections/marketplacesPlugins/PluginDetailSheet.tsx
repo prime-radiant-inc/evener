@@ -76,7 +76,13 @@ export function PluginDetailSheet({ target, open, onClose, onInstall }: PluginDe
   // holding a mode that was never committed. Declared above the vanish
   // effect, it runs first in the same commit the vanish effect reads it in.
   useEffect(() => {
-    if (target === null) return;
+    if (target === null) {
+      // A closed sheet forgets the mode it opened in: the next open re-derives
+      // it, so a removed plugin's catalog row reopens as the catalog editor
+      // instead of vanishing on a stale installed-mode memory.
+      opened.current = null;
+      return;
+    }
     if (mode === "installed") opened.current = { key: targetKey, mode: "installed" };
     else if (opened.current === null || opened.current.key !== targetKey) opened.current = { key: targetKey, mode };
   }, [target, mode, targetKey]);
