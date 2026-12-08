@@ -59,12 +59,16 @@ func TestGrepAccum_ClonesRowTextAwayFromFileBuffer(t *testing.T) {
 func TestGrepStream_ClippedContextLineSetsResultTruncatedOnlyWhenEmitted(t *testing.T) {
 	t.Parallel()
 
-	// With contextLines=10, share = grepRetainedBytes/11 (~762 KiB), so a 1 MiB
-	// line is clipped by truncateContextLine.
+	// Share one context width across both cases so the 1 MiB line is guaranteed
+	// to exceed grepRetainedBytes/(ctxWidth+1) (~762 KiB) and get clipped in both.
+	const ctxWidth = 10
 	longLine := strings.Repeat("a", 1<<20)
+	if len(longLine) <= grepRetainedBytes/(ctxWidth+1) {
+		t.Fatalf("test setup: longLine len %d must exceed context share %d", len(longLine), grepRetainedBytes/(ctxWidth+1))
+	}
 
 	// 1. Clipped line immediately precedes the match -> emitted -> resultTruncated() must be true.
-	aEmitted, err := newGrepAccum("ERROR_MARKER", false, 100, "content", 10)
+	aEmitted, err := newGrepAccum("ERROR_MARKER", false, 100, "content", ctxWidth)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -75,12 +79,12 @@ func TestGrepStream_ClippedContextLineSetsResultTruncatedOnlyWhenEmitted(t *test
 		t.Fatal("expected resultTruncated()=true when a clipped before-context line is emitted")
 	}
 
-	// 2. Clipped line falls out of the context window before the match -> NOT emitted -> resultTruncated() stays false.
-	aEvicted, err := newGrepAccum("ERROR_MARKER", false, 100, "content", 2)
+	// 2. Clipped line is pushed out of the 10-line ring before the match -> NOT emitted -> resultTruncated() stays false.
+	aEvicted, err := newGrepAccum("ERROR_MARKER", false, 100, "content", ctxWidth)
 	if err != nil {
 		t.Fatal(err)
 	}
-	body := longLine + "\nsmall1\nsmall2\nsmall3\nERROR_MARKER\n"
+	body := longLine + "\n" + strings.Repeat("filler\n", ctxWidth+2) + "ERROR_MARKER\n"
 	if _, err := aEvicted.feedLargeFile(t.Context(), strings.NewReader(body)); err != nil {
 		t.Fatal(err)
 	}

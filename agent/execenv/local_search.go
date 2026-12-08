@@ -718,22 +718,6 @@ type ripgrepEntry struct {
 	hasRow bool
 }
 
-func ripgrepOutputLines(stdout, dir, displayRoot string, oneFile, filesOnly bool) []string {
-	mode := "content"
-	if filesOnly {
-		mode = "files_with_matches"
-	}
-	entries := ripgrepOutputEntries(stdout, dir, displayRoot, oneFile, mode)
-	if len(entries) == 0 {
-		return nil
-	}
-	lines := make([]string, len(entries))
-	for i, e := range entries {
-		lines[i] = e.line
-	}
-	return lines
-}
-
 func parseRipgrepValueRow(path, text, outputMode string) StructuredGrepRow {
 	switch outputMode {
 	case "files_with_matches":
