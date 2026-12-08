@@ -492,8 +492,9 @@ so fail-five → repair → resume cannot loop.
   resolve whether a turn landed (a lost start response may have started one); a found turn is
   interrupted and recorded like a `running` run. They cancel without an interrupt only once the
   lookup proves no turn landed, and a transient lookup error fails the delete for a retry rather
-  than succeeding over a live turn. The resolved target ref persists on the run, so cleanup after
-  a failed delete still finds the turn once the definition is gone. A sticky run's session is the user's own,
+  than succeeding over a live turn. The target ref persists on the run at the delete barrier, so
+  cleanup — after a failed delete, or in a pass that slips in before the cancel — still finds the
+  turn once the definition is gone. A sticky run's session is the user's own,
   so delete interrupts the user's turn when they are talking to it, and the page says so first.
 - The store mutex is not held across a spawn or a turn RPC. `SpawnTimeout` is 30 seconds
   (`cmd/evener-hub/config.go:214-216`), so holding it across a create would stall `list` and
