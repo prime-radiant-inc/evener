@@ -89,10 +89,36 @@ public final class NeedsYouDeck {
         all.filter { !$0.resolved }
     }
 
-    /// The session that needs the person next, leaving out `ref`: what a
-    /// conversation offers after the person resolves something in it.
-    public func next(after ref: String?) -> NeedsYouCard? {
-        cards.first { $0.ref != ref }
+    /// The session a Needs you tap opens from the conversation on screen:
+    /// the one after `ref` in the Board's order, wrapping at the end, or the
+    /// deck's head when `ref` is not in the deck. The same advance the
+    /// Next session needing you shortcut makes from the selected session.
+    public func next(after ref: String?) -> String? {
+        let cards = self.cards
+        guard !cards.isEmpty else { return nil }
+        let index = (cards.firstIndex { $0.ref == ref } ?? -1) + 1
+        return cards[index % cards.count].ref
+    }
+
+    /// The session a Needs you tap opens from the conversation on screen:
+    /// the successor rule's answer for that conversation. A decision the
+    /// conversation itself has finished writing — an answer sent, an
+    /// approval or a permission decided — does not count: its store clears
+    /// at once, while the Board's row stays in the deck until its next
+    /// navigation refresh drops it. Until then the tap opens the deck's
+    /// first row that is not the decided conversation's own — the head
+    /// wherever the stale row sits behind it, the next row when the stale
+    /// row is the head — matching what the tap does once the refresh lands
+    /// and the row is gone.
+    public func next(from scope: SessionScope) -> String? {
+        guard let mine = cards.first(where: { $0.ref == scope.ref }) else { return next(after: scope.ref) }
+        let decidedHere = scope.attention != nil
+            && ((mine.row.state == .question
+                && scope.questions.batches.isEmpty && scope.questions.missingBodies.isEmpty)
+                || (mine.row.state == .approval
+                    && scope.approvals.pending.isEmpty && scope.acpPermissions.pending.isEmpty))
+        guard decidedHere else { return next(after: scope.ref) }
+        return cards.first { $0.ref != scope.ref }?.ref
     }
 
     /// Prepares a failed card beyond the first few when the deck shows it.

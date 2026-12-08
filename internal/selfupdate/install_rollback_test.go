@@ -8,7 +8,6 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
-	"strings"
 	"testing"
 	"time"
 )
@@ -86,32 +85,51 @@ func TestInstallReportsAFailedRollback(t *testing.T) {
 	}
 }
 
-// A close failure while writing the restored binary must also be reported:
-// the temporary file may hold incomplete contents, so the rollback must not
-// rename it into place nor report success.
-func TestInstallReportsAFailedRollbackClose(t *testing.T) {
+// A failure while writing the restored binary must also be reported: the
+// rollback must not rename partial bytes into place nor report success. The
+// write now lives in fsatomic.WriteWithoutSync, whose close error cannot be
+// injected from this package, so the restore's temp creation is failed
+// physically instead: the commit stub leaves the share dir read-only and the
+// rollback's temp file fails with EACCES.
+func TestInstallReportsAFailedRollbackWrite(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root ignores the directory permissions this test relies on")
+	}
 	oldBody := []byte("old release binary")
 	extractDir, shareBin, binDir := installFixture(t, oldBody)
 	if err := os.Symlink(filepath.Join(shareBin, "evener"), filepath.Join(binDir, "evener")); err != nil {
 		t.Fatal(err)
 	}
-	failDigestAfterCommit(t, shareBin)
-	closeErr := errors.New("injected close failure")
-	previous := closeFile
-	closeFile = func(f *os.File) error {
-		if strings.HasSuffix(f.Name(), ".restore") {
-			return closeErr
+	commitErr := errors.New("injected commit failure")
+	previous := renameFile
+	renameFile = func(oldpath, newpath string) error {
+		if newpath == filepath.Join(shareBin, "evener") {
+			if err := os.Rename(oldpath, newpath); err != nil {
+				return err
+			}
+			// Leave the share dir read-only so the rollback's
+			// restore cannot create its temp file.
+			if err := os.Chmod(shareBin, 0o555); err != nil {
+				return err
+			}
+			return commitErr
 		}
-		return previous(f)
+		return os.Rename(oldpath, newpath)
 	}
-	t.Cleanup(func() { closeFile = previous })
+	t.Cleanup(func() {
+		renameFile = previous
+		_ = os.Chmod(shareBin, 0o755)
+	})
 
 	_, err := installExtractedBinaries(t.Context(), extractDir, shareBin, binDir)
 	if err == nil {
-		t.Fatal("expected a digest error from the removed committed binary")
+		t.Fatal("expected the injected commit failure")
 	}
-	if !errors.Is(err, closeErr) {
-		t.Fatalf("rollback close failure was swallowed: %v carries no close error", err)
+	if !errors.Is(err, commitErr) {
+		t.Fatalf("returned error %v does not carry the original commit failure", err)
+	}
+	if !errors.Is(err, os.ErrPermission) {
+		t.Fatalf("rollback failure was swallowed: %v carries no restore error", err)
 	}
 }
 

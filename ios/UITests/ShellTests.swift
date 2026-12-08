@@ -31,45 +31,109 @@ final class ShellTests: EvenerUITestCase {
         waitFor("transcript")
     }
 
-    func testReturningFromAnotherSessionsDecisionRestoresTheDraft() {
+    func testReturningFromTheNextSessionRestoresTheDraft() {
         launch("-demo", "-session", "long")
         let draft = "Check the retry budget before shipping"
+        let conversation = waitFor("conversation.title").label
         enterDraft(draft)
-        tap("conversation.switchSession")
-        waitFor(first("conversation.needsYou.")).tap()
+        tap("conversation.needsYou")
         waitFor("dock.field")
         XCTAssertNotEqual(element("dock.field").value as? String, draft)
-        for id in ["switchSession", "newSession", "previousWorked", "nextUnseen"] {
-            let action = waitFor("conversation.\(id)")
-            XCTAssertTrue(action.isHittable)
-        }
-        shot("conversation-session-shortcuts", wholeScreen: true)
-        tap("conversation.previousWorked")
+        // The queue still has more after the one that opened.
+        XCTAssertTrue(waitFor("conversation.needsYou").isHittable)
+        shot("conversation-needs-you", wholeScreen: true)
+        // Back through the palette: its session list leads with the
+        // conversation just left, named by the title it carries.
+        app.typeKey("k", modifierFlags: .command)
+        waitFor("palette.query").typeText(conversation)
+        let back = app.buttons
+            .matching(NSPredicate(format: "identifier BEGINSWITH %@", "palette.session."))
+            .firstMatch
+        waitFor(back).tap()
         waitUntil("the original draft returns") { self.element("dock.field").value as? String == draft }
-
-        tap("conversation.newSession")
-        waitFor("newSession.prompt")
     }
 
-    func testNextUnseenMovesToAnotherConversation() {
+    func testHoldingNeedsYouListsEverySessionThatNeedsThePerson() {
+        launch("-demo", "busy", "-session", "working")
+        let button = waitFor("conversation.needsYou")
+        // Hold, and the queue shows itself: every session that needs the
+        // person, not only the one a tap would open. The busy world holds six
+        // of them beyond the working session, so a queue that stops anywhere
+        // short of six fails here.
+        button.press(forDuration: 1.2)
+        let rows = app.descendants(matching: .any)
+            .matching(NSPredicate(format: "identifier BEGINSWITH %@", "conversation.needsYou."))
+        waitUntil("the queue lists every session that needs the person") { rows.count == 6 }
+        shot("conversation-needs-you-menu")
+        rows.firstMatch.tap()
+        waitUntilGone(rows.firstMatch)
+        waitFor(first("transcript.row."))
+        shot("conversation-needs-you-opened")
+    }
+
+    func testTappingNeedsYouAdvancesFromTheConversationOnScreen() {
+        launch("-demo", "busy", "-session", "working")
+        let button = waitFor("conversation.needsYou")
+        // Open the second of the deck's two failed sessions: with the other
+        // failure at the head of the queue, a tap that took the queue's head
+        // would bounce back to it and never reach a session waiting on the
+        // person.
+        button.press(forDuration: 1.2)
+        let rows = app.descendants(matching: .any)
+            .matching(NSPredicate(format: "identifier BEGINSWITH %@", "conversation.needsYou."))
+        waitUntil("the queue lists every session that needs the person") { rows.count == 6 }
+        rows.element(boundBy: 1).tap()
+        waitUntilGone(rows.firstMatch)
+        waitFor(first("transcript.row."))
+
+        tap("conversation.needsYou")
+        // The tap advances from the conversation on screen, as the Next
+        // session needing you shortcut does: past this failure to a session
+        // waiting on the person, not back to the failure ahead of it.
+        waitFor("dock.question")
+        XCTAssertFalse(element("transcript.retry").isHittable)
+        shot("conversation-needs-you-advance", wholeScreen: true)
+    }
+
+    func testTheNeedsYouQueueKeepsTheConversationBeneathAPushedSession() {
+        launch("-demo", "-session", "failed", "-push", "session:ended")
+        // The guide's transcript is pushed over the failed session, which
+        // stays selected beneath and still needs the person.
+        waitUntilGone(element("transcript.retry"))
+
+        // The queue lists the conversation beneath, not only the sessions
+        // beyond it: a queue that omits the session a link led out of
+        // strands the person away from it.
+        let button = waitFor("conversation.needsYou")
+        button.press(forDuration: 1.2)
+        let rows = app.descendants(matching: .any)
+            .matching(NSPredicate(format: "identifier BEGINSWITH %@", "conversation.needsYou."))
+        waitUntil("the queue lists the conversation beneath the pushed one") { rows.count == 3 }
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.05, dy: 0.15)).tap()
+        waitUntilGone(rows.firstMatch)
+
+        // The tap goes to the queue's head — the failed session beneath —
+        // and returns to it, where reopening it would leave the pushed
+        // transcript on screen.
+        tap("conversation.needsYou")
+        waitFor("transcript.retry")
+        shot("conversation-needs-you-pop-back", wholeScreen: true)
+    }
+
+    func testTheNeedsYouButtonStaysInReachWithTheKeyboardUp() {
         launch("-demo", "-session", "long")
-        waitFor("transcript")
-        let draft = "Check the retry budget before shipping"
-        enterDraft(draft)
-        shot("conversation-session-navigation", wholeScreen: true)
-        tap("conversation.nextUnseen")
-        waitUntil("the next session is open") { self.element("dock.field").value as? String != draft }
-        tap("conversation.previousWorked")
-        waitUntil("the original draft returns") { self.element("dock.field").value as? String == draft }
+        let field = waitFor("dock.field")
+        field.tap()
+        waitFor(app.keyboards.firstMatch)
+        XCTAssertTrue(waitFor("conversation.needsYou").isHittable)
     }
 
     func testFindKeepsTheSessionIdentityAndSuspendsSessionNavigation() {
         launch("-demo", "-session", "long")
-        waitFor("conversation.nextUnseen")
+        waitFor("conversation.needsYou")
         tap("conversation.find")
         waitFor("find.field")
-        waitUntilGone(element("conversation.switchSession"))
-        XCTAssertFalse(element("conversation.nextUnseen").isHittable)
+        waitUntilGone(element("conversation.needsYou"))
         XCTAssertFalse(element("conversation.overview").isHittable)
         XCTAssertFalse(element("conversation.actions").isHittable)
         waitFor("conversation.title")
@@ -77,7 +141,7 @@ final class ShellTests: EvenerUITestCase {
         shot("conversation-focused-find", wholeScreen: true)
 
         tap("find.done")
-        waitFor("conversation.nextUnseen")
+        waitFor("conversation.needsYou")
         tap("conversation.overview")
         waitFor("sheet.overview")
     }
@@ -88,7 +152,7 @@ final class ShellTests: EvenerUITestCase {
         let keyboard = waitFor(app.keyboards.firstMatch)
         field.typeText(draft)
         XCTAssertEqual(field.value as? String, draft)
-        // The native bottom toolbar can be covered by the keyboard.
+        // The keyboard down, so the dock below reads at rest.
         let start = waitFor("transcript").coordinate(withNormalizedOffset: CGVector(dx: 0.45, dy: 0.25))
         let end = keyboard.coordinate(withNormalizedOffset: CGVector(dx: 0.45, dy: 0.4))
         start.press(forDuration: 0.05, thenDragTo: end, withVelocity: .slow, thenHoldForDuration: 0.1)
