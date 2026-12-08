@@ -589,6 +589,16 @@ func (l *Loop) cancelLockedPass(ctx context.Context, jobID string, fallbackDef *
 		def = *fallbackDef
 	}
 
+	if (run.Status == StatusClaimed || run.Status == StatusPending) && (run.StartUncertain || run.Status == StatusClaimed) {
+		adopted, err := l.resolveLandedTurnForCancel(ctx, jobID, def, js, run)
+		if err != nil {
+			return err
+		}
+		if adopted != nil {
+			run = *adopted
+		}
+	}
+
 	if run.Status == StatusRunning {
 		targetRef := refForRun(def, js, &run)
 		if targetRef != "" {
@@ -651,6 +661,48 @@ func (l *Loop) cancelLockedPass(ctx context.Context, jobID string, fallbackDef *
 	}
 
 	return l.recordCancelledOutcome(jobID, def.KeepRuns, run.RunID, StatusCancelled, "")
+}
+
+func (l *Loop) resolveLandedTurnForCancel(ctx context.Context, jobID string, def Definition, js *JobState, run Run) (*Run, error) {
+	now := l.adapter.Now().UTC()
+	adoptDef := def
+	if adoptDef.ID == "" {
+		adoptDef.ID = jobID
+	}
+	mutID := dispatchMutationID(jobID, run)
+	if targetRef := refForRun(def, js, &run); targetRef != "" {
+		res, found, lookupErr := l.adapter.LookupTurn(ctx, targetRef, mutID)
+		if lookupErr != nil && !errors.Is(lookupErr, ErrTargetMissing) {
+			if ctx.Err() != nil {
+				return nil, ctx.Err()
+			}
+			return nil, lookupErr
+		}
+		if lookupErr == nil && found && strings.TrimSpace(res.TurnID) != "" {
+			_, running, err := l.adoptTurnAsRunning(adoptDef, run, targetRef, res, "", now)
+			if err != nil {
+				return nil, err
+			}
+			return &running, nil
+		}
+	}
+	if run.SessionID == "" {
+		created, found, lookupErr := l.adapter.LookupCreated(ctx, mutID)
+		if lookupErr != nil && !errors.Is(lookupErr, ErrTargetMissing) {
+			if ctx.Err() != nil {
+				return nil, ctx.Err()
+			}
+			return nil, lookupErr
+		}
+		if lookupErr == nil && found && strings.TrimSpace(created.TurnID) != "" {
+			_, running, err := l.adoptCreatedAsRunning(adoptDef, run, created, now, run.TargetRecreated)
+			if err != nil {
+				return nil, err
+			}
+			return &running, nil
+		}
+	}
+	return nil, nil
 }
 
 func (l *Loop) recordCancelledOutcome(jobID string, keepRuns int, runID, finalStatus, finalErr string) error {

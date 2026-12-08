@@ -6999,3 +6999,134 @@ created_at = "2026-12-07T07:00:00Z"
 		}
 	})
 }
+
+func TestCancel_ResolvesLandedTurnForUncertainAndClaimedRuns(t *testing.T) {
+	t.Parallel()
+
+	t.Run("start_uncertain_pending_with_landed_turn_interrupts_instead_of_dropping", func(t *testing.T) {
+		t.Parallel()
+		dir := t.TempDir()
+		store := NewStore(filepath.Join(dir, "state.json"))
+		slot := time.Date(2026, 12, 7, 8, 0, 0, 0, time.UTC)
+		ref := "local:sess-w5-pend"
+		run := Run{RunID: "run_w5_p", Slot: slot, Status: StatusPending, Attempt: 1, StartUncertain: true}
+		if err := store.Save(State{
+			Version: StateVersion,
+			Jobs: map[string]*JobState{
+				"w5-pend": {LastSlot: slot, TargetSession: ref, ActiveRun: &run},
+			},
+		}); err != nil {
+			t.Fatal(err)
+		}
+
+		fake := newFakeAdapter(slot.Add(time.Minute))
+		fake.addTarget(ref, "inst-w5p", true)
+		fake.setActiveTurn(ref, "turn-w5p-landed")
+		fake.setTurnReceipt(ref, dispatchMutationID("w5-pend", run), TurnResult{
+			SessionID:  "sess-w5-pend",
+			InstanceID: "inst-w5p",
+			TurnID:     "turn-w5p-landed",
+		})
+
+		loop := NewLoop(dir, store, fake)
+		if err := loop.Cancel(context.Background(), "w5-pend"); err != nil {
+			t.Fatalf("Cancel: %v", err)
+		}
+		if len(fake.interruptCalls) != 1 || fake.interruptCalls[0].ref != ref {
+			t.Fatalf("interruptCalls = %+v, want 1 interrupt on %q", fake.interruptCalls, ref)
+		}
+		js := loadJobState(t, store, "w5-pend")
+		if js.ActiveRun != nil || len(js.Runs) != 1 || js.Runs[0].Status != StatusCancelled || js.Runs[0].TurnID != "turn-w5p-landed" || js.Runs[0].StartUncertain {
+			t.Fatalf("state after Cancel = %+v, want cancelled turn-w5p-landed with StartUncertain=false", js)
+		}
+	})
+
+	t.Run("claimed_fresh_create_with_landed_turn_interrupts_created_session", func(t *testing.T) {
+		t.Parallel()
+		dir := t.TempDir()
+		store := NewStore(filepath.Join(dir, "state.json"))
+		slot := time.Date(2026, 12, 7, 8, 0, 0, 0, time.UTC)
+		run := Run{RunID: "run_w5_c", Slot: slot, Status: StatusClaimed, Attempt: 1}
+		if err := store.Save(State{
+			Version: StateVersion,
+			Jobs: map[string]*JobState{
+				"w5-create": {LastSlot: slot, ActiveRun: &run},
+			},
+		}); err != nil {
+			t.Fatal(err)
+		}
+
+		fake := newFakeAdapter(slot.Add(time.Minute))
+		fake.addTarget("local:sess-w5-created", "inst-w5c", true)
+		fake.setActiveTurn("local:sess-w5-created", "turn-w5c-landed")
+		fake.created[dispatchMutationID("w5-create", run)] = Created{
+			Ref:        "local:sess-w5-created",
+			SessionID:  "sess-w5-created",
+			InstanceID: "inst-w5c",
+			TurnID:     "turn-w5c-landed",
+		}
+
+		loop := NewLoop(dir, store, fake)
+		if err := loop.Cancel(context.Background(), "w5-create"); err != nil {
+			t.Fatalf("Cancel: %v", err)
+		}
+		if len(fake.interruptCalls) != 1 || fake.interruptCalls[0].ref != "local:sess-w5-created" {
+			t.Fatalf("interruptCalls = %+v, want 1 interrupt on local:sess-w5-created", fake.interruptCalls)
+		}
+	})
+
+	t.Run("transient_lookup_error_returns_error_and_preserves_active_run", func(t *testing.T) {
+		t.Parallel()
+		dir := t.TempDir()
+		store := NewStore(filepath.Join(dir, "state.json"))
+		slot := time.Date(2026, 12, 7, 8, 0, 0, 0, time.UTC)
+		ref := "peer-w5:sess-err"
+		run := Run{RunID: "run_w5_err", Slot: slot, Status: StatusPending, Attempt: 1, StartUncertain: true}
+		if err := store.Save(State{
+			Version: StateVersion,
+			Jobs: map[string]*JobState{
+				"w5-err": {LastSlot: slot, TargetSession: ref, ActiveRun: &run},
+			},
+		}); err != nil {
+			t.Fatal(err)
+		}
+
+		lookupErr := errors.New("peer-w5 unreachable")
+		fake := newFakeAdapter(slot.Add(time.Minute))
+		fake.onLookupTurn = func(string, string) (TurnResult, bool, error, bool) {
+			return TurnResult{}, false, lookupErr, true
+		}
+		loop := NewLoop(dir, store, fake)
+		if err := loop.Cancel(context.Background(), "w5-err"); !errors.Is(err, lookupErr) {
+			t.Fatalf("Cancel(transient lookup err) = %v, want lookupErr", err)
+		}
+		if js := loadJobState(t, store, "w5-err"); js.ActiveRun == nil || len(js.Runs) != 0 {
+			t.Fatalf("state mutated despite lookup error: active=%+v runs=%+v", js.ActiveRun, js.Runs)
+		}
+	})
+
+	t.Run("certain_pending_cancels_without_lookup_calls", func(t *testing.T) {
+		t.Parallel()
+		dir := t.TempDir()
+		store := NewStore(filepath.Join(dir, "state.json"))
+		slot := time.Date(2026, 12, 7, 8, 0, 0, 0, time.UTC)
+		run := Run{RunID: "run_w5_clean", Slot: slot, Status: StatusPending, Attempt: 1, StartUncertain: false}
+		if err := store.Save(State{
+			Version: StateVersion,
+			Jobs: map[string]*JobState{
+				"w5-clean": {LastSlot: slot, TargetSession: "local:sess-clean", ActiveRun: &run},
+			},
+		}); err != nil {
+			t.Fatal(err)
+		}
+
+		fake := newFakeAdapter(slot.Add(time.Minute))
+		loop := NewLoop(dir, store, fake)
+		if err := loop.Cancel(context.Background(), "w5-clean"); err != nil {
+			t.Fatalf("Cancel: %v", err)
+		}
+		if len(fake.lookupTurnCalls) != 0 || len(fake.lookupCalls) != 0 || len(fake.interruptCalls) != 0 {
+			t.Fatalf("unexpected adapter calls on certain pending cancel: lookupTurn=%d lookup=%d int=%d", len(fake.lookupTurnCalls), len(fake.lookupCalls), len(fake.interruptCalls))
+		}
+	})
+}
