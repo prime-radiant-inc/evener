@@ -985,6 +985,9 @@ func classifyScheduleStartTurnError(cfg hubcore.WebConfig, ref string, err error
 			strings.Contains(wire.Message, "turn interrupt is pending") {
 			return fmt.Errorf("%w: %w", schedule.ErrTargetBusy, err)
 		}
+		if strings.Contains(wire.Message, "max_turns exhausted at limit") {
+			return fmt.Errorf("%w: %w", schedule.ErrLaunchRejected, err)
+		}
 		return fmt.Errorf("%w: %w", schedule.ErrMutationRejected, err)
 	}
 	if hasData && (data.Cause == appwire.JournaledRejectionCause || data.MutationOutcome == appwire.MutationOutcomeNotAccepted) {

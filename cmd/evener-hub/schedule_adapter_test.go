@@ -2415,6 +2415,32 @@ func TestScheduleAdapter_InterruptPendingConflictMapsToTargetBusy(t *testing.T) 
 	}
 }
 
+func TestScheduleAdapter_MaxTurnsExhaustionMapsToLaunchRejected(t *testing.T) {
+	cfg := hubcore.WebConfig{}
+	const ref = "local:sess-max-turns"
+
+	journaled := appwire.Conflict("max_turns exhausted at limit 25").NotAccepted("mut-max-turns")
+	data, _ := appwire.ErrorDataOf(journaled.Data)
+	data.Cause = appwire.JournaledRejectionCause
+	journaled.Data = data
+
+	for _, tc := range []struct {
+		name string
+		err  error
+	}{
+		{"bare_conflict", appwire.Conflict("max_turns exhausted at limit 10")},
+		{"journaled_rejection", journaled},
+	} {
+		got := classifyScheduleStartTurnError(cfg, ref, tc.err)
+		if !errors.Is(got, schedule.ErrLaunchRejected) {
+			t.Fatalf("%s: classifyScheduleStartTurnError = %v, want ErrLaunchRejected", tc.name, got)
+		}
+		if errors.Is(got, schedule.ErrMutationRejected) {
+			t.Fatalf("%s: classifyScheduleStartTurnError wrapped ErrMutationRejected: %v", tc.name, got)
+		}
+	}
+}
+
 func TestScheduleAdapter_InterruptConflictMapsToErrInterruptConflict(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
