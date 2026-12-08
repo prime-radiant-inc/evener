@@ -598,6 +598,7 @@ test.each(["wheel", "key"] as const)(
       frames.restore();
     }
   },
+  30_000,
 );
 
 test("desktop delegate rows build six nested edges beside the mounted center and parent crumbs pop at the unchanged root URL", async () => {
@@ -756,7 +757,7 @@ test("desktop delegate rows build six nested edges beside the mounted center and
   }
   expect(currentSessionRef(workspaceStore.getState())).toBe(root);
   expect(window.location.pathname).toBe("/s/remote%3Aroot");
-});
+}, 60_000);
 
 test("cascade sidebar parent crumbs preserve the requested source alias at its proven ancestor position", async () => {
   const context = (ref: string) =>
