@@ -104,17 +104,25 @@ func (a *hubScheduleAdapter) readTargetWithLiveness(ctx context.Context, ref str
 		LiveOnly:     probeLiveOnly,
 	}, false, true)
 	if err != nil {
-		if isDeadSessionError(err) && isLocal && !liveOnly {
-			savedResp, savedErr := a.operations.readCore(ctx, appwire.ThreadReadParams{
-				Ref:          ref,
-				IncludeTurns: false,
-				Subscribe:    false,
-				LiveOnly:     false,
-			}, false, true)
-			if savedErr == nil {
-				return targetFromThreadRead(savedResp), isColdThreadRead(savedResp), nil
+		if isDeadSessionError(err) {
+			if isLocalDeadSessionUnconfirmed(ctx, a.cfg, ref) {
+				return schedule.Target{}, false, err
 			}
-			err = savedErr
+			if isLocal && !liveOnly {
+				savedResp, savedErr := a.operations.readCore(ctx, appwire.ThreadReadParams{
+					Ref:          ref,
+					IncludeTurns: false,
+					Subscribe:    false,
+					LiveOnly:     false,
+				}, false, true)
+				if savedErr == nil {
+					return targetFromThreadRead(savedResp), isColdThreadRead(savedResp), nil
+				}
+				err = savedErr
+			}
+			if isDeadSessionError(err) && (isLocalSessionKnownInPast(a.cfg, ref) || isLocalDeadSessionUnconfirmed(ctx, a.cfg, ref)) {
+				return schedule.Target{}, false, err
+			}
 		}
 		if isScheduleTargetMissingError(a.cfg, ref, err) {
 			return schedule.Target{Exists: false}, false, nil

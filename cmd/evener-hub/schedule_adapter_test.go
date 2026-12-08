@@ -3644,3 +3644,90 @@ created_at = "2026-12-07T07:00:00Z"
 		}
 	})
 }
+
+func TestScheduleAdapter_ReadTargetGatesUnconfirmedLocalDeadSession(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+	defer cancel()
+
+	const sessionID = "02wMz5Txv5aIxgf9yVdd9Z"
+	const ref = "local:" + sessionID
+
+	f := newScheduleAdapterFixture(t, nil)
+	// Stage a live unconfirmed rendezvous claim so Roster.Refresh succeeds
+	// (no refreshErr) while len(Unconfirmed) == 1 makes rosterEstablishesAbsence
+	// false and readCore returns raw isDeadSessionError when Past has no entry.
+	runDir := t.TempDir()
+	writeRendezvous(t, runDir, rendezvous.Entry{
+		PID:       1007,
+		Protocol:  appwire.ProtocolVersion,
+		Endpoint:  "ws://127.0.0.1:1/rpc",
+		SessionID: "unrelated-unconfirmed",
+		ThreadID:  "unrelated-unconfirmed",
+	})
+	incompleteRoster := liveClaimRoster(runDir, &fakeProber{shouldFail: true})
+	incompleteRoster.Refresh()
+	if len(incompleteRoster.UnconfirmedEntries()) != 1 {
+		t.Fatalf("UnconfirmedEntries = %d, want 1", len(incompleteRoster.UnconfirmedEntries()))
+	}
+	f.cfg.StateDir = ""
+	f.cfg.Roster = incompleteRoster
+	f.operations.cfg = f.cfg
+	f.adapter.cfg = f.cfg
+
+	// 1. Unconfirmed roster scan + no Past entry -> ReadTarget must defer (error),
+	// never returning Exists:false.
+	if tgt, err := f.adapter.ReadTarget(ctx, ref); err == nil {
+		t.Fatalf("ReadTarget(unconfirmed roster, no Past) = (%+v, nil), want deferrable error", tgt)
+	}
+
+	// End-to-end: a sticky job must NOT recreate or abandon TargetSession on a roster blip.
+	schedDir := filepath.Join(f.root, "schedules")
+	if err := os.MkdirAll(schedDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	slot := time.Date(2026, 12, 7, 8, 0, 0, 0, time.UTC)
+	anchor := slot.Add(-time.Hour)
+	f.adapter.now = func() time.Time { return slot.Add(time.Minute) }
+	jobPath := filepath.Join(schedDir, "w2-sticky.toml")
+	jobTOML := `
+cron = "0 8 * * *"
+timezone = "UTC"
+session = "sticky"
+model = "anthropic/claude-sonnet-4.5"
+cwd = "/srv/repo"
+prompt = "go"
+created_at = "2026-12-07T07:00:00Z"
+`
+	if err := os.WriteFile(jobPath, []byte(jobTOML), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(jobPath, anchor, anchor); err != nil {
+		t.Fatal(err)
+	}
+	store := schedule.NewStore(filepath.Join(schedDir, "state.json"))
+	if err := store.Save(schedule.State{
+		Version: schedule.StateVersion,
+		Jobs: map[string]*schedule.JobState{
+			"w2-sticky": {LastSlot: anchor, TargetSession: ref},
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	loop := schedule.NewLoop(schedDir, store, f.adapter)
+	if err := loop.Tick(ctx); err != nil {
+		t.Fatalf("Tick(sticky with unconfirmed roster): %v", err)
+	}
+	st, _ := store.Load()
+	if js := st.Jobs["w2-sticky"]; js == nil || js.TargetSession != ref || js.ActiveRun == nil || js.ActiveRun.Status != schedule.StatusClaimed || js.ActiveRun.TargetRecreated {
+		t.Fatalf("w2-sticky after unconfirmed roster blip = %+v, want TargetSession=%q and deferred StatusClaimed without recreation", js, ref)
+	}
+
+	// 2. Roster-confirmed absence + no Past entry -> Exists: false, nil err.
+	f.cfg.Roster = hubcore.NewRoster("", nil)
+	f.operations.cfg = f.cfg
+	f.adapter.cfg = f.cfg
+	tgt, err := f.adapter.ReadTarget(ctx, ref)
+	if err != nil || tgt.Exists {
+		t.Fatalf("ReadTarget(confirmed absence) = (%+v, %v), want Exists=false, nil err", tgt, err)
+	}
+}
