@@ -916,10 +916,11 @@ var pastBeforePublishFTS func()
 // union by the in-memory index (mergeSearchResults) — so leaving a shifted row
 // untouched is what keeps a front insert or a delete from rewriting the tail.
 func ftsRowEqual(a, b PastEntry) bool {
-	return a.ID == b.ID &&
-		a.Meta.Name == b.Meta.Name &&
-		a.Meta.OriginalPrompt == b.Meta.OriginalPrompt &&
-		a.Meta.EnvInfo.WorkingDir == b.Meta.EnvInfo.WorkingDir &&
+	ar, br := a.Row(), b.Row()
+	return ar.ID == br.ID &&
+		ar.Name == br.Name &&
+		ar.OriginalPrompt == br.OriginalPrompt &&
+		ar.WorkingDir == br.WorkingDir &&
 		a.StateDir == b.StateDir
 }
 
@@ -1020,8 +1021,8 @@ func (i *PastIndex) rewriteFTSDelta(prev, next []PastEntry) error {
 		}
 		defer func() { _ = stmt.Close() }()
 		for _, in := range inserts {
-			e := in.entry
-			if _, err := stmt.Exec(e.ID, e.Meta.Name, e.Meta.OriginalPrompt, e.Meta.EnvInfo.WorkingDir, e.StateDir, in.rank); err != nil { //nolint:noctx
+			row := in.entry.Row()
+			if _, err := stmt.Exec(row.ID, row.Name, row.OriginalPrompt, row.WorkingDir, in.entry.StateDir, in.rank); err != nil { //nolint:noctx
 				return err
 			}
 		}
@@ -1126,7 +1127,8 @@ func (i *PastIndex) rebuildFTS(entries []PastEntry) error {
 		}
 		defer func() { _ = stmt.Close() }()
 		for rank, entry := range entries {
-			if _, err := stmt.Exec(entry.ID, entry.Meta.Name, entry.Meta.OriginalPrompt, entry.Meta.EnvInfo.WorkingDir, entry.StateDir, rank); err != nil { //nolint:noctx
+			row := entry.Row()
+			if _, err := stmt.Exec(row.ID, row.Name, row.OriginalPrompt, row.WorkingDir, entry.StateDir, rank); err != nil { //nolint:noctx
 				return err
 			}
 		}
