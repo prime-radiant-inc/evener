@@ -878,7 +878,7 @@ func (s *Session) appendToolResults(ctx context.Context, calls []llm.ToolCallDat
 			if persistErr = ctx.Err(); persistErr != nil {
 				abortDelegateToolCallDeliveryCommits(commits)
 				if workspaceCommit {
-					s.codeWorkspaceStore().ClearStagedHead()
+					s.rollbackCodeWorkspace()
 				}
 				return
 			}
@@ -896,7 +896,7 @@ func (s *Session) appendToolResults(ctx context.Context, calls []llm.ToolCallDat
 			// replayable.
 			abortDelegateToolCallDeliveryCommits(commits)
 			if workspaceCommit {
-				s.codeWorkspaceStore().ClearStagedHead()
+				s.rollbackCodeWorkspace()
 			}
 			return
 		}
@@ -938,7 +938,7 @@ func (s *Session) appendToolResults(ctx context.Context, calls []llm.ToolCallDat
 		if ctx.Err() != nil && !s.isClosingOrClosed() {
 			s.appendCanceledToolResults(calls, results, abortErr)
 		} else if workspaceCommit {
-			s.codeWorkspaceStore().ClearStagedHead()
+			s.rollbackCodeWorkspace()
 		}
 		return abortErr
 	}
@@ -1072,7 +1072,7 @@ func (s *Session) commitToolResultsSynced(liveTurn, persistedTurn schema.Turn, c
 	); err != nil {
 		abortDelegateToolCallDeliveryCommits(commits)
 		if lastGenID != "" {
-			s.codeWorkspaceStore().ClearStagedHead()
+			s.rollbackCodeWorkspace()
 		}
 		if hasSkillState {
 			s.emit(warningDataFromError("recording a skill carrier turn failed", err))
@@ -1118,6 +1118,13 @@ func (s *Session) commitToolResultsSynced(liveTurn, persistedTurn schema.Turn, c
 		s.requeueReplayableDelegateDeliveries(nil)
 	}
 	return errors.Join(completionErrs...)
+}
+
+func (s *Session) rollbackCodeWorkspace() {
+	s.codeWorkspaceStore().ClearStagedHead()
+	if s.codeWorkerPool != nil {
+		s.codeWorkerPool.CloseSessionWorker(s.id)
+	}
 }
 
 func (s *Session) recordCommittedCodeWorkspaceLocked(codeCalls []schema.CodeCallEvidence) {

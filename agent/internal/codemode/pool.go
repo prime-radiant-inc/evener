@@ -86,10 +86,6 @@ type PoolConfig struct {
 	SpawnFn          func(ctx context.Context) (*execenv.PipeHandle, error)
 	BuildID          string
 
-	// InitPayloadFn optionally supplies per-session init options when spawning
-	// a cold worker. ProtocolVersion and BuildID are populated by the pool if zero.
-	InitPayloadFn func(ctx context.Context, sessionID string) (InitOptions, error)
-
 	// RSSProbe optionally overrides platform subtree RSS measurement. Nil uses
 	// the OS-native subtree probe.
 	RSSProbe func(pid int) (int64, error)
@@ -117,14 +113,13 @@ func NewWorkerCommandSpawnFn(exec execenv.PipeArgvExecutor, wrapper *sandbox.Cod
 }
 
 // WorkerPool manages warm _code-worker subprocesses shared across a root
-// session and its delegate tree, enforcing MaxActiveCPU (with VM-suspension
-// permit release), MaxLiveWorkers (with idle-only LRU eviction), idle TTL
-// eviction, and per-active-lease subtree RSS ceilings.
+// session and its delegate tree, enforcing MaxActiveCPU, MaxLiveWorkers
+// (with idle-only LRU eviction), idle TTL eviction, and per-active-lease
+// subtree RSS ceilings.
 //
 // A freshly created or empty WorkerPool holds zero background goroutines and
 // zero timers.
 type WorkerPool struct {
-	maxActiveCPU     int
 	maxLiveWorkers   int
 	idleTTL          time.Duration
 	rssCeilingBytes  int64
@@ -132,7 +127,6 @@ type WorkerPool struct {
 	handshakeTimeout time.Duration
 	spawnFn          func(ctx context.Context) (*execenv.PipeHandle, error)
 	buildID          string
-	initPayloadFn    func(ctx context.Context, sessionID string) (InitOptions, error)
 	rssProbe         func(pid int) (int64, error)
 	clk              clock.Clock
 
@@ -216,7 +210,6 @@ func NewWorkerPool(cfg PoolConfig) *WorkerPool {
 	}
 
 	return &WorkerPool{
-		maxActiveCPU:     maxCPU,
 		maxLiveWorkers:   maxLive,
 		idleTTL:          idleTTL,
 		rssCeilingBytes:  rssCeiling,
@@ -224,7 +217,6 @@ func NewWorkerPool(cfg PoolConfig) *WorkerPool {
 		handshakeTimeout: handshakeTimeout,
 		spawnFn:          cfg.SpawnFn,
 		buildID:          cfg.BuildID,
-		initPayloadFn:    cfg.InitPayloadFn,
 		rssProbe:         rssProbe,
 		clk:              clk,
 		cpuSem:           make(chan struct{}, maxCPU),
@@ -246,7 +238,7 @@ func (p *WorkerPool) HasSpawnFn() bool {
 // after LRU-evicting the oldest idle worker if at MaxLiveWorkers (active workers
 // are never evicted). When spawning a cold worker, initFn (if non-nil) supplies
 // the session's InitOptions (bootstrap JS, active workspace snapshot, and blob
-// stream) instead of PoolConfig.InitPayloadFn.
+// stream).
 func (p *WorkerPool) AcquireWithInit(ctx context.Context, sessionID string, initFn func(ctx context.Context) (InitOptions, error)) (*WorkerLease, error) {
 	if sessionID == "" {
 		return nil, ErrInvalidSessionID
@@ -722,12 +714,6 @@ func (p *WorkerPool) performHandshake(ctx context.Context, w *workerEntry, initF
 		if err != nil {
 			return err
 		}
-	} else if p.initPayloadFn != nil {
-		var err error
-		opts, err = p.initPayloadFn(ctx, w.sessionID)
-		if err != nil {
-			return err
-		}
 	}
 	opts.Payload.ProtocolVersion = codemodewire.ProtocolVersion
 	if opts.Payload.BuildID == "" {
@@ -937,13 +923,6 @@ func (l *WorkerLease) StderrTail() string { return l.worker.stderrTail.String() 
 // RSSKilled reports whether the subtree RSS watchdog killed this worker.
 func (l *WorkerLease) RSSKilled() bool { return l.worker.rssKilled.Load() }
 
-// HasCPUPermit reports whether this lease currently holds a CPU permit.
-func (l *WorkerLease) HasCPUPermit() bool {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	return l.hasCPUPermit
-}
-
 // ReadFrame reads the next NDJSON-RPC frame from the worker. If the worker was
 // killed by the subtree RSS watchdog, it returns an error matching ErrWorkerRSSExceeded.
 func (l *WorkerLease) ReadFrame() (codemodewire.Frame, error) {
@@ -970,55 +949,7 @@ func (l *WorkerLease) WriteFrame(f codemodewire.Frame) error {
 	return nil
 }
 
-// ReleaseCPUPermit releases this lease's CPU permit while the QuickJS VM is
-// fully suspended (zero runnable jobs). Safe and idempotent.
-func (l *WorkerLease) ReleaseCPUPermit() {
-	l.mu.Lock()
-	if !l.hasCPUPermit {
-		l.mu.Unlock()
-		return
-	}
-	l.hasCPUPermit = false
-	l.mu.Unlock()
-	l.pool.releaseCPUPermit()
-}
-
-// AcquireCPUPermit reacquires a CPU permit before pumping a waking host_response
-// into the suspended VM. Safe and idempotent; respects ctx cancellation and pool Close.
-func (l *WorkerLease) AcquireCPUPermit(ctx context.Context) error {
-	l.mu.Lock()
-	if l.closed {
-		l.mu.Unlock()
-		return ErrWorkerDead
-	}
-	if l.hasCPUPermit {
-		l.mu.Unlock()
-		return nil
-	}
-	l.mu.Unlock()
-
-	if err := l.pool.acquireCPUPermit(ctx); err != nil {
-		return err
-	}
-
-	l.mu.Lock()
-	if l.closed {
-		l.mu.Unlock()
-		l.pool.releaseCPUPermit()
-		return ErrWorkerDead
-	}
-	if l.hasCPUPermit {
-		// Another goroutine concurrently reacquired for the same lease.
-		l.mu.Unlock()
-		l.pool.releaseCPUPermit()
-		return nil
-	}
-	l.hasCPUPermit = true
-	l.mu.Unlock()
-	return nil
-}
-
-// Release ends the active lease, stopping the RSS watchdog and releasing any
+// Release ends the active lease, stopping the RSS watchdog and releasing its
 // held CPU permit. A healthy worker returns to the warm idle pool; an exited
 // or RSS-killed worker is evicted and reaped. Idempotent.
 func (l *WorkerLease) Release() {

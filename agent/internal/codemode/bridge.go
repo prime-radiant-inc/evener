@@ -1,7 +1,6 @@
 package codemode
 
 import (
-	"bytes"
 	"context"
 	_ "embed"
 	"encoding/base64"
@@ -10,7 +9,6 @@ import (
 	"fmt"
 	"io"
 	"math"
-	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -53,6 +51,13 @@ const (
 	// ManifestMaxChars bounds the compact L2 variable manifest footer appended
 	// to run_code outputs.
 	ManifestMaxChars = 500
+
+	// maxRecordedPhases caps in-memory phase records retained per cell so
+	// repeated phase() calls in a loop cannot grow host RAM unboundedly.
+	maxRecordedPhases = 256
+
+	// maxPhaseLabelBytes caps each recorded phase label in UTF-8 bytes.
+	maxPhaseLabelBytes = 256
 )
 
 // CellLimits configures per-cell execution and ingress bounds. Zero fields
@@ -217,58 +222,22 @@ func extractSnapshotBlobRefs(snap []byte) []blobRestoreRef {
 			Kind string `json:"kind"`
 		} `json:"blobs"`
 	}
-	seen := make(map[string]bool)
-	var refs []blobRestoreRef
-	if json.Unmarshal(snap, &env) == nil && len(env.Blobs) > 0 {
-		for _, b := range env.Blobs {
-			if b.ID == "" || seen[b.ID] {
-				continue
-			}
-			kind := b.Kind
-			if kind == "" {
-				kind = "string"
-			}
-			seen[b.ID] = true
-			refs = append(refs, blobRestoreRef{ID: b.ID, Kind: kind})
-		}
-		return refs
-	}
-	if !bytes.Contains(snap, []byte(`"blob"`)) {
+	if json.Unmarshal(snap, &env) != nil || len(env.Blobs) == 0 {
 		return nil
 	}
-
-	var root any
-	if json.Unmarshal(snap, &root) != nil {
-		return nil
-	}
-	var walk func(v any)
-	walk = func(v any) {
-		switch x := v.(type) {
-		case map[string]any:
-			if x["$t"] == "blob" {
-				id, _ := x["blob_id"].(string)
-				if id == "" {
-					id, _ = x["id"].(string)
-				}
-				kind, _ := x["kind"].(string)
-				if kind == "" {
-					kind = "string"
-				}
-				if id != "" && !seen[id] {
-					seen[id] = true
-					refs = append(refs, blobRestoreRef{ID: id, Kind: kind})
-				}
-			}
-			for _, child := range x {
-				walk(child)
-			}
-		case []any:
-			for _, elem := range x {
-				walk(elem)
-			}
+	seen := make(map[string]bool, len(env.Blobs))
+	refs := make([]blobRestoreRef, 0, len(env.Blobs))
+	for _, b := range env.Blobs {
+		if b.ID == "" || seen[b.ID] {
+			continue
 		}
+		kind := b.Kind
+		if kind == "" {
+			kind = "string"
+		}
+		seen[b.ID] = true
+		refs = append(refs, blobRestoreRef{ID: b.ID, Kind: kind})
 	}
-	walk(root)
 	return refs
 }
 
@@ -456,7 +425,39 @@ func ExecuteCell(outerTurnCtx context.Context, req CellRequest) CellResult {
 	var blobWG sync.WaitGroup
 
 	var stateMu sync.Mutex
-	var phases []schema.CodePhaseRecord
+	phaseRing := make([]schema.CodePhaseRecord, 0, maxRecordedPhases)
+	phaseHead := 0
+	omittedPhases := 0
+	recordPhase := func(phase string, tsMS int64) {
+		rec := schema.CodePhaseRecord{
+			Phase:       runetrim.Cut(phase, maxPhaseLabelBytes),
+			TimestampMS: tsMS,
+		}
+		stateMu.Lock()
+		if len(phaseRing) < maxRecordedPhases {
+			phaseRing = append(phaseRing, rec)
+		} else {
+			phaseRing[phaseHead] = rec
+			phaseHead = (phaseHead + 1) % maxRecordedPhases
+			omittedPhases++
+		}
+		stateMu.Unlock()
+	}
+	snapshotPhases := func() ([]schema.CodePhaseRecord, int) {
+		stateMu.Lock()
+		defer stateMu.Unlock()
+		if len(phaseRing) == 0 {
+			return nil, omittedPhases
+		}
+		out := make([]schema.CodePhaseRecord, 0, len(phaseRing))
+		if phaseHead == 0 {
+			out = append(out, phaseRing...)
+		} else {
+			out = append(out, phaseRing[phaseHead:]...)
+			out = append(out, phaseRing[:phaseHead]...)
+		}
+		return out, omittedPhases
+	}
 	inFlightLabels := make(map[string]string)
 	trackInFlight := func(reqID, label string) func() {
 		stateMu.Lock()
@@ -507,11 +508,6 @@ func ExecuteCell(outerTurnCtx context.Context, req CellRequest) CellResult {
 	}
 
 	writeHostResponse := func(rep hostReply) error {
-		if !req.Lease.HasCPUPermit() {
-			if err := req.Lease.AcquireCPUPermit(cellCtx); err != nil {
-				return err
-			}
-		}
 		frame, err := codemodewire.NewFrame(codemodewire.FrameHostResponse, epoch, cellGen, rep.reqID, rep.payload)
 		if err != nil {
 			return err
@@ -614,9 +610,7 @@ func ExecuteCell(outerTurnCtx context.Context, req CellRequest) CellResult {
 			}
 			_ = json.Unmarshal(hc.Args, &args)
 			tsMS := clk.Now().UnixMilli()
-			stateMu.Lock()
-			phases = append(phases, schema.CodePhaseRecord{Phase: args.Phase, TimestampMS: tsMS})
-			stateMu.Unlock()
+			recordPhase(args.Phase, tsMS)
 			req.Host.OnPhase(args.Phase, tsMS)
 			_ = writeHostResponse(hostReply{reqID: frame.ReqID, payload: okJSONResponse(map[string]any{"phase": args.Phase})})
 			return
@@ -699,12 +693,6 @@ func ExecuteCell(outerTurnCtx context.Context, req CellRequest) CellResult {
 
 loop:
 	for {
-		// Release the CPU permit while the worker VM is suspended awaiting
-		// host RPC replies and no inbound/outbound frames are immediately ready.
-		if inFlight > 0 && len(frameCh) == 0 && len(replyCh) == 0 && req.Lease.HasCPUPermit() {
-			req.Lease.ReleaseCPUPermit()
-		}
-
 		select {
 		case fr := <-frameCh:
 			if fr.err != nil {
@@ -841,9 +829,7 @@ loop:
 	res.DiscardWorker = discardWorker
 	res.OutputCappedAtIngress = outputCapped
 
-	stateMu.Lock()
-	res.Evidence.Phases = slices.Clone(phases)
-	stateMu.Unlock()
+	res.Evidence.Phases, res.Evidence.OmittedCalls = snapshotPhases()
 
 	switch {
 	case timedOut:

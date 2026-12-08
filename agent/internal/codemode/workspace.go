@@ -1,6 +1,7 @@
 package codemode
 
 import (
+	"bytes"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
@@ -10,6 +11,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -62,18 +64,14 @@ var (
 )
 
 type generationRecord struct {
-	GenID       string          `json:"gen_id"`
-	BlobHashes  []string        `json:"blob_hashes,omitempty"`
-	Snapshot    json.RawMessage `json:"snapshot,omitempty"`
-	RawSnapshot []byte          `json:"raw_snapshot,omitempty"`
+	GenID      string          `json:"gen_id"`
+	BlobHashes []string        `json:"blob_hashes,omitempty"`
+	Snapshot   json.RawMessage `json:"snapshot,omitempty"`
 }
 
 func (r generationRecord) snapshotBytes() []byte {
 	if len(r.Snapshot) > 0 {
 		return append([]byte(nil), r.Snapshot...)
-	}
-	if len(r.RawSnapshot) > 0 {
-		return append([]byte(nil), r.RawSnapshot...)
 	}
 	return nil
 }
@@ -239,17 +237,20 @@ func verifyBlobDigest(expectedHex string, data []byte) ([]byte, error) {
 // StageGeneration verifies that every blob named in blobHashes exists, writes
 // an immutable generations/<genID>.json file atomically + fsynced, and updates
 // the in-memory round-local staged head WITHOUT modifying durable head.json.
+// When the active generation already holds the identical snapshot bytes and
+// blob hash set, StageGeneration reuses that generation ID without creating
+// duplicate storage.
 func (w *WorkspaceStore) StageGeneration(snapshot []byte, blobHashes []string) (string, error) {
 	if w == nil {
 		return "", errors.New("codemode: nil workspace store")
+	}
+	if len(snapshot) > 0 && !json.Valid(snapshot) {
+		return "", errors.New("codemode: workspace snapshot must be valid JSON")
 	}
 	deduped, err := validateAndDedupeBlobHashes(blobHashes)
 	if err != nil {
 		return "", err
 	}
-
-	genID := w.mintGenerationID()
-	rec := newGenerationRecord(genID, snapshot, deduped)
 
 	if w.inMemory {
 		w.mu.Lock()
@@ -259,7 +260,17 @@ func (w *WorkspaceStore) StageGeneration(snapshot []byte, blobHashes []string) (
 				return "", fmt.Errorf("%w: %s", ErrBlobNotFound, h)
 			}
 		}
-		w.memGenerations[genID] = rec
+		activeID := w.stagedGenID
+		if activeID == "" {
+			activeID = w.memHeadGenID
+		}
+		if activeID != "" {
+			if cur, ok := w.memGenerations[activeID]; ok && bytes.Equal(cur.snapshotBytes(), snapshot) && slices.Equal(cur.BlobHashes, deduped) {
+				return activeID, nil
+			}
+		}
+		genID := w.mintGenerationID()
+		w.memGenerations[genID] = newGenerationRecord(genID, snapshot, deduped)
 		w.stagedGenID = genID
 		w.stagedSnapshot = append([]byte(nil), snapshot...)
 		return genID, nil
@@ -287,6 +298,27 @@ func (w *WorkspaceStore) StageGeneration(snapshot []byte, blobHashes []string) (
 		}
 	}
 
+	// Reuse the active generation when the snapshot and blob set are unchanged.
+	w.mu.Lock()
+	activeID := w.stagedGenID
+	w.mu.Unlock()
+	if activeID == "" {
+		if rawHead, headErr := confinedReadRegularFile(w.root, nil, "head.json", maxHeadFileBytes); headErr == nil {
+			var head headRecord
+			if json.Unmarshal(rawHead, &head) == nil {
+				activeID = head.GenID
+			}
+		}
+	}
+	if activeID != "" {
+		if curSnap, curBlobs, loadErr := w.loadGenerationWithBlobs(activeID); loadErr == nil &&
+			bytes.Equal(curSnap, snapshot) && slices.Equal(curBlobs, deduped) {
+			return activeID, nil
+		}
+	}
+
+	genID := w.mintGenerationID()
+	rec := newGenerationRecord(genID, snapshot, deduped)
 	encoded, err := codemodewire.MarshalNoEscapeHTML(rec)
 	if err != nil {
 		return "", fmt.Errorf("codemode: marshal generation %s: %w", genID, err)
@@ -476,11 +508,7 @@ func newGenerationRecord(genID string, snapshot []byte, blobHashes []string) gen
 		BlobHashes: blobHashes,
 	}
 	if len(snapshot) > 0 {
-		if json.Valid(snapshot) {
-			rec.Snapshot = append(json.RawMessage(nil), snapshot...)
-		} else {
-			rec.RawSnapshot = append([]byte(nil), snapshot...)
-		}
+		rec.Snapshot = append(json.RawMessage(nil), snapshot...)
 	}
 	return rec
 }
@@ -501,6 +529,7 @@ func validateAndDedupeBlobHashes(hashes []string) ([]string, error) {
 		seen[h] = struct{}{}
 		out = append(out, h)
 	}
+	slices.Sort(out)
 	return out, nil
 }
 

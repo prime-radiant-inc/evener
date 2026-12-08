@@ -265,4 +265,69 @@ func TestWorkspaceStore_StagePromoteAndActiveHead(t *testing.T) {
 			})
 		}
 	})
+
+	t.Run("identical snapshot and blobs reuse active generation without growing storage", func(t *testing.T) {
+		t.Parallel()
+		for _, inMemory := range []bool{true, false} {
+			name := "disk"
+			if inMemory {
+				name = "memory"
+			}
+			t.Run(name, func(t *testing.T) {
+				t.Parallel()
+				sessionDir := ""
+				if !inMemory {
+					sessionDir = t.TempDir()
+				}
+				store := NewWorkspaceStore(sessionDir)
+
+				b1, _, err := store.PutBlobStream(bytes.NewReader([]byte("dataset")), MaxBlobBytes)
+				if err != nil {
+					t.Fatalf("PutBlobStream: %v", err)
+				}
+				snap := []byte(`{"schema_version":1,"bindings":[["x",1]]}`)
+
+				g1, err := store.StageGeneration(snap, []string{b1})
+				if err != nil {
+					t.Fatalf("StageGeneration 1: %v", err)
+				}
+				g1Dup, err := store.StageGeneration(snap, []string{b1})
+				if err != nil {
+					t.Fatalf("StageGeneration dup staged: %v", err)
+				}
+				if g1Dup != g1 {
+					t.Fatalf("identical staged snapshot minted %q, want reused %q", g1Dup, g1)
+				}
+				if err := store.PromoteHead(g1); err != nil {
+					t.Fatalf("PromoteHead: %v", err)
+				}
+				g1AfterPromote, err := store.StageGeneration(snap, []string{b1})
+				if err != nil {
+					t.Fatalf("StageGeneration dup durable: %v", err)
+				}
+				if g1AfterPromote != g1 {
+					t.Fatalf("identical durable snapshot minted %q, want reused %q", g1AfterPromote, g1)
+				}
+				if !inMemory {
+					entries, err := os.ReadDir(filepath.Join(sessionDir, workspaceDirName, "generations"))
+					if err != nil {
+						t.Fatalf("ReadDir generations: %v", err)
+					}
+					if len(entries) != 1 {
+						t.Fatalf("generations dir has %d files after repeated identical reads, want 1", len(entries))
+					}
+				} else if len(store.memGenerations) != 1 {
+					t.Fatalf("memGenerations len = %d after repeated identical reads, want 1", len(store.memGenerations))
+				}
+
+				g2, err := store.StageGeneration([]byte(`{"schema_version":1,"bindings":[["x",2]]}`), []string{b1})
+				if err != nil {
+					t.Fatalf("StageGeneration changed: %v", err)
+				}
+				if g2 == g1 {
+					t.Fatalf("mutated snapshot unexpectedly reused %q", g1)
+				}
+			})
+		}
+	})
 }

@@ -136,11 +136,24 @@ func TestWorkspaceCommit_DoorSyncedAtomicAndMultiCellBatchRecovery(t *testing.T)
 		}
 	})
 
-	t.Run("absent DoorSynced failure does not promote head and clears staged head", func(t *testing.T) {
+	t.Run("absent DoorSynced failure does not promote head, clears staged head, and discards warm worker", func(t *testing.T) {
 		t.Parallel()
 		stateDir := t.TempDir()
-		s := newSession(t, withConfig(SessionConfig{StateDir: stateDir, ForceRealIO: true}))
+		pool, getWorkers := newSessionCodeWorkerPoolForTest(t)
+		s := newSession(t, withConfig(SessionConfig{
+			StateDir:       stateDir,
+			ForceRealIO:    true,
+			CodeMode:       true,
+			codeWorkerPool: pool,
+		}))
 		defer s.Close()
+
+		// Warm a session worker that holds the unrecorded mutation in RAM.
+		lease, err := pool.AcquireWithInit(context.Background(), s.id, nil)
+		if err != nil {
+			t.Fatalf("AcquireWithInit: %v", err)
+		}
+		lease.Release()
 
 		g0, err := s.codeWorkspaceStore().StageGeneration([]byte(`{"v":0}`), nil)
 		if err != nil {
@@ -181,13 +194,29 @@ func TestWorkspaceCommit_DoorSyncedAtomicAndMultiCellBatchRecovery(t *testing.T)
 		if err != nil || actGen != g0 {
 			t.Fatalf("ActiveHead after absent failure = (%q, %v), want %q (staged head cleared)", actGen, err, g0)
 		}
+		workers := getWorkers()
+		if len(workers) != 1 || !workers[0].exited.Load() {
+			t.Fatalf("warm session worker must be discarded on rolled-back round (workers=%d, exited=%v)", len(workers), len(workers) > 0 && workers[0].exited.Load())
+		}
 	})
 
 	t.Run("retained-unsynced adopts turn without duplicating and defers head promotion", func(t *testing.T) {
 		t.Parallel()
 		stateDir := t.TempDir()
-		s := newSession(t, withConfig(SessionConfig{StateDir: stateDir, ForceRealIO: true}))
+		pool, getWorkers := newSessionCodeWorkerPoolForTest(t)
+		s := newSession(t, withConfig(SessionConfig{
+			StateDir:       stateDir,
+			ForceRealIO:    true,
+			CodeMode:       true,
+			codeWorkerPool: pool,
+		}))
 		defer s.Close()
+
+		lease, err := pool.AcquireWithInit(context.Background(), s.id, nil)
+		if err != nil {
+			t.Fatalf("AcquireWithInit: %v", err)
+		}
+		lease.Release()
 
 		g0, err := s.codeWorkspaceStore().StageGeneration([]byte(`{"v":0}`), nil)
 		if err != nil {
@@ -227,6 +256,9 @@ func TestWorkspaceCommit_DoorSyncedAtomicAndMultiCellBatchRecovery(t *testing.T)
 		actGen, _, err := s.codeWorkspaceStore().ActiveHead()
 		if err != nil || actGen != g1 {
 			t.Fatalf("ActiveHead on retained-unsynced = (%q, %v), want %q", actGen, err, g1)
+		}
+		if workers := getWorkers(); len(workers) != 1 || workers[0].exited.Load() {
+			t.Fatalf("warm worker should remain alive when transcript entry was retained-unsynced")
 		}
 
 		data, err := readTranscriptFull(context.Background(), transcriptPath(stateDir, s.id), "")

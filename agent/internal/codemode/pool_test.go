@@ -350,7 +350,7 @@ func TestWorkerPool_IdleEvictionAndLRUDoesNotEvictActiveWorker(t *testing.T) {
 	})
 }
 
-func TestWorkerPool_CPUPermitSuspensionAllowsRecursiveChildren(t *testing.T) {
+func TestWorkerPool_MaxActiveCPUEnforcedAcrossSessions(t *testing.T) {
 	t.Parallel()
 
 	synctest.Test(t, func(t *testing.T) {
@@ -369,16 +369,15 @@ func TestWorkerPool_CPUPermitSuspensionAllowsRecursiveChildren(t *testing.T) {
 
 		ctx := context.Background()
 
-		// Parent acquires worker + the sole CPU permit.
 		parentLease, err := pool.Acquire(ctx, "parent")
 		if err != nil {
 			t.Fatalf("Acquire(parent): %v", err)
 		}
-		if !parentLease.HasCPUPermit() || pool.ActiveCPUCount() != 1 {
-			t.Fatalf("parent CPU state: has=%v activeCPU=%d, want true/1", parentLease.HasCPUPermit(), pool.ActiveCPUCount())
+		if pool.ActiveCPUCount() != 1 {
+			t.Fatalf("ActiveCPUCount = %d, want 1", pool.ActiveCPUCount())
 		}
 
-		// While parent holds the CPU permit, child Acquire must wait for CPU permit.
+		// While parent holds the sole CPU permit, child Acquire must wait.
 		childAcquired := make(chan *WorkerLease, 1)
 		childErr := make(chan error, 1)
 		go func() {
@@ -397,88 +396,28 @@ func TestWorkerPool_CPUPermitSuspensionAllowsRecursiveChildren(t *testing.T) {
 		default:
 		}
 
-		// Parent VM suspends (zero runnable jobs) -> releases CPU permit (idempotent).
-		parentLease.ReleaseCPUPermit()
-		parentLease.ReleaseCPUPermit()
-		if parentLease.HasCPUPermit() {
-			t.Fatal("parent still reports HasCPUPermit after ReleaseCPUPermit")
+		// A third waiter with a bounded context fails promptly with DeadlineExceeded.
+		cancelCtx, cancel := context.WithTimeout(ctx, 1*time.Second)
+		defer cancel()
+		if _, err := pool.Acquire(cancelCtx, "contender"); !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("contender Acquire = %v, want context.DeadlineExceeded", err)
 		}
+
+		// Releasing parent unblocks child with the CPU permit.
+		parentLease.Release()
 		synctest.Wait()
 
-		// Child now obtains the CPU permit without deadlock.
 		var childLease *WorkerLease
 		select {
 		case err := <-childErr:
 			t.Fatalf("child Acquire: %v", err)
 		case childLease = <-childAcquired:
 		}
-		if !childLease.HasCPUPermit() || pool.ActiveCPUCount() != 1 {
-			t.Fatalf("child CPU state: has=%v activeCPU=%d, want true/1", childLease.HasCPUPermit(), pool.ActiveCPUCount())
+		if pool.ActiveCPUCount() != 1 {
+			t.Fatalf("child ActiveCPUCount = %d, want 1", pool.ActiveCPUCount())
 		}
 
-		// Recursive grandchild while child suspends too!
-		childLease.ReleaseCPUPermit()
-		grandLease, err := pool.Acquire(ctx, "grandchild")
-		if err != nil {
-			t.Fatalf("Acquire(grandchild): %v", err)
-		}
-		if pool.LiveWorkerCount() != 3 {
-			t.Fatalf("LiveWorkerCount = %d, want 3 (parent, child, grandchild)", pool.LiveWorkerCount())
-		}
-
-		// Grandchild finishes and releases CPU permit.
-		grandLease.Release()
-
-		// Child must reacquire CPU permit before pumping waking response.
-		if err := childLease.AcquireCPUPermit(ctx); err != nil {
-			t.Fatalf("child AcquireCPUPermit: %v", err)
-		}
-		// Calling AcquireCPUPermit again when already held is idempotent.
-		if err := childLease.AcquireCPUPermit(ctx); err != nil {
-			t.Fatalf("idempotent child AcquireCPUPermit: %v", err)
-		}
-
-		// While child holds CPU permit, parent's AcquireCPUPermit MUST block.
-		parentWakeDone := make(chan error, 1)
-		go func() {
-			parentWakeDone <- parentLease.AcquireCPUPermit(ctx)
-		}()
-		synctest.Wait()
-
-		select {
-		case err := <-parentWakeDone:
-			t.Fatalf("parent reacquired CPU permit prematurely while child held it: %v", err)
-		default:
-		}
-
-		// Also verify AcquireCPUPermit honors context cancellation while contended.
-		cancelCtx, cancel := context.WithTimeout(ctx, 1*time.Second)
-		defer cancel()
-		if err := func() error {
-			// Verify a third waiter with cancelled ctx returns DeadlineExceeded cleanly.
-			_, err := pool.Acquire(cancelCtx, "contender")
-			return err
-		}(); !errors.Is(err, context.DeadlineExceeded) {
-			t.Fatalf("contender Acquire = %v, want context.DeadlineExceeded", err)
-		}
-
-		// Child finishes and releases CPU permit -> parent immediately reacquires CPU permit.
 		childLease.Release()
-		synctest.Wait()
-
-		select {
-		case err := <-parentWakeDone:
-			if err != nil {
-				t.Fatalf("parent AcquireCPUPermit: %v", err)
-			}
-		default:
-			t.Fatal("parent did not unblock after child released CPU permit")
-		}
-		if !parentLease.HasCPUPermit() || pool.ActiveCPUCount() != 1 {
-			t.Fatalf("parent wake CPU state: has=%v activeCPU=%d, want true/1", parentLease.HasCPUPermit(), pool.ActiveCPUCount())
-		}
-
-		parentLease.Release()
 		if pool.ActiveCPUCount() != 0 {
 			t.Fatalf("ActiveCPUCount after all released = %d, want 0", pool.ActiveCPUCount())
 		}

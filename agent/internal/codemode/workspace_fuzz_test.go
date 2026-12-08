@@ -42,8 +42,14 @@ func FuzzWorkspaceStoreDecode(f *testing.F) {
 			t.Fatalf("ReadBlob(%s) mismatch: got %d bytes, want %d", hash, len(got), len(genJSON))
 		}
 		genID, err := store.StageGeneration(headJSON, []string{hash})
+		if len(headJSON) > 0 && !json.Valid(headJSON) {
+			if err == nil {
+				t.Fatalf("StageGeneration accepted invalid JSON %q", headJSON)
+			}
+			return
+		}
 		if err != nil {
-			t.Fatalf("StageGeneration failed: %v", err)
+			t.Fatalf("StageGeneration failed on valid JSON: %v", err)
 		}
 		loadedSnap, loadedBlobs, err := store.loadGenerationWithBlobs(genID)
 		if err != nil {

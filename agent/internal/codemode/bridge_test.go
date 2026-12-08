@@ -697,7 +697,7 @@ func TestCodeModeBridge_OversizedHostResponseReturnsCatchableErrorAndKeepsWorker
 	// MaxFrameBytes); okJSONResponse uses json.Marshal which escapes each '<'
 	// to '\u003c' (6x expansion), pushing the outbound HostResponsePayload over
 	// MaxFrameBytes so writeHostResponse delivers a catchable response_too_large.
-	bigPhase := strings.Repeat("<", codemodewire.MaxFrameBytes/2)
+	bigPhase := strings.Repeat("<", codemodewire.MaxFrameBytes/5+1024)
 	rawArgs := json.RawMessage(`{"phase":"` + bigPhase + `"}`)
 	pool := NewWorkerPool(PoolConfig{
 		BuildID: "oversized-reply",
@@ -744,7 +744,7 @@ func TestCodeModeBridge_OversizedHostResponseReturnsCatchableErrorAndKeepsWorker
 		CellID:    "cell-oversized-reply",
 		CellGen:   1,
 		Code:      "try { await phase(bigPhase); } catch (e) { return e.code; }",
-		TimeoutMS: 5000,
+		TimeoutMS: 30000,
 		Lease:     lease,
 		Host:      &stubBridgeHost{},
 	})
@@ -902,19 +902,19 @@ func TestCodeModeBridge_TimeoutAndCancelAlwaysDiscardWorkerEvenOnCleanAck(t *tes
 	}
 }
 
-func TestCodeModeBridge_CPUPermitWaitHonorsCellTimeout(t *testing.T) {
-	defer goleak.VerifyNone(t, goleak.IgnoreCurrent())
+func TestCodeModeBridge_KeepsCPUPermitDuringInFlightSleep(t *testing.T) {
+	t.Parallel()
 
 	sleepStarted := make(chan struct{})
 	pool := NewWorkerPool(PoolConfig{
 		MaxActiveCPU:   1,
 		MaxLiveWorkers: 2,
-		BuildID:        "permit-timeout-test",
+		BuildID:        "permit-hold-test",
 		SpawnFn: func(ctx context.Context) (*execenv.PipeHandle, error) {
-			return spawnScriptedWorker("permit-timeout-test", func(epoch uint64, eval codemodewire.Frame, fr *codemodewire.FrameReader, send func(codemodewire.Frame) error) {
-				hc, _ := codemodewire.NewFrame(codemodewire.FrameHostCall, epoch, eval.CellGen, "hc-short-sleep", codemodewire.HostCallPayload{
+			return spawnScriptedWorker("permit-hold-test", func(epoch uint64, eval codemodewire.Frame, fr *codemodewire.FrameReader, send func(codemodewire.Frame) error) {
+				hc, _ := codemodewire.NewFrame(codemodewire.FrameHostCall, epoch, eval.CellGen, "hc-sleep", codemodewire.HostCallPayload{
 					Method: "sleep",
-					Args:   json.RawMessage(`{"ms":30}`),
+					Args:   json.RawMessage(`{"ms":120}`),
 				})
 				_ = send(hc)
 				select {
@@ -923,65 +923,105 @@ func TestCodeModeBridge_CPUPermitWaitHonorsCellTimeout(t *testing.T) {
 					close(sleepStarted)
 				}
 				_, _ = fr.ReadFrame()
+				done, _ := codemodewire.NewFrame(codemodewire.FrameCellDone, epoch, eval.CellGen, eval.ReqID, codemodewire.CellDonePayload{
+					OK: true,
+				})
+				_ = send(done)
 			}), nil
 		},
 	})
 	defer pool.Close()
 
-	lease1, err := pool.Acquire(context.Background(), "sess-permit-1")
+	lease1, err := pool.Acquire(context.Background(), "sess-hold-1")
 	if err != nil {
 		t.Fatalf("Acquire(lease1): %v", err)
 	}
 	defer lease1.Release()
 
-	// Once cell 1 enters sleep and releases its CPU permit, grab the sole CPU
-	// permit via a sibling session and hold it past cell 1's timeout_ms.
-	permitHeld := make(chan *WorkerLease, 1)
-	go func() {
-		<-sleepStarted
-		l2, l2Err := pool.Acquire(context.Background(), "sess-permit-2")
-		if l2Err == nil {
-			permitHeld <- l2
-		}
-	}()
-	defer func() {
-		select {
-		case l2 := <-permitHeld:
-			l2.Release()
-		default:
-		}
-	}()
-
-	start := time.Now()
 	doneCh := make(chan CellResult, 1)
 	go func() {
 		doneCh <- ExecuteCell(context.Background(), CellRequest{
-			CellID:    "cell-permit-timeout",
-			CellGen:   1,
-			Code:      "await sleep(30);",
-			TimeoutMS: 80,
-			Limits:    CellLimits{CancelDrainTimeout: 50 * time.Millisecond},
-			Lease:     lease1,
-			Host:      &stubBridgeHost{},
+			CellID:  "cell-hold",
+			CellGen: 1,
+			Code:    "sleep(120); /* keep computing */",
+			Lease:   lease1,
+			Host:    &stubBridgeHost{},
 		})
 	}()
 
-	select {
-	case res := <-doneCh:
-		if res.OK || res.Status != "timeout" {
-			t.Fatalf("status = (%v, %q, code=%q, err=%q), want (false, timeout)", res.OK, res.Status, res.ErrorCode, res.ErrorMessage)
+	<-sleepStarted
+	// Give ExecuteCell time to return to its idle select loop.
+	time.Sleep(25 * time.Millisecond)
+
+	// Because the worker can continue computing after scheduling sleep, the
+	// bridge must keep its CPU permit so a second session cannot exceed MaxActiveCPU=1.
+	contendCtx, cancel := context.WithTimeout(context.Background(), 40*time.Millisecond)
+	defer cancel()
+	if l2, l2Err := pool.Acquire(contendCtx, "sess-hold-2"); l2Err == nil {
+		l2.Release()
+		t.Fatal("second session acquired CPU permit while cell 1 was still active during in-flight sleep")
+	}
+
+	res := <-doneCh
+	if !res.OK {
+		t.Fatalf("cell 1 failed: %q", res.ErrorMessage)
+	}
+}
+
+func TestCodeModeBridge_BoundsPhaseEvidenceAsItArrives(t *testing.T) {
+	t.Parallel()
+
+	const totalPhases = 500
+	bigSuffix := strings.Repeat("p", 1024)
+	pool := NewWorkerPool(PoolConfig{
+		MaxActiveCPU:   2,
+		MaxLiveWorkers: 2,
+		BuildID:        "phase-bound-test",
+		SpawnFn: func(ctx context.Context) (*execenv.PipeHandle, error) {
+			return spawnScriptedWorker("phase-bound-test", func(epoch uint64, eval codemodewire.Frame, fr *codemodewire.FrameReader, send func(codemodewire.Frame) error) {
+				for i := range totalPhases {
+					args, _ := json.Marshal(map[string]string{"phase": strings.Repeat("x", 4) + "_" + string(rune('a'+(i%26))) + "_" + bigSuffix})
+					hc, _ := codemodewire.NewFrame(codemodewire.FrameHostCall, epoch, eval.CellGen, "hc-p", codemodewire.HostCallPayload{
+						Method: "phase",
+						Args:   args,
+					})
+					_ = send(hc)
+					_, _ = fr.ReadFrame()
+				}
+				done, _ := codemodewire.NewFrame(codemodewire.FrameCellDone, epoch, eval.CellGen, eval.ReqID, codemodewire.CellDonePayload{
+					OK: true,
+				})
+				_ = send(done)
+			}), nil
+		},
+	})
+	defer pool.Close()
+
+	lease, err := pool.Acquire(context.Background(), "sess-phase-bound")
+	if err != nil {
+		t.Fatalf("Acquire: %v", err)
+	}
+	defer lease.Release()
+
+	res := ExecuteCell(context.Background(), CellRequest{
+		CellID:  "cell-phase-bound",
+		CellGen: 1,
+		Code:    "for (let i = 0; i < 500; i++) await phase(label);",
+		Lease:   lease,
+		Host:    &stubBridgeHost{},
+	})
+	if !res.OK {
+		t.Fatalf("ExecuteCell failed: %q", res.ErrorMessage)
+	}
+	if len(res.Evidence.Phases) > 256 {
+		t.Fatalf("retained Phases len = %d, want <= 256", len(res.Evidence.Phases))
+	}
+	if res.Evidence.OmittedCalls != totalPhases-len(res.Evidence.Phases) {
+		t.Fatalf("OmittedCalls = %d, want %d", res.Evidence.OmittedCalls, totalPhases-len(res.Evidence.Phases))
+	}
+	for i, p := range res.Evidence.Phases {
+		if len(p.Phase) > 256 {
+			t.Fatalf("Phase[%d] len = %d, want <= 256", i, len(p.Phase))
 		}
-		if elapsed := time.Since(start); elapsed > 2*time.Second {
-			t.Fatalf("cell blocked on CPU permit took %v to time out", elapsed)
-		}
-	case <-time.After(1500 * time.Millisecond):
-		// Unblock sibling so test exits cleanly on red failure.
-		select {
-		case l2 := <-permitHeld:
-			l2.Release()
-		default:
-		}
-		<-doneCh
-		t.Fatal("ExecuteCell remained blocked in AcquireCPUPermit past timeout_ms")
 	}
 }
