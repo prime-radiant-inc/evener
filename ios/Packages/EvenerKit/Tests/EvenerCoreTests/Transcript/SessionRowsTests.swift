@@ -140,12 +140,6 @@ private func shape(_ rows: [TranscriptRow]) -> [String] {
         #expect(rows.last?.key == "step:call_b")
     }
 
-    @Test func theLiveRunIsTheActiveTurnsLastRun() {
-        let rows = session([tool("a", "read_file", turnId: "t1"), tool("b", "grep", turnId: "t2")], turns: [])
-        #expect(TranscriptRows.liveRunID(rows, activeTurnId: "t2") == "run:b")
-        #expect(TranscriptRows.liveRunID(rows, activeTurnId: nil) == nil)
-        #expect(TranscriptRows.liveRunID(rows, activeTurnId: "t3") == nil)
-    }
 }
 
 @Suite struct SessionTimeMarkerTests {

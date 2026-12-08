@@ -446,15 +446,24 @@ private func shape(_ blocks: [TranscriptBlock]) -> [String] {
     @Test func failedCallsStandOutsideGroupsAndNonzeroExitStaysInside() async throws {
         let calls = [tool("a"), tool("b", failed: true), tool("c")]
 
-        for level in [TranscriptVerbosity.chat, .intent, .tools] {
+        let levels: [(TranscriptVerbosity, Bool)] = [
+            (.chat, false), (.intent, false), (.tools, false), (.activity, true), (.full, true),
+        ]
+        for (level, opens) in levels {
             let blocks = await arrange([makeTurn(calls)], verbosity: level)
-            #expect(failedRow(blocks, id: "b") != nil)
+            let failed = try #require(failedRow(blocks, id: "b"))
+            guard case .row(_, let failedOpen) = failed.content else {
+                Issue.record("the failed call stopped being its own row")
+                return
+            }
+            #expect(failedOpen == opens)
             #expect(!stepBlocks(blocks).contains { $0.row.id == "b" })
 
             let groups = groupedActions(blocks)
-            if level == .tools {
+            if !level.arrangesActionGroups {
                 #expect(groups.isEmpty)
                 #expect(stepBlocks(blocks).map { $0.row.id } == ["a", "c"])
+                #expect(stepBlocks(blocks).allSatisfy { $0.isOpen == opens })
             } else {
                 #expect(groups.map { $0.count } == [1, 1])
                 #expect(groups.allSatisfy { !$0.isOpen } == (level == .chat))
@@ -471,6 +480,35 @@ private func shape(_ blocks: [TranscriptBlock]) -> [String] {
         let group = try #require(actionGroup(grouped))
         #expect(group.count == 2)
         #expect(failedRow(grouped, id: "x") == nil && failedRow(grouped, id: "y") == nil)
+    }
+
+    @Test func standaloneToolRowsFollowTheirPresetDetail() async throws {
+        let delegate = tool("delegate", "delegate")
+        for (level, opens) in [
+            (TranscriptVerbosity.tools, false), (.intent, false), (.activity, true), (.full, true),
+        ] {
+            let blocks = await arrange([makeTurn([delegate])], verbosity: level)
+            let row = try #require(blocks.first { block in
+                guard case .row(let row, _) = block.content, case .activity(let activity) = row.content
+                else { return false }
+                return activity.toolName == "delegate"
+            })
+            guard case .row(_, let open) = row.content else {
+                Issue.record("the delegate stopped being its own row")
+                return
+            }
+            #expect(open == opens)
+        }
+    }
+
+    @Test func aStandaloneStepAfterAGroupDoesNotJoinItsCount() async throws {
+        let unknown = makeItem("future", "futureItem")
+        let calls = [tool("a"), tool("b"), unknown, tool("c")]
+
+        let blocks = await arrange([makeTurn(calls)], verbosity: .intent)
+
+        #expect(groupedActions(blocks).map(\.count) == [2, 1])
+        #expect(stepBlocks(blocks).map { $0.row.id } == ["a", "b", "future", "c"])
     }
 
     @Test func theActionGroupKeepsItsIdentityWhileTheRunGrows() async throws {
