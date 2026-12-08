@@ -765,3 +765,35 @@ func TestRoutes_BrokenDefinitionMapsToInvalidParams(t *testing.T) {
 		t.Fatalf("set_enabled(true, broken) err = %v, want CodeInvalidParams", err)
 	}
 }
+
+func TestRoutes_RunsOnCorruptStateMapsToUnavailable(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+	defer cancel()
+
+	hubStateRoot, _, _, _, _, client := newScheduleRPCWebFixture(t, nil)
+	schedDir := filepath.Join(hubStateRoot, "schedules")
+	if err := os.MkdirAll(schedDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	jobTOML := `
+cron = "0 * * * *"
+timezone = "UTC"
+session = "fresh"
+model = "openai/gpt-5.2"
+cwd = "/tmp"
+prompt = "hello"
+`
+	if err := os.WriteFile(filepath.Join(schedDir, "corrupt-runs.toml"), []byte(jobTOML), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(schedDir, "state.json"), []byte("{not-json"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	var runsResp appwire.ScheduleRunsResponse
+	err := client.Request(ctx, appwire.MethodEvenerHubScheduleRuns, appwire.ScheduleRunsParams{ID: "corrupt-runs", Limit: 20}, &runsResp)
+	var wireErr appwire.WireError
+	if !errors.As(err, &wireErr) || wireErr.Code != appwire.CodeUnavailable {
+		t.Fatalf("schedule/runs on corrupt state err = %v (resp=%+v), want CodeUnavailable", err, runsResp)
+	}
+}

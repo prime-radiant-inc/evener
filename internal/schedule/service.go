@@ -553,9 +553,12 @@ func (s *Service) Runs(ctx context.Context, id string, limit, offset int) ([]Run
 		limit = DefaultKeepRuns
 	}
 
-	st := s.loadStateForRead()
+	st, roErr := s.loadStateForReadWithReason()
 	js := st.Jobs[id]
 	if js == nil {
+		if roErr != nil {
+			return nil, roErr
+		}
 		if _, err := os.Stat(s.jobPath(id)); err != nil {
 			if errors.Is(err, os.ErrNotExist) {
 				return nil, fmt.Errorf("%w: %s", ErrNotFound, id)

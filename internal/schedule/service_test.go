@@ -1954,3 +1954,47 @@ created_at = "2026-12-07T07:00:00Z"
 		t.Fatalf("due-job past grace NextOccurrences = %v, want strictly future [%v, %v, %v]", gotPastGrace.NextOccurrences, slot9, slot10, slot11)
 	}
 }
+
+func TestService_RunsReturnsErrorOnCorruptStateAndServesDegradedBestEffort(t *testing.T) {
+	t.Parallel()
+
+	now := time.Date(2026, 12, 7, 9, 0, 0, 0, time.UTC)
+	dir, _, _, _, svc := newTestService(t, now)
+
+	writeJobFile(t, dir, "runs-job", `
+cron = "0 * * * *"
+timezone = "UTC"
+session = "fresh"
+model = "anthropic/claude-sonnet-4.5"
+cwd = "/srv/repo"
+prompt = "hourly"
+created_at = "2026-12-07T07:00:00Z"
+`, now.Add(-time.Hour))
+
+	// Healthy empty state: existing job returns empty slice; missing job returns ErrNotFound.
+	if got, err := svc.Runs(context.Background(), "runs-job", 20, 0); err != nil || len(got) != 0 {
+		t.Fatalf("Runs(healthy empty) = (%v, %v), want ([], nil)", got, err)
+	}
+	if _, err := svc.Runs(context.Background(), "missing-job", 20, 0); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("Runs(missing) = %v, want ErrNotFound", err)
+	}
+
+	// Corrupt state.json with existing job file must surface ErrReadOnly, not [].
+	statePath := filepath.Join(dir, "state.json")
+	if err := os.WriteFile(statePath, []byte("{corrupt json"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := svc.Runs(context.Background(), "runs-job", 20, 0); !errors.Is(err, ErrReadOnly) {
+		t.Fatalf("Runs(corrupt state) = (%v, %v), want ErrReadOnly", got, err)
+	}
+
+	// Decodable-but-degraded state (unsupported version with readable job runs) still serves best-effort.
+	degraded := `{"version": 99, "jobs": {"runs-job": {"runs": [{"run_id": "run_v99_1", "slot": "2026-12-07T08:00:00Z", "status": "succeeded"}]}}}`
+	if err := os.WriteFile(statePath, []byte(degraded), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	got, err := svc.Runs(context.Background(), "runs-job", 20, 0)
+	if err != nil || len(got) != 1 || got[0].RunID != "run_v99_1" {
+		t.Fatalf("Runs(degraded decodable state) = (%+v, %v), want [run_v99_1], nil", got, err)
+	}
+}
