@@ -671,6 +671,18 @@ func (l *Loop) resolveLandedTurnForCancel(ctx context.Context, jobID string, def
 	}
 	mutID := dispatchMutationID(jobID, run)
 	if targetRef := refForRun(def, js, &run); targetRef != "" {
+		if run.Ref == "" {
+			if _, err := l.mutateJob(jobID, def.KeepRuns, func(cur *JobState) bool {
+				if cur.ActiveRun == nil || cur.ActiveRun.RunID != run.RunID || cur.ActiveRun.Ref != "" {
+					return false
+				}
+				cur.ActiveRun.Ref = targetRef
+				return true
+			}); err != nil {
+				return nil, err
+			}
+			run.Ref = targetRef
+		}
 		res, found, lookupErr := l.adapter.LookupTurn(ctx, targetRef, mutID)
 		if lookupErr != nil && !errors.Is(lookupErr, ErrTargetMissing) {
 			if ctx.Err() != nil {
@@ -2088,6 +2100,15 @@ func (l *Loop) rollbackDelete(jobID string, prev loadedJob, hadPrev bool) {
 
 func (l *Loop) cancelDeleted(ctx context.Context, jobID string, prev loadedJob, hadPrev bool) error {
 	if err := l.acquirePass(ctx); err != nil {
+		if hadPrev && prev.def.Session != "" && prev.def.Session != SessionSticky && prev.def.Session != SessionFresh {
+			_, _ = l.mutateJob(jobID, prev.def.KeepRuns, func(cur *JobState) bool {
+				if cur.ActiveRun == nil || cur.ActiveRun.Ref != "" {
+					return false
+				}
+				cur.ActiveRun.Ref = prev.def.Session
+				return true
+			})
+		}
 		l.mu.Lock()
 		if !l.passActive && len(l.passSem) == 0 {
 			delete(l.deleting, jobID)

@@ -427,8 +427,10 @@ func (s *Service) Delete(ctx context.Context, id string) error {
 
 	path := s.jobPath(id)
 	var (
-		prev    loadedJob
-		hadPrev bool
+		prev          loadedJob
+		hadPrev       bool
+		cancelPrev    loadedJob
+		cancelHadPrev bool
 	)
 	s.writeMu.Lock()
 	if _, err := os.Stat(path); err != nil {
@@ -440,6 +442,13 @@ func (s *Service) Delete(ctx context.Context, id string) error {
 	}
 	if s.loop != nil {
 		prev, hadPrev = s.loop.beginDelete(id)
+		cancelPrev, cancelHadPrev = prev, hadPrev
+		if !hadPrev {
+			if def, loadErr := LoadDefinition(path); loadErr == nil {
+				cancelPrev = loadedJob{def: def}
+				cancelHadPrev = true
+			}
+		}
 	}
 	err := os.Remove(path)
 	if err != nil && s.loop != nil {
@@ -454,7 +463,7 @@ func (s *Service) Delete(ctx context.Context, id string) error {
 	}
 
 	if s.loop != nil {
-		return s.loop.cancelDeleted(ctx, id, prev, hadPrev)
+		return s.loop.cancelDeleted(ctx, id, cancelPrev, cancelHadPrev)
 	}
 	return nil
 }

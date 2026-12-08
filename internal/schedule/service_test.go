@@ -2696,3 +2696,124 @@ func TestRuns_MaxIntLimitWithPositiveOffsetDoesNotOverflow(t *testing.T) {
 		t.Fatalf("Runs(limit=MaxInt, offset=1) = %+v, want [run_2, run_1]", got)
 	}
 }
+
+func TestDelete_ExplicitRefUncertainRunPreservesTargetAcrossRetryAndUncachedDelete(t *testing.T) {
+	t.Parallel()
+
+	t.Run("cached_explicit_ref_delete_lookup_error_then_tick_cleanup_still_interrupts", func(t *testing.T) {
+		t.Parallel()
+		anchor := time.Date(2026, 12, 7, 7, 0, 0, 0, time.UTC)
+		slot := time.Date(2026, 12, 7, 8, 0, 0, 0, time.UTC)
+		ref := "peer-w5r:sess-cached"
+		dir, store, fake, loop, svc := newTestService(t, slot.Add(time.Minute))
+		fake.addTarget(ref, "inst-w5r1", false)
+
+		writeJobFile(t, dir, "w5r-cached", `
+cron = "0 8 * * *"
+timezone = "UTC"
+session = "`+ref+`"
+prompt = "go"
+created_at = "2026-12-07T07:00:00Z"
+`, anchor)
+
+		// Tick 1 caches the definition in l.jobs, claims slot, and simulates StartTurn
+		// landing on the peer while its response is lost (ActiveRun.Ref stays "", StartUncertain=true).
+		var mutID string
+		fake.onStart = func(in TurnInput) (TurnResult, error, bool) {
+			mutID = in.ClientMutationID
+			fake.setTurnReceipt(ref, in.ClientMutationID, TurnResult{
+				SessionID:  "sess-cached",
+				InstanceID: "inst-w5r1",
+				TurnID:     "turn-w5r1-landed",
+			})
+			fake.setActiveTurn(ref, "turn-w5r1-landed")
+			return TurnResult{}, errors.New("connection reset"), true
+		}
+		if err := loop.Tick(context.Background()); err != nil {
+			t.Fatalf("Tick 1: %v", err)
+		}
+		fake.onStart = nil
+		if mutID == "" {
+			t.Fatal("StartTurn did not run")
+		}
+		if js := loadJobState(t, store, "w5r-cached"); js.ActiveRun == nil || !js.ActiveRun.StartUncertain || js.ActiveRun.Ref != "" {
+			t.Fatalf("ActiveRun after uncertain StartTurn = %+v, want StartUncertain=true Ref=\"\"", js.ActiveRun)
+		}
+
+		// First Delete removes the .toml file and hits a transient LookupTurn error.
+		lookupErr := errors.New("peer-w5r transiently unreachable")
+		fake.onLookupTurn = func(string, string) (TurnResult, bool, error, bool) {
+			return TurnResult{}, false, lookupErr, true
+		}
+		if err := svc.Delete(context.Background(), "w5r-cached"); !errors.Is(err, lookupErr) {
+			t.Fatalf("Delete(transient lookup err) = %v, want lookupErr", err)
+		}
+
+		// Peer recovers: next Tick runs deleted-job cleanup with NO definition file
+		// and NO l.jobs entry; it must STILL resolve via persisted ActiveRun.Ref and interrupt.
+		fake.onLookupTurn = nil
+		fake.advance(time.Minute)
+		if err := loop.Tick(context.Background()); err != nil {
+			t.Fatalf("Tick(deleted-job cleanup): %v", err)
+		}
+		if len(fake.interruptCalls) != 1 || fake.interruptCalls[0].ref != ref {
+			t.Fatalf("interruptCalls after cleanup = %+v, want 1 interrupt on %q", fake.interruptCalls, ref)
+		}
+		js := loadJobState(t, store, "w5r-cached")
+		if js.ActiveRun != nil || len(js.Runs) != 1 || js.Runs[0].TurnID != "turn-w5r1-landed" || js.Runs[0].Ref != ref {
+			t.Fatalf("state after cleanup = %+v, want cleared ActiveRun + run with TurnID=turn-w5r1-landed Ref=%q", js, ref)
+		}
+	})
+
+	t.Run("never_cached_explicit_ref_RunNow_then_Delete_interrupts_on_first_attempt", func(t *testing.T) {
+		t.Parallel()
+		anchor := time.Date(2026, 12, 7, 7, 0, 0, 0, time.UTC)
+		now := time.Date(2026, 12, 7, 8, 5, 0, 0, time.UTC)
+		ref := "peer-w5r:sess-uncached"
+		dir, store, fake, _, svc := newTestService(t, now)
+		fake.addTarget(ref, "inst-w5r2", false)
+
+		// Place explicit-ref TOML on disk without ever ticking the loop (not in l.jobs).
+		writeJobFile(t, dir, "w5r-uncached", `
+cron = "0 9 * * *"
+timezone = "UTC"
+session = "`+ref+`"
+prompt = "manual"
+created_at = "2026-12-07T07:00:00Z"
+`, anchor)
+
+		// RunNow lands the turn on the peer, then both StartTurn and its post-error
+		// LookupTurn fail transiently, leaving a manual StatusClaimed ActiveRun with Ref == "".
+		fake.onStart = func(in TurnInput) (TurnResult, error, bool) {
+			fake.setTurnReceipt(ref, in.ClientMutationID, TurnResult{
+				SessionID:  "sess-uncached",
+				InstanceID: "inst-w5r2",
+				TurnID:     "turn-w5r2-landed",
+			})
+			fake.setActiveTurn(ref, "turn-w5r2-landed")
+			return TurnResult{}, errors.New("broken pipe"), true
+		}
+		fake.onLookupTurn = func(string, string) (TurnResult, bool, error, bool) {
+			return TurnResult{}, false, errors.New("transient lookup err"), true
+		}
+		if _, err := svc.RunNow(context.Background(), "w5r-uncached"); err == nil {
+			t.Fatal("RunNow succeeded, want transport error")
+		}
+		fake.onStart = nil
+		fake.onLookupTurn = nil
+
+		// Peer is healthy when Delete runs (job was never cached in l.jobs):
+		// Service.Delete must load the definition before os.Remove so cancelDeleted
+		// resolves and interrupts turn-w5r2-landed on the very first attempt.
+		if err := svc.Delete(context.Background(), "w5r-uncached"); err != nil {
+			t.Fatalf("Delete(never-cached explicit-ref): %v", err)
+		}
+		if len(fake.interruptCalls) != 1 || fake.interruptCalls[0].ref != ref {
+			t.Fatalf("interruptCalls = %+v, want 1 interrupt on %q", fake.interruptCalls, ref)
+		}
+		js := loadJobState(t, store, "w5r-uncached")
+		if js.ActiveRun != nil || len(js.Runs) != 1 || js.Runs[0].TurnID != "turn-w5r2-landed" || js.Runs[0].Ref != ref {
+			t.Fatalf("state after Delete = %+v, want cleared ActiveRun + run with TurnID=turn-w5r2-landed Ref=%q", js, ref)
+		}
+	})
+}
