@@ -1,7 +1,8 @@
 // Quiet communicate({}) yields render in the transcript as a muted one-line
 // system notice. Any companion assistant prose emitted in the same response is
 // demoted out of agentMessage chat bubbles into raw.commentary on the quiet
-// yield item, keeping it inspectable without polluting chat.
+// yield item, keeping it readable as a second flat message beside the note
+// without polluting chat.
 
 import type { ItemModel } from "./model";
 import { isPlainObject } from "./plainObject";
