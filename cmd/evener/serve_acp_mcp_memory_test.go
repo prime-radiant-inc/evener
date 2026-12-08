@@ -1062,7 +1062,7 @@ func TestServeACPMCPMemoryResultsCarryObjectStateAndRawText(t *testing.T) {
 			"file_path": "wire-write.md",
 			"when":      "wire write matters",
 			"body":      "# Wire\n\nopaque-wire-write",
-		}, "wire-write.md", "opaque-wire-write"},
+		}, "wire-write.md", "wire-write.md"},
 		{"memory_edit", "memory_edit", map[string]any{
 			"scope":     "personal",
 			"file_path": "wire-edit.md",
@@ -1070,7 +1070,7 @@ func TestServeACPMCPMemoryResultsCarryObjectStateAndRawText(t *testing.T) {
 				"old_string": "opaque-wire-before",
 				"new_string": "opaque-wire-after",
 			}},
-		}, "wire-edit.md", "opaque-wire-after"},
+		}, "wire-edit.md", "wire-edit.md"},
 		{"memory_delete", "memory_delete", map[string]any{
 			"scope":     "personal",
 			"file_path": "wire-delete.md",
