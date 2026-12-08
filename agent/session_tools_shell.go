@@ -15,6 +15,7 @@ import (
 
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/jobstore"
+	"primeradiant.com/evener/agent/internal/runetrim"
 	"primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/searchresult"
@@ -281,7 +282,17 @@ func registerShellTools(reg *tool.Registry, s *Session, deps *toolDeps) error {
 				res.ToolName = s.providerVisibleToolName("list_dir")
 			}
 			res.Depth = depth
-			return formatDirListing(res), nil
+			structuredEntries := res.Entries
+			if structuredEntries == nil {
+				structuredEntries = []execenv.DirEntry{}
+			}
+			return tool.StructuredResult{
+				Output: formatDirListing(res),
+				Value: map[string]any{
+					"entries":   structuredEntries,
+					"truncated": res.Truncated || res.WalkTruncatedAt > 0,
+				},
+			}, nil
 		},
 	})
 
@@ -318,10 +329,16 @@ func registerShellTools(reg *tool.Registry, s *Session, deps *toolDeps) error {
 			if err != nil {
 				return "", err
 			}
+			// StructuredValue["paths"] keeps raw pre-OneLinePath paths for
+			// programmatic callers, while direct Output uses sanitized lines.
+			var sb strings.Builder
 			for i, match := range matches {
-				matches[i] = execenv.OneLinePath(match)
+				if i > 0 {
+					sb.WriteByte('\n')
+				}
+				sb.WriteString(execenv.OneLinePath(match))
 			}
-			result := strings.Join(matches, "\n")
+			result := sb.String()
 			// Notes about the result follow its paths after a blank line
 			// (searchresult.WithNotes), so a reader never counts one as a path.
 			var notes []string
@@ -334,10 +351,21 @@ func registerShellTools(reg *tool.Registry, s *Session, deps *toolDeps) error {
 			if truncatedAt > 0 {
 				notes = append(notes, fmt.Sprintf("Glob cap (%d candidate matches) reached before exclusions; narrow pattern or path to see more.", truncatedAt))
 			}
+			output := result
 			if len(notes) > 0 {
-				return searchresult.WithNotes(result, notes...), nil
+				output = searchresult.WithNotes(result, notes...)
 			}
-			return result, nil
+			structuredPaths := matches
+			if structuredPaths == nil {
+				structuredPaths = []string{}
+			}
+			return tool.StructuredResult{
+				Output: output,
+				Value: map[string]any{
+					"paths":     structuredPaths,
+					"truncated": truncatedAt > 0,
+				},
+			}, nil
 		},
 	}); err != nil {
 		return err
@@ -1003,8 +1031,75 @@ func runBufferedShell(ctx context.Context, env execenv.ExecutionEnvironment, dep
 	return b.String(), err
 }
 
+const maxGrepStructuredEncodedBytes = 2 << 20
+
+func jsonEncodedBytes(v any) int {
+	b, err := json.Marshal(v)
+	if err != nil {
+		return 0
+	}
+	return len(b)
+}
+
+func boundGrepStructuredMatches(all []tool.GrepMatch) ([]tool.GrepMatch, bool) {
+	const envelopeBytes = len(`{"matches":[],"truncated":true,"artifactRef":"artifact:01234567890123456789012345"}`) + 64
+	if len(all) == 0 {
+		return []tool.GrepMatch{}, false
+	}
+	// Fast upper bound: each JSON byte escapes to at most 6 bytes (\uXXXX), plus
+	// fixed field overhead (~80 bytes per row). Skip json.Marshal entirely when
+	// the conservative sum fits comfortably within the 2 MiB budget.
+	upper := envelopeBytes
+	for _, m := range all {
+		upper += len(m.Path)*6 + len(m.Text)*6 + 80
+		if upper > maxGrepStructuredEncodedBytes {
+			break
+		}
+	}
+	if upper <= maxGrepStructuredEncodedBytes {
+		return all, false
+	}
+
+	usedBytes := envelopeBytes
+	truncated := false
+	for i := range all {
+		mBytes := jsonEncodedBytes(all[i]) + 1
+		if i == 0 && usedBytes+mBytes > maxGrepStructuredEncodedBytes {
+			for len(all[0].Text) > 0 && usedBytes+mBytes > maxGrepStructuredEncodedBytes {
+				all[0].Text = runetrim.Cut(all[0].Text, len(all[0].Text)/2)
+				mBytes = jsonEncodedBytes(all[0]) + 1
+			}
+			if usedBytes+mBytes > maxGrepStructuredEncodedBytes {
+				return []tool.GrepMatch{}, true
+			}
+			usedBytes += mBytes
+			truncated = true
+			continue
+		}
+		if usedBytes+mBytes > maxGrepStructuredEncodedBytes {
+			return all[:i], true
+		}
+		usedBytes += mBytes
+	}
+	return all, truncated
+}
+
 func execFileGrep(ctx context.Context, env execenv.ExecutionEnvironment, args map[string]any) (any, error) {
 	g := parseFileGrepArgs(args)
+	if se, ok := env.(execenv.StructuredGrepExecutor); ok {
+		res, err := se.GrepStructured(ctx, g.pattern, g.path, g.glob, g.caseInsensitive, g.maxResults, g.outputMode, g.contextLines)
+		if err != nil {
+			return res.Text, err
+		}
+		matches, sizeTruncated := boundGrepStructuredMatches(res.Rows)
+		return tool.StructuredResult{
+			Output: res.Text,
+			Value: map[string]any{
+				"matches":   matches,
+				"truncated": res.Truncated || sizeTruncated,
+			},
+		}, nil
+	}
 	return env.Grep(ctx, g.pattern, g.path, g.glob, g.caseInsensitive, g.maxResults, g.outputMode, g.contextLines)
 }
 

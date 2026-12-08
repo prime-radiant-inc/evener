@@ -417,15 +417,25 @@ type ExecResult struct {
 	// ImageData and ImageMediaType carry image bytes when a tool returns
 	// an ImageResult (e.g. read_file on a PNG). Providers include these
 	// alongside the text output so the model can "see" the image.
-	ImageData      []byte
-	ImageMediaType string
-	ImagePrompt    string // from the caller: what they hope to learn
+	ImageData       []byte
+	ImageMediaType  string
+	ImagePrompt     string // from the caller: what they hope to learn
+	ImageSourcePath string `json:"-"`
 
 	// ToolState is an optional JSON-encoded snapshot emitted alongside
 	// Output via the TOOL_CALL_END event. The LLM never sees this — it's a
 	// side channel for dashboards and other consumers that would otherwise
 	// have to reconstruct state by replaying the whole event stream.
 	ToolState json.RawMessage
+
+	// StructuredValue carries a native Go structured result side-channel for
+	// programmatic consumers (such as code mode) while keeping model-facing
+	// Output unchanged. Never serialized.
+	StructuredValue any `json:"-"`
+
+	// BreakerHint carries non-parking repetition or failure advice appended to
+	// Output by the repeated-call breaker. Never serialized.
+	BreakerHint string `json:"-"`
 
 	// Err is the raw error the tool executor returned, preserved verbatim so a
 	// caller can type-inspect it after FullOutput has already been rendered —
@@ -434,6 +444,19 @@ type ExecResult struct {
 	// in-process, between ExecuteCall and its immediate caller).
 	Err error `json:"-"`
 }
+
+// StructuredResult is returned by tool executors that carry a native Go
+// structured value alongside the model-facing text Output. dispatchedResult
+// unpacks Output as the direct model text and places Value on
+// ExecResult.StructuredValue without altering direct-call Output.
+type StructuredResult struct {
+	Output string
+	Value  any
+}
+
+// GrepMatch represents one structured grep entry across content,
+// files_with_matches, and count output modes.
+type GrepMatch = execenv.StructuredGrepRow
 
 // ErrCompleteOutputExceedsLimit is the typed failure a StateResult with
 // RequireCompleteOutput produces when the configured output policy would
@@ -474,17 +497,19 @@ type TextResult struct {
 	ReadPastEOF        bool
 	ReadUnnumberedTail bool
 	ReadClamped        bool
+	StructuredValue    any
 }
 
 // ImageResult is returned by tool executors (e.g. read_file) when a file is
 // an image. Text is the human-readable description sent as the tool output;
 // Data and MediaType carry the raw image for multimodal models.
 type ImageResult struct {
-	Text      string
-	Data      []byte
-	MediaType string
-	Prompt    string // what the caller hopes to learn from this image
-	ReadPages string
+	Text       string
+	Data       []byte
+	MediaType  string
+	Prompt     string // what the caller hopes to learn from this image
+	ReadPages  string
+	SourcePath string
 }
 
 // ParseImageResult checks if ReadFile output is an image response (the [image: ...]
@@ -508,16 +533,17 @@ func ParseImageResult(path, readFileOutput string) *ImageResult {
 		mt = "image/png"
 	}
 	return &ImageResult{
-		Text:      text,
-		Data:      data,
-		MediaType: mt,
+		Text:       text,
+		Data:       data,
+		MediaType:  mt,
+		SourcePath: path,
 	}
 }
 
 // ParseDocumentResult checks if ReadFile output is a document response (the [document: ...]
 // format produced by execenv.LocalExecutionEnvironment for PDFs). Returns an ImageResult so the
 // same vision side-channel pipeline handles both images and documents.
-func ParseDocumentResult(_ string, readFileOutput string) *ImageResult {
+func ParseDocumentResult(path string, readFileOutput string) *ImageResult {
 	if !strings.HasPrefix(readFileOutput, "[document:") {
 		return nil
 	}
@@ -531,9 +557,10 @@ func ParseDocumentResult(_ string, readFileOutput string) *ImageResult {
 		return nil
 	}
 	return &ImageResult{
-		Text:      text,
-		Data:      data,
-		MediaType: "application/pdf",
+		Text:       text,
+		Data:       data,
+		MediaType:  "application/pdf",
+		SourcePath: path,
 	}
 }
 
@@ -976,6 +1003,17 @@ func (r *Registry) executeCall(ctx context.Context, env execenv.ExecutionEnviron
 // the side-channel result shapes. It is the single point every dispatched
 // call funnels through, so the breaker sees every executed result exactly once.
 func dispatchedResult(name, callID string, lim schema.ToolOutputLimit, v any, err error) ExecResult {
+	if sr, ok := v.(StructuredResult); ok {
+		full := sr.Output
+		isErr := err != nil
+		if err != nil && strings.TrimSpace(full) == "" {
+			full = fmt.Sprintf("%v", err)
+		}
+		res := truncateResult(name, callID, full, isErr, lim)
+		res.Err = err
+		res.StructuredValue = sr.Value
+		return res
+	}
 	if err != nil {
 		full := ""
 		if v != nil {
@@ -1003,6 +1041,7 @@ func dispatchedResult(name, callID string, lim schema.ToolOutputLimit, v any, er
 		res.ImageData = img.Data
 		res.ImageMediaType = img.MediaType
 		res.ImagePrompt = img.Prompt
+		res.ImageSourcePath = img.SourcePath
 		res.ReadPages = img.ReadPages
 		return res
 	}
@@ -1045,6 +1084,7 @@ func dispatchedResult(name, callID string, lim schema.ToolOutputLimit, v any, er
 		res.ReadPastEOF = text.ReadPastEOF
 		res.ReadUnnumberedTail = text.ReadUnnumberedTail
 		res.ReadClamped = text.ReadClamped
+		res.StructuredValue = text.StructuredValue
 		return res
 	}
 

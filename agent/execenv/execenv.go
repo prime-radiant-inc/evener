@@ -160,6 +160,31 @@ type PipeArgvExecutor interface {
 	SpawnPipeArgv(ctx context.Context, name string, args []string, env []string) (*PipeHandle, error)
 }
 
+// StructuredGrepRow is one exact grep entry recorded directly where the native
+// walk or ripgrep parser still separates path, line number, match/context kind,
+// and text without reparsing formatted display lines.
+type StructuredGrepRow struct {
+	Path      string `json:"path,omitempty"`
+	Line      int    `json:"line,omitempty"`
+	Text      string `json:"text,omitempty"`
+	Count     int    `json:"count,omitempty"`
+	IsContext bool   `json:"is_context,omitempty"`
+}
+
+// StructuredGrepResult carries both the canonical formatted text output of a
+// grep call and the exact structured rows that survived result caps.
+type StructuredGrepResult struct {
+	Text      string
+	Rows      []StructuredGrepRow
+	Truncated bool
+}
+
+// StructuredGrepExecutor is an optional execution-environment capability for
+// producing structured grep rows directly alongside formatted text output.
+type StructuredGrepExecutor interface {
+	GrepStructured(ctx context.Context, pattern, path, globFilter string, caseInsensitive bool, maxResults int, outputMode string, contextLines ...int) (StructuredGrepResult, error)
+}
+
 // CommandWorkingDirectoryBoundary is an optional execution-environment capability
 // for checking a resolved command cwd against its active sandbox policy. Off
 // sessions permit any cwd; confined sessions retain their workspace boundary.

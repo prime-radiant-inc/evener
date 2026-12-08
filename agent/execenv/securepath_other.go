@@ -119,6 +119,10 @@ func (s *sandboxFS) grepNative(ctx context.Context, pattern, base, globFilter st
 	return "", errSandboxUnsupported()
 }
 
+func (s *sandboxFS) grepNativeStructured(ctx context.Context, pattern, base, globFilter string, caseInsensitive bool, maxResults int, outputMode string, ctxLines int, skip func(rel string) bool, cache *ignoreMatcherCache, displayRoot ...string) (StructuredGrepResult, error) {
+	return StructuredGrepResult{}, errSandboxUnsupported()
+}
+
 func (s *sandboxFS) grepConfinedNative(ctx context.Context, pattern, base, globFilter string, caseInsensitive bool, maxResults int, outputMode string, ctxLines int, skip func(rel string) bool, cache *ignoreMatcherCache, outputRoot string) (string, error) {
 	return "", errSandboxUnsupported()
 }

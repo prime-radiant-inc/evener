@@ -258,9 +258,16 @@ func buildRipgrepArgsWithFilters(outputMode string, caseInsensitive bool, globFi
 // sensitivity, result cap, output mode, and context window the caller asked
 // for.
 func (e *LocalExecutionEnvironment) Grep(ctx context.Context, pattern string, path string, globFilter string, caseInsensitive bool, maxResults int, outputMode string, contextLines ...int) (string, error) {
+	res, err := e.GrepStructured(ctx, pattern, path, globFilter, caseInsensitive, maxResults, outputMode, contextLines...)
+	return res.Text, err
+}
+
+// GrepStructured runs Grep and returns both the formatted text output and the
+// exact structured rows captured before path formatting.
+func (e *LocalExecutionEnvironment) GrepStructured(ctx context.Context, pattern string, path string, globFilter string, caseInsensitive bool, maxResults int, outputMode string, contextLines ...int) (StructuredGrepResult, error) {
 	globFilters, err := expandGrepFilter(globFilter)
 	if err != nil {
-		return "", err
+		return StructuredGrepResult{}, err
 	}
 	// One budget bounds the whole search across both the rg subprocess and the
 	// native directory walk. Best-effort disclosure helpers on the rg arm still
@@ -281,18 +288,18 @@ func (e *LocalExecutionEnvironment) Grep(ctx context.Context, pattern string, pa
 		// read-only). Its kernel wrapping is M3 defense-in-depth, not something to
 		// rely on here: correctness over speed for a sandboxed session. grepNative
 		// policy-checks the base itself and skips masked subtrees.
-		return sfs.grepNative(grepCtx, pattern, dir, globFilter, caseInsensitive, maxResults, outputMode, ctxLines, nil, e.ignoreMatcherCacheFor(), e.RootDir)
+		return sfs.grepNativeStructured(grepCtx, pattern, dir, globFilter, caseInsensitive, maxResults, outputMode, ctxLines, nil, e.ignoreMatcherCacheFor(), e.RootDir)
 	}
 
 	// Targets ripgrep cannot bound never reach it (see grepTakesNativeArm);
 	// the native walk applies the pseudo-root skip and the per-file read cap.
 	if grepTakesNativeArm(dir) {
-		return e.grepNativeSkipping(grepCtx, pattern, dir, globFilter, caseInsensitive, maxResults, outputMode, ctxLines, nil, e.RootDir)
+		return e.grepNativeSkippingStructured(grepCtx, pattern, dir, globFilter, caseInsensitive, maxResults, outputMode, ctxLines, nil, e.RootDir)
 	}
 	rg, err := e.findExecutable("rg")
 	if err != nil {
 		// Fallback to native Go regex search when ripgrep is absent
-		return e.grepNativeSkipping(grepCtx, pattern, dir, globFilter, caseInsensitive, maxResults, outputMode, ctxLines, nil, e.RootDir)
+		return e.grepNativeSkippingStructured(grepCtx, pattern, dir, globFilter, caseInsensitive, maxResults, outputMode, ctxLines, nil, e.RootDir)
 	}
 
 	args := buildRipgrepArgsWithFilters(outputMode, caseInsensitive, globFilters, pattern, dir, ctxLines)
@@ -332,7 +339,7 @@ func (e *LocalExecutionEnvironment) Grep(ctx context.Context, pattern string, pa
 		if whole := view.wholeStream(); whole != "" {
 			source = whole
 		}
-		lines := ripgrepOutputLines(source, dir, e.RootDir, oneFile, filesOnly)
+		entries := ripgrepOutputEntries(source, dir, e.RootDir, oneFile, outputMode)
 		var notes []string
 		if view.omitted > 0 {
 			// The capture left bytes out; the note discloses that exactly as the
@@ -350,7 +357,7 @@ func (e *LocalExecutionEnvironment) Grep(ctx context.Context, pattern string, pa
 				notes = append(notes, tail)
 			}
 		}
-		if len(lines) > maxResults {
+		if len(entries) > maxResults {
 			notes = append(notes, grepTruncationNote(maxResults))
 		}
 		// rg skips over-cap files by --max-filesize without a trace in its
@@ -360,16 +367,30 @@ func (e *LocalExecutionEnvironment) Grep(ctx context.Context, pattern string, pa
 			return e.grepRgOversizeCount(grepCtx, rg, dir, globFilters)
 		})
 		if cerr != nil {
-			return "", cerr
+			return StructuredGrepResult{}, cerr
 		}
 		notes = grepOmissionNotes(notes, "", oversized, 0)
 		if err := ctx.Err(); err != nil {
-			return "", err
+			return StructuredGrepResult{}, err
 		}
+		kept := entries[:min(len(entries), maxResults)]
+		lines := make([]string, len(kept))
+		rows := make([]StructuredGrepRow, 0, len(kept))
+		for i, ent := range kept {
+			lines[i] = ent.line
+			if ent.hasRow {
+				row := ent.row
+				row.Path = strings.Clone(row.Path)
+				row.Text = strings.Clone(row.Text)
+				rows = append(rows, row)
+			}
+		}
+		text := strings.Join(lines, "\n")
 		if len(notes) > 0 {
-			return searchresult.WithNotes(strings.Join(lines[:min(len(lines), maxResults)], "\n"), notes...), nil
+			text = searchresult.WithNotes(text, notes...)
 		}
-		return strings.Join(lines, "\n"), nil
+		truncated := view.omitted > 0 || view.cut > 0 || len(entries) > maxResults || oversized > 0
+		return StructuredGrepResult{Text: text, Rows: rows, Truncated: truncated}, nil
 	}
 	// Exit code 1 means "no matches" for rg.
 	if res.ExitCode == 1 {
@@ -380,10 +401,10 @@ func (e *LocalExecutionEnvironment) Grep(ctx context.Context, pattern string, pa
 			return e.grepRgOversizeCount(grepCtx, rg, dir, globFilters)
 		})
 		if cerr != nil {
-			return "", cerr
+			return StructuredGrepResult{}, cerr
 		}
 		if err := ctx.Err(); err != nil {
-			return "", err
+			return StructuredGrepResult{}, err
 		}
 		// The native walk knows how many paths the default exclusions
 		// skipped, so the rg arm asks the same engine for its own view.
@@ -394,17 +415,17 @@ func (e *LocalExecutionEnvironment) Grep(ctx context.Context, pattern string, pa
 			return e.countNativeExcluded(grepCtx, dir, globFilters)
 		})
 		if ierr != nil {
-			return "", ierr
+			return StructuredGrepResult{}, ierr
 		}
 		notes := grepOmissionNotes(nil, "", oversized, ignored)
 		if len(notes) > 0 {
-			return searchresult.WithNotes("", notes...), nil
+			return StructuredGrepResult{Text: searchresult.WithNotes("", notes...), Truncated: oversized > 0}, nil
 		}
-		return "", nil
+		return StructuredGrepResult{Truncated: oversized > 0}, nil
 	}
 	// The capture consumed rg's stdout, so a failed search's diagnostic shows the
 	// bounded prefix it kept beside rg's stderr.
-	return capture.diagnostics() + res.Stderr, err
+	return StructuredGrepResult{Text: capture.diagnostics() + res.Stderr}, err
 }
 
 // grepContextLines is the context window an optional contextLines argument
@@ -662,38 +683,100 @@ func grepDisplayPath(targetPath, displayRoot string) string {
 // same lines on every run, with or without ripgrep (#3284). Sorting here rather than with rg's --sort path keeps the search
 // parallel. A "--" between two files' lines is set again between them after
 // the sort; one inside a file stays where it is.
-func ripgrepOutputLines(stdout, dir, displayRoot string, oneFile, filesOnly bool) []string {
+type ripgrepEntry struct {
+	line   string
+	row    StructuredGrepRow
+	hasRow bool
+}
+
+func parseRipgrepValueRow(path, text, outputMode string) StructuredGrepRow {
+	switch outputMode {
+	case "files_with_matches":
+		return StructuredGrepRow{Path: path}
+	case "count":
+		if n, err := strconv.Atoi(text); err == nil {
+			return StructuredGrepRow{Path: path, Count: n}
+		}
+		return StructuredGrepRow{Path: path, Text: text}
+	default:
+		i := 0
+		for i < len(text) && text[i] >= '0' && text[i] <= '9' {
+			i++
+		}
+		if i > 0 && i < len(text) && (text[i] == ':' || text[i] == '-') {
+			if n, err := strconv.Atoi(text[:i]); err == nil && n > 0 {
+				return StructuredGrepRow{
+					Path:      path,
+					Line:      n,
+					Text:      text[i+1:],
+					IsContext: text[i] == '-',
+				}
+			}
+		}
+		return StructuredGrepRow{Path: path, Text: text}
+	}
+}
+
+func ripgrepOutputEntries(stdout, dir, displayRoot string, oneFile bool, outputMode string) []ripgrepEntry {
+	filesOnly := outputMode == "files_with_matches"
 	if oneFile {
+		disp := grepDisplayPath(dir, displayRoot)
 		if filesOnly {
 			if strings.TrimSpace(stdout) == "" {
 				return nil
 			}
-			return []string{GrepPath(grepDisplayPath(dir, displayRoot))}
+			return []ripgrepEntry{{
+				line:   GrepPath(disp),
+				row:    StructuredGrepRow{Path: disp},
+				hasRow: true,
+			}}
 		}
-		return fileLines(stdout)
+		rawLines := fileLines(stdout)
+		if len(rawLines) == 0 {
+			return nil
+		}
+		entries := make([]ripgrepEntry, len(rawLines))
+		for i, l := range rawLines {
+			if l == "--" {
+				entries[i] = ripgrepEntry{line: l}
+				continue
+			}
+			entries[i] = ripgrepEntry{line: l, row: parseRipgrepValueRow(disp, l, outputMode), hasRow: true}
+		}
+		return entries
 	}
 	prefix := strings.TrimSuffix(dir, string(filepath.Separator)) + string(filepath.Separator)
 	type fileBlock struct {
-		rel   string
-		lines []string
+		rel     string
+		entries []ripgrepEntry
 	}
 	var blocks []fileBlock
 	pendingSeparator, separated := false, false
 	for rest := stdout; rest != ""; {
-		var rel, line string
+		var rel string
+		var ent ripgrepEntry
 		path, afterPath, cut := strings.Cut(rest, "\x00")
 		switch {
 		case cut && strings.HasPrefix(path, prefix) && filesOnly:
 			disp := grepDisplayPath(path, displayRoot)
 			rel, rest = disp, afterPath
-			line = GrepPath(disp)
+			ent = ripgrepEntry{
+				line:   GrepPath(disp),
+				row:    StructuredGrepRow{Path: disp},
+				hasRow: true,
+			}
 		case cut && strings.HasPrefix(path, prefix):
 			var text string
 			disp := grepDisplayPath(path, displayRoot)
 			rel = disp
 			text, rest, _ = strings.Cut(afterPath, "\n")
-			line = GrepPath(disp) + ripgrepPathSeparator(text) + text
+			ent = ripgrepEntry{
+				line:   GrepPath(disp) + ripgrepPathSeparator(text) + text,
+				row:    parseRipgrepValueRow(disp, text, outputMode),
+				hasRow: true,
+			}
 		default:
+			var line string
 			line, rest, _ = strings.Cut(rest, "\n")
 			if line == "--" {
 				// A separator between context groups belongs inside a
@@ -705,15 +788,16 @@ func ripgrepOutputLines(stdout, dir, displayRoot string, oneFile, filesOnly bool
 			if n := len(blocks); n > 0 {
 				rel = blocks[n-1].rel
 			}
+			ent = ripgrepEntry{line: line, row: StructuredGrepRow{Path: rel, Text: line}, hasRow: true}
 		}
 		if n := len(blocks); n > 0 && blocks[n-1].rel == rel {
 			if pendingSeparator {
-				blocks[n-1].lines = append(blocks[n-1].lines, "--")
+				blocks[n-1].entries = append(blocks[n-1].entries, ripgrepEntry{line: "--"})
 			}
-			blocks[n-1].lines = append(blocks[n-1].lines, line)
+			blocks[n-1].entries = append(blocks[n-1].entries, ent)
 		} else {
 			separated = separated || pendingSeparator
-			blocks = append(blocks, fileBlock{rel: rel, lines: []string{line}})
+			blocks = append(blocks, fileBlock{rel: rel, entries: []ripgrepEntry{ent}})
 		}
 		pendingSeparator = false
 	}
@@ -723,14 +807,14 @@ func ripgrepOutputLines(stdout, dir, displayRoot string, oneFile, filesOnly bool
 	slices.SortStableFunc(blocks, func(a, b fileBlock) int {
 		return slices.Compare(strings.Split(a.rel, string(filepath.Separator)), strings.Split(b.rel, string(filepath.Separator)))
 	})
-	var lines []string
+	var entries []ripgrepEntry
 	for i, block := range blocks {
 		if i > 0 && separated {
-			lines = append(lines, "--")
+			entries = append(entries, ripgrepEntry{line: "--"})
 		}
-		lines = append(lines, block.lines...)
+		entries = append(entries, block.entries...)
 	}
-	return lines
+	return entries
 }
 
 // ripgrepPathSeparator is the separator --null replaced after a path on a
@@ -752,17 +836,22 @@ func (e *LocalExecutionEnvironment) grepNative(ctx context.Context, pattern, pat
 // relative to the searched directory. A skipped file is left out before the
 // result cap, so it never uses up a result.
 func (e *LocalExecutionEnvironment) grepNativeSkipping(ctx context.Context, pattern, path, globFilter string, caseInsensitive bool, maxResults int, outputMode string, ctxLines int, skip func(rel string) bool, displayRoot ...string) (string, error) {
+	res, err := e.grepNativeSkippingStructured(ctx, pattern, path, globFilter, caseInsensitive, maxResults, outputMode, ctxLines, skip, displayRoot...)
+	return res.Text, err
+}
+
+func (e *LocalExecutionEnvironment) grepNativeSkippingStructured(ctx context.Context, pattern, path, globFilter string, caseInsensitive bool, maxResults int, outputMode string, ctxLines int, skip func(rel string) bool, displayRoot ...string) (StructuredGrepResult, error) {
 	dispRoot := e.RootDir
 	if len(displayRoot) > 0 {
 		dispRoot = displayRoot[0]
 	}
 	globFilters, err := expandGrepFilter(globFilter)
 	if err != nil {
-		return "", err
+		return StructuredGrepResult{}, err
 	}
 	a, err := newGrepAccum(pattern, caseInsensitive, maxResults, outputMode, ctxLines)
 	if err != nil {
-		return "", err
+		return StructuredGrepResult{}, err
 	}
 	a.displayRoot = dispRoot
 	path = filepath.Clean(path)
@@ -781,7 +870,7 @@ func (e *LocalExecutionEnvironment) grepNativeSkipping(ctx context.Context, patt
 			target, targetErr := os.Stat(path)
 			targetRegular := targetErr == nil && target.Mode().IsRegular()
 			if !targetRegular {
-				return "", nil
+				return StructuredGrepResult{}, nil
 			}
 		}
 		if !info.IsDir() {
@@ -873,5 +962,6 @@ func (e *LocalExecutionEnvironment) grepNativeSkipping(ctx context.Context, patt
 			return nil
 		}
 	}
-	return walk.run()
+	out, err := walk.run()
+	return StructuredGrepResult{Text: out, Rows: a.rows, Truncated: a.resultTruncated()}, err
 }
