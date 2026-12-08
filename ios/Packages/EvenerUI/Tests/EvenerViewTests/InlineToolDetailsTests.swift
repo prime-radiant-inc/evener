@@ -86,7 +86,13 @@ struct InlineToolDetailsTests {
         #expect(read.lines.map(\.number) == [17, 18, 19])
         #expect(read.lines.map(\.text) == ["deadletter:", "  retention: 168h", "  max_per_endpoint: 5000"])
         #expect(read.hiddenCount == 0)
+        #expect(read.lineRange == 17...19)
         #expect(details.result.isEmpty)
+
+        item.output = "17\tfirst\n17\trepeated\n19\tlast\n"
+        let irregular = try #require(InlineToolDetails(item, summary: ToolSummary(item), intent: nil, completed: true).read)
+        #expect(irregular.lines.map(\.number) == [17, 17, 19])
+        #expect(irregular.lineRange == nil)
     }
 
     @Test func anUnnumberedReadKeepsItsRecordedResultInsteadOfInventingLineNumbers() {
@@ -119,6 +125,11 @@ struct InlineToolDetailsTests {
         let diff = try #require(details.diff)
         #expect(diff.lines.map(\.kind) == [.added, .added])
         #expect(diff.lineRange == 6...7)
+
+        item.argumentsJSON = #"{"patch":"*** Begin Patch\n*** Update File: a.txt\n@@ -5,0 +6 @@\n+first\n@@ -5,0 +6 @@\n+again\n@@ -7,0 +8 @@\n+last\n*** End Patch\n"}"#
+        let hunks = try #require(InlineToolDetails(item, summary: ToolSummary(item), intent: nil, completed: true).diff)
+        #expect(hunks.lines.map(\.newNumber) == [6, 6, 8])
+        #expect(hunks.lineRange == nil)
     }
 
     @Test func aPatchReplacementDoesNotStitchItsOldAndNewNumbersIntoOneRange() throws {

@@ -15,10 +15,7 @@ struct InlineSourcePreview: Equatable {
     var hiddenCount: Int
 
     var lineRange: ClosedRange<Int>? {
-        guard let first = lines.first?.number, let last = lines.last?.number,
-            last - first + 1 == lines.count
-        else { return nil }
-        return first...last
+        consecutiveRange(lines.map(\.number))
     }
 }
 
@@ -40,11 +37,16 @@ struct InlineDiffPreview: Equatable {
         let numbers = lines.compactMap { line in
             line.kind == .added ? line.newNumber : line.oldNumber
         }
-        guard numbers.count == lines.count, let first = numbers.min(), let last = numbers.max(),
-            last - first + 1 == lines.count
-        else { return nil }
-        return first...last
+        return numbers.count == lines.count ? consecutiveRange(numbers) : nil
     }
+}
+
+private func consecutiveRange(_ numbers: [Int]) -> ClosedRange<Int>? {
+    guard let first = numbers.first, let last = numbers.last else { return nil }
+    for (left, right) in zip(numbers, numbers.dropFirst()) {
+        guard left < Int.max, right == left + 1 else { return nil }
+    }
+    return first...last
 }
 
 /// A shell call's recorded outcome and the output the shell tool returned.
