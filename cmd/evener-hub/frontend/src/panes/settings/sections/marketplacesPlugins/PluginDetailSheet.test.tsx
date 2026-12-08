@@ -362,7 +362,7 @@ test("catalog mode: the one Install lives in the footer, not the body, and route
   expect(screen.getByRole("dialog", { name: "formatter" })).toBeTruthy();
 });
 
-test("the footer Install carries installDisabled", async () => {
+test("the footer Install waits on the hub write gate", async () => {
   const user = userEvent.setup();
   connectReadyFakeClient();
   extensionsStore.setState({
@@ -376,10 +376,13 @@ test("the footer Install carries installDisabled", async () => {
       target={{ plugin: "formatter", marketplace: "acme-plugins" }}
       open
       onClose={() => {}}
-      installDisabled
       onInstall={onInstall}
     />,
   );
+  // The held hub write gate is the sheet's own mutation gate: the footer
+  // Install disables on it straight from the store, with no caller threading
+  // the state through a prop.
+  act(() => extensionsStore.setState({ hubWriteBusy: true }));
   const install = screen.getByRole("button", { name: "Install" }) as HTMLButtonElement;
   expect(install.disabled).toBe(true);
   await user.click(install);
@@ -430,4 +433,27 @@ test("lazily browses an uncached marketplace and shows the catalog description",
   render(<PluginDetailSheet target={TARGET} open onClose={() => {}} />);
   expect(fake.calls.some((c) => c.method === "evener/marketplace/browse")).toBe(true);
   expect(await screen.findByText("Checks code style on every save.")).toBeTruthy();
+});
+
+test("a retired catalog refills an open installed sheet's description", async () => {
+  const fake = connectReadyFakeClient();
+  const browseCalls: string[] = [];
+  fake.on("evener/marketplace/browse", (params) => {
+    browseCalls.push(params.name);
+    return { name: params.name, plugins: [{ name: "linter", description: "Checks code style." }] };
+  });
+  extensionsStore.setState({
+    plugins: [LINTER],
+    marketplaces: [ACME],
+    browseCatalogs: seededCatalog([{ name: "linter", description: "Checks code style." }]),
+  });
+  render(<PluginDetailSheet target={TARGET} open onClose={() => {}} />);
+  expect(screen.getByText("Checks code style.")).toBeTruthy();
+
+  // A third-party marketplace change retires every cached catalog. The open
+  // installed sheet keeps its entry, and its description must refill from a
+  // fresh browse, not vanish for good.
+  act(() => extensionsStore.setState({ browseCatalogs: new Map() }));
+  expect(await screen.findByText("Checks code style.")).toBeTruthy();
+  expect(browseCalls).toEqual(["acme-plugins"]);
 });

@@ -16,7 +16,7 @@ import { PluginContentsBlock } from "../../../plugins/PluginContents";
 import { PluginDetail, pluginMetadataRows } from "../../../plugins/PluginDetail";
 import { pluginStatusChips } from "../../../plugins/pluginStatusChips";
 import { writeFailureText } from "../../../plugins/writeFailure";
-import { useExtensionsHostState, useExtensionsHostStore } from "./hostStore";
+import { selectPluginsUnavailable, useExtensionsHostState, useExtensionsHostStore } from "./hostStore";
 import styles from "./marketplacesPlugins.module.css";
 
 const CLASS = {
@@ -36,23 +36,19 @@ export interface PluginDetailSheetProps {
   target: PluginDetailTarget | null;
   open: boolean;
   onClose: () => void;
-  /** The shared install confirm's busy state; the section owns the confirm. */
-  installDisabled?: boolean;
   /** Where the catalog-mode footer Install routes: the section's single
    * install confirm, so the sheet's Install is the only one on the flow. */
   onInstall?: () => void;
 }
 
-export function PluginDetailSheet({ target, open, onClose, installDisabled, onInstall }: PluginDetailSheetProps) {
+export function PluginDetailSheet({ target, open, onClose, onInstall }: PluginDetailSheetProps) {
   const store = useExtensionsHostStore();
   const plugins = useExtensionsHostState((s) => s.plugins);
   const marketplaces = useExtensionsHostState((s) => s.marketplaces);
   const browseCatalogs = useExtensionsHostState((s) => s.browseCatalogs);
   const pluginComponents = useExtensionsHostState((s) => s.pluginComponents);
   const hubWriteBusy = useExtensionsHostState((s) => s.hubWriteBusy);
-  const pluginsUnavailable = useExtensionsHostState(
-    (s) => s.plugins === null || s.pluginsError !== null || s.pluginsLoading,
-  );
+  const pluginsUnavailable = useExtensionsHostState(selectPluginsUnavailable);
   const mutationDisabled = hubWriteBusy || pluginsUnavailable;
   const isMobile = useIsMobile();
   const toasts = useToasts();
@@ -71,9 +67,15 @@ export function PluginDetailSheet({ target, open, onClose, installDisabled, onIn
   // target switch - the page can replace the open pair without closing.
   const targetKey = target === null ? "" : `${target.marketplace}/${target.plugin}`;
   const opened = useRef<{ key: string; mode: "installed" | "catalog" } | null>(null);
-  if (target !== null && (opened.current === null || opened.current.key !== targetKey)) {
-    opened.current = { key: targetKey, mode };
-  }
+  // Synced in an effect, not during render: a render can be thrown away or
+  // replayed under concurrent rendering, so a ref written there can end up
+  // holding a mode that was never committed. Declared above the vanish
+  // effect, it runs first in the same commit the vanish effect reads it in.
+  useEffect(() => {
+    if (target !== null && (opened.current === null || opened.current.key !== targetKey)) {
+      opened.current = { key: targetKey, mode };
+    }
+  }, [target, mode, targetKey]);
 
   const marketplaceEntry =
     target === null ? undefined : (marketplaces ?? []).find((m) => m.name === target.marketplace);
@@ -108,13 +110,15 @@ export function PluginDetailSheet({ target, open, onClose, installDisabled, onIn
   // Lazy catalog browse for the description. browseMarketplace no-ops when
   // the marketplace already has a cache entry (loaded, errored, or in
   // flight - see the store's own comment), so this fires once per
-  // marketplace, not once per open.
+  // marketplace, not once per open - and once more whenever a third-party
+  // marketplace change retires the cache under the open sheet.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: cache is the staleness key, not a body read - the retire the refill exists for is what the dep is for
   useEffect(() => {
     if (!open || target === null) return;
     if (!store.getState().browseCatalogs.has(target.marketplace)) {
       void store.getState().browseMarketplace(target.marketplace);
     }
-  }, [open, target, store]);
+  }, [open, target, store, cache]);
 
   // Lazy components read for the Contents block: installed mode only (a
   // catalog sheet shows no Contents - spec decision 2). fetchPluginComponents
@@ -216,7 +220,7 @@ export function PluginDetailSheet({ target, open, onClose, installDisabled, onIn
         footer={
           mode === "catalog"
             ? onInstall !== undefined && (
-                <Button variant="primary" disabled={installDisabled ?? mutationDisabled} onClick={onInstall}>
+                <Button variant="primary" disabled={mutationDisabled} onClick={onInstall}>
                   Install
                 </Button>
               )

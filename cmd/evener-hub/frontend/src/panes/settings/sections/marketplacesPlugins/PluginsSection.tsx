@@ -9,7 +9,7 @@
 // the groups - and the one shared install confirm sits behind the plugin
 // sheet's footer Install.
 
-import type { AppwireClientLike, MarketplaceEntry, PluginEntry } from "@evener/appwire-client";
+import type { AppwireClientLike, MarketplaceEntry, MarketplaceSourceInput, PluginEntry } from "@evener/appwire-client";
 import { marketplaceSourceLabel, marketplaceSourceTakesRef } from "@evener/appwire-client";
 import { pluginComponentsKey } from "@evener/appwire-client/state/extensions";
 import { type FormEvent, useEffect, useId, useRef, useState } from "react";
@@ -31,7 +31,7 @@ import { requireClass } from "../../../../widgets/internal/requireClass";
 import { CatalogPluginRow, InstalledPluginRow } from "../../../plugins/PluginRow";
 import { marketplaceMatchesQuery, pluginMatchesQuery } from "../../../plugins/pluginSearch";
 import { writeFailureText } from "../../../plugins/writeFailure";
-import { useExtensionsHostState, useExtensionsHostStore } from "./hostStore";
+import { selectPluginsUnavailable, useExtensionsHostState, useExtensionsHostStore } from "./hostStore";
 import { MarketplaceSheet } from "./MarketplaceSheet";
 import { MarketplaceSourceFields, type MarketplaceSourceValue } from "./marketplaceSourceFields";
 import styles from "./marketplacesPlugins.module.css";
@@ -85,7 +85,15 @@ function groupMatchesQuery(
   if (marketplaceMatchesQuery(name, query)) return true;
   if (installed.some((p) => pluginMatchesQuery(p, query))) return true;
   if (catalog === undefined || catalog.status !== "loaded") return true;
-  return catalog.plugins.some((p) => pluginMatchesQuery(p, query) || (p.category ?? "").toLowerCase().includes(query));
+  return catalog.plugins.some((p) => pluginMatchesQuery(p, query));
+}
+
+/** The fold's summary names what remains to install: uncounted until the
+ * catalog loads, the count with the group's name when installed rows sit
+ * above it, the plain count otherwise. */
+function foldSummaryText(name: string, installedAbove: number, folded: number, loaded: boolean): string {
+  if (!loaded) return "Catalog";
+  return installedAbove > 0 ? `${folded} more from ${name}` : `Catalog (${folded})`;
 }
 
 /** One marketplace's group: the header line, its installed rows flat, and the
@@ -98,7 +106,6 @@ function PluginGroup({
   sheetOpen,
   onOpenMarketplace,
   onOpenPlugin,
-  isInstalled,
 }: {
   marketplace: MarketplaceEntry;
   installed: PluginEntry[];
@@ -107,7 +114,6 @@ function PluginGroup({
   sheetOpen: boolean;
   onOpenMarketplace: (name: string) => void;
   onOpenPlugin: (target: PluginDetailTarget) => void;
-  isInstalled: (plugin: string, marketplace: string) => boolean;
 }) {
   const store = useExtensionsHostStore();
   const browseCatalogs = useExtensionsHostState((s) => s.browseCatalogs);
@@ -126,19 +132,21 @@ function PluginGroup({
     if (cache === undefined) void store.getState().browseMarketplace(name);
   }, [open, cache, name, store]);
 
-  const folded = cache?.status === "loaded" ? cache.plugins.filter((p) => !isInstalled(p.name, name)) : [];
+  const installedNames = new Set(installed.map((entry) => entry.plugin));
+  const folded = cache?.status === "loaded" ? cache.plugins.filter((p) => !installedNames.has(p.name)) : [];
   // A closed fold with nothing left to show is skipped outright - it would
   // read "0 more" and expand to nothing; an OPEN one keeps its place, so a
   // catalog that lands empty says so under the fold instead of vanishing.
   const showFold = cache?.status !== "loaded" || folded.length > 0 || open;
-  const summary =
-    cache?.status !== "loaded"
-      ? "Catalog"
-      : installed.length > 0
-        ? `${folded.length} more from ${name}`
-        : `Catalog (${folded.length})`;
+  const summary = foldSummaryText(name, installed.length, folded.length, cache?.status === "loaded");
+  /** One pair-selection test for both row kinds: the open sheet names this
+   * marketplace and this plugin. */
+  const isSelected = (pluginName: string): boolean =>
+    selectedPlugin !== null && selectedPlugin.plugin === pluginName && selectedPlugin.marketplace === name;
 
   return (
+    // The tests' group handle: groups carry no other name-keyed locator (the
+    // header, the fold, and the rows each carry their own accessible name).
     <div className={CLASS.group} data-marketplace={name}>
       <div className={CLASS.groupHeaderLine}>
         <span className={CLASS.groupHeaderName}>{name}</span>
@@ -158,9 +166,7 @@ function PluginGroup({
           key={`${entry.plugin}/${entry.marketplace}`}
           entry={entry}
           components={pluginComponents.get(pluginComponentsKey(entry))}
-          selected={
-            selectedPlugin !== null && selectedPlugin.plugin === entry.plugin && selectedPlugin.marketplace === name
-          }
+          selected={isSelected(entry.plugin)}
           onOpen={() => onOpenPlugin({ plugin: entry.plugin, marketplace: name })}
         />
       ))}
@@ -184,10 +190,8 @@ function PluginGroup({
                 <li key={p.name}>
                   <CatalogPluginRow
                     plugin={p}
-                    installed={isInstalled(p.name, name)}
-                    selected={
-                      selectedPlugin !== null && selectedPlugin.plugin === p.name && selectedPlugin.marketplace === name
-                    }
+                    installed={installedNames.has(p.name)}
+                    selected={isSelected(p.name)}
                     onOpen={() => onOpenPlugin({ plugin: p.name, marketplace: name })}
                   />
                 </li>
@@ -217,9 +221,7 @@ export function PluginsSection({
   const plugins = useExtensionsHostState((s) => s.plugins) ?? [];
   const browseCatalogs = useExtensionsHostState((s) => s.browseCatalogs);
   const hubWriteBusy = useExtensionsHostState((s) => s.hubWriteBusy);
-  const pluginsUnavailable = useExtensionsHostState(
-    (s) => s.plugins === null || s.pluginsError !== null || s.pluginsLoading,
-  );
+  const pluginsUnavailable = useExtensionsHostState(selectPluginsUnavailable);
   const readUnavailable = useExtensionsHostState((s) => s.marketplacesError !== null || s.marketplacesLoading);
   const toasts = useToasts();
 
@@ -247,9 +249,10 @@ export function PluginsSection({
   const filterGeneration = useRef(0);
   useEffect(() => {
     if (trimmedQuery === "") return;
-    let cancelled = false;
     const timer = setTimeout(() => {
       void (async () => {
+        // The generation counter is the one staleness gate: a newer keystroke
+        // bumps it, and only the newest settle may clear the loading face.
         const generation = ++filterGeneration.current;
         try {
           const current = store.getState().marketplaces ?? [];
@@ -260,7 +263,6 @@ export function PluginsSection({
           if (unsettled.length > 0) {
             setFilterLoading(true);
             await Promise.all(unsettled.map((m) => store.getState().browseMarketplace(m.name)));
-            if (cancelled) return;
           }
         } finally {
           if (filterGeneration.current === generation) setFilterLoading(false);
@@ -268,7 +270,6 @@ export function PluginsSection({
       })();
     }, FILTER_DEBOUNCE_MS);
     return () => {
-      cancelled = true;
       clearTimeout(timer);
     };
   }, [trimmedQuery, store]);
@@ -299,17 +300,15 @@ export function PluginsSection({
     marketplace: m,
     installed: plugins.filter((p) => p.marketplace === m.name),
   }));
-  const anyMatch =
-    trimmedQuery === "" ||
-    groups.some((g) =>
-      groupMatchesQuery(g.marketplace.name, g.installed, browseCatalogs.get(g.marketplace.name), query),
-    );
+  // One matching pass: the visible groups ARE the matches, so the not-found
+  // EmptyState reads off the same filter the groups render from.
   const visibleGroups =
     trimmedQuery === ""
       ? groups
       : groups.filter((g) =>
           groupMatchesQuery(g.marketplace.name, g.installed, browseCatalogs.get(g.marketplace.name), query),
         );
+  const anyMatch = trimmedQuery === "" || visibleGroups.length > 0;
 
   function resetAddForm() {
     setSource({ kind: "url", url: "", repo: "", path: "" });
@@ -317,7 +316,7 @@ export function PluginsSection({
     setNameValue("");
   }
 
-  function buildSource(): import("@evener/appwire-client").MarketplaceSourceInput {
+  function buildSource(): MarketplaceSourceInput {
     const ref = refValue.trim();
     if (source.kind === "github") return { kind: "github", repo: source.repo.trim(), ...(ref ? { ref } : {}) };
     if (source.kind === "directory") return { kind: "directory", path: source.path.trim() };
@@ -343,6 +342,9 @@ export function PluginsSection({
     resetAddForm();
   }
 
+  const pendingSource =
+    pendingInstall !== null ? marketplaces.find((m) => m.name === pendingInstall.marketplace)?.source : undefined;
+
   return (
     <section className={CLASS.section}>
       <div className={CLASS.filterRow}>
@@ -367,7 +369,6 @@ export function PluginsSection({
               sheetOpen={selectedMarketplace === g.marketplace.name}
               onOpenMarketplace={onOpenMarketplace}
               onOpenPlugin={onOpenPlugin}
-              isInstalled={isInstalled}
             />
           ))}
         </div>
@@ -434,7 +435,6 @@ export function PluginsSection({
         target={selectedPlugin}
         open={selectedPlugin !== null}
         onClose={onClosePlugin}
-        installDisabled={hubWriteBusy || pluginsUnavailable}
         onInstall={() => {
           if (selectedPlugin !== null) {
             setPendingInstall({ plugin: selectedPlugin.plugin, marketplace: selectedPlugin.marketplace });
@@ -453,10 +453,7 @@ export function PluginsSection({
         {pendingInstall !== null && (
           <>
             <p>{`Install "${pendingInstall.plugin}" from ${pendingInstall.marketplace}? This makes it available on this host. New sessions use their launch's plugin selection; existing sessions keep theirs.`}</p>
-            {(() => {
-              const source = marketplaces.find((m) => m.name === pendingInstall.marketplace)?.source;
-              return source && <p>{`Source: ${marketplaceSourceLabel(source)}`}</p>;
-            })()}
+            {pendingSource !== undefined && <p>{`Source: ${marketplaceSourceLabel(pendingSource)}`}</p>}
           </>
         )}
       </ConfirmDialog>

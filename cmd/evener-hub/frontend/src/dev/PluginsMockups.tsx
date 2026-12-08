@@ -22,11 +22,13 @@ import {
   InstalledPluginRow as SharedInstalledPluginRow,
 } from "../panes/plugins/PluginRow";
 import { countsSummary as pluginCountsSummary } from "../panes/plugins/pluginCounts";
+import { marketplaceMatchesQuery, pluginMatchesQuery } from "../panes/plugins/pluginSearch";
 import { pluginStatusChips } from "../panes/plugins/pluginStatusChips";
-import {
-  MARKETPLACE_SOURCE_OPTIONS,
-  type MarketplaceSourceKind,
+import type {
+  MarketplaceDraft,
+  MarketplaceSourceKind,
 } from "../panes/settings/sections/marketplacesPlugins/marketplaceEdit";
+import { MarketplaceSourceFields } from "../panes/settings/sections/marketplacesPlugins/marketplaceSourceFields";
 import mpStyles from "../panes/settings/sections/marketplacesPlugins/marketplacesPlugins.module.css";
 import psStyles from "../panes/spawn/pluginSelection.module.css";
 import {
@@ -44,7 +46,6 @@ import {
   ListRow,
   PropertyList,
   type PropertyListRow,
-  RadioGroup,
   SegmentedControl,
   type SegmentedControlOption,
   Sheet,
@@ -694,7 +695,7 @@ function TodayBrowseNode() {
         {rows.map((p) => (
           <li key={p.name}>
             <Card variant="outlined">
-              <div className={mpStyles.row}>
+              <div className={styles.row}>
                 <div className={styles.rowMain}>
                   <div className={styles.rowText}>{p.name}</div>
                   <div className={styles.rowMeta}>{p.description}</div>
@@ -759,7 +760,7 @@ function TodaySection() {
       <div className={styles.columns}>
         <div className={styles.column}>
           <Eyebrow as="h3">Installed (settings)</Eyebrow>
-          <ul aria-label="Installed plugins today" className={mpStyles.list}>
+          <ul aria-label="Installed plugins today" className={styles.list}>
             {INSTALLED.slice(0, 4).map((p) => (
               <li key={p.name}>
                 <ListRow
@@ -849,7 +850,7 @@ function SettingsDemo() {
               placeholder="Filter installed…"
             />
           </div>
-          <ul aria-label="Installed plugins" className={mpStyles.list}>
+          <ul aria-label="Installed plugins" className={styles.list}>
             {visible.map((p) => (
               <li key={p.name}>
                 <InstalledPluginRow plugin={p} />
@@ -975,7 +976,7 @@ function LauncherSection() {
           <p className={styles.frameNote}>
             Rejected alternative (decision 4): drill-in rows with the toggle in the sheet - one extra tap per toggle:
           </p>
-          <ul aria-label="Drill-in launcher variant" className={mpStyles.list}>
+          <ul aria-label="Drill-in launcher variant" className={styles.list}>
             <li>
               <ListRow
                 leading={<StatusDot state="idle" />}
@@ -1193,7 +1194,7 @@ function MarketplaceCatalogList() {
 // full-width danger Remove, and Hide details at the very bottom.
 function MarketplaceTodayList() {
   return (
-    <ul aria-label="Marketplaces today" className={mpStyles.list}>
+    <ul aria-label="Marketplaces today" className={styles.list}>
       <li>
         <ListRow
           label="primeradiant"
@@ -1223,7 +1224,7 @@ function MarketplaceTodayList() {
           <div className={mpStyles.metaList}>
             <PropertyList rows={marketplaceMetaRows()} />
           </div>
-          <div className={mpStyles.sheetActions}>
+          <div className={styles.sheetActions}>
             <Button variant="quiet" onClick={() => {}}>
               Refresh
             </Button>
@@ -1232,7 +1233,7 @@ function MarketplaceTodayList() {
             </Button>
           </div>
           <hr className={mpStyles.sheetDivider} />
-          <div className={mpStyles.sheetActions}>
+          <div className={styles.sheetActions}>
             <Button variant="danger" onClick={() => {}}>
               Remove
             </Button>
@@ -1273,15 +1274,6 @@ function MarketplaceTodayList() {
 // slab was the loudest control on the surface, contradicting the quiet
 // danger the law reserves for destruction behind its confirm dialog).
 // When draft/onDraftChange are wired (the live variant), the fields engage
-// and the source-dirty refetch note appears; otherwise the clean static
-// stand-in keeps Save disabled.
-interface MarketplaceDraft {
-  name: string;
-  kind: MarketplaceSourceKind;
-  url: string;
-  repo: string;
-  path: string;
-}
 
 function MarketplaceSheetBody({
   draft,
@@ -1303,18 +1295,10 @@ function MarketplaceSheetBody({
   return (
     <>
       <div className={mpStyles.sheetForm}>
-        <FormRow label="Name" htmlFor={`${ids}-name`}>
+        <FormRow label="Name" htmlFor={`${ids}-name}`}>
           <Input id={`${ids}-name`} value={value.name} onChange={(event) => change({ name: event.target.value })} />
         </FormRow>
-        <RadioGroup
-          label="Source"
-          value={value.kind}
-          onChange={(kind) => change({ kind: kind as MarketplaceSourceKind })}
-          options={MARKETPLACE_SOURCE_OPTIONS}
-        />
-        <FormRow label="owner/repo" htmlFor={`${ids}-repo`}>
-          <Input id={`${ids}-repo`} value={value.repo} onChange={(event) => change({ repo: event.target.value })} />
-        </FormRow>
+        <MarketplaceSourceFields value={value} onChange={(patch) => change(patch)} />
         {sourceTouched && (
           <InlineNotice>Saving re-fetches the marketplace. Installed plugins are unaffected.</InlineNotice>
         )}
@@ -1327,7 +1311,7 @@ function MarketplaceSheetBody({
         <Button variant="quiet" onClick={() => {}}>
           Refresh
         </Button>
-        <span className={styles.actionEnd}>
+        <span className={mpStyles.actionEnd}>
           <Button variant="dangerQuiet" onClick={() => {}}>
             Remove
           </Button>
@@ -1413,18 +1397,15 @@ function LiveMarketplaceSheet({
   );
 }
 
-// The filter matches a group by its marketplace name, its installed plugin
-// names, or its catalog plugins' names and categories. Takes the processed
-// (trimmed, lowercased) query, so the segment and its groups agree on one
-// answer and the parent can gate the EmptyState on the same predicate.
+// The filter matches a group through the shared row-search matchers - the
+// same convention the shipped segment filters by - so the preview and the
+// page can never disagree on what a query hits.
 function groupMatchesQuery(name: string, installed: MockPlugin[], folded: MockPlugin[], query: string): boolean {
   if (query === "") return true;
   return (
-    name.toLowerCase().includes(query) ||
-    installed.some((plugin) => plugin.name.toLowerCase().includes(query)) ||
-    folded.some(
-      (plugin) => plugin.name.toLowerCase().includes(query) || (plugin.category ?? "").toLowerCase().includes(query),
-    )
+    marketplaceMatchesQuery(name, query) ||
+    installed.some((plugin) => pluginMatchesQuery({ plugin: plugin.name, marketplace: plugin.marketplace }, query)) ||
+    folded.some((plugin) => pluginMatchesQuery(plugin, query))
   );
 }
 
@@ -1466,11 +1447,11 @@ function MarketplaceGroup({
   const groupMatches = groupMatchesQuery(name, installed, folded, query);
   if (query !== "" && !groupMatches) return null;
   return (
-    <div className={styles.marketplaceGroup}>
-      <div className={styles.groupHeaderLine}>
-        <span className={styles.groupHeaderName}>{name}</span>
+    <div className={mpStyles.group}>
+      <div className={mpStyles.groupHeaderLine}>
+        <span className={mpStyles.groupHeaderName}>{name}</span>
         <Chip>{sourceKind}</Chip>
-        <span className={styles.groupHeaderSource}>{sourceLabel}</span>
+        <span className={mpStyles.groupHeaderSource}>{sourceLabel}</span>
         <Button variant="quiet" size="sm" onClick={onOpenSheet}>
           Manage
         </Button>
@@ -1542,7 +1523,7 @@ function PluginsSegmentList({
               placeholder="Filter plugins and marketplaces…"
             />
           </div>
-          <div className={styles.marketplaceGroupStack}>
+          <div className={mpStyles.groups}>
             {PLUGIN_GROUPS.map((group) => (
               <MarketplaceGroup
                 key={group.name}
@@ -1555,14 +1536,14 @@ function PluginsSegmentList({
             ))}
           </div>
           {query !== "" && !anyMatch && <EmptyState size="compact" title={`No plugins match "${filter.trim()}".`} />}
-          <div className={styles.addActionRow}>
+          <div className={mpStyles.addActionRow}>
             <Button variant="quiet" onClick={() => {}}>
               + Add marketplace
             </Button>
           </div>
         </>
       ) : (
-        <ul aria-label="Plugin directories" className={mpStyles.list}>
+        <ul aria-label="Plugin directories" className={styles.list}>
           <li>
             <ListRow label="~/.config/evener/plugins" meta="/home/jesse/.config/evener/plugins" onSelect={() => {}} />
           </li>
@@ -1579,7 +1560,7 @@ function PluginsSegmentList({
 // open, so the frame can show what a catalog row's sheet opens over.
 function FoldOpenGroupList({ onOpenPlugin }: { onOpenPlugin: (plugin: MockPlugin) => void }) {
   return (
-    <div className={styles.marketplaceGroupStack}>
+    <div className={mpStyles.groups}>
       <MarketplaceGroup
         name={SOSUMI_MARKETPLACE.name}
         sourceKind="github"

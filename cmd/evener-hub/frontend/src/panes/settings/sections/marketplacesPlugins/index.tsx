@@ -5,7 +5,7 @@
 
 import type { AppwireClientLike } from "@evener/appwire-client";
 import { LOCAL_HOST } from "@evener/appwire-client";
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { connectionStore, useConnectionStore } from "../../../../stores/connection";
 import { Button, InlineNotice, SegmentedControl, Skeleton } from "../../../../widgets";
 import { requireClass } from "../../../../widgets/internal/requireClass";
@@ -168,6 +168,12 @@ function MarketplacesPluginsBody({ host }: { host: string }) {
     );
   }
 
+  // Stable closers: both sheets' vanish-close effects list onClose in their
+  // deps, so a fresh closure per list publication would refire them on every
+  // store change that touched nothing they watch.
+  const closeMarketplace = useCallback(() => setSelectedMarketplace(null), []);
+  const closePlugin = useCallback(() => setSelectedPlugin(null), []);
+
   const pluginCount = plugins?.length ?? 0;
 
   return (
@@ -212,8 +218,8 @@ function MarketplacesPluginsBody({ host }: { host: string }) {
             selectedPlugin={selectedPlugin}
             onOpenMarketplace={setSelectedMarketplace}
             onOpenPlugin={setSelectedPlugin}
-            onCloseMarketplace={() => setSelectedMarketplace(null)}
-            onClosePlugin={() => setSelectedPlugin(null)}
+            onCloseMarketplace={closeMarketplace}
+            onClosePlugin={closePlugin}
             onRenamedMarketplace={handleRenamedMarketplace}
             appliedRemovalNames={appliedRemovalNames}
             connectionClient={connectionClient}

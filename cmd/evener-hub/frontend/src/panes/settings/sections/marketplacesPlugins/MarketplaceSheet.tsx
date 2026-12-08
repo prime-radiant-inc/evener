@@ -46,7 +46,6 @@ import styles from "./marketplacesPlugins.module.css";
 
 const CLASS = {
   sheetForm: requireClass(styles.sheetForm, "marketplacesPlugins.module.css", "sheetForm"),
-  sheetActions: requireClass(styles.sheetActions, "marketplacesPlugins.module.css", "sheetActions"),
   sheetDivider: requireClass(styles.sheetDivider, "marketplacesPlugins.module.css", "sheetDivider"),
   metaList: requireClass(styles.metaList, "marketplacesPlugins.module.css", "metaList"),
   rowActions: requireClass(styles.rowActions, "marketplacesPlugins.module.css", "rowActions"),

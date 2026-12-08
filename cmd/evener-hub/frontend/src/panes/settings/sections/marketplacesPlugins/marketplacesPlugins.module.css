@@ -16,20 +16,7 @@
   composes: helpUi from "../../../../styles/help.module.css";
 }
 
-.list {
-  composes: stack1 from "../../../../styles/surface.module.css";
-  /* biome-ignore lint/suspicious/noDuplicateProperties: css-modules composes takes one declaration per composed class, each with its own `from` */
-  composes: listReset from "../../../../styles/surface.module.css";
-}
-
 /* The layout inside a row's outlined Card. */
-.row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--space-2);
-}
-
 .rowActions {
   display: flex;
   flex: none;
@@ -124,10 +111,6 @@
 .sheetForm {
   composes: stack3 from "../../../../styles/surface.module.css";
   margin-bottom: var(--space-4);
-}
-
-.sheetActions {
-  composes: stack1 from "../../../../styles/surface.module.css";
 }
 
 .sheetDivider {
