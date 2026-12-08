@@ -1,7 +1,5 @@
-Search from the Board for a phrase from an older conversation. Tap its result to read the matching passage, use Earlier or Later to read around it, and tap Live to return. Try Include subagents to broaden the search.
+Tap the floating Needs you button to go to the next session waiting on you. Press and hold it to see every session that needs you, and choose one from the list. The button floats above the composer and moves aside while a question is up.
 
-Start a session from a project’s + button, or use New Session directly from a transcript. Try switching away with a draft and returning to it. In Session Information, open a file, job, watch, or agent. In Settings, try the smaller reading and code sizes independently.
+A session's question now scrolls with its conversation, so the options read in the same flow as the messages. The toolbar's Session settings button opens the session's settings directly, and Archive lives inside them.
 
-Evener requires iOS 27.1 or later. If you are upgrading from 0.3.36 or earlier, reconnect the previous app before updating and let queued messages reach their conversations. For a message marked “Delivery uncertain,” check the hub transcript and queue before sending it again. Copy remaining draft text and finish pending shares. If a draft has an unsent attachment, send it or keep the original file before closing the previous app.
-
-When moving from that older app to Swift, Evener starts fresh on the phone. Pair your hubs again to see their sessions. If TestFlight already updated Evener and you need a message from the old queue, keep Evener installed. While build 0.3.36 is available, open Evener in TestFlight, choose Previous Builds, and install 0.3.36 over this build. If it opens to a blank screen, swipe Evener away in the App Switcher and reopen it. Open the same hub to check the queue. Return to the latest build after saving or confirming delivery.
+Evener requires iOS 27.1 or later.
