@@ -48,10 +48,10 @@ func hubMutationStatus(ctx context.Context, cfg hubcore.WebConfig, sources *apps
 		var receipts []appwire.MutationReceipt
 		var err error
 		if entry.StateDir != "" {
-			receipts, err = acpbridge.ReadMutationStatus(entry.StateDir, entry.Meta, params.ClientMutationIDs)
+			receipts, err = acpbridge.ReadMutationStatus(entry.StateDir, entry.Row().Meta(), params.ClientMutationIDs)
 		}
 		if err == nil && receipts == nil {
-			receipts, err = agent.ReadPersistedClientMutationStatus(entry.StateDir, entry.Meta.ID, params.ClientMutationIDs)
+			receipts, err = agent.ReadPersistedClientMutationStatus(entry.StateDir, entry.Row().ID, params.ClientMutationIDs)
 		}
 		if err != nil {
 			return appwire.MutationStatusResponse{}, appwire.InternalError("read persisted mutation status: " + err.Error())

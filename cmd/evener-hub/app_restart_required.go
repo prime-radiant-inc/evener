@@ -116,19 +116,20 @@ func lookupDaemonOwnerIn(ctx context.Context, cfg hubcore.WebConfig, view roster
 		}
 		// A fork's parent records provenance, not daemon ownership. An
 		// independent activity root does not require its parent's metadata.
-		if !child.Meta.IsSubagent && (child.Meta.JobTreeRootSessionID == "" || child.Meta.JobTreeRootSessionID == threadID) {
+		row := child.Row()
+		if !row.IsSubagent && (row.JobTreeRootSessionID == "" || row.JobTreeRootSessionID == threadID) {
 			reachedRoot = true
 			break
 		}
-		subagentAncestry = subagentAncestry || child.Meta.IsSubagent
+		subagentAncestry = subagentAncestry || row.IsSubagent
 		if jobTreeRootID == "" {
-			jobTreeRootID = child.Meta.JobTreeRootSessionID
+			jobTreeRootID = row.JobTreeRootSessionID
 		}
-		if child.Meta.ParentSessionID == "" {
-			reachedRoot = !child.Meta.IsSubagent
+		if row.ParentSessionID == "" {
+			reachedRoot = !row.IsSubagent
 			break
 		}
-		parentID := child.Meta.ParentSessionID
+		parentID := row.ParentSessionID
 		stateDir := child.StateDir
 		if parent, ok := pastEntryForRead(cfg, appwire.ThreadReadParams{ThreadID: parentID}); ok {
 			stateDir = parent.StateDir
@@ -136,7 +137,7 @@ func lookupDaemonOwnerIn(ctx context.Context, cfg hubcore.WebConfig, view roster
 		// Missing indexed metadata cannot hide a known live parent. The next
 		// iteration checks the roster first; verifying its descriptor then
 		// reports unreadable ownership instead of permitting a delegate write.
-		edges = append(edges, ownershipEdge{stateDir: stateDir, ownerID: parentID, childID: threadID, isSubagent: child.Meta.IsSubagent})
+		edges = append(edges, ownershipEdge{stateDir: stateDir, ownerID: parentID, childID: threadID, isSubagent: row.IsSubagent})
 		threadID = parentID
 	}
 

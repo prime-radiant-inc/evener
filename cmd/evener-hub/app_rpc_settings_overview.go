@@ -50,7 +50,7 @@ func settingsHubOverview(cfg hubcore.WebConfig) *appwire.SettingsHubOverview {
 			Path:    tildeHome(cfg.PastIndexPath),
 			Size:    fileSizeHuman(cfg.PastIndexPath),
 			PerPage: cfg.PastPerPage,
-			Count:   len(cfg.Past.AllMetas()),
+			Count:   cfg.Past.Len(),
 		}
 	}
 

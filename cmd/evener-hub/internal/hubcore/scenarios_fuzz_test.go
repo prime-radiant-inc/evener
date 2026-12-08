@@ -122,7 +122,7 @@ func FuzzHubcoreScenarios(f *testing.F) {
 		fuzzScenarioOrderUpdatedAt,
 		fuzzScenarioPastIndexOnChangeFiresOnContentDeltaOnly,
 		fuzzScenarioPastIndexSQLLifecycleErrors,
-		fuzzScenarioPastIndex_AllMetas,
+		fuzzScenarioPastIndex_Rows,
 		fuzzScenarioPastIndex_Find,
 		fuzzScenarioPastIndex_FindEmptySessionIDSkipsRebuild,
 		fuzzScenarioPastIndex_FindEmptyStateGlob,

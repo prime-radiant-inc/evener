@@ -17,8 +17,9 @@ func registerSessionActivityHandlers(server *appserver.Server, cfg hubcore.WebCo
 				return source.ThreadActivityRead(ctx, params)
 			},
 			func(entry hubcore.PastEntry) (appwire.SessionActivitySummary, error) {
-				params.Ref = appwire.Ref{SourceID: appwire.LocalSourceID, ThreadID: entry.Meta.ID}.String()
-				return agent.LoadSessionActivitySummary(ctx, entry.StateDir, entry.Meta.ID, params)
+				row := entry.Row()
+				params.Ref = appwire.Ref{SourceID: appwire.LocalSourceID, ThreadID: row.ID}.String()
+				return agent.LoadSessionActivitySummary(ctx, entry.StateDir, row.ID, params)
 			})
 	})
 	appserver.HandleTyped(server.Router(), appwire.MethodEvenerThreadDelegatesList, func(ctx context.Context, params appwire.SessionActivityListParams) (appwire.SessionDelegatesResponse, error) {
@@ -27,8 +28,9 @@ func registerSessionActivityHandlers(server *appserver.Server, cfg hubcore.WebCo
 				return source.ThreadDelegatesList(ctx, params)
 			},
 			func(entry hubcore.PastEntry) (appwire.SessionDelegatesResponse, error) {
-				params.Ref = appwire.Ref{SourceID: appwire.LocalSourceID, ThreadID: entry.Meta.ID}.String()
-				return agent.LoadSessionActivityDelegates(ctx, entry.StateDir, entry.Meta.ID, params)
+				row := entry.Row()
+				params.Ref = appwire.Ref{SourceID: appwire.LocalSourceID, ThreadID: row.ID}.String()
+				return agent.LoadSessionActivityDelegates(ctx, entry.StateDir, row.ID, params)
 			})
 	})
 	appserver.HandleTyped(server.Router(), appwire.MethodEvenerThreadJobsList, func(ctx context.Context, params appwire.SessionActivityListParams) (appwire.SessionJobsResponse, error) {
@@ -37,8 +39,9 @@ func registerSessionActivityHandlers(server *appserver.Server, cfg hubcore.WebCo
 				return source.ThreadJobsList(ctx, params)
 			},
 			func(entry hubcore.PastEntry) (appwire.SessionJobsResponse, error) {
-				params.Ref = appwire.Ref{SourceID: appwire.LocalSourceID, ThreadID: entry.Meta.ID}.String()
-				return agent.LoadSessionActivityJobs(ctx, entry.StateDir, entry.Meta.ID, params)
+				row := entry.Row()
+				params.Ref = appwire.Ref{SourceID: appwire.LocalSourceID, ThreadID: row.ID}.String()
+				return agent.LoadSessionActivityJobs(ctx, entry.StateDir, row.ID, params)
 			})
 	})
 	appserver.HandleTyped(server.Router(), appwire.MethodEvenerThreadWatchesList, func(ctx context.Context, params appwire.SessionActivityListParams) (appwire.SessionWatchesResponse, error) {
@@ -47,8 +50,9 @@ func registerSessionActivityHandlers(server *appserver.Server, cfg hubcore.WebCo
 				return source.ThreadWatchesList(ctx, params)
 			},
 			func(entry hubcore.PastEntry) (appwire.SessionWatchesResponse, error) {
-				params.Ref = appwire.Ref{SourceID: appwire.LocalSourceID, ThreadID: entry.Meta.ID}.String()
-				return agent.LoadSessionActivityWatches(ctx, entry.StateDir, entry.Meta.ID, params)
+				row := entry.Row()
+				params.Ref = appwire.Ref{SourceID: appwire.LocalSourceID, ThreadID: row.ID}.String()
+				return agent.LoadSessionActivityWatches(ctx, entry.StateDir, row.ID, params)
 			})
 	})
 }

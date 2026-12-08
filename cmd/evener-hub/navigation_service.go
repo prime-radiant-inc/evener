@@ -1723,14 +1723,14 @@ func (w *WebServer) navigationSubagentParent(ctx context.Context, ref string) (p
 	}
 	if w.cfg.Past != nil {
 		if entry, ok := w.cfg.Past.FindIndexed(id); ok {
-			meta := entry.Meta
+			row := entry.Row()
 			switch {
-			case meta.IsSubagent && meta.ParentSessionID != "":
-				return meta.ParentSessionID, "subagent", nil
-			case meta.ForkLabel != "":
+			case row.IsSubagent && row.ParentSessionID != "":
+				return row.ParentSessionID, "subagent", nil
+			case row.ForkLabel != "":
 				// The tree attaches the original under the latest continuation.
 				continuation := ""
-				for _, candidate := range w.cfg.Past.AllMetas() {
+				for _, candidate := range w.cfg.Past.Rows() {
 					if candidate.ParentSessionID == id && !candidate.IsSubagent {
 						continuation = candidate.ID
 					}

@@ -406,9 +406,7 @@ func (i *PastIndex) scanAll() ([]PastEntry, map[string]PastEntry, map[string]str
 	for _, pe := range byID {
 		all = append(all, pe)
 	}
-	sort.SliceStable(all, func(a, b int) bool {
-		return sessionMetaLess(all[a].Meta, all[b].Meta)
-	})
+	sortPastEntries(all)
 	return all, byID, skipped, covered, nil
 }
 
@@ -546,7 +544,7 @@ func (i *PastIndex) UpdateMeta(id string, meta schema.SessionMeta) bool {
 		i.mu.Unlock()
 		return false
 	}
-	if metaNewer(old.Meta, meta) {
+	if metaNewer(old.Row().Meta(), meta) {
 		// The indexed row is strictly newer than this update — a concurrent
 		// Rebuild, fold, or refresh advanced it — so keep it rather than let a
 		// stale rename/refresh overwrite newer metadata.
@@ -571,12 +569,34 @@ func (i *PastIndex) UpdateMeta(id string, meta schema.SessionMeta) bool {
 	return i.publishAndSignal(all, gen)
 }
 
+// sortPastEntries orders entries by the rail's order, building each entry's
+// order key once because building it copies the row's meta and allocates a
+// truncated title.
+func sortPastEntries(entries []PastEntry) {
+	if len(entries) < 2 {
+		return
+	}
+	keyed := make([]keyedPastEntry, len(entries))
+	for n := range entries {
+		keyed[n] = keyedPastEntry{entry: entries[n], key: sessionRowOrderKey(entries[n].Row())}
+	}
+	sort.SliceStable(keyed, func(a, b int) bool { return SessionOrderLess(keyed[a].key, keyed[b].key) })
+	for n := range keyed {
+		entries[n] = keyed[n].entry
+	}
+}
+
+type keyedPastEntry struct {
+	entry PastEntry
+	key   SessionOrderKey
+}
+
 // insertSorted returns a new slice with pe inserted at its sorted position
 // (per sessionMetaLess). Callers own the lock; the input slice must not be
 // aliased by anything a concurrent reader still holds (allocate-then-swap,
 // see UpdateMeta's doc).
 func insertSorted(entries []PastEntry, pe PastEntry) []PastEntry {
-	pos := sort.Search(len(entries), func(k int) bool { return !sessionMetaLess(entries[k].Meta, pe.Meta) })
+	pos := sort.Search(len(entries), func(k int) bool { return !sessionRowLess(entries[k].Row(), pe.Row()) })
 	entries = append(entries, PastEntry{})
 	copy(entries[pos+1:], entries[pos:])
 	entries[pos] = pe
@@ -599,7 +619,7 @@ func (i *PastIndex) publishAndSignal(all []PastEntry, gen uint64) bool {
 	if i.dbPath != "" {
 		i.publishFTS(all, gen)
 	}
-	rootFP := rootFingerprint(all)
+	rootFP := rootFingerprint(pastRows(all))
 	i.mu.Lock()
 	if i.gen != gen {
 		i.mu.Unlock()
@@ -618,7 +638,7 @@ func (i *PastIndex) publishAndSignal(all []PastEntry, gen uint64) bool {
 // into the index via UpdateMeta (the cheap reorder-without-rescan path),
 // without waiting for the next full Rebuild. It exists because a session's
 // meta.json can be rewritten out-of-process (the daemon's own periodic
-// autosave) between Rebuild ticks, leaving AllMetas stale for up to a full
+// autosave) between Rebuild ticks, leaving the row view stale for up to a full
 // rebuild interval.
 //
 // A no-op, not an error, in both edge cases a caller cannot prevent: an id
@@ -712,7 +732,7 @@ func (i *PastIndex) SearchAdmitted(q string, limit int, admit func(PastEntry) bo
 					}
 					continue
 				}
-				if matches(e, lower) && admit(e) {
+				if matches(e.Row(), lower) && admit(e) {
 					out = append(out, e)
 				}
 			}
@@ -727,7 +747,7 @@ func (i *PastIndex) SearchAdmitted(q string, limit int, admit func(PastEntry) bo
 		if len(out) == limit {
 			break
 		}
-		if (lower == "" || matches(e, lower)) && admit(e) {
+		if (lower == "" || matches(e.Row(), lower)) && admit(e) {
 			out = append(out, e)
 		}
 	}
@@ -770,7 +790,7 @@ func (i *PastIndex) searchMemoryMatches(q string) []PastEntry {
 	q = strings.ToLower(strings.TrimSpace(q))
 	out := []PastEntry{}
 	for _, e := range i.all {
-		if q == "" || matches(e, q) {
+		if matches(e.Row(), q) {
 			out = append(out, e)
 		}
 	}
@@ -1222,17 +1242,17 @@ func ftsQuery(q string) string {
 	return strings.Join(parts, " AND ")
 }
 
-func matches(e PastEntry, lowerQ string) bool {
-	if strings.Contains(strings.ToLower(e.Meta.Name), lowerQ) {
+func matches(row PastRow, lowerQ string) bool {
+	if strings.Contains(strings.ToLower(row.Name), lowerQ) {
 		return true
 	}
-	if strings.Contains(strings.ToLower(e.Meta.OriginalPrompt), lowerQ) {
+	if strings.Contains(strings.ToLower(row.OriginalPrompt), lowerQ) {
 		return true
 	}
-	if strings.Contains(strings.ToLower(e.Meta.ID), lowerQ) {
+	if strings.Contains(strings.ToLower(row.ID), lowerQ) {
 		return true
 	}
-	if strings.Contains(strings.ToLower(e.Meta.EnvInfo.WorkingDir), lowerQ) {
+	if strings.Contains(strings.ToLower(row.WorkingDir), lowerQ) {
 		return true
 	}
 	return false
@@ -1257,7 +1277,7 @@ func (i *PastIndex) MatchIDs(ids []string, q string) map[string]bool {
 		if !ok {
 			continue
 		}
-		if lower == "" || matches(e, lower) {
+		if lower == "" || matches(e.Row(), lower) {
 			out[id] = true
 			continue
 		}
@@ -1339,18 +1359,7 @@ func (i *PastIndex) SeedForTest(metas []schema.SessionMeta) {
 		i.all = append(i.all, pe)
 		i.byID[m.ID] = pe
 	}
-	sort.SliceStable(i.all, func(a, b int) bool { return sessionMetaLess(i.all[a].Meta, i.all[b].Meta) })
-}
-
-// AllMetas returns the full snapshot of indexed metas. Caller must not mutate.
-func (i *PastIndex) AllMetas() []schema.SessionMeta {
-	i.mu.RLock()
-	defer i.mu.RUnlock()
-	out := make([]schema.SessionMeta, 0, len(i.all))
-	for _, e := range i.all {
-		out = append(out, e.Meta)
-	}
-	return out
+	sortPastEntries(i.all)
 }
 
 // RecentModels returns up to limit distinct (provider, model) pairs for the
@@ -1373,11 +1382,12 @@ func (i *PastIndex) RecentModels(limit int) []appwire.ModelDescriptor {
 	seen := make(map[string]bool, limit)
 	var out []appwire.ModelDescriptor
 	for _, e := range i.all {
-		if e.Meta.IsSubagent {
+		row := e.Row()
+		if row.IsSubagent {
 			continue
 		}
-		provider := strings.TrimSpace(e.Meta.ProfileID)
-		model := strings.TrimSpace(e.Meta.Model)
+		provider := strings.TrimSpace(row.ProfileID)
+		model := strings.TrimSpace(row.Model)
 		if provider == "" || model == "" {
 			continue
 		}
@@ -1428,12 +1438,13 @@ func (i *PastIndex) RecentProjectDirs(limit int) []string {
 	seen := make(map[string]bool, len(i.all))
 	candidates := make([]string, 0, len(i.all))
 	for _, e := range i.all {
-		dir := strings.TrimSpace(e.Meta.EnvInfo.WorkingDir)
-		if e.Meta.IsSubagent {
+		row := e.Row()
+		dir := strings.TrimSpace(row.WorkingDir)
+		if row.IsSubagent {
 			continue
 		}
-		if e.Meta.WorktreeManaged {
-			dir = strings.TrimSpace(e.Meta.WorktreeRestoreRoot)
+		if row.WorktreeManaged {
+			dir = strings.TrimSpace(row.WorktreeRestoreRoot)
 		}
 		if dir == "" || seen[dir] {
 			continue
@@ -1479,7 +1490,7 @@ func (i *PastIndex) RootIndex() *RootIndex {
 	}
 	metas := make([]schema.SessionMeta, 0, len(i.all))
 	for _, e := range i.all {
-		metas = append(metas, e.Meta)
+		metas = append(metas, e.Row().Meta())
 	}
 	gen := i.gen
 	i.mu.RUnlock()
@@ -1743,7 +1754,7 @@ func (i *PastIndex) foldOne(entry PastEntry, probeRebuildGen, probeIDGen uint64)
 		return false
 	}
 	old, ok := i.byID[entry.ID]
-	if ok && !metaNewer(entry.Meta, old.Meta) {
+	if ok && !metaNewer(entry.Meta, old.Row().Meta()) {
 		// A concurrent Rebuild indexed it first and its row is at least as fresh
 		// as the probe's; keep it. The reverse — the scan read v1, an external
 		// writer then bumped the meta to v2, and the probe read v2 — must not keep

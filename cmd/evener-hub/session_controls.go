@@ -180,8 +180,8 @@ func stopJobControl(ctx context.Context, cfg hubcore.WebConfig, sources *appsour
 		// resolves through the past index; its saved state still reports the
 		// owning ancestry. The dispatch below requires a live root daemon, so
 		// a genuinely dead tree still refuses there.
-		params := appwire.SessionActivityReadParams{Ref: appwire.Ref{SourceID: appwire.LocalSourceID, ThreadID: entry.Meta.ID}.String()}
-		return agent.LoadSessionActivitySummary(ctx, entry.StateDir, entry.Meta.ID, params)
+		params := appwire.SessionActivityReadParams{Ref: appwire.Ref{SourceID: appwire.LocalSourceID, ThreadID: entry.Row().ID}.String()}
+		return agent.LoadSessionActivitySummary(ctx, entry.StateDir, entry.Row().ID, params)
 	})
 	if err != nil {
 		return out, err

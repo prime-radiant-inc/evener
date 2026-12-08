@@ -85,7 +85,7 @@ func hubThreadTranscriptList(ctx context.Context, cfg hubcore.WebConfig, sources
 			if err != nil {
 				return appwire.ThreadTranscriptListResponse{}, err
 			}
-			addTarget(thread, entry.Meta.TurnCount)
+			addTarget(thread, entry.Row().TurnCount)
 		}
 	}
 
