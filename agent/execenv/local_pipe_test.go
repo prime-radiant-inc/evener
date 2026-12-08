@@ -180,7 +180,19 @@ func spawnGrandchildSleep(ctx context.Context, t *testing.T, executor PipeArgvEx
 	return handle, reader, childPID, childPIDStr
 }
 
-func assertGrandchildReaped(t *testing.T, handle *PipeHandle, reader *bufio.Reader, childPIDStr, reason string) {
+// pipeChildRunning reports whether pid is still running. A killed grandchild
+// reparented to an unreaping container PID 1 may remain a zombie, for which
+// `kill -0` still succeeds; treat missing processes and zombies as terminated.
+func pipeChildRunning(pid int) bool {
+	out, err := exec.Command("ps", "-o", "stat=", "-p", strconv.Itoa(pid)).Output()
+	if err != nil {
+		return false
+	}
+	stat := strings.TrimSpace(string(out))
+	return stat != "" && !strings.HasPrefix(stat, "Z")
+}
+
+func assertGrandchildReaped(t *testing.T, handle *PipeHandle, reader *bufio.Reader, childPID int, reason string) {
 	t.Helper()
 	_, _ = io.Copy(io.Discard, reader)
 	_, _ = io.Copy(io.Discard, handle.Stderr)
@@ -192,7 +204,7 @@ func assertGrandchildReaped(t *testing.T, handle *PipeHandle, reader *bufio.Read
 		t.Errorf("expected non-zero exit code after %s, got 0", reason)
 	}
 	testwait.Until(t, "grandchild process to exit after "+reason, func() bool {
-		return exec.Command("/bin/sh", "-c", "kill -0 "+childPIDStr).Run() != nil
+		return !pipeChildRunning(childPID)
 	})
 }
 
@@ -204,17 +216,17 @@ func TestSpawnPipeArgv_KillTerminatesProcessGroup(t *testing.T) {
 
 	local := NewLocalExecutionEnvironment(t.TempDir())
 	var executor PipeArgvExecutor = local
-	handle, reader, childPID, childPIDStr := spawnGrandchildSleep(context.Background(), t, executor)
+	handle, reader, childPID, _ := spawnGrandchildSleep(context.Background(), t, executor)
 
 	// Confirm grandchild is running before Kill().
-	if err := exec.Command("/bin/sh", "-c", "kill -0 "+childPIDStr).Run(); err != nil {
+	if !pipeChildRunning(childPID) {
 		handle.Kill()
 		_, _ = handle.Wait()
-		t.Fatalf("expected grandchild %d to be alive before Kill: %v", childPID, err)
+		t.Fatalf("expected grandchild %d to be alive before Kill", childPID)
 	}
 
 	handle.Kill()
-	assertGrandchildReaped(t, handle, reader, childPIDStr, "Kill")
+	assertGrandchildReaped(t, handle, reader, childPID, "Kill")
 }
 
 func TestSpawnPipeArgv_CancelledContext(t *testing.T) {
@@ -245,9 +257,9 @@ func TestSpawnPipeArgv_CancelledContext(t *testing.T) {
 		ctx, cancel := context.WithCancel(context.Background())
 		defer cancel()
 
-		handle, reader, _, childPIDStr := spawnGrandchildSleep(ctx, t, local)
+		handle, reader, childPID, _ := spawnGrandchildSleep(ctx, t, local)
 		cancel()
-		assertGrandchildReaped(t, handle, reader, childPIDStr, "context cancellation")
+		assertGrandchildReaped(t, handle, reader, childPID, "context cancellation")
 	})
 }
 
@@ -295,6 +307,6 @@ func TestSpawnPipeArgv_WaitReapsSurvivingProcessGroupMembers(t *testing.T) {
 	handle.Kill()
 
 	testwait.Until(t, "surviving grandchild in process group to be reaped by Wait()", func() bool {
-		return exec.Command("/bin/sh", "-c", "kill -0 "+childPIDStr).Run() != nil
+		return !pipeChildRunning(childPID)
 	})
 }
