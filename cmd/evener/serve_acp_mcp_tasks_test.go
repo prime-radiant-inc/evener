@@ -1,0 +1,406 @@
+package main
+
+import (
+	"encoding/json"
+	"slices"
+	"testing"
+
+	taskpkg "primeradiant.com/evener/agent/task"
+	"primeradiant.com/evener/appwire"
+	"primeradiant.com/evener/rendezvous"
+)
+
+// The task_list surface keeps the native tool contract from
+// agent/session_tools_task.go: a bare call lists the session task list, and an
+// add/update call steers the same file-backed store the native session uses.
+// The store lives at <stateDir>/tasks/<sessionID>.json, so a test seeds it
+// there and loads a fresh store back as the oracle.
+//
+// The structuredContent mirrors the native tool's State: the bare view is the
+// task list itself, and a mutation is the same snapshot with the native
+// started/settled markers. Completion and next-task information arrives inline
+// in that snapshot: the completed task is done with settled=true, and the task
+// the native handler would announce through a current-task steering message is
+// the in_progress task with started=true.
+//
+// No assertion here reads human-readable copy; only ids, types, descriptions,
+// statuses, dependency links, notes, markers, and reply classes/codes.
+
+// observedTask is one structuredContent task entry. started and settled are
+// present only on a mutation snapshot and only for the statuses they describe,
+// matching agent.taskToolState.
+type observedTask struct {
+	ID          int      `json:"id"`
+	Type        string   `json:"type"`
+	Description string   `json:"description"`
+	Status      string   `json:"status"`
+	DependsOn   []int    `json:"depends_on"`
+	Notes       []string `json:"notes"`
+	Started     *bool    `json:"started"`
+	Settled     *bool    `json:"settled"`
+}
+
+// seedTaskStore adds the given tasks through the native store API, so the seed
+// is the same durable file the worker reads. When inProgressID is non-zero the
+// named task is started after the append.
+func seedTaskStore(t *testing.T, stateDir, sessionID string, items []taskpkg.TaskInput, inProgressID int) []taskpkg.Task {
+	t.Helper()
+	store := taskpkg.NewTaskStore(stateDir, sessionID)
+	if err := store.Load(); err != nil {
+		t.Fatalf("load the seed task store: %v", err)
+	}
+	if _, err := store.Append(items); err != nil {
+		t.Fatalf("seed tasks: %v", err)
+	}
+	if inProgressID != 0 {
+		if _, err := store.Update([]taskpkg.TaskUpdate{{ID: inProgressID, Status: taskpkg.TaskInProgress}}); err != nil {
+			t.Fatalf("start seed task %d: %v", inProgressID, err)
+		}
+	}
+	return store.View()
+}
+
+// loadTaskStore is the direct store load used as the oracle: a fresh store
+// reads the durable file, independent of the seeding store's memory.
+func loadTaskStore(t *testing.T, stateDir, sessionID string) []taskpkg.Task {
+	t.Helper()
+	store := taskpkg.NewTaskStore(stateDir, sessionID)
+	if err := store.Load(); err != nil {
+		t.Fatalf("load the durable task store: %v", err)
+	}
+	return store.View()
+}
+
+// decodeTaskState decodes a task_list result's structuredContent as the task
+// list the native tool returns as State.
+func decodeTaskState(t *testing.T, result mcpNotesToolResult) []observedTask {
+	t.Helper()
+	if len(result.StructuredContent) == 0 || string(result.StructuredContent) == "null" {
+		t.Fatalf("task_list result carries no structuredContent")
+	}
+	var tasks []observedTask
+	if err := json.Unmarshal(result.StructuredContent, &tasks); err != nil {
+		t.Fatalf("task_list structuredContent is not a task list: %v", err)
+	}
+	return tasks
+}
+
+// assertTaskEntriesMatchStore compares the observed entries to a store view on
+// the fields the contract names: ids, types, descriptions, statuses, dependency
+// links, notes, and ordering.
+func assertTaskEntriesMatchStore(t *testing.T, got []observedTask, want []taskpkg.Task, label string) {
+	t.Helper()
+	if len(got) != len(want) {
+		t.Fatalf("%s lists %d task(s), want the store's %d", label, len(got), len(want))
+	}
+	for i := range want {
+		w := want[i]
+		g := got[i]
+		if g.ID != w.ID {
+			t.Fatalf("%s entry %d id = %d, want %d", label, i, g.ID, w.ID)
+		}
+		if g.Type != string(w.Type) {
+			t.Fatalf("%s task %d type = %q, want %q", label, w.ID, g.Type, w.Type)
+		}
+		if g.Description != w.Description {
+			t.Fatalf("%s task %d description = %q, want %q", label, w.ID, g.Description, w.Description)
+		}
+		if g.Status != string(w.Status) {
+			t.Fatalf("%s task %d status = %q, want %q", label, w.ID, g.Status, w.Status)
+		}
+		if !slices.Equal(g.DependsOn, w.DependsOn) {
+			t.Fatalf("%s task %d depends_on = %v, want %v", label, w.ID, g.DependsOn, w.DependsOn)
+		}
+		if !slices.Equal(g.Notes, w.Notes) {
+			t.Fatalf("%s task %d notes = %v, want %v", label, w.ID, g.Notes, w.Notes)
+		}
+	}
+}
+
+// bootTaskSurface starts one opted-in parent through the real serve process and
+// completes one turn, which commits the binding and leaves the parent idle. A
+// caller that needs a live prompt starts a held turn after seeding.
+func bootTaskSurface(t *testing.T) (*acpMCPFixture, *appwire.Client, rendezvous.Entry, *mcpSession) {
+	t.Helper()
+	f := newACPMCPFixture(t)
+	f.writeHarnesses(f.wireHarness("acp-wire-mcp-peer") + "\n[mcp.fixture]\ntools = true\n")
+	client, entry, closeOwner := f.boot("--acp-harness", "fixture")
+	t.Cleanup(closeOwner)
+	f.completeTurn(client, entry, "mcp-task-surface")
+
+	stdio := requireEvenerStdio(t, f.recordedServers("session-new-mcp.json"))
+	session := launchMCPHelperAfterBinding(t, stdio)
+	t.Cleanup(session.close)
+	initializeMCPHelper(t, session)
+	return f, client, entry, session
+}
+
+// taskCall relays one task_list call and returns the tool result when the
+// surface answered one.
+func taskCall(t *testing.T, session *mcpSession, id int, arguments map[string]any) (mcpNotesToolResult, mcpReplyClass, int) {
+	t.Helper()
+	return callNotesTool(t, session, id, "task_list", arguments)
+}
+
+// TestServeACPMCPTaskBareViewAtIdleParent pins that a bare task_list at an idle
+// parent answers the session task list the durable store holds, in store order.
+// The read carries no live-prompt gate.
+func TestServeACPMCPTaskBareViewAtIdleParent(t *testing.T) {
+	f, _, entry, session := bootTaskSurface(t)
+
+	seedTaskStore(t, f.state, entry.SessionID, []taskpkg.TaskInput{
+		{Type: taskpkg.TaskTypeImplement, Description: "scaffold the surface", Prompt: "scaffold it"},
+		{Type: taskpkg.TaskTypeVerify, Description: "check the scaffold", Prompt: "check it", DependsOn: []int{1}},
+	}, 0)
+
+	result, class, code := taskCall(t, session, 10, map[string]any{})
+	if class != mcpReplyResult {
+		t.Fatalf("idle bare task_list outcome = %q with code %d, want a task result", class, code)
+	}
+	if result.IsError {
+		t.Fatalf("idle bare task_list isError = true, want the task list")
+	}
+	oracle := loadTaskStore(t, f.state, entry.SessionID)
+	assertTaskEntriesMatchStore(t, decodeTaskState(t, result), oracle, "idle bare task_list")
+}
+
+// TestServeACPMCPTaskBareViewAtLiveParent pins that a bare task_list answers the
+// same list while a prompt is live: the read has no live-prompt gate.
+func TestServeACPMCPTaskBareViewAtLiveParent(t *testing.T) {
+	f, client, entry, session := bootTaskSurface(t)
+
+	seedTaskStore(t, f.state, entry.SessionID, []taskpkg.TaskInput{
+		{Type: taskpkg.TaskTypeImplement, Description: "work the surface", Prompt: "work it"},
+		{Type: taskpkg.TaskTypeFix, Description: "repair the surface", Prompt: "repair it"},
+	}, 1)
+
+	hold := f.startHeldTurn(client, entry)
+	defer f.cancelHeldTurn(client, entry, hold.Turn)
+
+	result, class, code := taskCall(t, session, 10, map[string]any{})
+	if class != mcpReplyResult {
+		t.Fatalf("live bare task_list outcome = %q with code %d, want a task result", class, code)
+	}
+	if result.IsError {
+		t.Fatalf("live bare task_list isError = true, want the task list")
+	}
+	oracle := loadTaskStore(t, f.state, entry.SessionID)
+	assertTaskEntriesMatchStore(t, decodeTaskState(t, result), oracle, "live bare task_list")
+}
+
+// TestServeACPMCPTaskAddSteersStore pins that an add at a live parent appends a
+// task with a store-assigned id and returns the native mutation snapshot: the
+// completed task carries settled=true, and the auto-advanced next task carries
+// started=true and is the current in_progress task.
+func TestServeACPMCPTaskAddSteersStore(t *testing.T) {
+	f, client, entry, session := bootTaskSurface(t)
+
+	seedTaskStore(t, f.state, entry.SessionID, []taskpkg.TaskInput{
+		{Type: taskpkg.TaskTypeImplement, Description: "finish the seed task", Prompt: "finish it"},
+	}, 1)
+
+	hold := f.startHeldTurn(client, entry)
+	defer f.cancelHeldTurn(client, entry, hold.Turn)
+
+	result, class, code := taskCall(t, session, 10, map[string]any{
+		"add": []any{
+			map[string]any{
+				"type":        "verify",
+				"description": "verify the surface",
+				"prompt":      "verify it",
+			},
+		},
+		"update": []any{
+			map[string]any{"id": 1, "status": "done"},
+		},
+	})
+	if class != mcpReplyResult {
+		t.Fatalf("add task_list outcome = %q with code %d, want a task result", class, code)
+	}
+	if result.IsError {
+		t.Fatalf("add task_list isError = true, want a successful mutation")
+	}
+	lines := decodeTaskState(t, result)
+	if len(lines) != 2 {
+		t.Fatalf("add task_list lists %d task(s), want the completed seed task and the added task", len(lines))
+	}
+	if lines[0].ID != 1 || lines[0].Status != string(taskpkg.TaskDone) {
+		t.Fatalf("add task_list task 1 = id %d status %q, want id 1 status %q",
+			lines[0].ID, lines[0].Status, taskpkg.TaskDone)
+	}
+	if lines[0].Settled == nil || !*lines[0].Settled {
+		t.Fatalf("add task_list task 1 settled = %v, want the settled marker", lines[0].Settled)
+	}
+	if lines[1].ID != 2 {
+		t.Fatalf("added task id = %d, want the store-assigned id 2", lines[1].ID)
+	}
+	if lines[1].Type != string(taskpkg.TaskTypeVerify) || lines[1].Description != "verify the surface" {
+		t.Fatalf("added task = type %q description %q, want the submitted verify task",
+			lines[1].Type, lines[1].Description)
+	}
+	if lines[1].Status != string(taskpkg.TaskInProgress) {
+		t.Fatalf("added task status = %q, want the auto-advanced %q", lines[1].Status, taskpkg.TaskInProgress)
+	}
+	if lines[1].Started == nil || !*lines[1].Started {
+		t.Fatalf("added task started = %v, want the current-task marker", lines[1].Started)
+	}
+
+	oracle := loadTaskStore(t, f.state, entry.SessionID)
+	if len(oracle) != 2 {
+		t.Fatalf("durable task store holds %d task(s), want the added task appended", len(oracle))
+	}
+	if oracle[0].ID != 1 || oracle[0].Status != taskpkg.TaskDone {
+		t.Fatalf("durable task 1 = id %d status %q, want id 1 status %q",
+			oracle[0].ID, oracle[0].Status, taskpkg.TaskDone)
+	}
+	if oracle[1].ID != 2 || oracle[1].Status != taskpkg.TaskInProgress || oracle[1].Description != "verify the surface" {
+		t.Fatalf("durable added task = id %d status %q description %q, want id 2 status %q description %q",
+			oracle[1].ID, oracle[1].Status, oracle[1].Description, taskpkg.TaskInProgress, "verify the surface")
+	}
+}
+
+// TestServeACPMCPTaskUpdateSteersStore pins that an update at a live parent
+// applies the status change and appended notes to the durable store and returns
+// the updated snapshot with the started marker for the newly current task.
+func TestServeACPMCPTaskUpdateSteersStore(t *testing.T) {
+	f, client, entry, session := bootTaskSurface(t)
+
+	seedTaskStore(t, f.state, entry.SessionID, []taskpkg.TaskInput{
+		{Type: taskpkg.TaskTypeImplement, Description: "surface task one", Prompt: "do one"},
+		{Type: taskpkg.TaskTypeResearch, Description: "surface task two", Prompt: "do two"},
+	}, 0)
+
+	hold := f.startHeldTurn(client, entry)
+	defer f.cancelHeldTurn(client, entry, hold.Turn)
+
+	result, class, code := taskCall(t, session, 10, map[string]any{
+		"update": []any{
+			map[string]any{"id": 1, "status": "in_progress", "notes": "surface note"},
+		},
+	})
+	if class != mcpReplyResult {
+		t.Fatalf("update task_list outcome = %q with code %d, want a task result", class, code)
+	}
+	if result.IsError {
+		t.Fatalf("update task_list isError = true, want a successful mutation")
+	}
+	lines := decodeTaskState(t, result)
+	if len(lines) != 2 {
+		t.Fatalf("update task_list lists %d task(s), want both seeded tasks", len(lines))
+	}
+	if lines[0].ID != 1 || lines[0].Status != string(taskpkg.TaskInProgress) {
+		t.Fatalf("update task_list task 1 = id %d status %q, want id 1 status %q",
+			lines[0].ID, lines[0].Status, taskpkg.TaskInProgress)
+	}
+	if lines[0].Started == nil || !*lines[0].Started {
+		t.Fatalf("update task_list task 1 started = %v, want the current-task marker", lines[0].Started)
+	}
+	if !slices.Equal(lines[0].Notes, []string{"surface note"}) {
+		t.Fatalf("update task_list task 1 notes = %v, want the appended note", lines[0].Notes)
+	}
+	if lines[1].Status != string(taskpkg.TaskOpen) || lines[1].Started != nil {
+		t.Fatalf("update task_list task 2 = status %q started %v, want the untouched open task",
+			lines[1].Status, lines[1].Started)
+	}
+
+	oracle := loadTaskStore(t, f.state, entry.SessionID)
+	if oracle[0].Status != taskpkg.TaskInProgress || !slices.Equal(oracle[0].Notes, []string{"surface note"}) {
+		t.Fatalf("durable task 1 = status %q notes %v, want status %q notes %v",
+			oracle[0].Status, oracle[0].Notes, taskpkg.TaskInProgress, []string{"surface note"})
+	}
+	if oracle[1].Status != taskpkg.TaskOpen {
+		t.Fatalf("durable task 2 status = %q, want the untouched %q", oracle[1].Status, taskpkg.TaskOpen)
+	}
+}
+
+// TestServeACPMCPTaskRefusals pins the native refusals as tool-level errors at a
+// live parent: an unknown task id on update, a second in_progress, and an empty
+// update. Each is an isError result, never a JSON-RPC error, and none changes
+// the store.
+func TestServeACPMCPTaskRefusals(t *testing.T) {
+	f, client, entry, session := bootTaskSurface(t)
+
+	seedTaskStore(t, f.state, entry.SessionID, []taskpkg.TaskInput{
+		{Type: taskpkg.TaskTypeImplement, Description: "current task", Prompt: "work it"},
+		{Type: taskpkg.TaskTypeVerify, Description: "waiting task", Prompt: "verify it"},
+	}, 1)
+
+	hold := f.startHeldTurn(client, entry)
+	defer f.cancelHeldTurn(client, entry, hold.Turn)
+
+	cases := []struct {
+		name      string
+		arguments map[string]any
+	}{
+		{"unknown task id", map[string]any{
+			"update": []any{map[string]any{"id": 99, "status": "done"}},
+		}},
+		{"second in_progress", map[string]any{
+			"update": []any{map[string]any{"id": 2, "status": "in_progress"}},
+		}},
+		{"empty update", map[string]any{
+			"update": []any{map[string]any{"id": 1}},
+		}},
+	}
+	for i, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			result, class, code := taskCall(t, session, 20+i, tc.arguments)
+			if class != mcpReplyResult {
+				t.Fatalf("task_list %s outcome = %q with code %d, want a tool error result", tc.name, class, code)
+			}
+			if !result.IsError {
+				t.Fatalf("task_list %s isError = false, want the native tool-level refusal", tc.name)
+			}
+			if len(result.StructuredContent) != 0 && string(result.StructuredContent) != "null" {
+				t.Fatalf("task_list %s carried a mutation payload, want the refusal only", tc.name)
+			}
+		})
+	}
+
+	oracle := loadTaskStore(t, f.state, entry.SessionID)
+	if oracle[0].Status != taskpkg.TaskInProgress || oracle[1].Status != taskpkg.TaskOpen {
+		t.Fatalf("refused updates changed the store: statuses = %q, %q, want %q, %q",
+			oracle[0].Status, oracle[1].Status, taskpkg.TaskInProgress, taskpkg.TaskOpen)
+	}
+}
+
+// TestServeACPMCPTaskMutatorGate pins that add and update arguments at an idle
+// parent draw the live-prompt refusal (-32012), while a bare call never does.
+// A bare call is a read; only a mutating call belongs to a live prompt.
+func TestServeACPMCPTaskMutatorGate(t *testing.T) {
+	f, _, entry, session := bootTaskSurface(t)
+
+	seedTaskStore(t, f.state, entry.SessionID, []taskpkg.TaskInput{
+		{Type: taskpkg.TaskTypeImplement, Description: "idle task", Prompt: "work it"},
+	}, 0)
+
+	// The bare call does not carry the live-prompt refusal.
+	_, class, code := taskCall(t, session, 10, map[string]any{})
+	if class == mcpReplyError && code == wantLivePromptRefusalCode {
+		t.Fatalf("idle bare task_list code = %d, want anything but the live-prompt refusal %d",
+			code, wantLivePromptRefusalCode)
+	}
+
+	mutators := []struct {
+		name      string
+		arguments map[string]any
+	}{
+		{"add", map[string]any{
+			"add": []any{map[string]any{"type": "implement", "description": "idle add", "prompt": "add it"}},
+		}},
+		{"update", map[string]any{
+			"update": []any{map[string]any{"id": 1, "status": "done"}},
+		}},
+	}
+	for i, tc := range mutators {
+		_, class, code := taskCall(t, session, 20+i, tc.arguments)
+		if class != mcpReplyError {
+			t.Fatalf("idle task_list %s outcome = %q with code %d, want the live-prompt refusal %d",
+				tc.name, class, code, wantLivePromptRefusalCode)
+		}
+		if code != wantLivePromptRefusalCode {
+			t.Fatalf("idle task_list %s code = %d, want the live-prompt refusal %d",
+				tc.name, code, wantLivePromptRefusalCode)
+		}
+	}
+}
