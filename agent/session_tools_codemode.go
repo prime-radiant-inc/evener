@@ -35,6 +35,7 @@ const (
 	defaultArtifactSearchCap      = 100
 	maxArtifactSearchCap          = 1000
 	maxArtifactLineBytes          = 512 << 10
+	maxArtifactLinesEncodedBytes  = 2 << 20
 	maxArtifactSearchEncodedBytes = 2 << 20
 )
 
@@ -782,15 +783,31 @@ func readArtifactLineWindow(r io.Reader, startLine, count int) (lines []string, 
 	br := bufio.NewReaderSize(r, 32<<10)
 	lines = make([]string, 0, min(count, 64))
 	endLine := startLine + count - 1
-	collectedBytes := 0
+	usedBytes := len(`{"lines":[],"startLine":0,"totalLines":0,"eof":false}`) + 32
+	budgetFull := false
 	for {
 		line, readErr := br.ReadString('\n')
 		if len(line) > 0 {
 			totalLines++
-			if totalLines >= startLine && totalLines <= endLine && collectedBytes < maxArtifactReadBytes {
+			if totalLines >= startLine && totalLines <= endLine && !budgetFull {
 				trimmed := strings.TrimSuffix(strings.TrimSuffix(line, "\n"), "\r")
-				lines = append(lines, trimmed)
-				collectedBytes += len(trimmed)
+				if len(trimmed) > maxArtifactLineBytes {
+					trimmed = runetrim.Cut(trimmed, maxArtifactLineBytes)
+				}
+				lineDelta := jsonEncodedBytes(trimmed) + 1
+				if len(lines) == 0 && usedBytes+lineDelta > maxArtifactLinesEncodedBytes {
+					for len(trimmed) > 0 && usedBytes+lineDelta > maxArtifactLinesEncodedBytes {
+						trimmed = runetrim.Cut(trimmed, len(trimmed)/2)
+						lineDelta = jsonEncodedBytes(trimmed) + 1
+					}
+					budgetFull = true
+				}
+				if usedBytes+lineDelta > maxArtifactLinesEncodedBytes {
+					budgetFull = true
+				} else {
+					lines = append(lines, trimmed)
+					usedBytes += lineDelta
+				}
 			}
 		}
 		if errors.Is(readErr, io.EOF) {

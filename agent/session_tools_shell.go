@@ -1098,6 +1098,31 @@ func runBufferedShell(ctx context.Context, env execenv.ExecutionEnvironment, dep
 	}, err
 }
 
+const maxGrepStructuredEncodedBytes = 2 << 20
+
+func boundGrepStructuredMatches(all []tool.GrepMatch) ([]tool.GrepMatch, bool) {
+	usedBytes := len(`{"matches":[],"truncated":true,"artifactRef":"artifact:01234567890123456789012345"}`) + 64
+	out := make([]tool.GrepMatch, 0, min(len(all), 64))
+	truncated := false
+	for _, m := range all {
+		mBytes := jsonEncodedBytes(m) + 1
+		if len(out) == 0 && usedBytes+mBytes > maxGrepStructuredEncodedBytes {
+			truncated = true
+			for len(m.Text) > 0 && usedBytes+mBytes > maxGrepStructuredEncodedBytes {
+				m.Text = runetrim.Cut(m.Text, len(m.Text)/2)
+				mBytes = jsonEncodedBytes(m) + 1
+			}
+		}
+		if usedBytes+mBytes > maxGrepStructuredEncodedBytes {
+			truncated = true
+			break
+		}
+		out = append(out, m)
+		usedBytes += mBytes
+	}
+	return out, truncated
+}
+
 func execFileGrep(ctx context.Context, env execenv.ExecutionEnvironment, args map[string]any) (any, error) {
 	g := parseFileGrepArgs(args)
 	if se, ok := env.(execenv.StructuredGrepExecutor); ok {
@@ -1106,9 +1131,9 @@ func execFileGrep(ctx context.Context, env execenv.ExecutionEnvironment, args ma
 			return res.Text, err
 		}
 		_, notes := searchresult.Split(res.Text)
-		matches := make([]tool.GrepMatch, len(res.Rows))
+		rawMatches := make([]tool.GrepMatch, len(res.Rows))
 		for i, row := range res.Rows {
-			matches[i] = tool.GrepMatch{
+			rawMatches[i] = tool.GrepMatch{
 				Path:      row.Path,
 				Line:      row.Line,
 				Text:      row.Text,
@@ -1116,11 +1141,12 @@ func execFileGrep(ctx context.Context, env execenv.ExecutionEnvironment, args ma
 				IsContext: row.IsContext,
 			}
 		}
+		matches, sizeTruncated := boundGrepStructuredMatches(rawMatches)
 		return tool.StructuredResult{
 			Output: res.Text,
 			Value: map[string]any{
 				"matches":   matches,
-				"truncated": searchresult.NotesReportTruncation(notes),
+				"truncated": searchresult.NotesReportTruncation(notes) || sizeTruncated,
 			},
 		}, nil
 	}
@@ -1141,9 +1167,10 @@ func structuredGrepValue(out string, g fileGrepArgs) map[string]any {
 	if mode == "" {
 		mode = "content"
 	}
+	matches, sizeTruncated := boundGrepStructuredMatches(parseGrepMatches(entries, mode, g.path))
 	return map[string]any{
-		"matches":   parseGrepMatches(entries, mode, g.path),
-		"truncated": truncated,
+		"matches":   matches,
+		"truncated": truncated || sizeTruncated,
 	}
 }
 

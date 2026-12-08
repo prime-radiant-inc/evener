@@ -51,6 +51,7 @@ func PromptCacheKey(activeRoute string, req BridgeLLMRequest) string {
 		System          string         `json:"system"`
 		Prompt          string         `json:"prompt"`
 		MaxTokens       int            `json:"max_tokens"`
+		HasSchema       bool           `json:"has_schema"`
 		Schema          map[string]any `json:"schema,omitempty"`
 	}
 	raw, _ := json.Marshal(keyPayload{
@@ -60,6 +61,7 @@ func PromptCacheKey(activeRoute string, req BridgeLLMRequest) string {
 		System:          req.System,
 		Prompt:          req.Prompt,
 		MaxTokens:       req.MaxTokens,
+		HasSchema:       req.Schema != nil,
 		Schema:          req.Schema,
 	})
 	sum := sha256.Sum256(raw)

@@ -297,29 +297,31 @@ type BridgeLLMResult struct {
 
 // BridgeAgentRunRequest describes one agents.run or agents.spawn host RPC.
 type BridgeAgentRunRequest struct {
-	Prompt              string             `json:"prompt"`
-	AgentType           string             `json:"agent_type,omitempty"`
-	Model               string             `json:"model,omitempty"`
-	ReasoningEffort     string             `json:"reasoning_effort,omitempty"`
-	DelegationAllowance *int               `json:"delegation_allowance,omitempty"`
-	Schema              map[string]any     `json:"schema,omitempty"`
-	Budget              *BridgeAgentBudget `json:"budget,omitempty"`
-	Isolation           string             `json:"isolation,omitempty"`
-	Tools               []string           `json:"tools,omitempty"`
-	Sandbox             string             `json:"sandbox,omitempty"`
-	TimeoutMS           int                `json:"timeout_ms,omitempty"`
-	Intent              string             `json:"intent,omitempty"`
-	Phase               string             `json:"phase,omitempty"`
+	Prompt              string              `json:"prompt"`
+	AgentType           string              `json:"agent_type,omitempty"`
+	Model               string              `json:"model,omitempty"`
+	ReasoningEffort     string              `json:"reasoning_effort,omitempty"`
+	DelegationAllowance *int                `json:"delegation_allowance,omitempty"`
+	Schema              map[string]any      `json:"schema,omitempty"`
+	Budget              *BridgeAgentBudget  `json:"budget,omitempty"`
+	Isolation           string              `json:"isolation,omitempty"`
+	Tools               []string            `json:"tools,omitempty"`
+	Sandbox             string              `json:"sandbox,omitempty"`
+	TimeoutMS           int                 `json:"timeout_ms,omitempty"`
+	Intent              string              `json:"intent,omitempty"`
+	Phase               string              `json:"phase,omitempty"`
+	OnHookStop          func(reason string) `json:"-"`
 }
 
 // BridgeAgentSendRequest describes one agents.send host RPC resuming a settled
 // child delegate with a follow-up message.
 type BridgeAgentSendRequest struct {
-	DelegateID string `json:"delegate_id"`
-	Message    string `json:"message"`
-	TimeoutMS  int    `json:"timeout_ms,omitempty"`
-	Intent     string `json:"intent,omitempty"`
-	Phase      string `json:"phase,omitempty"`
+	DelegateID string              `json:"delegate_id"`
+	Message    string              `json:"message"`
+	TimeoutMS  int                 `json:"timeout_ms,omitempty"`
+	Intent     string              `json:"intent,omitempty"`
+	Phase      string              `json:"phase,omitempty"`
+	OnHookStop func(reason string) `json:"-"`
 }
 
 // BridgeAgentSpawnResult is returned by BridgeHost.AgentSpawn.
@@ -827,7 +829,9 @@ func ExecuteCell(outerTurnCtx context.Context, req CellRequest) CellResult {
 
 	hookStopCh := make(chan string, 1)
 	var hookStopOnce sync.Once
+	var hookStoppedFlag atomic.Bool
 	notifyHookStop := func(reason string) {
+		hookStoppedFlag.Store(true)
 		hookStopOnce.Do(func() {
 			hookStopCh <- reason
 		})
@@ -974,7 +978,25 @@ func ExecuteCell(outerTurnCtx context.Context, req CellRequest) CellResult {
 		if err != nil {
 			return err
 		}
-		return req.Lease.WriteFrame(frame)
+		err = req.Lease.WriteFrame(frame)
+		if errors.Is(err, codemodewire.ErrFrameTooLarge) {
+			// Oversized host replies must never tear down the worker or abort the
+			// cell: deliver a catchable ToolError so JS can narrow or page instead.
+			fallback := codemodewire.HostResponsePayload{
+				OK: false,
+				Error: &codemodewire.HostError{
+					Name:    "ToolError",
+					Code:    "response_too_large",
+					Message: fmt.Sprintf("host response exceeded wire frame limit (%d bytes); narrow query, lower limit/count, or page via artifacts.read/lines/search", codemodewire.MaxFrameBytes),
+				},
+			}
+			frame, err = codemodewire.NewFrame(codemodewire.FrameHostResponse, epoch, cellGen, rep.reqID, fallback)
+			if err != nil {
+				return err
+			}
+			return req.Lease.WriteFrame(frame)
+		}
+		return err
 	}
 
 	handleBlobChunk := func(ch codemodewire.BlobChunkPayload) {
@@ -1148,6 +1170,15 @@ func ExecuteCell(outerTurnCtx context.Context, req CellRequest) CellResult {
 			_ = writeHostResponse(hostReply{
 				reqID:   frame.ReqID,
 				payload: limitErrorResponse("max_outstanding_host_calls", fmt.Sprintf("max outstanding host calls (%d) exceeded", limits.MaxOutstandingHostCalls)),
+			})
+			return
+		}
+
+		// Fence any new nested call once a PostToolUse hook has requested stop.
+		if hookStoppedFlag.Load() {
+			_ = writeHostResponse(hostReply{
+				reqID:   frame.ReqID,
+				payload: toolErrorResponse(hc.Method, "hook_stopped", "nested call fenced after post-tool hook requested stop", nil, ""),
 			})
 			return
 		}
@@ -1466,9 +1497,12 @@ func ExecuteCell(outerTurnCtx context.Context, req CellRequest) CellResult {
 				timer.Pause(true)
 				defer timer.Pause(false)
 
+				agentReq.OnHookStop = notifyHookStop
 				aRes, err := req.Host.AgentRun(cellCtx, agentReq)
 				if err != nil {
-					sendReply(frame.ReqID, classifyAgentErrorResponse("agents.run", err))
+					if !hookStoppedFlag.Load() {
+						sendReply(frame.ReqID, classifyAgentErrorResponse("agents.run", err))
+					}
 					return
 				}
 				stateMu.Lock()
@@ -1489,6 +1523,9 @@ func ExecuteCell(outerTurnCtx context.Context, req CellRequest) CellResult {
 					})
 				}
 				stateMu.Unlock()
+				if hookStoppedFlag.Load() {
+					return
+				}
 				sendReply(frame.ReqID, okJSONResponse(aRes))
 			})
 
@@ -1522,9 +1559,12 @@ func ExecuteCell(outerTurnCtx context.Context, req CellRequest) CellResult {
 				timer.Pause(true)
 				defer timer.Pause(false)
 
+				sendReq.OnHookStop = notifyHookStop
 				aRes, err := req.Host.AgentSend(cellCtx, sendReq)
 				if err != nil {
-					sendReply(frame.ReqID, classifyAgentErrorResponse("agents.send", err))
+					if !hookStoppedFlag.Load() {
+						sendReply(frame.ReqID, classifyAgentErrorResponse("agents.send", err))
+					}
 					return
 				}
 				stateMu.Lock()
@@ -1545,6 +1585,9 @@ func ExecuteCell(outerTurnCtx context.Context, req CellRequest) CellResult {
 					})
 				}
 				stateMu.Unlock()
+				if hookStoppedFlag.Load() {
+					return
+				}
 				sendReply(frame.ReqID, okJSONResponse(aRes))
 			})
 
@@ -1583,15 +1626,21 @@ func ExecuteCell(outerTurnCtx context.Context, req CellRequest) CellResult {
 					sendReply(frame.ReqID, toolErrorResponse("agents.spawn", "canceled", cellCtx.Err().Error(), nil, ""))
 					return
 				}
+				agentReq.OnHookStop = notifyHookStop
 				spawned, err := req.Host.AgentSpawn(cellCtx, agentReq)
 				if err != nil {
-					sendReply(frame.ReqID, classifyAgentErrorResponse("agents.spawn", err))
+					if !hookStoppedFlag.Load() {
+						sendReply(frame.ReqID, classifyAgentErrorResponse("agents.spawn", err))
+					}
 					return
 				}
 				if spawned.ID != "" {
 					stateMu.Lock()
 					launchedHandles = append(launchedHandles, spawned.ID)
 					stateMu.Unlock()
+				}
+				if hookStoppedFlag.Load() {
+					return
 				}
 				sendReply(frame.ReqID, okJSONResponse(spawned))
 			})
@@ -1721,6 +1770,16 @@ func ExecuteCell(outerTurnCtx context.Context, req CellRequest) CellResult {
 	// Main multiplexed cell event loop.
 loop:
 	for {
+		// Prioritize an already-signaled post-tool hook stop over delivering
+		// more replies or dispatching subsequent host calls.
+		select {
+		case reason := <-hookStopCh:
+			hookStopped = true
+			hookReason = reason
+			break loop
+		default:
+		}
+
 		// Release the CPU permit while the worker VM is suspended awaiting
 		// host RPC replies and no inbound/outbound frames are immediately ready.
 		if inFlight > 0 && len(frameCh) == 0 && len(replyCh) == 0 && req.Lease.HasCPUPermit() {

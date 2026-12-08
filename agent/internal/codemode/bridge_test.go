@@ -1324,3 +1324,76 @@ func TestCodeModeBridge_AgentSpawnDoesNotPauseCellTimeoutAfterReturningToJS(t *t
 		t.Fatal("cell hung past 80ms timeout because agents.spawn left the cell timer paused")
 	}
 }
+
+func TestCodeModeBridge_OversizedHostResponseReturnsCatchableErrorAndKeepsWorkerAlive(t *testing.T) {
+	t.Parallel()
+
+	var respCount atomic.Int32
+	pool := NewWorkerPool(PoolConfig{
+		BuildID: "oversized-reply",
+		SpawnFn: func(ctx context.Context) (*execenv.PipeHandle, error) {
+			return spawnScriptedWorker("oversized-reply", func(epoch uint64, eval codemodewire.Frame, fr *codemodewire.FrameReader, send func(codemodewire.Frame) error) {
+				hc, _ := codemodewire.NewFrame(codemodewire.FrameHostCall, epoch, eval.CellGen, "hc-big", codemodewire.HostCallPayload{
+					Method: "tool",
+					Args:   json.RawMessage(`{"name":"big_tool","args":{}}`),
+				})
+				_ = send(hc)
+				resp, err := fr.ReadFrame()
+				if err != nil {
+					return
+				}
+				respCount.Add(1)
+				var hr codemodewire.HostResponsePayload
+				_ = codemodewire.DecodePayload(resp, &hr)
+				result, _ := json.Marshal(map[string]any{
+					"ok": hr.OK,
+					"code": func() string {
+						if hr.Error != nil {
+							return hr.Error.Code
+						}
+						return ""
+					}(),
+				})
+				done, _ := codemodewire.NewFrame(codemodewire.FrameCellDone, epoch, eval.CellGen, eval.ReqID, codemodewire.CellDonePayload{
+					OK:     true,
+					Result: result,
+				})
+				_ = send(done)
+			}), nil
+		},
+	})
+	defer pool.Close()
+
+	lease, err := pool.Acquire(context.Background(), "sess-oversized-reply")
+	if err != nil {
+		t.Fatalf("Acquire: %v", err)
+	}
+	defer lease.Release()
+
+	host := &stubBridgeHost{
+		execTool: func(context.Context, BridgeToolRequest) BridgeToolResult {
+			return BridgeToolResult{
+				OK:    true,
+				Value: map[string]any{"blob": strings.Repeat("A", codemodewire.MaxFrameBytes+64*1024)},
+			}
+		},
+	}
+
+	res := ExecuteCell(context.Background(), CellRequest{
+		CellID:    "cell-oversized-reply",
+		CellGen:   1,
+		Code:      "try { await tools.big_tool({}); } catch (e) { return e.code; }",
+		TimeoutMS: 5000,
+		Lease:     lease,
+		Host:      host,
+	})
+	if !res.OK {
+		t.Fatalf("cell aborted instead of delivering catchable error: status=%q code=%q err=%q", res.Status, res.ErrorCode, res.ErrorMessage)
+	}
+	if respCount.Load() != 1 {
+		t.Fatalf("worker received %d host responses, want 1", respCount.Load())
+	}
+	if !strings.Contains(res.Output, `"response_too_large"`) {
+		t.Fatalf("cell output = %q, want catchable response_too_large error", res.Output)
+	}
+}

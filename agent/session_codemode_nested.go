@@ -518,6 +518,11 @@ func (s *Session) execNestedTool(cellCtx, outerTurnCtx context.Context, outerCal
 	}
 
 	artifactRef := s.retainToolArtifact(&res)
+	if artifactRef == "" && structuredValueTruncated(res.StructuredValue) && len(res.RecoverableOutput) > 0 {
+		if ref, err := s.putArtifact(res.RecoverableOutput); err == nil {
+			artifactRef = ref
+		}
+	}
 	settledJob := extractNestedSettledJob(canonical, res)
 	launchedHandle := extractNestedLaunchedHandle(canonical, argsMap, res)
 	media := extractNestedMedia(argsMap, res)
@@ -635,6 +640,15 @@ func nestedErrorMessage(res tool.ExecResult) string {
 		return ""
 	}
 	return res.Output
+}
+
+func structuredValueTruncated(v any) bool {
+	m, ok := v.(map[string]any)
+	if !ok {
+		return false
+	}
+	trunc, _ := m["truncated"].(bool)
+	return trunc
 }
 
 func resolveNestedToolIntent(canonical string, args map[string]any) string {

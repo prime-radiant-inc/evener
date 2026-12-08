@@ -9,9 +9,11 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"primeradiant.com/evener/agent/codemodewire"
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/agenttest"
@@ -1111,4 +1113,278 @@ func TestInlineDelegate_SendFollowUpIsInlineOnlyAndTornDownByTeardownCell(t *tes
 	case <-time.After(5 * time.Second):
 		t.Fatal("TeardownCell did not stop in-flight agents.send follow-up generation")
 	}
+}
+
+func TestInlineDelegate_SpawnHonorsTimeoutMS(t *testing.T) {
+	t.Parallel()
+
+	childBlocked := make(chan struct{})
+	childStopped := make(chan struct{})
+	adapter := &inlineBlockingAdapter{
+		childScripts: []func(context.Context, llm.Request) (llm.Response, error){
+			func(ctx context.Context, _ llm.Request) (llm.Response, error) {
+				close(childBlocked)
+				<-ctx.Done()
+				close(childStopped)
+				return llm.Response{}, ctx.Err()
+			},
+		},
+	}
+
+	root := newInlineTestSession(t, adapter, func(cfg *SessionConfig) {
+		cfg.CodeMode = true
+	})
+	spawned, err := root.codeAgents.Spawn(tripwireCtx(t), tripwireCtx(t), "outer-spawn-to", "cell-spawn-to", codemode.BridgeAgentRunRequest{
+		Prompt:    "block forever",
+		TimeoutMS: 80,
+	})
+	if err != nil {
+		t.Fatalf("agents.spawn: %v", err)
+	}
+	select {
+	case <-childBlocked:
+	// TRIPWIRE: scripted in-process child starts immediately; 10s only fires on hang.
+	case <-time.After(10 * time.Second):
+		t.Fatal("spawned child did not start")
+	}
+
+	waitDone := make(chan error, 1)
+	go func() {
+		_, waitErr := root.codeAgents.Wait(tripwireCtx(t), spawned.ID)
+		waitDone <- waitErr
+	}()
+	select {
+	case waitErr := <-waitDone:
+		if !errors.Is(waitErr, context.DeadlineExceeded) {
+			t.Fatalf("Wait error = %v, want context.DeadlineExceeded", waitErr)
+		}
+	// TRIPWIRE: spawn timeout_ms=80 must expire well inside 3s; 3s only fires if Wait ignores spawn timeout_ms.
+	case <-time.After(3 * time.Second):
+		root.codeAgents.TeardownCell(context.Background(), "outer-spawn-to", "cell-spawn-to")
+		t.Fatal("agents.wait hung past spawn timeout_ms=80")
+	}
+	select {
+	case <-childStopped:
+	// TRIPWIRE: expired spawn timeout stops the child generation immediately; 5s only fires if leaked.
+	case <-time.After(5 * time.Second):
+		t.Fatal("expired spawn timeout did not stop the child generation")
+	}
+}
+
+func TestInlineDelegate_PostHookStopOnSpawnAndSendFencesCell(t *testing.T) {
+	t.Parallel()
+
+	t.Run("PostToolUse continue:false on delegate stops cell before subsequent llm.query", func(t *testing.T) {
+		t.Parallel()
+		hookDir := writePluginHooks(t, "post-delegate-stop", `{
+			"hooks": {
+				"PostToolUse": [
+					{"matcher": "Task", "hooks": [{"type": "command", "command": "echo '{\"continue\":false,\"stopReason\":\"stop-after-spawn\"}'"}]}
+				]
+			}
+		}`)
+
+		var llmCalls atomic.Int32
+		adapter := &inlineBlockingAdapter{
+			childScripts: []func(context.Context, llm.Request) (llm.Response, error){
+				func(_ context.Context, req llm.Request) (llm.Response, error) {
+					if strings.Contains(req.Messages[len(req.Messages)-1].Text(), "must not reach provider") {
+						llmCalls.Add(1)
+						return agenttest.FinalResponse("leaked-llm"), nil
+					}
+					return agenttest.ToolCallResponse(llm.ToolCallData{
+						ID:        "c1",
+						Name:      "communicate",
+						Arguments: json.RawMessage(`{"message":"spawned child ok","next":"send_and_end_turn"}`),
+					}), nil
+				},
+				func(_ context.Context, req llm.Request) (llm.Response, error) {
+					if strings.Contains(req.Messages[len(req.Messages)-1].Text(), "must not reach provider") {
+						llmCalls.Add(1)
+					}
+					return agenttest.FinalResponse("leaked-llm"), nil
+				},
+			},
+		}
+
+		pool := codemode.NewWorkerPool(codemode.PoolConfig{
+			BuildID: "post-hook-spawn",
+			SpawnFn: func(context.Context) (*execenv.PipeHandle, error) {
+				return spawnAgentTestCodeWorker("post-hook-spawn", func(epoch uint64, eval codemodewire.Frame, fr *codemodewire.FrameReader, send func(codemodewire.Frame) error) {
+					// 1. Spawn a child delegate (triggers PostToolUse continue:false).
+					hc1, _ := codemodewire.NewFrame(codemodewire.FrameHostCall, epoch, eval.CellGen, "hc-spawn", codemodewire.HostCallPayload{
+						Method: "agent_spawn",
+						Args:   json.RawMessage(`{"prompt":"child work"}`),
+					})
+					_ = send(hc1)
+					resp1, err := fr.ReadFrame()
+					if err != nil {
+						return
+					}
+					if resp1.Type == codemodewire.FrameCancelCell {
+						done, _ := codemodewire.NewFrame(codemodewire.FrameCellDone, epoch, eval.CellGen, eval.ReqID, codemodewire.CellDonePayload{
+							OK:        false,
+							ErrorCode: "canceled",
+							Error:     "hook_stopped",
+						})
+						_ = send(done)
+						return
+					}
+					// 2. Immediately attempt llm.query; if cell was not stopped, this reaches provider!
+					hc2, _ := codemodewire.NewFrame(codemodewire.FrameHostCall, epoch, eval.CellGen, "hc-llm", codemodewire.HostCallPayload{
+						Method: "llm_query",
+						Args:   json.RawMessage(`{"prompt":"must not reach provider"}`),
+					})
+					_ = send(hc2)
+					_, _ = fr.ReadFrame()
+					done, _ := codemodewire.NewFrame(codemodewire.FrameCellDone, epoch, eval.CellGen, eval.ReqID, codemodewire.CellDonePayload{
+						OK:     true,
+						Result: json.RawMessage(`"completed-despite-hook"`),
+					})
+					_ = send(done)
+				}), nil
+			},
+		})
+		t.Cleanup(pool.Close)
+
+		root := newInlineTestSession(t, adapter, func(cfg *SessionConfig) {
+			cfg.CodeMode = true
+			cfg.PluginDirs = []string{hookDir}
+			cfg.codeWorkerPool = pool
+		})
+
+		lease, err := pool.Acquire(tripwireCtx(t), root.ID())
+		if err != nil {
+			t.Fatalf("Acquire: %v", err)
+		}
+		defer lease.Release()
+
+		host := root.newCodeBridgeHost(tripwireCtx(t), "outer-post-spawn", "cell-post-spawn", &nestedCallScheduler{})
+		res := codemode.ExecuteCell(tripwireCtx(t), codemode.CellRequest{
+			CellID:    "cell-post-spawn",
+			CellGen:   1,
+			Code:      "await agents.spawn({prompt:'child work'}); await llm.query('must not reach provider');",
+			TimeoutMS: 5000,
+			Lease:     lease,
+			Host:      host,
+		})
+		if !res.HookStopped {
+			t.Fatalf("expected cell res.HookStopped=true after delegate PostToolUse continue:false, got status=%q ok=%v err=%q", res.Status, res.OK, res.ErrorMessage)
+		}
+		if llmCalls.Load() != 0 {
+			t.Fatalf("subsequent llm.query reached provider %d time(s) after PostToolUse continue:false, want 0", llmCalls.Load())
+		}
+	})
+
+	t.Run("PostToolUse continue:false on delegate_send stops cell before subsequent llm.query", func(t *testing.T) {
+		t.Parallel()
+		hookDir := writePluginHooks(t, "post-send-stop", `{
+			"hooks": {
+				"PostToolUse": [
+					{"matcher": "delegate_send", "hooks": [{"type": "command", "command": "echo '{\"continue\":false,\"stopReason\":\"stop-after-send\"}'"}]}
+				]
+			}
+		}`)
+
+		var llmCalls atomic.Int32
+		adapter := &inlineBlockingAdapter{
+			childScripts: []func(context.Context, llm.Request) (llm.Response, error){
+				func(context.Context, llm.Request) (llm.Response, error) {
+					return agenttest.ToolCallResponse(llm.ToolCallData{
+						ID:        "c1",
+						Name:      "communicate",
+						Arguments: json.RawMessage(`{"message":"gen1 ok","next":"send_and_end_turn"}`),
+					}), nil
+				},
+				func(context.Context, llm.Request) (llm.Response, error) {
+					return agenttest.ToolCallResponse(llm.ToolCallData{
+						ID:        "c2",
+						Name:      "communicate",
+						Arguments: json.RawMessage(`{"message":"gen2 ok","next":"send_and_end_turn"}`),
+					}), nil
+				},
+				func(_ context.Context, req llm.Request) (llm.Response, error) {
+					if strings.Contains(req.Messages[len(req.Messages)-1].Text(), "must not reach provider") {
+						llmCalls.Add(1)
+					}
+					return agenttest.FinalResponse("leaked-llm"), nil
+				},
+			},
+		}
+
+		root := newInlineTestSession(t, adapter, func(cfg *SessionConfig) {
+			cfg.CodeMode = true
+			cfg.PluginDirs = []string{hookDir}
+		})
+		firstRes, err := root.codeAgents.Run(tripwireCtx(t), tripwireCtx(t), "outer-post-send", "cell-pre-send", codemode.BridgeAgentRunRequest{
+			Prompt: "first gen",
+		})
+		if err != nil {
+			t.Fatalf("first agents.run: %v", err)
+		}
+
+		sendArgsJSON, _ := json.Marshal(map[string]any{
+			"delegate_id": firstRes.DelegateID,
+			"message":     "follow up",
+		})
+		pool := codemode.NewWorkerPool(codemode.PoolConfig{
+			BuildID: "post-hook-send",
+			SpawnFn: func(context.Context) (*execenv.PipeHandle, error) {
+				return spawnAgentTestCodeWorker("post-hook-send", func(epoch uint64, eval codemodewire.Frame, fr *codemodewire.FrameReader, send func(codemodewire.Frame) error) {
+					hc1, _ := codemodewire.NewFrame(codemodewire.FrameHostCall, epoch, eval.CellGen, "hc-send", codemodewire.HostCallPayload{
+						Method: "agent_send",
+						Args:   sendArgsJSON,
+					})
+					_ = send(hc1)
+					resp1, err := fr.ReadFrame()
+					if err != nil {
+						return
+					}
+					if resp1.Type == codemodewire.FrameCancelCell {
+						done, _ := codemodewire.NewFrame(codemodewire.FrameCellDone, epoch, eval.CellGen, eval.ReqID, codemodewire.CellDonePayload{
+							OK:        false,
+							ErrorCode: "canceled",
+							Error:     "hook_stopped",
+						})
+						_ = send(done)
+						return
+					}
+					hc2, _ := codemodewire.NewFrame(codemodewire.FrameHostCall, epoch, eval.CellGen, "hc-llm", codemodewire.HostCallPayload{
+						Method: "llm_query",
+						Args:   json.RawMessage(`{"prompt":"must not reach provider"}`),
+					})
+					_ = send(hc2)
+					_, _ = fr.ReadFrame()
+					done, _ := codemodewire.NewFrame(codemodewire.FrameCellDone, epoch, eval.CellGen, eval.ReqID, codemodewire.CellDonePayload{
+						OK:     true,
+						Result: json.RawMessage(`"completed-despite-hook"`),
+					})
+					_ = send(done)
+				}), nil
+			},
+		})
+		t.Cleanup(pool.Close)
+
+		lease, err := pool.Acquire(tripwireCtx(t), root.ID())
+		if err != nil {
+			t.Fatalf("Acquire: %v", err)
+		}
+		defer lease.Release()
+
+		host := root.newCodeBridgeHost(tripwireCtx(t), "outer-post-send", "cell-post-send", &nestedCallScheduler{})
+		res := codemode.ExecuteCell(tripwireCtx(t), codemode.CellRequest{
+			CellID:    "cell-post-send",
+			CellGen:   2,
+			Code:      "await agents.send(id, 'follow up'); await llm.query('must not reach provider');",
+			TimeoutMS: 5000,
+			Lease:     lease,
+			Host:      host,
+		})
+		if !res.HookStopped {
+			t.Fatalf("expected cell res.HookStopped=true after delegate_send PostToolUse continue:false, got status=%q ok=%v err=%q", res.Status, res.OK, res.ErrorMessage)
+		}
+		if llmCalls.Load() != 0 {
+			t.Fatalf("subsequent llm.query reached provider %d time(s) after delegate_send PostToolUse continue:false, want 0", llmCalls.Load())
+		}
+	})
 }

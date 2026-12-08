@@ -219,3 +219,30 @@ func (c *scriptedCommandRuntime) ExitCode(error) (int, bool) { return 0, false }
 func (c *scriptedCommandRuntime) Terminate() { c.terminateCalls++ }
 
 func (c *scriptedCommandRuntime) Kill() { c.killCalls++ }
+
+func TestOversizedShellScriptPreservesStdin(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	env := NewLocalExecutionEnvironment(dir)
+	t.Cleanup(env.Cleanup)
+
+	const body = "stdin_data=$(cat)\nprintf 'STDIN_LEN=%d AFTER=ok\\n' \"${#stdin_data}\"\n"
+	smallCmd := "# small\n" + body
+	largeCmd := "# " + strings.Repeat("p", shellStdinThresholdBytes+1024) + "\n" + body
+
+	smallRes, err := env.ExecCommand(context.Background(), smallCmd, 10_000, "", nil)
+	if err != nil {
+		t.Fatalf("small ExecCommand: %v (stderr=%q)", err, smallRes.Stderr)
+	}
+	largeRes, err := env.ExecCommand(context.Background(), largeCmd, 10_000, "", nil)
+	if err != nil {
+		t.Fatalf("large ExecCommand: %v (stderr=%q)", err, largeRes.Stderr)
+	}
+	if smallRes.Stdout != "STDIN_LEN=0 AFTER=ok\n" {
+		t.Fatalf("small stdout = %q, want STDIN_LEN=0 AFTER=ok\\n", smallRes.Stdout)
+	}
+	if largeRes.Stdout != smallRes.Stdout {
+		t.Fatalf("large stdout = %q, want exact parity with small stdout %q (cat consumed rest of script from stdin)", largeRes.Stdout, smallRes.Stdout)
+	}
+}

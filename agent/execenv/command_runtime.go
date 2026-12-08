@@ -2,6 +2,7 @@ package execenv
 
 import (
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"os/exec"
@@ -50,9 +51,9 @@ type commandRuntimeFactory interface {
 type systemCommandRuntimeFactory struct{}
 
 // shellStdinThresholdBytes switches POSIX shell scripts approaching Linux's
-// 128 KiB MAX_ARG_STRLEN limit from `bash -o pipefail -c <script>` to
-// `bash -o pipefail -s` fed on stdin (when the caller supplied no stdin),
-// preventing fork/exec E2BIG errors on large inline scripts.
+// 128 KiB MAX_ARG_STRLEN limit from `bash -o pipefail -c <script>` to a
+// temporary script file in the sandbox-visible scratch directory so stdin
+// stays untouched while preventing fork/exec E2BIG errors on large scripts.
 const shellStdinThresholdBytes = 120 << 10
 
 func (systemCommandRuntimeFactory) Shell(command string) commandRuntime {
@@ -88,6 +89,8 @@ type systemCommandRuntime struct {
 	// program's refusal, and it keeps its plain start error.
 	wrapped          bool
 	oversizedScript  string
+	scriptFile       string
+	scriptErr        error
 	combinedOutput   io.Writer
 	outputReader     *os.File
 	outputDone       chan error
@@ -165,11 +168,16 @@ func (c *systemCommandRuntime) Args() []string { return c.cmd.Args }
 func (c *systemCommandRuntime) Configure(config commandRuntimeConfig) {
 	c.cmd.Dir = config.Dir
 	c.cmd.Stdin = config.Stdin
-	if c.oversizedScript != "" && config.Stdin == nil && len(c.cmd.Args) >= 4 && c.cmd.Args[len(c.cmd.Args)-2] == "-c" {
-		args := append([]string(nil), c.cmd.Args[:len(c.cmd.Args)-2]...)
-		args = append(args, "-s")
-		c.cmd.Args = args
-		c.cmd.Stdin = strings.NewReader(c.oversizedScript)
+	if c.oversizedScript != "" && len(c.cmd.Args) >= 4 && c.cmd.Args[len(c.cmd.Args)-2] == "-c" {
+		scriptPath, err := writeOversizedScriptFile(oversizedScriptDir(config), c.oversizedScript)
+		if err != nil {
+			c.scriptErr = err
+		} else {
+			c.scriptFile = scriptPath
+			args := append([]string(nil), c.cmd.Args[:len(c.cmd.Args)-2]...)
+			args = append(args, "--", scriptPath)
+			c.cmd.Args = args
+		}
 	}
 	if config.SysProcAttr != nil {
 		c.cmd.SysProcAttr = config.SysProcAttr
@@ -197,13 +205,68 @@ func (c *systemCommandRuntime) Configure(config commandRuntimeConfig) {
 }
 
 func (c *systemCommandRuntime) Start() error {
+	if c.scriptErr != nil {
+		c.removeScriptFile()
+		return c.scriptErr
+	}
+	var err error
 	if c.combinedOutput != nil {
-		return c.startCombined()
+		err = c.startCombined()
+	} else if !bufferedCaptureNeedsPipe(c.bufferedStdout) && !bufferedCaptureNeedsPipe(c.bufferedStderr) {
+		err = c.cmd.Start()
+	} else {
+		err = c.startBuffered()
 	}
-	if !bufferedCaptureNeedsPipe(c.bufferedStdout) && !bufferedCaptureNeedsPipe(c.bufferedStderr) {
-		return c.cmd.Start()
+	if err != nil {
+		c.removeScriptFile()
 	}
-	return c.startBuffered()
+	return err
+}
+
+func (c *systemCommandRuntime) removeScriptFile() {
+	if c.scriptFile != "" {
+		_ = os.Remove(c.scriptFile)
+		c.scriptFile = ""
+	}
+}
+
+func oversizedScriptDir(config commandRuntimeConfig) string {
+	if config.Wrapper != nil {
+		if dir := strings.TrimSpace(config.Wrapper.SessionTmp()); dir != "" {
+			return dir
+		}
+	}
+	for _, key := range []string{"EVENER_SCRATCH_DIR=", "TMPDIR="} {
+		for _, kv := range config.Env {
+			if val, ok := strings.CutPrefix(kv, key); ok && strings.TrimSpace(val) != "" {
+				return strings.TrimSpace(val)
+			}
+		}
+	}
+	return os.TempDir()
+}
+
+func writeOversizedScriptFile(dir, script string) (string, error) {
+	if dir != "" {
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			return "", fmt.Errorf("prepare script dir %q: %w", dir, err)
+		}
+	}
+	f, err := os.CreateTemp(dir, ".evener-cmd-*.sh")
+	if err != nil {
+		return "", fmt.Errorf("create oversized script file: %w", err)
+	}
+	path := f.Name()
+	if _, err := f.WriteString(script); err != nil {
+		_ = f.Close()
+		_ = os.Remove(path)
+		return "", fmt.Errorf("write oversized script file: %w", err)
+	}
+	if err := f.Close(); err != nil {
+		_ = os.Remove(path)
+		return "", fmt.Errorf("close oversized script file: %w", err)
+	}
+	return path, nil
 }
 
 // bufferedCaptureNeedsPipe reports whether a buffered destination requires an
@@ -371,6 +434,7 @@ func (c *systemCommandRuntime) collectBufferedOutput() error {
 }
 
 func (c *systemCommandRuntime) Wait() error {
+	defer c.removeScriptFile()
 	processErr := c.cmd.Wait()
 	c.signalName = processSignalName(c.cmd.ProcessState)
 	// The leader is reaped: any process still in its group is a descendant

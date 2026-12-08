@@ -1172,3 +1172,88 @@ func TestSearchArtifactLines_BoundsEncodedResultUnderFrameLimit(t *testing.T) {
 		t.Fatalf("WriteFrame(host_response) rejected search result: %v (payload=%d bytes)", err, len(raw))
 	}
 }
+
+func TestReadArtifactLineWindowAndGrep_BoundEncodedResultUnderFrameLimit(t *testing.T) {
+	t.Parallel()
+
+	// 1. artifacts.lines: lines whose JSON encoding exceeds 4 MiB must stop before
+	// overflowing and report eof=false so the caller can continue from startLine+len(lines).
+	t.Run("readArtifactLineWindow bounds encoded JSON under MaxFrameBytes", func(t *testing.T) {
+		t.Parallel()
+		// 12 lines of 300 KiB quotes -> raw 3.6 MiB, JSON-escaped >7.2 MiB!
+		var buf strings.Builder
+		quotedLine := strings.Repeat(`"`, 300*1024)
+		for range 12 {
+			buf.WriteString(quotedLine)
+			buf.WriteByte('\n')
+		}
+		lines, total, eof, err := readArtifactLineWindow(strings.NewReader(buf.String()), 1, 12)
+		if err != nil {
+			t.Fatalf("readArtifactLineWindow: %v", err)
+		}
+		if total != 12 {
+			t.Fatalf("totalLines = %d, want 12", total)
+		}
+		if eof {
+			t.Fatalf("expected eof=false when lines are bounded by encoded size (got %d/%d lines)", len(lines), total)
+		}
+		if len(lines) == 0 {
+			t.Fatal("expected at least one line to fit")
+		}
+		raw, err := json.Marshal(map[string]any{
+			"lines":      lines,
+			"startLine":  1,
+			"totalLines": total,
+			"eof":        eof,
+		})
+		if err != nil {
+			t.Fatalf("marshal lines result: %v", err)
+		}
+		if len(raw) >= codemodewire.MaxFrameBytes {
+			t.Fatalf("encoded lines result = %d bytes, want < %d", len(raw), codemodewire.MaxFrameBytes)
+		}
+	})
+
+	// 2. tools.grep: several megabytes of matching rows must be bounded under 4 MiB
+	// with truncated=true and an artifactRef recovery handle on the nested bridge result.
+	t.Run("execFileGrep bounds structured matches under MaxFrameBytes with truncated=true", func(t *testing.T) {
+		t.Parallel()
+		dir := t.TempDir()
+		logPath := filepath.Join(dir, "huge.log")
+		var sb strings.Builder
+		pad := strings.Repeat("x", 20*1024)
+		for i := range 250 {
+			fmt.Fprintf(&sb, "HIT_%03d %s\n", i, pad)
+		}
+		if err := os.WriteFile(logPath, []byte(sb.String()), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		env := execenv.NewLocalExecutionEnvironment(dir)
+		sess := newSession(t, withEnv(env))
+		out := sess.execNestedTool(tripwireCtx(t), tripwireCtx(t), "outer-grep-big", "cell-grep-big", nil, NestedToolRequest{
+			CallID: "inner-grep-big",
+			Tool:   "grep",
+			Args:   json.RawMessage(`{"pattern":"HIT_","max_results":250,"intent":"Grepping large log"}`),
+		})
+		if !out.OK {
+			t.Fatalf("nested grep failed: code=%q msg=%q", out.ErrorCode, out.ErrorMessage)
+		}
+		sv, ok := out.StructuredValue.(map[string]any)
+		if !ok {
+			t.Fatalf("grep StructuredValue = %T, want map[string]any", out.StructuredValue)
+		}
+		if sv["truncated"] != true {
+			t.Fatalf("grep StructuredValue[truncated] = %#v, want true", sv["truncated"])
+		}
+		if out.ArtifactRef == "" {
+			t.Fatalf("expected non-empty ArtifactRef when grep output is truncated")
+		}
+		raw, err := json.Marshal(attachArtifactRefToStructuredValue(sv, out.ArtifactRef))
+		if err != nil {
+			t.Fatalf("marshal grep result: %v", err)
+		}
+		if len(raw) >= codemodewire.MaxFrameBytes {
+			t.Fatalf("encoded grep result = %d bytes, want < %d", len(raw), codemodewire.MaxFrameBytes)
+		}
+	})
+}

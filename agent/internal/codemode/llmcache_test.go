@@ -123,3 +123,26 @@ func TestPromptCache_SingleflightDedupDeleteOnErrorAndCloneIsolation(t *testing.
 		t.Fatalf("after panic = hit:%v text:%q err:%v, want miss+after-panic-ok", hitAfterPanic, afterPanic.Text, afterPanic.Err)
 	}
 }
+
+func TestPromptCacheKey_DistinguishesMissingVsEmptySchema(t *testing.T) {
+	t.Parallel()
+
+	textKey := PromptCacheKey("openai/gpt-5.2", BridgeLLMRequest{
+		Prompt: "return json",
+		Schema: nil,
+	})
+	emptySchemaKey := PromptCacheKey("openai/gpt-5.2", BridgeLLMRequest{
+		Prompt: "return json",
+		Schema: map[string]any{},
+	})
+	if textKey == emptySchemaKey {
+		t.Fatalf("PromptCacheKey collided between nil schema and empty schema {}: both %q", textKey)
+	}
+	emptySchemaKey2 := PromptCacheKey("openai/gpt-5.2", BridgeLLMRequest{
+		Prompt: "return json",
+		Schema: map[string]any{},
+	})
+	if emptySchemaKey != emptySchemaKey2 {
+		t.Fatalf("identical empty schemas produced different keys: %q vs %q", emptySchemaKey, emptySchemaKey2)
+	}
+}

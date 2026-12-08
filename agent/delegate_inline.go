@@ -66,6 +66,7 @@ type inlineDelegateArgs struct {
 	TimeoutMS           int
 	Intent              string
 	Phase               string
+	OnHookStop          func(reason string)
 }
 
 // InlineDelegateHandle identifies one launched InlineOnly child delegate owned
@@ -85,6 +86,7 @@ type InlineDelegateHandle struct {
 	Intent         string
 	Phase          string
 	StartedAt      time.Time
+	Deadline       time.Time
 	HasSchema      bool
 
 	state *inlineDelegateState
@@ -102,6 +104,8 @@ type inlineDelegateState struct {
 	hasResult       bool
 	commits         []*delegateToolResultCommit
 	preservedWT     string
+	hookStopped     bool
+	hookStopReason  string
 }
 
 func (st *inlineDelegateState) releaseSlotOnce() {
@@ -281,18 +285,24 @@ func (s *Session) runInlineDelegateWithOuterCtx(cellCtx, outerTurnCtx context.Co
 	}
 
 	res := s.dispatchToolCall(dispatchCtx, call, false)
-	earlyPost, _, _ := s.runPostToolHooksWithStatus(dispatchCtx, call, res)
+	earlyPost, hookStopped, hookStopReason := s.runPostToolHooksWithStatus(dispatchCtx, call, res)
 	if earlyPost != nil {
 		res = *earlyPost
 	}
 
 	if res.IsError {
+		if hookStopped && args.OnHookStop != nil {
+			args.OnHookStop(hookStopReason)
+		}
 		if res.Err != nil {
 			return InlineDelegateHandle{}, res.Err
 		}
 		return InlineDelegateHandle{}, errors.New(res.Output)
 	}
 	if spec.handle == nil {
+		if hookStopped && args.OnHookStop != nil {
+			args.OnHookStop(hookStopReason)
+		}
 		return InlineDelegateHandle{}, errors.New("inline delegate launch did not produce a handle")
 	}
 
@@ -303,6 +313,10 @@ func (s *Session) runInlineDelegateWithOuterCtx(cellCtx, outerTurnCtx context.Co
 	}
 	handle.Phase = args.Phase
 	handle.StartedAt = s.sclock().Now()
+	handle.state.mu.Lock()
+	handle.state.hookStopped = hookStopped
+	handle.state.hookStopReason = hookStopReason
+	handle.state.mu.Unlock()
 	return handle, nil
 }
 
@@ -385,6 +399,7 @@ func inlineArgsFromBridge(req codemode.BridgeAgentRunRequest) inlineDelegateArgs
 		TimeoutMS:           req.TimeoutMS,
 		Intent:              req.Intent,
 		Phase:               req.Phase,
+		OnHookStop:          req.OnHookStop,
 	}
 }
 
@@ -522,13 +537,16 @@ func (h *sessionCodeAgentHost) Send(cellCtx, outerTurnCtx context.Context, outer
 	})
 
 	res := s.dispatchToolCall(dispatchCtx, call, false)
-	earlyPost, _, _ := s.runPostToolHooksWithStatus(dispatchCtx, call, res)
+	earlyPost, hookStopped, hookStopReason := s.runPostToolHooksWithStatus(dispatchCtx, call, res)
 	if earlyPost != nil {
 		res = *earlyPost
 	}
 	durMS := max(s.sclock().Now().Sub(startedAt).Milliseconds(), 0)
 
 	if res.IsError {
+		if hookStopped && req.OnHookStop != nil {
+			req.OnHookStop(hookStopReason)
+		}
 		errMsg := res.Output
 		if res.Err != nil {
 			errMsg = res.Err.Error()
@@ -666,6 +684,9 @@ func (h *sessionCodeAgentHost) Send(cellCtx, outerTurnCtx context.Context, outer
 		Error:          endErr,
 		LaunchedHandle: out.DelegateID,
 	})
+	if hookStopped && req.OnHookStop != nil {
+		req.OnHookStop(hookStopReason)
+	}
 	return out, nil
 }
 
@@ -675,6 +696,9 @@ func (h *sessionCodeAgentHost) Spawn(ctx context.Context, outerTurnCtx context.C
 		return codemode.BridgeAgentSpawnResult{}, err
 	}
 	stored := handle
+	if req.TimeoutMS > 0 {
+		stored.Deadline = h.session.sclock().Now().Add(time.Duration(req.TimeoutMS) * time.Millisecond)
+	}
 	h.mu.Lock()
 	h.cells[cellID] = append(h.cells[cellID], &stored)
 	h.byID[stored.DelegateID] = &stored
@@ -691,6 +715,17 @@ func (h *sessionCodeAgentHost) Spawn(ctx context.Context, outerTurnCtx context.C
 		Status:         "started",
 		LaunchedHandle: stored.DelegateID,
 	})
+	var hookStopped bool
+	var hookStopReason string
+	if stored.state != nil {
+		stored.state.mu.Lock()
+		hookStopped = stored.state.hookStopped
+		hookStopReason = stored.state.hookStopReason
+		stored.state.mu.Unlock()
+	}
+	if hookStopped && req.OnHookStop != nil {
+		req.OnHookStop(hookStopReason)
+	}
 	return codemode.BridgeAgentSpawnResult{
 		ID:            stored.DelegateID,
 		TranscriptRef: stored.TranscriptRef,
@@ -702,29 +737,7 @@ func (h *sessionCodeAgentHost) Run(ctx context.Context, outerTurnCtx context.Con
 	if err != nil {
 		return codemode.BridgeAgentResult{}, err
 	}
-	waitCtx := ctx
-	var cancel context.CancelFunc
-	if req.TimeoutMS > 0 {
-		waitCtx, cancel = context.WithTimeout(ctx, time.Duration(req.TimeoutMS)*time.Millisecond)
-		defer cancel()
-	}
-	res, waitErr := h.Wait(waitCtx, spawned.ID)
-	if waitErr != nil {
-		// If per-call timeout expired while outer cell is still alive, stop and
-		// clean up this child immediately before returning the error.
-		if req.TimeoutMS > 0 && ctx.Err() == nil {
-			if _, stopErr := h.Stop(context.WithoutCancel(ctx), spawned.ID); stopErr != nil {
-				h.mu.Lock()
-				handle := h.byID[spawned.ID]
-				h.mu.Unlock()
-				if handle != nil {
-					h.reportTeardownStopError(handle, stopErr)
-				}
-			}
-		}
-		return codemode.BridgeAgentResult{}, waitErr
-	}
-	return res, nil
+	return h.Wait(ctx, spawned.ID)
 }
 
 func (h *sessionCodeAgentHost) Wait(ctx context.Context, id string) (codemode.BridgeAgentResult, error) {
@@ -753,11 +766,27 @@ func (h *sessionCodeAgentHost) Wait(ctx context.Context, id string) (codemode.Br
 	waiter := st.waiter
 	st.mu.Unlock()
 
-	resolution := h.session.delegateController.waitForDelegateInline(ctx, waiter)
+	waitCtx := ctx
+	if waitCtx == nil {
+		waitCtx = context.Background()
+	}
+	var cancel context.CancelFunc
+	if !handle.Deadline.IsZero() {
+		waitCtx, cancel = context.WithDeadline(waitCtx, handle.Deadline)
+		defer cancel()
+	}
+
+	resolution := h.session.delegateController.waitForDelegateInline(waitCtx, waiter)
 	if resolution.fallback || resolution.packet == nil {
 		// Abort any racing commit that arrived on a fallback resolution so it
 		// never lingers in c.deliveries.
 		abortResolutionCommits(resolution)
+		if !handle.Deadline.IsZero() && errors.Is(waitCtx.Err(), context.DeadlineExceeded) && (ctx == nil || ctx.Err() == nil) {
+			if _, stopErr := h.Stop(context.WithoutCancel(waitCtx), handle.DelegateID); stopErr != nil {
+				h.reportTeardownStopError(handle, stopErr)
+			}
+			return codemode.BridgeAgentResult{}, context.DeadlineExceeded
+		}
 		if ctx != nil && ctx.Err() != nil {
 			return codemode.BridgeAgentResult{}, ctx.Err()
 		}
