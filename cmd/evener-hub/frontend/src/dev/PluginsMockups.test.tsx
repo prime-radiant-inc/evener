@@ -9,53 +9,44 @@ function catalogRows(container: HTMLElement): HTMLElement[] {
   );
 }
 
-test("the mockup browse segment exercises shipped split and whole catalog rows", async () => {
+test("every catalog row the mockup renders is one whole-button target with no Install of its own", async () => {
   const user = userEvent.setup();
   const { container } = render(<PluginsMockups />);
   await user.click(screen.getByRole("radio", { name: "Browse" }));
   const rows = catalogRows(container);
   expect(rows.length).toBeGreaterThan(1);
-  let split = 0;
-  let whole = 0;
   for (const row of rows) {
-    const buttons = row.tagName === "BUTTON" ? [row] : within(row).getAllByRole("button");
-    if (row.tagName === "BUTTON") {
-      whole++;
-      expect(buttons).toHaveLength(1);
-    } else {
-      split++;
-      expect(buttons).toHaveLength(2);
-      for (const button of buttons) expect(button.parentElement?.closest("button")).toBeNull();
-    }
+    // The shipped sheet-opener contract: the row itself is the button, and
+    // the one Install lives in the sheet it opens - never on the row.
+    expect(row.tagName).toBe("BUTTON");
+    expect(within(row).queryByRole("button", { name: "Install" })).toBeNull();
   }
-  expect(split).toBeGreaterThan(0);
-  expect(whole).toBeGreaterThan(0);
 });
 
-test("the mockup's split catalog row operates its Install control without collapsing the pair", async () => {
+test("a shipped catalog row's one target fires its open and stays a single button", async () => {
   const user = userEvent.setup();
   const { container } = render(<PluginsMockups />);
   await user.click(screen.getByRole("radio", { name: "Browse" }));
-  const row = catalogRows(container).find((candidate) => candidate.tagName !== "BUTTON");
-  const install = row === undefined ? null : within(row).queryByRole("button", { name: "Install" });
-  if (row === undefined || install === null) throw new Error("no split catalog row with an Install control");
-  const wrapper = row.parentElement;
-  expect(wrapper?.getAttribute("data-install-clicks")).toBe("0");
-  await user.click(install);
-  // The click reached the shipped control's handler rather than the row's
-  // select, the control owns its click (no nesting), and the row is still the
-  // same two-button split after the interaction.
-  expect(wrapper?.getAttribute("data-install-clicks")).toBe("1");
-  expect(install.parentElement?.closest("button")).toBeNull();
-  expect(within(row).getAllByRole("button")).toHaveLength(2);
+  const wrapper = container.querySelector("[data-open-clicks]");
+  if (!(wrapper instanceof HTMLElement)) throw new Error("no shipped catalog row rendered");
+  const row = wrapper.querySelector('[data-kind="plugin-row"][data-mode="catalog"]');
+  if (!(row instanceof HTMLElement)) throw new Error("no catalog row inside the wrapper");
+  expect(wrapper.getAttribute("data-open-clicks")).toBe("0");
+  expect(row.tagName).toBe("BUTTON");
+  expect(within(row).queryByRole("button", { name: "Install" })).toBeNull();
+  await user.click(row);
+  // The row's one target reached its open handler, and the row owns nothing
+  // but that target: still exactly one button, still in place.
+  expect(wrapper.getAttribute("data-open-clicks")).toBe("1");
+  expect(wrapper.querySelectorAll("button")).toHaveLength(1);
   expect(row.isConnected).toBe(true);
 });
 
-test("the proposed catalog row is a single target with no Install of its own", () => {
+test("every folded catalog row in the organized segment is a single target with no Install of its own", () => {
   render(<PluginsMockups />);
-  // Every rendered sosumi-ai catalog fold (the proposal opens one on the
-  // page) holds whole-button rows only: the row opens the plugin sheet and
-  // carries no trailing Install of its own - the sheet it opens holds the
+  // Every rendered sosumi-ai catalog fold (the organized segment opens one
+  // on the page) holds whole-button rows only: the row opens the plugin sheet
+  // and carries no trailing Install of its own - the sheet it opens holds the
   // one Install, so the affordance never appears twice on one flow.
   const folds = screen.getAllByRole("list", { name: "sosumi-ai catalog" });
   let sawRow = false;

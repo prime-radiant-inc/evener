@@ -14,8 +14,12 @@
 // illustrative - that read does not exist yet (open question 2).
 
 import type { PluginEntry } from "@evener/appwire-client";
+import type { PluginComponentsEntry } from "@evener/appwire-client/state/extensions";
 import { type ReactElement, type ReactNode, useId, useState } from "react";
-import { CatalogPluginRow as SharedCatalogPluginRow } from "../panes/plugins/PluginRow";
+import {
+  CatalogPluginRow as SharedCatalogPluginRow,
+  InstalledPluginRow as SharedInstalledPluginRow,
+} from "../panes/plugins/PluginRow";
 import { countsSummary as pluginCountsSummary } from "../panes/plugins/pluginCounts";
 import { pluginStatusChips } from "../panes/plugins/pluginStatusChips";
 import {
@@ -391,8 +395,8 @@ function countsSummary(contents: MockContents): string {
   );
 }
 
-function statusChips(plugin: MockPlugin): ReactElement[] {
-  const entry: PluginEntry = {
+function mockEntry(plugin: MockPlugin): PluginEntry {
+  return {
     plugin: plugin.name,
     marketplace: plugin.marketplace,
     version: plugin.version,
@@ -404,7 +408,25 @@ function statusChips(plugin: MockPlugin): ReactElement[] {
     lastUpdated: 0,
     updateAvailable: plugin.updateAvailable,
   };
-  return pluginStatusChips(entry);
+}
+
+function statusChips(plugin: MockPlugin): ReactElement[] {
+  return pluginStatusChips(mockEntry(plugin));
+}
+
+// The mock's flat hook strings become one-count events, so the shared row's
+// hook total matches the fixture's hook count.
+function mockComponents(plugin: MockPlugin): PluginComponentsEntry {
+  return {
+    status: "loaded",
+    components: {
+      skills: plugin.contents.skills,
+      agents: plugin.contents.agents,
+      commands: plugin.contents.commands,
+      hooks: plugin.contents.hooks.map((event) => ({ event, count: 1 })),
+      mcpServers: plugin.contents.mcpServers,
+    },
+  };
 }
 
 function dotState(plugin: MockPlugin): "idle" | "failed" | "ended" {
@@ -420,30 +442,16 @@ function dotState(plugin: MockPlugin): "idle" | "failed" | "ended" {
 // ---------------------------------------------------------------------------
 
 function InstalledPluginRow({ plugin }: { plugin: MockPlugin }) {
-  return (
-    <ListRow
-      leading={<StatusDot state={dotState(plugin)} />}
-      label={plugin.name}
-      chips={statusChips(plugin).length > 0 ? statusChips(plugin) : undefined}
-      meta={`@ ${plugin.marketplace} · v${plugin.version || "unknown"} · ${countsSummary(plugin.contents)}`}
-      onSelect={() => {}}
-    />
-  );
+  return <SharedInstalledPluginRow entry={mockEntry(plugin)} components={mockComponents(plugin)} onOpen={() => {}} />;
 }
 
 function CatalogPluginRow({ plugin }: { plugin: MockPlugin }) {
   // The mockup persists nothing, but the smoke test needs to see the shipped
-  // row's Install control reach a handler; the count is that observable.
-  const [installClicks, setInstallClicks] = useState(0);
+  // row's single target reach a handler; the count is that observable.
+  const [openClicks, setOpenClicks] = useState(0);
   return (
-    <div data-install-clicks={installClicks}>
-      <SharedCatalogPluginRow
-        plugin={plugin}
-        installed={plugin.installed}
-        installDisabled={false}
-        onOpen={() => {}}
-        onInstall={() => setInstallClicks((clicks) => clicks + 1)}
-      />
+    <div data-open-clicks={openClicks}>
+      <SharedCatalogPluginRow plugin={plugin} installed={plugin.installed} onOpen={() => setOpenClicks((c) => c + 1)} />
     </div>
   );
 }
@@ -738,10 +746,11 @@ function LauncherCard({ renderRow }: { renderRow: (plugin: MockPlugin) => ReactN
 function TodaySection() {
   return (
     <section id="today" className={styles.section}>
-      <h2 className={styles.sectionTitle}>1 · Today</h2>
+      <h2 className={styles.sectionTitle}>1 · Before the restore</h2>
       <p className={styles.sectionNote}>
-        The current screens, drawn with their real markup and this page&apos;s fixture data: three different row shapes
-        for the same thing, and no surface shows what a plugin contains.
+        The pre-restore screens (the 2026-11 inline era), drawn with their real markup and this page&apos;s fixture
+        data: three different row shapes for the same thing, and no surface shows what a plugin contains. Kept for
+        side-by-side comparison with the shipped shapes below.
       </p>
       <div className={styles.columns}>
         <div className={styles.column}>
@@ -870,10 +879,11 @@ function SharedRowSection() {
     <section id="rows" className={styles.section}>
       <h2 className={styles.sectionTitle}>2 · One row, every list</h2>
       <p className={styles.sectionNote}>
-        Installed and to-install render from one row composition. Installed rows carry the status dot, status chips, and
-        counts in meta (decision 3). Browse rows carry the description and an inline Install button, and still open the
-        detail sheet (decision 1: both). Browse rows use the shipped shared plugin row and ListRow trailing-control
-        composition. Upgrade, Remove, Enabled and Auto-upgrade live in the sheet. The filter and the segments work on
+        Installed and to-install render from the shipped shared row family. Installed rows carry the status dot, status
+        chips, and the version and counts in meta; the marketplace that owns the row names itself elsewhere (the
+        organized segment below groups by it), so the row does not. A catalog row is a single target - identity and
+        category only, no Install of its own: the one Install lives in the detail sheet&apos;s footer, and the sheet
+        owns dismissal. Upgrade, Remove, Enabled and Auto-upgrade live in the sheet. The filter and the segments work on
         this page.
       </p>
       <SettingsDemo />
@@ -1007,7 +1017,10 @@ function SpecSection() {
         <div className={styles.column}>
           <Eyebrow as="h3">Preserved</Eyebrow>
           <ul className={styles.plainList}>
-            <li>Installed / Browse / Sources segments, filters, help text, empty states, retry notices.</li>
+            <li>
+              Segments, filters, help text, empty states, retry notices - Plugins / Directories since the marketplaces
+              segment dissolved (2026-12-08).
+            </li>
             <li>
               Status chip vocabulary: broken, off by default, auto-upgrade, update available, installed. Same tones.
             </li>
@@ -1023,8 +1036,9 @@ function SpecSection() {
       <Eyebrow as="h3">Decisions (Jesse, 2026-11-08)</Eyebrow>
       <ol className={styles.questionList}>
         <li>
-          <strong>Install placement: both.</strong> Browse rows keep an inline Install button and open the detail sheet.
-          Needs the ListRow extension above; the composed rows in section 2 are the visual.
+          <strong>Install placement: the sheet (revised 2026-12-08).</strong> A catalog row is a single target that
+          opens the detail sheet; the one Install lives in that sheet&apos;s footer, so the affordance never appears
+          twice on one flow.
         </li>
         <li>
           <strong>Pre-install contents: deferred.</strong> To-install sheets show catalog metadata (description, author,
@@ -1032,8 +1046,9 @@ function SpecSection() {
           the natural follow-up when wanted.
         </li>
         <li>
-          <strong>Counts in list rows: included.</strong> Installed row meta reads &quot;@ marketplace · v1.2.3 · 7
-          skills · 9 MCP servers&quot;. Catalog rows gain counts too if the pre-install read lands later.
+          <strong>Counts in list rows: included (meta revised 2026-12-08).</strong> Installed row meta reads
+          &quot;v1.2.3 · 7 skills · 9 MCP servers&quot;; the marketplace&apos;s group header names the source, so the
+          row does not.
         </li>
         <li>
           <strong>Launcher rows: Switch rows, shared vocabulary.</strong> One-tap toggling unchanged, and each row lists
@@ -1041,8 +1056,8 @@ function SpecSection() {
         </li>
       </ol>
       <p className={styles.sectionNote}>
-        Phase 2 - merging the Browse and Sources screens into one marketplace surface - is deliberately not mocked here.
-        The shared row and sheet are shaped so that step inherits everything.
+        Phase 2 - the unified marketplace surface - is section 6 below (mocked 2026-12-07): the shared rows and sheet
+        compose straight into it.
       </p>
     </section>
   );
@@ -1169,9 +1184,9 @@ function MarketplaceCatalogList() {
   );
 }
 
-// Today's shape: the inline body a marketplace row expands under itself - the
-// catalog, the meta table, Refresh and Edit, the loud full-width danger
-// Remove, and Hide details at the very bottom.
+// The pre-restore shape: the inline body a marketplace row expands under
+// itself - the catalog, the meta table, Refresh and Edit, the loud
+// full-width danger Remove, and Hide details at the very bottom.
 function MarketplaceTodayList() {
   return (
     <ul aria-label="Marketplaces today" className={mpStyles.list}>
@@ -1457,13 +1472,11 @@ function MarketplaceGroup({
         </Button>
       </div>
       {installed.map((plugin) => (
-        <ListRow
+        <SharedInstalledPluginRow
           key={plugin.name}
-          leading={<StatusDot state={plugin.broken ? "failed" : "idle"} />}
-          label={plugin.name}
-          chips={statusChips(plugin)}
-          meta={`v${plugin.version || "unknown"} · ${countsSummary(plugin.contents)}`}
-          onSelect={() => onOpenPlugin(plugin)}
+          entry={mockEntry(plugin)}
+          components={mockComponents(plugin)}
+          onOpen={() => onOpenPlugin(plugin)}
         />
       ))}
       {folded.length > 0 && (
@@ -1471,33 +1484,17 @@ function MarketplaceGroup({
           <ul aria-label={`${name} catalog`} className={mpStyles.treeChildren}>
             {folded.map((plugin) => (
               <li key={plugin.name}>
-                <ProposedCatalogPluginRow plugin={plugin} onOpen={() => onOpenPlugin(plugin)} />
+                <SharedCatalogPluginRow
+                  plugin={plugin}
+                  installed={plugin.installed}
+                  onOpen={() => onOpenPlugin(plugin)}
+                />
               </li>
             ))}
           </ul>
         </Disclosure>
       )}
     </div>
-  );
-}
-
-// The proposed catalog row: identity only, one target - the row opens the
-// plugin sheet, and the single Install lives in that sheet's footer (v3
-// gave the row a trailing Install beside the chevron, so the same
-// affordance appeared twice on one flow; §10 keeps a row a single target).
-// The description drops from the row entirely (§10: "Display-only content a
-// row does not carry (a plugin's catalog description) is pulled lazily
-// through the browse cache"), and the category rides the mono meta line.
-function ProposedCatalogPluginRow({ plugin, onOpen }: { plugin: MockPlugin; onOpen: () => void }) {
-  return (
-    <ListRow
-      data-kind="plugin-row"
-      data-mode="catalog"
-      label={plugin.name}
-      chips={plugin.installed ? <Chip kind="installed">Installed</Chip> : undefined}
-      meta={plugin.category ?? ""}
-      onSelect={onOpen}
-    />
   );
 }
 
@@ -1619,7 +1616,7 @@ function MarketplaceSection({ live }: { live: boolean }) {
       </p>
       <div className={styles.frameGrid}>
         <div className={styles.frameCell}>
-          <p className={styles.frameLabel}>Today - the inline body in the 44rem column</p>
+          <p className={styles.frameLabel}>Before - the inline body in the 44rem column</p>
           <MarketplaceTodayList />
           <p className={styles.frameNote}>
             The shape from the screenshot that started the redesign: the expanded body pushes superpowers-marketplace
