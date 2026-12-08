@@ -969,6 +969,31 @@ func TestGrepSandboxedIgnoresRipgrep(t *testing.T) {
 	if !strings.Contains(out, "visible.txt") {
 		t.Errorf("sandboxed grep should still match non-denylisted files:\n%s", out)
 	}
+
+	// Also exercise both confined return paths of GrepStructured (directory walk
+	// and named file) in securepath_browse_fdops_unix.go.
+	dirRes, err := env.GrepStructured(context.Background(), pat, home, "", false, 100, "content")
+	if err != nil {
+		t.Fatalf("sandboxed GrepStructured(dir): %v", err)
+	}
+	if strings.Contains(dirRes.Text, "vault") || !strings.Contains(dirRes.Text, "visible.txt") {
+		t.Fatalf("sandboxed GrepStructured(dir) text = %q, want visible.txt without vault", dirRes.Text)
+	}
+	if len(dirRes.Rows) != 1 || dirRes.Rows[0].Path != "visible.txt" || dirRes.Rows[0].Line != 1 || dirRes.Rows[0].Text != pat+" in worktree" || dirRes.Truncated {
+		t.Fatalf("sandboxed GrepStructured(dir) rows = %+v (truncated=%v), want 1 match at visible.txt:1", dirRes.Rows, dirRes.Truncated)
+	}
+
+	filePath := filepath.Join(worktree, "visible.txt")
+	fileRes, err := env.GrepStructured(context.Background(), pat, filePath, "", false, 100, "content")
+	if err != nil {
+		t.Fatalf("sandboxed GrepStructured(file): %v", err)
+	}
+	if !strings.Contains(fileRes.Text, pat+" in worktree") {
+		t.Fatalf("sandboxed GrepStructured(file) text = %q, want match text", fileRes.Text)
+	}
+	if len(fileRes.Rows) != 1 || fileRes.Rows[0].Path != "visible.txt" || fileRes.Rows[0].Line != 1 || fileRes.Rows[0].Text != pat+" in worktree" || fileRes.Truncated {
+		t.Fatalf("sandboxed GrepStructured(file) rows = %+v (truncated=%v), want 1 match at visible.txt:1", fileRes.Rows, fileRes.Truncated)
+	}
 }
 
 // TestGlobGrepOffIdentical: a nil-policy env reproduces today's os.DirFS glob and
