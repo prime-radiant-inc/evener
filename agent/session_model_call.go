@@ -313,6 +313,11 @@ func (s *Session) prepareModelRequestWithError(ctx context.Context, round int, t
 	afterSnapshot := s.cfg.testOnly.afterModelHistorySnapshot
 	s.mu.Unlock()
 	s.attentionMu.Unlock()
+	hydrated, hydrateErr := s.hydrateCapturedTurns(ctx, historyTurns)
+	if hydrateErr != nil {
+		return nil, "", nil, llm.Request{}, nil, "", hydrateErr
+	}
+	historyTurns = hydrated
 	if afterSnapshot != nil {
 		afterSnapshot()
 	}
@@ -387,6 +392,12 @@ func (s *Session) prepareModelRequestWithError(ctx context.Context, round int, t
 			projection = s.delegateModelHistorySnapshotWithCoverage()
 		}
 		snapshot := projection.turns
+		hydrated, hydrateErr := s.hydrateCapturedTurns(ctx, snapshot)
+		if hydrateErr != nil {
+			_ = s.delegateController.AbortModelRequest(claim)
+			return nil, "", nil, llm.Request{}, nil, "", hydrateErr
+		}
+		snapshot = hydrated
 		historyCoverage = projection.coverage
 		scope.InFlightFrom = projection.inFlightFrom
 		// The boundary is the unfiltered snapshot's length: the skill-rebuild
@@ -534,6 +545,11 @@ func (s *Session) prepareModelRequestWithError(ctx context.Context, round int, t
 		if len(appended) == 0 {
 			return false, nil
 		}
+		hydrated, hydrateErr := s.hydrateCapturedTurns(ctx, historyTurns)
+		if hydrateErr != nil {
+			return true, hydrateErr
+		}
+		historyTurns = hydrated
 		// The rebuild projects the resident history anew, so it obeys the same
 		// withholding rule as the request it replaces: a still-pending watch row
 		// that landed after this request's snapshot must not ride in through the
@@ -547,6 +563,10 @@ func (s *Session) prepareModelRequestWithError(ctx context.Context, round int, t
 			boundary = shiftBoundaryForDrops(boundary, droppedAt)
 			historyTurns = filtered
 			appended = filtered[boundary:]
+		} else {
+			// Hydration preserves length and part positions; the appended tail
+			// must name the hydrated elements, not the stub copies captured above.
+			appended = historyTurns[boundary:]
 		}
 		// The tail also obeys the late-steer predicate (#7205): a steer that
 		// landed after the claim completed is in no claim, so CompleteModelRequest

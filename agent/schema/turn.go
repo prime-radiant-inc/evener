@@ -578,6 +578,21 @@ type AttachedFile struct {
 	Marker    int    `json:"marker,omitempty"`
 }
 
+// TurnStored is the byte range of the transcript line a turn's persisted
+// form was written as. It is provenance, not a guess: the range is the licence
+// to re-read that turn's dropped payload bytes.
+type TurnStored struct {
+	Offset int64
+	Length int64
+}
+
+// TurnBodyStub is the priced residue a turn holds after its payload bytes are
+// dropped. Parts is target-independent because only text and non-media tool
+// results are stubbable.
+type TurnBodyStub struct {
+	Parts llm.TokenParts
+}
+
 // Turn is the Session's typed history item. Steering turns are kept distinct for observability,
 // but are converted to user-role messages when building the LLM request.
 // Fields MUST stay declared in alphabetical JSON-key order: the public
@@ -712,6 +727,11 @@ type Turn struct {
 	Usage                    llm.Usage                         `json:"usage"`
 	VoicePresentation        *appwire.VoicePresentationContext `json:"voice_presentation,omitempty"`
 	VoicePresentationInputID string                            `json:"voice_presentation_input_id,omitempty"`
+
+	// Stored and BodyStub are daemon-side resident-history state, never
+	// transcript or projection data: the durable file stays the authority.
+	Stored   *TurnStored   `json:"-"`
+	BodyStub *TurnBodyStub `json:"-"`
 }
 
 // NewTurn creates a Turn with the current UTC time.

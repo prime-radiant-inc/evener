@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -3801,6 +3802,7 @@ func (s *Session) appendTurnAfterTranscriptWriteLocked(persisted schema.Turn, wr
 	appendLocked()
 	s.logPairPersistedLocked(persisted)
 	s.markLastPairOrdinalLocked()
+	s.stampStoredLocked(len(s.history)-1, persisted.Message)
 	s.mu.Unlock()
 	return nil
 }
@@ -3857,6 +3859,22 @@ func (s *Session) markLastPairOrdinalLocked() {
 		ordinal:  s.lastRecorded.ordinal,
 		recorded: true,
 	}
+}
+
+// stampStoredLocked marks the resident turn at index as written by the write
+// lastRecorded reports, but only when that turn's live message is exactly the
+// persisted form the write carried: Stored is the licence to re-read and drop
+// the turn's payload, so a projected turn must never carry it. The caller
+// holds s.mu inside the pair's attentionMu hold, so lastRecorded is that
+// pair's own record.
+func (s *Session) stampStoredLocked(index int, persistedMessage llm.Message) {
+	if !s.lastRecorded.recorded || index < 0 || index >= len(s.history) {
+		return
+	}
+	if !reflect.DeepEqual(s.history[index].Message, persistedMessage) {
+		return
+	}
+	s.history[index].Stored = &schema.TurnStored{Offset: s.lastRecorded.offset, Length: s.lastRecorded.length}
 }
 
 // clearLastPairPersistedLocked empties the most recently logged pair's ref. The
@@ -3921,6 +3939,7 @@ func (s *Session) recordTurnOn(bound context.Context, warn func(events.WarningDa
 	persisted.SkillState = persisted.SkillState.Clone()
 	s.attentionMu.Lock()
 	s.mu.Lock()
+	index := len(s.history)
 	s.history = append(s.history, live)
 	s.logPairPersistedLocked(persisted)
 	s.lastRecorded = recordedOrdinal{}
@@ -3929,6 +3948,7 @@ func (s *Session) recordTurnOn(bound context.Context, warn func(events.WarningDa
 	if err == nil {
 		s.mu.Lock()
 		s.markLastPairOrdinalLocked()
+		s.stampStoredLocked(index, persisted.Message)
 		s.mu.Unlock()
 	} else {
 		// The write recorded nothing and failed: the ordinary Append door

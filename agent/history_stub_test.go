@@ -1,0 +1,264 @@
+package agent
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"reflect"
+	"testing"
+
+	"primeradiant.com/evener/agent/internal/tool"
+	"primeradiant.com/evener/agent/schema"
+	"primeradiant.com/evener/llm"
+)
+
+// newHistoryStubTestSession builds a session whose transcript writes land on
+// disk, so a resident turn can be decoded back through its recorded range.
+func newHistoryStubTestSession(t *testing.T) *Session {
+	t.Helper()
+	return newSession(t, withDir(t.TempDir()), withStateDir(t.TempDir()))
+}
+
+func residentLastTurn(t *testing.T, s *Session) schema.Turn {
+	t.Helper()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if len(s.history) == 0 {
+		t.Fatal("session history is empty")
+	}
+	return s.history[len(s.history)-1]
+}
+
+// TestStored_StampedFromTheWrittenRecord drives the user-input, assistant and
+// tool-results doors that append a turn after a transcript write, and asserts
+// each resident turn carries the range its own write reported.
+func TestStored_StampedFromTheWrittenRecord(t *testing.T) {
+	t.Parallel()
+	s := newHistoryStubTestSession(t)
+	ctx := context.Background()
+
+	if err := s.acceptUserInputWithSkillSelection(ctx, "hello", nil, nil, false, nil); err != nil {
+		t.Fatalf("accept user input: %v", err)
+	}
+	if err := s.appendAssistantTurnWithAcceptance(llm.Response{Message: llm.Assistant("hi there")}, ModelAttemptMetadata{}, true, false, false); err != nil {
+		t.Fatalf("append assistant turn: %v", err)
+	}
+	toolMessage := llm.Message{
+		Role:       llm.RoleTool,
+		ToolCallID: "call-1",
+		Content: []llm.ContentPart{{
+			Kind:       llm.ContentToolResult,
+			ToolResult: &llm.ToolResultData{ToolCallID: "call-1", Name: "shell", Content: "tool output"},
+		}},
+	}
+	if err := s.appendPairedTurnVia(schema.TurnToolResults, toolMessage, toolMessage, s.writeTranscriptDurableLocked); err != nil {
+		t.Fatalf("append tool results: %v", err)
+	}
+
+	want := map[schema.TurnKind]bool{
+		schema.TurnUserInput:   false,
+		schema.TurnAssistant:   false,
+		schema.TurnToolResults: false,
+	}
+	s.mu.Lock()
+	history := append([]schema.Turn{}, s.history...)
+	s.mu.Unlock()
+	for _, turn := range history {
+		seen, ok := want[turn.Kind]
+		if !ok {
+			continue
+		}
+		if seen {
+			continue
+		}
+		if turn.Stored == nil {
+			t.Fatalf("resident %s turn carries no Stored", turn.Kind)
+		}
+		entry, err := readTranscriptEntryAt(ctx, s.TranscriptPath(), s.stateDir, turn.Stored.Offset, turn.Stored.Length)
+		if err != nil {
+			t.Fatalf("read %s turn range: %v", turn.Kind, err)
+		}
+		if entry.Turn.Kind != turn.Kind {
+			t.Fatalf("resident %s turn range decodes to kind %s", turn.Kind, entry.Turn.Kind)
+		}
+		if !reflect.DeepEqual(entry.Turn.Message, turn.Message) {
+			t.Fatalf("resident %s turn range decodes to a different message", turn.Kind)
+		}
+		want[turn.Kind] = true
+	}
+	for kind, seen := range want {
+		if !seen {
+			t.Fatalf("no resident %s turn was recorded", kind)
+		}
+	}
+}
+
+// TestStored_AbsentWhenLiveAndPersistedDiffer covers both sites that hand the
+// transcript a different message from the live one: Stored is the licence to
+// stub, so a turn whose written form differs must not carry it.
+func TestStored_AbsentWhenLiveAndPersistedDiffer(t *testing.T) {
+	t.Parallel()
+	s := newHistoryStubTestSession(t)
+
+	s.appendTurnWithTranscriptMessage(schema.TurnUserInput, llm.User("the model sees this"), llm.User("the transcript keeps something else"))
+	if last := residentLastTurn(t, s); last.Stored != nil {
+		t.Fatal("a turn with distinct live and persisted messages carries Stored")
+	}
+
+	call := llm.ToolCallData{ID: "call-1", Name: "read_session_transcript", Arguments: json.RawMessage(`{"source":"api_log"}`)}
+	result := tool.ExecResult{ToolName: "read_session_transcript", CallID: "call-1", Output: "private body"}
+	liveParts := []llm.ContentPart{{
+		Kind:       llm.ContentToolResult,
+		ToolResult: &llm.ToolResultData{ToolCallID: "call-1", Content: "private body"},
+	}}
+	persistedParts := projectToolResultsForTranscript([]llm.ToolCallData{call}, []tool.ExecResult{result}, liveParts)
+	if reflect.DeepEqual(persistedParts, liveParts) {
+		t.Fatal("projection did not replace the private tool result")
+	}
+	liveMessage := llm.Message{Role: llm.RoleTool, ToolCallID: "call-1", Content: liveParts}
+	persistedMessage := liveMessage
+	persistedMessage.Content = persistedParts
+	s.appendTurnWithTranscriptMessage(schema.TurnToolResults, liveMessage, persistedMessage)
+	if last := residentLastTurn(t, s); last.Stored != nil {
+		t.Fatal("a projected tool-results turn carries Stored")
+	}
+}
+
+// TestStored_SurvivesFoldPublication pins the merge-back half of fold
+// publication: the turns appended after the fold snapshot reach the published
+// history still carrying the range they were written at.
+func TestStored_SurvivesFoldPublication(t *testing.T) {
+	t.Parallel()
+	s := newHistoryStubTestSession(t)
+	ctx := context.Background()
+
+	recorded := []schema.Turn{
+		schema.NewTurn(schema.TurnUserInput, llm.User("one")),
+		schema.NewTurn(schema.TurnAssistant, llm.Assistant("two")),
+		schema.NewTurn(schema.TurnUserInput, llm.User("three")),
+		schema.NewTurn(schema.TurnAssistant, llm.Assistant("four")),
+	}
+	for _, turn := range recorded {
+		s.recordTurn(turn, turn)
+	}
+
+	s.mu.Lock()
+	historyLen := len(s.history)
+	kept := append([]schema.Turn{}, s.history[historyLen-2:]...)
+	published, ok := s.publishFoldedHistory(historyLen-2, s.historyRevision, []schema.Turn{
+		schema.NewTurn(schema.TurnSummary, llm.Assistant("summary")),
+	})
+	s.mu.Unlock()
+	if !ok || len(published) != 1+len(kept) {
+		t.Fatalf("publishFoldedHistory published %d turns, ok=%v; want %d", len(published), ok, 1+len(kept))
+	}
+	for i, original := range kept {
+		merged := published[i+1]
+		if original.Stored == nil || merged.Stored == nil {
+			t.Fatalf("post-marker turn %d lost its Stored (before=%v after=%v)", i, original.Stored, merged.Stored)
+		}
+		if *merged.Stored != *original.Stored {
+			t.Fatalf("post-marker turn %d range = %+v, want %+v", i, *merged.Stored, *original.Stored)
+		}
+		entry, err := readTranscriptEntryAt(ctx, s.TranscriptPath(), s.stateDir, merged.Stored.Offset, merged.Stored.Length)
+		if err != nil {
+			t.Fatalf("read post-marker turn %d range: %v", i, err)
+		}
+		if entry.Turn.Kind != original.Kind || !reflect.DeepEqual(entry.Turn.Message, original.Message) {
+			t.Fatalf("post-marker turn %d range decodes to a different turn", i)
+		}
+	}
+}
+
+// TestHydrate_RestoresPayloadsOntoTheResidentTurn stubs a recorded turn by
+// hand, hydrates it, and asserts the resident turn is reproduced exactly while
+// the entry's placement identity (TurnID, Model) never leaks into it and the
+// source stub keeps its own empty payloads.
+func TestHydrate_RestoresPayloadsOntoTheResidentTurn(t *testing.T) {
+	t.Parallel()
+	s := newHistoryStubTestSession(t)
+	ctx := context.Background()
+
+	full := schema.NewTurn(schema.TurnToolResults, llm.Message{
+		Role:       llm.RoleTool,
+		ToolCallID: "call-1",
+		Content: []llm.ContentPart{
+			{Kind: llm.ContentText, Text: "visible prose"},
+			{Kind: llm.ContentToolResult, ToolResult: &llm.ToolResultData{
+				ToolCallID: "call-1",
+				Name:       "shell",
+				Content:    "tool output bytes",
+				IsError:    true,
+				DurationMS: 12,
+			}},
+		},
+	})
+	s.recordTurn(full, full)
+	resident := residentLastTurn(t, s)
+	if resident.Stored == nil {
+		t.Fatal("recorded resident turn carries no Stored")
+	}
+	entry, err := readTranscriptEntryAt(ctx, s.TranscriptPath(), s.stateDir, resident.Stored.Offset, resident.Stored.Length)
+	if err != nil {
+		t.Fatalf("read recorded range: %v", err)
+	}
+	if entry.Turn.TurnID == "" {
+		t.Fatal("written entry carries no placement TurnID; the test cannot prove residency")
+	}
+	if resident.TurnID != "" {
+		t.Fatalf("resident turn carries TurnID %q; want the placement identity to live only in the entry", resident.TurnID)
+	}
+
+	stub := resident
+	stubParts := make([]llm.ContentPart, len(resident.Message.Content))
+	for i, part := range resident.Message.Content {
+		part.Text = ""
+		if part.ToolResult != nil {
+			result := *part.ToolResult
+			result.Content = nil
+			result.ToolState = nil
+			part.ToolResult = &result
+		}
+		stubParts[i] = part
+	}
+	stub.Message.Content = stubParts
+	stub.BodyStub = &schema.TurnBodyStub{Parts: llm.TokenParts{Chars: 42}}
+
+	hydrated, err := s.hydrateTurn(ctx, stub)
+	if err != nil {
+		t.Fatalf("hydrateTurn: %v", err)
+	}
+	if hydrated.BodyStub != nil {
+		t.Fatal("hydrated turn still carries BodyStub")
+	}
+	if hydrated.Stored == nil || *hydrated.Stored != *resident.Stored {
+		t.Fatalf("hydrated turn Stored = %v, want %+v", hydrated.Stored, *resident.Stored)
+	}
+	if hydrated.TurnID != resident.TurnID || hydrated.Model != resident.Model {
+		t.Fatalf("hydrated identity = (%q, %q), want resident (%q, %q); entry was (%q, %q)",
+			hydrated.TurnID, hydrated.Model, resident.TurnID, resident.Model, entry.Turn.TurnID, entry.Turn.Model)
+	}
+	if !reflect.DeepEqual(hydrated, resident) {
+		t.Fatalf("hydrated turn differs from the resident turn:\ngot  %#v\nwant %#v", hydrated, resident)
+	}
+	if stub.Message.Content[0].Text != "" {
+		t.Fatal("source stub's text part was filled through the shared Content slice")
+	}
+	if stub.Message.Content[1].ToolResult.Content != nil || stub.Message.Content[1].ToolResult.ToolState != nil {
+		t.Fatal("source stub's tool result was filled through the shared pointer")
+	}
+}
+
+// TestHydrate_RefusesATurnWithNoStored pins the licence rule: a turn with no
+// recorded range is never read.
+func TestHydrate_RefusesATurnWithNoStored(t *testing.T) {
+	t.Parallel()
+	s := newHistoryStubTestSession(t)
+	stub := schema.NewTurn(schema.TurnAssistant, llm.Assistant("body"))
+	stub.Message.Content[0].Text = ""
+	stub.BodyStub = &schema.TurnBodyStub{Parts: llm.TokenParts{Chars: 1}}
+
+	if _, err := s.hydrateTurn(context.Background(), stub); !errors.Is(err, errNoStoredBytes) {
+		t.Fatalf("hydrateTurn error = %v, want errNoStoredBytes", err)
+	}
+}
