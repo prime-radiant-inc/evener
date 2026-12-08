@@ -94,6 +94,15 @@ func lookupBuiltinNodeModule(module string) (builtinNodeModule, bool) {
 	return builtinNodeModule{}, false
 }
 
+// matchesGlobal reports whether binding decodedLocal to decodedMember ("" for
+// the module object itself) reproduces the pre-bound runtime global.
+func (m builtinNodeModule) matchesGlobal(decodedLocal, decodedMember string) bool {
+	if decodedMember == "" {
+		return !m.globalIsMember && decodedLocal == m.global
+	}
+	return m.globalIsMember && decodedMember == m.global && decodedLocal == m.global
+}
+
 // moduleFromLiteral extracts the module name from a single- or double-quoted
 // ECMAScript string literal, decoding standard, hex (\xXX), 4-digit (\uXXXX +
 // surrogate pairs), and braced (\u{X...}) Unicode escapes.
@@ -748,16 +757,13 @@ func (e *cellEditor) isRedundantBuiltinRequireDecl(nameNode, valNode *gotreesitt
 			if obj == nil || prop == nil {
 				return false
 			}
-			call, member = obj, prop.Text(e.wrapped)
+			call, member = obj, decodeJSIdent(prop.Text(e.wrapped))
 		}
 		mod, ok := e.builtinRequireCall(call)
 		if !ok {
 			return false
 		}
-		if member == "" {
-			return !mod.globalIsMember && decoded == mod.global
-		}
-		return mod.globalIsMember && member == mod.global && decoded == mod.global
+		return mod.matchesGlobal(decoded, member)
 	}
 	// `const { <member> } = require('<member module>')` destructures the one
 	// member the global names off the module namespace.
@@ -906,25 +912,14 @@ func (e *cellEditor) rewriteBindingPattern(node *gotreesitter.Node, recordVar bo
 	}
 }
 
-type importSpecKind uint8
-
-const (
-	// default (`import x from`, `{ default as x }`, `{ "default" as x }`)
-	// and namespace (`import * as x`) bind the module object; named (`{ a as b }`
-	// / `{ "s" as b }`) binds one member.
-	importSpecDefault importSpecKind = iota
-	importSpecNamespace
-	importSpecNamed
-)
-
 // importSpec is one binding an ESM import declares: local is the bound name,
-// imported the decoded export name it aliases ("" for the module-object
-// forms), and access the member access a named import uses (".name" or
-// "[\"literal\"]"; "" for the module-object forms).
+// imported is the decoded export name ("" for module-object bindings: default,
+// namespace, and `{ default as x }` / `{ "default" as x }`), and access is the
+// single-line member expression ("" for module-object bindings, ".ident" or
+// "[\"...\"]" for named bindings).
 type importSpec struct {
 	local    string
 	imported string
-	kind     importSpecKind
 	access   string
 }
 
@@ -964,10 +959,10 @@ func (e *cellEditor) importSpecs(clause *gotreesitter.Node) ([]importSpec, error
 		}
 		switch ch.Type(e.lang) {
 		case "identifier":
-			specs = append(specs, importSpec{local: ch.Text(e.wrapped), kind: importSpecDefault})
+			specs = append(specs, importSpec{local: ch.Text(e.wrapped)})
 		case "namespace_import":
 			if id := firstNamedChild(ch, e.lang); id != nil && id.Type(e.lang) == "identifier" {
-				specs = append(specs, importSpec{local: id.Text(e.wrapped), kind: importSpecNamespace})
+				specs = append(specs, importSpec{local: id.Text(e.wrapped)})
 			}
 		case "named_imports":
 			for j := range ch.NamedChildCount() {
@@ -984,27 +979,26 @@ func (e *cellEditor) importSpecs(clause *gotreesitter.Node) ([]importSpec, error
 				if alias := sp.ChildByFieldName("alias", e.lang); alias != nil {
 					local = alias.Text(e.wrapped)
 				}
-				switch {
-				case name.Type(e.lang) == "string":
+				if name.Type(e.lang) == "string" {
 					imported, ok := moduleFromLiteral(nameText)
 					if !ok || local == "" {
 						return nil, errBuiltinImportOnly(nameText)
 					}
 					if imported == "default" {
-						specs = append(specs, importSpec{local: local, kind: importSpecDefault})
+						specs = append(specs, importSpec{local: local})
 					} else {
-						specs = append(specs, importSpec{local: local, imported: imported, kind: importSpecNamed, access: "[" + nameText + "]"})
+						specs = append(specs, importSpec{local: local, imported: imported, access: "[" + strconv.Quote(imported) + "]"})
 					}
-				case nameText == "default":
-					if local == "" {
-						local = "default"
-					}
-					specs = append(specs, importSpec{local: local, kind: importSpecDefault})
-				default:
-					if local == "" {
-						local = nameText
-					}
-					specs = append(specs, importSpec{local: local, imported: nameText, kind: importSpecNamed, access: "." + nameText})
+					continue
+				}
+				imported := decodeJSIdent(nameText)
+				if local == "" {
+					local = nameText
+				}
+				if imported == "default" {
+					specs = append(specs, importSpec{local: local})
+				} else {
+					specs = append(specs, importSpec{local: local, imported: imported, access: "." + imported})
 				}
 			}
 		}
@@ -1058,26 +1052,12 @@ func (e *cellEditor) rewriteImportStatement(stmt *gotreesitter.Node) error {
 	for _, spec := range specs {
 		decoded := decodeJSIdent(spec.local)
 		if e.isReservedWorkspaceGlobal(decoded) {
-			// Drop only a binding that re-binds exactly the runtime global:
-			// named only when the global is that module member (`{ Buffer }`
-			// from 'buffer'), default/namespace only when the module object
-			// IS the global (fs, path, process). Everything else is rejected
-			// rather than silently re-bound.
-			drop := false
-			switch spec.kind {
-			case importSpecNamed:
-				drop = mod.globalIsMember && spec.imported == mod.global && decoded == mod.global
-			case importSpecDefault, importSpecNamespace:
-				drop = !mod.globalIsMember && decoded == mod.global
-			}
-			if !drop {
+			if !mod.matchesGlobal(decoded, spec.imported) {
 				return reservedGlobalBindingError{name: decoded}
 			}
 			continue
 		}
-		// spec.access is "" for the module-object forms and the member access
-		// (".name" or "[\"literal\"]") for named imports.
-		hoistParts = append(hoistParts, "("+wsIdent+"."+spec.local+" = require("+moduleLit+")"+spec.access+")")
+		hoistParts = append(hoistParts, "("+wsIdent+"."+spec.local+" = require('"+mod.module+"')"+spec.access+")")
 	}
 	// Replace the original import span with an empty statement plus newline
 	// padding so preceding semicolon-free lines keep a statement boundary and
