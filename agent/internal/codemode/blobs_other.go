@@ -131,15 +131,15 @@ func confinedWriteRegularFileAtomic(wsRoot string, subdirs []string, name string
 	return fsatomic.Write(finalPath, data, 0o600)
 }
 
-func confinedWriteBlobStream(wsRoot string, r io.Reader, maxBytes int64, sessionQuota int64) (string, int64, error) {
+func confinedWriteBlobStream(wsRoot string, r io.Reader, maxBytes int64, sessionQuota int64) (string, int64, bool, error) {
 	dir, err := confinedTargetDir(wsRoot, []string{"blobs"}, true)
 	if err != nil {
-		return "", 0, err
+		return "", 0, false, err
 	}
 	tmpPath := filepath.Join(dir, ".tmp-"+randomTempSuffix())
 	f, err := os.OpenFile(tmpPath, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 	if err != nil {
-		return "", 0, err
+		return "", 0, false, err
 	}
 	cleanupTmp := true
 	defer func() {
@@ -152,25 +152,25 @@ func confinedWriteBlobStream(wsRoot string, r io.Reader, maxBytes int64, session
 	written, copyErr := io.Copy(io.MultiWriter(f, hasher), io.LimitReader(r, maxBytes+1))
 	if copyErr != nil {
 		_ = f.Close()
-		return "", 0, copyErr
+		return "", 0, false, copyErr
 	}
 	if written > maxBytes {
 		_ = f.Close()
-		return "", 0, ErrBlobQuotaExceeded
+		return "", 0, false, ErrBlobQuotaExceeded
 	}
 	if err := f.Sync(); err != nil {
 		_ = f.Close()
-		return "", 0, err
+		return "", 0, false, err
 	}
 	if err := f.Close(); err != nil {
-		return "", 0, err
+		return "", 0, false, err
 	}
 
 	sha256Hex := hex.EncodeToString(hasher.Sum(nil))
 	finalPath := filepath.Join(dir, sha256Hex)
 	exists, existingSize, err := checkRegularOrAbsent(finalPath)
 	if err != nil {
-		return "", 0, err
+		return "", 0, false, err
 	}
 	netAdded := written
 	if exists {
@@ -179,7 +179,7 @@ func confinedWriteBlobStream(wsRoot string, r io.Reader, maxBytes int64, session
 	if netAdded > 0 {
 		entries, err := os.ReadDir(dir)
 		if err != nil {
-			return "", 0, err
+			return "", 0, false, err
 		}
 		var totalExisting int64
 		for _, e := range entries {
@@ -188,20 +188,61 @@ func confinedWriteBlobStream(wsRoot string, r io.Reader, maxBytes int64, session
 			}
 			_, sz, err := checkRegularOrAbsent(filepath.Join(dir, e.Name()))
 			if err != nil {
-				return "", 0, err
+				return "", 0, false, err
 			}
 			totalExisting += sz
 		}
 		if totalExisting+netAdded > sessionQuota {
-			return "", 0, ErrBlobQuotaExceeded
+			return "", 0, false, ErrBlobQuotaExceeded
 		}
 	}
 
 	if err := os.Rename(tmpPath, finalPath); err != nil {
-		return "", 0, err
+		return "", 0, false, err
 	}
 	cleanupTmp = false
-	return sha256Hex, written, nil
+	return sha256Hex, written, !exists, nil
+}
+
+func confinedListGenerationFiles(wsRoot string) ([]string, error) {
+	dir, err := confinedTargetDir(wsRoot, []string{"generations"}, false)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	names := make([]string, 0, len(entries))
+	for _, e := range entries {
+		names = append(names, e.Name())
+	}
+	return names, nil
+}
+
+func confinedDeleteBlobs(wsRoot string, hashes []string) error {
+	if len(hashes) == 0 {
+		return nil
+	}
+	dir, err := confinedTargetDir(wsRoot, []string{"blobs"}, false)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil
+		}
+		return err
+	}
+	for _, h := range hashes {
+		if err := os.Remove(filepath.Join(dir, h)); err != nil && !os.IsNotExist(err) {
+			return err
+		}
+	}
+	return nil
 }
 
 func lockWorkspaceGC(wsRoot string, exclusive bool) (func(), error) {

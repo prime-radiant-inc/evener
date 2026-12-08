@@ -1,6 +1,7 @@
 package codemode
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/json"
@@ -1023,5 +1024,163 @@ func TestCodeModeBridge_BoundsPhaseEvidenceAsItArrives(t *testing.T) {
 		if len(p.Phase) > 256 {
 			t.Fatalf("Phase[%d] len = %d, want <= 256", i, len(p.Phase))
 		}
+	}
+}
+
+func TestRewriteSnapshotBlobIDs_PreservesUnpairedUTF16Surrogates(t *testing.T) {
+	t.Parallel()
+
+	const hash = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+	// Snapshot has both a spilled blob AND inline lone UTF-16 surrogate halves
+	// (value strings AND object key), matching internal/codeworker/clone.go output.
+	snap := []byte(`{"schema_version":1,"bindings":[["src",{"$t":"blob","blob_id":"blob_1_0","kind":"string"}],["hi","\ud83d"],["lo","\ude00"],["obj",{"\ud83d":"pair"}]],"blobs":[{"id":"blob_1_0","kind":"string","bytes":300000}]}`)
+
+	rewritten, err := rewriteSnapshotBlobIDs(snap, map[string]string{"blob_1_0": hash})
+	if err != nil {
+		t.Fatalf("rewriteSnapshotBlobIDs: %v", err)
+	}
+	s := string(rewritten)
+	if strings.Contains(s, "blob_1_0") {
+		t.Fatalf("rewritten snapshot still contains worker blob_id: %s", s)
+	}
+	if strings.Count(s, hash) != 2 {
+		t.Fatalf("rewritten snapshot contains hash %d times, want 2: %s", strings.Count(s, hash), s)
+	}
+	if strings.Contains(s, "\ufffd") || strings.Contains(strings.ToLower(s), `\ufffd`) {
+		t.Fatalf("rewritten snapshot corrupted lone UTF-16 surrogate into U+FFFD: %s", s)
+	}
+	if !strings.Contains(strings.ToLower(s), `\ud83d`) || !strings.Contains(strings.ToLower(s), `\ude00`) {
+		t.Fatalf("rewritten snapshot lost lone UTF-16 surrogate escapes: %s", s)
+	}
+	if !json.Valid(rewritten) {
+		t.Fatalf("rewritten snapshot is invalid JSON: %s", s)
+	}
+}
+
+func TestCodeModeBridge_FailedBlobQuotaCleansUpNewlyPublishedBlobs(t *testing.T) {
+	t.Parallel()
+
+	for _, inMemory := range []bool{true, false} {
+		name := "disk"
+		if inMemory {
+			name = "memory"
+		}
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			sessionDir := ""
+			if !inMemory {
+				sessionDir = t.TempDir()
+			}
+			ws := NewWorkspaceStore(sessionDir)
+			// Scale the 64 MiB session quota down 100x (640 KiB) so the exact
+			// 40/24/16 MiB quota sequence runs in milliseconds under -race.
+			ws.sessionQuota = 640 << 10
+
+			// Seed a committed 400 KiB blob in g0.
+			existingBytes := bytes.Repeat([]byte("A"), 400<<10)
+			existingHash, _, err := ws.PutBlobStream(bytes.NewReader(existingBytes), MaxBlobBytes)
+			if err != nil {
+				t.Fatalf("PutBlobStream(400KiB): %v", err)
+			}
+			g0, err := ws.StageGeneration([]byte(`{"schema_version":1,"bindings":[]}`), []string{existingHash})
+			if err != nil {
+				t.Fatalf("StageGeneration(g0): %v", err)
+			}
+			if err := ws.PromoteHead(g0); err != nil {
+				t.Fatalf("PromoteHead(g0): %v", err)
+			}
+
+			// Helper to stream a blob in 64 KiB chunks.
+			streamBlob := func(epoch, cellGen uint64, reqID, blobID string, payload []byte, send func(codemodewire.Frame) error) {
+				const chunkSz = 64 << 10
+				for seq, off := 0, 0; off < len(payload); seq, off = seq+1, off+chunkSz {
+					end := min(off+chunkSz, len(payload))
+					f, _ := codemodewire.NewFrame(codemodewire.FrameBlobChunk, epoch, cellGen, reqID, codemodewire.BlobChunkPayload{
+						BlobID:     blobID,
+						Kind:       "string",
+						Seq:        seq,
+						DataBase64: base64.StdEncoding.EncodeToString(payload[off:end]),
+						TotalBytes: len(payload),
+						EOF:        end >= len(payload),
+					})
+					_ = send(f)
+				}
+			}
+
+			// Cell 1 uploads 240 KiB (succeeds: 400+240=640 KiB) then 160 KiB (fails 640 KiB quota).
+			blob24 := bytes.Repeat([]byte("B"), 240<<10)
+			blob16 := bytes.Repeat([]byte("C"), 160<<10)
+			blob16Next := bytes.Repeat([]byte("D"), 160<<10)
+
+			var cellNum atomic.Int32
+			pool := NewWorkerPool(PoolConfig{
+				MaxActiveCPU:   2,
+				MaxLiveWorkers: 2,
+				BuildID:        "blob-cleanup-test",
+				SpawnFn: func(ctx context.Context) (*execenv.PipeHandle, error) {
+					return spawnScriptedWorker("blob-cleanup-test", func(epoch uint64, eval codemodewire.Frame, fr *codemodewire.FrameReader, send func(codemodewire.Frame) error) {
+						n := cellNum.Add(1)
+						if n == 1 {
+							streamBlob(epoch, eval.CellGen, eval.ReqID, "b24", blob24, send)
+							streamBlob(epoch, eval.CellGen, eval.ReqID, "b16", blob16, send)
+							snap := json.RawMessage(`{"schema_version":1,"bindings":[["x",{"$t":"blob","blob_id":"b24","kind":"string"}],["y",{"$t":"blob","blob_id":"b16","kind":"string"}]],"blobs":[{"id":"b24","kind":"string","bytes":25165824},{"id":"b16","kind":"string","bytes":16777216}]}`)
+							done, _ := codemodewire.NewFrame(codemodewire.FrameCellDone, epoch, eval.CellGen, eval.ReqID, codemodewire.CellDonePayload{
+								OK:                true,
+								WorkspaceSnapshot: snap,
+								BlobIDs:           []string{"b24", "b16"},
+							})
+							_ = send(done)
+							return
+						}
+						streamBlob(epoch, eval.CellGen, eval.ReqID, "b16next", blob16Next, send)
+						snap := json.RawMessage(`{"schema_version":1,"bindings":[["z",{"$t":"blob","blob_id":"b16next","kind":"string"}]],"blobs":[{"id":"b16next","kind":"string","bytes":16777216}]}`)
+						done, _ := codemodewire.NewFrame(codemodewire.FrameCellDone, epoch, eval.CellGen, eval.ReqID, codemodewire.CellDonePayload{
+							OK:                true,
+							WorkspaceSnapshot: snap,
+							BlobIDs:           []string{"b16next"},
+						})
+						_ = send(done)
+					}), nil
+				},
+			})
+			defer pool.Close()
+
+			lease, err := pool.Acquire(context.Background(), "sess-blob-cleanup-"+name)
+			if err != nil {
+				t.Fatalf("Acquire: %v", err)
+			}
+			defer lease.Release()
+
+			res1 := ExecuteCell(context.Background(), CellRequest{
+				CellID:    "cell-quota-fail",
+				CellGen:   1,
+				Code:      "b1 = 24MiB; b2 = 16MiB;",
+				Lease:     lease,
+				Workspace: ws,
+				Host:      &stubBridgeHost{},
+			})
+			if res1.WorkspaceGenID != "" {
+				t.Fatalf("cell 1 unexpectedly staged gen %q despite 64 MiB quota overflow", res1.WorkspaceGenID)
+			}
+
+			// Existing committed 40 MiB blob must remain intact.
+			if got, err := ws.ReadBlob(existingHash); err != nil || len(got) != len(existingBytes) {
+				t.Fatalf("committed 40 MiB blob damaged after failed checkpoint: len=%d err=%v", len(got), err)
+			}
+
+			// Cell 2 uploads 16 MiB (40 + 16 = 56 MiB <= 64 MiB): must succeed because
+			// the orphaned 24 MiB blob from cell 1 was cleaned up.
+			res2 := ExecuteCell(context.Background(), CellRequest{
+				CellID:    "cell-quota-recover",
+				CellGen:   2,
+				Code:      "b3 = 16MiB;",
+				Lease:     lease,
+				Workspace: ws,
+				Host:      &stubBridgeHost{},
+			})
+			if !res2.OK || res2.WorkspaceGenID == "" {
+				t.Fatalf("cell 2 failed to stage 16 MiB blob after cell 1 cleanup: ok=%v gen=%q output=%q", res2.OK, res2.WorkspaceGenID, res2.Output)
+			}
+		})
 	}
 }

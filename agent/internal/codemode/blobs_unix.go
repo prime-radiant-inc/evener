@@ -192,17 +192,17 @@ func confinedWriteRegularFileAtomic(wsRoot string, subdirs []string, name string
 	return unix.Fsync(dirFd)
 }
 
-func confinedWriteBlobStream(wsRoot string, r io.Reader, maxBytes int64, sessionQuota int64) (string, int64, error) {
+func confinedWriteBlobStream(wsRoot string, r io.Reader, maxBytes int64, sessionQuota int64) (string, int64, bool, error) {
 	dirFd, err := openConfinedDir(wsRoot, []string{"blobs"}, true)
 	if err != nil {
-		return "", 0, err
+		return "", 0, false, err
 	}
 	defer func() { _ = unix.Close(dirFd) }()
 
 	tmpName := ".tmp-" + randomTempSuffix()
 	fd, err := unix.Openat(dirFd, tmpName, unix.O_WRONLY|unix.O_CREAT|unix.O_EXCL|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0o600)
 	if err != nil {
-		return "", 0, mapOpenErr(err)
+		return "", 0, false, mapOpenErr(err)
 	}
 	cleanupTmp := true
 	defer func() {
@@ -216,24 +216,24 @@ func confinedWriteBlobStream(wsRoot string, r io.Reader, maxBytes int64, session
 	written, copyErr := io.Copy(io.MultiWriter(f, hasher), io.LimitReader(r, maxBytes+1))
 	if copyErr != nil {
 		_ = f.Close()
-		return "", 0, copyErr
+		return "", 0, false, copyErr
 	}
 	if written > maxBytes {
 		_ = f.Close()
-		return "", 0, ErrBlobQuotaExceeded
+		return "", 0, false, ErrBlobQuotaExceeded
 	}
 	if err := f.Sync(); err != nil {
 		_ = f.Close()
-		return "", 0, err
+		return "", 0, false, err
 	}
 	if err := f.Close(); err != nil {
-		return "", 0, err
+		return "", 0, false, err
 	}
 
 	sha256Hex := hex.EncodeToString(hasher.Sum(nil))
 	exists, existingSize, err := confinedStatEntry(dirFd, sha256Hex)
 	if err != nil {
-		return "", 0, err
+		return "", 0, false, err
 	}
 
 	netAdded := written
@@ -243,21 +243,59 @@ func confinedWriteBlobStream(wsRoot string, r io.Reader, maxBytes int64, session
 	if netAdded > 0 {
 		totalExisting, err := confinedSumBlobBytesInDir(dirFd)
 		if err != nil {
-			return "", 0, err
+			return "", 0, false, err
 		}
 		if totalExisting+netAdded > sessionQuota {
-			return "", 0, ErrBlobQuotaExceeded
+			return "", 0, false, ErrBlobQuotaExceeded
 		}
 	}
 
 	if err := unix.Renameat(dirFd, tmpName, dirFd, sha256Hex); err != nil {
-		return "", 0, err
+		return "", 0, false, err
 	}
 	cleanupTmp = false
 	if err := unix.Fsync(dirFd); err != nil {
-		return "", 0, err
+		return "", 0, false, err
 	}
-	return sha256Hex, written, nil
+	return sha256Hex, written, !exists, nil
+}
+
+func confinedListGenerationFiles(wsRoot string) ([]string, error) {
+	dirFd, err := openConfinedDir(wsRoot, []string{"generations"}, false)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	dirFile := os.NewFile(uintptr(dirFd), "generations")
+	defer func() { _ = dirFile.Close() }()
+	return dirFile.Readdirnames(-1)
+}
+
+func confinedDeleteBlobs(wsRoot string, hashes []string) error {
+	if len(hashes) == 0 {
+		return nil
+	}
+	dirFd, err := openConfinedDir(wsRoot, []string{"blobs"}, false)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil
+		}
+		return err
+	}
+	defer func() { _ = unix.Close(dirFd) }()
+	removed := false
+	for _, h := range hashes {
+		if err := unix.Unlinkat(dirFd, h, 0); err != nil && !errors.Is(err, unix.ENOENT) {
+			return err
+		}
+		removed = true
+	}
+	if removed {
+		return unix.Fsync(dirFd)
+	}
+	return nil
 }
 
 func confinedSumBlobBytesInDir(dirFd int) (int64, error) {

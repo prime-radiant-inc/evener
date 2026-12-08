@@ -1,6 +1,7 @@
 package codemode
 
 import (
+	"bytes"
 	"context"
 	_ "embed"
 	"encoding/base64"
@@ -242,52 +243,276 @@ func extractSnapshotBlobRefs(snap []byte) []blobRestoreRef {
 }
 
 // rewriteSnapshotBlobIDs replaces worker-local blob IDs in the structured-clone
-// snapshot with daemon-computed SHA-256 hashes.
+// snapshot with daemon-computed SHA-256 hashes while preserving all unrelated
+// JSON keys and values verbatim (so unpaired UTF-16 surrogate escapes like
+// \ud83d emitted by QuickJS are never decoded into U+FFFD).
 func rewriteSnapshotBlobIDs(snap []byte, idToHash map[string]string) ([]byte, error) {
 	if len(idToHash) == 0 {
 		return snap, nil
 	}
-	var root map[string]any
-	if err := json.Unmarshal(snap, &root); err != nil {
+	if !json.Valid(snap) {
+		return nil, errors.New("decode snapshot for blob hash rewrite: invalid JSON")
+	}
+	allPlainASCII := true
+	for id := range idToHash {
+		for i := range len(id) {
+			c := id[i]
+			if c < 0x20 || c >= 0x7f || c == '"' || c == '\\' {
+				allPlainASCII = false
+				break
+			}
+		}
+		if !allPlainASCII {
+			break
+		}
+	}
+	out, err := rewriteRawJSONValue(snap, idToHash, false, true, allPlainASCII)
+	if err != nil {
 		return nil, fmt.Errorf("decode snapshot for blob hash rewrite: %w", err)
 	}
-	if blobsRaw, ok := root["blobs"].([]any); ok {
-		for _, item := range blobsRaw {
-			if bm, ok := item.(map[string]any); ok {
-				if id, ok := bm["id"].(string); ok {
-					if hash, mapped := idToHash[id]; mapped {
-						bm["id"] = hash
-					}
+	return out, nil
+}
+
+type rawJSONPair struct {
+	rawKey []byte
+	rawVal []byte
+}
+
+func containsAnyBlobID(raw []byte, idToHash map[string]string) bool {
+	for id := range idToHash {
+		if bytes.Contains(raw, []byte(id)) {
+			return true
+		}
+	}
+	return false
+}
+
+func rewriteRawJSONValue(raw []byte, idToHash map[string]string, inBlobsArray, isRoot, allPlainASCII bool) ([]byte, error) {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 {
+		return raw, nil
+	}
+	if allPlainASCII && !containsAnyBlobID(trimmed, idToHash) {
+		return trimmed, nil
+	}
+	switch trimmed[0] {
+	case '[':
+		elems, err := splitRawJSONArray(trimmed)
+		if err != nil {
+			return nil, err
+		}
+		var b bytes.Buffer
+		b.WriteByte('[')
+		for i, elem := range elems {
+			if i > 0 {
+				b.WriteByte(',')
+			}
+			rewritten, err := rewriteRawJSONValue(elem, idToHash, inBlobsArray, false, allPlainASCII)
+			if err != nil {
+				return nil, err
+			}
+			b.Write(rewritten)
+		}
+		b.WriteByte(']')
+		return b.Bytes(), nil
+
+	case '{':
+		pairs, err := splitRawJSONObject(trimmed)
+		if err != nil {
+			return nil, err
+		}
+		isBlobRef := false
+		if !inBlobsArray {
+			for _, p := range pairs {
+				if bytes.Equal(p.rawKey, []byte(`"$t"`)) && bytes.Equal(bytes.TrimSpace(p.rawVal), []byte(`"blob"`)) {
+					isBlobRef = true
+					break
 				}
 			}
 		}
-	}
-	var walk func(v any)
-	walk = func(v any) {
-		switch x := v.(type) {
-		case map[string]any:
-			if x["$t"] == "blob" {
-				if id, ok := x["blob_id"].(string); ok {
+		var b bytes.Buffer
+		b.WriteByte('{')
+		for i, p := range pairs {
+			if i > 0 {
+				b.WriteByte(',')
+			}
+			b.Write(p.rawKey)
+			b.WriteByte(':')
+			val := bytes.TrimSpace(p.rawVal)
+			replaceID := (inBlobsArray && bytes.Equal(p.rawKey, []byte(`"id"`))) ||
+				(isBlobRef && (bytes.Equal(p.rawKey, []byte(`"blob_id"`)) || bytes.Equal(p.rawKey, []byte(`"id"`))))
+			if replaceID && len(val) > 0 && val[0] == '"' {
+				var id string
+				if json.Unmarshal(val, &id) == nil {
 					if hash, mapped := idToHash[id]; mapped {
-						x["blob_id"] = hash
-					}
-				} else if id, ok := x["id"].(string); ok {
-					if hash, mapped := idToHash[id]; mapped {
-						x["id"] = hash
+						enc, err := json.Marshal(hash)
+						if err != nil {
+							return nil, err
+						}
+						b.Write(enc)
+						continue
 					}
 				}
 			}
-			for _, child := range x {
-				walk(child)
+			childInBlobs := isRoot && bytes.Equal(p.rawKey, []byte(`"blobs"`))
+			rewritten, err := rewriteRawJSONValue(val, idToHash, childInBlobs, false, allPlainASCII)
+			if err != nil {
+				return nil, err
 			}
-		case []any:
-			for _, elem := range x {
-				walk(elem)
-			}
+			b.Write(rewritten)
+		}
+		b.WriteByte('}')
+		return b.Bytes(), nil
+
+	default:
+		return trimmed, nil
+	}
+}
+
+func skipJSONWS(b []byte, i int) int {
+	for i < len(b) {
+		switch b[i] {
+		case ' ', '\t', '\r', '\n':
+			i++
+		default:
+			return i
 		}
 	}
-	walk(root["bindings"])
-	return codemodewire.MarshalNoEscapeHTML(root)
+	return i
+}
+
+func skipJSONString(b []byte, i int) (int, error) {
+	if i >= len(b) || b[i] != '"' {
+		return 0, errors.New("expected JSON string")
+	}
+	i++
+	for i < len(b) {
+		switch b[i] {
+		case '\\':
+			i += 2
+		case '"':
+			return i + 1, nil
+		default:
+			i++
+		}
+	}
+	return 0, errors.New("unterminated JSON string")
+}
+
+func skipJSONValue(b []byte, i int) (int, error) {
+	i = skipJSONWS(b, i)
+	if i >= len(b) {
+		return 0, errors.New("unexpected end of JSON")
+	}
+	switch b[i] {
+	case '"':
+		return skipJSONString(b, i)
+	case '{', '[':
+		depth := 0
+		for i < len(b) {
+			switch b[i] {
+			case '"':
+				next, err := skipJSONString(b, i)
+				if err != nil {
+					return 0, err
+				}
+				i = next
+				continue
+			case '{', '[':
+				depth++
+			case '}', ']':
+				depth--
+				if depth == 0 {
+					return i + 1, nil
+				}
+			}
+			i++
+		}
+		return 0, errors.New("unterminated JSON composite")
+	default:
+		for i < len(b) {
+			switch b[i] {
+			case ',', '}', ']', ' ', '\t', '\r', '\n':
+				return i, nil
+			}
+			i++
+		}
+		return i, nil
+	}
+}
+
+func splitRawJSONArray(b []byte) ([][]byte, error) {
+	if len(b) < 2 || b[0] != '[' || b[len(b)-1] != ']' {
+		return nil, errors.New("invalid JSON array")
+	}
+	i := skipJSONWS(b, 1)
+	if i < len(b) && b[i] == ']' {
+		return nil, nil
+	}
+	var out [][]byte
+	for i < len(b) {
+		start := i
+		end, err := skipJSONValue(b, start)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, b[start:end])
+		i = skipJSONWS(b, end)
+		if i >= len(b) {
+			return nil, errors.New("unterminated JSON array")
+		}
+		if b[i] == ']' {
+			return out, nil
+		}
+		if b[i] != ',' {
+			return nil, errors.New("expected ',' in JSON array")
+		}
+		i = skipJSONWS(b, i+1)
+	}
+	return nil, errors.New("unterminated JSON array")
+}
+
+func splitRawJSONObject(b []byte) ([]rawJSONPair, error) {
+	if len(b) < 2 || b[0] != '{' || b[len(b)-1] != '}' {
+		return nil, errors.New("invalid JSON object")
+	}
+	i := skipJSONWS(b, 1)
+	if i < len(b) && b[i] == '}' {
+		return nil, nil
+	}
+	var out []rawJSONPair
+	for i < len(b) {
+		keyStart := i
+		keyEnd, err := skipJSONString(b, keyStart)
+		if err != nil {
+			return nil, err
+		}
+		i = skipJSONWS(b, keyEnd)
+		if i >= len(b) || b[i] != ':' {
+			return nil, errors.New("expected ':' in JSON object")
+		}
+		valStart := skipJSONWS(b, i+1)
+		valEnd, err := skipJSONValue(b, valStart)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, rawJSONPair{
+			rawKey: b[keyStart:keyEnd],
+			rawVal: b[valStart:valEnd],
+		})
+		i = skipJSONWS(b, valEnd)
+		if i >= len(b) {
+			return nil, errors.New("unterminated JSON object")
+		}
+		if b[i] == '}' {
+			return out, nil
+		}
+		if b[i] != ',' {
+			return nil, errors.New("expected ',' in JSON object")
+		}
+		i = skipJSONWS(b, i+1)
+	}
+	return nil, errors.New("unterminated JSON object")
 }
 
 type frameRead struct {
@@ -301,9 +526,10 @@ type hostReply struct {
 }
 
 type blobUploadResult struct {
-	hash  string
-	bytes int64
-	err   error
+	hash    string
+	bytes   int64
+	created bool
+	err     error
 }
 
 type inboundBlobStream struct {
@@ -486,6 +712,7 @@ func ExecuteCell(outerTurnCtx context.Context, req CellRequest) CellResult {
 
 	blobStreams := make(map[string]*inboundBlobStream)
 	completedBlobs := make(map[string]string) // workerBlobID -> daemon SHA-256 hex
+	var newlyPublishedBlobs []string
 	var totalBlobBytes int64
 	var blobUploadErr error
 
@@ -497,6 +724,17 @@ func ExecuteCell(outerTurnCtx context.Context, req CellRequest) CellResult {
 			}
 		}
 		blobWG.Wait()
+		// Drain any upload goroutines that finished publishing before abort so
+		// orphaned blobs from aborted cells are still cleaned up.
+		for _, bs := range blobStreams {
+			select {
+			case upload := <-bs.done:
+				if upload.err == nil && upload.created && upload.hash != "" {
+					newlyPublishedBlobs = append(newlyPublishedBlobs, upload.hash)
+				}
+			default:
+			}
+		}
 	}
 
 	sendReply := func(reqID string, payload codemodewire.HostResponsePayload) {
@@ -560,9 +798,9 @@ func ExecuteCell(outerTurnCtx context.Context, req CellRequest) CellResult {
 			bs = &inboundBlobStream{pw: pw, done: done}
 			blobStreams[ch.BlobID] = bs
 			blobWG.Go(func() {
-				hash, written, putErr := req.Workspace.PutBlobStream(pr, MaxBlobBytes)
+				hash, written, created, putErr := req.Workspace.putBlobStreamTracked(pr, MaxBlobBytes)
 				_ = pr.Close()
-				done <- blobUploadResult{hash: hash, bytes: written, err: putErr}
+				done <- blobUploadResult{hash: hash, bytes: written, created: created, err: putErr}
 			})
 		}
 		if ch.Seq != bs.nextSeq {
@@ -585,6 +823,9 @@ func ExecuteCell(outerTurnCtx context.Context, req CellRequest) CellResult {
 				return
 			}
 			completedBlobs[ch.BlobID] = upload.hash
+			if upload.created {
+				newlyPublishedBlobs = append(newlyPublishedBlobs, upload.hash)
+			}
 		}
 	}
 
@@ -910,6 +1151,9 @@ loop:
 		}
 	} else if donePayload.CheckpointError != "" {
 		checkpointWarning = fmt.Sprintf("[workspace checkpoint skipped: %s]", donePayload.CheckpointError)
+	}
+	if res.WorkspaceGenID == "" && req.Workspace != nil && len(newlyPublishedBlobs) > 0 {
+		req.Workspace.cleanupUnstagedBlobs(newlyPublishedBlobs)
 	}
 
 	rawOutput := buildRawCellOutput(outputBuf.String(), donePayload, res, outputCapped, checkpointWarning, limits.MaxUncompressedOutputBytes)

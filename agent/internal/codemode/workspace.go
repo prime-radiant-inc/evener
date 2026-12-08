@@ -84,8 +84,9 @@ type headRecord struct {
 // content-addressed blobs, and the in-memory round-local staged head for one
 // session's code_workspace/.
 type WorkspaceStore struct {
-	root     string
-	inMemory bool
+	root         string
+	inMemory     bool
+	sessionQuota int64 // package-internal override; zero uses MaxBlobBytes
 
 	mu             sync.Mutex
 	stagedGenID    string
@@ -151,34 +152,47 @@ func validateGenerationID(genID string) error {
 // cumulative MaxBlobBytes quota. On Unix, files are written via confined
 // O_NOFOLLOW directory descriptors and atomically renamed into place.
 func (w *WorkspaceStore) PutBlobStream(r io.Reader, maxBytes int64) (string, int64, error) {
-	if w == nil {
-		return "", 0, errors.New("codemode: nil workspace store")
+	hash, written, _, err := w.putBlobStreamTracked(r, maxBytes)
+	return hash, written, err
+}
+
+func (w *WorkspaceStore) effectiveSessionQuota() int64 {
+	if w != nil && w.sessionQuota > 0 {
+		return w.sessionQuota
 	}
-	if maxBytes <= 0 || maxBytes > MaxBlobBytes {
-		maxBytes = MaxBlobBytes
+	return MaxBlobBytes
+}
+
+func (w *WorkspaceStore) putBlobStreamTracked(r io.Reader, maxBytes int64) (string, int64, bool, error) {
+	if w == nil {
+		return "", 0, false, errors.New("codemode: nil workspace store")
+	}
+	quota := w.effectiveSessionQuota()
+	if maxBytes <= 0 || maxBytes > quota {
+		maxBytes = quota
 	}
 
 	if w.inMemory {
-		return w.putBlobStreamMemory(r, maxBytes)
+		return w.putBlobStreamMemory(r, maxBytes, quota)
 	}
 
 	unlock, err := lockWorkspaceGC(w.root, true)
 	if err != nil {
-		return "", 0, err
+		return "", 0, false, err
 	}
 	defer unlock()
 
-	return confinedWriteBlobStream(w.root, r, maxBytes, MaxBlobBytes)
+	return confinedWriteBlobStream(w.root, r, maxBytes, quota)
 }
 
-func (w *WorkspaceStore) putBlobStreamMemory(r io.Reader, maxBytes int64) (string, int64, error) {
+func (w *WorkspaceStore) putBlobStreamMemory(r io.Reader, maxBytes, quota int64) (string, int64, bool, error) {
 	limited := io.LimitReader(r, maxBytes+1)
 	data, err := io.ReadAll(limited)
 	if err != nil {
-		return "", 0, err
+		return "", 0, false, err
 	}
 	if int64(len(data)) > maxBytes {
-		return "", 0, ErrBlobQuotaExceeded
+		return "", 0, false, ErrBlobQuotaExceeded
 	}
 	sum := sha256.Sum256(data)
 	hash := hex.EncodeToString(sum[:])
@@ -186,14 +200,88 @@ func (w *WorkspaceStore) putBlobStreamMemory(r io.Reader, maxBytes int64) (strin
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	if existing, ok := w.memBlobs[hash]; ok {
-		return hash, int64(len(existing)), nil
+		return hash, int64(len(existing)), false, nil
 	}
-	if w.memTotalBlobBytes+int64(len(data)) > MaxBlobBytes {
-		return "", 0, ErrBlobQuotaExceeded
+	if w.memTotalBlobBytes+int64(len(data)) > quota {
+		return "", 0, false, ErrBlobQuotaExceeded
 	}
 	w.memBlobs[hash] = data
 	w.memTotalBlobBytes += int64(len(data))
-	return hash, int64(len(data)), nil
+	return hash, int64(len(data)), true, nil
+}
+
+// cleanupUnstagedBlobs removes newly published blob hashes from a failed cell
+// checkpoint under the exclusive workspace GC lock, preserving every blob
+// referenced by any staged or committed generation.
+func (w *WorkspaceStore) cleanupUnstagedBlobs(hashes []string) {
+	if w == nil || len(hashes) == 0 {
+		return
+	}
+	deduped, err := validateAndDedupeBlobHashes(hashes)
+	if err != nil || len(deduped) == 0 {
+		return
+	}
+
+	if w.inMemory {
+		w.mu.Lock()
+		defer w.mu.Unlock()
+		referenced := make(map[string]struct{})
+		for _, rec := range w.memGenerations {
+			for _, h := range rec.BlobHashes {
+				referenced[h] = struct{}{}
+			}
+		}
+		for _, h := range deduped {
+			if _, used := referenced[h]; used {
+				continue
+			}
+			if data, ok := w.memBlobs[h]; ok {
+				delete(w.memBlobs, h)
+				w.memTotalBlobBytes = max(w.memTotalBlobBytes-int64(len(data)), 0)
+			}
+		}
+		return
+	}
+
+	unlock, err := lockWorkspaceGC(w.root, true)
+	if err != nil {
+		return
+	}
+	defer unlock()
+
+	genFiles, err := confinedListGenerationFiles(w.root)
+	if err != nil {
+		return
+	}
+	referenced := make(map[string]struct{})
+	for _, name := range genFiles {
+		if !strings.HasSuffix(name, ".json") {
+			continue
+		}
+		raw, err := confinedReadRegularFile(w.root, []string{"generations"}, name, maxGenerationFileBytes)
+		if err != nil {
+			if os.IsNotExist(err) {
+				continue
+			}
+			// Fail safe: if we cannot read every generation file, do not unlink any blob.
+			return
+		}
+		var rec generationRecord
+		if err := json.Unmarshal(raw, &rec); err != nil {
+			return
+		}
+		for _, h := range rec.BlobHashes {
+			referenced[h] = struct{}{}
+		}
+	}
+
+	var toDelete []string
+	for _, h := range deduped {
+		if _, used := referenced[h]; !used {
+			toDelete = append(toDelete, h)
+		}
+	}
+	_ = confinedDeleteBlobs(w.root, toDelete)
 }
 
 // ReadBlob reads a content-addressed blob via confined O_NOFOLLOW open and

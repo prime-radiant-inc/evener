@@ -228,7 +228,7 @@ func TestCodeMode_RealQuickJSWorkerEndToEndPersistenceAndRestore(t *testing.T) {
 								ID:        "rc-1",
 								Name:      "run_code",
 								Type:      "function",
-								Arguments: json.RawMessage(`{"code":"await phase('seed'); const base = 40; store('label', 'alpha'); return base + 2;"}`),
+								Arguments: json.RawMessage(`{"code":"await phase('seed'); const base = 40; store('label', 'alpha'); const big = '😀' + 'x'.repeat(300000); const hi = big.slice(0, 1); const lo = big.slice(1, 2); return base + 2;"}`),
 							},
 						}},
 					},
@@ -250,7 +250,7 @@ func TestCodeMode_RealQuickJSWorkerEndToEndPersistenceAndRestore(t *testing.T) {
 								ID:        "rc-2",
 								Name:      "run_code",
 								Type:      "function",
-								Arguments: json.RawMessage(`{"code":"return { base, label: load('label'), sum: base + 8 };"}`),
+								Arguments: json.RawMessage(`{"code":"return { base, label: load('label'), sum: base + 8, bigLen: big.length, rejoined: (hi + lo) === '😀' };"}`),
 							},
 						}},
 					},
@@ -310,7 +310,7 @@ func TestCodeMode_RealQuickJSWorkerEndToEndPersistenceAndRestore(t *testing.T) {
 	if err != nil {
 		t.Fatalf("sess2 ProcessInput: %v", err)
 	}
-	if !strings.Contains(finalMsg, `"base":40`) || !strings.Contains(finalMsg, `"label":"alpha"`) || !strings.Contains(finalMsg, `"sum":48`) {
-		t.Fatalf("restored QuickJS workspace output = %q, want base=40, label=alpha, sum=48", finalMsg)
+	if !strings.Contains(finalMsg, `"base":40`) || !strings.Contains(finalMsg, `"label":"alpha"`) || !strings.Contains(finalMsg, `"sum":48`) || !strings.Contains(finalMsg, `"bigLen":300002`) || !strings.Contains(finalMsg, `"rejoined":true`) {
+		t.Fatalf("restored QuickJS workspace output = %q, want base=40, label=alpha, sum=48, bigLen=300002, rejoined=true", finalMsg)
 	}
 }
