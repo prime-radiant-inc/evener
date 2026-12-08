@@ -1115,6 +1115,13 @@ func (l *Loop) dispatchStartTurn(ctx context.Context, job loadedJob, js *JobStat
 		}
 		defer l.endScheduledDispatch(job.def.ID)
 	}
+	if !run.Manual && run.Status == StatusPending && !run.StartUncertain {
+		updated, err := l.markStartUncertain(job, run.RunID)
+		if err != nil {
+			return js, false, err
+		}
+		js = updated
+	}
 
 	res, startErr := l.adapter.StartTurn(ctx, TurnInput{
 		Ref:                targetRef,

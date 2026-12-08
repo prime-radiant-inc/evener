@@ -6265,3 +6265,99 @@ created_at = "2026-12-07T07:00:00Z"
 		t.Fatalf("manual runs must never re-dispatch: start=%d create=%d", len(fake.startCalls), len(fake.createCalls))
 	}
 }
+
+func TestTick_PendingRetryPersistsStartUncertainBeforeStartTurnForCrashRecovery(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	statePath := filepath.Join(dir, "state.json")
+	store := NewStore(statePath)
+	anchor := time.Date(2026, 12, 7, 7, 0, 0, 0, time.UTC)
+	slot := time.Date(2026, 12, 7, 8, 0, 0, 0, time.UTC)
+	ref := "local:sess-pend-kill"
+	writeJobFile(t, dir, "pend-kill", `
+cron = "0 8 * * *"
+timezone = "UTC"
+session = "`+ref+`"
+prompt = "go"
+grace = "10m"
+created_at = "2026-12-07T07:00:00Z"
+`, anchor)
+
+	// Seed a StatusPending run (previously busy, never sent StartTurn yet).
+	pendRun := Run{RunID: "run_pk1", Slot: slot, Status: StatusPending, Attempt: 1}
+	if err := store.Save(State{
+		Version: StateVersion,
+		Jobs: map[string]*JobState{
+			"pend-kill": {LastSlot: slot, ActiveRun: &pendRun},
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	fake := newFakeAdapter(slot.Add(2 * time.Minute))
+	fake.addTarget(ref, "inst-pk", false) // now idle
+
+	var crashedStateBytes []byte
+	var landedMutID string
+	fake.onStart = func(in TurnInput) (TurnResult, error, bool) {
+		// Snapshot on-disk state.json right as StartTurn executes on the daemon,
+		// simulating SIGKILL after the turn lands and before StartTurn returns.
+		raw, err := os.ReadFile(statePath)
+		if err != nil {
+			t.Errorf("ReadFile(state.json during StartTurn): %v", err)
+		}
+		crashedStateBytes = raw
+		landedMutID = in.ClientMutationID
+		return TurnResult{SessionID: "sess-pk", InstanceID: "inst-pk", TurnID: "turn-pk-landed"}, nil, true
+	}
+
+	loop := NewLoop(dir, store, fake)
+	if err := loop.Tick(context.Background()); err != nil {
+		t.Fatalf("Tick (non-crash normal path): %v", err)
+	}
+	// Non-crash path: transitioned to StatusRunning and cleared StartUncertain.
+	normalJS := loadJobState(t, store, "pend-kill")
+	if normalJS.ActiveRun == nil || normalJS.ActiveRun.Status != StatusRunning || normalJS.ActiveRun.StartUncertain {
+		t.Fatalf("non-crash ActiveRun = %+v, want StatusRunning with StartUncertain=false", normalJS.ActiveRun)
+	}
+	if len(crashedStateBytes) == 0 || landedMutID == "" {
+		t.Fatal("StartTurn hook did not run")
+	}
+
+	// Simulate hub restart from the SIGKILL state snapshot past grace:
+	// Reconcile must adopt the landed turn instead of expiring to missed: grace_expired.
+	crashedDir := t.TempDir()
+	writeJobFile(t, crashedDir, "pend-kill", `
+cron = "0 8 * * *"
+timezone = "UTC"
+session = "`+ref+`"
+prompt = "go"
+grace = "10m"
+created_at = "2026-12-07T07:00:00Z"
+`, anchor)
+	crashedStatePath := filepath.Join(crashedDir, "state.json")
+	if err := os.WriteFile(crashedStatePath, crashedStateBytes, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	crashedStore := NewStore(crashedStatePath)
+	fakeAfterCrash := newFakeAdapter(slot.Add(15 * time.Minute)) // past 10m grace
+	fakeAfterCrash.addTarget(ref, "inst-pk", true)
+	fakeAfterCrash.setTurnReceipt(ref, landedMutID, TurnResult{
+		SessionID:  "sess-pk",
+		InstanceID: "inst-pk",
+		TurnID:     "turn-pk-landed",
+	})
+
+	restarted := NewLoop(crashedDir, crashedStore, fakeAfterCrash)
+	if err := restarted.Reconcile(context.Background()); err != nil {
+		t.Fatalf("Reconcile(after SIGKILL): %v", err)
+	}
+	recoveredJS := loadJobState(t, crashedStore, "pend-kill")
+	if recoveredJS.ActiveRun == nil || recoveredJS.ActiveRun.Status != StatusRunning || recoveredJS.ActiveRun.TurnID != "turn-pk-landed" || recoveredJS.ActiveRun.StartUncertain {
+		t.Fatalf("after SIGKILL restart: ActiveRun = %+v, Runs = %+v; want adopted StatusRunning turn-pk-landed", recoveredJS.ActiveRun, recoveredJS.Runs)
+	}
+	if len(fakeAfterCrash.startCalls) != 0 {
+		t.Fatalf("restarted Reconcile resent StartTurn: %+v", fakeAfterCrash.startCalls)
+	}
+}
