@@ -177,8 +177,9 @@ func TestHeadlessClientMutationURLRemoveIsReflectedWithoutSteering(t *testing.T)
 		{ID: "u1", URL: "https://example.test/a"},
 		{ID: "u2", URL: "https://example.test/b"},
 	}
+	persisted.SessionURLs = urls
 
-	removed, err := store.RemoveSessionURL("urls-rm", "u1", urls)
+	removed, err := store.RemoveSessionURL("urls-rm", "u1")
 	if err != nil || !removed {
 		t.Fatalf("RemoveSessionURL = %t, %v, want removed", removed, err)
 	}
@@ -193,7 +194,7 @@ func TestHeadlessClientMutationURLRemoveIsReflectedWithoutSteering(t *testing.T)
 		t.Fatalf("urls receipt = %+v, want reflected", record)
 	}
 
-	if _, err := store.RemoveSessionURL("urls-missing", "nope", urls); err == nil {
+	if _, err := store.RemoveSessionURL("urls-missing", "nope"); err == nil {
 		t.Fatal("unknown URL id was accepted")
 	}
 	snapshot = loadHeadlessSnapshot(t, stateDir)
@@ -202,10 +203,10 @@ func TestHeadlessClientMutationURLRemoveIsReflectedWithoutSteering(t *testing.T)
 	}
 }
 
-// A urls/remove retry after a successful removal, serving the caller's current
-// (post-removal) metadata list, replays the journaled success the way the
-// native daemon's TestRemoveSessionURLRetryReplaysSuccess does: the entry is
-// gone, but the outer client mutation ID still owns a completed removal.
+// A urls/remove retry after a successful removal replays the journaled
+// success the way the native daemon's TestRemoveSessionURLRetryReplaysSuccess
+// does: the entry is gone from fresh metadata, but the outer client mutation
+// ID still owns a completed removal.
 func TestHeadlessClientMutationURLRemoveRetryReplaysSuccess(t *testing.T) {
 	t.Parallel()
 	var persisted schema.SessionMeta
@@ -220,8 +221,9 @@ func TestHeadlessClientMutationURLRemoveRetryReplaysSuccess(t *testing.T) {
 		{ID: "u1", URL: "https://example.test/a"},
 		{ID: "u2", URL: "https://example.test/b"},
 	}
+	persisted.SessionURLs = urls
 
-	removed, err := store.RemoveSessionURL("urls-retry", "u1", urls)
+	removed, err := store.RemoveSessionURL("urls-retry", "u1")
 	if err != nil || !removed {
 		t.Fatalf("first remove = %t, %v, want removed", removed, err)
 	}
@@ -230,7 +232,7 @@ func TestHeadlessClientMutationURLRemoveRetryReplaysSuccess(t *testing.T) {
 		t.Fatalf("post-removal urls = %+v, want only u2", current)
 	}
 
-	replayed, err := store.RemoveSessionURL("urls-retry", "u1", current)
+	replayed, err := store.RemoveSessionURL("urls-retry", "u1")
 	if err != nil || !replayed {
 		t.Fatalf("retry remove = %t, %v, want replayed success", replayed, err)
 	}
@@ -244,12 +246,10 @@ func TestHeadlessClientMutationURLRemoveRetryReplaysSuccess(t *testing.T) {
 	}
 }
 
-// A URL committed between the caller's metadata read and the removal's
-// projection survives the removal. The serve closure that answers urls/remove
-// loads metadata before it calls the store, so its list omits anything added in
-// that window; the removal must project the removal onto the authoritative
-// metadata inside the write rather than replacing the list with the caller's
-// stale snapshot.
+// A URL committed between an earlier metadata read and the removal's
+// projection survives the removal. The store must project the removal onto the
+// authoritative metadata inside the write rather than replacing the list with
+// a snapshot read earlier.
 func TestHeadlessClientMutationURLRemoveKeepsConcurrentAddition(t *testing.T) {
 	t.Parallel()
 	var persisted schema.SessionMeta
@@ -265,10 +265,7 @@ func TestHeadlessClientMutationURLRemoveKeepsConcurrentAddition(t *testing.T) {
 		{ID: "u2", URL: "https://example.test/b"},
 		{ID: "u3", URL: "https://example.test/added-after-read"},
 	}
-	// The caller's snapshot predates the committed u3 entry.
-	stale := persisted.SessionURLs[:2]
-
-	removed, err := store.RemoveSessionURL("urls-concurrent-add", "u1", stale)
+	removed, err := store.RemoveSessionURL("urls-concurrent-add", "u1")
 	if err != nil || !removed {
 		t.Fatalf("RemoveSessionURL = %t, %v, want removed", removed, err)
 	}
@@ -298,14 +295,14 @@ func TestHeadlessClientMutationURLRemoveReusedIDWithDifferentIDConflicts(t *test
 		{ID: "u1", URL: "https://example.test/a"},
 		{ID: "u2", URL: "https://example.test/b"},
 	}
+	persisted.SessionURLs = urls
 
-	removed, err := store.RemoveSessionURL("urls-reuse", "u1", urls)
+	removed, err := store.RemoveSessionURL("urls-reuse", "u1")
 	if err != nil || !removed {
 		t.Fatalf("first remove = %t, %v, want removed", removed, err)
 	}
-	current := append([]schema.SessionURL(nil), persisted.SessionURLs...)
 
-	conflicted, err := store.RemoveSessionURL("urls-reuse", "u2", current)
+	conflicted, err := store.RemoveSessionURL("urls-reuse", "u2")
 	if conflicted || err == nil {
 		t.Fatalf("reused ID with a different entry = %t, %v, want a conflict", conflicted, err)
 	}

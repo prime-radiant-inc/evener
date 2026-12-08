@@ -260,11 +260,7 @@ func serveACP(ctx context.Context, cancel context.CancelFunc, deps serveDeps, pr
 			return response, nil
 		})
 		srv.SetUrlsRemoveFunc(func(clientMutationID, urlID string) (bool, error) {
-			meta, err := schema.LoadSessionMeta(stateDir, id)
-			if err != nil {
-				return false, err
-			}
-			removed, err := headless.RemoveSessionURL(clientMutationID, urlID, meta.SessionURLs)
+			removed, err := headless.RemoveSessionURL(clientMutationID, urlID)
 			if err != nil || !removed {
 				return removed, err
 			}

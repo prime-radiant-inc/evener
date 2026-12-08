@@ -10,6 +10,7 @@ import (
 	"time"
 
 	acp "github.com/coder/acp-go-sdk"
+	"primeradiant.com/evener/agent"
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/appwire"
@@ -197,6 +198,15 @@ func (w *acpWorker) receiptsExcept(failedTurn, failedMutation string) func([]str
 		if err != nil {
 			return nil
 		}
+		// The vendor turns live in acp.json and the headless human surfaces in
+		// mutations/<id>.json. A fault can cross either journal, so the
+		// fallback answers both stores and drops only the turn or mutation that
+		// crossed the failed boundary.
+		nativeReceipts, err := agent.ReadPersistedClientMutationStatus(w.stateDir, w.id, keys)
+		if err != nil {
+			return nil
+		}
+		receipts = agent.MergeMutationReceipts(keys, receipts, nativeReceipts)
 		return slices.DeleteFunc(receipts, func(r appwire.MutationReceipt) bool {
 			return failedTurn != "" && r.TurnID == failedTurn || failedMutation != "" && r.ClientMutationID == failedMutation
 		})

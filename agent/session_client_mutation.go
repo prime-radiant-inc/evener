@@ -673,6 +673,39 @@ func clientMutationReceipts(threadID string, snapshot clientMutationSnapshot, id
 	return receipts
 }
 
+// MergeMutationReceipts answers the requested ids from both stores of an ACP
+// root: acp.json for the turns it dispatched and the native snapshot for the
+// headless human surfaces. The requested order is preserved, including a
+// repeated id, because the readers already answer in that order. A native
+// receipt wins when both stores journal the same id: the native snapshot is the
+// strict-validated authority for human surfaces, and a client that reused one
+// id across methods gets the receipt whose projection the surface actually
+// reflects.
+func MergeMutationReceipts(ids []string, acpReceipts, nativeReceipts []appwire.MutationReceipt) []appwire.MutationReceipt {
+	acp := make(map[string]appwire.MutationReceipt, len(acpReceipts))
+	for _, receipt := range acpReceipts {
+		acp[receipt.ClientMutationID] = receipt
+	}
+	native := make(map[string]appwire.MutationReceipt, len(nativeReceipts))
+	for _, receipt := range nativeReceipts {
+		native[receipt.ClientMutationID] = receipt
+	}
+	merged := make([]appwire.MutationReceipt, 0, len(acpReceipts)+len(nativeReceipts))
+	for _, id := range ids {
+		if receipt, ok := native[id]; ok {
+			merged = append(merged, receipt)
+			continue
+		}
+		if receipt, ok := acp[id]; ok {
+			merged = append(merged, receipt)
+		}
+	}
+	if len(merged) == 0 {
+		return []appwire.MutationReceipt{}
+	}
+	return merged
+}
+
 // consumedMutationIDsFromResult recovers receipt.consumedClientMutationIds from
 // a journaled drain, promote, or cancel response so ID-only reconnect status
 // checks preserve the evidence clients use to settle consumed queued entries.
@@ -2798,12 +2831,13 @@ func (s *HeadlessClientMutationStore) SetHumanNote(clientMutationID, note string
 	return response, nil
 }
 
-// RemoveSessionURL commits the removal of one URL entry the caller read from
-// session metadata. The caller supplies that list because the headless worker
-// serves it from metadata rather than a live AgentNote/SessionURLs store; the
-// removal is journaled beside the outer client mutation ID so a retry replays
-// success, and the metadata projection rolls back if it cannot be persisted.
-func (s *HeadlessClientMutationStore) RemoveSessionURL(clientMutationID, id string, urls []schema.SessionURL) (bool, error) {
+// RemoveSessionURL commits the removal of one URL entry. The entry id and the
+// list it is removed from are both read from the session's FRESH metadata
+// through the configured seam while the store serializer is held, so an entry
+// added after any earlier read survives the removal. The removal is journaled
+// beside the outer client mutation ID so a retry replays success, and the
+// metadata projection rolls back if it cannot be persisted.
+func (s *HeadlessClientMutationStore) RemoveSessionURL(clientMutationID, id string) (bool, error) {
 	clientMutationID = strings.TrimSpace(clientMutationID)
 	if clientMutationID == "" {
 		return false, appwire.InvalidParams("clientMutationId is required")
@@ -2818,17 +2852,24 @@ func (s *HeadlessClientMutationStore) RemoveSessionURL(clientMutationID, id stri
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	// The id is caller-supplied and this message is printed by terminals, so
+	// quote it: %q escapes any control sequence. A fresh mutation whose id is
+	// absent is refused BEFORE the journal write; a replayed mutation never
+	// reaches here (executeAtomic answers a settled record first), which is
+	// what keeps a retry of a successful removal a replay rather than an
+	// unknown-id error.
 	unknown := appwire.InvalidParams(fmt.Sprintf("no URL entry with id %q", id))
-	remaining := make([]schema.SessionURL, 0, len(urls))
-	found := false
-	for _, entry := range urls {
-		if entry.ID == id {
-			found = true
-			continue
-		}
-		remaining = append(remaining, entry)
-	}
 	lookup, err := s.store.executeAtomic(request, func(_ *clientMutationSnapshot, _ *clientMutationRecord) error {
+		urls, verifiable, err := s.sessionURLs()
+		if err != nil {
+			return err
+		}
+		// A nil metadata seam cannot say the id is absent, so it cannot refuse
+		// the removal either; the journaled removal stands on its own.
+		if !verifiable {
+			return nil
+		}
+		found := slices.ContainsFunc(urls, func(entry schema.SessionURL) bool { return entry.ID == id })
 		if !found {
 			return unknown
 		}
@@ -2844,9 +2885,37 @@ func (s *HeadlessClientMutationStore) RemoveSessionURL(clientMutationID, id stri
 		if s.cfg.UpdateMeta == nil {
 			return nil
 		}
-		return s.cfg.UpdateMeta(func(meta *schema.SessionMeta) {
-			meta.SessionURLs = append([]schema.SessionURL(nil), remaining...)
+		// Compute the removal from the metadata as it is NOW, under the seam
+		// that owns it. A list read before the store ran can predate an
+		// addition, and replacing the whole list with that stale projection
+		// would drop the addition.
+		missing := false
+		err := s.cfg.UpdateMeta(func(meta *schema.SessionMeta) {
+			remaining := make([]schema.SessionURL, 0, len(meta.SessionURLs))
+			found := false
+			for _, entry := range meta.SessionURLs {
+				if entry.ID == id {
+					found = true
+					continue
+				}
+				remaining = append(remaining, entry)
+			}
+			if !found {
+				missing = true
+				return
+			}
+			meta.SessionURLs = remaining
 		})
+		if err != nil {
+			return err
+		}
+		if missing {
+			// The entry disappeared between the fresh check and this
+			// projection, so the journaled removal is rolled back and the
+			// caller gets the same typed refusal as any other unknown id.
+			return unknown
+		}
+		return nil
 	})
 	if err != nil {
 		return false, NormalizeClientMutationError(clientMutationID, err)
@@ -2855,4 +2924,19 @@ func (s *HeadlessClientMutationStore) RemoveSessionURL(clientMutationID, id stri
 		return false, clientMutationRejectionError(lookup.Record)
 	}
 	return true, nil
+}
+
+// sessionURLs reports the URL list held by session metadata as of now. The
+// mutate step changes nothing, so UpdateMeta performs no write; verifiable is
+// false when no metadata seam is configured and the list is unknowable.
+func (s *HeadlessClientMutationStore) sessionURLs() (urls []schema.SessionURL, verifiable bool, err error) {
+	if s.cfg.UpdateMeta == nil {
+		return nil, false, nil
+	}
+	if err := s.cfg.UpdateMeta(func(meta *schema.SessionMeta) {
+		urls = slices.Clone(meta.SessionURLs)
+	}); err != nil {
+		return nil, true, err
+	}
+	return urls, true, nil
 }
