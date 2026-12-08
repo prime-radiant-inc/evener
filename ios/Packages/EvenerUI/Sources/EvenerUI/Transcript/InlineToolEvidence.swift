@@ -49,6 +49,13 @@ private func consecutiveRange(_ numbers: [Int]) -> ClosedRange<Int>? {
     return first...last
 }
 
+@MainActor private func rangeLabel(_ range: ClosedRange<Int>) -> some View {
+    let label = range.lowerBound == range.upperBound
+        ? Text("Line \(range.lowerBound)", comment: "A source preview: the one recorded line shown.")
+        : Text("Lines \(range.lowerBound)–\(range.upperBound)", comment: "A source preview: the range of recorded lines shown.")
+    return label.textStyle(.caption).foregroundStyle(Theme.inkSecondary)
+}
+
 /// A shell call's recorded outcome and the output the shell tool returned.
 struct InlineCommandPreview: Equatable {
     var exitCode: Int?
@@ -62,6 +69,7 @@ struct InlineSourcePreviewView: View {
     let preview: InlineSourcePreview
 
     var body: some View {
+        let width = preview.lines.map { String($0.number).count }.max() ?? 0
         ToolPreviewSection(title: nil, identifier: "transcript.toolOutput") {
             if let range = preview.lineRange {
                 rangeLabel(range)
@@ -70,7 +78,7 @@ struct InlineSourcePreviewView: View {
                 ForEach(preview.lines.indices, id: \.self) { index in
                     let line = preview.lines[index]
                     HStack(alignment: .firstTextBaseline, spacing: 10) {
-                        Text(verbatim: numberText(line.number))
+                        Text(verbatim: numberText(line.number, width: width))
                             .foregroundStyle(Theme.inkTertiary)
                         Text(verbatim: line.text.isEmpty ? " " : line.text)
                             .foregroundStyle(Theme.ink)
@@ -88,19 +96,9 @@ struct InlineSourcePreviewView: View {
         }
     }
 
-    private func rangeLabel(_ range: ClosedRange<Int>) -> some View {
-        let label = range.lowerBound == range.upperBound
-            ? Text("Line \(range.lowerBound)", comment: "A read preview: the one line it returned.")
-            : Text("Lines \(range.lowerBound)–\(range.upperBound)", comment: "A read preview: the lines it returned.")
-        return label
-            .textStyle(.caption)
-            .foregroundStyle(Theme.inkSecondary)
-    }
-
     /// Numbers in a monospaced gutter keep their right edge aligned without
     /// asking every row to measure the widest number first.
-    private func numberText(_ number: Int) -> String {
-        let width = preview.lines.map { String($0.number).count }.max() ?? 0
+    private func numberText(_ number: Int, width: Int) -> String {
         let digits = String(number)
         return String(repeating: " ", count: max(0, width - digits.count)) + digits
     }
@@ -114,15 +112,7 @@ struct InlineDiffPreviewView: View {
     var body: some View {
         ToolPreviewSection(title: nil, identifier: "transcript.toolChanges") {
             if let range = preview.lineRange {
-                Group {
-                    if range.lowerBound == range.upperBound {
-                        Text("Line \(range.lowerBound)", comment: "An edit preview: the line the change touched.")
-                    } else {
-                        Text("Lines \(range.lowerBound)–\(range.upperBound)", comment: "An edit preview: the lines the change touched.")
-                    }
-                }
-                .textStyle(.caption)
-                .foregroundStyle(Theme.inkSecondary)
+                rangeLabel(range)
             } else {
                 Text(verbatim: "+\(preview.added) −\(preview.removed)")
                     .textStyle(.caption)

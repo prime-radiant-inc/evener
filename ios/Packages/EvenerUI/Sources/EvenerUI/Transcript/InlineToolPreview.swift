@@ -12,7 +12,6 @@ struct InlineToolPreview: View {
     var body: some View {
         let details = InlineToolDetails(activity.item, summary: activity.summary,
                                         intent: activity.intent, completed: activity.state == .completed, scope: scope)
-        let needsResultLabel = details.arguments != nil || details.submittedSource != nil || details.changes != nil
         if let input = details.arguments {
             ToolPreviewSection(title: Text("Arguments"), identifier: "transcript.toolInput") {
                 ToolValueContent(value: input, compact: true)
@@ -27,13 +26,11 @@ struct InlineToolPreview: View {
                 }
             }
         }
-        if let changes = details.changes {
-            if let diff = details.diff {
-                InlineDiffPreviewView(preview: diff)
-            } else {
-                ToolPreviewSection(title: Text("Changes"), identifier: "transcript.toolChanges") {
-                    ToolResultContent(parts: [.literal(changes)], compact: true, scope: scope)
-                }
+        if let diff = details.diff {
+            InlineDiffPreviewView(preview: diff)
+        } else if let changes = details.changes {
+            ToolPreviewSection(title: Text("Changes"), identifier: "transcript.toolChanges") {
+                ToolResultContent(parts: [.literal(changes)], compact: true, scope: scope)
             }
         }
         if let read = details.read {
@@ -49,7 +46,7 @@ struct InlineToolPreview: View {
                 WatchToolRows(result: watches, scope: scope, compact: true)
             }
         } else if !details.result.isEmpty {
-            ToolPreviewSection(title: details.isError ? Text("Error") : (needsResultLabel ? Text("Output") : nil), identifier: "transcript.toolOutput") {
+            ToolPreviewSection(title: details.isError ? Text("Error") : (details.arguments != nil ? Text("Output") : nil), identifier: "transcript.toolOutput") {
                 ToolResultContent(parts: details.result, compact: true,
                                   rendersTerminalOutput: toolFamily(activity.toolName ?? "") == .shell, scope: scope)
             }
@@ -60,7 +57,8 @@ struct InlineToolPreview: View {
 struct InlineToolDetails {
     let arguments: JSONValue?
     let submittedSource: String?
-    let changes: String?
+    private let changedLines: UnifiedDiff?
+    var changes: String? { changedLines?.patchText }
     let read: InlineSourcePreview?
     let diff: InlineDiffPreview?
     let command: InlineCommandPreview?
@@ -72,23 +70,10 @@ struct InlineToolDetails {
         arguments = Self.extraInput(payload.input, summary: summary, intent: intent)
         let evidence = Self.evidence(item, completed: completed, isError: payload.isError)
         read = Self.sourcePreview(evidence)
-        diff = Self.diffPreview(evidence)
+        (changedLines, diff) = Self.fileChanges(evidence)
         command = Self.commandPreview(evidence, item: item, completed: completed)
-        switch evidence {
-        case .written(_, let source):
-            submittedSource = source
-            changes = nil
-        case .edit(_, let diff, _):
-            submittedSource = nil
-            changes = Self.changedText(diff, keepsPaths: false)
-        case .patch(_, let diff, _):
-            submittedSource = nil
-            changes = Self.changedText(diff, keepsPaths: true)
-        default:
-            submittedSource = nil
-            changes = nil
-        }
-        if submittedSource != nil || changes != nil || read != nil || command != nil {
+        if case .written(_, let source) = evidence { submittedSource = source } else { submittedSource = nil }
+        if submittedSource != nil || changedLines != nil || read != nil || command != nil {
             result = []
         } else if let scope, item.toolName == "job_list" {
             result = payload.resultsFollowingAgentRows(in: scope, item: item)
@@ -101,11 +86,12 @@ struct InlineToolDetails {
     /// The evidence a preview can specialize. File mutations wait until they
     /// complete; a read or a command can show what it already returned.
     private static func evidence(_ item: ItemModel, completed: Bool, isError: Bool) -> ToolEvidence? {
-        switch item.toolName {
-        case "write_file", "edit_file", "apply_patch":
-            return completed && !isError ? ToolEvidence(item) : nil
-        case "read_file", "shell", "exec_command", "run_shell_command":
-            return isError ? nil : ToolEvidence(item)
+        guard !isError else { return nil }
+        switch toolFamily(item.toolName ?? "") {
+        case .edit:
+            return completed ? ToolEvidence(item) : nil
+        case .read, .shell:
+            return ToolEvidence(item)
         default:
             return nil
         }
@@ -113,49 +99,50 @@ struct InlineToolDetails {
 
     private static func sourcePreview(_ evidence: ToolEvidence?) -> InlineSourcePreview? {
         guard case .file(_, let content?, _) = evidence else { return nil }
-        let parsed = numberedLines(content)
-        guard !parsed.isEmpty else { return nil }
-        let shown = Array(parsed.prefix(sourcePreviewLines))
-        return InlineSourcePreview(lines: shown, hiddenCount: parsed.count - shown.count)
-    }
-
-    /// read_file numbers every line it returns as "N<TAB>text". A footer or
-    /// any other line after the numbered block is not source, so it ends the
-    /// excerpt instead of becoming a line of code.
-    private static func numberedLines(_ content: String) -> [InlineSourcePreview.Line] {
-        var raw = content.components(separatedBy: "\n")
-        if raw.last == "" { raw.removeLast() }
-        var lines: [InlineSourcePreview.Line] = []
-        for line in raw {
-            guard let tab = line.firstIndex(of: "\t"),
-                let number = Int(line[..<tab].trimmingCharacters(in: .whitespaces)), number > 0
+        // read_file returns N<TAB>text. The first non-source line ends the excerpt.
+        var shown: [InlineSourcePreview.Line] = []
+        var count = 0
+        for line in content.utf8.lazy.split(separator: UInt8(ascii: "\n"), omittingEmptySubsequences: false) {
+            guard let tab = line.firstIndex(of: UInt8(ascii: "\t")),
+                let number = readFileLineNumber(String(decoding: line[...tab], as: UTF8.self)), number > 0
             else { break }
-            lines.append(InlineSourcePreview.Line(number: number, text: String(line[line.index(after: tab)...])))
+            if count < sourcePreviewLines {
+                shown.append(.init(number: number, text: String(decoding: line[line.index(after: tab)...], as: UTF8.self)))
+            }
+            count += 1
         }
-        return lines
+        return shown.isEmpty ? nil : InlineSourcePreview(lines: shown, hiddenCount: count - shown.count)
     }
 
-    private static func diffPreview(_ evidence: ToolEvidence?) -> InlineDiffPreview? {
+    private static func fileChanges(_ evidence: ToolEvidence?) -> (UnifiedDiff?, InlineDiffPreview?) {
         let diff: UnifiedDiff
         let stats: DiffStats
+        let keepsPaths: Bool
         switch evidence {
         case .edit(_, let edit, let editStats):
             diff = edit
             stats = editStats
+            keepsPaths = false
         case .patch(let files, let patch, let patchStats):
-            // A multi-file patch names its files in headers the grouped
-            // preview omits; keep the path-bearing text instead.
-            guard files.count <= 1 else { return nil }
             diff = patch
             stats = patchStats
+            keepsPaths = files.count > 1
         default:
-            return nil
+            return (nil, nil)
         }
-        let changed = diff.lines.filter { $0.kind == .added || $0.kind == .removed }
-        guard !changed.isEmpty else { return nil }
+        let changed = diff.lines.filter { line in
+            line.kind == .added || line.kind == .removed
+                || (keepsPaths && line.kind == .fileHeader && line.text != "*** Begin Patch" && line.text != "*** End Patch")
+        }
+        if keepsPaths {
+            // A multi-file patch needs its headers to identify the changed files.
+            guard changed.contains(where: { $0.kind == .added || $0.kind == .removed }) else { return (nil, nil) }
+            return (UnifiedDiff(lines: changed), nil)
+        }
+        guard !changed.isEmpty else { return (nil, nil) }
         let shown = Array(changed.prefix(diffPreviewLines))
-        return InlineDiffPreview(
-            lines: shown, added: stats.added, removed: stats.removed, hiddenCount: changed.count - shown.count)
+        return (UnifiedDiff(lines: changed), InlineDiffPreview(
+            lines: shown, added: stats.added, removed: stats.removed, hiddenCount: changed.count - shown.count))
     }
 
     private static func commandPreview(
@@ -170,15 +157,6 @@ struct InlineToolDetails {
         }
         return InlineCommandPreview(
             exitCode: command.exitCode, duration: duration, completed: completed, output: command.output)
-    }
-
-    private static func changedText(_ diff: UnifiedDiff, keepsPaths: Bool) -> String? {
-        let lines = diff.lines.filter { line in
-            line.kind == .added || line.kind == .removed
-                || (keepsPaths && line.kind == .fileHeader && line.text != "*** Begin Patch" && line.text != "*** End Patch")
-        }
-        guard lines.contains(where: { $0.kind == .added || $0.kind == .removed }) else { return nil }
-        return UnifiedDiff(lines: lines).patchText
     }
 
     /// File operations, searches and shell commands already name their

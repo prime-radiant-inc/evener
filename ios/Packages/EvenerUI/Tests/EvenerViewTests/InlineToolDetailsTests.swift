@@ -99,10 +99,12 @@ struct InlineToolDetailsTests {
         var item = ItemModel(id: "read", turnId: "turn", type: "commandExecution")
         item.toolName = "read_file"
         item.argumentsJSON = #"{"file_path":"notes.md"}"#
-        item.output = "alpha\nbeta\n"
-        let details = InlineToolDetails(item, summary: ToolSummary(item), intent: nil, completed: true)
-        #expect(details.read == nil)
-        #expect(details.result == [.literal("alpha\nbeta\n")])
+        for output in ["alpha\nbeta\n", "+5\tnot a numbered read\n"] {
+            item.output = output
+            let details = InlineToolDetails(item, summary: ToolSummary(item), intent: nil, completed: true)
+            #expect(details.read == nil)
+            #expect(details.result == [.literal(output)])
+        }
     }
 
     @Test func aLongReadPreviewKeepsItsLineNumbersAndSaysHowManyLinesItHeldBack() throws {
