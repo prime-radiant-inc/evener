@@ -57,8 +57,14 @@ func (a *hubScheduleAdapter) Now() time.Time {
 }
 
 func (a *hubScheduleAdapter) ReadTarget(ctx context.Context, ref string) (schedule.Target, error) {
-	target, _, err := a.readTargetWithLiveness(ctx, ref, false)
-	return target, err
+	state, err := a.readTargetWithLiveness(ctx, ref, false)
+	return state.target, err
+}
+
+type targetReadState struct {
+	target         schedule.Target
+	cold           bool
+	resumeRequired bool
 }
 
 func isUnconfirmedPollRead(resp appwire.ThreadReadResponse) bool {
@@ -92,12 +98,12 @@ func targetFromThreadRead(resp appwire.ThreadReadResponse) schedule.Target {
 	}
 }
 
-func (a *hubScheduleAdapter) readTargetWithLiveness(ctx context.Context, ref string, liveOnly bool) (schedule.Target, bool, error) {
+func (a *hubScheduleAdapter) readTargetWithLiveness(ctx context.Context, ref string, liveOnly bool) (targetReadState, error) {
 	if a.operations == nil {
-		return schedule.Target{}, false, appwire.Unavailable("session operations unavailable")
+		return targetReadState{}, appwire.Unavailable("session operations unavailable")
 	}
 	if strings.TrimSpace(ref) == "" {
-		return schedule.Target{Exists: false}, false, nil
+		return targetReadState{target: schedule.Target{Exists: false}}, nil
 	}
 	isLocal := true
 	if parsed, parseErr := appwire.ParseRef(ref); parseErr == nil && parsed.SourceID != appwire.LocalSourceID {
@@ -116,7 +122,7 @@ func (a *hubScheduleAdapter) readTargetWithLiveness(ctx context.Context, ref str
 	if err != nil {
 		if isDeadSessionError(err) {
 			if isLocalDeadSessionUnconfirmed(ctx, a.cfg, ref) {
-				return schedule.Target{}, false, err
+				return targetReadState{}, err
 			}
 			if isLocal && !liveOnly {
 				savedResp, savedErr := a.operations.readCore(ctx, appwire.ThreadReadParams{
@@ -128,26 +134,34 @@ func (a *hubScheduleAdapter) readTargetWithLiveness(ctx context.Context, ref str
 				if savedErr == nil {
 					cold := isColdThreadRead(savedResp)
 					if cold && isLocalDeadSessionUnconfirmed(ctx, a.cfg, ref) {
-						return schedule.Target{}, true, appwire.RetryableSessionUnavailable("local session absence unconfirmed")
+						return targetReadState{cold: true}, appwire.RetryableSessionUnavailable("local session absence unconfirmed")
 					}
-					return targetFromThreadRead(savedResp), cold, nil
+					return targetReadState{
+						target:         targetFromThreadRead(savedResp),
+						cold:           cold,
+						resumeRequired: savedResp.Thread.Evener.ResumeRequired,
+					}, nil
 				}
 				err = savedErr
 			}
 			if isDeadSessionError(err) && (isLocalSessionKnownInPast(a.cfg, ref) || isLocalDeadSessionUnconfirmed(ctx, a.cfg, ref)) {
-				return schedule.Target{}, false, err
+				return targetReadState{}, err
 			}
 		}
 		if isScheduleTargetMissingError(a.cfg, ref, err) {
-			return schedule.Target{Exists: false}, false, nil
+			return targetReadState{target: schedule.Target{Exists: false}}, nil
 		}
-		return schedule.Target{}, false, err
+		return targetReadState{}, err
 	}
 	cold := isColdThreadRead(resp)
 	if liveOnly && cold {
-		return schedule.Target{}, true, appwire.RetryableSessionUnavailable("target is not live")
+		return targetReadState{cold: true}, appwire.RetryableSessionUnavailable("target is not live")
 	}
-	return targetFromThreadRead(resp), cold, nil
+	return targetReadState{
+		target:         targetFromThreadRead(resp),
+		cold:           cold,
+		resumeRequired: resp.Thread.Evener.ResumeRequired,
+	}, nil
 }
 
 func (a *hubScheduleAdapter) CreateSession(ctx context.Context, in schedule.LaunchInput) (schedule.LaunchResult, error) {
@@ -211,17 +225,20 @@ func (a *hubScheduleAdapter) StartTurn(ctx context.Context, in schedule.TurnInpu
 	// Verify live liveness and busy state before forwarding input for both
 	// local and remote targets so an idle-looking stale read never delivers
 	// input into a live busy session or an unresumed cold target.
-	target, cold, readErr := a.readTargetWithLiveness(ctx, in.Ref, false)
+	state, readErr := a.readTargetWithLiveness(ctx, in.Ref, false)
 	if readErr != nil {
 		return schedule.TurnResult{}, readErr
 	}
-	if !target.Exists {
+	if !state.target.Exists {
 		return schedule.TurnResult{}, schedule.ErrTargetMissing
 	}
-	if target.Busy {
+	if state.resumeRequired {
+		return schedule.TurnResult{}, fmt.Errorf("%w: target session requires explicit user resume", schedule.ErrLaunchRejected)
+	}
+	if state.target.Busy {
 		return schedule.TurnResult{}, schedule.ErrTargetBusy
 	}
-	if cold {
+	if state.cold {
 		liveTarget, resumeErr := a.resumeWithoutInputAndCheckBusy(ctx, in.Ref, false, params)
 		if resumeErr != nil {
 			return schedule.TurnResult{}, resumeErr
@@ -246,17 +263,21 @@ func (a *hubScheduleAdapter) StartTurn(ctx context.Context, in schedule.TurnInpu
 		}
 	}
 	if err != nil && isStaleInstanceError(err) {
-		target, cold, readErr := a.readTargetWithLiveness(ctx, in.Ref, false)
+		state, readErr := a.readTargetWithLiveness(ctx, in.Ref, false)
 		if readErr != nil {
 			return schedule.TurnResult{}, readErr
 		}
-		if !target.Exists {
+		if !state.target.Exists {
 			return schedule.TurnResult{}, schedule.ErrTargetMissing
 		}
-		if target.Busy {
+		if state.resumeRequired {
+			return schedule.TurnResult{}, fmt.Errorf("%w: target session requires explicit user resume", schedule.ErrLaunchRejected)
+		}
+		if state.target.Busy {
 			return schedule.TurnResult{}, schedule.ErrTargetBusy
 		}
-		if cold {
+		target := state.target
+		if state.cold {
 			liveTarget, resumeErr := a.resumeWithoutInputAndCheckBusy(ctx, in.Ref, false, params)
 			if resumeErr != nil {
 				return schedule.TurnResult{}, resumeErr
@@ -264,7 +285,7 @@ func (a *hubScheduleAdapter) StartTurn(ctx context.Context, in schedule.TurnInpu
 			target = liveTarget
 		}
 		refreshed := strings.TrimSpace(target.InstanceID)
-		if !cold && (refreshed == "" || refreshed == params.ExpectedInstanceID) {
+		if !state.cold && (refreshed == "" || refreshed == params.ExpectedInstanceID) {
 			return schedule.TurnResult{}, fmt.Errorf("%w: %w", schedule.ErrMutationRejected, err)
 		}
 		if refreshed != "" {
@@ -350,17 +371,20 @@ func (a *hubScheduleAdapter) resumeWithoutInputAndCheckBusy(ctx context.Context,
 		}
 		return schedule.Target{}, classifyScheduleStartTurnError(a.cfg, ref, resumeErr)
 	}
-	target, _, readErr := a.readTargetWithLiveness(ctx, ref, true)
+	state, readErr := a.readTargetWithLiveness(ctx, ref, true)
 	if readErr != nil {
 		return schedule.Target{}, readErr
 	}
-	if !target.Exists {
+	if !state.target.Exists {
 		return schedule.Target{}, schedule.ErrTargetMissing
 	}
-	if target.Busy {
+	if state.resumeRequired {
+		return schedule.Target{}, fmt.Errorf("%w: target session requires explicit user resume", schedule.ErrLaunchRejected)
+	}
+	if state.target.Busy {
 		return schedule.Target{}, schedule.ErrTargetBusy
 	}
-	return target, nil
+	return state.target, nil
 }
 
 func (a *hubScheduleAdapter) PollTurn(ctx context.Context, ref, sessionID, turnID string) (schedule.RunStatus, error) {
@@ -849,6 +873,9 @@ func classifyScheduleStartTurnError(cfg hubcore.WebConfig, ref string, err error
 	}
 	if isScheduleTargetMissingError(cfg, ref, err) {
 		return fmt.Errorf("%w: %w", schedule.ErrTargetMissing, err)
+	}
+	if isSessionRecoveryAdmissionError(err) {
+		return fmt.Errorf("%w: %w", schedule.ErrLaunchRejected, err)
 	}
 	wire, hasWire := wireErrorFromError(err)
 	data, hasData := typedWireErrorData(err)

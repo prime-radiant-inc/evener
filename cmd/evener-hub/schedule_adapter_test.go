@@ -25,6 +25,7 @@ import (
 	"primeradiant.com/evener/cmd/evener-hub/internal/hostreg"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hubcore"
 	"primeradiant.com/evener/internal/appserver"
+	"primeradiant.com/evener/internal/daemonprocess"
 	"primeradiant.com/evener/internal/schedule"
 	"primeradiant.com/evener/internal/testwait"
 	"primeradiant.com/evener/llm"
@@ -4245,4 +4246,160 @@ func TestScheduleAdapter_RemotePollTurnDefersOnUnconfirmedServingFacts(t *testin
 	if rs, err := f.adapter.PollTurn(ctx, ref, "sess-w1", "turn-w1"); err == nil || rs.DaemonDead {
 		t.Fatalf("PollTurn(older remote peer daemonless non-terminal) = (%+v, %v), want retryable error (defer)", rs, err)
 	}
+}
+
+type remoteResumeRequiredSource struct {
+	appsource.Source
+	id             string
+	resumeRequired bool
+	resumeCount    atomic.Int32
+	startCount     atomic.Int32
+}
+
+func (s *remoteResumeRequiredSource) ID() string { return s.id }
+
+func (s *remoteResumeRequiredSource) SubscribeThread(ctx context.Context, _ appwire.ThreadReadParams) (<-chan appwire.Notification, error) {
+	ch := make(chan appwire.Notification)
+	go func() {
+		<-ctx.Done()
+		close(ch)
+	}()
+	return ch, nil
+}
+
+func (s *remoteResumeRequiredSource) ReadThread(_ context.Context, params appwire.ThreadReadParams) (appwire.ThreadReadResponse, error) {
+	if s.resumeCount.Load() > 0 {
+		return appwire.ThreadReadResponse{
+			BootGeneration: "live-resumed",
+			Thread: appwire.Thread{
+				ID:        "sess-fs",
+				SessionID: "sess-fs",
+				Status:    appwire.ThreadStatus{Type: appwire.ThreadStatusIdle},
+				Evener:    appwire.EvenerThread{Ref: params.Ref, InstanceID: "inst-live-resumed"},
+			},
+		}, nil
+	}
+	return appwire.ThreadReadResponse{
+		BootGeneration: appwire.DaemonlessBootGeneration,
+		Thread: appwire.Thread{
+			ID:        "sess-fs",
+			SessionID: "sess-fs",
+			Status:    appwire.ThreadStatus{Type: appwire.ThreadStatusNotLoaded},
+			Evener: appwire.EvenerThread{
+				Ref:            params.Ref,
+				InstanceID:     "sess-fs",
+				ResumeRequired: s.resumeRequired,
+			},
+		},
+	}, nil
+}
+
+func (s *remoteResumeRequiredSource) ResumeThread(_ context.Context, params appwire.ThreadResumeParams) (appwire.ThreadResumeResponse, error) {
+	s.resumeCount.Add(1)
+	return appwire.ThreadResumeResponse{
+		Thread: appwire.Thread{
+			ID:        "sess-fs",
+			SessionID: "sess-fs",
+			Status:    appwire.ThreadStatus{Type: appwire.ThreadStatusIdle},
+			Evener:    appwire.EvenerThread{Ref: params.Ref, InstanceID: "inst-live-resumed"},
+		},
+	}, nil
+}
+
+func (s *remoteResumeRequiredSource) StartTurn(_ context.Context, params appwire.TurnStartParams) (appwire.TurnStartResponse, error) {
+	s.startCount.Add(1)
+	return appwire.TurnStartResponse{
+		Turn:    appwire.Turn{ID: "turn-after-resume", Status: appwire.TurnStatusInProgress},
+		Receipt: appwire.MutationReceipt{ThreadID: "sess-fs", InstanceID: "inst-live-resumed", TurnID: "turn-after-resume", ClientMutationID: params.ClientMutationID},
+	}, nil
+}
+
+func TestScheduleAdapter_StartTurnRefusesResumeRequiredFence(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+	defer cancel()
+
+	t.Run("remote_force_stopped_refused_with_ErrLaunchRejected_without_resuming", func(t *testing.T) {
+		f := newScheduleAdapterFixture(t, nil)
+		remoteSrc := &remoteResumeRequiredSource{id: "peer-w2", resumeRequired: true}
+		f.sources.Add(remoteSrc)
+		f.operations.sources = f.sources
+		f.adapter.sources = f.sources
+
+		_, err := f.adapter.StartTurn(ctx, schedule.TurnInput{
+			Ref:                "peer-w2:sess-fs",
+			ExpectedInstanceID: "sess-fs",
+			ClientMutationID:   "mut-w2-remote-fs",
+			Input:              "MUST-NOT-CLEAR-FORCE-STOP",
+		})
+		if !errors.Is(err, schedule.ErrLaunchRejected) {
+			t.Fatalf("StartTurn(remote ResumeRequired) = %v, want ErrLaunchRejected", err)
+		}
+		if got := remoteSrc.resumeCount.Load(); got != 0 {
+			t.Fatalf("ResumeThread calls on force-stopped remote = %d, want 0", got)
+		}
+		if got := remoteSrc.startCount.Load(); got != 0 {
+			t.Fatalf("StartTurn calls on force-stopped remote = %d, want 0", got)
+		}
+	})
+
+	t.Run("ordinary_cold_remote_without_fence_still_resumes_and_starts", func(t *testing.T) {
+		f := newScheduleAdapterFixture(t, nil)
+		remoteSrc := &remoteResumeRequiredSource{id: "peer-w2-ok", resumeRequired: false}
+		f.sources.Add(remoteSrc)
+		f.operations.sources = f.sources
+		f.adapter.sources = f.sources
+
+		res, err := f.adapter.StartTurn(ctx, schedule.TurnInput{
+			Ref:                "peer-w2-ok:sess-fs",
+			ExpectedInstanceID: "sess-fs",
+			ClientMutationID:   "mut-w2-remote-ok",
+			Input:              "ordinary cold prompt",
+		})
+		if err != nil || res.TurnID != "turn-after-resume" {
+			t.Fatalf("StartTurn(ordinary cold remote) = (%+v, %v), want turn-after-resume", res, err)
+		}
+		if got := remoteSrc.resumeCount.Load(); got != 1 {
+			t.Fatalf("ResumeThread calls = %d, want 1", got)
+		}
+	})
+
+	t.Run("local_force_stopped_refused_with_ErrLaunchRejected_before_resume", func(t *testing.T) {
+		prov := &scheduleScriptedProvider{}
+		f := newScheduleAdapterFixture(t, prov)
+		locks := hubcore.NewResumeLocks()
+		f.cfg.ResumeLocks = locks
+		f.operations.cfg = f.cfg
+		f.adapter.cfg = f.cfg
+
+		daemon := newScheduleTestDaemon(t, f.stateDir, f.workDir, true, prov)
+		f.spawner.addExistingDaemon(daemon)
+		sessID := daemon.entry.SessionID
+		targetRef := daemon.ref
+		f.spawner.stopDaemon(sessID)
+		f.cfg.Past.RefreshOne(sessID)
+
+		// Mark the session force-stopped (ResumeRequired = true).
+		finish := locks.BeginForceStop([]string{sessID})
+		if _, err := locks.PersistForceStop([]string{sessID}, sessID, daemonprocess.Target{}); err != nil {
+			t.Fatal(err)
+		}
+		if err := locks.ConfirmForceStop(sessID); err != nil {
+			t.Fatal(err)
+		}
+		finish.Finish(true)
+
+		_, err := f.adapter.StartTurn(ctx, schedule.TurnInput{
+			Ref:                targetRef,
+			ExpectedInstanceID: sessID,
+			ClientMutationID:   "mut-w2-local-fs",
+			Input:              "MUST-NOT-CLEAR-LOCAL-FORCE-STOP",
+		})
+		if !errors.Is(err, schedule.ErrLaunchRejected) {
+			t.Fatalf("StartTurn(local ResumeRequired) = %v, want ErrLaunchRejected", err)
+		}
+		// Verify the force-stop fence is still intact (never cleared by StartTurn).
+		if !locks.RecoveryState(sessID).ResumeRequired {
+			t.Fatal("local ResumeRequired fence was cleared by StartTurn")
+		}
+	})
 }
