@@ -56,6 +56,19 @@ decoded dimensions (:1152), thinking branches on protocol and `stripOpaqueThinki
 any of those stays resident, and so does a tool result carrying media, which keeps
 `orphanedToolResultMediaCount` (`agent/session.go:3092`) looking at real `ImageData`.
 
+A third condition is not about pricing: a payload is stubbable only when its bytes survive
+the transcript's JSON encoding unchanged. `json.Encoder` replaces invalid UTF-8 with U+FFFD
+as it writes an entry (`agent/transcript/transcript.go:745-747`; `agent/execenv/control_path.go:18-22`
+states the same property while explaining why it quotes such names instead), while the file
+reader hands a tool result its raw bytes (`clampLineBytes`, `agent/execenv/read_window.go:117-121`,
+documented not to modify invalid sequences under the cap). A stub built from such a payload
+would hydrate different bytes than it stored, and its `Parts` would price the pre-encoding
+text. So `utf8.ValidString` over every string the drop would remove — a text part's `Text`,
+a tool result's `Content` — is part of the predicate: a turn holding an invalid-UTF-8
+payload stays resident, and eligible valid-UTF-8 payloads stub as before. The DeepEqual
+licence of Constraint 1 does not catch this, because the live and persisted messages match
+before encoding.
+
 A stubbed turn keeps the whole `schema.Turn` except the payload sub-values of
 `Message.Content`: each part keeps `Kind`, `Phase`, `GoogleStep` and `Machinery`, and a
 tool result keeps `ToolCallID`, `Name`, `IsError`, `PrevalOnly` and `DurationMS`. It drops
@@ -342,6 +355,9 @@ hydrated request snapshot (`session_compaction.go:127`, fed by the copy at
   `TestStubSweep_KeepsIdentityAndSkeletons`,
   `TestStubSweep_SkipsTargetDependentParts` (an image part, a PDF tool result, a document,
   a thinking part, and a tool-call part each stay resident),
+  `TestStubSweep_InvalidUTF8StaysResident` (a text part and a string tool result carrying
+  invalid UTF-8 stay resident because hydration could not reproduce their bytes; a sibling
+  valid-UTF-8 tool result in the same history still stubs),
   `TestStubSweep_StoresTheProjectsAnswer`,
   `TestStubSweep_ReclaimsTheCompletedTurnAtSettlement` (a task whose early tool results
   fall outside the recent tail is swept at the processed boundary, with the anchor and the
@@ -393,8 +409,7 @@ hydrated request snapshot (`session_compaction.go:127`, fed by the copy at
   `agent/session_notes_selfecho.go:352-357`; also stamp the inherited fork-context turns:
   `inheritedContext` arrives at `:511`, history is seeded from it through
   `escapeInheritedHistory` at `:573`, and the `:703-715` loop writes the raw entries, keeping
-  each `tw.Record`'s range keyed by the entry it wrote, then attaching it to the retained
-  turn `resumeHistoryIndexedWithSuperseded` reports for that entry)
+  each `tw.Record`'s range against the entry it wrote so the copy loop attaches it)
 - Modify: `agent/history_stub.go` (the refusal path)
 - Test: `agent/history_stub_resume_test.go`, `agent/history_stub_footprint_test.go`
 
@@ -417,22 +432,23 @@ explicitly. A restored turn therefore names the post-marker retained line it was
 the one line whose message the resident turn is, which is what Constraint 5 allows for a
 restored turn; live turns keep the line their own append wrote.
 
-Delegate fork-context seeding is the same mapping one level removed, and it uses that mapping
-rather than pairing the two lists by position. The loop at `session_init.go:703-715` writes
-the raw `inheritedContext` entries in order and each `tw.Record` answers the
-`transcript.Record` for the line it wrote, so the loop keeps one range per entry, keyed by the
-entry it wrote. The resident turns are not one for one with those writes: the escape pass at
-`:573` builds them from `escapeInheritedHistory`, which is
+Delegate fork-context seeding runs the same conversion one level removed, and it neither
+pairs the two lists by position nor leans on a helper's second return for source mapping:
+the `[]int` that `resumeHistoryIndexedWithSuperseded` returns is the synthetic repair
+insertion positions (`agent/history_repair.go:28-33`), nil on an ordinary history. The loop
+at `session_init.go:703-715` writes the raw `inheritedContext` entries in order and each
+`tw.Record` answers the `transcript.Record` for the line it wrote, so the loop keeps one
+range per entry, keyed by the entry. The resident turns are not one for one with those
+writes: the escape pass at `:573` builds them from `escapeInheritedHistory`, which is
 `escapeNotesHistoryTurns(ResumeHistory(inherited), nil)` (`:223-224`), and `ResumeHistory`
 keeps only `entries[retainedFrom(entries):]` (`transcript_read.go:152`) — a suffix whenever
-the parent compacted. A resident turn's position therefore does not name its seed write.
-The indexed form already answers that: `resumeHistoryIndexedWithSuperseded`
-(`transcript_read.go:148`) returns the source index of every retained turn, and the seeding
-path builds history through it for this reason, attaching to each retained turn the range
-captured for its source entry. `escapeNotesHistoryTurns` clears the range on a turn whose
-message it rewrote, and the synthetic steering boundary turn appended at `:575` has no range
-at all. An unstamped turn is never stubbed, so a rewritten note and the boundary stay
-resident.
+the parent compacted. The range therefore attaches inside the copy loop at
+`transcript_read.go:152-157`, where each source entry becomes a retained turn, before
+`dropSupersededDelegateAttentionTurns` and the repair splice move positions; that turn keeps
+the range of the entry it was copied from, and the helper keeps its repair-index return
+unchanged. `escapeNotesHistoryTurns` then clears the range on a turn whose message it
+rewrote, and the synthetic steering boundary turn appended at `:575` has none. An unstamped
+turn is never stubbed, so a rewritten note and the boundary stay resident.
 
 - [ ] **Step 1: Failing tests:** `TestResumeScan_ReportsEntryRanges` (open a real writer,
   append two entries, reopen, assert each reported range decodes to that entry),
