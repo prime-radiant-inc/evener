@@ -60,15 +60,15 @@ const (
 // environment values never reach disk or test output: the grant is ephemeral.
 type mcpHelperPreReport struct {
 	Descriptors        int      `json:"descriptors"`
-	CommandAbsolute    bool     `json:"commandAbsolute"`
-	ArgCount           int      `json:"argCount"`
+	CommandAbsolute    bool     `json:"command_absolute"`
+	ArgCount           int      `json:"arg_count"`
 	Launched           bool     `json:"launched"`
-	LaunchedDescriptor bool     `json:"launchedDescriptor"`
+	LaunchedDescriptor bool     `json:"launched_descriptor"`
 	Initialized        bool     `json:"initialized"`
 	Listed             bool     `json:"listed"`
 	Tools              []string `json:"tools,omitempty"`
-	PreCommitCall      string   `json:"preCommitCall,omitempty"`
-	PreCommitErrorCode int      `json:"preCommitErrorCode,omitempty"`
+	PreCommitCall      string   `json:"pre_commit_call,omitempty"`
+	PreCommitErrorCode int      `json:"pre_commit_error_code,omitempty"`
 	Outcome            string   `json:"outcome,omitempty"`
 }
 
@@ -512,7 +512,7 @@ func TestServeACPMCPToolsNotImplementedAfterBinding(t *testing.T) {
 				continue
 			}
 			var result struct {
-				IsError bool `json:"isError"`
+				IsError bool `json:"isError"` //nolint:tagliatelle // MCP tool result wire shape is camelCase
 			}
 			if json.Unmarshal(raw, &result) != nil {
 				t.Errorf("tools/call %s result is not an MCP tool result", tool)
@@ -531,7 +531,7 @@ func TestServeACPMCPToolsNotImplementedAfterBinding(t *testing.T) {
 				continue
 			}
 			var result struct {
-				IsError bool `json:"isError"`
+				IsError bool `json:"isError"` //nolint:tagliatelle // MCP tool result wire shape is camelCase
 			}
 			if json.Unmarshal(raw, &result) != nil {
 				t.Errorf("tools/call %s result is not an MCP tool result", tool)
@@ -621,7 +621,7 @@ func TestServeACPMCPSettingsManagedOptInKeepsGate(t *testing.T) {
 	if err := os.MkdirAll(bin, 0700); err != nil {
 		t.Fatal(err)
 	}
-	script := fmt.Sprintf("#!/bin/sh\nexec \"%s\" -test.run='^TestServeACPWirePeer$' -- 'acp-wire-peer'\n", f.exe)
+	script := fmt.Sprintf("#!/bin/sh\nexec %q -test.run='^TestServeACPWirePeer$' -- 'acp-wire-peer'\n", f.exe)
 	if err := os.WriteFile(filepath.Join(bin, "codex-acp"), []byte(script), 0o755); err != nil {
 		t.Fatal(err)
 	}

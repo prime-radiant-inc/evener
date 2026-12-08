@@ -98,7 +98,7 @@ func (f *acpMCPFixture) installPiAdapter(mode string) {
 	if err := os.MkdirAll(bin, 0700); err != nil {
 		f.t.Fatal(err)
 	}
-	script := fmt.Sprintf("#!/bin/sh\nexec \"%s\" -test.run='^TestServeACPWirePeer$' -- '%s'\n", f.exe, mode)
+	script := fmt.Sprintf("#!/bin/sh\nexec %q -test.run='^TestServeACPWirePeer$' -- '%s'\n", f.exe, mode)
 	if err := os.WriteFile(filepath.Join(bin, "pi-acp"), []byte(script), 0o755); err != nil {
 		f.t.Fatal(err)
 	}

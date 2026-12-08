@@ -535,7 +535,7 @@ func TestServeACPMCPTaskSchemaOmitsReasoningEffort(t *testing.T) {
 	var listed struct {
 		Tools []struct {
 			Name        string          `json:"name"`
-			InputSchema json.RawMessage `json:"inputSchema"`
+			InputSchema json.RawMessage `json:"inputSchema"` //nolint:tagliatelle // tools/list wire shape is camelCase
 		} `json:"tools"`
 	}
 	if err := json.Unmarshal(raw, &listed); err != nil {

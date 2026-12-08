@@ -77,7 +77,8 @@ func ApplySessionURLRemove(urls *[]schema.SessionURL, id string) bool {
 	for i := range entries {
 		if entries[i].ID == id {
 			remaining := append([]schema.SessionURL(nil), entries[:i]...)
-			*urls = append(remaining, entries[i+1:]...)
+			remaining = append(remaining, entries[i+1:]...)
+			*urls = remaining
 			return true
 		}
 	}

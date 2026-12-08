@@ -72,7 +72,7 @@ func (r Relay) Call(ctx context.Context, tool string, arguments json.RawMessage)
 	if err != nil {
 		return Answer{}, err
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusOK {
 		return Answer{}, errors.New("the issuing worker refused the call")
 	}

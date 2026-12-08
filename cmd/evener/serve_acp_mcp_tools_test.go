@@ -36,8 +36,8 @@ import (
 // mcpNotesToolResult is the wire shape of one tools/call result. Only the
 // fields the contract observes are decoded; content text is never asserted.
 type mcpNotesToolResult struct {
-	StructuredContent json.RawMessage `json:"structuredContent"`
-	IsError           bool            `json:"isError"`
+	StructuredContent json.RawMessage `json:"structuredContent"` //nolint:tagliatelle // MCP tool result wire shape is camelCase
+	IsError           bool            `json:"isError"`           //nolint:tagliatelle // MCP tool result wire shape is camelCase
 }
 
 // mcpSessionURLEntry is the structured form of one session URL in a
@@ -633,9 +633,13 @@ func TestServeACPMCPConcurrentToolCallsKeepBothEffects(t *testing.T) {
 		launchMCPHelperAfterBinding(t, stdio),
 	}
 	for _, session := range sessions {
-		defer session.close()
 		initializeMCPHelper(t, session)
 	}
+	defer func() {
+		for _, session := range sessions {
+			session.close()
+		}
+	}()
 
 	hold := f.startHeldTurn(client, entry)
 	defer f.cancelHeldTurn(client, entry, hold.Turn)

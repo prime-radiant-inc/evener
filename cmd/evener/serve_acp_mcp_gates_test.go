@@ -20,10 +20,6 @@ const (
 	// wantLivePromptRefusalCode refuses a mutating tool call that has no live
 	// prompt to belong to, distinct from both other surface refusals.
 	wantLivePromptRefusalCode = -32012
-	// wantNotImplementedRefusalCode is the not-implemented refusal a bound
-	// surface answers for a tool it does not implement, distinct from the
-	// other two.
-	wantNotImplementedRefusalCode = -32011
 )
 
 // callMCPTool relays one named tool call through a launched helper and returns
@@ -67,7 +63,7 @@ func (f *acpMCPFixture) startHeldTurn(client *appwire.Client, entry rendezvous.E
 		if err != nil {
 			return false
 		}
-		for _, line := range strings.Split(string(raw), "\n") {
+		for line := range strings.SplitSeq(string(raw), "\n") {
 			if strings.TrimSpace(line) == "hold" {
 				return true
 			}
@@ -182,7 +178,8 @@ func resumeOptedInRootWithOverlay(t *testing.T, resumedOverlay string) (*acpMCPF
 	closeOwner()
 	f.writeHarnesses(f.wireHarness("acp-wire-resumable-peer") + resumedOverlay)
 	_, _, closeResumed := f.boot("--resume", entry.SessionID)
-	return f, f.recordedServers("session-resume-mcp.json"), closeResumed
+	servers := f.recordedServers("session-resume-mcp.json")
+	return f, servers, closeResumed
 }
 
 // assertRevokedPolicyRefusesEveryTool drives the resumed helper of a

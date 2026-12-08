@@ -167,13 +167,13 @@ type memoryPathError struct {
 func (e memoryPathError) Error() string { return e.message }
 func (e memoryPathError) Unwrap() error { return e.err }
 
-// MemoryIndexGenerated refuses a write, edit or delete of the generated
+// ErrMemoryIndexGenerated refuses a write, edit or delete of the generated
 // index; the index is rendered from the scope's pages, never stored.
-var MemoryIndexGenerated = errors.New(tool.MemoryIndexGenerated)
+var ErrMemoryIndexGenerated = errors.New(tool.MemoryIndexGenerated)
 
-// MemoryPathControlCharacter refuses a write or edit of a path holding a
+// ErrMemoryPathControlCharacter refuses a write or edit of a path holding a
 // control character (execenv.PathHasControl), which no index line can link to.
-var MemoryPathControlCharacter = errors.New("memory path holds a control character, such as a newline; choose a name without one")
+var ErrMemoryPathControlCharacter = errors.New("memory path holds a control character, such as a newline; choose a name without one")
 
 // MemoryLocalPath validates that page is relative to its scope root and never
 // escapes it.
@@ -237,12 +237,12 @@ func MemoryReadIsMedia(path, content string) bool {
 func (s *Session) execOwnMemoryWrite(args map[string]any, operation string, write func(env *execenv.LocalExecutionEnvironment, forwarded map[string]any, stamp func([]byte) []byte) (any, error)) (any, error) {
 	scope, file := stringArg(args, "scope"), filepath.Clean(stringArg(args, "file_path"))
 	if memorypages.IsIndexPath(file) {
-		return nil, MemoryIndexGenerated
+		return nil, ErrMemoryIndexGenerated
 	}
 	// A delete still takes such a path, so a file named that way from
 	// outside the tools can be removed.
 	if operation != "delete" && execenv.PathHasControl(file) {
-		return nil, MemoryPathControlCharacter
+		return nil, ErrMemoryPathControlCharacter
 	}
 	env, forwarded, release, err := s.memoryFileArgs(args, "file_path", operation)
 	if err != nil {

@@ -309,11 +309,11 @@ func helperPIDsForAddr(addr string) []int {
 		if err != nil {
 			continue
 		}
-		cmdline, err := os.ReadFile(filepath.Join("/proc", entry.Name(), "cmdline"))
+		cmdline, err := os.ReadFile("/proc/" + entry.Name() + "/cmdline")
 		if err != nil || !bytes.Contains(cmdline, []byte("acp-mcp-helper")) {
 			continue
 		}
-		environ, err := os.ReadFile(filepath.Join("/proc", entry.Name(), "environ"))
+		environ, err := os.ReadFile("/proc/" + entry.Name() + "/environ")
 		if err != nil || !bytes.Contains(environ, needle) {
 			continue
 		}
@@ -394,11 +394,11 @@ func regularFileHits(t *testing.T, dir string, needle []byte) []string {
 		}
 		info, err := entry.Info()
 		if err != nil || !info.Mode().IsRegular() {
-			return nil
+			return nil //nolint:nilerr // an unreadable entry is skipped; the scan continues
 		}
 		raw, err := os.ReadFile(path)
 		if err != nil {
-			return nil
+			return nil //nolint:nilerr // an unreadable file cannot hide the needle; skip it
 		}
 		if bytes.Contains(raw, needle) {
 			rel, relErr := filepath.Rel(dir, path)

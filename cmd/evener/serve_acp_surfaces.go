@@ -379,14 +379,14 @@ func writeMCPAnswer(w http.ResponseWriter, answer reviewmcp.Answer) {
 // acpMCPNotesSnapshot is the notes_read State map: both whiteboards and the
 // full URL list with entry ids.
 type acpMCPNotesSnapshot struct {
-	HumanNote string              `json:"humanNote"`
-	AgentNote string              `json:"agentNote"`
+	HumanNote string              `json:"humanNote"` //nolint:tagliatelle // mirrors the MCP result wire keys; camelCase is the contract
+	AgentNote string              `json:"agentNote"` //nolint:tagliatelle // mirrors the MCP result wire keys; camelCase is the contract
 	URLs      []schema.SessionURL `json:"urls"`
 }
 
 // acpMCPAgentNoteAnswer is the notes_agent_set State map.
 type acpMCPAgentNoteAnswer struct {
-	AgentNote string `json:"agentNote"`
+	AgentNote string `json:"agentNote"` //nolint:tagliatelle // mirrors the MCP result wire key; camelCase is the contract
 }
 
 // acpMCPURLRemoveAnswer is the urls_remove State map.
@@ -795,10 +795,10 @@ func (s *acpMCPService) memoryWrite(raw json.RawMessage) reviewmcp.Answer {
 	}
 	file := filepath.Clean(page)
 	if memorypages.IsIndexPath(file) {
-		return toolErrorAnswer(agent.MemoryIndexGenerated)
+		return toolErrorAnswer(agent.ErrMemoryIndexGenerated)
 	}
 	if execenv.PathHasControl(file) {
-		return toolErrorAnswer(agent.MemoryPathControlCharacter)
+		return toolErrorAnswer(agent.ErrMemoryPathControlCharacter)
 	}
 	content, err := memorypages.PageFromFields(memoryStringArg(args, "when"), memoryStringArg(args, "body"))
 	if err != nil {
@@ -838,10 +838,10 @@ func (s *acpMCPService) memoryEdit(ctx context.Context, raw json.RawMessage) rev
 	}
 	file := filepath.Clean(page)
 	if memorypages.IsIndexPath(file) {
-		return toolErrorAnswer(agent.MemoryIndexGenerated)
+		return toolErrorAnswer(agent.ErrMemoryIndexGenerated)
 	}
 	if execenv.PathHasControl(file) {
-		return toolErrorAnswer(agent.MemoryPathControlCharacter)
+		return toolErrorAnswer(agent.ErrMemoryPathControlCharacter)
 	}
 	edits, err := agent.DecodeMemoryEdits(args)
 	if err != nil {
@@ -885,7 +885,7 @@ func (s *acpMCPService) memoryDelete(raw json.RawMessage) reviewmcp.Answer {
 	}
 	file := filepath.Clean(page)
 	if memorypages.IsIndexPath(file) {
-		return toolErrorAnswer(agent.MemoryIndexGenerated)
+		return toolErrorAnswer(agent.ErrMemoryIndexGenerated)
 	}
 	scope := memoryStringArg(args, "scope")
 	env, err := s.memoryEnvironment(scope)

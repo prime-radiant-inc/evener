@@ -74,7 +74,7 @@ func writeACPMPCHarnessProfile(t *testing.T, stateDir, installed, peerMode strin
 // startACPMPCHubThread starts one ACP thread through the hub, completes one
 // turn so the binding is committed and the worker is idle, and returns the
 // thread's ref, owner instance, session id and the completed turn's id.
-func startACPMPCHubThread(t *testing.T, ctx context.Context, client *appwire.Client, stack hubStack) (ref, owner, sessionID, turnID string) {
+func startACPMPCHubThread(ctx context.Context, t *testing.T, client *appwire.Client, stack hubStack) (ref, owner, sessionID, turnID string) {
 	t.Helper()
 	const prompt = "acp-mcp-human-surfaces"
 	params := appwire.ThreadStartParams{
@@ -97,13 +97,13 @@ func startACPMPCHubThread(t *testing.T, ctx context.Context, client *appwire.Cli
 	if owner == "" || sessionID == "" || turnID == "" {
 		t.Fatalf("started ACP thread: ref=%q owner=%q session=%q turn=%q", ref, owner, sessionID, turnID)
 	}
-	awaitACPMPCHubEcho(t, ctx, client, ref, owner, turnID, prompt)
+	awaitACPMPCHubEcho(ctx, t, client, ref, owner, turnID, prompt)
 	return ref, owner, sessionID, turnID
 }
 
 // awaitACPMPCHubEcho waits until the owner's completed turn carries the
 // fixture peer's echo, so the next assertion runs on a settled idle worker.
-func awaitACPMPCHubEcho(t *testing.T, ctx context.Context, client *appwire.Client, ref, owner, turnID, prompt string) {
+func awaitACPMPCHubEcho(ctx context.Context, t *testing.T, client *appwire.Client, ref, owner, turnID, prompt string) {
 	t.Helper()
 	testwait.Until(t, "completed ACP echo through the hub", func() bool {
 		read, err := client.ThreadRead(ctx, appwire.ThreadReadParams{Ref: ref, IncludeTurns: true, ItemsView: string(appwire.TurnItemsViewFull)})
@@ -186,7 +186,7 @@ func TestHubACPMCPLiveHumanSurfacesReflect(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), testwait.Budget(t))
 	defer cancel()
 	client := stack.dialRPC(ctx, t)
-	ref, owner, sessionID, _ := startACPMPCHubThread(t, ctx, client, stack)
+	ref, owner, sessionID, _ := startACPMPCHubThread(ctx, t, client, stack)
 	projectStateDir := acpSessionProjectDir(t, state, sessionID)
 	waitACPMPCMetaSettled(t, projectStateDir, sessionID)
 
@@ -269,7 +269,7 @@ func TestHubACPMCPHumanSurfacesAnswerOnFailedResume(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), testwait.Budget(t))
 	defer cancel()
 	client := stack.dialRPC(ctx, t)
-	ref, _, sessionID, _ := startACPMPCHubThread(t, ctx, client, stack)
+	ref, _, sessionID, _ := startACPMPCHubThread(ctx, t, client, stack)
 	projectStateDir := acpSessionProjectDir(t, state, sessionID)
 	waitACPMPCMetaSettled(t, projectStateDir, sessionID)
 
@@ -336,7 +336,7 @@ func TestHubACPMCPHumanSurfacesAbsentWithoutOptIn(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), testwait.Budget(t))
 	defer cancel()
 	client := stack.dialRPC(ctx, t)
-	ref, owner, _, _ := startACPMPCHubThread(t, ctx, client, stack)
+	ref, owner, _, _ := startACPMPCHubThread(ctx, t, client, stack)
 
 	if _, err := client.NotesHumanSet(ctx, appwire.NotesHumanSetParams{
 		Ref:                ref,

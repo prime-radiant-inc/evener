@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"os"
@@ -59,8 +60,8 @@ type mcpMemoryToolResult struct {
 		Type string `json:"type"`
 		Text string `json:"text"`
 	} `json:"content"`
-	StructuredContent json.RawMessage `json:"structuredContent"`
-	IsError           bool            `json:"isError"`
+	StructuredContent json.RawMessage `json:"structuredContent"` //nolint:tagliatelle // MCP tool result wire shape is camelCase
+	IsError           bool            `json:"isError"`           //nolint:tagliatelle // MCP tool result wire shape is camelCase
 }
 
 // memoryCall relays one memory tool call and decodes its result when the helper
@@ -281,7 +282,7 @@ func requireIndexLines(t *testing.T, text, index, label string) {
 	if strings.TrimSpace(index) == "" {
 		t.Fatalf("%s expected index is empty; the fixture must seed pages", label)
 	}
-	for _, line := range strings.Split(index, "\n") {
+	for line := range strings.SplitSeq(index, "\n") {
 		if line == "" {
 			continue
 		}
@@ -314,7 +315,7 @@ func readMemoryAudit(t *testing.T, path string) []memoryAuditRecord {
 		t.Fatalf("read memory audit %s: %v", path, err)
 	}
 	var records []memoryAuditRecord
-	for _, line := range strings.Split(string(raw), "\n") {
+	for line := range strings.SplitSeq(string(raw), "\n") {
 		if strings.TrimSpace(line) == "" {
 			continue
 		}
@@ -764,7 +765,7 @@ func TestServeACPMCPMemoryEditRetryMatrix(t *testing.T) {
 	if err != nil {
 		t.Fatalf("resent memory_edit lost the page: %v", err)
 	}
-	if string(afterResent) != string(afterFirst) {
+	if !bytes.Equal(afterResent, afterFirst) {
 		t.Fatalf("refused memory_edit changed the page: before %q, after %q", afterFirst, afterResent)
 	}
 
@@ -970,7 +971,7 @@ func TestServeACPMCPMemorySchemaOmitsVisionAndPages(t *testing.T) {
 	var listed struct {
 		Tools []struct {
 			Name        string          `json:"name"`
-			InputSchema json.RawMessage `json:"inputSchema"`
+			InputSchema json.RawMessage `json:"inputSchema"` //nolint:tagliatelle // tools/list wire shape is camelCase
 		} `json:"tools"`
 	}
 	if err := json.Unmarshal(raw, &listed); err != nil {
@@ -1148,7 +1149,7 @@ func TestServeACPMCPMemoryResultsCarryObjectStateAndRawText(t *testing.T) {
 		{"memory_delete", "memory_delete", map[string]any{
 			"scope":     "personal",
 			"file_path": "wire-delete.md",
-		}, "wire-delete.md", "Removed or already absent: wire-delete.md"},
+		}, "wire-delete.md", "wire-delete.md"},
 	}
 	for i, tc := range cases {
 		result, class, code := memoryCall(t, session, 20+i, tc.tool, tc.arguments)

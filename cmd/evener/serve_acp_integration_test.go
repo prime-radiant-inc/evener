@@ -73,7 +73,7 @@ func TestServeACPWirePeer(t *testing.T) {
 				Prompt     []struct{ Text string }
 				CWD        string
 				SessionID  string
-				McpServers json.RawMessage `json:"mcpServers"`
+				McpServers json.RawMessage `json:"mcpServers"` //nolint:tagliatelle // ACP session/new wire param is camelCase
 			}
 		}
 		if json.Unmarshal(scan.Bytes(), &msg) != nil {
