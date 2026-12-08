@@ -602,7 +602,8 @@ func registerTaskTools(reg *tool.Registry, deps *toolDeps) {
 				return tool.StateResult{Output: formatTaskList(tasks), State: tasks}, nil
 			}
 
-			return mutateAndPublishTaskStore(store, func(epoch, revision uint64) (any, error) {
+			var taskSeamCompleted bool
+			res, err := mutateAndPublishTaskStore(store, func(epoch, revision uint64) (any, error) {
 				if len(updates) == 0 {
 					added, err := store.Append(adds)
 					if err != nil {
@@ -786,9 +787,16 @@ func registerTaskTools(reg *tool.Registry, deps *toolDeps) {
 					msg.WriteString(postCommitAdvice)
 					msg.WriteString(" ")
 				}
+				if completedAny && !summary.NoActionableTasks() {
+					taskSeamCompleted = true
+				}
 				fmt.Fprintf(&msg, "Progress: %s.", summary.ProgressText())
 				return tool.StateResult{Output: msg.String(), State: taskToolStateSnapshot(finalTasks, started, settled)}, nil
 			})
+			if err == nil && taskSeamCompleted && deps.taskGuard.onTaskCompleted != nil {
+				deps.taskGuard.onTaskCompleted()
+			}
+			return res, err
 		},
 	})
 }

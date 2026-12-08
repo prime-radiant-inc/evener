@@ -1,0 +1,282 @@
+package agent
+
+import (
+	"context"
+	"encoding/json"
+	"strings"
+	"testing"
+
+	"primeradiant.com/evener/agent/events"
+	"primeradiant.com/evener/agent/schema"
+	"primeradiant.com/evener/llm"
+)
+
+func seedFoldableTurns(t *testing.T, s *Session, n int) {
+	t.Helper()
+	hist := make([]schema.Turn, 0, n)
+	for range n {
+		hist = append(hist, schema.NewTurn(schema.TurnUserInput, llm.User("work step")))
+	}
+	s.mu.Lock()
+	s.history = hist
+	s.mu.Unlock()
+}
+
+func recordUsedTokens(t *testing.T, s *Session, tokens int) {
+	t.Helper()
+	s.mu.Lock()
+	n := len(s.history)
+	s.mu.Unlock()
+	s.contextMgr.RecordInputTokens(tokens, n, "")
+}
+
+func TestEarlyCompactDisclosure_ThresholdAndLatch(t *testing.T) {
+	t.Parallel()
+	const millionWindow = 1_000_000
+	prof := withContextWindow(newOpenAICompatProfile("gw", "deepseek-4.1-flash", 0), millionWindow)
+	s := newSession(t, withProfile(prof))
+	go func() {
+		for range s.Events() {
+		}
+	}()
+
+	// Unfoldable short history never triggers even above 64k tokens.
+	seedFoldableTurns(t, s, 2)
+	recordUsedTokens(t, s, 70_000)
+	if s.maybeDiscloseEarlyCompact(0, false) {
+		t.Fatal("fired on unfoldable short history")
+	}
+
+	// Foldable history below 64k cap on a 1M window does not fire.
+	seedFoldableTurns(t, s, 10)
+	recordUsedTokens(t, s, 63_999)
+	if s.maybeDiscloseEarlyCompact(0, false) {
+		t.Fatal("fired below 64k token cap on 1M window")
+	}
+
+	// Crossing 64k fires once, discloses deferred compact_context schema, and latches.
+	recordUsedTokens(t, s, 64_000)
+	if !s.maybeDiscloseEarlyCompact(0, false) {
+		t.Fatal("did not fire at 64k token cap on 1M window")
+	}
+	if s.maybeDiscloseEarlyCompact(0, false) {
+		t.Fatal("fired a second time despite per-compaction latch")
+	}
+
+	steered := s.drainSteering()
+	if len(steered) != 1 {
+		t.Fatalf("steered len = %d, want 1", len(steered))
+	}
+	if steered[0].Kind != events.SteeringKindCompactNudge {
+		t.Fatalf("steered kind = %q, want %q", steered[0].Kind, events.SteeringKindCompactNudge)
+	}
+	if !strings.Contains(steered[0].Text, "compact_context") || !strings.Contains(steered[0].Text, "note_to_self") {
+		t.Fatalf("early disclosure missing compact_context schema payload: %q", steered[0].Text)
+	}
+
+	s.mu.Lock()
+	disclosed := s.disclosedToolSchemas["compact_context"]
+	s.mu.Unlock()
+	if !disclosed {
+		t.Fatal("expected compact_context to be marked disclosed")
+	}
+}
+
+func TestEarlyCompactDisclosure_WindowScalingAndWarnDeferral(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name        string
+		window      int
+		belowTokens int
+		atTokens    int
+	}{
+		{name: "200k_uses_25pct", window: 200_000, belowTokens: 49_999, atTokens: 50_000},
+		{name: "128k_uses_25pct", window: 128_000, belowTokens: 31_999, atTokens: 32_000},
+		{name: "400k_caps_at_64k", window: 400_000, belowTokens: 63_999, atTokens: 64_000},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			prof := withContextWindow(newOpenAICompatProfile("gw", "model-x", 0), tc.window)
+			s := newSession(t, withProfile(prof))
+			go func() {
+				for range s.Events() {
+				}
+			}()
+			seedFoldableTurns(t, s, 10)
+
+			recordUsedTokens(t, s, tc.belowTokens)
+			if s.maybeDiscloseEarlyCompact(0, false) {
+				t.Fatalf("fired at %d tokens (below %d)", tc.belowTokens, tc.atTokens)
+			}
+			recordUsedTokens(t, s, tc.atTokens)
+			if !s.maybeDiscloseEarlyCompact(0, false) {
+				t.Fatalf("did not fire at %d tokens", tc.atTokens)
+			}
+		})
+	}
+
+	// Above WarnThreshold defers to maybeNudgeSelfCompact instead of early disclosure.
+	prof := withContextWindow(newOpenAICompatProfile("gw", "model-warn", 0), 200_000)
+	s := newSession(t, withProfile(prof))
+	go func() {
+		for range s.Events() {
+		}
+	}()
+	seedFoldableTurns(t, s, 10)
+	recordUsedTokens(t, s, 160_000) // 0.80 >= default 0.75 WarnThreshold
+	if s.maybeDiscloseEarlyCompact(0, false) {
+		t.Fatal("early disclosure fired at or above WarnThreshold")
+	}
+}
+
+func TestEarlyCompactDisclosure_TaskCompletionSeam(t *testing.T) {
+	t.Parallel()
+	prof := withContextWindow(newOpenAICompatProfile("gw", "deepseek-4.1-flash", 0), 1_000_000)
+	s := newSession(t, withProfile(prof), withConfig(SessionConfig{
+		StateDir:       t.TempDir(),
+		NonInteractive: true,
+	}))
+	go func() {
+		for range s.Events() {
+		}
+	}()
+	seedFoldableTurns(t, s, 10)
+
+	// Add 3 tasks so completing task 1 leaves actionable work, and completing
+	// the last task leaves none.
+	addRes := s.execTool(context.Background(), llm.ToolCallData{
+		ID:   "t-add",
+		Name: "task_list",
+		Arguments: json.RawMessage(`{"add":[
+			{"description":"step 1","prompt":"do step 1"},
+			{"description":"step 2","prompt":"do step 2"},
+			{"description":"step 3","prompt":"do step 3"}
+		]}`),
+	}, "")
+	if addRes.IsError {
+		t.Fatalf("task_list add failed: %s", addRes.Output)
+	}
+	_ = s.drainSteering()
+
+	// Completing task 1 below 32k tokens must NOT trigger early compact disclosure.
+	recordUsedTokens(t, s, 20_000)
+	res1 := s.execTool(context.Background(), llm.ToolCallData{
+		ID:        "t-done-1",
+		Name:      "task_list",
+		Arguments: json.RawMessage(`{"update":[{"id":1,"status":"done"}]}`),
+	}, "")
+	if res1.IsError {
+		t.Fatalf("task_list update 1 failed: %s", res1.Output)
+	}
+	for _, st := range s.drainSteering() {
+		if st.Kind == events.SteeringKindCompactNudge {
+			t.Fatalf("unexpected compact disclosure at 20k tokens: %+v", st)
+		}
+	}
+
+	// Completing task 2 at 32k tokens with task 3 remaining MUST trigger early disclosure once.
+	recordUsedTokens(t, s, 32_000)
+	res2 := s.execTool(context.Background(), llm.ToolCallData{
+		ID:        "t-done-2",
+		Name:      "task_list",
+		Arguments: json.RawMessage(`{"update":[{"id":2,"status":"done"}]}`),
+	}, "")
+	if res2.IsError {
+		t.Fatalf("task_list update 2 failed: %s", res2.Output)
+	}
+	var compactSteers []steeringMessage
+	for _, st := range s.drainSteering() {
+		if st.Kind == events.SteeringKindCompactNudge {
+			compactSteers = append(compactSteers, st)
+		}
+	}
+	if len(compactSteers) != 1 {
+		t.Fatalf("compact steering count at 32k task seam = %d, want 1", len(compactSteers))
+	}
+	if !strings.Contains(compactSteers[0].Text, "compact_context") || !strings.Contains(compactSteers[0].Text, "note_to_self") {
+		t.Fatalf("task seam disclosure missing compact_context schema: %q", compactSteers[0].Text)
+	}
+
+	// Completing the final task (no actionable tasks remain) must NOT trigger even if latch is reset.
+	s.mu.Lock()
+	s.earlyCompactDisclosedSinceCompact = false
+	s.mu.Unlock()
+	res3 := s.execTool(context.Background(), llm.ToolCallData{
+		ID:        "t-done-3",
+		Name:      "task_list",
+		Arguments: json.RawMessage(`{"update":[{"id":3,"status":"done"}]}`),
+	}, "")
+	if res3.IsError {
+		t.Fatalf("task_list update 3 failed: %s", res3.Output)
+	}
+	for _, st := range s.drainSteering() {
+		if st.Kind == events.SteeringKindCompactNudge {
+			t.Fatalf("unexpected compact disclosure when all tasks completed: %+v", st)
+		}
+	}
+}
+
+func TestEarlyCompactDisclosure_ResetsAfterCompaction(t *testing.T) {
+	t.Parallel()
+	prof := withContextWindow(newOpenAICompatProfile("gw", "deepseek-4.1-flash", 0), 1_000_000)
+	s := newSession(t, withProfile(prof), withConfig(SessionConfig{
+		StateDir:       t.TempDir(),
+		NonInteractive: true,
+	}))
+	go func() {
+		for range s.Events() {
+		}
+	}()
+	seedFoldableTurns(t, s, 10)
+	recordUsedTokens(t, s, 64_000)
+	if !s.maybeDiscloseEarlyCompact(0, false) {
+		t.Fatal("initial early disclosure did not fire")
+	}
+	_ = s.drainSteering()
+
+	// Compacting history resets both the early disclosure latch and disclosed tool schemas.
+	if ok, refusal := s.foldWithForceCompact(context.Background(), "", nil, triggerAuto, false); !ok {
+		t.Fatalf("foldWithForceCompact failed: %v", refusal)
+	}
+	_ = s.drainSteering()
+
+	seedFoldableTurns(t, s, 10)
+	recordUsedTokens(t, s, 64_000)
+	if !s.maybeDiscloseEarlyCompact(0, false) {
+		t.Fatal("early disclosure did not re-fire after compaction reset")
+	}
+	steered := s.drainSteering()
+	if len(steered) != 1 || !strings.Contains(steered[0].Text, "compact_context") || !strings.Contains(steered[0].Text, "note_to_self") {
+		t.Fatalf("post-compaction early disclosure missing schema: %+v", steered)
+	}
+}
+
+func TestEarlyCompactDisclosure_TaskSeamCountsCachedSystemPrompt(t *testing.T) {
+	t.Parallel()
+	// 128k window -> task seam threshold is min(12.5%, 32k) = 16,000 tokens (~64,000 chars).
+	prof := withContextWindow(newOpenAICompatProfile("gw", "model-sysprompt", 0), 128_000)
+	s := newSession(t, withProfile(prof))
+	go func() {
+		for range s.Events() {
+		}
+	}()
+	seedFoldableTurns(t, s, 10)
+
+	// Without recorded provider usage or a large cached system prompt, tiny turns stay below 16k.
+	s.mu.Lock()
+	s.cachedSystemPrompt = ""
+	s.mu.Unlock()
+	if s.maybeDiscloseEarlyCompact(0, true) {
+		t.Fatal("fired on tiny history with empty cachedSystemPrompt")
+	}
+
+	// With cachedSystemPrompt large enough to cross 16k tokens, passing sysPromptChars=0
+	// (the task_list seam call path) falls back to len(s.cachedSystemPrompt) and fires.
+	s.mu.Lock()
+	s.cachedSystemPrompt = strings.Repeat("a", 70_000)
+	s.mu.Unlock()
+	if !s.maybeDiscloseEarlyCompact(0, true) {
+		t.Fatal("expected sysPromptChars=0 fallback to count cachedSystemPrompt and fire at task seam")
+	}
+}

@@ -1809,6 +1809,7 @@ func (s *Session) processOneInput(ctx context.Context, input string, images []Im
 		// this one-shot until the next compaction; the nudge is queued as steering and
 		// reaches the model before the next round's model call.
 		s.maybeNudgeSelfCompact(len(sys))
+		s.maybeDiscloseEarlyCompact(len(sys), false)
 
 		if abortErr := errors.Join(s.abortResponseProcessing(ctx), sessionLifecycleFault(ctx, "abort_after_usage")); abortErr != nil {
 			return "", progressed, abortErr

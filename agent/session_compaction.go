@@ -1269,7 +1269,8 @@ func (s *Session) stageCompactionEffects(ctx context.Context, history *[]schema.
 		}
 		if preCompactRan {
 			s.mu.Lock()
-			s.nudgedSinceCompact = false // reset nudge latch on ANY compaction that actually took effect
+			s.nudgedSinceCompact = false                // reset nudge latch on ANY compaction that actually took effect
+			s.earlyCompactDisclosedSinceCompact = false // reset early disclosure latch on ANY compaction that actually took effect
 			s.mu.Unlock()
 		}
 		if hook := s.cfg.testOnly.afterFoldSideEffectsFlush; hook != nil {

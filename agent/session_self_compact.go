@@ -167,16 +167,20 @@ func (s *Session) restorePinnedNoteLocked(note string, gen uint64) {
 // Names only: the descriptions belong to the elicitation prompt, where the
 // model must choose reloads by content, and would eat the headroom this
 // warning exists to reclaim.
-func selfCompactNudge(canCompact bool, loadedNames []string) string {
-	list := ""
-	if len(loadedNames) > 0 {
-		var b strings.Builder
-		b.WriteString(" Skills loaded in this session:\n")
-		for _, name := range loadedNames {
-			fmt.Fprintf(&b, "- %s\n", name)
-		}
-		list = b.String()
+func formatLoadedSkillList(loadedNames []string) string {
+	if len(loadedNames) == 0 {
+		return ""
 	}
+	var b strings.Builder
+	b.WriteString(" Skills loaded in this session:\n")
+	for _, name := range loadedNames {
+		fmt.Fprintf(&b, "- %s\n", name)
+	}
+	return b.String()
+}
+
+func selfCompactNudge(canCompact bool, loadedNames []string) string {
+	list := formatLoadedSkillList(loadedNames)
 	if !canCompact {
 		advice := "You are running low on context-window headroom. Summarize and drop stale " +
 			"context in your next messages — restate the exact details that must survive " +
@@ -244,6 +248,114 @@ func (s *Session) maybeNudgeSelfCompact(sysPromptChars int) bool {
 		s.nudgedSinceCompact = false
 		s.mu.Unlock()
 		s.emitDiagnosticWarning(events.WarningData{Message: fmt.Sprintf("compact nudge admission failed: %v", err)})
+		return false
+	}
+	if discloseCompact {
+		s.markToolSchemasDisclosed([]string{"compact_context"})
+	}
+	return true
+}
+
+const (
+	// earlyCompactDisclosureFraction scales the early gentle compact_context
+	// disclosure to 25% of smaller context windows while capping large windows
+	// (such as 400k-1M models) at 64k tokens so long-horizon runs learn about
+	// compact_context before context balloons, without paying any Turn-1 bytes.
+	earlyCompactDisclosureFraction  = 0.25
+	earlyCompactDisclosureCapTokens = 64_000
+	// earlyCompactTaskSeamFraction lowers the threshold at natural task_list
+	// completion seams (when more actionable tasks remain) to 12.5% capped at
+	// 32k tokens so sessions only see the notice once history is substantive.
+	earlyCompactTaskSeamFraction  = 0.125
+	earlyCompactTaskSeamCapTokens = 32_000
+)
+
+func earlyCompactThresholdTokens(window int, taskSeam bool) int {
+	if window <= 0 {
+		return 0
+	}
+	frac := earlyCompactDisclosureFraction
+	capTokens := earlyCompactDisclosureCapTokens
+	if taskSeam {
+		frac = earlyCompactTaskSeamFraction
+		capTokens = earlyCompactTaskSeamCapTokens
+	}
+	threshold := int(float64(window) * frac)
+	if threshold > capTokens {
+		threshold = capTokens
+	}
+	return threshold
+}
+
+func earlyCompactDisclosure(usedTokens int, loadedNames []string) string {
+	approxK := (usedTokens + 500) / 1000
+	advice := fmt.Sprintf(
+		"Context has grown to ~%dk tokens. Between tasks or before another large step, "+
+			"you can call `compact_context` to fold older history into a summary checkpoint "+
+			"while keeping exact details in `note_to_self`.",
+		approxK,
+	)
+	list := formatLoadedSkillList(loadedNames)
+	if list == "" {
+		return advice
+	}
+	return advice + list + "Compaction drops their instruction bodies; pass the exact names " +
+		"you want restored as compact_context's reload_skills array ([] reloads none)."
+}
+
+// maybeDiscloseEarlyCompact queues a single calm, cache-preserving tail notice
+// (with compact_context's deferred schema when not yet disclosed) once foldable
+// history crosses min(25% window, 64k tokens), or min(12.5% window, 32k tokens)
+// at a task_list completion seam with actionable tasks remaining. It stays
+// separate from maybeNudgeSelfCompact (WarnThreshold) and latches until the
+// next compaction.
+func (s *Session) maybeDiscloseEarlyCompact(sysPromptChars int, taskSeam bool) bool {
+	if s.contextMgr == nil {
+		return false
+	}
+	s.mu.Lock()
+	if s.nudgedSinceCompact || s.earlyCompactDisclosedSinceCompact {
+		s.mu.Unlock()
+		return false
+	}
+	hist := append([]schema.Turn{}, s.history...)
+	if sysPromptChars <= 0 {
+		sysPromptChars = len(s.cachedSystemPrompt)
+	}
+	s.mu.Unlock()
+
+	if !s.canInstructTool("compact_context") || !s.hasFoldableHistory() {
+		return false
+	}
+
+	metrics, pressure, prof := s.contextMgr.EstimateStatusFor(hist, sysPromptChars)
+	if pressure >= s.contextMgr.WarnThresholdFor(prof) {
+		return false
+	}
+	threshold := earlyCompactThresholdTokens(metrics.Window, taskSeam)
+	if threshold <= 0 || metrics.Used < threshold {
+		return false
+	}
+
+	s.mu.Lock()
+	if s.nudgedSinceCompact || s.earlyCompactDisclosedSinceCompact {
+		s.mu.Unlock()
+		return false
+	}
+	s.earlyCompactDisclosedSinceCompact = true
+	s.mu.Unlock()
+
+	msg := earlyCompactDisclosure(metrics.Used, skillInventoryNames(s.advertisedSkillInventory()))
+	discloseCompact := false
+	if notice := formatDeferredToolSchemas(s.deferredToolDefsForDisclosure([]string{"compact_context"}, false)); notice != "" {
+		msg += "\n" + notice
+		discloseCompact = true
+	}
+	if err := s.steerKind(msg, events.SteeringKindCompactNudge); err != nil {
+		s.mu.Lock()
+		s.earlyCompactDisclosedSinceCompact = false
+		s.mu.Unlock()
+		s.emitDiagnosticWarning(events.WarningData{Message: fmt.Sprintf("early compact disclosure admission failed: %v", err)})
 		return false
 	}
 	if discloseCompact {
