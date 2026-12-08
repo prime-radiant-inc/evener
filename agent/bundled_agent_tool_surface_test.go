@@ -3,7 +3,7 @@ package agent
 import (
 	"context"
 	"errors"
-	"sort"
+	"slices"
 	"strings"
 	"testing"
 
@@ -59,7 +59,7 @@ func TestBundledAgentToolListsNameRegisteredTools(t *testing.T) {
 		}
 	}
 	if len(findings) > 0 {
-		sort.Strings(findings)
+		slices.Sort(findings)
 		t.Fatalf("bundled agents name %d tool(s) that are not in the registry. A "+
 			"tools: entry is an allowlist intersected with the registry, so an "+
 			"unregistered name grants nothing and reports nothing (kata eb5m):\n%s",
@@ -96,7 +96,7 @@ func TestBundledExplicitToolSurfaceIncludesRecoveryReader(t *testing.T) {
 		}
 	}
 	if len(findings) > 0 {
-		sort.Strings(findings)
+		slices.Sort(findings)
 		t.Fatalf("explicit bundled tool surfaces can truncate output without read_transcript:\n%s", strings.Join(findings, "\n"))
 	}
 }

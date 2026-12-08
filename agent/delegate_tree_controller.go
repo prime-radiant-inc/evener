@@ -1044,7 +1044,7 @@ func (c *delegateTreeController) changedDrainHoldAncestorsLocked(rows []delegate
 	if len(changed) == 0 {
 		return nil
 	}
-	sort.Strings(changed)
+	slices.Sort(changed)
 	return c.captureDelegateSnapshotsLocked(changed)
 }
 
@@ -1556,7 +1556,7 @@ func (c *delegateTreeController) Snapshot() delegateUpdatePlan {
 	for id := range c.durable {
 		ids = append(ids, id)
 	}
-	sort.Strings(ids)
+	slices.Sort(ids)
 	return delegateUpdatePlan{rows: c.captureDelegateSnapshotsLocked(ids)}
 }
 
@@ -1581,7 +1581,7 @@ func (c *delegateTreeController) snapshotsForChildSession(childSessionID string)
 			ids = append(ids, id)
 		}
 	}
-	sort.Strings(ids)
+	slices.Sort(ids)
 	return c.captureDelegateSnapshotsLocked(ids)
 }
 
@@ -1615,7 +1615,7 @@ func (c *delegateTreeController) blockingDelegateIDs(rootSessionID, parentDelega
 			}
 		}
 	}
-	sort.Strings(ids)
+	slices.Sort(ids)
 	return ids
 }
 
@@ -1717,7 +1717,7 @@ func (c *delegateTreeController) appendResumabilityClosureLocked(delegateID stri
 			ids = append(ids, id)
 		}
 	}
-	sort.Strings(ids)
+	slices.Sort(ids)
 	return delegateUpdatePlan{rows: c.captureDelegateSnapshotsLocked(ids)}, nil
 }
 

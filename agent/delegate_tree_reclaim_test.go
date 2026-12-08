@@ -8,7 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
-	"sort"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -860,7 +860,7 @@ func driveWideSubtreeIdleRelease(t *testing.T, wideChildren, limit int, parkDead
 		}
 	}
 	tree.mu.Unlock()
-	sort.Strings(childIDs)
+	slices.Sort(childIDs)
 	for _, id := range childIDs {
 		if childRuntimes[id] == nil {
 			t.Fatalf("expected child %s runtime resident before the release", id)

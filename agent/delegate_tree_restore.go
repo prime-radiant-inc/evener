@@ -311,7 +311,7 @@ func (c *delegateTreeController) Reconcile(evidence delegateReconcileEvidence) (
 	for id := range c.durable {
 		allIDs = append(allIDs, id)
 	}
-	sort.Strings(allIDs)
+	slices.Sort(allIDs)
 	for _, id := range allIDs {
 		shell, known := c.repairableShellEvidenceLocked(id, evidence.shells[id])
 		if !known {
@@ -377,7 +377,7 @@ func (c *delegateTreeController) Reconcile(evidence delegateReconcileEvidence) (
 	for id := range stop.members {
 		ids = append(ids, id)
 	}
-	sort.Strings(ids)
+	slices.Sort(ids)
 	for _, id := range ids {
 		attention := append([]string(nil), evidence.attention[id]...)
 		// A wake noted after the evidence snapshot was taken is bound to this
@@ -406,7 +406,7 @@ func (c *delegateTreeController) Reconcile(evidence delegateReconcileEvidence) (
 				}
 			}
 		}
-		sort.Strings(attention)
+		slices.Sort(attention)
 		for _, attentionID := range attention {
 			if attentionID == "" {
 				continue
@@ -459,7 +459,7 @@ func (c *delegateTreeController) Reconcile(evidence delegateReconcileEvidence) (
 	for id := range c.durable {
 		allIDs = append(allIDs, id)
 	}
-	sort.Strings(allIDs)
+	slices.Sort(allIDs)
 	for _, id := range allIDs {
 		aggregate := c.durable[id]
 		if aggregate == nil || len(aggregate.PendingDeliveries) == 0 {
@@ -814,7 +814,7 @@ func (c *delegateTreeController) closeMissingRestoreInputs(reasons map[string]st
 	for id := range reasons {
 		ids = append(ids, id)
 	}
-	sort.Strings(ids)
+	slices.Sort(ids)
 	plans := delegateMutationPlans{}
 	for _, id := range ids {
 		reason := reasons[id]
@@ -857,7 +857,7 @@ func repairPermanentlyUnreachableDelegateAttention(c *delegateTreeController) er
 			ids = append(ids, id)
 		}
 	}
-	sort.Strings(ids)
+	slices.Sort(ids)
 	plans := make([]delegateAttentionTransferPlan, 0, len(ids))
 	for _, id := range ids {
 		aggregate := c.durable[id]
@@ -884,7 +884,7 @@ func repairPermanentlyUnreachableDelegateAttention(c *delegateTreeController) er
 		}
 		fencedIDs = append(fencedIDs, id)
 	}
-	sort.Strings(fencedIDs)
+	slices.Sort(fencedIDs)
 	for _, id := range fencedIDs {
 		// A live descendant fenced off permanently transfers straight to the
 		// root: an empty target is the existing "escalate to root" shape below.

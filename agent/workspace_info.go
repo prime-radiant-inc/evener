@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 
@@ -387,6 +388,6 @@ func parsePackageJsonScripts(path string) []string {
 	for name := range pkg.Scripts {
 		scripts = append(scripts, name)
 	}
-	sort.Strings(scripts)
+	slices.Sort(scripts)
 	return scripts
 }

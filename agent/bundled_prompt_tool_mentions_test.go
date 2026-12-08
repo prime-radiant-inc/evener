@@ -3,7 +3,7 @@ package agent
 import (
 	"fmt"
 	"regexp"
-	"sort"
+	"slices"
 	"strings"
 	"testing"
 
@@ -77,7 +77,7 @@ func TestShippedPromptsOnlyNameToolsTheSessionHas(t *testing.T) {
 		child.Close()
 	}
 	if len(findings) > 0 {
-		sort.Strings(findings)
+		slices.Sort(findings)
 		t.Fatalf("%d assembled prompt(s) instruct a tool the agent cannot call. Gate the "+
 			"section on {{ if .HasTool \"<name>\" }}, add the tool to that agent's tools: "+
 			"list, or — if the text only talks ABOUT the name — record it in "+
@@ -163,7 +163,7 @@ func TestBundledPromptBodiesOnlyNameToolsTheirAgentHas(t *testing.T) {
 		}
 	}
 	if len(findings) > 0 {
-		sort.Strings(findings)
+		slices.Sort(findings)
 		t.Fatalf("%d shipped role prompt(s) instruct a tool their own agent cannot call:\n%s",
 			len(findings), strings.Join(findings, "\n"))
 	}

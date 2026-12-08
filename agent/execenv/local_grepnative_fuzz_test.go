@@ -7,7 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
-	"sort"
+	"slices"
 	"strings"
 	"testing"
 
@@ -85,7 +85,7 @@ func egrep_countOutput(counts map[string]int) string {
 	for file, n := range counts {
 		out = append(out, fmt.Sprintf("%s:%d", file, n))
 	}
-	sort.Strings(out)
+	slices.Sort(out)
 	return strings.Join(out, "\n")
 }
 

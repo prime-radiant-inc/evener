@@ -3,9 +3,7 @@ package tool
 import (
 	"bytes"
 	"context"
-	"crypto/sha256"
 	"encoding/base64"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -862,7 +860,7 @@ func (r *Registry) Names() []string {
 	for name := range r.tools {
 		out = append(out, name)
 	}
-	sort.Strings(out)
+	slices.Sort(out)
 	return out
 }
 
@@ -1514,11 +1512,6 @@ func toolValueToString(v any) string {
 		}
 		return string(b)
 	}
-}
-
-func shortHash(b []byte) string {
-	sum := sha256.Sum256(b)
-	return hex.EncodeToString(sum[:8])
 }
 
 // SynthesizedCallID names a tool call the provider left unnamed (Gemini omits

@@ -8,7 +8,6 @@ import (
 	"maps"
 	"path/filepath"
 	"slices"
-	"sort"
 	"strings"
 
 	"primeradiant.com/evener/agent/events"
@@ -274,7 +273,7 @@ func providerVisibleToolNames(names []string, nameMap map[string]string) []strin
 		seen[visible] = true
 		out = append(out, visible)
 	}
-	sort.Strings(out)
+	slices.Sort(out)
 	return out
 }
 

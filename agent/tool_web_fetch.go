@@ -19,6 +19,7 @@ import (
 	"primeradiant.com/evener/agent/internal/codemode"
 	"primeradiant.com/evener/agent/internal/mdfence"
 	"primeradiant.com/evener/agent/internal/runetrim"
+	"primeradiant.com/evener/internal/shorthash"
 	"primeradiant.com/evener/llm"
 )
 
@@ -35,7 +36,7 @@ const (
 
 // webFetchCacheKey returns a deterministic 16-char hex key for a URL.
 func webFetchCacheKey(rawURL string) string {
-	return nonProjectHash(rawURL)
+	return shorthash.Sum([]byte(rawURL))
 }
 
 // htmlToMarkdown converts an HTML string to markdown, prepending a non-empty

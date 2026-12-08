@@ -3,7 +3,7 @@ package agent
 import (
 	"context"
 	"fmt"
-	"sort"
+	"slices"
 	"strings"
 
 	"primeradiant.com/evener/agent/events"
@@ -125,7 +125,7 @@ func (s *Session) outstandingEnvWork() []string {
 	for _, work := range s.envWork {
 		labels = append(labels, work.label)
 	}
-	sort.Strings(labels)
+	slices.Sort(labels)
 	return labels
 }
 

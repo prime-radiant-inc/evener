@@ -12,6 +12,8 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+
+	"primeradiant.com/evener/internal/shorthash"
 )
 
 // maxFailureLedgerEntries bounds the ledger's memory. It has room for
@@ -116,7 +118,7 @@ func newFailureLedger() *failureLedger {
 // fingerprint for arguments that cannot be canonicalized, so a malformed call
 // still gets exact-call detection.
 func exactSignature(name string, args []byte) string {
-	return name + ":" + shortHash(args)
+	return name + ":" + shorthash.Sum(args)
 }
 
 // dispatchKey holds the two ledger keys one dispatch is judged under. Both are
@@ -160,7 +162,7 @@ func failureFingerprint(name string, args []byte, normalize func(map[string]any)
 	if !ok {
 		return exactSignature(name, args)
 	}
-	return name + ":sem:" + shortHash(canonical)
+	return name + ":sem:" + shorthash.Sum(canonical)
 }
 
 // canonicalArgumentBytes returns the canonical byte view of a tool call's

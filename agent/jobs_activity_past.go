@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"maps"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -581,7 +582,7 @@ func (c *historicalActivityCache) rootDelegates(stateDir, rootSessionID string) 
 		byCreator[creator] = append(byCreator[creator], id)
 	}
 	for creator := range byCreator {
-		sort.Strings(byCreator[creator])
+		slices.Sort(byCreator[creator])
 	}
 	idx := &rootDelegateIndex{byCreator: byCreator, state: state, journal: journal, diagnostics: diagnostics}
 	c.delegateIndex[rootSessionID] = idx

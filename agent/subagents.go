@@ -9,7 +9,6 @@ import (
 	"maps"
 	"reflect"
 	"slices"
-	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -697,7 +696,7 @@ func delegateToolNameCeilingFromRegistered(registered map[string]bool, reg *tool
 	for name := range selected {
 		names = append(names, name)
 	}
-	sort.Strings(names)
+	slices.Sort(names)
 	return names
 }
 

@@ -2,8 +2,6 @@ package agent
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -41,6 +39,7 @@ import (
 	"primeradiant.com/evener/agent/transcript"
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/internal/apptranscript"
+	"primeradiant.com/evener/internal/shorthash"
 	"primeradiant.com/evener/llm"
 	"primeradiant.com/evener/llm/registry"
 )
@@ -1866,8 +1865,7 @@ func deferredWatchAttentionID(n jobNotification) string {
 	if scope == "" {
 		scope = n.JobID
 	}
-	sum := sha256.Sum256([]byte(n.Reason))
-	id := deferredWatchAttentionPrefix + scope + ":" + n.JobID + ":" + hex.EncodeToString(sum[:8])
+	id := deferredWatchAttentionPrefix + scope + ":" + n.JobID + ":" + shorthash.Sum([]byte(n.Reason))
 	if n.DeliveryOrdinal > 0 {
 		return id + ":" + strconv.Itoa(n.DeliveryOrdinal)
 	}

@@ -3,6 +3,7 @@ package agent
 import (
 	"fmt"
 	"maps"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -169,7 +170,7 @@ func (jm *jobManager) fireLongRunningReminder() {
 	if len(due) == 0 {
 		return
 	}
-	sort.Strings(finalJobIDs)
+	slices.Sort(finalJobIDs)
 	n := longRunningJobsNotification(due, finalJobIDs, now, jobstore.NewWatchSendDeliveryID())
 	n.longRunningReminder.stillSilent = stillSilent
 	jm.enqueueNotifications([]jobNotification{n})
@@ -246,7 +247,7 @@ func mergeLongRunningJobsReminder(prev, next jobNotification) jobNotification {
 			finalJobIDs = append(finalJobIDs, snap.rec.JobID)
 		}
 	}
-	sort.Strings(finalJobIDs)
+	slices.Sort(finalJobIDs)
 	out := longRunningJobsNotification(jobs, finalJobIDs, next.longRunningReminder.at, "")
 	out.Provenance = next.Provenance
 	out.longRunningReminder.stillSilent = next.longRunningReminder.stillSilent
@@ -285,7 +286,7 @@ func (s *Session) refreshLongRunningReminder(n jobNotification) (jobNotification
 	if len(jobs) == len(n.longRunningReminder.listed) && len(finalJobIDs) == len(n.finalSilenceReminderJobs) {
 		return n, true
 	}
-	sort.Strings(finalJobIDs)
+	slices.Sort(finalJobIDs)
 	out := longRunningJobsNotification(jobs, finalJobIDs, now, "")
 	out.Provenance = n.Provenance
 	return out, true

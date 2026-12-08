@@ -38,6 +38,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"testing"
@@ -195,7 +196,7 @@ func toolWireWorkspace(t *testing.T) (string, *Session) {
 // filesystem: glob orders by modification time and grep by its walk.
 func sortedOutput(res tool.ExecResult) tool.ExecResult {
 	lines := strings.Split(res.Output, "\n")
-	sort.Strings(lines)
+	slices.Sort(lines)
 	res.Output = strings.Join(lines, "\n")
 	return res
 }

@@ -10,7 +10,6 @@ import (
 	"maps"
 	"math"
 	"slices"
-	"sort"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -851,7 +850,7 @@ func sortedStableActivityDelegateIDs(records map[string]delegateSnapshot) []stri
 	for id := range records {
 		ids = append(ids, id)
 	}
-	sort.Strings(ids)
+	slices.Sort(ids)
 	return ids
 }
 
@@ -1011,7 +1010,7 @@ func sortedActivityChildIDs(children map[string]*activitySessionSnapshot) []stri
 	for id := range children {
 		ids = append(ids, id)
 	}
-	sort.Strings(ids)
+	slices.Sort(ids)
 	return ids
 }
 
