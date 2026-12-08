@@ -139,8 +139,10 @@ type ArgvExecutor interface {
 }
 
 // PipeHandle holds the stdio pipes and lifecycle controls for a subprocess
-// spawned via PipeArgvExecutor. Wait blocks until the child exits and returns
-// its exit code; Kill immediately terminates the child's process group.
+// spawned via PipeArgvExecutor. Stdout and Stderr are caller-owned read ends
+// that remain readable after Wait returns and must be closed by the caller.
+// Wait blocks until the child exits and returns its exit code; Kill
+// immediately terminates the child's process group.
 type PipeHandle struct {
 	Stdin  io.WriteCloser
 	Stdout io.ReadCloser

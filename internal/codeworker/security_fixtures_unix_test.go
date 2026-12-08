@@ -84,6 +84,10 @@ func runContainmentProbe(t *testing.T, facts sandbox.HostFacts) containmentProbe
 	if err != nil {
 		t.Fatalf("SpawnPipeArgv: %v", err)
 	}
+	defer func() {
+		_ = handle.Stdout.Close()
+		_ = handle.Stderr.Close()
+	}()
 	_ = handle.Stdin.Close()
 	stdoutBytes, readErr := io.ReadAll(handle.Stdout)
 	stderrBytes, _ := io.ReadAll(handle.Stderr)

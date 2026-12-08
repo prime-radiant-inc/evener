@@ -46,6 +46,10 @@ func TestSpawnPipeArgv_EnvAllowlistStripsHostSecrets(t *testing.T) {
 			if err != nil {
 				t.Fatalf("SpawnPipeArgv: %v", err)
 			}
+			defer func() {
+				_ = handle.Stdout.Close()
+				_ = handle.Stderr.Close()
+			}()
 			_ = handle.Stdin.Close()
 			out, err := io.ReadAll(handle.Stdout)
 			if err != nil {
@@ -88,6 +92,10 @@ func TestSpawnPipeArgv_StdinStdoutStderrAndExitCode(t *testing.T) {
 	if err != nil {
 		t.Fatalf("SpawnPipeArgv: %v", err)
 	}
+	defer func() {
+		_ = handle.Stdout.Close()
+		_ = handle.Stderr.Close()
+	}()
 	if handle.PID <= 0 {
 		t.Fatalf("PID = %d, want > 0", handle.PID)
 	}
@@ -144,6 +152,44 @@ func TestSpawnPipeArgv_StdinStdoutStderrAndExitCode(t *testing.T) {
 	if nzErr != nil || nzCode != 42 {
 		t.Fatalf("Wait(exit 42) = (%d, %v), want (42, nil)", nzCode, nzErr)
 	}
+	_ = nzHandle.Stdout.Close()
+	_ = nzHandle.Stderr.Close()
+
+	// Wait before draining stdout/stderr must leave buffered child output readable.
+	t.Run("output remains readable after Wait returns", func(t *testing.T) {
+		afterWait, err := executor.SpawnPipeArgv(
+			context.Background(),
+			"/bin/sh",
+			[]string{"-c", `printf 'final-stdout\n'; printf 'final-stderr\n' >&2`},
+			[]string{"PATH=/usr/bin:/bin"},
+		)
+		if err != nil {
+			t.Fatalf("SpawnPipeArgv: %v", err)
+		}
+		defer func() {
+			_ = afterWait.Stdout.Close()
+			_ = afterWait.Stderr.Close()
+		}()
+		_ = afterWait.Stdin.Close()
+		code, err := afterWait.Wait()
+		if err != nil || code != 0 {
+			t.Fatalf("Wait() = (%d, %v), want (0, nil)", code, err)
+		}
+		gotOut, err := io.ReadAll(afterWait.Stdout)
+		if err != nil {
+			t.Fatalf("read stdout after Wait: %v", err)
+		}
+		gotErr, err := io.ReadAll(afterWait.Stderr)
+		if err != nil {
+			t.Fatalf("read stderr after Wait: %v", err)
+		}
+		if string(gotOut) != "final-stdout\n" {
+			t.Errorf("stdout after Wait = %q, want %q", string(gotOut), "final-stdout\n")
+		}
+		if string(gotErr) != "final-stderr\n" {
+			t.Errorf("stderr after Wait = %q, want %q", string(gotErr), "final-stderr\n")
+		}
+	})
 }
 
 func spawnGrandchildSleep(ctx context.Context, t *testing.T, executor PipeArgvExecutor) (*PipeHandle, *bufio.Reader, int, string) {
@@ -160,6 +206,10 @@ func spawnGrandchildSleep(ctx context.Context, t *testing.T, executor PipeArgvEx
 	if err != nil {
 		t.Fatalf("SpawnPipeArgv: %v", err)
 	}
+	t.Cleanup(func() {
+		_ = handle.Stdout.Close()
+		_ = handle.Stderr.Close()
+	})
 
 	reader := bufio.NewReader(handle.Stdout)
 	line, err := reader.ReadString('\n')
@@ -285,6 +335,10 @@ func TestSpawnPipeArgv_WaitReapsSurvivingProcessGroupMembers(t *testing.T) {
 	if err != nil {
 		t.Fatalf("SpawnPipeArgv: %v", err)
 	}
+	defer func() {
+		_ = handle.Stdout.Close()
+		_ = handle.Stderr.Close()
+	}()
 	stdoutBytes, err := io.ReadAll(handle.Stdout)
 	if err != nil {
 		handle.Kill()

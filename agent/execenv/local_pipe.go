@@ -3,6 +3,7 @@ package execenv
 import (
 	"context"
 	"errors"
+	"os"
 	"os/exec"
 	"slices"
 	"sync"
@@ -38,22 +39,30 @@ func (e *LocalExecutionEnvironment) SpawnPipeArgv(ctx context.Context, name stri
 	if err != nil {
 		return nil, err
 	}
-	stdout, err := cmd.StdoutPipe()
+	stdoutR, stdoutW, err := os.Pipe()
 	if err != nil {
 		_ = stdin.Close()
 		return nil, err
 	}
-	stderr, err := cmd.StderrPipe()
+	stderrR, stderrW, err := os.Pipe()
 	if err != nil {
 		_ = stdin.Close()
-		_ = stdout.Close()
+		_ = stdoutR.Close()
+		_ = stdoutW.Close()
 		return nil, err
 	}
+	// Attach the write ends directly as *os.File so cmd.Wait neither spawns
+	// copy goroutines nor closes the caller's read ends before they are drained.
+	cmd.Stdout = stdoutW
+	cmd.Stderr = stderrW
 
-	if err := cmd.Start(); err != nil {
+	err = cmd.Start()
+	_ = stdoutW.Close()
+	_ = stderrW.Close()
+	if err != nil {
 		_ = stdin.Close()
-		_ = stdout.Close()
-		_ = stderr.Close()
+		_ = stdoutR.Close()
+		_ = stderrR.Close()
 		return nil, err
 	}
 
@@ -109,8 +118,8 @@ func (e *LocalExecutionEnvironment) SpawnPipeArgv(ctx context.Context, name stri
 
 	return &PipeHandle{
 		Stdin:  stdin,
-		Stdout: stdout,
-		Stderr: stderr,
+		Stdout: stdoutR,
+		Stderr: stderrR,
 		PID:    pid,
 		Wait:   wait,
 		Kill:   kill,
