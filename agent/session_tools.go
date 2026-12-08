@@ -513,6 +513,7 @@ func (s *Session) execTool(ctx context.Context, call llm.ToolCallData, finishRea
 		return skippedToolResult(call, err)
 	}
 	outputRef := s.retainToolArtifact(&res)
+	outputRef = s.stageToolOutputFold(call, &res, outputRef)
 	// Emit output deltas (best-effort). Even for non-streaming tools, this gives consumers a uniform
 	// incremental event pattern that mirrors provider LLM streaming.
 	full := res.FullOutput
@@ -817,6 +818,7 @@ func (s *Session) appendCanceledToolResults(calls []llm.ToolCallData, results []
 			},
 		})
 	}
+	finalizeToolOutputFolds(results, parts)
 	persistedParts := projectToolResultsForTranscript(calls, results, parts)
 	s.appendTurnWithTranscriptMessage(
 		schema.TurnToolResults,

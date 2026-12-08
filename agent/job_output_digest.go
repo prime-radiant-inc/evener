@@ -18,6 +18,12 @@ import (
 // shown lines' average length is unreliable (the head/tail sample is biased
 // toward short lines, so a guess can exceed the true total).
 func assembleOutputDigest(head, tail []byte, total, dropped int64) string {
+	return assembleOutputDigestWithRef(head, tail, total, dropped, "")
+}
+
+// assembleOutputDigestWithRef renders a head+tail digest whose elision marker
+// embeds a copy-pasteable read_transcript call when transcriptRef is known.
+func assembleOutputDigestWithRef(head, tail []byte, total, dropped int64, transcriptRef string) string {
 	total = max(total, 0)
 	retainedStart := min(max(dropped, 0), total)
 	// The head slice is a prefix of the retained output and the tail slice is a
@@ -34,12 +40,19 @@ func assembleOutputDigest(head, tail []byte, total, dropped int64) string {
 	if len(head) > 0 && head[len(head)-1] != '\n' {
 		b.WriteByte('\n')
 	}
-	if dropped > 0 {
-		fmt.Fprintf(&b, "…[%s elided; %s permanently dropped; omitted [%d,%d); read more with read_transcript(offset_bytes=%d) via transcript_ref]…\n",
+	switch {
+	case transcriptRef == "" && dropped > 0:
+		fmt.Fprintf(&b, "…[%s elided; %s permanently dropped; omitted [%d,%d); call read_transcript(transcript_ref=<ref>, offset_bytes=%d)]…\n",
 			humanBytes(elidedBytes), humanBytes(dropped), omitStart, omitEnd, omitStart)
-	} else {
-		fmt.Fprintf(&b, "…[%s elided; omitted [%d,%d); read more with read_transcript(offset_bytes=%d) via transcript_ref]…\n",
+	case transcriptRef == "":
+		fmt.Fprintf(&b, "…[%s elided; omitted [%d,%d); call read_transcript(transcript_ref=<ref>, offset_bytes=%d)]…\n",
 			humanBytes(elidedBytes), omitStart, omitEnd, omitStart)
+	case dropped > 0:
+		fmt.Fprintf(&b, "…[%s elided; %s permanently dropped; omitted [%d,%d); call read_transcript(transcript_ref=%q, offset_bytes=%d) to page or read_transcript(transcript_ref=%q, output_match=\"<regex>\", context_lines=4) to search]…\n",
+			humanBytes(elidedBytes), humanBytes(dropped), omitStart, omitEnd, transcriptRef, omitStart, transcriptRef)
+	default:
+		fmt.Fprintf(&b, "…[%s elided; omitted [%d,%d); call read_transcript(transcript_ref=%q, offset_bytes=%d) to page or read_transcript(transcript_ref=%q, output_match=\"<regex>\", context_lines=4) to search]…\n",
+			humanBytes(elidedBytes), omitStart, omitEnd, transcriptRef, omitStart, transcriptRef)
 	}
 	b.Write(tail)
 	return b.String()
@@ -88,6 +101,10 @@ func shellInlineDigest(full string, total, dropped int64) string {
 // a single oversized line). Each candidate computes the omitted lifetime range
 // from the slices actually shown.
 func shellInlineDigestWithin(full string, total, dropped int64, lineBudget, charBudget int) string {
+	return shellInlineDigestWithinWithRef(full, total, dropped, lineBudget, charBudget, "")
+}
+
+func shellInlineDigestWithinWithRef(full string, total, dropped int64, lineBudget, charBudget int, transcriptRef string) string {
 	headLines, tailLines := shellDigestLines, shellDigestLines
 	if lineBudget > 0 {
 		// The digest path always renders a job footer line. Keep at least one
@@ -104,7 +121,7 @@ func shellInlineDigestWithin(full string, total, dropped int64, lineBudget, char
 	}
 	head, headCount, tail, tailCount := shellInlineDigestSlices(full, shellDigestHalfBytes, shellDigestHalfBytes, headLines, tailLines)
 	for {
-		digest := assembleOutputDigest(head, tail, total, dropped)
+		digest := assembleOutputDigestWithRef(head, tail, total, dropped, transcriptRef)
 		if charBudget <= 0 || len([]rune(digest)) <= charBudget {
 			return digest
 		}

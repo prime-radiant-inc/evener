@@ -24,9 +24,38 @@ func buildProtocolBodyForOperation(req llm.Request, res registry.Resolved, enfor
 	// attribution alone.
 	defer func() { err = llm.RewriteErrorProvider(err, res.Instance) }()
 	caps := res.Caps
-	system, messages, err := toAnthropicMessages(req.Messages, llm.RowSeesToolResultMedia(res, "application/pdf"))
-	if err != nil {
-		return nil, err
+	ttl := registry.StringValue(caps.CacheTTL)
+	pdfCap := llm.RowSeesToolResultMedia(res, "application/pdf")
+	hasUncachedTail := req.UncachedTailMessages > 0 && req.UncachedTailMessages < len(req.Messages)
+
+	var (
+		system   string
+		messages []map[string]any
+	)
+	if hasUncachedTail {
+		split := len(req.Messages) - req.UncachedTailMessages
+		system, messages, err = toAnthropicMessages(req.Messages[:split], pdfCap)
+		if err != nil {
+			return nil, err
+		}
+		markLastAnthropicContentBlockForCache(messages, cacheMarker(ttl))
+		tailSys, tailMsgs, tailErr := toAnthropicMessages(req.Messages[split:], pdfCap)
+		if tailErr != nil {
+			return nil, tailErr
+		}
+		if tailSys != "" {
+			if system != "" {
+				system += "\n\n" + tailSys
+			} else {
+				system = tailSys
+			}
+		}
+		messages = mergeAnthropicMessageSlices(messages, tailMsgs)
+	} else {
+		system, messages, err = toAnthropicMessages(req.Messages, pdfCap)
+		if err != nil {
+			return nil, err
+		}
 	}
 	system, err = applyAnthropicResponseFormat(system, req.ResponseFormat)
 	if err != nil {
@@ -36,11 +65,12 @@ func buildProtocolBodyForOperation(req llm.Request, res registry.Resolved, enfor
 	if req.MaxTokens != nil && *req.MaxTokens > 0 {
 		maxTokens = *req.MaxTokens
 	}
-	ttl := registry.StringValue(caps.CacheTTL)
 	body := map[string]any{
-		"max_tokens":    maxTokens,
-		"messages":      messages,
-		"cache_control": cacheMarker(ttl),
+		"max_tokens": maxTokens,
+		"messages":   messages,
+	}
+	if !hasUncachedTail {
+		body["cache_control"] = cacheMarker(ttl)
 	}
 	if protocolhttp.ModelInBody(res) {
 		body["model"] = res.WireID
@@ -76,7 +106,7 @@ func buildProtocolBodyForOperation(req llm.Request, res registry.Resolved, enfor
 	applyThinkingShape(body, req, res, enforceCompletionContract)
 	if ov, ok := req.ProviderOptions[registry.ProtocolAnthropic].(map[string]any); ok {
 		for k, v := range ov {
-			if k == "beta_headers" {
+			if k == "beta_headers" || (hasUncachedTail && k == "cache_control") {
 				continue
 			}
 			body[k] = v
@@ -192,4 +222,48 @@ func providerOptionMaxTokens(req llm.Request) any {
 // effort-derived budget the same way.
 func transportBodyMaxTokens(res registry.Resolved) any {
 	return res.Transport.Body["max_tokens"]
+}
+
+func markLastAnthropicContentBlockForCache(messages []map[string]any, marker map[string]any) {
+	for i := len(messages) - 1; i >= 0; i-- {
+		blocks, ok := messages[i]["content"].([]map[string]any)
+		if !ok || len(blocks) == 0 {
+			continue
+		}
+		for j := len(blocks) - 1; j >= 0; j-- {
+			typ, _ := blocks[j]["type"].(string)
+			if typ == "thinking" || typ == "redacted_thinking" {
+				continue
+			}
+			if typ == "text" {
+				txt, _ := blocks[j]["text"].(string)
+				if strings.TrimSpace(txt) == "" {
+					continue
+				}
+			}
+			blocks[j]["cache_control"] = marker
+			return
+		}
+	}
+}
+
+func mergeAnthropicMessageSlices(head, tail []map[string]any) []map[string]any {
+	for _, m := range tail {
+		role, _ := m["role"].(string)
+		content, _ := m["content"].([]map[string]any)
+		if len(content) == 0 {
+			continue
+		}
+		if len(head) > 0 {
+			last := head[len(head)-1]
+			if lastRole, _ := last["role"].(string); lastRole == role {
+				if lastContent, ok := last["content"].([]map[string]any); ok {
+					last["content"] = append(lastContent, content...)
+					continue
+				}
+			}
+		}
+		head = append(head, m)
+	}
+	return head
 }

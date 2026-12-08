@@ -284,6 +284,10 @@ type ToolResultData struct {
 
 	ImageData      []byte `json:"image_data,omitempty"`
 	ImageMediaType string `json:"image_media_type,omitempty"`
+
+	// PostFold holds the compact digest that replaces Content after the model
+	// consumes a one-turn uncached full tool output preview.
+	PostFold string `json:"post_fold,omitempty"`
 }
 
 // ThinkingData holds a model reasoning (thinking) content part.
@@ -665,6 +669,7 @@ type Request struct {
 	RequireNoTools bool `json:"require_no_tools,omitempty"`
 
 	HistoryMode                    HistoryMode           `json:"-"`
+	UncachedTailMessages           int                   `json:"-"`
 	Continuation                   *ContinuationMetadata `json:"-"`
 	InputTokensEstimate            int                   `json:"-"`
 	FullHistoryInputTokensEstimate int                   `json:"-"`

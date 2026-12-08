@@ -1243,7 +1243,7 @@ func DefReadTranscript() llm.ToolDefinition {
 	strictFalse := false
 	return llm.ToolDefinition{
 		Name: "read_transcript",
-		Description: "Read retained evidence by `transcript_ref`: a session ref, `job:<job_id>` (from `job_status`, `job_list`, windowed shell output, or watch frames), or `artifact:<id>`. " +
+		Description: "Read retained evidence by `transcript_ref`: a session ref (`current` or `local:<session_id>` from `find_session_transcripts`), `job:<job_id>` (from `job_status`, `job_list`, windowed shell output, or watch frames), or `artifact:<id>`. " +
 			"Session refs accept `format`, `range`, and `expand_turn` (markdown only; `offset_bytes` continues in fixed 16 KiB pages). " +
 			"`job:` (with `job_status` and `retained_start_bytes`) and `artifact:` refs accept `offset_bytes` and `output_match` with `context_lines`. " +
 			"Read retained output once available, instead of polling for completion.",
@@ -1252,7 +1252,7 @@ func DefReadTranscript() llm.ToolDefinition {
 			"type":                 "object",
 			"additionalProperties": false,
 			"properties": map[string]any{
-				"transcript_ref": map[string]any{"type": "string", "description": "Session ref, ID, `current`, `job:<job_id>`, or `artifact:<id>`."},
+				"transcript_ref": map[string]any{"type": "string", "description": "`current`, `local:<session_id>` (from `find_session_transcripts`), `job:<job_id>`, or `artifact:<id>`."},
 				"format":         map[string]any{"type": []any{"string", "null"}, "enum": []any{"outline", "markdown", "jsonl", nil}, "description": "Session output format (default markdown)."},
 				"range":          map[string]any{"type": []any{"string", "null"}, "description": "Turn window (`12-40`, `last:40`, or `start:40`)."},
 				"expand_turn":    map[string]any{"type": []any{"integer", "null"}, "minimum": 0, "description": "Session markdown only: expand any semantic Turn N as byte-paged transcript_v2_jsonl."},

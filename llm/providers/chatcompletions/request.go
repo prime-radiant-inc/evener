@@ -50,6 +50,7 @@ func buildBody(req llm.Request, res registry.Resolved, stream bool) (out map[str
 	if err != nil {
 		return nil, err
 	}
+	origMsgsLen := len(msgs)
 	body["messages"] = msgs
 	if len(req.Tools) > 0 {
 		// Eligibility is decided over the caller's own schema, before any copy
@@ -146,7 +147,15 @@ func buildBody(req llm.Request, res registry.Resolved, stream bool) (out map[str
 		body[k] = v
 	}
 	if registry.StringValue(caps.CacheControl) == "anthropic" {
-		anthropicCacheControl(body, registry.StringValue(caps.CacheTTL))
+		hasUncached := req.UncachedTailMessages > 0 && req.UncachedTailMessages < len(req.Messages)
+		durableWireEnd := 0
+		if hasUncached {
+			split := len(req.Messages) - req.UncachedTailMessages
+			if prefixMsgs, perr := toChatMessages(req.Messages[:split], caps, useReasoningDetails); perr == nil {
+				durableWireEnd = len(prefixMsgs) + max(len(msgs)-origMsgsLen, 0)
+			}
+		}
+		anthropicCacheControl(body, registry.StringValue(caps.CacheTTL), durableWireEnd, hasUncached)
 	}
 	reconcileOutputField(body, maxTokensField(caps), req.MaxTokens, caps.MaxOutputTokens)
 	return body, nil

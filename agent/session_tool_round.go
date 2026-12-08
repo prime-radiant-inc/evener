@@ -363,6 +363,7 @@ func (s *Session) persistToolResults(ctx context.Context, calls []llm.ToolCallDa
 			},
 		})
 	}
+	finalizeToolOutputFolds(results, parts)
 	if abortErr := s.appendToolResults(ctx, calls, results, parts); abortErr != nil {
 		return abortErr
 	}
