@@ -8,22 +8,21 @@
 // plugins whose marketplace registration is gone keep their own group - the
 // remove confirm promises they stay installed - with nothing to manage and no
 // catalog behind it. The marketplaces segment is gone: adding lives here too
-// - the Add form below the groups - and the one shared install confirm sits
-// behind the plugin sheet's footer Install.
+// - one quiet control at the top of the list opens the marketplace sheet's
+// own add form - and the one shared install confirm sits behind the plugin
+// sheet's footer Install.
 
-import type { AppwireClientLike, MarketplaceEntry, MarketplaceSourceInput, PluginEntry } from "@evener/appwire-client";
-import { marketplaceSourceLabel, marketplaceSourceTakesRef } from "@evener/appwire-client";
+import type { AppwireClientLike, MarketplaceEntry, PluginEntry } from "@evener/appwire-client";
+import { marketplaceSourceLabel } from "@evener/appwire-client";
 import { pluginComponentsKey } from "@evener/appwire-client/state/extensions";
-import { type FormEvent, useEffect, useId, useRef, useState } from "react";
+import { type FormEvent, useEffect, useRef, useState } from "react";
 import type { MarketplaceCatalogEntry } from "../../../../stores/extensions";
 import {
   Button,
-  Card,
   Chip,
   ConfirmDialog,
   Disclosure,
   EmptyState,
-  FormRow,
   InlineNotice,
   Input,
   Loader,
@@ -35,7 +34,6 @@ import { marketplaceMatchesQuery, pluginMatchesQuery } from "../../../plugins/pl
 import { writeFailureText } from "../../../plugins/writeFailure";
 import { selectPluginsUnavailable, useExtensionsHostState, useExtensionsHostStore } from "./hostStore";
 import { MarketplaceSheet } from "./MarketplaceSheet";
-import { MarketplaceSourceFields, type MarketplaceSourceValue } from "./marketplaceSourceFields";
 import styles from "./marketplacesPlugins.module.css";
 import { PluginDetailSheet, type PluginDetailTarget } from "./PluginDetailSheet";
 
@@ -48,9 +46,6 @@ const CLASS = {
   groupHeaderName: requireClass(styles.groupHeaderName, "marketplacesPlugins.module.css", "groupHeaderName"),
   groupHeaderSource: requireClass(styles.groupHeaderSource, "marketplacesPlugins.module.css", "groupHeaderSource"),
   treeChildren: requireClass(styles.treeChildren, "marketplacesPlugins.module.css", "treeChildren"),
-  addForm: requireClass(styles.addForm, "marketplacesPlugins.module.css", "addForm"),
-  formActions: requireClass(styles.formActions, "marketplacesPlugins.module.css", "formActions"),
-  addActionRow: requireClass(styles.addActionRow, "marketplacesPlugins.module.css", "addActionRow"),
 };
 
 const FILTER_DEBOUNCE_MS = 150;
@@ -72,6 +67,11 @@ export interface PluginsSectionProps {
   connectionClient: AppwireClientLike | null;
   /** Records a completed registry removal for the owning connection only. */
   onAppliedRemoval: (name: string, owner: AppwireClientLike | null, publicationVersion: number) => void;
+  /** True while the page holds the marketplace sheet's add form open. */
+  adding?: boolean;
+  /** Opens the marketplace sheet's add form: the one Add control, at the
+   * top of this segment's list. */
+  onOpenAdd: () => void;
 }
 
 /** One shared predicate the groups and the segment agree on, so the
@@ -100,6 +100,9 @@ const NO_CATALOG: MarketplaceCatalogEntry = { status: "loaded", plugins: [] };
  * above it, the plain count otherwise. */
 function foldSummaryText(name: string, installedAbove: number, folded: number, loaded: boolean): string {
   if (!loaded) return "Catalog";
+  // A catalog that landed empty answers zero: the count stands on its own
+  // instead of reading "0 more from <name>" under the rows above it.
+  if (folded === 0) return `Catalog (0)`;
   return installedAbove > 0 ? `${folded} more from ${name}` : `Catalog (${folded})`;
 }
 
@@ -165,11 +168,12 @@ function PluginGroup({
     : installed;
   const shownFolded =
     narrow && cache?.status === "loaded" ? folded.filter((p) => pluginMatchesQuery(p, query)) : folded;
-  // A closed fold with nothing left to show is skipped outright - it would
-  // read "0 more" and expand to nothing; an OPEN one keeps its place, so a
-  // catalog that lands empty says so under the fold instead of vanishing.
-  // Under a narrowing query the same skip hides a fold with no match left.
-  const showFold = header !== null && (cache?.status !== "loaded" || shownFolded.length > 0 || (open && !narrow));
+  // A closed fold hides only under a narrowing query with nothing left to
+  // show; at rest it keeps its place - a catalog that landed empty says so
+  // under its fold ("Catalog (0)") instead of vanishing after the user has
+  // looked inside, and a fold the user opened keeps its place under a
+  // query too (the query's own visual forced-open does not).
+  const showFold = header !== null && (cache?.status !== "loaded" || shownFolded.length > 0 || userOpen || !narrow);
   const summary = foldSummaryText(name, shownInstalled.length, shownFolded.length, cache?.status === "loaded");
   /** One pair-selection test for both row kinds: the open sheet names this
    * marketplace and this plugin. */
@@ -252,6 +256,8 @@ export function PluginsSection({
   appliedRemovalNames,
   connectionClient,
   onAppliedRemoval,
+  adding = false,
+  onOpenAdd,
 }: PluginsSectionProps) {
   const store = useExtensionsHostStore();
   const marketplaces = useExtensionsHostState((s) => s.marketplaces) ?? [];
@@ -260,20 +266,11 @@ export function PluginsSection({
   const browseCatalogs = useExtensionsHostState((s) => s.browseCatalogs);
   const hubWriteBusy = useExtensionsHostState((s) => s.hubWriteBusy);
   const pluginsUnavailable = useExtensionsHostState(selectPluginsUnavailable);
-  const readUnavailable = useExtensionsHostState((s) => s.marketplacesError !== null || s.marketplacesLoading);
   const toasts = useToasts();
 
   const [filterQuery, setFilterQuery] = useState("");
   const [filterLoading, setFilterLoading] = useState(false);
   const [pendingInstall, setPendingInstall] = useState<{ plugin: string; marketplace: string } | null>(null);
-
-  const [addOpen, setAddOpen] = useState(false);
-  const [source, setSource] = useState<MarketplaceSourceValue>({ kind: "url", url: "", repo: "", path: "" });
-  const [refValue, setRefValue] = useState("");
-  const [nameValue, setNameValue] = useState("");
-
-  const refId = useId();
-  const nameId = useId();
 
   const trimmedQuery = filterQuery.trim();
   const query = trimmedQuery.toLowerCase();
@@ -371,38 +368,6 @@ export function PluginsSection({
         );
   const anyMatch = trimmedQuery === "" || visibleGroups.length > 0;
 
-  function resetAddForm() {
-    setSource({ kind: "url", url: "", repo: "", path: "" });
-    setRefValue("");
-    setNameValue("");
-  }
-
-  function buildSource(): MarketplaceSourceInput {
-    const ref = refValue.trim();
-    if (source.kind === "github") return { kind: "github", repo: source.repo.trim(), ...(ref ? { ref } : {}) };
-    if (source.kind === "directory") return { kind: "directory", path: source.path.trim() };
-    return { kind: "url", url: source.url.trim(), ...(ref ? { ref } : {}) };
-  }
-
-  async function handleSubmit(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    if (readUnavailable || hubWriteBusy) return;
-    const trimmedName = nameValue.trim();
-    try {
-      await store.getState().addMarketplace({ name: trimmedName, source: buildSource() });
-      setAddOpen(false);
-      resetAddForm();
-      toasts.push("success", `Added marketplace${trimmedName ? ` ${trimmedName}` : ""}`);
-    } catch (err) {
-      toasts.push("error", writeFailureText(err, "Add marketplace failed"));
-    }
-  }
-
-  function handleCancelAdd() {
-    setAddOpen(false);
-    resetAddForm();
-  }
-
   const pendingSource =
     pendingInstall !== null ? marketplaces.find((m) => m.name === pendingInstall.marketplace)?.source : undefined;
 
@@ -414,6 +379,9 @@ export function PluginsSection({
           onChange={(event) => setFilterQuery(event.target.value)}
           placeholder="Filter plugins and marketplaces…"
         />
+        <Button variant="quiet" size="sm" onClick={onOpenAdd}>
+          + Add marketplace
+        </Button>
       </div>
       {trimmedQuery !== "" && filterLoading && <Loader label="Loading marketplaces" />}
       {groups.length > 0 ? (
@@ -433,60 +401,15 @@ export function PluginsSection({
           ))}
         </div>
       ) : marketplacesAbsent ? null : (
-        <EmptyState size="compact" reason="empty" title="No marketplaces yet. Add one below." />
+        <EmptyState size="compact" reason="empty" title="No marketplaces yet. Add one at the top." />
       )}
       {trimmedQuery !== "" && groups.length > 0 && !anyMatch && (
         <EmptyState size="compact" title={`No plugins match "${trimmedQuery}".`} />
       )}
-      {addOpen ? (
-        <Card variant="outlined">
-          <form className={CLASS.addForm} onSubmit={(event) => void handleSubmit(event)}>
-            <MarketplaceSourceFields
-              value={source}
-              onChange={(patch) => setSource((current) => ({ ...current, ...patch }))}
-            />
-            {marketplaceSourceTakesRef(source.kind) && (
-              <FormRow
-                label="Branch or tag (optional)"
-                htmlFor={refId}
-                help="Defaults to the repository's default branch."
-              >
-                <Input
-                  id={refId}
-                  value={refValue}
-                  onChange={(event) => setRefValue(event.target.value)}
-                  placeholder="main"
-                />
-              </FormRow>
-            )}
-            <FormRow label="Name (optional)" htmlFor={nameId} help="Defaults to the marketplace's own name.">
-              <Input
-                id={nameId}
-                value={nameValue}
-                onChange={(event) => setNameValue(event.target.value)}
-                placeholder="defaults to the marketplace's own name"
-              />
-            </FormRow>
-            <div className={CLASS.formActions}>
-              <Button type="submit" disabled={hubWriteBusy || readUnavailable}>
-                Add
-              </Button>
-              <Button type="button" variant="quiet" onClick={handleCancelAdd} disabled={hubWriteBusy}>
-                Cancel
-              </Button>
-            </div>
-          </form>
-        </Card>
-      ) : (
-        <div className={CLASS.addActionRow}>
-          <Button variant="quiet" onClick={() => setAddOpen(true)}>
-            + Add marketplace
-          </Button>
-        </div>
-      )}
       <MarketplaceSheet
         marketplaceName={selectedMarketplace}
-        open={selectedMarketplace !== null}
+        adding={adding}
+        open={selectedMarketplace !== null || adding}
         onClose={onCloseMarketplace}
         onRenamed={onRenamedMarketplace}
         appliedRemovalNames={appliedRemovalNames}
