@@ -161,40 +161,43 @@ extension TranscriptBlock {
                         row: row, joins: .reply(key))
                 }
             case .run(let run):
-                let spans = actionSpans(in: run, groups: verbosity.arrangesActionGroups)
-                for (index, span) in spans.enumerated() {
-                    guard let first = span.steps.first else { continue }
-                    if span.isActionGroup {
-                        let id = index == 0 ? actionGroupID(run.key) : actionGroupID(first.key)
+                func appendStep(_ step: TranscriptRow, opensDetails: Bool) {
+                    if step.isFailedStep {
+                        append(
+                            step.key,
+                            .row(step, isOpen: isOpen(step.key, byDefault: verbosity.stepDetailsOpenByDefault)),
+                            row: step, joins: .other)
+                    } else {
+                        append(
+                            step.key,
+                            .step(step, isOpen: isOpen(step.key, byDefault: opensDetails)),
+                            row: step, joins: .machinery(row.turnId))
+                    }
+                    lastBlock[step.transcriptKey ?? step.id] = blocks.count - 1
+                }
+                if verbosity.arrangesActionGroups {
+                    for span in actionSpans(in: run) {
+                        guard let first = span.steps.first else { continue }
+                        guard let id = span.id else {
+                            appendStep(first, opensDetails: verbosity.stepDetailsOpenByDefault)
+                            continue
+                        }
                         let open = isOpen(id, byDefault: verbosity.actionGroupOpensByDefault)
                         append(
                             id, .actionGroup(count: span.steps.count, isOpen: open), row: first,
                             joins: .machinery(row.turnId))
                         let group = blocks.count - 1
                         if open {
-                            for step in span.steps {
-                                append(
-                                    step.key, .step(step, isOpen: isOpen(step.key, byDefault: false)), row: step,
-                                    joins: .machinery(row.turnId))
-                                lastBlock[step.transcriptKey ?? step.id] = blocks.count - 1
-                            }
+                            for step in span.steps { appendStep(step, opensDetails: false) }
                         } else {
                             for step in span.steps {
                                 lastBlock[step.transcriptKey ?? step.id] = group
                             }
                         }
-                    } else if first.isFailedStep {
-                        append(
-                            first.key,
-                            .row(first, isOpen: isOpen(first.key, byDefault: verbosity.stepDetailsOpenByDefault)),
-                            row: first, joins: .other)
-                        lastBlock[first.transcriptKey ?? first.id] = blocks.count - 1
-                    } else {
-                        append(
-                            first.key,
-                            .step(first, isOpen: isOpen(first.key, byDefault: verbosity.stepDetailsOpenByDefault)),
-                            row: first, joins: .machinery(row.turnId))
-                        lastBlock[first.transcriptKey ?? first.id] = blocks.count - 1
+                    }
+                } else {
+                    for step in run.steps {
+                        appendStep(step, opensDetails: verbosity.stepDetailsOpenByDefault)
                     }
                 }
             case .activity(let activity):
@@ -307,7 +310,8 @@ extension TranscriptRow {
 /// or one call that stays a row of its own.
 struct ActionSpan {
     var steps: [TranscriptRow]
-    var isActionGroup: Bool
+    /// The group's disclosure id; nil for a call that stands alone.
+    var id: String?
 }
 
 /// The id an action group stands under: the run's key for the first group,
@@ -319,14 +323,14 @@ func actionGroupID(_ key: String) -> String {
 /// A run's calls split into the stretches the named levels arrange. At Chat
 /// and Intent, consecutive ordinary calls make one action group; a failed or
 /// non-ordinary call, or a result message that is not a logical action, stands
-/// on its own. Every other level shows each call separately.
-func actionSpans(in run: Run, groups: Bool) -> [ActionSpan] {
-    guard groups else { return run.steps.map { ActionSpan(steps: [$0], isActionGroup: false) } }
+/// on its own.
+func actionSpans(in run: Run) -> [ActionSpan] {
     var spans: [ActionSpan] = []
     var actions: [TranscriptRow] = []
     func flush() {
         guard !actions.isEmpty else { return }
-        spans.append(ActionSpan(steps: actions, isActionGroup: true))
+        let id = spans.isEmpty ? actionGroupID(run.key) : actionGroupID(actions[0].key)
+        spans.append(ActionSpan(steps: actions, id: id))
         actions.removeAll(keepingCapacity: true)
     }
     for step in run.steps {
@@ -334,7 +338,7 @@ func actionSpans(in run: Run, groups: Bool) -> [ActionSpan] {
             actions.append(step)
         } else {
             flush()
-            spans.append(ActionSpan(steps: [step], isActionGroup: false))
+            spans.append(ActionSpan(steps: [step], id: nil))
         }
     }
     flush()

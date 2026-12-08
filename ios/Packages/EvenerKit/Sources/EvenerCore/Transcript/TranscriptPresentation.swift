@@ -151,16 +151,8 @@ public final class TranscriptPresentation {
     /// Opens what the block folds, or folds it again: an action group, a
     /// thought, a notice that holds text.
     public func toggle(_ blockID: String) {
-        if opened.remove(blockID) != nil {
-            clearMembers(of: blockID)
-            arrange()
-            return
-        }
-        if let index = blocks.firstIndex(where: { $0.id == blockID }),
-           case .actionGroup(_, true) = blocks[index].content {
-            clearMembers(of: blockID)
-        }
-        opened.insert(blockID)
+        clearMembers(of: blockID)
+        if opened.remove(blockID) == nil { opened.insert(blockID) }
         arrange()
     }
 
@@ -168,14 +160,31 @@ public final class TranscriptPresentation {
     /// the calls the group's count names are its members, so a standalone step
     /// that follows a closed group keeps its own disclosure.
     private func clearMembers(of blockID: String) {
+        opened = Self.openedAfterClearingMembers(of: blockID, in: blocks, opened: opened)
+    }
+
+    static func openedAfterClearingMembers(
+        of blockID: String, in blocks: [TranscriptBlock], opened: Set<String>
+    ) -> Set<String> {
         guard let index = blocks.firstIndex(where: { $0.id == blockID }),
               case .actionGroup(let count, true) = blocks[index].content
-        else { return }
-        for offset in 1..<(count + 1) {
-            let member = index + offset
-            guard member < blocks.count, case .step = blocks[member].content else { break }
-            opened.remove(blocks[member].id)
+        else { return opened }
+        var opened = opened
+        var cleared = 0
+        var next = index + 1
+        while next < blocks.count, cleared < count {
+            switch blocks[next].content {
+            case .step:
+                opened.remove(blocks[next].id)
+                cleared += 1
+            case .warning:
+                break
+            default:
+                return opened
+            }
+            next += 1
         }
+        return opened
     }
 
     // MARK: Where the person is reading
@@ -949,13 +958,11 @@ public final class TranscriptPresentation {
             switch row.content {
             case .run(let run):
                 if transcript.verbosity.arrangesActionGroups {
-                    for (index, span) in actionSpans(in: run, groups: true).enumerated()
-                        where span.steps.contains(where: matches)
-                    {
-                        if span.isActionGroup, let first = span.steps.first {
-                            result.insert(index == 0 ? actionGroupID(run.key) : actionGroupID(first.key))
-                        }
-                        result.formUnion(span.steps.filter(matches).map(\.key))
+                    for span in actionSpans(in: run) {
+                        let matching = span.steps.filter(matches).map(\.key)
+                        guard !matching.isEmpty else { continue }
+                        if let id = span.id { result.insert(id) }
+                        result.formUnion(matching)
                     }
                 } else {
                     result.formUnion(run.steps.filter(matches).map(\.key))
