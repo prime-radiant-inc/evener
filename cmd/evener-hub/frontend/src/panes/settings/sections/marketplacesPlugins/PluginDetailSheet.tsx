@@ -109,11 +109,13 @@ export function PluginDetailSheet({ target, open, onClose, onInstall }: PluginDe
       if (plugins !== null && entry === undefined) onClose();
     } else if (openedMode === "catalog") {
       // A catalog sheet's subject is its catalog entry: the marketplace
-      // vanishing, its browse cache retiring, or the plugin leaving the
-      // loaded catalog takes the sheet down.
+      // vanishing from the list, or the plugin leaving a loaded catalog,
+      // takes the sheet down. A retired cache is an unconfirmed subject,
+      // not a vanished one - the update check's refresh (or any client's
+      // marketplace change) retires every cached catalog without naming
+      // one, so the sheet stays open and the lazy browse below re-asks.
       if (marketplaces !== null && marketplaceEntry === undefined) onClose();
-      else if (cache === undefined) onClose();
-      else if (cache.status === "loaded" && catalogEntry === undefined) onClose();
+      else if (cache?.status === "loaded" && catalogEntry === undefined) onClose();
     }
   }, [open, target, plugins, entry, marketplaces, marketplaceEntry, cache, catalogEntry, onClose]);
 

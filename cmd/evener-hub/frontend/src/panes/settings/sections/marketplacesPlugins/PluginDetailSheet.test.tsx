@@ -403,8 +403,13 @@ test("an installed sheet closes itself when its entry vanishes from the store", 
   await waitFor(() => expect(onClose).toHaveBeenCalled());
 });
 
-test("a catalog sheet closes itself when its browse cache retires", async () => {
-  connectReadyFakeClient();
+test("a retired catalog refills an open catalog sheet, closing only when the refreshed catalog omits the plugin", async () => {
+  const fake = connectReadyFakeClient();
+  const browseCalls: string[] = [];
+  fake.on("evener/marketplace/browse", (params) => {
+    browseCalls.push(params.name);
+    return { name: params.name, plugins: [{ name: "formatter", description: "Formats code freshly." }] };
+  });
   extensionsStore.setState({
     plugins: [LINTER],
     marketplaces: [ACME],
@@ -413,7 +418,17 @@ test("a catalog sheet closes itself when its browse cache retires", async () => 
   const onClose = vi.fn();
   render(<PluginDetailSheet target={{ plugin: "formatter", marketplace: "acme-plugins" }} open onClose={onClose} />);
   expect(screen.getByRole("dialog", { name: "formatter" })).toBeTruthy();
+  // The update check's refresh - or any other client's marketplace change -
+  // retires every cached catalog without naming one, even for marketplaces
+  // the change never touched. A retired cache is an unconfirmed subject, not
+  // a vanished one: the sheet stays open while its own browse re-asks.
   act(() => extensionsStore.setState({ browseCatalogs: new Map() }));
+  await waitFor(() => expect(screen.getByText("Formats code freshly.")).toBeTruthy());
+  expect(onClose).not.toHaveBeenCalled();
+  expect(browseCalls).toContain("acme-plugins");
+  // Only a refreshed catalog that omits the plugin - or a marketplace that
+  // leaves the list - takes the sheet down.
+  act(() => extensionsStore.setState({ browseCatalogs: seededCatalog([{ name: "other-plugin" }]) }));
   await waitFor(() => expect(onClose).toHaveBeenCalled());
 });
 
