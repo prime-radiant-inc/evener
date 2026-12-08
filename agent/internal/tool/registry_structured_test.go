@@ -27,7 +27,7 @@ func encodeMinimalPNG(t *testing.T) []byte {
 func TestDispatchedResult_StructuredResultPreservesTextAndValue(t *testing.T) {
 	t.Parallel()
 
-	t.Run("success preserves exact output, structured value, and private evidence", func(t *testing.T) {
+	t.Run("success preserves exact output and structured value", func(t *testing.T) {
 		t.Parallel()
 		reg := NewRegistry()
 		wantVal := map[string]any{
@@ -43,9 +43,8 @@ func TestDispatchedResult_StructuredResultPreservesTextAndValue(t *testing.T) {
 			ReadOnly: true,
 			Exec: func(context.Context, execenv.ExecutionEnvironment, map[string]any) (any, error) {
 				return StructuredResult{
-					Output:          "alpha\nbeta",
-					Value:           wantVal,
-					PrivateEvidence: true,
+					Output: "alpha\nbeta",
+					Value:  wantVal,
 				}, nil
 			},
 		}); err != nil {
@@ -66,9 +65,6 @@ func TestDispatchedResult_StructuredResultPreservesTextAndValue(t *testing.T) {
 		if !reflect.DeepEqual(res.StructuredValue, wantVal) {
 			t.Fatalf("StructuredValue = %#v, want %#v", res.StructuredValue, wantVal)
 		}
-		if !res.PrivateEvidence {
-			t.Fatal("PrivateEvidence = false, want true")
-		}
 		if res.BreakerHint != "" {
 			t.Fatalf("BreakerHint = %q, want empty on first call", res.BreakerHint)
 		}
@@ -82,7 +78,7 @@ func TestDispatchedResult_StructuredResultPreservesTextAndValue(t *testing.T) {
 		if err := json.Unmarshal(raw, &wire); err != nil {
 			t.Fatalf("json.Unmarshal: %v", err)
 		}
-		for _, omitted := range []string{"StructuredValue", "ImageSourcePath", "PrivateEvidence", "BreakerHint"} {
+		for _, omitted := range []string{"StructuredValue", "ImageSourcePath", "BreakerHint"} {
 			if _, exists := wire[omitted]; exists {
 				t.Errorf("JSON output unexpectedly included %q: %s", omitted, raw)
 			}
@@ -102,10 +98,8 @@ func TestDispatchedResult_StructuredResultPreservesTextAndValue(t *testing.T) {
 			},
 			Exec: func(context.Context, execenv.ExecutionEnvironment, map[string]any) (any, error) {
 				return StructuredResult{
-					Output:          "[MCP Error] rate limited",
-					Value:           wantVal,
-					IsError:         true,
-					PrivateEvidence: true,
+					Output: "[MCP Error] rate limited",
+					Value:  wantVal,
 				}, sentinelErr
 			},
 		}); err != nil {
@@ -125,49 +119,6 @@ func TestDispatchedResult_StructuredResultPreservesTextAndValue(t *testing.T) {
 		}
 		if res.Output != "[MCP Error] rate limited" {
 			t.Fatalf("Output = %q, want %q", res.Output, "[MCP Error] rate limited")
-		}
-		if !reflect.DeepEqual(res.StructuredValue, wantVal) {
-			t.Fatalf("StructuredValue = %#v, want %#v", res.StructuredValue, wantVal)
-		}
-		if !res.PrivateEvidence {
-			t.Fatal("PrivateEvidence = false, want true")
-		}
-	})
-
-	t.Run("StructuredResult with IsError=true and nil err marks ExecResult error and keeps value", func(t *testing.T) {
-		t.Parallel()
-		reg := NewRegistry()
-		wantVal := map[string]any{"failed": true}
-		if err := reg.Register(RegisteredTool{
-			Definition: llm.ToolDefinition{
-				Name:        "soft_err_probe",
-				Description: "Returns StructuredResult with IsError=true and nil error",
-				Parameters:  map[string]any{"type": "object", "properties": map[string]any{}},
-			},
-			Exec: func(context.Context, execenv.ExecutionEnvironment, map[string]any) (any, error) {
-				return StructuredResult{
-					Output:  "soft failure",
-					Value:   wantVal,
-					IsError: true,
-				}, nil
-			},
-		}); err != nil {
-			t.Fatalf("Register: %v", err)
-		}
-
-		res := reg.ExecuteCall(t.Context(), nil, llm.ToolCallData{
-			ID:        "call_soft_err",
-			Name:      "soft_err_probe",
-			Arguments: json.RawMessage(`{}`),
-		})
-		if !res.IsError {
-			t.Fatal("IsError = false, want true")
-		}
-		if res.Err != nil {
-			t.Fatalf("Err = %v, want nil", res.Err)
-		}
-		if res.Output != "soft failure" {
-			t.Fatalf("Output = %q, want %q", res.Output, "soft failure")
 		}
 		if !reflect.DeepEqual(res.StructuredValue, wantVal) {
 			t.Fatalf("StructuredValue = %#v, want %#v", res.StructuredValue, wantVal)

@@ -621,9 +621,8 @@ func (m *Manager) registerConn(c *conn, reg *tool.Registry) *ServerOutcome {
 					// application-level error for this call.
 					c.recordError(errors.New(body))
 					return tool.StructuredResult{
-						Output:  body,
-						Value:   structured,
-						IsError: true,
+						Output: body,
+						Value:  structured,
 					}, errors.New("MCP tool reported an error")
 				}
 				return tool.StructuredResult{
