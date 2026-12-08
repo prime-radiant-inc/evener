@@ -592,7 +592,7 @@ describe("quiet_yield prose typography", () => {
 		expect(lifecycleText[0]?.props.numberOfLines).toBe(2);
 	});
 
-	it("renders a quiet_yield summary with demoted commentary in agentProse serif at inkLow", () => {
+	it("renders a quiet_yield's demoted commentary flat beneath its muted prose note", () => {
 		const quietWithCommentary = {
 			id: "qy-commentary",
 			turnId: "turn_1",
@@ -606,15 +606,30 @@ describe("quiet_yield prose typography", () => {
 		);
 		if (!row) throw new Error("no quiet_yield commentary row");
 		const tree = render(<TimelineItem item={row} hubId="hub" sessionRef="quiet-prose-commentary" />);
-		const summaryText = tree.root.findAll((node) => String(node.type) === "Text");
-		expect(summaryText).toHaveLength(1);
-		expect(summaryText[0]?.props.style).toMatchObject({
+		// The note renders as its own selectable prose line, never a chevron fold.
+		const note = tree.root
+			.findAll((node) => String(node.type) === "Text")
+			.find((node) => textOf(node) === "Waiting for CI.");
+		if (!note) throw new Error("no quiet_yield note text");
+		expect(note.props.style).toMatchObject({
 			fontFamily: typeRoles.agentProse.fontFamily,
 			fontSize: typeRoles.agentProse.fontSize,
 			lineHeight: typeRoles.agentProse.lineHeight,
 			color: palettes.light.inkLow,
 		});
-		expect(summaryText[0]?.props.numberOfLines).toBeUndefined();
+		expect(note.props.numberOfLines).toBeUndefined();
+		// No fold body hides anything.
+		expect(tree.root.findAll((node) => node.props.testID === "system-event-body")).toHaveLength(0);
+		// The commentary renders flat beside the note.
+		expect(
+			tree.root
+				.findAll((node) => String(node.type) === "EnrichedMarkdownText")
+				.some(
+					(node) =>
+						typeof node.props.markdown === "string" &&
+						node.props.markdown.includes("Let me wait for the CI run to settle."),
+				),
+		).toBe(true);
 	});
 
 	it("keeps collapsed quiet_yield group chrome at 13pt sans-serif while inner expanded wakes use agentProse", () => {
