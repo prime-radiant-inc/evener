@@ -275,10 +275,9 @@ function FailureLine({ item, turn }: { item: ItemModel; turn: TurnModel }) {
 }
 
 // QuietYieldLine is the quiet communicate({next:"log_quietly_and_end_turn"})
-// note, and it is a chat message, not a disclosure: the full note renders as
-// flat selectable prose (clicks never fold it - #8399), and any companion
-// assistant prose demoted onto the item rides flat beneath it, so device
-// codes and one-time tokens in the note stay selectable end to end.
+// note, and it is a chat message, not a disclosure: the full note renders
+// as flat selectable prose, with any companion assistant prose demoted onto
+// the item rendered flat beneath it.
 function QuietYieldLine({ item }: { item: ItemModel }) {
   const words = systemEventWords(item);
   const commentary = words.commentary;

@@ -115,8 +115,5 @@ export function groupedSystemNoticePlacement(
   if (isScaffoldItem(item)) {
     return { opens: [groupId, item.id], ...(ignoreGroupBaseline ? { opensIgnoreBaseline: true } : {}) };
   }
-  // A quiet yield inside the group renders flat once the group opens: the
-  // hit opens the group and nothing more, still ignoring the baseline.
-  if (!isQuietYield(item)) return { opens: [groupId], ...(ignoreGroupBaseline ? { opensIgnoreBaseline: true } : {}) };
-  return { opens: [groupId], opensIgnoreBaseline: true };
+  return { opens: [groupId], ...(ignoreGroupBaseline ? { opensIgnoreBaseline: true } : {}) };
 }

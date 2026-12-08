@@ -331,7 +331,7 @@ export function TimelineItem({
 						) : undefined}
 					</SystemEvent>
 					{/* A quiet yield's demoted companion prose rides flat beneath its
-					 * note, never folded behind a chevron (#8399). */}
+					 * note, never folded behind a chevron. */}
 					{item.commentary !== undefined && <MarkdownResponse markdown={item.commentary} />}
 				</>
 			);
