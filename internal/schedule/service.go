@@ -713,7 +713,21 @@ func (s *Service) buildView(def Definition, js *JobState, now time.Time) JobView
 	}
 	if cron, err := ParseCron(def.Cron); err == nil {
 		if loc, err := time.LoadLocation(def.Timezone); err == nil {
-			view.NextOccurrences = nextOccurrences(cron, loc, after, nextOccurrencesCount)
+			var out []time.Time
+			paused := !def.Enabled || (js != nil && js.PausedBy != "")
+			if !paused {
+				anchor := maxTime(def.CreatedAt, mtime)
+				if js != nil && !js.LastSlot.IsZero() {
+					anchor = js.LastSlot
+				}
+				if !anchor.IsZero() && anchor.Before(now) {
+					if due, _ := cron.Occurrences(anchor, now, loc, 1); len(due) > 0 && now.Sub(due[0]) <= def.Grace {
+						out = append(out, due[0])
+					}
+				}
+			}
+			out = append(out, nextOccurrences(cron, loc, after, nextOccurrencesCount-len(out))...)
+			view.NextOccurrences = out
 		}
 	}
 

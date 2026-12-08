@@ -1849,3 +1849,108 @@ created_at = "2026-12-07T07:00:00Z"
 		}
 	})
 }
+
+func TestService_BuildViewReportsDueOccurrenceWithinGraceFirst(t *testing.T) {
+	t.Parallel()
+
+	anchor := time.Date(2026, 12, 7, 7, 0, 0, 0, time.UTC)
+	dueSlot := time.Date(2026, 12, 7, 8, 0, 0, 0, time.UTC)
+	slot9 := time.Date(2026, 12, 7, 9, 0, 0, 0, time.UTC)
+	slot10 := time.Date(2026, 12, 7, 10, 0, 0, 0, time.UTC)
+	slot11 := time.Date(2026, 12, 7, 11, 0, 0, 0, time.UTC)
+
+	dir, store, fake, _, svc := newTestService(t, dueSlot.Add(10*time.Minute))
+
+	writeJobFile(t, dir, "due-job", `
+cron = "0 * * * *"
+timezone = "UTC"
+session = "fresh"
+model = "anthropic/claude-sonnet-4.5"
+cwd = "/srv/repo"
+prompt = "hourly"
+grace = "30m"
+created_at = "2026-12-07T07:00:00Z"
+`, anchor)
+	writeJobFile(t, dir, "no-state-job", `
+cron = "0 * * * *"
+timezone = "UTC"
+session = "fresh"
+model = "anthropic/claude-sonnet-4.5"
+cwd = "/srv/repo"
+prompt = "hourly"
+grace = "30m"
+created_at = "2026-12-07T07:00:00Z"
+`, anchor)
+	writeJobFile(t, dir, "disabled-job", `
+enabled = false
+cron = "0 * * * *"
+timezone = "UTC"
+session = "fresh"
+model = "anthropic/claude-sonnet-4.5"
+cwd = "/srv/repo"
+prompt = "hourly"
+grace = "30m"
+created_at = "2026-12-07T07:00:00Z"
+`, anchor)
+	writeJobFile(t, dir, "paused-job", `
+cron = "0 * * * *"
+timezone = "UTC"
+session = "fresh"
+model = "anthropic/claude-sonnet-4.5"
+cwd = "/srv/repo"
+prompt = "hourly"
+grace = "30m"
+created_at = "2026-12-07T07:00:00Z"
+`, anchor)
+
+	if err := store.Save(State{
+		Version: StateVersion,
+		Jobs: map[string]*JobState{
+			"due-job":      {LastSlot: anchor},
+			"disabled-job": {LastSlot: anchor, PausedBy: PausedByUser},
+			"paused-job":   {LastSlot: anchor, PausedBy: PausedByFailStreak},
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Within grace (now = 08:10, due = 08:00, grace = 30m): due slot is [0], followed by 09:00 and 10:00.
+	gotDue, err := svc.Get(context.Background(), "due-job")
+	if err != nil {
+		t.Fatalf("Get(due-job): %v", err)
+	}
+	wantDue := []time.Time{dueSlot, slot9, slot10}
+	if len(gotDue.NextOccurrences) != 3 || !gotDue.NextOccurrences[0].Equal(wantDue[0]) || !gotDue.NextOccurrences[1].Equal(wantDue[1]) || !gotDue.NextOccurrences[2].Equal(wantDue[2]) {
+		t.Fatalf("due-job NextOccurrences = %v, want %v", gotDue.NextOccurrences, wantDue)
+	}
+
+	// Enabled job without LastSlot falls back to max(created_at, mtime).
+	gotNoState, err := svc.Get(context.Background(), "no-state-job")
+	if err != nil {
+		t.Fatalf("Get(no-state-job): %v", err)
+	}
+	if len(gotNoState.NextOccurrences) != 3 || !gotNoState.NextOccurrences[0].Equal(dueSlot) {
+		t.Fatalf("no-state-job NextOccurrences = %v, want [08:00, 09:00, 10:00]", gotNoState.NextOccurrences)
+	}
+
+	// Disabled and paused jobs keep strictly-future occurrences.
+	for _, id := range []string{"disabled-job", "paused-job"} {
+		v, err := svc.Get(context.Background(), id)
+		if err != nil {
+			t.Fatalf("Get(%s): %v", id, err)
+		}
+		if len(v.NextOccurrences) != 3 || !v.NextOccurrences[0].Equal(slot9) || !v.NextOccurrences[2].Equal(slot11) {
+			t.Fatalf("%s NextOccurrences = %v, want strictly future [%v, %v, %v]", id, v.NextOccurrences, slot9, slot10, slot11)
+		}
+	}
+
+	// Past grace (now = 08:45, due = 08:00, grace = 30m): due slot is excluded.
+	fake.setNow(dueSlot.Add(45 * time.Minute))
+	gotPastGrace, err := svc.Get(context.Background(), "due-job")
+	if err != nil {
+		t.Fatalf("Get(due-job past grace): %v", err)
+	}
+	if len(gotPastGrace.NextOccurrences) != 3 || !gotPastGrace.NextOccurrences[0].Equal(slot9) || !gotPastGrace.NextOccurrences[2].Equal(slot11) {
+		t.Fatalf("due-job past grace NextOccurrences = %v, want strictly future [%v, %v, %v]", gotPastGrace.NextOccurrences, slot9, slot10, slot11)
+	}
+}
