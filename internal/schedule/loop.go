@@ -698,12 +698,18 @@ func (l *Loop) tickJob(ctx context.Context, job loadedJob) error {
 			}
 		} else if js.ActiveRun.Status == StatusClaimed && l.isBootReconciling(job.def.ID, js.ActiveRun.RunID) {
 			if err := l.reconcileJob(ctx, job, *js.ActiveRun, js.TargetSession, js.PausedBy); err != nil {
-				return err
-			}
-			l.clearBootReconciling(job.def.ID, js.ActiveRun.RunID)
-			js, err = l.loadJobState(job.def.ID)
-			if err != nil {
-				return err
+				if ctx.Err() != nil || errors.Is(err, ErrReadOnly) {
+					return err
+				}
+				// Transient lookup error: keep bootReconciling armed and fall
+				// through to Step 3 so due slots still record overlap_skip and
+				// advance last_slot.
+			} else {
+				l.clearBootReconciling(job.def.ID, js.ActiveRun.RunID)
+				js, err = l.loadJobState(job.def.ID)
+				if err != nil {
+					return err
+				}
 			}
 		} else if !job.def.Enabled || js.PausedBy != "" || l.isDisabledOverride(job.def.ID) {
 			adopted, ok, err := l.tryAdoptLandedTurn(ctx, job, js, now)

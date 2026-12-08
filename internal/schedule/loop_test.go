@@ -5752,3 +5752,84 @@ created_at = "2026-12-07T07:00:00Z"
 		}
 	})
 }
+
+func TestReconcile_BootDeferredClaimedRunDoesNotStarveStep3(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	store := NewStore(filepath.Join(dir, "state.json"))
+	slot1 := time.Date(2026, 12, 7, 8, 0, 0, 0, time.UTC)
+	slot2 := time.Date(2026, 12, 7, 9, 0, 0, 0, time.UTC)
+	writeJobFile(t, dir, "boot-step3", `
+cron = "0 * * * *"
+timezone = "UTC"
+session = "peer-nb1:sess-nb1"
+prompt = "go"
+grace = "2h"
+created_at = "2026-12-07T07:00:00Z"
+`, slot1.Add(-time.Hour))
+
+	bootRun := Run{RunID: "run_nb1", Slot: slot1, Status: StatusClaimed, Attempt: 1}
+	if err := store.Save(State{
+		Version: StateVersion,
+		Jobs: map[string]*JobState{
+			"boot-step3": {LastSlot: slot1, ActiveRun: &bootRun},
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	transientErr := errors.New("peer-nb1 reconnecting")
+	fake := newFakeAdapter(slot1.Add(5 * time.Minute))
+	fake.addTarget("peer-nb1:sess-nb1", "inst-nb1", false)
+	fake.onLookupTurn = func(ref, mutID string) (TurnResult, bool, error, bool) {
+		return TurnResult{}, false, transientErr, true
+	}
+
+	loop := NewLoop(dir, store, fake)
+	if err := loop.Reconcile(context.Background()); !errors.Is(err, transientErr) {
+		t.Fatalf("Reconcile err = %v, want transientErr", err)
+	}
+
+	// Advance past slot2 while lookup still fails transiently: Step 3 must still
+	// record overlap_skip and advance LastSlot while keeping the boot run claimed
+	// and boot-reconciling (never re-dispatching).
+	fake.setNow(slot2.Add(2 * time.Minute))
+	if err := loop.Tick(context.Background()); err != nil {
+		t.Fatalf("Tick(transient boot lookup): %v", err)
+	}
+	js := loadJobState(t, store, "boot-step3")
+	if js.ActiveRun == nil || js.ActiveRun.RunID != "run_nb1" || js.ActiveRun.Status != StatusClaimed {
+		t.Fatalf("ActiveRun during transient lookup = %+v, want preserved claimed run_nb1", js.ActiveRun)
+	}
+	if !js.LastSlot.Equal(slot2) {
+		t.Fatalf("LastSlot = %v, want %v (Step 3 starved)", js.LastSlot, slot2)
+	}
+	if len(js.Runs) != 1 || js.Runs[0].Status != StatusSkipped || js.Runs[0].Reason != ReasonOverlapSkip || !js.Runs[0].Slot.Equal(slot2) {
+		t.Fatalf("Runs after Step 3 = %+v, want 1 overlap_skip for slot2", js.Runs)
+	}
+	if d := loop.nextWakeDelay(); d <= minWakeInterval {
+		t.Fatalf("nextWakeDelay() = %v, want > %v (must not pin at 1s floor)", d, minWakeInterval)
+	}
+	if len(fake.startCalls) != 0 {
+		t.Fatalf("StartTurn calls during transient boot reconcile = %d, want 0", len(fake.startCalls))
+	}
+
+	// Once lookup succeeds with not-found, reconcileJob settles run_nb1 as
+	// interrupted (+1 streak, 0 StartTurn dispatches of the crashed slot).
+	fake.onLookupTurn = nil
+	fake.advance(time.Minute)
+	if err := loop.Tick(context.Background()); err != nil {
+		t.Fatalf("Tick(after lookup recovers): %v", err)
+	}
+	js = loadJobState(t, store, "boot-step3")
+	if js.ActiveRun != nil {
+		t.Fatalf("ActiveRun after reconcile settled = %+v, want nil", js.ActiveRun)
+	}
+	if js.FailStreak != 1 || len(js.Runs) != 2 || js.Runs[0].RunID != "run_nb1" || js.Runs[0].Status != StatusInterrupted {
+		t.Fatalf("state after reconcile settled = (streak=%d, runs=%+v), want interrupted run_nb1 with streak=1", js.FailStreak, js.Runs)
+	}
+	if len(fake.startCalls) != 0 {
+		t.Fatalf("StartTurn calls after boot reconcile settled = %d, want 0", len(fake.startCalls))
+	}
+}
