@@ -323,8 +323,9 @@ func (e *cellEditor) rewriteTopLevelStmt(stmt *gotreesitter.Node) error {
 		for k := range fnLines {
 			e.hoistedLn = append(e.hoistedLn, origLine+k)
 		}
-		// Preserve 1:1 line alignment for all remaining body statements.
-		e.addEdit(start, end, strings.Repeat("\n", fnLines-1))
+		// Leave an empty statement at the original declaration site so neighboring
+		// semicolon-free statements stay separated while preserving 1:1 line numbers.
+		e.addEdit(start, end, ";"+strings.Repeat("\n", fnLines-1))
 		return nil
 
 	case "class_declaration":

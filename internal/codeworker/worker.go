@@ -355,12 +355,18 @@ func (w *worker) performHandshake(fr *codemodewire.FrameReader) error {
 		}
 	}
 
-	return w.sendFrame(codemodewire.FrameReady, 0, f.ReqID, codemodewire.ReadyPayload{
+	ready := codemodewire.ReadyPayload{
 		OK:              true,
 		ProtocolVersion: codemodewire.ProtocolVersion,
 		BuildID:         w.buildID,
 		Manifest:        manifest,
-	})
+	}
+	err = w.sendFrame(codemodewire.FrameReady, 0, f.ReqID, ready)
+	if errors.Is(err, codemodewire.ErrFrameTooLarge) && len(ready.Manifest) > 0 {
+		ready.Manifest = boundManifestEntries(ready.Manifest, maxCellDoneManifestBytes)
+		return w.sendFrame(codemodewire.FrameReady, 0, f.ReqID, ready)
+	}
+	return err
 }
 
 func (w *worker) readInitBlobs(fr *codemodewire.FrameReader, expectedIDs []string) (map[string]restoredBlob, error) {
@@ -616,8 +622,22 @@ func (w *worker) evalCell(frame codemodewire.Frame, incoming <-chan readResult) 
 		donePayload.Result = nil
 		donePayload.ResultText = ""
 	}
+	if w.isShutdownPending() {
+		w.shutdownRequested = true
+		return nil
+	}
+	if w.isCancelled(cellGen) {
+		return w.finishAfterCancel(frame, preKeys)
+	}
 	if !payload.SkipSnapshot {
 		snap, blobIDs, manifest, cpErr, err := w.snapshotAndStreamBlobs(cellGen, frame.ReqID)
+		if w.isShutdownPending() {
+			w.shutdownRequested = true
+			return nil
+		}
+		if w.isCancelled(cellGen) {
+			return w.finishAfterCancel(frame, preKeys)
+		}
 		if err != nil {
 			return err
 		}
@@ -627,6 +647,13 @@ func (w *worker) evalCell(frame codemodewire.Frame, incoming <-chan readResult) 
 		donePayload.CheckpointError = cpErr
 	} else {
 		donePayload.Manifest = w.currentManifest()
+	}
+	if w.isShutdownPending() {
+		w.shutdownRequested = true
+		return nil
+	}
+	if w.isCancelled(cellGen) {
+		return w.finishAfterCancel(frame, preKeys)
 	}
 
 	return w.sendCellDoneBounded(cellGen, frame.ReqID, donePayload)
@@ -682,17 +709,17 @@ func (w *worker) sendCellDoneBounded(cellGen uint64, reqID string, done codemode
 	if !errors.Is(err, codemodewire.ErrFrameTooLarge) {
 		return err
 	}
-	if len(done.WorkspaceSnapshot) > 0 {
-		done.WorkspaceSnapshot = nil
-		done.BlobIDs = nil
-		done.CheckpointError = fmt.Sprintf("checkpoint_limit_exceeded: cell_done frame exceeded %d byte wire limit", codemodewire.MaxFrameBytes)
+	if len(done.Manifest) > 0 {
+		done.Manifest = boundManifestEntries(done.Manifest, maxCellDoneManifestBytes)
 		err = w.sendFrame(codemodewire.FrameCellDone, cellGen, reqID, done)
 		if !errors.Is(err, codemodewire.ErrFrameTooLarge) {
 			return err
 		}
 	}
-	if len(done.Manifest) > 0 {
-		done.Manifest = boundManifestEntries(done.Manifest, maxCellDoneManifestBytes)
+	if len(done.WorkspaceSnapshot) > 0 {
+		done.WorkspaceSnapshot = nil
+		done.BlobIDs = nil
+		done.CheckpointError = fmt.Sprintf("checkpoint_limit_exceeded: cell_done frame exceeded %d byte wire limit", codemodewire.MaxFrameBytes)
 		err = w.sendFrame(codemodewire.FrameCellDone, cellGen, reqID, done)
 		if !errors.Is(err, codemodewire.ErrFrameTooLarge) {
 			return err

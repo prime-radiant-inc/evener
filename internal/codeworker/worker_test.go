@@ -2029,3 +2029,122 @@ func TestWorker_Round4Fixes_ArrayPropsKeywordMemberNullProtoReturnAndCatchMethod
 		}
 	})
 }
+
+func TestWorker_Round5Fixes_HoistedSemicolonBoundedManifestAndCancelDuringBlobStream(t *testing.T) {
+	t.Parallel()
+
+	t.Run("hoisted function between semicolon-free call and array expression preserves statement boundary", func(t *testing.T) {
+		t.Parallel()
+		h := startWorker(t, "build-hoist-semi", 1)
+		h.initOK(nil, nil)
+		done, _ := h.evalSimple(1, strings.Join([]string{
+			`const out = []`,
+			`console.log("start")`,
+			`function helper(x) { return x * 2; }`,
+			`[1, 2].map(helper).forEach(v => out.push(v))`,
+			`return out`,
+		}, "\n"))
+		if !done.OK || string(done.Result) != `[2,4]` {
+			t.Fatalf("hoisted semi cell = ok:%v result:%s err:%q", done.OK, string(done.Result), done.Error)
+		}
+	})
+
+	t.Run("large manifest trims manifest before dropping workspace snapshot", func(t *testing.T) {
+		t.Parallel()
+		h1 := startWorker(t, "build-manifest-trim", 1)
+		h1.initOK(nil, nil)
+		// 2,000 bindings pointing to one object with 5 long keys produce a ~55 KiB
+		// snapshot (shared ref) and a >5 MiB manifest (> 4 MiB wire frame limit).
+		// Trimming the manifest first keeps the snapshot intact across idle eviction.
+		done1, blobs := h1.evalSimple(1, `
+			const shared = {};
+			for (let j = 0; j < 5; j++) {
+				shared["k" + j + "_" + "x".repeat(500)] = j;
+			}
+			for (let i = 0; i < 2000; i++) {
+				store("b" + i, shared);
+			}
+			store("flag", true);
+			return workspace.keys().length;
+		`)
+		if !done1.OK {
+			t.Fatalf("cell 1 failed: %+v", done1)
+		}
+		if done1.CheckpointError != "" || len(done1.WorkspaceSnapshot) == 0 {
+			t.Fatalf("snapshot dropped before trimming manifest: checkpoint_error=%q snap_bytes=%d manifest_entries=%d",
+				done1.CheckpointError, len(done1.WorkspaceSnapshot), len(done1.Manifest))
+		}
+		if len(done1.Manifest) >= 2001 {
+			t.Fatalf("expected manifest to be trimmed below 2001 entries, got %d", len(done1.Manifest))
+		}
+
+		h2 := startWorker(t, "build-manifest-trim", 2)
+		h2.initOK(done1.WorkspaceSnapshot, blobs)
+		done2, _ := h2.evalSimple(2, `return [load("b0") === load("b1999"), load("flag")];`)
+		if !done2.OK || string(done2.Result) != `[true,true]` {
+			t.Fatalf("restored cell 2 = ok:%v result:%s err:%q", done2.OK, string(done2.Result), done2.Error)
+		}
+	})
+
+	t.Run("cancel arriving while streaming final blob chunk aborts cell_done and omits checkpoint", func(t *testing.T) {
+		t.Parallel()
+		h := startWorker(t, "build-cancel-blob", 1)
+		h.initOK(nil, nil)
+
+		// 400 KiB Uint8Array spills into 2 blob chunks (256 KiB + 144 KiB).
+		h.send(codemodewire.FrameEvalCell, 1, "c-cancel-blob", codemodewire.EvalCellPayload{
+			Code: `const big = new Uint8Array(400 * 1024); big[0] = 7; return "done";`,
+		})
+
+		// Read first chunk (non-EOF). The worker then blocks writing the final chunk
+		// onto the synchronous io.Pipe().
+		f1 := h.readFrame()
+		if f1.Type != codemodewire.FrameBlobChunk {
+			t.Fatalf("first frame = %q, want blob_chunk", f1.Type)
+		}
+		var ch1 codemodewire.BlobChunkPayload
+		if err := codemodewire.DecodePayload(f1, &ch1); err != nil {
+			t.Fatalf("decode chunk 1: %v", err)
+		}
+		if ch1.EOF {
+			t.Fatalf("expected multi-chunk spill, chunk 1 already EOF")
+		}
+
+		// Deliver FrameCancelCell(1) while the worker is blocked writing chunk 2,
+		// then send a second harmless FrameCancelCell(0) so the synchronous io.Pipe()
+		// guarantees readLoop has finished recording cancel(1) before we unblock chunk 2.
+		h.send(codemodewire.FrameCancelCell, 1, "cancel-1", codemodewire.CancelCellPayload{})
+		h.send(codemodewire.FrameCancelCell, 0, "cancel-barrier", codemodewire.CancelCellPayload{})
+
+		var done codemodewire.CellDonePayload
+		for {
+			f := h.readFrame()
+			if f.Type == codemodewire.FrameBlobChunk {
+				continue
+			}
+			if f.Type == codemodewire.FrameCellDone {
+				if err := codemodewire.DecodePayload(f, &done); err != nil {
+					t.Fatalf("decode cell_done: %v", err)
+				}
+				break
+			}
+			t.Fatalf("unexpected frame %q while awaiting canceled cell_done", f.Type)
+		}
+		if done.OK {
+			t.Fatalf("expected canceled cell_done OK=false, got OK=true snap_bytes=%d blobs=%v",
+				len(done.WorkspaceSnapshot), done.BlobIDs)
+		}
+		if done.ErrorCode != codemodewire.ErrCodeInterrupted {
+			t.Fatalf("ErrorCode = %q, want %q", done.ErrorCode, codemodewire.ErrCodeInterrupted)
+		}
+		if len(done.WorkspaceSnapshot) != 0 || len(done.BlobIDs) != 0 {
+			t.Fatalf("canceled cell published checkpoint: snap_bytes=%d blobs=%v",
+				len(done.WorkspaceSnapshot), done.BlobIDs)
+		}
+		// Worker stays healthy for subsequent cells and rolled back the canceled binding.
+		done2, _ := h.evalSimple(2, `return typeof big;`)
+		if !done2.OK || string(done2.Result) != `"undefined"` {
+			t.Fatalf("post-cancel cell 2 = ok:%v result:%s err:%q", done2.OK, string(done2.Result), done2.Error)
+		}
+	})
+}

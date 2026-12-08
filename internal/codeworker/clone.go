@@ -808,6 +808,9 @@ func (w *worker) snapshotAndStreamBlobs(cellGen uint64, reqID string) (json.RawM
 	var blobIDs []string
 	emittedBytes := 0
 	for idx, bm := range res.Blobs {
+		if w.isShutdownPending() || w.isCancelled(cellGen) {
+			return nil, nil, nil, "", nil
+		}
 		blobIDs = append(blobIDs, bm.ID)
 		switch bm.Kind {
 		case "string":
@@ -833,6 +836,9 @@ func (w *worker) emitStringSpillChunks(cellGen uint64, reqID string, idx int, bm
 	const maxCodeUnits = codemodewire.MaxBlobChunkBytes / 3
 	seq := 0
 	for {
+		if w.isShutdownPending() || w.isCancelled(cellGen) {
+			return nil
+		}
 		chunkAny, err := w.vm.Call("__evenerReadSpillStringChunk__", idx, maxCodeUnits)
 		if err != nil {
 			return fmt.Errorf("read string spill %s chunk %d: %w", bm.ID, seq, err)
@@ -874,6 +880,9 @@ func (w *worker) emitU8SpillChunks(cellGen uint64, reqID string, idx int, bm spi
 	offset := 0
 	seq := 0
 	for offset < total || seq == 0 {
+		if w.isShutdownPending() || w.isCancelled(cellGen) {
+			return nil
+		}
 		n := min(total-offset, codemodewire.MaxBlobChunkBytes)
 		*emittedBytes += n
 		if *emittedBytes > w.maxTotalBlobBytes {
