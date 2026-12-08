@@ -145,24 +145,35 @@ func (s *Service) Get(ctx context.Context, id string) (JobView, error) {
 	if !isValidJobID(id) {
 		return JobView{}, fmt.Errorf("%w: invalid job id %q", ErrValidation, id)
 	}
-	def, err := LoadDefinition(s.jobPath(id))
+	def, err := s.loadEffectiveDefinition(id)
 	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return JobView{}, fmt.Errorf("%w: %s", ErrNotFound, id)
-		}
-		if s.loop != nil {
-			if cached, ok := s.loop.CachedDefinition(id); ok {
-				if re := ReadRootEnabled(s.jobPath(id)); re != nil && !*re {
-					cached.Enabled = false
-				}
-				st := s.loadStateForRead()
-				return s.buildView(cached, st.Jobs[cached.ID], s.now()), nil
-			}
-		}
 		return JobView{}, err
 	}
 	st := s.loadStateForRead()
 	return s.buildView(def, st.Jobs[def.ID], s.now()), nil
+}
+
+// loadEffectiveDefinition reads id's TOML definition or, on a non-missing
+// parse/validation error, falls back to the loop's cached last-good definition
+// with any root `enabled = false` override applied.
+func (s *Service) loadEffectiveDefinition(id string) (Definition, error) {
+	path := s.jobPath(id)
+	def, err := LoadDefinition(path)
+	if err == nil {
+		return def, nil
+	}
+	if errors.Is(err, os.ErrNotExist) {
+		return Definition{}, fmt.Errorf("%w: %s", ErrNotFound, id)
+	}
+	if s.loop != nil {
+		if cached, ok := s.loop.CachedDefinition(id); ok {
+			if re := ReadRootEnabled(path); re != nil && !*re {
+				cached.Enabled = false
+			}
+			return cached, nil
+		}
+	}
+	return Definition{}, err
 }
 
 // Create creates a new schedule job with a minted sch_ id, or updates the
@@ -457,11 +468,8 @@ func (s *Service) RunNow(ctx context.Context, id string) (Run, error) {
 	if !isValidJobID(id) {
 		return Run{}, fmt.Errorf("%w: invalid job id %q", ErrValidation, id)
 	}
-	def, err := LoadDefinition(s.jobPath(id))
+	def, err := s.loadEffectiveDefinition(id)
 	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return Run{}, fmt.Errorf("%w: %s", ErrNotFound, id)
-		}
 		return Run{}, err
 	}
 	if s.loop == nil {

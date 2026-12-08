@@ -2310,3 +2310,90 @@ created_at = "2026-12-07T07:00:00Z"
 		}
 	})
 }
+
+func TestRunNow_BrokenFileFallsBackToCachedDefinition(t *testing.T) {
+	t.Parallel()
+
+	now := time.Date(2026, 12, 7, 8, 30, 0, 0, time.UTC)
+	dir, store, fake, loop, svc := newTestService(t, now)
+	fake.addTarget("local:sess-cached", "inst-cached", false)
+
+	created, err := svc.Create(context.Background(), JobInput{
+		Name:      "Cached Manual Job",
+		Cron:      "0 * * * *",
+		Timezone:  "UTC",
+		Session:   "local:sess-cached",
+		Prompt:    "cached prompt",
+		CreatedBy: "user",
+	})
+	if err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+	id := created.Job.Definition.ID
+	path := filepath.Join(dir, id+".toml")
+
+	// Break the file on disk while loop still holds the last-good definition.
+	if err := os.WriteFile(path, []byte("cron = \"not a valid cron\"\nprompt = \"broken\"\n"), 0o600); err != nil {
+		t.Fatalf("corrupt file: %v", err)
+	}
+
+	run, err := svc.RunNow(context.Background(), id)
+	if err != nil {
+		t.Fatalf("RunNow(broken cached file): %v", err)
+	}
+	if run.Status != StatusRunning || !run.Manual {
+		t.Fatalf("RunNow run = %+v, want manual StatusRunning", run)
+	}
+	if len(fake.startCalls) != 1 || fake.startCalls[0].Input != "cached prompt" || fake.startCalls[0].Ref != "local:sess-cached" {
+		t.Fatalf("StartTurn calls = %+v, want cached prompt on local:sess-cached", fake.startCalls)
+	}
+
+	// Settle the first manual run, then add root enabled = false to the broken file.
+	fake.setTurn("local:sess-cached", run.TurnID, RunStatus{Status: appwire.TurnStatusCompleted})
+	if err := loop.Tick(context.Background()); err != nil {
+		t.Fatalf("Tick(settle first manual): %v", err)
+	}
+	if err := os.WriteFile(path, []byte("enabled = false\ncron = \"not a valid cron\"\nprompt = \"broken\"\n"), 0o600); err != nil {
+		t.Fatalf("corrupt disabled file: %v", err)
+	}
+
+	view, err := svc.Get(context.Background(), id)
+	if err != nil {
+		t.Fatalf("Get(broken disabled): %v", err)
+	}
+	if view.Definition.Enabled {
+		t.Fatalf("Get(broken disabled).Enabled = true, want false from root enabled = false")
+	}
+
+	// Manual RunNow still runs on the disabled broken cached job without re-enabling it.
+	run2, err := svc.RunNow(context.Background(), id)
+	if err != nil {
+		t.Fatalf("RunNow(broken cached disabled file): %v", err)
+	}
+	if run2.Status != StatusRunning || !run2.Manual {
+		t.Fatalf("RunNow disabled run = %+v, want manual StatusRunning", run2)
+	}
+	fake.setTurn("local:sess-cached", run2.TurnID, RunStatus{Status: appwire.TurnStatusCompleted})
+	fake.advance(time.Hour) // past 09:00 scheduled slot
+	if err := loop.Tick(context.Background()); err != nil {
+		t.Fatalf("Tick(after disabled manual run): %v", err)
+	}
+	js := loadJobState(t, store, id)
+	if js.PausedBy != PausedByUser {
+		t.Fatalf("PausedBy = %q, want %q", js.PausedBy, PausedByUser)
+	}
+	if len(fake.startCalls) != 2 {
+		t.Fatalf("StartTurn count = %d, want 2 (no scheduled fire while root enabled = false)", len(fake.startCalls))
+	}
+
+	// Missing file (removed on disk or never existed) still returns ErrNotFound.
+	if err := os.Remove(path); err != nil {
+		t.Fatalf("remove file: %v", err)
+	}
+	if _, err := svc.RunNow(context.Background(), id); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("RunNow(removed file) = %v, want ErrNotFound", err)
+	}
+	if _, err := svc.RunNow(context.Background(), "does-not-exist"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("RunNow(missing id) = %v, want ErrNotFound", err)
+	}
+}
