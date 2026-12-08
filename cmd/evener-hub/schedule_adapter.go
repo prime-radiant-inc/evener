@@ -468,6 +468,25 @@ func (a *hubScheduleAdapter) LookupCreated(ctx context.Context, mutationID strin
 	if rec.TurnSnapshot != nil {
 		turnID = strings.TrimSpace(rec.TurnSnapshot.ID)
 	}
+	if turnID == "" {
+		if initMutID := strings.TrimSpace(rec.InitialTurnMutationID); initMutID != "" {
+			targetRef := ref
+			if targetRef == "" && sessionID != "" {
+				targetRef = appwire.LocalRef(sessionID).String()
+			}
+			if targetRef != "" {
+				res, found, lookupErr := a.LookupTurn(ctx, targetRef, initMutID)
+				if lookupErr != nil && !errors.Is(lookupErr, schedule.ErrTargetMissing) {
+					return schedule.Created{}, false, lookupErr
+				}
+				if lookupErr == nil && found && strings.TrimSpace(res.TurnID) != "" {
+					turnID = strings.TrimSpace(res.TurnID)
+					sessionID = cmp.Or(sessionID, res.SessionID)
+					instanceID = cmp.Or(instanceID, res.InstanceID)
+				}
+			}
+		}
+	}
 	return schedule.Created{
 		Ref:        ref,
 		SessionID:  sessionID,

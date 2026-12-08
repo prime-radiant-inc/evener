@@ -2389,3 +2389,82 @@ func TestScheduleAdapter_InterruptConflictMapsToErrInterruptConflict(t *testing.
 		t.Fatalf("Interrupt(idle journaled replay) = %v, want ErrInterruptConflict", err)
 	}
 }
+
+func TestScheduleAdapter_LookupCreatedResolvesInitialTurnMutationID(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+	defer cancel()
+
+	f := newScheduleAdapterFixture(t, nil)
+	daemon := newScheduleTestDaemon(t, f.stateDir, f.workDir, true, nil)
+	f.spawner.addExistingDaemon(daemon)
+
+	// Land Turn 1 under an initial turn mutation ID on the live daemon, and seed
+	// CreationStore with CommitSpawned only (simulating a hub crash after Turn 1
+	// landed but before CommitCompleted wrote TurnSnapshot).
+	const initTurnMutID = "mut-init-turn-crash-1"
+	turnRes, err := f.adapter.StartTurn(ctx, schedule.TurnInput{
+		Ref:                daemon.ref,
+		ExpectedInstanceID: daemon.entry.InstanceID,
+		ClientMutationID:   initTurnMutID,
+		Input:              "initial turn before hub crash",
+	})
+	if err != nil {
+		t.Fatalf("StartTurn(initial): %v", err)
+	}
+
+	hash, err := hubcore.CreationPayloadHash(appwire.ThreadStartParams{CWD: f.workDir, Model: "openai/gpt-5.2"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	acq, err := f.cfg.CreationStore.Acquire(ctx, "mut-create-landed", hash, true, initTurnMutID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.cfg.CreationStore.CommitSpawned("mut-create-landed", daemon.ref, daemon.entry.SessionID, daemon.entry.InstanceID); err != nil {
+		t.Fatal(err)
+	}
+	f.cfg.CreationStore.ReleaseOwner(acq.Owner, appwire.ThreadStartResponse{}, nil)
+
+	got, found, err := f.adapter.LookupCreated(ctx, "mut-create-landed")
+	if err != nil || !found {
+		t.Fatalf("LookupCreated(landed initial turn) = (%+v, %v, %v), want found with TurnID=%q", got, found, err, turnRes.TurnID)
+	}
+	if got.TurnID != turnRes.TurnID {
+		t.Fatalf("LookupCreated TurnID = %q, want %q", got.TurnID, turnRes.TurnID)
+	}
+
+	// Turnless record whose InitialTurnMutationID never landed still returns TurnID=="".
+	acq2, err := f.cfg.CreationStore.Acquire(ctx, "mut-create-noturn", hash, true, "mut-init-never-landed")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.cfg.CreationStore.CommitSpawned("mut-create-noturn", daemon.ref, daemon.entry.SessionID, daemon.entry.InstanceID); err != nil {
+		t.Fatal(err)
+	}
+	f.cfg.CreationStore.ReleaseOwner(acq2.Owner, appwire.ThreadStartResponse{}, nil)
+
+	gotNoTurn, found, err := f.adapter.LookupCreated(ctx, "mut-create-noturn")
+	if err != nil || !found || gotNoTurn.TurnID != "" {
+		t.Fatalf("LookupCreated(unlanded initial turn) = (%+v, %v, %v), want found with empty TurnID", gotNoTurn, found, err)
+	}
+
+	// Non-ErrTargetMissing LookupTurn error (configured unreachable peer) must propagate.
+	hosts, err := hostreg.New([]hostreg.Host{{Name: "peer-lookup", SSH: "peer-lookup.example"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.cfg.RemoteHostRegistry = hosts
+	f.adapter.cfg = f.cfg
+	acq3, err := f.cfg.CreationStore.Acquire(ctx, "mut-create-peer-err", hash, true, "mut-init-peer")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.cfg.CreationStore.CommitSpawned("mut-create-peer-err", "peer-lookup:sess-r", "sess-r", "inst-r"); err != nil {
+		t.Fatal(err)
+	}
+	f.cfg.CreationStore.ReleaseOwner(acq3.Owner, appwire.ThreadStartResponse{}, nil)
+
+	if _, _, err := f.adapter.LookupCreated(ctx, "mut-create-peer-err"); err == nil || errors.Is(err, schedule.ErrTargetMissing) {
+		t.Fatalf("LookupCreated(unreachable peer lookup err) = %v, want non-ErrTargetMissing error", err)
+	}
+}
