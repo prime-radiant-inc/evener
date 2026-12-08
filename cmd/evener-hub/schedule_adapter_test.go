@@ -4162,23 +4162,21 @@ func TestScheduleAdapter_RemotePollTurnDefersOnUnconfirmedServingFacts(t *testin
 	// 1. Remote hub fell back to saved history after a transient live-read error
 	// (FallbackReason: "live-read-failed") and the turn is not terminal yet -> MUST defer.
 	mu.Lock()
-	reply = appwire.ThreadHistoryReadResponse{
-		ThreadReadResponse: appwire.ThreadReadResponse{
-			BootGeneration: appwire.DaemonlessBootGeneration,
-			Thread: appwire.Thread{
-				ID:        "sess-w1",
-				SessionID: "sess-w1",
-				Status:    appwire.ThreadStatus{Type: appwire.ThreadStatusNotLoaded},
-				Evener:    appwire.EvenerThread{Ref: "local:sess-w1", InstanceID: "inst-w1"},
-				Turns:     []appwire.Turn{{ID: "turn-w1", Status: appwire.TurnStatusInProgress}},
-			},
+	reply = appwire.HistoryReadResponse(appwire.ThreadReadResponse{
+		BootGeneration: appwire.DaemonlessBootGeneration,
+		Thread: appwire.Thread{
+			ID:        "sess-w1",
+			SessionID: "sess-w1",
+			Status:    appwire.ThreadStatus{Type: appwire.ThreadStatusNotLoaded},
+			Evener:    appwire.EvenerThread{Ref: "local:sess-w1", InstanceID: "inst-w1"},
+			Turns:     []appwire.Turn{{ID: "turn-w1", Status: appwire.TurnStatusInProgress}},
 		},
-		HistoryServingFacts: appwire.HistoryServingFacts{
+		ServingFacts: &appwire.HistoryServingFacts{
 			ServedFrom:     "saved-index",
 			FallbackReason: "live-read-failed",
 			AsOf:           "2026-12-08T17:00:00Z",
 		},
-	}
+	})
 	mu.Unlock()
 	if rs, err := f.adapter.PollTurn(ctx, ref, "sess-w1", "turn-w1"); err == nil || rs.DaemonDead || rs.Status == schedule.StatusInterrupted {
 		t.Fatalf("PollTurn(remote live-read-failed non-terminal) = (%+v, %v), want retryable error (defer)", rs, err)
@@ -4196,21 +4194,19 @@ func TestScheduleAdapter_RemotePollTurnDefersOnUnconfirmedServingFacts(t *testin
 	// 3. Sessionless ThreadStatusRestartRequired (BootGeneration "", no turns) -> MUST defer,
 	// never fall through to bottom StatusInterrupted.
 	mu.Lock()
-	reply = appwire.ThreadHistoryReadResponse{
-		ThreadReadResponse: appwire.ThreadReadResponse{
-			BootGeneration: "",
-			Thread: appwire.Thread{
-				ID:        "sess-w1",
-				SessionID: "sess-w1",
-				Status:    appwire.ThreadStatus{Type: appwire.ThreadStatusRestartRequired},
-				Evener:    appwire.EvenerThread{Ref: "local:sess-w1"},
-			},
+	reply = appwire.HistoryReadResponse(appwire.ThreadReadResponse{
+		BootGeneration: "",
+		Thread: appwire.Thread{
+			ID:        "sess-w1",
+			SessionID: "sess-w1",
+			Status:    appwire.ThreadStatus{Type: appwire.ThreadStatusRestartRequired},
+			Evener:    appwire.EvenerThread{Ref: "local:sess-w1"},
 		},
-		HistoryServingFacts: appwire.HistoryServingFacts{
+		ServingFacts: &appwire.HistoryServingFacts{
 			ServedFrom: "live-daemon",
 			AsOf:       "2026-12-08T17:00:00Z",
 		},
-	}
+	})
 	mu.Unlock()
 	if rs, err := f.adapter.PollTurn(ctx, ref, "sess-w1", "turn-w1"); err == nil || rs.DaemonDead || rs.Status == schedule.StatusInterrupted {
 		t.Fatalf("PollTurn(remote restart-required) = (%+v, %v), want retryable error (defer)", rs, err)
@@ -4218,21 +4214,19 @@ func TestScheduleAdapter_RemotePollTurnDefersOnUnconfirmedServingFacts(t *testin
 
 	// 4. Roster-confirmed archived remote session (FallbackReason == "") -> settles DaemonDead:true.
 	mu.Lock()
-	reply = appwire.ThreadHistoryReadResponse{
-		ThreadReadResponse: appwire.ThreadReadResponse{
-			BootGeneration: appwire.DaemonlessBootGeneration,
-			Thread: appwire.Thread{
-				ID:        "sess-w1",
-				SessionID: "sess-w1",
-				Status:    appwire.ThreadStatus{Type: appwire.ThreadStatusNotLoaded},
-				Evener:    appwire.EvenerThread{Ref: "local:sess-w1"},
-			},
+	reply = appwire.HistoryReadResponse(appwire.ThreadReadResponse{
+		BootGeneration: appwire.DaemonlessBootGeneration,
+		Thread: appwire.Thread{
+			ID:        "sess-w1",
+			SessionID: "sess-w1",
+			Status:    appwire.ThreadStatus{Type: appwire.ThreadStatusNotLoaded},
+			Evener:    appwire.EvenerThread{Ref: "local:sess-w1"},
 		},
-		HistoryServingFacts: appwire.HistoryServingFacts{
+		ServingFacts: &appwire.HistoryServingFacts{
 			ServedFrom: "saved-index",
 			AsOf:       "2026-12-08T17:00:00Z",
 		},
-	}
+	})
 	mu.Unlock()
 	if rs, err := f.adapter.PollTurn(ctx, ref, "sess-w1", "turn-w1"); err != nil || !rs.DaemonDead {
 		t.Fatalf("PollTurn(remote confirmed archived) = (%+v, %v), want DaemonDead=true, nil err", rs, err)
