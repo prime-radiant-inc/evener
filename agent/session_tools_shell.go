@@ -1071,16 +1071,19 @@ func runBufferedShell(ctx context.Context, env execenv.ExecutionEnvironment, dep
 		combined += "\n"
 	}
 	combined += res.Stderr
+	captureTruncated := res.StdoutTruncated || res.StderrTruncated || errors.Is(err, execenv.ErrOutputTruncated)
 	sv := map[string]any{
-		"output":      boundShellStructuredOutput(combined, maxShellStructuredBytes),
-		"stdout":      boundShellStructuredOutput(res.Stdout, maxShellStructuredBytes),
-		"stderr":      boundShellStructuredOutput(res.Stderr, maxShellStructuredBytes),
-		"status":      status,
-		"mode":        string(shellModeForeground),
-		"exit_code":   res.ExitCode,
-		"truncated":   len(combined) > maxShellStructuredBytes || len(res.Stdout) > maxShellStructuredBytes || len(res.Stderr) > maxShellStructuredBytes || errors.Is(err, execenv.ErrOutputTruncated),
-		"total_bytes": int64(len(res.Stdout) + len(res.Stderr)),
-		"timed_out":   res.TimedOut,
+		"output":    boundShellStructuredOutput(combined, maxShellStructuredBytes),
+		"stdout":    boundShellStructuredOutput(res.Stdout, maxShellStructuredBytes),
+		"stderr":    boundShellStructuredOutput(res.Stderr, maxShellStructuredBytes),
+		"status":    status,
+		"mode":      string(shellModeForeground),
+		"exit_code": res.ExitCode,
+		"truncated": len(combined) > maxShellStructuredBytes || len(res.Stdout) > maxShellStructuredBytes || len(res.Stderr) > maxShellStructuredBytes || captureTruncated,
+		"timed_out": res.TimedOut,
+	}
+	if !captureTruncated {
+		sv["total_bytes"] = int64(len(res.Stdout) + len(res.Stderr))
 	}
 	return tool.StructuredResult{
 		Output: b.String(),

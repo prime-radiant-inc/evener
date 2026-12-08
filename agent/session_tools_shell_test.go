@@ -1797,7 +1797,45 @@ func TestShellStructuredValue_UnwindowedAndCapped(t *testing.T) {
 		if bufSV["truncated"] != true {
 			t.Fatalf("buffered combined-cap StructuredValue[truncated] = %#v, want true", bufSV["truncated"])
 		}
+		if gotTotal, _ := bufSV["total_bytes"].(int64); gotTotal != 400_000 {
+			t.Fatalf("buffered complete-capture StructuredValue[total_bytes] = %#v, want 400000", bufSV["total_bytes"])
+		}
+
+		// 3. Buffered path where the runner clipped stdout/stderr (StdoutTruncated/StderrTruncated)
+		// must keep truncated=true and omit total_bytes rather than reporting the excerpt size.
+		clipEnv := &clippedExecStubEnv{
+			ExecutionEnvironment: execenv.NewLocalExecutionEnvironment(t.TempDir()),
+			res: execenv.ExecResult{
+				Stdout:          "head\n[... 2000000 bytes omitted ...]\ntail",
+				StdoutTruncated: true,
+			},
+		}
+		sClip := newSession(t, withEnv(clipEnv))
+		clipRes := sClip.reg.ExecuteCall(context.Background(), clipEnv, llm.ToolCallData{
+			ID:        "shell_buf_capture_clipped",
+			Name:      "shell",
+			Arguments: json.RawMessage(`{"command":"echo clipped"}`),
+		})
+		if clipRes.IsError {
+			t.Fatalf("clipped buffered shell error: %s", clipRes.Output)
+		}
+		clipSV := clipRes.StructuredValue.(map[string]any)
+		if clipSV["truncated"] != true {
+			t.Fatalf("clipped capture StructuredValue[truncated] = %#v, want true", clipSV["truncated"])
+		}
+		if _, hasTotal := clipSV["total_bytes"]; hasTotal {
+			t.Fatalf("clipped capture StructuredValue unexpectedly included total_bytes=%#v", clipSV["total_bytes"])
+		}
 	})
+}
+
+type clippedExecStubEnv struct {
+	execenv.ExecutionEnvironment
+	res execenv.ExecResult
+}
+
+func (c *clippedExecStubEnv) ExecCommand(context.Context, string, int, string, map[string]string) (execenv.ExecResult, error) {
+	return c.res, nil
 }
 
 // TestCompleteOrHandleKeptNoNotification pins spec §6.4(d): a within-bound
