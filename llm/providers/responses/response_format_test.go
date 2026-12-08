@@ -2,6 +2,7 @@ package responses
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"net/http/httptest"
@@ -29,23 +30,27 @@ func TestToResponsesResponseFormat_NegotiateStrictAndFallback(t *testing.T) {
 			},
 			"required": []any{"zeta", "alpha"},
 		}
-		format, instr, err := toResponsesResponseFormat(llm.ResponseFormat{
+		req := userReq("hi")
+		req.ResponseFormat = &llm.ResponseFormat{
 			Type:            "json_schema",
 			JSONSchema:      schema,
 			NegotiateStrict: true,
-		}, true)
-		if err != nil {
-			t.Fatalf("toResponsesResponseFormat returned error: %v", err)
 		}
-		if instr != "" {
-			t.Fatalf("expected empty schema instruction on native json_schema, got len=%d", len(instr))
+		res := resolved(func(c *registry.Caps) { c.StructuredOutput = new(true) })
+		body := build(t, req, res)
+		if gotInst, _ := body["instructions"].(string); gotInst != "be terse" {
+			t.Fatalf("expected original instructions unchanged on native json_schema, got %q", gotInst)
 		}
-		m, ok := format.(map[string]any)
+		text, ok := body["text"].(map[string]any)
 		if !ok {
-			t.Fatalf("format = %T, want map[string]any", format)
+			t.Fatalf("body[text] = %T, want map[string]any", body["text"])
+		}
+		m, ok := text["format"].(map[string]any)
+		if !ok {
+			t.Fatalf("text.format = %T, want map[string]any", text["format"])
 		}
 		if m["type"] != "json_schema" || m["name"] != "output" || m["strict"] != true {
-			t.Fatalf("format = %#v, want json_schema strict=true", m)
+			t.Fatalf("text.format = %#v, want json_schema strict=true", m)
 		}
 		wireSchema, ok := m["schema"].(map[string]any)
 		if !ok {
@@ -108,21 +113,22 @@ func TestToResponsesResponseFormat_NegotiateStrictAndFallback(t *testing.T) {
 			},
 			"required": []string{"required_field"},
 		}
-		format, instr, err := toResponsesResponseFormat(llm.ResponseFormat{
+		req := userReq("hi")
+		req.ResponseFormat = &llm.ResponseFormat{
 			Type:            "json_schema",
 			JSONSchema:      schema,
 			Strict:          true,
 			NegotiateStrict: true,
-		}, true)
-		if err != nil {
-			t.Fatalf("toResponsesResponseFormat returned error: %v", err)
 		}
-		if instr != "" {
-			t.Fatalf("expected empty schema instruction, got len=%d", len(instr))
+		res := resolved(func(c *registry.Caps) { c.StructuredOutput = new(true) })
+		body := build(t, req, res)
+		if gotInst, _ := body["instructions"].(string); gotInst != "be terse" {
+			t.Fatalf("expected original instructions unchanged on native json_schema, got %q", gotInst)
 		}
-		m := format.(map[string]any)
+		text := body["text"].(map[string]any)
+		m := text["format"].(map[string]any)
 		if m["type"] != "json_schema" || m["strict"] != false {
-			t.Fatalf("format = %#v, want json_schema strict=false", m)
+			t.Fatalf("text.format = %#v, want json_schema strict=false", m)
 		}
 		if !reflect.DeepEqual(m["schema"], schema) {
 			t.Fatalf("non-strict fallback must preserve original schema: got %#v, want %#v", m["schema"], schema)
@@ -361,6 +367,30 @@ func TestToResponsesResponseFormat_NegotiateStrictAndFallback(t *testing.T) {
 		fmtMap, _ = fmtObj.(map[string]any)
 		if err != nil || fmtMap["type"] != "json_object" || !strings.Contains(instr, `"ok"`) {
 			t.Fatalf("anyOf string|object = (%#v, %q, %v), want json_object with bounded instruction", fmtObj, instr, err)
+		}
+
+		// json.RawMessage encoding "object" -> allowed; encoding "string" -> rejected.
+		fmtObj, instr, err = toResponsesResponseFormat(llm.ResponseFormat{
+			Type: "json_schema",
+			JSONSchema: map[string]any{
+				"type":       json.RawMessage(`"object"`),
+				"properties": map[string]any{"raw_ok": map[string]any{"type": "boolean"}},
+			},
+			NegotiateStrict: true,
+		}, false)
+		fmtMap, _ = fmtObj.(map[string]any)
+		if err != nil || fmtMap["type"] != "json_object" || !strings.Contains(instr, `"raw_ok"`) {
+			t.Fatalf("json.RawMessage object type = (%#v, %q, %v), want json_object with bounded instruction", fmtObj, instr, err)
+		}
+		_, _, err = toResponsesResponseFormat(llm.ResponseFormat{
+			Type: "json_schema",
+			JSONSchema: map[string]any{
+				"type": json.RawMessage(`"string"`),
+			},
+			NegotiateStrict: true,
+		}, false)
+		if _, ok := errors.AsType[*llm.ConfigurationError](err); !ok {
+			t.Fatalf("json.RawMessage string type err = %T (%v), want *llm.ConfigurationError", err, err)
 		}
 	})
 }

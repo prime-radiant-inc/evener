@@ -138,11 +138,13 @@ func allowsObjectRootSchema(root, cur map[string]any, visited map[string]struct{
 }
 
 func schemaTypeAllowsObject(raw any) bool {
-	switch t := raw.(type) {
+	decoded, ok := encodedScalarValue(raw)
+	if !ok {
+		return false
+	}
+	switch t := decoded.(type) {
 	case string:
 		return t == "object"
-	case []string:
-		return slices.Contains(t, "object")
 	case []any:
 		return slices.Contains(t, any("object"))
 	default:
