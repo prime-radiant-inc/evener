@@ -65,6 +65,51 @@
   margin-left: auto;
 }
 
+/* The group composition: no boxed wrap around the rows (the law's
+   never-a-box-inside-a-box rule; the credentials provider picker groups by
+   spacing steps) - space-5 between groups, space-2 inside one. */
+.groups {
+  composes: stack5 from "../../../../styles/surface.module.css";
+}
+
+.group {
+  composes: stack2 from "../../../../styles/surface.module.css";
+}
+
+/* The group header: the credentials picker's group-label shape - the
+   marketplace's name, kind, and source closed by a rule - with the
+   marketplace's management as one explicit quiet control, so a group never
+   reads as a peer of its plugins. */
+.groupHeaderLine {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  padding-bottom: var(--space-2);
+  border-bottom: 1px solid var(--edge);
+}
+
+.groupHeaderName {
+  flex: none;
+  color: var(--ink-mid);
+  font-size: var(--font-size-caption);
+  font-weight: var(--font-weight-semibold);
+}
+
+.groupHeaderSource {
+  composes: truncate from "../../../../styles/text.module.css";
+  margin-left: auto;
+  min-width: 0;
+  color: var(--ink-low);
+  font-family: var(--font-mono);
+  font-size: var(--font-size-caption);
+}
+
+/* The segment page is a stretched column, so the Add control sits in its
+   own row instead of spanning the page. */
+.addActionRow {
+  align-self: flex-start;
+}
+
 /* The layout inside the add form's outlined Card. */
 .addForm {
   composes: stack3 from "../../../../styles/surface.module.css";

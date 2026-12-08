@@ -1,0 +1,731 @@
+import {
+  ConnectionClosedError,
+  friendlyErrorMessage,
+  type MarketplaceEntry,
+  type PluginEntry,
+  WireError,
+} from "@evener/appwire-client";
+import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { useState } from "react";
+import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import { connectionStore, resetConnectionStoreForTests } from "../../../../stores/connection";
+import { extensionsStore, resetExtensionsStoreForTests } from "../../../../stores/extensions";
+import { connectReadyFakeClient } from "../../../../testing/connectionTestUtils";
+import { useTestDrivenFakeTimers } from "../../../../testing/fakeTimers";
+import { getToasts, resetToastStoreForTests } from "../../../../widgets/toast/store";
+import { showsEmptyRow } from "./marketplacesTestUtils";
+import type { PluginDetailTarget } from "./PluginDetailSheet";
+import { PluginsSection, type PluginsSectionProps } from "./PluginsSection";
+
+const MARKETPLACE_A: MarketplaceEntry = {
+  name: "acme-plugins",
+  source: { kind: "github", repo: "acme/plugins" },
+  lastUpdated: 1000,
+};
+const MARKETPLACE_B: MarketplaceEntry = {
+  name: "other-plugins",
+  source: { kind: "url", url: "https://example.com/x.git" },
+  lastUpdated: 2000,
+};
+
+const INSTALLED_LINTER: PluginEntry = {
+  plugin: "linter",
+  marketplace: "acme-plugins",
+  version: "1.0.0",
+  enabled: true,
+  autoUpgrade: false,
+  broken: false,
+  installPath: "/x",
+  installedAt: 1,
+  lastUpdated: 1,
+};
+
+/** Wraps the section with the lifted selection state its real parent
+ * (marketplacesPlugins/index.tsx) owns - a plain useState here stands in for
+ * that parent's selectedMarketplace/selectedPlugin pair. */
+function Harness({
+  selectedMarketplace: initialMarketplace = null,
+  selectedPlugin: initialPlugin = null,
+  ...overrides
+}: {
+  selectedMarketplace?: string | null;
+  selectedPlugin?: PluginDetailTarget | null;
+} & Partial<PluginsSectionProps>) {
+  const [selectedMarketplace, setSelectedMarketplace] = useState<string | null>(initialMarketplace);
+  const [selectedPlugin, setSelectedPlugin] = useState<PluginDetailTarget | null>(initialPlugin);
+  const props: PluginsSectionProps = {
+    selectedMarketplace,
+    selectedPlugin,
+    onOpenMarketplace: setSelectedMarketplace,
+    onOpenPlugin: setSelectedPlugin,
+    onCloseMarketplace: () => setSelectedMarketplace(null),
+    onClosePlugin: () => setSelectedPlugin(null),
+    onRenamedMarketplace: (oldName, newName) => {
+      setSelectedMarketplace((current) => (current === oldName ? newName : current));
+      setSelectedPlugin((current) =>
+        current !== null && current.marketplace === oldName ? { ...current, marketplace: newName } : current,
+      );
+    },
+    appliedRemovalNames: new Set<string>(),
+    connectionClient: connectionStore.getState().client ?? null,
+    onAppliedRemoval: vi.fn(),
+    ...overrides,
+  };
+  return <PluginsSection {...props} />;
+}
+
+function renderSection(overrides: Parameters<typeof Harness>[0] = {}) {
+  return render(<Harness {...overrides} />);
+}
+
+/** One marketplace's group in the segment. */
+function groupOf(name: string): HTMLElement {
+  const group = document.querySelector(`[data-marketplace="${name}"]`);
+  if (!(group instanceof HTMLElement)) throw new Error(`no group renders for ${name}`);
+  return group;
+}
+
+/** The fold row's native summary toggle. */
+function foldSummary(name: string): HTMLElement {
+  const summary = groupOf(name).querySelector("summary");
+  if (!(summary instanceof HTMLElement)) throw new Error(`no fold renders for ${name}`);
+  return summary;
+}
+
+/** Whether the group's catalog fold is mounted and open. */
+function foldOpen(name: string): boolean {
+  return groupOf(name).querySelector('[aria-label$=" catalog"]') !== null;
+}
+
+function seededCatalogs(entries: Record<string, { name: string; description?: string }[]>) {
+  return new Map(Object.entries(entries).map(([name, plugins]) => [name, { status: "loaded" as const, plugins }]));
+}
+
+beforeEach(() => {
+  resetConnectionStoreForTests();
+  resetExtensionsStoreForTests();
+  resetToastStoreForTests();
+});
+
+afterEach(() => {
+  cleanup();
+  vi.useRealTimers();
+  vi.restoreAllMocks();
+});
+
+test("every marketplace renders a group with a closed fold by default, never a framed row", () => {
+  connectReadyFakeClient();
+  extensionsStore.setState({
+    marketplaces: [MARKETPLACE_A, MARKETPLACE_B],
+    plugins: [],
+    browseCatalogs: seededCatalogs({
+      "acme-plugins": [{ name: "linter" }],
+      "other-plugins": [{ name: "formatter" }],
+    }),
+  });
+  renderSection();
+  expect(foldOpen("acme-plugins")).toBe(false);
+  expect(foldOpen("other-plugins")).toBe(false);
+  // The header is the group-label shape, not a peer row of its plugins.
+  expect(document.querySelector('[data-kind="marketplace-row"]')).toBeNull();
+});
+
+test("shows the no-marketplaces empty state", () => {
+  connectReadyFakeClient();
+  extensionsStore.setState({ marketplaces: [], plugins: [] });
+  renderSection();
+  expect(showsEmptyRow()).toBe(true);
+});
+
+test("the group header's Manage control opens the marketplace sheet and carries aria-current while open", async () => {
+  const user = userEvent.setup();
+  connectReadyFakeClient();
+  extensionsStore.setState({ marketplaces: [MARKETPLACE_A], plugins: [] });
+  renderSection();
+  const manage = within(groupOf("acme-plugins")).getByRole("button", { name: "Manage" });
+  expect(manage.getAttribute("aria-current")).toBeNull();
+  await user.click(manage);
+  // The real sheet opens over the segment, and the control that opened it
+  // carries the selection.
+  expect(screen.getByRole("dialog", { name: "acme-plugins" })).toBeTruthy();
+  expect(manage.getAttribute("aria-current")).toBe("true");
+  await user.keyboard("{Escape}");
+  expect(screen.queryByRole("dialog", { name: "acme-plugins" })).toBeNull();
+  expect(manage.getAttribute("aria-current")).toBeNull();
+});
+
+test("installed rows sit flat under their group and open the plugin sheet on tap", async () => {
+  const user = userEvent.setup();
+  connectReadyFakeClient();
+  extensionsStore.setState({
+    marketplaces: [MARKETPLACE_A],
+    plugins: [INSTALLED_LINTER],
+    browseCatalogs: seededCatalogs({ "acme-plugins": [{ name: "linter" }, { name: "formatter" }] }),
+  });
+  renderSection();
+  const row = within(groupOf("acme-plugins")).getByRole("button", { name: /linter/ });
+  expect(row.getAttribute("aria-current")).toBeNull();
+  await user.click(row);
+  expect(screen.getByRole("dialog", { name: "linter" })).toBeTruthy();
+  expect(row.getAttribute("aria-current")).toBe("true");
+  // The installed row sits above the fold, which holds only the uninstalled.
+  const fold = foldSummary("acme-plugins");
+  expect(fold.textContent).toContain("1");
+  expect(fold.textContent).toContain("acme-plugins");
+  expect(within(fold).queryByText("linter")).toBeNull();
+});
+
+test("the fold row owns the disclosure contract and loads its catalog once on first open", async () => {
+  const user = userEvent.setup();
+  const fake = connectReadyFakeClient();
+  extensionsStore.setState({ marketplaces: [MARKETPLACE_A], plugins: [] });
+  const browseSpy = vi.fn(() => ({ name: "acme-plugins", plugins: [{ name: "linter", description: "Lints code" }] }));
+  fake.on("evener/marketplace/browse", browseSpy);
+  renderSection();
+  const summary = foldSummary("acme-plugins");
+  // The native details/summary pair is the disclosure contract.
+  expect(summary.closest("details")?.open).toBe(false);
+  await user.click(summary);
+  expect(summary.closest("details")?.open).toBe(true);
+  expect(await screen.findByText("linter")).toBeTruthy();
+  expect(browseSpy).toHaveBeenCalledTimes(1);
+  await user.click(summary); // collapse
+  expect(foldOpen("acme-plugins")).toBe(false);
+  await user.click(summary); // re-open
+  expect(screen.getByText("linter")).toBeTruthy();
+  expect(browseSpy).toHaveBeenCalledTimes(1);
+});
+
+test("shows a Loader while a marketplace's catalog is loading", async () => {
+  const user = userEvent.setup();
+  const fake = connectReadyFakeClient();
+  extensionsStore.setState({ marketplaces: [MARKETPLACE_A], plugins: [] });
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  fake.on("evener/marketplace/browse", async () => {
+    await gate;
+    return { name: "acme-plugins", plugins: [{ name: "linter" }] };
+  });
+  renderSection();
+  await user.click(foldSummary("acme-plugins"));
+  expect(screen.getByRole("status", { name: "Loading" })).toBeTruthy();
+  release();
+  await waitFor(() => expect(screen.getByText("linter")).toBeTruthy());
+});
+
+test.each([
+  ["a hub-reported WireError", new WireError("catalog clone is locked", -32000)],
+  ["the client's connection-state failure", new ConnectionClosedError("AppwireClient: closed")],
+])("a failed browse from %s shows its friendly form in the fold", async (_name, err) => {
+  const user = userEvent.setup();
+  const fake = connectReadyFakeClient();
+  extensionsStore.setState({ marketplaces: [MARKETPLACE_A], plugins: [] });
+  fake.on("evener/marketplace/browse", () => {
+    throw err;
+  });
+  renderSection();
+  await user.click(foldSummary("acme-plugins"));
+  await waitFor(() => expect(document.body.textContent).toContain(friendlyErrorMessage(err)));
+  expect(screen.queryByText(/AppwireClient/)).toBeNull();
+});
+
+test("an open fold that lands on an empty catalog shows its own empty message", async () => {
+  const user = userEvent.setup();
+  const fake = connectReadyFakeClient();
+  extensionsStore.setState({ marketplaces: [MARKETPLACE_A], plugins: [] });
+  fake.on("evener/marketplace/browse", () => ({ name: "acme-plugins", plugins: [] }));
+  renderSection();
+  await user.click(foldSummary("acme-plugins"));
+  await waitFor(() => expect(showsEmptyRow()).toBe(true));
+});
+
+test("the fold is skipped for a marketplace whose catalog has nothing left to install", () => {
+  connectReadyFakeClient();
+  extensionsStore.setState({
+    marketplaces: [MARKETPLACE_A, MARKETPLACE_B],
+    plugins: [INSTALLED_LINTER],
+    browseCatalogs: seededCatalogs({
+      "acme-plugins": [{ name: "linter" }],
+      "other-plugins": [{ name: "formatter" }],
+    }),
+  });
+  renderSection();
+  // acme's only catalog plugin is installed and sits flat above: no fold
+  // would render "0 more" and expand to nothing.
+  expect(groupOf("acme-plugins").querySelector("summary")).toBeNull();
+  expect(foldSummary("other-plugins").textContent).toContain("1");
+  expect(foldSummary("other-plugins").textContent).not.toContain("other-plugins");
+});
+
+test("an uncached marketplace's fold summary renders uncounted", () => {
+  connectReadyFakeClient();
+  extensionsStore.setState({ marketplaces: [MARKETPLACE_A], plugins: [] });
+  renderSection();
+  expect(foldSummary("acme-plugins").textContent).not.toMatch(/\d/);
+});
+
+test("a filter query expands every fold and hides a loaded zero-match group entirely", async () => {
+  useTestDrivenFakeTimers();
+  const user = userEvent.setup({ delay: null, advanceTimers: vi.advanceTimersByTime });
+  const fake = connectReadyFakeClient();
+  extensionsStore.setState({ marketplaces: [MARKETPLACE_A, MARKETPLACE_B], plugins: [] });
+  fake.on("evener/marketplace/browse", (params) =>
+    params.name === "acme-plugins"
+      ? { name: "acme-plugins", plugins: [{ name: "linter" }] }
+      : { name: "other-plugins", plugins: [{ name: "formatter" }] },
+  );
+  renderSection();
+  await user.type(screen.getByPlaceholderText("Filter plugins and marketplaces…"), "lint");
+  await act(() => vi.advanceTimersByTimeAsync(150));
+  expect(foldOpen("acme-plugins")).toBe(true);
+  expect(screen.getByText("linter")).toBeTruthy();
+  // other-plugins' catalog resolved with zero matches for "lint" - the whole
+  // group is hidden, not merely folded.
+  expect(document.querySelector('[data-marketplace="other-plugins"]')).toBeNull();
+});
+
+test("clearing the filter immediately closes non-user-opened folds with no debounce", async () => {
+  useTestDrivenFakeTimers();
+  const user = userEvent.setup({ delay: null, advanceTimers: vi.advanceTimersByTime });
+  const fake = connectReadyFakeClient();
+  extensionsStore.setState({ marketplaces: [MARKETPLACE_A], plugins: [] });
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  fake.on("evener/marketplace/browse", async () => {
+    await gate;
+    return { name: "acme-plugins", plugins: [{ name: "linter" }] };
+  });
+  renderSection();
+  const filter = screen.getByPlaceholderText("Filter plugins and marketplaces…");
+  await user.type(filter, "x");
+  // The catalog is still unsettled, so the group cannot be ruled out: its
+  // fold stands open on the query alone.
+  expect(foldOpen("acme-plugins")).toBe(true);
+  await user.clear(filter);
+  // Clearing the query closes the fold immediately - no debounce round trip.
+  expect(foldOpen("acme-plugins")).toBe(false);
+  await act(async () => {
+    release();
+    await gate;
+  });
+});
+
+test("a filter that names a marketplace keeps its group and opens its whole catalog", async () => {
+  useTestDrivenFakeTimers();
+  const user = userEvent.setup({ delay: null, advanceTimers: vi.advanceTimersByTime });
+  const fake = connectReadyFakeClient();
+  extensionsStore.setState({ marketplaces: [MARKETPLACE_A, MARKETPLACE_B], plugins: [] });
+  fake.on("evener/marketplace/browse", (params) =>
+    params.name === "acme-plugins"
+      ? { name: "acme-plugins", plugins: [{ name: "linter" }] }
+      : { name: "other-plugins", plugins: [{ name: "formatter" }] },
+  );
+  renderSection();
+  await user.type(screen.getByPlaceholderText("Filter plugins and marketplaces…"), "acme");
+  await act(() => vi.advanceTimersByTimeAsync(150));
+  expect(foldOpen("acme-plugins")).toBe(true);
+  expect(screen.getByText("linter")).toBeTruthy();
+  expect(document.querySelector('[data-marketplace="other-plugins"]')).toBeNull();
+});
+
+test("a filter query outrun by a newer one leaves the tree loading no longer than the newer one", async () => {
+  useTestDrivenFakeTimers();
+  const user = userEvent.setup({ delay: null, advanceTimers: vi.advanceTimersByTime });
+  const fake = connectReadyFakeClient();
+  extensionsStore.setState({ marketplaces: [MARKETPLACE_A], plugins: [] });
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  fake.on("evener/marketplace/browse", async () => {
+    await gate;
+    return { name: "acme-plugins", plugins: [{ name: "linter" }] };
+  });
+  renderSection();
+  const filter = screen.getByPlaceholderText("Filter plugins and marketplaces…");
+  await user.type(filter, "li");
+  await act(() => vi.advanceTimersByTimeAsync(150));
+  expect(screen.getByRole("status", { name: "Loading marketplaces" })).toBeTruthy();
+
+  await user.type(filter, "n");
+  await act(() => vi.advanceTimersByTimeAsync(150));
+  await act(async () => {
+    release();
+    await gate;
+  });
+
+  expect(screen.queryByRole("status", { name: "Loading marketplaces" })).toBeNull();
+  expect(foldOpen("acme-plugins")).toBe(true);
+  expect(screen.getByText("linter")).toBeTruthy();
+});
+
+test("the filter waits for a catalog that was already loading when the query ran", async () => {
+  useTestDrivenFakeTimers();
+  const user = userEvent.setup({ delay: null, advanceTimers: vi.advanceTimersByTime });
+  const fake = connectReadyFakeClient();
+  extensionsStore.setState({ marketplaces: [MARKETPLACE_A], plugins: [] });
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  fake.on("evener/marketplace/browse", async () => {
+    await gate;
+    return { name: "acme-plugins", plugins: [{ name: "linter" }] };
+  });
+  renderSection();
+  await user.click(foldSummary("acme-plugins"));
+  await user.type(screen.getByPlaceholderText("Filter plugins and marketplaces…"), "lin");
+  await act(() => vi.advanceTimersByTimeAsync(150));
+  expect(screen.getByRole("status", { name: "Loading marketplaces" })).toBeTruthy();
+
+  await act(async () => {
+    release();
+    await gate;
+  });
+
+  expect(screen.queryByRole("status", { name: "Loading marketplaces" })).toBeNull();
+  expect(foldOpen("acme-plugins")).toBe(true);
+  expect(screen.getByText("linter")).toBeTruthy();
+});
+
+test("zero matches anywhere shows a not-found empty state quoting the query", async () => {
+  useTestDrivenFakeTimers();
+  const user = userEvent.setup({ delay: null, advanceTimers: vi.advanceTimersByTime });
+  const fake = connectReadyFakeClient();
+  extensionsStore.setState({ marketplaces: [MARKETPLACE_A], plugins: [] });
+  fake.on("evener/marketplace/browse", () => ({ name: "acme-plugins", plugins: [{ name: "linter" }] }));
+  renderSection();
+  await user.type(screen.getByPlaceholderText("Filter plugins and marketplaces…"), "zzz");
+  await act(() => vi.advanceTimersByTimeAsync(150));
+  // The not-found state, distinct from the no-marketplaces one.
+  expect(showsEmptyRow()).toBe(false);
+  expect(screen.getByText(/zzz/)).toBeTruthy();
+  expect(screen.queryByText("linter")).toBeNull();
+});
+
+test("the Add control opens the add form and lives only on this segment", async () => {
+  const user = userEvent.setup();
+  connectReadyFakeClient();
+  extensionsStore.setState({ marketplaces: [], plugins: [] });
+  renderSection();
+  expect(screen.getByRole("button", { name: "+ Add marketplace" })).toBeTruthy();
+  await user.click(screen.getByRole("button", { name: "+ Add marketplace" }));
+  expect(screen.queryByRole("button", { name: "+ Add marketplace" })).toBeNull();
+  expect(screen.getByRole("radiogroup", { name: "Source" })).toBeTruthy();
+});
+
+test("only the field matching the checked source radio is shown", async () => {
+  const user = userEvent.setup();
+  connectReadyFakeClient();
+  extensionsStore.setState({ marketplaces: [], plugins: [] });
+  renderSection();
+  await user.click(screen.getByRole("button", { name: "+ Add marketplace" }));
+  expect(screen.getByPlaceholderText("https://github.com/owner/repo.git")).toBeTruthy();
+  expect(screen.getByLabelText("Branch or tag (optional)")).toBeTruthy();
+  expect(screen.queryByPlaceholderText("owner/repo")).toBeNull();
+
+  await user.click(screen.getByRole("radio", { name: "owner/repo" }));
+  expect(screen.getByPlaceholderText("owner/repo")).toBeTruthy();
+  expect(screen.queryByPlaceholderText("https://github.com/owner/repo.git")).toBeNull();
+
+  await user.click(screen.getByRole("radio", { name: "Local path" }));
+  expect(screen.getByText("/absolute/path")).toBeTruthy(); // the picker's own empty-value marker
+  expect(screen.queryByLabelText("Branch or tag (optional)")).toBeNull();
+});
+
+test("the local-path field browses real directories and sends the picked one", async () => {
+  const user = userEvent.setup();
+  const fake = connectReadyFakeClient();
+  extensionsStore.setState({ marketplaces: [], plugins: [] });
+  fake.on("evener/paths/complete", (params) => {
+    expect(params.includeFiles).toBe(false);
+    return { data: params.prefix === "/opt/" ? ["/opt/marketplaces"] : [] };
+  });
+  fake.on("evener/marketplace/add", (params) => {
+    expect(params).toEqual({ name: "", source: { kind: "directory", path: "/opt/marketplaces" } });
+    return { marketplaces: [] };
+  });
+  fake.on("evener/path/validate", ({ path }) => ({ valid: true, path: path === "~" ? "/opt" : path }));
+  renderSection();
+  await user.click(screen.getByRole("button", { name: "+ Add marketplace" }));
+  await user.click(screen.getByRole("radio", { name: "Local path" }));
+
+  await user.click(screen.getByLabelText("Local path"));
+  await user.click(await screen.findByRole("button", { name: "Open /opt/marketplaces" }));
+  expect(fake.calls.some((call) => call.method === "evener/marketplace/add")).toBe(false);
+  await user.click(screen.getByRole("button", { name: "Use this folder" }));
+
+  await user.click(screen.getByRole("button", { name: "Add" }));
+  await waitFor(() =>
+    expect(getToasts().some((t) => t.kind === "success" && t.text === "Added marketplace")).toBe(true),
+  );
+});
+
+test("submitting the github kind sends {kind:github,repo} and closes on success", async () => {
+  const user = userEvent.setup();
+  const fake = connectReadyFakeClient();
+  extensionsStore.setState({ marketplaces: [], plugins: [] });
+  fake.on("evener/marketplace/add", (params) => {
+    expect(params).toEqual({ name: "", source: { kind: "github", repo: "acme/plugins" } });
+    return { marketplaces: [MARKETPLACE_A] };
+  });
+  renderSection();
+  await user.click(screen.getByRole("button", { name: "+ Add marketplace" }));
+  await user.click(screen.getByRole("radio", { name: "owner/repo" }));
+  await user.type(screen.getByPlaceholderText("owner/repo"), "acme/plugins");
+  await user.click(screen.getByRole("button", { name: "Add" }));
+  await waitFor(() => expect(screen.queryByRole("radiogroup", { name: "Source" })).toBeNull());
+  expect(getToasts().some((t) => t.kind === "success" && t.text === "Added marketplace")).toBe(true);
+});
+
+test("a branch or tag is sent as the git source's ref", async () => {
+  const user = userEvent.setup();
+  const fake = connectReadyFakeClient();
+  extensionsStore.setState({ marketplaces: [], plugins: [] });
+  fake.on("evener/marketplace/add", (params) => {
+    expect(params).toEqual({
+      name: "",
+      source: { kind: "github", repo: "acme/plugins", ref: "release/next" },
+    });
+    return { marketplaces: [MARKETPLACE_A] };
+  });
+  renderSection();
+  await user.click(screen.getByRole("button", { name: "+ Add marketplace" }));
+  await user.click(screen.getByRole("radio", { name: "owner/repo" }));
+  await user.type(screen.getByPlaceholderText("owner/repo"), "acme/plugins");
+  await user.type(screen.getByLabelText("Branch or tag (optional)"), "release/next");
+  await user.click(screen.getByRole("button", { name: "Add" }));
+  await waitFor(() =>
+    expect(getToasts().some((t) => t.kind === "success" && t.text === "Added marketplace")).toBe(true),
+  );
+});
+
+test("a branch or tag is sent for a git url source", async () => {
+  const user = userEvent.setup();
+  const fake = connectReadyFakeClient();
+  extensionsStore.setState({ marketplaces: [], plugins: [] });
+  fake.on("evener/marketplace/add", (params) => {
+    expect(params).toEqual({
+      name: "",
+      source: { kind: "url", url: "https://example.com/x.git", ref: "v2" },
+    });
+    return { marketplaces: [] };
+  });
+  renderSection();
+  await user.click(screen.getByRole("button", { name: "+ Add marketplace" }));
+  await user.type(screen.getByPlaceholderText("https://github.com/owner/repo.git"), "https://example.com/x.git");
+  await user.type(screen.getByLabelText("Branch or tag (optional)"), "v2");
+  await user.click(screen.getByRole("button", { name: "Add" }));
+  await waitFor(() =>
+    expect(getToasts().some((t) => t.kind === "success" && t.text === "Added marketplace")).toBe(true),
+  );
+});
+
+test("a non-empty name is appended to the success toast and sent in the payload", async () => {
+  const user = userEvent.setup();
+  const fake = connectReadyFakeClient();
+  extensionsStore.setState({ marketplaces: [], plugins: [] });
+  fake.on("evener/marketplace/add", (params) => {
+    expect(params).toEqual({ name: "my-name", source: { kind: "url", url: "https://example.com/x.git" } });
+    return { marketplaces: [] };
+  });
+  renderSection();
+  await user.click(screen.getByRole("button", { name: "+ Add marketplace" }));
+  await user.type(screen.getByPlaceholderText("https://github.com/owner/repo.git"), "https://example.com/x.git");
+  await user.type(screen.getByPlaceholderText("defaults to the marketplace's own name"), "my-name");
+  await user.click(screen.getByRole("button", { name: "Add" }));
+  await waitFor(() =>
+    expect(getToasts().some((t) => t.kind === "success" && t.text === "Added marketplace my-name")).toBe(true),
+  );
+});
+
+test("a failed add toasts failure and keeps the form open", async () => {
+  const user = userEvent.setup();
+  const fake = connectReadyFakeClient();
+  extensionsStore.setState({ marketplaces: [], plugins: [] });
+  fake.on("evener/marketplace/add", () => {
+    throw new Error("boom");
+  });
+  renderSection();
+  await user.click(screen.getByRole("button", { name: "+ Add marketplace" }));
+  await user.type(screen.getByPlaceholderText("https://github.com/owner/repo.git"), "https://example.com/x.git");
+  await user.click(screen.getByRole("button", { name: "Add" }));
+  await waitFor(() => expect(getToasts().some((t) => t.kind === "error" && t.text.includes("boom"))).toBe(true));
+  expect(screen.getByRole("radiogroup", { name: "Source" })).toBeTruthy();
+});
+
+test("Cancel closes the form without calling addMarketplace", async () => {
+  const user = userEvent.setup();
+  const fake = connectReadyFakeClient();
+  extensionsStore.setState({ marketplaces: [], plugins: [] });
+  const addSpy = vi.fn();
+  fake.on("evener/marketplace/add", addSpy);
+  renderSection();
+  await user.click(screen.getByRole("button", { name: "+ Add marketplace" }));
+  await user.click(screen.getByRole("button", { name: "Cancel" }));
+  expect(screen.getByRole("button", { name: "+ Add marketplace" })).toBeTruthy();
+  expect(addSpy).not.toHaveBeenCalled();
+});
+
+test("an open fold whose catalog was retired re-asks for its own replacement; a closed one does not", async () => {
+  const fake = connectReadyFakeClient();
+  extensionsStore.setState({
+    marketplaces: [MARKETPLACE_A, MARKETPLACE_B],
+    plugins: [],
+    browseCatalogs: seededCatalogs({
+      "acme-plugins": [{ name: "linter" }],
+      "other-plugins": [{ name: "formatter" }],
+    }),
+  });
+  const browseSpy = vi.fn(() => ({ name: "acme-plugins", plugins: [{ name: "fresh-linter" }] }));
+  fake.on("evener/marketplace/browse", browseSpy);
+  const browseMarketplace = vi.spyOn(extensionsStore.getState(), "browseMarketplace");
+  const user = userEvent.setup();
+  renderSection();
+  await user.click(foldSummary("acme-plugins"));
+  expect(screen.getByText("linter")).toBeTruthy();
+  expect(browseSpy).not.toHaveBeenCalled();
+
+  // A marketplace change from another client retires every cached catalog.
+  act(() => fake.emitNotification({ method: "evener/marketplace/updated", params: {} }));
+  const browse = browseMarketplace.mock.results[0];
+  if (browse?.type !== "return") throw new Error("Open fold did not start its replacement browse");
+  await act(() => browse.value);
+
+  expect(await screen.findByText("fresh-linter")).toBeTruthy();
+  const browseCalls = fake.calls.filter((c) => c.method === "evener/marketplace/browse");
+  expect(browseCalls.map((c) => c.params)).toEqual([{ name: "acme-plugins" }]);
+});
+
+test("the sheet-footer Install runs the one shared confirm, which renders primary", async () => {
+  const user = userEvent.setup();
+  const fake = connectReadyFakeClient();
+  extensionsStore.setState({
+    marketplaces: [MARKETPLACE_A],
+    plugins: [],
+    browseCatalogs: seededCatalogs({ "acme-plugins": [{ name: "linter" }] }),
+  });
+  fake.on("evener/plugin/install", (params) => {
+    expect(params).toEqual({ plugin: "linter", marketplace: "acme-plugins" });
+    return { plugins: [INSTALLED_LINTER] };
+  });
+  renderSection();
+  // The catalog row is a single target: it opens the sheet, and the row
+  // carries no Install of its own.
+  await user.click(foldSummary("acme-plugins"));
+  await user.click(within(groupOf("acme-plugins")).getByRole("button", { name: /linter/ }));
+  const sheetDialog = screen.getByRole("dialog", { name: "linter" });
+  const footerInstall = within(sheetDialog).getByRole("button", { name: "Install" });
+  await user.click(footerInstall);
+  // One shared confirm for the whole flow, rendered primary, not danger.
+  const confirm = screen.getByRole("dialog", { name: "Install plugin" });
+  const confirmInstall = within(confirm).getByRole("button", { name: "Install" }) as HTMLButtonElement;
+  expect(confirmInstall.className).not.toMatch(/danger/);
+  await user.click(confirmInstall);
+  await waitFor(() => expect(getToasts().some((t) => t.kind === "success" && t.text.includes("linter"))).toBe(true));
+});
+
+test("the install confirm states the marketplace's actual source, not just its name", async () => {
+  const user = userEvent.setup();
+  connectReadyFakeClient();
+  extensionsStore.setState({
+    marketplaces: [MARKETPLACE_A],
+    plugins: [],
+    browseCatalogs: seededCatalogs({ "acme-plugins": [{ name: "linter" }] }),
+  });
+  renderSection();
+  await user.click(foldSummary("acme-plugins"));
+  await user.click(within(groupOf("acme-plugins")).getByRole("button", { name: /linter/ }));
+  await user.click(screen.getByRole("button", { name: "Install" }));
+  const confirm = screen.getByRole("dialog", { name: "Install plugin" });
+  expect(within(confirm).getByText(/github: acme\/plugins/)).toBeTruthy();
+});
+
+test("cancelling the install confirm does not call installPlugin", async () => {
+  const user = userEvent.setup();
+  const fake = connectReadyFakeClient();
+  extensionsStore.setState({
+    marketplaces: [MARKETPLACE_A],
+    plugins: [],
+    browseCatalogs: seededCatalogs({ "acme-plugins": [{ name: "linter" }] }),
+  });
+  const installSpy = vi.fn();
+  fake.on("evener/plugin/install", installSpy);
+  renderSection();
+  await user.click(foldSummary("acme-plugins"));
+  await user.click(within(groupOf("acme-plugins")).getByRole("button", { name: /linter/ }));
+  await user.click(screen.getByRole("button", { name: "Install" }));
+  await user.click(screen.getByRole("button", { name: "Cancel" }));
+  expect(installSpy).not.toHaveBeenCalled();
+  // The sheet stays open behind the cancelled confirm.
+  expect(screen.getByRole("dialog", { name: "linter" })).toBeTruthy();
+});
+
+test("a failed install toasts failure", async () => {
+  const user = userEvent.setup();
+  const fake = connectReadyFakeClient();
+  extensionsStore.setState({
+    marketplaces: [MARKETPLACE_A],
+    plugins: [],
+    browseCatalogs: seededCatalogs({ "acme-plugins": [{ name: "linter" }] }),
+  });
+  fake.on("evener/plugin/install", () => {
+    throw new Error("boom");
+  });
+  renderSection();
+  await user.click(foldSummary("acme-plugins"));
+  await user.click(within(groupOf("acme-plugins")).getByRole("button", { name: /linter/ }));
+  await user.click(screen.getByRole("button", { name: "Install" }));
+  const confirm = screen.getByRole("dialog", { name: "Install plugin" });
+  await user.click(within(confirm).getByRole("button", { name: "Install" }));
+  await waitFor(() => expect(getToasts().some((t) => t.kind === "error" && t.text.includes("boom"))).toBe(true));
+});
+
+test("the install confirm's buttons disable while the install is in flight", async () => {
+  const user = userEvent.setup();
+  const fake = connectReadyFakeClient();
+  extensionsStore.setState({
+    marketplaces: [MARKETPLACE_A],
+    plugins: [],
+    browseCatalogs: seededCatalogs({ "acme-plugins": [{ name: "linter" }] }),
+  });
+  fake.on("evener/plugin/install", () => new Promise(() => {})); // never resolves - observe the mid-flight state
+  renderSection();
+  await user.click(foldSummary("acme-plugins"));
+  await user.click(within(groupOf("acme-plugins")).getByRole("button", { name: /linter/ }));
+  await user.click(screen.getByRole("button", { name: "Install" }));
+  const confirm = screen.getByRole("dialog", { name: "Install plugin" });
+  await user.click(within(confirm).getByRole("button", { name: "Install" }));
+  expect((within(confirm).getByRole("button", { name: "Install" }) as HTMLButtonElement).disabled).toBe(true);
+  expect((within(confirm).getByRole("button", { name: "Cancel" }) as HTMLButtonElement).disabled).toBe(true);
+});
+
+test("an install re-modes the open sheet in place and moves the row to the flat list", async () => {
+  const user = userEvent.setup();
+  const fake = connectReadyFakeClient();
+  extensionsStore.setState({
+    marketplaces: [MARKETPLACE_A],
+    plugins: [],
+    browseCatalogs: seededCatalogs({ "acme-plugins": [{ name: "linter" }] }),
+  });
+  fake.on("evener/plugin/install", () => ({ plugins: [INSTALLED_LINTER] }));
+  renderSection();
+  await user.click(foldSummary("acme-plugins"));
+  await user.click(within(groupOf("acme-plugins")).getByRole("button", { name: /linter/ }));
+  await user.click(screen.getByRole("button", { name: "Install" }));
+  const confirm = screen.getByRole("dialog", { name: "Install plugin" });
+  await user.click(within(confirm).getByRole("button", { name: "Install" }));
+  // The install landed: the open sheet re-modes to the installed editor in
+  // place (its switches appear), the confirm closes, and the plugin leaves
+  // the fold for the flat installed list under its group header. Where the
+  // keyboard lands through the confirm's exit is issue #8452.
+  const sheetDialog = await screen.findByRole("dialog", { name: "linter" });
+  await waitFor(() => expect(within(sheetDialog).getByRole("switch", { name: "Enabled by default" })).toBeTruthy());
+  await waitFor(() => expect(screen.queryByRole("dialog", { name: "Install plugin" })).toBeNull());
+  expect(groupOf("acme-plugins").querySelector('[data-kind="plugin-row"][data-mode="installed"]')).toBeTruthy();
+});

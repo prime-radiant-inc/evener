@@ -31,7 +31,9 @@ export interface PluginDetailTarget {
 }
 
 export interface PluginDetailSheetProps {
-  target: PluginDetailTarget;
+  /** The plugin the page has selected; null when nothing is open. The sheet
+   * stays mounted with no target so dismissal animates out. */
+  target: PluginDetailTarget | null;
   open: boolean;
   onClose: () => void;
   /** The shared install confirm's busy state; the section owns the confirm. */
@@ -58,7 +60,7 @@ export function PluginDetailSheet({ target, open, onClose, installDisabled, onIn
   const [pendingRemove, setPendingRemove] = useState(false);
 
   const entry =
-    plugins === null
+    plugins === null || target === null
       ? undefined
       : plugins.find((p) => p.plugin === target.plugin && p.marketplace === target.marketplace);
   const mode = entry !== undefined ? "installed" : "catalog";
@@ -67,15 +69,16 @@ export function PluginDetailSheet({ target, open, onClose, installDisabled, onIn
   // sheet closes when its entry disappears (its own remove completing, or
   // another client's), a catalog sheet when its catalog does. Re-derive on a
   // target switch - the page can replace the open pair without closing.
-  const targetKey = `${target.marketplace}/${target.plugin}`;
+  const targetKey = target === null ? "" : `${target.marketplace}/${target.plugin}`;
   const opened = useRef<{ key: string; mode: "installed" | "catalog" } | null>(null);
-  if (opened.current === null || opened.current.key !== targetKey) {
+  if (target !== null && (opened.current === null || opened.current.key !== targetKey)) {
     opened.current = { key: targetKey, mode };
   }
 
-  const marketplaceEntry = (marketplaces ?? []).find((m) => m.name === target.marketplace);
-  const cache = browseCatalogs.get(target.marketplace);
-  const catalogEntry = cache?.status === "loaded" ? cache.plugins.find((p) => p.name === target.plugin) : undefined;
+  const marketplaceEntry =
+    target === null ? undefined : (marketplaces ?? []).find((m) => m.name === target.marketplace);
+  const cache = target === null ? undefined : browseCatalogs.get(target.marketplace);
+  const catalogEntry = cache?.status === "loaded" ? cache.plugins.find((p) => p.name === target?.plugin) : undefined;
   const description = catalogEntry?.description;
 
   // A confirm that outlives its own subject must not haunt the next open:
@@ -86,7 +89,7 @@ export function PluginDetailSheet({ target, open, onClose, installDisabled, onIn
   }, [targetKey, open]);
 
   useEffect(() => {
-    if (!open) return;
+    if (!open || target === null) return;
     const openedMode = opened.current?.mode;
     if (openedMode === "installed") {
       // The installed list landing without the pair means the editor's
@@ -100,14 +103,14 @@ export function PluginDetailSheet({ target, open, onClose, installDisabled, onIn
       else if (cache === undefined) onClose();
       else if (cache.status === "loaded" && catalogEntry === undefined) onClose();
     }
-  }, [open, plugins, entry, marketplaces, marketplaceEntry, cache, catalogEntry, onClose]);
+  }, [open, target, plugins, entry, marketplaces, marketplaceEntry, cache, catalogEntry, onClose]);
 
   // Lazy catalog browse for the description. browseMarketplace no-ops when
   // the marketplace already has a cache entry (loaded, errored, or in
   // flight - see the store's own comment), so this fires once per
   // marketplace, not once per open.
   useEffect(() => {
-    if (!open) return;
+    if (!open || target === null) return;
     if (!store.getState().browseCatalogs.has(target.marketplace)) {
       void store.getState().browseMarketplace(target.marketplace);
     }
@@ -117,12 +120,12 @@ export function PluginDetailSheet({ target, open, onClose, installDisabled, onIn
   // catalog sheet shows no Contents - spec decision 2). fetchPluginComponents
   // no-ops for keys the cache already holds.
   useEffect(() => {
-    if (open && mode === "installed") {
+    if (open && target !== null && mode === "installed") {
       void store.getState().fetchPluginComponents([target]);
     }
   }, [open, mode, target, store]);
 
-  const componentsEntry = pluginComponents.get(pluginComponentsKey(target));
+  const componentsEntry = target === null ? undefined : pluginComponents.get(pluginComponentsKey(target));
 
   // Any commit that takes away the control holding the keyboard - the
   // Upgrade button a successful upgrade unmounts, or the remove confirm's
@@ -133,6 +136,7 @@ export function PluginDetailSheet({ target, open, onClose, installDisabled, onIn
   useFocusRehome(focusRoot);
 
   function handleRetryComponents(): void {
+    if (target === null) return;
     // The reload is the store's own drop-and-reread: fetchPluginComponents
     // never re-requests a key the cache already holds - a settled error
     // entry included - so only the store dropping the entry makes a fresh
@@ -141,7 +145,7 @@ export function PluginDetailSheet({ target, open, onClose, installDisabled, onIn
   }
 
   async function handleToggleEnable(currentlyEnabled: boolean): Promise<void> {
-    if (mutationDisabled) return;
+    if (target === null || mutationDisabled) return;
     try {
       if (currentlyEnabled) await store.getState().disablePlugin(target.plugin, target.marketplace);
       else await store.getState().enablePlugin(target.plugin, target.marketplace);
@@ -151,7 +155,7 @@ export function PluginDetailSheet({ target, open, onClose, installDisabled, onIn
   }
 
   async function handleToggleAutoUpgrade(currentlyAutoUpgrade: boolean): Promise<void> {
-    if (mutationDisabled) return;
+    if (target === null || mutationDisabled) return;
     try {
       await store.getState().setPluginAutoUpgrade(target.plugin, target.marketplace, !currentlyAutoUpgrade);
     } catch (err) {
@@ -160,7 +164,7 @@ export function PluginDetailSheet({ target, open, onClose, installDisabled, onIn
   }
 
   async function handleUpgrade(): Promise<void> {
-    if (mutationDisabled) return;
+    if (target === null || mutationDisabled) return;
     try {
       await store.getState().upgradePlugin(target.plugin, target.marketplace);
       toasts.push("success", `Upgraded ${target.plugin}`);
@@ -170,7 +174,7 @@ export function PluginDetailSheet({ target, open, onClose, installDisabled, onIn
   }
 
   async function handleConfirmRemove(): Promise<void> {
-    if (mutationDisabled) return;
+    if (target === null || mutationDisabled) return;
     try {
       await store.getState().removePlugin(target.plugin, target.marketplace);
       toasts.push("success", `Removed ${target.plugin}`);
@@ -188,7 +192,7 @@ export function PluginDetailSheet({ target, open, onClose, installDisabled, onIn
   // installed entry's metadata stays today's rows.
   const metaRows = pluginMetadataRows({
     version: mode === "installed" && entry !== undefined ? `v${entry.version || "unknown"}` : undefined,
-    marketplace: target.marketplace,
+    marketplace: target?.marketplace ?? "",
     source: marketplaceEntry !== undefined ? marketplaceSourceLabel(marketplaceEntry.source) : undefined,
     author: mode === "catalog" ? catalogEntry?.author : undefined,
   });
@@ -206,7 +210,7 @@ export function PluginDetailSheet({ target, open, onClose, installDisabled, onIn
       <Sheet
         open={open}
         onClose={onClose}
-        title={target.plugin}
+        title={target?.plugin ?? ""}
         side={isMobile ? "bottom" : "right"}
         size="standard"
         footer={
@@ -266,7 +270,7 @@ export function PluginDetailSheet({ target, open, onClose, installDisabled, onIn
         onConfirm={() => void handleConfirmRemove()}
         onCancel={() => setPendingRemove(false)}
       >
-        {`Remove plugin "${target.plugin}"?`}
+        {target !== null ? `Remove plugin "${target.plugin}"?` : ""}
       </ConfirmDialog>
     </div>
   );
