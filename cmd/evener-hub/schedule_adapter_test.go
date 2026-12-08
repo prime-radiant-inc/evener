@@ -2007,6 +2007,17 @@ func TestScheduleAdapter_ClassifyCreateErrors(t *testing.T) {
 	if got := classifyScheduleCreateError(plainErr); errors.Is(got, schedule.ErrMutationUnknown) || errors.Is(got, schedule.ErrLaunchRejected) || errors.Is(got, schedule.ErrMutationRejected) {
 		t.Errorf("classifyScheduleCreateError(plain eof) = %v, want unwrapped transport error", got)
 	}
+
+	// Pre-spawn ctx cancellation wrapped in NotAccepted (as startRefused does)
+	// must stay unclassified so shutdown never records StatusFailed.
+	_, canceledStartErr := startRefused(launchRefusal(context.Canceled), "mut-ctx-cancel")
+	if got := classifyScheduleCreateError(canceledStartErr); errors.Is(got, schedule.ErrLaunchRejected) || errors.Is(got, schedule.ErrMutationRejected) {
+		t.Errorf("classifyScheduleCreateError(startRefused ctx.Canceled) = %v, want unwrapped", got)
+	}
+	_, deadlineStartErr := startRefused(launchRefusal(context.DeadlineExceeded), "mut-ctx-deadline")
+	if got := classifyScheduleCreateError(deadlineStartErr); errors.Is(got, schedule.ErrLaunchRejected) || errors.Is(got, schedule.ErrMutationRejected) {
+		t.Errorf("classifyScheduleCreateError(startRefused ctx.DeadlineExceeded) = %v, want unwrapped", got)
+	}
 }
 
 type faultReadSource struct {
@@ -2364,6 +2375,9 @@ func TestScheduleAdapter_ClassifyStartTurnLaunchRefusals(t *testing.T) {
 		appwire.SessionUnavailable("local daemon unavailable: eof"),
 		appwire.Unavailable("peer disconnected"),
 		appwire.LifecycleUnavailable("preparing"),
+		appwire.BackpressureRefusal("mut-bp", "queue saturated"),
+		appwire.HardCapRefusal("mut-hc", "queue full"),
+		causedWireError{wire: appwire.HubLaunchError("canceled").NotAccepted("mut-cancel"), cause: context.Canceled},
 	}
 	for _, err := range transients {
 		if got := classifyScheduleStartTurnError(cfg, ref, err); errors.Is(got, schedule.ErrLaunchRejected) {

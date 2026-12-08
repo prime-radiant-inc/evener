@@ -5674,3 +5674,81 @@ created_at = "2026-12-07T07:00:00Z"
 		}
 	})
 }
+
+func TestTick_ContextCancelAndBackpressureStayClaimedWithoutFailing(t *testing.T) {
+	t.Parallel()
+
+	t.Run("create_ctx_cancel_leaves_claimed_without_terminal_run_or_streak", func(t *testing.T) {
+		t.Parallel()
+		dir := t.TempDir()
+		store := NewStore(filepath.Join(dir, "state.json"))
+		anchor := time.Date(2026, 12, 7, 7, 0, 0, 0, time.UTC)
+		slot := time.Date(2026, 12, 7, 8, 0, 0, 0, time.UTC)
+		writeJobFile(t, dir, "ctx-create", `
+cron = "0 * * * *"
+timezone = "UTC"
+session = "fresh"
+model = "anthropic/claude-sonnet-4.5"
+cwd = "/srv/repo"
+prompt = "go"
+created_at = "2026-12-07T07:00:00Z"
+`, anchor)
+
+		ctx, cancel := context.WithCancel(context.Background())
+		fake := newFakeAdapter(slot.Add(time.Second))
+		fake.onCreate = func(LaunchInput) (LaunchResult, error, bool) {
+			cancel()
+			// Even if an adapter returned ErrLaunchRejected alongside ctx cancel,
+			// createAndStart must not record StatusFailed for a canceled context.
+			return LaunchResult{}, fmt.Errorf("%w: %w", ErrLaunchRejected, context.Canceled), true
+		}
+
+		loop := NewLoop(dir, store, fake)
+		if err := loop.Tick(ctx); !errors.Is(err, context.Canceled) {
+			t.Fatalf("Tick(ctx cancel in create) = %v, want context.Canceled", err)
+		}
+		js := loadJobState(t, store, "ctx-create")
+		if js.ActiveRun == nil || js.ActiveRun.Status != StatusClaimed || js.FailStreak != 0 || len(js.Runs) != 0 {
+			t.Fatalf("ctx-create after shutdown cancel = %+v, want claimed / streak=0 / 0 runs", js)
+		}
+	})
+
+	t.Run("start_turn_backpressure_keeps_claimed_and_retries_same_mutation_id", func(t *testing.T) {
+		t.Parallel()
+		dir := t.TempDir()
+		store := NewStore(filepath.Join(dir, "state.json"))
+		anchor := time.Date(2026, 12, 7, 7, 0, 0, 0, time.UTC)
+		slot := time.Date(2026, 12, 7, 8, 0, 0, 0, time.UTC)
+		writeJobFile(t, dir, "bp-start", `
+cron = "0 * * * *"
+timezone = "UTC"
+session = "local:sess-bp"
+prompt = "go"
+created_at = "2026-12-07T07:00:00Z"
+`, anchor)
+
+		fake := newFakeAdapter(slot.Add(time.Second))
+		fake.addTarget("local:sess-bp", "inst-bp", false)
+		fake.onStart = func(in TurnInput) (TurnResult, error, bool) {
+			return TurnResult{}, appwire.BackpressureRefusal(in.ClientMutationID, "queue saturated"), true
+		}
+
+		loop := NewLoop(dir, store, fake)
+		if err := loop.Tick(context.Background()); err != nil {
+			t.Fatalf("Tick 1: %v", err)
+		}
+		js := loadJobState(t, store, "bp-start")
+		if js.ActiveRun == nil || js.ActiveRun.Status != StatusClaimed || js.ActiveRun.Attempt != 1 || js.FailStreak != 0 || len(js.Runs) != 0 {
+			t.Fatalf("bp-start after backpressure = %+v, want claimed attempt=1 streak=0 0 runs", js)
+		}
+
+		fake.onStart = nil
+		fake.advance(time.Minute)
+		if err := loop.Tick(context.Background()); err != nil {
+			t.Fatalf("Tick 2: %v", err)
+		}
+		if len(fake.startCalls) != 2 || fake.startCalls[0].ClientMutationID != fake.startCalls[1].ClientMutationID {
+			t.Fatalf("startCalls = %+v, want 2 calls with identical ClientMutationID", fake.startCalls)
+		}
+	})
+}

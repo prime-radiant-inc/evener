@@ -1117,6 +1117,8 @@ func (l *Loop) dispatchStartTurn(ctx context.Context, job loadedJob, js *JobStat
 	}
 
 	switch {
+	case ctx.Err() != nil:
+		return js, false, ctx.Err()
 	case errors.Is(startErr, ErrLaunchRejected):
 		updated, err := l.recordTerminalRun(ctx, job, run, StatusFailed, "", startErr.Error(), now)
 		return updated, false, err
@@ -1196,6 +1198,10 @@ func (l *Loop) createAndStart(ctx context.Context, job loadedJob, run Run, now t
 	if err == nil {
 		updated, _, mErr := l.adoptCreatedAsRunning(job.def, run, Created(res), now, recreated)
 		return updated, mErr
+	}
+
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
 	}
 
 	if errors.Is(err, ErrLaunchRejected) {

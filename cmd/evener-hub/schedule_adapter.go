@@ -689,8 +689,14 @@ func classifyScheduleCreateError(err error) error {
 	if err == nil {
 		return nil
 	}
+	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return err
+	}
 	wire, hasWire := wireErrorFromError(err)
 	data, hasData := typedWireErrorData(err)
+	if hasData && (data.RetryDisposition == appwire.RetryDispositionAutomatic || data.EvenerErrorInfo == appwire.ErrorConnectionBackpressure) {
+		return err
+	}
 	if hasData && data.MutationOutcome == appwire.MutationOutcomeUnknown {
 		// Only blocked-disposition unknowns (such as CreationStore uncertain
 		// pre-spawn failures) map to ErrMutationUnknown; spawned-state partial
@@ -717,6 +723,9 @@ func classifyScheduleStartTurnError(cfg hubcore.WebConfig, ref string, err error
 	if err == nil {
 		return nil
 	}
+	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return err
+	}
 	if isDeadSessionError(err) && (isLocalSessionKnownInPast(cfg, ref) || isLocalDeadSessionUnconfirmed(context.Background(), cfg, ref)) {
 		return err
 	}
@@ -725,6 +734,9 @@ func classifyScheduleStartTurnError(cfg hubcore.WebConfig, ref string, err error
 	}
 	wire, hasWire := wireErrorFromError(err)
 	data, hasData := typedWireErrorData(err)
+	if hasData && (data.RetryDisposition == appwire.RetryDispositionAutomatic || data.EvenerErrorInfo == appwire.ErrorConnectionBackpressure) {
+		return err
+	}
 	if hasData && data.MutationOutcome == appwire.MutationOutcomeUnknown {
 		return err
 	}
