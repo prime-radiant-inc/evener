@@ -94,7 +94,7 @@ var acpMCPSchemaExpectations = map[string]acpMCPSchemaExpectation{
 // properties carry their decoded JSON types, whose required names all exist as
 // properties, and whose handler-refused names stay absent.
 func TestServeACPMCPToolsAdvertiseTypedArgumentSchemas(t *testing.T) {
-	_, _, _, session := bootTaskSurface(t)
+	_, _, _, session := bootMCPSurface(t, "mcp-task-surface")
 
 	raw, class, code := session.call(5, "tools/list", map[string]any{}, mcpHelperCallWait)
 	if class != mcpReplyResult {
@@ -201,7 +201,7 @@ func schemaType(t *testing.T, label string, raw json.RawMessage) string {
 // override is absent from both nested task_list item schemas, because the ACP
 // worker has no provider profiles.
 func TestServeACPMCPTaskListSchemaOmitsReasoningEffortAtEveryLevel(t *testing.T) {
-	_, _, _, session := bootTaskSurface(t)
+	_, _, _, session := bootMCPSurface(t, "mcp-task-surface")
 
 	raw, class, code := session.call(5, "tools/list", map[string]any{}, mcpHelperCallWait)
 	if class != mcpReplyResult {

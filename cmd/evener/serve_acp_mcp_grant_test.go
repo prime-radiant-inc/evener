@@ -96,8 +96,7 @@ func callNotesRead(session *mcpSession) (mcpReplyClass, int) {
 // a doctored grant must be refused as no admitted binding (-32010), not as an
 // internal error.
 func TestServeACPMCPWrongGrantRefusedWithBindingCode(t *testing.T) {
-	f := newACPMCPFixture(t)
-	f.writeHarnesses(f.wireHarness("acp-wire-mcp-peer") + "\n[mcp.fixture]\ntools = true\n")
+	f := newOptedInFixture(t)
 	client, entry, closeOwner := f.boot("--acp-harness", "fixture")
 	defer closeOwner()
 

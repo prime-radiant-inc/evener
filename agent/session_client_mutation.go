@@ -2815,20 +2815,7 @@ func (s *HeadlessClientMutationStore) SetHumanNote(clientMutationID, note string
 	if err != nil {
 		return appwire.NotesHumanSetResponse{}, NormalizeClientMutationError(clientMutationID, err)
 	}
-	if lookup.Record.OperationState == clientMutationOperationRejected {
-		return appwire.NotesHumanSetResponse{}, clientMutationRejectionError(lookup.Record)
-	}
-	var response appwire.NotesHumanSetResponse
-	if err := replayClientMutationResult(lookup.Record, &response); err != nil {
-		return response, NormalizeClientMutationError(clientMutationID, err)
-	}
-	response.Note = stripTextControls(response.Note)
-	disposition := appwire.MutationDispositionApplied
-	if lookup.Disposition == clientMutationDispositionReplayed {
-		disposition = appwire.MutationDispositionReplayed
-	}
-	response.Receipt = mutationReceipt(s.store.sessionID, lookup.Record, disposition, lookup.Record.ProjectionState)
-	return response, nil
+	return replayNotesHumanSetResponse(s.store.sessionID, clientMutationID, lookup)
 }
 
 // RemoveSessionURL commits the removal of one URL entry. The entry id and the
@@ -2896,20 +2883,9 @@ func (s *HeadlessClientMutationStore) RemoveSessionURL(clientMutationID, id stri
 		// would drop the addition.
 		missing := false
 		err := s.cfg.UpdateMeta(func(meta *schema.SessionMeta) {
-			remaining := make([]schema.SessionURL, 0, len(meta.SessionURLs))
-			found := false
-			for _, entry := range meta.SessionURLs {
-				if entry.ID == id {
-					found = true
-					continue
-				}
-				remaining = append(remaining, entry)
-			}
-			if !found {
+			if !ApplySessionURLRemove(&meta.SessionURLs, id) {
 				missing = true
-				return
 			}
-			meta.SessionURLs = remaining
 		})
 		if err != nil {
 			return err

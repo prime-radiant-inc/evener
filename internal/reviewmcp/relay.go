@@ -5,13 +5,13 @@
 package reviewmcp
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"net"
 	"net/http"
 	"os"
-	"strings"
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -60,7 +60,7 @@ func (r Relay) Call(ctx context.Context, tool string, arguments json.RawMessage)
 	}
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://worker/call", strings.NewReader(string(body)))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://worker/call", bytes.NewReader(body))
 	if err != nil {
 		return Answer{}, err
 	}

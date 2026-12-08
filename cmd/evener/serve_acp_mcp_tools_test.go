@@ -159,8 +159,7 @@ func waitSessionURLGone(t *testing.T, stateDir, sessionID, id string) {
 // written through the surface while the human whiteboard stays untouched, and
 // the URL add/remove move the persisted session meta.
 func TestServeACPMCPNotesToolsAnswer(t *testing.T) {
-	f := newACPMCPFixture(t)
-	f.writeHarnesses(f.wireHarness("acp-wire-mcp-peer") + "\n[mcp.fixture]\ntools = true\n")
+	f := newOptedInFixture(t)
 	client, entry, closeOwner := f.boot("--acp-harness", "fixture")
 	defer closeOwner()
 
@@ -280,8 +279,7 @@ func TestServeACPMCPNotesToolsAnswer(t *testing.T) {
 // JSON-RPC error objects with their stable codes. None of these calls changes
 // the URL list.
 func TestServeACPMCPNotesToolRealRefusals(t *testing.T) {
-	f := newACPMCPFixture(t)
-	f.writeHarnesses(f.wireHarness("acp-wire-mcp-peer") + "\n[mcp.fixture]\ntools = true\n")
+	f := newOptedInFixture(t)
 	client, entry, closeOwner := f.boot("--acp-harness", "fixture")
 	defer closeOwner()
 
@@ -338,8 +336,7 @@ func TestServeACPMCPNotesToolRealRefusals(t *testing.T) {
 // successful result, never the live-prompt refusal or the not-implemented
 // refusal. The idle half stays pinned by the gates test.
 func TestServeACPMCPLiveParentNotesAgentSetSucceeds(t *testing.T) {
-	f := newACPMCPFixture(t)
-	f.writeHarnesses(f.wireHarness("acp-wire-mcp-peer") + "\n[mcp.fixture]\ntools = true\n")
+	f := newOptedInFixture(t)
 	client, entry, closeOwner := f.boot("--acp-harness", "fixture")
 	defer closeOwner()
 
@@ -393,8 +390,7 @@ func countSessionURLs(meta schema.SessionMeta, want string) int {
 // call succeeds, answers the same stored note, and the durable meta holds one
 // agent whiteboard with that value rather than a duplicated effect.
 func TestServeACPMCPNotesAgentSetResendAfterLostReply(t *testing.T) {
-	f := newACPMCPFixture(t)
-	f.writeHarnesses(f.wireHarness("acp-wire-mcp-peer") + "\n[mcp.fixture]\ntools = true\n")
+	f := newOptedInFixture(t)
 	client, entry, closeOwner := f.boot("--acp-harness", "fixture")
 	defer closeOwner()
 
@@ -459,8 +455,7 @@ func TestServeACPMCPNotesAgentSetResendAfterLostReply(t *testing.T) {
 // entry for the canonical URL, and the durable entry's original id, addedBy and
 // addedAt, so the retry neither mints a fresh id nor bumps addedAt.
 func TestServeACPMCPURLsAddResendKeepsEntry(t *testing.T) {
-	f := newACPMCPFixture(t)
-	f.writeHarnesses(f.wireHarness("acp-wire-mcp-peer") + "\n[mcp.fixture]\ntools = true\n")
+	f := newOptedInFixture(t)
 	client, entry, closeOwner := f.boot("--acp-harness", "fixture")
 	defer closeOwner()
 
@@ -538,8 +533,7 @@ func TestServeACPMCPURLsAddResendKeepsEntry(t *testing.T) {
 // not a JSON-RPC error — because the entry is already gone. The durable meta
 // no longer holds it and the rest of the URL list stays intact.
 func TestServeACPMCPURLsRemoveResendRefused(t *testing.T) {
-	f := newACPMCPFixture(t)
-	f.writeHarnesses(f.wireHarness("acp-wire-mcp-peer") + "\n[mcp.fixture]\ntools = true\n")
+	f := newOptedInFixture(t)
 	client, entry, closeOwner := f.boot("--acp-harness", "fixture")
 	defer closeOwner()
 
@@ -622,8 +616,7 @@ func TestServeACPMCPURLsRemoveResendRefused(t *testing.T) {
 // lost update: two helpers issue one mutating call each concurrently, and once
 // both answers are in, the durable meta holds both effects.
 func TestServeACPMCPConcurrentToolCallsKeepBothEffects(t *testing.T) {
-	f := newACPMCPFixture(t)
-	f.writeHarnesses(f.wireHarness("acp-wire-mcp-peer") + "\n[mcp.fixture]\ntools = true\n")
+	f := newOptedInFixture(t)
 	client, entry, closeOwner := f.boot("--acp-harness", "fixture")
 	defer closeOwner()
 
@@ -719,8 +712,7 @@ func TestServeACPMCPConcurrentToolCallsKeepBothEffects(t *testing.T) {
 // and a subsequent surface read shows the durable state the first attempt
 // produced.
 func TestServeACPMCPHumanMutationRetryReplays(t *testing.T) {
-	f := newACPMCPFixture(t)
-	f.writeHarnesses(f.wireHarness("acp-wire-mcp-peer") + "\n[mcp.fixture]\ntools = true\n")
+	f := newOptedInFixture(t)
 	client, entry, closeOwner := f.boot("--acp-harness", "fixture")
 	defer closeOwner()
 
@@ -809,8 +801,7 @@ func TestServeACPMCPHumanMutationRetryReplays(t *testing.T) {
 // SaveSessionMeta refuses with ErrSessionDeleted (schema.writeSessionMetaLocked
 // checks the tombstone at save time only, not at load time).
 func TestServeACPMCPMutatorsRefuseWhenMetaSaveFails(t *testing.T) {
-	f := newACPMCPFixture(t)
-	f.writeHarnesses(f.wireHarness("acp-wire-mcp-peer") + "\n[mcp.fixture]\ntools = true\n")
+	f := newOptedInFixture(t)
 	client, entry, closeOwner := f.boot("--acp-harness", "fixture")
 	defer closeOwner()
 

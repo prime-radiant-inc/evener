@@ -28,10 +28,10 @@ import (
 // surface, and requires the call to stay unanswered while the lock is held,
 // then to answer and persist once it is released. Today the serve writes do
 // not join any cross-process lock, so the call answers while the lock is held.
-const serveTaskStoreLockObservation = 3 * time.Second
+const serveTaskStoreLockObservation = 500 * time.Millisecond
 
 func TestServeACPMCPTaskMutationHonorsStoreLock(t *testing.T) {
-	f, client, entry, session := bootTaskSurface(t)
+	f, client, entry, session := bootMCPSurface(t, "mcp-task-surface")
 	hold := f.startHeldTurn(client, entry)
 	defer f.cancelHeldTurn(client, entry, hold.Turn)
 

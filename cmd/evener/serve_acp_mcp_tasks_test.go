@@ -8,8 +8,6 @@ import (
 	"testing"
 
 	taskpkg "primeradiant.com/evener/agent/task"
-	"primeradiant.com/evener/appwire"
-	"primeradiant.com/evener/rendezvous"
 )
 
 // The task_list surface keeps the native tool contract from
@@ -141,24 +139,6 @@ func assertTaskEntriesMatchStore(t *testing.T, got []observedTask, want []taskpk
 	}
 }
 
-// bootTaskSurface starts one opted-in parent through the real serve process and
-// completes one turn, which commits the binding and leaves the parent idle. A
-// caller that needs a live prompt starts a held turn after seeding.
-func bootTaskSurface(t *testing.T) (*acpMCPFixture, *appwire.Client, rendezvous.Entry, *mcpSession) {
-	t.Helper()
-	f := newACPMCPFixture(t)
-	f.writeHarnesses(f.wireHarness("acp-wire-mcp-peer") + "\n[mcp.fixture]\ntools = true\n")
-	client, entry, closeOwner := f.boot("--acp-harness", "fixture")
-	t.Cleanup(closeOwner)
-	f.completeTurn(client, entry, "mcp-task-surface")
-
-	stdio := requireEvenerStdio(t, f.recordedServers("session-new-mcp.json"))
-	session := launchMCPHelperAfterBinding(t, stdio)
-	t.Cleanup(session.close)
-	initializeMCPHelper(t, session)
-	return f, client, entry, session
-}
-
 // taskCall relays one task_list call and returns the tool result when the
 // surface answered one.
 func taskCall(t *testing.T, session *mcpSession, id int, arguments map[string]any) (mcpNotesToolResult, mcpReplyClass, int) {
@@ -170,7 +150,7 @@ func taskCall(t *testing.T, session *mcpSession, id int, arguments map[string]an
 // parent answers the session task list the durable store holds, in store order.
 // The read carries no live-prompt gate.
 func TestServeACPMCPTaskBareViewAtIdleParent(t *testing.T) {
-	f, _, entry, session := bootTaskSurface(t)
+	f, _, entry, session := bootMCPSurface(t, "mcp-task-surface")
 
 	seedTaskStore(t, f.state, entry.SessionID, []taskpkg.TaskInput{
 		{Type: taskpkg.TaskTypeImplement, Description: "scaffold the surface", Prompt: "scaffold it"},
@@ -191,7 +171,7 @@ func TestServeACPMCPTaskBareViewAtIdleParent(t *testing.T) {
 // TestServeACPMCPTaskBareViewAtLiveParent pins that a bare task_list answers the
 // same list while a prompt is live: the read has no live-prompt gate.
 func TestServeACPMCPTaskBareViewAtLiveParent(t *testing.T) {
-	f, client, entry, session := bootTaskSurface(t)
+	f, client, entry, session := bootMCPSurface(t, "mcp-task-surface")
 
 	seedTaskStore(t, f.state, entry.SessionID, []taskpkg.TaskInput{
 		{Type: taskpkg.TaskTypeImplement, Description: "work the surface", Prompt: "work it"},
@@ -217,7 +197,7 @@ func TestServeACPMCPTaskBareViewAtLiveParent(t *testing.T) {
 // completed task carries settled=true, and the auto-advanced next task carries
 // started=true and is the current in_progress task.
 func TestServeACPMCPTaskAddSteersStore(t *testing.T) {
-	f, client, entry, session := bootTaskSurface(t)
+	f, client, entry, session := bootMCPSurface(t, "mcp-task-surface")
 
 	seedTaskStore(t, f.state, entry.SessionID, []taskpkg.TaskInput{
 		{Type: taskpkg.TaskTypeImplement, Description: "finish the seed task", Prompt: "finish it"},
@@ -287,7 +267,7 @@ func TestServeACPMCPTaskAddSteersStore(t *testing.T) {
 // applies the status change and appended notes to the durable store and returns
 // the updated snapshot with the started marker for the newly current task.
 func TestServeACPMCPTaskUpdateSteersStore(t *testing.T) {
-	f, client, entry, session := bootTaskSurface(t)
+	f, client, entry, session := bootMCPSurface(t, "mcp-task-surface")
 
 	seedTaskStore(t, f.state, entry.SessionID, []taskpkg.TaskInput{
 		{Type: taskpkg.TaskTypeImplement, Description: "surface task one", Prompt: "do one"},
@@ -342,7 +322,7 @@ func TestServeACPMCPTaskUpdateSteersStore(t *testing.T) {
 // update. Each is an isError result, never a JSON-RPC error, and none changes
 // the store.
 func TestServeACPMCPTaskRefusals(t *testing.T) {
-	f, client, entry, session := bootTaskSurface(t)
+	f, client, entry, session := bootMCPSurface(t, "mcp-task-surface")
 
 	seedTaskStore(t, f.state, entry.SessionID, []taskpkg.TaskInput{
 		{Type: taskpkg.TaskTypeImplement, Description: "current task", Prompt: "work it"},
@@ -399,7 +379,7 @@ func TestServeACPMCPTaskRefusals(t *testing.T) {
 // with a new store-assigned id. The surface does not deduplicate retries; a
 // client reconciles them from the returned snapshot.
 func TestServeACPMCPTaskRetriedAddDuplicates(t *testing.T) {
-	f, client, entry, session := bootTaskSurface(t)
+	f, client, entry, session := bootMCPSurface(t, "mcp-task-surface")
 
 	seedTaskStore(t, f.state, entry.SessionID, []taskpkg.TaskInput{
 		{Type: taskpkg.TaskTypeImplement, Description: "current task", Prompt: "work it"},
@@ -472,7 +452,7 @@ func TestServeACPMCPTaskRetriedAddDuplicates(t *testing.T) {
 // non-idempotence of notes: a retried update carrying the same note line
 // appends that line twice, because notes accumulate rather than replace.
 func TestServeACPMCPTaskRetriedUpdateDuplicatesNote(t *testing.T) {
-	f, client, entry, session := bootTaskSurface(t)
+	f, client, entry, session := bootMCPSurface(t, "mcp-task-surface")
 
 	seedTaskStore(t, f.state, entry.SessionID, []taskpkg.TaskInput{
 		{Type: taskpkg.TaskTypeImplement, Description: "current task", Prompt: "work it"},
@@ -528,7 +508,7 @@ func TestServeACPMCPTaskRetriedUpdateDuplicatesNote(t *testing.T) {
 // The pin holds on today's minimal schema and stays load-bearing once typed
 // schemas land.
 func TestServeACPMCPTaskSchemaOmitsReasoningEffort(t *testing.T) {
-	_, _, _, session := bootTaskSurface(t)
+	_, _, _, session := bootMCPSurface(t, "mcp-task-surface")
 
 	raw, class, code := session.call(5, "tools/list", map[string]any{}, mcpHelperCallWait)
 	if class != mcpReplyResult {
@@ -575,7 +555,7 @@ func TestServeACPMCPTaskSchemaOmitsReasoningEffort(t *testing.T) {
 // parent draw the live-prompt refusal (-32012), while a bare call never does.
 // A bare call is a read; only a mutating call belongs to a live prompt.
 func TestServeACPMCPTaskMutatorGate(t *testing.T) {
-	f, _, entry, session := bootTaskSurface(t)
+	f, _, entry, session := bootMCPSurface(t, "mcp-task-surface")
 
 	seedTaskStore(t, f.state, entry.SessionID, []taskpkg.TaskInput{
 		{Type: taskpkg.TaskTypeImplement, Description: "idle task", Prompt: "work it"},

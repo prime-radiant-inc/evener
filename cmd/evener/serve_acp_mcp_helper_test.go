@@ -425,8 +425,7 @@ func launchMCPHelperAfterBinding(t *testing.T, stdio *acp.McpServerStdio) *mcpSe
 // names while session/new is still unanswered, i.e. before the binding
 // commits.
 func TestServeACPMCPHelperAnswersBeforeBindingCommit(t *testing.T) {
-	f := newACPMCPFixture(t)
-	f.writeHarnesses(f.wireHarness("acp-wire-mcp-peer") + "\n[mcp.fixture]\ntools = true\n")
+	f := newOptedInFixture(t)
 	_, _, closeOwner := f.boot("--acp-harness", "fixture")
 	defer closeOwner()
 
@@ -448,8 +447,7 @@ func TestServeACPMCPHelperAnswersBeforeBindingCommit(t *testing.T) {
 // before session/new commits is refused with a JSON-RPC error object carrying
 // a stable code, not a tool result.
 func TestServeACPMCPToolsCallRefusedBeforeBinding(t *testing.T) {
-	f := newACPMCPFixture(t)
-	f.writeHarnesses(f.wireHarness("acp-wire-mcp-peer") + "\n[mcp.fixture]\ntools = true\n")
+	f := newOptedInFixture(t)
 	_, _, closeOwner := f.boot("--acp-harness", "fixture")
 	defer closeOwner()
 
@@ -468,8 +466,7 @@ func TestServeACPMCPToolsCallRefusedBeforeBinding(t *testing.T) {
 // leaves the parent idle. Every refusal code stays distinct from the
 // pre-commit binding refusal.
 func TestServeACPMCPToolsNotImplementedAfterBinding(t *testing.T) {
-	f := newACPMCPFixture(t)
-	f.writeHarnesses(f.wireHarness("acp-wire-mcp-peer") + "\n[mcp.fixture]\ntools = true\n")
+	f := newOptedInFixture(t)
 	client, entry, closeOwner := f.boot("--acp-harness", "fixture")
 	defer closeOwner()
 

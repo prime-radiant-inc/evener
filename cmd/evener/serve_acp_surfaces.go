@@ -277,7 +277,8 @@ type acpMCPService struct {
 	// at resume and every later surface mutation publish from one incarnation.
 	tasks *taskpkg.TaskStore
 	// emit publishes a surface mutation's event after its durable write lands.
-	// It is nil until the worker's server exists.
+	// The worker passes its bound method at construction, so it is never nil;
+	// the worker's own RecordAppEvent guards delivery until its server exists.
 	emit func(events.SessionEvent)
 	// audit appends the memory mutation journal. It is set once at start.
 	audit *mcpMemoryAuditWriter
@@ -567,11 +568,9 @@ func (s *acpMCPService) urlsRemove(raw json.RawMessage) reviewmcp.Answer {
 // completed task and the auto-advanced current task inline. Native store
 // refusals are tool-level errors.
 func (s *acpMCPService) taskList(raw json.RawMessage) reviewmcp.Answer {
-	args := map[string]any{}
-	if len(raw) > 0 && string(raw) != "null" {
-		if err := json.Unmarshal(raw, &args); err != nil {
-			return toolErrorAnswer(fmt.Errorf("task_list: decode arguments: %w", err))
-		}
+	args, err := toolArguments(raw)
+	if err != nil {
+		return toolErrorAnswer(fmt.Errorf("task_list: %w", err))
 	}
 	adds, updates, err := agent.DecodeTaskListArgs(args, false)
 	if err != nil {
@@ -610,9 +609,6 @@ func (s *acpMCPService) taskList(raw json.RawMessage) reviewmcp.Answer {
 // only after a successful save, so a refused or failed mutation publishes
 // nothing.
 func (s *acpMCPService) publishNotes() {
-	if s.emit == nil {
-		return
-	}
 	meta, read := s.metaSnapshot()
 	if !read {
 		return
@@ -623,9 +619,6 @@ func (s *acpMCPService) publishNotes() {
 // publishURLs pushes the URL carrier from the durable snapshot, after a
 // successful save.
 func (s *acpMCPService) publishURLs() {
-	if s.emit == nil {
-		return
-	}
 	meta, read := s.metaSnapshot()
 	if !read {
 		return
@@ -647,9 +640,6 @@ func (s *acpMCPService) publishURLs() {
 // The cursor names the shared store this surface mutates, so the resumed root's
 // event stream accepts the update.
 func (s *acpMCPService) publishTaskUpdate(tasks []taskpkg.Task, epoch, revision uint64) {
-	if s.emit == nil {
-		return
-	}
 	summary := taskpkg.Summarize(tasks)
 	data := events.TaskUpdatedData{
 		Total:                   summary.Total,
@@ -667,7 +657,8 @@ func (s *acpMCPService) publishTaskUpdate(tasks []taskpkg.Task, epoch, revision 
 }
 
 // memoryArguments decodes one memory call's argument object.
-func memoryArguments(raw json.RawMessage) (map[string]any, error) {
+// toolArguments decodes one tool call's arguments; a bare call or null is empty.
+func toolArguments(raw json.RawMessage) (map[string]any, error) {
 	args := map[string]any{}
 	if len(raw) > 0 && string(raw) != "null" {
 		if err := json.Unmarshal(raw, &args); err != nil {
@@ -719,7 +710,7 @@ func (s *acpMCPService) memoryEnvironment(scope string) (*execenv.LocalExecution
 // An input the native image/document parsers detect is refused: the MCP read
 // is text-only, never base64.
 func (s *acpMCPService) memoryRead(ctx context.Context, raw json.RawMessage) reviewmcp.Answer {
-	args, err := memoryArguments(raw)
+	args, err := toolArguments(raw)
 	if err != nil {
 		return toolErrorAnswer(fmt.Errorf("memory_read: %w", err))
 	}
@@ -740,7 +731,7 @@ func (s *acpMCPService) memoryRead(ctx context.Context, raw json.RawMessage) rev
 		if len(pages) == 0 {
 			return memoryResultAnswer(filepath.ToSlash(filepath.Clean(page)), "This scope has no pages yet.")
 		}
-		_, full, _ := memorypages.ProjectIndex(pages, memorypages.ProjectionCap)
+		full := memorypages.RenderIndex(pages)
 		return memoryResultAnswer(filepath.ToSlash(filepath.Clean(page)), strings.TrimSuffix(full, "\n"))
 	}
 	text, _, _, err := env.ReadFileRichAndBytesCtx(ctx, filepath.Join(env.WorkingDirectory(), page), memoryOptionalIntArg(args, "offset"), memoryOptionalIntArg(args, "limit"))
@@ -756,7 +747,7 @@ func (s *acpMCPService) memoryRead(ctx context.Context, raw json.RawMessage) rev
 // memorySearch searches a scope's pages through the shared memory search,
 // which never searches the generated index.
 func (s *acpMCPService) memorySearch(ctx context.Context, raw json.RawMessage) reviewmcp.Answer {
-	args, err := memoryArguments(raw)
+	args, err := toolArguments(raw)
 	if err != nil {
 		return toolErrorAnswer(fmt.Errorf("memory_search: %w", err))
 	}
@@ -785,7 +776,7 @@ func (s *acpMCPService) memorySearch(ctx context.Context, raw json.RawMessage) r
 // memoryWrite assembles and stamps one page from the call's when line and
 // body, the shared memory_write composition. The generated index is refused.
 func (s *acpMCPService) memoryWrite(raw json.RawMessage) reviewmcp.Answer {
-	args, err := memoryArguments(raw)
+	args, err := toolArguments(raw)
 	if err != nil {
 		return toolErrorAnswer(fmt.Errorf("memory_write: %w", err))
 	}
@@ -828,7 +819,7 @@ func (s *acpMCPService) memoryWrite(raw json.RawMessage) reviewmcp.Answer {
 // the native stamping rule changing the bytes it writes. The generated index
 // is refused.
 func (s *acpMCPService) memoryEdit(ctx context.Context, raw json.RawMessage) reviewmcp.Answer {
-	args, err := memoryArguments(raw)
+	args, err := toolArguments(raw)
 	if err != nil {
 		return toolErrorAnswer(fmt.Errorf("memory_edit: %w", err))
 	}
@@ -875,7 +866,7 @@ func (s *acpMCPService) memoryEdit(ctx context.Context, raw json.RawMessage) rev
 // memoryDelete removes one page, pruning directories left empty. A missing
 // page is a no-op success, the native rule; the generated index is refused.
 func (s *acpMCPService) memoryDelete(raw json.RawMessage) reviewmcp.Answer {
-	args, err := memoryArguments(raw)
+	args, err := toolArguments(raw)
 	if err != nil {
 		return toolErrorAnswer(fmt.Errorf("memory_delete: %w", err))
 	}

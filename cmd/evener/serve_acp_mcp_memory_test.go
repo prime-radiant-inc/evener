@@ -147,16 +147,16 @@ func requireMemoryRefusal(t *testing.T, result mcpMemoryToolResult, class mcpRep
 	}
 }
 
-// bootMemorySurface starts one opted-in parent through the real serve process,
-// completes one turn so the binding commits and the parent is idle, and launches
-// a helper against the recorded descriptor.
-func bootMemorySurface(t *testing.T) (*acpMCPFixture, *appwire.Client, rendezvous.Entry, *mcpSession) {
+// bootMCPSurface starts one opted-in parent through the real serve process,
+// completes the named turn so the binding commits and the parent is idle, and
+// launches a helper against the recorded descriptor. A caller that needs a
+// live prompt starts a held turn after seeding.
+func bootMCPSurface(t *testing.T, turn string) (*acpMCPFixture, *appwire.Client, rendezvous.Entry, *mcpSession) {
 	t.Helper()
-	f := newACPMCPFixture(t)
-	f.writeHarnesses(f.wireHarness("acp-wire-mcp-peer") + "\n[mcp.fixture]\ntools = true\n")
+	f := newOptedInFixture(t)
 	client, entry, closeOwner := f.boot("--acp-harness", "fixture")
 	t.Cleanup(closeOwner)
-	f.completeTurn(client, entry, "mcp-memory-surface")
+	f.completeTurn(client, entry, turn)
 
 	stdio := requireEvenerStdio(t, f.recordedServers("session-new-mcp.json"))
 	session := launchMCPHelperAfterBinding(t, stdio)
@@ -398,7 +398,7 @@ func requireMemoryAuditResult(t *testing.T, auditPath, operation, page string, a
 // live-prompt gate); the mutators run under a held turn, and each is checked
 // against the durable pages on disk.
 func TestServeACPMCPMemoryToolsAnswerBothScopes(t *testing.T) {
-	f, client, entry, session := bootMemorySurface(t)
+	f, client, entry, session := bootMCPSurface(t, "mcp-memory-surface")
 	projectID := memoryProjectID(t, f, entry.SessionID)
 
 	for _, scope := range []string{"personal", "project"} {
@@ -498,7 +498,7 @@ func TestServeACPMCPMemoryToolsAnswerBothScopes(t *testing.T) {
 // page is migrated or touched. Migration is a native-session action; the MCP
 // read never calls MigrateScopeCtx.
 func TestServeACPMCPMemoryIndexReadRendersWithoutMutation(t *testing.T) {
-	f, _, entry, session := bootMemorySurface(t)
+	f, _, entry, session := bootMCPSurface(t, "mcp-memory-surface")
 	projectID := memoryProjectID(t, f, entry.SessionID)
 	dir := memoryScopeDir(t, f.root, projectID, "personal")
 	writeMemoryFixture(t, dir, "alpha.md", memoryPageFixture("when alpha matters", "alpha description", "# Alpha\n\nbody alpha"))
@@ -528,7 +528,7 @@ func TestServeACPMCPMemoryIndexReadRendersWithoutMutation(t *testing.T) {
 // unchanged. Delete is the reviewer-note extra: the native handler refuses an
 // index path for every operation, so a hand-written MEMORY.md is never removed.
 func TestServeACPMCPMemoryIndexMutationsRefused(t *testing.T) {
-	f, client, entry, session := bootMemorySurface(t)
+	f, client, entry, session := bootMCPSurface(t, "mcp-memory-surface")
 	projectID := memoryProjectID(t, f, entry.SessionID)
 	dir := memoryScopeDir(t, f.root, projectID, "personal")
 	writeMemoryFixture(t, dir, "kept.md", memoryPageFixture("keeping matters", "kept page", "body kept"))
@@ -577,7 +577,7 @@ func TestServeACPMCPMemoryIndexMutationsRefused(t *testing.T) {
 // returned as base64. The fixtures are the shapes the native detectors accept:
 // a recognized extension, and magic bytes under an unrecognized extension.
 func TestServeACPMCPMemoryMediaRefused(t *testing.T) {
-	f, _, entry, session := bootMemorySurface(t)
+	f, _, entry, session := bootMCPSurface(t, "mcp-memory-surface")
 	projectID := memoryProjectID(t, f, entry.SessionID)
 	dir := memoryScopeDir(t, f.root, projectID, "personal")
 	png := []byte{0x89, 'P', 'N', 'G', 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D}
@@ -609,7 +609,7 @@ func TestServeACPMCPMemoryMediaRefused(t *testing.T) {
 // memory_write: a client re-applying the identical write after a lost reply
 // answers success and leaves one page holding one copy of the content.
 func TestServeACPMCPMemoryWriteRetryIdempotent(t *testing.T) {
-	f, client, entry, session := bootMemorySurface(t)
+	f, client, entry, session := bootMCPSurface(t, "mcp-memory-surface")
 	projectID := memoryProjectID(t, f, entry.SessionID)
 	dir := memoryScopeDir(t, f.root, projectID, "personal")
 	hold := f.startHeldTurn(client, entry)
@@ -668,7 +668,7 @@ func TestServeACPMCPMemoryWriteRetryIdempotent(t *testing.T) {
 // execMemoryDelete), so the re-applied delete answers a successful result and
 // the page stays gone.
 func TestServeACPMCPMemoryDeleteRetryIdempotent(t *testing.T) {
-	f, client, entry, session := bootMemorySurface(t)
+	f, client, entry, session := bootMCPSurface(t, "mcp-memory-surface")
 	projectID := memoryProjectID(t, f, entry.SessionID)
 	dir := memoryScopeDir(t, f.root, projectID, "personal")
 	writeMemoryFixture(t, dir, "retry-delete.md", memoryPageFixture("deleting matters", "delete page", "opaque-retry-delete"))
@@ -715,7 +715,7 @@ func TestServeACPMCPMemoryDeleteRetryIdempotent(t *testing.T) {
 // documented double-edit — new_string contains old_string — is pinned as
 // documented: the second application can apply again.
 func TestServeACPMCPMemoryEditRetryMatrix(t *testing.T) {
-	f, client, entry, session := bootMemorySurface(t)
+	f, client, entry, session := bootMCPSurface(t, "mcp-memory-surface")
 	projectID := memoryProjectID(t, f, entry.SessionID)
 	dir := memoryScopeDir(t, f.root, projectID, "personal")
 	hold := f.startHeldTurn(client, entry)
@@ -800,7 +800,7 @@ func TestServeACPMCPMemoryEditRetryMatrix(t *testing.T) {
 // non-.md file and a page whose frontmatter is a flow mapping are skipped
 // rather than broken.
 func TestServeACPMCPMemoryByStamping(t *testing.T) {
-	f, client, entry, session := bootMemorySurface(t)
+	f, client, entry, session := bootMCPSurface(t, "mcp-memory-surface")
 	projectID := memoryProjectID(t, f, entry.SessionID)
 	dir := memoryScopeDir(t, f.root, projectID, "personal")
 	hold := f.startHeldTurn(client, entry)
@@ -885,7 +885,7 @@ func TestServeACPMCPMemoryByStamping(t *testing.T) {
 // mutations: a fail-closed attempt record is present before the mutation runs
 // and a result record follows success, in <sessionDir>/mcp-memory-audit.jsonl.
 func TestServeACPMCPMemoryAuditTwoPhase(t *testing.T) {
-	f, client, entry, session := bootMemorySurface(t)
+	f, client, entry, session := bootMCPSurface(t, "mcp-memory-surface")
 	projectID := memoryProjectID(t, f, entry.SessionID)
 	dir := memoryScopeDir(t, f.root, projectID, "personal")
 	writeMemoryFixture(t, dir, "audit-edit.md", memoryPageFixture("auditing edits", "audit edit page", "keep opaque-before close"))
@@ -932,7 +932,7 @@ func TestServeACPMCPMemoryAuditTwoPhase(t *testing.T) {
 // is unchanged. The audit path is made unappendable with a directory, so any
 // append attempt for this call fails.
 func TestServeACPMCPMemoryAuditFailedAppendAborts(t *testing.T) {
-	f, client, entry, session := bootMemorySurface(t)
+	f, client, entry, session := bootMCPSurface(t, "mcp-memory-surface")
 	projectID := memoryProjectID(t, f, entry.SessionID)
 	dir := memoryScopeDir(t, f.root, projectID, "personal")
 	hold := f.startHeldTurn(client, entry)
@@ -964,7 +964,7 @@ func TestServeACPMCPMemoryAuditFailedAppendAborts(t *testing.T) {
 // under today's intentionally-minimal schema and load-bearing once typed
 // schemas land.
 func TestServeACPMCPMemorySchemaOmitsVisionAndPages(t *testing.T) {
-	_, _, _, session := bootMemorySurface(t)
+	_, _, _, session := bootMCPSurface(t, "mcp-memory-surface")
 
 	raw, class, code := session.call(5, "tools/list", map[string]any{}, mcpHelperCallWait)
 	if class != mcpReplyResult {
@@ -1013,8 +1013,7 @@ func TestServeACPMCPMemorySchemaOmitsVisionAndPages(t *testing.T) {
 // clean tip): MemoryStateRoot is never serialized into meta.json (json:"-"),
 // while the persisted binding carries MemoryProjectID.
 func TestServeACPMCPMemoryStateRootNotPersisted(t *testing.T) {
-	f := newACPMCPFixture(t)
-	f.writeHarnesses(f.wireHarness("acp-wire-mcp-peer") + "\n[mcp.fixture]\ntools = true\n")
+	f := newOptedInFixture(t)
 	client, entry, closeOwner := f.boot("--acp-harness", "fixture")
 	defer closeOwner()
 	f.completeTurn(client, entry, "mcp-memory-root-not-persisted")
@@ -1105,7 +1104,7 @@ func TestServeACPMCPMemoryResumeResolvesFreshStateRoot(t *testing.T) {
 // the native result names, also the audit record's key) and output
 // (tool.TextResult.Output, the field a native read carries its text in).
 func TestServeACPMCPMemoryResultsCarryObjectStateAndRawText(t *testing.T) {
-	f, client, entry, session := bootMemorySurface(t)
+	f, client, entry, session := bootMCPSurface(t, "mcp-memory-surface")
 	projectID := memoryProjectID(t, f, entry.SessionID)
 	dir := memoryScopeDir(t, f.root, projectID, "personal")
 	writeMemoryFixture(t, dir, "wire-read.md", memoryPageFixture("wire shaping matters", "wire read page", "opaque-wire-read body"))

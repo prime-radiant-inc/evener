@@ -115,8 +115,7 @@ func (f *acpMCPFixture) cancelHeldTurn(client *appwire.Client, entry rendezvous.
 // live-prompt refusal, and (b) a mutator while a prompt is live is not the
 // live-prompt refusal.
 func TestServeACPMCPLivePromptRefusedOnIdleParent(t *testing.T) {
-	f := newACPMCPFixture(t)
-	f.writeHarnesses(f.wireHarness("acp-wire-mcp-peer") + "\n[mcp.fixture]\ntools = true\n")
+	f := newOptedInFixture(t)
 	client, entry, closeOwner := f.boot("--acp-harness", "fixture")
 	defer closeOwner()
 

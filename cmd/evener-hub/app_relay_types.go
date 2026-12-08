@@ -353,13 +353,10 @@ func stampStatusCapabilities(notification appwire.Notification, answers relayCap
 		//
 		// The close frame carries no capabilities, so the persisted opt-in
 		// marker is not on the wire here. The hub's own ACP-owner signal is
-		// the only per-thread candidate available, and a closed thread
-		// advertises no notes surface regardless: archiveSharedNotes' closed
-		// leg is what withholds it.
+		// the only per-thread candidate available, and a closed ACP thread
+		// advertises no notes surface regardless: the saved-ACP capability
+		// set carries no SharedNotes.
 		set := archivedCapabilities(answers.foreignOwner)
-		if answers.foreignOwner {
-			set.SharedNotes = archiveSharedNotes(answers.foreignOwner, true)
-		}
 		encoded, err := json.Marshal(set)
 		if err != nil {
 			return notification

@@ -91,6 +91,15 @@ func (f *acpMCPFixture) writeHarnesses(body string) {
 	}
 }
 
+// newOptedInFixture starts a fixture whose recorded harness has opted in to
+// the MCP tool surface, so a spawned thread advertises and binds it.
+func newOptedInFixture(t *testing.T) *acpMCPFixture {
+	t.Helper()
+	f := newACPMCPFixture(t)
+	f.writeHarnesses(f.wireHarness("acp-wire-mcp-peer") + "\n[mcp.fixture]\ntools = true\n")
+	return f
+}
+
 // installPiAdapter writes the Settings-managed "pi" adapter as a shell shim
 // that runs the wire peer. Managed recipe rows carry no arguments of their
 // own, so the shim supplies the peer mode.

@@ -78,6 +78,22 @@ func (s *Session) SetHumanNote(clientMutationID, note string) (appwire.NotesHuma
 	if err != nil {
 		return appwire.NotesHumanSetResponse{}, NormalizeClientMutationError(clientMutationID, err)
 	}
+	return replayNotesHumanSetResponse(s.ID(), clientMutationID, lookup)
+}
+
+// replayNotesHumanSetResponse finishes a SetHumanNote mutation from its
+// journal lookup: a rejected record stays a rejection, the stored result
+// replays, the note handed to clients is stripped, and the receipt names the
+// effective disposition. A replayed result was journaled by whichever binary
+// served the original call, and one that predates the write-path strip can
+// carry controls; the response is rendered by clients, so the value handed
+// out is stripped while the journal keeps its historical record. Stripping
+// is deliberately not normalizeWhiteboard: the journaled value was already
+// normalized by the binary that served the call, and an older binary's rule
+// differs (its clamp could leave a trailing space, and it joined lines), so
+// re-normalizing could hand back a different value than the original call
+// returned.
+func replayNotesHumanSetResponse(sessionID, clientMutationID string, lookup clientMutationLookup) (appwire.NotesHumanSetResponse, error) {
 	if lookup.Record.OperationState == clientMutationOperationRejected {
 		return appwire.NotesHumanSetResponse{}, clientMutationRejectionError(lookup.Record)
 	}
@@ -85,21 +101,12 @@ func (s *Session) SetHumanNote(clientMutationID, note string) (appwire.NotesHuma
 	if err := replayClientMutationResult(lookup.Record, &response); err != nil {
 		return response, NormalizeClientMutationError(clientMutationID, err)
 	}
-	// A replayed result was journaled by whichever binary served the original
-	// call, and one that predates the write-path strip can carry controls; the
-	// response is rendered by clients, so the value handed out is stripped while
-	// the journal keeps its historical record. Stripping is deliberately not
-	// normalizeWhiteboard: the journaled value was already normalized by the
-	// binary that served the call, and an older binary's rule differs (its
-	// clamp could leave a trailing space, and it joined lines), so
-	// re-normalizing could hand back a different value than the original call
-	// returned.
 	response.Note = stripTextControls(response.Note)
 	disposition := appwire.MutationDispositionApplied
 	if lookup.Disposition == clientMutationDispositionReplayed {
 		disposition = appwire.MutationDispositionReplayed
 	}
-	response.Receipt = mutationReceipt(s.ID(), lookup.Record, disposition, lookup.Record.ProjectionState)
+	response.Receipt = mutationReceipt(sessionID, lookup.Record, disposition, lookup.Record.ProjectionState)
 	return response, nil
 }
 

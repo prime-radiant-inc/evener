@@ -43,7 +43,7 @@ const (
 // finish while it holds the lock. The helper's own append is milliseconds of
 // work, so a writer that finishes during this bound finished without honoring
 // the lock.
-const storeLockObservation = 3 * time.Second
+const storeLockObservation = 500 * time.Millisecond
 
 // taskStoreLockPath is the lock file every process writer of one session's
 // task store must join.

@@ -415,18 +415,17 @@ func (s *TaskStore) beginMutationLocked() (*taskFileWriter, error) {
 	if err := writer.lock(s.fs, s.path); err != nil {
 		return nil, fmt.Errorf("lock task store: %w", err)
 	}
-	if !s.fileGenerationKnown {
-		s.fileGeneration = writer.generation
-		s.fileGenerationKnown = true
+	// A store that never loaded adopts the writer's generation without a
+	// read; one that already holds the current generation needs no refresh.
+	if s.fileGenerationKnown && s.fileGeneration != writer.generation {
+		if err := s.loadLocked(writer); err != nil {
+			writer.unlock()
+			return nil, err
+		}
 		return writer, nil
 	}
-	if s.fileGeneration == writer.generation {
-		return writer, nil
-	}
-	if err := s.loadLocked(writer); err != nil {
-		writer.unlock()
-		return nil, err
-	}
+	s.fileGeneration = writer.generation
+	s.fileGenerationKnown = true
 	return writer, nil
 }
 
