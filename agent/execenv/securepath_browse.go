@@ -94,6 +94,9 @@ type grepAccum struct {
 	// oversizedSkipped counts directory-walk files larger than grepMaxFileBytes
 	// recorded by finishWalk so structured callers observe incompleteness directly.
 	oversizedSkipped int
+	// contextClipped records that at least one emitted before-context line was
+	// shortened by truncateContextLine during large-file streaming.
+	contextClipped bool
 }
 
 // compileGrepPattern compiles a grep pattern as the native search reads it.
@@ -341,8 +344,9 @@ type grepStream struct {
 }
 
 type streamLine struct {
-	idx  int
-	text string
+	idx     int
+	text    string
+	clipped bool
 }
 
 // line applies the feed's rules to line index i (0-based); stop is the
@@ -387,6 +391,9 @@ func (s *grepStream) line(i int, text string) (stop bool) {
 		if a.emitLine(s.name, s.rawPath, s.singleFile, held.idx, "-", held.text) {
 			return true
 		}
+		if held.clipped {
+			a.contextClipped = true
+		}
 		s.last = held.idx
 	}
 	if a.emitLine(s.name, s.rawPath, s.singleFile, i, ":", text) {
@@ -402,7 +409,11 @@ func (s *grepStream) remember(i int, text string) {
 		return
 	}
 	share := grepRetainedBytes / (s.a.contextLines + 1)
-	s.recent = append(s.recent, streamLine{idx: i, text: truncateContextLine(text, share)})
+	s.recent = append(s.recent, streamLine{
+		idx:     i,
+		text:    truncateContextLine(text, share),
+		clipped: len(text) > share,
+	})
 	if len(s.recent) > s.a.contextLines {
 		s.recent = s.recent[len(s.recent)-s.a.contextLines:]
 	}
@@ -636,7 +647,7 @@ func (a *grepAccum) finishWalk(excludedByIgnore, oversized int) string {
 }
 
 func (a *grepAccum) resultTruncated() bool {
-	return a.truncated || a.retainedTruncated || a.overlongSkipped > 0 || a.oversizedSkipped > 0
+	return a.truncated || a.retainedTruncated || a.overlongSkipped > 0 || a.oversizedSkipped > 0 || a.contextClipped
 }
 
 // grepOmissionNotes appends the notes both grep arms owe for files they left

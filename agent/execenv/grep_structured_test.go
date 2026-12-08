@@ -55,3 +55,36 @@ func TestGrepAccum_ClonesRowTextAwayFromFileBuffer(t *testing.T) {
 		t.Fatalf("row.Text aliases large backing string (ptr=0x%x in [0x%x, 0x%x), textPtr=0x%x)", rowPtr, bStart, bEnd, textPtr)
 	}
 }
+
+func TestGrepStream_ClippedContextLineSetsResultTruncatedOnlyWhenEmitted(t *testing.T) {
+	t.Parallel()
+
+	// With contextLines=10, share = grepRetainedBytes/11 (~762 KiB), so a 1 MiB
+	// line is clipped by truncateContextLine.
+	longLine := strings.Repeat("a", 1<<20)
+
+	// 1. Clipped line immediately precedes the match -> emitted -> resultTruncated() must be true.
+	aEmitted, err := newGrepAccum("ERROR_MARKER", false, 100, "content", 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := aEmitted.feedLargeFile(t.Context(), strings.NewReader(longLine+"\nERROR_MARKER\n")); err != nil {
+		t.Fatal(err)
+	}
+	if !aEmitted.resultTruncated() {
+		t.Fatal("expected resultTruncated()=true when a clipped before-context line is emitted")
+	}
+
+	// 2. Clipped line falls out of the context window before the match -> NOT emitted -> resultTruncated() stays false.
+	aEvicted, err := newGrepAccum("ERROR_MARKER", false, 100, "content", 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body := longLine + "\nsmall1\nsmall2\nsmall3\nERROR_MARKER\n"
+	if _, err := aEvicted.feedLargeFile(t.Context(), strings.NewReader(body)); err != nil {
+		t.Fatal(err)
+	}
+	if aEvicted.resultTruncated() {
+		t.Fatal("expected resultTruncated()=false when clipped line was evicted before the match")
+	}
+}
