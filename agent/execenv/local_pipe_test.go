@@ -11,6 +11,7 @@ import (
 	"strings"
 	"testing"
 
+	"primeradiant.com/evener/internal/e2ecap"
 	"primeradiant.com/evener/internal/testwait"
 )
 
@@ -213,6 +214,7 @@ func TestSpawnPipeArgv_KillTerminatesProcessGroup(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("POSIX process-group test")
 	}
+	e2ecap.RequireProcessInspect(t)
 
 	local := NewLocalExecutionEnvironment(t.TempDir())
 	var executor PipeArgvExecutor = local
@@ -253,6 +255,7 @@ func TestSpawnPipeArgv_CancelledContext(t *testing.T) {
 
 	t.Run("cancelled-while-running", func(t *testing.T) {
 		t.Parallel()
+		e2ecap.RequireProcessInspect(t)
 		local := NewLocalExecutionEnvironment(t.TempDir())
 		ctx, cancel := context.WithCancel(context.Background())
 		defer cancel()
@@ -268,6 +271,7 @@ func TestSpawnPipeArgv_WaitReapsSurvivingProcessGroupMembers(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("POSIX process-group test")
 	}
+	e2ecap.RequireProcessInspect(t)
 
 	local := NewLocalExecutionEnvironment(t.TempDir())
 	// Launcher backgrounds a detached-stdio grandchild and exits 0 cleanly.
