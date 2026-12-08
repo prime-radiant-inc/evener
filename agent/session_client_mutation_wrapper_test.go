@@ -1,0 +1,203 @@
+package agent
+
+import (
+	"errors"
+	"testing"
+
+	"github.com/spf13/afero"
+
+	"primeradiant.com/evener/agent/schema"
+	"primeradiant.com/evener/appwire"
+)
+
+const headlessSessionID = "02wMz5TxvEMoJEDTDGOTil"
+
+func newHeadlessStoreForTest(t *testing.T, cfg HeadlessClientMutationConfig) (*HeadlessClientMutationStore, string) {
+	t.Helper()
+	stateDir := t.TempDir()
+	store, err := NewHeadlessClientMutationStore(stateDir, headlessSessionID, cfg)
+	if err != nil {
+		t.Fatalf("NewHeadlessClientMutationStore: %v", err)
+	}
+	return store, stateDir
+}
+
+func loadHeadlessSnapshot(t *testing.T, stateDir string) clientMutationSnapshot {
+	t.Helper()
+	snapshot, err := loadClientMutationSnapshotFS(afero.NewOsFs(), stateDir, headlessSessionID)
+	if err != nil {
+		t.Fatalf("load client mutation snapshot: %v", err)
+	}
+	return snapshot
+}
+
+// A human-note save on a headless store has no native steering loop to consume
+// its notification, so the receipt is already reflected and the snapshot keeps
+// no pending steering.
+func TestHeadlessClientMutationNoteIsReflectedWithoutSteering(t *testing.T) {
+	t.Parallel()
+	var persisted schema.SessionMeta
+	store, stateDir := newHeadlessStoreForTest(t, HeadlessClientMutationConfig{
+		NoSteering: true,
+		UpdateMeta: func(mutate func(*schema.SessionMeta)) error {
+			mutate(&persisted)
+			return nil
+		},
+	})
+
+	response, err := store.SetHumanNote("save", " sentinel ")
+	if err != nil {
+		t.Fatalf("SetHumanNote: %v", err)
+	}
+	if response.Note != "sentinel" || response.Receipt.ProjectionState != appwire.MutationProjectionReflected {
+		t.Fatalf("response = %+v, want a reflected canonical note", response)
+	}
+	if persisted.HumanNote != "sentinel" {
+		t.Fatalf("persisted human note = %q, want %q", persisted.HumanNote, "sentinel")
+	}
+
+	snapshot := loadHeadlessSnapshot(t, stateDir)
+	if len(snapshot.PendingExecutions) != 0 || len(snapshot.SteeringOrder) != 0 {
+		t.Fatalf("headless note armed steering: pending=%+v order=%v", snapshot.PendingExecutions, snapshot.SteeringOrder)
+	}
+	record := snapshot.Journal["save"]
+	if record.OperationState != clientMutationOperationApplied || record.ProjectionState != appwire.MutationProjectionReflected {
+		t.Fatalf("journal record = %+v, want an applied reflected note", record)
+	}
+
+	receipts, err := ReadPersistedClientMutationStatus(stateDir, headlessSessionID, []string{"save"})
+	if err != nil || len(receipts) != 1 || receipts[0].ProjectionState != appwire.MutationProjectionReflected {
+		t.Fatalf("persisted receipts = %+v, err=%v", receipts, err)
+	}
+}
+
+// Saving the same canonical note again changes nothing to project, so the
+// receipt is removed and still arms no steering.
+func TestHeadlessClientMutationUnchangedNoteIsRemoved(t *testing.T) {
+	t.Parallel()
+	var persisted schema.SessionMeta
+	store, stateDir := newHeadlessStoreForTest(t, HeadlessClientMutationConfig{
+		NoSteering: true,
+		UpdateMeta: func(mutate func(*schema.SessionMeta)) error {
+			mutate(&persisted)
+			return nil
+		},
+	})
+
+	first, err := store.SetHumanNote("save", "sentinel")
+	if err != nil || first.Receipt.ProjectionState != appwire.MutationProjectionReflected {
+		t.Fatalf("first save = %+v, err=%v, want reflected", first, err)
+	}
+	same, err := store.SetHumanNote("same", " sentinel ")
+	if err != nil {
+		t.Fatalf("unchanged save: %v", err)
+	}
+	if same.Receipt.ProjectionState != appwire.MutationProjectionRemoved {
+		t.Fatalf("unchanged receipt = %+v, want removed", same.Receipt)
+	}
+	snapshot := loadHeadlessSnapshot(t, stateDir)
+	if len(snapshot.PendingExecutions) != 0 || len(snapshot.SteeringOrder) != 0 {
+		t.Fatalf("unchanged save armed steering: pending=%+v order=%v", snapshot.PendingExecutions, snapshot.SteeringOrder)
+	}
+	if record := snapshot.Journal["same"]; record.ProjectionState != appwire.MutationProjectionRemoved {
+		t.Fatalf("unchanged journal record = %+v, want removed", record)
+	}
+}
+
+// The metadata projection is part of the mutation: when it cannot be written,
+// the journal commit is rolled back so no reader sees an applied receipt the
+// session metadata does not hold, and a retry still owns the mutation.
+func TestHeadlessClientMutationPersistenceFailureRollsBack(t *testing.T) {
+	t.Parallel()
+	injected := errors.New("metadata save failed")
+	fail := true
+	var persisted schema.SessionMeta
+	store, stateDir := newHeadlessStoreForTest(t, HeadlessClientMutationConfig{
+		NoSteering: true,
+		UpdateMeta: func(mutate func(*schema.SessionMeta)) error {
+			if fail {
+				return injected
+			}
+			mutate(&persisted)
+			return nil
+		},
+	})
+
+	if _, err := store.SetHumanNote("save", "sentinel"); err == nil {
+		t.Fatal("SetHumanNote accepted a metadata persistence failure")
+	} else {
+		var wire appwire.WireError
+		if !errors.As(err, &wire) {
+			t.Fatalf("SetHumanNote error = %v, want a structured mutation error", err)
+		}
+		info, ok := wire.Data.(appwire.ErrorData)
+		if !ok || info.Cause != "persistenceUnavailable" {
+			t.Fatalf("SetHumanNote error data = %+v, want persistenceUnavailable", wire.Data)
+		}
+	}
+	snapshot := loadHeadlessSnapshot(t, stateDir)
+	if _, ok := snapshot.Journal["save"]; ok {
+		t.Fatalf("persistence failure left a journal record: %+v", snapshot.Journal["save"])
+	}
+	if snapshot.HumanNote != nil {
+		t.Fatalf("persistence failure left human note %q", *snapshot.HumanNote)
+	}
+	if persisted.HumanNote != "" {
+		t.Fatalf("persistence failure wrote metadata note %q", persisted.HumanNote)
+	}
+	receipts, err := ReadPersistedClientMutationStatus(stateDir, headlessSessionID, []string{"save"})
+	if err != nil || len(receipts) != 0 {
+		t.Fatalf("receipts after rollback = %+v, err=%v, want none", receipts, err)
+	}
+
+	fail = false
+	response, err := store.SetHumanNote("save", "sentinel")
+	if err != nil || response.Receipt.ProjectionState != appwire.MutationProjectionReflected {
+		t.Fatalf("retry after rollback = %+v, err=%v, want reflected", response, err)
+	}
+	if persisted.HumanNote != "sentinel" {
+		t.Fatalf("retry persisted %q, want sentinel", persisted.HumanNote)
+	}
+}
+
+// urls/remove journals a reflected receipt and projects the removal into
+// metadata in the same commit; an unknown entry id is a typed refusal that
+// journals nothing.
+func TestHeadlessClientMutationURLRemoveIsReflectedWithoutSteering(t *testing.T) {
+	t.Parallel()
+	var persisted schema.SessionMeta
+	store, stateDir := newHeadlessStoreForTest(t, HeadlessClientMutationConfig{
+		NoSteering: true,
+		UpdateMeta: func(mutate func(*schema.SessionMeta)) error {
+			mutate(&persisted)
+			return nil
+		},
+	})
+	urls := []schema.SessionURL{
+		{ID: "u1", URL: "https://example.test/a"},
+		{ID: "u2", URL: "https://example.test/b"},
+	}
+
+	removed, err := store.RemoveSessionURL("urls-rm", "u1", urls)
+	if err != nil || !removed {
+		t.Fatalf("RemoveSessionURL = %t, %v, want removed", removed, err)
+	}
+	if len(persisted.SessionURLs) != 1 || persisted.SessionURLs[0].ID != "u2" {
+		t.Fatalf("persisted urls = %+v, want only u2", persisted.SessionURLs)
+	}
+	snapshot := loadHeadlessSnapshot(t, stateDir)
+	if len(snapshot.PendingExecutions) != 0 || len(snapshot.SteeringOrder) != 0 {
+		t.Fatalf("urls removal armed steering: pending=%+v order=%v", snapshot.PendingExecutions, snapshot.SteeringOrder)
+	}
+	if record := snapshot.Journal["urls-rm"]; record.ProjectionState != appwire.MutationProjectionReflected {
+		t.Fatalf("urls receipt = %+v, want reflected", record)
+	}
+
+	if _, err := store.RemoveSessionURL("urls-missing", "nope", urls); err == nil {
+		t.Fatal("unknown URL id was accepted")
+	}
+	snapshot = loadHeadlessSnapshot(t, stateDir)
+	if _, ok := snapshot.Journal["urls-missing"]; ok {
+		t.Fatalf("unknown URL id left a journal record: %+v", snapshot.Journal["urls-missing"])
+	}
+}

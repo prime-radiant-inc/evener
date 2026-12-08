@@ -64,6 +64,9 @@ func TestMutationsReadsReflectedHumanNoteSnapshot(t *testing.T) {
 	if record.OperationState != "applied" || record.ExecutionState != "accepted" {
 		t.Fatalf("journal record states = %q/%q, want applied/accepted", record.OperationState, record.ExecutionState)
 	}
+	if record.ProjectionState != "reflected" {
+		t.Fatalf("journal projection = %q, want the reflected surface receipt", record.ProjectionState)
+	}
 	// No PendingSteering means no pending execution row either: the receipt is
 	// terminal in the same commit that reflected it.
 	if len(report.PendingExecutions) != 0 {

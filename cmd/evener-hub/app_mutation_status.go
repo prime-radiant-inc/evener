@@ -46,15 +46,16 @@ func hubMutationStatus(ctx context.Context, cfg hubcore.WebConfig, sources *apps
 	}
 	if entry, ok := savedEntryForRead(ctx, cfg, appwire.ThreadReadParams{Ref: params.Ref, ThreadID: params.ThreadID}); ok {
 		var receipts []appwire.MutationReceipt
-		var err error
 		if entry.StateDir != "" {
-			receipts, err = acpbridge.ReadMutationStatus(entry.StateDir, entry.Meta, params.ClientMutationIDs)
-		}
-		if err == nil && receipts == nil {
-			receipts, err = agent.ReadPersistedClientMutationStatus(entry.StateDir, entry.Meta.ID, params.ClientMutationIDs)
-		}
-		if err != nil {
-			return appwire.MutationStatusResponse{}, appwire.InternalError("read persisted mutation status: " + err.Error())
+			acpReceipts, err := acpbridge.ReadMutationStatus(entry.StateDir, entry.Meta, params.ClientMutationIDs)
+			if err != nil {
+				return appwire.MutationStatusResponse{}, appwire.InternalError("read persisted mutation status: " + err.Error())
+			}
+			nativeReceipts, err := agent.ReadPersistedClientMutationStatus(entry.StateDir, entry.Meta.ID, params.ClientMutationIDs)
+			if err != nil {
+				return appwire.MutationStatusResponse{}, appwire.InternalError("read persisted mutation status: " + err.Error())
+			}
+			receipts = mergeMutationReceipts(params.ClientMutationIDs, acpReceipts, nativeReceipts)
 		}
 		if receipts == nil {
 			receipts = []appwire.MutationReceipt{}
@@ -62,4 +63,37 @@ func hubMutationStatus(ctx context.Context, cfg hubcore.WebConfig, sources *apps
 		return appwire.MutationStatusResponse{Receipts: receipts}, nil
 	}
 	return appwire.MutationStatusResponse{}, srcErr
+}
+
+// mergeMutationReceipts answers the requested ids from both stores of an ACP
+// root: acp.json for the turns it dispatched and the native snapshot for the
+// headless human surfaces. The requested order is preserved, including a
+// repeated id, because the readers already answer in that order. A native
+// receipt wins when both stores journal the same id: the native snapshot is the
+// strict-validated authority for human surfaces, and a client that reused one
+// id across methods gets the receipt whose projection the surface actually
+// reflects.
+func mergeMutationReceipts(ids []string, acpReceipts, nativeReceipts []appwire.MutationReceipt) []appwire.MutationReceipt {
+	acp := make(map[string]appwire.MutationReceipt, len(acpReceipts))
+	for _, receipt := range acpReceipts {
+		acp[receipt.ClientMutationID] = receipt
+	}
+	native := make(map[string]appwire.MutationReceipt, len(nativeReceipts))
+	for _, receipt := range nativeReceipts {
+		native[receipt.ClientMutationID] = receipt
+	}
+	merged := make([]appwire.MutationReceipt, 0, len(acpReceipts)+len(nativeReceipts))
+	for _, id := range ids {
+		if receipt, ok := native[id]; ok {
+			merged = append(merged, receipt)
+			continue
+		}
+		if receipt, ok := acp[id]; ok {
+			merged = append(merged, receipt)
+		}
+	}
+	if len(merged) == 0 {
+		return []appwire.MutationReceipt{}
+	}
+	return merged
 }

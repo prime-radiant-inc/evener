@@ -17,6 +17,7 @@ import (
 
 	"github.com/spf13/afero"
 
+	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/appwire"
 )
@@ -469,7 +470,7 @@ func (s *Session) acceptClientMutation(spec clientMutationSpec, prepare, effect 
 			record.ConversationInputIDs = slices.Compact(record.ConversationInputIDs)
 		}
 		return nil
-	}, effectWithFiles)
+	}, effectWithFiles, nil)
 	if err != nil {
 		return clientMutationLookup{}, err
 	}
@@ -2094,6 +2095,7 @@ func (s *clientMutationStore) executeAtomic(
 	request clientMutationRequest,
 	prepare clientMutationPrepare,
 	effect clientMutationEffect,
+	persist func() error,
 ) (clientMutationLookup, error) {
 	if err := validateClientMutationRequest(request); err != nil {
 		return clientMutationLookup{}, err
@@ -2101,6 +2103,14 @@ func (s *clientMutationStore) executeAtomic(
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
+
+	// A caller that projects the effect into another durable file must be able
+	// to undo the journal commit when that projection fails, so capture the
+	// pre-mutation generation before any state or disk write.
+	var previous clientMutationSnapshot
+	if persist != nil {
+		previous = cloneClientMutationSnapshot(s.state)
+	}
 
 	current, exists := s.state.Journal[request.ClientMutationID]
 	if exists {
@@ -2198,6 +2208,21 @@ func (s *clientMutationStore) executeAtomic(
 	}
 	if !renamed {
 		return clientMutationLookup{}, errors.New("client mutation snapshot was not committed")
+	}
+	if persist != nil && (current.OperationState == clientMutationOperationApplied || current.OperationState == clientMutationOperationTerminal) {
+		if err := persist(); err != nil {
+			// The projection failed, so the journal must not report a success the
+			// other durable file does not hold. Restore the generation that
+			// existed before this call, leaving a retry to own the mutation.
+			rollbackRenamed, rollbackErr := saveClientMutationSnapshotFS(s.fs, s.stateDir, s.sessionID, previous, clientMutationWriteEffect, s.faults)
+			if rollbackRenamed {
+				s.commitStateLocked(previous)
+			}
+			if rollbackErr != nil {
+				return clientMutationLookup{}, errors.Join(err, rollbackErr)
+			}
+			return clientMutationLookup{}, err
+		}
 	}
 	return clientMutationLookup{
 		Disposition: clientMutationDispositionReserved,
@@ -2640,4 +2665,191 @@ func cloneClientMutationInput(src []appwire.InputItem) []appwire.InputItem {
 		}
 	}
 	return dst
+}
+
+// humanNoteValue normalizes a requested human note and reports whether it
+// differs from the committed value.
+func humanNoteValue(snapshot *clientMutationSnapshot, note string) (stored string, changed bool) {
+	current := ""
+	if snapshot.HumanNote != nil {
+		current = *snapshot.HumanNote
+	}
+	stored = normalizeWhiteboard(note)
+	return stored, stored != current
+}
+
+// applyHumanNoteCommit stores the canonical note and returns the projection its
+// receipt reports. A steering-free store (a headless ACP worker) has no loop to
+// consume a note notification, so a changed note is already reflected. A
+// steering store arms the native notification and reports pending, which is
+// what the native daemon's clients render as a queued edit.
+func applyHumanNoteCommit(snapshot *clientMutationSnapshot, record *clientMutationRecord, stored string, changed, noSteering bool) appwire.MutationProjectionState {
+	projection := appwire.MutationProjectionRemoved
+	if changed {
+		if noSteering {
+			projection = appwire.MutationProjectionReflected
+		} else {
+			reserveClientMutationTurnID(snapshot, record)
+			record.SteeringKind = events.SteeringKindHumanNote
+			// The note's lines indent under the prefix as the notes block
+			// indents them; clients that show the note strip that indent.
+			var text string
+			if stored == "" {
+				text = humanNoteSteerPrefix + " (whiteboard cleared)"
+			} else {
+				text = formatNotesField(humanNoteSteerPrefix, stored)
+			}
+			addPendingSteering(snapshot, record, []appwire.InputItem{{Type: "text", Text: text}})
+			projection = acceptedClientMutationProjection(record.Method)
+		}
+	}
+	snapshot.HumanNote = &stored
+	return projection
+}
+
+// HeadlessClientMutationConfig configures a headless client-mutation store.
+type HeadlessClientMutationConfig struct {
+	// NoSteering records a changed human note as reflected instead of arming
+	// the native steering notification. The ACP worker has no steering loop to
+	// consume one.
+	NoSteering bool
+	// UpdateMeta persists the whiteboard projection into session metadata. It
+	// runs under the store serializer after the journal effect is durable, and
+	// an error rolls the mutation back. Nil skips the metadata projection.
+	UpdateMeta func(mutate func(*schema.SessionMeta)) error
+}
+
+// HeadlessClientMutationStore runs the notes and urls client mutations for an
+// owner with no native Session (an ACP worker), over the same durable journal
+// and strict snapshot validation the native daemon uses. It is safe for
+// concurrent callers.
+type HeadlessClientMutationStore struct {
+	mu    sync.Mutex
+	store *clientMutationStore
+	cfg   HeadlessClientMutationConfig
+}
+
+// NewHeadlessClientMutationStore loads the session's existing snapshot, or
+// starts an empty one, and prepares the headless wrapper around it.
+func NewHeadlessClientMutationStore(stateDir, sessionID string, cfg HeadlessClientMutationConfig) (*HeadlessClientMutationStore, error) {
+	if err := schema.ValidateSessionID(sessionID); err != nil {
+		return nil, err
+	}
+	store, err := newClientMutationStore(stateDir, sessionID)
+	if err != nil {
+		return nil, err
+	}
+	return &HeadlessClientMutationStore{store: store, cfg: cfg}, nil
+}
+
+// SetHumanNote atomically commits a human-note whiteboard mutation the way the
+// native daemon does: canonical normalization, a journaled retry-safe payload,
+// and a receipt in the same commit. The configured projection step runs under
+// the store serializer; if it fails, the mutation is rolled back.
+func (s *HeadlessClientMutationStore) SetHumanNote(clientMutationID, note string) (appwire.NotesHumanSetResponse, error) {
+	clientMutationID = strings.TrimSpace(clientMutationID)
+	if clientMutationID == "" {
+		return appwire.NotesHumanSetResponse{}, appwire.InvalidParams("clientMutationId is required")
+	}
+	request, err := newClientMutationRequest(clientMutationMethodNotesHumanSet, clientMutationID, struct{ Note string }{Note: note})
+	if err != nil {
+		return appwire.NotesHumanSetResponse{}, NormalizeClientMutationError(clientMutationID, err)
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var stored string
+	lookup, err := s.store.executeAtomic(request, nil, func(snapshot *clientMutationSnapshot, record *clientMutationRecord) error {
+		var changed bool
+		stored, changed = humanNoteValue(snapshot, note)
+		if changed && snapshot.InterruptFence != nil {
+			rejectClientMutation(record, appwire.Conflict("turn interrupt is pending"))
+			return nil
+		}
+		projection := applyHumanNoteCommit(snapshot, record, stored, changed, s.cfg.NoSteering)
+		response := appwire.NotesHumanSetResponse{Note: stored, Receipt: mutationReceipt(s.store.sessionID, *record, appwire.MutationDispositionApplied, projection)}
+		result, err := json.Marshal(response)
+		if err != nil {
+			return err
+		}
+		applyClientMutationRecord(record, result, projection)
+		return nil
+	}, func() error {
+		if s.cfg.UpdateMeta == nil {
+			return nil
+		}
+		return s.cfg.UpdateMeta(func(meta *schema.SessionMeta) { meta.HumanNote = stored })
+	})
+	if err != nil {
+		return appwire.NotesHumanSetResponse{}, NormalizeClientMutationError(clientMutationID, err)
+	}
+	if lookup.Record.OperationState == clientMutationOperationRejected {
+		return appwire.NotesHumanSetResponse{}, clientMutationRejectionError(lookup.Record)
+	}
+	var response appwire.NotesHumanSetResponse
+	if err := replayClientMutationResult(lookup.Record, &response); err != nil {
+		return response, NormalizeClientMutationError(clientMutationID, err)
+	}
+	response.Note = stripTextControls(response.Note)
+	disposition := appwire.MutationDispositionApplied
+	if lookup.Disposition == clientMutationDispositionReplayed {
+		disposition = appwire.MutationDispositionReplayed
+	}
+	response.Receipt = mutationReceipt(s.store.sessionID, lookup.Record, disposition, lookup.Record.ProjectionState)
+	return response, nil
+}
+
+// RemoveSessionURL commits the removal of one URL entry the caller read from
+// session metadata. The caller supplies that list because the headless worker
+// serves it from metadata rather than a live AgentNote/SessionURLs store; the
+// removal is journaled beside the outer client mutation ID so a retry replays
+// success, and the metadata projection rolls back if it cannot be persisted.
+func (s *HeadlessClientMutationStore) RemoveSessionURL(clientMutationID, id string, urls []schema.SessionURL) (bool, error) {
+	clientMutationID = strings.TrimSpace(clientMutationID)
+	if clientMutationID == "" {
+		return false, appwire.InvalidParams("clientMutationId is required")
+	}
+	id = strings.TrimSpace(id)
+	if id == "" {
+		return false, appwire.InvalidParams("id is required")
+	}
+	request, err := newClientMutationRequest(clientMutationMethodUrlsRemove, clientMutationID, struct{ ID string }{ID: id})
+	if err != nil {
+		return false, NormalizeClientMutationError(clientMutationID, err)
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	remaining := make([]schema.SessionURL, 0, len(urls))
+	found := false
+	for _, entry := range urls {
+		if entry.ID == id {
+			found = true
+			continue
+		}
+		remaining = append(remaining, entry)
+	}
+	if !found {
+		return false, appwire.InvalidParams(fmt.Sprintf("no URL entry with id %q", id))
+	}
+	lookup, err := s.store.executeAtomic(request, nil, func(_ *clientMutationSnapshot, record *clientMutationRecord) error {
+		result, err := json.Marshal(appwire.UrlsRemoveResponse{})
+		if err != nil {
+			return err
+		}
+		applyClientMutationRecord(record, result, appwire.MutationProjectionReflected)
+		return nil
+	}, func() error {
+		if s.cfg.UpdateMeta == nil {
+			return nil
+		}
+		return s.cfg.UpdateMeta(func(meta *schema.SessionMeta) {
+			meta.SessionURLs = append([]schema.SessionURL(nil), remaining...)
+		})
+	})
+	if err != nil {
+		return false, NormalizeClientMutationError(clientMutationID, err)
+	}
+	if lookup.Record.OperationState == clientMutationOperationRejected {
+		return false, clientMutationRejectionError(lookup.Record)
+	}
+	return true, nil
 }

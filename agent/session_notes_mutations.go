@@ -6,7 +6,6 @@ import (
 	"slices"
 	"strings"
 
-	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/appwire"
 )
@@ -43,32 +42,13 @@ func (s *Session) SetHumanNote(clientMutationID, note string) (appwire.NotesHuma
 	defer s.notesUpdateMu.Unlock()
 	changed := false
 	lookup, err := s.clientMutations.executeAtomic(request, nil, func(snapshot *clientMutationSnapshot, record *clientMutationRecord) error {
-		current := ""
-		if snapshot.HumanNote != nil {
-			current = *snapshot.HumanNote
-		}
-		stored := normalizeWhiteboard(note)
-		changed = stored != current
+		stored, changedNow := humanNoteValue(snapshot, note)
+		changed = changedNow
 		if changed && snapshot.InterruptFence != nil {
 			rejectClientMutation(record, appwire.Conflict("turn interrupt is pending"))
 			return nil
 		}
-		projection := appwire.MutationProjectionRemoved
-		if changed {
-			reserveClientMutationTurnID(snapshot, record)
-			record.SteeringKind = events.SteeringKindHumanNote
-			// The note's lines indent under the prefix as the notes block
-			// indents them; clients that show the note strip that indent.
-			var text string
-			if stored == "" {
-				text = humanNoteSteerPrefix + " (whiteboard cleared)"
-			} else {
-				text = formatNotesField(humanNoteSteerPrefix, stored)
-			}
-			addPendingSteering(snapshot, record, []appwire.InputItem{{Type: "text", Text: text}})
-			projection = acceptedClientMutationProjection(record.Method)
-		}
-		snapshot.HumanNote = &stored
+		projection := applyHumanNoteCommit(snapshot, record, stored, changed, false)
 		response := appwire.NotesHumanSetResponse{Note: stored, Receipt: mutationReceipt(s.ID(), *record, appwire.MutationDispositionApplied, projection)}
 		result, err := json.Marshal(response)
 		if err != nil {
@@ -76,7 +56,7 @@ func (s *Session) SetHumanNote(clientMutationID, note string) (appwire.NotesHuma
 		}
 		applyClientMutationRecord(record, result, projection)
 		return nil
-	})
+	}, nil)
 	// A post-rename error can still be a committed effect. Project and wake
 	// that acceptance before reporting uncertainty, so live reads do not wait
 	// for a client retry to discover durable state.

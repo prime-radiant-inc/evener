@@ -141,3 +141,36 @@ func TestMutationStatusArchivedACPMergesNativeJournal(t *testing.T) {
 		t.Fatalf("native-only mutation status = %+v, err=%v", onlyNative.Receipts, err)
 	}
 }
+
+// When both stores journal the same client mutation id, the native snapshot's
+// receipt wins: it is the strict-validated authority for human surfaces, so a
+// shared id reports the projection the surface actually reflects.
+func TestMutationStatusArchivedACPSharedIDPrefersNativeJournal(t *testing.T) {
+	t.Parallel()
+	cfg, id, _ := savedACPThread(t)
+	entry, ok := cfg.Past.Find(id)
+	if !ok {
+		t.Fatalf("saved ACP thread %s is not in the past index", id)
+	}
+	// "first" is the acp.json send receipt created by the fixture.
+	writeReflectedHumanNoteSnapshot(t, entry.StateDir, id, "first", "shared id note")
+
+	registry := appsource.NewRegistry()
+	registry.Add(appsource.NewLocalDaemonSource("local", func() []rendezvous.Entry { return nil }, nil))
+	resp, err := hubMutationStatus(t.Context(), cfg, registry, appwire.MutationStatusParams{
+		Ref:               "local:" + id,
+		ClientMutationIDs: []string{"first"},
+	})
+	if err != nil {
+		t.Fatalf("hubMutationStatus: %v", err)
+	}
+	if len(resp.Receipts) != 1 {
+		t.Fatalf("shared-id receipts = %+v, want one merged receipt", resp.Receipts)
+	}
+	got := resp.Receipts[0]
+	// The acp.json receipt is replayed with the turn id; the native journal
+	// receipt is applied with no turn and a reflected projection.
+	if got.Disposition != appwire.MutationDispositionApplied || got.TurnID != "" || got.ProjectionState != appwire.MutationProjectionReflected {
+		t.Fatalf("shared-id receipt = %+v, want the native journal's applied reflected receipt", got)
+	}
+}
