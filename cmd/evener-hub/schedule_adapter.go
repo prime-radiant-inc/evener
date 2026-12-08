@@ -981,7 +981,8 @@ func classifyScheduleStartTurnError(cfg hubcore.WebConfig, ref string, err error
 		// post-resume ReadTarget busy check is the authoritative ask gate; keep
 		// ErrorAskFenceMismatch mapped to ErrTargetBusy as defense in depth.
 		if (hasData && data.EvenerErrorInfo == appwire.ErrorAskFenceMismatch) ||
-			strings.Contains(wire.Message, "turn is already active") {
+			strings.Contains(wire.Message, "turn is already active") ||
+			strings.Contains(wire.Message, "turn interrupt is pending") {
 			return fmt.Errorf("%w: %w", schedule.ErrTargetBusy, err)
 		}
 		return fmt.Errorf("%w: %w", schedule.ErrMutationRejected, err)

@@ -2389,6 +2389,32 @@ func TestScheduleAdapter_ClassifyStartTurnLaunchRefusals(t *testing.T) {
 	}
 }
 
+func TestScheduleAdapter_InterruptPendingConflictMapsToTargetBusy(t *testing.T) {
+	cfg := hubcore.WebConfig{}
+	const ref = "local:sess-int-pending"
+
+	journaled := appwire.Conflict("turn interrupt is pending").NotAccepted("mut-int-pending")
+	data, _ := appwire.ErrorDataOf(journaled.Data)
+	data.Cause = appwire.JournaledRejectionCause
+	journaled.Data = data
+
+	for _, tc := range []struct {
+		name string
+		err  error
+	}{
+		{"bare_conflict", appwire.Conflict("turn interrupt is pending")},
+		{"journaled_rejection", journaled},
+	} {
+		got := classifyScheduleStartTurnError(cfg, ref, tc.err)
+		if !errors.Is(got, schedule.ErrTargetBusy) {
+			t.Fatalf("%s: classifyScheduleStartTurnError = %v, want ErrTargetBusy", tc.name, got)
+		}
+		if errors.Is(got, schedule.ErrMutationRejected) {
+			t.Fatalf("%s: classifyScheduleStartTurnError wrapped ErrMutationRejected: %v", tc.name, got)
+		}
+	}
+}
+
 func TestScheduleAdapter_InterruptConflictMapsToErrInterruptConflict(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
