@@ -82,6 +82,7 @@ type Run struct {
 	Ref             string
 	TurnID          string
 	Attempt         int
+	StartUncertain  bool
 	TargetRecreated bool
 	StartedAt       time.Time
 	EndedAt         time.Time
@@ -113,6 +114,7 @@ type runJSON struct {
 	Ref             string `json:"ref,omitempty"`
 	TurnID          string `json:"turn_id"`
 	Attempt         int    `json:"attempt"`
+	StartUncertain  bool   `json:"start_uncertain,omitempty"`
 	TargetRecreated bool   `json:"target_recreated"`
 	StartedAt       string `json:"started_at"`
 	EndedAt         string `json:"ended_at"`
@@ -193,6 +195,7 @@ func (r Run) MarshalJSON() ([]byte, error) {
 		Ref:             r.Ref,
 		TurnID:          r.TurnID,
 		Attempt:         r.Attempt,
+		StartUncertain:  r.StartUncertain,
 		TargetRecreated: r.TargetRecreated,
 		StartedAt:       FormatUTCTime(r.StartedAt),
 		EndedAt:         FormatUTCTime(r.EndedAt),
@@ -235,6 +238,7 @@ func (r *Run) UnmarshalJSON(data []byte) error {
 		Ref:             raw.Ref,
 		TurnID:          raw.TurnID,
 		Attempt:         raw.Attempt,
+		StartUncertain:  raw.StartUncertain,
 		TargetRecreated: raw.TargetRecreated,
 		StartedAt:       startedAt,
 		EndedAt:         endedAt,

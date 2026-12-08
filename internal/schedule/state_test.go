@@ -665,6 +665,53 @@ func TestSave_RunRefAdditiveJSON(t *testing.T) {
 	}
 }
 
+func TestState_RunStartUncertainOmitEmptyAndRoundTrip(t *testing.T) {
+	t.Parallel()
+
+	path := filepath.Join(t.TempDir(), "state.json")
+	store := NewStore(path)
+	slot := time.Date(2026, 12, 7, 8, 0, 0, 0, time.UTC)
+	if err := store.Save(State{
+		Version: StateVersion,
+		Jobs: map[string]*JobState{
+			"uncertain": {
+				LastSlot:  slot,
+				ActiveRun: &Run{RunID: "run_u", Slot: slot, Status: StatusClaimed, Attempt: 1, StartUncertain: true},
+				Runs:      []Run{{RunID: "run_done", Slot: slot.Add(-time.Hour), Status: StatusSucceeded, EndedAt: slot}},
+			},
+		},
+	}); err != nil {
+		t.Fatalf("Save: %v", err)
+	}
+
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("ReadFile: %v", err)
+	}
+	var doc map[string]any
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		t.Fatalf("Unmarshal: %v", err)
+	}
+	jobObj := doc["jobs"].(map[string]any)["uncertain"].(map[string]any)
+	if jobObj["active_run"].(map[string]any)["start_uncertain"] != true {
+		t.Fatalf("active_run json start_uncertain = %v, want true", jobObj["active_run"])
+	}
+	if _, exists := jobObj["runs"].([]any)[0].(map[string]any)["start_uncertain"]; exists {
+		t.Fatalf("terminal run with false StartUncertain emitted start_uncertain key")
+	}
+
+	got, reason := LoadState(path)
+	if reason != nil {
+		t.Fatalf("LoadState: %v", reason)
+	}
+	if !got.Jobs["uncertain"].ActiveRun.StartUncertain {
+		t.Fatalf("reloaded ActiveRun.StartUncertain = false, want true")
+	}
+	if got.Jobs["uncertain"].Runs[0].StartUncertain {
+		t.Fatalf("reloaded terminal Run.StartUncertain = true, want false")
+	}
+}
+
 func TestState_SaveDoesNotTrimUnregisteredJobs(t *testing.T) {
 	t.Parallel()
 

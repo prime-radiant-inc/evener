@@ -526,6 +526,7 @@ func (l *Loop) adoptTurnAsRunning(job Definition, run Run, targetRef string, res
 		cur.ActiveRun.SessionID = normalizeSessionID(res.SessionID, targetRef)
 		cur.ActiveRun.InstanceID = cmp.Or(res.InstanceID, fallbackInstanceID, cur.ActiveRun.InstanceID)
 		cur.ActiveRun.TurnID = strings.TrimSpace(res.TurnID)
+		cur.ActiveRun.StartUncertain = false
 		cur.ActiveRun.StartedAt = now
 		running = *cur.ActiveRun
 		return true
@@ -546,6 +547,7 @@ func (l *Loop) adoptCreatedAsRunning(job Definition, run Run, created Created, n
 		cur.ActiveRun.InstanceID = created.InstanceID
 		cur.ActiveRun.TurnID = strings.TrimSpace(created.TurnID)
 		cur.ActiveRun.Attempt = run.Attempt
+		cur.ActiveRun.StartUncertain = false
 		cur.ActiveRun.TargetRecreated = recreated
 		cur.ActiveRun.StartedAt = now
 		if job.Session == SessionSticky {
@@ -712,16 +714,22 @@ func (l *Loop) tickJob(ctx context.Context, job loadedJob) error {
 				}
 			}
 		} else if !job.def.Enabled || js.PausedBy != "" || l.isDisabledOverride(job.def.ID) {
-			adopted, ok, err := l.tryAdoptLandedTurn(ctx, job, js, now)
-			if err != nil {
-				if ctx.Err() != nil || errors.Is(err, ErrReadOnly) {
-					return err
+			handled := false
+			if js.ActiveRun.StartUncertain {
+				adopted, ok, err := l.tryAdoptLandedTurn(ctx, job, js, now)
+				if err != nil {
+					if ctx.Err() != nil || errors.Is(err, ErrReadOnly) {
+						return err
+					}
+					// Transient LookupTurn error: defer grace expiry until receipt
+					// absence is proved without starving subsequent ticks.
+					handled = true
+				} else if ok {
+					js = adopted
+					handled = true
 				}
-				// Transient LookupTurn error: defer grace expiry until receipt
-				// absence is proved without starving subsequent ticks.
-			} else if ok {
-				js = adopted
-			} else if now.Sub(js.ActiveRun.Slot) > job.def.Grace {
+			}
+			if !handled && now.Sub(js.ActiveRun.Slot) > job.def.Grace {
 				js, err = l.recordTerminalRun(ctx, job, *js.ActiveRun, StatusMissed, ReasonGraceExpired, "", now)
 				if err != nil {
 					return err
@@ -937,7 +945,7 @@ func (l *Loop) dispatchActiveRun(ctx context.Context, job loadedJob, js *JobStat
 	// On retry against an existing target, resolve an uncertain start via
 	// LookupTurn BEFORE grace and busy checks so a landed turn with a lost
 	// response transitions to running instead of expiring or resending.
-	if isRetry {
+	if isRetry && run.StartUncertain {
 		adopted, ok, err := l.tryAdoptLandedTurn(ctx, job, js, now)
 		if err != nil {
 			if ctx.Err() != nil || errors.Is(err, ErrReadOnly) {
@@ -1116,6 +1124,7 @@ func (l *Loop) dispatchStartTurn(ctx context.Context, job loadedJob, js *JobStat
 			cur.ActiveRun.SessionID = normalizeSessionID(res.SessionID, targetRef)
 			cur.ActiveRun.InstanceID = cmp.Or(res.InstanceID, target.InstanceID)
 			cur.ActiveRun.TurnID = res.TurnID
+			cur.ActiveRun.StartUncertain = false
 			cur.ActiveRun.StartedAt = now
 			return true
 		})
@@ -1124,6 +1133,7 @@ func (l *Loop) dispatchStartTurn(ctx context.Context, job loadedJob, js *JobStat
 
 	switch {
 	case ctx.Err() != nil:
+		_, _ = l.markStartUncertain(job, run.RunID)
 		return js, false, ctx.Err()
 	case errors.Is(startErr, ErrLaunchRejected):
 		updated, err := l.recordTerminalRun(ctx, job, run, StatusFailed, "", startErr.Error(), now)
@@ -1141,6 +1151,7 @@ func (l *Loop) dispatchStartTurn(ctx context.Context, job loadedJob, js *JobStat
 				cur.ActiveRun.Status = StatusPending
 			}
 			cur.ActiveRun.Attempt++
+			cur.ActiveRun.StartUncertain = false
 			return true
 		})
 		return updated, false, err
@@ -1156,6 +1167,7 @@ func (l *Loop) dispatchStartTurn(ctx context.Context, job loadedJob, js *JobStat
 			// Pending means target-busy; a definitive mutation rejection stays claimed.
 			cur.ActiveRun.Status = StatusClaimed
 			cur.ActiveRun.Attempt++
+			cur.ActiveRun.StartUncertain = false
 			return true
 		})
 		return updated, false, err
@@ -1171,6 +1183,7 @@ func (l *Loop) dispatchStartTurn(ctx context.Context, job loadedJob, js *JobStat
 					return false
 				}
 				cur.ActiveRun.Attempt = nextAttempt
+				cur.ActiveRun.StartUncertain = false
 				return true
 			})
 			return updated, err == nil, err
@@ -1180,8 +1193,19 @@ func (l *Loop) dispatchStartTurn(ctx context.Context, job loadedJob, js *JobStat
 	default:
 		// Uncertain transport error: keep attempt and status unchanged so the next
 		// tick replays the exact same ClientMutationID.
-		return js, false, nil
+		updated, err := l.markStartUncertain(job, run.RunID)
+		return updated, false, err
 	}
+}
+
+func (l *Loop) markStartUncertain(job loadedJob, runID string) (*JobState, error) {
+	return l.mutateJob(job.def.ID, job.def.KeepRuns, func(cur *JobState) bool {
+		if cur.ActiveRun == nil || cur.ActiveRun.RunID != runID || cur.ActiveRun.StartUncertain {
+			return false
+		}
+		cur.ActiveRun.StartUncertain = true
+		return true
+	})
 }
 
 func (l *Loop) createAndStart(ctx context.Context, job loadedJob, run Run, now time.Time, recreated bool) (*JobState, error) {
@@ -1207,6 +1231,7 @@ func (l *Loop) createAndStart(ctx context.Context, job loadedJob, run Run, now t
 	}
 
 	if ctx.Err() != nil {
+		_, _ = l.markStartUncertain(job, run.RunID)
 		return nil, ctx.Err()
 	}
 
@@ -1247,12 +1272,13 @@ func (l *Loop) createAndStart(ctx context.Context, job loadedJob, run Run, now t
 				return false
 			}
 			cur.ActiveRun.Attempt++
+			cur.ActiveRun.StartUncertain = false
 			return true
 		})
 	}
 
 	// Uncertain transport error: keep attempt unchanged for replay.
-	return l.loadJobState(job.def.ID)
+	return l.markStartUncertain(job, run.RunID)
 }
 
 func (l *Loop) reconcileJob(ctx context.Context, job loadedJob, run Run, targetSession, pausedBy string) error {
@@ -1306,10 +1332,12 @@ func (l *Loop) reconcileJob(ctx context.Context, job loadedJob, run Run, targetS
 			return err
 		}
 		if (!job.def.Enabled || pausedBy != "" || l.isDisabledOverride(job.def.ID)) && !run.Manual {
-			if _, ok, err := l.tryAdoptLandedTurn(ctx, job, js, now); err != nil {
-				return err
-			} else if ok {
-				return nil
+			if run.StartUncertain {
+				if _, ok, err := l.tryAdoptLandedTurn(ctx, job, js, now); err != nil {
+					return err
+				} else if ok {
+					return nil
+				}
 			}
 			if now.Sub(run.Slot) > job.def.Grace {
 				_, err := l.recordTerminalRun(ctx, job, run, StatusMissed, ReasonGraceExpired, "", now)
@@ -1368,6 +1396,7 @@ func (l *Loop) recordTerminalRunWithAdopt(ctx context.Context, job loadedJob, ru
 	terminal.Status = status
 	terminal.Reason = reason
 	terminal.Error = errText
+	terminal.StartUncertain = false
 	terminal.EndedAt = now
 
 	var shouldSendRepair bool

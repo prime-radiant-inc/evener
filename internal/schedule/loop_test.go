@@ -3650,7 +3650,7 @@ created_at = "2026-12-07T07:00:00Z"
 			Jobs: map[string]*JobState{
 				"ctx-lookup": {
 					LastSlot:  slot,
-					ActiveRun: &Run{RunID: "run_ctx1", Slot: slot, Status: StatusClaimed, Attempt: 1},
+					ActiveRun: &Run{RunID: "run_ctx1", Slot: slot, Status: StatusClaimed, Attempt: 1, StartUncertain: true},
 				},
 			},
 		}); err != nil {
@@ -3745,7 +3745,7 @@ created_at = "2026-12-07T07:00:00Z"
 				"paused-pend": {
 					LastSlot:  slot,
 					PausedBy:  PausedByUser,
-					ActiveRun: &Run{RunID: "run_pp1", Slot: slot, Status: StatusPending, Attempt: 1},
+					ActiveRun: &Run{RunID: "run_pp1", Slot: slot, Status: StatusPending, Attempt: 1, StartUncertain: true},
 				},
 			},
 		}); err != nil {
@@ -5484,8 +5484,8 @@ grace = "10m"
 created_at = "2026-12-07T07:00:00Z"
 `, slot1.Add(-time.Hour))
 
-		runA := Run{RunID: "run_w2_a", Slot: slot1, Status: StatusPending, Attempt: 1}
-		runE := Run{RunID: "run_w2_e", Slot: slot1, Status: StatusClaimed, Attempt: 1}
+		runA := Run{RunID: "run_w2_a", Slot: slot1, Status: StatusPending, Attempt: 1, StartUncertain: true}
+		runE := Run{RunID: "run_w2_e", Slot: slot1, Status: StatusClaimed, Attempt: 1, StartUncertain: true}
 		if err := store.Save(State{
 			Version: StateVersion,
 			Jobs: map[string]*JobState{
@@ -5558,7 +5558,7 @@ grace = "10m"
 created_at = "2026-12-07T07:00:00Z"
 `, slot1.Add(-time.Hour))
 
-		runP := Run{RunID: "run_w2_p", Slot: slot1, Status: StatusPending, Attempt: 1}
+		runP := Run{RunID: "run_w2_p", Slot: slot1, Status: StatusPending, Attempt: 1, StartUncertain: true}
 		if err := store.Save(State{
 			Version: StateVersion,
 			Jobs: map[string]*JobState{
@@ -5832,4 +5832,249 @@ created_at = "2026-12-07T07:00:00Z"
 	if len(fake.startCalls) != 0 {
 		t.Fatalf("StartTurn calls after boot reconcile settled = %d, want 0", len(fake.startCalls))
 	}
+}
+
+func TestTick_NeverAttemptedClaimExpiresWhilePeerOffline(t *testing.T) {
+	t.Parallel()
+
+	t.Run("read_target_failure_never_wedges_past_grace_and_later_slot_dispatches", func(t *testing.T) {
+		t.Parallel()
+		dir := t.TempDir()
+		store := NewStore(filepath.Join(dir, "state.json"))
+		anchor := time.Date(2026, 12, 7, 7, 0, 0, 0, time.UTC)
+		slot1 := time.Date(2026, 12, 7, 8, 0, 0, 0, time.UTC)
+		slot2 := time.Date(2026, 12, 7, 9, 0, 0, 0, time.UTC)
+		ref := "peer-off:sess-1"
+		writeJobFile(t, dir, "peer-down", `
+cron = "0 * * * *"
+timezone = "UTC"
+session = "`+ref+`"
+prompt = "go"
+grace = "10m"
+created_at = "2026-12-07T07:00:00Z"
+`, anchor)
+
+		offlineErr := errors.New("peer-off offline")
+		fake := newFakeAdapter(slot1.Add(time.Minute))
+		fake.addTarget(ref, "inst-1", false)
+		fake.onRead = func(string) (Target, error, bool) {
+			return Target{}, offlineErr, true
+		}
+		fake.onLookupTurn = func(string, string) (TurnResult, bool, error, bool) {
+			return TurnResult{}, false, offlineErr, true
+		}
+
+		loop := NewLoop(dir, store, fake)
+		// Tick 1: claims slot1, ReadTarget fails before StartTurn is ever attempted.
+		if err := loop.Tick(context.Background()); err != nil {
+			t.Fatalf("Tick 1: %v", err)
+		}
+		if len(fake.startCalls) != 0 {
+			t.Fatalf("StartTurn calls after ReadTarget error = %d, want 0", len(fake.startCalls))
+		}
+		if js := loadJobState(t, store, "peer-down"); js.ActiveRun == nil || js.ActiveRun.Status != StatusClaimed {
+			t.Fatalf("ActiveRun after Tick 1 = %+v, want claimed", js.ActiveRun)
+		}
+
+		// Tick 2 past grace while peer still errors: must NOT call LookupTurn and
+		// must expire slot1 to missed: grace_expired so ActiveRun clears.
+		fake.setNow(slot1.Add(15 * time.Minute))
+		if err := loop.Tick(context.Background()); err != nil {
+			t.Fatalf("Tick 2: %v", err)
+		}
+		if len(fake.lookupTurnCalls) != 0 {
+			t.Fatalf("LookupTurn called %d times for never-attempted claim, want 0", len(fake.lookupTurnCalls))
+		}
+		js := loadJobState(t, store, "peer-down")
+		if js.ActiveRun != nil {
+			t.Fatalf("ActiveRun past grace while peer offline = %+v, want nil (wedged)", js.ActiveRun)
+		}
+		if len(js.Runs) != 1 || js.Runs[0].Status != StatusMissed || js.Runs[0].Reason != ReasonGraceExpired {
+			t.Fatalf("Runs past grace = %+v, want missed: grace_expired", js.Runs)
+		}
+
+		// Tick 3: peer recovers before slot2 -> slot2 dispatches normally.
+		fake.onRead = nil
+		fake.onLookupTurn = nil
+		fake.setNow(slot2.Add(time.Minute))
+		if err := loop.Tick(context.Background()); err != nil {
+			t.Fatalf("Tick 3: %v", err)
+		}
+		js = loadJobState(t, store, "peer-down")
+		if js.ActiveRun == nil || js.ActiveRun.Status != StatusRunning || !js.ActiveRun.Slot.Equal(slot2) {
+			t.Fatalf("ActiveRun after peer recovery = %+v, want running slot2", js.ActiveRun)
+		}
+		if len(fake.startCalls) != 1 {
+			t.Fatalf("StartTurn calls after recovery = %d, want 1", len(fake.startCalls))
+		}
+	})
+
+	t.Run("definitive_rejection_advances_attempt_and_expires_past_grace_while_peer_errors", func(t *testing.T) {
+		t.Parallel()
+		dir := t.TempDir()
+		store := NewStore(filepath.Join(dir, "state.json"))
+		anchor := time.Date(2026, 12, 7, 7, 0, 0, 0, time.UTC)
+		slot1 := time.Date(2026, 12, 7, 8, 0, 0, 0, time.UTC)
+		ref := "peer-off2:sess-2"
+		writeJobFile(t, dir, "peer-rej", `
+cron = "0 * * * *"
+timezone = "UTC"
+session = "`+ref+`"
+prompt = "go"
+grace = "10m"
+created_at = "2026-12-07T07:00:00Z"
+`, anchor)
+
+		fake := newFakeAdapter(slot1.Add(time.Minute))
+		fake.addTarget(ref, "inst-2", false)
+		// First StartTurn hits uncertain error, second hits definitive ErrTargetBusy (Attempt -> 2).
+		calls := 0
+		fake.onStart = func(TurnInput) (TurnResult, error, bool) {
+			calls++
+			if calls == 1 {
+				return TurnResult{}, errors.New("broken pipe"), true
+			}
+			return TurnResult{}, ErrTargetBusy, true
+		}
+
+		loop := NewLoop(dir, store, fake)
+		if err := loop.Tick(context.Background()); err != nil {
+			t.Fatalf("Tick 1 (uncertain): %v", err)
+		}
+		fake.advance(time.Minute)
+		if err := loop.Tick(context.Background()); err != nil {
+			t.Fatalf("Tick 2 (definitive ErrTargetBusy): %v", err)
+		}
+		if js := loadJobState(t, store, "peer-rej"); js.ActiveRun == nil || js.ActiveRun.Attempt != 2 || js.ActiveRun.Status != StatusPending {
+			t.Fatalf("ActiveRun after ErrTargetBusy = %+v, want pending attempt=2", js.ActiveRun)
+		}
+
+		// Now peer goes offline past grace: Attempt 2 was never attempted, so it must expire.
+		offlineErr := errors.New("peer-off2 unreachable")
+		fake.onRead = func(string) (Target, error, bool) { return Target{}, offlineErr, true }
+		fake.onLookupTurn = func(string, string) (TurnResult, bool, error, bool) { return TurnResult{}, false, offlineErr, true }
+		lookupsBefore := len(fake.lookupTurnCalls)
+		fake.setNow(slot1.Add(15 * time.Minute))
+		if err := loop.Tick(context.Background()); err != nil {
+			t.Fatalf("Tick 3 (past grace offline): %v", err)
+		}
+		if len(fake.lookupTurnCalls) != lookupsBefore {
+			t.Fatalf("LookupTurn called after Attempt advanced (%d -> %d)", lookupsBefore, len(fake.lookupTurnCalls))
+		}
+		js := loadJobState(t, store, "peer-rej")
+		if js.ActiveRun != nil || len(js.Runs) != 1 || js.Runs[0].Status != StatusMissed || js.Runs[0].Reason != ReasonGraceExpired {
+			t.Fatalf("state after attempt-2 offline grace expiry = %+v, want cleared ActiveRun + missed: grace_expired", js)
+		}
+	})
+
+	t.Run("uncertain_start_still_defers_on_transient_lookup_error_then_adopts", func(t *testing.T) {
+		t.Parallel()
+		dir := t.TempDir()
+		store := NewStore(filepath.Join(dir, "state.json"))
+		anchor := time.Date(2026, 12, 7, 7, 0, 0, 0, time.UTC)
+		slot1 := time.Date(2026, 12, 7, 8, 0, 0, 0, time.UTC)
+		ref := "peer-unc:sess-u"
+		writeJobFile(t, dir, "peer-unc", `
+cron = "0 * * * *"
+timezone = "UTC"
+session = "`+ref+`"
+prompt = "go"
+grace = "10m"
+created_at = "2026-12-07T07:00:00Z"
+`, anchor)
+
+		fake := newFakeAdapter(slot1.Add(time.Minute))
+		fake.addTarget(ref, "inst-u", false)
+		fake.onStart = func(in TurnInput) (TurnResult, error, bool) {
+			fake.setTurnReceipt(ref, in.ClientMutationID, TurnResult{
+				SessionID:  "sess-u",
+				InstanceID: "inst-u",
+				TurnID:     "turn-unc-landed",
+			})
+			return TurnResult{}, errors.New("connection reset"), true
+		}
+
+		loop := NewLoop(dir, store, fake)
+		if err := loop.Tick(context.Background()); err != nil {
+			t.Fatalf("Tick 1: %v", err)
+		}
+
+		// Peer lookup transiently errors past grace: must defer without expiring.
+		fake.onStart = nil
+		fake.onLookupTurn = func(string, string) (TurnResult, bool, error, bool) {
+			return TurnResult{}, false, errors.New("peer-unc reconnecting"), true
+		}
+		fake.setNow(slot1.Add(15 * time.Minute))
+		if err := loop.Tick(context.Background()); err != nil {
+			t.Fatalf("Tick 2 (past grace transient lookup): %v", err)
+		}
+		if js := loadJobState(t, store, "peer-unc"); js.ActiveRun == nil || js.ActiveRun.Status != StatusClaimed || len(js.Runs) != 0 {
+			t.Fatalf("state during transient lookup on uncertain start = %+v, want preserved claimed", js)
+		}
+
+		// Peer recovers: LookupTurn adopts the landed turn as running.
+		fake.onLookupTurn = nil
+		fake.advance(time.Minute)
+		if err := loop.Tick(context.Background()); err != nil {
+			t.Fatalf("Tick 3 (recovered): %v", err)
+		}
+		if js := loadJobState(t, store, "peer-unc"); js.ActiveRun == nil || js.ActiveRun.Status != StatusRunning || js.ActiveRun.TurnID != "turn-unc-landed" {
+			t.Fatalf("ActiveRun after recovery = %+v, want running turn-unc-landed", js.ActiveRun)
+		}
+	})
+
+	t.Run("boot_claimed_without_flag_keeps_adopt_or_interrupt_semantics", func(t *testing.T) {
+		t.Parallel()
+		dir := t.TempDir()
+		store := NewStore(filepath.Join(dir, "state.json"))
+		slot := time.Date(2026, 12, 7, 8, 0, 0, 0, time.UTC)
+		writeJobFile(t, dir, "boot-adopt", `
+cron = "0 8 * * *"
+timezone = "UTC"
+session = "peer-b:sess-ba"
+prompt = "go"
+created_at = "2026-12-07T07:00:00Z"
+`, slot.Add(-time.Hour))
+		writeJobFile(t, dir, "boot-int", `
+cron = "0 8 * * *"
+timezone = "UTC"
+session = "peer-b:sess-bi"
+prompt = "go"
+created_at = "2026-12-07T07:00:00Z"
+`, slot.Add(-time.Hour))
+
+		rAdopt := Run{RunID: "run_ba", Slot: slot, Status: StatusClaimed, Attempt: 1}
+		rInt := Run{RunID: "run_bi", Slot: slot, Status: StatusClaimed, Attempt: 1}
+		if err := store.Save(State{
+			Version: StateVersion,
+			Jobs: map[string]*JobState{
+				"boot-adopt": {LastSlot: slot, ActiveRun: &rAdopt},
+				"boot-int":   {LastSlot: slot, ActiveRun: &rInt},
+			},
+		}); err != nil {
+			t.Fatal(err)
+		}
+
+		fake := newFakeAdapter(slot.Add(2 * time.Minute))
+		fake.addTarget("peer-b:sess-ba", "inst-ba", false)
+		fake.addTarget("peer-b:sess-bi", "inst-bi", false)
+		fake.setTurnReceipt("peer-b:sess-ba", dispatchMutationID("boot-adopt", rAdopt), TurnResult{
+			SessionID:  "sess-ba",
+			InstanceID: "inst-ba",
+			TurnID:     "turn-boot-landed",
+		})
+
+		loop := NewLoop(dir, store, fake)
+		if err := loop.Reconcile(context.Background()); err != nil {
+			t.Fatalf("Reconcile: %v", err)
+		}
+		jsA := loadJobState(t, store, "boot-adopt")
+		if jsA.ActiveRun == nil || jsA.ActiveRun.Status != StatusRunning || jsA.ActiveRun.TurnID != "turn-boot-landed" {
+			t.Fatalf("boot-adopt = %+v, want adopted running turn-boot-landed", jsA.ActiveRun)
+		}
+		jsI := loadJobState(t, store, "boot-int")
+		if jsI.ActiveRun != nil || jsI.FailStreak != 1 || len(jsI.Runs) != 1 || jsI.Runs[0].Status != StatusInterrupted {
+			t.Fatalf("boot-int = %+v, want interrupted streak=1", jsI)
+		}
+	})
 }
