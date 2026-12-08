@@ -1166,8 +1166,11 @@ func (l *Loop) createAndStart(ctx context.Context, job loadedJob, run Run, now t
 
 	if errors.Is(err, ErrMutationUnknown) {
 		created, found, lookupErr := l.adapter.LookupCreated(ctx, dispatchMutationID(job.def.ID, run))
-		if lookupErr != nil && ctx.Err() != nil {
-			return nil, ctx.Err()
+		if lookupErr != nil && !errors.Is(lookupErr, ErrTargetMissing) {
+			if ctx.Err() != nil {
+				return nil, ctx.Err()
+			}
+			return nil, lookupErr
 		}
 		var adoptedRef string
 		if lookupErr == nil && found && (created.Ref != "" || created.SessionID != "") {

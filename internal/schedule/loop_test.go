@@ -5168,3 +5168,129 @@ created_at = "2026-12-07T07:00:00Z"
 		t.Fatalf("man-rec-adopt after Reconcile = %+v, want running turn-mra-landed", adopted.ActiveRun)
 	}
 }
+
+func TestTick_CreateSessionMutationUnknownTransientLookupDefers(t *testing.T) {
+	t.Parallel()
+
+	t.Run("transient_lookup_error_keeps_claimed_and_next_tick_adopts", func(t *testing.T) {
+		t.Parallel()
+		dir := t.TempDir()
+		store := NewStore(filepath.Join(dir, "state.json"))
+		anchor := time.Date(2026, 12, 7, 7, 0, 0, 0, time.UTC)
+		slot := time.Date(2026, 12, 7, 8, 0, 0, 0, time.UTC)
+		writeJobFile(t, dir, "unk-defer", `
+cron = "0 * * * *"
+timezone = "UTC"
+session = "sticky"
+model = "anthropic/claude-sonnet-4.5"
+cwd = "/srv/repo"
+prompt = "go"
+created_at = "2026-12-07T07:00:00Z"
+`, anchor)
+
+		lookupErr := errors.New("transient mutation status lookup error")
+		fake := newFakeAdapter(slot.Add(time.Second))
+		fake.onCreate = func(in LaunchInput) (LaunchResult, error, bool) {
+			fake.created[in.ClientMutationID] = Created{
+				Ref:        "local:sess-unk-rec",
+				SessionID:  "sess-unk-rec",
+				InstanceID: "inst-ur",
+				TurnID:     "turn-ur",
+			}
+			return LaunchResult{}, fmt.Errorf("%w: spawn uncertain", ErrMutationUnknown), true
+		}
+		fake.onLookup = func(string) (Created, bool, error, bool) {
+			return Created{}, false, lookupErr, true
+		}
+
+		loop := NewLoop(dir, store, fake)
+		if err := loop.Tick(context.Background()); !errors.Is(err, lookupErr) {
+			t.Fatalf("Tick 1 err = %v, want lookupErr", err)
+		}
+		js := loadJobState(t, store, "unk-defer")
+		if js.ActiveRun == nil || js.ActiveRun.Status != StatusClaimed || js.FailStreak != 0 || len(js.Runs) != 0 {
+			t.Fatalf("after transient LookupCreated error: js = %+v (active=%+v), want claimed / streak=0 / 0 runs", js, js.ActiveRun)
+		}
+
+		// Next tick once LookupCreated recovers adopts Turn 1 and sticky target.
+		fake.onLookup = nil
+		fake.advance(5 * time.Second)
+		if err := loop.Tick(context.Background()); err != nil {
+			t.Fatalf("Tick 2: %v", err)
+		}
+		js = loadJobState(t, store, "unk-defer")
+		if js.ActiveRun == nil || js.ActiveRun.Status != StatusRunning || js.ActiveRun.TurnID != "turn-ur" || js.TargetSession != "local:sess-unk-rec" || js.FailStreak != 0 {
+			t.Fatalf("after recovery Tick: js = %+v (active=%+v), want running turn-ur target=local:sess-unk-rec streak=0", js, js.ActiveRun)
+		}
+	})
+
+	t.Run("ctx_canceled_during_lookup_returns_ctx_err_and_keeps_claimed", func(t *testing.T) {
+		t.Parallel()
+		dir := t.TempDir()
+		store := NewStore(filepath.Join(dir, "state.json"))
+		anchor := time.Date(2026, 12, 7, 7, 0, 0, 0, time.UTC)
+		slot := time.Date(2026, 12, 7, 8, 0, 0, 0, time.UTC)
+		writeJobFile(t, dir, "unk-cancel", `
+cron = "0 * * * *"
+timezone = "UTC"
+session = "fresh"
+model = "anthropic/claude-sonnet-4.5"
+cwd = "/srv/repo"
+prompt = "go"
+created_at = "2026-12-07T07:00:00Z"
+`, anchor)
+
+		ctx, cancel := context.WithCancel(context.Background())
+		fake := newFakeAdapter(slot.Add(time.Second))
+		fake.onCreate = func(LaunchInput) (LaunchResult, error, bool) {
+			return LaunchResult{}, fmt.Errorf("%w: spawn uncertain", ErrMutationUnknown), true
+		}
+		fake.onLookup = func(string) (Created, bool, error, bool) {
+			cancel()
+			return Created{}, false, context.Canceled, true
+		}
+
+		loop := NewLoop(dir, store, fake)
+		if err := loop.Tick(ctx); !errors.Is(err, context.Canceled) {
+			t.Fatalf("Tick(canceled) err = %v, want context.Canceled", err)
+		}
+		js := loadJobState(t, store, "unk-cancel")
+		if js.ActiveRun == nil || js.ActiveRun.Status != StatusClaimed || js.FailStreak != 0 || len(js.Runs) != 0 {
+			t.Fatalf("after ctx cancel in LookupCreated: js = %+v (active=%+v), want claimed / streak=0 / 0 runs", js, js.ActiveRun)
+		}
+	})
+
+	t.Run("target_missing_lookup_error_still_records_interrupted", func(t *testing.T) {
+		t.Parallel()
+		dir := t.TempDir()
+		store := NewStore(filepath.Join(dir, "state.json"))
+		anchor := time.Date(2026, 12, 7, 7, 0, 0, 0, time.UTC)
+		slot := time.Date(2026, 12, 7, 8, 0, 0, 0, time.UTC)
+		writeJobFile(t, dir, "unk-missing", `
+cron = "0 * * * *"
+timezone = "UTC"
+session = "fresh"
+model = "anthropic/claude-sonnet-4.5"
+cwd = "/srv/repo"
+prompt = "go"
+created_at = "2026-12-07T07:00:00Z"
+`, anchor)
+
+		fake := newFakeAdapter(slot.Add(time.Second))
+		fake.onCreate = func(LaunchInput) (LaunchResult, error, bool) {
+			return LaunchResult{}, fmt.Errorf("%w: spawn uncertain", ErrMutationUnknown), true
+		}
+		fake.onLookup = func(string) (Created, bool, error, bool) {
+			return Created{}, false, ErrTargetMissing, true
+		}
+
+		loop := NewLoop(dir, store, fake)
+		if err := loop.Tick(context.Background()); err != nil {
+			t.Fatalf("Tick: %v", err)
+		}
+		js := loadJobState(t, store, "unk-missing")
+		if js.ActiveRun != nil || js.FailStreak != 1 || len(js.Runs) != 1 || js.Runs[0].Status != StatusInterrupted {
+			t.Fatalf("after ErrTargetMissing in LookupCreated: js = %+v, want interrupted / streak=1", js)
+		}
+	})
+}
