@@ -138,6 +138,26 @@ type ArgvExecutor interface {
 	ExecArgv(ctx context.Context, name string, args []string, timeoutMS int, workingDir string, envVars map[string]string) (ExecResult, error)
 }
 
+// PipeHandle holds the stdio pipes and lifecycle controls for a subprocess
+// spawned via PipeArgvExecutor. Wait blocks until the child exits and returns
+// its exit code; Kill immediately terminates the child's process group.
+type PipeHandle struct {
+	Stdin  io.WriteCloser
+	Stdout io.ReadCloser
+	Stderr io.ReadCloser
+	PID    int
+	Wait   func() (int, error)
+	Kill   func()
+}
+
+// PipeArgvExecutor is an optional capability for spawning a structured-argv
+// subprocess wired over stdin/stdout/stderr pipes with an explicit environment
+// allowlist (never inheriting the host process environment) and process-group
+// isolation.
+type PipeArgvExecutor interface {
+	SpawnPipeArgv(ctx context.Context, name string, args []string, env []string) (*PipeHandle, error)
+}
+
 // CommandWorkingDirectoryBoundary is an optional execution-environment capability
 // for checking a resolved command cwd against its active sandbox policy. Off
 // sessions permit any cwd; confined sessions retain their workspace boundary.
