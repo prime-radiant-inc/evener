@@ -13,6 +13,7 @@ import (
 	"unicode/utf8"
 
 	"primeradiant.com/evener/llm"
+	"primeradiant.com/evener/llm/providers/internal/openaichat"
 	"primeradiant.com/evener/llm/registry"
 )
 
@@ -391,6 +392,71 @@ func TestToResponsesResponseFormat_NegotiateStrictAndFallback(t *testing.T) {
 		}, false)
 		if _, ok := errors.AsType[*llm.ConfigurationError](err); !ok {
 			t.Fatalf("json.RawMessage string type err = %T (%v), want *llm.ConfigurationError", err, err)
+		}
+
+		// oneOf with only string and array excludes objects -> rejected; with object branch -> allowed.
+		_, _, err = toResponsesResponseFormat(llm.ResponseFormat{
+			Type: "json_schema",
+			JSONSchema: map[string]any{
+				"oneOf": []map[string]any{
+					{"type": "string"},
+					{"type": "array", "items": map[string]any{"type": "string"}},
+				},
+			},
+			NegotiateStrict: true,
+		}, false)
+		if _, ok := errors.AsType[*llm.ConfigurationError](err); !ok {
+			t.Fatalf("oneOf string|array err = %T (%v), want *llm.ConfigurationError", err, err)
+		}
+		fmtObj, instr, err = toResponsesResponseFormat(llm.ResponseFormat{
+			Type: "json_schema",
+			JSONSchema: map[string]any{
+				"oneOf": []map[string]any{
+					{"type": "string"},
+					{"type": "object", "properties": map[string]any{"oneof_ok": map[string]any{"type": "boolean"}}},
+				},
+			},
+			NegotiateStrict: true,
+		}, false)
+		fmtMap, _ = fmtObj.(map[string]any)
+		if err != nil || fmtMap["type"] != "json_object" || !strings.Contains(instr, `"oneof_ok"`) {
+			t.Fatalf("oneOf string|object = (%#v, %q, %v), want json_object with bounded instruction", fmtObj, instr, err)
+		}
+
+		// allOf with a non-object branch excludes objects -> rejected.
+		_, _, err = toResponsesResponseFormat(llm.ResponseFormat{
+			Type: "json_schema",
+			JSONSchema: map[string]any{
+				"allOf": []map[string]any{
+					{"type": "object"},
+					{"type": "string"},
+				},
+			},
+			NegotiateStrict: true,
+		}, false)
+		if _, ok := errors.AsType[*llm.ConfigurationError](err); !ok {
+			t.Fatalf("allOf object&string err = %T (%v), want *llm.ConfigurationError", err, err)
+		}
+	})
+
+	t.Run("BuildBody rejects cyclic Go response schema with provider-attributed ErrCyclicSchema", func(t *testing.T) {
+		t.Parallel()
+		cyclic := map[string]any{"type": "object"}
+		cyclic["properties"] = map[string]any{"self": cyclic}
+		req := userReq("hi")
+		req.ResponseFormat = &llm.ResponseFormat{
+			Type:            "json_schema",
+			JSONSchema:      cyclic,
+			NegotiateStrict: true,
+		}
+		res := resolved(func(c *registry.Caps) { c.StructuredOutput = new(true) })
+		body, err := (&Protocol{}).BuildBody(llm.ShapeRequest(req, res), res)
+		if body != nil {
+			t.Fatalf("expected nil body on cyclic schema, got %#v", body)
+		}
+		cfgErr, ok := errors.AsType[*llm.ConfigurationError](err)
+		if !ok || !errors.Is(err, openaichat.ErrCyclicSchema) || cfgErr.Provider() != res.Instance {
+			t.Fatalf("BuildBody cyclic err = %T (%v) provider=%q, want *llm.ConfigurationError wrapping ErrCyclicSchema for %q", err, err, cfgErr.Provider(), res.Instance)
 		}
 	})
 }

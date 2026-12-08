@@ -9,6 +9,7 @@ import (
 	"unicode/utf8"
 
 	"primeradiant.com/evener/llm"
+	"primeradiant.com/evener/llm/providers/internal/openaichat"
 	"primeradiant.com/evener/llm/registry"
 )
 
@@ -599,6 +600,27 @@ func TestBuildBody_ResponseFormatNegotiateStrictAndFallback(t *testing.T) {
 		}
 		if _, err := (&Protocol{}).BuildBody(llm.ShapeRequest(refStrReq, res), res); err == nil {
 			t.Fatal("expected ConfigurationError for local $ref resolving to string root")
+		}
+	})
+
+	t.Run("BuildBody rejects cyclic Go response schema with provider-attributed ErrCyclicSchema", func(t *testing.T) {
+		t.Parallel()
+		cyclic := map[string]any{"type": "object"}
+		cyclic["properties"] = map[string]any{"self": cyclic}
+		req := userReq("hi")
+		req.ResponseFormat = &llm.ResponseFormat{
+			Type:            "json_schema",
+			JSONSchema:      cyclic,
+			NegotiateStrict: true,
+		}
+		res := resolved(func(c *registry.Caps) { c.StructuredOutput = new(true) })
+		body, err := (&Protocol{}).BuildBody(llm.ShapeRequest(req, res), res)
+		if body != nil {
+			t.Fatalf("expected nil body on cyclic schema, got %#v", body)
+		}
+		cfgErr, ok := errors.AsType[*llm.ConfigurationError](err)
+		if !ok || !errors.Is(err, openaichat.ErrCyclicSchema) || cfgErr.Provider() != res.Instance {
+			t.Fatalf("BuildBody cyclic err = %T (%v) provider=%q, want *llm.ConfigurationError wrapping ErrCyclicSchema for %q", err, err, cfgErr.Provider(), res.Instance)
 		}
 	})
 }

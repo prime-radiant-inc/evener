@@ -111,12 +111,23 @@ func allowsObjectRootSchema(root, cur map[string]any, visited map[string]struct{
 			}
 		}
 	}
-	if rawAnyOf, exists := cur["anyOf"]; exists {
-		if branches, ok := schemaBranches(rawAnyOf); ok && len(branches) > 0 {
-			if !slices.ContainsFunc(branches, func(b map[string]any) bool {
-				return allowsObjectRootSchema(root, b, visited)
-			}) {
-				return false
+	for _, unionKey := range []string{"anyOf", "oneOf"} {
+		if rawUnion, exists := cur[unionKey]; exists {
+			if branches, ok := schemaBranches(rawUnion); ok && len(branches) > 0 {
+				if !slices.ContainsFunc(branches, func(b map[string]any) bool {
+					return allowsObjectRootSchema(root, b, visited)
+				}) {
+					return false
+				}
+			}
+		}
+	}
+	if rawAllOf, exists := cur["allOf"]; exists {
+		if branches, ok := schemaBranches(rawAllOf); ok {
+			for _, b := range branches {
+				if !allowsObjectRootSchema(root, b, visited) {
+					return false
+				}
 			}
 		}
 	}
