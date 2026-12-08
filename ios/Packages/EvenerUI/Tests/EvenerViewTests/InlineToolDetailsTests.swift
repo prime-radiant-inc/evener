@@ -1,5 +1,6 @@
 import AppWireTypes
 import EvenerCore
+import Foundation
 import Testing
 @testable import EvenerUI
 
@@ -51,7 +52,7 @@ struct InlineToolDetailsTests {
         #expect(finished.result.isEmpty)
     }
 
-    @Test func aFileEditPreviewsTheChangedLinesOrTheDiagnostic() {
+    @Test func aFileEditPreviewsTheChangedLinesOrTheDiagnostic() throws {
         var item = ItemModel(id: "edit", turnId: "turn", type: "commandExecution")
         item.toolName = "edit_file"
         item.argumentsJSON = #"{"file_path":"example.json","edits":[{"old_string":"before","new_string":"after"}]}"#
@@ -59,11 +60,122 @@ struct InlineToolDetailsTests {
         let finished = InlineToolDetails(item, summary: ToolSummary(item), intent: nil, completed: true)
         #expect(finished.changes == "-before\n+after")
         #expect(finished.result.isEmpty)
+        let diff = try #require(finished.diff)
+        #expect(diff.lines.map { $0.kind } == [.removed, .added])
+        #expect(diff.lines.map { $0.text } == ["before", "after"])
+        #expect(diff.added == 1)
+        #expect(diff.removed == 1)
+        #expect(diff.lineRange == nil)
 
         item.output = nil
         item.error = "The file changed before this edit."
         let failed = InlineToolDetails(item, summary: ToolSummary(item), intent: nil, completed: false)
         #expect(failed.changes == nil)
+        #expect(failed.diff == nil)
+        #expect(failed.isError)
+        #expect(!failed.result.isEmpty)
+    }
+
+    @Test func aReadPreviewsTheNumberedLinesTheToolReturned() throws {
+        var item = ItemModel(id: "read", turnId: "turn", type: "commandExecution")
+        item.toolName = "read_file"
+        item.argumentsJSON = #"{"file_path":"config/harbor.yaml"}"#
+        item.output = "17\tdeadletter:\n18\t  retention: 168h\n19\t  max_per_endpoint: 5000\n\n[lines 17-19/19 (EOF)]\n"
+        let details = InlineToolDetails(item, summary: ToolSummary(item), intent: nil, completed: true)
+        let read = try #require(details.read)
+        #expect(read.lines.map(\.number) == [17, 18, 19])
+        #expect(read.lines.map(\.text) == ["deadletter:", "  retention: 168h", "  max_per_endpoint: 5000"])
+        #expect(read.hiddenCount == 0)
+        #expect(details.result.isEmpty)
+    }
+
+    @Test func anUnnumberedReadKeepsItsRecordedResultInsteadOfInventingLineNumbers() {
+        var item = ItemModel(id: "read", turnId: "turn", type: "commandExecution")
+        item.toolName = "read_file"
+        item.argumentsJSON = #"{"file_path":"notes.md"}"#
+        item.output = "alpha\nbeta\n"
+        let details = InlineToolDetails(item, summary: ToolSummary(item), intent: nil, completed: true)
+        #expect(details.read == nil)
+        #expect(details.result == [.literal("alpha\nbeta\n")])
+    }
+
+    @Test func aLongReadPreviewKeepsItsLineNumbersAndSaysHowManyLinesItHeldBack() throws {
+        var item = ItemModel(id: "read", turnId: "turn", type: "commandExecution")
+        item.toolName = "read_file"
+        item.argumentsJSON = #"{"file_path":"long.txt"}"#
+        item.output = (1...10).map { "\($0)\tline \($0)" }.joined(separator: "\n") + "\n"
+        let details = InlineToolDetails(item, summary: ToolSummary(item), intent: nil, completed: true)
+        let read = try #require(details.read)
+        #expect(read.lines.map(\.number) == Array(1...8))
+        #expect(read.hiddenCount == 2)
+    }
+
+    @Test func aPurePatchAdditionShowsItsRecordedLineRange() throws {
+        var item = ItemModel(id: "patch", turnId: "turn", type: "commandExecution")
+        item.toolName = "apply_patch"
+        item.argumentsJSON = #"{"patch":"*** Begin Patch\n*** Update File: a.txt\n@@ -5,0 +6,2 @@\n+one\n+two\n*** End Patch\n"}"#
+        item.output = "Applied."
+        let details = InlineToolDetails(item, summary: ToolSummary(item), intent: nil, completed: true)
+        let diff = try #require(details.diff)
+        #expect(diff.lines.map(\.kind) == [.added, .added])
+        #expect(diff.lineRange == 6...7)
+    }
+
+    @Test func aPatchReplacementDoesNotStitchItsOldAndNewNumbersIntoOneRange() throws {
+        var item = ItemModel(id: "patch", turnId: "turn", type: "commandExecution")
+        item.toolName = "apply_patch"
+        item.argumentsJSON = #"{"patch":"*** Begin Patch\n*** Update File: a.txt\n@@ -5 +6 @@\n-old\n+new\n*** End Patch\n"}"#
+        item.output = "Applied."
+        let details = InlineToolDetails(item, summary: ToolSummary(item), intent: nil, completed: true)
+        let diff = try #require(details.diff)
+        #expect(diff.lines.map(\.kind) == [.removed, .added])
+        #expect(diff.lineRange == nil)
+    }
+
+    @Test func aMultiFilePatchKeepsEveryFilePathInsteadOfShowingAnUnlabelledHunk() throws {
+        var item = ItemModel(id: "patch", turnId: "turn", type: "commandExecution")
+        item.toolName = "apply_patch"
+        item.argumentsJSON = #"{"patch":"*** Begin Patch\n*** Update File: a.txt\n@@\n-one\n+uno\n*** Update File: b.txt\n@@\n-two\n+dos\n*** End Patch\n"}"#
+        item.output = "Applied."
+        let details = InlineToolDetails(item, summary: ToolSummary(item), intent: nil, completed: true)
+        #expect(details.diff == nil)
+        let changes = try #require(details.changes)
+        #expect(changes.contains("a.txt"))
+        #expect(changes.contains("b.txt"))
+    }
+
+    @Test func aShellPreviewsItsRecordedExitAndDurationWithoutTurningANonzeroExitIntoAToolFailure() throws {
+        var item = ItemModel(id: "shell", turnId: "turn", type: "commandExecution")
+        item.toolName = "shell"
+        item.argumentsJSON = #"{"command":"test -f agent/missing.go"}"#
+        item.output = "missing\n[exit 1]"
+        item.exitCode = 1
+        item.startedAt = Date(timeIntervalSince1970: 10)
+        item.completedAt = Date(timeIntervalSince1970: 10.28)
+        let details = InlineToolDetails(item, summary: ToolSummary(item), intent: nil, completed: true)
+        let command = try #require(details.command)
+        #expect(command.exitCode == 1)
+        #expect(command.output.text == "missing")
+        #expect(abs(try #require(command.duration) - 0.28) < 0.001)
+        #expect(!details.isError)
+        #expect(details.result.isEmpty)
+    }
+
+    @Test func aShellPreviewKeepsItsAnsiAndLeavesAFailedCallToTheStructuredError() throws {
+        var item = ItemModel(id: "shell", turnId: "turn", type: "commandExecution")
+        item.toolName = "shell"
+        item.argumentsJSON = #"{"command":"printf boom"}"#
+        item.output = "\u{1B}[31mboom\u{1B}[0m\n[exit 0]"
+        item.exitCode = 0
+        let details = InlineToolDetails(item, summary: ToolSummary(item), intent: nil, completed: true)
+        let command = try #require(details.command)
+        #expect(command.output.text.contains("\u{1B}[31m"))
+        #expect(command.duration == nil)
+        #expect(details.result.isEmpty)
+
+        item.error = "The command could not start."
+        let failed = InlineToolDetails(item, summary: ToolSummary(item), intent: nil, completed: true)
+        #expect(failed.command == nil)
         #expect(failed.isError)
         #expect(!failed.result.isEmpty)
     }
