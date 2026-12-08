@@ -2859,6 +2859,10 @@ func (s *HeadlessClientMutationStore) RemoveSessionURL(clientMutationID, id stri
 	// what keeps a retry of a successful removal a replay rather than an
 	// unknown-id error.
 	unknown := appwire.InvalidParams(fmt.Sprintf("no URL entry with id %q", id))
+	// takeover records whether this call re-applies a mutation whose earlier
+	// attempt was interrupted after its effect landed. Absence on a takeover
+	// satisfies the removal that attempt already accepted.
+	takeover := false
 	lookup, err := s.store.executeAtomic(request, func(_ *clientMutationSnapshot, _ *clientMutationRecord) error {
 		urls, verifiable, err := s.sessionURLs()
 		if err != nil {
@@ -2875,6 +2879,7 @@ func (s *HeadlessClientMutationStore) RemoveSessionURL(clientMutationID, id stri
 		}
 		return nil
 	}, func(_ *clientMutationSnapshot, record *clientMutationRecord) error {
+		takeover = record.AttemptGeneration > 1
 		result, err := json.Marshal(appwire.UrlsRemoveResponse{})
 		if err != nil {
 			return err
@@ -2910,6 +2915,13 @@ func (s *HeadlessClientMutationStore) RemoveSessionURL(clientMutationID, id stri
 			return err
 		}
 		if missing {
+			if takeover {
+				// The earlier attempt accepted this removal and its metadata
+				// write already landed before the interruption, so absence
+				// satisfies the journaled removal. The list is already
+				// post-removal, so this projection changes nothing.
+				return nil
+			}
 			// The entry disappeared between the fresh check and this
 			// projection, so the journaled removal is rolled back and the
 			// caller gets the same typed refusal as any other unknown id.

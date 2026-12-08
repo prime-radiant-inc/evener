@@ -124,15 +124,97 @@ func taskListArgumentsMutate(raw json.RawMessage) bool {
 	return false
 }
 
-// acpMCPTools is the surface's schema table. The shapes are intentionally
-// minimal in this cycle: the implementing tasks own their argument schemas.
+// acpMCPInputSchemas is the argument contract each surface tool advertises:
+// every property its handler reads, with the JSON type it decodes. task_list
+// omits reasoning_effort at every level because an ACP worker has no provider
+// profiles to choose an override from; memory_read omits the native image and
+// document inputs because the surface read is text-only.
+var (
+	acpMCPString  = map[string]any{"type": "string"}
+	acpMCPInteger = map[string]any{"type": "integer"}
+	acpMCPBoolean = map[string]any{"type": "boolean"}
+
+	acpMCPInputSchemas = map[string]map[string]any{
+		"notes_read":      acpMCPObject(map[string]any{}),
+		"notes_agent_set": acpMCPObject(map[string]any{"note": acpMCPString}),
+		"urls_add":        acpMCPObject(map[string]any{"url": acpMCPString, "label": acpMCPString}),
+		"urls_remove":     acpMCPObject(map[string]any{"id": acpMCPString}),
+		"task_list": acpMCPObject(map[string]any{
+			"add":    acpMCPArray(acpMCPObject(acpMCPTaskAddProperties())),
+			"update": acpMCPArray(acpMCPObject(acpMCPTaskUpdateProperties())),
+		}),
+		"memory_read": acpMCPObject(map[string]any{
+			"file_path": acpMCPString, "offset": acpMCPInteger,
+			"limit": acpMCPInteger, "scope": acpMCPString,
+		}),
+		"memory_search": acpMCPObject(map[string]any{
+			"pattern":          acpMCPString,
+			"path":             acpMCPString,
+			"glob_filter":      acpMCPString,
+			"case_insensitive": acpMCPBoolean,
+			"max_results":      acpMCPInteger,
+			"context_lines":    acpMCPInteger,
+			"output_mode":      acpMCPString,
+			"scope":            acpMCPString,
+		}),
+		"memory_write": acpMCPObject(map[string]any{
+			"file_path": acpMCPString, "when": acpMCPString,
+			"body": acpMCPString, "scope": acpMCPString,
+		}),
+		"memory_edit": acpMCPObject(map[string]any{
+			"file_path": acpMCPString, "scope": acpMCPString,
+			"edits": acpMCPArray(acpMCPObject(acpMCPMemoryEditProperties())),
+		}),
+		"memory_delete": acpMCPObject(map[string]any{"file_path": acpMCPString, "scope": acpMCPString}),
+	}
+)
+
+// acpMCPObject is one input schema object over a set of argument properties.
+func acpMCPObject(properties map[string]any) map[string]any {
+	return map[string]any{"type": "object", "properties": properties}
+}
+
+// acpMCPArray is one array property over a shared item schema.
+func acpMCPArray(items map[string]any) map[string]any {
+	return map[string]any{"type": "array", "items": items}
+}
+
+// acpMCPTaskAddProperties names every field an add entry may carry, with the
+// per-task reasoning_effort override omitted.
+func acpMCPTaskAddProperties() map[string]any {
+	return map[string]any{
+		"type": acpMCPString, "description": acpMCPString,
+		"title": acpMCPString, "prompt": acpMCPString,
+		"depends_on": acpMCPArray(acpMCPInteger),
+	}
+}
+
+// acpMCPTaskUpdateProperties names every field an update entry may carry, with
+// the same reasoning_effort omission as the add entries.
+func acpMCPTaskUpdateProperties() map[string]any {
+	return map[string]any{
+		"id": acpMCPInteger, "status": acpMCPString, "notes": acpMCPString,
+		"depends_on": map[string]any{"type": []string{"array", "null"}, "items": acpMCPInteger},
+	}
+}
+
+// acpMCPMemoryEditProperties names every field one memory_edit edit carries.
+func acpMCPMemoryEditProperties() map[string]any {
+	return map[string]any{
+		"old_string": acpMCPString, "new_string": acpMCPString,
+		"replace_all": acpMCPBoolean,
+	}
+}
+
+// acpMCPTools is the surface's schema table. Each tool advertises the argument
+// fields its handler reads.
 func acpMCPTools() []reviewmcp.Tool {
 	tools := make([]reviewmcp.Tool, 0, len(acpMCPToolNames))
 	for _, name := range acpMCPToolNames {
 		tools = append(tools, reviewmcp.Tool{
 			Name:        name,
 			Description: "Evener MCP surface.",
-			InputSchema: map[string]any{"type": "object"},
+			InputSchema: acpMCPInputSchemas[name],
 		})
 	}
 	return tools
@@ -197,6 +279,8 @@ type acpMCPService struct {
 	// emit publishes a surface mutation's event after its durable write lands.
 	// It is nil until the worker's server exists.
 	emit func(events.SessionEvent)
+	// audit appends the memory mutation journal. It is set once at start.
+	audit *mcpMemoryAuditWriter
 }
 
 // startACPMCPService opens the private listener through the serve deps' own
@@ -214,7 +298,7 @@ func startACPMCPService(ctx context.Context, listen func(context.Context, string
 		_ = os.RemoveAll(dir)
 		return nil, err
 	}
-	s := &acpMCPService{dir: dir, addr: listener.Addr().String(), grant: rand.Text(), finished: make(chan struct{}), surfaceRevoked: surfaceRevoked, promptLive: promptLive, cwd: cwd, stateDir: stateDir, sessionID: sessionID, tasks: tasks, emit: emit}
+	s := &acpMCPService{dir: dir, addr: listener.Addr().String(), grant: rand.Text(), finished: make(chan struct{}), surfaceRevoked: surfaceRevoked, promptLive: promptLive, cwd: cwd, stateDir: stateDir, sessionID: sessionID, tasks: tasks, emit: emit, audit: newMCPMemoryAuditWriter()}
 	s.server = &http.Server{Handler: http.HandlerFunc(s.answer)}
 	go func() {
 		defer close(s.finished)
@@ -736,7 +820,7 @@ func (s *acpMCPService) memoryWrite(raw json.RawMessage) reviewmcp.Answer {
 	if err != nil {
 		return toolErrorAnswer(err)
 	}
-	mcpMemoryAuditResult(journal, "write", filepath.ToSlash(file), "ok")
+	s.mcpMemoryAuditResult(journal, "write", filepath.ToSlash(file), "ok")
 	return memoryResultAnswer(filepath.ToSlash(file), out+notes)
 }
 
@@ -784,7 +868,7 @@ func (s *acpMCPService) memoryEdit(ctx context.Context, raw json.RawMessage) rev
 	if err != nil {
 		return toolErrorAnswer(err)
 	}
-	mcpMemoryAuditResult(journal, "edit", filepath.ToSlash(file), "ok")
+	s.mcpMemoryAuditResult(journal, "edit", filepath.ToSlash(file), "ok")
 	return memoryResultAnswer(filepath.ToSlash(file), out+notes)
 }
 
@@ -821,7 +905,7 @@ func (s *acpMCPService) memoryDelete(raw json.RawMessage) reviewmcp.Answer {
 	if existed {
 		agent.PruneEmptyMemoryDirectories(env, abs)
 	}
-	mcpMemoryAuditResult(journal, "delete", filepath.ToSlash(file), "ok")
+	s.mcpMemoryAuditResult(journal, "delete", filepath.ToSlash(file), "ok")
 	return memoryResultAnswer(filepath.ToSlash(file), "Removed or already absent: "+file)
 }
 
