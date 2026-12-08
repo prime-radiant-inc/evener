@@ -297,19 +297,6 @@ final class DockTests: EvenerUITestCase {
 
     // MARK: A question
 
-    /// Waits until the keyboard's layout leaves `target` where it is, so a
-    /// tap lands on it rather than stopping the scroll that made room.
-    private func waitUntilStill(_ target: XCUIElement, file: StaticString = #filePath, line: UInt = #line) {
-        var frame = CGRect.null
-        var held = 0
-        waitUntil("the question came to rest", file: file, line: line) {
-            let now = target.frame
-            held = now == frame ? held + 1 : 0
-            frame = now
-            return held >= 2
-        }
-    }
-
     /// The question is part of the transcript: one scroll view holds both
     /// the conversation's rows and the question's card, so one gesture
     /// moves them together. Its Send stays below, in the dock's essentials.
@@ -318,10 +305,9 @@ final class DockTests: EvenerUITestCase {
         waitFor("dock.question")
         let scroll = app.scrollViews.containing(.any, identifier: "dock.question").firstMatch
         XCTAssertTrue(scroll.waitForExistence(timeout: Self.patience), "the question is not in a scroll view")
-        let rows = scroll.descendants(matching: .any)
-            .matching(NSPredicate(format: "identifier BEGINSWITH %@", "transcript.row."))
-        XCTAssertGreaterThan(
-            rows.count, 0, "the question's scroll view holds no transcript rows")
+        XCTAssertTrue(
+            first("transcript.row.", in: scroll).waitForExistence(timeout: Self.patience),
+            "the question's scroll view holds no transcript rows")
     }
 
     func testAnsweringAQuestionSendsItAndOffersTheNextSession() {
@@ -416,7 +402,7 @@ final class DockTests: EvenerUITestCase {
         // An option taken instead puts the field away. The card scrolls with
         // the transcript, so with the keyboard up the last option is the one
         // in sight above it.
-        waitUntilStill(element("dock.question.option.2"))
+        waitUntilStill(element("dock.question.option.2"), "the question's option came to rest")
         tap("dock.question.option.2")
         waitUntilGone(element("dock.question.otherField"))
         tap("dock.question.other")

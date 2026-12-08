@@ -15,9 +15,12 @@ struct SessionSettingsButton: View {
 struct SessionSettingsRows: View {
     let scope: SessionScope
     let hub: HubScope
+    /// Whether these settings serve the conversation on screen rather than
+    /// a Board row. Only the conversation offers Archive.
+    var conversation = false
     let close: () -> Void
-    @Environment(AppModel.self) private var app
     @State private var archiveCandidate: BoardRow?
+    @Environment(AppModel.self) private var app
 
     var body: some View {
         Group {
@@ -44,21 +47,26 @@ struct SessionSettingsRows: View {
                         }
                     }
                 }
-                if let row = archiveCandidate {
-                    Section { ArchiveButton(hub: hub, scope: scope, row: row) }
+                if conversation, let row = archiveCandidate {
+                    Section { ArchiveButton(hub: hub, ref: scope.ref, row: row) }
                 }
             } else if scope.thread.readFailure != nil {
                 Text("Session controls unavailable").foregroundStyle(Theme.inkSecondary)
             }
         }
-        // The conversation offers Archive for the session on screen, on a
-        // connected hub, once its thread is closed.
-        .task(id: scope.ref) {
-            guard let thread = scope.thread.model,
-                app.router.selectedSession == scope.ref, hub.reach == .connected,
-                thread.status.type == ThreadStatusType.closed || thread.status.type == ThreadStatusType.notLoaded
+        // The conversation offers Archive for its own session — the one the
+        // router selects, not a conversation a link pushed inside it — on a
+        // connected hub, once its thread is closed. A change in any of
+        // those re-reads the offer, and the offer leaves when it no longer
+        // holds.
+        .task(id: ArchiveOffer(scope: scope, hub: hub, app: app)) {
+            archiveCandidate = nil
+            guard conversation, app.router.selectedSession == scope.ref, hub.reach == .connected,
+                let status = scope.thread.model?.status.type,
+                status == ThreadStatusType.closed || status == ThreadStatusType.notLoaded
             else { return }
-            archiveCandidate = await hub.board.stoppedSessionToArchive(scope.ref)
+            let row = await hub.board.stoppedSessionToArchive(scope.ref)
+            if !Task.isCancelled { archiveCandidate = row }
         }
     }
 
@@ -86,12 +94,29 @@ struct SessionSettingsRows: View {
     }
 }
 
+/// What the Archive row's offer depends on: the session, the router's
+/// selection, the hub's reach, and its thread's state. A change in any of
+/// them re-reads the offer.
+private struct ArchiveOffer: Equatable {
+    @MainActor init(scope: SessionScope, hub: HubScope, app: AppModel) {
+        ref = scope.ref
+        selected = app.router.selectedSession
+        reach = hub.reach
+        thread = scope.thread.model?.status.type
+    }
+
+    let ref: String
+    let selected: String?
+    let reach: HubReach
+    let thread: String?
+}
+
 /// Archives the conversation on screen and leaves it for the Board, where the
 /// session no longer is. The Board's own Archived list is where it is taken
 /// back from.
 private struct ArchiveButton: View {
     let hub: HubScope
-    let scope: SessionScope
+    let ref: String
     let row: BoardRow
     @Environment(AppModel.self) private var app
 
@@ -101,9 +126,9 @@ private struct ArchiveButton: View {
                 // Keep the Board's binding while reading and confirming the archive.
                 let showing = hub.board.observe()
                 defer { showing.end() }
-                guard app.router.selectedSession == scope.ref,
-                    let row = await hub.board.stoppedSessionToArchive(scope.ref),
-                    app.router.selectedSession == scope.ref
+                guard app.router.selectedSession == ref,
+                    let row = await hub.board.stoppedSessionToArchive(ref),
+                    app.router.selectedSession == ref
                 else { return }
                 let outcome = await hub.board.archive(row)
                 // Nothing was sent when the Board could not take it; the

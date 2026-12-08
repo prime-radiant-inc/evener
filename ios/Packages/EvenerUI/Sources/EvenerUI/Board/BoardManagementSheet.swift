@@ -20,6 +20,9 @@ enum BoardManagementTarget: Identifiable {
 struct BoardManagementSheet: View {
     let hub: HubScope
     let target: BoardManagementTarget
+    /// Whether the conversation on screen presents this sheet rather than
+    /// a Board row. Only the conversation's own settings offer Archive.
+    var conversation = false
 
     @Environment(AppModel.self) private var app
     @Environment(\.dismiss) private var dismiss
@@ -72,7 +75,7 @@ struct BoardManagementSheet: View {
             switch target {
             case .session(let ref, let fallback):
                 if let scope {
-                    SessionSettingsRows(scope: scope, hub: hub, close: { dismiss() })
+                    SessionSettingsRows(scope: scope, hub: hub, conversation: conversation, close: { dismiss() })
                 }
                 if let row = location?.session ?? fallback { sessionActions(ref, row) }
                 else if error == nil { ProgressView() }

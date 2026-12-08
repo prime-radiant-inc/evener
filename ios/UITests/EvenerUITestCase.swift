@@ -18,6 +18,19 @@ final class LastFrame {
 /// lists the ones the shell and the placeholders define.
 @MainActor
 class EvenerUITestCase: XCTestCase {
+    /// Waits until `target` has held the same frame for three looks, so a
+    /// tap lands on it rather than stopping the scroll or the animation
+    /// that is still moving it.
+    func waitUntilStill(_ target: XCUIElement, _ what: String, file: StaticString = #filePath, line: UInt = #line) {
+        let last = LastFrame()
+        waitUntil(what, file: file, line: line) {
+            let frame = target.frame
+            last.steady = frame == last.frame ? last.steady + 1 : 0
+            last.frame = frame
+            return last.steady >= 2
+        }
+    }
+
     /// The app under test. `launch(_:)` starts it, and every test launches
     /// before it does anything else.
     private(set) var app: XCUIApplication!
@@ -125,14 +138,7 @@ class EvenerUITestCase: XCTestCase {
     /// once in its own shape.
     func rotate(to orientation: UIDeviceOrientation, file: StaticString = #filePath, line: UInt = #line) {
         XCUIDevice.shared.orientation = orientation
-        let window = app.windows.firstMatch
-        let last = LastFrame()
-        waitUntil("the app came to rest after turning", file: file, line: line) {
-            let frame = window.frame
-            last.steady = frame == last.frame ? last.steady + 1 : 0
-            last.frame = frame
-            return last.steady >= 2
-        }
+        waitUntilStill(app.windows.firstMatch, "the app came to rest after turning", file: file, line: line)
     }
 
     /// Waits for the element with `identifier`, then taps it.

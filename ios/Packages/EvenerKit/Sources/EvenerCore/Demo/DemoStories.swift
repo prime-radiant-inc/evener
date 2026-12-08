@@ -101,7 +101,8 @@ extension DemoWorld {
                       prose: """
                       The survey is back. Only the scheduler retries webhooks, so the budget goes there.
 
-                      The [retry survey](session:\(survey.ref)) is ready. Next I'll add a `Budget` type keyed by endpoint
+                      The [retry survey](session:\(survey.ref)) is ready. The [receiver signing guide](session:\(DemoHub.ref(of: .ended)))
+                      covers the envelope these retries ride in. Next I'll add a `Budget` type keyed by endpoint
                       and [load test the budget](task:4) with a sliding ten-minute window.
                       """, tools: (live ? [] : [list]) + [
                         DemoTool(name: "write_file", arguments: DemoToolArguments.writeFile("docs/retry-budget.md",

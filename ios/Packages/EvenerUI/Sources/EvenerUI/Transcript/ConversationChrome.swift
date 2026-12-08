@@ -67,7 +67,9 @@ private struct ConversationChrome: ViewModifier {
         content
             .toolbarTitleDisplayMode(.inline)
             .sheet(isPresented: $managing) {
-                if let hub = app.hub { BoardManagementSheet(hub: hub, target: .session(scope.ref, scope.boardRow?.summary)) }
+                if let hub = app.hub {
+                    BoardManagementSheet(hub: hub, target: .session(scope.ref, scope.boardRow?.summary), conversation: true)
+                }
             }
             .modifier(TitleAndStateLine(scope: scope))
             .toolbar {

@@ -722,6 +722,20 @@ final class TranscriptTests: EvenerUITestCase {
         XCTAssertFalse(element("session.settings.archive").exists)
     }
 
+    func testALinkedStoppedConversationDoesNotOfferArchive() {
+        launch("-demo", "idle", "-session", "working")
+        let guide = waitFor(app.links["receiver signing guide"])
+        guide.tap()
+        waitUntil("the linked conversation replaces the parent") {
+            self.element("transcript").exists && !guide.exists
+        }
+        // The linked conversation is stopped, but it is a push inside the
+        // session the router selected, so its settings are not its own
+        // conversation's and Archive stays away.
+        tap("conversation.manage")
+        XCTAssertFalse(element("session.settings.archive").exists)
+    }
+
     // MARK: Find
 
     func testSearchResultsLandOnEachOccurrenceInOlderToolOutput() {

@@ -19,8 +19,9 @@ import SwiftUI
 struct TranscriptView: View {
     let scope: SessionScope
     var approvalDecided: (() -> Void)? = nil
-    /// Whether the session waits on a question. The dock computes this and
-    /// hands it here, so the question's card rides in the page it belongs to.
+    /// Whether the session waits on a question. The conversation computes
+    /// this once for the dock and the transcript, so the question's card
+    /// rides in the page it belongs to.
     var showsQuestion: Bool = false
     @Environment(AppModel.self) private var app
 
@@ -115,6 +116,13 @@ private struct TranscriptPage: View {
     let approvalDecided: (() -> Void)?
     let showsQuestion: Bool
 
+    /// The identity of the page's end: the margin under its last row,
+    /// question card included.
+    static let endID = "transcript.end"
+    /// The identity of the question's card, which sits below the list inside
+    /// the same scroll.
+    static let questionID = "transcript.question"
+
     private var hasApproval: Bool { approvalDecided != nil && !scope.approvals.pending.isEmpty }
 
     @Environment(AppModel.self) private var app
@@ -182,6 +190,16 @@ private struct TranscriptPage: View {
                     goToEnd(animated: false)
                 }
             }
+            // A question arrives as the approval does: a card taller than
+            // the viewport opens on its text, not on its last option, and
+            // answering returns the person to the end their reply joins.
+            .onChange(of: showsQuestion, initial: true) { _, pending in
+                if pending, opening == nil, presentation.isFollowing, presentation.find == nil, !presentation.showingLocatedHistory {
+                    showQuestion()
+                } else if !pending, opening == TranscriptPage.questionID {
+                    goToEnd(animated: false)
+                }
+            }
             // The way back to the end sits in a bar of its own just above
             // the dock, and the list scrolls clear of it.
             .safeAreaBar(edge: .bottom, spacing: 0) {
@@ -192,6 +210,8 @@ private struct TranscriptPage: View {
                     JumpToLatest(presentation: presentation, endInSight: isAtEnd, hasApproval: hasApproval) {
                         if hasApproval {
                             showApproval()
+                        } else if showsQuestion {
+                            showQuestion()
                         } else {
                             goToEnd(animated: true)
                         }
@@ -291,11 +311,11 @@ private struct TranscriptPage: View {
                         // scrolls with the conversation above it. The dock
                         // keeps only the Send that resolves it.
                         QuestionDock(scope: scope)
-                            .id(TranscriptList.questionID)
+                            .id(TranscriptPage.questionID)
                     }
                     Color.clear
                         .frame(height: 16)
-                        .id(TranscriptList.endID)
+                        .id(TranscriptPage.endID)
                         .accessibilityHidden(true)
                 }
                 .frame(maxWidth: measure, alignment: .leading)
@@ -425,7 +445,7 @@ private struct TranscriptPage: View {
                 else if let previous, opening == previous.anchor { opening = nil }
             }
             .onChange(of: presentation.find != nil) { _, searching in
-                if !searching, opening != TranscriptList.approvalID {
+                if !searching, opening != TranscriptList.approvalID, opening != TranscriptPage.questionID {
                     opening = nil
                     restoreReadingPlace()
                 }
@@ -437,7 +457,7 @@ private struct TranscriptPage: View {
                 showBoardHit()
             }
             .onChange(of: presentation.showingLocatedHistory) { _, showing in
-                if !showing, opening != TranscriptList.approvalID {
+                if !showing, opening != TranscriptList.approvalID, opening != TranscriptPage.questionID {
                     opening = nil
                     restoreReadingPlace()
                 }
@@ -533,7 +553,7 @@ private struct TranscriptPage: View {
     /// guesses its unbuilt rows end, and a guess that changes can leave the
     /// screen below the last row.
     private func pinToEnd() {
-        position.scrollTo(id: TranscriptList.endID, anchor: .bottom)
+        position.scrollTo(id: TranscriptPage.endID, anchor: .bottom)
     }
 
     private func keyboardScroll(by direction: CGFloat, page: Bool) {
@@ -564,6 +584,15 @@ private struct TranscriptPage: View {
         // A taller card starts with its operation and scope in view.
         withAnimation(reduceMotion ? nil : .default) {
             position.scrollTo(id: TranscriptList.approvalID, anchor: .top)
+        }
+    }
+
+    /// Reveals a question the same way the approval card is revealed.
+    private func showQuestion() {
+        presentation.leftEnd()
+        opening = TranscriptPage.questionID
+        withAnimation(reduceMotion ? nil : .default) {
+            position.scrollTo(id: TranscriptPage.questionID, anchor: .top)
         }
     }
 
@@ -607,12 +636,6 @@ private struct TranscriptList: View {
     @Environment(\.comfortableSpacing) private var comfortableSpacing
     @Environment(\.markdownLinks) private var links
 
-    /// The identity of the row the list ends in: the margin under the last
-    /// block.
-    static let endID = "transcript.end"
-    /// The identity of the question's card, which sits below the list inside
-    /// the same scroll.
-    static let questionID = "transcript.question"
     static let approvalID = "transcript.activeApproval"
 
     private var activePassageAnchor: String? {

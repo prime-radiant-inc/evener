@@ -49,32 +49,30 @@ final class DockRoomTests: EvenerUITestCase {
     /// Drags the transcript, where a question's card scrolls with the rows,
     /// until the top of `target` shows, a few times at most, and taps it
     /// there: at the largest sizes one option can be taller than the room
-    /// above the dock.
+    /// above the dock. The drags run inside the transcript's own body and
+    /// the tap lands clear of the jump pill above the dock, whose glass
+    /// answers a press that starts on it.
     private func scrollDockAndTap(_ target: XCUIElement, file: StaticString = #filePath, line: UInt = #line) {
-        let origin = app.windows.firstMatch.coordinate(withNormalizedOffset: .zero)
-        for _ in 0..<8 where !topShows(target) {
-            // From just above the decisions, where the part that scrolls
-            // ends, upward.
-            // Down instead when it went up past the top bar.
-            let bottom = scrollBottom
-            let x = element("dock.field").frame.midX
-            let distance: CGFloat = target.frame.minY < barBottom ? -60 : 100
-            let start = target.frame.minY < barBottom ? bottom - 80 : bottom - 20
-            origin.withOffset(CGVector(dx: x, dy: start))
-                .press(forDuration: 0.05, thenDragTo: origin.withOffset(CGVector(dx: x, dy: start - distance)))
+        let transcript = element("transcript")
+        let reached = { self.topShows(target) && self.tapClearOfThePill(target) }
+        for _ in 0..<8 where !reached() {
+            // Up when the target waits below, down when the last drag
+            // carried it past the top bar, both inside the transcript,
+            // never from the pill's band above the dock.
+            let lower = transcript.coordinate(withNormalizedOffset: CGVector(dx: 0.4, dy: 0.66))
+            let upper = transcript.coordinate(withNormalizedOffset: CGVector(dx: 0.4, dy: 0.44))
+            if target.frame.minY < barBottom {
+                upper.press(forDuration: 0.04, thenDragTo: lower, withVelocity: .slow, thenHoldForDuration: 0.12)
+            } else {
+                lower.press(forDuration: 0.04, thenDragTo: upper, withVelocity: .slow, thenHoldForDuration: 0.12)
+            }
         }
-        XCTAssertTrue(topShows(target), "\(target) never came into sight", file: file, line: line)
+        XCTAssertTrue(reached(), "\(target) never came into sight", file: file, line: line)
         // A tap on a scroll still moving only stops it. Wait for the option
         // to hold the same frame for three looks, as a turn waits for the
         // window; a dock settling after drags can outlast a fixed pause.
-        let last = LastFrame()
-        waitUntil("\(target) came to rest after the drags", file: file, line: line) {
-            let frame = target.frame
-            last.steady = frame == last.frame ? last.steady + 1 : 0
-            last.frame = frame
-            return last.steady >= 2
-        }
-        target.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: 22, dy: 22)).tap()
+        waitUntilStill(target, "\(target) came to rest after the drags", file: file, line: line)
+        target.tap()
     }
 
     private func assertAboveKeyboard(_ element: XCUIElement, file: StaticString = #filePath, line: UInt = #line) {
@@ -147,6 +145,14 @@ final class DockRoomTests: EvenerUITestCase {
         guard inSight(control) else { return false }
         guard let pill = jumpPill else { return true }
         return control.frame.maxY <= pill.frame.minY
+    }
+
+    /// Whether the center `scrollDockAndTap` taps is clear of the jump pill
+    /// over the transcript's end, whose glass covers the points it spans.
+    /// A pill that is away leaves the center to the transcript alone.
+    private func tapClearOfThePill(_ target: XCUIElement) -> Bool {
+        guard let pill = jumpPill else { return true }
+        return target.frame.midY + 22 <= pill.frame.minY
     }
 
     /// The pill over the transcript's end, whatever it offers back there.
