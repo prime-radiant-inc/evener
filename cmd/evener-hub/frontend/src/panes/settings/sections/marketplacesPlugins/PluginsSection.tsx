@@ -15,7 +15,7 @@
 import type { AppwireClientLike, MarketplaceEntry, PluginEntry } from "@evener/appwire-client";
 import { marketplaceSourceLabel } from "@evener/appwire-client";
 import { pluginComponentsKey } from "@evener/appwire-client/state/extensions";
-import { type FormEvent, useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { MarketplaceCatalogEntry } from "../../../../stores/extensions";
 import {
   Button,

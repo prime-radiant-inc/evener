@@ -98,6 +98,7 @@ export function MarketplaceSheet({
   const isMobile = useIsMobile();
   const toasts = useToasts();
   const ids = useId();
+  const formId = `${ids}-form`;
   // Any commit that disables the body's focused control - Save going busy
   // mid-flight - keeps the keyboard in the sheet instead of dropping it to
   // <body>.
@@ -387,7 +388,7 @@ export function MarketplaceSheet({
         size="wide"
         footer={
           isAdd ? (
-            <Button onClick={() => void handleAdd()} disabled={!canAdd || busy}>
+            <Button type="submit" form={formId} disabled={!canAdd || busy}>
               Add
             </Button>
           ) : (
@@ -401,12 +402,22 @@ export function MarketplaceSheet({
       >
         {(entry !== undefined || isAdd) && draft !== null && (
           <>
-            {/* Save and Add live in the Sheet's footer, outside this form, so
-                the form has no submit button and Enter is not a save path -
-                consistently, for every source kind. The handler is here only
-                because a text field is exactly the shape HTML submits
-                implicitly, which without this would leave the page. */}
-            <form className={CLASS.sheetForm} aria-label={formAriaLabel} onSubmit={(event) => event.preventDefault()}>
+            {/* The add sheet's footer Add is this form's submit button
+                (type=submit + form association): Enter in a field submits
+                the add, as the retired inline form always did. The edit
+                sheet keeps the opposite law - its footer Save never
+                associates, several fields block implicit submission, and
+                the handler below refuses to save - so Enter on an edit is
+                never a save path, consistently, for every source kind. */}
+            <form
+              className={CLASS.sheetForm}
+              aria-label={formAriaLabel}
+              id={formId}
+              onSubmit={(event) => {
+                event.preventDefault();
+                if (isAdd) void handleAdd();
+              }}
+            >
               <FormRow
                 label={isAdd ? "Name (optional)" : "Name"}
                 htmlFor={`${ids}-name`}
