@@ -657,6 +657,31 @@ func TestEditFileBatch_CRLFMixedEndingsAndBOM(t *testing.T) {
 		}
 	})
 
+	t.Run("a lone CR in content stays content, not a line ending", func(t *testing.T) {
+		t.Parallel()
+		dir := t.TempDir()
+		env := NewLocalExecutionEnvironment(dir)
+		// The lone CR inside the second line must survive the edit as a content
+		// byte: match offsets and the per-line terminator bookkeeping are both
+		// indexed against a CRLF-only fold, so folding the lone CR into a
+		// newline would move the match window and shift every later line's
+		// restored terminator.
+		orig := "first\r\nsec\rlast\r\nthird\n"
+		if err := os.WriteFile(filepath.Join(dir, "lonecr.txt"), []byte(orig), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := env.EditFileBatchCtx(context.Background(), "lonecr.txt", []FileEdit{
+			{OldString: "sec", NewString: "SEC"},
+		}); err != nil {
+			t.Fatalf("lone CR edit failed: %v", err)
+		}
+		got, _ := os.ReadFile(filepath.Join(dir, "lonecr.txt"))
+		want := "first\r\nSEC\rlast\r\nthird\n"
+		if string(got) != want {
+			t.Fatalf("got %q, want %q", got, want)
+		}
+	})
+
 	t.Run("read_file line 1 with leading UTF-8 BOM round-trips cleanly", func(t *testing.T) {
 		t.Parallel()
 		dir := t.TempDir()

@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"primeradiant.com/evener/agent/execenv"
+	"primeradiant.com/evener/agent/internal/lineend"
 	"primeradiant.com/evener/agent/sandbox"
 	"primeradiant.com/evener/envvars"
 )
@@ -518,7 +519,7 @@ func parseToolProbe(out string) capabilityProbe {
 
 func probeValues(out string) map[string]string {
 	values := map[string]string{}
-	for line := range strings.SplitSeq(strings.ReplaceAll(out, "\r\n", "\n"), "\n") {
+	for line := range strings.SplitSeq(lineend.NormalizeCRLF(out), "\n") {
 		if key, val, ok := strings.Cut(strings.TrimSpace(line), "="); ok {
 			values[key] = val
 		}
