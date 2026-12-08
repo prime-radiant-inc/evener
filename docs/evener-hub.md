@@ -294,6 +294,7 @@ field is absent.
 | `host_probe_timeout` | `"10s"` | Deadline for one remote-host health probe; also bounds how long a hung remote holds a deploy gate. |
 | `host_min_free_space_bytes` | 512 MiB | Free space each state root needs before the hub reports itself healthy. |
 | `host_tombstone_retention` | `"168h"` | How long a removed host's tombstone is retained before pruning. |
+| `navigation_cache_bytes` | 64 MiB | Byte budget for the navigation delta history kept for clients holding an older base; a representation the budget cannot hold is not retained, so the client's next read returns a full snapshot. |
 | `public_url` | unset | HTTP(S) origin advertised for pairing and browser login; otherwise use the observed browser origin for pairing and the bound listener for startup login. |
 
 Write every duration as a TOML string, such as `"30s"` or `"1h"`. A bare integer
