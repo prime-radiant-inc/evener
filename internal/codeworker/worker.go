@@ -588,17 +588,34 @@ func (w *worker) evalCell(frame codemodewire.Frame, incoming <-chan readResult) 
 	// in-flight host calls and drain permitted rejection microtasks before snapshotting.
 	w.markSettled()
 	w.rejectPendingHostCalls("cell settled")
-	w.drainSettledMicrotasks()
+	drainErr := w.drainSettledMicrotasks()
+	if drainErr != nil {
+		w.shutdownRequested = true
+		if w.outcome.ok {
+			return w.sendCellDoneBounded(cellGen, frame.ReqID, codemodewire.CellDonePayload{
+				OK:        false,
+				ErrorCode: classifyGoError(drainErr),
+				Error:     fmt.Sprintf("microtask drain failed: %v", drainErr),
+			})
+		}
+	}
 
 	if !w.outcome.ok {
-		if w.outcome.errorCode == codemodewire.ErrCodeOOM {
-			w.rollbackAddedWorkspaceKeys(preKeys)
+		errMsg := RemapCellStack(w.outcome.errorMsg, lineMap)
+		var manifest []codemodewire.ManifestEntry
+		if drainErr != nil {
+			errMsg = fmt.Sprintf("%s (microtask drain failed: %v)", errMsg, drainErr)
+		} else {
+			if w.outcome.errorCode == codemodewire.ErrCodeOOM {
+				w.rollbackAddedWorkspaceKeys(preKeys)
+			}
+			manifest = w.currentManifest()
 		}
 		return w.sendCellDoneBounded(cellGen, frame.ReqID, codemodewire.CellDonePayload{
 			OK:        false,
 			ErrorCode: w.outcome.errorCode,
-			Error:     RemapCellStack(w.outcome.errorMsg, lineMap),
-			Manifest:  w.currentManifest(),
+			Error:     errMsg,
+			Manifest:  manifest,
 		})
 	}
 
@@ -735,7 +752,14 @@ func (w *worker) sendCellDoneBounded(cellGen uint64, reqID string, done codemode
 func (w *worker) finishAfterCancel(frame codemodewire.Frame, preKeys map[string]bool) error {
 	w.markSettled()
 	w.rejectPendingHostCalls("cell cancelled")
-	w.drainSettledMicrotasks()
+	if drainErr := w.drainSettledMicrotasks(); drainErr != nil {
+		w.shutdownRequested = true
+		return w.sendCellDoneBounded(frame.CellGen, frame.ReqID, codemodewire.CellDonePayload{
+			OK:        false,
+			ErrorCode: codemodewire.ErrCodeInterrupted,
+			Error:     fmt.Sprintf("InternalError: interrupted (microtask drain failed: %v)", drainErr),
+		})
+	}
 	w.rollbackAddedWorkspaceKeys(preKeys)
 	return w.sendCellDoneBounded(frame.CellGen, frame.ReqID, codemodewire.CellDonePayload{
 		OK:        false,
@@ -748,16 +772,23 @@ func (w *worker) finishAfterCancel(frame codemodewire.Frame, preKeys map[string]
 func (w *worker) finishAfterEvalError(frame codemodewire.Frame, preKeys map[string]bool, err error, lineMap []int) error {
 	w.markSettled()
 	code := classifyGoError(err)
-	if code == codemodewire.ErrCodeOOM {
-		w.rollbackAddedWorkspaceKeys(preKeys)
-	}
 	w.rejectPendingHostCalls("cell failed")
-	w.drainSettledMicrotasks()
+	errMsg := RemapCellStack(formatGoError(err), lineMap)
+	var manifest []codemodewire.ManifestEntry
+	if drainErr := w.drainSettledMicrotasks(); drainErr != nil {
+		w.shutdownRequested = true
+		errMsg = fmt.Sprintf("%s (microtask drain failed: %v)", errMsg, drainErr)
+	} else {
+		if code == codemodewire.ErrCodeOOM {
+			w.rollbackAddedWorkspaceKeys(preKeys)
+		}
+		manifest = w.currentManifest()
+	}
 	return w.sendCellDoneBounded(frame.CellGen, frame.ReqID, codemodewire.CellDonePayload{
 		OK:        false,
 		ErrorCode: code,
-		Error:     RemapCellStack(formatGoError(err), lineMap),
-		Manifest:  w.currentManifest(),
+		Error:     errMsg,
+		Manifest:  manifest,
 	})
 }
 
@@ -883,10 +914,11 @@ func (w *worker) freePendingHostCalls() {
 	}
 }
 
-func (w *worker) drainSettledMicrotasks() {
+func (w *worker) drainSettledMicrotasks() error {
 	_ = w.vm.SetEvalTimeout(50 * time.Millisecond)
-	_, _ = w.vm.ExecutePendingJobs()
+	_, err := w.vm.ExecutePendingJobs()
 	_ = w.vm.SetEvalTimeout(0)
+	return err
 }
 
 func (w *worker) markSettled() {

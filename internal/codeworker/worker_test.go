@@ -2240,3 +2240,103 @@ func TestWorker_Round6Fix_CellScopedVarHoistingAcrossBlocksAndLoops(t *testing.T
 		t.Fatalf("cell 2 persisted vars = %+v", got)
 	}
 }
+
+func TestWorker_Round8Fix_FailedMicrotaskDrainRetiresWorker(t *testing.T) {
+	t.Parallel()
+
+	t.Run("cancel with slow rejection cleanup retires worker instead of leaking queued jobs to next cell", func(t *testing.T) {
+		t.Parallel()
+		h := startWorker(t, "build-drain-cancel", 1)
+		h.initOK(nil, nil)
+
+		h.send(codemodewire.FrameEvalCell, 1, "c-drain-cancel", codemodewire.EvalCellPayload{
+			Code: `
+				const p1 = globalThis.__hostCall("tool", "{}");
+				p1.catch(() => {
+					const end = Date.now() + 200;
+					while (Date.now() < end) {}
+				});
+				const p2 = globalThis.__hostCall("tool", "{}");
+				p2.catch(() => {
+					globalThis.__leaked = true;
+				});
+				// Third call acts as a barrier proving both catch handlers are registered.
+				const barrier = globalThis.__hostCall("tool", "{}");
+				await Promise.all([p1, p2, barrier]);
+			`,
+		})
+		// Wait until all 3 host calls are registered in pendingHostCalls.
+		for range 3 {
+			f := h.readFrame()
+			if f.Type != codemodewire.FrameHostCall {
+				t.Fatalf("got frame %q, want host_call", f.Type)
+			}
+		}
+
+		h.send(codemodewire.FrameCancelCell, 1, "cancel-drain", codemodewire.CancelCellPayload{})
+		f := h.readFrame()
+		if f.Type != codemodewire.FrameCellDone {
+			t.Fatalf("got frame %q, want cell_done", f.Type)
+		}
+		var done codemodewire.CellDonePayload
+		if err := codemodewire.DecodePayload(f, &done); err != nil {
+			t.Fatalf("decode cell_done: %v", err)
+		}
+		if done.OK || done.ErrorCode != codemodewire.ErrCodeInterrupted {
+			t.Fatalf("cell 1 done = ok:%v code:%q err:%q, want interrupted failure", done.OK, done.ErrorCode, done.Error)
+		}
+		if len(done.WorkspaceSnapshot) != 0 || len(done.BlobIDs) != 0 {
+			t.Fatalf("retired cancel published checkpoint: snap=%d blobs=%v", len(done.WorkspaceSnapshot), done.BlobIDs)
+		}
+
+		// Worker must have retired cleanly rather than staying open for cell 2.
+		select {
+		case <-h.doneCh:
+		case <-time.After(2 * time.Second):
+			t.Fatal("worker did not retire after failed microtask drain on cancel")
+		}
+	})
+
+	t.Run("success path with slow detached cleanup reports failure omits checkpoint and retires worker", func(t *testing.T) {
+		t.Parallel()
+		h := startWorker(t, "build-drain-ok", 1)
+		h.initOK(nil, nil)
+
+		h.send(codemodewire.FrameEvalCell, 1, "c-drain-ok", codemodewire.EvalCellPayload{
+			Code: `
+				const saved = "should-not-checkpoint";
+				const p1 = globalThis.__hostCall("tool", "{}");
+				p1.catch(() => {
+					const end = Date.now() + 200;
+					while (Date.now() < end) {}
+				});
+				return "done";
+			`,
+		})
+		var done codemodewire.CellDonePayload
+		for {
+			f := h.readFrame()
+			if f.Type == codemodewire.FrameHostCall {
+				continue
+			}
+			if f.Type == codemodewire.FrameCellDone {
+				if err := codemodewire.DecodePayload(f, &done); err != nil {
+					t.Fatalf("decode cell_done: %v", err)
+				}
+				break
+			}
+			t.Fatalf("unexpected frame %q", f.Type)
+		}
+		if done.OK {
+			t.Fatalf("expected OK=false when post-settlement microtask drain fails, got OK=true snap=%d", len(done.WorkspaceSnapshot))
+		}
+		if len(done.WorkspaceSnapshot) != 0 || len(done.BlobIDs) != 0 {
+			t.Fatalf("failed drain published checkpoint: snap=%d blobs=%v", len(done.WorkspaceSnapshot), done.BlobIDs)
+		}
+		select {
+		case <-h.doneCh:
+		case <-time.After(2 * time.Second):
+			t.Fatal("worker did not retire after failed microtask drain on success path")
+		}
+	})
+}
