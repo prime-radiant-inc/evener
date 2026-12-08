@@ -14,6 +14,7 @@ package main
 
 import (
 	"bufio"
+	"cmp"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -23,7 +24,6 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"sort"
 	"strings"
 	"text/tabwriter"
 	"time"
@@ -85,14 +85,14 @@ func sortedRankGroupKeys(groups map[rankGroupKey][]reviewEntry) []rankGroupKey {
 	for k := range groups {
 		keys = append(keys, k)
 	}
-	sort.Slice(keys, func(i, j int) bool {
-		if keys[i].Model != keys[j].Model {
-			return keys[i].Model < keys[j].Model
+	slices.SortFunc(keys, func(a, b rankGroupKey) int {
+		if c := cmp.Compare(a.Model, b.Model); c != 0 {
+			return c
 		}
-		if keys[i].Probe != keys[j].Probe {
-			return keys[i].Probe < keys[j].Probe
+		if c := cmp.Compare(a.Probe, b.Probe); c != 0 {
+			return c
 		}
-		return keys[i].Repetition < keys[j].Repetition
+		return cmp.Compare(a.Repetition, b.Repetition)
 	})
 	return keys
 }
@@ -105,7 +105,7 @@ func assignLetters(entries []reviewEntry, rng *rand.Rand) ([]reviewEntry, error)
 		return nil, fmt.Errorf("a set has %d packets, more than the %d letters rank-sets can assign", len(entries), len(rankPacketLetters))
 	}
 	ordered := slices.Clone(entries)
-	sort.Slice(ordered, func(i, j int) bool { return ordered[i].Label < ordered[j].Label })
+	slices.SortFunc(ordered, func(a, b reviewEntry) int { return cmp.Compare(a.Label, b.Label) })
 	rng.Shuffle(len(ordered), func(i, j int) { ordered[i], ordered[j] = ordered[j], ordered[i] })
 	return ordered, nil
 }

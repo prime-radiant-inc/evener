@@ -17,7 +17,6 @@ import (
 	"path/filepath"
 	"runtime"
 	"slices"
-	"sort"
 	"strings"
 	"syscall"
 	"testing"
@@ -1413,7 +1412,7 @@ func copyTrackedWorkingTree(t *testing.T, repoRoot string) string {
 		t.Fatalf("git ls-files output is not NUL terminated")
 	}
 	parts = parts[:len(parts)-1]
-	sort.Slice(parts, func(i, j int) bool { return string(parts[i]) < string(parts[j]) })
+	slices.SortFunc(parts, bytes.Compare)
 
 	fixtureRoot := t.TempDir()
 	seen := make(map[string]struct{}, len(parts))
