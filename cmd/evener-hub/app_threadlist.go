@@ -449,7 +449,11 @@ func mergePastMetadataForList(ctx context.Context, cfg hubcore.WebConfig, source
 		var err error
 		entry, ok, err = unindexedEntry(ctx, cfg, live.SessionID)
 		if err != nil {
+			// No single entry names this owner, so the live row's own
+			// answer is the only per-thread state left to keep.
+			sharedNotes := archiveSharedNotes(live.Evener.Capabilities.SharedNotes, false)
 			requireArchiveResume(&live)
+			live.Evener.Capabilities.SharedNotes = sharedNotes
 			return live, ctx.Err()
 		}
 	}
@@ -516,6 +520,7 @@ func mergePastMetadataForList(ctx context.Context, cfg hubcore.WebConfig, source
 		}
 		if !probed {
 			requireArchiveResume(&live)
+			live.Evener.Capabilities.SharedNotes = archiveSharedNotes(entry.Meta.MCPToolsEnabled, false)
 		}
 	}
 	if live.Evener.ForkLabel == "" {

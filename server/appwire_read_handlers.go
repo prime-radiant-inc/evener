@@ -34,6 +34,15 @@ func (s *Server) registerAppWireHandlers() {
 	appserver.HandleTyped(router, appwire.MethodThreadShutdown, s.handleAppThreadShutdown)
 	appserver.HandleTyped(router, appwire.MethodEvenerMutationStatus, s.handleAppMutationStatus)
 	if s.acpHarness != "" {
+		// An ACP root has no native Session, so only the verbs its own
+		// headless handlers serve are registered on it. An opted-in root
+		// serves the shared-notes and task surface; every other native
+		// session verb stays off every ACP thread.
+		if s.mcpToolsEnabled {
+			appserver.HandleTyped(router, appwire.MethodNotesHumanSet, s.handleAppNotesHumanSet)
+			appserver.HandleTyped(router, appwire.MethodUrlsRemove, s.handleAppUrlsRemove)
+			appserver.HandleTyped(router, appwire.MethodEvenerTasksList, s.handleAppTasksList)
+		}
 		return
 	}
 	s.registerSessionActivityHandlers()

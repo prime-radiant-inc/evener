@@ -496,10 +496,11 @@ func (s *Server) appCapabilitiesLocked(state string, processing bool) appwire.Th
 	if s.acpHarness != "" {
 		live := !closed && s.appEnvelope.Failure == nil
 		return appwire.ThreadCapabilities{
-			Send:       s.retrySafeTurns.Start != nil && !active && live,
-			Interrupt:  s.retrySafeTurns.Interrupt != nil && live,
-			Shutdown:   s.shutdownFunc != nil,
-			WindowRead: true,
+			Send:        s.retrySafeTurns.Start != nil && !active && live,
+			Interrupt:   s.retrySafeTurns.Interrupt != nil && live,
+			SharedNotes: s.notesHumanSetFunc != nil && s.urlsRemoveFunc != nil && live,
+			Shutdown:    s.shutdownFunc != nil,
+			WindowRead:  true,
 		}
 	}
 	// steerAvailable reads the retry-safe callback because that is the seam

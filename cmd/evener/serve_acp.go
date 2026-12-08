@@ -11,8 +11,10 @@ import (
 
 	acp "github.com/coder/acp-go-sdk"
 
+	"primeradiant.com/evener/agent"
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/schema"
+	taskpkg "primeradiant.com/evener/agent/task"
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/cmd/evener/internal/rvreg"
 	"primeradiant.com/evener/cmdutil"
@@ -226,8 +228,37 @@ func serveACP(ctx context.Context, cancel context.CancelFunc, deps serveDeps, pr
 	}
 	defer func() { _ = listener.Close() }() // Serve closes the listener; setup errors must close it too.
 	token := envvars.EVENERHubToken.Getenv()
-	srv := server.NewServer(server.ServerConfig{ACPHarness: profileID, AppReplaySize: replaySize, HubToken: token, AllowedHost: listener.Addr().String(), StateDir: stateDir})
+	mcpToolsEnabled := surfaces != nil
+	srv := server.NewServer(server.ServerConfig{ACPHarness: profileID, MCPToolsEnabled: mcpToolsEnabled, AppReplaySize: replaySize, HubToken: token, AllowedHost: listener.Addr().String(), StateDir: stateDir})
 	defer srv.Close()
+	if mcpToolsEnabled {
+		// The worker has no native Session, so the shared-notes and task
+		// verbs a native session serves run over the same headless
+		// client-mutation journal and file-backed task store the MCP
+		// surface uses.
+		headless, err := agent.NewHeadlessClientMutationStore(stateDir, id, agent.HeadlessClientMutationConfig{
+			NoSteering: true,
+			UpdateMeta: w.store.UpdateMeta,
+		})
+		if err != nil {
+			return err
+		}
+		srv.SetNotesHumanSetFunc(headless.SetHumanNote)
+		srv.SetUrlsRemoveFunc(func(clientMutationID, urlID string) (bool, error) {
+			meta, err := schema.LoadSessionMeta(stateDir, id)
+			if err != nil {
+				return false, err
+			}
+			return headless.RemoveSessionURL(clientMutationID, urlID, meta.SessionURLs)
+		})
+		srv.SetTasksFunc(func() []appwire.Task {
+			store := taskpkg.NewTaskStore(stateDir, id)
+			if err := store.Load(); err != nil {
+				return nil
+			}
+			return store.View()
+		})
+	}
 	ref := appwire.Ref{SourceID: "local", ThreadID: id}.String()
 	prepared, err := deps.prepareAppIdentity("local", id, ref, w.store.TranscriptPath())
 	if err != nil {

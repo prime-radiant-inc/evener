@@ -211,9 +211,14 @@ type ContextMetrics struct {
 type ServerConfig struct {
 	AppReplaySize int    // default: 1000
 	ACPHarness    string // trusted host profile; empty for the native agent
-	HubToken      string
-	AllowedHost   string
-	StateDir      string
+	// MCPToolsEnabled records that this root opted in to the session-supplied
+	// MCP surface. An opted-in ACP root serves the shared-notes and task verbs
+	// a native session does, so the owner registers them and initialize
+	// advertises the task surface.
+	MCPToolsEnabled bool
+	HubToken        string
+	AllowedHost     string
+	StateDir        string
 	// Logf receives server-initiated diagnostics a peer cannot see from its
 	// side, such as connection eviction. Without it the serve daemon has no
 	// server-side log at all.
@@ -236,10 +241,11 @@ type taskPublicationCursor struct {
 
 // Server is the HTTP server that bridges an agent.Session to AppWire clients.
 type Server struct {
-	acpHarness  string
-	mux         *http.ServeMux
-	appServer   *appserver.Server
-	appNotifier *appserver.Notifier
+	acpHarness      string
+	mcpToolsEnabled bool
+	mux             *http.ServeMux
+	appServer       *appserver.Server
+	appNotifier     *appserver.Notifier
 
 	mu             sync.RWMutex
 	status         StatusInfo
@@ -423,8 +429,9 @@ func NewServer(cfg ServerConfig) *Server {
 	var runtime *Server
 	native := cfg.ACPHarness == ""
 	s := &Server{
-		acpHarness: cfg.ACPHarness,
-		mux:        http.NewServeMux(),
+		acpHarness:      cfg.ACPHarness,
+		mcpToolsEnabled: cfg.MCPToolsEnabled,
+		mux:             http.NewServeMux(),
 		appServer: appserver.NewServer(appserver.ServerConfig{
 			ServerName: "evener-serve",
 			Version:    buildinfo.Version(),
@@ -445,7 +452,7 @@ func NewServer(cfg ServerConfig) *Server {
 				ThreadClear:                native,
 				ThreadShutdown:             true,
 				ForkFromTurn:               false,
-				Tasks:                      native,
+				Tasks:                      native || cfg.MCPToolsEnabled,
 				ModelList:                  native,
 				DirectoryComplete:          false,
 				HistoryOutlineV1:           true,

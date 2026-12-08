@@ -200,6 +200,7 @@ func relayGaveUpCapabilities(cfg hubcore.WebConfig, relayKey string, thread appw
 	foreignOwner := thread.Evener.Harness != ""
 	set := archivedCapabilities(foreignOwner)
 	if foreignOwner {
+		set.SharedNotes = archiveSharedNotes(thread.Evener.Capabilities.SharedNotes, false)
 		return &set
 	}
 	set.ForkFromTurn = applyHubForkCapability(cfg, thread).Evener.Capabilities.ForkFromTurn
@@ -349,7 +350,16 @@ func stampStatusCapabilities(notification appwire.Notification, answers relayCap
 	if statusPresent && status.Type == appwire.ThreadStatusClosed {
 		// The one frame the daemon cannot describe: what a thread can still be
 		// asked to do once its daemon is gone is this hub's answer.
+		//
+		// The close frame carries no capabilities, so the persisted opt-in
+		// marker is not on the wire here. The hub's own ACP-owner signal is
+		// the only per-thread candidate available, and a closed thread
+		// advertises no notes surface regardless: archiveSharedNotes' closed
+		// leg is what withholds it.
 		set := archivedCapabilities(answers.foreignOwner)
+		if answers.foreignOwner {
+			set.SharedNotes = archiveSharedNotes(answers.foreignOwner, true)
+		}
 		encoded, err := json.Marshal(set)
 		if err != nil {
 			return notification
