@@ -637,6 +637,11 @@ func (l *Loop) cancelLockedPass(ctx context.Context, jobID string, fallbackDef *
 						} else if rs.DaemonDead {
 							finalStatus = StatusInterrupted
 							finalErr = rs.Error
+						} else {
+							// PollTurn confirmed the turn is still live: never
+							// clear ActiveRun as cancelled while it executes;
+							// defer to the next tick's deleted-job cleanup.
+							return nil
 						}
 					}
 					return l.recordCancelledOutcome(jobID, def.KeepRuns, run.RunID, finalStatus, finalErr)

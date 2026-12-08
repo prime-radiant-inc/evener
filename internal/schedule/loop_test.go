@@ -6409,3 +6409,63 @@ func TestCancel_ClearsStartUncertainOnCancelledHistoryRecord(t *testing.T) {
 		t.Fatalf("cancelled state.json still contains start_uncertain key:\n%s", raw)
 	}
 }
+
+func TestCancel_LivePollInNonMatchingActiveTurnBranchDefers(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	store := NewStore(filepath.Join(dir, "state.json"))
+	slot := time.Date(2026, 12, 7, 8, 0, 0, 0, time.UTC)
+	ref := "peer-w1:sess-live"
+
+	if err := store.Save(State{
+		Version: StateVersion,
+		Jobs: map[string]*JobState{
+			"w1-cancel": {
+				LastSlot: slot,
+				ActiveRun: &Run{
+					RunID:      "run_w1_live",
+					Slot:       slot,
+					Status:     StatusRunning,
+					Ref:        ref,
+					SessionID:  "sess-live",
+					InstanceID: "inst-live",
+					TurnID:     "turn-live-1",
+					Attempt:    1,
+					StartedAt:  slot,
+				},
+			},
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	fake := newFakeAdapter(slot.Add(time.Minute))
+	// ReadTarget returns a stale/cold projection with empty ActiveTurnID while
+	// PollTurn confirms the turn is still live (StatusRunning, DaemonDead=false).
+	fake.addTarget(ref, "inst-live", false)
+	fake.setTurn(ref, "turn-live-1", RunStatus{Status: StatusRunning, DaemonDead: false})
+	fake.setActiveTurn(ref, "")
+
+	loop := NewLoop(dir, store, fake)
+	if err := loop.Cancel(context.Background(), "w1-cancel"); err != nil {
+		t.Fatalf("Cancel(live turn on fallback read): %v", err)
+	}
+	if len(fake.interruptCalls) != 0 {
+		t.Fatalf("Interrupt calls = %d, want 0 (non-matching ActiveTurnID branch)", len(fake.interruptCalls))
+	}
+	js := loadJobState(t, store, "w1-cancel")
+	if js.ActiveRun == nil || js.ActiveRun.RunID != "run_w1_live" || js.ActiveRun.Status != StatusRunning || len(js.Runs) != 0 {
+		t.Fatalf("Cancel cleared live turn as cancelled: active=%+v runs=%+v, want preserved running ActiveRun", js.ActiveRun, js.Runs)
+	}
+
+	// Once the turn finishes, cleanup records its real terminal outcome.
+	fake.setTurn(ref, "turn-live-1", RunStatus{Status: appwire.TurnStatusCompleted})
+	if err := loop.Tick(context.Background()); err != nil {
+		t.Fatalf("Tick(deleted-job cleanup after completion): %v", err)
+	}
+	js = loadJobState(t, store, "w1-cancel")
+	if js.ActiveRun != nil || len(js.Runs) != 1 || js.Runs[0].Status != StatusSucceeded {
+		t.Fatalf("state after completion cleanup = %+v, want cleared ActiveRun + StatusSucceeded", js)
+	}
+}

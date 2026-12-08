@@ -57,35 +57,21 @@ func (a *hubScheduleAdapter) Now() time.Time {
 }
 
 func (a *hubScheduleAdapter) ReadTarget(ctx context.Context, ref string) (schedule.Target, error) {
-	target, _, err := a.readTargetWithLiveness(ctx, ref)
+	target, _, err := a.readTargetWithLiveness(ctx, ref, false)
 	return target, err
 }
 
-func (a *hubScheduleAdapter) readTargetWithLiveness(ctx context.Context, ref string) (schedule.Target, bool, error) {
-	if a.operations == nil {
-		return schedule.Target{}, false, appwire.Unavailable("session operations unavailable")
-	}
-	if strings.TrimSpace(ref) == "" {
-		return schedule.Target{Exists: false}, false, nil
-	}
-	resp, err := a.operations.readCore(ctx, appwire.ThreadReadParams{
-		Ref:          ref,
-		IncludeTurns: false,
-		Subscribe:    false,
-	}, false, true)
-	if err != nil {
-		if isScheduleTargetMissingError(a.cfg, ref, err) {
-			return schedule.Target{Exists: false}, false, nil
-		}
-		return schedule.Target{}, false, err
-	}
+func isColdThreadRead(resp appwire.ThreadReadResponse) bool {
+	return resp.BootGeneration == appwire.DaemonlessBootGeneration ||
+		resp.Thread.Status.Type == appwire.ThreadStatusClosed ||
+		resp.Thread.Status.Type == appwire.ThreadStatusNotLoaded
+}
+
+func targetFromThreadRead(resp appwire.ThreadReadResponse) schedule.Target {
 	instanceID := strings.TrimSpace(resp.Thread.Evener.InstanceID)
 	if instanceID == "" {
 		instanceID = strings.TrimSpace(cmp.Or(resp.Thread.SessionID, resp.Thread.ID))
 	}
-	cold := resp.BootGeneration == appwire.DaemonlessBootGeneration ||
-		resp.Thread.Status.Type == appwire.ThreadStatusClosed ||
-		resp.Thread.Status.Type == appwire.ThreadStatusNotLoaded
 	return schedule.Target{
 		InstanceID:   instanceID,
 		Busy:         isScheduleThreadBusy(resp.Thread),
@@ -93,7 +79,53 @@ func (a *hubScheduleAdapter) readTargetWithLiveness(ctx context.Context, ref str
 		Cwd:          resp.Thread.CWD,
 		Model:        resp.Thread.ModelProvider,
 		ActiveTurnID: strings.TrimSpace(resp.Thread.Evener.ActiveTurnID),
-	}, cold, nil
+	}
+}
+
+func (a *hubScheduleAdapter) readTargetWithLiveness(ctx context.Context, ref string, liveOnly bool) (schedule.Target, bool, error) {
+	if a.operations == nil {
+		return schedule.Target{}, false, appwire.Unavailable("session operations unavailable")
+	}
+	if strings.TrimSpace(ref) == "" {
+		return schedule.Target{Exists: false}, false, nil
+	}
+	isLocal := true
+	if parsed, parseErr := appwire.ParseRef(ref); parseErr == nil && parsed.SourceID != appwire.LocalSourceID {
+		isLocal = false
+	}
+	// Always probe live-only for local targets (and whenever liveOnly is
+	// required, e.g. post-resume busy checks) so a transient live-read error
+	// never serves readCore's saved-history fallback as Busy: false / idle.
+	probeLiveOnly := liveOnly || isLocal
+	resp, err := a.operations.readCore(ctx, appwire.ThreadReadParams{
+		Ref:          ref,
+		IncludeTurns: false,
+		Subscribe:    false,
+		LiveOnly:     probeLiveOnly,
+	}, false, true)
+	if err != nil {
+		if isDeadSessionError(err) && isLocal && !liveOnly {
+			savedResp, savedErr := a.operations.readCore(ctx, appwire.ThreadReadParams{
+				Ref:          ref,
+				IncludeTurns: false,
+				Subscribe:    false,
+				LiveOnly:     false,
+			}, false, true)
+			if savedErr == nil {
+				return targetFromThreadRead(savedResp), isColdThreadRead(savedResp), nil
+			}
+			err = savedErr
+		}
+		if isScheduleTargetMissingError(a.cfg, ref, err) {
+			return schedule.Target{Exists: false}, false, nil
+		}
+		return schedule.Target{}, false, err
+	}
+	cold := isColdThreadRead(resp)
+	if liveOnly && cold {
+		return schedule.Target{}, true, appwire.RetryableSessionUnavailable("target is not live")
+	}
+	return targetFromThreadRead(resp), cold, nil
 }
 
 func (a *hubScheduleAdapter) CreateSession(ctx context.Context, in schedule.LaunchInput) (schedule.LaunchResult, error) {
@@ -156,7 +188,7 @@ func (a *hubScheduleAdapter) StartTurn(ctx context.Context, in schedule.TurnInpu
 	// Remote hubs auto-resume inside turn/start, so check remote cold targets
 	// before forwarding input and resume without input when cold.
 	if parsed, parseErr := appwire.ParseRef(in.Ref); parseErr == nil && parsed.SourceID != appwire.LocalSourceID {
-		target, cold, readErr := a.readTargetWithLiveness(ctx, in.Ref)
+		target, cold, readErr := a.readTargetWithLiveness(ctx, in.Ref, false)
 		if readErr != nil {
 			return schedule.TurnResult{}, readErr
 		}
@@ -192,7 +224,7 @@ func (a *hubScheduleAdapter) StartTurn(ctx context.Context, in schedule.TurnInpu
 		}
 	}
 	if err != nil && isStaleInstanceError(err) {
-		target, cold, readErr := a.readTargetWithLiveness(ctx, in.Ref)
+		target, cold, readErr := a.readTargetWithLiveness(ctx, in.Ref, false)
 		if readErr != nil {
 			return schedule.TurnResult{}, readErr
 		}
@@ -296,7 +328,7 @@ func (a *hubScheduleAdapter) resumeWithoutInputAndCheckBusy(ctx context.Context,
 		}
 		return schedule.Target{}, classifyScheduleStartTurnError(a.cfg, ref, resumeErr)
 	}
-	target, readErr := a.ReadTarget(ctx, ref)
+	target, _, readErr := a.readTargetWithLiveness(ctx, ref, true)
 	if readErr != nil {
 		return schedule.Target{}, readErr
 	}

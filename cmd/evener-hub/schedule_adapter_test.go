@@ -3422,3 +3422,225 @@ created_at = "2026-12-07T07:00:00Z"
 		}
 	})
 }
+
+type remotePostResumeColdSource struct {
+	appsource.Source
+	id          string
+	resumeCount atomic.Int32
+	startCount  atomic.Int32
+}
+
+func (s *remotePostResumeColdSource) ID() string { return s.id }
+
+func (s *remotePostResumeColdSource) SubscribeThread(ctx context.Context, _ appwire.ThreadReadParams) (<-chan appwire.Notification, error) {
+	ch := make(chan appwire.Notification)
+	go func() {
+		<-ctx.Done()
+		close(ch)
+	}()
+	return ch, nil
+}
+
+func (s *remotePostResumeColdSource) ReadThread(_ context.Context, params appwire.ThreadReadParams) (appwire.ThreadReadResponse, error) {
+	// Always answers with a daemonless saved projection (even after ResumeThread).
+	return appwire.ThreadReadResponse{
+		BootGeneration: appwire.DaemonlessBootGeneration,
+		Thread: appwire.Thread{
+			ID:        "sess-pr",
+			SessionID: "sess-pr",
+			Status:    appwire.ThreadStatus{Type: appwire.ThreadStatusNotLoaded},
+			Evener:    appwire.EvenerThread{Ref: params.Ref, InstanceID: "inst-pr"},
+		},
+	}, nil
+}
+
+func (s *remotePostResumeColdSource) ResumeThread(_ context.Context, params appwire.ThreadResumeParams) (appwire.ThreadResumeResponse, error) {
+	s.resumeCount.Add(1)
+	return appwire.ThreadResumeResponse{
+		Thread: appwire.Thread{
+			ID:        "sess-pr",
+			SessionID: "sess-pr",
+			Status:    appwire.ThreadStatus{Type: appwire.ThreadStatusNotLoaded},
+			Evener:    appwire.EvenerThread{Ref: params.Ref, InstanceID: "inst-pr"},
+		},
+	}, nil
+}
+
+func (s *remotePostResumeColdSource) StartTurn(_ context.Context, _ appwire.TurnStartParams) (appwire.TurnStartResponse, error) {
+	s.startCount.Add(1)
+	return appwire.TurnStartResponse{}, errors.New("StartTurn must not be called when post-resume read is not live")
+}
+
+func TestScheduleAdapter_SavedFallbackNeverDefeatsBusyGate(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 25*time.Second)
+	defer cancel()
+
+	t.Run("live_ask_resting_local_transient_read_error_defers_without_answering_ask", func(t *testing.T) {
+		prov := &scheduleScriptedProvider{
+			handler: func(_ context.Context, callIndex int, _ llm.Request) (llm.Response, error) {
+				if callIndex == 0 {
+					args, _ := json.Marshal(map[string]any{
+						"questions": []any{
+							map[string]any{
+								"question": "Proceed?",
+								"options": []any{
+									map[string]any{"label": "Yes", "description": "Go"},
+									map[string]any{"label": "No", "description": "Stop"},
+								},
+							},
+						},
+					})
+					return llm.Response{
+						Message: llm.Message{
+							Role: llm.RoleAssistant,
+							Content: []llm.ContentPart{{
+								Kind: llm.ContentToolCall,
+								ToolCall: &llm.ToolCallData{
+									ID:        "call_w1_ask",
+									Name:      "ask_user",
+									Arguments: args,
+								},
+							}},
+						},
+					}, nil
+				}
+				return activityRelayTool("communicate", map[string]any{"message": "must-not-run", "next": "send_and_end_turn"}), nil
+			},
+		}
+
+		f := newScheduleAdapterFixture(t, prov)
+		daemon := newScheduleTestDaemon(t, f.stateDir, f.workDir, false, prov)
+		f.spawner.addExistingDaemon(daemon)
+		targetRef := daemon.ref
+		sessionID := daemon.entry.SessionID
+
+		t0, err := f.adapter.ReadTarget(ctx, targetRef)
+		if err != nil || !t0.Exists || t0.Busy {
+			t.Fatalf("initial ReadTarget = (%+v, %v), want idle", t0, err)
+		}
+		if _, err := f.adapter.StartTurn(ctx, schedule.TurnInput{
+			Ref:                targetRef,
+			ExpectedInstanceID: t0.InstanceID,
+			ClientMutationID:   "mut-w1-ask-setup",
+			Input:              "ask user",
+		}); err != nil {
+			t.Fatalf("setup StartTurn: %v", err)
+		}
+		testwait.Until(t, "session rests on ask_user", func() bool {
+			if !daemon.currentSession().HasPendingAsk() {
+				return false
+			}
+			daemon.mu.Lock()
+			inFlight := daemon.turnDone != nil
+			daemon.mu.Unlock()
+			if inFlight {
+				return false
+			}
+			tgt, readErr := f.adapter.ReadTarget(ctx, targetRef)
+			return readErr == nil && tgt.Busy && tgt.ActiveTurnID == ""
+		})
+		// Index in Past so readCore WOULD fall back to saved history when LiveOnly=false.
+		f.cfg.Past.RefreshOne(sessionID)
+
+		// Inject transient live-read error while daemon is LIVE and resting on ask_user.
+		faultSrc := &faultReadSource{LocalDaemonSource: f.source}
+		faultSrc.setReadErr(appwire.SessionUnavailable("local daemon unavailable: connection reset"))
+		f.sources.Add(faultSrc)
+		f.operations.sources = f.sources
+		f.adapter.sources = f.sources
+
+		if tgt, readErr := f.adapter.ReadTarget(ctx, targetRef); readErr == nil {
+			t.Fatalf("ReadTarget(live ask + transient read err) = (%+v, nil), want error (must not serve saved fallback as idle)", tgt)
+		}
+
+		// Full Loop tick must defer without sending input into the ask.
+		schedDir := filepath.Join(f.root, "schedules")
+		if err := os.MkdirAll(schedDir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		slot := time.Date(2026, 12, 7, 8, 0, 0, 0, time.UTC)
+		f.adapter.now = func() time.Time { return slot.Add(time.Minute) }
+		jobTOML := fmt.Sprintf(`
+cron = "0 8 * * *"
+timezone = "UTC"
+session = %q
+prompt = "SCHEDULED-PROMPT-MUST-NOT-ANSWER-ASK"
+created_at = "2026-12-07T07:00:00Z"
+`, targetRef)
+		jobPath := filepath.Join(schedDir, "w1-ask.toml")
+		if err := os.WriteFile(jobPath, []byte(jobTOML), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		anchor := slot.Add(-time.Hour)
+		if err := os.Chtimes(jobPath, anchor, anchor); err != nil {
+			t.Fatal(err)
+		}
+		store := schedule.NewStore(filepath.Join(schedDir, "state.json"))
+		loop := schedule.NewLoop(schedDir, store, f.adapter)
+		if err := loop.Tick(ctx); err != nil {
+			t.Fatalf("Tick: %v", err)
+		}
+		if got := prov.callCount(); got != 1 {
+			t.Fatalf("provider calls = %d, want 1 (scheduled prompt must not answer ask_user)", got)
+		}
+		if !daemon.currentSession().HasPendingAsk() {
+			t.Fatal("pending ask_user was answered despite transient live read error")
+		}
+		st, _ := store.Load()
+		if js := st.Jobs["w1-ask"]; js == nil || js.ActiveRun == nil || js.ActiveRun.Status != schedule.StatusClaimed {
+			t.Fatalf("w1-ask state = %+v, want deferred StatusClaimed", js)
+		}
+	})
+
+	t.Run("remote_post_resume_daemonless_fallback_refuses_to_send_input", func(t *testing.T) {
+		f := newScheduleAdapterFixture(t, nil)
+		remoteSrc := &remotePostResumeColdSource{id: "peer-w1-pr"}
+		f.sources.Add(remoteSrc)
+		f.operations.sources = f.sources
+		f.adapter.sources = f.sources
+
+		_, err := f.adapter.StartTurn(ctx, schedule.TurnInput{
+			Ref:                "peer-w1-pr:sess-pr",
+			ExpectedInstanceID: "inst-pr",
+			ClientMutationID:   "mut-w1-pr",
+			Input:              "MUST-NOT-SEND-ON-DAEMONLESS-POST-RESUME",
+		})
+		if err == nil {
+			t.Fatal("StartTurn(post-resume daemonless) = nil, want retryable error")
+		}
+		if errors.Is(err, schedule.ErrTargetMissing) || errors.Is(err, schedule.ErrLaunchRejected) {
+			t.Fatalf("StartTurn(post-resume daemonless) err = %v, want transient/retryable error", err)
+		}
+		if got := remoteSrc.resumeCount.Load(); got != 1 {
+			t.Fatalf("ResumeThread calls = %d, want 1", got)
+		}
+		if got := remoteSrc.startCount.Load(); got != 0 {
+			t.Fatalf("StartTurn calls = %d, want 0 (must not send input without live post-resume read)", got)
+		}
+	})
+
+	t.Run("genuinely_cold_local_idle_target_still_resumes_and_delivers", func(t *testing.T) {
+		prov := &scheduleScriptedProvider{}
+		f := newScheduleAdapterFixture(t, prov)
+		daemon := newScheduleTestDaemon(t, f.stateDir, f.workDir, true, prov)
+		f.spawner.addExistingDaemon(daemon)
+		targetRef := daemon.ref
+		sessionID := daemon.entry.SessionID
+		f.spawner.stopDaemon(sessionID)
+		f.cfg.Past.RefreshOne(sessionID)
+
+		tgt, err := f.adapter.ReadTarget(ctx, targetRef)
+		if err != nil || !tgt.Exists || tgt.Busy {
+			t.Fatalf("ReadTarget(cold local) = (%+v, %v), want Exists=true Busy=false", tgt, err)
+		}
+		res, err := f.adapter.StartTurn(ctx, schedule.TurnInput{
+			Ref:                targetRef,
+			ExpectedInstanceID: tgt.InstanceID,
+			ClientMutationID:   "mut-w1-cold-ok",
+			Input:              "cold resume ok",
+		})
+		if err != nil || res.TurnID == "" {
+			t.Fatalf("StartTurn(cold local) = (%+v, %v), want resumed turn", res, err)
+		}
+	})
+}
