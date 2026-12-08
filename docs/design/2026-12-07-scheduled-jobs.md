@@ -661,7 +661,9 @@ Restart reconciliation, per job:
    that errors concludes nothing on its own, whatever the target shape: only terminal saved
    evidence, or a roster-confirmed absence — a saved session or a sessionless target alike —
    settles a run, and everything else — a transient error, a cancelled context, a configured remote
-   peer that cannot currently be reached, an incomplete roster scan — defers to the next tick.
+   peer that cannot currently be reached, an incomplete roster scan — defers to the next tick. The
+   deferral is bounded by `max_run`: a peer that cannot attest liveness at all (an older peer without
+   the history-serving methods) never wedges a run past its `max_run` bound, which settles it.
 3. A `pending` run has no `turn_id`, so it is retried like any other pending run and bounded by its
    slot's `grace`, never polled.
 4. `active_run` whose session is gone, or a `claimed` run: first ask for the landed-turn receipt of
