@@ -535,3 +535,16 @@ func TestEnvironmentInfoDoesNotTreatUnreadableOwnedV1CPUSetAsAbsent(t *testing.T
 		t.Errorf("resources.memory_mb = %#v, want 2048", got)
 	}
 }
+
+// Mount points arrive with the kernel's octal escapes; the parsed mount
+// keeps the real path.
+func TestParseCgroupMounts_DecodesEscapedPath(t *testing.T) {
+	t.Parallel()
+	mounts := parseCgroupMounts("40 29 0:40 / /sys/fs/cgroup/tenant\\040one rw,relatime - cgroup2 cgroup rw\n")
+	if len(mounts) != 1 {
+		t.Fatalf("parsed %d mounts, want 1", len(mounts))
+	}
+	if got := mounts[0].mountPoint; got != "/sys/fs/cgroup/tenant one" {
+		t.Errorf("mountPoint = %q, want /sys/fs/cgroup/tenant one", got)
+	}
+}

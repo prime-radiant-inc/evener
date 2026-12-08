@@ -4,6 +4,8 @@ import (
 	"os"
 	"strconv"
 	"strings"
+
+	"primeradiant.com/evener/agent/internal/mountinfo"
 )
 
 // readMountInfo is the /proc/self/mountinfo boundary. A platform without it
@@ -48,8 +50,8 @@ func parseMountPoints(text string) []mountPoint {
 		if err != nil {
 			continue
 		}
-		fsRoot := unescapeMountInfo(fields[3])
-		point := unescapeMountInfo(fields[4])
+		fsRoot := mountinfo.Unescape(fields[3])
+		point := mountinfo.Unescape(fields[4])
 		if point == "" {
 			continue
 		}
@@ -82,24 +84,4 @@ func mountRoot(mounts []mountPoint) (root mountPoint, ok bool) {
 		}
 	}
 	return root, ok
-}
-
-// unescapeMountInfo decodes the octal escapes mountinfo applies to path fields
-// (space, tab, newline, and backslash are the ones the kernel emits).
-func unescapeMountInfo(value string) string {
-	if !strings.Contains(value, `\`) {
-		return value
-	}
-	var decoded strings.Builder
-	for i := 0; i < len(value); i++ {
-		if value[i] == '\\' && i+3 < len(value) {
-			if code, err := strconv.ParseUint(value[i+1:i+4], 8, 8); err == nil {
-				decoded.WriteByte(byte(code))
-				i += 3
-				continue
-			}
-		}
-		decoded.WriteByte(value[i])
-	}
-	return decoded.String()
 }

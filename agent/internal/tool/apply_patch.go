@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"primeradiant.com/evener/agent/execenv"
+	"primeradiant.com/evener/agent/internal/lineend"
 )
 
 // PatchEffect records one file mutation committed by ApplyPatch.
@@ -157,7 +158,7 @@ func loadPatchFileState(ctx context.Context, fm execenv.FileMutator, path string
 	if err != nil {
 		return patchFileState{}, err
 	}
-	return patchStateFromText(strings.ReplaceAll(string(origBytes), "\r\n", "\n")), nil
+	return patchStateFromText(lineend.NormalizeCRLF(string(origBytes))), nil
 }
 
 // patchStateFromText is the state a read of CRLF-normalized text yields.
@@ -356,7 +357,7 @@ func (o updateFileOp) update(state patchFileState) (patchFileState, error) {
 }
 
 func parseV4APatch(patch string) ([]patchOp, error) {
-	lines := strings.Split(strings.ReplaceAll(patch, "\r\n", "\n"), "\n")
+	lines := strings.Split(lineend.NormalizeCRLF(patch), "\n")
 	return parseV4APatchLines(lines)
 }
 

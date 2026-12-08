@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"primeradiant.com/evener/agent/schema"
+	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hubcore"
 	"primeradiant.com/evener/identifier"
 	"primeradiant.com/evener/rendezvous"
@@ -214,6 +215,36 @@ func BenchmarkNavigationCapture(b *testing.B) {
 		if _, err := source.Capture(b.Context(), "generation", time.Now()); err != nil {
 			b.Fatal(err)
 		}
+	}
+}
+
+// BenchmarkNavigationWakeUnchanged measures the replayed idle wake: the
+// revision matches the last completed wake's, so the tick republishes the
+// broker's last view and re-resolves project identity (rebuilding only on
+// drift) instead of rebuilding the snapshot and re-deriving attention.
+// BenchmarkNavigationWakeChanged is the same wake with the revision moved
+// first, the poke shape: it rebuilds the snapshot and re-derives attention
+// from it.
+func BenchmarkNavigationWakeUnchanged(b *testing.B) {
+	benchmarkNavigationWake(b, func(*hubcore.InputsVersion) {})
+}
+
+func BenchmarkNavigationWakeChanged(b *testing.B) {
+	benchmarkNavigationWake(b, func(inputs *hubcore.InputsVersion) { inputs.Bump() })
+}
+
+func benchmarkNavigationWake(b *testing.B, beforeWake func(*hubcore.InputsVersion)) {
+	web := navigationScalingFixture(b, 150, 5000)
+	inputs := &hubcore.InputsVersion{}
+	web.cfg.Inputs = inputs
+	archive := closeOnCleanup(b, hubcore.NewArchiveStore(filepath.Join(b.TempDir(), "index.db")))
+	watcher := hubcore.NewAttentionWatcher(func(appwire.AttentionChangedPayload) {})
+	gate := &wakeRevisionGate{}
+	runHubAttention(b.Context(), web, archive, watcher, gate)
+	b.ResetTimer()
+	for range b.N {
+		beforeWake(inputs)
+		runHubAttention(b.Context(), web, archive, watcher, gate)
 	}
 }
 

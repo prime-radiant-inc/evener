@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"primeradiant.com/evener/agent/execenv"
+	"primeradiant.com/evener/agent/internal/lineend"
 	"primeradiant.com/evener/identifier"
 )
 
@@ -165,7 +166,7 @@ func snapshotGit(ctx context.Context, env execenv.ExecutionEnvironment, cwd stri
 		probeFailed = true
 	} else if err == nil && st.ExitCode == 0 && !st.StdoutTruncated {
 		statusKnown = true
-		for line := range strings.SplitSeq(strings.ReplaceAll(st.Stdout, "\r\n", "\n"), "\n") {
+		for line := range strings.SplitSeq(lineend.NormalizeCRLF(st.Stdout), "\n") {
 			line = strings.TrimSpace(line)
 			if line == "" {
 				continue
@@ -194,7 +195,7 @@ func snapshotGit(ctx context.Context, env execenv.ExecutionEnvironment, cwd stri
 		// A partial log is not "no commits" either; the trusted stream was cut.
 		probeFailed = true
 	case err == nil && lg.ExitCode == 0:
-		for line := range strings.SplitSeq(strings.ReplaceAll(lg.Stdout, "\r\n", "\n"), "\n") {
+		for line := range strings.SplitSeq(lineend.NormalizeCRLF(lg.Stdout), "\n") {
 			line = strings.TrimSpace(line)
 			if line == "" {
 				continue
