@@ -2182,3 +2182,131 @@ func TestRunNow_RefusesDeletingOrDeletedJob(t *testing.T) {
 		t.Fatalf("ActiveRun after refused RunNow = %+v, want nil", js.ActiveRun)
 	}
 }
+
+func TestFailStreak_ConcurrentDeleteSkipsPauseAndRepair(t *testing.T) {
+	t.Parallel()
+
+	setup := func(t *testing.T) (string, *Store, *fakeAdapter, *Loop, *Service, time.Time) {
+		t.Helper()
+		anchor := time.Date(2026, 12, 7, 7, 0, 0, 0, time.UTC)
+		slot := time.Date(2026, 12, 7, 8, 0, 0, 0, time.UTC)
+		dir, store, fake, loop, svc := newTestService(t, slot.Add(10*time.Second))
+
+		writeJobFile(t, dir, "del-streak", `
+cron = "0 * * * *"
+timezone = "UTC"
+session = "local:sess-work"
+prompt = "run"
+created_by = "model:local:sess-creator"
+created_at = "2026-12-07T07:00:00Z"
+`, anchor)
+		if err := store.Save(State{
+			Version: StateVersion,
+			Jobs: map[string]*JobState{
+				"del-streak": {
+					LastSlot:   slot,
+					FailStreak: 4,
+					ActiveRun: &Run{
+						RunID:      "run_ds_5",
+						Slot:       slot,
+						Status:     StatusRunning,
+						Ref:        "local:sess-work",
+						SessionID:  "sess-work",
+						InstanceID: "inst-work",
+						TurnID:     "turn-ds-5",
+						Attempt:    1,
+						StartedAt:  slot,
+					},
+				},
+			},
+		}); err != nil {
+			t.Fatal(err)
+		}
+		fake.addTarget("local:sess-work", "inst-work", false)
+		fake.addTarget("local:sess-creator", "inst-creator", false)
+		return dir, store, fake, loop, svc, slot
+	}
+
+	t.Run("fifth_failure_with_concurrent_delete_skips_pause_and_repair", func(t *testing.T) {
+		t.Parallel()
+		dir, store, fake, loop, svc, _ := setup(t)
+
+		pollEntered := make(chan struct{})
+		pollRelease := make(chan struct{})
+		var once sync.Once
+		fake.onPoll = func(_, _, turnID string) (RunStatus, error, bool) {
+			if turnID == "turn-ds-5" {
+				once.Do(func() {
+					close(pollEntered)
+					<-pollRelease
+				})
+				return RunStatus{Status: appwire.TurnStatusFailed, Error: "boom"}, nil, true
+			}
+			return RunStatus{}, nil, false
+		}
+
+		tickDone := make(chan error, 1)
+		go func() { tickDone <- loop.Tick(context.Background()) }()
+		<-pollEntered
+
+		delDone := make(chan error, 1)
+		go func() { delDone <- svc.Delete(context.Background(), "del-streak") }()
+		testwait.Until(t, "del-streak file removed during PollTurn", func() bool {
+			_, err := os.Stat(filepath.Join(dir, "del-streak.toml"))
+			return errors.Is(err, os.ErrNotExist)
+		})
+		close(pollRelease)
+
+		if err := <-tickDone; err != nil {
+			t.Fatalf("Tick: %v", err)
+		}
+		if err := <-delDone; err != nil {
+			t.Fatalf("Delete: %v", err)
+		}
+
+		fake.mu.Lock()
+		starts := append([]TurnInput(nil), fake.startCalls...)
+		fake.mu.Unlock()
+		for _, sc := range starts {
+			if sc.Ref == "local:sess-creator" || sc.Repair {
+				t.Fatalf("unexpected repair StartTurn for deleting job: %+v", sc)
+			}
+		}
+		js := loadJobState(t, store, "del-streak")
+		if js.PausedBy != "" {
+			t.Fatalf("PausedBy = %q, want empty while job is deleting", js.PausedBy)
+		}
+		if !js.RepairSentAt.IsZero() || js.RepairsTotal != 0 {
+			t.Fatalf("repair metadata = (sent=%v, total=%d), want none", js.RepairSentAt, js.RepairsTotal)
+		}
+		if js.FailStreak != 5 {
+			t.Fatalf("FailStreak = %d, want 5", js.FailStreak)
+		}
+	})
+
+	t.Run("fifth_failure_without_delete_pauses_and_sends_repair", func(t *testing.T) {
+		t.Parallel()
+		_, store, fake, loop, _, _ := setup(t)
+		fake.setTurn("local:sess-work", "turn-ds-5", RunStatus{Status: appwire.TurnStatusFailed, Error: "boom"})
+
+		if err := loop.Tick(context.Background()); err != nil {
+			t.Fatalf("Tick: %v", err)
+		}
+		js := loadJobState(t, store, "del-streak")
+		if js.PausedBy != PausedByFailStreak {
+			t.Fatalf("PausedBy = %q, want %q", js.PausedBy, PausedByFailStreak)
+		}
+		if js.RepairSentAt.IsZero() || js.RepairsTotal != 1 {
+			t.Fatalf("repair metadata = (sent=%v, total=%d), want sent with total=1", js.RepairSentAt, js.RepairsTotal)
+		}
+		var repairStarts int
+		for _, sc := range fake.startCalls {
+			if sc.Ref == "local:sess-creator" && sc.Repair {
+				repairStarts++
+			}
+		}
+		if repairStarts != 1 {
+			t.Fatalf("repair StartTurn count = %d, want 1", repairStarts)
+		}
+	})
+}

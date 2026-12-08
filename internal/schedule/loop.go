@@ -1385,7 +1385,7 @@ func (l *Loop) recordTerminalRunWithAdopt(ctx context.Context, job loadedJob, ru
 		case StatusFailed, StatusInterrupted:
 			cur.FailStreak++
 			_, disabledOverride := l.disabledAtHash[job.def.ID]
-			if cur.FailStreak >= failStreakLimit && cur.PausedBy == "" && job.def.Enabled && !disabledOverride {
+			if cur.FailStreak >= failStreakLimit && cur.PausedBy == "" && job.def.Enabled && !disabledOverride && !l.deleting[job.def.ID] {
 				cur.PausedBy = PausedByFailStreak
 				cur.PausedFileHash = job.fileHash
 				if ref, ok := creatorSessionRef(job.def.CreatedBy); ok && cur.RepairSentAt.IsZero() && cur.RepairsTotal < repairsTotalCap {
@@ -1420,6 +1420,9 @@ func (l *Loop) sendRepair(ctx context.Context, job loadedJob, creatorRef string,
 	if target.Busy {
 		// Repairs are never queued: a busy creator records repair_error without sending.
 		return l.recordRepairError(job, "creator session is busy")
+	}
+	if l.isDeleting(job.def.ID) {
+		return l.loadJobState(job.def.ID)
 	}
 
 	prompt := formatRepairPrompt(job.def, lastErrorText(failedRun))
