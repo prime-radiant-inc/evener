@@ -1,5 +1,5 @@
-Tap the floating Needs you button to go to the next session waiting on you. Press and hold it to see every session that needs you, and choose one from the list. The button floats above the composer and moves aside while a question is up.
+In Chat, tap the action count between messages to see what the agent did. Switch to Intent to read those actions by default. Tap any intent to open that call in place. Tools adds the command or target, Activity shows results, and Full includes recorded thinking.
 
-A session's question now scrolls with its conversation, so the options read in the same flow as the messages. The toolbar's Session settings button opens the session's settings directly, and Archive lives inside them.
+Open the sections menu on a conversation to jump straight to its agents, jobs, tasks, or other session details.
 
 Evener requires iOS 27.1 or later.

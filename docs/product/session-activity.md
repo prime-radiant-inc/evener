@@ -1026,7 +1026,9 @@ Send stays above the composer. Where the device draws a vertical rail, as
 the Duo cover and open poses do, the control lives in the rail with the
 conversation's other toolbar actions. The Board keeps recent conversations
 and New session; the system chevron and edge swipe return there. Session
-settings sits in the toolbar beside Session details and Find, and offers
+settings sits in the toolbar beside the Session details menu and Find. The
+menu opens any section directly or takes the reader to the directory. It
+uses the displayed session, including in a delegate transcript. Settings offers
 Archive for an eligible stopped top-level session, including a fork
 continuation. Delegate identity comes from the thread type or the matching
 activity record. Settings holds the iPhone's transcript verbosity and the hub
