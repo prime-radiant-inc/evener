@@ -64,6 +64,10 @@ struct ComposerBar: View {
                 }
             }
         }
+        // The composer is the dock's first opaque content: the band above it
+        // is the floating triage button's, which the transcript flows under.
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("dock.composer")
         .sheet(item: $invoked) { command in
             SessionCommandSheet(command: command, scope: scope) {
                 if let invocationDraft, scope.composer.draft == invocationDraft {

@@ -611,10 +611,12 @@ final class TranscriptTests: EvenerUITestCase {
         transcript.swipeDown()
         transcript.swipeDown()
         let pill = waitFor("transcript.jumpToLatest")
-        let dock = waitFor("conversation.dock.bar")
-        // In the transcript's own bar, directly on the dock's.
-        XCTAssertLessThanOrEqual(pill.frame.maxY, dock.frame.minY + 1)
-        XCTAssertGreaterThan(pill.frame.maxY, dock.frame.minY - 20)
+        // The dock's opaque content is the composer; the band above it is the
+        // floating triage button's, which the transcript flows under.
+        let composer = waitFor("dock.composer")
+        // In the transcript's own bar, directly on the composer's.
+        XCTAssertLessThanOrEqual(pill.frame.maxY, composer.frame.minY + 1)
+        XCTAssertGreaterThan(pill.frame.maxY, composer.frame.minY - 20)
         shot("transcript-way-back")
     }
 
