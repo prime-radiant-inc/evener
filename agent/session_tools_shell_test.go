@@ -14,6 +14,7 @@ import (
 	"sync"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/agenttest"
@@ -572,8 +573,8 @@ func TestBufferedShellHonorsMaxRuntime(t *testing.T) {
 	if env.timeoutMS != 1000 {
 		t.Fatalf("ExecCommand timeout = %d, want max_runtime_ms cap 1000", env.timeoutMS)
 	}
-	if !strings.Contains(out, "max_runtime_ms") {
-		t.Fatalf("timeout output = %q, want max_runtime_ms guidance", out)
+	if !strings.Contains(out.Output, "max_runtime_ms") {
+		t.Fatalf("timeout output = %q, want max_runtime_ms guidance", out.Output)
 	}
 }
 
@@ -1587,6 +1588,170 @@ func TestCompleteOrHandleKeptToolResultOverflow(t *testing.T) {
 		}
 		if !strings.Contains(res.Output, "line-060") {
 			t.Fatalf("inline output missing middle line:\n%s", res.Output)
+		}
+	})
+}
+
+func TestShellStructuredValue_UnwindowedAndCapped(t *testing.T) {
+	t.Parallel()
+
+	t.Run("12 KiB foreground shell preserves compact Output digest while StructuredValue carries full output", func(t *testing.T) {
+		t.Parallel()
+		dir := t.TempDir()
+		env := execenv.NewLocalExecutionEnvironment(dir)
+		s := newSession(t, withEnv(env))
+
+		// Emit 192 lines of 64 bytes each = 12288 bytes (12 KiB), well above the 6 KiB inline digest threshold.
+		res := s.reg.ExecuteCall(context.Background(), env, llm.ToolCallData{
+			ID:        "shell_12k",
+			Name:      "shell",
+			Arguments: json.RawMessage(`{"command":"awk 'BEGIN{for(i=0;i<192;i++) printf \"%063d\\n\", i}'"}`),
+		})
+		if res.IsError {
+			t.Fatalf("shell returned error: %s", res.Output)
+		}
+		if !strings.Contains(res.Output, "job:") || len(res.Output) >= 12288 {
+			t.Fatalf("direct shell Output should remain compact windowed digest with job: ref; len=%d output=%q", len(res.Output), res.Output)
+		}
+
+		sv, ok := res.StructuredValue.(map[string]any)
+		if !ok {
+			t.Fatalf("shell StructuredValue = %T (%#v), want map[string]any", res.StructuredValue, res.StructuredValue)
+		}
+		outputVal, _ := sv["output"].(string)
+		if len(outputVal) != 12288 {
+			t.Fatalf("StructuredValue[output] len = %d, want 12288", len(outputVal))
+		}
+		if _, hasStdout := sv["stdout"]; hasStdout {
+			t.Fatalf("streaming StructuredValue should not fabricate stdout: %#v", sv)
+		}
+		if _, hasStderr := sv["stderr"]; hasStderr {
+			t.Fatalf("streaming StructuredValue should not fabricate stderr: %#v", sv)
+		}
+		if _, hasText := sv["text"]; hasText {
+			t.Fatalf("streaming StructuredValue should not duplicate output into text: %#v", sv)
+		}
+		if !strings.HasPrefix(outputVal, strings.Repeat("0", 63)+"\n") || !strings.HasSuffix(outputVal, strings.Repeat("0", 60)+"191\n") {
+			t.Fatalf("StructuredValue[output] missing expected head/tail content")
+		}
+		if sv["truncated"] != false {
+			t.Fatalf("StructuredValue[truncated] = %#v, want false", sv["truncated"])
+		}
+		if sv["exit_code"] != 0 {
+			t.Fatalf("StructuredValue[exit_code] = %#v, want 0", sv["exit_code"])
+		}
+		if sv["status"] != string(jobstore.StatusCompleted) || sv["mode"] != string(shellModeForeground) || sv["timed_out"] != false {
+			t.Fatalf("StructuredValue metadata = status:%#v mode:%#v timed_out:%#v", sv["status"], sv["mode"], sv["timed_out"])
+		}
+		if jobID, _ := sv["job_id"].(string); jobID == "" {
+			t.Fatalf("StructuredValue[job_id] = %#v, want non-empty job_id", sv["job_id"])
+		}
+		if total, _ := sv["total_bytes"].(int64); total != 12288 {
+			t.Fatalf("StructuredValue[total_bytes] = %#v, want int64(12288)", sv["total_bytes"])
+		}
+	})
+
+	t.Run("over 256 KiB output caps StructuredValue UTF-8 safely with truncated=true and job_id", func(t *testing.T) {
+		t.Parallel()
+		exitZero := 0
+		// Build > 256 KiB output containing multi-byte UTF-8 runes ('é' = 2 bytes, '🚀' = 4 bytes).
+		bigOut := "HEAD_MARKER\n" + strings.Repeat("é🚀abcd", 40_000) + "\nTAIL_MARKER\n"
+		st, err := marshalCompleteOrHandleResult(shellResult{
+			Type:       string(jobstore.JobShell),
+			Status:     string(jobstore.StatusCompleted),
+			ExitCode:   &exitZero,
+			Output:     bigOut,
+			TotalBytes: int64(len(bigOut)),
+			settle:     func(keep bool) string { return "job_big_256k" },
+		}, shellToolResultDefaultMaxChars, 0, false)
+		if err != nil {
+			t.Fatalf("marshalCompleteOrHandleResult: %v", err)
+		}
+		sv, ok := st.StructuredValue.(map[string]any)
+		if !ok {
+			t.Fatalf("StateResult.StructuredValue = %T, want map[string]any", st.StructuredValue)
+		}
+		outputVal, _ := sv["output"].(string)
+		if len(outputVal) > 256<<10 {
+			t.Fatalf("StructuredValue[output] len = %d, want <= %d", len(outputVal), 256<<10)
+		}
+		if !utf8.ValidString(outputVal) {
+			t.Fatal("StructuredValue[output] split a UTF-8 rune")
+		}
+		if !strings.HasPrefix(outputVal, "HEAD_MARKER\n") || !strings.HasSuffix(outputVal, "\nTAIL_MARKER\n") {
+			t.Fatal("StructuredValue[output] did not preserve head and tail markers")
+		}
+		if _, hasStdout := sv["stdout"]; hasStdout {
+			t.Fatalf("streaming StructuredValue should not fabricate stdout: %#v", sv)
+		}
+		if sv["truncated"] != true || sv["job_id"] != "job_big_256k" || sv["exit_code"] != 0 {
+			t.Fatalf("StructuredValue = truncated:%#v job_id:%#v exit_code:%#v", sv["truncated"], sv["job_id"], sv["exit_code"])
+		}
+	})
+
+	t.Run("streaming exposes combined output without fake stdout/stderr while buffered separates stdout and stderr", func(t *testing.T) {
+		t.Parallel()
+		dir := t.TempDir()
+		streamEnv := execenv.NewLocalExecutionEnvironment(dir)
+		sStream := newSession(t, withEnv(streamEnv))
+
+		const cmd = `printf '{"ok":true}\n'; printf 'WARN: noisy\n' >&2`
+		argsJSON, _ := json.Marshal(map[string]any{"command": cmd})
+
+		// 1. Streaming path merges stdout+stderr on one pipe: must expose combined
+		// "output" without labeling it "stdout" or fabricating an empty "stderr".
+		streamRes := sStream.reg.ExecuteCall(context.Background(), streamEnv, llm.ToolCallData{
+			ID:        "shell_stream_combined",
+			Name:      "shell",
+			Arguments: argsJSON,
+		})
+		if streamRes.IsError {
+			t.Fatalf("streaming shell returned error: %s", streamRes.Output)
+		}
+		streamSV, ok := streamRes.StructuredValue.(map[string]any)
+		if !ok {
+			t.Fatalf("streaming StructuredValue = %T, want map[string]any", streamRes.StructuredValue)
+		}
+		combined, hasOutput := streamSV["output"].(string)
+		if !hasOutput || !strings.Contains(combined, `{"ok":true}`) || !strings.Contains(combined, "WARN: noisy") {
+			t.Fatalf("streaming StructuredValue[output] = %#v (has=%v), want combined stdout+stderr", streamSV["output"], hasOutput)
+		}
+		if _, hasStdout := streamSV["stdout"]; hasStdout {
+			t.Fatalf("streaming StructuredValue fabricated stdout on combined pipe: %#v", streamSV)
+		}
+		if _, hasStderr := streamSV["stderr"]; hasStderr {
+			t.Fatalf("streaming StructuredValue fabricated stderr on combined pipe: %#v", streamSV)
+		}
+
+		// 2. Buffered-only ExecutionEnvironment captures stdout and stderr separately.
+		type bufferedOnlyEnv struct {
+			execenv.ExecutionEnvironment
+		}
+		bufEnv := bufferedOnlyEnv{ExecutionEnvironment: streamEnv}
+		sBuf := newSession(t, withEnv(bufEnv))
+		bufRes := sBuf.reg.ExecuteCall(context.Background(), bufEnv, llm.ToolCallData{
+			ID:        "shell_buffered_split",
+			Name:      "shell",
+			Arguments: argsJSON,
+		})
+		if bufRes.IsError {
+			t.Fatalf("buffered shell returned error: %s", bufRes.Output)
+		}
+		bufSV, ok := bufRes.StructuredValue.(map[string]any)
+		if !ok {
+			t.Fatalf("buffered StructuredValue = %T (%#v), want map[string]any", bufRes.StructuredValue, bufRes.StructuredValue)
+		}
+		if gotStdout, _ := bufSV["stdout"].(string); gotStdout != "{\"ok\":true}\n" {
+			t.Fatalf("buffered StructuredValue[stdout] = %q, want exact JSON stdout", gotStdout)
+		}
+		if gotStderr, _ := bufSV["stderr"].(string); gotStderr != "WARN: noisy\n" {
+			t.Fatalf("buffered StructuredValue[stderr] = %q, want exact stderr warning", gotStderr)
+		}
+		if gotOut, _ := bufSV["output"].(string); !strings.Contains(gotOut, `{"ok":true}`) || !strings.Contains(gotOut, "WARN: noisy") {
+			t.Fatalf("buffered StructuredValue[output] = %q, want combined output", gotOut)
+		}
+		if bufSV["exit_code"] != 0 || bufSV["timed_out"] != false || bufSV["truncated"] != false {
+			t.Fatalf("buffered StructuredValue metadata = %#v", bufSV)
 		}
 	})
 }

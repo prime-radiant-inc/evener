@@ -129,14 +129,31 @@ func execFileReadWith(ctx context.Context, args map[string]any, guard readGuard,
 			return "", errPagesOnNonPDF
 		}
 		guard.TrackRead(path)
+		startOffset := meta.StartLine
+		if startOffset == 0 && offset != nil {
+			startOffset = *offset
+		}
+		unnumberedTail := meta.TailMode && meta.StartLine == 0 && meta.EndLine == 0
+		sv := map[string]any{
+			"path":      path,
+			"content":   result,
+			"offset":    startOffset,
+			"truncated": meta.Truncated,
+			"numbered":  !unnumberedTail,
+		}
+		if meta.StartLine > 0 && meta.EndLine >= meta.StartLine {
+			sv["start_line"] = meta.StartLine
+			sv["end_line"] = meta.EndLine
+		}
 		text := tool.TextResult{
 			Output:             result,
 			FullOutput:         result,
 			ReadStartLine:      meta.StartLine,
 			ReadEndLine:        meta.EndLine,
 			ReadPastEOF:        meta.PastEOF,
-			ReadUnnumberedTail: meta.TailMode && meta.StartLine == 0 && meta.EndLine == 0,
+			ReadUnnumberedTail: unnumberedTail,
 			ReadClamped:        meta.ClampedLines > 0,
+			StructuredValue:    sv,
 		}
 		return text, nil
 	}

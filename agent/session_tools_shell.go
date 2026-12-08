@@ -14,7 +14,9 @@ import (
 	"time"
 
 	"primeradiant.com/evener/agent/execenv"
+	"primeradiant.com/evener/agent/internal/cappedoutput"
 	"primeradiant.com/evener/agent/internal/jobstore"
+	"primeradiant.com/evener/agent/internal/runetrim"
 	"primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/searchresult"
@@ -281,7 +283,13 @@ func registerShellTools(reg *tool.Registry, s *Session, deps *toolDeps) error {
 				res.ToolName = s.providerVisibleToolName("list_dir")
 			}
 			res.Depth = depth
-			return formatDirListing(res), nil
+			return tool.StructuredResult{
+				Output: formatDirListing(res),
+				Value: map[string]any{
+					"entries":   res.Entries,
+					"truncated": res.Truncated || res.WalkTruncatedAt > 0,
+				},
+			}, nil
 		},
 	})
 
@@ -318,10 +326,16 @@ func registerShellTools(reg *tool.Registry, s *Session, deps *toolDeps) error {
 			if err != nil {
 				return "", err
 			}
+			// StructuredValue["paths"] keeps raw pre-OneLinePath paths for
+			// programmatic callers, while direct Output uses sanitized lines.
+			var sb strings.Builder
 			for i, match := range matches {
-				matches[i] = execenv.OneLinePath(match)
+				if i > 0 {
+					sb.WriteByte('\n')
+				}
+				sb.WriteString(execenv.OneLinePath(match))
 			}
-			result := strings.Join(matches, "\n")
+			result := sb.String()
 			// Notes about the result follow its paths after a blank line
 			// (searchresult.WithNotes), so a reader never counts one as a path.
 			var notes []string
@@ -334,10 +348,17 @@ func registerShellTools(reg *tool.Registry, s *Session, deps *toolDeps) error {
 			if truncatedAt > 0 {
 				notes = append(notes, fmt.Sprintf("Glob cap (%d candidate matches) reached before exclusions; narrow pattern or path to see more.", truncatedAt))
 			}
+			output := result
 			if len(notes) > 0 {
-				return searchresult.WithNotes(result, notes...), nil
+				output = searchresult.WithNotes(result, notes...)
 			}
-			return result, nil
+			return tool.StructuredResult{
+				Output: output,
+				Value: map[string]any{
+					"paths":     matches,
+					"truncated": truncatedAt > 0,
+				},
+			}, nil
 		},
 	}); err != nil {
 		return err
@@ -392,6 +413,9 @@ func parseShellToolArgs(ctx context.Context, args map[string]any) (shellArgs, er
 		// against the active command policy) by resolveShellWorkingDir before
 		// dispatch, which also supplies the env.WorkingDirectory() fallback.
 		WorkingDir: stringArg(args, "cwd"),
+	}
+	if strings.IndexByte(parsed.Command, 0) >= 0 {
+		return shellArgs{}, errors.New("shell command contains an embedded NUL byte (0x00); in JavaScript template literals \\x00 and \\0 evaluate to literal NUL bytes, so use String.raw`...`, escape as \\\\x00/\\\\0, or write scripts via write_file")
 	}
 	var ok bool
 	if parsed.MaxRuntimeMS, ok = shellIntArg(args, "max_runtime_ms"); !ok {
@@ -569,6 +593,7 @@ const (
 	shellToolResultDefaultMaxChars = 6_000
 	shellToolResultMinJSONChars    = 800
 	minShellMaxRuntimeMS           = 1000
+	maxShellStructuredBytes        = 256 << 10
 )
 
 func enforceShellToolJSONLimit(reg *tool.Registry) {
@@ -661,7 +686,8 @@ func marshalShellToolResult(res shellResult, maxChars, maxLines int, turnEndsPro
 		// A failed shell status means the machinery could not launch or
 		// finalize the command; the model and the no-progress signal must see
 		// that as a failed call, not a successful mutation.
-		IsError: res.Status == string(jobstore.StatusFailed),
+		IsError:         res.Status == string(jobstore.StatusFailed),
+		StructuredValue: shellStructuredValue(res, out),
 	}, nil
 }
 
@@ -708,7 +734,8 @@ func marshalCompleteOrHandleResult(res shellResult, maxChars, maxLines int, turn
 			// A failed shell status means the machinery could not finalize
 			// the command; the model and the no-progress signal must see that
 			// as a failed call, not a successful mutation.
-			IsError: res.Status == string(jobstore.StatusFailed),
+			IsError:         res.Status == string(jobstore.StatusFailed),
+			StructuredValue: shellStructuredValue(res, out),
 		}, nil
 	}
 
@@ -739,10 +766,53 @@ func marshalCompleteOrHandleResult(res shellResult, maxChars, maxLines int, turn
 		rendered = strings.TrimSuffix(digest, "\n") + " " + footer
 	}
 	return tool.StateResult{
-		Output:  rendered,
-		State:   out,
-		IsError: res.Status == string(jobstore.StatusFailed),
+		Output:          rendered,
+		State:           out,
+		IsError:         res.Status == string(jobstore.StatusFailed),
+		StructuredValue: shellStructuredValue(res, out),
 	}, nil
+}
+
+// boundShellStructuredOutput returns s unchanged when within maxBytes, or a
+// UTF-8-safe head+tail excerpt with an explicit omission marker strictly within
+// maxBytes.
+func boundShellStructuredOutput(s string, maxBytes int) string {
+	if len(s) <= maxBytes {
+		return s
+	}
+	const maxMarkerBytes = 64
+	if maxBytes <= maxMarkerBytes {
+		return runetrim.Cut(s, maxBytes)
+	}
+	bodyBudget := maxBytes - maxMarkerBytes
+	headBudget := bodyBudget / 2
+	tailBudget := bodyBudget - headBudget
+	head := runetrim.Cut(s, headBudget)
+	tail := string(runetrim.TrimLeadingPartial([]byte(s[len(s)-tailBudget:])))
+	if len(head)+len(tail) >= len(s) {
+		return runetrim.Cut(s, maxBytes)
+	}
+	omitted := len(s) - len(head) - len(tail)
+	return head + fmt.Sprintf(cappedoutput.OmissionMarker, omitted) + tail
+}
+
+func shellStructuredValue(res shellResult, out shellToolResult) map[string]any {
+	structuredOut := boundShellStructuredOutput(res.Output, maxShellStructuredBytes)
+	sv := map[string]any{
+		"output":      structuredOut,
+		"status":      out.Status,
+		"mode":        out.Mode,
+		"truncated":   len(res.Output) > maxShellStructuredBytes || res.DroppedBytes > 0,
+		"total_bytes": res.TotalBytes,
+		"timed_out":   out.TimedOut || res.Reason == "run_timeout",
+	}
+	if out.ExitCode != nil {
+		sv["exit_code"] = *out.ExitCode
+	}
+	if out.JobID != "" {
+		sv["job_id"] = out.JobID
+	}
+	return sv
 }
 
 // shellSettleDisposition is the keep-vs-discard decision for a within-bound
@@ -950,14 +1020,14 @@ func applyShellTimeoutPolicy(deps *toolDeps, args shellArgs) shellArgs {
 	return args
 }
 
-func runBufferedShell(ctx context.Context, env execenv.ExecutionEnvironment, deps *toolDeps, args shellArgs) (string, error) {
+func runBufferedShell(ctx context.Context, env execenv.ExecutionEnvironment, deps *toolDeps, args shellArgs) (tool.StructuredResult, error) {
 	if args.Mode == shellModeDetached {
-		return "", errors.New("invalid_request: detached execution is not yet available")
+		return tool.StructuredResult{}, errors.New("invalid_request: detached execution is not yet available")
 	}
 	// A non-streaming environment has no job manager, so it cannot background a
 	// command; making that explicit beats silently running it in the foreground.
 	if args.Background {
-		return "", errors.New("invalid_request: background requires a streaming execution environment")
+		return tool.StructuredResult{}, errors.New("invalid_request: background requires a streaming execution environment")
 	}
 	args = applyShellTimeoutPolicy(deps, args)
 	timeout := args.BlockTimeoutMS
@@ -987,12 +1057,263 @@ func runBufferedShell(ctx context.Context, env execenv.ExecutionEnvironment, dep
 		fmt.Fprintf(&b, "[ERROR: Command timed out after %dms. Partial output is shown above.\nYou can retry with a longer timeout by setting the %s parameter.]\n", timeout, timeoutParam)
 	}
 	fmt.Fprintf(&b, "exit_code=%d duration_ms=%d timed_out=%t\n", res.ExitCode, res.DurationMS, res.TimedOut)
-	return b.String(), err
+
+	status := string(jobstore.StatusCompleted)
+	switch {
+	case errors.Is(err, context.Canceled) && !res.TimedOut:
+		status = string(jobstore.StatusCancelled)
+	case res.TimedOut:
+		status = string(jobstore.StatusCommandKilled)
+	case res.ExitCode != 0:
+		status = string(jobstore.StatusCommandExitedNonzero)
+	case err != nil && !errors.Is(err, execenv.ErrOutputTruncated):
+		status = string(jobstore.StatusFailed)
+	}
+	combined := res.Stdout
+	if combined != "" && res.Stderr != "" && !strings.HasSuffix(combined, "\n") {
+		combined += "\n"
+	}
+	combined += res.Stderr
+	sv := map[string]any{
+		"output":      boundShellStructuredOutput(combined, maxShellStructuredBytes),
+		"stdout":      boundShellStructuredOutput(res.Stdout, maxShellStructuredBytes),
+		"stderr":      boundShellStructuredOutput(res.Stderr, maxShellStructuredBytes),
+		"status":      status,
+		"mode":        string(shellModeForeground),
+		"exit_code":   res.ExitCode,
+		"truncated":   len(res.Stdout) > maxShellStructuredBytes || len(res.Stderr) > maxShellStructuredBytes || errors.Is(err, execenv.ErrOutputTruncated),
+		"total_bytes": int64(len(res.Stdout) + len(res.Stderr)),
+		"timed_out":   res.TimedOut,
+	}
+	return tool.StructuredResult{
+		Output: b.String(),
+		Value:  sv,
+	}, err
+}
+
+const maxGrepStructuredEncodedBytes = 2 << 20
+
+func jsonEncodedBytes(v any) int {
+	b, err := json.Marshal(v)
+	if err != nil {
+		return 0
+	}
+	return len(b)
+}
+
+func boundGrepStructuredMatches(all []tool.GrepMatch) ([]tool.GrepMatch, bool) {
+	const envelopeBytes = len(`{"matches":[],"truncated":true,"artifactRef":"artifact:01234567890123456789012345"}`) + 64
+	if len(all) == 0 {
+		return []tool.GrepMatch{}, false
+	}
+	// Fast upper bound: each JSON byte escapes to at most 6 bytes (\uXXXX), plus
+	// fixed field overhead (~80 bytes per row). Skip json.Marshal entirely when
+	// the conservative sum fits comfortably within the 2 MiB budget.
+	upper := envelopeBytes
+	for _, m := range all {
+		upper += len(m.Path)*6 + len(m.Text)*6 + 80
+		if upper > maxGrepStructuredEncodedBytes {
+			break
+		}
+	}
+	if upper <= maxGrepStructuredEncodedBytes {
+		return all, false
+	}
+
+	usedBytes := envelopeBytes
+	for i := range all {
+		mBytes := jsonEncodedBytes(all[i]) + 1
+		if i == 0 && usedBytes+mBytes > maxGrepStructuredEncodedBytes {
+			for len(all[0].Text) > 0 && usedBytes+mBytes > maxGrepStructuredEncodedBytes {
+				all[0].Text = runetrim.Cut(all[0].Text, len(all[0].Text)/2)
+				mBytes = jsonEncodedBytes(all[0]) + 1
+			}
+			if usedBytes+mBytes > maxGrepStructuredEncodedBytes {
+				return []tool.GrepMatch{}, true
+			}
+			return all[:1], true
+		}
+		if usedBytes+mBytes > maxGrepStructuredEncodedBytes {
+			return all[:i], true
+		}
+		usedBytes += mBytes
+	}
+	return all, false
+}
+
+func buildStructuredGrepResult(out string, rawMatches []tool.GrepMatch) tool.StructuredResult {
+	_, notes := searchresult.Split(out)
+	matches, sizeTruncated := boundGrepStructuredMatches(rawMatches)
+	return tool.StructuredResult{
+		Output: out,
+		Value: map[string]any{
+			"matches":   matches,
+			"truncated": searchresult.NotesReportTruncation(notes) || sizeTruncated,
+		},
+	}
 }
 
 func execFileGrep(ctx context.Context, env execenv.ExecutionEnvironment, args map[string]any) (any, error) {
 	g := parseFileGrepArgs(args)
-	return env.Grep(ctx, g.pattern, g.path, g.glob, g.caseInsensitive, g.maxResults, g.outputMode, g.contextLines)
+	if se, ok := env.(execenv.StructuredGrepExecutor); ok {
+		res, err := se.GrepStructured(ctx, g.pattern, g.path, g.glob, g.caseInsensitive, g.maxResults, g.outputMode, g.contextLines)
+		if err != nil {
+			return res.Text, err
+		}
+		return buildStructuredGrepResult(res.Text, res.Rows), nil
+	}
+	out, err := env.Grep(ctx, g.pattern, g.path, g.glob, g.caseInsensitive, g.maxResults, g.outputMode, g.contextLines)
+	if err != nil {
+		return out, err
+	}
+	entries, _ := searchresult.Split(out)
+	mode := g.outputMode
+	if mode == "" {
+		mode = "content"
+	}
+	return buildStructuredGrepResult(out, parseGrepMatches(entries, mode, g.path)), nil
+}
+
+func parseGrepMatches(entries, outputMode, fallbackPath string) []tool.GrepMatch {
+	if entries == "" {
+		return []tool.GrepMatch{}
+	}
+	lines := strings.Split(entries, "\n")
+	matches := make([]tool.GrepMatch, 0, len(lines))
+	for _, line := range lines {
+		switch outputMode {
+		case "files_with_matches":
+			if line == "" {
+				continue
+			}
+			matches = append(matches, tool.GrepMatch{Path: unquoteGrepPath(line)})
+		case "count":
+			if line == "" {
+				continue
+			}
+			if n, err := strconv.Atoi(line); err == nil {
+				matches = append(matches, tool.GrepMatch{Path: fallbackPath, Count: n})
+				continue
+			}
+			if idx := strings.LastIndexByte(line, ':'); idx > 0 {
+				if n, err := strconv.Atoi(line[idx+1:]); err == nil {
+					matches = append(matches, tool.GrepMatch{
+						Path:  unquoteGrepPath(line[:idx]),
+						Count: n,
+					})
+					continue
+				}
+			}
+			matches = append(matches, tool.GrepMatch{Text: line})
+		default: // "content"
+			if line == "--" || line == "" {
+				continue
+			}
+			matches = append(matches, parseGrepContentLine(line, fallbackPath))
+		}
+	}
+	return matches
+}
+
+func parseQuotedGrepContentLine(line string) (tool.GrepMatch, bool) {
+	if !strings.HasPrefix(line, `"`) {
+		return tool.GrepMatch{}, false
+	}
+	prefix, err := strconv.QuotedPrefix(line)
+	if err != nil || len(prefix) >= len(line) {
+		return tool.GrepMatch{}, false
+	}
+	sep := line[len(prefix)]
+	if sep != ':' && sep != '-' {
+		return tool.GrepMatch{}, false
+	}
+	lineStr, text, ok := strings.Cut(line[len(prefix)+1:], string(sep))
+	if !ok {
+		return tool.GrepMatch{}, false
+	}
+	n, err := strconv.Atoi(lineStr)
+	if err != nil || n <= 0 {
+		return tool.GrepMatch{}, false
+	}
+	return tool.GrepMatch{
+		Path:      unquoteGrepPath(prefix),
+		Line:      n,
+		Text:      text,
+		IsContext: sep == '-',
+	}, true
+}
+
+func parseGrepContentLine(line, fallbackPath string) tool.GrepMatch {
+	// Quoted path prefix produced by execenv.GrepPath for paths with ':' or control chars.
+	if m, ok := parseQuotedGrepContentLine(line); ok {
+		return m
+	}
+
+	// Single-file output omits the path prefix ("<line>:<text>" or "<line>-<text>").
+	if fallbackPath != "" {
+		i := 0
+		for i < len(line) && line[i] >= '0' && line[i] <= '9' {
+			i++
+		}
+		if i > 0 && i < len(line) && (line[i] == ':' || line[i] == '-') {
+			if n, err := strconv.Atoi(line[:i]); err == nil && n > 0 {
+				return tool.GrepMatch{
+					Path:      fallbackPath,
+					Line:      n,
+					Text:      line[i+1:],
+					IsContext: line[i] == '-',
+				}
+			}
+		}
+	}
+
+	// Multi-file "<path>:<line>:<text>" or context "<path>-<line>-<text>".
+	// Choose the earliest valid <sep><positive-int><sep> boundary so a colon
+	// inside context text or a hyphen inside a filename never steals the split.
+	cPos, cLine, cText := findGrepLineBoundary(line, ':')
+	dPos, dLine, dText := findGrepLineBoundary(line, '-')
+	switch {
+	case cPos > 0 && (dPos <= 0 || cPos < dPos):
+		return tool.GrepMatch{Path: line[:cPos], Line: cLine, Text: cText}
+	case dPos > 0:
+		return tool.GrepMatch{Path: line[:dPos], Line: dLine, Text: dText, IsContext: true}
+	default:
+		return tool.GrepMatch{Text: line}
+	}
+}
+
+// findGrepLineBoundary locates the first "<sep><digits><sep>" boundary after a
+// non-empty path prefix and returns the index of the first separator, the
+// parsed positive line number, and the trailing line text.
+func findGrepLineBoundary(line string, sep byte) (pos, lineNum int, text string) {
+	for i := 1; i < len(line); i++ {
+		if line[i] != sep {
+			continue
+		}
+		j := i + 1
+		for j < len(line) && line[j] >= '0' && line[j] <= '9' {
+			j++
+		}
+		if j > i+1 && j < len(line) && line[j] == sep {
+			if n, err := strconv.Atoi(line[i+1 : j]); err == nil && n > 0 {
+				return i, n, line[j+1:]
+			}
+		}
+	}
+	return -1, 0, ""
+}
+
+func unquoteGrepPath(p string) string {
+	if len(p) >= 2 && p[0] == '"' && p[len(p)-1] == '"' {
+		var s string
+		if err := json.Unmarshal([]byte(p), &s); err == nil {
+			return s
+		}
+		if u, err := strconv.Unquote(p); err == nil {
+			return u
+		}
+	}
+	return p
 }
 
 // fileGrepArgs are a grep tool call's arguments with their defaults applied.

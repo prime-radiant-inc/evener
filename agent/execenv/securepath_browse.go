@@ -63,6 +63,7 @@ type grepAccum struct {
 	maxResults   int
 	contextLines int
 	results      []string
+	rows         []StructuredGrepRow
 	// pathPrefix rebases result names for memory search. An empty prefix keeps
 	// ordinary grep's search-base-relative and unnamed-single-file output.
 	pathPrefix string
@@ -143,24 +144,25 @@ func newGrepAccum(pattern string, caseInsensitive bool, maxResults int, outputMo
 
 // resultName rebases only the path field, before escaping and formatting.
 // A rebased explicit file has a real name, rather than grep's "." sentinel.
-func (a *grepAccum) resultName(relPath string) (name string, singleFile bool) {
+// rawPath preserves the unquoted display path for structured rows.
+func (a *grepAccum) resultName(relPath string) (name, rawPath string, singleFile bool) {
 	if a.pathPrefix != "" {
 		relPath = filepath.Join(a.pathPrefix, relPath)
-		return GrepPath(relPath), relPath == "."
+		return GrepPath(relPath), relPath, relPath == "."
 	}
 	if a.namedFile || relPath == "." {
 		disp := a.namedFilePath
 		if disp == "" {
 			disp = "."
 		}
-		return GrepPath(disp), true
+		return GrepPath(disp), disp, true
 	}
 	if a.baseDir != "" {
 		fullPath := filepath.Join(a.baseDir, relPath)
 		disp := grepDisplayPath(fullPath, a.displayRoot)
-		return GrepPath(disp), false
+		return GrepPath(disp), disp, false
 	}
-	return GrepPath(relPath), false
+	return GrepPath(relPath), relPath, false
 }
 
 // feed scans one file's lines and records matches per output mode; it returns true
@@ -178,14 +180,14 @@ func (a *grepAccum) feed(relPath string, data []byte) (stop bool) {
 	if bytes.IndexByte(data, 0) >= 0 {
 		return false
 	}
-	name, singleFile := a.resultName(relPath)
+	name, rawPath, singleFile := a.resultName(relPath)
 	lines := fileLines(string(data))
 	switch a.outputMode {
 	case "files_with_matches":
 		if !slices.ContainsFunc(lines, a.re.MatchString) {
 			return false
 		}
-		return a.emit(name)
+		return a.emitRow(name, &StructuredGrepRow{Path: rawPath})
 	case "count":
 		n := 0
 		for _, line := range lines {
@@ -199,12 +201,13 @@ func (a *grepAccum) feed(relPath string, data []byte) (stop bool) {
 		// One row per file in walk order, capped like files_with_matches —
 		// the same first-N truncation the ripgrep path applies to rg
 		// --count. A named file's row is the bare count, as rg prints it.
+		row := &StructuredGrepRow{Path: rawPath, Count: n}
 		if singleFile {
-			return a.emit(strconv.Itoa(n))
+			return a.emitRow(strconv.Itoa(n), row)
 		}
-		return a.emit(name + ":" + strconv.Itoa(n))
+		return a.emitRow(name+":"+strconv.Itoa(n), row)
 	default:
-		return a.feedContent(name, singleFile, lines)
+		return a.feedContent(name, rawPath, singleFile, lines)
 	}
 }
 
@@ -224,14 +227,14 @@ func fileLines(text string) []string {
 // match line takes ":" where a context line takes "-". The cap counts output
 // lines, separators and context included, as the ripgrep arm's cap does and
 // the grep tool's max_results promises for content.
-func (a *grepAccum) feedContent(name string, singleFile bool, lines []string) (stop bool) {
+func (a *grepAccum) feedContent(name, rawPath string, singleFile bool, lines []string) (stop bool) {
 	// last is the last line written from this file; afterEnd is the last line
 	// the latest match's after-context reaches.
 	last, afterEnd := -1, -1
 	// context writes lines lo through hi as context, up to the last line.
 	context := func(lo, hi int) (stop bool) {
 		for k := lo; k <= min(hi, len(lines)-1); k++ {
-			if a.emitLine(name, singleFile, k, "-", lines[k]) {
+			if a.emitLine(name, rawPath, singleFile, k, "-", lines[k]) {
 				return true
 			}
 			last = k
@@ -249,7 +252,7 @@ func (a *grepAccum) feedContent(name string, singleFile bool, lines []string) (s
 		if a.contextLines > 0 && len(a.results) > 0 && (last < 0 || start > last+1) && a.emit("--") {
 			return true
 		}
-		if context(start, i-1) || a.emitLine(name, singleFile, i, ":", line) {
+		if context(start, i-1) || a.emitLine(name, rawPath, singleFile, i, ":", line) {
 			return true
 		}
 		last, afterEnd = i, i+a.contextLines
@@ -259,15 +262,25 @@ func (a *grepAccum) feedContent(name string, singleFile bool, lines []string) (s
 
 // emitLine writes line index k of a file as a content line: "12:text" for a
 // named file, else "path:12:text", with sep in place of ":" on a context line.
-func (a *grepAccum) emitLine(name string, singleFile bool, k int, sep, text string) (stop bool) {
-	if singleFile {
-		return a.emit(fmt.Sprintf("%d%s%s", k+1, sep, text))
+func (a *grepAccum) emitLine(name, rawPath string, singleFile bool, k int, sep, text string) (stop bool) {
+	row := &StructuredGrepRow{
+		Path:      rawPath,
+		Line:      k + 1,
+		Text:      text,
+		IsContext: sep == "-",
 	}
-	return a.emit(fmt.Sprintf("%s%s%d%s%s", name, sep, k+1, sep, text))
+	if singleFile {
+		return a.emitRow(fmt.Sprintf("%d%s%s", k+1, sep, text), row)
+	}
+	return a.emitRow(fmt.Sprintf("%s%s%d%s%s", name, sep, k+1, sep, text), row)
 }
 
 // emit adds one content output line, or reports the cap cut it off.
 func (a *grepAccum) emit(line string) (stop bool) {
+	return a.emitRow(line, nil)
+}
+
+func (a *grepAccum) emitRow(line string, row *StructuredGrepRow) (stop bool) {
 	if len(a.results) >= a.maxResults {
 		return a.cutAtCap()
 	}
@@ -276,6 +289,9 @@ func (a *grepAccum) emit(line string) (stop bool) {
 	}
 	a.results = append(a.results, line)
 	a.retained += len(line)
+	if row != nil {
+		a.rows = append(a.rows, *row)
+	}
 	return false
 }
 
@@ -302,6 +318,7 @@ func (a *grepAccum) cutAtRetainedCap() (stop bool) {
 type grepStream struct {
 	a          *grepAccum
 	name       string
+	rawPath    string
 	singleFile bool
 	// recent holds the last contextLines non-matching lines, for a match's
 	// before-context.
@@ -331,7 +348,7 @@ func (s *grepStream) line(i int, text string) (stop bool) {
 			return false
 		}
 		s.done = true
-		return a.emit(s.name)
+		return a.emitRow(s.name, &StructuredGrepRow{Path: s.rawPath})
 	case "count":
 		if a.re.MatchString(text) {
 			s.count++
@@ -346,7 +363,7 @@ func (s *grepStream) line(i int, text string) (stop bool) {
 		// Inside the latest match's after-context: emit the context line
 		// the moment it arrives, as the whole-file feed emits it in its
 		// next block or the trailing one.
-		if a.emitLine(s.name, s.singleFile, i, "-", text) {
+		if a.emitLine(s.name, s.rawPath, s.singleFile, i, "-", text) {
 			return true
 		}
 		s.last = i
@@ -360,12 +377,12 @@ func (s *grepStream) line(i int, text string) (stop bool) {
 		if held.idx < start || held.idx > i-1 {
 			continue
 		}
-		if a.emitLine(s.name, s.singleFile, held.idx, "-", held.text) {
+		if a.emitLine(s.name, s.rawPath, s.singleFile, held.idx, "-", held.text) {
 			return true
 		}
 		s.last = held.idx
 	}
-	if a.emitLine(s.name, s.singleFile, i, ":", text) {
+	if a.emitLine(s.name, s.rawPath, s.singleFile, i, ":", text) {
 		return true
 	}
 	s.last, s.afterEnd = i, i+a.contextLines
@@ -419,10 +436,11 @@ func truncateContextLine(text string, keep int) string {
 // whole-file feed does after scanning the last line.
 func (s *grepStream) eof() (stop bool) {
 	if s.a.outputMode == "count" && s.count > 0 {
+		row := &StructuredGrepRow{Path: s.rawPath, Count: s.count}
 		if s.singleFile {
-			return s.a.emit(strconv.Itoa(s.count))
+			return s.a.emitRow(strconv.Itoa(s.count), row)
 		}
-		return s.a.emit(s.name + ":" + strconv.Itoa(s.count))
+		return s.a.emitRow(s.name+":"+strconv.Itoa(s.count), row)
 	}
 	return false
 }
@@ -504,8 +522,8 @@ func (a *grepAccum) feedLargeFile(ctx context.Context, r io.ReadSeeker) (stop bo
 		defer disarm()
 	}
 	// Only named targets stream; memory search supplies their scope-relative name.
-	name, singleFile := a.resultName(".")
-	s := &grepStream{a: a, name: name, singleFile: singleFile, last: -1, afterEnd: -1}
+	name, rawPath, singleFile := a.resultName(".")
+	s := &grepStream{a: a, name: name, rawPath: rawPath, singleFile: singleFile, last: -1, afterEnd: -1}
 	buf := make([]byte, grepStreamWindowBytes)
 	var pending []byte
 	i, skipping, binary := 0, false, false
@@ -803,14 +821,14 @@ func (w grepTreeWalk) runCounts() (excludedByIgnore, oversized int, err error) {
 // grepTruncationNote is the note on a grep result the cap cut short, so a
 // model never reads the results it got as all there are.
 func grepTruncationNote(maxResults int) string {
-	return fmt.Sprintf("[results truncated at %d; narrow the path or glob_filter, or raise max_results]", maxResults)
+	return searchresult.FormatTruncationNote(fmt.Sprintf("%d; narrow the path or glob_filter, or raise max_results", maxResults))
 }
 
 // grepRetainedTruncationNote is the note on a search whose retained output
 // crossed the byte budget: the results it returned are not all there are,
 // and the ones missing were cut for their size, not for lack of matches.
 func grepRetainedTruncationNote() string {
-	return fmt.Sprintf("[results truncated at the %d-byte retained-output cap; later matches omitted]", grepRetainedBytes)
+	return searchresult.FormatTruncationNote(fmt.Sprintf("the %d-byte retained-output cap; later matches omitted", grepRetainedBytes))
 }
 
 // grepOversizeNote is the note on a walk that left files larger than the
