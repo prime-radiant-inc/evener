@@ -250,3 +250,51 @@ func TestSpawnPipeArgv_CancelledContext(t *testing.T) {
 		assertGrandchildReaped(t, handle, reader, childPIDStr, "context cancellation")
 	})
 }
+
+func TestSpawnPipeArgv_WaitReapsSurvivingProcessGroupMembers(t *testing.T) {
+	t.Parallel()
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX process-group test")
+	}
+
+	local := NewLocalExecutionEnvironment(t.TempDir())
+	// Launcher backgrounds a detached-stdio grandchild and exits 0 cleanly.
+	// Wait() must reap the surviving process-group member while preserving exit code 0.
+	handle, err := local.SpawnPipeArgv(
+		context.Background(),
+		"/bin/sh",
+		[]string{"-c", `sleep 300 </dev/null >/dev/null 2>&1 & printf '%d\n' "$!"`},
+		[]string{"PATH=/usr/bin:/bin"},
+	)
+	if err != nil {
+		t.Fatalf("SpawnPipeArgv: %v", err)
+	}
+	stdoutBytes, err := io.ReadAll(handle.Stdout)
+	if err != nil {
+		handle.Kill()
+		_, _ = handle.Wait()
+		t.Fatalf("read stdout: %v", err)
+	}
+	_, _ = io.Copy(io.Discard, handle.Stderr)
+	childPIDStr := strings.TrimSpace(string(stdoutBytes))
+	childPID, err := strconv.Atoi(childPIDStr)
+	if err != nil || childPID <= 0 {
+		handle.Kill()
+		_, _ = handle.Wait()
+		t.Fatalf("invalid grandchild pid %q: %v", childPIDStr, err)
+	}
+	t.Cleanup(func() {
+		_ = exec.Command("/bin/sh", "-c", "kill -9 "+childPIDStr+" 2>/dev/null || true").Run()
+	})
+
+	code, err := handle.Wait()
+	if err != nil || code != 0 {
+		t.Fatalf("Wait() = (%d, %v), want (0, nil)", code, err)
+	}
+	// Calling Kill() after Wait() must remain harmless.
+	handle.Kill()
+
+	testwait.Until(t, "surviving grandchild in process group to be reaped by Wait()", func() bool {
+		return exec.Command("/bin/sh", "-c", "kill -0 "+childPIDStr).Run() != nil
+	})
+}

@@ -13,8 +13,8 @@ import (
 func requireDarwinSeatbeltFacts(t *testing.T) sandbox.HostFacts {
 	t.Helper()
 	facts := sandbox.RealProber{}.Probe()
-	if facts.OS != "darwin" || !facts.SeatbeltCapable || facts.SandboxExecPath == "" {
-		t.Skipf("real Seatbelt unavailable on host: os=%q capable=%v path=%q", facts.OS, facts.SeatbeltCapable, facts.SandboxExecPath)
+	if !facts.SeatbeltAvailable() {
+		t.Skipf("real Seatbelt unavailable on host: os=%q path=%q", facts.OS, facts.SandboxExecPath)
 	}
 	return facts
 }

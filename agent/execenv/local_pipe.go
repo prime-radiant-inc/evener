@@ -87,6 +87,7 @@ func (e *LocalExecutionEnvironment) SpawnPipeArgv(ctx context.Context, name stri
 			if stopCancel != nil {
 				stopCancel()
 			}
+			procgroup.KillGroupAfterReap(pid)
 			if e != nil && e.runningPIDs != nil {
 				e.runningPIDs.Delete(pid)
 			}
