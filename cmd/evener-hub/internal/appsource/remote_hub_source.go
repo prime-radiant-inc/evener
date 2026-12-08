@@ -568,7 +568,14 @@ func (s *RemoteHubSource) ReadThread(ctx context.Context, params appwire.ThreadR
 	}
 	params.ItemLimit = clampLegacyItemLimit(client.Features(), params.ItemLimit)
 	remote := params
-	remote.Ref = ref.String()
+	if strings.TrimSpace(params.Ref) == "" && strings.TrimSpace(params.ThreadID) != "" {
+		// Bare-session lookup: omit Ref so the remote hub resolves the exact
+		// session/past ID instead of matching a post-thread/clear replacement
+		// daemon via its stable workspace Ref.
+		remote.Ref = ""
+	} else {
+		remote.Ref = ref.String()
+	}
 	// Preserve the caller's ThreadID, empty included: the remote hub resolves a
 	// bare non-empty ThreadID in preference to Ref, so sending the translated
 	// ref's suffix here would address the thread by its stable identity and be

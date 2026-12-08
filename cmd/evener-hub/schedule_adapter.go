@@ -323,7 +323,7 @@ func (a *hubScheduleAdapter) PollTurn(ctx context.Context, ref, sessionID, turnI
 				return rs, nil
 			}
 			if parsed, parseErr := appwire.ParseRef(ref); parseErr == nil && parsed.SourceID != appwire.LocalSourceID {
-				if altResp, altErr := source.ReadThread(ctx, appwire.ThreadReadParams{Ref: ref, ThreadID: sessionID, IncludeTurns: true, Subscribe: false}); altErr == nil {
+				if altResp, altErr := source.ReadThread(ctx, appwire.ThreadReadParams{ThreadID: sessionID, IncludeTurns: true, Subscribe: false}); altErr == nil {
 					if status, errMsg, found := findTurnStatus(altResp.Thread.Turns, turnID); found {
 						return schedule.RunStatus{Status: status, Error: errMsg, DaemonDead: true}, nil
 					}

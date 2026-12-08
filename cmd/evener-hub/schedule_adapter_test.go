@@ -2631,3 +2631,112 @@ created_at = "2026-12-07T08:58:00Z"
 		t.Fatalf("job state on parked human note = %+v, want active_run status=pending", js)
 	}
 }
+
+func TestScheduleAdapter_RemotePollTurnAfterThreadClearReadsOriginalPast(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+	defer cancel()
+
+	// Set up a real remote hub serving a live daemon, run Turn 1 to completion,
+	// then thread/clear (replaceInstance) so the workspace ref points to a new
+	// live session while the original session lives only in the remote's Past store.
+	remote := newScheduleAdapterFixture(t, nil)
+	daemon := newScheduleTestDaemon(t, remote.stateDir, remote.workDir, true, nil)
+	remote.spawner.addExistingDaemon(daemon)
+	origSessionID := daemon.entry.SessionID
+
+	res, err := remote.adapter.StartTurn(ctx, schedule.TurnInput{
+		Ref:                daemon.ref,
+		ExpectedInstanceID: origSessionID,
+		ClientMutationID:   "mut-remote-before-clear",
+		Input:              "REMOTE-BEFORE-CLEAR",
+	})
+	if err != nil {
+		t.Fatalf("remote StartTurn: %v", err)
+	}
+	testwait.Until(t, "remote turn 1 settles before clear", func() bool {
+		rs, pollErr := remote.adapter.PollTurn(ctx, daemon.ref, origSessionID, res.TurnID)
+		return pollErr == nil && rs.Status == schedule.StatusSucceeded
+	})
+
+	daemon.replaceInstance(t)
+	if _, err := remote.cfg.Past.Rebuild(); err != nil {
+		t.Fatalf("remote Past.Rebuild: %v", err)
+	}
+
+	recSrc := &recordingLocalReadSource{LocalDaemonSource: remote.source}
+	remote.sources.Add(recSrc)
+	remoteAppSrv := newHubAppServer(remote.cfg, remote.sources)
+	remoteHTTP := httptest.NewServer(http.HandlerFunc(remoteAppSrv.ServeWebSocket))
+	t.Cleanup(func() {
+		remoteHTTP.CloseClientConnections()
+		remoteHTTP.Close()
+	})
+	remoteClient := dialHubRPC(t, remoteHTTP)
+	t.Cleanup(func() { _ = remoteClient.Close() })
+	mustInitializeHubClient(t, remoteClient)
+
+	// Wire controller hub with a real RemoteHubSource pointing to the remote hub.
+	controller := newScheduleAdapterFixture(t, nil)
+	remoteSource := appsource.NewRemoteHubSource("peer-clear", nil, func(context.Context, string) (*appwire.Client, error) {
+		return remoteClient, nil
+	})
+	remoteSource.SetHostOnline(func() bool { return true })
+	controller.sources.Add(remoteSource)
+
+	remoteRef := "peer-clear:" + origSessionID
+	rs, err := controller.adapter.PollTurn(ctx, remoteRef, origSessionID, res.TurnID)
+	if err != nil {
+		t.Fatalf("controller PollTurn after remote thread/clear: %v", err)
+	}
+	if rs.Status != schedule.StatusSucceeded || !rs.DaemonDead {
+		t.Fatalf("controller PollTurn after remote thread/clear = %+v, want Status=%q DaemonDead=true", rs, schedule.StatusSucceeded)
+	}
+	reads := recSrc.recorded()
+	if len(reads) != 2 {
+		t.Fatalf("remote thread/read calls = %d (%+v), want 2", len(reads), reads)
+	}
+	if reads[1].params.Ref != "" || reads[1].params.ThreadID != origSessionID || !isDeadSessionError(reads[1].err) {
+		t.Fatalf("fallback remote read = {Ref:%q ThreadID:%q err:%v}, want Ref=\"\" ThreadID=%q and live-route miss (direct Past fallback)", reads[1].params.Ref, reads[1].params.ThreadID, reads[1].err, origSessionID)
+	}
+}
+
+type recordedLocalRead struct {
+	params appwire.ThreadReadParams
+	err    error
+}
+
+type recordingLocalReadSource struct {
+	*appsource.LocalDaemonSource
+	mu    sync.Mutex
+	reads []recordedLocalRead
+}
+
+func (s *recordingLocalReadSource) ReadThread(ctx context.Context, params appwire.ThreadReadParams) (appwire.ThreadReadResponse, error) {
+	resp, err := s.LocalDaemonSource.ReadThread(ctx, params)
+	s.mu.Lock()
+	s.reads = append(s.reads, recordedLocalRead{params: params, err: err})
+	s.mu.Unlock()
+	return resp, err
+}
+
+func (s *recordingLocalReadSource) ResolveRelaySession(params appwire.ThreadReadParams) (appwire.Ref, error) {
+	ref, err := s.LocalDaemonSource.ResolveRelaySession(params)
+	s.mu.Lock()
+	s.reads = append(s.reads, recordedLocalRead{params: params, err: err})
+	s.mu.Unlock()
+	return ref, err
+}
+
+func (s *recordingLocalReadSource) ResolveRelaySessionWithAdmission(params appwire.ThreadReadParams) (appwire.Ref, string, error) {
+	ref, key, err := s.LocalDaemonSource.ResolveRelaySessionWithAdmission(params)
+	s.mu.Lock()
+	s.reads = append(s.reads, recordedLocalRead{params: params, err: err})
+	s.mu.Unlock()
+	return ref, key, err
+}
+
+func (s *recordingLocalReadSource) recorded() []recordedLocalRead {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return slices.Clone(s.reads)
+}
