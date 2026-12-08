@@ -51,6 +51,11 @@ export function SystemEvent({
 	const reading = useReadingType();
 	const quiet = { fontSize: 13 * scale, lineHeight: 18 * scale, color: palette.inkLow };
 	const lineStyle = prose ? { ...scaledType(reading.agentProse, scale), color: palette.inkLow } : quiet;
+	// A labelled event folds, a hint expands, and a clamped line unfolds:
+	// only an unclamped prose line with neither (a quiet yield's note) has
+	// nothing to toggle, so it renders as static text rather than a button
+	// whose press does nothing.
+	const toggleable = label !== undefined || hint !== undefined || !prose;
 	// A long label truncates to one line so its chevron stays in view; the
 	// button's accessibility label still says it in full. Quiet-yield prose
 	// notices never clamp their line count so the full update stays readable.
@@ -67,7 +72,14 @@ export function SystemEvent({
 		</View>
 	) : (
 		<>
-			<Text allowFontScaling={allowFontScaling} numberOfLines={prose || expanded ? undefined : 2} style={lineStyle}>
+			<Text
+				allowFontScaling={allowFontScaling}
+				numberOfLines={prose || expanded ? undefined : 2}
+				style={lineStyle}
+				// A static row exists to be read and copied; a toggleable line keeps
+				// its long-press free for the press that expands it.
+				selectable={!toggleable}
+			>
 				{text}
 			</Text>
 			{hint ? (
@@ -77,11 +89,6 @@ export function SystemEvent({
 			) : null}
 		</>
 	);
-	// A labelled event folds, a hint expands, and a clamped line unfolds:
-	// only an unclamped prose line with neither (a quiet yield's note) has
-	// nothing to toggle, so it renders as static text rather than a button
-	// whose press does nothing.
-	const toggleable = label !== undefined || hint !== undefined || !prose;
 	const row = (
 		<>
 			<SystemEventMark />

@@ -648,6 +648,13 @@ describe("quiet_yield prose typography", () => {
 		const tree = render(<TimelineItem item={row} hubId="hub" sessionRef="quiet-prose-static" />);
 		expect(tree.root.findAll((node) => node.props.accessibilityRole === "button")).toHaveLength(0);
 		expect(tree.root.findAll((node) => String(node.type) === "Pressable")).toHaveLength(0);
+		// The note opts into long-press selection: copying a device code or
+		// token out of it is the point of the flat rendering.
+		const note = tree.root
+			.findAll((node) => String(node.type) === "Text")
+			.find((node) => textOf(node) === "Waiting for CI.");
+		if (!note) throw new Error("no quiet_yield note text");
+		expect(note.props.selectable).toBe(true);
 
 		// A clamped lifecycle notice still reads as the expandable line it is.
 		const lifecycleTree = show("tool-repair", "full");
