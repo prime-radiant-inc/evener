@@ -70,7 +70,6 @@ final class DockTests: EvenerUITestCase {
         launch("-demo", "-session", "long")
         waitFor(first("transcript.row."))
         type(message, into: "dock.field")
-        tap("conversation.actions")
         tap("conversation.manage")
         tap("session.settings.goal")
         let objective = String(UUID().uuidString.prefix(8))

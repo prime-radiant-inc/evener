@@ -72,7 +72,7 @@ struct BoardManagementSheet: View {
             switch target {
             case .session(let ref, let fallback):
                 if let scope {
-                    SessionSettingsRows(scope: scope, close: { dismiss() })
+                    SessionSettingsRows(scope: scope, hub: hub, close: { dismiss() })
                 }
                 if let row = location?.session ?? fallback { sessionActions(ref, row) }
                 else if error == nil { ProgressView() }

@@ -697,17 +697,16 @@ final class TranscriptTests: EvenerUITestCase {
         XCTAssertNotNil(row(reading: reading))
     }
 
-    // MARK: Session actions
+    // MARK: Session settings
 
     func testArchivingAStoppedForkLeavesTheConversationForTheBoard() {
         launch("-demo", "-session", "ended")
         waitFor(first("transcript.row."))
         XCTAssertFalse(element("conversation.agentIdentity").exists)
         // The fork carries a parent ref, but its organization location is top-level.
-        tap("conversation.actions")
-        shot("transcript-menu")
-        let archive = waitFor("conversation.archive")
-        archive.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+        tap("conversation.manage")
+        shot("transcript-session-settings")
+        scrolledTo("session.settings.archive").tap()
 
         waitFor("board.title")
         waitUntilGone(element("transcript"))
@@ -716,9 +715,9 @@ final class TranscriptTests: EvenerUITestCase {
 
     func testLiveConversationDoesNotOfferArchive() {
         openLongConversation()
-        tap("conversation.actions")
-        waitFor("conversation.manage")
-        XCTAssertFalse(element("conversation.archive").exists)
+        tap("conversation.manage")
+        waitFor("manage.close")
+        XCTAssertFalse(element("session.settings.archive").exists)
     }
 
     // MARK: Find
