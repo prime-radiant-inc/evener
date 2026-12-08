@@ -50,7 +50,7 @@ func ReadRootEnabled(path string) *bool {
 		return nil
 	}
 	match, err := findRootEnabled(src, true)
-	if err != nil || !match.found {
+	if err != nil || !match.found || match.malformed {
 		return nil
 	}
 	v := match.value
@@ -59,6 +59,7 @@ func ReadRootEnabled(path string) *bool {
 
 type rootEnabledMatch struct {
 	found            bool
+	malformed        bool
 	valStart, valEnd int
 	value            bool
 	firstTableOffset int
@@ -117,6 +118,15 @@ func findRootEnabled(src []byte, tolerant bool) (rootEnabledMatch, error) {
 					firstTableOffset = lineStart
 					break
 				}
+				if !isDotted && key == "enabled" {
+					return rootEnabledMatch{
+						found:            true,
+						malformed:        true,
+						valStart:         valStart,
+						valEnd:           trimTrailingHorizWS(src, valStart, skipToEOL(src, lineStart)),
+						firstTableOffset: -1,
+					}, nil
+				}
 				i = skipNewline(src, skipToEOL(src, lineStart))
 				continue
 			}
@@ -139,6 +149,22 @@ func findRootEnabled(src []byte, tolerant bool) (rootEnabledMatch, error) {
 			if !tolerant {
 				return rootEnabledMatch{}, fmt.Errorf("root enabled value %q is not a boolean", cur)
 			}
+			replaceEnd := valEnd
+			if !cleanTrail {
+				eol := skipToEOL(src, valEnd)
+				stop := eol
+				if idx := bytes.IndexByte(src[valEnd:eol], '#'); idx >= 0 {
+					stop = valEnd + idx
+				}
+				replaceEnd = trimTrailingHorizWS(src, valStart, stop)
+			}
+			return rootEnabledMatch{
+				found:            true,
+				malformed:        true,
+				valStart:         valStart,
+				valEnd:           replaceEnd,
+				firstTableOffset: -1,
+			}, nil
 		}
 
 		i = skipNewline(src, skipToEOL(src, valEnd))
@@ -155,7 +181,7 @@ func patchEnabledTOML(src []byte, enabled bool) ([]byte, bool, error) {
 		return nil, false, err
 	}
 	if match.found {
-		if match.value == enabled {
+		if !match.malformed && match.value == enabled {
 			return src, false, nil
 		}
 		want := "false"
@@ -412,6 +438,13 @@ func scanBracketed(src []byte, start int, openCh, closeCh byte) (int, error) {
 		}
 	}
 	return 0, fmt.Errorf("unterminated %c...%c", openCh, closeCh)
+}
+
+func trimTrailingHorizWS(src []byte, start, end int) int {
+	for end > start && (src[end-1] == ' ' || src[end-1] == '\t') {
+		end--
+	}
+	return end
 }
 
 func skipHorizWS(src []byte, i int) int {

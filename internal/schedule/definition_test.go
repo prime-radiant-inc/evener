@@ -663,3 +663,71 @@ func TestReadRootEnabled_TrailingBackslashInBrokenBasicString(t *testing.T) {
 		t.Fatalf("ReadRootEnabled(valid escaped quote) = %v, want *false", got)
 	}
 }
+
+func TestPatchEnabledTOML_ReplacesMalformedRootValueInPlace(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+
+	// 1. Typo'd boolean value (`enabled = tru # comment`): Disable replaces in place
+	// instead of appending a second `enabled = false` duplicate key.
+	typoTOML := "enabled = tru # keep comment\ncron = \"@daily\"\ntimezone = \"UTC\"\nmodel = \"anthropic/claude-sonnet-4.5\"\ncwd = \"/srv/work\"\nprompt = \"go\"\n"
+	typoPath := writeTOML(t, dir, "typo.toml", typoTOML)
+	if got := ReadRootEnabled(typoPath); got != nil {
+		t.Fatalf("ReadRootEnabled(enabled = tru) = %v, want nil", *got)
+	}
+	// Enabling (tolerant=false) still refuses malformed value.
+	if err := SetEnabledFile(typoPath, true); err == nil {
+		t.Fatal("SetEnabledFile(true) on malformed enabled succeeded, want error")
+	}
+	if err := SetEnabledFile(typoPath, false); err != nil {
+		t.Fatalf("SetEnabledFile(false) on malformed enabled: %v", err)
+	}
+	raw, err := os.ReadFile(typoPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantPatched := "enabled = false # keep comment\ncron = \"@daily\"\ntimezone = \"UTC\"\nmodel = \"anthropic/claude-sonnet-4.5\"\ncwd = \"/srv/work\"\nprompt = \"go\"\n"
+	if string(raw) != wantPatched {
+		t.Fatalf("patched bytes =\n%s\nwant:\n%s", raw, wantPatched)
+	}
+	// Result parses cleanly with no duplicate key, and repeated disable is a no-op.
+	def, err := LoadDefinition(typoPath)
+	if err != nil || def.Enabled {
+		t.Fatalf("LoadDefinition(after disable) = (%+v, %v), want Enabled=false, nil err", def, err)
+	}
+	if _, changed, err := patchEnabledTOML(raw, false); err != nil || changed {
+		t.Fatalf("second patchEnabledTOML(false) = (changed=%v, err=%v), want (false, nil)", changed, err)
+	}
+
+	// 2. Trailing junk (`enabled = true junk # keep`) and broken string (`enabled = "bad`)
+	// also replace in place without duplicate keys.
+	for _, tc := range []struct {
+		name string
+		in   string
+		want string
+	}{
+		{
+			name: "trailing_junk",
+			in:   "enabled = true junk # note\ncron = \"@daily\"\n",
+			want: "enabled = false # note\ncron = \"@daily\"\n",
+		},
+		{
+			name: "unterminated_string_value",
+			in:   "enabled = \"unterminated\ncron = \"@daily\"\n",
+			want: "enabled = false\ncron = \"@daily\"\n",
+		},
+		{
+			name: "empty_value",
+			in:   "enabled = \ncron = \"@daily\"\n",
+			want: "enabled = false\ncron = \"@daily\"\n",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			out, changed, err := patchEnabledTOML([]byte(tc.in), false)
+			if err != nil || !changed || string(out) != tc.want {
+				t.Fatalf("patchEnabledTOML(%q, false) = (%q, %v, %v), want (%q, true, nil)", tc.in, out, changed, err, tc.want)
+			}
+		})
+	}
+}
