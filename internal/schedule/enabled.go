@@ -111,13 +111,6 @@ func findRootEnabled(src []byte, tolerant bool) (rootEnabledMatch, error) {
 		valEnd, err := scanTOMLValue(src, valStart)
 		if err != nil {
 			if tolerant {
-				if errors.Is(err, errUnterminatedMultiline) {
-					// An unterminated multiline string consumes the rest of the
-					// file; stop scanning so body lines cannot look like root
-					// keys, and place any Disable insertion before this line.
-					firstTableOffset = lineStart
-					break
-				}
 				if !isDotted && key == "enabled" {
 					return rootEnabledMatch{
 						found:            true,
@@ -126,6 +119,13 @@ func findRootEnabled(src []byte, tolerant bool) (rootEnabledMatch, error) {
 						valEnd:           trimTrailingHorizWS(src, valStart, skipToEOL(src, lineStart)),
 						firstTableOffset: -1,
 					}, nil
+				}
+				if errors.Is(err, errUnterminatedMultiline) {
+					// An unterminated multiline string consumes the rest of the
+					// file; stop scanning so body lines cannot look like root
+					// keys, and place any Disable insertion before this line.
+					firstTableOffset = lineStart
+					break
 				}
 				i = skipNewline(src, skipToEOL(src, lineStart))
 				continue

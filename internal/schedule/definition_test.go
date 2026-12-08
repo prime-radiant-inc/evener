@@ -165,6 +165,52 @@ func TestLoadDefinition_SessionModes(t *testing.T) {
 	}
 }
 
+func TestPatchEnabledTOML_UnterminatedMultilineRootEnabledReplacesInPlace(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+
+	for _, tc := range []struct {
+		name string
+		in   string
+		want string
+	}{
+		{
+			name: "basic_multiline",
+			in:   "enabled = \"\"\"true\ncron = \"@daily\"\n",
+			want: "enabled = false\ncron = \"@daily\"\n",
+		},
+		{
+			name: "literal_multiline",
+			in:   "enabled = '''true\ncron = \"@daily\"\n",
+			want: "enabled = false\ncron = \"@daily\"\n",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path := writeTOML(t, dir, tc.name+".toml", tc.in)
+			if got := ReadRootEnabled(path); got != nil {
+				t.Fatalf("ReadRootEnabled(%q) = %v, want nil", tc.in, *got)
+			}
+			out, changed, err := patchEnabledTOML([]byte(tc.in), false)
+			if err != nil || !changed || string(out) != tc.want {
+				t.Fatalf("patchEnabledTOML(%q, false) = (%q, %v, %v), want (%q, true, nil)", tc.in, out, changed, err, tc.want)
+			}
+		})
+	}
+
+	// Control: unterminated multiline on a NON-enabled key still stops scanning
+	// before the body and inserts enabled = false before the broken line.
+	nonEnabled := "prompt = \"\"\"hello\nenabled = true\n"
+	nonPath := writeTOML(t, dir, "other.toml", nonEnabled)
+	if got := ReadRootEnabled(nonPath); got != nil {
+		t.Fatalf("ReadRootEnabled(non-enabled unterminated multiline) = %v, want nil", *got)
+	}
+	out, changed, err := patchEnabledTOML([]byte(nonEnabled), false)
+	wantNon := "enabled = false\nprompt = \"\"\"hello\nenabled = true\n"
+	if err != nil || !changed || string(out) != wantNon {
+		t.Fatalf("patchEnabledTOML(non-enabled multiline, false) = (%q, %v, %v), want (%q, true, nil)", out, changed, err, wantNon)
+	}
+}
+
 func TestLoadDefinition_ModelCwdRequiredUnlessExplicitRef(t *testing.T) {
 	t.Parallel()
 
