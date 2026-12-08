@@ -389,6 +389,37 @@ test("the footer Install waits on the hub write gate", async () => {
   expect(onInstall).not.toHaveBeenCalled();
 });
 
+test("a failed list read surfaces its notice and retry inside the sheet, recovering in place", async () => {
+  const fake = connectReadyFakeClient();
+  extensionsStore.setState({
+    plugins: [LINTER],
+    marketplaces: [ACME],
+    browseCatalogs: seededCatalog([{ name: "linter", description: "Checks code style." }]),
+  });
+  const user = userEvent.setup();
+  render(<PluginDetailSheet target={TARGET} open onClose={() => {}} />);
+  const dialog = sheet();
+  expect((within(dialog).getByRole("button", { name: "Remove" }) as HTMLButtonElement).disabled).toBe(false);
+  // The automatic inventory re-read after the update check fails. The sheet's
+  // scrim and focus trap fence the page's notice off, so the sheet itself must
+  // carry the error and the retry.
+  fake.on("evener/plugin/list", () => {
+    throw new Error("read failed");
+  });
+  await act(async () => {
+    await extensionsStore.getState().fetchPlugins();
+  });
+  expect(extensionsStore.getState().pluginsError).not.toBeNull();
+  expect((within(dialog).getByRole("button", { name: "Remove" }) as HTMLButtonElement).disabled).toBe(true);
+  const retry = within(dialog).getByRole("button", { name: "Retry plugins" });
+  fake.on("evener/plugin/list", () => ({ plugins: [LINTER] }));
+  await user.click(retry);
+  await waitFor(() => expect(extensionsStore.getState().pluginsError).toBeNull());
+  const reopened = sheet();
+  expect(within(reopened).queryByRole("button", { name: "Retry plugins" })).toBeNull();
+  expect((within(reopened).getByRole("button", { name: "Remove" }) as HTMLButtonElement).disabled).toBe(false);
+});
+
 test("an installed sheet closes itself when its entry vanishes from the store", async () => {
   connectReadyFakeClient();
   extensionsStore.setState({

@@ -112,7 +112,7 @@ test("cached inventory keeps install disabled throughout a delayed retry", async
   });
   expect((within(sheet).getByRole("button", { name: "Install" }) as HTMLButtonElement).disabled).toBe(true);
   const release = deferRequest<{ plugins: PluginEntry[] }>(fake, "evener/plugin/list");
-  await user.click(screen.getByRole("button", { name: "Retry plugins" }));
+  await user.click(within(sheet).getByRole("button", { name: "Retry plugins" }));
   expect(extensionsStore.getState()).toMatchObject({ plugins: [LINTER], pluginsLoading: true, pluginsError: null });
   expect((within(sheet).getByRole("button", { name: "Install" }) as HTMLButtonElement).disabled).toBe(true);
   await user.click(within(sheet).getByRole("button", { name: "Install" }));
@@ -271,6 +271,7 @@ test.each(["plugin", "marketplace"] as const)(
     const user = userEvent.setup();
     render(<MarketplacesPluginsSection />);
     await waitFor(() => expect(statusReasons()).toEqual(["unavailable"]));
+    let sheet: HTMLElement | null = null;
     if (failed === "marketplace") {
       // The Directories segment stays reachable while the plugins groups wait
       // on their own read's recovery.
@@ -280,14 +281,19 @@ test.each(["plugin", "marketplace"] as const)(
     } else {
       await user.click(foldSummary(ACME.name));
       await user.click(within(groupOf(ACME.name)).getByRole("button", { name: /formatter/ }));
-      const sheet = await screen.findByRole("dialog", { name: "formatter" });
+      sheet = await screen.findByRole("dialog", { name: "formatter" });
       expect((within(sheet).getByRole("button", { name: "Install" }) as HTMLButtonElement).disabled).toBe(true);
     }
     const before = fake.calls.filter((c) => c.method.endsWith("/list")).map((c) => c.method);
     if (failed === "plugin") fake.on("evener/plugin/list", () => ({ plugins: [LINTER] }));
     else fake.on("evener/marketplace/list", () => ({ marketplaces: [ACME] }));
+    // An open sheet carries its own retry - the page's notice sits behind its
+    // scrim - so recover from whichever surface holds the failed read.
+    const retryName = failed === "plugin" ? "Retry plugins" : "Retry marketplaces";
     await user.click(
-      screen.getByRole("button", { name: failed === "plugin" ? "Retry plugins" : "Retry marketplaces" }),
+      sheet !== null
+        ? within(sheet).getByRole("button", { name: retryName })
+        : screen.getByRole("button", { name: retryName }),
     );
     await waitFor(() => expect(statusReasons()).toEqual([]));
     expect(fake.calls.filter((c) => c.method.endsWith("/list")).map((c) => c.method)).toEqual([

@@ -10,7 +10,7 @@ import { marketplaceSourceLabel } from "@evener/appwire-client";
 import { pluginComponentsKey } from "@evener/appwire-client/state/extensions";
 import { useEffect, useRef, useState } from "react";
 import { useIsMobile } from "../../../../shell/useIsMobile";
-import { Button, ConfirmDialog, Sheet, Switch, useFocusRehome, useToasts } from "../../../../widgets";
+import { Button, ConfirmDialog, InlineNotice, Sheet, Switch, useFocusRehome, useToasts } from "../../../../widgets";
 import { requireClass } from "../../../../widgets/internal/requireClass";
 import { PluginContentsBlock } from "../../../plugins/PluginContents";
 import { PluginDetail, pluginMetadataRows } from "../../../plugins/PluginDetail";
@@ -48,6 +48,8 @@ export function PluginDetailSheet({ target, open, onClose, onInstall }: PluginDe
   const browseCatalogs = useExtensionsHostState((s) => s.browseCatalogs);
   const pluginComponents = useExtensionsHostState((s) => s.pluginComponents);
   const hubWriteBusy = useExtensionsHostState((s) => s.hubWriteBusy);
+  const pluginsError = useExtensionsHostState((s) => s.pluginsError);
+  const pluginsLoading = useExtensionsHostState((s) => s.pluginsLoading);
   const pluginsUnavailable = useExtensionsHostState(selectPluginsUnavailable);
   const mutationDisabled = hubWriteBusy || pluginsUnavailable;
   const isMobile = useIsMobile();
@@ -252,6 +254,28 @@ export function PluginDetailSheet({ target, open, onClose, onInstall }: PluginDe
               )
         }
       >
+        {/* The page's load notice sits behind this sheet's scrim and outside
+            its focus trap, so a failed plugins read carries its own recovery
+            here: the error, the retry, and the fenced writes stay reachable
+            without dismissing the sheet. */}
+        {pluginsError !== null && (
+          <InlineNotice
+            tone="danger"
+            live="status"
+            action={
+              <Button
+                type="button"
+                size="sm"
+                disabled={pluginsLoading}
+                onClick={() => void store.getState().fetchPlugins()}
+              >
+                Retry plugins
+              </Button>
+            }
+          >
+            Could not refresh plugins: {pluginsError}. Writes wait until the list reloads.
+          </InlineNotice>
+        )}
         <PluginDetail
           mode={mode}
           description={description}
