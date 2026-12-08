@@ -917,3 +917,42 @@ func TestArm_RunNowRemoteSendsPlainTurnStartNotSessionToolsInput(t *testing.T) {
 		t.Fatalf("session-tools/input count after Manager Start = %d, want 1", got)
 	}
 }
+
+func TestScheduleWireError_LaunchAndMutationRejected(t *testing.T) {
+	// 1. Bare ErrLaunchRejected (e.g. Force-Stop ResumeRequired refusal) maps to CodeUnavailable.
+	bareLaunch := fmt.Errorf("%w: target session requires explicit user resume", schedule.ErrLaunchRejected)
+	var wire appwire.WireError
+	if got := scheduleWireError(bareLaunch); !errors.As(got, &wire) || wire.Code != appwire.CodeUnavailable {
+		t.Fatalf("scheduleWireError(bare ErrLaunchRejected) = %v, want CodeUnavailable", got)
+	}
+
+	// 2. ErrLaunchRejected wrapping an inner WireError preserves that inner WireError.
+	innerLaunch := fmt.Errorf("%w: %w", schedule.ErrLaunchRejected, appwire.InvalidParams("unknown model"))
+	wire = appwire.WireError{}
+	if got := scheduleWireError(innerLaunch); !errors.As(got, &wire) || wire.Code != appwire.CodeInvalidParams {
+		t.Fatalf("scheduleWireError(wrapped ErrLaunchRejected) = %v, want preserved CodeInvalidParams", got)
+	}
+
+	// 3. Bare ErrMutationRejected maps to CodeConflict (not CodeInternalError) and preserves inner WireError.
+	bareMut := fmt.Errorf("%w: expectedInstanceId is required", schedule.ErrMutationRejected)
+	wire = appwire.WireError{}
+	if got := scheduleWireError(bareMut); !errors.As(got, &wire) || wire.Code != appwire.CodeConflict {
+		t.Fatalf("scheduleWireError(bare ErrMutationRejected) = %v, want CodeConflict", got)
+	}
+	innerMut := fmt.Errorf("%w: %w", schedule.ErrMutationRejected, appwire.Conflict("payload hash mismatch"))
+	wire = appwire.WireError{}
+	if got := scheduleWireError(innerMut); !errors.As(got, &wire) || wire.Code != appwire.CodeConflict {
+		t.Fatalf("scheduleWireError(wrapped ErrMutationRejected) = %v, want CodeConflict", got)
+	}
+
+	// 4. Interrupt-pending conflict (W6) surfaces CodeConflict with Cause: target_busy.
+	intPending := classifyScheduleStartTurnError(hubcore.WebConfig{}, "local:sess-int", appwire.Conflict("turn interrupt is pending"))
+	wire = appwire.WireError{}
+	if got := scheduleWireError(intPending); !errors.As(got, &wire) || wire.Code != appwire.CodeConflict {
+		t.Fatalf("scheduleWireError(interrupt-pending) = %v, want CodeConflict", got)
+	}
+	data, ok := appwire.DecodedErrorData(wire.Data)
+	if !ok || data.Cause != schedule.ReasonTargetBusy {
+		t.Fatalf("scheduleWireError(interrupt-pending) data = %+v (ok=%v), want Cause=%q", data, ok, schedule.ReasonTargetBusy)
+	}
+}

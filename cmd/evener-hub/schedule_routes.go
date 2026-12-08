@@ -232,6 +232,16 @@ func scheduleWireError(err error) error {
 		return appwire.InvalidParams(err.Error())
 	case errors.Is(err, schedule.ErrReadOnly):
 		return appwire.Unavailable(err.Error())
+	case errors.Is(err, schedule.ErrLaunchRejected):
+		if wire, ok := errors.AsType[appwire.WireError](err); ok {
+			return wire
+		}
+		return appwire.Unavailable(err.Error())
+	case errors.Is(err, schedule.ErrMutationRejected):
+		if wire, ok := errors.AsType[appwire.WireError](err); ok {
+			return wire
+		}
+		return appwire.Conflict(err.Error())
 	default:
 		if wire, ok := errors.AsType[appwire.WireError](err); ok {
 			return wire
