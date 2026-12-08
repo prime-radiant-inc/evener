@@ -277,13 +277,30 @@ func historyEnvironmentTurnIDs(sess *Session) []string {
 
 // pairLogEnvironmentTurnIDs lists the ENVIRONMENT turns recorded in the
 // append/write pair log, the forms a fold publication re-appends after its
-// compaction markers.
-func pairLogEnvironmentTurnIDs(sess *Session) []string {
+// compaction markers. The pair log holds only refs, so the forms themselves
+// are re-read from the transcript by ordinal — the same re-read the fold
+// publication performs.
+func pairLogEnvironmentTurnIDs(t *testing.T, sess *Session) []string {
+	t.Helper()
 	sess.mu.Lock()
-	defer sess.mu.Unlock()
+	refs := append([]persistedPairRef{}, sess.persistedPairLog...)
+	sess.mu.Unlock()
 	var ids []string
-	for _, turn := range sess.persistedAppendLog {
-		if turn.Kind == schema.TurnEnvironment {
+	if len(refs) == 0 {
+		return ids
+	}
+	_, entries, _, err := readTranscript(context.Background(), transcriptPath(sess.stateDir, sess.id), sess.stateDir)
+	if err != nil {
+		t.Fatalf("read transcript for pair log forms: %v", err)
+	}
+	for _, ref := range refs {
+		if !ref.recorded {
+			t.Fatalf("unrecorded pair ref in a stateful session's log: %+v", ref)
+		}
+		if ref.ordinal >= uint64(len(entries)) {
+			t.Fatalf("pair ref ordinal %d beyond the transcript's %d entries", ref.ordinal, len(entries))
+		}
+		if turn := entries[ref.ordinal].Turn; turn.Kind == schema.TurnEnvironment {
 			ids = append(ids, turn.StableTurnID)
 		}
 	}
@@ -628,7 +645,7 @@ func TestEnvironmentAmbiguousWriteCommitsConfirmedEntry(t *testing.T) {
 	if got := historyEnvironmentTurnIDs(sess); !reflect.DeepEqual(got, confirmed) {
 		t.Fatalf("model history environment turns = %v, want the confirmed durable entry %v", got, confirmed)
 	}
-	if got := pairLogEnvironmentTurnIDs(sess); !reflect.DeepEqual(got, confirmed) {
+	if got := pairLogEnvironmentTurnIDs(t, sess); !reflect.DeepEqual(got, confirmed) {
 		t.Fatalf("pair-log environment turns = %v, want the confirmed durable entry %v", got, confirmed)
 	}
 	if got := environmentEventTurnIDs(t, drainPendingEvents(sess)); !reflect.DeepEqual(got, confirmed) {

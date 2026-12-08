@@ -126,8 +126,7 @@ func TestAskRestoreKeepsAsksPostedAfterADurableAnswer(t *testing.T) {
 	answer := schema.NewTurn(schema.TurnUserInput, llm.Message{Role: llm.RoleUser,
 		Content: []llm.ContentPart{{Kind: llm.ContentText, Text: "answer to the early ask"}}})
 	answer.AnswerToTurnIDs = []string{earlyTurnID}
-	if err := s.appendTurnAfterTranscriptWrite(answer,
-		func() error { return s.appendClientMutationTranscriptLocked(answer) },
+	if err := s.appendTurnAfterTranscriptWrite(answer, func() error { return s.appendClientMutationTranscriptLocked(answer) },
 		func() { s.history = append(s.history, answer) },
 	); err != nil {
 		t.Fatalf("append answer: %v", err)
