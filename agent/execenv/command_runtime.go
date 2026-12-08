@@ -6,6 +6,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"sync"
 	"syscall"
@@ -230,20 +231,37 @@ func (c *systemCommandRuntime) removeScriptFile() {
 	}
 }
 
+func resolveScriptDir(dir, base string) string {
+	if dir == "" {
+		return ""
+	}
+	if !filepath.IsAbs(dir) {
+		if base != "" {
+			dir = filepath.Join(base, dir)
+		}
+		if abs, err := filepath.Abs(dir); err == nil {
+			return abs
+		}
+	}
+	return filepath.Clean(dir)
+}
+
 func oversizedScriptDir(config commandRuntimeConfig) string {
 	if config.Wrapper != nil {
 		if dir := strings.TrimSpace(config.Wrapper.SessionTmp()); dir != "" {
-			return dir
+			return resolveScriptDir(dir, "")
 		}
 	}
 	for _, key := range []string{"EVENER_SCRATCH_DIR=", "TMPDIR="} {
 		for _, kv := range config.Env {
-			if val, ok := strings.CutPrefix(kv, key); ok && strings.TrimSpace(val) != "" {
-				return strings.TrimSpace(val)
+			if val, ok := strings.CutPrefix(kv, key); ok {
+				if dir := strings.TrimSpace(val); dir != "" {
+					return resolveScriptDir(dir, config.Dir)
+				}
 			}
 		}
 	}
-	return os.TempDir()
+	return resolveScriptDir(os.TempDir(), "")
 }
 
 func writeOversizedScriptFile(dir, script string) (string, error) {

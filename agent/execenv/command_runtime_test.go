@@ -5,7 +5,9 @@ package execenv
 import (
 	"context"
 	"io/fs"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"syscall"
@@ -246,5 +248,25 @@ func TestOversizedShellScriptPreservesStdin(t *testing.T) {
 	}
 	if largeRes.Stdout != smallRes.Stdout {
 		t.Fatalf("large stdout = %q, want exact parity with small stdout %q (cat consumed rest of script from stdin)", largeRes.Stdout, smallRes.Stdout)
+	}
+
+	// Relative EVENER_SCRATCH_DIR in child env must resolve against workingDir
+	// (which differs from the test process cwd) so bash opens the exact file
+	// Evener created and Wait cleans it up cleanly.
+	relRes, err := env.ExecCommand(context.Background(), largeCmd, 10_000, dir, map[string]string{
+		"EVENER_SCRATCH_DIR": "rel-scratch",
+	})
+	if err != nil {
+		t.Fatalf("large ExecCommand with relative EVENER_SCRATCH_DIR: %v (stderr=%q)", err, relRes.Stderr)
+	}
+	if relRes.Stdout != smallRes.Stdout {
+		t.Fatalf("relative scratch stdout = %q, want %q", relRes.Stdout, smallRes.Stdout)
+	}
+	entries, err := os.ReadDir(filepath.Join(dir, "rel-scratch"))
+	if err != nil {
+		t.Fatalf("ReadDir(rel-scratch): %v", err)
+	}
+	if len(entries) != 0 {
+		t.Fatalf("leftover temp script files in rel-scratch: %v", entries)
 	}
 }
