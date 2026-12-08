@@ -160,6 +160,8 @@ projection state the same fact; do not introduce a third.
 States: `open`, `in_progress`, `done`, `cancelled`. The task store accepts every
 non-self transition; `done` and `cancelled` are settled but not terminal
 because reopening clears `completed_at`. Only one task may be `in_progress`.
+Writers from every session sharing the store serialize across processes, so an
+ACP harness and its parent cannot interleave a read-modify-write.
 
 ### Goal
 

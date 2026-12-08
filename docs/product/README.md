@@ -15,7 +15,8 @@ changes; keep implementation history in Git and pull requests.
   jobs, delegates, watches, tasks, goals, host operations and client mutations,
   with owners, legal transitions and client classes.
 - [ACP harnesses](acp-harnesses.md): register a runtime on its workspace host,
-  qualify the installation, and recover a foreign thread.
+  qualify the installation, give its sessions Evener's MCP tools, and recover a
+  foreign thread.
 - [Session activity](session-activity.md): scoped delegate, job and watch reads,
   navigation boundaries, pagination and shared recovery ownership.
 - [Attention navigation](attention-navigation.md): the Needs-you tier's
