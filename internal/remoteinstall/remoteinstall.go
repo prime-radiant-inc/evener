@@ -73,6 +73,16 @@ func Command(version, prefix, binDir, shareBinDir string) string {
 	env += " EVENER_SHARE_BINDIR=" + shellquote.RemoteWord(shareBinDir)
 	tmp := `tmp=$(mktemp "${TMPDIR:-/tmp}/evener-install.XXXXXX") || exit 1`
 	cleanup := `trap 'rm -f "$tmp"' EXIT HUP INT TERM`
-	verify := `v=$(wc -c < "$tmp" | tr -d '[:space:]') && [ "$v" = ` + strconv.Itoa(len(Script)) + ` ]`
+	verify := VerifyByteCount(int64(len(Script)))
 	return tmp + "; " + cleanup + "; cat > \"$tmp\" && " + verify + " && env " + env + " sh \"$tmp\""
+}
+
+// VerifyByteCount renders the shell check that refuses a transferred stream
+// whose byte count differs from size: ssh reports a dropped stream as a
+// successful EOF, so `cat` exits 0 on a partial transfer and only the counted
+// comparison makes truncation a failure rather than silent corruption. The
+// rendered check reads the file from the shell variable "$tmp", so the
+// surrounding command must receive the stream into a variable named $tmp.
+func VerifyByteCount(size int64) string {
+	return `v=$(wc -c < "$tmp" | tr -d '[:space:]') && [ "$v" = ` + strconv.FormatInt(size, 10) + ` ]`
 }
