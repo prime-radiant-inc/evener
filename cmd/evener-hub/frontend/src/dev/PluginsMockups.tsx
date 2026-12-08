@@ -47,7 +47,6 @@ import {
   PropertyList,
   type PropertyListRow,
   SegmentedControl,
-  type SegmentedControlOption,
   Sheet,
   StatusDot,
   Switch,
@@ -305,35 +304,6 @@ const DOUBLE_SHOT_LATTE: MockPlugin = {
   contents: { skills: ["continuation-policy"], agents: [], commands: [], hooks: [], mcpServers: [] },
 };
 
-const GREENFIELD: MockPlugin = {
-  name: "greenfield",
-  marketplace: "prime-radiant-marketplace",
-  version: "",
-  description: "Reverse engineer clean behavioral specs from any codebase.",
-  installed: false,
-  enabled: false,
-  autoUpgrade: false,
-  broken: false,
-  updateAvailable: false,
-  source: "github.com/prime-radiant-inc/prime-radiant-marketplace",
-  contents: { skills: ["greenfield"], agents: [], commands: [], hooks: [], mcpServers: [] },
-};
-
-const TOOLSMITH: MockPlugin = {
-  name: "toolsmith",
-  marketplace: "prime-radiant-marketplace",
-  version: "",
-  description:
-    "Stops agents from writing throwaway helper scripts: agents check a shared tool chest of proven scripts first.",
-  installed: false,
-  enabled: false,
-  autoUpgrade: false,
-  broken: false,
-  updateAvailable: false,
-  source: "github.com/prime-radiant-inc/prime-radiant-marketplace",
-  contents: { skills: ["toolsmith"], agents: [], commands: [], hooks: [], mcpServers: [] },
-};
-
 const ATLASSIAN: MockPlugin = {
   name: "atlassian",
   marketplace: "claude-plugins-official",
@@ -366,21 +336,6 @@ const LAUNCHER: MockPlugin[] = [
   { ...SUPERPOWERS_CHROME, selected: true },
   { ...DESIGN, selected: true },
   { ...CLAUDE_SESSION_DRIVER, selected: false },
-];
-
-const BROWSE_TREES: { marketplace: string; plugins: MockPlugin[] }[] = [
-  {
-    marketplace: "superpowers-marketplace",
-    plugins: [SUPERPOWERS_CHROME, EPISODIC_MEMORY, DOUBLE_SHOT_LATTE, ELEMENTS_OF_STYLE],
-  },
-  {
-    marketplace: "prime-radiant-marketplace",
-    plugins: [ITERATIVE_DEVELOPMENT, GREENFIELD, TOOLSMITH],
-  },
-  {
-    marketplace: "claude-plugins-official",
-    plugins: [ATLASSIAN],
-  },
 ];
 
 // Adapters from this mockup's proposed view model to the production plugin
@@ -796,89 +751,6 @@ function TodaySection() {
 // and the installed filter actually work.
 // ---------------------------------------------------------------------------
 
-const SEGMENT_OPTIONS: SegmentedControlOption[] = [
-  { value: "installed", label: "Installed (7)" },
-  { value: "browse", label: "Browse" },
-  { value: "sources", label: "Sources (7)" },
-];
-
-function BrowseTreeNode({ marketplace, plugins }: { marketplace: string; plugins: MockPlugin[] }) {
-  const [open, setOpen] = useState(true);
-  return (
-    <li className={styles.treeNode}>
-      <Disclosure open={open} onOpenChange={setOpen} summary={marketplace}>
-        <ul aria-label={`${marketplace} plugins`} className={mpStyles.treeChildren}>
-          {plugins.map((p) => (
-            <li key={p.name}>
-              <CatalogPluginRow plugin={p} />
-            </li>
-          ))}
-        </ul>
-      </Disclosure>
-    </li>
-  );
-}
-
-function SettingsDemo() {
-  const [segment, setSegment] = useState("installed");
-  const [filter, setFilter] = useState("");
-  const query = filter.trim().toLowerCase();
-  const visible =
-    query === ""
-      ? INSTALLED
-      : INSTALLED.filter((p) => p.name.toLowerCase().includes(query) || p.marketplace.includes(query));
-  return (
-    <section className={mpStyles.page}>
-      <SegmentedControl
-        label="View"
-        value={segment}
-        onChange={(value) => setSegment(value)}
-        options={SEGMENT_OPTIONS}
-        fullWidth
-      />
-      <p className={mpStyles.help}>
-        Installation makes a plugin available on this host. Enabled defaults apply to new sessions using the default
-        plugin selection; custom launches choose their own plugins. Existing sessions keep their selected plugins.
-      </p>
-      {segment === "installed" ? (
-        <section className={mpStyles.section}>
-          <div className={mpStyles.filterRow}>
-            <Input
-              aria-label="Filter installed"
-              value={filter}
-              onChange={(event) => setFilter(event.target.value)}
-              placeholder="Filter installed…"
-            />
-          </div>
-          <ul aria-label="Installed plugins" className={styles.list}>
-            {visible.map((p) => (
-              <li key={p.name}>
-                <InstalledPluginRow plugin={p} />
-              </li>
-            ))}
-            {visible.length === 0 && (
-              <li>
-                <EmptyState size="compact" title={`No plugins match "${filter.trim()}".`} />
-              </li>
-            )}
-          </ul>
-        </section>
-      ) : (
-        <section className={mpStyles.section}>
-          <div className={mpStyles.filterRow}>
-            <Input aria-label="Filter plugins" value="" onChange={() => {}} placeholder="Filter plugins…" />
-          </div>
-          <ul aria-label="Marketplace browse tree" className={styles.tree}>
-            {BROWSE_TREES.map((node) => (
-              <BrowseTreeNode key={node.marketplace} marketplace={node.marketplace} plugins={node.plugins} />
-            ))}
-          </ul>
-        </section>
-      )}
-    </section>
-  );
-}
-
 function SharedRowSection() {
   return (
     <section id="rows" className={styles.section}>
@@ -888,10 +760,30 @@ function SharedRowSection() {
         chips, and the version and counts in meta; the marketplace that owns the row names itself elsewhere (the
         organized segment below groups by it), so the row does not. A catalog row is a single target - identity and
         category only, no Install of its own: the one Install lives in the detail sheet&apos;s footer, and the sheet
-        owns dismissal. Upgrade, Remove, Enabled and Auto-upgrade live in the sheet. The filter and the segments work on
-        this page.
+        owns dismissal. Upgrade, Remove, Enabled and Auto-upgrade live in the sheet.
       </p>
-      <SettingsDemo />
+      <div className={styles.frameGrid}>
+        <div className={styles.column}>
+          <Eyebrow as="h3">Installed</Eyebrow>
+          <ul aria-label="Row family: installed" className={styles.list}>
+            {INSTALLED.slice(0, 3).map((p) => (
+              <li key={p.name}>
+                <InstalledPluginRow plugin={p} />
+              </li>
+            ))}
+          </ul>
+        </div>
+        <div className={styles.column}>
+          <Eyebrow as="h3">Catalog (to install)</Eyebrow>
+          <ul aria-label="Row family: catalog" className={styles.list}>
+            {[ATLASSIAN, EPISODIC_MEMORY, DOUBLE_SHOT_LATTE].map((p) => (
+              <li key={p.name}>
+                <CatalogPluginRow plugin={p} />
+              </li>
+            ))}
+          </ul>
+        </div>
+      </div>
     </section>
   );
 }
