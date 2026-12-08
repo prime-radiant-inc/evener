@@ -391,9 +391,10 @@ hydrated request snapshot (`session_compaction.go:127`, fed by the copy at
   `escapeHistoryWithSessionProvenance` at :1187 for every turn whose `Message` the
   projection rewrote — notes context and steering,
   `agent/session_notes_selfecho.go:352-357`; also stamp the inherited fork-context turns:
-  `inheritedContext` arrives at `:511`, seeds history through `escapeInheritedHistory` at
-  `:573`, and is written raw in the `:703-715` loop, where each `tw.Record` already returns
-  its `transcript.Record`)
+  `inheritedContext` arrives at `:511`, history is seeded from it through
+  `escapeInheritedHistory` at `:573`, and the `:703-715` loop writes the raw entries, keeping
+  each `tw.Record`'s range keyed by the entry it wrote, then attaching it to the retained
+  turn `resumeHistoryIndexedWithSuperseded` reports for that entry)
 - Modify: `agent/history_stub.go` (the refusal path)
 - Test: `agent/history_stub_resume_test.go`, `agent/history_stub_footprint_test.go`
 
@@ -416,14 +417,21 @@ explicitly. A restored turn therefore names the post-marker retained line it was
 the one line whose message the resident turn is, which is what Constraint 5 allows for a
 restored turn; live turns keep the line their own append wrote.
 
-Delegate fork-context seeding is the same mapping one level removed: the loop at
-`session_init.go:703-715` writes the raw `inheritedContext` entries in order and each
-`tw.Record` answers the `transcript.Record` for the line it wrote, so pairing the two by
-position gives a range to every inherited message the escape pass left alone. The resident
-turns come from `escapeInheritedHistory` at `:573`, not from the raw entries, so the loop
-stamps a turn only when its `Message` is the one it wrote; an entry
-`escapeNotesHistoryTurns` rewrote keeps no range, and neither does the synthetic steering
-boundary turn appended at `:575`. An unstamped turn is never stubbed, so both stay
+Delegate fork-context seeding is the same mapping one level removed, and it uses that mapping
+rather than pairing the two lists by position. The loop at `session_init.go:703-715` writes
+the raw `inheritedContext` entries in order and each `tw.Record` answers the
+`transcript.Record` for the line it wrote, so the loop keeps one range per entry, keyed by the
+entry it wrote. The resident turns are not one for one with those writes: the escape pass at
+`:573` builds them from `escapeInheritedHistory`, which is
+`escapeNotesHistoryTurns(ResumeHistory(inherited), nil)` (`:223-224`), and `ResumeHistory`
+keeps only `entries[retainedFrom(entries):]` (`transcript_read.go:152`) — a suffix whenever
+the parent compacted. A resident turn's position therefore does not name its seed write.
+The indexed form already answers that: `resumeHistoryIndexedWithSuperseded`
+(`transcript_read.go:148`) returns the source index of every retained turn, and the seeding
+path builds history through it for this reason, attaching to each retained turn the range
+captured for its source entry. `escapeNotesHistoryTurns` clears the range on a turn whose
+message it rewrote, and the synthetic steering boundary turn appended at `:575` has no range
+at all. An unstamped turn is never stubbed, so a rewritten note and the boundary stay
 resident.
 
 - [ ] **Step 1: Failing tests:** `TestResumeScan_ReportsEntryRanges` (open a real writer,
@@ -440,6 +448,9 @@ resident.
   `TestForkContext_SweepThenHydrateIsDeepEqual` (that delegate settles one turn below the
   threshold, its older inherited messages are stubbed, and hydrating them reproduces the
   inherited text),
+  `TestForkContext_CompactedParentHydratesFromItsSeedLine` (the parent compacted first, so
+  `retainedFrom` is above zero; each retained inherited turn hydrates from the line its own
+  seed write produced, not from the entry at its position in the seeded prefix),
   `TestStubSweep_DropsExactlyThePayloadBytes` (a 4 MiB tool result; assert the resident
   tool result's `Content` is nil and the stub's `Parts.Chars` matches the pre-sweep answer).
 - [ ] **Step 2:** → FAIL. **Step 3: Implement.**
