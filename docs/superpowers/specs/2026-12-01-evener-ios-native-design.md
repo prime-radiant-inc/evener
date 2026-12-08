@@ -153,9 +153,12 @@ Photo Library, Camera, Files, Paste. Trailing action:
 
 The draft, including attachments, is saved per session as the person types.
 
-**After resolving something**, a "Next: <session>" button appears when
-another session needs the person. It is the same triage loop as the Board,
-without going back.
+**Needs you** floats over the content on the waiting or refused pill's
+line above the composer: tapping goes to the next session that needs the
+person, holding lists every session that does, and it is absent when
+nothing does or while this conversation asks its own question. Beside a
+system vertical rail, as on the Duo cover and open poses, it lives in the
+rail. It is the same triage loop as the Board, without going back.
 
 ### Session details
 

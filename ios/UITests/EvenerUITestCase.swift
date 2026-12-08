@@ -3,7 +3,7 @@ import XCTest
 /// The frame an element had at the last look, and for how many looks it has
 /// held, for a wait that needs it to hold still.
 @MainActor
-private final class LastFrame {
+final class LastFrame {
     var frame = CGRect.null
     var steady = 0
 }

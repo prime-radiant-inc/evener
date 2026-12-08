@@ -299,12 +299,22 @@ final class DockTests: EvenerUITestCase {
     // MARK: A question
 
     func testAnsweringAQuestionSendsItAndOffersTheNextSession() {
-        launch("-demo", "-session", "question")
+        launch("-demo", "-session", "long")
+        let rows = app.descendants(matching: .any)
+            .matching(NSPredicate(format: "identifier BEGINSWITH %@", "conversation.needsYou."))
+        let button = waitFor("conversation.needsYou")
+        // Hold, and the queue shows itself: the deck behind the button has
+        // landed, so the question's gate can be judged against it. The rows
+        // follow the Board's order: the failed session, then the question one.
+        button.press(forDuration: 1.2)
+        waitUntil("the queue lists every session that needs the person") { rows.count == 3 }
+        rows.element(boundBy: 1).tap()
         waitFor("dock.question")
         waitFor("dock.question.text")
-        // Nothing is chosen, so there is nothing to send.
+        // Nothing is chosen, so there is nothing to send, and while the
+        // question is up the triage button is away.
         XCTAssertFalse(waitFor("dock.question.send").isEnabled)
-        XCTAssertFalse(element("dock.next").exists)
+        XCTAssertFalse(element("conversation.needsYou").exists)
         shot("dock-question")
 
         tap("dock.question.option.1")
@@ -317,12 +327,14 @@ final class DockTests: EvenerUITestCase {
         // The question leaves, and another session that needs the person is
         // one tap away.
         waitUntilGone(element("dock.question"))
-        let next = waitFor("dock.next")
-        shot("dock-next")
+        let next = waitFor("conversation.needsYou")
+        shot("conversation-needs-you")
         next.tap()
-        waitUntilGone(element("dock.next"))
-        waitFor(first("transcript.row."))
-        shot("dock-next-opened")
+        // The queue's head is the failed session, and the queue itself keeps
+        // offering what is left of it.
+        waitFor("transcript.retry")
+        XCTAssertTrue(waitFor("conversation.needsYou").isHittable)
+        shot("conversation-needs-you-opened")
     }
 
     /// Drags across `target` the ways a scroll or a swipe that starts on it
@@ -401,11 +413,14 @@ final class DockTests: EvenerUITestCase {
         XCTAssertTrue(transcript.frame.contains(details.frame))
         XCTAssertFalse(element("dock.field").exists)
         XCTAssertFalse(app.keyboards.firstMatch.exists)
+        // An approval takes the dock, not the question's place, so the
+        // triage button remains beside it.
+        XCTAssertTrue(waitFor("conversation.needsYou").isHittable)
         shot("transcript-approval")
         allow.tap()
         waitUntilGone(approval)
         waitFor("dock.field")
-        waitFor("dock.next")
+        waitFor("conversation.needsYou")
         shot("transcript-approval-allowed")
     }
 
@@ -413,7 +428,7 @@ final class DockTests: EvenerUITestCase {
         launch("-demo", "-session", "approval")
         tap("transcript.approval.deny")
         waitUntilGone(element("transcript.approval"))
-        waitFor("dock.next")
+        waitFor("conversation.needsYou")
     }
 
     func testComposerReturnsAfterTheFinalPendingApproval() {

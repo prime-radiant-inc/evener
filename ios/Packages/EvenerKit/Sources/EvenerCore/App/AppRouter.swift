@@ -162,6 +162,25 @@ public final class AppRouter {
         selectedSession = ref
     }
 
+    /// Opens `ref`'s conversation. When `ref` is the session already
+    /// selected beneath what is pushed inside it, that push pops instead,
+    /// so the selected conversation shows again — the triage control's way
+    /// back to the session a link led out of. Under the overview sheet the
+    /// pushed conversation lives in the inspector, and `open` already drops
+    /// the sheet for the session it has selected.
+    public func openOrPop(to ref: String) {
+        if ref == selectedSession, visibleConversation != ref {
+            if case .overview = sheet {
+                open(ref)
+                return
+            }
+            pendingApprovalReveal = nil
+            conversationStack = []
+            return
+        }
+        open(ref)
+    }
+
     /// Opens the owning conversation at a pending approval, once its thread is read.
     public func openApproval(_ ref: String) {
         open(ref)
