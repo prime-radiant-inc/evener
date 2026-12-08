@@ -1397,3 +1397,70 @@ func TestCodeModeBridge_OversizedHostResponseReturnsCatchableErrorAndKeepsWorker
 		t.Fatalf("cell output = %q, want catchable response_too_large error", res.Output)
 	}
 }
+
+func TestCodeModeBridge_ChunkedCellOutputConcatenatesChunksVerbatim(t *testing.T) {
+	t.Parallel()
+
+	wantReport := `{"report":"` + strings.Repeat("Z", 300*1024) + `"}`
+	part1 := wantReport[:160*1024]
+	part2 := wantReport[160*1024:]
+
+	pool := NewWorkerPool(PoolConfig{
+		BuildID: "chunked-json",
+		SpawnFn: func(ctx context.Context) (*execenv.PipeHandle, error) {
+			return spawnScriptedWorker("chunked-json", func(epoch uint64, eval codemodewire.Frame, fr *codemodewire.FrameReader, send func(codemodewire.Frame) error) {
+				// Distinct emission 1: console.log line.
+				f0, _ := codemodewire.NewFrame(codemodewire.FrameCellOutput, epoch, eval.CellGen, eval.ReqID, codemodewire.CellOutputPayload{
+					Channel: "stdout",
+					Data:    "log-header",
+				})
+				_ = send(f0)
+				// Distinct emission 2: single large JSON return split across 2 chunks.
+				f1, _ := codemodewire.NewFrame(codemodewire.FrameCellOutput, epoch, eval.CellGen, eval.ReqID, codemodewire.CellOutputPayload{
+					Channel:      "result",
+					Data:         part1,
+					Continuation: false,
+				})
+				_ = send(f1)
+				f2, _ := codemodewire.NewFrame(codemodewire.FrameCellOutput, epoch, eval.CellGen, eval.ReqID, codemodewire.CellOutputPayload{
+					Channel:      "result",
+					Data:         part2,
+					Continuation: true,
+				})
+				_ = send(f2)
+				done, _ := codemodewire.NewFrame(codemodewire.FrameCellDone, epoch, eval.CellGen, eval.ReqID, codemodewire.CellDonePayload{
+					OK: true,
+				})
+				_ = send(done)
+			}), nil
+		},
+	})
+	defer pool.Close()
+
+	lease, err := pool.Acquire(context.Background(), "sess-chunked-json")
+	if err != nil {
+		t.Fatalf("Acquire: %v", err)
+	}
+	defer lease.Release()
+
+	res := ExecuteCell(context.Background(), CellRequest{
+		CellID:    "cell-chunked-json",
+		CellGen:   1,
+		Code:      "console.log('log-header'); return { report: 'Z'.repeat(300*1024) };",
+		TimeoutMS: 5000,
+		Lease:     lease,
+		Host:      &stubBridgeHost{},
+	})
+	if !res.OK {
+		t.Fatalf("ExecuteCell failed: %+v", res)
+	}
+	wantFull := "log-header\n" + wantReport
+	if res.FullOutput != wantFull {
+		t.Fatalf("FullOutput len=%d (newlines=%d), want exact len=%d (newlines=1) with valid JSON intact",
+			len(res.FullOutput), strings.Count(res.FullOutput, "\n"), len(wantFull))
+	}
+	jsonPart := strings.TrimPrefix(res.FullOutput, "log-header\n")
+	if !json.Valid([]byte(jsonPart)) {
+		t.Fatal("chunked JSON return was corrupted into invalid JSON")
+	}
+}

@@ -906,6 +906,7 @@ func (w *worker) emitChunkedCellOutput(cellGen uint64, reqID, channel, data stri
 			Data:    data,
 		})
 	}
+	continuation := false
 	for len(data) > 0 {
 		n := min(len(data), maxCellOutputChunkBytes)
 		if n < len(data) {
@@ -917,11 +918,13 @@ func (w *worker) emitChunkedCellOutput(cellGen uint64, reqID, channel, data stri
 			}
 		}
 		if err := w.sendFrame(codemodewire.FrameCellOutput, cellGen, reqID, codemodewire.CellOutputPayload{
-			Channel: channel,
-			Data:    data[:n],
+			Channel:      channel,
+			Data:         data[:n],
+			Continuation: continuation,
 		}); err != nil {
 			return err
 		}
+		continuation = true
 		data = data[n:]
 	}
 	return nil

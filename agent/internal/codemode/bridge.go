@@ -1800,7 +1800,7 @@ loop:
 			case codemodewire.FrameCellOutput:
 				var out codemodewire.CellOutputPayload
 				if codemodewire.DecodePayload(f, &out) == nil {
-					appendBoundedOutput(&outputBuf, &outputBytes, &outputCapped, limits.MaxUncompressedOutputBytes, out.Data)
+					appendBoundedOutput(&outputBuf, &outputBytes, &outputCapped, limits.MaxUncompressedOutputBytes, out.Data, out.Continuation)
 				}
 			case codemodewire.FrameBlobChunk:
 				var ch codemodewire.BlobChunkPayload
@@ -2072,11 +2072,11 @@ func (e *ArtifactHostError) Error() string {
 	return e.Message
 }
 
-func appendBoundedOutput(buf *strings.Builder, current *int64, capped *bool, maxBytes int64, chunk string) {
+func appendBoundedOutput(buf *strings.Builder, current *int64, capped *bool, maxBytes int64, chunk string, continuation bool) {
 	if len(chunk) == 0 {
 		return
 	}
-	if buf.Len() > 0 {
+	if buf.Len() > 0 && !continuation {
 		if *current+1 <= maxBytes {
 			buf.WriteByte('\n')
 			*current++

@@ -1495,7 +1495,8 @@ func TestWorker_ChunksLargeConsoleOutputAndLargeReturnOver4MiB(t *testing.T) {
 	h.send(codemodewire.FrameEvalCell, 2, "c-ret", codemodewire.EvalCellPayload{
 		Code: `return "R".repeat(4_500_000);`,
 	})
-	var retStreamed int
+	var retBuf strings.Builder
+	var retChunks int
 	var done2 codemodewire.CellDonePayload
 	for {
 		f := h.readFrame()
@@ -1504,7 +1505,12 @@ func TestWorker_ChunksLargeConsoleOutputAndLargeReturnOver4MiB(t *testing.T) {
 			if err := codemodewire.DecodePayload(f, &out); err != nil {
 				t.Fatalf("decode ret cell_output: %v", err)
 			}
-			retStreamed += len(out.Data)
+			wantCont := retChunks > 0
+			if out.Continuation != wantCont {
+				t.Fatalf("ret chunk %d Continuation = %v, want %v", retChunks, out.Continuation, wantCont)
+			}
+			retChunks++
+			retBuf.WriteString(out.Data)
 			continue
 		}
 		if f.Type == codemodewire.FrameCellDone {
@@ -1514,9 +1520,12 @@ func TestWorker_ChunksLargeConsoleOutputAndLargeReturnOver4MiB(t *testing.T) {
 			break
 		}
 	}
-	totalRet := retStreamed + len(done2.Result) + len(done2.ResultText)
+	totalRet := retBuf.Len() + len(done2.Result) + len(done2.ResultText)
 	if !done2.OK || totalRet < 4_500_000 {
 		t.Fatalf("large return: ok=%v totalRet=%d err=%q, want >= 4500000", done2.OK, totalRet, done2.Error)
+	}
+	if retChunks < 2 || !json.Valid([]byte(retBuf.String())) {
+		t.Fatalf("chunked JSON return invalid (chunks=%d len=%d)", retChunks, retBuf.Len())
 	}
 }
 
@@ -1592,6 +1601,16 @@ func TestWorker_DirectPromiseReturnAllowsMicrotaskHostCallWhilePlainReturnFences
 	}
 	if !done2.OK || string(done2.Result) != `"plain-ok"` {
 		t.Fatalf("plain return = ok:%v result:%s err:%q, want ok=true result=\"plain-ok\"", done2.OK, string(done2.Result), done2.Error)
+	}
+
+	// 3. Same-line block return without semicolon or newline before '}' must compile cleanly.
+	done3, _ := h.evalSimple(3, `const done = true; const result = { ok: 42 }; if (done) { return result }`)
+	if !done3.OK || string(done3.Result) != `{"ok":42}` {
+		t.Fatalf("same-line block return = ok:%v result:%s err:%q, want ok=true result={\"ok\":42}", done3.OK, string(done3.Result), done3.Error)
+	}
+	done4, _ := h.evalSimple(4, `if (true) { return { ok: 7 } }`)
+	if !done4.OK || string(done4.Result) != `{"ok":7}` {
+		t.Fatalf("same-line object block return = ok:%v result:%s err:%q, want ok=true result={\"ok\":7}", done4.OK, string(done4.Result), done4.Error)
 	}
 }
 

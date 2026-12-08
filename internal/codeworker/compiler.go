@@ -1228,7 +1228,7 @@ func (p *cellParser) scanExpression(stopAtComma bool) {
 	var prev jsToken
 	for p.cur().kind != tokEOF {
 		t := p.cur()
-		if t.kind == tokPunct && t.text == ";" {
+		if t.kind == tokPunct && (t.text == ";" || t.text == "}" || t.text == ")" || t.text == "]") {
 			return
 		}
 		if stopAtComma && t.kind == tokPunct && t.text == "," {

@@ -100,6 +100,7 @@ type inlineDelegateState struct {
 	settled         bool
 	stopped         bool
 	aborted         bool
+	waiting         bool
 	result          codemode.BridgeAgentResult
 	hasResult       bool
 	commits         []*delegateToolResultCommit
@@ -764,7 +765,13 @@ func (h *sessionCodeAgentHost) Wait(ctx context.Context, id string) (codemode.Br
 		return codemode.BridgeAgentResult{}, context.Canceled
 	}
 	waiter := st.waiter
+	st.waiting = true
 	st.mu.Unlock()
+	defer func() {
+		st.mu.Lock()
+		st.waiting = false
+		st.mu.Unlock()
+	}()
 
 	waitCtx := ctx
 	if waitCtx == nil {
@@ -1034,18 +1041,28 @@ func (h *sessionCodeAgentHost) withdrawAndAbortHandle(handle *InlineDelegateHand
 
 	st.mu.Lock()
 	waiter := st.waiter
+	waiting := st.waiting
 	commits := slices.Clone(st.commits)
 	st.commits = nil
 	st.mu.Unlock()
 
 	if waiter != nil && h.session.delegateController != nil {
-		_ = h.session.delegateController.withdrawInlineWaiter(handle.DelegateID, handle.Generation, waiter)
-		// Drain any resolution that arrived right before withdrawal so its
-		// admitted delivery receipt is aborted before stop runs.
-		select {
-		case res := <-waiter.resolution:
-			abortResolutionCommits(res)
-		default:
+		if h.session.delegateController.withdrawInlineWaiter(handle.DelegateID, handle.Generation, waiter) {
+			// Resolve the withdrawn waiter through the fallback path without
+			// draining it so any concurrent waitForDelegateInline unblocks
+			// instead of hanging forever on <-waiter.resolution.
+			select {
+			case waiter.resolution <- delegateInlineResolution{fallback: true}:
+			default:
+			}
+		} else if !waiting {
+			// Delivery already claimed the waiter and no concurrent Wait is
+			// draining it; abort any buffered delivery receipt before stop runs.
+			select {
+			case res := <-waiter.resolution:
+				abortResolutionCommits(res)
+			default:
+			}
 		}
 	}
 	if len(commits) > 0 {

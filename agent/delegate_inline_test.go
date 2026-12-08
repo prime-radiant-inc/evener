@@ -1388,3 +1388,61 @@ func TestInlineDelegate_PostHookStopOnSpawnAndSendFencesCell(t *testing.T) {
 		}
 	})
 }
+
+func TestInlineDelegate_StopUnblocksConcurrentWaitWithoutHanging(t *testing.T) {
+	t.Parallel()
+
+	childBlocked := make(chan struct{})
+	adapter := &inlineBlockingAdapter{
+		childScripts: []func(context.Context, llm.Request) (llm.Response, error){
+			func(ctx context.Context, _ llm.Request) (llm.Response, error) {
+				close(childBlocked)
+				<-ctx.Done()
+				return llm.Response{}, ctx.Err()
+			},
+		},
+	}
+
+	root := newInlineTestSession(t, adapter, func(cfg *SessionConfig) {
+		cfg.CodeMode = true
+	})
+
+	spawned, err := root.codeAgents.Spawn(tripwireCtx(t), tripwireCtx(t), "outer-stop-race", "cell-stop-race", codemode.BridgeAgentRunRequest{
+		Prompt: "slow child",
+	})
+	if err != nil {
+		t.Fatalf("agents.spawn: %v", err)
+	}
+	select {
+	case <-childBlocked:
+	// TRIPWIRE: scripted in-process child blocks immediately; 10s only fires on hang.
+	case <-time.After(10 * time.Second):
+		t.Fatal("spawned child did not reach blocking round")
+	}
+
+	waitCtx, cancelWait := context.WithCancel(tripwireCtx(t))
+	defer cancelWait()
+	waitDone := make(chan error, 1)
+	go func() {
+		_, waitErr := root.codeAgents.Wait(waitCtx, spawned.ID)
+		waitDone <- waitErr
+	}()
+
+	// Give Wait a brief moment to enter waitForDelegateInline, then stop the
+	// handle and cancel the cell context (matching Promise.race([h.wait(), sleep]) -> h.stop() -> cell exit).
+	time.Sleep(30 * time.Millisecond)
+	if _, err := root.codeAgents.Stop(tripwireCtx(t), spawned.ID); err != nil {
+		t.Fatalf("agents.stop: %v", err)
+	}
+	cancelWait()
+
+	select {
+	case waitErr := <-waitDone:
+		if !errors.Is(waitErr, context.Canceled) {
+			t.Fatalf("Wait error after Stop = %v, want context.Canceled", waitErr)
+		}
+	// TRIPWIRE: Stop must unblock the concurrent Wait immediately; 3s only fires on deadlock.
+	case <-time.After(3 * time.Second):
+		t.Fatal("Wait deadlocked forever after Stop withdrew its inline waiter without resolving it")
+	}
+}

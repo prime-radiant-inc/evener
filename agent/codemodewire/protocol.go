@@ -144,9 +144,12 @@ type HostResponsePayload struct {
 }
 
 // CellOutputPayload streams text/log output produced while evaluating a cell.
+// Continuation is true for chunks 1..N of a single chunked emission so the host
+// concatenates them verbatim instead of inserting an inter-emission newline.
 type CellOutputPayload struct {
-	Channel string `json:"channel"`
-	Data    string `json:"data"`
+	Channel      string `json:"channel"`
+	Data         string `json:"data"`
+	Continuation bool   `json:"continuation,omitempty"`
 }
 
 // BlobChunkPayload streams spilled string or Uint8Array bytes between host and worker.
