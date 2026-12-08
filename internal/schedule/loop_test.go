@@ -5102,3 +5102,69 @@ created_at = "2026-12-07T07:00:00Z"
 		}
 	})
 }
+
+func TestReconcile_ClaimedManualRunClearsOrAdoptsWithoutStreakBump(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	store := NewStore(filepath.Join(dir, "state.json"))
+	slot := time.Date(2026, 12, 7, 8, 5, 0, 0, time.UTC)
+
+	writeJobFile(t, dir, "man-rec-clear", `
+cron = "0 9 * * *"
+timezone = "UTC"
+session = "local:sess-mrc"
+prompt = "manual"
+created_by = "model:local:sess-creator"
+created_at = "2026-12-07T07:00:00Z"
+`, slot.Add(-time.Hour))
+	writeJobFile(t, dir, "man-rec-adopt", `
+cron = "0 9 * * *"
+timezone = "UTC"
+session = "local:sess-mra"
+prompt = "manual"
+created_at = "2026-12-07T07:00:00Z"
+`, slot.Add(-time.Hour))
+
+	clearRun := Run{RunID: "run_mrc_1", Slot: slot, Manual: true, Status: StatusClaimed, Attempt: 1}
+	adoptRun := Run{RunID: "run_mra_1", Slot: slot, Manual: true, Status: StatusClaimed, Attempt: 1}
+	if err := store.Save(State{
+		Version: StateVersion,
+		Jobs: map[string]*JobState{
+			"man-rec-clear": {LastSlot: slot.Add(-time.Hour), FailStreak: 4, ActiveRun: &clearRun},
+			"man-rec-adopt": {LastSlot: slot.Add(-time.Hour), ActiveRun: &adoptRun},
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	fake := newFakeAdapter(slot.Add(15 * time.Second))
+	fake.addTarget("local:sess-mrc", "inst-mrc", false)
+	fake.addTarget("local:sess-mra", "inst-mra", true)
+	fake.addTarget("local:sess-creator", "inst-cr", false)
+	fake.setTurnReceipt("local:sess-mra", dispatchMutationID("man-rec-adopt", adoptRun), TurnResult{
+		SessionID:  "sess-mra",
+		InstanceID: "inst-mra",
+		TurnID:     "turn-mra-landed",
+	})
+
+	loop := NewLoop(dir, store, fake)
+	if err := loop.Reconcile(context.Background()); err != nil {
+		t.Fatalf("Reconcile: %v", err)
+	}
+
+	cleared := loadJobState(t, store, "man-rec-clear")
+	if cleared.ActiveRun != nil || len(cleared.Runs) != 0 || cleared.FailStreak != 4 || cleared.PausedBy != "" {
+		t.Fatalf("man-rec-clear after Reconcile = %+v, want ActiveRun=nil, 0 runs, FailStreak=4, unpaused", cleared)
+	}
+	for _, sc := range fake.startCalls {
+		if sc.Ref == "local:sess-creator" || sc.Repair {
+			t.Fatalf("unexpected repair StartTurn sent for unconfirmed manual run: %+v", sc)
+		}
+	}
+
+	adopted := loadJobState(t, store, "man-rec-adopt")
+	if adopted.ActiveRun == nil || adopted.ActiveRun.Status != StatusRunning || adopted.ActiveRun.TurnID != "turn-mra-landed" {
+		t.Fatalf("man-rec-adopt after Reconcile = %+v, want running turn-mra-landed", adopted.ActiveRun)
+	}
+}

@@ -1195,6 +1195,10 @@ func (l *Loop) reconcileJob(ctx context.Context, job loadedJob, run Run, targetS
 			TargetSession: targetSession,
 			ActiveRun:     &run,
 		}
+		if run.Manual {
+			_, err := l.reconcileManualActiveRun(ctx, job, js, now)
+			return err
+		}
 		if _, ok, err := l.tryAdoptLandedTurnStrict(ctx, job, js, now); err != nil {
 			return err
 		} else if ok {
