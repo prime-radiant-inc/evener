@@ -611,10 +611,12 @@ final class TranscriptTests: EvenerUITestCase {
         transcript.swipeDown()
         transcript.swipeDown()
         let pill = waitFor("transcript.jumpToLatest")
-        let dock = waitFor("conversation.dock.bar")
-        // In the transcript's own bar, directly on the dock's.
-        XCTAssertLessThanOrEqual(pill.frame.maxY, dock.frame.minY + 1)
-        XCTAssertGreaterThan(pill.frame.maxY, dock.frame.minY - 20)
+        // The dock's opaque content is the composer; the band above it is the
+        // floating triage button's, which the transcript flows under.
+        let composer = waitFor("dock.composer")
+        // In the transcript's own bar, directly on the composer's.
+        XCTAssertLessThanOrEqual(pill.frame.maxY, composer.frame.minY + 1)
+        XCTAssertGreaterThan(pill.frame.maxY, composer.frame.minY - 20)
         shot("transcript-way-back")
     }
 
@@ -697,17 +699,16 @@ final class TranscriptTests: EvenerUITestCase {
         XCTAssertNotNil(row(reading: reading))
     }
 
-    // MARK: Session actions
+    // MARK: Session settings
 
     func testArchivingAStoppedForkLeavesTheConversationForTheBoard() {
         launch("-demo", "-session", "ended")
         waitFor(first("transcript.row."))
         XCTAssertFalse(element("conversation.agentIdentity").exists)
         // The fork carries a parent ref, but its organization location is top-level.
-        tap("conversation.actions")
-        shot("transcript-menu")
-        let archive = waitFor("conversation.archive")
-        archive.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+        tap("conversation.manage")
+        shot("transcript-session-settings")
+        scrolledTo("session.settings.archive").tap()
 
         waitFor("board.title")
         waitUntilGone(element("transcript"))
@@ -716,9 +717,23 @@ final class TranscriptTests: EvenerUITestCase {
 
     func testLiveConversationDoesNotOfferArchive() {
         openLongConversation()
-        tap("conversation.actions")
-        waitFor("conversation.manage")
-        XCTAssertFalse(element("conversation.archive").exists)
+        tap("conversation.manage")
+        waitFor("manage.close")
+        XCTAssertFalse(element("session.settings.archive").exists)
+    }
+
+    func testALinkedStoppedConversationDoesNotOfferArchive() {
+        launch("-demo", "idle", "-session", "working")
+        let guide = waitFor(app.links["receiver signing guide"])
+        guide.tap()
+        waitUntil("the linked conversation replaces the parent") {
+            self.element("transcript").exists && !guide.exists
+        }
+        // The linked conversation is stopped, but it is a push inside the
+        // session the router selected, so its settings are not its own
+        // conversation's and Archive stays away.
+        tap("conversation.manage")
+        XCTAssertFalse(element("session.settings.archive").exists)
     }
 
     // MARK: Find

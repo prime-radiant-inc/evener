@@ -5,7 +5,7 @@ import SwiftUI
 
 extension View {
     /// The conversation's title, its one state line, and its toolbar:
-    /// Session details, Find, and the session's actions. `rail` says whether
+    /// Session details, Find, and Session settings. `rail` says whether
     /// the system's vertical rail carries the toolbar's items, as it does on
     /// the Duo cover and open poses: the triage button joins them there.
     /// `showsQuestion` is the same value the dock receives, so the control
@@ -67,7 +67,9 @@ private struct ConversationChrome: ViewModifier {
         content
             .toolbarTitleDisplayMode(.inline)
             .sheet(isPresented: $managing) {
-                if let hub = app.hub { BoardManagementSheet(hub: hub, target: .session(scope.ref, scope.boardRow?.summary)) }
+                if let hub = app.hub {
+                    BoardManagementSheet(hub: hub, target: .session(scope.ref, scope.boardRow?.summary), conversation: true)
+                }
             }
             .modifier(TitleAndStateLine(scope: scope))
             .toolbar {
@@ -79,110 +81,13 @@ private struct ConversationChrome: ViewModifier {
                     }
                     .visibilityPriority(.high)
                 }
-                if scope.presentation.find == nil, let hub = app.hub {
+                if scope.presentation.find == nil {
                     ToolbarItem(placement: .topBarTrailing) {
-                        ConversationActions(app: app, hub: hub, scope: scope, managing: $managing)
+                        SessionSettingsButton { managing = true }
+                            .accessibilityIdentifier("conversation.manage")
                     }
                 }
             }
-    }
-}
-
-private struct ConversationActions: View {
-    let app: AppModel
-    let hub: HubScope
-    let scope: SessionScope
-    @Binding var managing: Bool
-    @State private var archiveCandidate: BoardRow?
-
-    var body: some View {
-        ConversationMenu(app: app, hub: hub, ref: scope.ref, archiveEnabled: archiveEnabled, managing: $managing)
-            .equatable()
-            .task(id: archiveRef) {
-                archiveCandidate = nil
-                guard let ref = archiveRef else { return }
-                let row = await hub.board.stoppedSessionToArchive(ref)
-                if !Task.isCancelled { archiveCandidate = row }
-            }
-    }
-
-    private var archiveEnabled: Bool? {
-        guard let row = archiveCandidate, row.ref == archiveRef else { return nil }
-        return !hub.board.isArchiving(row)
-    }
-
-    private var archiveRef: String? {
-        guard app.router.selectedSession == scope.ref, hub.reach == .connected,
-            let thread = scope.thread.model,
-            thread.status.type == ThreadStatusType.closed || thread.status.type == ThreadStatusType.notLoaded
-        else { return nil }
-        return scope.ref
-    }
-}
-
-/// Keep UIKit's menu and its selectable rows intact when the hub updates
-/// something outside the visible actions.
-private struct ConversationMenu: View, Equatable {
-    let app: AppModel
-    let hub: HubScope
-    let ref: String
-    let archiveEnabled: Bool?
-    @Binding var managing: Bool
-
-    nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
-        lhs.app === rhs.app && lhs.hub === rhs.hub && lhs.ref == rhs.ref && lhs.archiveEnabled == rhs.archiveEnabled
-    }
-
-    var body: some View {
-        Menu {
-            SessionSettingsButton { managing = true }
-                .accessibilityIdentifier("conversation.manage")
-            if let enabled = archiveEnabled {
-                ArchiveButton(app: app, hub: hub, ref: ref)
-                    .disabled(!enabled)
-            }
-        } label: {
-            Label {
-                Text("Session actions", comment: "Toolbar menu in a conversation that holds the session's actions.")
-            } icon: {
-                Image(systemName: "ellipsis")
-            }
-        }
-        .menuOrder(.fixed)
-        .accessibilityIdentifier("conversation.actions")
-    }
-}
-
-/// Archives the session and goes back to the Board, where it no longer is.
-/// The Board's own Archived list is where it is taken back from.
-private struct ArchiveButton: View {
-    let app: AppModel
-    let hub: HubScope
-    let ref: String
-
-    var body: some View {
-        Button {
-            Task {
-                // Keep the Board's binding while reading and confirming the archive.
-                let showing = hub.board.observe()
-                defer { showing.end() }
-                guard app.router.selectedSession == ref,
-                    let row = await hub.board.stoppedSessionToArchive(ref),
-                    app.router.selectedSession == ref
-                else { return }
-                let outcome = await hub.board.archive(row)
-                // Nothing was sent when the Board could not take it; the
-                // conversation stays as it is.
-                if outcome != .notTaken, app.router.selectedSession == row.ref { app.router.closeConversation() }
-            }
-        } label: {
-            Label {
-                Text("Archive", comment: "Menu item in a conversation: archives the session.")
-            } icon: {
-                Image(systemName: "archivebox")
-            }
-        }
-        .accessibilityIdentifier("conversation.archive")
     }
 }
 

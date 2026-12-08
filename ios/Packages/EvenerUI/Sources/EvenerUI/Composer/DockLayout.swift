@@ -140,16 +140,8 @@ extension View {
 /// The surface of a card in the dock: the same raised paper and hairline as
 /// a Needs-you card on the Board, because it is the same decision.
 struct DockCardSurface: ViewModifier {
-    enum Part { case entire, details, actions }
-    var part: Part = .entire
-    @Environment(\.joinedDecision) private var joined
-
     func body(content: Content) -> some View {
-        let top = joined && part == .actions ? 0 : Metrics.surfaceCorner
-        let bottom = joined && part == .details ? 0 : Metrics.surfaceCorner
-        let shape = UnevenRoundedRectangle(
-            topLeadingRadius: top, bottomLeadingRadius: bottom,
-            bottomTrailingRadius: bottom, topTrailingRadius: top)
+        let shape = RoundedRectangle(cornerRadius: Metrics.surfaceCorner, style: .continuous)
         content
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(Theme.raised, in: shape)
@@ -158,14 +150,9 @@ struct DockCardSurface: ViewModifier {
     }
 }
 
-extension EnvironmentValues {
-    /// Details scroll and actions stay pinned, but they belong to one decision.
-    @Entry var joinedDecision = false
-}
-
 extension View {
-    func dockCardSurface(_ part: DockCardSurface.Part = .entire) -> some View {
-        modifier(DockCardSurface(part: part))
+    func dockCardSurface() -> some View {
+        modifier(DockCardSurface())
     }
 
     /// The surface under Allow and Deny or a question's Send. In a short
@@ -186,7 +173,7 @@ private struct DockDecisionSurface: ViewModifier {
             content
                 .padding(.horizontal, 16)
                 .padding(.vertical, 6)
-                .dockCardSurface(.actions)
+                .dockCardSurface()
         }
     }
 }

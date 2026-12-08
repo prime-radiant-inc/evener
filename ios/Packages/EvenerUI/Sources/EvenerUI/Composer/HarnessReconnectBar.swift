@@ -38,7 +38,7 @@ struct HarnessReconnectBar: View {
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(16)
-            .dockCardSurface(.details)
+            .dockCardSurface()
             .accessibilityElement(children: .contain)
             .accessibilityIdentifier("dock.harness.reconnect")
         }

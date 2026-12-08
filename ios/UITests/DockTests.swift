@@ -70,7 +70,6 @@ final class DockTests: EvenerUITestCase {
         launch("-demo", "-session", "long")
         waitFor(first("transcript.row."))
         type(message, into: "dock.field")
-        tap("conversation.actions")
         tap("conversation.manage")
         tap("session.settings.goal")
         let objective = String(UUID().uuidString.prefix(8))
@@ -298,6 +297,19 @@ final class DockTests: EvenerUITestCase {
 
     // MARK: A question
 
+    /// The question is part of the transcript: one scroll view holds both
+    /// the conversation's rows and the question's card, so one gesture
+    /// moves them together. Its Send stays below, in the dock's essentials.
+    func testTheQuestionScrollsWithTheTranscript() {
+        launch("-demo", "-session", "question")
+        waitFor("dock.question")
+        let scroll = app.scrollViews.containing(.any, identifier: "dock.question").firstMatch
+        XCTAssertTrue(scroll.waitForExistence(timeout: Self.patience), "the question is not in a scroll view")
+        XCTAssertTrue(
+            first("transcript.row.", in: scroll).waitForExistence(timeout: Self.patience),
+            "the question's scroll view holds no transcript rows")
+    }
+
     func testAnsweringAQuestionSendsItAndOffersTheNextSession() {
         launch("-demo", "-session", "long")
         let rows = app.descendants(matching: .any)
@@ -387,8 +399,11 @@ final class DockTests: EvenerUITestCase {
         XCTAssertTrue(element("dock.question.send").isEnabled)
         shot("dock-question-own-words")
 
-        // An option taken instead puts the field away.
-        tap("dock.question.option.0")
+        // An option taken instead puts the field away. The card scrolls with
+        // the transcript, so with the keyboard up the last option is the one
+        // in sight above it.
+        waitUntilStill(element("dock.question.option.2"), "the question's option came to rest")
+        tap("dock.question.option.2")
         waitUntilGone(element("dock.question.otherField"))
         tap("dock.question.other")
         waitFor("dock.question.otherField").typeText(answer)

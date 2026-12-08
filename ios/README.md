@@ -22,7 +22,9 @@ choose from the Board. The Board stays
 available, and unread replies are not opened or marked read automatically.
 
 A waiting question shows its formatted prompt, answer choices and any reason
-or fallback the agent provided. You can answer from the Board or conversation.
+or fallback the agent provided. Its card is a row of the transcript, so it
+scrolls with the conversation, and its Send stays above the composer. You can
+answer from the Board or conversation.
 The dock and transcript use the choices recorded when the tool ran, including
 edits from a pre-tool hook. When an outline omits that result, the dock fetches
 the call and presents the complete set in transcript order. A later turn can ask
@@ -101,7 +103,7 @@ a request is pending. Stop is available when the turn can be interrupted.
 Each request needs its own decision. After the last one clears, the composer
 returns with its unsent draft.
 
-Hold a Board row or open **Session settings** from the conversation menu to
+Hold a Board row or open **Session settings** from the conversation's toolbar to
 rename a session, pin it into a named section, or shut it down. Local
 sessions also offer force shutdown and, once stopped, permanent deletion.
 Use the menu beside **Projects** to browse test runs and archived projects
@@ -131,9 +133,10 @@ connection drops during a save, the iPhone keeps your note and retries when
 the same session can take notes again. Reconnecting leaves active typing alone.
 
 **Session settings** shows the current model, reasoning effort and goal.
-Open it from the conversation’s **…** menu or by holding a Board row. Choose
-a setting to edit it. The same screen offers compaction, clear and a side fork
-when the host supports them. In the composer, `/model`, `/effort` and
+Open it from the gear in the conversation's toolbar or by holding a Board row.
+Choose a setting to edit it. The same screen offers compaction, clear and a
+side fork when the host supports them, and Archive for an eligible stopped
+top-level session. In the composer, `/model`, `/effort` and
 `/goal` open the same editors or accept a value directly. Touch and hold a
 sent message to fork at that point and edit its original text in the child.
 
@@ -421,11 +424,11 @@ carries an identifier: a dotted path, area first, in lower camel case.
 | `transcript.jumpToLatest`, `transcript.newBelow`, `transcript.jumpToApproval` | Return to the live end or jump directly to a pending approval from history |
 | `transcript.loading`, `transcript.unavailable` | What stands in for a transcript that is slow to load, or cannot be |
 | `imageViewer`, `imageViewer.done` | An image opened to the full screen |
-| `conversation.overview`, `conversation.find`, `conversation.actions`, `conversation.archive`, `conversation.manage` | Conversation tools and session actions |
+| `conversation.overview`, `conversation.find`, `conversation.manage` | Conversation tools and session settings |
 | `conversation.agentIdentity`, `conversation.identity.name`, `conversation.identity.parent`, `conversation.identity.close` | Child transcript title and its identity sheet |
 | `conversation.needsYou`, `conversation.needsYou.<ref>` | The floating triage button and the sessions its hold lists |
 | `conversation.heading`, `conversation.title`, `conversation.project`, `conversation.parent` | Transcript header, session title, and project or parent |
-| `board.rowAction.manage`, `session.settings.<command>`, `manage.close` | Shared session settings and commands |
+| `board.rowAction.manage`, `session.settings.<command>`, `session.settings.archive`, `manage.close` | Shared session settings and commands |
 | `conversation.empty`, `conversation.landing.reply`, `.review`, `.resume`, `.newSession` | The unselected conversation column and its suggested action |
 | `find.field`, `find.count`, `find.previous`, `find.next`, `find.done` | Find's bar |
 | `conversation.dock.bar`, `conversation.dock.belowFold` | The dock's region: in its bar, or below a Duo's fold |
