@@ -4938,3 +4938,167 @@ created_at = "2026-12-07T07:00:00Z"
 		}
 	})
 }
+
+func TestRunNow_PreservesClaimedActiveRunOnLookupErrorOrCallerCancel(t *testing.T) {
+	t.Parallel()
+
+	t.Run("start_lookup_error_keeps_claimed_and_next_tick_adopts", func(t *testing.T) {
+		t.Parallel()
+		dir := t.TempDir()
+		store := NewStore(filepath.Join(dir, "state.json"))
+		now := time.Date(2026, 12, 7, 8, 5, 0, 0, time.UTC)
+		path := writeJobFile(t, dir, "man-lerr", `
+cron = "0 9 * * *"
+timezone = "UTC"
+enabled = false
+session = "local:sess-lerr"
+prompt = "manual"
+created_at = "2026-12-07T07:00:00Z"
+`, now.Add(-time.Hour))
+		def, err := LoadDefinition(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		fake := newFakeAdapter(now)
+		fake.addTarget("local:sess-lerr", "inst-1", false)
+		fake.onStart = func(in TurnInput) (TurnResult, error, bool) {
+			fake.setTurnReceipt("local:sess-lerr", in.ClientMutationID, TurnResult{
+				SessionID:  "sess-lerr",
+				InstanceID: "inst-1",
+				TurnID:     "turn-lerr-landed",
+			})
+			return TurnResult{}, errors.New("lost reply"), true
+		}
+		fake.onLookupTurn = func(ref, mutID string) (TurnResult, bool, error, bool) {
+			return TurnResult{}, false, errors.New("transient peer blip"), true
+		}
+
+		loop := NewLoop(dir, store, fake)
+		if _, err := loop.RunNow(context.Background(), def); err == nil {
+			t.Fatal("RunNow = nil, want error")
+		}
+		js := loadJobState(t, store, "man-lerr")
+		if js == nil || js.ActiveRun == nil || js.ActiveRun.Status != StatusClaimed {
+			t.Fatalf("ActiveRun after failed LookupTurn = %+v, want preserved claimed", js)
+		}
+
+		// Next Tick with live lookup adopts the landed turn without resending StartTurn.
+		fake.onLookupTurn = nil
+		fake.advance(5 * time.Second)
+		if err := loop.Tick(context.Background()); err != nil {
+			t.Fatalf("Tick: %v", err)
+		}
+		js = loadJobState(t, store, "man-lerr")
+		if js.ActiveRun == nil || js.ActiveRun.Status != StatusRunning || js.ActiveRun.TurnID != "turn-lerr-landed" {
+			t.Fatalf("ActiveRun after recovery Tick = %+v, want running turn-lerr-landed", js.ActiveRun)
+		}
+	})
+
+	t.Run("start_caller_ctx_canceled_skips_lookup_and_keeps_claimed", func(t *testing.T) {
+		t.Parallel()
+		dir := t.TempDir()
+		store := NewStore(filepath.Join(dir, "state.json"))
+		now := time.Date(2026, 12, 7, 8, 5, 0, 0, time.UTC)
+		path := writeJobFile(t, dir, "man-cancel", `
+cron = "0 9 * * *"
+timezone = "UTC"
+enabled = false
+session = "local:sess-mc"
+prompt = "manual"
+created_at = "2026-12-07T07:00:00Z"
+`, now.Add(-time.Hour))
+		def, err := LoadDefinition(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		reqCtx, cancel := context.WithCancel(context.Background())
+		fake := newFakeAdapter(now)
+		fake.addTarget("local:sess-mc", "inst-mc", false)
+		fake.onStart = func(in TurnInput) (TurnResult, error, bool) {
+			fake.setTurnReceipt("local:sess-mc", in.ClientMutationID, TurnResult{
+				SessionID:  "sess-mc",
+				InstanceID: "inst-mc",
+				TurnID:     "turn-mc-landed",
+			})
+			cancel()
+			return TurnResult{}, context.Canceled, true
+		}
+
+		loop := NewLoop(dir, store, fake)
+		if _, err := loop.RunNow(reqCtx, def); !errors.Is(err, context.Canceled) {
+			t.Fatalf("RunNow = %v, want context.Canceled", err)
+		}
+		if len(fake.lookupTurnCalls) != 0 {
+			t.Fatalf("LookupTurn calls on canceled caller ctx = %d, want 0", len(fake.lookupTurnCalls))
+		}
+		js := loadJobState(t, store, "man-cancel")
+		if js == nil || js.ActiveRun == nil || js.ActiveRun.Status != StatusClaimed {
+			t.Fatalf("ActiveRun after caller cancel = %+v, want preserved claimed", js)
+		}
+
+		fake.advance(5 * time.Second)
+		if err := loop.Tick(context.Background()); err != nil {
+			t.Fatalf("Tick: %v", err)
+		}
+		js = loadJobState(t, store, "man-cancel")
+		if js.ActiveRun == nil || js.ActiveRun.Status != StatusRunning || js.ActiveRun.TurnID != "turn-mc-landed" {
+			t.Fatalf("ActiveRun after live-ctx Tick = %+v, want running turn-mc-landed", js.ActiveRun)
+		}
+	})
+
+	t.Run("create_lookup_error_and_caller_cancel_keep_claimed_then_adopt", func(t *testing.T) {
+		t.Parallel()
+		dir := t.TempDir()
+		store := NewStore(filepath.Join(dir, "state.json"))
+		now := time.Date(2026, 12, 7, 8, 5, 0, 0, time.UTC)
+		path := writeJobFile(t, dir, "man-create-lerr", `
+cron = "0 9 * * *"
+timezone = "UTC"
+enabled = false
+session = "sticky"
+model = "anthropic/claude-sonnet-4.5"
+cwd = "/srv/repo"
+prompt = "manual-create"
+created_at = "2026-12-07T07:00:00Z"
+`, now.Add(-time.Hour))
+		def, err := LoadDefinition(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		fake := newFakeAdapter(now)
+		fake.onCreate = func(in LaunchInput) (LaunchResult, error, bool) {
+			fake.created[in.ClientMutationID] = Created{
+				Ref:        "local:sess-mcl",
+				SessionID:  "sess-mcl",
+				InstanceID: "inst-mcl",
+				TurnID:     "turn-mcl",
+			}
+			return LaunchResult{}, errors.New("lost create reply"), true
+		}
+		fake.onLookup = func(mutID string) (Created, bool, error, bool) {
+			return Created{}, false, errors.New("temporary lookup err"), true
+		}
+
+		loop := NewLoop(dir, store, fake)
+		if _, err := loop.RunNow(context.Background(), def); err == nil {
+			t.Fatal("RunNow(create lookup err) = nil, want error")
+		}
+		js := loadJobState(t, store, "man-create-lerr")
+		if js == nil || js.ActiveRun == nil || js.ActiveRun.Status != StatusClaimed {
+			t.Fatalf("ActiveRun after LookupCreated error = %+v, want preserved claimed", js)
+		}
+
+		fake.onLookup = nil
+		fake.advance(5 * time.Second)
+		if err := loop.Tick(context.Background()); err != nil {
+			t.Fatalf("Tick: %v", err)
+		}
+		js = loadJobState(t, store, "man-create-lerr")
+		if js.ActiveRun == nil || js.ActiveRun.Status != StatusRunning || js.ActiveRun.TurnID != "turn-mcl" || js.TargetSession != "local:sess-mcl" {
+			t.Fatalf("after recovery Tick = %+v (active=%+v), want running turn-mcl target=local:sess-mcl", js, js.ActiveRun)
+		}
+	})
+}

@@ -404,7 +404,14 @@ func (l *Loop) RunNow(ctx context.Context, job Definition) (Run, error) {
 			clearActive()
 			return Run{}, ErrTargetMissing
 		default:
-			if lookupRes, found, lookupErr := l.adapter.LookupTurn(ctx, targetRef, dispatchMutationID(job.ID, claimed)); lookupErr == nil && found && strings.TrimSpace(lookupRes.TurnID) != "" {
+			if ctx.Err() != nil {
+				return Run{}, err
+			}
+			lookupRes, found, lookupErr := l.adapter.LookupTurn(ctx, targetRef, dispatchMutationID(job.ID, claimed))
+			if lookupErr != nil && !errors.Is(lookupErr, ErrTargetMissing) {
+				return Run{}, err
+			}
+			if lookupErr == nil && found && strings.TrimSpace(lookupRes.TurnID) != "" {
 				_, running, adoptErr := l.adoptTurnAsRunning(job, claimed, targetRef, lookupRes, target.InstanceID, now)
 				return running, adoptErr
 			}
@@ -436,7 +443,14 @@ func (l *Loop) launchManualCreate(ctx context.Context, job Definition, claimed R
 			clearActive()
 			return Run{}, err
 		}
-		if created, found, lookupErr := l.adapter.LookupCreated(ctx, dispatchMutationID(job.ID, claimed)); lookupErr == nil && found && (created.Ref != "" || created.SessionID != "") {
+		if ctx.Err() != nil {
+			return Run{}, err
+		}
+		created, found, lookupErr := l.adapter.LookupCreated(ctx, dispatchMutationID(job.ID, claimed))
+		if lookupErr != nil && !errors.Is(lookupErr, ErrTargetMissing) {
+			return Run{}, err
+		}
+		if lookupErr == nil && found && (created.Ref != "" || created.SessionID != "") {
 			if strings.TrimSpace(created.TurnID) != "" {
 				_, running, adoptErr := l.adoptCreatedAsRunning(job, claimed, created, now, recreated)
 				return running, adoptErr
