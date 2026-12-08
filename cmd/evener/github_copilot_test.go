@@ -277,6 +277,54 @@ func TestGitHubCopilotCustomInstanceAndLogout(t *testing.T) {
 	}
 }
 
+// TestFormatGitHubCopilotStatusFields pins the copilot status line as
+// field extraction: which fields appear for which records, parsed with the
+// same key=value parser the command tests use.
+func TestFormatGitHubCopilotStatusFields(t *testing.T) {
+	t.Parallel()
+
+	// Signed-out record: the two always-present fields, nothing else —
+	// notably no OAuth-only flags and no workspace field this provider has.
+	fields := parseCopilotFields(t, formatGitHubCopilotStatus(githubcopilot.AuthStatus{
+		Source: githubcopilot.AuthSourceSignedOut,
+	}))
+	if fields["state"] != "signed-out" || fields["source"] != githubcopilot.AuthSourceSignedOut {
+		t.Errorf("signed-out record = %v", fields)
+	}
+	for _, key := range []string{"email", "account_id", "workspace_id", "expiry", "needs_refresh", "needs_login"} {
+		if _, ok := fields[key]; ok {
+			t.Errorf("signed-out record rendered %s: %v", key, fields)
+		}
+	}
+
+	// Signed-in OAuth record with every optional field populated.
+	fields = parseCopilotFields(t, formatGitHubCopilotStatus(githubcopilot.AuthStatus{
+		SignedIn:     true,
+		Source:       githubcopilot.AuthSourceOAuth,
+		Email:        "a@example.com",
+		AccountID:    "acct_1",
+		Expiry:       time.Date(2030, 1, 2, 3, 4, 5, 0, time.FixedZone("offset", 3600)),
+		NeedsRefresh: true,
+		NeedsLogin:   false,
+	}))
+	for key, want := range map[string]string{
+		"state":         "signed-in",
+		"source":        githubcopilot.AuthSourceOAuth,
+		"email":         "a@example.com",
+		"account_id":    "acct_1",
+		"expiry":        "2030-01-02T02:04:05Z",
+		"needs_refresh": "true",
+		"needs_login":   "false",
+	} {
+		if fields[key] != want {
+			t.Errorf("oauth record %s = %q, want %q", key, fields[key], want)
+		}
+	}
+	if _, ok := fields["workspace_id"]; ok {
+		t.Errorf("copilot record rendered workspace_id: %v", fields)
+	}
+}
+
 func TestGitHubCopilotStatusMissingAndCorruptRecords(t *testing.T) {
 	stateDir := t.TempDir()
 	var stdout, stderr bytes.Buffer
