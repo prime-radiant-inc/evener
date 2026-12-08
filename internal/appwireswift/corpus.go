@@ -2,11 +2,11 @@ package main
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"reflect"
 	"slices"
-	"sort"
 	"strings"
 	"time"
 
@@ -90,7 +90,7 @@ func buildCorpus(model *catalogModel) []byte {
 	for t := range handwrittenTypes {
 		handwritten = append(handwritten, t)
 	}
-	sort.Slice(handwritten, func(i, j int) bool { return handwritten[i].Name() < handwritten[j].Name() })
+	slices.SortFunc(handwritten, func(a, b reflect.Type) int { return cmp.Compare(a.Name(), b.Name()) })
 	for _, t := range handwritten {
 		values := handwrittenCorpus[t]
 		if len(values) == 0 {

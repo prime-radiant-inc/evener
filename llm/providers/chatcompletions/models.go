@@ -1,12 +1,13 @@
 package chatcompletions
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
 	"math"
 	"net/http"
-	"sort"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -287,7 +288,7 @@ func (p *Protocol) ListModels(ctx context.Context, res registry.Resolved) ([]reg
 		if rowErr != nil && len(rows) == 0 {
 			return nil, fmt.Errorf("models.list: %w", rowErr)
 		}
-		sort.Slice(rows, func(i, j int) bool { return rows[i].ID < rows[j].ID })
+		slices.SortFunc(rows, func(a, b registry.Model) int { return cmp.Compare(a.ID, b.ID) })
 		return nil, nil
 	})
 	return rows, err

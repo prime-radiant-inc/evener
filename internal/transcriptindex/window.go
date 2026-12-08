@@ -2,13 +2,13 @@ package transcriptindex
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
 	"math"
 	"slices"
-	"sort"
 
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/transcript"
@@ -820,7 +820,7 @@ func (x *Index) pendingRegistry(r *reader) (*apptranscript.ToolCallRegistry, err
 	if x.builder.lastAssistantKnown {
 		add(x.builder.lastAssistantPos, x.builder.lastAssistantTurnID)
 	}
-	sort.Slice(replay, func(i, j int) bool { return replay[i].pos.Ordinal < replay[j].pos.Ordinal })
+	slices.SortFunc(replay, func(a, b pending) int { return cmp.Compare(a.pos.Ordinal, b.pos.Ordinal) })
 	reg := apptranscript.NewToolCallRegistry()
 	for _, p := range replay {
 		entry, err := r.entry(p.pos.Offset, p.pos.Length)
