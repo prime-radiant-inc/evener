@@ -1912,6 +1912,49 @@ func TestShellStructuredValue_UnwindowedAndCapped(t *testing.T) {
 		if gotTotal, _ := bufSV["total_bytes"].(int64); gotTotal != 400_000 {
 			t.Fatalf("buffered complete-capture StructuredValue[total_bytes] = %#v, want 400000", bufSV["total_bytes"])
 		}
+		if gotCombined, _ := bufSV["output"].(string); len(gotCombined) > maxShellStructuredBytes {
+			t.Fatalf("buffered combined-cap StructuredValue[output] len = %d, want <= %d", len(gotCombined), maxShellStructuredBytes)
+		}
+
+		// 2b. Buffered path where both stdout and stderr individually exceed 256 KiB
+		// must cap output, stdout, and stderr each within 256 KiB while preserving
+		// each stream's head/tail and counting the full captures in total_bytes.
+		overCmd := `printf 'HEAD_OUT_'; head -c 300000 /dev/zero | tr '\0' 'a'; printf '_TAIL_OUT'; printf 'HEAD_ERR_' >&2; head -c 300000 /dev/zero | tr '\0' 'b' >&2; printf '_TAIL_ERR' >&2`
+		overArgsJSON, _ := json.Marshal(map[string]any{"command": overCmd})
+		overRes := sBuf.reg.ExecuteCall(context.Background(), bufEnv, llm.ToolCallData{
+			ID:        "shell_buf_both_over_cap",
+			Name:      "shell",
+			Arguments: overArgsJSON,
+		})
+		if overRes.IsError {
+			t.Fatalf("buffered both-over-cap shell error: %s", overRes.Output)
+		}
+		overSV := overRes.StructuredValue.(map[string]any)
+		if overSV["truncated"] != true {
+			t.Fatalf("buffered both-over-cap StructuredValue[truncated] = %#v, want true", overSV["truncated"])
+		}
+		const wantOverTotal = int64(2 * (len("HEAD_OUT_") + 300_000 + len("_TAIL_OUT")))
+		if gotTotal, _ := overSV["total_bytes"].(int64); gotTotal != wantOverTotal {
+			t.Fatalf("buffered both-over-cap StructuredValue[total_bytes] = %#v, want %d", overSV["total_bytes"], wantOverTotal)
+		}
+		for _, field := range []struct {
+			key, head, tail string
+		}{
+			{key: "output", head: "HEAD_OUT_", tail: "_TAIL_ERR"},
+			{key: "stdout", head: "HEAD_OUT_", tail: "_TAIL_OUT"},
+			{key: "stderr", head: "HEAD_ERR_", tail: "_TAIL_ERR"},
+		} {
+			val, _ := overSV[field.key].(string)
+			if len(val) > maxShellStructuredBytes {
+				t.Fatalf("buffered both-over-cap StructuredValue[%s] len = %d, want <= %d", field.key, len(val), maxShellStructuredBytes)
+			}
+			if !utf8.ValidString(val) {
+				t.Fatalf("buffered both-over-cap StructuredValue[%s] is not valid UTF-8", field.key)
+			}
+			if !strings.HasPrefix(val, field.head) || !strings.HasSuffix(val, field.tail) {
+				t.Fatalf("buffered both-over-cap StructuredValue[%s] did not preserve head %q and tail %q", field.key, field.head, field.tail)
+			}
+		}
 
 		// 3. Buffered path where the runner clipped stdout/stderr (StdoutTruncated/StderrTruncated)
 		// must keep truncated=true and omit total_bytes rather than reporting the excerpt size.
