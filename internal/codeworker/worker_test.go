@@ -77,22 +77,19 @@ func (h *testHarness) readFrame() codemodewire.Frame {
 	return f
 }
 
-func (h *testHarness) initOK(snapshot json.RawMessage, blobs map[string]struct {
+// sendInit performs the one init handshake a worker accepts — init frame, any
+// blob chunks, ready — and returns the decoded ready payload, failing the test
+// unless the worker reports OK. BlobIDs is derived from blobs.
+func (h *testHarness) sendInit(payload codemodewire.InitPayload, blobs map[string]struct {
 	kind string
 	data []byte
 }) codemodewire.ReadyPayload {
 	h.t.Helper()
-	var blobIDs []string
 	for id := range blobs {
-		blobIDs = append(blobIDs, id)
+		payload.BlobIDs = append(payload.BlobIDs, id)
 	}
-	h.send(codemodewire.FrameInit, 0, "init-1", codemodewire.InitPayload{
-		ProtocolVersion:   codemodewire.ProtocolVersion,
-		BuildID:           h.buildID,
-		WorkspaceSnapshot: snapshot,
-		BlobIDs:           blobIDs,
-	})
-	for _, id := range blobIDs {
+	h.send(codemodewire.FrameInit, 0, "init-1", payload)
+	for _, id := range payload.BlobIDs {
 		b := blobs[id]
 		const chunkSize = 64 << 10
 		data := b.data
@@ -124,6 +121,18 @@ func (h *testHarness) initOK(snapshot json.RawMessage, blobs map[string]struct {
 		h.t.Fatalf("ready failed: code=%q err=%q", ready.ErrorCode, ready.Error)
 	}
 	return ready
+}
+
+func (h *testHarness) initOK(snapshot json.RawMessage, blobs map[string]struct {
+	kind string
+	data []byte
+}) codemodewire.ReadyPayload {
+	h.t.Helper()
+	return h.sendInit(codemodewire.InitPayload{
+		ProtocolVersion:   codemodewire.ProtocolVersion,
+		BuildID:           h.buildID,
+		WorkspaceSnapshot: snapshot,
+	}, blobs)
 }
 
 func (h *testHarness) evalSimple(cellGen uint64, code string) (codemodewire.CellDonePayload, map[string]struct {

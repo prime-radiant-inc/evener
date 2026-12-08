@@ -1,0 +1,266 @@
+package codeworker_test
+
+import (
+	"encoding/json"
+	"strconv"
+	"strings"
+	"testing"
+
+	"primeradiant.com/evener/agent/codemodewire"
+)
+
+// builtinFixtureBootstrapJS seeds the minimal Node surface the snapshot and
+// restore codec contracts with: a Buffer brand, a require(), and the
+// __evenerBuiltinModules__ registry the codec tags module namespaces against.
+// The real confined fs/path/Buffer/process surface lives in the session
+// bootstrap outside internal/codeworker; this fixture keeps the test
+// self-contained inside the package.
+const builtinFixtureBootstrapJS = `
+(function() {
+  class Buffer extends Uint8Array {
+    toString() {
+      let s = "";
+      for (let i = 0; i < this.length; i++) s += String.fromCharCode(this[i]);
+      return s;
+    }
+    static from(x) {
+      if (typeof x === "string") {
+        const b = new Uint8Array(x.length);
+        for (let i = 0; i < x.length; i++) b[i] = x.charCodeAt(i) & 255;
+        return new Buffer(b);
+      }
+      return new Buffer(x);
+    }
+    static alloc(n) { return new Buffer(new Uint8Array(n)); }
+    static isBuffer(v) { return v instanceof Buffer; }
+  }
+  globalThis.Buffer = Buffer;
+
+  const fs = {
+    readFileSync: function (p) { return "fixture:" + p; },
+  };
+  const fsPromises = {
+    readFile: function (p) { return Promise.resolve("fixture:" + p); },
+  };
+  fs.promises = fsPromises;
+  globalThis.fs = fs;
+
+  const modules = {
+    "fs": fs,
+    "fs/promises": fsPromises,
+  };
+  globalThis.__evenerBuiltinModules__ = modules;
+
+  globalThis.require = function (name) {
+    if (Object.prototype.hasOwnProperty.call(modules, name)) return modules[name];
+    throw new Error("unknown module in test fixture: " + name);
+  };
+})();
+`
+
+// initBuiltinWorker performs the one init handshake a worker accepts, with the
+// fixture Node-module bootstrap, a small spill threshold so a multi-KiB Buffer
+// exercises the spilled-blob restore path, and the optional snapshot/blobs a
+// checkpoint round-trip produced.
+func initBuiltinWorker(t *testing.T, h *testHarness, snapshot json.RawMessage, blobs map[string]struct {
+	kind string
+	data []byte
+}) {
+	t.Helper()
+	h.sendInit(codemodewire.InitPayload{
+		ProtocolVersion:         codemodewire.ProtocolVersion,
+		BuildID:                 h.buildID,
+		BootstrapJS:             builtinFixtureBootstrapJS,
+		BlobSpillThresholdBytes: 4096,
+		WorkspaceSnapshot:       snapshot,
+	}, blobs)
+}
+
+// TestBootstrapSnapshotRestorePreservesBuiltinAliasesAndBufferBrand pins that
+// a checkpoint round-trip keeps Node built-in aliases usable: a stored
+// `require('fs')` namespace must come back as the live module object (not an
+// empty shell whose methods are all undefined), and a stored Buffer must come
+// back as a Buffer (isBuffer true, toString decoding UTF-8) both inline and
+// through the spilled-blob path.
+func TestBootstrapSnapshotRestorePreservesBuiltinAliasesAndBufferBrand(t *testing.T) {
+	t.Parallel()
+
+	src := startWorker(t, "test-snap-a", 1)
+	initBuiltinWorker(t, src, nil, nil)
+	done, blobs := src.evalSimple(1, `
+		const fsAlias = require('fs');
+		const fspAlias = require('fs/promises');
+		const buf = Buffer.from('hi');
+		const bigBuf = Buffer.alloc(8192);
+		bigBuf[0] = 7;
+		bigBuf[8191] = 9;
+		return "saved";
+	`)
+	if !done.OK {
+		t.Fatalf("setup cell failed: %s", done.Error)
+	}
+	if done.CheckpointError != "" {
+		t.Fatalf("setup checkpoint failed: %s", done.CheckpointError)
+	}
+	if len(blobs) == 0 {
+		t.Fatal("expected the 8 KiB Buffer to spill into a blob")
+	}
+
+	dst := startWorker(t, "test-snap-b", 1)
+	initBuiltinWorker(t, dst, done.WorkspaceSnapshot, blobs)
+	after, _ := dst.evalSimple(1, `
+		return [
+			typeof fsAlias.readFileSync,
+			fsAlias === fs,
+			fspAlias === fs.promises,
+			Buffer.isBuffer(buf),
+			buf.toString(),
+			Buffer.isBuffer(bigBuf),
+			bigBuf.length,
+			bigBuf[0],
+			bigBuf[8191],
+		].join("|");
+	`)
+	if !after.OK {
+		t.Fatalf("cell after restore failed: %s", after.Error)
+	}
+	var got string
+	if err := json.Unmarshal(after.Result, &got); err != nil {
+		t.Fatalf("decode result: %v", err)
+	}
+	want := "function|true|true|true|hi|true|8192|7|9"
+	if got != want {
+		t.Fatalf("restored builtin aliases = %q, want %q\nfailed parts: %s", got, want, strings.Join(mismatchParts(got, want), ", "))
+	}
+}
+
+func mismatchParts(got, want string) []string {
+	g, w := strings.Split(got, "|"), strings.Split(want, "|")
+	var out []string
+	for i := range w {
+		if i < len(g) && g[i] != w[i] {
+			out = append(out, "field "+strconv.Itoa(i+1))
+		}
+	}
+	if len(g) != len(w) {
+		out = append(out, "field-count")
+	}
+	return out
+}
+
+// TestBootstrapSnapshotRestorePreservesBufferSubarrayAliasing pins that a
+// restored Buffer subarray keeps sharing its parent's backing storage: the
+// restore must rebrand the decoded view in place. Copying through
+// Buffer.from would fork every subarray onto its own ArrayBuffer, reset
+// byteOffset, and double the peak allocation for spilled Buffers.
+func TestBootstrapSnapshotRestorePreservesBufferSubarrayAliasing(t *testing.T) {
+	t.Parallel()
+
+	src := startWorker(t, "test-alias-a", 1)
+	initBuiltinWorker(t, src, nil, nil)
+	done, blobs := src.evalSimple(1, `
+		const buf = Buffer.alloc(64);
+		const sub = buf.subarray(8, 16);
+		const bigBuf = Buffer.alloc(8192);
+		const bigSub = bigBuf.subarray(8100, 8192);
+		return "saved";
+	`)
+	if !done.OK {
+		t.Fatalf("setup cell failed: %s", done.Error)
+	}
+	if done.CheckpointError != "" {
+		t.Fatalf("setup checkpoint failed: %s", done.CheckpointError)
+	}
+	if len(blobs) == 0 {
+		t.Fatal("expected the 8 KiB Buffer to spill into a blob")
+	}
+
+	dst := startWorker(t, "test-alias-b", 1)
+	initBuiltinWorker(t, dst, done.WorkspaceSnapshot, blobs)
+	after, _ := dst.evalSimple(1, `
+		sub[1] = 42;
+		bigSub[91] = 43;
+		return [
+			Buffer.isBuffer(sub),
+			sub.buffer === buf.buffer,
+			sub.byteOffset,
+			sub.length,
+			buf[9],
+			Buffer.isBuffer(bigSub),
+			bigSub.buffer === bigBuf.buffer,
+			bigSub.byteOffset,
+			bigSub.length,
+			bigBuf[8191],
+		].join("|");
+	`)
+	if !after.OK {
+		t.Fatalf("cell after restore failed: %s", after.Error)
+	}
+	var got string
+	if err := json.Unmarshal(after.Result, &got); err != nil {
+		t.Fatalf("decode result: %v", err)
+	}
+	want := "true|true|8|8|42|true|true|8100|92|43"
+	if got != want {
+		t.Fatalf("restored subarray aliasing = %q, want %q\nfailed parts: %s", got, want, strings.Join(mismatchParts(got, want), ", "))
+	}
+}
+
+func TestWorkerDoesNotLeakUnusedBase64Globals(t *testing.T) {
+	t.Parallel()
+	h := startWorker(t, "test-no-b64-globals", 1)
+	h.initOK(nil, nil)
+	done, _ := h.evalSimple(1, `return typeof globalThis.__evenerU8ToBase64__ + "|" + typeof globalThis.__evenerBase64ToU8__;`)
+	if !done.OK {
+		t.Fatalf("cell failed: %s", done.Error)
+	}
+	var got string
+	if err := json.Unmarshal(done.Result, &got); err != nil || got != "undefined|undefined" {
+		t.Fatalf("base64 globals = %q (err=%v), want \"undefined|undefined\"", got, err)
+	}
+}
+
+func TestCompileCellBlankedImportPreservesStatementBoundaryBeforeArrayLiteral(t *testing.T) {
+	t.Parallel()
+	h := startWorker(t, "test-import-asi", 1)
+	initBuiltinWorker(t, h, nil, nil)
+	done, _ := h.evalSimple(1, "const out = []\nout.push('start')\nimport f from 'fs';\n[typeof f.readFileSync].forEach(v => out.push(v))\nreturn out.join('|')")
+	if !done.OK {
+		t.Fatalf("ASI import cell failed: code=%q err=%q", done.ErrorCode, done.Error)
+	}
+	var got string
+	if err := json.Unmarshal(done.Result, &got); err != nil || got != "start|function" {
+		t.Fatalf("ASI import result = %q (err=%v), want %q", got, err, "start|function")
+	}
+}
+
+func TestDefaultWorkerKeepsNodeGlobalNamesUsableForDeclarationsStoreAndRestore(t *testing.T) {
+	t.Parallel()
+	h := startWorker(t, "test-default-no-node-globals", 1)
+	h.initOK(nil, nil)
+
+	done1, blobs := h.evalSimple(1, `
+		const path = 'reports/summary.txt';
+		const fs = 42;
+		store('Buffer', 'raw');
+		return [path, fs, load('Buffer')].join('|');
+	`)
+	if !done1.OK {
+		t.Fatalf("default worker rejected Node global names without BootstrapJS: code=%q err=%q", done1.ErrorCode, done1.Error)
+	}
+	var got1 string
+	if err := json.Unmarshal(done1.Result, &got1); err != nil || got1 != "reports/summary.txt|42|raw" {
+		t.Fatalf("cell 1 result = %q (err=%v), want %q", got1, err, "reports/summary.txt|42|raw")
+	}
+
+	h2 := startWorker(t, "test-default-no-node-globals", 2)
+	h2.initOK(done1.WorkspaceSnapshot, blobs)
+	done2, _ := h2.evalSimple(2, `return [path, fs, load('Buffer')].join('|');`)
+	if !done2.OK {
+		t.Fatalf("restored default worker cell failed: code=%q err=%q", done2.ErrorCode, done2.Error)
+	}
+	var got2 string
+	if err := json.Unmarshal(done2.Result, &got2); err != nil || got2 != "reports/summary.txt|42|raw" {
+		t.Fatalf("restored cell result = %q (err=%v), want %q", got2, err, "reports/summary.txt|42|raw")
+	}
+}

@@ -148,7 +148,7 @@ const cloneBootstrapJS = `
     throw marker;
   };
 
-  const RESERVED_WS_KEYS = {
+  const CORE_RESERVED_WS_KEYS = {
     tools: true,
     artifacts: true,
     llm: true,
@@ -162,10 +162,22 @@ const cloneBootstrapJS = `
     exit: true,
     __cellSettled: true,
     __hostCall: true,
+    __hostCallSync: true,
+  };
+
+  const OPTIONAL_NODE_WS_KEYS = {
+    fs: true,
+    path: true,
+    Buffer: true,
+    process: true,
+    require: true,
   };
 
   function isReservedWsKey(k) {
-    return Object.prototype.hasOwnProperty.call(RESERVED_WS_KEYS, k) || k.startsWith("__evener");
+    if (Object.prototype.hasOwnProperty.call(CORE_RESERVED_WS_KEYS, k) || k.startsWith("__evener")) {
+      return true;
+    }
+    return Object.prototype.hasOwnProperty.call(OPTIONAL_NODE_WS_KEYS, k) && typeof globalThis[k] !== "undefined";
   }
 
   globalThis.store = function(key, val) {
@@ -336,6 +348,18 @@ const cloneBootstrapJS = `
     const manifest = [];
     const seen = new Map();
     const spills = [];
+    // One O(1) identity map over the built-in module registry so encode does
+    // not walk the registry per object node; first registry key wins, matching
+    // for...in order.
+    const builtinByVal = new Map();
+    const builtinReg = globalThis.__evenerBuiltinModules__;
+    if (builtinReg) {
+      for (const k in builtinReg) {
+        if (Object.prototype.hasOwnProperty.call(builtinReg, k) && !builtinByVal.has(builtinReg[k])) {
+          builtinByVal.set(builtinReg[k], k);
+        }
+      }
+    }
     let totalSpillBytes = 0;
     let nextID = 1;
     let nodeCount = 0;
@@ -390,6 +414,10 @@ const cloneBootstrapJS = `
       if (seen.has(v)) {
         return { $t: "ref", id: seen.get(v) };
       }
+      if (typeof v === "object" && v !== null) {
+        const bmod = builtinByVal.get(v);
+        if (bmod !== undefined) return { $t: "builtin", m: bmod };
+      }
       const id = nextID++;
       seen.set(v, id);
 
@@ -411,7 +439,10 @@ const cloneBootstrapJS = `
       }
       if (v instanceof Uint8Array) {
         const bufNode = encode(v.buffer);
-        return { $t: "u8v", id, buf: bufNode, o: v.byteOffset, l: v.byteLength };
+        const u8vNode = { $t: "u8v", id, buf: bufNode, o: v.byteOffset, l: v.byteLength };
+        // Only a runtime Buffer carries the brand the restore side rebrands.
+        if (typeof Buffer !== "undefined" && typeof Buffer.isBuffer === "function" && Buffer.isBuffer(v)) u8vNode.ib = true;
+        return u8vNode;
       }
       if (v instanceof Map) {
         const entries = [];
@@ -645,8 +676,21 @@ const cloneBootstrapJS = `
           const view = base instanceof ArrayBuffer
             ? new Uint8Array(base, offset, length)
             : new Uint8Array(base.buffer, base.byteOffset + offset, length);
+          // Rebrand the decoded view in place so a restored Buffer keeps
+          // sharing backing storage with other views over the same buffer;
+          // a Buffer.from copy would fork the storage and reset byteOffset.
+          if (node.ib && typeof Buffer === "function" && Buffer.prototype) {
+            Object.setPrototypeOf(view, Buffer.prototype);
+          }
           if (node.id !== undefined) refs.set(node.id, view);
           return view;
+        }
+        case "builtin": {
+          const reg = globalThis.__evenerBuiltinModules__;
+          if (!reg || !Object.prototype.hasOwnProperty.call(reg, node.m)) {
+            throw new Error("unknown built-in module alias: " + String(node.m));
+          }
+          return reg[node.m];
         }
         case "blob": {
           const typedKey = node.kind + ":" + node.blob_id;
@@ -735,13 +779,19 @@ const cloneBootstrapJS = `
       }
     }
 
+    // Decode every entry first so circular reference ids defined under a
+    // reserved name still populate the ref table, then suppress reserved
+    // names only when publishing: skipping the decode used to fail the whole
+    // restore with "missing circular reference id" for aliased objects.
     const nextWS = Object.create(null);
     for (let i = 0; i < envelope.bindings.length; i++) {
       const pair = envelope.bindings[i];
-      if (isReservedWsKey(String(pair[0]))) {
+      const key = String(pair[0]);
+      const val = decode(pair[1]);
+      if (isReservedWsKey(key)) {
         continue;
       }
-      nextWS[pair[0]] = decode(pair[1]);
+      nextWS[key] = val;
     }
     globalThis.__evener_ws__ = nextWS;
     return globalThis.__evenerManifest__();

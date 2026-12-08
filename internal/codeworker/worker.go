@@ -63,6 +63,18 @@ type worker struct {
 	pendingHostCalls  map[string]*pendingHostCall
 	shutdownRequested bool
 
+	// incoming mirrors the channel Run hands to readLoop, so a sync host call can block on it from inside a VM callback.
+	incoming chan readResult
+	// deferredFrames parks async responses that arrive while a __hostCallSync
+	// callback blocks the VM goroutine: resolving them mid-callback would
+	// re-enter QuickJS, so the evalCell loop delivers them instead.
+	deferredFrames []codemodewire.Frame
+	// incomingErr holds a non-EOF read-loop error observed by a sync host call, so Run reports it.
+	incomingErr error
+	// installedNodeGlobals records which optional Node runtime globals
+	// (fs, path, Buffer, process, require) BootstrapJS installed at init.
+	installedNodeGlobals map[string]bool
+
 	// Coordinates frame-reader cancel_cell arrival (including cancels arriving
 	// before evalCell starts) with the VM goroutine's goroutine-safe
 	// vm.Interrupt() driver.
@@ -125,10 +137,15 @@ func Run(in io.Reader, out io.Writer, buildID string) error {
 	}
 
 	incoming := make(chan readResult, 64)
+	w.incoming = incoming
 	go w.readLoop(fr, incoming)
 
 	for {
 		if w.shutdownRequested {
+			// hostCallSync records only real (non-EOF) read-loop errors.
+			if w.incomingErr != nil {
+				return w.incomingErr
+			}
 			return nil
 		}
 		res, ok := <-incoming
@@ -149,7 +166,7 @@ func Run(in io.Reader, out io.Writer, buildID string) error {
 			if frame.WorkerEpoch != w.workerEpoch {
 				continue
 			}
-			if err := w.evalCell(frame, incoming); err != nil {
+			if err := w.evalCell(frame); err != nil {
 				return err
 			}
 		case codemodewire.FrameCancelCell, codemodewire.FrameHostResponse:
@@ -174,8 +191,8 @@ func (w *worker) registerBindings() error {
 			return pc.Promise
 		}
 
-		// Synchronous settlement fence checked BEFORE emitting any host_call frame.
-		if w.cellSettled || w.activeCellGen == 0 || w.isCancelled(w.activeCellGen) || w.isJSCellSettled() {
+		// Settlement fence checked BEFORE emitting any host_call frame.
+		if w.cellFenced() {
 			return reject("cell already settled")
 		}
 
@@ -200,14 +217,7 @@ func (w *worker) registerBindings() error {
 			if v, err := args[1].Any(); err == nil {
 				switch x := v.(type) {
 				case string:
-					trimmed := strings.TrimSpace(x)
-					if trimmed == "" {
-						argsRaw = json.RawMessage(`{}`)
-					} else if json.Valid([]byte(trimmed)) {
-						argsRaw = json.RawMessage(trimmed)
-					} else if quoted, mErr := json.Marshal(x); mErr == nil {
-						argsRaw = quoted
-					}
+					argsRaw = hostCallArgJSON(x)
 				case nil:
 					argsRaw = json.RawMessage(`null`)
 				default:
@@ -238,8 +248,18 @@ func (w *worker) registerBindings() error {
 		return err
 	}
 
+	// __hostCallSync is the synchronous host-call RPC: one host_call frame,
+	// then block until its own response, a cancel, or shutdown. It runs inside
+	// vm.EvalValue/ExecutePendingJobs so it must never re-enter the VM; other
+	// in-flight async responses park on deferredFrames for the evalCell loop.
+	if err := w.vm.RegisterFunc("__hostCallSync", func(method, payloadJSON string) string {
+		return w.hostCallSync(method, payloadJSON)
+	}, false); err != nil {
+		return err
+	}
+
 	if err := w.vm.RegisterFunc("__cellEmitOutput__", func(channel, data string) {
-		if w.cellSettled || w.activeCellGen == 0 || w.isCancelled(w.activeCellGen) || w.isJSCellSettled() {
+		if w.cellFenced() {
 			return
 		}
 		_ = w.emitChunkedCellOutput(w.activeCellGen, w.activeCellReqID, channel, data)
@@ -340,6 +360,7 @@ func (w *worker) performHandshake(fr *codemodewire.FrameReader) error {
 		if _, err := w.vm.Eval(initPayload.BootstrapJS, quickjs.EvalGlobal); err != nil {
 			return fail(codemodewire.ErrCodeRestoreFailed, fmt.Errorf("bootstrap_js failed: %w", err))
 		}
+		w.installedNodeGlobals = w.probeInstalledNodeGlobals()
 	}
 
 	blobs, err := w.readInitBlobs(fr, initPayload.BlobIDs)
@@ -455,7 +476,7 @@ func (w *worker) readLoop(fr *codemodewire.FrameReader, out chan<- readResult) {
 	}
 }
 
-func (w *worker) evalCell(frame codemodewire.Frame, incoming <-chan readResult) error {
+func (w *worker) evalCell(frame codemodewire.Frame) error {
 	var payload codemodewire.EvalCellPayload
 	if err := codemodewire.DecodePayload(frame, &payload); err != nil {
 		return w.sendFrame(codemodewire.FrameCellDone, frame.CellGen, frame.ReqID, codemodewire.CellDonePayload{
@@ -485,6 +506,7 @@ func (w *worker) evalCell(frame codemodewire.Frame, incoming <-chan readResult) 
 		w.activeCellGen = 0
 		w.activeCellReqID = ""
 		w.freePendingHostCalls()
+		w.deferredFrames = nil
 	}()
 
 	preKeys := w.snapshotWorkspaceKeySet()
@@ -498,7 +520,16 @@ func (w *worker) evalCell(frame codemodewire.Frame, incoming <-chan readResult) 
 		return w.finishAfterCancel(frame, preKeys)
 	}
 
-	compiled, lineMap, err := CompileCellMapped(payload.Code)
+	var (
+		compiled string
+		lineMap  []int
+		err      error
+	)
+	if len(w.installedNodeGlobals) == 0 {
+		compiled, lineMap, err = CompileCellMapped(payload.Code)
+	} else {
+		compiled, lineMap, err = CompileCellMappedWithGlobals(payload.Code, w.installedNodeGlobals)
+	}
 	if err != nil {
 		w.markSettled()
 		return w.sendCellDoneBounded(cellGen, frame.ReqID, codemodewire.CellDonePayload{
@@ -548,6 +579,20 @@ func (w *worker) evalCell(frame codemodewire.Frame, incoming <-chan readResult) 
 			break
 		}
 
+		// Deliver one parked response per loop iteration so drainJobsInterruptible
+		// and the settlement check run before any subsequent parked reply, letting
+		// settlement reject remaining calls instead of resolving them late.
+		if len(w.deferredFrames) > 0 {
+			df := w.deferredFrames[0]
+			if len(w.deferredFrames) == 1 {
+				w.deferredFrames = nil
+			} else {
+				w.deferredFrames = w.deferredFrames[1:]
+			}
+			w.deliverHostResponse(df)
+			continue
+		}
+
 		// Unsettled-promise deadlock detection: queue drained with zero in-flight host calls.
 		if len(w.pendingHostCalls) == 0 {
 			w.markSettled()
@@ -559,7 +604,7 @@ func (w *worker) evalCell(frame codemodewire.Frame, incoming <-chan readResult) 
 			})
 		}
 
-		res, ok := <-incoming
+		res, ok := <-w.incoming
 		if !ok || res.err != nil {
 			if res.err != nil && !errors.Is(res.err, io.EOF) {
 				return res.err
@@ -895,6 +940,123 @@ func (w *worker) deliverHostResponse(frame codemodewire.Frame) {
 	}
 	defer errVal.Free()
 	_, _ = pc.reject.Call(quickjs.UndefinedValue, errVal)
+}
+
+// syncHostCallEnvelopeError builds the local failure envelope a sync host call
+// answers with, keeping the HostResponsePayload shape bootstrap.js decodes.
+func syncHostCallEnvelopeError(code, message string) string {
+	// This payload shape always marshals; the wire path below uses the same
+	// no-HTML-escape encoder every other frame uses.
+	b, _ := codemodewire.MarshalNoEscapeHTML(codemodewire.HostResponsePayload{
+		OK:    false,
+		Error: &codemodewire.HostError{Name: "HostError", Code: code, Message: message},
+	})
+	return string(b)
+}
+
+// hostCallArgJSON coerces a raw payload string for both bindings: valid JSON passes through, other strings are quoted, empty is {}.
+func hostCallArgJSON(raw string) json.RawMessage {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return json.RawMessage(`{}`)
+	}
+	if json.Valid([]byte(trimmed)) {
+		return json.RawMessage(trimmed)
+	}
+	if quoted, err := json.Marshal(raw); err == nil {
+		return quoted
+	}
+	return json.RawMessage(`{}`)
+}
+
+// cellFenced reports whether the active cell is settled or cancelled — the fence every VM-to-host emission checks.
+func (w *worker) cellFenced() bool {
+	return w.cellSettled || w.activeCellGen == 0 || w.isCancelled(w.activeCellGen) || w.isJSCellSettled()
+}
+
+func (w *worker) probeInstalledNodeGlobals() map[string]bool {
+	val, err := w.vm.Eval(`(() => {
+		const out = [];
+		for (const k of ["fs", "path", "Buffer", "process", "require"]) {
+			if (typeof globalThis[k] !== "undefined") out.push(k);
+		}
+		return JSON.stringify(out);
+	})()`, quickjs.EvalGlobal)
+	if err != nil {
+		return nil
+	}
+	var names []string
+	if s, ok := val.(string); ok {
+		_ = json.Unmarshal([]byte(s), &names)
+	}
+	if len(names) == 0 {
+		return nil
+	}
+	installed := make(map[string]bool, len(names))
+	for _, name := range names {
+		installed[name] = true
+	}
+	return installed
+}
+
+// hostCallSync performs one synchronous host-call RPC on the VM goroutine.
+func (w *worker) hostCallSync(method, payloadJSON string) string {
+	if strings.TrimSpace(method) == "" {
+		return syncHostCallEnvelopeError("bad_request", "host call method must be a non-empty string")
+	}
+	// Same settlement fence as the async binding, and a hard requirement here:
+	// nobody would answer, and the VM goroutine would block forever.
+	if w.cellFenced() {
+		return syncHostCallEnvelopeError("cell_settled", "cell already settled")
+	}
+	if len(w.pendingHostCalls) >= codemodewire.MaxOutstandingHostCalls {
+		return syncHostCallEnvelopeError("max_outstanding_host_calls", fmt.Sprintf("max outstanding host calls (%d) exceeded", codemodewire.MaxOutstandingHostCalls))
+	}
+	cellGen := w.activeCellGen
+	w.nextHostCallSeq++
+	reqID := fmt.Sprintf("hcs_%d_%d", cellGen, w.nextHostCallSeq)
+	if err := w.sendFrame(codemodewire.FrameHostCall, cellGen, reqID, codemodewire.HostCallPayload{
+		Method: method,
+		Args:   hostCallArgJSON(payloadJSON),
+	}); err != nil {
+		return syncHostCallEnvelopeError("send_failed", err.Error())
+	}
+	for {
+		res, ok := <-w.incoming
+		if !ok || res.err != nil {
+			if res.err != nil && !errors.Is(res.err, io.EOF) {
+				w.incomingErr = res.err
+			}
+			w.shutdownRequested = true
+			return syncHostCallEnvelopeError("worker_input_closed", "worker input closed")
+		}
+		switch res.frame.Type {
+		case codemodewire.FrameHostResponse:
+			f := res.frame
+			if f.WorkerEpoch == w.workerEpoch && f.CellGen == cellGen && f.ReqID == reqID {
+				if len(f.Payload) == 0 {
+					return `{"ok":true}`
+				}
+				return string(f.Payload)
+			}
+			// Park only same-epoch, same-generation responses for in-flight async calls of this cell.
+			if f.WorkerEpoch != w.workerEpoch || f.CellGen != cellGen {
+				continue
+			}
+			if _, pending := w.pendingHostCalls[f.ReqID]; pending {
+				w.deferredFrames = append(w.deferredFrames, f)
+			}
+			// Responses for unknown reqIDs are stale; the evalCell loop drops
+			// them the same way.
+		case codemodewire.FrameCancelCell:
+			if res.frame.WorkerEpoch == w.workerEpoch && res.frame.CellGen == cellGen {
+				return syncHostCallEnvelopeError(codemodewire.ErrCodeInterrupted, "InternalError: interrupted")
+			}
+		case codemodewire.FrameShutdown:
+			w.shutdownRequested = true
+			return syncHostCallEnvelopeError("worker_shutdown", "worker shutting down")
+		}
+	}
 }
 
 func (w *worker) rejectPendingHostCalls(reason string) {
