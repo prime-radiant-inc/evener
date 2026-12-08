@@ -12,6 +12,7 @@ import (
 	acp "github.com/coder/acp-go-sdk"
 
 	"primeradiant.com/evener/agent"
+	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/schema"
 	taskpkg "primeradiant.com/evener/agent/task"
@@ -267,6 +268,24 @@ func serveACP(ctx context.Context, cancel context.CancelFunc, deps serveDeps, pr
 	hooks := srv.TranscriptHistoryHooks(id)
 	w.store.SetHistoryHooks(hooks.Recorded, hooks.Published)
 	srv.ReplaceAppIdentity(prepared.WithRecordedLength(w.store.RecordedLength()).WithBootGeneration(w.store.BootGeneration()), nil)
+	if resume != "" {
+		// ACP has no native session to sample, so seed the envelope's
+		// shared-notes carriers from the persisted whiteboard. A resumed root
+		// keeps serving its saved notes even when the harness could not restore
+		// the session; without this seed its thread/read would report none.
+		if meta, err := schema.LoadSessionMeta(stateDir, id); err != nil {
+			serveLogf(deps.serveDiag, id, "ACP resume: read saved whiteboard: %v", err)
+		} else {
+			srv.RecordAppEvent(events.New(events.NotesUpdatedData{HumanNote: meta.HumanNote, AgentNote: meta.AgentNote}))
+			if len(meta.SessionURLs) > 0 {
+				urls := make([]events.SessionURLData, 0, len(meta.SessionURLs))
+				for _, entry := range meta.SessionURLs {
+					urls = append(urls, events.SessionURLData{ID: entry.ID, URL: entry.URL, Label: entry.Label, AddedBy: entry.AddedBy, AddedAt: entry.AddedAt})
+				}
+				srv.RecordAppEvent(events.New(events.UrlsUpdatedData{URLs: urls}))
+			}
+		}
+	}
 	w.srv = srv
 	w.child = child
 	srv.UpdateSessionInfo(id, "", "")

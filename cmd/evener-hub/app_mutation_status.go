@@ -31,6 +31,11 @@ func hubMutationStatus(ctx context.Context, cfg hubcore.WebConfig, sources *apps
 		if ok {
 			resp, callErr := status.MutationStatus(ctx, params)
 			if callErr == nil {
+				receipts, mergeErr := mergePersistedNativeReceipts(ctx, cfg, params, resp.Receipts)
+				if mergeErr != nil {
+					return appwire.MutationStatusResponse{}, mergeErr
+				}
+				resp.Receipts = receipts
 				if resp.Receipts == nil {
 					resp.Receipts = []appwire.MutationReceipt{}
 				}
@@ -63,6 +68,25 @@ func hubMutationStatus(ctx context.Context, cfg hubcore.WebConfig, sources *apps
 		return appwire.MutationStatusResponse{Receipts: receipts}, nil
 	}
 	return appwire.MutationStatusResponse{}, srcErr
+}
+
+// mergePersistedNativeReceipts folds the native mutation snapshot into a live
+// source's answer. A live owner journals the vendor turns it dispatched in
+// acp.json and the headless human verbs in mutations/<id>.json; its own status
+// function reads only the former. Without this merge a live opted-in ACP root
+// answers successfully with no receipts for a note it just applied. The
+// saved/fallback branch reads both stores for the same reason, with the same
+// same-ID precedence and requested-order rules.
+func mergePersistedNativeReceipts(ctx context.Context, cfg hubcore.WebConfig, params appwire.MutationStatusParams, live []appwire.MutationReceipt) ([]appwire.MutationReceipt, error) {
+	entry, ok := savedEntryForRead(ctx, cfg, appwire.ThreadReadParams{Ref: params.Ref, ThreadID: params.ThreadID})
+	if !ok || entry.StateDir == "" {
+		return live, nil
+	}
+	nativeReceipts, err := agent.ReadPersistedClientMutationStatus(entry.StateDir, entry.Meta.ID, params.ClientMutationIDs)
+	if err != nil {
+		return nil, appwire.InternalError("read persisted mutation status: " + err.Error())
+	}
+	return mergeMutationReceipts(params.ClientMutationIDs, live, nativeReceipts), nil
 }
 
 // mergeMutationReceipts answers the requested ids from both stores of an ACP
