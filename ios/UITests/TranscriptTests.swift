@@ -168,7 +168,8 @@ final class TranscriptTests: EvenerUITestCase {
     }
 
     func testTheLongConversationReadsAsAPage() {
-        openLongConversation()
+        launch("-demo", "-session", "long", "-sheet", "settings")
+        setTranscriptVerbosity("full")
         // With "Open at unread" on, it opens at the first finished reply the
         // person has not seen, or else at the live end: a reply is on screen.
         XCTAssertNotNil(onScreen("transcript.row.assistant"))
