@@ -12,7 +12,7 @@ import type {
 } from "@evener/appwire-client";
 import type { PluginComponentsEntry } from "@evener/appwire-client/state/extensions";
 import type { ReactElement } from "react";
-import { type CadenceState, Chip, ListRow, StatusDot, Switch } from "../../widgets";
+import { type CadenceState, Chip, ListRow, StatusDot, Switch, VisuallyHidden } from "../../widgets";
 import { requireClass } from "../../widgets/internal/requireClass";
 import { hasPresentComponents, PluginContentsList, PluginLoadWarnings } from "./PluginContents";
 import { countsSummary, hookTotal } from "./pluginCounts";
@@ -73,7 +73,15 @@ export function InstalledPluginRow({
       data-mode="installed"
       aria-current={selected ? "true" : undefined}
       leading={<StatusDot state={pluginStatus(entry)} />}
-      label={entry.plugin}
+      label={
+        <>
+          {entry.plugin}
+          {/* The group header owns the visible marketplace, but a buttons-mode
+              list drops group context, so the name carries the pair the
+              protocol addresses an installed plugin by. */}
+          <VisuallyHidden>{` from ${entry.marketplace}`}</VisuallyHidden>
+        </>
+      }
       chips={chips.length > 0 ? chips : undefined}
       meta={
         <>

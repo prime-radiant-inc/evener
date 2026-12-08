@@ -79,9 +79,9 @@ test("an absent, loading, or error cache entry keeps the version-only meta", () 
   const identity = `v${INSTALLED.version}`;
   const { rerender } = render(<InstalledPluginRow entry={INSTALLED} onOpen={() => {}} />);
   const row = () => screen.getByRole("button", { name: /superpowers/ });
-  expect(row().textContent).toBe(`${INSTALLED.plugin}${identity}`);
+  expect(row().textContent).toBe(`${INSTALLED.plugin} from ${INSTALLED.marketplace}${identity}`);
   rerender(<InstalledPluginRow entry={INSTALLED} components={{ status: "loading" }} onOpen={() => {}} />);
-  expect(row().textContent).toBe(`${INSTALLED.plugin}${identity}`);
+  expect(row().textContent).toBe(`${INSTALLED.plugin} from ${INSTALLED.marketplace}${identity}`);
   rerender(
     <InstalledPluginRow
       entry={INSTALLED}
@@ -89,7 +89,15 @@ test("an absent, loading, or error cache entry keeps the version-only meta", () 
       onOpen={() => {}}
     />,
   );
-  expect(row().textContent).toBe(`${INSTALLED.plugin}${identity}`);
+  expect(row().textContent).toBe(`${INSTALLED.plugin} from ${INSTALLED.marketplace}${identity}`);
+});
+
+test("an installed row's accessible name carries its marketplace", () => {
+  render(<InstalledPluginRow entry={INSTALLED} onOpen={() => {}} />);
+  // A screen reader's buttons list drops the group header, so the name must
+  // still tell two same-named plugins from different marketplaces apart -
+  // the pair is the protocol's address for an installed plugin.
+  expect(screen.getByRole("button", { name: /superpowers.*obra-plugins/ })).toBeTruthy();
 });
 
 test("an installed row carries aria-current when its sheet is open and no disclosure attributes", () => {
