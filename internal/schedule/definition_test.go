@@ -635,3 +635,31 @@ enabled = false
 		t.Errorf("unterminatedLiteral RootEnabled = %v, want nil (must not read string body as root key)", *fe.RootEnabled)
 	}
 }
+
+func TestReadRootEnabled_TrailingBackslashInBrokenBasicString(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	lfPath := writeTOML(t, dir, "lf-backslash.toml", "cron = \"30 8 * * *\\\nenabled = false # \"disabled by user\"\n")
+	if got := ReadRootEnabled(lfPath); got == nil || *got {
+		t.Fatalf("ReadRootEnabled(LF after stray backslash) = %v, want *false", got)
+	}
+
+	crlfPath := writeTOML(t, dir, "crlf-backslash.toml", "cron = \"30 8 * * *\\\r\nenabled = false # \"disabled by user\"\r\n")
+	if got := ReadRootEnabled(crlfPath); got == nil || *got {
+		t.Fatalf("ReadRootEnabled(CRLF after stray backslash) = %v, want *false", got)
+	}
+
+	if _, err := scanBasicString([]byte("\"unterminated\\\nstill-next-line\""), 0); err == nil {
+		t.Fatal("scanBasicString accepted newline after stray trailing backslash, want error")
+	}
+	if _, err := scanBasicString([]byte("\"eof-backslash\\"), 0); err == nil {
+		t.Fatal("scanBasicString accepted EOF after trailing backslash, want error")
+	}
+
+	// Valid escaped quote inside basic string must stay intact.
+	validPath := writeTOML(t, dir, "valid-escape.toml", "prompt = \"say \\\"hi\\\"\"\nenabled = false\n")
+	if got := ReadRootEnabled(validPath); got == nil || *got {
+		t.Fatalf("ReadRootEnabled(valid escaped quote) = %v, want *false", got)
+	}
+}

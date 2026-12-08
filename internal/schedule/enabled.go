@@ -302,6 +302,9 @@ func scanBasicString(src []byte, start int) (int, error) {
 	for i < len(src) {
 		switch src[i] {
 		case '\\':
+			if i+1 >= len(src) || src[i+1] == '\n' || src[i+1] == '\r' {
+				return 0, errors.New("unterminated basic string")
+			}
 			i += 2
 		case '"':
 			return i + 1, nil
