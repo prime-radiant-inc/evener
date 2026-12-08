@@ -514,17 +514,18 @@ func toolCallsFromParts(parts []llm.ContentPart) []map[string]any {
 }
 
 func toChatToolChoice(tc llm.ToolChoice) (any, error) {
-	switch strings.ToLower(strings.TrimSpace(tc.Mode)) {
-	case "", "auto":
+	mode, err := llm.NormalizeToolChoice(tc)
+	if err != nil {
+		return nil, err
+	}
+	switch mode {
+	case "auto":
 		return "auto", nil
 	case "none":
 		return "none", nil
 	case "required":
 		return "required", nil
 	case "named":
-		if strings.TrimSpace(tc.Name) == "" {
-			return nil, &llm.ConfigurationError{Message: "tool_choice mode=named requires name"}
-		}
 		return map[string]any{
 			"type":     "function",
 			"function": map[string]any{"name": tc.Name},

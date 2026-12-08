@@ -34,8 +34,12 @@ func cacheMarker(ttl string) map[string]any {
 func applyAnthropicTools(body map[string]any, req llm.Request, webSearch bool) error {
 	includeTools := len(req.Tools) > 0
 	if req.ToolChoice != nil {
-		switch strings.ToLower(strings.TrimSpace(req.ToolChoice.Mode)) {
-		case "", "auto":
+		mode, tcErr := llm.NormalizeToolChoice(*req.ToolChoice)
+		if tcErr != nil {
+			return tcErr
+		}
+		switch mode {
+		case "auto":
 			if includeTools {
 				body["tool_choice"] = map[string]any{"type": "auto"}
 			}
@@ -46,9 +50,6 @@ func applyAnthropicTools(body map[string]any, req llm.Request, webSearch bool) e
 				body["tool_choice"] = map[string]any{"type": "any"}
 			}
 		case "named":
-			if strings.TrimSpace(req.ToolChoice.Name) == "" {
-				return &llm.ConfigurationError{Message: "tool_choice mode=named requires name"}
-			}
 			if includeTools {
 				body["tool_choice"] = map[string]any{"type": "tool", "name": req.ToolChoice.Name}
 			}
