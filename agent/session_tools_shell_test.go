@@ -1754,22 +1754,140 @@ func TestShellStructuredValue_UnwindowedAndCapped(t *testing.T) {
 
 	t.Run("streaming truncated tail and buffered combined-cap overflow report truncated=true", func(t *testing.T) {
 		t.Parallel()
-		// 1. Streaming shellResult with res.Truncated=true (e.g. >1 KiB tail on timeout)
-		// must report truncated=true even when len(Output) <= 256 KiB.
-		st, err := marshalCompleteOrHandleResult(shellResult{
-			Status:     string(jobstore.StatusCommandKilled),
-			Reason:     "run_timeout",
-			Output:     "short tail after timeout",
-			TotalBytes: 4096,
-			Truncated:  true,
-			settle:     func(keep bool) string { return "job_timeout_tail" },
-		}, shellToolResultDefaultMaxChars, 0, false)
+		// 1a. Streaming foreground timeout promotion via reg.ExecuteCall with >1 KiB
+		// output exercises marshalShellToolResult -> dispatchedResult end to end.
+		sPromo := newShellToolTestSession(t, SessionConfig{
+			DefaultCommandTimeoutMS: 100,
+			MaxCommandTimeoutMS:     100,
+		})
+		promoClk := agenttest.NewFakeClock()
+		sPromo.jobManager.clock = promoClk
+
+		promoArgs, err := json.Marshal(map[string]any{
+			"command": "printf '%02048d\\n' 1; " + idleShellCommand,
+		})
 		if err != nil {
-			t.Fatalf("marshalCompleteOrHandleResult: %v", err)
+			t.Fatalf("marshal promo args: %v", err)
 		}
-		sv := st.StructuredValue.(map[string]any)
+		promoResCh := make(chan tool.ExecResult, 1)
+		go func() {
+			promoResCh <- sPromo.reg.ExecuteCall(context.Background(), sPromo.env, llm.ToolCallData{
+				ID:        "shell_stream_fg_timeout",
+				Name:      "shell",
+				Arguments: promoArgs,
+			})
+		}()
+		promoClk.BlockUntil(1)
+		testwait.Until(t, "streaming shell output before foreground promotion", func() bool {
+			sPromo.jobManager.mu.Lock()
+			defer sPromo.jobManager.mu.Unlock()
+			for _, run := range sPromo.jobManager.running {
+				if run.output.Len() >= 2048 {
+					return true
+				}
+			}
+			return false
+		})
+		promoClk.Advance(time.Second)
+
+		var promoRes tool.ExecResult
+		select {
+		case promoRes = <-promoResCh:
+		// TRIPWIRE: the fake clock fired foreground promotion right before this
+		// select, so ExecuteCall normally returns in milliseconds; 30s guards
+		// only against a genuine hang.
+		case <-time.After(30 * time.Second):
+			t.Fatal("streaming shell did not return after foreground timeout promotion")
+		}
+		if promoRes.IsError {
+			t.Fatalf("streaming foreground timeout IsError = true (%s), want false", promoRes.Output)
+		}
+		promoSV, ok := promoRes.StructuredValue.(map[string]any)
+		if !ok {
+			t.Fatalf("streaming foreground timeout StructuredValue = %T (%#v), want map[string]any", promoRes.StructuredValue, promoRes.StructuredValue)
+		}
+		promoJobID, _ := promoSV["job_id"].(string)
+		if promoJobID == "" {
+			t.Fatalf("streaming foreground timeout StructuredValue[job_id] = %#v, want non-empty job_id", promoSV["job_id"])
+		}
+		t.Cleanup(func() {
+			_, _ = sPromo.jobManager.stop(promoJobID)
+			waitForShellDone(t, sPromo.jobManager, promoJobID)
+		})
+		if promoSV["status"] != string(jobstore.StatusRunning) || promoSV["timed_out"] != true || promoSV["truncated"] != true {
+			t.Fatalf("streaming foreground timeout StructuredValue = %#v, want running/timed_out=true/truncated=true", promoSV)
+		}
+
+		// 1b. Streaming foreground command exceeding max_runtime_ms after emitting >1 KiB
+		// exercises the registered shell handler -> runShell -> finishForegroundRuntimeTimeout
+		// -> marshalShellToolResult path (max_runtime_ms is intentionally hidden from the
+		// model-facing DefShell schema, so dispatch invokes the registered handler directly).
+		sStream := newShellToolTestSession(t, SessionConfig{
+			DefaultCommandTimeoutMS: 5000,
+			MaxCommandTimeoutMS:     5000,
+		})
+		clk := agenttest.NewFakeClock()
+		sStream.jobManager.clock = clk
+		shellTool := sStream.reg.Get("shell")
+		if shellTool == nil {
+			t.Fatal("shell tool not registered")
+		}
+		type execOut struct {
+			v   any
+			err error
+		}
+		streamResCh := make(chan execOut, 1)
+		go func() {
+			v, callErr := shellTool.Exec(context.Background(), sStream.env, map[string]any{
+				"command":        "printf '%02048d\\n' 1; " + idleShellCommand,
+				"max_runtime_ms": 1000,
+			})
+			streamResCh <- execOut{v: v, err: callErr}
+		}()
+		clk.BlockUntil(2)
+		testwait.Until(t, "streaming shell output before max_runtime_ms timeout", func() bool {
+			sStream.jobManager.mu.Lock()
+			defer sStream.jobManager.mu.Unlock()
+			for _, run := range sStream.jobManager.running {
+				if run.output.Len() >= 2048 {
+					return true
+				}
+			}
+			return false
+		})
+		clk.Advance(2 * time.Second)
+
+		var gotExec execOut
+		select {
+		case gotExec = <-streamResCh:
+		// TRIPWIRE: the fake clock fired max_runtime_ms right before this select,
+		// so the signalled shell normally returns in milliseconds; 30s guards only
+		// against a genuine hang.
+		case <-time.After(30 * time.Second):
+			t.Fatal("streaming shell did not return after max_runtime_ms")
+		}
+		if gotExec.err != nil {
+			t.Fatalf("streaming max_runtime_ms Exec err = %v", gotExec.err)
+		}
+		st, ok := gotExec.v.(tool.StateResult)
+		if !ok {
+			t.Fatalf("streaming max_runtime_ms result = %T, want tool.StateResult", gotExec.v)
+		}
+		sv, ok := st.StructuredValue.(map[string]any)
+		if !ok {
+			t.Fatalf("streaming timeout StructuredValue = %T (%#v), want map[string]any", st.StructuredValue, st.StructuredValue)
+		}
+		if jobID, _ := sv["job_id"].(string); jobID == "" {
+			t.Fatalf("streaming timeout StructuredValue[job_id] = %#v, want non-empty job_id", sv["job_id"])
+		}
+		if sv["status"] != string(jobstore.StatusStopped) {
+			t.Fatalf("streaming timeout StructuredValue[status] = %#v, want %q", sv["status"], jobstore.StatusStopped)
+		}
+		if sv["timed_out"] != true {
+			t.Fatalf("streaming timeout StructuredValue[timed_out] = %#v, want true", sv["timed_out"])
+		}
 		if sv["truncated"] != true {
-			t.Fatalf("streaming timeout tail StructuredValue[truncated] = %#v, want true", sv["truncated"])
+			t.Fatalf("streaming timeout StructuredValue[truncated] = %#v, want true", sv["truncated"])
 		}
 
 		// 2. Buffered path where stdout and stderr each fit under 256 KiB individually
