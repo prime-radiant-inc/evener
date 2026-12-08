@@ -2740,3 +2740,84 @@ func (s *recordingLocalReadSource) recorded() []recordedLocalRead {
 	defer s.mu.Unlock()
 	return slices.Clone(s.reads)
 }
+
+type remoteScriptedReadSource struct {
+	appsource.Source
+	id       string
+	readFunc func(ctx context.Context, params appwire.ThreadReadParams) (appwire.ThreadReadResponse, error)
+}
+
+func (s *remoteScriptedReadSource) ID() string { return s.id }
+
+func (s *remoteScriptedReadSource) ReadThread(ctx context.Context, params appwire.ThreadReadParams) (appwire.ThreadReadResponse, error) {
+	return s.readFunc(ctx, params)
+}
+
+func TestScheduleAdapter_PollTurnRemoteDeadSessionNotWedgedByLocalRoster(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+
+	hosts, err := hostreg.New([]hostreg.Host{
+		{Name: "peer-nb1", SSH: "peer-nb1.example"},
+		{Name: "peer-down", SSH: "peer-down.example"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	f := newScheduleAdapterFixture(t, nil)
+	f.cfg.RemoteHostRegistry = hosts
+	f.cfg.Roster = hubcore.NewRoster("", nil) // non-nil local roster, as in production
+	f.adapter.cfg = f.cfg
+
+	f.sources.Add(&remoteScriptedReadSource{
+		id: "peer-nb1",
+		readFunc: func(_ context.Context, params appwire.ThreadReadParams) (appwire.ThreadReadResponse, error) {
+			switch params.Ref {
+			case "peer-nb1:sess-gone":
+				return appwire.ThreadReadResponse{}, appwire.SessionUnavailable("thread not found: sess-gone")
+			case "peer-nb1:sess-saved":
+				return appwire.ThreadReadResponse{
+					BootGeneration: appwire.DaemonlessBootGeneration,
+					Thread: appwire.Thread{
+						ID:        "sess-saved",
+						SessionID: "sess-saved",
+						Status:    appwire.ThreadStatus{Type: appwire.ThreadStatusClosed},
+						Evener:    appwire.EvenerThread{Ref: "peer-nb1:sess-saved"},
+					},
+				}, nil
+			default:
+				return appwire.ThreadReadResponse{}, appwire.Unavailable("unexpected ref")
+			}
+		},
+	})
+
+	// 1. Sessionless remote target whose reachable peer returns thread-not-found
+	// must settle with ErrTargetMissing even when cfg.Roster != nil.
+	if rs, pollErr := f.adapter.PollTurn(ctx, "peer-nb1:sess-gone", "sess-gone", "turn_m1"); !errors.Is(pollErr, schedule.ErrTargetMissing) {
+		t.Fatalf("PollTurn(remote dead sessionless with Roster!=nil) = (%+v, %v), want ErrTargetMissing", rs, pollErr)
+	}
+
+	// 2. Saved remote target (daemonless/closed from remote Past) settles DaemonDead=true.
+	if rs, pollErr := f.adapter.PollTurn(ctx, "peer-nb1:sess-saved", "sess-saved", "turn-unrecorded"); pollErr != nil || !rs.DaemonDead {
+		t.Fatalf("PollTurn(remote saved daemonless with Roster!=nil) = (%+v, %v), want DaemonDead=true, nil err", rs, pollErr)
+	}
+
+	// 3. Unreachable configured remote peer (ErrSourceNotFound) still defers.
+	if rs, pollErr := f.adapter.PollTurn(ctx, "peer-down:sess-down", "sess-down", "turn_m1"); pollErr == nil || errors.Is(pollErr, schedule.ErrTargetMissing) || rs.DaemonDead {
+		t.Fatalf("PollTurn(unreachable configured peer with Roster!=nil) = (%+v, %v), want deferred transport error", rs, pollErr)
+	}
+
+	// 4. Local sessionless target with incomplete Roster discovery still defers.
+	runDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(runDir, "424242.json"), []byte("{"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	incompleteRoster := hubcore.NewRoster(runDir, nil).SetProcessAlive(func(int) bool { return true })
+	incompleteRoster.Refresh()
+	f.cfg.Roster = incompleteRoster
+	f.adapter.cfg = f.cfg
+	if rs, pollErr := f.adapter.PollTurn(ctx, "local:sess-local-unconfirmed", "sess-local-unconfirmed", "turn_m1"); pollErr == nil || errors.Is(pollErr, schedule.ErrTargetMissing) || rs.DaemonDead {
+		t.Fatalf("PollTurn(local sessionless, incomplete roster) = (%+v, %v), want deferred error", rs, pollErr)
+	}
+}

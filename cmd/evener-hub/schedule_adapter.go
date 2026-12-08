@@ -400,7 +400,11 @@ func (a *hubScheduleAdapter) PollTurn(ctx context.Context, ref, sessionID, turnI
 		return rs, nil
 	}
 	if isDeadSessionError(liveErr) {
-		if a.cfg.Roster != nil && !rosterEstablishesAbsence(ctx, a.cfg, appwire.ThreadReadParams{Ref: ref, ThreadID: sessionID}) {
+		isLocal := true
+		if parsed, parseErr := appwire.ParseRef(ref); parseErr == nil && parsed.SourceID != appwire.LocalSourceID {
+			isLocal = false
+		}
+		if isLocal && a.cfg.Roster != nil && !rosterEstablishesAbsence(ctx, a.cfg, appwire.ThreadReadParams{Ref: ref, ThreadID: sessionID}) {
 			return schedule.RunStatus{}, liveErr
 		}
 		if sessionFound {
