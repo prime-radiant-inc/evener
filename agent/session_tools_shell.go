@@ -730,7 +730,7 @@ func marshalCompleteOrHandleResult(res shellResult, maxChars, maxLines int, turn
 	}
 	ref := ""
 	if jobID != "" {
-		ref = "job:" + jobID
+		ref = shellTranscriptRef(jobID)
 	}
 	digest := shellInlineDigestWithinWithRef(res.Output, res.TotalBytes, res.DroppedBytes, maxLines, charBudget, ref)
 	peekTruncated := true
@@ -745,7 +745,7 @@ func marshalCompleteOrHandleResult(res shellResult, maxChars, maxLines int, turn
 	isErr := res.Status == string(jobstore.StatusFailed)
 	var uncachedTurnOutput string
 	if !isErr && ref != "" && len(res.Output) > 0 && maxLines != 1 {
-		uncachedTurnOutput = formatShellOneTurnPreview(res.Output, res.TotalBytes, res.DroppedBytes, ref, footer)
+		uncachedTurnOutput = formatOneTurnPreview(res.Output, res.TotalBytes, res.DroppedBytes, ref, footer)
 	}
 	return tool.StateResult{
 		Output:             rendered,

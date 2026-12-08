@@ -1,11 +1,10 @@
 package agent
 
 import (
-	"encoding/json"
-	"fmt"
 	"slices"
 	"strings"
 
+	"primeradiant.com/evener/agent/internal/runetrim"
 	"primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/llm"
@@ -21,44 +20,68 @@ func boundOneTurnPreview(raw string, total, dropped int64, transcriptRef string,
 	if len(raw) <= maxBytes {
 		return raw
 	}
-	headBudget := (maxBytes * 3) / 10
-	tailBudget := max(maxBytes-headBudget-240, 256)
-	head, _, tail, _ := shellInlineDigestSlices(raw, headBudget, tailBudget, 1000, 1500)
 	effTotal := max(total, int64(len(raw)))
-	return assembleOutputDigestWithRef(head, tail, effTotal, dropped, transcriptRef)
+	// Reserve generous space for the rendered elision marker, and shrink the tail
+	// slice if a long job/artifact ref pushes the assembled preview past maxBytes.
+	markerSlack := 320
+	for range 3 {
+		avail := max(maxBytes-markerSlack, 512)
+		headBudget := (avail * 3) / 10
+		tailBudget := max(avail-headBudget, 256)
+		head, _, tail, _ := shellInlineDigestSlices(raw, headBudget, tailBudget, 1000, 1500)
+		assembled := assembleOutputDigestWithRef(head, tail, effTotal, dropped, transcriptRef)
+		if len(assembled) <= maxBytes {
+			return assembled
+		}
+		markerSlack += (len(assembled) - maxBytes) + 64
+	}
+	return runetrim.Cut(raw, maxBytes)
 }
 
-func formatShellOneTurnPreview(raw string, total, dropped int64, transcriptRef, footer string) string {
-	budget := max(oneTurnPreviewItemMaxBytes-len(footer)-4, 1024)
+func formatOneTurnPreview(raw string, total, dropped int64, transcriptRef, footer string) string {
+	footerBytes := 0
+	if footer != "" {
+		footerBytes = len(footer) + 1
+	}
+	budget := max(oneTurnPreviewItemMaxBytes-footerBytes, 512)
 	body := strings.TrimRight(boundOneTurnPreview(raw, total, dropped, transcriptRef, budget), "\n")
 	if footer != "" {
-		return body + "\n" + footer
+		out := body + "\n" + footer
+		if len(out) <= oneTurnPreviewItemMaxBytes {
+			return out
+		}
+		trimBudget := max(oneTurnPreviewItemMaxBytes-footerBytes, 0)
+		return strings.TrimRight(runetrim.Cut(body, trimBudget), "\n") + "\n" + footer
 	}
 	return body
 }
 
+func (s *Session) hasExplicitToolOutputLimit(toolName string) bool {
+	if s == nil || len(s.cfg.ToolOutputLimits) == 0 {
+		return false
+	}
+	lim, ok := s.cfg.ToolOutputLimits[toolName]
+	return ok && (lim.MaxChars > 0 || lim.MaxLines > 0)
+}
+
 // stageToolOutputFold prepares a bounded one-turn uncached full-output preview
 // on foreground shell and >6 KiB grep results (paired with their compact ~1 KiB
-// post-fold digest and concrete read_transcript handle), and auto-discloses the
-// deferred read_transcript schema once on the first navigable handle.
+// post-fold digest and concrete read_transcript handle). Post-round steering
+// owns deferred read_transcript schema disclosure.
 func (s *Session) stageToolOutputFold(call llm.ToolCallData, res *tool.ExecResult, outputRef string) string {
 	if s == nil || res == nil || res.IsError || res.Rejected || len(res.ImageData) > 0 {
 		return outputRef
 	}
+	if s.hasExplicitToolOutputLimit(call.Name) {
+		return outputRef
+	}
 
-	navRef := outputRef
 	switch call.Name {
 	case "shell":
 		if res.UncachedTurnOutput != "" {
 			postFold := res.Output
 			res.Output = res.UncachedTurnOutput
 			res.EphemeralPostFold = postFold
-			if navRef == "" && len(res.ToolState) > 0 {
-				var st shellToolResult
-				if json.Unmarshal(res.ToolState, &st) == nil && st.JobID != "" {
-					navRef = "job:" + st.JobID
-				}
-			}
 		}
 
 	case "grep":
@@ -67,6 +90,7 @@ func (s *Session) stageToolOutputFold(call llm.ToolCallData, res *tool.ExecResul
 			raw = res.Output
 		}
 		if len(raw) > oneTurnGrepFoldMinBytes {
+			navRef := outputRef
 			if navRef == "" {
 				if minted, err := s.putArtifact(raw); err == nil {
 					navRef = minted
@@ -74,30 +98,21 @@ func (s *Session) stageToolOutputFold(call llm.ToolCallData, res *tool.ExecResul
 				}
 			}
 			if navRef != "" {
-				refFooter := fmt.Sprintf("\nFull output: %s\nRead with: read_transcript(transcript_ref=%q)", navRef, navRef)
-				postFold := shellInlineDigestWithinWithRef(raw, int64(len(raw)), 0, 0, shellToolResultDefaultMaxChars, navRef) + refFooter
-				budget := max(oneTurnPreviewItemMaxBytes-len(refFooter)-4, 1024)
-				turnK := strings.TrimRight(boundOneTurnPreview(raw, int64(len(raw)), 0, navRef, budget), "\n") + refFooter
-				res.Output = turnK
+				var interventionSuffix string
+				if res.RecoverableOutput != "" && strings.HasPrefix(res.FullOutput, res.RecoverableOutput) && len(res.FullOutput) > len(res.RecoverableOutput) {
+					interventionSuffix = res.FullOutput[len(res.RecoverableOutput):]
+				}
+				footer := artifactTranscriptFooter(navRef) + interventionSuffix
+				postFold := shellInlineDigestWithinWithRef(raw, int64(len(raw)), 0, 0, shellToolResultDefaultMaxChars, navRef) + "\n" + footer
+				res.Output = formatOneTurnPreview(raw, int64(len(raw)), 0, navRef, footer)
 				res.EphemeralPostFold = postFold
 			}
 		}
 	}
-
-	if navRef == "" && call.Name == "shell" && len(res.ToolState) > 0 {
-		var st shellToolResult
-		if json.Unmarshal(res.ToolState, &st) == nil && st.JobID != "" {
-			navRef = "job:" + st.JobID
-		}
-	}
-
-	if navRef != "" && s.isDeferredTool("read_transcript") {
-		if schemaNotice := s.discloseDeferredToolsNotification("", []string{"read_transcript"}); schemaNotice != "" {
-			res.Output += "\n" + schemaNotice
-			if res.EphemeralPostFold != "" {
-				res.EphemeralPostFold += "\n" + schemaNotice
-			}
-		}
+	if res.EphemeralPostFold != "" {
+		s.mu.Lock()
+		s.hasPendingToolOutputFold = true
+		s.mu.Unlock()
 	}
 	return outputRef
 }
@@ -119,7 +134,6 @@ func finalizeToolOutputFolds(results []tool.ExecResult, parts []llm.ContentPart)
 		contentStr, _ := p.ToolResult.Content.(string)
 		if usedBytes+len(contentStr) > oneTurnPreviewBatchMaxBytes && usedBytes > 0 {
 			p.ToolResult.Content = r.EphemeralPostFold
-			r.Output = r.EphemeralPostFold
 			continue
 		}
 		usedBytes += len(contentStr)
@@ -128,11 +142,16 @@ func finalizeToolOutputFolds(results []tool.ExecResult, parts []llm.ContentPart)
 }
 
 // foldConsumedToolOutputsLocked folds pending ToolResult.PostFold entries in
-// s.history in place once a non-pause_turn assistant response has consumed them.
+// s.history in place once a consuming assistant response has landed, bumping
+// historyRevision and clearing contextMgr's input measurement when bytes shrink.
 // Caller holds s.mu.
 func (s *Session) foldConsumedToolOutputsLocked() {
+	if !s.hasPendingToolOutputFold {
+		return
+	}
+	s.hasPendingToolOutputFold = false
 	foldedAny := false
-	for i := range s.history {
+	for i := range slices.Backward(s.history) {
 		t := &s.history[i]
 		if t.Kind != schema.TurnToolResults && t.Kind != schema.TurnTool {
 			continue
@@ -154,26 +173,75 @@ func (s *Session) foldConsumedToolOutputsLocked() {
 			t.Message.Content = cloned
 		}
 	}
-	if foldedAny && s.contextMgr != nil {
-		s.contextMgr.ClearInputMeasurement()
+	if foldedAny {
+		s.bumpHistoryRevisionLocked()
+		if s.contextMgr != nil {
+			s.contextMgr.ClearInputMeasurement()
+		}
 	}
 }
 
-// hasConsumingAssistantAfter reports whether a non-empty assistant turn or an
-// accepted communicate turn already landed after historyTurns[idx].
-func hasConsumingAssistantAfter(turns []schema.Turn, idx int) bool {
-	for j := idx + 1; j < len(turns); j++ {
-		if turns[j].Kind == schema.TurnCommunicate {
-			return true
+func (s *Session) foldAllPendingToolOutputs() bool {
+	if s == nil {
+		return false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	prevRev := s.historyRevision
+	s.hasPendingToolOutputFold = true
+	s.foldConsumedToolOutputsLocked()
+	return s.historyRevision != prevRev
+}
+
+func foldConsumedTurnsInSlice(turns []schema.Turn) {
+	lastConsuming := lastConsumingTurnIndex(turns)
+	if lastConsuming < 0 {
+		return
+	}
+	for i := range lastConsuming {
+		t := &turns[i]
+		if t.Kind != schema.TurnToolResults && t.Kind != schema.TurnTool {
+			continue
 		}
-		if turns[j].Kind == schema.TurnAssistant {
-			for _, p := range turns[j].Message.Content {
-				if (p.Kind == llm.ContentToolCall && p.ToolCall != nil) ||
-					(p.Kind == llm.ContentText && strings.TrimSpace(p.Text) != "") {
-					return true
+		var cloned []llm.ContentPart
+		for idx, p := range t.Message.Content {
+			if p.Kind == llm.ContentToolResult && p.ToolResult != nil && p.ToolResult.PostFold != "" {
+				if cloned == nil {
+					cloned = slices.Clone(t.Message.Content)
 				}
+				tr := *p.ToolResult
+				tr.Content = tr.PostFold
+				tr.PostFold = ""
+				cloned[idx].ToolResult = &tr
 			}
 		}
+		if cloned != nil {
+			t.Message.Content = cloned
+		}
 	}
-	return false
+}
+
+// isConsumingHistoryTurn reports whether t settled a model turn that consumed
+// any preceding one-turn tool-output previews (excluding pause_turn and
+// unaccepted/interrupted bare-text drafts).
+func isConsumingHistoryTurn(t schema.Turn) bool {
+	if t.Kind == schema.TurnCommunicate {
+		return true
+	}
+	if t.Kind != schema.TurnAssistant || t.ResponseFinishReason == llm.FinishReasonPauseTurn {
+		return false
+	}
+	if t.AcceptedReply || t.QuietYield {
+		return true
+	}
+	return len(assistantToolCalls(t.Message)) > 0
+}
+
+func lastConsumingTurnIndex(turns []schema.Turn) int {
+	for i, t := range slices.Backward(turns) {
+		if isConsumingHistoryTurn(t) {
+			return i
+		}
+	}
+	return -1
 }

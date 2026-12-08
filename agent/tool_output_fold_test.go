@@ -17,7 +17,6 @@ import (
 
 var (
 	jobRefTokenRe      = regexp.MustCompile(`job:job_[A-Za-z0-9_]+`)
-	artifactRefTokenRe = regexp.MustCompile(`artifact:[0-9a-f]{32}`)
 	offsetBytesTokenRe = regexp.MustCompile(`offset_bytes=(\d+)`)
 )
 
@@ -87,8 +86,18 @@ func TestToolOutputFold_ShellDeliversOneTurnPreviewThenFoldsWithRecoverableJobRe
 	if !strings.Contains(turnKOut, "MIDDLE_SENTINEL_7741") {
 		t.Fatalf("Turn k output missing middle sentinel (len=%d)", len(turnKOut))
 	}
-	if !strings.Contains(turnKOut, `"name":"read_transcript"`) {
-		t.Fatalf("Turn k output did not auto-disclose read_transcript schema")
+	if strings.Contains(turnKOut, `"name":"read_transcript"`) {
+		t.Fatalf("Turn k tool_result must stay free of inline schema JSON; steering owns disclosure")
+	}
+	hasSteeringSchema := false
+	for _, m := range turnK.Messages {
+		if m.Role == llm.RoleUser && strings.Contains(m.Text(), `"name":"read_transcript"`) {
+			hasSteeringSchema = true
+			break
+		}
+	}
+	if !hasSteeringSchema {
+		t.Fatalf("Turn k request missing read_transcript schema in post-round steering turn")
 	}
 
 	// Turn k+1 (reqs[2]): sh_big is folded in place to ~1 KiB digest, UncachedTailMessages == 0,
@@ -194,7 +203,7 @@ func TestToolOutputFold_GrepMintsArtifactAndFoldsAfterOneTurn(t *testing.T) {
 	if strings.Contains(foldedOut, "GREP_MIDDLE_8821") || reqs[2].UncachedTailMessages != 0 {
 		t.Fatalf("Turn k+1 grep did not fold cleanly (UncachedTailMessages=%d, len=%d)", reqs[2].UncachedTailMessages, len(foldedOut))
 	}
-	artRef := artifactRefTokenRe.FindString(foldedOut)
+	artRef := retainedArtifactRefPattern.FindString(foldedOut)
 	if artRef == "" {
 		t.Fatalf("folded grep output missing artifact:<hex> ref:\n%s", foldedOut)
 	}
@@ -313,25 +322,45 @@ func TestToolOutputFold_ExpandHistoryReplayRespectsConsumptionBoundary(t *testin
 		},
 	}
 
-	var uncachedBefore int
-	beforeMsgs := expandHistory(turns, replayScope{uncachedTailOut: &uncachedBefore})
-	if uncachedBefore != 1 {
-		t.Fatalf("unconsumed uncachedTailOut = %d, want 1", uncachedBefore)
+	beforeMsgs := expandHistory(turns, replayScope{})
+	if got := llm.UncachedTailCount(beforeMsgs); got != 1 {
+		t.Fatalf("unconsumed UncachedTailCount = %d, want 1", got)
 	}
 	if got := beforeMsgs[len(beforeMsgs)-1].Content[0].ToolResult.Content; got != "FULL_PREVIEW_BODY" {
 		t.Fatalf("unconsumed replay content = %v, want FULL_PREVIEW_BODY", got)
 	}
 
 	consumedTurns := append(append([]schema.Turn(nil), turns...), schema.Turn{
-		Kind:    schema.TurnAssistant,
-		Message: llm.Assistant("inspected"),
+		Kind:          schema.TurnAssistant,
+		AcceptedReply: true,
+		Message:       llm.Assistant("inspected"),
 	})
-	var uncachedAfter int
-	afterMsgs := expandHistory(consumedTurns, replayScope{uncachedTailOut: &uncachedAfter})
-	if uncachedAfter != 0 {
-		t.Fatalf("consumed uncachedTailOut = %d, want 0", uncachedAfter)
+	afterMsgs := expandHistory(consumedTurns, replayScope{})
+	if got := llm.UncachedTailCount(afterMsgs); got != 0 {
+		t.Fatalf("consumed UncachedTailCount = %d, want 0", got)
 	}
 	if got := afterMsgs[2].Content[0].ToolResult.Content; got != "COMPACT_DIGEST_BODY" {
 		t.Fatalf("consumed replay content = %v, want COMPACT_DIGEST_BODY", got)
+	}
+
+	// Non-accepted assistant text (e.g. Anthropic pause_turn or unaccepted draft) must NOT fold.
+	pausedTurns := append(append([]schema.Turn(nil), turns...), schema.Turn{
+		Kind:          schema.TurnAssistant,
+		AcceptedReply: false,
+		Message:       llm.Assistant("partial pause_turn prose"),
+	})
+	pausedMsgs := expandHistory(pausedTurns, replayScope{})
+	if got := pausedMsgs[2].Content[0].ToolResult.Content; got != "FULL_PREVIEW_BODY" {
+		t.Fatalf("pause_turn / unaccepted text prematurely folded preview to %v", got)
+	}
+}
+
+func TestToolOutputFold_PreviewStaysWithin32KiBOnLongSingleLine(t *testing.T) {
+	t.Parallel()
+	raw := strings.Repeat("A", 40_000)
+	footer := `[exit 0 · output windowed · read_transcript(transcript_ref="job:job_0123456789abcdef_0123456789ab")]`
+	got := formatOneTurnPreview(raw, int64(len(raw)), 0, "job:job_0123456789abcdef_0123456789ab", footer)
+	if len(got) > oneTurnPreviewItemMaxBytes {
+		t.Fatalf("preview len = %d, want <= %d", len(got), oneTurnPreviewItemMaxBytes)
 	}
 }

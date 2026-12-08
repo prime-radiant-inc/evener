@@ -1,6 +1,7 @@
 package anthropic
 
 import (
+	"context"
 	"testing"
 
 	"primeradiant.com/evener/llm"
@@ -60,5 +61,19 @@ func TestBuildProtocolBody_UncachedTailPlacesCacheControlBeforeTail(t *testing.T
 	}
 	if _, hasTailCC := toolBlocks[1]["cache_control"]; hasTailCC {
 		t.Fatalf("uncached tail block must not carry cache_control: %#v", toolBlocks[1])
+	}
+
+	// Even if Transport.Body pins top-level cache_control, FinalizeBody strips it on uncached-tail requests.
+	resWithBodyConst := res
+	resWithBodyConst.Transport = registry.Transport{
+		Body: map[string]any{"cache_control": map[string]any{"type": "ephemeral"}},
+	}
+	registry.ApplyBodyConstants(body, resWithBodyConst.Transport.Body)
+	call := (&Protocol{}).completionCall("complete", "POST", "https://api.anthropic.com/v1/messages", body, req, resWithBodyConst)
+	if err := call.FinalizeBody(context.Background(), body); err != nil {
+		t.Fatalf("FinalizeBody: %v", err)
+	}
+	if _, hasTopLevel := body["cache_control"]; hasTopLevel {
+		t.Fatalf("Finalized body retained Transport.Body cache_control on uncached-tail request: %#v", body["cache_control"])
 	}
 }

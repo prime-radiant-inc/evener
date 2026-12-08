@@ -40,20 +40,17 @@ func assembleOutputDigestWithRef(head, tail []byte, total, dropped int64, transc
 	if len(head) > 0 && head[len(head)-1] != '\n' {
 		b.WriteByte('\n')
 	}
-	switch {
-	case transcriptRef == "" && dropped > 0:
-		fmt.Fprintf(&b, "…[%s elided; %s permanently dropped; omitted [%d,%d); call read_transcript(transcript_ref=<ref>, offset_bytes=%d)]…\n",
-			humanBytes(elidedBytes), humanBytes(dropped), omitStart, omitEnd, omitStart)
-	case transcriptRef == "":
-		fmt.Fprintf(&b, "…[%s elided; omitted [%d,%d); call read_transcript(transcript_ref=<ref>, offset_bytes=%d)]…\n",
-			humanBytes(elidedBytes), omitStart, omitEnd, omitStart)
-	case dropped > 0:
-		fmt.Fprintf(&b, "…[%s elided; %s permanently dropped; omitted [%d,%d); call read_transcript(transcript_ref=%q, offset_bytes=%d) to page or read_transcript(transcript_ref=%q, output_match=\"<regex>\", context_lines=4) to search]…\n",
-			humanBytes(elidedBytes), humanBytes(dropped), omitStart, omitEnd, transcriptRef, omitStart, transcriptRef)
-	default:
-		fmt.Fprintf(&b, "…[%s elided; omitted [%d,%d); call read_transcript(transcript_ref=%q, offset_bytes=%d) to page or read_transcript(transcript_ref=%q, output_match=\"<regex>\", context_lines=4) to search]…\n",
-			humanBytes(elidedBytes), omitStart, omitEnd, transcriptRef, omitStart, transcriptRef)
+	droppedNote := ""
+	if dropped > 0 {
+		droppedNote = fmt.Sprintf("; %s permanently dropped", humanBytes(dropped))
 	}
+	readHint := fmt.Sprintf("call read_transcript(transcript_ref=<ref>, offset_bytes=%d)", omitStart)
+	if transcriptRef != "" {
+		readHint = fmt.Sprintf("call read_transcript(transcript_ref=%q, offset_bytes=%d) to page or read_transcript(transcript_ref=%q, output_match=\"<regex>\", context_lines=4) to search",
+			transcriptRef, omitStart, transcriptRef)
+	}
+	fmt.Fprintf(&b, "…[%s elided%s; omitted [%d,%d); %s]…\n",
+		humanBytes(elidedBytes), droppedNote, omitStart, omitEnd, readHint)
 	b.Write(tail)
 	return b.String()
 }
@@ -143,12 +140,12 @@ func shellInlineDigestWithinWithRef(full string, total, dropped int64, lineBudge
 // shellInlineDigestSlices selects the initial head and tail byte slices and
 // their line counts for one pair of preview byte and line budgets.
 func shellInlineDigestSlices(full string, headBudget, tailBudget, headLines, tailLines int) (head []byte, headCount int, tail []byte, tailCount int) {
-	b := []byte(full)
 	var headRaw []byte
 	if headBudget > 0 && headLines > 0 {
-		headRaw = b
-		if len(headRaw) > headBudget {
-			headRaw = headRaw[:headBudget]
+		if len(full) <= headBudget {
+			headRaw = []byte(full)
+		} else {
+			headRaw = []byte(full[:headBudget])
 			// Drop a trailing partial line so the head ends on a line boundary and no
 			// mid-line fragment is shown before the elision marker.
 			if i := bytes.LastIndexByte(headRaw, '\n'); i >= 0 {
@@ -161,9 +158,10 @@ func shellInlineDigestSlices(full string, headBudget, tailBudget, headLines, tai
 	}
 	var tailRaw []byte
 	if tailBudget > 0 && tailLines > 0 {
-		tailRaw = b
-		if len(tailRaw) > tailBudget {
-			tailRaw = tailRaw[len(tailRaw)-tailBudget:]
+		if len(full) <= tailBudget {
+			tailRaw = []byte(full)
+		} else {
+			tailRaw = []byte(full[len(full)-tailBudget:])
 			// Drop a leading partial line so the tail starts on a line boundary.
 			if i := bytes.IndexByte(tailRaw, '\n'); i >= 0 {
 				tailRaw = tailRaw[i+1:]

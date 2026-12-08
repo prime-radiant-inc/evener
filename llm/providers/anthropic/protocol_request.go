@@ -1,6 +1,7 @@
 package anthropic
 
 import (
+	"slices"
 	"strings"
 
 	"primeradiant.com/evener/llm"
@@ -28,34 +29,15 @@ func buildProtocolBodyForOperation(req llm.Request, res registry.Resolved, enfor
 	pdfCap := llm.RowSeesToolResultMedia(res, "application/pdf")
 	hasUncachedTail := req.UncachedTailMessages > 0 && req.UncachedTailMessages < len(req.Messages)
 
-	var (
-		system   string
-		messages []map[string]any
-	)
+	split := -1
+	var splitMarker map[string]any
 	if hasUncachedTail {
-		split := len(req.Messages) - req.UncachedTailMessages
-		system, messages, err = toAnthropicMessages(req.Messages[:split], pdfCap)
-		if err != nil {
-			return nil, err
-		}
-		markLastAnthropicContentBlockForCache(messages, cacheMarker(ttl))
-		tailSys, tailMsgs, tailErr := toAnthropicMessages(req.Messages[split:], pdfCap)
-		if tailErr != nil {
-			return nil, tailErr
-		}
-		if tailSys != "" {
-			if system != "" {
-				system += "\n\n" + tailSys
-			} else {
-				system = tailSys
-			}
-		}
-		messages = mergeAnthropicMessageSlices(messages, tailMsgs)
-	} else {
-		system, messages, err = toAnthropicMessages(req.Messages, pdfCap)
-		if err != nil {
-			return nil, err
-		}
+		split = len(req.Messages) - req.UncachedTailMessages
+		splitMarker = cacheMarker(ttl)
+	}
+	system, messages, err := toAnthropicMessagesWithCacheSplit(req.Messages, split, splitMarker, pdfCap)
+	if err != nil {
+		return nil, err
 	}
 	system, err = applyAnthropicResponseFormat(system, req.ResponseFormat)
 	if err != nil {
@@ -225,45 +207,24 @@ func transportBodyMaxTokens(res registry.Resolved) any {
 }
 
 func markLastAnthropicContentBlockForCache(messages []map[string]any, marker map[string]any) {
-	for i := len(messages) - 1; i >= 0; i-- {
-		blocks, ok := messages[i]["content"].([]map[string]any)
+	for _, msg := range slices.Backward(messages) {
+		blocks, ok := msg["content"].([]map[string]any)
 		if !ok || len(blocks) == 0 {
 			continue
 		}
-		for j := len(blocks) - 1; j >= 0; j-- {
-			typ, _ := blocks[j]["type"].(string)
+		for _, block := range slices.Backward(blocks) {
+			typ, _ := block["type"].(string)
 			if typ == "thinking" || typ == "redacted_thinking" {
 				continue
 			}
 			if typ == "text" {
-				txt, _ := blocks[j]["text"].(string)
+				txt, _ := block["text"].(string)
 				if strings.TrimSpace(txt) == "" {
 					continue
 				}
 			}
-			blocks[j]["cache_control"] = marker
+			block["cache_control"] = marker
 			return
 		}
 	}
-}
-
-func mergeAnthropicMessageSlices(head, tail []map[string]any) []map[string]any {
-	for _, m := range tail {
-		role, _ := m["role"].(string)
-		content, _ := m["content"].([]map[string]any)
-		if len(content) == 0 {
-			continue
-		}
-		if len(head) > 0 {
-			last := head[len(head)-1]
-			if lastRole, _ := last["role"].(string); lastRole == role {
-				if lastContent, ok := last["content"].([]map[string]any); ok {
-					last["content"] = append(lastContent, content...)
-					continue
-				}
-			}
-		}
-		head = append(head, m)
-	}
-	return head
 }

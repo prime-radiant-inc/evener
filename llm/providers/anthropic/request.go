@@ -356,6 +356,10 @@ func anthropicDocumentBlock(p llm.ContentPart) map[string]any {
 // see it, and the agent's side-channel describes the document instead — so
 // sending it here too would deliver the same bytes twice.
 func toAnthropicMessages(msgs []llm.Message, seesToolResultDocuments bool) (system string, messages []map[string]any, _ error) {
+	return toAnthropicMessagesWithCacheSplit(msgs, -1, nil, seesToolResultDocuments)
+}
+
+func toAnthropicMessagesWithCacheSplit(msgs []llm.Message, split int, splitMarker map[string]any, seesToolResultDocuments bool) (system string, messages []map[string]any, _ error) {
 	var sysParts []string
 	appendMessage := func(role string, content []map[string]any) {
 		if len(content) == 0 {
@@ -377,7 +381,10 @@ func toAnthropicMessages(msgs []llm.Message, seesToolResultDocuments bool) (syst
 		})
 	}
 
-	for _, m := range msgs {
+	for i, m := range msgs {
+		if i == split && splitMarker != nil {
+			markLastAnthropicContentBlockForCache(messages, splitMarker)
+		}
 		switch m.Role {
 		case llm.RoleSystem, llm.RoleDeveloper:
 			if t := m.Text(); t != "" {

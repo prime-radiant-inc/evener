@@ -321,15 +321,13 @@ func (s *Session) prepareModelRequestWithError(ctx context.Context, round int, t
 	// rather than taking another one. Do not drop the copy above as redundant
 	// work — it is what keeps the boundary paired with the history this round
 	// actually expands (see the G4 note there).
-	var uncachedTailCount int
 	scope := replayScope{
-		Instance:        profile.ID(),
-		Model:           profile.Model(),
-		WireID:          profile.Resolved().WireID,
-		Protocol:        profile.Protocol(),
-		InFlightFrom:    inFlightFrom,
-		ResultToolName:  s.resultToolName(),
-		uncachedTailOut: &uncachedTailCount,
+		Instance:       profile.ID(),
+		Model:          profile.Model(),
+		WireID:         profile.Resolved().WireID,
+		Protocol:       profile.Protocol(),
+		InFlightFrom:   inFlightFrom,
+		ResultToolName: s.resultToolName(),
 		dropsToolResult: func(tr *llm.ToolResultData) bool {
 			_, rejected := suppressedDocuments[tr.ToolCallID]
 			return rejected
@@ -462,7 +460,6 @@ func (s *Session) prepareModelRequestWithError(ctx context.Context, round int, t
 	history = s.projectUserImagesForTarget(profile, history, presentedTurns, scope)
 
 	req = s.buildModelRequest(profile, sys, history, toolDefs, reasoningEffort, toolDefsJSONBytes)
-	req.UncachedTailMessages = uncachedTailCount
 	req = s.attachFullHistoryInputEstimate(req, historyTurns, len(sys))
 	// The round's route is priced here, once: the tool list the builder emits is
 	// the same list for this request at every admission and estimate below, so
@@ -472,7 +469,24 @@ func (s *Session) prepareModelRequestWithError(ctx context.Context, round int, t
 	route := s.priceRoundRoute(profile, req)
 	s.setRoundFallbackSource(sys, untrimmedHistory, presentedTurns, scope, route)
 	var budget llm.TokenBudget
-	if req, budget, err = route.admit(req); err != nil {
+	req, budget, err = route.admit(req)
+	if err != nil && req.UncachedTailMessages > 0 && isProviderContextLengthError(err) && s.foldAllPendingToolOutputs() {
+		s.mu.Lock()
+		historyTurns = append([]schema.Turn{}, s.history...)
+		s.mu.Unlock()
+		presentedTurns = historyTurns
+		presentedBoundary = len(historyTurns)
+		history = expandHistory(presentedTurns, scope)
+		untrimmedHistory = history
+		history = projectThinkingForTarget(profile, history)
+		history = s.projectToolResultMediaFor(profile, history)
+		history = s.projectUserImagesForTarget(profile, history, presentedTurns, scope)
+		req = s.buildModelRequest(profile, sys, history, toolDefs, reasoningEffort, toolDefsJSONBytes)
+		req = s.attachFullHistoryInputEstimate(req, historyTurns, len(sys))
+		s.setRoundFallbackSource(sys, untrimmedHistory, presentedTurns, scope, route)
+		req, budget, err = route.admit(req)
+	}
+	if err != nil {
 		return profile, sys, history, req, nil, reasoningEffort, err
 	}
 	initialBudget := budget
@@ -487,7 +501,7 @@ func (s *Session) prepareModelRequestWithError(ctx context.Context, round int, t
 	// The turns the delta carries come back with it: staging must credit only
 	// the inline deliveries this call actually presents.
 	var deltaTurns []schema.Turn
-	req, fullHistory, deltaTurns = s.planResponsesContinuation(ctx, profile, route, req, presentedTurns, true, heldDropped || uncachedTailCount > 0)
+	req, fullHistory, deltaTurns = s.planResponsesContinuation(ctx, profile, route, req, presentedTurns, true, heldDropped || req.UncachedTailMessages > 0)
 	if req, budget, err = route.admit(req); err != nil {
 		return profile, sys, history, req, fullHistory, reasoningEffort, err
 	}
@@ -582,11 +596,7 @@ func (s *Session) prepareModelRequestWithError(ctx context.Context, round int, t
 			untrimmedHistory = append(untrimmedHistory, message)
 		}
 		presentedTurns = append(slices.Clip(presentedTurns), appended...)
-		if uncachedTailCount > 0 {
-			uncachedTailCount += len(appended)
-		}
 		req = s.buildModelRequest(profile, sys, history, toolDefs, reasoningEffort, toolDefsJSONBytes)
-		req.UncachedTailMessages = uncachedTailCount
 		s.setRoundFallbackSource(sys, untrimmedHistory, presentedTurns, scope, route)
 		req = s.attachFullHistoryInputEstimate(req, historyTurns, len(sys))
 		budgetedReq, budgeted, budgetErr := route.admit(req)
@@ -594,7 +604,7 @@ func (s *Session) prepareModelRequestWithError(ctx context.Context, round int, t
 			return true, budgetErr
 		}
 		req, budget = budgetedReq, budgeted
-		req, fullHistory, deltaTurns = s.planResponsesContinuation(ctx, profile, route, req, presentedTurns, true, heldDropped || uncachedTailCount > 0)
+		req, fullHistory, deltaTurns = s.planResponsesContinuation(ctx, profile, route, req, presentedTurns, true, heldDropped || req.UncachedTailMessages > 0)
 		budgetedReq, budgeted, budgetErr = route.admit(req)
 		if budgetErr != nil {
 			return true, budgetErr
@@ -1261,9 +1271,7 @@ func (s *Session) projectUserImagesForTarget(profile *provider.Profile, messages
 	// from is the message index where the in-flight turn begins. The boundary
 	// is recorded one past the input the turn accepted, so the opening prompt
 	// itself sits before it and is retained by keep below.
-	prefixScope := scope
-	prefixScope.uncachedTailOut = nil
-	from := len(expandHistory(turns[:min(max(scope.InFlightFrom, 0), len(turns))], prefixScope))
+	from := len(expandHistory(turns[:min(max(scope.InFlightFrom, 0), len(turns))], scope))
 	keep := -1
 	if s != nil {
 		s.mu.Lock()
@@ -2044,7 +2052,7 @@ func (s *Session) emitAssistantResponse(ctx context.Context, resp llm.Response, 
 		s.emit(textEndData)
 		s.mu.Lock()
 		s.modelResponses++
-		if !skipHistory && resp.Finish.Reason != llm.FinishReasonPauseTurn && (len(resp.ToolCalls()) > 0 || acceptedReply) {
+		if !skipHistory && resp.Finish.Reason != llm.FinishReasonPauseTurn && (len(resp.ToolCalls()) > 0 || acceptedReply || quietYield) {
 			s.foldConsumedToolOutputsLocked()
 		}
 		s.mu.Unlock()
@@ -2092,12 +2100,14 @@ func protocolInjectsNativeWebSearch(protocol string) bool {
 // while sparing every round a re-serialization of the whole schema list (#6406).
 func (s *Session) buildModelRequest(profile *provider.Profile, sys string, history []llm.Message, toolDefs []llm.ToolDefinition, reasoningEffort string, toolDefsJSONBytes int) llm.Request {
 	idleTimeout, _ := ParseProviderIdleTimeout(s.cfg.ProviderIdleTimeout) // validated at session construction/restore
+	msgs := s.requestMessages(sys, history)
 	req := llm.Request{
-		Model:          profile.Model(),
-		Provider:       profile.ID(),
-		Messages:       s.requestMessages(sys, history),
-		Tools:          toolDefs,
-		ToolsJSONBytes: toolDefsJSONBytes,
+		Model:                profile.Model(),
+		Provider:             profile.ID(),
+		Messages:             msgs,
+		UncachedTailMessages: llm.UncachedTailCount(msgs),
+		Tools:                toolDefs,
+		ToolsJSONBytes:       toolDefsJSONBytes,
 		// Ask for a tool call; never force one. A forcing tool_choice leaves a
 		// model that cannot honor it with no legal way to stop, and evener targets
 		// arbitrary gateways and models where that capability is unknowable in
@@ -2409,15 +2419,13 @@ func (s *Session) callModelWithFallback(ctx context.Context, profile *provider.P
 			// Re-lay it out: the primary's expansion dropped this row's reasoning. A
 			// test that seeds no turns keeps the round's history.
 			if len(fallbackSource.turns) > 0 {
-				var fbUncached int
 				scope := fallbackSource.scope
-				scope.uncachedTailOut = &fbUncached
 				scope.Instance, scope.Model, scope.WireID, scope.Protocol = fbProfile.ID(), fbProfile.Model(), fbProfile.Resolved().WireID, fbProfile.Protocol()
 				scope.canonicalModel = func(model string) string { return s.canonicalModelID(fbProfile.ID(), model) }
 				fallbackTurns := expandHistory(fallbackSource.turns, scope)
 				fallbackHistory = s.requestMessages(fallbackSource.system,
 					s.projectUserImagesForTarget(fbProfile, fallbackTurns, fallbackSource.turns, scope))
-				req.UncachedTailMessages = fbUncached
+				req.UncachedTailMessages = llm.UncachedTailCount(fallbackHistory)
 			}
 			fbReq, fallbackRoute, ok := s.responsesContinuationFallbackRequest(fbProfile, req, fallbackHistory, origEffort)
 			if !ok {
@@ -2471,6 +2479,7 @@ func (s *Session) callModelWithFallback(ctx context.Context, profile *provider.P
 						if len(appended) > 0 {
 							fbReq.Messages = append(fbReq.Messages, expandHistory(appended, replayScope{})...)
 						}
+						fbReq.UncachedTailMessages = llm.UncachedTailCount(fbReq.Messages)
 						var retryRecord groupRecord
 						modelResp, err = s.callModel(callCtx, policy, fallbackRoute, fbReq, &retryRecord)
 						rememberPreviews(modelResp)
@@ -2803,8 +2812,6 @@ type replayScope struct {
 	// latched native-image-unsupported (such as a latched fallback while the
 	// primary is unavailable).
 	annotateLatchedImageDrop func(tr *llm.ToolResultData) string
-
-	uncachedTailOut *int
 }
 
 const toolResultUnencodableImageOmissionNote = "[tool image omitted: unable to encode image for model request]"
@@ -3277,7 +3284,7 @@ func expandHistory(historyTurns []schema.Turn, scope replayScope) []llm.Message 
 		clear(pendingToolCalls)
 	}
 
-	firstUncachedHistoryIdx := -1
+	lastConsumingIdx := lastConsumingTurnIndex(historyTurns)
 
 	for i, t := range historyTurns {
 		if t.Kind.TranscriptOnly() {
@@ -3303,14 +3310,16 @@ func expandHistory(historyTurns []schema.Turn, scope replayScope) []llm.Message 
 			}
 		case schema.TurnToolResults:
 			// Expand aggregated tool results into individual messages.
-			consumed := hasConsumingAssistantAfter(historyTurns, i)
+			consumed := i < lastConsumingIdx
 			for _, p := range t.Message.Content {
 				if p.Kind == llm.ContentToolResult && p.ToolResult != nil {
 					tr := *p.ToolResult
+					postFold := tr.PostFold
+					tr.PostFold = ""
 					_, pairedWebSearch := omittedWebSearchCallIDs[tr.ToolCallID]
 					if scope.omitsLegacyWebSearchTool(inFlight) && (tr.Name == "web_search" || pairedWebSearch) {
 						tr.Content = omittedWebSearchToolOutputText
-						tr.PostFold = ""
+						postFold = ""
 					}
 					droppedDocument := len(tr.ImageData) > 0 && scope.dropsToolResult != nil && scope.dropsToolResult(p.ToolResult)
 					if len(tr.ImageData) > 0 && (droppedDocument || scope.dropsMedia(tr.ImageMediaType)) {
@@ -3323,41 +3332,51 @@ func expandHistory(historyTurns []schema.Turn, scope replayScope) []llm.Message 
 					}
 					if droppedDocument && scope.annotateDroppedToolResult {
 						annotateSuppressedToolResult(&tr)
-						tr.PostFold = ""
-					} else if tr.PostFold != "" && consumed {
-						tr.Content = tr.PostFold
-						tr.PostFold = ""
-					}
-					isActiveUncached := tr.PostFold != "" && !consumed
-					tr.PostFold = ""
-					if isActiveUncached && firstUncachedHistoryIdx < 0 {
-						firstUncachedHistoryIdx = len(history)
+						postFold = ""
+					} else if postFold != "" && consumed {
+						tr.Content = postFold
+						postFold = ""
 					}
 					history = append(history, llm.Message{
 						Role:       llm.RoleTool,
 						ToolCallID: tr.ToolCallID,
+						Uncached:   postFold != "" && !consumed,
 						Content:    []llm.ContentPart{{Kind: llm.ContentToolResult, ToolResult: &tr}},
 					})
 				}
 			}
 			resolveToolResults(t.Message)
 		case schema.TurnTool:
+			consumed := i < lastConsumingIdx
 			msg := scope.stripToolResultMedia(scope.projectToolResultMedia(scope.projectTurnMessage(t, inFlight)))
-			if scope.omitsLegacyWebSearchTool(inFlight) && len(omittedWebSearchCallIDs) > 0 {
-				var cloned []llm.ContentPart
-				for idx, p := range msg.Content {
-					if p.Kind == llm.ContentToolResult && p.ToolResult != nil {
-						if _, paired := omittedWebSearchCallIDs[p.ToolResult.ToolCallID]; paired {
-							if cloned == nil {
-								cloned = slices.Clone(msg.Content)
-								msg.Content = cloned
-							}
-							tr := *p.ToolResult
-							tr.Content = omittedWebSearchToolOutputText
-							cloned[idx].ToolResult = &tr
-						}
-					}
+			var cloned []llm.ContentPart
+			for idx, p := range msg.Content {
+				if p.Kind != llm.ContentToolResult || p.ToolResult == nil {
+					continue
 				}
+				_, paired := omittedWebSearchCallIDs[p.ToolResult.ToolCallID]
+				omitWS := scope.omitsLegacyWebSearchTool(inFlight) && paired
+				if !omitWS && p.ToolResult.PostFold == "" {
+					continue
+				}
+				if cloned == nil {
+					cloned = slices.Clone(msg.Content)
+					msg.Content = cloned
+				}
+				tr := *p.ToolResult
+				postFold := tr.PostFold
+				tr.PostFold = ""
+				if omitWS {
+					tr.Content = omittedWebSearchToolOutputText
+					postFold = ""
+				} else if postFold != "" && consumed {
+					tr.Content = postFold
+					postFold = ""
+				}
+				if postFold != "" && !consumed {
+					msg.Uncached = true
+				}
+				cloned[idx].ToolResult = &tr
 			}
 			history = append(history, msg)
 			resolveToolResults(t.Message)
@@ -3393,9 +3412,6 @@ func expandHistory(historyTurns []schema.Turn, scope replayScope) []llm.Message 
 		}
 	}
 	flushDeferredSteering()
-	if scope.uncachedTailOut != nil && firstUncachedHistoryIdx >= 0 {
-		*scope.uncachedTailOut = len(history) - firstUncachedHistoryIdx
-	}
 	return history
 }
 

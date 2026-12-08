@@ -357,6 +357,9 @@ type Session struct {
 	// from restored history on resume alongside notesLastProjected.
 	// Guarded by mu.
 	notesEverProjected bool
+	// hasPendingToolOutputFold tracks whether s.history may hold unfolded
+	// one-turn tool-output previews. Guarded by mu.
+	hasPendingToolOutputFold bool
 
 	// Memory environments are independent of workspace policy and cwd.
 	memoryMu            sync.Mutex
@@ -4205,6 +4208,7 @@ func (s *Session) appendAssistantTurnWithAcceptance(resp llm.Response, finalAtte
 		ResponseRequestModel:            finalAttempt.RequestModel,
 		AttemptGroupID:                  finalAttempt.AttemptGroupID,
 		ResponseEndpointFamily:          finalAttempt.EndpointFamily,
+		ResponseFinishReason:            resp.Finish.Reason,
 		ResponseProtocol:                finalAttempt.Protocol,
 		ResponseEndpoint:                finalAttempt.EndpointURL,
 		ResponseStorageScopeFingerprint: finalAttempt.StorageScopeFingerprint,
