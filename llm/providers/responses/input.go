@@ -165,17 +165,18 @@ func toResponsesTools(tools []llm.ToolDefinition, capsStrict, stated, responsesL
 // toChatCompletionsToolChoice); sending the nested shape to /v1/responses is
 // rejected with "missing required parameter: 'tool_choice.name'".
 func toResponsesToolChoice(tc llm.ToolChoice) (any, error) {
-	switch strings.ToLower(strings.TrimSpace(tc.Mode)) {
-	case "", "auto":
+	mode, err := llm.NormalizeToolChoice(tc)
+	if err != nil {
+		return nil, err
+	}
+	switch mode {
+	case "auto":
 		return "auto", nil
 	case "none":
 		return "none", nil
 	case "required":
 		return "required", nil
 	case "named":
-		if strings.TrimSpace(tc.Name) == "" {
-			return nil, &llm.ConfigurationError{Message: "tool_choice mode=named requires name"}
-		}
 		return map[string]any{"type": "function", "name": tc.Name}, nil
 	default:
 		// Backward-compatible: some callers may have used an unspecified mode to force

@@ -316,9 +316,12 @@ func buildBodyWithPolicy(req llm.Request, res registry.Resolved, stream, fallbac
 		autoMode = "validated"
 	}
 	if req.ToolChoice != nil {
-		mode := strings.ToLower(strings.TrimSpace(req.ToolChoice.Mode))
+		mode, tcErr := llm.NormalizeToolChoice(*req.ToolChoice)
+		if tcErr != nil {
+			return nil, policy, tcErr
+		}
 		switch mode {
-		case "", "auto":
+		case "auto":
 			genCfg["tool_choice"] = autoMode
 		case "none":
 			genCfg["tool_choice"] = "none"
@@ -329,9 +332,6 @@ func buildBodyWithPolicy(req llm.Request, res registry.Resolved, stream, fallbac
 				genCfg["tool_choice"] = "any"
 			}
 		case "named":
-			if strings.TrimSpace(req.ToolChoice.Name) == "" {
-				return nil, policy, &llm.ConfigurationError{Message: "tool_choice mode=named requires name"}
-			}
 			genCfg["tool_choice"] = map[string]any{
 				"allowed_tools": map[string]any{
 					"mode":  "any",
