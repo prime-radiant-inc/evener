@@ -3731,3 +3731,199 @@ created_at = "2026-12-07T07:00:00Z"
 		t.Fatalf("ReadTarget(confirmed absence) = (%+v, %v), want Exists=false, nil err", tgt, err)
 	}
 }
+
+type deepHistorySource struct {
+	appsource.Source
+	id                 string
+	outlineUnsupported bool
+	activeTurnID       string
+	deepTurnID         string
+	deepTurnStatus     string
+	totalFullPages     int
+	sawOutlineView     atomic.Bool
+	sawOutlineLimit    atomic.Int32
+	listCalls          atomic.Int32
+	interruptCalls     atomic.Int32
+}
+
+func (s *deepHistorySource) ID() string { return s.id }
+
+func (s *deepHistorySource) ReadThread(_ context.Context, params appwire.ThreadReadParams) (appwire.ThreadReadResponse, error) {
+	if params.ItemsView == appwire.ItemsViewOutline {
+		s.sawOutlineView.Store(true)
+		s.sawOutlineLimit.Store(int32(params.ItemLimit))
+		if s.outlineUnsupported {
+			return appwire.ThreadReadResponse{}, appwire.OutlineUnsupported()
+		}
+		turns := []appwire.Turn{{ID: "turn-newest", Status: appwire.TurnStatusCompleted}}
+		if s.deepTurnID != "" {
+			turns = append(turns, appwire.Turn{ID: s.deepTurnID, Status: s.deepTurnStatus})
+		}
+		return appwire.ThreadReadResponse{
+			BootGeneration: "live-deep",
+			Thread: appwire.Thread{
+				ID:        "sess-deep",
+				SessionID: "sess-deep",
+				Status:    appwire.ThreadStatus{Type: appwire.ThreadStatusIdle},
+				Evener:    appwire.EvenerThread{Ref: params.Ref, InstanceID: "inst-deep", ActiveTurnID: s.activeTurnID},
+				Turns:     turns,
+			},
+		}, nil
+	}
+	// Legacy full view: only newest 40-item page is returned, older pages behind cursor.
+	older := ""
+	if s.totalFullPages > 0 {
+		older = "page-1"
+	}
+	return appwire.ThreadReadResponse{
+		BootGeneration: "live-deep",
+		OlderCursor:    older,
+		Thread: appwire.Thread{
+			ID:        "sess-deep",
+			SessionID: "sess-deep",
+			Status:    appwire.ThreadStatus{Type: appwire.ThreadStatusIdle},
+			Evener:    appwire.EvenerThread{Ref: params.Ref, InstanceID: "inst-deep", ActiveTurnID: s.activeTurnID},
+			Turns:     []appwire.Turn{{ID: "turn-newest", Status: appwire.TurnStatusCompleted}},
+		},
+	}, nil
+}
+
+func (s *deepHistorySource) ListTurns(_ context.Context, params appwire.ThreadTurnsListParams) (appwire.ThreadTurnsListResponse, error) {
+	n := int(s.listCalls.Add(1))
+	next := ""
+	if n < s.totalFullPages {
+		next = fmt.Sprintf("page-%d", n+1)
+	}
+	turns := []appwire.Turn{{ID: fmt.Sprintf("turn-filler-%d", n), Status: appwire.TurnStatusCompleted}}
+	if n == s.totalFullPages && s.deepTurnID != "" {
+		turns = append(turns, appwire.Turn{ID: s.deepTurnID, Status: s.deepTurnStatus})
+	}
+	return appwire.ThreadTurnsListResponse{Data: turns, NextCursor: next}, nil
+}
+
+func (s *deepHistorySource) InterruptTurn(_ context.Context, _ appwire.TurnInterruptParams) (appwire.TurnInterruptResponse, error) {
+	s.interruptCalls.Add(1)
+	return appwire.TurnInterruptResponse{}, nil
+}
+
+func TestScheduleAdapter_PollTurnDeepHistoryAndPaginationCap(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+	defer cancel()
+
+	t.Run("buried_turn_beyond_20_full_pages_settles_via_outline_view", func(t *testing.T) {
+		f := newScheduleAdapterFixture(t, nil)
+		src := &deepHistorySource{
+			id:             "peer-w6-out",
+			deepTurnID:     "turn-deep-completed",
+			deepTurnStatus: appwire.TurnStatusCompleted,
+			totalFullPages: 25, // beyond old 20-page full-view cap
+		}
+		f.sources.Add(src)
+		f.operations.sources = f.sources
+		f.adapter.sources = f.sources
+
+		rs, err := f.adapter.PollTurn(ctx, "peer-w6-out:sess-deep", "sess-deep", "turn-deep-completed")
+		if err != nil {
+			t.Fatalf("PollTurn(deep turn): %v", err)
+		}
+		if rs.Status != schedule.StatusSucceeded {
+			t.Fatalf("PollTurn(deep turn) = %+v, want StatusSucceeded", rs)
+		}
+		if !src.sawOutlineView.Load() || src.sawOutlineLimit.Load() != appwire.OutlineTranscriptItemPageLimit {
+			t.Fatalf("outline request = (view=%v, limit=%d), want (true, %d)", src.sawOutlineView.Load(), src.sawOutlineLimit.Load(), appwire.OutlineTranscriptItemPageLimit)
+		}
+	})
+
+	t.Run("non_active_turn_past_pagination_cap_settles_instead_of_wedging_running", func(t *testing.T) {
+		f := newScheduleAdapterFixture(t, nil)
+		src := &deepHistorySource{
+			id:                 "peer-w6-cap",
+			outlineUnsupported: true,
+			deepTurnID:         "turn-way-too-old",
+			deepTurnStatus:     appwire.TurnStatusCompleted,
+			totalFullPages:     30, // beyond maxSavedTurnPollPages even on fallback
+		}
+		f.sources.Add(src)
+		f.operations.sources = f.sources
+		f.adapter.sources = f.sources
+
+		rs, err := f.adapter.PollTurn(ctx, "peer-w6-cap:sess-deep", "sess-deep", "turn-way-too-old")
+		if err != nil {
+			t.Fatalf("PollTurn(past cap): %v", err)
+		}
+		if rs.Status == schedule.StatusRunning {
+			t.Fatalf("PollTurn(non-active turn past cap) = %+v, must settle instead of returning StatusRunning", rs)
+		}
+		if rs.Status != schedule.StatusInterrupted {
+			t.Fatalf("PollTurn(non-active turn past cap) = %+v, want StatusInterrupted", rs)
+		}
+	})
+
+	t.Run("genuinely_active_turn_still_reports_running_and_max_run_interrupts", func(t *testing.T) {
+		f := newScheduleAdapterFixture(t, nil)
+		src := &deepHistorySource{
+			id:             "peer-w6-live",
+			activeTurnID:   "turn-still-active",
+			totalFullPages: 25,
+		}
+		f.sources.Add(src)
+		f.operations.sources = f.sources
+		f.adapter.sources = f.sources
+
+		rs, err := f.adapter.PollTurn(ctx, "peer-w6-live:sess-deep", "sess-deep", "turn-still-active")
+		if err != nil || rs.Status != schedule.StatusRunning || rs.DaemonDead {
+			t.Fatalf("PollTurn(active turn) = (%+v, %v), want StatusRunning, DaemonDead=false", rs, err)
+		}
+		if got := src.listCalls.Load(); got != 0 {
+			t.Fatalf("ListTurns calls for active turn = %d, want 0", got)
+		}
+
+		// Past max_run, Loop interrupts the genuinely active turn.
+		schedDir := filepath.Join(f.root, "schedules")
+		if err := os.MkdirAll(schedDir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		slot := time.Date(2026, 12, 7, 8, 0, 0, 0, time.UTC)
+		f.adapter.now = func() time.Time { return slot.Add(2 * time.Hour) }
+		jobTOML := `
+cron = "0 8 * * *"
+timezone = "UTC"
+session = "peer-w6-live:sess-deep"
+prompt = "go"
+max_run = "1h"
+created_at = "2026-12-07T07:00:00Z"
+`
+		if err := os.WriteFile(filepath.Join(schedDir, "w6-live.toml"), []byte(jobTOML), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		store := schedule.NewStore(filepath.Join(schedDir, "state.json"))
+		if err := store.Save(schedule.State{
+			Version: schedule.StateVersion,
+			Jobs: map[string]*schedule.JobState{
+				"w6-live": {
+					LastSlot: slot,
+					ActiveRun: &schedule.Run{
+						RunID:      "run_w6_live",
+						Slot:       slot,
+						Status:     schedule.StatusRunning,
+						Ref:        "peer-w6-live:sess-deep",
+						SessionID:  "sess-deep",
+						InstanceID: "inst-deep",
+						TurnID:     "turn-still-active",
+						Attempt:    1,
+						StartedAt:  slot,
+					},
+				},
+			},
+		}); err != nil {
+			t.Fatal(err)
+		}
+		loop := schedule.NewLoop(schedDir, store, f.adapter)
+		if err := loop.Tick(ctx); err != nil {
+			t.Fatalf("Tick(max_run active): %v", err)
+		}
+		if got := src.interruptCalls.Load(); got != 1 {
+			t.Fatalf("InterruptTurn calls past max_run = %d, want 1", got)
+		}
+	})
+}

@@ -358,14 +358,25 @@ func (a *hubScheduleAdapter) PollTurn(ctx context.Context, ref, sessionID, turnI
 	source, srcErr := sourceForThread(a.sources, ref, "")
 	var liveResp appwire.ThreadReadResponse
 	var liveErr error
+	useOutline := true
 	if srcErr != nil {
 		liveErr = srcErr
 	} else {
 		liveResp, liveErr = source.ReadThread(ctx, appwire.ThreadReadParams{
 			Ref:          ref,
 			IncludeTurns: true,
+			ItemsView:    appwire.ItemsViewOutline,
+			ItemLimit:    appwire.OutlineTranscriptItemPageLimit,
 			Subscribe:    false,
 		})
+		if appwire.IsOutlineUnsupported(liveErr) {
+			useOutline = false
+			liveResp, liveErr = source.ReadThread(ctx, appwire.ThreadReadParams{
+				Ref:          ref,
+				IncludeTurns: true,
+				Subscribe:    false,
+			})
+		}
 	}
 
 	if liveErr == nil {
@@ -405,14 +416,23 @@ func (a *hubScheduleAdapter) PollTurn(ctx context.Context, ref, sessionID, turnI
 		if !daemonDead && turnID != "" && (liveResp.Thread.Evener.ActiveTurnID == turnID || hasPendingTurnMutation(liveResp.Thread.Evener.PendingMutations, turnID)) {
 			return schedule.RunStatus{Status: schedule.StatusRunning, DaemonDead: false}, nil
 		}
-		exhaustedLive := true
 		if cursor := liveResp.OlderCursor; cursor != "" {
-			exhaustedLive = false
 			for page := 0; page < maxSavedTurnPollPages && cursor != ""; page++ {
-				listed, listErr := source.ListTurns(ctx, appwire.ThreadTurnsListParams{
+				listParams := appwire.ThreadTurnsListParams{
 					Ref:    ref,
 					Cursor: cursor,
-				})
+				}
+				if useOutline {
+					listParams.ItemsView = appwire.ItemsViewOutline
+					listParams.ItemLimit = appwire.OutlineTranscriptItemPageLimit
+				}
+				listed, listErr := source.ListTurns(ctx, listParams)
+				if useOutline && appwire.IsOutlineUnsupported(listErr) {
+					useOutline = false
+					listParams.ItemsView = ""
+					listParams.ItemLimit = 0
+					listed, listErr = source.ListTurns(ctx, listParams)
+				}
 				if listErr != nil {
 					if rs, found, _, savedErr := a.pollSavedTurn(ctx, ref, cmp.Or(sessionID, liveSessionID), turnID); savedErr == nil && found {
 						rs.DaemonDead = daemonDead
@@ -428,7 +448,6 @@ func (a *hubScheduleAdapter) PollTurn(ctx context.Context, ref, sessionID, turnI
 					}, nil
 				}
 				if listed.NextCursor == "" || listed.NextCursor == cursor {
-					exhaustedLive = true
 					break
 				}
 				cursor = listed.NextCursor
@@ -445,10 +464,10 @@ func (a *hubScheduleAdapter) PollTurn(ctx context.Context, ref, sessionID, turnI
 		if daemonDead {
 			return schedule.RunStatus{DaemonDead: true}, nil
 		}
-		if exhaustedLive {
-			return schedule.RunStatus{Status: schedule.StatusInterrupted, DaemonDead: false}, nil
-		}
-		return schedule.RunStatus{Status: schedule.StatusRunning, DaemonDead: false}, nil
+		// The live daemon proved turnID is neither active nor pending, and the
+		// bounded history scan did not find it: settle instead of wedging
+		// ActiveRun in StatusRunning past max_run.
+		return schedule.RunStatus{Status: schedule.StatusInterrupted, DaemonDead: false}, nil
 	}
 
 	if isTargetDeletedError(liveErr) {
@@ -896,6 +915,8 @@ func (a *hubScheduleAdapter) pollSavedTurn(ctx context.Context, ref, sessionID, 
 		Ref:          ref,
 		ThreadID:     sessionID,
 		IncludeTurns: true,
+		ItemsView:    appwire.ItemsViewOutline,
+		ItemLimit:    appwire.OutlineTranscriptItemPageLimit,
 	}
 	entry, ok := pastEntryForRead(cfg, readParams)
 	if !ok && cfg.Past != nil {
@@ -927,9 +948,11 @@ func (a *hubScheduleAdapter) pollSavedTurn(ctx context.Context, ref, sessionID, 
 	cursor := resp.OlderCursor
 	for page := 0; page < maxSavedTurnPollPages && cursor != ""; page++ {
 		listed, listedOK, listErr := pastThreadTurnsList(ctx, cfg, appwire.ThreadTurnsListParams{
-			Ref:      ref,
-			ThreadID: sessionID,
-			Cursor:   cursor,
+			Ref:       ref,
+			ThreadID:  sessionID,
+			Cursor:    cursor,
+			ItemsView: appwire.ItemsViewOutline,
+			ItemLimit: appwire.OutlineTranscriptItemPageLimit,
 		})
 		if listErr != nil {
 			if isPermanentSavedHistoryFailure(listErr) {
