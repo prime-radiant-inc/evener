@@ -244,6 +244,43 @@ func TestHeadlessClientMutationURLRemoveRetryReplaysSuccess(t *testing.T) {
 	}
 }
 
+// A URL committed between the caller's metadata read and the removal's
+// projection survives the removal. The serve closure that answers urls/remove
+// loads metadata before it calls the store, so its list omits anything added in
+// that window; the removal must project the removal onto the authoritative
+// metadata inside the write rather than replacing the list with the caller's
+// stale snapshot.
+func TestHeadlessClientMutationURLRemoveKeepsConcurrentAddition(t *testing.T) {
+	t.Parallel()
+	var persisted schema.SessionMeta
+	store, _ := newHeadlessStoreForTest(t, HeadlessClientMutationConfig{
+		NoSteering: true,
+		UpdateMeta: func(mutate func(*schema.SessionMeta)) error {
+			mutate(&persisted)
+			return nil
+		},
+	})
+	persisted.SessionURLs = []schema.SessionURL{
+		{ID: "u1", URL: "https://example.test/a"},
+		{ID: "u2", URL: "https://example.test/b"},
+		{ID: "u3", URL: "https://example.test/added-after-read"},
+	}
+	// The caller's snapshot predates the committed u3 entry.
+	stale := persisted.SessionURLs[:2]
+
+	removed, err := store.RemoveSessionURL("urls-concurrent-add", "u1", stale)
+	if err != nil || !removed {
+		t.Fatalf("RemoveSessionURL = %t, %v, want removed", removed, err)
+	}
+	var ids []string
+	for _, entry := range persisted.SessionURLs {
+		ids = append(ids, entry.ID)
+	}
+	if len(ids) != 2 || ids[0] != "u2" || ids[1] != "u3" {
+		t.Fatalf("persisted urls after removal = %v, want the removal applied to the current list without dropping %q", ids, "u3")
+	}
+}
+
 // Reusing an outer client mutation ID for a different URL entry id conflicts
 // on the journaled payload without touching the stored list, matching the
 // native daemon's TestRemoveSessionURLReusedIDWithDifferentInputConflicts.
