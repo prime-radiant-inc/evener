@@ -436,6 +436,15 @@ func (s *Service) Delete(ctx context.Context, id string) error {
 	if _, err := os.Stat(path); err != nil {
 		s.writeMu.Unlock()
 		if errors.Is(err, os.ErrNotExist) {
+			if s.loop != nil && s.store != nil {
+				st, loadErr := s.store.Load()
+				if loadErr != nil {
+					return loadErr
+				}
+				if js := st.Jobs[id]; js != nil && js.ActiveRun != nil {
+					return s.loop.cancelDeleted(ctx, id, loadedJob{}, false)
+				}
+			}
 			return fmt.Errorf("%w: %s", ErrNotFound, id)
 		}
 		return err

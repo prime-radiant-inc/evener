@@ -298,6 +298,78 @@ func TestCreate_DeclarationKeyUpserts(t *testing.T) {
 	})
 }
 
+func TestServiceDelete_RetriesCancellationWhenFileRemovedButActiveRunRemains(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	store := NewStore(filepath.Join(dir, "state.json"))
+	const ref = "peer:sess-w5-retry"
+	slot := time.Date(2026, 12, 8, 9, 0, 0, 0, time.UTC)
+	writeJobFile(t, dir, "del-retry", `
+name = "del-retry"
+cron = "0 9 * * *"
+timezone = "UTC"
+session = "peer:sess-w5-retry"
+prompt = "ping"
+created_at = "2026-12-08T08:00:00Z"
+`, slot.Add(-time.Hour))
+	run := Run{
+		RunID:      "run_del_retry",
+		Slot:       slot,
+		StartedAt:  slot,
+		Status:     StatusRunning,
+		SessionID:  "sess-w5-retry",
+		InstanceID: "sess-w5-retry",
+		TurnID:     "turn-w5-retry",
+	}
+	if err := store.Save(State{
+		Version: StateVersion,
+		Jobs: map[string]*JobState{
+			"del-retry": {LastSlot: slot, ActiveRun: &run},
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	fake := newFakeAdapter(slot.Add(time.Minute))
+	fake.addTarget(ref, "sess-w5-retry", true)
+	fake.setActiveTurn(ref, "turn-w5-retry")
+	transientErr := errors.New("temporary peer hiccup")
+	fake.onRead = func(string) (Target, error, bool) {
+		return Target{}, transientErr, true
+	}
+	loop := NewLoop(dir, store, fake)
+	svc := NewService(dir, store, loop)
+
+	// Attempt 1: file is removed, cancel fails transiently -> returns error, ActiveRun remains.
+	if err := svc.Delete(context.Background(), "del-retry"); !errors.Is(err, transientErr) {
+		t.Fatalf("first Delete = %v, want transientErr", err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "del-retry.toml")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("expected del-retry.toml to be removed after first Delete, stat err = %v", err)
+	}
+
+	// Attempt 2: transient fault clears -> retry cancels the live run using persisted ActiveRun.Ref.
+	fake.onRead = nil
+	if err := svc.Delete(context.Background(), "del-retry"); err != nil {
+		t.Fatalf("retry Delete = %v, want nil (cancellation retried)", err)
+	}
+	if len(fake.interruptCalls) != 1 || fake.interruptCalls[0].ref != ref {
+		t.Fatalf("interruptCalls = %+v, want 1 interrupt on %q", fake.interruptCalls, ref)
+	}
+	if js := loadJobState(t, store, "del-retry"); js.ActiveRun != nil {
+		t.Fatalf("ActiveRun after retry Delete = %+v, want nil", js.ActiveRun)
+	}
+
+	// Attempt 3: file AND ActiveRun are both gone -> ErrNotFound.
+	if err := svc.Delete(context.Background(), "del-retry"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("third Delete = %v, want ErrNotFound", err)
+	}
+	// Never-existed job still returns ErrNotFound.
+	if err := svc.Delete(context.Background(), "never-existed"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("Delete(never-existed) = %v, want ErrNotFound", err)
+	}
+}
+
 func TestUpdate_ReplacesWholeJob_ValidationShared(t *testing.T) {
 	t.Parallel()
 

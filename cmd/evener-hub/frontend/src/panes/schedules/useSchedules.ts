@@ -45,6 +45,12 @@ export function runNowRefusalCause(error: unknown): RunNowRefusalCause | null {
   return null;
 }
 
+function isNotFoundError(error: unknown): boolean {
+  if (!(error instanceof WireError)) return false;
+  if (error.evenerErrorInfo === "resourceNotFound") return true;
+  return mutationErrorData(error)?.cause === "not_found";
+}
+
 function requireClient() {
   const client = connectionStore.getState().client;
   if (!client) {
@@ -66,57 +72,88 @@ export function useSchedules(): UseSchedulesResult {
     setRequestSeq((seq) => seq + 1);
   }, []);
 
+  const refreshIfNotFound = useCallback((reqClient: ReturnType<typeof requireClient>, error: unknown) => {
+    if (connectionStore.getState().client === reqClient && isNotFoundError(error)) {
+      setRequestSeq((seq) => seq + 1);
+    }
+  }, []);
+
   const runs = useCallback(async (id: string, limit: number, offset: number): Promise<ScheduleRun[]> => {
     const response = await requireClient().request("evener/hub/schedule/runs", { id, limit, offset });
     return response.runs ?? [];
   }, []);
 
-  const runNow = useCallback(async (id: string): Promise<ScheduleRun> => {
-    const reqClient = requireClient();
-    const response = await reqClient.request("evener/hub/schedule/run_now", { id });
-    if (connectionStore.getState().client !== reqClient) return response.run;
-    generationRef.current += 1;
-    setState((prev) => ({
-      ...prev,
-      jobs: prev.jobs.map((job) => (job.id === id ? { ...job, activeRun: response.run } : job)),
-    }));
-    setRequestSeq((seq) => seq + 1);
-    return response.run;
-  }, []);
+  const runNow = useCallback(
+    async (id: string): Promise<ScheduleRun> => {
+      const reqClient = requireClient();
+      let response: Awaited<ReturnType<typeof reqClient.request<"evener/hub/schedule/run_now">>>;
+      try {
+        response = await reqClient.request("evener/hub/schedule/run_now", { id });
+      } catch (err) {
+        refreshIfNotFound(reqClient, err);
+        throw err;
+      }
+      if (connectionStore.getState().client !== reqClient) return response.run;
+      generationRef.current += 1;
+      setState((prev) => ({
+        ...prev,
+        jobs: prev.jobs.map((job) => (job.id === id ? { ...job, activeRun: response.run } : job)),
+      }));
+      setRequestSeq((seq) => seq + 1);
+      return response.run;
+    },
+    [refreshIfNotFound],
+  );
 
-  const setEnabled = useCallback(async (id: string, enabled: boolean): Promise<void> => {
-    const reqClient = requireClient();
-    await reqClient.request("evener/hub/schedule/set_enabled", { id, enabled });
-    if (connectionStore.getState().client !== reqClient) return;
-    generationRef.current += 1;
-    setState((prev) => ({
-      ...prev,
-      jobs: prev.jobs.map((job) =>
-        job.id === id
-          ? {
-              ...job,
-              enabled,
-              pausedBy: enabled ? "" : "user",
-              failStreak: enabled ? 0 : job.failStreak,
-              repairError: enabled ? "" : job.repairError,
-            }
-          : job,
-      ),
-    }));
-    setRequestSeq((seq) => seq + 1);
-  }, []);
+  const setEnabled = useCallback(
+    async (id: string, enabled: boolean): Promise<void> => {
+      const reqClient = requireClient();
+      try {
+        await reqClient.request("evener/hub/schedule/set_enabled", { id, enabled });
+      } catch (err) {
+        refreshIfNotFound(reqClient, err);
+        throw err;
+      }
+      if (connectionStore.getState().client !== reqClient) return;
+      generationRef.current += 1;
+      setState((prev) => ({
+        ...prev,
+        jobs: prev.jobs.map((job) =>
+          job.id === id
+            ? {
+                ...job,
+                enabled,
+                pausedBy: enabled ? "" : "user",
+                failStreak: enabled ? 0 : job.failStreak,
+                repairError: enabled ? "" : job.repairError,
+              }
+            : job,
+        ),
+      }));
+      setRequestSeq((seq) => seq + 1);
+    },
+    [refreshIfNotFound],
+  );
 
-  const deleteJob = useCallback(async (id: string): Promise<void> => {
-    const reqClient = requireClient();
-    await reqClient.request("evener/hub/schedule/delete", { id });
-    if (connectionStore.getState().client !== reqClient) return;
-    generationRef.current += 1;
-    setState((prev) => ({
-      ...prev,
-      jobs: prev.jobs.filter((job) => job.id !== id),
-    }));
-    setRequestSeq((seq) => seq + 1);
-  }, []);
+  const deleteJob = useCallback(
+    async (id: string): Promise<void> => {
+      const reqClient = requireClient();
+      try {
+        await reqClient.request("evener/hub/schedule/delete", { id });
+      } catch (err) {
+        refreshIfNotFound(reqClient, err);
+        throw err;
+      }
+      if (connectionStore.getState().client !== reqClient) return;
+      generationRef.current += 1;
+      setState((prev) => ({
+        ...prev,
+        jobs: prev.jobs.filter((job) => job.id !== id),
+      }));
+      setRequestSeq((seq) => seq + 1);
+    },
+    [refreshIfNotFound],
+  );
 
   // requestSeq is the explicit refresh trigger; its value is not read inside.
   // biome-ignore lint/correctness/useExhaustiveDependencies: requestSeq forces a fresh list RPC when refresh() is called

@@ -1,4 +1,5 @@
 import type { ScheduleJobView, ScheduleListResponse, ScheduleRun } from "@evener/appwire-client";
+import { WireError } from "@evener/appwire-client";
 import { callsTo, FakeClient, gateSettlements } from "@evener/appwire-client/testing/fakeClient";
 import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, expect, test } from "vitest";
@@ -377,4 +378,60 @@ test("swapping to a non-ready client immediately resets stale jobs and status to
   expect(result.current.state.warnings).toEqual([]);
   expect(result.current.state.schedulesDir).toBe("");
   expect(callsTo(connectingClient, "evener/hub/schedule/list")).toBe(0);
+});
+
+test("refreshes schedule list when deleteJob, runNow, or setEnabled rejects with not_found so zombie rows clear", async () => {
+  let hubJobs: ScheduleJobView[] = [
+    makeJob({ id: "ghost-del", name: "Ghost delete" }),
+    makeJob({ id: "ghost-run", name: "Ghost run" }),
+    makeJob({ id: "ghost-toggle", name: "Ghost toggle" }),
+    makeJob({ id: "busy-job", name: "Busy job" }),
+  ];
+  client.on("evener/hub/schedule/list", () => ({
+    jobs: hubJobs,
+    warnings: [],
+    schedulesDir: "/tmp/schedules",
+  }));
+  client.on("evener/hub/schedule/delete", (params) => {
+    hubJobs = hubJobs.filter((job) => job.id !== params.id);
+    throw new WireError("schedule not found", -32602, { evenerErrorInfo: "resourceNotFound" });
+  });
+  client.on("evener/hub/schedule/run_now", (params) => {
+    if (params.id === "busy-job") {
+      throw new WireError("target busy", -32013, { evenerErrorInfo: "conflict", cause: "target_busy" });
+    }
+    hubJobs = hubJobs.filter((job) => job.id !== params.id);
+    throw new WireError("schedule not found", -32602, { evenerErrorInfo: "resourceNotFound", cause: "not_found" });
+  });
+  client.on("evener/hub/schedule/set_enabled", (params) => {
+    hubJobs = hubJobs.filter((job) => job.id !== params.id);
+    throw new WireError("schedule not found", -32602, { evenerErrorInfo: "resourceNotFound" });
+  });
+
+  const { result } = renderHook(() => useSchedules());
+  await waitFor(() => expect(result.current.state.status).toBe("ready"));
+  expect(callsTo(client, "evener/hub/schedule/list")).toBe(1);
+
+  // Non-not_found rejection must not trigger a spurious refresh.
+  await expect(result.current.runNow("busy-job")).rejects.toThrow(WireError);
+  await Promise.resolve();
+  expect(callsTo(client, "evener/hub/schedule/list")).toBe(1);
+
+  // deleteJob not_found refreshes the list and clears the zombie row.
+  await act(async () => {
+    await expect(result.current.deleteJob("ghost-del")).rejects.toThrow(WireError);
+  });
+  await waitFor(() => expect(result.current.state.jobs.map((job) => job.id)).not.toContain("ghost-del"));
+
+  // runNow not_found refreshes the list and clears the zombie row.
+  await act(async () => {
+    await expect(result.current.runNow("ghost-run")).rejects.toThrow(WireError);
+  });
+  await waitFor(() => expect(result.current.state.jobs.map((job) => job.id)).not.toContain("ghost-run"));
+
+  // setEnabled not_found refreshes the list and clears the zombie row.
+  await act(async () => {
+    await expect(result.current.setEnabled("ghost-toggle", false)).rejects.toThrow(WireError);
+  });
+  await waitFor(() => expect(result.current.state.jobs.map((job) => job.id)).toEqual(["busy-job"]));
 });
