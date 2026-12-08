@@ -14,7 +14,7 @@ export default function PropertyListGallerySection() {
             { label: "Version", value: "v1.2.0", mono: true },
             { label: "Marketplace", value: "evener-official" },
             { label: "Install location", value: INSTALL_PATH, mono: true },
-            { label: "Last updated", value: "3 days ago" },
+            { label: "Last updated", value: "3 days ago", tabular: true },
           ]}
         />
       </div>
