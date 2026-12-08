@@ -144,13 +144,11 @@ final class TranscriptTests: EvenerUITestCase {
         shot("inline-write-source")
 
         let file = scrollBack(to: "transcript.step.file.retry-budget.md")
-        let call = onScreen(NSPredicate(format: "identifier == %@", "transcript.step"))
-            .filter { $0.frame.maxY <= file.frame.minY + 1 }
-            .max { $0.frame.maxY < $1.frame.maxY }
-        guard let call else { return XCTFail("The file action has no corresponding recorded tool row") }
+        let record = waitFor(first("transcript.call.write_file."))
+        let call = waitFor(record.buttons["transcript.step"].firstMatch)
         XCTAssertEqual(sourceLeading, call.frame.minX, accuracy: 2)
         XCTAssertEqual(file.frame.minX, call.frame.minX, accuracy: 2)
-        call.tap()
+        waitFor(first("transcript.step.evidence", in: record)).tap()
         waitFor("evidence.writeSource")
         waitFor("evidence.writeReceipt")
         tap("BackButton")
@@ -358,16 +356,16 @@ final class TranscriptTests: EvenerUITestCase {
     }
 
     func testAThoughtOpensInPlaceAndFoldsAgain() {
-        openLongConversation()
+        launch("-demo", "idle", "-session", "working", "-sheet", "settings")
+        setTranscriptVerbosity("full")
         let thought = scrollBack(to: "transcript.row.thought")
-        XCTAssertFalse(first("transcript.opened", in: thought).exists)
-
-        thought.buttons.firstMatch.tap()
         waitFor(first("transcript.opened", in: thought))
         shot("transcript-thought-open")
 
         thought.buttons.firstMatch.tap()
         waitUntilGone(first("transcript.opened", in: thought))
+        thought.buttons.firstMatch.tap()
+        waitFor(first("transcript.opened", in: thought))
     }
 
     func testAMessageOffersCopyAndShare() throws {
@@ -395,10 +393,17 @@ final class TranscriptTests: EvenerUITestCase {
     func testAToolCallOpensItsEvidence() {
         openLongConversation()
         waitFor("transcript").swipeDown()
-        let step = scrollBack(to: "transcript.step")
+        scrollBack(to: "transcript.step")
         waitFor("transcript.jumpToLatest")
+        let records = NSPredicate(format: "identifier BEGINSWITH %@", "transcript.call.")
+        guard let visible = onScreen(records).first else { return XCTFail("No tool call on screen") }
+        let record = element(visible.identifier)
+        let evidence = first("transcript.step.evidence", in: record)
+        if !evidence.exists { waitFor(record.buttons["transcript.step"].firstMatch).tap() }
         let passage = readingRow().label
-        step.tap()
+        let details = waitFor(evidence)
+        XCTAssertTrue(readableArea().contains(CGPoint(x: details.frame.midX, y: details.frame.midY)))
+        details.tap()
         waitFor("evidence")
         tap("BackButton")
         waitFor("transcript.jumpToLatest")
@@ -1048,13 +1053,7 @@ final class TranscriptTests: EvenerUITestCase {
         launch("-demo", "-session", "working")
         let draft = "Return to the retry survey"
         type(draft, into: "dock.field")
-        let transcript = waitFor("transcript")
-        let links = NSPredicate(format: "identifier BEGINSWITH %@", "transcript.agent.")
-        for _ in 0..<18 where onScreen(links).isEmpty { transcript.swipeDown() }
-        guard let agent = onScreen(links).first else {
-            XCTFail("No linked delegate in the working session")
-            return
-        }
+        let agent = waitFor(first("transcript.agent.", in: revealRecordedCall("delegate")))
         let identifier = agent.identifier
         agent.tap()
         waitUntil("the child transcript has replaced the parent") {
@@ -1081,7 +1080,7 @@ final class TranscriptTests: EvenerUITestCase {
         let parentDraft = "Keep checking the race detector"
         type(parentDraft, into: "dock.field")
         tap("conversation.overview")
-        tap("overview.directory.agents")
+        tap("conversation.section.agents")
         tap("overview.agent")
         let sheet = element("sheet.overview")
         waitFor(first("transcript.row.", in: sheet))

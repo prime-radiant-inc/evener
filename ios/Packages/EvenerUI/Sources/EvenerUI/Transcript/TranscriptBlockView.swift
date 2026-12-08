@@ -159,18 +159,22 @@ struct TranscriptBlockView: View, Equatable {
 
     @ViewBuilder
     private func stepLine(_ step: TranscriptRow, isOpen: Bool) -> some View {
-        StepLine(step: step, scope: scope, agents: isOpen ? scope.inlineAgents(for: step) : [], isOpen: isOpen, toggle: toggle,
-                 file: workingFile(in: step), openFile: { app.router.push(.document($0)) },
-                 openAgent: openAgent) {
-            app.router.push(.evidence(ref: scope.ref, rowKey: step.key))
-        }
+        if case .activity(let activity) = step.content {
+            StepLine(step: step, scope: scope, agents: isOpen ? scope.inlineAgents(for: step) : [], isOpen: isOpen, toggle: toggle,
+                     file: isOpen ? workingFile(in: step) : nil, openFile: { app.router.push(.document($0)) },
+                     openAgent: openAgent) {
+                app.router.push(.evidence(ref: scope.ref, rowKey: step.key))
+            }
             .equatable()
-        if isOpen, case .activity(let activity) = step.content, !activity.images.isEmpty {
-            ImageStrip(
-                images: activity.images, fromSender: false, shelf: shelf,
-                read: { [scope] in try await scope.imageData(for: $0) }, open: openImage
-            )
-            .padding(.bottom, 8)
+            .accessibilityElement(children: .contain)
+            .accessibilityIdentifier("transcript.call.\(activity.toolName ?? activity.item.type).\(step.key)")
+            if isOpen, !activity.images.isEmpty {
+                ImageStrip(
+                    images: activity.images, fromSender: false, shelf: shelf,
+                    read: { [scope] in try await scope.imageData(for: $0) }, open: openImage
+                )
+                .padding(.bottom, 8)
+            }
         }
     }
 
