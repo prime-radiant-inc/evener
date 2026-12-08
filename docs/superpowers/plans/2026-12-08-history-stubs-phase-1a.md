@@ -575,3 +575,24 @@ IDS), `historyTurnFailure` (`session_state.go:170`, IDS), `environmentTurnIDs`
 `PrefixAnchor` (`contextmgr/anchor.go:16`, BODY, one pinned turn),
 `preservePendingAskTail` (`contextmgr/summarize_fold.go:24`, IDS),
 `foldCutoff` (`:17`, COUNT), `orphanedToolResultMediaCount` (`session.go:3092`, IDS).
+
+## Known gaps (deferred to implementation)
+
+Landing this plan accepts one ordering gap in the fork-context seeding path, recorded here
+rather than solved in prose. RoboRev's finding, verbatim:
+
+> `docs/superpowers/plans/2026-12-08-history-stubs-phase-1a.md:439-448`: Trigger:
+> 1. Compact a saved parent session that still has several retained text turns.
+> 2. Start a delegate with `fork_context: true` and let its first task settle below the compaction threshold.
+> The plan attaches each seed range while copying the source entry into resident history. That copy runs at `agent/session_init.go:573`, before the seed writes return the ranges at lines 703–715. Following the stated order leaves eligible inherited turns without `Stored`, so the sweep keeps their bodies in memory.
+>
+> **Fix:** After the seed writes complete, use their ranges in the existing source-entry conversion and replace only the inherited prefix before `attachTranscript`. Preserve the synthetic steering boundary and any startup hook turns already appended to history.
+
+What that means in the code: `NewSession` builds `s.history` from `inheritedContext` at
+`agent/session_init.go:573`, writes the raw entries at `:703-713`, and calls
+`attachTranscript` at `:717`. Task 3's seeding stamp therefore belongs after the writes: it
+rebuilds the inherited prefix only, leaving the steering boundary appended at `:575` and any
+startup hook turns in place. Until it does, an inherited turn carries no `Stored` and the
+sweep leaves its body resident, so the memory win is lost for forked delegates and nothing
+else changes. `TestForkContext_CompactedParentHydratesFromItsSeedLine` already states the
+observable it must produce.
