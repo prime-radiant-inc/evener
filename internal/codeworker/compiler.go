@@ -191,13 +191,30 @@ type spanEdit struct {
 }
 
 type cellEditor struct {
-	lang      *gotreesitter.Language
-	code      string
-	wrapped   []byte
-	prefixLen int
-	edits     []spanEdit
-	hoisted   strings.Builder
-	hoistedLn []int
+	lang           *gotreesitter.Language
+	code           string
+	wrapped        []byte
+	prefixLen      int
+	edits          []spanEdit
+	hoisted        strings.Builder
+	hoistedLn      []int
+	hoistedVars    []string
+	hoistedVarSeen map[string]bool
+}
+
+func (e *cellEditor) recordHoistedVar(rawName, decoded string) error {
+	if isReservedWorkspaceGlobal(decoded) {
+		return reservedGlobalBindingError{name: decoded}
+	}
+	if e.hoistedVarSeen[decoded] {
+		return nil
+	}
+	if e.hoistedVarSeen == nil {
+		e.hoistedVarSeen = make(map[string]bool)
+	}
+	e.hoistedVarSeen[decoded] = true
+	e.hoistedVars = append(e.hoistedVars, fmt.Sprintf("if (!(%q in %s)) %s.%s = undefined;", decoded, wsIdent, wsIdent, rawName))
+	return nil
 }
 
 func (e *cellEditor) span(n *gotreesitter.Node) (int, int) {
@@ -292,7 +309,19 @@ func compileCellBodyMapped(code string) (string, []int, string, []int, error) {
 		}
 	}
 
-	return ed.hoisted.String(), ed.hoistedLn, ed.apply(), bodyLines, nil
+	var hoisted strings.Builder
+	var hoistedLines []int
+	if len(ed.hoistedVars) > 0 {
+		hoisted.WriteString(strings.Join(ed.hoistedVars, " "))
+		hoisted.WriteByte('\n')
+		hoistedLines = append(hoistedLines, 0)
+	}
+	if ed.hoisted.Len() > 0 {
+		hoisted.WriteString(ed.hoisted.String())
+		hoistedLines = append(hoistedLines, ed.hoistedLn...)
+	}
+
+	return hoisted.String(), hoistedLines, ed.apply(), bodyLines, nil
 }
 
 func (e *cellEditor) rewriteTopLevelStmt(stmt *gotreesitter.Node) error {
@@ -347,15 +376,14 @@ func (e *cellEditor) rewriteTopLevelStmt(stmt *gotreesitter.Node) error {
 		return nil
 
 	case "lexical_declaration", "variable_declaration":
-		return e.rewriteVarDecl(stmt)
+		return e.rewriteVarDecl(stmt, true)
 
 	default:
-		e.collectCellReturns(stmt)
-		return nil
+		return e.walkCellStmt(stmt, true)
 	}
 }
 
-func (e *cellEditor) rewriteVarDecl(stmt *gotreesitter.Node) error {
+func (e *cellEditor) rewriteVarDecl(stmt *gotreesitter.Node, inBlock bool) error {
 	if stmt.ChildCount() == 0 {
 		return nil
 	}
@@ -370,14 +398,59 @@ func (e *cellEditor) rewriteVarDecl(stmt *gotreesitter.Node) error {
 		return nil
 	}
 
+	hasSemi := false
+	if last := stmt.Child(stmt.ChildCount() - 1); last != nil && last.Type(e.lang) == ";" {
+		hasSemi = true
+	}
+
+	var decls []*gotreesitter.Node
 	var declEnd int
-	e.addEdit(kwStart, kwEnd, ";(")
+	anyInit := false
 	for i := range stmt.NamedChildCount() {
 		decl := stmt.NamedChild(i)
 		if decl == nil || decl.IsExtra() || decl.Type(e.lang) != "variable_declarator" {
 			continue
 		}
+		decls = append(decls, decl)
 		_, declEnd = e.span(decl)
+		if decl.ChildByFieldName("value", e.lang) != nil {
+			anyInit = true
+		}
+	}
+	if len(decls) == 0 || declEnd <= kwEnd {
+		return nil
+	}
+
+	// Cell-scoped `var` bindings hoist to the enclosing cell before body execution,
+	// initializing missing workspace entries to undefined while preserving existing values.
+	if kind == "var" && !anyInit {
+		for _, decl := range decls {
+			nameNode := decl.ChildByFieldName("name", e.lang)
+			if nameNode == nil {
+				continue
+			}
+			if nameNode.Type(e.lang) != "identifier" {
+				return errors.New("SyntaxError: missing initializer in destructuring declaration")
+			}
+			rawName := nameNode.Text(e.wrapped)
+			if err := e.recordHoistedVar(rawName, decodeJSIdent(rawName)); err != nil {
+				return err
+			}
+		}
+		repl := "void 0" + strings.Repeat("\n", strings.Count(e.code[kwStart:declEnd], "\n"))
+		if !hasSemi {
+			repl += ";"
+		}
+		e.addEdit(kwStart, declEnd, repl)
+		return nil
+	}
+
+	openTok := "("
+	if inBlock {
+		openTok = ";("
+	}
+	e.addEdit(kwStart, kwEnd, openTok)
+	for _, decl := range decls {
 		nameNode := decl.ChildByFieldName("name", e.lang)
 		valNode := decl.ChildByFieldName("value", e.lang)
 		if nameNode == nil {
@@ -392,28 +465,104 @@ func (e *cellEditor) rewriteVarDecl(stmt *gotreesitter.Node) error {
 			}
 			rawName := nameNode.Text(e.wrapped)
 			decoded := decodeJSIdent(rawName)
-			if isReservedWorkspaceGlobal(decoded) {
-				return reservedGlobalBindingError{name: decoded}
-			}
-			idStart, idEnd := e.span(nameNode)
 			if kind == "var" {
-				e.addEdit(idStart, idEnd, fmt.Sprintf("(%q in %s ? undefined : (%s.%s = undefined))", decoded, wsIdent, wsIdent, rawName))
+				if err := e.recordHoistedVar(rawName, decoded); err != nil {
+					return err
+				}
+				idStart, idEnd := e.span(nameNode)
+				e.addEdit(idStart, idEnd, "void 0")
 			} else {
+				if isReservedWorkspaceGlobal(decoded) {
+					return reservedGlobalBindingError{name: decoded}
+				}
+				idStart, idEnd := e.span(nameNode)
 				e.addEdit(idStart, idEnd, "("+wsIdent+"."+rawName+" = undefined)")
 			}
 			continue
 		}
-		if err := e.rewriteBindingPattern(nameNode); err != nil {
+		if err := e.rewriteBindingPattern(nameNode, kind == "var"); err != nil {
 			return err
 		}
 	}
-	if declEnd > kwEnd {
-		e.addEdit(declEnd, declEnd, ");")
+	closeTok := ");"
+	if hasSemi {
+		closeTok = ")"
 	}
+	e.addEdit(declEnd, declEnd, closeTok)
 	return nil
 }
 
-func (e *cellEditor) rewriteBindingPattern(node *gotreesitter.Node) error {
+func (e *cellEditor) rewriteForVarInit(stmt *gotreesitter.Node) error {
+	if stmt.ChildCount() == 0 {
+		return nil
+	}
+	kwNode := stmt.Child(0)
+	if kwNode.Type(e.lang) != "var" {
+		return nil
+	}
+	kwStart, kwEnd := e.span(kwNode)
+	var decls []*gotreesitter.Node
+	var declEnd int
+	anyInit := false
+	for i := range stmt.NamedChildCount() {
+		decl := stmt.NamedChild(i)
+		if decl == nil || decl.IsExtra() || decl.Type(e.lang) != "variable_declarator" {
+			continue
+		}
+		decls = append(decls, decl)
+		_, declEnd = e.span(decl)
+		if decl.ChildByFieldName("value", e.lang) != nil {
+			anyInit = true
+		}
+	}
+	if len(decls) == 0 || declEnd <= kwEnd {
+		return nil
+	}
+	if !anyInit {
+		for _, decl := range decls {
+			nameNode := decl.ChildByFieldName("name", e.lang)
+			if nameNode == nil {
+				continue
+			}
+			if nameNode.Type(e.lang) != "identifier" {
+				return errors.New("SyntaxError: missing initializer in destructuring declaration")
+			}
+			rawName := nameNode.Text(e.wrapped)
+			if err := e.recordHoistedVar(rawName, decodeJSIdent(rawName)); err != nil {
+				return err
+			}
+		}
+		e.addEdit(kwStart, declEnd, strings.Repeat("\n", strings.Count(e.code[kwStart:declEnd], "\n")))
+		return nil
+	}
+	e.addEdit(kwStart, kwEnd, "(")
+	for _, decl := range decls {
+		nameNode := decl.ChildByFieldName("name", e.lang)
+		valNode := decl.ChildByFieldName("value", e.lang)
+		if nameNode == nil {
+			continue
+		}
+		if valNode == nil {
+			if nameNode.Type(e.lang) != "identifier" {
+				return errors.New("SyntaxError: missing initializer in destructuring declaration")
+			}
+			rawName := nameNode.Text(e.wrapped)
+			if err := e.recordHoistedVar(rawName, decodeJSIdent(rawName)); err != nil {
+				return err
+			}
+			idStart, idEnd := e.span(nameNode)
+			e.addEdit(idStart, idEnd, "void 0")
+			continue
+		}
+		if err := e.rewriteBindingPattern(nameNode, true); err != nil {
+			return err
+		}
+	}
+	e.addEdit(declEnd, declEnd, ")")
+	return nil
+}
+
+func (e *cellEditor) rewriteBindingPattern(node *gotreesitter.Node, recordVar bool) error {
 	if node == nil || node.IsExtra() {
 		return nil
 	}
@@ -421,7 +570,11 @@ func (e *cellEditor) rewriteBindingPattern(node *gotreesitter.Node) error {
 	case "identifier":
 		rawName := node.Text(e.wrapped)
 		decoded := decodeJSIdent(rawName)
-		if isReservedWorkspaceGlobal(decoded) {
+		if recordVar {
+			if err := e.recordHoistedVar(rawName, decoded); err != nil {
+				return err
+			}
+		} else if isReservedWorkspaceGlobal(decoded) {
 			return reservedGlobalBindingError{name: decoded}
 		}
 		start, end := e.span(node)
@@ -431,7 +584,11 @@ func (e *cellEditor) rewriteBindingPattern(node *gotreesitter.Node) error {
 	case "shorthand_property_identifier_pattern":
 		rawName := node.Text(e.wrapped)
 		decoded := decodeJSIdent(rawName)
-		if isReservedWorkspaceGlobal(decoded) {
+		if recordVar {
+			if err := e.recordHoistedVar(rawName, decoded); err != nil {
+				return err
+			}
+		} else if isReservedWorkspaceGlobal(decoded) {
 			return reservedGlobalBindingError{name: decoded}
 		}
 		start, end := e.span(node)
@@ -439,10 +596,10 @@ func (e *cellEditor) rewriteBindingPattern(node *gotreesitter.Node) error {
 		return nil
 
 	case "pair_pattern":
-		return e.rewriteBindingPattern(node.ChildByFieldName("value", e.lang))
+		return e.rewriteBindingPattern(node.ChildByFieldName("value", e.lang), recordVar)
 
 	case "object_assignment_pattern", "assignment_pattern":
-		return e.rewriteBindingPattern(node.ChildByFieldName("left", e.lang))
+		return e.rewriteBindingPattern(node.ChildByFieldName("left", e.lang), recordVar)
 
 	case "object_pattern", "array_pattern", "rest_pattern":
 		for i := range node.NamedChildCount() {
@@ -450,7 +607,7 @@ func (e *cellEditor) rewriteBindingPattern(node *gotreesitter.Node) error {
 			if ch == nil || ch.IsExtra() {
 				continue
 			}
-			if err := e.rewriteBindingPattern(ch); err != nil {
+			if err := e.rewriteBindingPattern(ch, recordVar); err != nil {
 				return err
 			}
 		}
@@ -461,14 +618,17 @@ func (e *cellEditor) rewriteBindingPattern(node *gotreesitter.Node) error {
 	}
 }
 
-// collectCellReturns walks statement structure only (never descending into
-// functions, arrows, classes, or object methods) and wraps every cell-level
-// `return <expr>` expression in `__evener_ret__((...))` without shifting lines.
-func (e *cellEditor) collectCellReturns(stmt *gotreesitter.Node) {
+// walkCellStmt walks statement structure only (never descending into functions,
+// arrows, classes, or object methods), promoting cell-scoped `var` bindings and
+// wrapping every cell-level `return <expr>` in `__evener_ret__((...))`.
+func (e *cellEditor) walkCellStmt(stmt *gotreesitter.Node, inBlock bool) error {
 	if stmt == nil || stmt.IsExtra() {
-		return
+		return nil
 	}
 	switch stmt.Type(e.lang) {
+	case "variable_declaration":
+		return e.rewriteVarDecl(stmt, inBlock)
+
 	case "return_statement":
 		for i := range stmt.NamedChildCount() {
 			ch := stmt.NamedChild(i)
@@ -478,36 +638,82 @@ func (e *cellEditor) collectCellReturns(stmt *gotreesitter.Node) {
 			start, end := e.span(ch)
 			e.addEdit(start, start, "__evener_ret__((")
 			e.addEdit(end, end, "))")
-			return
+			return nil
 		}
 
-	case "statement_block", "switch_body", "else_clause", "switch_default":
+	case "statement_block", "switch_body", "switch_default":
 		for i := range stmt.NamedChildCount() {
-			e.collectCellReturns(stmt.NamedChild(i))
+			if err := e.walkCellStmt(stmt.NamedChild(i), true); err != nil {
+				return err
+			}
+		}
+
+	case "else_clause":
+		for i := range stmt.NamedChildCount() {
+			if err := e.walkCellStmt(stmt.NamedChild(i), false); err != nil {
+				return err
+			}
 		}
 
 	case "switch_case":
 		for i := range stmt.ChildCount() {
 			if stmt.FieldNameForChild(i, e.lang) == "body" {
-				e.collectCellReturns(stmt.Child(i))
+				if err := e.walkCellStmt(stmt.Child(i), true); err != nil {
+					return err
+				}
 			}
 		}
 
 	case "if_statement":
-		e.collectCellReturns(stmt.ChildByFieldName("consequence", e.lang))
-		e.collectCellReturns(stmt.ChildByFieldName("alternative", e.lang))
+		if err := e.walkCellStmt(stmt.ChildByFieldName("consequence", e.lang), false); err != nil {
+			return err
+		}
+		return e.walkCellStmt(stmt.ChildByFieldName("alternative", e.lang), false)
 
-	case "for_statement", "for_in_statement", "while_statement", "do_statement", "with_statement", "labeled_statement", "catch_clause", "finally_clause":
-		e.collectCellReturns(stmt.ChildByFieldName("body", e.lang))
+	case "for_statement":
+		if init := stmt.ChildByFieldName("initializer", e.lang); init != nil && init.Type(e.lang) == "variable_declaration" {
+			if err := e.rewriteForVarInit(init); err != nil {
+				return err
+			}
+		}
+		return e.walkCellStmt(stmt.ChildByFieldName("body", e.lang), false)
 
-	case "switch_statement":
-		e.collectCellReturns(stmt.ChildByFieldName("body", e.lang))
+	case "for_in_statement":
+		var varNode *gotreesitter.Node
+		for i := range stmt.ChildCount() {
+			ch := stmt.Child(i)
+			if ch != nil && ch.Type(e.lang) == "var" {
+				varNode = ch
+				break
+			}
+		}
+		if varNode != nil {
+			if left := stmt.ChildByFieldName("left", e.lang); left != nil {
+				varStart, varEnd := e.span(varNode)
+				e.addEdit(varStart, varEnd, "")
+				if err := e.rewriteBindingPattern(left, true); err != nil {
+					return err
+				}
+			}
+		}
+		return e.walkCellStmt(stmt.ChildByFieldName("body", e.lang), false)
+
+	case "while_statement", "do_statement", "with_statement", "labeled_statement":
+		return e.walkCellStmt(stmt.ChildByFieldName("body", e.lang), false)
+
+	case "switch_statement", "catch_clause", "finally_clause":
+		return e.walkCellStmt(stmt.ChildByFieldName("body", e.lang), true)
 
 	case "try_statement":
-		e.collectCellReturns(stmt.ChildByFieldName("body", e.lang))
-		e.collectCellReturns(stmt.ChildByFieldName("handler", e.lang))
-		e.collectCellReturns(stmt.ChildByFieldName("finalizer", e.lang))
+		if err := e.walkCellStmt(stmt.ChildByFieldName("body", e.lang), true); err != nil {
+			return err
+		}
+		if err := e.walkCellStmt(stmt.ChildByFieldName("handler", e.lang), true); err != nil {
+			return err
+		}
+		return e.walkCellStmt(stmt.ChildByFieldName("finalizer", e.lang), true)
 	}
+	return nil
 }
 
 func (e *cellEditor) apply() string {
