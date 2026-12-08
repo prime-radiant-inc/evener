@@ -249,6 +249,69 @@ final class TranscriptTests: EvenerUITestCase {
         shot("transcript-chat-only")
     }
 
+    // This finished demo conversation fits on one screen and has one recorded shell call.
+    private func openRoundingConversation(_ preset: String) {
+        launch("-demo", "-session", "local:b22fa69c10793c91ac3f60", "-sheet", "settings")
+        setTranscriptVerbosity(preset)
+        waitFor("transcript.row.assistant")
+    }
+
+    func testChatDisclosesAndHidesItsActions() throws {
+        openRoundingConversation("chat")
+        let group = waitFor("transcript.actionGroup")
+        let action = element("transcript.step")
+        XCTAssertFalse(action.exists)
+        let closed = try XCTUnwrap(group.value as? String)
+        shot("chat-actions-folded")
+        group.tap()
+        waitFor(action)
+        XCTAssertNotEqual(group.value as? String, closed)
+        XCTAssertFalse(element("transcript.step.input").exists)
+        XCTAssertFalse(element("transcript.step.evidence").exists)
+        group.tap()
+        waitUntilGone(action)
+        XCTAssertEqual(group.value as? String, closed)
+    }
+
+    func testIntentOpensTheTappedCallInlineFromTheTrailingSpace() {
+        openRoundingConversation("intent")
+        let group = waitFor("transcript.actionGroup")
+        let action = waitFor("transcript.step")
+        XCTAssertFalse(element("transcript.step.input").exists)
+        XCTAssertFalse(element("transcript.step.evidence").exists)
+        XCTAssertGreaterThanOrEqual(action.frame.height, 44)
+        shot("intent-actions")
+        action.coordinate(withNormalizedOffset: CGVector(dx: 0.95, dy: 0.5)).tap()
+        waitFor("transcript.step.input")
+        let evidence = waitFor("transcript.step.evidence")
+        XCTAssertTrue(group.exists)
+        XCTAssertFalse(element("evidence").exists)
+        shot("intent-action-open")
+        evidence.tap()
+        waitFor("evidence")
+        tap("BackButton")
+        waitFor(action).tap()
+        waitUntilGone(evidence)
+        XCTAssertFalse(element("transcript.step.input").exists)
+    }
+
+    func testToolsShowsTheInputAndActivityAlsoShowsTheResult() {
+        openRoundingConversation("tools")
+        waitFor("transcript.step.input")
+        XCTAssertFalse(element("transcript.step.evidence").exists)
+        XCTAssertFalse(element("transcript.actionGroup").exists)
+        shot("tools-action")
+
+        openRoundingConversation("activity")
+        waitFor("transcript.step.input")
+        waitFor("transcript.step.evidence")
+        XCTAssertFalse(element("transcript.actionGroup").exists)
+        shot("activity-action")
+        tap("transcript.step")
+        waitUntilGone(element("transcript.step.evidence"))
+        XCTAssertTrue(element("transcript.step.input").exists)
+    }
+
     func testInlineShellOutputRendersTerminalEscapes() throws {
         launch("-demo", "-session", "long", "-sheet", "settings")
         setTranscriptVerbosity("full")
