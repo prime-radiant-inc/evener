@@ -68,14 +68,36 @@ type targetReadState struct {
 	resumeRequired bool
 }
 
-func isUnconfirmedPollRead(resp appwire.ThreadReadResponse) bool {
+type pollReadConfirmation int
+
+const (
+	pollReadConfirmed pollReadConfirmation = iota
+	pollReadUnconfirmedTransient
+	pollReadOlderSourceCold
+)
+
+func classifyPollRead(resp appwire.ThreadReadResponse) pollReadConfirmation {
 	if resp.Thread.Status.Type == appwire.ThreadStatusRestartRequired {
-		return true
+		return pollReadUnconfirmedTransient
 	}
-	if resp.ServingFacts != nil && (resp.ServingFacts.FallbackReason != "" || resp.ServingFacts.ServingFactsUnavailableReason != "") {
-		return true
+	if resp.ServingFacts != nil {
+		if resp.ServingFacts.FallbackReason != "" {
+			return pollReadUnconfirmedTransient
+		}
+		if resp.ServingFacts.ServingFactsUnavailableReason != "" &&
+			(isColdThreadRead(resp) || resp.BootGeneration == appwire.UnknownOwnerBootGeneration) {
+			return pollReadOlderSourceCold
+		}
 	}
-	return false
+	return pollReadConfirmed
+}
+
+func unconfirmedPollError(state pollReadConfirmation) error {
+	err := appwire.RetryableSessionUnavailable("remote thread liveness unconfirmed")
+	if state == pollReadOlderSourceCold {
+		return fmt.Errorf("%w: %w", schedule.ErrLivenessUnconfirmed, err)
+	}
+	return err
 }
 
 func isColdThreadRead(resp appwire.ThreadReadResponse) bool {
@@ -430,7 +452,8 @@ func (a *hubScheduleAdapter) PollTurn(ctx context.Context, ref, sessionID, turnI
 
 	if liveErr == nil {
 		liveSessionID := strings.TrimSpace(cmp.Or(liveResp.Thread.SessionID, liveResp.Thread.ID))
-		unconfirmed := isUnconfirmedPollRead(liveResp)
+		readState := classifyPollRead(liveResp)
+		unconfirmed := readState != pollReadConfirmed
 		// thread/clear keeps the workspace ref while replacing the session ID
 		// behind it: resolve the original session's saved history instead of
 		// reading the replacement session's turns (spec §9).
@@ -444,31 +467,32 @@ func (a *hubScheduleAdapter) PollTurn(ctx context.Context, ref, sessionID, turnI
 					rs.DaemonDead = true
 					return rs, nil
 				}
-				return schedule.RunStatus{}, appwire.RetryableSessionUnavailable("remote thread liveness unconfirmed")
+				return schedule.RunStatus{}, unconfirmedPollError(readState)
 			}
 			if parsed, parseErr := appwire.ParseRef(ref); parseErr == nil && parsed.SourceID != appwire.LocalSourceID {
 				altResp, altErr := source.ReadThread(pollCtx, appwire.ThreadReadParams{ThreadID: sessionID, IncludeTurns: true, Subscribe: false})
 				if altErr == nil {
 					altDead := isColdThreadRead(altResp)
-					altUnconfirmed := isUnconfirmedPollRead(altResp)
+					altReadState := classifyPollRead(altResp)
+					altUnconfirmed := altReadState != pollReadConfirmed
 					if status, errMsg, found := findTurnStatus(altResp.Thread.Turns, turnID); found {
 						if !altUnconfirmed || isTerminalRunStatus(status) {
 							return schedule.RunStatus{Status: status, Error: errMsg, DaemonDead: altDead}, nil
 						}
-						return schedule.RunStatus{}, appwire.RetryableSessionUnavailable("remote thread liveness unconfirmed")
+						return schedule.RunStatus{}, unconfirmedPollError(altReadState)
 					}
 					if !altDead && turnID != "" && (altResp.Thread.Evener.ActiveTurnID == turnID || hasPendingTurnMutation(altResp.Thread.Evener.PendingMutations, turnID)) {
 						return schedule.RunStatus{Status: schedule.StatusRunning, DaemonDead: false}, nil
 					}
 					if altUnconfirmed {
-						return schedule.RunStatus{}, appwire.RetryableSessionUnavailable("remote thread liveness unconfirmed")
+						return schedule.RunStatus{}, unconfirmedPollError(altReadState)
 					}
 				} else if unconfirmed {
 					return schedule.RunStatus{}, altErr
 				}
 			}
 			if unconfirmed {
-				return schedule.RunStatus{}, appwire.RetryableSessionUnavailable("remote thread liveness unconfirmed")
+				return schedule.RunStatus{}, unconfirmedPollError(readState)
 			}
 			return schedule.RunStatus{DaemonDead: true}, nil
 		}
@@ -484,7 +508,7 @@ func (a *hubScheduleAdapter) PollTurn(ctx context.Context, ref, sessionID, turnI
 					DaemonDead: daemonDead,
 				}, nil
 			}
-			return schedule.RunStatus{}, appwire.RetryableSessionUnavailable("remote thread liveness unconfirmed")
+			return schedule.RunStatus{}, unconfirmedPollError(readState)
 		}
 		if !daemonDead && turnID != "" && (liveResp.Thread.Evener.ActiveTurnID == turnID || hasPendingTurnMutation(liveResp.Thread.Evener.PendingMutations, turnID)) {
 			return schedule.RunStatus{Status: schedule.StatusRunning, DaemonDead: false}, nil
@@ -523,7 +547,7 @@ func (a *hubScheduleAdapter) PollTurn(ctx context.Context, ref, sessionID, turnI
 							DaemonDead: daemonDead,
 						}, nil
 					}
-					return schedule.RunStatus{}, appwire.RetryableSessionUnavailable("remote thread liveness unconfirmed")
+					return schedule.RunStatus{}, unconfirmedPollError(readState)
 				}
 				if listed.NextCursor == "" || listed.NextCursor == cursor {
 					break
@@ -540,10 +564,10 @@ func (a *hubScheduleAdapter) PollTurn(ctx context.Context, ref, sessionID, turnI
 				rs.DaemonDead = daemonDead
 				return rs, nil
 			}
-			return schedule.RunStatus{}, appwire.RetryableSessionUnavailable("remote thread liveness unconfirmed")
+			return schedule.RunStatus{}, unconfirmedPollError(readState)
 		}
 		if unconfirmed {
-			return schedule.RunStatus{}, appwire.RetryableSessionUnavailable("remote thread liveness unconfirmed")
+			return schedule.RunStatus{}, unconfirmedPollError(readState)
 		}
 		if daemonDead {
 			return schedule.RunStatus{DaemonDead: true}, nil

@@ -4794,3 +4794,98 @@ func TestScheduleAdapter_RemotePostClearUnconfirmedFallbackNeverClaimsDaemonDead
 		t.Fatalf("PollTurn(unconfirmed primary + terminal alt) = (%+v, %v), want StatusSucceeded", rs, err)
 	}
 }
+
+// Older remote peers predating MethodThreadHistoryRead stamp
+// ServingFactsUnavailableReason: "older-source" permanently on every response.
+// A response with a live boot generation must be treated as confirmed live
+// evidence (not wedged), while a cold non-terminal response must carry
+// schedule.ErrLivenessUnconfirmed (distinct from current-peer FallbackReason
+// and ThreadStatusRestartRequired).
+func TestScheduleAdapter_RemoteOlderSourceLiveConfirmedAndColdBounded(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+	defer cancel()
+
+	var mu sync.Mutex
+	var reply appwire.ThreadReadResponse
+
+	remoteSrv := appserver.NewServer(appserver.ServerConfig{ServerName: "remote-par5-w4", Version: "test", SourceID: "local"})
+	t.Cleanup(func() { _ = remoteSrv.Shutdown(context.Background()) })
+	appserver.HandleTyped(remoteSrv.Router(), appwire.MethodThreadHistoryRead, func(_ context.Context, _ appwire.ThreadReadParams) (appwire.ThreadHistoryReadResponse, error) {
+		return appwire.ThreadHistoryReadResponse{}, appwire.MethodNotFound(appwire.MethodThreadHistoryRead)
+	})
+	appserver.HandleTyped(remoteSrv.Router(), appwire.MethodThreadRead, func(_ context.Context, _ appwire.ThreadReadParams) (appwire.ThreadReadResponse, error) {
+		mu.Lock()
+		defer mu.Unlock()
+		return reply, nil
+	})
+	remoteHTTP := httptest.NewServer(http.HandlerFunc(remoteSrv.ServeWebSocket))
+	t.Cleanup(func() {
+		remoteHTTP.CloseClientConnections()
+		remoteHTTP.Close()
+	})
+	remoteClient := dialHubRPC(t, remoteHTTP)
+	t.Cleanup(func() { _ = remoteClient.Close() })
+	mustInitializeHubClient(t, remoteClient)
+
+	f := newScheduleAdapterFixture(t, nil)
+	remoteSrc := appsource.NewRemoteHubSource("peer-w4", nil, func(context.Context, string) (*appwire.Client, error) {
+		return remoteClient, nil
+	})
+	remoteSrc.SetHostOnline(func() bool { return true })
+	f.sources.Add(remoteSrc)
+	f.operations.sources = f.sources
+	f.adapter.sources = f.sources
+	const ref = "peer-w4:sess-older"
+
+	// 1. Live daemon answered (live boot generation, idle, turn absent past scan):
+	// confirmed live — must settle StatusInterrupted, not defer forever.
+	mu.Lock()
+	reply = appwire.ThreadReadResponse{
+		BootGeneration: "live-4",
+		Thread: appwire.Thread{
+			ID:        "sess-older",
+			SessionID: "sess-older",
+			Status:    appwire.ThreadStatus{Type: appwire.ThreadStatusIdle},
+			Evener:    appwire.EvenerThread{Ref: "local:sess-older"},
+		},
+	}
+	mu.Unlock()
+	if rs, err := f.adapter.PollTurn(ctx, ref, "sess-older", "turn-past-cap"); err != nil || rs.Status != schedule.StatusInterrupted || rs.DaemonDead {
+		t.Fatalf("PollTurn(older peer live idle absent turn) = (%+v, %v), want StatusInterrupted, DaemonDead=false, nil err", rs, err)
+	}
+
+	// 2. Cold daemonless response with non-terminal/absent turn on older peer:
+	// returns ErrLivenessUnconfirmed so Loop defers within max_run and settles at max_run/Delete.
+	mu.Lock()
+	reply = appwire.ThreadReadResponse{
+		BootGeneration: appwire.DaemonlessBootGeneration,
+		Thread: appwire.Thread{
+			ID:        "sess-older",
+			SessionID: "sess-older",
+			Status:    appwire.ThreadStatus{Type: appwire.ThreadStatusNotLoaded},
+			Evener:    appwire.EvenerThread{Ref: "local:sess-older"},
+		},
+	}
+	mu.Unlock()
+	if rs, err := f.adapter.PollTurn(ctx, ref, "sess-older", "turn-crashed"); !errors.Is(err, schedule.ErrLivenessUnconfirmed) || rs.DaemonDead {
+		t.Fatalf("PollTurn(older peer cold non-terminal) = (%+v, %v), want ErrLivenessUnconfirmed, DaemonDead=false", rs, err)
+	}
+
+	// 3. ThreadStatusRestartRequired on an older peer MUST keep deferring as a
+	// transient unconfirmed error (NOT ErrLivenessUnconfirmed).
+	mu.Lock()
+	reply = appwire.ThreadReadResponse{
+		BootGeneration: appwire.DaemonlessBootGeneration,
+		Thread: appwire.Thread{
+			ID:        "sess-older",
+			SessionID: "sess-older",
+			Status:    appwire.ThreadStatus{Type: appwire.ThreadStatusRestartRequired},
+			Evener:    appwire.EvenerThread{Ref: "local:sess-older"},
+		},
+	}
+	mu.Unlock()
+	if rs, err := f.adapter.PollTurn(ctx, ref, "sess-older", "turn-rr"); err == nil || errors.Is(err, schedule.ErrLivenessUnconfirmed) || rs.DaemonDead {
+		t.Fatalf("PollTurn(older peer restartRequired) = (%+v, %v), want plain transient defer (not ErrLivenessUnconfirmed)", rs, err)
+	}
+}

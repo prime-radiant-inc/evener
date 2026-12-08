@@ -615,6 +615,9 @@ func (l *Loop) cancelLockedPass(ctx context.Context, jobID string, fallbackDef *
 						// the turn and either record its terminal outcome now or leave
 						// it for the next tick's deleted-job cleanup so Delete succeeds.
 						rs, pollErr := l.adapter.PollTurn(ctx, targetRef, run.SessionID, run.TurnID)
+						if errors.Is(pollErr, ErrLivenessUnconfirmed) {
+							return l.recordCancelledOutcome(jobID, def.KeepRuns, run.RunID, StatusInterrupted, "")
+						}
 						if pollErr != nil && !errors.Is(pollErr, ErrTargetMissing) {
 							return nil //nolint:nilerr // leave running turn for next tick's cleanup
 						}
@@ -635,6 +638,9 @@ func (l *Loop) cancelLockedPass(ctx context.Context, jobID string, fallbackDef *
 					// no longer the session's active turn, never interrupt (a user turn
 					// may be running); poll the recorded turn to preserve its outcome.
 					rs, pollErr := l.adapter.PollTurn(ctx, targetRef, run.SessionID, run.TurnID)
+					if errors.Is(pollErr, ErrLivenessUnconfirmed) {
+						return l.recordCancelledOutcome(jobID, def.KeepRuns, run.RunID, StatusInterrupted, "")
+					}
 					if pollErr != nil && !errors.Is(pollErr, ErrTargetMissing) {
 						return pollErr
 					}
@@ -1024,6 +1030,9 @@ func (l *Loop) settleAfterSkippedInterrupt(ctx context.Context, job loadedJob, j
 	}
 	if errors.Is(reErr, ErrTargetMissing) {
 		return l.recordTerminalRun(ctx, job, run, StatusInterrupted, ReasonTargetMissing, "", now)
+	}
+	if errors.Is(reErr, ErrLivenessUnconfirmed) {
+		return l.recordTerminalRun(ctx, job, run, StatusInterrupted, "", "", now)
 	}
 	if reErr == nil {
 		if terminal, ok := mapTurnStatus(reRS.Status); ok {

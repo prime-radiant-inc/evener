@@ -1304,6 +1304,115 @@ created_at = "2026-12-07T07:00:00Z"
 	})
 }
 
+func TestTick_OlderPeerLivenessUnconfirmedBoundedByMaxRunAndDelete(t *testing.T) {
+	t.Parallel()
+
+	t.Run("defers_within_max_run_then_settles_at_max_run", func(t *testing.T) {
+		t.Parallel()
+		dir := t.TempDir()
+		store := NewStore(filepath.Join(dir, "state.json"))
+		start := time.Date(2026, 12, 7, 8, 0, 0, 0, time.UTC)
+		writeJobFile(t, dir, "older-peer-maxrun", `
+name = "older-peer-maxrun"
+cron = "0 9 * * *"
+timezone = "UTC"
+session = "peer:sess-old"
+prompt = "ping"
+max_run = "10m"
+created_at = "2026-12-07T07:00:00Z"
+`, start)
+		run := Run{
+			RunID:      "run_old_1",
+			Slot:       start,
+			StartedAt:  start,
+			Status:     StatusRunning,
+			Ref:        "peer:sess-old",
+			SessionID:  "sess-old",
+			InstanceID: "sess-old",
+			TurnID:     "turn-old-1",
+		}
+		if err := store.Save(State{
+			Version: StateVersion,
+			Jobs: map[string]*JobState{
+				"older-peer-maxrun": {LastSlot: start, ActiveRun: &run},
+			},
+		}); err != nil {
+			t.Fatal(err)
+		}
+
+		fake := newFakeAdapter(start.Add(5 * time.Minute))
+		fake.addTarget("peer:sess-old", "sess-old", false)
+		fake.onPoll = func(_, _, _ string) (RunStatus, error, bool) {
+			return RunStatus{}, ErrLivenessUnconfirmed, true
+		}
+
+		loop := NewLoop(dir, store, fake)
+		// Within max_run: defer rather than settling prematurely.
+		if err := loop.Tick(context.Background()); err != nil {
+			t.Fatalf("Tick(before max_run): %v", err)
+		}
+		if js := loadJobState(t, store, "older-peer-maxrun"); js.ActiveRun == nil || js.ActiveRun.Status != StatusRunning {
+			t.Fatalf("before max_run: active = %+v, want still running (deferred)", js.ActiveRun)
+		}
+
+		// Once max_run elapses and target is not running the turn: settle as interrupted instead of wedging.
+		fake.advance(6 * time.Minute)
+		if err := loop.Tick(context.Background()); err != nil {
+			t.Fatalf("Tick(past max_run): %v", err)
+		}
+		js := loadJobState(t, store, "older-peer-maxrun")
+		if js.ActiveRun != nil {
+			t.Fatalf("past max_run: ActiveRun = %+v, want settled (nil)", js.ActiveRun)
+		}
+		if len(js.Runs) != 1 || js.Runs[0].Status != StatusInterrupted {
+			t.Fatalf("past max_run: runs = %+v, want single interrupted run", js.Runs)
+		}
+		// Ensure PollTurn was called both before and at max_run (not short-circuited).
+		if len(fake.pollCalls) < 2 {
+			t.Fatalf("pollCalls = %d, want >= 2", len(fake.pollCalls))
+		}
+	})
+
+	t.Run("delete_cancel_settles_older_peer_instead_of_wedging", func(t *testing.T) {
+		t.Parallel()
+		dir := t.TempDir()
+		store := NewStore(filepath.Join(dir, "state.json"))
+		start := time.Date(2026, 12, 7, 8, 0, 0, 0, time.UTC)
+		run := Run{
+			RunID:      "run_old_del",
+			Slot:       start,
+			StartedAt:  start,
+			Status:     StatusRunning,
+			Ref:        "peer:sess-old",
+			SessionID:  "sess-old",
+			InstanceID: "sess-old",
+			TurnID:     "turn-old-del",
+		}
+		if err := store.Save(State{
+			Version: StateVersion,
+			Jobs: map[string]*JobState{
+				"older-peer-del": {LastSlot: start, ActiveRun: &run},
+			},
+		}); err != nil {
+			t.Fatal(err)
+		}
+
+		fake := newFakeAdapter(start.Add(time.Minute))
+		fake.addTarget("peer:sess-old", "sess-old", false)
+		fake.onPoll = func(_, _, _ string) (RunStatus, error, bool) {
+			return RunStatus{}, ErrLivenessUnconfirmed, true
+		}
+
+		loop := NewLoop(dir, store, fake)
+		if err := loop.Cancel(context.Background(), "older-peer-del"); err != nil {
+			t.Fatalf("Cancel(older-peer ErrLivenessUnconfirmed) = %v, want nil (settled)", err)
+		}
+		if js := loadJobState(t, store, "older-peer-del"); js.ActiveRun != nil || len(js.Runs) != 1 || js.Runs[0].Status != StatusInterrupted {
+			t.Fatalf("after Cancel: active=%+v runs=%+v, want nil active + interrupted run", js.ActiveRun, js.Runs)
+		}
+	})
+}
+
 func TestTick_ExplicitRefMissingFails(t *testing.T) {
 	t.Parallel()
 
