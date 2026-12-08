@@ -263,11 +263,11 @@ func Load(opts ...Option) (*Registry, error) {
 	var upstream []Provider
 	meta := Meta{}
 	if o.snapshot == nil {
-		catalog, err := loadEmbeddedCatalog()
+		var err error
+		meta, err = embeddedMeta()
 		if err != nil {
 			return nil, err
 		}
-		upstream, meta = catalog.providers, catalog.meta
 	}
 	r.catalogTag, r.catalogMeta = LayerSnapshot, meta
 	if !o.noCache {
@@ -282,12 +282,20 @@ func Load(opts ...Option) (*Registry, error) {
 			}
 		}
 	}
-	if o.snapshot != nil && r.catalogTag == LayerSnapshot {
+	switch {
+	case upstream != nil:
+	case o.snapshot != nil:
 		var err error
 		upstream, err = FromModelsDev(o.snapshot)
 		if err != nil {
 			return nil, err
 		}
+	default:
+		catalog, err := loadEmbeddedCatalog()
+		if err != nil {
+			return nil, err
+		}
+		upstream = catalog.providers
 	}
 	upstreamByID := make(map[string]Provider, len(upstream))
 	for _, p := range upstream {
