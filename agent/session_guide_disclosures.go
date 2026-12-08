@@ -80,6 +80,11 @@ func (s *Session) classifyToolRoundDisclosures(calls []llm.ToolCallData, results
 			}
 		case "manage_worktree":
 			out.guideWants[2] = out.guideWants[2] || (!res.Rejected && !res.PrevalOnly)
+		case "run_code":
+			if res.Truncated || strings.Contains(res.Output, "artifact:") || strings.Contains(res.FullOutput, "artifact:") {
+				out.guideWants[1] = true
+				out.needReadTranscript = true
+			}
 		}
 	}
 	out.guideWants[1] = out.guideWants[1] && s.canInstructTool("read_transcript")

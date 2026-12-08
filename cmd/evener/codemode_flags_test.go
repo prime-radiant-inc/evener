@@ -1,0 +1,260 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"testing"
+	"time"
+
+	"primeradiant.com/evener/agent"
+	"primeradiant.com/evener/agent/execenv"
+	"primeradiant.com/evener/agent/provider"
+	"primeradiant.com/evener/agent/schema"
+	"primeradiant.com/evener/internal/plugins"
+	"primeradiant.com/evener/llm"
+)
+
+func TestCLI_CodeModeFlagsReachSessionConfig(t *testing.T) {
+	t.Run("run_flags_and_default_worker_command", func(t *testing.T) {
+		installRunScriptedProvider(t, &scriptedProvider{name: "openai"})
+		oldEnsure := runEnsureUserConfigDirs
+		oldResolve := runResolvePlugins
+		oldNew := runNewSession
+		oldExe := codeWorkerExecutable
+		t.Cleanup(func() {
+			runEnsureUserConfigDirs = oldEnsure
+			runResolvePlugins = oldResolve
+			runNewSession = oldNew
+			codeWorkerExecutable = oldExe
+		})
+		runEnsureUserConfigDirs = func() error { return nil }
+		runResolvePlugins = func(context.Context, []string, *[]string) (plugins.LaunchPluginResolution, error) {
+			return plugins.LaunchPluginResolution{}, nil
+		}
+		codeWorkerExecutable = func() (string, error) { return "/opt/evener/bin/evener", nil }
+
+		stopCreate := errors.New("stop-after-capture")
+		var got agent.SessionConfig
+		runNewSession = func(_ *llm.Client, _ *provider.Profile, _ execenv.ExecutionEnvironment, cfg agent.SessionConfig) (*agent.Session, error) {
+			got = cfg
+			return nil, stopCreate
+		}
+
+		fs, flags := newRunFlagSet(&bytes.Buffer{})
+		if err := fs.Parse([]string{
+			"--model", "openai/gpt-test",
+			"--code-mode",
+			"hello",
+		}); err != nil {
+			t.Fatalf("parse run flags: %v", err)
+		}
+		err := run(context.Background(), runConfig{
+			prompt:                "hello",
+			model:                 *flags.model,
+			workDir:               t.TempDir(),
+			stateDir:              t.TempDir(),
+			codeMode:              *flags.codeMode,
+			noDefaultMarketplaces: true,
+			stdout:                &bytes.Buffer{},
+			stderr:                &bytes.Buffer{},
+		})
+		if !errors.Is(err, stopCreate) {
+			t.Fatalf("run error = %v, want %v", err, stopCreate)
+		}
+		if !got.CodeMode {
+			t.Fatal("run SessionConfig.CodeMode = false, want true")
+		}
+		if len(got.CodeWorkerCommand) != 2 || got.CodeWorkerCommand[0] != "/opt/evener/bin/evener" || got.CodeWorkerCommand[1] != "_code-worker" {
+			t.Fatalf("run CodeWorkerCommand = %v, want [/opt/evener/bin/evener _code-worker]", got.CodeWorkerCommand)
+		}
+	})
+
+	t.Run("serve_flags_and_resume_worker_command", func(t *testing.T) {
+		installServeScriptedProvider(t, &scriptedProvider{name: "openai"})
+		oldExe := codeWorkerExecutable
+		t.Cleanup(func() { codeWorkerExecutable = oldExe })
+		codeWorkerExecutable = func() (string, error) { return "/opt/evener/bin/evener", nil }
+
+		errStop := errors.New("stop-serve")
+		deps := defaultServeDeps()
+		deps.ensureConfigDirs = func() error { return nil }
+		deps.seedMarketplaces = func(context.Context) error { return nil }
+		var got agent.SessionConfig
+		deps.newSession = func(_ *llm.Client, _ *provider.Profile, _ execenv.ExecutionEnvironment, cfg agent.SessionConfig) (*agent.Session, error) {
+			got = cfg
+			return nil, errStop
+		}
+
+		args := []string{
+			"--model", "openai/gpt-test",
+			"--dir", t.TempDir(),
+			"--state-dir", t.TempDir(),
+			"--run-dir", t.TempDir(),
+			"--code-mode",
+		}
+		if err := runServeWithDeps(args, deps); !errors.Is(err, errStop) {
+			t.Fatalf("serve error = %v, want %v", err, errStop)
+		}
+		if !got.CodeMode {
+			t.Fatal("serve SessionConfig.CodeMode = false, want true")
+		}
+		if len(got.CodeWorkerCommand) != 2 || got.CodeWorkerCommand[0] != "/opt/evener/bin/evener" || got.CodeWorkerCommand[1] != "_code-worker" {
+			t.Fatalf("serve CodeWorkerCommand = %v, want [/opt/evener/bin/evener _code-worker]", got.CodeWorkerCommand)
+		}
+
+		// Resume passes CodeWorkerCommand on RestoreSessionConfig.
+		stateDir := t.TempDir()
+		const sessionID = "02wMz5Txv1C3Hut0M8GCeC"
+		if err := schema.SaveSessionMeta(stateDir, schema.SessionMeta{
+			ID:        sessionID,
+			ProfileID: "openai",
+			Model:     "gpt-test",
+			Config:    schema.ConfigSnapshot{CodeMode: true},
+			CreatedAt: time.Unix(1, 0).UTC(),
+			UpdatedAt: time.Unix(2, 0).UTC(),
+		}); err != nil {
+			t.Fatalf("SaveSessionMeta: %v", err)
+		}
+		var gotRestore agent.RestoreSessionConfig
+		deps.restoreSession = func(_ *llm.Client, _ *provider.Profile, _ execenv.ExecutionEnvironment, _ schema.SessionMeta, restoreCfg agent.RestoreSessionConfig) (*agent.Session, error) {
+			gotRestore = restoreCfg
+			return nil, errStop
+		}
+		if err := runServeWithDeps([]string{
+			"--resume", sessionID,
+			"--dir", filepath.Clean(stateDir),
+			"--state-dir", stateDir,
+			"--run-dir", t.TempDir(),
+		}, deps); !errors.Is(err, errStop) {
+			t.Fatalf("serve resume error = %v, want %v", err, errStop)
+		}
+		if len(gotRestore.CodeWorkerCommand) != 2 || gotRestore.CodeWorkerCommand[0] != "/opt/evener/bin/evener" || gotRestore.CodeWorkerCommand[1] != "_code-worker" {
+			t.Fatalf("serve RestoreSessionConfig.CodeWorkerCommand = %v, want [/opt/evener/bin/evener _code-worker]", gotRestore.CodeWorkerCommand)
+		}
+	})
+}
+
+func TestCodeMode_RealQuickJSWorkerEndToEndPersistenceAndRestore(t *testing.T) {
+	if runtime.GOOS != "linux" && runtime.GOOS != "darwin" {
+		t.Skip("OS code-worker sandbox supported on linux/darwin only")
+	}
+	t.Parallel()
+
+	binPath := filepath.Join(t.TempDir(), "evener")
+	build := exec.Command("go", "build", "-o", binPath, ".")
+	build.Env = append(os.Environ(), "CGO_ENABLED=0")
+	if out, err := build.CombinedOutput(); err != nil {
+		t.Fatalf("build static evener binary for real _code-worker test: %v\n%s", err, out)
+	}
+
+	stateDir := t.TempDir()
+	workDir := t.TempDir()
+
+	prov := &scriptedProvider{
+		name: "openai",
+		steps: []func(llm.Request) llm.Response{
+			func(req llm.Request) llm.Response {
+				return llm.Response{
+					Provider: "openai",
+					Model:    req.Model,
+					Message: llm.Message{
+						Role: llm.RoleAssistant,
+						Content: []llm.ContentPart{{
+							Kind: llm.ContentToolCall,
+							ToolCall: &llm.ToolCallData{
+								ID:        "rc-1",
+								Name:      "run_code",
+								Type:      "function",
+								Arguments: json.RawMessage(`{"code":"await phase('seed'); const base = 40; store('label', 'alpha'); return base + 2;"}`),
+							},
+						}},
+					},
+					Finish: llm.FinishReason{Reason: llm.FinishReasonToolCalls},
+				}
+			},
+			func(req llm.Request) llm.Response {
+				return scriptedCommunicate("seeded")
+			},
+			func(req llm.Request) llm.Response {
+				return llm.Response{
+					Provider: "openai",
+					Model:    req.Model,
+					Message: llm.Message{
+						Role: llm.RoleAssistant,
+						Content: []llm.ContentPart{{
+							Kind: llm.ContentToolCall,
+							ToolCall: &llm.ToolCallData{
+								ID:        "rc-2",
+								Name:      "run_code",
+								Type:      "function",
+								Arguments: json.RawMessage(`{"code":"return { base, label: load('label'), sum: base + 8 };"}`),
+							},
+						}},
+					},
+					Finish: llm.FinishReason{Reason: llm.FinishReasonToolCalls},
+				}
+			},
+			func(req llm.Request) llm.Response {
+				lastMsg := req.Messages[len(req.Messages)-1]
+				gotText := ""
+				for _, p := range lastMsg.Content {
+					if p.ToolResult != nil {
+						if s, ok := p.ToolResult.Content.(string); ok {
+							gotText += s
+						}
+					}
+				}
+				return scriptedCommunicate(gotText)
+			},
+		},
+	}
+
+	client := llm.NewClient()
+	client.Register(prov)
+	profile := provider.NewOpenAIProfile("gpt-test")
+
+	sess1, err := agent.NewSession(client, profile, execenv.NewLocalExecutionEnvironment(workDir), agent.SessionConfig{
+		StateDir:          stateDir,
+		CodeMode:          true,
+		CodeWorkerCommand: []string{binPath, "_code-worker"},
+		ForceRealIO:       true,
+	})
+	if err != nil {
+		t.Fatalf("NewSession: %v", err)
+	}
+	sessID := sess1.ID()
+	if _, err := sess1.ProcessInput(context.Background(), "seed workspace", nil); err != nil {
+		sess1.Close()
+		t.Fatalf("sess1 ProcessInput: %v", err)
+	}
+	sess1.Close()
+
+	meta, err := schema.LoadSessionMeta(stateDir, sessID)
+	if err != nil {
+		t.Fatalf("LoadSessionMeta: %v", err)
+	}
+	sess2, err := agent.RestoreSessionFromMetaWithConfig(client, profile, execenv.NewLocalExecutionEnvironment(workDir), meta, agent.RestoreSessionConfig{
+		StateDir:          stateDir,
+		CodeWorkerCommand: []string{binPath, "_code-worker"},
+		ForceRealIO:       true,
+	})
+	if err != nil {
+		t.Fatalf("RestoreSessionFromMetaWithConfig: %v", err)
+	}
+	defer sess2.Close()
+
+	finalMsg, err := sess2.ProcessInput(context.Background(), "read restored workspace", nil)
+	if err != nil {
+		t.Fatalf("sess2 ProcessInput: %v", err)
+	}
+	if !strings.Contains(finalMsg, `"base":40`) || !strings.Contains(finalMsg, `"label":"alpha"`) || !strings.Contains(finalMsg, `"sum":48`) {
+		t.Fatalf("restored QuickJS workspace output = %q, want base=40, label=alpha, sum=48", finalMsg)
+	}
+}

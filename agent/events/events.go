@@ -183,6 +183,9 @@ const (
 	// EventExecutionEnded marks an execution over, after its completion entry
 	// is recorded.
 	EventExecutionEnded EventKind = "EXECUTION_ENDED"
+	// EventCodeCallActivity reports live activity inside a run_code cell
+	// (such as phase transitions and log lines).
+	EventCodeCallActivity EventKind = "code_call_activity"
 )
 
 // SessionEvent is a single timestamped event on a session's event stream,

@@ -722,6 +722,7 @@ func runServeWithDeps(args []string, deps serveDeps) error {
 	if *lf.maxRetainedTerminal >= 0 {
 		sessionCfg.MaxRetainedTerminal = *lf.maxRetainedTerminal
 	}
+	applyCodeModeLaunchFlags(&sessionCfg, *lf.codeMode)
 	if effort.Set {
 		sessionCfg.ReasoningEffort = effort.Value
 	}
@@ -768,6 +769,7 @@ func runServeWithDeps(args []string, deps serveDeps) error {
 			CompactAtPercent:            *lf.compactAtPercent,
 			CommitProvenance:            *lf.commitProvenance,
 			PreloadTools:                sessionCfg.PreloadTools,
+			CodeWorkerCommand:           defaultCodeWorkerCommand(),
 			AgentsDocPath:               *agentsDoc,
 			// See RestoreSessionConfig.ExportATIFPath.
 			ExportATIFPath:            sessionCfg.ExportATIFPath,

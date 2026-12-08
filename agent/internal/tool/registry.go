@@ -437,6 +437,10 @@ type ExecResult struct {
 	// Output by the repeated-call breaker. Never serialized.
 	BreakerHint string `json:"-"`
 
+	// CodeCallEvidence carries structured run_code provenance for durable
+	// persistence on TurnToolResults. Never serialized directly on ExecResult.
+	CodeCallEvidence *schema.CodeCallEvidence `json:"-"`
+
 	// Err is the raw error the tool executor returned, preserved verbatim so a
 	// caller can type-inspect it after FullOutput has already been rendered —
 	// M7's escalation seam recovers the typed sandbox.DeniedError via
@@ -1048,6 +1052,19 @@ func dispatchedResult(name, callID string, lim schema.ToolOutputLimit, v any, er
 		res.ImageSourcePath = img.SourcePath
 		res.ReadPages = img.ReadPages
 		return res
+	}
+
+	if er, ok := v.(ExecResult); ok {
+		if er.ToolName == "" {
+			er.ToolName = name
+		}
+		if er.CallID == "" {
+			er.CallID = callID
+		}
+		if er.FullOutput == "" {
+			er.FullOutput = er.Output
+		}
+		return er
 	}
 
 	// StateResult carries an LLM-facing Output plus a JSON-serializable

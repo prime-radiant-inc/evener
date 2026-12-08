@@ -2,7 +2,9 @@ package main
 
 import (
 	"flag"
+	"os"
 	"strconv"
+	"strings"
 
 	"primeradiant.com/evener/agent"
 )
@@ -50,6 +52,7 @@ type launchFlags struct {
 	commitProvenance            *string
 	apiLog                      *string
 	preloadTools                stringSliceFlag
+	codeMode                    *bool
 }
 
 func registerLaunchFlags(fs *flag.FlagSet) *launchFlags {
@@ -94,6 +97,7 @@ func registerLaunchFlags(fs *flag.FlagSet) *launchFlags {
 	flags.commitProvenance = fs.String("commit-provenance", "", "record Evener session details in commit messages the model writes: `coauthor` or `off` (default coauthor)")
 	flags.apiLog = fs.String("api-log", "off", "durable API request logging `on|off` (default off; on records every provider request and response to <state-dir>/sessions/<id>.api.jsonl)")
 	fs.Var(&flags.preloadTools, "preload-tool", "extra tool `name` to preload in full at session start (repeatable)")
+	flags.codeMode = fs.Bool("code-mode", false, "enable sandboxed run_code JavaScript workspace execution")
 	return flags
 }
 
@@ -106,5 +110,30 @@ func applyMaxSubagentDepth(cfg *agent.SessionConfig, depth int) {
 		cfg.DisableSubagents = true
 	case depth > 0:
 		cfg.MaxSubagentDepth = depth
+	}
+}
+
+// codeWorkerExecutable resolves the evener binary path used to spawn the
+// hidden _code-worker subprocess. Injectable for deterministic CLI tests.
+var codeWorkerExecutable = os.Executable
+
+func defaultCodeWorkerCommand() []string {
+	exe, err := codeWorkerExecutable()
+	if err != nil {
+		return nil
+	}
+	exe = strings.TrimSpace(exe)
+	if exe == "" {
+		return nil
+	}
+	return []string{exe, "_code-worker"}
+}
+
+// applyCodeModeLaunchFlags applies --code-mode and the default _code-worker
+// argv onto cfg.
+func applyCodeModeLaunchFlags(cfg *agent.SessionConfig, codeMode bool) {
+	cfg.CodeMode = codeMode
+	if cfg.CodeMode && len(cfg.CodeWorkerCommand) == 0 {
+		cfg.CodeWorkerCommand = defaultCodeWorkerCommand()
 	}
 }

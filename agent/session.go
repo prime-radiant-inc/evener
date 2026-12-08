@@ -21,6 +21,7 @@ import (
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/cheapmodel"
 	"primeradiant.com/evener/agent/internal/clock"
+	"primeradiant.com/evener/agent/internal/codemode"
 	"primeradiant.com/evener/agent/internal/contextmgr"
 	"primeradiant.com/evener/agent/internal/goal"
 	"primeradiant.com/evener/agent/internal/hooks"
@@ -196,10 +197,16 @@ type Session struct {
 	// a cross-package test that needs to tell two sessions' tally seams apart
 	// (SubagentTallyForTest) has no real value to seed short of running a
 	// whole delegate tree; this gives it one.
-	subagentTallyForTest     *appwire.SubagentTally
-	artifactStore            artifactStore
-	ownsArtifactStore        bool
-	client                   *llm.Client
+	subagentTallyForTest      *appwire.SubagentTally
+	artifactStore             artifactStore
+	ownsArtifactStore         bool
+	codeWorkerPool            *codemode.WorkerPool
+	ownsCodeWorkerPool        bool
+	codeWorkspace             *codemode.WorkspaceStore
+	lastCodeWorkspaceGenID    string
+	lastCodeWorkspaceManifest string
+	codeCellSeq               atomic.Uint64
+	client                    *llm.Client
 	cheap                    *cheapmodel.Caller
 	profile                  *provider.Profile
 	resolveProfile           func(ref string) (*provider.Profile, error) // cross-provider resolver; may be nil
@@ -4061,6 +4068,25 @@ func (s *Session) withEntryModel(t schema.Turn) schema.Turn {
 		}
 	}
 	return t
+}
+
+// codeWorkspaceStore returns this session's generation-pinned code_workspace
+// store, lazily rooted at <stateDir>/sessions/<sessionID>/code_workspace/ (or
+// in-memory when stateDir is empty).
+func (s *Session) codeWorkspaceStore() *codemode.WorkspaceStore {
+	if s == nil {
+		return nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.codeWorkspace == nil {
+		sessionDir := ""
+		if strings.TrimSpace(s.stateDir) != "" && strings.TrimSpace(s.id) != "" {
+			sessionDir = schema.SessionWorkDir(s.stateDir, s.id)
+		}
+		s.codeWorkspace = codemode.NewWorkspaceStore(sessionDir)
+	}
+	return s.codeWorkspace
 }
 
 // writeTranscriptDurableLocked records t in the transcript through the durable

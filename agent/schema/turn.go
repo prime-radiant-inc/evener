@@ -447,6 +447,45 @@ type DelegateDeliveryCommit struct {
 	DeliveryID string `json:"delivery_id"`
 }
 
+// CodeCallEvidence records structured execution provenance for one run_code
+// tool call on its owning TurnToolResults entry.
+type CodeCallEvidence struct {
+	OuterCallID       string            `json:"outer_call_id"`
+	ResultOrdinal     int               `json:"result_ordinal"`
+	CellID            string            `json:"cell_id,omitempty"`
+	WorkspaceGenID    string            `json:"workspace_gen_id,omitempty"`
+	DurationMS        int64             `json:"duration_ms,omitempty"`
+	Status            string            `json:"status,omitempty"`
+	WorkspaceManifest string            `json:"workspace_manifest,omitempty"`
+	Phases            []CodePhaseRecord `json:"phases,omitempty"`
+	OmittedCalls      int               `json:"omitted_calls,omitempty"`
+}
+
+// Clone returns an independently mutable copy of CodeCallEvidence.
+func (e CodeCallEvidence) Clone() CodeCallEvidence {
+	out := e
+	out.Phases = append([]CodePhaseRecord(nil), e.Phases...)
+	return out
+}
+
+// CloneCodeCallEvidences deep-copies a slice of CodeCallEvidence records.
+func CloneCodeCallEvidences(src []CodeCallEvidence) []CodeCallEvidence {
+	if len(src) == 0 {
+		return nil
+	}
+	out := make([]CodeCallEvidence, len(src))
+	for i := range src {
+		out[i] = src[i].Clone()
+	}
+	return out
+}
+
+// CodePhaseRecord records one named phase transition emitted by a code cell.
+type CodePhaseRecord struct {
+	Phase       string `json:"phase"`
+	TimestampMS int64  `json:"timestamp_ms"`
+}
+
 // HookInfo is the persisted detail of one completed hook: the same fields the
 // live events.HookEndData carries, so a reloaded transcript describes the hook
 // exactly as the live session did rather than in a poorer summary of it.
@@ -629,6 +668,7 @@ type Turn struct {
 	// preserves the logical turn identity across live events and transcript
 	// recovery for both client input and daemon goal continuations.
 	ClientMutationID string              `json:"client_mutation_id,omitempty"`
+	CodeCalls        []CodeCallEvidence  `json:"code_calls,omitempty"`
 	CommandInput     *CommandInputRecord `json:"command_input,omitempty"`
 	// Communicate carries a delivered message on TurnCommunicate entries.
 	Communicate *CommunicateInfo `json:"communicate,omitempty"`

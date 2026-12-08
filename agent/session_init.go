@@ -23,6 +23,7 @@ import (
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/cheapmodel"
 	"primeradiant.com/evener/agent/internal/clock"
+	"primeradiant.com/evener/agent/internal/codemode"
 	"primeradiant.com/evener/agent/internal/contextmgr"
 	"primeradiant.com/evener/agent/internal/goal"
 	"primeradiant.com/evener/agent/internal/hooks"
@@ -478,6 +479,7 @@ func NewSession(client *llm.Client, profile *provider.Profile, env execenv.Execu
 	profile = resolvedProfile
 	cfg.applyDefaults()
 	store, ownsArtifactStore, artifactStoreErr := resolveArtifactStore(cfg.artifactStore, cfg.artifactStoreInherited)
+	workerPool, ownsCodeWorkerPool := resolveCodeWorkerPool(cfg, env)
 
 	owner := cfg.LifetimeContext
 	if owner == nil {
@@ -489,6 +491,9 @@ func NewSession(client *llm.Client, profile *provider.Profile, env execenv.Execu
 			sessCancel()
 			if ownsArtifactStore {
 				_ = store.Close()
+			}
+			if ownsCodeWorkerPool && workerPool != nil {
+				workerPool.Close()
 			}
 		}
 	}()
@@ -547,6 +552,8 @@ func NewSession(client *llm.Client, profile *provider.Profile, env execenv.Execu
 		clientMutations:               clientMutations,
 		artifactStore:                 store,
 		ownsArtifactStore:             ownsArtifactStore,
+		codeWorkerPool:                workerPool,
+		ownsCodeWorkerPool:            ownsCodeWorkerPool,
 		subscriberCountFn:             cfg.spawn.subscriberCount,
 	}
 	s.bindDescendantTranscriptPublication()
@@ -857,7 +864,11 @@ type RestoreSessionConfig struct {
 	// PreloadTools lists extra canonical or provider-visible tool names
 	// preloaded in full on resume, merged with any saved PreloadTools.
 	// Empty preserves the saved list unchanged.
-	PreloadTools            []string
+	PreloadTools []string
+	// CodeWorkerCommand supplies the _code-worker subprocess argv for a
+	// restored CodeMode session. Engine-only like SessionConfig.CodeWorkerCommand,
+	// so launchers pass it on resume just like ExportATIFPath.
+	CodeWorkerCommand       []string
 	LLMRetryPolicy          *llm.RetryPolicy
 	LLMSleep                llm.SleepFunc
 	spawn                   spawnConfig
@@ -927,6 +938,10 @@ type RestoreSessionConfig struct {
 	// artifactStoreInherited marks a store handed down by the parent runtime.
 	// See SessionConfig.artifactStoreInherited.
 	artifactStoreInherited bool
+	codeWorkerPool         *codemode.WorkerPool
+	// codeWorkerPoolInherited marks a root-tree code worker pool handed down
+	// by the parent runtime. See SessionConfig.codeWorkerPoolInherited.
+	codeWorkerPoolInherited bool
 }
 
 func loadSessionMetaForRestore(restoreCfg RestoreSessionConfig, stateDir, id string) (schema.SessionMeta, error) {
@@ -1049,6 +1064,8 @@ func RestoreSessionFromMetaWithConfig(client *llm.Client, profile *provider.Prof
 	cfg.AcquireSessionOwnership = restoreCfg.AcquireSessionOwnership
 	cfg.artifactStore = restoreCfg.artifactStore
 	cfg.artifactStoreInherited = restoreCfg.artifactStoreInherited
+	cfg.codeWorkerPool = restoreCfg.codeWorkerPool
+	cfg.codeWorkerPoolInherited = restoreCfg.codeWorkerPoolInherited
 	if restoreCfg.spawn.parentSessionID != "" {
 		cfg.spawn = restoreCfg.spawn
 	}
@@ -1093,13 +1110,22 @@ func RestoreSessionFromMetaWithConfig(client *llm.Client, profile *provider.Prof
 	cfg.TurnEndsProcess = restoreCfg.TurnEndsProcess
 	cfg.ExportATIFPath = restoreCfg.ExportATIFPath
 	cfg.ExportATIFProviderHandles = restoreCfg.ExportATIFProviderHandles
+	if len(restoreCfg.CodeWorkerCommand) > 0 {
+		cfg.CodeWorkerCommand = append([]string(nil), restoreCfg.CodeWorkerCommand...)
+	}
 	cfg.ForceRealIO = restoreCfg.ForceRealIO
 	cfg.SessionStartKind = plugin.SessionStartKindResume
 	cfg.applyDefaults()
 	store, ownsArtifactStore, artifactStoreErr := resolveArtifactStore(cfg.artifactStore, cfg.artifactStoreInherited)
+	workerPool, ownsCodeWorkerPool := resolveCodeWorkerPool(cfg, env)
 	defer func() {
-		if !restoreComplete && ownsArtifactStore {
-			_ = store.Close()
+		if !restoreComplete {
+			if ownsArtifactStore {
+				_ = store.Close()
+			}
+			if ownsCodeWorkerPool && workerPool != nil {
+				workerPool.Close()
+			}
 		}
 	}()
 	clientMutations, err := newClientMutationStore(cfg.StateDir, meta.ID)
@@ -1277,6 +1303,8 @@ func RestoreSessionFromMetaWithConfig(client *llm.Client, profile *provider.Prof
 		restoredClientMutationItems: restoredClientMutationItems,
 		artifactStore:               store,
 		ownsArtifactStore:           ownsArtifactStore,
+		codeWorkerPool:              workerPool,
+		ownsCodeWorkerPool:          ownsCodeWorkerPool,
 		subscriberCountFn:           cfg.spawn.subscriberCount,
 	}
 	s.bindDescendantTranscriptPublication()
@@ -1287,6 +1315,7 @@ func RestoreSessionFromMetaWithConfig(client *llm.Client, profile *provider.Prof
 		}
 	}()
 	s.restoreConversation(transcriptEntries)
+	s.reconcileCodeWorkspaceFromTranscript(transcriptEntries)
 	s.bufferArtifactStoreWarning(artifactStoreErr)
 	s.retirementController.Store(cfg.spawn.retirementController)
 	s.initEnvContext(meta.EnvContext)
@@ -2137,6 +2166,33 @@ func (s *Session) initSessionState(sessionStartKind plugin.SessionStartKind, run
 	s.acquireSessionLivelock()
 
 	return s.promptSourceLog, nil
+}
+
+// reconcileCodeWorkspaceFromTranscript scans ALL raw decoded transcript entries
+// (including pre-compaction entries) to promote code_workspace/head.json to the
+// latest committed Turn.CodeCalls workspace_gen_id on startup.
+func (s *Session) reconcileCodeWorkspaceFromTranscript(entries []transcript.Entry) {
+	lastGenID, lastManifest := latestCommittedWorkspaceFromTranscript(entries)
+	if lastGenID == "" {
+		return
+	}
+	s.mu.Lock()
+	s.lastCodeWorkspaceGenID = lastGenID
+	s.lastCodeWorkspaceManifest = lastManifest
+	s.mu.Unlock()
+
+	ws := s.codeWorkspaceStore()
+	curGenID, _, headErr := ws.LoadHead()
+	if headErr == nil && curGenID == lastGenID {
+		return
+	}
+	if err := ws.PromoteHead(lastGenID); err != nil {
+		s.pendingTranscriptWarnings = append(s.pendingTranscriptWarnings, events.WarningData{
+			Source:  "evener",
+			Code:    "code_workspace_restore_failed",
+			Message: fmt.Sprintf("restore: code workspace generation %s could not be promoted: %v", lastGenID, err),
+		})
+	}
 }
 
 func restoredPromptHasLegacyCommunicateGuidance(prompt, resultTool string) bool {

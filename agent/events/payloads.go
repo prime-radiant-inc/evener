@@ -1174,3 +1174,15 @@ type TurnStartedData struct {
 	// turn already gets.
 	TurnID string `json:"turn_id,omitempty"`
 }
+
+// CodeCallActivityData is the payload for an EventCodeCallActivity event. It
+// reports live activity inside a run_code cell.
+type CodeCallActivityData struct {
+	OuterCallID string `json:"outer_call_id,omitempty"`
+	CellID      string `json:"cell_id,omitempty"`
+	Kind        string `json:"kind"` // "phase" | "log"
+	Name        string `json:"name,omitempty"`
+	Intent      string `json:"intent,omitempty"`
+	Phase       string `json:"phase,omitempty"`
+	Status      string `json:"status,omitempty"` // "started" | "completed" | "error"
+}
