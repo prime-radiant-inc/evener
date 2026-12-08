@@ -20,6 +20,7 @@ import (
 
 var (
 	jobRefTokenRe        = regexp.MustCompile(`job:job_[A-Za-z0-9_]+`)
+	artifactRefTokenRe   = regexp.MustCompile(`artifact:[A-Za-z0-9_]+`)
 	offsetBytesTokenRe   = regexp.MustCompile(`offset_bytes=(\d+)`)
 	expandTurnTokenRe    = regexp.MustCompile(`expand_turn=(\d+)`)
 	readTranscriptCallRe = regexp.MustCompile(`read_transcript\([^)]*\)`)
@@ -1055,6 +1056,141 @@ func TestToolOutputFold_ForkContextAndResumeFoldConsumedGrepWithWorkingTranscrip
 		recoveredInChild := toolResultTextForCall(capRes.secondReq, "child_read_tx")
 		if !strings.Contains(recoveredInChild, "GREP_CONSUMED_MID_4419") {
 			t.Fatalf("child read_transcript(current, expand_turn) failed to recover grep output:\n%s", recoveredInChild)
+		}
+	})
+
+	t.Run("truncated_grep_keeps_live_artifact_on_fork_and_falls_back_when_expired", func(t *testing.T) {
+		bigDir := t.TempDir()
+		bigStateDir := t.TempDir()
+		var bigLines []string
+		for i := range 260 {
+			tag := "row"
+			if i == 50 {
+				tag = "SAVED_PREFIX_SENTINEL_8801"
+			}
+			if i == 165 {
+				tag = "BEYOND_CUTOFF_SENTINEL_8803"
+			}
+			bigLines = append(bigLines, fmt.Sprintf("BIGROW_88 %04d %s %s", i, tag, strings.Repeat("b", 96)))
+		}
+		if err := os.WriteFile(filepath.Join(bigDir, "bigcorpus.txt"), []byte(strings.Join(bigLines, "\n")+"\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+
+		type forkBigCapture struct {
+			firstReq  llm.Request
+			secondReq llm.Request
+		}
+		forkDone := make(chan forkBigCapture, 1)
+		var firstChildReq llm.Request
+		bc := llm.NewClient()
+		ba := newFakeAdapter("anthropic",
+			func(llm.Request) llm.Response {
+				return agenttest.ToolCallResponse(llm.ToolCallData{
+					ID:        "grep_big_parent",
+					Name:      "grep",
+					Arguments: json.RawMessage(`{"pattern":"BIGROW_88","max_results":180,"intent":"Searching 30 KiB corpus"}`),
+					Type:      "function",
+				})
+			},
+			func(llm.Request) llm.Response {
+				return agenttest.ToolCallResponse(communicateCall("done_big_parent", "parent done"))
+			},
+			func(req llm.Request) llm.Response {
+				firstChildReq = req
+				inherited := toolResultTextForCall(req, "grep_big_parent")
+				artRef := artifactRefTokenRe.FindString(inherited)
+				readArgs, _ := json.Marshal(map[string]any{
+					"transcript_ref": artRef,
+					"output_match":   "BEYOND_CUTOFF_SENTINEL_8803",
+					"intent":         "Searching live shared artifact beyond registry cutoff",
+				})
+				return agenttest.ToolCallResponse(llm.ToolCallData{
+					ID:        "child_read_art",
+					Name:      "read_transcript",
+					Arguments: readArgs,
+					Type:      "function",
+				})
+			},
+			func(req llm.Request) llm.Response {
+				forkDone <- forkBigCapture{firstReq: firstChildReq, secondReq: req}
+				return agenttest.ToolCallResponse(communicateCall("done_big_child", "child ok"))
+			},
+		)
+		bc.Register(ba)
+
+		bigParent := newSession(t, withClient(bc), withProfile(newAnthropicProfile("claude-test")), withDir(bigDir), withConfig(SessionConfig{
+			StateDir:         bigStateDir,
+			MemoryStateRoot:  memDir,
+			MemoryProjectID:  "fold-grep-big-fork",
+			AgentsDocPath:    noAgents,
+			MaxSubagentDepth: 2,
+		}))
+
+		if _, err := bigParent.ProcessInput(tripwireCtx(t), "search bigcorpus", nil); err != nil {
+			t.Fatalf("bigParent ProcessInput: %v", err)
+		}
+
+		// Cold restore BEFORE spawning delegate: fresh artifactStore does not hold parent's artifact,
+		// so restored digest must fall back to current + expand_turn.
+		savedBigMeta, err := schema.LoadSessionMeta(bigStateDir, bigParent.ID())
+		if err != nil {
+			t.Fatalf("LoadSessionMeta: %v", err)
+		}
+		rc := llm.NewClient()
+		ra := newFakeAdapter("anthropic",
+			func(llm.Request) llm.Response {
+				return agenttest.ToolCallResponse(communicateCall("done_big_restore", "ok"))
+			},
+		)
+		rc.Register(ra)
+		coldRestored, err := RestoreSessionFromMetaWithConfig(
+			rc,
+			newAnthropicProfile("claude-test"),
+			execenv.NewLocalExecutionEnvironment(bigDir),
+			savedBigMeta,
+			RestoreSessionConfig{StateDir: bigStateDir, MemoryStateRoot: memDir},
+		)
+		if err != nil {
+			t.Fatalf("RestoreSessionFromMetaWithConfig: %v", err)
+		}
+		if _, err := coldRestored.ProcessInput(tripwireCtx(t), "resume after restart", nil); err != nil {
+			t.Fatalf("coldRestored ProcessInput: %v", err)
+		}
+		coldRestored.Close()
+		coldDigest := toolResultTextForCall(ra.Requests()[0], "grep_big_parent")
+		if artifactRefTokenRe.FindString(coldDigest) != "" || expandTurnTokenRe.FindString(coldDigest) == "" {
+			t.Fatalf("cold restore with expired artifact should fall back to expand_turn:\n%s", coldDigest)
+		}
+
+		// Live fork_context delegate shares parent's artifactStore, so rebuilt digest must keep artifact:<id>.
+		dArgs, err := decodeDelegateArgs(map[string]any{
+			"prompt":               "find match beyond 20k cutoff",
+			"delegation_allowance": float64(0),
+			"fork_context":         true,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		dRes := bigParent.createDelegate(tripwireCtx(t), dArgs)
+		if dRes.Err != nil {
+			t.Fatalf("createDelegate: %v", dRes.Err)
+		}
+		var fc forkBigCapture
+		select {
+		case fc = <-forkDone:
+		case <-tripwireCtx(t).Done():
+			t.Fatal("timed out waiting for fork_context big grep child")
+		}
+		bigParent.Close()
+
+		forkDigest := toolResultTextForCall(fc.firstReq, "grep_big_parent")
+		if artifactRefTokenRe.FindString(forkDigest) == "" {
+			t.Fatalf("fork_context digest stripped live artifact:<id> reference:\n%s", forkDigest)
+		}
+		artRecovered := toolResultTextForCall(fc.secondReq, "child_read_art")
+		if !strings.Contains(artRecovered, "BEYOND_CUTOFF_SENTINEL_8803") {
+			t.Fatalf("fork_context child failed to recover beyond-cutoff match from live artifact:\n%s", artRecovered)
 		}
 	})
 }

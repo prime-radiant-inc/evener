@@ -221,14 +221,14 @@ func escapeHistoryWithSessionProvenance(history []schema.Turn, divergenceTurn in
 // must never decide what an inherited turn was. The prefix is decided by its own
 // kinds and the write-path text shape alone.
 func escapeInheritedHistory(inherited []transcript.Entry) []schema.Turn {
-	return escapeInheritedHistoryWithLimits(inherited, nil)
+	return escapeInheritedHistoryWithLimits(inherited, nil, nil)
 }
 
-func escapeInheritedHistoryWithLimits(inherited []transcript.Entry, limits map[string]schema.ToolOutputLimit) []schema.Turn {
+func escapeInheritedHistoryWithLimits(inherited []transcript.Entry, limits map[string]schema.ToolOutputLimit, store artifactStore) []schema.Turn {
 	superseded := supersededDelegateAttentionIDs(inherited)
 	turns, insertions := resumeHistoryIndexedWithSuperseded(inherited, superseded)
 	turns = escapeNotesHistoryTurns(turns, nil)
-	return foldTranscriptGrepResults(turns, inherited, superseded, insertions, true, limits)
+	return foldTranscriptGrepResults(turns, inherited, superseded, insertions, true, limits, store)
 }
 
 // initEnvContext constructs the session's environment-context collector and
@@ -577,7 +577,7 @@ func NewSession(client *llm.Client, profile *provider.Profile, env execenv.Execu
 		// escaped copy, exactly as the parent's own requests do. The child's own
 		// transcript is seeded from inheritedContext below, so it keeps the raw
 		// text for display.
-		s.history = escapeInheritedHistoryWithLimits(inheritedContext, s.cfg.ToolOutputLimits)
+		s.history = escapeInheritedHistoryWithLimits(inheritedContext, s.cfg.ToolOutputLimits, s.artifactStore)
 		s.restoreMemoryProjection(s.history)
 		boundary := schema.NewTurn(schema.TurnSteering, llm.User("The conversation above is inherited context from your parent. You are a separate delegate. Use that history as background for the assignment that follows; your own role, tools, permissions, and working directory govern this session."))
 		s.history = append(s.history, boundary)
@@ -1193,7 +1193,7 @@ func RestoreSessionFromMetaWithConfig(client *llm.Client, profile *provider.Prof
 	}
 	resumeHistory = escapeHistoryWithSessionProvenance(resumeHistory, divergenceTurn, clientMutations.steeringOrigins())
 	if len(transcriptEntries) > 0 {
-		resumeHistory = foldTranscriptGrepResults(resumeHistory, transcriptEntries, superseded, repairInsertions, false, cfg.ToolOutputLimits)
+		resumeHistory = foldTranscriptGrepResults(resumeHistory, transcriptEntries, superseded, repairInsertions, false, cfg.ToolOutputLimits, store)
 	}
 	restoredClientMutationTurns := make(map[string]string)
 	restoredClientMutationItems := make(map[string]clientMutationTranscriptItems)

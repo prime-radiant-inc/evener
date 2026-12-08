@@ -316,10 +316,38 @@ func (s *Session) tryOverlayPendingToolPreviews(profile *provider.Profile, route
 	return admitted, ovBudget, true
 }
 
+func extractLiveArtifactRef(raw string, store artifactStore) (body, ref string, total int64, ok bool) {
+	if store == nil {
+		return "", "", 0, false
+	}
+	idx := strings.LastIndex(raw, "\nFull output: artifact:")
+	if idx < 0 {
+		return "", "", 0, false
+	}
+	tail := raw[idx+len("\nFull output: "):]
+	if lineEnd := strings.IndexByte(tail, '\n'); lineEnd >= 0 {
+		tail = tail[:lineEnd]
+	}
+	candidate := strings.TrimSpace(tail)
+	if !strings.HasPrefix(candidate, "artifact:") {
+		return "", "", 0, false
+	}
+	f, err := store.Open(candidate)
+	if err != nil {
+		return "", "", 0, false
+	}
+	size := int64(idx)
+	if fi, stErr := f.Stat(); stErr == nil && fi.Size() > size {
+		size = fi.Size()
+	}
+	_ = f.Close()
+	return raw[:idx], candidate, size, true
+}
+
 // foldTranscriptGrepResults projects consumed >6 KiB grep results in history
-// rebuilt from persisted transcript entries onto compact digests with a
-// session-local read_transcript(transcript_ref="current", expand_turn=N)
-// recovery reference, keeping the saved transcript file untouched.
+// rebuilt from persisted transcript entries onto compact digests, preserving
+// live artifact:<id> references when still readable (e.g. fork_context) and
+// otherwise using read_transcript(transcript_ref="current", expand_turn=N).
 func foldTranscriptGrepResults(
 	turns []schema.Turn,
 	entries []transcript.Entry,
@@ -327,6 +355,7 @@ func foldTranscriptGrepResults(
 	repairInsertions []int,
 	foldAll bool,
 	limits map[string]schema.ToolOutputLimit,
+	store artifactStore,
 ) []schema.Turn {
 	if len(turns) == 0 || len(entries) == 0 || hasExplicitToolOutputLimitInMap(limits, "grep") {
 		return turns
@@ -402,7 +431,12 @@ func foldTranscriptGrepResults(
 			if !ok || len(raw) <= oneTurnGrepFoldMinBytes {
 				continue
 			}
-			digest := shellInlineDigestForTranscriptTurn(raw, pubSeq, shellToolResultDefaultMaxChars)
+			var digest string
+			if cleanBody, artRef, artSize, live := extractLiveArtifactRef(raw, store); live {
+				digest = shellInlineDigestWithinWithRef(cleanBody, artSize, 0, 0, shellToolResultDefaultMaxChars, artRef) + "\n" + artifactTranscriptFooter(artRef)
+			} else {
+				digest = shellInlineDigestForTranscriptTurn(raw, pubSeq, shellToolResultDefaultMaxChars)
+			}
 			if out == nil {
 				out = slices.Clone(turns)
 			}
