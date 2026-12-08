@@ -25,3 +25,13 @@ func TestParseMountPoints_DecodesEscapedPath(t *testing.T) {
 		t.Fatalf("parsed mounts = %+v, want one read-only mount at /tmp/with space", mounts)
 	}
 }
+
+// A backslash is stored as its own escape (\134), and decoding it must not
+// re-read the characters that follow it as another escape: a directory named
+// with the literal text "\040" arrives as "\134040".
+func TestParseMountPoints_DecodedBackslashKeepsItsTail(t *testing.T) {
+	mounts := parseMountPoints("5426 5425 0:27 / /srv/rep\\134040rt rw,relatime - tmpfs tmpfs rw\n")
+	if len(mounts) != 1 || mounts[0].path != `/srv/rep\040rt` || mounts[0].readOnly {
+		t.Fatalf("parsed mounts = %+v, want one writable mount at /srv/rep\040rt", mounts)
+	}
+}
