@@ -2818,6 +2818,7 @@ func (s *HeadlessClientMutationStore) RemoveSessionURL(clientMutationID, id stri
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	unknown := appwire.InvalidParams(fmt.Sprintf("no URL entry with id %q", id))
 	remaining := make([]schema.SessionURL, 0, len(urls))
 	found := false
 	for _, entry := range urls {
@@ -2827,10 +2828,12 @@ func (s *HeadlessClientMutationStore) RemoveSessionURL(clientMutationID, id stri
 		}
 		remaining = append(remaining, entry)
 	}
-	if !found {
-		return false, appwire.InvalidParams(fmt.Sprintf("no URL entry with id %q", id))
-	}
-	lookup, err := s.store.executeAtomic(request, nil, func(_ *clientMutationSnapshot, record *clientMutationRecord) error {
+	lookup, err := s.store.executeAtomic(request, func(_ *clientMutationSnapshot, _ *clientMutationRecord) error {
+		if !found {
+			return unknown
+		}
+		return nil
+	}, func(_ *clientMutationSnapshot, record *clientMutationRecord) error {
 		result, err := json.Marshal(appwire.UrlsRemoveResponse{})
 		if err != nil {
 			return err
