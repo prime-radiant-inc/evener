@@ -198,27 +198,26 @@ func (a *hubScheduleAdapter) StartTurn(ctx context.Context, in schedule.TurnInpu
 		ManagerProof:       nil,
 	}
 
-	// Remote hubs auto-resume inside turn/start, so check remote cold targets
-	// before forwarding input and resume without input when cold.
-	if parsed, parseErr := appwire.ParseRef(in.Ref); parseErr == nil && parsed.SourceID != appwire.LocalSourceID {
-		target, cold, readErr := a.readTargetWithLiveness(ctx, in.Ref, false)
-		if readErr != nil {
-			return schedule.TurnResult{}, readErr
+	// Verify live liveness and busy state before forwarding input for both
+	// local and remote targets so an idle-looking stale read never delivers
+	// input into a live busy session or an unresumed cold target.
+	target, cold, readErr := a.readTargetWithLiveness(ctx, in.Ref, false)
+	if readErr != nil {
+		return schedule.TurnResult{}, readErr
+	}
+	if !target.Exists {
+		return schedule.TurnResult{}, schedule.ErrTargetMissing
+	}
+	if target.Busy {
+		return schedule.TurnResult{}, schedule.ErrTargetBusy
+	}
+	if cold {
+		liveTarget, resumeErr := a.resumeWithoutInputAndCheckBusy(ctx, in.Ref, false, params)
+		if resumeErr != nil {
+			return schedule.TurnResult{}, resumeErr
 		}
-		if !target.Exists {
-			return schedule.TurnResult{}, schedule.ErrTargetMissing
-		}
-		if target.Busy {
-			return schedule.TurnResult{}, schedule.ErrTargetBusy
-		}
-		if cold {
-			liveTarget, resumeErr := a.resumeWithoutInputAndCheckBusy(ctx, in.Ref, false, params)
-			if resumeErr != nil {
-				return schedule.TurnResult{}, resumeErr
-			}
-			if refreshed := strings.TrimSpace(liveTarget.InstanceID); refreshed != "" {
-				params.ExpectedInstanceID = refreshed
-			}
+		if refreshed := strings.TrimSpace(liveTarget.InstanceID); refreshed != "" {
+			params.ExpectedInstanceID = refreshed
 		}
 	}
 

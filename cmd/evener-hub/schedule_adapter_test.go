@@ -998,8 +998,9 @@ func TestAdapter_StaleInstanceRetriesReadOnce(t *testing.T) {
 	if res.InstanceID != newInstanceID || res.TurnID == "" {
 		t.Fatalf("StartTurn result = %+v, want InstanceID=%q and non-empty TurnID", res, newInstanceID)
 	}
-	if readsDelta := countingSrc.reads.Load() - readsBefore; readsDelta != 1 {
-		t.Fatalf("ReadThread calls during stale-instance retry = %d, want 1", readsDelta)
+	// 1 pre-start live busy check + 1 stale-instance re-read.
+	if readsDelta := countingSrc.reads.Load() - readsBefore; readsDelta != 2 {
+		t.Fatalf("ReadThread calls during stale-instance retry = %d, want 2 (pre-start check + 1 re-read)", readsDelta)
 	}
 	select {
 	case <-turnSeen:
@@ -1056,8 +1057,9 @@ func TestAdapter_StaleInstanceRetriesReadOnce(t *testing.T) {
 		if !errors.Is(err, schedule.ErrMutationRejected) {
 			t.Fatalf("StartTurn(always stale) err = %v, want ErrMutationRejected", err)
 		}
-		if got := staleSrc.reads.Load(); got != 1 {
-			t.Fatalf("re-read count on repeated stale rejection = %d, want 1", got)
+		// 1 pre-start live busy check + 1 stale-instance re-read (bounded, no loop).
+		if got := staleSrc.reads.Load(); got != 2 {
+			t.Fatalf("read count on repeated stale rejection = %d, want 2 (pre-start check + 1 re-read)", got)
 		}
 	})
 }
@@ -3983,4 +3985,132 @@ func TestScheduleAdapter_ReadTargetRejectsUnconfirmedColdFallbackAfterRefresh(t 
 	if err != nil || !tgt.Exists || tgt.Busy {
 		t.Fatalf("ReadTarget(confirmed daemonless cold session) = (%+v, %v), want Exists=true Busy=false", tgt, err)
 	}
+}
+
+func TestScheduleAdapter_StartTurnReverifiesLocalLiveBusyBeforeSendingInput(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+	defer cancel()
+
+	t.Run("local_live_ask_resting_refused_by_StartTurn_even_with_valid_instance_id", func(t *testing.T) {
+		prov := &scheduleScriptedProvider{
+			handler: func(_ context.Context, callIndex int, _ llm.Request) (llm.Response, error) {
+				if callIndex == 0 {
+					args, _ := json.Marshal(map[string]any{
+						"questions": []any{
+							map[string]any{
+								"question": "Approve?",
+								"options": []any{
+									map[string]any{"label": "Yes", "description": "Approve"},
+									map[string]any{"label": "No", "description": "Deny"},
+								},
+							},
+						},
+					})
+					return llm.Response{
+						Message: llm.Message{
+							Role: llm.RoleAssistant,
+							Content: []llm.ContentPart{{
+								Kind: llm.ContentToolCall,
+								ToolCall: &llm.ToolCallData{
+									ID:        "call_w1_g2_ask",
+									Name:      "ask_user",
+									Arguments: args,
+								},
+							}},
+						},
+					}, nil
+				}
+				return activityRelayTool("communicate", map[string]any{"message": "must-not-run", "next": "send_and_end_turn"}), nil
+			},
+		}
+
+		f := newScheduleAdapterFixture(t, prov)
+		daemon := newScheduleTestDaemon(t, f.stateDir, f.workDir, false, prov)
+		f.spawner.addExistingDaemon(daemon)
+		targetRef := daemon.ref
+
+		t0, err := f.adapter.ReadTarget(ctx, targetRef)
+		if err != nil || !t0.Exists || t0.Busy {
+			t.Fatalf("initial ReadTarget = (%+v, %v), want idle", t0, err)
+		}
+		if _, err := f.adapter.StartTurn(ctx, schedule.TurnInput{
+			Ref:                targetRef,
+			ExpectedInstanceID: t0.InstanceID,
+			ClientMutationID:   "mut-w1-g2-setup",
+			Input:              "ask user",
+		}); err != nil {
+			t.Fatalf("setup StartTurn: %v", err)
+		}
+		testwait.Until(t, "local session rests on ask_user", func() bool {
+			if !daemon.currentSession().HasPendingAsk() {
+				return false
+			}
+			daemon.mu.Lock()
+			inFlight := daemon.turnDone != nil
+			daemon.mu.Unlock()
+			if inFlight {
+				return false
+			}
+			tgt, readErr := f.adapter.ReadTarget(ctx, targetRef)
+			return readErr == nil && tgt.Busy && tgt.ActiveTurnID == ""
+		})
+
+		// Simulate a stale/idle-looking loop ReadTarget calling StartTurn directly
+		// with the valid live InstanceID: StartTurn must re-verify live state and
+		// refuse with ErrTargetBusy without delivering input into the ask.
+		if _, err := f.adapter.StartTurn(ctx, schedule.TurnInput{
+			Ref:                targetRef,
+			ExpectedInstanceID: t0.InstanceID,
+			ClientMutationID:   "mut-w1-g2-blocked",
+			Input:              "MUST-NOT-ANSWER-ASK",
+		}); !errors.Is(err, schedule.ErrTargetBusy) {
+			t.Fatalf("StartTurn(local live ask-resting) = %v, want ErrTargetBusy", err)
+		}
+		if got := prov.callCount(); got != 1 {
+			t.Fatalf("provider calls = %d, want 1 (ask must remain unanswered)", got)
+		}
+		if !daemon.currentSession().HasPendingAsk() {
+			t.Fatal("pending ask_user was answered by StartTurn")
+		}
+
+		// Also when StartTurn's live read transiently errors, StartTurn defers
+		// without delivering input.
+		faultSrc := &faultReadSource{LocalDaemonSource: f.source}
+		faultSrc.setReadErr(appwire.SessionUnavailable("local daemon unavailable: connection reset"))
+		f.sources.Add(faultSrc)
+		f.operations.sources = f.sources
+		f.adapter.sources = f.sources
+		if _, err := f.adapter.StartTurn(ctx, schedule.TurnInput{
+			Ref:                targetRef,
+			ExpectedInstanceID: t0.InstanceID,
+			ClientMutationID:   "mut-w1-g2-defer",
+			Input:              "MUST-NOT-ANSWER-ON-READ-ERR",
+		}); err == nil {
+			t.Fatal("StartTurn(local transient read error) = nil, want deferrable error")
+		}
+		if got := prov.callCount(); got != 1 || !daemon.currentSession().HasPendingAsk() {
+			t.Fatalf("after transient read err: calls=%d hasAsk=%v, want 1/true", prov.callCount(), daemon.currentSession().HasPendingAsk())
+		}
+	})
+
+	t.Run("genuinely_idle_local_session_still_starts", func(t *testing.T) {
+		prov := &scheduleScriptedProvider{}
+		f := newScheduleAdapterFixture(t, prov)
+		daemon := newScheduleTestDaemon(t, f.stateDir, f.workDir, true, prov)
+		f.spawner.addExistingDaemon(daemon)
+
+		tgt, err := f.adapter.ReadTarget(ctx, daemon.ref)
+		if err != nil || !tgt.Exists || tgt.Busy {
+			t.Fatalf("ReadTarget(idle) = (%+v, %v), want idle", tgt, err)
+		}
+		res, err := f.adapter.StartTurn(ctx, schedule.TurnInput{
+			Ref:                daemon.ref,
+			ExpectedInstanceID: tgt.InstanceID,
+			ClientMutationID:   "mut-w1-g2-ok",
+			Input:              "hello idle local",
+		})
+		if err != nil || res.TurnID == "" {
+			t.Fatalf("StartTurn(idle local) = (%+v, %v), want running turn", res, err)
+		}
+	})
 }
