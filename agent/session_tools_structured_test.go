@@ -97,6 +97,20 @@ func TestBuiltinReadTools_PopulateStructuredValueAndImageSourcePath(t *testing.T
 		if !slices.Equal(sorted, wantPaths) {
 			t.Fatalf("glob paths = %v, want %v", sorted, wantPaths)
 		}
+
+		// Zero matches must return a non-nil slice so JSON marshals [] rather than null.
+		noMatch := reg.ExecuteCall(t.Context(), env, llm.ToolCallData{
+			ID:        "glob_empty",
+			Name:      "glob",
+			Arguments: json.RawMessage(`{"pattern":"**/*.doesnotexist"}`),
+		})
+		if noMatch.IsError {
+			t.Fatalf("glob empty error: %s", noMatch.Output)
+		}
+		nsv := noMatch.StructuredValue.(map[string]any)
+		if npaths, ok := nsv["paths"].([]string); !ok || npaths == nil || len(npaths) != 0 {
+			t.Fatalf("glob empty paths = %#v, want non-nil empty []string", nsv["paths"])
+		}
 	})
 
 	t.Run("list_dir populates entries and truncated without changing Output", func(t *testing.T) {
@@ -139,6 +153,24 @@ func TestBuiltinReadTools_PopulateStructuredValueAndImageSourcePath(t *testing.T
 		}
 		if truncated, ok := psv["truncated"].(bool); !ok || !truncated {
 			t.Fatalf("list_dir(limit=1) truncated = %#v, want true", psv["truncated"])
+		}
+
+		// Empty directory must return a non-nil slice so JSON marshals [] rather than null.
+		emptySub := filepath.Join(dir, "empty_sub")
+		if err := os.MkdirAll(emptySub, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		emptyList := reg.ExecuteCall(t.Context(), env, llm.ToolCallData{
+			ID:        "ls_empty",
+			Name:      "list_dir",
+			Arguments: json.RawMessage(`{"path":"empty_sub"}`),
+		})
+		if emptyList.IsError {
+			t.Fatalf("list_dir empty error: %s", emptyList.Output)
+		}
+		esv := emptyList.StructuredValue.(map[string]any)
+		if eentries, ok := esv["entries"].([]execenv.DirEntry); !ok || eentries == nil || len(eentries) != 0 {
+			t.Fatalf("list_dir empty entries = %#v, want non-nil empty []execenv.DirEntry", esv["entries"])
 		}
 	})
 

@@ -239,44 +239,6 @@ func TestDispatchedResult_StructuredResultPreservesTextAndValue(t *testing.T) {
 		if !reflect.DeepEqual(textRes.StructuredValue, wantTextVal) {
 			t.Fatalf("TextResult StructuredValue = %#v, want %#v", textRes.StructuredValue, wantTextVal)
 		}
-
-		wantStateVal := map[string]any{"stdout": "full output", "exit_code": 0}
-		if err := reg.Register(RegisteredTool{
-			Definition: llm.ToolDefinition{
-				Name:        "state_probe",
-				Description: "Returns StateResult with StructuredValue",
-				Parameters:  map[string]any{"type": "object", "properties": map[string]any{}},
-			},
-			Exec: func(context.Context, execenv.ExecutionEnvironment, map[string]any) (any, error) {
-				return StateResult{
-					Output:          "compact digest",
-					State:           map[string]any{"job_id": "job_1"},
-					StructuredValue: wantStateVal,
-				}, nil
-			},
-		}); err != nil {
-			t.Fatalf("Register state_probe: %v", err)
-		}
-
-		stateRes := reg.ExecuteCall(t.Context(), nil, llm.ToolCallData{
-			ID:        "call_state",
-			Name:      "state_probe",
-			Arguments: json.RawMessage(`{}`),
-		})
-		if stateRes.IsError {
-			t.Fatalf("state_probe error: %s", stateRes.Output)
-		}
-		if stateRes.Output != "compact digest" {
-			t.Fatalf("StateResult Output = %q, want %q", stateRes.Output, "compact digest")
-		}
-		if !reflect.DeepEqual(stateRes.StructuredValue, wantStateVal) {
-			t.Fatalf("StateResult StructuredValue = %#v, want %#v", stateRes.StructuredValue, wantStateVal)
-		}
-		// Ensure StructuredValue stays json:"-" on StateResult.
-		rawState, _ := json.Marshal(StateResult{Output: "ok", StructuredValue: wantStateVal})
-		if strings.Contains(string(rawState), "StructuredValue") || strings.Contains(string(rawState), "full output") {
-			t.Fatalf("StateResult JSON leaked StructuredValue: %s", string(rawState))
-		}
 	})
 
 	t.Run("repetition breaker sets BreakerHint alongside appended Output nudge", func(t *testing.T) {
