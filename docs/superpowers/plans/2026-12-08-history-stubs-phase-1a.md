@@ -247,17 +247,17 @@ land together. There is no enable flag and no inert production symbol: the sweep
 in the same change.
 
 **Files:**
-- Create: `agent/history_stub_mint.go`, `agent/history_stub_mint_test.go` — the sweep and
-  the eligibility predicate
-- Modify: `agent/schema/turn.go` (`func (t *Turn) stubPayloads()`, beside the
-  `stored()`/`stubbed()` that Task 1 declares there: a method on a `schema` type cannot be
-  defined in package `agent`)
+- Create: `agent/history_stub_mint.go`, `agent/history_stub_mint_test.go` — the sweep, the
+  eligibility predicate, and the drop itself as a package-level
+  `stubPayloads(t *schema.Turn)`. `Turn` is declared in package `schema`, so the drop is a
+  function in `agent` that takes the turn, beside the `stored()`/`stubbed()` methods Task 1
+  declares on the type in `agent/schema/turn.go`; an unexported method written there could
+  not be called from `agent`
 - Modify: `agent/internal/contextmgr/pressure.go` (`estimateTokenPartsFor` gains the stub
   branch; export `EstimateTokenPartsFor`)
 - Modify: `agent/session_state.go:564` (`finishProcessingAtBoundary` calls the sweep after
-  its locked transition releases `s.mu`, with the in-flight floor passed as
-  `len(s.history)`; not from inside `endTurnLocked` at :719, which requires `s.mu` and so
-  cannot take `attentionMu` in the ordinary order)
+  its locked transition releases `s.mu`; not from inside `endTurnLocked` at :719, which
+  requires `s.mu` and so cannot take `attentionMu` in the ordinary order)
 - Modify: `agent/session_compaction.go:312,321-323` (fold readers)
 - Modify the body readers: `agent/session_model_call.go:287,378,386,530` (hydrate the own
   snapshot at :300 and the selected delegate projection after the :378/:386 branch, before
@@ -273,28 +273,33 @@ in the same change.
   see a stubbed turn because their parts are never stubbed.
 
 **Interfaces:**
-- Produces: `func (t *Turn) stubPayloads()` in `agent/schema/turn.go` — the drop described
-  in *What a stub is*, written as a fresh `Message.Content` slice so any earlier copy of the
+- Produces: `func stubPayloads(t *schema.Turn)` in `agent/history_stub_mint.go` — the drop
+  described in *What a stub is*, run in package `agent` on a `schema.Turn` and written as a
+  fresh `Message.Content` slice with fresh tool-result copies, so any earlier copy of the
   turn keeps its own bodies.
-- Produces: `func (s *Session) stubResidentHistoryLocked(res registry.Resolved, inFlightFrom int) int`
+- Produces: `func (s *Session) stubResidentHistoryLocked(res registry.Resolved) int`
   — the sweep, called by `finishProcessingAtBoundary` (`session_state.go:564`) after its
-  unlock under both locks, with the in-flight floor as a parameter. `res` prices the stored
-  parts and is not retained, because no eligible part is target-dependent.
+  unlock under both locks. `res` prices the stored parts and is not retained, because no
+  eligible part is target-dependent.
 - Produces: `contextmgr.EstimateTokenPartsFor(res, turns) llm.TokenParts`, whose stub branch
   is `if t.BodyStub != nil { parts = parts.Add(t.BodyStub.Parts); continue }` before the
   projection.
 
-**Semantics:** the sweep walks history backwards, skipping, in order: a turn without
-`Stored`; a turn with any part outside the eligible kinds of *What a stub is*; a turn at or
-after the `inFlightFrom` floor the caller passes; the last `PreserveRecentTurns` (6)
-turn-bearing entries, counted as `attentionTransparentTurnCount` counts them
-(`pressure.go:462`); the measurement anchor (`requestMeasurement.length-1`); any
-`TurnEnvironment` turn; the newest `TurnCheckpoint`/`TurnSummary`; and any turn already
-stubbed. The floor is a parameter because the settle points differ: an intermediate settle
-passes `turnHistoryBaseline`, and the processed boundary passes `len(s.history)` — the turn
-that just finished is no longer in flight, so its older bodies become eligible at once
-instead of waiting for the next prompt, while the recent tail and the anchor stay resident.
-Every other turn is priced with `EstimateTokenPartsFor` and then reduced by `stubPayloads`.
+**Semantics:** the sweep runs at the processed boundary alone, where the turn that just
+finished is no longer in flight, so it needs no floor argument: in-flight turns stay resident
+by construction. It walks history backwards, skipping, in order: a turn without `Stored`; a
+turn with any part outside the eligible kinds of *What a stub is*; the last
+`PreserveRecentTurns` (6) turn-bearing entries, counted as `attentionTransparentTurnCount`
+counts them (`pressure.go:462`); the measured anchor turn; any `TurnEnvironment` turn; the
+newest `TurnCheckpoint`/`TurnSummary`; and any turn already stubbed. The anchor comes from
+`(*Manager).LastInputMeasurement(configured)` (`pressure.go:138`), which answers
+`historyLenAtMeasure` and `measuredAnchor`; the sweep pins the turn at
+`historyLenAtMeasure-1` only when
+`contextmgr.PrefixAnchor(s.history, historyLenAtMeasure) == measuredAnchor`, and pins nothing
+when that call answers zeros. It reads no `requestMeasurement`: that field is zeroed by
+`settleRequestMeasurementLocked` (`session_model_call.go:1954-1955`) once the response's
+count settles, so it names no anchor at settlement. Every other turn is priced with
+`EstimateTokenPartsFor` and then reduced by `stubPayloads`.
 A hydration clears `BodyStub` and keeps `Stored`, so a full turn a fold installs from a
 hydrated request snapshot (`session_compaction.go:127`, fed by the copy at
 `session_model_call.go:685`) is eligible at the next settle and gets stubbed again.
