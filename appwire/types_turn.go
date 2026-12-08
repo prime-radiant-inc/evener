@@ -1058,8 +1058,12 @@ func ValidateOptionalClientMutationID(id string) error {
 }
 
 type ThreadResumeParams struct {
-	Ref     string `json:"ref,omitempty"`
-	Session string `json:"sessionId,omitempty"`
+	Ref       string `json:"ref,omitempty"`
+	Session   string `json:"sessionId,omitempty"`
+	// Automatic marks an automation-initiated resume (such as a scheduled
+	// job). The receiving hub enforces the Force-Stop ResumeRequired fence
+	// instead of treating the request as an explicit user resume.
+	Automatic bool `json:"automatic,omitempty"`
 }
 
 type ThreadResumeResponse struct {
@@ -1116,6 +1120,10 @@ type TurnStartParams struct {
 	Input                     []InputItem        `json:"input,omitempty"`
 	ExpectedAskRevision       *uint64            `json:"expectedAskRevision,omitempty"`
 	ExpectedAskBootGeneration string             `json:"expectedAskBootGeneration,omitempty"`
+	// NoAutoResume prevents the receiving hub from folding an automatic or
+	// Force-Stop-clearing resume into turn/start so the caller can run its
+	// own resume-without-input and busy-check flow.
+	NoAutoResume bool `json:"noAutoResume,omitempty"`
 }
 
 type TurnStartResponse struct {

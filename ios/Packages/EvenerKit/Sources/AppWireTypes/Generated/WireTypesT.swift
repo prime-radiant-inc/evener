@@ -3163,18 +3163,25 @@ public struct ThreadReasoningEffortSetParams: Codable, Hashable, Sendable {
 public struct ThreadResumeParams: Codable, Hashable, Sendable {
     public var ref: String
     public var sessionId: String
+    /// Automatic marks an automation-initiated resume (such as a scheduled
+    /// job). The receiving hub enforces the Force-Stop ResumeRequired fence
+    /// instead of treating the request as an explicit user resume.
+    public var automatic: Bool
 
     public init(
         ref: String = "",
-        sessionId: String = ""
+        sessionId: String = "",
+        automatic: Bool = false
     ) {
         self.ref = ref
         self.sessionId = sessionId
+        self.automatic = automatic
     }
 
     private enum CodingKeys: String, CodingKey {
         case ref
         case sessionId
+        case automatic
     }
 
     public init(from decoder: any Decoder) throws {
@@ -3185,6 +3192,7 @@ public struct ThreadResumeParams: Codable, Hashable, Sendable {
         let container: KeyedDecodingContainer<CodingKeys> = try decoder.container(keyedBy: CodingKeys.self)
         self.ref = try container.decodeIfPresent(String.self, forKey: .ref) ?? ""
         self.sessionId = try container.decodeIfPresent(String.self, forKey: .sessionId) ?? ""
+        self.automatic = try container.decodeIfPresent(Bool.self, forKey: .automatic) ?? false
     }
 
     public func encode(to encoder: any Encoder) throws {
@@ -3194,6 +3202,9 @@ public struct ThreadResumeParams: Codable, Hashable, Sendable {
         }
         if !self.sessionId.isEmpty {
             try container.encode(self.sessionId, forKey: .sessionId)
+        }
+        if self.automatic {
+            try container.encode(self.automatic, forKey: .automatic)
         }
     }
 }
@@ -6106,6 +6117,10 @@ public struct TurnStartParams: Codable, Hashable, Sendable {
     public var input: [InputItem]
     public var expectedAskRevision: UInt?
     public var expectedAskBootGeneration: String
+    /// NoAutoResume prevents the receiving hub from folding an automatic or
+    /// Force-Stop-clearing resume into turn/start so the caller can run its
+    /// own resume-without-input and busy-check flow.
+    public var noAutoResume: Bool
 
     public init(
         managerProof: SessionActorProof? = nil,
@@ -6115,7 +6130,8 @@ public struct TurnStartParams: Codable, Hashable, Sendable {
         expectedInstanceId: String = "",
         input: [InputItem] = [],
         expectedAskRevision: UInt? = nil,
-        expectedAskBootGeneration: String = ""
+        expectedAskBootGeneration: String = "",
+        noAutoResume: Bool = false
     ) {
         self.managerProof = managerProof
         self.ref = ref
@@ -6125,6 +6141,7 @@ public struct TurnStartParams: Codable, Hashable, Sendable {
         self.input = input
         self.expectedAskRevision = expectedAskRevision
         self.expectedAskBootGeneration = expectedAskBootGeneration
+        self.noAutoResume = noAutoResume
     }
 
     private enum CodingKeys: String, CodingKey {
@@ -6136,6 +6153,7 @@ public struct TurnStartParams: Codable, Hashable, Sendable {
         case input
         case expectedAskRevision
         case expectedAskBootGeneration
+        case noAutoResume
     }
 
     public init(from decoder: any Decoder) throws {
@@ -6152,6 +6170,7 @@ public struct TurnStartParams: Codable, Hashable, Sendable {
         self.input = try container.decodeIfPresent([InputItem].self, forKey: .input) ?? []
         self.expectedAskRevision = try container.decodeIfPresent(UInt.self, forKey: .expectedAskRevision)
         self.expectedAskBootGeneration = try container.decodeIfPresent(String.self, forKey: .expectedAskBootGeneration) ?? ""
+        self.noAutoResume = try container.decodeIfPresent(Bool.self, forKey: .noAutoResume) ?? false
     }
 
     public func encode(to encoder: any Encoder) throws {
@@ -6171,6 +6190,9 @@ public struct TurnStartParams: Codable, Hashable, Sendable {
         try container.encodeIfPresent(self.expectedAskRevision, forKey: .expectedAskRevision)
         if !self.expectedAskBootGeneration.isEmpty {
             try container.encode(self.expectedAskBootGeneration, forKey: .expectedAskBootGeneration)
+        }
+        if self.noAutoResume {
+            try container.encode(self.noAutoResume, forKey: .noAutoResume)
         }
     }
 }

@@ -5672,6 +5672,7 @@ Underlying Go kind: `string` (no struct fields).
 |-------|---------|-----------|----------|
 | `ref` | string | yes |  |
 | `sessionId` | string | yes |  |
+| `automatic` | bool | yes |  |
 
 
 ### `ThreadResumeResponse`
@@ -6190,6 +6191,7 @@ Underlying Go kind: `string` (no struct fields).
 | `input` | [][appwire.InputItem](#inputitem) | yes |  |
 | `expectedAskRevision` | \*uint64 | yes |  |
 | `expectedAskBootGeneration` | string | yes |  |
+| `noAutoResume` | bool | yes |  |
 
 
 ### `TurnStartResponse`

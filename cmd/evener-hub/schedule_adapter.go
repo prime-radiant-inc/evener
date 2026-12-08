@@ -322,6 +322,9 @@ func (a *hubScheduleAdapter) startOnLiveDaemon(ctx context.Context, params appwi
 	if err := requireClientMutationID(params.ClientMutationID); err != nil {
 		return appwire.TurnStartResponse{}, false, err
 	}
+	if parsed, parseErr := appwire.ParseRef(params.Ref); parseErr == nil && parsed.SourceID != appwire.LocalSourceID {
+		params.NoAutoResume = true
+	}
 	source, err := withDeletionTargetOwnership(ctx, a.cfg, params.Ref, params.ThreadID, params.ClientMutationID, func() (appsource.Source, error) {
 		return resolveTurnStartSource(a.sources, params.Ref, params.ThreadID)
 	})
@@ -358,10 +361,14 @@ func (a *hubScheduleAdapter) startNeedsColdResume(params appwire.TurnStartParams
 // returns ErrTargetBusy instead of accepting the scheduled/repair prompt.
 func (a *hubScheduleAdapter) resumeWithoutInputAndCheckBusy(ctx context.Context, ref string, retiring bool, params appwire.TurnStartParams) (schedule.Target, error) {
 	var resumeErr error
-	if retiring {
+	isLocal := true
+	if parsed, parseErr := appwire.ParseRef(ref); parseErr == nil && parsed.SourceID != appwire.LocalSourceID {
+		isLocal = false
+	}
+	if retiring && isLocal {
 		resumeErr = resumeAfterConfirmedRetirement(ctx, a.cfg, a.sources, params)
 	} else {
-		_, resumeErr = resumeTurnStartThread(ctx, a.cfg, a.sources, appwire.ThreadResumeParams{Ref: ref})
+		_, resumeErr = resumeTurnStartThread(ctx, a.cfg, a.sources, appwire.ThreadResumeParams{Ref: ref, Automatic: true})
 	}
 	if resumeErr != nil {
 		if isDeadSessionError(resumeErr) && (isLocalSessionKnownInPast(a.cfg, ref) || isLocalDeadSessionUnconfirmed(ctx, a.cfg, ref)) {
@@ -819,6 +826,14 @@ func isStaleInstanceError(err error) bool {
 	return strings.Contains(wire.Message, "thread instance is stale")
 }
 
+func isResumeRequiredWireError(err error) bool {
+	wire, ok := wireErrorFromError(err)
+	if !ok || wire.Code != appwire.CodeUnavailable {
+		return false
+	}
+	return strings.Contains(wire.Message, "explicit thread/resume")
+}
+
 func isInterruptPendingOrQuiescedError(err error) bool {
 	wire, ok := wireErrorFromError(err)
 	if !ok || wire.Code != appwire.CodeConflict {
@@ -906,7 +921,7 @@ func classifyScheduleStartTurnError(cfg hubcore.WebConfig, ref string, err error
 	if isScheduleTargetMissingError(cfg, ref, err) {
 		return fmt.Errorf("%w: %w", schedule.ErrTargetMissing, err)
 	}
-	if isSessionRecoveryAdmissionError(err) {
+	if isSessionRecoveryAdmissionError(err) || isResumeRequiredWireError(err) {
 		return fmt.Errorf("%w: %w", schedule.ErrLaunchRejected, err)
 	}
 	wire, hasWire := wireErrorFromError(err)

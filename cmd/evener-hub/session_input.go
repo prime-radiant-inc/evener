@@ -90,6 +90,9 @@ func (o *sessionOperations) Start(ctx context.Context, params appwire.TurnStartP
 	if err == nil {
 		return resp, nil
 	}
+	if params.NoAutoResume {
+		return appwire.TurnStartResponse{}, err
+	}
 	initialPreDispatch = !resolved
 	if !resolved {
 		if wire, ok := errors.AsType[appwire.WireError](err); ok && wire.Code == appwire.CodeInvalidParams {

@@ -6112,6 +6112,12 @@ export interface ThreadReasoningEffortSetParams {
 export interface ThreadResumeParams {
   ref?: string;
   sessionId?: string;
+  /**
+   * Automatic marks an automation-initiated resume (such as a scheduled
+   * job). The receiving hub enforces the Force-Stop ResumeRequired fence
+   * instead of treating the request as an explicit user resume.
+   */
+  automatic?: boolean;
 }
 
 export interface ThreadResumeResponse {
@@ -6629,6 +6635,12 @@ export interface TurnStartParams {
   input?: InputItem[];
   expectedAskRevision?: number;
   expectedAskBootGeneration?: string;
+  /**
+   * NoAutoResume prevents the receiving hub from folding an automatic or
+   * Force-Stop-clearing resume into turn/start so the caller can run its
+   * own resume-without-input and busy-check flow.
+   */
+  noAutoResume?: boolean;
 }
 
 export interface TurnStartResponse {

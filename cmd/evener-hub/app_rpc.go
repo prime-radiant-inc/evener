@@ -213,7 +213,7 @@ var (
 // a session without a resume obligation is unchanged. See
 // turnStartResumeExplicit and sessionAdmitsResumeRequired (app_sources.go).
 func resumeTurnStartThreadResume(ctx context.Context, cfg hubcore.WebConfig, sources *appsource.Registry, params appwire.ThreadResumeParams) (appwire.ThreadResumeResponse, error) {
-	if turnStartResumeExplicit(ctx, cfg, params.Ref, params.Session) {
+	if !params.Automatic && turnStartResumeExplicit(ctx, cfg, params.Ref, params.Session) {
 		return hubThreadResume(ctx, cfg, sources, params)
 	}
 	return hubThreadAutoResume(ctx, cfg, sources, params)
@@ -1762,7 +1762,15 @@ func registerThreadHandlers(
 		return resp, nil
 	})
 	appserver.HandleTyped(server.Router(), appwire.MethodThreadResume, func(ctx context.Context, params appwire.ThreadResumeParams) (appwire.ThreadResumeResponse, error) {
-		resp, err := hubThreadResume(ctx, cfg, sources, params)
+		var (
+			resp appwire.ThreadResumeResponse
+			err  error
+		)
+		if params.Automatic {
+			resp, err = hubThreadAutoResume(ctx, cfg, sources, params)
+		} else {
+			resp, err = hubThreadResume(ctx, cfg, sources, params)
+		}
 		if err != nil {
 			return appwire.ThreadResumeResponse{}, err
 		}

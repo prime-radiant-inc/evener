@@ -4454,3 +4454,192 @@ func TestScheduleAdapter_ClassifyCreateTargetDeletedAndPartialCreatedRef(t *test
 		t.Fatalf("classifyScheduleCreateError(spawned MutationOutcomeUnknown replayable) = %v, want raw unwrapped", got)
 	}
 }
+
+func TestScheduleAdapter_RemoteStartTurnHonorsForceStopFenceAndNoFoldedResume(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 25*time.Second)
+	defer cancel()
+
+	t.Run("remote_force_stop_in_RTT_window_is_not_cleared_by_resume_or_turn_start", func(t *testing.T) {
+		remoteProv := &scheduleScriptedProvider{}
+		remote := newScheduleAdapterFixture(t, remoteProv)
+		locks := hubcore.NewResumeLocks()
+		remote.cfg.ResumeLocks = locks
+		remote.cfg.Roster = hubcore.NewRoster("", nil)
+		remote.operations.cfg = remote.cfg
+		remote.adapter.cfg = remote.cfg
+
+		daemon := newScheduleTestDaemon(t, remote.stateDir, remote.workDir, true, remoteProv)
+		remote.spawner.addExistingDaemon(daemon)
+		sessID := daemon.entry.SessionID
+		remote.spawner.stopDaemon(sessID)
+		remote.cfg.Past.RefreshOne(sessID)
+
+		// Force-stop the remote session (sets ResumeRequired = true).
+		finish := locks.BeginForceStop([]string{sessID})
+		if _, err := locks.PersistForceStop([]string{sessID}, sessID, daemonprocess.Target{}); err != nil {
+			t.Fatal(err)
+		}
+		if err := locks.ConfirmForceStop(sessID); err != nil {
+			t.Fatal(err)
+		}
+		finish.Finish(true)
+
+		remoteSrv := newHubAppServer(remote.cfg, remote.sources)
+		remoteHTTP := httptest.NewServer(http.HandlerFunc(remoteSrv.ServeWebSocket))
+		t.Cleanup(func() {
+			remoteHTTP.CloseClientConnections()
+			remoteHTTP.Close()
+		})
+		remoteClient := dialHubRPC(t, remoteHTTP)
+		t.Cleanup(func() { _ = remoteClient.Close() })
+		mustInitializeHubClient(t, remoteClient)
+
+		controller := newScheduleAdapterFixture(t, nil)
+		remoteSrc := appsource.NewRemoteHubSource("peer-fs", nil, func(context.Context, string) (*appwire.Client, error) {
+			return remoteClient, nil
+		})
+		remoteSrc.SetHostOnline(func() bool { return true })
+		controller.sources.Add(remoteSrc)
+		controller.operations.sources = controller.sources
+		controller.adapter.sources = controller.sources
+
+		remoteRef := "peer-fs:" + sessID
+
+		// 1a. Simulate Force-Stop landing right before controller sends resumeWithoutInputAndCheckBusy:
+		// the forwarded resume must NOT clear the remote hub's Force-Stop fence.
+		if _, err := controller.adapter.resumeWithoutInputAndCheckBusy(ctx, remoteRef, false, appwire.TurnStartParams{Ref: remoteRef}); !errors.Is(err, schedule.ErrLaunchRejected) {
+			t.Fatalf("remote resumeWithoutInputAndCheckBusy(force-stopped) = %v, want ErrLaunchRejected", err)
+		}
+		if !locks.RecoveryState(sessID).ResumeRequired {
+			t.Fatal("remote Force-Stop ResumeRequired fence was cleared by schedule resumeWithoutInputAndCheckBusy")
+		}
+
+		// 1b. Simulate Force-Stop landing in the RTT window right before startOnLiveDaemon:
+		// the forwarded turn/start must NOT fold an explicit resume that clears the fence.
+		if _, _, err := controller.adapter.startOnLiveDaemon(ctx, appwire.TurnStartParams{
+			Ref:                remoteRef,
+			ExpectedInstanceID: sessID,
+			ClientMutationID:   "mut-par5-w1-fs",
+			Input:              []appwire.InputItem{{Type: "text", Text: "MUST-NOT-CLEAR-FORCE-STOP"}},
+		}); err == nil {
+			t.Fatal("remote startOnLiveDaemon(force-stopped) = nil, want refusal without clearing fence")
+		}
+		if !locks.RecoveryState(sessID).ResumeRequired {
+			t.Fatal("remote Force-Stop ResumeRequired fence was cleared by schedule startOnLiveDaemon")
+		}
+		if got := remoteProv.callCount(); got != 0 {
+			t.Fatalf("remote provider calls = %d, want 0", got)
+		}
+
+		// 1c. Interactive explicit user resume (no Automatic flag) still clears the fence and succeeds.
+		if _, err := remoteSrc.ResumeThread(ctx, appwire.ThreadResumeParams{Ref: remoteRef}); err != nil {
+			t.Fatalf("interactive user ResumeThread: %v", err)
+		}
+		if locks.RecoveryState(sessID).ResumeRequired {
+			t.Fatal("interactive user ResumeThread did not clear ResumeRequired fence")
+		}
+	})
+
+	t.Run("remote_cold_ask_in_RTT_window_never_folds_resume_with_input", func(t *testing.T) {
+		remoteProv := &scheduleScriptedProvider{
+			handler: func(_ context.Context, callIndex int, _ llm.Request) (llm.Response, error) {
+				if callIndex == 0 {
+					args, _ := json.Marshal(map[string]any{
+						"questions": []any{
+							map[string]any{
+								"question": "Ship to prod?",
+								"options": []any{
+									map[string]any{"label": "Yes", "description": "Ship"},
+									map[string]any{"label": "No", "description": "Hold"},
+								},
+							},
+						},
+					})
+					return llm.Response{
+						Message: llm.Message{
+							Role: llm.RoleAssistant,
+							Content: []llm.ContentPart{{
+								Kind: llm.ContentToolCall,
+								ToolCall: &llm.ToolCallData{
+									ID:        "call_par5_w1_ask",
+									Name:      "ask_user",
+									Arguments: args,
+								},
+							}},
+						},
+					}, nil
+				}
+				return activityRelayTool("communicate", map[string]any{"message": "must-not-answer", "next": "send_and_end_turn"}), nil
+			},
+		}
+		remote := newScheduleAdapterFixture(t, remoteProv)
+		remote.cfg.ResumeLocks = hubcore.NewResumeLocks()
+		remote.cfg.Roster = hubcore.NewRoster("", nil)
+		remote.operations.cfg = remote.cfg
+		remote.adapter.cfg = remote.cfg
+
+		daemon := newScheduleTestDaemon(t, remote.stateDir, remote.workDir, false, remoteProv)
+		remote.spawner.addExistingDaemon(daemon)
+		sessID := daemon.entry.SessionID
+
+		// Put session into resting ask_user state, then stop daemon so it is cold.
+		t0, err := remote.adapter.ReadTarget(ctx, daemon.ref)
+		if err != nil || !t0.Exists {
+			t.Fatalf("remote initial ReadTarget = (%+v, %v)", t0, err)
+		}
+		if _, err := remote.adapter.StartTurn(ctx, schedule.TurnInput{
+			Ref:                daemon.ref,
+			ExpectedInstanceID: t0.InstanceID,
+			ClientMutationID:   "mut-par5-w1-ask-setup",
+			Input:              "ask user",
+		}); err != nil {
+			t.Fatalf("remote setup StartTurn: %v", err)
+		}
+		testwait.Until(t, "remote session rests on ask_user", func() bool {
+			if !daemon.currentSession().HasPendingAsk() {
+				return false
+			}
+			daemon.mu.Lock()
+			inFlight := daemon.turnDone != nil
+			daemon.mu.Unlock()
+			return !inFlight
+		})
+		remote.spawner.stopDaemon(sessID)
+		remote.cfg.Past.RefreshOne(sessID)
+
+		remoteSrv := newHubAppServer(remote.cfg, remote.sources)
+		remoteHTTP := httptest.NewServer(http.HandlerFunc(remoteSrv.ServeWebSocket))
+		t.Cleanup(func() {
+			remoteHTTP.CloseClientConnections()
+			remoteHTTP.Close()
+		})
+		remoteClient := dialHubRPC(t, remoteHTTP)
+		t.Cleanup(func() { _ = remoteClient.Close() })
+		mustInitializeHubClient(t, remoteClient)
+
+		controller := newScheduleAdapterFixture(t, nil)
+		remoteSrc := appsource.NewRemoteHubSource("peer-ask", nil, func(context.Context, string) (*appwire.Client, error) {
+			return remoteClient, nil
+		})
+		remoteSrc.SetHostOnline(func() bool { return true })
+		controller.sources.Add(remoteSrc)
+		controller.operations.sources = controller.sources
+		controller.adapter.sources = controller.sources
+
+		remoteRef := "peer-ask:" + sessID
+
+		// Simulate the daemon going cold in the RTT window right before startOnLiveDaemon:
+		// remote hub must NOT fold resume + deliver Input into ask_user.
+		if _, _, err := controller.adapter.startOnLiveDaemon(ctx, appwire.TurnStartParams{
+			Ref:                remoteRef,
+			ExpectedInstanceID: sessID,
+			ClientMutationID:   "mut-par5-w1-no-fold",
+			Input:              []appwire.InputItem{{Type: "text", Text: "MUST-NOT-ANSWER-REMOTE-ASK"}},
+		}); err == nil {
+			t.Fatal("remote startOnLiveDaemon(cold ask in RTT window) = nil, want error without folded resume")
+		}
+		if got := remoteProv.callCount(); got != 1 {
+			t.Fatalf("remote provider calls = %d, want 1 (folded resume must not answer ask_user)", got)
+		}
+	})
+}
