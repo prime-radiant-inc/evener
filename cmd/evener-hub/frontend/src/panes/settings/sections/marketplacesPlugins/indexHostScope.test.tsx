@@ -102,21 +102,30 @@ test.each(["add", "edit"] as const)("a replacement registration cannot inherit a
   setSettingsHost("beta");
   const user = userEvent.setup();
   render(<MarketplacesPluginsHostScope />);
-  await user.click(await screen.findByRole("radio", { name: /^Marketplaces/ }));
-  await user.click(screen.getByRole("button", { name: kind === "add" ? "+ Add marketplace" : /acme-plugins/ }));
-  if (kind !== "add") await user.click(await screen.findByRole("button", { name: "Edit" }));
-  await user.type(screen.getByLabelText(kind === "add" ? "Git URL" : "Name"), "old-registration-draft");
+  const label = kind === "add" ? "Git URL" : "Name";
+  if (kind === "add") {
+    await user.click(await screen.findByRole("button", { name: "+ Add marketplace" }));
+  } else {
+    await user.click(await screen.findByRole("button", { name: "Manage" }));
+    await screen.findByRole("dialog", { name: MARKETPLACE.name });
+  }
+  await user.type(screen.getByLabelText(label), "old-registration-draft");
   address = "replacement.example";
   await act(async () => {
     await hostsStore.getState().fetch();
   });
-  expect(screen.queryByRole("dialog")).toBeNull();
-  await user.click(await screen.findByRole("radio", { name: /^Marketplaces/ }));
-  await user.click(screen.getByRole("button", { name: kind === "add" ? "+ Add marketplace" : /acme-plugins/ }));
-  if (kind !== "add") await user.click(await screen.findByRole("button", { name: "Edit" }));
-  expect((screen.getByLabelText(kind === "add" ? "Git URL" : "Name") as HTMLInputElement).value).toBe(
-    kind === "add" ? "" : MARKETPLACE.name,
-  );
+  // The replacement registration rebuilds the host's extensions instance: the
+  // add form and the open sheet both read from it, so neither carries the
+  // replaced registration's draft - reopening either starts fresh.
+  await waitFor(() => expect(screen.queryByRole("dialog", { name: MARKETPLACE.name })).toBeNull());
+  if (kind === "add") {
+    await user.click(await screen.findByRole("button", { name: "+ Add marketplace" }));
+    expect((screen.getByLabelText("Git URL") as HTMLInputElement).value).toBe("");
+  } else {
+    await user.click(await screen.findByRole("button", { name: "Manage" }));
+    const sheet = await screen.findByRole("dialog", { name: MARKETPLACE.name });
+    expect((within(sheet).getByLabelText("Name") as HTMLInputElement).value).toBe(MARKETPLACE.name);
+  }
   expect(proxyEdits(fake)).toEqual([]);
   expect(
     fake.calls.filter(
@@ -150,7 +159,7 @@ test("a remote selection shows THAT host's own marketplaces and plugins, never t
 
   // The host's own plugin is shown...
   expect(await screen.findByRole("button", { name: /beta-linter/ })).toBeTruthy();
-  expect(screen.getByRole("radio", { name: "Installed (1)" })).toBeTruthy();
+  expect(screen.getByRole("radio", { name: "Plugins (1)" })).toBeTruthy();
   // ...and no controller-scoped marketplace/plugin call was made.
   expect(controllerScopedCalls(fake)).toEqual([]);
 });
@@ -195,10 +204,11 @@ test("a remote plugin mutation goes through the proxy, never this hub's plugin m
   expect(fake.calls.some((call) => call.method === "evener/plugin/disable")).toBe(false);
 });
 
-// The same marketplace NAME can exist on two hosts, and the store swap alone
-// does not move the page's own state: with a marketplace selected, the sheet
-// stays open, `entry?.name` does not even change, and the draft seeded from the
-// host the user left is armed to be written to the host just switched to.
+// The same marketplace NAME can exist on two hosts, and a host switch (or a
+// replacement registration) rebuilds the host's extensions instance: the open
+// sheet reads its entry from it and closes with the catalog it was opened
+// on, so the draft the user left on the old host never carries - the reopened
+// editor seeds from the host just switched to.
 test("a marketplace draft does not carry across a host switch", async () => {
   const BETA_MARKETPLACE: MarketplaceEntry = {
     name: "acme-plugins",
@@ -234,28 +244,22 @@ test("a marketplace draft does not carry across a host switch", async () => {
   render(<MarketplacesPluginsHostScope />);
   const user = userEvent.setup();
 
-  await user.click(await screen.findByRole("radio", { name: /^Marketplaces/ }));
-  await user.click(await screen.findByRole("button", { name: /acme-plugins/ }));
-  await user.click(await screen.findByRole("button", { name: "Edit" }));
-  const betaBody = document.querySelector('[data-kind="marketplace-detail"]');
-  if (!(betaBody instanceof HTMLElement)) throw new Error("no beta editor");
-  const betaName = within(betaBody).getByLabelText("Name") as HTMLInputElement;
+  await user.click(await screen.findByRole("button", { name: "Manage" }));
+  const betaSheet = await screen.findByRole("dialog", { name: "acme-plugins" });
+  const betaName = within(betaSheet).getByLabelText("Name") as HTMLInputElement;
   await user.type(betaName, "-draft");
   expect(betaName.value).toBe("acme-plugins-draft");
 
   // Gamma's catalog has a marketplace with the SAME name.
   await user.selectOptions(screen.getByLabelText("Host"), "gamma");
 
-  // Nothing of beta's editor survives the switch...
-  expect(screen.queryByRole("dialog")).toBeNull();
-  // ...and gamma's own editor seeds from GAMMA's entry, not from that draft.
-  await user.click(await screen.findByRole("radio", { name: /^Marketplaces/ }));
-  await user.click(await screen.findByRole("button", { name: /acme-plugins/ }));
-  await user.click(await screen.findByRole("button", { name: "Edit" }));
-  const gammaBody = document.querySelector('[data-kind="marketplace-detail"]');
-  if (!(gammaBody instanceof HTMLElement)) throw new Error("no gamma editor");
-  expect((within(gammaBody).getByLabelText("Name") as HTMLInputElement).value).toBe("acme-plugins");
-  expect((within(gammaBody).getByPlaceholderText("owner/repo") as HTMLInputElement).value).toBe("gamma/plugins");
-  expect(screen.queryByTestId("marketplace-refetch-note")).toBeNull();
+  // The sheet went with beta's catalog, and gamma's own editor seeds fresh
+  // when reopened - nothing of beta's draft survives the switch.
+  await waitFor(() => expect(screen.queryByRole("dialog", { name: "acme-plugins" })).toBeNull());
+  await user.click(await screen.findByRole("button", { name: "Manage" }));
+  const gammaSheet = await screen.findByRole("dialog", { name: "acme-plugins" });
+  expect((within(gammaSheet).getByLabelText("Name") as HTMLInputElement).value).toBe("acme-plugins");
+  expect((within(gammaSheet).getByPlaceholderText("owner/repo") as HTMLInputElement).value).toBe("gamma/plugins");
+  expect(within(gammaSheet).queryByTestId("marketplace-refetch-note")).toBeNull();
   expect(proxyEdits(fake)).toEqual([]);
 });

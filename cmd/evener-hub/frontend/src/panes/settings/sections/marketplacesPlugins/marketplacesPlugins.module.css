@@ -30,28 +30,6 @@
   gap: var(--space-2);
 }
 
-.rowMain {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-1);
-  min-width: 0;
-}
-
-.rowText {
-  display: flex;
-  align-items: center;
-  gap: var(--space-2);
-  color: var(--ink-hi);
-  font-size: var(--font-size-ui);
-}
-
-.rowMeta {
-  composes: truncate from "../../../../styles/text.module.css";
-  color: var(--ink-mid);
-  font-family: var(--font-mono);
-  font-size: var(--font-size-caption);
-}
-
 .rowActions {
   display: flex;
   flex: none;
@@ -124,41 +102,11 @@
   display: flex;
 }
 
-.tree {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-1);
-  margin: 0;
-  padding: 0;
-  list-style: none;
-}
-
-.treeNode {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-1);
-}
-
 .treeChildren {
   composes: stack1 from "../../../../styles/surface.module.css";
   margin: 0 0 0 var(--space-5);
   padding: 0;
   list-style: none;
-}
-
-/* Plugin detail body layout (Segmented Workspace redesign). */
-.sheetDesc {
-  margin: 0;
-  color: var(--ink-hi);
-  font-size: var(--font-size-ui);
-}
-
-.chipRow {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: var(--space-1);
-  margin-bottom: var(--space-3);
 }
 
 .metaList {
@@ -186,20 +134,4 @@
   margin: var(--space-3) 0;
   border: none;
   border-top: 1px solid var(--edge);
-}
-
-/* The inline detail body a row's expansion mounts under it, indented to read
-   as that row's details. */
-.detail {
-  margin: var(--space-1) 0 var(--space-3) var(--space-5);
-}
-
-.marketplaceBody {
-  margin: var(--space-1) 0 var(--space-3) var(--space-5);
-}
-
-.detailActions {
-  display: flex;
-  gap: var(--space-2);
-  margin-top: var(--space-3);
 }
