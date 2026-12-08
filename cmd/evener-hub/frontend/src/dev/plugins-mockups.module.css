@@ -94,7 +94,11 @@
   /* The frame scopes the sheet only when its content sits inside an
      OverlayPortalContext Provider value={false} (the WidgetGallery pattern);
      a bare fixed-position panel portals to the body and escapes this frame
-     entirely. */
+     entirely. contain: layout + overflow: hidden then clip the contained
+     fixed panel to the frame (the gallery-frame recipe) instead of letting
+     it cover the whole viewport. */
+  contain: layout;
+  overflow: hidden;
   min-height: 700px;
   border: 1px dashed var(--edge);
   border-radius: var(--radius-pane);
@@ -252,9 +256,56 @@
   z-index: var(--z-raised);
 }
 
-/* The v3 group composition: no boxed wrap around the rows (the law's
+/* The group composition: no boxed wrap around the rows (the law's
    never-a-box-inside-a-box rule; the credentials provider picker groups by
-   spacing steps). One space-2 step between marketplace groups. */
+   spacing steps) - space-5 between groups, space-2 inside one. */
 .marketplaceGroupStack {
+  composes: stack5 from "../styles/surface.module.css";
+}
+
+.marketplaceGroup {
   composes: stack2 from "../styles/surface.module.css";
+}
+
+/* The group header: the credentials picker's group-label shape - the
+   marketplace's name, kind, and source closed by a rule - with the
+   marketplace's management as one explicit quiet control, so a group never
+   reads as a peer of its plugins. */
+.groupHeaderLine {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  padding-bottom: var(--space-2);
+  border-bottom: 1px solid var(--edge);
+}
+
+.groupHeaderName {
+  flex: none;
+  color: var(--ink-mid);
+  font-size: var(--font-size-caption);
+  font-weight: var(--font-weight-semibold);
+}
+
+.groupHeaderSource {
+  composes: truncate from "../styles/text.module.css";
+  margin-left: auto;
+  min-width: 0;
+  color: var(--ink-low);
+  font-family: var(--font-mono);
+  font-size: var(--font-size-caption);
+}
+
+/* The marketplace sheet's one action row: Refresh left, the dangerQuiet
+   Remove right - one compact line instead of a button per line (the v3
+   sheet body stacked one button on each line). Button takes no className,
+   so the alignment rides this wrapper. */
+.actionEnd {
+  display: inline-flex;
+  margin-left: auto;
+}
+
+/* The segment page is a stretched column (stack5), so the Add control sits
+   in its own row instead of spanning the page. */
+.addActionRow {
+  align-self: flex-start;
 }

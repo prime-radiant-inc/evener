@@ -550,7 +550,7 @@ function DetailBody({ plugin, mode, diagnostics }: { plugin: MockPlugin; mode: S
   );
 }
 
-function detailFooter(plugin: MockPlugin, mode: SheetMode): ReactNode {
+function detailFooter(plugin: MockPlugin, mode: SheetMode, onInstall?: () => void): ReactNode {
   if (mode === "installed") {
     return (
       <>
@@ -567,7 +567,7 @@ function detailFooter(plugin: MockPlugin, mode: SheetMode): ReactNode {
   }
   if (mode === "catalog") {
     return (
-      <Button variant="primary" onClick={() => {}}>
+      <Button variant="primary" onClick={onInstall}>
         Install
       </Button>
     );
@@ -582,8 +582,18 @@ function detailFooter(plugin: MockPlugin, mode: SheetMode): ReactNode {
 // fixed-position geometry, so a capture shows exactly what the sheet body
 // looks like. Flip "Live sheets" on to interact with the real Sheet widget
 // (scrim, slide-in, Escape) in a browser.
-function StaticSheet({ plugin, mode, diagnostics }: { plugin: MockPlugin; mode: SheetMode; diagnostics?: ReactNode }) {
-  const footer = detailFooter(plugin, mode);
+function StaticSheet({
+  plugin,
+  mode,
+  diagnostics,
+  onInstall,
+}: {
+  plugin: MockPlugin;
+  mode: SheetMode;
+  diagnostics?: ReactNode;
+  onInstall?: () => void;
+}) {
+  const footer = detailFooter(plugin, mode, onInstall);
   return (
     <div className={styles.staticWrap}>
       <div className={`${dialogStyles.panel} ${sheetStyles.standard} ${styles.staticSheet}`}>
@@ -1070,6 +1080,7 @@ const SOSUMI_CATALOG: MockPlugin[] = [ATLASSIAN, { ...DOUBLE_SHOT_LATTE, install
 const SOSUMI_INSTALLED: MockPlugin = {
   ...DOUBLE_SHOT_LATTE,
   name: "sosumi",
+  marketplace: "sosumi-ai",
   version: "1.2.0",
   description: "Search and read Apple Developer documentation, Human Interface Guidelines, WWDC transcripts.",
   installed: true,
@@ -1080,7 +1091,13 @@ const SOSUMI_INSTALLED: MockPlugin = {
 
 const SOSUMI_FOLDED_FIRST: MockPlugin = { ...ATLASSIAN, marketplace: "sosumi-ai" };
 
-const SOSUMI_FOLDED: MockPlugin[] = [SOSUMI_FOLDED_FIRST, { ...DOUBLE_SHOT_LATTE, marketplace: "sosumi-ai" }];
+const SOSUMI_FOLDED: MockPlugin[] = [
+  SOSUMI_FOLDED_FIRST,
+  // installed: false because the fold holds the UNINSTALLED catalog - the
+  // base fixture is installed, so the row would otherwise wear an Installed
+  // chip behind a fold whose summary says "more".
+  { ...DOUBLE_SHOT_LATTE, marketplace: "sosumi-ai", installed: false },
+];
 
 const SUPERPOWERS_INSTALLED: MockPlugin[] = [
   SUPERPOWERS_CHROME,
@@ -1097,6 +1114,40 @@ const SIMPLIFY_CODE_DEV = {
   sourceKind: "directory",
   sourceLabel: "/home/jesse/git/simplify-code",
 };
+
+// The Plugins segment's groups, so the parent can compute filter matches
+// across all of them (the EmptyState must not render beside a match).
+type PluginGroupFixture = {
+  name: string;
+  sourceKind: string;
+  sourceLabel: string;
+  installed: MockPlugin[];
+  folded: MockPlugin[];
+};
+
+const PLUGIN_GROUPS: PluginGroupFixture[] = [
+  {
+    name: SOSUMI_MARKETPLACE.name,
+    sourceKind: "github",
+    sourceLabel: SOSUMI_MARKETPLACE.sourceLabel,
+    installed: [SOSUMI_INSTALLED],
+    folded: SOSUMI_FOLDED,
+  },
+  {
+    name: "superpowers-marketplace",
+    sourceKind: "github",
+    sourceLabel: "obra/superpowers-marketplace",
+    installed: SUPERPOWERS_INSTALLED,
+    folded: SUPERPOWERS_FOLDED,
+  },
+  {
+    name: SIMPLIFY_CODE_DEV.name,
+    sourceKind: SIMPLIFY_CODE_DEV.sourceKind,
+    sourceLabel: SIMPLIFY_CODE_DEV.sourceLabel,
+    installed: [],
+    folded: [],
+  },
+];
 
 function marketplaceMetaRows(): PropertyListRow[] {
   return [
@@ -1197,7 +1248,7 @@ function MarketplaceTodayList() {
 // the catalog leaves the sheet and lives in the Plugins segment's folds
 // below). The prefilled editor has no Edit toggle and the git ref stays
 // unexposed: Ref is a read-only meta row, and a source change drops the
-// pins exactly as today. The action rows are horizontal, so the buttons stay
+// pins exactly as today. The action row is horizontal, so the buttons stay
 // compact - the full-width slabs in today's shape are the wart being fixed.
 // Remove is dangerQuiet (the design-law critics' finding: the filled red
 // slab was the loudest control on the surface, contradicting the quiet
@@ -1252,16 +1303,16 @@ function MarketplaceSheetBody({
       <div className={mpStyles.metaList}>
         <PropertyList rows={marketplaceMetaRows()} />
       </div>
+      <hr className={mpStyles.sheetDivider} />
       <div className={mpStyles.rowActions}>
         <Button variant="quiet" onClick={() => {}}>
           Refresh
         </Button>
-      </div>
-      <hr className={mpStyles.sheetDivider} />
-      <div className={mpStyles.rowActions}>
-        <Button variant="dangerQuiet" onClick={() => {}}>
-          Remove
-        </Button>
+        <span className={styles.actionEnd}>
+          <Button variant="dangerQuiet" onClick={() => {}}>
+            Remove
+          </Button>
+        </span>
       </div>
     </>
   );
@@ -1343,15 +1394,32 @@ function LiveMarketplaceSheet({
   );
 }
 
+// The filter matches a group by its marketplace name, its installed plugin
+// names, or its catalog plugins' names and categories. Takes the processed
+// (trimmed, lowercased) query, so the segment and its groups agree on one
+// answer and the parent can gate the EmptyState on the same predicate.
+function groupMatchesQuery(name: string, installed: MockPlugin[], folded: MockPlugin[], query: string): boolean {
+  if (query === "") return true;
+  return (
+    name.toLowerCase().includes(query) ||
+    installed.some((plugin) => plugin.name.toLowerCase().includes(query)) ||
+    folded.some(
+      (plugin) => plugin.name.toLowerCase().includes(query) || (plugin.category ?? "").toLowerCase().includes(query),
+    )
+  );
+}
+
 // One marketplace's group in the unified Plugins segment (Jesse 2026-12-07):
-// the marketplace's own framed row opens the management sheet, the installed
-// plugin rows flat beneath it (no fold), and the uninstalled catalog behind
-// one fold row per marketplace. v3: no boxed wrap around the rows - the law's
-// never-a-box-inside-a-box rule and the credentials provider picker's
-// spacing-steps precedent. A search expands every fold. The fold is skipped
-// for a catalog-less marketplace, and its summary reads "N more from <name>"
-// only when installed rows sit above it, else "Catalog (N)" - "more"
-// implies installed siblings.
+// the group header is the credentials picker's group-label shape, not a row -
+// the marketplace's name, kind, and source closed by a rule, with the
+// marketplace's management as one explicit quiet control - so a marketplace
+// never reads as a peer of its plugins (v3's header row wore the same frame
+// as the plugin rows and the two collapsed into one flat list). Installed
+// plugins list flat under the header (no fold), the uninstalled catalog folds
+// behind one row per marketplace, and a search expands every fold. The fold
+// is skipped for a catalog-less marketplace, and its summary reads "N more
+// from <name>" only when installed rows sit above it, else "Catalog (N)" -
+// "more" implies installed siblings.
 function MarketplaceGroup({
   name,
   sourceKind,
@@ -1362,7 +1430,6 @@ function MarketplaceGroup({
   query,
   onOpenSheet,
   onOpenPlugin,
-  onInstall,
 }: {
   name: string;
   sourceKind: string;
@@ -1373,28 +1440,29 @@ function MarketplaceGroup({
   query: string;
   onOpenSheet: () => void;
   onOpenPlugin: (plugin: MockPlugin) => void;
-  onInstall: (plugin: MockPlugin) => void;
 }) {
   const [userOpen, setUserOpen] = useState(foldOpen);
   const open = query !== "" || userOpen;
   const foldSummary = installed.length > 0 ? `${folded.length} more from ${name}` : `Catalog (${folded.length})`;
-  const groupMatches =
-    name.toLowerCase().includes(query) ||
-    installed.some((plugin) => plugin.name.toLowerCase().includes(query)) ||
-    folded.some(
-      (plugin) => plugin.name.toLowerCase().includes(query) || (plugin.category ?? "").toLowerCase().includes(query),
-    );
+  const groupMatches = groupMatchesQuery(name, installed, folded, query);
   if (query !== "" && !groupMatches) return null;
   return (
-    <>
-      <ListRow label={name} chips={<Chip>{sourceKind}</Chip>} meta={sourceLabel} onSelect={onOpenSheet} />
+    <div className={styles.marketplaceGroup}>
+      <div className={styles.groupHeaderLine}>
+        <span className={styles.groupHeaderName}>{name}</span>
+        <Chip>{sourceKind}</Chip>
+        <span className={styles.groupHeaderSource}>{sourceLabel}</span>
+        <Button variant="quiet" size="sm" onClick={onOpenSheet}>
+          Manage
+        </Button>
+      </div>
       {installed.map((plugin) => (
         <ListRow
           key={plugin.name}
           leading={<StatusDot state={plugin.broken ? "failed" : "idle"} />}
           label={plugin.name}
           chips={statusChips(plugin)}
-          meta={`@ ${plugin.marketplace} · v${plugin.version || "unknown"} · ${countsSummary(plugin.contents)}`}
+          meta={`v${plugin.version || "unknown"} · ${countsSummary(plugin.contents)}`}
           onSelect={() => onOpenPlugin(plugin)}
         />
       ))}
@@ -1403,36 +1471,24 @@ function MarketplaceGroup({
           <ul aria-label={`${name} catalog`} className={mpStyles.treeChildren}>
             {folded.map((plugin) => (
               <li key={plugin.name}>
-                <ProposedCatalogPluginRow
-                  plugin={plugin}
-                  onOpen={() => onOpenPlugin(plugin)}
-                  onInstall={() => onInstall(plugin)}
-                />
+                <ProposedCatalogPluginRow plugin={plugin} onOpen={() => onOpenPlugin(plugin)} />
               </li>
             ))}
           </ul>
         </Disclosure>
       )}
-    </>
+    </div>
   );
 }
 
-// The proposed catalog row: identity only - the description drops from the
-// row entirely (§10: "Display-only content a row does not carry (a plugin's
-// catalog description) is pulled lazily through the browse cache"), the
-// category rides the mono meta line, and the trailing Install renders quiet
-// so the one indigo fill on the surface is the sheet footer's Install (the
-// critics' finding: the shared row's filled primary Install stacks three
-// indigo pills on one surface, louder than today).
-function ProposedCatalogPluginRow({
-  plugin,
-  onOpen,
-  onInstall,
-}: {
-  plugin: MockPlugin;
-  onOpen: () => void;
-  onInstall: () => void;
-}) {
+// The proposed catalog row: identity only, one target - the row opens the
+// plugin sheet, and the single Install lives in that sheet's footer (v3
+// gave the row a trailing Install beside the chevron, so the same
+// affordance appeared twice on one flow; §10 keeps a row a single target).
+// The description drops from the row entirely (§10: "Display-only content a
+// row does not carry (a plugin's catalog description) is pulled lazily
+// through the browse cache"), and the category rides the mono meta line.
+function ProposedCatalogPluginRow({ plugin, onOpen }: { plugin: MockPlugin; onOpen: () => void }) {
   return (
     <ListRow
       data-kind="plugin-row"
@@ -1441,35 +1497,28 @@ function ProposedCatalogPluginRow({
       chips={plugin.installed ? <Chip kind="installed">Installed</Chip> : undefined}
       meta={plugin.category ?? ""}
       onSelect={onOpen}
-      trailingAction={
-        plugin.installed ? undefined : (
-          <Button variant="quiet" size="sm" onClick={onInstall}>
-            Install
-          </Button>
-        )
-      }
     />
   );
 }
 
 // The unified Plugins segment: "Installed" renamed to "Plugins" and
 // organized by marketplace (Jesse 2026-12-07). The marketplaces segment
-// dissolves: the group header row opens the management sheet, and Add
-// marketplace sits at the segment's bottom. The filter matches marketplace
-// names, plugin names, and catalog categories, and a query expands every
-// fold; the compact EmptyState answers a no-match.
+// dissolves: each group header's Manage control opens the marketplace's
+// management sheet, and Add marketplace sits at the Plugins segment's
+// bottom. The filter matches marketplace names, plugin names, and catalog
+// categories, and a query expands every fold; the compact EmptyState answers
+// a no-match.
 function PluginsSegmentList({
   onOpenSheet,
   onOpenPlugin,
-  onInstall,
 }: {
   onOpenSheet: () => void;
   onOpenPlugin: (plugin: MockPlugin) => void;
-  onInstall: (plugin: MockPlugin) => void;
 }) {
   const [segment, setSegment] = useState("plugins");
   const [filter, setFilter] = useState("");
   const query = filter.trim().toLowerCase();
+  const anyMatch = PLUGIN_GROUPS.some((group) => groupMatchesQuery(group.name, group.installed, group.folded, query));
   return (
     <div className={mpStyles.page}>
       <SegmentedControl
@@ -1493,44 +1542,23 @@ function PluginsSegmentList({
             />
           </div>
           <div className={styles.marketplaceGroupStack}>
-            <MarketplaceGroup
-              name={SOSUMI_MARKETPLACE.name}
-              sourceKind="github"
-              sourceLabel={SOSUMI_MARKETPLACE.sourceLabel}
-              installed={[SOSUMI_INSTALLED]}
-              folded={SOSUMI_FOLDED}
-              foldOpen={false}
-              query={query}
-              onOpenSheet={onOpenSheet}
-              onOpenPlugin={onOpenPlugin}
-              onInstall={onInstall}
-            />
-            <MarketplaceGroup
-              name="superpowers-marketplace"
-              sourceKind="github"
-              sourceLabel="obra/superpowers-marketplace"
-              installed={SUPERPOWERS_INSTALLED}
-              folded={SUPERPOWERS_FOLDED}
-              foldOpen={false}
-              query={query}
-              onOpenSheet={onOpenSheet}
-              onOpenPlugin={onOpenPlugin}
-              onInstall={onInstall}
-            />
-            <MarketplaceGroup
-              name={SIMPLIFY_CODE_DEV.name}
-              sourceKind={SIMPLIFY_CODE_DEV.sourceKind}
-              sourceLabel={SIMPLIFY_CODE_DEV.sourceLabel}
-              installed={[]}
-              folded={[]}
-              foldOpen={false}
-              query={query}
-              onOpenSheet={onOpenSheet}
-              onOpenPlugin={onOpenPlugin}
-              onInstall={onInstall}
-            />
+            {PLUGIN_GROUPS.map((group) => (
+              <MarketplaceGroup
+                key={group.name}
+                {...group}
+                foldOpen={false}
+                query={query}
+                onOpenSheet={onOpenSheet}
+                onOpenPlugin={onOpenPlugin}
+              />
+            ))}
           </div>
-          {query !== "" && <EmptyState size="compact" title={`No plugins match "${filter.trim()}".`} />}
+          {query !== "" && !anyMatch && <EmptyState size="compact" title={`No plugins match "${filter.trim()}".`} />}
+          <div className={styles.addActionRow}>
+            <Button variant="quiet" onClick={() => {}}>
+              + Add marketplace
+            </Button>
+          </div>
         </>
       ) : (
         <ul aria-label="Plugin directories" className={mpStyles.list}>
@@ -1542,22 +1570,13 @@ function PluginsSegmentList({
           </li>
         </ul>
       )}
-      <Button variant="quiet" onClick={() => {}}>
-        + Add marketplace
-      </Button>
     </div>
   );
 }
 
 // The fold-open group for the stacked frame: the same group with its fold
 // open, so the frame can show what a catalog row's sheet opens over.
-function FoldOpenGroupList({
-  onOpenPlugin,
-  onInstall,
-}: {
-  onOpenPlugin: (plugin: MockPlugin) => void;
-  onInstall: (plugin: MockPlugin) => void;
-}) {
+function FoldOpenGroupList({ onOpenPlugin }: { onOpenPlugin: (plugin: MockPlugin) => void }) {
   return (
     <div className={styles.marketplaceGroupStack}>
       <MarketplaceGroup
@@ -1570,7 +1589,6 @@ function FoldOpenGroupList({
         query=""
         onOpenSheet={() => {}}
         onOpenPlugin={onOpenPlugin}
-        onInstall={onInstall}
       />
     </div>
   );
@@ -1585,18 +1603,19 @@ function MarketplaceSection({ live }: { live: boolean }) {
     <section id="marketplace" className={styles.section}>
       <h2 className={styles.sectionTitle}>6 · Plugins organized by marketplace</h2>
       <p className={styles.sectionNote}>
-        The revised 2026-12-07 shape after the three-critic review: the Installed segment becomes Plugins and organizes
-        by marketplace - installed plugins list flat under each marketplace, the uninstalled catalog folded behind one
-        row per marketplace, and a search expands every fold. No boxed wrap around the rows: the law&apos;s
-        never-a-box-inside-a-box rule, so each framed row stands on its own with spacing steps (the credentials provider
-        picker precedent), and the group&apos;s header row&apos;s own framing carries the hierarchy. The catalog leaves
-        the marketplace sheet, so the sheet is the marketplace&apos;s editor only. The row Install renders quiet so the
-        sheet footer&apos;s Install is the one indigo fill on a surface, Remove is dangerQuiet behind its confirm
-        dialog, the catalog row carries identity only (the description lives in the sheet it opens), and the timestamp
-        renders in sans tabular figures. Rendered from the real widgets and the real section styles; the central flows
-        are wired: the filter expands folds, the header row opens the management sheet, a folded row opens the plugin
-        sheet directly over the page, and the one install confirm is shared by the row&apos;s Install and the
-        sheet&apos;s Install.
+        The 2026-12-07 shape after the fresh-model review: the Installed segment becomes Plugins and organizes by
+        marketplace - each group header is the credentials picker&apos;s group-label shape (marketplace name, kind,
+        source, a rule, and the marketplace&apos;s management as one explicit quiet control), not a peer row, so a
+        marketplace never wears the same frame as its plugins. Installed plugins list flat under each header, the
+        uninstalled catalog folds behind one row per marketplace, and a search expands every fold. A catalog row is a
+        single target: it opens the plugin sheet, and the one Install lives in that sheet&apos;s footer. The catalog
+        leaves the marketplace sheet, so the sheet is the marketplace&apos;s editor only, and its actions sit on one
+        compact line - Refresh left, the dangerQuiet Remove right, behind its confirm dialog; the install confirm
+        renders primary, not danger. The timestamp renders in sans; tabular figures need a PropertyList knob the widget
+        does not have yet (flagged for the implementation). Rendered from the real widgets and the real section styles;
+        the central flows are wired: the filter expands folds, the header&apos;s Manage opens the management sheet, a
+        folded row opens the plugin sheet directly over the page, and the sheet&apos;s Install runs the one shared
+        confirm.
       </p>
       <div className={styles.frameGrid}>
         <div className={styles.frameCell}>
@@ -1618,17 +1637,16 @@ function MarketplaceSection({ live }: { live: boolean }) {
                   setOpenedPlugin(plugin);
                   setPluginOpen(true);
                 }}
-                onInstall={(plugin) => setPendingInstall(plugin)}
               />
             </OverlayPortalContext.Provider>
           ) : (
-            <PluginsSegmentList onOpenSheet={() => {}} onOpenPlugin={() => {}} onInstall={() => {}} />
+            <PluginsSegmentList onOpenSheet={() => {}} onOpenPlugin={() => {}} />
           )}
           <p className={styles.frameNote}>
-            Installed rows sit flat under each marketplace group; each group&apos;s header row opens the
-            marketplace&apos;s management sheet (the next frame); the uninstalled catalog sits behind one fold per
-            marketplace, and a search expands every fold. simplify-code-dev shows the catalog-less shape: the header row
-            alone, no fold (the fold would render "0 more from X" and expand to nothing). The marketplaces segment
+            Installed rows sit flat under each marketplace&apos;s header line; the header&apos;s Manage control opens
+            the marketplace&apos;s management sheet (the next frame); the uninstalled catalog sits behind one fold per
+            marketplace, and a search expands every fold. simplify-code-dev shows the catalog-less shape: the header
+            line alone, no fold (the fold would render "0 more from X" and expand to nothing). The marketplaces segment
             dissolves: Add marketplace sits at this segment&apos;s bottom.
           </p>
         </div>
@@ -1647,9 +1665,10 @@ function MarketplaceSection({ live }: { live: boolean }) {
           )}
           <p className={styles.frameNote}>
             The sheet is the marketplace&apos;s editor: prefilled name and source (no Edit toggle, and the git ref stays
-            unexposed: Ref is a read-only meta row), the meta table, compact Refresh, and the dangerQuiet Remove under
-            the divider behind its existing confirm dialog. Save is dirty-gated: with Live sheets on, type in the Name
-            field and Save lights up. Escape, the scrim, and Close dismiss it and restore focus to the opener row.
+            unexposed: Ref is a read-only meta row), the meta table, then one compact action line under the divider -
+            Refresh left, the dangerQuiet Remove right, behind its existing confirm dialog. Save is dirty-gated: with
+            Live sheets on, type in the Name field and Save lights up. Escape, the scrim, and Close dismiss it and
+            restore focus to the opener control.
           </p>
         </div>
         <div className={styles.frameCell}>
@@ -1661,7 +1680,6 @@ function MarketplaceSection({ live }: { live: boolean }) {
                   setOpenedPlugin(plugin);
                   setPluginOpen(true);
                 }}
-                onInstall={(plugin) => setPendingInstall(plugin)}
               />
               <div className={styles.sheetFrame}>
                 {!pluginOpen && (
@@ -1676,7 +1694,9 @@ function MarketplaceSection({ live }: { live: boolean }) {
                   onClose={() => setPluginOpen(false)}
                   title={(openedPlugin ?? SOSUMI_FOLDED_FIRST).name}
                   side="right"
-                  footer={detailFooter(openedPlugin ?? SOSUMI_FOLDED_FIRST, "catalog")}
+                  footer={detailFooter(openedPlugin ?? SOSUMI_FOLDED_FIRST, "catalog", () =>
+                    setPendingInstall(openedPlugin ?? SOSUMI_FOLDED_FIRST),
+                  )}
                 >
                   <DetailBody plugin={openedPlugin ?? SOSUMI_FOLDED_FIRST} mode="catalog" />
                 </Sheet>
@@ -1684,14 +1704,18 @@ function MarketplaceSection({ live }: { live: boolean }) {
             </OverlayPortalContext.Provider>
           ) : (
             <>
-              <FoldOpenGroupList onOpenPlugin={() => {}} onInstall={() => {}} />
-              <StaticSheet plugin={SOSUMI_FOLDED_FIRST} mode="catalog" />
+              <FoldOpenGroupList onOpenPlugin={() => {}} />
+              <StaticSheet
+                plugin={SOSUMI_FOLDED_FIRST}
+                mode="catalog"
+                onInstall={() => setPendingInstall(SOSUMI_FOLDED_FIRST)}
+              />
             </>
           )}
           <p className={styles.frameNote}>
             With the catalog out of the marketplace sheet there is no stacking: a folded catalog row opens the plugin
-            sheet directly over the page. The row carries identity only (the description lives in the sheet), and the
-            install confirm stays one flow shared by the row&apos;s Install and the sheet&apos;s Install.
+            sheet directly over the page. The row carries identity only - the description and the single Install live in
+            the sheet it opens, and the sheet&apos;s Install runs the one shared confirm.
           </p>
         </div>
       </div>
@@ -1699,6 +1723,7 @@ function MarketplaceSection({ live }: { live: boolean }) {
         open={pendingInstall !== null}
         title="Install plugin"
         confirmLabel="Install"
+        destructive={false}
         onConfirm={() => setPendingInstall(null)}
         onCancel={() => setPendingInstall(null)}
       >

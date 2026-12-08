@@ -50,3 +50,21 @@ test("the mockup's split catalog row operates its Install control without collap
   expect(within(row).getAllByRole("button")).toHaveLength(2);
   expect(row.isConnected).toBe(true);
 });
+
+test("the proposed catalog row is a single target with no Install of its own", () => {
+  render(<PluginsMockups />);
+  // Every rendered sosumi-ai catalog fold (the proposal opens one on the
+  // page) holds whole-button rows only: the row opens the plugin sheet and
+  // carries no trailing Install of its own - the sheet it opens holds the
+  // one Install, so the affordance never appears twice on one flow.
+  const folds = screen.getAllByRole("list", { name: "sosumi-ai catalog" });
+  let sawRow = false;
+  for (const fold of folds) {
+    for (const row of within(fold).queryAllByRole("button")) {
+      sawRow = true;
+      expect(row.tagName).toBe("BUTTON");
+      expect(within(row).queryByRole("button", { name: "Install" })).toBeNull();
+    }
+  }
+  expect(sawRow).toBe(true);
+});
