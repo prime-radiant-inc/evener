@@ -14,7 +14,6 @@ func runSyncCell(t *testing.T, h *testHarness, gen uint64, code string, reply fu
 	t.Helper()
 	h.send(codemodewire.FrameEvalCell, gen, "cell-sync", codemodewire.EvalCellPayload{Code: code})
 	var calls []codemodewire.HostCallPayload
-	pendingReplies := make(map[string]codemodewire.HostResponsePayload)
 	for {
 		f := h.readFrame()
 		switch f.Type {
@@ -26,15 +25,11 @@ func runSyncCell(t *testing.T, h *testHarness, gen uint64, code string, reply fu
 			calls = append(calls, hc)
 			if reply != nil {
 				if resp, ok := reply(len(calls)-1, hc); ok {
-					pendingReplies[f.ReqID] = resp
+					// Reply as each host_call frame is observed: frame order
+					// is response order, which is how tests control
+					// interleaving.
+					h.send(codemodewire.FrameHostResponse, gen, f.ReqID, resp)
 				}
-			}
-			// Deliver every queued reply after observing the frame: the
-			// order the harness observed frames in is the order responses go
-			// out, which is how tests control interleaving.
-			for reqID, resp := range pendingReplies {
-				h.send(codemodewire.FrameHostResponse, gen, reqID, resp)
-				delete(pendingReplies, reqID)
 			}
 		case codemodewire.FrameCellOutput:
 			// Cell output frames are irrelevant to sync-RPC assertions.
@@ -236,6 +231,114 @@ func TestWorker_HostCallSyncInterruptedByCancel(t *testing.T) {
 			t.Fatalf("cell_done = ok:%v code:%q, want interrupted", done.OK, done.ErrorCode)
 		}
 		break
+	}
+}
+
+// TestWorker_HostCallSyncParkedReplyIsRejectedAfterSettlement pins that a
+// parked async reply is never delivered once the cell has settled: this cell
+// returns without consuming the parked response, so the async call must be
+// rejected by the settled-cell fence — not resolved by a deferred delivery
+// after the cell already returned.
+func TestWorker_HostCallSyncParkedReplyIsRejectedAfterSettlement(t *testing.T) {
+	t.Parallel()
+	h := startWorker(t, "build-sync", 3)
+	h.initOK(nil, nil)
+
+	done, _ := runSyncCell(t, h, 1, `
+		const a = __hostCall("alpha", "{}");
+		const env = JSON.parse(__hostCallSync("beta", "{}"));
+		a.then(v => store("got", "resolved"), e => store("got", "rejected"));
+		return env.ok ? "done" : "err:" + env.error.code;
+	`, func(hcIdx int, hc codemodewire.HostCallPayload) (codemodewire.HostResponsePayload, bool) {
+		if hc.Method == "alpha" {
+			return codemodewire.HostResponsePayload{OK: true, Result: json.RawMessage(`{"v":7}`)}, true
+		}
+		return codemodewire.HostResponsePayload{OK: true, Result: json.RawMessage(`{"v":9}`)}, true
+	})
+	if !done.OK {
+		t.Fatalf("cell failed: code=%q error=%q", done.ErrorCode, done.Error)
+	}
+	var snap struct {
+		Bindings [][]json.RawMessage `json:"bindings"`
+	}
+	if err := json.Unmarshal(done.WorkspaceSnapshot, &snap); err != nil {
+		t.Fatalf("decode snapshot: %v", err)
+	}
+	got := ""
+	for _, pair := range snap.Bindings {
+		if len(pair) != 2 {
+			continue
+		}
+		var k, v string
+		if json.Unmarshal(pair[0], &k) == nil && k == "got" && json.Unmarshal(pair[1], &v) == nil {
+			got = v
+		}
+	}
+	if got != "rejected" {
+		t.Fatalf("parked async call settled as %q, want rejected (the cell already returned)", got)
+	}
+}
+
+// TestWorker_HostCallSyncDropsStaleEpochParkedResponses pins that a host
+// response carrying the wrong worker epoch is never parked for later
+// delivery: only a fresh same-epoch response settles the in-flight call.
+func TestWorker_HostCallSyncDropsStaleEpochParkedResponses(t *testing.T) {
+	t.Parallel()
+	h := startWorker(t, "build-sync", 3)
+	h.initOK(nil, nil)
+
+	h.send(codemodewire.FrameEvalCell, 1, "cell-sync", codemodewire.EvalCellPayload{
+		Code: `
+			const a = __hostCall("alpha", "{}");
+			const env = JSON.parse(__hostCallSync("beta", "{}"));
+			return [env.ok ? 1 : 0, (await a).v];
+		`,
+	})
+	hcAlpha := h.readFrame()
+	if hcAlpha.Type != codemodewire.FrameHostCall {
+		t.Fatalf("expected host_call, got %q", hcAlpha.Type)
+	}
+	stale, err := codemodewire.NewFrame(codemodewire.FrameHostResponse, h.epoch+1, 1, hcAlpha.ReqID,
+		codemodewire.HostResponsePayload{OK: true, Result: json.RawMessage(`{"v":"stale"}`)})
+	if err != nil {
+		t.Fatalf("NewFrame: %v", err)
+	}
+	if err := codemodewire.WriteFrame(h.inW, stale); err != nil {
+		t.Fatalf("WriteFrame: %v", err)
+	}
+	hcBeta := h.readFrame()
+	if hcBeta.Type != codemodewire.FrameHostCall {
+		t.Fatalf("expected host_call, got %q", hcBeta.Type)
+	}
+	h.send(codemodewire.FrameHostResponse, 1, hcBeta.ReqID, codemodewire.HostResponsePayload{
+		OK: true, Result: json.RawMessage(`{"v":42}`),
+	})
+	h.send(codemodewire.FrameHostResponse, 1, hcAlpha.ReqID, codemodewire.HostResponsePayload{
+		OK: true, Result: json.RawMessage(`{"v":"fresh"}`),
+	})
+	var done codemodewire.CellDonePayload
+	for {
+		f := h.readFrame()
+		if f.Type == codemodewire.FrameCellOutput {
+			continue
+		}
+		if f.Type != codemodewire.FrameCellDone {
+			t.Fatalf("expected cell_done, got %q", f.Type)
+		}
+		if err := codemodewire.DecodePayload(f, &done); err != nil {
+			t.Fatalf("decode cell_done: %v", err)
+		}
+		break
+	}
+	if !done.OK {
+		t.Fatalf("cell failed: code=%q error=%q", done.ErrorCode, done.Error)
+	}
+	var got []any
+	if err := json.Unmarshal(done.Result, &got); err != nil {
+		t.Fatalf("decode result: %v", err)
+	}
+	if len(got) != 2 || got[0] != float64(1) || got[1] != "fresh" {
+		t.Fatalf("result = %v, want [1 fresh] (the stale-epoch reply must be dropped, the fresh one honored)", got)
 	}
 }
 

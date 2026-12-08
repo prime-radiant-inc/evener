@@ -71,10 +71,17 @@ const cloneBootstrapJS = `
     return out;
   }
 
-  // The session bootstrap's Buffer and fs bindings share this codec so
-  // base64 never exists in two copies inside one worker.
+  // The session bootstrap's Buffer and fs bindings share this codec so base64
+  // never exists in two copies inside one worker. The exported decode wrapper
+  // also tolerates ambient input the strict wire-blob codec rejects.
   globalThis.__evenerU8ToBase64__ = u8ToBase64;
-  globalThis.__evenerBase64ToU8__ = base64ToU8;
+  globalThis.__evenerBase64ToU8__ = function (s) {
+    const compact = String(s).replace(/\s+/g, "").replace(/-/g, "+").replace(/_/g, "/");
+    if (compact.length % 4 === 1 || compact === "==") {
+      return new Uint8Array(0);
+    }
+    return base64ToU8(compact);
+  };
 
   function utf8ByteLength(str) {
     let bytes = 0;
@@ -109,31 +116,6 @@ const cloneBootstrapJS = `
       }
     }
     return false;
-  }
-
-  // builtinModuleRef names the built-in module singleton v is ("fs",
-  // "fs/promises", ...) so encode can tag it and restore can rebind the live
-  // object; without the tag every method on the namespace is live-only and a
-  // round-trip strands an empty shell.
-  function builtinModuleRef(v) {
-    const reg = globalThis.__evenerBuiltinModules__;
-    if (!reg || v === null || (typeof v !== "object" && typeof v !== "function")) {
-      return null;
-    }
-    for (const k in reg) {
-      if (Object.prototype.hasOwnProperty.call(reg, k) && reg[k] === v) {
-        return k;
-      }
-    }
-    return null;
-  }
-
-  // isBufferValue reports whether v carries the runtime's Buffer brand, so the
-  // codec can rebrand a restored view through Buffer.from instead of stranding
-  // a bare Uint8Array. Without a Buffer in the runtime it always reports false
-  // and every snapshot encodes exactly as before.
-  function isBufferValue(v) {
-    return typeof Buffer !== "undefined" && typeof Buffer.isBuffer === "function" && Buffer.isBuffer(v);
   }
 
   function describeManifestEntry(name, v) {
@@ -372,6 +354,18 @@ const cloneBootstrapJS = `
     const manifest = [];
     const seen = new Map();
     const spills = [];
+    // One O(1) identity map over the built-in module registry so encode does
+    // not walk the registry per object node; first registry key wins, matching
+    // for...in order.
+    const builtinByVal = new Map();
+    const builtinReg = globalThis.__evenerBuiltinModules__;
+    if (builtinReg) {
+      for (const k in builtinReg) {
+        if (Object.prototype.hasOwnProperty.call(builtinReg, k) && !builtinByVal.has(builtinReg[k])) {
+          builtinByVal.set(builtinReg[k], k);
+        }
+      }
+    }
     let totalSpillBytes = 0;
     let nextID = 1;
     let nodeCount = 0;
@@ -427,8 +421,8 @@ const cloneBootstrapJS = `
         return { $t: "ref", id: seen.get(v) };
       }
       if (typeof v === "object" && v !== null) {
-        const bmod = builtinModuleRef(v);
-        if (bmod !== null) return { $t: "builtin", m: bmod };
+        const bmod = builtinByVal.get(v);
+        if (bmod !== undefined) return { $t: "builtin", m: bmod };
       }
       const id = nextID++;
       seen.set(v, id);
@@ -452,7 +446,8 @@ const cloneBootstrapJS = `
       if (v instanceof Uint8Array) {
         const bufNode = encode(v.buffer);
         const u8vNode = { $t: "u8v", id, buf: bufNode, o: v.byteOffset, l: v.byteLength };
-        if (isBufferValue(v)) u8vNode.ib = true;
+        // Only a runtime Buffer carries the brand the restore side rebrands.
+        if (typeof Buffer !== "undefined" && typeof Buffer.isBuffer === "function" && Buffer.isBuffer(v)) u8vNode.ib = true;
         return u8vNode;
       }
       if (v instanceof Map) {
@@ -687,12 +682,14 @@ const cloneBootstrapJS = `
           const view = base instanceof ArrayBuffer
             ? new Uint8Array(base, offset, length)
             : new Uint8Array(base.buffer, base.byteOffset + offset, length);
-          let val = view;
-          if (node.ib && typeof Buffer !== "undefined" && typeof Buffer.from === "function") {
-            val = Buffer.from(view);
+          // Rebrand the decoded view in place so a restored Buffer keeps
+          // sharing backing storage with other views over the same buffer;
+          // a Buffer.from copy would fork the storage and reset byteOffset.
+          if (node.ib && typeof Buffer === "function" && Buffer.prototype) {
+            Object.setPrototypeOf(view, Buffer.prototype);
           }
-          if (node.id !== undefined) refs.set(node.id, val);
-          return val;
+          if (node.id !== undefined) refs.set(node.id, view);
+          return view;
         }
         case "builtin": {
           const reg = globalThis.__evenerBuiltinModules__;

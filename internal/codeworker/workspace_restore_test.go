@@ -18,22 +18,11 @@ func TestWorkerRestoreDecodesReservedEntriesBeforeSuppressingPublish(t *testing.
 	t.Parallel()
 	snapshot := json.RawMessage(`{"schema_version":1,"bindings":[["fs",{"$t":"obj","id":1,"e":[["count",1]]}],["zAlias",{"$t":"ref","id":1}]]}`)
 	h := startWorker(t, "test-restore", 1)
-	h.send(codemodewire.FrameInit, 0, "init-restore", codemodewire.InitPayload{
+	ready := h.sendInit(codemodewire.InitPayload{
 		ProtocolVersion:   codemodewire.ProtocolVersion,
 		BuildID:           "test-restore",
 		WorkspaceSnapshot: snapshot,
-	})
-	f := h.readFrame()
-	if f.Type != codemodewire.FrameReady {
-		t.Fatalf("expected ready, got %q", f.Type)
-	}
-	var ready codemodewire.ReadyPayload
-	if err := codemodewire.DecodePayload(f, &ready); err != nil {
-		t.Fatalf("decode ready: %v", err)
-	}
-	if !ready.OK {
-		t.Fatalf("ready failed: code=%q err=%q, want the aliased circular object to restore (decode every entry, suppress only at publish)", ready.ErrorCode, ready.Error)
-	}
+	}, nil)
 	for _, e := range ready.Manifest {
 		if e.Name == "fs" {
 			t.Fatalf("restored manifest still publishes reserved global 'fs': %+v", ready.Manifest)

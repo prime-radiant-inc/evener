@@ -1,7 +1,6 @@
 package codeworker_test
 
 import (
-	"encoding/base64"
 	"encoding/json"
 	"strconv"
 	"strings"
@@ -68,49 +67,13 @@ func initBuiltinWorker(t *testing.T, h *testHarness, snapshot json.RawMessage, b
 	data []byte
 }) {
 	t.Helper()
-	var blobIDs []string
-	for id := range blobs {
-		blobIDs = append(blobIDs, id)
-	}
-	h.send(codemodewire.FrameInit, 0, "init-builtin", codemodewire.InitPayload{
+	h.sendInit(codemodewire.InitPayload{
 		ProtocolVersion:         codemodewire.ProtocolVersion,
 		BuildID:                 h.buildID,
 		BootstrapJS:             builtinFixtureBootstrapJS,
 		BlobSpillThresholdBytes: 4096,
 		WorkspaceSnapshot:       snapshot,
-		BlobIDs:                 blobIDs,
-	})
-	for _, id := range blobIDs {
-		b := blobs[id]
-		const chunkSize = 64 << 10
-		data := b.data
-		seq := 0
-		for len(data) > 0 || seq == 0 {
-			n := min(len(data), chunkSize)
-			chunk := data[:n]
-			data = data[n:]
-			h.send(codemodewire.FrameBlobChunk, 0, "init-builtin", codemodewire.BlobChunkPayload{
-				BlobID:     id,
-				Kind:       b.kind,
-				Seq:        seq,
-				DataBase64: base64.StdEncoding.EncodeToString(chunk),
-				TotalBytes: len(b.data),
-				EOF:        len(data) == 0,
-			})
-			seq++
-		}
-	}
-	f := h.readFrame()
-	if f.Type != codemodewire.FrameReady {
-		t.Fatalf("expected ready, got %q", f.Type)
-	}
-	var ready codemodewire.ReadyPayload
-	if err := codemodewire.DecodePayload(f, &ready); err != nil {
-		t.Fatalf("decode ready: %v", err)
-	}
-	if !ready.OK {
-		t.Fatalf("ready failed: code=%q err=%q", ready.ErrorCode, ready.Error)
-	}
+	}, blobs)
 }
 
 // TestBootstrapSnapshotRestorePreservesBuiltinAliasesAndBufferBrand pins that
@@ -183,4 +146,89 @@ func mismatchParts(got, want string) []string {
 		out = append(out, "field-count")
 	}
 	return out
+}
+
+// TestBootstrapSnapshotRestorePreservesBufferSubarrayAliasing pins that a
+// restored Buffer subarray keeps sharing its parent's backing storage: the
+// restore must rebrand the decoded view in place. Copying through
+// Buffer.from would fork every subarray onto its own ArrayBuffer, reset
+// byteOffset, and double the peak allocation for spilled Buffers.
+func TestBootstrapSnapshotRestorePreservesBufferSubarrayAliasing(t *testing.T) {
+	t.Parallel()
+
+	src := startWorker(t, "test-alias-a", 1)
+	initBuiltinWorker(t, src, nil, nil)
+	done, blobs := src.evalSimple(1, `
+		const buf = Buffer.alloc(64);
+		const sub = buf.subarray(8, 16);
+		const bigBuf = Buffer.alloc(8192);
+		const bigSub = bigBuf.subarray(8100, 8192);
+		return "saved";
+	`)
+	if !done.OK {
+		t.Fatalf("setup cell failed: %s", done.Error)
+	}
+	if done.CheckpointError != "" {
+		t.Fatalf("setup checkpoint failed: %s", done.CheckpointError)
+	}
+	if len(blobs) == 0 {
+		t.Fatal("expected the 8 KiB Buffer to spill into a blob")
+	}
+
+	dst := startWorker(t, "test-alias-b", 1)
+	initBuiltinWorker(t, dst, done.WorkspaceSnapshot, blobs)
+	after, _ := dst.evalSimple(1, `
+		sub[1] = 42;
+		bigSub[91] = 43;
+		return [
+			Buffer.isBuffer(sub),
+			sub.buffer === buf.buffer,
+			sub.byteOffset,
+			sub.length,
+			buf[9],
+			Buffer.isBuffer(bigSub),
+			bigSub.buffer === bigBuf.buffer,
+			bigSub.byteOffset,
+			bigSub.length,
+			bigBuf[8191],
+		].join("|");
+	`)
+	if !after.OK {
+		t.Fatalf("cell after restore failed: %s", after.Error)
+	}
+	var got string
+	if err := json.Unmarshal(after.Result, &got); err != nil {
+		t.Fatalf("decode result: %v", err)
+	}
+	want := "true|true|8|8|42|true|true|8100|92|43"
+	if got != want {
+		t.Fatalf("restored subarray aliasing = %q, want %q\nfailed parts: %s", got, want, strings.Join(mismatchParts(got, want), ", "))
+	}
+}
+
+// TestBootstrapExportedBase64ToU8HandlesAmbientInput pins that the exported
+// __evenerBase64ToU8__ wrapper, unlike the strict internal codec used for wire
+// blobs, survives the ambient input host callers hand it: embedded whitespace,
+// the URL-safe alphabet, and bare padding.
+func TestBootstrapExportedBase64ToU8HandlesAmbientInput(t *testing.T) {
+	t.Parallel()
+	h := startWorker(t, "test-b64", 1)
+	h.initOK(nil, nil)
+	done, _ := h.evalSimple(1, `
+		const ws = __evenerBase64ToU8__(" aG k= ");
+		const url = __evenerBase64ToU8__("-_8=");
+		const bare = __evenerBase64ToU8__("=");
+		const bare2 = __evenerBase64ToU8__("==");
+		return [ws.length, ws[0], ws[1], url.length, url[0], url[1], bare.length, bare2.length].join("|");
+	`)
+	if !done.OK {
+		t.Fatalf("cell failed: %s", done.Error)
+	}
+	var got string
+	if err := json.Unmarshal(done.Result, &got); err != nil {
+		t.Fatalf("decode result: %v", err)
+	}
+	if want := "2|104|105|2|251|255|0|0"; got != want {
+		t.Fatalf("ambient base64 decode = %q, want %q", got, want)
+	}
 }

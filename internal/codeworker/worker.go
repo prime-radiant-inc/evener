@@ -63,16 +63,13 @@ type worker struct {
 	pendingHostCalls  map[string]*pendingHostCall
 	shutdownRequested bool
 
-	// incoming mirrors the channel Run hands to readLoop so the synchronous
-	// host-call binding can block on it from inside a VM callback.
+	// incoming mirrors the channel Run hands to readLoop, so a sync host call can block on it from inside a VM callback.
 	incoming chan readResult
-	// deferredFrames parks async host responses that arrive while a
-	// __hostCallSync callback blocks the VM goroutine: QuickJS is inside a
-	// host callback there, so resolving those promises mid-callback would
-	// re-enter the VM on its own C stack. The evalCell loop delivers them.
+	// deferredFrames parks async responses that arrive while a __hostCallSync
+	// callback blocks the VM goroutine: resolving them mid-callback would
+	// re-enter QuickJS, so the evalCell loop delivers them instead.
 	deferredFrames []codemodewire.Frame
-	// incomingErr holds a non-EOF read-loop error observed by a sync host
-	// call, so Run reports it instead of a silent shutdown.
+	// incomingErr holds a non-EOF read-loop error observed by a sync host call, so Run reports it.
 	incomingErr error
 
 	// Coordinates frame-reader cancel_cell arrival (including cancels arriving
@@ -142,7 +139,8 @@ func Run(in io.Reader, out io.Writer, buildID string) error {
 
 	for {
 		if w.shutdownRequested {
-			if w.incomingErr != nil && !errors.Is(w.incomingErr, io.EOF) {
+			// hostCallSync records only real (non-EOF) read-loop errors.
+			if w.incomingErr != nil {
 				return w.incomingErr
 			}
 			return nil
@@ -165,7 +163,7 @@ func Run(in io.Reader, out io.Writer, buildID string) error {
 			if frame.WorkerEpoch != w.workerEpoch {
 				continue
 			}
-			if err := w.evalCell(frame, incoming); err != nil {
+			if err := w.evalCell(frame); err != nil {
 				return err
 			}
 		case codemodewire.FrameCancelCell, codemodewire.FrameHostResponse:
@@ -190,8 +188,8 @@ func (w *worker) registerBindings() error {
 			return pc.Promise
 		}
 
-		// Synchronous settlement fence checked BEFORE emitting any host_call frame.
-		if w.cellSettled || w.activeCellGen == 0 || w.isCancelled(w.activeCellGen) || w.isJSCellSettled() {
+		// Settlement fence checked BEFORE emitting any host_call frame.
+		if w.cellFenced() {
 			return reject("cell already settled")
 		}
 
@@ -216,14 +214,7 @@ func (w *worker) registerBindings() error {
 			if v, err := args[1].Any(); err == nil {
 				switch x := v.(type) {
 				case string:
-					trimmed := strings.TrimSpace(x)
-					if trimmed == "" {
-						argsRaw = json.RawMessage(`{}`)
-					} else if json.Valid([]byte(trimmed)) {
-						argsRaw = json.RawMessage(trimmed)
-					} else if quoted, mErr := json.Marshal(x); mErr == nil {
-						argsRaw = quoted
-					}
+					argsRaw = hostCallArgJSON(x)
 				case nil:
 					argsRaw = json.RawMessage(`null`)
 				default:
@@ -254,13 +245,10 @@ func (w *worker) registerBindings() error {
 		return err
 	}
 
-	// __hostCallSync is the synchronous host-call RPC the confined Node fs
-	// bindings use: it sends one host_call frame with a fresh hcs_ reqID and
-	// blocks the VM goroutine until its own response, a cancel, or shutdown
-	// arrives. It runs inside vm.EvalValue or ExecutePendingJobs, so it must
-	// never re-enter the VM: responses for OTHER in-flight async host calls
-	// are parked on deferredFrames for the evalCell loop to deliver, and the
-	// binding hands JS the host response payload as a JSON string.
+	// __hostCallSync is the synchronous host-call RPC: one host_call frame,
+	// then block until its own response, a cancel, or shutdown. It runs inside
+	// vm.EvalValue/ExecutePendingJobs so it must never re-enter the VM; other
+	// in-flight async responses park on deferredFrames for the evalCell loop.
 	if err := w.vm.RegisterFunc("__hostCallSync", func(method, payloadJSON string) string {
 		return w.hostCallSync(method, payloadJSON)
 	}, false); err != nil {
@@ -268,7 +256,7 @@ func (w *worker) registerBindings() error {
 	}
 
 	if err := w.vm.RegisterFunc("__cellEmitOutput__", func(channel, data string) {
-		if w.cellSettled || w.activeCellGen == 0 || w.isCancelled(w.activeCellGen) || w.isJSCellSettled() {
+		if w.cellFenced() {
 			return
 		}
 		_ = w.emitChunkedCellOutput(w.activeCellGen, w.activeCellReqID, channel, data)
@@ -484,7 +472,7 @@ func (w *worker) readLoop(fr *codemodewire.FrameReader, out chan<- readResult) {
 	}
 }
 
-func (w *worker) evalCell(frame codemodewire.Frame, incoming <-chan readResult) error {
+func (w *worker) evalCell(frame codemodewire.Frame) error {
 	var payload codemodewire.EvalCellPayload
 	if err := codemodewire.DecodePayload(frame, &payload); err != nil {
 		return w.sendFrame(codemodewire.FrameCellDone, frame.CellGen, frame.ReqID, codemodewire.CellDonePayload{
@@ -562,19 +550,6 @@ func (w *worker) evalCell(frame codemodewire.Frame, incoming <-chan readResult) 
 		if w.isCancelled(cellGen) {
 			return w.finishAfterCancel(frame, preKeys)
 		}
-		// Deliver host responses a blocked __hostCallSync parked while the VM
-		// was inside its host callback or a microtask continuation. QuickJS is
-		// not inside a callback here, so resolving those promises is the same
-		// re-entry the loop below already performs; skipping the drain would
-		// starve async promises behind every sync call.
-		if len(w.deferredFrames) > 0 {
-			frames := w.deferredFrames
-			w.deferredFrames = nil
-			for _, df := range frames {
-				w.deliverHostResponse(df)
-			}
-			continue
-		}
 		_, drainErr := w.drainJobsInterruptible(cellGen)
 		if w.isShutdownPending() {
 			w.shutdownRequested = true
@@ -587,15 +562,23 @@ func (w *worker) evalCell(frame codemodewire.Frame, incoming <-chan readResult) 
 			return w.finishAfterEvalError(frame, preKeys, drainErr, lineMap)
 		}
 
-		// A sync call that ran inside ExecutePendingJobs may have parked more
-		// async replies after the drain above; deliver them before any blocking
-		// receive, or the cell waits forever on a reply it already consumed.
-		if len(w.deferredFrames) > 0 {
-			continue
-		}
-
 		if w.outcome.settled {
 			break
+		}
+
+		// Deliver responses a blocked __hostCallSync parked (also inside the
+		// drain above) before blocking on incoming; the settled check first
+		// means the settle path rejects parked calls, not resolves them late.
+		if len(w.deferredFrames) > 0 {
+			frames := w.deferredFrames
+			w.deferredFrames = nil
+			for _, df := range frames {
+				w.deliverHostResponse(df)
+				if w.outcome.settled {
+					break
+				}
+			}
+			continue
 		}
 
 		// Unsettled-promise deadlock detection: queue drained with zero in-flight host calls.
@@ -609,7 +592,7 @@ func (w *worker) evalCell(frame codemodewire.Frame, incoming <-chan readResult) 
 			})
 		}
 
-		res, ok := <-incoming
+		res, ok := <-w.incoming
 		if !ok || res.err != nil {
 			if res.err != nil && !errors.Is(res.err, io.EOF) {
 				return res.err
@@ -947,35 +930,36 @@ func (w *worker) deliverHostResponse(frame codemodewire.Frame) {
 	_, _ = pc.reject.Call(quickjs.UndefinedValue, errVal)
 }
 
-// syncHostCallEnvelopeError builds the failure envelope a synchronous host
-// call answers with locally (never as a frame), keeping the HostResponsePayload
-// shape so bootstrap.js decodes every sync answer the same way.
+// syncHostCallEnvelopeError builds the local failure envelope a sync host call
+// answers with, keeping the HostResponsePayload shape bootstrap.js decodes.
 func syncHostCallEnvelopeError(code, message string) string {
-	b, err := json.Marshal(codemodewire.HostResponsePayload{
+	// This payload shape always marshals; the wire path below uses the same
+	// no-HTML-escape encoder every other frame uses.
+	b, _ := codemodewire.MarshalNoEscapeHTML(codemodewire.HostResponsePayload{
 		OK:    false,
 		Error: &codemodewire.HostError{Name: "HostError", Code: code, Message: message},
 	})
-	if err != nil {
-		return `{"ok":false,"error":{"name":"HostError","code":"envelope_error","message":"encode host response envelope failed"}}`
-	}
 	return string(b)
 }
 
-// syncHostCallArgs coerces the binding's payloadJSON argument the same way the
-// async binding coerces its quickjs.Value: valid JSON passes through, any other
-// string is quoted, and an empty payload is an empty object.
-func syncHostCallArgs(payloadJSON string) json.RawMessage {
-	trimmed := strings.TrimSpace(payloadJSON)
+// hostCallArgJSON coerces a raw payload string for both bindings: valid JSON passes through, other strings are quoted, empty is {}.
+func hostCallArgJSON(raw string) json.RawMessage {
+	trimmed := strings.TrimSpace(raw)
 	if trimmed == "" {
 		return json.RawMessage(`{}`)
 	}
 	if json.Valid([]byte(trimmed)) {
 		return json.RawMessage(trimmed)
 	}
-	if quoted, err := json.Marshal(payloadJSON); err == nil {
+	if quoted, err := json.Marshal(raw); err == nil {
 		return quoted
 	}
 	return json.RawMessage(`{}`)
+}
+
+// cellFenced reports whether the active cell is settled or cancelled — the fence every VM-to-host emission checks.
+func (w *worker) cellFenced() bool {
+	return w.cellSettled || w.activeCellGen == 0 || w.isCancelled(w.activeCellGen) || w.isJSCellSettled()
 }
 
 // hostCallSync performs one synchronous host-call RPC on the VM goroutine.
@@ -984,8 +968,8 @@ func (w *worker) hostCallSync(method, payloadJSON string) string {
 		return syncHostCallEnvelopeError("bad_request", "host call method must be a non-empty string")
 	}
 	// Same settlement fence as the async binding, and a hard requirement here:
-	// a frame nobody would answer would block the VM goroutine forever.
-	if w.cellSettled || w.activeCellGen == 0 || w.isCancelled(w.activeCellGen) || w.isJSCellSettled() {
+	// nobody would answer, and the VM goroutine would block forever.
+	if w.cellFenced() {
 		return syncHostCallEnvelopeError("cell_settled", "cell already settled")
 	}
 	cellGen := w.activeCellGen
@@ -993,7 +977,7 @@ func (w *worker) hostCallSync(method, payloadJSON string) string {
 	reqID := fmt.Sprintf("hcs_%d_%d", cellGen, w.nextHostCallSeq)
 	if err := w.sendFrame(codemodewire.FrameHostCall, cellGen, reqID, codemodewire.HostCallPayload{
 		Method: method,
-		Args:   syncHostCallArgs(payloadJSON),
+		Args:   hostCallArgJSON(payloadJSON),
 	}); err != nil {
 		return syncHostCallEnvelopeError("send_failed", err.Error())
 	}
@@ -1014,6 +998,10 @@ func (w *worker) hostCallSync(method, payloadJSON string) string {
 					return `{"ok":true}`
 				}
 				return string(f.Payload)
+			}
+			// Park only same-epoch, same-generation responses for in-flight async calls of this cell.
+			if f.WorkerEpoch != w.workerEpoch || f.CellGen != cellGen {
+				continue
 			}
 			if _, pending := w.pendingHostCalls[f.ReqID]; pending {
 				w.deferredFrames = append(w.deferredFrames, f)

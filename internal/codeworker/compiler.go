@@ -54,38 +54,42 @@ func isReservedWorkspaceGlobal(name string) bool {
 	return false
 }
 
-// builtinModuleGlobal reports the pre-bound runtime global a built-in Node
-// module maps onto ("" when the module has none, such as fs/promises).
-func builtinModuleGlobal(module string) string {
-	switch module {
-	case "fs", "node:fs":
-		return "fs"
-	case "path", "node:path":
-		return "path"
-	case "buffer", "node:buffer":
-		return "Buffer"
-	case "process", "node:process":
-		return "process"
-	}
-	return ""
+// builtinNodeModule is one built-in Node module: global is the pre-bound
+// runtime global it maps onto ("" when it has none, such as fs/promises), and
+// globalIsMember marks modules whose global is a namespace member
+// (require('buffer').Buffer), not the module object.
+type builtinNodeModule struct {
+	module         string
+	global         string
+	globalIsMember bool
 }
 
-// isBuiltinNodeModule reports whether require()/import of module resolves
-// inside the run_code runtime.
-func isBuiltinNodeModule(module string) bool {
-	switch module {
-	case "fs", "node:fs", "fs/promises", "node:fs/promises",
-		"path", "node:path", "buffer", "node:buffer", "process", "node:process":
-		return true
-	}
-	return false
+// builtinNodeModules is the single ordered table driving every built-in module decision.
+var builtinNodeModules = []builtinNodeModule{
+	{"fs", "fs", false},
+	{"node:fs", "fs", false},
+	{"fs/promises", "", false},
+	{"node:fs/promises", "", false},
+	{"path", "path", false},
+	{"node:path", "path", false},
+	{"buffer", "Buffer", true},
+	{"node:buffer", "Buffer", true},
+	{"process", "process", false},
+	{"node:process", "process", false},
 }
 
-const builtinNodeModulesList = "fs, node:fs, fs/promises, node:fs/promises, path, node:path, buffer, node:buffer, process, node:process"
+// lookupBuiltinNodeModule resolves a module name against the built-in table.
+func lookupBuiltinNodeModule(module string) (builtinNodeModule, bool) {
+	for _, m := range builtinNodeModules {
+		if m.module == module {
+			return m, true
+		}
+	}
+	return builtinNodeModule{}, false
+}
 
-// moduleFromLiteral extracts the module name from a plain single- or
-// double-quoted string literal token, reporting false for anything with an
-// escape so only statically resolvable names take the module paths.
+// moduleFromLiteral extracts the module name from a single- or double-quoted
+// JS string literal, decoding escapes so '\u0070ath' resolves to path.
 func moduleFromLiteral(lit string) (string, bool) {
 	if len(lit) < 2 {
 		return "", false
@@ -95,10 +99,19 @@ func moduleFromLiteral(lit string) (string, bool) {
 		return "", false
 	}
 	body := lit[1 : len(lit)-1]
-	if strings.ContainsRune(body, '\\') {
+	if !strings.ContainsRune(body, '\\') {
+		return body, true
+	}
+	// strconv.Unquote decodes the escape forms that matter for module names;
+	// a single-quoted body only needs its raw double quotes escaped.
+	if q == '\'' {
+		body = strings.ReplaceAll(body, `"`, `\"`)
+	}
+	decoded, err := strconv.Unquote(`"` + body + `"`)
+	if err != nil {
 		return "", false
 	}
-	return body, true
+	return decoded, true
 }
 
 // CompileCellMapped promotes top-level declarations into the persistent
@@ -424,10 +437,9 @@ func (e *cellEditor) rewriteTopLevelStmt(stmt *gotreesitter.Node) error {
 		return nil
 
 	case "lexical_declaration", "variable_declaration":
-		return e.rewriteVarDecl(stmt, true)
+		return e.rewriteVarDecl(stmt, true, true)
 
 	case "import_statement":
-		// ESM import of a built-in Node module, rewritten to require(...).
 		return e.rewriteImportStatement(stmt)
 
 	default:
@@ -435,7 +447,7 @@ func (e *cellEditor) rewriteTopLevelStmt(stmt *gotreesitter.Node) error {
 	}
 }
 
-func (e *cellEditor) rewriteVarDecl(stmt *gotreesitter.Node, inBlock bool) error {
+func (e *cellEditor) rewriteVarDecl(stmt *gotreesitter.Node, inBlock, topLevel bool) error {
 	if stmt.ChildCount() == 0 {
 		return nil
 	}
@@ -532,15 +544,14 @@ func (e *cellEditor) rewriteVarDecl(stmt *gotreesitter.Node, inBlock bool) error
 			}
 			continue
 		}
-		if isRedundantBuiltinRequireDecl(e, nameNode, valNode) {
-			// `const fs = require('fs')` and friends bind a name the runtime
-			// global already provides. Consume and drop the declarator only
-			// when the initializer is exactly that require call, so it neither
-			// rejects the cell nor pollutes the workspace snapshot; any other
-			// initializer binds a different value and keeps the reserved-global
-			// rejection inside rewriteBindingPattern.
+		if topLevel && e.isRedundantBuiltinRequireDecl(nameNode, valNode) {
+			// `const fs = require('fs')` re-binds a name the runtime global
+			// already provides: drop the declarator instead of rejecting it or
+			// polluting the workspace snapshot. Top level only — a nested
+			// block may shadow require while `var` hoists the name for the
+			// whole cell — and newline-padded so line numbers stay 1:1.
 			dStart, dEnd := e.span(decl)
-			e.addEdit(dStart, dEnd, "void 0")
+			e.addEdit(dStart, dEnd, "void 0"+strings.Repeat("\n", strings.Count(e.code[dStart:dEnd], "\n")))
 			continue
 		}
 		if err := e.rewriteBindingPattern(nameNode, kind == "var"); err != nil {
@@ -555,60 +566,89 @@ func (e *cellEditor) rewriteVarDecl(stmt *gotreesitter.Node, inBlock bool) error
 	return nil
 }
 
-// isRedundantBuiltinRequireDecl reports whether the declarator binds a
-// reserved runtime global to exactly the built-in module value that global
-// already holds (`const fs = require('fs')`,
-// `const Buffer = require('buffer').Buffer`), so the declarator can be
-// dropped instead of rejected. Any longer initializer — a bracket access, a
-// logical continuation, an arithmetic operand — binds a different value and
-// must be rejected instead.
-func isRedundantBuiltinRequireDecl(e *cellEditor, nameNode, valNode *gotreesitter.Node) bool {
-	if nameNode.Type(e.lang) != "identifier" {
-		return false
+// builtinRequireCall reports whether node is exactly `require('<built-in module>')`,
+// comments aside, returning the module entry.
+func (e *cellEditor) builtinRequireCall(node *gotreesitter.Node) (builtinNodeModule, bool) {
+	if node == nil || node.Type(e.lang) != "call_expression" {
+		return builtinNodeModule{}, false
 	}
-	decoded := decodeJSIdent(nameNode.Text(e.wrapped))
-	if !isReservedWorkspaceGlobal(decoded) {
-		return false
-	}
-	call, member := valNode, ""
-	if valNode.Type(e.lang) == "member_expression" {
-		// A non-computed member expression carries exactly two named
-		// children, object then property (the property aliased to
-		// property_identifier), which is the shape `require('buffer').Buffer`
-		// parses to.
-		obj, prop := valNode.NamedChild(0), valNode.NamedChild(1)
-		if obj == nil || prop == nil {
-			return false
-		}
-		call, member = obj, prop.Text(e.wrapped)
-	}
-	if call.Type(e.lang) != "call_expression" {
-		return false
-	}
-	fn := call.ChildByFieldName("function", e.lang)
+	fn := node.ChildByFieldName("function", e.lang)
 	if fn == nil || fn.Type(e.lang) != "identifier" || fn.Text(e.wrapped) != "require" {
-		return false
+		return builtinNodeModule{}, false
 	}
-	args := call.ChildByFieldName("arguments", e.lang)
-	if args == nil || args.NamedChildCount() != 1 {
-		return false
+	args := node.ChildByFieldName("arguments", e.lang)
+	if args == nil {
+		return builtinNodeModule{}, false
 	}
-	lit := args.NamedChild(0)
-	if lit == nil || lit.Type(e.lang) != "string" {
-		return false
+	var lit *gotreesitter.Node
+	named := 0
+	for i := range args.NamedChildCount() {
+		ch := args.NamedChild(i)
+		if ch == nil || ch.IsExtra() {
+			continue
+		}
+		lit = ch
+		named++
+	}
+	if named != 1 || lit.Type(e.lang) != "string" {
+		return builtinNodeModule{}, false
 	}
 	module, ok := moduleFromLiteral(lit.Text(e.wrapped))
-	if !ok || !isBuiltinNodeModule(module) {
-		return false
+	if !ok {
+		return builtinNodeModule{}, false
 	}
-	switch decoded {
-	case "fs", "path", "process":
-		// require('fs').promises binds a different value; only the bare module
-		// re-binds the global.
-		return member == "" && builtinModuleGlobal(module) == decoded
-	case "Buffer":
-		// require('buffer') is the module namespace; only .Buffer is the class.
-		return member == "Buffer" && builtinModuleGlobal(module) == "Buffer"
+	return lookupBuiltinNodeModule(module)
+}
+
+// isRedundantBuiltinRequireDecl reports whether the declarator re-binds a
+// reserved runtime global to exactly the built-in module value that global
+// already holds (`const fs = require('fs')`, `const Buffer =
+// require('buffer').Buffer`, `const { Buffer } = require('buffer')`); any
+// other initializer binds a different value and keeps the rejection.
+func (e *cellEditor) isRedundantBuiltinRequireDecl(nameNode, valNode *gotreesitter.Node) bool {
+	// `const <global> = require('<module>')` binds the module object, and
+	// `const <global> = require('<member module>').<member>` binds the member
+	// the global names.
+	if nameNode.Type(e.lang) == "identifier" {
+		decoded := decodeJSIdent(nameNode.Text(e.wrapped))
+		if !isReservedWorkspaceGlobal(decoded) {
+			return false
+		}
+		call, member := valNode, ""
+		if valNode.Type(e.lang) == "member_expression" {
+			obj := valNode.ChildByFieldName("object", e.lang)
+			prop := valNode.ChildByFieldName("property", e.lang)
+			if obj == nil || prop == nil {
+				return false
+			}
+			call, member = obj, prop.Text(e.wrapped)
+		}
+		mod, ok := e.builtinRequireCall(call)
+		if !ok {
+			return false
+		}
+		if member == "" {
+			return !mod.globalIsMember && decoded == mod.global
+		}
+		return mod.globalIsMember && member == mod.global && decoded == mod.global
+	}
+	// `const { <member> } = require('<member module>')` destructures the one
+	// member the global names off the module namespace.
+	if nameNode.Type(e.lang) == "object_pattern" {
+		mod, ok := e.builtinRequireCall(valNode)
+		if !ok || !mod.globalIsMember {
+			return false
+		}
+		var bound *gotreesitter.Node
+		count := 0
+		for i := range nameNode.NamedChildCount() {
+			if ch := nameNode.NamedChild(i); ch != nil && !ch.IsExtra() {
+				bound, count = ch, count+1
+			}
+		}
+		return count == 1 && bound != nil &&
+			bound.Type(e.lang) == "shorthand_property_identifier_pattern" &&
+			decodeJSIdent(bound.Text(e.wrapped)) == mod.global
 	}
 	return false
 }
@@ -739,20 +779,114 @@ func (e *cellEditor) rewriteBindingPattern(node *gotreesitter.Node, recordVar bo
 	}
 }
 
-// importSpec is one binding an ESM import declares: local is the bound name
-// and imported the exported name it aliases ("" for default and namespace
-// imports, which bind the module object).
+type importSpecKind uint8
+
+const (
+	// default (`import x from`) and namespace (`import * as x`) bind the
+	// module object; defaultAs (`{ default as x }`) binds it through a named
+	// specifier; named (`{ a as b }` / `{ "s" as b }`) binds one member.
+	importSpecDefault importSpecKind = iota
+	importSpecNamespace
+	importSpecDefaultAs
+	importSpecNamed
+)
+
+// importSpec is one binding an ESM import declares: local is the bound name,
+// imported the decoded export name it aliases ("" for the module-object
+// forms), and access the member access a named import uses (".name" or
+// "[\"literal\"]"; "" for the module-object forms).
 type importSpec struct {
 	local    string
 	imported string
+	kind     importSpecKind
+	access   string
+}
+
+// errBuiltinImportOnly reports an import whose module cannot resolve to a
+// supported built-in Node module, naming them.
+func errBuiltinImportOnly(source string) error {
+	names := make([]string, len(builtinNodeModules))
+	for i, m := range builtinNodeModules {
+		names[i] = m.module
+	}
+	return fmt.Errorf("SyntaxError: import of module %s is not available inside run_code (built-in modules: %s)", source, strings.Join(names, ", "))
+}
+
+// firstNamedChild returns the first named, non-extra child of n, or nil
+// (comments are named but extra).
+func firstNamedChild(n *gotreesitter.Node, lang *gotreesitter.Language) *gotreesitter.Node {
+	for i := range n.NamedChildCount() {
+		ch := n.NamedChild(i)
+		if ch != nil && !ch.IsExtra() {
+			return ch
+		}
+	}
+	return nil
+}
+
+// importSpecs extracts the bindings an import_clause declares. Comments are
+// named-but-extra nodes that may sit anywhere between the clause's tokens, so
+// lookups filter them instead of trusting positions. An exported name may be
+// the anonymous `default` token or a string literal (an ES2022 string export
+// name, dereferenced through bracket access).
+func (e *cellEditor) importSpecs(clause *gotreesitter.Node) ([]importSpec, error) {
+	var specs []importSpec
+	for i := range clause.NamedChildCount() {
+		ch := clause.NamedChild(i)
+		if ch == nil || ch.IsExtra() {
+			continue
+		}
+		switch ch.Type(e.lang) {
+		case "identifier":
+			specs = append(specs, importSpec{local: ch.Text(e.wrapped), kind: importSpecDefault})
+		case "namespace_import":
+			if id := firstNamedChild(ch, e.lang); id != nil && id.Type(e.lang) == "identifier" {
+				specs = append(specs, importSpec{local: id.Text(e.wrapped), kind: importSpecNamespace})
+			}
+		case "named_imports":
+			for j := range ch.NamedChildCount() {
+				sp := ch.NamedChild(j)
+				if sp == nil || sp.IsExtra() || sp.Type(e.lang) != "import_specifier" {
+					continue
+				}
+				name := sp.ChildByFieldName("name", e.lang)
+				if name == nil {
+					continue
+				}
+				nameText := name.Text(e.wrapped)
+				local := ""
+				if alias := sp.ChildByFieldName("alias", e.lang); alias != nil {
+					local = alias.Text(e.wrapped)
+				}
+				switch {
+				case name.Type(e.lang) == "string":
+					imported, ok := moduleFromLiteral(nameText)
+					if !ok || local == "" {
+						return nil, errBuiltinImportOnly(nameText)
+					}
+					specs = append(specs, importSpec{local: local, imported: imported, kind: importSpecNamed, access: "[" + nameText + "]"})
+				case nameText == "default":
+					if local == "" {
+						local = "default"
+					}
+					specs = append(specs, importSpec{local: local, kind: importSpecDefaultAs})
+				default:
+					if local == "" {
+						local = nameText
+					}
+					specs = append(specs, importSpec{local: local, imported: nameText, kind: importSpecNamed, access: "." + nameText})
+				}
+			}
+		}
+	}
+	return specs, nil
 }
 
 // rewriteImportStatement rewrites a top-level ESM import of a built-in Node
-// module: bindings that name a pre-bound runtime global are dropped, every
-// other binding is promoted onto the workspace from require(<module>), and an
-// import of any other module is a compile-time SyntaxError naming the
-// built-ins. An import whose source is not a statically resolvable plain
-// string is left verbatim so QuickJS reports the exact SyntaxError.
+// module: bindings that re-bind exactly a runtime global are dropped, every
+// other binding is hoisted above the cell body from require(<module>) (ESM
+// import hoisting), and any other module or non-plain-string source is a
+// compile-time SyntaxError naming the built-ins.
 func (e *cellEditor) rewriteImportStatement(stmt *gotreesitter.Node) error {
 	start, end := e.span(stmt)
 	if start < 0 || end > len(e.code) || start >= end {
@@ -767,93 +901,61 @@ func (e *cellEditor) rewriteImportStatement(stmt *gotreesitter.Node) error {
 		switch ch.Type(e.lang) {
 		case "import_clause":
 			clause = ch
-		case "string":
+		case "string", "template_string":
 			source = ch
 		}
 	}
 	if source == nil {
-		return nil
+		return errBuiltinImportOnly("<non-string>")
 	}
 	moduleLit := source.Text(e.wrapped)
-	module, ok := moduleFromLiteral(moduleLit)
-	if !ok {
-		return nil
-	}
-	if !isBuiltinNodeModule(module) {
-		return fmt.Errorf("SyntaxError: import of module %q is not available inside run_code (built-in modules: %s)", module, builtinNodeModulesList)
+	module, litOK := moduleFromLiteral(moduleLit)
+	mod, modOK := lookupBuiltinNodeModule(module)
+	if source.Type(e.lang) != "string" || !litOK || !modOK {
+		return errBuiltinImportOnly(moduleLit)
 	}
 
 	var specs []importSpec
 	if clause != nil {
-		for i := range clause.NamedChildCount() {
-			ch := clause.NamedChild(i)
-			if ch == nil || ch.IsExtra() {
-				continue
-			}
-			switch ch.Type(e.lang) {
-			case "identifier":
-				// Default import binds the module object.
-				specs = append(specs, importSpec{local: ch.Text(e.wrapped)})
-			case "namespace_import":
-				if id := ch.NamedChild(0); id != nil && id.Type(e.lang) == "identifier" {
-					specs = append(specs, importSpec{local: id.Text(e.wrapped)})
-				}
-			case "named_imports":
-				for j := range ch.NamedChildCount() {
-					sp := ch.NamedChild(j)
-					if sp == nil || sp.Type(e.lang) != "import_specifier" {
-						continue
-					}
-					imported := ""
-					local := ""
-					if n := sp.NamedChild(0); n != nil && n.Type(e.lang) == "identifier" {
-						imported = n.Text(e.wrapped)
-						local = imported
-					}
-					if sp.NamedChildCount() > 1 {
-						if a := sp.NamedChild(1); a != nil && a.Type(e.lang) == "identifier" {
-							local = a.Text(e.wrapped)
-						}
-					}
-					if local == "" {
-						continue
-					}
-					specs = append(specs, importSpec{local: local, imported: imported})
-				}
-			}
+		var importErr error
+		specs, importErr = e.importSpecs(clause)
+		if importErr != nil {
+			return importErr
 		}
 	}
 
-	var exprs []string
+	var hoistParts []string
 	for _, spec := range specs {
 		decoded := decodeJSIdent(spec.local)
 		if isReservedWorkspaceGlobal(decoded) {
-			// A default or namespace import of the matching built-in re-binds
-			// the same runtime global, so the binding is dropped; `{ Buffer }`
-			// from 'buffer' is the one named form that is equivalent. Every
-			// other named import aliased onto a reserved name (e.g.
-			// `import { promises as fs }`) binds a different value and is
-			// rejected rather than silently re-bound.
-			if (spec.imported == "" || (spec.imported == "Buffer" && decoded == "Buffer")) &&
-				builtinModuleGlobal(module) == decoded {
-				continue
+			// Drop only a binding that re-binds exactly the runtime global:
+			// named only when the global is that module member (`{ Buffer }`
+			// from 'buffer'), default/namespace only when the module object
+			// IS the global (fs, path, process). Everything else is rejected
+			// rather than silently re-bound.
+			drop := false
+			switch spec.kind {
+			case importSpecNamed:
+				drop = mod.globalIsMember && spec.imported == mod.global && decoded == mod.global
+			case importSpecDefault, importSpecNamespace:
+				drop = !mod.globalIsMember && decoded == mod.global
 			}
-			return reservedGlobalBindingError{name: decoded}
+			if !drop {
+				return reservedGlobalBindingError{name: decoded}
+			}
+			continue
 		}
-		access := "require(" + moduleLit + ")"
-		if spec.imported != "" {
-			access += "." + spec.imported
-		}
-		exprs = append(exprs, "("+wsIdent+"."+spec.local+" = "+access+")")
+		// spec.access is "" for the module-object forms and the member access
+		// (".name" or "[\"literal\"]") for named imports.
+		hoistParts = append(hoistParts, "("+wsIdent+"."+spec.local+" = require("+moduleLit+")"+spec.access+")")
 	}
-	repl := ";"
-	if len(exprs) > 0 {
-		repl = ";(" + strings.Join(exprs, ", ") + ");"
+	// Blank the span with newline-preserving padding for 1:1 line numbers,
+	// and hoist the requires above the body so imports bind first, like ESM.
+	e.addEdit(start, end, strings.Repeat("\n", strings.Count(e.code[start:end], "\n")))
+	if len(hoistParts) > 0 {
+		e.hoisted.WriteString(";(" + strings.Join(hoistParts, ", ") + ");\n")
+		e.hoistedLn = append(e.hoistedLn, 1+strings.Count(e.code[:start], "\n"))
 	}
-	// Keep 1:1 line numbers for the statements that follow, exactly like the
-	// function-declaration rewrite pads its replacement.
-	repl += strings.Repeat("\n", strings.Count(e.code[start:end], "\n"))
-	e.addEdit(start, end, repl)
 	return nil
 }
 
@@ -866,7 +968,7 @@ func (e *cellEditor) walkCellStmt(stmt *gotreesitter.Node, inBlock bool) error {
 	}
 	switch stmt.Type(e.lang) {
 	case "variable_declaration":
-		return e.rewriteVarDecl(stmt, inBlock)
+		return e.rewriteVarDecl(stmt, inBlock, false)
 
 	case "return_statement":
 		for i := range stmt.NamedChildCount() {
