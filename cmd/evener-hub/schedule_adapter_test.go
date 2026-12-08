@@ -2193,6 +2193,7 @@ func TestScheduleAdapter_ParkedSteerIsBusy(t *testing.T) {
 		appwire.MethodTurnSteer,
 		appwire.MethodTurnPromoteQueuedAsSteer,
 		appwire.MethodTurnDrainAsSteer,
+		appwire.MethodNotesHumanSet,
 	} {
 		resting := appwire.Thread{
 			Status: appwire.ThreadStatus{Type: appwire.ThreadStatusIdle},
@@ -2523,5 +2524,110 @@ func TestScheduleAdapter_PollTurnSessionlessDeadErrorRequiresRosterAbsence(t *te
 	f.cfg.Past.RefreshOne(savedID)
 	if rs, err := f.adapter.PollTurn(ctx, savedRef, savedID, "turn-unrecorded"); err != nil || !rs.DaemonDead {
 		t.Fatalf("PollTurn(saved session, confirmed absence) = (%+v, %v), want DaemonDead=true, nil err", rs, err)
+	}
+}
+
+func TestScheduleAdapter_ParkedHumanNoteIsBusy(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+	defer cancel()
+
+	turnEntered := make(chan struct{})
+	turnRelease := make(chan struct{})
+	var once sync.Once
+	prov := &scheduleScriptedProvider{
+		handler: func(callCtx context.Context, callIndex int, _ llm.Request) (llm.Response, error) {
+			if callIndex == 0 {
+				once.Do(func() { close(turnEntered) })
+				select {
+				case <-turnRelease:
+				case <-callCtx.Done():
+					return llm.Response{}, callCtx.Err()
+				}
+			}
+			return activityRelayTool("communicate", map[string]any{"message": "ok", "next": "send_and_end_turn"}), nil
+		},
+	}
+	f := newScheduleAdapterFixture(t, prov)
+	daemon := newScheduleTestDaemon(t, f.stateDir, f.workDir, false, prov)
+	f.spawner.addExistingDaemon(daemon)
+	defer close(turnRelease)
+
+	t0, err := f.adapter.ReadTarget(ctx, daemon.ref)
+	if err != nil {
+		t.Fatalf("initial ReadTarget: %v", err)
+	}
+	if _, err := f.adapter.StartTurn(ctx, schedule.TurnInput{
+		Ref:                daemon.ref,
+		ExpectedInstanceID: t0.InstanceID,
+		ClientMutationID:   "mut-note-turn1",
+		Input:              "long turn",
+	}); err != nil {
+		t.Fatalf("StartTurn(1): %v", err)
+	}
+	<-turnEntered
+
+	if _, err := daemon.currentSession().SetHumanNote("mut-parked-note-1", "hold release until review"); err != nil {
+		t.Fatalf("SetHumanNote: %v", err)
+	}
+	if err := f.adapter.Interrupt(ctx, daemon.ref, t0.InstanceID, "mut-stop-note"); err != nil {
+		t.Fatalf("Interrupt: %v", err)
+	}
+	testwait.Until(t, "session rests idle with parked human note", func() bool {
+		q, pending := daemon.currentSession().ClientMutationProjection()
+		daemon.daemon.RefreshThreadEnvelope()
+		tgt, readErr := f.adapter.ReadTarget(ctx, daemon.ref)
+		hasNote := false
+		for _, p := range pending {
+			if p.Method == appwire.MethodNotesHumanSet && p.ExecutionState != "incorporated" {
+				hasNote = true
+			}
+		}
+		return readErr == nil && q.Depth == 0 && hasNote && tgt.ActiveTurnID == ""
+	})
+
+	parkedTarget, err := f.adapter.ReadTarget(ctx, daemon.ref)
+	if err != nil {
+		t.Fatalf("ReadTarget(parked human note): %v", err)
+	}
+	if !parkedTarget.Exists || !parkedTarget.Busy {
+		t.Fatalf("ReadTarget(parked human note) = %+v, want Exists=true Busy=true", parkedTarget)
+	}
+
+	schedDir := filepath.Join(f.root, "schedules")
+	if err := os.MkdirAll(schedDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Date(2026, 12, 7, 9, 0, 0, 0, time.UTC)
+	anchor := time.Date(2026, 12, 7, 8, 58, 0, 0, time.UTC)
+	f.adapter.now = func() time.Time { return now }
+	store := schedule.NewStore(filepath.Join(schedDir, "state.json"))
+	loop := schedule.NewLoop(schedDir, store, f.adapter)
+
+	jobPath := filepath.Join(schedDir, "parked-note.toml")
+	jobTOML := fmt.Sprintf(`
+cron = "* * * * *"
+timezone = "UTC"
+session = %q
+prompt = "MUST-NOT-DELIVER-PARKED-NOTE"
+created_at = "2026-12-07T08:58:00Z"
+`, daemon.ref)
+	if err := os.WriteFile(jobPath, []byte(jobTOML), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(jobPath, anchor, anchor); err != nil {
+		t.Fatal(err)
+	}
+
+	callsBefore := daemon.startCalls.Load()
+	if err := loop.Tick(ctx); err != nil {
+		t.Fatalf("loop.Tick: %v", err)
+	}
+	if got := daemon.startCalls.Load(); got != callsBefore {
+		t.Fatalf("StartTurn called on parked human note: calls %d -> %d", callsBefore, got)
+	}
+	st, _ := store.Load()
+	js := st.Jobs["parked-note"]
+	if js == nil || js.ActiveRun == nil || js.ActiveRun.Status != schedule.StatusPending {
+		t.Fatalf("job state on parked human note = %+v, want active_run status=pending", js)
 	}
 }

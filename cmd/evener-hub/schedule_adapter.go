@@ -568,7 +568,7 @@ func isScheduleThreadBusy(thread appwire.Thread) bool {
 	}
 	for _, pending := range ev.PendingMutations {
 		switch pending.Method {
-		case appwire.MethodTurnSteer, appwire.MethodTurnPromoteQueuedAsSteer, appwire.MethodTurnDrainAsSteer:
+		case appwire.MethodTurnSteer, appwire.MethodTurnPromoteQueuedAsSteer, appwire.MethodTurnDrainAsSteer, appwire.MethodNotesHumanSet:
 			if pending.ExecutionState != "incorporated" {
 				return true
 			}
