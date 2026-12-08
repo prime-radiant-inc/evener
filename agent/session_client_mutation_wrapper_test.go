@@ -196,6 +196,14 @@ func TestHeadlessClientMutationURLRemoveIsReflectedWithoutSteering(t *testing.T)
 
 	if _, err := store.RemoveSessionURL("urls-missing", "nope"); err == nil {
 		t.Fatal("unknown URL id was accepted")
+	} else {
+		var wire appwire.WireError
+		if !errors.As(err, &wire) {
+			t.Fatalf("unknown URL id error = %v, want a structured wire error", err)
+		}
+		if wire.Code != appwire.CodeInvalidParams {
+			t.Fatalf("unknown URL id error code = %d, want InvalidParams %d", wire.Code, appwire.CodeInvalidParams)
+		}
 	}
 	snapshot = loadHeadlessSnapshot(t, stateDir)
 	if _, ok := snapshot.Journal["urls-missing"]; ok {
