@@ -695,9 +695,16 @@ func (l *Loop) tickJob(ctx context.Context, job loadedJob) error {
 	// Manual claimed runs reconcile by adoption only and never re-dispatch.
 	if js.ActiveRun != nil && (js.ActiveRun.Status == StatusClaimed || js.ActiveRun.Status == StatusPending) {
 		if js.ActiveRun.Manual {
-			js, err = l.reconcileManualActiveRun(ctx, job, js, now)
+			updated, err := l.reconcileManualActiveRun(ctx, job, js, now)
 			if err != nil {
-				return err
+				if ctx.Err() != nil || errors.Is(err, ErrReadOnly) {
+					return err
+				}
+				// Transient lookup error: keep pre-branch JobState so the
+				// manual run stays claimed and Step 3 still tracks overlap and
+				// advances last_slot.
+			} else {
+				js = updated
 			}
 		} else if js.ActiveRun.Status == StatusClaimed && l.isBootReconciling(job.def.ID, js.ActiveRun.RunID) {
 			if err := l.reconcileJob(ctx, job, *js.ActiveRun, js.TargetSession, js.PausedBy); err != nil {

@@ -4912,9 +4912,12 @@ created_at = "2026-12-07T07:00:00Z"
 		}
 
 		loop := NewLoop(dir, store, fake)
-		err := loop.Tick(context.Background())
+		err := loop.Reconcile(context.Background())
 		if !errors.Is(err, turnErr) || !errors.Is(err, createErr) {
-			t.Fatalf("Tick err = %v, want both turnErr and createErr", err)
+			t.Fatalf("Reconcile err = %v, want both turnErr and createErr", err)
+		}
+		if err := loop.Tick(context.Background()); err != nil {
+			t.Fatalf("Tick on transient manual lookup = %v, want nil deferral", err)
 		}
 		if js := loadJobState(t, store, "man-start-err"); js.ActiveRun == nil || js.ActiveRun.RunID != "run_ms_1" {
 			t.Fatalf("man-start-err ActiveRun = %+v, want preserved run_ms_1 on transient LookupTurn error", js.ActiveRun)
@@ -6158,5 +6161,107 @@ created_at = "2026-12-07T07:00:00Z"
 	jsC := loadJobState(t, store, "broken-create")
 	if jsC.ActiveRun == nil || jsC.ActiveRun.Status != StatusRunning || jsC.ActiveRun.TurnID != "turn-nb4-landed" {
 		t.Fatalf("broken-create after repair = %+v, want adopted running turn-nb4-landed", jsC.ActiveRun)
+	}
+}
+
+func TestTick_ManualClaimedTransientLookupDoesNotStarveStep3(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	store := NewStore(filepath.Join(dir, "state.json"))
+	slot1 := time.Date(2026, 12, 7, 8, 0, 0, 0, time.UTC)
+	slot2 := time.Date(2026, 12, 7, 9, 0, 0, 0, time.UTC)
+	writeJobFile(t, dir, "man-step3-start", `
+cron = "0 * * * *"
+timezone = "UTC"
+session = "peer-ms:sess-ms"
+prompt = "go"
+grace = "2h"
+created_at = "2026-12-07T07:00:00Z"
+`, slot1.Add(-time.Hour))
+	writeJobFile(t, dir, "man-step3-create", `
+cron = "0 * * * *"
+timezone = "UTC"
+session = "fresh"
+model = "anthropic/claude-sonnet-4.5"
+cwd = "/srv/repo"
+prompt = "go"
+grace = "2h"
+created_at = "2026-12-07T07:00:00Z"
+`, slot1.Add(-time.Hour))
+
+	manStart := Run{RunID: "run_ms_s3", Slot: slot1, Manual: true, Status: StatusClaimed, Attempt: 1}
+	manCreate := Run{RunID: "run_mc_s3", Slot: slot1, Manual: true, Status: StatusClaimed, Attempt: 1}
+	if err := store.Save(State{
+		Version: StateVersion,
+		Jobs: map[string]*JobState{
+			"man-step3-start":  {LastSlot: slot1, ActiveRun: &manStart},
+			"man-step3-create": {LastSlot: slot1, ActiveRun: &manCreate},
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	fake := newFakeAdapter(slot2.Add(2 * time.Minute))
+	fake.addTarget("peer-ms:sess-ms", "inst-ms", false)
+	fake.onLookupTurn = func(string, string) (TurnResult, bool, error, bool) {
+		return TurnResult{}, false, errors.New("peer-ms reconnecting"), true
+	}
+	fake.onLookup = func(string) (Created, bool, error, bool) {
+		return Created{}, false, errors.New("creation store busy"), true
+	}
+
+	loop := NewLoop(dir, store, fake)
+	if err := loop.Tick(context.Background()); err != nil {
+		t.Fatalf("Tick(transient manual lookup): %v", err)
+	}
+	for _, tc := range []struct {
+		id    string
+		runID string
+	}{
+		{"man-step3-start", "run_ms_s3"},
+		{"man-step3-create", "run_mc_s3"},
+	} {
+		js := loadJobState(t, store, tc.id)
+		if js.ActiveRun == nil || js.ActiveRun.RunID != tc.runID || js.ActiveRun.Status != StatusClaimed {
+			t.Fatalf("%s ActiveRun during transient lookup = %+v, want preserved claimed %s", tc.id, js.ActiveRun, tc.runID)
+		}
+		if !js.LastSlot.Equal(slot2) {
+			t.Fatalf("%s LastSlot = %v, want %v (Step 3 starved)", tc.id, js.LastSlot, slot2)
+		}
+		if len(js.Runs) != 1 || js.Runs[0].Status != StatusSkipped || js.Runs[0].Reason != ReasonOverlapSkip || !js.Runs[0].Slot.Equal(slot2) {
+			t.Fatalf("%s Runs after Step 3 = %+v, want 1 overlap_skip for slot2", tc.id, js.Runs)
+		}
+	}
+	if d := loop.nextWakeDelay(); d <= minWakeInterval {
+		t.Fatalf("nextWakeDelay() = %v, want > %v", d, minWakeInterval)
+	}
+	if len(fake.startCalls) != 0 || len(fake.createCalls) != 0 {
+		t.Fatalf("unexpected dispatches during manual lookup deferral: start=%d create=%d", len(fake.startCalls), len(fake.createCalls))
+	}
+
+	// Lookups recover: man-step3-start adopts its landed turn; man-step3-create
+	// clears ActiveRun without recording a terminal failure or bumping FailStreak.
+	fake.onLookupTurn = nil
+	fake.onLookup = nil
+	fake.setTurnReceipt("peer-ms:sess-ms", dispatchMutationID("man-step3-start", manStart), TurnResult{
+		SessionID:  "sess-ms",
+		InstanceID: "inst-ms",
+		TurnID:     "turn-ms-landed",
+	})
+	fake.advance(time.Minute)
+	if err := loop.Tick(context.Background()); err != nil {
+		t.Fatalf("Tick(after lookup recovers): %v", err)
+	}
+	jsS := loadJobState(t, store, "man-step3-start")
+	if jsS.ActiveRun == nil || jsS.ActiveRun.Status != StatusRunning || jsS.ActiveRun.TurnID != "turn-ms-landed" {
+		t.Fatalf("man-step3-start after recovery = %+v, want adopted running turn-ms-landed", jsS.ActiveRun)
+	}
+	jsC := loadJobState(t, store, "man-step3-create")
+	if jsC.ActiveRun != nil || jsC.FailStreak != 0 || len(jsC.Runs) != 1 {
+		t.Fatalf("man-step3-create after clean not-found = %+v, want cleared ActiveRun, streak=0, only prior overlap_skip", jsC)
+	}
+	if len(fake.startCalls) != 0 || len(fake.createCalls) != 0 {
+		t.Fatalf("manual runs must never re-dispatch: start=%d create=%d", len(fake.startCalls), len(fake.createCalls))
 	}
 }
