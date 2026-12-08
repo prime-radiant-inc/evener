@@ -22,16 +22,24 @@ import (
 	"primeradiant.com/evener/identifier"
 )
 
-// PastEntry is one indexed past session.
+// PastEntry is one indexed past session: its resident row plus the state-dir
+// root that locates the session's meta.json for a detail read. The full
+// metadata is never retained; PastEntry.MetaFor loads it per request.
 type PastEntry struct {
-	ID       string
-	Meta     schema.SessionMeta
+	row      PastRow
 	StateDir string // the project's state-dir root (parent of `sessions/`)
+}
+
+// NewPastEntryFromMeta builds an entry from a session's full metadata. A caller
+// that already holds a meta the index has not folded (a session found by an
+// unindexed disk probe) needs the same entry shape the index serves.
+func NewPastEntryFromMeta(meta schema.SessionMeta, stateDir string) PastEntry {
+	return PastEntry{row: rowFromMeta(meta), StateDir: stateDir}
 }
 
 // PastIndex globs `<projectsRoot>/<project-id>/sessions/*.meta.json` style paths
 // (state_glob points at the projects-root pattern with a trailing wildcard).
-// All metas are kept in memory; rebuild is lazy or scheduled.
+// All rows are kept in memory; rebuild is lazy or scheduled.
 type PastIndex struct {
 	stateGlob string
 	dbPath    string
@@ -386,8 +394,11 @@ func (i *PastIndex) scanAll() ([]PastEntry, map[string]PastEntry, map[string]str
 				continue
 			}
 			indexed[m.ID] = true
-			pe := PastEntry{ID: m.ID, Meta: m, StateDir: project}
-			byID[m.ID] = pe
+			// Project this project's batch to rows here: ListSessionMetas
+			// returned the whole batch decoded, so dropping the batch before the
+			// next project keeps a rebuild's peak at one project, never the whole
+			// history (risk 6 of the plan).
+			byID[m.ID] = PastEntry{row: rowFromMeta(m), StateDir: project}
 		}
 		if reportUnlistedMetas(i.fs, project, indexed, skipped) {
 			covered = false
@@ -531,7 +542,9 @@ func (i *PastIndex) reportSkips(skipped map[string]string) {
 // publishes i.all and then, after releasing the lock, keeps reading that same
 // slice's backing array (for publishFTS/rootFingerprint). An in-place
 // append/copy here would write into a backing array a concurrent, unlocked
-// Rebuild may still be reading, which is a data race.
+// Rebuild may still be reading, which is a data race. The installed slice is
+// published as-is, so the FTS baseline shares its rows instead of holding a
+// second copy of every one.
 //
 // The bool return reports whether the edit changed the root fingerprint from
 // what was already indexed AND onRootChange fired for it (false on the
@@ -544,24 +557,24 @@ func (i *PastIndex) UpdateMeta(id string, meta schema.SessionMeta) bool {
 		i.mu.Unlock()
 		return false
 	}
-	if metaNewer(old.Row().Meta(), meta) {
+	if metaNewer(old.row.Meta(), meta) {
 		// The indexed row is strictly newer than this update — a concurrent
 		// Rebuild, fold, or refresh advanced it — so keep it rather than let a
 		// stale rename/refresh overwrite newer metadata.
 		i.mu.Unlock()
 		return false
 	}
-	pe := PastEntry{ID: id, Meta: meta, StateDir: old.StateDir}
+	pe := NewPastEntryFromMeta(meta, old.StateDir)
 	i.byID[id] = pe
 	fresh := make([]PastEntry, 0, len(i.all))
 	for _, e := range i.all {
-		if e.ID != id {
+		if e.row.ID != id {
 			fresh = append(fresh, e)
 		}
 	}
 	fresh = insertSorted(fresh, pe)
 	i.all = fresh
-	all := append([]PastEntry(nil), i.all...)
+	all := i.all
 	i.idGen[id]++
 	i.gen++
 	gen := i.gen
@@ -572,7 +585,7 @@ func (i *PastIndex) UpdateMeta(id string, meta schema.SessionMeta) bool {
 // sortPastEntries orders entries by the rail's order, the rule the live rail
 // and the web tree share.
 func sortPastEntries(entries []PastEntry) {
-	sort.SliceStable(entries, func(a, b int) bool { return sessionRowLess(entries[a].Row(), entries[b].Row()) })
+	sort.SliceStable(entries, func(a, b int) bool { return sessionRowLess(entries[a].row, entries[b].row) })
 }
 
 // insertSorted returns a new slice with pe inserted at its sorted position
@@ -580,7 +593,7 @@ func sortPastEntries(entries []PastEntry) {
 // aliased by anything a concurrent reader still holds (allocate-then-swap,
 // see UpdateMeta's doc).
 func insertSorted(entries []PastEntry, pe PastEntry) []PastEntry {
-	pos := sort.Search(len(entries), func(k int) bool { return !sessionRowLess(entries[k].Row(), pe.Row()) })
+	pos := sort.Search(len(entries), func(k int) bool { return !sessionRowLess(entries[k].row, pe.row) })
 	entries = append(entries, PastEntry{})
 	copy(entries[pos+1:], entries[pos:])
 	entries[pos] = pe
@@ -701,7 +714,7 @@ func (i *PastIndex) SearchAdmitted(q string, limit int, admit func(PastEntry) bo
 			lower := strings.ToLower(strings.TrimSpace(q))
 			ftsIDs := make(map[string]struct{}, len(fts))
 			for _, e := range fts {
-				ftsIDs[e.ID] = struct{}{}
+				ftsIDs[e.row.ID] = struct{}{}
 			}
 			i.mu.RLock()
 			defer i.mu.RUnlock()
@@ -710,13 +723,13 @@ func (i *PastIndex) SearchAdmitted(q string, limit int, admit func(PastEntry) bo
 				if len(out) == limit {
 					break
 				}
-				if _, ok := ftsIDs[e.ID]; ok {
+				if _, ok := ftsIDs[e.row.ID]; ok {
 					if admit(e) {
 						out = append(out, e)
 					}
 					continue
 				}
-				if matches(e.Row(), lower) && admit(e) {
+				if matches(e.row, lower) && admit(e) {
 					out = append(out, e)
 				}
 			}
@@ -731,7 +744,7 @@ func (i *PastIndex) SearchAdmitted(q string, limit int, admit func(PastEntry) bo
 		if len(out) == limit {
 			break
 		}
-		if (lower == "" || matches(e.Row(), lower)) && admit(e) {
+		if (lower == "" || matches(e.row, lower)) && admit(e) {
 			out = append(out, e)
 		}
 	}
@@ -774,7 +787,7 @@ func (i *PastIndex) searchMemoryMatches(q string) []PastEntry {
 	q = strings.ToLower(strings.TrimSpace(q))
 	out := []PastEntry{}
 	for _, e := range i.all {
-		if matches(e.Row(), q) {
+		if matches(e.row, q) {
 			out = append(out, e)
 		}
 	}
@@ -792,10 +805,10 @@ func paginatePastEntries(entries []PastEntry, limit, offset int) []PastEntry {
 func (i *PastIndex) mergeSearchResults(a, b []PastEntry, limit, offset int) []PastEntry {
 	ids := make(map[string]struct{}, len(a)+len(b))
 	for _, entry := range a {
-		ids[entry.ID] = struct{}{}
+		ids[entry.row.ID] = struct{}{}
 	}
 	for _, entry := range b {
-		ids[entry.ID] = struct{}{}
+		ids[entry.row.ID] = struct{}{}
 	}
 	if len(ids) == 0 {
 		return nil
@@ -804,7 +817,7 @@ func (i *PastIndex) mergeSearchResults(a, b []PastEntry, limit, offset int) []Pa
 	i.mu.RLock()
 	out := make([]PastEntry, 0, len(ids))
 	for _, entry := range i.all {
-		if _, ok := ids[entry.ID]; ok {
+		if _, ok := ids[entry.row.ID]; ok {
 			out = append(out, entry)
 		}
 	}
@@ -916,7 +929,7 @@ var pastBeforePublishFTS func()
 // union by the in-memory index (mergeSearchResults) — so leaving a shifted row
 // untouched is what keeps a front insert or a delete from rewriting the tail.
 func ftsRowEqual(a, b PastEntry) bool {
-	ar, br := a.Row(), b.Row()
+	ar, br := a.row, b.row
 	return ar.ID == br.ID &&
 		ar.Name == br.Name &&
 		ar.OriginalPrompt == br.OriginalPrompt &&
@@ -953,7 +966,7 @@ var errFTSBaselineStale = errors.New("fts mirror does not match the published sn
 func (i *PastIndex) rewriteFTSDelta(prev, next []PastEntry) error {
 	prevIdx := make(map[string]int, len(prev))
 	for k, e := range prev {
-		prevIdx[e.ID] = k
+		prevIdx[e.row.ID] = k
 	}
 	nextIDs := make(map[string]struct{}, len(next))
 	var removals []string
@@ -963,18 +976,18 @@ func (i *PastIndex) rewriteFTSDelta(prev, next []PastEntry) error {
 	}
 	var inserts []insert
 	for rank, e := range next {
-		nextIDs[e.ID] = struct{}{}
-		if k, ok := prevIdx[e.ID]; ok {
+		nextIDs[e.row.ID] = struct{}{}
+		if k, ok := prevIdx[e.row.ID]; ok {
 			if ftsRowEqual(prev[k], e) {
 				continue
 			}
-			removals = append(removals, e.ID) // dropped and re-inserted with its new content
+			removals = append(removals, e.row.ID) // dropped and re-inserted with its new content
 		}
 		inserts = append(inserts, insert{entry: e, rank: rank})
 	}
 	for _, e := range prev {
-		if _, ok := nextIDs[e.ID]; !ok {
-			removals = append(removals, e.ID)
+		if _, ok := nextIDs[e.row.ID]; !ok {
+			removals = append(removals, e.row.ID)
 		}
 	}
 	return i.writeFTSTx(func(tx *sql.Tx) error {
@@ -1021,7 +1034,7 @@ func (i *PastIndex) rewriteFTSDelta(prev, next []PastEntry) error {
 		}
 		defer func() { _ = stmt.Close() }()
 		for _, in := range inserts {
-			row := in.entry.Row()
+			row := in.entry.row
 			if _, err := stmt.Exec(row.ID, row.Name, row.OriginalPrompt, row.WorkingDir, in.entry.StateDir, in.rank); err != nil { //nolint:noctx
 				return err
 			}
@@ -1127,7 +1140,7 @@ func (i *PastIndex) rebuildFTS(entries []PastEntry) error {
 		}
 		defer func() { _ = stmt.Close() }()
 		for rank, entry := range entries {
-			row := entry.Row()
+			row := entry.row
 			if _, err := stmt.Exec(row.ID, row.Name, row.OriginalPrompt, row.WorkingDir, entry.StateDir, rank); err != nil { //nolint:noctx
 				return err
 			}
@@ -1263,7 +1276,7 @@ func (i *PastIndex) MatchIDs(ids []string, q string) map[string]bool {
 		if !ok {
 			continue
 		}
-		if lower == "" || matches(e.Row(), lower) {
+		if lower == "" || matches(e.row, lower) {
 			out[id] = true
 			continue
 		}
@@ -1341,7 +1354,7 @@ func (i *PastIndex) SeedForTest(metas []schema.SessionMeta) {
 	i.byID = map[string]PastEntry{}
 	i.gen++
 	for _, m := range metas {
-		pe := PastEntry{ID: m.ID, Meta: m}
+		pe := NewPastEntryFromMeta(m, "")
 		i.all = append(i.all, pe)
 		i.byID[m.ID] = pe
 	}
@@ -1368,7 +1381,7 @@ func (i *PastIndex) RecentModels(limit int) []appwire.ModelDescriptor {
 	seen := make(map[string]bool, limit)
 	var out []appwire.ModelDescriptor
 	for _, e := range i.all {
-		row := e.Row()
+		row := e.row
 		if row.IsSubagent {
 			continue
 		}
@@ -1424,7 +1437,7 @@ func (i *PastIndex) RecentProjectDirs(limit int) []string {
 	seen := make(map[string]bool, len(i.all))
 	candidates := make([]string, 0, len(i.all))
 	for _, e := range i.all {
-		row := e.Row()
+		row := e.row
 		dir := strings.TrimSpace(row.WorkingDir)
 		if row.IsSubagent {
 			continue
@@ -1476,7 +1489,7 @@ func (i *PastIndex) RootIndex() *RootIndex {
 	}
 	metas := make([]schema.SessionMeta, 0, len(i.all))
 	for _, e := range i.all {
-		metas = append(metas, e.Row().Meta())
+		metas = append(metas, e.row.Meta())
 	}
 	gen := i.gen
 	i.mu.RUnlock()
@@ -1621,14 +1634,14 @@ func (i *PastIndex) evict(id string, expectedRebuildGen, expectedIDGen uint64) b
 	delete(i.byID, id)
 	fresh := make([]PastEntry, 0, len(i.all))
 	for _, e := range i.all {
-		if e.ID != id {
+		if e.row.ID != id {
 			fresh = append(fresh, e)
 		}
 	}
 	i.all = fresh
 	i.gen++ // supersede any in-flight publisher (FTS + fingerprint)
 	gen := i.gen
-	all := append([]PastEntry(nil), i.all...)
+	all := i.all
 	i.mu.Unlock()
 	i.publishAndSignal(all, gen)
 	return true
@@ -1712,9 +1725,9 @@ func (i *PastIndex) probeOne(sessionID string) (PastEntry, bool, bool) {
 			}
 			continue
 		}
-		found = PastEntry{ID: sessionID, Meta: meta, StateDir: project}
+		found = NewPastEntryFromMeta(meta, project)
 	}
-	return found, found.ID != "", determinate
+	return found, found.row.ID != "", determinate
 }
 
 // foldOne inserts a probed entry into the in-memory index with the same
@@ -1735,12 +1748,12 @@ func (i *PastIndex) probeOne(sessionID string) (PastEntry, bool, bool) {
 // at-least-as-fresh indexed row was kept.
 func (i *PastIndex) foldOne(entry PastEntry, probeRebuildGen, probeIDGen uint64) bool {
 	i.mu.Lock()
-	if i.rebuildGen != probeRebuildGen || i.idGen[entry.ID] != probeIDGen {
+	if i.rebuildGen != probeRebuildGen || i.idGen[entry.row.ID] != probeIDGen {
 		i.mu.Unlock()
 		return false
 	}
-	old, ok := i.byID[entry.ID]
-	if ok && !metaNewer(entry.Meta, old.Row().Meta()) {
+	old, ok := i.byID[entry.row.ID]
+	if ok && !metaNewer(entry.row.Meta(), old.row.Meta()) {
 		// A concurrent Rebuild indexed it first and its row is at least as fresh
 		// as the probe's; keep it. The reverse — the scan read v1, an external
 		// writer then bumped the meta to v2, and the probe read v2 — must not keep
@@ -1748,17 +1761,17 @@ func (i *PastIndex) foldOne(entry PastEntry, probeRebuildGen, probeIDGen uint64)
 		i.mu.Unlock()
 		return true
 	}
-	i.byID[entry.ID] = entry
+	i.byID[entry.row.ID] = entry
 	fresh := make([]PastEntry, 0, len(i.all)+1)
 	for _, e := range i.all {
-		if e.ID != entry.ID {
+		if e.row.ID != entry.row.ID {
 			fresh = append(fresh, e)
 		}
 	}
 	fresh = insertSorted(fresh, entry)
 	i.all = fresh
-	all := append([]PastEntry(nil), i.all...)
-	i.idGen[entry.ID]++
+	all := i.all
+	i.idGen[entry.row.ID]++
 	i.gen++
 	gen := i.gen
 	i.mu.Unlock()

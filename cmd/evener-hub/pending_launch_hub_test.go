@@ -171,11 +171,11 @@ func TestPendingLaunchKeepsPastSessionReadAndListServing(t *testing.T) {
 
 	var entry hubcore.PastEntry
 	for _, candidate := range cfg.Past.All() {
-		if candidate.Meta.ID == sessionID {
+		if candidate.Row().ID == sessionID {
 			entry = candidate
 		}
 	}
-	if entry.Meta.ID == "" {
+	if entry.Row().ID == "" {
 		t.Fatal("past index did not index the session")
 	}
 	thread, err := pastEntryThread(t.Context(), cfg, entry, false)

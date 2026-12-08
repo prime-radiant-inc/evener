@@ -395,7 +395,7 @@ func TestKeeperHandleReopensWhenTheFileIsReplaced(t *testing.T) {
 		t.Fatal("the FTS read served the replaced file's predecessor: a post-loss publish is invisible behind the cached handle")
 	}
 	found := index.Search("bravo needle", 10, 0)
-	if len(found) == 0 || found[0].ID != bravo {
+	if len(found) == 0 || found[0].Row().ID != bravo {
 		t.Fatalf("Search after index.db was replaced = %+v, want the session published after the loss", found)
 	}
 }

@@ -16,15 +16,15 @@ import (
 // A directory at the journal path makes an attempted read fail even as root.
 func TestMergePastThreadForReadSkipsUnusedSavedDelegateDiagnostics(t *testing.T) {
 	cfg, entry := seedPastSessionWithShellExits(t, 0, []shellRound{{exitCode: 0}})
-	journalPath := filepath.Join(entry.StateDir, "sessions", entry.Meta.ID, "delegates.jsonl")
+	journalPath := filepath.Join(entry.StateDir, "sessions", entry.Row().ID, "delegates.jsonl")
 	if err := os.MkdirAll(journalPath, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	store := task.NewTaskStore(entry.StateDir, entry.Meta.ID)
+	store := task.NewTaskStore(entry.StateDir, entry.Row().ID)
 	if _, err := store.Append([]task.TaskInput{{Type: task.TaskTypeVerify, Description: "saved-task", Prompt: "fixture"}}); err != nil {
 		t.Fatal(err)
 	}
-	params := appwire.ThreadReadParams{Ref: "local:" + entry.Meta.ID}
+	params := appwire.ThreadReadParams{Ref: "local:" + entry.Row().ID}
 	for _, tc := range []struct {
 		name             string
 		includeTurns     bool
@@ -44,7 +44,7 @@ func TestMergePastThreadForReadSkipsUnusedSavedDelegateDiagnostics(t *testing.T)
 				wantTools = 0
 			}
 			got, err := mergePastThreadForRead(context.Background(), cfg, params, appwire.Thread{
-				ID: entry.Meta.ID, SessionID: entry.Meta.ID,
+				ID: entry.Row().ID, SessionID: entry.Row().ID,
 				Evener: appwire.EvenerThread{Diagnostics: diagnostics, Tasks: tc.liveTasks},
 			}, tc.includeTurns)
 			if err != nil {
@@ -53,7 +53,7 @@ func TestMergePastThreadForReadSkipsUnusedSavedDelegateDiagnostics(t *testing.T)
 			if got.Evener.Diagnostics != diagnostics || len(got.Evener.Diagnostics.Tools) != wantTools {
 				t.Fatalf("live diagnostics changed: %+v", got.Evener.Diagnostics)
 			}
-			if got.ModelProvider != entry.Meta.Model || got.CWD != entry.Meta.EnvInfo.WorkingDir || got.CreatedAt != entry.Meta.CreatedAt.Unix() {
+			if got.ModelProvider != entry.Row().Model || got.CWD != entry.Row().WorkingDir || got.CreatedAt != entry.Row().CreatedAt.Unix() {
 				t.Fatalf("saved metadata fallback lost: %+v", got)
 			}
 			if tc.liveTasks != nil {
@@ -72,14 +72,14 @@ func TestMergePastThreadForReadSkipsUnusedSavedDelegateDiagnostics(t *testing.T)
 		})
 	}
 	t.Run("absent live diagnostics still consult saved journal", func(t *testing.T) {
-		_, err := mergePastThreadForRead(context.Background(), cfg, params, appwire.Thread{ID: entry.Meta.ID}, false)
+		_, err := mergePastThreadForRead(context.Background(), cfg, params, appwire.Thread{ID: entry.Row().ID}, false)
 		var pathErr *os.PathError
 		if !errors.As(err, &pathErr) || pathErr.Path != journalPath {
 			t.Fatalf("saved fallback error = %v, want PathError for %s", err, journalPath)
 		}
 	})
 	t.Run("remote does not consult local fallback", func(t *testing.T) {
-		live := appwire.Thread{ID: entry.Meta.ID, Source: "remote", Evener: appwire.EvenerThread{Ref: "remote:" + entry.Meta.ID}}
+		live := appwire.Thread{ID: entry.Row().ID, Source: "remote", Evener: appwire.EvenerThread{Ref: "remote:" + entry.Row().ID}}
 		got, err := mergePastThreadForRead(context.Background(), cfg, params, live, true)
 		if err != nil || !reflect.DeepEqual(got, live) {
 			t.Fatalf("remote read changed by local saved state: got=%+v err=%v", got, err)

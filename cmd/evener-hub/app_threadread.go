@@ -160,8 +160,8 @@ func unavailableThreadReadResponseOwned(
 			delivery := ""
 			// Use one retained candidate for delivery identity and disk projection.
 			entry, hasPast = savedEntryForRead(ctx, cfg, params)
-			if hasPast && entry.ID != "" {
-				delivery = "local:" + entry.ID
+			if hasPast && entry.Row().ID != "" {
+				delivery = "local:" + entry.Row().ID
 			} else if cfg.Roster != nil {
 				if _, ok := cfg.Roster.RestartRequiredRootRef(normalizedAdmissionRef(params)); ok {
 					delivery = normalizedAdmissionRef(params)
@@ -1535,16 +1535,25 @@ func hubForkIdentityFenced(cfg hubcore.WebConfig, threadID string, owner forkThr
 	return state.ResumeRequired || state.Stopping > 0
 }
 
-// applyHubCapabilities stamps the capability bits the hub owns, not the
-// daemon, on a thread it serves: fork (applyHubForkCapability) and pageBefore
-// (hubPagesBefore), plus the session's retained artifacts and scratch
-// directories. Every path that serves a thread applies it, so a session reads
-// the same from thread/list and thread/read (#1840).
-func applyHubCapabilities(cfg hubcore.WebConfig, thread appwire.Thread) appwire.Thread {
+// applyHubThreadFacts stamps the capability verdicts and kind a thread carries
+// whatever its source, without resolving the artifact and scratch roots, which
+// a saved row answers only once its detail is loaded.
+func applyHubThreadFacts(cfg hubcore.WebConfig, thread appwire.Thread) appwire.Thread {
 	thread = applyHubForkCapability(cfg, thread)
 	thread = stampHubThreadKind(cfg, thread)
 	thread.Evener.Capabilities.PageBefore = hubPagesBefore(cfg, thread.Evener.Ref)
 	thread.Evener.Capabilities.VoiceArm = hubVoiceArm(cfg, thread)
+	return thread
+}
+
+// applyHubCapabilities stamps the capability bits the hub owns, not the
+// daemon, on a thread it serves: fork (applyHubForkCapability), pageBefore
+// (hubPagesBefore), and the session's retained artifacts and scratch
+// directories. Every live path that serves a thread applies it, so a session
+// reads the same from thread/list and thread/read (#1840). A saved row's roots
+// come from its own state directory and meta instead (pastEntryThreadSummary).
+func applyHubCapabilities(cfg hubcore.WebConfig, thread appwire.Thread) appwire.Thread {
+	thread = applyHubThreadFacts(cfg, thread)
 	// The roots of a remote thread live on the host that serves it, so this
 	// hub cannot resolve them. Keep the owning source's answer when the thread's
 	// own source is the ref's host; any other value names no path this hub can
@@ -1954,6 +1963,44 @@ func pastRowThreadStatus(ctx context.Context, cfg hubcore.WebConfig, row hubcore
 		status = appwire.ThreadStatusRestartRequired
 	}
 	return status, false, nil
+}
+
+// pastEntryThreadSkeleton is the roster projection the resident row fields
+// answer: identity, title, project, lifecycle status, and the capability
+// verdicts. A list filters and orders the whole roster on it, so the page that
+// survives paging is selected without decoding a meta.json per saved session;
+// that page's detail is filled afterwards (fillPastThreadDetails), and the
+// roots and counters it adds are the only fields a skeleton lacks.
+func pastEntryThreadSkeleton(ctx context.Context, cfg hubcore.WebConfig, entry hubcore.PastEntry) (appwire.Thread, error) {
+	if err := ctx.Err(); err != nil {
+		return appwire.Thread{}, err
+	}
+	row := entry.Row()
+	status, discoveryFailure, statusErr := pastRowThreadStatus(ctx, cfg, row)
+	thread := pastRowThreadBase(row)
+	thread.Status = appwire.ThreadStatus{Type: status}
+	// A past session has no live daemon, so it has no instance id of its own;
+	// InstanceID falls back to the thread id, the same rule the daemon-backed
+	// read and the full summary use.
+	thread.Evener.InstanceID = row.ID
+	thread.Evener.Capabilities = pastThreadCapabilities()
+	harness, markerErr := listedACPHarnessForRow(row, entry)
+	applyArchiveHarnessIdentity(harness, markerErr, &thread)
+	thread = applyHubThreadFacts(cfg, thread)
+	if harness != "" || markerErr != nil {
+		requireArchiveResume(&thread)
+	}
+	if statusErr != nil {
+		if !discoveryFailure {
+			// The projected row rides beside the error so the roster can answer
+			// it read-only; every strict read returns the error.
+			return thread, listOwnershipError{err: statusErr}
+		}
+		thread.Evener.Capabilities = readablePastCapabilities()
+	} else if status == appwire.ThreadStatusRestartRequired {
+		thread.Evener.Capabilities = readablePastCapabilities()
+	}
+	return thread, nil
 }
 
 func pastEntryThreadForList(ctx context.Context, cfg hubcore.WebConfig, entry hubcore.PastEntry) (appwire.Thread, error) {

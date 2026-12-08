@@ -4,6 +4,7 @@ import (
 	"context"
 	"testing"
 
+	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/appwire"
 )
 
@@ -17,8 +18,10 @@ func TestPastThreadReadCarriesThePersistedAccess(t *testing.T) {
 		t.Fatal("past entry not found")
 	}
 	networkOff := false
-	entry.Meta.Config.Sandbox = "restricted"
-	entry.Meta.Config.SandboxNet = &networkOff
+	updatePastDetail(t, entry, func(meta *schema.SessionMeta) {
+		meta.Config.Sandbox = "restricted"
+		meta.Config.SandboxNet = &networkOff
+	})
 
 	thread, err := pastEntryThread(context.Background(), cfg, entry, false)
 	if err != nil {
@@ -29,8 +32,10 @@ func TestPastThreadReadCarriesThePersistedAccess(t *testing.T) {
 		t.Fatalf("past access = %+v, want %+v", got, want)
 	}
 
-	entry.Meta.Config.Sandbox = ""
-	entry.Meta.Config.SandboxNet = nil
+	updatePastDetail(t, entry, func(meta *schema.SessionMeta) {
+		meta.Config.Sandbox = ""
+		meta.Config.SandboxNet = nil
+	})
 	thread, err = pastEntryThread(context.Background(), cfg, entry, false)
 	if err != nil {
 		t.Fatalf("pastEntryThread: %v", err)

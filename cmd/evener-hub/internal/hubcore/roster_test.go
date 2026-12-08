@@ -1357,8 +1357,8 @@ func fuzzScenarioRoster_StatusChangeDrivesPastIndexRefreshAndVersionBump(t *test
 	if !ok {
 		t.Fatal("expected 02wMz5Txv2enqVTitaig6F to remain indexed")
 	}
-	if !entry.Meta.UpdatedAt.Equal(base.Add(time.Minute)) {
-		t.Fatalf("expected the past index to reflect the re-read UpdatedAt, got %v", entry.Meta.UpdatedAt)
+	if !entry.Row().UpdatedAt.Equal(base.Add(time.Minute)) {
+		t.Fatalf("expected the past index to reflect the re-read UpdatedAt, got %v", entry.Row().UpdatedAt)
 	}
 }
 

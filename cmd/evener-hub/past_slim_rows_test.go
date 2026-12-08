@@ -1,0 +1,353 @@
+package hub
+
+import (
+	"context"
+	"fmt"
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"primeradiant.com/evener/agent/schema"
+	"primeradiant.com/evener/appwire"
+	"primeradiant.com/evener/cmd/evener-hub/internal/appsource"
+	"primeradiant.com/evener/cmd/evener-hub/internal/hubcore"
+	"primeradiant.com/evener/cmd/evener-hub/internal/hubtest"
+	"primeradiant.com/evener/identifier"
+	"primeradiant.com/evener/internal/appserver"
+)
+
+// recordPastMetaLoads routes MetaFor through the real loader while recording
+// how many detail reads each session incurred.
+func recordPastMetaLoads(t *testing.T) map[string]int {
+	t.Helper()
+	loaded := map[string]int{}
+	restore := hubcore.SetSessionMetaLoaderForTest(func(stateDir, id string) (schema.SessionMeta, error) {
+		loaded[id]++
+		return schema.LoadSessionMeta(stateDir, id)
+	})
+	t.Cleanup(restore)
+	return loaded
+}
+
+func totalPastMetaLoads(loaded map[string]int) int {
+	total := 0
+	for _, n := range loaded {
+		total += n
+	}
+	return total
+}
+
+// slimRosterFixture seeds total saved sessions in one project and returns an
+// owner that answers discovery over them.
+func slimRosterFixture(t *testing.T, total int) (*sessionOperations, string) {
+	t.Helper()
+	root := t.TempDir()
+	stateDir := filepath.Join(root, "projects", "project-slim-roster-0000000000")
+	base := time.Unix(1700000000, 0).UTC()
+	for n := range total {
+		id := hubtest.SessionID(t)
+		seedPastJournal(t, stateDir, id, "", schema.SessionMeta{
+			Name:      fmt.Sprintf("saved session %d", n),
+			CreatedAt: base.Add(time.Duration(n) * time.Minute),
+			UpdatedAt: base.Add(time.Duration(n) * time.Minute),
+		})
+	}
+	cfg := testWebConfig(t, hubcore.WebConfig{Past: newRebuiltPastIndex(t, filepath.Join(root, "projects", "*"))})
+	server := appserver.NewServer(appserver.ServerConfig{})
+	sources := appsource.NewRegistry()
+	owner := &sessionOperations{cfg: cfg, sources: sources, server: server, relays: newHubRelay(server, cfg, sources)}
+	return owner, stateDir
+}
+
+// The discovery roster is ordered and paged on resident rows: a page of k rows
+// decodes k meta.json files, not one per saved session.
+func TestDiscoveryRosterDoesNotLoadEveryMeta(t *testing.T) {
+	const roster, page = 12, 3
+	owner, _ := slimRosterFixture(t, roster)
+	loaded := recordPastMetaLoads(t)
+
+	result, err := owner.discover(context.Background(), appwire.ThreadListParams{Limit: page})
+	if err != nil {
+		t.Fatalf("discovery: %v", err)
+	}
+	if got := len(result.Threads.Data); got != page {
+		t.Fatalf("discovery page rows = %d, want %d", got, page)
+	}
+	if got := totalPastMetaLoads(loaded); got != page {
+		t.Fatalf("detail loads = %d, want %d: one meta.json per returned row, never one per roster row (%d)", got, page, roster)
+	}
+}
+
+// Discovery filters and pagination read the same resident-row projection: a
+// status filter keeps exactly the saved rows whose daemon state matches, and
+// the source filter paginates identically to the unfiltered read.
+func TestDiscoveryFiltersRunOnRows(t *testing.T) {
+	root := t.TempDir()
+	stateDir := filepath.Join(root, "projects", "project-slim-filter-0000000000")
+	base := time.Unix(1700000000, 0).UTC()
+	const (
+		rootA    = "02wMz5Txv1C3Hut0M8GCeA"
+		delegate = "02wMz5Txv1C3Hut0M8GCeB"
+		rootB    = "02wMz5Txv1C3Hut0M8GCeC"
+	)
+	seedPastJournal(t, stateDir, rootA, "", schema.SessionMeta{CreatedAt: base, UpdatedAt: base})
+	seedPastJournal(t, stateDir, delegate, "", schema.SessionMeta{
+		IsSubagent:           true,
+		ParentSessionID:      rootA,
+		JobTreeRootSessionID: rootA,
+		CreatedAt:            base.Add(time.Minute),
+		UpdatedAt:            base.Add(time.Minute),
+	})
+	seedPastJournal(t, stateDir, rootB, "", schema.SessionMeta{CreatedAt: base.Add(2 * time.Minute), UpdatedAt: base.Add(2 * time.Minute)})
+	cfg := testWebConfig(t, hubcore.WebConfig{
+		Past: newRebuiltPastIndex(t, filepath.Join(root, "projects", "*")),
+		Roster: hubcore.NewRosterWithEntries(hubcore.LiveEntry{
+			PID: 1, SessionID: delegate, Status: appwire.ThreadStatusRestartRequired,
+		}),
+	})
+	server := appserver.NewServer(appserver.ServerConfig{})
+	sources := appsource.NewRegistry()
+	sources.Add(&scriptedAppSource{id: appwire.LocalSourceID, thread: appwire.Thread{
+		ID: "live-local-source", Source: appwire.LocalSourceID, CreatedAt: base.Add(-time.Hour).Unix(), UpdatedAt: base.Add(-time.Hour).Unix(),
+	}})
+	owner := &sessionOperations{cfg: cfg, sources: sources, server: server, relays: newHubRelay(server, cfg, sources)}
+
+	first, err := owner.discover(context.Background(), appwire.ThreadListParams{Limit: 2})
+	if err != nil {
+		t.Fatalf("unfiltered discovery: %v", err)
+	}
+	if got := discoveryIDs(first.Threads.Data); len(got) != 2 || got[0] != rootB || got[1] != delegate {
+		t.Fatalf("unfiltered page = %v, want [%s %s]", got, rootB, delegate)
+	}
+	if first.Threads.NextCursor == "" {
+		t.Fatal("unfiltered page has no continuation cursor")
+	}
+	if got := first.Threads.Data[1].Status.Type; got != appwire.ThreadStatusRestartRequired {
+		t.Fatalf("saved delegate status = %q, want %q from its daemon row", got, appwire.ThreadStatusRestartRequired)
+	}
+
+	statusFiltered, err := owner.discover(context.Background(), appwire.ThreadListParams{Limit: 2, Statuses: []string{appwire.ThreadStatusRestartRequired}})
+	if err != nil {
+		t.Fatalf("status-filtered discovery: %v", err)
+	}
+	if got := discoveryIDs(statusFiltered.Threads.Data); len(got) != 1 || got[0] != delegate {
+		t.Fatalf("status-filtered page = %v, want [%s]", got, delegate)
+	}
+
+	sourceFiltered, err := owner.discover(context.Background(), appwire.ThreadListParams{Limit: 2, SourceIDs: []string{appwire.LocalSourceID}})
+	if err != nil {
+		t.Fatalf("source-filtered discovery: %v", err)
+	}
+	if got, want := discoveryIDs(sourceFiltered.Threads.Data), discoveryIDs(first.Threads.Data); fmt.Sprint(got) != fmt.Sprint(want) || sourceFiltered.Threads.NextCursor != first.Threads.NextCursor {
+		t.Fatalf("source-filtered page = %v cursor %q, want %v cursor %q", got, sourceFiltered.Threads.NextCursor, want, first.Threads.NextCursor)
+	}
+}
+
+func discoveryIDs(threads []appwire.Thread) []string {
+	ids := make([]string, len(threads))
+	for n, thread := range threads {
+		ids[n] = thread.ID
+	}
+	return ids
+}
+
+// A saved row whose meta.json disappeared still appears on the list page: its
+// resident row answers identity, project, and title, so one unreadable file
+// must not cost the caller every other row.
+func TestListPageDegradesARowWhoseMetaIsUnreadable(t *testing.T) {
+	root := t.TempDir()
+	stateDir := filepath.Join(root, "projects", "project-slim-unreadable-0000000000")
+	base := time.Unix(1700000000, 0).UTC()
+	const (
+		healthy = "02wMz5Txv1C3Hut0M8GCeB"
+		broken  = "02wMz5Txv1C3Hut0M8GCeC"
+	)
+	seedPastJournal(t, stateDir, healthy, "", schema.SessionMeta{
+		Name: "healthy", CreatedAt: base, UpdatedAt: base,
+		EnvInfo: schema.EnvironmentInfo{WorkingDir: "/project/healthy"},
+	})
+	seedPastJournal(t, stateDir, broken, "", schema.SessionMeta{
+		Name: "broken", CreatedAt: base.Add(time.Minute), UpdatedAt: base.Add(time.Minute),
+		EnvInfo: schema.EnvironmentInfo{WorkingDir: "/project/broken"},
+	})
+	cfg := testWebConfig(t, hubcore.WebConfig{Past: newRebuiltPastIndex(t, filepath.Join(root, "projects", "*"))})
+	if err := os.Remove(filepath.Join(stateDir, "sessions", broken+schema.SessionMetaSuffix)); err != nil {
+		t.Fatal(err)
+	}
+
+	response, err := hubThreadListWithSourceTimeout(context.Background(), cfg, appsource.NewRegistry(), appwire.ThreadListParams{Limit: 10}, time.Second)
+	if err != nil {
+		t.Fatalf("list with an unreadable saved row: %v", err)
+	}
+	if got := discoveryIDs(response.Data); len(got) != 2 {
+		t.Fatalf("list rows = %v, want both saved rows", got)
+	}
+	for _, thread := range response.Data {
+		if thread.ID != broken {
+			continue
+		}
+		if thread.Name != "broken" || thread.CWD != "/project/broken" {
+			t.Fatalf("degraded row = %+v, want the resident row's title and project", thread)
+		}
+	}
+}
+
+// A transcript target list answers every saved delegate from its resident row:
+// the only detail load is the requested root's own read.
+func TestTranscriptTargetsReadNoMetas(t *testing.T) {
+	root := t.TempDir()
+	stateDir := filepath.Join(root, "projects", "project-slim-targets-0000000000")
+	base := time.Unix(1700000000, 0).UTC()
+	const rootID = "02wMz5Txv1C3Hut0M8GCeA"
+	seedPastJournal(t, stateDir, rootID, "", schema.SessionMeta{Name: "root", CreatedAt: base, UpdatedAt: base})
+	const delegates = 6
+	delegateIDs := make([]string, 0, delegates)
+	for n := range delegates {
+		id := hubtest.SessionID(t)
+		delegateIDs = append(delegateIDs, id)
+		seedPastJournal(t, stateDir, id, "", schema.SessionMeta{
+			Name:                 fmt.Sprintf("delegate %d", n),
+			OriginalPrompt:       fmt.Sprintf("prompt %d", n),
+			IsSubagent:           true,
+			ParentSessionID:      rootID,
+			JobTreeRootSessionID: rootID,
+			CreatedAt:            base.Add(time.Duration(n+1) * time.Minute),
+			UpdatedAt:            base.Add(time.Duration(n+1) * time.Minute),
+		})
+	}
+	cfg := testWebConfig(t, hubcore.WebConfig{Past: newRebuiltPastIndex(t, filepath.Join(root, "projects", "*"))})
+	loaded := recordPastMetaLoads(t)
+
+	targets, err := hubThreadTranscriptList(context.Background(), cfg, appsource.NewRegistry(), appwire.ThreadTranscriptListParams{Ref: "local:" + rootID})
+	if err != nil {
+		t.Fatalf("transcript list: %v", err)
+	}
+	if got := len(targets.Data); got != delegates+1 {
+		t.Fatalf("transcript targets = %d, want %d", got, delegates+1)
+	}
+	for _, id := range delegateIDs {
+		if n := loaded[id]; n != 0 {
+			t.Fatalf("delegate %s loaded %d metas, want 0: a named or prompted saved target is answered from its resident row", id, n)
+		}
+	}
+	if got := totalPastMetaLoads(loaded); got >= delegates {
+		t.Fatalf("detail loads = %d, want fewer than the %d saved delegates: only the requested root's own read loads detail", got, delegates)
+	}
+}
+
+// A saved-session rename publishes the committed revision into the index: the
+// row serves the saved name and revision without waiting for a sweep.
+func TestRenamePublishesTheCommittedRevision(t *testing.T) {
+	fixture := newEndedRenameFixture(t, "project-slim-rename-0123456789")
+	past := closeOnCleanup(t, hubcore.NewPastIndex(filepath.Join(filepath.Dir(fixture.stateDir), "*")))
+	if _, err := past.Rebuild(); err != nil {
+		t.Fatal(err)
+	}
+	cfg := hubcore.WebConfig{Past: past, Roster: hubcore.NewRosterWithEntries()}
+	before, ok := past.Find(fixture.original.ID)
+	if !ok {
+		t.Fatal("rename fixture missing from the rebuilt index")
+	}
+	ref := appwire.Ref{SourceID: appwire.LocalSourceID, ThreadID: fixture.original.ID}
+	params := appwire.ThreadNameSetParams{Ref: ref.String(), Name: "renamed"}
+
+	if _, err := mutateThreadName(t.Context(), cfg, appsource.NewRegistry(), ref, params, 0); err != nil {
+		t.Fatalf("rename: %v", err)
+	}
+
+	after, ok := past.Find(fixture.original.ID)
+	if !ok {
+		t.Fatal("renamed session disappeared from the index")
+	}
+	if after.Row().Name != "renamed" {
+		t.Fatalf("indexed name = %q, want the committed rename", after.Row().Name)
+	}
+	if after.Row().Revision <= before.Row().Revision {
+		t.Fatalf("indexed revision = %d, want it advanced past the pre-rename %d", after.Row().Revision, before.Row().Revision)
+	}
+	meta, err := after.MetaFor()
+	if err != nil {
+		t.Fatalf("MetaFor after rename: %v", err)
+	}
+	if meta.Name != "renamed" {
+		t.Fatalf("committed meta name = %q, want renamed", meta.Name)
+	}
+}
+
+// A discovery page answers the same canonical project identity as thread/list
+// for the same saved session: filling the page's detail must not drop the
+// roster's annotation.
+func TestDiscoveryPageKeepsProjectIdentity(t *testing.T) {
+	root := t.TempDir()
+	stateDir := filepath.Join(root, "projects", "project-slim-project-0000000000")
+	base := time.Unix(1700000000, 0).UTC()
+	const id = "02wMz5Txv1C3Hut0M8GCeA"
+	cwd := t.TempDir()
+	seedPastJournal(t, stateDir, id, "", schema.SessionMeta{
+		Name:      "with project",
+		CreatedAt: base,
+		UpdatedAt: base,
+		EnvInfo:   schema.EnvironmentInfo{WorkingDir: cwd},
+	})
+	cfg := testWebConfig(t, hubcore.WebConfig{Past: newRebuiltPastIndex(t, filepath.Join(root, "projects", "*"))})
+	server := appserver.NewServer(appserver.ServerConfig{})
+	sources := appsource.NewRegistry()
+	owner := &sessionOperations{cfg: cfg, sources: sources, server: server, relays: newHubRelay(server, cfg, sources)}
+
+	discovered, err := owner.discover(context.Background(), appwire.ThreadListParams{Limit: 10})
+	if err != nil {
+		t.Fatalf("discovery: %v", err)
+	}
+	if got := len(discovered.Threads.Data); got != 1 {
+		t.Fatalf("discovery rows = %d, want 1", got)
+	}
+	want, err := identifier.ResolveProject(cwd)
+	if err != nil {
+		t.Fatalf("ResolveProject(%q): %v", cwd, err)
+	}
+	if discovered.Threads.Data[0].ProjectID != want.ID || discovered.Threads.Data[0].ProjectPath != want.CanonicalPath {
+		t.Fatalf("discovery project identity = (%q, %q), want (%q, %q)",
+			discovered.Threads.Data[0].ProjectID, discovered.Threads.Data[0].ProjectPath, want.ID, want.CanonicalPath)
+	}
+}
+
+// A live row whose session is also indexed costs no meta.json decode: the
+// status filter that drops it runs on a resident-row projection, so only the
+// returned page pays for detail.
+func TestFilteredLiveRowCostsNoDetailLoad(t *testing.T) {
+	root := t.TempDir()
+	stateDir := filepath.Join(root, "projects", "project-slim-live-0000000000")
+	base := time.Unix(1700000000, 0).UTC()
+	const liveID, savedID = "02wMz5Txv1C3Hut0M8GCeA", "02wMz5Txv1C3Hut0M8GCeB"
+	seedPastJournal(t, stateDir, liveID, "", schema.SessionMeta{CreatedAt: base, UpdatedAt: base})
+	seedPastJournal(t, stateDir, savedID, "", schema.SessionMeta{CreatedAt: base.Add(time.Minute), UpdatedAt: base.Add(time.Minute)})
+	cfg := testWebConfig(t, hubcore.WebConfig{Past: newRebuiltPastIndex(t, filepath.Join(root, "projects", "*"))})
+	server := appserver.NewServer(appserver.ServerConfig{})
+	sources := appsource.NewRegistry()
+	sources.Add(&scriptedAppSource{id: appwire.LocalSourceID, thread: appwire.Thread{
+		ID:        liveID,
+		SessionID: liveID,
+		Source:    appwire.LocalSourceID,
+		Status:    appwire.ThreadStatus{Type: appwire.ThreadStatusIdle},
+		CreatedAt: base.Unix(),
+		UpdatedAt: base.Unix(),
+		Evener:    appwire.EvenerThread{Ref: appwire.Ref{SourceID: appwire.LocalSourceID, ThreadID: liveID}.String()},
+	}})
+	owner := &sessionOperations{cfg: cfg, sources: sources, server: server, relays: newHubRelay(server, cfg, sources)}
+
+	loaded := recordPastMetaLoads(t)
+	result, err := owner.discover(context.Background(), appwire.ThreadListParams{Limit: 10, Statuses: []string{appwire.ThreadStatusNotLoaded}})
+	if err != nil {
+		t.Fatalf("discovery: %v", err)
+	}
+	if got := discoveryIDs(result.Threads.Data); len(got) != 1 || got[0] != savedID {
+		t.Fatalf("filtered page = %v, want [%s]", got, savedID)
+	}
+	if got := loaded[liveID]; got != 0 {
+		t.Fatalf("detail loads for the filtered-out live row = %d, want 0 (all loads: %v)", got, loaded)
+	}
+	if got := loaded[savedID]; got == 0 {
+		t.Fatalf("returned row paid no detail load (all loads: %v)", loaded)
+	}
+}

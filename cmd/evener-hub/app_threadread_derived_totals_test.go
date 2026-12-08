@@ -52,7 +52,7 @@ func TestColdReadDerivesTotalsWithoutScan(t *testing.T) {
 func TestPastThreadTurnsListDoesNotDeriveIndexedTotals(t *testing.T) {
 	cfg, entry := seedPastItemPagingThread(t)
 	ctx := context.Background()
-	ref := localAppRef(entry.Meta.ID)
+	ref := localAppRef(entry.Row().ID)
 
 	// Obtain the cursor from the public page before asserting on the private
 	// page the turns-list path builds from it.
@@ -161,15 +161,19 @@ func seedMidTurnDivergencePastSession(t *testing.T) (hubcore.WebConfig, hubcore.
 	cfg, entry, _ := seedIndexedPastSession(t, entries...)
 	// A cut at 3 lands inside the inherited turn, whose record spans entries
 	// 1-3, so the index cannot express the suffix.
-	entry.Meta.DivergenceTurn = 3
-	entry.Meta.ParentSessionID = "02wMz5Txv5aIxgf9yVdd0P"
-	if err := schema.SaveSessionMeta(entry.StateDir, entry.Meta); err != nil {
+	meta, err := entry.MetaFor()
+	if err != nil {
+		t.Fatal(err)
+	}
+	meta.DivergenceTurn = 3
+	meta.ParentSessionID = "02wMz5Txv5aIxgf9yVdd0P"
+	if err := schema.SaveSessionMeta(entry.StateDir, meta); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := cfg.Past.Rebuild(); err != nil {
 		t.Fatal(err)
 	}
-	entry, ok := cfg.Past.Find(entry.Meta.ID)
+	entry, ok := cfg.Past.Find(entry.Row().ID)
 	if !ok {
 		t.Fatal("rebuilt past index did not find the fork fixture")
 	}
@@ -186,7 +190,7 @@ func seedMidTurnDivergencePastSession(t *testing.T) (hubcore.WebConfig, hubcore.
 func TestPastThreadTurnsListDoesNotScanFallbackTotals(t *testing.T) {
 	cfg, entry := seedMidTurnDivergencePastSession(t)
 	ctx := context.Background()
-	ref := localAppRef(entry.Meta.ID)
+	ref := localAppRef(entry.Row().ID)
 
 	// Prove the fixture actually forces the fallback: the sidecar refuses the
 	// mid-turn cut rather than answering it.
@@ -195,7 +199,11 @@ func TestPastThreadTurnsListDoesNotScanFallbackTotals(t *testing.T) {
 	if err != nil {
 		t.Fatalf("open fixture index: %v", err)
 	}
-	_, _, derivedErr := index.DerivedTotals(entry.Meta.DivergenceTurn)
+	meta, err := entry.MetaFor()
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _, derivedErr := index.DerivedTotals(meta.DivergenceTurn)
 	if closeErr := index.Close(); closeErr != nil {
 		t.Fatalf("close fixture index: %v", closeErr)
 	}

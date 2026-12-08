@@ -48,7 +48,7 @@ func TestHistoryServingSavedFallbackFacts(t *testing.T) {
 				completedExecution("older"))
 			sources := appsource.NewRegistry()
 			source := &servingLiveSource{read: appwire.ThreadReadResponse{
-				Thread:         appwire.Thread{ID: entry.Meta.ID, Evener: appwire.EvenerThread{Ref: "local:" + entry.Meta.ID, InstanceID: "new-instance", ActiveTurnID: "newer", LatestExecutionTurnID: "newer"}},
+				Thread:         appwire.Thread{ID: entry.Row().ID, Evener: appwire.EvenerThread{Ref: "local:" + entry.Row().ID, InstanceID: "new-instance", ActiveTurnID: "newer", LatestExecutionTurnID: "newer"}},
 				BootGeneration: "42", Epoch: 7,
 			}}
 			source.canceled = make(chan struct{})
@@ -69,7 +69,7 @@ func TestHistoryServingSavedFallbackFacts(t *testing.T) {
 				AsOf           string
 				InstanceID     string
 			}
-			err := client.Request(t.Context(), "evener/thread/history/read", appwire.ThreadReadParams{Ref: "local:" + entry.Meta.ID, IncludeTurns: true, ItemLimit: 1}, &response)
+			err := client.Request(t.Context(), "evener/thread/history/read", appwire.ThreadReadParams{Ref: "local:" + entry.Row().ID, IncludeTurns: true, ItemLimit: 1}, &response)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -92,14 +92,14 @@ func TestHistoryServingSavedFallbackFacts(t *testing.T) {
 			if response.OlderCursor == "" {
 				t.Fatal("saved fallback did not return a real older cursor")
 			}
-			if err := client.Request(t.Context(), appwire.MethodThreadHistoryTurnsList, appwire.ThreadTurnsListParams{Ref: "local:" + entry.Meta.ID, Cursor: response.OlderCursor, ItemLimit: 1}, &page); err != nil {
+			if err := client.Request(t.Context(), appwire.MethodThreadHistoryTurnsList, appwire.ThreadTurnsListParams{Ref: "local:" + entry.Row().ID, Cursor: response.OlderCursor, ItemLimit: 1}, &page); err != nil {
 				t.Fatal(err)
 			}
 			if page.ServedFrom != "saved-index" || page.FallbackReason != name || page.LatestExecutionTurnID != "older" || page.Authoritative || page.InstanceID != "" || len(page.Data) != 1 {
 				t.Fatalf("saved fallback page=%+v", page)
 			}
 			var metadata appwire.ThreadHistoryReadResponse
-			if err := client.Request(t.Context(), appwire.MethodThreadHistoryRead, appwire.ThreadReadParams{Ref: "local:" + entry.Meta.ID}, &metadata); err != nil {
+			if err := client.Request(t.Context(), appwire.MethodThreadHistoryRead, appwire.ThreadReadParams{Ref: "local:" + entry.Row().ID}, &metadata); err != nil {
 				t.Fatal(err)
 			}
 			if metadata.ServedFrom != "live-daemon" || metadata.InstanceID != "new-instance" || metadata.Thread.Evener.ActiveTurnID != "newer" || metadata.LatestExecutionTurnID != "newer" {
@@ -117,7 +117,7 @@ func TestHistoryServingNormalSavedShapesAndLegacyWire(t *testing.T) {
 	hub := httptest.NewServer(http.HandlerFunc(app.ServeWebSocket))
 	defer hub.Close()
 	client := dialHubRPCInitialized(t, hub)
-	ref := "local:" + entry.Meta.ID
+	ref := "local:" + entry.Row().ID
 	var read appwire.ThreadHistoryReadResponse
 	if err := client.Request(t.Context(), appwire.MethodThreadHistoryRead, appwire.ThreadReadParams{Ref: ref, IncludeTurns: true, ItemLimit: 1}, &read); err != nil {
 		t.Fatal(err)
@@ -195,7 +195,7 @@ func TestHistoryServingSavedTurnWindowCarriesObservation(t *testing.T) {
 	hub := httptest.NewServer(http.HandlerFunc(app.ServeWebSocket))
 	defer hub.Close()
 	client := dialHubRPCInitialized(t, hub)
-	ref := "local:" + entry.Meta.ID
+	ref := "local:" + entry.Row().ID
 
 	var read appwire.ThreadHistoryReadResponse
 	if err := client.Request(t.Context(), appwire.MethodThreadHistoryRead, appwire.ThreadReadParams{
@@ -258,7 +258,7 @@ func TestManagerHistoryContinuationServingFacts(t *testing.T) {
 			sources := appsource.NewRegistry()
 			owner := &sessionOperations{cfg: cfg, sources: sources}
 			caller := appwire.ManagerView{Manager: true, Ref: "local:manager", InstanceID: "manager-instance"}
-			ref := "local:" + entry.Meta.ID
+			ref := "local:" + entry.Row().ID
 			initialBefore := time.Now()
 			initial := managerInvoke(t, owner, caller, appwire.SessionOperationRequest{Turns: &appwire.ThreadTurnsListParams{Ref: ref, ItemLimit: 1}})
 			initialAfter := time.Now()
@@ -289,13 +289,13 @@ func TestManagerHistoryContinuationServingFacts(t *testing.T) {
 			// construction, Manager dispatch and response normalization stay real.
 			liveFacts := &appwire.HistoryServingFacts{ServedFrom: "live-daemon", AsOf: "2026-11-08T00:00:00Z", InstanceID: "live-instance"}
 			source := &managerServingPageSource{servingLiveSource: &servingLiveSource{
-				read: appwire.ThreadReadResponse{Thread: appwire.Thread{ID: entry.Meta.ID, Evener: appwire.EvenerThread{Ref: ref, InstanceID: "metadata-instance"}}},
+				read: appwire.ThreadReadResponse{Thread: appwire.Thread{ID: entry.Row().ID, Evener: appwire.EvenerThread{Ref: ref, InstanceID: "metadata-instance"}}},
 				page: appwire.ThreadTurnsListResponse{Data: baseline.Data, Snapshot: initial.Turns.Snapshot,
 					BootGeneration: "42", Epoch: 7, ServingFacts: liveFacts, LatestExecutionTurnID: "live-frontier"},
 			}}
 			switch scenario {
 			case "live-read-failed":
-				source.readErr = appwire.SessionUnavailable(threadNotFoundMessagePrefix + entry.Meta.ID)
+				source.readErr = appwire.SessionUnavailable(threadNotFoundMessagePrefix + entry.Row().ID)
 			case "non-dead-error":
 				source.readErr = context.DeadlineExceeded
 			}

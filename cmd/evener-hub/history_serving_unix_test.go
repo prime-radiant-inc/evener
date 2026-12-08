@@ -35,7 +35,7 @@ func TestHistoryServingLockedFallbackIsTypedFailure(t *testing.T) {
 	hub := httptest.NewServer(http.HandlerFunc(app.ServeWebSocket))
 	defer hub.Close()
 	client := dialHubRPCInitialized(t, hub)
-	params := appwire.ThreadReadParams{Ref: "local:" + entry.Meta.ID, IncludeTurns: true}
+	params := appwire.ThreadReadParams{Ref: "local:" + entry.Row().ID, IncludeTurns: true}
 	var response appwire.ThreadHistoryReadResponse
 	err = client.Request(t.Context(), appwire.MethodThreadHistoryRead, params, &response)
 	wire, ok := wireErrorFromError(err)

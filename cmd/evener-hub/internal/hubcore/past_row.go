@@ -7,11 +7,12 @@ import (
 )
 
 // PastRow is one indexed past session as a resident row: the fields every
-// non-detail reader serves without decoding the session's meta.json. StateDir
-// locates the session so a detail read can load the full meta on demand.
+// non-detail reader serves without decoding the session's meta.json. The
+// entry's StateDir locates the session so a detail read can load the full meta
+// on demand.
 //
 // The row is the index's public projection; a reader that needs a field listed
-// in the loaded-on-demand set asks PastIndex.MetaFor instead, which keeps the
+// in the loaded-on-demand set asks PastEntry.MetaFor instead, which keeps the
 // split between what the hub retains and what it reads per request explicit.
 type PastRow struct {
 	// Identity and ordering.
@@ -46,9 +47,6 @@ type PastRow struct {
 	WorktreeManaged     bool
 	WorktreeRestoreRoot string
 	ScratchTempDir      string
-
-	// StateDir is the project's state-dir root (parent of `sessions/`).
-	StateDir string
 }
 
 // rowFromMeta projects a session's metadata onto its resident row.
@@ -119,12 +117,11 @@ func (r PastRow) Meta() schema.SessionMeta {
 	}
 }
 
-// Row returns the entry's resident row. It is the seam a reader that only needs
-// row fields crosses: the same call costs nothing once the index stores rows.
+// Row returns the entry's resident row. It is the seam a reader that only
+// needs row fields crosses: the index keeps the row, so the call copies a value
+// instead of projecting a retained meta.
 func (e PastEntry) Row() PastRow {
-	row := rowFromMeta(e.Meta)
-	row.StateDir = e.StateDir
-	return row
+	return e.row
 }
 
 // Rows returns the resident row of every indexed session, in the Hub session
@@ -137,7 +134,7 @@ func (i *PastIndex) Rows() []PastRow {
 func pastRows(entries []PastEntry) []PastRow {
 	rows := make([]PastRow, len(entries))
 	for n := range entries {
-		rows[n] = entries[n].Row()
+		rows[n] = entries[n].row
 	}
 	return rows
 }
@@ -149,10 +146,26 @@ func (i *PastIndex) Len() int {
 	return len(i.all)
 }
 
-// MetaFor returns the full metadata of the session this entry names. It is the
-// one seam a detail reader crosses; a reader that only needs row fields calls
-// Row instead, and the fields a detail read needs are declared here rather than
-// read off PastEntry at each call site.
+// loadSessionMetaForIndex reads one session's full metadata for MetaFor. It is
+// a variable only so a test can hold a detail load open; production uses
+// schema.LoadSessionMeta.
+var loadSessionMetaForIndex = schema.LoadSessionMeta
+
+// SetSessionMetaLoaderForTest replaces the loader MetaFor uses and returns a
+// function that restores the production loader. It is a test-only seam for
+// pinning that a detail read happens outside the index lock and only for the
+// rows a request returns; nil is not accepted.
+func SetSessionMetaLoaderForTest(fn func(stateDir, id string) (schema.SessionMeta, error)) (restore func()) {
+	previous := loadSessionMetaForIndex
+	loadSessionMetaForIndex = fn
+	return func() { loadSessionMetaForIndex = previous }
+}
+
+// MetaFor returns the full metadata of the session this entry names, read from
+// the state directory the index recorded. The read runs on the caller's
+// goroutine and never takes the index lock: a detail read may block on disk
+// without stalling Rows, Rebuild, or a fold. An unreadable meta is returned as
+// an error for the caller to surface, never as an empty meta.
 func (e PastEntry) MetaFor() (schema.SessionMeta, error) {
-	return e.Meta, nil
+	return loadSessionMetaForIndex(e.StateDir, e.row.ID)
 }

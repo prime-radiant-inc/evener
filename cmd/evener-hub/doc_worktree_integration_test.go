@@ -211,7 +211,7 @@ func newWorktreeDocumentFixture(t *testing.T, scripted ...llm.ProviderAdapter) *
 	}
 
 	past := newRebuiltPastIndex(t, filepath.Join(stateRoot, "projects", "*"))
-	if cached, ok := past.Find(sessionID); !ok || cached.Meta.EnvInfo.WorkingDir != root {
+	if cached, ok := past.Find(sessionID); !ok || cached.Row().WorkingDir != root {
 		t.Fatalf("warm past fixture = %+v, want launch root %q", cached, root)
 	}
 	cfg := testWebConfig(t, hubcore.WebConfig{

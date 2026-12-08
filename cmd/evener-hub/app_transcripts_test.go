@@ -98,12 +98,12 @@ func TestHubTranscriptListPastFallbackDoesNotDiscoverSkills(t *testing.T) {
 	t.Cleanup(func() { discoverPastThreadSkillCatalog = previous })
 
 	response, err := hubThreadTranscriptList(context.Background(), cfg, sources, appwire.ThreadTranscriptListParams{
-		Ref: "local:" + entry.Meta.ID,
+		Ref: "local:" + entry.Row().ID,
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(response.Data) == 0 || response.Data[0].Ref != "local:"+entry.Meta.ID {
+	if len(response.Data) == 0 || response.Data[0].Ref != "local:"+entry.Row().ID {
 		t.Fatalf("transcript targets = %+v", response.Data)
 	}
 	if calls != 0 {
