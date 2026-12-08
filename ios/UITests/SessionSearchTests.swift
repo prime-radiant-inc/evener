@@ -18,6 +18,15 @@ final class SessionSearchTests: EvenerUITestCase {
         waitUntil("the live transcript is restored") { !earlier.exists }
     }
 
+    func testBoardIndexedReadingKeepsTheNeedsYouQueueWithinReach() {
+        openIndexedMessage("cmd/harbor", screenshot: "board-indexed-needs-you", world: "busy")
+        // The dock is away over located history and the queue still reaches
+        // the person: the phone keeps what the Duo's rail offers there.
+        XCTAssertTrue(waitFor("conversation.needsYou").isHittable)
+        XCTAssertFalse(element("dock.field").exists)
+        shot("board-indexed-needs-you-queue")
+    }
+
     func testBoardIndexedMatchKeepsTheParagraphContinuationInReadingOrder() {
         openIndexedMessage("dispatch ledger reconciliation", screenshot: "board-indexed-long-prose")
         let transcript = waitFor("transcript")
@@ -94,11 +103,11 @@ final class SessionSearchTests: EvenerUITestCase {
         shot("board-indexed-largest-arrival", wholeScreen: true)
     }
 
-    private func openIndexedMessage(_ needle: String, screenshot: String, largestText: Bool = false) {
+    private func openIndexedMessage(_ needle: String, screenshot: String, largestText: Bool = false, world: String = "idle") {
         if largestText {
-            launch("-demo", "idle", "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL")
+            launch("-demo", world, "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL")
         } else {
-            launch("-demo", "idle")
+            launch("-demo", world)
         }
         let field = app.searchFields.firstMatch
         if !field.exists {

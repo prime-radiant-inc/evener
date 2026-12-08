@@ -9,7 +9,6 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"sort"
 	"strconv"
 	"strings"
 
@@ -41,36 +40,8 @@ func (e *LocalExecutionEnvironment) listDirectory(path string, depth int, visibl
 		return sfs.listDir("list_dir", e.resolve(path), depth, visibleOnly)
 	}
 	root := e.resolve(path)
-
 	var out []DirEntry
-	var walk func(absDir string, relPrefix string, d int) error
-	walk = func(absDir string, relPrefix string, d int) error {
-		ents, err := listReadDir(absDir)
-		if err != nil {
-			return err
-		}
-		sort.SliceStable(ents, func(i, j int) bool { return ents[i].Name() < ents[j].Name() })
-		for _, ent := range ents {
-			name := ent.Name()
-			if visibleOnly && IsDotPath(name) {
-				continue
-			}
-			relName := name
-			if relPrefix != "" {
-				relName = filepath.Join(relPrefix, name)
-			}
-			de := osDirEntry(relName, ent)
-			out = append(out, de)
-			if ent.IsDir() && d > 1 {
-				if err := walk(filepath.Join(absDir, name), relName, d-1); err != nil {
-					return err
-				}
-			}
-		}
-		return nil
-	}
-
-	if err := walk(root, "", depth); err != nil {
+	if err := listDirWalk(context.Background(), root, "", depth, &out, nil, visibleOnly); err != nil {
 		return nil, err
 	}
 	return out, nil
@@ -100,7 +71,7 @@ func (e *LocalExecutionEnvironment) ListDirectoryWithBudget(ctx context.Context,
 	}
 	root := e.resolve(path)
 	var out []DirEntry
-	if err := listDirWalk(ctx, root, "", depth, &out, budget); err != nil {
+	if err := listDirWalk(ctx, root, "", depth, &out, budget, false); err != nil {
 		return nil, err
 	}
 	return out, nil

@@ -1013,10 +1013,18 @@ The activity lists have a category switcher. Opening a job or delegate
 from a list keeps that list in the sheet's navigation stack. Closing the sheet
 reveals the underlying transcript at its reading position with its unsent draft.
 
-The conversation toolbar offers New session directly. The session switcher opens the Board,
-recent conversations, and other sessions that need attention. Previous worked session
-returns to the most recently visited conversation with turn activity. Next unseen
-session uses the Board's attention order and shared seen state. The session
+The conversation carries the Needs you triage as one floating control over the
+content, on the line of the waiting or refused pill above the composer:
+tapping opens the next session that needs attention in the Board's order,
+holding lists every session that does, and the control is gone when nothing
+does or while the open conversation's own question waits for its answer. From
+a conversation pushed over another, the queue keeps the one beneath, and the
+tap returns to it when it is the next that needs attention. The
+first row of the dock stops short of it, and it stays in reach with the
+keyboard up. Where the device draws a vertical rail, as the Duo cover and
+open poses do, the control lives in the rail with the conversation's other
+toolbar actions. The Board keeps recent conversations and New session; the
+system chevron and edge swipe return there. The session
 actions offer Archive for an eligible stopped top-level session, including a
 fork continuation. Delegate identity comes from the thread type or the
 matching activity record. Settings holds the iPhone's transcript verbosity

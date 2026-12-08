@@ -670,6 +670,7 @@ type Request struct {
 	RequireNoTools bool `json:"require_no_tools,omitempty"`
 
 	HistoryMode                    HistoryMode           `json:"-"`
+	UncachedTailMessages           int                   `json:"-"`
 	Continuation                   *ContinuationMetadata `json:"-"`
 	InputTokensEstimate            int                   `json:"-"`
 	FullHistoryInputTokensEstimate int                   `json:"-"`

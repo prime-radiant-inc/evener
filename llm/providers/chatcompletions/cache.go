@@ -8,7 +8,7 @@ import "slices"
 // marker (mirrors the placement Anthropic documents for messages API
 // callers). ttl, when non-empty (from Caps.CacheTTL), rides along on the
 // marker.
-func anthropicCacheControl(body map[string]any, ttl string) {
+func anthropicCacheControl(body map[string]any, ttl string, durableEnd int, hasUncachedTail bool) {
 	marker := map[string]any{"type": "ephemeral"}
 	if ttl != "" {
 		marker["ttl"] = ttl
@@ -20,8 +20,13 @@ func anthropicCacheControl(body map[string]any, ttl string) {
 			break
 		}
 	}
-	for _, m := range slices.Backward(msgs) {
-		if r := m["role"]; r == "user" || r == "assistant" {
+	limit := len(msgs)
+	if hasUncachedTail {
+		limit = min(max(durableEnd, 0), len(msgs))
+	}
+	for _, m := range slices.Backward(msgs[:limit]) {
+		r := m["role"]
+		if r == "user" || r == "assistant" || (hasUncachedTail && r == "tool") {
 			if addCacheControlToTextContent(m, marker) {
 				break
 			}

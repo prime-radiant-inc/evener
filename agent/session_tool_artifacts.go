@@ -101,9 +101,12 @@ func (s *Session) retainToolArtifact(res *tool.ExecResult) string {
 		res.Output += "\n[retention_failed: full output could not be retained]"
 		return ""
 	}
-	res.Output += "\nFull output: " + ref +
-		"\nRead with: read_transcript(transcript_ref=\"" + ref + "\")"
+	res.Output += "\n" + artifactTranscriptFooter(ref)
 	return ref
+}
+
+func artifactTranscriptFooter(ref string) string {
+	return "Full output: " + ref + "\nRead with: read_transcript(transcript_ref=\"" + ref + "\")"
 }
 
 // putArtifact stores recoverable output, reporting a degraded session (no

@@ -1378,8 +1378,7 @@ func toInteractionInput(res registry.Resolved, msgs []llm.Message, multimodalToo
 
 				var imageItem map[string]any
 				if len(tr.ImageData) > 0 {
-					mediaType := strings.ToLower(strings.TrimSpace(tr.ImageMediaType))
-					if mediaType == "" || strings.HasPrefix(mediaType, "image/") {
+					if llm.IsImageMediaType(tr.ImageMediaType) {
 						if !multimodalToolResults {
 							return "", nil, false, &llm.ConfigurationError{Message: fmt.Sprintf("google model %q does not support tool-result images: multimodal tool results require a Gemini 3+ model", res.WireID)}
 						}

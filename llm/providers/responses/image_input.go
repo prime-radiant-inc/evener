@@ -1,8 +1,6 @@
 package responses
 
 import (
-	"strings"
-
 	"primeradiant.com/evener/llm"
 )
 
@@ -10,8 +8,7 @@ func toolResultHasProviderImage(result *llm.ToolResultData) bool {
 	if result == nil || len(result.ImageData) == 0 {
 		return false
 	}
-	mediaType := strings.ToLower(strings.TrimSpace(result.ImageMediaType))
-	return mediaType == "" || strings.HasPrefix(mediaType, "image/")
+	return llm.IsImageMediaType(result.ImageMediaType)
 }
 
 // normalizeImageInput delegates to llm.NormalizeOpenAIImageInput so Responses

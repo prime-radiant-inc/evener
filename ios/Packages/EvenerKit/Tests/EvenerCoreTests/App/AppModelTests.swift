@@ -1162,6 +1162,27 @@ private final class Announced {
         #expect(router.pendingApprovalReveal == nil)
     }
 
+    @Test func goingToTheSessionSelectedBeneathAPushedConversationPopsBackToIt() {
+        let router = AppRouter()
+        router.open("local:a")
+        router.push(.session(ref: "local:ended"))
+        // The link left its source selected beneath the pushed transcript.
+        #expect(router.selectedSession == "local:a")
+        #expect(router.visibleConversation == "local:ended")
+
+        // Going to the session already selected beneath pops back to it,
+        // where opening it leaves the pushed transcript on screen.
+        router.openOrPop(to: "local:a")
+        #expect(router.selectedSession == "local:a")
+        #expect(router.path.isEmpty)
+
+        // Any other session opens as `open` does, clearing what was pushed.
+        router.push(.session(ref: "local:ended"))
+        router.openOrPop(to: "local:b")
+        #expect(router.selectedSession == "local:b")
+        #expect(router.path.isEmpty)
+    }
+
     @Test func aSheetIsPresentedOneAtATimeAndResetClearsEverything() {
         let router = AppRouter()
         router.open("local:a")

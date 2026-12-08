@@ -7,6 +7,9 @@ import SwiftUI
 struct ConversationView: View {
     let scope: SessionScope
     @Environment(AppModel.self) private var app
+    /// Whether this conversation sits beside the system's vertical rail, as
+    /// the Duo cover and open poses do: the rail owns the triage button there.
+    @State private var duoRail = false
     @State private var resolved = 0
     @State private var selecting: MessageSelection?
     @State private var quoteFocus = false
@@ -20,13 +23,25 @@ struct ConversationView: View {
         let hasApproval = !approvals.pending.isEmpty
         let showsComposer = !isReading && !hasApproval
         let showsQuestion = !hasApproval && !scope.questions.batches.isEmpty
-        let showsDock = showsComposer || showsQuestion || !scope.acpPermissions.pending.isEmpty
+        // The floating triage queue, read once and shared with the dock: it
+        // is away beside a rail, where the chrome's toolbar item carries it,
+        // and while this conversation asks its question. Passing it in keeps
+        // the dock's reservation and the button on one value, and lets the
+        // dock stay on screen over located history, where the queue is the
+        // only thing it has to show.
+        let needsYou = duoRail ? nil
+            : NeedsYouEntries.offered(hub: app.hub, scope: scope, showsQuestion: showsQuestion)
+        // The dock's content beyond the triage queue. Without any of it the
+        // dock holds only the queue's button, and its bar floats over the
+        // transcript instead of ending it at the fold for one control.
+        let holdsDockContent = showsComposer || showsQuestion || !scope.acpPermissions.pending.isEmpty
             || scope.composer.actions.stop.isAvailable || WaitingMessages.hasEntries(in: scope)
-        ConversationFrame(showsDock: showsDock) {
+        let showsDock = holdsDockContent || needsYou != nil
+        ConversationFrame(showsDock: showsDock, holdsOnlyTheQueue: !holdsDockContent) {
             TranscriptView(scope: scope, approvalDecided: { resolved += 1 })
         } dock: {
             ConversationDock(
-                scope: scope, showsComposer: showsComposer, showsQuestion: showsQuestion,
+                scope: scope, needsYou: needsYou, showsComposer: showsComposer, showsQuestion: showsQuestion,
                 revealDraft: revealDraft, resolved: $resolved)
         }
         .haptic(.cardResolved, trigger: resolved, isEnabled: app.settings.alertHaptics)
@@ -47,7 +62,14 @@ struct ConversationView: View {
             } catch { quoteFailed = true }
         }, select: { selecting = MessageSelection(source: $0, scope: scope) }))
         .environment(\.quoteFocus, $quoteFocus)
-        .conversationChrome(scope: scope)
+        // The rail takes 84 pt of the trailing safe area on a Duo cover or
+        // open pose. Nothing else on a supported device insets the trailing
+        // edge this much: a slab phone's largest trailing inset is its notch
+        // in landscape, which stays under 70 pt.
+        .onGeometryChange(for: Bool.self) { $0.safeAreaInsets.trailing > 70 } action: { rail in
+            duoRail = rail
+        }
+        .conversationChrome(scope: scope, rail: duoRail, showsQuestion: showsQuestion)
         .sheet(item: $selecting, onDismiss: {
             if focusAfterSelection {
                 focusAfterSelection = false
@@ -80,16 +102,23 @@ extension EnvironmentValues {
 ///
 /// When the device is folded across the conversation, as a laptop is, the
 /// transcript ends above the fold and the dock starts below it: reading on
-/// the upright half, typing on the flat one. The dock stays the same view in
-/// the same bar in both arrangements, so folding moves it without ending an
-/// edit in progress, and the screens inside never think about the fold.
+/// the upright half, typing on the flat one. A dock that holds only the
+/// triage queue keeps the bar arrangement instead, floating over the
+/// transcript so the reading keeps the space below the fold. The dock stays
+/// the same view in the same bar in every arrangement, so folding moves it
+/// without ending an edit in progress, and the screens inside never think
+/// about the fold.
 struct ConversationFrame<Transcript: View, Dock: View>: View {
     private let showsDock: Bool
+    /// The dock holds nothing but the triage queue, so its bar floats at the
+    /// dock's own height instead of ending the transcript at the fold.
+    private let holdsOnlyTheQueue: Bool
     private let transcript: Transcript
     private let dock: Dock
 
-    init(showsDock: Bool, @ViewBuilder transcript: () -> Transcript, @ViewBuilder dock: () -> Dock) {
+    init(showsDock: Bool, holdsOnlyTheQueue: Bool, @ViewBuilder transcript: () -> Transcript, @ViewBuilder dock: () -> Dock) {
         self.showsDock = showsDock
+        self.holdsOnlyTheQueue = holdsOnlyTheQueue
         self.transcript = transcript()
         self.dock = dock()
     }
@@ -110,7 +139,7 @@ struct ConversationFrame<Transcript: View, Dock: View>: View {
                 // The draft and its actions sit inside the keyboard's safe area.
                 .safeAreaInset(edge: .bottom, spacing: 0) {
                     if showsDock {
-                        DockRegion(arrangement: arrangement, height: proxy.size.height) { dock }
+                        DockRegion(arrangement: holdsOnlyTheQueue ? .bar : arrangement, height: proxy.size.height) { dock }
                     }
                 }
         }

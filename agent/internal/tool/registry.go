@@ -344,6 +344,14 @@ type ExecResult struct {
 	// Output is the truncated output sent back to the model.
 	Output string
 
+	// UncachedTurnOutput, when non-empty, holds a bounded full-output preview
+	// delivered once on the immediate uncached turn before folding back to Output.
+	UncachedTurnOutput string
+
+	// EphemeralPostFold, when non-empty, holds the compact digest that replaces
+	// Output in model history after the model consumes Turn k's preview.
+	EphemeralPostFold string
+
 	// FullOutput is the untruncated output (available via TOOL_CALL_END).
 	FullOutput string
 
@@ -468,7 +476,11 @@ var ErrCompleteOutputExceedsLimit = errors.New("complete output exceeds configur
 // tool_state field.
 type StateResult struct {
 	Output string
-	State  any
+	// UncachedTurnOutput optionally carries a larger bounded preview for Turn k
+	// while Output retains the compact post-fold digest checked against registry
+	// limits.
+	UncachedTurnOutput string
+	State              any
 	// IsError marks the result as a failed execution even though Output is the
 	// model-facing text: a structured failure (for example a shell that could
 	// not start) is still a failure, and consumers such as the goal
@@ -1062,6 +1074,9 @@ func dispatchedResult(name, callID string, lim schema.ToolOutputLimit, v any, er
 			} else {
 				slog.Warn("tool StateResult.State marshal failed", "tool", name, "err", err)
 			}
+		}
+		if !res.IsError && st.UncachedTurnOutput != "" {
+			res.UncachedTurnOutput = st.UncachedTurnOutput
 		}
 		return res
 	}

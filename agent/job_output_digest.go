@@ -18,6 +18,12 @@ import (
 // shown lines' average length is unreliable (the head/tail sample is biased
 // toward short lines, so a guess can exceed the true total).
 func assembleOutputDigest(head, tail []byte, total, dropped int64) string {
+	return assembleOutputDigestWithRef(head, tail, total, dropped, "")
+}
+
+// assembleOutputDigestWithRef renders a head+tail digest whose elision marker
+// embeds a copy-pasteable read_transcript call when transcriptRef is known.
+func assembleOutputDigestWithRef(head, tail []byte, total, dropped int64, transcriptRef string) string {
 	total = max(total, 0)
 	retainedStart := min(max(dropped, 0), total)
 	// The head slice is a prefix of the retained output and the tail slice is a
@@ -34,13 +40,34 @@ func assembleOutputDigest(head, tail []byte, total, dropped int64) string {
 	if len(head) > 0 && head[len(head)-1] != '\n' {
 		b.WriteByte('\n')
 	}
+	droppedNote := ""
 	if dropped > 0 {
-		fmt.Fprintf(&b, "…[%s elided; %s permanently dropped; omitted [%d,%d); read more with read_transcript(offset_bytes=%d) via transcript_ref]…\n",
-			humanBytes(elidedBytes), humanBytes(dropped), omitStart, omitEnd, omitStart)
-	} else {
-		fmt.Fprintf(&b, "…[%s elided; omitted [%d,%d); read more with read_transcript(offset_bytes=%d) via transcript_ref]…\n",
-			humanBytes(elidedBytes), omitStart, omitEnd, omitStart)
+		droppedNote = fmt.Sprintf("; %s permanently dropped", humanBytes(dropped))
 	}
+	readHint := fmt.Sprintf("call read_transcript(transcript_ref=<ref>, offset_bytes=%d)", omitStart)
+	if transcriptRef != "" {
+		readHint = fmt.Sprintf("call read_transcript(transcript_ref=%q, offset_bytes=%d)", transcriptRef, omitStart)
+	}
+	fmt.Fprintf(&b, "…[%s elided%s; omitted [%d,%d); %s]…\n",
+		humanBytes(elidedBytes), droppedNote, omitStart, omitEnd, readHint)
+	b.Write(tail)
+	return b.String()
+}
+
+// assembleTranscriptTurnDigest renders a head+tail digest backed by a saved
+// session transcript turn, using read_transcript(transcript_ref="current",
+// expand_turn=N) as the sole recovery instruction without raw byte offsets.
+func assembleTranscriptTurnDigest(head, tail []byte, total int64, expandTurn int) string {
+	total = max(total, 0)
+	omitStart := min(int64(len(head)), total)
+	omitEnd := max(total-int64(len(tail)), omitStart)
+	var b strings.Builder
+	b.Write(head)
+	if len(head) > 0 && head[len(head)-1] != '\n' {
+		b.WriteByte('\n')
+	}
+	fmt.Fprintf(&b, "…[%s elided; call read_transcript(transcript_ref=\"current\", expand_turn=%d)]…\n",
+		humanBytes(omitEnd-omitStart), expandTurn)
 	b.Write(tail)
 	return b.String()
 }
@@ -88,6 +115,30 @@ func shellInlineDigest(full string, total, dropped int64) string {
 // a single oversized line). Each candidate computes the omitted lifetime range
 // from the slices actually shown.
 func shellInlineDigestWithin(full string, total, dropped int64, lineBudget, charBudget int) string {
+	return shellInlineDigestWithinWithRef(full, total, dropped, lineBudget, charBudget, "")
+}
+
+func shellInlineDigestWithinWithRef(full string, total, dropped int64, lineBudget, charBudget int, transcriptRef string) string {
+	headBudget, tailBudget := shellDigestHalfBytes, shellDigestHalfBytes
+	if transcriptRef != "" {
+		headBudget = max(shellDigestHalfBytes-(len(transcriptRef)+32), 192)
+	}
+	return shellInlineDigestCustom(full, headBudget, tailBudget, lineBudget, charBudget, func(head, tail []byte) string {
+		return assembleOutputDigestWithRef(head, tail, total, dropped, transcriptRef)
+	})
+}
+
+func shellInlineDigestForTranscriptTurn(full string, expandTurn, charBudget int) string {
+	if idx := strings.LastIndex(full, "\nFull output: artifact:"); idx >= 0 {
+		full = full[:idx]
+	}
+	headBudget := max(shellDigestHalfBytes-48, 192)
+	return shellInlineDigestCustom(full, headBudget, shellDigestHalfBytes, 0, charBudget, func(head, tail []byte) string {
+		return assembleTranscriptTurnDigest(head, tail, int64(len(full)), expandTurn)
+	})
+}
+
+func shellInlineDigestCustom(full string, headBudget, tailBudget, lineBudget, charBudget int, assemble func(head, tail []byte) string) string {
 	headLines, tailLines := shellDigestLines, shellDigestLines
 	if lineBudget > 0 {
 		// The digest path always renders a job footer line. Keep at least one
@@ -102,9 +153,9 @@ func shellInlineDigestWithin(full string, total, dropped int64, lineBudget, char
 			headLines, tailLines = min(avail/2, shellDigestLines), min(avail-avail/2, shellDigestLines)
 		}
 	}
-	head, headCount, tail, tailCount := shellInlineDigestSlices(full, shellDigestHalfBytes, shellDigestHalfBytes, headLines, tailLines)
+	head, headCount, tail, tailCount := shellInlineDigestSlices(full, headBudget, tailBudget, headLines, tailLines)
 	for {
-		digest := assembleOutputDigest(head, tail, total, dropped)
+		digest := assemble(head, tail)
 		if charBudget <= 0 || len([]rune(digest)) <= charBudget {
 			return digest
 		}
@@ -126,12 +177,12 @@ func shellInlineDigestWithin(full string, total, dropped int64, lineBudget, char
 // shellInlineDigestSlices selects the initial head and tail byte slices and
 // their line counts for one pair of preview byte and line budgets.
 func shellInlineDigestSlices(full string, headBudget, tailBudget, headLines, tailLines int) (head []byte, headCount int, tail []byte, tailCount int) {
-	b := []byte(full)
 	var headRaw []byte
 	if headBudget > 0 && headLines > 0 {
-		headRaw = b
-		if len(headRaw) > headBudget {
-			headRaw = headRaw[:headBudget]
+		if len(full) <= headBudget {
+			headRaw = []byte(full)
+		} else {
+			headRaw = []byte(full[:headBudget])
 			// Drop a trailing partial line so the head ends on a line boundary and no
 			// mid-line fragment is shown before the elision marker.
 			if i := bytes.LastIndexByte(headRaw, '\n'); i >= 0 {
@@ -144,9 +195,10 @@ func shellInlineDigestSlices(full string, headBudget, tailBudget, headLines, tai
 	}
 	var tailRaw []byte
 	if tailBudget > 0 && tailLines > 0 {
-		tailRaw = b
-		if len(tailRaw) > tailBudget {
-			tailRaw = tailRaw[len(tailRaw)-tailBudget:]
+		if len(full) <= tailBudget {
+			tailRaw = []byte(full)
+		} else {
+			tailRaw = []byte(full[len(full)-tailBudget:])
 			// Drop a leading partial line so the tail starts on a line boundary.
 			if i := bytes.IndexByte(tailRaw, '\n'); i >= 0 {
 				tailRaw = tailRaw[i+1:]

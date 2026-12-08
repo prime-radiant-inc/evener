@@ -138,6 +138,28 @@ type ArgvExecutor interface {
 	ExecArgv(ctx context.Context, name string, args []string, timeoutMS int, workingDir string, envVars map[string]string) (ExecResult, error)
 }
 
+// PipeHandle holds the stdio pipes and lifecycle controls for a subprocess
+// spawned via PipeArgvExecutor. Stdout and Stderr are caller-owned read ends
+// that remain readable after Wait returns and must be closed by the caller.
+// Wait blocks until the child exits and returns its exit code; Kill
+// immediately terminates the child's process group.
+type PipeHandle struct {
+	Stdin  io.WriteCloser
+	Stdout io.ReadCloser
+	Stderr io.ReadCloser
+	PID    int
+	Wait   func() (int, error)
+	Kill   func()
+}
+
+// PipeArgvExecutor is an optional capability for spawning a structured-argv
+// subprocess wired over stdin/stdout/stderr pipes with an explicit environment
+// allowlist (never inheriting the host process environment) and process-group
+// isolation.
+type PipeArgvExecutor interface {
+	SpawnPipeArgv(ctx context.Context, name string, args []string, env []string) (*PipeHandle, error)
+}
+
 // StructuredGrepRow is one exact grep entry recorded directly where the native
 // walk or ripgrep parser still separates path, line number, match/context kind,
 // and text without reparsing formatted display lines.
