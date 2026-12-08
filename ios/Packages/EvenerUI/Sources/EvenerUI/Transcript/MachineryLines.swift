@@ -2,37 +2,6 @@ import EvenerCore
 import EvenerDesign
 import SwiftUI
 
-/// The title, target and preview share the conversation's reading edge.
-struct MachineryLine<Detail: View>: View {
-    let title: Text
-    var symbol: String?
-    var titleInk: Color = Theme.inkSecondary
-    var titleLineLimit: Int?
-    @ViewBuilder let detail: Detail
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 2) {
-            HStack(alignment: .firstTextBaseline, spacing: 5) {
-                title
-                    .textStyle(.supporting)
-                    .foregroundStyle(titleInk)
-                    .lineLimit(titleLineLimit)
-                    .multilineTextAlignment(.leading)
-                if let symbol {
-                    Image(systemName: symbol)
-                        .font(.caption)
-                        .foregroundStyle(Theme.inkTertiary)
-                        .accessibilityHidden(true)
-                }
-            }
-            detail
-        }
-        .padding(.vertical, 6)
-        .frame(maxWidth: .infinity, minHeight: Metrics.minimumTarget, alignment: .leading)
-        .contentShape(Rectangle())
-    }
-}
-
 /// The title opens this call in place. Only its destinations navigate away.
 struct StepLine: View, Equatable {
     @Environment(AppModel.self) private var app
@@ -116,10 +85,10 @@ struct StepLine: View, Equatable {
     }
 
     @ViewBuilder private func result(_ activity: Activity) -> some View {
+        let status = scope.recordedJobStatus(for: activity.item)
         if let list = scope.recordedJobList(for: activity.item) {
             RecordedJobRows(list: list, scope: scope, showEvidence: openEvidence)
-        } else if let job = scope.recordedJobStatus(for: activity.item), case .log = job.destination,
-                  let destination = job.destination {
+        } else if let job = status, let destination = job.destination, case .log = destination {
             Button {
                 Task { await app.router.open(destination, from: scope) }
             } label: { RecordedJobRow(job: job, isAction: true).textSelection(.disabled) }
@@ -127,7 +96,7 @@ struct StepLine: View, Equatable {
             .accessibilityHint(Text("Opens the job log"))
             .accessibilityIdentifier("transcript.job.\(job.id)")
         } else {
-            let statusAgent: InlineAgent? = if case .agent(let agent) = scope.recordedJobStatus(for: activity.item)?.destination { agent } else { nil }
+            let statusAgent: InlineAgent? = if case .agent(let agent) = status?.destination { agent } else { nil }
             if activity.toolName == "job_list", !agents.isEmpty {
                 AgentTranscriptRows(agents: agents, identifier: "transcript.listAgent", showAll: openEvidence, open: openAgent)
             } else if let agent = agents.first ?? statusAgent {
@@ -264,9 +233,16 @@ struct ThoughtLine: View, Equatable {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             Button(action: toggle) {
-                MachineryLine(title: words, symbol: text.isEmpty ? nil : (isOpen ? "chevron.down" : "chevron.forward")) {
-                    EmptyView()
+                HStack(alignment: .firstTextBaseline, spacing: 5) {
+                    words.textStyle(.supporting).foregroundStyle(Theme.inkSecondary)
+                    if !text.isEmpty {
+                        Image(systemName: isOpen ? "chevron.down" : "chevron.forward")
+                            .font(.caption).foregroundStyle(Theme.inkTertiary).accessibilityHidden(true)
+                    }
                 }
+                .padding(.vertical, 6)
+                .frame(maxWidth: .infinity, minHeight: Metrics.minimumTarget, alignment: .leading)
+                .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .disabled(text.isEmpty)
@@ -284,7 +260,6 @@ struct ThoughtLine: View, Equatable {
     private var words: Text {
         MachineryWords.thought(duration: duration)
     }
-
 }
 
 /// A thought reads from the same margin as the surrounding conversation.
