@@ -135,22 +135,34 @@ function PluginGroup({
   const open = query !== "" || userOpen;
   const cache = browseCatalogs.get(name);
 
-  // First open lazily fetches the catalog (browseMarketplace no-ops once a
-  // cache entry exists, loaded or in flight), and a catalog retired out from
-  // under an open fold - a marketplace change from another client - is
-  // re-asked by the fold it left spinning, not by anything else. An orphan
-  // group never asks: there is no marketplace registration to browse.
+  // An explicit open fetches immediately. A query alone only forces the fold
+  // VISUALLY open: the debounced settle below owns a query-driven catalog's
+  // request - and its reread after a retirement - so one stray keystroke
+  // cannot start a browse (a clone, for seeded sources) the user has not
+  // committed to. An orphan group never asks: there is no marketplace
+  // registration to browse.
   useEffect(() => {
-    if (!open || header === null) return;
+    if (!userOpen || header === null) return;
     if (cache === undefined) void store.getState().browseMarketplace(name);
-  }, [open, header, cache, name, store]);
+  }, [userOpen, header, cache, name, store]);
 
   const installedNames = new Set(installed.map((entry) => entry.plugin));
   const folded = cache?.status === "loaded" ? cache.plugins.filter((p) => !installedNames.has(p.name)) : [];
   // A query that names this marketplace keeps its whole group; any other
   // query narrows both lists to the matches, the way find-a-plugin expects.
   const narrow = query !== "" && !marketplaceMatchesQuery(name, query);
-  const shownInstalled = narrow ? installed.filter((p) => pluginMatchesQuery(p, query)) : installed;
+  // A catalog entry carries the description and category an installed plugin's
+  // own fields lack, so a query that matches the catalog entry keeps the
+  // installed row visible too: the fold excludes installed plugins, and the
+  // group counts that entry as a match.
+  const catalogEntryOf = (pluginName: string): { name: string; description?: string; category?: string } | undefined =>
+    cache?.status === "loaded" ? cache.plugins.find((p) => p.name === pluginName) : undefined;
+  const shownInstalled = narrow
+    ? installed.filter((p) => {
+        const entry = catalogEntryOf(p.plugin);
+        return pluginMatchesQuery(p, query) || (entry !== undefined && pluginMatchesQuery(entry, query));
+      })
+    : installed;
   const shownFolded =
     narrow && cache?.status === "loaded" ? folded.filter((p) => pluginMatchesQuery(p, query)) : folded;
   // A closed fold with nothing left to show is skipped outright - it would
@@ -178,6 +190,7 @@ function PluginGroup({
               variant="quiet"
               size="sm"
               aria-current={sheetOpen ? "true" : undefined}
+              aria-label={`Manage ${name}`}
               onClick={() => onOpenMarketplace(name)}
             >
               Manage
@@ -195,7 +208,7 @@ function PluginGroup({
         />
       ))}
       {showFold && (
-        <Disclosure open={open} onOpenChange={setUserOpen} summary={summary}>
+        <Disclosure open={open} onOpenChange={setUserOpen} summary={summary} summaryAriaLabel={() => `${name} catalog`}>
           <ul aria-label={`${name} catalog`} className={CLASS.treeChildren}>
             {!cache || cache.status === "loading" ? (
               <li>
@@ -270,8 +283,12 @@ export function PluginsSection({
   // settled yet (loading the uncached ones itself - the Loader shows
   // tree-wide meanwhile). The query expands every fold on its own; this
   // settle only clears the tree-wide loading face once the catalogs the
-  // matches depend on have answered.
+  // matches depend on have answered. A query-driven fold's own request -
+  // first load and reread after a retirement - belongs to this path too, so
+  // browseCatalogs is the staleness key the re-ask reads through, not a body
+  // read.
   const filterGeneration = useRef(0);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: browseCatalogs is the staleness key for a query-driven fold's reread, not a body read - the retire the re-ask exists for is what the dep is for
   useEffect(() => {
     if (trimmedQuery === "") {
       // A cleared query retires any settle still in flight, so a fresh query
@@ -303,7 +320,7 @@ export function PluginsSection({
     return () => {
       clearTimeout(timer);
     };
-  }, [trimmedQuery, store]);
+  }, [trimmedQuery, store, browseCatalogs]);
 
   function isInstalled(plugin: string, marketplace: string): boolean {
     return plugins.some((p) => p.plugin === plugin && p.marketplace === marketplace);

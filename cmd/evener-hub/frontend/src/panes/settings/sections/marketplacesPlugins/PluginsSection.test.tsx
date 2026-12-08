@@ -103,7 +103,7 @@ function foldSummary(name: string): HTMLElement {
 
 /** Whether the group's catalog fold is mounted and open. */
 function foldOpen(name: string): boolean {
-  return groupOf(name).querySelector('[aria-label$=" catalog"]') !== null;
+  return groupOf(name).querySelector('ul[aria-label$=" catalog"]') !== null;
 }
 
 function seededCatalogs(entries: Record<string, { name: string; description?: string }[]>) {
@@ -151,7 +151,7 @@ test("the group header's Manage control opens the marketplace sheet and carries 
   connectReadyFakeClient();
   extensionsStore.setState({ marketplaces: [MARKETPLACE_A], plugins: [] });
   renderSection();
-  const manage = within(groupOf("acme-plugins")).getByRole("button", { name: "Manage" });
+  const manage = within(groupOf("acme-plugins")).getByRole("button", { name: /Manage/ });
   expect(manage.getAttribute("aria-current")).toBeNull();
   await user.click(manage);
   // The real sheet opens over the segment, and the control that opened it
@@ -193,10 +193,10 @@ test("installed plugins whose marketplace is gone stay listed under their own gr
   // no marketplace behind it there is nothing to manage and no catalog fold.
   const orphan = groupOf("gone-market");
   expect(within(orphan).getByRole("button", { name: /orphan-linter/ })).toBeTruthy();
-  expect(within(orphan).queryByRole("button", { name: "Manage" })).toBeNull();
+  expect(within(orphan).queryByRole("button", { name: /Manage/ })).toBeNull();
   expect(orphan.querySelector("summary")).toBeNull();
   // The registered marketplace's group is unchanged.
-  expect(within(groupOf("acme-plugins")).getByRole("button", { name: "Manage" })).toBeTruthy();
+  expect(within(groupOf("acme-plugins")).getByRole("button", { name: /Manage/ })).toBeTruthy();
   await user.click(within(orphan).getByRole("button", { name: /orphan-linter/ }));
   expect(screen.getByRole("dialog", { name: "orphan-linter" })).toBeTruthy();
 });
@@ -517,6 +517,53 @@ test("a filter matching only installed rows hides the group's fold", async () =>
   const group = groupOf("acme-plugins");
   expect(within(group).getByRole("button", { name: /linter/ })).toBeTruthy();
   expect(group.querySelector("summary")).toBeNull();
+});
+
+test("a query matching an installed plugin's catalog description keeps its installed row visible", async () => {
+  const user = userEvent.setup();
+  connectReadyFakeClient();
+  extensionsStore.setState({
+    marketplaces: [MARKETPLACE_A],
+    plugins: [INSTALLED_LINTER],
+    browseCatalogs: seededCatalogs({ "acme-plugins": [{ name: "linter", description: "Checks code style" }] }),
+  });
+  renderSection();
+  await user.type(screen.getByPlaceholderText("Filter plugins and marketplaces…"), "style");
+  // The catalog entry's description is the only match: the group stays on
+  // it, so the installed row stays visible - the fold excludes installed
+  // plugins, and without the row the group would render bare.
+  const group = groupOf("acme-plugins");
+  expect(within(group).getByRole("button", { name: /linter/ })).toBeTruthy();
+  expect(group.querySelector("summary")).toBeNull();
+});
+
+test("a query alone does not browse before the debounce expires", async () => {
+  useTestDrivenFakeTimers();
+  const user = userEvent.setup({ delay: null, advanceTimers: vi.advanceTimersByTime });
+  const fake = connectReadyFakeClient();
+  const browseSpy = vi.fn(() => ({ name: "acme-plugins", plugins: [] }));
+  fake.on("evener/marketplace/browse", browseSpy);
+  extensionsStore.setState({ marketplaces: [MARKETPLACE_A], plugins: [] });
+  renderSection();
+  await user.type(screen.getByPlaceholderText("Filter plugins and marketplaces…"), "l");
+  // The fold stands open on the query alone, but the debounced settle owns
+  // its request: one keystroke sends nothing.
+  expect(foldOpen("acme-plugins")).toBe(true);
+  expect(browseSpy).not.toHaveBeenCalled();
+  await act(() => vi.advanceTimersByTimeAsync(150));
+  expect(browseSpy).toHaveBeenCalledTimes(1);
+});
+
+test("each marketplace's controls carry its name in their accessible names", () => {
+  connectReadyFakeClient();
+  extensionsStore.setState({ marketplaces: [MARKETPLACE_A, MARKETPLACE_B], plugins: [] });
+  renderSection();
+  expect(within(groupOf("acme-plugins")).getByRole("button", { name: "Manage acme-plugins" })).toBeTruthy();
+  expect(within(groupOf("other-plugins")).getByRole("button", { name: "Manage other-plugins" })).toBeTruthy();
+  // The uncached fold's visible summary reads "Catalog"; its accessible
+  // name names the marketplace, like the catalog list inside it.
+  expect(foldSummary("acme-plugins").getAttribute("aria-label")).toContain("acme-plugins");
+  expect(foldSummary("other-plugins").getAttribute("aria-label")).toContain("other-plugins");
 });
 
 test("a filter narrows orphan groups like registered ones", async () => {

@@ -106,7 +106,7 @@ test.each(["add", "edit"] as const)("a replacement registration cannot inherit a
   if (kind === "add") {
     await user.click(await screen.findByRole("button", { name: "+ Add marketplace" }));
   } else {
-    await user.click(await screen.findByRole("button", { name: "Manage" }));
+    await user.click(await screen.findByRole("button", { name: /Manage/ }));
     await screen.findByRole("dialog", { name: MARKETPLACE.name });
   }
   await user.type(screen.getByLabelText(label), "old-registration-draft");
@@ -122,7 +122,7 @@ test.each(["add", "edit"] as const)("a replacement registration cannot inherit a
     await user.click(await screen.findByRole("button", { name: "+ Add marketplace" }));
     expect((screen.getByLabelText("Git URL") as HTMLInputElement).value).toBe("");
   } else {
-    await user.click(await screen.findByRole("button", { name: "Manage" }));
+    await user.click(await screen.findByRole("button", { name: /Manage/ }));
     const sheet = await screen.findByRole("dialog", { name: MARKETPLACE.name });
     expect((within(sheet).getByLabelText("Name") as HTMLInputElement).value).toBe(MARKETPLACE.name);
   }
@@ -244,7 +244,7 @@ test("a marketplace draft does not carry across a host switch", async () => {
   render(<MarketplacesPluginsHostScope />);
   const user = userEvent.setup();
 
-  await user.click(await screen.findByRole("button", { name: "Manage" }));
+  await user.click(await screen.findByRole("button", { name: /Manage/ }));
   const betaSheet = await screen.findByRole("dialog", { name: "acme-plugins" });
   const betaName = within(betaSheet).getByLabelText("Name") as HTMLInputElement;
   await user.type(betaName, "-draft");
@@ -256,7 +256,7 @@ test("a marketplace draft does not carry across a host switch", async () => {
   // The sheet went with beta's catalog, and gamma's own editor seeds fresh
   // when reopened - nothing of beta's draft survives the switch.
   await waitFor(() => expect(screen.queryByRole("dialog", { name: "acme-plugins" })).toBeNull());
-  await user.click(await screen.findByRole("button", { name: "Manage" }));
+  await user.click(await screen.findByRole("button", { name: /Manage/ }));
   const gammaSheet = await screen.findByRole("dialog", { name: "acme-plugins" });
   expect((within(gammaSheet).getByLabelText("Name") as HTMLInputElement).value).toBe("acme-plugins");
   expect((within(gammaSheet).getByPlaceholderText("owner/repo") as HTMLInputElement).value).toBe("gamma/plugins");

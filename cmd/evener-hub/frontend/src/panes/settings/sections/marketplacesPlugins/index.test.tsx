@@ -319,7 +319,7 @@ test("a failed marketplace read still lists installed plugins in the Plugins seg
   expect(screen.getByRole("radio", { name: /^Plugins \(1\)/ })).toBeTruthy();
   expect(await screen.findByRole("button", { name: /linter/ })).toBeTruthy();
   expect(groupOf(LINTER.marketplace).querySelector("summary")).toBeNull();
-  expect(within(groupOf(LINTER.marketplace)).queryByRole("button", { name: "Manage" })).toBeNull();
+  expect(within(groupOf(LINTER.marketplace)).queryByRole("button", { name: /Manage/ })).toBeNull();
   await user.click(screen.getByRole("button", { name: /linter/ }));
   expect(await screen.findByRole("dialog", { name: "linter" })).toBeTruthy();
 });
@@ -330,7 +330,7 @@ test.each(["add", "edit"] as const)("retains an %s source draft through a failed
   render(<MarketplacesPluginsSection />);
   if (kind === "add") await user.click(await screen.findByRole("button", { name: "+ Add marketplace" }));
   else {
-    await user.click(await screen.findByRole("button", { name: "Manage" }));
+    await user.click(await screen.findByRole("button", { name: /Manage/ }));
     await screen.findByRole("dialog", { name: ACME.name });
   }
   const label = kind === "add" ? "Git URL" : "owner/repo";
@@ -356,7 +356,7 @@ test("an untouched source follows canonical changes without arming Save", async 
   const fake = connectSeededClient();
   const user = userEvent.setup();
   render(<MarketplacesPluginsSection />);
-  await user.click(await screen.findByRole("button", { name: "Manage" }));
+  await user.click(await screen.findByRole("button", { name: /Manage/ }));
   const sheet = await screen.findByRole("dialog", { name: ACME.name });
   fake.on("evener/marketplace/list", () => ({
     marketplaces: [{ ...ACME, source: { kind: "github", repo: "canonical/repo" } }],
@@ -373,7 +373,7 @@ test("an incomplete source draft survives metadata refresh and same-client recon
   const fake = connectSeededClient();
   const user = userEvent.setup();
   render(<MarketplacesPluginsSection />);
-  await user.click(await screen.findByRole("button", { name: "Manage" }));
+  await user.click(await screen.findByRole("button", { name: /Manage/ }));
   const sheet = await screen.findByRole("dialog", { name: ACME.name });
   await user.clear(within(sheet).getByLabelText("owner/repo"));
   fake.on("evener/marketplace/list", () => ({ marketplaces: [{ ...ACME, lastUpdated: 2 }] }));
@@ -391,7 +391,7 @@ test("a source pin change requires a conflict choice even when the visible repos
   const fake = connectSeededClient();
   const user = userEvent.setup();
   render(<MarketplacesPluginsSection />);
-  await user.click(await screen.findByRole("button", { name: "Manage" }));
+  await user.click(await screen.findByRole("button", { name: /Manage/ }));
   const sheet = await screen.findByRole("dialog", { name: ACME.name });
   await user.type(within(sheet).getByLabelText("Name"), "-draft");
   fake.on("evener/marketplace/list", () => ({
@@ -415,7 +415,7 @@ test.each(["Reload latest", "Keep my edits"])(
     }));
     const user = userEvent.setup();
     render(<MarketplacesPluginsSection />);
-    await user.click(await screen.findByRole("button", { name: "Manage" }));
+    await user.click(await screen.findByRole("button", { name: /Manage/ }));
     const sheet = await screen.findByRole("dialog", { name: ACME.name });
     await user.clear(within(sheet).getByLabelText("owner/repo"));
     await user.type(within(sheet).getByLabelText("owner/repo"), "draft/repo");
@@ -587,7 +587,7 @@ test("switching segments clears both open sheets, and they stay cleared on retur
   await waitFor(() => expect(screen.queryByRole("dialog", { name: "linter" })).toBeNull());
   await user.click(screen.getByRole("radio", { name: /^Plugins/ }));
   expect(screen.queryByRole("dialog", { name: "linter" })).toBeNull();
-  await user.click(screen.getByRole("button", { name: "Manage" }));
+  await user.click(screen.getByRole("button", { name: /Manage/ }));
   expect(await screen.findByRole("dialog", { name: ACME.name })).toBeTruthy();
   await user.click(screen.getByRole("radio", { name: "Directories" }));
   await waitFor(() => expect(screen.queryByRole("dialog", { name: ACME.name })).toBeNull());
@@ -717,7 +717,7 @@ test("keeps an applied removal guard across failed reconciliation and sheet remo
   });
   render(<MarketplacesPluginsSection />);
   const user = userEvent.setup();
-  await user.click(await screen.findByRole("button", { name: "Manage" }));
+  await user.click(await screen.findByRole("button", { name: /Manage/ }));
   await user.click(sheetRemoveControl());
   await user.click(
     within(screen.getByRole("dialog", { name: "Remove marketplace" })).getByRole("button", { name: "Remove" }),
@@ -745,7 +745,7 @@ test("a later accepted notification publication clears a same-name applied remov
   });
   render(<MarketplacesPluginsSection />);
   const user = userEvent.setup();
-  await user.click(await screen.findByRole("button", { name: "Manage" }));
+  await user.click(await screen.findByRole("button", { name: /Manage/ }));
   await user.click(sheetRemoveControl());
   await user.click(
     within(screen.getByRole("dialog", { name: "Remove marketplace" })).getByRole("button", { name: "Remove" }),
@@ -778,7 +778,7 @@ test("a delayed applied outcome after authoritative absence cannot leave a remov
   );
   render(<MarketplacesPluginsSection />);
   const user = userEvent.setup();
-  await user.click(await screen.findByRole("button", { name: "Manage" }));
+  await user.click(await screen.findByRole("button", { name: /Manage/ }));
   await user.click(sheetRemoveControl());
   await user.click(
     within(screen.getByRole("dialog", { name: "Remove marketplace" })).getByRole("button", { name: "Remove" }),
@@ -800,7 +800,7 @@ test("a delayed applied outcome after authoritative absence cannot leave a remov
   await act(async () => {
     await extensionsStore.getState().fetchMarketplaces();
   });
-  await user.click(await screen.findByRole("button", { name: "Manage" }));
+  await user.click(await screen.findByRole("button", { name: /Manage/ }));
   expect(await screen.findByRole("dialog", { name: ACME.name })).toBeTruthy();
   expect(sheetRemoveControl().disabled).toBe(false);
 });
@@ -819,7 +819,7 @@ test("clears an applied removal guard when the connection client changes", async
   });
   render(<MarketplacesPluginsSection />);
   const user = userEvent.setup();
-  await user.click(await screen.findByRole("button", { name: "Manage" }));
+  await user.click(await screen.findByRole("button", { name: /Manage/ }));
   await user.click(sheetRemoveControl());
   await user.click(
     within(screen.getByRole("dialog", { name: "Remove marketplace" })).getByRole("button", { name: "Remove" }),
@@ -848,7 +848,7 @@ test("a fenced outcome from the replaced client cannot leave a removal guard", a
   );
   render(<MarketplacesPluginsSection />);
   const user = userEvent.setup();
-  await user.click(await screen.findByRole("button", { name: "Manage" }));
+  await user.click(await screen.findByRole("button", { name: /Manage/ }));
   await user.click(sheetRemoveControl());
   await user.click(
     within(screen.getByRole("dialog", { name: "Remove marketplace" })).getByRole("button", { name: "Remove" }),
@@ -883,7 +883,7 @@ test("a rename keeps the marketplace sheet open under the new name", async () =>
   render(<MarketplacesPluginsSection />);
   await screen.findByRole("button", { name: /linter/ });
 
-  await user.click(screen.getByRole("button", { name: "Manage" }));
+  await user.click(screen.getByRole("button", { name: /Manage/ }));
   const sheet = await screen.findByRole("dialog", { name: ACME.name });
   await user.type(within(sheet).getByLabelText("Name"), "2");
   await user.click(within(sheet).getByRole("button", { name: "Save" }));
@@ -912,7 +912,7 @@ test("a rename resolved after a host switch does not reselect on the moved sheet
   });
   const view = render(<MarketplacesPluginsSection host="beta" />);
   const user = userEvent.setup();
-  await user.click(await screen.findByRole("button", { name: "Manage" }));
+  await user.click(await screen.findByRole("button", { name: /Manage/ }));
   const sheet = await screen.findByRole("dialog", { name: ACME.name });
   await user.type(within(sheet).getByLabelText("Name"), "2");
   await user.click(within(sheet).getByRole("button", { name: "Save" }));
@@ -950,7 +950,7 @@ test("clears an applied removal guard when the selected host changes (same conne
 
   const view = render(<MarketplacesPluginsSection host="beta" />);
   const user = userEvent.setup();
-  await user.click(await screen.findByRole("button", { name: "Manage" }));
+  await user.click(await screen.findByRole("button", { name: /Manage/ }));
   await user.click(sheetRemoveControl());
   await user.click(
     within(screen.getByRole("dialog", { name: "Remove marketplace" })).getByRole("button", { name: "Remove" }),
@@ -985,7 +985,7 @@ function marketplaceListCalls(fake: FakeClient): number {
 // The sheet is read from the store, so this works on a first mount and a remount.
 async function openMarketplaceSheetAndConfirmRemoval(): Promise<void> {
   const user = userEvent.setup();
-  await user.click(await screen.findByRole("button", { name: "Manage" }));
+  await user.click(await screen.findByRole("button", { name: /Manage/ }));
   await user.click(sheetRemoveControl());
   await user.click(
     within(screen.getByRole("dialog", { name: "Remove marketplace" })).getByRole("button", { name: "Remove" }),
@@ -1057,7 +1057,7 @@ test("a late applied outcome after the whole page unmounts leaves no guard on th
 
   render(<MarketplacesPluginsSection />);
   const remounted = userEvent.setup();
-  await remounted.click(await screen.findByRole("button", { name: "Manage" }));
+  await remounted.click(await screen.findByRole("button", { name: /Manage/ }));
   await screen.findByRole("dialog", { name: ACME.name });
   // The remount's own read is held too, so the store still lists acme at the
   // same publication version the late outcome marked at: a guard that leaked
@@ -1090,7 +1090,7 @@ test("an outcome from the replaced client cannot mark or block the remounted pag
 
   render(<MarketplacesPluginsSection />);
   const remounted = userEvent.setup();
-  await remounted.click(await screen.findByRole("button", { name: "Manage" }));
+  await remounted.click(await screen.findByRole("button", { name: /Manage/ }));
   await screen.findByRole("dialog", { name: ACME.name });
   const secondListCallsBefore = marketplaceListCalls(second);
 
@@ -1138,7 +1138,7 @@ test("a late applied outcome against an already-reconciled list is not marked, d
   // remount's held read - so a guard the outcome should not have written would
   // disable the reopened sheet's Remove.
   act(() => extensionsStore.setState({ marketplaces: [ACME] }));
-  await remounted.click(await screen.findByRole("button", { name: "Manage" }));
+  await remounted.click(await screen.findByRole("button", { name: /Manage/ }));
   await screen.findByRole("dialog", { name: ACME.name });
   expect(sheetRemoveControl().disabled).toBe(false);
   expect(cloneCleanupWarnings()).toHaveLength(1);
@@ -1169,7 +1169,7 @@ test("an ordinary removal failure stays retryable across a whole-page remount", 
   // Re-opened by hand rather than through the helper: the point is to inspect
   // Remove before the retry.
   const remounted = userEvent.setup();
-  await remounted.click(await screen.findByRole("button", { name: "Manage" }));
+  await remounted.click(await screen.findByRole("button", { name: /Manage/ }));
   await screen.findByRole("dialog", { name: ACME.name });
   expect(sheetRemoveControl().disabled).toBe(false);
   await remounted.click(sheetRemoveControl());
@@ -1200,7 +1200,7 @@ test("a marketplace that vanishes prunes its group and clears the open sheets", 
   // marketplace's still-installed plugins keep their group - now an orphan:
   // no Manage control and no fold, just the flat installed rows.
   const orphan = groupOf(ACME.name);
-  expect(within(orphan).queryByRole("button", { name: "Manage" })).toBeNull();
+  expect(within(orphan).queryByRole("button", { name: /Manage/ })).toBeNull();
   expect(orphan.querySelector("summary")).toBeNull();
 
   // The marketplace comes back: the group registers again with its Manage
@@ -1211,7 +1211,7 @@ test("a marketplace that vanishes prunes its group and clears the open sheets", 
   });
   expect(screen.queryByRole("dialog", { name: "linter" })).toBeNull();
 
-  await user.click(screen.getByRole("button", { name: "Manage" }));
+  await user.click(screen.getByRole("button", { name: /Manage/ }));
   expect(await screen.findByRole("dialog", { name: ACME.name })).toBeTruthy();
   fake.on("evener/marketplace/list", () => ({ marketplaces: [] }));
   await act(async () => {
@@ -1222,6 +1222,6 @@ test("a marketplace that vanishes prunes its group and clears the open sheets", 
   await act(async () => {
     await extensionsStore.getState().fetchMarketplaces();
   });
-  await user.click(screen.getByRole("button", { name: "Manage" }));
+  await user.click(screen.getByRole("button", { name: /Manage/ }));
   expect(await screen.findByRole("dialog", { name: ACME.name })).toBeTruthy();
 });
