@@ -782,12 +782,11 @@ func (e *cellEditor) rewriteBindingPattern(node *gotreesitter.Node, recordVar bo
 type importSpecKind uint8
 
 const (
-	// default (`import x from`) and namespace (`import * as x`) bind the
-	// module object; defaultAs (`{ default as x }`) binds it through a named
-	// specifier; named (`{ a as b }` / `{ "s" as b }`) binds one member.
+	// default (`import x from`, `{ default as x }`, `{ "default" as x }`)
+	// and namespace (`import * as x`) bind the module object; named (`{ a as b }`
+	// / `{ "s" as b }`) binds one member.
 	importSpecDefault importSpecKind = iota
 	importSpecNamespace
-	importSpecDefaultAs
 	importSpecNamed
 )
 
@@ -864,12 +863,16 @@ func (e *cellEditor) importSpecs(clause *gotreesitter.Node) ([]importSpec, error
 					if !ok || local == "" {
 						return nil, errBuiltinImportOnly(nameText)
 					}
-					specs = append(specs, importSpec{local: local, imported: imported, kind: importSpecNamed, access: "[" + nameText + "]"})
+					if imported == "default" {
+						specs = append(specs, importSpec{local: local, kind: importSpecDefault})
+					} else {
+						specs = append(specs, importSpec{local: local, imported: imported, kind: importSpecNamed, access: "[" + nameText + "]"})
+					}
 				case nameText == "default":
 					if local == "" {
 						local = "default"
 					}
-					specs = append(specs, importSpec{local: local, kind: importSpecDefaultAs})
+					specs = append(specs, importSpec{local: local, kind: importSpecDefault})
 				default:
 					if local == "" {
 						local = nameText
@@ -949,9 +952,10 @@ func (e *cellEditor) rewriteImportStatement(stmt *gotreesitter.Node) error {
 		// (".name" or "[\"literal\"]") for named imports.
 		hoistParts = append(hoistParts, "("+wsIdent+"."+spec.local+" = require("+moduleLit+")"+spec.access+")")
 	}
-	// Blank the span with newline-preserving padding for 1:1 line numbers,
-	// and hoist the requires above the body so imports bind first, like ESM.
-	e.addEdit(start, end, strings.Repeat("\n", strings.Count(e.code[start:end], "\n")))
+	// Replace the original import span with an empty statement plus newline
+	// padding so preceding semicolon-free lines keep a statement boundary and
+	// subsequent line numbers remain 1:1.
+	e.addEdit(start, end, ";"+strings.Repeat("\n", strings.Count(e.code[start:end], "\n")))
 	if len(hoistParts) > 0 {
 		e.hoisted.WriteString(";(" + strings.Join(hoistParts, ", ") + ");\n")
 		e.hoistedLn = append(e.hoistedLn, 1+strings.Count(e.code[:start], "\n"))

@@ -71,18 +71,6 @@ const cloneBootstrapJS = `
     return out;
   }
 
-  // The session bootstrap's Buffer and fs bindings share this codec so base64
-  // never exists in two copies inside one worker. The exported decode wrapper
-  // also tolerates ambient input the strict wire-blob codec rejects.
-  globalThis.__evenerU8ToBase64__ = u8ToBase64;
-  globalThis.__evenerBase64ToU8__ = function (s) {
-    const compact = String(s).replace(/\s+/g, "").replace(/-/g, "+").replace(/_/g, "/");
-    if (compact.length % 4 === 1 || compact === "==") {
-      return new Uint8Array(0);
-    }
-    return base64ToU8(compact);
-  };
-
   function utf8ByteLength(str) {
     let bytes = 0;
     for (let i = 0; i < str.length; i++) {

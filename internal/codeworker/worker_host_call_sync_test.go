@@ -412,3 +412,66 @@ finished:
 		t.Fatalf("cell failed: code=%q error=%q", done.ErrorCode, done.Error)
 	}
 }
+
+func TestWorker_HostCallSyncDeliversOneParkedReplyPerDrainSoSecondRejectsOnSettle(t *testing.T) {
+	t.Parallel()
+	h := startWorker(t, "build-sync", 3)
+	h.initOK(nil, nil)
+
+	// Start two async reads, attach a success handler to the second that mutates
+	// ws.secondResolved, park BOTH async replies behind a sync host call, and
+	// return `await r1`. Delivering one parked reply per loop iteration lets `r1`
+	// settle the cell before `r2` is delivered, so `r2` rejects at settlement
+	// rather than running its success handler.
+	h.send(codemodewire.FrameEvalCell, 1, "cell-two-parked", codemodewire.EvalCellPayload{
+		Code: `
+			secondState = "pending";
+			const r1 = __hostCall("read1", "{}");
+			const r2 = __hostCall("read2", "{}");
+			r2.then(() => { secondState = "resolved"; }, () => { secondState = "rejected"; });
+			JSON.parse(__hostCallSync("syncGate", "{}"));
+			return await r1;
+		`,
+	})
+	var read1ID, read2ID, syncID string
+	for range 3 {
+		f := h.readFrame()
+		if f.Type != codemodewire.FrameHostCall {
+			t.Fatalf("expected host_call, got %q", f.Type)
+		}
+		var hc codemodewire.HostCallPayload
+		if err := codemodewire.DecodePayload(f, &hc); err != nil {
+			t.Fatalf("decode host_call: %v", err)
+		}
+		switch hc.Method {
+		case "read1":
+			read1ID = f.ReqID
+		case "read2":
+			read2ID = f.ReqID
+		case "syncGate":
+			syncID = f.ReqID
+		}
+	}
+	// Both async replies arrive BEFORE syncGate, so both park in deferredFrames.
+	h.send(codemodewire.FrameHostResponse, 1, read1ID, codemodewire.HostResponsePayload{OK: true, Result: json.RawMessage(`"first"`)})
+	h.send(codemodewire.FrameHostResponse, 1, read2ID, codemodewire.HostResponsePayload{OK: true, Result: json.RawMessage(`"second"`)})
+	h.send(codemodewire.FrameHostResponse, 1, syncID, codemodewire.HostResponsePayload{OK: true, Result: json.RawMessage(`"gate"`)})
+
+	doneFrame := h.readFrame()
+	if doneFrame.Type != codemodewire.FrameCellDone {
+		t.Fatalf("expected cell_done, got %q", doneFrame.Type)
+	}
+	var done codemodewire.CellDonePayload
+	if err := codemodewire.DecodePayload(doneFrame, &done); err != nil || !done.OK {
+		t.Fatalf("cell 1 failed: err=%v done=%+v", err, done)
+	}
+
+	check, _ := h.evalSimple(2, `return secondState;`)
+	var state string
+	if err := json.Unmarshal(check.Result, &state); err != nil {
+		t.Fatalf("decode secondState: %v", err)
+	}
+	if state != "rejected" {
+		t.Fatalf("second parked async call state = %q, want \"rejected\" after first parked reply settled the cell", state)
+	}
+}

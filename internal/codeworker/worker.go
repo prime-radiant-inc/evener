@@ -566,18 +566,17 @@ func (w *worker) evalCell(frame codemodewire.Frame) error {
 			break
 		}
 
-		// Deliver responses a blocked __hostCallSync parked (also inside the
-		// drain above) before blocking on incoming; the settled check first
-		// means the settle path rejects parked calls, not resolves them late.
+		// Deliver one parked response per loop iteration so drainJobsInterruptible
+		// and the settlement check run before any subsequent parked reply, letting
+		// settlement reject remaining calls instead of resolving them late.
 		if len(w.deferredFrames) > 0 {
-			frames := w.deferredFrames
-			w.deferredFrames = nil
-			for _, df := range frames {
-				w.deliverHostResponse(df)
-				if w.outcome.settled {
-					break
-				}
+			df := w.deferredFrames[0]
+			if len(w.deferredFrames) == 1 {
+				w.deferredFrames = nil
+			} else {
+				w.deferredFrames = w.deferredFrames[1:]
 			}
+			w.deliverHostResponse(df)
 			continue
 		}
 

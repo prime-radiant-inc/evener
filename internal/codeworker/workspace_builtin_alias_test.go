@@ -206,29 +206,30 @@ func TestBootstrapSnapshotRestorePreservesBufferSubarrayAliasing(t *testing.T) {
 	}
 }
 
-// TestBootstrapExportedBase64ToU8HandlesAmbientInput pins that the exported
-// __evenerBase64ToU8__ wrapper, unlike the strict internal codec used for wire
-// blobs, survives the ambient input host callers hand it: embedded whitespace,
-// the URL-safe alphabet, and bare padding.
-func TestBootstrapExportedBase64ToU8HandlesAmbientInput(t *testing.T) {
+func TestWorkerDoesNotLeakUnusedBase64Globals(t *testing.T) {
 	t.Parallel()
-	h := startWorker(t, "test-b64", 1)
+	h := startWorker(t, "test-no-b64-globals", 1)
 	h.initOK(nil, nil)
-	done, _ := h.evalSimple(1, `
-		const ws = __evenerBase64ToU8__(" aG k= ");
-		const url = __evenerBase64ToU8__("-_8=");
-		const bare = __evenerBase64ToU8__("=");
-		const bare2 = __evenerBase64ToU8__("==");
-		return [ws.length, ws[0], ws[1], url.length, url[0], url[1], bare.length, bare2.length].join("|");
-	`)
+	done, _ := h.evalSimple(1, `return typeof globalThis.__evenerU8ToBase64__ + "|" + typeof globalThis.__evenerBase64ToU8__;`)
 	if !done.OK {
 		t.Fatalf("cell failed: %s", done.Error)
 	}
 	var got string
-	if err := json.Unmarshal(done.Result, &got); err != nil {
-		t.Fatalf("decode result: %v", err)
+	if err := json.Unmarshal(done.Result, &got); err != nil || got != "undefined|undefined" {
+		t.Fatalf("base64 globals = %q (err=%v), want \"undefined|undefined\"", got, err)
 	}
-	if want := "2|104|105|2|251|255|0|0"; got != want {
-		t.Fatalf("ambient base64 decode = %q, want %q", got, want)
+}
+
+func TestCompileCellBlankedImportPreservesStatementBoundaryBeforeArrayLiteral(t *testing.T) {
+	t.Parallel()
+	h := startWorker(t, "test-import-asi", 1)
+	initBuiltinWorker(t, h, nil, nil)
+	done, _ := h.evalSimple(1, "const out = []\nout.push('start')\nimport f from 'fs';\n[typeof f.readFileSync].forEach(v => out.push(v))\nreturn out.join('|')")
+	if !done.OK {
+		t.Fatalf("ASI import cell failed: code=%q err=%q", done.ErrorCode, done.Error)
+	}
+	var got string
+	if err := json.Unmarshal(done.Result, &got); err != nil || got != "start|function" {
+		t.Fatalf("ASI import result = %q (err=%v), want %q", got, err, "start|function")
 	}
 }
