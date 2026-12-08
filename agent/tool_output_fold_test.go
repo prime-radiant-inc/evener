@@ -1160,3 +1160,68 @@ func TestToolOutputFold_StrategyOnlyOutputLimitPreservesRegistryResultAcrossLive
 		t.Fatalf("resumed grep output changed under Strategy=tail override: got len=%d want len=%d", len(resumedOut), len(liveOut))
 	}
 }
+
+func TestToolOutputFold_LineWindowedShortShellDeliversOneTurnPreviewThenFolds(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	// 150 short lines (~2.4 KiB < 6 KiB shellRideWholeBytes, > 120 default MaxLines):
+	// disp.Keep windows rendered into a job digest, so Turn k must still deliver
+	// the full 150 lines uncached rather than forcing an extra read_transcript round.
+	var lines []string
+	for i := range 150 {
+		tag := "item"
+		if i == 75 {
+			tag = "SHORT_LINE_MID_5501"
+		}
+		lines = append(lines, fmt.Sprintf("%03d %s", i, tag))
+	}
+	if err := os.WriteFile(filepath.Join(dir, "short150.txt"), []byte(strings.Join(lines, "\n")+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	c := llm.NewClient()
+	adapter := newFakeAdapter("anthropic",
+		func(llm.Request) llm.Response {
+			return agenttest.ToolCallResponse(llm.ToolCallData{
+				ID:        "sh_150",
+				Name:      "shell",
+				Arguments: json.RawMessage(`{"command":"cat short150.txt","intent":"Listing 150 short lines"}`),
+				Type:      "function",
+			})
+		},
+		func(llm.Request) llm.Response {
+			return agenttest.ToolCallResponse(llm.ToolCallData{
+				ID:        "ls_after_150",
+				Name:      "list_dir",
+				Arguments: json.RawMessage(`{"intent":"Checking workspace"}`),
+				Type:      "function",
+			})
+		},
+		func(llm.Request) llm.Response {
+			return agenttest.ToolCallResponse(communicateCall("done_150", "ok"))
+		},
+	)
+	c.Register(adapter)
+
+	sess := newSession(t, withClient(c), withProfile(newAnthropicProfile("claude-test")), withDir(dir), withConfig(SessionConfig{
+		StateDir:        t.TempDir(),
+		MemoryStateRoot: t.TempDir(),
+		MemoryProjectID: "fold-short-150-lines",
+		AgentsDocPath:   filepath.Join(t.TempDir(), "no-AGENTS.md"),
+	}))
+	defer sess.Close()
+
+	if _, err := sess.ProcessInput(tripwireCtx(t), "cat short150.txt", nil); err != nil {
+		t.Fatalf("ProcessInput: %v", err)
+	}
+	reqs := adapter.Requests()
+	if len(reqs) < 3 {
+		t.Fatalf("requests = %d, want >= 3", len(reqs))
+	}
+	if !strings.Contains(toolResultTextForCall(reqs[1], "sh_150"), "SHORT_LINE_MID_5501") {
+		t.Fatal("Turn k dropped middle lines of 150-line <6 KiB disp.Keep shell result")
+	}
+	if strings.Contains(toolResultTextForCall(reqs[2], "sh_150"), "SHORT_LINE_MID_5501") {
+		t.Fatal("Turn k+1 failed to fold 150-line shell result to digest")
+	}
+}

@@ -744,6 +744,9 @@ func marshalCompleteOrHandleResult(res shellResult, maxChars, maxLines int, turn
 	}
 	isErr := res.Status == string(jobstore.StatusFailed)
 	var uncachedTurnOutput string
+	// Every disp.Keep completion (byte, char, or line bound) replaces rendered
+	// with a compact digest, so every retained foreground completion receives a
+	// bounded one-turn preview before folding to that digest on the next turn.
 	if !isErr && ref != "" && len(res.Output) > 0 && maxLines != 1 {
 		uncachedTurnOutput = formatOneTurnPreview(res.Output, res.TotalBytes, res.DroppedBytes, ref, footer)
 	}
