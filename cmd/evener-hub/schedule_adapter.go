@@ -399,11 +399,14 @@ func (a *hubScheduleAdapter) PollTurn(ctx context.Context, ref, sessionID, turnI
 	if turnFound && isTerminalRunStatus(rs.Status) {
 		return rs, nil
 	}
-	if sessionFound && isDeadSessionError(liveErr) {
-		if a.cfg.Roster == nil || rosterEstablishesAbsence(ctx, a.cfg, appwire.ThreadReadParams{Ref: ref, ThreadID: sessionID}) {
+	if isDeadSessionError(liveErr) {
+		if a.cfg.Roster != nil && !rosterEstablishesAbsence(ctx, a.cfg, appwire.ThreadReadParams{Ref: ref, ThreadID: sessionID}) {
+			return schedule.RunStatus{}, liveErr
+		}
+		if sessionFound {
 			return schedule.RunStatus{DaemonDead: true}, nil
 		}
-		return schedule.RunStatus{}, liveErr
+		return schedule.RunStatus{}, fmt.Errorf("%w: %w", schedule.ErrTargetMissing, liveErr)
 	}
 
 	if isScheduleTargetMissingError(a.cfg, ref, liveErr) {

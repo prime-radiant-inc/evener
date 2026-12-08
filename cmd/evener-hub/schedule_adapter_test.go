@@ -2468,3 +2468,60 @@ func TestScheduleAdapter_LookupCreatedResolvesInitialTurnMutationID(t *testing.T
 		t.Fatalf("LookupCreated(unreachable peer lookup err) = %v, want non-ErrTargetMissing error", err)
 	}
 }
+
+func TestScheduleAdapter_PollTurnSessionlessDeadErrorRequiresRosterAbsence(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+
+	const sessionID = "02wMz5Txv5aIxgf9yVdd0N"
+	const ref = "local:" + sessionID
+
+	// Subcase 1: fresh session not in Past, LocalDaemonSource returns
+	// isDeadSessionError, and Roster has an unconfirmed claim (discovery error).
+	// PollTurn must defer (return non-ErrTargetMissing error), never settle.
+	f := newScheduleAdapterFixture(t, nil)
+	runDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(runDir, "424242.json"), []byte("{"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	incompleteRoster := hubcore.NewRoster(runDir, nil).SetProcessAlive(func(int) bool { return true })
+	incompleteRoster.Refresh()
+	f.cfg.Roster = incompleteRoster
+	f.adapter.cfg = f.cfg
+
+	if rs, err := f.adapter.PollTurn(ctx, ref, sessionID, "turn_m1"); err == nil || errors.Is(err, schedule.ErrTargetMissing) || rs.DaemonDead {
+		t.Fatalf("PollTurn(sessionless, incomplete roster) = (%+v, %v), want deferred non-target-missing error", rs, err)
+	}
+
+	// Subcase 2: incompatible live owner in Roster (route miss, not absence).
+	incompatibleRoster := hubcore.NewRosterWithEntries(hubcore.LiveEntry{
+		Entry:     rendezvous.Entry{PID: 4242, Protocol: "evener-appwire-v4", ThreadID: sessionID, SessionID: sessionID},
+		SessionID: sessionID,
+		Status:    appwire.ThreadStatusRestartRequired,
+	})
+	f.cfg.Roster = incompatibleRoster
+	f.adapter.cfg = f.cfg
+
+	if rs, err := f.adapter.PollTurn(ctx, ref, sessionID, "turn_m1"); err == nil || errors.Is(err, schedule.ErrTargetMissing) || rs.DaemonDead {
+		t.Fatalf("PollTurn(sessionless, incompatible owner) = (%+v, %v), want deferred non-target-missing error", rs, err)
+	}
+
+	// Subcase 3: Roster confirms absence on sessionless target -> ErrTargetMissing.
+	absentRoster := hubcore.NewRoster("", nil)
+	f.cfg.Roster = absentRoster
+	f.adapter.cfg = f.cfg
+
+	if _, err := f.adapter.PollTurn(ctx, ref, sessionID, "turn_m1"); !errors.Is(err, schedule.ErrTargetMissing) {
+		t.Fatalf("PollTurn(sessionless, confirmed absence) = %v, want ErrTargetMissing", err)
+	}
+
+	// Subcase 4: session in Past + Roster confirms absence -> DaemonDead=true.
+	daemon := newScheduleTestDaemon(t, f.stateDir, f.workDir, true, nil)
+	savedID := daemon.entry.SessionID
+	savedRef := daemon.ref
+	daemon.close()
+	f.cfg.Past.RefreshOne(savedID)
+	if rs, err := f.adapter.PollTurn(ctx, savedRef, savedID, "turn-unrecorded"); err != nil || !rs.DaemonDead {
+		t.Fatalf("PollTurn(saved session, confirmed absence) = (%+v, %v), want DaemonDead=true, nil err", rs, err)
+	}
+}
