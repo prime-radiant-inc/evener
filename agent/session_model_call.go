@@ -322,16 +322,13 @@ func (s *Session) prepareModelRequestWithError(ctx context.Context, round int, t
 	// rather than taking another one. Do not drop the copy above as redundant
 	// work — it is what keeps the boundary paired with the history this round
 	// actually expands (see the G4 note there).
-	var uncachedTailCount int
 	scope := replayScope{
-		Instance:         profile.ID(),
-		Model:            profile.Model(),
-		WireID:           profile.Resolved().WireID,
-		Protocol:         profile.Protocol(),
-		InFlightFrom:     inFlightFrom,
-		ResultToolName:   s.resultToolName(),
-		unfoldedPreviews: unfoldedPreviews,
-		uncachedTailOut:  &uncachedTailCount,
+		Instance:       profile.ID(),
+		Model:          profile.Model(),
+		WireID:         profile.Resolved().WireID,
+		Protocol:       profile.Protocol(),
+		InFlightFrom:   inFlightFrom,
+		ResultToolName: s.resultToolName(),
 		dropsToolResult: func(tr *llm.ToolResultData) bool {
 			_, rejected := suppressedDocuments[tr.ToolCallID]
 			return rejected
@@ -464,31 +461,17 @@ func (s *Session) prepareModelRequestWithError(ctx context.Context, round int, t
 	history = s.projectUserImagesForTarget(profile, history, presentedTurns, scope)
 
 	req = s.buildModelRequest(profile, sys, history, toolDefs, reasoningEffort, toolDefsJSONBytes)
-	req.UncachedTailMessages = uncachedTailCount
 	req = s.attachFullHistoryInputEstimate(req, historyTurns, len(sys))
+	baseReq := req
 	// The round's route is priced here, once: the tool list the builder emits is
 	// the same list for this request at every admission and estimate below, so
 	// initial admission, the continuation shadow, continuation planning, the
 	// skill rebuild, and final admission all reuse one measurement. It rides the
 	// round's one handoff to the model call.
 	route := s.priceRoundRoute(profile, req)
-	s.setRoundFallbackSource(sys, untrimmedHistory, presentedTurns, scope, route)
+	s.setRoundFallbackSourceWithPreviews(sys, untrimmedHistory, presentedTurns, scope, route, unfoldedPreviews)
 	var budget llm.TokenBudget
-	req, budget, err = route.admit(req)
-	if previewNeedsDigestRetry(profile, req, budget, err) && s.clearPendingToolPreviews() {
-		scope.unfoldedPreviews = nil
-		uncachedTailCount = 0
-		history = expandHistory(presentedTurns, scope)
-		untrimmedHistory = history
-		history = projectThinkingForTarget(profile, history)
-		history = s.projectToolResultMediaFor(profile, history)
-		history = s.projectUserImagesForTarget(profile, history, presentedTurns, scope)
-		req = s.buildModelRequest(profile, sys, history, toolDefs, reasoningEffort, toolDefsJSONBytes)
-		req = s.attachFullHistoryInputEstimate(req, historyTurns, len(sys))
-		s.setRoundFallbackSource(sys, untrimmedHistory, presentedTurns, scope, route)
-		req, budget, err = route.admit(req)
-	}
-	if err != nil {
+	if req, budget, err = route.admit(req); err != nil {
 		return profile, sys, history, req, nil, reasoningEffort, err
 	}
 	initialBudget := budget
@@ -503,7 +486,7 @@ func (s *Session) prepareModelRequestWithError(ctx context.Context, round int, t
 	// The turns the delta carries come back with it: staging must credit only
 	// the inline deliveries this call actually presents.
 	var deltaTurns []schema.Turn
-	req, fullHistory, deltaTurns = s.planResponsesContinuation(ctx, profile, route, req, presentedTurns, true, heldDropped || req.UncachedTailMessages > 0)
+	req, fullHistory, deltaTurns = s.planResponsesContinuation(ctx, profile, route, req, presentedTurns, true, heldDropped)
 	if req, budget, err = route.admit(req); err != nil {
 		return profile, sys, history, req, fullHistory, reasoningEffort, err
 	}
@@ -598,19 +581,16 @@ func (s *Session) prepareModelRequestWithError(ctx context.Context, round int, t
 			untrimmedHistory = append(untrimmedHistory, message)
 		}
 		presentedTurns = append(slices.Clip(presentedTurns), appended...)
-		if uncachedTailCount > 0 {
-			uncachedTailCount += len(appended)
-		}
 		req = s.buildModelRequest(profile, sys, history, toolDefs, reasoningEffort, toolDefsJSONBytes)
-		req.UncachedTailMessages = uncachedTailCount
-		s.setRoundFallbackSource(sys, untrimmedHistory, presentedTurns, scope, route)
+		s.setRoundFallbackSourceWithPreviews(sys, untrimmedHistory, presentedTurns, scope, route, unfoldedPreviews)
 		req = s.attachFullHistoryInputEstimate(req, historyTurns, len(sys))
+		baseReq = req
 		budgetedReq, budgeted, budgetErr := route.admit(req)
 		if budgetErr != nil {
 			return true, budgetErr
 		}
 		req, budget = budgetedReq, budgeted
-		req, fullHistory, deltaTurns = s.planResponsesContinuation(ctx, profile, route, req, presentedTurns, true, heldDropped || req.UncachedTailMessages > 0)
+		req, fullHistory, deltaTurns = s.planResponsesContinuation(ctx, profile, route, req, presentedTurns, true, heldDropped)
 		budgetedReq, budgeted, budgetErr = route.admit(req)
 		if budgetErr != nil {
 			return true, budgetErr
@@ -655,6 +635,10 @@ func (s *Session) prepareModelRequestWithError(ctx context.Context, round int, t
 		if _, err := rebuildForAppendedSkillTurns(); err != nil {
 			return profile, sys, history, req, fullHistory, reasoningEffort, err
 		}
+	}
+	if ovReq, ovBudget, ok := s.tryOverlayPendingToolPreviews(profile, route, baseReq, presentedTurns, unfoldedPreviews); ok {
+		req, fullHistory, deltaTurns, budget = ovReq, nil, nil, ovBudget
+		s.warnOutputReduction(profile, budget)
 	}
 	// Stage the mid-turn attention this round's request presents. The guard
 	// inside is the single gate, whichever path built the history; staging
@@ -1277,9 +1261,7 @@ func (s *Session) projectUserImagesForTarget(profile *provider.Profile, messages
 	// from is the message index where the in-flight turn begins. The boundary
 	// is recorded one past the input the turn accepted, so the opening prompt
 	// itself sits before it and is retained by keep below.
-	prefixScope := scope
-	prefixScope.uncachedTailOut = nil
-	from := len(expandHistory(turns[:min(max(scope.InFlightFrom, 0), len(turns))], prefixScope))
+	from := len(expandHistory(turns[:min(max(scope.InFlightFrom, 0), len(turns))], scope))
 	keep := -1
 	if s != nil {
 		s.mu.Lock()
@@ -1582,11 +1564,12 @@ func isProviderTerminalError(err error) bool {
 // rather than two: route is the resolved row admission decides against with the
 // byte count of the tool list it emits, measured once during preparation.
 type roundFallbackSource struct {
-	system  string
-	history []llm.Message
-	turns   []schema.Turn
-	scope   replayScope
-	route   roundRoute
+	system   string
+	history  []llm.Message
+	turns    []schema.Turn
+	scope    replayScope
+	route    roundRoute
+	previews map[string]string
 }
 
 // setRoundFallbackSource records the source the fallback chain lays its own
@@ -1594,8 +1577,12 @@ type roundFallbackSource struct {
 // the primary's projections replace the slice they return rather than the
 // messages it holds, so this remains the unprojected input either way.
 func (s *Session) setRoundFallbackSource(system string, history []llm.Message, turns []schema.Turn, scope replayScope, route roundRoute) {
+	s.setRoundFallbackSourceWithPreviews(system, history, turns, scope, route, nil)
+}
+
+func (s *Session) setRoundFallbackSourceWithPreviews(system string, history []llm.Message, turns []schema.Turn, scope replayScope, route roundRoute, previews map[string]string) {
 	s.mu.Lock()
-	s.roundFallbackSource = roundFallbackSource{system: system, history: history, turns: turns, scope: scope, route: route}
+	s.roundFallbackSource = roundFallbackSource{system: system, history: history, turns: turns, scope: scope, route: route, previews: previews}
 	s.roundFallbackSourceSet = true
 	s.mu.Unlock()
 }
@@ -2426,15 +2413,13 @@ func (s *Session) callModelWithFallback(ctx context.Context, profile *provider.P
 			// test that seeds no turns keeps the round's history.
 			fbBaseReq := req
 			if len(fallbackSource.turns) > 0 {
-				var fbUncached int
 				scope := fallbackSource.scope
-				scope.uncachedTailOut = &fbUncached
 				scope.Instance, scope.Model, scope.WireID, scope.Protocol = fbProfile.ID(), fbProfile.Model(), fbProfile.Resolved().WireID, fbProfile.Protocol()
 				scope.canonicalModel = func(model string) string { return s.canonicalModelID(fbProfile.ID(), model) }
 				fallbackTurns := expandHistory(fallbackSource.turns, scope)
 				fallbackHistory = s.requestMessages(fallbackSource.system,
 					s.projectUserImagesForTarget(fbProfile, fallbackTurns, fallbackSource.turns, scope))
-				fbBaseReq.UncachedTailMessages = fbUncached
+				fbBaseReq.UncachedTailMessages = 0
 			}
 			fbReq, fallbackRoute, ok := s.responsesContinuationFallbackRequest(fbProfile, fbBaseReq, fallbackHistory, origEffort)
 			if !ok {
@@ -2442,23 +2427,10 @@ func (s *Session) callModelWithFallback(ctx context.Context, profile *provider.P
 			}
 			var budget llm.TokenBudget
 			fbReq, budget, budgetErr := fallbackRoute.admit(fbReq)
-			if previewNeedsDigestRetry(fbProfile, fbReq, budget, budgetErr) && len(fallbackSource.turns) > 0 {
-				digestScope := fallbackSource.scope
-				digestScope.unfoldedPreviews = nil
-				digestScope.uncachedTailOut = nil
-				digestScope.Instance, digestScope.Model, digestScope.WireID, digestScope.Protocol = fbProfile.ID(), fbProfile.Model(), fbProfile.Resolved().WireID, fbProfile.Protocol()
-				digestScope.canonicalModel = func(model string) string { return s.canonicalModelID(fbProfile.ID(), model) }
-				digestTurns := expandHistory(fallbackSource.turns, digestScope)
-				digestHistory := s.requestMessages(fallbackSource.system,
-					s.projectUserImagesForTarget(fbProfile, digestTurns, fallbackSource.turns, digestScope))
-				digestBaseReq := req
-				digestBaseReq.UncachedTailMessages = 0
-				if digestReq, digestRoute, digestOK := s.responsesContinuationFallbackRequest(fbProfile, digestBaseReq, digestHistory, origEffort); digestOK {
-					fbReq, fallbackRoute = digestReq, digestRoute
-					fbReq, budget, budgetErr = fallbackRoute.admit(fbReq)
-				}
-			}
 			if budgetErr == nil {
+				if ovReq, ovBudget, ovOK := s.tryOverlayPendingToolPreviews(fbProfile, fallbackRoute, fbReq, fallbackSource.turns, fallbackSource.previews); ovOK {
+					fbReq, budget = ovReq, ovBudget
+				}
 				s.warnOutputReduction(fbProfile, budget)
 			}
 			// Group-transition reset (spec: "Group-transition reset"): OnReset
@@ -2840,9 +2812,6 @@ type replayScope struct {
 	// latched native-image-unsupported (such as a latched fallback while the
 	// primary is unavailable).
 	annotateLatchedImageDrop func(tr *llm.ToolResultData) string
-
-	unfoldedPreviews map[string]string
-	uncachedTailOut  *int
 }
 
 const toolResultUnencodableImageOmissionNote = "[tool image omitted: unable to encode image for model request]"
@@ -3315,13 +3284,6 @@ func expandHistory(historyTurns []schema.Turn, scope replayScope) []llm.Message 
 		clear(pendingToolCalls)
 	}
 
-	hasPreviews := len(scope.unfoldedPreviews) > 0
-	lastConsumingIdx := -1
-	if hasPreviews {
-		lastConsumingIdx = lastConsumingTurnIndex(historyTurns)
-	}
-	firstUncachedIdx := -1
-
 	for i, t := range historyTurns {
 		if t.Kind.TranscriptOnly() {
 			// Never sent to the model, and interrupts no tool round.
@@ -3346,13 +3308,11 @@ func expandHistory(historyTurns []schema.Turn, scope replayScope) []llm.Message 
 			}
 		case schema.TurnToolResults:
 			// Expand aggregated tool results into individual messages.
-			allowPreview := hasPreviews && i > lastConsumingIdx
 			for _, p := range t.Message.Content {
 				if p.Kind == llm.ContentToolResult && p.ToolResult != nil {
 					tr := *p.ToolResult
 					_, pairedWebSearch := omittedWebSearchCallIDs[tr.ToolCallID]
-					omitWS := scope.omitsLegacyWebSearchTool(inFlight) && (tr.Name == "web_search" || pairedWebSearch)
-					if omitWS {
+					if scope.omitsLegacyWebSearchTool(inFlight) && (tr.Name == "web_search" || pairedWebSearch) {
 						tr.Content = omittedWebSearchToolOutputText
 					}
 					droppedDocument := len(tr.ImageData) > 0 && scope.dropsToolResult != nil && scope.dropsToolResult(p.ToolResult)
@@ -3366,13 +3326,6 @@ func expandHistory(historyTurns []schema.Turn, scope replayScope) []llm.Message 
 					}
 					if droppedDocument && scope.annotateDroppedToolResult {
 						annotateSuppressedToolResult(&tr)
-					} else if allowPreview && !omitWS {
-						if preview, ok := scope.unfoldedPreviews[tr.ToolCallID]; ok && preview != "" {
-							tr.Content = preview
-							if firstUncachedIdx < 0 {
-								firstUncachedIdx = len(history)
-							}
-						}
 					}
 					history = append(history, llm.Message{
 						Role:       llm.RoleTool,
@@ -3434,9 +3387,6 @@ func expandHistory(historyTurns []schema.Turn, scope replayScope) []llm.Message 
 		}
 	}
 	flushDeferredSteering()
-	if scope.uncachedTailOut != nil && firstUncachedIdx >= 0 {
-		*scope.uncachedTailOut = len(history) - firstUncachedIdx
-	}
 	return history
 }
 

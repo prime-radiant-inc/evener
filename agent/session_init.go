@@ -221,7 +221,14 @@ func escapeHistoryWithSessionProvenance(history []schema.Turn, divergenceTurn in
 // must never decide what an inherited turn was. The prefix is decided by its own
 // kinds and the write-path text shape alone.
 func escapeInheritedHistory(inherited []transcript.Entry) []schema.Turn {
-	return escapeNotesHistoryTurns(ResumeHistory(inherited), nil)
+	return escapeInheritedHistoryWithLimits(inherited, nil)
+}
+
+func escapeInheritedHistoryWithLimits(inherited []transcript.Entry, limits map[string]schema.ToolOutputLimit) []schema.Turn {
+	superseded := supersededDelegateAttentionIDs(inherited)
+	turns, insertions := resumeHistoryIndexedWithSuperseded(inherited, superseded)
+	turns = escapeNotesHistoryTurns(turns, nil)
+	return foldTranscriptGrepResults(turns, inherited, superseded, insertions, true, limits)
 }
 
 // initEnvContext constructs the session's environment-context collector and
@@ -570,7 +577,7 @@ func NewSession(client *llm.Client, profile *provider.Profile, env execenv.Execu
 		// escaped copy, exactly as the parent's own requests do. The child's own
 		// transcript is seeded from inheritedContext below, so it keeps the raw
 		// text for display.
-		s.history = escapeInheritedHistory(inheritedContext)
+		s.history = escapeInheritedHistoryWithLimits(inheritedContext, s.cfg.ToolOutputLimits)
 		s.restoreMemoryProjection(s.history)
 		boundary := schema.NewTurn(schema.TurnSteering, llm.User("The conversation above is inherited context from your parent. You are a separate delegate. Use that history as background for the assignment that follows; your own role, tools, permissions, and working directory govern this session."))
 		s.history = append(s.history, boundary)
@@ -1185,6 +1192,9 @@ func RestoreSessionFromMetaWithConfig(client *llm.Client, profile *provider.Prof
 		divergenceTurn = resumedDivergence(transcriptEntries, divergenceTurn, repairInsertions, superseded)
 	}
 	resumeHistory = escapeHistoryWithSessionProvenance(resumeHistory, divergenceTurn, clientMutations.steeringOrigins())
+	if len(transcriptEntries) > 0 {
+		resumeHistory = foldTranscriptGrepResults(resumeHistory, transcriptEntries, superseded, repairInsertions, false, cfg.ToolOutputLimits)
+	}
 	restoredClientMutationTurns := make(map[string]string)
 	restoredClientMutationItems := make(map[string]clientMutationTranscriptItems)
 	for _, entry := range transcriptEntries {

@@ -115,12 +115,11 @@ func shellInlineDigestWithinWithRef(full string, total, dropped int64, lineBudge
 			headLines, tailLines = min(avail/2, shellDigestLines), min(avail-avail/2, shellDigestLines)
 		}
 	}
-	halfBudget := shellDigestHalfBytes
+	headBudget, tailBudget := shellDigestHalfBytes, shellDigestHalfBytes
 	if transcriptRef != "" {
-		markerAllowance := (len(transcriptRef) + 32) / 2
-		halfBudget = max(shellDigestHalfBytes-markerAllowance, 192)
+		headBudget = max(shellDigestHalfBytes-(len(transcriptRef)+32), 192)
 	}
-	head, headCount, tail, tailCount := shellInlineDigestSlices(full, halfBudget, halfBudget, headLines, tailLines)
+	head, headCount, tail, tailCount := shellInlineDigestSlices(full, headBudget, tailBudget, headLines, tailLines)
 	for {
 		digest := assembleOutputDigestWithRef(head, tail, total, dropped, transcriptRef)
 		if charBudget <= 0 || len([]rune(digest)) <= charBudget {

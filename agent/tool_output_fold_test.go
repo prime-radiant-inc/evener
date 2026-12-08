@@ -21,6 +21,7 @@ import (
 var (
 	jobRefTokenRe      = regexp.MustCompile(`job:job_[A-Za-z0-9_]+`)
 	offsetBytesTokenRe = regexp.MustCompile(`offset_bytes=(\d+)`)
+	expandTurnTokenRe  = regexp.MustCompile(`expand_turn=(\d+)`)
 )
 
 func TestToolOutputFold_ShellDeliversOneTurnPreviewThenFoldsWithRecoverableJobRef(t *testing.T) {
@@ -382,8 +383,7 @@ func TestToolOutputFold_ExpandHistoryReplayRespectsConsumptionBoundary(t *testin
 	}
 
 	previews := map[string]string{"tc1": "FULL_PREVIEW_BODY"}
-	var uncachedBefore int
-	beforeMsgs := expandHistory(turns, replayScope{unfoldedPreviews: previews, uncachedTailOut: &uncachedBefore})
+	beforeMsgs, uncachedBefore := overlayPendingToolPreviewsMessages(expandHistory(turns, replayScope{}), turns, previews)
 	if uncachedBefore != 1 {
 		t.Fatalf("unconsumed uncachedBefore = %d, want 1", uncachedBefore)
 	}
@@ -396,8 +396,7 @@ func TestToolOutputFold_ExpandHistoryReplayRespectsConsumptionBoundary(t *testin
 		AcceptedReply: true,
 		Message:       llm.Assistant("inspected"),
 	})
-	var uncachedAfter int
-	afterMsgs := expandHistory(consumedTurns, replayScope{unfoldedPreviews: previews, uncachedTailOut: &uncachedAfter})
+	afterMsgs, uncachedAfter := overlayPendingToolPreviewsMessages(expandHistory(consumedTurns, replayScope{}), consumedTurns, previews)
 	if uncachedAfter != 0 {
 		t.Fatalf("consumed uncachedAfter = %d, want 0", uncachedAfter)
 	}
@@ -411,8 +410,7 @@ func TestToolOutputFold_ExpandHistoryReplayRespectsConsumptionBoundary(t *testin
 		AcceptedReply: false,
 		Message:       llm.Assistant("partial pause_turn prose"),
 	})
-	var uncachedPaused int
-	pausedMsgs := expandHistory(pausedTurns, replayScope{unfoldedPreviews: previews, uncachedTailOut: &uncachedPaused})
+	pausedMsgs, uncachedPaused := overlayPendingToolPreviewsMessages(expandHistory(pausedTurns, replayScope{}), pausedTurns, previews)
 	if uncachedPaused != 2 {
 		t.Fatalf("paused uncachedPaused = %d, want 2 (tool + partial assistant)", uncachedPaused)
 	}
@@ -428,6 +426,22 @@ func TestToolOutputFold_PreviewStaysWithin32KiBOnLongSingleLine(t *testing.T) {
 	got := formatOneTurnPreview(raw, int64(len(raw)), 0, "job:job_0123456789abcdef_0123456789ab", footer)
 	if len(got) > oneTurnPreviewItemMaxBytes {
 		t.Fatalf("preview len = %d, want <= %d", len(got), oneTurnPreviewItemMaxBytes)
+	}
+}
+
+func TestToolOutputFold_DigestWithRefPreserves500ByteFinalDiagnosticLine(t *testing.T) {
+	t.Parallel()
+	var b strings.Builder
+	for i := range 60 {
+		fmt.Fprintf(&b, "build step %02d ok %s\n", i, strings.Repeat("p", 40))
+	}
+	finalDiag := "FINAL_DIAG_500: " + strings.Repeat("d", 483) + "\n"
+	b.WriteString(finalDiag)
+	raw := b.String()
+
+	got := shellInlineDigestWithinWithRef(raw, int64(len(raw)), 0, 0, shellToolResultDefaultMaxChars, "job:job_0123456789abcdef_0123456789ab")
+	if !strings.Contains(got, "FINAL_DIAG_500:") {
+		t.Fatalf("digest with transcriptRef dropped 500-byte final diagnostic line:\n%s", got)
 	}
 }
 
@@ -619,6 +633,166 @@ func TestToolOutputFold_LocalContextBudgetAdmissionRetriesWithDigest(t *testing.
 			t.Fatal("budget-thinking starvation should have fallen back to digest")
 		}
 	})
+
+	t.Run("tight_primary_declines_preview_while_larger_fallback_still_receives_it", func(t *testing.T) {
+		t.Parallel()
+		fbDir := t.TempDir()
+		if err := os.WriteFile(filepath.Join(fbDir, "tight.log"), []byte(strings.Join(lines, "\n")+"\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+
+		fbc := llm.NewClient()
+		permErr := llm.ErrorFromHTTPStatus("lunaroute", 403, "primary quota exceeded", nil, nil)
+		primaryCalls := 0
+		var primaryTurnK string
+		var primaryUncached int
+		var fbDelivered string
+		var fbUncached int
+		fbAdapter := &agenttest.ModelTrackingAdapter{
+			Provider: "lunaroute",
+			Respond: func(req llm.Request) (llm.Response, error) {
+				if req.Model == "large-fallback" {
+					fbDelivered = toolResultTextForCall(req, "sh_fb_large")
+					fbUncached = req.UncachedTailMessages
+					return agenttest.ToolCallResponse(communicateCall("done_fb_large", "ok")), nil
+				}
+				primaryCalls++
+				if primaryCalls == 1 {
+					return agenttest.ToolCallResponse(llm.ToolCallData{
+						ID:        "sh_fb_large",
+						Name:      "shell",
+						Arguments: json.RawMessage(`{"command":"cat tight.log","intent":"Inspecting tight log"}`),
+						Type:      "function",
+					}), nil
+				}
+				primaryTurnK = toolResultTextForCall(req, "sh_fb_large")
+				primaryUncached = req.UncachedTailMessages
+				return llm.Response{}, permErr
+			},
+		}
+		fbc.Register(fbAdapter)
+
+		primary := resolveTestProfile("lunaroute", lunarouteInstance(map[string]registry.Model{
+			"tiny-primary": {
+				Caps: registry.Caps{Reasoning: new(false), ContextWindow: new(9_500)},
+			},
+			"large-fallback": {
+				Caps: registry.Caps{Reasoning: new(false), ContextWindow: new(200_000)},
+			},
+		}), "tiny-primary")
+
+		policy := llm.RetryPolicy{MaxRetries: 0}
+		fbSess, err := NewSession(fbc, withTestSessionNamer(fbc, primary), execenv.NewLocalExecutionEnvironment(fbDir), SessionConfig{
+			StateDir:        t.TempDir(),
+			MemoryStateRoot: t.TempDir(),
+			MemoryProjectID: "fold-fb-large",
+			AgentsDocPath:   filepath.Join(t.TempDir(), "no-AGENTS.md"),
+			LLMRetryPolicy:  &policy,
+			ModelFallbacks:  []string{"large-fallback"},
+		})
+		if err != nil {
+			t.Fatalf("NewSession: %v", err)
+		}
+		defer fbSess.Close()
+
+		if _, err := fbSess.ProcessInput(tripwireCtx(t), "inspect tight.log", nil); err != nil {
+			t.Fatalf("ProcessInput: %v", err)
+		}
+		if strings.Contains(primaryTurnK, "TIGHT_BUDGET_MIDDLE_9912") || primaryUncached != 0 {
+			t.Fatalf("tight primary should have dispatched digest (uncached=%d len=%d)", primaryUncached, len(primaryTurnK))
+		}
+		if !strings.Contains(fbDelivered, "TIGHT_BUDGET_MIDDLE_9912") {
+			t.Fatalf("larger fallback lost one-turn preview after tight primary declined (len=%d)", len(fbDelivered))
+		}
+		if fbUncached < 1 {
+			t.Fatalf("larger fallback UncachedTailMessages = %d, want >= 1", fbUncached)
+		}
+	})
+
+	t.Run("appended_skill_reload_overflowing_preview_falls_back_to_digest", func(t *testing.T) {
+		t.Parallel()
+		skDir := t.TempDir()
+		if err := os.WriteFile(filepath.Join(skDir, "tight.log"), []byte(strings.Join(lines, "\n")+"\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		skillsRoot := t.TempDir()
+		heavySkillDir := filepath.Join(skillsRoot, "heavy-skill")
+		if err := os.MkdirAll(heavySkillDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		skillFile := filepath.Join(heavySkillDir, "SKILL.md")
+		skillBody := "---\nname: heavy-skill\ndescription: Heavy reload test skill\n---\nHEAVY_SKILL_SENTINEL_9911\n" + strings.Repeat("skill guidance line with padding words\n", 360)
+		if err := os.WriteFile(skillFile, []byte(skillBody), 0o644); err != nil {
+			t.Fatal(err)
+		}
+
+		skc := llm.NewClient()
+		var skSess *Session
+		skAdapter := newFakeAdapter("anthropic",
+			func(llm.Request) llm.Response {
+				// Window=18,500 fits the ~14,731-token preview BEFORE skill reload
+				// (leaving ~3,769 > 1,024 thinking tokens), while appending the ~3,500-token
+				// reloaded skill pushes preview total to ~18,231 (leaving < 1,024 tokens).
+				skSess.profile = withContextWindow(skSess.currentProfile(), 18_500)
+				skSess.mu.Lock()
+				skSess.skillLifecycle.Obligations = append(skSess.skillLifecycle.Obligations, schema.SkillDeliveryObligation{
+					InvocationID: "inv-skill-overflow",
+					Identity:     schema.SkillContentIdentity{Name: "heavy-skill", DeclaredName: "heavy-skill", Source: skillFile},
+					Route:        "model_tool",
+				})
+				skSess.skillLifecycle.Revision++
+				skSess.mu.Unlock()
+				return agenttest.ToolCallResponse(llm.ToolCallData{
+					ID:        "sh_skill_ov",
+					Name:      "shell",
+					Arguments: json.RawMessage(`{"command":"cat tight.log","intent":"Inspecting tight log"}`),
+					Type:      "function",
+				})
+			},
+			func(llm.Request) llm.Response {
+				return agenttest.ToolCallResponse(communicateCall("done_sk", "ok"))
+			},
+		)
+		skc.Register(skAdapter)
+
+		prof := newAnthropicProfile("claude-opus-4-5")
+		res := prof.Resolved()
+		res.Caps.ThinkingShape = new("budget")
+		res.Caps.Reasoning = new(true)
+		prof = prof.WithResolved(res)
+
+		skSess = newSession(t, withClient(skc), withProfile(prof), withDir(skDir), withConfig(SessionConfig{
+			StateDir:         t.TempDir(),
+			MemoryStateRoot:  t.TempDir(),
+			MemoryProjectID:  "fold-skill-overflow",
+			AgentsDocPath:    filepath.Join(t.TempDir(), "no-AGENTS.md"),
+			SkillsDirs:       []string{skillsRoot},
+			ReasoningEffort:  "medium",
+			CompactAtPercent: 99,
+		}))
+		defer skSess.Close()
+
+		if _, err := skSess.ProcessInput(tripwireCtx(t), "inspect tight.log", nil); err != nil {
+			t.Fatalf("ProcessInput: %v", err)
+		}
+		skReqs := skAdapter.Requests()
+		if len(skReqs) < 2 {
+			t.Fatalf("requests = %d, want >= 2", len(skReqs))
+		}
+		if skReqs[1].MaxTokens == nil || *skReqs[1].MaxTokens <= llm.MinimumThinkingBudgetTokens {
+			gotMT := 0
+			if skReqs[1].MaxTokens != nil {
+				gotMT = *skReqs[1].MaxTokens
+			}
+			t.Fatalf("Turn k MaxTokens after skill rebuild = %d, want > %d", gotMT, llm.MinimumThinkingBudgetTokens)
+		}
+		if !requestContainsText(skReqs[1], "HEAVY_SKILL_SENTINEL_9911") {
+			t.Fatal("Turn k request missing reloaded skill body")
+		}
+		if strings.Contains(toolResultTextForCall(skReqs[1], "sh_skill_ov"), "TIGHT_BUDGET_MIDDLE_9912") {
+			t.Fatal("skill-rebuild overflow should have fallen back to digest")
+		}
+	})
 }
 
 func TestToolOutputFold_CompactionPreservesSurvivingPendingPreview(t *testing.T) {
@@ -678,4 +852,200 @@ func TestToolOutputFold_CompactionPreservesSurvivingPendingPreview(t *testing.T)
 	if keptEvicted {
 		t.Fatal("evicted_old_call was not pruned from pendingToolPreviews during compaction")
 	}
+}
+
+func TestToolOutputFold_ForkContextAndResumeFoldConsumedGrepWithWorkingTranscriptRef(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	stateDir := t.TempDir()
+	memDir := t.TempDir()
+	noAgents := filepath.Join(t.TempDir(), "no-AGENTS.md")
+
+	// ~10 KiB across 150 lines: above oneTurnGrepFoldMinBytes (6 KiB) and below
+	// defaultToolLimit("grep") (20 KiB / 200 lines), so persisted transcript keeps
+	// the raw untruncated grep result.
+	var grepLines []string
+	for i := range 150 {
+		sentinel := "row"
+		if i == 75 {
+			sentinel = "GREP_CONSUMED_MID_4419"
+		}
+		grepLines = append(grepLines, fmt.Sprintf("NEEDLE_4419 %04d %s %s", i, sentinel, strings.Repeat("g", 44)))
+	}
+	if err := os.WriteFile(filepath.Join(dir, "corpus.txt"), []byte(strings.Join(grepLines, "\n")+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	type childCapture struct {
+		firstReq  llm.Request
+		secondReq llm.Request
+	}
+	childDone := make(chan childCapture, 1)
+	step := 0
+	var capturedFirst llm.Request
+	parentClient := llm.NewClient()
+	parentAdapter := newFakeAdapter("anthropic",
+		func(llm.Request) llm.Response {
+			step++
+			return agenttest.ToolCallResponse(llm.ToolCallData{
+				ID:        "grep_parent",
+				Name:      "grep",
+				Arguments: json.RawMessage(`{"pattern":"NEEDLE_4419","intent":"Searching corpus"}`),
+				Type:      "function",
+			})
+		},
+		func(llm.Request) llm.Response {
+			step++
+			return agenttest.ToolCallResponse(communicateCall("done_parent", "parent done"))
+		},
+		func(req llm.Request) llm.Response {
+			step++
+			capturedFirst = req
+			inherited := toolResultTextForCall(req, "grep_parent")
+			m := expandTurnTokenRe.FindStringSubmatch(inherited)
+			expandTurn := 0
+			if len(m) == 2 {
+				_, _ = fmt.Sscanf(m[1], "%d", &expandTurn)
+			}
+			readArgs, _ := json.Marshal(map[string]any{
+				"transcript_ref": "current",
+				"expand_turn":    expandTurn,
+				"intent":         "Recovering inherited grep output",
+			})
+			return agenttest.ToolCallResponse(llm.ToolCallData{
+				ID:        "child_read_tx",
+				Name:      "read_transcript",
+				Arguments: readArgs,
+				Type:      "function",
+			})
+		},
+		func(req llm.Request) llm.Response {
+			step++
+			childDone <- childCapture{firstReq: capturedFirst, secondReq: req}
+			return agenttest.ToolCallResponse(communicateCall("done_child", "child ok"))
+		},
+	)
+	parentClient.Register(parentAdapter)
+
+	parentSess := newSession(t, withClient(parentClient), withProfile(newAnthropicProfile("claude-test")), withDir(dir), withConfig(SessionConfig{
+		StateDir:         stateDir,
+		MemoryStateRoot:  memDir,
+		MemoryProjectID:  "fold-grep-rebuild",
+		AgentsDocPath:    noAgents,
+		MaxSubagentDepth: 2,
+	}))
+	defer parentSess.Close()
+
+	if _, err := parentSess.ProcessInput(tripwireCtx(t), "search corpus", nil); err != nil {
+		t.Fatalf("parent ProcessInput: %v", err)
+	}
+
+	// Saved parent transcript on disk must retain the full untruncated grep output.
+	rawParentTranscript, err := os.ReadFile(filepath.Join(stateDir, "sessions", parentSess.ID()+".transcript.jsonl"))
+	if err != nil {
+		t.Fatalf("read parent transcript: %v", err)
+	}
+	if !strings.Contains(string(rawParentTranscript), "GREP_CONSUMED_MID_4419") {
+		t.Fatal("saved parent transcript lost full grep output")
+	}
+
+	t.Run("restore_session", func(t *testing.T) {
+		savedMeta, err := schema.LoadSessionMeta(stateDir, parentSess.ID())
+		if err != nil {
+			t.Fatalf("LoadSessionMeta: %v", err)
+		}
+		restoreClient := llm.NewClient()
+		restoreAdapter := newFakeAdapter("anthropic",
+			func(llm.Request) llm.Response {
+				return agenttest.ToolCallResponse(communicateCall("done_restored", "restored ok"))
+			},
+		)
+		restoreClient.Register(restoreAdapter)
+
+		restored, err := RestoreSessionFromMetaWithConfig(
+			restoreClient,
+			newAnthropicProfile("claude-test"),
+			execenv.NewLocalExecutionEnvironment(dir),
+			savedMeta,
+			RestoreSessionConfig{
+				StateDir:        stateDir,
+				MemoryStateRoot: memDir,
+			},
+		)
+		if err != nil {
+			t.Fatalf("RestoreSessionFromMetaWithConfig: %v", err)
+		}
+		defer restored.Close()
+
+		if _, err := restored.ProcessInput(tripwireCtx(t), "continue after resume", nil); err != nil {
+			t.Fatalf("restored ProcessInput: %v", err)
+		}
+		rReqs := restoreAdapter.Requests()
+		if len(rReqs) < 1 {
+			t.Fatal("restored session issued no requests")
+		}
+		resumedGrep := toolResultTextForCall(rReqs[0], "grep_parent")
+		if strings.Contains(resumedGrep, "GREP_CONSUMED_MID_4419") {
+			t.Fatalf("resumed session replayed full 10 KiB grep instead of digest (len=%d)", len(resumedGrep))
+		}
+		if len(resumedGrep) >= 3500 {
+			t.Fatalf("resumed grep len = %d, want compact digest < 3500", len(resumedGrep))
+		}
+		m := expandTurnTokenRe.FindStringSubmatch(resumedGrep)
+		if len(m) != 2 {
+			t.Fatalf("resumed grep digest missing expand_turn recovery ref:\n%s", resumedGrep)
+		}
+		var expandTurn int
+		_, _ = fmt.Sscanf(m[1], "%d", &expandTurn)
+		readArgs, _ := json.Marshal(map[string]any{
+			"transcript_ref": "current",
+			"expand_turn":    expandTurn,
+			"intent":         "Recovering consumed grep turn after cold resume",
+		})
+		recovered := restored.reg.ExecuteCall(context.Background(), restored.env, llm.ToolCallData{
+			ID:        "restore_read_tx",
+			Name:      "read_transcript",
+			Arguments: readArgs,
+		})
+		if recovered.IsError || !strings.Contains(recovered.Output, "GREP_CONSUMED_MID_4419") {
+			t.Fatalf("restored read_transcript(current, expand_turn=%d) failed: err=%v out=%q", expandTurn, recovered.IsError, recovered.Output)
+		}
+	})
+
+	t.Run("fork_context_delegate", func(t *testing.T) {
+		dArgs, err := decodeDelegateArgs(map[string]any{
+			"prompt":               "inspect inherited grep context",
+			"delegation_allowance": float64(0),
+			"fork_context":         true,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		dRes := parentSess.createDelegate(tripwireCtx(t), dArgs)
+		if dRes.Err != nil {
+			t.Fatalf("createDelegate: %v", dRes.Err)
+		}
+
+		var capRes childCapture
+		select {
+		case capRes = <-childDone:
+		case <-tripwireCtx(t).Done():
+			t.Fatal("timed out waiting for fork_context child turns")
+		}
+
+		inheritedGrep := toolResultTextForCall(capRes.firstReq, "grep_parent")
+		if strings.Contains(inheritedGrep, "GREP_CONSUMED_MID_4419") {
+			t.Fatalf("fork_context child replayed full 10 KiB grep instead of digest (len=%d)", len(inheritedGrep))
+		}
+		if len(inheritedGrep) >= 3500 {
+			t.Fatalf("fork_context inherited grep len = %d, want compact digest < 3500", len(inheritedGrep))
+		}
+		if expandTurnTokenRe.FindString(inheritedGrep) == "" {
+			t.Fatalf("fork_context grep digest missing expand_turn recovery ref:\n%s", inheritedGrep)
+		}
+		recoveredInChild := toolResultTextForCall(capRes.secondReq, "child_read_tx")
+		if !strings.Contains(recoveredInChild, "GREP_CONSUMED_MID_4419") {
+			t.Fatalf("child read_transcript(current, expand_turn) failed to recover grep output:\n%s", recoveredInChild)
+		}
+	})
 }
