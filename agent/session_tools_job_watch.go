@@ -15,8 +15,7 @@ import (
 )
 
 func managerWatchDefinition(def llm.ToolDefinition) llm.ToolDefinition {
-	var params map[string]any
-	params = tool.CloneSchemaMap(def.Parameters)
+	params := tool.CloneSchemaMap(def.Parameters)
 	target := hubWatchSelectorSchema(map[string]any{"ref": map[string]any{"type": "string"}}, []string{"ref"})
 	params["properties"].(map[string]any)["hub"] = map[string]any{
 		"type": "object",

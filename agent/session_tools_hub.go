@@ -264,8 +264,7 @@ func managerDelegateDefinition(def llm.ToolDefinition, ordinary bool) llm.ToolDe
 	// descriptions. The hub-only variant prunes to what hub creation accepts,
 	// so its closed top level declares nothing else; the ordinary variant
 	// keeps the owned-delegate surface for the ordinary arm's branch.
-	var params map[string]any
-	params = tool.CloneSchemaMap(def.Parameters)
+	params := tool.CloneSchemaMap(def.Parameters)
 	props := params["properties"].(map[string]any)
 	if !ordinary {
 		for name := range props {
