@@ -635,17 +635,23 @@ func (s *acpMCPService) memoryWrite(raw json.RawMessage) reviewmcp.Answer {
 	if err != nil {
 		return toolErrorAnswer(err)
 	}
-	env, err := s.memoryEnvironment(memoryStringArg(args, "scope"))
+	scope := memoryStringArg(args, "scope")
+	env, err := s.memoryEnvironment(scope)
 	if err != nil {
 		return toolErrorAnswer(err)
 	}
 	defer env.Cleanup()
 	listed := memorypages.ListedPagePath(env, filepath.ToSlash(file))
 	stamped, notes := agent.StampMemoryPage(listed, []byte(content), time.Now().UTC(), s.sessionID)
+	journal, err := s.mcpMemoryAuditAttempt("write", scope, filepath.ToSlash(file))
+	if err != nil {
+		return toolErrorAnswer(err)
+	}
 	out, err := env.WriteFile(filepath.Join(env.WorkingDirectory(), file), string(stamped))
 	if err != nil {
 		return toolErrorAnswer(err)
 	}
+	mcpMemoryAuditResult(journal, "write", filepath.ToSlash(file), "ok")
 	return toolResultAnswer(out + notes)
 }
 
@@ -672,7 +678,8 @@ func (s *acpMCPService) memoryEdit(ctx context.Context, raw json.RawMessage) rev
 	if err != nil {
 		return toolErrorAnswer(err)
 	}
-	env, err := s.memoryEnvironment(memoryStringArg(args, "scope"))
+	scope := memoryStringArg(args, "scope")
+	env, err := s.memoryEnvironment(scope)
 	if err != nil {
 		return toolErrorAnswer(err)
 	}
@@ -684,10 +691,15 @@ func (s *acpMCPService) memoryEdit(ctx context.Context, raw json.RawMessage) rev
 		stamped, notes = agent.StampMemoryPage(listed, edited, time.Now().UTC(), s.sessionID)
 		return stamped
 	}
+	journal, err := s.mcpMemoryAuditAttempt("edit", scope, filepath.ToSlash(file))
+	if err != nil {
+		return toolErrorAnswer(err)
+	}
 	out, err := env.EditFileBatchWithCtx(ctx, filepath.Join(env.WorkingDirectory(), file), edits, stamp)
 	if err != nil {
 		return toolErrorAnswer(err)
 	}
+	mcpMemoryAuditResult(journal, "edit", filepath.ToSlash(file), "ok")
 	return toolResultAnswer(out + notes)
 }
 
@@ -706,19 +718,25 @@ func (s *acpMCPService) memoryDelete(raw json.RawMessage) reviewmcp.Answer {
 	if memorypages.IsIndexPath(file) {
 		return toolErrorAnswer(agent.MemoryIndexGenerated)
 	}
-	env, err := s.memoryEnvironment(memoryStringArg(args, "scope"))
+	scope := memoryStringArg(args, "scope")
+	env, err := s.memoryEnvironment(scope)
 	if err != nil {
 		return toolErrorAnswer(err)
 	}
 	defer env.Cleanup()
 	abs := filepath.Join(env.WorkingDirectory(), file)
 	existed := env.FileExists(abs)
+	journal, err := s.mcpMemoryAuditAttempt("delete", scope, filepath.ToSlash(file))
+	if err != nil {
+		return toolErrorAnswer(err)
+	}
 	if err := env.RemoveConfinedFile(abs); err != nil {
 		return toolErrorAnswer(err)
 	}
 	if existed {
 		agent.PruneEmptyMemoryDirectories(env, abs)
 	}
+	mcpMemoryAuditResult(journal, "delete", filepath.ToSlash(file), "ok")
 	return toolResultAnswer("Removed or already absent: " + file)
 }
 
