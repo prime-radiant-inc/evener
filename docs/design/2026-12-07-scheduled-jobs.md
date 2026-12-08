@@ -100,8 +100,10 @@ hub keeps the last parse, reports the failure in doctor, and never fires a half-
 still wins: an explicit root `enabled = false` disables its job even when another field fails
 validation, because the loader reads the root `enabled` from the broken file too. A user who breaks a
 cron line and then clicks Disable gets a stopped job, an intact broken edit, and the validation error
-in doctor; the cached definition keeps serving the other fields. `set_enabled` confirms Disable only
-once the job can no longer dispatch.
+in doctor; the cached definition keeps serving the other fields. A malformed root `enabled`
+value is replaced in place: Disable never appends a second `enabled` key that would leave the
+file unparseable as a duplicate. `set_enabled` confirms Disable only once the job can no longer
+dispatch.
 
 `session` decides what a fire targets:
 
@@ -374,7 +376,9 @@ stripping a workspace-write floor.
 `TurnStartResponse{Turn{ID, Status}}`, so the run records a `turn_id` and can be polled and bounded.
 It cold-resumes a closed, retiring, or archived target without unarchiving it, and a resume never
 carries input: the cold path restores state first (a pending question included), busy is re-checked
-against the restored session, and the prompt is delivered only when it is idle (§8).
+against the restored session, and the prompt is delivered only when it is idle (§8). A target
+carrying a resume fence (the user pressed Force-Stop) is refused as a launch rejection, local and
+remote alike: the fence is the user's, and a scheduled, repair, or manual run never clears it.
 
 Polling is by session id and turn id, never by ref alone: `thread/clear` keeps the workspace ref and
 replaces the session (`docs/product/session-input.md:35-45`), so a poll that follows the ref into the
@@ -484,9 +488,12 @@ so fail-five → repair → resume cannot loop.
   (`appwire/types_turn.go:1144-1152`), so a run whose turn already ended records its outcome and
   never stops a later turn a user may have started. An interrupt that conflicts with a Stop already
   pending, or a session no longer processing, does not fail the delete: the turn is left to settle,
-  and deleted-job cleanup records its outcome on the next scan. `claimed` and `pending` cancel
-  without an
-  interrupt, because there is no turn to stop. A sticky run's session is the user's own,
+  and deleted-job cleanup records its outcome on the next scan. `claimed` and `pending` first
+  resolve whether a turn landed (a lost start response may have started one); a found turn is
+  interrupted and recorded like a `running` run. They cancel without an interrupt only once the
+  lookup proves no turn landed, and a transient lookup error fails the delete for a retry rather
+  than succeeding over a live turn. The resolved target ref persists on the run, so cleanup after
+  a failed delete still finds the turn once the definition is gone. A sticky run's session is the user's own,
   so delete interrupts the user's turn when they are talking to it, and the page says so first.
 - The store mutex is not held across a spawn or a turn RPC. `SpawnTimeout` is 30 seconds
   (`cmd/evener-hub/config.go:214-216`), so holding it across a create would stall `list` and
