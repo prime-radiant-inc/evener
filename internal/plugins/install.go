@@ -461,6 +461,33 @@ func splitKey(key string) (plugin, marketplace string) {
 // the migration has renamed that marketplace. The marketplaces themselves are
 // none of this listing's business, so the barrier's lock is released again
 // before the registry is read.
+// RegistryStamp is the stat identity of the installed-plugin registry file:
+// it moves on every install, uninstall, enable, or upgrade that changes what
+// List reads. It does not cover in-place changes to installed files — pair
+// it with the installed directories' own identity when caching what
+// validation reads. A periodic reader re-reads the plugin world only when it
+// moves.
+type RegistryStamp struct {
+	Exists  bool
+	ModTime time.Time
+	Size    int64
+}
+
+// RegistryStamp returns the registry file's current stat identity. A
+// registry that is missing or a store root that cannot be resolved reports
+// the zero stamp, which is itself a stable identity for an empty registry.
+func (m *Manager) RegistryStamp() RegistryStamp {
+	path, err := m.storePath(registryFileName)
+	if err != nil {
+		return RegistryStamp{}
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		return RegistryStamp{}
+	}
+	return RegistryStamp{Exists: true, ModTime: info.ModTime(), Size: info.Size()}
+}
+
 func (m *Manager) List(ctx context.Context) ([]ListItem, error) {
 	if _, err := m.loadMigratedMarketplaces(ctx, installAcquireLock); err != nil {
 		return nil, err
