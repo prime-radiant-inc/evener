@@ -226,10 +226,10 @@ func assertRevokedPolicyRefusesEveryTool(t *testing.T, resumedOverlay string) {
 }
 
 // assertOptedInPolicyKeepsNormalSurface is the CONTROL: a resumed marker-true
-// root whose overlay still opts in behaves normally. Every call is refused as
-// not implemented, never as no admitted binding, and the idle read is exactly
-// the not-implemented refusal. Pinning it keeps the revoked mode from
-// over-triggering on a still-opted-in root.
+// root whose overlay still opts in behaves normally. Every call that is not an
+// implemented read is refused as not implemented or gated on a live prompt,
+// never as no admitted binding, and the idle read is exactly a result. Pinning
+// it keeps the revoked mode from over-triggering on a still-opted-in root.
 func assertOptedInPolicyKeepsNormalSurface(t *testing.T) {
 	t.Helper()
 	_, servers, closeResumed := resumeOptedInRootWithOverlay(t, "\n[mcp.fixture]\ntools = true\n")
@@ -242,7 +242,7 @@ func assertOptedInPolicyKeepsNormalSurface(t *testing.T) {
 
 	for i, tool := range mcpHelperToolNames {
 		class, code := callMCPTool(session, 10+i, tool)
-		if tool == "notes_read" || tool == "task_list" {
+		if tool == "notes_read" || tool == "task_list" || tool == "memory_read" || tool == "memory_search" {
 			if class != mcpReplyResult {
 				t.Fatalf("opted-in tools/call %s outcome = %q with code %d, want a result", tool, class, code)
 			}

@@ -81,7 +81,7 @@ func TestMemoryControlCharacterPathsRefused(t *testing.T) {
 			"memory_edit":  {"scope": "personal", "file_path": name, "edits": []any{map[string]any{"old_string": "x", "new_string": "y"}}},
 		} {
 			res := memoryExec(t, s, tool, args)
-			if !res.IsError || res.Output != errMemoryPathControlCharacter.Error() {
+			if !res.IsError || res.Output != MemoryPathControlCharacter.Error() {
 				t.Fatalf("%s %q: %+v", tool, name, res)
 			}
 		}

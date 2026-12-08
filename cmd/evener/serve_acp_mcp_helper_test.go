@@ -489,11 +489,10 @@ func TestServeACPMCPToolsNotImplementedAfterBinding(t *testing.T) {
 		t.Fatalf("helper initialize notification: %v", err)
 	}
 	// A completed turn leaves the parent idle, so mutating tools have no live
-	// prompt to belong to. The implemented reads answer a result; the remaining
-	// reads are not implemented; every mutator is gated on a live prompt.
+	// prompt to belong to. The implemented reads answer a result (memory_read
+	// and memory_search refuse these empty arguments as tool errors); every
+	// mutator is gated on a live prompt.
 	wantCode := map[string]int{
-		"memory_read":     wantNotImplementedRefusalCode,
-		"memory_search":   wantNotImplementedRefusalCode,
 		"notes_agent_set": wantLivePromptRefusalCode,
 		"urls_add":        wantLivePromptRefusalCode,
 		"urls_remove":     wantLivePromptRefusalCode,
@@ -521,6 +520,14 @@ func TestServeACPMCPToolsNotImplementedAfterBinding(t *testing.T) {
 			}
 			if result.IsError {
 				t.Errorf("tools/call %s result isError = true, want a successful result", tool)
+			}
+			continue
+		}
+		if tool == "memory_read" || tool == "memory_search" {
+			// These empty arguments are the tool's own refusal, a result with
+			// isError, distinct from the protocol-level not-implemented refusal.
+			if class != mcpReplyResult {
+				t.Errorf("tools/call %s outcome = %q with code %d, want a tool result now that it is implemented", tool, class, code)
 			}
 			continue
 		}

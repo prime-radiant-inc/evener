@@ -8,11 +8,13 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net"
 	"net/http"
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"sync/atomic"
 	"time"
 
@@ -20,8 +22,11 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"primeradiant.com/evener/agent"
+	"primeradiant.com/evener/agent/execenv"
+	"primeradiant.com/evener/agent/memorypages"
 	"primeradiant.com/evener/agent/schema"
 	taskpkg "primeradiant.com/evener/agent/task"
+	"primeradiant.com/evener/envvars/userdirs"
 	"primeradiant.com/evener/internal/acpbridge"
 	"primeradiant.com/evener/internal/reviewmcp"
 )
@@ -264,7 +269,7 @@ func (s *acpMCPService) answer(w http.ResponseWriter, r *http.Request) {
 	case s.promptLive != nil && acpMCPCallMutates(call.Tool, call.Arguments) && !s.promptLive():
 		writeMCPRefusal(w, acpMCPLivePromptRefusalCode)
 	default:
-		if !s.answerSurfaceTool(w, call.Tool, call.Arguments) {
+		if !s.answerSurfaceTool(r.Context(), w, call.Tool, call.Arguments) {
 			writeMCPRefusal(w, acpMCPNotImplementedRefusalCode)
 		}
 	}
@@ -302,7 +307,7 @@ type acpMCPURLRemoveAnswer struct {
 // Store. It reports whether the tool was one of them; the caller answers the
 // remaining tools as not implemented. Tool-level refusals are results with
 // IsError, never protocol errors.
-func (s *acpMCPService) answerSurfaceTool(w http.ResponseWriter, tool string, arguments json.RawMessage) bool {
+func (s *acpMCPService) answerSurfaceTool(ctx context.Context, w http.ResponseWriter, tool string, arguments json.RawMessage) bool {
 	switch tool {
 	case "notes_read":
 		writeMCPAnswer(w, s.notesRead())
@@ -314,6 +319,16 @@ func (s *acpMCPService) answerSurfaceTool(w http.ResponseWriter, tool string, ar
 		writeMCPAnswer(w, s.urlsRemove(arguments))
 	case "task_list":
 		writeMCPAnswer(w, s.taskList(arguments))
+	case "memory_read":
+		writeMCPAnswer(w, s.memoryRead(ctx, arguments))
+	case "memory_search":
+		writeMCPAnswer(w, s.memorySearch(ctx, arguments))
+	case "memory_write":
+		writeMCPAnswer(w, s.memoryWrite(arguments))
+	case "memory_edit":
+		writeMCPAnswer(w, s.memoryEdit(ctx, arguments))
+	case "memory_delete":
+		writeMCPAnswer(w, s.memoryDelete(arguments))
 	default:
 		return false
 	}
@@ -338,10 +353,14 @@ func (s *acpMCPService) applyMeta(mutate func(*schema.SessionMeta)) (bool, error
 	return applied, err
 }
 
+// errMemoryMetaUnavailable is the tool error a memory call answers before the
+// worker's Store has opened the session meta.
+var errMemoryMetaUnavailable = errors.New("session metadata is not available")
+
 // metaUnavailable is the tool error a surface answers before the worker's
 // Store has opened the session meta.
 func metaUnavailable() reviewmcp.Answer {
-	return toolErrorAnswer(errors.New("session metadata is not available"))
+	return toolErrorAnswer(errMemoryMetaUnavailable)
 }
 
 // metaSnapshot reads this binding's session meta through the Store's atomic
@@ -476,6 +495,231 @@ func (s *acpMCPService) taskList(raw json.RawMessage) reviewmcp.Answer {
 		return toolErrorAnswer(err)
 	}
 	return toolResultAnswer(agent.TaskToolStateSnapshot(mutation.After, mutation.Started, mutation.Settled))
+}
+
+// memoryArguments decodes one memory call's argument object.
+func memoryArguments(raw json.RawMessage) (map[string]any, error) {
+	args := map[string]any{}
+	if len(raw) > 0 && string(raw) != "null" {
+		if err := json.Unmarshal(raw, &args); err != nil {
+			return nil, fmt.Errorf("decode arguments: %w", err)
+		}
+	}
+	return args, nil
+}
+
+// memoryStringArg is one string argument, or "" when absent.
+func memoryStringArg(args map[string]any, key string) string {
+	value, _ := args[key].(string)
+	return value
+}
+
+// memoryOptionalIntArg is one optional integer argument, or nil when absent.
+func memoryOptionalIntArg(args map[string]any, key string) *int {
+	value, ok := args[key].(float64)
+	if !ok {
+		return nil
+	}
+	n := int(value)
+	return &n
+}
+
+// memoryEnvironment opens one memory scope's pages under the evener state
+// root. The project binding comes from the persisted session meta; the root is
+// resolved fresh on every call, so a resumed session under a moved
+// XDG_STATE_HOME reads the new root.
+func (s *acpMCPService) memoryEnvironment(scope string) (*execenv.LocalExecutionEnvironment, error) {
+	meta, read := s.metaSnapshot()
+	if !read {
+		return nil, errMemoryMetaUnavailable
+	}
+	relative, err := agent.MemoryScopeBinding(meta.Config.MemoryProjectID, scope)
+	if err != nil {
+		return nil, err
+	}
+	root, err := userdirs.DefaultStateRoot()
+	if err != nil {
+		return nil, err
+	}
+	return execenv.NewConfinedFileEnvironment(root, relative)
+}
+
+// memoryRead answers a page's text, or the scope's generated index when the
+// page is MEMORY.md. The index is rendered through ListPagesCtx/ProjectIndex
+// with no migration, so a hand-written index and every page stay untouched.
+// An input the native image/document parsers detect is refused: the MCP read
+// is text-only, never base64.
+func (s *acpMCPService) memoryRead(ctx context.Context, raw json.RawMessage) reviewmcp.Answer {
+	args, err := memoryArguments(raw)
+	if err != nil {
+		return toolErrorAnswer(fmt.Errorf("memory_read: %w", err))
+	}
+	page, err := agent.MemoryLocalPath(memoryStringArg(args, "file_path"))
+	if err != nil {
+		return toolErrorAnswer(err)
+	}
+	env, err := s.memoryEnvironment(memoryStringArg(args, "scope"))
+	if err != nil {
+		return toolErrorAnswer(err)
+	}
+	defer env.Cleanup()
+	if memorypages.IsIndexPath(filepath.Clean(page)) {
+		pages, err := memorypages.ListPagesCtx(ctx, env)
+		if err != nil {
+			return toolErrorAnswer(err)
+		}
+		if len(pages) == 0 {
+			return toolResultAnswer("This scope has no pages yet.")
+		}
+		_, full, _ := memorypages.ProjectIndex(pages, memorypages.ProjectionCap)
+		return toolResultAnswer(strings.TrimSuffix(full, "\n"))
+	}
+	text, _, _, err := env.ReadFileRichAndBytesCtx(ctx, filepath.Join(env.WorkingDirectory(), page), memoryOptionalIntArg(args, "offset"), memoryOptionalIntArg(args, "limit"))
+	if err != nil {
+		return toolErrorAnswer(err)
+	}
+	if agent.MemoryReadIsMedia(page, text) {
+		return toolErrorAnswer(errors.New("memory_read is text-only; the native image and document parsers detect media at this page"))
+	}
+	return toolResultAnswer(text)
+}
+
+// memorySearch searches a scope's pages through the shared memory search,
+// which never searches the generated index.
+func (s *acpMCPService) memorySearch(ctx context.Context, raw json.RawMessage) reviewmcp.Answer {
+	args, err := memoryArguments(raw)
+	if err != nil {
+		return toolErrorAnswer(fmt.Errorf("memory_search: %w", err))
+	}
+	target := memoryStringArg(args, "path")
+	if target == "" {
+		target = "."
+	}
+	page, err := agent.MemoryLocalPath(target)
+	if err != nil {
+		return toolErrorAnswer(err)
+	}
+	env, err := s.memoryEnvironment(memoryStringArg(args, "scope"))
+	if err != nil {
+		return toolErrorAnswer(err)
+	}
+	defer env.Cleanup()
+	forwarded := maps.Clone(args)
+	forwarded["path"] = filepath.Join(env.WorkingDirectory(), page)
+	out, err := agent.MemorySearch(ctx, env, page, forwarded)
+	if err != nil {
+		return toolErrorAnswer(err)
+	}
+	return toolResultAnswer(out)
+}
+
+// memoryWrite assembles and stamps one page from the call's when line and
+// body, the shared memory_write composition. The generated index is refused.
+func (s *acpMCPService) memoryWrite(raw json.RawMessage) reviewmcp.Answer {
+	args, err := memoryArguments(raw)
+	if err != nil {
+		return toolErrorAnswer(fmt.Errorf("memory_write: %w", err))
+	}
+	page, err := agent.MemoryLocalPath(memoryStringArg(args, "file_path"))
+	if err != nil {
+		return toolErrorAnswer(err)
+	}
+	file := filepath.Clean(page)
+	if memorypages.IsIndexPath(file) {
+		return toolErrorAnswer(agent.MemoryIndexGenerated)
+	}
+	if execenv.PathHasControl(file) {
+		return toolErrorAnswer(agent.MemoryPathControlCharacter)
+	}
+	content, err := memorypages.PageFromFields(memoryStringArg(args, "when"), memoryStringArg(args, "body"))
+	if err != nil {
+		return toolErrorAnswer(err)
+	}
+	env, err := s.memoryEnvironment(memoryStringArg(args, "scope"))
+	if err != nil {
+		return toolErrorAnswer(err)
+	}
+	defer env.Cleanup()
+	listed := memorypages.ListedPagePath(env, filepath.ToSlash(file))
+	stamped, notes := agent.StampMemoryPage(listed, []byte(content), time.Now().UTC(), s.sessionID)
+	out, err := env.WriteFile(filepath.Join(env.WorkingDirectory(), file), string(stamped))
+	if err != nil {
+		return toolErrorAnswer(err)
+	}
+	return toolResultAnswer(out + notes)
+}
+
+// memoryEdit applies the call's edits through the shared batch editor, with
+// the native stamping rule changing the bytes it writes. The generated index
+// is refused.
+func (s *acpMCPService) memoryEdit(ctx context.Context, raw json.RawMessage) reviewmcp.Answer {
+	args, err := memoryArguments(raw)
+	if err != nil {
+		return toolErrorAnswer(fmt.Errorf("memory_edit: %w", err))
+	}
+	page, err := agent.MemoryLocalPath(memoryStringArg(args, "file_path"))
+	if err != nil {
+		return toolErrorAnswer(err)
+	}
+	file := filepath.Clean(page)
+	if memorypages.IsIndexPath(file) {
+		return toolErrorAnswer(agent.MemoryIndexGenerated)
+	}
+	if execenv.PathHasControl(file) {
+		return toolErrorAnswer(agent.MemoryPathControlCharacter)
+	}
+	edits, err := agent.DecodeMemoryEdits(args)
+	if err != nil {
+		return toolErrorAnswer(err)
+	}
+	env, err := s.memoryEnvironment(memoryStringArg(args, "scope"))
+	if err != nil {
+		return toolErrorAnswer(err)
+	}
+	defer env.Cleanup()
+	listed := memorypages.ListedPagePath(env, filepath.ToSlash(file))
+	var notes string
+	stamp := func(edited []byte) []byte {
+		var stamped []byte
+		stamped, notes = agent.StampMemoryPage(listed, edited, time.Now().UTC(), s.sessionID)
+		return stamped
+	}
+	out, err := env.EditFileBatchWithCtx(ctx, filepath.Join(env.WorkingDirectory(), file), edits, stamp)
+	if err != nil {
+		return toolErrorAnswer(err)
+	}
+	return toolResultAnswer(out + notes)
+}
+
+// memoryDelete removes one page, pruning directories left empty. A missing
+// page is a no-op success, the native rule; the generated index is refused.
+func (s *acpMCPService) memoryDelete(raw json.RawMessage) reviewmcp.Answer {
+	args, err := memoryArguments(raw)
+	if err != nil {
+		return toolErrorAnswer(fmt.Errorf("memory_delete: %w", err))
+	}
+	page, err := agent.MemoryLocalPath(memoryStringArg(args, "file_path"))
+	if err != nil {
+		return toolErrorAnswer(err)
+	}
+	file := filepath.Clean(page)
+	if memorypages.IsIndexPath(file) {
+		return toolErrorAnswer(agent.MemoryIndexGenerated)
+	}
+	env, err := s.memoryEnvironment(memoryStringArg(args, "scope"))
+	if err != nil {
+		return toolErrorAnswer(err)
+	}
+	defer env.Cleanup()
+	abs := filepath.Join(env.WorkingDirectory(), file)
+	existed := env.FileExists(abs)
+	if err := env.RemoveConfinedFile(abs); err != nil {
+		return toolErrorAnswer(err)
+	}
+	if existed {
+		agent.PruneEmptyMemoryDirectories(env, abs)
+	}
+	return toolResultAnswer("Removed or already absent: " + file)
 }
 
 // toolResultAnswer wraps one tool's State as the MCP result the surface
