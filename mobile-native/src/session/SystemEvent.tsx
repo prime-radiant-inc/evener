@@ -77,18 +77,32 @@ export function SystemEvent({
 			) : null}
 		</>
 	);
+	// A labelled event folds, a hint expands, and a clamped line unfolds:
+	// only an unclamped prose line with neither (a quiet yield's note) has
+	// nothing to toggle, so it renders as static text rather than a button
+	// whose press does nothing.
+	const toggleable = label !== undefined || hint !== undefined || !prose;
+	const row = (
+		<>
+			<SystemEventMark />
+			<View style={{ flex: 1, minWidth: 0 }}>{line}</View>
+		</>
+	);
 	return (
 		<View>
-			<Pressable
-				accessibilityRole="button"
-				accessibilityLabel={label ?? [text, hint].filter(Boolean).join("\n")}
-				accessibilityState={{ expanded }}
-				onPress={onToggle}
-				style={{ flexDirection: "row", alignItems: "center", minHeight: 44 }}
-			>
-				<SystemEventMark />
-				<View style={{ flex: 1, minWidth: 0 }}>{line}</View>
-			</Pressable>
+			{toggleable ? (
+				<Pressable
+					accessibilityRole="button"
+					accessibilityLabel={label ?? [text, hint].filter(Boolean).join("\n")}
+					accessibilityState={{ expanded }}
+					onPress={onToggle}
+					style={{ flexDirection: "row", alignItems: "center", minHeight: 44 }}
+				>
+					{row}
+				</Pressable>
+			) : (
+				<View style={{ flexDirection: "row", alignItems: "center" }}>{row}</View>
+			)}
 			{label && expanded ? (
 				<View
 					testID="system-event-body"

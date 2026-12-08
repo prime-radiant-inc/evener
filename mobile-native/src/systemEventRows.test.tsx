@@ -632,6 +632,28 @@ describe("quiet_yield prose typography", () => {
 		).toBe(true);
 	});
 
+	it("renders a quiet_yield note as static prose, never an expandable button", () => {
+		const quietWithCommentary = {
+			id: "qy-static",
+			turnId: "turn_1",
+			type: "systemMessage",
+			eventKind: "quiet_yield",
+			text: "Waiting for CI.",
+			raw: { commentary: "Let me wait for the CI run to settle." },
+		} as ThreadItem;
+		const row = rowsAt("full", [completedTurn([quietWithCommentary])]).rows.find(
+			(candidate) => candidate.id === quietWithCommentary.id,
+		);
+		if (!row) throw new Error("no quiet_yield commentary row");
+		const tree = render(<TimelineItem item={row} hubId="hub" sessionRef="quiet-prose-static" />);
+		expect(tree.root.findAll((node) => node.props.accessibilityRole === "button")).toHaveLength(0);
+		expect(tree.root.findAll((node) => String(node.type) === "Pressable")).toHaveLength(0);
+
+		// A clamped lifecycle notice still reads as the expandable line it is.
+		const lifecycleTree = show("tool-repair", "full");
+		expect(lifecycleTree.root.findAll((node) => node.props.accessibilityRole === "button").length).toBeGreaterThan(0);
+	});
+
 	it("keeps collapsed quiet_yield group chrome at 13pt sans-serif while inner expanded wakes use agentProse", () => {
 		const turn1 = {
 			id: "turn_1",
