@@ -59,9 +59,9 @@ func CompileCellMapped(code string) (string, []int, error) {
 
 	var b strings.Builder
 	b.Grow(len(hoisted) + len(body) + 768)
-	b.WriteString("(async function(")
+	b.WriteString("(function(")
 	b.WriteString(wsIdent)
-	b.WriteString(") {\nvar __evener_pending_ret__ = false;\nfunction __evener_ret__(v) { __evener_pending_ret__ = v != null && (typeof v === \"object\" || typeof v === \"function\") && typeof v.then === \"function\"; return v; }\nwith (")
+	b.WriteString(") { const __evener_my_cell__ = (globalThis.__evener_active_cell__ = (globalThis.__evener_active_cell__ || 0) + 1); return (async function() {\nvar __evener_pending_ret__ = false;\nfunction __evener_ret__(v) { __evener_pending_ret__ = v != null && (typeof v === \"object\" || typeof v === \"function\") && typeof v.then === \"function\"; return v; }\nwith (")
 	b.WriteString(wsIdent)
 	b.WriteString(") {\ntry {\n")
 	if hoisted != "" {
@@ -76,8 +76,8 @@ func CompileCellMapped(code string) (string, []int, error) {
 	if body != "" && !strings.HasSuffix(body, "\n") {
 		b.WriteByte('\n')
 	}
-	const epiloguePrefix = "} catch (__evener_e__) {\n__evener_pending_ret__ = false;\nthrow __evener_e__;\n} finally {\nif (!__evener_pending_ret__) globalThis.__cellSettled = true;\n}\n}\n})(globalThis."
-	const epilogueSuffix = ").then(\nfunction(__evener_res__) {\nglobalThis.__cellSettled = true;\nglobalThis.__evenerFinishResolve__(__evener_res__);\n},\nfunction(__evener_err__) {\nglobalThis.__cellSettled = true;\nglobalThis.__evenerFinishReject__(__evener_err__);\n}\n);\n"
+	const epiloguePrefix = "} catch (__evener_e__) {\n__evener_pending_ret__ = false;\nthrow __evener_e__;\n} finally {\nif (!__evener_pending_ret__ && globalThis.__evener_active_cell__ === __evener_my_cell__) globalThis.__cellSettled = true;\n}\n}\n})().then(\nfunction(__evener_res__) {\nif (globalThis.__evener_active_cell__ !== __evener_my_cell__) return;\nglobalThis.__cellSettled = true;\nglobalThis.__evenerFinishResolve__(__evener_res__);\n},\nfunction(__evener_err__) {\nif (globalThis.__evener_active_cell__ !== __evener_my_cell__) return;\nglobalThis.__cellSettled = true;\nglobalThis.__evenerFinishReject__(__evener_err__);\n}\n);\n})(globalThis."
+	const epilogueSuffix = ");\n"
 	b.WriteString(epiloguePrefix)
 	b.WriteString(wsIdent)
 	b.WriteString(epilogueSuffix)
@@ -508,6 +508,12 @@ func tokenizeJS(src string) ([]jsToken, error) {
 				switch toks[len(toks)-1].text {
 				case "if", "while", "for", "with", "switch", "catch":
 					if len(toks) < 2 || toks[len(toks)-2].text != "." {
+						isCtrl = true
+					}
+				case "await":
+					// `for await (...)` is a control-flow header, not a method call.
+					if len(toks) >= 2 && toks[len(toks)-2].kind == tokIdent && toks[len(toks)-2].text == "for" &&
+						(len(toks) < 3 || toks[len(toks)-3].text != ".") {
 						isCtrl = true
 					}
 				}

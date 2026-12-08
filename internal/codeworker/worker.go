@@ -486,7 +486,7 @@ func (w *worker) evalCell(frame codemodewire.Frame, incoming <-chan readResult) 
 	compiled, lineMap, err := CompileCellMapped(payload.Code)
 	if err != nil {
 		w.markSettled()
-		return w.sendFrame(codemodewire.FrameCellDone, cellGen, frame.ReqID, codemodewire.CellDonePayload{
+		return w.sendCellDoneBounded(cellGen, frame.ReqID, codemodewire.CellDonePayload{
 			OK:        false,
 			ErrorCode: codemodewire.ErrCodeSyntax,
 			Error:     err.Error(),
@@ -524,7 +524,7 @@ func (w *worker) evalCell(frame codemodewire.Frame, incoming <-chan readResult) 
 		// Unsettled-promise deadlock detection: queue drained with zero in-flight host calls.
 		if len(w.pendingHostCalls) == 0 {
 			w.markSettled()
-			return w.sendFrame(codemodewire.FrameCellDone, cellGen, frame.ReqID, codemodewire.CellDonePayload{
+			return w.sendCellDoneBounded(cellGen, frame.ReqID, codemodewire.CellDonePayload{
 				OK:        false,
 				ErrorCode: codemodewire.ErrCodeUnsettledPromise,
 				Error:     "unsettled_promise: cell Promise never settled with zero pending host calls",
@@ -567,7 +567,7 @@ func (w *worker) evalCell(frame codemodewire.Frame, incoming <-chan readResult) 
 		if w.outcome.errorCode == codemodewire.ErrCodeOOM {
 			w.rollbackAddedWorkspaceKeys(preKeys)
 		}
-		return w.sendFrame(codemodewire.FrameCellDone, cellGen, frame.ReqID, codemodewire.CellDonePayload{
+		return w.sendCellDoneBounded(cellGen, frame.ReqID, codemodewire.CellDonePayload{
 			OK:        false,
 			ErrorCode: w.outcome.errorCode,
 			Error:     RemapCellStack(w.outcome.errorMsg, lineMap),
@@ -608,17 +608,80 @@ func (w *worker) evalCell(frame codemodewire.Frame, incoming <-chan readResult) 
 		donePayload.Manifest = w.currentManifest()
 	}
 
-	err = w.sendFrame(codemodewire.FrameCellDone, cellGen, frame.ReqID, donePayload)
-	if errors.Is(err, codemodewire.ErrFrameTooLarge) && len(donePayload.WorkspaceSnapshot) > 0 {
-		// Final wire frame exceeded MaxFrameBytes despite JS snapshot sizing:
-		// drop the checkpoint payload and report a checkpoint limit cleanly so
-		// the completed cell result is delivered and the worker stays alive.
-		donePayload.WorkspaceSnapshot = nil
-		donePayload.BlobIDs = nil
-		donePayload.CheckpointError = fmt.Sprintf("checkpoint_limit_exceeded: cell_done frame exceeded %d byte wire limit", codemodewire.MaxFrameBytes)
-		return w.sendFrame(codemodewire.FrameCellDone, cellGen, frame.ReqID, donePayload)
+	return w.sendCellDoneBounded(cellGen, frame.ReqID, donePayload)
+}
+
+const (
+	maxCellDoneErrorBytes    = 256 << 10
+	maxCellDoneManifestBytes = 256 << 10
+)
+
+func truncateUTF8Bytes(s string, maxBytes int, suffix string) string {
+	if len(s) <= maxBytes {
+		return s
 	}
-	return err
+	budget := max(maxBytes-len(suffix), 0)
+	for budget > 0 && !utf8.RuneStart(s[budget]) {
+		budget--
+	}
+	return s[:budget] + suffix
+}
+
+func boundManifestEntries(manifest []codemodewire.ManifestEntry, maxBytes int) []codemodewire.ManifestEntry {
+	if len(manifest) == 0 {
+		return manifest
+	}
+	used := 2
+	out := make([]codemodewire.ManifestEntry, 0, min(len(manifest), 64))
+	for i, entry := range manifest {
+		b, err := codemodewire.MarshalNoEscapeHTML(entry)
+		if err != nil {
+			continue
+		}
+		if used+len(b)+1 > maxBytes {
+			omitted := len(manifest) - i
+			out = append(out, codemodewire.ManifestEntry{
+				Name:    "...",
+				Type:    "truncated",
+				Preview: fmt.Sprintf("... (%d additional workspace entries omitted to fit wire limit)", omitted),
+			})
+			break
+		}
+		out = append(out, entry)
+		used += len(b) + 1
+	}
+	return out
+}
+
+func (w *worker) sendCellDoneBounded(cellGen uint64, reqID string, done codemodewire.CellDonePayload) error {
+	if len(done.Error) > maxCellDoneErrorBytes {
+		done.Error = truncateUTF8Bytes(done.Error, maxCellDoneErrorBytes, "\n... [error truncated to fit wire frame limit]")
+	}
+	err := w.sendFrame(codemodewire.FrameCellDone, cellGen, reqID, done)
+	if !errors.Is(err, codemodewire.ErrFrameTooLarge) {
+		return err
+	}
+	if len(done.WorkspaceSnapshot) > 0 {
+		done.WorkspaceSnapshot = nil
+		done.BlobIDs = nil
+		done.CheckpointError = fmt.Sprintf("checkpoint_limit_exceeded: cell_done frame exceeded %d byte wire limit", codemodewire.MaxFrameBytes)
+		err = w.sendFrame(codemodewire.FrameCellDone, cellGen, reqID, done)
+		if !errors.Is(err, codemodewire.ErrFrameTooLarge) {
+			return err
+		}
+	}
+	if len(done.Manifest) > 0 {
+		done.Manifest = boundManifestEntries(done.Manifest, maxCellDoneManifestBytes)
+		err = w.sendFrame(codemodewire.FrameCellDone, cellGen, reqID, done)
+		if !errors.Is(err, codemodewire.ErrFrameTooLarge) {
+			return err
+		}
+	}
+	done.Result = nil
+	done.ResultText = ""
+	done.Manifest = nil
+	done.Error = truncateUTF8Bytes(done.Error, 16<<10, "\n... [truncated]")
+	return w.sendFrame(codemodewire.FrameCellDone, cellGen, reqID, done)
 }
 
 func (w *worker) finishAfterCancel(frame codemodewire.Frame, preKeys map[string]bool) error {
@@ -626,7 +689,7 @@ func (w *worker) finishAfterCancel(frame codemodewire.Frame, preKeys map[string]
 	w.rejectPendingHostCalls("cell cancelled")
 	w.drainSettledMicrotasks()
 	w.rollbackAddedWorkspaceKeys(preKeys)
-	return w.sendFrame(codemodewire.FrameCellDone, frame.CellGen, frame.ReqID, codemodewire.CellDonePayload{
+	return w.sendCellDoneBounded(frame.CellGen, frame.ReqID, codemodewire.CellDonePayload{
 		OK:        false,
 		ErrorCode: codemodewire.ErrCodeInterrupted,
 		Error:     "InternalError: interrupted",
@@ -642,7 +705,7 @@ func (w *worker) finishAfterEvalError(frame codemodewire.Frame, preKeys map[stri
 	}
 	w.rejectPendingHostCalls("cell failed")
 	w.drainSettledMicrotasks()
-	return w.sendFrame(codemodewire.FrameCellDone, frame.CellGen, frame.ReqID, codemodewire.CellDonePayload{
+	return w.sendCellDoneBounded(frame.CellGen, frame.ReqID, codemodewire.CellDonePayload{
 		OK:        false,
 		ErrorCode: code,
 		Error:     RemapCellStack(formatGoError(err), lineMap),

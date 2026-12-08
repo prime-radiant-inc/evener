@@ -623,20 +623,17 @@ const cloneBootstrapJS = `
           return u;
         }
         case "blob": {
-          const bid = node.blob_id || node.id;
-          const typedKey = node.kind ? (node.kind + ":" + bid) : bid;
-          const hasTyped = typedKey in blobs;
-          if (!hasTyped && !(bid in blobs)) {
-            throw new Error("missing spilled blob " + bid);
+          const typedKey = node.kind + ":" + node.blob_id;
+          if (!(typedKey in blobs)) {
+            throw new Error("missing spilled blob " + node.blob_id);
           }
-          const rawKey = hasTyped ? typedKey : bid;
-          const raw = blobs[rawKey];
+          const raw = blobs[typedKey];
           if (node.kind === "uint8array") {
             let u8;
-            if (consumedU8.has(rawKey)) {
+            if (consumedU8.has(typedKey)) {
               u8 = raw.slice();
             } else {
-              consumedU8.add(rawKey);
+              consumedU8.add(typedKey);
               u8 = raw;
             }
             if (node.id !== undefined) {
@@ -674,7 +671,12 @@ const cloneBootstrapJS = `
           refs.set(node.id, o);
           const entries = node.e || [];
           for (let i = 0; i < entries.length; i++) {
-            o[entries[i][0]] = decode(entries[i][1]);
+            Object.defineProperty(o, entries[i][0], {
+              value: decode(entries[i][1]),
+              enumerable: true,
+              writable: true,
+              configurable: true,
+            });
           }
           return o;
         }
@@ -869,57 +871,25 @@ func (w *worker) emitU8SpillChunks(cellGen uint64, reqID string, idx int, bm spi
 	return nil
 }
 
-func collectNeededBlobKinds(snapshot json.RawMessage, blobs map[string]restoredBlob) map[string]map[string]bool {
+func collectNeededBlobKinds(snapshot json.RawMessage) map[string]map[string]bool {
 	needed := make(map[string]map[string]bool)
-	add := func(id, kind string) {
-		if id == "" || kind == "" {
-			return
-		}
-		if needed[id] == nil {
-			needed[id] = make(map[string]bool)
-		}
-		needed[id][kind] = true
+	var env struct {
+		Blobs []struct {
+			ID   string `json:"id"`
+			Kind string `json:"kind"`
+		} `json:"blobs"`
 	}
-	var root any
-	if json.Unmarshal(snapshot, &root) == nil {
-		if top, ok := root.(map[string]any); ok {
-			if rawBlobs, ok := top["blobs"].([]any); ok {
-				for _, item := range rawBlobs {
-					if bm, ok := item.(map[string]any); ok {
-						id, _ := bm["id"].(string)
-						kind, _ := bm["kind"].(string)
-						add(id, kind)
-					}
-				}
-			}
-		}
-		var walk func(any)
-		walk = func(v any) {
-			switch x := v.(type) {
-			case map[string]any:
-				if x["$t"] == "blob" {
-					bid, _ := x["blob_id"].(string)
-					if bid == "" {
-						bid, _ = x["id"].(string)
-					}
-					kind, _ := x["kind"].(string)
-					add(bid, kind)
-				}
-				for _, child := range x {
-					walk(child)
-				}
-			case []any:
-				for _, elem := range x {
-					walk(elem)
-				}
-			}
-		}
-		walk(root)
+	if json.Unmarshal(snapshot, &env) != nil {
+		return needed
 	}
-	for id, b := range blobs {
-		if len(needed[id]) == 0 && b.kind != "" {
-			add(id, b.kind)
+	for _, bm := range env.Blobs {
+		if bm.ID == "" || bm.Kind == "" {
+			continue
 		}
+		if needed[bm.ID] == nil {
+			needed[bm.ID] = make(map[string]bool)
+		}
+		needed[bm.ID][bm.Kind] = true
 	}
 	return needed
 }
@@ -933,7 +903,7 @@ func (w *worker) restoreWorkspace(snapshot json.RawMessage, blobs map[string]res
 			_, _ = w.vm.Call("__evenerClearRestoreBlobs__")
 		}()
 
-		neededKinds := collectNeededBlobKinds(snapshot, blobs)
+		neededKinds := collectNeededBlobKinds(snapshot)
 		for id, b := range blobs {
 			for kind := range neededKinds[id] {
 				typedKey := kind + ":" + id

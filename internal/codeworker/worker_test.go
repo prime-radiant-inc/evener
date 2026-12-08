@@ -1458,3 +1458,147 @@ func TestWorker_DirectPromiseReturnAllowsMicrotaskHostCallWhilePlainReturnFences
 		t.Fatalf("same-line object block return = ok:%v result:%s err:%q, want ok=true result={\"ok\":7}", done4.OK, string(done4.Result), done4.Error)
 	}
 }
+
+func TestWorker_Round1Fixes_ProtoRestoreBoundedErrorRetainedResolverAndForAwait(t *testing.T) {
+	t.Parallel()
+
+	t.Run("own __proto__ property survives cold restore without mutating prototype", func(t *testing.T) {
+		t.Parallel()
+		h1 := startWorker(t, "build-proto", 1)
+		h1.initOK(nil, nil)
+		done1, blobs := h1.evalSimple(1, `
+			const parsed = JSON.parse('{"__proto__":{"polluted":1},"ok":2}');
+			return Object.prototype.hasOwnProperty.call(parsed, "__proto__");
+		`)
+		if !done1.OK || string(done1.Result) != "true" {
+			t.Fatalf("cell 1 = ok:%v result:%s err:%q", done1.OK, string(done1.Result), done1.Error)
+		}
+
+		h2 := startWorker(t, "build-proto", 2)
+		h2.initOK(done1.WorkspaceSnapshot, blobs)
+		done2, _ := h2.evalSimple(2, `
+			return {
+				has_own: Object.prototype.hasOwnProperty.call(parsed, "__proto__"),
+				polluted: parsed["__proto__"] && parsed["__proto__"].polluted,
+				same_proto: Object.getPrototypeOf(parsed) === Object.prototype,
+				ok: parsed.ok,
+			};
+		`)
+		if !done2.OK {
+			t.Fatalf("cell 2 failed: %+v", done2)
+		}
+		var got struct {
+			HasOwn    bool `json:"has_own"`
+			Polluted  int  `json:"polluted"`
+			SameProto bool `json:"same_proto"`
+			OK        int  `json:"ok"`
+		}
+		if err := json.Unmarshal(done2.Result, &got); err != nil {
+			t.Fatalf("unmarshal: %v (%s)", err, string(done2.Result))
+		}
+		if !got.HasOwn || got.Polluted != 1 || !got.SameProto || got.OK != 2 {
+			t.Fatalf("restored __proto__ object = %+v, want hasOwn=true polluted=1 sameProto=true ok=2", got)
+		}
+	})
+
+	t.Run("over-4MiB thrown error returns bounded cell_done and keeps worker alive", func(t *testing.T) {
+		t.Parallel()
+		h := startWorker(t, "build-big-err", 1)
+		h.initOK(nil, nil)
+		done1, _ := h.evalSimple(1, `throw new Error("E".repeat(4_500_000));`)
+		if done1.OK || done1.ErrorCode != codemodewire.ErrCodeRuntime {
+			t.Fatalf("big error cell_done = ok:%v code:%q, want ok=false code=runtime_error", done1.OK, done1.ErrorCode)
+		}
+		if !strings.Contains(done1.Error, "truncated") {
+			t.Fatalf("expected truncated indicator in bounded error, got len=%d", len(done1.Error))
+		}
+		// Worker must stay alive for the next cell.
+		done2, _ := h.evalSimple(2, `return "alive-after-big-error";`)
+		if !done2.OK || string(done2.Result) != `"alive-after-big-error"` {
+			t.Fatalf("follow-up cell after big error = ok:%v result:%s err:%q", done2.OK, string(done2.Result), done2.Error)
+		}
+	})
+
+	t.Run("retained resolver from unsettled cell 1 does not hijack or settle cell 2", func(t *testing.T) {
+		t.Parallel()
+		h := startWorker(t, "build-retained-res", 1)
+		h.initOK(nil, nil)
+
+		done1, _ := h.evalSimple(1, `
+			let resolve1;
+			const p1 = new Promise((r) => { resolve1 = r; });
+			return await p1;
+		`)
+		if done1.OK || done1.ErrorCode != codemodewire.ErrCodeUnsettledPromise {
+			t.Fatalf("cell 1 = ok:%v code:%q, want unsettled_promise", done1.OK, done1.ErrorCode)
+		}
+
+		// Cell 2 invokes cell 1's retained resolver, then performs its own host call.
+		h.send(codemodewire.FrameEvalCell, 2, "c2-retained", codemodewire.EvalCellPayload{
+			Code: `
+				resolve1("stale-from-cell-1");
+				const r = await globalThis.__hostCall("tool", JSON.stringify({ name: "ping", args: {} }));
+				return { fromHost: r };
+			`,
+		})
+		var sawHostCall bool
+		var done2 codemodewire.CellDonePayload
+		for {
+			f := h.readFrame()
+			if f.Type == codemodewire.FrameHostCall {
+				sawHostCall = true
+				h.send(codemodewire.FrameHostResponse, 2, f.ReqID, codemodewire.HostResponsePayload{
+					OK:     true,
+					Result: json.RawMessage(`"cell-2-pong"`),
+				})
+				continue
+			}
+			if f.Type == codemodewire.FrameCellDone {
+				if err := codemodewire.DecodePayload(f, &done2); err != nil {
+					t.Fatalf("decode done2: %v", err)
+				}
+				break
+			}
+		}
+		if !sawHostCall || !done2.OK || !strings.Contains(string(done2.Result), "cell-2-pong") {
+			t.Fatalf("cell 2 = sawHostCall:%v ok:%v result:%s err:%q, want cell-2-pong", sawHostCall, done2.OK, string(done2.Result), done2.Error)
+		}
+	})
+
+	t.Run("for await loop direct promise return keeps host calls open until promise settles", func(t *testing.T) {
+		t.Parallel()
+		h := startWorker(t, "build-for-await", 1)
+		h.initOK(nil, nil)
+
+		h.send(codemodewire.FrameEvalCell, 1, "c-for-await", codemodewire.EvalCellPayload{
+			Code: `
+				async function* items() { yield 1; }
+				for await (const _ of items()) {
+					return Promise.resolve().then(() => globalThis.__hostCall("tool", JSON.stringify({ name: "read_file", args: {} })));
+				}
+			`,
+		})
+		var sawHostCall bool
+		var done codemodewire.CellDonePayload
+		for {
+			f := h.readFrame()
+			if f.Type == codemodewire.FrameHostCall {
+				sawHostCall = true
+				h.send(codemodewire.FrameHostResponse, 1, f.ReqID, codemodewire.HostResponsePayload{
+					OK:     true,
+					Result: json.RawMessage(`"for-await-ok"`),
+				})
+				continue
+			}
+			if f.Type == codemodewire.FrameCellDone {
+				if err := codemodewire.DecodePayload(f, &done); err != nil {
+					t.Fatalf("decode done: %v", err)
+				}
+				break
+			}
+		}
+		if !sawHostCall || !done.OK || string(done.Result) != `"for-await-ok"` {
+			t.Fatalf("for await direct return = sawHostCall:%v ok:%v result:%s err:%q, want for-await-ok", sawHostCall, done.OK, string(done.Result), done.Error)
+		}
+	})
+}
