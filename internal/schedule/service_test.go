@@ -2087,3 +2087,98 @@ created_at = "2026-12-07T07:00:00Z"
 		t.Fatalf("Runs(degraded decodable state) = (%+v, %v), want [run_v99_1], nil", got, err)
 	}
 }
+
+func TestRunNow_RefusesDeletingOrDeletedJob(t *testing.T) {
+	t.Parallel()
+
+	now := time.Date(2026, 12, 7, 9, 0, 0, 0, time.UTC)
+	dir, store, fake, loop, svc := newTestService(t, now)
+	fake.addTarget("local:sess-rn", "inst-rn", false)
+
+	// (c) Plain RunNow on an existing file still works.
+	res, err := svc.Create(context.Background(), JobInput{
+		Name:      "Alive Job",
+		Cron:      "0 8 * * *",
+		Timezone:  "UTC",
+		Session:   "local:sess-rn",
+		Prompt:    "run-now-ok",
+		CreatedBy: "user",
+	})
+	if err != nil {
+		t.Fatalf("Create(alive): %v", err)
+	}
+	aliveID := res.Job.Definition.ID
+	run, err := svc.RunNow(context.Background(), aliveID)
+	if err != nil || run.Status != StatusRunning {
+		t.Fatalf("RunNow(existing) = (%+v, %v), want running", run, err)
+	}
+	fake.setTurn("local:sess-rn", run.TurnID, RunStatus{Status: appwire.TurnStatusCompleted})
+	if err := loop.Tick(context.Background()); err != nil {
+		t.Fatalf("Tick settle alive: %v", err)
+	}
+
+	// (b) Armed delete barrier while file still exists: RunNow refuses with ErrNotFound.
+	def, err := LoadDefinition(filepath.Join(dir, aliveID+".toml"))
+	if err != nil {
+		t.Fatalf("LoadDefinition: %v", err)
+	}
+	startsBefore := len(fake.startCalls)
+	prev, hadPrev := loop.beginDelete(aliveID)
+	if _, err := loop.RunNow(context.Background(), def); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("RunNow(barrier armed) = %v, want ErrNotFound", err)
+	}
+	if len(fake.startCalls) != startsBefore {
+		t.Fatalf("RunNow(barrier armed) called StartTurn (%d -> %d)", startsBefore, len(fake.startCalls))
+	}
+	loop.rollbackDelete(aliveID, prev, hadPrev)
+
+	// (b2) Delete races RunNow while RunNow is inside ReadTarget (before claim):
+	// claim mutateJob closure under l.mu refuses with ErrNotFound and dispatches nothing.
+	readEntered := make(chan struct{})
+	readRelease := make(chan struct{})
+	var once sync.Once
+	fake.onRead = func(ref string) (Target, error, bool) {
+		if ref == "local:sess-rn" {
+			once.Do(func() {
+				close(readEntered)
+				<-readRelease
+			})
+		}
+		return Target{}, nil, false
+	}
+	rnErrCh := make(chan error, 1)
+	go func() {
+		_, rErr := loop.RunNow(context.Background(), def)
+		rnErrCh <- rErr
+	}()
+	<-readEntered
+	delDone := make(chan error, 1)
+	go func() { delDone <- svc.Delete(context.Background(), aliveID) }()
+	testwait.Until(t, "file removed while RunNow in ReadTarget", func() bool {
+		_, statErr := os.Stat(filepath.Join(dir, aliveID+".toml"))
+		return errors.Is(statErr, os.ErrNotExist)
+	})
+	close(readRelease)
+	if rErr := <-rnErrCh; !errors.Is(rErr, ErrNotFound) {
+		t.Fatalf("RunNow(deleted mid-ReadTarget) = %v, want ErrNotFound", rErr)
+	}
+	if dErr := <-delDone; dErr != nil {
+		t.Fatalf("Delete: %v", dErr)
+	}
+	fake.onRead = nil
+	if len(fake.startCalls) != startsBefore {
+		t.Fatalf("RunNow(deleted mid-ReadTarget) called StartTurn (%d -> %d)", startsBefore, len(fake.startCalls))
+	}
+
+	// (a) Delete completed: RunNow with stale Definition refuses with ErrNotFound,
+	// leaves ActiveRun nil, and dispatches nothing.
+	if _, err := loop.RunNow(context.Background(), def); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("RunNow(after Delete completed) = %v, want ErrNotFound", err)
+	}
+	if len(fake.startCalls) != startsBefore {
+		t.Fatalf("RunNow(after Delete completed) called StartTurn (%d -> %d)", startsBefore, len(fake.startCalls))
+	}
+	if js := loadJobState(t, store, aliveID); js != nil && js.ActiveRun != nil {
+		t.Fatalf("ActiveRun after refused RunNow = %+v, want nil", js.ActiveRun)
+	}
+}

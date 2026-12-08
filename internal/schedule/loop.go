@@ -322,6 +322,10 @@ func (l *Loop) RunNow(ctx context.Context, job Definition) (Run, error) {
 	}
 	defer l.releasePass()
 
+	if l.isDeleting(job.ID) || l.jobFileMissing(job.ID) {
+		return Run{}, fmt.Errorf("%w: %s", ErrNotFound, job.ID)
+	}
+
 	st, roErr := l.store.Load()
 	if roErr != nil {
 		return Run{}, roErr
@@ -372,8 +376,12 @@ func (l *Loop) RunNow(ctx context.Context, job Definition) (Run, error) {
 		Attempt: 1,
 	}
 
-	var busyConflict bool
+	var busyConflict, notFound bool
 	if _, err := l.mutateJob(job.ID, job.KeepRuns, func(js *JobState) bool {
+		if l.deleting[job.ID] || l.jobFileMissing(job.ID) {
+			notFound = true
+			return false
+		}
 		if js.ActiveRun != nil {
 			busyConflict = true
 			return false
@@ -383,6 +391,9 @@ func (l *Loop) RunNow(ctx context.Context, job Definition) (Run, error) {
 		return true
 	}); err != nil {
 		return Run{}, err
+	}
+	if notFound {
+		return Run{}, fmt.Errorf("%w: %s", ErrNotFound, job.ID)
 	}
 	if busyConflict {
 		return Run{}, fmt.Errorf("%w: %w", ErrActiveRun, ErrTargetBusy)
