@@ -1191,8 +1191,8 @@ func (l *Loop) dispatchStartTurn(ctx context.Context, job loadedJob, js *JobStat
 			if cur.ActiveRun == nil || cur.ActiveRun.RunID != run.RunID {
 				return false
 			}
-			// Pending means target-busy; a definitive mutation rejection stays claimed.
-			cur.ActiveRun.Status = StatusClaimed
+			// Preserve StatusPending (pending never transitions backward to
+			// claimed per §14); a claimed run stays claimed.
 			cur.ActiveRun.Attempt++
 			cur.ActiveRun.StartUncertain = false
 			return true

@@ -6541,3 +6541,148 @@ created_at = "2026-12-07T07:59:00Z"
 		t.Fatalf("CreateSession calls = %d, want %d (only the retry for slot1, no dispatch for slot2)", len(fake.createCalls), createsBeforeRecovery+1)
 	}
 }
+
+func TestTick_PendingErrMutationRejectedStaysPendingAcrossRestartAndDelete(t *testing.T) {
+	t.Parallel()
+
+	t.Run("pending_rejected_then_restart_within_grace_retries_with_new_attempt", func(t *testing.T) {
+		t.Parallel()
+		dir := t.TempDir()
+		store := NewStore(filepath.Join(dir, "state.json"))
+		anchor := time.Date(2026, 12, 7, 7, 0, 0, 0, time.UTC)
+		slot := time.Date(2026, 12, 7, 8, 0, 0, 0, time.UTC)
+		ref := "local:sess-pend-rej"
+		writeJobFile(t, dir, "pend-rej", `
+cron = "0 8 * * *"
+timezone = "UTC"
+session = "`+ref+`"
+prompt = "go"
+grace = "30m"
+created_at = "2026-12-07T07:00:00Z"
+`, anchor)
+		if err := store.Save(State{
+			Version: StateVersion,
+			Jobs: map[string]*JobState{
+				"pend-rej": {
+					LastSlot:  slot,
+					ActiveRun: &Run{RunID: "run_pr1", Slot: slot, Status: StatusPending, Attempt: 1},
+				},
+			},
+		}); err != nil {
+			t.Fatal(err)
+		}
+
+		fake := newFakeAdapter(slot.Add(2 * time.Minute))
+		fake.addTarget(ref, "inst-1", false)
+		fake.onStart = func(TurnInput) (TurnResult, error, bool) {
+			return TurnResult{}, ErrMutationRejected, true
+		}
+		loop1 := NewLoop(dir, store, fake)
+		if err := loop1.Tick(context.Background()); err != nil {
+			t.Fatalf("Tick 1 (pending ErrMutationRejected): %v", err)
+		}
+		js := loadJobState(t, store, "pend-rej")
+		if js.ActiveRun == nil || js.ActiveRun.Status != StatusPending || js.ActiveRun.Attempt != 2 || js.ActiveRun.StartUncertain {
+			t.Fatalf("ActiveRun after pending ErrMutationRejected = %+v, want StatusPending Attempt=2 StartUncertain=false", js.ActiveRun)
+		}
+
+		// Hub restarts within grace: Reconcile must retry with attempt=2 (not interrupt + bump streak).
+		fake2 := newFakeAdapter(slot.Add(3 * time.Minute))
+		fake2.addTarget(ref, "inst-2", false)
+		loop2 := NewLoop(dir, store, fake2)
+		if err := loop2.Reconcile(context.Background()); err != nil {
+			t.Fatalf("Reconcile after restart: %v", err)
+		}
+		js = loadJobState(t, store, "pend-rej")
+		if js.ActiveRun == nil || js.ActiveRun.Status != StatusRunning || js.FailStreak != 0 || len(js.Runs) != 0 {
+			t.Fatalf("state after restart Reconcile = %+v (active=%+v), want running / streak=0 / 0 runs", js, js.ActiveRun)
+		}
+		wantMut2 := ClientMutationID("pend-rej", slot, 2)
+		if len(fake2.startCalls) != 1 || fake2.startCalls[0].ClientMutationID != wantMut2 {
+			t.Fatalf("restart StartTurn calls = %+v, want 1 call with mutationID=%q", fake2.startCalls, wantMut2)
+		}
+	})
+
+	t.Run("pending_rejected_then_target_deleted_records_missed_target_missing", func(t *testing.T) {
+		t.Parallel()
+		dir := t.TempDir()
+		store := NewStore(filepath.Join(dir, "state.json"))
+		anchor := time.Date(2026, 12, 7, 7, 0, 0, 0, time.UTC)
+		slot := time.Date(2026, 12, 7, 8, 0, 0, 0, time.UTC)
+		ref := "local:sess-pend-del"
+		writeJobFile(t, dir, "pend-del", `
+cron = "0 8 * * *"
+timezone = "UTC"
+session = "`+ref+`"
+prompt = "go"
+grace = "30m"
+created_at = "2026-12-07T07:00:00Z"
+`, anchor)
+		if err := store.Save(State{
+			Version: StateVersion,
+			Jobs: map[string]*JobState{
+				"pend-del": {
+					LastSlot:  slot,
+					ActiveRun: &Run{RunID: "run_pd1", Slot: slot, Status: StatusPending, Attempt: 1},
+				},
+			},
+		}); err != nil {
+			t.Fatal(err)
+		}
+
+		fake := newFakeAdapter(slot.Add(2 * time.Minute))
+		fake.addTarget(ref, "inst-1", false)
+		fake.onStart = func(TurnInput) (TurnResult, error, bool) {
+			return TurnResult{}, ErrMutationRejected, true
+		}
+		loop := NewLoop(dir, store, fake)
+		if err := loop.Tick(context.Background()); err != nil {
+			t.Fatalf("Tick 1: %v", err)
+		}
+
+		// Target is deleted before the next tick -> must record missed: target_missing (not failed + streak++).
+		fake.onStart = nil
+		fake.mu.Lock()
+		delete(fake.targets, ref)
+		fake.mu.Unlock()
+		fake.advance(time.Minute)
+		if err := loop.Tick(context.Background()); err != nil {
+			t.Fatalf("Tick 2: %v", err)
+		}
+		js := loadJobState(t, store, "pend-del")
+		if js.ActiveRun != nil || js.FailStreak != 0 || len(js.Runs) != 1 || js.Runs[0].Status != StatusMissed || js.Runs[0].Reason != ReasonTargetMissing {
+			t.Fatalf("state after target deletion = %+v, want missed: target_missing with streak=0", js)
+		}
+	})
+
+	t.Run("claimed_rejected_stays_claimed_with_incremented_attempt", func(t *testing.T) {
+		t.Parallel()
+		dir := t.TempDir()
+		store := NewStore(filepath.Join(dir, "state.json"))
+		anchor := time.Date(2026, 12, 7, 7, 0, 0, 0, time.UTC)
+		slot := time.Date(2026, 12, 7, 8, 0, 0, 0, time.UTC)
+		ref := "local:sess-claim-rej"
+		writeJobFile(t, dir, "claim-rej", `
+cron = "0 8 * * *"
+timezone = "UTC"
+session = "`+ref+`"
+prompt = "go"
+grace = "30m"
+created_at = "2026-12-07T07:00:00Z"
+`, anchor)
+
+		fake := newFakeAdapter(slot.Add(time.Minute))
+		fake.addTarget(ref, "inst-1", false)
+		fake.onStart = func(TurnInput) (TurnResult, error, bool) {
+			return TurnResult{}, ErrMutationRejected, true
+		}
+		loop := NewLoop(dir, store, fake)
+		if err := loop.Tick(context.Background()); err != nil {
+			t.Fatalf("Tick 1: %v", err)
+		}
+		js := loadJobState(t, store, "claim-rej")
+		if js.ActiveRun == nil || js.ActiveRun.Status != StatusClaimed || js.ActiveRun.Attempt != 2 {
+			t.Fatalf("ActiveRun after claimed ErrMutationRejected = %+v, want StatusClaimed Attempt=2", js.ActiveRun)
+		}
+	})
+}
