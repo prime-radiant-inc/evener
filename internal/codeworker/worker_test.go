@@ -2340,3 +2340,42 @@ func TestWorker_Round8Fix_FailedMicrotaskDrainRetiresWorker(t *testing.T) {
 		}
 	})
 }
+
+func TestWorker_ExitHelperSucceedsEarlyAndSkipsSubsequentStatements(t *testing.T) {
+	t.Parallel()
+	h := startWorker(t, "build-exit-helper", 1)
+	h.initOK(nil, nil)
+
+	done1, _ := h.evalSimple(1, `
+		let after = false;
+		const before = "kept";
+		exit({ status: "early", count: 3 });
+		after = true;
+		return "unreachable";
+	`)
+	if !done1.OK {
+		t.Fatalf("cell 1 exit(val) failed: code=%q err=%q", done1.ErrorCode, done1.Error)
+	}
+	var got struct {
+		Status string `json:"status"`
+		Count  int    `json:"count"`
+	}
+	if err := json.Unmarshal(done1.Result, &got); err != nil {
+		t.Fatalf("unmarshal exit result: %v (%s)", err, string(done1.Result))
+	}
+	if got.Status != "early" || got.Count != 3 {
+		t.Fatalf("exit result = %+v, want {Status:early Count:3}", got)
+	}
+
+	// Verify statements after exit() did not run and pre-exit bindings persisted.
+	done2, _ := h.evalSimple(2, `return { before, after };`)
+	if !done2.OK || string(done2.Result) != `{"before":"kept","after":false}` {
+		t.Fatalf("cell 2 = ok:%v result:%s err:%q", done2.OK, string(done2.Result), done2.Error)
+	}
+
+	// Bare exit() succeeds with undefined text result.
+	done3, _ := h.evalSimple(3, `exit(); throw new Error("unreachable");`)
+	if !done3.OK || done3.ResultText != "undefined" {
+		t.Fatalf("cell 3 bare exit = ok:%v result:%s text:%q err:%q", done3.OK, string(done3.Result), done3.ResultText, done3.Error)
+	}
+}
