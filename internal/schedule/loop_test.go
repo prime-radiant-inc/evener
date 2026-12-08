@@ -6876,3 +6876,126 @@ created_at = "2026-12-07T07:00:00Z"
 		}
 	})
 }
+
+func TestTick_SettleRunningCtxCancelDoesNotAdvanceLastSlotOrSkipDueSlot(t *testing.T) {
+	t.Parallel()
+
+	seedRunning := func(t *testing.T, id string, slot time.Time, maxRun string) (string, *Store) {
+		t.Helper()
+		dir := t.TempDir()
+		store := NewStore(filepath.Join(dir, "state.json"))
+		writeJobFile(t, dir, id, fmt.Sprintf(`
+cron = "0 * * * *"
+timezone = "UTC"
+session = "local:sess-%s"
+prompt = "go"
+max_run = %q
+created_at = "2026-12-07T07:00:00Z"
+`, id, maxRun), slot.Add(-time.Hour))
+		if err := store.Save(State{
+			Version: StateVersion,
+			Jobs: map[string]*JobState{
+				id: {
+					LastSlot: slot,
+					ActiveRun: &Run{
+						RunID:      "run_" + id,
+						Slot:       slot,
+						Status:     StatusRunning,
+						Ref:        "local:sess-" + id,
+						SessionID:  "sess-" + id,
+						InstanceID: "inst-" + id,
+						TurnID:     "turn-" + id,
+						Attempt:    1,
+						StartedAt:  slot,
+					},
+				},
+			},
+		}); err != nil {
+			t.Fatal(err)
+		}
+		return dir, store
+	}
+
+	t.Run("poll_ctx_cancel_aborts_before_step3", func(t *testing.T) {
+		t.Parallel()
+		slot1 := time.Date(2026, 12, 7, 8, 0, 0, 0, time.UTC)
+		slot2 := time.Date(2026, 12, 7, 9, 0, 0, 0, time.UTC)
+		dir, store := seedRunning(t, "w4-poll", slot1, "4h")
+
+		ctx, cancel := context.WithCancel(context.Background())
+		fake := newFakeAdapter(slot2.Add(time.Minute)) // slot2 is due
+		fake.addTarget("local:sess-w4-poll", "inst-w4-poll", true)
+		fake.onPoll = func(_, _, _ string) (RunStatus, error, bool) {
+			cancel()
+			return RunStatus{}, context.Canceled, true
+		}
+		loop := NewLoop(dir, store, fake)
+		if err := loop.Tick(ctx); !errors.Is(err, context.Canceled) {
+			t.Fatalf("Tick(ctx cancel in PollTurn) = %v, want context.Canceled", err)
+		}
+		js := loadJobState(t, store, "w4-poll")
+		if !js.LastSlot.Equal(slot1) || len(js.Runs) != 0 || js.ActiveRun == nil {
+			t.Fatalf("state mutated on canceled PollTurn: last_slot=%v runs=%+v active=%+v", js.LastSlot, js.Runs, js.ActiveRun)
+		}
+	})
+
+	t.Run("max_run_read_and_interrupt_ctx_cancel_abort_before_step3", func(t *testing.T) {
+		t.Parallel()
+		slot1 := time.Date(2026, 12, 7, 8, 0, 0, 0, time.UTC)
+		slot2 := time.Date(2026, 12, 7, 9, 0, 0, 0, time.UTC)
+
+		// ReadTarget cancels ctx past max_run.
+		dir1, store1 := seedRunning(t, "w4-read", slot1, "30m")
+		ctx1, cancel1 := context.WithCancel(context.Background())
+		fake1 := newFakeAdapter(slot2.Add(time.Minute))
+		fake1.addTarget("local:sess-w4-read", "inst-w4-read", true)
+		fake1.setActiveTurn("local:sess-w4-read", "turn-w4-read")
+		fake1.onRead = func(string) (Target, error, bool) {
+			cancel1()
+			return Target{}, context.Canceled, true
+		}
+		if err := NewLoop(dir1, store1, fake1).Tick(ctx1); !errors.Is(err, context.Canceled) {
+			t.Fatalf("Tick(ctx cancel in max_run ReadTarget) = %v, want context.Canceled", err)
+		}
+		if js := loadJobState(t, store1, "w4-read"); !js.LastSlot.Equal(slot1) || len(js.Runs) != 0 {
+			t.Fatalf("max_run ReadTarget cancel mutated state: last_slot=%v runs=%+v", js.LastSlot, js.Runs)
+		}
+
+		// Interrupt cancels ctx past max_run.
+		dir2, store2 := seedRunning(t, "w4-int", slot1, "30m")
+		ctx2, cancel2 := context.WithCancel(context.Background())
+		fake2 := newFakeAdapter(slot2.Add(time.Minute))
+		fake2.addTarget("local:sess-w4-int", "inst-w4-int", true)
+		fake2.setActiveTurn("local:sess-w4-int", "turn-w4-int")
+		fake2.onInterrupt = func(_, _, _ string) (error, bool) {
+			cancel2()
+			return context.Canceled, true
+		}
+		if err := NewLoop(dir2, store2, fake2).Tick(ctx2); !errors.Is(err, context.Canceled) {
+			t.Fatalf("Tick(ctx cancel in max_run Interrupt) = %v, want context.Canceled", err)
+		}
+		if js := loadJobState(t, store2, "w4-int"); !js.LastSlot.Equal(slot1) || len(js.Runs) != 0 {
+			t.Fatalf("max_run Interrupt cancel mutated state: last_slot=%v runs=%+v", js.LastSlot, js.Runs)
+		}
+	})
+
+	t.Run("non_ctx_transient_poll_error_still_advances_step3", func(t *testing.T) {
+		t.Parallel()
+		slot1 := time.Date(2026, 12, 7, 8, 0, 0, 0, time.UTC)
+		slot2 := time.Date(2026, 12, 7, 9, 0, 0, 0, time.UTC)
+		dir, store := seedRunning(t, "w4-trans", slot1, "4h")
+
+		fake := newFakeAdapter(slot2.Add(time.Minute))
+		fake.addTarget("local:sess-w4-trans", "inst-w4-trans", true)
+		fake.onPoll = func(_, _, _ string) (RunStatus, error, bool) {
+			return RunStatus{}, errors.New("temporary read error"), true
+		}
+		if err := NewLoop(dir, store, fake).Tick(context.Background()); err != nil {
+			t.Fatalf("Tick(transient non-ctx poll err): %v", err)
+		}
+		js := loadJobState(t, store, "w4-trans")
+		if !js.LastSlot.Equal(slot2) || len(js.Runs) != 1 || js.Runs[0].Status != StatusSkipped {
+			t.Fatalf("non-ctx transient poll err did not advance Step 3: last_slot=%v runs=%+v", js.LastSlot, js.Runs)
+		}
+	})
+}

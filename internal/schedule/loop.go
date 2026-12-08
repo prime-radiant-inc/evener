@@ -767,6 +767,9 @@ func (l *Loop) tickJob(ctx context.Context, job loadedJob) error {
 	if !job.def.Enabled || js.PausedBy != "" || l.isDisabledOverride(job.def.ID) {
 		return nil
 	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 
 	slots, collapsed := job.cron.Occurrences(js.LastSlot, now, job.loc, collapseCap)
 	if len(slots) == 0 {
@@ -898,6 +901,9 @@ func (l *Loop) settleRunning(ctx context.Context, job loadedJob, js *JobState, n
 	targetRef := refForRun(job.def, js, &run)
 
 	rs, pollErr := l.adapter.PollTurn(ctx, targetRef, run.SessionID, run.TurnID)
+	if ctx.Err() != nil {
+		return js, ctx.Err()
+	}
 	if errors.Is(pollErr, ErrTargetMissing) {
 		return l.recordTerminalRun(ctx, job, run, StatusInterrupted, ReasonTargetMissing, "", now)
 	}
@@ -913,6 +919,9 @@ func (l *Loop) settleRunning(ctx context.Context, job loadedJob, js *JobState, n
 	// Still running (or poll had a transient error): enforce max_run from acceptance.
 	if !run.StartedAt.IsZero() && now.Sub(run.StartedAt) >= job.def.MaxRun {
 		target, readErr := l.adapter.ReadTarget(ctx, targetRef)
+		if ctx.Err() != nil {
+			return js, ctx.Err()
+		}
 		if errors.Is(readErr, ErrTargetMissing) || (readErr == nil && !target.Exists) {
 			return l.recordTerminalRun(ctx, job, run, StatusInterrupted, ReasonTargetMissing, "", now)
 		}
@@ -926,6 +935,9 @@ func (l *Loop) settleRunning(ctx context.Context, job loadedJob, js *JobState, n
 		}
 		instanceID := cmp.Or(run.InstanceID, target.InstanceID)
 		intErr := l.adapter.Interrupt(ctx, targetRef, instanceID, interruptMutationID(job.def.ID, run.RunID, "max_run"))
+		if ctx.Err() != nil {
+			return js, ctx.Err()
+		}
 		if intErr == nil {
 			return l.recordTerminalRun(ctx, job, run, StatusInterrupted, "", "", now)
 		}
@@ -943,6 +955,9 @@ func (l *Loop) settleRunning(ctx context.Context, job loadedJob, js *JobState, n
 
 func (l *Loop) settleAfterSkippedInterrupt(ctx context.Context, job loadedJob, js *JobState, run Run, targetRef string, now time.Time) (*JobState, error) {
 	reRS, reErr := l.adapter.PollTurn(ctx, targetRef, run.SessionID, run.TurnID)
+	if ctx.Err() != nil {
+		return js, ctx.Err()
+	}
 	if errors.Is(reErr, ErrTargetMissing) {
 		return l.recordTerminalRun(ctx, job, run, StatusInterrupted, ReasonTargetMissing, "", now)
 	}
