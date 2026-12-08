@@ -63,7 +63,13 @@ type Config struct {
 	PastIndexRebuild   time.Duration `toml:"past_index_rebuild_interval"`
 	SpawnTimeout       time.Duration `toml:"spawn_timeout"`
 	PastResultsPerPage int           `toml:"past_results_per_page"`
-	Hosts              []HostConfig  `toml:"hosts"`
+	// NavigationCacheBytes bounds the navigation delta history: the newest
+	// past representations the hub keeps so a client holding an older base
+	// receives a delta instead of a full snapshot. Default
+	// defaultNavigationCacheBytes (64 MiB); a value at or below zero is
+	// floored back to it at load.
+	NavigationCacheBytes int64        `toml:"navigation_cache_bytes"`
+	Hosts                []HostConfig `toml:"hosts"`
 	// Roots are the hub's own machine's project roots (hub.toml's top-level
 	// `roots`), the same shape a [[hosts]] entry's roots take. They describe
 	// the machine the hub itself runs on and are reported in ServerInfo, so a
@@ -167,6 +173,9 @@ const (
 	// DefaultHostTombstoneRetention is the tombstone retention period spec 08
 	// §15 names: seven days.
 	DefaultHostTombstoneRetention = 7 * 24 * time.Hour
+	// defaultNavigationCacheBytes is the default byte budget for the
+	// navigation delta history (hub.toml navigation_cache_bytes).
+	defaultNavigationCacheBytes int64 = 64 << 20
 )
 
 // removedKnobs are the keys that were once tunable. The host_* retention and
@@ -214,6 +223,7 @@ func DefaultConfig() Config {
 		PastIndexRebuild:          60 * time.Second,
 		SpawnTimeout:              30 * time.Second,
 		PastResultsPerPage:        50,
+		NavigationCacheBytes:      defaultNavigationCacheBytes,
 		PluginAutoUpgrade:         true,
 		PluginAutoUpgradeInterval: 12 * time.Hour,
 		DaemonIdleTimeout:         time.Hour,
@@ -486,6 +496,9 @@ func applyConfigDefaults(cfg *Config) {
 	}
 	if cfg.PastResultsPerPage == 0 {
 		cfg.PastResultsPerPage = 50
+	}
+	if cfg.NavigationCacheBytes <= 0 {
+		cfg.NavigationCacheBytes = defaultNavigationCacheBytes
 	}
 	if cfg.HostProbeTimeout <= 0 {
 		cfg.HostProbeTimeout = DefaultHostProbeTimeout

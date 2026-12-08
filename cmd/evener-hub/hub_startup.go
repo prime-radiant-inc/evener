@@ -755,6 +755,7 @@ func (r *hubRuntime) buildWeb(appwireTrace *appserver.WebSocketTrace, localHostN
 		DeletionStore:             r.deletionStore,
 		ResumeLocks:               r.resumeLocks,
 		PastPerPage:               cfg.PastResultsPerPage,
+		NavigationCacheBytes:      cfg.NavigationCacheBytes,
 		StateDir:                  r.stateDir,
 		CredsStore:                r.credsStore,
 		Registry:                  r.hubReg,
