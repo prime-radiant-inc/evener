@@ -341,6 +341,12 @@ func TestServeACPMCPTaskRefusals(t *testing.T) {
 		{"empty update", map[string]any{
 			"update": []any{map[string]any{"id": 1}},
 		}},
+		// reasoning_effort is not part of the surface decode (it comes from
+		// Evener's provider profiles), so an update carrying only that field
+		// changes nothing and takes the same empty-update refusal.
+		{"reasoning_effort-only update", map[string]any{
+			"update": []any{map[string]any{"id": 1, "reasoning_effort": "low"}},
+		}},
 	}
 	for i, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -361,6 +367,133 @@ func TestServeACPMCPTaskRefusals(t *testing.T) {
 	if oracle[0].Status != taskpkg.TaskInProgress || oracle[1].Status != taskpkg.TaskOpen {
 		t.Fatalf("refused updates changed the store: statuses = %q, %q, want %q, %q",
 			oracle[0].Status, oracle[1].Status, taskpkg.TaskInProgress, taskpkg.TaskOpen)
+	}
+}
+
+// TestServeACPMCPTaskRetriedAddDuplicates pins the documented non-idempotence
+// of add: a lost reply retried with the same logical add appends a second task
+// with a new store-assigned id. The surface does not deduplicate retries; a
+// client reconciles them from the returned snapshot.
+func TestServeACPMCPTaskRetriedAddDuplicates(t *testing.T) {
+	f, client, entry, session := bootTaskSurface(t)
+
+	seedTaskStore(t, f.state, entry.SessionID, []taskpkg.TaskInput{
+		{Type: taskpkg.TaskTypeImplement, Description: "current task", Prompt: "work it"},
+	}, 1)
+
+	hold := f.startHeldTurn(client, entry)
+	defer f.cancelHeldTurn(client, entry, hold.Turn)
+
+	arguments := map[string]any{
+		"add": []any{map[string]any{
+			"type":        "verify",
+			"description": "retried add",
+			"prompt":      "verify the retry",
+		}},
+	}
+	for i := range 2 {
+		result, class, code := taskCall(t, session, 10+i, arguments)
+		if class != mcpReplyResult {
+			t.Fatalf("retried add %d outcome = %q with code %d, want a task result", i+1, class, code)
+		}
+		if result.IsError {
+			t.Fatalf("retried add %d isError = true, want a successful mutation", i+1)
+		}
+	}
+
+	oracle := loadTaskStore(t, f.state, entry.SessionID)
+	var retried []taskpkg.Task
+	for _, task := range oracle {
+		if task.Description == "retried add" {
+			retried = append(retried, task)
+		}
+	}
+	if len(retried) != 2 {
+		t.Fatalf("durable store holds %d retried add task(s), want the documented duplicate", len(retried))
+	}
+	if retried[0].ID == retried[1].ID {
+		t.Fatalf("retried add tasks share id %d, want a new store-assigned id each time", retried[0].ID)
+	}
+}
+
+// TestServeACPMCPTaskRetriedUpdateDuplicatesNote pins the documented
+// non-idempotence of notes: a retried update carrying the same note line
+// appends that line twice, because notes accumulate rather than replace.
+func TestServeACPMCPTaskRetriedUpdateDuplicatesNote(t *testing.T) {
+	f, client, entry, session := bootTaskSurface(t)
+
+	seedTaskStore(t, f.state, entry.SessionID, []taskpkg.TaskInput{
+		{Type: taskpkg.TaskTypeImplement, Description: "current task", Prompt: "work it"},
+	}, 1)
+
+	hold := f.startHeldTurn(client, entry)
+	defer f.cancelHeldTurn(client, entry, hold.Turn)
+
+	arguments := map[string]any{
+		"update": []any{map[string]any{"id": 1, "notes": "retried note"}},
+	}
+	for i := range 2 {
+		result, class, code := taskCall(t, session, 10+i, arguments)
+		if class != mcpReplyResult {
+			t.Fatalf("retried update %d outcome = %q with code %d, want a task result", i+1, class, code)
+		}
+		if result.IsError {
+			t.Fatalf("retried update %d isError = true, want a successful mutation", i+1)
+		}
+	}
+
+	oracle := loadTaskStore(t, f.state, entry.SessionID)
+	if !slices.Equal(oracle[0].Notes, []string{"retried note", "retried note"}) {
+		t.Fatalf("durable task 1 notes = %v, want the retried note appended twice", oracle[0].Notes)
+	}
+}
+
+// TestServeACPMCPTaskSchemaOmitsReasoningEffort pins that the advertised
+// task_list input schema carries no reasoning_effort property: the ACP worker
+// has no provider profiles, so the surface decode never takes that override.
+// The pin holds on today's minimal schema and stays load-bearing once typed
+// schemas land.
+func TestServeACPMCPTaskSchemaOmitsReasoningEffort(t *testing.T) {
+	_, _, _, session := bootTaskSurface(t)
+
+	raw, class, code := session.call(5, "tools/list", map[string]any{}, mcpHelperCallWait)
+	if class != mcpReplyResult {
+		t.Fatalf("tools/list outcome = %q with code %d, want a result", class, code)
+	}
+	var listed struct {
+		Tools []struct {
+			Name        string          `json:"name"`
+			InputSchema json.RawMessage `json:"inputSchema"`
+		} `json:"tools"`
+	}
+	if err := json.Unmarshal(raw, &listed); err != nil {
+		t.Fatalf("tools/list is not a tool list: %v", err)
+	}
+	var schema json.RawMessage
+	for _, tool := range listed.Tools {
+		if tool.Name == "task_list" {
+			schema = tool.InputSchema
+			break
+		}
+	}
+	if len(schema) == 0 {
+		t.Fatalf("tools/list advertises no task_list input schema")
+	}
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(schema, &fields); err != nil {
+		t.Fatalf("task_list input schema is not an object: %v", err)
+	}
+	if _, ok := fields["reasoning_effort"]; ok {
+		t.Fatalf("task_list input schema carries a reasoning_effort property, want it omitted")
+	}
+	if rawProperties, ok := fields["properties"]; ok {
+		var properties map[string]json.RawMessage
+		if err := json.Unmarshal(rawProperties, &properties); err != nil {
+			t.Fatalf("task_list input schema properties is not an object: %v", err)
+		}
+		if _, ok := properties["reasoning_effort"]; ok {
+			t.Fatalf("task_list input schema properties contain reasoning_effort, want it omitted")
+		}
 	}
 }
 
