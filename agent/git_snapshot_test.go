@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"primeradiant.com/evener/agent/execenv"
+	"primeradiant.com/evener/gittest"
 	"primeradiant.com/evener/llm"
 )
 
@@ -351,26 +352,24 @@ func TestSnapshotGit_InGitRepo(t *testing.T) {
 // into two titles. The stream's line structure belongs to the emitter (see
 // lineend.NormalizeCRLF).
 func TestSnapshotGit_LoneCRInCommitSubjectIsOneTitle(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
+	// The fixture runs under gittest.Env, so an ambient GIT_DIR (a hook or
+	// worktree script exporting one) cannot redirect it into another
+	// repository. snapshotGit spawns git with the process environment, so the
+	// same variable is cleared for the call under test too.
+	if orig, ok := os.LookupEnv("GIT_DIR"); ok {
+		if err := os.Unsetenv("GIT_DIR"); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.Setenv("GIT_DIR", orig) })
+	}
 	dir := t.TempDir()
 	env := execenv.NewLocalExecutionEnvironment(dir)
 	defer env.Cleanup()
-	ctx := context.Background()
-	if _, err := env.ExecCommand(ctx, "git init", 5000, dir, nil); err != nil {
+	gittest.Run(t, dir, "init")
+	if err := os.WriteFile(filepath.Join(dir, "msg.txt"), []byte("fix\rsomething\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := env.ExecCommand(ctx, "git config user.email test@test.com", 5000, dir, nil); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := env.ExecCommand(ctx, "git config user.name test", 5000, dir, nil); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(dir, "msg.txt"), []byte("fix\rsomething\n"), 0644); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := env.ExecCommand(ctx, "git commit --allow-empty -F msg.txt", 5000, dir, nil); err != nil {
-		t.Fatal(err)
-	}
+	gittest.Run(t, dir, "commit", "--allow-empty", "-F", "msg.txt")
 	_, _, _, _, commits, _, _ := snapshotGit(context.Background(), env, dir)
 	if len(commits) != 1 || !strings.Contains(commits[0], "\r") {
 		t.Fatalf("got %q from one commit, want a single title keeping the raw CR", commits)
