@@ -40,6 +40,15 @@ func TestBufferKeepsHeadAndTailAroundTheMarker(t *testing.T) {
 	}
 }
 
+// TestOmissionMarkerComposesFromPlain pins the marker's one-home rule: the
+// stream-boundary marker is the plain one framed by newlines.
+func TestOmissionMarkerComposesFromPlain(t *testing.T) {
+	t.Parallel()
+	if OmissionMarker != "\n"+OmissionMarkerPlain+"\n" {
+		t.Errorf("OmissionMarker = %q, want the plain marker framed by newlines", OmissionMarker)
+	}
+}
+
 // TestBufferBoundsMemoryPastTheCap pins the memory bound: however
 // much streams through, the capture holds the cap plus the marker, never the
 // stream. Chunked writes exercise the rolling tail window across boundaries.

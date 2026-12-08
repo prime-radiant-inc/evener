@@ -16,6 +16,7 @@ import (
 	"strings"
 	"time"
 
+	"primeradiant.com/evener/agent/internal/cappedoutput"
 	"primeradiant.com/evener/agent/searchresult"
 	"primeradiant.com/evener/identifier"
 )
@@ -390,7 +391,6 @@ func (s *grepStream) remember(i int, text string) {
 // the retained budget while the match it exists to orient keeps room of its
 // own.
 func truncateContextLine(text string, keep int) string {
-	const format = "[... %d bytes omitted ...]"
 	if len(text) <= keep {
 		return text
 	}
@@ -399,18 +399,18 @@ func truncateContextLine(text string, keep int) string {
 	// computed from a shorter placeholder would under-report by the digits the
 	// marker grew. Iterate; the count rises by at most one digit per step and
 	// settles there.
-	omitted := len(text) - keep + len(fmt.Sprintf(format, 0))
+	omitted := len(text) - keep + len(fmt.Sprintf(cappedoutput.OmissionMarkerPlain, 0))
 	for {
-		next := len(text) - keep + len(fmt.Sprintf(format, omitted))
+		next := len(text) - keep + len(fmt.Sprintf(cappedoutput.OmissionMarkerPlain, omitted))
 		if next == omitted {
 			break
 		}
 		omitted = next
 	}
-	marker := fmt.Sprintf(format, omitted)
+	marker := fmt.Sprintf(cappedoutput.OmissionMarkerPlain, omitted)
 	if len(marker) >= keep {
 		// No room for any of the line: the marker alone, disclosing all of it.
-		return fmt.Sprintf(format, len(text))
+		return fmt.Sprintf(cappedoutput.OmissionMarkerPlain, len(text))
 	}
 	return marker + text[len(text)-keep+len(marker):]
 }
