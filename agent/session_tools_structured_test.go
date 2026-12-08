@@ -385,4 +385,42 @@ func TestBuiltinReadTools_PopulateStructuredValueAndImageSourcePath(t *testing.T
 			t.Fatalf("grep_search dated filename matches = %#v, want %#v (raw output=%q)", matches, want, res.Output)
 		}
 	})
+
+	t.Run("grep_search reports truncated=true when an oversized file over 16 MiB is skipped", func(t *testing.T) {
+		overDir := t.TempDir()
+		if err := os.WriteFile(filepath.Join(overDir, "small.txt"), []byte("nothing here\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		bigPath := filepath.Join(overDir, "huge.log")
+		f, err := os.Create(bigPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := f.Truncate((16 << 20) + 4096); err != nil {
+			_ = f.Close()
+			t.Fatal(err)
+		}
+		if _, err := f.WriteAt([]byte("secret_only_in_huge_log\n"), 0); err != nil {
+			_ = f.Close()
+			t.Fatal(err)
+		}
+		_ = f.Close()
+
+		overEnv := execenv.NewLocalExecutionEnvironment(overDir)
+		res := reg.ExecuteCall(t.Context(), overEnv, llm.ToolCallData{
+			ID:        "grep_oversized",
+			Name:      "grep",
+			Arguments: json.RawMessage(`{"pattern":"secret_only_in_huge_log"}`),
+		})
+		if res.IsError {
+			t.Fatalf("grep oversized error: %s", res.Output)
+		}
+		sv, ok := res.StructuredValue.(map[string]any)
+		if !ok {
+			t.Fatalf("grep oversized StructuredValue = %T, want map[string]any", res.StructuredValue)
+		}
+		if sv["truncated"] != true {
+			t.Fatalf("grep oversized StructuredValue[truncated] = %#v, want true (output=%q)", sv["truncated"], res.Output)
+		}
+	})
 }

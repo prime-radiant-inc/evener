@@ -225,7 +225,7 @@ func (s *sandboxFS) grepNativeInternal(ctx context.Context, pattern, base, globF
 			a.namedFilePath = grepDisplayPath(canonical, displayRoot)
 		}
 		out, err := grepNamedFile(ctx, baseFd, canonical, a, globFilters, skip)
-		return StructuredGrepResult{Text: out, Rows: a.rows}, err
+		return StructuredGrepResult{Text: out, Rows: a.rows, Truncated: a.resultTruncated()}, err
 	}
 	defer func() { _ = unix.Close(baseFd) }()
 	basePath := browseBasePath(baseFd, canonical)
@@ -246,7 +246,7 @@ func (s *sandboxFS) grepNativeInternal(ctx context.Context, pattern, base, globF
 		read:        func(rel string) ([]byte, error) { return secureBrowseReadFile(fsys, rel) },
 		masked:      s.underMasked,
 	}.run()
-	return StructuredGrepResult{Text: out, Rows: a.rows}, err
+	return StructuredGrepResult{Text: out, Rows: a.rows, Truncated: a.resultTruncated()}, err
 }
 
 // grepNamedFile searches the one file a grep's path names, given its

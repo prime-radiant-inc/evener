@@ -91,6 +91,9 @@ type grepAccum struct {
 	// holding it whole; the walk never streams, so it stays zero there.
 	// finishNotes turns it into the incompleteness note.
 	overlongSkipped int
+	// oversizedSkipped counts directory-walk files larger than grepMaxFileBytes
+	// recorded by finishWalk so structured callers observe incompleteness directly.
+	oversizedSkipped int
 }
 
 // compileGrepPattern compiles a grep pattern as the native search reads it.
@@ -290,7 +293,11 @@ func (a *grepAccum) emitRow(line string, row *StructuredGrepRow) (stop bool) {
 	a.results = append(a.results, line)
 	a.retained += len(line)
 	if row != nil {
-		a.rows = append(a.rows, *row)
+		// Clone row strings so short matches never pin whole-file backing buffers.
+		cloned := *row
+		cloned.Path = strings.Clone(cloned.Path)
+		cloned.Text = strings.Clone(cloned.Text)
+		a.rows = append(a.rows, cloned)
 	}
 	return false
 }
@@ -619,12 +626,17 @@ func (a *grepAccum) feedLargeFile(ctx context.Context, r io.ReadSeeker) (stop bo
 // however many matches came back, and each one can still be searched by
 // naming it directly.
 func (a *grepAccum) finishWalk(excludedByIgnore, oversized int) string {
+	a.oversizedSkipped = oversized
 	out, notes := a.finishNotes()
 	notes = grepOmissionNotes(notes, out, oversized, excludedByIgnore)
 	if len(notes) > 0 {
 		return searchresult.WithNotes(out, notes...)
 	}
 	return out
+}
+
+func (a *grepAccum) resultTruncated() bool {
+	return a.truncated || a.retainedTruncated || a.overlongSkipped > 0 || a.oversizedSkipped > 0
 }
 
 // grepOmissionNotes appends the notes both grep arms owe for files they left
@@ -821,14 +833,14 @@ func (w grepTreeWalk) runCounts() (excludedByIgnore, oversized int, err error) {
 // grepTruncationNote is the note on a grep result the cap cut short, so a
 // model never reads the results it got as all there are.
 func grepTruncationNote(maxResults int) string {
-	return searchresult.FormatTruncationNote(fmt.Sprintf("%d; narrow the path or glob_filter, or raise max_results", maxResults))
+	return fmt.Sprintf("[results truncated at %d; narrow the path or glob_filter, or raise max_results]", maxResults)
 }
 
 // grepRetainedTruncationNote is the note on a search whose retained output
 // crossed the byte budget: the results it returned are not all there are,
 // and the ones missing were cut for their size, not for lack of matches.
 func grepRetainedTruncationNote() string {
-	return searchresult.FormatTruncationNote(fmt.Sprintf("the %d-byte retained-output cap; later matches omitted", grepRetainedBytes))
+	return fmt.Sprintf("[results truncated at the %d-byte retained-output cap; later matches omitted]", grepRetainedBytes)
 }
 
 // grepOversizeNote is the note on a walk that left files larger than the

@@ -403,12 +403,6 @@ type ExecResult struct {
 	// false.
 	Rejected bool
 
-	// ValidationRejected marks a registry refusal caused by invalid arguments,
-	// normalization, pre-validation, or JSON Schema validation (as opposed to
-	// breaker parking or unknown tool names). Always paired with Rejected=true.
-	// Never serialized.
-	ValidationRejected bool `json:"-"`
-
 	// DurationMS is the wall-clock duration of the tool execution in milliseconds.
 	DurationMS int64
 
@@ -576,8 +570,6 @@ type RegisteredTool struct {
 	Schema     *jsonschema.Schema
 	Limit      schema.ToolOutputLimit
 	OmitIntent bool
-	// CodeForbidden excludes this tool from code-mode runtime bindings.
-	CodeForbidden bool
 	// CommunicateOutputBound disables default-envelope repairs on the result
 	// tool when its output schema or allowed decisions were explicitly bound.
 	CommunicateOutputBound bool
@@ -920,14 +912,14 @@ func (r *Registry) executeCall(ctx context.Context, env execenv.ExecutionEnviron
 	}
 
 	if err := ValidateRawArguments(replayed); err != nil {
-		return validationRejectedResult(name, callID, err.Error(), defaultToolLimit(name))
+		return rejectedResult(name, callID, err.Error(), defaultToolLimit(name))
 	}
 
 	var args map[string]any
 	if len(call.Arguments) > 0 {
 		if err := t.UnmarshalArguments(call.Arguments, &args); err != nil {
 			msg := fmt.Sprintf("invalid tool arguments JSON: %v", err)
-			return validationRejectedResult(name, callID, msg, t.Limit)
+			return rejectedResult(name, callID, msg, t.Limit)
 		}
 	}
 	if args == nil {
@@ -939,27 +931,27 @@ func (r *Registry) executeCall(ctx context.Context, env execenv.ExecutionEnviron
 	if name == "ask_user" {
 		normalized, err := NormalizeAskUserArgs(args)
 		if err != nil {
-			return validationRejectedResult(name, callID, err.Error(), t.Limit)
+			return rejectedResult(name, callID, err.Error(), t.Limit)
 		}
 		args = normalized
 	}
 	if t.NormalizeArgs != nil {
 		normalized, err := t.NormalizeArgs(args)
 		if err != nil {
-			return validationRejectedResult(name, callID, err.Error(), t.Limit)
+			return rejectedResult(name, callID, err.Error(), t.Limit)
 		}
 		args = normalized
 	}
 
 	if !prevalidated && t.PreValidate != nil {
 		if err := t.PreValidate(args); err != nil {
-			return validationRejectedResult(name, callID, err.Error(), t.Limit)
+			return rejectedResult(name, callID, err.Error(), t.Limit)
 		}
 	}
 
 	if err := t.Schema.Validate(args); err != nil {
 		msg := fmt.Sprintf("tool args schema validation failed: %v", err)
-		return validationRejectedResult(name, callID, msg, t.Limit)
+		return rejectedResult(name, callID, msg, t.Limit)
 	}
 
 	intent, _ := args["intent"].(string)
@@ -1051,19 +1043,6 @@ func dispatchedResult(name, callID string, lim schema.ToolOutputLimit, v any, er
 		res.ImageSourcePath = img.SourcePath
 		res.ReadPages = img.ReadPages
 		return res
-	}
-
-	if er, ok := v.(ExecResult); ok {
-		if er.ToolName == "" {
-			er.ToolName = name
-		}
-		if er.CallID == "" {
-			er.CallID = callID
-		}
-		if er.FullOutput == "" {
-			er.FullOutput = er.Output
-		}
-		return er
 	}
 
 	// StateResult carries an LLM-facing Output plus a JSON-serializable
@@ -1193,12 +1172,6 @@ func truncateResult(toolName, callID, full string, isErr bool, lim schema.ToolOu
 func rejectedResult(toolName, callID, full string, lim schema.ToolOutputLimit) ExecResult {
 	res := truncateResult(toolName, callID, full, true, lim)
 	res.Rejected = true
-	return res
-}
-
-func validationRejectedResult(toolName, callID, full string, lim schema.ToolOutputLimit) ExecResult {
-	res := rejectedResult(toolName, callID, full, lim)
-	res.ValidationRejected = true
 	return res
 }
 

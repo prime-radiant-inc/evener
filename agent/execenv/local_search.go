@@ -408,14 +408,18 @@ func (e *LocalExecutionEnvironment) GrepStructured(ctx context.Context, pattern 
 		for i, ent := range kept {
 			lines[i] = ent.line
 			if ent.hasRow {
-				rows = append(rows, ent.row)
+				row := ent.row
+				row.Path = strings.Clone(row.Path)
+				row.Text = strings.Clone(row.Text)
+				rows = append(rows, row)
 			}
 		}
 		text := strings.Join(lines, "\n")
 		if len(notes) > 0 {
 			text = searchresult.WithNotes(text, notes...)
 		}
-		return StructuredGrepResult{Text: text, Rows: rows}, nil
+		truncated := view.omitted > 0 || view.cut > 0 || len(entries) > maxResults || oversized > 0
+		return StructuredGrepResult{Text: text, Rows: rows, Truncated: truncated}, nil
 	}
 	// Exit code 1 means "no matches" for rg.
 	if res.ExitCode == 1 {
@@ -444,9 +448,9 @@ func (e *LocalExecutionEnvironment) GrepStructured(ctx context.Context, pattern 
 		}
 		notes := grepOmissionNotes(nil, "", oversized, ignored)
 		if len(notes) > 0 {
-			return StructuredGrepResult{Text: searchresult.WithNotes("", notes...)}, nil
+			return StructuredGrepResult{Text: searchresult.WithNotes("", notes...), Truncated: oversized > 0}, nil
 		}
-		return StructuredGrepResult{}, nil
+		return StructuredGrepResult{Truncated: oversized > 0}, nil
 	}
 	// The capture consumed rg's stdout, so a failed search's diagnostic shows the
 	// bounded prefix it kept beside rg's stderr.
@@ -1004,5 +1008,5 @@ func (e *LocalExecutionEnvironment) grepNativeSkippingStructured(ctx context.Con
 		}
 	}
 	out, err := walk.run()
-	return StructuredGrepResult{Text: out, Rows: a.rows}, err
+	return StructuredGrepResult{Text: out, Rows: a.rows, Truncated: a.resultTruncated()}, err
 }

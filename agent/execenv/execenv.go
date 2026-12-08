@@ -152,8 +152,9 @@ type StructuredGrepRow struct {
 // StructuredGrepResult carries both the canonical formatted text output of a
 // grep call and the exact structured rows that survived result caps.
 type StructuredGrepResult struct {
-	Text string
-	Rows []StructuredGrepRow
+	Text      string
+	Rows      []StructuredGrepRow
+	Truncated bool
 }
 
 // StructuredGrepExecutor is an optional execution-environment capability for

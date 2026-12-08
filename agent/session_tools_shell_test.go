@@ -1754,6 +1754,50 @@ func TestShellStructuredValue_UnwindowedAndCapped(t *testing.T) {
 			t.Fatalf("buffered StructuredValue metadata = %#v", bufSV)
 		}
 	})
+
+	t.Run("streaming truncated tail and buffered combined-cap overflow report truncated=true", func(t *testing.T) {
+		t.Parallel()
+		// 1. Streaming shellResult with res.Truncated=true (e.g. >1 KiB tail on timeout)
+		// must report truncated=true even when len(Output) <= 256 KiB.
+		st, err := marshalCompleteOrHandleResult(shellResult{
+			Status:     string(jobstore.StatusCommandKilled),
+			Reason:     "run_timeout",
+			Output:     "short tail after timeout",
+			TotalBytes: 4096,
+			Truncated:  true,
+			settle:     func(keep bool) string { return "job_timeout_tail" },
+		}, shellToolResultDefaultMaxChars, 0, false)
+		if err != nil {
+			t.Fatalf("marshalCompleteOrHandleResult: %v", err)
+		}
+		sv := st.StructuredValue.(map[string]any)
+		if sv["truncated"] != true {
+			t.Fatalf("streaming timeout tail StructuredValue[truncated] = %#v, want true", sv["truncated"])
+		}
+
+		// 2. Buffered path where stdout and stderr each fit under 256 KiB individually
+		// (~200 KiB each) but their combined output (~400 KiB) exceeds 256 KiB must
+		// report truncated=true.
+		type bufferedOnlyEnv struct {
+			execenv.ExecutionEnvironment
+		}
+		bufEnv := bufferedOnlyEnv{ExecutionEnvironment: execenv.NewLocalExecutionEnvironment(t.TempDir())}
+		sBuf := newSession(t, withEnv(bufEnv))
+		cmd := `head -c 200000 /dev/zero | tr '\0' 'a'; head -c 200000 /dev/zero | tr '\0' 'b' >&2`
+		argsJSON, _ := json.Marshal(map[string]any{"command": cmd})
+		res := sBuf.reg.ExecuteCall(context.Background(), bufEnv, llm.ToolCallData{
+			ID:        "shell_buf_combined_cap",
+			Name:      "shell",
+			Arguments: argsJSON,
+		})
+		if res.IsError {
+			t.Fatalf("buffered shell error: %s", res.Output)
+		}
+		bufSV := res.StructuredValue.(map[string]any)
+		if bufSV["truncated"] != true {
+			t.Fatalf("buffered combined-cap StructuredValue[truncated] = %#v, want true", bufSV["truncated"])
+		}
+	})
 }
 
 // TestCompleteOrHandleKeptNoNotification pins spec §6.4(d): a within-bound

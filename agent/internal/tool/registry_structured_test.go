@@ -40,8 +40,7 @@ func TestDispatchedResult_StructuredResultPreservesTextAndValue(t *testing.T) {
 				Description: "Returns a structured result",
 				Parameters:  map[string]any{"type": "object", "properties": map[string]any{}},
 			},
-			ReadOnly:      true,
-			CodeForbidden: true,
+			ReadOnly: true,
 			Exec: func(context.Context, execenv.ExecutionEnvironment, map[string]any) (any, error) {
 				return StructuredResult{
 					Output:          "alpha\nbeta",
@@ -51,16 +50,6 @@ func TestDispatchedResult_StructuredResultPreservesTextAndValue(t *testing.T) {
 			},
 		}); err != nil {
 			t.Fatalf("Register: %v", err)
-		}
-
-		// Verify RegisteredTool metadata survives Get and Clone.
-		gotTool := reg.Get("structured_probe")
-		if gotTool == nil || !gotTool.CodeForbidden {
-			t.Fatalf("Get metadata = %+v, want CodeForbidden=true", gotTool)
-		}
-		clonedTool := reg.Clone().Get("structured_probe")
-		if clonedTool == nil || !clonedTool.CodeForbidden {
-			t.Fatalf("Clone metadata = %+v, want CodeForbidden=true", clonedTool)
 		}
 
 		res := reg.ExecuteCall(t.Context(), nil, llm.ToolCallData{

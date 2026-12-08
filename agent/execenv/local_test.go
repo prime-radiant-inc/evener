@@ -1563,24 +1563,3 @@ func TestSubagent_WorkingDir_SharesParentPIDTracking(t *testing.T) {
 		t.Fatal("PID stored in child env not visible in parent env — PID tracking is not shared")
 	}
 }
-
-func TestExecCommand_OversizedScriptOver128KiBSucceedsViaStdin(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("POSIX bash -s stdin test")
-	}
-	dir := t.TempDir()
-	env := NewLocalExecutionEnvironment(dir)
-	defer env.Cleanup()
-
-	// Exceed Linux MAX_ARG_STRLEN (131072 bytes) for a single argv element.
-	padding := strings.Repeat("#"+strings.Repeat("a", 98)+"\n", 1400) // ~140 KiB
-	script := fmt.Sprintf("%sprintf 'oversized-ok:%d'\n", padding, len(padding))
-
-	res, err := env.ExecCommand(context.Background(), script, 10_000, dir, nil)
-	if err != nil {
-		t.Fatalf("ExecCommand (>128 KiB) returned error: %v", err)
-	}
-	if res.ExitCode != 0 || !strings.Contains(res.Stdout, "oversized-ok:") {
-		t.Fatalf("ExecCommand (>128 KiB) = exit:%d stdout:%q stderr:%q", res.ExitCode, res.Stdout, res.Stderr)
-	}
-}
