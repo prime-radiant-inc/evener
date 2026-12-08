@@ -6361,3 +6361,51 @@ created_at = "2026-12-07T07:00:00Z"
 		t.Fatalf("restarted Reconcile resent StartTurn: %+v", fakeAfterCrash.startCalls)
 	}
 }
+
+func TestCancel_ClearsStartUncertainOnCancelledHistoryRecord(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	statePath := filepath.Join(dir, "state.json")
+	store := NewStore(statePath)
+	slot := time.Date(2026, 12, 7, 8, 0, 0, 0, time.UTC)
+
+	if err := store.Save(State{
+		Version: StateVersion,
+		Jobs: map[string]*JobState{
+			"cancel-unc": {
+				LastSlot: slot,
+				ActiveRun: &Run{
+					RunID:          "run_cu1",
+					Slot:           slot,
+					Status:         StatusClaimed,
+					Attempt:        1,
+					StartUncertain: true,
+				},
+			},
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	fake := newFakeAdapter(slot.Add(time.Minute))
+	loop := NewLoop(dir, store, fake)
+	if err := loop.Cancel(context.Background(), "cancel-unc"); err != nil {
+		t.Fatalf("Cancel: %v", err)
+	}
+
+	js := loadJobState(t, store, "cancel-unc")
+	if js.ActiveRun != nil || len(js.Runs) != 1 || js.Runs[0].Status != StatusCancelled {
+		t.Fatalf("state after Cancel = %+v, want cleared ActiveRun + cancelled record", js)
+	}
+	if js.Runs[0].StartUncertain {
+		t.Fatalf("cancelled Runs[0].StartUncertain = true, want false")
+	}
+	raw, err := os.ReadFile(statePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(raw), `"start_uncertain"`) {
+		t.Fatalf("cancelled state.json still contains start_uncertain key:\n%s", raw)
+	}
+}

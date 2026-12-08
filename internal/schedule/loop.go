@@ -657,6 +657,7 @@ func (l *Loop) recordCancelledOutcome(jobID string, keepRuns int, runID, finalSt
 		done := *cur.ActiveRun
 		done.Status = finalStatus
 		done.Error = finalErr
+		done.StartUncertain = false
 		done.EndedAt = now
 		cur.Runs = append([]Run{done}, cur.Runs...)
 		cur.ActiveRun = nil
