@@ -3,6 +3,7 @@ package agent
 import (
 	"context"
 	"encoding/json"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -434,5 +435,63 @@ func TestNestedShellResultOmitsDuplicateTextMirrorAtJSBoundary(t *testing.T) {
 	}
 	if _, hasStderr := valMap["stderr"]; hasStderr {
 		t.Fatalf("streaming shell value fabricated stderr on combined pipe: keys=%v", valMap)
+	}
+}
+
+func TestReadFileStructuredValue_SetsNumberedFlagForHugeUnnumberedTail(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	logPath := filepath.Join(dir, "huge.log")
+	// Exceed execenv.ReadTotalLinesScanCap (2 MiB) so negative offset emits unnumbered tail.
+	var sb strings.Builder
+	padLine := strings.Repeat("x", 100) + "\n"
+	for sb.Len() <= 2*1024*1024+4096 {
+		sb.WriteString(padLine)
+	}
+	sb.WriteString("12:34:56 INFO started\n23:59:59 WARN done\n")
+	if err := os.WriteFile(logPath, []byte(sb.String()), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	env := execenv.NewLocalExecutionEnvironment(dir)
+	sess := newSession(t, withEnv(env))
+
+	// 1. Negative offset on >2 MiB file -> unnumbered tail (numbered=false).
+	tailArgs, _ := json.Marshal(map[string]any{"file_path": logPath, "offset": -2})
+	tailRes := sess.reg.ExecuteCall(tripwireCtx(t), env, llm.ToolCallData{
+		ID:        "rf-tail",
+		Name:      "read_file",
+		Arguments: tailArgs,
+	})
+	if tailRes.IsError {
+		t.Fatalf("read_file tail failed: %s", tailRes.Output)
+	}
+	tailSV, ok := tailRes.StructuredValue.(map[string]any)
+	if !ok {
+		t.Fatalf("tail StructuredValue = %T, want map[string]any", tailRes.StructuredValue)
+	}
+	if numbered, has := tailSV["numbered"].(bool); !has || numbered {
+		t.Fatalf("tail StructuredValue[numbered] = %#v (has=%v), want false", tailSV["numbered"], has)
+	}
+
+	// 2. Positive offset window -> numbered lines with start_line/end_line.
+	headArgs, _ := json.Marshal(map[string]any{"file_path": logPath, "offset": 1, "limit": 2})
+	headRes := sess.reg.ExecuteCall(tripwireCtx(t), env, llm.ToolCallData{
+		ID:        "rf-head",
+		Name:      "read_file",
+		Arguments: headArgs,
+	})
+	if headRes.IsError {
+		t.Fatalf("read_file head failed: %s", headRes.Output)
+	}
+	headSV, ok := headRes.StructuredValue.(map[string]any)
+	if !ok {
+		t.Fatalf("head StructuredValue = %T, want map[string]any", headRes.StructuredValue)
+	}
+	if numbered, has := headSV["numbered"].(bool); !has || !numbered {
+		t.Fatalf("head StructuredValue[numbered] = %#v (has=%v), want true", headSV["numbered"], has)
+	}
+	if headSV["start_line"] != 1 || headSV["end_line"] != 2 {
+		t.Fatalf("head start_line/end_line = %v/%v, want 1/2", headSV["start_line"], headSV["end_line"])
 	}
 }

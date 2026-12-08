@@ -10,6 +10,7 @@ import (
 	"maps"
 	"regexp"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/oklog/ulid/v2"
 
@@ -685,6 +686,28 @@ func (s *Session) execArtifactReadOp(ref string, req codemode.BridgeArtifactRequ
 			return nil, &codemode.ArtifactHostError{Code: codeErrToolError, Message: err.Error()}
 		}
 		buf = buf[:n]
+		// When not at EOF, end the page on complete UTF-8 characters so paging
+		// across a multibyte rune advances offsetBytes to the rune start and
+		// concatenating consecutive pages reconstructs the original text.
+		if offset+int64(n) < total {
+			trimmed := runetrim.TrimTrailingPartial(buf)
+			if len(trimmed) > 0 {
+				buf = trimmed
+				n = len(buf)
+			} else if n > 0 && !utf8.FullRune(buf) {
+				runeCap := min(int64(utf8.UTFMax), total-offset)
+				if runeCap > int64(n) {
+					runeBuf := make([]byte, int(runeCap))
+					rn, rErr := io.ReadFull(io.NewSectionReader(reader, offset, runeCap), runeBuf)
+					if rErr == nil || errors.Is(rErr, io.EOF) || errors.Is(rErr, io.ErrUnexpectedEOF) {
+						if _, sz := utf8.DecodeRune(runeBuf[:rn]); sz > 0 {
+							buf = runeBuf[:sz]
+							n = sz
+						}
+					}
+				}
+			}
+		}
 		return map[string]any{
 			"data":        string(buf),
 			"offsetBytes": offset,

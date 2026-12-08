@@ -722,7 +722,7 @@ throw new Error("abort-cell-sentinel");
 		adapter := &codeModeCallbackAdapter{
 			provider: "openai",
 			handle: func(_ context.Context, req llm.Request) (llm.Response, error) {
-				if requestContainsUserMarker(req, "PERSIST_SEND_CHILD") {
+				if !requestContainsUserMarker(req, "test delegate_send hygiene") && requestContainsUserMarker(req, "PERSIST_SEND_CHILD") {
 					n := childCalls.Add(1)
 					return agenttest.FinalResponse(fmt.Sprintf("child-reply-%d", n)), nil
 				}

@@ -19,6 +19,7 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"primeradiant.com/evener/agent/codemodewire"
 	"primeradiant.com/evener/agent/events"
@@ -1256,4 +1257,52 @@ func TestReadArtifactLineWindowAndGrep_BoundEncodedResultUnderFrameLimit(t *test
 			t.Fatalf("encoded grep result = %d bytes, want < %d", len(raw), codemodewire.MaxFrameBytes)
 		}
 	})
+}
+
+func TestArtifactsRead_PreservesMultibyteUTF8AcrossPageBoundaries(t *testing.T) {
+	t.Parallel()
+
+	sess := newSession(t)
+	want := "alpha-🚀-β-🎉-omega"
+	ref, err := sess.artifactStore.Put([]byte(want))
+	if err != nil {
+		t.Fatalf("Put artifact: %v", err)
+	}
+	host := sess.newCodeBridgeHost(tripwireCtx(t), "outer-utf8", "cell-utf8", nil)
+
+	for _, pageSize := range []int{7, 2} {
+		t.Run(fmt.Sprintf("maxBytes=%d", pageSize), func(t *testing.T) {
+			var rebuilt strings.Builder
+			var offset int64
+			for range 64 {
+				raw, err := host.ArtifactOp(tripwireCtx(t), codemode.BridgeArtifactRequest{
+					Op:          "read",
+					Ref:         ref,
+					OffsetBytes: offset,
+					MaxBytes:    pageSize,
+				})
+				if err != nil {
+					t.Fatalf("ArtifactOp(read offset=%d): %v", offset, err)
+				}
+				m := raw.(map[string]any)
+				chunk := m["data"].(string)
+				bytesRead := m["bytesRead"].(int)
+				eof := m["eof"].(bool)
+				if !utf8.ValidString(chunk) || strings.ContainsRune(chunk, utf8.RuneError) {
+					t.Fatalf("page at offset=%d corrupted UTF-8: %q", offset, chunk)
+				}
+				if bytesRead <= 0 && !eof {
+					t.Fatalf("page at offset=%d made zero progress (bytesRead=%d eof=%v)", offset, bytesRead, eof)
+				}
+				rebuilt.WriteString(chunk)
+				offset += int64(bytesRead)
+				if eof {
+					break
+				}
+			}
+			if rebuilt.String() != want {
+				t.Fatalf("rebuilt = %q, want exact %q", rebuilt.String(), want)
+			}
+		})
+	}
 }

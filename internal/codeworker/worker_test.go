@@ -1519,3 +1519,156 @@ func TestWorker_ChunksLargeConsoleOutputAndLargeReturnOver4MiB(t *testing.T) {
 		t.Fatalf("large return: ok=%v totalRet=%d err=%q, want >= 4500000", done2.OK, totalRet, done2.Error)
 	}
 }
+
+func TestWorker_DirectPromiseReturnAllowsMicrotaskHostCallWhilePlainReturnFencesDetached(t *testing.T) {
+	t.Parallel()
+
+	h := startWorker(t, "build-promise-ret", 1)
+	h.send(codemodewire.FrameInit, 0, "init-pr", codemodewire.InitPayload{
+		ProtocolVersion: codemodewire.ProtocolVersion,
+		BuildID:         "build-promise-ret",
+	})
+	if rf := h.readFrame(); rf.Type != codemodewire.FrameReady {
+		t.Fatalf("expected ready, got %q", rf.Type)
+	}
+
+	// 1. Returning a promise that schedules __hostCall in a microtask (same pattern
+	// as `return tools.read_file(...)` or `return llm.map(...)`) must keep host calls
+	// open until the returned promise settles.
+	h.send(codemodewire.FrameEvalCell, 1, "c-ret-promise", codemodewire.EvalCellPayload{
+		Code: `return Promise.resolve().then(() => globalThis.__hostCall("tool", JSON.stringify({ name: "read_file", args: {} })));`,
+	})
+	var sawHostCall bool
+	var done1 codemodewire.CellDonePayload
+	for {
+		f := h.readFrame()
+		if f.Type == codemodewire.FrameHostCall {
+			sawHostCall = true
+			h.send(codemodewire.FrameHostResponse, 1, f.ReqID, codemodewire.HostResponsePayload{
+				OK:     true,
+				Result: json.RawMessage(`{"content":"hello-from-microtask"}`),
+			})
+			continue
+		}
+		if f.Type == codemodewire.FrameCellDone {
+			if err := codemodewire.DecodePayload(f, &done1); err != nil {
+				t.Fatalf("decode done1: %v", err)
+			}
+			break
+		}
+	}
+	if !sawHostCall || !done1.OK {
+		t.Fatalf("direct promise return: sawHostCall=%v ok=%v err=%q, want sawHostCall=true ok=true", sawHostCall, done1.OK, done1.Error)
+	}
+	if !strings.Contains(string(done1.Result), "hello-from-microtask") {
+		t.Fatalf("direct promise return result = %s, want hello-from-microtask", string(done1.Result))
+	}
+
+	// 2. A plain non-promise return must still synchronously fence detached microtask host calls.
+	h.send(codemodewire.FrameEvalCell, 2, "c-ret-plain", codemodewire.EvalCellPayload{
+		Code: `Promise.resolve().then(() => globalThis.__hostCall("tool", JSON.stringify({ name: "detached", args: {} })).catch(() => {})); return "plain-ok";`,
+	})
+	var detachedHostCall bool
+	var done2 codemodewire.CellDonePayload
+	for {
+		f := h.readFrame()
+		if f.Type == codemodewire.FrameHostCall {
+			detachedHostCall = true
+			h.send(codemodewire.FrameHostResponse, 2, f.ReqID, codemodewire.HostResponsePayload{
+				OK:     true,
+				Result: json.RawMessage(`"leaked"`),
+			})
+			continue
+		}
+		if f.Type == codemodewire.FrameCellDone {
+			if err := codemodewire.DecodePayload(f, &done2); err != nil {
+				t.Fatalf("decode done2: %v", err)
+			}
+			break
+		}
+	}
+	if detachedHostCall {
+		t.Fatal("detached microtask emitted host_call after plain synchronous return")
+	}
+	if !done2.OK || string(done2.Result) != `"plain-ok"` {
+		t.Fatalf("plain return = ok:%v result:%s err:%q, want ok=true result=\"plain-ok\"", done2.OK, string(done2.Result), done2.Error)
+	}
+}
+
+func TestWorker_BootstrapReadFileRawHonorsNumberedMode(t *testing.T) {
+	t.Parallel()
+
+	bootstrapBytes, err := os.ReadFile(filepath.Join("..", "..", "agent", "internal", "codemode", "bootstrap.js"))
+	if err != nil {
+		t.Fatalf("read bootstrap.js: %v", err)
+	}
+	h := startWorker(t, "build-raw-mode", 1)
+	h.send(codemodewire.FrameInit, 0, "init-raw", codemodewire.InitPayload{
+		ProtocolVersion: codemodewire.ProtocolVersion,
+		BuildID:         "build-raw-mode",
+		BootstrapJS:     string(bootstrapBytes),
+	})
+	if rf := h.readFrame(); rf.Type != codemodewire.FrameReady {
+		t.Fatalf("expected ready, got %q", rf.Type)
+	}
+
+	h.send(codemodewire.FrameEvalCell, 1, "c-raw", codemodewire.EvalCellPayload{
+		Code: `
+			const unnumbered = await tools.read_file({ file_path: "huge.log", offset: -2 });
+			const numberedTab = await tools.read_file({ file_path: "small.log", offset: 10, limit: 2 });
+			const numberedColon = await tools.read_file({ file_path: "indented.log", offset: 1, limit: 2 });
+			return {
+				unnumbered: unnumbered.raw,
+				numbered_tab: numberedTab.raw,
+				numbered_colon: numberedColon.raw,
+			};
+		`,
+	})
+	responses := []string{
+		`{"path":"huge.log","content":"12:34:56 INFO started\n23:59:59 WARN done\n","offset":-2,"truncated":false,"numbered":false}`,
+		`{"path":"small.log","content":"10\t12:34:56 INFO\n11\t23:59:59 WARN\n","offset":10,"truncated":false,"numbered":true,"start_line":10,"end_line":11}`,
+		`{"path":"indented.log","content":"1:\tindented\n2:12:34:56 INFO\n","offset":1,"truncated":false,"numbered":true,"start_line":1,"end_line":2}`,
+	}
+	idx := 0
+	var done codemodewire.CellDonePayload
+	for {
+		f := h.readFrame()
+		if f.Type == codemodewire.FrameHostCall {
+			if idx >= len(responses) {
+				t.Fatalf("unexpected extra host_call #%d", idx)
+			}
+			h.send(codemodewire.FrameHostResponse, 1, f.ReqID, codemodewire.HostResponsePayload{
+				OK:     true,
+				Result: json.RawMessage(responses[idx]),
+			})
+			idx++
+			continue
+		}
+		if f.Type == codemodewire.FrameCellDone {
+			if err := codemodewire.DecodePayload(f, &done); err != nil {
+				t.Fatalf("decode done: %v", err)
+			}
+			break
+		}
+	}
+	if !done.OK {
+		t.Fatalf("cell failed: %+v", done)
+	}
+	var got struct {
+		Unnumbered    string `json:"unnumbered"`
+		NumberedTab   string `json:"numbered_tab"`
+		NumberedColon string `json:"numbered_colon"`
+	}
+	if err := json.Unmarshal(done.Result, &got); err != nil {
+		t.Fatalf("unmarshal result: %v (%s)", err, string(done.Result))
+	}
+	if got.Unnumbered != "12:34:56 INFO started\n23:59:59 WARN done\n" {
+		t.Fatalf("unnumbered.raw = %q, want original timestamps preserved", got.Unnumbered)
+	}
+	if got.NumberedTab != "12:34:56 INFO\n23:59:59 WARN\n" {
+		t.Fatalf("numberedTab.raw = %q, want line prefixes stripped", got.NumberedTab)
+	}
+	if got.NumberedColon != "\tindented\n12:34:56 INFO\n" {
+		t.Fatalf("numberedColon.raw = %q, want only colon line prefixes stripped", got.NumberedColon)
+	}
+}

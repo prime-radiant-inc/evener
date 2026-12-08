@@ -364,8 +364,32 @@
   const __evenerToolMaxConc = 16;
   let __evenerToolActive = 0;
   const __evenerToolQueue = [];
-  function __evenerStripLineNumbers__(content) {
-    if (typeof content !== "string" || content.length === 0) return "";
+  function __evenerStripLineNumbers__(val) {
+    const content = val && typeof val.content === "string" ? val.content : "";
+    if (content.length === 0) return "";
+    if (val.numbered === false) return content;
+    const startLine = typeof val.start_line === "number" && val.start_line > 0 ? val.start_line : 0;
+    const endLine = typeof val.end_line === "number" && val.end_line >= startLine ? val.end_line : 0;
+    if (startLine > 0 && endLine >= startLine) {
+      const lines = content.split("\n");
+      let expected = startLine;
+      let sep = null;
+      for (let i = 0; i < lines.length && expected <= endLine; i++) {
+        const line = lines[i];
+        const prefix = String(expected);
+        if (line.startsWith(prefix)) {
+          const ch = line.charAt(prefix.length);
+          if (sep === null && (ch === "\t" || ch === ":")) {
+            sep = ch;
+          }
+          if (sep !== null && ch === sep) {
+            lines[i] = line.slice(prefix.length + 1);
+            expected++;
+          }
+        }
+      }
+      return lines.join("\n");
+    }
     return content.replace(/^\d+[\t:]/gm, "");
   }
   function __evenerDecorateToolResult__(toolName, val) {
@@ -388,7 +412,7 @@
       let cachedRaw;
       Object.defineProperty(val, "raw", {
         get() {
-          if (cachedRaw === undefined) cachedRaw = __evenerStripLineNumbers__(this.content);
+          if (cachedRaw === undefined) cachedRaw = __evenerStripLineNumbers__(this);
           return cachedRaw;
         },
         enumerable: false,

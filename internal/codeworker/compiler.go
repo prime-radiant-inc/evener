@@ -47,18 +47,21 @@ func CompileCellMapped(code string) (string, []int, error) {
 		return "", nil, err
 	}
 
-	// Preamble is 3 lines:
+	// Preamble is 5 lines:
 	//   1: (async function(__evener_ws__) {
-	//   2: with (__evener_ws__) {
-	//   3: try {
-	lineMap := make([]int, 1, 4+len(hoistedLines)+len(bodyLines)+12)
-	lineMap = append(lineMap, 0, 0, 0)
+	//   2: var __evener_pending_ret__ = false;
+	//   3: function __evener_ret__(v) { ... }
+	//   4: with (__evener_ws__) {
+	//   5: try {
+	body = rewriteCellReturns(body)
+	lineMap := make([]int, 1, 6+len(hoistedLines)+len(bodyLines)+14)
+	lineMap = append(lineMap, 0, 0, 0, 0, 0)
 
 	var b strings.Builder
-	b.Grow(len(hoisted) + len(body) + 512)
+	b.Grow(len(hoisted) + len(body) + 768)
 	b.WriteString("(async function(")
 	b.WriteString(wsIdent)
-	b.WriteString(") {\nwith (")
+	b.WriteString(") {\nvar __evener_pending_ret__ = false;\nfunction __evener_ret__(v) { __evener_pending_ret__ = v != null && (typeof v === \"object\" || typeof v === \"function\") && typeof v.then === \"function\"; return v; }\nwith (")
 	b.WriteString(wsIdent)
 	b.WriteString(") {\ntry {\n")
 	if hoisted != "" {
@@ -73,7 +76,7 @@ func CompileCellMapped(code string) (string, []int, error) {
 	if body != "" && !strings.HasSuffix(body, "\n") {
 		b.WriteByte('\n')
 	}
-	const epiloguePrefix = "} finally {\nglobalThis.__cellSettled = true;\n}\n}\n})(globalThis."
+	const epiloguePrefix = "} catch (__evener_e__) {\n__evener_pending_ret__ = false;\nthrow __evener_e__;\n} finally {\nif (!__evener_pending_ret__) globalThis.__cellSettled = true;\n}\n}\n})(globalThis."
 	const epilogueSuffix = ").then(\nfunction(__evener_res__) {\nglobalThis.__cellSettled = true;\nglobalThis.__evenerFinishResolve__(__evener_res__);\n},\nfunction(__evener_err__) {\nglobalThis.__cellSettled = true;\nglobalThis.__evenerFinishReject__(__evener_err__);\n}\n);\n"
 	b.WriteString(epiloguePrefix)
 	b.WriteString(wsIdent)
@@ -503,7 +506,7 @@ func tokenizeJS(src string) ([]jsToken, error) {
 			isCtrl := false
 			if len(toks) > 0 && toks[len(toks)-1].kind == tokIdent {
 				switch toks[len(toks)-1].text {
-				case "if", "while", "for", "with":
+				case "if", "while", "for", "with", "switch", "catch":
 					if len(toks) < 2 || toks[len(toks)-2].text != "." {
 						isCtrl = true
 					}
@@ -668,6 +671,123 @@ func promoteTopLevelDeclarationsMapped(code string) (string, []int, string, []in
 		}
 	}
 	return p.hoisted.String(), p.hoistedLines, p.body.String(), p.bodyLines, nil
+}
+
+// rewriteCellReturns wraps return expressions belonging to the cell's top-level
+// async IIFE (skipping nested function, arrow, class, and object method bodies)
+// in __evener_ret__((...)) without altering line numbers. That lets the cell's
+// finally block defer __cellSettled when a promise/thenable is returned directly
+// while preserving synchronous fencing for plain returns.
+func rewriteCellReturns(src string) string {
+	if !strings.Contains(src, "return") {
+		return src
+	}
+	toks, err := tokenizeJS(src)
+	if err != nil {
+		return src
+	}
+	p := &cellParser{src: src, toks: toks}
+	var out strings.Builder
+	copied := 0
+	for p.cur().kind != tokEOF {
+		t := p.cur()
+		prev := p.peek(-1)
+		afterMember := prev.kind == tokPunct && (prev.text == "." || prev.text == "?.")
+
+		// Skip nested function bodies completely.
+		if t.kind == tokIdent && t.text == "function" && !afterMember {
+			p.pos++
+			if p.cur().kind == tokPunct && p.cur().text == "*" {
+				p.pos++
+			}
+			if p.cur().kind == tokIdent {
+				p.pos++
+			}
+			if p.cur().kind == tokPunct && p.cur().text == "(" {
+				if p.skipBalanced() != nil {
+					break
+				}
+			}
+			if p.cur().kind == tokPunct && p.cur().text == "{" {
+				if p.skipBalanced() != nil {
+					break
+				}
+			}
+			continue
+		}
+
+		// Skip class bodies completely.
+		if t.kind == tokIdent && t.text == "class" && !afterMember {
+			p.pos++
+			for p.cur().kind != tokEOF {
+				ct := p.cur()
+				if ct.kind == tokPunct && ct.text == "{" {
+					if p.skipBalanced() != nil {
+						return src
+					}
+					break
+				}
+				if ct.kind == tokPunct && (ct.text == "(" || ct.text == "[") {
+					if p.skipBalanced() != nil {
+						return src
+					}
+					continue
+				}
+				p.pos++
+			}
+			continue
+		}
+
+		// Skip arrow function block bodies completely.
+		if t.kind == tokPunct && t.text == "=>" {
+			p.pos++
+			if p.cur().kind == tokPunct && p.cur().text == "{" {
+				if p.skipBalanced() != nil {
+					break
+				}
+			}
+			continue
+		}
+
+		// Skip object/shorthand method bodies: `)` not closing a control header followed by `{`.
+		if t.kind == tokPunct && t.text == ")" && !t.closesControl && p.peek(1).kind == tokPunct && p.peek(1).text == "{" {
+			p.pos++
+			if p.skipBalanced() != nil {
+				break
+			}
+			continue
+		}
+
+		// Rewrite top-level cell `return <expr>`.
+		if t.kind == tokIdent && t.text == "return" && !afterMember {
+			next := p.peek(1)
+			isPropKey := next.kind == tokPunct && next.text == ":"
+			isBare := next.kind == tokEOF || next.nlBefore || (next.kind == tokPunct && (next.text == ";" || next.text == "}"))
+			if !isPropKey && !isBare {
+				exprStartTok := p.pos + 1
+				p.pos = exprStartTok
+				p.scanExpression(false)
+				exprEndTok := p.pos
+				if exprEndTok > exprStartTok {
+					exprStartByte := toks[exprStartTok].start
+					exprEndByte := toks[exprEndTok-1].end
+					out.WriteString(src[copied:exprStartByte])
+					out.WriteString("__evener_ret__((")
+					out.WriteString(src[exprStartByte:exprEndByte])
+					out.WriteString("))")
+					copied = exprEndByte
+				}
+				continue
+			}
+		}
+
+		p.pos++
+	}
+	if copied == 0 {
+		return src
+	}
+	out.WriteString(src[copied:])
+	return out.String()
 }
 
 func (p *cellParser) cur() jsToken {
