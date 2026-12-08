@@ -672,7 +672,6 @@ type Turn struct {
 	ResponseContextMarker   string `json:"response_context_marker,omitempty"`
 	ResponseEndpoint        string `json:"response_endpoint,omitempty"`
 	ResponseEndpointFamily  string `json:"response_endpoint_family,omitempty"`
-	ResponseFinishReason    string `json:"response_finish_reason,omitempty"`
 	// ResponseID is the provider's response identifier (from llm.Response.ID),
 	// recorded on assistant turns and surfaced in ATIF trajectory export.
 	ResponseID                      string `json:"response_id,omitempty"`

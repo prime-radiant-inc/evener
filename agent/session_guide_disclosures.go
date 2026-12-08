@@ -33,7 +33,8 @@ func (s *Session) classifyToolRoundDisclosures(calls []llm.ToolCallData, results
 	var out toolRoundDisclosures
 	for i := range min(len(calls), len(results)) {
 		res := results[i]
-		if (res.Truncated || res.EphemeralPostFold != "") && strings.Contains(res.Output, `read_transcript(transcript_ref="artifact:`) {
+		if (res.Truncated && strings.Contains(res.Output, `read_transcript(transcript_ref="artifact:`)) ||
+			strings.Contains(res.EphemeralPostFold, `read_transcript(transcript_ref="artifact:`) {
 			out.guideWants[1] = true
 			out.needReadTranscript = true
 		}

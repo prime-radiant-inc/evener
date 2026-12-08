@@ -149,29 +149,18 @@ type apiLogTranscriptResultIdentity struct {
 func projectToolResultsForTranscript(calls []llm.ToolCallData, results []tool.ExecResult, parts []llm.ContentPart) []llm.ContentPart {
 	var projected []llm.ContentPart
 	for i := range parts {
-		if i >= len(calls) || i >= len(results) || parts[i].ToolResult == nil {
+		if i >= len(calls) || i >= len(results) {
 			continue
 		}
-		placeholder, isAPILog := apiLogResultTranscriptPlaceholder(calls[i], results[i])
-		preserveUntruncatedGrep := !isAPILog && !results[i].Truncated && calls[i].Name == "grep" &&
-			parts[i].ToolResult.PostFold != "" && results[i].RecoverableOutput != ""
-		if !isAPILog && !preserveUntruncatedGrep {
+		placeholder, ok := apiLogResultTranscriptPlaceholder(calls[i], results[i])
+		if !ok || parts[i].ToolResult == nil {
 			continue
 		}
 		if projected == nil {
 			projected = append([]llm.ContentPart(nil), parts...)
 		}
 		toolResult := *parts[i].ToolResult
-		if isAPILog {
-			toolResult.Content = placeholder
-			toolResult.PostFold = ""
-		} else {
-			// Untruncated grep results fit within registry limits; keep the full
-			// output durable in the persisted transcript so it survives restart
-			// after the in-process artifact store closes.
-			toolResult.Content = results[i].RecoverableOutput
-			toolResult.PostFold = ""
-		}
+		toolResult.Content = placeholder
 		projected[i].ToolResult = &toolResult
 	}
 	if projected == nil {

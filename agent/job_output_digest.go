@@ -46,8 +46,7 @@ func assembleOutputDigestWithRef(head, tail []byte, total, dropped int64, transc
 	}
 	readHint := fmt.Sprintf("call read_transcript(transcript_ref=<ref>, offset_bytes=%d)", omitStart)
 	if transcriptRef != "" {
-		readHint = fmt.Sprintf("call read_transcript(transcript_ref=%q, offset_bytes=%d) to page or read_transcript(transcript_ref=%q, output_match=\"<regex>\", context_lines=4) to search",
-			transcriptRef, omitStart, transcriptRef)
+		readHint = fmt.Sprintf("call read_transcript(transcript_ref=%q, offset_bytes=%d)", transcriptRef, omitStart)
 	}
 	fmt.Fprintf(&b, "…[%s elided%s; omitted [%d,%d); %s]…\n",
 		humanBytes(elidedBytes), droppedNote, omitStart, omitEnd, readHint)
@@ -116,7 +115,12 @@ func shellInlineDigestWithinWithRef(full string, total, dropped int64, lineBudge
 			headLines, tailLines = min(avail/2, shellDigestLines), min(avail-avail/2, shellDigestLines)
 		}
 	}
-	head, headCount, tail, tailCount := shellInlineDigestSlices(full, shellDigestHalfBytes, shellDigestHalfBytes, headLines, tailLines)
+	halfBudget := shellDigestHalfBytes
+	if transcriptRef != "" {
+		markerAllowance := (len(transcriptRef) + 32) / 2
+		halfBudget = max(shellDigestHalfBytes-markerAllowance, 192)
+	}
+	head, headCount, tail, tailCount := shellInlineDigestSlices(full, halfBudget, halfBudget, headLines, tailLines)
 	for {
 		digest := assembleOutputDigestWithRef(head, tail, total, dropped, transcriptRef)
 		if charBudget <= 0 || len([]rune(digest)) <= charBudget {

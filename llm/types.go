@@ -59,20 +59,6 @@ type Message struct {
 	Content    []ContentPart `json:"content"`
 	Name       string        `json:"name,omitempty"`
 	ToolCallID string        `json:"tool_call_id,omitempty"`
-	// Uncached marks a one-turn message whose suffix should stay past explicit
-	// provider prompt-cache breakpoints until folded on the next round.
-	Uncached bool `json:"-"`
-}
-
-// UncachedTailCount returns the length of the suffix beginning at the first
-// message marked Uncached, or 0 when no message in msgs is marked Uncached.
-func UncachedTailCount(msgs []Message) int {
-	for i := range msgs {
-		if msgs[i].Uncached {
-			return len(msgs) - i
-		}
-	}
-	return 0
 }
 
 // Text returns the concatenation of all text content parts in the message.
@@ -298,10 +284,6 @@ type ToolResultData struct {
 
 	ImageData      []byte `json:"image_data,omitempty"`
 	ImageMediaType string `json:"image_media_type,omitempty"`
-
-	// PostFold holds the compact digest that replaces Content after the model
-	// consumes a one-turn uncached full tool output preview.
-	PostFold string `json:"post_fold,omitempty"`
 }
 
 // ThinkingData holds a model reasoning (thinking) content part.

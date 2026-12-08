@@ -288,6 +288,63 @@ func TestToolOutputFold_BatchCapPreservesNaturalToolOrder(t *testing.T) {
 	if strings.Contains(toolResultTextForCall(reqs[1], "c3"), "BATCH_MID_3") {
 		t.Fatal("c3 exceeding 48 KiB batch cap should fall back immediately to compact digest")
 	}
+
+	t.Run("grep_batch_overflow_preserves_saved_transcript", func(t *testing.T) {
+		t.Parallel()
+		gdir := t.TempDir()
+		stateDir := t.TempDir()
+		for idx, sentinel := range []string{"GREP_BATCH_1", "GREP_BATCH_2", "GREP_OVERFLOW_SAVED_3"} {
+			var glines []string
+			for i := range 180 {
+				tag := "MATCH_ROW"
+				if i == 90 {
+					tag = "MATCH_ROW " + sentinel
+				}
+				glines = append(glines, fmt.Sprintf("%s %04d %s", tag, i, strings.Repeat("m", 80)))
+			}
+			if err := os.WriteFile(filepath.Join(gdir, fmt.Sprintf("g%d.txt", idx+1)), []byte(strings.Join(glines, "\n")+"\n"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+
+		gc := llm.NewClient()
+		ga := newFakeAdapter("anthropic",
+			func(llm.Request) llm.Response {
+				return agenttest.ToolCallResponse(
+					llm.ToolCallData{ID: "g1", Name: "grep", Arguments: json.RawMessage(`{"pattern":"MATCH_ROW","path":"g1.txt","max_results":250,"intent":"Grep 1"}`), Type: "function"},
+					llm.ToolCallData{ID: "g2", Name: "grep", Arguments: json.RawMessage(`{"pattern":"MATCH_ROW","path":"g2.txt","max_results":250,"intent":"Grep 2"}`), Type: "function"},
+					llm.ToolCallData{ID: "g3", Name: "grep", Arguments: json.RawMessage(`{"pattern":"MATCH_ROW","path":"g3.txt","max_results":250,"intent":"Grep 3"}`), Type: "function"},
+				)
+			},
+			func(llm.Request) llm.Response {
+				return agenttest.ToolCallResponse(communicateCall("done", "ok"))
+			},
+		)
+		gc.Register(ga)
+
+		gsess := newSession(t, withClient(gc), withProfile(newAnthropicProfile("claude-test")), withDir(gdir), withConfig(SessionConfig{
+			StateDir:        stateDir,
+			MemoryStateRoot: t.TempDir(),
+			MemoryProjectID: "fold-grep-overflow-transcript",
+			AgentsDocPath:   filepath.Join(t.TempDir(), "no-AGENTS.md"),
+		}))
+		if _, err := gsess.ProcessInput(tripwireCtx(t), "grep all three", nil); err != nil {
+			t.Fatalf("ProcessInput: %v", err)
+		}
+		gsess.Close()
+
+		matches, err := filepath.Glob(filepath.Join(stateDir, "sessions", "*.transcript.jsonl"))
+		if err != nil || len(matches) != 1 {
+			t.Fatalf("transcript files = %v, err=%v", matches, err)
+		}
+		savedBytes, err := os.ReadFile(matches[0])
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(string(savedBytes), "GREP_OVERFLOW_SAVED_3") {
+			t.Fatalf("saved transcript lost untruncated 18 KiB grep output on 3rd batch item")
+		}
+	})
 }
 
 func TestToolOutputFold_ExpandHistoryReplayRespectsConsumptionBoundary(t *testing.T) {
@@ -313,8 +370,7 @@ func TestToolOutputFold_ExpandHistoryReplayRespectsConsumptionBoundary(t *testin
 						ToolResult: &llm.ToolResultData{
 							ToolCallID: "tc1",
 							Name:       "shell",
-							Content:    "FULL_PREVIEW_BODY",
-							PostFold:   "COMPACT_DIGEST_BODY",
+							Content:    "COMPACT_DIGEST_BODY",
 						},
 					},
 				},
@@ -322,9 +378,11 @@ func TestToolOutputFold_ExpandHistoryReplayRespectsConsumptionBoundary(t *testin
 		},
 	}
 
-	beforeMsgs := expandHistory(turns, replayScope{})
-	if got := llm.UncachedTailCount(beforeMsgs); got != 1 {
-		t.Fatalf("unconsumed UncachedTailCount = %d, want 1", got)
+	previews := map[string]string{"tc1": "FULL_PREVIEW_BODY"}
+	var uncachedBefore int
+	beforeMsgs := expandHistory(turns, replayScope{unfoldedPreviews: previews, uncachedTailOut: &uncachedBefore})
+	if uncachedBefore != 1 {
+		t.Fatalf("unconsumed uncachedBefore = %d, want 1", uncachedBefore)
 	}
 	if got := beforeMsgs[len(beforeMsgs)-1].Content[0].ToolResult.Content; got != "FULL_PREVIEW_BODY" {
 		t.Fatalf("unconsumed replay content = %v, want FULL_PREVIEW_BODY", got)
@@ -335,9 +393,10 @@ func TestToolOutputFold_ExpandHistoryReplayRespectsConsumptionBoundary(t *testin
 		AcceptedReply: true,
 		Message:       llm.Assistant("inspected"),
 	})
-	afterMsgs := expandHistory(consumedTurns, replayScope{})
-	if got := llm.UncachedTailCount(afterMsgs); got != 0 {
-		t.Fatalf("consumed UncachedTailCount = %d, want 0", got)
+	var uncachedAfter int
+	afterMsgs := expandHistory(consumedTurns, replayScope{unfoldedPreviews: previews, uncachedTailOut: &uncachedAfter})
+	if uncachedAfter != 0 {
+		t.Fatalf("consumed uncachedAfter = %d, want 0", uncachedAfter)
 	}
 	if got := afterMsgs[2].Content[0].ToolResult.Content; got != "COMPACT_DIGEST_BODY" {
 		t.Fatalf("consumed replay content = %v, want COMPACT_DIGEST_BODY", got)
@@ -349,7 +408,11 @@ func TestToolOutputFold_ExpandHistoryReplayRespectsConsumptionBoundary(t *testin
 		AcceptedReply: false,
 		Message:       llm.Assistant("partial pause_turn prose"),
 	})
-	pausedMsgs := expandHistory(pausedTurns, replayScope{})
+	var uncachedPaused int
+	pausedMsgs := expandHistory(pausedTurns, replayScope{unfoldedPreviews: previews, uncachedTailOut: &uncachedPaused})
+	if uncachedPaused != 2 {
+		t.Fatalf("paused uncachedPaused = %d, want 2 (tool + partial assistant)", uncachedPaused)
+	}
 	if got := pausedMsgs[2].Content[0].ToolResult.Content; got != "FULL_PREVIEW_BODY" {
 		t.Fatalf("pause_turn / unaccepted text prematurely folded preview to %v", got)
 	}
@@ -362,5 +425,66 @@ func TestToolOutputFold_PreviewStaysWithin32KiBOnLongSingleLine(t *testing.T) {
 	got := formatOneTurnPreview(raw, int64(len(raw)), 0, "job:job_0123456789abcdef_0123456789ab", footer)
 	if len(got) > oneTurnPreviewItemMaxBytes {
 		t.Fatalf("preview len = %d, want <= %d", len(got), oneTurnPreviewItemMaxBytes)
+	}
+}
+
+func TestToolOutputFold_LocalContextBudgetAdmissionRetriesWithDigest(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	var lines []string
+	for i := range 600 {
+		marker := "row"
+		if i == 300 {
+			marker = "TIGHT_BUDGET_MIDDLE_9912"
+		}
+		lines = append(lines, fmt.Sprintf("%04d %s %s", i, marker, strings.Repeat("w", 38)))
+	}
+	if err := os.WriteFile(filepath.Join(dir, "tight.log"), []byte(strings.Join(lines, "\n")+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	c := llm.NewClient()
+	var sess *Session
+	adapter := newFakeAdapter("anthropic",
+		func(req llm.Request) llm.Response {
+			// Size context window right above current baseline + ~1 KiB digest (+3,000 tokens),
+			// but strictly below the ~30 KiB (~7,500-token) preview so local route.admit
+			// returns *llm.ContextBudgetError unless the preview folds to its digest.
+			baseEst := llm.EstimateInputTokens(req).Tokens
+			sess.profile = withContextWindow(sess.currentProfile(), baseEst+3_500)
+			return agenttest.ToolCallResponse(llm.ToolCallData{
+				ID:        "sh_tight",
+				Name:      "shell",
+				Arguments: json.RawMessage(`{"command":"cat tight.log","intent":"Inspecting tight log"}`),
+				Type:      "function",
+			})
+		},
+		func(llm.Request) llm.Response {
+			return agenttest.ToolCallResponse(communicateCall("done", "ok"))
+		},
+	)
+	c.Register(adapter)
+
+	sess = newSession(t, withClient(c), withProfile(newAnthropicProfile("claude-test")), withDir(dir), withConfig(SessionConfig{
+		StateDir:        t.TempDir(),
+		MemoryStateRoot: t.TempDir(),
+		MemoryProjectID: "fold-tight-budget",
+		AgentsDocPath:   filepath.Join(t.TempDir(), "no-AGENTS.md"),
+	}))
+	defer sess.Close()
+
+	if _, err := sess.ProcessInput(tripwireCtx(t), "inspect tight.log", nil); err != nil {
+		t.Fatalf("ProcessInput failed under tight local budget instead of folding preview to digest: %v", err)
+	}
+	reqs := adapter.Requests()
+	if len(reqs) < 2 {
+		t.Fatalf("requests = %d, want >= 2", len(reqs))
+	}
+	delivered := toolResultTextForCall(reqs[1], "sh_tight")
+	if strings.Contains(delivered, "TIGHT_BUDGET_MIDDLE_9912") {
+		t.Fatal("tight-budget retry unexpectedly delivered full preview")
+	}
+	if jobRefTokenRe.FindString(delivered) == "" {
+		t.Fatalf("tight-budget digest missing recoverable job ref:\n%s", delivered)
 	}
 }
