@@ -6,34 +6,6 @@ import "strings"
 // caller-supplied path can never redirect exec.
 const codeWorkerSandboxExecPath = "/usr/bin/sandbox-exec"
 
-// codeWorkerSeatbeltSysctlFloor reuses the exact sysctl-read allowlist from
-// seatbelt_base.sbpl so the code worker inherits the same CPU/memory/OS floor
-// without duplicating its entries.
-var codeWorkerSeatbeltSysctlFloor = extractSeatbeltSysctlFloor(seatbeltBasePolicy)
-
-// extractSeatbeltSysctlFloor extracts the balanced `(allow sysctl-read ...)`
-// s-expression from the embedded base policy.
-func extractSeatbeltSysctlFloor(base string) string {
-	const needle = "(allow sysctl-read"
-	start := strings.Index(base, needle)
-	if start < 0 {
-		panic("sandbox: seatbelt_base.sbpl missing sysctl-read floor")
-	}
-	depth := 0
-	for i := start; i < len(base); i++ {
-		switch base[i] {
-		case '(':
-			depth++
-		case ')':
-			depth--
-			if depth == 0 {
-				return base[start : i+1]
-			}
-		}
-	}
-	panic("sandbox: seatbelt_base.sbpl has unbalanced sysctl-read form")
-}
-
 // CodeWorkerSeatbeltPolicy builds the trimmed zero-FS, zero-network macOS
 // Seatbelt profile and its -D parameters for running the code-worker binary at
 // exePath. All executable paths travel exclusively via -D parameters (never
@@ -79,8 +51,8 @@ func CodeWorkerSeatbeltPolicy(exePath string, canon Canonicalizer) (string, []Di
 			`(allow file-read* (literal "/dev/random"))`,
 			`(allow file-read* (literal "/dev/urandom"))`,
 		}, "\n"),
-		// CPU/memory/OS sysctl floor shared with seatbelt_base.sbpl.
-		codeWorkerSeatbeltSysctlFloor,
+		// CPU/memory/OS sysctl floor shared with SeatbeltPolicy via seatbelt_sysctl_floor.sbpl.
+		strings.TrimSpace(seatbeltSysctlFloor),
 		// Executable mapping for system libraries, dyld shared cache, and worker binary.
 		strings.Join([]string{
 			"(allow file-map-executable",

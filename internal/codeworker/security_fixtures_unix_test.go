@@ -14,6 +14,7 @@ import (
 
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/sandbox"
+	"primeradiant.com/evener/internal/e2ecap"
 )
 
 type containmentProbeReport struct {
@@ -41,6 +42,7 @@ func buildContainmentProbeBinary(t *testing.T) string {
 // asserting that none of the three are accessible inside the worker sandbox.
 func runContainmentProbe(t *testing.T, facts sandbox.HostFacts) containmentProbeReport {
 	t.Helper()
+	e2ecap.RequireLoopbackBind(t)
 	t.Setenv("ANTHROPIC_API_KEY", "sk-ant-canary-secret")
 
 	hostSecretPath := filepath.Join(t.TempDir(), "host-secret.txt")
