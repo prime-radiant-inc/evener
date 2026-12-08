@@ -36,6 +36,7 @@ native:.:./internal/acpprofile:FuzzRegistryDiscovery
 native:.:./internal/appitempaging:FuzzCursorCodec
 native:.:./internal/apphistory:FuzzHistoryContentCursor
 native:.:./internal/transcriptindex:FuzzReadMeta
+native:.:./internal/codeworker:FuzzCompileCellAndRemapStack
 native:.:./internal/devtool/mergeq:FuzzParseGitHubAnswers
 native:execsupport:./valueexpr:FuzzValueexprScan
 native:execsupport:./valueexpr:FuzzValueexprTokenExpiry
@@ -55,6 +56,7 @@ native:agent:./internal/delegatestore:FuzzFold
 native:agent:./internal/delegatestore:FuzzDelegateEventEnvelope
 native:agent:./internal/delegatestore:FuzzStoreReplay
 native:agent:./internal/delegatestore:FuzzReadEvents
+native:agent:./codemodewire:FuzzFrameCodecRoundTrip
 native:agent:.:FuzzDelegateControllerTransitions
 native:agent:.:FuzzDelegateConversationTransitions
 native:agent:.:FuzzDelegateRestartEquivalence

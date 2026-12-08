@@ -594,10 +594,10 @@ type Session struct {
 	turnBaselineCaptured          bool      // the opening user turn captured turnHistoryBaseline when it became durable, before UserPromptSubmit could admit steering; round zero keeps that boundary instead of overwriting it with one that already includes the steer. Cleared at each input's start. Guarded by mu.
 	turnInputCarriesImages        bool      // the input the in-flight turn accepted carried image attachments. Their bytes stay on the outbound request even for an image-blind target, so the provider can answer them with its actionable refusal; every older user image is projected out for such a target (#7629). Guarded by mu.
 	history                       []schema.Turn
-	historyRevision               int           // bumped by every publishFoldedHistory publish and every other non-append history mutation (orphaned-tool-result repair, attention-turn replace/remove — see bumpHistoryRevisionLocked), never by an ordinary append. Lets a fold snapshot detect whether a competing publish OR mutation already happened since it started, distinct from the ordinary concurrent appends publishFoldedHistory's merge-back already tolerates. Guarded by mu.
-	persistedAppendLog            []schema.Turn // persisted transcript forms of the append/write pairs since the last fold publication, in append order — the exact forms publishFoldTransaction re-appends after its markers. Pruned wholesale by each successful publication. Guarded by mu.
-	persistedAppendLogBase        int           // count of pair appends already pruned from persistedAppendLog by fold publications; base+len(log) is the total pair-append count a fold snapshot captures as snapAppends. Guarded by mu.
-	newestPublishedFoldRevision   int           // publication sequence (historyRevision at publish) of the newest fold publication, set inside publishFoldTransaction's s.mu window. Last-write-wins deferred effects (compaction naming, task/artifact steering) are suppressed — at flush time and again at async naming completion — for any fold with an older publication revision: suppression binds to PUBLICATION order, never flush order, so an older fold flushing while the newest is published-but-unflushed stays silent, and the newest fold's own flush can never be suppressed. Guarded by mu.
+	historyRevision               int                // bumped by every publishFoldedHistory publish and every other non-append history mutation (orphaned-tool-result repair, attention-turn replace/remove — see bumpHistoryRevisionLocked), never by an ordinary append. Lets a fold snapshot detect whether a competing publish OR mutation already happened since it started, distinct from the ordinary concurrent appends publishFoldedHistory's merge-back already tolerates. Guarded by mu.
+	persistedPairLog              []persistedPairRef // identifies the append/write pairs since the last fold publication, in append order: each ref names the transcript entry its persisted write recorded (ordinal, model) or that its write recorded nothing. publishFoldTransaction re-reads the recorded forms from the transcript when it rebuilds the post-marker rewrite tail, so the full forms are never retained here. Pruned wholesale by each successful publication. Guarded by mu.
+	persistedPairLogBase          int                // count of pair appends already pruned from persistedPairLog by fold publications; base+len(log) is the total pair-append count a fold snapshot captures as snapAppends. Guarded by mu.
+	newestPublishedFoldRevision   int                // publication sequence (historyRevision at publish) of the newest fold publication, set inside publishFoldTransaction's s.mu window. Last-write-wins deferred effects (compaction naming, task/artifact steering) are suppressed — at flush time and again at async naming completion — for any fold with an older publication revision: suppression binds to PUBLICATION order, never flush order, so an older fold flushing while the newest is published-but-unflushed stays silent, and the newest fold's own flush can never be suppressed. Guarded by mu.
 	responsesContinuationDisabled map[responsesContinuationDisabledKey]bool
 
 	// requestMeasurement is the history prefix and request shape the round's
@@ -3805,46 +3805,74 @@ func (s *Session) appendTurnAfterTranscriptWriteLocked(persisted schema.Turn, wr
 	return nil
 }
 
-// logPairPersistedLocked records the persisted transcript form of one
-// append/write pair for publishFoldTransaction's post-marker rewrite.
-// Callers hold s.mu inside their pair's attentionMu hold; the transaction
-// prunes the log at every successful publication.
-func (s *Session) logPairPersistedLocked(persisted schema.Turn) {
-	s.persistedAppendLog = append(s.persistedAppendLog, persisted)
+// persistedPairRef identifies one append/write pair for publishFoldTransaction's
+// post-marker rewrite without holding the pair's persisted form when the
+// durable transcript holds it: a recorded pair names its entry by ordinal and
+// the publication re-reads the form, so the full forms are never retained
+// across a session's life. The form pointer is set only while the pair's fate
+// is unsettled — logPair appends it before the write is known, and it survives
+// only when the write returned nil yet recorded nothing: a turn held until
+// the transcript attaches, or a placement with nothing to place. A failed
+// write clears the ref to a tombstone: the empty ref rides no rewrite tail, and
+// every ref keeps its slot so a fold holding a positional snapshot taken
+// mid-write still sees stable positions — a pair recorded after a failed one
+// must not shift into the dropped position.
+type persistedPairRef struct {
+	ordinal  uint64       // transcript entry ordinal of the pair's persisted write; valid only when recorded
+	recorded bool         // the write recorded an entry the rewrite can re-read by ordinal
+	form     *schema.Turn // the sole copy while the write recorded nothing despite returning nil; nil once recorded
 }
 
-// markLastPairOrdinalLocked stamps the most recently logged pair with the
-// entry ordinal and model its write was recorded with, when it was: the copy
-// a fold re-appends after its markers carries them as OriginalOrdinal and
-// Model. The caller holds
-// s.mu inside the attentionMu hold that cleared lastRecorded before the pair's
-// write, so lastRecorded is that write's own record.
+// logPairPersistedLocked records one append/write pair for publishFoldTransaction's
+// post-marker rewrite. Callers hold s.mu inside their pair's attentionMu hold; the
+// transaction prunes the log at every successful publication. Stateless sessions
+// (no state directory) skip the log entirely: their nil writer records nothing, so
+// the rewrite it feeds would write no-ops to the same nil writer and no restart can
+// observe the difference. The ref starts holding the form:
+// appendTurnAfterTranscriptWriteLocked writes first and can settle the ref from the
+// write's own record immediately, while recordTurnOn appends before its write so a
+// concurrent fold snapshot sees a stable position, then settles on success, keeps
+// the form for a nil-returning unrecorded write, or clears the ref for a failure.
+func (s *Session) logPairPersistedLocked(persisted schema.Turn) {
+	if s.stateDir == "" {
+		return
+	}
+	s.persistedPairLog = append(s.persistedPairLog, persistedPairRef{form: &persisted})
+}
+
+// markLastPairOrdinalLocked settles the most recently logged pair from the
+// write's own record: a recorded entry stamps the ref with its ordinal —
+// the fold re-appends the pair's re-read form carrying it as OriginalOrdinal,
+// which already bears the model its entry was written with — and drops the
+// form; a write that recorded nothing nowhere (the nil writer) keeps the
+// form as the ref's sole copy. The caller holds s.mu inside the attentionMu
+// hold that cleared lastRecorded before the pair's write, so lastRecorded is
+// that write's own record.
 func (s *Session) markLastPairOrdinalLocked() {
-	n := len(s.persistedAppendLog)
+	n := len(s.persistedPairLog)
 	if n == 0 || !s.lastRecorded.recorded {
 		return
 	}
-	ordinal := s.lastRecorded.ordinal
-	s.persistedAppendLog[n-1].OriginalOrdinal = &ordinal
-	// The copy keeps the model its original was recorded with.
-	s.persistedAppendLog[n-1].Model = s.lastRecorded.model
+	s.persistedPairLog[n-1] = persistedPairRef{
+		ordinal:  s.lastRecorded.ordinal,
+		recorded: true,
+	}
 }
 
-// tombstoneLastPairPersistedLocked replaces the most recently logged pair with
-// an empty marker turn. The caller has just learned that pair's write recorded
-// nothing, and the pair log feeds publishFoldTransaction's post-marker
-// rewrite: a canceled round's unrecorded results riding that rewrite would
-// become durable state a restart derives from. The replacement is a tombstone
-// rather than a removal because a fold may hold a positional snapshot of this
-// log taken under s.mu while the write was still in flight: removing the
-// entry would shift every later pair into the dropped position, so a pair
-// recorded after the failed one would fall below the snapshot's rewrite
-// boundary and vanish from the resumed history. The tombstone is safe
-// because the caller holds s.mu inside the same attentionMu hold that
-// logged the pair, so the last entry is that pair's own.
-func (s *Session) tombstoneLastPairPersistedLocked() {
-	if n := len(s.persistedAppendLog); n > 0 {
-		s.persistedAppendLog[n-1] = schema.Turn{}
+// clearLastPairPersistedLocked empties the most recently logged pair's ref. The
+// caller has just learned that pair's write recorded nothing and FAILED — the
+// pair log feeds publishFoldTransaction's post-marker rewrite, and a canceled
+// round's unrecorded results riding that rewrite would become durable state a
+// restart derives from. The emptied ref is a tombstone rather than a removal
+// because a fold may hold a positional snapshot of this log taken under s.mu
+// while the write was still in flight: removing the entry would shift every
+// later pair into the dropped position, so a pair recorded after the failed one
+// would fall below the snapshot's rewrite boundary and vanish from the resumed
+// history. The tombstone is safe because the caller holds s.mu inside the same
+// attentionMu hold that logged the pair, so the last entry is that pair's own.
+func (s *Session) clearLastPairPersistedLocked() {
+	if n := len(s.persistedPairLog); n > 0 {
+		s.persistedPairLog[n-1] = persistedPairRef{}
 	}
 }
 
@@ -3903,14 +3931,15 @@ func (s *Session) recordTurnOn(bound context.Context, warn func(events.WarningDa
 		s.markLastPairOrdinalLocked()
 		s.mu.Unlock()
 	} else {
-		// The write recorded nothing: the ordinary Append door returns an
-		// error only when no complete line was recorded (a whole line that
-		// landed but did not sync returns nil and is retained), so the pair
-		// just logged must not ride the fold rewrite tail back in after the
-		// markers as durable state the live side never settled. The live
-		// turn stays for the caller's own failure handling.
+		// The write recorded nothing and failed: the ordinary Append door
+		// returns an error only when no complete line was recorded (a whole
+		// line that landed but did not sync returns nil and is retained), so
+		// the ref is emptied as a tombstone — it must not ride the fold
+		// rewrite tail back in after the markers as durable state the live
+		// side never settled. The live turn stays for the caller's own
+		// failure handling.
 		s.mu.Lock()
-		s.tombstoneLastPairPersistedLocked()
+		s.clearLastPairPersistedLocked()
 		s.mu.Unlock()
 	}
 	s.attentionMu.Unlock()

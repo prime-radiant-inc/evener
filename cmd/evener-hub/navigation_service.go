@@ -30,9 +30,10 @@ const maxNavigationSafeInteger uint64 = 9_007_199_254_740_991
 
 // Named service defaults make the retained-cache and independent-build bounds
 // observable rather than hiding protocol behavior in constructor literals.
+// defaultNavigationCacheBytes lives with the hub config defaults because
+// hub.toml navigation_cache_bytes sets it.
 const (
 	defaultNavigationCacheEntries = 256
-	defaultNavigationCacheBytes   = int64(64 << 20)
 	defaultNavigationBuildTimeout = 15 * time.Second
 	defaultNavigationRetryAfter   = 5 * time.Second
 )
@@ -106,8 +107,9 @@ type navigationServiceConfig struct {
 	// build, timed out or not. Nil disables them.
 	Log *slog.Logger
 	// historyEntries and historyBytes override the default delta-history
-	// retention. Production leaves both zero for the full default budget;
-	// tests set them to force eviction with small fixtures.
+	// retention. historyBytes carries the hub's navigation_cache_bytes
+	// config (zero uses the default budget); historyEntries is a test seam
+	// that forces eviction with small fixtures.
 	historyEntries int
 	historyBytes   int64
 	// statsSlow overrides the slow-build threshold for build stats lines.

@@ -692,7 +692,7 @@ func (s *Session) foldHistoryBeforeRequest(ctx context.Context, round, sysLen in
 			historyTurns := append([]schema.Turn{}, s.history...)
 			preManageLen := len(historyTurns)
 			snapRevision := s.historyRevision
-			snapAppends := s.persistedAppendLogBase + len(s.persistedAppendLog)
+			snapAppends := s.persistedPairLogBase + len(s.persistedPairLog)
 			s.mu.Unlock()
 
 			// Compaction is an auxiliary provider call made on an UNLEASED
