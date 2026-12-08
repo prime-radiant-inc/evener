@@ -41,15 +41,22 @@ func EmbeddedSnapshot() ([]byte, Meta, error) {
 	if err != nil {
 		return nil, Meta{}, fmt.Errorf("embedded snapshot: %w", err)
 	}
-	metaRaw, err := embeddedFS.ReadFile("data/models.dev.meta.json")
-	if err != nil {
-		return nil, Meta{}, err
-	}
-	meta, err := ParseMeta(metaRaw)
+	meta, err := embeddedMeta()
 	if err != nil {
 		return nil, Meta{}, err
 	}
 	return raw, meta, nil
+}
+
+// embeddedMeta returns the fetch metadata of the compiled-in snapshot without
+// decompressing its catalog body: a load that a newer runtime cache answers
+// compares timestamps against it and never materializes the embedded catalog.
+func embeddedMeta() (Meta, error) {
+	metaRaw, err := embeddedFS.ReadFile("data/models.dev.meta.json")
+	if err != nil {
+		return Meta{}, err
+	}
+	return ParseMeta(metaRaw)
 }
 
 func gunzip(data []byte) ([]byte, error) {
