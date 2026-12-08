@@ -1,10 +1,16 @@
 package chatcompletions
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
+	"net/http"
+	"net/http/httptest"
 	"reflect"
+	"strings"
+	"sync/atomic"
 	"testing"
+	"unicode/utf8"
 
 	"primeradiant.com/evener/llm"
 	"primeradiant.com/evener/llm/registry"
@@ -373,5 +379,260 @@ func TestUnsupportedToolChoiceCarriesTheInstance(t *testing.T) {
 	le, ok := errors.AsType[llm.Error](err)
 	if !ok || le.Provider() != res.Instance {
 		t.Fatalf("err = %v provider = %v, want %q", err, ok, res.Instance)
+	}
+}
+
+func TestBuildBody_ResponseFormatNegotiateStrictAndFallback(t *testing.T) {
+	t.Parallel()
+
+	t.Run("strict expressible schema emits strict true with StrictifyJSONSchema copy", func(t *testing.T) {
+		t.Parallel()
+		schema := map[string]any{
+			"type":                 "object",
+			"additionalProperties": false,
+			"properties": map[string]any{
+				"zeta":  map[string]any{"const": "fixed"},
+				"alpha": map[string]any{"type": "string"},
+			},
+			"required": []any{"zeta", "alpha"},
+		}
+		req := userReq("hi")
+		req.ResponseFormat = &llm.ResponseFormat{
+			Type:            "json_schema",
+			JSONSchema:      schema,
+			NegotiateStrict: true,
+		}
+		body := build(t, req, resolved(nil))
+		rf := body["response_format"].(map[string]any)
+		if rf["type"] != "json_schema" {
+			t.Fatalf("response_format.type = %#v, want json_schema", rf["type"])
+		}
+		inner := rf["json_schema"].(map[string]any)
+		if inner["strict"] != true {
+			t.Fatalf("json_schema.strict = %#v, want true", inner["strict"])
+		}
+		wireSchema := inner["schema"].(map[string]any)
+		if wireSchema["additionalProperties"] != false {
+			t.Fatalf("additionalProperties = %#v, want false", wireSchema["additionalProperties"])
+		}
+		if !reflect.DeepEqual(wireSchema["required"], []string{"alpha", "zeta"}) {
+			t.Fatalf("required = %#v, want sorted [alpha zeta]", wireSchema["required"])
+		}
+		wireProps := wireSchema["properties"].(map[string]any)
+		if wireProps["zeta"].(map[string]any)["type"] != "string" {
+			t.Fatalf("StrictifyJSONSchema must supply derived type on copy: %#v", wireProps["zeta"])
+		}
+		origProps := schema["properties"].(map[string]any)
+		if _, mutated := origProps["zeta"].(map[string]any)["type"]; mutated {
+			t.Fatalf("NegotiateStrict mutated caller schema in place: %#v", schema)
+		}
+	})
+
+	t.Run("optional property not in required emits strict false with original schema", func(t *testing.T) {
+		t.Parallel()
+		schema := map[string]any{
+			"type":                 "object",
+			"additionalProperties": false,
+			"properties": map[string]any{
+				"required_field": map[string]any{"type": "string"},
+				"optional_field": map[string]any{"type": "integer"},
+			},
+			"required": []string{"required_field"},
+		}
+		req := userReq("hi")
+		req.ResponseFormat = &llm.ResponseFormat{
+			Type:            "json_schema",
+			JSONSchema:      schema,
+			Strict:          true,
+			NegotiateStrict: true,
+		}
+		body := build(t, req, resolved(nil))
+		inner := body["response_format"].(map[string]any)["json_schema"].(map[string]any)
+		if inner["strict"] != false {
+			t.Fatalf("json_schema.strict = %#v, want false", inner["strict"])
+		}
+		if !reflect.DeepEqual(inner["schema"], schema) {
+			t.Fatalf("non-strict fallback must preserve original schema: got %#v, want %#v", inner["schema"], schema)
+		}
+	})
+
+	t.Run("structured false object root downgrades to json_object and injects system schema instruction", func(t *testing.T) {
+		t.Parallel()
+		schema := map[string]any{
+			"type": "object",
+			"properties": map[string]any{
+				"sentinel_field_c2": map[string]any{"type": "string"},
+			},
+			"required": []string{"sentinel_field_c2"},
+		}
+
+		// Existing system message is preserved and augmented.
+		withSys := llm.Request{
+			Model: "m",
+			Messages: []llm.Message{
+				llm.System("keep prefix"),
+				llm.User("hi"),
+			},
+			ResponseFormat: &llm.ResponseFormat{
+				Type:            "json_schema",
+				JSONSchema:      schema,
+				NegotiateStrict: true,
+			},
+		}
+		body := build(t, withSys, resolved(func(c *registry.Caps) { c.StructuredOutput = new(false) }))
+		if rf := body["response_format"].(map[string]any); rf["type"] != "json_object" {
+			t.Fatalf("response_format = %#v, want json_object", rf)
+		}
+		msgs := body["messages"].([]map[string]any)
+		if len(msgs) != 2 || msgs[0]["role"] != "system" {
+			t.Fatalf("messages = %#v, want existing system message updated in place", msgs)
+		}
+		sysContent, _ := msgs[0]["content"].(string)
+		if !strings.HasPrefix(sysContent, "keep prefix\n\n") || !strings.Contains(sysContent, "sentinel_field_c2") {
+			t.Fatalf("system content = %q, want prefix plus schema instruction", sysContent)
+		}
+
+		// Missing system message prepends one using developer role when enabled.
+		noSys := userReq("hi")
+		noSys.ResponseFormat = withSys.ResponseFormat
+		bodyNoSys := build(t, noSys, resolved(func(c *registry.Caps) {
+			c.StructuredOutput = new(false)
+			c.Fields[registry.FieldDeveloperRole] = true
+		}))
+		msgsNoSys := bodyNoSys["messages"].([]map[string]any)
+		if len(msgsNoSys) != 2 || msgsNoSys[0]["role"] != "developer" {
+			t.Fatalf("messages = %#v, want prepended developer message", msgsNoSys)
+		}
+		devContent, _ := msgsNoSys[0]["content"].(string)
+		if !strings.Contains(devContent, "sentinel_field_c2") {
+			t.Fatalf("developer content = %q, want schema instruction", devContent)
+		}
+
+		// Oversized schema instruction is capped at 16 KiB and valid UTF-8.
+		bigReq := userReq("hi")
+		bigReq.ResponseFormat = &llm.ResponseFormat{
+			Type: "json_schema",
+			JSONSchema: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"big": map[string]any{"type": "string", "description": strings.Repeat("é", 12000)},
+				},
+			},
+			NegotiateStrict: true,
+		}
+		bigBody := build(t, bigReq, resolved(func(c *registry.Caps) { c.StructuredOutput = new(false) }))
+		bigSys := bigBody["messages"].([]map[string]any)[0]["content"].(string)
+		if len(bigSys) > 16*1024 || !utf8.ValidString(bigSys) {
+			t.Fatalf("oversized schema instruction len=%d validUTF8=%v, want <= 16384 valid UTF-8", len(bigSys), utf8.ValidString(bigSys))
+		}
+	})
+
+	t.Run("structured false array root returns ConfigurationError before dispatch", func(t *testing.T) {
+		t.Parallel()
+		req := userReq("hi")
+		req.ResponseFormat = &llm.ResponseFormat{
+			Type: "json_schema",
+			JSONSchema: map[string]any{
+				"type":  "array",
+				"items": map[string]any{"type": "string"},
+			},
+			NegotiateStrict: true,
+		}
+		res := resolved(func(c *registry.Caps) { c.StructuredOutput = new(false) })
+		_, err := (&Protocol{}).BuildBody(llm.ShapeRequest(req, res), res)
+		cfgErr, ok := errors.AsType[*llm.ConfigurationError](err)
+		if !ok {
+			t.Fatalf("BuildBody err = %T (%v), want *llm.ConfigurationError", err, err)
+		}
+		if cfgErr.Provider() != res.Instance {
+			t.Fatalf("Provider() = %q, want %q", cfgErr.Provider(), res.Instance)
+		}
+	})
+
+	t.Run("structured false preserves legacy json_object fallback without NegotiateStrict and allows local ref object root with NegotiateStrict", func(t *testing.T) {
+		t.Parallel()
+		refObjSchema := map[string]any{
+			"$ref": "#/$defs/Answer",
+			"$defs": map[string]any{
+				"Answer": map[string]any{
+					"type":       "object",
+					"properties": map[string]any{"sentinel_ref_obj": map[string]any{"type": "string"}},
+				},
+			},
+		}
+		res := resolved(func(c *registry.Caps) { c.StructuredOutput = new(false) })
+
+		// Without NegotiateStrict (e.g. GenerateObject on Z.ai), legacy json_object fallback succeeds without altering messages.
+		legacyReq := userReq("hi")
+		legacyReq.ResponseFormat = &llm.ResponseFormat{
+			Type:       "json_schema",
+			JSONSchema: refObjSchema,
+		}
+		legacyBody := build(t, legacyReq, res)
+		if rf := legacyBody["response_format"].(map[string]any); rf["type"] != "json_object" {
+			t.Fatalf("legacy response_format = %#v, want json_object", rf)
+		}
+
+		// With NegotiateStrict, local $ref pointing to an object definition succeeds with bounded schema instruction.
+		negReq := userReq("hi")
+		negReq.ResponseFormat = &llm.ResponseFormat{
+			Type:            "json_schema",
+			JSONSchema:      refObjSchema,
+			NegotiateStrict: true,
+		}
+		negBody := build(t, negReq, res)
+		if rf := negBody["response_format"].(map[string]any); rf["type"] != "json_object" {
+			t.Fatalf("negotiated ref response_format = %#v, want json_object", rf)
+		}
+		sysMsg := negBody["messages"].([]map[string]any)[0]["content"].(string)
+		if !strings.Contains(sysMsg, "sentinel_ref_obj") {
+			t.Fatalf("negotiated ref system prompt = %q, want schema instruction", sysMsg)
+		}
+
+		// With NegotiateStrict, local $ref pointing to a non-object definition is still rejected before dispatch.
+		refStrReq := userReq("hi")
+		refStrReq.ResponseFormat = &llm.ResponseFormat{
+			Type: "json_schema",
+			JSONSchema: map[string]any{
+				"$ref": "#/$defs/Label",
+				"$defs": map[string]any{
+					"Label": map[string]any{"type": "string"},
+				},
+			},
+			NegotiateStrict: true,
+		}
+		if _, err := (&Protocol{}).BuildBody(llm.ShapeRequest(refStrReq, res), res); err == nil {
+			t.Fatal("expected ConfigurationError for local $ref resolving to string root")
+		}
+	})
+}
+
+func TestComplete_RequireNoToolsRejectsInjectedSearchOptions(t *testing.T) {
+	t.Parallel()
+	var hits atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		hits.Add(1)
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(chatJSON))
+	}))
+	defer srv.Close()
+
+	req := userReq("hi")
+	req.RequireNoTools = true
+	res := liveRes(srv, nil)
+	res.Transport.Body = map[string]any{
+		"web_search_options": map[string]any{},
+	}
+
+	_, err := (&Protocol{Client: srv.Client()}).Complete(context.Background(), req, res)
+	cfgErr, ok := errors.AsType[*llm.ConfigurationError](err)
+	if !ok {
+		t.Fatalf("Complete err = %T (%v), want *llm.ConfigurationError", err, err)
+	}
+	if cfgErr.Provider() != res.Instance {
+		t.Fatalf("Provider() = %q, want %q", cfgErr.Provider(), res.Instance)
+	}
+	if hits.Load() != 0 {
+		t.Fatalf("HTTP hits = %d, want 0", hits.Load())
 	}
 }

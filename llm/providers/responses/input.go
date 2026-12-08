@@ -10,26 +10,44 @@ import (
 	"primeradiant.com/evener/llm/providers/internal/openaichat"
 )
 
-func toResponsesResponseFormat(rf llm.ResponseFormat, structured bool) any {
+func toResponsesResponseFormat(rf llm.ResponseFormat, structured bool) (any, string, error) {
 	switch strings.ToLower(strings.TrimSpace(rf.Type)) {
 	case "", "text":
-		return nil
+		return nil, "", nil
 	case "json":
-		return map[string]any{"type": "json"}
+		return map[string]any{"type": "json"}, "", nil
 	case "json_schema":
 		if !structured {
-			return map[string]any{"type": "json_object"}
+			if !rf.NegotiateStrict {
+				if err := openaichat.CheckAcyclicSchema(rf.JSONSchema, ""); err != nil {
+					return nil, "", err
+				}
+				return map[string]any{"type": "json_object"}, "", nil
+			}
+			instr, err := openaichat.JSONObjectFallbackInstruction(rf.JSONSchema)
+			if err != nil {
+				return nil, "", err
+			}
+			return map[string]any{"type": "json_object"}, instr, nil
+		}
+		if err := openaichat.CheckAcyclicSchema(rf.JSONSchema, ""); err != nil {
+			return nil, "", err
+		}
+		schema := rf.JSONSchema
+		strict := rf.Strict
+		if rf.NegotiateStrict {
+			schema, strict = openaichat.NegotiateJSONSchema(rf.JSONSchema)
 		}
 		// Responses API requires a name for json_schema output and expects the
 		// actual JSON Schema under "schema".
 		return map[string]any{
 			"type":   "json_schema",
 			"name":   "output",
-			"schema": rf.JSONSchema,
-			"strict": rf.Strict,
-		}
+			"schema": schema,
+			"strict": strict,
+		}, "", nil
 	default:
-		return nil
+		return nil, "", nil
 	}
 }
 
