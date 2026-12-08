@@ -803,15 +803,6 @@ func codeCallsFromResults(results []tool.ExecResult) ([]schema.CodeCallEvidence,
 	return schema.BoundCodeCallsEvidence(codeCalls), lastGenID
 }
 
-func hasWorkspaceCommit(results []tool.ExecResult) bool {
-	for _, res := range results {
-		if res.CodeCallEvidence != nil && res.CodeCallEvidence.WorkspaceGenID != "" {
-			return true
-		}
-	}
-	return false
-}
-
 func (s *Session) appendCanceledToolResults(calls []llm.ToolCallData, results []tool.ExecResult, err error) {
 	if len(calls) == 0 {
 		return
@@ -856,7 +847,7 @@ func (s *Session) appendCanceledToolResults(calls []llm.ToolCallData, results []
 	persistedTurn := s.newToolResultsTurn(llm.Message{Role: llm.RoleTool, Content: persistedParts})
 	codeCalls, lastGenID := codeCallsFromResults(results)
 	if len(codeCalls) > 0 {
-		liveTurn.CodeCalls = schema.CloneCodeCallEvidences(codeCalls)
+		liveTurn.CodeCalls = codeCalls
 		persistedTurn.CodeCalls = schema.CloneCodeCallEvidences(codeCalls)
 	}
 	if lastGenID != "" {
@@ -873,7 +864,7 @@ func (s *Session) appendToolResults(ctx context.Context, calls []llm.ToolCallDat
 	// and it attaches to the recorded turn's SkillTurnState first.
 	skillState := s.skillTurnStateForToolRound(results)
 	codeCalls, lastGenID := codeCallsFromResults(results)
-	workspaceCommit := hasWorkspaceCommit(results)
+	workspaceCommit := lastGenID != ""
 	if abortErr := s.withResponseSideEffects(ctx, func() {
 		commits := s.takeDelegateDeliveryCommits(calls)
 		if len(commits) != 0 {

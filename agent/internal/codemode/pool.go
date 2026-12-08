@@ -754,42 +754,34 @@ func (p *WorkerPool) performHandshake(ctx context.Context, w *workerEntry, initF
 		<-watcherDone
 	}()
 
+	wrapIOErr := func(op string, err error) error {
+		if p.Closed() {
+			return ErrPoolClosed
+		}
+		if timedOut.Load() && ctx.Err() != nil {
+			return ctx.Err()
+		}
+		return fmt.Errorf("%w: %s: %w", ErrWorkerHandshakeFailed, op, err)
+	}
+
 	reqID := fmt.Sprintf("init-%d", w.epoch)
 	initFrame, err := codemodewire.NewFrame(codemodewire.FrameInit, w.epoch, 0, reqID, opts.Payload)
 	if err != nil {
 		return err
 	}
 	if err := w.writeFrame(initFrame); err != nil {
-		if p.Closed() {
-			return ErrPoolClosed
-		}
-		if timedOut.Load() && ctx.Err() != nil {
-			return ctx.Err()
-		}
-		return fmt.Errorf("%w: write init: %w", ErrWorkerHandshakeFailed, err)
+		return wrapIOErr("write init", err)
 	}
 
 	if opts.StreamBlobs != nil {
 		if err := opts.StreamBlobs(ctx, w.writeFrame, w.epoch); err != nil {
-			if p.Closed() {
-				return ErrPoolClosed
-			}
-			if timedOut.Load() && ctx.Err() != nil {
-				return ctx.Err()
-			}
-			return fmt.Errorf("%w: stream init blobs: %w", ErrWorkerHandshakeFailed, err)
+			return wrapIOErr("stream init blobs", err)
 		}
 	}
 
 	resp, err := w.reader.ReadFrame()
 	if err != nil {
-		if p.Closed() {
-			return ErrPoolClosed
-		}
-		if timedOut.Load() && ctx.Err() != nil {
-			return ctx.Err()
-		}
-		return fmt.Errorf("%w: read ready: %w", ErrWorkerHandshakeFailed, err)
+		return wrapIOErr("read ready", err)
 	}
 	if resp.Type != codemodewire.FrameReady {
 		return &HandshakeError{

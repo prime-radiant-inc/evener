@@ -203,15 +203,15 @@ func TestCodeMode_RealQuickJSWorkerEndToEndPersistenceAndRestore(t *testing.T) {
 			},
 			func(req llm.Request) llm.Response {
 				lastMsg := req.Messages[len(req.Messages)-1]
-				gotText := ""
+				var gotText strings.Builder
 				for _, p := range lastMsg.Content {
 					if p.ToolResult != nil {
 						if s, ok := p.ToolResult.Content.(string); ok {
-							gotText += s
+							gotText.WriteString(s)
 						}
 					}
 				}
-				return scriptedCommunicate(gotText)
+				return scriptedCommunicate(gotText.String())
 			},
 		},
 	}

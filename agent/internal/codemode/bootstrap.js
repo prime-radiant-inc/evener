@@ -247,11 +247,7 @@
   globalThis.lines = function (str) {
     const s = str === undefined || str === null ? "" : String(str);
     if (s.length === 0) return [];
-    const normalized = s.endsWith("\r\n")
-      ? s.slice(0, -2)
-      : s.endsWith("\n")
-        ? s.slice(0, -1)
-        : s;
+    const normalized = s.replace(/\r?\n$/, "");
     if (normalized.length === 0) return [""];
     return normalized.split(/\r?\n/);
   };

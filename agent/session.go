@@ -207,12 +207,12 @@ type Session struct {
 	lastCodeWorkspaceManifest string
 	codeCellSeq               atomic.Uint64
 	client                    *llm.Client
-	cheap                    *cheapmodel.Caller
-	profile                  *provider.Profile
-	resolveProfile           func(ref string) (*provider.Profile, error) // cross-provider resolver; may be nil
-	savedModelFallbacks      bool                                        // true when cfg.ModelFallbacks came from persisted SessionMeta (not explicit CLI override)
-	delegateModelDescription string
-	modelSnapshot            *modelavailability.Snapshot
+	cheap                     *cheapmodel.Caller
+	profile                   *provider.Profile
+	resolveProfile            func(ref string) (*provider.Profile, error) // cross-provider resolver; may be nil
+	savedModelFallbacks       bool                                        // true when cfg.ModelFallbacks came from persisted SessionMeta (not explicit CLI override)
+	delegateModelDescription  string
+	modelSnapshot             *modelavailability.Snapshot
 	// lastDroppedModelFallbacks records the cfg.ModelFallbacks entries dropped
 	// by the most recent SetModel's post-switch revalidation (entries that no
 	// longer validate against the new profile). Nil until a switch drops any.

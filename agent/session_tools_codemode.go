@@ -130,9 +130,6 @@ func (s *Session) execRunCode(outerTurnCtx context.Context, args map[string]any)
 	if v := optionalIntArg(args, "max_output_tokens"); v != nil {
 		maxOutputTokens = *v
 	}
-	if maxOutputTokens > codemode.MaxCellOutputTokens {
-		maxOutputTokens = codemode.MaxCellOutputTokens
-	}
 	maxOutputChars := 0
 	if rt := s.reg.Get("run_code"); rt != nil && rt.Limit.MaxChars > 0 {
 		maxOutputChars = rt.Limit.MaxChars

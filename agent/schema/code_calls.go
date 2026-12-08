@@ -3,7 +3,8 @@ package schema
 import (
 	"encoding/json"
 	"sort"
-	"unicode/utf8"
+
+	"primeradiant.com/evener/agent/internal/runetrim"
 )
 
 const (
@@ -39,10 +40,7 @@ func BoundCodeCallsEvidence(in []CodeCallEvidence) []CodeCallEvidence {
 
 	// Phase 2: drop oldest individual phase records while incrementing OmittedCalls.
 	for i := range out {
-		if trimOldestSlice(out, i,
-			func(e *CodeCallEvidence) []CodePhaseRecord { return e.Phases },
-			func(e *CodeCallEvidence, v []CodePhaseRecord) { e.Phases = v },
-		) {
+		if trimOldestPhases(out, i) {
 			return out
 		}
 	}
@@ -55,59 +53,53 @@ func BoundCodeCallsEvidence(in []CodeCallEvidence) []CodeCallEvidence {
 	}
 	if len(out) == 1 && marshaledCodeCallsLen(out) > MaxCodeCallsTurnBytes {
 		const headerCap = 1024
-		out[0].Status = truncateUTF8Bytes(out[0].Status, headerCap)
-		out[0].CellID = truncateUTF8Bytes(out[0].CellID, headerCap)
-		out[0].WorkspaceGenID = truncateUTF8Bytes(out[0].WorkspaceGenID, headerCap)
-		out[0].OuterCallID = truncateUTF8Bytes(out[0].OuterCallID, headerCap)
+		out[0].Status = runetrim.Cut(out[0].Status, headerCap)
+		out[0].CellID = runetrim.Cut(out[0].CellID, headerCap)
+		out[0].WorkspaceGenID = runetrim.Cut(out[0].WorkspaceGenID, headerCap)
+		out[0].OuterCallID = runetrim.Cut(out[0].OuterCallID, headerCap)
 	}
 	return out
 }
 
-func trimOldestSlice[T any](out []CodeCallEvidence, idx int, get func(*CodeCallEvidence) []T, set func(*CodeCallEvidence, []T)) bool {
-	orig := get(&out[idx])
+func trimOldestPhases(out []CodeCallEvidence, idx int) bool {
+	orig := out[idx].Phases
 	if len(orig) == 0 {
 		return false
 	}
 	origOmitted := out[idx].OmittedCalls
-	set(&out[idx], nil)
+	out[idx].Phases = nil
 	out[idx].OmittedCalls = origOmitted + len(orig)
 	if marshaledCodeCallsLen(out) > MaxCodeCallsTurnBytes {
 		return false
 	}
 	k := sort.Search(len(orig), func(m int) bool {
 		drop := m + 1
-		set(&out[idx], orig[drop:])
+		out[idx].Phases = orig[drop:]
 		out[idx].OmittedCalls = origOmitted + drop
 		return marshaledCodeCallsLen(out) <= MaxCodeCallsTurnBytes
 	}) + 1
 	if k >= len(orig) {
-		set(&out[idx], nil)
+		out[idx].Phases = nil
 		out[idx].OmittedCalls = origOmitted + len(orig)
 	} else {
-		set(&out[idx], orig[k:])
+		out[idx].Phases = orig[k:]
 		out[idx].OmittedCalls = origOmitted + k
 	}
 	return true
 }
 
-func marshaledCodeCallsLen(v []CodeCallEvidence) int {
-	b, err := json.Marshal(v)
-	if err != nil {
-		return MaxCodeCallsTurnBytes + 1
-	}
-	return len(b)
+type jsonByteCounter int
+
+func (c *jsonByteCounter) Write(p []byte) (int, error) {
+	*c += jsonByteCounter(len(p))
+	return len(p), nil
 }
 
-func truncateUTF8Bytes(s string, maxBytes int) string {
-	if maxBytes <= 0 {
-		return ""
+func marshaledCodeCallsLen(v []CodeCallEvidence) int {
+	var n jsonByteCounter
+	if err := json.NewEncoder(&n).Encode(v); err != nil {
+		return MaxCodeCallsTurnBytes + 1
 	}
-	if len(s) <= maxBytes {
-		return s
-	}
-	cut := maxBytes
-	for cut > 0 && !utf8.RuneStart(s[cut]) {
-		cut--
-	}
-	return s[:cut]
+	// json.Encoder.Encode appends one trailing '\n' that json.Marshal omits.
+	return max(int(n)-1, 0)
 }

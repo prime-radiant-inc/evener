@@ -1,6 +1,7 @@
 package codemode
 
 import (
+	"bytes"
 	"context"
 	_ "embed"
 	"encoding/base64"
@@ -231,6 +232,9 @@ func extractSnapshotBlobRefs(snap []byte) []blobRestoreRef {
 		}
 		return refs
 	}
+	if !bytes.Contains(snap, []byte(`"blob"`)) {
+		return nil
+	}
 
 	var root any
 	if json.Unmarshal(snap, &root) != nil {
@@ -359,14 +363,18 @@ func ExecuteCell(outerTurnCtx context.Context, req CellRequest) CellResult {
 			CellID:      req.CellID,
 		},
 	}
-	if req.Lease == nil || req.Host == nil {
+	failCell := func(code, msg string, discard bool) CellResult {
 		res.Status = "error"
-		res.ErrorCode = "unavailable"
-		res.ErrorMessage = "code worker lease or bridge host unavailable"
-		res.Output = res.ErrorMessage
-		res.FullOutput = res.ErrorMessage
+		res.DiscardWorker = discard
+		res.ErrorCode = code
+		res.ErrorMessage = msg
+		res.Output = msg
+		res.FullOutput = msg
 		res.Evidence.Status = res.Status
 		return res
+	}
+	if req.Lease == nil || req.Host == nil {
+		return failCell("unavailable", "code worker lease or bridge host unavailable", false)
 	}
 
 	timeoutMS := req.TimeoutMS
@@ -395,24 +403,11 @@ func ExecuteCell(outerTurnCtx context.Context, req CellRequest) CellResult {
 	})
 	if err != nil {
 		cellCancel()
-		res.Status = "error"
-		res.ErrorCode = "protocol_error"
-		res.ErrorMessage = err.Error()
-		res.Output = res.ErrorMessage
-		res.FullOutput = res.ErrorMessage
-		res.Evidence.Status = res.Status
-		return res
+		return failCell("protocol_error", err.Error(), false)
 	}
 	if err := req.Lease.WriteFrame(evalFrame); err != nil {
 		cellCancel()
-		res.Status = "error"
-		res.DiscardWorker = true
-		res.ErrorCode = classifyLeaseError(err)
-		res.ErrorMessage = err.Error()
-		res.Output = res.ErrorMessage
-		res.FullOutput = res.ErrorMessage
-		res.Evidence.Status = res.Status
-		return res
+		return failCell(classifyLeaseError(err), err.Error(), true)
 	}
 
 	cellTimer := clk.NewTimer(time.Duration(timeoutMS) * time.Millisecond)
@@ -980,8 +975,14 @@ func buildRawCellOutput(streamed string, done codemodewire.CellDonePayload, res 
 	if checkpointWarning != "" {
 		parts = append(parts, checkpointWarning)
 	}
-	out := strings.Join(parts, "\n")
-	if maxBytes > 0 && int64(len(out)) > maxBytes {
+	totalLen := 0
+	for i, p := range parts {
+		if i > 0 {
+			totalLen++
+		}
+		totalLen += len(p)
+	}
+	if maxBytes > 0 && int64(totalLen) > maxBytes {
 		const marker = "\n[cell output capped at 8 MiB ingress limit; excess output dropped]"
 		trailer := ""
 		if len(parts) > 1 {
@@ -991,10 +992,9 @@ func buildRawCellOutput(streamed string, done codemodewire.CellDonePayload, res 
 			trailer = marker
 		}
 		bodyBudget := max(int(maxBytes)-len(trailer), 0)
-		body := runetrim.Cut(streamed, bodyBudget)
-		out = body + trailer
+		return runetrim.Cut(streamed, bodyBudget) + trailer
 	}
-	return out
+	return strings.Join(parts, "\n")
 }
 
 func projectCellOutput(raw string, maxTokens, maxCharsCap int, retain func([]byte) (string, error)) (projected, artifactRef string, retentionFailed bool) {

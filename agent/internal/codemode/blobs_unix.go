@@ -236,20 +236,18 @@ func confinedWriteBlobStream(wsRoot string, r io.Reader, maxBytes int64, session
 		return "", 0, err
 	}
 
-	totalExisting, err := confinedSumBlobBytesInDir(dirFd)
-	if err != nil {
-		return "", 0, err
-	}
 	netAdded := written
 	if exists {
-		if written > existingSize {
-			netAdded = written - existingSize
-		} else {
-			netAdded = 0
-		}
+		netAdded = max(written-existingSize, 0)
 	}
-	if totalExisting+netAdded > sessionQuota {
-		return "", 0, ErrBlobQuotaExceeded
+	if netAdded > 0 {
+		totalExisting, err := confinedSumBlobBytesInDir(dirFd)
+		if err != nil {
+			return "", 0, err
+		}
+		if totalExisting+netAdded > sessionQuota {
+			return "", 0, ErrBlobQuotaExceeded
+		}
 	}
 
 	if err := unix.Renameat(dirFd, tmpName, dirFd, sha256Hex); err != nil {

@@ -34,7 +34,7 @@ func FormatCellError(ctx CellErrorContext) string {
 	base := strings.TrimRight(ctx.ErrorMessage, "\r\n")
 	lineNum := extractCellErrorLine(ctx.ErrorMessage)
 	ambientHint := ""
-	if isAmbientNodeOrImportError(ctx.ErrorCode, ctx.ErrorMessage, ctx.Code, lineNum) {
+	if isAmbientNodeOrImportError(ctx.ErrorCode, ctx.ErrorMessage, ctx.Code) {
 		ambientHint = "Hint: this sandbox has no Node/FS/network globals or ES module imports; use plain ES2020 JavaScript and persistent workspace bindings (store/load) instead."
 	} else if isTemplateLiteralEscapeError(ctx.ErrorMessage, ctx.Code, lineNum) {
 		ambientHint = `Hint: JS template literals evaluate ${...}, unescape \n/\x00/\0, and break on unescaped backticks. When embedding source text, use String.raw` + "`...`" + ` (escaping only backticks and ${) or Array.join("\n") with plain strings.`
@@ -107,7 +107,7 @@ func renderSourceExcerpt(code string, failLine int) string {
 	return b.String()
 }
 
-func isAmbientNodeOrImportError(errCode, errMsg, code string, failLine int) bool {
+func isAmbientNodeOrImportError(errCode, errMsg, code string) bool {
 	if ambientNodeGlobalRegex.MatchString(errMsg) {
 		return true
 	}
@@ -115,12 +115,6 @@ func isAmbientNodeOrImportError(errCode, errMsg, code string, failLine int) bool
 		return true
 	}
 	if errCode == codemodewire.ErrCodeSyntax || strings.Contains(errMsg, "SyntaxError") {
-		if failLine > 0 {
-			lines := strings.Split(strings.ReplaceAll(code, "\r\n", "\n"), "\n")
-			if failLine <= len(lines) && strings.HasPrefix(strings.TrimSpace(lines[failLine-1]), "import ") {
-				return true
-			}
-		}
 		for line := range strings.SplitSeq(strings.ReplaceAll(code, "\r\n", "\n"), "\n") {
 			if strings.HasPrefix(strings.TrimSpace(line), "import ") {
 				return true

@@ -257,10 +257,7 @@ func bindServerCallbacks(ctx context.Context, srv serveServer, deps serveDeps, l
 		// Code-mode settings belong to the session configuration; clear copies
 		// them onto the replacement while leaving the predecessor's
 		// code_workspace/ intact on disk under its own session ID.
-		clearCfg.CodeMode = oldMeta.Config.CodeMode
-		if clearCfg.CodeMode && len(clearCfg.CodeWorkerCommand) == 0 {
-			clearCfg.CodeWorkerCommand = defaultCodeWorkerCommand()
-		}
+		applyCodeModeLaunchFlags(&clearCfg, oldMeta.Config.CodeMode)
 		// The launch picked the first session's ID into sessionCfg; the cleared
 		// session is a new session and picks its own.
 		clearCfg.SessionID = ""
