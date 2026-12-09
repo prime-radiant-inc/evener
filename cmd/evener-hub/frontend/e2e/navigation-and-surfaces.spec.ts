@@ -70,17 +70,26 @@ test.describe("navigation and surfaces", () => {
     await nav.getByRole("button", { name: "Session defaults" }).click();
     await expect(page).toHaveURL(/\/settings\/launch-evener/);
 
-    // The page keeps its own scrolling: the section's content scroller
-    // still has real range to walk, so clipping at the pane never moved
-    // the page's scrolling out of the pane.
-    const pageScrolls = await page
-      .locator('[data-testid="workspace-host"]')
-      .evaluate((host) =>
-        Array.from(host.querySelectorAll<HTMLElement>("*")).some(
-          (el) => !el.classList.contains("dv-view") && el.clientHeight > 0 && el.scrollHeight > el.clientHeight + 4,
-        ),
-      );
-    expect(pageScrolls, "the section page lost its own scroller").toBe(true);
+    // The URL flips before the launch settings RPCs finish, and the
+    // always-mounted Settings navigation can satisfy a plain descendant
+    // height check on its own - so wait for the loaded form (its Agent
+    // field), then require the scroller that owns the form to have real
+    // range: the page keeps its scrolling, and the measurement below runs
+    // against the tall page, not the shell that precedes it.
+    const agentField = page.getByLabel("Agent").first();
+    await expect(agentField).toBeVisible();
+    const formScroller = await agentField.evaluate((el) => {
+      let node = el.parentElement;
+      while (node !== null) {
+        if (node.clientHeight > 0 && node.scrollHeight > node.clientHeight + 4) {
+          return { found: true, isDockView: node.classList.contains("dv-view") };
+        }
+        node = node.parentElement;
+      }
+      return { found: false, isDockView: false };
+    });
+    expect(formScroller.found, "the section page lost its own scroller").toBe(true);
+    expect(formScroller.isDockView).toBe(false);
 
     // The dock panel itself must have no scroll range. (.dv-view.visible is
     // dockview's own panel-view DOM - the library's stable structure, not
