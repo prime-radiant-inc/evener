@@ -188,6 +188,9 @@ struct TranscriptPresentationTests {
         let siblings = presentation.blocks[start...end].filter { $0.id != block.id }
         #expect(siblings.allSatisfy { stepIsOpen($0) == false })
 
+        let selected = try #require(presentation.find?.selected)
+        presentation.settled(on: selected.sourceAnchor)
+        #expect(scope.transcript.readingBlock == block.id)
         presentation.toggle(block.id)
         #expect(stepIsOpen(try #require(presentation.blocks.first { $0.id == block.id })) == false)
         #expect(presentation.find?.currentBlockID == block.id)
