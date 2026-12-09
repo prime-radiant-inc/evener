@@ -27,7 +27,7 @@ func TestTruncateContextLineReportsTheBytesItRemoves(t *testing.T) {
 		{1000, 20}, // no room for any tail: the marker alone, disclosing all of it
 	} {
 		text := strings.Repeat("x", tc.n)
-		out := truncateContextLine(text, tc.keep)
+		out := truncateContextLine([]byte(text), tc.keep)
 		m := ctxOmissionPattern.FindStringSubmatch(out)
 		if m == nil {
 			t.Fatalf("truncateContextLine(%d-byte line, keep %d) = %q, want an omission marker", tc.n, tc.keep, out)
