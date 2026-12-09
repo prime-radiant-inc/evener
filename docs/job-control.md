@@ -1085,12 +1085,17 @@ identical arguments. To replace a timer, clear its `watch_id` and create another
   are not folded; each queues one. A progress tick that carries no new output
   and no state change since the previous delivered tick is coalesced instead:
   it keeps the cadence and the armed watch but delivers no notification, so it
-  counts no delivery. Because a coalesced tick is not a wake, a progress watch
-  that has already delivered and whose target has written nothing since does not
-  hold an active goal as waiting on a future wake; the goal's continuation and
-  its no-progress breaker run, and the next tick that does carry output still
-  wakes the session. A watch that has not delivered its first tick, one whose
-  target has output it has not reported, and a target that is stopping or
+  counts no delivery. Owned background shell jobs hold an active goal as waiting
+  on a future wake while their automatic reminder budget remains (or
+  while stopping or finalizing). While a goal is parked on a background shell,
+  the job timer also delivers bounded check-ins on the same 55-minute cadence
+  even when ongoing output keeps resetting the silence clock, while non-goal
+  sessions keep silence-only reminders. Once a shell exhausts its automatic
+  reminder budget, a coalesced progress watch that has already delivered over
+  a quiet target does not hold the goal; the goal's continuation and its
+  no-progress breaker run, and the next tick that carries output (or job exit)
+  still wakes the session. A watch that has not delivered its first tick, one
+  whose target has output it has not reported, and a target that is stopping or
   finalizing all still hold. As a backstop, the condition delivery that
   takes a watch past 60 within the last hour (for a send watch, delivered frames,
   so matches folded into one frame count once, and the notice rides whichever

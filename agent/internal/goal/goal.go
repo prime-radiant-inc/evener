@@ -185,6 +185,22 @@ func (s *Store) RecordContinuation(progressed bool, now time.Time) (Snapshot, bo
 	return s.snapLocked(), g.Status == StatusActive
 }
 
+// ResetNoProgressStreak clears an active goal's accumulated NoProgressStreak
+// when real mutating work completes outside a goal continuation turn (such as
+// during an EntryNotification or EntryUserInput turn), without advancing
+// Iterations or altering madeProgressOnce. Returns the updated snapshot and
+// true only when an active goal had a nonzero streak to clear.
+func (s *Store) ResetNoProgressStreak(now time.Time) (Snapshot, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.goal == nil || s.goal.Status != StatusActive || s.goal.NoProgressStreak == 0 {
+		return Snapshot{}, false
+	}
+	s.goal.NoProgressStreak = 0
+	s.goal.UpdatedAt = now
+	return s.snapLocked(), true
+}
+
 // PersistSnapshot returns a full-fidelity read of the current goal including
 // madeProgressOnce and timestamps — the fields omitted from the public Snapshot
 // type — so the session can persist them to meta.json. ok is false when no goal
