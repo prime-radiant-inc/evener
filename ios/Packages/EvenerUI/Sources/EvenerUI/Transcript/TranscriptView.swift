@@ -700,10 +700,10 @@ private struct TranscriptList: View {
         }
     }
 
-    private func row(_ block: TranscriptBlock, words: String) -> some View {
+    private func row(_ block: TranscriptBlock, words: String, anchor: String? = nil) -> some View {
         TranscriptBlockView(block: block, isFound: false, findWords: words, scope: scope, shelf: shelf, openImage: openImage)
             .equatable()
-            .id(block.id)
+            .id(anchor ?? block.id)
     }
 
     @ViewBuilder private func matchedRow(
@@ -736,9 +736,9 @@ private struct TranscriptList: View {
                 .accessibilityIdentifier("find.passage")
             if !after.isEmpty { fragment(after, style: splitStyle).id(match.afterAnchor) }
         } else {
-            // Retained passages keep their anchor beside the ordinary row,
-            // with the row's reading and message controls available again.
-            row(block, words: words)
+            // Find needs a distinct identity here or the lazy stack can reuse
+            // the folded row from the ordinary list instead of showing the match.
+            row(block, words: words, anchor: finding ? match.sourceAnchor : nil)
             FindPassage(result: match, includesContext: !useExactAnchor)
                 .textStyle(.message)
                 .padding(.vertical, 8)

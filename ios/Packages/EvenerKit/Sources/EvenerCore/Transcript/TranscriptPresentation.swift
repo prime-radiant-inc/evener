@@ -13,6 +13,8 @@ public struct TranscriptFind: Hashable, Sendable {
     public var matches: [String] { results.map(\.id.block) }
     /// The match the person is on, as an index into `matches`.
     public var current: Int?
+    /// These calls follow the reader's choice instead of this query's automatic reveal.
+    fileprivate var manuallyToggledCalls: Set<String> = []
 
     /// The block the person is on.
     public var currentBlockID: String? {
@@ -153,7 +155,14 @@ public final class TranscriptPresentation {
     /// thought, a notice that holds text.
     public func toggle(_ blockID: String) {
         clearMembers(of: blockID)
-        if opened.remove(blockID) == nil { opened.insert(blockID) }
+        if find != nil, let isOpen = blocks.first(where: { $0.id == blockID })?.callDetailsOpen {
+            find?.manuallyToggledCalls.insert(blockID)
+            let wantsOpen = !isOpen
+            if wantsOpen != transcript.verbosity.stepDetailsOpenByDefault { opened.insert(blockID) }
+            else { opened.remove(blockID) }
+        } else if opened.remove(blockID) == nil {
+            opened.insert(blockID)
+        }
         arrange()
         // Opening this disclosure requests its evidence. An automatic Find match does not.
         if find != nil, !showingLocatedHistory, thread.canReadBodies, let body = viewportBodies[blockID] {
@@ -893,7 +902,7 @@ public final class TranscriptPresentation {
         let arranged = TranscriptBlock.arrange(
             rows: rows,
             opened: opened,
-            matchingFind: foldsMatchingFind(in: rows),
+            findDisclosures: disclosuresForFind(in: rows),
             verbosity: transcript.verbosity,
             dividerTurnId: showingLocatedHistory ? nil : transcript.opening?.boundary.dividerTurnId,
             pending: showingLocatedHistory ? nil : transcript.pending,
@@ -939,7 +948,7 @@ public final class TranscriptPresentation {
             if case .run(let run) = row.content { shown.formUnion(run.steps.map(\.key)) }
         }
         func visible(_ row: TranscriptRow) -> Bool {
-            shown.contains(row.key) || row.searchText(isOpen: true).range(of: query, options: [.caseInsensitive, .diacriticInsensitive]) != nil
+            shown.contains(row.key) || TranscriptMatch.exists(for: query, in: row)
         }
         return all.compactMap { row in
             guard case .run(var run) = row.content else { return visible(row) ? row : nil }
@@ -951,29 +960,35 @@ public final class TranscriptPresentation {
         }
     }
 
-    /// Only the disclosures containing the query open for Find. Clearing the
-    /// query restores the disclosures the reader opened personally.
-    private func foldsMatchingFind(in rows: [TranscriptRow]) -> Set<String> {
-        guard let query = find?.query.trimmingCharacters(in: .whitespacesAndNewlines), !query.isEmpty else { return [] }
-        func matches(_ row: TranscriptRow) -> Bool {
-            row.searchText(isOpen: true).range(of: query, options: [.caseInsensitive, .diacriticInsensitive]) != nil
+    /// Find reveals downloaded matches until the person toggles the call for this query.
+    private func disclosuresForFind(in rows: [TranscriptRow]) -> [String: Bool] {
+        guard let find else { return [:] }
+        let query = find.query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !query.isEmpty else { return [:] }
+        var result: [String: Bool] = [:]
+        func reveal(_ row: TranscriptRow, group: String? = nil) {
+            guard TranscriptMatch.exists(for: query, in: row) else { return }
+            if let group { result[group] = true }
+            guard !find.manuallyToggledCalls.contains(row.key) else { return }
+            if case .activity(let activity) = row.content, activity.family != .reasoning, activity.item.bodyOmitted == true {
+                // An untouched outline stays folded even at a preset that opens calls by default.
+                if !opened.contains(row.key) { result[row.key] = false }
+            } else {
+                result[row.key] = true
+            }
         }
-        var result = Set<String>()
         for row in rows {
             switch row.content {
             case .run(let run):
                 if transcript.verbosity.arrangesActionGroups {
                     for span in actionSpans(in: run) {
-                        let matching = span.steps.filter(matches).map(\.key)
-                        guard !matching.isEmpty else { continue }
-                        if let id = span.id { result.insert(id) }
-                        result.formUnion(matching)
+                        for step in span.steps { reveal(step, group: span.id) }
                     }
                 } else {
-                    result.formUnion(run.steps.filter(matches).map(\.key))
+                    for step in run.steps { reveal(step) }
                 }
             case .activity, .failure, .notice:
-                if matches(row) { result.insert(row.key) }
+                reveal(row)
             default: break
             }
         }
