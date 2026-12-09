@@ -298,7 +298,7 @@ func taskResultsCompletedWithRemaining(results []tool.ExecResult) bool {
 		if res.IsError || res.ToolName != "task_list" {
 			continue
 		}
-		var states []taskToolState
+		var states []TaskToolState
 		if len(res.ToolState) == 0 || json.Unmarshal(res.ToolState, &states) != nil {
 			continue
 		}

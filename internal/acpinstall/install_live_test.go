@@ -46,7 +46,7 @@ func TestLiveInstall(t *testing.T) {
 				env = append(env, "CODEX_PATH="+filepath.Join(bin, "codex"))
 			}
 			cmd.Env, cmd.Dir = env, t.TempDir()
-			s, err := acpclient.Open(ctx, cmd, cmd.Dir, "", nil)
+			s, err := acpclient.Open(ctx, cmd, cmd.Dir, "", nil, nil)
 			needsLogin := id == "codex" || id == "pi" || id == "antigravity"
 			if needsLogin && errors.Is(err, acpclient.ErrStartAuthRequired) {
 				return

@@ -57,6 +57,24 @@ func productEvenerEnvVars() []envvars.Var {
 // their own TestMain creates land inside it too: several are killed by a signal
 // or leave through os.Exit on purpose and never reach their own cleanup.
 func TestMain(m *testing.M) {
+	// The vendor launches the executable named in its MCP descriptor. In this
+	// package that executable is this test binary, so route the real product
+	// subcommand before the testing package consumes the arguments.
+	if len(os.Args) > 1 && os.Args[1] == "acp-mcp-helper" {
+		mainWithDeps(defaultMainDeps())
+		os.Exit(0)
+	}
+	// Self-exec ACP wire peers inherit the exact stripped environment their
+	// harness profile built and need none of TestMain's temp-dir or `go env`
+	// setup (avoiding hundreds of redundant `go env` spawns across the ACP
+	// wire suite).
+	if len(os.Args) > 1 {
+		switch os.Args[len(os.Args)-1] {
+		case "acp-wire-peer", "acp-wire-resumable-peer", "acp-wire-mcp-peer":
+			flag.Parse()
+			os.Exit(m.Run())
+		}
+	}
 	// Dispatch hidden _code-worker self-exec before TestMain creates host temp
 	// directories or runs testing (inside the zero-FS bwrap worker sandbox,
 	// host /tmp is absent and stdout carries NDJSON-RPC frames).
@@ -69,7 +87,6 @@ func TestMain(m *testing.M) {
 		}
 		os.Exit(0)
 	}
-
 	// When evener dev cli-shards launches this binary as a shard, its
 	// -test.run regex arrives through a file (see shardrun). Apply it first:
 	// flag.Parse must run before it, and the EVENER_* sweep below would
@@ -97,6 +114,9 @@ func TestMain(m *testing.M) {
 	// dirs, so without pinning them the subprocess recompiles the whole binary
 	// from cold module + build caches on every run (~8s vs ~0.1s warm).
 	for _, key := range []string{"GOCACHE", "GOPATH", "GOMODCACHE"} {
+		if os.Getenv(key) != "" {
+			continue
+		}
 		if out, err := exec.Command("go", "env", key).Output(); err == nil {
 			if v := strings.TrimSpace(string(out)); v != "" {
 				os.Setenv(key, v)

@@ -150,7 +150,7 @@ func bindServerCallbacks(ctx context.Context, srv serveServer, deps serveDeps, l
 	// Resolved per call like the model hook above: the replacement session a
 	// thread/clear installs resolves on its own registry.
 	srv.SetCostLookupFunc(func(ref string) *registry.Cost { return live.session().CostFor(ref) })
-	srv.SetTasksFunc(func() []appwire.Task { return live.session().Tasks() })
+	srv.SetTasksFunc(func() ([]appwire.Task, error) { return live.session().Tasks(), nil })
 	// Resolved per call like the hooks above: the replacement session a
 	// thread/clear installs answers with its own journal.
 	if statusFn, ok := srv.(interface {

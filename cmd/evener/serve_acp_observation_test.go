@@ -102,13 +102,14 @@ func observationWorker(t *testing.T) (*acpWorker, acpprofile.Profile, string) {
 	t.Cleanup(func() { _ = store.Close() })
 	srv := server.NewServer(server.ServerConfig{ACPHarness: "fixture", StateDir: state})
 	t.Cleanup(srv.Close)
-	w := &acpWorker{ctx: ctx, id: id, stateDir: state, store: store, srv: srv}
+	w := &acpWorker{ctx: ctx, id: id, stateDir: state, store: store}
+	w.srv.Store(srv)
 	profile := acpprofile.Profile{ID: "fixture", Command: os.Args[0]}
 	w.turnObservation = profile.TurnObservation(state)
 	cmd := exec.Command(os.Args[0], "-test.run=^TestACPObservationPeer$", "--", "observation-peer")
 	cmd.Dir = cwd
 	cmd.Env = []string{}
-	w.child, err = acpclient.Open(ctx, cmd, cwd, "", w)
+	w.child, err = acpclient.Open(ctx, cmd, cwd, "", nil, w)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -160,7 +161,7 @@ func TestACPConfirmedTurnOutlivesHarness(t *testing.T) {
 
 func testACPConfirmedTurnOutlivesHarness(t *testing.T, mode string) {
 	w, _, cwd := observationWorker(t)
-	srv, store := w.srv, w.store
+	srv, store := w.srv.Load(), w.store
 	identity, err := server.PrepareAppIdentityForRef("local", w.id, "local:"+w.id, store.TranscriptPath())
 	if err != nil {
 		t.Fatal(err)
