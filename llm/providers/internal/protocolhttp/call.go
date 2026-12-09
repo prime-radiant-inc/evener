@@ -12,6 +12,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/url"
 	"strings"
@@ -72,7 +73,15 @@ func Prepare(ctx context.Context, c *Call) (*Prepared, error) {
 	var pruned []string
 	if c.Body != nil {
 		pruned = registry.Prune(c.Body, c.Res.Caps, c.Res.Protocol)
-		registry.ApplyBodyConstants(c.Body, c.Res.Transport.Body)
+		constants := c.Res.Transport.Body
+		if c.Req.AuthoritativeTools && len(constants) > 0 {
+			if _, hasTools := constants["tools"]; hasTools {
+				filtered := maps.Clone(constants)
+				delete(filtered, "tools")
+				constants = filtered
+			}
+		}
+		registry.ApplyBodyConstants(c.Body, constants)
 	}
 	httpReq, err := http.NewRequestWithContext(ctx, c.Method, c.URL, nil)
 	if err != nil {

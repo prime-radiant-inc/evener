@@ -88,7 +88,7 @@ func buildProtocolBodyForOperation(req llm.Request, res registry.Resolved, enfor
 	applyThinkingShape(body, req, res, enforceCompletionContract)
 	if ov, ok := req.ProviderOptions[registry.ProtocolAnthropic].(map[string]any); ok {
 		for k, v := range ov {
-			if k == "beta_headers" || (hasUncachedTail && k == "cache_control") {
+			if k == "beta_headers" || (hasUncachedTail && k == "cache_control") || (req.AuthoritativeTools && k == "tools") {
 				continue
 			}
 			body[k] = v

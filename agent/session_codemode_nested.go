@@ -689,7 +689,7 @@ func classifyNestedToolErrorCode(res tool.ExecResult) string {
 		return codeErrValidation
 	}
 	if res.Rejected {
-		if res.BreakerHint != "" {
+		if res.BreakerParked || res.BreakerHint != "" {
 			return codeErrBreakerParked
 		}
 		return codeErrRejected

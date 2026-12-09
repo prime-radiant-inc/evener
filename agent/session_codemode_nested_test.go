@@ -1432,6 +1432,57 @@ func TestExecNestedTool_ValidationErrorReturnsValidationCodeAndInlineDTS(t *test
 		}
 	})
 
+	t.Run("execNestedTool classifies breaker-parked edit_file as breaker_parked while keeping ordinary refusals rejected", func(t *testing.T) {
+		t.Parallel()
+		localDir := t.TempDir()
+		target := filepath.Join(localDir, "sample.txt")
+		if err := os.WriteFile(target, []byte("hello world\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		localSess := newSession(t, withEnv(execenv.NewLocalExecutionEnvironment(localDir)))
+		editArgs, err := json.Marshal(map[string]any{
+			"file_path": target,
+			"edits": []map[string]any{
+				{"old_string": "DOES_NOT_EXIST", "new_string": "replacement"},
+			},
+			"intent": "Retrying failing edit_file to trigger breaker park",
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		// Calls 1 and 2 fail normally; call 3 trips the retry breaker park threshold.
+		for i := range 2 {
+			out := localSess.execNestedTool(tripwireCtx(t), tripwireCtx(t), "outer_bp", "cell_bp", nil, NestedToolRequest{
+				CallID: fmt.Sprintf("inner_bp_%d", i+1),
+				Tool:   "edit_file",
+				Args:   editArgs,
+			})
+			if out.OK || out.ErrorCode != codeErrToolError {
+				t.Fatalf("attempt %d: got OK=%v ErrorCode=%q msg=%q, want tool_error", i+1, out.OK, out.ErrorCode, out.ErrorMessage)
+			}
+		}
+		parked := localSess.execNestedTool(tripwireCtx(t), tripwireCtx(t), "outer_bp", "cell_bp", nil, NestedToolRequest{
+			CallID: "inner_bp_3",
+			Tool:   "edit_file",
+			Args:   editArgs,
+		})
+		if parked.OK || parked.ErrorCode != codeErrBreakerParked {
+			t.Fatalf("parked attempt 3: got OK=%v ErrorCode=%q msg=%q, want %q", parked.OK, parked.ErrorCode, parked.ErrorMessage, codeErrBreakerParked)
+		}
+		if parked.ErrorMessage == "" {
+			t.Fatal("parked attempt 3 omitted diagnostic output")
+		}
+		// Ordinary refusal (unknown tool) still reports rejected.
+		refused := localSess.execNestedTool(tripwireCtx(t), tripwireCtx(t), "outer_bp", "cell_bp", nil, NestedToolRequest{
+			CallID: "inner_refused",
+			Tool:   "no_such_tool",
+			Args:   json.RawMessage(`{}`),
+		})
+		if refused.OK || refused.ErrorCode != codeErrRejected {
+			t.Fatalf("ordinary refusal: got OK=%v ErrorCode=%q, want %q", refused.OK, refused.ErrorCode, codeErrRejected)
+		}
+	})
+
 	t.Run("ExecuteCell returns validation ToolError with compact .d.ts inline", func(t *testing.T) {
 		t.Parallel()
 		anthropicSess := newSession(t, withEnv(execenv.NewLocalExecutionEnvironment(dir)), withProfile(newAnthropicProfile("claude-test")))

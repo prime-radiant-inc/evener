@@ -665,6 +665,12 @@ type Request struct {
 	ProviderOptions map[string]any `json:"provider_options,omitempty"`
 
 	WebSearch bool `json:"web_search,omitempty"`
+	// AuthoritativeTools makes req.Tools authoritative on the wire: provider
+	// Transport.Body["tools"] constants and ProviderOptions["<protocol>"]["tools"]
+	// replacements are ignored so callers (such as --tool-mode code_mode_only)
+	// keep their prepared tool catalog instead of having profile-pinned native
+	// tools replace it.
+	AuthoritativeTools bool `json:"authoritative_tools,omitempty"`
 	// RequireNoTools enforces that the final wire body carries no tool
 	// definitions, tool-choice controls, or native search fields before send.
 	RequireNoTools bool `json:"require_no_tools,omitempty"`

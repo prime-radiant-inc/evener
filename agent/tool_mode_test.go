@@ -7,6 +7,9 @@ import (
 	"image"
 	"image/color"
 	"image/png"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"slices"
@@ -24,6 +27,7 @@ import (
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/skill"
 	"primeradiant.com/evener/llm"
+	"primeradiant.com/evener/llm/providers/google"
 	"primeradiant.com/evener/llm/registry"
 )
 
@@ -739,4 +743,79 @@ func TestAutoDisclosure_UsingCodeModeTriggersOnLargeArtifactAnd15MCPTools(t *tes
 			t.Fatal(">100 KiB artifact must still disclose reading-transcripts")
 		}
 	})
+}
+
+func TestToolMode_CodeModeOnlyOverridesGooglePinnedNativeSearchOnWire(t *testing.T) {
+	t.Parallel()
+
+	var capturedBody map[string]any
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		raw, _ := io.ReadAll(r.Body)
+		_ = json.Unmarshal(raw, &capturedBody)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"id":"int_1","status":"completed","outputs":[{"type":"text","text":"ok"}],"usage":{"total_input_tokens":5,"total_output_tokens":2}}`))
+	}))
+	defer srv.Close()
+
+	dir := t.TempDir()
+	prof := newGeminiProfile("gemini-3.8-flash")
+	sess := newSession(t, withEnv(execenv.NewLocalExecutionEnvironment(dir)), withProfile(prof), withConfig(SessionConfig{
+		CodeMode:       true,
+		ToolMode:       ToolModeCodeModeOnly,
+		codeWorkerPool: newTestCodeWorkerPoolStub(t, nil),
+		testOnly:       testConfig{skipGitSnapshot: true},
+	}))
+
+	toolDefs := sess.ToolDefinitions()
+	req := sess.buildModelRequest(prof, "system", []llm.Message{llm.User("inspect workspace")}, toolDefs, "", llm.ToolsJSONBytes(toolDefs))
+	if req.WebSearch {
+		t.Fatal("code_mode_only request must have WebSearch=false")
+	}
+
+	res := registry.Resolved{
+		Instance: "google",
+		Protocol: registry.ProtocolGoogle,
+		WireID:   "gemini-3.8-flash",
+		Caps: registry.Caps{
+			Tools:     new(true),
+			WebSearch: new(true),
+		},
+		Transport: registry.Transport{
+			BaseURL:    srv.URL,
+			Endpoint:   "/v1beta/interactions",
+			Auth:       registry.AuthHeader,
+			AuthHeader: "x-goog-api-key",
+			Body: map[string]any{
+				"tools":                         []map[string]any{{"type": "google_search"}},
+				"generation_config.temperature": 0.25,
+			},
+		},
+		Credential: registry.Credential{Value: "test-key", Source: "api_key"},
+	}
+
+	if _, err := (&google.Protocol{Client: srv.Client()}).Complete(tripwireCtx(t), req, res); err != nil {
+		t.Fatalf("google Complete: %v", err)
+	}
+
+	rawTools, ok := capturedBody["tools"].([]any)
+	if !ok || len(rawTools) == 0 {
+		t.Fatalf("wire body tools = %#v, want run_code and direct control tools", capturedBody["tools"])
+	}
+	seenFuncs := map[string]bool{}
+	for _, entry := range rawTools {
+		m, _ := entry.(map[string]any)
+		if m["type"] == "google_search" {
+			t.Fatalf("code_mode_only wire body unexpectedly sent pinned google_search: %#v", rawTools)
+		}
+		if name, _ := m["name"].(string); name != "" {
+			seenFuncs[name] = true
+		}
+	}
+	if !seenFuncs["run_code"] || !seenFuncs["communicate"] {
+		t.Fatalf("code_mode_only wire functions = %v, want run_code and communicate", seenFuncs)
+	}
+	genCfg, _ := capturedBody["generation_config"].(map[string]any)
+	if genCfg["temperature"] != 0.25 {
+		t.Fatalf("other Transport.Body config was not preserved: generation_config=%#v", genCfg)
+	}
 }

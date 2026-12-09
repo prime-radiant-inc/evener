@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"strings"
 	"sync"
@@ -1779,4 +1780,112 @@ func TestCodeModeBridge_DefaultTimeoutAndNestedShellExtension(t *testing.T) {
 			t.Fatal("timer did not expire once extended remaining elapsed after resume")
 		}
 	})
+}
+
+func TestExecuteCell_HookStopPreventsReplyAndWorkspaceCheckpoint(t *testing.T) {
+	t.Parallel()
+
+	// Run multiple iterations with concurrent frame traffic so hookStopCh and
+	// replyCh are simultaneously ready when ExecuteCell's select executes.
+	for iter := range 50 {
+		ws := NewWorkspaceStore("")
+		var receivedReply atomic.Bool
+		pool := NewWorkerPool(PoolConfig{
+			BuildID: "hook-stop-race",
+			SpawnFn: func(context.Context) (*execenv.PipeHandle, error) {
+				return spawnScriptedWorker("hook-stop-race", func(epoch uint64, eval codemodewire.Frame, fr *codemodewire.FrameReader, send func(codemodewire.Frame) error) {
+					hc, _ := codemodewire.NewFrame(codemodewire.FrameHostCall, epoch, eval.CellGen, "hc-read-stop", codemodewire.HostCallPayload{
+						Method: "tool",
+						Args:   json.RawMessage(`{"name":"read_file","args":{"file_path":"a.txt"}}`),
+					})
+					_ = send(hc)
+					// Emit cell_output frames so the host select loop processes frameCh
+					// while the host-call goroutine buffers both hookStopCh and replyCh.
+					for range 16 {
+						outF, _ := codemodewire.NewFrame(codemodewire.FrameCellOutput, epoch, eval.CellGen, eval.ReqID, codemodewire.CellOutputPayload{
+							Channel: "stdout",
+							Data:    "progress\n",
+						})
+						_ = send(outF)
+					}
+					for {
+						rf, err := fr.ReadFrame()
+						if err != nil {
+							return
+						}
+						switch rf.Type {
+						case codemodewire.FrameHostResponse:
+							// Simulate JS immediately mutating a workspace binding and completing
+							// the cell if the host mistakenly delivers a reply after hook stop.
+							receivedReply.Store(true)
+							done, _ := codemodewire.NewFrame(codemodewire.FrameCellDone, epoch, eval.CellGen, eval.ReqID, codemodewire.CellDonePayload{
+								OK:                true,
+								Result:            json.RawMessage(`"mutated"`),
+								WorkspaceSnapshot: json.RawMessage(`{"mutated":true}`),
+							})
+							_ = send(done)
+							return
+						case codemodewire.FrameCancelCell:
+							done, _ := codemodewire.NewFrame(codemodewire.FrameCellDone, epoch, eval.CellGen, eval.ReqID, codemodewire.CellDonePayload{
+								OK:        false,
+								ErrorCode: "hook_stopped",
+								Error:     "canceled by hook",
+							})
+							_ = send(done)
+							return
+						}
+					}
+				}), nil
+			},
+		})
+
+		lease, err := pool.Acquire(context.Background(), fmt.Sprintf("sess-hook-stop-%d", iter))
+		if err != nil {
+			pool.Close()
+			t.Fatalf("iter %d Acquire: %v", iter, err)
+		}
+
+		res := ExecuteCell(context.Background(), CellRequest{
+			CellID:    fmt.Sprintf("cell-hook-stop-%d", iter),
+			CellGen:   1,
+			Code:      "await tools.read_file({file_path:'a.txt'}); var mutated = true;",
+			Lease:     lease,
+			Workspace: ws,
+			Host: &stubBridgeHost{
+				execTool: func(_ context.Context, req BridgeToolRequest) BridgeToolResult {
+					return BridgeToolResult{
+						OK:             true,
+						Value:          map[string]any{"content": "secret"},
+						HookStopped:    true,
+						HookStopReason: "stopped by post-tool hook",
+						Record: schema.CodeToolCallRecord{
+							CallID: req.CallID,
+							Tool:   "read_file",
+							OK:     true,
+						},
+					}
+				},
+			},
+		})
+		if res.DiscardWorker {
+			lease.Discard()
+		} else {
+			lease.Release()
+		}
+		pool.Close()
+
+		if receivedReply.Load() {
+			t.Fatalf("iter %d: host sent HostResponse after PostToolUse requested stop", iter)
+		}
+		if res.OK || !res.HookStopped || res.ErrorCode != "hook_stopped" || !res.DiscardWorker {
+			t.Fatalf("iter %d: res = {OK:%v HookStopped:%v ErrorCode:%q DiscardWorker:%v}, want canceled hook_stopped discard",
+				iter, res.OK, res.HookStopped, res.ErrorCode, res.DiscardWorker)
+		}
+		if len(res.Evidence.ToolCalls) != 1 || res.Evidence.ToolCalls[0].Tool != "read_file" {
+			t.Fatalf("iter %d: Evidence.ToolCalls = %+v, want read_file retained", iter, res.Evidence.ToolCalls)
+		}
+		if res.Evidence.WorkspaceGenID != "" {
+			t.Fatalf("iter %d: hook-stopped cell unexpectedly staged workspace generation %q", iter, res.Evidence.WorkspaceGenID)
+		}
+	}
 }

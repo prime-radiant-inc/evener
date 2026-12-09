@@ -443,6 +443,10 @@ type ExecResult struct {
 	// Output by the repeated-call breaker. Never serialized.
 	BreakerHint string `json:"-"`
 
+	// BreakerParked marks a registry refusal emitted when the repeated-call
+	// breaker parked the call after reaching its failure threshold. Never serialized.
+	BreakerParked bool `json:"-"`
+
 	// CodeCallEvidence carries structured run_code provenance for durable
 	// persistence on TurnToolResults. Never serialized directly on ExecResult.
 	CodeCallEvidence *schema.CodeCallEvidence `json:"-"`
@@ -920,7 +924,9 @@ func (r *Registry) executeCall(ctx context.Context, env execenv.ExecutionEnviron
 	if judged {
 		if !t.ReadOnly {
 			if failStreak, _, snippets := r.breaker.check(key); failStreak >= breakerThreshold {
-				return rejectedResult(name, callID, failureParkText(name, snippets), defaultToolLimit(name))
+				res := rejectedResult(name, callID, failureParkText(name, snippets), defaultToolLimit(name))
+				res.BreakerParked = true
+				return res
 			}
 		}
 	} else {

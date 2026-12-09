@@ -815,11 +815,21 @@ func ExecuteCell(outerTurnCtx context.Context, req CellRequest) CellResult {
 	hookStopCh := make(chan string, 1)
 	var hookStopOnce sync.Once
 	var hookStoppedFlag atomic.Bool
+	var hookStopReasonMu sync.Mutex
+	var hookStopReasonText string
 	notifyHookStop := func(reason string) {
-		hookStoppedFlag.Store(true)
 		hookStopOnce.Do(func() {
+			hookStopReasonMu.Lock()
+			hookStopReasonText = reason
+			hookStopReasonMu.Unlock()
+			hookStoppedFlag.Store(true)
 			hookStopCh <- reason
 		})
+	}
+	readHookStopReason := func() string {
+		hookStopReasonMu.Lock()
+		defer hookStopReasonMu.Unlock()
+		return hookStopReasonText
 	}
 
 	evalFrame, err := codemodewire.NewFrame(codemodewire.FrameEvalCell, epoch, cellGen, evalReqID, codemodewire.EvalCellPayload{
@@ -969,6 +979,9 @@ func ExecuteCell(outerTurnCtx context.Context, req CellRequest) CellResult {
 	}
 
 	sendReply := func(reqID string, payload codemodewire.HostResponsePayload) {
+		if hookStoppedFlag.Load() {
+			return
+		}
 		select {
 		case replyCh <- hostReply{reqID: reqID, payload: payload}:
 		case <-cellCtx.Done():
@@ -1461,6 +1474,11 @@ loop:
 			case codemodewire.FrameHostCall:
 				dispatchHostCall(f)
 			case codemodewire.FrameCellDone:
+				if hookStoppedFlag.Load() {
+					hookStopped = true
+					hookReason = readHookStopReason()
+					break loop
+				}
 				if err := codemodewire.DecodePayload(f, &donePayload); err != nil {
 					pipeErr = err
 				} else {
@@ -1472,6 +1490,11 @@ loop:
 		case rep := <-replyCh:
 			if inFlight > 0 {
 				inFlight--
+			}
+			if hookStoppedFlag.Load() {
+				hookStopped = true
+				hookReason = readHookStopReason()
+				break loop
 			}
 			if err := writeHostResponse(rep); err != nil {
 				switch {
@@ -1570,6 +1593,14 @@ loop:
 	closeAllBlobStreams(context.Canceled)
 	hostCallWG.Wait()
 	<-readerDone
+	if !hookStopped && hookStoppedFlag.Load() {
+		hookStopped = true
+		hookReason = readHookStopReason()
+		if !discardWorker {
+			discardWorker = true
+			req.Lease.Discard()
+		}
+	}
 
 	durMS := max(clk.Now().Sub(startTime).Milliseconds(), 0)
 	res.DurationMS = durMS

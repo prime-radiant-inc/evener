@@ -166,7 +166,7 @@ func buildBody(req llm.Request, res registry.Resolved, stream bool) (out map[str
 	}
 	if options, ok := req.ProviderOptions[registry.ProtocolOpenAIResponses].(map[string]any); ok {
 		for k, v := range options {
-			if reasoningOff && (k == "reasoning" || k == "include") {
+			if (reasoningOff && (k == "reasoning" || k == "include")) || (req.AuthoritativeTools && k == "tools") {
 				continue
 			}
 			body[k] = v
