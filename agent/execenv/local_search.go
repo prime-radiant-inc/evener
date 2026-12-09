@@ -336,7 +336,7 @@ func (e *LocalExecutionEnvironment) GrepStructured(ctx context.Context, pattern 
 		// Keep the first maxResults lines. In content mode that counts context
 		// lines and "--" separators too, which is what the grep tool's
 		// max_results promises ("lines, file paths, or count entries by output
-		// mode", tool.DefGrep) and what grepAccum.feedContent counts, so with
+		// mode", tool.DefGrep) and what the native scan counts, so with
 		// context_lines a cut can fall inside a match's context.
 		view := capture.view(filesOnly)
 		// A capture that left nothing out holds the stream in two pieces: the

@@ -6,6 +6,8 @@ speaks AppWire to the hub directly. There is no web view.
 On the Board, tap a section count under the hub name to jump to its sessions.
 In a conversation, the title has room to wrap above the transcript. The header
 shows the project when known, or the parent conversation for a delegate.
+Scroll toward earlier messages to hide the heading and make room to read.
+Scroll back toward the latest messages to bring it back.
 **Needs you** floats over the content on the waiting or refused pill's
 line, above the composer: tapping opens the next session that needs you,
 holding lists every session that does, and it is gone when nothing does or
@@ -146,6 +148,8 @@ and warnings the host reports. A provider notice leaves the rest of the catalog
 available. New session, a conversation’s model command, and launch defaults
 use the same picker.
 
+Tap **+** at the left end of the conversation’s message field to attach a
+photo or file, paste from the clipboard, or browse commands and mentions.
 Both message fields complete `@file` references and offer the target’s skills
 and plugin commands under `/`. Selected skills and commands stay in the
 draft as removable items. In New session, attach photos or files to the

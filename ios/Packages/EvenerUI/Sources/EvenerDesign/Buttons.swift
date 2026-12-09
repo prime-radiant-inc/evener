@@ -138,7 +138,7 @@ private struct FlatButtonFace<Label: View, S: Shape>: View {
 // MARK: Round buttons
 
 /// A round Liquid Glass button showing one symbol, for controls that float
-/// over content: the composer's add button, jump to latest.
+/// over content, such as jump to latest.
 ///
 /// It always carries a title as well as a symbol. VoiceOver reads the title,
 /// and the large content viewer shows it.

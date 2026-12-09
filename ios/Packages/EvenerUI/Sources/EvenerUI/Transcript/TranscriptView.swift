@@ -133,6 +133,7 @@ private struct TranscriptPage: View {
     @Environment(\.readingCodeScale) private var codeScale
     @Environment(\.readingBodyFont) private var bodyFont
     @Environment(\.comfortableSpacing) private var comfortableSpacing
+    @Environment(\.conversationHeadingHidden) private var headingHidden
     @State private var position: ScrollPosition
     // Keyboard actions read the latest geometry without invalidating the
     // transcript on every point of a finger scroll.
@@ -153,6 +154,8 @@ private struct TranscriptPage: View {
     @State private var phase = ScrollPhase.idle
     /// The last of the content is in sight.
     @State private var isAtEnd = false
+    /// The changing title inset can briefly put the list at a scroll boundary.
+    @State private var headingMoving = false
 
     init(
         scope: SessionScope, presentation: TranscriptPresentation, approvalDecided: (() -> Void)?,
@@ -331,7 +334,12 @@ private struct TranscriptPage: View {
             .find: { if presentation.find == nil { presentation.beginFind() } },
             .lineUp: { keyboardScroll(by: -1, page: false) }, .lineDown: { keyboardScroll(by: 1, page: false) },
             .pageUp: { keyboardScroll(by: -1, page: true) }, .pageDown: { keyboardScroll(by: 1, page: true) },
-            .top: { opening = nil; presentation.leftEnd(); position.scrollTo(edge: .top) },
+            .top: {
+                opening = nil
+                setHeadingHidden(false)
+                presentation.leftEnd()
+                position.scrollTo(edge: .top)
+            },
             .bottom: { goToEnd(animated: false) }
         ])
         .onScrollTargetVisibilityChange(idType: String.self, threshold: 0.01) { visibleBlocks = $0 }
@@ -354,6 +362,21 @@ private struct TranscriptPage: View {
         list
             .onScrollGeometryChange(for: EndWatch.self, of: EndWatch.init) { old, new in
                 readingWindow.top = new.readableTop
+                // Reveal the title when the reader reaches either end, including
+                // by coasting. A programmatic jump such as Find leaves it alone.
+                if !headingMoving, phase == .interacting || phase == .decelerating {
+                    if new.atEnd || new.readableTop <= 0.5 {
+                        setHeadingHidden(false)
+                    } else if phase == .decelerating, old.atEnd,
+                              old.viewportHeight == new.viewportHeight,
+                              new.scrolledBack(from: old) {
+                        // A finger can lift while the latest message is still
+                        // inside the live end's margin, leaving the coast to
+                        // carry the person into history. No finger remains to
+                        // give a direction, so leaving the end makes room.
+                        setHeadingHidden(true)
+                    }
+                }
                 if viewportHeight != new.viewportHeight { viewportHeight = new.viewportHeight }
                 isAtEnd = new.atEnd
                 if presentation.find != nil {
@@ -425,6 +448,11 @@ private struct TranscriptPage: View {
                     presentation.settled(on: top)
                 }
             }
+            .simultaneousGesture(
+                DragGesture(minimumDistance: 0).onChanged { value in
+                    headingFollowsFinger(value)
+                }
+            )
     }
 
     private var followed: some View {
@@ -473,6 +501,7 @@ private struct TranscriptPage: View {
                 // Back reveals the same scroll view. Its reading position
                 // belongs to the person unless they were following the end.
                 if opening == nil, presentation.isFollowing { pinToEnd() }
+                headingHidden.wrappedValue = false
                 if stopReading == nil { stopReading = scope.thread.olderPages.activate(Self.reader) }
             }
             .onDisappear {
@@ -544,6 +573,27 @@ private struct TranscriptPage: View {
         }
     }
 
+    /// Finger velocity still gives the reading direction while a title animation
+    /// or an older page arriving above the reader moves the content underneath.
+    private func headingFollowsFinger(_ value: DragGesture.Value) {
+        guard phase == .interacting || phase == .decelerating else { return }
+        // The latest message and the top of what is loaded keep the heading.
+        guard !isAtEnd, readingWindow.top > 0.5 else { return }
+        guard let hidden = desiredHeadingHidden(forFingerVelocity: value.velocity) else { return }
+        setHeadingHidden(hidden)
+    }
+
+    private func setHeadingHidden(_ hidden: Bool) {
+        guard headingHidden.wrappedValue != hidden else { return }
+        headingMoving = true
+        withAnimation(reduceMotion ? nil : .easeOut(duration: 0.2), completionCriteria: .removed) {
+            headingHidden.wrappedValue = hidden
+        } completion: {
+            // A reversal may already have started the opposite animation.
+            if headingHidden.wrappedValue == hidden { headingMoving = false }
+        }
+    }
+
     /// Within a screen and a half of the top of what is loaded.
     private static func isNearTop(_ geometry: ScrollGeometry) -> Bool {
         geometry.visibleRect.minY < geometry.containerSize.height * 1.5
@@ -560,9 +610,11 @@ private struct TranscriptPage: View {
 
     private func keyboardScroll(by direction: CGFloat, page: Bool) {
         let line = bodyFont.lineHeight
+        let destination = max(0, readingWindow.top + direction * (page ? max(line, (viewportHeight ?? 0) - line) : line))
         opening = nil
         presentation.leftEnd()
-        position.scrollTo(y: max(0, readingWindow.top + direction * (page ? max(line, (viewportHeight ?? 0) - line) : line)))
+        setHeadingHidden(direction < 0 && destination < readingWindow.top - 0.5)
+        position.scrollTo(y: destination)
     }
 
     /// Takes the person to the live end, where they follow what arrives from
@@ -573,6 +625,7 @@ private struct TranscriptPage: View {
         presentation.leaveLocatedHistory()
         opening = nil
         presentation.reachedEnd()
+        setHeadingHidden(false)
         withAnimation(animated && !reduceMotion ? .default : nil) { pinToEnd() }
     }
 
@@ -581,6 +634,7 @@ private struct TranscriptPage: View {
         if presentation.find != nil { presentation.endFind() }
         presentation.leaveLocatedHistory()
         presentation.leftEnd()
+        setHeadingHidden(false)
         opening = TranscriptList.approvalID
         // The scroll view clamps to the content end when the whole card fits.
         // A taller card starts with its operation and scope in view.
@@ -592,6 +646,7 @@ private struct TranscriptPage: View {
     /// Reveals a question the same way the approval card is revealed.
     private func showQuestion() {
         presentation.leftEnd()
+        setHeadingHidden(false)
         opening = TranscriptPage.questionID
         withAnimation(reduceMotion ? nil : .default) {
             position.scrollTo(id: TranscriptPage.questionID, anchor: .top)
@@ -619,6 +674,14 @@ private struct TranscriptPage: View {
               let model = scope.thread.model, model.olderFrontier != .none else { return }
         scope.thread.olderPages.request(Self.reader)
     }
+}
+
+/// Which way a vertical finger drag says the heading should go: hiding
+/// while the finger moves down into older messages, showing while it moves
+/// up toward newer ones, and no change for a stationary or sideways touch.
+func desiredHeadingHidden(forFingerVelocity velocity: CGSize) -> Bool? {
+    guard abs(velocity.height) > abs(velocity.width) else { return nil }
+    return velocity.height > 0
 }
 
 /// The transcript's blocks, in one lazy stack. A view of its own, so that a

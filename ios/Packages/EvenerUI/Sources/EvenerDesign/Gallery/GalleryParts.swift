@@ -271,6 +271,8 @@ private struct ComposerPart: View {
     var body: some View {
         VStack(spacing: 12) {
             ComposerCapsule {
+                Button("Add", systemImage: "plus") {}
+            } field: {
                 TextField(text: $empty, axis: .vertical) {
                     Text(verbatim: "Message")
                 }
@@ -279,6 +281,8 @@ private struct ComposerPart: View {
                     .disabled(true)
             }
             ComposerCapsule {
+                Button("Add", systemImage: "plus") {}
+            } field: {
                 TextField(text: $draft, axis: .vertical) {
                     Text(verbatim: "Message")
                 }

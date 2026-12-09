@@ -14,6 +14,7 @@ struct LaunchAttachmentRow: View {
                     acceptsAttachments: !launch.knownForeignHarness,
                     preparing: launch.preparingAttachments, stage: stage,
                     pasteText: insert, insert: insert)
+                .glassEffect(.regular.interactive(), in: Circle())
             Text("Attach to first message")
                 .foregroundStyle(Theme.inkSecondary)
             Spacer()
