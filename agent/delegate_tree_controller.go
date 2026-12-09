@@ -1275,11 +1275,18 @@ func (c *delegateTreeController) delegateOwnerCanInstructTool(reporter *Session,
 // delegates the session can see — but without Snapshot()'s full-tree JSON
 // clones and row sort.
 func (c *delegateTreeController) hasWakePendingDelegateFor(owner *Session) bool {
+	return c.wakePendingDelegateCountFor(owner, 1) > 0
+}
+
+// wakePendingDelegateCountFor counts visible running/settling/stopping
+// delegates owned by owner, stopping early once limit > 0 matches are found.
+func (c *delegateTreeController) wakePendingDelegateCountFor(owner *Session, limit int) int {
 	if c == nil || owner == nil || owner.delegateController != c {
-		return false
+		return 0
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	count := 0
 	for _, aggregate := range c.durable {
 		if aggregate.Phase != delegatestore.PhaseRunning && aggregate.Phase != delegatestore.PhaseSettling && aggregate.Phase != delegatestore.PhaseStopping {
 			continue
@@ -1287,9 +1294,12 @@ func (c *delegateTreeController) hasWakePendingDelegateFor(owner *Session) bool 
 		if !delegateRowVisibleTo(owner, aggregate.Descriptor.ParentDelegateID, aggregate.Descriptor.OwnerSessionID, aggregate.Descriptor.VisibleSessionID) {
 			continue
 		}
-		return true
+		count++
+		if limit > 0 && count >= limit {
+			return count
+		}
 	}
-	return false
+	return count
 }
 
 // delegateRowVisibleTo is the base-row visibility filter the session's stable

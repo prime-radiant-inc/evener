@@ -457,6 +457,22 @@ func lifecycleOracleRunInjected(art lifecycleArtifact, inj lifecycleInject) *pro
 	cancelAt = -1
 
 	responder := func(req llm.Request) llm.Response {
+		if req.RequireNoTools {
+			if isGoalProgressEvalRequest(req) {
+				return llm.Response{
+					Provider: "openai",
+					Model:    req.Model,
+					Message:  llm.Assistant(`{"status":"stalled","evidence":"fuzz harness made no progress","next_step":"stop","impediment_key":"fuzz_stall"}`),
+					Finish:   llm.FinishReason{Reason: llm.FinishReasonStop},
+				}
+			}
+			return llm.Response{
+				Provider: "openai",
+				Model:    req.Model,
+				Message:  llm.Assistant("## Progress\nFuzz summary."),
+				Finish:   llm.FinishReason{Reason: llm.FinishReasonStop},
+			}
+		}
 		idx := callSeq
 		callSeq++
 		if cancelAt >= 0 && idx == cancelAt && cancelFn != nil {

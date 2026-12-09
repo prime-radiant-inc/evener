@@ -908,6 +908,11 @@ type Session struct {
 	// carry the hook's text, not the communicated reply it vetoed. Cleared at the
 	// start of every turn. Guarded by mu.
 	stopHookReplacedReply bool
+	// batchHookStoppedTurn records that a PostToolBatch exit 2 or
+	// PostToolUse/PostToolUseFailure continue:false stopped this turn's round
+	// loop so the drain stops auto-re-arming a goal behind the hook veto.
+	// Cleared at the start of every turn. Guarded by mu.
+	batchHookStoppedTurn bool
 	// dispatchedToolArgs holds each call's arguments as they were dispatched,
 	// after the repair step and any PreToolUse updatedInput. PostToolBatch
 	// renders these, so a hook sees the arguments the tool actually ran with
@@ -1367,6 +1372,13 @@ type Session struct {
 	// Guarded by s.mu.
 	goalParkedOnDependents bool
 	goalHoldEpoch          uint64
+	// contGoalIdentity, contLoopBefore/Tracked, and contStoodDown carry
+	// per-continuation turn state from admission to armGoalContinuation.
+	// Guarded by s.mu.
+	contGoalIdentity goalIdentity
+	contLoopBefore   int
+	contLoopTracked  bool
+	contStoodDown    bool
 	// kickFunc, when set via SetKickFunc, lets an idle SetGoal start the goal
 	// loop immediately by feeding the first continuation prompt back into the
 	// serve loop's input channel. It is a callback because the agent module must
