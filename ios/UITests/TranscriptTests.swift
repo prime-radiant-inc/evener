@@ -1258,4 +1258,35 @@ final class TranscriptTests: EvenerUITestCase {
         let heading = waitFor("conversation.heading")
         XCTAssertGreaterThan(heading.frame.height, 0, "a search jump put the heading away")
     }
+
+    /// Finding the last message does not reveal a title hidden by scrolling back.
+    func testFindAtTheEndDoesNotRevealAHiddenHeading() {
+        openLongConversation()
+        let transcript = waitFor("transcript")
+        let heading = waitFor("conversation.heading")
+        XCTAssertGreaterThan(heading.frame.height, 0, "the heading is not shown in the opening frame")
+
+        // Read far enough back that the heading is away and the transcript
+        // offers the way to the latest message.
+        drag(transcript, by: 260)
+        waitUntil("the heading makes room while reading earlier") {
+            !heading.exists || heading.frame.height == 0
+        }
+        let jumpToLatest = waitFor("transcript.jumpToLatest")
+
+        // "still open" closes the last message, and nothing earlier has it.
+        tap("conversation.find")
+        type("still open", into: "find.field")
+        let passage = waitFor("find.passage")
+        waitUntilStill(passage, "the search settles on the last message")
+        shot("find-end-hidden-heading")
+        XCTAssertTrue(!heading.exists || heading.frame.height == 0,
+                      "a search at the end revealed the heading the person scrolled away")
+
+        // The search really moved the transcript: closing it leaves the end
+        // in view, with no way back to the latest message.
+        tap("find.done")
+        waitUntilGone(element("find.field"))
+        waitUntilGone(jumpToLatest)
+    }
 }

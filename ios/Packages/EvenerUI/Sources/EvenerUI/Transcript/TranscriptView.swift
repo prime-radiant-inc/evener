@@ -154,8 +154,7 @@ private struct TranscriptPage: View {
     @State private var phase = ScrollPhase.idle
     /// The last of the content is in sight.
     @State private var isAtEnd = false
-    /// The heading's room is moving in or out. Its own inset moves the
-    /// content too, which is layout, not the person's reading direction.
+    /// The changing title inset can briefly put the list at a scroll boundary.
     @State private var headingMoving = false
 
     init(
@@ -363,7 +362,12 @@ private struct TranscriptPage: View {
         list
             .onScrollGeometryChange(for: EndWatch.self, of: EndWatch.init) { old, new in
                 readingWindow.top = new.readableTop
-                headingFollowsReading(from: old, to: new)
+                // Reveal the title when the reader reaches either end, including
+                // by coasting. A programmatic jump such as Find leaves it alone.
+                if !headingMoving, phase == .interacting || phase == .decelerating,
+                   new.atEnd || new.readableTop <= 0.5 {
+                    setHeadingHidden(false)
+                }
                 if viewportHeight != new.viewportHeight { viewportHeight = new.viewportHeight }
                 isAtEnd = new.atEnd
                 if presentation.find != nil {
@@ -435,6 +439,11 @@ private struct TranscriptPage: View {
                     presentation.settled(on: top)
                 }
             }
+            .simultaneousGesture(
+                DragGesture(minimumDistance: 0).onChanged { value in
+                    headingFollowsFinger(value)
+                }
+            )
     }
 
     private var followed: some View {
@@ -534,9 +543,6 @@ private struct TranscriptPage: View {
         /// under the bars at the top.
         var readableTop: CGFloat
         var contentHeight: CGFloat
-        /// The room the bars above the list take. The heading is one of
-        /// them: its coming or going is the app's layout, not a finger.
-        var topInset: CGFloat
 
         init(_ geometry: ScrollGeometry) {
             // The visible rect runs under the bars once the scroll view
@@ -546,7 +552,6 @@ private struct TranscriptPage: View {
             atEnd = geometry.contentSize.height - readableBottom < 24
             readableTop = geometry.visibleRect.minY + geometry.contentInsets.top
             contentHeight = geometry.contentSize.height
-            topInset = geometry.contentInsets.top
         }
 
         /// The view moved back up content that kept its height: a finger
@@ -559,21 +564,15 @@ private struct TranscriptPage: View {
         }
     }
 
-    /// Gives the heading's room to earlier messages and brings it back when
-    /// the person returns toward the latest ones. Only a finger changes it:
-    /// the app's own jumps, a row arriving, and a bar coming or going are
-    /// not reading direction.
-    private func headingFollowsReading(from old: EndWatch, to new: EndWatch) {
-        guard !headingMoving else { return }
+    /// Finger velocity still gives the reading direction while a title animation
+    /// or an older page arriving above the reader moves the content underneath.
+    private func headingFollowsFinger(_ value: DragGesture.Value) {
         guard phase == .interacting || phase == .decelerating else { return }
-        guard new.topInset == old.topInset else { return }
-        if new.readableTop <= 0.5 || new.atEnd {
-            setHeadingHidden(false)
-        } else if new.readableTop < old.readableTop - 1 {
-            setHeadingHidden(true)
-        } else if new.readableTop > old.readableTop + 1 {
-            setHeadingHidden(false)
-        }
+        // The latest message and the top of what is loaded keep the heading.
+        guard !isAtEnd, readingWindow.top > 0.5 else { return }
+        let velocity = value.velocity.height
+        guard abs(velocity) > abs(value.velocity.width), abs(velocity) > 20 else { return }
+        setHeadingHidden(velocity > 0)
     }
 
     private func setHeadingHidden(_ hidden: Bool) {
@@ -582,8 +581,7 @@ private struct TranscriptPage: View {
         withAnimation(reduceMotion ? nil : .easeOut(duration: 0.2), completionCriteria: .removed) {
             headingHidden.wrappedValue = hidden
         } completion: {
-            // A later change keeps the gate shut; an earlier animation must
-            // not open it under that change.
+            // A reversal may already have started the opposite animation.
             if headingHidden.wrappedValue == hidden { headingMoving = false }
         }
     }
