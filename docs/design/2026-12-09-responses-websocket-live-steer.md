@@ -25,6 +25,7 @@ OpenAI's Responses WebSocket endpoint (`wss://.../responses`) adds session-pinne
    - **4m idle timeout:** Close idle pinned sockets after 4 minutes without an active request.
    - **24m max socket lifetime:** Proactively rotate sockets at 24 minutes (ahead of OpenAI's 25-minute server socket cutoff) between model rounds.
    - **30s first-frame head watchdog:** On any reused socket, arm a 30-second watchdog for the first Responses frame (`response.created` or any recognized `responsesAPIEventTypes` entry in `llm/providers/responses/stream.go`). If it expires, tear down the socket and fall back immediately.
+   - **Active-read idle timeout (`AdapterTimeout.StreamRead`):** After the first frame arrives, apply `Request.AdapterTimeout.StreamRead` (matching HTTP SSE in `llm/providers/internal/protocolhttp/stream.go` via `llm.ClientWithAdapterTimeout`) to every subsequent WebSocket read through terminal completion. On expiry, retire the socket and enter the retry/fallback path, rolling back uncommitted steers under Branch C.
 4. **Automatic HTTP SSE fallback:** When WebSocket dial, upgrade, or the 30s first-frame watchdog fails on a request carrying a socket-local `previous_response_id` (such as `openai_codex` or `store=false` routes), the WebSocket transport returns a typed continuation-invalidated error handled by `shouldRetryResponsesContinuationAsFullHistory` in `callModelWithFallback` (`agent/session_model_call.go`). `callModelWithFallback` invokes `responsesContinuationFullHistoryFallbackRequest` with the retained `fullHistory` before dispatching HTTP SSE (`protocolhttp` + `decodeStream` in `llm/providers/responses/stream.go`). Full-history requests and `openai_public` `store=true` anchors eligible for server-side HTTP storage fall back directly to HTTP SSE.
 
 ### PR 2: `SteerableStream` and Live `response.steer` (~850 to 1,100 prod LOC)
@@ -80,10 +81,10 @@ sequenceDiagram
     WS-->>S: response.steer.accepted + response.steer.pending
     WS-->>S: response.completed (tool_calls)
     S->>S: Commit TurnAssistant(tool_calls) -> TurnToolResults (keep S2 pending)
-    alt Same live WS socket (Round N+1)
+    alt Chained via owning previous_response_id on live WS socket
         S->>WS: previous_response_id + tool outputs (omit S2 from wire input)
-    else Socket dropped before Round N+1
-        S->>WS: HTTP SSE full history replay (include S2 in wire input)
+    else Unchained full history (continuation off, ineligible, or SSE fallback)
+        S->>WS: Full history replay (include S2 in wire input)
     end
     S->>S: On Round N+1 settle, commit TurnSteering(S2) -> TurnAssistant(N+1) and finalize S2
 ```
@@ -96,11 +97,11 @@ sequenceDiagram
 
 ### Branch B: `response.steer.accepted` + `response.steer.pending` with `function_call` items
 
-1. **Single commit point across Round `N` and Round `N+1`:** When `function_call` items are already emitted in Round N, the server returns `response.steer.accepted` followed by `response.steer.pending` and retains the steer on the live socket to prepend onto the next `previous_response_id` request carrying `function_call_output` items. After executing tools, Evener commits `[TurnAssistant(tool_calls)] -> [TurnToolResults]` to `s.history` and the durable transcript while keeping the accepted mutation in `PendingExecutions` / `SteeringOrder` tagged with `serverPrepended=true` and its owning `wsConnID` (deferring `TurnSteering` recording until Round `N+1` settles, matching `StreamSteer.tla`).
+1. **Single commit point across Round `N` and Round `N+1`:** When `function_call` items are already emitted in Round N, the server returns `response.steer.accepted` followed by `response.steer.pending` and retains the steer on the live socket to prepend onto the next `previous_response_id` request carrying `function_call_output` items. After executing tools, Evener commits `[TurnAssistant(tool_calls)] -> [TurnToolResults]` to `s.history` and the durable transcript while keeping the accepted mutation unmodified in the existing `PendingExecutions` / `SteeringOrder` journal. Socket ownership (`wsConnID`, owning anchor `ResponseID`, and pending `ClientMutationID` set) lives solely in memory on the live socket wrapper.
 2. **Round `N+1` wire assembly and settlement:**
-   - **Chained on same live WS socket (`previous_response_id`):** `responsesContinuationDeltaMessages` (`agent/session_model_call.go`) omits the pending `serverPrepended` steer from the wire delta, sending `function_call_output` items and any newly queued non-prepended steers. The server prepends the held steer once.
-   - **Socket dropped before Round `N+1` (HTTP SSE fallback without `previous_response_id`):** `callModelWithFallback` rebuilds full history via `responsesContinuationFullHistoryFallbackRequest` and injects the pending `serverPrepended` steer into `fullHistory` after `TurnToolResults` via `toResponsesInput` (`llm/providers/responses/input.go`) so the user's steer is preserved.
-   - **Settlement or `Stop`:** Once Round `N+1` settles, Evener records `TurnSteering(clientMutationId, serverPrepended=true)` followed by Round `N+1`'s `TurnAssistant` and calls `finalizeIncorporatedSteering` (`agent/session_client_mutation_queue.go`). If `Stop` arrives before Round `N+1` settles, `reconcileClientSteering` (`agent/session_steering_reconcile.go`) sees no recorded `TurnSteering` and parks the original mutation in `SteeringHeld`.
+   - **Chained from owning anchor on live WS socket (`previous_response_id`):** `responsesContinuationDeltaMessages` (`agent/session_model_call.go`) omits only the `ClientMutationID`s held by that exact owning socket and anchor from the wire delta, sending `function_call_output` items and any unheld steers. The server prepends the held steer once.
+   - **Unchained dispatch (continuation `off`, ineligible anchor, or socket drop / HTTP SSE fallback):** Whenever the Round `N+1` request does not chain from that owning anchor on that socket, even if the WebSocket itself remains healthy, the request builder includes the pending journaled steer in the wire input after `TurnToolResults` via `toResponsesInput` (`llm/providers/responses/input.go`) so the steer is delivered cleanly.
+   - **Settlement or `Stop`:** Once Round `N+1` settles, Evener records an ordinary `TurnSteering(clientMutationId)` followed by Round `N+1`'s `TurnAssistant` and calls `finalizeIncorporatedSteering` (`agent/session_client_mutation_queue.go`). If `Stop` arrives before Round `N+1` settles, `reconcileClientSteering` (`agent/session_steering_reconcile.go`) sees no recorded `TurnSteering` and parks the original mutation in `SteeringHeld`.
 
 ### Branch C: `response.steer.failed`, Socket Drop/Stall Before Continuation Commits, or `Stop`
 
@@ -115,9 +116,9 @@ Any steer in `sent` or `accepted` state whose continuation or `Round N+1` incorp
 - `ContinuationMetadata` and `StorageScopeFingerprint`: anchored on `responseContextMarkerV2` (`cont-ctx-v2`) in `agent/responses_continuation_eligibility.go`.
 
 Three alignment rules keep WebSocket pinning (`openai` and `openai-codex`), `steer.pending`, and HTTP SSE fallback consistent:
-1. **Socket-local WebSocket eligibility ahead of HTTP storage gates:** On `openai-codex` (`llm/registry/data/providers_overlay.toml` sets `previous_response_id = false`) and `store=false` routes, `continuationAvailable` (`llm/responses_continuation_plan.go`) and `planResponsesContinuation` (`agent/session_model_call.go`) reject HTTP continuation today. PR 1 adds a socket-local WebSocket branch ahead of those HTTP gates: when an eligible active WebSocket connection (`wsConnID`) is open, `planContinuation` computes `ResponsesRequestFingerprint` even when `store=false` or `openai_codex` is active, and the WebSocket frame builder includes `previous_response_id` for the socket's own latest `ResponseID`. HTTP SSE Codex requests retain `previous_response_id = false` and `ResponsesStoragePolicyCodexUnproven`, and any socket rotation (`24m` / `4m` / drop) invalidates the socket-local anchor and rebuilds full history.
+1. **Respect `OpenAIResponsesContinuation == off` and gate socket-local WebSocket eligibility ahead of HTTP storage gates:** `planResponsesContinuation` (`agent/session_model_call.go`) keeps `OpenAIResponsesContinuation == off` strictly on full history with no `previous_response_id` (even on a healthy WebSocket). When `OpenAIResponsesContinuation == auto` on an eligible active WebSocket (`wsConnID`), a socket-local check ahead of `continuationAvailable` (`llm/responses_continuation_plan.go`) computes `ResponsesRequestFingerprint` even on `openai-codex` (`llm/registry/data/providers_overlay.toml` keeps `previous_response_id = false` for HTTP) and `store=false` routes without flipping `store`, allowing `previous_response_id` on the owning socket's `response.create` frames. Any socket rotation (`24m` / `4m` / drop) invalidates the socket-local anchor and triggers full-history rebuild.
 2. **Shared request fingerprint:** WebSocket `response.create` frames use the same `buildBody` + `ResponsesRequestFingerprint` normalization as HTTP SSE, so an `openai_public` `store=true` anchor created over WebSocket matches on SSE fallback and an anchor created over SSE matches when a socket reconnects.
-3. **`TurnSteering` in `responsesContinuationDeltaTurns`:** `responsesContinuationDeltaIneligibleReason` (`agent/responses_continuation_eligibility.go`) currently rejects `TurnSteering` with `continuation_delta_unsupported_turn_kind` (line 138). PR 2 admits recorded `TurnSteering` entries in `delta` when `responsesContinuationMessageHasUnsafeDeltaContent(turn.Message)` is false, while pending `serverPrepended` steers from Branch B remain in `PendingExecutions` until Round `N+1` settles.
+3. **`TurnSteering` in `responsesContinuationDeltaTurns`:** `responsesContinuationDeltaIneligibleReason` (`agent/responses_continuation_eligibility.go`) currently rejects `TurnSteering` with `continuation_delta_unsupported_turn_kind` (line 138). PR 2 admits recorded `TurnSteering` entries in `delta` when `responsesContinuationMessageHasUnsafeDeltaContent(turn.Message)` is false, while uncommitted Branch B steers remain in `PendingExecutions` until Round `N+1` settles.
 
 ## 6. Comparison with `codegraff` and `ADR 0217`
 
@@ -133,10 +134,10 @@ Choosing the 2-PR WebSocket path delivers sub-second mid-stream steering on `gpt
 
 ## 7. Machine-Checked Verification (`StreamSteer.tla`)
 
-`docs/formal/llm/StreamSteer.tla` models bounded user steers (`S1`, `S2`) serialized one in-flight `response.steer` at a time across `streaming_prose`, `streaming_tool_calls`, `socket_drop`, `steer_failed`, and `user_stop` (queueing steers admitted during `streaming_part2` until Part 2 commits), followed by Round `N+1` (`chained_ws` vs `full_replay_sse`). TLC `v1.7.4` checks five safety invariants (`NoLostSteer`, `AtMostOnceDelivery`, `CausalOrderPreserved`, `ContextMeterMatchesLatest`, `LocalMatchesPerceived`) and two negative controls:
+`docs/formal/llm/StreamSteer.tla` models bounded user steers (`S1`, `S2`) serialized one in-flight `response.steer` at a time across `streaming_prose`, `streaming_tool_calls`, `socket_drop`, `steer_failed`, and `user_stop` (queueing steers admitted during `streaming_part2` until Part 2 commits), followed by Round `N+1` (`chained_ws`, `unchained_ws`, or `full_replay_sse`). TLC `v1.7.4` checks five safety invariants (`NoLostSteer`, `AtMostOnceDelivery`, `CausalOrderPreserved`, `ContextMeterMatchesLatest`, `LocalMatchesPerceived`) and two negative controls:
 
 | Config | Variant | Exit | Generated / distinct | Depth | Verified property |
 |---|---|---:|---:|---:|---|
-| `StreamSteer.cfg` | Correct protocol | 0 | 638 / 266 | 11 | `NoLostSteer`, `AtMostOnceDelivery`, `CausalOrderPreserved`, `ContextMeterMatchesLatest`, `LocalMatchesPerceived` |
-| `StreamSteerBugResendPending.cfg` | `BugResendPending = TRUE` | 12 | 296 / 155 | 7 | Catches `AtMostOnceDelivery` violation on chained WS Round `N+1` |
+| `StreamSteer.cfg` | Correct protocol | 0 | 658 / 226 | 10 | `NoLostSteer`, `AtMostOnceDelivery`, `CausalOrderPreserved`, `ContextMeterMatchesLatest`, `LocalMatchesPerceived` |
+| `StreamSteerBugResendPending.cfg` | `BugResendPending = TRUE` | 12 | 320 / 155 | 7 | Catches `AtMostOnceDelivery` violation on chained WS Round `N+1` |
 | `StreamSteerBugDropOnDisconnect.cfg` | `BugDropOnDisconnect = TRUE` | 12 | 32 / 23 | 4 | Catches `NoLostSteer` violation on mid-stream socket drop |

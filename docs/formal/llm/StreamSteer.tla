@@ -5,16 +5,17 @@ VARIABLES s
 
 vars == <<s>>
 SteerIDs == {"S1", "S2"}
-Item(k, id, sp) == [kind |-> k, id |-> id, serverPrepended |-> sp]
+Item(k, id) == [kind |-> k, id |-> id]
 SeqContainsID(seq, id) == \E i \in 1..Len(seq) : seq[i] = id
 HistorySteerIDs(seq) == {seq[i].id : i \in {j \in 1..Len(seq) : seq[j].kind = "Steer"}}
-AllSteers(seq, sp) == [i \in 1..Len(seq) |-> Item("Steer", seq[i], sp)]
+AllSteers(seq) == [i \in 1..Len(seq) |-> Item("Steer", seq[i])]
 
 (* Bounded model of session-pinned Responses WebSocket live steering.
    Steers ("S1", "S2") are sent one in-flight steer at a time across
    streaming_prose, streaming_tool_calls, socket_drop, steer_failed, and
-   user_stop, followed by Round N+1 over chained_ws or full_replay_sse.
-   Steers admitted during streaming_part2 stay queued until Part 2 commits. *)
+   user_stop, followed by Round N+1 over chained_ws, unchained_ws, or
+   full_replay_sse. Steers admitted during streaming_part2 stay queued until
+   Part 2 commits. *)
 Init == s = [
     phase |-> "streaming_prose", wsConnected |-> TRUE, admitted |-> <<>>,
     pending |-> <<>>, inFlight |-> <<>>, serverPrepended |-> <<>>,
@@ -49,9 +50,9 @@ SteerIncompleteAndContinue(u) ==
 CommitPart2(u, nextPhase) ==
     /\ s.wsConnected /\ s.phase = "streaming_part2" /\ u \in 3..4
     /\ nextPhase \in {"done", "streaming_tool_calls"}
-    /\ LET part1 == <<Item("AssistantPart1", "", FALSE)>>
-           steers == AllSteers(s.inFlight, FALSE)
-           part2 == <<Item("AssistantPart2", "", FALSE)>>
+    /\ LET part1 == <<Item("AssistantPart1", "")>>
+           steers == AllSteers(s.inFlight)
+           part2 == <<Item("AssistantPart2", "")>>
            added == part1 \o steers \o part2 IN
        s' = [s EXCEPT !.phase = nextPhase, !.inFlight = <<>>,
                        !.localHistory = @ \o added, !.modelPerceived = @ \o added,
@@ -62,7 +63,7 @@ CommitPart2(u, nextPhase) ==
 CompleteProseNormal(u) ==
     /\ s.wsConnected /\ s.phase = "streaming_prose" /\ Len(s.inFlight) = 0
     /\ u \in 1..2
-    /\ LET fin == <<Item("AssistantFinal", "", FALSE)>> IN
+    /\ LET fin == <<Item("AssistantFinal", "")>> IN
        s' = [s EXCEPT !.phase = "done", !.localHistory = @ \o fin,
                        !.modelPerceived = @ \o fin, !.contextMeter = u,
                        !.lastTokens = u, !.cumBilled = @ + u]
@@ -79,32 +80,34 @@ SteerPendingOnToolCalls ==
                        !.inFlight = Tail(@)]
 
 (* Round N finishes tool calls; [AssistantToolCalls, ToolOutputs] commit while
-   serverPrepended steers wait for Round N+1 dispatch or Stop rollback. *)
+   serverPrepended steers stay in pending store until Round N+1 settles or Stop. *)
 CompleteToolRound(u) ==
     /\ s.wsConnected /\ s.phase = "streaming_tool_calls" /\ Len(s.inFlight) = 0
     /\ u \in 1..2
-    /\ LET tc == <<Item("AssistantToolCalls", "", FALSE), Item("ToolOutputs", "", FALSE)>> IN
+    /\ LET tc == <<Item("AssistantToolCalls", ""), Item("ToolOutputs", "")>> IN
        s' = [s EXCEPT !.phase = "round_n_plus_1_ready",
                        !.localHistory = @ \o tc,
                        !.modelPerceived = @ \o tc,
                        !.contextMeter = u, !.lastTokens = u, !.cumBilled = @ + u]
 
-(* Round N+1 dispatch: chained_ws relies on socket serverPrepended and omits
-   them from wire delta unless BugResendPending=TRUE; full_replay_sse replays
-   TurnSteering from localHistory after socket loss. *)
+(* Round N+1 dispatch:
+   - chained_ws: uses previous_response_id on owning socket; omits serverPrepended
+     from wire delta unless BugResendPending=TRUE.
+   - unchained_ws / full_replay_sse: sends full history without chaining anchor
+     (e.g. continuation=off or after socket drop), including serverPrepended. *)
 DispatchRoundNPlus1(mode, u) ==
     /\ s.phase = "round_n_plus_1_ready" /\ u \in 3..4
-    /\ (mode = "chained_ws" => s.wsConnected)
+    /\ (mode \in {"chained_ws", "unchained_ws"} => s.wsConnected)
     /\ LET wireDelta == IF mode = "chained_ws"
                         THEN IF BugResendPending
                              THEN s.serverPrepended \o s.pending
                              ELSE s.pending
                         ELSE s.serverPrepended \o s.pending
            serverPrepend == IF mode = "chained_ws" THEN s.serverPrepended ELSE <<>>
-           perceivedSteers == AllSteers(serverPrepend \o wireDelta, FALSE)
-           localSteers == AllSteers(s.serverPrepended, TRUE) \o AllSteers(s.pending, FALSE)
-           newLocal == localSteers \o <<Item("AssistantFinal", "", FALSE)>>
-           finalItem == <<Item("AssistantFinal", "", FALSE)>> IN
+           perceivedSteers == AllSteers(serverPrepend \o wireDelta)
+           localSteers == AllSteers(s.serverPrepended \o s.pending)
+           newLocal == localSteers \o <<Item("AssistantFinal", "")>>
+           finalItem == <<Item("AssistantFinal", "")>> IN
        s' = [s EXCEPT !.phase = "done", !.pending = <<>>, !.serverPrepended = <<>>,
                        !.localHistory = @ \o newLocal,
                        !.modelPerceived = @ \o perceivedSteers \o finalItem,
@@ -136,7 +139,7 @@ Next ==
     \/ SteerPendingOnToolCalls \/ SocketDrop \/ UserStop \/ Done
     \/ (\E u \in 1..2 : SteerIncompleteAndContinue(u) \/ CompleteProseNormal(u) \/ CompleteToolRound(u))
     \/ (\E u \in 3..4, p \in {"done", "streaming_tool_calls"} : CommitPart2(u, p))
-    \/ (\E m \in {"chained_ws", "full_replay_sse"}, u \in 3..4 : DispatchRoundNPlus1(m, u))
+    \/ (\E m \in {"chained_ws", "unchained_ws", "full_replay_sse"}, u \in 3..4 : DispatchRoundNPlus1(m, u))
 
 Spec == Init /\ [][Next]_vars
 
