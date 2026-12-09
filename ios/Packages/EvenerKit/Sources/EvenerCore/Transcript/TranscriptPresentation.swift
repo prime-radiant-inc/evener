@@ -140,6 +140,7 @@ public final class TranscriptPresentation {
     }
     private var viewportBodies: [String: BodyDemand] = [:]
     public func visibleDemand(for blockIDs: [String]) -> [BodyDemand] {
+        // Typing in Find can reveal an outline match. It searches downloaded text only.
         guard !showingLocatedHistory, find == nil, thread.canReadBodies else { return [] }
         return blockIDs.compactMap { viewportBodies[$0] }
     }
