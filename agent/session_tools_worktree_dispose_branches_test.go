@@ -340,6 +340,9 @@ func TestWorktreeDisposeRefusedAdmissionReleasesCloseGate(t *testing.T) {
 	}()
 	select {
 	case <-done:
+		// TRIPWIRE: Close returns in milliseconds once a refused admission
+		// has released the close-gate registration; 30s only fires on a
+		// genuine leaked-registration hang.
 	case <-time.After(30 * time.Second):
 		t.Fatal("Close did not return after a refused admission; the close-gate registration leaked")
 	}
