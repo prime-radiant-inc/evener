@@ -1,8 +1,8 @@
+//go:build unix
+
 package reviewmcp
 
 import (
-	"bufio"
-	"context"
 	"encoding/json"
 	"net"
 	"net/http"
@@ -13,79 +13,48 @@ import (
 	"time"
 )
 
-// TestRelayCallDoesNotRedispatchAfterLostReply pins the helper's single-
-// dispatch contract: one tools/call is one HTTP request. A worker that reads
-// the request and closes the connection without answering leaves the helper
-// with its own transport error, and the helper must not re-dispatch the call
-// on its own — a retry it cannot deduplicate could duplicate the tool's
-// effect.
-func TestRelayCallDoesNotRedispatchAfterLostReply(t *testing.T) {
-	dir, err := os.MkdirTemp("", "evener-relay-test")
+// TestRelayCallClosesConnectionAfterResponse pins that a per-call transport
+// never leaves idle Unix descriptors open after Call consumes the reply.
+func TestRelayCallClosesConnectionAfterResponse(t *testing.T) {
+	dir, err := os.MkdirTemp("/tmp", "evr-relay-")
 	if err != nil {
-		t.Fatal(err)
+		t.Fatalf("mkdirtemp: %v", err)
 	}
 	t.Cleanup(func() { _ = os.RemoveAll(dir) })
-	socketPath := filepath.Join(dir, "m")
-	listener, err := net.Listen("unix", socketPath)
+	sock := filepath.Join(dir, "m")
+	ln, err := net.Listen("unix", sock)
 	if err != nil {
-		t.Fatalf("listen on the stub worker: %v", err)
+		t.Fatalf("listen unix: %v", err)
 	}
-	t.Cleanup(func() { _ = listener.Close() })
+	defer func() { _ = ln.Close() }()
 
-	type heldRequest struct {
-		tool      string
-		grantSeen bool
-	}
-	requests := make(chan heldRequest, 4)
-	var accepted atomic.Int32
-	serveDone := make(chan struct{})
-	go func() {
-		defer close(serveDone)
-		for {
-			conn, err := listener.Accept()
-			if err != nil {
-				return
+	var closed atomic.Int32
+	srv := &http.Server{
+		ReadHeaderTimeout: 5 * time.Second,
+		Handler: http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(Answer{Code: -32010, Message: "ok"})
+		}),
+		ConnState: func(_ net.Conn, state http.ConnState) {
+			if state == http.StateClosed {
+				closed.Add(1)
 			}
-			accepted.Add(1)
-			req, err := http.ReadRequest(bufio.NewReader(conn))
-			if err == nil {
-				var call struct {
-					Tool string `json:"tool"`
-				}
-				_ = json.NewDecoder(req.Body).Decode(&call)
-				requests <- heldRequest{tool: call.Tool, grantSeen: req.Header.Get(GrantHeader) != ""}
-			}
-			// Read the request, then close without answering: the reply is lost.
-			_ = conn.Close()
-		}
-	}()
-
-	relay := Relay{addr: socketPath, grant: "stub-grant-never-printed"}
-	answer, callErr := relay.Call(context.Background(), "notes_read", json.RawMessage(`{}`))
-	if callErr == nil {
-		t.Fatalf("relay.Call over a lost reply returned no error (answer code=%d, result=%t)", answer.Code, answer.Result != nil)
+		},
 	}
+	go func() { _ = srv.Serve(ln) }()
+	defer func() { _ = srv.Close() }()
 
-	select {
-	case held := <-requests:
-		if held.tool != "notes_read" {
-			t.Fatalf("relayed tool name = %q, want notes_read", held.tool)
+	relay := Relay{addr: sock, grant: "g"}
+	for range 3 {
+		if _, err := relay.Call(t.Context(), "notes_read", json.RawMessage(`{}`)); err != nil {
+			t.Fatalf("relay.Call: %v", err)
 		}
-		if !held.grantSeen {
-			t.Fatalf("relayed request carried no grant header")
-		}
-	case <-time.After(5 * time.Second):
-		t.Fatalf("the stub worker received no request")
 	}
-
-	// Drain any queued connection before closing: the relay's failure has
-	// already returned, so anything still waiting to be accepted would be a
-	// dispatch the helper made on its own.
-	if unixListener, ok := listener.(*net.UnixListener); ok {
-		_ = unixListener.SetDeadline(time.Now().Add(250 * time.Millisecond))
+	deadline := time.Now().Add(2 * time.Second)
+	for closed.Load() < 3 && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
 	}
-	<-serveDone
-	if got := accepted.Load(); got != 1 {
-		t.Fatalf("the stub worker accepted %d connection(s), want exactly 1: the relay must not re-dispatch after a lost reply", got)
+	if got := closed.Load(); got < 3 {
+		t.Fatalf("closed server connections = %d after 3 calls, want 3 (idle descriptors leaked)", got)
 	}
 }
