@@ -56,6 +56,7 @@ struct BlockSurface<Label: View, Content: View>: View {
             if hiddenLineCount > 0 || isExpanded {
                 Hairline()
                 ExpandButton(isExpanded: $isExpanded, lineCount: lineCount)
+                    .accessibilityIdentifier("markdown.block.expand")
             }
         }
         .background {

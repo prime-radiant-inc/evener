@@ -46,26 +46,33 @@ final class DockRoomTests: EvenerUITestCase {
         return bar.exists ? bar.frame.maxY : 0
     }
 
-    /// Drags the dock's scroll up until the top of `target` shows, a few
-    /// times at most, and taps it there: at the largest sizes one option
-    /// can be taller than the room the dock has.
+    /// Drags the transcript, where a question's card scrolls with the rows,
+    /// until the top of `target` shows, a few times at most, and taps it
+    /// there: at the largest sizes one option can be taller than the room
+    /// above the dock. The drags run inside the transcript's own body and
+    /// the tap lands clear of the jump pill above the dock, whose glass
+    /// answers a press that starts on it.
     private func scrollDockAndTap(_ target: XCUIElement, file: StaticString = #filePath, line: UInt = #line) {
-        let origin = app.windows.firstMatch.coordinate(withNormalizedOffset: .zero)
-        for _ in 0..<8 where !topShows(target) {
-            // From just above the decisions, where the part that scrolls
-            // ends, upward.
-            // Down instead when it went up past the top bar.
-            let bottom = scrollBottom
-            let x = element("dock.field").frame.midX
-            let distance: CGFloat = target.frame.minY < barBottom ? -60 : 100
-            let start = target.frame.minY < barBottom ? bottom - 80 : bottom - 20
-            origin.withOffset(CGVector(dx: x, dy: start))
-                .press(forDuration: 0.05, thenDragTo: origin.withOffset(CGVector(dx: x, dy: start - distance)))
+        let transcript = element("transcript")
+        let reached = { self.topShows(target) && self.tapClearOfThePill(target) }
+        for _ in 0..<8 where !reached() {
+            // Up when the target waits below, down when the last drag
+            // carried it past the top bar, both inside the transcript,
+            // never from the pill's band above the dock.
+            let lower = transcript.coordinate(withNormalizedOffset: CGVector(dx: 0.4, dy: 0.66))
+            let upper = transcript.coordinate(withNormalizedOffset: CGVector(dx: 0.4, dy: 0.44))
+            if target.frame.minY < barBottom {
+                upper.press(forDuration: 0.04, thenDragTo: lower, withVelocity: .slow, thenHoldForDuration: 0.12)
+            } else {
+                lower.press(forDuration: 0.04, thenDragTo: upper, withVelocity: .slow, thenHoldForDuration: 0.12)
+            }
         }
-        XCTAssertTrue(topShows(target), "\(target) never came into sight", file: file, line: line)
-        // A tap on a scroll still moving only stops it.
-        settle()
-        target.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: 22, dy: 22)).tap()
+        XCTAssertTrue(reached(), "\(target) never came into sight", file: file, line: line)
+        // A tap on a scroll still moving only stops it. Wait for the option
+        // to hold the same frame for three looks, as a turn waits for the
+        // window; a dock settling after drags can outlast a fixed pause.
+        waitUntilStill(target, "\(target) came to rest after the drags", file: file, line: line)
+        target.tap()
     }
 
     private func assertAboveKeyboard(_ element: XCUIElement, file: StaticString = #filePath, line: UInt = #line) {
@@ -84,7 +91,10 @@ final class DockRoomTests: EvenerUITestCase {
         settle()
         shot("room-own-words-keyboard")
         assertAboveKeyboard(field)
-        XCTAssertTrue(someTranscriptRowShows())
+        // The question is part of the transcript now, so its card is what
+        // keeps the reading room above the dock while the field is typed in.
+        XCTAssertTrue(
+            element("dock.question.option.2").isHittable, "the question's card is not readable above Send")
         // Send is in sight under the field, above the composer, to tap when
         // the answer is done.
         let send = element("dock.question.send")
@@ -95,35 +105,26 @@ final class DockRoomTests: EvenerUITestCase {
     }
 
     func testTypingInLandscapeLeavesTheTranscriptRoom() {
-        launch("-demo", "-session", "approval")
+        launch("-demo", "approval-testing", "-session", "working")
         XCUIDevice.shared.orientation = .landscapeLeft
         addTeardownBlock { @MainActor in XCUIDevice.shared.orientation = .portrait }
-        waitFor("dock.approval")
+        waitFor("dock.field")
         shot("room-landscape")
         type("Then update the changelog", into: "dock.field")
         settle()
         shot("room-landscape-keyboard", wholeScreen: true)
         assertAboveKeyboard(element("dock.field"))
-        // The transcript still shows above the dock, and the approval can
-        // still be decided.
         XCTAssertTrue(someTranscriptRowShows())
-        XCTAssertTrue(inSight(element("dock.approval.allow")), "Allow is out of sight")
-
-        // Upright again, with the room back, the approval shows again above
-        // the composer and the draft is kept.
         XCUIDevice.shared.orientation = .portrait
         settle()
-        let approval = waitFor("dock.approval")
-        XCTAssertLessThan(approval.frame.minY + 44, scrollBottom, "the approval did not come back")
         XCTAssertEqual(element("dock.field").value as? String, "Then update the changelog")
         shot("room-portrait-again")
     }
 
     /// Whether `control` shows whole between the top bar and what covers
-    /// the bottom of the screen, the keyboard when it is up, where a tap
-    /// reaches it with no scroll first. Above the composer or beside it, in
-    /// a short window, both count: beside it, a 44 pt control is taller
-    /// than the composer's field.
+    /// the bottom of the screen, the keyboard when it is up. Above the
+    /// composer or beside it, in a short window, both count: beside it, a
+    /// 44 pt control is taller than the composer's field.
     private func inSight(_ control: XCUIElement) -> Bool {
         guard control.exists else { return false }
         let top = barBottom
@@ -134,6 +135,35 @@ final class DockRoomTests: EvenerUITestCase {
             print("not in sight: \(control.frame) between \(top) and \(bottom)")
         }
         return shows
+    }
+
+    /// Whether a control of the transcript is where a tap reaches it: in
+    /// sight, and clear of the jump pill over the transcript's end, whose
+    /// glass covers the points it spans. A pill that is away leaves the
+    /// control to the window alone.
+    private func inSightClearOfThePill(_ control: XCUIElement) -> Bool {
+        guard inSight(control) else { return false }
+        guard let pill = jumpPill else { return true }
+        return control.frame.maxY <= pill.frame.minY
+    }
+
+    /// Whether the center `scrollDockAndTap` taps is clear of the jump pill
+    /// over the transcript's end, whose glass covers the points it spans.
+    /// A pill that is away leaves the center to the transcript alone.
+    private func tapClearOfThePill(_ target: XCUIElement) -> Bool {
+        guard let pill = jumpPill else { return true }
+        return target.frame.midY + 22 <= pill.frame.minY
+    }
+
+    /// The pill over the transcript's end, whatever it offers back there.
+    /// Absent while the end is in sight, because the bar keeps its room but
+    /// the pill itself leaves.
+    private var jumpPill: XCUIElement? {
+        for identifier in ["transcript.jumpToApproval", "transcript.newBelow", "transcript.jumpToLatest"] {
+            let pill = element(identifier)
+            if pill.exists { return pill }
+        }
+        return nil
     }
 
     func testAQuestionsSendIsInSightWithoutScrolling() {
@@ -153,31 +183,56 @@ final class DockRoomTests: EvenerUITestCase {
         XCTAssertTrue(inSight(element("dock.question.send")), "Send answer is out of sight")
     }
 
-    func testAnApprovalIsDecidedWithTheKeyboardUp() {
+    func testAnApprovalCanBeDecidedAfterRotation() {
         launch("-demo", "-session", "approval")
-        waitFor("dock.approval")
-        type("Then update the changelog", into: "dock.field")
-        let allow = element("dock.approval.allow")
-        assertAboveKeyboard(allow)
-        shot("room-approval-keyboard")
+        waitFor("transcript.approval")
+        rotate(to: .landscapeLeft)
+        let allow = element("transcript.approval.allow")
+        waitUntil("the approval can be decided") { allow.isHittable }
+        shot("room-approval-rotated", wholeScreen: true)
         XCTAssertTrue(inSight(allow), "Allow is out of sight")
-        XCTAssertTrue(inSight(element("dock.approval.deny")), "Deny is out of sight")
+        XCTAssertTrue(inSight(element("transcript.approval.deny")), "Deny is out of sight")
+        XCTAssertFalse(element("dock.field").exists)
+        XCTAssertFalse(app.keyboards.firstMatch.exists)
         allow.tap()
-        waitUntilGone(element("dock.approval"))
-        XCTAssertEqual(element("dock.field").value as? String, "Then update the changelog")
+        waitUntilGone(element("transcript.approval"))
+        waitFor("dock.field")
     }
 
     func testAnApprovalIsDecidedAtTheLargestTextSize() {
         launchAtLargestText("approval")
-        waitFor("dock.approval")
+        waitFor("transcript.approval")
+        let transcript = waitFor("transcript")
+        transcript.swipeDown()
+        let review = waitFor("transcript.jumpToApproval")
         shot("room-largest-approval")
-        // Allow needs no scroll: it stays in sight below what the card says.
-        let allow = element("dock.approval.allow")
-        XCTAssertTrue(inSight(allow), "Allow is out of sight")
+        review.tap()
+        let operation = element("transcript.approval.operation")
+        let target = element("transcript.approval.target")
+        waitUntil("the operation and start of the wrapping target are in view on arrival") {
+            operation.isHittable && self.inSight(operation) && target.isHittable
+        }
+        shot("room-largest-approval-target")
+        let allow = element("transcript.approval.allow")
+        scrollToApprovalControl(target, in: transcript)
+        scrollToApprovalControl(allow, in: transcript)
+        shot("room-largest-approval-actions")
         allow.tap()
-        waitUntilGone(element("dock.approval"))
+        waitUntilGone(element("transcript.approval"))
         waitFor("dock.field")
         shot("room-largest-approval-allowed")
+    }
+
+    private func scrollToApprovalControl(_ control: XCUIElement, in transcript: XCUIElement) {
+        for _ in 0..<8 {
+            if control.isHittable && inSightClearOfThePill(control) { break }
+            let lower = transcript.coordinate(withNormalizedOffset: CGVector(dx: 0.4, dy: 0.66))
+            let upper = transcript.coordinate(withNormalizedOffset: CGVector(dx: 0.4, dy: 0.44))
+            lower.press(forDuration: 0.04, thenDragTo: upper, withVelocity: .slow, thenHoldForDuration: 0.12)
+        }
+        waitUntil("the approval control is reachable by scrolling") {
+            control.isHittable && self.inSightClearOfThePill(control)
+        }
     }
 
     func testAQuestionIsAnsweredAtTheLargestTextSize() {
@@ -198,7 +253,8 @@ final class DockRoomTests: EvenerUITestCase {
     }
 
     func testTheComposerAtTheLargestTextSize() {
-        launchAtLargestText("approval")
+        launch("-demo", "approval-testing", "-session", "working",
+               "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL")
         let field = waitFor("dock.field")
         shot("room-largest-composer")
         field.tap()

@@ -64,6 +64,7 @@ final class BoardTests: EvenerUITestCase {
         tap("session.settings.aside")
         tap("session.aside.confirm")
         tap("conversation.overview")
+        tap("conversation.overview.details")
         tap("overview.directory.about")
         let child = element("overview.about.sessionID", holding: "sess-fork-")
         child.scrollIntoView(in: app)
@@ -71,16 +72,39 @@ final class BoardTests: EvenerUITestCase {
     }
 
 
-    func testAllowOnAnApprovalCardResolvesIt() {
+    func testApprovalCardOpensTheSessionWithItsDecisionStillPending() {
         launch("-demo")
-        let card = waitFor(card(holding: "board.card.allow"))
-        let identifier = card.identifier
-        let allow = card.descendants(matching: .any).matching(identifier: "board.card.allow").firstMatch
-        allow.scrollIntoView(in: app)
-        wait(for: allow, toBe: "isEnabled == true")
-        allow.tap()
-        waitUntilGone(element(identifier))
-        shot("board-approval-allowed")
+        let card = waitFor(card(holding: "board.card.approvalSummary"))
+        let summary = card.descendants(matching: .any).matching(identifier: "board.card.approvalSummary").firstMatch
+        let sessionID = String(card.identifier.split(separator: ":").last ?? "")
+        XCTAssertFalse(sessionID.isEmpty)
+        summary.scrollIntoView(in: app)
+        XCTAssertFalse(element("board.card.allow").exists)
+        XCTAssertFalse(element("board.card.deny").exists)
+        shot("board-approval")
+        summary.tap()
+        waitUntil("the approval decision is in view") { self.element("transcript.approval.allow").isHittable }
+        shot("board-approval-opened")
+        let transcript = waitFor("transcript")
+        transcript.swipeDown()
+        waitFor("transcript.jumpToApproval")
+
+        app.typeKey("k", modifierFlags: .command)
+        waitFor("palette.query").typeText("board")
+        tap("palette.board")
+        waitFor("board.title")
+        waitFor(summary).scrollIntoView(in: app)
+        summary.tap()
+        waitUntil("the pending decision is immediately reachable") {
+            self.element("transcript.approval.allow").isHittable
+                && !self.element("transcript.jumpToApproval").exists
+        }
+        tap("conversation.overview")
+        tap("conversation.overview.details")
+        tap("overview.directory.about")
+        let session = element("overview.about.sessionID", holding: sessionID)
+        session.scrollIntoView(in: app)
+        waitFor(session)
     }
 
     func testRetryOnAFailedCardResolvesIt() {

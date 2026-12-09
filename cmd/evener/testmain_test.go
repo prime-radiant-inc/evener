@@ -8,8 +8,11 @@ import (
 	"strings"
 	"testing"
 
+	"primeradiant.com/evener/agent/codemodewire"
 	"primeradiant.com/evener/agent/sandbox/sandboxtest"
+	"primeradiant.com/evener/buildinfo"
 	"primeradiant.com/evener/envvars"
+	"primeradiant.com/evener/internal/codeworker"
 	"primeradiant.com/evener/internal/devtool/shardrun"
 )
 
@@ -59,6 +62,18 @@ func TestMain(m *testing.M) {
 	// subcommand before the testing package consumes the arguments.
 	if len(os.Args) > 1 && os.Args[1] == "acp-mcp-helper" {
 		mainWithDeps(defaultMainDeps())
+		os.Exit(0)
+	}
+	// Dispatch hidden _code-worker self-exec before TestMain creates host temp
+	// directories or runs testing (inside the zero-FS bwrap worker sandbox,
+	// host /tmp is absent and stdout carries NDJSON-RPC frames).
+	if len(os.Args) > 1 && os.Args[1] == "_code-worker" {
+		exePath, _ := os.Executable()
+		buildID := codemodewire.BuildIdentity(buildinfo.VersionLong(), exePath)
+		if err := codeworker.Run(os.Stdin, os.Stdout, buildID); err != nil {
+			_, _ = fmt.Fprintf(os.Stderr, "evener _code-worker: %v\n", err)
+			os.Exit(1)
+		}
 		os.Exit(0)
 	}
 	// When evener dev cli-shards launches this binary as a shard, its

@@ -4,8 +4,12 @@ import SwiftUI
 
 /// What sits under a conversation's transcript, from top to bottom, each
 /// part present only when it has something to say: the liveness line, the
-/// latest failure in Chat, messages waiting to reach the agent, the approval,
-/// the question, the way on to the next session, and the composer.
+/// latest failure in Chat, messages waiting to reach the agent, a harness
+/// permission choice, and the composer. A question's card is a row of the
+/// transcript; the dock keeps only the Send that resolves it, so sending is
+/// always in reach. The Needs you button floats over this first row, on the
+/// way to the next session that needs the person; beside a system rail it
+/// lives in the rail instead.
 ///
 /// The shell puts it in the conversation's bottom bar and, on a folded Duo,
 /// below the fold. It is given the conversation's width and the height
@@ -17,23 +21,28 @@ import SwiftUI
 /// streaming reply re-evaluates the liveness line and nothing else here.
 struct ConversationDock: View {
     let scope: SessionScope
+    /// The triage queue the floating Needs you button offers, passed in by
+    /// the conversation so the reservation and the button read one value:
+    /// nil while the button is away, whether because nothing needs the
+    /// person, this conversation asks its question, Find is on, or the
+    /// chrome's rail toolbar item carries it instead.
+    let needsYou: NeedsYouEntries?
+    let showsComposer: Bool
+    let showsQuestion: Bool
+    let revealDraft: () -> Void
 
-    @Environment(AppModel.self) private var app
     @Environment(\.dockRoom) private var room
     /// How many times the person resolved something in this conversation
     /// since it came on screen: an answer sent, or a decision confirmed.
-    @State private var resolved = 0
+    @Binding var resolved: Int
     @Environment(\.verticalSizeClass) private var verticalSizeClass
-    /// The height of the composer, with Allow and Deny or a question's Send
-    /// when there are any: what the parts that scroll leave them.
+    /// The height of the composer and a question's Send when present.
     @State private var essentialsHeight: CGFloat = 0
-    @ScaledMetric(relativeTo: .body) private var leastScrollHeight: CGFloat = dockScrollLeastHeight
+    private var showsAcpPermission: Bool { !scope.acpPermissions.pending.isEmpty }
+    private var showsDecision: Bool { showsQuestion || showsAcpPermission }
+    @Environment(AppModel.self) private var app
 
     var body: some View {
-        let hasApproval = !scope.approvals.pending.isEmpty
-        let hasAcpPermission = !scope.acpPermissions.pending.isEmpty
-        let hasQuestion = !scope.questions.batches.isEmpty
-        let deciding = hasApproval || hasAcpPermission || hasQuestion
         GlassEffectContainer(spacing: Self.gap) {
             VStack(alignment: .leading, spacing: Self.gap) {
                 // Everything above the composer scrolls as one once it is
@@ -44,21 +53,31 @@ struct ConversationDock: View {
                 // part and a field in a card keeps the keyboard.
                 HuggingScroll(mostHeight: aboveDecisionsRoom) {
                     VStack(alignment: .leading, spacing: Self.gap) {
-                        if !deciding && scope.presentation.isFollowing && scope.presentation.find == nil {
-                            LivenessLine(scope: scope)
+                        if showsComposer {
+                            if !showsDecision && scope.presentation.isFollowing {
+                                LivenessLine(scope: scope)
+                            }
+                            ChatFailureStatus(scope: scope)
                         }
-                        ChatFailureStatus(scope: scope)
-                        WaitingMessages(scope: scope)
-                        ApprovalDock(scope: scope)
+                        WaitingMessages(scope: scope, revealDraft: revealDraft)
                         AcpPermissionDock(scope: scope)
-                        QuestionDock(scope: scope)
-                        if resolved > 0 {
-                            NextSession(scope: scope)
-                        }
                     }
+                    // The first row keeps its trailing edge clear when the
+                    // floating triage button is out on its line: the intent
+                    // pill and its neighbours stop short of the button instead
+                    // of running underneath it.
+                    .padding(.trailing, needsYou != nil ? Self.triageReserve : 0)
                 }
-                // What decides an approval or sends a question's answers
-                // never scrolls and never steps aside: it is in sight
+                .onGeometryChange(for: CGFloat.self) { proxy in
+                    proxy.size.height
+                } action: { height in
+                    firstRowHeight = height
+                }
+                // Where the dock owns a half below a fold, the button with no
+                // first row to share cannot float up across the fold: the
+                // scroll's slot holds its line above the composer instead.
+                .frame(minHeight: reservesTriageLine ? Metrics.minimumTarget + Self.triageClearance : 0)
+                // What sends a question's answers never scrolls: it is in sight
                 // whatever the room, keyboard or not. In a short window,
                 // as with the keyboard up in landscape, there is no height
                 // for it above the composer, so it sits beside it. One
@@ -68,22 +87,26 @@ struct ConversationDock: View {
                     ? AnyLayout(HStackLayout(alignment: .bottom, spacing: Self.gap))
                     : AnyLayout(VStackLayout(alignment: .leading, spacing: Self.gap))
                 essentials {
-                    if deciding {
+                    if showsDecision {
                         VStack(alignment: .trailing, spacing: Self.gap) {
-                            ApprovalDockActions(scope: scope, decided: { resolved += 1 })
                             AcpPermissionDockActions(scope: scope, decided: { resolved += 1 })
-                            QuestionDockActions(scope: scope, answered: { resolved += 1 })
+                            if showsQuestion {
+                                QuestionDockActions(scope: scope, answered: { resolved += 1 })
+                            }
                         }
                         .fixedSize(horizontal: verticalSizeClass == .compact, vertical: true)
                         .accessibilityElement(children: .contain)
                         .accessibilityIdentifier("dock.decisions")
                     }
-                    // The composer keeps its whole height whatever is above
-                    // it.
-                    HarnessReconnectBar(scope: scope)
-                    HarnessFailureBar(scope: scope)
-                    ComposerBar(scope: scope)
-                        .fixedSize(horizontal: false, vertical: true)
+                    if showsComposer {
+                        // The composer keeps its whole height whatever is above it.
+                        HarnessReconnectBar(scope: scope)
+                        HarnessFailureBar(scope: scope)
+                        ComposerBar(scope: scope)
+                            .fixedSize(horizontal: false, vertical: true)
+                    } else if scope.composer.actions.stop.isAvailable {
+                        DockStop(scope: scope)
+                    }
                 }
                 .onGeometryChange(for: CGFloat.self) { proxy in
                     proxy.size.height
@@ -92,10 +115,27 @@ struct ConversationDock: View {
                 }
             }
         }
-        .environment(\.joinedDecision, verticalSizeClass != .compact && hasApproval != hasQuestion)
         .padding(.horizontal, 12)
         .padding(.top, Self.topInset)
         .padding(.bottom, Self.bottomInset)
+        // The triage button floats over the transcript's last line and the
+        // dock's first row, so it takes no row of its own and content flows
+        // under it. Attached here, before the room frames, its top-trailing
+        // corner is the dock content's. It shares the first row's line when
+        // there is one, clears the composer when there is not and the
+        // transcript is there to flow under it, and takes the line the dock
+        // reserves for it where the dock owns a half below a fold. The
+        // anchor is the dock's unpadded edge, so the button carries the edge
+        // inset itself.
+        .overlay(alignment: .topTrailing) {
+            if let entries = needsYou, let next = entries.next {
+                NeedsYouButton(app: app, entries: entries, next: next, pose: .floating)
+                    .equatable()
+                    .padding(.trailing, Self.triageEdgeInset)
+                    .offset(y: firstRowHeight > 0 || reservesTriageLine
+                        ? 0 : -(Metrics.minimumTarget + Self.triageClearance))
+            }
+        }
         // No taller than its room allows, so the transcript stays readable
         // above it, unless a decision and the composer need more: those are
         // never pushed out of the room.
@@ -108,7 +148,6 @@ struct ConversationDock: View {
         // Below a fold the shell fills the rest of the half with a spacer;
         // the dock is offered the half first.
         .layoutPriority(1)
-        .haptic(.cardResolved, trigger: resolved, isEnabled: app.settings.alertHaptics)
     }
 
     /// What the room leaves above the decisions and the composer. The parts
@@ -119,16 +158,20 @@ struct ConversationDock: View {
         dockHeight.map { max(0, $0 - essentialsHeight - Self.topInset - Self.bottomInset) }
     }
 
-    /// What the dock always keeps: the decisions and the composer, and,
-    /// beside a decision, a few lines of what it decides, so Allow is never
-    /// asked for blind. A short window, as with the keyboard up in
-    /// landscape, has no height for those lines: there the decisions sit
-    /// beside the composer and the lines come back with the room.
+    /// What the dock always keeps: the decisions and the composer. A short
+    /// window, as with the keyboard up in landscape, puts the decision
+    /// beside the composer; a question's details scroll with the transcript.
     private var essentialHeight: CGFloat {
-        let deciding = !scope.approvals.pending.isEmpty || !scope.acpPermissions.pending.isEmpty
-            || !scope.questions.batches.isEmpty
-        let lines = deciding && verticalSizeClass != .compact ? leastScrollHeight : 0
-        return essentialsHeight + lines + Self.topInset + Self.bottomInset
+        essentialsHeight + Self.topInset + Self.bottomInset
+            + (reservesTriageLine ? Metrics.minimumTarget + Self.triageClearance : 0)
+    }
+
+    /// Where the dock owns a half of its own below a fold, the transcript is
+    /// not there to flow under the button and no first row exists to share
+    /// its line: the dock reserves the button's line above the composer
+    /// instead of floating it across the fold.
+    private var reservesTriageLine: Bool {
+        needsYou != nil && firstRowHeight == 0 && room?.sharedWithTranscript == false
     }
 
     /// The room the dock may take: its share of a room it shares with the
@@ -141,6 +184,21 @@ struct ConversationDock: View {
     static let gap: CGFloat = 8
     private static let topInset: CGFloat = 4
     private static let bottomInset: CGFloat = 8
+    /// The inset the floating triage button carries from the dock's edge.
+    private static let triageEdgeInset: CGFloat = 12
+    /// How far the floating triage button clears the composer when no first
+    /// row shares its line.
+    private static let triageClearance: CGFloat = 10
+    /// The trailing edge the floating triage button keeps for itself: its tap
+    /// target, the edge inset it carries, and a gap before the content. The
+    /// reserve sits inside the dock's outer inset, so the content clears the
+    /// button by the inset and the gap together.
+    private static let triageReserve: CGFloat = Metrics.minimumTarget + triageEdgeInset + gap
+
+    /// The height of what sits above the composer, measured as it renders:
+    /// the line the floating triage button shares when there is one, so it
+    /// never covers the composer's own actions.
+    @State private var firstRowHeight: CGFloat = 0
 }
 
 /// Chat keeps failures outside the transcript, with the same Retry action
@@ -158,44 +216,116 @@ private struct ChatFailureStatus: View {
     }
 }
 
-/// "Next: <session>": after the person resolves what this session waited
-/// for, the way straight on to the next one that needs them. The same
-/// triage as the Board's deck, without going back to it.
-private struct NextSession: View {
-    let scope: SessionScope
+/// Only these values change what the button's menu shows. A Board pulse or
+/// streamed word can update the underlying models while a finger is selecting
+/// a native menu row.
+struct NeedsYouEntries: Equatable, Sendable {
+    struct Destination: Identifiable, Equatable, Sendable {
+        let id: String
+        let title: Text
+        let subtitle: Text?
+    }
 
-    @Environment(AppModel.self) private var app
-    @Environment(\.dockStepsAside) private var stepsAside
+    /// Every session that needs the person, beyond the conversation on
+    /// screen, in the Board's order: failed first, then questions and
+    /// approvals, then warnings. The session selected beneath a pushed
+    /// conversation is among them, so a link away never strands the person
+    /// from the session that needs them.
+    let needing: [Destination]
+
+    /// The session a tap opens: the one after the conversation on screen in
+    /// the Board's order, wrapping at the end, or the queue's head when that
+    /// conversation is not in it — or has just had its question answered
+    /// there, whose row the Board has not dropped yet. The successor rule
+    /// the deck owns; both placements share it.
+    let next: String?
+
+    @MainActor init(hub: HubScope, scope: SessionScope) {
+        let cards = hub.deck.cards
+        needing = cards.lazy.filter { $0.ref != scope.ref }
+            .map { Destination(id: $0.ref, title: $0.row.titleText, subtitle: $0.row.state.word) }
+        next = hub.deck.next(from: scope)
+    }
+
+    /// The queue the Needs you control offers this conversation, nil while
+    /// the control is away: while this conversation asks its own question,
+    /// during Find, or with nothing needing the person. Placement decides
+    /// the rest: the dock floats it where no rail is, the chrome's toolbar
+    /// item holds it where one is.
+    @MainActor static func offered(
+        hub: HubScope?, scope: SessionScope, showsQuestion: Bool
+    ) -> NeedsYouEntries? {
+        guard !showsQuestion, scope.presentation.find == nil, let hub else { return nil }
+        let entries = NeedsYouEntries(hub: hub, scope: scope)
+        return entries.needing.isEmpty ? nil : entries
+    }
+}
+
+/// The Needs you control. Tapping goes to the session after the one on
+/// screen in the Board's order, returning to the conversation selected
+/// beneath when that is the one; holding lists every session that does,
+/// the conversation beneath among them. One control, two poses: a
+/// floating glass circle over the dock's first row, or a toolbar item in
+/// the system's vertical rail. Built only while the queue offers
+/// something, so it does not exist when it has nothing to say.
+struct NeedsYouButton: View, Equatable {
+    enum Pose {
+        case floating, rail
+    }
+    let app: AppModel
+    let entries: NeedsYouEntries
+    let next: String
+    let pose: Pose
+
+    nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.app === rhs.app && lhs.entries == rhs.entries && lhs.next == rhs.next && lhs.pose == rhs.pose
+    }
+
+    /// Keep UIKit's menu and its selectable rows intact when the hub updates
+    /// the queue while a finger is choosing.
+    private var menu: some View {
+        Menu {
+            ForEach(entries.needing) { entry in
+                Button { app.router.openOrPop(to: entry.id) } label: {
+                    entry.title
+                    entry.subtitle
+                }
+                .accessibilityIdentifier("conversation.needsYou.\(entry.id)")
+            }
+        } label: {
+            if pose == .floating {
+                Image(systemName: "arrow.right")
+                    .font(.system(.body, design: .default, weight: .medium))
+                    .foregroundStyle(Theme.ink)
+                    .frame(width: Metrics.minimumTarget, height: Metrics.minimumTarget)
+                    .contentShape(Circle())
+                    // A round control keeps its size at every text size, as
+                    // the design system's round buttons do. The cap stops at
+                    // the glyph: the queue's rows below the hold keep the
+                    // person's chosen size.
+                    .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
+            } else {
+                Label("Needs you", systemImage: "arrow.right.circle")
+            }
+        } primaryAction: {
+            app.router.openOrPop(to: next)
+        }
+        .menuOrder(.fixed)
+        .accessibilityIdentifier("conversation.needsYou")
+        .accessibilityLabel(Text("Needs you", comment: "Button that opens the next session that needs the person."))
+    }
 
     var body: some View {
-        // Nothing more waits here, and something waits elsewhere.
-        if !stepsAside, scope.attention == .nothing, let next = app.hub?.deck.next(after: scope.ref) {
-            let row = next.row
-            Button {
-                app.router.open(next.ref)
-            } label: {
-                HStack(alignment: .center, spacing: 8) {
-                    if let signal = row.state.signal {
-                        StatusMark(signal)
-                    }
-                    Text("Next: \(row.title)", comment: "Button that opens the next session that needs the person. The placeholder is its name.")
-                        .textStyle(.control)
-                        .foregroundStyle(Theme.ink)
-                        .lineLimit(1)
-                        .truncationMode(.tail)
-                    Image(systemName: "chevron.right")
-                        .font(.system(.footnote, design: .default, weight: .semibold))
-                        .foregroundStyle(Theme.inkTertiary)
-                        .accessibilityHidden(true)
+        switch pose {
+        case .floating:
+            menu
+                .glassEffect(.regular.interactive(), in: Circle())
+                // A long press shows the round control large.
+                .accessibilityShowsLargeContentViewer {
+                    Label("Needs you", systemImage: "arrow.right")
                 }
-                .padding(.horizontal, 16)
-                .frame(minHeight: Metrics.minimumTarget)
-                .contentShape(Capsule())
-            }
-            .buttonStyle(.plain)
-            .glassEffect(.regular.interactive(), in: Capsule())
-            .frame(maxWidth: .infinity, alignment: .trailing)
-            .accessibilityIdentifier("dock.next")
+        case .rail:
+            menu
         }
     }
 }

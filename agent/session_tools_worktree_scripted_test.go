@@ -6,7 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"sort"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -589,7 +589,7 @@ func (g *scriptedWorktreeGit) porcelainStatus(path string) (string, error) {
 	if len(lines) == 0 {
 		return "", nil
 	}
-	sort.Strings(lines)
+	slices.Sort(lines)
 	return strings.Join(lines, "\n") + "\n", nil
 }
 
@@ -645,7 +645,7 @@ func (g *scriptedWorktreeGit) porcelain() string {
 	for path := range g.entries {
 		paths = append(paths, path)
 	}
-	sort.Strings(paths)
+	slices.Sort(paths)
 
 	var b strings.Builder
 	b.WriteString("worktree ")

@@ -242,7 +242,7 @@ func listDaemons(_ context.Context, cfg hubcore.WebConfig) (appwire.DaemonListRe
 			row.Lifecycle != nil && row.Lifecycle.Phase == "resident" && !row.Archived
 		if cfg.Past != nil && sessionID != "" {
 			if pastEntry, ok := cfg.Past.Find(sessionID); ok {
-				row.Name = pastEntry.Meta.Name
+				row.Name = pastEntry.Row().Name
 			}
 		}
 		response.Daemons = append(response.Daemons, row)

@@ -398,6 +398,119 @@ func runTimeoutFinding(t *testing.T, res AuditResult) *Finding {
 	return nil
 }
 
+// dualMetricRunbookMD has one check on APILogTotals and one on APIHealthResult,
+// so RunAudit needs both metric families from the same API log.
+const dualMetricRunbookMD = `# Runbook: dual-metric-fixture
+
+**Question:** does this session show API calls and recorded-empty responses?
+
+## HEALTHY
+- No API calls, no recorded-empty responses.
+
+## INSPECT
+` + "```" + `
+evener-doctor apilog <selector> --health --json
+` + "```" + `
+
+## CLASSIFY
+` + "```" + `yaml
+audit:
+  - title: "Any API calls"
+    severity: low
+    category: provider_error
+    metric: apilog.calls
+    op: ">="
+    value: 1
+  - title: "Recorded-empty response"
+    severity: low
+    category: provider_error
+    metric: apilog.recorded_empty
+    op: ">="
+    value: 1
+` + "```" + `
+`
+
+// writeDualMetricSession writes a session that trips both dualMetricRunbookMD
+// checks: one successful attempt recorded as empty, with its settlement.
+func writeDualMetricSession(t *testing.T, bucket, sid string) {
+	t.Helper()
+	attempt := apiHealthAttempt("ag_"+sid, 1, apilog.AttemptSuccess)
+	attempt.Response = &apilog.APIAttemptResponse{
+		StatusCode:    new(200),
+		Body:          apilog.EncodeBody([]byte("{}")),
+		TextLength:    new(0),
+		ToolCallCount: new(0),
+	}
+	writeRichSession(t, bucket, sid, nil, []apilog.APILogRecord{attempt, doctorSettlement(attempt, 1)}, schema.SessionMeta{})
+}
+
+func TestRunAuditEnumeratesBucketsOnce(t *testing.T) {
+	base := t.TempDir()
+	bucket := stateHomeBucket(base, hash1)
+	sids := []string{sidA, sidB, sidC}
+	for _, sid := range sids {
+		writeDualMetricSession(t, bucket, sid)
+	}
+	rb, err := ParseRunbook("api-health-fixture", []byte(apiHealthAuditRunbookMD))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	originalGlob := globProjectBuckets
+	globs := 0
+	globProjectBuckets = func(pattern string) ([]string, error) {
+		globs++
+		return originalGlob(pattern)
+	}
+	t.Cleanup(func() { globProjectBuckets = originalGlob })
+
+	res, err := RunAudit(context.Background(), base, rb, AuditOpts{Sessions: sids})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.SessionsChecked != len(sids) {
+		t.Fatalf("SessionsChecked = %d, want %d: %+v", res.SessionsChecked, len(sids), res.Unreadable)
+	}
+	if globs != 1 {
+		t.Fatalf("project bucket enumerations = %d, want 1 for the whole audit", globs)
+	}
+}
+
+func TestRunAuditEvaluatesBothAPIMetricFamilies(t *testing.T) {
+	base := t.TempDir()
+	bucket := stateHomeBucket(base, hash1)
+	sids := []string{sidA, sidB, sidC}
+	for _, sid := range sids {
+		writeDualMetricSession(t, bucket, sid)
+	}
+	rb, err := ParseRunbook("dual-metric-fixture", []byte(dualMetricRunbookMD))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !rb.needsAPILog() || !rb.needsAPIHealth() {
+		t.Fatalf("fixture runbook must need both API metric families (log=%t health=%t)", rb.needsAPILog(), rb.needsAPIHealth())
+	}
+
+	res, err := RunAudit(context.Background(), base, rb, AuditOpts{Sessions: sids})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.SessionsChecked != len(sids) {
+		t.Fatalf("SessionsChecked = %d, want %d: %+v", res.SessionsChecked, len(sids), res.Unreadable)
+	}
+	wantTitles := map[string]bool{"Any API calls": false, "Recorded-empty response": false}
+	for _, f := range res.Findings {
+		if _, ok := wantTitles[f.Title]; ok {
+			wantTitles[f.Title] = true
+		}
+	}
+	for title, tripped := range wantTitles {
+		if !tripped {
+			t.Errorf("check %q did not trip: %+v", title, res.Findings)
+		}
+	}
+}
+
 // writeDuplicateSIDAuditSessions seeds the same session id, tripping the
 // fixture's run-timeout check, into two named project buckets.
 func writeDuplicateSIDAuditSessions(t *testing.T, base, nameA, nameB, sid string) {
@@ -1997,14 +2110,11 @@ func TestRunAudit_R12F2_NoMalformedNonReproClauseAtZeroBudget(t *testing.T) {
 	}
 }
 
-// TestRunAudit_R13F2_ResolveBucketsErrorFailsClosed is the round 13 finding-2
-// RED case: the colliding-bare-sid check at audit.go:841 ignores
-// resolveBuckets' error (`buckets, _, _`). On glob failure, buckets is nil,
-// the loop doesn't execute, and collidingBareSid stays false — the bare sid
-// stays in SessionRefs as if it were a safe handle, but we could not verify
-// it. Fix: fail closed — treat the sid as colliding and omit it from
-// SessionRefs when the bucket enumeration errors.
-func TestRunAudit_R13F2_ResolveBucketsErrorFailsClosed(t *testing.T) {
+// TestRunAudit_BareSidCollidingWithCanonicalBucketOmitted pins the
+// fail-closed handle rule: a bare sid from a non-canonical bucket that also
+// exists in a canonical bucket would resolve silently to the wrong session
+// on the agent side, so SessionRefs omits it.
+func TestRunAudit_BareSidCollidingWithCanonicalBucketOmitted(t *testing.T) {
 	base := t.TempDir()
 	hexBucket := stateHomeBucket(base, "0123456789abcdef")
 	canonicalBucket := stateHomeBucket(base, hash1)
@@ -2015,33 +2125,42 @@ func TestRunAudit_R13F2_ResolveBucketsErrorFailsClosed(t *testing.T) {
 	// Canonical session is healthy — does NOT trip the finding.
 	writeAuditSession(t, canonicalBucket, sid, oneCleanReadFileTurns(), nil)
 
-	// Mock globProjectBuckets to fail on the 3rd call:
-	//   call 1: Locate(base, "proj:0123456789abcdef:sid") at line 762
-	//   call 2: Locate(base, bareSid) at line 837 → ambiguity error
-	//   call 3: resolveBuckets(base) at line 841 ← FAIL
-	//   call 4: TranscriptHealth → Locate → resolveBuckets
-	originalGlob := globProjectBuckets
-	callCount := 0
-	globProjectBuckets = func(pattern string) ([]string, error) {
-		callCount++
-		if callCount == 3 {
-			return nil, errors.New("scripted glob failure")
-		}
-		return originalGlob(pattern)
-	}
-	t.Cleanup(func() { globProjectBuckets = originalGlob })
-
 	res := runFixtureAudit(t, base, AuditOpts{Sessions: []string{"proj:0123456789abcdef:" + sid}})
 	if res.SessionsChecked != 1 {
 		t.Fatalf("SessionsChecked = %d, want 1", res.SessionsChecked)
 	}
 	runTimeout := runTimeoutFinding(t, res)
-	// On resolveBuckets error, the bare sid must NOT appear in SessionRefs —
-	// fail closed. The error means we could not verify the sid is safe.
 	for _, ref := range runTimeout.Evidence.SessionRefs {
 		if ref == sid {
-			t.Errorf("SessionRefs contains bare sid %q despite resolveBuckets error in colliding-bare-sid check — fail closed: omit the sid when bucket enumeration errors (round 13 finding 2)", ref)
+			t.Errorf("SessionRefs contains bare sid %q that also exists in a canonical bucket — the agent would resolve it to the wrong session", ref)
 		}
+	}
+}
+
+// TestRunAudit_GlobFailureReportsSessionsUnreadable pins the fail-closed
+// enumeration contract: when the audit's one bucket enumeration fails, every
+// explicitly selected session is reported unreadable and nothing is checked.
+func TestRunAudit_GlobFailureReportsSessionsUnreadable(t *testing.T) {
+	base := t.TempDir()
+	hexBucket := stateHomeBucket(base, "0123456789abcdef")
+	sid := newSessionsTestSID(t)
+	writeAuditSession(t, hexBucket, sid, oneCleanReadFileTurns(), fiveRunTimeoutJobsFor(sid))
+
+	originalGlob := globProjectBuckets
+	globProjectBuckets = func(string) ([]string, error) {
+		return nil, errors.New("scripted glob failure")
+	}
+	t.Cleanup(func() { globProjectBuckets = originalGlob })
+
+	res := runFixtureAudit(t, base, AuditOpts{Sessions: []string{"proj:0123456789abcdef:" + sid}})
+	if res.SessionsChecked != 0 {
+		t.Errorf("SessionsChecked = %d, want 0 when bucket enumeration fails", res.SessionsChecked)
+	}
+	if len(res.Unreadable) != 1 {
+		t.Fatalf("Unreadable = %+v, want the one selected session", res.Unreadable)
+	}
+	if len(res.Findings) != 0 {
+		t.Errorf("Findings = %+v, want none when bucket enumeration fails", res.Findings)
 	}
 }
 

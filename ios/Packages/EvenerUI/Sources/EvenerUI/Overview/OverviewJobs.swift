@@ -4,19 +4,22 @@ import EvenerDesign
 import SwiftUI
 
 /// Failed, running and completed shell jobs, newest first within each group.
-struct OverviewJobs: View {
+struct OverviewJobs<SearchStatus: View>: View {
     let store: SessionActivityStore
+    let query: SessionObjectQuery
     let open: (ShellJobRow) -> Void
+    @ViewBuilder let searchStatus: (Bool) -> SearchStatus
 
     var body: some View {
-        let jobs = jobRows
-        if !jobs.isEmpty || store.jobs.hasMore {
+        let rows = jobRows
+        let jobs = query.isActive ? rows.filter(query.matches) : rows
+        if !jobs.isEmpty || (!query.isActive && store.jobs.hasMore) {
             Section {
                 ForEach(jobs) { job in
                     JobRow(row: job, open: open)
                         .overviewRow()
                 }
-                if store.jobs.hasMore {
+                if !query.isActive && store.jobs.hasMore {
                     MoreActivity(title: "More jobs", loading: store.jobs.read.loading) {
                         await store.loadMore(.jobs)
                     }
@@ -24,6 +27,7 @@ struct OverviewJobs: View {
                 }
             }
         }
+        if query.isActive { searchStatus(!jobs.isEmpty) }
     }
 
     private var jobRows: [ShellJobRow] {

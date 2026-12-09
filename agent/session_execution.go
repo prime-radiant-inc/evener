@@ -153,7 +153,7 @@ func (s *Session) completeExecution(status schema.TurnCompletionStatus) {
 // execution, and a USER_INPUT entry's index, which its USER_INPUT event
 // reports. Callers hold s.mu.
 func (s *Session) noteRecordedLocked(rec transcript.Record) {
-	s.lastRecorded = recordedOrdinal{recorded: rec.Recorded, ordinal: rec.Ordinal, model: rec.Turn.Model}
+	s.lastRecorded = recordedOrdinal{recorded: rec.Recorded, ordinal: rec.Ordinal, offset: rec.Offset, length: rec.Length, model: rec.Turn.Model}
 	if !rec.Recorded || rec.Turn.OriginalOrdinal != nil {
 		// A fold's copy of an entry recorded earlier says nothing about the
 		// execution running when the copy is written.
@@ -426,11 +426,13 @@ func (s *Session) turnsPendingWork() map[string]bool {
 	return pending
 }
 
-// recordedOrdinal is whether a write was recorded, at which entry ordinal,
-// and with which model.
+// recordedOrdinal is whether a write was recorded, at which entry ordinal and
+// byte range, and with which model.
 type recordedOrdinal struct {
 	recorded bool
 	ordinal  uint64
+	offset   int64
+	length   int64
 	model    string
 }
 

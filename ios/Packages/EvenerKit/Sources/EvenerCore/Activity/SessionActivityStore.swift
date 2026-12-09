@@ -127,7 +127,7 @@ public final class SessionActivityStore {
     @ObservationIgnored private var disposed = false
     /// Bumped by everything that makes a read in flight stale: a reconnect, a
     /// resync, a replaced session, disposal.
-    @ObservationIgnored private var generation = 0
+    private var generation = 0
     @ObservationIgnored private var runtimeThreadId: String?
     @ObservationIgnored private var statusRevision = 0
     @ObservationIgnored private var statusUpdate: ThreadSubscriptionStatus?
@@ -206,6 +206,40 @@ public final class SessionActivityStore {
         let resource = Resource(kind)
         guard reads[resource]!.cursor != nil else { return }
         await request(resource, .page, explicit: true)?.value
+    }
+
+    public struct SearchScanID: Equatable, Sendable {
+        fileprivate let context: SessionActivityContext
+        fileprivate let readGeneration: Int
+    }
+
+    /// A new read generation restarts a scan even for the same collection.
+    public func searchScanID<Row>(
+        for collection: ActivityCollection<Row>, matching query: SessionObjectQuery
+    ) -> SearchScanID? {
+        guard query.isActive, collection.hasMore, !collection.read.unavailable,
+              collection.read.failure == nil, let context = collection.context else { return nil }
+        return SearchScanID(context: context, readGeneration: generation)
+    }
+
+    /// Extend the shared collection for a search, stopping when its view leaves
+    /// or the current read cannot advance. The observed store retries read failures.
+    public func loadRemaining(_ kind: ActivityCollectionKind) async {
+        guard !disposed, !Task.isCancelled, hub.isConnected else { return }
+        let resource = Resource(kind)
+        let read = reads[resource]!
+        if let inFlight = read.inFlight {
+            await inFlight.value
+        } else if read.sessionId == nil {
+            await load(kind)
+        }
+        let searchGeneration = generation
+        var visited: Set<String> = []
+        while !Task.isCancelled, !disposed, hub.isConnected, generation == searchGeneration,
+              readState(resource).failure == nil, !readState(resource).unavailable,
+              let cursor = read.cursor, visited.insert(cursor).inserted {
+            await loadMore(kind)
+        }
     }
 
     /// Find a watch within its receiving session without changing the owning scope.

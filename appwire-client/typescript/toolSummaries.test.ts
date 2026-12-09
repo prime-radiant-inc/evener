@@ -34,7 +34,7 @@ test.each<[ToolWireCall, string]>([
   ["call_list_dir", "Listed agent · 3 entries"],
   ["call_list_dir_empty", "Listed empty · 0 entries"],
   ["call_list_dir_page", "Listed agent · 2 entries"],
-  ["call_edit_file", "Edited agent/tree.go · +4 -2"],
+  ["call_edit_file", "Edited agent/tree.go · +3 -1"],
   ["call_write_file", "Wrote agent/tree_order.go"],
   ["call_apply_patch", "Patched agent/tree.go, agent/tree_drain.go · +2 -0"],
   ["call_shell", "Ran cat agent/tree_order.go"],

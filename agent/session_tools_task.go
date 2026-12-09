@@ -7,7 +7,7 @@ import (
 	"fmt"
 	"maps"
 	"math"
-	"sort"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -441,7 +441,7 @@ func validateTaskListItemFields(kind string, index int, item map[string]any) err
 		}
 	}
 	if len(unknown) > 0 {
-		sort.Strings(unknown)
+		slices.Sort(unknown)
 		quoted := make([]string, len(unknown))
 		for i, field := range unknown {
 			quoted[i] = strconv.Quote(field)

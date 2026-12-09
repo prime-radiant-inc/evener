@@ -1,12 +1,7 @@
 package appitempaging
 
 import (
-	"bytes"
-	"encoding/base64"
 	"encoding/hex"
-	"encoding/json"
-	"io"
-	"unicode/utf8"
 
 	"primeradiant.com/evener/appwire"
 )
@@ -75,7 +70,7 @@ func EncodeFetchCursor(identity CursorIdentity, cursor FetchCursor) (string, err
 	if !validIdentity(identity) || cursor.ItemVersion == 0 || !validFetchCursorOrigin(cursor.Origin) || !validFetchToken(cursor.Token) {
 		return "", appwire.TranscriptItemCursorStale()
 	}
-	return encodeCursorForm(fetchCursorWire{
+	return EncodeCursorEnvelope("", fetchCursorWire{
 		Version:           cursorFormVersion,
 		Kind:              fetchCursorKind,
 		ThreadRef:         identity.ThreadRef,
@@ -94,7 +89,7 @@ func EncodeFetchCursor(identity CursorIdentity, cursor FetchCursor) (string, err
 // offset against the current source item.
 func DecodeFetchCursor(encoded string, want CursorIdentity) (FetchCursor, error) {
 	var wire fetchCursorDecodeWire
-	if err := decodeCursorForm(encoded, &wire); err != nil || !validIdentity(want) || !validFetchCursorWire(wire, want) {
+	if err := DecodeCursorEnvelope("", encoded, &wire); err != nil || !validIdentity(want) || !validFetchCursorWire(wire, want) {
 		return FetchCursor{}, appwire.TranscriptItemCursorStale()
 	}
 	return FetchCursor{
@@ -110,7 +105,7 @@ func DecodeFetchCursor(encoded string, want CursorIdentity) (FetchCursor, error)
 // fetch-only request's required ref and returns the embedded view identity.
 func DecodeFetchCursorForRef(encoded, threadRef string) (FetchCursor, CursorIdentity, error) {
 	var wire fetchCursorDecodeWire
-	if err := decodeCursorForm(encoded, &wire); err != nil || !validFetchCursorShape(wire) {
+	if err := DecodeCursorEnvelope("", encoded, &wire); err != nil || !validFetchCursorShape(wire) {
 		return FetchCursor{}, CursorIdentity{}, appwire.TranscriptItemCursorStale()
 	}
 	identity := CursorIdentity{
@@ -240,7 +235,7 @@ func EncodeWindowCursor(identity CursorIdentity, direction WindowCursorDirection
 	} else {
 		wire.EmptyRangeDigest = &cursor.EmptyRangeDigest
 	}
-	return encodeCursorForm(wire)
+	return EncodeCursorEnvelope("", wire)
 }
 
 // DecodeWindowCursor validates the complete identity fence and requires the
@@ -248,7 +243,7 @@ func EncodeWindowCursor(identity CursorIdentity, direction WindowCursorDirection
 // as a backward continuation or vice versa.
 func DecodeWindowCursor(encoded string, want CursorIdentity, wantDirection WindowCursorDirection) (WindowCursor, error) {
 	var wire windowCursorDecodeWire
-	if err := decodeCursorForm(encoded, &wire); err != nil || !validIdentity(want) || !validWindowCursorDirection(wantDirection) || !validWindowCursorWire(wire, want, wantDirection) {
+	if err := DecodeCursorEnvelope("", encoded, &wire); err != nil || !validIdentity(want) || !validWindowCursorDirection(wantDirection) || !validWindowCursorWire(wire, want, wantDirection) {
 		return WindowCursor{}, appwire.TranscriptItemCursorStale()
 	}
 	return windowCursorFromWire(wire), nil
@@ -259,7 +254,7 @@ func DecodeWindowCursor(encoded string, want CursorIdentity, wantDirection Windo
 // direction fences remain mandatory when DecodeWindowCursor spends it.
 func DecodeWindowCursorForRef(encoded, threadRef string) (WindowCursor, CursorIdentity, WindowCursorDirection, error) {
 	var wire windowCursorDecodeWire
-	if err := decodeCursorForm(encoded, &wire); err != nil || !validWindowCursorShape(wire) {
+	if err := DecodeCursorEnvelope("", encoded, &wire); err != nil || !validWindowCursorShape(wire) {
 		return WindowCursor{}, CursorIdentity{}, "", appwire.TranscriptItemCursorStale()
 	}
 	identity := CursorIdentity{
@@ -377,34 +372,6 @@ func validCursorPosition(position *cursorPositionDecodeWire) bool {
 
 func (position cursorPositionDecodeWire) position() appwire.ThreadItemPosition {
 	return appwire.ThreadItemPosition{Entry: *position.Entry, Item: *position.Item, Sub: position.Sub}
-}
-
-func encodeCursorForm(wire any) (string, error) {
-	raw, err := json.Marshal(wire)
-	if err != nil || base64.RawURLEncoding.EncodedLen(len(raw)) > maxCursorEncodedBytes {
-		return "", appwire.TranscriptItemCursorStale()
-	}
-	return base64.RawURLEncoding.EncodeToString(raw), nil
-}
-
-func decodeCursorForm(encoded string, wire any) error {
-	if encoded == "" || len(encoded) > maxCursorEncodedBytes {
-		return appwire.TranscriptItemCursorStale()
-	}
-	raw, err := base64.RawURLEncoding.DecodeString(encoded)
-	if err != nil || !utf8.Valid(raw) {
-		return appwire.TranscriptItemCursorStale()
-	}
-	decoder := json.NewDecoder(bytes.NewReader(raw))
-	decoder.DisallowUnknownFields()
-	if err := decoder.Decode(wire); err != nil {
-		return appwire.TranscriptItemCursorStale()
-	}
-	var extra any
-	if err := decoder.Decode(&extra); err != io.EOF {
-		return appwire.TranscriptItemCursorStale()
-	}
-	return nil
 }
 
 // validFetchToken reports whether token is a well-formed non-reused retained

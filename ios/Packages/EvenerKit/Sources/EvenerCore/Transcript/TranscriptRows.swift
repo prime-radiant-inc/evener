@@ -268,9 +268,6 @@ public struct Run: Hashable, Sendable {
     /// step the liveness line still holds, so a step that finishes after the
     /// ones below it (parallel calls) joins the run without rekeying it.
     public var key: String
-
-    /// What the run did, part by part.
-    public var summary: RunSummary { RunSummary(steps: steps) }
 }
 
 /// The identity of a turn's failure row.

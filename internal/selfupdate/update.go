@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"primeradiant.com/evener/envvars"
+	"primeradiant.com/evener/execsupport/fsatomic"
 )
 
 const defaultRepoURL = "https://github.com/prime-radiant-inc/evener"
@@ -729,33 +730,16 @@ func installExtractedBinaries(ctx context.Context, extractDir, shareBinDir, binD
 				remove(dst)
 				continue
 			}
-			// Restore via temp+rename: truncating the live path with
-			// WriteFile loses to ETXTBSY if a process already launched
-			// the new binary, and a partial write leaves mixed bytes.
-			// Use os.Rename directly (not the renameFile seam) so a
-			// test stub that injects commit failures doesn't block
-			// rollback.
-			tmp, err := os.CreateTemp(shareBinDir, s.bin+".*.restore")
-			if err != nil {
-				errs = append(errs, fmt.Errorf("restore %s: %w", dst, err))
-				continue
-			}
-			tmpName := tmp.Name()
-			_ = os.Chmod(tmpName, 0o755)
-			_, werr := tmp.Write(s.previous)
-			cerr := closeFile(tmp)
-			if werr != nil || cerr != nil {
-				_ = os.Remove(tmpName)
-				if werr != nil {
-					errs = append(errs, fmt.Errorf("restore %s: %w", dst, werr))
-				}
-				if cerr != nil {
-					errs = append(errs, fmt.Errorf("restore %s: %w", dst, cerr))
-				}
-				continue
-			}
-			if err := os.Rename(tmpName, dst); err != nil {
-				_ = os.Remove(tmpName)
+			// Restore via the shared atomic write: truncating the live path
+			// with WriteFile loses to ETXTBSY if a process already launched
+			// the new binary, and a partial write leaves mixed bytes. The
+			// previous bytes are the last-known-good binary, not data this
+			// process can rebuild, so the durable Write rather than
+			// WriteWithoutSync: a crash mid-restore must not leave a
+			// truncated binary at dst. Write renames with plain os.Rename
+			// rather than this package's renameFile seam, so a test stub
+			// that injects commit failures cannot also block rollback.
+			if err := fsatomic.Write(dst, s.previous, 0o755); err != nil {
 				errs = append(errs, fmt.Errorf("restore %s: %w", dst, err))
 			}
 		}

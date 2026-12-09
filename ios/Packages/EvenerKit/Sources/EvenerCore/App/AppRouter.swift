@@ -88,6 +88,8 @@ public enum InspectorPage: Hashable, Sendable {
 @Observable
 public final class AppRouter {
     private var selection: String?
+    /// A Board approval summary asks the selected transcript to reveal its live request.
+    public private(set) var pendingApprovalReveal: String?
     public var inspectorPath: [InspectorPage] = [] {
         didSet { if inspectorPath != oldValue { unresolvedAgentID = nil } }
     }
@@ -143,6 +145,7 @@ public final class AppRouter {
         set {
             guard newValue != selection else { return }
             selection = newValue
+            pendingApprovalReveal = nil
             path = []
             if case .overview = sheet { sheet = nil }
             selectionChanged?(newValue)
@@ -151,11 +154,43 @@ public final class AppRouter {
 
     /// Opens a session's conversation.
     public func open(_ ref: String) {
+        pendingApprovalReveal = nil
         if ref == selection, case .overview = sheet {
             dismissSheet()
             path = []
         }
         selectedSession = ref
+    }
+
+    /// Opens `ref`'s conversation. When `ref` is the session already
+    /// selected beneath what is pushed inside it, that push pops instead,
+    /// so the selected conversation shows again — the triage control's way
+    /// back to the session a link led out of. Under the overview sheet the
+    /// pushed conversation lives in the inspector, and `open` already drops
+    /// the sheet for the session it has selected.
+    public func openOrPop(to ref: String) {
+        if ref == selectedSession, visibleConversation != ref {
+            if case .overview = sheet {
+                open(ref)
+                return
+            }
+            pendingApprovalReveal = nil
+            conversationStack = []
+            return
+        }
+        open(ref)
+    }
+
+    /// Opens the owning conversation at a pending approval, once its thread is read.
+    public func openApproval(_ ref: String) {
+        open(ref)
+        path = []
+        pendingApprovalReveal = ref
+    }
+
+    /// Consumes the Board's request when the selected transcript can handle it.
+    public func consumeApprovalReveal(for ref: String) {
+        if pendingApprovalReveal == ref { pendingApprovalReveal = nil }
     }
 
     func followResume(from source: String, to destination: String) {

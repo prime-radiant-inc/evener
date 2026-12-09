@@ -62,6 +62,28 @@ final class OverviewTests: EvenerUITestCase {
         waitFor("overview.agent")
     }
 
+    func testSearchingAgentsFindsAndOpensAResultOnAnotherPage() {
+        launch("-demo", "paged-activity", "-session", "working", "-sheet", "overview")
+        tap("overview.directory.agents")
+        waitFor("overview.more.agents")
+        tap("overview.agents.finished")
+        let firstPageAgent = element("overview.agent", holding: "backoff-load-test")
+        let result = element("overview.agent", holding: "retry-survey")
+        waitFor(firstPageAgent)
+        XCTAssertFalse(result.exists)
+
+        let search = waitFor(app.searchFields.firstMatch)
+        search.tap()
+        search.typeText("retry-survey")
+        waitFor(result)
+        XCTAssertFalse(firstPageAgent.exists)
+        result.tap()
+
+        let sheet = waitFor("sheet.overview")
+        waitFor(element("conversation.agentIdentity", holding: "retry-survey"))
+        waitFor(first("transcript.row.", in: sheet))
+    }
+
     func testReadOnlyAgentInfoKeepsItsTasksAndSubtreeInScope() {
         launch("-demo", "idle", "-session", "long", "-sheet", "overview")
         let sheet = waitFor("sheet.overview")
@@ -75,6 +97,7 @@ final class OverviewTests: EvenerUITestCase {
         let prompt = waitFor(sheet.descendants(matching: .any)["transcript.row.user"].firstMatch).label
         XCTAssertFalse(sheet.descendants(matching: .any)["dock.field"].exists)
         waitFor(sheet.buttons["conversation.overview"].firstMatch).tap()
+        tap("conversation.overview.details")
 
         let agents = waitFor("overview.directory.agents")
         // The sole child of the parent has no agents of its own.
@@ -115,6 +138,7 @@ final class OverviewTests: EvenerUITestCase {
         let draft = "Check the oldest delivery"
         type(draft, into: "dock.field")
         tap("conversation.overview")
+        tap("conversation.overview.details")
         tap("overview.directory.agents")
         waitFor("overview.agent")
         tap("overview.sections")
@@ -125,6 +149,39 @@ final class OverviewTests: EvenerUITestCase {
         tap("sheet.overview.done")
         waitUntilGone(element("sheet.overview"))
         XCTAssertEqual(waitFor("dock.field").value as? String, draft)
+    }
+
+    /// The conversation's list.bullet menu lands on a section directly.
+    /// Back returns to the directory, and Session details opens that
+    /// directory with its Files row from the conversation.
+    func testTheConversationMenuOpensASectionAndSessionDetails() {
+        launch("-demo", "-session", "working")
+
+        tap("conversation.overview")
+        waitFor("conversation.section.agents")
+        shot("conversation-sections-menu")
+        tap("conversation.section.agents")
+        scrollTo("overview.agent")
+        tap("BackButton")
+        waitFor("overview.directory.agents")
+        tap("sheet.overview.done")
+        waitUntilGone(element("sheet.overview"))
+
+        for (section, row) in [("jobs", "overview.job"), ("tasks", "overview.task")] {
+            tap("conversation.overview")
+            tap("conversation.section.\(section)")
+            scrollTo(row)
+            tap("BackButton")
+            waitFor("overview.directory.agents")
+            tap("sheet.overview.done")
+            waitUntilGone(element("sheet.overview"))
+        }
+
+        tap("conversation.overview")
+        tap("conversation.overview.details")
+        waitFor("overview.directory.agents")
+        scrollTo("overview.directory.files").tap()
+        waitFor("files.folder.docs")
     }
 
     func testTaskAndWatchDetailsKeepTheOverviewOpen() {
@@ -157,6 +214,7 @@ final class OverviewTests: EvenerUITestCase {
         tap("sheet.overview.done")
         waitUntilGone(element("sheet.overview"))
         tap("conversation.overview")
+        tap("conversation.overview.details")
         scrollTo("overview.directory.notes").tap()
         let reopened = scrollTo("overview.note")
         XCTAssertTrue((reopened.value as? String ?? "").contains("Ping me first."))

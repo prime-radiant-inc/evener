@@ -1,6 +1,5 @@
 import AppWireTypes
 import EvenerCore
-import EvenerMarkdown
 import Foundation
 import SwiftUI
 
@@ -66,20 +65,6 @@ func codeLanguage(of path: String?) -> String? {
     guard let path else { return nil }
     let ext = (path as NSString).pathExtension.lowercased()
     return ext.isEmpty ? nil : ext
-}
-
-extension UnifiedDiff {
-    /// The diff as patch text again, for copying and sharing.
-    var patchText: String {
-        lines.map { line in
-            switch line.kind {
-            case .added: "+" + line.text
-            case .removed: "-" + line.text
-            case .context: " " + line.text
-            case .fileHeader, .hunkHeader, .noNewlineMarker: line.text
-            }
-        }.joined(separator: "\n")
-    }
 }
 
 /// How long something took, to the second or, under one, to the millisecond.

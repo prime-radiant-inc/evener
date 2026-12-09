@@ -1,7 +1,7 @@
 package jobstore
 
 import (
-	"sort"
+	"slices"
 	"time"
 )
 
@@ -17,7 +17,7 @@ func Reconcile(records map[string]*JobRecord, liveJobIDs map[string]bool, now ti
 			lost = append(lost, id)
 		}
 	}
-	sort.Strings(lost)
+	slices.Sort(lost)
 
 	events := make([]Event, 0, len(lost))
 	for _, id := range lost {

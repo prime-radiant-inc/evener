@@ -1,9 +1,10 @@
 package registry
 
 import (
+	"cmp"
 	"maps"
 	"reflect"
-	"sort"
+	"slices"
 	"strings"
 )
 
@@ -131,11 +132,11 @@ func matchesAnyGlob(patterns []string, id string) bool {
 // specific pattern applies last and wins (spec §4.1).
 func sortGlobs(patterns []string) []string {
 	out := append([]string(nil), patterns...)
-	sort.SliceStable(out, func(i, j int) bool {
-		if len(out[i]) != len(out[j]) {
-			return len(out[i]) < len(out[j])
+	slices.SortStableFunc(out, func(a, b string) int {
+		if c := cmp.Compare(len(a), len(b)); c != 0 {
+			return c
 		}
-		return out[i] < out[j]
+		return cmp.Compare(a, b)
 	})
 	return out
 }

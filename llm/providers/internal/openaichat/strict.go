@@ -6,7 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"reflect"
-	"sort"
+	"slices"
 	"strings"
 )
 
@@ -409,7 +409,7 @@ func alternativesType(raw any, allowContainerAndMulti bool) (any, bool) {
 	for name := range seen {
 		names = append(names, name)
 	}
-	sort.Strings(names)
+	slices.Sort(names)
 	return names, true
 }
 
@@ -1448,7 +1448,7 @@ func strictifyJSONSchemaInPlace(m map[string]any) {
 		for k := range props {
 			keys = append(keys, k)
 		}
-		sort.Strings(keys)
+		slices.Sort(keys)
 		m["required"] = keys
 
 		// Recurse into property schemas.

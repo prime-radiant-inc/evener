@@ -13,13 +13,15 @@ import (
 )
 
 // DefaultMaxLineBytes is the per-line cap ScanEvents/ScanEventsFrom apply
-// when a call leaves ScanLimits.MaxLineBytes at 0. 128 MiB matches
-// agent's transcript.DefaultMaxLineBytes: jobstore.Event carries only modest
-// string fields (command, description, task, paths), so no legitimate line
-// is expected to come remotely close to this — it exists to bound a single
-// pathologically long or corrupt line's memory cost, independent of
-// however large the surrounding file legitimately is.
-const DefaultMaxLineBytes = 128 << 20
+// when a call leaves ScanLimits.MaxLineBytes at 0. A job event carries only
+// bounded strings from tool arguments — the raw argument payload is capped at
+// tool.MaxToolArgumentBytes (2 MiB) before decoding — plus a delegate's
+// terminal structured result, capped at
+// delegatestore.MaxTerminalStructuredResultBytes (1 MiB), so no legitimate
+// line approaches this cap. It exists to bound a single pathologically long or
+// corrupt line's memory cost, independent of however large the surrounding
+// file legitimately is.
+const DefaultMaxLineBytes = 8 << 20
 
 // openScanEventsFile opens a journal for scanning; a test swaps it to
 // observe the reads a scan issues. Production never assigns it.

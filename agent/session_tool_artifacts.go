@@ -94,6 +94,9 @@ func (s *Session) retainToolArtifact(res *tool.ExecResult) string {
 	if !res.Truncated {
 		return ""
 	}
+	if res.ArtifactRetentionHandled {
+		return res.PreRetainedArtifactRef
+	}
 	// A nil store is the degraded session: its retention is unavailable for the
 	// same reason a failed Put is, so both take the same tail.
 	ref, err := s.putArtifact(res.RecoverableOutput)
@@ -101,9 +104,12 @@ func (s *Session) retainToolArtifact(res *tool.ExecResult) string {
 		res.Output += "\n[retention_failed: full output could not be retained]"
 		return ""
 	}
-	res.Output += "\nFull output: " + ref +
-		"\nRead with: read_transcript(transcript_ref=\"" + ref + "\")"
+	res.Output += "\n" + artifactTranscriptFooter(ref)
 	return ref
+}
+
+func artifactTranscriptFooter(ref string) string {
+	return "Full output: " + ref + "\nRead with: read_transcript(transcript_ref=\"" + ref + "\")"
 }
 
 // putArtifact stores recoverable output, reporting a degraded session (no

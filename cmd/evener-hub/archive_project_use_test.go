@@ -318,7 +318,7 @@ func TestSnapshotWakeUnarchivesProjectUsedByANewSession(t *testing.T) {
 	t.Cleanup(func() { hubNavigationInputs = old })
 	var derived map[hubcore.ArchiveKey]bool
 	oldDerive := hubDeriveNavigationAttention
-	hubDeriveNavigationAttention = func(_ []schema.SessionMeta, _ []hubcore.LiveEntry, decisions map[hubcore.ArchiveKey]bool) (map[string]appwire.AttentionEntry, appwire.AttentionSummary) {
+	hubDeriveNavigationAttention = func(_ *hubcore.RootIndex, _ func(string) (schema.SessionMeta, bool), _ []hubcore.LiveEntry, decisions map[hubcore.ArchiveKey]bool) (map[string]appwire.AttentionEntry, appwire.AttentionSummary) {
 		derived = decisions
 		return nil, appwire.AttentionSummary{}
 	}
@@ -328,7 +328,7 @@ func TestSnapshotWakeUnarchivesProjectUsedByANewSession(t *testing.T) {
 	defer server.Close()
 	store := newArchiveDecisionStore(t)
 	project := archiveProject(t, store, "", decided)
-	runHubAttention(t.Context(), web, store, hubcore.NewAttentionWatcher(func(appwire.AttentionChangedPayload) {}))
+	runHubAttention(t.Context(), web, store, hubcore.NewAttentionWatcher(func(appwire.AttentionChangedPayload) {}), &wakeRevisionGate{})
 	assertProjectUnarchived(t, store, project)
 	if archived, ok := derived[project]; !ok || archived {
 		t.Fatalf("attention derive saw project decision = (%t, present=%t), want the unarchived flag", archived, ok)

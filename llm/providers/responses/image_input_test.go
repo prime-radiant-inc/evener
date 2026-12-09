@@ -212,3 +212,24 @@ func TestNormalizeImageInput_RejectsCorruptLaterGIFFrame(t *testing.T) {
 		t.Fatal("normalizeImageInput passed through a GIF with a corrupt later frame")
 	}
 }
+
+func TestToolResultHasProviderImage(t *testing.T) {
+	t.Parallel()
+	png := rasterFixturePNG(t)
+	for _, tc := range []struct {
+		name   string
+		result *llm.ToolResultData
+		want   bool
+	}{
+		{"nil result", nil, false},
+		{"no image data", &llm.ToolResultData{ImageMediaType: "image/png"}, false},
+		// An empty media type reads as the image default the tool layer
+		// applies, so image data alone still counts.
+		{"unclaimed media type", &llm.ToolResultData{ImageData: png}, true},
+		{"non-image media type", &llm.ToolResultData{ImageData: png, ImageMediaType: "application/pdf"}, false},
+	} {
+		if got := toolResultHasProviderImage(tc.result); got != tc.want {
+			t.Errorf("%s: toolResultHasProviderImage = %v, want %v", tc.name, got, tc.want)
+		}
+	}
+}

@@ -3,6 +3,7 @@ package doctor
 import (
 	"context"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 
@@ -278,7 +279,7 @@ func orderedWatchIDs(registry map[string]*jobstore.WatchRecord, terminals map[st
 			seen[id] = true
 		}
 	}
-	sort.Strings(ids)
+	slices.Sort(ids)
 	return ids
 }
 

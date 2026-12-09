@@ -3,11 +3,14 @@
 package execenv
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
+	"strconv"
+	"strings"
 	"syscall"
 	"testing"
 	"time"
@@ -145,4 +148,62 @@ func TestStreamCommandWaitReapsRedirectingBackgroundChildAfterLeaderExit(t *test
 	}
 
 	assertHeartbeatStopped(t, heartbeat)
+}
+
+// TestStreamCommandWaitReturnsWithSetsidPipeHolder proves that a descendant
+// calling setsid (escaping the command's process group, such as a service
+// daemon like `mailman start` or `su`) while still holding inherited stdout/
+// stderr pipes cannot deadlock StreamCommand.Wait. waitForStreamPipeClose must
+// keep the pipe in non-blocking netpoller mode so forceCloseOutput's Close()
+// immediately wakes the blocked io.Copy reader.
+func TestStreamCommandWaitReturnsWithSetsidPipeHolder(t *testing.T) {
+	if _, err := execLookPath("setsid"); err != nil {
+		t.Skip("setsid not available")
+	}
+	dir := t.TempDir()
+	pidFile := filepath.Join(dir, "daemon.pid")
+	script := fmt.Sprintf(
+		"printf 'before-daemon\\n'; setsid sh -c 'echo $$ > %q; sleep 0.2; printf \"after-leader-exit\\n\"; exec sleep 60' & while [ ! -s %q ]; do sleep 0.01; done; exit 0",
+		pidFile, pidFile,
+	)
+
+	var out bytes.Buffer
+	env := reapStreamTestEnv(t, dir)
+	handle, err := env.StreamCommand(context.Background(), script, dir, nil, &out)
+	if err != nil {
+		t.Fatalf("stream: %v", err)
+	}
+	t.Cleanup(func() {
+		_ = syscall.Kill(-handle.Pid, syscall.SIGKILL)
+		if raw, err := os.ReadFile(pidFile); err == nil {
+			if pid, err := strconv.Atoi(strings.TrimSpace(string(raw))); err == nil && pid > 0 {
+				_ = syscall.Kill(pid, syscall.SIGKILL)
+			}
+		}
+	})
+
+	type waitOutcome struct {
+		code int
+		err  error
+	}
+	waitDone := make(chan waitOutcome, 1)
+	go func() {
+		code, err := handle.Wait()
+		waitDone <- waitOutcome{code: code, err: err}
+	}()
+
+	select {
+	case res := <-waitDone:
+		if res.err != nil {
+			t.Fatalf("Wait returned error: %v", res.err)
+		}
+		if res.code != 0 {
+			t.Fatalf("Wait exit code = %d, want 0", res.code)
+		}
+		if !strings.Contains(out.String(), "before-daemon") {
+			t.Fatalf("captured output %q missing before-daemon", out.String())
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("Wait deadlocked with setsid descendant holding output pipe open")
+	}
 }

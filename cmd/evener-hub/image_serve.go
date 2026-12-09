@@ -58,7 +58,7 @@ func (s *WebServer) handleSessionImage(w http.ResponseWriter, r *http.Request, s
 		http.NotFound(w, r)
 		return
 	}
-	transcriptPath := schema.SessionTranscriptPath(entry.StateDir, entry.Meta.ID)
+	transcriptPath := schema.SessionTranscriptPath(entry.StateDir, entry.Row().ID)
 	data, mediaType, ok, err := findImageInTranscript(transcriptPath, sha)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)

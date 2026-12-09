@@ -34,30 +34,73 @@ func TrimTrailingPartial(b []byte) []byte {
 	return b
 }
 
+func trimLeadingPartial[S ~string | ~[]byte](s S) S {
+	i := 0
+	for i < len(s) && i < utf8.UTFMax-1 && !utf8.RuneStart(s[i]) {
+		i++
+	}
+	return s[i:]
+}
+
 // TrimLeadingPartial drops UTF-8 continuation bytes left dangling at the START
 // of a byte slice cut at an arbitrary offset. It drops at most three: that is the
 // longest continuation run a 4-byte rune can leave behind a cut, so output that
 // is not UTF-8 at all keeps every byte past that bound instead of having a whole
 // run of 0x80-0xBF bytes eaten.
 func TrimLeadingPartial(b []byte) []byte {
-	i := 0
-	for i < len(b) && i < utf8.UTFMax-1 && !utf8.RuneStart(b[i]) {
-		i++
+	return trimLeadingPartial(b)
+}
+
+// TrimLeadingPartialString is TrimLeadingPartial for a string slice, avoiding a
+// round-trip through []byte.
+func TrimLeadingPartialString(s string) string {
+	return trimLeadingPartial(s)
+}
+
+// cutAtMost bounds s to at most maxBytes bytes without splitting a rune: when
+// the limit lands inside a rune, the cut walks back to that rune's start. A
+// stray continuation run — bytes that decode as no rune's tail, as in
+// non-UTF-8 output — is dropped whole, but a rune that fits before it is kept.
+func cutAtMost[S ~string | ~[]byte](s S, maxBytes int) S {
+	if len(s) <= maxBytes {
+		return s
 	}
-	return b[i:]
+	at := max(maxBytes, 0)
+	for at > 0 && !utf8.RuneStart(s[at]) {
+		at--
+	}
+	// The walk can stop on a rune that still fits: when the budget edge lands
+	// in a stray continuation run (no lead byte precedes those bytes to stop
+	// it earlier), the rune before the run is complete inside the budget and
+	// belongs in the output, ASCII or multi-byte alike. Keep it when it
+	// decodes whole. A straddling rune fails that decode inside the budget and
+	// is dropped as before.
+	if at < maxBytes {
+		// DecodeRuneInString takes a concrete type, and only the first UTFMax
+		// bytes of the candidate rune can be inside the budget anyway.
+		end := min(at+utf8.UTFMax, maxBytes)
+		if r, size := utf8.DecodeRuneInString(string(s[at:end])); r != utf8.RuneError || size > 1 {
+			at += size
+		}
+	}
+	return s[:at]
 }
 
 // Cut bounds s to at most maxBytes bytes without splitting a rune: when the
 // limit lands inside a rune, the cut walks back to that rune's start.
 func Cut(s string, maxBytes int) string {
-	if len(s) <= maxBytes {
-		return s
+	return cutAtMost(s, maxBytes)
+}
+
+// CutBytes is Cut for byte slices, so byte-oriented callers share one set of
+// boundary semantics. maxBytes <= 0 yields nil rather than an empty slice: a
+// zero budget reads as no content, never an empty token, at the call sites
+// that display it.
+func CutBytes(raw []byte, maxBytes int) []byte {
+	if maxBytes <= 0 {
+		return nil
 	}
-	cut := max(maxBytes, 0)
-	for cut > 0 && !utf8.RuneStart(s[cut]) {
-		cut--
-	}
-	return s[:cut]
+	return cutAtMost(raw, maxBytes)
 }
 
 // OneLine turns newlines into spaces and drops carriage returns so a summary

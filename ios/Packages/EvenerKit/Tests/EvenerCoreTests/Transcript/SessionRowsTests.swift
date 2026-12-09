@@ -140,12 +140,6 @@ private func shape(_ rows: [TranscriptRow]) -> [String] {
         #expect(rows.last?.key == "step:call_b")
     }
 
-    @Test func theLiveRunIsTheActiveTurnsLastRun() {
-        let rows = session([tool("a", "read_file", turnId: "t1"), tool("b", "grep", turnId: "t2")], turns: [])
-        #expect(TranscriptRows.liveRunID(rows, activeTurnId: "t2") == "run:b")
-        #expect(TranscriptRows.liveRunID(rows, activeTurnId: nil) == nil)
-        #expect(TranscriptRows.liveRunID(rows, activeTurnId: "t3") == nil)
-    }
 }
 
 @Suite struct SessionTimeMarkerTests {
@@ -194,88 +188,6 @@ private func shape(_ rows: [TranscriptRow]) -> [String] {
             [tool("a", "read_file", turnId: "turn_1"), tool("b", "grep", turnId: "turn_2")],
             turns: [timedTurn("turn_1", at(12, 0), at(12, 5)), timedTurn("turn_2", at(12, 8))])
         #expect(shape(rows) == ["time:turn_1", "run:a", "run:b"])
-    }
-}
-
-@Suite struct RunSummaryTests {
-    private func summary(_ items: [ItemModel]) -> RunSummary? {
-        guard case .run(let run) = session(items).first?.content else { return nil }
-        return run.summary
-    }
-
-    @Test func countsStepsByFamilyInFirstAppearanceOrderWithFailures() {
-        let result = summary([
-            tool("a", "read_file"), tool("b", "read_file"), tool("c", "shell", status: "failed") {
-                $0.argumentsJSON = #"{"command":"go test ./agent/..."}"#
-            }, tool("d", "edit_file"),
-        ])
-        #expect(result?.steps == 4)
-        #expect(result?.failed == 1)
-        #expect(result?.parts.map(\.family) == [.read, .shell, .edit])
-        #expect(result?.parts.map(\.count) == [2, 1, 1])
-        #expect(result?.parts.map(\.failed) == [0, 1, 0])
-        #expect(result?.parts[1].name == "go test")
-    }
-
-    @Test func namesAProgramOnlyWhenEveryCommandNamesTheSameOne() {
-        func shell(_ id: String, _ command: String) -> ItemModel {
-            tool(id, "shell") { $0.argumentsJSON = "{\"command\":\"\(command)\"}" }
-        }
-        #expect(summary([shell("a", "ls -la"), shell("b", "ls")])?.parts.first?.name == "ls")
-        #expect(summary([shell("a", "ls"), shell("b", "make test")])?.parts.first?.name == nil)
-        #expect(summary([shell("a", "ls"), tool("b", "shell")])?.parts.first?.name == nil)
-        #expect(programOf("go test ./agent/...") == "go test")
-        #expect(programOf("ls -la") == "ls")
-        #expect(programOf("  ") == nil)
-    }
-
-    @Test func saysHowLongOnlyWhenEveryStepIsTimed() {
-        let timed = summary([
-            tool("a", "read_file") {
-                $0.startedAt = at(12, 0)
-                $0.completedAt = at(12, 1)
-            },
-            tool("b", "grep") {
-                $0.startedAt = at(12, 2)
-                $0.completedAt = at(12, 8)
-            },
-        ])
-        #expect(timed?.duration == TimeInterval(480))
-        let partial = summary([
-            tool("a", "read_file") {
-                $0.startedAt = at(12, 0)
-                $0.completedAt = at(12, 1)
-            },
-            tool("b", "grep"),
-        ])
-        #expect(partial?.duration == nil)
-    }
-
-    @Test func plainToolsMcpServersTasksMemoryAndQuestionsCountTheirOwnWay() {
-        let result = summary([
-            tool("m1", "github__create_issue"), tool("m2", "github__list_issues"), tool("x", "reindex_workspace"),
-            tool("t", "task_list") { $0.argumentsJSON = #"{"add":[{"description":"x"}]}"# },
-            tool("w", "memory_write"), tool("r", "memory_read"),
-        ])
-        let parts = result?.parts ?? []
-        #expect(parts.map(\.family) == [.mcp, .tool, .tasks, .memory])
-        #expect(parts[0].name == "github")
-        #expect(parts[0].count == 2)
-        #expect(parts[1].toolName == "reindex_workspace")
-        #expect(parts[2].changedTasks)
-        #expect(parts[3].count == 2)
-        #expect(parts[3].memoryChanges == 1)
-    }
-
-    @Test func aPartNamesOnlyARealTool() {
-        let result = summary([
-            makeItem("n", "commandExecution", turnId: "turn_1"),
-            makeItem("i", "commandExecution", turnId: "turn_1") { $0.description = "Reindex the workspace" },
-            makeItem("u", "futureItem", turnId: "turn_1"),
-        ])
-        let parts = result?.parts ?? []
-        #expect(parts.count == 3)
-        #expect(parts.allSatisfy { $0.family == .tool && $0.toolName == nil })
     }
 }
 

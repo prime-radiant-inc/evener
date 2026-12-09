@@ -13,6 +13,7 @@ final class EvidenceTests: EvenerUITestCase {
         field.typeText(draft)
         XCTAssertEqual(field.value as? String, draft)
         tap("conversation.overview")
+        tap("conversation.overview.details")
         waitFor("sheet.overview.done")
         tap("overview.directory.files")
         tap("files.folder.docs")
@@ -102,11 +103,7 @@ final class EvidenceTests: EvenerUITestCase {
         let draft = "Check the retry window."
         type(draft, into: "dock.field")
         let transcript = waitFor("transcript")
-        let open = element("transcript.step.file.retry-budget.md")
-        for _ in 0..<9 {
-            if open.isHittable { break }
-            transcript.swipeDown()
-        }
+        let open = first("transcript.step.file.retry-budget.md", in: revealRecordedCall("write_file"))
         XCTAssertTrue(open.isHittable)
         open.tap()
         let file = waitFor("file.contents")
@@ -266,6 +263,7 @@ final class EvidenceTests: EvenerUITestCase {
 
     func testCopyOffersEachPartOfTheEvidence() {
         openEvidence("shell")
+        XCTAssertTrue(waitFor("evidence.share").isHittable)
         tap("evidence.copy")
         waitFor("evidence.copyItem")
         XCTAssertEqual(app.descendants(matching: .any).matching(identifier: "evidence.copyItem").count, 2)
@@ -273,6 +271,8 @@ final class EvidenceTests: EvenerUITestCase {
         // Copying closes the menu.
         element("evidence.copyItem").tap()
         waitUntilGone(element("evidence.copyItem"))
+        tap("BackButton")
+        waitFor("conversation.find")
     }
 
     func testEvidenceTurnsWithTheDevice() {

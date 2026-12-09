@@ -30,6 +30,10 @@ linters:
     - durationcheck
     - errname
     - errorlint
+    # The sort package's typed helpers (sort.Strings/Ints/Float64s) are
+    # banned in favor of slices.Sort; modernize cannot flag them, so
+    # forbidigo holds the idiom.
+    - forbidigo
     - gocheckcompilerdirectives
     - gocritic
     - misspell
@@ -52,6 +56,10 @@ linters:
     - unconvert
     - usestdlibvars
   settings:
+    forbidigo:
+      forbid:
+        - pattern: ^sort\.(Strings|Ints|Float64s)$
+          msg: use slices.Sort
     nolintlint:
       require-explanation: true
       require-specific: true

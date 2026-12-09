@@ -98,6 +98,15 @@ func TestNewDerivesCorrectKind(t *testing.T) {
 		{"GoalContinuation", events.GoalContinuationData{Text: "continue"}, events.EventGoalContinuation},
 		{"GoalEnded", events.GoalEndedData{Status: "done", Iterations: 1}, events.EventGoalEnded},
 		{"GoalUpdated", events.GoalUpdatedData{Goal: &events.GoalStateData{Objective: "ship", Status: "active"}}, events.EventGoalUpdated},
+		{"CodeCallActivity", events.CodeCallActivityData{
+			OuterCallID: "call-1",
+			CellID:      "cell-1",
+			Kind:        "phase",
+			Name:        "load",
+			Intent:      "load",
+			Phase:       "load",
+			Status:      "started",
+		}, events.EventCodeCallActivity},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -134,6 +143,7 @@ func TestEventKindWireStrings(t *testing.T) {
 		{events.EventWarning, "WARNING"},
 		{events.EventError, "ERROR"},
 		{events.EventDelegateUpdated, "DELEGATE_UPDATED"},
+		{events.EventCodeCallActivity, "code_call_activity"},
 	}
 	for _, tt := range tests {
 		if string(tt.kind) != tt.want {

@@ -824,6 +824,14 @@ func (s *RemoteHubSource) translateOutWithCapabilities(out any, forwarded func()
 	case *appwire.JobsGetResponse:
 		response.Data.OwnerRef = s.translateNestedRef(response.Data.OwnerRef)
 		response.Data.TranscriptRef = s.translateNestedRef(response.Data.TranscriptRef)
+	case *appwire.JobsOutputResponse:
+		// The output page's job rider is the same projection jobs/get returns,
+		// so its refs translate by the same rule; page bytes and omitted riders
+		// (older daemons) pass through untouched.
+		if job := response.Data.Job; job != nil {
+			job.OwnerRef = s.translateNestedRef(job.OwnerRef)
+			job.TranscriptRef = s.translateNestedRef(job.TranscriptRef)
+		}
 	}
 	return nil
 }

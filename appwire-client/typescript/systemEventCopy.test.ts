@@ -92,18 +92,18 @@ test("says a human's Allow or Deny in the tool's short action, else keeps the da
   );
 });
 
-test("keeps clean quiet_yield as one line and folds demoted commentary behind its label", () => {
-  expect(systemEventWords({ eventKind: "quiet_yield", text: "quiet-label", raw: undefined })).toEqual({
-    text: "quiet-label",
+test("keeps a quiet_yield as one flat line and carries demoted commentary beside its note", () => {
+  expect(systemEventWords({ eventKind: "quiet_yield", text: "quiet-note", raw: undefined })).toEqual({
+    text: "quiet-note",
   });
-  expect(systemEventWords({ eventKind: "quiet_yield", text: "quiet-label", raw: { commentary: "   " } })).toEqual({
-    text: "quiet-label",
+  expect(systemEventWords({ eventKind: "quiet_yield", text: "quiet-note", raw: { commentary: "   " } })).toEqual({
+    text: "quiet-note",
   });
   expect(
     systemEventWords({
       eventKind: "quiet_yield",
-      text: "quiet-label",
+      text: "quiet-note",
       raw: { commentary: "  commentary-sentinel  " },
     }),
-  ).toEqual({ text: "commentary-sentinel", label: "quiet-label", rendersMarkdown: true });
+  ).toEqual({ text: "quiet-note", commentary: "commentary-sentinel" });
 });

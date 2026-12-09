@@ -32,30 +32,31 @@
   padding-inline: var(--space-3);
 }
 
-/* The job's command, pinned above the output in the same shell command block
- * the transcript's shell rows use; flex:none keeps it out of the log's own
- * scroll. The command is unbounded by nature - a generated script wraps to
- * dozens of lines in a narrow column - so the block is capped at a share of
- * the column and scrolls inside itself. Uncapped, it takes the whole column:
- * .joblog flexes into whatever is left, and a zero-height scroll port makes
- * the virtual list render no rows at all. The output keeps the majority, and
- * min-height:0 lets the cap bite without making .joblogCommand itself the
- * scroll container: instead, CodeBlock shrinks and scrolls inside its own
- * <pre> (via the --codeblock-* host seams) so the top-right Copy/language
- * header stays pinned above the scrolled lines rather than scrolling out of
- * view. */
+/* The job's command, the log's first row: it rides the same scroller as the
+ * output and scrolls away with it, in the same shell command block the
+ * transcript's shell rows use. No cap and no inner scrollbar - the command
+ * is unbounded by nature, and the pane's single scroll surface owns it. */
 .joblogCommand {
-  flex: 0 0 auto;
-  display: flex;
-  flex-direction: column;
-  max-height: 40%;
-  min-height: 0;
-  --codeblock-flex-shrink: 1;
-  --codeblock-overflow: clip;
-  --codeblock-overflow-y: auto;
-  --codeblock-overflow-x: clip;
   padding: var(--space-2) var(--space-3);
   border-bottom: 1px solid var(--edge);
+}
+
+/* The pane body's top band: the full stated intent, wrapping (the pane title
+ * above stays the one-line tab label; this band is where the whole intent
+ * reads). */
+.joblogIntent {
+  padding: var(--space-2) var(--space-3) 0;
+  color: var(--ink-hi);
+  overflow-wrap: anywhere;
+}
+
+/* The metadata line under the status strip: refresh, copy job id, and the
+ * jump back to the log's live tail. */
+.joblogMeta {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  padding: 0 var(--space-3) var(--space-1);
 }
 
 .joblogNote {

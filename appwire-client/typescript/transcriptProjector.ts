@@ -437,8 +437,8 @@ function eligibleDisclosure(item: ItemModel): boolean {
   // Full's open-everything baseline; only an explicit reader choice opens it.
   // Keeping it out of the baseline inventory is that posture's other half.
   if (isMemoryContextNotice(item)) return false;
-  // Demoted quiet-yield commentary stays collapsed until the reader opens it,
-  // even at the Full preset.
+  // A quiet yield renders flat on every client - no component gives its
+  // item a disclosure - so its id never joins an expansion baseline.
   if (item.type === "systemMessage" && isQuietYield(item)) return false;
   // A visible system item may be a scaffold or a grouped diagnostic row. Keep
   // its source id available to the disclosure layer; grouping happens after

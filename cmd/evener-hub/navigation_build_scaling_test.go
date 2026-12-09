@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"primeradiant.com/evener/agent/schema"
+	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hubcore"
 	"primeradiant.com/evener/identifier"
 	"primeradiant.com/evener/rendezvous"
@@ -217,6 +218,36 @@ func BenchmarkNavigationCapture(b *testing.B) {
 	}
 }
 
+// BenchmarkNavigationWakeUnchanged measures the replayed idle wake: the
+// revision matches the last completed wake's, so the tick republishes the
+// broker's last view and re-resolves project identity (rebuilding only on
+// drift) instead of rebuilding the snapshot and re-deriving attention.
+// BenchmarkNavigationWakeChanged is the same wake with the revision moved
+// first, the poke shape: it rebuilds the snapshot and re-derives attention
+// from it.
+func BenchmarkNavigationWakeUnchanged(b *testing.B) {
+	benchmarkNavigationWake(b, func(*hubcore.InputsVersion) {})
+}
+
+func BenchmarkNavigationWakeChanged(b *testing.B) {
+	benchmarkNavigationWake(b, func(inputs *hubcore.InputsVersion) { inputs.Bump() })
+}
+
+func benchmarkNavigationWake(b *testing.B, beforeWake func(*hubcore.InputsVersion)) {
+	web := navigationScalingFixture(b, 150, 5000)
+	inputs := &hubcore.InputsVersion{}
+	web.cfg.Inputs = inputs
+	archive := closeOnCleanup(b, hubcore.NewArchiveStore(filepath.Join(b.TempDir(), "index.db")))
+	watcher := hubcore.NewAttentionWatcher(func(appwire.AttentionChangedPayload) {})
+	gate := &wakeRevisionGate{}
+	runHubAttention(b.Context(), web, archive, watcher, gate)
+	b.ResetTimer()
+	for range b.N {
+		beforeWake(inputs)
+		runHubAttention(b.Context(), web, archive, watcher, gate)
+	}
+}
+
 // A past session with incomplete ancestry that no incompatible or unconfirmed
 // daemon can own must not withdraw rename from every other local session.
 func TestNavigationOrphanSubagentDoesNotDisableRename(t *testing.T) {
@@ -243,7 +274,11 @@ func TestNavigationOwnershipWalksOnlyAffectedSessions(t *testing.T) {
 	daemon := web.cfg.Roster.List()[0]
 	child, grandchild := mustSessionID(t), mustSessionID(t)
 	now := time.Now()
-	metas := web.cfg.Past.AllMetas()
+	rows := web.cfg.Past.Rows()
+	metas := make([]schema.SessionMeta, 0, len(rows)+2)
+	for _, row := range rows {
+		metas = append(metas, row.Meta())
+	}
 	metas = append(metas,
 		schema.SessionMeta{ID: child, ParentSessionID: daemon.SessionID, JobTreeRootSessionID: daemon.SessionID, CreatedAt: now.Add(-time.Hour), UpdatedAt: now},
 		schema.SessionMeta{ID: grandchild, ParentSessionID: child, JobTreeRootSessionID: daemon.SessionID, CreatedAt: now.Add(-time.Hour), UpdatedAt: now},

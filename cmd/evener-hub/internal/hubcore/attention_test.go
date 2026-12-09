@@ -1,6 +1,8 @@
 package hubcore
 
 import (
+	"fmt"
+	"reflect"
 	"testing"
 	"time"
 
@@ -303,4 +305,108 @@ func TestDeriveAttentionSkipsALiveEntryWithoutSession(t *testing.T) {
 	if _, ok := attn["abcdefghijklmnop"]; !ok || len(attn) != 1 {
 		t.Fatalf("attention = %#v, want exactly the sessioned entry", attn)
 	}
+}
+
+// attentionSourcesFixture is a derive input exercising every part the shared
+// sources must serve: a root with a running subagent, an awaiting root with a
+// pending question, an archived root suppressed by decision, and a pathless
+// live row.
+func attentionSourcesFixture() ([]schema.SessionMeta, []LiveEntry, map[ArchiveKey]bool) {
+	now := time.Now()
+	metas := []schema.SessionMeta{
+		{ID: "root-sub", UpdatedAt: now, EnvInfo: schema.EnvironmentInfo{WorkingDir: "/p/one"}},
+		{ID: "sub-child", UpdatedAt: now, ParentSessionID: "root-sub", IsSubagent: true, EnvInfo: schema.EnvironmentInfo{WorkingDir: "/p/one"}},
+		{ID: "root-ask", UpdatedAt: now, EnvInfo: schema.EnvironmentInfo{WorkingDir: "/p/two"}},
+		{ID: "root-gone", UpdatedAt: now, EnvInfo: schema.EnvironmentInfo{WorkingDir: "/p/gone"}},
+	}
+	live := []LiveEntry{
+		{PID: 1, SessionID: "root-sub", Status: appwire.ThreadStatusActive, RunningSubagentIDs: []string{"sub-child"}},
+		{PID: 2, SessionID: "root-ask", Status: appwire.ThreadStatusAwaiting, PendingAsk: true},
+		{PID: 3, SessionID: "root-gone", Status: appwire.ThreadStatusIdle},
+	}
+	decisions := map[ArchiveKey]bool{{Kind: "project", ID: "gone"}: true}
+	return metas, live, decisions
+}
+
+// normalizeAttentionEntries clears the per-derive PublishedAt stamps before
+// an entry comparison, as the roster broker does when comparing snapshots: a
+// refreshed derivation moment does not invalidate the entries' content
+// (attention_subscriptions.go).
+func normalizeAttentionEntries(entries map[string]appwire.AttentionEntry) map[string]appwire.AttentionEntry {
+	for id, e := range entries {
+		e.PublishedAt = 0
+		entries[id] = e
+	}
+	return entries
+}
+
+// The shared sources pair must match DeriveAttention for any decisions:
+// the wake derives the watcher's attention with archive decisions and the
+// roster's without, and each result must equal its own DeriveAttention
+// reference or shared sources drift from the single-call path.
+func TestNewAttentionSourcesMatchDeriveAttentionPerDecisions(t *testing.T) {
+	metas, live, decisions := attentionSourcesFixture()
+	roots, meta := NewAttentionSources(metas)
+	for _, tt := range []struct {
+		name      string
+		decisions map[ArchiveKey]bool
+	}{
+		{"with archive decisions", decisions},
+		{"without archive decisions", nil},
+	} {
+		sharedEntries, sharedSum := DeriveAttentionFromRoots(roots, meta, live, tt.decisions)
+		wantEntries, wantSum := DeriveAttention(metas, live, tt.decisions)
+		if !reflect.DeepEqual(normalizeAttentionEntries(sharedEntries), normalizeAttentionEntries(wantEntries)) {
+			t.Fatalf("%s: shared-sources entries = %#v, want DeriveAttention's %#v", tt.name, sharedEntries, wantEntries)
+		}
+		if sharedSum != wantSum {
+			t.Fatalf("%s: shared-sources summary = %+v, want DeriveAttention's %+v", tt.name, sharedSum, wantSum)
+		}
+	}
+}
+
+// BenchmarkWakeAttentionDerive measures one hub wake's derive cost both ways:
+// the pre-change shape of two independent DeriveAttention calls, and the
+// shared-sources shape the wake now runs — one root index and meta lookup
+// serving the watcher's derive (with archive decisions) and the roster's
+// (without). The fixture is hub-scale: 20,000 metas of 2,000 roots.
+func BenchmarkWakeAttentionDerive(b *testing.B) {
+	now := time.Now()
+	const roots, subsPerRoot = 2000, 9
+	metas := make([]schema.SessionMeta, 0, roots*(subsPerRoot+1))
+	for r := range roots {
+		rootID := fmt.Sprintf("root-%05d", r)
+		metas = append(metas, schema.SessionMeta{ID: rootID, UpdatedAt: now, EnvInfo: schema.EnvironmentInfo{WorkingDir: fmt.Sprintf("/p/%d", r%50)}})
+		for s := range subsPerRoot {
+			metas = append(metas, schema.SessionMeta{
+				ID: fmt.Sprintf("%s-sub-%02d", rootID, s), ParentSessionID: rootID, IsSubagent: true,
+				UpdatedAt: now, EnvInfo: schema.EnvironmentInfo{WorkingDir: fmt.Sprintf("/p/%d", r%50)},
+			})
+		}
+	}
+	live := make([]LiveEntry, 0, roots)
+	for r := range roots {
+		status := appwire.ThreadStatusIdle
+		if r%10 == 0 {
+			status = appwire.ThreadStatusAwaiting
+		}
+		live = append(live, LiveEntry{PID: r + 1, SessionID: fmt.Sprintf("root-%05d", r), Status: status})
+	}
+	decisions := map[ArchiveKey]bool{{Kind: "project", ID: "suppressed"}: true}
+
+	b.Run("two-derives", func(b *testing.B) {
+		b.ReportAllocs()
+		for b.Loop() {
+			DeriveAttention(metas, live, decisions)
+			DeriveAttention(metas, live, nil)
+		}
+	})
+	b.Run("shared-sources", func(b *testing.B) {
+		b.ReportAllocs()
+		for b.Loop() {
+			roots, meta := NewAttentionSources(metas)
+			DeriveAttentionFromRoots(roots, meta, live, decisions)
+			DeriveAttentionFromRoots(roots, meta, live, nil)
+		}
+	})
 }

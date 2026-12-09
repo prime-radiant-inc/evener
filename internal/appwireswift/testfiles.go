@@ -2,8 +2,9 @@ package main
 
 import (
 	"fmt"
+	"maps"
 	"reflect"
-	"sort"
+	"slices"
 	"strings"
 
 	"primeradiant.com/evener/appwire"
@@ -22,17 +23,12 @@ func testFiles(model *catalogModel) map[string]string {
 	b.WriteString("/// re-encodes it, or returns nil for a name this catalog does not generate.\n")
 	b.WriteString("func conformanceRoundTrip(typeName: String, json: Data) throws -> ConformanceResult? {\n")
 	b.WriteString("    switch typeName {\n")
-	var names []string
-	for name := range model.reg.structs {
-		names = append(names, name)
-	}
-	for name := range model.reg.enums {
-		names = append(names, name)
-	}
+	names := slices.Collect(maps.Keys(model.reg.structs))
+	names = slices.AppendSeq(names, maps.Keys(model.reg.enums))
 	for t := range handwrittenTypes {
 		names = append(names, model.reg.byType[t])
 	}
-	sort.Strings(names)
+	slices.Sort(names)
 	for _, name := range names {
 		fmt.Fprintf(&b, "    case %s:\n        return try reencode(%s.self, from: json)\n", swiftStringLiteral(name), name)
 	}

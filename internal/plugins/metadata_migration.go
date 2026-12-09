@@ -1,11 +1,12 @@
 package plugins
 
 import (
+	"cmp"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
-	"sort"
+	"slices"
 	"strings"
 	"time"
 
@@ -34,9 +35,7 @@ func (m *Manager) migrateManagedGitMetadata() []string {
 	for _, root := range m.managedRoots() {
 		entries, readProblems := collectGitEntries(root.path)
 		problems = append(problems, readProblems...)
-		sort.Slice(entries, func(i, j int) bool {
-			return pathDepth(entries[i]) > pathDepth(entries[j])
-		})
+		slices.SortFunc(entries, func(a, b string) int { return cmp.Compare(pathDepth(b), pathDepth(a)) })
 		var moved []string
 		for _, entry := range entries {
 			if isUnderMoved(entry, moved) {

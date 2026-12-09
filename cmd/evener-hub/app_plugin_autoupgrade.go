@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"sort"
+	"slices"
 	"time"
 
 	"primeradiant.com/evener/appwire"
@@ -66,7 +66,7 @@ func runPluginAutoUpgradeTick(ctx context.Context, mgr *plugins.Manager, stderr 
 	for name := range mk {
 		names = append(names, name)
 	}
-	sort.Strings(names)
+	slices.Sort(names)
 	for _, name := range names {
 		if err := pluginRefreshMarketplace(ctx, mgr, name); err != nil {
 			msg := fmt.Sprintf("refreshing marketplace %q: %v", name, err)

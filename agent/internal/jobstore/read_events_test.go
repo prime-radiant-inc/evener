@@ -513,6 +513,41 @@ func TestScanEvents_RefusesOversizedTerminatedLineViaMaxLineBytes(t *testing.T) 
 	}
 }
 
+// TestScanEvents_DefaultLineCapFitsLegitimateEvents pins the default per-line
+// cap to this journal's own record shape. A job event's strings come from tool
+// arguments, already capped at tool.MaxToolArgumentBytes (2 MiB) before JSON
+// decoding, and its structured result at 1 MiB, so a legitimate line stays
+// several megabytes below the cap; a line past the cap is corruption, and
+// buffering it costs the reader that much memory for nothing.
+func TestScanEvents_DefaultLineCapFitsLegitimateEvents(t *testing.T) {
+	dir := t.TempDir()
+	legitimate := filepath.Join(dir, "legitimate.jsonl")
+	writeScanEvents(t, legitimate, 1, func(int) Event {
+		return Event{Kind: EventJobStarted, JobID: "job_legitimate", Command: strings.Repeat("c", 3<<20)}
+	})
+	events, err := ScanEvents(context.Background(), legitimate, ScanLimits{})
+	if err != nil {
+		t.Fatalf("ScanEvents over a legitimate multi-megabyte event: %v", err)
+	}
+	if len(events) != 1 {
+		t.Fatalf("got %d events, want the one legitimate event", len(events))
+	}
+
+	overCap := filepath.Join(dir, "over-cap.jsonl")
+	writeScanEvents(t, overCap, 1, func(int) Event {
+		return Event{Kind: EventJobStarted, JobID: "job_over_cap", Command: strings.Repeat("c", 9<<20)}
+	})
+	_, err = ScanEvents(context.Background(), overCap, ScanLimits{})
+	if !errors.Is(err, ErrLineTooLong) {
+		t.Fatalf("ScanEvents error over a nine-megabyte line = %v, want ErrLineTooLong", err)
+	}
+
+	// The default is a floor a caller can raise, not an absolute refusal.
+	if _, err := ScanEvents(context.Background(), overCap, ScanLimits{MaxLineBytes: 16 << 20}); err != nil {
+		t.Fatalf("ScanEvents with an explicit higher MaxLineBytes: %v", err)
+	}
+}
+
 // TestScanEventsFrom_ReadsOnlyTheDeltaSinceOffset is the incrementality
 // contract ScanEventsFrom exists for: given the offset ScanEventsFrom
 // reported after an earlier call, a later call starting there must decode

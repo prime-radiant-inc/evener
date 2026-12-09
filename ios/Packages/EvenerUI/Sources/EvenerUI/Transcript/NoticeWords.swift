@@ -54,8 +54,8 @@ struct NoticeWords {
         case .approvalDecision(let decision):
             let caption =
                 decision.approved
-                ? Text("You allowed \(toolNameWords(decision.tool))", comment: "Transcript caption. The placeholder is a tool's name, like write file.")
-                : Text("You denied \(toolNameWords(decision.tool))", comment: "Transcript caption. The placeholder is a tool's name, like write file.")
+                ? Text("Allowed once: \(toolNameWords(decision.tool))", comment: "Transcript caption. The placeholder is a tool's name, like write file.")
+                : Text("Denied: \(toolNameWords(decision.tool))", comment: "Transcript caption. The placeholder is a tool's name, like write file.")
             return NoticeWords(caption: caption, target: decision.deniedPath.isEmpty ? nil : decision.deniedPath)
         case .quietYield(let label, let commentary):
             let caption = label.map { Text(verbatim: $0) } ?? Text("Waiting quietly", comment: "Transcript caption: the agent yielded without a message.")

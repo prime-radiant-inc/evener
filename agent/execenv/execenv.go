@@ -138,6 +138,53 @@ type ArgvExecutor interface {
 	ExecArgv(ctx context.Context, name string, args []string, timeoutMS int, workingDir string, envVars map[string]string) (ExecResult, error)
 }
 
+// PipeHandle holds the stdio pipes and lifecycle controls for a subprocess
+// spawned via PipeArgvExecutor. Stdout and Stderr are caller-owned read ends
+// that remain readable after Wait returns and must be closed by the caller.
+// Wait blocks until the child exits and returns its exit code; Kill
+// immediately terminates the child's process group.
+type PipeHandle struct {
+	Stdin  io.WriteCloser
+	Stdout io.ReadCloser
+	Stderr io.ReadCloser
+	PID    int
+	Wait   func() (int, error)
+	Kill   func()
+}
+
+// PipeArgvExecutor is an optional capability for spawning a structured-argv
+// subprocess wired over stdin/stdout/stderr pipes with an explicit environment
+// allowlist (never inheriting the host process environment) and process-group
+// isolation.
+type PipeArgvExecutor interface {
+	SpawnPipeArgv(ctx context.Context, name string, args []string, env []string) (*PipeHandle, error)
+}
+
+// StructuredGrepRow is one exact grep entry recorded directly where the native
+// walk or ripgrep parser still separates path, line number, match/context kind,
+// and text without reparsing formatted display lines.
+type StructuredGrepRow struct {
+	Path      string `json:"path,omitempty"`
+	Line      int    `json:"line,omitempty"`
+	Text      string `json:"text,omitempty"`
+	Count     int    `json:"count,omitempty"`
+	IsContext bool   `json:"is_context,omitempty"`
+}
+
+// StructuredGrepResult carries both the canonical formatted text output of a
+// grep call and the exact structured rows that survived result caps.
+type StructuredGrepResult struct {
+	Text      string
+	Rows      []StructuredGrepRow
+	Truncated bool
+}
+
+// StructuredGrepExecutor is an optional execution-environment capability for
+// producing structured grep rows directly alongside formatted text output.
+type StructuredGrepExecutor interface {
+	GrepStructured(ctx context.Context, pattern, path, globFilter string, caseInsensitive bool, maxResults int, outputMode string, contextLines ...int) (StructuredGrepResult, error)
+}
+
 // CommandWorkingDirectoryBoundary is an optional execution-environment capability
 // for checking a resolved command cwd against its active sandbox policy. Off
 // sessions permit any cwd; confined sessions retain their workspace boundary.

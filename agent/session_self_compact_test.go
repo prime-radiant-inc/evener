@@ -326,8 +326,11 @@ func indexOfTurnText(history []schema.Turn, want string) int {
 func currentHistory(t *testing.T, s *Session) []schema.Turn {
 	t.Helper()
 	s.mu.Lock()
-	defer s.mu.Unlock()
-	return append([]schema.Turn{}, s.history...)
+	turns := append([]schema.Turn{}, s.history...)
+	s.mu.Unlock()
+	// A turn past the preserve tail carries a stub between turns, so a fold's
+	// assertions read the history hydrated.
+	return s.hydrateCapturedTurnsBestEffort(turns)
 }
 
 func TestApplyPendingForceCompact_CompactsWithNote(t *testing.T) {

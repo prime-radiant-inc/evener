@@ -262,15 +262,17 @@ func hubThreadListWithSourceTimeoutAndStates(ctx context.Context, cfg hubcore.We
 	if params.Limit > 0 && len(threads) > params.Limit {
 		threads = threads[:params.Limit]
 	}
-	annotateThreadProjects(threads)
+	annotateThreadProjects(threads, threadProjectResolver(cfg))
 	return appwire.ThreadListResponse{Data: threads}, nil
 }
 
 // annotateThreadProjects carries the hub's canonical project identity across
 // the appwire boundary. The TUI must consume these server keys; it must not
 // derive an action key from a display name or basename. Resolve each distinct
-// source path once because a list commonly contains many sessions per project.
-func annotateThreadProjects(threads []appwire.Thread) {
+// source path once because a list commonly contains many sessions per project;
+// resolve is the request path's resolver, so a polling list can pass the
+// server's cache while a one-shot annotation passes direct resolution.
+func annotateThreadProjects(threads []appwire.Thread, resolve func(string) (identifier.Project, error)) {
 	projects := make(map[string]identifier.Project)
 	for i := range threads {
 		// A remote hub source's threads name another machine's filesystem. Using
@@ -291,7 +293,7 @@ func annotateThreadProjects(threads []appwire.Thread) {
 		project, ok := projects[path]
 		if !ok {
 			var err error
-			project, err = resolveThreadProject(path)
+			project, err = resolve(path)
 			if err != nil {
 				projects[path] = identifier.Project{}
 				continue
@@ -313,8 +315,21 @@ func annotateThreadProjects(threads []appwire.Thread) {
 // empty or unresolvable CWD, or a remote thread, keeps what the source sent.
 func annotateThreadProject(thread appwire.Thread) appwire.Thread {
 	threads := []appwire.Thread{thread}
-	annotateThreadProjects(threads)
+	annotateThreadProjects(threads, resolveThreadProject)
 	return threads[0]
+}
+
+// threadProjectResolver returns the resolver a request path uses for local
+// working directories: the server's cache when the request's config carries
+// one, and the package's direct-resolution seam otherwise. Production
+// configs always carry the cache; the seam remains for tests that replace
+// resolution wholesale (the merge path that must not resolve, #4692) and for
+// one-shot annotations, which resolve a single directory per response.
+func threadProjectResolver(cfg hubcore.WebConfig) func(string) (identifier.Project, error) {
+	if cfg.ProjectMapCache != nil {
+		return cfg.ProjectMapCache.ResolveProject
+	}
+	return resolveThreadProject
 }
 
 // resolveThreadProject is annotateThreadProjects' resolution seam. A hook that
@@ -460,13 +475,23 @@ func mergePastMetadataForList(ctx context.Context, cfg hubcore.WebConfig, source
 	if !ok {
 		return live, nil
 	}
-	past, err := pastEntryThreadForList(ctx, cfg, entry)
-	if err != nil {
-		if ctxErr := ctx.Err(); ctxErr != nil {
-			return appwire.Thread{}, ctxErr
-		}
-		return live, nil
+	if err := ctx.Err(); err != nil {
+		return appwire.Thread{}, err
 	}
+	// The merge copies only identity, title, timestamps, paths, and the harness
+	// label — everything pastRowThreadBase derives from the resident row. The
+	// full construction (persisted-note read, roster ownership walk, cost and
+	// reasoning facts, resume requirement, roots, capabilities) pays for fields
+	// the merge discards — the list-path twin of the read path's #4692
+	// projection — so the merge reads the base and only the saved-only leg
+	// keeps the full row.
+	row := entry.Row()
+	past := pastRowThreadBase(row)
+	// The label's error rides along as data — an unreadable marker still
+	// distinguishes a foreign archive, so the harness arm treats it like a
+	// label — exactly as the full construction does.
+	harness, markerErr := listedACPHarnessForRow(row, entry)
+	applyArchiveHarnessIdentity(harness, markerErr, &past)
 	if live.ID == "" {
 		live.ID = past.ID
 	}

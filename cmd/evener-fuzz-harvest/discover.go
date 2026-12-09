@@ -3,7 +3,7 @@ package fuzzharvest
 import (
 	"io/fs"
 	"path/filepath"
-	"sort"
+	"slices"
 	"strings"
 
 	"primeradiant.com/evener/envvars/userdirs"
@@ -52,11 +52,11 @@ func discoverSources(stateDir string) (recordedSources, error) {
 	if err != nil {
 		return recordedSources{}, err
 	}
-	sort.Strings(s.apiLogs)
-	sort.Strings(s.transcripts)
-	sort.Strings(s.appwire)
-	sort.Strings(s.http)
-	sort.Strings(s.jobs)
+	slices.Sort(s.apiLogs)
+	slices.Sort(s.transcripts)
+	slices.Sort(s.appwire)
+	slices.Sort(s.http)
+	slices.Sort(s.jobs)
 	return s, nil
 }
 

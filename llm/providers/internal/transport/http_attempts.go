@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"slices"
 	"sync"
 	"time"
 
@@ -326,7 +327,9 @@ type bodyObservation struct {
 const maxObservedBodyBytes = 8 << 20
 
 // observedBody records only bytes returned by application Read calls. EOF or a
-// known content length proves completeness; Close never does.
+// known content length proves completeness; Close never does. The buffer is
+// write-only for the wrapper's lifetime — nothing consumes from it, so bytes
+// snapshot() hands out are never moved or compacted.
 type observedBody struct {
 	io.ReadCloser
 
@@ -401,19 +404,29 @@ func (b *observedBody) Close() error {
 func (b *observedBody) snapshot() bodyObservation {
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	// The observation aliases the retained buffer instead of copying it, so a
+	// snapshot costs no allocation proportional to the body. Aliasing is safe
+	// because the buffer is write-only: a later Read can only append at or
+	// beyond this slice's length. slices.Clip caps the slice at its length so
+	// a caller's own append cannot reach into the array past the bytes handed
+	// out.
+	observed := b.buf.Bytes()
 	return bodyObservation{
-		bytes:   append([]byte(nil), b.buf.Bytes()...),
+		bytes:   slices.Clip(observed),
 		exact:   b.exact,
 		timeout: b.timeout,
 	}
 }
 
+// observedBytes returns a live alias of the retained buffer, not a copy.
 func (b *observedBody) observedBytes() []byte {
 	return b.snapshot().bytes
 }
 
 func (b *observedBody) observedExactly() bool {
-	return b.snapshot().exact
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.exact
 }
 
 type apiAttemptRequestBody struct {

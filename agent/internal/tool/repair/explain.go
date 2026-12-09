@@ -11,7 +11,6 @@ import (
 	"math/big"
 	"reflect"
 	"slices"
-	"sort"
 	"strconv"
 	"strings"
 	"unicode/utf8"
@@ -487,7 +486,7 @@ func actionScopedArrays(props map[string]any, actionValue string) []string {
 			out = append(out, propName)
 		}
 	}
-	sort.Strings(out)
+	slices.Sort(out)
 	return out
 }
 
@@ -516,7 +515,7 @@ func sentArgNames(selectorName string, args map[string]any) string {
 		}
 		names = append(names, name)
 	}
-	sort.Strings(names)
+	slices.Sort(names)
 	if len(names) == 0 {
 		return ""
 	}
@@ -1815,7 +1814,7 @@ func minimalExample(params map[string]any) string {
 func exampleObject(schema map[string]any, expandNested, preferEnum bool) string {
 	props := schemaProps(schema)
 	req := append([]string(nil), asStringSlice(schema["required"])...)
-	sort.Strings(req)
+	slices.Sort(req)
 	parts := make([]string, 0, len(req))
 	for _, name := range req {
 		propSchema := props[name]
@@ -2294,7 +2293,7 @@ func branchValueExample(holder map[string]any, branches []any) string {
 		if !candidateMatchesType(map[string]any{}, holder["type"]) || !candidateMatchesType(map[string]any{}, schema["type"]) {
 			continue
 		}
-		sort.Strings(parts)
+		slices.Sort(parts)
 		return "{" + strings.Join(parts, ", ") + "}"
 	}
 	return ""
@@ -3531,7 +3530,7 @@ func scopedExampleValue(schema map[string]any, extras []map[string]any, instPath
 	for name := range fields {
 		names = append(names, name)
 	}
-	sort.Strings(names)
+	slices.Sort(names)
 	if !exampleLevelAllowed(schema, extras, names) {
 		return "", false
 	}

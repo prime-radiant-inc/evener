@@ -8,6 +8,7 @@ package protocolhttp
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -112,6 +113,11 @@ func Prepare(ctx context.Context, c *Call) (*Prepared, error) {
 		if err != nil {
 			return nil, err
 		}
+		if c.Req.RequireNoTools {
+			if err := checkNoToolsInWireJSON(b, c.Res.Instance); err != nil {
+				return nil, err
+			}
+		}
 		p.Body = b
 		httpReq.Body = io.NopCloser(bytes.NewReader(b))
 		httpReq.ContentLength = int64(len(b))
@@ -119,6 +125,81 @@ func Prepare(ctx context.Context, c *Call) (*Prepared, error) {
 	}
 	p.material = credentialMaterial(c.Res, httpReq)
 	return p, nil
+}
+
+var (
+	forbiddenToolKeys       = []string{"tools", "tool_choice", "tool_config", "toolConfig", "functions", "function_call"}
+	forbiddenSearchKeys     = []string{"web_search_options", "google_search"}
+	forbiddenGenCfgToolKeys = []string{"tools", "tool_choice", "tool_config", "toolConfig"}
+)
+
+func checkNoToolsInWireJSON(raw []byte, instance string) error {
+	var body map[string]any
+	if err := json.Unmarshal(raw, &body); err != nil {
+		return err
+	}
+	return checkNoToolsInBody(body, instance)
+}
+
+func checkNoToolsInBody(body map[string]any, instance string) error {
+	for _, k := range forbiddenToolKeys {
+		if v, exists := body[k]; exists && isActiveWireField(v, false) {
+			return forbidToolsError(instance, k)
+		}
+	}
+	for _, k := range forbiddenSearchKeys {
+		if v, exists := body[k]; exists && isActiveWireField(v, true) {
+			return forbidToolsError(instance, k)
+		}
+	}
+	if genCfg, ok := body["generation_config"].(map[string]any); ok {
+		for _, k := range forbiddenGenCfgToolKeys {
+			if v, exists := genCfg[k]; exists && isActiveWireField(v, false) {
+				return forbidToolsError(instance, "generation_config."+k)
+			}
+		}
+		if v, exists := genCfg["google_search"]; exists && isActiveWireField(v, true) {
+			return forbidToolsError(instance, "generation_config.google_search")
+		}
+	}
+	if inputItems, ok := body["input"].([]any); ok {
+		for _, item := range inputItems {
+			m, ok := item.(map[string]any)
+			if ok && m["type"] == "additional_tools" && isActiveWireField(m["tools"], false) {
+				return forbidToolsError(instance, "input.additional_tools.tools")
+			}
+		}
+	}
+	return nil
+}
+
+func forbidToolsError(instance, field string) error {
+	return &llm.ConfigurationError{
+		ProviderInstance: instance,
+		Message:          fmt.Sprintf("request forbids tools, but wire body carries %q", field),
+		Cause:            llm.ErrToolsForbidden,
+	}
+}
+
+// isActiveWireField reports whether a JSON-decoded value carries an active
+// tool or search field. When emptyObjectActive is true (native search keys
+// like web_search_options and google_search), an empty object ({}) counts as
+// active because both APIs enable default search for {}.
+func isActiveWireField(v any, emptyObjectActive bool) bool {
+	switch x := v.(type) {
+	case nil:
+		return false
+	case string:
+		return strings.TrimSpace(x) != ""
+	case bool:
+		return x
+	case map[string]any:
+		return emptyObjectActive || len(x) > 0
+	case []any:
+		return len(x) > 0
+	default:
+		return true
+	}
 }
 
 // URL joins the resolved base URL with an endpoint template, substituting

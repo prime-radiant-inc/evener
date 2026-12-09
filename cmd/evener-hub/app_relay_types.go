@@ -118,10 +118,17 @@ func (relayTimerClock) Wait(ctx context.Context, delay time.Duration) error {
 }
 
 // hubRelayIdleInterval is the backstop for retiring an idle relay: prompt
-// retirement rides the subscription registry's departure signal, and this
-// poll only catches a departure that signal missed. Polling it instead of
-// waiting on that signal cost four map scans a second per acknowledged relay.
-var hubRelayIdleInterval = 1 * time.Second
+// retirement rides the subscription registry's departure signal, whose
+// close announces every removal. A departure the fanout consumes while its
+// route still holds a command is spent — the closed channel is re-read as a
+// fresh open one, and nothing re-announces a departure that already
+// happened — so this poll is the recovery for that ordering, and for any
+// removal path that never fires the signal. Polling it tightly instead of
+// waiting cost every relay handle and supervisor a wake per second under
+// the hub-wide relay mutex, so the backstop stays generous: a busy-consumed
+// departure costs at most one interval of lingering, not a second-by-second
+// tax on every relay.
+var hubRelayIdleInterval = 30 * time.Second
 
 // hubRelayPendingDeliveryLimit bounds unresolved targeted frames per canonical
 // listener. At the limit the listener applies upstream backpressure; it never

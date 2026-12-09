@@ -197,14 +197,10 @@ const (
 	wireInterruptWriteFailure
 )
 
-func TestServeACPWireConversation(t *testing.T) {
-	t.Run("peer exit", func(t *testing.T) { testServeACPWireConversation(t, wirePeerExit) })
-	t.Run("final write failure", func(t *testing.T) { testServeACPWireConversation(t, wireFinalWriteFailure) })
-	t.Run("journal write failure before dispatch", func(t *testing.T) { testServeACPWireConversation(t, wirePreDispatchWriteFailure) })
-	t.Run("interrupt write failure", func(t *testing.T) { testServeACPWireConversation(t, wireInterruptWriteFailure) })
-}
-
-func testServeACPWireConversation(t *testing.T, mode int) {
+// isolateServeEnv points the serve paths' config, state and model resolution
+// at throwaway directories and returns the state root ACP profiles live in.
+func isolateServeEnv(t *testing.T) string {
+	t.Helper()
 	xdg := t.TempDir()
 	t.Setenv("HOME", t.TempDir())
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
@@ -217,17 +213,55 @@ func testServeACPWireConversation(t *testing.T, mode int) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err = os.MkdirAll(root, 0700); err != nil {
+	if err := os.MkdirAll(root, 0700); err != nil {
 		t.Fatal(err)
 	}
+	return root
+}
+
+// writeHarnessConfig registers the wire tests' fixture harness profile.
+func writeHarnessConfig(t *testing.T, root, command string, args []string) {
+	t.Helper()
+	quoted := make([]string, len(args))
+	for i, arg := range args {
+		quoted[i] = strconv.Quote(arg)
+	}
+	config := fmt.Sprintf("[[harness]]\nid=\"fixture\"\ncommand=%q\nargs=[%s]\n", command, strings.Join(quoted, ","))
+	if err := os.WriteFile(filepath.Join(root, "acp-harnesses.toml"), []byte(config), 0600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// serveTestDeps builds the in-process serve wiring the wire tests use: real
+// dependencies with the notify-context and flag-set seams redirected, plus a
+// captured diagnostics sink.
+func serveTestDeps(life context.Context, stop context.CancelFunc) (serveDeps, *bytes.Buffer) {
+	deps := defaultServeDeps()
+	var diagnostic bytes.Buffer
+	deps.serveLogOut = &diagnostic
+	deps.notifyContext = func(context.Context, ...os.Signal) (context.Context, context.CancelFunc) { return life, stop }
+	deps.newFlagSet = func(name string, _ flag.ErrorHandling) *flag.FlagSet {
+		fs := flag.NewFlagSet(name, flag.ContinueOnError)
+		fs.SetOutput(io.Discard)
+		return fs
+	}
+	return deps, &diagnostic
+}
+
+func TestServeACPWireConversation(t *testing.T) {
+	t.Run("peer exit", func(t *testing.T) { testServeACPWireConversation(t, wirePeerExit) })
+	t.Run("final write failure", func(t *testing.T) { testServeACPWireConversation(t, wireFinalWriteFailure) })
+	t.Run("journal write failure before dispatch", func(t *testing.T) { testServeACPWireConversation(t, wirePreDispatchWriteFailure) })
+	t.Run("interrupt write failure", func(t *testing.T) { testServeACPWireConversation(t, wireInterruptWriteFailure) })
+}
+
+func testServeACPWireConversation(t *testing.T, mode int) {
+	root := isolateServeEnv(t)
 	exe, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)
 	}
-	config := fmt.Sprintf("[[harness]]\nid=\"fixture\"\ncommand=%q\nargs=[\"-test.run=^TestServeACPWirePeer$\",\"--\",\"acp-wire-peer\"]\n", exe)
-	if err = os.WriteFile(filepath.Join(root, "acp-harnesses.toml"), []byte(config), 0600); err != nil {
-		t.Fatal(err)
-	}
+	writeHarnessConfig(t, root, exe, []string{"-test.run=^TestServeACPWirePeer$", "--", "acp-wire-peer"})
 	wd, state, run := testfs.CanonicalTempDir(t), t.TempDir(), t.TempDir()
 	ctx, cancel := context.WithTimeout(t.Context(), testwait.Budget(t))
 	defer cancel()
@@ -251,15 +285,7 @@ func testServeACPWireConversation(t *testing.T, mode int) {
 	boot := func(extra ...string) (*appwire.Client, rendezvous.Entry, func()) {
 		t.Helper()
 		life, stop := context.WithCancel(t.Context())
-		deps := defaultServeDeps()
-		var diagnostic bytes.Buffer
-		deps.serveLogOut = &diagnostic
-		deps.notifyContext = func(context.Context, ...os.Signal) (context.Context, context.CancelFunc) { return life, stop }
-		deps.newFlagSet = func(name string, _ flag.ErrorHandling) *flag.FlagSet {
-			fs := flag.NewFlagSet(name, flag.ContinueOnError)
-			fs.SetOutput(io.Discard)
-			return fs
-		}
+		deps, diagnostic := serveTestDeps(life, stop)
 		published := make(chan rendezvous.Entry, 1)
 		register := deps.register
 		deps.register = func(r *rvreg.Registration, dir string, entry rendezvous.Entry) error {
@@ -692,48 +718,120 @@ func testServeACPWireConversation(t *testing.T, mode int) {
 	}
 }
 
-// A registered launcher that is executable but whose interpreter is missing
-// can never reach session/new, so the worker's exit must say the start was
-// refused for that reason -- not the sign-in refusal, and not the uncertain
-// outcome that would hold the person's draft after the interpreter returns.
-func TestServeACPStartFailedExitsWithItsOwnCode(t *testing.T) {
-	xdg := t.TempDir()
-	t.Setenv("HOME", t.TempDir())
-	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
-	t.Setenv("XDG_DATA_HOME", t.TempDir())
-	t.Setenv("XDG_CACHE_HOME", t.TempDir())
-	t.Setenv("XDG_STATE_HOME", xdg)
-	t.Setenv("EVENER_HUB_TOKEN", "")
-	t.Setenv("EVENER_MODEL", "deliberately-invalid-native-model")
-	root, err := userdirs.DefaultStateRoot()
+// A retired worker's rendezvous entry is the hub's signal to launch the
+// resume that replaces it, and that resume mints the session livelock the
+// retiring worker's store still holds until it closes. A removal that
+// outruns the store's close kills every resume the signal launches: the
+// mint is refused while the lock is held, and the worker dies before
+// rendezvous. The retry pauses between failed removals observe the
+// livelock directly, so the release-before-remove order is pinned here
+// without racing a real resume against teardown.
+func TestServeACPRetirementFreesLivelockBeforeRemovingEntry(t *testing.T) {
+	root := isolateServeEnv(t)
+	exe, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err = os.MkdirAll(root, 0700); err != nil {
-		t.Fatal(err)
-	}
-	launcher := filepath.Join(t.TempDir(), "acp-launcher")
-	if err := os.WriteFile(launcher, []byte("#!/nonexistent/acp-peer-interpreter\n"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	config := fmt.Sprintf("[[harness]]\nid=\"fixture\"\ncommand=%q\nargs=[]\n", launcher)
-	if err := os.WriteFile(filepath.Join(root, "acp-harnesses.toml"), []byte(config), 0600); err != nil {
-		t.Fatal(err)
-	}
+	writeHarnessConfig(t, root, exe, []string{"-test.run=^TestServeACPWirePeer$", "--", "acp-wire-peer"})
 	wd, state, run := testfs.CanonicalTempDir(t), t.TempDir(), t.TempDir()
 	ctx, cancel := context.WithTimeout(t.Context(), testwait.Budget(t))
 	defer cancel()
 	life, stop := context.WithCancel(t.Context())
 	defer stop()
-	deps := defaultServeDeps()
-	var diagnostic bytes.Buffer
-	deps.serveLogOut = &diagnostic
-	deps.notifyContext = func(context.Context, ...os.Signal) (context.Context, context.CancelFunc) { return life, stop }
-	deps.newFlagSet = func(name string, _ flag.ErrorHandling) *flag.FlagSet {
-		fs := flag.NewFlagSet(name, flag.ContinueOnError)
-		fs.SetOutput(io.Discard)
-		return fs
+	deps, _ := serveTestDeps(life, stop)
+	// Written by the serve goroutine at registration; the same goroutine's
+	// retry pauses and the test (after the worker exits) are its only readers.
+	var sessionID string
+	type livelockSighting struct {
+		held, exists bool
+		err          error
 	}
+	sightings := make(chan livelockSighting, rendezvousRemovalAttempts)
+	deps.rendezvousRetryPause = func() <-chan time.Time {
+		held, exists, err := schema.SessionLivelockHeld(state, sessionID)
+		sightings <- livelockSighting{held: held, exists: exists, err: err}
+		return time.After(time.Millisecond)
+	}
+	registered := make(chan struct{}, 1)
+	realRegister := deps.register
+	deps.register = func(r *rvreg.Registration, dir string, entry rendezvous.Entry) error {
+		if err := realRegister(r, dir, entry); err != nil {
+			return err
+		}
+		sessionID = entry.SessionID
+		// An unparseable regular file where this worker's entry lives makes
+		// every removal attempt a retryable refusal: both removal guards
+		// leave a foreign regular file alone, so the shutdown loop's retry
+		// pauses become the observation point for the livelock.
+		entryPath := rendezvous.ArtifactPath(dir, entry.PID)
+		if err := os.WriteFile(entryPath, []byte("not a rendezvous entry"), 0600); err != nil {
+			return err
+		}
+		registered <- struct{}{}
+		return nil
+	}
+	done := make(chan error, 1)
+	args := []string{"--addr", "127.0.0.1:0", "--dir", wd, "--state-dir", state, "--run-dir", run, "--acp-harness", "fixture"}
+	go func() { done <- runServeWithDeps(args, deps) }()
+	select {
+	case err := <-done:
+		t.Fatalf("serve exited before registration: %v", err)
+	case <-registered:
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	stop()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("worker shutdown: %v", err)
+		}
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	close(sightings)
+	observed := false
+	for sighting := range sightings {
+		observed = true
+		if sighting.err != nil {
+			t.Fatal(sighting.err)
+		}
+		if !sighting.exists {
+			t.Fatal("session livelock missing at retirement: its release cannot be observed")
+		}
+		if sighting.held {
+			t.Fatal("rendezvous entry removal retried while the session livelock was still held: a resume the hub launches at retirement dies minting it")
+		}
+	}
+	if !observed {
+		t.Fatal("removal never failed, so no retry pause observed the livelock")
+	}
+	held, exists, err := schema.SessionLivelockHeld(state, sessionID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !exists || held {
+		t.Fatalf("livelock after worker exit: exists=%t held=%t", exists, held)
+	}
+}
+
+// A registered launcher that is executable but whose interpreter is missing
+// can never reach session/new, so the worker's exit must say the start was
+// refused for that reason -- not the sign-in refusal, and not the uncertain
+// outcome that would hold the person's draft after the interpreter returns.
+func TestServeACPStartFailedExitsWithItsOwnCode(t *testing.T) {
+	root := isolateServeEnv(t)
+	launcher := filepath.Join(t.TempDir(), "acp-launcher")
+	if err := os.WriteFile(launcher, []byte("#!/nonexistent/acp-peer-interpreter\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	writeHarnessConfig(t, root, launcher, nil)
+	wd, state, run := testfs.CanonicalTempDir(t), t.TempDir(), t.TempDir()
+	ctx, cancel := context.WithTimeout(t.Context(), testwait.Budget(t))
+	defer cancel()
+	life, stop := context.WithCancel(t.Context())
+	defer stop()
+	deps, diagnostic := serveTestDeps(life, stop)
 	done := make(chan error, 1)
 	args := []string{"--addr", "127.0.0.1:0", "--dir", wd, "--state-dir", state, "--run-dir", run, "--acp-harness", "fixture"}
 	go func() { done <- runServeWithDeps(args, deps) }()

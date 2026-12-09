@@ -133,7 +133,8 @@ func hubSearch(ctx context.Context, cfg hubcore.WebConfig, params appwire.Search
 	// fetch's width.
 	if cfg.Past != nil {
 		pastMatches := cfg.Past.SearchAdmitted(q, searchPastLimit, func(e hubcore.PastEntry) bool {
-			return admitSessionKind(e.Meta.ID) && !isLive[e.Meta.ID] && searchScopeAdmits(scope, pastArchived(e, decisions, now), false)
+			row := e.Row()
+			return admitSessionKind(row.ID) && !isLive[row.ID] && searchScopeAdmits(scope, pastArchived(e, decisions, now), false)
 		})
 		for _, e := range pastMatches {
 			resp.Past = append(resp.Past, pastSearchResult(e, decisions, now))
@@ -195,7 +196,8 @@ func liveSearchResult(cfg hubcore.WebConfig, le hubcore.LiveEntry, decisions map
 	archiveEntry := le
 	if cfg.Past != nil {
 		if pe, ok := cfg.Past.Find(le.SessionID); ok {
-			lastActivity = hubcore.OrderUpdatedAt(pe.Meta.UpdatedAt, pe.Meta.CreatedAt)
+			row := pe.Row()
+			lastActivity = hubcore.OrderUpdatedAt(row.UpdatedAt, row.CreatedAt)
 			if archiveEntry.Project.ID == "" {
 				if id, ok := stateDirProjectID(pe.StateDir); ok {
 					archiveEntry.Project.ID = id
@@ -230,8 +232,8 @@ func liveTitle(id string, past *hubcore.PastIndex) string {
 }
 
 func pastTitle(pe hubcore.PastEntry) string {
-	meta := pe.Meta
-	if fresh, err := schema.LoadSessionMeta(pe.StateDir, pe.Meta.ID); err == nil {
+	meta := pe.Row().Meta()
+	if fresh, err := schema.LoadSessionMeta(pe.StateDir, pe.Row().ID); err == nil {
 		meta = fresh
 	}
 	return sessionTitleFromMeta(meta)
@@ -263,13 +265,14 @@ func compactSessionPromptTitle(prompt string) string {
 }
 
 func pastSearchResult(e hubcore.PastEntry, decisions map[hubcore.ArchiveKey]bool, now time.Time) appwire.SearchResult {
+	row := e.Row()
 	return appwire.SearchResult{
-		ID:       e.Meta.ID,
+		ID:       row.ID,
 		Title:    searchPastTitle(e),
 		State:    "ended",
-		Project:  filepath.Base(e.Meta.EnvInfo.WorkingDir),
-		Age:      hubcore.AgeString(e.Meta.UpdatedAt),
-		Ref:      hubRefFromTreeNodeID(e.Meta.ID).String(),
+		Project:  filepath.Base(row.WorkingDir),
+		Age:      hubcore.AgeString(row.UpdatedAt),
+		Ref:      hubRefFromTreeNodeID(row.ID).String(),
 		Archived: pastArchived(e, decisions, now),
 	}
 }
@@ -283,7 +286,8 @@ func pastArchived(e hubcore.PastEntry, decisions map[hubcore.ArchiveKey]bool, no
 	// malformed one, so search skips the project decision too rather than
 	// applying one the tree would not (#2775).
 	projectID, _ := stateDirProjectID(e.StateDir)
-	return hubcore.SessionArchived(decisions, e.Meta.ID, projectID, "", hubcore.OrderUpdatedAt(e.Meta.UpdatedAt, e.Meta.CreatedAt), now)
+	row := e.Row()
+	return hubcore.SessionArchived(decisions, row.ID, projectID, "", hubcore.OrderUpdatedAt(row.UpdatedAt, row.CreatedAt), now)
 }
 
 // searchRoster is the live roster's view of session lineage, the data
@@ -325,8 +329,11 @@ func searchTopLevelFor(cfg hubcore.WebConfig, roots *hubcore.RootIndex, roster s
 		return cfg.Past.Lookup(id)
 	}
 	parentOf := func(aid string) string {
-		if pe, ok := lookup(aid); ok && pe.Meta.IsSubagent && pe.Meta.ParentSessionID != "" {
-			return pe.Meta.ParentSessionID
+		if pe, ok := lookup(aid); ok {
+			row := pe.Row()
+			if row.IsSubagent && row.ParentSessionID != "" {
+				return row.ParentSessionID
+			}
 		}
 		return roster.parentOf[aid]
 	}
@@ -408,7 +415,8 @@ func searchInSessions(ctx context.Context, cfg hubcore.WebConfig, query, scope s
 			if len(chosen) == searchInSessionsLimit {
 				break
 			}
-			if _, ok := matches[e.Meta.ID]; !ok || seen[e.Meta.ID] {
+			id := e.Row().ID
+			if _, ok := matches[id]; !ok || seen[id] {
 				continue
 			}
 			take(pastSearchResult(e, decisions, now), false)
@@ -444,8 +452,9 @@ func sortLiveForSearch(live []hubcore.LiveEntry, past *hubcore.PastIndex) {
 }
 
 func searchPastTitle(pe hubcore.PastEntry) string {
-	if title := strings.TrimSpace(pe.Meta.Name); title != "" {
+	row := pe.Row()
+	if title := strings.TrimSpace(row.Name); title != "" {
 		return title
 	}
-	return hubcore.ShortID(pe.Meta.ID)
+	return hubcore.ShortID(row.ID)
 }

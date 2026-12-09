@@ -4,7 +4,6 @@ import (
 	"errors"
 	"os"
 	"slices"
-	"sort"
 
 	"primeradiant.com/evener/agent/internal/delegatestore"
 	"primeradiant.com/evener/agent/schema"
@@ -171,7 +170,7 @@ func (c *delegateTreeController) retirementOwnerScanLocked(members map[string]st
 	for id := range members {
 		ids = append(ids, id)
 	}
-	sort.Strings(ids)
+	slices.Sort(ids)
 	// Validate ancestry before using postorder; corrupt cycles must not loop.
 	ordered := make([]string, 0, len(ids))
 	visited := make(map[string]bool)

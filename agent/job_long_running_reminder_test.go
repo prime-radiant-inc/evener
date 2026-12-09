@@ -722,3 +722,222 @@ func TestPendingLongRunningJobReminderPreservesStillSilentJobsOnReplacement(t *t
 		}
 	})
 }
+
+// TestGoalHoldActiveOutputShellReceivesBoundedWakes reproduces the continuously
+// producing unwatched shell scenario: while an active goal is parked on a
+// background shell, ongoing output cannot postpone the timer indefinitely — the
+// existing job timer delivers bounded wakes and releases the hold once its wake
+// budget is exhausted, while non-goal sessions keep silence-only reminders.
+func TestGoalHoldActiveOutputShellReceivesBoundedWakes(t *testing.T) {
+	t.Parallel()
+	const quietArgs = `{"message":"waiting on background shell","next":"log_quietly_and_end_turn"}`
+
+	t.Run("parked goal wakes on bounded cadence and releases hold when budget exhausts", func(t *testing.T) {
+		t.Parallel()
+		kicks := 0
+		r := newReminderRig(t, withSteps(
+			func(llm.Request) llm.Response { return quietYieldResponse("q1", quietArgs) },
+			func(llm.Request) llm.Response { return quietYieldResponse("q2", quietArgs) },
+			func(llm.Request) llm.Response { return quietYieldResponse("q3", quietArgs) },
+		))
+		r.sess.SetKickFunc(func(string) { kicks++ })
+		jobID := r.startShell(t)
+		r.sess.getOrCreateGoalStore().Set("investigate service logs", r.clock.Now())
+
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second) // TRIPWIRE: scripted in-process adapter on fake clock.
+		defer cancel()
+		if _, err := r.sess.ProcessInputKind(ctx, "continue", nil, EntryContinuation); err != nil {
+			t.Fatalf("initial continuation: %v", err)
+		}
+		if kicks != 0 {
+			t.Fatalf("kicks after initial park = %d, want 0", kicks)
+		}
+
+		// Continuously emit output every 20m (well inside the 55m silence window).
+		var offset int64
+		emitHeartbeat := func() {
+			chunk := []byte("heartbeat\n")
+			offset += int64(len(chunk))
+			r.sess.jobManager.feedJobOutput(jobID, chunk, offset)
+		}
+
+		// Wake 1: three 20m intervals (60m > 55m) must still fire a bounded wake
+		// despite continuous output.
+		for range 3 {
+			r.advance(20 * time.Minute)
+			emitHeartbeat()
+		}
+		if got := len(r.woken); got == 0 {
+			t.Fatal("parked goal received no wake after 60m of continuous background shell output")
+		}
+		for len(r.woken) > 0 {
+			<-r.woken
+		}
+		// Ongoing output after the wake fired must not drop the queued goal-hold reminder.
+		emitHeartbeat()
+		if _, err := r.sess.ProcessInputKind(ctx, "", nil, EntryNotification); err != nil {
+			t.Fatalf("first reminder notification turn: %v", err)
+		}
+		if kicks != 0 {
+			t.Fatalf("kicks after first wake re-park = %d, want 0 (one reminder still remaining)", kicks)
+		}
+
+		// Wake 2 (final): another 60m of continuous output fires the final wake
+		// and exhausts the shell's automatic goal-hold wake budget without
+		// falsely labeling an actively printing job as a final silence reminder.
+		for range 3 {
+			r.advance(20 * time.Minute)
+			emitHeartbeat()
+		}
+		if got := len(r.woken); got == 0 {
+			t.Fatal("parked goal received no second (final) wake after 120m of continuous output")
+		}
+		for len(r.woken) > 0 {
+			<-r.woken
+		}
+		r.sess.pendingJobNotifsMu.Lock()
+		for _, n := range r.sess.pendingJobNotifs {
+			if n.isLongRunningJobsReminder() && len(n.finalSilenceReminderJobs) > 0 {
+				r.sess.pendingJobNotifsMu.Unlock()
+				t.Fatalf("continuously printing job check-in set finalSilenceReminderJobs = %v, want empty", n.finalSilenceReminderJobs)
+			}
+		}
+		r.sess.pendingJobNotifsMu.Unlock()
+		if r.sess.jobManager.hasSupervisedRunningJobs() {
+			t.Fatal("after exhausting automatic goal-hold wakes, unwatched shell must stop holding the goal")
+		}
+		if _, err := r.sess.ProcessInputKind(ctx, "", nil, EntryNotification); err != nil {
+			t.Fatalf("final reminder notification turn: %v", err)
+		}
+		if kicks != 1 {
+			t.Fatalf("kicks after final wake exhausted budget = %d, want 1 (goal hold must release)", kicks)
+		}
+	})
+
+	t.Run("non-goal session preserves silence-only reminders for active output", func(t *testing.T) {
+		t.Parallel()
+		r := newReminderRig(t)
+		jobID := r.startShell(t)
+		var offset int64
+		for range 6 {
+			r.advance(20 * time.Minute)
+			chunk := []byte("heartbeat\n")
+			offset += int64(len(chunk))
+			r.sess.jobManager.feedJobOutput(jobID, chunk, offset)
+		}
+		if got := len(r.woken); got != 0 {
+			t.Fatalf("wakes for actively printing shell with no parked goal = %d, want 0", got)
+		}
+		if reminders := r.reminders(); len(reminders) != 0 {
+			t.Fatalf("reminders for actively printing shell with no parked goal = %+v, want none", reminders)
+		}
+	})
+
+	t.Run("fresh output after exhausted silence stretch re-arms goal hold", func(t *testing.T) {
+		t.Parallel()
+		kicks := 0
+		r := newReminderRig(t, withSteps(
+			func(llm.Request) llm.Response { return quietYieldResponse("q1", quietArgs) },
+			func(llm.Request) llm.Response { return quietYieldResponse("q2", quietArgs) },
+			func(llm.Request) llm.Response { return quietYieldResponse("q3", quietArgs) },
+		))
+		r.sess.SetKickFunc(func(string) { kicks++ })
+		jobID := r.startShell(t)
+		r.sess.getOrCreateGoalStore().Set("wait across phases", r.clock.Now())
+
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second) // TRIPWIRE: scripted in-process adapter on fake clock.
+		defer cancel()
+		if _, err := r.sess.ProcessInputKind(ctx, "continue", nil, EntryContinuation); err != nil {
+			t.Fatalf("initial continuation: %v", err)
+		}
+		if kicks != 0 {
+			t.Fatalf("kicks after initial park = %d, want 0", kicks)
+		}
+
+		// Advance silently through both 55m silence reminders so both counters cap out.
+		r.advance(longRunningJobSilenceInterval)
+		for len(r.woken) > 0 {
+			<-r.woken
+		}
+		if _, err := r.sess.ProcessInputKind(ctx, "", nil, EntryNotification); err != nil {
+			t.Fatalf("first silence reminder turn: %v", err)
+		}
+		r.advance(longRunningJobSilenceInterval)
+		for len(r.woken) > 0 {
+			<-r.woken
+		}
+		if r.sess.jobManager.hasSupervisedRunningJobs() {
+			t.Fatal("after exhausting both silence reminders, unwatched silent shell must not hold the goal")
+		}
+
+		// Fresh output ends the exhausted silence stretch and re-arms the reminder
+		// budget so a subsequent quiet yield holds the goal for the next phase.
+		chunk := []byte("phase 2 started\n")
+		r.sess.jobManager.feedJobOutput(jobID, chunk, int64(len(chunk)))
+		if !r.sess.jobManager.hasSupervisedRunningJobs() {
+			t.Fatal("fresh output after an exhausted silence stretch must re-arm goal supervision")
+		}
+		if _, err := r.sess.ProcessInputKind(ctx, "continue", nil, EntryContinuation); err != nil {
+			t.Fatalf("post-output continuation: %v", err)
+		}
+		if kicks != 0 {
+			t.Fatalf("kicks after fresh output re-armed hold = %d, want 0", kicks)
+		}
+	})
+
+	t.Run("exhausted silent shell does not fire check-in while another shell holds goal", func(t *testing.T) {
+		t.Parallel()
+		kicks := 0
+		r := newReminderRig(t, withSteps(
+			func(llm.Request) llm.Response { return quietYieldResponse("q1", quietArgs) },
+		))
+		r.sess.SetKickFunc(func(string) { kicks++ })
+		exhaustedJob := r.startShell(t)
+		holderJob := r.startShell(t)
+
+		// Exhaust exhaustedJob's silence reminders while holderJob keeps printing
+		// and no goal is parked yet (so exhaustedJob has silentRemindersSent==2
+		// and goalHoldRemindersSent==0).
+		var holderOff int64
+		pingHolder := func() {
+			chunk := []byte("still running\n")
+			holderOff += int64(len(chunk))
+			r.sess.jobManager.feedJobOutput(holderJob, chunk, holderOff)
+		}
+		for range 6 {
+			r.advance(20 * time.Minute)
+			pingHolder()
+		}
+		for len(r.woken) > 0 {
+			<-r.woken
+		}
+		r.reminders()
+
+		// Park an active goal: holderJob sustains the hold, while exhaustedJob
+		// is ineligible and must not receive another check-in.
+		r.sess.getOrCreateGoalStore().Set("wait on holder", r.clock.Now())
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second) // TRIPWIRE: scripted in-process adapter on fake clock.
+		defer cancel()
+		if _, err := r.sess.ProcessInputKind(ctx, "continue", nil, EntryContinuation); err != nil {
+			t.Fatalf("park continuation: %v", err)
+		}
+		if kicks != 0 {
+			t.Fatalf("kicks after parking on holderJob = %d, want 0", kicks)
+		}
+
+		for range 3 {
+			r.advance(20 * time.Minute)
+			pingHolder()
+		}
+		reminders := r.reminders()
+		if len(reminders) != 1 {
+			t.Fatalf("reminders = %d, want 1 (for %s)", len(reminders), holderJob)
+		}
+		if !listed(reminders[0], holderJob) {
+			t.Fatalf("reminder must list %s, got:\n%s", holderJob, reminders[0].Note)
+		}
+		if listed(reminders[0], exhaustedJob) {
+			t.Fatalf("exhausted silent shell %s must not receive a goal-hold check-in, got:\n%s", exhaustedJob, reminders[0].Note)
+		}
+	})
+}

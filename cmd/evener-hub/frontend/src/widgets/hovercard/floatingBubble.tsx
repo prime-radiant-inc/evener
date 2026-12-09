@@ -72,6 +72,7 @@ export interface FloatingBubble {
 export function useFloatingBubble(
   focusTarget?: () => HTMLElement | null,
   sideAnchor?: () => SideAnchor | null,
+  pointerCannotHover?: () => boolean,
 ): FloatingBubble {
   const bubbleRef = useRef<HTMLElement | null>(null);
   const [position, setPosition] = useState<(TooltipPosition & { transformOrigin: string }) | null>(null);
@@ -124,6 +125,7 @@ export function useFloatingBubble(
     measure,
     observe: bubbleRef,
     focusTarget,
+    pointerCannotHover,
     // A side anchor follows its owning row as the sidebar is resized in place.
     observeAnchor: sideAnchor ? focusTarget : undefined,
   });

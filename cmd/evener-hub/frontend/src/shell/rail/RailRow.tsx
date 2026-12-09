@@ -120,7 +120,7 @@ import { cadenceStateFor, SIGNAL_STATES } from "../sessionStatus";
 import { SHORT_VIEWPORT_QUERY, TIGHT_VIEWPORT_QUERY, useIsMobile, useMediaQuery } from "../useIsMobile";
 import styles from "./RailRow.module.css";
 import { type RailActivityRead, type RailStatus, useSessionActivityRead, workingStatus } from "./railActivity";
-import { HostGlyph, ICON, MoreIcon, PlusIcon, STROKE } from "./railIcons";
+import { HostGlyph, MoreIcon, PlusIcon } from "./railIcons";
 import {
   activeWatchCount,
   type BandRailNode,
@@ -532,9 +532,13 @@ function RailQuotaWait({ session }: { session: RailSession }): ReactNode {
 // falls back to the row's state word when there is nothing more specific.
 // The fallback lives here, not in the shared whyLine, whose null is the
 // native Board's cue to keep its idle rows one line.
+// While a row works it reads the hub's pulse (useSessionActivityRead, the
+// same read its title card asks for while it is open), so its line names
+// the session's latest tool intent over the job it is running, the way the
+// phone Board's row does.
 // Only a row waiting out a usage limit counts down, so only that row reads the
-// rail's clock (RailWhyTicking): every other line is a function of the
-// summary alone and stays asleep through a tick.
+// rail's clock (RailWhyTicking): every other line stays asleep through a
+// tick, and a working row's pulse read refreshes its line on its own cadence.
 
 // A host's plain name, plus the rail's one "(offline)" suffix where the
 // manifest says the host is unreachable.
@@ -566,7 +570,8 @@ function RailWhyTicking(props: RailWhyProps): ReactNode {
 }
 
 function RailWhyLine({ session, state, host, showQuestionText, now }: RailWhyProps & { now: number }): ReactNode {
-  const line = whyLine({ row: session, state }, undefined, 0, now);
+  const read = useSessionActivityRead(session.ref, state === "working");
+  const line = whyLine({ row: session, state }, read?.activity, read?.msSinceRead ?? 0, now);
   // A pending question's own words, or the last message an awaited answer
   // stopped on, are the row's useful second line on the flat layout and the
   // compact phone/tablet rail. They read in ordinary ink; the dot names the
@@ -1240,24 +1245,6 @@ function BandRow({ node, info }: { node: BandRailNode; info: TreeRowInfo }) {
         />
       }
     />
-  );
-}
-
-// The clock a watch row leads with, DRAWN rather than typed: the app's font
-// ranges stop at U+2215, so a "◷" (or any other clock code point) falls back
-// to a system font - and the rail's accessible name is name-from-content, so a
-// typed glyph would be announced as a stray character rather than as "watch"
-// aria-hidden because the visually-hidden "Watch:"
-// beside it is the word assistive tech should read.
-//
-// Exported for the activity sidebar's watch rows: the geometry lives here
-// once, and each caller passes its own module's class and its own test id.
-export function WatchGlyph({ className, testId }: { className: string; testId: string }) {
-  return (
-    <svg data-testid={testId} className={className} {...ICON} aria-hidden="true" focusable="false">
-      <circle cx="8" cy="8" r="6.25" {...STROKE} />
-      <path d="M8 4.5V8l2.5 1.5" {...STROKE} />
-    </svg>
   );
 }
 

@@ -34,8 +34,12 @@ func cacheMarker(ttl string) map[string]any {
 func applyAnthropicTools(body map[string]any, req llm.Request, webSearch bool) error {
 	includeTools := len(req.Tools) > 0
 	if req.ToolChoice != nil {
-		switch strings.ToLower(strings.TrimSpace(req.ToolChoice.Mode)) {
-		case "", "auto":
+		mode, tcErr := llm.NormalizeToolChoice(*req.ToolChoice)
+		if tcErr != nil {
+			return tcErr
+		}
+		switch mode {
+		case "auto":
 			if includeTools {
 				body["tool_choice"] = map[string]any{"type": "auto"}
 			}
@@ -46,9 +50,6 @@ func applyAnthropicTools(body map[string]any, req llm.Request, webSearch bool) e
 				body["tool_choice"] = map[string]any{"type": "any"}
 			}
 		case "named":
-			if strings.TrimSpace(req.ToolChoice.Name) == "" {
-				return &llm.ConfigurationError{Message: "tool_choice mode=named requires name"}
-			}
 			if includeTools {
 				body["tool_choice"] = map[string]any{"type": "tool", "name": req.ToolChoice.Name}
 			}
@@ -107,7 +108,7 @@ func reconcileThinkingContract(body map[string]any, req llm.Request, res registr
 	thinkingBudget := finalThinkingBudget(body)
 	requestutil.ReconcileOutputField(body, "max_tokens", req.MaxTokens, res.Caps.MaxOutputTokens)
 	if thinkingBudget > 0 {
-		mt := intFromAny(body["max_tokens"])
+		mt := llm.IntFromAny(body["max_tokens"])
 		if mt <= thinkingBudget {
 			return anthropicThinkingBudgetError(req, res, thinkingBudget+1, mt)
 		}
@@ -148,7 +149,7 @@ func finalThinkingBudget(body map[string]any) int {
 	if typ, _ := thinking["type"].(string); !strings.EqualFold(strings.TrimSpace(typ), "enabled") {
 		return 0
 	}
-	return intFromAny(thinking["budget_tokens"])
+	return llm.IntFromAny(thinking["budget_tokens"])
 }
 
 func anthropicThinkingBudgetError(req llm.Request, res registry.Resolved, requiredOutput, maximum int) error {
@@ -356,6 +357,10 @@ func anthropicDocumentBlock(p llm.ContentPart) map[string]any {
 // see it, and the agent's side-channel describes the document instead — so
 // sending it here too would deliver the same bytes twice.
 func toAnthropicMessages(msgs []llm.Message, seesToolResultDocuments bool) (system string, messages []map[string]any, _ error) {
+	return toAnthropicMessagesWithCacheSplit(msgs, -1, nil, seesToolResultDocuments)
+}
+
+func toAnthropicMessagesWithCacheSplit(msgs []llm.Message, split int, splitMarker map[string]any, seesToolResultDocuments bool) (system string, messages []map[string]any, _ error) {
 	var sysParts []string
 	appendMessage := func(role string, content []map[string]any) {
 		if len(content) == 0 {
@@ -377,7 +382,10 @@ func toAnthropicMessages(msgs []llm.Message, seesToolResultDocuments bool) (syst
 		})
 	}
 
-	for _, m := range msgs {
+	for i, m := range msgs {
+		if i == split && splitMarker != nil {
+			markLastAnthropicContentBlockForCache(messages, splitMarker)
+		}
 		switch m.Role {
 		case llm.RoleSystem, llm.RoleDeveloper:
 			if t := m.Text(); t != "" {

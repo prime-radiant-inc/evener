@@ -18,6 +18,11 @@ private func isProse(_ block: TranscriptBlock) -> Bool {
     return false
 }
 
+private func stepIsOpen(_ block: TranscriptBlock) -> Bool? {
+    if case .step(_, let open) = block.content { return open }
+    return nil
+}
+
 @MainActor
 @Suite(.timeLimit(.minutes(2)))
 struct TranscriptPresentationTests {
@@ -88,6 +93,103 @@ struct TranscriptPresentationTests {
         presentation.toggle(folded.id)
 
         #expect(thought()?.isOpen == false)
+    }
+
+    @Test(arguments: [TranscriptVerbosity.chat, .intent])
+    func closingAnActionGroupFoldsItsMembersAgain(_ level: TranscriptVerbosity) async throws {
+        let (harness, hub) = try await AppHarness.exploring()
+        harness.app.router.open(DemoHub.ref(of: .long))
+        let scope = try #require(hub.conversation)
+        let presentation = scope.presentation
+        try await settled("the transcript is arranged") { presentation.isReady }
+        hub.transcriptDisplay.setLocal(level)
+        try await settled("the transcript uses the requested level") { presentation.arrangedVerbosity == level }
+
+        let group = try #require(presentation.blocks.first { block in
+            if case .actionGroup = block.content { return true }
+            return false
+        })
+        if case .actionGroup(_, let open) = group.content, !open { presentation.toggle(group.id) }
+
+        func groupBlock() -> TranscriptBlock? {
+            presentation.blocks.first { $0.id == group.id }
+        }
+        func members() -> [TranscriptBlock] {
+            guard let index = presentation.blocks.firstIndex(where: { $0.id == group.id }),
+                  case .actionGroup(let count, _) = presentation.blocks[index].content
+            else { return [] }
+            var members: [TranscriptBlock] = []
+            for offset in 1...count {
+                let position = index + offset
+                guard position < presentation.blocks.count, stepIsOpen(presentation.blocks[position]) != nil else { break }
+                members.append(presentation.blocks[position])
+            }
+            return members
+        }
+        let member = try #require(members().first)
+        #expect(stepIsOpen(member) == false)
+        presentation.toggle(member.id)
+        #expect(members().first.flatMap(stepIsOpen) == true)
+
+        presentation.toggle(group.id)
+        guard case .actionGroup(_, let closed) = try #require(groupBlock()).content else {
+            Issue.record("the group stopped being an action group")
+            return
+        }
+        #expect(!closed)
+        #expect(members().isEmpty)
+
+        presentation.toggle(group.id)
+        #expect(members().allSatisfy { stepIsOpen($0) == false })
+    }
+
+    @Test func findOpensOnlyTheMatchingToolStepAtTools() async throws {
+        let (harness, hub) = try await AppHarness.exploring()
+        harness.app.router.open(DemoHub.ref(of: .long))
+        let scope = try #require(hub.conversation)
+        let presentation = scope.presentation
+        try await settled("the transcript is arranged") { presentation.isReady }
+        hub.transcriptDisplay.setLocal(.tools)
+        try await settled("the transcript uses Tools") { presentation.arrangedVerbosity == .tools }
+
+        func uniqueToken(in text: String) -> String? {
+            let tokens = text.split(whereSeparator: { !$0.isLetter && !$0.isNumber && $0 != "_" })
+                .map(String.init)
+                .filter { $0.count >= 8 }
+            for token in tokens.sorted(by: { $0.count > $1.count }) {
+                let hits = presentation.blocks.filter {
+                    $0.searchText.localizedCaseInsensitiveContains(token)
+                }
+                if hits.count == 1 { return token }
+            }
+            return nil
+        }
+
+        var target: (block: TranscriptBlock, token: String)?
+        for block in presentation.blocks {
+            guard case .step(let row, false) = block.content, case .activity(let activity) = row.content,
+                  let text = activity.item.output ?? activity.item.text.nonEmpty, let token = uniqueToken(in: text)
+            else { continue }
+            target = (block, token)
+            break
+        }
+        let (block, token) = try #require(target, "no tool step has a unique output token")
+        presentation.beginFind()
+        presentation.setFindQuery(token, near: nil)
+
+        #expect(presentation.find?.matches.contains(block.id) == true)
+        let targetNow = try #require(presentation.blocks.first { $0.id == block.id })
+        #expect(stepIsOpen(targetNow) == true)
+        let index = try #require(presentation.blocks.firstIndex { $0.id == block.id })
+        var start = index
+        while start > 0, stepIsOpen(presentation.blocks[start - 1]) != nil { start -= 1 }
+        var end = index
+        while end + 1 < presentation.blocks.count, stepIsOpen(presentation.blocks[end + 1]) != nil { end += 1 }
+        let siblings = presentation.blocks[start...end].filter { $0.id != block.id }
+        #expect(siblings.allSatisfy { stepIsOpen($0) == false })
+
+        presentation.endFind()
+        #expect(stepIsOpen(try #require(presentation.blocks.first { $0.id == block.id })) == false)
     }
 
     @Test func findStepsThroughTheBlocksThatHoldTheWords() async throws {
@@ -163,6 +265,41 @@ struct TranscriptPresentationTests {
         let match = try #require(presentation.find?.currentBlockID)
         #expect(scope.thread.model?.olderCursor != before)
         #expect(presentation.blocks.contains { $0.id == match && $0.searchText.contains("cmd/harbor") })
+
+        let passage = try #require(presentation.find?.selected)
+        presentation.leftEnd()
+        presentation.settled(on: passage.anchor)
+        presentation.endFind()
+        #expect(presentation.startBlockID == passage.anchor)
+        #expect(scope.transcript.readingBlock == passage.id.block)
+    }
+
+    @Test func closingFindKeepsTheSelectedPassageInALongUserMessage() async throws {
+        let (harness, scope) = try await longConversation()
+        let presentation = scope.presentation
+        let needle = "Keep the final paragraph in view"
+        let message = String(repeating: "Earlier context for this request.\n\n", count: 80) + needle
+        try scope.composer.setText(message)
+        try scope.composer.send()
+        try await harness.advancing(until: "the recorded user message is arranged") {
+            scope.transcript.pending.shown.isEmpty && presentation.blocks.contains { block in
+                guard case .row(let row, _) = block.content, case .user = row.content else { return false }
+                return block.searchText == message
+            }
+        }
+
+        presentation.beginFind()
+        presentation.setFindQuery(needle, near: nil)
+        let passage = try #require(presentation.find?.selected)
+        let block = try #require(presentation.blocks.first { $0.id == passage.id.block })
+        #expect(block.searchText == message)
+        presentation.leftEnd()
+        presentation.settled(on: passage.anchor)
+        presentation.endFind()
+
+        #expect(presentation.startBlockID == passage.anchor)
+        #expect(presentation.readingPassage == passage)
+        #expect(scope.transcript.readingBlock == block.id)
     }
 
     @Test func indexedSearchFollowsEveryPageToTheExactItemAndHydratesOnlyItsBody() async throws {
@@ -197,7 +334,7 @@ struct TranscriptPresentationTests {
         let block = try #require(presentation.blocks.first { $0.id == presentation.boardHitAnchor })
         #expect(block.position == position)
         #expect(block.searchText == body.text)
-        let passage = try #require(presentation.boardHitPassage)
+        let passage = try #require(presentation.readingPassage)
         #expect(passage.matched == "indexed message")
         #expect(presentation.startBlockID == passage.anchor)
         #expect(!presentation.isSeekingBoardHit)
@@ -236,7 +373,8 @@ struct TranscriptPresentationTests {
         let canonicalAnchor = scope.transcript.readingAnchor
         let body = Kit.item("target", 2)
         let hit = SearchHit(transcriptKey: body.transcriptKey, position: try #require(body.position))
-        presentation.revealBoardHit(hit, query: "entry 2")
+        let query = "entry 2"
+        presentation.revealBoardHit(hit, query: query)
         let method = WireMethod.evenerThreadHistoryTurnsList.name
         let positioned = try #require(await wire.next(method))
         let request = try positioned.params(as: ThreadTurnsListParams.self)
@@ -246,6 +384,9 @@ struct TranscriptPresentationTests {
         wire.reply(positioned, Kit.page([Kit.turn("preceding", 2, [preceding])], nextCursor: "window-older"))
         try await answerIndexedItem(body, on: wire)
         try await settled("the exact positioned result is displayed") { presentation.boardHitAnchor != nil }
+        let passage = try #require(presentation.readingPassage)
+        #expect(passage.matched == query)
+        #expect(presentation.boardHitScrollID == passage.anchor)
         #expect(presentation.showingLocatedHistory)
         #expect(presentation.blocks.contains { $0.position == hit.position })
         #expect(presentation.blocks.contains { $0.position == preceding.position })
@@ -596,8 +737,12 @@ struct TranscriptPresentationTests {
         presentation.setFindQuery(needle, near: thought.id)
         #expect(presentation.find?.currentBlockID == thought.id)
         #expect(presentation.blocks.first { $0.id == thought.id }?.searchText == needle)
+        let passage = try #require(presentation.find?.selected)
+        presentation.leftEnd()
+        presentation.settled(on: passage.anchor)
         presentation.endFind()
         #expect(presentation.blocks.first { $0.id == thought.id }?.searchText.isEmpty == true)
+        #expect(presentation.readingPassage == nil)
     }
 
     @Test func thePlaceThePersonSettledOnIsRememberedAndTheEndForgetsIt() async throws {

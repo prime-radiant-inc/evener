@@ -90,9 +90,18 @@ func serveACP(ctx context.Context, cancel context.CancelFunc, deps serveDeps, pr
 	// The private MCP service lives exactly as long as this worker's session.
 	var surfaces *acpMCPService
 	defer func() { surfaces.Close() }()
+	var removeOwnerEntry func()
 	defer func() {
 		if w.store != nil {
 			result = errors.Join(result, w.store.Close())
+		}
+		// The store's close releases the session livelock a resumed worker
+		// mints to prove this owner is gone, and the hub launches that resume
+		// the moment the rendezvous entry disappears. Spending the entry first
+		// would let that resume die minting a lock the retirement signal
+		// claimed was free, so the entry is removed last.
+		if removeOwnerEntry != nil {
+			removeOwnerEntry()
 		}
 	}()
 	// Never start a different vendor session when an old session ID is missing.
@@ -369,7 +378,9 @@ func serveACP(ctx context.Context, cancel context.CancelFunc, deps serveDeps, pr
 	if err = deps.register(registration, runDir, entry); err != nil {
 		return fmt.Errorf("register ACP owner: %w", err)
 	}
-	defer removeRendezvousAtShutdown(registration.Remove, deps.rendezvousRetryPause, func(err error) { serveLogf(deps.serveDiag, id, "remove ACP rendezvous: %v", err) })
+	removeOwnerEntry = func() {
+		removeRendezvousAtShutdown(registration.Remove, deps.rendezvousRetryPause, func(err error) { serveLogf(deps.serveDiag, id, "remove ACP rendezvous: %v", err) })
+	}
 	if child != nil {
 		w.observeExit(child)
 	}

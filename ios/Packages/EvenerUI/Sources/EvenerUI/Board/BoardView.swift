@@ -30,13 +30,16 @@ struct BoardView: View {
     /// What the search field holds, as typed. The store keeps the query.
     @State private var searchText = ""
     @State private var isSearching = false
+    @FocusState private var searchFocused: Bool
     @State private var masthead = BoardMastheadPosition()
 
     var body: some View {
         let name = app.hubName ?? hub.hub.name
         ScrollViewReader { scroll in
             ScrollView {
-                BoardScrollContent(hub: hub, name: name, isSearching: isSearching, scroll: scroll)
+                BoardScrollContent(hub: hub, name: name, isSearching: isSearching, scroll: scroll) {
+                    searchFocused = false
+                }
             }
             .swipeActionsContainer()
             .scrollEdgeEffectStyle(.soft, for: .top)
@@ -50,6 +53,7 @@ struct BoardView: View {
         .searchable(
             text: $searchText, isPresented: $isSearching,
             prompt: Text("Search sessions and messages", comment: "Prompt of the Board's search field."))
+        .searchFocused($searchFocused)
         .searchToolbarBehavior(.minimize)
         .onChange(of: searchText) { hub.board.search.setQuery(searchText) }
         .onChange(of: isSearching) {
@@ -131,10 +135,11 @@ private struct BoardScrollContent: View {
     let name: String
     let isSearching: Bool
     let scroll: ScrollViewProxy
+    let stopEditingSearch: () -> Void
 
     var body: some View {
         if isSearching, !hub.board.search.query.isEmpty {
-            BoardSearchResults(hub: hub)
+            BoardSearchResults(hub: hub, stopEditingSearch: stopEditingSearch)
         } else {
             BoardContent(hub: hub, name: name, scroll: scroll)
                 .id(ObjectIdentifier(hub))

@@ -4,12 +4,9 @@ import Observation
 
 /// One session that needs the person, as a card.
 ///
-/// The card shows at once from the Board row's facts. Approvals and failures
-/// supply actions when the corresponding session is ready. Their buttons work as
-/// soon as `isAnswerable` turns true, which is when the session's own scope
-/// has read the thread and holds the identifiers an answer or a decision
-/// needs. Everything a card does goes through that scope, the same one the
-/// session's conversation uses.
+/// The card shows at once from the Board row's facts. A failed card can retry
+/// from the session's own scope once it has read the thread. Questions and
+/// approvals open the conversation, where the person can respond in context.
 @MainActor
 @Observable
 public final class NeedsYouCard: Identifiable {
@@ -30,41 +27,14 @@ public final class NeedsYouCard: Identifiable {
 
     // MARK: Readiness
 
-    /// Whether the card's buttons can act now.
+    /// Whether the card can retry its failed turn now.
     public var isAnswerable: Bool {
-        guard let scope else { return false }
-        switch row.state {
-        case .approval: return approval != nil && scope.approvals.inFlight == nil && !scope.approvals.refreshing
-        case .failed: return scope.retryEligibility == .allowed
-        case .question, .awaitingAnswer, .warning, .restartNeeded, .working, .idle, .shutDown: return false
-        }
+        row.state == .failed && scope?.retryEligibility == .allowed
     }
 
-    /// The live thread no longer shows what the Board's row says this card
-    /// waits for: the person resolved it here, or someone did elsewhere, and
-    /// the Board has not caught up yet.
+    /// The live thread has recovered from a failed turn ahead of the Board.
     var resolved: Bool {
-        switch row.state {
-        case .approval, .failed: scope?.attention == .nothing
-        case .question, .awaitingAnswer, .warning, .restartNeeded, .working, .idle, .shutDown: false
-        }
-    }
-
-
-    // MARK: An approval
-
-    /// The approval to decide now, with its escalation id.
-    public var approval: SandboxEscalationRequested? {
-        scope?.approvals.pending.first
-    }
-
-    /// Decides the displayed request while it is still at the front of this card.
-    /// Returns whether it left the session's pending requests.
-    @discardableResult
-    public func resolve(_ displayed: SandboxEscalationRequested, approve: Bool) async -> Bool {
-        guard let approvals = scope?.approvals, approvals.pending.first == displayed else { return false }
-        await approvals.resolve(displayed, approve: approve)
-        return !approvals.pending.contains { $0.escalationId == displayed.escalationId }
+        row.state == .failed && scope?.attention == .nothing
     }
 
     // MARK: A failed turn
@@ -78,7 +48,7 @@ public final class NeedsYouCard: Identifiable {
 
     // MARK: Driven by the deck
 
-    var hasActions: Bool { row.state == .approval || row.state == .failed }
+    var hasActions: Bool { row.state == .failed }
 
     func prepare(_ open: (String) -> SessionScopeHandle?) {
         guard handle == nil, let opened = open(ref) else { return }
@@ -98,14 +68,13 @@ public final class NeedsYouCard: Identifiable {
 /// the Board's order: failed first, then questions and approvals, then
 /// warnings.
 ///
-/// The first few cards are prepared, meaning their session scopes are open,
-/// so the top card is answerable and the ones behind it are ready when it
-/// leaves. A card the person resolves leaves the deck at once, without
-/// waiting for the Board to hear about it.
+/// The first few failed cards keep their session scopes open so Retry can
+/// work as soon as their threads load. A recovered failed card leaves the deck
+/// as soon as its live thread reflects the recovery.
 @MainActor
 @Observable
 public final class NeedsYouDeck {
-    /// How many actionable cards from the top are kept prepared.
+    /// How many failed cards from the top are kept prepared.
     public static let preparedCount = 4
 
     /// Every Needs-you row's card, resolved ones included.
@@ -120,13 +89,39 @@ public final class NeedsYouDeck {
         all.filter { !$0.resolved }
     }
 
-    /// The session that needs the person next, leaving out `ref`: what a
-    /// conversation offers after the person resolves something in it.
-    public func next(after ref: String?) -> NeedsYouCard? {
-        cards.first { $0.ref != ref }
+    /// The session a Needs you tap opens from the conversation on screen:
+    /// the one after `ref` in the Board's order, wrapping at the end, or the
+    /// deck's head when `ref` is not in the deck. The same advance the
+    /// Next session needing you shortcut makes from the selected session.
+    public func next(after ref: String?) -> String? {
+        let cards = self.cards
+        guard !cards.isEmpty else { return nil }
+        let index = (cards.firstIndex { $0.ref == ref } ?? -1) + 1
+        return cards[index % cards.count].ref
     }
 
-    /// Prepares a card beyond the first few, for a deck that shows it now.
+    /// The session a Needs you tap opens from the conversation on screen:
+    /// the successor rule's answer for that conversation. A decision the
+    /// conversation itself has finished writing — an answer sent, an
+    /// approval or a permission decided — does not count: its store clears
+    /// at once, while the Board's row stays in the deck until its next
+    /// navigation refresh drops it. Until then the tap opens the deck's
+    /// first row that is not the decided conversation's own — the head
+    /// wherever the stale row sits behind it, the next row when the stale
+    /// row is the head — matching what the tap does once the refresh lands
+    /// and the row is gone.
+    public func next(from scope: SessionScope) -> String? {
+        guard let mine = cards.first(where: { $0.ref == scope.ref }) else { return next(after: scope.ref) }
+        let decidedHere = scope.attention != nil
+            && ((mine.row.state == .question
+                && scope.questions.batches.isEmpty && scope.questions.missingBodies.isEmpty)
+                || (mine.row.state == .approval
+                    && scope.approvals.pending.isEmpty && scope.acpPermissions.pending.isEmpty))
+        guard decidedHere else { return next(after: scope.ref) }
+        return cards.first { $0.ref != scope.ref }?.ref
+    }
+
+    /// Prepares a failed card beyond the first few when the deck shows it.
     public func prepare(_ ref: String) {
         guard let card = all.first(where: { $0.ref == ref }), card.hasActions else { return }
         requested.insert(ref)

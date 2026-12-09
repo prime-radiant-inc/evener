@@ -84,7 +84,7 @@ func pastTasksListResponse(cfg hubcore.WebConfig, params appwire.TaskListParams)
 	if !ok {
 		return appwire.TaskListResponse{}, false, nil
 	}
-	tasks, err := loadPersistedTasks(entry.StateDir, entry.Meta.ID)
+	tasks, err := loadPersistedTasks(entry.StateDir, entry.Row().ID)
 	if err != nil {
 		return appwire.TaskListResponse{}, true, err
 	}

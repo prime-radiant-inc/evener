@@ -2,13 +2,14 @@ package fuzzharvest
 
 import (
 	"bufio"
+	"cmp"
 	"context"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
-	"sort"
+	"slices"
 	"strings"
 )
 
@@ -187,11 +188,11 @@ func pruneCorpus(corpusDir string, dryRun bool) (string, error) {
 		}
 		return info.Size()
 	}
-	sort.Slice(prunable, func(i, j int) bool {
-		if si, sj := size(prunable[i]), size(prunable[j]); si != sj {
-			return si < sj
+	slices.SortFunc(prunable, func(a, b string) int {
+		if c := cmp.Compare(size(a), size(b)); c != 0 {
+			return c
 		}
-		return prunable[i] < prunable[j]
+		return cmp.Compare(a, b)
 	})
 
 	kept, all, err := selectByCoverage(prunable, baseline, coverageOf)

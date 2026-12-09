@@ -476,7 +476,7 @@
 {"type":"JobActivityTree","variant":"zero","json":{"revision":0,"root":{"sessionId":"","ref":"","label":"","aggregate":"","counts":{"active":0,"failed":0,"completed":0,"complete":false},"entries":null,"branch":{}}}},
 {"type":"JobActivityWorktree","variant":"full","json":{"path":"path","branch":"branch","headSha":"headSha","ahead":1,"dirty":true}},
 {"type":"JobActivityWorktree","variant":"zero","json":{"path":"","branch":"","headSha":"","ahead":0,"dirty":false}},
-{"type":"JobOutputPage","variant":"full","json":{"offsetBytes":1,"bytesReturned":2,"totalBytes":3,"retainedStartBytes":4,"encoding":"encoding","data":"data"}},
+{"type":"JobOutputPage","variant":"full","json":{"offsetBytes":1,"bytesReturned":2,"totalBytes":3,"retainedStartBytes":4,"encoding":"encoding","data":"data","job":{"jobId":"jobId","ownerSessionId":"ownerSessionId","ownerRef":"ownerRef","transcriptRef":"transcriptRef","type":"type","status":"status","outcome":"outcome","terminal":true,"background":true,"hasOutput":true,"description":"description","command":"command","task":"task","reason":"reason","startedAt":"startedAt","endedAt":"endedAt","exitCode":5,"outputBytes":6,"lastOutputAt":"lastOutputAt"}}},
 {"type":"JobOutputPage","variant":"zero","json":{"offsetBytes":0,"bytesReturned":0,"totalBytes":0,"retainedStartBytes":0,"encoding":"","data":""}},
 {"type":"JobOutputPrunedErrorData","variant":"full","json":{"evenerErrorInfo":"invalidParams","retainedStartBytes":1,"totalBytes":2}},
 {"type":"JobOutputPrunedErrorData","variant":"zero","json":{"evenerErrorInfo":"","retainedStartBytes":0,"totalBytes":0}},

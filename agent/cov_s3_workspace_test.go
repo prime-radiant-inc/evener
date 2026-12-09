@@ -80,6 +80,12 @@ func TestS3Cov_ParsePackageJsonScripts(t *testing.T) {
 	if parsePackageJsonScripts(filepath.Join(dir, "bad.json")) != nil {
 		t.Fatal("expected nil for invalid JSON")
 	}
+	// No scripts stays nil rather than becoming an empty slice: the key
+	// collection preserves the previous shape.
+	s3cov_write(t, dir, "empty.json", `{"scripts":{}}`)
+	if got := parsePackageJsonScripts(filepath.Join(dir, "empty.json")); got != nil {
+		t.Fatalf("no scripts = %v, want nil", got)
+	}
 }
 
 func TestS3Cov_DetectBuildSystem(t *testing.T) {

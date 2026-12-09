@@ -32,7 +32,11 @@ func sessionScratchRoot(ctx context.Context, cfg hubcore.WebConfig, ref string) 
 	// answers no root rather than a wrong one.
 	if !rosterOwnsLiveSession(cfg.Roster, session) && cfg.Past != nil {
 		if entry, found := cfg.Past.FindIndexed(session); found {
-			return scratchDirFromMeta(entry.Meta)
+			meta, err := entry.MetaFor()
+			if err != nil {
+				return ""
+			}
+			return scratchDirFromMeta(meta)
 		}
 	}
 	meta, err := schema.LoadSessionMeta(stateDir, session)

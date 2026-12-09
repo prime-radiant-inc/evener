@@ -22,7 +22,11 @@ export type JobLogDemand = { direction: "backward" | "forward"; boundaryBytes: n
 export type JobLogPageSelection = { beforeBytes: number; maxBytes: number };
 
 /** A rendered display row: output text, or a missing byte interval's marker. */
+// The command preamble row never takes part in a paging decision: the demand
+// logic only anchors on output rows and unloaded gaps, so the command variant
+// carries nothing it reads.
 export type JobLogDemandRow =
+  | { kind: "command" }
   | { kind: "output"; row: { offsetBytes: number; endBytes: number } }
   | { kind: "unloaded" | "pruned"; startBytes: number; endBytes: number };
 

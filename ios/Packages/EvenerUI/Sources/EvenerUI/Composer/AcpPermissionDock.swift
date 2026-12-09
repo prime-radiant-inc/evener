@@ -106,7 +106,7 @@ private struct AcpPermissionCard: View {
             status
         }
         .padding(16)
-        .dockCardSurface(.details)
+        .dockCardSurface()
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("dock.acp.permission")
     }

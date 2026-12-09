@@ -667,49 +667,20 @@ test("a clean quiet_yield notice renders in agent-message prose tokens with no d
   expect(screen.getByTestId("system-notice-line").className).toBe(styles.line);
 });
 
-test("a quiet_yield notice with demoted commentary renders collapsed by default even at full and opens to show commentary", () => {
+test("a quiet_yield notice with demoted commentary renders both messages flat with no disclosure", () => {
   const quiet = item("qy2", {
     eventKind: "quiet_yield",
     text: "quiet-line-sentinel",
     raw: { commentary: "demoted-commentary-sentinel" },
   });
-  renderTurnFull(turnWith([quiet]));
-  const disclosure = screen.getByTestId("system-notice-quiet-yield") as HTMLDetailsElement;
-  expect(disclosure.open).toBe(false);
-  expect(disclosure.dataset.variant).toBe("quiet");
-  expect(screen.queryByTestId("system-notice-quiet-yield-body")).toBeNull();
-  expect(screen.queryByText("demoted-commentary-sentinel")).toBeNull();
-
-  const summary = disclosure.querySelector(":scope > summary");
-  if (!summary) throw new Error("missing summary");
-  const summarySpan = summary.querySelector(`.${styles.quietYieldSummary}`);
-  expect(summarySpan?.className).toBe(styles.quietYieldSummary);
-  fireEvent.click(summary);
-
-  expect(disclosure.open).toBe(true);
-  expect(screen.getByTestId("system-notice-quiet-yield-body").textContent).toContain("demoted-commentary-sentinel");
-});
-
-test("a quiet_yield notice arriving after the Full baseline is active starts collapsed and preserves explicit opens", () => {
-  const { rerender } = renderTurnFull(turnWith([item("initial_1")]));
-  const quiet = item("qy_late", {
-    eventKind: "quiet_yield",
-    text: "quiet-line-sentinel",
-    raw: { commentary: "late-commentary-sentinel" },
-  });
-  rerender(
-    <TranscriptRenderProvider config={fullConfig} surface="readOnly" disclosureScope="sni:full">
-      <TurnBlock turn={turnWith([item("initial_1"), quiet])} />
-    </TranscriptRenderProvider>,
-  );
-  const disclosure = screen.getByTestId("system-notice-quiet-yield") as HTMLDetailsElement;
-  expect(disclosure.open).toBe(false);
-  expect(screen.queryByTestId("system-notice-quiet-yield-body")).toBeNull();
-
-  const summary = disclosure.querySelector(":scope > summary");
-  if (!summary) throw new Error("missing summary");
-  fireEvent.click(summary);
-  expect(disclosure.open).toBe(true);
+  const { container } = renderTurnFull(turnWith([quiet]));
+  // No fold anywhere: the note and its commentary are plain selectable text.
+  expect(container.querySelector("details")).toBeNull();
+  const line = screen.getByTestId("system-notice-line");
+  expect(line.className).toBe(styles.quietYield);
+  expect(line.textContent).toContain("quiet-line-sentinel");
+  const commentary = screen.getByTestId("system-notice-quiet-commentary");
+  expect(commentary.textContent).toContain("demoted-commentary-sentinel");
 });
 
 // --- quiet_yield lines render as Markdown ----------------------------------
@@ -719,8 +690,10 @@ test("a quiet_yield notice arriving after the Full baseline is active starts col
 const OWNER = "02wMz5TxvEMoJEDTDGOTil";
 const QUIET_JOB_A = `job_${OWNER}_000000000123`;
 const QUIET_JOB_B = `job_${OWNER}_000000000124`;
+const LABEL_A = "n=5 shootout";
+const LABEL_B = "n=5 TB 2.1";
 const quietThread = { ref: `local:${OWNER}`, cwd: "/workspace/project" } as ThreadModel;
-const QUIET_WAIT = `Waiting quietly for [n=5 shootout](${QUIET_JOB_A}) and [n=5 TB 2.1](${QUIET_JOB_B}) to finish.`;
+const QUIET_WAIT = `Waiting quietly for [${LABEL_A}](${QUIET_JOB_A}) and [${LABEL_B}](${QUIET_JOB_B}) to finish.`;
 
 function quietEntities(): ReadonlyMap<string, EntityView> {
   const job = (jobId: string, description: string): ActivityJob => ({
@@ -781,39 +754,32 @@ test("a standalone quiet_yield line renders its Markdown links and opens the job
   renderQuietYield(QUIET_WAIT);
   const line = screen.getByTestId("system-notice-line");
   expect(line.textContent).not.toContain("job_");
-  expect(screen.getByRole("link", { name: "n=5 shootout" }).getAttribute("href")).toBe(QUIET_JOB_A);
+  const link = screen.getByRole("link", { name: `${LABEL_A} job` });
+  expect(link.getAttribute("href")).toBe(QUIET_JOB_A);
 
-  fireEvent.click(screen.getByRole("link", { name: "n=5 shootout" }));
+  fireEvent.click(link);
   expect(quietTranscripts()).toMatchObject([{ params: { ref: `job:${QUIET_JOB_A}`, parentRef: quietThread.ref } }]);
 });
 
-test("a quiet_yield summary link opens the job without toggling the disclosure", () => {
+test("a quiet_yield note link opens the job with the commentary riding flat beside it", () => {
   renderQuietYield(QUIET_WAIT, { raw: { commentary: "Still watching." } });
-  const disclosure = screen.getByTestId("system-notice-quiet-yield") as HTMLDetailsElement;
-  const summary = disclosure.querySelector(":scope > summary");
-  if (!summary) throw new Error("missing summary");
-  expect(summary.textContent).not.toContain("job_");
+  const line = screen.getByTestId("system-notice-line");
+  expect(line.textContent).not.toContain("job_");
+  expect(screen.getByTestId("system-notice-quiet-commentary").textContent).toContain("Still watching.");
 
-  fireEvent.click(screen.getByRole("link", { name: "n=5 TB 2.1" }));
-  expect(disclosure.open).toBe(false);
+  fireEvent.click(screen.getByRole("link", { name: `${LABEL_B} job` }));
   expect(quietTranscripts()).toMatchObject([{ params: { ref: `job:${QUIET_JOB_B}`, parentRef: quietThread.ref } }]);
 });
 
-test("an HTTPS link in a quiet_yield summary keeps normal navigation without toggling the disclosure", () => {
+test("an HTTPS link in a quiet_yield note keeps normal navigation", () => {
   renderQuietYield("Waiting on [release notes](https://example.com/notes) before continuing.", {
     raw: { commentary: "Companion note." },
   });
-  const disclosure = screen.getByTestId("system-notice-quiet-yield") as HTMLDetailsElement;
   const link = screen.getByRole("link", { name: "release notes" });
   expect(link.getAttribute("href")).toBe("https://example.com/notes");
 
   const click = new MouseEvent("click", { bubbles: true, cancelable: true });
   fireEvent(link, click);
   expect(click.defaultPrevented).toBe(false);
-  expect(disclosure.open).toBe(false);
-
-  const summary = disclosure.querySelector(":scope > summary");
-  if (!summary) throw new Error("missing summary");
-  fireEvent.click(summary);
-  expect(disclosure.open).toBe(true);
+  expect(screen.getByTestId("system-notice-quiet-commentary").textContent).toContain("Companion note.");
 });

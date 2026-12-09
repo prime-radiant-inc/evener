@@ -12,7 +12,6 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
-	"sort"
 	"strings"
 	"sync"
 	"testing"
@@ -264,11 +263,11 @@ func Load(opts ...Option) (*Registry, error) {
 	var upstream []Provider
 	meta := Meta{}
 	if o.snapshot == nil {
-		catalog, err := loadEmbeddedCatalog()
+		var err error
+		meta, err = embeddedMeta()
 		if err != nil {
 			return nil, err
 		}
-		upstream, meta = catalog.providers, catalog.meta
 	}
 	r.catalogTag, r.catalogMeta = LayerSnapshot, meta
 	if !o.noCache {
@@ -283,12 +282,20 @@ func Load(opts ...Option) (*Registry, error) {
 			}
 		}
 	}
-	if o.snapshot != nil && r.catalogTag == LayerSnapshot {
+	switch {
+	case upstream != nil:
+	case o.snapshot != nil:
 		var err error
 		upstream, err = FromModelsDev(o.snapshot)
 		if err != nil {
 			return nil, err
 		}
+	default:
+		catalog, err := loadEmbeddedCatalog()
+		if err != nil {
+			return nil, err
+		}
+		upstream = catalog.providers
 	}
 	upstreamByID := make(map[string]Provider, len(upstream))
 	for _, p := range upstream {
@@ -338,7 +345,7 @@ func Load(opts ...Option) (*Registry, error) {
 			ids = append(ids, id)
 		}
 	}
-	sort.Strings(ids)
+	slices.Sort(ids)
 	for _, id := range ids {
 		if _, err := r.curatedRecord(id, upstreamByID, ov, map[string]bool{}); err != nil {
 			return nil, err
@@ -354,7 +361,7 @@ func Load(opts ...Option) (*Registry, error) {
 		for name := range user.Providers {
 			names = append(names, name)
 		}
-		sort.Strings(names)
+		slices.Sort(names)
 		for _, name := range names {
 			rec, err := r.instanceRecord(user.Providers[name])
 			if err == nil {
@@ -432,7 +439,7 @@ func sortedKeys[V any](m map[string]V) []string {
 	for k := range m {
 		keys = append(keys, k)
 	}
-	sort.Strings(keys)
+	slices.Sort(keys)
 	return keys
 }
 
@@ -1354,7 +1361,7 @@ func (r *Registry) EndpointEnvNames() []string {
 	for name := range seen {
 		out = append(out, name)
 	}
-	sort.Strings(out)
+	slices.Sort(out)
 	return out
 }
 

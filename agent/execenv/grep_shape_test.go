@@ -291,8 +291,17 @@ func TestRipgrepOutputLinesTakesTheFallbacksShape(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			target := cmp.Or(tc.target, dir)
-			if got := ripgrepOutputLines(tc.stdout, target, dir, tc.oneFile, tc.filesOnly); !slices.Equal(got, tc.want) {
-				t.Fatalf("ripgrepOutputLines = %q, want %q", got, tc.want)
+			mode := "content"
+			if tc.filesOnly {
+				mode = "files_with_matches"
+			}
+			entries := ripgrepOutputEntries(tc.stdout, target, dir, tc.oneFile, mode)
+			var got []string
+			for _, e := range entries {
+				got = append(got, e.line)
+			}
+			if !slices.Equal(got, tc.want) {
+				t.Fatalf("ripgrepOutputEntries lines = %q, want %q", got, tc.want)
 			}
 		})
 	}

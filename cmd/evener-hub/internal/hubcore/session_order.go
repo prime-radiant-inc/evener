@@ -98,6 +98,17 @@ func sessionMetaLess(a, b schema.SessionMeta) bool {
 	return SessionOrderLess(sessionMetaOrderKey(a), sessionMetaOrderKey(b))
 }
 
+// sessionRowOrderKey is a row's position in the rail's order: the row projects
+// onto the meta-shaped ordering rule, so the naming rule stays nodeTitle's alone.
+func sessionRowOrderKey(r PastRow) SessionOrderKey {
+	return sessionMetaOrderKey(r.Meta())
+}
+
+// sessionRowLess reports whether row a sorts before row b in the rail's order.
+func sessionRowLess(a, b PastRow) bool {
+	return SessionOrderLess(sessionRowOrderKey(a), sessionRowOrderKey(b))
+}
+
 // sortSessionMetas orders metas by less, building each meta's order key once
 // because building it allocates a truncated title.
 func sortSessionMetas(metas []schema.SessionMeta, less func(a, b SessionOrderKey) bool) {
@@ -179,7 +190,7 @@ func UnixMilliseconds(t time.Time) int64 {
 func liveEntryOrderKey(le LiveEntry, past *PastIndex) SessionOrderKey {
 	if past != nil && le.SessionID != "" {
 		if entry, ok := past.Find(le.SessionID); ok {
-			return sessionMetaOrderKey(entry.Meta)
+			return sessionRowOrderKey(entry.Row())
 		}
 	}
 	return liveEntryFallbackOrderKey(le)

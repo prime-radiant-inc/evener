@@ -91,9 +91,14 @@
 
 .sheetFrame {
   position: relative;
+  /* The frame scopes the sheet only when its content sits inside an
+     OverlayPortalContext Provider value={false} (the WidgetGallery pattern);
+     a bare fixed-position panel portals to the body and escapes this frame
+     entirely. contain: layout + overflow: hidden then clip the contained
+     fixed panel to the frame (the gallery-frame recipe) instead of letting
+     it cover the whole viewport. */
   contain: layout;
   overflow: hidden;
-  width: min(420px, 100%);
   min-height: 700px;
   border: 1px dashed var(--edge);
   border-radius: var(--radius-pane);
@@ -223,4 +228,85 @@
   flex-direction: column;
   gap: var(--space-1);
   padding-inline-start: var(--space-5);
+}
+
+/* The marketplace sheet frames (2026-12-07 proposal): the real sheet's
+   wide geometry - 48rem plus its gutters - sized to content for the static
+   stand-in, and the stacked static pair, where the plugin sheet overlaps the
+   marketplace sheet's trailing corner to suggest the live overlay stacking. */
+.sheetFrameWide {
+  composes: sheetFrame;
+  width: min(50rem, 100%);
+}
+
+.staticSheetWide {
+  width: 100%;
+  max-width: min(50rem, 100%);
+}
+
+/* Gallery-owned list, row, and action styles: their last production consumers
+   were the retired inline bodies, so the mockups' lists and rows render from
+   these copies and the section module carries only the shipped page's
+   classes. */
+.list {
+  composes: stack1 from "../styles/surface.module.css";
+  /* biome-ignore lint/suspicious/noDuplicateProperties: css-modules composes takes one declaration per composed class, each with its own `from` */
+  composes: listReset from "../styles/surface.module.css";
+}
+
+/* The layout inside a row's outlined Card. */
+.row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+}
+
+.sheetActions {
+  composes: stack1 from "../styles/surface.module.css";
+}
+
+/* Era snapshots for the before/after columns: the pre-restore inline shapes
+   (the browse tree's rows, the marketplace body a row expanded under itself)
+   whose production classes retired with them. The mockups carry their own
+   copies; the shipped page's styles are the section module's alone. */
+.tree {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.treeNode {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+}
+
+.rowMain {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  min-width: 0;
+}
+
+.rowText {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  color: var(--ink-hi);
+  font-size: var(--font-size-ui);
+}
+
+.rowMeta {
+  composes: truncate from "../styles/text.module.css";
+  color: var(--ink-mid);
+  font-family: var(--font-mono);
+  font-size: var(--font-size-caption);
+}
+
+.marketplaceBody {
+  margin: var(--space-1) 0 var(--space-3) var(--space-5);
 }

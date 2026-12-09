@@ -53,6 +53,9 @@ func shouldFallbackSummarizationModel(ctx context.Context, err error) bool {
 	if llm.Classify(err) != llm.ErrorClassPermanent {
 		return false
 	}
+	if errors.Is(err, llm.ErrToolsForbidden) {
+		return true
+	}
 	switch llm.Kind(err) {
 	case llm.KindInvalidRequest, llm.KindNotFound, llm.KindAccessDenied:
 		return true
@@ -158,7 +161,11 @@ func (cm *Manager) completeSummarization(ctx context.Context, profile *provider.
 		}
 		return accept(resp)
 	}
-	req := llm.Request{Messages: []llm.Message{llm.User(prompt)}, AdapterTimeout: cm.AdapterTimeout}
+	req := llm.Request{
+		Messages:       []llm.Message{llm.User(prompt)},
+		AdapterTimeout: cm.AdapterTimeout,
+		RequireNoTools: true,
+	}
 	callCtx, attemptGroupScope := llm.BeginAPIAttemptGroupScope(ctx)
 
 	// samplesByRoute budgets each route's samples across the whole resolution.

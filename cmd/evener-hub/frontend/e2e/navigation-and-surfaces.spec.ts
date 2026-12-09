@@ -50,6 +50,62 @@ test.describe("navigation and surfaces", () => {
     await expect(settledAgentMessages(page).filter({ hasText: "E2E_REPLY E2E_SURFACES_401" })).toBeVisible();
   });
 
+  test("a docked pane never scrolls into blank space below its page", async ({ page }) => {
+    await authenticate(page);
+
+    // A short viewport (1280 wide keeps the desktop dock shell) makes the
+    // Session defaults page much taller than its dock panel. Page content
+    // below the panel's edge is the exact shape that once inflated the
+    // panel's own scroll range into blank space: absolutely-positioned
+    // descendants of the pane - the a11y visuallyHidden helper spans in
+    // each row - resolved their containing block to the dock view, which
+    // scrolls, instead of the pane that clips them, so the panel gained
+    // the page's leftover height as scrollable emptiness the user could
+    // scroll into (measured pre-fix on this journey: 4086px of range).
+    await page.setViewportSize({ width: 1280, height: 420 });
+
+    await page.getByTestId("rail-settings").click();
+    const nav = page.getByRole("navigation", { name: "Settings sections" });
+    await expect(nav).toBeVisible();
+    await nav.getByRole("button", { name: "Session defaults" }).click();
+    await expect(page).toHaveURL(/\/settings\/launch-evener/);
+
+    // The URL flips before the launch settings RPCs finish, and the
+    // always-mounted Settings navigation can satisfy a plain descendant
+    // height check on its own - so wait for the loaded form (its Agent
+    // field), then require the scroller that owns the form to have real
+    // range: the page keeps its scrolling, and the measurement below runs
+    // against the tall page, not the shell that precedes it.
+    const agentField = page.getByLabel("Agent").first();
+    await expect(agentField).toBeVisible();
+    const formScroller = await agentField.evaluate((el) => {
+      let node = el.parentElement;
+      while (node !== null) {
+        if (node.clientHeight > 0 && node.scrollHeight > node.clientHeight + 4) {
+          return { found: true, isDockView: node.classList.contains("dv-view") };
+        }
+        node = node.parentElement;
+      }
+      return { found: false, isDockView: false };
+    });
+    expect(formScroller.found, "the section page lost its own scroller").toBe(true);
+    expect(formScroller.isDockView).toBe(false);
+
+    // The dock panel itself must have no scroll range. (.dv-view.visible is
+    // dockview's own panel-view DOM - the library's stable structure, not
+    // an app module class.)
+    const dockRanges = await page.locator('[data-testid="workspace-host"] .dv-view.visible').evaluateAll((views) =>
+      (views as HTMLElement[]).map((view) => ({
+        scrollHeight: view.scrollHeight,
+        clientHeight: view.clientHeight,
+      })),
+    );
+    expect(dockRanges.length).toBeGreaterThan(0);
+    for (const range of dockRanges) {
+      expect(range.scrollHeight, "dock panel view gained scroll range").toBe(range.clientHeight);
+    }
+  });
+
   test("stages and sends a file attachment and renders it in the transcript", async ({ page }) => {
     const info = await authenticate(page);
 

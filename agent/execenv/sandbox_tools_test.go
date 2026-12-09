@@ -916,15 +916,30 @@ func TestGrepNativeSkipsDenylist(t *testing.T) {
 	execLookPath = func(string) (string, error) { return "", errors.New("no rg") }
 	t.Cleanup(func() { execLookPath = orig })
 
-	out, err := env.Grep(context.Background(), pat, home, "", false, 100, "content")
+	dirRes, err := env.GrepStructured(context.Background(), pat, home, "", false, 100, "content")
 	if err != nil {
-		t.Fatalf("native grep: %v", err)
+		t.Fatalf("native GrepStructured(dir): %v", err)
 	}
-	if strings.Contains(out, "vault") {
-		t.Errorf("native grep leaked a denylisted match:\n%s", out)
+	if strings.Contains(dirRes.Text, "vault") {
+		t.Errorf("native grep leaked a denylisted match:\n%s", dirRes.Text)
 	}
-	if !strings.Contains(out, "visible.txt") {
-		t.Errorf("native grep should still match non-denylisted files:\n%s", out)
+	if !strings.Contains(dirRes.Text, "visible.txt") {
+		t.Errorf("native grep should still match non-denylisted files:\n%s", dirRes.Text)
+	}
+	if len(dirRes.Rows) != 1 || dirRes.Rows[0].Path != "visible.txt" || dirRes.Rows[0].Line != 1 || dirRes.Rows[0].Text != pat+" in worktree" || dirRes.Truncated {
+		t.Fatalf("native GrepStructured(dir) rows = %+v (truncated=%v), want 1 match at visible.txt:1", dirRes.Rows, dirRes.Truncated)
+	}
+
+	filePath := filepath.Join(worktree, "visible.txt")
+	fileRes, err := env.GrepStructured(context.Background(), pat, filePath, "", false, 100, "content")
+	if err != nil {
+		t.Fatalf("native GrepStructured(file): %v", err)
+	}
+	if !strings.Contains(fileRes.Text, pat+" in worktree") {
+		t.Fatalf("native GrepStructured(file) text = %q, want match text", fileRes.Text)
+	}
+	if len(fileRes.Rows) != 1 || fileRes.Rows[0].Path != "visible.txt" || fileRes.Rows[0].Line != 1 || fileRes.Rows[0].Text != pat+" in worktree" || fileRes.Truncated {
+		t.Fatalf("native GrepStructured(file) rows = %+v (truncated=%v), want 1 match at visible.txt:1", fileRes.Rows, fileRes.Truncated)
 	}
 }
 

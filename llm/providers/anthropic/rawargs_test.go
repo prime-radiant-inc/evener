@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -455,4 +456,40 @@ func chatJSONToken(content string) []byte {
 	}
 	b.WriteByte('"')
 	return []byte(b.String())
+}
+
+// Assembling the final tool-call part must not copy the accumulated
+// arguments: the previous path called String() on the arguments buffer and
+// converted back with []byte, paying two arguments-sized allocations per
+// tool call on top of NormalizeToolArguments' own detached copy. Pin the
+// assembly allocation to the normalization alone.
+func TestRawArgs_Stream_MessageStopAssemblyAllocationBudget(t *testing.T) {
+	// Not parallel: reads process-wide allocator statistics.
+	const argsSize = 512 << 10
+	args := bytes.Repeat([]byte{'a'}, argsSize-len(`{"blob":""}`))
+	var blob bytes.Buffer
+	blob.WriteString(`{"blob":"`)
+	blob.Write(args)
+	blob.WriteString(`"}`)
+	if blob.Len() != argsSize {
+		t.Fatalf("built %d argument bytes, want %d", blob.Len(), argsSize)
+	}
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+	for range 32 {
+		part := messageStopToolCallPart("toolu_1", "write_file", &blob)
+		if len(part.ToolCall.Arguments) != argsSize {
+			t.Fatalf("assembled %d argument bytes, want %d", len(part.ToolCall.Arguments), argsSize)
+		}
+	}
+	runtime.ReadMemStats(&after)
+	// The copying implementation allocates roughly 4.6x argsSize per assembly
+	// (String, []byte, and NormalizeToolArguments' compaction and detached
+	// copy); the fixed path allocates only the normalization's ~2.2x. The
+	// budget's slack is margin against goroutines earlier tests leave running
+	// and against allocator-behavior drift across toolchain versions; this
+	// binary's parallel tests are paused while this serial test runs.
+	if grew := after.TotalAlloc - before.TotalAlloc; grew > 100*argsSize {
+		t.Fatalf("32 message-stop assemblies of a %d-byte call allocated %d bytes, want under %d; assembly must not copy the accumulated arguments", argsSize, grew, 100*argsSize)
+	}
 }

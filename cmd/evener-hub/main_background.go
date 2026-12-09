@@ -3,13 +3,16 @@ package hub
 import (
 	"context"
 	"fmt"
+	"maps"
 	"sync"
 	"time"
 
+	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/cmd/evener-hub/internal/appsource"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hubcore"
 	"primeradiant.com/evener/execsupport/componentlog"
+	"primeradiant.com/evener/identifier"
 	"primeradiant.com/evener/internal/plugins"
 )
 
@@ -52,26 +55,94 @@ func watchHubRoster(ctx context.Context, roster *hubcore.Roster) {
 	}
 }
 
+// wakeRevisionGate remembers the last completed snapshot wake, so a wake
+// on the same revision can skip the rebuild it would only repeat. Two
+// contracts survive the skip: the roster broker confirms a disappeared row
+// on its second publish, so it is asked to republish; and project identity,
+// resolved from the filesystem, can move under a live session with no hub
+// store changing, so it is re-resolved and compared. The navigation service
+// keeps its own revision-keyed memo (ensureSnapshot): a change to what the
+// revision must cover — drift probes, new inputs — applies to both.
+// watchHubSnapshotWake owns the gate and runs its wakes one at a time, so it
+// needs no lock of its own.
+type wakeRevisionGate struct {
+	last      navigationSourceRevision
+	completed bool
+	// Retained from the completed wake: the inputs project resolution runs
+	// over and the resolution a fresh one is compared against.
+	metas    []schema.SessionMeta
+	live     []hubcore.LiveEntry
+	resolved map[string]identifier.Project
+}
+
+// replay serves a wake whose revision matches the last completed one. It
+// reports false — the wake must rebuild — when no completed wake is
+// recorded or project identity drifted since it.
+func (g *wakeRevisionGate) replay(rev navigationSourceRevision, web *WebServer) bool {
+	if !g.completed || g.last != rev {
+		return false
+	}
+	// Project identity is the one wake input that lives on the filesystem
+	// rather than a hub store, so no change hook can bump for it: a checkout
+	// moved under a live session shows up only here.
+	if !maps.Equal(web.cfg.ProjectMapCache.ResolveProjectMap(g.metas, g.live), g.resolved) {
+		return false
+	}
+	// The broker confirms a disappeared roster row on the publish after the
+	// one that marked it missing, so a skipped wake still republishes.
+	web.navigation.roster.Republish()
+	return true
+}
+
+// complete records the revision a finished wake built from, with the state
+// a same-revision wake replays. A change that lands while the wake runs
+// leaves a mismatch on the next wake, which then rebuilds.
+func (g *wakeRevisionGate) complete(rev navigationSourceRevision, snapshot navigationSnapshot) {
+	g.last, g.completed = rev, true
+	g.metas = snapshot.metas
+	g.live = snapshot.resolvedLive
+	g.resolved = snapshot.resolvedProjects
+}
+
 // runHubAttention derives each live session's attention level and republishes
 // the Manager roster from the same snapshot, then lets the attention watcher
 // announce any transition. watchHubSnapshotWake is its one caller, so the
-// initial derive, the tick and the poke that reach it publish the identical
-// snapshot.
-func runHubAttention(ctx context.Context, web *WebServer, archive *hubcore.ArchiveStore, w *hubcore.AttentionWatcher) {
+// initial derive and every tick or poke whose inputs changed publish the
+// same snapshot; a wake on unchanged inputs replays the last completed
+// wake instead of rebuilding it (see wakeRevisionGate).
+func runHubAttention(ctx context.Context, web *WebServer, archive *hubcore.ArchiveStore, w *hubcore.AttentionWatcher, gate *wakeRevisionGate) {
+	rev := (webNavigationSource{web: web}).Revision()
+	if gate.replay(rev, web) {
+		return
+	}
 	// Derive from the same remote-inclusive metas/live the navigation tree
 	// uses: sessions on other hosts reach the hub only through the
 	// remote-thread cache, so reading the roster alone left their
 	// question/approval out of the broadcast (#2529).
 	snapshot := web.navigationSnapshot(ctx)
-	// The derive must read the decisions the reconcile left behind.
-	unarchiveProjectsUsedSinceNewSessions(archive, snapshot)
-	decisions, _ := archive.Decisions()
-	m, sum := hubDeriveNavigationAttention(snapshot.metas, snapshot.live, decisions)
+	// The derive must read the decisions the reconcile left behind. A failed
+	// reconcile or decisions read leaves the gate unsettled below, so the
+	// next wake re-runs both.
+	reconcileErr := unarchiveProjectsUsedSinceNewSessions(archive, snapshot)
+	decisions, decisionsErr := archive.Decisions()
+	// One sources pair serves both derives; it is the expensive half of a
+	// derive, and this wake runs two.
+	roots, meta := hubcore.NewAttentionSources(snapshot.metas)
+	m, sum := hubDeriveNavigationAttention(roots, meta, snapshot.live, decisions)
 	// Archiving clears human attention, not the Manager's live population.
 	// Reuse top-level eligibility without an archive suppression decision.
-	roster, _ := hubcore.DeriveAttention(snapshot.metas, snapshot.live, nil)
+	roster, _ := hubcore.DeriveAttentionFromRoots(roots, meta, snapshot.live, nil)
 	web.navigation.roster.Publish(roster, rosterIdentities(snapshot))
 	w.Tick(m, sum)
+	if snapshot.ownershipErr != nil || reconcileErr != nil || decisionsErr != nil {
+		// A degraded capture or failed archive work must not settle the
+		// gate: the rows a failed ownership scan dropped, or the unarchive
+		// a failed write never landed, would stay wrong until an unrelated
+		// input changed. The next wake re-derives, as the ungated one did;
+		// the publish above keeps the Manager usable meanwhile.
+		return
+	}
+	gate.complete(rev, snapshot)
 }
 
 // rosterIdentities retains the workspace ref across thread/clear, when the
@@ -130,7 +201,7 @@ func refreshHubMessageSearchOnce(ctx context.Context, index *hubcore.MessageSear
 func messageSearchSessions(entries []hubcore.PastEntry) []hubcore.MessageSearchSession {
 	sessions := make([]hubcore.MessageSearchSession, 0, len(entries))
 	for _, entry := range entries {
-		sessions = append(sessions, hubcore.MessageSearchSession{ID: entry.Meta.ID, TranscriptPath: pastTranscriptPath(entry)})
+		sessions = append(sessions, hubcore.MessageSearchSession{ID: entry.Row().ID, TranscriptPath: pastTranscriptPath(entry)})
 	}
 	return sessions
 }
@@ -150,13 +221,18 @@ func startHubSnapshotWatchers(ctx context.Context, start func(func()), poke <-ch
 // state, and the notices' credential listing rebuilt the whole instance listing
 // for every curated provider on every one of its ticks (#6422).
 //
-// Both halves keep the cadence they had. The attention roster and
-// evener/attention/changed are re-derived on each tick and on each poke; the
-// notices are re-derived on the tick only. A poke is not a reason to re-read
-// providers.toml under credMu, run the credential listing and list plugins:
-// pokes fire on every roster change, remote-cache change and archive, favorite
-// or pin decision, so pulsing notices on them would turn a fixed 5 s read into
-// one read per event on a busy hub, which is more work than #6422 removed.
+// Both halves keep the cadence they had, with one gate: the attention wake
+// skips a tick whose navigation inputs are unchanged, because every input it
+// reads — roster, past, archive, favorite, pin, remote cache — bumps the
+// source revision on change, so an unchanged revision means the rebuild
+// would publish what the last completed wake already published. Pokes always
+// re-derive: every poke fires from a path that bumped that revision first.
+// The notices are re-derived on the tick only. A poke is not a reason to
+// re-read providers.toml under credMu, run the credential listing and list
+// plugins: pokes fire on every roster change, remote-cache change and
+// archive, favorite or pin decision, so pulsing notices on them would turn a
+// fixed 5 s read into one read per event on a busy hub, which is more work
+// than #6422 removed.
 //
 // The notices half runs on its own goroutine because its watcher owns the
 // announced-set baseline it diffs against and does its own credential read;
@@ -181,7 +257,8 @@ func watchHubSnapshotWake(ctx context.Context, poke <-chan struct{}, archive *hu
 		web.notices.runNoticeWatcher(ctx, noticeTicks, web.notices.watchRead)
 	})
 	defer notices.Wait()
-	run := func() { runHubAttention(ctx, web, archive, w) }
+	gate := &wakeRevisionGate{}
+	run := func() { runHubAttention(ctx, web, archive, w, gate) }
 	pulseNotices := func() {
 		select {
 		case noticeTicks <- time.Time{}:

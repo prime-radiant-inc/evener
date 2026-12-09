@@ -12,6 +12,13 @@ public struct DiffEdit: Sendable, Equatable {
     }
 }
 
+/// Physical diff rows. A final LF ends a row, and an empty fragment has no rows.
+package func splitDiffLines(_ text: String) -> [String] {
+    var lines = text.components(separatedBy: "\n")
+    if lines.last == "" { lines.removeLast() }
+    return lines.map { $0.hasSuffix("\r") ? String($0.dropLast()) : $0 }
+}
+
 extension UnifiedDiff {
     /// A diff made from replacements in one file, for an edit that came
     /// without one. Each edit's old lines are removed and its new lines
@@ -25,17 +32,18 @@ extension UnifiedDiff {
         }
         for (index, edit) in edits.enumerated() {
             if edits.count > 1 { lines.append(DiffLine(kind: .hunkHeader, text: "@@ edit \(index + 1) @@")) }
-            lines += Self.lines(of: edit.old).map { DiffLine(kind: .removed, text: $0) }
-            lines += Self.lines(of: edit.new).map { DiffLine(kind: .added, text: $0) }
+            lines += Self.editSide(edit.old, kind: .removed, other: edit.new)
+            lines += Self.editSide(edit.new, kind: .added, other: edit.old)
         }
         self.init(lines: lines)
     }
 
-    /// The lines of one side of an edit. No text is no lines, and a final
-    /// terminator ends the last line without starting another.
-    private static func lines(of text: String) -> [String] {
-        var lines = text.splitLines().map(String.init)
-        if lines.last == "" { lines.removeLast() }
+    private static func editSide(_ text: String, kind: DiffLine.Kind, other: String) -> [DiffLine] {
+        var lines = splitDiffLines(text).map { DiffLine(kind: kind, text: $0) }
+        let lf = UInt8(ascii: "\n")
+        if !text.isEmpty, text.utf8.last != lf, other.utf8.last == lf {
+            lines.append(DiffLine(kind: .noNewlineMarker, text: "\\ No newline at end of edit text"))
+        }
         return lines
     }
 

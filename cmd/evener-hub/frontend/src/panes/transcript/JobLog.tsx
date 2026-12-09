@@ -1,6 +1,5 @@
 // Job output uses its owning session's byte pages, the workspace pane's
 // retained reader and the same virtual list as session transcripts.
-import { jobCommandLabel, jobStatusDisplay, statedIntentOf } from "@evener/appwire-client";
 import type { Virtualizer } from "@tanstack/react-virtual";
 import { useEffect, useLayoutEffect, useMemo, useRef, useSyncExternalStore } from "react";
 import { useStore } from "zustand";
@@ -9,6 +8,7 @@ import { workspaceStore } from "../../shell/workspace";
 import {
   AnsiLineContent,
   Button,
+  CopyButton,
   EmptyState,
   InlineNotice,
   Loader,
@@ -18,6 +18,8 @@ import {
   type VirtualListHandle,
 } from "../../widgets";
 import { requireClass } from "../../widgets/internal/requireClass";
+import { authoredIntentOf, firstCommandLine, jobStatusStrip } from "../session/chrome/activityFormat";
+import { useNowTick } from "../session/liveness";
 import { isAtBottom } from "../session/transcript/flow/scrollMetrics";
 import { type JobLogReader, type JobLogScrollCapture, retainedJobLogReader } from "./jobLogReader";
 import {
@@ -36,12 +38,15 @@ const estimateJobLogRow = () => 20;
 const CLASS = {
   body: requireClass(styles.body, "transcript.module.css", "body"),
   joblogCommand: requireClass(styles.joblogCommand, "transcript.module.css", "joblogCommand"),
+  joblogIntent: requireClass(styles.joblogIntent, "transcript.module.css", "joblogIntent"),
+  joblogMeta: requireClass(styles.joblogMeta, "transcript.module.css", "joblogMeta"),
   joblog: requireClass(styles.joblog, "transcript.module.css", "joblog"),
   joblogNote: requireClass(styles.joblogNote, "transcript.module.css", "joblogNote"),
   joblogNotice: requireClass(styles.joblogNotice, "transcript.module.css", "joblogNotice"),
 };
 
 type JobLogDisplayRow =
+  | { kind: "command"; key: string; command: string }
   | { kind: "output"; key: string; row: JobLogRow }
   | { kind: "unloaded" | "pruned"; key: string; startBytes: number; endBytes: number };
 
@@ -171,7 +176,16 @@ export function JobLog({ jobRef, parentRef, paneId }: { jobRef: string; parentRe
 
 function JobLogBody({ reader, jobId, paneId }: { reader: JobLogReader; jobId: string; paneId?: string }) {
   const snapshot = useSyncExternalStore(reader.subscribe, reader.getSnapshot);
-  const rows = useMemo(() => jobLogDisplayRows(snapshot.windows, jobId), [snapshot.windows, jobId]);
+  const job = snapshot.job;
+  // The command is the log's preamble: a synthetic first row of the same
+  // virtual list as the output. The list owns the pane's one scroller, so a
+  // static sibling above it could never scroll away with the lines.
+  const command = job?.command?.trim() || undefined;
+  const rows = useMemo<JobLogDisplayRow[]>(() => {
+    const output = jobLogDisplayRows(snapshot.windows, jobId);
+    if (command === undefined) return output;
+    return [{ kind: "command", key: `${jobId}:command`, command }, ...output];
+  }, [snapshot.windows, jobId, command]);
   const gaps = useMemo(() => rows.flatMap((row, index) => (row.kind === "unloaded" ? [{ row, index }] : [])), [rows]);
   const list = useRef<VirtualListHandle>(null);
   const virtualizer = useRef<Virtualizer<HTMLDivElement, HTMLDivElement> | null>(null);
@@ -340,9 +354,14 @@ function JobLogBody({ reader, jobId, paneId }: { reader: JobLogReader; jobId: st
     return () => scroller.removeEventListener("scroll", inspect);
   });
 
-  const job = snapshot.job;
-  const command = job ? jobCommandLabel(job) : undefined;
-  const title = statedIntentOf(job) || command?.split("\n")[0] || jobId;
+  const now = useNowTick(30_000);
+  const strip = job ? jobStatusStrip(job, now) : undefined;
+  // The band is the "why": the authored intent, else the task. A description
+  // that merely repeats the command is not authored intent — the command row
+  // already carries the full text right below — so the band falls to the
+  // task, and the pane title keeps the command's first line as its fallback.
+  const intent = authoredIntentOf(job) || job?.task?.trim() || undefined;
+  const title = intent || firstCommandLine(job?.command) || job?.task?.trim() || jobId;
   const { older, live } = snapshot.windows;
   const sourceBytes = jobLogSourceBytes(snapshot.windows);
   const newline = (end: number) =>
@@ -354,27 +373,33 @@ function JobLogBody({ reader, jobId, paneId }: { reader: JobLogReader; jobId: st
         window.bytes[end - window.offsetBytes - 1] === 10,
     );
   return (
-    <PaneScaffold
-      title={title}
-      paneId={paneId}
-      actions={
-        <Button variant="quiet" size="sm" onClick={() => reader.refresh()}>
-          Refresh
-        </Button>
-      }
-    >
+    <PaneScaffold title={title} paneId={paneId}>
       <div className={CLASS.body}>
-        {job && (
-          <span className={CLASS.joblogNote} data-testid="joblog-status">
-            {jobStatusDisplay(job.status, job.reason)}
-            {job.exitCode !== undefined ? ` · Exit code ${job.exitCode}` : null}
-          </span>
-        )}
-        {command !== undefined && (
-          <div className={CLASS.joblogCommand} data-testid="joblog-command">
-            <ShellCommandBlock command={command} />
+        {intent !== undefined && (
+          <div className={CLASS.joblogIntent} data-testid="joblog-intent">
+            {intent}
           </div>
         )}
+        {strip !== undefined && (
+          <span className={CLASS.joblogNote} data-testid="joblog-status">
+            {strip}
+          </span>
+        )}
+        <div className={CLASS.joblogMeta}>
+          <Button variant="quiet" size="sm" onClick={() => reader.refresh()}>
+            Refresh
+          </Button>
+          <CopyButton text={jobId} label="Copy job ID" />
+          <Button
+            variant="quiet"
+            size="sm"
+            onClick={() => {
+              if (rows.length > 0) list.current?.scrollToIndex(rows.length - 1, { align: "end" });
+            }}
+          >
+            Jump to latest
+          </Button>
+        </div>
         {sourceBytes > 0 && sourceBytes < snapshot.windows.totalBytes && (
           <span className={CLASS.joblogNote} data-testid="joblog-partial">
             Loaded {sourceBytes.toLocaleString()} of {snapshot.windows.totalBytes.toLocaleString()} output bytes
@@ -414,6 +439,20 @@ function JobLogBody({ reader, jobId, paneId }: { reader: JobLogReader; jobId: st
             renderRow={(index) => {
               const item = rows[index];
               if (!item) return null;
+              if (item.kind === "command")
+                return (
+                  <div
+                    className={CLASS.joblogCommand}
+                    data-testid="joblog-command"
+                    // Carrying the row kind lets scroll restoration find and
+                    // settle on the preamble; without it, a command-only log
+                    // re-runs its pending placement on every scroll and yanks
+                    // the reader back to the virtual end.
+                    data-joblog-kind="command"
+                  >
+                    <ShellCommandBlock command={item.command} />
+                  </div>
+                );
               return item.kind === "output" ? (
                 <div
                   data-joblog-kind="output"

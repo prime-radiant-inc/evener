@@ -19,7 +19,7 @@ struct HarnessFailureBar: View {
                 .foregroundStyle(Theme.ink)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(16)
-                .dockCardSurface(.details)
+                .dockCardSurface()
                 .accessibilityElement(children: .contain)
                 .accessibilityIdentifier("dock.harness.failure")
         }

@@ -1,11 +1,12 @@
 package anthropic
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
-	"sort"
+	"slices"
 
 	"primeradiant.com/evener/llm"
 	"primeradiant.com/evener/llm/providers/internal/protocolhttp"
@@ -25,6 +26,9 @@ func (p *Protocol) call(operation, method, u string, body map[string]any, req ll
 func (p *Protocol) completionCall(operation, method, u string, body map[string]any, req llm.Request, res registry.Resolved) *protocolhttp.Call {
 	call := p.call(operation, method, u, body, req, res)
 	call.FinalizeBody = func(_ context.Context, finalBody map[string]any) error {
+		if req.UncachedTailMessages > 0 && req.UncachedTailMessages < len(req.Messages) {
+			delete(finalBody, "cache_control")
+		}
 		if !requestutil.WireFieldEnabled(res.Caps, "max_tokens", res.Protocol) {
 			delete(finalBody, "max_tokens")
 			return nil
@@ -100,7 +104,7 @@ func (p *Protocol) ListModels(ctx context.Context, res registry.Resolved) ([]reg
 		}
 		afterID = page.LastID
 	}
-	sort.Slice(rows, func(i, j int) bool { return rows[i].ID < rows[j].ID })
+	slices.SortFunc(rows, func(a, b registry.Model) int { return cmp.Compare(a.ID, b.ID) })
 	return rows, nil
 }
 
@@ -121,7 +125,7 @@ func (p *Protocol) CountTokens(ctx context.Context, req llm.Request, res registr
 	call.EndpointFamily = "anthropic_count_tokens"
 	var count int
 	err = protocolhttp.Do(ctx, call, func(r *protocolhttp.Result) (*llm.Response, error) {
-		n := intFromAny(r.Raw["input_tokens"])
+		n := llm.IntFromAny(r.Raw["input_tokens"])
 		if n <= 0 && r.Raw["input_tokens"] == nil {
 			return nil, fmt.Errorf("messages.count_tokens: missing input_tokens in %q", r.Body)
 		}

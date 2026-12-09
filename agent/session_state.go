@@ -12,6 +12,7 @@ import (
 	"primeradiant.com/evener/agent/transcript"
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/llm"
+	"primeradiant.com/evener/llm/registry"
 )
 
 // SessionState represents the current lifecycle state of a session. It is the
@@ -564,7 +565,22 @@ func (s *Session) setStateIfOpenLocked(state SessionState) {
 func (s *Session) finishProcessingAtBoundary(ctx context.Context, state SessionState) {
 	s.mu.Lock()
 	transitioned, turnMS := s.transitionProcessingAtBoundaryLocked(state)
+	sweep := transitioned && s.profile != nil && s.contextMgr != nil
+	var resolved registry.Resolved
+	if sweep {
+		resolved = s.profile.Resolved()
+	}
 	s.mu.Unlock()
+	if sweep {
+		// The turn that just finished is no longer in flight, so the sweep runs
+		// once here rather than inside the transition: it takes both doors in
+		// the ordinary order, which endTurnLocked cannot do under s.mu.
+		s.attentionMu.Lock()
+		s.mu.Lock()
+		s.stubResidentHistoryLocked(resolved)
+		s.mu.Unlock()
+		s.attentionMu.Unlock()
+	}
 	s.finishProcessingAtBoundaryEvents(ctx, transitioned, turnMS)
 }
 

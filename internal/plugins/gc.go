@@ -7,7 +7,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
-	"sort"
+	"slices"
 	"time"
 )
 
@@ -140,7 +140,7 @@ func (m *Manager) Gc(ctx context.Context) ([]string, error) {
 	// leaves residue for a later sweep rather than failing the clone sweep.
 	m.reclaimPublicationStaging()
 
-	sort.Strings(removed)
+	slices.Sort(removed)
 	return removed, nil
 }
 

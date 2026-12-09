@@ -5,7 +5,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
-	"sort"
+	"slices"
 	"strings"
 )
 
@@ -68,7 +68,7 @@ func e2eProvidersTOMLHasOneWriter(a *audit) {
 			a.Fatalf("walk %s: %v", root, err)
 		}
 	}
-	sort.Strings(offenders)
+	slices.Sort(offenders)
 	for _, offender := range offenders {
 		a.Errorf("%s writes the providers.toml schema by hand; call the one writer in %s "+
 			"(Render, or its cmd binary from a shell harness) so a schema change reaches every harness at once",

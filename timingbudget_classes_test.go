@@ -2,11 +2,12 @@ package evener_test
 
 import (
 	"encoding/json"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
-	"sort"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -42,7 +43,7 @@ func ceilingMapNames(t *testing.T) []string {
 	if len(names) == 0 {
 		t.Fatal("testing-budget.json's perTestCeiling names no tests to check")
 	}
-	sort.Strings(names)
+	slices.Sort(names)
 	return names
 }
 
@@ -119,10 +120,7 @@ func TestTimingBudgetClassMapNamesMatchTheTree(t *testing.T) {
 			t.Errorf("testing-budget.json's perTestCeiling names %s, which no *_test.go defines; "+
 				"a renamed or typo'd name silently drops that test's enforcement to the warn-only flat ceiling", name)
 		case len(files) > 1:
-			var paths []string
-			for path := range files {
-				paths = append(paths, path)
-			}
+			paths := slices.Collect(maps.Keys(files))
 			t.Errorf("testing-budget.json's perTestCeiling names %s, defined in %d files (%s); "+
 				"membership is by bare name, so this classifies every package's test of that name", name, len(files), strings.Join(paths, ", "))
 		}

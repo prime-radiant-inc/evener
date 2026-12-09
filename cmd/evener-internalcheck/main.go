@@ -26,7 +26,6 @@ import (
 	"go/types"
 	"io"
 	"slices"
-	"sort"
 	"strings"
 
 	"golang.org/x/tools/go/packages"
@@ -52,6 +51,7 @@ var libraryPackages = []string{
 	"primeradiant.com/evener/execsupport/orphanpipe",
 	"primeradiant.com/evener/execsupport/orphanpipe/orphanpipetest",
 	"primeradiant.com/evener/execsupport/procgroup",
+	"primeradiant.com/evener/execsupport/proclive",
 	"primeradiant.com/evener/execsupport/shellquote",
 	"primeradiant.com/evener/execsupport/syncio",
 	"primeradiant.com/evener/execsupport/valueexpr",
@@ -131,7 +131,7 @@ func findLeaks() ([]string, error) {
 	for v := range violations {
 		out = append(out, v)
 	}
-	sort.Strings(out)
+	slices.Sort(out)
 	return out, nil
 }
 

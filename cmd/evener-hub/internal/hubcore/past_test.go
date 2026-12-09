@@ -1734,7 +1734,7 @@ func fuzzScenarioPastIndex_RebuildFTSError(t *testing.T) {
 	}
 }
 
-func fuzzScenarioPastIndex_AllMetas(t *testing.T) {
+func fuzzScenarioPastIndex_Rows(t *testing.T) {
 	root := t.TempDir()
 	proj := filepath.Join(root, "projects", "project-x-0123456789")
 	_ = os.MkdirAll(proj, 0o755)
@@ -1746,9 +1746,9 @@ func fuzzScenarioPastIndex_AllMetas(t *testing.T) {
 	if _, err := idx.Rebuild(); err != nil {
 		t.Fatal(err)
 	}
-	metas := idx.AllMetas()
-	if len(metas) != 1 || metas[0].ID != "02wMz5Txv1C3Hut0M8GCeB" {
-		t.Fatalf("AllMetas: got %v", metas)
+	rows := idx.Rows()
+	if len(rows) != 1 || rows[0].ID != "02wMz5Txv1C3Hut0M8GCeB" {
+		t.Fatalf("Rows: got %v", rows)
 	}
 }
 

@@ -11,6 +11,7 @@ import {
   formatClockTime,
   formatElapsed,
   isActivityFailure,
+  isValidActivityTimestamp,
   jobOwnerSessionId,
   parseConditionText,
   plainQuoteLine,
@@ -19,7 +20,7 @@ import {
   statedIntentOf,
   watchTriggerPhrases,
 } from "@evener/appwire-client";
-import type { MouseEvent as ReactMouseEvent, ReactNode } from "react";
+import { type MouseEvent as ReactMouseEvent, type ReactNode, useEffect, useId, useState } from "react";
 import { activitySidebarStore } from "../../../shell/activitybar/activitySidebarStore";
 import { publishFocusedPaneURL } from "../../../shell/attentionHistory";
 import { paneToURL } from "../../../shell/routing";
@@ -30,10 +31,27 @@ import {
   useEntityRoutingRef,
   useEntityViews,
 } from "../../../transcriptDisplay/entityViews";
-import { Eyebrow, HoverCard, OpenButton, PropertyList, type PropertyListRow } from "../../../widgets";
+import {
+  AnsiLineContent,
+  Eyebrow,
+  excerptShellCommand,
+  HoverCard,
+  OpenButton,
+  PropertyList,
+  ShellCommandBlock,
+} from "../../../widgets";
 import { requireClass } from "../../../widgets/internal/requireClass";
-import { formatUsagePair, jobStatusDisplay } from "../chrome/activityFormat";
+import { formatShellCommand } from "../../../widgets/shellcommand/shellCommand";
+import {
+  authoredIntentOf,
+  compactJobHandle,
+  firstCommandLine,
+  formatUsagePair,
+  jobStatusDisplay,
+} from "../chrome/activityFormat";
+import { EntityLinkLabel } from "./EntityLinkLabel";
 import styles from "./entityref.module.css";
+import { fetchLatestJobTail, type LatestJobTail } from "./jobTail";
 import { openTranscript } from "./openTranscript";
 import { classifyJobStatus } from "./tools/subagentModuleStore";
 
@@ -55,21 +73,39 @@ const CLASS = {
   status: requireClass(styles.status, "entityref.module.css", "status"),
   caption: requireClass(styles.caption, "entityref.module.css", "caption"),
   summary: requireClass(styles.summary, "entityref.module.css", "summary"),
+  tailLine: requireClass(styles.tailLine, "entityref.module.css", "tailLine"),
+  meta: requireClass(styles.meta, "entityref.module.css", "meta"),
 };
 
 // CardRows lists a card's facts, dropping each one the entity does not
 // carry. Values wrap in full: a hover card is read, not scanned. Each value
 // carries `data-field`, naming the fact it states independent of its label's
 // wording.
-function CardRows({ rows }: { rows: { field: string; label: string; value: ReactNode; mono?: boolean }[] }) {
-  const present: PropertyListRow[] = rows
+//
+// A job card's facts are wide multi-line reads (a pretty-printed command, a
+// live tail): a left label column spends the card's width on the label
+// instead of the fact, so the job card stacks each label over its value;
+// delegate and watch facts are short one-liners, so they keep the compact
+// side-by-side read.
+function CardRows({
+  rows,
+  stacked,
+}: {
+  rows: { field: string; label: string; value: ReactNode; mono?: boolean }[];
+  stacked?: boolean;
+}) {
+  const present = rows
     .filter((row) => row.value !== undefined && row.value !== null && row.value !== "")
     .map(({ field, label, value, mono }) => ({
       label,
       mono,
+      // The inline read wraps every value in full; the stacked read ignores
+      // the flag (its rows wrap by their own CSS) but keeps one row shape for
+      // both layouts.
       wrap: true,
       value: <span data-field={field}>{value}</span>,
     }));
+  if (stacked) return <PropertyList layout="stacked" rows={present} />;
   return <PropertyList rows={present} />;
 }
 
@@ -78,26 +114,33 @@ function ViewCaptions({ view }: { view: EntityView }) {
   return <span className={CLASS.caption}>{view.ended ? "ended" : "stale"}</span>;
 }
 
-// The three entity kinds share one card shell: a head naming the kind and its
-// state, an optional one-line summary, and the fact rows. Keeping the shell in
-// one place keeps every hover card's structure identical across kinds.
+// The full ID stays below the heading even when the summary or command
+// takes more than a viewport to display.
 function EntityCardShell({
-  kind,
+  view,
   label,
   status,
   captions,
   summary,
+  meta,
   rows,
+  stacked,
 }: {
-  kind: "job" | "delegate" | "watch";
+  view: EntityView;
   label: string;
   status?: { text: ReactNode; state?: string };
   captions?: ReactNode;
   summary?: ReactNode;
+  /** One caption-size line of the entity's small facts, under the summary —
+   * the compact read where a stack of label rows would crowd a small card. */
+  meta?: ReactNode;
   rows: { field: string; label: string; value: ReactNode; mono?: boolean }[];
+  /** Stack each fact's label over its value instead of a label column: the
+   * job card's wide multi-line facts read better with the full card width. */
+  stacked?: boolean;
 }) {
   return (
-    <div className={CLASS.card} data-entity-kind={kind}>
+    <div className={CLASS.card} data-entity-kind={view.kind}>
       <div className={CLASS.head}>
         <Eyebrow as="span">{label}</Eyebrow>
         {status ? (
@@ -107,57 +150,131 @@ function EntityCardShell({
         ) : null}
         {captions}
       </div>
+      <code className={styles.identity} data-field="id">
+        {view.logicalId}
+      </code>
       {summary ? <div className={CLASS.summary}>{summary}</div> : null}
-      <CardRows rows={rows} />
+      {meta ? (
+        <div className={CLASS.meta} data-field="meta">
+          {meta}
+        </div>
+      ) : null}
+      <CardRows rows={rows} stacked={stacked} />
     </div>
   );
-}
-
-function elapsedBetween(startedAt: string | undefined, endedAt: string | undefined): string | undefined {
-  if (!startedAt || !endedAt) return undefined;
-  const start = Date.parse(startedAt);
-  const end = Date.parse(endedAt);
-  if (Number.isNaN(start) || Number.isNaN(end)) return undefined;
-  return formatElapsed(end - start);
 }
 
 function usageText(usage: { inputTokens?: number; outputTokens?: number; cacheReadTokens?: number } | undefined) {
   return formatUsagePair(usage);
 }
 
+const COMMAND_EXCERPT_LINES = 8;
+
 function JobCard({ view, live }: { view: Extract<EntityView, { kind: "job" }>; live: boolean }) {
   const { job } = view.row;
-  const duration = elapsedBetween(job.startedAt, job.endedAt);
-  const started = duration === undefined ? formatClockTime(job.startedAt) : undefined;
-  const detail = statedIntentOf(job) || job.task || job.command;
-  const command = job.command && job.command !== detail ? job.command : undefined;
-  const statusKind = classifyJobStatus(job.status);
-  const failed = isActivityFailure(job.outcome, job.status);
+  // The tail read answers "what is it doing now?" in one bounded call and
+  // carries the freshest owner-authoritative projection; the entity-view
+  // row stands in until it lands and when it fails.
+  const [read, setRead] = useState<LatestJobTail | undefined>(undefined);
+  useEffect(() => {
+    let cancelled = false;
+    fetchLatestJobTail(job.jobId, job.ownerRef).then((result) => {
+      // A failed read changes nothing the entity-view row was not already
+      // showing, so it never re-renders the card.
+      if (!cancelled && result !== null) setRead(result);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [job.jobId, job.ownerRef]);
+  const meta = read?.job ?? job;
+  // Identity and state both read the one resolved projection: a tail read
+  // that saw settlement must not leave the card stating the entity row's
+  // older status over the same facts. A description that merely repeats the
+  // command is not authored intent — the first line names the work, and when
+  // the command itself supplies the identity, its formatted block owns the
+  // full text (a one-line chain the formatter splits into many lines renders
+  // bounded, never as one raw summary line).
+  const intent = authoredIntentOf(meta);
+  const formatted = job.command === undefined ? undefined : formatShellCommand(job.command);
+  const identityFromCommand = intent === undefined && (meta.task?.trim() || undefined) === undefined;
+  // When the command supplies the identity, its first FORMATTED line names the
+  // work: a long one-line chain never reappears whole as the summary above
+  // its own bounded excerpt.
+  const detail =
+    intent ||
+    meta.task ||
+    (identityFromCommand ? (formatted?.[0]?.text ?? firstCommandLine(meta.command)) : undefined) ||
+    firstCommandLine(meta.command) ||
+    compactJobHandle(meta.jobId);
+  const excerptSource =
+    formatted === undefined ? undefined : identityFromCommand && formatted.length <= 1 ? undefined : job.command;
+  // A raw string bounded to the excerpt, rejoining the kept lines exactly as
+  // the formatter broke them so the block re-derives the same indents.
+  const command = excerptSource;
+  const excerpt = command === undefined ? undefined : excerptShellCommand(command, COMMAND_EXCERPT_LINES);
+  const tail = read?.tail.length ? read.tail : undefined;
+  // One caption line of the card's small facts, where a stack of label rows
+  // would crowd a small card. Exit codes stay on the line only when they
+  // name a failure — "exit 0" is the success the head's status word already
+  // states.
+  const ended = Date.parse(meta.endedAt ?? "");
+  const started = Date.parse(meta.startedAt);
+  const facts = [
+    meta.type,
+    formatClockTime(meta.startedAt),
+    // A settled run states how long it took; an unknown or zero-sentinel
+    // timestamp states no duration at all.
+    meta.terminal && isValidActivityTimestamp(meta.startedAt) && isValidActivityTimestamp(meta.endedAt ?? "")
+      ? formatElapsed(ended - started)
+      : undefined,
+    formatByteCount(meta.outputBytes),
+    meta.exitCode !== undefined && meta.exitCode !== 0 ? `exit ${meta.exitCode}` : undefined,
+  ]
+    .filter((fact): fact is string => fact !== undefined && fact !== "")
+    .join(" · ");
+  const statusKind = classifyJobStatus(meta.status);
+  const failed = isActivityFailure(meta.outcome, meta.status);
   // The card states the same display word every other surface uses, so a
   // command-outcome run reads "Command failed", never the collapsed or raw
   // machine status.
-  const display = jobStatusDisplay(job.status, job.reason);
+  const display = jobStatusDisplay(meta.status, meta.reason);
   const status =
     live || failed || statusKind === "done" || statusKind === "failed" || statusKind === "stopped"
       ? display
       : undefined;
   return (
     <EntityCardShell
-      kind="job"
+      view={view}
       label="Job"
       status={status ? { text: status, state: failed ? "failed" : statusKind } : undefined}
       captions={<ViewCaptions view={view} />}
       summary={detail}
+      meta={facts}
+      stacked
       rows={[
-        { field: "type", label: "Type", value: job.type },
-        { field: "command", label: "Command", value: command, mono: true },
-        {
-          field: duration ? "duration" : "started",
-          label: duration ? "Duration" : "Started",
-          value: duration ?? started,
-        },
-        { field: "exit", label: "Exit", value: job.exitCode === undefined ? undefined : `exit ${job.exitCode}` },
-        { field: "output", label: "Output", value: formatByteCount(job.outputBytes) },
+        ...(excerpt !== undefined
+          ? [{ field: "command", label: "Command", value: <ShellCommandBlock command={excerpt} chromeless /> }]
+          : []),
+        ...(tail
+          ? [
+              {
+                field: "tail",
+                label: "Output tail",
+                value: (
+                  <span>
+                    {tail.map((line, index) => (
+                      // biome-ignore lint/suspicious/noArrayIndexKey: parsed tail lines have no durable identity
+                      <span key={index} className={CLASS.tailLine}>
+                        <AnsiLineContent line={line} />
+                      </span>
+                    ))}
+                  </span>
+                ),
+                mono: true,
+              },
+            ]
+          : []),
       ]}
     />
   );
@@ -199,7 +316,7 @@ function DelegateCard({ view, live }: { view: Extract<EntityView, { kind: "deleg
   const quiet = live && quietForMs != null ? compactDuration(quietForMs) : undefined;
   return (
     <EntityCardShell
-      kind="delegate"
+      view={view}
       label="Delegate"
       status={displayedStatus ? { text: displayedStatus, state: statusKind } : undefined}
       captions={<ViewCaptions view={view} />}
@@ -233,9 +350,17 @@ function watchConditionContent(condition: string | undefined, note: string | und
   const { timer, bits } = watchTriggerPhrases(parsed);
   const clauses = timer ? [timer, ...bits] : bits;
   return {
+    // Watch records from before 2026-09-09 can carry the note only inside the condition.
     note: note ?? parsed.note,
     summary: clauses.length > 0 ? clauses.join(" · ") : undefined,
   };
+}
+
+function entityTitle(view: EntityView | undefined): string | undefined {
+  if (view?.kind === "job") return statedIntentOf(view.row.job)?.trim();
+  if (view?.kind === "delegate") return view.name?.trim();
+  if (view?.kind === "watch") return watchConditionContent(view.watch.condition, view.watch.note).note?.trim();
+  return undefined;
 }
 
 function WatchCard({ view }: { view: Extract<EntityView, { kind: "watch" }> }) {
@@ -247,7 +372,7 @@ function WatchCard({ view }: { view: Extract<EntityView, { kind: "watch" }> }) {
       : undefined;
   return (
     <EntityCardShell
-      kind="watch"
+      view={view}
       label="Watch"
       status={{ text: watch.state }}
       captions={<span className={CLASS.caption}>last-known</span>}
@@ -279,11 +404,12 @@ function EntityCard({ view }: { view: EntityView }) {
 export interface EntityLinkProps {
   target: EntityLinkTarget;
   href: string;
-  ownerRef: string;
+  ownerRef?: string;
+  bare?: boolean;
   sourcePaneId?: string;
   title?: string;
   longToken?: boolean;
-  children: ReactNode;
+  children?: ReactNode;
 }
 
 function routeParentRef(
@@ -306,25 +432,44 @@ function jobOwnerRefFor(jobId: string, contextRef: string): string {
 function resolveEntityLink(
   entities: ReadonlyMap<string, EntityView> | undefined,
   target: EntityLinkTarget,
-  ownerRef: string,
+  ownerRef: string | undefined,
+  bare: boolean,
 ): EntityView | undefined {
-  if (!entities) return undefined;
-  if (target.kind === "job") return findEntityView(entities, "job", target.id, jobOwnerRefFor(target.id, ownerRef));
+  if (!entities || !ownerRef) return undefined;
+  if (target.kind === "job")
+    return findEntityView(entities, "job", target.id, bare ? ownerRef : jobOwnerRefFor(target.id, ownerRef));
   if (target.kind === "watch") return findEntityView(entities, "watch", target.id, ownerRef);
   if (target.kind === "agent") return findEntityView(entities, "delegate", target.id, ownerRef);
   return undefined;
 }
 
-/** A Markdown link that navigates in-app on a plain primary click and never
- * lets the browser follow its scheme. */
-export function EntityLink({ target, href, ownerRef, sourcePaneId, title, longToken, children }: EntityLinkProps) {
+/** Explicit destinations navigate even before their metadata arrives. A bare
+ * identifier becomes a link only once its owner verifies what it names. */
+export function EntityLink({
+  target,
+  href,
+  ownerRef,
+  bare = false,
+  sourcePaneId,
+  title,
+  longToken,
+  children,
+}: EntityLinkProps) {
+  const labelId = useId();
   const entities = useEntityViews();
   const contextRef = useEntityOwnerRef();
   const routingRef = useEntityRoutingRef();
   const effectiveOwner = contextRef ?? ownerRef;
-  const scopeRef = routingRef ?? ownerRef;
-  const resolved = resolveEntityLink(entities, target, effectiveOwner);
+  const scopeRef = routingRef ?? ownerRef ?? contextRef;
+  const resolved = resolveEntityLink(entities, target, effectiveOwner, bare);
   useDelegateLookupDemand(target.kind === "agent" && Boolean(entities && effectiveOwner) && resolved === undefined);
+  const watch = resolved?.kind === "watch" ? resolved.watch : undefined;
+  // Clear echoes unknown IDs. A matched clear has a source; the fold also retains earlier sources and end reasons.
+  const unverified =
+    !resolved || watch?.state === "missing" || (watch?.state === "cleared" && !watch.source && !watch.endReason);
+  if (!effectiveOwner || !scopeRef || (bare && unverified)) {
+    return <span>{children ?? (target.kind === "session" ? target.ref : target.id)}</span>;
+  }
   const openTarget = resolved ? entityOpenTarget(resolved) : undefined;
   const activate = (event: ReactMouseEvent<HTMLAnchorElement>) => {
     if (target.kind === "task") {
@@ -341,33 +486,39 @@ export function EntityLink({ target, href, ownerRef, sourcePaneId, title, longTo
       openTranscript(entity.ref, routeParentRef(routingRef, contextRef, entity.parentRef));
     }
   };
-  const anchor = (describedBy?: string) => (
-    <a
-      href={href}
-      title={title}
-      data-entity-link={target.kind}
-      data-long-token={longToken ? "" : undefined}
-      aria-describedby={describedBy}
-      onClick={(event) => {
-        event.preventDefault();
-        event.stopPropagation();
-        if (event.button === 0 && !event.ctrlKey && !event.metaKey && !event.shiftKey && !event.altKey) {
-          activate(event);
-        }
-      }}
-      onAuxClick={(event) => {
-        if (event.button !== 1) return;
-        event.preventDefault();
-        event.stopPropagation();
-      }}
+  return (
+    <HoverCard
+      longPressEnabled
+      label={resolved ? <EntityCard view={resolved} /> : <code className={styles.identity}>{href}</code>}
     >
-      {children}
-    </a>
-  );
-  return resolved ? (
-    <HoverCard label={<EntityCard view={resolved} />}>{({ describedBy }) => anchor(describedBy)}</HoverCard>
-  ) : (
-    anchor()
+      {({ describedBy }) => (
+        <a
+          href={href}
+          title={title}
+          className={styles.proseLink}
+          data-entity-link={target.kind}
+          data-long-token={longToken ? "" : undefined}
+          aria-labelledby={`${labelId} ${labelId}-kind`}
+          aria-describedby={describedBy}
+          onClick={(event) => {
+            event.preventDefault();
+            event.stopPropagation();
+            if (event.button === 0 && !event.ctrlKey && !event.metaKey && !event.shiftKey && !event.altKey) {
+              activate(event);
+            }
+          }}
+          onAuxClick={(event) => {
+            if (event.button !== 1) return;
+            event.preventDefault();
+            event.stopPropagation();
+          }}
+        >
+          <EntityLinkLabel id={labelId} target={target} scopeRef={scopeRef}>
+            {children || entityTitle(resolved)}
+          </EntityLinkLabel>
+        </a>
+      )}
+    </HoverCard>
   );
 }
 
