@@ -17,9 +17,11 @@ public struct TranscriptMatch: Identifiable, Hashable, Sendable {
     private let passageStart: Int
     public var anchor: String { "find:\(id.block):\(id.occurrence)" }
     public var afterAnchor: String { anchor + "-after" }
+    /// The interactive row beside the passage, shared by occurrences in that row.
+    public var sourceAnchor: String { "find-row:\(id.block)" }
 
     func containsAnchor(_ anchor: String) -> Bool {
-        anchor == self.anchor || anchor == afterAnchor
+        anchor == self.anchor || anchor == afterAnchor || anchor == sourceAnchor
     }
 
     /// The exact visible occurrence, using Markdown source positions when rendering removes syntax.
@@ -56,6 +58,10 @@ public struct TranscriptMatch: Identifiable, Hashable, Sendable {
         let startIndex = String.Index(utf16Offset: passageStart, in: source)
         let endIndex = String.Index(utf16Offset: end, in: source)
         return (source[..<startIndex], source[endIndex...])
+    }
+
+    static func exists(for query: String, in row: TranscriptRow) -> Bool {
+        row.searchText(isOpen: true).range(of: query, options: searchOptions) != nil
     }
 
     @MainActor static func occurrences(of query: String, in block: TranscriptBlock) -> [Self] {

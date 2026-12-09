@@ -181,8 +181,10 @@ between rendered text and source. Tap an image to zoom. **Share file** and
 unfolded Duo can keep the file beside its source. Back on a narrow screen
 returns to the folder, search results or message you opened it from.
 
-Open **Find** (⌘F with a keyboard) and type to search downloaded text. Open a
-tool call to fetch its missing result. Tap the result count beside the query to
+Open **Find** (⌘F with a keyboard) and type to search downloaded text. Find
+opens matching tool calls whose results are already on the phone. Tap a call
+to fold it without losing the match. Open a call to load a missing result.
+Tap the result count beside the query to
 search the whole conversation, including older pages, thoughts and collapsed
 tool output. Find distinguishes repeated occurrences and keeps the selected
 passage in view when you close it. Matches
