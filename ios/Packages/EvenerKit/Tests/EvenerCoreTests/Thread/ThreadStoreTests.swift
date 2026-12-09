@@ -880,7 +880,8 @@ struct ThreadStoreTests {
         if preset == .chat { #expect(!presentation.blocks.contains { $0.id == thoughtBlock }) }
     }
 
-    @Test func aColdOutlineFetchesOnlyTheDemandedBodyAndCachesItsVersion() async throws {
+    @Test(arguments: [false, true])
+    func aColdOutlineFetchesOnlyTheDemandedBodyAndCachesItsVersion(findOpen: Bool) async throws {
         wire.offersHistoryOutlines = true
         let path = "config/harbor.yaml"
         let body = K.item("t", 5) {
@@ -913,11 +914,12 @@ struct ThreadStoreTests {
         let match = try #require(presentation.find?.selected?.id.block)
         await presentation.hydrateVisible(presentation.visibleDemand(for: [match]))
         #expect(wire.calls(to: fetch.name).isEmpty)
-        presentation.endFind()
+        if findOpen { presentation.setFindQuery("", near: nil) } else { presentation.endFind() }
         presentation.toggle(match)
         let demand = presentation.visibleDemand(for: [match])
-        #expect(demand.map(\.position) == [position])
+        if !findOpen { #expect(demand.map(\.position) == [position]) }
         await presentation.hydrateVisible(demand)
+        await eventually { handle.store.conversationCheckpoint?.turns.first?.items.first?.output == body.output }
         try await handle.store.hydrateBodies(at: [position])
         #expect(try wire.calls(to: fetch.name).map { try $0.decoded(ThreadHistoryItemsFetchParams.self).positions } == [[position]])
         let items = try #require(handle.store.conversationCheckpoint?.turns.first?.items)

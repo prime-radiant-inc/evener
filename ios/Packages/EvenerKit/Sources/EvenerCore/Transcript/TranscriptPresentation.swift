@@ -152,9 +152,14 @@ public final class TranscriptPresentation {
     /// Opens what the block folds, or folds it again: an action group, a
     /// thought, a notice that holds text.
     public func toggle(_ blockID: String) {
+        let inspectingInFind = find != nil && !showingLocatedHistory && thread.canReadBodies && viewportBodies[blockID] == nil
         clearMembers(of: blockID)
         if opened.remove(blockID) == nil { opened.insert(blockID) }
         arrange()
+        // Opening this disclosure requests its evidence. An automatic Find match does not.
+        if inspectingInFind, let body = viewportBodies[blockID] {
+            Task { await hydrateVisible([body]) }
+        }
     }
 
     /// Collapsing a group hides its calls; reopening starts them folded. Only
