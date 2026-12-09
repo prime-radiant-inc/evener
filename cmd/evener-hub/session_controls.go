@@ -38,7 +38,15 @@ func (o *sessionOperations) Control(ctx context.Context, request appwire.Session
 		out.Result = result
 		return out, err
 	case "resume":
-		result, err := hubThreadResume(ctx, o.cfg, o.sources, *request.Resume)
+		var (
+			result appwire.ThreadResumeResponse
+			err    error
+		)
+		if request.Resume.Automatic {
+			result, err = hubThreadAutoResume(ctx, o.cfg, o.sources, *request.Resume)
+		} else {
+			result, err = hubThreadResume(ctx, o.cfg, o.sources, *request.Resume)
+		}
 		out.Resume = &result
 		return out, err
 	case "fork":
