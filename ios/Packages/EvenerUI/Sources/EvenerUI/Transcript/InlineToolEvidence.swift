@@ -25,20 +25,6 @@ struct InlineDiffPreview: Equatable {
     var added: Int
     var removed: Int
     var hiddenCount: Int
-
-    /// The lines a single contiguous hunk changes, when the diff carries
-    /// real numbers for every one on the same side. An edit synthesized
-    /// from old and new strings carries none, and a replacement mixes old
-    /// and new numbers, so neither gets a range.
-    var lineRange: ClosedRange<Int>? {
-        let added = lines.allSatisfy { $0.kind == .added }
-        let removed = lines.allSatisfy { $0.kind == .removed }
-        guard added || removed else { return nil }
-        let numbers = lines.compactMap { line in
-            line.kind == .added ? line.newNumber : line.oldNumber
-        }
-        return numbers.count == lines.count ? consecutiveRange(numbers) : nil
-    }
 }
 
 private func consecutiveRange(_ numbers: [Int]) -> ClosedRange<Int>? {
@@ -111,14 +97,10 @@ struct InlineDiffPreviewView: View {
 
     var body: some View {
         ToolPreviewSection(title: nil, identifier: "transcript.toolChanges") {
-            if let range = preview.lineRange {
-                rangeLabel(range)
-            } else {
-                Text(verbatim: "+\(preview.added) −\(preview.removed)")
-                    .textStyle(.caption)
-                    .foregroundStyle(Theme.inkSecondary)
-                    .accessibilityLabel(Text("\(preview.added) added, \(preview.removed) removed", comment: "VoiceOver: how many lines an edit adds and removes."))
-            }
+            Text(verbatim: "+\(preview.added) −\(preview.removed)")
+                .textStyle(.caption)
+                .foregroundStyle(Theme.inkSecondary)
+                .accessibilityLabel(Text("\(preview.added) added, \(preview.removed) removed", comment: "VoiceOver: how many lines an edit adds and removes."))
             VStack(alignment: .leading, spacing: 2) {
                 ForEach(preview.lines.indices, id: \.self) { index in
                     let line = preview.lines[index]

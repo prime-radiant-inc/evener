@@ -65,7 +65,7 @@ struct InlineToolDetailsTests {
         #expect(diff.lines.map { $0.text } == ["before", "after"])
         #expect(diff.added == 1)
         #expect(diff.removed == 1)
-        #expect(diff.lineRange == nil)
+        #expect(diff.lines.allSatisfy { $0.oldNumber == nil && $0.newNumber == nil })
 
         let longLine = String(repeating: "a", count: 4096)
         item.argumentsJSON = #"{"file_path":"example.json","edits":[{"old_string":"before","new_string":"\#(longLine)"}]}"#
@@ -132,7 +132,7 @@ struct InlineToolDetailsTests {
         #expect(first.text.hasPrefix(longLine.prefix(300)))
     }
 
-    @Test func aPurePatchAdditionShowsItsRecordedLineRange() throws {
+    @Test func aPurePatchAdditionCountsAddedLinesAcrossScopes() throws {
         var item = ItemModel(id: "patch", turnId: "turn", type: "commandExecution")
         item.toolName = "apply_patch"
         item.argumentsJSON = #"{"patch":"*** Begin Patch\n*** Update File: a.txt\n@@ -5,0 +6,2 @@\n+one\n+two\n*** End Patch\n"}"#
@@ -140,15 +140,17 @@ struct InlineToolDetailsTests {
         let details = InlineToolDetails(item, summary: ToolSummary(item), intent: nil, completed: true)
         let diff = try #require(details.diff)
         #expect(diff.lines.map(\.kind) == [.added, .added])
-        #expect(diff.lineRange == 6...7)
+        #expect(diff.added == 2 && diff.removed == 0)
+        #expect(diff.lines.allSatisfy { $0.newNumber == nil })
 
         item.argumentsJSON = #"{"patch":"*** Begin Patch\n*** Update File: a.txt\n@@ -5,0 +6 @@\n+first\n@@ -5,0 +6 @@\n+again\n@@ -7,0 +8 @@\n+last\n*** End Patch\n"}"#
         let hunks = try #require(InlineToolDetails(item, summary: ToolSummary(item), intent: nil, completed: true).diff)
-        #expect(hunks.lines.map(\.newNumber) == [6, 6, 8])
-        #expect(hunks.lineRange == nil)
+        #expect(hunks.lines.map(\.text) == ["first", "again", "last"])
+        #expect(hunks.added == 3 && hunks.removed == 0)
+        #expect(hunks.lines.allSatisfy { $0.newNumber == nil })
     }
 
-    @Test func aPatchReplacementDoesNotStitchItsOldAndNewNumbersIntoOneRange() throws {
+    @Test func aPatchReplacementKeepsAddedAndRemovedLinesDistinct() throws {
         var item = ItemModel(id: "patch", turnId: "turn", type: "commandExecution")
         item.toolName = "apply_patch"
         item.argumentsJSON = #"{"patch":"*** Begin Patch\n*** Update File: a.txt\n@@ -5 +6 @@\n-old\n+new\n*** End Patch\n"}"#
@@ -156,7 +158,9 @@ struct InlineToolDetailsTests {
         let details = InlineToolDetails(item, summary: ToolSummary(item), intent: nil, completed: true)
         let diff = try #require(details.diff)
         #expect(diff.lines.map(\.kind) == [.removed, .added])
-        #expect(diff.lineRange == nil)
+        #expect(diff.added == 1 && diff.removed == 1)
+        #expect(diff.lines.map(\.text) == ["old", "new"])
+        #expect(diff.lines.allSatisfy { $0.oldNumber == nil && $0.newNumber == nil })
     }
 
     @Test func aMultiFilePatchKeepsEveryFilePathInsteadOfShowingAnUnlabelledHunk() throws {
