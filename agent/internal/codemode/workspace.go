@@ -361,6 +361,7 @@ func (w *WorkspaceStore) StageGeneration(snapshot []byte, blobHashes []string) (
 		w.memGenerations[genID] = newGenerationRecord(genID, snapshot, deduped)
 		w.stagedGenID = genID
 		w.stagedSnapshot = append([]byte(nil), snapshot...)
+		w.pruneInMemoryLocked()
 		return genID, nil
 	}
 
@@ -441,6 +442,7 @@ func (w *WorkspaceStore) PromoteHead(genID string) error {
 		w.memHeadGenID = genID
 		w.stagedGenID = ""
 		w.stagedSnapshot = nil
+		w.pruneInMemoryLocked()
 		return nil
 	}
 
@@ -485,7 +487,42 @@ func (w *WorkspaceStore) ClearStagedHead() {
 	w.mu.Lock()
 	w.stagedGenID = ""
 	w.stagedSnapshot = nil
+	if w.inMemory {
+		w.pruneInMemoryLocked()
+	}
 	w.mu.Unlock()
+}
+
+// pruneInMemoryLocked drops superseded in-memory generations so only the
+// committed head and active staged generation remain, and releases blobs that
+// were referenced only by evicted generations. Caller holds w.mu.
+func (w *WorkspaceStore) pruneInMemoryLocked() {
+	var evictedBlobs []string
+	for id, rec := range w.memGenerations {
+		if id == w.memHeadGenID || id == w.stagedGenID {
+			continue
+		}
+		evictedBlobs = append(evictedBlobs, rec.BlobHashes...)
+		delete(w.memGenerations, id)
+	}
+	if len(evictedBlobs) == 0 {
+		return
+	}
+	referenced := make(map[string]struct{})
+	for _, rec := range w.memGenerations {
+		for _, h := range rec.BlobHashes {
+			referenced[h] = struct{}{}
+		}
+	}
+	for _, h := range evictedBlobs {
+		if _, used := referenced[h]; used {
+			continue
+		}
+		if data, ok := w.memBlobs[h]; ok {
+			delete(w.memBlobs, h)
+			w.memTotalBlobBytes = max(w.memTotalBlobBytes-int64(len(data)), 0)
+		}
+	}
 }
 
 // ActiveHead returns the round-local staged head if present (for mid-batch

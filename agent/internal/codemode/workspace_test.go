@@ -330,4 +330,69 @@ func TestWorkspaceStore_StagePromoteAndActiveHead(t *testing.T) {
 			})
 		}
 	})
+
+	t.Run("in-memory store prunes superseded generations and unreferenced blobs on promote and rollback", func(t *testing.T) {
+		t.Parallel()
+		store := NewWorkspaceStore("")
+
+		sharedBlob, _, err := store.PutBlobStream(bytes.NewReader([]byte("shared-dataset")), MaxBlobBytes)
+		if err != nil {
+			t.Fatalf("PutBlobStream(shared): %v", err)
+		}
+		var prevOnlyBlob string
+		for i := range 5 {
+			onlyBlob, _, err := store.PutBlobStream(bytes.NewReader([]byte{byte('a' + i), byte('0' + i)}), MaxBlobBytes)
+			if err != nil {
+				t.Fatalf("PutBlobStream(iter %d): %v", i, err)
+			}
+			snap := []byte(`{"counter":` + string(rune('0'+i)) + `}`)
+			gen, err := store.StageGeneration(snap, []string{sharedBlob, onlyBlob})
+			if err != nil {
+				t.Fatalf("StageGeneration(iter %d): %v", i, err)
+			}
+			if len(store.memGenerations) > 2 {
+				t.Fatalf("iter %d memGenerations len = %d while staged, want <= 2", i, len(store.memGenerations))
+			}
+			if err := store.PromoteHead(gen); err != nil {
+				t.Fatalf("PromoteHead(iter %d): %v", i, err)
+			}
+			if len(store.memGenerations) != 1 {
+				t.Fatalf("iter %d memGenerations len = %d after promote, want 1", i, len(store.memGenerations))
+			}
+			if prevOnlyBlob != "" {
+				if _, err := store.ReadBlob(prevOnlyBlob); !errors.Is(err, ErrBlobNotFound) {
+					t.Fatalf("iter %d superseded blob %s still readable (err=%v), want ErrBlobNotFound", i, prevOnlyBlob, err)
+				}
+			}
+			if _, err := store.ReadBlob(sharedBlob); err != nil {
+				t.Fatalf("iter %d shared blob missing: %v", i, err)
+			}
+			prevOnlyBlob = onlyBlob
+		}
+
+		// Stage a new generation with a temporary blob, then roll it back via ClearStagedHead.
+		rolledBlob, _, err := store.PutBlobStream(bytes.NewReader([]byte("rolled-back-blob")), MaxBlobBytes)
+		if err != nil {
+			t.Fatalf("PutBlobStream(rolled): %v", err)
+		}
+		if _, err := store.StageGeneration([]byte(`{"counter":99}`), []string{sharedBlob, rolledBlob}); err != nil {
+			t.Fatalf("StageGeneration(rolled): %v", err)
+		}
+		if len(store.memGenerations) != 2 {
+			t.Fatalf("memGenerations len with staged rollback candidate = %d, want 2", len(store.memGenerations))
+		}
+		store.ClearStagedHead()
+		if len(store.memGenerations) != 1 {
+			t.Fatalf("memGenerations len after ClearStagedHead = %d, want 1", len(store.memGenerations))
+		}
+		if _, err := store.ReadBlob(rolledBlob); !errors.Is(err, ErrBlobNotFound) {
+			t.Fatalf("rolled-back blob still readable after ClearStagedHead (err=%v), want ErrBlobNotFound", err)
+		}
+		if _, err := store.ReadBlob(sharedBlob); err != nil {
+			t.Fatalf("committed shared blob damaged by ClearStagedHead: %v", err)
+		}
+		if _, err := store.ReadBlob(prevOnlyBlob); err != nil {
+			t.Fatalf("committed head blob damaged by ClearStagedHead: %v", err)
+		}
+	})
 }

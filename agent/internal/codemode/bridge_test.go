@@ -656,6 +656,27 @@ func TestCodeModeBridge_MaxOutputTokensClampedAndRespectsMaxOutputChars(t *testi
 		}
 	})
 
+	t.Run("tight max_output_tokens=32 with TruncTail preserves suffix without leading text", func(t *testing.T) {
+		t.Parallel()
+		report := "HEAD_SENTINEL_" + strings.Repeat("x", 300) + "_TAIL_SENTINEL"
+		retainFn := func([]byte) (string, error) { return "artifact:0123456789abcdef0123456789abcdef", nil }
+		// 128-byte budget (max_output_tokens=32): fallback preview must spend
+		// all available preview bytes on the suffix when Strategy is TruncTail.
+		out, ref, _, _ := projectCellOutput(report, 128, schema.ToolOutputLimit{
+			MaxChars: 16_000,
+			Strategy: schema.TruncTail,
+		}, "", retainFn)
+		if len(out) > 128 {
+			t.Fatalf("TruncTail 128-byte output len = %d > 128: %q", len(out), out)
+		}
+		if ref == "" || !strings.Contains(out, ref) {
+			t.Fatalf("expected retained artifact ref %q in output: %q", ref, out)
+		}
+		if strings.Contains(out, "HEAD_SENTINEL") || !strings.Contains(out, "TAIL_SENTINEL") {
+			t.Fatalf("TruncTail under tight 128-byte budget should keep TAIL_SENTINEL and drop HEAD_SENTINEL: %q", out)
+		}
+	})
+
 	t.Run("line-limited short output under tight max_output_tokens=40 does not panic and stays within budget", func(t *testing.T) {
 		t.Parallel()
 		elevenLines := "a\nb\nc\nd\ne\nf\ng\nh\ni\nj\nk" // 21 bytes, 11 lines

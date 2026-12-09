@@ -1397,7 +1397,15 @@ func projectCellOutput(raw string, maxChars int, outLimit schema.ToolOutputLimit
 
 	// Reserve exact space for the omission marker and retention note so the
 	// projected string never exceeds bodyLimit (and total <= maxChars).
-	maxMarker := fmt.Sprintf("\n... [%d bytes omitted] ...\n", len(source))
+	var maxMarker string
+	switch outLimit.Strategy {
+	case schema.TruncTail:
+		maxMarker = fmt.Sprintf("... [%d bytes omitted] ...\n", len(source))
+	case schema.TruncHead, schema.TruncHeadCount:
+		maxMarker = fmt.Sprintf("\n... [%d bytes omitted] ...", len(source))
+	default:
+		maxMarker = fmt.Sprintf("\n... [%d bytes omitted] ...\n", len(source))
+	}
 	overhead := len(maxMarker) + noteReserve
 	previewBudget := bodyLimit - overhead
 	if previewBudget < 24 || len(source) <= previewBudget {
@@ -1427,24 +1435,48 @@ func projectCellOutput(raw string, maxChars int, outLimit schema.ToolOutputLimit
 		if preview == "" {
 			return appendManifestFooter(compactNotice, footer), artifactRef, retentionFailed, reason
 		}
+		if outLimit.Strategy == schema.TruncTail {
+			return appendManifestFooter(compactNotice+"\n"+preview, footer), artifactRef, retentionFailed, reason
+		}
 		return appendManifestFooter(preview+"\n"+compactNotice, footer), artifactRef, retentionFailed, reason
 	}
 
-	headLen := (previewBudget * 6) / 10
-	tailLen := previewBudget - headLen
-	head := runetrim.Cut(source, headLen)
-	tailStart := max(len(source)-tailLen, len(head))
-	tail := runetrim.TrimLeadingPartialString(source[tailStart:])
-	omitted := max(len(source)-len(tail)-len(head), 0)
-
 	var b strings.Builder
-	b.WriteString(head)
-	fmt.Fprintf(&b, "\n... [%d bytes omitted] ...\n", omitted)
-	if retentionNote != "" {
-		b.WriteString(retentionNote)
-		b.WriteByte('\n')
+	switch outLimit.Strategy {
+	case schema.TruncTail:
+		tailStart := max(len(source)-previewBudget, 0)
+		tail := runetrim.TrimLeadingPartialString(source[tailStart:])
+		omitted := max(len(source)-len(tail), 0)
+		fmt.Fprintf(&b, "... [%d bytes omitted] ...\n", omitted)
+		if retentionNote != "" {
+			b.WriteString(retentionNote)
+			b.WriteByte('\n')
+		}
+		b.WriteString(tail)
+	case schema.TruncHead, schema.TruncHeadCount:
+		head := runetrim.Cut(source, previewBudget)
+		omitted := max(len(source)-len(head), 0)
+		b.WriteString(head)
+		fmt.Fprintf(&b, "\n... [%d bytes omitted] ...", omitted)
+		if retentionNote != "" {
+			b.WriteByte('\n')
+			b.WriteString(retentionNote)
+		}
+	default:
+		headLen := (previewBudget * 6) / 10
+		tailLen := previewBudget - headLen
+		head := runetrim.Cut(source, headLen)
+		tailStart := max(len(source)-tailLen, len(head))
+		tail := runetrim.TrimLeadingPartialString(source[tailStart:])
+		omitted := max(len(source)-len(tail)-len(head), 0)
+		b.WriteString(head)
+		fmt.Fprintf(&b, "\n... [%d bytes omitted] ...\n", omitted)
+		if retentionNote != "" {
+			b.WriteString(retentionNote)
+			b.WriteByte('\n')
+		}
+		b.WriteString(tail)
 	}
-	b.WriteString(tail)
 	return appendManifestFooter(b.String(), footer), artifactRef, retentionFailed, reason
 }
 
