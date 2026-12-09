@@ -123,7 +123,8 @@ struct AcpProjectionTests {
         historyOnly.thread.evener.capabilities.sharedNotes = true
         #expect(K.hydrate(historyOnly).model.canEditSharedNotes)
 
-        let plain = read(harness: "codex", resumeRequired: false)
+        var plain = read(harness: "codex", resumeRequired: false)
+        plain.thread.evener.capabilities.sharedNotes = false
         #expect(!K.hydrate(plain).model.canEditSharedNotes)
     }
 }

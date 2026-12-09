@@ -71,18 +71,23 @@ func loadTaskStore(t *testing.T, stateDir, sessionID string) []taskpkg.Task {
 	return store.View()
 }
 
-// decodeTaskState decodes a task_list result's structuredContent as the task
-// list the native tool returns as State.
+// decodeTaskState decodes a task_list result's structuredContent as the MCP
+// object {"tasks": [...]} wrapping the task list or mutation snapshot.
 func decodeTaskState(t *testing.T, result mcpNotesToolResult) []observedTask {
 	t.Helper()
 	if len(result.StructuredContent) == 0 || string(result.StructuredContent) == "null" {
 		t.Fatalf("task_list result carries no structuredContent")
 	}
-	var tasks []observedTask
-	if err := json.Unmarshal(result.StructuredContent, &tasks); err != nil {
-		t.Fatalf("task_list structuredContent is not a task list: %v", err)
+	var envelope struct {
+		Tasks []observedTask `json:"tasks"`
 	}
-	return tasks
+	if err := json.Unmarshal(result.StructuredContent, &envelope); err != nil {
+		t.Fatalf("task_list structuredContent is not a {\"tasks\": [...]} object: %v (raw=%s)", err, result.StructuredContent)
+	}
+	if envelope.Tasks == nil {
+		t.Fatalf("task_list structuredContent has nil tasks array (raw=%s)", result.StructuredContent)
+	}
+	return envelope.Tasks
 }
 
 // retriedTasks returns the observed tasks carrying the retry tests' shared

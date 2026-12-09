@@ -618,7 +618,10 @@ func (s *acpMCPService) taskList(raw json.RawMessage) reviewmcp.Answer {
 		if err != nil {
 			return toolErrorAnswer(err)
 		}
-		return toolResultAnswer(tasks)
+		if tasks == nil {
+			tasks = []taskpkg.Task{}
+		}
+		return toolResultAnswer(acpMCPTaskListAnswer[taskpkg.Task]{Tasks: tasks})
 	}
 	var mutation agent.TaskToolMutation
 	var epoch, revision uint64
@@ -638,7 +641,18 @@ func (s *acpMCPService) taskList(raw json.RawMessage) reviewmcp.Answer {
 	if err != nil {
 		return toolErrorAnswer(err)
 	}
-	return toolResultAnswer(agent.TaskToolStateSnapshot(mutation.After, mutation.Started, mutation.Settled))
+	snapshot := agent.TaskToolStateSnapshot(mutation.After, mutation.Started, mutation.Settled)
+	if snapshot == nil {
+		snapshot = []agent.TaskToolState{}
+	}
+	return toolResultAnswer(acpMCPTaskListAnswer[agent.TaskToolState]{Tasks: snapshot})
+}
+
+// acpMCPTaskListAnswer wraps task_list's slice payload in an object so MCP
+// structuredContent satisfies the protocol's JSON-object requirement while
+// preserving both the task fields and the mutation's started/settled markers.
+type acpMCPTaskListAnswer[T any] struct {
+	Tasks []T `json:"tasks"`
 }
 
 // publishNotes pushes the notes carrier from the durable snapshot. It is called
