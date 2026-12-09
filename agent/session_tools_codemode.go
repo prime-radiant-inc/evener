@@ -95,9 +95,9 @@ func (s *Session) canRunCode() bool {
 }
 
 const (
-	runCodeHybridDescription = `Run plain ES2020 async JS in a persistent QuickJS workspace (no TS/Node/fs/require/fetch/import; top-level await/return and const/let/var/function bindings survive turns and compaction; tools.*, artifacts.*, phase, log, globalThis.image, globalThis.chunks, lines, grepLines, store/load). All MCP server tools (tools.<server>__<tool>) live in run_code: discover via await tools.search(q) -> [{name,summary,...}] or tools.list(), then invoke tools.<name>(args).`
+	runCodeHybridDescription = `Run plain ES2020 async JS in a persistent QuickJS workspace (no TS/Node/fs/require/fetch/import; top-level await/return; structured-cloneable const/let/var values survive checkpoint restore and compaction, while functions/closures live only in the warm worker; tools.*, artifacts.*, phase, log, globalThis.image, globalThis.chunks, lines, grepLines, store/load). All MCP server tools (tools.<server>__<tool>) live in run_code: discover via await tools.search(q) -> [{name,summary,...}] or tools.list(), then invoke tools.<name>(args).`
 
-	runCodeOnlyDescription = `Run plain ES2020 async JS in a persistent QuickJS workspace (no TS/Node/fs/require/fetch/import; top-level await/return and const/let/var/function survive turns & compaction; never bind reserved globals: tools, artifacts, workspace, phase, communicate, console, store, load, exit).
+	runCodeOnlyDescription = `Run plain ES2020 async JS in a persistent QuickJS workspace (no TS/Node/fs/require/fetch/import; top-level await/return; structured-cloneable const/let/var values survive checkpoint restore & compaction, while functions/closures live only in the warm worker; never bind reserved globals: tools, artifacts, workspace, phase, communicate, console, store, load, exit).
 APIs (pass intent on nested calls; call phase(name) at stage boundaries):
 - tools.shell({command,cwd?,mode?,timeout_ms?,intent}) -> {output,exit_code,truncated,job_id?,transcript_ref?,artifactRef?} (job-backed output: use tools.read_transcript({transcript_ref}); buffered envs also populate stdout,stderr)
 - tools.read_file({file_path,offset?,limit?,intent}) -> returns {content,raw,truncated,artifactRef?} (result.raw strips line numbers)

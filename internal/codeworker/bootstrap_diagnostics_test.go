@@ -646,4 +646,30 @@ return {
 			t.Fatalf("shadowed-helpers result = %+v", out)
 		}
 	})
+
+	t.Run("chunks counts widths and overlap in Unicode code points without splitting surrogate pairs", func(t *testing.T) {
+		done, _ := evalWithRealBootstrap(t, h, 9, `return {
+			overlap: globalThis.chunks("a\u{1F600}b\u{1F680}c", 2, 1),
+			noOverlap: globalThis.chunks("\u{1F600}\u{1F680}\u{1F389}", 2, 0),
+		};`)
+		if !done.OK {
+			t.Fatalf("unicode chunks cell failed: %+v", done)
+		}
+		//nolint:tagliatelle // Decodes camelCase properties returned by JS test cells.
+		var got struct {
+			Overlap   []string `json:"overlap"`
+			NoOverlap []string `json:"noOverlap"`
+		}
+		if err := json.Unmarshal(done.Result, &got); err != nil {
+			t.Fatalf("unmarshal: %v", err)
+		}
+		wantOverlap := []string{"a😀", "😀b", "b🚀", "🚀c"}
+		if strings.Join(got.Overlap, "|") != strings.Join(wantOverlap, "|") {
+			t.Fatalf("chunks overlap = %q, want %q", got.Overlap, wantOverlap)
+		}
+		wantNoOverlap := []string{"😀🚀", "🎉"}
+		if strings.Join(got.NoOverlap, "|") != strings.Join(wantNoOverlap, "|") {
+			t.Fatalf("chunks noOverlap = %q, want %q", got.NoOverlap, wantNoOverlap)
+		}
+	})
 }

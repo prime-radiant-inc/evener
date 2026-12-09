@@ -535,10 +535,19 @@
     }
     if (s.length === 0) return [];
     const step = chunkLen - ovLen;
+    const offsets = [];
+    for (let i = 0; i < s.length; ) {
+      offsets.push(i);
+      const cp = s.codePointAt(i);
+      i += cp > 0xffff ? 2 : 1;
+    }
+    const total = offsets.length;
     const out = [];
-    for (let i = 0; i < s.length; i += step) {
-      out.push(s.slice(i, i + chunkLen));
-      if (i + chunkLen >= s.length) break;
+    for (let i = 0; i < total; i += step) {
+      const start = offsets[i];
+      const end = i + chunkLen < total ? offsets[i + chunkLen] : s.length;
+      out.push(s.slice(start, end));
+      if (i + chunkLen >= total) break;
     }
     return out;
   };
