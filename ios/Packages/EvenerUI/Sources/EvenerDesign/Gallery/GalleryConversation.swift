@@ -171,16 +171,15 @@ private struct ComposerSample: View {
                 .padding(.horizontal, 12)
                 .padding(.vertical, 7)
                 .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 17, style: .continuous))
-                HStack(alignment: .bottom, spacing: 8) {
-                    GlassIconButton("Add", systemImage: "plus") {}
-                    ComposerCapsule {
-                        TextField(text: $draft, axis: .vertical) {
-                            Text(verbatim: "Message")
-                        }
-                        .lineLimit(1...6)
-                    } action: {
-                        InkIconButton("Stop", systemImage: "stop.fill") {}
+                ComposerCapsule {
+                    Button("Add", systemImage: "plus") {}
+                } field: {
+                    TextField(text: $draft, axis: .vertical) {
+                        Text(verbatim: "Message")
                     }
+                    .lineLimit(1...6)
+                } action: {
+                    InkIconButton("Stop", systemImage: "stop.fill") {}
                 }
             }
         }

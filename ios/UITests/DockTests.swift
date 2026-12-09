@@ -29,6 +29,16 @@ final class DockTests: EvenerUITestCase {
         let urls = ["https://evener.example/first", "https://evener.example/second"]
         launch("-demo", "-session", "long", "-clipboardURL", urls[0], "-clipboardURL", urls[1])
         waitFor(first("transcript.row."))
+        let capsule = waitFor("dock.composer").frame
+        let add = waitFor("dock.add").frame
+        let field = waitFor("dock.field").frame
+        let send = waitFor("dock.send").frame
+        XCTAssertTrue(capsule.contains(add), "Attach \(add) must be inside the message capsule \(capsule)")
+        XCTAssertTrue(capsule.contains(send))
+        XCTAssertGreaterThanOrEqual(min(add.width, add.height), 44)
+        XCTAssertEqual(add.maxX, field.minX, accuracy: 1, "The draft starts beside Attach inside the same capsule")
+        XCTAssertLessThanOrEqual(field.maxX, send.minX)
+        shot("composer-attach-inside")
         type(message + " ", into: "dock.field")
         tap("dock.add")
         tap("dock.add.paste")

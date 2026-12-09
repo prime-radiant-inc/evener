@@ -143,8 +143,9 @@ allowed, "Something else…" for free text, then Send answers).
 transcript. Keep the full target, permission scope, Allow once and Deny
 together. Hide the composer while any approval is pending and keep its draft.
 
-**Composer.** A glass capsule that grows with the text. Leading "+" menu:
-Photo Library, Camera, Files, Paste. Trailing action:
+**Composer.** A glass capsule that grows with the text. Inside its leading
+edge, the "+" menu offers attachments, Paste, slash commands, and mentions.
+The trailing action depends on the draft and session:
 
 - Idle: Send.
 - Working, empty draft: Stop, armed 500 ms after it appears.
