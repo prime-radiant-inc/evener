@@ -25,8 +25,10 @@ sessions                                what actually happened
 ```
 
 Three stores, each with one job. A stored next-run time rots after a tzdata update, a hand edit, or
-a clock jump, so the next fire is always derived. A log that also held intent would have to be
-compacted, and compaction rewrites the file readers are paging.
+a clock jump, so the next fire is always derived. The derivation includes the due past: an enabled,
+unpaused job with an unhandled slot inside `grace` reports that slot as its next fire, so the page
+can see a due job and poll it until the slot is handled (§11.1). A log that also held intent would
+have to be compacted, and compaction rewrites the file readers are paging.
 
 Everything a fire does is a session. There is no shell mode: a command is a prompt that runs one.
 
@@ -98,8 +100,10 @@ hub keeps the last parse, reports the failure in doctor, and never fires a half-
 still wins: an explicit root `enabled = false` disables its job even when another field fails
 validation, because the loader reads the root `enabled` from the broken file too. A user who breaks a
 cron line and then clicks Disable gets a stopped job, an intact broken edit, and the validation error
-in doctor; the cached definition keeps serving the other fields. `set_enabled` confirms Disable only
-once the job can no longer dispatch.
+in doctor; the cached definition keeps serving the other fields. A malformed root `enabled`
+value is replaced in place: Disable never appends a second `enabled` key that would leave the
+file unparseable as a duplicate. `set_enabled` confirms Disable only once the job can no longer
+dispatch.
 
 `session` decides what a fire targets:
 
@@ -346,7 +350,8 @@ every later slot forever.
   too: it lives in `pendingMutations` as a not-yet-incorporated steering mutation
   (`agent/session_client_mutation_queue.go:1637-1653`), and a start would release the hold
   (`agent/session_client_mutation.go:749`), so a pending steering mutation counts as busy the same
-  way a parked queue does. The start path resumes a cold target
+  way a parked queue does. A whiteboard note parked by a Stop (`notes/human/set`) rests in
+  `pendingMutations` the same way and is busy while it waits. The start path resumes a cold target
   without input, re-checks busy against the restored state, and delivers the prompt only when it is
   idle; a restored question keeps an automatic fire `pending` inside `grace`, `run_now` returns
   `target_busy`, and a repair records `repair_error`.
@@ -371,13 +376,17 @@ stripping a workspace-write floor.
 `TurnStartResponse{Turn{ID, Status}}`, so the run records a `turn_id` and can be polled and bounded.
 It cold-resumes a closed, retiring, or archived target without unarchiving it, and a resume never
 carries input: the cold path restores state first (a pending question included), busy is re-checked
-against the restored session, and the prompt is delivered only when it is idle (§8).
+against the restored session, and the prompt is delivered only when it is idle (§8). A target
+carrying a resume fence (the user pressed Force-Stop) is refused as a launch rejection, local and
+remote alike: the fence is the user's, and a scheduled, repair, or manual run never clears it.
 
 Polling is by session id and turn id, never by ref alone: `thread/clear` keeps the workspace ref and
 replaces the session (`docs/product/session-input.md:35-45`), so a poll that follows the ref into the
 replacement can miss the completed turn and leave the run active. The run records its session at
 dispatch, and a poll whose ref now resolves to a replacement reads the original session's saved
-history for the old turn. Later fires keep using the workspace ref.
+history for the old turn. On a remote hub that read addresses the original by its bare thread id,
+without the workspace ref, so the remote resolves the original session directly instead of dialing
+the replacement. Later fires keep using the workspace ref.
 
 `ExpectedInstanceID` is required: the daemon refuses a start without one with
 `InvalidParams("expectedInstanceId is required")` (`server/appwire_thread_settings.go:174-185`, through
@@ -433,7 +442,7 @@ mid-turn is not a repair target either: the current turn can end with a question
 drains queued user input as a reply at that boundary (`agent/session_lifecycle.go:427-455`), so a
 queued repair would answer the question on the user's behalf. No repair is ever queued. A busy
 creator — mid-turn, resting on a question, awaiting an answer, holding a live escalation, or holding
-a parked queue or steer — records
+a parked queue, steer, or whiteboard note — records
 `repair_error` without sending, and a deleted creator records `repair_error` too, which doctor and
 `list` show.
 
@@ -479,9 +488,13 @@ so fail-five → repair → resume cannot loop.
   (`appwire/types_turn.go:1144-1152`), so a run whose turn already ended records its outcome and
   never stops a later turn a user may have started. An interrupt that conflicts with a Stop already
   pending, or a session no longer processing, does not fail the delete: the turn is left to settle,
-  and deleted-job cleanup records its outcome on the next scan. `claimed` and `pending` cancel
-  without an
-  interrupt, because there is no turn to stop. A sticky run's session is the user's own,
+  and deleted-job cleanup records its outcome on the next scan. `claimed` and `pending` first
+  resolve whether a turn landed (a lost start response may have started one); a found turn is
+  interrupted and recorded like a `running` run. They cancel without an interrupt only once the
+  lookup proves no turn landed, and a transient lookup error fails the delete for a retry rather
+  than succeeding over a live turn. The target ref persists on the run at the delete barrier, so
+  cleanup — after a failed delete, or in a pass that slips in before the cancel — still finds the
+  turn once the definition is gone. A sticky run's session is the user's own,
   so delete interrupts the user's turn when they are talking to it, and the page says so first.
 - The store mutex is not held across a spawn or a turn RPC. `SpawnTimeout` is 30 seconds
   (`cmd/evener-hub/config.go:214-216`), so holding it across a create would stall `list` and
@@ -493,7 +506,9 @@ A hub route that reads and controls; it does not edit definitions. Creating and 
 with the Manager tool and the TOML file, so there is one validator and one grammar.
 
 - A table of jobs: name, id, cron in the job's zone, next fire, target mode, last run status and time,
-  fail streak, paused reason.
+  fail streak, paused reason. The next fire is the first unhandled occurrence, not the first future
+  one: a due slot inside `grace` shows as due, and the page polls until the slot is handled or
+  `grace` passes.
 - A row expands to run history from `runs`: slot, status, reason, duration, and a link to the run's
   session.
 - Per row: run now, enable/disable, delete.
@@ -505,8 +520,8 @@ Five AppWire methods serve it, beside the other hub endpoints:
 
 | Method | Returns |
 | --- | --- |
-| `evener/hub/schedule/list` | Jobs with definition, derived next fire, last run, and doctor warnings |
-| `evener/hub/schedule/runs` | One job's run records, paged |
+| `evener/hub/schedule/list` | Jobs with definition, derived next fire, last run, and load warnings |
+| `evener/hub/schedule/runs` | One job's run records, paged; a `state.json` no reader can decode answers `CodeUnavailable`, not an empty page |
 | `evener/hub/schedule/set_enabled` | Writes `enabled` in the TOML, clears a streak pause when enabling, and confirms Disable only once the job can no longer dispatch |
 | `evener/hub/schedule/run_now` | Starts a manual run; refuses with `active_run` while a live run is active, and returns `target_busy` when the target is mid-turn |
 | `evener/hub/schedule/delete` | Removes the file and cancels a live run |
@@ -627,7 +642,7 @@ One live run at a time, plus terminal records.
 | State | Entered when | Leaves to |
 | --- | --- | --- |
 | `claimed` | Run record and `last_slot` written, fsynced | `pending`, `running`, `failed`, `cancelled`, `interrupted` |
-| `pending` | The target was busy: a running turn, a pending question, an awaiting answer, a live escalation, a parked queue or steer | `running`, `missed`, `cancelled`, `interrupted` |
+| `pending` | The target was busy: a running turn, a pending question, an awaiting answer, a live escalation, a parked queue, steer, or whiteboard note | `running`, `missed`, `cancelled`, `interrupted` |
 | `running` | The turn was accepted | `succeeded`, `failed`, `cancelled`, `interrupted` |
 | `succeeded` | Turn ended cleanly | — |
 | `failed` | Turn ended in error, or the explicit target was missing | — |
@@ -643,9 +658,12 @@ Restart reconciliation, per job:
    turn history before concluding anything: a turn that completed while the hub was down ends the run,
    and the turn's saved status decides `succeeded` or `failed`
    (`cmd/evener-hub/session_tools.go:1373`, saved-history fallback for a dead daemon). A live read
-   that errors concludes nothing on its own: only terminal saved evidence, or a local session the
-   roster confirms absent, settles a run, and everything else — a transient error, a cancelled
-   context, a configured remote peer that cannot currently be reached — defers to the next tick.
+   that errors concludes nothing on its own, whatever the target shape: only terminal saved
+   evidence, or a roster-confirmed absence — a saved session or a sessionless target alike —
+   settles a run, and everything else — a transient error, a cancelled context, a configured remote
+   peer that cannot currently be reached, an incomplete roster scan — defers to the next tick. The
+   deferral is bounded by `max_run`: a peer that cannot attest liveness at all (an older peer without
+   the history-serving methods) never wedges a run past its `max_run` bound, which settles it.
 3. A `pending` run has no `turn_id`, so it is retried like any other pending run and bounded by its
    slot's `grace`, never polled.
 4. `active_run` whose session is gone, or a `claimed` run: first ask for the landed-turn receipt of
@@ -653,10 +671,14 @@ Restart reconciliation, per job:
    the receipt's turn. Otherwise, for a run with no `session_id`, consult
    `CreationStore.LookupExisting` (`cmd/evener-hub/app_threadlifecycle.go:144`) for what the crash
    created. A found session carrying a turn is adopted into `target_session` and the run becomes
-   `running`; a found session with no turn yet, or a not-found record, is `interrupted` outright, and
-   only then does `fail_streak` increment and `active_run` clear. A transient lookup error defers
-   the whole reconciliation to the next tick. There
-   is no retry: one crash can drop one slot, and `last_slot` guarantees it is not re-fired.
+   `running`; a found session whose snapshot shows no turn is not yet turnless — the creation record
+   carries the initial turn's mutation id, and a turn-lookup on it adopts a turn that landed unseen,
+   so only a record whose initial turn never landed, or a not-found record, is `interrupted`
+   outright, and only then does `fail_streak` increment and `active_run` clear. A manual run in
+   `claimed` — a `run_now` that crashed mid-launch — is never recorded `interrupted`: it adopts a
+   landed turn into `running` or clears `active_run` outright, with no `fail_streak` increment. A
+   transient lookup error defers the whole reconciliation to the next tick. There is no retry: one
+   crash can drop one slot, and `last_slot` guarantees it is not re-fired.
 5. A deleted target ends a live run immediately: `pending` becomes `missed` and `running` becomes
    `interrupted`, without waiting for `max_run`.
 
