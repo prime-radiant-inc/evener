@@ -389,7 +389,6 @@
 
 /* Each 1lh seat centers its glyph on the first line of a wrapped intent. */
 .row[data-intent="true"] .status,
-.row[data-intent="true"] .exitMark,
 .row[data-intent="true"] .rowIcon {
   font-size: var(--font-size-activity);
   line-height: var(--line-height-ui);
@@ -411,7 +410,6 @@
 .demoted {
   flex: 0 0 100%;
   color: var(--ink-mid);
-  /* Same tightened line box as the rationale above it - see .intent. */
   line-height: var(--line-height-title);
 }
 
