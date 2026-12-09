@@ -795,6 +795,12 @@ func TestServeACPForwardsInitialConfigOptions(t *testing.T) {
 		stop()
 		t.Fatalf("vendor session did not record chosen options before rendezvous: %v", err)
 	}
+	// A launch carrying explicit config overrides must not overwrite the
+	// default-options cache with its overridden currentValue.
+	if _, err := os.Stat(filepath.Join(root, "harness-options", "fixture.json")); !os.IsNotExist(err) {
+		stop()
+		t.Fatalf("configured launch wrote default option cache: err=%v", err)
+	}
 	stop()
 	select {
 	case err := <-done:
