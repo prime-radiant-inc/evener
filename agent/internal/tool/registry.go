@@ -1144,25 +1144,32 @@ func IsTruncatedOutput(text string) bool {
 	})
 }
 
-func truncateResult(toolName, callID, full string, isErr bool, lim schema.ToolOutputLimit) ExecResult {
-	out := full
-	var reason TruncationReason
+// ApplyOutputLimit applies lim's character limit, line limit, and truncation
+// strategy to text, returning the truncated text and the primary reason any
+// content was removed (empty when text fit within lim).
+func ApplyOutputLimit(text string, lim schema.ToolOutputLimit) (string, TruncationReason) {
 	if lim.Strategy == schema.TruncHeadCount {
-		out, reason = truncateHeadCountReason(out, lim.MaxLines, lim.MaxChars)
-	} else {
-		var charTruncated bool
-		out, charTruncated = truncateChars(out, lim.MaxChars, lim.Strategy)
-		if charTruncated {
-			reason = TruncatedByChars
-		}
-		if lim.MaxLines > 0 {
-			var lineTruncated bool
-			out, lineTruncated = truncateLines(out, lim.MaxLines)
-			if lineTruncated && reason == "" {
+		return truncateHeadCountReason(text, lim.MaxLines, lim.MaxChars)
+	}
+	out := text
+	var reason TruncationReason
+	if cut, charTruncated := truncateChars(out, lim.MaxChars, lim.Strategy); charTruncated {
+		out = cut
+		reason = TruncatedByChars
+	}
+	if lim.MaxLines > 0 {
+		if cut, lineTruncated := truncateLines(out, lim.MaxLines); lineTruncated {
+			out = cut
+			if reason == "" {
 				reason = TruncatedByLines
 			}
 		}
 	}
+	return out, reason
+}
+
+func truncateResult(toolName, callID, full string, isErr bool, lim schema.ToolOutputLimit) ExecResult {
+	out, reason := ApplyOutputLimit(full, lim)
 	truncated := reason != ""
 	var omitted *LineRange
 	if truncated && out != full {

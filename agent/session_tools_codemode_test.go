@@ -3,6 +3,7 @@ package agent
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"strings"
 	"sync"
@@ -13,6 +14,7 @@ import (
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/codemode"
+	"primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/llm"
 )
@@ -279,6 +281,99 @@ func TestRunCode_ToolRegistrationAndExecution(t *testing.T) {
 		}
 		if !strings.Contains(res2.Output, "artifact:") {
 			t.Fatalf("expected tight-limit overflow to retain full output in artifactstore:\n%s", res2.Output)
+		}
+
+		// 3. Configured MaxLines and Strategy on ToolOutputLimits["run_code"] are enforced.
+		var reportLines []string
+		for i := 1; i <= 30; i++ {
+			reportLines = append(reportLines, fmt.Sprintf("row-%02d", i))
+		}
+		thirtyLines := strings.Join(reportLines, "\n")
+		linePool := codemode.NewWorkerPool(codemode.PoolConfig{
+			MaxActiveCPU:   2,
+			MaxLiveWorkers: 2,
+			BuildID:        "line-limit-test",
+			SpawnFn: func(ctx context.Context) (*execenv.PipeHandle, error) {
+				return spawnAgentTestCodeWorker("line-limit-test", func(epoch uint64, eval codemodewire.Frame, fr *codemodewire.FrameReader, send func(codemodewire.Frame) error) {
+					out, _ := codemodewire.NewFrame(codemodewire.FrameCellOutput, epoch, eval.CellGen, eval.ReqID, codemodewire.CellOutputPayload{
+						Channel: "text",
+						Data:    thirtyLines,
+					})
+					_ = send(out)
+					done, _ := codemodewire.NewFrame(codemodewire.FrameCellDone, epoch, eval.CellGen, eval.ReqID, codemodewire.CellDonePayload{OK: true})
+					_ = send(done)
+				}), nil
+			},
+		})
+		defer linePool.Close()
+
+		sessLines := newSession(t, withConfig(SessionConfig{
+			CodeMode:       true,
+			codeWorkerPool: linePool,
+			ToolOutputLimits: map[string]schema.ToolOutputLimit{
+				"run_code": {MaxChars: 16_000, MaxLines: 10, Strategy: schema.TruncHeadTail},
+			},
+		}))
+		resLines := sessLines.execTool(context.Background(), llm.ToolCallData{
+			ID:        "rc-lines-1",
+			Name:      "run_code",
+			Type:      "function",
+			Arguments: json.RawMessage(`{"code":"print(report)","intent":"Testing line limit"}`),
+		}, "")
+		if resLines.IsError {
+			t.Fatalf("line-limited run_code failed: %s", resLines.Output)
+		}
+		if !resLines.Truncated || resLines.TruncatedBy != tool.TruncatedByLines {
+			t.Fatalf("line-limited result = (Truncated=%v, TruncatedBy=%q), want (true, %q); output=%q", resLines.Truncated, resLines.TruncatedBy, tool.TruncatedByLines, resLines.Output)
+		}
+		if strings.Contains(resLines.Output, "row-15") {
+			t.Fatalf("line-limited output did not omit middle line row-15:\n%s", resLines.Output)
+		}
+		if !strings.Contains(resLines.Output, "artifact:") {
+			t.Fatalf("line-limited output did not retain full output artifact:\n%s", resLines.Output)
+		}
+
+		// 4. Configured TruncTail strategy preserves tail and omits head.
+		tailText := "HEAD_SENTINEL_" + strings.Repeat("x", 400) + "_TAIL_SENTINEL"
+		tailPool := codemode.NewWorkerPool(codemode.PoolConfig{
+			MaxActiveCPU:   2,
+			MaxLiveWorkers: 2,
+			BuildID:        "tail-strategy-test",
+			SpawnFn: func(ctx context.Context) (*execenv.PipeHandle, error) {
+				return spawnAgentTestCodeWorker("tail-strategy-test", func(epoch uint64, eval codemodewire.Frame, fr *codemodewire.FrameReader, send func(codemodewire.Frame) error) {
+					out, _ := codemodewire.NewFrame(codemodewire.FrameCellOutput, epoch, eval.CellGen, eval.ReqID, codemodewire.CellOutputPayload{
+						Channel: "text",
+						Data:    tailText,
+					})
+					_ = send(out)
+					done, _ := codemodewire.NewFrame(codemodewire.FrameCellDone, epoch, eval.CellGen, eval.ReqID, codemodewire.CellDonePayload{OK: true})
+					_ = send(done)
+				}), nil
+			},
+		})
+		defer tailPool.Close()
+
+		sessTail := newSession(t, withConfig(SessionConfig{
+			CodeMode:       true,
+			codeWorkerPool: tailPool,
+			ToolOutputLimits: map[string]schema.ToolOutputLimit{
+				"run_code": {MaxChars: 120, Strategy: schema.TruncTail},
+			},
+		}))
+		resTail := sessTail.execTool(context.Background(), llm.ToolCallData{
+			ID:        "rc-tail-1",
+			Name:      "run_code",
+			Type:      "function",
+			Arguments: json.RawMessage(`{"code":"print(tailText)","intent":"Testing tail truncation strategy"}`),
+		}, "")
+		if resTail.IsError {
+			t.Fatalf("tail-limited run_code failed: %s", resTail.Output)
+		}
+		if strings.Contains(resTail.Output, "HEAD_SENTINEL") || !strings.Contains(resTail.Output, "TAIL_SENTINEL") {
+			t.Fatalf("TruncTail output should drop HEAD_SENTINEL and preserve TAIL_SENTINEL:\n%s", resTail.Output)
+		}
+		if !strings.Contains(resTail.Output, "artifact:") {
+			t.Fatalf("TruncTail output did not retain full output artifact:\n%s", resTail.Output)
 		}
 	})
 

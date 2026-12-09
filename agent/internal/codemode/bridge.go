@@ -656,7 +656,7 @@ func ExecuteCell(outerTurnCtx context.Context, req CellRequest) CellResult {
 	omittedPhases := 0
 	recordPhase := func(phase string, tsMS int64) {
 		rec := schema.CodePhaseRecord{
-			Phase:       runetrim.Cut(phase, maxPhaseLabelBytes),
+			Phase:       clampPhaseLabel(phase),
 			TimestampMS: tsMS,
 		}
 		stateMu.Lock()
@@ -1201,6 +1201,14 @@ loop:
 	res.Evidence.WorkspaceGenID = res.WorkspaceGenID
 	res.Evidence.WorkspaceManifest = manifestText
 	return res
+}
+
+func clampPhaseLabel(phase string) string {
+	cut := runetrim.Cut(phase, maxPhaseLabelBytes)
+	if len(cut) < len(phase) {
+		return strings.Clone(cut)
+	}
+	return cut
 }
 
 func appendBoundedOutput(buf *strings.Builder, current *int64, capped *bool, maxBytes int64, chunk string, continuation bool) {

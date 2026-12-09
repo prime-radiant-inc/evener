@@ -12,6 +12,7 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+	"unsafe"
 
 	"go.uber.org/goleak"
 
@@ -1024,6 +1025,16 @@ func TestCodeModeBridge_BoundsPhaseEvidenceAsItArrives(t *testing.T) {
 		if len(p.Phase) > 256 {
 			t.Fatalf("Phase[%d] len = %d, want <= 256", i, len(p.Phase))
 		}
+	}
+
+	// Verify shortened phase labels detach from oversized backing allocations.
+	bigLabel := strings.Repeat("Z", 64<<10)
+	shortened := clampPhaseLabel(bigLabel)
+	if len(shortened) != maxPhaseLabelBytes {
+		t.Fatalf("clampPhaseLabel len = %d, want %d", len(shortened), maxPhaseLabelBytes)
+	}
+	if unsafe.StringData(shortened) == unsafe.StringData(bigLabel) {
+		t.Fatal("clampPhaseLabel aliased backing memory of oversized label; expected strings.Clone")
 	}
 }
 

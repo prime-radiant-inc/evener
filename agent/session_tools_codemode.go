@@ -73,7 +73,7 @@ func (s *Session) canRunCode() bool {
 	return s.codeWorkerPool != nil && s.codeWorkerPool.HasSpawnFn()
 }
 
-const runCodeDescription = `Run plain ES2020 async JavaScript in a sandboxed, persistent QuickJS workspace (no TypeScript, Node globals, filesystem, network, or ES module imports; top-level await/return, const/let/var/function bindings, and store/load values survive turns and compaction; helpers include phase, log, sleep, setTimeout, lines, grepLines, and workspace.keys()/reset()).`
+const runCodeDescription = `Run plain ES2020 async JavaScript in a sandboxed, persistent QuickJS workspace (no TypeScript, Node globals, filesystem, network, or ES module imports; top-level await/return; structured-cloneable const/let/var bindings and store/load values survive turns, worker eviction, and compaction, while functions and closures live only for the warm worker lifetime; helpers include phase, log, sleep, setTimeout, lines, grepLines, and workspace.keys()/reset()).`
 
 func defRunCode() llm.ToolDefinition {
 	return llm.ToolDefinition{
@@ -130,10 +130,11 @@ func (s *Session) execRunCode(outerTurnCtx context.Context, args map[string]any)
 	if v := optionalIntArg(args, "max_output_tokens"); v != nil {
 		maxOutputTokens = *v
 	}
-	maxOutputChars := 0
-	if rt := s.reg.Get("run_code"); rt != nil && rt.Limit.MaxChars > 0 {
-		maxOutputChars = rt.Limit.MaxChars
+	var toolLimit schema.ToolOutputLimit
+	if rt := s.reg.Get("run_code"); rt != nil {
+		toolLimit = rt.Limit
 	}
+	maxOutputChars := toolLimit.MaxChars
 
 	outerCallID, _ := outerTurnCtx.Value(ctxToolCallID).(string)
 	cellGen := s.codeCellSeq.Add(1)
@@ -173,12 +174,58 @@ func (s *Session) execRunCode(outerTurnCtx context.Context, args map[string]any)
 		lease.Release()
 	}
 
+	output := cellRes.Output
+	truncated := cellRes.RetainedArtifactRef != "" || cellRes.OutputCappedAtIngress || cellRes.RetentionFailed
+	var truncatedBy tool.TruncationReason
+	if truncated {
+		truncatedBy = tool.TruncatedByChars
+	}
+	if toolLimit.MaxLines > 0 || (toolLimit.Strategy != "" && toolLimit.Strategy != schema.TruncHeadTail) {
+		effectiveLimit := toolLimit
+		tokenBudgetChars := codemode.DefaultOutputTokens * 4
+		if maxOutputTokens > 0 {
+			tokenBudgetChars = min(maxOutputTokens, codemode.MaxCellOutputTokens) * 4
+		}
+		if effectiveLimit.MaxChars <= 0 || tokenBudgetChars < effectiveLimit.MaxChars {
+			effectiveLimit.MaxChars = tokenBudgetChars
+		}
+		if cut, reason := tool.ApplyOutputLimit(cellRes.FullOutput, effectiveLimit); reason != "" {
+			truncated = true
+			truncatedBy = reason
+			note := ""
+			if ref := cellRes.RetainedArtifactRef; ref != "" {
+				note = fmt.Sprintf("[full output retained: %s]", ref)
+			} else if ref, rErr := host.RetainArtifact([]byte(cellRes.FullOutput)); rErr != nil {
+				note = fmt.Sprintf("[retention_failed: %v]", rErr)
+			} else if ref != "" {
+				note = fmt.Sprintf("[full output retained: %s]", ref)
+			}
+			var b strings.Builder
+			b.WriteString(cut)
+			if note != "" {
+				if cut != "" && !strings.HasSuffix(cut, "\n") {
+					b.WriteByte('\n')
+				}
+				b.WriteString(note)
+			}
+			if cellRes.WorkspaceManifest != "" {
+				if b.Len() > 0 && !strings.HasSuffix(b.String(), "\n") {
+					b.WriteByte('\n')
+				}
+				b.WriteString(cellRes.WorkspaceManifest)
+			}
+			output = b.String()
+		}
+	}
+
 	ev := cellRes.Evidence.Clone()
 	outerRes := tool.ExecResult{
 		ToolName:         "run_code",
 		CallID:           outerCallID,
-		Output:           cellRes.Output,
+		Output:           output,
 		FullOutput:       cellRes.FullOutput,
+		Truncated:        truncated,
+		TruncatedBy:      truncatedBy,
 		IsError:          !cellRes.OK,
 		DurationMS:       cellRes.DurationMS,
 		CodeCallEvidence: &ev,
