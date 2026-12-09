@@ -885,7 +885,7 @@ func writeQuarantineFile(fs afero.Fs, path string, data []byte, faults storeFaul
 	if faults.syncDir != nil {
 		sync = faults.syncDir
 	}
-	if err := ensureStoreDir(fs, dir, sync); err != nil {
+	if err := ensureStoreDir(fs, dir, "", sync); err != nil {
 		return err
 	}
 	temp, err := afero.TempFile(fs, dir, filepath.Base(path)+".tmp-*")

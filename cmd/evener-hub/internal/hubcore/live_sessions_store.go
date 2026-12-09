@@ -130,7 +130,7 @@ func (s *LiveSessionsStore) Replace(rows []LiveSessionRow) error {
 	if err != nil {
 		return fmt.Errorf("marshal live-sessions state: %w", err)
 	}
-	if _, err := writeStateFileAtomic(s.fs, liveSessionsStatePath(s.root), "live-sessions", data, nil, nil); err != nil {
+	if _, err := writeStateFileAtomic(s.fs, liveSessionsStatePath(s.root), s.root, "live-sessions", data, nil, nil); err != nil {
 		return err
 	}
 	s.lastWritten, s.lastWrittenHeld = normalized, true

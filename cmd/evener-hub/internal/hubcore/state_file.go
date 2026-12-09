@@ -30,14 +30,16 @@ import (
 // in wrapped errors ("keybindings", "transcript display", "deletion").
 // beforeRename and afterRename, when non-nil, fire around the rename; an
 // afterRename fault is reported with renamed=true because the rename has
-// already published the new contents. An unsupported sync
+// already published the new contents. stateRoot caps the write's directory
+// syncs at the initialized state root, so a hub whose state root sits
+// beneath a traversal-only ancestor keeps saving state. An unsupported sync
 // (fsatomic.SyncUnsupported) is tolerated.
 //
 // The write itself is hostops.WriteStoreFileAtomic, which every state
 // store and the hostops store share; its godoc owns the durability
 // contract the state stores now adopt.
-func writeStateFileAtomic(fs afero.Fs, path, label string, data []byte, beforeRename, afterRename func() error) (renamed bool, err error) {
-	return hostops.WriteStoreFileAtomic(fs, path, label+" state", data, hostops.StoreWriteFaults{BeforeRename: beforeRename, AfterRename: afterRename})
+func writeStateFileAtomic(fs afero.Fs, path, stateRoot, label string, data []byte, beforeRename, afterRename func() error) (renamed bool, err error) {
+	return hostops.WriteStoreFileAtomic(fs, path, label+" state", stateRoot, data, hostops.StoreWriteFaults{BeforeRename: beforeRename, AfterRename: afterRename})
 }
 
 // readStateFile reads the raw bytes of a state file. ok is false when the file

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"github.com/spf13/afero"
 
@@ -32,7 +33,11 @@ type StoreWriteFaults struct {
 
 // WriteStoreFileAtomic durably publishes data as the store file at path,
 // replacing what is there. subject names the store in wrapped step errors
-// ("deletion state", "hostops store"). The write creates every missing
+// ("deletion state", "hostops store"); syncBoundary caps which directories
+// the pre-rename durability syncs may open — parent entries are synced for
+// directories at or below it, and empty means the walk's full scope (the
+// hostops store's existing behavior), so a caller whose state root can sit
+// beneath a directory it may not read passes that root. The write creates every missing
 // directory level with each level's parent entry synced, preserves an
 // existing owner-only owner-readable mode stricter than the temp default,
 // and refuses to replace a target that is not a regular file: the
@@ -41,13 +46,13 @@ type StoreWriteFaults struct {
 // rename published the new contents; a failure after the rename is wrapped
 // in postRenameError and reported with renamed=true. An unsupported sync
 // (fsatomic.SyncUnsupported) is tolerated.
-func WriteStoreFileAtomic(fs afero.Fs, path, subject string, data []byte, faults StoreWriteFaults) (renamed bool, err error) {
+func WriteStoreFileAtomic(fs afero.Fs, path, subject, syncBoundary string, data []byte, faults StoreWriteFaults) (renamed bool, err error) {
 	dir := filepath.Dir(path)
 	sync := syncDirFS
 	if faults.SyncDir != nil {
 		sync = faults.SyncDir
 	}
-	if err := ensureStoreDir(fs, dir, sync); err != nil {
+	if err := ensureStoreDir(fs, dir, syncBoundary, sync); err != nil {
 		return false, fmt.Errorf("%s: %w", subject, err)
 	}
 	temp, err := afero.TempFile(fs, dir, filepath.Base(path)+".tmp-*")
@@ -118,4 +123,12 @@ func WriteStoreFileAtomic(fs afero.Fs, path, subject string, data []byte, faults
 		}
 	}
 	return true, nil
+}
+
+// atOrBelowDir reports whether path is dir itself or a descendant of it,
+// comparing cleaned paths.
+func atOrBelowDir(path, dir string) bool {
+	dir = filepath.Clean(dir)
+	path = filepath.Clean(path)
+	return path == dir || strings.HasPrefix(path, dir+string(filepath.Separator))
 }

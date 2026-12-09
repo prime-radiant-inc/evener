@@ -1079,7 +1079,7 @@ func saveFS(fs afero.Fs, path string, state snapshot, faults storeFaults) (renam
 	if err := checkStoreBytes(data); err != nil {
 		return false, fmt.Errorf("hostops: refuse to write a store this store cannot load: %w", err)
 	}
-	return WriteStoreFileAtomic(fs, path, "hostops store", data, StoreWriteFaults{BeforeRename: faults.beforeRename, SyncDir: faults.syncDir})
+	return WriteStoreFileAtomic(fs, path, "hostops store", "", data, StoreWriteFaults{BeforeRename: faults.beforeRename, SyncDir: faults.syncDir})
 }
 
 // ensureStoreDir creates the store's directory and every missing level above it,
@@ -1092,11 +1092,11 @@ func saveFS(fs afero.Fs, path string, state snapshot, faults storeFaults) (renam
 // This is the discipline the hub's recovery store already follows
 // (createRecoveryDirectory); the chain is walked top-down and stops at the deepest
 // level that exists.
-func ensureStoreDir(fs afero.Fs, dir string, sync func(afero.Fs, string) error) error {
+func ensureStoreDir(fs afero.Fs, dir, syncBoundary string, sync func(afero.Fs, string) error) error {
 	parent := filepath.Dir(dir)
 	if parent != dir {
 		if _, err := lstat(fs, parent); errors.Is(err, os.ErrNotExist) {
-			if err := ensureStoreDir(fs, parent, sync); err != nil {
+			if err := ensureStoreDir(fs, parent, syncBoundary, sync); err != nil {
 				return err
 			}
 		} else if err != nil {
@@ -1129,6 +1129,9 @@ func ensureStoreDir(fs afero.Fs, dir string, sync func(afero.Fs, string) error) 
 	for _, level := range levels {
 		parent := filepath.Dir(level)
 		if parent == level {
+			continue
+		}
+		if syncBoundary != "" && !atOrBelowDir(parent, syncBoundary) {
 			continue
 		}
 		if _, err := lstat(fs, parent); err != nil {
