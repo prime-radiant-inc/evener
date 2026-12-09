@@ -823,8 +823,8 @@ var errGlobMatchesFull = errors.New("glob match cap reached")
 // being noticed only after the tree runs out.
 //
 // Each match is a globCandidate with patterns set to 1 — the one pattern
-// that ran selected it — and isDir from the walk's own directory entry, so
-// the caller's exclusion filter never has to stat the path again.
+// that ran selected it — and the type bits from the walk's own directory
+// entry, so the caller's exclusion filter never has to stat the path again.
 func globMatches(ctx context.Context, fsys fs.FS, pattern string, budget *GlobBudget) ([]globCandidate, error) {
 	if budget.full() {
 		// A cancelled walk must not come back as a plausible-looking short
@@ -846,7 +846,7 @@ func globMatches(ctx context.Context, fsys fs.FS, pattern string, budget *GlobBu
 		if !budget.match() {
 			return errGlobMatchesFull
 		}
-		matches = append(matches, globCandidate{path: p, patterns: 1, isDir: d.IsDir()})
+		matches = append(matches, globCandidate{path: p, patterns: 1, mode: d.Type()})
 		return nil
 	}, doublestar.WithFailOnIOErrors())
 	// A cancelled walk must not come back as a plausible-looking short list,

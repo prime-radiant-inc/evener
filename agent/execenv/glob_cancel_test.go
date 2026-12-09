@@ -301,13 +301,13 @@ func TestSandboxedGlobReportsCancellation(t *testing.T) {
 func TestGlobMatchExcludedReportsCancellation(t *testing.T) {
 	ignores := loadIgnoreSetFromLines(t, ".", "dir/")
 
-	if drop, err := globMatchExcluded(t.Context(), ignores, "dir", true); err != nil || !drop {
+	if drop, err := globMatchExcluded(t.Context(), fstest.MapFS{}, ignores, "dir", fs.ModeDir); err != nil || !drop {
 		t.Fatalf("globMatchExcluded(dir) = (%v, %v), want (true, nil)", drop, err)
 	}
 
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	drop, err := globMatchExcluded(ctx, ignores, "dir", true)
+	drop, err := globMatchExcluded(ctx, fstest.MapFS{}, ignores, "dir", fs.ModeDir)
 	if !errors.Is(err, context.Canceled) {
 		t.Fatalf("globMatchExcluded after cancellation = (%v, %v), want context.Canceled", drop, err)
 	}

@@ -85,7 +85,7 @@ func BenchmarkGlobBraceExpansion(b *testing.B) {
 					b.Fatalf("globMatches(%q): %v", p, err)
 				}
 				for _, m := range found {
-					drop, err := globMatchExcluded(b.Context(), ignores, m.path, m.isDir)
+					drop, err := globMatchExcluded(b.Context(), fsys, ignores, m.path, m.mode)
 					if err != nil {
 						b.Fatalf("globMatchExcluded: %v", err)
 					}

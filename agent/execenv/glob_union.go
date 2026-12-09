@@ -12,17 +12,18 @@ import (
 )
 
 // globCandidate is one path a call's patterns matched, with how many of the
-// expanded patterns selected it and whether the walk's directory entry
-// reported it as a directory. The count is what keeps the exclusion tally
-// identical to a per-pattern loop's: a path two patterns both match and the
-// default exclusions drop was counted twice there, once per pattern. The
-// directory bit is what lets the exclusion filter answer directory-only
-// .gitignore rules without stat'ing the path again — the walk already read
-// the entry.
+// expanded patterns selected it and the type bits the walk's directory entry
+// reported for it. The count is what keeps the exclusion tally identical to a
+// per-pattern loop's: a path two patterns both match and the default
+// exclusions drop was counted twice there, once per pattern. The type bits
+// are what let the exclusion filter answer directory-only .gitignore rules
+// without stat'ing the path again — the walk already read the entry; only a
+// symlink's bits need resolving through the filesystem, because the rules
+// ask about what a link points at.
 type globCandidate struct {
 	path     string
 	patterns int
-	isDir    bool
+	mode     fs.FileMode
 }
 
 // globUnionGroup is one traversal shared by several expanded patterns whose
@@ -235,7 +236,7 @@ func globUnionWalk(ctx context.Context, fsys fs.FS, group globUnionGroup, budget
 		if !budget.match() {
 			return errGlobMatchesFull
 		}
-		out = append(out, globCandidate{path: p, patterns: selected, isDir: d.IsDir()})
+		out = append(out, globCandidate{path: p, patterns: selected, mode: d.Type()})
 		return nil
 	}, doublestar.WithFailOnIOErrors())
 	// A cancelled walk must not come back as a plausible-looking short list, so
@@ -276,7 +277,7 @@ func globExpandedMatches(ctx context.Context, fsys fs.FS, base string, patterns 
 	excluded := 0
 	for _, candidate := range candidates {
 		if !includeIgnored {
-			drop, derr := globMatchExcluded(ctx, ignores, candidate.path, candidate.isDir)
+			drop, derr := globMatchExcluded(ctx, fsys, ignores, candidate.path, candidate.mode)
 			if derr != nil {
 				return nil, 0, derr
 			}

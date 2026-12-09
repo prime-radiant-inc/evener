@@ -370,7 +370,7 @@ func globPerPatternResult(t *testing.T, root, pattern string, includeIgnored boo
 		}
 		for _, m := range found {
 			if !includeIgnored {
-				drop, derr := globMatchExcluded(t.Context(), ignores, m.path, m.isDir)
+				drop, derr := globMatchExcluded(t.Context(), fsys, ignores, m.path, m.mode)
 				if derr != nil {
 					t.Fatalf("globMatchExcluded(%q): %v", m.path, derr)
 				}
@@ -444,7 +444,7 @@ func TestGlobExclusionDoesNotRestatTheWalk(t *testing.T) {
 // rule drops a matched directory and keeps a matched file of the same name,
 // through both traversal shapes.
 func TestGlobDirOnlyIgnoreRulesFollowTheMatchType(t *testing.T) {
-	run := func(t *testing.T, layout, patterns []string) (root string, matches []string, excluded int) {
+	run := func(t *testing.T, layout []string, links [][2]string, patterns []string) (root string, matches []string, excluded int) {
 		t.Helper()
 		root = t.TempDir()
 		if err := os.WriteFile(filepath.Join(root, ".gitignore"), []byte("gen/\n"), 0o644); err != nil {
@@ -457,6 +457,11 @@ func TestGlobDirOnlyIgnoreRulesFollowTheMatchType(t *testing.T) {
 			}
 			if err := os.WriteFile(full, []byte("x"), 0o644); err != nil {
 				t.Fatal(err)
+			}
+		}
+		for _, link := range links {
+			if err := os.Symlink(filepath.Join(root, link[1]), filepath.Join(root, link[0])); err != nil {
+				t.Skipf("symlinks unavailable on this platform: %v", err)
 			}
 		}
 		budget := newGlobBudget("glob")
@@ -473,7 +478,7 @@ func TestGlobDirOnlyIgnoreRulesFollowTheMatchType(t *testing.T) {
 	}
 
 	t.Run("single walk drops a matched directory", func(t *testing.T) {
-		_, matches, excluded := run(t, []string{"gen/inner.txt"}, []string{"gen"})
+		_, matches, excluded := run(t, []string{"gen/inner.txt"}, nil, []string{"gen"})
 		if excluded != 1 {
 			t.Fatalf("excluded = %d, want 1 (the directory-only rule drops the matched directory)", excluded)
 		}
@@ -482,7 +487,7 @@ func TestGlobDirOnlyIgnoreRulesFollowTheMatchType(t *testing.T) {
 		}
 	})
 	t.Run("single walk keeps a matched file the same rule text cannot drop", func(t *testing.T) {
-		root, matches, excluded := run(t, []string{"gen"}, []string{"gen"})
+		root, matches, excluded := run(t, []string{"gen"}, nil, []string{"gen"})
 		if excluded != 0 {
 			t.Fatalf("excluded = %d, want 0 (the rule is directory-only)", excluded)
 		}
@@ -492,9 +497,31 @@ func TestGlobDirOnlyIgnoreRulesFollowTheMatchType(t *testing.T) {
 		}
 	})
 	t.Run("shared walk drops a matched directory", func(t *testing.T) {
-		root, matches, excluded := run(t, []string{"src/gen/inner.txt", "src/other"}, []string{"src/**/gen", "src/**/other"})
+		root, matches, excluded := run(t, []string{"src/gen/inner.txt", "src/other"}, nil, []string{"src/**/gen", "src/**/other"})
 		if excluded != 1 {
 			t.Fatalf("excluded = %d, want 1 (the directory-only rule drops the matched directory)", excluded)
+		}
+		want := filepath.Join(root, "src", "other")
+		if len(matches) != 1 || matches[0] != want {
+			t.Fatalf("matches = %v, want [%s]", matches, want)
+		}
+	})
+	t.Run("single walk drops a symlinked directory", func(t *testing.T) {
+		// A directory-only rule asks about what the link points at, so the
+		// filter must follow the link exactly the way its old per-match stat
+		// did: the walk's entry reports the link itself.
+		_, matches, excluded := run(t, []string{"real/inner.txt"}, [][2]string{{"gen", "real"}}, []string{"gen"})
+		if excluded != 1 {
+			t.Fatalf("excluded = %d, want 1 (the directory-only rule drops the symlinked directory)", excluded)
+		}
+		if len(matches) != 0 {
+			t.Fatalf("matches = %v, want none", matches)
+		}
+	})
+	t.Run("shared walk drops a symlinked directory", func(t *testing.T) {
+		root, matches, excluded := run(t, []string{"src/real/inner.txt", "src/other"}, [][2]string{{"src/gen", "src/real"}}, []string{"src/**/gen", "src/**/other"})
+		if excluded != 1 {
+			t.Fatalf("excluded = %d, want 1 (the directory-only rule drops the symlinked directory)", excluded)
 		}
 		want := filepath.Join(root, "src", "other")
 		if len(matches) != 1 || matches[0] != want {
