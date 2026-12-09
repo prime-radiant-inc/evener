@@ -1,11 +1,6 @@
-//go:build linux || darwin
-
 package daemonprocess
 
-import (
-	"errors"
-	"syscall"
-)
+import "primeradiant.com/evener/execsupport/proclive"
 
 // entryProcessAlive reports whether a process with the given PID currently
 // exists. Daemons run on the same host, so signal 0 is a reliable presence
@@ -14,9 +9,5 @@ import (
 // zombie reads as alive here; Identify then finds no command line and answers
 // Unknown, which leaves the entry parked rather than reclaimed until the reap.
 func entryProcessAlive(pid int) bool {
-	if pid <= 0 {
-		return false
-	}
-	err := syscall.Kill(pid, 0)
-	return err == nil || errors.Is(err, syscall.EPERM)
+	return proclive.Alive(pid)
 }
