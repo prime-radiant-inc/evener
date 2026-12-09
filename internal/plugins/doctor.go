@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -135,11 +136,7 @@ func (m *Manager) Doctor() ([]DoctorFinding, error) {
 
 	var findings []DoctorFinding
 
-	keys := make([]string, 0, len(reg.Plugins))
-	for key := range reg.Plugins {
-		keys = append(keys, key)
-	}
-	slices.Sort(keys)
+	keys := slices.Sorted(maps.Keys(reg.Plugins))
 	for _, key := range keys {
 		entries := reg.Plugins[key]
 		if len(entries) == 0 {
@@ -151,11 +148,7 @@ func (m *Manager) Doctor() ([]DoctorFinding, error) {
 
 	findings = append(findings, m.doctorOrphanCacheDirs()...)
 
-	names := make([]string, 0, len(mk))
-	for name := range mk {
-		names = append(names, name)
-	}
-	slices.Sort(names)
+	names := slices.Sorted(maps.Keys(mk))
 	for _, name := range names {
 		findings = append(findings, m.doctorMarketplace(name, mk[name]))
 	}

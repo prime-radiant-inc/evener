@@ -3,6 +3,7 @@ package repoaudit
 import (
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -162,11 +163,7 @@ func noMakefileRecipeFeedsVariableToRecursiveDelete(a *audit) {
 		a.Errorf(recursiveDeleteUnreadableReason, o)
 	}
 
-	stale := make([]string, 0, len(makefileVariableFedDeletes))
-	for line := range makefileVariableFedDeletes {
-		stale = append(stale, line)
-	}
-	slices.Sort(stale)
+	stale := slices.Sorted(maps.Keys(makefileVariableFedDeletes))
 	for _, line := range stale {
 		switch matched[line] {
 		case 1:
