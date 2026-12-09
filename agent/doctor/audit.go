@@ -940,22 +940,7 @@ func RunAudit(ctx context.Context, stateBase string, runbook Runbook, opts Audit
 			continue
 		}
 		source := metricSource{health: health}
-		switch {
-		case needsAPILog && needsAPIHealth:
-			apiRes, apiHealthRes, err := apiLogAndHealth(ctx, paths, APILogOpts{SummaryOnly: true})
-			if err != nil {
-				res.Unreadable = append(res.Unreadable, UnreadableSession{SessionID: paths.SessionID, TranscriptRef: paths.TranscriptRef, Error: err.Error()})
-				continue
-			}
-			source.apilog = apiRes.Totals
-			source.haveAPILog = true
-			if apiHealthRes.Unrecorded {
-				res.Unreadable = append(res.Unreadable, UnreadableSession{SessionID: paths.SessionID, TranscriptRef: paths.TranscriptRef, Error: "API logging not recorded for session"})
-				continue
-			}
-			source.apiHealth = apiHealthRes
-			source.haveAPIHealth = true
-		case needsAPILog:
+		if needsAPILog {
 			apiRes, err := apiLogForPaths(ctx, paths, APILogOpts{SummaryOnly: true}, apilog.DecodeMetadataOnly)
 			if err != nil {
 				res.Unreadable = append(res.Unreadable, UnreadableSession{SessionID: paths.SessionID, TranscriptRef: paths.TranscriptRef, Error: err.Error()})
@@ -963,7 +948,8 @@ func RunAudit(ctx context.Context, stateBase string, runbook Runbook, opts Audit
 			}
 			source.apilog = apiRes.Totals
 			source.haveAPILog = true
-		case needsAPIHealth:
+		}
+		if needsAPIHealth {
 			apiHealthRes, err := apiHealthForPaths(ctx, paths)
 			if err != nil {
 				res.Unreadable = append(res.Unreadable, UnreadableSession{SessionID: paths.SessionID, TranscriptRef: paths.TranscriptRef, Error: err.Error()})

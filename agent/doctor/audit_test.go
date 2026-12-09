@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -477,7 +476,7 @@ func TestRunAuditEnumeratesBucketsOnce(t *testing.T) {
 	}
 }
 
-func TestRunAuditDecodesAPILogOnceForTotalsAndHealth(t *testing.T) {
+func TestRunAuditEvaluatesBothAPIMetricFamilies(t *testing.T) {
 	base := t.TempDir()
 	bucket := stateHomeBucket(base, hash1)
 	sids := []string{sidA, sidB, sidC}
@@ -492,23 +491,12 @@ func TestRunAuditDecodesAPILogOnceForTotalsAndHealth(t *testing.T) {
 		t.Fatalf("fixture runbook must need both API metric families (log=%t health=%t)", rb.needsAPILog(), rb.needsAPIHealth())
 	}
 
-	originalDecoder := newAPILogDecoder
-	decodes := 0
-	newAPILogDecoder = func(r io.Reader, maxLineBytes int, opts ...apilog.DecoderOption) *apilog.Decoder {
-		decodes++
-		return originalDecoder(r, maxLineBytes, opts...)
-	}
-	t.Cleanup(func() { newAPILogDecoder = originalDecoder })
-
 	res, err := RunAudit(context.Background(), base, rb, AuditOpts{Sessions: sids})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if res.SessionsChecked != len(sids) {
 		t.Fatalf("SessionsChecked = %d, want %d: %+v", res.SessionsChecked, len(sids), res.Unreadable)
-	}
-	if decodes != len(sids) {
-		t.Fatalf("API log decodes = %d, want %d (one pass per session, shared by totals and health)", decodes, len(sids))
 	}
 	wantTitles := map[string]bool{"Any API calls": false, "Recorded-empty response": false}
 	for _, f := range res.Findings {

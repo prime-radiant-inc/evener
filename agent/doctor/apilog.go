@@ -53,10 +53,6 @@ const doctorAPILogMaxEndpointFamilies = 16
 const doctorAPILogOtherEndpointFamily = "other"
 const doctorAPILogMaxRefusalCategories = 16
 
-// newAPILogDecoder is the decoder-construction seam tests swap to count how
-// many times a command decodes an API log.
-var newAPILogDecoder = apilog.NewDecoder
-
 const (
 	SettlementSettled             = "settled"
 	SettlementUnsettled           = "unsettled"
@@ -175,126 +171,87 @@ func apiLog(ctx context.Context, stateBase, selector string, opts APILogOpts, mo
 	return apiLogForPaths(ctx, paths, opts, mode)
 }
 
-// apiLogScan decodes every record of path in mode, calling visit once per
-// record. partialTail reports an unterminated final record (an in-flight
-// append rather than a defect).
-func apiLogScan(ctx context.Context, path string, mode apilog.DecodeMode, visit func(apilog.APILogRecord)) (partialTail bool, err error) {
-	f, err := os.Open(path)
+// apiLogForPaths decodes the API log of an already-resolved session.
+func apiLogForPaths(ctx context.Context, paths Paths, opts APILogOpts, mode apilog.DecodeMode) (APILogResult, error) {
+	f, err := os.Open(paths.APILogPath)
 	if err != nil {
-		return false, fmt.Errorf("open API log %s: %w", path, err)
+		return APILogResult{}, fmt.Errorf("open API log %s: %w", paths.APILogPath, err)
 	}
 	defer func() { _ = f.Close() }()
 
+	res := APILogResult{SessionID: paths.SessionID}
 	var decoderOpts []apilog.DecoderOption
 	if mode == apilog.DecodeMetadataOnly {
 		decoderOpts = append(decoderOpts, apilog.WithMetadataOnly())
 	}
-	decoder := newAPILogDecoder(f, doctorAPILogMaxLineBytes, decoderOpts...)
-	for {
-		if err := ctx.Err(); err != nil {
-			return false, err
-		}
-		record, decodeErr := decoder.Next()
-		if errors.Is(decodeErr, io.EOF) {
-			return false, nil
-		}
-		if errors.Is(decodeErr, apilog.ErrPartialTail) {
-			return true, nil
-		}
-		if decodeErr != nil {
-			return false, fmt.Errorf("decode API log %s: %w", path, decodeErr)
-		}
-		visit(record)
-	}
-}
-
-// apiLogAccumulator builds APILogResult one decoded record at a time, so one
-// scan can feed it alongside another accumulator.
-type apiLogAccumulator struct {
-	res       APILogResult
-	opts      APILogOpts
-	threshold int
-
-	retainedCalls       apiCallRetention
-	retainedSettlements apiGroupSettlementRetention
-	latencySum          int64
-	inputTokens         optionalIntSum
-	outputTokens        optionalIntSum
-	cacheReadTokens     optionalIntSum
-	cacheWriteTokens    optionalIntSum
-	cacheWrite1hTokens  optionalIntSum
-	totalTokens         optionalIntSum
-}
-
-func newAPILogAccumulator(sessionID string, opts APILogOpts) *apiLogAccumulator {
+	decoder := apilog.NewDecoder(f, doctorAPILogMaxLineBytes, decoderOpts...)
 	threshold := opts.SpikeThreshold
 	if threshold <= 0 {
 		threshold = defaultSpikeThreshold
 	}
-	return &apiLogAccumulator{
-		res:       APILogResult{SessionID: sessionID},
-		opts:      opts,
-		threshold: threshold,
+	var retainedCalls apiCallRetention
+	var retainedSettlements apiGroupSettlementRetention
+	partialTail := false
+	var latencySum int64
+	var inputTokens, outputTokens, cacheReadTokens, cacheWriteTokens, cacheWrite1hTokens, totalTokens optionalIntSum
+	for {
+		if err := ctx.Err(); err != nil {
+			return APILogResult{}, err
+		}
+		record, decodeErr := decoder.Next()
+		if errors.Is(decodeErr, io.EOF) {
+			break
+		}
+		if errors.Is(decodeErr, apilog.ErrPartialTail) {
+			partialTail = true
+			break
+		}
+		if decodeErr != nil {
+			return APILogResult{}, fmt.Errorf("decode API log %s: %w", paths.APILogPath, decodeErr)
+		}
+		switch record := record.(type) {
+		case apilog.APIAttemptRecord:
+			row := rowFromAttempt(record)
+			res.Totals.Calls++
+			inputTokens.add(row.InputTokens)
+			outputTokens.add(row.OutputTokens)
+			cacheReadTokens.add(row.CacheRead)
+			cacheWriteTokens.add(row.CacheWrite)
+			cacheWrite1hTokens.add(row.CacheWrite1h)
+			if record.Response != nil {
+				totalTokens.add(record.Response.Usage.TotalTokens)
+			}
+			latencySum += row.LatencyMs
+			if row.Outcome != apilog.AttemptSuccess {
+				res.Totals.Errors++
+			}
+			if row.Empty {
+				res.Totals.Empties++
+			}
+			if opts.Recompute && recomputeRow(&row, record) {
+				res.Totals.RecomputedNonEmpty++
+			}
+			recordContinuationHistoryMode(&res.Totals, record.Request.EndpointFamily, llm.HistoryMode(record.Request.HistoryMode))
+			if rowMatchesFilter(row, opts, threshold) {
+				retainedCalls.add(row)
+			}
+		case apilog.APIAttemptGroupSettlement:
+			retainedCalls.settle(record)
+			retainedSettlements.add(record)
+		}
 	}
-}
-
-func (a *apiLogAccumulator) add(record apilog.APILogRecord) {
-	switch record := record.(type) {
-	case apilog.APIAttemptRecord:
-		row := rowFromAttempt(record)
-		a.res.Totals.Calls++
-		a.inputTokens.add(row.InputTokens)
-		a.outputTokens.add(row.OutputTokens)
-		a.cacheReadTokens.add(row.CacheRead)
-		a.cacheWriteTokens.add(row.CacheWrite)
-		a.cacheWrite1hTokens.add(row.CacheWrite1h)
-		if record.Response != nil {
-			a.totalTokens.add(record.Response.Usage.TotalTokens)
-		}
-		a.latencySum += row.LatencyMs
-		if row.Outcome != apilog.AttemptSuccess {
-			a.res.Totals.Errors++
-		}
-		if row.Empty {
-			a.res.Totals.Empties++
-		}
-		if a.opts.Recompute && recomputeRow(&row, record) {
-			a.res.Totals.RecomputedNonEmpty++
-		}
-		recordContinuationHistoryMode(&a.res.Totals, record.Request.EndpointFamily, llm.HistoryMode(record.Request.HistoryMode))
-		if rowMatchesFilter(row, a.opts, a.threshold) {
-			a.retainedCalls.add(row)
-		}
-	case apilog.APIAttemptGroupSettlement:
-		a.retainedCalls.settle(record)
-		a.retainedSettlements.add(record)
-	}
-}
-
-func (a *apiLogAccumulator) result(partialTail bool) APILogResult {
-	res := a.res
-	res.Calls, res.MatchingCalls, res.CallsTruncated = a.retainedCalls.result(partialTail)
-	res.Settlements = a.retainedSettlements.result()
-	res.Totals.InputTokens = a.inputTokens.result()
-	res.Totals.OutputTokens = a.outputTokens.result()
-	res.Totals.CacheReadTokens = a.cacheReadTokens.result()
-	res.Totals.CacheWriteTokens = a.cacheWriteTokens.result()
-	res.Totals.CacheWrite1hTokens = a.cacheWrite1hTokens.result()
-	res.Totals.TotalTokens = a.totalTokens.result()
+	res.Calls, res.MatchingCalls, res.CallsTruncated = retainedCalls.result(partialTail)
+	res.Settlements = retainedSettlements.result()
+	res.Totals.InputTokens = inputTokens.result()
+	res.Totals.OutputTokens = outputTokens.result()
+	res.Totals.CacheReadTokens = cacheReadTokens.result()
+	res.Totals.CacheWriteTokens = cacheWriteTokens.result()
+	res.Totals.CacheWrite1hTokens = cacheWrite1hTokens.result()
+	res.Totals.TotalTokens = totalTokens.result()
 	if res.Totals.Calls > 0 {
-		res.Totals.AvgLatencyMs = a.latencySum / int64(res.Totals.Calls)
+		res.Totals.AvgLatencyMs = latencySum / int64(res.Totals.Calls)
 	}
-	return res
-}
-
-// apiLogForPaths decodes the API log of an already-resolved session.
-func apiLogForPaths(ctx context.Context, paths Paths, opts APILogOpts, mode apilog.DecodeMode) (APILogResult, error) {
-	acc := newAPILogAccumulator(paths.SessionID, opts)
-	partialTail, err := apiLogScan(ctx, paths.APILogPath, mode, acc.add)
-	if err != nil {
-		return APILogResult{}, err
-	}
-	return acc.result(partialTail), nil
+	return res, nil
 }
 
 // apiHealthRetryStormThreshold is the attempt-group size ("this many
@@ -422,63 +379,79 @@ func APIHealth(ctx context.Context, stateBase, selector string) (APIHealthResult
 	return apiHealthForPaths(ctx, paths)
 }
 
-// apiHealthAccumulator builds APIHealthResult one decoded record at a time,
-// so one scan can feed it alongside another accumulator.
-type apiHealthAccumulator struct {
-	res    APIHealthResult
-	groups map[string]*apiHealthGroup
-}
+// apiHealthForPaths scans the API log of an already-resolved session. Like
+// APILog it decodes metadata-only: every health metric is a scalar recorded
+// field, and the refusal and model-fallback classifiers decode the specific
+// response bodies they need on demand.
+func apiHealthForPaths(ctx context.Context, paths Paths) (APIHealthResult, error) {
+	f, err := os.Open(paths.APILogPath)
+	if err != nil {
+		if !errors.Is(err, os.ErrNotExist) {
+			return APIHealthResult{}, fmt.Errorf("open API log %s: %w", paths.APILogPath, err)
+		}
+	} else {
+		defer func() { _ = f.Close() }()
+	}
 
-func newAPIHealthAccumulator(sessionID string) *apiHealthAccumulator {
-	return &apiHealthAccumulator{
-		res: APIHealthResult{
-			SessionID:                sessionID,
-			RecordedEmptyCaveat:      apiHealthRecordedEmptyCaveat,
-			ErrorsByClassQuotaCaveat: apiHealthErrorsByClassQuotaCaveat,
-			ErrorsByClass: map[string]int{
-				apiErrorClassQuota:     0,
-				apiErrorClassPermanent: 0,
-				apiErrorClassRetryable: 0,
-			},
+	res := APIHealthResult{
+		SessionID:                paths.SessionID,
+		RecordedEmptyCaveat:      apiHealthRecordedEmptyCaveat,
+		ErrorsByClassQuotaCaveat: apiHealthErrorsByClassQuotaCaveat,
+		ErrorsByClass: map[string]int{
+			apiErrorClassQuota:     0,
+			apiErrorClassPermanent: 0,
+			apiErrorClassRetryable: 0,
 		},
-		groups: map[string]*apiHealthGroup{},
 	}
-}
-
-func (a *apiHealthAccumulator) groupFor(id string) *apiHealthGroup {
-	g := a.groups[id]
-	if g == nil {
-		g = &apiHealthGroup{}
-		a.groups[id] = g
+	groups := map[string]*apiHealthGroup{}
+	groupFor := func(id string) *apiHealthGroup {
+		g := groups[id]
+		if g == nil {
+			g = &apiHealthGroup{}
+			groups[id] = g
+		}
+		return g
 	}
-	return g
-}
 
-func (a *apiHealthAccumulator) add(record apilog.APILogRecord) {
-	switch record := record.(type) {
-	case apilog.APIAttemptRecord:
-		a.res.Attempts++
-		a.groupFor(record.AttemptGroupID).attempts++
-		row := rowFromAttempt(record)
-		if row.Empty {
-			a.res.RecordedEmpty++
+	if f != nil {
+		decoder := apilog.NewDecoder(f, doctorAPILogMaxLineBytes, apilog.WithMetadataOnly())
+		for {
+			if err := ctx.Err(); err != nil {
+				return APIHealthResult{}, err
+			}
+			record, decodeErr := decoder.Next()
+			if errors.Is(decodeErr, io.EOF) {
+				break
+			}
+			if errors.Is(decodeErr, apilog.ErrPartialTail) {
+				break
+			}
+			if decodeErr != nil {
+				return APIHealthResult{}, fmt.Errorf("decode API log %s: %w", paths.APILogPath, decodeErr)
+			}
+			switch record := record.(type) {
+			case apilog.APIAttemptRecord:
+				res.Attempts++
+				groupFor(record.AttemptGroupID).attempts++
+				row := rowFromAttempt(record)
+				if row.Empty {
+					res.RecordedEmpty++
+				}
+				if row.Outcome != apilog.AttemptSuccess {
+					res.ErrorsByClass[classifyAPIErrorClass(row.Outcome, row.StatusCode, row.ErrorClass)]++
+				} else if record.Response != nil {
+					recordAPIHealthRefusal(&res, record.Response)
+				}
+				if attemptHasModelFallback(record) {
+					res.ModelFallbacks++
+				}
+			case apilog.APIAttemptGroupSettlement:
+				groupFor(record.AttemptGroupID).settled = true
+			}
 		}
-		if row.Outcome != apilog.AttemptSuccess {
-			a.res.ErrorsByClass[classifyAPIErrorClass(row.Outcome, row.StatusCode, row.ErrorClass)]++
-		} else if record.Response != nil {
-			recordAPIHealthRefusal(&a.res, record.Response)
-		}
-		if attemptHasModelFallback(record) {
-			a.res.ModelFallbacks++
-		}
-	case apilog.APIAttemptGroupSettlement:
-		a.groupFor(record.AttemptGroupID).settled = true
 	}
-}
 
-func (a *apiHealthAccumulator) result(ctx context.Context, paths Paths) (APIHealthResult, error) {
-	res := a.res
-	for _, g := range a.groups {
+	for _, g := range groups {
 		if g.attempts >= apiHealthRetryStormThreshold {
 			res.RetryStormGroups++
 		}
@@ -524,37 +497,6 @@ func (a *apiHealthAccumulator) result(ctx context.Context, paths Paths) (APIHeal
 		res.Status = "recorded"
 	}
 	return res, nil
-}
-
-// apiHealthForPaths scans the API log of an already-resolved session. Like
-// APILog it decodes metadata-only; the refusal and model-fallback classifiers
-// decode the specific response bodies they need on demand.
-func apiHealthForPaths(ctx context.Context, paths Paths) (APIHealthResult, error) {
-	acc := newAPIHealthAccumulator(paths.SessionID)
-	if _, err := apiLogScan(ctx, paths.APILogPath, apilog.DecodeMetadataOnly, acc.add); err != nil && !errors.Is(err, os.ErrNotExist) {
-		return APIHealthResult{}, err
-	}
-	return acc.result(ctx, paths)
-}
-
-// apiLogAndHealth decodes one session's API log once and accumulates APILog's
-// summary and APIHealth's counts from that same metadata-only pass. Provider
-// bodies stay encoded except where a health classifier decodes one on demand.
-func apiLogAndHealth(ctx context.Context, paths Paths, opts APILogOpts) (APILogResult, APIHealthResult, error) {
-	logAcc := newAPILogAccumulator(paths.SessionID, opts)
-	healthAcc := newAPIHealthAccumulator(paths.SessionID)
-	partialTail, err := apiLogScan(ctx, paths.APILogPath, apilog.DecodeMetadataOnly, func(record apilog.APILogRecord) {
-		logAcc.add(record)
-		healthAcc.add(record)
-	})
-	if err != nil {
-		return APILogResult{}, APIHealthResult{}, err
-	}
-	healthRes, err := healthAcc.result(ctx, paths)
-	if err != nil {
-		return APILogResult{}, APIHealthResult{}, err
-	}
-	return logAcc.result(partialTail), healthRes, nil
 }
 
 // classifyAPIErrorClass maps one attempt's *recorded* fields -- outcome,
