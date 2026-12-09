@@ -261,6 +261,8 @@ func TestHydration_DoesNotTakeTheSessionLock(t *testing.T) {
 	}()
 	select {
 	case <-appended:
+	// TRIPWIRE: the append is a few memory writes once the reader releases the
+	// lock, so ten seconds only expires when the reader still holds it.
 	case <-time.After(10 * time.Second):
 		t.Fatal("a stub's transcript read held the session lock across its IO")
 	}
@@ -338,4 +340,64 @@ func TestIdentityReaders_NeedNoBodies(t *testing.T) {
 	if got := s.hasFoldableHistory(); got != foldableBefore {
 		t.Fatalf("hasFoldableHistory = %v, want %v", got, foldableBefore)
 	}
+}
+
+// TestFoldForceCompact_StubbedHistoryReachesTheSummarizer proves the fold hands
+// the summarizer the payloads the sweep dropped: a forced fold's prompt carries
+// text that only the transcript still holds.
+func TestFoldForceCompact_StubbedHistoryReachesTheSummarizer(t *testing.T) {
+	t.Parallel()
+	var mu sync.Mutex
+	var prompts []string
+	record := func(req llm.Request) llm.Response {
+		var joined strings.Builder
+		for _, msg := range req.Messages {
+			joined.WriteString(msg.Text())
+			joined.WriteString("\n")
+		}
+		mu.Lock()
+		prompts = append(prompts, joined.String())
+		mu.Unlock()
+		return llm.Response{Message: llm.Assistant("## Summary\nfolded")}
+	}
+	s := newSession(t,
+		withAdapter(newFakeAdapter("ant", record)),
+		withProfile(WithCheapModel(withContextWindow(namedInstanceProfile("ant", "anthropic", "claude-sonnet-4-5"), 200_000), "claude-sonnet-4-5")),
+		withDir(t.TempDir()), withStateDir(t.TempDir()))
+	// Bulky turns: a fold only summarizes history whose payload is worth
+	// replacing, and the summarizer must see the stubbed turn's own text.
+	body := strings.Repeat("payload ", 300)
+	turns := make([]schema.Turn, 0, 14)
+	for i := range 14 {
+		text := body
+		if i == 0 {
+			text = "turn text a " + body
+		}
+		if i%2 == 0 {
+			turns = append(turns, schema.NewTurn(schema.TurnUserInput, llm.User(text)))
+		} else {
+			turns = append(turns, schema.NewTurn(schema.TurnAssistant, llm.Assistant(text)))
+		}
+	}
+	recordResidentTurns(t, s, turns...)
+	sweepResidentHistory(t, s)
+	if resident := residentHistoryCopy(s); resident[0].Message.Text() != "" {
+		t.Fatalf("the folded history was not stubbed: %q", resident[0].Message.Text())
+	}
+	if err := s.requestForceCompact("summarize the completed work"); err != nil {
+		t.Fatalf("requestForceCompact: %v", err)
+	}
+	s.applyPendingForceCompact(context.Background())
+
+	mu.Lock()
+	defer mu.Unlock()
+	if len(prompts) == 0 {
+		t.Fatal("the fold never asked a summarizer")
+	}
+	for _, prompt := range prompts {
+		if strings.Contains(prompt, "turn text a") {
+			return
+		}
+	}
+	t.Fatalf("no summarizer prompt carried the stubbed turn's text (%d prompts)", len(prompts))
 }
