@@ -63,7 +63,7 @@ func TestServeACPWirePeer(t *testing.T) {
 				CWD           string
 				SessionID     string
 				ConfigOptions []struct {
-					ConfigID string `json:"configId"`
+					ConfigId string
 					Value    string
 				}
 			}
@@ -94,7 +94,7 @@ func TestServeACPWirePeer(t *testing.T) {
 					os.Exit(15)
 				}
 				for i, pair := range want {
-					if len(pair) != 2 || msg.Params.ConfigOptions[i].ConfigID != pair[0] || msg.Params.ConfigOptions[i].Value != pair[1] {
+					if len(pair) != 2 || msg.Params.ConfigOptions[i].ConfigId != pair[0] || msg.Params.ConfigOptions[i].Value != pair[1] {
 						os.Exit(15)
 					}
 				}
