@@ -1766,6 +1766,15 @@ func (s *Session) processOneInput(ctx context.Context, input string, images []Im
 				s.emit(bareWarningDataFromError(
 					"Context length exceeded: Provider context disagreement for "+failedProvider+"/"+failedModel+"; compacting context and retrying", err))
 				providerContextRecovered = true
+				// The rejected request dispatched an overlaid one-turn preview;
+				// re-overlaying it on the retry would repeat the provider's
+				// rejection even where the compact digest fits, so the pending
+				// previews go before the retry rebuilds the request.
+				if req.UncachedTailMessages > 0 {
+					s.mu.Lock()
+					s.clearPendingToolPreviewsLocked()
+					s.mu.Unlock()
+				}
 				s.forceCompactForModelRecovery(ctx)
 				continue
 			}
