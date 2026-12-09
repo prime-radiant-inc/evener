@@ -4,6 +4,7 @@ package main
 
 import (
 	"encoding/json"
+	"slices"
 	"testing"
 )
 
@@ -37,14 +38,18 @@ import (
 // list's shape.
 type acpMCPSchemaExpectation struct {
 	properties map[string]string
+	required   []string
 	forbidden  []string
 }
 
 var acpMCPSchemaExpectations = map[string]acpMCPSchemaExpectation{
 	"notes_read": {properties: map[string]string{}},
-	"notes_agent_set": {properties: map[string]string{
-		"note": "string",
-	}},
+	"notes_agent_set": {
+		properties: map[string]string{
+			"note": "string",
+		},
+		required: []string{"note"},
+	},
 	"urls_add": {properties: map[string]string{
 		"url":   "string",
 		"label": "string",
@@ -72,12 +77,15 @@ var acpMCPSchemaExpectations = map[string]acpMCPSchemaExpectation{
 		"output_mode":      "string",
 		"scope":            "string",
 	}},
-	"memory_write": {properties: map[string]string{
-		"file_path": "string",
-		"when":      "string",
-		"body":      "string",
-		"scope":     "string",
-	}},
+	"memory_write": {
+		properties: map[string]string{
+			"file_path": "string",
+			"when":      "string",
+			"body":      "string",
+			"scope":     "string",
+		},
+		required: []string{"file_path", "when", "body", "scope"},
+	},
 	"memory_edit": {properties: map[string]string{
 		"file_path": "string",
 		"edits":     "array",
@@ -150,8 +158,8 @@ func requireTypedArgumentSchema(t *testing.T, name string, schema json.RawMessag
 			t.Fatalf("%s input schema carries a top-level %q entry, want it omitted", name, forbidden)
 		}
 	}
+	var required []string
 	if rawRequired, ok := fields["required"]; ok {
-		var required []string
 		if err := json.Unmarshal(rawRequired, &required); err != nil {
 			t.Fatalf("%s input schema required is not a string list: %v", name, err)
 		}
@@ -159,6 +167,11 @@ func requireTypedArgumentSchema(t *testing.T, name string, schema json.RawMessag
 			if _, ok := properties[property]; !ok {
 				t.Fatalf("%s input schema requires %q, which is not one of its properties", name, property)
 			}
+		}
+	}
+	for _, wantReq := range want.required {
+		if !slices.Contains(required, wantReq) {
+			t.Fatalf("%s input schema required = %v, want %q required", name, required, wantReq)
 		}
 	}
 }

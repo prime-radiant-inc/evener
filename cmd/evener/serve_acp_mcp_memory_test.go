@@ -504,6 +504,8 @@ func TestServeACPMCPMemoryIndexReadRendersWithoutMutation(t *testing.T) {
 	dir := memoryScopeDir(t, f.root, projectID, "personal")
 	writeMemoryFixture(t, dir, "alpha.md", memoryPageFixture("when alpha matters", "alpha description", "# Alpha\n\nbody alpha"))
 	writeMemoryFixture(t, dir, "nested/beta.md", memoryPageFixture("when beta matters", "beta description", "# Beta\n\nbody beta"))
+	writeMemoryFixture(t, dir, "gamma.md", memoryPageFixture("when gamma matters", "gamma description", "# Gamma\n\nbody gamma"))
+	writeMemoryFixture(t, dir, "delta.md", memoryPageFixture("when delta matters", "delta description", "# Delta\n\nbody delta"))
 	// A legacy hand-written index: a migrating session would consume it and
 	// rewrite pages; this read must leave it and every page untouched.
 	writeMemoryFixture(t, dir, "MEMORY.md", "# Memory\n\n- [alpha.md](alpha.md) — legacy alpha\n")
@@ -517,6 +519,34 @@ func TestServeACPMCPMemoryIndexReadRendersWithoutMutation(t *testing.T) {
 	})
 	requireMemorySuccess(t, result, class, code, "memory_read MEMORY.md")
 	requireIndexLines(t, memoryResultText(t, result), index, "memory_read MEMORY.md")
+
+	// Requesting numbered windows with offset and limit must slice the index
+	// instead of repeating the whole rendering on every page.
+	page1, class, code := memoryCall(t, session, 11, "memory_read", map[string]any{
+		"scope":     "personal",
+		"file_path": "MEMORY.md",
+		"offset":    1,
+		"limit":     2,
+	})
+	requireMemorySuccess(t, page1, class, code, "memory_read MEMORY.md page 1")
+	page2, class, code := memoryCall(t, session, 12, "memory_read", map[string]any{
+		"scope":     "personal",
+		"file_path": "MEMORY.md",
+		"offset":    3,
+		"limit":     2,
+	})
+	requireMemorySuccess(t, page2, class, code, "memory_read MEMORY.md page 2")
+	text1 := page1.Content[0].Text
+	text2 := page2.Content[0].Text
+	if text1 == text2 {
+		t.Fatalf("windowed MEMORY.md reads repeated identical output:\npage1=%q\npage2=%q", text1, text2)
+	}
+	if lines1 := strings.Split(strings.TrimSuffix(text1, "\n"), "\n"); len(lines1) != 2 {
+		t.Fatalf("windowed MEMORY.md page 1 had %d lines, want 2: %q", len(lines1), text1)
+	}
+	if lines2 := strings.Split(strings.TrimSuffix(text2, "\n"), "\n"); len(lines2) != 2 {
+		t.Fatalf("windowed MEMORY.md page 2 had %d lines, want 2: %q", len(lines2), text2)
+	}
 
 	after := snapshotMemoryDir(t, dir)
 	if !reflect.DeepEqual(before, after) {
@@ -571,6 +601,29 @@ func TestServeACPMCPMemoryIndexMutationsRefused(t *testing.T) {
 	if !reflect.DeepEqual(before, after) {
 		t.Fatalf("a refused MEMORY.md mutation changed the scope: before %v, after %v", before, after)
 	}
+
+	// Omitting body on memory_write must refuse and leave the existing page
+	// intact; passing an explicit empty body still succeeds.
+	omitBody, class, code := memoryCall(t, session, 40, "memory_write", map[string]any{
+		"scope":     "personal",
+		"file_path": "kept.md",
+		"when":      "keeping matters",
+	})
+	requireMemoryRefusal(t, omitBody, class, code, "memory_write omitting body")
+	gotKept, err := os.ReadFile(filepath.Join(dir, "kept.md"))
+	if err != nil {
+		t.Fatalf("ReadFile kept.md: %v", err)
+	}
+	if !strings.Contains(string(gotKept), "body kept") {
+		t.Fatalf("memory_write omitting body overwrote kept.md: %q", string(gotKept))
+	}
+	emptyBody, class, code := memoryCall(t, session, 41, "memory_write", map[string]any{
+		"scope":     "personal",
+		"file_path": "kept.md",
+		"when":      "keeping matters",
+		"body":      "",
+	})
+	requireMemorySuccess(t, emptyBody, class, code, "memory_write explicit empty body")
 }
 
 // TestServeACPMCPMemoryMediaRefused pins that a memory_read input the native

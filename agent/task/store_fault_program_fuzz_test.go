@@ -259,10 +259,7 @@ func taskFaultUpdateFailure(t *testing.T, input TaskInput, failAt int) {
 		t.Fatalf("setup Append = %#v, %v", added, err)
 	}
 
-	// A store that has already saved stats the file for cross-process
-	// freshness before it stages, so that stat is the fault schedule's
-	// first operation on the mutation and load paths.
-	s.SetFs(fault.FS(base, fault.FromBytes(taskFaultPlan(failAt+1))))
+	s.SetFs(fault.FS(base, fault.FromBytes(taskFaultPlan(failAt))))
 	_, err = s.Update([]TaskUpdate{{ID: added[0].ID, Status: TaskDone}})
 	if !errors.Is(err, fault.ErrInjected) {
 		t.Fatalf("Update fault %d = %v", failAt, err)
@@ -289,8 +286,7 @@ func taskFaultLoadFailure(t *testing.T, input TaskInput, failAt int) {
 		t.Fatalf("setup Append: %v", err)
 	}
 
-	// The load path's first operation is the same freshness stat.
-	broken := taskFaultStore(fault.FS(base, fault.FromBytes(taskFaultPlan(failAt+1))))
+	broken := taskFaultStore(fault.FS(base, fault.FromBytes(taskFaultPlan(failAt))))
 	if err := broken.Load(); !errors.Is(err, fault.ErrInjected) {
 		t.Fatalf("Load fault %d = %v", failAt, err)
 	}

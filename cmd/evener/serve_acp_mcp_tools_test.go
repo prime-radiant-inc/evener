@@ -329,6 +329,35 @@ func TestServeACPMCPNotesToolRealRefusals(t *testing.T) {
 	if urls := urlList(t, read.structured(t, "notes_read")); len(urls) != 0 {
 		t.Fatalf("refused adds left %d URL(s) in the list, want none", len(urls))
 	}
+
+	// Omitting note on notes_agent_set must refuse and leave the saved agent
+	// note intact; passing an explicit empty string still clears it.
+	setRes, class, code := callNotesTool(t, session, 31, "notes_agent_set", map[string]any{"note": "keep-this-note"})
+	if class != mcpReplyResult || setRes.IsError {
+		t.Fatalf("seed notes_agent_set outcome = %q code=%d isError=%t, want success", class, code, setRes.IsError)
+	}
+	omitRes, class, code := callNotesTool(t, session, 32, "notes_agent_set", map[string]any{})
+	if class != mcpReplyResult || !omitRes.IsError {
+		t.Fatalf("notes_agent_set omitting note: outcome = %q code=%d isError=%t, want tool-level refusal", class, code, omitRes.IsError)
+	}
+	afterOmit, class, code := callNotesTool(t, session, 33, "notes_read", map[string]any{})
+	if class != mcpReplyResult || afterOmit.IsError {
+		t.Fatalf("notes_read after omitted note failed: %q %d", class, code)
+	}
+	if got := stringField(t, afterOmit.structured(t, "notes_read"), "agentNote"); got != "keep-this-note" {
+		t.Fatalf("agentNote after omitted note = %q, want %q preserved", got, "keep-this-note")
+	}
+	clearRes, class, code := callNotesTool(t, session, 34, "notes_agent_set", map[string]any{"note": ""})
+	if class != mcpReplyResult || clearRes.IsError {
+		t.Fatalf("notes_agent_set explicit empty string: outcome = %q code=%d isError=%t, want success", class, code, clearRes.IsError)
+	}
+	afterClear, class, code := callNotesTool(t, session, 35, "notes_read", map[string]any{})
+	if class != mcpReplyResult || afterClear.IsError {
+		t.Fatalf("notes_read after explicit clear failed: %q %d", class, code)
+	}
+	if got := stringField(t, afterClear.structured(t, "notes_read"), "agentNote"); got != "" {
+		t.Fatalf("agentNote after explicit empty string = %q, want empty", got)
+	}
 }
 
 // TestServeACPMCPLiveParentNotesAgentSetSucceeds pins the positive half of the

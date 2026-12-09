@@ -132,7 +132,7 @@ var (
 
 	acpMCPInputSchemas = map[string]map[string]any{
 		"notes_read":      acpMCPObject(map[string]any{}),
-		"notes_agent_set": acpMCPObject(map[string]any{"note": acpMCPString}),
+		"notes_agent_set": acpMCPRequiredObject(map[string]any{"note": acpMCPString}, "note"),
 		"urls_add":        acpMCPObject(map[string]any{"url": acpMCPString, "label": acpMCPString}),
 		"urls_remove":     acpMCPObject(map[string]any{"id": acpMCPString}),
 		"task_list": acpMCPObject(map[string]any{
@@ -153,10 +153,10 @@ var (
 			"output_mode":      acpMCPString,
 			"scope":            acpMCPString,
 		}),
-		"memory_write": acpMCPObject(map[string]any{
+		"memory_write": acpMCPRequiredObject(map[string]any{
 			"file_path": acpMCPString, "when": acpMCPString,
 			"body": acpMCPString, "scope": acpMCPString,
-		}),
+		}, "file_path", "when", "body", "scope"),
 		"memory_edit": acpMCPObject(map[string]any{
 			"file_path": acpMCPString, "scope": acpMCPString,
 			"edits": acpMCPArray(acpMCPObject(acpMCPMemoryEditProperties())),
@@ -168,6 +168,12 @@ var (
 // acpMCPObject is one input schema object over a set of argument properties.
 func acpMCPObject(properties map[string]any) map[string]any {
 	return map[string]any{"type": "object", "properties": properties}
+}
+
+// acpMCPRequiredObject is an input schema object declaring required argument
+// keys alongside its properties.
+func acpMCPRequiredObject(properties map[string]any, required ...string) map[string]any {
+	return map[string]any{"type": "object", "properties": properties, "required": required}
 }
 
 // acpMCPArray is one array property over a shared item schema.
@@ -509,14 +515,17 @@ func (s *acpMCPService) notesRead() reviewmcp.Answer {
 // notesAgentSet writes the agent whiteboard only.
 func (s *acpMCPService) notesAgentSet(raw json.RawMessage) reviewmcp.Answer {
 	var args struct {
-		Note string `json:"note"`
+		Note *string `json:"note"`
 	}
 	if err := json.Unmarshal(raw, &args); err != nil {
 		return toolErrorAnswer(fmt.Errorf("notes_agent_set: decode arguments: %w", err))
 	}
+	if args.Note == nil {
+		return toolErrorAnswer(errors.New("notes_agent_set: note is required"))
+	}
 	var stored string
 	applied, saveErr := s.applyMeta(func(meta *schema.SessionMeta) {
-		stored, _ = agent.ApplyAgentNote(&meta.AgentNote, args.Note)
+		stored, _ = agent.ApplyAgentNote(&meta.AgentNote, *args.Note)
 	})
 	if !applied {
 		return metaUnavailable()
@@ -757,8 +766,9 @@ func (s *acpMCPService) memoryRead(ctx context.Context, raw json.RawMessage) rev
 		if len(pages) == 0 {
 			return memoryResultAnswer(filepath.ToSlash(filepath.Clean(page)), "This scope has no pages yet.")
 		}
-		full := memorypages.RenderIndex(pages)
-		return memoryResultAnswer(filepath.ToSlash(filepath.Clean(page)), strings.TrimSuffix(full, "\n"))
+		body := strings.TrimSuffix(memorypages.RenderIndex(pages), "\n")
+		out := execenv.NumberLines(body, memoryOptionalIntArg(args, "offset"), memoryOptionalIntArg(args, "limit"))
+		return memoryResultAnswer(filepath.ToSlash(filepath.Clean(page)), out)
 	}
 	text, _, _, err := env.ReadFileRichAndBytesCtx(ctx, filepath.Join(env.WorkingDirectory(), page), memoryOptionalIntArg(args, "offset"), memoryOptionalIntArg(args, "limit"))
 	if err != nil {
@@ -817,7 +827,11 @@ func (s *acpMCPService) memoryWrite(raw json.RawMessage) reviewmcp.Answer {
 	if execenv.PathHasControl(file) {
 		return toolErrorAnswer(agent.ErrMemoryPathControlCharacter)
 	}
-	content, err := memorypages.PageFromFields(memoryStringArg(args, "when"), memoryStringArg(args, "body"))
+	body, ok := args["body"].(string)
+	if !ok {
+		return toolErrorAnswer(errors.New("memory_write: body is required"))
+	}
+	content, err := memorypages.PageFromFields(memoryStringArg(args, "when"), body)
 	if err != nil {
 		return toolErrorAnswer(err)
 	}

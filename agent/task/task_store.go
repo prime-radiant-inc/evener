@@ -6,8 +6,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"reflect"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -179,57 +177,6 @@ func cloneTasks(tasks []Task) []Task {
 	return cloned
 }
 
-// taskFileWriter is one task file's writer serialization point. Every
-// TaskStore that mutates that file joins it, so the whole load-modify-save
-// cycle is one critical section across store instances. generation advances on
-// each successful save; a store whose last load or save saw an older value
-// refreshes from disk before staging its next mutation.
-//
-// This mutex covers one process. lock, the outer layer, also takes the file's
-// cross-process advisory lock; see lockTaskStoreCrossProcess for the lock file
-// convention, its stale-lock recovery, and the joiner contract every other
-// writer of the file is bound by.
-type taskFileWriter struct {
-	mu         sync.Mutex
-	generation uint64
-	// releaseOS releases the cross-process lock taken by lock. It is set only
-	// while mu is held and cleared by unlock.
-	releaseOS func()
-}
-
-// taskFileWriters is the process-wide registry of task-file writer seams. The
-// key is the cleaned store path, so every store instance in this process over
-// the same file (the native session, an ACP surface call, a hub handler that
-// runs here) joins the same seam. A writer in another process joins the same
-// file through the cross-process lock lock takes, not through this registry.
-var taskFileWriters sync.Map // map[string]*taskFileWriter
-
-func taskFileWriterFor(path string) *taskFileWriter {
-	writer, _ := taskFileWriters.LoadOrStore(filepath.Clean(path), &taskFileWriter{})
-	return writer.(*taskFileWriter)
-}
-
-// lock joins the file's writer seam for one whole load-modify-save cycle: it
-// takes the cross-process advisory lock for path first, then the in-process
-// mutex, so the flock is the outer layer over the same-process serialization.
-// Callers must release it with unlock.
-func (w *taskFileWriter) lock(fs afero.Fs, path string) error {
-	release, err := lockTaskStoreCrossProcess(fs, path)
-	if err != nil {
-		return err
-	}
-	w.mu.Lock()
-	w.releaseOS = release
-	return nil
-}
-
-// unlock releases both layers taken by lock.
-func (w *taskFileWriter) unlock() {
-	w.releaseOS()
-	w.releaseOS = nil
-	w.mu.Unlock()
-}
-
 // TaskStore manages a persistent list of tasks stored as JSON.
 type TaskStore struct {
 	mu                    sync.Mutex
@@ -242,61 +189,6 @@ type TaskStore struct {
 	now                   func() time.Time
 	fs                    afero.Fs
 	loadErr               error
-	// fileGeneration is the writer generation this store's loaded state came
-	// from. A different value means another writer in this process saved since,
-	// so the store must refresh before it stages a mutation. known is false
-	// until the store has loaded or saved at all; an unloaded store keeps its
-	// historical stage-from-memory behavior.
-	fileGeneration      uint64
-	fileGenerationKnown bool
-	// fileStamp is the task file's own identity this store's loaded or saved
-	// state came from. The writer generation only sees saves this process
-	// made: a writer in another process saves through its own instance, so the
-	// file can change without the generation moving. The stamp is what
-	// notices. It is compared only while the cross-process file lock is held,
-	// so the stat is stable.
-	fileStamp      taskFileStamp
-	fileStampKnown bool
-}
-
-// taskFileStamp identifies one saved generation of the task file by the
-// filesystem's own view of it. The inode dimension is what makes the identity
-// complete: an atomic replace installs a new inode, so every save through the
-// temp-and-rename path is a new identity even when a rewrite leaves the size
-// and modification time unchanged.
-type taskFileStamp struct {
-	modTime time.Time
-	size    int64
-	exists  bool
-	inode   string
-}
-
-// fileInodeIdentity names the file's inode across every dimension a
-// same-size, same-clock-tick rewrite can leave unchanged: the device, the
-// inode number, and the inode's change time. A FileInfo whose system data is
-// not a struct (in-memory test filesystems) reports "", and the stamp falls
-// back to modtime and size.
-func fileInodeIdentity(info os.FileInfo) string {
-	if info == nil || info.Sys() == nil {
-		return ""
-	}
-	value := reflect.Indirect(reflect.ValueOf(info.Sys()))
-	if !value.IsValid() || value.Kind() != reflect.Struct {
-		return ""
-	}
-	var parts []string
-	for _, name := range []string{"Dev", "Ino"} {
-		if field := value.FieldByName(name); field.IsValid() && field.CanInterface() {
-			parts = append(parts, fmt.Sprintf("%s=%v", name, field.Interface()))
-		}
-	}
-	for _, name := range []string{"Ctim", "Ctimespec", "Ctime"} {
-		if field := value.FieldByName(name); field.IsValid() && field.CanInterface() {
-			parts = append(parts, fmt.Sprintf("%s=%v", name, field.Interface()))
-			break
-		}
-	}
-	return strings.Join(parts, " ")
 }
 
 // beforeMutationPublicationWaitHook, when non-nil, runs when MutateAndPublish
@@ -378,29 +270,12 @@ func (s *TaskStore) stamp() *time.Time {
 func (s *TaskStore) Load() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	writer := taskFileWriterFor(s.path)
-	writer.mu.Lock()
-	defer writer.mu.Unlock()
-	return s.loadLocked(writer)
-}
 
-// loadLocked reads the task file and adopts its writer generation. Callers
-// must hold s.mu and the file writer seam, so the bytes and generation describe
-// the same save.
-func (s *TaskStore) loadLocked(writer *taskFileWriter) error {
-	// Adopt the file's identity before reading it, so the stamp names the
-	// bytes this load produced. A save that lands between the stat and the
-	// read leaves a stamp that no longer names the file, which the next
-	// mutation treats as changed and reloads again — the safe direction.
-	stamp, statOK := s.statFileStamp()
-	s.fileStamp, s.fileStampKnown = stamp, statOK
 	data, err := afero.ReadFile(s.fs, s.path)
 	if os.IsNotExist(err) {
 		s.tasks = nil
 		s.nextID = 1
 		s.loadErr = nil
-		s.fileGeneration = writer.generation
-		s.fileGenerationKnown = true
 		return nil
 	}
 	if err != nil {
@@ -428,8 +303,7 @@ func (s *TaskStore) loadLocked(writer *taskFileWriter) error {
 	}
 	s.tasks = tasks
 	s.loadErr = nil
-	s.fileGeneration = writer.generation
-	s.fileGenerationKnown = true
+
 	// Set nextID to max existing ID + 1.
 	maxID := 0
 	for _, t := range tasks {
@@ -457,74 +331,6 @@ func (s *TaskStore) loadErrorLocked() error {
 
 func (s *TaskStore) ensureAvailableLocked() error {
 	return s.loadErrorLocked()
-}
-
-// statFileStamp reads the task file's current identity. A file that does not
-// exist reports a known-absent stamp; any other unreadable stat reports
-// not-ok, which callers treat as carrying no freshness evidence.
-func (s *TaskStore) statFileStamp() (taskFileStamp, bool) {
-	info, err := s.fs.Stat(s.path)
-	if err != nil {
-		if os.IsNotExist(err) {
-			return taskFileStamp{}, true
-		}
-		return taskFileStamp{}, false
-	}
-	return taskFileStamp{modTime: info.ModTime(), size: info.Size(), exists: true, inode: fileInodeIdentity(info)}, true
-}
-
-// beginMutationLocked joins the file-level writer seam and refreshes the store
-// from disk when the file changed since this store last loaded or saved. The
-// seam stays held until the caller saves, so load-modify-save is one
-// critical section across every store instance over the file, and the
-// cross-process lock inside writer.lock extends that section to writers in
-// other processes. Callers must hold s.mu and must release the returned writer
-// with writer.unlock.
-func (s *TaskStore) beginMutationLocked() (*taskFileWriter, error) {
-	writer := taskFileWriterFor(s.path)
-	if err := writer.lock(s.fs, s.path); err != nil {
-		return nil, fmt.Errorf("lock task store: %w", err)
-	}
-	if !s.fileGenerationKnown && !s.fileStampKnown {
-		// An unloaded store keeps its historical stage-from-memory behavior;
-		// adopt the writer's generation without a read.
-		s.fileGeneration = writer.generation
-		s.fileGenerationKnown = true
-		return writer, nil
-	}
-	// Both freshness signals are read under the file lock: the in-process
-	// writer generation for saves this process made, and the file's own
-	// identity for saves a writer in another process made through its own
-	// instance. Any change reloads before the mutation stages.
-	stamp, statOK := s.statFileStamp()
-	if statOK {
-		if s.fileStampKnown && stamp == s.fileStamp && s.fileGeneration == writer.generation {
-			return writer, nil
-		}
-	} else if s.fileGeneration == writer.generation {
-		// The stat itself could not be read (an absent file reports a
-		// known-absent stamp, not this), so it carries no freshness evidence
-		// either way and the in-process generation is the only signal left.
-		return writer, nil
-	}
-	if err := s.loadLocked(writer); err != nil {
-		writer.unlock()
-		return nil, err
-	}
-	return writer, nil
-}
-
-// commitSavedLocked advances the shared writer generation after a successful
-// save, so other store instances refresh before their next mutation. The
-// saved file's identity is adopted with it, so this store's own save is not
-// mistaken for a cross-process change on the next mutation. Callers must
-// hold s.mu and the returned writer.
-func (s *TaskStore) commitSavedLocked(writer *taskFileWriter) {
-	writer.generation++
-	s.fileGeneration = writer.generation
-	s.fileGenerationKnown = true
-	stamp, statOK := s.statFileStamp()
-	s.fileStamp, s.fileStampKnown = stamp, statOK
 }
 
 // save writes the task list to disk atomically.
@@ -679,11 +485,6 @@ func (s *TaskStore) stagedLocked() *TaskStore {
 func (s *TaskStore) Append(items []TaskInput) ([]Task, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	writer, err := s.beginMutationLocked()
-	if err != nil {
-		return nil, err
-	}
-	defer writer.unlock()
 	if err := s.ensureAvailableLocked(); err != nil {
 		return nil, err
 	}
@@ -697,7 +498,6 @@ func (s *TaskStore) Append(items []TaskInput) ([]Task, error) {
 	}
 	s.tasks = staged.tasks
 	s.nextID = staged.nextID
-	s.commitSavedLocked(writer)
 	return cloneTasks(added), nil
 }
 
@@ -848,11 +648,6 @@ func ExpandParentTasks(templates, parentTasks []TaskTemplate) []TaskTemplate {
 func (s *TaskStore) PopulateFromTemplates(templates []TaskTemplate, parentTasks []TaskTemplate) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	writer, err := s.beginMutationLocked()
-	if err != nil {
-		return err
-	}
-	defer writer.unlock()
 
 	if err := s.ensureAvailableLocked(); err != nil {
 		return err
@@ -897,7 +692,6 @@ func (s *TaskStore) PopulateFromTemplates(templates []TaskTemplate, parentTasks 
 	}
 	s.tasks = staged.tasks
 	s.nextID = staged.nextID
-	s.commitSavedLocked(writer)
 	return nil
 }
 
@@ -908,11 +702,6 @@ func (s *TaskStore) PopulateFromTemplates(templates []TaskTemplate, parentTasks 
 func (s *TaskStore) Update(updates []TaskUpdate) (TaskUpdateSnapshot, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	writer, err := s.beginMutationLocked()
-	if err != nil {
-		return TaskUpdateSnapshot{}, err
-	}
-	defer writer.unlock()
 
 	if err := s.ensureAvailableLocked(); err != nil {
 		return TaskUpdateSnapshot{}, err
@@ -927,7 +716,6 @@ func (s *TaskStore) Update(updates []TaskUpdate) (TaskUpdateSnapshot, error) {
 		return TaskUpdateSnapshot{}, fmt.Errorf("save: %w", err)
 	}
 	s.tasks = staged.tasks
-	s.commitSavedLocked(writer)
 	return TaskUpdateSnapshot{
 		Before:  before,
 		After:   cloneTasks(staged.tasks),
@@ -1079,11 +867,6 @@ func (s *TaskStore) updateLocked(updates []TaskUpdate) (map[int]bool, error) {
 func (s *TaskStore) ApplyBatch(adds []TaskInput, updates []TaskUpdate) (TaskUpdateSnapshot, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	writer, err := s.beginMutationLocked()
-	if err != nil {
-		return TaskUpdateSnapshot{}, err
-	}
-	defer writer.unlock()
 
 	if err := s.ensureAvailableLocked(); err != nil {
 		return TaskUpdateSnapshot{}, err
@@ -1105,7 +888,6 @@ func (s *TaskStore) ApplyBatch(adds []TaskInput, updates []TaskUpdate) (TaskUpda
 	}
 	s.tasks = staged.tasks
 	s.nextID = staged.nextID
-	s.commitSavedLocked(writer)
 	return TaskUpdateSnapshot{Before: before, After: cloneTasks(s.tasks), Settled: settled}, nil
 }
 

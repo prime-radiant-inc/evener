@@ -224,7 +224,7 @@ func setGoalWithResume(ctx context.Context, cfg hubcore.WebConfig, sources *apps
 // the shared-notes capability so an old daemon with a new hub fails closed
 // instead of dropping writes.
 func setNotesHumanWithResume(ctx context.Context, cfg hubcore.WebConfig, sources *appsource.Registry, params appwire.NotesHumanSetParams) (appwire.NotesHumanSetResponse, error) {
-	return relaySharedNotesWithResume(ctx, cfg, sources, params.Ref, params.ClientMutationID,
+	return relayWithResume(ctx, cfg, sources, params.Ref, params.ClientMutationID, "shared-notes",
 		func(source appsource.Source) (appwire.NotesHumanSetResponse, error) {
 			return source.NotesHumanSet(ctx, params)
 		})
@@ -233,53 +233,10 @@ func setNotesHumanWithResume(ctx context.Context, cfg hubcore.WebConfig, sources
 // removeURLWithResume relays urls/remove to the owning source, resuming an
 // exited session first like goal/set, gated on the shared-notes capability.
 func removeURLWithResume(ctx context.Context, cfg hubcore.WebConfig, sources *appsource.Registry, params appwire.UrlsRemoveParams) (appwire.UrlsRemoveResponse, error) {
-	return relaySharedNotesWithResume(ctx, cfg, sources, params.Ref, params.ClientMutationID,
+	return relayWithResume(ctx, cfg, sources, params.Ref, params.ClientMutationID, "shared-notes",
 		func(source appsource.Source) (appwire.UrlsRemoveResponse, error) {
 			return source.UrlsRemove(ctx, params)
 		})
-}
-
-// relaySharedNotesWithResume is relayWithResume for the two shared-notes verbs.
-// Its capability gate admits one more thread than the plain capability check:
-// a harness-failed opted-in ACP root withholds SharedNotes because no future
-// input reaches its harness, yet the owner keeps serving the saved whiteboard
-// the verbs write. The owner still refuses any verb it does not serve, so an
-// old daemon or a root without the opt-in fails at the call.
-func relaySharedNotesWithResume[R any](ctx context.Context, cfg hubcore.WebConfig, sources *appsource.Registry, ref, clientMutationID string, call func(appsource.Source) (R, error)) (R, error) {
-	return withSessionResume(ctx, cfg, sources, ref, clientMutationID, nil, func() (R, error) {
-		return sharedNotesActionAttempt(ctx, cfg, sources, ref, call)
-	})
-}
-
-// sharedNotesActionAttempt resolves the owning source and admits the call when
-// the thread advertises SharedNotes, or when it is a harness-failed ACP root
-// whose persisted session metadata records the MCP tools opt-in.
-func sharedNotesActionAttempt[R any](ctx context.Context, cfg hubcore.WebConfig, sources *appsource.Registry, ref string, call func(appsource.Source) (R, error)) (R, error) {
-	var zero R
-	source, err := sourceForThread(sources, ref, "")
-	if err != nil {
-		return zero, err
-	}
-	resp, err := source.ReadThread(ctx, appwire.ThreadReadParams{Ref: ref, IncludeTurns: false})
-	if err != nil {
-		return zero, err
-	}
-	if !resp.Thread.Evener.Capabilities.SharedNotes && !servesSavedSharedNotes(ctx, cfg, ref, resp.Thread) {
-		return zero, appwire.Unavailable("shared-notes is not available for this session")
-	}
-	return call(source)
-}
-
-// servesSavedSharedNotes reports whether a live thread that withholds the
-// SharedNotes capability still serves its saved whiteboard: it carries a
-// harness-failure envelope and its persisted metadata records the MCP tools
-// opt-in, so the headless note and URL verbs are registered on its owner.
-func servesSavedSharedNotes(ctx context.Context, cfg hubcore.WebConfig, ref string, thread appwire.Thread) bool {
-	if thread.Evener.Failure == nil {
-		return false
-	}
-	entry, ok := savedEntryForRead(ctx, cfg, appwire.ThreadReadParams{Ref: ref})
-	return ok && entry.Meta.MCPToolsEnabled
 }
 
 // threadActionAttempt resolves the owning source for ref, gates on the named
