@@ -282,6 +282,8 @@ import Testing
         let blank = editDiffText(path: "a.go", edits: [EditOperation(oldString: "x\n", newString: "z\n\n")])
         #expect(blank == "--- a.go\n+++ a.go\n-x\n+z\n+")
         #expect(diffStats(blank) == DiffStats(added: 2, removed: 1))
+        let blankEnding = editDiffText(path: "a.go", edits: [EditOperation(oldString: "\r", newString: "\r\n")])
+        #expect(diffStats(blankEnding) == DiffStats(added: 1, removed: 1))
         let batch = editDiffText(
             path: "a.go", edits: [EditOperation(oldString: "a", newString: "b"), EditOperation(oldString: "c", newString: "d")])
         #expect(batch.contains("@@ edit 1 @@"))

@@ -15,6 +15,7 @@ const diffStyles = {
   header: requireClass(rawDiffStyles.header, "diffblock.module.css", "header"),
   add: requireClass(rawDiffStyles.add, "diffblock.module.css", "add"),
   del: requireClass(rawDiffStyles.del, "diffblock.module.css", "del"),
+  meta: requireClass(rawDiffStyles.meta, "diffblock.module.css", "meta"),
 };
 
 function diffLines(container: HTMLElement): Element[] {
@@ -58,9 +59,19 @@ test("edit_file: body renders a synthesized unified-style diff via DiffBlock", (
   const d = toolRendererFor("edit_file");
   const Body = d.body!;
   const args = JSON.stringify({ file_path: "a.ts", old_string: "old line", new_string: "new line" });
-  render(<Body item={item({ toolName: "edit_file", argumentsJSON: args })} live={false} />);
+  const { container, rerender } = render(
+    <Body item={item({ toolName: "edit_file", argumentsJSON: args })} live={false} />,
+  );
   expect(screen.getByText("old line")).toBeTruthy();
   expect(screen.getByText("new line")).toBeTruthy();
+
+  const newlineOnly = JSON.stringify({ file_path: "a.ts", edits: [{ old_string: "line", new_string: "line\n" }] });
+  rerender(<Body item={item({ toolName: "edit_file", argumentsJSON: newlineOnly })} live={false} />);
+  const rows = diffLines(container).slice(2);
+  expect(rows).toHaveLength(3);
+  expect(rows[0]?.classList.contains(diffStyles.del)).toBe(true);
+  expect(rows[1]?.classList.contains(diffStyles.meta)).toBe(true);
+  expect(rows[2]?.classList.contains(diffStyles.add)).toBe(true);
 });
 
 test("edit_file never auto-expands (no autoExpand on this descriptor)", () => {

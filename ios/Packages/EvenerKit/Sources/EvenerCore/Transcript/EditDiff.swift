@@ -49,10 +49,19 @@ func editDiffText(path: String, edits: [EditOperation]) -> String {
     let batch = edits.count > 1
     for (index, edit) in edits.enumerated() {
         if batch { lines.append("@@ edit \(index + 1) @@") }
-        lines += splitDiffLines(edit.oldString).map { "-" + $0 }
-        lines += splitDiffLines(edit.newString).map { "+" + $0 }
+        lines += editSide(edit.oldString, prefix: "-", other: edit.newString)
+        lines += editSide(edit.newString, prefix: "+", other: edit.oldString)
     }
     return lines.joined(separator: "\n")
+}
+
+private func editSide(_ text: String, prefix: String, other: String) -> [String] {
+    var lines = splitDiffLines(text).map { prefix + $0 }
+    let lf = UInt8(ascii: "\n")
+    if !text.isEmpty, text.utf8.last != lf, other.utf8.last == lf {
+        lines.append("\\ No newline at end of edit text")
+    }
+    return lines
 }
 
 /// Lines a diff adds and removes.
@@ -67,9 +76,9 @@ public struct DiffStats: Hashable, Sendable {
 }
 
 private func splitDiffLines(_ text: String) -> [String] {
-    var lines = text.components(separatedBy: "\n").map { $0.hasSuffix("\r") ? String($0.dropLast()) : $0 }
+    var lines = text.components(separatedBy: "\n")
     if lines.last == "" { lines.removeLast() }
-    return lines
+    return lines.map { $0.hasSuffix("\r") ? String($0.dropLast()) : $0 }
 }
 
 /// Counts added and removed lines with the reference client's header rule
@@ -95,8 +104,6 @@ func diffStats(_ text: String) -> DiffStats {
                 inHeader = false
                 sawMinusHeader = false
             }
-        } else if line == "\\ No newline at end of file" {
-            continue
         } else if line.hasPrefix("+") {
             added += 1
         } else if line.hasPrefix("-") {
