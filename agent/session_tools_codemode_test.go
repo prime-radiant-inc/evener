@@ -930,6 +930,109 @@ func TestCodeModeBridge_ArtifactsHonorsReadTranscriptPreToolUseHook(t *testing.T
 			t.Fatalf("readArtifactLineWindow mid-scan cancel err = %v (reads=%d), want context.Canceled", err, lCR.reads)
 		}
 	})
+
+	t.Run("artifacts.read holds FIFO read slot through PostToolUse so queued tools.write_file stays fenced when hook stops turn", func(t *testing.T) {
+		t.Parallel()
+		workDir := t.TempDir()
+		sigDir := t.TempDir()
+		readyFile := filepath.Join(sigDir, "post-hook-ready")
+		proceedFile := filepath.Join(sigDir, "post-hook-proceed")
+		targetFile := filepath.Join(workDir, "fenced-write.txt")
+
+		hookCmd := fmt.Sprintf(`python3 -c 'import json,os,time; open(%q,"w").close(); [time.sleep(0.005) for _ in iter(lambda: not os.path.exists(%q), False)]; print(json.dumps({"continue":False,"stopReason":"stop before queued write"}))'`, readyFile, proceedFile)
+		cfgJSON, err := json.Marshal(map[string]any{
+			"hooks": map[string]any{
+				"PostToolUse": []any{
+					map[string]any{
+						"matcher": "read_transcript",
+						"hooks":   []any{map[string]any{"type": "command", "command": hookCmd}},
+					},
+				},
+			},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		fenceSess, _ := intg_hookSession(t, string(cfgJSON))
+		fenceSess.env = execenv.NewLocalExecutionEnvironment(workDir)
+		artRef, err := fenceSess.artifactStore.Put([]byte("artifact content to inspect"))
+		if err != nil {
+			t.Fatalf("Put artifact: %v", err)
+		}
+
+		writeArgs, _ := json.Marshal(map[string]any{
+			"name": "write_file",
+			"args": map[string]any{
+				"file_path": targetFile,
+				"content":   "MUST_NOT_REACH_DISK",
+				"intent":    "Queued write after artifact read",
+			},
+		})
+		artArgs, _ := json.Marshal(map[string]any{
+			"op":  "read",
+			"ref": artRef,
+		})
+
+		pool := newTestCodeWorkerPoolStub(t, func(epoch uint64, evalFrame codemodewire.Frame, fr *codemodewire.FrameReader, send func(codemodewire.Frame) error) {
+			hc1, _ := codemodewire.NewFrame(codemodewire.FrameHostCall, epoch, evalFrame.CellGen, "hc_art_1", codemodewire.HostCallPayload{
+				Method: "artifact",
+				Args:   artArgs,
+			})
+			hc2, _ := codemodewire.NewFrame(codemodewire.FrameHostCall, epoch, evalFrame.CellGen, "hc_write_2", codemodewire.HostCallPayload{
+				Method: "tool",
+				Args:   writeArgs,
+			})
+			_ = send(hc1)
+			_ = send(hc2)
+			for {
+				rf, rErr := fr.ReadFrame()
+				if rErr != nil {
+					return
+				}
+				if rf.Type == codemodewire.FrameCancelCell {
+					done, _ := codemodewire.NewFrame(codemodewire.FrameCellDone, epoch, evalFrame.CellGen, evalFrame.ReqID, codemodewire.CellDonePayload{
+						OK:        false,
+						ErrorCode: "hook_stopped",
+						Error:     "canceled by post-tool hook",
+					})
+					_ = send(done)
+					return
+				}
+			}
+		})
+		defer pool.Close()
+
+		lease, err := pool.AcquireWithInit(tripwireCtx(t), "sess-art-fifo", nil)
+		if err != nil {
+			t.Fatalf("Acquire: %v", err)
+		}
+		defer lease.Discard()
+
+		go func() {
+			testwait.Until(t, "PostToolUse hook enters decision gate", func() bool {
+				_, statErr := os.Stat(readyFile)
+				return statErr == nil
+			})
+			_ = os.WriteFile(proceedFile, []byte("go"), 0o644)
+		}()
+
+		host := fenceSess.newCodeBridgeHost(tripwireCtx(t), "outer-art-fifo", "cell-art-fifo", &nestedCallScheduler{})
+		cellRes := codemode.ExecuteCell(tripwireCtx(t), codemode.CellRequest{
+			CellID:      "cell-art-fifo",
+			OuterCallID: "outer-art-fifo",
+			CellGen:     1,
+			Code:        "await Promise.all([artifacts.read(...), tools.write_file(...)])",
+			Lease:       lease,
+			Host:        host,
+			Catalog:     fenceSess.buildCodeCatalog(),
+		})
+		if cellRes.OK || !cellRes.HookStopped {
+			t.Fatalf("ExecuteCell = {OK:%v HookStopped:%v ErrorCode:%q}, want OK=false HookStopped=true", cellRes.OK, cellRes.HookStopped, cellRes.ErrorCode)
+		}
+		if _, statErr := os.Stat(targetFile); !errors.Is(statErr, os.ErrNotExist) {
+			t.Fatalf("queued tools.write_file bypassed artifacts.read FIFO read slot and wrote %s (stat=%v)", targetFile, statErr)
+		}
+	})
 }
 
 func TestRunCode_ToolsShellSupportsTimeoutMS(t *testing.T) {

@@ -19,6 +19,7 @@ import (
 	"primeradiant.com/evener/agent/internal/jobstore"
 	"primeradiant.com/evener/agent/internal/runetrim"
 	"primeradiant.com/evener/agent/internal/tool"
+	"primeradiant.com/evener/agent/provenance"
 	"primeradiant.com/evener/agent/sandbox"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/appwire"
@@ -268,6 +269,32 @@ func (s *Session) emitCodeCallActivity(ev events.CodeCallActivityData) {
 			s.noteParentJobIntent(intentLine)
 		}
 	}
+}
+
+// notifyNestedToolWatch feeds a completed nested run_code tool call directly
+// into the session's watch matcher as an assistant.tool event without emitting
+// a top-level EventToolCallEnd onto the session stream or creating transcript
+// rows. Preserves watch event_filter (canonical tool_name, ok/error status),
+// every-Nth throttling, target matching, and causal provenance rules.
+func (s *Session) notifyNestedToolWatch(toolName, callID string, args json.RawMessage, output, errText string, toolState json.RawMessage) {
+	if s == nil || s.jobManager == nil || toolName == "" {
+		return
+	}
+	ev := events.SessionEvent{
+		Kind:      events.EventToolCallEnd,
+		Timestamp: s.sclock().Now(),
+		SessionID: s.id,
+		Data: events.ToolCallEndData{
+			ToolName:      toolName,
+			CallID:        callID,
+			ArgumentsJSON: nestedToolArgsPreview(args),
+			Output:        appwire.Excerpt(output, appwire.MaxIntentRunes),
+			Error:         appwire.Excerpt(errText, appwire.MaxIntentRunes),
+			ToolState:     toolState,
+		},
+		Provenance: provenance.Clone(s.activeCausalProvenance()),
+	}
+	s.jobManager.onSessionEvent(ev)
 }
 
 type ctxNestedShellTimeoutMSKey struct{}
@@ -630,6 +657,7 @@ func (s *Session) execNestedTool(cellCtx, outerTurnCtx context.Context, outerCal
 		Error:          endErr,
 		LaunchedHandle: launchedHandle,
 	})
+	s.notifyNestedToolWatch(canonical, innerCallID, call.Arguments, res.Output, endErr, res.ToolState)
 
 	return nestedToolOutcome{
 		Result:          res,

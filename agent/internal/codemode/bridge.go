@@ -203,6 +203,7 @@ type BridgeArtifactRequest struct {
 	IgnoreCase   bool
 	ContextLines int
 	Phase        string
+	OrderTicket  any
 	OnHookStop   func(reason string)
 }
 
@@ -1346,14 +1347,21 @@ func ExecuteCell(outerTurnCtx context.Context, req CellRequest) CellResult {
 				})
 				return
 			}
+			raw, err := decodeArtifactArgs(hc.Args)
+			if err != nil {
+				_ = writeHostResponse(hostReply{
+					reqID:   frame.ReqID,
+					payload: toolErrorResponse("read_transcript", "validation", err.Error()+" (artifacts.* options use camelCase: offsetBytes, maxBytes, startLine, count, limit, ignoreCase, contextLines)", nil, ""),
+				})
+				return
+			}
+			var orderTicket any
+			if enqueuer, ok := req.Host.(ToolOrderEnqueuer); ok {
+				orderTicket = enqueuer.EnqueueTool("read_transcript")
+			}
 			nestedToolCount++
 			inFlight++
 			hostCallWG.Go(func() {
-				raw, err := decodeArtifactArgs(hc.Args)
-				if err != nil {
-					sendReply(frame.ReqID, toolErrorResponse("read_transcript", "validation", err.Error()+" (artifacts.* options use camelCase: offsetBytes, maxBytes, startLine, count, limit, ignoreCase, contextLines)", nil, ""))
-					return
-				}
 				untrack := trackInFlight(frame.ReqID, "artifact:"+raw.Op)
 				defer untrack()
 				artStart := clk.Now()
@@ -1370,6 +1378,7 @@ func ExecuteCell(outerTurnCtx context.Context, req CellRequest) CellResult {
 					IgnoreCase:   raw.IgnoreCase,
 					ContextLines: raw.ContextLines,
 					Phase:        raw.Phase,
+					OrderTicket:  orderTicket,
 					OnHookStop:   notifyHookStop,
 				})
 				durMS := max(clk.Now().Sub(artStart).Milliseconds(), 0)

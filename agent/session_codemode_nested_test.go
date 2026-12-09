@@ -626,6 +626,100 @@ func TestExecNestedTool_HookSemantics(t *testing.T) {
 			t.Fatalf("decoded PostToolBatch JSON = %s", raw)
 		}
 	})
+
+	t.Run("completed nested tools fire assistant.tool watches with canonical tool_name and status filter without emitting EventToolCallEnd", func(t *testing.T) {
+		t.Parallel()
+		dir := t.TempDir()
+		goodFile := filepath.Join(dir, "present.txt")
+		if err := os.WriteFile(goodFile, []byte("watch-target-ok\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		sess := newSession(t, withEnv(execenv.NewLocalExecutionEnvironment(dir)), withConfig(SessionConfig{
+			CodeMode:       true,
+			ToolMode:       ToolModeCodeModeOnly,
+			codeWorkerPool: newTestCodeWorkerPoolStub(t, nil),
+			testOnly:       testConfig{skipGitSnapshot: true, noSyncJobStore: true},
+		}))
+
+		// Arm a self watch for successful read_file calls via the real job_watch tool.
+		watchArgs, err := json.Marshal(map[string]any{
+			"operation":    "create",
+			"source":       "self",
+			"events":       []string{"assistant.tool"},
+			"event_filter": map[string]any{"tool_name": "read_file", "status": "ok"},
+			"note":         "nested-read-ok",
+			"intent":       "Watching successful nested read_file calls",
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		watchOut := sess.execNestedTool(tripwireCtx(t), tripwireCtx(t), "outer-arm-watch", "cell-watch", nil, NestedToolRequest{
+			CallID: "arm-watch-1",
+			Tool:   "job_watch",
+			Args:   watchArgs,
+		})
+		if !watchOut.OK {
+			t.Fatalf("nested job_watch create failed: code=%q msg=%q", watchOut.ErrorCode, watchOut.ErrorMessage)
+		}
+
+		// Drain any prior events before nested calls.
+	drainPrior:
+		for {
+			select {
+			case <-sess.Events():
+			default:
+				break drainPrior
+			}
+		}
+
+		// 1. Failing nested read_file (status=error) must NOT satisfy status="ok" filter.
+		badArgs, _ := json.Marshal(map[string]any{"file_path": filepath.Join(dir, "missing.txt"), "intent": "Reading missing file"})
+		badOut := sess.execNestedTool(tripwireCtx(t), tripwireCtx(t), "outer-watch", "cell-watch", nil, NestedToolRequest{
+			CallID: "inner-watch-err",
+			Tool:   "read_file",
+			Args:   badArgs,
+		})
+		if badOut.OK {
+			t.Fatal("expected missing read_file to fail")
+		}
+		sess.pendingJobNotifsMu.Lock()
+		beforeCount := len(sess.pendingJobNotifs)
+		sess.pendingJobNotifsMu.Unlock()
+		if beforeCount != 0 {
+			t.Fatalf("failed nested read_file unexpectedly triggered status=ok watch (%d notifications)", beforeCount)
+		}
+
+		// 2. Succeeding nested read_file (status=ok) MUST fire the assistant.tool watch.
+		okArgs, _ := json.Marshal(map[string]any{"file_path": goodFile, "intent": "Reading present file"})
+		okOut := sess.execNestedTool(tripwireCtx(t), tripwireCtx(t), "outer-watch", "cell-watch", nil, NestedToolRequest{
+			CallID: "inner-watch-ok",
+			Tool:   "read_file",
+			Args:   okArgs,
+		})
+		if !okOut.OK {
+			t.Fatalf("nested read_file failed: code=%q msg=%q", okOut.ErrorCode, okOut.ErrorMessage)
+		}
+
+		sess.pendingJobNotifsMu.Lock()
+		gotNotifs := append([]jobNotification(nil), sess.pendingJobNotifs...)
+		sess.pendingJobNotifsMu.Unlock()
+		if len(gotNotifs) != 1 || !strings.Contains(gotNotifs[0].Note, "nested-read-ok") {
+			t.Fatalf("pendingJobNotifications after nested read_file = %+v, want 1 watch notification carrying nested-read-ok", gotNotifs)
+		}
+
+		// Verify no top-level EventToolCallEnd was emitted on the session event stream.
+	checkEvents:
+		for {
+			select {
+			case ev := <-sess.Events():
+				if ev.Kind == events.EventToolCallEnd {
+					t.Fatalf("nested tool unexpectedly emitted top-level EventToolCallEnd: %+v", ev)
+				}
+			default:
+				break checkEvents
+			}
+		}
+	})
 }
 
 func TestExecNestedTool_DelegateSendReplaysOmittedReplyAndUpdatesViaParentNotification(t *testing.T) {

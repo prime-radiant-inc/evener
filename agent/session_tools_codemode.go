@@ -455,6 +455,10 @@ func (h *sessionCodeBridgeHost) ExecTool(ctx context.Context, req codemode.Bridg
 // under canonical tool name "read_transcript", and strict artifact:<id> ref
 // validation) so policies denying or rewriting read_transcript apply identically.
 func (h *sessionCodeBridgeHost) ArtifactOp(ctx context.Context, req codemode.BridgeArtifactRequest) (any, error) {
+	ticket, _ := req.OrderTicket.(*nestedCallTicket)
+	if ticket != nil {
+		defer ticket.Release()
+	}
 	s := h.session
 	if s == nil {
 		return nil, &codemode.ArtifactHostError{Code: codeErrRejected, Message: "session unavailable"}
@@ -470,6 +474,27 @@ func (h *sessionCodeBridgeHost) ArtifactOp(ctx context.Context, req codemode.Bri
 	}
 	if s.reg == nil || s.reg.Get("read_transcript") == nil {
 		return nil, &codemode.ArtifactHostError{Code: codeErrRejected, Message: "read_transcript is not authorized in this session"}
+	}
+	if ticket != nil {
+		if err := ticket.Await(ctx); err != nil {
+			return nil, &codemode.ArtifactHostError{Code: codeErrCanceled, Message: err.Error()}
+		}
+	} else if h.scheduler != nil {
+		releaseSched, err := h.scheduler.Admit(ctx, true)
+		if err != nil {
+			return nil, &codemode.ArtifactHostError{Code: codeErrCanceled, Message: err.Error()}
+		}
+		defer releaseSched()
+	}
+	// Re-check fences after waiting in the FIFO scheduler.
+	if s.isToolHookStopped() {
+		return nil, &codemode.ArtifactHostError{Code: codeErrHookStopped, Message: "artifact read fenced after post-tool hook requested stop"}
+	}
+	if err := s.abortIfClosing(h.outerTurnCtx); err != nil {
+		return nil, &codemode.ArtifactHostError{Code: codeErrCanceled, Message: err.Error()}
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, &codemode.ArtifactHostError{Code: codeErrCanceled, Message: err.Error()}
 	}
 	if err := s.admitToolExecution(h.outerTurnCtx); err != nil {
 		return nil, &codemode.ArtifactHostError{Code: codeErrCanceled, Message: err.Error()}
@@ -528,6 +553,12 @@ func (h *sessionCodeBridgeHost) ArtifactOp(ctx context.Context, req codemode.Bri
 	val, opErr := s.execArtifactReadOp(ctx, ref, req)
 	durMS := max(s.sclock().Now().Sub(startTime).Milliseconds(), 0)
 
+	var encodedOut string
+	if opErr == nil {
+		if encoded, err := json.Marshal(val); err == nil {
+			encodedOut = string(encoded)
+		}
+	}
 	if s.hookRunner != nil && (s.hookRunner.Has(plugin.HookPostToolUse) || s.hookRunner.Has(plugin.HookPostToolUseFailure)) {
 		execRes := tool.ExecResult{
 			ToolName:   "read_transcript",
@@ -539,9 +570,9 @@ func (h *sessionCodeBridgeHost) ArtifactOp(ctx context.Context, req codemode.Bri
 			execRes.Output = opErr.Error()
 			execRes.FullOutput = opErr.Error()
 			execRes.Err = opErr
-		} else if encoded, err := json.Marshal(val); err == nil {
-			execRes.Output = string(encoded)
-			execRes.FullOutput = string(encoded)
+		} else if encodedOut != "" {
+			execRes.Output = encodedOut
+			execRes.FullOutput = encodedOut
 		}
 
 		_, hookStopped, hookStopReason := s.runPostToolHooksWithStatus(dispatchCtx, call, execRes)
@@ -568,6 +599,7 @@ func (h *sessionCodeBridgeHost) ArtifactOp(ctx context.Context, req codemode.Bri
 		DurationMS:  durMS,
 		Error:       endErr,
 	})
+	s.notifyNestedToolWatch("read_transcript", innerCallID, call.Arguments, encodedOut, endErr, nil)
 
 	if opErr != nil {
 		return nil, opErr
