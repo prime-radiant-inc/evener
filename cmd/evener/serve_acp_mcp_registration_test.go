@@ -3,6 +3,8 @@
 package main
 
 import (
+	"os"
+	"path/filepath"
 	"testing"
 
 	"primeradiant.com/evener/agent/schema"
@@ -124,6 +126,33 @@ func TestServeACPMCPTasksListRegisteredOnOptIn(t *testing.T) {
 		if response.Data[i].ID != seeded[i].ID || response.Data[i].Description != seeded[i].Description {
 			t.Fatalf("task %d = id %d %q, want id %d %q", i, response.Data[i].ID, response.Data[i].Description, seeded[i].ID, seeded[i].Description)
 		}
+	}
+}
+
+// TestServeACPMCPTasksListPropagatesLoadErrorAndKeepsMissingEmpty pins that
+// evener/tasks/list on an opted-in ACP root returns an empty slice when no
+// task file exists yet, and propagates an RPC error when the durable task file
+// fails to load or decode rather than answering success with null data.
+func TestServeACPMCPTasksListPropagatesLoadErrorAndKeepsMissingEmpty(t *testing.T) {
+	f, client, entry := bootACPMCPSurfaceRoot(t, true)
+
+	emptyResp, err := client.TasksList(t.Context(), appwire.TaskListParams{Ref: entry.WorkspaceRef})
+	if err != nil {
+		t.Fatalf("evener/tasks/list with missing task file: %v", err)
+	}
+	if emptyResp.Data == nil || len(emptyResp.Data) != 0 {
+		t.Fatalf("evener/tasks/list with missing task file = %#v, want non-nil empty slice", emptyResp.Data)
+	}
+
+	taskPath := filepath.Join(f.state, "tasks", entry.SessionID+".json")
+	if err := os.MkdirAll(filepath.Dir(taskPath), 0o700); err != nil {
+		t.Fatalf("create tasks dir: %v", err)
+	}
+	if err := os.WriteFile(taskPath, []byte("{corrupt"), 0o600); err != nil {
+		t.Fatalf("write corrupt task file: %v", err)
+	}
+	if resp, err := client.TasksList(t.Context(), appwire.TaskListParams{Ref: entry.WorkspaceRef}); err == nil {
+		t.Fatalf("evener/tasks/list against corrupt task file succeeded with %#v, want an RPC error", resp.Data)
 	}
 }
 

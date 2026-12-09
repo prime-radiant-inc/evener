@@ -328,11 +328,15 @@ func serveACP(ctx context.Context, cancel context.CancelFunc, deps serveDeps, pr
 			}
 			return true, nil
 		})
-		srv.SetTasksFunc(func() []appwire.Task {
+		srv.SetTasksFunc(func() ([]appwire.Task, error) {
 			if err := tasks.Load(); err != nil {
-				return nil
+				return nil, err
 			}
-			return tasks.View()
+			view := tasks.View()
+			if view == nil {
+				return []appwire.Task{}, nil
+			}
+			return view, nil
 		})
 	}
 	ref := appwire.Ref{SourceID: "local", ThreadID: id}.String()

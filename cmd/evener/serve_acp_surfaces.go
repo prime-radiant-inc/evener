@@ -798,7 +798,8 @@ func (s *acpMCPService) memoryRead(ctx context.Context, raw json.RawMessage) rev
 	if err != nil {
 		return toolErrorAnswer(err)
 	}
-	env, err := s.memoryEnvironment(memoryStringArg(args, "scope"))
+	scope := strings.TrimSpace(memoryStringArg(args, "scope"))
+	env, err := s.memoryEnvironment(scope)
 	if err != nil {
 		return toolErrorAnswer(err)
 	}
@@ -813,6 +814,7 @@ func (s *acpMCPService) memoryRead(ctx context.Context, raw json.RawMessage) rev
 		}
 		body := strings.TrimSuffix(memorypages.RenderIndex(pages), "\n")
 		out := execenv.NumberLines(body, memoryOptionalIntArg(args, "offset"), memoryOptionalIntArg(args, "limit"))
+		out += agent.MemoryIndexSliceFooter(body, out, scope, "memory_read")
 		return memoryResultAnswer(filepath.ToSlash(filepath.Clean(page)), out)
 	}
 	text, _, _, err := env.ReadFileRichAndBytesCtx(ctx, filepath.Join(env.WorkingDirectory(), page), memoryOptionalIntArg(args, "offset"), memoryOptionalIntArg(args, "limit"))

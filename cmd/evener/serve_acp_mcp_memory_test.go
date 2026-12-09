@@ -541,8 +541,12 @@ func TestServeACPMCPMemoryIndexReadRendersWithoutMutation(t *testing.T) {
 	if text1 == text2 {
 		t.Fatalf("windowed MEMORY.md reads repeated identical output:\npage1=%q\npage2=%q", text1, text2)
 	}
-	if lines1 := strings.Split(strings.TrimSuffix(text1, "\n"), "\n"); len(lines1) != 2 {
-		t.Fatalf("windowed MEMORY.md page 1 had %d lines, want 2: %q", len(lines1), text1)
+	body1, footer1, hasFooter := strings.Cut(text1, "\n\n")
+	if !hasFooter || !strings.Contains(footer1, "offset=3") {
+		t.Fatalf("windowed MEMORY.md page 1 missing continuation footer with offset=3 (hasFooter=%t): %q", hasFooter, text1)
+	}
+	if lines1 := strings.Split(strings.TrimSuffix(body1, "\n"), "\n"); len(lines1) != 2 {
+		t.Fatalf("windowed MEMORY.md page 1 had %d body lines, want 2: %q", len(lines1), text1)
 	}
 	if lines2 := strings.Split(strings.TrimSuffix(text2, "\n"), "\n"); len(lines2) != 2 {
 		t.Fatalf("windowed MEMORY.md page 2 had %d lines, want 2: %q", len(lines2), text2)
@@ -1294,5 +1298,43 @@ func TestServeACPMCPMemoryResultsCarryObjectStateAndRawText(t *testing.T) {
 		if !strings.Contains(text, tc.carries) {
 			t.Errorf("%s content[0].text = %q, want it to carry %q", tc.label, text, tc.carries)
 		}
+	}
+}
+
+// TestServeACPMCPMemoryIndexSliceReportsContinuationOffset pins that reading a
+// truncated window of MEMORY.md appends the native continuation offset so the
+// harness knows more entries exist, while a full read omits it.
+func TestServeACPMCPMemoryIndexSliceReportsContinuationOffset(t *testing.T) {
+	f, _, entry, session := bootMCPSurface(t, "mcp-memory-surface")
+	projectID := memoryProjectID(t, f, entry.SessionID)
+	dir := memoryScopeDir(t, f.root, projectID, "personal")
+	for _, name := range []string{"alpha.md", "beta.md", "gamma.md", "delta.md"} {
+		writeMemoryFixture(t, dir, name, memoryPageFixture("when "+name, name, "# "+name+"\n\nbody"))
+	}
+
+	sliced, class, code := memoryCall(t, session, 10, "memory_read", map[string]any{
+		"scope":     "personal",
+		"file_path": "MEMORY.md",
+		"offset":    1,
+		"limit":     2,
+	})
+	if class != mcpReplyResult || sliced.IsError {
+		t.Fatalf("sliced MEMORY.md outcome = %q code=%d isError=%t, want result", class, code, sliced.IsError)
+	}
+	if len(sliced.Content) == 0 || !strings.Contains(sliced.Content[0].Text, "offset=3") {
+		t.Fatalf("sliced MEMORY.md output omitted next offset=3: %+v", sliced.Content)
+	}
+
+	full, class, code := memoryCall(t, session, 11, "memory_read", map[string]any{
+		"scope":     "personal",
+		"file_path": "MEMORY.md",
+		"offset":    1,
+		"limit":     20,
+	})
+	if class != mcpReplyResult || full.IsError {
+		t.Fatalf("full MEMORY.md outcome = %q code=%d isError=%t, want result", class, code, full.IsError)
+	}
+	if len(full.Content) == 0 || strings.Contains(full.Content[0].Text, "offset=") {
+		t.Fatalf("full MEMORY.md output carried an unexpected continuation offset: %+v", full.Content)
 	}
 }

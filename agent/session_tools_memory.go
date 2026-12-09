@@ -336,7 +336,9 @@ func memoryIndexRowRange(rendered string) (first, last int, ok bool) {
 	return f, l, true
 }
 
-func memoryIndexSliceFooter(body, rendered, scope, toolName string) string {
+// MemoryIndexSliceFooter returns the continuation footer for a sliced
+// MEMORY.md index read when the rendered window ends before the last line.
+func MemoryIndexSliceFooter(body, rendered, scope, toolName string) string {
 	totalLines := strings.Count(body, "\n") + 1
 	start, end, ok := memoryIndexRowRange(rendered)
 	if !ok || end >= totalLines {
@@ -380,7 +382,7 @@ func (s *Session) execMemoryRead(ctx context.Context, _ execenv.ExecutionEnviron
 		body := strings.TrimSuffix(rendered.Index, "\n")
 		offset, limit := optionalIntArg(args, "offset"), optionalIntArg(args, "limit")
 		out := execenv.NumberLines(body, offset, limit)
-		return out + memoryIndexSliceFooter(body, out, scope, s.providerVisibleToolName("memory_read")), nil
+		return out + MemoryIndexSliceFooter(body, out, scope, s.providerVisibleToolName("memory_read")), nil
 	}
 	// Capture the bytes this read loaded, so the page's record is exactly what
 	// the session saw. They are the whole page even for an offset or limit

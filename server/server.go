@@ -351,7 +351,7 @@ type Server struct {
 	reasoningEffortFunc      func(string) error
 	listModelsFunc           func(context.Context) ([]appwire.ModelDescriptor, error)
 	appSessionActivity       sessionActivityHooks
-	tasksFn                  func() []appwire.Task
+	tasksFn                  func() ([]appwire.Task, error)
 	clientMutationStatusFn   func([]string) []appwire.MutationReceipt
 	jobsFn                   func(context.Context, appwire.JobsListParams) (any, error)
 	jobOutputFn              func(jobID string, beforeBytes *int64, maxBytes int64) (data appwire.JobOutputPage, found bool, err error)
@@ -775,8 +775,9 @@ func (s *Server) SetListModelsFunc(fn func(context.Context) ([]appwire.ModelDesc
 }
 
 // SetTasksFunc sets the task-list reader called by evener/tasks/list. A nil
-// slice means no data; a non-nil slice is authoritative, including an empty one.
-func (s *Server) SetTasksFunc(fn func() []appwire.Task) {
+// slice means no data; a non-nil slice is authoritative, including an empty
+// one; a non-nil error propagates so clients keep prior rows and offer retry.
+func (s *Server) SetTasksFunc(fn func() ([]appwire.Task, error)) {
 	s.mu.Lock()
 	s.tasksFn = fn
 	s.mu.Unlock()
