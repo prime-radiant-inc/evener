@@ -88,7 +88,17 @@ func TestGoalPersist_RestoreRoundTrip(t *testing.T) {
 	// Restore into a fresh store.
 	fresh := goal.NewStore()
 	g := meta.Goal
-	fresh.Restore(g.Objective, g.Status, g.StopReason, g.Iterations, g.NoProgressStreak, g.MadeProgressOnce, g.CreatedAt, g.UpdatedAt)
+	fresh.RestoreState(goal.PersistedState{
+		Objective:        g.Objective,
+		Status:           g.Status,
+		StopReason:       g.StopReason,
+		Iterations:       g.Iterations,
+		NoProgressStreak: g.NoProgressStreak,
+		TurnsSinceEval:   g.TurnsSinceEval,
+		MadeProgressOnce: g.MadeProgressOnce,
+		CreatedAt:        g.CreatedAt,
+		UpdatedAt:        g.UpdatedAt,
+	})
 
 	snap, ok := fresh.Snapshot()
 	if !ok {
@@ -108,38 +118,60 @@ func TestGoalPersist_RestoreRoundTrip(t *testing.T) {
 	}
 }
 
-// TestGoalPersist_RestorePreservesMadeProgressOnce verifies that after
-// Restore, the madeProgressOnce grace flag is correctly reinstated: a
-// no-progress turn AFTER restore accrues the streak (not the grace period).
-func TestGoalPersist_RestorePreservesMadeProgressOnce(t *testing.T) {
+// TestGoalPersist_RestorePreservesStallIntervention verifies that after
+// RestoreState, a pending StallIntervention and TurnsSinceEval survive so the
+// next stalled assessment blocks directly rather than repeating step 1.
+func TestGoalPersist_RestorePreservesStallIntervention(t *testing.T) {
 	t.Parallel()
 	now := time.Date(2026, 3, 1, 9, 0, 0, 0, time.UTC)
 
-	// Build snapshot with madeProgressOnce=true via the schema wire type.
 	g := &schema.GoalSnapshot{
 		Objective:        "persist and continue",
 		Status:           "active",
-		Iterations:       1,
+		Iterations:       3,
 		NoProgressStreak: 0,
+		TurnsSinceEval:   1,
 		MadeProgressOnce: true,
-		CreatedAt:        now,
-		UpdatedAt:        now.Add(time.Minute),
+		StallIntervention: &schema.GoalStallIntervention{
+			Evidence:      "stuck on missing token",
+			NextStep:      "check env",
+			ImpedimentKey: "missing_token",
+			IterationAt:   3,
+			At:            now.Add(time.Minute),
+		},
+		CreatedAt: now,
+		UpdatedAt: now.Add(time.Minute),
 	}
 
 	fresh := goal.NewStore()
-	fresh.Restore(g.Objective, g.Status, g.StopReason, g.Iterations, g.NoProgressStreak, g.MadeProgressOnce, g.CreatedAt, g.UpdatedAt)
+	fresh.RestoreState(goal.PersistedState{
+		Objective:        g.Objective,
+		Status:           g.Status,
+		StopReason:       g.StopReason,
+		Iterations:       g.Iterations,
+		NoProgressStreak: g.NoProgressStreak,
+		TurnsSinceEval:   g.TurnsSinceEval,
+		MadeProgressOnce: g.MadeProgressOnce,
+		StallIntervention: &goal.StallIntervention{
+			Evidence:      g.StallIntervention.Evidence,
+			NextStep:      g.StallIntervention.NextStep,
+			ImpedimentKey: g.StallIntervention.ImpedimentKey,
+			IterationAt:   g.StallIntervention.IterationAt,
+			At:            g.StallIntervention.At,
+		},
+		CreatedAt: g.CreatedAt,
+		UpdatedAt: g.UpdatedAt,
+	})
 
-	// With madeProgressOnce=true, consecutive no-progress turns must accrue the
-	// streak. Fire goal.NoProgressLimit no-progress turns; the store should
-	// transition to blocked.
-	for i := range goal.NoProgressLimit {
-		fresh.RecordContinuation(false, now.Add(time.Duration(i+2)*time.Minute))
+	if !fresh.ShouldEvaluateProgress(false) {
+		t.Fatal("restored goal with pending StallIntervention must trigger evaluation")
 	}
-	snap, ok := fresh.Snapshot()
-	if !ok {
-		t.Fatal("store should still have a goal")
-	}
-	if snap.Status != goal.StatusBlocked {
-		t.Errorf("Status: got %v, want blocked (streak should have accrued after restore)", snap.Status)
+	snap, outcome := fresh.ApplyProgressAssessment(goal.ProgressVerdict{
+		Status:        goal.ProgressStalled,
+		Evidence:      "missing token persists",
+		ImpedimentKey: "missing_token",
+	}, now.Add(2*time.Minute))
+	if outcome != goal.OutcomeBlocked || snap.Status != goal.StatusBlocked || snap.StopReason != "missing token persists" {
+		t.Fatalf("after restored second stall: (%+v, %v), want blocked with concrete impediment", snap, outcome)
 	}
 }

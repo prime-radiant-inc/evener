@@ -268,27 +268,27 @@ func (s *Session) hasWakePendingDependents() bool {
 
 // armGoalContinuation runs in the drain-loop gate (on the turn goroutine) after a
 // goal continuation turn completes. progressed reports whether the just-finished
-// turn made a mutating tool call. It folds that signal into the goal under the
-// goal lock and decides whether to issue another continuation.
+// turn executed a successful mutating tool call, and loopDetected reports
+// whether intra-turn loop detection fired during the turn. It folds the turn
+// into the goal store and, when due, runs the cheap-model progress evaluator
+// outside goalUpdateMu and s.mu to decide whether to continue, park on waiting
+// dependents, steer with stall evidence, or block on a persistent impediment.
 //
 // It returns (renderedPrompt, true) to continue, or ("", false) when there is
-// nothing to drive right now: no goal is set, the goal is terminal (the gate
-// owns two stop paths — a model-declared terminal status and the no-progress
-// breaker — and emits exactly one EventGoalEnded on each so the user is told
-// why the loop stopped), or the wake-pending hold parked the goal until a
-// dependent's notification lands. There is no iteration cap: a goal that keeps
-// making progress runs until it is completed or the no-progress breaker fires.
-func (s *Session) armGoalContinuation(progressed, wasContinuation bool) (string, bool) {
+// nothing to drive right now: no goal is set, the goal is terminal (emitting
+// exactly one EventGoalEnded via the store's once-gate), or the wake-pending
+// hold parked the goal until a dependent's notification lands.
+func (s *Session) armGoalContinuation(ctx context.Context, progressed, wasContinuation, loopDetected bool) (string, bool) {
 	// Lazy, and computed before goalUpdateMu: the query takes delegate-controller
 	// and job-manager locks, which must never be held under the goal serializer.
 	// Only an active goal on a wired session ending with a non-progressed
 	// continuation or an explicit quiet yield can hold, so sessions without an
 	// active goal (or unwired one-shot runs) skip the dependent scan entirely.
-	var quietYield, wakePending bool
+	var quietYield, wired, wakePending bool
 	if preSnap, ok := s.getOrCreateGoalStore().Snapshot(); ok && preSnap.Status == goal.StatusActive {
 		s.mu.Lock()
 		quietYield = s.quietBoundaryLocked()
-		wired := s.kickFunc != nil && s.notifyFunc != nil
+		wired = s.kickFunc != nil && s.notifyFunc != nil
 		s.mu.Unlock()
 		if wired && ((wasContinuation && !progressed) || quietYield) {
 			wakePending = s.hasWakePendingDependents()
@@ -332,7 +332,12 @@ func (s *Session) armGoalContinuation(progressed, wasContinuation bool) (string,
 	}
 	snap, stillActive := store.RecordContinuation(progressed, s.sclock().Now())
 	s.emitGoalUpdated(snap)
-	if stillActive && quietYield && wakePending {
+	if !stillActive {
+		s.goalUpdateMu.Unlock()
+		s.reportGoalEnded()
+		return "", false
+	}
+	if quietYield && wakePending {
 		// Progressed continuation that explicitly yielded quietly while wake-pending
 		// work runs: fold and persist the turn's progress above, then park the goal
 		// until a dependent wakes the session instead of immediately re-kicking.
@@ -341,23 +346,75 @@ func (s *Session) armGoalContinuation(progressed, wasContinuation bool) (string,
 		s.maybeAutoSave()
 		return "", false
 	}
+	if !store.ShouldEvaluateProgress(loopDetected) {
+		s.goalUpdateMu.Unlock()
+		return goal.Render(snap.Objective), true
+	}
+	evalState, evalOK := store.EvaluationSnapshot()
 	s.goalUpdateMu.Unlock()
-	if !stillActive {
-		// The no-progress breaker fired this turn. Record it as a steering turn
-		// (user-role, the channel the goal engine already speaks on): durable in
-		// the transcript and projected on reload, without becoming a mid-history
-		// system-role message provider adapters would fold into persistent
-		// instructions. Then persist the terminal transition: it happens after
-		// processOneInput's defer-save, so without the save a blocked goal would
-		// be saved as still-active and resume on restart (/par A4).
-		s.appendTurn(schema.TurnSteering, llm.User(fmt.Sprintf(
-			"[goal-no-progress-breaker] Goal blocked: no mutating progress in %d consecutive goal-continuation turns. The goal engine has stopped driving the objective; it resumes only via /goal clear or a new /goal.",
-			snap.NoProgressStreak)))
+	if !evalOK {
+		return "", false
+	}
+
+	// Run the cheap-model progress evaluator outside goalUpdateMu and s.mu so
+	// concurrent Meta(), GoalStatus(), SetGoal(), and ClearGoal() calls never block.
+	verdict, evalErr := s.evaluateGoalProgress(ctx, evalState, loopDetected)
+	if evalErr != nil {
+		// Unavailable or malformed evaluator fails open (R06), leaving authorized
+		// work running subject to explicit resource limits and cancellation.
+		verdict = goal.ProgressVerdict{Status: goal.ProgressUncertain}
+	}
+
+	s.goalUpdateMu.Lock()
+	curEval, curOK := store.EvaluationSnapshot()
+	if !curOK {
+		// Goal was cleared or became terminal while evaluation was in flight.
+		curSnap, hasGoal := store.Snapshot()
+		s.goalUpdateMu.Unlock()
+		if hasGoal && curSnap.Status != goal.StatusActive {
+			s.reportGoalEnded()
+		}
+		return "", false
+	}
+	if curEval.Objective != evalState.Objective || !curEval.CreatedAt.Equal(evalState.CreatedAt) {
+		// Goal was retargeted while evaluation was in flight: drop the stale
+		// verdict and continue driving the new objective.
+		s.goalUpdateMu.Unlock()
+		return goal.Render(curEval.Objective), true
+	}
+
+	snap, outcome := store.ApplyProgressAssessment(verdict, s.sclock().Now())
+	s.emitGoalUpdated(snap)
+	s.goalUpdateMu.Unlock()
+
+	switch outcome {
+	case goal.OutcomeWait:
+		s.mu.Lock()
+		canPark := s.kickFunc != nil && s.notifyFunc != nil
+		s.mu.Unlock()
+		if canPark && s.hasWakePendingDependents() {
+			s.markGoalDependentsHeld()
+			s.maybeAutoSave()
+			return "", false
+		}
+		return goal.Render(snap.Objective), true
+	case goal.OutcomeIntervene:
+		// First supported stall finding: surface specific evidence and next step
+		// to the working agent as durable steering and persist the intervention so
+		// a later assessment examines progress since this opportunity.
+		s.appendTurn(schema.TurnSteering, llm.User(formatGoalStallIntervention(verdict)))
+		s.maybeAutoSave()
+		return goal.Render(snap.Objective), true
+	case goal.OutcomeBlocked:
+		// Persistent impediment after the recovery opportunity: record the block
+		// durably in the transcript, emit EventGoalEnded once, and persist.
+		s.appendTurn(schema.TurnSteering, llm.User(formatGoalBlockedSteering(snap.StopReason)))
 		s.reportGoalEnded()
 		s.maybeAutoSave()
 		return "", false
+	default:
+		return goal.Render(snap.Objective), true
 	}
-	return goal.Render(snap.Objective), true
 }
 
 // recordExternalGoalProgress clears an active goal's accumulated
@@ -374,6 +431,12 @@ func (s *Session) recordExternalGoalProgress() {
 	if changed {
 		s.maybeAutoSave()
 	}
+}
+
+func (s *Session) loopDetectionCountSnapshot() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.loopDetectionCount
 }
 
 // markGoalDependentsHeld records that the just-finished turn held its goal

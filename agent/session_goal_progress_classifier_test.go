@@ -1,0 +1,680 @@
+package agent
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"primeradiant.com/evener/agent/internal/agenttest"
+	"primeradiant.com/evener/agent/internal/goal"
+	"primeradiant.com/evener/agent/schema"
+	"primeradiant.com/evener/llm"
+)
+
+func goalEvalVerdictJSON(status goal.ProgressStatus, evidence, nextStep, key string) string {
+	b, _ := json.Marshal(map[string]string{
+		"status":         string(status),
+		"evidence":       evidence,
+		"next_step":      nextStep,
+		"impediment_key": key,
+	})
+	return string(b)
+}
+
+func goalEvalResponse(status goal.ProgressStatus, evidence, nextStep, key string) llm.Response {
+	return llm.Response{
+		Model:   "eval-model",
+		Message: llm.Assistant(goalEvalVerdictJSON(status, evidence, nextStep, key)),
+		Finish:  llm.FinishReason{Reason: llm.FinishReasonStop},
+	}
+}
+
+type goalEvalDispatchAdapter struct {
+	name      string
+	mu        sync.Mutex
+	steps     []func(llm.Request) llm.Response
+	evalReqs  []llm.Request
+	evalIndex int
+}
+
+func (a *goalEvalDispatchAdapter) Name() string { return a.name }
+
+func (a *goalEvalDispatchAdapter) Complete(_ context.Context, req llm.Request) (llm.Response, error) {
+	if isSessionNamerRequest(req) {
+		return llm.Response{
+			Model:   "eval-model",
+			Message: llm.Assistant(`{"name":"Test Goal Session"}`),
+			Finish:  llm.FinishReason{Reason: llm.FinishReasonStop},
+		}, nil
+	}
+	a.mu.Lock()
+	a.evalReqs = append(a.evalReqs, req)
+	idx := a.evalIndex
+	a.evalIndex++
+	var step func(llm.Request) llm.Response
+	if idx < len(a.steps) {
+		step = a.steps[idx]
+	}
+	a.mu.Unlock()
+	if step == nil {
+		return llm.Response{}, fmt.Errorf("goal-eval adapter exhausted at call %d", idx)
+	}
+	return step(req), nil
+}
+
+func (a *goalEvalDispatchAdapter) Stream(context.Context, llm.Request) (llm.Stream, error) {
+	return nil, errors.New("streaming not implemented for goal-eval test adapter")
+}
+
+func (a *goalEvalDispatchAdapter) Requests() []llm.Request {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return append([]llm.Request(nil), a.evalReqs...)
+}
+
+func isSessionNamerRequest(req llm.Request) bool {
+	if req.ResponseFormat == nil || req.ResponseFormat.JSONSchema == nil {
+		return false
+	}
+	props, _ := req.ResponseFormat.JSONSchema["properties"].(map[string]any)
+	_, hasName := props["name"]
+	_, hasStatus := props["status"]
+	return hasName && !hasStatus
+}
+
+func newGoalClassifierSession(t *testing.T, mainSteps []func(llm.Request) llm.Response, evalSteps []func(llm.Request) llm.Response, extraOpts ...sessionOpt) (*Session, *goalEvalDispatchAdapter) {
+	t.Helper()
+	client := llm.NewClient()
+	client.Register(newFakeAdapter("openai", mainSteps...))
+	evalAdapter := &goalEvalDispatchAdapter{name: "goal-eval", steps: evalSteps}
+	client.Register(evalAdapter)
+	profile := WithCheapModel(NewOpenAIProfile("gpt-5.2"), "goal-eval/model")
+	opts := append([]sessionOpt{
+		withClient(client),
+		withProfile(profile),
+		withDir(t.TempDir()),
+	}, extraOpts...)
+	return newSession(t, opts...), evalAdapter
+}
+
+func goalReadFileCall(id, path string) llm.ToolCallData {
+	args, _ := json.Marshal(map[string]any{"file_path": path})
+	return llm.ToolCallData{ID: id, Name: "read_file", Arguments: args, Type: "function"}
+}
+
+// wireGoalClassifier attaches a scripted cheap-model progress evaluator adapter
+// to sess so tests exercising stall blocking drive the real cheapmodel path.
+func wireGoalClassifier(sess *Session, verdicts ...goal.ProgressVerdict) {
+	steps := make([]func(llm.Request) llm.Response, len(verdicts))
+	for i, v := range verdicts {
+		verdict := v
+		steps[i] = func(llm.Request) llm.Response {
+			return goalEvalResponse(verdict.Status, verdict.Evidence, verdict.NextStep, verdict.ImpedimentKey)
+		}
+	}
+	sess.client.Register(&goalEvalDispatchAdapter{name: "goal-eval", steps: steps})
+	sess.mu.Lock()
+	sess.profile = WithCheapModel(sess.profile, "goal-eval/model")
+	sess.mu.Unlock()
+}
+
+func TestParseGoalProgressVerdict(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name       string
+		raw        string
+		wantStatus goal.ProgressStatus
+		wantErr    bool
+	}{
+		{
+			name:       "valid progressing JSON",
+			raw:        goalEvalVerdictJSON(goal.ProgressProgressing, "read distinct files", "", ""),
+			wantStatus: goal.ProgressProgressing,
+		},
+		{
+			name:       "markdown fenced stalled verdict",
+			raw:        "```json\n" + goalEvalVerdictJSON(goal.ProgressStalled, "same command failed 3x", "inspect error", "cmd_loop") + "\n```",
+			wantStatus: goal.ProgressStalled,
+		},
+		{
+			name:       "stalled without evidence downgrades to uncertain",
+			raw:        goalEvalVerdictJSON(goal.ProgressStalled, "   ", "try something", "empty_ev"),
+			wantStatus: goal.ProgressUncertain,
+		},
+		{
+			name:       "waiting verdict",
+			raw:        goalEvalVerdictJSON(goal.ProgressWaiting, "background test running", "", ""),
+			wantStatus: goal.ProgressWaiting,
+		},
+		{
+			name:    "unknown status fails",
+			raw:     `{"status":"complete","evidence":"done","next_step":"","impediment_key":""}`,
+			wantErr: true,
+		},
+		{
+			name:    "malformed JSON fails",
+			raw:     `not json`,
+			wantErr: true,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			v, err := parseGoalProgressVerdict(tc.raw)
+			if tc.wantErr {
+				if err == nil {
+					t.Fatalf("parseGoalProgressVerdict(%q) = %+v, want error", tc.raw, v)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("parseGoalProgressVerdict(%q): %v", tc.raw, err)
+			}
+			if v.Status != tc.wantStatus {
+				t.Fatalf("status = %q, want %q", v.Status, tc.wantStatus)
+			}
+		})
+	}
+
+	// Oversized fields are clamped cleanly.
+	longText := strings.Repeat("a", 2000)
+	v, err := parseGoalProgressVerdict(goalEvalVerdictJSON(goal.ProgressStalled, longText, longText, longText))
+	if err != nil {
+		t.Fatalf("parse long verdict: %v", err)
+	}
+	if len([]rune(v.Evidence)) > goalProgressMaxVerdictFieldRunes || len([]rune(v.NextStep)) > goalProgressMaxVerdictFieldRunes || len([]rune(v.ImpedimentKey)) > goalProgressMaxImpedimentKeyRunes {
+		t.Fatalf("clamping failed: evidence=%d next=%d key=%d", len([]rune(v.Evidence)), len([]rune(v.NextStep)), len([]rune(v.ImpedimentKey)))
+	}
+}
+
+func TestBuildGoalProgressPromptStructureAndBounds(t *testing.T) {
+	t.Parallel()
+	eval := goal.EvalState{
+		Objective:        "audit sentinel_obj_77",
+		Iterations:       4,
+		NoProgressStreak: 3,
+		StallIntervention: &goal.StallIntervention{
+			Evidence:      "prior_ev_88",
+			NextStep:      "prior_next_89",
+			ImpedimentKey: "prior_key_90",
+			IterationAt:   3,
+		},
+	}
+	rt := goalProgressRuntimeState{
+		RunningBackgroundShells: []string{"job_bg_1: go test ./..."},
+		RunningDelegates:        2,
+	}
+
+	// Build a history with two distinct tool call/result pairs plus an oversized
+	// older turn that must be dropped while keeping the newest pairs intact.
+	history := []schema.Turn{
+		{Kind: schema.TurnUserInput, Message: llm.User(strings.Repeat("old_noise_", 4000))},
+		{
+			Kind: schema.TurnAssistant,
+			Message: llm.Message{
+				Role: llm.RoleAssistant,
+				Content: []llm.ContentPart{{
+					Kind:     llm.ContentToolCall,
+					ToolCall: &llm.ToolCallData{ID: "tc1", Name: "read_file", Arguments: json.RawMessage(`{"file_path":"alpha_91.go"}`)},
+				}},
+			},
+		},
+		{
+			Kind: schema.TurnToolResults,
+			Message: llm.Message{
+				Role: llm.RoleTool,
+				Content: []llm.ContentPart{{
+					Kind:       llm.ContentToolResult,
+					ToolResult: &llm.ToolResultData{ToolCallID: "tc1", Name: "read_file", Content: "alpha_body_91"},
+				}},
+			},
+		},
+		{
+			Kind: schema.TurnAssistant,
+			Message: llm.Message{
+				Role: llm.RoleAssistant,
+				Content: []llm.ContentPart{{
+					Kind:     llm.ContentToolCall,
+					ToolCall: &llm.ToolCallData{ID: "tc2", Name: "read_file", Arguments: json.RawMessage(`{"file_path":"beta_92.go"}`)},
+				}},
+			},
+		},
+		{
+			Kind: schema.TurnToolResults,
+			Message: llm.Message{
+				Role: llm.RoleTool,
+				Content: []llm.ContentPart{{
+					Kind:       llm.ContentToolResult,
+					ToolResult: &llm.ToolResultData{ToolCallID: "tc2", Name: "read_file", Content: "beta_body_92", IsError: true},
+				}},
+			},
+		},
+	}
+
+	prompt := buildGoalProgressPrompt(eval, rt, history, true)
+
+	idxRuntime := strings.Index(prompt, "[runtime_state]")
+	idxObjective := strings.Index(prompt, "<objective>")
+	idxTurns := strings.Index(prompt, "<recent_turns>")
+	if idxRuntime < 0 || idxObjective <= idxRuntime || idxTurns <= idxObjective {
+		t.Fatalf("section ordering wrong: runtime=%d objective=%d turns=%d", idxRuntime, idxObjective, idxTurns)
+	}
+	for _, token := range []string{
+		"job_bg_1", "running_delegates: 2", "loop_detected_this_turn: true",
+		"prior_ev_88", "prior_next_89", "prior_key_90",
+		"sentinel_obj_77", "alpha_91.go", "alpha_body_91", "beta_92.go", "beta_body_92",
+	} {
+		if !strings.Contains(prompt, token) {
+			t.Fatalf("prompt missing expected structural token %q", token)
+		}
+	}
+	if len(prompt) > goalProgressMaxTranscriptBytes+goalProgressMaxObjectiveBytes+4096 {
+		t.Fatalf("prompt exceeded expected size bound: %d bytes", len(prompt))
+	}
+}
+
+func TestEvaluateGoalProgressWireContractAndLockFreedom(t *testing.T) {
+	t.Parallel()
+	var sess *Session
+	var gotReq llm.Request
+	evalStep := func(req llm.Request) llm.Response {
+		gotReq = req
+		// Must not deadlock: evaluateGoalProgress runs outside s.mu and goalUpdateMu.
+		_ = sess.Meta()
+		_, _, _ = sess.GoalStatus()
+		return goalEvalResponse(goal.ProgressProgressing, "new evidence", "", "")
+	}
+	var evalAdapter *goalEvalDispatchAdapter
+	sess, evalAdapter = newGoalClassifierSession(t, nil, []func(llm.Request) llm.Response{evalStep})
+	sess.getOrCreateGoalStore().Set("audit codebase", time.Now())
+
+	eval, ok := sess.getOrCreateGoalStore().EvaluationSnapshot()
+	if !ok {
+		t.Fatal("precondition: active goal")
+	}
+	verdict, err := sess.evaluateGoalProgress(context.Background(), eval, false)
+	if err != nil {
+		t.Fatalf("evaluateGoalProgress: %v", err)
+	}
+	if verdict.Status != goal.ProgressProgressing {
+		t.Fatalf("verdict = %+v, want progressing", verdict)
+	}
+	if len(evalAdapter.Requests()) != 1 {
+		t.Fatalf("eval requests = %d, want 1", len(evalAdapter.Requests()))
+	}
+	if len(gotReq.Tools) != 0 || !gotReq.RequireNoTools {
+		t.Fatalf("classifier must be tool-free: tools=%d requireNoTools=%v", len(gotReq.Tools), gotReq.RequireNoTools)
+	}
+	if gotReq.ResponseFormat == nil || gotReq.ResponseFormat.Type != "json_schema" || !gotReq.ResponseFormat.Strict {
+		t.Fatalf("ResponseFormat = %+v, want strict json_schema", gotReq.ResponseFormat)
+	}
+	if gotReq.ReasoningEffort == nil || *gotReq.ReasoningEffort != llm.ReasoningEffortNone {
+		t.Fatalf("ReasoningEffort = %v, want none", gotReq.ReasoningEffort)
+	}
+	if len(gotReq.Messages) != 2 || gotReq.Messages[0].Role != llm.RoleSystem || gotReq.Messages[1].Role != llm.RoleUser {
+		t.Fatalf("messages = %d roles=[...], want System + single flattened User", len(gotReq.Messages))
+	}
+}
+
+func TestGoalProgressClassifier_ReadOnlyResearchCompletesWithoutBlocking(t *testing.T) {
+	t.Parallel()
+	workDir := t.TempDir()
+	for i := range 7 {
+		name := fmt.Sprintf("module_%d.txt", i)
+		if err := os.WriteFile(filepath.Join(workDir, name), []byte(fmt.Sprintf("facts_%d", i)), 0o644); err != nil {
+			t.Fatalf("write fixture %s: %v", name, err)
+		}
+	}
+
+	// 7 read-only continuation turns reading distinct files, then complete.
+	var mainSteps []func(llm.Request) llm.Response
+	for i := range 7 {
+		file := filepath.Join(workDir, fmt.Sprintf("module_%d.txt", i))
+		callID := fmt.Sprintf("r%d", i)
+		commID := fmt.Sprintf("c%d", i)
+		mainSteps = append(mainSteps,
+			func(llm.Request) llm.Response { return agenttest.ToolCallResponse(goalReadFileCall(callID, file)) },
+			func(llm.Request) llm.Response { return agenttest.ToolCallResponse(communicateCall(commID, "noted")) },
+		)
+	}
+	mainSteps = append(mainSteps,
+		func(llm.Request) llm.Response { return agenttest.ToolCallResponse(updateGoalCall("ug1", "complete")) },
+		func(llm.Request) llm.Response { return agenttest.ToolCallResponse(communicateCall("c_done", "research complete")) },
+	)
+
+	// Classifier fires at turn 3 and turn 6 (every ProgressCheckNonMutatingTurns=3),
+	// sees distinct file paths in tool arguments, and judges progressing.
+	evalSteps := []func(llm.Request) llm.Response{
+		func(req llm.Request) llm.Response {
+			body := req.Messages[1].Text()
+			if !strings.Contains(body, "module_0.txt") || !strings.Contains(body, "module_2.txt") {
+				t.Errorf("turn 3 eval missing distinct file arguments")
+			}
+			return goalEvalResponse(goal.ProgressProgressing, "read distinct files 0..2", "", "")
+		},
+		func(req llm.Request) llm.Response {
+			return goalEvalResponse(goal.ProgressProgressing, "read distinct files 3..5", "", "")
+		},
+	}
+
+	sess, evalAdapter := newGoalClassifierSession(t, mainSteps, evalSteps, withDir(workDir))
+	sess.getOrCreateGoalStore().Set("research all modules", time.Now())
+
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second) // TRIPWIRE: scripted in-process adapters.
+	defer cancel()
+	if _, err := sess.ProcessInputKind(ctx, "continue", nil, EntryContinuation); err != nil {
+		t.Fatalf("ProcessInputKind: %v", err)
+	}
+
+	snap := goalSnapshot(t, sess)
+	if snap.Status != goal.StatusComplete {
+		t.Fatalf("read-only research goal status = %q (reason=%q), want complete", snap.Status, snap.StopReason)
+	}
+	if got := len(evalAdapter.Requests()); got != 2 {
+		t.Fatalf("classifier calls = %d, want 2 (turns 3 and 6)", got)
+	}
+}
+
+func TestGoalProgressClassifier_TwoStepInterventionRecoveryAndBlock(t *testing.T) {
+	t.Parallel()
+
+	t.Run("first stall steers and persists; recovery clears intervention and completes", func(t *testing.T) {
+		t.Parallel()
+		stateDir := t.TempDir()
+		mainSteps := []func(llm.Request) llm.Response{
+			func(llm.Request) llm.Response { return agenttest.ToolCallResponse(communicateCall("c1", "attempt 1")) },
+			func(llm.Request) llm.Response { return agenttest.ToolCallResponse(communicateCall("c2", "attempt 2")) },
+			func(llm.Request) llm.Response { return agenttest.ToolCallResponse(communicateCall("c3", "attempt 3")) },
+			// Turn 4 (after intervention): agent changes approach and edits a file.
+			func(llm.Request) llm.Response { return agenttest.ToolCallResponse(writeFileCall("w1", "fixed.txt", "ok")) },
+			func(llm.Request) llm.Response { return agenttest.ToolCallResponse(communicateCall("c4", "pivoted")) },
+			// Turn 5: completes goal.
+			func(llm.Request) llm.Response { return agenttest.ToolCallResponse(updateGoalCall("ug1", "complete")) },
+			func(llm.Request) llm.Response { return agenttest.ToolCallResponse(communicateCall("c5", "done")) },
+		}
+		evalSteps := []func(llm.Request) llm.Response{
+			func(llm.Request) llm.Response {
+				return goalEvalResponse(goal.ProgressStalled, "sentinel_ev_first", "sentinel_next_pivot", "stall_key_1")
+			},
+			func(req llm.Request) llm.Response {
+				body := req.Messages[1].Text()
+				if !strings.Contains(body, "sentinel_ev_first") || !strings.Contains(body, "sentinel_next_pivot") || !strings.Contains(body, "fixed.txt") {
+					t.Errorf("post-intervention eval missing hydrated history or prior intervention context")
+				}
+				return goalEvalResponse(goal.ProgressProgressing, "pivoted and wrote fixed.txt", "", "")
+			},
+		}
+
+		sess, evalAdapter := newGoalClassifierSession(t, mainSteps, evalSteps, withStateDir(stateDir))
+		sess.getOrCreateGoalStore().Set("fix the defect", time.Now())
+
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second) // TRIPWIRE: scripted in-process adapters.
+		defer cancel()
+		if _, err := sess.ProcessInputKind(ctx, "continue", nil, EntryContinuation); err != nil {
+			t.Fatalf("ProcessInputKind: %v", err)
+		}
+
+		if snap := goalSnapshot(t, sess); snap.Status != goal.StatusComplete {
+			t.Fatalf("goal status = %q, want complete after recovery", snap.Status)
+		}
+		if got := len(evalAdapter.Requests()); got != 2 {
+			t.Fatalf("classifier calls = %d, want 2 (turn 3 stall + turn 4 post-intervention)", got)
+		}
+
+		// Verify the intervention steering entered durable history with evidence
+		// and next step (hydrate stubbed turns the same way readers do).
+		sawIntervention := false
+		var steering []string
+		for _, turn := range sess.hydrateResidentTurns(func(t schema.Turn) bool { return t.Kind == schema.TurnSteering }) {
+			txt := turn.Message.Text()
+			steering = append(steering, txt)
+			if strings.Contains(txt, "sentinel_ev_first") && strings.Contains(txt, "sentinel_next_pivot") {
+				sawIntervention = true
+				break
+			}
+		}
+		if !sawIntervention {
+			t.Fatalf("stall intervention steering turn missing evidence/next_step sentinels; steering turns=%q", steering)
+		}
+	})
+
+	t.Run("persistent stall after intervention blocks with concrete impediment and persists", func(t *testing.T) {
+		t.Parallel()
+		stateDir := t.TempDir()
+		mainSteps := []func(llm.Request) llm.Response{
+			func(llm.Request) llm.Response { return agenttest.ToolCallResponse(communicateCall("c1", "try 1")) },
+			func(llm.Request) llm.Response { return agenttest.ToolCallResponse(communicateCall("c2", "try 2")) },
+			func(llm.Request) llm.Response { return agenttest.ToolCallResponse(communicateCall("c3", "try 3")) },
+			func(llm.Request) llm.Response { return agenttest.ToolCallResponse(communicateCall("c4", "still stuck")) },
+			func(llm.Request) llm.Response {
+				t.Errorf("loop continued after persistent stall block")
+				return llm.Response{}
+			},
+		}
+		evalSteps := []func(llm.Request) llm.Response{
+			func(llm.Request) llm.Response {
+				return goalEvalResponse(goal.ProgressStalled, "sentinel_initial_stall", "try alternate path", "blocked_key")
+			},
+			func(llm.Request) llm.Response {
+				return goalEvalResponse(goal.ProgressStalled, "sentinel_persistent_impediment", "", "blocked_key")
+			},
+		}
+
+		sess, _ := newGoalClassifierSession(t, mainSteps, evalSteps, withStateDir(stateDir))
+		collect := drainEvents(sess)
+		sess.getOrCreateGoalStore().Set("deploy staging", time.Now())
+
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second) // TRIPWIRE: scripted in-process adapters.
+		defer cancel()
+		if _, err := sess.ProcessInputKind(ctx, "continue", nil, EntryContinuation); err != nil {
+			t.Fatalf("ProcessInputKind: %v", err)
+		}
+
+		snap := goalSnapshot(t, sess)
+		if snap.Status != goal.StatusBlocked || snap.StopReason != "sentinel_persistent_impediment" {
+			t.Fatalf("snapshot = %+v, want blocked with sentinel_persistent_impediment", snap)
+		}
+		meta, err := schema.LoadSessionMeta(stateDir, sess.ID())
+		if err != nil {
+			t.Fatalf("LoadSessionMeta: %v", err)
+		}
+		if meta.Goal == nil || meta.Goal.Status != string(goal.StatusBlocked) || meta.Goal.StopReason != "sentinel_persistent_impediment" {
+			t.Fatalf("persisted goal = %+v, want blocked with concrete impediment", meta.Goal)
+		}
+		sess.Close()
+		evs := collect()
+		if got := countGoalEnded(evs); got != 1 {
+			t.Fatalf("EventGoalEnded count = %d, want 1", got)
+		}
+		if d := lastGoalEnded(t, evs); d.Status != string(goal.StatusBlocked) || d.Reason != "sentinel_persistent_impediment" {
+			t.Fatalf("EventGoalEnded = %+v, want blocked/sentinel_persistent_impediment", d)
+		}
+	})
+}
+
+func TestGoalProgressClassifier_PeriodicMutatingCheckAndFailOpen(t *testing.T) {
+	t.Parallel()
+
+	t.Run("periodic check fires at turn 8 during sustained mutating churn", func(t *testing.T) {
+		t.Parallel()
+		var mainSteps []func(llm.Request) llm.Response
+		for i := range goal.ProgressCheckPeriodicTurns + 1 {
+			wID := fmt.Sprintf("w%d", i)
+			cID := fmt.Sprintf("c%d", i)
+			body := fmt.Sprintf("churn-%d", i)
+			mainSteps = append(mainSteps,
+				func(llm.Request) llm.Response { return agenttest.ToolCallResponse(writeFileCall(wID, "churn.txt", body)) },
+				func(llm.Request) llm.Response { return agenttest.ToolCallResponse(communicateCall(cID, "edited")) },
+			)
+		}
+		evalSteps := []func(llm.Request) llm.Response{
+			func(llm.Request) llm.Response {
+				return goalEvalResponse(goal.ProgressStalled, "churning same file without progress", "run tests and check failure", "edit_churn")
+			},
+			func(llm.Request) llm.Response {
+				return goalEvalResponse(goal.ProgressStalled, "continued churning same file after intervention", "", "edit_churn")
+			},
+		}
+
+		sess, evalAdapter := newGoalClassifierSession(t, mainSteps, evalSteps)
+		sess.getOrCreateGoalStore().Set("make tests pass", time.Now())
+
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second) // TRIPWIRE: scripted in-process adapters.
+		defer cancel()
+		if _, err := sess.ProcessInputKind(ctx, "continue", nil, EntryContinuation); err != nil {
+			t.Fatalf("ProcessInputKind: %v", err)
+		}
+
+		snap := goalSnapshot(t, sess)
+		if snap.Status != goal.StatusBlocked {
+			t.Fatalf("mutating churn goal status = %q, want blocked after periodic check + intervention", snap.Status)
+		}
+		if snap.Iterations != goal.ProgressCheckPeriodicTurns+1 {
+			t.Fatalf("Iterations = %d, want %d (turn 8 intervene + turn 9 block)", snap.Iterations, goal.ProgressCheckPeriodicTurns+1)
+		}
+		if got := len(evalAdapter.Requests()); got != 2 {
+			t.Fatalf("classifier calls = %d, want 2", got)
+		}
+	})
+
+	t.Run("provider error or uncertain verdict fails open", func(t *testing.T) {
+		t.Parallel()
+		mainSteps := []func(llm.Request) llm.Response{
+			func(llm.Request) llm.Response { return agenttest.ToolCallResponse(communicateCall("c1", "step 1")) },
+			func(llm.Request) llm.Response { return agenttest.ToolCallResponse(communicateCall("c2", "step 2")) },
+			func(llm.Request) llm.Response { return agenttest.ToolCallResponse(communicateCall("c3", "step 3")) },
+			func(llm.Request) llm.Response { return agenttest.ToolCallResponse(updateGoalCall("ug1", "complete")) },
+			func(llm.Request) llm.Response { return agenttest.ToolCallResponse(communicateCall("c4", "finished")) },
+		}
+
+		client := llm.NewClient()
+		client.Register(newFakeAdapter("openai", mainSteps...))
+		client.Register(&failingAdapter{name: "goal-eval", err: errors.New("provider unavailable")})
+		profile := WithCheapModel(NewOpenAIProfile("gpt-5.2"), "goal-eval/model")
+		sess := newSession(t, withClient(client), withProfile(profile), withDir(t.TempDir()))
+		sess.getOrCreateGoalStore().Set("continue despite eval outage", time.Now())
+
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second) // TRIPWIRE: scripted in-process adapters.
+		defer cancel()
+		if _, err := sess.ProcessInputKind(ctx, "continue", nil, EntryContinuation); err != nil {
+			t.Fatalf("ProcessInputKind: %v", err)
+		}
+
+		if snap := goalSnapshot(t, sess); snap.Status != goal.StatusComplete {
+			t.Fatalf("goal status after evaluator error = %q, want complete (fail open)", snap.Status)
+		}
+	})
+}
+
+func TestGoalProgressClassifier_WaitingAndConcurrentRetarget(t *testing.T) {
+	t.Parallel()
+
+	t.Run("waiting verdict parks only when wake-pending dependents exist", func(t *testing.T) {
+		t.Parallel()
+		mainSteps := []func(llm.Request) llm.Response{
+			func(llm.Request) llm.Response { return agenttest.ToolCallResponse(writeFileCall("w1", "a.txt", "1")) },
+			func(llm.Request) llm.Response { return agenttest.ToolCallResponse(communicateCall("c1", "step")) },
+			func(llm.Request) llm.Response { return agenttest.ToolCallResponse(updateGoalCall("ug1", "complete")) },
+			func(llm.Request) llm.Response { return agenttest.ToolCallResponse(communicateCall("c2", "done")) },
+		}
+		evalSteps := []func(llm.Request) llm.Response{
+			func(llm.Request) llm.Response {
+				return goalEvalResponse(goal.ProgressWaiting, "model says waiting but no dependent runs", "", "")
+			},
+		}
+
+		sess, _ := newGoalClassifierSession(t, mainSteps, evalSteps)
+		wireKickAndNotify(sess)
+		sess.getOrCreateGoalStore().Set("do not strand on empty wait", time.Now())
+		// Pre-load TurnsSinceEval so turn 1 triggers evaluation.
+		ps, _ := sess.getOrCreateGoalStore().PersistState()
+		ps.TurnsSinceEval = goal.ProgressCheckPeriodicTurns - 1
+		sess.getOrCreateGoalStore().RestoreState(ps)
+
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second) // TRIPWIRE: scripted in-process adapters.
+		defer cancel()
+		if _, err := sess.ProcessInputKind(ctx, "continue", nil, EntryContinuation); err != nil {
+			t.Fatalf("ProcessInputKind: %v", err)
+		}
+		if snap := goalSnapshot(t, sess); snap.Status != goal.StatusComplete {
+			t.Fatalf("goal status = %q, want complete (waiting without wake-pending dependents must not strand)", snap.Status)
+		}
+	})
+
+	t.Run("retarget during in-flight classifier call drops stale stalled verdict", func(t *testing.T) {
+		t.Parallel()
+		var sess *Session
+		var once sync.Once
+		evalSteps := []func(llm.Request) llm.Response{
+			func(llm.Request) llm.Response {
+				once.Do(func() {
+					_, _ = sess.SetGoal(context.Background(), "brand new objective")
+				})
+				return goalEvalResponse(goal.ProgressStalled, "stale stall for old goal", "", "old_stall")
+			},
+		}
+		sess, _ = newGoalClassifierSession(t, nil, evalSteps)
+		sess.getOrCreateGoalStore().Set("old objective", time.Now())
+		// Pre-arm an intervention + trigger threshold on the old goal so a stale
+		// stalled verdict would have blocked it if not dropped.
+		store := sess.getOrCreateGoalStore()
+		store.RecordContinuation(false, time.Now())
+		store.ApplyProgressAssessment(goal.ProgressVerdict{Status: goal.ProgressStalled, Evidence: "prior"}, time.Now())
+
+		prompt, ok := sess.armGoalContinuation(context.Background(), false, true, false)
+		if !ok || !strings.Contains(prompt, "brand new objective") {
+			t.Fatalf("armGoalContinuation after concurrent retarget = (%q, %v), want active continuation for new objective", prompt, ok)
+		}
+		if snap := goalSnapshot(t, sess); snap.Status != goal.StatusActive || snap.Objective != "brand new objective" {
+			t.Fatalf("goal after concurrent retarget = %+v, want active brand new objective", snap)
+		}
+	})
+}
+
+func TestGoalProgressClassifier_IntraTurnLoopDetectionTriggersImmediately(t *testing.T) {
+	t.Parallel()
+	evalSteps := []func(llm.Request) llm.Response{
+		func(req llm.Request) llm.Response {
+			if !strings.Contains(req.Messages[1].Text(), "loop_detected_this_turn: true") {
+				t.Errorf("expected loop_detected_this_turn: true in runtime_state")
+			}
+			return goalEvalResponse(goal.ProgressStalled, "loop detected in tool batch", "change tool arguments", "tool_loop")
+		},
+	}
+	sess, evalAdapter := newGoalClassifierSession(t, nil, evalSteps)
+	sess.getOrCreateGoalStore().Set("stop looping", time.Now())
+
+	// Even on turn 1 with progressed=true, loopDetected=true triggers evaluation immediately.
+	if _, ok := sess.armGoalContinuation(context.Background(), true, true, true); !ok {
+		t.Fatal("first stall intervention must keep goal active")
+	}
+	if got := len(evalAdapter.Requests()); got != 1 {
+		t.Fatalf("classifier calls on loopDetected=true = %d, want 1", got)
+	}
+	eval, ok := sess.getOrCreateGoalStore().EvaluationSnapshot()
+	if !ok || eval.StallIntervention == nil || eval.StallIntervention.ImpedimentKey != "tool_loop" {
+		t.Fatalf("expected recorded StallIntervention after loop-triggered stall, got %+v ok=%v", eval, ok)
+	}
+}
+
+type failingAdapter struct {
+	name string
+	err  error
+}
+
+func (a *failingAdapter) Name() string { return a.name }
+func (a *failingAdapter) Complete(context.Context, llm.Request) (llm.Response, error) {
+	return llm.Response{}, a.err
+}
+func (a *failingAdapter) Stream(context.Context, llm.Request) (llm.Stream, error) {
+	return nil, a.err
+}

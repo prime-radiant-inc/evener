@@ -37,12 +37,12 @@ func FuzzGoalLifecycleProgram(f *testing.F) {
 		if snap, active := store.RecordContinuation(true, start.Add(time.Second)); !active || snap.Status != StatusActive || snap.NoProgressStreak != 0 || snap.Iterations != 1 {
 			t.Fatalf("progress continuation = %+v active=%v", snap, active)
 		}
-		objective0, status0, reason0, iterations0, streak0, progressed0, created0, updated0, ok := store.PersistSnapshot()
+		persisted, ok := store.PersistState()
 		if !ok {
 			t.Fatal("active goal did not persist")
 		}
 		restored := NewStore()
-		restored.Restore(objective0, status0, reason0, iterations0, streak0, progressed0, created0, updated0)
+		restored.RestoreState(persisted)
 		if snap, ok := restored.Snapshot(); !ok || snap.Objective != objective || snap.Status != StatusActive || snap.Iterations != 1 || snap.NoProgressStreak != 0 {
 			t.Fatalf("restored active snapshot = %+v ok=%v", snap, ok)
 		}
@@ -52,15 +52,20 @@ func FuzzGoalLifecycleProgram(f *testing.F) {
 		if snap, active := neverProgressed.RecordContinuation(false, start.Add(time.Second)); !active || snap.NoProgressStreak != 1 {
 			t.Fatalf("never-progress continuation = %+v active=%v", snap, active)
 		}
-		for i := 0; i < NoProgressLimit; i++ {
+		for i := range ProgressCheckNonMutatingTurns {
 			snap, active := store.RecordContinuation(false, start.Add(time.Duration(i+2)*time.Second))
-			wantActive := i < NoProgressLimit-1
-			if active != wantActive {
-				t.Fatalf("no-progress turn %d active=%v, want %v", i, active, wantActive)
+			if !active || snap.Status != StatusActive {
+				t.Fatalf("non-mutating turn %d unexpectedly blocked without assessment: %+v active=%v", i, snap, active)
 			}
-			if !wantActive && (snap.Status != StatusBlocked || snap.StopReason != "no progress") {
-				t.Fatalf("no-progress terminal snapshot = %+v", snap)
-			}
+		}
+		if !store.ShouldEvaluateProgress(false) {
+			t.Fatal("expected ShouldEvaluateProgress after ProgressCheckNonMutatingTurns")
+		}
+		if snap, outcome := store.ApplyProgressAssessment(ProgressVerdict{Status: ProgressStalled, Evidence: "first stall", NextStep: "pivot"}, start.Add(6*time.Second)); outcome != OutcomeIntervene || snap.Status != StatusActive {
+			t.Fatalf("first stall = (%+v, %v), want active/OutcomeIntervene", snap, outcome)
+		}
+		if snap, outcome := store.ApplyProgressAssessment(ProgressVerdict{Status: ProgressStalled, Evidence: "persistent impediment"}, start.Add(7*time.Second)); outcome != OutcomeBlocked || snap.Status != StatusBlocked || snap.StopReason != "persistent impediment" {
+			t.Fatalf("second stall = (%+v, %v), want blocked/OutcomeBlocked", snap, outcome)
 		}
 		if snap, active := store.RecordContinuation(true, start.Add(10*time.Second)); active || snap.Status != StatusBlocked {
 			t.Fatalf("terminal continuation changed state: %+v active=%v", snap, active)
@@ -69,7 +74,7 @@ func FuzzGoalLifecycleProgram(f *testing.F) {
 			t.Fatal("SetTerminal replaced an auto-blocked goal")
 		}
 		terminal, reported := store.TakeTerminalReport()
-		if !reported || terminal.Status != StatusBlocked || terminal.StopReason != "no progress" {
+		if !reported || terminal.Status != StatusBlocked || terminal.StopReason != "persistent impediment" {
 			t.Fatalf("terminal report = %+v reported=%v", terminal, reported)
 		}
 		if _, reported := store.TakeTerminalReport(); reported {
@@ -101,7 +106,7 @@ func assertFuzzGoalAbsent(t *testing.T, store *Store, phase string) {
 	if snap, ok := store.Snapshot(); ok || snap != (Snapshot{}) {
 		t.Fatalf("%s Snapshot = %+v ok=%v, want no goal", phase, snap, ok)
 	}
-	if objective, status, reason, iterations, streak, progressed, created, updated, ok := store.PersistSnapshot(); ok || objective != "" || status != "" || reason != "" || iterations != 0 || streak != 0 || progressed || !created.IsZero() || !updated.IsZero() {
-		t.Fatalf("%s PersistSnapshot returned goal data", phase)
+	if ps, ok := store.PersistState(); ok || ps != (PersistedState{}) {
+		t.Fatalf("%s PersistState returned goal data: %+v", phase, ps)
 	}
 }

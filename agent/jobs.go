@@ -13,6 +13,7 @@ import (
 	"regexp"
 	"slices"
 	"sort"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -423,6 +424,35 @@ func (jm *jobManager) hasSupervisedRunningJobs() bool {
 		}
 	}
 	return false
+}
+
+// runningBackgroundShellSummaries returns bounded summaries of live owned
+// background shells for the goal progress evaluator's [runtime_state] header.
+func (jm *jobManager) runningBackgroundShellSummaries() []string {
+	if jm == nil {
+		return nil
+	}
+	jm.mu.Lock()
+	defer jm.mu.Unlock()
+	var ids []string
+	for id, run := range jm.running {
+		if run != nil && isOwnedDrainJob(run.rec, jm.sessionID) && run.rec.Background && run.terminal == nil {
+			ids = append(ids, id)
+		}
+	}
+	if len(ids) == 0 {
+		return nil
+	}
+	slices.Sort(ids)
+	if len(ids) > goalProgressMaxShellSummaries {
+		ids = ids[:goalProgressMaxShellSummaries]
+	}
+	out := make([]string, 0, len(ids))
+	for _, id := range ids {
+		cmd := limitWatchText(strings.Join(strings.Fields(jm.running[id].rec.Command), " "), goalProgressMaxShellCommandRunes)
+		out = append(out, id+": "+cmd)
+	}
+	return out
 }
 
 // runningShellGuaranteesFutureWakeLocked reports whether an owned live shell in

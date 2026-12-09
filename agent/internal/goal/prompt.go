@@ -20,8 +20,9 @@ result tool — does NOT end the goal. After each turn you will automatically be
 continue until you call ` + "`update_goal`" + ` — if you stop making concrete progress the loop ends on
 its own. When the objective
 is genuinely achieved and verified, you MUST call ` + "`update_goal`" + ` with status "complete". Do
-not rely on simply saying you are done. Reading and planning alone do not count as progress —
-make a concrete change each turn, or the loop may stop on a no-progress check.
+not rely on simply saying you are done. Useful investigation, analysis, planning, and review count
+as progress alongside code changes. If progress stalls, the loop prompts you to reassess before
+stopping.
 
 Continuation behavior: This goal persists across turns. Keep the full objective intact; if
 it cannot be finished now, make concrete progress toward the real requested end state and

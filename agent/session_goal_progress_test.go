@@ -127,11 +127,15 @@ func TestGoalNoProgressBreakerIgnoresFailedAndUnknownMutations(t *testing.T) {
 				return agenttest.CommunicateResponse(true, "done")
 			}
 			sess, _, _ := newBudgetSession(t, SessionConfig{MaxToolRoundsPerInput: 5}, responder)
+			wireGoalClassifier(sess,
+				goal.ProgressVerdict{Status: goal.ProgressStalled, Evidence: "failed mutation attempts", NextStep: "check arguments", ImpedimentKey: "failed_mutation"},
+				goal.ProgressVerdict{Status: goal.ProgressStalled, Evidence: "persistent failed mutations", ImpedimentKey: "failed_mutation"},
+			)
 			store := sess.getOrCreateGoalStore()
 			store.Set("ship it", sess.sclock().Now())
 
 			continued := true
-			for i := 0; continued && i < goal.NeverProgressedLimit+1; i++ {
+			for i := 0; continued && i < goal.ProgressCheckNonMutatingTurns+2; i++ {
 				_, progressed, err := sess.processOneInput(context.Background(), "continue", nil, EntryContinuation, nil)
 				if err != nil {
 					t.Fatalf("continuation turn %d: %v", i, err)
@@ -139,7 +143,7 @@ func TestGoalNoProgressBreakerIgnoresFailedAndUnknownMutations(t *testing.T) {
 				if progressed {
 					t.Fatalf("continuation turn %d credited progress for %s", i, tc.name)
 				}
-				_, continued = sess.armGoalContinuation(progressed, true)
+				_, continued = sess.armGoalContinuation(context.Background(), progressed, true, false)
 			}
 			snap, ok := store.Snapshot()
 			if !ok || snap.Status != goal.StatusBlocked {
@@ -181,7 +185,7 @@ func TestGoalProgressCreditsAnExecutedSuccessfulMutation(t *testing.T) {
 	if !progressed {
 		t.Fatal("an executed successful write_file did not count as goal progress")
 	}
-	if _, continued := sess.armGoalContinuation(progressed, true); !continued {
+	if _, continued := sess.armGoalContinuation(context.Background(), progressed, true, false); !continued {
 		t.Fatal("a progressing goal should continue")
 	}
 	if snap, _ := store.Snapshot(); snap.NoProgressStreak != 0 {
@@ -189,10 +193,10 @@ func TestGoalProgressCreditsAnExecutedSuccessfulMutation(t *testing.T) {
 	}
 }
 
-// Long legitimate read-only investigation keeps the larger never-progressed
-// allowance; once a real mutation lands, a short stall reaches the stricter
-// limit. This pins the two-tier breaker the stricter signal must not skew.
-func TestGoalTwoTierAllowanceSurvivesReadOnlyInvestigation(t *testing.T) {
+// Legitimate read-only investigation evaluated as progressing keeps running
+// without blocking; once a real stall persists after intervention, the goal
+// blocks cleanly.
+func TestGoalReadOnlyInvestigationSurvivesWhileStallBlocks(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
 	readPath := filepath.Join(dir, "readme.txt")
@@ -221,35 +225,40 @@ func TestGoalTwoTierAllowanceSurvivesReadOnlyInvestigation(t *testing.T) {
 		return agenttest.CommunicateResponse(true, "done")
 	}
 	sess, _, _ := newBudgetSession(t, SessionConfig{MaxToolRoundsPerInput: 5}, responder)
+	wireGoalClassifier(sess,
+		goal.ProgressVerdict{Status: goal.ProgressProgressing, Evidence: "legitimate read-only investigation"},
+		goal.ProgressVerdict{Status: goal.ProgressStalled, Evidence: "stalled after edit", NextStep: "pivot", ImpedimentKey: "post_edit_stall"},
+		goal.ProgressVerdict{Status: goal.ProgressStalled, Evidence: "persistent post-edit stall", ImpedimentKey: "post_edit_stall"},
+	)
 	store := sess.getOrCreateGoalStore()
 	store.Set("ship it", sess.sclock().Now())
 
-	for i := range 8 {
+	for i := range 9 {
 		_, progressed, err := sess.processOneInput(context.Background(), "continue", nil, EntryContinuation, nil)
 		if err != nil {
 			t.Fatalf("continuation turn %d: %v", i, err)
 		}
-		_, continued := sess.armGoalContinuation(progressed, true)
+		_, continued := sess.armGoalContinuation(context.Background(), progressed, true, false)
 		switch i {
 		case 3:
 			snap, _ := store.Snapshot()
-			if progressed || snap.Status != goal.StatusActive || snap.NoProgressStreak != 4 {
-				t.Fatalf("after 4 read-only turns: progressed=%t snapshot=%+v, want active streak 4 under NeverProgressedLimit=%d", progressed, snap, goal.NeverProgressedLimit)
+			if progressed || snap.Status != goal.StatusActive || snap.NoProgressStreak != 1 {
+				t.Fatalf("after 4 read-only turns (eval progressing at turn 3): progressed=%t snapshot=%+v, want active streak 1", progressed, snap)
 			}
 		case 4:
 			snap, _ := store.Snapshot()
 			if !progressed || snap.NoProgressStreak != 0 {
 				t.Fatalf("successful mutation: progressed=%t streak=%d, want progress and streak reset", progressed, snap.NoProgressStreak)
 			}
-		case 7:
+		case 8:
 			if continued {
-				t.Fatal("goal continued past the stricter no-progress limit")
+				t.Fatal("goal continued past persistent second stall")
 			}
 		}
 	}
 	snap, _ := store.Snapshot()
-	if snap.Status != goal.StatusBlocked || snap.NoProgressStreak != goal.NoProgressLimit {
-		t.Fatalf("goal after a stall past the mutation = %+v, want blocked at streak %d", snap, goal.NoProgressLimit)
+	if snap.Status != goal.StatusBlocked || snap.StopReason != "persistent post-edit stall" {
+		t.Fatalf("goal after persistent stall = %+v, want blocked with concrete impediment", snap)
 	}
 }
 
@@ -290,6 +299,10 @@ func TestGoalNoProgressBreakerIgnoresShellLaunchFailures(t *testing.T) {
 		t.Fatalf("NewSession: %v", err)
 	}
 	t.Cleanup(sess.Close)
+	wireGoalClassifier(sess,
+		goal.ProgressVerdict{Status: goal.ProgressStalled, Evidence: "shell launch failed repeatedly", NextStep: "check command", ImpedimentKey: "shell_launch"},
+		goal.ProgressVerdict{Status: goal.ProgressStalled, Evidence: "shell launch still failing", ImpedimentKey: "shell_launch"},
+	)
 	store := sess.getOrCreateGoalStore()
 	store.Set("ship it", sess.sclock().Now())
 
@@ -301,11 +314,11 @@ func TestGoalNoProgressBreakerIgnoresShellLaunchFailures(t *testing.T) {
 		if progressed {
 			t.Fatalf("continuation turn %d credited a failed shell launch as progress", turn)
 		}
-		if _, continued := sess.armGoalContinuation(progressed, true); !continued {
+		if _, continued := sess.armGoalContinuation(context.Background(), progressed, true, false); !continued {
 			break
 		}
-		if turn > goal.NeverProgressedLimit {
-			t.Fatal("goal did not reach the no-progress breaker")
+		if turn > goal.ProgressCheckNonMutatingTurns+2 {
+			t.Fatal("goal did not reach the stall block")
 		}
 	}
 	if snap, _ := store.Snapshot(); snap.Status != goal.StatusBlocked {
@@ -350,6 +363,10 @@ func TestGoalNoProgressBreakerIgnoresShellWaitFailures(t *testing.T) {
 		t.Fatalf("NewSession: %v", err)
 	}
 	t.Cleanup(sess.Close)
+	wireGoalClassifier(sess,
+		goal.ProgressVerdict{Status: goal.ProgressStalled, Evidence: "shell wait failed repeatedly", NextStep: "inspect stream error", ImpedimentKey: "shell_wait"},
+		goal.ProgressVerdict{Status: goal.ProgressStalled, Evidence: "shell wait still failing", ImpedimentKey: "shell_wait"},
+	)
 	store := sess.getOrCreateGoalStore()
 	store.Set("ship it", sess.sclock().Now())
 
@@ -361,11 +378,11 @@ func TestGoalNoProgressBreakerIgnoresShellWaitFailures(t *testing.T) {
 		if progressed {
 			t.Fatalf("continuation turn %d credited a failed shell wait as progress", turn)
 		}
-		if _, continued := sess.armGoalContinuation(progressed, true); !continued {
+		if _, continued := sess.armGoalContinuation(context.Background(), progressed, true, false); !continued {
 			break
 		}
-		if turn > goal.NeverProgressedLimit {
-			t.Fatal("goal did not reach the no-progress breaker")
+		if turn > goal.ProgressCheckNonMutatingTurns+2 {
+			t.Fatal("goal did not reach the stall block")
 		}
 	}
 	if snap, _ := store.Snapshot(); snap.Status != goal.StatusBlocked {
@@ -420,6 +437,10 @@ func TestGoalNoProgressBreakerIgnoresDelegateSendConstructionFailures(t *testing
 		t.Fatalf("register delegate_send stub: %v", err)
 	}
 	store := sess.getOrCreateGoalStore()
+	wireGoalClassifier(sess,
+		goal.ProgressVerdict{Status: goal.ProgressStalled, Evidence: "delegate restore failed repeatedly", NextStep: "stop retrying cold target", ImpedimentKey: "delegate_restore"},
+		goal.ProgressVerdict{Status: goal.ProgressStalled, Evidence: "delegate restore still failing", ImpedimentKey: "delegate_restore"},
+	)
 	store.Set("ship it", sess.sclock().Now())
 
 	for turn := 0; ; turn++ {
@@ -430,11 +451,11 @@ func TestGoalNoProgressBreakerIgnoresDelegateSendConstructionFailures(t *testing
 		if progressed {
 			t.Fatalf("continuation turn %d credited a failed delegate restore as progress", turn)
 		}
-		if _, continued := sess.armGoalContinuation(progressed, true); !continued {
+		if _, continued := sess.armGoalContinuation(context.Background(), progressed, true, false); !continued {
 			break
 		}
-		if turn > goal.NeverProgressedLimit {
-			t.Fatal("goal did not reach the no-progress breaker")
+		if turn > goal.ProgressCheckNonMutatingTurns+2 {
+			t.Fatal("goal did not reach the stall block")
 		}
 	}
 	if snap, _ := store.Snapshot(); snap.Status != goal.StatusBlocked {

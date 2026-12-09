@@ -83,49 +83,36 @@ func FuzzGoalStoreTerminalPersistence(f *testing.F) {
 }
 
 type fuzzGoalPersistence struct {
-	objective        string
-	status           string
-	stopReason       string
-	iterations       int
-	noProgressStreak int
-	madeProgressOnce bool
-	created          time.Time
-	updated          time.Time
-	ok               bool
+	state PersistedState
+	ok    bool
 }
 
 func captureFuzzGoal(store *Store) fuzzGoalPersistence {
-	objective, status, stopReason, iterations, noProgressStreak, madeProgressOnce, created, updated, ok := store.PersistSnapshot()
-	return fuzzGoalPersistence{
-		objective:        objective,
-		status:           status,
-		stopReason:       stopReason,
-		iterations:       iterations,
-		noProgressStreak: noProgressStreak,
-		madeProgressOnce: madeProgressOnce,
-		created:          created,
-		updated:          updated,
-		ok:               ok,
-	}
+	state, ok := store.PersistState()
+	return fuzzGoalPersistence{state: state, ok: ok}
 }
 
 func restoreFuzzGoal(store *Store, persisted fuzzGoalPersistence) {
-	store.Restore(
-		persisted.objective,
-		persisted.status,
-		persisted.stopReason,
-		persisted.iterations,
-		persisted.noProgressStreak,
-		persisted.madeProgressOnce,
-		persisted.created,
-		persisted.updated,
-	)
+	store.RestoreState(persisted.state)
 }
 
 func assertFuzzGoalPersistence(t *testing.T, phase string, got, want fuzzGoalPersistence) {
 	t.Helper()
-	if got != want {
+	if got.ok != want.ok ||
+		got.state.Objective != want.state.Objective ||
+		got.state.Status != want.state.Status ||
+		got.state.StopReason != want.state.StopReason ||
+		got.state.Iterations != want.state.Iterations ||
+		got.state.NoProgressStreak != want.state.NoProgressStreak ||
+		got.state.TurnsSinceEval != want.state.TurnsSinceEval ||
+		got.state.MadeProgressOnce != want.state.MadeProgressOnce ||
+		!got.state.CreatedAt.Equal(want.state.CreatedAt) ||
+		!got.state.UpdatedAt.Equal(want.state.UpdatedAt) ||
+		(got.state.StallIntervention == nil) != (want.state.StallIntervention == nil) {
 		t.Fatalf("%s persistence = %+v, want %+v", phase, got, want)
+	}
+	if got.state.StallIntervention != nil && *got.state.StallIntervention != *want.state.StallIntervention {
+		t.Fatalf("%s stall intervention = %+v, want %+v", phase, *got.state.StallIntervention, *want.state.StallIntervention)
 	}
 }
 

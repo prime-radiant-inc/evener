@@ -2,6 +2,7 @@
 package goal
 
 import (
+	"strings"
 	"sync"
 	"time"
 
@@ -19,30 +20,106 @@ const (
 	StatusBlocked  = appwire.GoalStatusBlocked
 )
 
-// Caps. See spec §1. There is no iteration cap — the no-progress breaker is the
-// sole automatic stop, and it is two-tier: a goal that has worked then stalled
-// stops after NoProgressLimit consecutive no-progress turns; a goal that has never
-// made a mutating tool call gets more leading-investigation room
-// (NeverProgressedLimit) but is still bounded, so a read-only goal that never
-// self-declares cannot run forever. GoalTurnMaxRounds bounds the tool rounds within
-// a single goal turn.
+// Caps and evaluation cadence. There is no iteration cap — progress is judged
+// semantically by the goal progress evaluator rather than by mutation count
+// alone, so useful read-only investigation, planning, and review stay active.
+// ProgressCheckNonMutatingTurns triggers evaluation after consecutive
+// non-mutating continuation turns; ProgressCheckPeriodicTurns triggers periodic
+// checks during sustained mutating work to catch fruitless edit churn.
+// GoalTurnMaxRounds bounds the tool rounds within a single goal turn.
 const (
-	NoProgressLimit      = 3
-	NeverProgressedLimit = 6
-	GoalTurnMaxRounds    = 30
+	ProgressCheckNonMutatingTurns = 3
+	ProgressCheckPeriodicTurns    = 8
+	GoalTurnMaxRounds             = 30
 )
+
+// ProgressStatus is the structured verdict returned by the goal progress
+// evaluator.
+type ProgressStatus string
+
+const (
+	ProgressProgressing ProgressStatus = "progressing"
+	ProgressWaiting     ProgressStatus = "waiting"
+	ProgressStalled     ProgressStatus = "stalled"
+	ProgressUncertain   ProgressStatus = "uncertain"
+)
+
+// ProgressVerdict is the parsed outcome of one goal progress evaluation.
+type ProgressVerdict struct {
+	Status        ProgressStatus
+	Evidence      string
+	NextStep      string
+	ImpedimentKey string
+}
+
+// ProgressOutcome is the drain-gate action produced by ApplyProgressAssessment.
+type ProgressOutcome int
+
+const (
+	OutcomeContinue ProgressOutcome = iota
+	OutcomeWait
+	OutcomeIntervene
+	OutcomeBlocked
+)
+
+// StallIntervention records the first supported stall finding so a later
+// assessment can examine progress since the intervention before blocking.
+type StallIntervention struct {
+	Evidence      string
+	NextStep      string
+	ImpedimentKey string
+	IterationAt   int
+	At            time.Time
+}
+
+func cloneStallIntervention(in *StallIntervention) *StallIntervention {
+	if in == nil {
+		return nil
+	}
+	cp := *in
+	return &cp
+}
 
 // Goal is the per-session objective. Guarded by Store.mu.
 type Goal struct {
-	Objective        string
-	Status           Status
-	Iterations       int    // goal continuation turns taken
-	NoProgressStreak int    // consecutive goal turns with no mutating tool call
-	madeProgressOnce bool   // false until the first mutating turn; selects which no-progress limit applies
-	StopReason       string // set on blocked or error termination
-	reported         bool   // terminal report (EventGoalEnded) already emitted once
-	CreatedAt        time.Time
-	UpdatedAt        time.Time
+	Objective         string
+	Status            Status
+	Iterations        int                // goal continuation turns taken
+	NoProgressStreak  int                // consecutive continuation turns without a successful mutation or progressing evaluation
+	TurnsSinceEval    int                // continuation turns since the last progress evaluation
+	madeProgressOnce  bool               // whether the goal has ever executed a mutating tool call
+	StallIntervention *StallIntervention // non-nil after the first supported stall finding until recovery or block
+	StopReason        string             // set on blocked or error termination
+	reported          bool               // terminal report (EventGoalEnded) already emitted once
+	CreatedAt         time.Time
+	UpdatedAt         time.Time
+}
+
+// EvalState is the immutable goal snapshot passed to the out-of-lock progress
+// evaluator and compared on re-entry so cleared or retargeted goals drop stale
+// verdicts.
+type EvalState struct {
+	Objective         string
+	Iterations        int
+	NoProgressStreak  int
+	TurnsSinceEval    int
+	StallIntervention *StallIntervention
+	CreatedAt         time.Time
+}
+
+// PersistedState is the full-fidelity serializable form of Goal stored in
+// SessionMeta. "reported" is intentionally omitted; it is runtime-only state.
+type PersistedState struct {
+	Objective         string
+	Status            string
+	StopReason        string
+	Iterations        int
+	NoProgressStreak  int
+	TurnsSinceEval    int
+	MadeProgressOnce  bool
+	StallIntervention *StallIntervention
+	CreatedAt         time.Time
+	UpdatedAt         time.Time
 }
 
 // Snapshot is an immutable value copy of the goal for read surfaces (the status
@@ -146,13 +223,10 @@ func (s *Store) TakeTerminalReport() (Snapshot, bool) {
 	return s.snapLocked(), true
 }
 
-// RecordContinuation folds one finished goal turn's progress signal into the streak
-// and increments Iterations. Returns the post-update snapshot and whether the goal is
-// still active (i.e. whether the gate should issue another continuation).
-//
-// Every no-progress turn accrues NoProgressStreak; a progressed turn resets it.
-// The block threshold is two-tier (NoProgressLimit once the goal has made a mutating
-// call, the larger NeverProgressedLimit while it never has).
+// RecordContinuation folds one finished goal turn's mutation signal into the
+// goal counters and increments Iterations and TurnsSinceEval. Returns the
+// post-update snapshot and whether the goal is still active. Mutation absence
+// alone never blocks the goal — progress evaluation decides stalls.
 func (s *Store) RecordContinuation(progressed bool, now time.Time) (Snapshot, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -164,6 +238,7 @@ func (s *Store) RecordContinuation(progressed bool, now time.Time) (Snapshot, bo
 		return s.snapLocked(), false
 	}
 	g.Iterations++
+	g.TurnsSinceEval++
 	g.UpdatedAt = now
 	if progressed {
 		g.madeProgressOnce = true
@@ -171,18 +246,102 @@ func (s *Store) RecordContinuation(progressed bool, now time.Time) (Snapshot, bo
 	} else {
 		g.NoProgressStreak++
 	}
-	// Two-tier bound: stop quickly once the goal has worked then stalled
-	// (NoProgressLimit); give a never-progressing goal more leading room
-	// (NeverProgressedLimit) but still bound it so it cannot run forever.
-	limit := NoProgressLimit
-	if !g.madeProgressOnce {
-		limit = NeverProgressedLimit
+	return s.snapLocked(), true
+}
+
+// ShouldEvaluateProgress reports whether the active goal is due for a semantic
+// progress evaluation: on every turn following an active stall intervention,
+// immediately when intra-turn loop detection fired, after
+// ProgressCheckNonMutatingTurns consecutive non-mutating turns, or every
+// ProgressCheckPeriodicTurns turns during sustained mutating work.
+func (s *Store) ShouldEvaluateProgress(loopDetected bool) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.goal == nil || s.goal.Status != StatusActive {
+		return false
 	}
-	if g.NoProgressStreak >= limit {
+	g := s.goal
+	return g.StallIntervention != nil ||
+		loopDetected ||
+		g.NoProgressStreak >= ProgressCheckNonMutatingTurns ||
+		g.TurnsSinceEval >= ProgressCheckPeriodicTurns
+}
+
+// EvaluationSnapshot captures the active goal's identity and evaluation context
+// so the caller can run the progress evaluator outside Store and Session locks.
+func (s *Store) EvaluationSnapshot() (EvalState, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.goal == nil || s.goal.Status != StatusActive {
+		return EvalState{}, false
+	}
+	g := s.goal
+	return EvalState{
+		Objective:         g.Objective,
+		Iterations:        g.Iterations,
+		NoProgressStreak:  g.NoProgressStreak,
+		TurnsSinceEval:    g.TurnsSinceEval,
+		StallIntervention: cloneStallIntervention(g.StallIntervention),
+		CreatedAt:         g.CreatedAt,
+	}, true
+}
+
+// ApplyProgressAssessment folds one semantic progress evaluation verdict into
+// the active goal. Progressing clears any prior stall intervention and resets
+// streaks; waiting yields OutcomeWait; a first stalled verdict records the
+// intervention and yields OutcomeIntervene so the agent can change approach; a
+// subsequent stalled verdict while an intervention is active blocks the goal
+// with the concrete impediment as StopReason; uncertain/unrecognized verdicts
+// fail open while preserving any active intervention.
+func (s *Store) ApplyProgressAssessment(verdict ProgressVerdict, now time.Time) (Snapshot, ProgressOutcome) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.goal == nil {
+		return Snapshot{}, OutcomeBlocked
+	}
+	g := s.goal
+	if g.Status != StatusActive {
+		return s.snapLocked(), OutcomeBlocked
+	}
+	g.TurnsSinceEval = 0
+	g.UpdatedAt = now
+	switch verdict.Status {
+	case ProgressProgressing:
+		g.NoProgressStreak = 0
+		g.StallIntervention = nil
+		return s.snapLocked(), OutcomeContinue
+	case ProgressWaiting:
+		g.NoProgressStreak = 0
+		return s.snapLocked(), OutcomeWait
+	case ProgressStalled:
+		g.NoProgressStreak = 0
+		evidence := strings.TrimSpace(verdict.Evidence)
+		if g.StallIntervention == nil {
+			g.StallIntervention = &StallIntervention{
+				Evidence:      evidence,
+				NextStep:      strings.TrimSpace(verdict.NextStep),
+				ImpedimentKey: strings.TrimSpace(verdict.ImpedimentKey),
+				IterationAt:   g.Iterations,
+				At:            now,
+			}
+			return s.snapLocked(), OutcomeIntervene
+		}
+		reason := evidence
+		if reason == "" {
+			reason = strings.TrimSpace(verdict.ImpedimentKey)
+		}
+		if reason == "" {
+			reason = "persistent stall after intervention"
+		}
 		g.Status = StatusBlocked
-		g.StopReason = "no progress"
+		g.StopReason = reason
+		return s.snapLocked(), OutcomeBlocked
+	default:
+		// Uncertain or unavailable evaluator fails open while keeping any
+		// existing StallIntervention intact for a later check.
+		g.NoProgressStreak = 0
+		return s.snapLocked(), OutcomeContinue
 	}
-	return s.snapLocked(), g.Status == StatusActive
 }
 
 // ResetNoProgressStreak clears an active goal's accumulated NoProgressStreak
@@ -201,36 +360,45 @@ func (s *Store) ResetNoProgressStreak(now time.Time) (Snapshot, bool) {
 	return s.snapLocked(), true
 }
 
-// PersistSnapshot returns a full-fidelity read of the current goal including
-// madeProgressOnce and timestamps — the fields omitted from the public Snapshot
-// type — so the session can persist them to meta.json. ok is false when no goal
-// is set. "reported" is intentionally not returned; it is runtime-only state.
-func (s *Store) PersistSnapshot() (objective, status, stopReason string, iterations, noProgressStreak int, madeProgressOnce bool, created, updated time.Time, ok bool) {
+// PersistState returns a full-fidelity copy of the current goal for persistence
+// in meta.json. ok is false when no goal is set.
+func (s *Store) PersistState() (PersistedState, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.goal == nil {
-		return "", "", "", 0, 0, false, time.Time{}, time.Time{}, false
+		return PersistedState{}, false
 	}
 	g := s.goal
-	return g.Objective, string(g.Status), g.StopReason, g.Iterations, g.NoProgressStreak, g.madeProgressOnce, g.CreatedAt, g.UpdatedAt, true
+	return PersistedState{
+		Objective:         g.Objective,
+		Status:            string(g.Status),
+		StopReason:        g.StopReason,
+		Iterations:        g.Iterations,
+		NoProgressStreak:  g.NoProgressStreak,
+		TurnsSinceEval:    g.TurnsSinceEval,
+		MadeProgressOnce:  g.madeProgressOnce,
+		StallIntervention: cloneStallIntervention(g.StallIntervention),
+		CreatedAt:         g.CreatedAt,
+		UpdatedAt:         g.UpdatedAt,
+	}, true
 }
 
-// Restore installs a fully-reconstructed goal from persisted primitives, replacing
-// any current goal. The "reported" flag is left false (runtime-only state always
-// starts fresh on load). It is called by the session restore path to bring the
-// goal store back to the state captured in meta.json.
-func (s *Store) Restore(objective, status, stopReason string, iterations, noProgressStreak int, madeProgressOnce bool, created, updated time.Time) {
+// RestoreState installs a fully reconstructed goal from persisted primitives,
+// replacing any current goal. "reported" always starts false on load.
+func (s *Store) RestoreState(ps PersistedState) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.goal = &Goal{
-		Objective:        objective,
-		Status:           Status(status),
-		Iterations:       iterations,
-		NoProgressStreak: noProgressStreak,
-		madeProgressOnce: madeProgressOnce,
-		StopReason:       stopReason,
-		CreatedAt:        created,
-		UpdatedAt:        updated,
+		Objective:         ps.Objective,
+		Status:            Status(ps.Status),
+		Iterations:        ps.Iterations,
+		NoProgressStreak:  ps.NoProgressStreak,
+		TurnsSinceEval:    ps.TurnsSinceEval,
+		madeProgressOnce:  ps.MadeProgressOnce,
+		StallIntervention: cloneStallIntervention(ps.StallIntervention),
+		StopReason:        ps.StopReason,
+		CreatedAt:         ps.CreatedAt,
+		UpdatedAt:         ps.UpdatedAt,
 	}
 }
 

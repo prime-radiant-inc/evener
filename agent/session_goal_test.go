@@ -87,7 +87,7 @@ func TestGoalUpdatedEventSetClearAndContinuation(t *testing.T) {
 	assertGoalUpdatedMatchesStore(t, sess, nextGoalUpdated(t, sess))
 	assertNoGoalUpdated(t, sess)
 
-	if _, continued := sess.armGoalContinuation(true, true); !continued {
+	if _, continued := sess.armGoalContinuation(context.Background(), true, true, false); !continued {
 		t.Fatal("active progressing goal should continue")
 	}
 	assertGoalUpdatedMatchesStore(t, sess, nextGoalUpdated(t, sess))

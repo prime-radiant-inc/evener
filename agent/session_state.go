@@ -522,24 +522,36 @@ func (s *Session) saveMeta() error {
 	return s.autoSaveMeta()
 }
 
-// goalSnapshotForMeta calls PersistSnapshot on the goal store and maps the
-// resulting primitives to a *schema.GoalSnapshot. Returns nil when no goal is
-// set (PersistSnapshot ok==false). Called from Meta() which holds s.mu; the
-// goal store has its own independent mutex, so there is no lock-order issue.
+// goalSnapshotForMeta calls PersistState on the goal store and maps the
+// resulting state to a *schema.GoalSnapshot. Returns nil when no goal is set.
+// Called from Meta() which holds s.mu; the goal store has its own independent
+// mutex, so there is no lock-order issue.
 func (s *Session) goalSnapshotForMeta() *schema.GoalSnapshot {
-	obj, status, stopReason, iters, streak, madeProgress, created, updated, ok := s.getOrCreateGoalStore().PersistSnapshot()
+	ps, ok := s.getOrCreateGoalStore().PersistState()
 	if !ok {
 		return nil
 	}
+	var intervention *schema.GoalStallIntervention
+	if ps.StallIntervention != nil {
+		intervention = &schema.GoalStallIntervention{
+			Evidence:      ps.StallIntervention.Evidence,
+			NextStep:      ps.StallIntervention.NextStep,
+			ImpedimentKey: ps.StallIntervention.ImpedimentKey,
+			IterationAt:   ps.StallIntervention.IterationAt,
+			At:            ps.StallIntervention.At,
+		}
+	}
 	return &schema.GoalSnapshot{
-		Objective:        obj,
-		Status:           status,
-		Iterations:       iters,
-		NoProgressStreak: streak,
-		MadeProgressOnce: madeProgress,
-		StopReason:       stopReason,
-		CreatedAt:        created,
-		UpdatedAt:        updated,
+		Objective:         ps.Objective,
+		Status:            ps.Status,
+		Iterations:        ps.Iterations,
+		NoProgressStreak:  ps.NoProgressStreak,
+		TurnsSinceEval:    ps.TurnsSinceEval,
+		MadeProgressOnce:  ps.MadeProgressOnce,
+		StallIntervention: intervention,
+		StopReason:        ps.StopReason,
+		CreatedAt:         ps.CreatedAt,
+		UpdatedAt:         ps.UpdatedAt,
 	}
 }
 

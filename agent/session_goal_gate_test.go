@@ -73,7 +73,7 @@ func TestArmGoalContinuation(t *testing.T) {
 	store := sess.getOrCreateGoalStore()
 	store.Set("ship the feature", time.Now())
 
-	prompt, ok := sess.armGoalContinuation(true, true)
+	prompt, ok := sess.armGoalContinuation(context.Background(), true, true, false)
 	if !ok {
 		t.Fatal("armGoalContinuation(true) on an active goal should return ok=true")
 	}
@@ -86,7 +86,7 @@ func TestArmGoalContinuation(t *testing.T) {
 		t.Fatal("SetTerminal(complete) should succeed on the active goal")
 	}
 
-	prompt, ok = sess.armGoalContinuation(false, true)
+	prompt, ok = sess.armGoalContinuation(context.Background(), false, true, false)
 	if ok || prompt != "" {
 		t.Fatalf("armGoalContinuation after complete = (%q, %v), want (\"\", false)", prompt, ok)
 	}
@@ -100,29 +100,34 @@ func TestArmGoalContinuation(t *testing.T) {
 	}
 }
 
-// TestArmGoalContinuationNoProgressBlocks: after the goal's first progressed
-// turn, NoProgressLimit consecutive no-progress continuations flip it to blocked
-// with StopReason "no progress" and emit exactly one EventGoalEnded.
+// TestArmGoalContinuationNoProgressBlocks: after ProgressCheckNonMutatingTurns
+// consecutive non-mutating continuations, a first stalled evaluation steers
+// without blocking, and a persistent second stalled evaluation blocks the goal
+// with its concrete impediment and emits exactly one EventGoalEnded.
 func TestArmGoalContinuationNoProgressBlocks(t *testing.T) {
 	t.Parallel()
 	sess, stop := newGateSession(t)
+	wireGoalClassifier(sess,
+		goal.ProgressVerdict{Status: goal.ProgressStalled, Evidence: "repeating identical failure", NextStep: "change approach", ImpedimentKey: "loop"},
+		goal.ProgressVerdict{Status: goal.ProgressStalled, Evidence: "persistent impediment after retry", ImpedimentKey: "loop"},
+	)
 
 	store := sess.getOrCreateGoalStore()
 	store.Set("do the impossible", time.Now())
 
-	// First progressed turn establishes the grace baseline (streak accrues only
-	// after the first progressed turn).
-	if _, ok := sess.armGoalContinuation(true, true); !ok {
+	if _, ok := sess.armGoalContinuation(context.Background(), true, true, false); !ok {
 		t.Fatal("first progressed continuation should keep the goal active")
 	}
 
-	// NoProgressLimit no-progress continuations: the last one blocks.
-	var lastOK bool
-	for range goal.NoProgressLimit {
-		_, lastOK = sess.armGoalContinuation(false, true)
+	// ProgressCheckNonMutatingTurns non-mutating turns trigger the first stall
+	// intervention (goal stays active); the next turn re-evaluates and blocks.
+	for i := range goal.ProgressCheckNonMutatingTurns {
+		if _, ok := sess.armGoalContinuation(context.Background(), false, true, false); !ok {
+			t.Fatalf("non-mutating turn %d blocked before recovery opportunity", i+1)
+		}
 	}
-	if lastOK {
-		t.Fatalf("after %d no-progress continuations the goal should be blocked (ok=false)", goal.NoProgressLimit)
+	if _, ok := sess.armGoalContinuation(context.Background(), false, true, false); ok {
+		t.Fatal("second stalled assessment after intervention should block (ok=false)")
 	}
 
 	snap, ok := store.Snapshot()
@@ -132,8 +137,8 @@ func TestArmGoalContinuationNoProgressBlocks(t *testing.T) {
 	if snap.Status != goal.StatusBlocked {
 		t.Fatalf("status = %q, want blocked", snap.Status)
 	}
-	if snap.StopReason != "no progress" {
-		t.Fatalf("StopReason = %q, want %q", snap.StopReason, "no progress")
+	if snap.StopReason != "persistent impediment after retry" {
+		t.Fatalf("StopReason = %q, want concrete impediment", snap.StopReason)
 	}
 
 	evs := stop()
@@ -141,15 +146,13 @@ func TestArmGoalContinuationNoProgressBlocks(t *testing.T) {
 		t.Fatalf("EventGoalEnded count = %d, want 1", got)
 	}
 	d := lastGoalEnded(t, evs)
-	if d.Status != "blocked" || d.Reason != "no progress" {
-		t.Fatalf("EventGoalEnded = {Status:%q Reason:%q}, want {blocked, no progress}", d.Status, d.Reason)
+	if d.Status != "blocked" || d.Reason != "persistent impediment after retry" {
+		t.Fatalf("EventGoalEnded = {Status:%q Reason:%q}, want blocked with concrete impediment", d.Status, d.Reason)
 	}
 }
 
 // TestArmGoalContinuationNoIterationCap: a goal that keeps making progress runs
-// well past the old iteration limit (10) without any iteration-based stop. The
-// no-progress breaker is the sole automatic stop, so a progressing goal never
-// terminates on its own. Iterations keep incrementing for display/persistence.
+// well past the old iteration limit (10) without any iteration-based stop.
 func TestArmGoalContinuationNoIterationCap(t *testing.T) {
 	t.Parallel()
 	sess, stop := newGateSession(t)
@@ -160,7 +163,7 @@ func TestArmGoalContinuationNoIterationCap(t *testing.T) {
 
 	const continuations = 50 // far past the old DefaultMaxIterations of 10
 	for i := range continuations {
-		prompt, ok := sess.armGoalContinuation(true, true)
+		prompt, ok := sess.armGoalContinuation(context.Background(), true, true, false)
 		if !ok {
 			t.Fatalf("a progressing goal stopped at continuation %d; want no iteration cap", i+1)
 		}
