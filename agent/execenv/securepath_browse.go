@@ -725,29 +725,23 @@ func (w grepTreeWalk) run() (string, error) {
 // gitignore rules skipped, and how many files the read cap left out. run uses
 // both; the rg arm's empty-result disclosure uses the first.
 func (w grepTreeWalk) runCounts() (excludedByIgnore, oversized int, err error) {
-	// Never list or read into a masked subtree while collecting .gitignore rules.
-	ignores, err := loadIgnoreSetCached(w.ctx, w.ignoreFS, func(rel string) bool {
-		abs := filepath.Join(w.root, rel)
-		return w.isMasked(abs) || walkSkipsPseudoDir(w.root, abs)
-	}, w.budget, wholeBaseIgnoreScope(), w.ignoreRoot, w.ignoreCache)
-	if err != nil {
-		return 0, 0, err
-	}
+	// The ignore set grows during the walk itself: fs.WalkDir visits every
+	// directory's ancestors before the directory, and a .gitignore's rules
+	// apply only to paths beneath it, so the set's answer for any path is
+	// complete by the time that path is visited. One walk lists each directory
+	// once instead of paying a separate rule-discovery pass over the same tree.
+	// A named file is the walk's only entry, so no directory is visited and no
+	// rules load — the same empty set the old discovery pass produced from a
+	// filesystem rooted at the file itself.
+	ignores := &ignoreSet{}
 	err = w.walk(func(p string, d fs.DirEntry, walkErr error) error {
 		if cancelErr := w.ctx.Err(); cancelErr != nil {
 			return cancelErr
 		}
 		if walkErr != nil {
-			// loadIgnoreSet's walk above already visits every directory this
-			// one would — its skip set (dot-prefixed, masked and pseudo
-			// directories) is a strict subset of this walk's (which also skips
-			// gitignored ones) — so it always reaches an oversized directory
-			// first on any static tree and this guard cannot be reached that
-			// way. It is reachable only when a directory grows past the entry
-			// bound in the gap between the two passes, which the
-			// *WalkCarriesTheEntriesRefusalWhenADirectoryGrowsAfterIgnoreDiscovery
-			// tests force by stubbing the walk itself to grow the tree after
-			// ignore discovery has already listed it.
+			// Rule discovery rides this walk, so a budget refusal can surface
+			// nowhere else: swallowing it here would report a partial tree as
+			// complete and silently under-exclude everything after it.
 			if _, refused := errors.AsType[*globBudgetError](walkErr); refused {
 				return walkErr
 			}
@@ -781,12 +775,21 @@ func (w grepTreeWalk) runCounts() (excludedByIgnore, oversized int, err error) {
 			}
 			// fs.WalkDir never follows a directory symlink, so this walk cannot
 			// cycle back into itself the way the glob pattern walk's ancestor
-			// check has to guard against — the same reason ignore discovery's own
-			// budget charge is always cycleSafe. Charged only here, once the
+			// check has to guard against — the same reason the listing charge
+			// below is always cycleSafe. Charged only here, once the
 			// masked/dot/gitignore skips above have already passed, so a
 			// directory the walk is about to skip anyway costs nothing.
 			if berr := w.budget.listing(true); berr != nil {
 				return berr
+			}
+			// The directory's own .gitignore loads after the listing charge and
+			// before the walk descends — git's own order, parents before
+			// children — so every entry below carries the rules that apply to
+			// it. A gitignored directory never gets here, so its own rules are
+			// never read, which is also git's answer: ripgrep does not descend
+			// an excluded directory to look for re-inclusion rules inside it.
+			if err := w.loadDirIgnores(ignores, p); err != nil {
+				return err
 			}
 			return nil
 		}
@@ -839,6 +842,31 @@ func (w grepTreeWalk) runCounts() (excludedByIgnore, oversized int, err error) {
 		return 0, 0, err
 	}
 	return excludedByIgnore, oversized, nil
+}
+
+// loadDirIgnores reads dir's own .gitignore into set. The caller has already
+// decided the subtree is searched — masked, dot, gitignored, and pseudo skips
+// all passed, and the listing charged — so the read rides the same budget as
+// the walk itself. Masking is per path: an unmasked directory can still hold
+// a masked .gitignore, and the base itself is never masked while a .gitignore
+// directly inside it can be, so the file's path clears masking on its own
+// before it is read.
+func (w grepTreeWalk) loadDirIgnores(set *ignoreSet, dir string) error {
+	rel := ".gitignore"
+	if dir != "." {
+		rel = dir + "/.gitignore"
+	}
+	if w.isMasked(filepath.Join(w.root, rel)) {
+		return nil
+	}
+	matcher, _, _, err := readIgnoreRules(w.ctx, w.ignoreFS, w.ignoreRoot, rel, w.budget, w.ignoreCache)
+	if err != nil {
+		return err
+	}
+	if matcher != nil {
+		set.dirs = append(set.dirs, ignoreDir{rel: dir, matcher: matcher})
+	}
+	return nil
 }
 
 // grepTruncationNote is the note on a grep result the cap cut short, so a

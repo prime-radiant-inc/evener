@@ -279,11 +279,11 @@ func TestTruncate(t *testing.T) {
 
 // TestStripCodeFence covers stripCodeFence including the fenced branch.
 func TestStripCodeFence(t *testing.T) {
-	if got := stripCodeFence("{\"a\":1}"); got != `{"a":1}` {
+	if got := StripCodeFence("{\"a\":1}"); got != `{"a":1}` {
 		t.Errorf("unfenced input = %q, want unchanged", got)
 	}
 	fenced := "```json\n{\"a\":1}\n```"
-	if got := stripCodeFence(fenced); got != `{"a":1}` {
+	if got := StripCodeFence(fenced); got != `{"a":1}` {
 		t.Errorf("fenced input = %q, want the inner JSON", got)
 	}
 }

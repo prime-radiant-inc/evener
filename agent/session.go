@@ -908,6 +908,11 @@ type Session struct {
 	// carry the hook's text, not the communicated reply it vetoed. Cleared at the
 	// start of every turn. Guarded by mu.
 	stopHookReplacedReply bool
+	// batchHookStoppedTurn records that a PostToolBatch exit 2 or
+	// PostToolUse/PostToolUseFailure continue:false stopped this turn's round
+	// loop so the drain stops auto-re-arming a goal behind the hook veto.
+	// Cleared at the start of every turn. Guarded by mu.
+	batchHookStoppedTurn bool
 	// dispatchedToolArgs holds each call's arguments as they were dispatched,
 	// after the repair step and any PreToolUse updatedInput. PostToolBatch
 	// renders these, so a hook sees the arguments the tool actually ran with
@@ -1367,6 +1372,13 @@ type Session struct {
 	// Guarded by s.mu.
 	goalParkedOnDependents bool
 	goalHoldEpoch          uint64
+	// contGoalIdentity, contLoopBefore/Tracked, and contStoodDown carry
+	// per-continuation turn state from admission to armGoalContinuation.
+	// Guarded by s.mu.
+	contGoalIdentity goalIdentity
+	contLoopBefore   int
+	contLoopTracked  bool
+	contStoodDown    bool
 	// kickFunc, when set via SetKickFunc, lets an idle SetGoal start the goal
 	// loop immediately by feeding the first continuation prompt back into the
 	// serve loop's input channel. It is a callback because the agent module must
@@ -1397,10 +1409,11 @@ type Session struct {
 	// when SetHumanNote commits, and when a projection marks the store as ever
 	// projected. The live fields above remain the staging store for mutators;
 	// this pointer is the readers' view. The value is never mutated in place.
-	notesCommitted      atomic.Pointer[committedNotesState]
-	pendingInstructions string // transient compaction_instructions copy for the round-tail trigger; the persisted forced operation is the durable owner
-	forceRequested      bool   // a compaction is requested for this round tail (transient trigger; re-armed from a persisted forced operation at resume)
-	nudgedSinceCompact  bool   // warning-nudge latch; reset on any compaction
+	notesCommitted                    atomic.Pointer[committedNotesState]
+	pendingInstructions               string // transient compaction_instructions copy for the round-tail trigger; the persisted forced operation is the durable owner
+	forceRequested                    bool   // a compaction is requested for this round tail (transient trigger; re-armed from a persisted forced operation at resume)
+	nudgedSinceCompact                bool   // warning-nudge latch; reset on any compaction
+	earlyCompactDisclosedSinceCompact bool   // early gentle compact-disclosure latch; reset on any compaction
 
 	// elicitNoteFn overrides the note-elicitation call (tests inject a stub); nil
 	// uses contextMgr.ElicitNote (Variant B of the forced-note mechanism — see

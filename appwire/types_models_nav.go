@@ -128,10 +128,49 @@ type HarnessDescriptor struct {
 	// FileInput is true for harnesses whose start path accepts file
 	// attachments. Older servers omit it, which a client reads as false.
 	FileInput bool `json:"fileInput,omitempty"`
+	// ConfigOptions lists the config selectors an ACP harness advertised for
+	// new sessions. Older servers omit it; an empty list means the harness
+	// offers no selectors and the client shows none.
+	ConfigOptions []HarnessConfigOption `json:"configOptions,omitempty"`
 }
 
 type HarnessListResponse struct {
 	Data []HarnessDescriptor `json:"data"`
+}
+
+// HarnessOptionsParams names one external harness on the serving host.
+type HarnessOptionsParams struct {
+	Harness string `json:"harness"`
+}
+
+// HarnessConfigOption is one config selector an ACP harness advertised for
+// new sessions, with the values it offered and its own current default.
+type HarnessConfigOption struct {
+	ID           string               `json:"id"`
+	Label        string               `json:"label"`
+	Category     string               `json:"category,omitempty"`
+	CurrentValue string               `json:"currentValue,omitempty"`
+	Values       []HarnessConfigValue `json:"values,omitempty"`
+}
+
+// HarnessConfigValue is one selectable value of a HarnessConfigOption.
+type HarnessConfigValue struct {
+	Value string `json:"value"`
+	Label string `json:"label"`
+}
+
+// HarnessOptionsResponse carries a harness's advertised config selectors.
+// Options is never nil so clients can trust the array shape.
+type HarnessOptionsResponse struct {
+	Options []HarnessConfigOption `json:"options"`
+}
+
+// HarnessConfigOptionChoice is one config option value a client picked from
+// what a harness advertised, carried on thread/start. A harness ignores
+// choices for options it does not know.
+type HarnessConfigOptionChoice struct {
+	ConfigID string `json:"configId"`
+	Value    string `json:"value"`
 }
 
 type UpgradeParams struct {

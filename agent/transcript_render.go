@@ -1272,8 +1272,7 @@ func renderRangeWithTailMarker(header transcript.Header, entries []transcript.En
 func budgetedStart(header transcript.Header, entries []transcript.Entry, start, end int, opt renderOpts) int {
 	first := start
 	for first < end {
-		body := renderMarkdown(header, entries[first:end+1], first, opt)
-		if len(body) <= convBudgetChars {
+		if renderMarkdownFits(header, entries[first:end+1], first, opt, convBudgetChars) {
 			break
 		}
 		if opt.fullResultFor != nil && *opt.fullResultFor == first {

@@ -7,11 +7,10 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"path/filepath"
 
 	"github.com/spf13/afero"
 
-	"primeradiant.com/evener/execsupport/fsatomic"
+	"primeradiant.com/evener/cmd/evener-hub/internal/hostops"
 )
 
 // This file holds the shared writer/reader for the hub's JSON state stores
@@ -27,65 +26,20 @@ import (
 // durability contract differs (see recoveryStore.write) and its reader reports
 // its own trailing-data diagnostic.
 
-// writeStateFileAtomic durably publishes data at path. label names the store in
-// wrapped errors ("keybindings", "transcript display", "deletion"). beforeRename
-// and afterRename, when non-nil, fire around the rename; an afterRename fault is
-// reported with renamed=true because the rename has already published the new
-// contents. An unsupported sync (fsatomic.SyncUnsupported) is tolerated.
-func writeStateFileAtomic(fs afero.Fs, path, label string, data []byte, beforeRename, afterRename func() error) (renamed bool, err error) {
-	dir := filepath.Dir(path)
-	if err := fs.MkdirAll(dir, 0o700); err != nil {
-		return false, fmt.Errorf("create %s state directory: %w", label, err)
-	}
-	temp, err := afero.TempFile(fs, dir, filepath.Base(path)+".tmp-*")
-	if err != nil {
-		return false, fmt.Errorf("create temp %s state: %w", label, err)
-	}
-	tempPath := temp.Name()
-	defer func() {
-		if temp != nil {
-			_ = temp.Close()
-		}
-		if !renamed {
-			_ = fs.Remove(tempPath)
-		}
-	}()
-	if _, err := temp.Write(data); err != nil {
-		return false, fmt.Errorf("write temp %s state: %w", label, err)
-	}
-	if err := temp.Sync(); err != nil && !fsatomic.SyncUnsupported(err) {
-		return false, fmt.Errorf("sync temp %s state: %w", label, err)
-	}
-	if err := temp.Close(); err != nil {
-		return false, fmt.Errorf("close temp %s state: %w", label, err)
-	}
-	temp = nil
-	if beforeRename != nil {
-		if err := beforeRename(); err != nil {
-			return false, err
-		}
-	}
-	if err := fs.Rename(tempPath, path); err != nil {
-		return false, fmt.Errorf("rename %s state: %w", label, err)
-	}
-	renamed = true
-	directory, err := fs.Open(dir)
-	if err != nil {
-		return true, fmt.Errorf("open %s state directory: %w", label, err)
-	}
-	if err := directory.Sync(); err != nil && !fsatomic.SyncUnsupported(err) {
-		_ = directory.Close()
-		return true, fmt.Errorf("sync %s state directory: %w", label, err)
-	}
-	if err := directory.Close(); err != nil {
-		return true, fmt.Errorf("close %s state directory: %w", label, err)
-	}
-	if afterRename != nil {
-		if err := afterRename(); err != nil {
-			return true, err
-		}
-	}
-	return true, nil
+// writeStateFileAtomic durably publishes data at path. label names the store
+// in wrapped errors ("keybindings", "transcript display", "deletion").
+// beforeRename and afterRename, when non-nil, fire around the rename; an
+// afterRename fault is reported with renamed=true because the rename has
+// already published the new contents. stateRoot caps the write's directory
+// syncs at the initialized state root, so a hub whose state root sits
+// beneath a traversal-only ancestor keeps saving state. An unsupported sync
+// (fsatomic.SyncUnsupported) is tolerated.
+//
+// The write itself is hostops.WriteStoreFileAtomic, which every state
+// store and the hostops store share; its godoc owns the durability
+// contract the state stores now adopt.
+func writeStateFileAtomic(fs afero.Fs, path, stateRoot, label string, data []byte, beforeRename, afterRename func() error) (renamed bool, err error) {
+	return hostops.WriteStoreFileAtomic(fs, path, label+" state", stateRoot, data, hostops.StoreWriteFaults{BeforeRename: beforeRename, AfterRename: afterRename})
 }
 
 // readStateFile reads the raw bytes of a state file. ok is false when the file

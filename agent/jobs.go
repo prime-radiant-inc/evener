@@ -425,6 +425,38 @@ func (jm *jobManager) hasSupervisedRunningJobs() bool {
 	return false
 }
 
+type backgroundShellInfo struct {
+	ID      string
+	Command string
+}
+
+// runningBackgroundShells returns live owned background shells sorted by JobID.
+func (jm *jobManager) runningBackgroundShells() []backgroundShellInfo {
+	if jm == nil {
+		return nil
+	}
+	jm.mu.Lock()
+	defer jm.mu.Unlock()
+	var ids []string
+	for id, run := range jm.running {
+		if run != nil && isOwnedDrainJob(run.rec, jm.sessionID) && run.rec.Background && run.terminal == nil {
+			ids = append(ids, id)
+		}
+	}
+	if len(ids) == 0 {
+		return nil
+	}
+	slices.Sort(ids)
+	out := make([]backgroundShellInfo, 0, len(ids))
+	for _, id := range ids {
+		out = append(out, backgroundShellInfo{
+			ID:      id,
+			Command: jm.running[id].rec.Command,
+		})
+	}
+	return out
+}
+
 // runningShellGuaranteesFutureWakeLocked reports whether an owned live shell in
 // jm.running is guaranteed to wake its owner without an explicit watch. Only
 // background (or promoted) shells carry automatic silence reminders and owner

@@ -59,9 +59,13 @@ func TestServeACPWirePeer(t *testing.T) {
 			Method string
 			Result struct{ Outcome struct{ OptionID string } }
 			Params struct {
-				Prompt    []struct{ Text string }
-				CWD       string
-				SessionID string
+				Prompt        []struct{ Text string }
+				CWD           string
+				SessionID     string
+				ConfigOptions []struct {
+					ConfigId string
+					Value    string
+				}
 			}
 		}
 		if json.Unmarshal(scan.Bytes(), &msg) != nil {
@@ -83,6 +87,20 @@ func TestServeACPWirePeer(t *testing.T) {
 			cwd, err := os.Getwd()
 			if err != nil || msg.Params.CWD != cwd {
 				os.Exit(4)
+			}
+			if expect, err := os.ReadFile("expect-initial-options"); err == nil {
+				var want [][]string
+				if json.Unmarshal(expect, &want) != nil || len(want) != len(msg.Params.ConfigOptions) {
+					os.Exit(15)
+				}
+				for i, pair := range want {
+					if len(pair) != 2 || msg.Params.ConfigOptions[i].ConfigId != pair[0] || msg.Params.ConfigOptions[i].Value != pair[1] {
+						os.Exit(15)
+					}
+				}
+				if os.WriteFile("options-received", []byte("1"), 0600) != nil {
+					os.Exit(15)
+				}
 			}
 			if refusal, err := os.ReadFile("session-new-error.json"); err == nil {
 				send(map[string]any{"id": msg.ID, "error": json.RawMessage(refusal)})
@@ -802,5 +820,92 @@ func TestServeACPStartFailedExitsWithItsOwnCode(t *testing.T) {
 	}
 	if !strings.Contains(diagnostic.String(), "ACP harness did not start") {
 		t.Fatalf("missing start diagnostic: %q", diagnostic.String())
+	}
+}
+
+// A thread started with harness config option choices must carry them into
+// the vendor session/new request: they are the model and effort the person
+// picked in New Session, and the harness ignores any it does not know.
+func TestServeACPForwardsInitialConfigOptions(t *testing.T) {
+	xdg := t.TempDir()
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	t.Setenv("XDG_DATA_HOME", t.TempDir())
+	t.Setenv("XDG_CACHE_HOME", t.TempDir())
+	t.Setenv("XDG_STATE_HOME", xdg)
+	t.Setenv("EVENER_HUB_TOKEN", "")
+	t.Setenv("EVENER_MODEL", "deliberately-invalid-native-model")
+	root, err := userdirs.DefaultStateRoot()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = os.MkdirAll(root, 0700); err != nil {
+		t.Fatal(err)
+	}
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	config := fmt.Sprintf("[[harness]]\nid=\"fixture\"\ncommand=%q\nargs=[\"-test.run=^TestServeACPWirePeer$\",\"--\",\"acp-wire-peer\"]\n", exe)
+	if err = os.WriteFile(filepath.Join(root, "acp-harnesses.toml"), []byte(config), 0600); err != nil {
+		t.Fatal(err)
+	}
+	wd, state, run := testfs.CanonicalTempDir(t), t.TempDir(), t.TempDir()
+	if err := os.WriteFile(filepath.Join(wd, "expect-initial-options"), []byte(`[["model","opus"],["effort","high"]]`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), testwait.Budget(t))
+	defer cancel()
+	life, stop := context.WithCancel(t.Context())
+	defer stop()
+	deps := defaultServeDeps()
+	var diagnostic bytes.Buffer
+	deps.serveLogOut = &diagnostic
+	deps.notifyContext = func(context.Context, ...os.Signal) (context.Context, context.CancelFunc) { return life, stop }
+	deps.newFlagSet = func(name string, _ flag.ErrorHandling) *flag.FlagSet {
+		fs := flag.NewFlagSet(name, flag.ContinueOnError)
+		fs.SetOutput(io.Discard)
+		return fs
+	}
+	published := make(chan rendezvous.Entry, 1)
+	register := deps.register
+	deps.register = func(r *rvreg.Registration, dir string, entry rendezvous.Entry) error {
+		if err := register(r, dir, entry); err != nil {
+			return err
+		}
+		published <- entry
+		return nil
+	}
+	done := make(chan error, 1)
+	args := []string{"--addr", "127.0.0.1:0", "--dir", wd, "--state-dir", state, "--run-dir", run, "--acp-harness", "fixture",
+		"--acp-config-option", "model=opus", "--acp-config-option", "effort=high"}
+	go func() { done <- runServeWithDeps(args, deps) }()
+	select {
+	case err := <-done:
+		stop()
+		t.Fatalf("serve exited before discovery: %v", err)
+	case <-published:
+	case <-ctx.Done():
+		stop()
+		t.Fatal(ctx.Err())
+	}
+	if _, err := os.Stat(filepath.Join(wd, "options-received")); err != nil {
+		stop()
+		t.Fatalf("vendor session did not record chosen options before rendezvous: %v", err)
+	}
+	// A launch carrying explicit config overrides must not overwrite the
+	// default-options cache with its overridden currentValue.
+	if _, err := os.Stat(filepath.Join(root, "harness-options", "fixture.json")); !os.IsNotExist(err) {
+		stop()
+		t.Fatalf("configured launch wrote default option cache: err=%v", err)
+	}
+	stop()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("worker shutdown: %v", err)
+		}
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
 	}
 }

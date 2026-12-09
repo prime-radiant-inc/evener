@@ -3326,6 +3326,9 @@ public struct ThreadStartParams: Codable, Hashable, Sendable {
     /// reach. It is a start-time property, not a setting: the daemon persists it
     /// with the session, so a resume keeps it and nothing can turn it off.
     public var manager: Bool
+    /// ConfigOptions carries the harness config option values the client chose
+    /// for an ACP harness launch. Empty for native Evener launches.
+    public var configOptions: [HarnessConfigOptionChoice]
     /// Optional caller-generated idempotency key (1 to 128 UTF-8 bytes, no
     /// surrounding whitespace or ASCII control bytes). Empty runs keyless.
     public var clientMutationId: String
@@ -3342,6 +3345,7 @@ public struct ThreadStartParams: Codable, Hashable, Sendable {
         nonInteractive: Bool? = nil,
         launchOverrides: LaunchConfigLayer? = nil,
         manager: Bool = false,
+        configOptions: [HarnessConfigOptionChoice] = [],
         clientMutationId: String = ""
     ) {
         self.harness = harness
@@ -3355,6 +3359,7 @@ public struct ThreadStartParams: Codable, Hashable, Sendable {
         self.nonInteractive = nonInteractive
         self.launchOverrides = launchOverrides
         self.manager = manager
+        self.configOptions = configOptions
         self.clientMutationId = clientMutationId
     }
 
@@ -3370,6 +3375,7 @@ public struct ThreadStartParams: Codable, Hashable, Sendable {
         case nonInteractive
         case launchOverrides
         case manager
+        case configOptions
         case clientMutationId
     }
 
@@ -3390,6 +3396,7 @@ public struct ThreadStartParams: Codable, Hashable, Sendable {
         self.nonInteractive = try container.decodeIfPresent(Bool.self, forKey: .nonInteractive)
         self.launchOverrides = try container.decodeIfPresent(LaunchConfigLayer.self, forKey: .launchOverrides)
         self.manager = try container.decodeIfPresent(Bool.self, forKey: .manager) ?? false
+        self.configOptions = try container.decodeIfPresent([HarnessConfigOptionChoice].self, forKey: .configOptions) ?? []
         self.clientMutationId = try container.decodeIfPresent(String.self, forKey: .clientMutationId) ?? ""
     }
 
@@ -3421,6 +3428,9 @@ public struct ThreadStartParams: Codable, Hashable, Sendable {
         try container.encodeIfPresent(self.launchOverrides, forKey: .launchOverrides)
         if self.manager {
             try container.encode(self.manager, forKey: .manager)
+        }
+        if !self.configOptions.isEmpty {
+            try container.encode(self.configOptions, forKey: .configOptions)
         }
         if !self.clientMutationId.isEmpty {
             try container.encode(self.clientMutationId, forKey: .clientMutationId)

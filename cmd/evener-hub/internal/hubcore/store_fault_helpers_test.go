@@ -20,8 +20,10 @@ import (
 // directory, stat and chmod calls fail on demand, and two wrappers around the
 // real SQLite driver that fail chosen operations inside a transaction.
 
-// failingFs fails MkdirAll and Chmod with the configured errors, and reports
-// every Stat as missing unless statErr is set.
+// failingFs fails Mkdir, MkdirAll and Chmod with the configured errors, and
+// reports every Stat as missing unless statErr is set. The Mkdir seam is what
+// the durable per-level directory creation drives; MkdirAll stays covered for
+// callers that still create their own directory tree.
 type failingFs struct {
 	afero.Fs
 	mkdirErr error
@@ -29,6 +31,7 @@ type failingFs struct {
 	chmodErr error
 }
 
+func (f failingFs) Mkdir(string, os.FileMode) error    { return f.mkdirErr }
 func (f failingFs) MkdirAll(string, os.FileMode) error { return f.mkdirErr }
 func (f failingFs) Stat(string) (os.FileInfo, error) {
 	if f.statErr != nil {

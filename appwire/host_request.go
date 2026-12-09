@@ -98,12 +98,16 @@ var hostRequestMethods = map[string]struct{}{
 	// directory the user just asked for (dirs/create), and none exposes a secret
 	// the admin families above do not already carry. Without these rows a remote
 	// settings pane or spawn form fails closed with appwire.InvalidParams.
-	MethodEvenerPathsComplete:     {},
-	MethodEvenerFilesSearch:       {},
-	MethodEvenerPathValidate:      {},
-	MethodEvenerDirsCreate:        {},
-	MethodEvenerProjectsRecent:    {},
-	MethodEvenerHarnessesList:     {},
+	MethodEvenerPathsComplete:  {},
+	MethodEvenerFilesSearch:    {},
+	MethodEvenerPathValidate:   {},
+	MethodEvenerDirsCreate:     {},
+	MethodEvenerProjectsRecent: {},
+	MethodEvenerHarnessesList:  {},
+	// evener/harness/options reports one registered harness's advertised
+	// config options; the spawn form asks the selected host, whose registry
+	// and installation the answer describes.
+	MethodEvenerHarnessOptions:    {},
 	MethodEvenerSpawnSlashCatalog: {},
 	// evener/settings/skillDirs/get answers with the host's own home and
 	// user-config skill roots, which the Settings pane shows beside its

@@ -177,7 +177,7 @@ func TestGoalHoldRunningDelegateSkipsFoldAndRearm(t *testing.T) {
 		t.Fatal("progressed continuation should keep the goal active")
 	}
 
-	for i := range goal.NoProgressLimit + 2 {
+	for i := range goal.ProgressCheckNonMutatingTurns + 2 {
 		prompt, ok := sess.armGoalContinuation(false, true)
 		if ok || prompt != "" {
 			t.Fatalf("held gate %d = (%q, %v), want (\"\", false): waiting on a running delegate must not re-arm", i, prompt, ok)
@@ -254,7 +254,7 @@ func TestGoalHoldRunningBackgroundJobHolds(t *testing.T) {
 	if _, ok := sess.armGoalContinuation(true, true); !ok {
 		t.Fatal("progressed continuation should keep the goal active")
 	}
-	for i := range goal.NoProgressLimit + 1 {
+	for i := range goal.ProgressCheckNonMutatingTurns + 1 {
 		if prompt, ok := sess.armGoalContinuation(false, true); ok || prompt != "" {
 			t.Fatalf("gate %d with a watched running job = (%q, %v), want held", i, prompt, ok)
 		}
@@ -355,7 +355,7 @@ func TestGoalHoldUndeliveredOutputStillHolds(t *testing.T) {
 	if _, ok := sess.armGoalContinuation(true, true); !ok {
 		t.Fatal("progressed continuation should keep the goal active")
 	}
-	for i := range goal.NoProgressLimit + 1 {
+	for i := range goal.ProgressCheckNonMutatingTurns + 1 {
 		if prompt, ok := sess.armGoalContinuation(false, true); ok || prompt != "" {
 			t.Fatalf("gate %d with undelivered output = (%q, %v), want held", i, prompt, ok)
 		}
@@ -400,7 +400,7 @@ func TestGoalHoldUnwatchedBackgroundJobHolds(t *testing.T) {
 	if _, ok := sess.armGoalContinuation(true, true); !ok {
 		t.Fatal("progressed continuation should keep the goal active")
 	}
-	for i := range goal.NoProgressLimit + 1 {
+	for i := range goal.ProgressCheckNonMutatingTurns + 1 {
 		if prompt, ok := sess.armGoalContinuation(false, true); ok || prompt != "" {
 			t.Fatalf("gate %d with unwatched background shell = (%q, %v), want held", i, prompt, ok)
 		}
@@ -670,11 +670,9 @@ func TestGoalHoldNotificationTurnRearmsGoal(t *testing.T) {
 // system instructions and the appwire projection carries it on reload.
 func TestGoalBreakerSystemTurnAppendedOnce(t *testing.T) {
 	t.Parallel()
-	// One drive cascades: each communicate-only continuation folds and re-arms
-	// inline until the breaker trips. A goal that never made a mutating call
-	// gets the larger NeverProgressedLimit before blocking.
-	steps := make([]func(req llm.Request) llm.Response, 0, goal.NeverProgressedLimit+1)
-	for i := range goal.NeverProgressedLimit {
+	const totalTurns = goal.ProgressCheckNonMutatingTurns + 1
+	steps := make([]func(req llm.Request) llm.Response, 0, totalTurns+1)
+	for i := range totalTurns {
 		steps = append(steps, func(req llm.Request) llm.Response {
 			return agenttest.ToolCallResponse(communicateCall(fmt.Sprintf("c%d", i), "poll"))
 		})
@@ -684,6 +682,10 @@ func TestGoalBreakerSystemTurnAppendedOnce(t *testing.T) {
 		return llm.Response{}
 	})
 	sess := newSession(t, withSteps(steps...))
+	wireGoalClassifier(sess,
+		goal.ProgressVerdict{Status: goal.ProgressStalled, Evidence: "polling with no change", NextStep: "stop polling", ImpedimentKey: "poll_loop"},
+		goal.ProgressVerdict{Status: goal.ProgressStalled, Evidence: "sentinel_poll_impediment", ImpedimentKey: "poll_loop"},
+	)
 	wireKickAndNotify(sess)
 	sess.getOrCreateGoalStore().Set("doomed polling loop", time.Now())
 
@@ -695,18 +697,18 @@ func TestGoalBreakerSystemTurnAppendedOnce(t *testing.T) {
 
 	snap := goalSnapshot(t, sess)
 	if snap.Status != goal.StatusBlocked {
-		t.Fatalf("goal status = %q, want blocked after %d never-progressed continuations", snap.Status, goal.NeverProgressedLimit)
+		t.Fatalf("goal status = %q, want blocked after persistent stall", snap.Status)
 	}
 	sess.mu.Lock()
 	breakerNotes := 0
 	for _, turn := range sess.history {
-		if turn.Kind == schema.TurnSteering && strings.Contains(turn.Message.Text(), "goal-no-progress-breaker") {
+		if turn.Kind == schema.TurnSteering && strings.Contains(turn.Message.Text(), "sentinel_poll_impediment") {
 			breakerNotes++
 		}
 	}
 	sess.mu.Unlock()
 	if breakerNotes != 1 {
-		t.Fatalf("breaker steering notes in history = %d, want exactly 1", breakerNotes)
+		t.Fatalf("block steering notes in history = %d, want exactly 1", breakerNotes)
 	}
 }
 
@@ -1057,7 +1059,7 @@ func TestGoalExternalProgressResetsNoProgressStreak(t *testing.T) {
 			name:       "non-mutating notification preserves streak",
 			kind:       EntryNotification,
 			mutate:     false,
-			wantStreak: goal.NoProgressLimit - 1,
+			wantStreak: goal.ProgressCheckNonMutatingTurns - 1,
 		},
 		{
 			name:       "mutating user input resets streak without bumping iterations",
@@ -1089,12 +1091,12 @@ func TestGoalExternalProgressResetsNoProgressStreak(t *testing.T) {
 			now := time.Now()
 			store.Set("fix failing UI checks", now)
 			store.RecordContinuation(true, now)
-			for range goal.NoProgressLimit - 1 {
+			for range goal.ProgressCheckNonMutatingTurns - 1 {
 				store.RecordContinuation(false, now)
 			}
-			wantIters := 1 + (goal.NoProgressLimit - 1)
-			if before := goalSnapshot(t, sess); before.Iterations != wantIters || before.NoProgressStreak != goal.NoProgressLimit-1 {
-				t.Fatalf("precondition snapshot = %+v, want Iterations=%d NoProgressStreak=%d", before, wantIters, goal.NoProgressLimit-1)
+			wantIters := 1 + (goal.ProgressCheckNonMutatingTurns - 1)
+			if before := goalSnapshot(t, sess); before.Iterations != wantIters || before.NoProgressStreak != goal.ProgressCheckNonMutatingTurns-1 {
+				t.Fatalf("precondition snapshot = %+v, want Iterations=%d NoProgressStreak=%d", before, wantIters, goal.ProgressCheckNonMutatingTurns-1)
 			}
 
 			if tc.kind == EntryNotification {

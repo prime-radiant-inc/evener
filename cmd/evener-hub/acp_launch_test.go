@@ -51,6 +51,34 @@ func TestACPStartUsesOwningHost(t *testing.T) {
 	}
 }
 
+func TestACPStartCarriesConfigOptions(t *testing.T) {
+	dir := acpTestHost(t)
+	cfg := hubcore.WebConfig{Spawner: &fakeRPCSpawner{}, LaunchConfigRoot: t.TempDir()}
+	choices := []appwire.HarnessConfigOptionChoice{
+		{ConfigID: "model", Value: "opus"},
+		{ConfigID: "effort", Value: "high"},
+	}
+	params := appwire.ThreadStartParams{Harness: "fixture", CWD: dir, ConfigOptions: choices}
+	plan, err := prepareLocalSpawn(t.Context(), cfg, params)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := spawnRequestForPlan(cfg, params, plan)
+	args := buildSpawnArgs(req)
+	want := []string{"--addr", "127.0.0.1:0", "--dir", plan.workingDir, "--acp-harness", "fixture",
+		"--acp-config-option", "model=opus", "--acp-config-option", "effort=high"}
+	if !slices.Equal(args, want) {
+		t.Fatal(args)
+	}
+	// Config options belong to the harness that offered them; a native
+	// Evener launch refuses them rather than silently dropping values.
+	_, err = prepareLocalSpawn(t.Context(), cfg, appwire.ThreadStartParams{CWD: dir, ConfigOptions: choices})
+	assertWireCode(t, err, appwire.CodeInvalidParams)
+	_, err = prepareLocalSpawn(t.Context(), cfg, appwire.ThreadStartParams{Harness: "fixture", CWD: dir,
+		ConfigOptions: []appwire.HarnessConfigOptionChoice{{ConfigID: "model", Value: " "}}})
+	assertWireCode(t, err, appwire.CodeInvalidParams)
+}
+
 func TestACPStartRefusesNativeSelections(t *testing.T) {
 	dir := acpTestHost(t)
 	cfg := hubcore.WebConfig{Spawner: &fakeRPCSpawner{}, LaunchConfigRoot: t.TempDir()}
