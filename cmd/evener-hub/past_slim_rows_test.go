@@ -61,7 +61,7 @@ func slimRosterFixture(t *testing.T, total int) (*sessionOperations, string) {
 }
 
 // The discovery roster is ordered and paged on resident rows: a page of k rows
-// decodes k meta.json files, not one per saved session.
+// decodes only those k sessions, not one per saved session.
 func TestDiscoveryRosterDoesNotLoadEveryMeta(t *testing.T) {
 	const roster, page = 12, 3
 	owner, _ := slimRosterFixture(t, roster)
@@ -74,8 +74,13 @@ func TestDiscoveryRosterDoesNotLoadEveryMeta(t *testing.T) {
 	if got := len(result.Threads.Data); got != page {
 		t.Fatalf("discovery page rows = %d, want %d", got, page)
 	}
-	if got := totalPastMetaLoads(loaded); got != page {
-		t.Fatalf("detail loads = %d, want %d: one meta.json per returned row, never one per roster row (%d)", got, page, roster)
+	if got := len(loaded); got != page {
+		t.Fatalf("discovery decoded %d saved sessions (%v), want only the %d rows it returned, never one per roster row (%d)", got, loaded, page, roster)
+	}
+	for _, thread := range result.Threads.Data {
+		if loaded[thread.ID] == 0 {
+			t.Fatalf("returned row %s was served without its detail", thread.ID)
+		}
 	}
 }
 
