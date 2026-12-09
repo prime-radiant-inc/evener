@@ -71,10 +71,10 @@ Following the composer pattern (`ADR 0019`, `codedb_around.zig`), Phase 1 propos
 | Tool / verb | Arguments | Single-round output |
 | --- | --- | --- |
 | `code_outline` (`outline <path>`) | `path` (file or package dir), optional `depth` | Hierarchical symbol table (kind, name, signature, `start-end` line span) |
-| `symbol_around` (`around <symbol>`) | `symbol`, optional `path` scope, `max_callers` (default 15) | Defining declaration + line-numbered body excerpt + grouped caller sites (`file:line` + enclosing symbol + snippet) |
-| `callpath` (`callpath <from> <to>`) | `from`, `to`, optional `path` scope, `max_depth` (default 4) | Shortest static call chains between `from` and `to` with `file:line` hops (scoped to examined files when partial) |
+| `symbol_around` (`around <symbol>`) | `symbol`, optional `path` scope, `max_callers` (default 15) | Defining declaration(s) with file and build constraint + line-numbered body excerpt + grouped caller sites (`file:line` + enclosing symbol + snippet) |
+| `callpath` (`callpath <from> <to>`) | `from`, `to`, optional `path` scope, `max_depth` (default 4) | Shortest source-level call chains between `from` and `to` with defining `file:line` hops and build/platform constraints (scoped to examined files when partial) |
 
-Each verb compresses a 2-to-4-turn search-and-read sequence into one bounded call while leaving full body edits anchored on exact line numbers for `read_file`, `edit_file`, or `apply_patch`.
+Each verb compresses a 2-to-4-turn search-and-read sequence into one bounded call while leaving full body edits anchored on exact line numbers for `read_file`, `edit_file`, or `apply_patch`. Platform-specific and build-constrained definitions stay distinct: `symbol_around` and `callpath` key symbols by defining file and record parsed `//go:build` headers or OS/arch filename suffixes (`_linux.go`, `_darwin.go`), reporting multi-target paths as source-level candidates whenever every hop's build constraint remains unverified for the active host. For example, `secureDirFS.Open` (`agent/execenv/securepath_browse_fdops_unix.go`, `linux || darwin`) calls `openBeneathRoot`, which resolves to `openat2Retry` on Linux (`agent/execenv/securepath_linux.go`) and reaches `walkComponents` strictly on Darwin (`agent/execenv/securepath_darwin.go`).
 
 ### Deferred surface and KV-cache preservation
 
