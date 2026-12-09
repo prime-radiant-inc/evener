@@ -835,6 +835,8 @@ func conformanceRoundTrip(typeName: String, json: Data) throws -> ConformanceRes
         return try reencode(ScheduleRunsResponse.self, from: json)
     case "ScheduleSetEnabledParams":
         return try reencode(ScheduleSetEnabledParams.self, from: json)
+    case "ScheduleUpdatedNotification":
+        return try reencode(ScheduleUpdatedNotification.self, from: json)
     case "SearchHit":
         return try reencode(SearchHit.self, from: json)
     case "SearchParams":
@@ -2088,6 +2090,8 @@ func decodeNotificationParams(method: String, json: Data) throws -> JSONValue? {
         return try decodeParams(WireNotification<NoParams>.evenerPluginUpdated, named: method, from: json)
     case "evener/notices/changed":
         return try decodeParams(WireNotification<NoticesListResponse>.evenerNoticesChanged, named: method, from: json)
+    case "evener/hub/schedule/updated":
+        return try decodeParams(WireNotification<ScheduleUpdatedNotification>.evenerHubScheduleUpdated, named: method, from: json)
     case "evener/thread/resync":
         return try decodeParams(WireNotification<ThreadResyncParams>.evenerThreadResync, named: method, from: json)
     case "evener/thread/activity/changed":
@@ -2552,6 +2556,7 @@ func generatedTypeNamesAreUnambiguous() {
     let _: ScheduleRunsParams? = nil
     let _: ScheduleRunsResponse? = nil
     let _: ScheduleSetEnabledParams? = nil
+    let _: ScheduleUpdatedNotification? = nil
     let _: SearchHit? = nil
     let _: SearchParams? = nil
     let _: SearchResponse? = nil

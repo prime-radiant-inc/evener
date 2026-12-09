@@ -649,6 +649,9 @@ func TestThreadNotificationsRequireAuthoritativeRoutingIdentity(t *testing.T) {
 		// evener/notices/changed is hub-wide: the hub's own notices (S11),
 		// about providers, hosts and plugins rather than any one thread.
 		NotifyEvenerNoticesChanged: true,
+		// evener/hub/schedule/updated is hub-wide: scheduled job definitions
+		// and run state belong to the hub rather than a single thread.
+		NotifyEvenerHubScheduleUpdated: true,
 		// Reverse session observations stay on one bound connection; the
 		// receiver selects its watch by bindingId and watchId, not threadId/ref.
 		NotificationRuntimeSessionObservation: true,

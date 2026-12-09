@@ -999,9 +999,10 @@ func TestAdapter_StaleInstanceRetriesReadOnce(t *testing.T) {
 	if res.InstanceID != newInstanceID || res.TurnID == "" {
 		t.Fatalf("StartTurn result = %+v, want InstanceID=%q and non-empty TurnID", res, newInstanceID)
 	}
-	// 1 pre-start live busy check + 1 stale-instance re-read.
-	if readsDelta := countingSrc.reads.Load() - readsBefore; readsDelta != 2 {
-		t.Fatalf("ReadThread calls during stale-instance retry = %d, want 2 (pre-start check + 1 re-read)", readsDelta)
+	// Atomic RequireIdle removes the redundant pre-start ReadThread; only the
+	// 1 stale-instance re-read runs.
+	if readsDelta := countingSrc.reads.Load() - readsBefore; readsDelta != 1 {
+		t.Fatalf("ReadThread calls during stale-instance retry = %d, want 1 (single stale-instance re-read)", readsDelta)
 	}
 	select {
 	case <-turnSeen:
@@ -1058,9 +1059,9 @@ func TestAdapter_StaleInstanceRetriesReadOnce(t *testing.T) {
 		if !errors.Is(err, schedule.ErrMutationRejected) {
 			t.Fatalf("StartTurn(always stale) err = %v, want ErrMutationRejected", err)
 		}
-		// 1 pre-start live busy check + 1 stale-instance re-read (bounded, no loop).
-		if got := staleSrc.reads.Load(); got != 2 {
-			t.Fatalf("read count on repeated stale rejection = %d, want 2 (pre-start check + 1 re-read)", got)
+		// 1 stale-instance re-read (bounded, no loop; atomic RequireIdle avoids a pre-start read).
+		if got := staleSrc.reads.Load(); got != 1 {
+			t.Fatalf("read count on repeated stale rejection = %d, want 1 (single bounded re-read)", got)
 		}
 	})
 }
@@ -2491,6 +2492,11 @@ func TestScheduleAdapter_RemoteDaemonRestartRequiredDefersWithoutAttemptChurn(t 
 		resumeSawAutomatic.Store(params.Automatic)
 		return appwire.ThreadResumeResponse{}, restartWire
 	})
+	var startSawRequireIdle atomic.Bool
+	appserver.HandleTyped(remoteSrv.Router(), appwire.MethodTurnStart, func(_ context.Context, params appwire.TurnStartParams) (appwire.TurnStartResponse, error) {
+		startSawRequireIdle.Store(params.RequireIdle)
+		return appwire.TurnStartResponse{}, restartWire
+	})
 	remoteHTTP := httptest.NewServer(http.HandlerFunc(remoteSrv.ServeWebSocket))
 	t.Cleanup(func() {
 		remoteHTTP.CloseClientConnections()
@@ -2518,8 +2524,8 @@ func TestScheduleAdapter_RemoteDaemonRestartRequiredDefersWithoutAttemptChurn(t 
 	if err == nil || errors.Is(err, schedule.ErrMutationRejected) || errors.Is(err, schedule.ErrLaunchRejected) || errors.Is(err, schedule.ErrTargetBusy) {
 		t.Fatalf("StartTurn(remote restartRequired) = %v, want raw deferred error", err)
 	}
-	if !isDaemonRestartRequiredError(err) || resumeCalls.Load() != 1 || !resumeSawAutomatic.Load() {
-		t.Fatalf("StartTurn err=%v (restartRequired=%v) remote MethodThreadResume calls=%d automatic=%v, want restartRequired + 1 / true", err, isDaemonRestartRequiredError(err), resumeCalls.Load(), resumeSawAutomatic.Load())
+	if !isDaemonRestartRequiredError(err) || !startSawRequireIdle.Load() {
+		t.Fatalf("StartTurn err=%v (restartRequired=%v) remote MethodTurnStart requireIdle=%v, want restartRequired + true", err, isDaemonRestartRequiredError(err), startSawRequireIdle.Load())
 	}
 }
 
@@ -3055,7 +3061,11 @@ func (s *remoteStaleColdSource) StartTurn(_ context.Context, params appwire.Turn
 	if n == 1 {
 		return appwire.TurnStartResponse{}, appwire.Conflict("thread instance is stale").NotAccepted(params.ClientMutationID)
 	}
-	return appwire.TurnStartResponse{}, errors.New("StartTurn must not forward input to cold remote target before resume+busy check")
+	if !params.RequireIdle {
+		return appwire.TurnStartResponse{}, errors.New("StartTurn retry must carry RequireIdle=true")
+	}
+	// Remote peer enforces RequireIdle atomically after auto-resuming the cold replacement.
+	return appwire.TurnStartResponse{}, appwire.TargetBusy("target session is busy").NotAccepted(params.ClientMutationID)
 }
 
 func (s *remoteStaleColdSource) ResumeThread(_ context.Context, params appwire.ThreadResumeParams) (appwire.ThreadResumeResponse, error) {
@@ -3144,11 +3154,8 @@ func TestScheduleAdapter_StaleRetryResumesColdAndInterruptNeverMisclassifiesSave
 		if !errors.Is(err, schedule.ErrTargetBusy) {
 			t.Fatalf("StartTurn(remote cold ask at stale retry) = %v, want ErrTargetBusy", err)
 		}
-		if got := remoteSrc.resumeCount.Load(); got != 1 {
-			t.Fatalf("ResumeThread calls = %d, want 1 (must resume cold remote without input)", got)
-		}
-		if got := remoteSrc.startCount.Load(); got != 1 {
-			t.Fatalf("StartTurn calls = %d, want 1 (must not forward input after cold resume saw Busy=true)", got)
+		if got := remoteSrc.startCount.Load(); got != 2 {
+			t.Fatalf("StartTurn calls = %d, want 2 (initial stale + single refreshed RequireIdle retry)", got)
 		}
 	})
 
@@ -3603,9 +3610,14 @@ func (s *remotePostResumeColdSource) ResumeThread(_ context.Context, params appw
 	}, nil
 }
 
-func (s *remotePostResumeColdSource) StartTurn(_ context.Context, _ appwire.TurnStartParams) (appwire.TurnStartResponse, error) {
+func (s *remotePostResumeColdSource) StartTurn(_ context.Context, params appwire.TurnStartParams) (appwire.TurnStartResponse, error) {
 	s.startCount.Add(1)
-	return appwire.TurnStartResponse{}, errors.New("StartTurn must not be called when post-resume read is not live")
+	if !params.RequireIdle {
+		return appwire.TurnStartResponse{}, errors.New("StartTurn must carry RequireIdle=true")
+	}
+	// Simulate a remote peer whose daemon exited cleanly during RequireIdle start:
+	// bare isDeadSessionError must stay retryable (NOT ErrTargetMissing).
+	return appwire.TurnStartResponse{}, appwire.SessionUnavailable("thread not found: sess-pr")
 }
 
 func TestScheduleAdapter_SavedFallbackNeverDefeatsBusyGate(t *testing.T) {
@@ -3743,16 +3755,13 @@ created_at = "2026-12-07T07:00:00Z"
 			Input:              "MUST-NOT-SEND-ON-DAEMONLESS-POST-RESUME",
 		})
 		if err == nil {
-			t.Fatal("StartTurn(post-resume daemonless) = nil, want retryable error")
+			t.Fatal("StartTurn(remote clean exit) = nil, want retryable error")
 		}
 		if errors.Is(err, schedule.ErrTargetMissing) || errors.Is(err, schedule.ErrLaunchRejected) {
-			t.Fatalf("StartTurn(post-resume daemonless) err = %v, want transient/retryable error", err)
+			t.Fatalf("StartTurn(remote clean exit) err = %v, want transient/retryable error (not ErrTargetMissing)", err)
 		}
-		if got := remoteSrc.resumeCount.Load(); got != 1 {
-			t.Fatalf("ResumeThread calls = %d, want 1", got)
-		}
-		if got := remoteSrc.startCount.Load(); got != 0 {
-			t.Fatalf("StartTurn calls = %d, want 0 (must not send input without live post-resume read)", got)
+		if got := remoteSrc.startCount.Load(); got != 1 {
+			t.Fatalf("StartTurn calls = %d, want 1", got)
 		}
 	})
 
@@ -4436,6 +4445,12 @@ func (s *remoteResumeRequiredSource) ResumeThread(_ context.Context, params appw
 
 func (s *remoteResumeRequiredSource) StartTurn(_ context.Context, params appwire.TurnStartParams) (appwire.TurnStartResponse, error) {
 	s.startCount.Add(1)
+	if !params.RequireIdle {
+		return appwire.TurnStartResponse{}, errors.New("StartTurn must carry RequireIdle=true")
+	}
+	if s.resumeRequired {
+		return appwire.TurnStartResponse{}, appwire.Unavailable("session recovery requires a fresh explicit thread/resume request")
+	}
 	return appwire.TurnStartResponse{
 		Turn:    appwire.Turn{ID: "turn-after-resume", Status: appwire.TurnStatusInProgress},
 		Receipt: appwire.MutationReceipt{ThreadID: "sess-fs", InstanceID: "inst-live-resumed", TurnID: "turn-after-resume", ClientMutationID: params.ClientMutationID},
@@ -4446,17 +4461,21 @@ func TestScheduleAdapter_StartTurnRefusesResumeRequiredFence(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
 	defer cancel()
 
-	t.Run("remote_force_stopped_refused_with_ErrLaunchRejected_without_resuming", func(t *testing.T) {
+	t.Run("remote_force_stopped_surfaces_ResumeRequired_on_ReadTarget_and_refuses_StartTurn", func(t *testing.T) {
 		f := newScheduleAdapterFixture(t, nil)
-		remoteSrc := &remoteResumeRequiredSource{id: "peer-w2", resumeRequired: true}
+		remoteSrc := &remoteResumeRequiredSource{id: "peer-fs-fence", resumeRequired: true}
 		f.sources.Add(remoteSrc)
 		f.operations.sources = f.sources
 		f.adapter.sources = f.sources
 
+		target, readErr := f.adapter.ReadTarget(ctx, "peer-fs-fence:sess-fs")
+		if readErr != nil || !target.Exists || !target.ResumeRequired {
+			t.Fatalf("ReadTarget(remote ResumeRequired) = (%+v, %v), want Exists=true ResumeRequired=true", target, readErr)
+		}
 		_, err := f.adapter.StartTurn(ctx, schedule.TurnInput{
-			Ref:                "peer-w2:sess-fs",
+			Ref:                "peer-fs-fence:sess-fs",
 			ExpectedInstanceID: "sess-fs",
-			ClientMutationID:   "mut-w2-remote-fs",
+			ClientMutationID:   "mut-remote-fs-fence",
 			Input:              "MUST-NOT-CLEAR-FORCE-STOP",
 		})
 		if !errors.Is(err, schedule.ErrLaunchRejected) {
@@ -4465,29 +4484,26 @@ func TestScheduleAdapter_StartTurnRefusesResumeRequiredFence(t *testing.T) {
 		if got := remoteSrc.resumeCount.Load(); got != 0 {
 			t.Fatalf("ResumeThread calls on force-stopped remote = %d, want 0", got)
 		}
-		if got := remoteSrc.startCount.Load(); got != 0 {
-			t.Fatalf("StartTurn calls on force-stopped remote = %d, want 0", got)
-		}
 	})
 
-	t.Run("ordinary_cold_remote_without_fence_still_resumes_and_starts", func(t *testing.T) {
+	t.Run("ordinary_cold_remote_without_fence_still_starts_with_RequireIdle", func(t *testing.T) {
 		f := newScheduleAdapterFixture(t, nil)
-		remoteSrc := &remoteResumeRequiredSource{id: "peer-w2-ok", resumeRequired: false}
+		remoteSrc := &remoteResumeRequiredSource{id: "peer-fs-ok", resumeRequired: false}
 		f.sources.Add(remoteSrc)
 		f.operations.sources = f.sources
 		f.adapter.sources = f.sources
 
 		res, err := f.adapter.StartTurn(ctx, schedule.TurnInput{
-			Ref:                "peer-w2-ok:sess-fs",
+			Ref:                "peer-fs-ok:sess-fs",
 			ExpectedInstanceID: "sess-fs",
-			ClientMutationID:   "mut-w2-remote-ok",
+			ClientMutationID:   "mut-remote-fs-ok",
 			Input:              "ordinary cold prompt",
 		})
 		if err != nil || res.TurnID != "turn-after-resume" {
 			t.Fatalf("StartTurn(ordinary cold remote) = (%+v, %v), want turn-after-resume", res, err)
 		}
-		if got := remoteSrc.resumeCount.Load(); got != 1 {
-			t.Fatalf("ResumeThread calls = %d, want 1", got)
+		if got := remoteSrc.startCount.Load(); got != 1 {
+			t.Fatalf("StartTurn calls = %d, want 1", got)
 		}
 	})
 
@@ -4639,27 +4655,26 @@ func TestScheduleAdapter_RemoteStartTurnHonorsForceStopFenceAndNoFoldedResume(t 
 
 		remoteRef := "peer-fs:" + sessID
 
-		// 1a. Simulate Force-Stop landing right before controller sends resumeWithoutInputAndCheckBusy:
-		// the forwarded resume must NOT clear the remote hub's Force-Stop fence.
-		if _, err := controller.adapter.resumeWithoutInputAndCheckBusy(ctx, remoteRef, false, appwire.TurnStartParams{Ref: remoteRef}); !errors.Is(err, schedule.ErrLaunchRejected) {
-			t.Fatalf("remote resumeWithoutInputAndCheckBusy(force-stopped) = %v, want ErrLaunchRejected", err)
+		// 1a. Remote automatic resume must NOT clear the remote hub's Force-Stop fence.
+		if _, err := remoteSrc.ResumeThread(ctx, appwire.ThreadResumeParams{Ref: remoteRef, Automatic: true}); !errors.Is(classifyScheduleStartTurnError(controller.cfg, remoteRef, err), schedule.ErrLaunchRejected) {
+			t.Fatalf("remote automatic ResumeThread(force-stopped) = %v, want ErrLaunchRejected", err)
 		}
 		if !locks.RecoveryState(sessID).ResumeRequired {
-			t.Fatal("remote Force-Stop ResumeRequired fence was cleared by schedule resumeWithoutInputAndCheckBusy")
+			t.Fatal("remote Force-Stop ResumeRequired fence was cleared by automatic ResumeThread")
 		}
 
-		// 1b. Simulate Force-Stop landing in the RTT window right before startOnLiveDaemon:
-		// the forwarded turn/start must NOT fold an explicit resume that clears the fence.
-		if _, _, err := controller.adapter.startOnLiveDaemon(ctx, appwire.TurnStartParams{
+		// 1b. Simulate Force-Stop landing in the RTT window right before StartTurn:
+		// the forwarded RequireIdle turn/start must refuse with ErrLaunchRejected without clearing the fence.
+		if _, err := controller.adapter.StartTurn(ctx, schedule.TurnInput{
 			Ref:                remoteRef,
 			ExpectedInstanceID: sessID,
-			ClientMutationID:   "mut-par5-w1-fs",
-			Input:              []appwire.InputItem{{Type: "text", Text: "MUST-NOT-CLEAR-FORCE-STOP"}},
-		}); err == nil {
-			t.Fatal("remote startOnLiveDaemon(force-stopped) = nil, want refusal without clearing fence")
+			ClientMutationID:   "mut-remote-fs",
+			Input:              "MUST-NOT-CLEAR-FORCE-STOP",
+		}); !errors.Is(err, schedule.ErrLaunchRejected) {
+			t.Fatalf("remote StartTurn(force-stopped) = %v, want ErrLaunchRejected", err)
 		}
 		if !locks.RecoveryState(sessID).ResumeRequired {
-			t.Fatal("remote Force-Stop ResumeRequired fence was cleared by schedule startOnLiveDaemon")
+			t.Fatal("remote Force-Stop ResumeRequired fence was cleared by schedule StartTurn")
 		}
 		if got := remoteProv.callCount(); got != 0 {
 			t.Fatalf("remote provider calls = %d, want 0", got)
@@ -4762,15 +4777,15 @@ func TestScheduleAdapter_RemoteStartTurnHonorsForceStopFenceAndNoFoldedResume(t 
 
 		remoteRef := "peer-ask:" + sessID
 
-		// Simulate the daemon going cold in the RTT window right before startOnLiveDaemon:
-		// remote hub must NOT fold resume + deliver Input into ask_user.
-		if _, _, err := controller.adapter.startOnLiveDaemon(ctx, appwire.TurnStartParams{
+		// Simulate the daemon going cold in the RTT window right before StartTurn:
+		// remote hub must auto-resume without delivering Input into ask_user and reject with ErrTargetBusy.
+		if _, err := controller.adapter.StartTurn(ctx, schedule.TurnInput{
 			Ref:                remoteRef,
 			ExpectedInstanceID: sessID,
-			ClientMutationID:   "mut-par5-w1-no-fold",
-			Input:              []appwire.InputItem{{Type: "text", Text: "MUST-NOT-ANSWER-REMOTE-ASK"}},
-		}); err == nil {
-			t.Fatal("remote startOnLiveDaemon(cold ask in RTT window) = nil, want error without folded resume")
+			ClientMutationID:   "mut-remote-cold-ask",
+			Input:              "MUST-NOT-ANSWER-REMOTE-ASK",
+		}); !errors.Is(err, schedule.ErrTargetBusy) {
+			t.Fatalf("remote StartTurn(cold ask in RTT window) = %v, want ErrTargetBusy", err)
 		}
 		if got := remoteProv.callCount(); got != 1 {
 			t.Fatalf("remote provider calls = %d, want 1 (folded resume must not answer ask_user)", got)
@@ -5244,4 +5259,76 @@ func TestScheduleAdapter_RemoteOlderSourceLiveConfirmedAndColdBounded(t *testing
 	if rs, err := f.adapter.PollTurn(ctx, ref, "sess-older", "turn-rr"); err == nil || errors.Is(err, schedule.ErrLivenessUnconfirmed) || rs.DaemonDead {
 		t.Fatalf("PollTurn(older peer restartRequired) = (%+v, %v), want plain transient defer (not ErrLivenessUnconfirmed)", rs, err)
 	}
+}
+
+func TestScheduleAdapter_LookupTurnLocalDeadSessionGatesOnRosterAndPostClearAltErrDefers(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+	defer cancel()
+
+	t.Run("local_LookupTurn_defers_when_roster_unconfirmed", func(t *testing.T) {
+		const sessionID = "02wMz5Txv5aIxgf9yVdd9L"
+		const ref = "local:" + sessionID
+
+		f := newScheduleAdapterFixture(t, nil)
+		runDir := t.TempDir()
+		writeRendezvous(t, runDir, rendezvous.Entry{
+			PID:       1009,
+			Protocol:  appwire.ProtocolVersion,
+			Endpoint:  "ws://127.0.0.1:1/rpc",
+			SessionID: "unrelated-unconfirmed",
+			ThreadID:  "unrelated-unconfirmed",
+		})
+		incompleteRoster := liveClaimRoster(runDir, &fakeProber{shouldFail: true})
+		incompleteRoster.Refresh()
+		f.cfg.StateDir = ""
+		f.cfg.Roster = incompleteRoster
+		f.adapter.cfg = f.cfg
+
+		_, found, err := f.adapter.LookupTurn(ctx, ref, "mut-unconfirmed")
+		if err == nil || found || errors.Is(err, schedule.ErrTargetMissing) {
+			t.Fatalf("LookupTurn(unconfirmed roster) = (found=%v, err=%v), want deferred non-TargetMissing error", found, err)
+		}
+	})
+
+	t.Run("remote_post_clear_transient_altErr_defers_instead_of_DaemonDead", func(t *testing.T) {
+		remoteSrv := appserver.NewServer(appserver.ServerConfig{})
+		appserver.HandleTyped(remoteSrv.Router(), appwire.MethodThreadHistoryRead, func(_ context.Context, params appwire.ThreadReadParams) (appwire.ThreadHistoryReadResponse, error) {
+			if params.ThreadID == "sess-orig" {
+				return appwire.ThreadHistoryReadResponse{}, appwire.Unavailable("transient saved-history read failure")
+			}
+			// Replacement session S2 is confirmed live, so liveResp is confirmed while S1 alt read fails transiently.
+			return appwire.HistoryReadResponse(appwire.ThreadReadResponse{
+				BootGeneration: "live-replacement",
+				ServingFacts:   &appwire.HistoryServingFacts{ServedFrom: "live"},
+				Thread: appwire.Thread{
+					ID:        "sess-repl",
+					SessionID: "sess-repl",
+					Status:    appwire.ThreadStatus{Type: appwire.ThreadStatusIdle},
+					Evener:    appwire.EvenerThread{Ref: "local:sess-orig", InstanceID: "sess-repl"},
+				},
+			}), nil
+		})
+		remoteHTTP := httptest.NewServer(http.HandlerFunc(remoteSrv.ServeWebSocket))
+		t.Cleanup(func() {
+			remoteHTTP.CloseClientConnections()
+			remoteHTTP.Close()
+		})
+		remoteClient := dialHubRPC(t, remoteHTTP)
+		t.Cleanup(func() { _ = remoteClient.Close() })
+		mustInitializeHubClient(t, remoteClient)
+
+		f := newScheduleAdapterFixture(t, nil)
+		remoteSrc := appsource.NewRemoteHubSource("peer-alt", nil, func(context.Context, string) (*appwire.Client, error) {
+			return remoteClient, nil
+		})
+		remoteSrc.SetHostOnline(func() bool { return true })
+		f.sources.Add(remoteSrc)
+		f.operations.sources = f.sources
+		f.adapter.sources = f.sources
+
+		rs, err := f.adapter.PollTurn(ctx, "peer-alt:sess-orig", "sess-orig", "turn-orig")
+		if err == nil || rs.DaemonDead || errors.Is(err, schedule.ErrTargetMissing) {
+			t.Fatalf("PollTurn(remote post-clear transient altErr) = (%+v, %v), want deferred error with DaemonDead=false", rs, err)
+		}
+	})
 }

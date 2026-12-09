@@ -1064,6 +1064,11 @@ extension WireNotification where Params == NoticesListResponse {
     public static var evenerNoticesChanged: WireNotification<NoticesListResponse> { WireNotification<NoticesListResponse>("evener/notices/changed") }
 }
 
+extension WireNotification where Params == ScheduleUpdatedNotification {
+    /// Hub-derived: a scheduled job definition or its run state changed; open Schedules panes refresh immediately. Hub-originated; never sent by daemons.
+    public static var evenerHubScheduleUpdated: WireNotification<ScheduleUpdatedNotification> { WireNotification<ScheduleUpdatedNotification>("evener/hub/schedule/updated") }
+}
+
 extension WireNotification where Params == ThreadResyncParams {
     /// Hub-originated hint asking clients to re-read one thread after relay recovery or a hub-owned setting change.
     public static var evenerThreadResync: WireNotification<ThreadResyncParams> { WireNotification<ThreadResyncParams>("evener/thread/resync") }

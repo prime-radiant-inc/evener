@@ -6,6 +6,7 @@ import (
 
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/cmd/evener-hub/internal/appsource"
+	"primeradiant.com/evener/cmd/evener-hub/internal/hubcore"
 )
 
 func (o *sessionOperations) Start(ctx context.Context, params appwire.TurnStartParams) (appwire.TurnStartResponse, error) {
@@ -86,12 +87,17 @@ func (o *sessionOperations) Start(ctx context.Context, params appwire.TurnStartP
 		}
 		return resp, err
 	}
+	resumeParams := appwire.ThreadResumeParams{Ref: params.Ref, Session: params.ThreadID, Automatic: params.RequireIdle}
+	handleResumeErr := func(resumeErr error) (appwire.TurnStartResponse, error) {
+		if params.RequireIdle && (isSessionRecoveryAdmissionError(resumeErr) || isResumeRequiredWireError(resumeErr) || isDaemonRestartRequiredError(resumeErr)) {
+			return appwire.TurnStartResponse{}, resumeErr
+		}
+		return appwire.TurnStartResponse{}, mutationResumeFailureError(cfg, params.Ref, params.ThreadID, params.ClientMutationID, resumeErr)
+	}
+
 	resp, err := attemptStart()
 	if err == nil {
 		return resp, nil
-	}
-	if params.NoAutoResume {
-		return appwire.TurnStartResponse{}, err
 	}
 	initialPreDispatch = !resolved
 	if !resolved {
@@ -101,8 +107,13 @@ func (o *sessionOperations) Start(ctx context.Context, params appwire.TurnStartP
 		if isTargetDeletedError(err) || isDaemonRestartRequiredError(err) || isSessionRecoveryAdmissionError(err) {
 			return appwire.TurnStartResponse{}, err
 		}
-		if _, resumeErr := resumeTurnStartThread(ctx, cfg, sources, appwire.ThreadResumeParams{Ref: params.Ref, Session: params.ThreadID}); resumeErr != nil {
-			return appwire.TurnStartResponse{}, mutationResumeFailureError(cfg, params.Ref, params.ThreadID, params.ClientMutationID, resumeErr)
+		if params.RequireIdle {
+			if missingErr, stop := requireIdleMissingTargetError(ctx, cfg, params, err); stop {
+				return appwire.TurnStartResponse{}, missingErr
+			}
+		}
+		if _, resumeErr := resumeTurnStartThread(ctx, cfg, sources, resumeParams); resumeErr != nil {
+			return handleResumeErr(resumeErr)
 		}
 		return retryAfterResume()
 	}
@@ -120,20 +131,57 @@ func (o *sessionOperations) Start(ctx context.Context, params appwire.TurnStartP
 			// deletion outcome only when it is this caller's own target's, and
 			// otherwise the blocked-unknown envelope carrying the caller's id,
 			// rather than an unnamed error the client can never correlate.
-			return appwire.TurnStartResponse{}, mutationResumeFailureError(cfg, params.Ref, params.ThreadID, params.ClientMutationID, resumeErr)
+			return handleResumeErr(resumeErr)
 		}
 		return retryAfterResume()
 	}
+	if params.RequireIdle && isSessionUnavailableError(err) {
+		if missingErr, stop := requireIdleMissingTargetError(ctx, cfg, params, err); stop {
+			return appwire.TurnStartResponse{}, missingErr
+		}
+	}
 	if params.Ref != "" && !hubKnowsRef(cfg, params.Ref) {
-		return appwire.TurnStartResponse{}, err
+		if !params.RequireIdle {
+			return appwire.TurnStartResponse{}, err
+		}
+		if _, ok := savedEntryForRead(ctx, cfg, appwire.ThreadReadParams{Ref: params.Ref, ThreadID: params.ThreadID}); !ok {
+			return appwire.TurnStartResponse{}, err
+		}
 	}
 	if !isSessionUnavailableError(err) {
 		return appwire.TurnStartResponse{}, err
 	}
-	if _, resumeErr := resumeTurnStartThread(ctx, cfg, sources, appwire.ThreadResumeParams{Ref: params.Ref, Session: params.ThreadID}); resumeErr != nil {
-		return appwire.TurnStartResponse{}, mutationResumeFailureError(cfg, params.Ref, params.ThreadID, params.ClientMutationID, resumeErr)
+	if _, resumeErr := resumeTurnStartThread(ctx, cfg, sources, resumeParams); resumeErr != nil {
+		return handleResumeErr(resumeErr)
 	}
 	return retryAfterResume()
+}
+
+// requireIdleMissingTargetError checks whether a local target that failed live
+// resolution or returned SessionUnavailable is absent from saved history. When
+// absent and confirmed absent by the roster, it returns ResourceNotFound so
+// local and remote callers alike distinguish nonexistent targets from live
+// daemon exits. When absent with unconfirmed roster state, it returns the
+// original transient error without attempting to spawn a nonexistent session.
+func requireIdleMissingTargetError(ctx context.Context, cfg hubcore.WebConfig, params appwire.TurnStartParams, origErr error) (error, bool) {
+	readParams := appwire.ThreadReadParams{Ref: params.Ref, ThreadID: params.ThreadID}
+	targetID, local := localPastThreadID(readParams)
+	if !local {
+		return nil, false
+	}
+	if _, ok := savedEntryForRead(ctx, cfg, readParams); ok {
+		return nil, false
+	}
+	if cfg.Past != nil && targetID != "" {
+		cfg.Past.RefreshOne(targetID)
+		if _, ok := savedEntryForRead(ctx, cfg, readParams); ok {
+			return nil, false
+		}
+	}
+	if cfg.Roster != nil && !rosterEstablishesAbsence(ctx, cfg, readParams) {
+		return origErr, true
+	}
+	return appwire.ResourceNotFound("session not found: " + params.Ref), true
 }
 
 func (o *sessionOperations) Steer(ctx context.Context, params appwire.TurnSteerParams) (appwire.TurnSteerResponse, error) {

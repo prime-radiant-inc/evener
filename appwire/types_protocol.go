@@ -400,6 +400,9 @@ const (
 	// HostNotificationParams: the emitter is this component's hub-side fan-out,
 	// and the browser-side consumer that unwraps it is component 07b.
 	NotifyEvenerHostNotification = "evener/host/notification"
+	// NotifyEvenerHubScheduleUpdated broadcasts that the hub's scheduled jobs
+	// or their run state changed so open Schedules panes refresh immediately.
+	NotifyEvenerHubScheduleUpdated = "evener/hub/schedule/updated"
 )
 
 const (

@@ -6127,10 +6127,15 @@ public struct TurnStartParams: Codable, Hashable, Sendable {
     public var input: [InputItem]
     public var expectedAskRevision: UInt?
     public var expectedAskBootGeneration: String
-    /// NoAutoResume prevents the receiving hub from folding an automatic or
-    /// Force-Stop-clearing resume into turn/start so the caller can run its
-    /// own resume-without-input and busy-check flow.
-    public var noAutoResume: Bool
+    /// RequireIdle marks an automated start (such as a scheduled or repair run)
+    /// that must execute only when the target session is completely idle and
+    /// unfenced. When set, the owning hub uses automatic resume for cold or
+    /// retiring targets without clearing Force-Stop or ACP fences, and the
+    /// target daemon atomically rejects the turn with ErrorTargetBusy if any
+    /// active turn, draining interrupt, pending ask, awaiting answer,
+    /// escalation, ACP permission, resting queue, or parked steering/whiteboard
+    /// mutation exists.
+    public var requireIdle: Bool
 
     public init(
         managerProof: SessionActorProof? = nil,
@@ -6141,7 +6146,7 @@ public struct TurnStartParams: Codable, Hashable, Sendable {
         input: [InputItem] = [],
         expectedAskRevision: UInt? = nil,
         expectedAskBootGeneration: String = "",
-        noAutoResume: Bool = false
+        requireIdle: Bool = false
     ) {
         self.managerProof = managerProof
         self.ref = ref
@@ -6151,7 +6156,7 @@ public struct TurnStartParams: Codable, Hashable, Sendable {
         self.input = input
         self.expectedAskRevision = expectedAskRevision
         self.expectedAskBootGeneration = expectedAskBootGeneration
-        self.noAutoResume = noAutoResume
+        self.requireIdle = requireIdle
     }
 
     private enum CodingKeys: String, CodingKey {
@@ -6163,7 +6168,7 @@ public struct TurnStartParams: Codable, Hashable, Sendable {
         case input
         case expectedAskRevision
         case expectedAskBootGeneration
-        case noAutoResume
+        case requireIdle
     }
 
     public init(from decoder: any Decoder) throws {
@@ -6180,7 +6185,7 @@ public struct TurnStartParams: Codable, Hashable, Sendable {
         self.input = try container.decodeIfPresent([InputItem].self, forKey: .input) ?? []
         self.expectedAskRevision = try container.decodeIfPresent(UInt.self, forKey: .expectedAskRevision)
         self.expectedAskBootGeneration = try container.decodeIfPresent(String.self, forKey: .expectedAskBootGeneration) ?? ""
-        self.noAutoResume = try container.decodeIfPresent(Bool.self, forKey: .noAutoResume) ?? false
+        self.requireIdle = try container.decodeIfPresent(Bool.self, forKey: .requireIdle) ?? false
     }
 
     public func encode(to encoder: any Encoder) throws {
@@ -6201,8 +6206,8 @@ public struct TurnStartParams: Codable, Hashable, Sendable {
         if !self.expectedAskBootGeneration.isEmpty {
             try container.encode(self.expectedAskBootGeneration, forKey: .expectedAskBootGeneration)
         }
-        if self.noAutoResume {
-            try container.encode(self.noAutoResume, forKey: .noAutoResume)
+        if self.requireIdle {
+            try container.encode(self.requireIdle, forKey: .requireIdle)
         }
     }
 }

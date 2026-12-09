@@ -1062,6 +1062,44 @@ public struct ScheduleSetEnabledParams: Codable, Hashable, Sendable {
     }
 }
 
+public struct ScheduleUpdatedNotification: Codable, Hashable, Sendable {
+    public var jobId: String
+    public var reason: String
+
+    public init(
+        jobId: String = "",
+        reason: String = ""
+    ) {
+        self.jobId = jobId
+        self.reason = reason
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case jobId
+        case reason
+    }
+
+    public init(from decoder: any Decoder) throws {
+        if try decoder.singleValueContainer().decodeNil() {
+            self = ScheduleUpdatedNotification()
+            return
+        }
+        let container: KeyedDecodingContainer<CodingKeys> = try decoder.container(keyedBy: CodingKeys.self)
+        self.jobId = try container.decodeIfPresent(String.self, forKey: .jobId) ?? ""
+        self.reason = try container.decodeIfPresent(String.self, forKey: .reason) ?? ""
+    }
+
+    public func encode(to encoder: any Encoder) throws {
+        var container: KeyedEncodingContainer<CodingKeys> = encoder.container(keyedBy: CodingKeys.self)
+        if !self.jobId.isEmpty {
+            try container.encode(self.jobId, forKey: .jobId)
+        }
+        if !self.reason.isEmpty {
+            try container.encode(self.reason, forKey: .reason)
+        }
+    }
+}
+
 public struct SearchHit: Codable, Hashable, Sendable {
     /// TranscriptKey and Position name the transcript item the message is, as
     /// a thread read's items carry them, so a client opens the session at it.

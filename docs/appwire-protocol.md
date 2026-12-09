@@ -400,6 +400,7 @@ the shared [TypeScript client](../appwire-client/typescript/README.md).
 | `evener/marketplace/updated` | [EmptyParams](#emptyparams) | Broadcast after a marketplace mutation (add/edit/remove, or a refresh that moved a clone to another commit or repaired it); no payload. Clients refresh the marketplace list. A refresh that changed nothing moves only lastUpdated and does not broadcast. |
 | `evener/plugin/updated` | [EmptyParams](#emptyparams) | Broadcast after a plugin mutation (install/upgrade/remove/enable/disable/setAutoUpgrade, or a marketplace edit that can re-key installs); no payload. Clients refresh the plugin list. |
 | `evener/notices/changed` | [NoticesListResponse](#noticeslistresponse) | Hub-derived: the hub's notices changed (a notice appeared, cleared, or its session count moved); carries the whole new list, as evener/notices/list returns it. Hub-originated; never sent by daemons. |
+| `evener/hub/schedule/updated` | [ScheduleUpdatedNotification](#scheduleupdatednotification) | Hub-derived: a scheduled job definition or its run state changed; open Schedules panes refresh immediately. Hub-originated; never sent by daemons. |
 | `evener/thread/resync` | [ThreadResyncParams](#threadresyncparams) | Hub-originated hint asking clients to re-read one thread after relay recovery or a hub-owned setting change. |
 | `evener/thread/activity/changed` | [SessionActivityChangedParams](#sessionactivitychangedparams) | Scoped activity invalidation; clients revalidate the named observed resources for the addressed session. |
 | `evener/task/updated` | [TaskUpdatedParams](#taskupdatedparams) | The session's task-list outcome counts (total/done/cancelled/remaining) changed. |
@@ -4321,6 +4322,14 @@ Underlying Go kind: `string` (no struct fields).
 | `enabled` | bool |  |  |
 
 
+### `ScheduleUpdatedNotification`
+
+| Field | Go type | Omitempty | Embedded |
+|-------|---------|-----------|----------|
+| `jobId` | string | yes |  |
+| `reason` | string | yes |  |
+
+
 ### `SearchHit`
 
 | Field | Go type | Omitempty | Embedded |
@@ -6351,7 +6360,7 @@ Underlying Go kind: `string` (no struct fields).
 | `input` | [][appwire.InputItem](#inputitem) | yes |  |
 | `expectedAskRevision` | \*uint64 | yes |  |
 | `expectedAskBootGeneration` | string | yes |  |
-| `noAutoResume` | bool | yes |  |
+| `requireIdle` | bool | yes |  |
 
 
 ### `TurnStartResponse`

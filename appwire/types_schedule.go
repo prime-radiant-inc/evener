@@ -182,6 +182,13 @@ type ScheduleDeleteParams struct {
 	ID string `json:"id"`
 }
 
+// ScheduleUpdatedNotification is the payload of evener/hub/schedule/updated:
+// hints open Schedules panes to refresh after a definition or run-state change.
+type ScheduleUpdatedNotification struct {
+	JobID  string `json:"jobId,omitempty"`
+	Reason string `json:"reason,omitempty"`
+}
+
 // ScheduleResponse carries the result of one Manager schedule tool action on
 // SessionOperationResponse.Schedule (evener/runtime/session/invoke,
 // ScopeConnection). Action echoes the executed ScheduleRequest.Action and the

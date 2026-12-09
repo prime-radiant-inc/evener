@@ -3,6 +3,7 @@ package hub
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -945,7 +946,7 @@ func TestScheduleWireError_LaunchAndMutationRejected(t *testing.T) {
 		t.Fatalf("scheduleWireError(wrapped ErrMutationRejected) = %v, want CodeConflict", got)
 	}
 
-	// 4. Interrupt-pending conflict (W6) surfaces CodeConflict with Cause: target_busy.
+	// 4. Interrupt-pending conflict surfaces CodeConflict with Cause: target_busy.
 	intPending := classifyScheduleStartTurnError(hubcore.WebConfig{}, "local:sess-int", appwire.Conflict("turn interrupt is pending"))
 	wire = appwire.WireError{}
 	if got := scheduleWireError(intPending); !errors.As(got, &wire) || wire.Code != appwire.CodeConflict {
@@ -955,4 +956,65 @@ func TestScheduleWireError_LaunchAndMutationRejected(t *testing.T) {
 	if !ok || data.Cause != schedule.ReasonTargetBusy {
 		t.Fatalf("scheduleWireError(interrupt-pending) data = %+v (ok=%v), want Cause=%q", data, ok, schedule.ReasonTargetBusy)
 	}
+}
+
+func TestScheduleUpdatedBroadcastOnMutations(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+	defer cancel()
+
+	_, workDir, _, web, dial, client := newScheduleRPCWebFixture(t, nil)
+	observer := dial()
+	defer func() { _ = observer.Close() }()
+
+	var jobID string
+	waitForReason := func(wantReason string) {
+		t.Helper()
+		deadline := time.After(5 * time.Second)
+		for {
+			select {
+			case n := <-observer.Notifications():
+				if n.Method != appwire.NotifyEvenerHubScheduleUpdated {
+					continue
+				}
+				var ev appwire.ScheduleUpdatedNotification
+				if len(n.Params) > 0 {
+					_ = json.Unmarshal(n.Params, &ev)
+				}
+				if ev.JobID == jobID && ev.Reason == wantReason {
+					return
+				}
+			case <-deadline:
+				t.Fatalf("timed out waiting for %s broadcast for job %q reason %q", appwire.NotifyEvenerHubScheduleUpdated, jobID, wantReason)
+			}
+		}
+	}
+
+	created, err := web.schedules.service.Create(ctx, schedule.JobInput{
+		Name:     "Broadcast Test",
+		Cron:     "0 9 * * *",
+		Timezone: "UTC",
+		Model:    "anthropic/claude-sonnet-4-6",
+		CWD:      workDir,
+		Prompt:   "ping",
+	})
+	if err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+	jobID = created.Job.Definition.ID
+	waitForReason("created")
+
+	if err := client.Request(ctx, appwire.MethodEvenerHubScheduleSetEnabled, appwire.ScheduleSetEnabledParams{
+		ID:      jobID,
+		Enabled: false,
+	}, &appwire.EmptyResponse{}); err != nil {
+		t.Fatalf("set_enabled: %v", err)
+	}
+	waitForReason("enabled_changed")
+
+	if err := client.Request(ctx, appwire.MethodEvenerHubScheduleDelete, appwire.ScheduleDeleteParams{
+		ID: jobID,
+	}, &appwire.EmptyResponse{}); err != nil {
+		t.Fatalf("delete: %v", err)
+	}
+	waitForReason("deleted")
 }

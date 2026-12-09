@@ -177,6 +177,15 @@ const (
 	// passing, or a corrupt row whose own capture timestamp postdates the
 	// durable wall-clock mark (deploy pipeline 08b §§3, 6 step 4, 11).
 	ErrorTokenExpired ErrorInfo = "token-expired"
+	// ErrorTargetBusy marks a RequireIdle turn/start refusal when the target
+	// session already holds an active turn, draining interrupt, pending ask,
+	// awaiting answer, escalation, ACP permission, resting queue, or parked
+	// steering/whiteboard mutation. Shares CodeConflict with other conflicts.
+	ErrorTargetBusy ErrorInfo = "targetBusy"
+	// ErrorBudgetExhausted marks a permanent session turn-budget exhaustion
+	// refusal (e.g. max_turns reached). Shares CodeConflict with retryable
+	// conflicts so callers must match this discriminant instead of retrying.
+	ErrorBudgetExhausted ErrorInfo = "budgetExhausted"
 	// ErrorConflictingOperationID marks a client operation ID already used up
 	// by a current-generation record of a different host or kind, or by a
 	// current-generation `host-removed` record (deploy pipeline 08b §§4, 11).
@@ -1024,6 +1033,22 @@ func Conflict(message string) WireError {
 		Code:    CodeConflict,
 		Message: message,
 		Data:    ErrorData{EvenerErrorInfo: ErrorConflict},
+	}
+}
+
+func TargetBusy(message string) WireError {
+	return WireError{
+		Code:    CodeConflict,
+		Message: message,
+		Data:    ErrorData{EvenerErrorInfo: ErrorTargetBusy},
+	}
+}
+
+func BudgetExhausted(message string) WireError {
+	return WireError{
+		Code:    CodeConflict,
+		Message: message,
+		Data:    ErrorData{EvenerErrorInfo: ErrorBudgetExhausted},
 	}
 }
 

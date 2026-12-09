@@ -83,11 +83,30 @@ type CreateResult struct {
 // Service owns schedule CRUD, lexical enabled toggling, manual run delegation,
 // and delete semantics shared by hub RPCs and the Manager schedule tool.
 type Service struct {
-	dir     string
-	store   *Store
-	loop    *Loop
-	writeMu sync.Mutex
-	stateMu sync.Mutex
+	dir      string
+	store    *Store
+	loop     *Loop
+	writeMu  sync.Mutex
+	stateMu  sync.Mutex
+	onChange func(jobID, reason string)
+}
+
+// SetOnChange registers an optional callback invoked after definition
+// mutations (create, update, set_enabled, delete) so hub transports can
+// broadcast updates to connected clients.
+func (s *Service) SetOnChange(fn func(jobID, reason string)) {
+	s.stateMu.Lock()
+	s.onChange = fn
+	s.stateMu.Unlock()
+}
+
+func (s *Service) notifyChange(jobID, reason string) {
+	s.stateMu.Lock()
+	fn := s.onChange
+	s.stateMu.Unlock()
+	if fn != nil {
+		fn(jobID, reason)
+	}
 }
 
 // NewService constructs a Service backed by schedules directory dir, state
@@ -181,10 +200,15 @@ func (s *Service) loadEffectiveDefinition(id string) (Definition, error) {
 // preserve enabled and fail_streak unless in.Enabled is explicitly set, and
 // rewrite paused_file_hash when preserving a pause so the loop does not treat
 // the upsert itself as a resuming hand edit.
-func (s *Service) Create(ctx context.Context, in JobInput) (CreateResult, error) {
+func (s *Service) Create(ctx context.Context, in JobInput) (res CreateResult, retErr error) {
 	if err := ctx.Err(); err != nil {
 		return CreateResult{}, err
 	}
+	defer func() {
+		if retErr == nil && res.Job.Definition.ID != "" {
+			s.notifyChange(res.Job.Definition.ID, res.Outcome)
+		}
+	}()
 
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
@@ -327,13 +351,18 @@ func (s *Service) upsertLocked(ctx context.Context, existing *Definition, in Job
 
 // Update replaces the entire definition for id using the same validation path
 // as Create. Creation metadata (created_by, created_at) is preserved.
-func (s *Service) Update(ctx context.Context, id string, in JobInput) error {
+func (s *Service) Update(ctx context.Context, id string, in JobInput) (retErr error) {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
 	if !isValidJobID(id) {
 		return fmt.Errorf("%w: invalid job id %q", ErrValidation, id)
 	}
+	defer func() {
+		if retErr == nil {
+			s.notifyChange(id, "updated")
+		}
+	}()
 
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
@@ -475,8 +504,11 @@ func (s *Service) Delete(ctx context.Context, id string) error {
 	}
 
 	if s.loop != nil {
-		return s.loop.cancelDeleted(ctx, id, cancelPrev, cancelHadPrev)
+		cancelErr := s.loop.cancelDeleted(ctx, id, cancelPrev, cancelHadPrev)
+		s.notifyChange(id, "deleted")
+		return cancelErr
 	}
+	s.notifyChange(id, "deleted")
 	return nil
 }
 
@@ -502,13 +534,18 @@ func (s *Service) RunNow(ctx context.Context, id string) (Run, error) {
 // SetEnabled patches only the root `enabled` key in the job's TOML file and
 // updates pause state in state.json (clearing streak/user pauses and rebasing
 // last_slot to now when enabling).
-func (s *Service) SetEnabled(ctx context.Context, id string, enabled bool) error {
+func (s *Service) SetEnabled(ctx context.Context, id string, enabled bool) (retErr error) {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
 	if !isValidJobID(id) {
 		return fmt.Errorf("%w: invalid job id %q", ErrValidation, id)
 	}
+	defer func() {
+		if retErr == nil {
+			s.notifyChange(id, "enabled_changed")
+		}
+	}()
 
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()

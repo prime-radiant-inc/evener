@@ -6,8 +6,10 @@ import (
 	"strings"
 	_ "time/tzdata" // Embed IANA timezone database in the hub binary (spec §5).
 
+	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/cmd/evener-hub/internal/appsource"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hubcore"
+	"primeradiant.com/evener/internal/appserver"
 	"primeradiant.com/evener/internal/schedule"
 )
 
@@ -31,6 +33,7 @@ func newHubSchedules(
 	sources *appsource.Registry,
 	relays *hubRelay,
 	operations *sessionOperations,
+	server *appserver.Server,
 ) *hubSchedules {
 	root := strings.TrimSpace(cfg.HubStateRoot)
 	if root == "" {
@@ -41,6 +44,16 @@ func newHubSchedules(
 	adapter := newHubScheduleAdapter(cfg, sources, relays, operations, nil)
 	loop := schedule.NewLoop(dir, store, adapter)
 	service := schedule.NewService(dir, store, loop)
+	if server != nil {
+		broadcast := func(jobID, reason string) {
+			server.BroadcastAll(appwire.NotifyEvenerHubScheduleUpdated, appwire.ScheduleUpdatedNotification{
+				JobID:  jobID,
+				Reason: reason,
+			})
+		}
+		loop.SetOnChange(broadcast)
+		service.SetOnChange(broadcast)
+	}
 	return &hubSchedules{
 		dir:        dir,
 		store:      store,

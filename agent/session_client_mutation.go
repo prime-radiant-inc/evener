@@ -337,6 +337,10 @@ type clientMutationSpec struct {
 	// allowDuringInterrupt lets the mutation proceed while a Stop's interrupt
 	// fence is pending; every other mutation is refused until it finalizes.
 	allowDuringInterrupt bool
+	// requireIdle refuses the mutation with ErrorTargetBusy when any live
+	// turn, draining interrupt, pending ask, awaiting answer, escalation,
+	// resting queue, or parked steering/whiteboard mutation exists.
+	requireIdle bool
 }
 
 // acceptClientMutation durably accepts or replays one client-authored input
@@ -417,6 +421,7 @@ func (s *Session) acceptClientMutation(spec clientMutationSpec, prepare, effect 
 	if spec.preconditions.ExpectedAskRevision != nil || spec.preconditions.ExpectedAskBootGeneration != "" {
 		askQuestion, askState = s.PendingAskSnapshot()
 	}
+	idleBlocked := spec.requireIdle && s.captureIdleBlockers()
 	effectWithFiles := effect
 	if len(canonicalFiles) > 0 {
 		effectWithFiles = func(snapshot *clientMutationSnapshot, record *clientMutationRecord) error {
@@ -448,7 +453,15 @@ func (s *Session) acceptClientMutation(spec clientMutationSpec, prepare, effect 
 			record.Preconditions.AskCaptures = []clientMutationAskCapture{askCapture}
 		}
 		if snapshot.InterruptFence != nil && !spec.allowDuringInterrupt {
-			rejectClientMutation(record, appwire.Conflict("turn interrupt is pending"))
+			if spec.requireIdle {
+				rejectClientMutation(record, appwire.TargetBusy("turn interrupt is pending"))
+			} else {
+				rejectClientMutation(record, appwire.Conflict("turn interrupt is pending"))
+			}
+			return nil
+		}
+		if spec.requireIdle && idleBlocked {
+			rejectClientMutation(record, appwire.TargetBusy("target session is busy"))
 			return nil
 		}
 		if err := prepare(snapshot, record); err != nil {
@@ -688,6 +701,24 @@ func consumedMutationIDsFromResult(raw json.RawMessage) []string {
 	return slices.Clone(envelope.Receipt.ConsumedClientMutationIDs)
 }
 
+func (s *Session) captureIdleBlockers() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return len(s.askPending) > 0 || s.awaitingAnswer || strings.TrimSpace(s.awaitingAnswerTurnID) != "" || len(s.pendingEscalations) > 0
+}
+
+func hasParkedSteeringOrWhiteboard(snapshot *clientMutationSnapshot) bool {
+	for _, pending := range snapshot.PendingExecutions {
+		switch pending.Method {
+		case appwire.MethodTurnSteer, appwire.MethodTurnPromoteQueuedAsSteer, appwire.MethodTurnDrainAsSteer, appwire.MethodNotesHumanSet:
+			if pending.ExecutionState != "incorporated" {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // AcceptClientMutationStart durably owns a complete start intent before
 // notifying the lifecycle runner. A lost response or refused wake leaves the
 // accepted pending execution in the journal, and an identical retry returns
@@ -709,10 +740,17 @@ func (s *Session) AcceptClientMutationStartAs(params appwire.TurnStartParams, ac
 		payload:       &params,
 		input:         &params.Input,
 		preconditions: clientMutationPreconditions{ExpectedAskRevision: params.ExpectedAskRevision, ExpectedAskBootGeneration: params.ExpectedAskBootGeneration},
+		requireIdle:   params.RequireIdle,
 	}, func(snapshot *clientMutationSnapshot, record *clientMutationRecord) error {
 		if len(params.Input) == 0 {
 			rejectClientMutation(record, appwire.InvalidParams("input is required"))
 			return nil
+		}
+		if params.RequireIdle {
+			if snapshot.ActiveTurnID != "" || len(snapshot.InputQueue) > 0 || snapshot.QueueHeld || snapshot.SteeringHeld || hasParkedSteeringOrWhiteboard(snapshot) {
+				rejectClientMutation(record, appwire.TargetBusy("target session is busy"))
+				return nil
+			}
 		}
 		// A non-empty slot refuses a new start, with one exception: the turn this
 		// session inherited from a dead process, and only once it is actually
@@ -734,7 +772,7 @@ func (s *Session) AcceptClientMutationStartAs(params appwire.TurnStartParams, ac
 			return nil
 		}
 		if s.cfg.MaxTurns > 0 && snapshot.AcceptedTurns+reservedClientMutationTurns(snapshot) >= uint64(s.cfg.MaxTurns) {
-			rejectClientMutation(record, appwire.Conflict((&budgetExhaustionError{
+			rejectClientMutation(record, appwire.BudgetExhausted((&budgetExhaustionError{
 				Budget: exhaustedBudgetTurns, Limit: s.cfg.MaxTurns, Resumable: true,
 			}).Error()))
 			return nil

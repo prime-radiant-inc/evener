@@ -87,6 +87,9 @@ type Target struct {
 	Model      string
 	// ActiveTurnID is the target session's currently running turn id, empty when none.
 	ActiveTurnID string
+	// ResumeRequired is true when the target session carries an explicit-resume
+	// recovery fence (e.g. Force-Stop or disconnected ACP harness).
+	ResumeRequired bool
 }
 
 // LaunchInput carries parameters for creating a new session whose initial turn

@@ -63,10 +63,28 @@ type Loop struct {
 	dispatchingJob          string
 	dispatchingDone         chan struct{}
 
-	runMu   sync.Mutex
-	started bool
-	cancel  context.CancelFunc
-	done    chan struct{}
+	runMu    sync.Mutex
+	started  bool
+	cancel   context.CancelFunc
+	done     chan struct{}
+	onChange func(jobID, reason string)
+}
+
+// SetOnChange registers an optional callback invoked (with no Loop lock held)
+// after durable job run-state transitions so hub transports can notify clients.
+func (l *Loop) SetOnChange(fn func(jobID, reason string)) {
+	l.mu.Lock()
+	l.onChange = fn
+	l.mu.Unlock()
+}
+
+func (l *Loop) notifyChange(jobID, reason string) {
+	l.mu.Lock()
+	fn := l.onChange
+	l.mu.Unlock()
+	if fn != nil {
+		fn(jobID, reason)
+	}
 }
 
 // NewLoop constructs a dispatch loop reading definitions from dir, persisting
@@ -2162,17 +2180,26 @@ func (l *Loop) loadJobState(jobID string) (*JobState, error) {
 
 func (l *Loop) mutateJob(jobID string, keepRuns int, fn func(js *JobState) bool) (*JobState, error) {
 	l.mu.Lock()
-	defer l.mu.Unlock()
-	return l.mutateJobLocked(jobID, keepRuns, fn)
+	res, changed, err := l.mutateJobLockedWithFlag(jobID, keepRuns, fn)
+	l.mu.Unlock()
+	if err == nil && changed {
+		l.notifyChange(jobID, "state_changed")
+	}
+	return res, err
 }
 
 func (l *Loop) mutateJobLocked(jobID string, keepRuns int, fn func(js *JobState) bool) (*JobState, error) {
+	res, _, err := l.mutateJobLockedWithFlag(jobID, keepRuns, fn)
+	return res, err
+}
+
+func (l *Loop) mutateJobLockedWithFlag(jobID string, keepRuns int, fn func(js *JobState) bool) (*JobState, bool, error) {
 	if keepRuns >= 1 {
 		l.store.SetKeepRuns(jobID, keepRuns)
 	}
 	st, roErr := l.store.Load()
 	if roErr != nil {
-		return nil, roErr
+		return nil, false, roErr
 	}
 	js := st.Jobs[jobID]
 	if js == nil {
@@ -2180,12 +2207,12 @@ func (l *Loop) mutateJobLocked(jobID string, keepRuns int, fn func(js *JobState)
 		st.Jobs[jobID] = js
 	}
 	if !fn(js) {
-		return cloneJobState(js), nil
+		return cloneJobState(js), false, nil
 	}
 	if err := l.store.Save(st); err != nil {
-		return nil, err
+		return nil, false, err
 	}
-	return cloneJobState(js), nil
+	return cloneJobState(js), true, nil
 }
 
 func cloneJobState(js *JobState) *JobState {

@@ -1397,7 +1397,7 @@ func newHubAppServerWithNavigationAndTraceAndSchedules(cfg hubcore.WebConfig, so
 		observeHubRelay(relay)
 	}
 	operations := registerThreadHandlers(server, cfg, sources, relay, hubLog, sessionControlOwners{navigation: navigation, resolve: resolve})
-	schedules := newHubSchedules(cfg, sources, relay, operations)
+	schedules := newHubSchedules(cfg, sources, relay, operations, server)
 	operations.schedules = schedules
 	registerScheduleHandlers(server, schedules)
 	registerThreadNameSetHandler(server, cfg, sources, navigation)

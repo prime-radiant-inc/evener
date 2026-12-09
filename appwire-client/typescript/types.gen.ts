@@ -4301,6 +4301,11 @@ export interface ScheduleSetEnabledParams {
   enabled: boolean;
 }
 
+export interface ScheduleUpdatedNotification {
+  jobId?: string;
+  reason?: string;
+}
+
 export interface SearchHit {
   /**
    * TranscriptKey and Position name the transcript item the message is, as
@@ -6770,11 +6775,16 @@ export interface TurnStartParams {
   expectedAskRevision?: number;
   expectedAskBootGeneration?: string;
   /**
-   * NoAutoResume prevents the receiving hub from folding an automatic or
-   * Force-Stop-clearing resume into turn/start so the caller can run its
-   * own resume-without-input and busy-check flow.
+   * RequireIdle marks an automated start (such as a scheduled or repair run)
+   * that must execute only when the target session is completely idle and
+   * unfenced. When set, the owning hub uses automatic resume for cold or
+   * retiring targets without clearing Force-Stop or ACP fences, and the
+   * target daemon atomically rejects the turn with ErrorTargetBusy if any
+   * active turn, draining interrupt, pending ask, awaiting answer,
+   * escalation, ACP permission, resting queue, or parked steering/whiteboard
+   * mutation exists.
    */
-  noAutoResume?: boolean;
+  requireIdle?: boolean;
 }
 
 export interface TurnStartResponse {
@@ -7178,6 +7188,7 @@ export const NOTIFICATION_NAMES = [
   "evener/marketplace/updated",
   "evener/plugin/updated",
   "evener/notices/changed",
+  "evener/hub/schedule/updated",
   "evener/thread/resync",
   "evener/thread/activity/changed",
   "evener/task/updated",
@@ -7827,6 +7838,7 @@ export interface NotificationTypes {
   "evener/marketplace/updated": EmptyParams;
   "evener/plugin/updated": EmptyParams;
   "evener/notices/changed": NoticesListResponse;
+  "evener/hub/schedule/updated": ScheduleUpdatedNotification;
   "evener/thread/resync": ThreadResyncParams;
   "evener/thread/activity/changed": SessionActivityChangedParams;
   "evener/task/updated": TaskUpdatedParams;
