@@ -579,9 +579,8 @@ private struct TranscriptPage: View {
         guard phase == .interacting || phase == .decelerating else { return }
         // The latest message and the top of what is loaded keep the heading.
         guard !isAtEnd, readingWindow.top > 0.5 else { return }
-        let velocity = value.velocity.height
-        guard abs(velocity) > abs(value.velocity.width), abs(velocity) > 20 else { return }
-        setHeadingHidden(velocity > 0)
+        guard let hidden = desiredHeadingHidden(forFingerVelocity: value.velocity) else { return }
+        setHeadingHidden(hidden)
     }
 
     private func setHeadingHidden(_ hidden: Bool) {
@@ -675,6 +674,14 @@ private struct TranscriptPage: View {
               let model = scope.thread.model, model.olderFrontier != .none else { return }
         scope.thread.olderPages.request(Self.reader)
     }
+}
+
+/// Which way a vertical finger drag says the heading should go: hiding
+/// while the finger moves down into older messages, showing while it moves
+/// up toward newer ones, and no change for a stationary or sideways touch.
+func desiredHeadingHidden(forFingerVelocity velocity: CGSize) -> Bool? {
+    guard abs(velocity.height) > abs(velocity.width) else { return nil }
+    return velocity.height > 0
 }
 
 /// The transcript's blocks, in one lazy stack. A view of its own, so that a
