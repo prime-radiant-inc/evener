@@ -1024,14 +1024,13 @@ test("quiet_yield demoted commentary is searchable standalone and inside a quiet
     ...(commentary === undefined ? {} : { raw: { commentary } }),
   });
   const standaloneRows = projectedRows([quietItem("qy_single", "turn_1", "quokka-single")]);
+  // The commentary rides flat beside the note, so a hit opens nothing.
   expect(findHits(standaloneRows, "quokka-single", { config: TOOLS })).toEqual([
     {
       key: "qy_single",
       itemId: "qy_single",
       itemType: "systemMessage",
       rowIndex: 0,
-      opens: ["qy_single"],
-      opensIgnoreBaseline: true,
     },
   ]);
 
@@ -1050,7 +1049,7 @@ test("quiet_yield demoted commentary is searchable standalone and inside a quiet
       itemId: "qy_2",
       itemType: "systemMessage",
       rowIndex: 0,
-      opens: ["quiet-yield-group:qy_1", "qy_2"],
+      opens: ["quiet-yield-group:qy_1"],
       opensIgnoreBaseline: true,
     },
   ]);
@@ -1126,7 +1125,7 @@ test("quiet_yield demoted commentary is searchable standalone and inside a quiet
       itemId: "qy_w2",
       itemType: "systemMessage",
       rowIndex: 0,
-      opens: [groupId, "qy_w2"],
+      opens: [groupId],
       opensIgnoreBaseline: true,
     },
   ]);

@@ -125,7 +125,7 @@ describe("useFindInSession disclosure opening for quiet yields", () => {
 		nativeDisclosureStore.setState(nativeDisclosureStore.getInitialState());
 	});
 
-	it("opens a collapsed quiet-yield group and child commentary notice when Find selects a commentary match", () => {
+	it("opens a collapsed quiet-yield group when Find selects a member's commentary match, rendering both flat", () => {
 		const childNoProse: Extract<TimelineRow, { kind: "notice" }> = {
 			kind: "notice",
 			id: "qy_1",
@@ -144,9 +144,8 @@ describe("useFindInSession disclosure opening for quiet yields", () => {
 			family: "lifecycle",
 			tone: "system",
 			eventKind: "quiet_yield",
-			label: "label-sentinel",
-			text: "quokka-grouped-prose",
-			rendersMarkdown: true,
+			text: "Ended turn quietly",
+			commentary: "quokka-grouped-prose",
 		};
 		const groupRow: TimelineRow = {
 			kind: "details",
@@ -161,7 +160,6 @@ describe("useFindInSession disclosure opening for quiet yields", () => {
 			tree = render(<Harness rows={rows} initialFind={null} />);
 		});
 		expect(isRowOpen(groupRow)).toBe(false);
-		expect(isRowOpen(childWithProse)).toBe(false);
 		expect(hasRenderedProse(tree, "quokka-grouped-prose")).toBe(false);
 
 		act(() => {
@@ -173,22 +171,22 @@ describe("useFindInSession disclosure opening for quiet yields", () => {
 			);
 		});
 		expect(isRowOpen(groupRow)).toBe(true);
-		expect(isRowOpen(childWithProse)).toBe(true);
+		// The member itself has no fold: its note and commentary render flat
+		// inside the opened group.
 		expect(hasRenderedProse(tree, "quokka-grouped-prose")).toBe(true);
 	});
 
-	it("opens only the group when Find matches a child notice label inside a quiet-yield group", () => {
-		const childWithProse: Extract<TimelineRow, { kind: "notice" }> = {
+	it("opens only the group when Find matches a labelled steer's label inside a quiet-yield group", () => {
+		const labelledSteer: Extract<TimelineRow, { kind: "notice" }> = {
 			kind: "notice",
-			id: "qy_lbl_1",
+			id: "steer_lbl_1",
 			turnId: "t1",
-			origin: "system",
-			family: "lifecycle",
-			tone: "system",
-			eventKind: "quiet_yield",
+			origin: "steering",
+			steeringKind: "interrupted",
+			family: "informational",
+			tone: "info",
 			label: "child-label-sentinel",
 			text: "hidden-prose-body",
-			rendersMarkdown: true,
 		};
 		const childTwo: Extract<TimelineRow, { kind: "notice" }> = {
 			kind: "notice",
@@ -202,8 +200,8 @@ describe("useFindInSession disclosure opening for quiet yields", () => {
 		};
 		const groupRow: TimelineRow = {
 			kind: "details",
-			id: "quiet-yields:qy_lbl_1",
-			entries: [childWithProse, childTwo],
+			id: "quiet-yields:steer_lbl_1",
+			entries: [labelledSteer, childTwo],
 			summary: "2 quiet yields",
 		};
 
@@ -214,7 +212,7 @@ describe("useFindInSession disclosure opening for quiet yields", () => {
 					rows={[groupRow]}
 					initialFind={{
 						query: "child-label-sentinel",
-						key: "quiet-yields:qy_lbl_1",
+						key: "quiet-yields:steer_lbl_1",
 						seeking: false,
 						exhausted: false,
 					}}
@@ -222,23 +220,22 @@ describe("useFindInSession disclosure opening for quiet yields", () => {
 			);
 		});
 		expect(isRowOpen(groupRow)).toBe(true);
-		expect(isRowOpen(childWithProse)).toBe(false);
+		expect(isRowOpen(labelledSteer)).toBe(false);
 		expect(hasRenderedProse(tree, "child-label-sentinel")).toBe(true);
 		expect(hasRenderedProse(tree, "hidden-prose-body")).toBe(false);
 	});
 
-	it("opens a standalone quiet-yield notice disclosure only when Find matches its collapsed commentary", () => {
+	it("opens a standalone labelled steer's disclosure only when Find matches its folded text", () => {
 		const standalone: Extract<TimelineRow, { kind: "notice" }> = {
 			kind: "notice",
-			id: "qy_single",
+			id: "steer_single",
 			turnId: "t_single",
-			origin: "system",
-			family: "lifecycle",
-			tone: "system",
-			eventKind: "quiet_yield",
+			origin: "steering",
+			steeringKind: "interrupted",
+			family: "informational",
+			tone: "info",
 			label: "standalone-label-sentinel",
 			text: "quokka-standalone-prose",
-			rendersMarkdown: true,
 		};
 		const rows: TimelineRow[] = [standalone];
 
@@ -253,7 +250,7 @@ describe("useFindInSession disclosure opening for quiet yields", () => {
 			tree.update(
 				<Harness
 					rows={rows}
-					initialFind={{ query: "quokka-standalone-prose", key: "qy_single", seeking: false, exhausted: false }}
+					initialFind={{ query: "quokka-standalone-prose", key: "steer_single", seeking: false, exhausted: false }}
 				/>,
 			);
 		});
@@ -357,9 +354,7 @@ describe("useFindInSession disclosure opening for quiet yields", () => {
 			family: "lifecycle",
 			tone: "system",
 			eventKind: "quiet_yield",
-			label: "Ended turn quietly",
 			text: "quokka-standalone-to-group",
-			rendersMarkdown: true,
 		};
 		const q2: Extract<TimelineRow, { kind: "notice" }> = { ...q1, id: "qy_fold_2", turnId: "t2", text: "other" };
 		const find: FindState = { query: "quokka-standalone-to-group", key: "qy_fold_1", seeking: false, exhausted: false };
@@ -367,7 +362,6 @@ describe("useFindInSession disclosure opening for quiet yields", () => {
 		act(() => {
 			tree = render(<Harness rows={[q1]} initialFind={find} />);
 		});
-		expect(isRowOpen(q1)).toBe(true);
 		expect(hasRenderedProse(tree, "quokka-standalone-to-group")).toBe(true);
 
 		const groupRow: TimelineRow = {
@@ -381,7 +375,6 @@ describe("useFindInSession disclosure opening for quiet yields", () => {
 			tree.update(<Harness rows={[groupRow]} initialFind={find} />);
 		});
 		expect(isRowOpen(groupRow)).toBe(true);
-		expect(isRowOpen(q1)).toBe(true);
 		expect(hasRenderedProse(tree, "quokka-standalone-to-group")).toBe(true);
 	});
 
@@ -394,9 +387,7 @@ describe("useFindInSession disclosure opening for quiet yields", () => {
 			family: "lifecycle",
 			tone: "system",
 			eventKind: "quiet_yield",
-			label: "Ended turn quietly",
 			text,
-			rendersMarkdown: true,
 		});
 		const q1 = makeQuiet("qy_ext_1", "t1", "quokka-ext-selected");
 		const q2 = makeQuiet("qy_ext_2", "t2", "other");
@@ -430,7 +421,6 @@ describe("useFindInSession disclosure opening for quiet yields", () => {
 			tree.update(<Harness rows={[extendedGroup]} initialFind={find} />);
 		});
 		expect(isRowOpen(extendedGroup)).toBe(true);
-		expect(isRowOpen(q1)).toBe(true);
 		expect(hasRenderedProse(tree, "quokka-ext-selected")).toBe(true);
 	});
 
@@ -443,9 +433,7 @@ describe("useFindInSession disclosure opening for quiet yields", () => {
 			family: "lifecycle",
 			tone: "system",
 			eventKind: "quiet_yield",
-			label: "Ended turn quietly",
 			text,
-			rendersMarkdown: true,
 		});
 		const w1 = makeQuiet("qy_page_1", "t1", "quokka-repeat first");
 		const w2 = makeQuiet("qy_page_2", "t2", "quokka-repeat second");
@@ -551,7 +539,6 @@ describe("useFindInSession disclosure opening for quiet yields", () => {
 		expect(latestResult.findCurrent).toBe(0);
 		expect(findOlderSpy).toHaveBeenCalledTimes(1);
 		expect(isRowOpen(extendedGroup)).toBe(true);
-		expect(isRowOpen(w1)).toBe(true);
 		expect(hasRenderedProse(tree, "quokka-repeat first")).toBe(true);
 	});
 });

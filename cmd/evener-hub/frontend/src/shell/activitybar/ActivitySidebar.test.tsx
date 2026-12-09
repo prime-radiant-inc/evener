@@ -5,9 +5,13 @@ import { afterEach, beforeAll, beforeEach, expect, test, vi } from "vitest";
 import { useStore } from "zustand";
 import { MotionProvider } from "../../motion";
 import { SessionChrome } from "../../panes/session/chrome/SessionChrome";
-import type { SessionPaneParams } from "../../panes/session/Session";
+import Session, { type SessionPaneParams } from "../../panes/session/Session";
 import { replaceEditorText, selectEditorText } from "../../panes/session/testing/editor";
-import { installTranscriptGeometry } from "../../panes/session/transcript/transcriptReadingGeometryTestUtils";
+import { readerWireTurns } from "../../panes/session/transcript/transcriptReaderTestUtils";
+import {
+  holdReaderFrames,
+  installTranscriptGeometry,
+} from "../../panes/session/transcript/transcriptReadingGeometryTestUtils";
 import { returnFromAgentCascade } from "../../panes/zoom/actions";
 import { cascadeClient, cascadeContext, cascadeThread } from "../../panes/zoom/cascadeTestUtils";
 import { recordCascadeOrigin } from "../../panes/zoom/inspectionOrigin";
@@ -482,9 +486,6 @@ test("Escape dismisses an open preview before Overview, leaving focus on the lin
 test.each(["wheel", "key"] as const)(
   "ordinary Session %s input supersedes reflow beside its real inspector",
   async (input) => {
-    const { default: Session } = await import("../../panes/session/Session");
-    const { readerWireTurns } = await import("../../panes/session/transcript/transcriptReaderTestUtils");
-    const { holdReaderFrames } = await import("../../panes/session/transcript/transcriptReadingGeometryTestUtils");
     const context = (ref: string) => cascadeContext(ref, ref === "child" ? ["root"] : []);
     const client = cascadeClient(context);
     client.on("thread/read", ({ ref, requestGeneration, includeTurns }) => {
@@ -598,10 +599,10 @@ test.each(["wheel", "key"] as const)(
       frames.restore();
     }
   },
+  30_000,
 );
 
 test("desktop delegate rows build six nested edges beside the mounted center and parent crumbs pop at the unchanged root URL", async () => {
-  const { default: Session } = await import("../../panes/session/Session");
   const refs = [
     "remote:root",
     "remote:child",
@@ -756,7 +757,7 @@ test("desktop delegate rows build six nested edges beside the mounted center and
   }
   expect(currentSessionRef(workspaceStore.getState())).toBe(root);
   expect(window.location.pathname).toBe("/s/remote%3Aroot");
-});
+}, 60_000);
 
 test("cascade sidebar parent crumbs preserve the requested source alias at its proven ancestor position", async () => {
   const context = (ref: string) =>

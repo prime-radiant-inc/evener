@@ -1,11 +1,11 @@
 package main
 
 import (
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"reflect"
 	"slices"
-	"sort"
 	"strings"
 	"time"
 	"unicode"
@@ -593,18 +593,20 @@ func wireFields(t reflect.Type) []wireField {
 		}
 	}
 
-	sort.SliceStable(fields, func(i, j int) bool {
-		a, b := fields[i], fields[j]
-		if a.name != b.name {
-			return a.name < b.name
+	slices.SortStableFunc(fields, func(a, b wireField) int {
+		if c := cmp.Compare(a.name, b.name); c != 0 {
+			return c
 		}
-		if len(a.index) != len(b.index) {
-			return len(a.index) < len(b.index)
+		if c := cmp.Compare(len(a.index), len(b.index)); c != 0 {
+			return c
 		}
 		if a.tagged != b.tagged {
-			return a.tagged
+			if a.tagged {
+				return -1
+			}
+			return 1
 		}
-		return slices.Compare(a.index, b.index) < 0
+		return slices.Compare(a.index, b.index)
 	})
 	var dominant []wireField
 	for i := 0; i < len(fields); {
@@ -618,7 +620,7 @@ func wireFields(t reflect.Type) []wireField {
 		}
 		i = j
 	}
-	sort.Slice(dominant, func(i, j int) bool { return slices.Compare(dominant[i].index, dominant[j].index) < 0 })
+	slices.SortFunc(dominant, func(a, b wireField) int { return slices.Compare(a.index, b.index) })
 
 	if extra, ok := wireExtraFields[t]; ok {
 		for _, ef := range wireFields(extra) {

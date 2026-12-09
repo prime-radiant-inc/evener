@@ -4,6 +4,7 @@ package fuzzregistry
 
 import (
 	"bufio"
+	"cmp"
 	"errors"
 	"flag"
 	"fmt"
@@ -17,7 +18,6 @@ import (
 	"path"
 	"path/filepath"
 	"slices"
-	"sort"
 	"strconv"
 	"strings"
 	"unicode"
@@ -460,7 +460,7 @@ func readWorkspaceModules(root string) ([]workspaceModule, error) {
 	if len(modules) == 0 {
 		return nil, errors.New("go.work contains no modules")
 	}
-	sort.Slice(modules, func(i, j int) bool { return modules[i].label < modules[j].label })
+	slices.SortFunc(modules, func(a, b workspaceModule) int { return cmp.Compare(a.label, b.label) })
 	return modules, nil
 }
 
@@ -706,17 +706,16 @@ func identityOf(target Target) targetIdentity {
 }
 
 func sortTargets(targets []Target) {
-	sort.Slice(targets, func(i, j int) bool {
-		left, right := targets[i], targets[j]
-		if left.Module != right.Module {
-			return left.Module < right.Module
+	slices.SortFunc(targets, func(left, right Target) int {
+		if c := cmp.Compare(left.Module, right.Module); c != 0 {
+			return c
 		}
-		if left.Package != right.Package {
-			return left.Package < right.Package
+		if c := cmp.Compare(left.Package, right.Package); c != 0 {
+			return c
 		}
-		if left.Kind != right.Kind {
-			return left.Kind < right.Kind
+		if c := cmp.Compare(left.Kind, right.Kind); c != 0 {
+			return c
 		}
-		return left.Name < right.Name
+		return cmp.Compare(left.Name, right.Name)
 	})
 }
