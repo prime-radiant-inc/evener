@@ -12,7 +12,7 @@ A session has one place to read and change its properties. **Session info** repl
 | Value | Interaction |
 | --- | --- |
 | Name | Tap the title or pencil. The title itself becomes the field. Return or Done submits a changed, nonblank name once; Cancel leaves the old name. Info stays open. |
-| Goal | Tap the objective or **Add a goal**. Edit multiline text in that spot. **Set goal** submits; **Clear goal** removes an existing goal when the edit is empty. Return adds a line. Typing, cancelling, or leaving focus must never start the agent. Preserve the goal’s existing status. |
+| Goal | Tap the objective or **Add a goal**. Edit multiline text in that spot. **Set goal** submits; **Clear goal** removes an existing goal when the edit is empty. Return adds a line. Typing, cancelling, or leaving focus must never start the agent. Show the hub’s reported status; setting a different objective can make it active again. |
 | Model | Tap the displayed model to open the existing searchable catalog for this session’s host. Selecting applies and returns to Info. No Apply button. |
 | Reasoning effort | Tap the value for a native menu of the model’s reported levels. **Model default** is a distinct selection, even if it currently resolves to the same level as an explicit choice. |
 | Pinned section | Show the current section, or **Not pinned**. Choose a section or unpin directly. Only **New section…** reveals a name field and **Create & Pin**. Keep Info open after the change. |
