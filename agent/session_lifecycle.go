@@ -1680,6 +1680,21 @@ func (s *Session) processOneInput(ctx context.Context, input string, images []Im
 					s.resetCommunicatePreviews(communicatePreviewCalls)
 					continue
 				}
+				// When a request carrying an overlaid one-turn tool preview hits
+				// a provider context-length or payload-size error, retry the
+				// compact digest already in history within the same tool round
+				// before stripping documents or spending compaction recovery.
+				// Clearing pending previews guarantees req.UncachedTailMessages == 0
+				// on the retry.
+				if (isProviderContextLengthError(err) || isDocumentPayloadSizeRejection(err)) && req.UncachedTailMessages > 0 {
+					s.mu.Lock()
+					s.clearPendingToolPreviewsLocked()
+					s.mu.Unlock()
+					s.emit(bareWarningDataFromError(
+						"Context length exceeded with one-turn tool preview — retrying with compact digest", err))
+					s.resetCommunicatePreviews(communicatePreviewCalls)
+					continue
+				}
 			}
 			// The wait reports the retry group that met the limit — the last
 			// group the round ran, the one whose error this is — not the
@@ -1748,6 +1763,9 @@ func (s *Session) processOneInput(ctx context.Context, input string, images []Im
 			if isDocumentPayloadSizeRejection(err) && !documentRejectRetried {
 				if ids := toolResultDocumentCallIDs(req); len(ids) > 0 {
 					documentRejectRetried = true
+					s.mu.Lock()
+					s.clearPendingToolPreviewsLocked()
+					s.mu.Unlock()
 					s.speculateRejectedToolResultDocuments(ids)
 					s.emit(bareWarningDataFromError(
 						"Provider rejected the request size for a tool-result document — retrying without the document payload", err))
@@ -1766,6 +1784,12 @@ func (s *Session) processOneInput(ctx context.Context, input string, images []Im
 				s.emit(bareWarningDataFromError(
 					"Context length exceeded: Provider context disagreement for "+failedProvider+"/"+failedModel+"; compacting context and retrying", err))
 				providerContextRecovered = true
+				// Drop any pending previews, including previews locally declined
+				// against a measured baseline, before compaction clears
+				// LastInputTokens so the compacted retry cannot re-overlay them.
+				s.mu.Lock()
+				s.clearPendingToolPreviewsLocked()
+				s.mu.Unlock()
 				s.forceCompactForModelRecovery(ctx)
 				continue
 			}
@@ -1776,6 +1800,9 @@ func (s *Session) processOneInput(ctx context.Context, input string, images []Im
 			if isProviderContextLengthError(err) && !documentRejectRetried {
 				if ids := toolResultDocumentCallIDs(req); len(ids) > 0 {
 					documentRejectRetried = true
+					s.mu.Lock()
+					s.clearPendingToolPreviewsLocked()
+					s.mu.Unlock()
 					s.speculateRejectedToolResultDocuments(ids)
 					s.emit(bareWarningDataFromError(
 						"Context length exceeded with tool-result documents — retrying without the document payload", err))
