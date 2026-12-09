@@ -49,7 +49,7 @@ func WriteSupervisorWarningMarker(stateRoot, unit, killMode string) error {
 	if err != nil {
 		return fmt.Errorf("marshal supervisor KillMode warning: %w", err)
 	}
-	if _, err := writeStateFileAtomic(afero.NewOsFs(), supervisorWarningMarkerPath(stateRoot), "supervisor KillMode warning", data, nil, nil); err != nil {
+	if _, err := writeStateFileAtomic(afero.NewOsFs(), supervisorWarningMarkerPath(stateRoot), stateRoot, "supervisor KillMode warning", data, nil, nil); err != nil {
 		return err
 	}
 	return nil
