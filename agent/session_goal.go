@@ -330,9 +330,19 @@ func (s *Session) evaluateDueGoalProgressAtContinuationStart(ctx context.Context
 	if !due {
 		return fallbackInput, true, nil
 	}
+	if s.hasRunnableUserInput() || s.peekNotifications() > 0 {
+		return "", false, nil
+	}
 	verdict, evalErr := s.evaluateGoalProgress(ctx, evalState, evalState.LoopDetected)
 	if ctx.Err() != nil {
 		return "", false, ctx.Err()
+	}
+	if s.hasRunnableUserInput() || s.peekNotifications() > 0 {
+		// Higher-priority user input or a job notification arrived while the
+		// classifier ran: leave EvalDue set without applying a verdict from
+		// pre-arrival history so the drain runs that work first and a later
+		// assessment can use its evidence.
+		return "", false, nil
 	}
 	if evalErr != nil {
 		verdict = goal.ProgressVerdict{Status: goal.ProgressUncertain}

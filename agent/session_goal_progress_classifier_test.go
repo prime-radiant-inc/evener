@@ -1203,34 +1203,47 @@ func TestGoalProgressClassifier_InterruptibleAndRespectsQueuedFollowUp(t *testin
 		}
 	})
 
-	t.Run("queued follow-up during in-flight classifier runs before next continuation", func(t *testing.T) {
+	t.Run("queued follow-up during in-flight classifier runs before next continuation and prevents stale block", func(t *testing.T) {
 		t.Parallel()
 		evalStarted := make(chan struct{})
 		releaseEval := make(chan struct{})
+		var evalCall int
+		var secondEvalSawFollowUp bool
 		evalAdapter := &blockingEvalAdapter{
 			name: "goal-eval",
-			onComplete: func(_ context.Context, _ llm.Request) (llm.Response, error) {
-				close(evalStarted)
-				<-releaseEval
-				return goalEvalResponse(goal.ProgressProgressing, "still researching", "", ""), nil
+			onComplete: func(_ context.Context, req llm.Request) (llm.Response, error) {
+				evalCall++
+				if evalCall == 1 {
+					close(evalStarted)
+					<-releaseEval
+					// Pre-arrival history looked stalled after an earlier intervention;
+					// if applied despite the queued follow-up, this would terminate the goal.
+					return goalEvalResponse(goal.ProgressStalled, "missing build prereq", "", "missing_prereq"), nil
+				}
+				if strings.Contains(req.Messages[1].Text(), "urgent_user_followup_99") {
+					secondEvalSawFollowUp = true
+				}
+				return goalEvalResponse(goal.ProgressProgressing, "user supplied build prereq", "", ""), nil
 			},
 		}
-		var turn4SawFollowUp bool
+		var followUpRanBeforeContinuation bool
 		mainSteps := []func(llm.Request) llm.Response{
-			func(llm.Request) llm.Response { return agenttest.ToolCallResponse(communicateCall("c1", "step 1")) },
-			func(llm.Request) llm.Response { return agenttest.ToolCallResponse(communicateCall("c2", "step 2")) },
-			func(llm.Request) llm.Response { return agenttest.ToolCallResponse(communicateCall("c3", "step 3")) },
-			// Turn 4 must be the queued user follow-up, NOT another continuation.
+			// Turn 1: queued user follow-up arrives while classifier call 1 is in flight
+			// and must run before any continuation, with the goal still active.
 			func(req llm.Request) llm.Response {
 				for _, m := range req.Messages {
 					if strings.Contains(m.Text(), "urgent_user_followup_99") {
-						turn4SawFollowUp = true
+						followUpRanBeforeContinuation = true
 					}
 				}
+				return agenttest.ToolCallResponse(communicateCall("c_fu", "received prereq"))
+			},
+			// Turn 2: resumed continuation runs after classifier call 2 sees the follow-up.
+			func(llm.Request) llm.Response {
 				return agenttest.ToolCallResponse(updateGoalCall("ug1", "complete"))
 			},
 			func(llm.Request) llm.Response {
-				return agenttest.ToolCallResponse(communicateCall("c4", "handled follow-up"))
+				return agenttest.ToolCallResponse(communicateCall("c_done", "completed with prereq"))
 			},
 		}
 		client := llm.NewClient()
@@ -1238,7 +1251,18 @@ func TestGoalProgressClassifier_InterruptibleAndRespectsQueuedFollowUp(t *testin
 		client.Register(evalAdapter)
 		profile := WithCheapModel(NewOpenAIProfile("gpt-5.2"), "goal-eval/model")
 		sess := newSession(t, withClient(client), withProfile(profile), withDir(t.TempDir()))
-		sess.getOrCreateGoalStore().Set("respect queued input", time.Now())
+		store := sess.getOrCreateGoalStore()
+		store.Set("respect queued input", time.Now())
+		// Pre-load an existing intervention + EvalDue so applying a stalled verdict
+		// would immediately block the goal.
+		store.RecordContinuation(false, time.Now())
+		store.ApplyProgressAssessment(goal.ProgressVerdict{
+			Status:        goal.ProgressStalled,
+			Evidence:      "missing build prereq",
+			NextStep:      "ask user for prereq",
+			ImpedimentKey: "missing_prereq",
+		}, time.Now())
+		store.RecordContinuation(false, time.Now())
 
 		tripCtx := tripwireCtx(t)
 		done := make(chan error, 1)
@@ -1266,8 +1290,14 @@ func TestGoalProgressClassifier_InterruptibleAndRespectsQueuedFollowUp(t *testin
 		case <-tripCtx.Done():
 			t.Fatal("ProcessInputKind timed out")
 		}
-		if !turn4SawFollowUp {
-			t.Fatal("queued user follow-up arriving during classifier call was overtaken by another autonomous turn")
+		if !followUpRanBeforeContinuation {
+			t.Fatal("queued user follow-up arriving during classifier call did not run first")
+		}
+		if !secondEvalSawFollowUp {
+			t.Fatal("follow-up evaluation after queued user input did not see urgent_user_followup_99")
+		}
+		if snap := goalSnapshot(t, sess); snap.Status != goal.StatusComplete {
+			t.Fatalf("goal status = %q, want complete (stale stalled verdict during queued follow-up must not block)", snap.Status)
 		}
 	})
 
