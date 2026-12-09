@@ -446,9 +446,13 @@ func rttRequestHasImage(req llm.Request) bool {
 
 func rttHistoryText(sess *Session) string {
 	sess.mu.Lock()
-	defer sess.mu.Unlock()
-	parts := make([]string, 0, len(sess.history))
-	for _, turn := range sess.history {
+	turns := append([]schema.Turn{}, sess.history...)
+	sess.mu.Unlock()
+	// A turn past the preserve-recent tail carries a stub between turns, so the
+	// text this helper reports is the hydrated history every reader sees.
+	turns = sess.hydrateCapturedTurnsBestEffort(turns)
+	parts := make([]string, 0, len(turns))
+	for _, turn := range turns {
 		parts = append(parts, turn.Message.Text())
 	}
 	return strings.Join(parts, "\n---\n")
