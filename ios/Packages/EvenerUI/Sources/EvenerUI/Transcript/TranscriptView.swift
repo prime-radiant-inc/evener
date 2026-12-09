@@ -364,9 +364,18 @@ private struct TranscriptPage: View {
                 readingWindow.top = new.readableTop
                 // Reveal the title when the reader reaches either end, including
                 // by coasting. A programmatic jump such as Find leaves it alone.
-                if !headingMoving, phase == .interacting || phase == .decelerating,
-                   new.atEnd || new.readableTop <= 0.5 {
-                    setHeadingHidden(false)
+                if !headingMoving, phase == .interacting || phase == .decelerating {
+                    if new.atEnd || new.readableTop <= 0.5 {
+                        setHeadingHidden(false)
+                    } else if phase == .decelerating, old.atEnd,
+                              old.viewportHeight == new.viewportHeight,
+                              new.scrolledBack(from: old) {
+                        // A finger can lift while the latest message is still
+                        // inside the live end's margin, leaving the coast to
+                        // carry the person into history. No finger remains to
+                        // give a direction, so leaving the end makes room.
+                        setHeadingHidden(true)
+                    }
                 }
                 if viewportHeight != new.viewportHeight { viewportHeight = new.viewportHeight }
                 isAtEnd = new.atEnd

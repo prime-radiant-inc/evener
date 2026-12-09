@@ -1179,6 +1179,26 @@ final class TranscriptTests: EvenerUITestCase {
         let composerTop = waitFor("dock.field").frame.minY
         shot("heading-top")
 
+        // A compact stroke down at the latest message ends inside the live
+        // end's margin, and the coast after the finger lifts is what carries
+        // the person into history. Both the way back and the heading follow.
+        XCTAssertFalse(element("transcript.jumpToLatest").exists, "opened away from the live end")
+        flickBack(transcript, by: 23)
+        shot("heading-after-flick")
+        let jumpToLatest = waitFor("transcript.jumpToLatest")
+        waitUntil("the heading makes room as the coast leaves the latest message") {
+            !heading.exists || heading.frame.height == 0
+        }
+        shot("heading-flick")
+
+        // The way back returns to the live end with the title in place, so
+        // the ordinary drag below is what hides it.
+        jumpToLatest.tap()
+        waitUntilGone(jumpToLatest)
+        waitUntil("the heading returns at the live end") {
+            heading.exists && heading.frame.height > 0
+        }
+
         // A finger drag down carries the transcript toward earlier messages.
         drag(transcript, by: 260)
         waitUntil("the heading makes room while reading earlier") {
@@ -1240,6 +1260,14 @@ final class TranscriptTests: EvenerUITestCase {
         let start = transcript.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.4))
         start.press(forDuration: 0.05, thenDragTo: start.withOffset(CGVector(dx: 0, dy: dy)),
                    withVelocity: .slow, thenHoldForDuration: 0.15)
+    }
+
+    /// Flicks the transcript `dy` points vertically at speed, lifting the
+    /// finger without a hold so the list coasts on.
+    private func flickBack(_ transcript: XCUIElement, by dy: CGFloat) {
+        let start = transcript.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.4))
+        start.press(forDuration: 0.04, thenDragTo: start.withOffset(CGVector(dx: 0, dy: dy)),
+                   withVelocity: XCUIGestureVelocity(1500), thenHoldForDuration: 0)
     }
 
     /// A search moves the transcript itself. That is not the person reading
