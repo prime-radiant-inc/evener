@@ -2174,13 +2174,11 @@ func pastEntryThreadSummary(ctx context.Context, cfg hubcore.WebConfig, entry hu
 		}
 	}
 	// The scratch directory is the same kind of place, and the saved entry's
-	// own meta already carries what resolves it, so an unavailable daemon
-	// changes nothing either. A roster-live session whose ref still names it
-	// answers from the meta this read just decoded — the fresh read a resume
-	// needs; a ref that followed a Clear keeps the resolver's own read.
-	if rosterOwnsLiveSession(cfg.Roster, row.ID) {
-		thread.Evener.ScratchDir = hubScratchDirForSavedEntry(cfg, thread.Evener.Ref, row.ID, entry.StateDir, meta)
-	}
+	// own meta already carries what resolves it. A ref that still names this
+	// session answers from that same decode — the fresh read a resume needs;
+	// a ref that followed a Clear to another session keeps the resolver, so the
+	// announcement follows the doc route to the replacement's root.
+	thread.Evener.ScratchDir = hubScratchDirForSavedEntry(cfg, thread.Evener.Ref, row.ID, entry.StateDir, meta)
 	if thread.Evener.ScratchDir == "" {
 		thread.Evener.ScratchDir = scratchDirFromMeta(meta)
 	}

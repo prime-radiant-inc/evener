@@ -131,11 +131,11 @@ func TestHistoryReadSavedFallbackDecodesTheMetaOnce(t *testing.T) {
 	}}
 	source.canceled = make(chan struct{})
 	sources.Add(source)
+	loaded := recordPastMetaLoads(t)
 	app := newHubAppServer(cfg, sources)
 	hub := httptest.NewServer(http.HandlerFunc(app.ServeWebSocket))
 	defer hub.Close()
 	client := dialHubRPCInitialized(t, hub)
-	loaded := recordPastMetaLoads(t)
 
 	var response appwire.ThreadReadResponse
 	if err := client.Request(t.Context(), appwire.MethodThreadHistoryRead, appwire.ThreadReadParams{Ref: "local:" + entry.Row().ID, IncludeTurns: true, ItemLimit: 1}, &response); err != nil {
@@ -185,11 +185,11 @@ func TestHistoryReadLiveRosterSavedFallbackDecodesTheMetaOnce(t *testing.T) {
 	}}
 	source.canceled = make(chan struct{})
 	sources.Add(source)
+	loaded := recordPastMetaLoads(t)
 	app := newHubAppServer(cfg, sources)
 	hub := httptest.NewServer(http.HandlerFunc(app.ServeWebSocket))
 	defer hub.Close()
 	client := dialHubRPCInitialized(t, hub)
-	loaded := recordPastMetaLoads(t)
 
 	var response appwire.ThreadReadResponse
 	if err := client.Request(t.Context(), appwire.MethodThreadHistoryRead, appwire.ThreadReadParams{Ref: "local:" + sessionID, IncludeTurns: true, ItemLimit: 1}, &response); err != nil {
