@@ -97,6 +97,12 @@ func ListSessions(ctx context.Context, stateBase string, opts SessionsOpts) (Ses
 	if err != nil {
 		return SessionsResult{}, err
 	}
+	return listSessions(ctx, buckets, stateRoot, opts)
+}
+
+// listSessions enumerates sessions from an already-resolved bucket set, so a
+// command that also resolves session selectors pays for one enumeration.
+func listSessions(ctx context.Context, buckets []bucket, stateRoot string, opts SessionsOpts) (SessionsResult, error) {
 	if opts.Bucket != "" {
 		b, ok := bucketByProjectID(buckets, opts.Bucket)
 		if !ok {
@@ -339,6 +345,10 @@ type pairedToolResult struct {
 type turnCallKey struct {
 	turnID, callID string
 }
+
+// pairToolResultsFor is the pair-construction seam tests swap to count how
+// many times a command builds the tool-call/result pairing.
+var pairToolResultsFor = pairToolResults
 
 // pairToolResults binds each result to the latest open call with its ID, and
 // resolves Stop-hook BoundaryPending results when their execution's
