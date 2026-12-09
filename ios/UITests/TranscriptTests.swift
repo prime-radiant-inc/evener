@@ -323,15 +323,24 @@ final class TranscriptTests: EvenerUITestCase {
                                        "TestReplayCopiesHeaders", "X-Harbor-Signature")
         let transcript = waitFor("transcript")
         var output = onScreen(failedOutput).first
-        for _ in 0..<18 {
+        for _ in 0..<30 {
             if output != nil { break }
-            transcript.swipeDown()
+            dragBack(transcript)
             output = onScreen(failedOutput).first
         }
         let preview = try XCTUnwrap(output)
         XCTAssertFalse(preview.label.contains("[31m"))
         XCTAssertFalse(preview.label.contains("[0m"))
         shot("transcript-inline-terminal")
+    }
+
+    /// Moves the transcript back one short, settled step. A full swipe can
+    /// fling past a row between checks, and a row farther back than the
+    /// screen it skipped never returns.
+    private func dragBack(_ transcript: XCUIElement) {
+        let start = transcript.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.35))
+        let end = transcript.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.62))
+        start.press(forDuration: 0.05, thenDragTo: end, withVelocity: .slow, thenHoldForDuration: 0.15)
     }
 
     func testAConversationWithNothingUnseenOpensAtTheLiveEnd() {
