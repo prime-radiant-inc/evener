@@ -1513,6 +1513,11 @@ func (s *Session) processOneInput(ctx context.Context, input string, images []Im
 		}
 		return "", false, err
 	}
+	// A real turn was admitted (past all no-op notification and steering
+	// stand-downs), so release any parked dependents hold from a prior rest:
+	// this turn will either re-arm its own hold on quiet yield or resume the
+	// goal when it settles.
+	s.clearGoalParkedOnDependents()
 	// A UserPromptSubmit hook's continue:false ends the turn before its first
 	// model request: its reason was delivered to the user while the input was
 	// accepted, and no model work dispatches. A SessionStart hook's stop does the

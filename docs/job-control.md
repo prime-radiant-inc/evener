@@ -1086,9 +1086,12 @@ identical arguments. To replace a timer, clear its `watch_id` and create another
   and no state change since the previous delivered tick is coalesced instead:
   it keeps the cadence and the armed watch but delivers no notification, so it
   counts no delivery. Owned background shell jobs hold an active goal as waiting
-  on a future wake while their automatic silence-reminder budget remains (or
-  while stopping or finalizing). Once a silent stretch exhausts its automatic
-  silence reminders, a coalesced progress watch that has already delivered over
+  on a future wake while their automatic reminder budget remains (or
+  while stopping or finalizing). While a goal is parked on a background shell,
+  the job timer also delivers bounded check-ins on the same 55-minute cadence
+  even when ongoing output keeps resetting the silence clock, while non-goal
+  sessions keep silence-only reminders. Once a shell exhausts its automatic
+  reminder budget, a coalesced progress watch that has already delivered over
   a quiet target does not hold the goal; the goal's continuation and its
   no-progress breaker run, and the next tick that carries output (or job exit)
   still wakes the session. A watch that has not delivered its first tick, one

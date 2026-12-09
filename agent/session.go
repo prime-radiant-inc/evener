@@ -1352,6 +1352,14 @@ type Session struct {
 	// dependents already drained still kicks — and cleared on every turn entry
 	// and by SetGoal/ClearGoal. Guarded by s.mu.
 	goalDependentsHeld bool
+	// goalParkedOnDependents records that settleGoalOnIdle left the active goal
+	// parked waiting on wake-pending dependents. Unlike goalDependentsHeld, it
+	// survives redundant no-op notification wakes that admit no turn and clears
+	// once a real turn is admitted, dependents drain at settle, or SetGoal /
+	// ClearGoal runs. goalHoldEpoch orders its sync into jobManager outside s.mu.
+	// Guarded by s.mu.
+	goalParkedOnDependents bool
+	goalHoldEpoch          uint64
 	// kickFunc, when set via SetKickFunc, lets an idle SetGoal start the goal
 	// loop immediately by feeding the first continuation prompt back into the
 	// serve loop's input channel. It is a callback because the agent module must

@@ -722,3 +722,105 @@ func TestPendingLongRunningJobReminderPreservesStillSilentJobsOnReplacement(t *t
 		}
 	})
 }
+
+// TestGoalHoldActiveOutputShellReceivesBoundedWakes reproduces the continuously
+// producing unwatched shell scenario: while an active goal is parked on a
+// background shell, ongoing output cannot postpone the timer indefinitely — the
+// existing job timer delivers bounded wakes and releases the hold once its wake
+// budget is exhausted, while non-goal sessions keep silence-only reminders.
+func TestGoalHoldActiveOutputShellReceivesBoundedWakes(t *testing.T) {
+	t.Parallel()
+	const quietArgs = `{"message":"waiting on background shell","next":"log_quietly_and_end_turn"}`
+
+	t.Run("parked goal wakes on bounded cadence and releases hold when budget exhausts", func(t *testing.T) {
+		t.Parallel()
+		kicks := 0
+		r := newReminderRig(t, withSteps(
+			func(llm.Request) llm.Response { return quietYieldResponse("q1", quietArgs) },
+			func(llm.Request) llm.Response { return quietYieldResponse("q2", quietArgs) },
+			func(llm.Request) llm.Response { return quietYieldResponse("q3", quietArgs) },
+		))
+		r.sess.SetKickFunc(func(string) { kicks++ })
+		jobID := r.startShell(t)
+		r.sess.getOrCreateGoalStore().Set("investigate service logs", r.clock.Now())
+
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second) // TRIPWIRE: scripted in-process adapter on fake clock.
+		defer cancel()
+		if _, err := r.sess.ProcessInputKind(ctx, "continue", nil, EntryContinuation); err != nil {
+			t.Fatalf("initial continuation: %v", err)
+		}
+		if kicks != 0 {
+			t.Fatalf("kicks after initial park = %d, want 0", kicks)
+		}
+
+		// Continuously emit output every 20m (well inside the 55m silence window).
+		var offset int64
+		emitHeartbeat := func() {
+			chunk := []byte("heartbeat\n")
+			offset += int64(len(chunk))
+			r.sess.jobManager.feedJobOutput(jobID, chunk, offset)
+		}
+
+		// Wake 1: three 20m intervals (60m > 55m) must still fire a bounded wake
+		// despite continuous output.
+		for range 3 {
+			r.advance(20 * time.Minute)
+			emitHeartbeat()
+		}
+		if got := len(r.woken); got == 0 {
+			t.Fatal("parked goal received no wake after 60m of continuous background shell output")
+		}
+		for len(r.woken) > 0 {
+			<-r.woken
+		}
+		// Ongoing output after the wake fired must not drop the queued goal-hold reminder.
+		emitHeartbeat()
+		if _, err := r.sess.ProcessInputKind(ctx, "", nil, EntryNotification); err != nil {
+			t.Fatalf("first reminder notification turn: %v", err)
+		}
+		if kicks != 0 {
+			t.Fatalf("kicks after first wake re-park = %d, want 0 (one reminder still remaining)", kicks)
+		}
+
+		// Wake 2 (final): another 60m of continuous output fires the final wake
+		// and exhausts the shell's automatic goal-hold wake budget.
+		for range 3 {
+			r.advance(20 * time.Minute)
+			emitHeartbeat()
+		}
+		if got := len(r.woken); got == 0 {
+			t.Fatal("parked goal received no second (final) wake after 120m of continuous output")
+		}
+		for len(r.woken) > 0 {
+			<-r.woken
+		}
+		if r.sess.jobManager.hasSupervisedRunningJobs() {
+			t.Fatal("after exhausting automatic goal-hold wakes, unwatched shell must stop holding the goal")
+		}
+		if _, err := r.sess.ProcessInputKind(ctx, "", nil, EntryNotification); err != nil {
+			t.Fatalf("final reminder notification turn: %v", err)
+		}
+		if kicks != 1 {
+			t.Fatalf("kicks after final wake exhausted budget = %d, want 1 (goal hold must release)", kicks)
+		}
+	})
+
+	t.Run("non-goal session preserves silence-only reminders for active output", func(t *testing.T) {
+		t.Parallel()
+		r := newReminderRig(t)
+		jobID := r.startShell(t)
+		var offset int64
+		for range 6 {
+			r.advance(20 * time.Minute)
+			chunk := []byte("heartbeat\n")
+			offset += int64(len(chunk))
+			r.sess.jobManager.feedJobOutput(jobID, chunk, offset)
+		}
+		if got := len(r.woken); got != 0 {
+			t.Fatalf("wakes for actively printing shell with no parked goal = %d, want 0", got)
+		}
+		if reminders := r.reminders(); len(reminders) != 0 {
+			t.Fatalf("reminders for actively printing shell with no parked goal = %+v, want none", reminders)
+		}
+	})
+}

@@ -232,12 +232,17 @@ type jobManager struct {
 	// Nil in production.
 	stableWatchArmFailure func(attentionID string) error
 	clock                 clock.Clock
-	// longRunningTimer is the armed silence-reminder timer for background shell
-	// jobs, nil while no shell job has an upcoming silence reminder, and
-	// longRunningTimerAt is the instant it is scheduled to fire. Both are
-	// guarded by mu.
+	// longRunningTimer is the armed reminder timer for background shell jobs
+	// (output-silence reminders plus bounded check-ins while a goal is parked),
+	// nil while no shell job has an upcoming reminder, and longRunningTimerAt is
+	// the instant it is scheduled to fire. goalHoldActive, goalHoldSince, and
+	// goalHoldEpoch mirror the owning session's parked goal hold so ongoing
+	// output cannot postpone a parked goal's wake indefinitely. All guarded by mu.
 	longRunningTimer   clock.Timer
 	longRunningTimerAt time.Time
+	goalHoldActive     bool
+	goalHoldSince      time.Time
+	goalHoldEpoch      uint64
 	// reminderClock times that cadence. It is deliberately not clock: the
 	// job-lifecycle timers (foreground wait, finalize retry) must stay the only
 	// waiters on the job clock, or a test counting them with BlockUntil would
@@ -435,6 +440,9 @@ func runningShellGuaranteesFutureWakeLocked(run *runningJob) bool {
 	if run.isTransitioningLocked() {
 		return true
 	}
+	if run.goalHoldRemindersSent >= longRunningJobMaxRemindersPerStretch {
+		return false
+	}
 	_, ok := longRunningJobNextDue(run)
 	return ok
 }
@@ -498,9 +506,14 @@ type runningJob struct {
 	delegateShell *delegateShellReceipt
 	// silentRemindersSent and lastSilentReminderAt track automatic silence
 	// reminders emitted during the job's current continuous silent stretch.
-	// Reset when stampLastActivityLocked observes new output. Guarded by jm.mu.
-	silentRemindersSent  int
-	lastSilentReminderAt time.Time
+	// Reset when stampLastActivityLocked observes new output.
+	// goalHoldRemindersSent and lastGoalHoldReminderAt track bounded check-ins
+	// delivered while an active goal is parked on this job and are NOT reset by
+	// ongoing output. Guarded by jm.mu.
+	silentRemindersSent    int
+	lastSilentReminderAt   time.Time
+	goalHoldRemindersSent  int
+	lastGoalHoldReminderAt time.Time
 }
 
 // treeReservation is a single tree-counter slot held by a running delegate turn.

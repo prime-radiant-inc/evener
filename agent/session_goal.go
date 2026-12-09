@@ -79,6 +79,7 @@ func (s *Session) SetGoal(ctx context.Context, objective string) (started bool, 
 	// A fresh objective never waited on the old goal's dependents: void any
 	// pending hold so the settle cannot suppress this goal's kick with it.
 	s.goalDependentsHeld = false
+	holdActive, holdEpoch := s.setGoalParkedOnDependentsLocked(false)
 	var promptWarning string
 	if s.reg != nil {
 		s.rebuildToolDefsCache()
@@ -88,6 +89,7 @@ func (s *Session) SetGoal(ctx context.Context, objective string) (started bool, 
 	s.reportPromptRenderFailure(promptWarning)
 	s.emitCurrentGoalState()
 	s.goalUpdateMu.Unlock()
+	s.syncGoalHoldTimer(holdActive, holdEpoch)
 
 	if inTurn || kick == nil || pendingAsk {
 		// A turn is running (its gate backs the goal), there is no way to kick an
@@ -113,6 +115,7 @@ func (s *Session) ClearGoal() error {
 	s.mu.Lock()
 	s.getOrCreateGoalStore().Clear()
 	s.goalDependentsHeld = false
+	holdActive, holdEpoch := s.setGoalParkedOnDependentsLocked(false)
 	var promptWarning string
 	if s.reg != nil {
 		s.rebuildToolDefsCache()
@@ -122,6 +125,7 @@ func (s *Session) ClearGoal() error {
 	s.reportPromptRenderFailure(promptWarning)
 	s.emitCurrentGoalState()
 	s.goalUpdateMu.Unlock()
+	s.syncGoalHoldTimer(holdActive, holdEpoch)
 	return nil
 }
 
@@ -380,6 +384,33 @@ func (s *Session) markGoalDependentsHeld() {
 	s.mu.Unlock()
 }
 
+// setGoalParkedOnDependentsLocked updates goalParkedOnDependents and returns
+// the (active, epoch) pair to push into jobManager after releasing s.mu.
+// Returns epoch 0 when the state did not change. Caller must hold s.mu.
+func (s *Session) setGoalParkedOnDependentsLocked(parked bool) (bool, uint64) {
+	if s.goalParkedOnDependents == parked {
+		return parked, 0
+	}
+	s.goalParkedOnDependents = parked
+	s.goalHoldEpoch++
+	return parked, s.goalHoldEpoch
+}
+
+func (s *Session) syncGoalHoldTimer(active bool, epoch uint64) {
+	if epoch != 0 {
+		s.jobManager.syncGoalHold(active, epoch)
+	}
+}
+
+// clearGoalParkedOnDependents releases a parked dependents hold once a real
+// subsequent turn has been admitted (not on a no-op wake that admits no turn).
+func (s *Session) clearGoalParkedOnDependents() {
+	s.mu.Lock()
+	active, epoch := s.setGoalParkedOnDependentsLocked(false)
+	s.mu.Unlock()
+	s.syncGoalHoldTimer(active, epoch)
+}
+
 // holdGoalForQuietYield parks an active goal for the idle settle when a turn
 // that skipped the goal gate (such as an EntryNotification turn) ended via an
 // explicit quiet yield while wake-pending dependents exist and both serve-loop
@@ -435,13 +466,14 @@ func (s *Session) reportGoalEnded() {
 // the reply turn's own drain tail) picks it up once the reply resolves it.
 // This method reports whether it kicked a goal continuation.
 func (s *Session) settleGoalOnIdle() bool {
-	// Probe the hold flag first so the delegate-tree snapshot is paid only when
-	// a hold actually stands. The flag can only transition true→false between
-	// the probe and the main section (the gate that sets it runs on this same
-	// goroutine; SetGoal/ClearGoal only clear), so a false probe never misses a
-	// hold — and a true probe is re-read authoritatively below.
+	// Probe the hold flags first so the delegate-tree snapshot is paid only
+	// when a hold actually stands. Both flags can only transition true→false
+	// between the probe and the main section (the gate and turn-admission paths
+	// run on this same goroutine; SetGoal/ClearGoal only clear), so a false
+	// probe never misses a hold — and a true probe is re-read authoritatively
+	// below.
 	s.mu.Lock()
-	probe := s.goalDependentsHeld
+	probe := s.goalDependentsHeld || s.goalParkedOnDependents
 	s.mu.Unlock()
 	// Computed outside s.mu: the query takes delegate-controller and
 	// job-manager locks, which must never be acquired under s.mu.
@@ -454,11 +486,12 @@ func (s *Session) settleGoalOnIdle() bool {
 	// question suppresses it for a send_and_await_answer reply: the model must
 	// not be driven past the partner it is waiting on.
 	awaiting := s.awaitingAnswer
-	// Consume a pending dependents hold: suppress the kick only while the
-	// dependents the gate waited on still pend. Recomputed now (not trusted
-	// from the gate's read) so a stale hold — the last delegate terminated and
-	// its notification is already queued — cannot strand the goal.
-	held := s.goalDependentsHeld
+	// Consume a pending per-turn hold while keeping goalParkedOnDependents live
+	// whenever wake-pending dependents still sustain the hold (so a redundant
+	// empty notification wake that admits no turn cannot undo the park).
+	// Recomputed now (not trusted from the gate's read) so a stale hold whose
+	// dependents already drained still kicks.
+	held := s.goalDependentsHeld || s.goalParkedOnDependents
 	s.goalDependentsHeld = false
 	// No kick while user steering is parked after a failed attempt
 	// (Session.steeringParked): the continuation would drain the parked steer
@@ -466,12 +499,19 @@ func (s *Session) settleGoalOnIdle() bool {
 	// carrier the next external wake runs kicks it.
 	parked := s.steeringParked && s.hasPendingUserSteeringLocked()
 	var prompt string
-	if kick != nil && !pendingAsk && !awaiting && !parked && (!held || !wakePending) {
+	var stayParked bool
+	if kick != nil && !pendingAsk && !awaiting && !parked {
 		if snap, ok := s.getOrCreateGoalStore().Snapshot(); ok && snap.Status == goal.StatusActive {
-			prompt = goal.Render(snap.Objective)
+			if held && wakePending {
+				stayParked = true
+			} else {
+				prompt = goal.Render(snap.Objective)
+			}
 		}
 	}
+	holdActive, holdEpoch := s.setGoalParkedOnDependentsLocked(stayParked)
 	s.mu.Unlock()
+	s.syncGoalHoldTimer(holdActive, holdEpoch)
 	if prompt != "" {
 		kick(prompt)
 		return true

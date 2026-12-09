@@ -823,45 +823,108 @@ func TestGoalHoldQuietYieldParksActiveGoal(t *testing.T) {
 // that when a continuation defers its next turn behind an interleaved
 // notification and that notification turn explicitly yields quietly while a
 // live background job runs, the stale deferred continuation is dropped instead
-// of firing immediately.
+// of firing immediately, a subsequent redundant empty EntryNotification wake
+// (queued by notifyFunc before the inline drain consumed the notice) preserves
+// the hold while the job still runs, and either a real loud notification turn
+// or the job draining resumes the goal.
 func TestGoalHoldInterleavedNotificationQuietYieldDropsDeferredContinuation(t *testing.T) {
 	t.Parallel()
 	const quietArgs = `{"message":"waiting on new background run","next":"log_quietly_and_end_turn"}`
 
-	var sess *Session
-	sess = newSession(t, withDir(t.TempDir()), withSteps(
-		func(llm.Request) llm.Response {
-			return agenttest.ToolCallResponse(writeFileCall("w1", "work.txt", "step 1"))
-		},
-		func(llm.Request) llm.Response {
-			sess.enqueueJobNotification(watchNotification("job_prev", "output_match: done"))
-			return agenttest.ToolCallResponse(communicateCall("c1", "step 1 done"))
-		},
-		func(llm.Request) llm.Response {
-			return quietYieldResponse("q1", quietArgs)
-		},
-		func(llm.Request) llm.Response {
-			t.Fatalf("stale deferred continuation ran after interleaved notification quiet yield")
-			return llm.Response{}
-		},
-	))
-	kicks := wireKickAndNotify(sess)
-	seedRunningBackgroundJob(t, sess, "job_verify")
-	sess.getOrCreateGoalStore().Set("ship and verify", time.Now())
+	t.Run("empty wake preserves hold until real loud notification resumes goal", func(t *testing.T) {
+		t.Parallel()
+		var sess *Session
+		sess = newSession(t, withDir(t.TempDir()), withSteps(
+			func(llm.Request) llm.Response {
+				return agenttest.ToolCallResponse(writeFileCall("w1", "work.txt", "step 1"))
+			},
+			func(llm.Request) llm.Response {
+				sess.enqueueJobNotification(watchNotification("job_prev", "output_match: done"))
+				return agenttest.ToolCallResponse(communicateCall("c1", "step 1 done"))
+			},
+			func(llm.Request) llm.Response {
+				return quietYieldResponse("q1", quietArgs)
+			},
+			func(llm.Request) llm.Response {
+				return agenttest.ToolCallResponse(communicateCall("c2", "real notification handled"))
+			},
+		))
+		kicks := wireKickAndNotify(sess)
+		seedRunningBackgroundJob(t, sess, "job_verify")
+		sess.getOrCreateGoalStore().Set("ship and verify", time.Now())
 
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second) // TRIPWIRE: scripted in-process adapter, no real I/O.
-	defer cancel()
-	if _, err := sess.ProcessInputKind(ctx, "continue toward the goal", nil, EntryContinuation); err != nil {
-		t.Fatalf("ProcessInputKind: %v", err)
-	}
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second) // TRIPWIRE: scripted in-process adapter, no real I/O.
+		defer cancel()
+		if _, err := sess.ProcessInputKind(ctx, "continue toward the goal", nil, EntryContinuation); err != nil {
+			t.Fatalf("ProcessInputKind: %v", err)
+		}
 
-	snap := goalSnapshot(t, sess)
-	if snap.Status != goal.StatusActive || snap.Iterations != 1 || snap.NoProgressStreak != 0 {
-		t.Fatalf("snapshot = %+v, want active Iterations=1 NoProgressStreak=0", snap)
-	}
-	if *kicks != 0 {
-		t.Fatalf("kicks = %d, want 0 after interleaved notification quiet yield", *kicks)
-	}
+		snap := goalSnapshot(t, sess)
+		if snap.Status != goal.StatusActive || snap.Iterations != 1 || snap.NoProgressStreak != 0 {
+			t.Fatalf("snapshot = %+v, want active Iterations=1 NoProgressStreak=0", snap)
+		}
+		if *kicks != 0 {
+			t.Fatalf("kicks = %d, want 0 after interleaved notification quiet yield", *kicks)
+		}
+
+		// Simulate the daemon processing the EntryNotification wake that
+		// enqueueJobNotification queued before the inline drain consumed it.
+		if _, err := sess.ProcessInputKind(ctx, "", nil, EntryNotification); err != nil {
+			t.Fatalf("redundant empty notification wake: %v", err)
+		}
+		if *kicks != 0 {
+			t.Fatalf("kicks after redundant empty notification wake = %d, want 0 while job_verify still runs", *kicks)
+		}
+
+		// A real notification turn replying loudly clears the parked hold and re-arms.
+		sess.enqueueJobNotification(watchNotification("job_verify", "output_match: ready"))
+		if _, err := sess.ProcessInputKind(ctx, "", nil, EntryNotification); err != nil {
+			t.Fatalf("real notification turn: %v", err)
+		}
+		if *kicks != 1 {
+			t.Fatalf("kicks after real loud notification turn = %d, want 1", *kicks)
+		}
+	})
+
+	t.Run("empty wake kicks once dependents have drained", func(t *testing.T) {
+		t.Parallel()
+		var sess *Session
+		sess = newSession(t, withDir(t.TempDir()), withSteps(
+			func(llm.Request) llm.Response {
+				return agenttest.ToolCallResponse(writeFileCall("w1", "work.txt", "step 1"))
+			},
+			func(llm.Request) llm.Response {
+				sess.enqueueJobNotification(watchNotification("job_prev", "output_match: done"))
+				return agenttest.ToolCallResponse(communicateCall("c1", "step 1 done"))
+			},
+			func(llm.Request) llm.Response {
+				return quietYieldResponse("q1", quietArgs)
+			},
+		))
+		kicks := wireKickAndNotify(sess)
+		seedRunningBackgroundJob(t, sess, "job_verify")
+		sess.getOrCreateGoalStore().Set("ship and verify", time.Now())
+
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second) // TRIPWIRE: scripted in-process adapter, no real I/O.
+		defer cancel()
+		if _, err := sess.ProcessInputKind(ctx, "continue toward the goal", nil, EntryContinuation); err != nil {
+			t.Fatalf("ProcessInputKind: %v", err)
+		}
+		if *kicks != 0 {
+			t.Fatalf("kicks = %d, want 0 while job_verify runs", *kicks)
+		}
+
+		sess.jobManager.mu.Lock()
+		delete(sess.jobManager.running, "job_verify")
+		sess.jobManager.mu.Unlock()
+
+		if _, err := sess.ProcessInputKind(ctx, "", nil, EntryNotification); err != nil {
+			t.Fatalf("empty notification wake after drain: %v", err)
+		}
+		if *kicks != 1 {
+			t.Fatalf("kicks after dependents drained = %d, want 1", *kicks)
+		}
+	})
 }
 
 // TestGoalHoldQuietYieldOneShotContinuesInline pins the one-shot boundary:
