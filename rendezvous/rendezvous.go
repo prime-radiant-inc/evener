@@ -65,6 +65,12 @@ func Write(dir string, entry Entry) (string, error) {
 	return path, err
 }
 
+// ArtifactPath is the on-disk path of the entry a daemon with pid publishes
+// in dir, so callers outside this package never re-derive the layout.
+func ArtifactPath(dir string, pid int) string {
+	return filepath.Join(dir, fmt.Sprintf("%d.json", pid))
+}
+
 func write(dir string, entry Entry) (string, error) {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return "", fmt.Errorf("create rendezvous dir: %w", err)
@@ -76,7 +82,7 @@ func write(dir string, entry Entry) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("marshal entry: %w", err)
 	}
-	target := filepath.Join(dir, fmt.Sprintf("%d.json", entry.PID))
+	target := ArtifactPath(dir, entry.PID)
 	// The entry is runtime state the daemon republishes on every start, so a
 	// directory sync that fails after the rename only costs crash durability
 	// of a file nobody needs after a crash; treating it as a failed write
@@ -96,7 +102,7 @@ func Remove(dir string, pid int) error {
 
 // removeFS is Remove against an injected afero.Fs.
 func removeFS(fs afero.Fs, dir string, pid int) error {
-	target := filepath.Join(dir, fmt.Sprintf("%d.json", pid))
+	target := ArtifactPath(dir, pid)
 	if err := fs.Remove(target); err != nil && !os.IsNotExist(err) {
 		return fmt.Errorf("remove rendezvous file: %w", err)
 	}

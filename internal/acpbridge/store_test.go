@@ -528,8 +528,7 @@ func TestCompletedTurnSurvivesIndexWriteFailure(t *testing.T) {
 // A resumed worker mints the session livelock before anything else, so a
 // refusal there is the one error a launch against a still-live owner can
 // report. It must name the contended session and keep the underlying
-// contention inspectable: the bare errno told four flake investigations
-// nothing about who held the lock.
+// contention inspectable.
 func TestOpenNamesSessionWhoseLivelockIsHeld(t *testing.T) {
 	dir := t.TempDir()
 	release, applied, err := schema.AcquireSessionLivelock(dir, "contended-thread")
