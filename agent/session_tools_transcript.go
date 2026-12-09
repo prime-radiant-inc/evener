@@ -1187,14 +1187,20 @@ func readMarkdownPage(ctx context.Context, path, root, ref string, meta schema.S
 	var data transcriptData
 	var err error
 	if expandTurn == nil {
-		data, err = readTranscriptFull(ctx, path, root)
+		// The range read decodes only the entries this render's window shows.
+		// An expansion retains every line, so it keeps the whole-file read.
+		data, err = readTranscriptPublicRange(ctx, path, root, func(total int) (int, int) {
+			return parseRange(rangeArg, total)
+		})
 	} else {
 		data, err = readTranscriptFullWithEntryLines(ctx, path, root)
 	}
 	if err != nil {
 		return nil, err
 	}
-	data = publicTranscriptData(data)
+	if expandTurn != nil {
+		data = publicTranscriptData(data)
+	}
 
 	// Try the strict parser; on a malformed spec, fall back to the default and
 	// record a warning. parseRangeErr never errors on "".
@@ -1521,11 +1527,18 @@ const formatOutline = "outline"
 // range applied) so the model is never silently wrong. Valid ranges produce the
 // filtered outline with absolute turn numbers.
 func readOutline(ctx context.Context, path, root, ref, rangeArg string) (any, error) {
-	data, err := readTranscriptFull(ctx, path, root)
+	data, err := readTranscriptPublicOutlineRange(ctx, path, root, func(total int) (int, int) {
+		if rangeArg == "" {
+			return 0, total - 1
+		}
+		if start, end, err := parseRangeErr(rangeArg, total); err == nil {
+			return start, end
+		}
+		return 0, total - 1
+	})
 	if err != nil {
 		return nil, err
 	}
-	data = publicTranscriptData(data)
 
 	n := len(data.Entries)
 	start, end := 0, n-1
@@ -1555,6 +1568,11 @@ const formatJSONL = "jsonl"
 
 var readRawLinesForRange = rawLinesForRange
 
+// countPublicTranscriptEntries reports how many public entries a transcript
+// holds. It is a seam so a test can prove the scan's count agrees with a full
+// decode of every line.
+var countPublicTranscriptEntries = countPublicTranscriptEntriesSkim
+
 // readRawEnvelope is the wire shape for bounded semantic transcript-v2 NDJSON.
 type readRawEnvelope struct {
 	TranscriptRef string      `json:"transcript_ref,omitempty"`
@@ -1577,20 +1595,19 @@ type readRawMeta struct {
 // malformed range falls back to the default and records range_warning; expand_turn
 // does not apply to raw output.
 func readRaw(ctx context.Context, path, root, ref, rangeArg string) (any, error) {
-	_, entries, _, err := readTranscript(ctx, path, root)
+	total, err := countPublicTranscriptEntries(ctx, path, root)
 	if err != nil {
 		return nil, err
 	}
-	entries = publicTranscriptEntries(entries)
 
 	effectiveRange := rangeArg
 	var rangeWarning string
-	if _, _, err := parseRangeErr(rangeArg, len(entries)); err != nil {
+	if _, _, err := parseRangeErr(rangeArg, total); err != nil {
 		rangeWarning = fmt.Sprintf("invalid range %q; rendered the default instead. Accepted: %s", rangeArg, turnwindow.Grammar)
 		effectiveRange = ""
 	}
 
-	start, end := parseRange(effectiveRange, len(entries))
+	start, end := parseRange(effectiveRange, total)
 	content, lines, skipped, truncated, err := readRawLinesForRange(ctx, path, root, start, end)
 	if err != nil {
 		return nil, err
