@@ -564,7 +564,13 @@ func runDetachedShell(ctx context.Context, env execenv.ExecutionEnvironment, s *
 	}
 	state := detachedShellToolResult{Type: "shell", Mode: string(shellModeDetached), Status: "started", PID: started.PID}
 	b, _ := json.Marshal(state)
-	return tool.StateResult{Output: string(b), State: state}, nil
+	sv := map[string]any{
+		"type":   state.Type,
+		"mode":   state.Mode,
+		"status": state.Status,
+		"pid":    state.PID,
+	}
+	return tool.StateResult{Output: string(b), State: state, StructuredValue: sv}, nil
 }
 
 // detachSupportedBy reports whether env can disown a command, through the

@@ -472,9 +472,8 @@ type ExecResult struct {
 // unpacks Output as the direct model text and places Value on
 // ExecResult.StructuredValue without altering direct-call Output.
 type StructuredResult struct {
-	Output  string
-	Value   any
-	IsError bool
+	Output string
+	Value  any
 }
 
 // GrepMatch represents one structured grep entry across content,
@@ -599,8 +598,6 @@ type RegisteredTool struct {
 	Schema     *jsonschema.Schema
 	Limit      schema.ToolOutputLimit
 	OmitIntent bool
-	// CodeForbidden excludes this tool from code-mode runtime bindings.
-	CodeForbidden bool
 	// CommunicateOutputBound disables default-envelope repairs on the result
 	// tool when its output schema or allowed decisions were explicitly bound.
 	CommunicateOutputBound bool
@@ -1036,7 +1033,7 @@ func (r *Registry) executeCall(ctx context.Context, env execenv.ExecutionEnviron
 func dispatchedResult(name, callID string, lim schema.ToolOutputLimit, v any, err error) ExecResult {
 	if sr, ok := v.(StructuredResult); ok {
 		full := sr.Output
-		isErr := err != nil || sr.IsError
+		isErr := err != nil
 		if err != nil && strings.TrimSpace(full) == "" {
 			full = fmt.Sprintf("%v", err)
 		}

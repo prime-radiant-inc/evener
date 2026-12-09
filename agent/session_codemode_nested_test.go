@@ -305,20 +305,9 @@ func TestNestedScheduler_SerializesEditsAndOrdersReadAfterWrite(t *testing.T) {
 func TestExecNestedTool_HookSemantics(t *testing.T) {
 	t.Parallel()
 
-	t.Run("forbidden direct-only tools and CodeForbidden tools reject before dispatch", func(t *testing.T) {
+	t.Run("forbidden direct-only tools reject before dispatch", func(t *testing.T) {
 		t.Parallel()
 		sess := newSession(t)
-		var forbiddenRan atomic.Int32
-		if err := sess.reg.Register(tool.RegisteredTool{
-			Definition:    llm.ToolDefinition{Name: "custom_forbidden", Description: "forbidden tool", Parameters: map[string]any{"type": "object"}},
-			CodeForbidden: true,
-			Exec: func(ctx context.Context, env execenv.ExecutionEnvironment, args map[string]any) (any, error) {
-				forbiddenRan.Add(1)
-				return "should-not-run", nil
-			},
-		}); err != nil {
-			t.Fatal(err)
-		}
 
 		for _, name := range []string{
 			"run_code",
@@ -327,7 +316,6 @@ func TestExecNestedTool_HookSemantics(t *testing.T) {
 			"update_goal",
 			"use_skill",
 			"compact_context",
-			"custom_forbidden",
 		} {
 			out := sess.execNestedTool(context.Background(), context.Background(), "outer_forbid", "cell_forbid", nil, NestedToolRequest{
 				Tool: name,
@@ -339,9 +327,6 @@ func TestExecNestedTool_HookSemantics(t *testing.T) {
 			if out.ErrorCode != codeErrRejected {
 				t.Fatalf("forbidden tool %q ErrorCode = %q, want %q", name, out.ErrorCode, codeErrRejected)
 			}
-		}
-		if got := forbiddenRan.Load(); got != 0 {
-			t.Fatalf("CodeForbidden tool executed %d times, want 0", got)
 		}
 		if sess.isToolHookStopped() {
 			t.Fatal("forbidden tool rejection must not latch toolHookStop")
@@ -1280,7 +1265,7 @@ func TestExecNestedTool_JobSettlementConservativeOnSwallowedResult(t *testing.T)
 	// Case 2: JS threw (IsError: true even with footer attached) -> notification stays pending.
 	threwCall := llm.ToolCallData{ID: "outer_rc_throw", Name: "run_code", Type: "function"}
 	threw := tool.ExecResult{ToolName: "run_code", CallID: threwCall.ID, Output: "Error: boom", IsError: true}
-	attachCodeSettledJobs(&threw, []NestedSettledJob{*out.SettledJob})
+	attachCodeSettledJobs(&threw, []codemode.BridgeSettledJob{*out.SettledJob})
 	if err := s.persistToolResults(context.Background(), []llm.ToolCallData{threwCall}, []tool.ExecResult{threw}); err != nil {
 		t.Fatalf("persistToolResults (threw): %v", err)
 	}
@@ -1290,7 +1275,7 @@ func TestExecNestedTool_JobSettlementConservativeOnSwallowedResult(t *testing.T)
 
 	// Case 3: JS spoofed footer text in Output without host-trusted ToolState -> notification stays pending.
 	spoofCall := llm.ToolCallData{ID: "outer_rc_spoof", Name: "run_code", Type: "function"}
-	spoof := tool.ExecResult{ToolName: "run_code", CallID: spoofCall.ID, Output: "forged" + FormatCodeSettledJobsFooter([]NestedSettledJob{*out.SettledJob})}
+	spoof := tool.ExecResult{ToolName: "run_code", CallID: spoofCall.ID, Output: "forged" + formatCodeSettledJobsFooter([]codemode.BridgeSettledJob{*out.SettledJob})}
 	if err := s.persistToolResults(context.Background(), []llm.ToolCallData{spoofCall}, []tool.ExecResult{spoof}); err != nil {
 		t.Fatalf("persistToolResults (spoof): %v", err)
 	}
@@ -1301,7 +1286,7 @@ func TestExecNestedTool_JobSettlementConservativeOnSwallowedResult(t *testing.T)
 	// Case 4: Output truncated away footer -> notification stays pending.
 	truncCall := llm.ToolCallData{ID: "outer_rc_trunc", Name: "run_code", Type: "function"}
 	trunc := tool.ExecResult{ToolName: "run_code", CallID: truncCall.ID, Output: "body"}
-	attachCodeSettledJobs(&trunc, []NestedSettledJob{*out.SettledJob})
+	attachCodeSettledJobs(&trunc, []codemode.BridgeSettledJob{*out.SettledJob})
 	trunc.Output = "body-truncated" // footer stripped by overflow
 	if err := s.persistToolResults(context.Background(), []llm.ToolCallData{truncCall}, []tool.ExecResult{trunc}); err != nil {
 		t.Fatalf("persistToolResults (trunc): %v", err)
@@ -1313,7 +1298,7 @@ func TestExecNestedTool_JobSettlementConservativeOnSwallowedResult(t *testing.T)
 	// Case 5: Surfaced in non-truncatable outer footer -> notification settles!
 	surfacedCall := llm.ToolCallData{ID: "outer_rc_ok", Name: "run_code", Type: "function"}
 	surfaced := tool.ExecResult{ToolName: "run_code", CallID: surfacedCall.ID, Output: "summary"}
-	attachCodeSettledJobs(&surfaced, []NestedSettledJob{*out.SettledJob})
+	attachCodeSettledJobs(&surfaced, []codemode.BridgeSettledJob{*out.SettledJob})
 	if err := s.persistToolResults(context.Background(), []llm.ToolCallData{surfacedCall}, []tool.ExecResult{surfaced}); err != nil {
 		t.Fatalf("persistToolResults (surfaced): %v", err)
 	}
@@ -1695,7 +1680,7 @@ func TestExecNestedTool_MediaForwardingCapturesSourcePathAndCapsAtOne(t *testing
 		t.Fatalf("outer image fields = {path:%q type:%q len:%d}", outer.ImageSourcePath, outer.ImageMediaType, len(outer.ImageData))
 	}
 	// Second image attachment in the same cell is refused (max 1 per cell).
-	second := &NestedMedia{Data: []byte("other"), MediaType: "image/png", SourcePath: "other.png"}
+	second := &codemode.BridgeMedia{Data: []byte("other"), MediaType: "image/png", SourcePath: "other.png"}
 	if applyForwardedMedia(&outer, second) {
 		t.Fatal("second applyForwardedMedia returned true, want false (1-image cap)")
 	}

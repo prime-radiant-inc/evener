@@ -150,10 +150,9 @@ func registerCodeModeTools(reg *tool.Registry, s *Session) error {
 		return nil
 	}
 	return reg.Register(tool.RegisteredTool{
-		Definition:    defRunCode(),
-		Limit:         schema.ToolOutputLimit{MaxChars: codemode.MaxCellOutputTokens * 4, Strategy: schema.TruncHeadTail},
-		ReadOnly:      false,
-		CodeForbidden: true,
+		Definition: defRunCode(),
+		Limit:      schema.ToolOutputLimit{MaxChars: codemode.MaxCellOutputTokens * 4, Strategy: schema.TruncHeadTail},
+		ReadOnly:   false,
 		Exec: func(ctx context.Context, _ execenv.ExecutionEnvironment, args map[string]any) (any, error) {
 			return s.execRunCode(ctx, args)
 		},
@@ -234,22 +233,17 @@ func (s *Session) execRunCode(outerTurnCtx context.Context, args map[string]any)
 	}
 
 	if cellRes.ForwardedMedia != nil {
-		applyForwardedMedia(&outerRes, &NestedMedia{
-			Data:       cellRes.ForwardedMedia.Data,
-			MediaType:  cellRes.ForwardedMedia.MediaType,
-			Prompt:     cellRes.ForwardedMedia.Prompt,
-			SourcePath: cellRes.ForwardedMedia.SourcePath,
-		})
+		applyForwardedMedia(&outerRes, cellRes.ForwardedMedia)
 	}
 	if cellRes.OK && len(cellRes.SettledJobs) > 0 {
-		var surfaced []NestedSettledJob
+		var surfaced []codemode.BridgeSettledJob
 		for _, j := range cellRes.SettledJobs {
 			if outputSurfacedSettledJob(cellRes.Output, cellRes.WorkspaceManifest, j.JobID, j.Status) {
-				surfaced = append(surfaced, NestedSettledJob{JobID: j.JobID, Status: j.Status})
+				surfaced = append(surfaced, j)
 			}
 		}
 		if len(surfaced) > 0 {
-			footer := FormatCodeSettledJobsFooter(surfaced)
+			footer := formatCodeSettledJobsFooter(surfaced)
 			fitsChars := cellRes.OutputMaxChars <= 0 || len(outerRes.Output)+len(footer) <= cellRes.OutputMaxChars
 			fitsLines := toolLimit.MaxLines <= 0 || strings.Count(outerRes.Output+footer, "\n")+1 <= toolLimit.MaxLines
 			if footer != "" && fitsChars && fitsLines {
@@ -274,7 +268,7 @@ func (s *Session) buildCodeCatalog() *codemode.Catalog {
 	entries := make([]codemode.CatalogEntry, 0, len(names))
 	for _, canonical := range names {
 		regTool := s.reg.Get(canonical)
-		if regTool == nil || isCodeForbiddenTool(canonical, resultTool, regTool) {
+		if regTool == nil || isCodeForbiddenTool(canonical, resultTool) {
 			continue
 		}
 		wireName := providerToolName(canonical, nameMap)
@@ -394,7 +388,7 @@ func (h *sessionCodeBridgeHost) EnqueueTool(name string) any {
 	}
 	canonical := h.session.canonicalToolName(name)
 	registered := h.session.reg.Get(canonical)
-	if registered == nil || isCodeForbiddenTool(canonical, h.session.resultToolName(), registered) {
+	if registered == nil || isCodeForbiddenTool(canonical, h.session.resultToolName()) {
 		return nil
 	}
 	return h.scheduler.Enqueue(registered.ReadOnly)
@@ -416,17 +410,19 @@ func (h *sessionCodeBridgeHost) ExecTool(ctx context.Context, req codemode.Bridg
 		OK:              out.OK,
 		ErrorCode:       out.ErrorCode,
 		ErrorMessage:    out.ErrorMessage,
-		StructuredError: out.StructuredValue,
+		StructuredError: out.Result.StructuredValue,
 		ArtifactRef:     out.ArtifactRef,
-		BreakerHint:     out.BreakerHint,
+		BreakerHint:     out.Result.BreakerHint,
+		SettledJob:      out.SettledJob,
 		LaunchedHandle:  out.LaunchedHandle,
+		Media:           out.Media,
 		HookStopped:     out.HookStopped,
 		HookStopReason:  out.HookStopReason,
 		Record:          out.Record,
 	}
 	if out.OK {
-		if out.StructuredValue != nil {
-			res.Value = attachArtifactRefToStructuredValue(out.StructuredValue, out.ArtifactRef)
+		if out.Result.StructuredValue != nil {
+			res.Value = attachArtifactRefToStructuredValue(out.Result.StructuredValue, out.ArtifactRef)
 		} else {
 			envelope := map[string]any{
 				"text":      out.Result.Output,
@@ -436,20 +432,6 @@ func (h *sessionCodeBridgeHost) ExecTool(ctx context.Context, req codemode.Bridg
 				envelope["artifactRef"] = out.ArtifactRef
 			}
 			res.Value = envelope
-		}
-	}
-	if out.SettledJob != nil {
-		res.SettledJob = &codemode.BridgeSettledJob{
-			JobID:  out.SettledJob.JobID,
-			Status: out.SettledJob.Status,
-		}
-	}
-	if out.Media != nil {
-		res.Media = &codemode.BridgeMedia{
-			Data:       out.Media.Data,
-			MediaType:  out.Media.MediaType,
-			Prompt:     out.Media.Prompt,
-			SourcePath: out.Media.SourcePath,
 		}
 	}
 	return res

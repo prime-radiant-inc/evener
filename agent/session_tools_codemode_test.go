@@ -1113,9 +1113,9 @@ func TestRunCode_ToolsShellSupportsTimeoutMS(t *testing.T) {
 		if !out.OK {
 			t.Fatalf("nested shell with timeout_ms failed: code=%q msg=%q", out.ErrorCode, out.ErrorMessage)
 		}
-		sv, ok := out.StructuredValue.(map[string]any)
+		sv, ok := out.Result.StructuredValue.(map[string]any)
 		if !ok || !strings.Contains(fmt.Sprint(sv["output"]), "timeout-ok") {
-			t.Fatalf("unexpected structured output: %#v", out.StructuredValue)
+			t.Fatalf("unexpected structured output: %#v", out.Result.StructuredValue)
 		}
 		if _, hasStdout := sv["stdout"]; hasStdout {
 			t.Fatalf("streaming shell should not fabricate stdout on combined stream: %#v", sv)
@@ -1135,9 +1135,9 @@ func TestRunCode_ToolsShellSupportsTimeoutMS(t *testing.T) {
 		if elapsed > 5*time.Second {
 			t.Fatalf("shell timeout_ms=200 took %v, want fast kill", elapsed)
 		}
-		sv, ok := out.StructuredValue.(map[string]any)
+		sv, ok := out.Result.StructuredValue.(map[string]any)
 		if !ok || sv["timed_out"] != true {
-			t.Fatalf("expected timed_out=true in structured output, got ok=%v code=%q msg=%q sv=%#v", out.OK, out.ErrorCode, out.ErrorMessage, out.StructuredValue)
+			t.Fatalf("expected timed_out=true in structured output, got ok=%v code=%q msg=%q sv=%#v", out.OK, out.ErrorCode, out.ErrorMessage, out.Result.StructuredValue)
 		}
 	})
 
@@ -1163,7 +1163,7 @@ func TestRunCode_ToolsShellSupportsTimeoutMS(t *testing.T) {
 			Args: json.RawMessage(`{"command":"python3 -c 'print(b\"\u0000\")'","intent":"Testing embedded NUL diagnostic"}`),
 		})
 		if out.OK {
-			t.Fatalf("expected NUL-byte shell command to fail, got ok=%v sv=%#v", out.OK, out.StructuredValue)
+			t.Fatalf("expected NUL-byte shell command to fail, got ok=%v sv=%#v", out.OK, out.Result.StructuredValue)
 		}
 		if !strings.Contains(out.ErrorMessage, "NUL") || !strings.Contains(out.ErrorMessage, "String.raw") {
 			t.Fatalf("NUL error = %q, want actionable NUL + String.raw diagnostic", out.ErrorMessage)
@@ -1223,6 +1223,34 @@ func TestRunCode_ToolsShellSupportsTimeoutMS(t *testing.T) {
 		if receipt.Mode != "detached" || receipt.PID <= 0 {
 			t.Fatalf("detached receipt = %+v, want mode=detached pid>0", receipt)
 		}
+
+		// Through the JS bridge adapter, detached launch must return structured
+		// {type, mode, status, pid} directly (not wrapped in {text, truncated}).
+		bridgeHost := sess.newCodeBridgeHost(tripwireCtx(t), "outer-sh-det-js", "cell-det-js", nil)
+		jsRes := bridgeHost.ExecTool(tripwireCtx(t), codemode.BridgeToolRequest{
+			CallID: "hc-sh-det-js",
+			Name:   "shell",
+			Args:   json.RawMessage(`{"command":"exec true","mode":"detached","intent":"Testing detached JS structured pid"}`),
+		})
+		if !jsRes.OK {
+			t.Fatalf("bridge detached shell failed: code=%q msg=%q", jsRes.ErrorCode, jsRes.ErrorMessage)
+		}
+		rawJS, err := json.Marshal(jsRes.Value)
+		if err != nil {
+			t.Fatalf("marshal jsRes.Value: %v", err)
+		}
+		var jsReceipt struct {
+			Type   string `json:"type"`
+			Mode   string `json:"mode"`
+			Status string `json:"status"`
+			PID    int    `json:"pid"`
+		}
+		if err := json.Unmarshal(rawJS, &jsReceipt); err != nil {
+			t.Fatalf("unmarshal jsRes.Value %s: %v", rawJS, err)
+		}
+		if jsReceipt.Mode != "detached" || jsReceipt.Status != "started" || jsReceipt.PID <= 0 {
+			t.Fatalf("JS detached shell value = %s, want structured mode=detached status=started pid>0", rawJS)
+		}
 	})
 
 	t.Run("PreToolUse sees effective runtime and caps nested shell timeout_ms via updatedInput.max_runtime_ms", func(t *testing.T) {
@@ -1263,9 +1291,9 @@ func TestRunCode_ToolsShellSupportsTimeoutMS(t *testing.T) {
 		if elapsed > 5*time.Second {
 			t.Fatalf("hook cap 250ms took %v, want fast kill", elapsed)
 		}
-		sv, ok := out.StructuredValue.(map[string]any)
+		sv, ok := out.Result.StructuredValue.(map[string]any)
 		if !ok || sv["timed_out"] != true {
-			t.Fatalf("hook-capped shell result = ok=%v code=%q msg=%q sv=%#v, want timed_out=true", out.OK, out.ErrorCode, out.ErrorMessage, out.StructuredValue)
+			t.Fatalf("hook-capped shell result = ok=%v code=%q msg=%q sv=%#v, want timed_out=true", out.OK, out.ErrorCode, out.ErrorMessage, out.Result.StructuredValue)
 		}
 		wantExt := 250*time.Millisecond + 10*time.Second
 		if extended != wantExt {
@@ -1330,9 +1358,9 @@ func TestRunCode_ToolsShellSupportsTimeoutMS(t *testing.T) {
 		if !out.OK {
 			t.Fatalf("large nested shell failed: code=%q msg=%q", out.ErrorCode, out.ErrorMessage)
 		}
-		sv, ok := out.StructuredValue.(map[string]any)
+		sv, ok := out.Result.StructuredValue.(map[string]any)
 		if !ok {
-			t.Fatalf("StructuredValue = %T, want map[string]any", out.StructuredValue)
+			t.Fatalf("StructuredValue = %T, want map[string]any", out.Result.StructuredValue)
 		}
 		if sv["truncated"] != true {
 			t.Fatalf("expected truncated=true for >256 KiB output, got %#v", sv["truncated"])
@@ -1620,9 +1648,9 @@ func TestReadArtifactLineWindowAndGrep_BoundEncodedResultUnderFrameLimit(t *test
 		if !out.OK {
 			t.Fatalf("nested grep failed: code=%q msg=%q", out.ErrorCode, out.ErrorMessage)
 		}
-		sv, ok := out.StructuredValue.(map[string]any)
+		sv, ok := out.Result.StructuredValue.(map[string]any)
 		if !ok {
-			t.Fatalf("grep StructuredValue = %T, want map[string]any", out.StructuredValue)
+			t.Fatalf("grep StructuredValue = %T, want map[string]any", out.Result.StructuredValue)
 		}
 		if sv["truncated"] != true {
 			t.Fatalf("grep StructuredValue[truncated] = %#v, want true", sv["truncated"])

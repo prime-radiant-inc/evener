@@ -198,47 +198,25 @@ type NestedToolRequest struct {
 	OnHookStop    func(reason string)
 }
 
-// NestedSettledJob records a terminal job observation made by a nested tool
-// call (job_status or an oversized foreground shell).
-type NestedSettledJob struct {
-	JobID  string `json:"job_id"`
-	Status string `json:"status"`
-}
-
-// NestedMedia captures binary image or PDF data returned by a nested tool call
-// (such as read_file) for single-attachment forwarding onto the outer run_code
-// result.
-type NestedMedia struct {
-	Data       []byte
-	MediaType  string
-	Prompt     string
-	SourcePath string
-}
-
 // nestedToolOutcome holds the structured result, audit record, and side-channel
 // observations produced by one Session.execNestedTool call.
 type nestedToolOutcome struct {
-	Result          tool.ExecResult
-	Record          schema.CodeToolCallRecord
-	OK              bool
-	ErrorCode       string
-	ErrorMessage    string
-	StructuredValue any
-	BreakerHint     string
-	ArtifactRef     string
-	SettledJob      *NestedSettledJob
-	LaunchedHandle  string
-	Media           *NestedMedia
-	HookStopped     bool
-	HookStopReason  string
+	Result         tool.ExecResult
+	Record         schema.CodeToolCallRecord
+	OK             bool
+	ErrorCode      string
+	ErrorMessage   string
+	ArtifactRef    string
+	SettledJob     *codemode.BridgeSettledJob
+	LaunchedHandle string
+	Media          *codemode.BridgeMedia
+	HookStopped    bool
+	HookStopReason string
 }
 
 // isCodeForbiddenTool reports whether a canonical tool name must never execute
 // inside a run_code cell.
-func isCodeForbiddenTool(canonical, resultToolName string, regTool *tool.RegisteredTool) bool {
-	if regTool != nil && regTool.CodeForbidden {
-		return true
-	}
+func isCodeForbiddenTool(canonical, resultToolName string) bool {
 	switch canonical {
 	case "run_code", "communicate", "ask_user", "update_goal", "use_skill", "compact_context":
 		return true
@@ -498,7 +476,7 @@ func (s *Session) execNestedTool(cellCtx, outerTurnCtx context.Context, outerCal
 	}
 
 	registered := s.reg.Get(canonical)
-	if isCodeForbiddenTool(canonical, s.resultToolName(), registered) {
+	if isCodeForbiddenTool(canonical, s.resultToolName()) {
 		return failOutcome(codeErrRejected, fmt.Sprintf("tool %q is not callable from run_code", canonical), tool.ExecResult{Rejected: true})
 	}
 	if registered == nil {
@@ -674,18 +652,16 @@ func (s *Session) execNestedTool(cellCtx, outerTurnCtx context.Context, outerCal
 	s.notifyNestedToolWatch(canonical, innerCallID, call.Arguments, watchOut, watchErr, res.ToolState)
 
 	return nestedToolOutcome{
-		Result:          res,
-		OK:              !res.IsError,
-		ErrorCode:       errCode,
-		ErrorMessage:    nestedErrorMessage(res),
-		StructuredValue: res.StructuredValue,
-		BreakerHint:     res.BreakerHint,
-		ArtifactRef:     artifactRef,
-		SettledJob:      settledJob,
-		LaunchedHandle:  launchedHandle,
-		Media:           media,
-		HookStopped:     hookStopped,
-		HookStopReason:  hookStopReason,
+		Result:         res,
+		OK:             !res.IsError,
+		ErrorCode:      errCode,
+		ErrorMessage:   nestedErrorMessage(res),
+		ArtifactRef:    artifactRef,
+		SettledJob:     settledJob,
+		LaunchedHandle: launchedHandle,
+		Media:          media,
+		HookStopped:    hookStopped,
+		HookStopReason: hookStopReason,
 		Record: schema.CodeToolCallRecord{
 			CallID:         innerCallID,
 			Tool:           canonical,
@@ -797,7 +773,7 @@ func nestedToolArgsPreview(raw json.RawMessage) string {
 	return runetrim.Cut(trimmed, schema.MaxCodeCallArgsPreviewBytes)
 }
 
-func extractNestedSettledJob(canonical string, result tool.ExecResult) *NestedSettledJob {
+func extractNestedSettledJob(canonical string, result tool.ExecResult) *codemode.BridgeSettledJob {
 	if result.IsError || (canonical != "job_status" && canonical != "shell") {
 		return nil
 	}
@@ -812,7 +788,7 @@ func extractNestedSettledJob(canonical string, result tool.ExecResult) *NestedSe
 	if canonical == "shell" && reply.Mode != string(shellModeForeground) {
 		return nil
 	}
-	return &NestedSettledJob{JobID: reply.JobID, Status: reply.Status}
+	return &codemode.BridgeSettledJob{JobID: reply.JobID, Status: reply.Status}
 }
 
 func extractNestedLaunchedHandle(canonical string, args map[string]any, result tool.ExecResult) string {
@@ -851,7 +827,7 @@ func extractNestedLaunchedHandle(canonical string, args map[string]any, result t
 	return ""
 }
 
-func extractNestedMedia(args map[string]any, result tool.ExecResult) *NestedMedia {
+func extractNestedMedia(args map[string]any, result tool.ExecResult) *codemode.BridgeMedia {
 	if result.IsError || len(result.ImageData) == 0 {
 		return nil
 	}
@@ -859,7 +835,7 @@ func extractNestedMedia(args map[string]any, result tool.ExecResult) *NestedMedi
 	if sourcePath == "" {
 		sourcePath, _ = args["file_path"].(string)
 	}
-	return &NestedMedia{
+	return &codemode.BridgeMedia{
 		Data:       slices.Clone(result.ImageData),
 		MediaType:  result.ImageMediaType,
 		Prompt:     result.ImagePrompt,
@@ -871,7 +847,7 @@ func extractNestedMedia(args map[string]any, result tool.ExecResult) *NestedMedi
 // run_code ExecResult, preserving ImageSourcePath for downstream vision
 // descriptions. It returns false without modifying outer when media is empty or
 // outer already carries an image attachment.
-func applyForwardedMedia(outer *tool.ExecResult, media *NestedMedia) bool {
+func applyForwardedMedia(outer *tool.ExecResult, media *codemode.BridgeMedia) bool {
 	if outer == nil || media == nil || len(media.Data) == 0 || len(outer.ImageData) > 0 {
 		return false
 	}
@@ -883,15 +859,15 @@ func applyForwardedMedia(outer *tool.ExecResult, media *NestedMedia) bool {
 }
 
 type codeSettledJobsPayload struct {
-	Jobs []NestedSettledJob `json:"jobs"`
+	Jobs []codemode.BridgeSettledJob `json:"jobs"`
 }
 
-func normalizeSettledJobs(jobs []NestedSettledJob) []NestedSettledJob {
+func normalizeSettledJobs(jobs []codemode.BridgeSettledJob) []codemode.BridgeSettledJob {
 	if len(jobs) == 0 {
 		return nil
 	}
 	seen := make(map[string]bool, len(jobs))
-	out := make([]NestedSettledJob, 0, len(jobs))
+	out := make([]codemode.BridgeSettledJob, 0, len(jobs))
 	for _, j := range jobs {
 		id := strings.TrimSpace(j.JobID)
 		status := strings.TrimSpace(j.Status)
@@ -899,15 +875,15 @@ func normalizeSettledJobs(jobs []NestedSettledJob) []NestedSettledJob {
 			continue
 		}
 		seen[id] = true
-		out = append(out, NestedSettledJob{JobID: id, Status: status})
+		out = append(out, codemode.BridgeSettledJob{JobID: id, Status: status})
 	}
 	return out
 }
 
-// FormatCodeSettledJobsFooter renders the canonical non-truncatable footer
+// formatCodeSettledJobsFooter renders the canonical non-truncatable footer
 // appended to an outer run_code result so outer-round job settlement can verify
 // which terminal jobs were actually surfaced to the model.
-func FormatCodeSettledJobsFooter(jobs []NestedSettledJob) string {
+func formatCodeSettledJobsFooter(jobs []codemode.BridgeSettledJob) string {
 	valid := normalizeSettledJobs(jobs)
 	if len(valid) == 0 {
 		return ""
@@ -919,9 +895,9 @@ func FormatCodeSettledJobsFooter(jobs []NestedSettledJob) string {
 	return codeSettledJobsFooterPrefix + string(b)
 }
 
-// ParseCodeSettledJobsFooter parses the trailing structured settled-jobs footer
+// parseCodeSettledJobsFooter parses the trailing structured settled-jobs footer
 // from an outer run_code Output string, returning nil when absent or truncated.
-func ParseCodeSettledJobsFooter(output string) []NestedSettledJob {
+func parseCodeSettledJobsFooter(output string) []codemode.BridgeSettledJob {
 	trimmed := strings.TrimRight(output, "\r\n")
 	_, raw, ok := strings.CutLast(trimmed, codeSettledJobsFooterPrefix)
 	if !ok {
@@ -961,7 +937,7 @@ func outputSurfacedSettledJob(output, workspaceManifest, jobID, status string) b
 // outer run_code ToolState AND appends the non-truncatable structured footer to
 // Output/FullOutput. Both must survive persistence for outer-round settlement
 // to consume the pending job notification.
-func attachCodeSettledJobs(res *tool.ExecResult, jobs []NestedSettledJob) {
+func attachCodeSettledJobs(res *tool.ExecResult, jobs []codemode.BridgeSettledJob) {
 	if res == nil {
 		return
 	}
@@ -969,7 +945,7 @@ func attachCodeSettledJobs(res *tool.ExecResult, jobs []NestedSettledJob) {
 	if len(valid) == 0 {
 		return
 	}
-	footer := FormatCodeSettledJobsFooter(valid)
+	footer := formatCodeSettledJobsFooter(valid)
 	if footer == "" {
 		return
 	}
@@ -997,7 +973,7 @@ func runCodeSettledJobIDs(result tool.ExecResult) []string {
 		return nil
 	}
 	var state struct {
-		SettledJobs []NestedSettledJob `json:"settled_jobs"`
+		SettledJobs []codemode.BridgeSettledJob `json:"settled_jobs"`
 	}
 	if err := json.Unmarshal(result.ToolState, &state); err != nil {
 		return nil
@@ -1006,7 +982,7 @@ func runCodeSettledJobIDs(result tool.ExecResult) []string {
 	if len(trusted) == 0 {
 		return nil
 	}
-	surfaced := ParseCodeSettledJobsFooter(result.Output)
+	surfaced := parseCodeSettledJobsFooter(result.Output)
 	if len(surfaced) == 0 {
 		return nil
 	}

@@ -315,7 +315,7 @@ func (s *Session) isToolReachableViaRunCodeLocked(canonicalName, resultToolName 
 	if regTool == nil {
 		return false
 	}
-	return !isCodeForbiddenTool(canonicalName, resultToolName, regTool)
+	return !isCodeForbiddenTool(canonicalName, resultToolName)
 }
 
 // includeProjectDocs reports whether the system prompt renders the personal and

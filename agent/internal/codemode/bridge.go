@@ -120,8 +120,8 @@ type BridgeMedia struct {
 // BridgeSettledJob records a terminal job observation surfaced by a nested
 // tool call for conservative outer-round settlement.
 type BridgeSettledJob struct {
-	JobID  string
-	Status string
+	JobID  string `json:"job_id"`
+	Status string `json:"status"`
 }
 
 // BridgeToolRequest describes one tools.<name>(args) host RPC.
