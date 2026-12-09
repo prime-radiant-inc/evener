@@ -402,10 +402,12 @@ func (s *Session) syncGoalHoldTimer(active bool, epoch uint64) {
 	}
 }
 
-// clearGoalParkedOnDependents releases a parked dependents hold once a real
-// subsequent turn has been admitted (not on a no-op wake that admits no turn).
-func (s *Session) clearGoalParkedOnDependents() {
+// clearGoalDependentsHoldOnAdmission releases any pending or parked dependents
+// hold once a real subsequent turn has been admitted (not on a filtered or
+// empty no-op notification wake that admits no turn).
+func (s *Session) clearGoalDependentsHoldOnAdmission() {
 	s.mu.Lock()
+	s.goalDependentsHeld = false
 	active, epoch := s.setGoalParkedOnDependentsLocked(false)
 	s.mu.Unlock()
 	s.syncGoalHoldTimer(active, epoch)

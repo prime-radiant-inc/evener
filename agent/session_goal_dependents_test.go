@@ -963,35 +963,70 @@ func TestGoalHoldQuietYieldOneShotContinuesInline(t *testing.T) {
 }
 
 // TestGoalHoldInterleavedNotificationNormalReplyRearmsAfterQuietYield ensures
-// that a hold recorded by a quiet-yielding continuation does not leak across
-// an interleaved notification turn whose own reply is a normal send_and_end_turn.
+// that a hold recorded by a quiet-yielding continuation clears once a real
+// interleaved notification turn is admitted (so a loud reply re-arms the goal),
+// while a filtered no-op notification (such as a cleared timer tick) preserves
+// the hold while dependents still owe a wake.
 func TestGoalHoldInterleavedNotificationNormalReplyRearmsAfterQuietYield(t *testing.T) {
 	t.Parallel()
 	const quietArgs = `{"message":"waiting on verification","next":"log_quietly_and_end_turn"}`
 
-	var sess *Session
-	sess = newSession(t, withSteps(
-		func(llm.Request) llm.Response {
-			sess.enqueueJobNotification(watchNotification("job_prev", "output_match: done"))
-			return quietYieldResponse("q1", quietArgs)
-		},
-		func(llm.Request) llm.Response {
-			return agenttest.ToolCallResponse(communicateCall("c2", "handled notification, ready to continue"))
-		},
-	))
-	kicks := wireKickAndNotify(sess)
-	seedRunningBackgroundJob(t, sess, "job_verify")
-	sess.getOrCreateGoalStore().Set("verify and continue", time.Now())
+	t.Run("admitted loud notification reply clears hold and rearms", func(t *testing.T) {
+		t.Parallel()
+		var sess *Session
+		sess = newSession(t, withSteps(
+			func(llm.Request) llm.Response {
+				sess.enqueueJobNotification(watchNotification("job_prev", "output_match: done"))
+				return quietYieldResponse("q1", quietArgs)
+			},
+			func(llm.Request) llm.Response {
+				return agenttest.ToolCallResponse(communicateCall("c2", "handled notification, ready to continue"))
+			},
+		))
+		kicks := wireKickAndNotify(sess)
+		seedRunningBackgroundJob(t, sess, "job_verify")
+		sess.getOrCreateGoalStore().Set("verify and continue", time.Now())
 
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second) // TRIPWIRE: scripted in-process adapter, no real I/O.
-	defer cancel()
-	if _, err := sess.ProcessInputKind(ctx, "continue toward the goal", nil, EntryContinuation); err != nil {
-		t.Fatalf("ProcessInputKind: %v", err)
-	}
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second) // TRIPWIRE: scripted in-process adapter, no real I/O.
+		defer cancel()
+		if _, err := sess.ProcessInputKind(ctx, "continue toward the goal", nil, EntryContinuation); err != nil {
+			t.Fatalf("ProcessInputKind: %v", err)
+		}
 
-	if *kicks != 1 {
-		t.Fatalf("kicks = %d, want 1 (prior quiet-yield hold must not leak past a normal notification reply)", *kicks)
-	}
+		if *kicks != 1 {
+			t.Fatalf("kicks = %d, want 1 (prior quiet-yield hold must not leak past a normal notification reply)", *kicks)
+		}
+	})
+
+	t.Run("filtered cleared-timer notification preserves hold", func(t *testing.T) {
+		t.Parallel()
+		var sess *Session
+		sess = newSession(t, withSteps(
+			func(llm.Request) llm.Response {
+				staleTick := watchNotification("self", "timer")
+				staleTick.WatchID = "watch_cleared_timer"
+				sess.enqueueJobNotification(staleTick)
+				return quietYieldResponse("q1", quietArgs)
+			},
+			func(llm.Request) llm.Response {
+				t.Fatalf("filtered cleared-timer notification must not admit a model turn")
+				return llm.Response{}
+			},
+		))
+		kicks := wireKickAndNotify(sess)
+		seedRunningBackgroundJob(t, sess, "job_verify")
+		sess.getOrCreateGoalStore().Set("verify and wait", time.Now())
+
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second) // TRIPWIRE: scripted in-process adapter, no real I/O.
+		defer cancel()
+		if _, err := sess.ProcessInputKind(ctx, "continue toward the goal", nil, EntryContinuation); err != nil {
+			t.Fatalf("ProcessInputKind: %v", err)
+		}
+
+		if *kicks != 0 {
+			t.Fatalf("kicks = %d, want 0 (filtered cleared-timer tick must preserve quiet-yield hold while job_verify runs)", *kicks)
+		}
+	})
 }
 
 // TestGoalExternalProgressResetsNoProgressStreak pins that real mutating work

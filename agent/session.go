@@ -1349,8 +1349,8 @@ type Session struct {
 	// must not immediately re-kick the same goal past the same wait. Set by the
 	// goal gate or quiet-yield hold, consumed (read-and-cleared) by
 	// settleGoalOnIdle — which recomputes the predicate so a stale hold whose
-	// dependents already drained still kicks — and cleared on every turn entry
-	// and by SetGoal/ClearGoal. Guarded by s.mu.
+	// dependents already drained still kicks — and cleared once a real
+	// subsequent turn is admitted or by SetGoal/ClearGoal. Guarded by s.mu.
 	goalDependentsHeld bool
 	// goalParkedOnDependents records that settleGoalOnIdle left the active goal
 	// parked waiting on wake-pending dependents. Unlike goalDependentsHeld, it
