@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	acp "github.com/coder/acp-go-sdk"
@@ -294,16 +295,36 @@ func serveACP(ctx context.Context, cancel context.CancelFunc, deps serveDeps, pr
 		// The worker has no native Session, so the shared-notes and task
 		// verbs a native session serves run over the same headless
 		// client-mutation journal and file-backed task store the MCP
-		// surface uses.
-		headless, err := agent.NewHeadlessClientMutationStore(stateDir, id, agent.HeadlessClientMutationConfig{
-			NoSteering: true,
-			UpdateMeta: w.store.UpdateMeta,
-		})
-		if err != nil {
-			return err
+		// surface uses. The notes journal is loaded on demand so a corrupt
+		// notes file never prevents resuming the conversation or serving
+		// its Tasks surface, and repairing the file restores editing on the
+		// next call without restarting the harness.
+		var (
+			headlessMu sync.Mutex
+			headless   *agent.HeadlessClientMutationStore
+		)
+		loadHeadless := func(clientMutationID string) (*agent.HeadlessClientMutationStore, error) {
+			headlessMu.Lock()
+			defer headlessMu.Unlock()
+			if headless != nil {
+				return headless, nil
+			}
+			store, err := agent.NewHeadlessClientMutationStore(stateDir, id, agent.HeadlessClientMutationConfig{
+				NoSteering: true,
+				UpdateMeta: w.store.UpdateMeta,
+			})
+			if err != nil {
+				return nil, agent.NormalizeClientMutationError(clientMutationID, err)
+			}
+			headless = store
+			return headless, nil
 		}
 		srv.SetNotesHumanSetFunc(func(clientMutationID, note string) (appwire.NotesHumanSetResponse, error) {
-			response, err := headless.SetHumanNote(clientMutationID, note)
+			store, err := loadHeadless(clientMutationID)
+			if err != nil {
+				return appwire.NotesHumanSetResponse{}, err
+			}
+			response, err := store.SetHumanNote(clientMutationID, note)
 			if err != nil {
 				return response, err
 			}
@@ -317,7 +338,11 @@ func serveACP(ctx context.Context, cancel context.CancelFunc, deps serveDeps, pr
 			return response, nil
 		})
 		srv.SetUrlsRemoveFunc(func(clientMutationID, urlID string) (bool, error) {
-			removed, err := headless.RemoveSessionURL(clientMutationID, urlID)
+			store, err := loadHeadless(clientMutationID)
+			if err != nil {
+				return false, err
+			}
+			removed, err := store.RemoveSessionURL(clientMutationID, urlID)
 			if err != nil || !removed {
 				return removed, err
 			}

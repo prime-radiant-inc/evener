@@ -5,6 +5,8 @@ package main
 import (
 	"encoding/json"
 	"fmt"
+	"os"
+	"path/filepath"
 	"slices"
 	"sync"
 	"testing"
@@ -466,5 +468,70 @@ func TestServeACPMCPResumePrefersCanonicalJournalHumanNoteOverStaleMeta(t *testi
 	}
 	if snapshot.HumanNote != wantCanonical {
 		t.Fatalf("notes_read HumanNote = %q, want canonical journal note %q", snapshot.HumanNote, wantCanonical)
+	}
+}
+
+// TestServeACPMCPResumeSurvivesUnreadableNotesJournalAndRecovers pins that a
+// corrupt shared-notes client-mutation journal does not abort resuming an
+// opted-in ACP thread: the worker still registers and serves thread/read and
+// evener/tasks/list, returns the storage error on notes/human/set, and
+// recovers editing on the next call once the journal file is repaired without
+// restarting the harness.
+func TestServeACPMCPResumeSurvivesUnreadableNotesJournalAndRecovers(t *testing.T) {
+	f, _, entry, closeOwner := startResumableOptedInRoot(t)
+	closeOwner()
+
+	seeded := seedTaskStore(t, f.state, entry.SessionID, []taskpkg.TaskInput{
+		{Type: taskpkg.TaskTypeImplement, Description: "survive corrupt notes journal", Prompt: "keep tasks working"},
+	}, 1)
+
+	mutPath := filepath.Join(f.state, "mutations", entry.SessionID+".json")
+	if err := os.MkdirAll(filepath.Dir(mutPath), 0o755); err != nil {
+		t.Fatalf("create mutations dir: %v", err)
+	}
+	if err := os.WriteFile(mutPath, []byte("{corrupt"), 0o600); err != nil {
+		t.Fatalf("write corrupt notes journal: %v", err)
+	}
+
+	client, resumed, closeResumed := f.resumeOptedInRoot(t, entry.SessionID)
+	defer closeResumed()
+
+	if _, err := client.ThreadRead(t.Context(), appwire.ThreadReadParams{Ref: resumed.WorkspaceRef}); err != nil {
+		t.Fatalf("thread/read on resumed ACP root with corrupt notes journal: %v", err)
+	}
+	tasksResp, err := client.TasksList(t.Context(), appwire.TaskListParams{Ref: resumed.WorkspaceRef})
+	if err != nil {
+		t.Fatalf("evener/tasks/list on resumed ACP root with corrupt notes journal: %v", err)
+	}
+	if len(tasksResp.Data) != len(seeded) {
+		t.Fatalf("evener/tasks/list returned %d task(s), want %d", len(tasksResp.Data), len(seeded))
+	}
+
+	if _, err := client.NotesHumanSet(t.Context(), appwire.NotesHumanSetParams{
+		Ref:                resumed.WorkspaceRef,
+		ExpectedInstanceID: resumed.SessionID,
+		ClientMutationID:   "corrupt-note-1",
+		Note:               "blocked while corrupt",
+	}); err == nil {
+		t.Fatal("notes/human/set against corrupt notes journal succeeded, want storage error")
+	}
+
+	// Repair the journal by removing the corrupt file; the next edit must
+	// recover on the same live worker without restarting the harness.
+	if err := os.Remove(mutPath); err != nil {
+		t.Fatalf("remove corrupt notes journal: %v", err)
+	}
+	const recoveredNote = "recovered after repair"
+	resp, err := client.NotesHumanSet(t.Context(), appwire.NotesHumanSetParams{
+		Ref:                resumed.WorkspaceRef,
+		ExpectedInstanceID: resumed.SessionID,
+		ClientMutationID:   "recovered-note-1",
+		Note:               recoveredNote,
+	})
+	if err != nil {
+		t.Fatalf("notes/human/set after repairing notes journal: %v", err)
+	}
+	if resp.Note != recoveredNote {
+		t.Fatalf("recovered note = %q, want %q", resp.Note, recoveredNote)
 	}
 }
