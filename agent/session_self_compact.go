@@ -281,37 +281,68 @@ func (s *Session) fireEarlyCompactDisclosure(usedTokens int) bool {
 	return true
 }
 
-// maybeNudgeOrDiscloseCompact runs the round-tail compaction steering check
-// with one history snapshot and one context estimate: it emits the low-headroom
-// warning at WarnThreshold, or otherwise queues the one-time early compact
-// disclosure once foldable history crosses min(25% window, 64k tokens).
-func (s *Session) maybeNudgeOrDiscloseCompact(sysPromptChars int) {
+type compactSteerOptions struct {
+	allowWarn  bool
+	allowEarly bool
+	taskSeam   bool
+}
+
+// maybeSteerCompact evaluates compaction steering with one history snapshot and
+// one context estimate. When allowWarn is set, crossing WarnThreshold emits the
+// low-headroom warning nudge; otherwise, when allowEarly is set and foldable
+// history crosses min(25% window, 64k tokens) (or min(12.5%, 32k) at a
+// task_list completion seam), it queues the one-time early compact_context
+// disclosure. Both latches reset on any compaction.
+func (s *Session) maybeSteerCompact(sysPromptChars int, opts compactSteerOptions) bool {
 	if s.contextMgr == nil {
-		return
+		return false
+	}
+	if !opts.allowWarn && !s.canInstructTool("compact_context") {
+		return false
 	}
 	s.mu.Lock()
 	if s.nudgedSinceCompact {
 		s.mu.Unlock()
-		return
+		return false
 	}
-	earlyDone := s.earlyCompactDisclosedSinceCompact
-	foldable := !earlyDone && hasFoldableTurns(s.history, s.contextMgr.PreserveRecentTurns)
+	earlyEligible := opts.allowEarly && !s.earlyCompactDisclosedSinceCompact
+	if !opts.allowWarn && !earlyEligible {
+		s.mu.Unlock()
+		return false
+	}
+	var foldable bool
+	if earlyEligible {
+		if opts.taskSeam {
+			foldable = hasFoldableTurns(s.history, s.contextMgr.PreserveRecentTurns)
+		} else {
+			_, foldable = attentionTransparentRecentCutoff(s.history, s.contextMgr.PreserveRecentTurns)
+		}
+		if !opts.allowWarn && !foldable {
+			s.mu.Unlock()
+			return false
+		}
+	}
 	hist := append([]schema.Turn{}, s.history...)
+	if opts.taskSeam && sysPromptChars <= 0 {
+		sysPromptChars = len(s.cachedSystemPrompt)
+	}
 	s.mu.Unlock()
 
 	metrics, pressure, prof := s.contextMgr.EstimateStatusFor(hist, sysPromptChars)
 	if pressure >= s.contextMgr.WarnThresholdFor(prof) {
-		s.fireWarnCompactNudge()
-		return
+		if !opts.allowWarn {
+			return false
+		}
+		return s.fireWarnCompactNudge()
 	}
-	if earlyDone || !foldable || !s.canInstructTool("compact_context") {
-		return
+	if !earlyEligible || !foldable || !s.canInstructTool("compact_context") {
+		return false
 	}
-	threshold := earlyCompactThresholdTokens(metrics.Window, false)
+	threshold := earlyCompactThresholdTokens(metrics.Window, opts.taskSeam)
 	if threshold <= 0 || metrics.Used < threshold {
-		return
+		return false
 	}
-	s.fireEarlyCompactDisclosure(metrics.Used)
+	return s.fireEarlyCompactDisclosure(metrics.Used)
 }
 
 // maybeNudgeSelfCompact injects a one-time steering nudge when pressure crosses
@@ -326,22 +357,7 @@ func (s *Session) maybeNudgeOrDiscloseCompact(sysPromptChars int) {
 // latch resets all run on that goroutine, so the unlocked pressure read between
 // the latch check and set cannot double-fire.
 func (s *Session) maybeNudgeSelfCompact(sysPromptChars int) bool {
-	if s.contextMgr == nil {
-		return false
-	}
-	s.mu.Lock()
-	if s.nudgedSinceCompact {
-		s.mu.Unlock()
-		return false
-	}
-	hist := append([]schema.Turn{}, s.history...)
-	s.mu.Unlock()
-
-	_, pressure, prof := s.contextMgr.EstimateStatusFor(hist, sysPromptChars)
-	if pressure < s.contextMgr.WarnThresholdFor(prof) {
-		return false
-	}
-	return s.fireWarnCompactNudge()
+	return s.maybeSteerCompact(sysPromptChars, compactSteerOptions{allowWarn: true})
 }
 
 const (
@@ -380,38 +396,6 @@ func earlyCompactDisclosure(usedTokens int, loadedNames []string) string {
 		approxK,
 	)
 	return appendCompactSkillReloadAdvice(advice, loadedNames)
-}
-
-// maybeDiscloseEarlyCompact queues a single calm, cache-preserving tail notice
-// (with compact_context's deferred schema when not yet disclosed) once foldable
-// history crosses min(25% window, 64k tokens), or min(12.5% window, 32k tokens)
-// at a task_list completion seam with actionable tasks remaining. It stays
-// separate from maybeNudgeSelfCompact (WarnThreshold) and latches until the
-// next compaction.
-func (s *Session) maybeDiscloseEarlyCompact(sysPromptChars int, taskSeam bool) bool {
-	if s.contextMgr == nil || !s.canInstructTool("compact_context") {
-		return false
-	}
-	s.mu.Lock()
-	if s.nudgedSinceCompact || s.earlyCompactDisclosedSinceCompact || !hasFoldableTurns(s.history, s.contextMgr.PreserveRecentTurns) {
-		s.mu.Unlock()
-		return false
-	}
-	hist := append([]schema.Turn{}, s.history...)
-	if sysPromptChars <= 0 {
-		sysPromptChars = len(s.cachedSystemPrompt)
-	}
-	s.mu.Unlock()
-
-	metrics, pressure, prof := s.contextMgr.EstimateStatusFor(hist, sysPromptChars)
-	if pressure >= s.contextMgr.WarnThresholdFor(prof) {
-		return false
-	}
-	threshold := earlyCompactThresholdTokens(metrics.Window, taskSeam)
-	if threshold <= 0 || metrics.Used < threshold {
-		return false
-	}
-	return s.fireEarlyCompactDisclosure(metrics.Used)
 }
 
 // requestForceCompact records that a compaction was requested for the round

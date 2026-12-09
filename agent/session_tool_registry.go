@@ -356,7 +356,7 @@ func newToolDeps(s *Session) *toolDeps {
 				s.mu.Unlock()
 			},
 			onTaskCompleted: func() {
-				s.maybeDiscloseEarlyCompact(0, true)
+				s.maybeSteerCompact(0, compactSteerOptions{allowEarly: true, taskSeam: true})
 			},
 		},
 		blockingDelegateIDs: func() []string {

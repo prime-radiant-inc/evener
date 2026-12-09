@@ -1808,7 +1808,7 @@ func (s *Session) processOneInput(ctx context.Context, input string, images []Im
 		// lastInputTokens, so pressure reflects the round that completed. The latch keeps
 		// this one-shot until the next compaction; the nudge is queued as steering and
 		// reaches the model before the next round's model call.
-		s.maybeNudgeOrDiscloseCompact(len(sys))
+		s.maybeNudgeSelfCompact(len(sys))
 
 		if abortErr := errors.Join(s.abortResponseProcessing(ctx), sessionLifecycleFault(ctx, "abort_after_usage")); abortErr != nil {
 			return "", progressed, abortErr
@@ -2100,6 +2100,10 @@ func (s *Session) processOneInput(ctx context.Context, input string, images []Im
 		}
 
 		timings.AfterAction = time.Since(tPhaseStart)
+
+		// Evaluate post-tool context usage (including persisted tool outputs)
+		// before injectPostToolSteering drains steering into the next request.
+		s.maybeSteerCompact(len(sys), compactSteerOptions{allowWarn: true, allowEarly: true})
 
 		yieldToObserverCallback, steerErr := s.injectPostToolSteering(ctx, calls, results, &toolSigs, &toolSigFailed)
 		steerErr = errors.Join(steerErr, sessionLifecycleFault(ctx, "post_tool_steer"))
