@@ -1305,6 +1305,141 @@ created_at = "2026-12-07T07:00:00Z"
 	})
 }
 
+func TestLoop_CorruptTOMLAtBootSettlesActiveRun(t *testing.T) {
+	t.Parallel()
+
+	t.Run("reconcile_settles_completed_running", func(t *testing.T) {
+		t.Parallel()
+		dir := t.TempDir()
+		store := NewStore(filepath.Join(dir, "state.json"))
+		slot := time.Date(2026, 12, 7, 8, 0, 0, 0, time.UTC)
+		writeJobFile(t, dir, "corrupt-done", `cron = [unclosed`, slot)
+
+		run := Run{
+			RunID: "run_corrupt_done", Slot: slot, StartedAt: slot.Add(time.Second),
+			Status: StatusRunning, Ref: "local:sess-cd", SessionID: "sess-cd", InstanceID: "inst-cd", TurnID: "turn-cd",
+		}
+		if err := store.Save(State{
+			Version: StateVersion,
+			Jobs:    map[string]*JobState{"corrupt-done": {LastSlot: slot, ActiveRun: &run}},
+		}); err != nil {
+			t.Fatal(err)
+		}
+
+		fake := newFakeAdapter(slot.Add(2 * time.Minute))
+		fake.addTarget("local:sess-cd", "inst-cd", false)
+		fake.setTurn("local:sess-cd", "turn-cd", RunStatus{Status: appwire.TurnStatusCompleted})
+
+		loop := NewLoop(dir, store, fake)
+		if err := loop.Reconcile(context.Background()); err != nil {
+			t.Fatalf("Reconcile: %v", err)
+		}
+		js := loadJobState(t, store, "corrupt-done")
+		if js.ActiveRun != nil || len(js.Runs) != 1 || js.Runs[0].Status != StatusSucceeded || js.PausedBy != "" {
+			t.Fatalf("state after Reconcile = %+v, want cleared ActiveRun, succeeded run, PausedBy empty", js)
+		}
+		if len(fake.startCalls) != 0 || len(fake.createCalls) != 0 {
+			t.Fatalf("unexpected dispatch on corrupt TOML: start=%d create=%d", len(fake.startCalls), len(fake.createCalls))
+		}
+	})
+
+	t.Run("tick_settles_completed_and_interrupts_hung_past_default_max_run", func(t *testing.T) {
+		t.Parallel()
+		dir := t.TempDir()
+		store := NewStore(filepath.Join(dir, "state.json"))
+		slot := time.Date(2026, 12, 7, 8, 0, 0, 0, time.UTC)
+		writeJobFile(t, dir, "corrupt-hung", `cron = [unclosed`, slot)
+		writeJobFile(t, dir, "corrupt-fin", `cron = [unclosed`, slot)
+
+		hung := Run{
+			RunID: "run_corrupt_hung", Slot: slot, StartedAt: slot,
+			Status: StatusRunning, Ref: "peer:sess-hung", SessionID: "sess-hung", InstanceID: "inst-hung", TurnID: "turn-hung",
+		}
+		fin := Run{
+			RunID: "run_corrupt_fin", Slot: slot, StartedAt: slot,
+			Status: StatusRunning, Ref: "local:sess-fin", SessionID: "sess-fin", InstanceID: "inst-fin", TurnID: "turn-fin",
+		}
+		if err := store.Save(State{
+			Version: StateVersion,
+			Jobs: map[string]*JobState{
+				"corrupt-hung": {LastSlot: slot, ActiveRun: &hung},
+				"corrupt-fin":  {LastSlot: slot, ActiveRun: &fin},
+			},
+		}); err != nil {
+			t.Fatal(err)
+		}
+
+		fake := newFakeAdapter(slot.Add(DefaultMaxRun + time.Minute))
+		fake.addTarget("peer:sess-hung", "inst-hung", true)
+		fake.setActiveTurn("peer:sess-hung", "turn-hung")
+		fake.setTurn("peer:sess-hung", "turn-hung", RunStatus{Status: appwire.TurnStatusInProgress})
+		fake.addTarget("local:sess-fin", "inst-fin", false)
+		fake.setTurn("local:sess-fin", "turn-fin", RunStatus{Status: appwire.TurnStatusCompleted})
+
+		loop := NewLoop(dir, store, fake)
+		if err := loop.Tick(context.Background()); err != nil {
+			t.Fatalf("Tick: %v", err)
+		}
+		if len(fake.interruptCalls) != 1 || fake.interruptCalls[0].ref != "peer:sess-hung" {
+			t.Fatalf("interruptCalls = %+v, want 1 interrupt on peer:sess-hung", fake.interruptCalls)
+		}
+		jsH := loadJobState(t, store, "corrupt-hung")
+		if jsH.ActiveRun != nil || len(jsH.Runs) != 1 || jsH.Runs[0].Status != StatusInterrupted {
+			t.Fatalf("corrupt-hung state = %+v, want interrupted", jsH)
+		}
+		jsF := loadJobState(t, store, "corrupt-fin")
+		if jsF.ActiveRun != nil || len(jsF.Runs) != 1 || jsF.Runs[0].Status != StatusSucceeded {
+			t.Fatalf("corrupt-fin state = %+v, want succeeded", jsF)
+		}
+		if len(fake.startCalls) != 0 || len(fake.createCalls) != 0 {
+			t.Fatalf("unexpected dispatch on corrupt TOML: start=%d create=%d", len(fake.startCalls), len(fake.createCalls))
+		}
+	})
+
+	t.Run("pending_on_corrupt_toml_adopts_uncertain_or_expires_past_default_grace", func(t *testing.T) {
+		t.Parallel()
+		dir := t.TempDir()
+		store := NewStore(filepath.Join(dir, "state.json"))
+		slot := time.Date(2026, 12, 7, 8, 0, 0, 0, time.UTC)
+		writeJobFile(t, dir, "corrupt-pend-exp", `cron = [unclosed`, slot)
+		writeJobFile(t, dir, "corrupt-pend-adopt", `cron = [unclosed`, slot)
+
+		expRun := Run{RunID: "run_cp_exp", Slot: slot, Status: StatusPending, Attempt: 1, Ref: "local:sess-exp"}
+		adoptRun := Run{RunID: "run_cp_adopt", Slot: slot, Status: StatusPending, Attempt: 1, Ref: "local:sess-adopt", StartUncertain: true}
+		if err := store.Save(State{
+			Version: StateVersion,
+			Jobs: map[string]*JobState{
+				"corrupt-pend-exp":   {LastSlot: slot, ActiveRun: &expRun},
+				"corrupt-pend-adopt": {LastSlot: slot, ActiveRun: &adoptRun},
+			},
+		}); err != nil {
+			t.Fatal(err)
+		}
+
+		fake := newFakeAdapter(slot.Add(DefaultGrace + time.Minute))
+		fake.addTarget("local:sess-adopt", "inst-adopt", true)
+		fake.setTurnReceipt("local:sess-adopt", dispatchMutationID("corrupt-pend-adopt", adoptRun), TurnResult{
+			SessionID: "sess-adopt", InstanceID: "inst-adopt", TurnID: "turn-adopt",
+		})
+
+		loop := NewLoop(dir, store, fake)
+		if err := loop.Tick(context.Background()); err != nil {
+			t.Fatalf("Tick: %v", err)
+		}
+		jsE := loadJobState(t, store, "corrupt-pend-exp")
+		if jsE.ActiveRun != nil || len(jsE.Runs) != 1 || jsE.Runs[0].Status != StatusMissed || jsE.Runs[0].Reason != ReasonGraceExpired {
+			t.Fatalf("corrupt-pend-exp = %+v, want missed: grace_expired", jsE)
+		}
+		jsA := loadJobState(t, store, "corrupt-pend-adopt")
+		if jsA.ActiveRun == nil || jsA.ActiveRun.Status != StatusRunning || jsA.ActiveRun.TurnID != "turn-adopt" {
+			t.Fatalf("corrupt-pend-adopt = %+v, want adopted running turn-adopt", jsA.ActiveRun)
+		}
+		if len(fake.startCalls) != 0 || len(fake.createCalls) != 0 {
+			t.Fatalf("unexpected dispatch on corrupt TOML: start=%d create=%d", len(fake.startCalls), len(fake.createCalls))
+		}
+	})
+}
+
 func TestTick_UncertainStartPersistsRefAcrossSessionEdit(t *testing.T) {
 	t.Parallel()
 

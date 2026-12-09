@@ -108,38 +108,21 @@ func Doctor(ctx context.Context, in DoctorInput) ([]Finding, error) {
 	findings := []Finding{}
 
 	if roErr != nil {
+		cond := ConditionStateUnreadable
+		detail := map[string]string{
+			"path":  statePath,
+			"error": roErr.Error(),
+		}
 		switch {
 		case errors.Is(roErr, ErrUnsupportedVersion):
-			findings = append(findings, Finding{
-				Condition: ConditionStateVersionMismatch,
-				Severity:  SeverityFail,
-				Detail: map[string]string{
-					"path":             statePath,
-					"version":          strconv.Itoa(st.Version),
-					"expected_version": strconv.Itoa(StateVersion),
-					"read_only":        "true",
-					"error":            roErr.Error(),
-				},
-			})
+			cond = ConditionStateVersionMismatch
+			detail["version"] = strconv.Itoa(st.Version)
+			detail["expected_version"] = strconv.Itoa(StateVersion)
+			detail["read_only"] = "true"
 		case errors.Is(roErr, ErrCorruptState):
-			findings = append(findings, Finding{
-				Condition: ConditionStateCorrupt,
-				Severity:  SeverityFail,
-				Detail: map[string]string{
-					"path":  statePath,
-					"error": roErr.Error(),
-				},
-			})
-		default:
-			findings = append(findings, Finding{
-				Condition: ConditionStateUnreadable,
-				Severity:  SeverityFail,
-				Detail: map[string]string{
-					"path":  statePath,
-					"error": roErr.Error(),
-				},
-			})
+			cond = ConditionStateCorrupt
 		}
+		findings = append(findings, Finding{Condition: cond, Severity: SeverityFail, Detail: detail})
 	}
 
 	claimedDeclKey := make(map[string]string, len(defs))
@@ -151,11 +134,13 @@ func Doctor(ctx context.Context, in DoctorInput) ([]Finding, error) {
 		}
 	}
 
+	fileErrIDs := make(map[string]bool, len(fileErrs))
 	for _, fe := range fileErrs {
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
 		jobID := strings.TrimSuffix(filepath.Base(fe.Path), ".toml")
+		fileErrIDs[jobID] = true
 		if errors.Is(fe.Err, ErrDuplicateDeclarationKey) {
 			detail := map[string]string{
 				"path":  fe.Path,
@@ -206,6 +191,15 @@ func Doctor(ctx context.Context, in DoctorInput) ([]Finding, error) {
 			return nil, err
 		}
 		findings = append(findings, jobFindings...)
+	}
+
+	for _, jobID := range sortedKeys(fileErrIDs) {
+		if loadedIDs[jobID] {
+			continue
+		}
+		if js := st.Jobs[jobID]; js != nil && js.ActiveRun != nil {
+			findings = append(findings, inspectActiveRun(jobID, js.ActiveRun, DefaultGrace, DefaultMaxRun, now)...)
+		}
 	}
 
 	for _, jobID := range sortedKeys(st.Jobs) {
@@ -304,35 +298,7 @@ func inspectJob(ctx context.Context, schedulesDir string, def Definition, js *Jo
 	}
 
 	if js != nil && js.ActiveRun != nil {
-		ar := js.ActiveRun
-		if ar.Status == StatusRunning && !ar.StartedAt.IsZero() && now.Sub(ar.StartedAt) > def.MaxRun {
-			findings = append(findings, Finding{
-				JobID:     def.ID,
-				Condition: ConditionRunPastMaxRun,
-				Severity:  SeverityWarn,
-				Detail: map[string]string{
-					"run_id":     ar.RunID,
-					"status":     ar.Status,
-					"started_at": FormatUTCTime(ar.StartedAt),
-					"max_run":    FormatDuration(def.MaxRun),
-					"elapsed":    now.Sub(ar.StartedAt).Truncate(time.Second).String(),
-				},
-			})
-		}
-		if ar.Status == StatusPending && !ar.Slot.IsZero() && now.Sub(ar.Slot) > def.Grace {
-			findings = append(findings, Finding{
-				JobID:     def.ID,
-				Condition: ConditionPendingPastGrace,
-				Severity:  SeverityWarn,
-				Detail: map[string]string{
-					"run_id":     ar.RunID,
-					"status":     ar.Status,
-					"slot":       FormatUTCTime(ar.Slot),
-					"grace":      FormatDuration(def.Grace),
-					"overdue_by": now.Sub(ar.Slot).Truncate(time.Second).String(),
-				},
-			})
-		}
+		findings = append(findings, inspectActiveRun(def.ID, js.ActiveRun, def.Grace, def.MaxRun, now)...)
 	}
 
 	if js != nil && js.PausedBy == PausedByFailStreak {
@@ -368,29 +334,56 @@ func inspectJob(ctx context.Context, schedulesDir string, def Definition, js *Jo
 	return findings, nil
 }
 
+func inspectActiveRun(jobID string, ar *Run, grace, maxRun time.Duration, now time.Time) []Finding {
+	var findings []Finding
+	if ar.Status == StatusRunning && !ar.StartedAt.IsZero() && now.Sub(ar.StartedAt) > maxRun {
+		findings = append(findings, Finding{
+			JobID:     jobID,
+			Condition: ConditionRunPastMaxRun,
+			Severity:  SeverityWarn,
+			Detail: map[string]string{
+				"run_id":     ar.RunID,
+				"status":     ar.Status,
+				"started_at": FormatUTCTime(ar.StartedAt),
+				"max_run":    FormatDuration(maxRun),
+				"elapsed":    now.Sub(ar.StartedAt).Truncate(time.Second).String(),
+			},
+		})
+	}
+	if ar.Status == StatusPending && !ar.Slot.IsZero() && now.Sub(ar.Slot) > grace {
+		findings = append(findings, Finding{
+			JobID:     jobID,
+			Condition: ConditionPendingPastGrace,
+			Severity:  SeverityWarn,
+			Detail: map[string]string{
+				"run_id":     ar.RunID,
+				"status":     ar.Status,
+				"slot":       FormatUTCTime(ar.Slot),
+				"grace":      FormatDuration(grace),
+				"overdue_by": now.Sub(ar.Slot).Truncate(time.Second).String(),
+			},
+		})
+	}
+	return findings
+}
+
+func singleFinding(jobID, cond, severity string, detail map[string]string) []Finding {
+	return []Finding{{JobID: jobID, Condition: cond, Severity: severity, Detail: detail}}
+}
+
 func inspectJobTarget(ctx context.Context, def Definition, targetMode, targetSession string, inspect SessionInspector) ([]Finding, error) {
 	if host, isRemote := remoteHostForRef(targetSession); isRemote {
-		return []Finding{{
-			JobID:     def.ID,
-			Condition: ConditionTargetNotCheckableOffline,
-			Severity:  SeverityInfo,
-			Detail: map[string]string{
-				"target_session": targetSession,
-				"host":           host,
-			},
-		}}, nil
+		return singleFinding(def.ID, ConditionTargetNotCheckableOffline, SeverityInfo, map[string]string{
+			"target_session": targetSession,
+			"host":           host,
+		}), nil
 	}
 
 	if inspect == nil {
-		return []Finding{{
-			JobID:     def.ID,
-			Condition: ConditionSessionCheckUnavailable,
-			Severity:  SeverityInfo,
-			Detail: map[string]string{
-				"target_session": targetSession,
-				"reason":         "no_state_dir",
-			},
-		}}, nil
+		return singleFinding(def.ID, ConditionSessionCheckUnavailable, SeverityInfo, map[string]string{
+			"target_session": targetSession,
+			"reason":         "no_state_dir",
+		}), nil
 	}
 
 	info, err := inspect(ctx, targetSession)
@@ -398,28 +391,18 @@ func inspectJobTarget(ctx context.Context, def Definition, targetMode, targetSes
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
-		return []Finding{{
-			JobID:     def.ID,
-			Condition: ConditionSessionCheckUnavailable,
-			Severity:  SeverityWarn,
-			Detail: map[string]string{
-				"target_session": targetSession,
-				"reason":         "inspect_error",
-				"error":          err.Error(),
-			},
-		}}, nil
+		return singleFinding(def.ID, ConditionSessionCheckUnavailable, SeverityWarn, map[string]string{
+			"target_session": targetSession,
+			"reason":         "inspect_error",
+			"error":          err.Error(),
+		}), nil
 	}
 
 	if info.RemoteHost != "" {
-		return []Finding{{
-			JobID:     def.ID,
-			Condition: ConditionTargetNotCheckableOffline,
-			Severity:  SeverityInfo,
-			Detail: map[string]string{
-				"target_session": targetSession,
-				"host":           info.RemoteHost,
-			},
-		}}, nil
+		return singleFinding(def.ID, ConditionTargetNotCheckableOffline, SeverityInfo, map[string]string{
+			"target_session": targetSession,
+			"host":           info.RemoteHost,
+		}), nil
 	}
 
 	if !info.Exists {
@@ -429,28 +412,16 @@ func inspectJobTarget(ctx context.Context, def Definition, targetMode, targetSes
 			cond = ConditionStickySessionGone
 			sev = SeverityWarn
 		}
-		return []Finding{{
-			JobID:     def.ID,
-			Condition: cond,
-			Severity:  sev,
-			Detail: map[string]string{
-				"target_session": targetSession,
-			},
-		}}, nil
+		return singleFinding(def.ID, cond, sev, map[string]string{"target_session": targetSession}), nil
 	}
 
 	if !info.HasMeta {
 		if info.MetaError != "" {
-			return []Finding{{
-				JobID:     def.ID,
-				Condition: ConditionSessionCheckUnavailable,
-				Severity:  SeverityWarn,
-				Detail: map[string]string{
-					"target_session": targetSession,
-					"reason":         "meta_unreadable",
-					"error":          info.MetaError,
-				},
-			}}, nil
+			return singleFinding(def.ID, ConditionSessionCheckUnavailable, SeverityWarn, map[string]string{
+				"target_session": targetSession,
+				"reason":         "meta_unreadable",
+				"error":          info.MetaError,
+			}), nil
 		}
 		return nil, nil
 	}

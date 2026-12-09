@@ -283,14 +283,22 @@ func (l *Loop) Tick(ctx context.Context) error {
 	// Cancel live runs whose definition files were deleted out from under the loop.
 	var errs []error
 	for _, jobID := range sortedKeys(st.Jobs) {
+		if err := ctx.Err(); err != nil {
+			errs = append(errs, err)
+			break
+		}
 		js := st.Jobs[jobID]
-		if js == nil || js.ActiveRun == nil || !l.jobFileMissing(jobID) {
+		if js == nil || js.ActiveRun == nil {
 			continue
 		}
 		if _, exists := jobs[jobID]; exists {
 			continue
 		}
-		if err := l.cancelMissingDef(ctx, jobID, removed); err != nil {
+		if l.jobFileMissing(jobID) {
+			if err := l.cancelMissingDef(ctx, jobID, removed); err != nil {
+				errs = append(errs, err)
+			}
+		} else if err := l.settleBrokenJob(ctx, jobID, js, false); err != nil {
 			errs = append(errs, err)
 		}
 	}
@@ -322,6 +330,10 @@ func (l *Loop) Reconcile(ctx context.Context) error {
 
 	var errs []error
 	for _, jobID := range sortedKeys(st.Jobs) {
+		if err := ctx.Err(); err != nil {
+			errs = append(errs, err)
+			break
+		}
 		js := st.Jobs[jobID]
 		if js == nil || js.ActiveRun == nil {
 			continue
@@ -337,6 +349,8 @@ func (l *Loop) Reconcile(ctx context.Context) error {
 				} else {
 					l.clearBootReconciling(jobID, js.ActiveRun.RunID)
 				}
+			} else if err := l.settleBrokenJob(ctx, jobID, js, true); err != nil {
+				errs = append(errs, err)
 			}
 			continue
 		}
@@ -349,6 +363,39 @@ func (l *Loop) Reconcile(ctx context.Context) error {
 		}
 	}
 	return errors.Join(errs...)
+}
+
+func (l *Loop) settleBrokenJob(ctx context.Context, jobID string, js *JobState, returnLookupErr bool) error {
+	if l.isDeleting(jobID) || js == nil || js.ActiveRun == nil {
+		return nil
+	}
+	now := l.adapter.Now().UTC()
+	synth := loadedJob{
+		def: Definition{
+			ID:       jobID,
+			Enabled:  false,
+			Grace:    DefaultGrace,
+			MaxRun:   DefaultMaxRun,
+			KeepRuns: DefaultKeepRuns,
+		},
+	}
+	switch js.ActiveRun.Status {
+	case StatusRunning:
+		_, err := l.settleRunning(ctx, synth, js, now)
+		return err
+	case StatusPending:
+		if js.ActiveRun.Manual {
+			_, err := l.reconcileManualActiveRun(ctx, synth, js, now)
+			if err != nil && !returnLookupErr && ctx.Err() == nil && !errors.Is(err, ErrReadOnly) {
+				return nil
+			}
+			return err
+		}
+		_, err := l.settleInactivePending(ctx, synth, js, now, returnLookupErr)
+		return err
+	default:
+		return nil
+	}
 }
 
 func (l *Loop) cancelMissingDef(ctx context.Context, jobID string, removed map[string]loadedJob) error {
