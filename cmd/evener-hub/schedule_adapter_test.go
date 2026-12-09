@@ -647,6 +647,367 @@ func newScheduleAdapterFixture(t *testing.T, prov *scheduleScriptedProvider) *sc
 	}
 }
 
+func (f *scheduleAdapterFixture) applyCfg(fn func(*hubcore.WebConfig)) {
+	fn(&f.cfg)
+	f.operations.cfg = f.cfg
+	f.adapter.cfg = f.cfg
+}
+
+func (f *scheduleAdapterFixture) stopAndIndexDaemon(sessionID string) {
+	f.spawner.stopDaemon(sessionID)
+	f.cfg.Past.RefreshOne(sessionID)
+}
+
+func (f *scheduleAdapterFixture) waitTurnSucceeded(ctx context.Context, t *testing.T, ref, sessionID, turnID string) {
+	t.Helper()
+	testwait.Until(t, "turn "+turnID+" completes", func() bool {
+		rs, pollErr := f.adapter.PollTurn(ctx, ref, sessionID, turnID)
+		return pollErr == nil && rs.Status == schedule.StatusSucceeded
+	})
+}
+
+func (f *scheduleAdapterFixture) waitIdle(ctx context.Context, t *testing.T, ref string) schedule.Target {
+	t.Helper()
+	var idle schedule.Target
+	testwait.Until(t, "target "+ref+" becomes idle", func() bool {
+		tgt, readErr := f.adapter.ReadTarget(ctx, ref)
+		if readErr != nil || !tgt.Exists || tgt.Busy || tgt.ActiveTurnID != "" {
+			return false
+		}
+		idle = tgt
+		return true
+	})
+	return idle
+}
+
+func (f *scheduleAdapterFixture) startCompletedTurn(ctx context.Context, t *testing.T, daemon *scheduleTestDaemon, mutID, input string) schedule.TurnResult {
+	t.Helper()
+	origID := daemon.entry.SessionID
+	res, err := f.adapter.StartTurn(ctx, schedule.TurnInput{
+		Ref:                daemon.ref,
+		ExpectedInstanceID: origID,
+		ClientMutationID:   mutID,
+		Input:              input,
+	})
+	if err != nil {
+		t.Fatalf("StartTurn(%s): %v", mutID, err)
+	}
+	f.waitTurnSucceeded(ctx, t, daemon.ref, origID, res.TurnID)
+	f.waitIdle(ctx, t, daemon.ref)
+	return res
+}
+
+func (f *scheduleAdapterFixture) seedSpawnedCreation(ctx context.Context, t *testing.T, mutID, hash, initTurnMutID, ref, sessionID, instanceID string) {
+	t.Helper()
+	acq, err := f.cfg.CreationStore.Acquire(ctx, mutID, hash, true, initTurnMutID)
+	if err != nil {
+		t.Fatalf("CreationStore.Acquire(%s): %v", mutID, err)
+	}
+	if _, err := f.cfg.CreationStore.CommitSpawned(mutID, ref, sessionID, instanceID); err != nil {
+		t.Fatalf("CreationStore.CommitSpawned(%s): %v", mutID, err)
+	}
+	f.cfg.CreationStore.ReleaseOwner(acq.Owner, appwire.ThreadStartResponse{}, nil)
+}
+
+type scheduleLoopHarness struct {
+	t     *testing.T
+	dir   string
+	store *schedule.Store
+	loop  *schedule.Loop
+	now   time.Time
+}
+
+func (f *scheduleAdapterFixture) newLoop(t *testing.T, now time.Time) *scheduleLoopHarness {
+	t.Helper()
+	dir := filepath.Join(f.root, "schedules")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	h := &scheduleLoopHarness{
+		t:     t,
+		dir:   dir,
+		store: schedule.NewStore(filepath.Join(dir, "state.json")),
+		now:   now,
+	}
+	f.adapter.now = func() time.Time { return h.now }
+	h.loop = schedule.NewLoop(dir, h.store, f.adapter)
+	return h
+}
+
+func (h *scheduleLoopHarness) writeJob(id, body string, anchor time.Time) string {
+	h.t.Helper()
+	path := filepath.Join(h.dir, id+".toml")
+	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+		h.t.Fatal(err)
+	}
+	if !anchor.IsZero() {
+		if err := os.Chtimes(path, anchor, anchor); err != nil {
+			h.t.Fatal(err)
+		}
+	}
+	return path
+}
+
+func (h *scheduleLoopHarness) saveJobs(jobs map[string]*schedule.JobState) {
+	h.t.Helper()
+	if err := h.store.Save(schedule.State{Version: schedule.StateVersion, Jobs: jobs}); err != nil {
+		h.t.Fatal(err)
+	}
+}
+
+func (h *scheduleLoopHarness) loadJob(id string) *schedule.JobState {
+	h.t.Helper()
+	st, err := h.store.Load()
+	if err != nil {
+		h.t.Fatalf("store.Load: %v", err)
+	}
+	return st.Jobs[id]
+}
+
+func newAskOnceProvider(callID, question string) *scheduleScriptedProvider {
+	return &scheduleScriptedProvider{
+		handler: func(_ context.Context, callIndex int, _ llm.Request) (llm.Response, error) {
+			if callIndex == 0 {
+				return scheduleAskUserResponse(callID, question), nil
+			}
+			return activityRelayTool("communicate", map[string]any{"message": "must-not-run", "next": "send_and_end_turn"}), nil
+		},
+	}
+}
+
+func newBlockingTurnProvider(blockCallIdx int) (*scheduleScriptedProvider, <-chan struct{}, func()) {
+	entered := make(chan struct{})
+	releaseCh := make(chan struct{})
+	var enterOnce, releaseOnce sync.Once
+	prov := &scheduleScriptedProvider{
+		handler: func(callCtx context.Context, callIndex int, _ llm.Request) (llm.Response, error) {
+			if callIndex == blockCallIdx {
+				enterOnce.Do(func() { close(entered) })
+				select {
+				case <-releaseCh:
+				case <-callCtx.Done():
+					return llm.Response{}, callCtx.Err()
+				}
+			}
+			return activityRelayTool("communicate", map[string]any{"message": "ok", "next": "send_and_end_turn"}), nil
+		},
+	}
+	return prov, entered, func() { releaseOnce.Do(func() { close(releaseCh) }) }
+}
+
+func startAskRestingDaemon(ctx context.Context, t *testing.T, f *scheduleAdapterFixture, mutID string) *scheduleTestDaemon {
+	t.Helper()
+	daemon := newScheduleTestDaemon(t, f.stateDir, f.workDir, false, f.provider)
+	f.spawner.addExistingDaemon(daemon)
+	t0, err := f.adapter.ReadTarget(ctx, daemon.ref)
+	if err != nil || !t0.Exists || t0.Busy {
+		t.Fatalf("initial ReadTarget = (%+v, %v), want idle existing", t0, err)
+	}
+	if _, err := f.adapter.StartTurn(ctx, schedule.TurnInput{
+		Ref:                daemon.ref,
+		ExpectedInstanceID: t0.InstanceID,
+		ClientMutationID:   mutID,
+		Input:              "ask user",
+	}); err != nil {
+		t.Fatalf("setup StartTurn(%s): %v", mutID, err)
+	}
+	testwait.Until(t, "session rests on ask_user", func() bool {
+		if !daemon.currentSession().HasPendingAsk() {
+			return false
+		}
+		daemon.mu.Lock()
+		inFlight := daemon.turnDone != nil
+		daemon.mu.Unlock()
+		if inFlight {
+			return false
+		}
+		daemon.daemon.RefreshThreadEnvelope()
+		tgt, readErr := f.adapter.ReadTarget(ctx, daemon.ref)
+		return readErr == nil && tgt.Busy && tgt.ActiveTurnID == ""
+	})
+	return daemon
+}
+
+func forceStopSession(t *testing.T, locks *hubcore.ResumeLocks, sessID string) {
+	t.Helper()
+	finish := locks.BeginForceStop([]string{sessID})
+	if _, err := locks.PersistForceStop([]string{sessID}, sessID, daemonprocess.Target{}); err != nil {
+		t.Errorf("PersistForceStop: %v", err)
+		finish.Finish(false)
+		return
+	}
+	if err := locks.ConfirmForceStop(sessID); err != nil {
+		t.Errorf("ConfirmForceStop: %v", err)
+		finish.Finish(false)
+		return
+	}
+	finish.Finish(true)
+}
+
+func newMalformedClaimRoster(t *testing.T) *hubcore.Roster {
+	t.Helper()
+	runDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(runDir, "424242.json"), []byte("{"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	r := hubcore.NewRoster(runDir, nil).SetProcessAlive(func(int) bool { return true })
+	r.Refresh()
+	return r
+}
+
+func newUnconfirmedClaimRoster(t *testing.T, pid int) *hubcore.Roster {
+	t.Helper()
+	runDir := t.TempDir()
+	writeRendezvous(t, runDir, rendezvous.Entry{
+		PID:       pid,
+		Protocol:  appwire.ProtocolVersion,
+		Endpoint:  "ws://127.0.0.1:1/rpc",
+		SessionID: "unrelated-unconfirmed",
+		ThreadID:  "unrelated-unconfirmed",
+	})
+	r := liveClaimRoster(runDir, &fakeProber{shouldFail: true})
+	r.Refresh()
+	if len(r.UnconfirmedEntries()) != 1 {
+		t.Fatalf("UnconfirmedEntries = %d, want 1", len(r.UnconfirmedEntries()))
+	}
+	return r
+}
+
+func attachRemoteAppServer(t *testing.T, f *scheduleAdapterFixture, hostID string, srv *appserver.Server) *appsource.RemoteHubSource {
+	t.Helper()
+	remoteHTTP := httptest.NewServer(http.HandlerFunc(srv.ServeWebSocket))
+	t.Cleanup(func() {
+		remoteHTTP.CloseClientConnections()
+		remoteHTTP.Close()
+	})
+	remoteClient := dialHubRPC(t, remoteHTTP)
+	t.Cleanup(func() { _ = remoteClient.Close() })
+	mustInitializeHubClient(t, remoteClient)
+
+	remoteSrc := appsource.NewRemoteHubSource(hostID, nil, func(context.Context, string) (*appwire.Client, error) {
+		return remoteClient, nil
+	})
+	remoteSrc.SetHostOnline(func() bool { return true })
+	f.sources.Add(remoteSrc)
+	return remoteSrc
+}
+
+func attachStubRemoteHub(t *testing.T, f *scheduleAdapterFixture, hostID string, register func(*appserver.Server)) *appsource.RemoteHubSource {
+	t.Helper()
+	remoteSrv := appserver.NewServer(appserver.ServerConfig{ServerName: hostID, Version: "test", SourceID: "local"})
+	t.Cleanup(func() { _ = remoteSrv.Shutdown(context.Background()) })
+	if register != nil {
+		register(remoteSrv)
+	}
+	return attachRemoteAppServer(t, f, hostID, remoteSrv)
+}
+
+type twoHubRemoteFixture struct {
+	remote     *scheduleAdapterFixture
+	controller *scheduleAdapterFixture
+	locks      *hubcore.ResumeLocks
+}
+
+func newTwoHubRemoteFixture(t *testing.T, remoteProv *scheduleScriptedProvider) *twoHubRemoteFixture {
+	t.Helper()
+	remote := newScheduleAdapterFixture(t, remoteProv)
+	locks := hubcore.NewResumeLocks()
+	remote.applyCfg(func(cfg *hubcore.WebConfig) {
+		cfg.ResumeLocks = locks
+		cfg.Roster = hubcore.NewRoster("", nil)
+	})
+	return &twoHubRemoteFixture{
+		remote:     remote,
+		controller: newScheduleAdapterFixture(t, nil),
+		locks:      locks,
+	}
+}
+
+func (h *twoHubRemoteFixture) attach(t *testing.T, peerID string) *appsource.RemoteHubSource {
+	t.Helper()
+	remoteSrv := newHubAppServer(h.remote.cfg, h.remote.sources)
+	t.Cleanup(func() { _ = remoteSrv.Shutdown(context.Background()) })
+	return attachRemoteAppServer(t, h.controller, peerID, remoteSrv)
+}
+
+type scriptedSource struct {
+	appsource.Source
+	id          string
+	onRead      func(context.Context, appwire.ThreadReadParams) (appwire.ThreadReadResponse, error)
+	onListTurns func(context.Context, appwire.ThreadTurnsListParams) (appwire.ThreadTurnsListResponse, error)
+	onStart     func(context.Context, appwire.TurnStartParams) (appwire.TurnStartResponse, error)
+	onResume    func(context.Context, appwire.ThreadResumeParams) (appwire.ThreadResumeResponse, error)
+	onInterrupt func(context.Context, appwire.TurnInterruptParams) (appwire.TurnInterruptResponse, error)
+}
+
+func (s *scriptedSource) ID() string { return s.id }
+
+func (s *scriptedSource) SubscribeThread(ctx context.Context, _ appwire.ThreadReadParams) (<-chan appwire.Notification, error) {
+	ch := make(chan appwire.Notification)
+	go func() {
+		<-ctx.Done()
+		close(ch)
+	}()
+	return ch, nil
+}
+
+func (s *scriptedSource) ReadThread(ctx context.Context, params appwire.ThreadReadParams) (appwire.ThreadReadResponse, error) {
+	if s.onRead != nil {
+		return s.onRead(ctx, params)
+	}
+	return appwire.ThreadReadResponse{}, errors.New("unexpected ReadThread")
+}
+
+func (s *scriptedSource) ListTurns(ctx context.Context, params appwire.ThreadTurnsListParams) (appwire.ThreadTurnsListResponse, error) {
+	if s.onListTurns != nil {
+		return s.onListTurns(ctx, params)
+	}
+	return appwire.ThreadTurnsListResponse{}, nil
+}
+
+func (s *scriptedSource) StartTurn(ctx context.Context, params appwire.TurnStartParams) (appwire.TurnStartResponse, error) {
+	if s.onStart != nil {
+		return s.onStart(ctx, params)
+	}
+	return appwire.TurnStartResponse{}, errors.New("unexpected StartTurn")
+}
+
+func (s *scriptedSource) ResumeThread(ctx context.Context, params appwire.ThreadResumeParams) (appwire.ThreadResumeResponse, error) {
+	if s.onResume != nil {
+		return s.onResume(ctx, params)
+	}
+	return appwire.ThreadResumeResponse{}, errors.New("unexpected ResumeThread")
+}
+
+func (s *scriptedSource) InterruptTurn(ctx context.Context, params appwire.TurnInterruptParams) (appwire.TurnInterruptResponse, error) {
+	if s.onInterrupt != nil {
+		return s.onInterrupt(ctx, params)
+	}
+	return appwire.TurnInterruptResponse{}, errors.New("unexpected InterruptTurn")
+}
+
+func stubThreadReadResp(bootGen, id, ref, instID, statusType string, turns ...appwire.Turn) appwire.ThreadReadResponse {
+	return appwire.ThreadReadResponse{
+		BootGeneration: bootGen,
+		Thread: appwire.Thread{
+			ID:        id,
+			SessionID: id,
+			Status:    appwire.ThreadStatus{Type: statusType},
+			Evener:    appwire.EvenerThread{Ref: ref, InstanceID: instID},
+			Turns:     turns,
+		},
+	}
+}
+
+func stubHistoryResp(resp appwire.ThreadReadResponse, servedFrom, fallbackReason string) appwire.ThreadHistoryReadResponse {
+	resp.ServingFacts = &appwire.HistoryServingFacts{
+		ServedFrom:     servedFrom,
+		FallbackReason: fallbackReason,
+		AsOf:           "2026-12-08T21:00:00Z",
+	}
+	return appwire.HistoryReadResponse(resp)
+}
+
 func TestAdapter_CreateSendsInputOnce(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
 	defer cancel()
@@ -694,10 +1055,7 @@ func TestAdapter_CreateSendsInputOnce(t *testing.T) {
 	}
 
 	// Wait for turn 1 to settle so any erroneous duplicate start would also arrive.
-	testwait.Until(t, "turn 1 completes", func() bool {
-		rs, pollErr := f.adapter.PollTurn(ctx, res.Ref, res.SessionID, res.TurnID)
-		return pollErr == nil && rs.Status == schedule.StatusSucceeded
-	})
+	f.waitTurnSucceeded(ctx, t, res.Ref, res.SessionID, res.TurnID)
 
 	if got := prov.callCount(); got != 1 {
 		t.Fatalf("scripted provider calls = %d, want 1 (input must be sent once inside create)", got)
@@ -748,10 +1106,7 @@ func TestAdapter_CreateSendsInputOnce(t *testing.T) {
 	case <-ctx.Done():
 		t.Fatal("second create turn did not reach scripted provider")
 	}
-	testwait.Until(t, "second turn completes", func() bool {
-		rs, pollErr := f.adapter.PollTurn(ctx, res2.Ref, res2.SessionID, res2.TurnID)
-		return pollErr == nil && rs.Status == schedule.StatusSucceeded
-	})
+	f.waitTurnSucceeded(ctx, t, res2.Ref, res2.SessionID, res2.TurnID)
 	reqs = f.spawner.recordedRequests()
 	if len(reqs) != 2 {
 		t.Fatalf("spawn requests = %d, want 2", len(reqs))
@@ -833,38 +1188,9 @@ func TestAdapter_TargetPendingQuestionIsBusy(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
 	defer cancel()
 
-	// Scripted provider invokes ask_user on turn 1 so the real agent.Session
-	// enters the AskPending state with no active turn running.
-	prov := &scheduleScriptedProvider{
-		handler: func(_ context.Context, callIndex int, _ llm.Request) (llm.Response, error) {
-			if callIndex == 0 {
-				return scheduleAskUserResponse("call_ask_sched_1", "Proceed with deployment?"), nil
-			}
-			return activityRelayTool("communicate", map[string]any{"message": "unexpected", "next": "send_and_end_turn"}), nil
-		},
-	}
+	prov := newAskOnceProvider("call_ask_sched_1", "Proceed with deployment?")
 	f := newScheduleAdapterFixture(t, prov)
-	daemon := newScheduleTestDaemon(t, f.stateDir, f.workDir, false, prov)
-	f.spawner.addExistingDaemon(daemon)
-
-	// Trigger turn 1 so the real session rests on ask_user.
-	target0, err := f.adapter.ReadTarget(ctx, daemon.ref)
-	if err != nil || !target0.Exists || target0.Busy {
-		t.Fatalf("initial ReadTarget = (%+v, %v), want idle existing target", target0, err)
-	}
-	if _, err := f.adapter.StartTurn(ctx, schedule.TurnInput{
-		Ref:                daemon.ref,
-		ExpectedInstanceID: target0.InstanceID,
-		ClientMutationID:   "mut-trigger-ask",
-		Input:              "ask me something",
-	}); err != nil {
-		t.Fatalf("trigger ask turn: %v", err)
-	}
-
-	testwait.Until(t, "session enters pending ask_user state", func() bool {
-		return daemon.currentSession().HasPendingAsk()
-	})
-	daemon.daemon.RefreshThreadEnvelope()
+	daemon := startAskRestingDaemon(ctx, t, f, "mut-trigger-ask")
 
 	target, err := f.adapter.ReadTarget(ctx, daemon.ref)
 	if err != nil {
@@ -876,41 +1202,23 @@ func TestAdapter_TargetPendingQuestionIsBusy(t *testing.T) {
 
 	// Verify Loop.Tick targeting this session keeps the run pending and never
 	// answers the pending question.
-	schedDir := filepath.Join(f.root, "schedules")
-	if err := os.MkdirAll(schedDir, 0o700); err != nil {
-		t.Fatal(err)
-	}
 	now := time.Date(2026, 12, 7, 9, 0, 0, 0, time.UTC)
-	f.adapter.now = func() time.Time { return now }
-	store := schedule.NewStore(filepath.Join(schedDir, "state.json"))
-	loop := schedule.NewLoop(schedDir, store, f.adapter)
-
-	jobTOML := fmt.Sprintf(`
+	anchor := time.Date(2026, 12, 7, 8, 58, 0, 0, time.UTC)
+	h := f.newLoop(t, now)
+	h.writeJob("askguard", fmt.Sprintf(`
 name = "Ask Guard"
 cron = "* * * * *"
 timezone = "UTC"
 session = %q
 prompt = "DO-NOT-ANSWER-ASK"
 created_at = "2026-12-07T08:58:00Z"
-`, daemon.ref)
-	jobPath := filepath.Join(schedDir, "askguard.toml")
-	if err := os.WriteFile(jobPath, []byte(jobTOML), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	anchor := time.Date(2026, 12, 7, 8, 58, 0, 0, time.UTC)
-	if err := os.Chtimes(jobPath, anchor, anchor); err != nil {
-		t.Fatal(err)
-	}
+`, daemon.ref), anchor)
 
 	callsBefore := daemon.startCalls.Load()
-	if err := loop.Tick(ctx); err != nil {
+	if err := h.loop.Tick(ctx); err != nil {
 		t.Fatalf("loop.Tick: %v", err)
 	}
-	st, err := store.Load()
-	if err != nil {
-		t.Fatalf("store.Load: %v", err)
-	}
-	js := st.Jobs["askguard"]
+	js := h.loadJob("askguard")
 	if js == nil || js.ActiveRun == nil || js.ActiveRun.Status != schedule.StatusPending {
 		t.Fatalf("job state after tick on pending question = %+v, want active_run status=pending", js)
 	}
@@ -952,8 +1260,6 @@ func TestAdapter_StaleInstanceRetriesReadOnce(t *testing.T) {
 	f.spawner.addExistingDaemon(daemon)
 	countingSrc := &countingReadSource{LocalDaemonSource: f.source}
 	f.sources.Add(countingSrc)
-	f.operations.sources = f.sources
-	f.adapter.sources = f.sources
 
 	staleInstanceID := daemon.entry.InstanceID
 	// Replace the instance behind the same ref (exact thread/clear transition).
@@ -1019,15 +1325,10 @@ func TestAdapter_StaleInstanceRetriesReadOnce(t *testing.T) {
 				return []appsource.LocalDaemonEntry{{Entry: staleEntry, SessionID: "inst-fixed"}}
 			}, staleHTTP.Client()),
 		}
-		staleSources := appsource.NewRegistry()
-		staleSources.Add(staleSrc)
-		staleSrv := appserver.NewServer(appserver.ServerConfig{})
-		t.Cleanup(func() { _ = staleSrv.Shutdown(context.Background()) })
-		staleRelays := newHubRelay(staleSrv, f.cfg, staleSources)
-		staleOps := &sessionOperations{cfg: f.cfg, sources: staleSources, relays: staleRelays, server: staleSrv}
-		staleAdapter := newHubScheduleAdapter(f.cfg, staleSources, staleRelays, staleOps, nil)
+		sf := newScheduleAdapterFixture(t, nil)
+		sf.sources.Add(staleSrc)
 
-		_, err = staleAdapter.StartTurn(ctx, schedule.TurnInput{
+		_, err = sf.adapter.StartTurn(ctx, schedule.TurnInput{
 			Ref:                staleRef,
 			ExpectedInstanceID: "inst-old",
 			ClientMutationID:   "mut-always-stale",
@@ -1047,41 +1348,12 @@ func TestAdapter_PollTurnUsesSessionIDAfterClear(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
 	defer cancel()
 
-	turnDone := make(chan struct{}, 1)
-	prov := &scheduleScriptedProvider{
-		handler: func(_ context.Context, _ int, _ llm.Request) (llm.Response, error) {
-			defer func() {
-				select {
-				case turnDone <- struct{}{}:
-				default:
-				}
-			}()
-			return activityRelayTool("communicate", map[string]any{"message": "completed before clear", "next": "send_and_end_turn"}), nil
-		},
-	}
-	f := newScheduleAdapterFixture(t, prov)
-	daemon := newScheduleTestDaemon(t, f.stateDir, f.workDir, true, prov)
+	f := newScheduleAdapterFixture(t, nil)
+	daemon := newScheduleTestDaemon(t, f.stateDir, f.workDir, true, f.provider)
 	f.spawner.addExistingDaemon(daemon)
 
 	origSessionID := daemon.entry.SessionID
-	res, err := f.adapter.StartTurn(ctx, schedule.TurnInput{
-		Ref:                daemon.ref,
-		ExpectedInstanceID: origSessionID,
-		ClientMutationID:   "mut-before-clear",
-		Input:              "BEFORE-CLEAR-TURN",
-	})
-	if err != nil {
-		t.Fatalf("StartTurn: %v", err)
-	}
-	select {
-	case <-turnDone:
-	case <-ctx.Done():
-		t.Fatal("turn did not finish")
-	}
-	testwait.Until(t, "turn settles in live daemon", func() bool {
-		rs, pollErr := f.adapter.PollTurn(ctx, daemon.ref, origSessionID, res.TurnID)
-		return pollErr == nil && rs.Status == schedule.StatusSucceeded
-	})
+	res := f.startCompletedTurn(ctx, t, daemon, "mut-before-clear", "BEFORE-CLEAR-TURN")
 
 	// Replace the session under the same ref (simulating thread/clear) and
 	// refresh the past index so the original session is in saved history.
@@ -1129,8 +1401,6 @@ func TestAdapter_InterruptRequiresInstanceID(t *testing.T) {
 	f.spawner.addExistingDaemon(daemon)
 	countingSrc := &countingReadSource{LocalDaemonSource: f.source}
 	f.sources.Add(countingSrc)
-	f.operations.sources = f.sources
-	f.adapter.sources = f.sources
 
 	res, err := f.adapter.StartTurn(ctx, schedule.TurnInput{
 		Ref:                daemon.ref,
@@ -1207,51 +1477,11 @@ func TestAdapter_InterruptRequiresInstanceID(t *testing.T) {
 
 	// Replacement session's unrelated turn must still be alive and complete cleanly.
 	close(holdReplacement)
-	testwait.Until(t, "replacement turn completes unharmed", func() bool {
-		rs, pollErr := f.adapter.PollTurn(ctx, daemon.ref, replacement.ID(), replRes.TurnID)
-		return pollErr == nil && rs.Status == schedule.StatusSucceeded
-	})
+	f.waitTurnSucceeded(ctx, t, daemon.ref, replacement.ID(), replRes.TurnID)
 
 	if err := f.adapter.Interrupt(ctx, "local:missing-session", "inst-missing", "mut-interrupt-missing"); !errors.Is(err, schedule.ErrTargetMissing) {
 		t.Fatalf("Interrupt(missing) err = %v, want ErrTargetMissing", err)
 	}
-}
-
-func TestAdapter_ClassifyStartTurnUnknownConflictStaysUncertain(t *testing.T) {
-	unknownConflict := appwire.WireError{
-		Code:    appwire.CodeConflict,
-		Message: "turn outcome unknown",
-		Data: appwire.ErrorData{
-			EvenerErrorInfo: appwire.ErrorConflict,
-			MutationOutcome: appwire.MutationOutcomeUnknown,
-		},
-	}
-	got := classifyScheduleStartTurnError(hubcore.WebConfig{}, "local:sess-1", unknownConflict)
-	if errors.Is(got, schedule.ErrMutationRejected) || errors.Is(got, schedule.ErrTargetBusy) || errors.Is(got, schedule.ErrTargetMissing) {
-		t.Fatalf("classifyScheduleStartTurnError(CodeConflict + MutationOutcomeUnknown) = %v, want unwrapped uncertain error", got)
-	}
-}
-
-type pagedLiveTurnsSource struct {
-	appsource.Source
-	id         string
-	readResp   appwire.ThreadReadResponse
-	turnPages  map[string]appwire.ThreadTurnsListResponse
-	listCalled atomic.Int32
-}
-
-func (s *pagedLiveTurnsSource) ID() string { return s.id }
-
-func (s *pagedLiveTurnsSource) ReadThread(_ context.Context, _ appwire.ThreadReadParams) (appwire.ThreadReadResponse, error) {
-	return s.readResp, nil
-}
-
-func (s *pagedLiveTurnsSource) ListTurns(_ context.Context, params appwire.ThreadTurnsListParams) (appwire.ThreadTurnsListResponse, error) {
-	s.listCalled.Add(1)
-	if page, ok := s.turnPages[params.Cursor]; ok {
-		return page, nil
-	}
-	return appwire.ThreadTurnsListResponse{}, nil
 }
 
 func TestAdapter_PollTurnUnknownTurnOnAliveDaemonDoesNotWedge(t *testing.T) {
@@ -1272,14 +1502,9 @@ func TestAdapter_PollTurnUnknownTurnOnAliveDaemonDoesNotWedge(t *testing.T) {
 		}
 
 		// Confirm Loop.Tick immediately settles the orphaned active_run without waiting for max_run.
-		schedDir := filepath.Join(f.root, "schedules-wedge")
-		if err := os.MkdirAll(schedDir, 0o700); err != nil {
-			t.Fatal(err)
-		}
 		now := time.Date(2026, 12, 7, 10, 0, 0, 0, time.UTC)
-		f.adapter.now = func() time.Time { return now }
-		store := schedule.NewStore(filepath.Join(schedDir, "state.json"))
-		jobTOML := fmt.Sprintf(`
+		h := f.newLoop(t, now)
+		h.writeJob("wedge", fmt.Sprintf(`
 name = "Wedge Guard"
 cron = "0 11 * * *"
 timezone = "UTC"
@@ -1287,39 +1512,26 @@ session = %q
 prompt = "test"
 max_run = "45m"
 created_at = "2026-12-07T09:00:00Z"
-`, daemon.ref)
-		if err := os.WriteFile(filepath.Join(schedDir, "wedge.toml"), []byte(jobTOML), 0o600); err != nil {
-			t.Fatal(err)
-		}
-		if err := store.Save(schedule.State{
-			Version: schedule.StateVersion,
-			Jobs: map[string]*schedule.JobState{
-				"wedge": {
-					LastSlot: now,
-					ActiveRun: &schedule.Run{
-						RunID:      "run_orphan",
-						Slot:       now,
-						Status:     schedule.StatusRunning,
-						Ref:        daemon.ref,
-						SessionID:  daemon.entry.SessionID,
-						InstanceID: daemon.entry.InstanceID,
-						TurnID:     "turn-never-journaled",
-						StartedAt:  now,
-					},
+`, daemon.ref), time.Time{})
+		h.saveJobs(map[string]*schedule.JobState{
+			"wedge": {
+				LastSlot: now,
+				ActiveRun: &schedule.Run{
+					RunID:      "run_orphan",
+					Slot:       now,
+					Status:     schedule.StatusRunning,
+					Ref:        daemon.ref,
+					SessionID:  daemon.entry.SessionID,
+					InstanceID: daemon.entry.InstanceID,
+					TurnID:     "turn-never-journaled",
+					StartedAt:  now,
 				},
 			},
-		}); err != nil {
-			t.Fatal(err)
-		}
-		loop := schedule.NewLoop(schedDir, store, f.adapter)
-		if err := loop.Tick(ctx); err != nil {
+		})
+		if err := h.loop.Tick(ctx); err != nil {
 			t.Fatalf("loop.Tick: %v", err)
 		}
-		st, err := store.Load()
-		if err != nil {
-			t.Fatal(err)
-		}
-		js := st.Jobs["wedge"]
+		js := h.loadJob("wedge")
 		if js == nil || js.ActiveRun != nil || len(js.Runs) != 1 || js.Runs[0].Status != schedule.StatusInterrupted {
 			t.Fatalf("job state after tick = %+v, want ActiveRun=nil and interrupted terminal run", js)
 		}
@@ -1327,19 +1539,15 @@ created_at = "2026-12-07T09:00:00Z"
 
 	t.Run("active_daemon_running_different_turn_settles_interrupted", func(t *testing.T) {
 		f := newScheduleAdapterFixture(t, nil)
-		other := &pagedLiveTurnsSource{
+		resp := stubThreadReadResp("", "sess-active", "local:sess-active", "sess-active", appwire.ThreadStatusActive,
+			appwire.Turn{ID: "turn-other", Status: appwire.TurnStatusInProgress})
+		resp.Thread.Evener.ActiveTurnID = "turn-other"
+		f.sources.Add(&scriptedSource{
 			id: appwire.LocalSourceID,
-			readResp: appwire.ThreadReadResponse{
-				Thread: appwire.Thread{
-					ID:        "sess-active",
-					SessionID: "sess-active",
-					Status:    appwire.ThreadStatus{Type: appwire.ThreadStatusActive},
-					Evener:    appwire.EvenerThread{Ref: "local:sess-active", InstanceID: "sess-active", ActiveTurnID: "turn-other"},
-					Turns:     []appwire.Turn{{ID: "turn-other", Status: appwire.TurnStatusInProgress}},
-				},
+			onRead: func(context.Context, appwire.ThreadReadParams) (appwire.ThreadReadResponse, error) {
+				return resp, nil
 			},
-		}
-		f.sources.Add(other)
+		})
 		rs, err := f.adapter.PollTurn(ctx, "local:sess-active", "sess-active", "turn-gone")
 		if err != nil {
 			t.Fatalf("PollTurn(different active turn): %v", err)
@@ -1351,26 +1559,25 @@ created_at = "2026-12-07T09:00:00Z"
 
 	t.Run("paged_live_thread_pages_backward_before_concluding", func(t *testing.T) {
 		f := newScheduleAdapterFixture(t, nil)
-		paged := &pagedLiveTurnsSource{
+		var listCalled atomic.Int32
+		resp := stubThreadReadResp("", "sess-paged", "local:sess-paged", "sess-paged", appwire.ThreadStatusIdle,
+			appwire.Turn{ID: "turn-newest", Status: appwire.TurnStatusCompleted})
+		resp.OlderCursor = "cur-1"
+		f.sources.Add(&scriptedSource{
 			id: appwire.LocalSourceID,
-			readResp: appwire.ThreadReadResponse{
-				Thread: appwire.Thread{
-					ID:        "sess-paged",
-					SessionID: "sess-paged",
-					Status:    appwire.ThreadStatus{Type: appwire.ThreadStatusIdle},
-					Evener:    appwire.EvenerThread{Ref: "local:sess-paged", InstanceID: "sess-paged"},
-					Turns:     []appwire.Turn{{ID: "turn-newest", Status: appwire.TurnStatusCompleted}},
-				},
-				OlderCursor: "cur-1",
+			onRead: func(context.Context, appwire.ThreadReadParams) (appwire.ThreadReadResponse, error) {
+				return resp, nil
 			},
-			turnPages: map[string]appwire.ThreadTurnsListResponse{
-				"cur-1": {
-					Data:       []appwire.Turn{{ID: "turn-older", Status: appwire.TurnStatusCompleted}},
-					NextCursor: "",
-				},
+			onListTurns: func(_ context.Context, params appwire.ThreadTurnsListParams) (appwire.ThreadTurnsListResponse, error) {
+				listCalled.Add(1)
+				if params.Cursor == "cur-1" {
+					return appwire.ThreadTurnsListResponse{
+						Data: []appwire.Turn{{ID: "turn-older", Status: appwire.TurnStatusCompleted}},
+					}, nil
+				}
+				return appwire.ThreadTurnsListResponse{}, nil
 			},
-		}
-		f.sources.Add(paged)
+		})
 
 		rs, err := f.adapter.PollTurn(ctx, "local:sess-paged", "sess-paged", "turn-older")
 		if err != nil {
@@ -1379,8 +1586,8 @@ created_at = "2026-12-07T09:00:00Z"
 		if rs.Status != schedule.StatusSucceeded || rs.DaemonDead {
 			t.Fatalf("PollTurn(older turn) = %+v, want Status=%q DaemonDead=false", rs, schedule.StatusSucceeded)
 		}
-		if paged.listCalled.Load() != 1 {
-			t.Fatalf("ListTurns calls = %d, want 1", paged.listCalled.Load())
+		if listCalled.Load() != 1 {
+			t.Fatalf("ListTurns calls = %d, want 1", listCalled.Load())
 		}
 
 		// When backward paging exhausts NextCursor=="" without finding the turn, settle interrupted.
@@ -1432,23 +1639,8 @@ func TestScheduleAdapter_ReadTargetActiveTurnIDAndLookupTurn(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 
-	turnEntered := make(chan struct{})
-	turnRelease := make(chan struct{})
-	var once sync.Once
-	prov := &scheduleScriptedProvider{
-		handler: func(ctx context.Context, callIndex int, req llm.Request) (llm.Response, error) {
-			if callIndex == 1 {
-				once.Do(func() { close(turnEntered) })
-				select {
-				case <-turnRelease:
-				case <-ctx.Done():
-					return llm.Response{}, ctx.Err()
-				}
-			}
-			return activityRelayTool("communicate", map[string]any{"message": "done", "next": "send_and_end_turn"}), nil
-		},
-	}
-
+	prov, turnEntered, releaseTurn := newBlockingTurnProvider(1)
+	defer releaseTurn()
 	f := newScheduleAdapterFixture(t, prov)
 
 	created, err := f.adapter.CreateSession(ctx, schedule.LaunchInput{
@@ -1462,21 +1654,10 @@ func TestScheduleAdapter_ReadTargetActiveTurnIDAndLookupTurn(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreateSession: %v", err)
 	}
-	testwait.Until(t, "turn 1 completes", func() bool {
-		rs, pollErr := f.adapter.PollTurn(ctx, created.Ref, created.SessionID, created.TurnID)
-		return pollErr == nil && rs.Status == schedule.StatusSucceeded
-	})
+	f.waitTurnSucceeded(ctx, t, created.Ref, created.SessionID, created.TurnID)
 
 	// Idle session reports empty ActiveTurnID (wait for RefreshThreadEnvelope's cache clear).
-	var idleTarget schedule.Target
-	testwait.Until(t, "ReadTarget reports empty ActiveTurnID after turn 1 completes", func() bool {
-		tgt, readErr := f.adapter.ReadTarget(ctx, created.Ref)
-		if readErr != nil || !tgt.Exists || tgt.ActiveTurnID != "" {
-			return false
-		}
-		idleTarget = tgt
-		return true
-	})
+	idleTarget := f.waitIdle(ctx, t, created.Ref)
 
 	// Unknown mutation id resolves not-found via LookupTurn.
 	unknownMutID := schedule.ClientMutationID("job-lookup", time.Date(2026, 12, 7, 9, 0, 0, 0, time.UTC), 1)
@@ -1496,7 +1677,6 @@ func TestScheduleAdapter_ReadTargetActiveTurnIDAndLookupTurn(t *testing.T) {
 	if err != nil {
 		t.Fatalf("StartTurn(turn 2): %v", err)
 	}
-	defer close(turnRelease)
 
 	select {
 	case <-turnEntered:
@@ -1522,49 +1702,12 @@ func TestScheduleAdapter_ColdTargetRestoringAskStaysPending(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
 	defer cancel()
 
-	prov := &scheduleScriptedProvider{
-		handler: func(_ context.Context, callIndex int, _ llm.Request) (llm.Response, error) {
-			if callIndex == 0 {
-				return scheduleAskUserResponse("call_cold_ask_1", "Approve release?"), nil
-			}
-			return activityRelayTool("communicate", map[string]any{"message": "should-never-run", "next": "send_and_end_turn"}), nil
-		},
-	}
-
+	prov := newAskOnceProvider("call_cold_ask_1", "Approve release?")
 	f := newScheduleAdapterFixture(t, prov)
-	daemon := newScheduleTestDaemon(t, f.stateDir, f.workDir, false, prov)
-	f.spawner.addExistingDaemon(daemon)
+	daemon := startAskRestingDaemon(ctx, t, f, "mut-cold-ask-setup")
 	targetRef := daemon.ref
 	sessionID := daemon.entry.SessionID
-
-	// Trigger turn 1 so the session rests on ask_user, then stop its daemon so it is cold.
-	t0, err := f.adapter.ReadTarget(ctx, targetRef)
-	if err != nil || !t0.Exists || t0.Busy {
-		t.Fatalf("initial ReadTarget = (%+v, %v), want idle existing", t0, err)
-	}
-	if _, err := f.adapter.StartTurn(ctx, schedule.TurnInput{
-		Ref:                targetRef,
-		ExpectedInstanceID: t0.InstanceID,
-		ClientMutationID:   "mut-cold-ask-setup",
-		Input:              "ask user a question",
-	}); err != nil {
-		t.Fatalf("setup StartTurn: %v", err)
-	}
-	testwait.Until(t, "session finishes ask_user turn and rests awaiting answer", func() bool {
-		if !daemon.currentSession().HasPendingAsk() {
-			return false
-		}
-		daemon.mu.Lock()
-		inFlight := daemon.turnDone != nil
-		daemon.mu.Unlock()
-		if inFlight {
-			return false
-		}
-		tgt, readErr := f.adapter.ReadTarget(ctx, targetRef)
-		return readErr == nil && tgt.Busy && tgt.ActiveTurnID == ""
-	})
-	f.spawner.stopDaemon(sessionID)
-	f.cfg.Past.RefreshOne(sessionID)
+	f.stopAndIndexDaemon(sessionID)
 
 	// Saved read on a cold session reports Exists=true and Busy=false (AskPending
 	// is only rebuilt when the session restores).
@@ -1576,40 +1719,22 @@ func TestScheduleAdapter_ColdTargetRestoringAskStaysPending(t *testing.T) {
 	// Drive a scheduled fire via Loop.Tick: StartTurn must resume without input,
 	// re-check ReadTarget on the restored daemon, see Busy=true, and keep the run
 	// pending without answering the user's question.
-	schedDir := filepath.Join(f.root, "schedules")
-	if err := os.MkdirAll(schedDir, 0o700); err != nil {
-		t.Fatal(err)
-	}
 	now := time.Date(2026, 12, 7, 9, 0, 0, 0, time.UTC)
 	anchor := time.Date(2026, 12, 7, 8, 58, 0, 0, time.UTC)
-	f.adapter.now = func() time.Time { return now }
-	store := schedule.NewStore(filepath.Join(schedDir, "state.json"))
-	loop := schedule.NewLoop(schedDir, store, f.adapter)
-
-	jobPath := filepath.Join(schedDir, "cold-ask.toml")
-	jobTOML := fmt.Sprintf(`
+	h := f.newLoop(t, now)
+	jobPath := h.writeJob("cold-ask", fmt.Sprintf(`
 name = "Cold Ask Guard"
 cron = "* * * * *"
 timezone = "UTC"
 session = %q
 prompt = "SCHEDULED-PROMPT-MUST-NOT-ANSWER-ASK"
 created_at = "2026-12-07T08:58:00Z"
-`, targetRef)
-	if err := os.WriteFile(jobPath, []byte(jobTOML), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Chtimes(jobPath, anchor, anchor); err != nil {
-		t.Fatal(err)
-	}
+`, targetRef), anchor)
 
-	if err := loop.Tick(ctx); err != nil {
+	if err := h.loop.Tick(ctx); err != nil {
 		t.Fatalf("loop.Tick: %v", err)
 	}
-	st, err := store.Load()
-	if err != nil {
-		t.Fatalf("store.Load: %v", err)
-	}
-	js := st.Jobs["cold-ask"]
+	js := h.loadJob("cold-ask")
 	if js == nil || js.ActiveRun == nil || js.ActiveRun.Status != schedule.StatusPending {
 		var active any
 		if js != nil && js.ActiveRun != nil {
@@ -1627,18 +1752,15 @@ created_at = "2026-12-07T08:58:00Z"
 
 	// Re-stop the daemon so it is cold again, and verify RunNow gets ErrTargetBusy
 	// without answering the question.
-	f.spawner.stopDaemon(sessionID)
-	f.cfg.Past.RefreshOne(sessionID)
+	f.stopAndIndexDaemon(sessionID)
 	def, err := schedule.LoadDefinition(jobPath)
 	if err != nil {
 		t.Fatalf("LoadDefinition: %v", err)
 	}
 	// Clear active_run to test RunNow's direct StartTurn busy refusal on a cold ask target.
 	js.ActiveRun = nil
-	if err := store.Save(st); err != nil {
-		t.Fatalf("store.Save: %v", err)
-	}
-	if _, err := loop.RunNow(ctx, def); !errors.Is(err, schedule.ErrTargetBusy) {
+	h.saveJobs(map[string]*schedule.JobState{"cold-ask": js})
+	if _, err := h.loop.RunNow(ctx, def); !errors.Is(err, schedule.ErrTargetBusy) {
 		t.Fatalf("RunNow on cold ask target = %v, want ErrTargetBusy", err)
 	}
 	if got := prov.callCount(); got != 1 {
@@ -1650,21 +1772,12 @@ func TestScheduleAdapter_ArchivedStickyTargetDeliversWithoutUnarchiving(t *testi
 	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
 	defer cancel()
 
-	prov := &scheduleScriptedProvider{}
-	f := newScheduleAdapterFixture(t, prov)
-
-	schedDir := filepath.Join(f.root, "schedules")
-	if err := os.MkdirAll(schedDir, 0o700); err != nil {
-		t.Fatal(err)
-	}
+	f := newScheduleAdapterFixture(t, nil)
 	anchor := time.Date(2026, 12, 7, 7, 0, 0, 0, time.UTC)
 	slot1 := time.Date(2026, 12, 7, 8, 0, 0, 0, time.UTC)
 	slot2 := time.Date(2026, 12, 7, 9, 0, 0, 0, time.UTC)
-	now := slot1.Add(time.Second)
-	f.adapter.now = func() time.Time { return now }
-
-	jobPath := filepath.Join(schedDir, "archived-sticky.toml")
-	jobTOML := fmt.Sprintf(`
+	h := f.newLoop(t, slot1.Add(time.Second))
+	h.writeJob("archived-sticky", fmt.Sprintf(`
 cron = "0 * * * *"
 timezone = "UTC"
 session = "sticky"
@@ -1672,57 +1785,39 @@ model = "openai/gpt-5.2"
 cwd = %q
 prompt = "ARCHIVED-STICKY-TURN-TOKEN"
 created_at = "2026-12-07T07:00:00Z"
-`, f.workDir)
-	if err := os.WriteFile(jobPath, []byte(jobTOML), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Chtimes(jobPath, anchor, anchor); err != nil {
-		t.Fatal(err)
-	}
-
-	store := schedule.NewStore(filepath.Join(schedDir, "state.json"))
-	loop := schedule.NewLoop(schedDir, store, f.adapter)
+`, f.workDir), anchor)
 
 	// Fire 1 creates sticky session and completes.
-	if err := loop.Tick(ctx); err != nil {
+	if err := h.loop.Tick(ctx); err != nil {
 		t.Fatalf("fire 1 tick: %v", err)
 	}
-	st, _ := store.Load()
-	js := st.Jobs["archived-sticky"]
+	js := h.loadJob("archived-sticky")
 	if js == nil || js.ActiveRun == nil || js.TargetSession == "" {
 		t.Fatalf("after fire 1: js = %+v", js)
 	}
 	sessID := js.ActiveRun.SessionID
-	testwait.Until(t, "fire 1 completes", func() bool {
-		rs, pollErr := f.adapter.PollTurn(ctx, js.TargetSession, sessID, js.ActiveRun.TurnID)
-		return pollErr == nil && rs.Status == schedule.StatusSucceeded
-	})
-	now = slot1.Add(30 * time.Second)
-	if err := loop.Tick(ctx); err != nil {
+	f.waitTurnSucceeded(ctx, t, js.TargetSession, sessID, js.ActiveRun.TurnID)
+	h.now = slot1.Add(30 * time.Second)
+	if err := h.loop.Tick(ctx); err != nil {
 		t.Fatalf("settle 1 tick: %v", err)
 	}
 
 	// Archive the sticky session and stop its daemon so it is cold + archived.
-	if err := f.cfg.Archive.Set("", string(appwire.ArchiveTargetSession), sessID, true, now); err != nil {
+	if err := f.cfg.Archive.Set("", string(appwire.ArchiveTargetSession), sessID, true, h.now); err != nil {
 		t.Fatalf("Archive.Set: %v", err)
 	}
-	f.spawner.stopDaemon(sessID)
-	f.cfg.Past.RefreshOne(sessID)
+	f.stopAndIndexDaemon(sessID)
 
 	// Fire 2 cold-resumes the archived sticky session, delivers turn 2, and leaves it archived.
-	now = slot2.Add(time.Second)
-	if err := loop.Tick(ctx); err != nil {
+	h.now = slot2.Add(time.Second)
+	if err := h.loop.Tick(ctx); err != nil {
 		t.Fatalf("fire 2 tick on archived sticky: %v", err)
 	}
-	st, _ = store.Load()
-	js = st.Jobs["archived-sticky"]
+	js = h.loadJob("archived-sticky")
 	if js == nil || js.ActiveRun == nil || js.ActiveRun.Status != schedule.StatusRunning {
 		t.Fatalf("after fire 2: js = %+v, want running", js)
 	}
-	testwait.Until(t, "fire 2 completes on archived sticky session", func() bool {
-		rs, pollErr := f.adapter.PollTurn(ctx, js.TargetSession, sessID, js.ActiveRun.TurnID)
-		return pollErr == nil && rs.Status == schedule.StatusSucceeded
-	})
+	f.waitTurnSucceeded(ctx, t, js.TargetSession, sessID, js.ActiveRun.TurnID)
 	assertSessionArchived(t, f.cfg.Archive, sessID, true)
 }
 
@@ -1745,62 +1840,34 @@ func TestScheduleAdapter_ArchivedCreatorRepairDeliveredWithoutUnarchiving(t *tes
 	if err != nil {
 		t.Fatalf("CreateSession(creator): %v", err)
 	}
-	testwait.Until(t, "creator init turn completes", func() bool {
-		rs, pollErr := f.adapter.PollTurn(ctx, creator.Ref, creator.SessionID, creator.TurnID)
-		return pollErr == nil && rs.Status == schedule.StatusSucceeded
-	})
+	f.waitTurnSucceeded(ctx, t, creator.Ref, creator.SessionID, creator.TurnID)
 	if err := f.cfg.Archive.Set("", string(appwire.ArchiveTargetSession), creator.SessionID, true, time.Date(2026, 12, 7, 7, 0, 0, 0, time.UTC)); err != nil {
 		t.Fatalf("Archive.Set(creator): %v", err)
 	}
-	f.spawner.stopDaemon(creator.SessionID)
-	f.cfg.Past.RefreshOne(creator.SessionID)
+	f.stopAndIndexDaemon(creator.SessionID)
 
-	schedDir := filepath.Join(f.root, "schedules")
-	if err := os.MkdirAll(schedDir, 0o700); err != nil {
-		t.Fatal(err)
-	}
 	anchor := time.Date(2026, 12, 7, 7, 0, 0, 0, time.UTC)
 	slot := time.Date(2026, 12, 7, 8, 0, 0, 0, time.UTC)
-	now := slot.Add(time.Second)
-	f.adapter.now = func() time.Time { return now }
+	h := f.newLoop(t, slot.Add(time.Second))
 
 	// Explicit missing target fails synchronously on each fire; start at fail_streak=4
 	// so one fire hits streak=5 and triggers repair to the cold/archived creator.
-	jobPath := filepath.Join(schedDir, "repair-archived.toml")
-	jobTOML := fmt.Sprintf(`
+	h.writeJob("repair-archived", fmt.Sprintf(`
 cron = "0 * * * *"
 timezone = "UTC"
 session = "local:missing-target-sess"
 prompt = "fail-to-repair"
 created_by = "model:%s"
 created_at = "2026-12-07T07:00:00Z"
-`, creator.Ref)
-	if err := os.WriteFile(jobPath, []byte(jobTOML), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Chtimes(jobPath, anchor, anchor); err != nil {
-		t.Fatal(err)
-	}
-
-	store := schedule.NewStore(filepath.Join(schedDir, "state.json"))
-	if err := store.Save(schedule.State{
-		Version: schedule.StateVersion,
-		Jobs: map[string]*schedule.JobState{
-			"repair-archived": {
-				LastSlot:   anchor,
-				FailStreak: 4,
-			},
-		},
-	}); err != nil {
-		t.Fatalf("seed state: %v", err)
-	}
-	loop := schedule.NewLoop(schedDir, store, f.adapter)
-	if err := loop.Tick(ctx); err != nil {
+`, creator.Ref), anchor)
+	h.saveJobs(map[string]*schedule.JobState{
+		"repair-archived": {LastSlot: anchor, FailStreak: 4},
+	})
+	if err := h.loop.Tick(ctx); err != nil {
 		t.Fatalf("Tick triggering repair: %v", err)
 	}
 
-	st, _ := store.Load()
-	js := st.Jobs["repair-archived"]
+	js := h.loadJob("repair-archived")
 	if js == nil || js.PausedBy != schedule.PausedByFailStreak || js.RepairSentAt.IsZero() || js.RepairError != "" || js.RepairsTotal != 1 {
 		t.Fatalf("repair state = %+v, want paused_by=fail_streak, repair sent, empty error, repairs_total=1", js)
 	}
@@ -1810,171 +1877,237 @@ created_at = "2026-12-07T07:00:00Z"
 	assertSessionArchived(t, f.cfg.Archive, creator.SessionID, true)
 }
 
-func TestScheduleAdapter_ParkedQueueIsBusy(t *testing.T) {
+func TestScheduleAdapter_ParkedMutationsAreBusy(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
 	defer cancel()
 
-	turnEntered := make(chan struct{})
-	turnRelease := make(chan struct{})
-	var once sync.Once
-	prov := &scheduleScriptedProvider{
-		handler: func(ctx context.Context, callIndex int, _ llm.Request) (llm.Response, error) {
-			if callIndex == 0 {
-				once.Do(func() { close(turnEntered) })
-				select {
-				case <-turnRelease:
-				case <-ctx.Done():
-					return llm.Response{}, ctx.Err()
-				}
+	t.Run("isScheduleThreadBusy_pending_methods", func(t *testing.T) {
+		for _, method := range []string{
+			appwire.MethodTurnSteer,
+			appwire.MethodTurnPromoteQueuedAsSteer,
+			appwire.MethodTurnDrainAsSteer,
+			appwire.MethodNotesHumanSet,
+		} {
+			resting := appwire.Thread{
+				Status: appwire.ThreadStatus{Type: appwire.ThreadStatusIdle},
+				Evener: appwire.EvenerThread{
+					PendingMutations: []appwire.PendingMutation{{
+						ClientMutationID: "mut-parked-steer",
+						Method:           method,
+						ExecutionState:   "accepted",
+					}},
+				},
 			}
-			return activityRelayTool("communicate", map[string]any{"message": "ok", "next": "send_and_end_turn"}), nil
-		},
-	}
-	f := newScheduleAdapterFixture(t, prov)
-	daemon := newScheduleTestDaemon(t, f.stateDir, f.workDir, false, prov)
-	f.spawner.addExistingDaemon(daemon)
-	defer close(turnRelease)
-
-	// Start turn 1, queue a user follow-up while it runs, then Stop (interrupt)
-	// so the session rests with a parked queue (status=idle, Queue.Depth=1).
-	t0, err := f.adapter.ReadTarget(ctx, daemon.ref)
-	if err != nil {
-		t.Fatalf("initial ReadTarget: %v", err)
-	}
-	if _, err := f.adapter.StartTurn(ctx, schedule.TurnInput{
-		Ref:                daemon.ref,
-		ExpectedInstanceID: t0.InstanceID,
-		ClientMutationID:   "mut-park-turn1",
-		Input:              "long turn",
-	}); err != nil {
-		t.Fatalf("StartTurn(1): %v", err)
-	}
-	<-turnEntered
-
-	if _, err := daemon.currentSession().AcceptClientMutationQueue(appwire.TurnQueueParams{
-		Ref:                daemon.ref,
-		ExpectedInstanceID: t0.InstanceID,
-		ClientMutationID:   "mut-parked-user-followup",
-		Input:              []appwire.InputItem{{Type: "text", Text: "PARKED-USER-FOLLOWUP"}},
-	}); err != nil {
-		t.Fatalf("AcceptClientMutationQueue: %v", err)
-	}
-	if err := f.adapter.Interrupt(ctx, daemon.ref, t0.InstanceID, "mut-stop-park"); err != nil {
-		t.Fatalf("Interrupt: %v", err)
-	}
-	testwait.Until(t, "session rests idle with parked queue", func() bool {
-		q, _ := daemon.currentSession().ClientMutationProjection()
-		daemon.daemon.RefreshThreadEnvelope()
-		tgt, readErr := f.adapter.ReadTarget(ctx, daemon.ref)
-		return readErr == nil && q.Depth == 1 && tgt.ActiveTurnID == ""
+			if !isScheduleThreadBusy(resting) {
+				t.Errorf("isScheduleThreadBusy(method=%q state=accepted) = false, want true", method)
+			}
+			incorporated := resting
+			incorporated.Evener.PendingMutations = []appwire.PendingMutation{{
+				ClientMutationID: "mut-inc-steer",
+				Method:           method,
+				ExecutionState:   "incorporated",
+			}}
+			if isScheduleThreadBusy(incorporated) {
+				t.Errorf("isScheduleThreadBusy(method=%q state=incorporated) = true, want false", method)
+			}
+		}
 	})
 
-	// ReadTarget must treat a resting parked queue (Queue.Depth > 0) as Busy.
-	parkedTarget, err := f.adapter.ReadTarget(ctx, daemon.ref)
-	if err != nil {
-		t.Fatalf("ReadTarget(parked queue): %v", err)
-	}
-	if !parkedTarget.Exists || !parkedTarget.Busy {
-		t.Fatalf("ReadTarget(parked queue) = %+v, want Exists=true Busy=true", parkedTarget)
+	hasPendingMethod := func(pending []appwire.PendingMutation, method string) bool {
+		for _, p := range pending {
+			if p.Method == method && p.ExecutionState != "incorporated" {
+				return true
+			}
+		}
+		return false
 	}
 
-	// Loop.Tick targeting this session must keep the run pending without calling StartTurn.
-	schedDir := filepath.Join(f.root, "schedules")
-	if err := os.MkdirAll(schedDir, 0o700); err != nil {
-		t.Fatal(err)
+	cases := []struct {
+		name       string
+		jobID      string
+		park       func(t *testing.T, daemon *scheduleTestDaemon, instID string)
+		isParked   func(q appwire.QueueState, pending []appwire.PendingMutation) bool
+		postAssert func(t *testing.T, daemon *scheduleTestDaemon)
+	}{
+		{
+			name:  "queue",
+			jobID: "parked-queue",
+			park: func(t *testing.T, daemon *scheduleTestDaemon, instID string) {
+				if _, err := daemon.currentSession().AcceptClientMutationQueue(appwire.TurnQueueParams{
+					Ref:                daemon.ref,
+					ExpectedInstanceID: instID,
+					ClientMutationID:   "mut-parked-user-followup",
+					Input:              []appwire.InputItem{{Type: "text", Text: "PARKED-USER-FOLLOWUP"}},
+				}); err != nil {
+					t.Fatalf("AcceptClientMutationQueue: %v", err)
+				}
+			},
+			isParked: func(q appwire.QueueState, _ []appwire.PendingMutation) bool {
+				return q.Depth == 1
+			},
+			postAssert: func(t *testing.T, daemon *scheduleTestDaemon) {
+				q, _ := daemon.currentSession().ClientMutationProjection()
+				if q.Depth != 1 {
+					t.Fatalf("parked queue depth = %d, want 1 (must remain parked)", q.Depth)
+				}
+			},
+		},
+		{
+			name:  "steer",
+			jobID: "parked-steer",
+			park: func(t *testing.T, daemon *scheduleTestDaemon, instID string) {
+				if _, err := daemon.currentSession().AcceptClientMutationSteer(appwire.TurnSteerParams{
+					Ref:                daemon.ref,
+					ExpectedInstanceID: instID,
+					ClientMutationID:   "mut-parked-steer-1",
+					Input:              []appwire.InputItem{{Type: "text", Text: "PARKED-STEER-INPUT"}},
+				}); err != nil {
+					t.Fatalf("AcceptClientMutationSteer: %v", err)
+				}
+			},
+			isParked: func(q appwire.QueueState, pending []appwire.PendingMutation) bool {
+				return q.Depth == 0 && hasPendingMethod(pending, appwire.MethodTurnSteer)
+			},
+		},
+		{
+			name:  "human_note",
+			jobID: "parked-note",
+			park: func(t *testing.T, daemon *scheduleTestDaemon, _ string) {
+				if _, err := daemon.currentSession().SetHumanNote("mut-parked-note-1", "hold release until review"); err != nil {
+					t.Fatalf("SetHumanNote: %v", err)
+				}
+			},
+			isParked: func(q appwire.QueueState, pending []appwire.PendingMutation) bool {
+				return q.Depth == 0 && hasPendingMethod(pending, appwire.MethodNotesHumanSet)
+			},
+		},
 	}
-	now := time.Date(2026, 12, 7, 9, 0, 0, 0, time.UTC)
-	anchor := time.Date(2026, 12, 7, 8, 58, 0, 0, time.UTC)
-	f.adapter.now = func() time.Time { return now }
-	store := schedule.NewStore(filepath.Join(schedDir, "state.json"))
-	loop := schedule.NewLoop(schedDir, store, f.adapter)
 
-	jobPath := filepath.Join(schedDir, "parked-queue.toml")
-	jobTOML := fmt.Sprintf(`
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			prov, turnEntered, releaseTurn := newBlockingTurnProvider(0)
+			defer releaseTurn()
+			f := newScheduleAdapterFixture(t, prov)
+			daemon := newScheduleTestDaemon(t, f.stateDir, f.workDir, false, prov)
+			f.spawner.addExistingDaemon(daemon)
+
+			t0, err := f.adapter.ReadTarget(ctx, daemon.ref)
+			if err != nil {
+				t.Fatalf("initial ReadTarget: %v", err)
+			}
+			if _, err := f.adapter.StartTurn(ctx, schedule.TurnInput{
+				Ref:                daemon.ref,
+				ExpectedInstanceID: t0.InstanceID,
+				ClientMutationID:   "mut-park-" + tc.name + "-turn1",
+				Input:              "long turn",
+			}); err != nil {
+				t.Fatalf("StartTurn(1): %v", err)
+			}
+			<-turnEntered
+
+			tc.park(t, daemon, t0.InstanceID)
+			if err := f.adapter.Interrupt(ctx, daemon.ref, t0.InstanceID, "mut-stop-"+tc.name); err != nil {
+				t.Fatalf("Interrupt: %v", err)
+			}
+			testwait.Until(t, "session rests idle with parked "+tc.name, func() bool {
+				q, pending := daemon.currentSession().ClientMutationProjection()
+				daemon.daemon.RefreshThreadEnvelope()
+				tgt, readErr := f.adapter.ReadTarget(ctx, daemon.ref)
+				return readErr == nil && tc.isParked(q, pending) && tgt.ActiveTurnID == ""
+			})
+
+			parkedTarget, err := f.adapter.ReadTarget(ctx, daemon.ref)
+			if err != nil {
+				t.Fatalf("ReadTarget(parked %s): %v", tc.name, err)
+			}
+			if !parkedTarget.Exists || !parkedTarget.Busy {
+				t.Fatalf("ReadTarget(parked %s) = %+v, want Exists=true Busy=true", tc.name, parkedTarget)
+			}
+
+			now := time.Date(2026, 12, 7, 9, 0, 0, 0, time.UTC)
+			anchor := time.Date(2026, 12, 7, 8, 58, 0, 0, time.UTC)
+			h := f.newLoop(t, now)
+			h.writeJob(tc.jobID, fmt.Sprintf(`
 cron = "* * * * *"
 timezone = "UTC"
 session = %q
-prompt = "MUST-NOT-RELEASE-PARKED-QUEUE"
+prompt = "MUST-NOT-RELEASE-PARKED"
 created_at = "2026-12-07T08:58:00Z"
-`, daemon.ref)
-	if err := os.WriteFile(jobPath, []byte(jobTOML), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Chtimes(jobPath, anchor, anchor); err != nil {
-		t.Fatal(err)
-	}
+`, daemon.ref), anchor)
 
-	callsBefore := daemon.startCalls.Load()
-	if err := loop.Tick(ctx); err != nil {
-		t.Fatalf("loop.Tick: %v", err)
-	}
-	if got := daemon.startCalls.Load(); got != callsBefore {
-		t.Fatalf("StartTurn called on parked queue: calls %d -> %d", callsBefore, got)
-	}
-	st, _ := store.Load()
-	js := st.Jobs["parked-queue"]
-	if js == nil || js.ActiveRun == nil || js.ActiveRun.Status != schedule.StatusPending {
-		t.Fatalf("job state on parked queue = %+v, want active_run status=pending", js)
-	}
-	q, _ := daemon.currentSession().ClientMutationProjection()
-	if q.Depth != 1 {
-		t.Fatalf("parked queue depth = %d, want 1 (must remain parked)", q.Depth)
+			callsBefore := daemon.startCalls.Load()
+			if err := h.loop.Tick(ctx); err != nil {
+				t.Fatalf("loop.Tick: %v", err)
+			}
+			if got := daemon.startCalls.Load(); got != callsBefore {
+				t.Fatalf("StartTurn called on parked %s: calls %d -> %d", tc.name, callsBefore, got)
+			}
+			js := h.loadJob(tc.jobID)
+			if js == nil || js.ActiveRun == nil || js.ActiveRun.Status != schedule.StatusPending {
+				t.Fatalf("job state on parked %s = %+v, want active_run status=pending", tc.name, js)
+			}
+			if tc.postAssert != nil {
+				tc.postAssert(t, daemon)
+			}
+		})
 	}
 }
 
 func TestScheduleAdapter_ClassifyCreateErrors(t *testing.T) {
-	// Non-conflict definitive launch/parameter refusals map to ErrLaunchRejected
-	// so the loop fails immediately instead of spinning for the whole grace window.
-	badModelErr := appwire.InvalidParams("unknown model").NotAccepted("mut-bad-model")
-	if got := classifyScheduleCreateError(badModelErr); !errors.Is(got, schedule.ErrLaunchRejected) {
-		t.Errorf("classifyScheduleCreateError(InvalidParams NotAccepted) = %v, want ErrLaunchRejected", got)
-	}
-	badCWDErr := appwire.HubLaunchError("cwd does not exist").NotAccepted("mut-bad-cwd")
-	if got := classifyScheduleCreateError(badCWDErr); !errors.Is(got, schedule.ErrLaunchRejected) {
-		t.Errorf("classifyScheduleCreateError(HubLaunchError NotAccepted) = %v, want ErrLaunchRejected", got)
-	}
-
-	// Conflict payload-hash collisions remain retryable with a new attempt id (ErrMutationRejected).
-	conflictErr := appwire.Conflict("payload hash mismatch").NotAccepted("mut-conflict")
-	if got := classifyScheduleCreateError(conflictErr); !errors.Is(got, schedule.ErrMutationRejected) {
-		t.Errorf("classifyScheduleCreateError(Conflict) = %v, want ErrMutationRejected", got)
-	}
-
-	// Typed MutationUnknown maps to ErrMutationUnknown so createAndStart checks
-	// LookupCreated and adopts or interrupts instead of wedging for 6h.
-	unknownErr := appwire.MutationUnknown("mut-unknown", "lost response")
-	if got := classifyScheduleCreateError(unknownErr); !errors.Is(got, schedule.ErrMutationUnknown) {
-		t.Errorf("classifyScheduleCreateError(MutationUnknown) = %v, want ErrMutationUnknown", got)
-	}
-
-	// Spawned-state partial error (MutationOutcomeUnknown WITHOUT
-	// RetryDispositionBlocked, as produced by keyedThreadStartPartialError) must
-	// stay unclassified so the loop replays the same ClientMutationID to finish Turn 1.
-	spawnedPartialErr := keyedThreadStartPartialError(
-		appwire.MutationUnknown("mut-spawned", "turn 1 reply lost"),
-		"mut-spawned",
-		"local:sess-spawned",
-		"inst-spawned",
-	)
-	if got := classifyScheduleCreateError(spawnedPartialErr); errors.Is(got, schedule.ErrMutationUnknown) || errors.Is(got, schedule.ErrLaunchRejected) || errors.Is(got, schedule.ErrMutationRejected) {
-		t.Errorf("classifyScheduleCreateError(spawned partial unknown without blocked) = %v, want unwrapped replayable error", got)
-	}
-
-	// Plain transport error stays unwrapped (replay same mutation id).
-	plainErr := errors.New("eof")
-	if got := classifyScheduleCreateError(plainErr); errors.Is(got, schedule.ErrMutationUnknown) || errors.Is(got, schedule.ErrLaunchRejected) || errors.Is(got, schedule.ErrMutationRejected) {
-		t.Errorf("classifyScheduleCreateError(plain eof) = %v, want unwrapped transport error", got)
-	}
-
-	// Pre-spawn ctx cancellation wrapped in NotAccepted (as startRefused does)
-	// must stay unclassified so shutdown never records StatusFailed.
 	_, canceledStartErr := startRefused(launchRefusal(context.Canceled), "mut-ctx-cancel")
-	if got := classifyScheduleCreateError(canceledStartErr); errors.Is(got, schedule.ErrLaunchRejected) || errors.Is(got, schedule.ErrMutationRejected) {
-		t.Errorf("classifyScheduleCreateError(startRefused ctx.Canceled) = %v, want unwrapped", got)
-	}
 	_, deadlineStartErr := startRefused(launchRefusal(context.DeadlineExceeded), "mut-ctx-deadline")
-	if got := classifyScheduleCreateError(deadlineStartErr); errors.Is(got, schedule.ErrLaunchRejected) || errors.Is(got, schedule.ErrMutationRejected) {
-		t.Errorf("classifyScheduleCreateError(startRefused ctx.DeadlineExceeded) = %v, want unwrapped", got)
+
+	cases := []struct {
+		name string
+		err  error
+		want error // nil means must remain unclassified/replayable
+	}{
+		{"invalid_params_not_accepted", appwire.InvalidParams("unknown model").NotAccepted("mut-bad-model"), schedule.ErrLaunchRejected},
+		{"hub_launch_error_not_accepted", appwire.HubLaunchError("cwd does not exist").NotAccepted("mut-bad-cwd"), schedule.ErrLaunchRejected},
+		{"conflict_not_accepted", appwire.Conflict("payload hash mismatch").NotAccepted("mut-conflict"), schedule.ErrMutationRejected},
+		{"plain_conflict_without_created_ref", appwire.Conflict("clientMutationId reused with different payload"), schedule.ErrMutationRejected},
+		{"mutation_unknown", appwire.MutationUnknown("mut-unknown", "lost response"), schedule.ErrMutationUnknown},
+		{"target_deleted", appwire.WireError{
+			Code:    appwire.CodeUnavailable,
+			Message: "target is being deleted",
+			Data:    appwire.ErrorData{MutationOutcome: appwire.MutationOutcomeTargetDeleted, RetryDisposition: appwire.RetryDispositionNone},
+		}, schedule.ErrTargetMissing},
+		{"partial_conflict_with_created_ref", keyedThreadStartPartialError(
+			appwire.Conflict("initial turn conflict"), "mut-partial-1", "local:sess-spawned-1", "inst-spawned-1",
+		), schedule.ErrMutationUnknown},
+		{"partial_not_accepted_with_created_ref", keyedThreadStartPartialError(
+			appwire.InvalidParams("bad initial turn").NotAccepted("mut-partial-2"), "mut-partial-2", "local:sess-spawned-2", "inst-spawned-2",
+		), schedule.ErrMutationUnknown},
+		{"spawned_partial_unknown_replayable", keyedThreadStartPartialError(
+			appwire.MutationUnknown("mut-spawned", "turn 1 reply lost"), "mut-spawned", "local:sess-spawned", "inst-spawned",
+		), nil},
+		{"spawned_partial_unknown_blocked_cleared", keyedThreadStartPartialError(
+			appwire.WireError{
+				Code:    appwire.CodeUnavailable,
+				Message: "initial turn outcome unknown",
+				Data:    appwire.ErrorData{MutationOutcome: appwire.MutationOutcomeUnknown, RetryDisposition: appwire.RetryDispositionBlocked},
+			}, "mut-partial-unk", "local:sess-spawned-3", "inst-spawned-3",
+		), nil},
+		{"plain_transport_eof", errors.New("eof"), nil},
+		{"start_refused_canceled", canceledStartErr, nil},
+		{"start_refused_deadline", deadlineStartErr, nil},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := classifyScheduleCreateError(tc.err)
+			if tc.want != nil {
+				if !errors.Is(got, tc.want) {
+					t.Fatalf("classifyScheduleCreateError = %v, want %v", got, tc.want)
+				}
+				return
+			}
+			for _, sentinel := range []error{schedule.ErrMutationUnknown, schedule.ErrLaunchRejected, schedule.ErrMutationRejected, schedule.ErrTargetMissing} {
+				if errors.Is(got, sentinel) {
+					t.Fatalf("replayable error mapped to %v (%v), want unwrapped", sentinel, got)
+				}
+			}
+		})
 	}
 }
 
@@ -2004,57 +2137,23 @@ func TestScheduleAdapter_PollTurnLiveReadErrorDoesNotClaimDaemonDead(t *testing.
 	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
 	defer cancel()
 
-	turn2Entered := make(chan struct{})
-	turn2Release := make(chan struct{})
-	var once sync.Once
-	prov := &scheduleScriptedProvider{
-		handler: func(callCtx context.Context, callIndex int, _ llm.Request) (llm.Response, error) {
-			if callIndex == 1 {
-				once.Do(func() { close(turn2Entered) })
-				select {
-				case <-turn2Release:
-				case <-callCtx.Done():
-					return llm.Response{}, callCtx.Err()
-				}
-			}
-			return activityRelayTool("communicate", map[string]any{"message": "ok", "next": "send_and_end_turn"}), nil
-		},
-	}
-
+	prov, turn2Entered, releaseTurn2 := newBlockingTurnProvider(1)
+	defer releaseTurn2()
 	f := newScheduleAdapterFixture(t, prov)
 	daemon := newScheduleTestDaemon(t, f.stateDir, f.workDir, true, prov)
 	f.spawner.addExistingDaemon(daemon)
 	faultSrc := &faultReadSource{LocalDaemonSource: f.source}
 	f.sources.Add(faultSrc)
-	f.operations.sources = f.sources
-	f.adapter.sources = f.sources
-	defer close(turn2Release)
 
 	// Complete turn 1 so the session exists in Past with terminal history for turn 1.
-	t1, err := f.adapter.StartTurn(ctx, schedule.TurnInput{
-		Ref:                daemon.ref,
-		ExpectedInstanceID: daemon.entry.InstanceID,
-		ClientMutationID:   "mut-poll-b1-t1",
-		Input:              "turn 1",
-	})
-	if err != nil {
-		t.Fatalf("StartTurn(1): %v", err)
-	}
-	testwait.Until(t, "turn 1 completes", func() bool {
-		rs, pollErr := f.adapter.PollTurn(ctx, daemon.ref, daemon.entry.SessionID, t1.TurnID)
-		return pollErr == nil && rs.Status == schedule.StatusSucceeded
-	})
-	testwait.Until(t, "daemon idle before turn 2", func() bool {
-		tgt, readErr := f.adapter.ReadTarget(ctx, daemon.ref)
-		return readErr == nil && !tgt.Busy && tgt.ActiveTurnID == ""
-	})
+	t1 := f.startCompletedTurn(ctx, t, daemon, "mut-poll-t1", "turn 1")
 	f.cfg.Past.RefreshOne(daemon.entry.SessionID)
 
 	// Start turn 2 and hold it in flight.
 	t2, err := f.adapter.StartTurn(ctx, schedule.TurnInput{
 		Ref:                daemon.ref,
 		ExpectedInstanceID: daemon.entry.InstanceID,
-		ClientMutationID:   "mut-poll-b1-t2",
+		ClientMutationID:   "mut-poll-t2",
 		Input:              "turn 2",
 	})
 	if err != nil {
@@ -2084,8 +2183,7 @@ func TestScheduleAdapter_PollTurnLiveReadErrorDoesNotClaimDaemonDead(t *testing.
 	// Case 4: genuinely dead local daemon (no live entry, saved session exists, turn 2 not terminal)
 	// reports DaemonDead=true rather than ErrTargetMissing.
 	faultSrc.setReadErr(nil)
-	f.spawner.stopDaemon(daemon.entry.SessionID)
-	f.cfg.Past.RefreshOne(daemon.entry.SessionID)
+	f.stopAndIndexDaemon(daemon.entry.SessionID)
 	if rs, pollErr := f.adapter.PollTurn(ctx, daemon.ref, daemon.entry.SessionID, "turn-unrecorded-dead"); pollErr != nil || !rs.DaemonDead {
 		t.Fatalf("PollTurn(dead local daemon, unrecorded turn) = (%+v, %v), want DaemonDead=true, nil err", rs, pollErr)
 	}
@@ -2101,9 +2199,7 @@ func TestScheduleAdapter_ConfiguredPeerUnreachableDefersNotTargetMissing(t *test
 	}
 
 	f := newScheduleAdapterFixture(t, nil)
-	f.cfg.RemoteHostRegistry = hosts
-	f.operations.cfg = f.cfg
-	f.adapter.cfg = f.cfg
+	f.applyCfg(func(cfg *hubcore.WebConfig) { cfg.RemoteHostRegistry = hosts })
 
 	// Configured host "peer-a" has no appsource registered yet (e.g. startup
 	// reconnect window): ReadTarget, PollTurn, Interrupt, and LookupTurn must
@@ -2146,157 +2242,12 @@ func TestScheduleAdapter_ConfiguredPeerUnreachableDefersNotTargetMissing(t *test
 	}
 
 	// Static RemoteHosts fallback when RemoteHostRegistry is nil.
-	f.cfg.RemoteHostRegistry = nil
-	f.cfg.RemoteHosts = []hostreg.Host{{Name: "peer-static", SSH: "peer-static.example"}}
-	f.operations.cfg = f.cfg
-	f.adapter.cfg = f.cfg
+	f.applyCfg(func(cfg *hubcore.WebConfig) {
+		cfg.RemoteHostRegistry = nil
+		cfg.RemoteHosts = []hostreg.Host{{Name: "peer-static", SSH: "peer-static.example"}}
+	})
 	if _, pollErr := f.adapter.PollTurn(ctx, "peer-static:sess-3", "sess-3", "turn_m1"); pollErr == nil || errors.Is(pollErr, schedule.ErrTargetMissing) {
 		t.Fatalf("PollTurn(static RemoteHosts peer) = %v, want non-missing transport error", pollErr)
-	}
-}
-
-func TestScheduleAdapter_ParkedSteerIsBusy(t *testing.T) {
-	// Unit coverage across all three steering methods: non-incorporated steering
-	// on an otherwise idle thread (Queue.Depth == 0) must classify as busy.
-	for _, method := range []string{
-		appwire.MethodTurnSteer,
-		appwire.MethodTurnPromoteQueuedAsSteer,
-		appwire.MethodTurnDrainAsSteer,
-		appwire.MethodNotesHumanSet,
-	} {
-		resting := appwire.Thread{
-			Status: appwire.ThreadStatus{Type: appwire.ThreadStatusIdle},
-			Evener: appwire.EvenerThread{
-				PendingMutations: []appwire.PendingMutation{{
-					ClientMutationID: "mut-parked-steer",
-					Method:           method,
-					ExecutionState:   "accepted",
-				}},
-			},
-		}
-		if !isScheduleThreadBusy(resting) {
-			t.Errorf("isScheduleThreadBusy(method=%q state=accepted) = false, want true", method)
-		}
-		incorporated := resting
-		incorporated.Evener.PendingMutations = []appwire.PendingMutation{{
-			ClientMutationID: "mut-inc-steer",
-			Method:           method,
-			ExecutionState:   "incorporated",
-		}}
-		if isScheduleThreadBusy(incorporated) {
-			t.Errorf("isScheduleThreadBusy(method=%q state=incorporated) = true, want false", method)
-		}
-	}
-
-	// End-to-end real session fixture: Stop while turn 1 runs with a pending
-	// steer leaves Queue.Depth == 0 and a parked steer in PendingMutations;
-	// ReadTarget must report Busy=true and Loop.Tick must keep the run pending.
-	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
-	defer cancel()
-
-	turnEntered := make(chan struct{})
-	turnRelease := make(chan struct{})
-	var once sync.Once
-	prov := &scheduleScriptedProvider{
-		handler: func(callCtx context.Context, callIndex int, _ llm.Request) (llm.Response, error) {
-			if callIndex == 0 {
-				once.Do(func() { close(turnEntered) })
-				select {
-				case <-turnRelease:
-				case <-callCtx.Done():
-					return llm.Response{}, callCtx.Err()
-				}
-			}
-			return activityRelayTool("communicate", map[string]any{"message": "ok", "next": "send_and_end_turn"}), nil
-		},
-	}
-	f := newScheduleAdapterFixture(t, prov)
-	daemon := newScheduleTestDaemon(t, f.stateDir, f.workDir, false, prov)
-	f.spawner.addExistingDaemon(daemon)
-	defer close(turnRelease)
-
-	t0, err := f.adapter.ReadTarget(ctx, daemon.ref)
-	if err != nil {
-		t.Fatalf("initial ReadTarget: %v", err)
-	}
-	if _, err := f.adapter.StartTurn(ctx, schedule.TurnInput{
-		Ref:                daemon.ref,
-		ExpectedInstanceID: t0.InstanceID,
-		ClientMutationID:   "mut-steer-turn1",
-		Input:              "long turn",
-	}); err != nil {
-		t.Fatalf("StartTurn(1): %v", err)
-	}
-	<-turnEntered
-
-	if _, err := daemon.currentSession().AcceptClientMutationSteer(appwire.TurnSteerParams{
-		Ref:                daemon.ref,
-		ExpectedInstanceID: t0.InstanceID,
-		ClientMutationID:   "mut-parked-steer-1",
-		Input:              []appwire.InputItem{{Type: "text", Text: "PARKED-STEER-INPUT"}},
-	}); err != nil {
-		t.Fatalf("AcceptClientMutationSteer: %v", err)
-	}
-	if err := f.adapter.Interrupt(ctx, daemon.ref, t0.InstanceID, "mut-stop-steer"); err != nil {
-		t.Fatalf("Interrupt: %v", err)
-	}
-	testwait.Until(t, "session rests idle with parked steer", func() bool {
-		q, pending := daemon.currentSession().ClientMutationProjection()
-		daemon.daemon.RefreshThreadEnvelope()
-		tgt, readErr := f.adapter.ReadTarget(ctx, daemon.ref)
-		hasSteer := false
-		for _, p := range pending {
-			if p.Method == appwire.MethodTurnSteer && p.ExecutionState != "incorporated" {
-				hasSteer = true
-			}
-		}
-		return readErr == nil && q.Depth == 0 && hasSteer && tgt.ActiveTurnID == ""
-	})
-
-	parkedTarget, err := f.adapter.ReadTarget(ctx, daemon.ref)
-	if err != nil {
-		t.Fatalf("ReadTarget(parked steer): %v", err)
-	}
-	if !parkedTarget.Exists || !parkedTarget.Busy {
-		t.Fatalf("ReadTarget(parked steer) = %+v, want Exists=true Busy=true", parkedTarget)
-	}
-
-	schedDir := filepath.Join(f.root, "schedules")
-	if err := os.MkdirAll(schedDir, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	now := time.Date(2026, 12, 7, 9, 0, 0, 0, time.UTC)
-	anchor := time.Date(2026, 12, 7, 8, 58, 0, 0, time.UTC)
-	f.adapter.now = func() time.Time { return now }
-	store := schedule.NewStore(filepath.Join(schedDir, "state.json"))
-	loop := schedule.NewLoop(schedDir, store, f.adapter)
-
-	jobPath := filepath.Join(schedDir, "parked-steer.toml")
-	jobTOML := fmt.Sprintf(`
-cron = "* * * * *"
-timezone = "UTC"
-session = %q
-prompt = "MUST-NOT-CLEAR-PARKED-STEER"
-created_at = "2026-12-07T08:58:00Z"
-`, daemon.ref)
-	if err := os.WriteFile(jobPath, []byte(jobTOML), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Chtimes(jobPath, anchor, anchor); err != nil {
-		t.Fatal(err)
-	}
-
-	callsBefore := daemon.startCalls.Load()
-	if err := loop.Tick(ctx); err != nil {
-		t.Fatalf("loop.Tick: %v", err)
-	}
-	if got := daemon.startCalls.Load(); got != callsBefore {
-		t.Fatalf("StartTurn called on parked steer: calls %d -> %d", callsBefore, got)
-	}
-	st, _ := store.Load()
-	js := st.Jobs["parked-steer"]
-	if js == nil || js.ActiveRun == nil || js.ActiveRun.Status != schedule.StatusPending {
-		t.Fatalf("job state on parked steer = %+v, want active_run status=pending", js)
 	}
 }
 
@@ -2369,6 +2320,11 @@ func TestScheduleAdapter_ClassifyStartTurnErrors(t *testing.T) {
 		{"backpressure", localRef, appwire.BackpressureRefusal("mut-bp", "queue saturated"), nil},
 		{"hard_cap", localRef, appwire.HardCapRefusal("mut-hc", "queue full"), nil},
 		{"canceled_wrapped", localRef, causedWireError{wire: appwire.HubLaunchError("canceled").NotAccepted("mut-cancel"), cause: context.Canceled}, nil},
+		{"unknown_conflict_stays_uncertain", localRef, appwire.WireError{
+			Code:    appwire.CodeConflict,
+			Message: "turn outcome unknown",
+			Data:    appwire.ErrorData{EvenerErrorInfo: appwire.ErrorConflict, MutationOutcome: appwire.MutationOutcomeUnknown},
+		}, nil},
 	}
 
 	for _, tc := range cases {
@@ -2416,51 +2372,23 @@ func TestScheduleAdapter_RemoteDaemonRestartRequiredDefersWithoutAttemptChurn(t 
 	}
 
 	// 3. End-to-end remote StartTurn on a ThreadStatusRestartRequired target:
-	// forwards Automatic: true on MethodThreadResume and defers raw on refusal.
-	var resumeSawAutomatic atomic.Bool
-	var resumeCalls atomic.Int32
-	remoteSrv := appserver.NewServer(appserver.ServerConfig{ServerName: "remote-restart-req", Version: "test", SourceID: "local"})
-	t.Cleanup(func() { _ = remoteSrv.Shutdown(context.Background()) })
-	readReply := func(_ context.Context, _ appwire.ThreadReadParams) (appwire.ThreadReadResponse, error) {
-		return appwire.ThreadReadResponse{
-			BootGeneration: appwire.DaemonlessBootGeneration,
-			Thread: appwire.Thread{
-				ID:        "sess-rr",
-				SessionID: "sess-rr",
-				Status:    appwire.ThreadStatus{Type: appwire.ThreadStatusRestartRequired},
-				Evener:    appwire.EvenerThread{Ref: "local:sess-rr"},
-			},
-		}, nil
-	}
-	appserver.HandleTyped(remoteSrv.Router(), appwire.MethodThreadRead, readReply)
-	appserver.HandleTyped(remoteSrv.Router(), appwire.MethodEvenerThreadMetadataRead, readReply)
-	appserver.HandleTyped(remoteSrv.Router(), appwire.MethodThreadResume, func(_ context.Context, params appwire.ThreadResumeParams) (appwire.ThreadResumeResponse, error) {
-		resumeCalls.Add(1)
-		resumeSawAutomatic.Store(params.Automatic)
-		return appwire.ThreadResumeResponse{}, restartWire
-	})
+	// forwards RequireIdle on MethodTurnStart and defers raw on refusal.
 	var startSawRequireIdle atomic.Bool
-	appserver.HandleTyped(remoteSrv.Router(), appwire.MethodTurnStart, func(_ context.Context, params appwire.TurnStartParams) (appwire.TurnStartResponse, error) {
-		startSawRequireIdle.Store(params.RequireIdle)
-		return appwire.TurnStartResponse{}, restartWire
-	})
-	remoteHTTP := httptest.NewServer(http.HandlerFunc(remoteSrv.ServeWebSocket))
-	t.Cleanup(func() {
-		remoteHTTP.CloseClientConnections()
-		remoteHTTP.Close()
-	})
-	remoteClient := dialHubRPC(t, remoteHTTP)
-	t.Cleanup(func() { _ = remoteClient.Close() })
-	mustInitializeHubClient(t, remoteClient)
-
 	f := newScheduleAdapterFixture(t, nil)
-	remoteSrc := appsource.NewRemoteHubSource("peer-rr", nil, func(context.Context, string) (*appwire.Client, error) {
-		return remoteClient, nil
+	readReply := func(_ context.Context, _ appwire.ThreadReadParams) (appwire.ThreadReadResponse, error) {
+		return stubThreadReadResp(appwire.DaemonlessBootGeneration, "sess-rr", "local:sess-rr", "", appwire.ThreadStatusRestartRequired), nil
+	}
+	attachStubRemoteHub(t, f, "peer-rr", func(srv *appserver.Server) {
+		appserver.HandleTyped(srv.Router(), appwire.MethodThreadRead, readReply)
+		appserver.HandleTyped(srv.Router(), appwire.MethodEvenerThreadMetadataRead, readReply)
+		appserver.HandleTyped(srv.Router(), appwire.MethodThreadResume, func(_ context.Context, _ appwire.ThreadResumeParams) (appwire.ThreadResumeResponse, error) {
+			return appwire.ThreadResumeResponse{}, restartWire
+		})
+		appserver.HandleTyped(srv.Router(), appwire.MethodTurnStart, func(_ context.Context, params appwire.TurnStartParams) (appwire.TurnStartResponse, error) {
+			startSawRequireIdle.Store(params.RequireIdle)
+			return appwire.TurnStartResponse{}, restartWire
+		})
 	})
-	remoteSrc.SetHostOnline(func() bool { return true })
-	f.sources.Add(remoteSrc)
-	f.operations.sources = f.sources
-	f.adapter.sources = f.sources
 
 	_, err := f.adapter.StartTurn(ctx, schedule.TurnInput{
 		Ref:                "peer-rr:sess-rr",
@@ -2521,14 +2449,7 @@ func TestScheduleAdapter_LookupCreatedResolvesInitialTurnMutationID(t *testing.T
 	if err != nil {
 		t.Fatal(err)
 	}
-	acq, err := f.cfg.CreationStore.Acquire(ctx, "mut-create-landed", hash, true, initTurnMutID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := f.cfg.CreationStore.CommitSpawned("mut-create-landed", daemon.ref, daemon.entry.SessionID, daemon.entry.InstanceID); err != nil {
-		t.Fatal(err)
-	}
-	f.cfg.CreationStore.ReleaseOwner(acq.Owner, appwire.ThreadStartResponse{}, nil)
+	f.seedSpawnedCreation(ctx, t, "mut-create-landed", hash, initTurnMutID, daemon.ref, daemon.entry.SessionID, daemon.entry.InstanceID)
 
 	got, found, err := f.adapter.LookupCreated(ctx, "mut-create-landed")
 	if err != nil || !found {
@@ -2539,14 +2460,7 @@ func TestScheduleAdapter_LookupCreatedResolvesInitialTurnMutationID(t *testing.T
 	}
 
 	// Turnless record whose InitialTurnMutationID never landed still returns TurnID=="".
-	acq2, err := f.cfg.CreationStore.Acquire(ctx, "mut-create-noturn", hash, true, "mut-init-never-landed")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := f.cfg.CreationStore.CommitSpawned("mut-create-noturn", daemon.ref, daemon.entry.SessionID, daemon.entry.InstanceID); err != nil {
-		t.Fatal(err)
-	}
-	f.cfg.CreationStore.ReleaseOwner(acq2.Owner, appwire.ThreadStartResponse{}, nil)
+	f.seedSpawnedCreation(ctx, t, "mut-create-noturn", hash, "mut-init-never-landed", daemon.ref, daemon.entry.SessionID, daemon.entry.InstanceID)
 
 	gotNoTurn, found, err := f.adapter.LookupCreated(ctx, "mut-create-noturn")
 	if err != nil || !found || gotNoTurn.TurnID != "" {
@@ -2558,16 +2472,8 @@ func TestScheduleAdapter_LookupCreatedResolvesInitialTurnMutationID(t *testing.T
 	if err != nil {
 		t.Fatal(err)
 	}
-	f.cfg.RemoteHostRegistry = hosts
-	f.adapter.cfg = f.cfg
-	acq3, err := f.cfg.CreationStore.Acquire(ctx, "mut-create-peer-err", hash, true, "mut-init-peer")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := f.cfg.CreationStore.CommitSpawned("mut-create-peer-err", "peer-lookup:sess-r", "sess-r", "inst-r"); err != nil {
-		t.Fatal(err)
-	}
-	f.cfg.CreationStore.ReleaseOwner(acq3.Owner, appwire.ThreadStartResponse{}, nil)
+	f.applyCfg(func(cfg *hubcore.WebConfig) { cfg.RemoteHostRegistry = hosts })
+	f.seedSpawnedCreation(ctx, t, "mut-create-peer-err", hash, "mut-init-peer", "peer-lookup:sess-r", "sess-r", "inst-r")
 
 	if _, _, err := f.adapter.LookupCreated(ctx, "mut-create-peer-err"); err == nil || errors.Is(err, schedule.ErrTargetMissing) {
 		t.Fatalf("LookupCreated(unreachable peer lookup err) = %v, want non-ErrTargetMissing error", err)
@@ -2585,14 +2491,7 @@ func TestScheduleAdapter_PollTurnSessionlessDeadErrorRequiresRosterAbsence(t *te
 	// isDeadSessionError, and Roster has an unconfirmed claim (discovery error).
 	// PollTurn must defer (return non-ErrTargetMissing error), never settle.
 	f := newScheduleAdapterFixture(t, nil)
-	runDir := t.TempDir()
-	if err := os.WriteFile(filepath.Join(runDir, "424242.json"), []byte("{"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	incompleteRoster := hubcore.NewRoster(runDir, nil).SetProcessAlive(func(int) bool { return true })
-	incompleteRoster.Refresh()
-	f.cfg.Roster = incompleteRoster
-	f.adapter.cfg = f.cfg
+	f.applyCfg(func(cfg *hubcore.WebConfig) { cfg.Roster = newMalformedClaimRoster(t) })
 
 	if rs, err := f.adapter.PollTurn(ctx, ref, sessionID, "turn_m1"); err == nil || errors.Is(err, schedule.ErrTargetMissing) || rs.DaemonDead {
 		t.Fatalf("PollTurn(sessionless, incomplete roster) = (%+v, %v), want deferred non-target-missing error", rs, err)
@@ -2604,17 +2503,14 @@ func TestScheduleAdapter_PollTurnSessionlessDeadErrorRequiresRosterAbsence(t *te
 		SessionID: sessionID,
 		Status:    appwire.ThreadStatusRestartRequired,
 	})
-	f.cfg.Roster = incompatibleRoster
-	f.adapter.cfg = f.cfg
+	f.applyCfg(func(cfg *hubcore.WebConfig) { cfg.Roster = incompatibleRoster })
 
 	if rs, err := f.adapter.PollTurn(ctx, ref, sessionID, "turn_m1"); err == nil || errors.Is(err, schedule.ErrTargetMissing) || rs.DaemonDead {
 		t.Fatalf("PollTurn(sessionless, incompatible owner) = (%+v, %v), want deferred non-target-missing error", rs, err)
 	}
 
 	// Subcase 3: Roster confirms absence on sessionless target -> ErrTargetMissing.
-	absentRoster := hubcore.NewRoster("", nil)
-	f.cfg.Roster = absentRoster
-	f.adapter.cfg = f.cfg
+	f.applyCfg(func(cfg *hubcore.WebConfig) { cfg.Roster = hubcore.NewRoster("", nil) })
 
 	if _, err := f.adapter.PollTurn(ctx, ref, sessionID, "turn_m1"); !errors.Is(err, schedule.ErrTargetMissing) {
 		t.Fatalf("PollTurn(sessionless, confirmed absence) = %v, want ErrTargetMissing", err)
@@ -2631,111 +2527,6 @@ func TestScheduleAdapter_PollTurnSessionlessDeadErrorRequiresRosterAbsence(t *te
 	}
 }
 
-func TestScheduleAdapter_ParkedHumanNoteIsBusy(t *testing.T) {
-	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
-	defer cancel()
-
-	turnEntered := make(chan struct{})
-	turnRelease := make(chan struct{})
-	var once sync.Once
-	prov := &scheduleScriptedProvider{
-		handler: func(callCtx context.Context, callIndex int, _ llm.Request) (llm.Response, error) {
-			if callIndex == 0 {
-				once.Do(func() { close(turnEntered) })
-				select {
-				case <-turnRelease:
-				case <-callCtx.Done():
-					return llm.Response{}, callCtx.Err()
-				}
-			}
-			return activityRelayTool("communicate", map[string]any{"message": "ok", "next": "send_and_end_turn"}), nil
-		},
-	}
-	f := newScheduleAdapterFixture(t, prov)
-	daemon := newScheduleTestDaemon(t, f.stateDir, f.workDir, false, prov)
-	f.spawner.addExistingDaemon(daemon)
-	defer close(turnRelease)
-
-	t0, err := f.adapter.ReadTarget(ctx, daemon.ref)
-	if err != nil {
-		t.Fatalf("initial ReadTarget: %v", err)
-	}
-	if _, err := f.adapter.StartTurn(ctx, schedule.TurnInput{
-		Ref:                daemon.ref,
-		ExpectedInstanceID: t0.InstanceID,
-		ClientMutationID:   "mut-note-turn1",
-		Input:              "long turn",
-	}); err != nil {
-		t.Fatalf("StartTurn(1): %v", err)
-	}
-	<-turnEntered
-
-	if _, err := daemon.currentSession().SetHumanNote("mut-parked-note-1", "hold release until review"); err != nil {
-		t.Fatalf("SetHumanNote: %v", err)
-	}
-	if err := f.adapter.Interrupt(ctx, daemon.ref, t0.InstanceID, "mut-stop-note"); err != nil {
-		t.Fatalf("Interrupt: %v", err)
-	}
-	testwait.Until(t, "session rests idle with parked human note", func() bool {
-		q, pending := daemon.currentSession().ClientMutationProjection()
-		daemon.daemon.RefreshThreadEnvelope()
-		tgt, readErr := f.adapter.ReadTarget(ctx, daemon.ref)
-		hasNote := false
-		for _, p := range pending {
-			if p.Method == appwire.MethodNotesHumanSet && p.ExecutionState != "incorporated" {
-				hasNote = true
-			}
-		}
-		return readErr == nil && q.Depth == 0 && hasNote && tgt.ActiveTurnID == ""
-	})
-
-	parkedTarget, err := f.adapter.ReadTarget(ctx, daemon.ref)
-	if err != nil {
-		t.Fatalf("ReadTarget(parked human note): %v", err)
-	}
-	if !parkedTarget.Exists || !parkedTarget.Busy {
-		t.Fatalf("ReadTarget(parked human note) = %+v, want Exists=true Busy=true", parkedTarget)
-	}
-
-	schedDir := filepath.Join(f.root, "schedules")
-	if err := os.MkdirAll(schedDir, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	now := time.Date(2026, 12, 7, 9, 0, 0, 0, time.UTC)
-	anchor := time.Date(2026, 12, 7, 8, 58, 0, 0, time.UTC)
-	f.adapter.now = func() time.Time { return now }
-	store := schedule.NewStore(filepath.Join(schedDir, "state.json"))
-	loop := schedule.NewLoop(schedDir, store, f.adapter)
-
-	jobPath := filepath.Join(schedDir, "parked-note.toml")
-	jobTOML := fmt.Sprintf(`
-cron = "* * * * *"
-timezone = "UTC"
-session = %q
-prompt = "MUST-NOT-DELIVER-PARKED-NOTE"
-created_at = "2026-12-07T08:58:00Z"
-`, daemon.ref)
-	if err := os.WriteFile(jobPath, []byte(jobTOML), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Chtimes(jobPath, anchor, anchor); err != nil {
-		t.Fatal(err)
-	}
-
-	callsBefore := daemon.startCalls.Load()
-	if err := loop.Tick(ctx); err != nil {
-		t.Fatalf("loop.Tick: %v", err)
-	}
-	if got := daemon.startCalls.Load(); got != callsBefore {
-		t.Fatalf("StartTurn called on parked human note: calls %d -> %d", callsBefore, got)
-	}
-	st, _ := store.Load()
-	js := st.Jobs["parked-note"]
-	if js == nil || js.ActiveRun == nil || js.ActiveRun.Status != schedule.StatusPending {
-		t.Fatalf("job state on parked human note = %+v, want active_run status=pending", js)
-	}
-}
-
 func TestScheduleAdapter_RemotePollTurnAfterThreadClearReadsOriginalPast(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
 	defer cancel()
@@ -2748,19 +2539,7 @@ func TestScheduleAdapter_RemotePollTurnAfterThreadClearReadsOriginalPast(t *test
 	remote.spawner.addExistingDaemon(daemon)
 	origSessionID := daemon.entry.SessionID
 
-	res, err := remote.adapter.StartTurn(ctx, schedule.TurnInput{
-		Ref:                daemon.ref,
-		ExpectedInstanceID: origSessionID,
-		ClientMutationID:   "mut-remote-before-clear",
-		Input:              "REMOTE-BEFORE-CLEAR",
-	})
-	if err != nil {
-		t.Fatalf("remote StartTurn: %v", err)
-	}
-	testwait.Until(t, "remote turn 1 settles before clear", func() bool {
-		rs, pollErr := remote.adapter.PollTurn(ctx, daemon.ref, origSessionID, res.TurnID)
-		return pollErr == nil && rs.Status == schedule.StatusSucceeded
-	})
+	res := remote.startCompletedTurn(ctx, t, daemon, "mut-remote-before-clear", "REMOTE-BEFORE-CLEAR")
 
 	daemon.replaceInstance(t)
 	if _, err := remote.cfg.Past.Rebuild(); err != nil {
@@ -2769,23 +2548,10 @@ func TestScheduleAdapter_RemotePollTurnAfterThreadClearReadsOriginalPast(t *test
 
 	recSrc := &recordingLocalReadSource{LocalDaemonSource: remote.source}
 	remote.sources.Add(recSrc)
-	remoteAppSrv := newHubAppServer(remote.cfg, remote.sources)
-	remoteHTTP := httptest.NewServer(http.HandlerFunc(remoteAppSrv.ServeWebSocket))
-	t.Cleanup(func() {
-		remoteHTTP.CloseClientConnections()
-		remoteHTTP.Close()
-	})
-	remoteClient := dialHubRPC(t, remoteHTTP)
-	t.Cleanup(func() { _ = remoteClient.Close() })
-	mustInitializeHubClient(t, remoteClient)
-
-	// Wire controller hub with a real RemoteHubSource pointing to the remote hub.
+	remoteSrv := newHubAppServer(remote.cfg, remote.sources)
+	t.Cleanup(func() { _ = remoteSrv.Shutdown(context.Background()) })
 	controller := newScheduleAdapterFixture(t, nil)
-	remoteSource := appsource.NewRemoteHubSource("peer-clear", nil, func(context.Context, string) (*appwire.Client, error) {
-		return remoteClient, nil
-	})
-	remoteSource.SetHostOnline(func() bool { return true })
-	controller.sources.Add(remoteSource)
+	attachRemoteAppServer(t, controller, "peer-clear", remoteSrv)
 
 	remoteRef := "peer-clear:" + origSessionID
 	rs, err := controller.adapter.PollTurn(ctx, remoteRef, origSessionID, res.TurnID)
@@ -2815,27 +2581,27 @@ type recordingLocalReadSource struct {
 	reads []recordedLocalRead
 }
 
-func (s *recordingLocalReadSource) ReadThread(ctx context.Context, params appwire.ThreadReadParams) (appwire.ThreadReadResponse, error) {
-	resp, err := s.LocalDaemonSource.ReadThread(ctx, params)
+func (s *recordingLocalReadSource) record(params appwire.ThreadReadParams, err error) {
 	s.mu.Lock()
 	s.reads = append(s.reads, recordedLocalRead{params: params, err: err})
 	s.mu.Unlock()
+}
+
+func (s *recordingLocalReadSource) ReadThread(ctx context.Context, params appwire.ThreadReadParams) (appwire.ThreadReadResponse, error) {
+	resp, err := s.LocalDaemonSource.ReadThread(ctx, params)
+	s.record(params, err)
 	return resp, err
 }
 
 func (s *recordingLocalReadSource) ResolveRelaySession(params appwire.ThreadReadParams) (appwire.Ref, error) {
 	ref, err := s.LocalDaemonSource.ResolveRelaySession(params)
-	s.mu.Lock()
-	s.reads = append(s.reads, recordedLocalRead{params: params, err: err})
-	s.mu.Unlock()
+	s.record(params, err)
 	return ref, err
 }
 
 func (s *recordingLocalReadSource) ResolveRelaySessionWithAdmission(params appwire.ThreadReadParams) (appwire.Ref, string, error) {
 	ref, key, err := s.LocalDaemonSource.ResolveRelaySessionWithAdmission(params)
-	s.mu.Lock()
-	s.reads = append(s.reads, recordedLocalRead{params: params, err: err})
-	s.mu.Unlock()
+	s.record(params, err)
 	return ref, key, err
 }
 
@@ -2845,24 +2611,12 @@ func (s *recordingLocalReadSource) recorded() []recordedLocalRead {
 	return slices.Clone(s.reads)
 }
 
-type remoteScriptedReadSource struct {
-	appsource.Source
-	id       string
-	readFunc func(ctx context.Context, params appwire.ThreadReadParams) (appwire.ThreadReadResponse, error)
-}
-
-func (s *remoteScriptedReadSource) ID() string { return s.id }
-
-func (s *remoteScriptedReadSource) ReadThread(ctx context.Context, params appwire.ThreadReadParams) (appwire.ThreadReadResponse, error) {
-	return s.readFunc(ctx, params)
-}
-
 func TestScheduleAdapter_PollTurnRemoteDeadSessionNotWedgedByLocalRoster(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
 
 	hosts, err := hostreg.New([]hostreg.Host{
-		{Name: "peer-nb1", SSH: "peer-nb1.example"},
+		{Name: "peer-dead", SSH: "peer-dead.example"},
 		{Name: "peer-down", SSH: "peer-down.example"},
 	})
 	if err != nil {
@@ -2870,26 +2624,19 @@ func TestScheduleAdapter_PollTurnRemoteDeadSessionNotWedgedByLocalRoster(t *test
 	}
 
 	f := newScheduleAdapterFixture(t, nil)
-	f.cfg.RemoteHostRegistry = hosts
-	f.cfg.Roster = hubcore.NewRoster("", nil) // non-nil local roster, as in production
-	f.adapter.cfg = f.cfg
+	f.applyCfg(func(cfg *hubcore.WebConfig) {
+		cfg.RemoteHostRegistry = hosts
+		cfg.Roster = hubcore.NewRoster("", nil) // non-nil local roster, as in production
+	})
 
-	f.sources.Add(&remoteScriptedReadSource{
-		id: "peer-nb1",
-		readFunc: func(_ context.Context, params appwire.ThreadReadParams) (appwire.ThreadReadResponse, error) {
+	f.sources.Add(&scriptedSource{
+		id: "peer-dead",
+		onRead: func(_ context.Context, params appwire.ThreadReadParams) (appwire.ThreadReadResponse, error) {
 			switch params.Ref {
-			case "peer-nb1:sess-gone":
+			case "peer-dead:sess-gone":
 				return appwire.ThreadReadResponse{}, appwire.SessionUnavailable("thread not found: sess-gone")
-			case "peer-nb1:sess-saved":
-				return appwire.ThreadReadResponse{
-					BootGeneration: appwire.DaemonlessBootGeneration,
-					Thread: appwire.Thread{
-						ID:        "sess-saved",
-						SessionID: "sess-saved",
-						Status:    appwire.ThreadStatus{Type: appwire.ThreadStatusClosed},
-						Evener:    appwire.EvenerThread{Ref: "peer-nb1:sess-saved"},
-					},
-				}, nil
+			case "peer-dead:sess-saved":
+				return stubThreadReadResp(appwire.DaemonlessBootGeneration, "sess-saved", "peer-dead:sess-saved", "", appwire.ThreadStatusClosed), nil
 			default:
 				return appwire.ThreadReadResponse{}, appwire.Unavailable("unexpected ref")
 			}
@@ -2898,12 +2645,12 @@ func TestScheduleAdapter_PollTurnRemoteDeadSessionNotWedgedByLocalRoster(t *test
 
 	// 1. Sessionless remote target whose reachable peer returns thread-not-found
 	// must settle with ErrTargetMissing even when cfg.Roster != nil.
-	if rs, pollErr := f.adapter.PollTurn(ctx, "peer-nb1:sess-gone", "sess-gone", "turn_m1"); !errors.Is(pollErr, schedule.ErrTargetMissing) {
+	if rs, pollErr := f.adapter.PollTurn(ctx, "peer-dead:sess-gone", "sess-gone", "turn_m1"); !errors.Is(pollErr, schedule.ErrTargetMissing) {
 		t.Fatalf("PollTurn(remote dead sessionless with Roster!=nil) = (%+v, %v), want ErrTargetMissing", rs, pollErr)
 	}
 
 	// 2. Saved remote target (daemonless/closed from remote Past) settles DaemonDead=true.
-	if rs, pollErr := f.adapter.PollTurn(ctx, "peer-nb1:sess-saved", "sess-saved", "turn-unrecorded"); pollErr != nil || !rs.DaemonDead {
+	if rs, pollErr := f.adapter.PollTurn(ctx, "peer-dead:sess-saved", "sess-saved", "turn-unrecorded"); pollErr != nil || !rs.DaemonDead {
 		t.Fatalf("PollTurn(remote saved daemonless with Roster!=nil) = (%+v, %v), want DaemonDead=true, nil err", rs, pollErr)
 	}
 
@@ -2913,14 +2660,7 @@ func TestScheduleAdapter_PollTurnRemoteDeadSessionNotWedgedByLocalRoster(t *test
 	}
 
 	// 4. Local sessionless target with incomplete Roster discovery still defers.
-	runDir := t.TempDir()
-	if err := os.WriteFile(filepath.Join(runDir, "424242.json"), []byte("{"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	incompleteRoster := hubcore.NewRoster(runDir, nil).SetProcessAlive(func(int) bool { return true })
-	incompleteRoster.Refresh()
-	f.cfg.Roster = incompleteRoster
-	f.adapter.cfg = f.cfg
+	f.applyCfg(func(cfg *hubcore.WebConfig) { cfg.Roster = newMalformedClaimRoster(t) })
 	if rs, pollErr := f.adapter.PollTurn(ctx, "local:sess-local-unconfirmed", "sess-local-unconfirmed", "turn_m1"); pollErr == nil || errors.Is(pollErr, schedule.ErrTargetMissing) || rs.DaemonDead {
 		t.Fatalf("PollTurn(local sessionless, incomplete roster) = (%+v, %v), want deferred error", rs, pollErr)
 	}
@@ -2946,87 +2686,6 @@ func (s *staleOnceLocalSource) StartTurn(ctx context.Context, params appwire.Tur
 	return s.LocalDaemonSource.StartTurn(ctx, params)
 }
 
-type remoteStaleColdSource struct {
-	appsource.Source
-	id          string
-	readCount   atomic.Int32
-	startCount  atomic.Int32
-	resumeCount atomic.Int32
-}
-
-func (s *remoteStaleColdSource) ID() string { return s.id }
-
-func (s *remoteStaleColdSource) SubscribeThread(ctx context.Context, _ appwire.ThreadReadParams) (<-chan appwire.Notification, error) {
-	ch := make(chan appwire.Notification)
-	go func() {
-		<-ctx.Done()
-		close(ch)
-	}()
-	return ch, nil
-}
-
-func (s *remoteStaleColdSource) ReadThread(_ context.Context, params appwire.ThreadReadParams) (appwire.ThreadReadResponse, error) {
-	s.readCount.Add(1)
-	if s.startCount.Load() == 0 {
-		// Initial remote check + prepareRelay before first StartTurn: live idle target.
-		return appwire.ThreadReadResponse{
-			BootGeneration: "live-1",
-			Thread: appwire.Thread{
-				ID:        "sess-rc",
-				SessionID: "sess-rc",
-				Status:    appwire.ThreadStatus{Type: appwire.ThreadStatusIdle},
-				Evener:    appwire.EvenerThread{Ref: params.Ref, InstanceID: "inst-old"},
-			},
-		}, nil
-	}
-	if s.resumeCount.Load() == 0 {
-		// After stale StartTurn, before ResumeThread: replacement session is cold (saved read shows Busy=false).
-		return appwire.ThreadReadResponse{
-			BootGeneration: appwire.DaemonlessBootGeneration,
-			Thread: appwire.Thread{
-				ID:        "sess-rc2",
-				SessionID: "sess-rc2",
-				Status:    appwire.ThreadStatus{Type: appwire.ThreadStatusClosed},
-				Evener:    appwire.EvenerThread{Ref: params.Ref, InstanceID: "inst-new"},
-			},
-		}, nil
-	}
-	// Post-resume live read: restored session is resting on ask_user (Busy=true).
-	return appwire.ThreadReadResponse{
-		BootGeneration: "live-2",
-		Thread: appwire.Thread{
-			ID:        "sess-rc2",
-			SessionID: "sess-rc2",
-			Status:    appwire.ThreadStatus{Type: appwire.ThreadStatusAwaiting},
-			Evener:    appwire.EvenerThread{Ref: params.Ref, InstanceID: "inst-new", AskPending: true},
-		},
-	}, nil
-}
-
-func (s *remoteStaleColdSource) StartTurn(_ context.Context, params appwire.TurnStartParams) (appwire.TurnStartResponse, error) {
-	n := s.startCount.Add(1)
-	if n == 1 {
-		return appwire.TurnStartResponse{}, appwire.Conflict("thread instance is stale").NotAccepted(params.ClientMutationID)
-	}
-	if !params.RequireIdle {
-		return appwire.TurnStartResponse{}, errors.New("StartTurn retry must carry RequireIdle=true")
-	}
-	// Remote peer enforces RequireIdle atomically after auto-resuming the cold replacement.
-	return appwire.TurnStartResponse{}, appwire.TargetBusy("target session is busy").NotAccepted(params.ClientMutationID)
-}
-
-func (s *remoteStaleColdSource) ResumeThread(_ context.Context, params appwire.ThreadResumeParams) (appwire.ThreadResumeResponse, error) {
-	s.resumeCount.Add(1)
-	return appwire.ThreadResumeResponse{
-		Thread: appwire.Thread{
-			ID:        "sess-rc2",
-			SessionID: "sess-rc2",
-			Status:    appwire.ThreadStatus{Type: appwire.ThreadStatusAwaiting},
-			Evener:    appwire.EvenerThread{Ref: params.Ref, InstanceID: "inst-new", AskPending: true},
-		},
-	}, nil
-}
-
 func TestScheduleAdapter_StaleRetryResumesColdAndInterruptNeverMisclassifiesSavedSession(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
 	defer cancel()
@@ -3039,37 +2698,15 @@ func TestScheduleAdapter_StaleRetryResumesColdAndInterruptNeverMisclassifiesSave
 		origRef := daemon.ref
 
 		// Complete turn 1 so the session is persisted in Past.
-		t1, err := f.adapter.StartTurn(ctx, schedule.TurnInput{
-			Ref:                origRef,
-			ExpectedInstanceID: origID,
-			ClientMutationID:   "mut-stale-t1",
-			Input:              "turn 1",
-		})
-		if err != nil {
-			t.Fatalf("StartTurn(1): %v", err)
-		}
-		testwait.Until(t, "turn 1 completes", func() bool {
-			rs, pollErr := f.adapter.PollTurn(ctx, origRef, origID, t1.TurnID)
-			return pollErr == nil && rs.Status == schedule.StatusSucceeded
-		})
-		testwait.Until(t, "daemon idle", func() bool {
-			tgt, readErr := f.adapter.ReadTarget(ctx, origRef)
-			return readErr == nil && !tgt.Busy && tgt.ActiveTurnID == ""
-		})
+		f.startCompletedTurn(ctx, t, daemon, "mut-stale-t1", "turn 1")
 		f.cfg.Past.RefreshOne(origID)
 
 		// First StartTurn returns stale-instance AND stops the daemon so the
 		// target is cold (still in Past) when the stale-retry path runs.
-		staleSrc := &staleOnceLocalSource{
+		f.sources.Add(&staleOnceLocalSource{
 			LocalDaemonSource: f.source,
-			onStale: func() {
-				f.spawner.stopDaemon(origID)
-				f.cfg.Past.RefreshOne(origID)
-			},
-		}
-		f.sources.Add(staleSrc)
-		f.operations.sources = f.sources
-		f.adapter.sources = f.sources
+			onStale:           func() { f.stopAndIndexDaemon(origID) },
+		})
 
 		res, err := f.adapter.StartTurn(ctx, schedule.TurnInput{
 			Ref:                origRef,
@@ -3087,10 +2724,36 @@ func TestScheduleAdapter_StaleRetryResumesColdAndInterruptNeverMisclassifiesSave
 
 	t.Run("remote_cold_at_stale_retry_resumes_without_input_and_checks_busy", func(t *testing.T) {
 		f := newScheduleAdapterFixture(t, nil)
-		remoteSrc := &remoteStaleColdSource{id: "peer-stale-cold"}
-		f.sources.Add(remoteSrc)
-		f.operations.sources = f.sources
-		f.adapter.sources = f.sources
+		var startCount, resumeCount atomic.Int32
+		f.sources.Add(&scriptedSource{
+			id: "peer-stale-cold",
+			onRead: func(_ context.Context, params appwire.ThreadReadParams) (appwire.ThreadReadResponse, error) {
+				if startCount.Load() == 0 {
+					return stubThreadReadResp("live-1", "sess-rc", params.Ref, "inst-old", appwire.ThreadStatusIdle), nil
+				}
+				if resumeCount.Load() == 0 {
+					return stubThreadReadResp(appwire.DaemonlessBootGeneration, "sess-rc2", params.Ref, "inst-new", appwire.ThreadStatusClosed), nil
+				}
+				resp := stubThreadReadResp("live-2", "sess-rc2", params.Ref, "inst-new", appwire.ThreadStatusAwaiting)
+				resp.Thread.Evener.AskPending = true
+				return resp, nil
+			},
+			onStart: func(_ context.Context, params appwire.TurnStartParams) (appwire.TurnStartResponse, error) {
+				if startCount.Add(1) == 1 {
+					return appwire.TurnStartResponse{}, appwire.Conflict("thread instance is stale").NotAccepted(params.ClientMutationID)
+				}
+				if !params.RequireIdle {
+					return appwire.TurnStartResponse{}, errors.New("StartTurn retry must carry RequireIdle=true")
+				}
+				return appwire.TurnStartResponse{}, appwire.TargetBusy("target session is busy").NotAccepted(params.ClientMutationID)
+			},
+			onResume: func(_ context.Context, params appwire.ThreadResumeParams) (appwire.ThreadResumeResponse, error) {
+				resumeCount.Add(1)
+				resp := stubThreadReadResp("", "sess-rc2", params.Ref, "inst-new", appwire.ThreadStatusAwaiting)
+				resp.Thread.Evener.AskPending = true
+				return appwire.ThreadResumeResponse{Thread: resp.Thread}, nil
+			},
+		})
 
 		_, err := f.adapter.StartTurn(ctx, schedule.TurnInput{
 			Ref:                "peer-stale-cold:sess-rc",
@@ -3101,7 +2764,7 @@ func TestScheduleAdapter_StaleRetryResumesColdAndInterruptNeverMisclassifiesSave
 		if !errors.Is(err, schedule.ErrTargetBusy) {
 			t.Fatalf("StartTurn(remote cold ask at stale retry) = %v, want ErrTargetBusy", err)
 		}
-		if got := remoteSrc.startCount.Load(); got != 2 {
+		if got := startCount.Load(); got != 2 {
 			t.Fatalf("StartTurn calls = %d, want 2 (initial stale + single refreshed RequireIdle retry)", got)
 		}
 	})
@@ -3133,79 +2796,43 @@ func TestScheduleAdapter_PollSavedTurnPropagatesRetryableIndexErrors(t *testing.
 	defer cancel()
 
 	f := newScheduleAdapterFixture(t, nil)
-	f.cfg.Roster = hubcore.NewRoster("", nil)
-	f.adapter.cfg = f.cfg
+	f.applyCfg(func(cfg *hubcore.WebConfig) { cfg.Roster = hubcore.NewRoster("", nil) })
 
 	// Complete Turn 1 on a real local daemon, then stop it so it lives only in Past.
 	daemon := newScheduleTestDaemon(t, f.stateDir, f.workDir, true, nil)
 	f.spawner.addExistingDaemon(daemon)
 	origID := daemon.entry.SessionID
 	origRef := daemon.ref
-	t1, err := f.adapter.StartTurn(ctx, schedule.TurnInput{
-		Ref:                origRef,
-		ExpectedInstanceID: origID,
-		ClientMutationID:   "mut-index-err-t1",
-		Input:              "completed before exit",
-	})
-	if err != nil {
-		t.Fatalf("StartTurn: %v", err)
-	}
-	testwait.Until(t, "turn 1 completes before daemon exits", func() bool {
-		rs, pollErr := f.adapter.PollTurn(ctx, origRef, origID, t1.TurnID)
-		return pollErr == nil && rs.Status == schedule.StatusSucceeded
-	})
-	testwait.Until(t, "daemon idle before stop", func() bool {
-		tgt, readErr := f.adapter.ReadTarget(ctx, origRef)
-		return readErr == nil && !tgt.Busy && tgt.ActiveTurnID == ""
-	})
-	f.spawner.stopDaemon(origID)
-	f.cfg.Past.RefreshOne(origID)
+	t1 := f.startCompletedTurn(ctx, t, daemon, "mut-index-err-t1", "completed before exit")
+	f.stopAndIndexDaemon(origID)
 
 	// Wire a real Loop with the completed run still marked StatusRunning.
-	schedDir := filepath.Join(f.root, "schedules")
-	if err := os.MkdirAll(schedDir, 0o700); err != nil {
-		t.Fatal(err)
-	}
 	now := time.Date(2026, 12, 7, 9, 0, 0, 0, time.UTC)
 	anchor := time.Date(2026, 12, 7, 8, 0, 0, 0, time.UTC)
-	f.adapter.now = func() time.Time { return now }
-	jobPath := filepath.Join(schedDir, "index-err-job.toml")
-	jobTOML := fmt.Sprintf(`
+	h := f.newLoop(t, now)
+	h.writeJob("index-err-job", fmt.Sprintf(`
 cron = "0 8 * * *"
 timezone = "UTC"
 session = %q
 prompt = "hello"
 created_at = "2026-12-07T08:00:00Z"
-`, origRef)
-	if err := os.WriteFile(jobPath, []byte(jobTOML), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Chtimes(jobPath, anchor, anchor); err != nil {
-		t.Fatal(err)
-	}
-	store := schedule.NewStore(filepath.Join(schedDir, "state.json"))
-	if err := store.Save(schedule.State{
-		Version: schedule.StateVersion,
-		Jobs: map[string]*schedule.JobState{
-			"index-err-job": {
-				LastSlot: anchor,
-				ActiveRun: &schedule.Run{
-					RunID:      "run_index_err_1",
-					Slot:       anchor,
-					Status:     schedule.StatusRunning,
-					Ref:        origRef,
-					SessionID:  origID,
-					InstanceID: origID,
-					TurnID:     t1.TurnID,
-					Attempt:    1,
-					StartedAt:  anchor,
-				},
+`, origRef), anchor)
+	h.saveJobs(map[string]*schedule.JobState{
+		"index-err-job": {
+			LastSlot: anchor,
+			ActiveRun: &schedule.Run{
+				RunID:      "run_index_err_1",
+				Slot:       anchor,
+				Status:     schedule.StatusRunning,
+				Ref:        origRef,
+				SessionID:  origID,
+				InstanceID: origID,
+				TurnID:     t1.TurnID,
+				Attempt:    1,
+				StartedAt:  anchor,
 			},
 		},
-	}); err != nil {
-		t.Fatal(err)
-	}
-	loop := schedule.NewLoop(schedDir, store, f.adapter)
+	})
 
 	// 1. Retryable TranscriptIndexRebuilding error on saved read must defer
 	// (no DaemonDead, no interrupted terminal record).
@@ -3219,23 +2846,21 @@ created_at = "2026-12-07T08:00:00Z"
 		return pastEntryItemReadResponseOwned(rctx, cfg, params, entry, opts)
 	}
 
-	if err := loop.Tick(ctx); err != nil {
+	if err := h.loop.Tick(ctx); err != nil {
 		t.Fatalf("Tick 1 (rebuilding): %v", err)
 	}
-	st, _ := store.Load()
-	js := st.Jobs["index-err-job"]
+	js := h.loadJob("index-err-job")
 	if js == nil || js.ActiveRun == nil || js.ActiveRun.Status != schedule.StatusRunning || len(js.Runs) != 0 || js.FailStreak != 0 {
 		t.Fatalf("after TranscriptIndexRebuilding tick: js = %+v, want ActiveRun still running, 0 runs, streak=0", js)
 	}
 
 	// 2. Once rebuild completes, next Tick reads saved history and records StatusSucceeded.
 	injectErr.Store(nil)
-	now = now.Add(time.Minute)
-	if err := loop.Tick(ctx); err != nil {
+	h.now = h.now.Add(time.Minute)
+	if err := h.loop.Tick(ctx); err != nil {
 		t.Fatalf("Tick 2 (after rebuild): %v", err)
 	}
-	st, _ = store.Load()
-	js = st.Jobs["index-err-job"]
+	js = h.loadJob("index-err-job")
 	if js.ActiveRun != nil || len(js.Runs) != 1 || js.Runs[0].Status != schedule.StatusSucceeded || js.FailStreak != 0 {
 		t.Fatalf("after rebuild complete tick: js = %+v, want succeeded, streak=0", js)
 	}
@@ -3260,216 +2885,120 @@ created_at = "2026-12-07T08:00:00Z"
 	faultSrc := &faultReadSource{LocalDaemonSource: f.source}
 	faultSrc.setReadErr(context.Canceled)
 	f.sources.Add(faultSrc)
-	f.adapter.sources = f.sources
 	if rs, pollErr := f.adapter.PollTurn(ctx, origRef, origID, t1.TurnID); !errors.Is(pollErr, context.Canceled) || rs.DaemonDead {
 		t.Fatalf("PollTurn(ctx.Canceled + TranscriptIndexLocked) = (%+v, %v), want context.Canceled and DaemonDead=false", rs, pollErr)
 	}
-}
-
-type remoteInterruptTestSource struct {
-	appsource.Source
-	id          string
-	onRead      func(appwire.ThreadReadParams) (appwire.ThreadReadResponse, error)
-	onInterrupt func(appwire.TurnInterruptParams) (appwire.TurnInterruptResponse, error)
-}
-
-func (s *remoteInterruptTestSource) ID() string { return s.id }
-
-func (s *remoteInterruptTestSource) ReadThread(_ context.Context, params appwire.ThreadReadParams) (appwire.ThreadReadResponse, error) {
-	if s.onRead != nil {
-		return s.onRead(params)
-	}
-	return appwire.ThreadReadResponse{}, errors.New("unexpected ReadThread")
-}
-
-func (s *remoteInterruptTestSource) InterruptTurn(_ context.Context, params appwire.TurnInterruptParams) (appwire.TurnInterruptResponse, error) {
-	if s.onInterrupt != nil {
-		return s.onInterrupt(params)
-	}
-	return appwire.TurnInterruptResponse{}, errors.New("unexpected InterruptTurn")
 }
 
 func TestScheduleAdapter_RemoteDeadInterruptPollsSavedOutcome(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
 	defer cancel()
 
-	t.Run("cold_saved_remote_at_max_run_polls_saved_outcome", func(t *testing.T) {
-		f := newScheduleAdapterFixture(t, nil)
-		ref := "peer-nb3:sess-mr"
-		var interrupted atomic.Bool
-		remoteSrc := &remoteInterruptTestSource{
-			id: "peer-nb3",
-			onRead: func(params appwire.ThreadReadParams) (appwire.ThreadReadResponse, error) {
-				if !interrupted.Load() {
-					// Before Interrupt: initial PollTurn and ReadTarget see the turn active.
-					return appwire.ThreadReadResponse{
-						BootGeneration: "live-1",
-						Thread: appwire.Thread{
-							ID:        "sess-mr",
-							SessionID: "sess-mr",
-							Status:    appwire.ThreadStatus{Type: appwire.ThreadStatusActive},
-							Evener:    appwire.EvenerThread{Ref: ref, InstanceID: "inst-mr", ActiveTurnID: "turn-mr"},
-							Turns:     []appwire.Turn{{ID: "turn-mr", Status: appwire.TurnStatusInProgress}},
-						},
-					}, nil
+	savedCases := []struct {
+		name       string
+		jobID      string
+		sessID     string
+		instID     string
+		turnID     string
+		nowOffset  time.Duration
+		writeJob   bool
+		trigger    func(ctx context.Context, h *scheduleLoopHarness) error
+		assertMore func(t *testing.T, js *schedule.JobState)
+	}{
+		{
+			name:      "cold_saved_remote_at_max_run_polls_saved_outcome",
+			jobID:     "remote-maxrun",
+			sessID:    "sess-mr",
+			instID:    "inst-mr",
+			turnID:    "turn-mr",
+			nowOffset: 2 * time.Hour, // past 1h max_run
+			writeJob:  true,
+			trigger:   func(ctx context.Context, h *scheduleLoopHarness) error { return h.loop.Tick(ctx) },
+			assertMore: func(t *testing.T, js *schedule.JobState) {
+				if js.Runs[0].Reason != "" || js.FailStreak != 0 {
+					t.Fatalf("remote-maxrun state = %+v, want empty reason and streak=0", js)
 				}
-				// After Interrupt returned dead-session: remote Past serves the completed turn.
-				return appwire.ThreadReadResponse{
-					BootGeneration: appwire.DaemonlessBootGeneration,
-					Thread: appwire.Thread{
-						ID:        "sess-mr",
-						SessionID: "sess-mr",
-						Status:    appwire.ThreadStatus{Type: appwire.ThreadStatusClosed},
-						Evener:    appwire.EvenerThread{Ref: ref, InstanceID: "inst-mr"},
-						Turns:     []appwire.Turn{{ID: "turn-mr", Status: appwire.TurnStatusCompleted}},
-					},
-				}, nil
 			},
-			onInterrupt: func(appwire.TurnInterruptParams) (appwire.TurnInterruptResponse, error) {
-				interrupted.Store(true)
-				return appwire.TurnInterruptResponse{}, appwire.SessionUnavailable("thread not found: sess-mr")
-			},
-		}
-		f.sources.Add(remoteSrc)
-		f.operations.sources = f.sources
-		f.adapter.sources = f.sources
+		},
+		{
+			name:      "cold_saved_remote_at_cancel_polls_saved_outcome",
+			jobID:     "remote-del",
+			sessID:    "sess-del",
+			instID:    "inst-del",
+			turnID:    "turn-del",
+			nowOffset: time.Minute,
+			trigger:   func(ctx context.Context, h *scheduleLoopHarness) error { return h.loop.Cancel(ctx, "remote-del") },
+		},
+	}
 
-		schedDir := filepath.Join(f.root, "schedules")
-		if err := os.MkdirAll(schedDir, 0o700); err != nil {
-			t.Fatal(err)
-		}
-		slot := time.Date(2026, 12, 7, 8, 0, 0, 0, time.UTC)
-		now := slot.Add(2 * time.Hour) // past 1h max_run
-		f.adapter.now = func() time.Time { return now }
-		jobPath := filepath.Join(schedDir, "nb3-maxrun.toml")
-		jobTOML := fmt.Sprintf(`
+	for _, tc := range savedCases {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newScheduleAdapterFixture(t, nil)
+			ref := "peer-maxrun:" + tc.sessID
+			var interrupted atomic.Bool
+			f.sources.Add(&scriptedSource{
+				id: "peer-maxrun",
+				onRead: func(context.Context, appwire.ThreadReadParams) (appwire.ThreadReadResponse, error) {
+					if !interrupted.Load() {
+						resp := stubThreadReadResp("live-1", tc.sessID, ref, tc.instID, appwire.ThreadStatusActive,
+							appwire.Turn{ID: tc.turnID, Status: appwire.TurnStatusInProgress})
+						resp.Thread.Evener.ActiveTurnID = tc.turnID
+						return resp, nil
+					}
+					return stubThreadReadResp(appwire.DaemonlessBootGeneration, tc.sessID, ref, tc.instID, appwire.ThreadStatusClosed,
+						appwire.Turn{ID: tc.turnID, Status: appwire.TurnStatusCompleted}), nil
+				},
+				onInterrupt: func(context.Context, appwire.TurnInterruptParams) (appwire.TurnInterruptResponse, error) {
+					interrupted.Store(true)
+					return appwire.TurnInterruptResponse{}, appwire.SessionUnavailable("thread not found: " + tc.sessID)
+				},
+			})
+
+			slot := time.Date(2026, 12, 7, 8, 0, 0, 0, time.UTC)
+			h := f.newLoop(t, slot.Add(tc.nowOffset))
+			if tc.writeJob {
+				h.writeJob(tc.jobID, fmt.Sprintf(`
 cron = "0 8 * * *"
 timezone = "UTC"
 session = %q
 prompt = "go"
 max_run = "1h"
 created_at = "2026-12-07T07:00:00Z"
-`, ref)
-		if err := os.WriteFile(jobPath, []byte(jobTOML), 0o600); err != nil {
-			t.Fatal(err)
-		}
-		store := schedule.NewStore(filepath.Join(schedDir, "state.json"))
-		if err := store.Save(schedule.State{
-			Version: schedule.StateVersion,
-			Jobs: map[string]*schedule.JobState{
-				"nb3-maxrun": {
+`, ref), time.Time{})
+			}
+			h.saveJobs(map[string]*schedule.JobState{
+				tc.jobID: {
 					LastSlot: slot,
 					ActiveRun: &schedule.Run{
-						RunID:      "run_nb3_mr",
+						RunID:      "run_" + tc.jobID,
 						Slot:       slot,
 						Status:     schedule.StatusRunning,
 						Ref:        ref,
-						SessionID:  "sess-mr",
-						InstanceID: "inst-mr",
-						TurnID:     "turn-mr",
+						SessionID:  tc.sessID,
+						InstanceID: tc.instID,
+						TurnID:     tc.turnID,
 						Attempt:    1,
 						StartedAt:  slot,
 					},
 				},
-			},
-		}); err != nil {
-			t.Fatal(err)
-		}
+			})
 
-		loop := schedule.NewLoop(schedDir, store, f.adapter)
-		if err := loop.Tick(ctx); err != nil {
-			t.Fatalf("Tick: %v", err)
-		}
-		st, _ := store.Load()
-		js := st.Jobs["nb3-maxrun"]
-		if js.ActiveRun != nil || len(js.Runs) != 1 || js.Runs[0].Status != schedule.StatusSucceeded || js.Runs[0].Reason != "" || js.FailStreak != 0 {
-			t.Fatalf("nb3-maxrun state = %+v, want succeeded with empty reason and streak=0", js)
-		}
-	})
-
-	t.Run("cold_saved_remote_at_cancel_polls_saved_outcome", func(t *testing.T) {
-		f := newScheduleAdapterFixture(t, nil)
-		ref := "peer-nb3:sess-del"
-		var interrupted atomic.Bool
-		remoteSrc := &remoteInterruptTestSource{
-			id: "peer-nb3",
-			onRead: func(params appwire.ThreadReadParams) (appwire.ThreadReadResponse, error) {
-				if !interrupted.Load() {
-					return appwire.ThreadReadResponse{
-						BootGeneration: "live-1",
-						Thread: appwire.Thread{
-							ID:        "sess-del",
-							SessionID: "sess-del",
-							Status:    appwire.ThreadStatus{Type: appwire.ThreadStatusActive},
-							Evener:    appwire.EvenerThread{Ref: ref, InstanceID: "inst-del", ActiveTurnID: "turn-del"},
-							Turns:     []appwire.Turn{{ID: "turn-del", Status: appwire.TurnStatusInProgress}},
-						},
-					}, nil
-				}
-				return appwire.ThreadReadResponse{
-					BootGeneration: appwire.DaemonlessBootGeneration,
-					Thread: appwire.Thread{
-						ID:        "sess-del",
-						SessionID: "sess-del",
-						Status:    appwire.ThreadStatus{Type: appwire.ThreadStatusClosed},
-						Evener:    appwire.EvenerThread{Ref: ref, InstanceID: "inst-del"},
-						Turns:     []appwire.Turn{{ID: "turn-del", Status: appwire.TurnStatusCompleted}},
-					},
-				}, nil
-			},
-			onInterrupt: func(appwire.TurnInterruptParams) (appwire.TurnInterruptResponse, error) {
-				interrupted.Store(true)
-				return appwire.TurnInterruptResponse{}, appwire.SessionUnavailable("thread not found: sess-del")
-			},
-		}
-		f.sources.Add(remoteSrc)
-		f.operations.sources = f.sources
-		f.adapter.sources = f.sources
-
-		schedDir := filepath.Join(f.root, "schedules")
-		if err := os.MkdirAll(schedDir, 0o700); err != nil {
-			t.Fatal(err)
-		}
-		slot := time.Date(2026, 12, 7, 8, 0, 0, 0, time.UTC)
-		f.adapter.now = func() time.Time { return slot.Add(time.Minute) }
-		store := schedule.NewStore(filepath.Join(schedDir, "state.json"))
-		if err := store.Save(schedule.State{
-			Version: schedule.StateVersion,
-			Jobs: map[string]*schedule.JobState{
-				"nb3-del": {
-					LastSlot: slot,
-					ActiveRun: &schedule.Run{
-						RunID:      "run_nb3_del",
-						Slot:       slot,
-						Status:     schedule.StatusRunning,
-						Ref:        ref,
-						SessionID:  "sess-del",
-						InstanceID: "inst-del",
-						TurnID:     "turn-del",
-						Attempt:    1,
-						StartedAt:  slot,
-					},
-				},
-			},
-		}); err != nil {
-			t.Fatal(err)
-		}
-
-		loop := schedule.NewLoop(schedDir, store, f.adapter)
-		if err := loop.Cancel(ctx, "nb3-del"); err != nil {
-			t.Fatalf("Cancel: %v", err)
-		}
-		st, _ := store.Load()
-		js := st.Jobs["nb3-del"]
-		if js.ActiveRun != nil || len(js.Runs) != 1 || js.Runs[0].Status != schedule.StatusSucceeded {
-			t.Fatalf("nb3-del state after Cancel = %+v, want succeeded outcome preserved (not cancelled)", js)
-		}
-	})
+			if err := tc.trigger(ctx, h); err != nil {
+				t.Fatalf("trigger: %v", err)
+			}
+			js := h.loadJob(tc.jobID)
+			if js.ActiveRun != nil || len(js.Runs) != 1 || js.Runs[0].Status != schedule.StatusSucceeded {
+				t.Fatalf("%s state = %+v, want succeeded outcome preserved", tc.jobID, js)
+			}
+			if tc.assertMore != nil {
+				tc.assertMore(t, js)
+			}
+		})
+	}
 
 	t.Run("unreachable_remote_defers_and_deleted_remote_returns_target_missing", func(t *testing.T) {
 		f := newScheduleAdapterFixture(t, nil)
-		f.cfg.RemoteHosts = []hostreg.Host{{Name: "peer-down"}}
-		f.adapter.cfg = f.cfg
+		f.applyCfg(func(cfg *hubcore.WebConfig) { cfg.RemoteHosts = []hostreg.Host{{Name: "peer-down"}} })
 
 		// Disconnected configured peer -> raw error (neither ErrTargetMissing nor ErrInterruptConflict).
 		if err := f.adapter.Interrupt(ctx, "peer-down:sess-1", "inst-1", "mut-unreach-1"); err == nil || errors.Is(err, schedule.ErrTargetMissing) || errors.Is(err, schedule.ErrInterruptConflict) {
@@ -3478,13 +3007,12 @@ created_at = "2026-12-07T07:00:00Z"
 
 		// Connected peer returning transport error -> raw deferrable error.
 		transportErr := errors.New("dial tcp: connection reset")
-		downSrc := &remoteInterruptTestSource{
+		f.sources.Add(&scriptedSource{
 			id: "peer-down",
-			onInterrupt: func(appwire.TurnInterruptParams) (appwire.TurnInterruptResponse, error) {
+			onInterrupt: func(context.Context, appwire.TurnInterruptParams) (appwire.TurnInterruptResponse, error) {
 				return appwire.TurnInterruptResponse{}, transportErr
 			},
-		}
-		f.sources.Add(downSrc)
+		})
 		if err := f.adapter.Interrupt(ctx, "peer-down:sess-1", "inst-1", "mut-unreach-2"); !errors.Is(err, transportErr) || errors.Is(err, schedule.ErrTargetMissing) || errors.Is(err, schedule.ErrInterruptConflict) {
 			t.Fatalf("Interrupt(remote transport error) = %v, want raw transportErr", err)
 		}
@@ -3495,9 +3023,9 @@ created_at = "2026-12-07T07:00:00Z"
 			Message: "target deleted",
 			Data:    appwire.ErrorData{MutationOutcome: appwire.MutationOutcomeTargetDeleted},
 		}
-		delSrc := &remoteInterruptTestSource{
+		delSrc := &scriptedSource{
 			id: "peer-del",
-			onInterrupt: func(appwire.TurnInterruptParams) (appwire.TurnInterruptResponse, error) {
+			onInterrupt: func(context.Context, appwire.TurnInterruptParams) (appwire.TurnInterruptResponse, error) {
 				return appwire.TurnInterruptResponse{}, delErr
 			},
 		}
@@ -3505,7 +3033,7 @@ created_at = "2026-12-07T07:00:00Z"
 		if err := f.adapter.Interrupt(ctx, "peer-del:sess-gone", "inst-gone", "mut-del-1"); !errors.Is(err, schedule.ErrTargetMissing) {
 			t.Fatalf("Interrupt(remote TargetDeleted) = %v, want ErrTargetMissing", err)
 		}
-		delSrc.onInterrupt = func(appwire.TurnInterruptParams) (appwire.TurnInterruptResponse, error) {
+		delSrc.onInterrupt = func(context.Context, appwire.TurnInterruptParams) (appwire.TurnInterruptResponse, error) {
 			return appwire.TurnInterruptResponse{}, appwire.ResourceNotFound("session gone")
 		}
 		if err := f.adapter.Interrupt(ctx, "peer-del:sess-gone", "inst-gone", "mut-del-2"); !errors.Is(err, schedule.ErrTargetMissing) {
@@ -3514,104 +3042,17 @@ created_at = "2026-12-07T07:00:00Z"
 	})
 }
 
-type remotePostResumeColdSource struct {
-	appsource.Source
-	id          string
-	resumeCount atomic.Int32
-	startCount  atomic.Int32
-}
-
-func (s *remotePostResumeColdSource) ID() string { return s.id }
-
-func (s *remotePostResumeColdSource) SubscribeThread(ctx context.Context, _ appwire.ThreadReadParams) (<-chan appwire.Notification, error) {
-	ch := make(chan appwire.Notification)
-	go func() {
-		<-ctx.Done()
-		close(ch)
-	}()
-	return ch, nil
-}
-
-func (s *remotePostResumeColdSource) ReadThread(_ context.Context, params appwire.ThreadReadParams) (appwire.ThreadReadResponse, error) {
-	// Always answers with a daemonless saved projection (even after ResumeThread).
-	return appwire.ThreadReadResponse{
-		BootGeneration: appwire.DaemonlessBootGeneration,
-		Thread: appwire.Thread{
-			ID:        "sess-pr",
-			SessionID: "sess-pr",
-			Status:    appwire.ThreadStatus{Type: appwire.ThreadStatusNotLoaded},
-			Evener:    appwire.EvenerThread{Ref: params.Ref, InstanceID: "inst-pr"},
-		},
-	}, nil
-}
-
-func (s *remotePostResumeColdSource) ResumeThread(_ context.Context, params appwire.ThreadResumeParams) (appwire.ThreadResumeResponse, error) {
-	s.resumeCount.Add(1)
-	return appwire.ThreadResumeResponse{
-		Thread: appwire.Thread{
-			ID:        "sess-pr",
-			SessionID: "sess-pr",
-			Status:    appwire.ThreadStatus{Type: appwire.ThreadStatusNotLoaded},
-			Evener:    appwire.EvenerThread{Ref: params.Ref, InstanceID: "inst-pr"},
-		},
-	}, nil
-}
-
-func (s *remotePostResumeColdSource) StartTurn(_ context.Context, params appwire.TurnStartParams) (appwire.TurnStartResponse, error) {
-	s.startCount.Add(1)
-	if !params.RequireIdle {
-		return appwire.TurnStartResponse{}, errors.New("StartTurn must carry RequireIdle=true")
-	}
-	// Simulate a remote peer whose daemon exited cleanly during RequireIdle start:
-	// bare isDeadSessionError must stay retryable (NOT ErrTargetMissing).
-	return appwire.TurnStartResponse{}, appwire.SessionUnavailable("thread not found: sess-pr")
-}
-
 func TestScheduleAdapter_SavedFallbackNeverDefeatsBusyGate(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 25*time.Second)
 	defer cancel()
 
 	t.Run("live_ask_resting_local_transient_read_error_defers_without_answering_ask", func(t *testing.T) {
-		prov := &scheduleScriptedProvider{
-			handler: func(_ context.Context, callIndex int, _ llm.Request) (llm.Response, error) {
-				if callIndex == 0 {
-					return scheduleAskUserResponse("call_busy_ask", "Proceed?"), nil
-				}
-				return activityRelayTool("communicate", map[string]any{"message": "must-not-run", "next": "send_and_end_turn"}), nil
-			},
-		}
-
+		prov := newAskOnceProvider("call_busy_ask", "Proceed?")
 		f := newScheduleAdapterFixture(t, prov)
-		daemon := newScheduleTestDaemon(t, f.stateDir, f.workDir, false, prov)
-		f.spawner.addExistingDaemon(daemon)
+		daemon := startAskRestingDaemon(ctx, t, f, "mut-busy-ask-setup")
 		targetRef := daemon.ref
 		sessionID := daemon.entry.SessionID
 
-		t0, err := f.adapter.ReadTarget(ctx, targetRef)
-		if err != nil || !t0.Exists || t0.Busy {
-			t.Fatalf("initial ReadTarget = (%+v, %v), want idle", t0, err)
-		}
-		if _, err := f.adapter.StartTurn(ctx, schedule.TurnInput{
-			Ref:                targetRef,
-			ExpectedInstanceID: t0.InstanceID,
-			ClientMutationID:   "mut-busy-ask-setup",
-			Input:              "ask user",
-		}); err != nil {
-			t.Fatalf("setup StartTurn: %v", err)
-		}
-		testwait.Until(t, "session rests on ask_user", func() bool {
-			if !daemon.currentSession().HasPendingAsk() {
-				return false
-			}
-			daemon.mu.Lock()
-			inFlight := daemon.turnDone != nil
-			daemon.mu.Unlock()
-			if inFlight {
-				return false
-			}
-			tgt, readErr := f.adapter.ReadTarget(ctx, targetRef)
-			return readErr == nil && tgt.Busy && tgt.ActiveTurnID == ""
-		})
 		// Index in Past so readCore WOULD fall back to saved history when LiveOnly=false.
 		f.cfg.Past.RefreshOne(sessionID)
 
@@ -3619,38 +3060,22 @@ func TestScheduleAdapter_SavedFallbackNeverDefeatsBusyGate(t *testing.T) {
 		faultSrc := &faultReadSource{LocalDaemonSource: f.source}
 		faultSrc.setReadErr(appwire.SessionUnavailable("local daemon unavailable: connection reset"))
 		f.sources.Add(faultSrc)
-		f.operations.sources = f.sources
-		f.adapter.sources = f.sources
 
 		if tgt, readErr := f.adapter.ReadTarget(ctx, targetRef); readErr == nil {
 			t.Fatalf("ReadTarget(live ask + transient read err) = (%+v, nil), want error (must not serve saved fallback as idle)", tgt)
 		}
 
 		// Full Loop tick must defer without sending input into the ask.
-		schedDir := filepath.Join(f.root, "schedules")
-		if err := os.MkdirAll(schedDir, 0o700); err != nil {
-			t.Fatal(err)
-		}
 		slot := time.Date(2026, 12, 7, 8, 0, 0, 0, time.UTC)
-		f.adapter.now = func() time.Time { return slot.Add(time.Minute) }
-		jobTOML := fmt.Sprintf(`
+		h := f.newLoop(t, slot.Add(time.Minute))
+		h.writeJob("busy-ask-job", fmt.Sprintf(`
 cron = "0 8 * * *"
 timezone = "UTC"
 session = %q
 prompt = "SCHEDULED-PROMPT-MUST-NOT-ANSWER-ASK"
 created_at = "2026-12-07T07:00:00Z"
-`, targetRef)
-		jobPath := filepath.Join(schedDir, "busy-ask-job.toml")
-		if err := os.WriteFile(jobPath, []byte(jobTOML), 0o600); err != nil {
-			t.Fatal(err)
-		}
-		anchor := slot.Add(-time.Hour)
-		if err := os.Chtimes(jobPath, anchor, anchor); err != nil {
-			t.Fatal(err)
-		}
-		store := schedule.NewStore(filepath.Join(schedDir, "state.json"))
-		loop := schedule.NewLoop(schedDir, store, f.adapter)
-		if err := loop.Tick(ctx); err != nil {
+`, targetRef), slot.Add(-time.Hour))
+		if err := h.loop.Tick(ctx); err != nil {
 			t.Fatalf("Tick: %v", err)
 		}
 		if got := prov.callCount(); got != 1 {
@@ -3659,18 +3084,33 @@ created_at = "2026-12-07T07:00:00Z"
 		if !daemon.currentSession().HasPendingAsk() {
 			t.Fatal("pending ask_user was answered despite transient live read error")
 		}
-		st, _ := store.Load()
-		if js := st.Jobs["busy-ask-job"]; js == nil || js.ActiveRun == nil || js.ActiveRun.Status != schedule.StatusClaimed {
+		if js := h.loadJob("busy-ask-job"); js == nil || js.ActiveRun == nil || js.ActiveRun.Status != schedule.StatusClaimed {
 			t.Fatalf("busy-ask-job state = %+v, want deferred StatusClaimed", js)
 		}
 	})
 
 	t.Run("remote_post_resume_daemonless_fallback_refuses_to_send_input", func(t *testing.T) {
 		f := newScheduleAdapterFixture(t, nil)
-		remoteSrc := &remotePostResumeColdSource{id: "peer-clean-exit"}
-		f.sources.Add(remoteSrc)
-		f.operations.sources = f.sources
-		f.adapter.sources = f.sources
+		var startCount atomic.Int32
+		f.sources.Add(&scriptedSource{
+			id: "peer-clean-exit",
+			onRead: func(_ context.Context, params appwire.ThreadReadParams) (appwire.ThreadReadResponse, error) {
+				return stubThreadReadResp(appwire.DaemonlessBootGeneration, "sess-pr", params.Ref, "inst-pr", appwire.ThreadStatusNotLoaded), nil
+			},
+			onResume: func(_ context.Context, params appwire.ThreadResumeParams) (appwire.ThreadResumeResponse, error) {
+				resp := stubThreadReadResp("", "sess-pr", params.Ref, "inst-pr", appwire.ThreadStatusNotLoaded)
+				return appwire.ThreadResumeResponse{Thread: resp.Thread}, nil
+			},
+			onStart: func(_ context.Context, params appwire.TurnStartParams) (appwire.TurnStartResponse, error) {
+				startCount.Add(1)
+				if !params.RequireIdle {
+					return appwire.TurnStartResponse{}, errors.New("StartTurn must carry RequireIdle=true")
+				}
+				// Simulate a remote peer whose daemon exited cleanly during RequireIdle start:
+				// bare isDeadSessionError must stay retryable (NOT ErrTargetMissing).
+				return appwire.TurnStartResponse{}, appwire.SessionUnavailable("thread not found: sess-pr")
+			},
+		})
 
 		_, err := f.adapter.StartTurn(ctx, schedule.TurnInput{
 			Ref:                "peer-clean-exit:sess-pr",
@@ -3684,7 +3124,7 @@ created_at = "2026-12-07T07:00:00Z"
 		if errors.Is(err, schedule.ErrTargetMissing) || errors.Is(err, schedule.ErrLaunchRejected) {
 			t.Fatalf("StartTurn(remote clean exit) err = %v, want transient/retryable error (not ErrTargetMissing)", err)
 		}
-		if got := remoteSrc.startCount.Load(); got != 1 {
+		if got := startCount.Load(); got != 1 {
 			t.Fatalf("StartTurn calls = %d, want 1", got)
 		}
 	})
@@ -3695,9 +3135,7 @@ created_at = "2026-12-07T07:00:00Z"
 		daemon := newScheduleTestDaemon(t, f.stateDir, f.workDir, true, prov)
 		f.spawner.addExistingDaemon(daemon)
 		targetRef := daemon.ref
-		sessionID := daemon.entry.SessionID
-		f.spawner.stopDaemon(sessionID)
-		f.cfg.Past.RefreshOne(sessionID)
+		f.stopAndIndexDaemon(daemon.entry.SessionID)
 
 		tgt, err := f.adapter.ReadTarget(ctx, targetRef)
 		if err != nil || !tgt.Exists || tgt.Busy {
@@ -3726,23 +3164,10 @@ func TestScheduleAdapter_ReadTargetGatesUnconfirmedLocalDeadSession(t *testing.T
 	// Stage a live unconfirmed rendezvous claim so Roster.Refresh succeeds
 	// (no refreshErr) while len(Unconfirmed) == 1 makes rosterEstablishesAbsence
 	// false and readCore returns raw isDeadSessionError when Past has no entry.
-	runDir := t.TempDir()
-	writeRendezvous(t, runDir, rendezvous.Entry{
-		PID:       1007,
-		Protocol:  appwire.ProtocolVersion,
-		Endpoint:  "ws://127.0.0.1:1/rpc",
-		SessionID: "unrelated-unconfirmed",
-		ThreadID:  "unrelated-unconfirmed",
+	f.applyCfg(func(cfg *hubcore.WebConfig) {
+		cfg.StateDir = ""
+		cfg.Roster = newUnconfirmedClaimRoster(t, 1007)
 	})
-	incompleteRoster := liveClaimRoster(runDir, &fakeProber{shouldFail: true})
-	incompleteRoster.Refresh()
-	if len(incompleteRoster.UnconfirmedEntries()) != 1 {
-		t.Fatalf("UnconfirmedEntries = %d, want 1", len(incompleteRoster.UnconfirmedEntries()))
-	}
-	f.cfg.StateDir = ""
-	f.cfg.Roster = incompleteRoster
-	f.operations.cfg = f.cfg
-	f.adapter.cfg = f.cfg
 
 	// 1. Unconfirmed roster scan + no Past entry -> ReadTarget must defer (error),
 	// never returning Exists:false.
@@ -3751,15 +3176,10 @@ func TestScheduleAdapter_ReadTargetGatesUnconfirmedLocalDeadSession(t *testing.T
 	}
 
 	// End-to-end: a sticky job must NOT recreate or abandon TargetSession on a roster blip.
-	schedDir := filepath.Join(f.root, "schedules")
-	if err := os.MkdirAll(schedDir, 0o700); err != nil {
-		t.Fatal(err)
-	}
 	slot := time.Date(2026, 12, 7, 8, 0, 0, 0, time.UTC)
 	anchor := slot.Add(-time.Hour)
-	f.adapter.now = func() time.Time { return slot.Add(time.Minute) }
-	jobPath := filepath.Join(schedDir, "unconfirmed-sticky.toml")
-	jobTOML := `
+	h := f.newLoop(t, slot.Add(time.Minute))
+	h.writeJob("unconfirmed-sticky", `
 cron = "0 8 * * *"
 timezone = "UTC"
 session = "sticky"
@@ -3767,35 +3187,19 @@ model = "anthropic/claude-sonnet-4.5"
 cwd = "/srv/repo"
 prompt = "go"
 created_at = "2026-12-07T07:00:00Z"
-`
-	if err := os.WriteFile(jobPath, []byte(jobTOML), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Chtimes(jobPath, anchor, anchor); err != nil {
-		t.Fatal(err)
-	}
-	store := schedule.NewStore(filepath.Join(schedDir, "state.json"))
-	if err := store.Save(schedule.State{
-		Version: schedule.StateVersion,
-		Jobs: map[string]*schedule.JobState{
-			"unconfirmed-sticky": {LastSlot: anchor, TargetSession: ref},
-		},
-	}); err != nil {
-		t.Fatal(err)
-	}
-	loop := schedule.NewLoop(schedDir, store, f.adapter)
-	if err := loop.Tick(ctx); err != nil {
+`, anchor)
+	h.saveJobs(map[string]*schedule.JobState{
+		"unconfirmed-sticky": {LastSlot: anchor, TargetSession: ref},
+	})
+	if err := h.loop.Tick(ctx); err != nil {
 		t.Fatalf("Tick(sticky with unconfirmed roster): %v", err)
 	}
-	st, _ := store.Load()
-	if js := st.Jobs["unconfirmed-sticky"]; js == nil || js.TargetSession != ref || js.ActiveRun == nil || js.ActiveRun.Status != schedule.StatusClaimed || js.ActiveRun.TargetRecreated {
+	if js := h.loadJob("unconfirmed-sticky"); js == nil || js.TargetSession != ref || js.ActiveRun == nil || js.ActiveRun.Status != schedule.StatusClaimed || js.ActiveRun.TargetRecreated {
 		t.Fatalf("unconfirmed-sticky after unconfirmed roster blip = %+v, want TargetSession=%q and deferred StatusClaimed without recreation", js, ref)
 	}
 
 	// 2. Roster-confirmed absence + no Past entry -> Exists: false, nil err.
-	f.cfg.Roster = hubcore.NewRoster("", nil)
-	f.operations.cfg = f.cfg
-	f.adapter.cfg = f.cfg
+	f.applyCfg(func(cfg *hubcore.WebConfig) { cfg.Roster = hubcore.NewRoster("", nil) })
 	tgt, err := f.adapter.ReadTarget(ctx, ref)
 	if err != nil || tgt.Exists {
 		t.Fatalf("ReadTarget(confirmed absence) = (%+v, %v), want Exists=false, nil err", tgt, err)
@@ -3819,43 +3223,27 @@ type deepHistorySource struct {
 func (s *deepHistorySource) ID() string { return s.id }
 
 func (s *deepHistorySource) ReadThread(_ context.Context, params appwire.ThreadReadParams) (appwire.ThreadReadResponse, error) {
+	turns := []appwire.Turn{{ID: "turn-newest", Status: appwire.TurnStatusCompleted}}
 	if params.ItemsView == appwire.ItemsViewOutline {
 		s.sawOutlineView.Store(true)
 		s.sawOutlineLimit.Store(int32(params.ItemLimit))
 		if s.outlineUnsupported {
 			return appwire.ThreadReadResponse{}, appwire.OutlineUnsupported()
 		}
-		turns := []appwire.Turn{{ID: "turn-newest", Status: appwire.TurnStatusCompleted}}
 		if s.deepTurnID != "" {
 			turns = append(turns, appwire.Turn{ID: s.deepTurnID, Status: s.deepTurnStatus})
 		}
-		return appwire.ThreadReadResponse{
-			BootGeneration: "live-deep",
-			Thread: appwire.Thread{
-				ID:        "sess-deep",
-				SessionID: "sess-deep",
-				Status:    appwire.ThreadStatus{Type: appwire.ThreadStatusIdle},
-				Evener:    appwire.EvenerThread{Ref: params.Ref, InstanceID: "inst-deep", ActiveTurnID: s.activeTurnID},
-				Turns:     turns,
-			},
-		}, nil
+		resp := stubThreadReadResp("live-deep", "sess-deep", params.Ref, "inst-deep", appwire.ThreadStatusIdle, turns...)
+		resp.Thread.Evener.ActiveTurnID = s.activeTurnID
+		return resp, nil
 	}
 	// Legacy full view: only newest 40-item page is returned, older pages behind cursor.
-	older := ""
+	resp := stubThreadReadResp("live-deep", "sess-deep", params.Ref, "inst-deep", appwire.ThreadStatusIdle, turns...)
+	resp.Thread.Evener.ActiveTurnID = s.activeTurnID
 	if s.totalFullPages > 0 {
-		older = "page-1"
+		resp.OlderCursor = "page-1"
 	}
-	return appwire.ThreadReadResponse{
-		BootGeneration: "live-deep",
-		OlderCursor:    older,
-		Thread: appwire.Thread{
-			ID:        "sess-deep",
-			SessionID: "sess-deep",
-			Status:    appwire.ThreadStatus{Type: appwire.ThreadStatusIdle},
-			Evener:    appwire.EvenerThread{Ref: params.Ref, InstanceID: "inst-deep", ActiveTurnID: s.activeTurnID},
-			Turns:     []appwire.Turn{{ID: "turn-newest", Status: appwire.TurnStatusCompleted}},
-		},
-	}, nil
+	return resp, nil
 }
 
 func (s *deepHistorySource) ListTurns(_ context.Context, params appwire.ThreadTurnsListParams) (appwire.ThreadTurnsListResponse, error) {
@@ -3889,8 +3277,6 @@ func TestScheduleAdapter_PollTurnDeepHistoryAndPaginationCap(t *testing.T) {
 			totalFullPages: 25, // beyond old 20-page full-view cap
 		}
 		f.sources.Add(src)
-		f.operations.sources = f.sources
-		f.adapter.sources = f.sources
 
 		rs, err := f.adapter.PollTurn(ctx, "peer-deep-out:sess-deep", "sess-deep", "turn-deep-completed")
 		if err != nil {
@@ -3914,8 +3300,6 @@ func TestScheduleAdapter_PollTurnDeepHistoryAndPaginationCap(t *testing.T) {
 			totalFullPages:     30, // beyond maxSavedTurnPollPages even on fallback
 		}
 		f.sources.Add(src)
-		f.operations.sources = f.sources
-		f.adapter.sources = f.sources
 
 		rs, err := f.adapter.PollTurn(ctx, "peer-deep-cap:sess-deep", "sess-deep", "turn-way-too-old")
 		if err != nil {
@@ -3937,8 +3321,6 @@ func TestScheduleAdapter_PollTurnDeepHistoryAndPaginationCap(t *testing.T) {
 			totalFullPages: 25,
 		}
 		f.sources.Add(src)
-		f.operations.sources = f.sources
-		f.adapter.sources = f.sources
 
 		rs, err := f.adapter.PollTurn(ctx, "peer-deep-live:sess-deep", "sess-deep", "turn-still-active")
 		if err != nil || rs.Status != schedule.StatusRunning || rs.DaemonDead {
@@ -3949,47 +3331,33 @@ func TestScheduleAdapter_PollTurnDeepHistoryAndPaginationCap(t *testing.T) {
 		}
 
 		// Past max_run, Loop interrupts the genuinely active turn.
-		schedDir := filepath.Join(f.root, "schedules")
-		if err := os.MkdirAll(schedDir, 0o700); err != nil {
-			t.Fatal(err)
-		}
 		slot := time.Date(2026, 12, 7, 8, 0, 0, 0, time.UTC)
-		f.adapter.now = func() time.Time { return slot.Add(2 * time.Hour) }
-		jobTOML := `
+		h := f.newLoop(t, slot.Add(2*time.Hour))
+		h.writeJob("deep-live-job", `
 cron = "0 8 * * *"
 timezone = "UTC"
 session = "peer-deep-live:sess-deep"
 prompt = "go"
 max_run = "1h"
 created_at = "2026-12-07T07:00:00Z"
-`
-		if err := os.WriteFile(filepath.Join(schedDir, "deep-live-job.toml"), []byte(jobTOML), 0o600); err != nil {
-			t.Fatal(err)
-		}
-		store := schedule.NewStore(filepath.Join(schedDir, "state.json"))
-		if err := store.Save(schedule.State{
-			Version: schedule.StateVersion,
-			Jobs: map[string]*schedule.JobState{
-				"deep-live-job": {
-					LastSlot: slot,
-					ActiveRun: &schedule.Run{
-						RunID:      "run_deep_live",
-						Slot:       slot,
-						Status:     schedule.StatusRunning,
-						Ref:        "peer-deep-live:sess-deep",
-						SessionID:  "sess-deep",
-						InstanceID: "inst-deep",
-						TurnID:     "turn-still-active",
-						Attempt:    1,
-						StartedAt:  slot,
-					},
+`, time.Time{})
+		h.saveJobs(map[string]*schedule.JobState{
+			"deep-live-job": {
+				LastSlot: slot,
+				ActiveRun: &schedule.Run{
+					RunID:      "run_deep_live",
+					Slot:       slot,
+					Status:     schedule.StatusRunning,
+					Ref:        "peer-deep-live:sess-deep",
+					SessionID:  "sess-deep",
+					InstanceID: "inst-deep",
+					TurnID:     "turn-still-active",
+					Attempt:    1,
+					StartedAt:  slot,
 				},
 			},
-		}); err != nil {
-			t.Fatal(err)
-		}
-		loop := schedule.NewLoop(schedDir, store, f.adapter)
-		if err := loop.Tick(ctx); err != nil {
+		})
+		if err := h.loop.Tick(ctx); err != nil {
 			t.Fatalf("Tick(max_run active): %v", err)
 		}
 		if got := src.interruptCalls.Load(); got != 1 {
@@ -4009,8 +3377,7 @@ func TestScheduleAdapter_ReadTargetRejectsUnconfirmedColdFallbackAfterRefresh(t 
 	sessionID := daemon.entry.SessionID
 	targetRef := daemon.ref
 	// Stop daemon and index in Past so readCore(LiveOnly=false) serves a saved cold projection.
-	f.spawner.stopDaemon(sessionID)
-	f.cfg.Past.RefreshOne(sessionID)
+	f.stopAndIndexDaemon(sessionID)
 
 	// Stale roster starts empty (appears absent during LiveOnly:true probe).
 	// During the LiveOnly:false re-read's roster refresh, a malformed claim
@@ -4019,10 +3386,10 @@ func TestScheduleAdapter_ReadTargetRejectsUnconfirmedColdFallbackAfterRefresh(t 
 	runDir := t.TempDir()
 	roster := hubcore.NewRoster(runDir, nil).SetProcessAlive(func(int) bool { return true })
 	roster.Refresh()
-	f.cfg.StateDir = ""
-	f.cfg.Roster = roster
-	f.operations.cfg = f.cfg
-	f.adapter.cfg = f.cfg
+	f.applyCfg(func(cfg *hubcore.WebConfig) {
+		cfg.StateDir = ""
+		cfg.Roster = roster
+	})
 
 	prevRefresh := hubRosterRefresh
 	var refreshCalls atomic.Int32
@@ -4060,52 +3427,18 @@ func TestScheduleAdapter_StartTurnReverifiesLocalLiveBusyBeforeSendingInput(t *t
 	defer cancel()
 
 	t.Run("local_live_ask_resting_refused_by_StartTurn_even_with_valid_instance_id", func(t *testing.T) {
-		prov := &scheduleScriptedProvider{
-			handler: func(_ context.Context, callIndex int, _ llm.Request) (llm.Response, error) {
-				if callIndex == 0 {
-					return scheduleAskUserResponse("call_local_live_ask", "Approve?"), nil
-				}
-				return activityRelayTool("communicate", map[string]any{"message": "must-not-run", "next": "send_and_end_turn"}), nil
-			},
-		}
-
+		prov := newAskOnceProvider("call_local_live_ask", "Approve?")
 		f := newScheduleAdapterFixture(t, prov)
-		daemon := newScheduleTestDaemon(t, f.stateDir, f.workDir, false, prov)
-		f.spawner.addExistingDaemon(daemon)
+		daemon := startAskRestingDaemon(ctx, t, f, "mut-local-live-setup")
 		targetRef := daemon.ref
-
-		t0, err := f.adapter.ReadTarget(ctx, targetRef)
-		if err != nil || !t0.Exists || t0.Busy {
-			t.Fatalf("initial ReadTarget = (%+v, %v), want idle", t0, err)
-		}
-		if _, err := f.adapter.StartTurn(ctx, schedule.TurnInput{
-			Ref:                targetRef,
-			ExpectedInstanceID: t0.InstanceID,
-			ClientMutationID:   "mut-local-live-setup",
-			Input:              "ask user",
-		}); err != nil {
-			t.Fatalf("setup StartTurn: %v", err)
-		}
-		testwait.Until(t, "local session rests on ask_user", func() bool {
-			if !daemon.currentSession().HasPendingAsk() {
-				return false
-			}
-			daemon.mu.Lock()
-			inFlight := daemon.turnDone != nil
-			daemon.mu.Unlock()
-			if inFlight {
-				return false
-			}
-			tgt, readErr := f.adapter.ReadTarget(ctx, targetRef)
-			return readErr == nil && tgt.Busy && tgt.ActiveTurnID == ""
-		})
+		instID := daemon.entry.InstanceID
 
 		// Simulate a stale/idle-looking loop ReadTarget calling StartTurn directly
 		// with the valid live InstanceID: StartTurn must re-verify live state and
 		// refuse with ErrTargetBusy without delivering input into the ask.
 		if _, err := f.adapter.StartTurn(ctx, schedule.TurnInput{
 			Ref:                targetRef,
-			ExpectedInstanceID: t0.InstanceID,
+			ExpectedInstanceID: instID,
 			ClientMutationID:   "mut-local-live-blocked",
 			Input:              "MUST-NOT-ANSWER-ASK",
 		}); !errors.Is(err, schedule.ErrTargetBusy) {
@@ -4123,11 +3456,9 @@ func TestScheduleAdapter_StartTurnReverifiesLocalLiveBusyBeforeSendingInput(t *t
 		faultSrc := &faultReadSource{LocalDaemonSource: f.source}
 		faultSrc.setReadErr(appwire.SessionUnavailable("local daemon unavailable: connection reset"))
 		f.sources.Add(faultSrc)
-		f.operations.sources = f.sources
-		f.adapter.sources = f.sources
 		if _, err := f.adapter.StartTurn(ctx, schedule.TurnInput{
 			Ref:                targetRef,
-			ExpectedInstanceID: t0.InstanceID,
+			ExpectedInstanceID: instID,
 			ClientMutationID:   "mut-local-live-defer",
 			Input:              "MUST-NOT-ANSWER-ON-READ-ERR",
 		}); err == nil {
@@ -4168,206 +3499,150 @@ func TestScheduleAdapter_RemotePollTurnDefersOnUnconfirmedServingFacts(t *testin
 	var reply appwire.ThreadHistoryReadResponse
 	var olderPeer bool
 
-	remoteSrv := appserver.NewServer(appserver.ServerConfig{ServerName: "remote-serving-facts", Version: "test", SourceID: "local"})
-	t.Cleanup(func() { _ = remoteSrv.Shutdown(context.Background()) })
-	appserver.HandleTyped(remoteSrv.Router(), appwire.MethodThreadHistoryRead, func(_ context.Context, _ appwire.ThreadReadParams) (appwire.ThreadHistoryReadResponse, error) {
-		mu.Lock()
-		defer mu.Unlock()
-		if olderPeer {
-			return appwire.ThreadHistoryReadResponse{}, appwire.MethodNotFound(appwire.MethodThreadHistoryRead)
-		}
-		return reply, nil
-	})
-	appserver.HandleTyped(remoteSrv.Router(), appwire.MethodThreadRead, func(_ context.Context, _ appwire.ThreadReadParams) (appwire.ThreadReadResponse, error) {
-		mu.Lock()
-		defer mu.Unlock()
-		return reply.ThreadReadResponse, nil
-	})
-	remoteHTTP := httptest.NewServer(http.HandlerFunc(remoteSrv.ServeWebSocket))
-	t.Cleanup(func() {
-		remoteHTTP.CloseClientConnections()
-		remoteHTTP.Close()
-	})
-	remoteClient := dialHubRPC(t, remoteHTTP)
-	t.Cleanup(func() { _ = remoteClient.Close() })
-	mustInitializeHubClient(t, remoteClient)
-
 	f := newScheduleAdapterFixture(t, nil)
-	remoteSrc := appsource.NewRemoteHubSource("peer-w1", nil, func(context.Context, string) (*appwire.Client, error) {
-		return remoteClient, nil
+	attachStubRemoteHub(t, f, "peer-facts", func(srv *appserver.Server) {
+		appserver.HandleTyped(srv.Router(), appwire.MethodThreadHistoryRead, func(_ context.Context, _ appwire.ThreadReadParams) (appwire.ThreadHistoryReadResponse, error) {
+			mu.Lock()
+			defer mu.Unlock()
+			if olderPeer {
+				return appwire.ThreadHistoryReadResponse{}, appwire.MethodNotFound(appwire.MethodThreadHistoryRead)
+			}
+			return reply, nil
+		})
+		appserver.HandleTyped(srv.Router(), appwire.MethodThreadRead, func(_ context.Context, _ appwire.ThreadReadParams) (appwire.ThreadReadResponse, error) {
+			mu.Lock()
+			defer mu.Unlock()
+			return reply.ThreadReadResponse, nil
+		})
 	})
-	remoteSrc.SetHostOnline(func() bool { return true })
-	f.sources.Add(remoteSrc)
-	f.operations.sources = f.sources
-	f.adapter.sources = f.sources
 
-	const ref = "peer-w1:sess-w1"
+	const ref = "peer-facts:sess-facts"
 
-	// 1. Remote hub fell back to saved history after a transient live-read error
-	// (FallbackReason: "live-read-failed") and the turn is not terminal yet -> MUST defer.
-	mu.Lock()
-	reply = appwire.HistoryReadResponse(appwire.ThreadReadResponse{
-		BootGeneration: appwire.DaemonlessBootGeneration,
-		Thread: appwire.Thread{
-			ID:        "sess-w1",
-			SessionID: "sess-w1",
-			Status:    appwire.ThreadStatus{Type: appwire.ThreadStatusNotLoaded},
-			Evener:    appwire.EvenerThread{Ref: "local:sess-w1", InstanceID: "inst-w1"},
-			Turns:     []appwire.Turn{{ID: "turn-w1", Status: appwire.TurnStatusInProgress}},
-		},
-		ServingFacts: &appwire.HistoryServingFacts{
-			ServedFrom:     "saved-index",
-			FallbackReason: "live-read-failed",
-			AsOf:           "2026-12-08T17:00:00Z",
-		},
-	})
-	mu.Unlock()
-	if rs, err := f.adapter.PollTurn(ctx, ref, "sess-w1", "turn-w1"); err == nil || rs.DaemonDead || rs.Status == schedule.StatusInterrupted {
-		t.Fatalf("PollTurn(remote live-read-failed non-terminal) = (%+v, %v), want retryable error (defer)", rs, err)
-	}
-
-	// 2. Same FallbackReason: "live-read-failed", but saved history carries a terminal
-	// outcome -> MUST settle with that terminal outcome.
-	mu.Lock()
-	reply.Thread.Turns = []appwire.Turn{{ID: "turn-w1", Status: appwire.TurnStatusCompleted}}
-	mu.Unlock()
-	if rs, err := f.adapter.PollTurn(ctx, ref, "sess-w1", "turn-w1"); err != nil || rs.Status != schedule.StatusSucceeded {
-		t.Fatalf("PollTurn(remote live-read-failed terminal saved) = (%+v, %v), want StatusSucceeded", rs, err)
-	}
-
-	// 3. Sessionless ThreadStatusRestartRequired (BootGeneration "", no turns) -> MUST defer,
-	// never fall through to bottom StatusInterrupted.
-	mu.Lock()
-	reply = appwire.HistoryReadResponse(appwire.ThreadReadResponse{
-		BootGeneration: "",
-		Thread: appwire.Thread{
-			ID:        "sess-w1",
-			SessionID: "sess-w1",
-			Status:    appwire.ThreadStatus{Type: appwire.ThreadStatusRestartRequired},
-			Evener:    appwire.EvenerThread{Ref: "local:sess-w1"},
-		},
-		ServingFacts: &appwire.HistoryServingFacts{
-			ServedFrom: "live-daemon",
-			AsOf:       "2026-12-08T17:00:00Z",
-		},
-	})
-	mu.Unlock()
-	if rs, err := f.adapter.PollTurn(ctx, ref, "sess-w1", "turn-w1"); err == nil || rs.DaemonDead || rs.Status == schedule.StatusInterrupted {
-		t.Fatalf("PollTurn(remote restart-required) = (%+v, %v), want retryable error (defer)", rs, err)
-	}
-
-	// 4. Roster-confirmed archived remote session (FallbackReason == "") -> settles DaemonDead:true.
-	mu.Lock()
-	reply = appwire.HistoryReadResponse(appwire.ThreadReadResponse{
-		BootGeneration: appwire.DaemonlessBootGeneration,
-		Thread: appwire.Thread{
-			ID:        "sess-w1",
-			SessionID: "sess-w1",
-			Status:    appwire.ThreadStatus{Type: appwire.ThreadStatusNotLoaded},
-			Evener:    appwire.EvenerThread{Ref: "local:sess-w1"},
-		},
-		ServingFacts: &appwire.HistoryServingFacts{
-			ServedFrom: "saved-index",
-			AsOf:       "2026-12-08T17:00:00Z",
-		},
-	})
-	mu.Unlock()
-	if rs, err := f.adapter.PollTurn(ctx, ref, "sess-w1", "turn-w1"); err != nil || !rs.DaemonDead {
-		t.Fatalf("PollTurn(remote confirmed archived) = (%+v, %v), want DaemonDead=true, nil err", rs, err)
-	}
-
-	// 5. Older remote peer without MethodThreadHistoryRead (ServingFactsUnavailableReason: "older-source")
-	// with daemonless projection and no terminal turn -> MUST defer.
-	mu.Lock()
-	olderPeer = true
-	mu.Unlock()
-	if rs, err := f.adapter.PollTurn(ctx, ref, "sess-w1", "turn-w1"); err == nil || rs.DaemonDead {
-		t.Fatalf("PollTurn(older remote peer daemonless non-terminal) = (%+v, %v), want retryable error (defer)", rs, err)
-	}
-}
-
-type remoteResumeRequiredSource struct {
-	appsource.Source
-	id             string
-	resumeRequired bool
-	resumeCount    atomic.Int32
-	startCount     atomic.Int32
-}
-
-func (s *remoteResumeRequiredSource) ID() string { return s.id }
-
-func (s *remoteResumeRequiredSource) SubscribeThread(ctx context.Context, _ appwire.ThreadReadParams) (<-chan appwire.Notification, error) {
-	ch := make(chan appwire.Notification)
-	go func() {
-		<-ctx.Done()
-		close(ch)
-	}()
-	return ch, nil
-}
-
-func (s *remoteResumeRequiredSource) ReadThread(_ context.Context, params appwire.ThreadReadParams) (appwire.ThreadReadResponse, error) {
-	if s.resumeCount.Load() > 0 {
-		return appwire.ThreadReadResponse{
-			BootGeneration: "live-resumed",
-			Thread: appwire.Thread{
-				ID:        "sess-fs",
-				SessionID: "sess-fs",
-				Status:    appwire.ThreadStatus{Type: appwire.ThreadStatusIdle},
-				Evener:    appwire.EvenerThread{Ref: params.Ref, InstanceID: "inst-live-resumed"},
-			},
-		}, nil
-	}
-	return appwire.ThreadReadResponse{
-		BootGeneration: appwire.DaemonlessBootGeneration,
-		Thread: appwire.Thread{
-			ID:        "sess-fs",
-			SessionID: "sess-fs",
-			Status:    appwire.ThreadStatus{Type: appwire.ThreadStatusNotLoaded},
-			Evener: appwire.EvenerThread{
-				Ref:            params.Ref,
-				InstanceID:     "sess-fs",
-				ResumeRequired: s.resumeRequired,
+	cases := []struct {
+		name      string
+		reply     appwire.ThreadHistoryReadResponse
+		olderPeer bool
+		check     func(t *testing.T, rs schedule.RunStatus, err error)
+	}{
+		{
+			name: "live_read_failed_non_terminal_defers",
+			reply: stubHistoryResp(
+				stubThreadReadResp(appwire.DaemonlessBootGeneration, "sess-facts", "local:sess-facts", "inst-facts", appwire.ThreadStatusNotLoaded,
+					appwire.Turn{ID: "turn-facts", Status: appwire.TurnStatusInProgress}),
+				"saved-index", "live-read-failed",
+			),
+			check: func(t *testing.T, rs schedule.RunStatus, err error) {
+				if err == nil || rs.DaemonDead || rs.Status == schedule.StatusInterrupted {
+					t.Fatalf("PollTurn = (%+v, %v), want retryable error (defer)", rs, err)
+				}
 			},
 		},
-	}, nil
-}
-
-func (s *remoteResumeRequiredSource) ResumeThread(_ context.Context, params appwire.ThreadResumeParams) (appwire.ThreadResumeResponse, error) {
-	s.resumeCount.Add(1)
-	return appwire.ThreadResumeResponse{
-		Thread: appwire.Thread{
-			ID:        "sess-fs",
-			SessionID: "sess-fs",
-			Status:    appwire.ThreadStatus{Type: appwire.ThreadStatusIdle},
-			Evener:    appwire.EvenerThread{Ref: params.Ref, InstanceID: "inst-live-resumed"},
+		{
+			name: "live_read_failed_terminal_saved_settles",
+			reply: stubHistoryResp(
+				stubThreadReadResp(appwire.DaemonlessBootGeneration, "sess-facts", "local:sess-facts", "inst-facts", appwire.ThreadStatusNotLoaded,
+					appwire.Turn{ID: "turn-facts", Status: appwire.TurnStatusCompleted}),
+				"saved-index", "live-read-failed",
+			),
+			check: func(t *testing.T, rs schedule.RunStatus, err error) {
+				if err != nil || rs.Status != schedule.StatusSucceeded {
+					t.Fatalf("PollTurn = (%+v, %v), want StatusSucceeded", rs, err)
+				}
+			},
 		},
-	}, nil
-}
+		{
+			name: "sessionless_restart_required_defers",
+			reply: stubHistoryResp(
+				stubThreadReadResp("", "sess-facts", "local:sess-facts", "", appwire.ThreadStatusRestartRequired),
+				"live-daemon", "",
+			),
+			check: func(t *testing.T, rs schedule.RunStatus, err error) {
+				if err == nil || rs.DaemonDead || rs.Status == schedule.StatusInterrupted {
+					t.Fatalf("PollTurn = (%+v, %v), want retryable error (defer)", rs, err)
+				}
+			},
+		},
+		{
+			name: "confirmed_archived_settles_daemon_dead",
+			reply: stubHistoryResp(
+				stubThreadReadResp(appwire.DaemonlessBootGeneration, "sess-facts", "local:sess-facts", "", appwire.ThreadStatusNotLoaded),
+				"saved-index", "",
+			),
+			check: func(t *testing.T, rs schedule.RunStatus, err error) {
+				if err != nil || !rs.DaemonDead {
+					t.Fatalf("PollTurn = (%+v, %v), want DaemonDead=true, nil err", rs, err)
+				}
+			},
+		},
+		{
+			name:      "older_peer_daemonless_non_terminal_defers",
+			olderPeer: true,
+			reply: stubHistoryResp(
+				stubThreadReadResp(appwire.DaemonlessBootGeneration, "sess-facts", "local:sess-facts", "", appwire.ThreadStatusNotLoaded),
+				"saved-index", "",
+			),
+			check: func(t *testing.T, rs schedule.RunStatus, err error) {
+				if err == nil || rs.DaemonDead {
+					t.Fatalf("PollTurn = (%+v, %v), want retryable error (defer)", rs, err)
+				}
+			},
+		},
+	}
 
-func (s *remoteResumeRequiredSource) StartTurn(_ context.Context, params appwire.TurnStartParams) (appwire.TurnStartResponse, error) {
-	s.startCount.Add(1)
-	if !params.RequireIdle {
-		return appwire.TurnStartResponse{}, errors.New("StartTurn must carry RequireIdle=true")
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			mu.Lock()
+			reply = tc.reply
+			olderPeer = tc.olderPeer
+			mu.Unlock()
+			rs, err := f.adapter.PollTurn(ctx, ref, "sess-facts", "turn-facts")
+			tc.check(t, rs, err)
+		})
 	}
-	if s.resumeRequired {
-		return appwire.TurnStartResponse{}, appwire.Unavailable("session recovery requires a fresh explicit thread/resume request")
-	}
-	return appwire.TurnStartResponse{
-		Turn:    appwire.Turn{ID: "turn-after-resume", Status: appwire.TurnStatusInProgress},
-		Receipt: appwire.MutationReceipt{ThreadID: "sess-fs", InstanceID: "inst-live-resumed", TurnID: "turn-after-resume", ClientMutationID: params.ClientMutationID},
-	}, nil
 }
 
 func TestScheduleAdapter_StartTurnRefusesResumeRequiredFence(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
 	defer cancel()
 
+	newRemoteResumeSource := func(id string, resumeRequired bool) (*scriptedSource, *atomic.Int32, *atomic.Int32) {
+		var resumeCount, startCount atomic.Int32
+		src := &scriptedSource{
+			id: id,
+			onRead: func(_ context.Context, params appwire.ThreadReadParams) (appwire.ThreadReadResponse, error) {
+				if resumeCount.Load() > 0 {
+					return stubThreadReadResp("live-resumed", "sess-fs", params.Ref, "inst-live-resumed", appwire.ThreadStatusIdle), nil
+				}
+				resp := stubThreadReadResp(appwire.DaemonlessBootGeneration, "sess-fs", params.Ref, "sess-fs", appwire.ThreadStatusNotLoaded)
+				resp.Thread.Evener.ResumeRequired = resumeRequired
+				return resp, nil
+			},
+			onResume: func(_ context.Context, params appwire.ThreadResumeParams) (appwire.ThreadResumeResponse, error) {
+				resumeCount.Add(1)
+				resp := stubThreadReadResp("", "sess-fs", params.Ref, "inst-live-resumed", appwire.ThreadStatusIdle)
+				return appwire.ThreadResumeResponse{Thread: resp.Thread}, nil
+			},
+			onStart: func(_ context.Context, params appwire.TurnStartParams) (appwire.TurnStartResponse, error) {
+				startCount.Add(1)
+				if !params.RequireIdle {
+					return appwire.TurnStartResponse{}, errors.New("StartTurn must carry RequireIdle=true")
+				}
+				if resumeRequired {
+					return appwire.TurnStartResponse{}, appwire.Unavailable("session recovery requires a fresh explicit thread/resume request")
+				}
+				return appwire.TurnStartResponse{
+					Turn:    appwire.Turn{ID: "turn-after-resume", Status: appwire.TurnStatusInProgress},
+					Receipt: appwire.MutationReceipt{ThreadID: "sess-fs", InstanceID: "inst-live-resumed", TurnID: "turn-after-resume", ClientMutationID: params.ClientMutationID},
+				}, nil
+			},
+		}
+		return src, &resumeCount, &startCount
+	}
+
 	t.Run("remote_force_stopped_surfaces_ResumeRequired_on_ReadTarget_and_refuses_StartTurn", func(t *testing.T) {
 		f := newScheduleAdapterFixture(t, nil)
-		remoteSrc := &remoteResumeRequiredSource{id: "peer-fs-fence", resumeRequired: true}
+		remoteSrc, resumeCount, _ := newRemoteResumeSource("peer-fs-fence", true)
 		f.sources.Add(remoteSrc)
-		f.operations.sources = f.sources
-		f.adapter.sources = f.sources
 
 		target, readErr := f.adapter.ReadTarget(ctx, "peer-fs-fence:sess-fs")
 		if readErr != nil || !target.Exists || !target.ResumeRequired {
@@ -4382,17 +3657,15 @@ func TestScheduleAdapter_StartTurnRefusesResumeRequiredFence(t *testing.T) {
 		if !errors.Is(err, schedule.ErrLaunchRejected) {
 			t.Fatalf("StartTurn(remote ResumeRequired) = %v, want ErrLaunchRejected", err)
 		}
-		if got := remoteSrc.resumeCount.Load(); got != 0 {
+		if got := resumeCount.Load(); got != 0 {
 			t.Fatalf("ResumeThread calls on force-stopped remote = %d, want 0", got)
 		}
 	})
 
 	t.Run("ordinary_cold_remote_without_fence_still_starts_with_RequireIdle", func(t *testing.T) {
 		f := newScheduleAdapterFixture(t, nil)
-		remoteSrc := &remoteResumeRequiredSource{id: "peer-fs-ok", resumeRequired: false}
+		remoteSrc, _, startCount := newRemoteResumeSource("peer-fs-ok", false)
 		f.sources.Add(remoteSrc)
-		f.operations.sources = f.sources
-		f.adapter.sources = f.sources
 
 		res, err := f.adapter.StartTurn(ctx, schedule.TurnInput{
 			Ref:                "peer-fs-ok:sess-fs",
@@ -4403,7 +3676,7 @@ func TestScheduleAdapter_StartTurnRefusesResumeRequiredFence(t *testing.T) {
 		if err != nil || res.TurnID != "turn-after-resume" {
 			t.Fatalf("StartTurn(ordinary cold remote) = (%+v, %v), want turn-after-resume", res, err)
 		}
-		if got := remoteSrc.startCount.Load(); got != 1 {
+		if got := startCount.Load(); got != 1 {
 			t.Fatalf("StartTurn calls = %d, want 1", got)
 		}
 	})
@@ -4412,26 +3685,14 @@ func TestScheduleAdapter_StartTurnRefusesResumeRequiredFence(t *testing.T) {
 		prov := &scheduleScriptedProvider{}
 		f := newScheduleAdapterFixture(t, prov)
 		locks := hubcore.NewResumeLocks()
-		f.cfg.ResumeLocks = locks
-		f.operations.cfg = f.cfg
-		f.adapter.cfg = f.cfg
+		f.applyCfg(func(cfg *hubcore.WebConfig) { cfg.ResumeLocks = locks })
 
 		daemon := newScheduleTestDaemon(t, f.stateDir, f.workDir, true, prov)
 		f.spawner.addExistingDaemon(daemon)
 		sessID := daemon.entry.SessionID
 		targetRef := daemon.ref
-		f.spawner.stopDaemon(sessID)
-		f.cfg.Past.RefreshOne(sessID)
-
-		// Mark the session force-stopped (ResumeRequired = true).
-		finish := locks.BeginForceStop([]string{sessID})
-		if _, err := locks.PersistForceStop([]string{sessID}, sessID, daemonprocess.Target{}); err != nil {
-			t.Fatal(err)
-		}
-		if err := locks.ConfirmForceStop(sessID); err != nil {
-			t.Fatal(err)
-		}
-		finish.Finish(true)
+		f.stopAndIndexDaemon(sessID)
+		forceStopSession(t, locks, sessID)
 
 		_, err := f.adapter.StartTurn(ctx, schedule.TurnInput{
 			Ref:                targetRef,
@@ -4449,124 +3710,33 @@ func TestScheduleAdapter_StartTurnRefusesResumeRequiredFence(t *testing.T) {
 	})
 }
 
-func TestScheduleAdapter_ClassifyCreateTargetDeletedAndPartialCreatedRef(t *testing.T) {
-	// 1. TargetDeleted on create maps to ErrTargetMissing (not raw uncertain).
-	delErr := appwire.WireError{
-		Code:    appwire.CodeUnavailable,
-		Message: "target is being deleted",
-		Data: appwire.ErrorData{
-			MutationOutcome:  appwire.MutationOutcomeTargetDeleted,
-			RetryDisposition: appwire.RetryDispositionNone,
-		},
-	}
-	if got := classifyScheduleCreateError(delErr); !errors.Is(got, schedule.ErrTargetMissing) {
-		t.Fatalf("classifyScheduleCreateError(TargetDeleted) = %v, want ErrTargetMissing", got)
-	}
-
-	// 2. Post-spawn partial error carrying CreatedRef with CodeConflict or
-	// MutationOutcomeNotAccepted maps to ErrMutationUnknown so createAndStart
-	// adopts the spawned session via LookupCreated instead of advancing Attempt
-	// or failing without adoption.
-	partialConflict := keyedThreadStartPartialError(
-		appwire.Conflict("initial turn conflict"),
-		"mut-partial-1", "local:sess-spawned-1", "inst-spawned-1",
-	)
-	if got := classifyScheduleCreateError(partialConflict); !errors.Is(got, schedule.ErrMutationUnknown) {
-		t.Fatalf("classifyScheduleCreateError(partial Conflict with CreatedRef) = %v, want ErrMutationUnknown", got)
-	}
-	partialNotAccepted := keyedThreadStartPartialError(
-		appwire.InvalidParams("bad initial turn").NotAccepted("mut-partial-2"),
-		"mut-partial-2", "local:sess-spawned-2", "inst-spawned-2",
-	)
-	if got := classifyScheduleCreateError(partialNotAccepted); !errors.Is(got, schedule.ErrMutationUnknown) {
-		t.Fatalf("classifyScheduleCreateError(partial NotAccepted with CreatedRef) = %v, want ErrMutationUnknown", got)
-	}
-
-	// 3. Genuine payload-hash Conflict WITHOUT CreatedRef still maps to ErrMutationRejected.
-	plainConflict := appwire.Conflict("clientMutationId reused with different payload")
-	if got := classifyScheduleCreateError(plainConflict); !errors.Is(got, schedule.ErrMutationRejected) {
-		t.Fatalf("classifyScheduleCreateError(plain Conflict) = %v, want ErrMutationRejected", got)
-	}
-
-	// 4. Spawned-state partial error with MutationOutcomeUnknown (cleared RetryDisposition)
-	// stays raw/unclassified so same-ID replay finishes Turn 1.
-	spawnedUnknown := keyedThreadStartPartialError(
-		appwire.WireError{
-			Code:    appwire.CodeUnavailable,
-			Message: "initial turn outcome unknown",
-			Data: appwire.ErrorData{
-				MutationOutcome:  appwire.MutationOutcomeUnknown,
-				RetryDisposition: appwire.RetryDispositionBlocked,
-			},
-		},
-		"mut-partial-unk", "local:sess-spawned-3", "inst-spawned-3",
-	)
-	if got := classifyScheduleCreateError(spawnedUnknown); errors.Is(got, schedule.ErrMutationUnknown) || errors.Is(got, schedule.ErrLaunchRejected) || errors.Is(got, schedule.ErrMutationRejected) {
-		t.Fatalf("classifyScheduleCreateError(spawned MutationOutcomeUnknown replayable) = %v, want raw unwrapped", got)
-	}
-}
-
 func TestScheduleAdapter_RemoteStartTurnHonorsForceStopFenceAndNoFoldedResume(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 25*time.Second)
 	defer cancel()
 
 	t.Run("remote_force_stop_in_RTT_window_is_not_cleared_by_resume_or_turn_start", func(t *testing.T) {
 		remoteProv := &scheduleScriptedProvider{}
-		remote := newScheduleAdapterFixture(t, remoteProv)
-		locks := hubcore.NewResumeLocks()
-		remote.cfg.ResumeLocks = locks
-		remote.cfg.Roster = hubcore.NewRoster("", nil)
-		remote.operations.cfg = remote.cfg
-		remote.adapter.cfg = remote.cfg
-
-		daemon := newScheduleTestDaemon(t, remote.stateDir, remote.workDir, true, remoteProv)
-		remote.spawner.addExistingDaemon(daemon)
+		h := newTwoHubRemoteFixture(t, remoteProv)
+		daemon := newScheduleTestDaemon(t, h.remote.stateDir, h.remote.workDir, true, remoteProv)
+		h.remote.spawner.addExistingDaemon(daemon)
 		sessID := daemon.entry.SessionID
-		remote.spawner.stopDaemon(sessID)
-		remote.cfg.Past.RefreshOne(sessID)
+		h.remote.stopAndIndexDaemon(sessID)
+		forceStopSession(t, h.locks, sessID)
 
-		// Force-stop the remote session (sets ResumeRequired = true).
-		finish := locks.BeginForceStop([]string{sessID})
-		if _, err := locks.PersistForceStop([]string{sessID}, sessID, daemonprocess.Target{}); err != nil {
-			t.Fatal(err)
-		}
-		if err := locks.ConfirmForceStop(sessID); err != nil {
-			t.Fatal(err)
-		}
-		finish.Finish(true)
-
-		remoteSrv := newHubAppServer(remote.cfg, remote.sources)
-		remoteHTTP := httptest.NewServer(http.HandlerFunc(remoteSrv.ServeWebSocket))
-		t.Cleanup(func() {
-			remoteHTTP.CloseClientConnections()
-			remoteHTTP.Close()
-		})
-		remoteClient := dialHubRPC(t, remoteHTTP)
-		t.Cleanup(func() { _ = remoteClient.Close() })
-		mustInitializeHubClient(t, remoteClient)
-
-		controller := newScheduleAdapterFixture(t, nil)
-		remoteSrc := appsource.NewRemoteHubSource("peer-fs", nil, func(context.Context, string) (*appwire.Client, error) {
-			return remoteClient, nil
-		})
-		remoteSrc.SetHostOnline(func() bool { return true })
-		controller.sources.Add(remoteSrc)
-		controller.operations.sources = controller.sources
-		controller.adapter.sources = controller.sources
-
+		remoteSrc := h.attach(t, "peer-fs")
 		remoteRef := "peer-fs:" + sessID
 
 		// 1a. Remote automatic resume must NOT clear the remote hub's Force-Stop fence.
-		if _, err := remoteSrc.ResumeThread(ctx, appwire.ThreadResumeParams{Ref: remoteRef, Automatic: true}); !errors.Is(classifyScheduleStartTurnError(controller.cfg, remoteRef, err), schedule.ErrLaunchRejected) {
+		if _, err := remoteSrc.ResumeThread(ctx, appwire.ThreadResumeParams{Ref: remoteRef, Automatic: true}); !errors.Is(classifyScheduleStartTurnError(h.controller.cfg, remoteRef, err), schedule.ErrLaunchRejected) {
 			t.Fatalf("remote automatic ResumeThread(force-stopped) = %v, want ErrLaunchRejected", err)
 		}
-		if !locks.RecoveryState(sessID).ResumeRequired {
+		if !h.locks.RecoveryState(sessID).ResumeRequired {
 			t.Fatal("remote Force-Stop ResumeRequired fence was cleared by automatic ResumeThread")
 		}
 
 		// 1b. Simulate Force-Stop landing in the RTT window right before StartTurn:
 		// the forwarded RequireIdle turn/start must refuse with ErrLaunchRejected without clearing the fence.
-		if _, err := controller.adapter.StartTurn(ctx, schedule.TurnInput{
+		if _, err := h.controller.adapter.StartTurn(ctx, schedule.TurnInput{
 			Ref:                remoteRef,
 			ExpectedInstanceID: sessID,
 			ClientMutationID:   "mut-remote-fs",
@@ -4574,7 +3744,7 @@ func TestScheduleAdapter_RemoteStartTurnHonorsForceStopFenceAndNoFoldedResume(t 
 		}); !errors.Is(err, schedule.ErrLaunchRejected) {
 			t.Fatalf("remote StartTurn(force-stopped) = %v, want ErrLaunchRejected", err)
 		}
-		if !locks.RecoveryState(sessID).ResumeRequired {
+		if !h.locks.RecoveryState(sessID).ResumeRequired {
 			t.Fatal("remote Force-Stop ResumeRequired fence was cleared by schedule StartTurn")
 		}
 		if got := remoteProv.callCount(); got != 0 {
@@ -4585,79 +3755,23 @@ func TestScheduleAdapter_RemoteStartTurnHonorsForceStopFenceAndNoFoldedResume(t 
 		if _, err := remoteSrc.ResumeThread(ctx, appwire.ThreadResumeParams{Ref: remoteRef}); err != nil {
 			t.Fatalf("interactive user ResumeThread: %v", err)
 		}
-		if locks.RecoveryState(sessID).ResumeRequired {
+		if h.locks.RecoveryState(sessID).ResumeRequired {
 			t.Fatal("interactive user ResumeThread did not clear ResumeRequired fence")
 		}
 	})
 
 	t.Run("remote_cold_ask_in_RTT_window_never_folds_resume_with_input", func(t *testing.T) {
-		remoteProv := &scheduleScriptedProvider{
-			handler: func(_ context.Context, callIndex int, _ llm.Request) (llm.Response, error) {
-			if callIndex == 0 {
-				return scheduleAskUserResponse("call_remote_cold_ask", "Ship to prod?"), nil
-			}
-				return activityRelayTool("communicate", map[string]any{"message": "must-not-answer", "next": "send_and_end_turn"}), nil
-			},
-		}
-		remote := newScheduleAdapterFixture(t, remoteProv)
-		remote.cfg.ResumeLocks = hubcore.NewResumeLocks()
-		remote.cfg.Roster = hubcore.NewRoster("", nil)
-		remote.operations.cfg = remote.cfg
-		remote.adapter.cfg = remote.cfg
-
-		daemon := newScheduleTestDaemon(t, remote.stateDir, remote.workDir, false, remoteProv)
-		remote.spawner.addExistingDaemon(daemon)
+		remoteProv := newAskOnceProvider("call_remote_cold_ask", "Ship to prod?")
+		h := newTwoHubRemoteFixture(t, remoteProv)
+		daemon := startAskRestingDaemon(ctx, t, h.remote, "mut-remote-cold-ask-setup")
 		sessID := daemon.entry.SessionID
-
-		// Put session into resting ask_user state, then stop daemon so it is cold.
-		t0, err := remote.adapter.ReadTarget(ctx, daemon.ref)
-		if err != nil || !t0.Exists {
-			t.Fatalf("remote initial ReadTarget = (%+v, %v)", t0, err)
-		}
-		if _, err := remote.adapter.StartTurn(ctx, schedule.TurnInput{
-			Ref:                daemon.ref,
-			ExpectedInstanceID: t0.InstanceID,
-			ClientMutationID:   "mut-remote-cold-ask-setup",
-			Input:              "ask user",
-		}); err != nil {
-			t.Fatalf("remote setup StartTurn: %v", err)
-		}
-		testwait.Until(t, "remote session rests on ask_user", func() bool {
-			if !daemon.currentSession().HasPendingAsk() {
-				return false
-			}
-			daemon.mu.Lock()
-			inFlight := daemon.turnDone != nil
-			daemon.mu.Unlock()
-			return !inFlight
-		})
-		remote.spawner.stopDaemon(sessID)
-		remote.cfg.Past.RefreshOne(sessID)
-
-		remoteSrv := newHubAppServer(remote.cfg, remote.sources)
-		remoteHTTP := httptest.NewServer(http.HandlerFunc(remoteSrv.ServeWebSocket))
-		t.Cleanup(func() {
-			remoteHTTP.CloseClientConnections()
-			remoteHTTP.Close()
-		})
-		remoteClient := dialHubRPC(t, remoteHTTP)
-		t.Cleanup(func() { _ = remoteClient.Close() })
-		mustInitializeHubClient(t, remoteClient)
-
-		controller := newScheduleAdapterFixture(t, nil)
-		remoteSrc := appsource.NewRemoteHubSource("peer-ask", nil, func(context.Context, string) (*appwire.Client, error) {
-			return remoteClient, nil
-		})
-		remoteSrc.SetHostOnline(func() bool { return true })
-		controller.sources.Add(remoteSrc)
-		controller.operations.sources = controller.sources
-		controller.adapter.sources = controller.sources
-
+		h.remote.stopAndIndexDaemon(sessID)
+		h.attach(t, "peer-ask")
 		remoteRef := "peer-ask:" + sessID
 
 		// Simulate the daemon going cold in the RTT window right before StartTurn:
 		// remote hub must auto-resume without delivering Input into ask_user and reject with ErrTargetBusy.
-		if _, err := controller.adapter.StartTurn(ctx, schedule.TurnInput{
+		if _, err := h.controller.adapter.StartTurn(ctx, schedule.TurnInput{
 			Ref:                remoteRef,
 			ExpectedInstanceID: sessID,
 			ClientMutationID:   "mut-remote-cold-ask",
@@ -4681,18 +3795,7 @@ type rttTransitionRemoteSource struct {
 
 func (s *rttTransitionRemoteSource) ReadThread(ctx context.Context, params appwire.ThreadReadParams) (appwire.ThreadReadResponse, error) {
 	if s.syntheticSessID != "" && s.firstReadDone.CompareAndSwap(false, true) {
-		return appwire.ThreadReadResponse{
-			BootGeneration: "live-pre-rtt",
-			Thread: appwire.Thread{
-				ID:        s.syntheticSessID,
-				SessionID: s.syntheticSessID,
-				Status:    appwire.ThreadStatus{Type: appwire.ThreadStatusIdle},
-				Evener: appwire.EvenerThread{
-					Ref:        s.syntheticLiveRef,
-					InstanceID: s.syntheticSessID,
-				},
-			},
-		}, nil
+		return stubThreadReadResp("live-pre-rtt", s.syntheticSessID, s.syntheticLiveRef, s.syntheticSessID, appwire.ThreadStatusIdle), nil
 	}
 	resp, err := s.Source.ReadThread(ctx, params)
 	if err == nil && s.onFirstRead != nil && s.firstReadDone.CompareAndSwap(false, true) {
@@ -4705,51 +3808,20 @@ func TestScheduleAdapter_RemoteStartTurnRTTWindowColdRecovery(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 25*time.Second)
 	defer cancel()
 
-	wireRemoteHub := func(t *testing.T, remote *scheduleAdapterFixture, peerID string) (*scheduleAdapterFixture, *appsource.RemoteHubSource) {
-		t.Helper()
-		remoteSrv := newHubAppServer(remote.cfg, remote.sources)
-		remoteHTTP := httptest.NewServer(http.HandlerFunc(remoteSrv.ServeWebSocket))
-		t.Cleanup(func() {
-			remoteHTTP.CloseClientConnections()
-			remoteHTTP.Close()
-		})
-		remoteClient := dialHubRPC(t, remoteHTTP)
-		t.Cleanup(func() { _ = remoteClient.Close() })
-		mustInitializeHubClient(t, remoteClient)
-
-		controller := newScheduleAdapterFixture(t, nil)
-		remoteSrc := appsource.NewRemoteHubSource(peerID, nil, func(context.Context, string) (*appwire.Client, error) {
-			return remoteClient, nil
-		})
-		remoteSrc.SetHostOnline(func() bool { return true })
-		return controller, remoteSrc
-	}
-
 	t.Run("idle_exit_in_RTT_window_resumes_and_starts", func(t *testing.T) {
 		remoteProv := &scheduleScriptedProvider{}
-		remote := newScheduleAdapterFixture(t, remoteProv)
-		remote.cfg.ResumeLocks = hubcore.NewResumeLocks()
-		remote.cfg.Roster = hubcore.NewRoster("", nil)
-		remote.operations.cfg = remote.cfg
-		remote.adapter.cfg = remote.cfg
-
-		daemon := newScheduleTestDaemon(t, remote.stateDir, remote.workDir, true, remoteProv)
-		remote.spawner.addExistingDaemon(daemon)
+		h := newTwoHubRemoteFixture(t, remoteProv)
+		daemon := newScheduleTestDaemon(t, h.remote.stateDir, h.remote.workDir, true, remoteProv)
+		h.remote.spawner.addExistingDaemon(daemon)
 		sessID := daemon.entry.SessionID
 
-		controller, remoteSrc := wireRemoteHub(t, remote, "peer-rtt-idle")
-		wrapped := &rttTransitionRemoteSource{
-			Source: remoteSrc,
-			onFirstRead: func() {
-				remote.spawner.stopDaemon(sessID)
-				remote.cfg.Past.RefreshOne(sessID)
-			},
-		}
-		controller.sources.Add(wrapped)
-		controller.operations.sources = controller.sources
-		controller.adapter.sources = controller.sources
+		remoteSrc := h.attach(t, "peer-rtt-idle")
+		h.controller.sources.Add(&rttTransitionRemoteSource{
+			Source:      remoteSrc,
+			onFirstRead: func() { h.remote.stopAndIndexDaemon(sessID) },
+		})
 
-		res, err := controller.adapter.StartTurn(ctx, schedule.TurnInput{
+		res, err := h.controller.adapter.StartTurn(ctx, schedule.TurnInput{
 			Ref:                "peer-rtt-idle:" + sessID,
 			ExpectedInstanceID: sessID,
 			ClientMutationID:   "mut-remote-rtt-idle",
@@ -4765,38 +3837,21 @@ func TestScheduleAdapter_RemoteStartTurnRTTWindowColdRecovery(t *testing.T) {
 
 	t.Run("force_stop_in_RTT_window_refuses_ErrLaunchRejected_and_keeps_fence", func(t *testing.T) {
 		remoteProv := &scheduleScriptedProvider{}
-		remote := newScheduleAdapterFixture(t, remoteProv)
-		locks := hubcore.NewResumeLocks()
-		remote.cfg.ResumeLocks = locks
-		remote.cfg.Roster = hubcore.NewRoster("", nil)
-		remote.operations.cfg = remote.cfg
-		remote.adapter.cfg = remote.cfg
-
-		daemon := newScheduleTestDaemon(t, remote.stateDir, remote.workDir, true, remoteProv)
-		remote.spawner.addExistingDaemon(daemon)
+		h := newTwoHubRemoteFixture(t, remoteProv)
+		daemon := newScheduleTestDaemon(t, h.remote.stateDir, h.remote.workDir, true, remoteProv)
+		h.remote.spawner.addExistingDaemon(daemon)
 		sessID := daemon.entry.SessionID
 
-		controller, remoteSrc := wireRemoteHub(t, remote, "peer-rtt-fs")
-		wrapped := &rttTransitionRemoteSource{
+		remoteSrc := h.attach(t, "peer-rtt-fs")
+		h.controller.sources.Add(&rttTransitionRemoteSource{
 			Source: remoteSrc,
 			onFirstRead: func() {
-				remote.spawner.stopDaemon(sessID)
-				remote.cfg.Past.RefreshOne(sessID)
-				finish := locks.BeginForceStop([]string{sessID})
-				if _, err := locks.PersistForceStop([]string{sessID}, sessID, daemonprocess.Target{}); err != nil {
-					t.Errorf("PersistForceStop: %v", err)
-				}
-				if err := locks.ConfirmForceStop(sessID); err != nil {
-					t.Errorf("ConfirmForceStop: %v", err)
-				}
-				finish.Finish(true)
+				h.remote.stopAndIndexDaemon(sessID)
+				forceStopSession(t, h.locks, sessID)
 			},
-		}
-		controller.sources.Add(wrapped)
-		controller.operations.sources = controller.sources
-		controller.adapter.sources = controller.sources
+		})
 
-		_, err := controller.adapter.StartTurn(ctx, schedule.TurnInput{
+		_, err := h.controller.adapter.StartTurn(ctx, schedule.TurnInput{
 			Ref:                "peer-rtt-fs:" + sessID,
 			ExpectedInstanceID: sessID,
 			ClientMutationID:   "mut-remote-rtt-fs",
@@ -4805,61 +3860,27 @@ func TestScheduleAdapter_RemoteStartTurnRTTWindowColdRecovery(t *testing.T) {
 		if !errors.Is(err, schedule.ErrLaunchRejected) {
 			t.Fatalf("StartTurn(remote RTT force-stop) = %v, want ErrLaunchRejected", err)
 		}
-		if !locks.RecoveryState(sessID).ResumeRequired {
+		if !h.locks.RecoveryState(sessID).ResumeRequired {
 			t.Fatal("remote Force-Stop ResumeRequired fence was cleared during RTT-window recovery")
 		}
 	})
 
 	t.Run("ask_user_cold_exit_in_RTT_window_returns_ErrTargetBusy_without_answering", func(t *testing.T) {
-		remoteProv := &scheduleScriptedProvider{
-			handler: func(_ context.Context, callIndex int, _ llm.Request) (llm.Response, error) {
-				if callIndex == 0 {
-					return scheduleAskUserResponse("call_remote_rtt_ask", "Deploy now?"), nil
-				}
-				return activityRelayTool("communicate", map[string]any{"message": "must-not-answer", "next": "send_and_end_turn"}), nil
-			},
-		}
-		remote := newScheduleAdapterFixture(t, remoteProv)
-		remote.cfg.ResumeLocks = hubcore.NewResumeLocks()
-		remote.cfg.Roster = hubcore.NewRoster("", nil)
-		remote.operations.cfg = remote.cfg
-		remote.adapter.cfg = remote.cfg
-
-		daemon := newScheduleTestDaemon(t, remote.stateDir, remote.workDir, false, remoteProv)
-		remote.spawner.addExistingDaemon(daemon)
+		remoteProv := newAskOnceProvider("call_remote_rtt_ask", "Deploy now?")
+		h := newTwoHubRemoteFixture(t, remoteProv)
+		daemon := startAskRestingDaemon(ctx, t, h.remote, "mut-remote-rtt-ask-setup")
 		sessID := daemon.entry.SessionID
-		if _, err := remote.adapter.StartTurn(ctx, schedule.TurnInput{
-			Ref:                daemon.ref,
-			ExpectedInstanceID: sessID,
-			ClientMutationID:   "mut-remote-rtt-ask-setup",
-			Input:              "ask user",
-		}); err != nil {
-			t.Fatalf("remote setup StartTurn: %v", err)
-		}
-		testwait.Until(t, "remote session rests on ask_user", func() bool {
-			if !daemon.currentSession().HasPendingAsk() {
-				return false
-			}
-			daemon.mu.Lock()
-			inFlight := daemon.turnDone != nil
-			daemon.mu.Unlock()
-			return !inFlight
-		})
-		remote.spawner.stopDaemon(sessID)
-		remote.cfg.Past.RefreshOne(sessID)
+		h.remote.stopAndIndexDaemon(sessID)
 
-		controller, remoteSrc := wireRemoteHub(t, remote, "peer-rtt-ask")
+		remoteSrc := h.attach(t, "peer-rtt-ask")
 		remoteRef := "peer-rtt-ask:" + sessID
-		wrapped := &rttTransitionRemoteSource{
+		h.controller.sources.Add(&rttTransitionRemoteSource{
 			Source:           remoteSrc,
 			syntheticLiveRef: remoteRef,
 			syntheticSessID:  sessID,
-		}
-		controller.sources.Add(wrapped)
-		controller.operations.sources = controller.sources
-		controller.adapter.sources = controller.sources
+		})
 
-		_, err := controller.adapter.StartTurn(ctx, schedule.TurnInput{
+		_, err := h.controller.adapter.StartTurn(ctx, schedule.TurnInput{
 			Ref:                remoteRef,
 			ExpectedInstanceID: sessID,
 			ClientMutationID:   "mut-remote-rtt-ask",
@@ -4884,144 +3905,109 @@ func TestScheduleAdapter_RemotePostClearUnconfirmedFallbackNeverClaimsDaemonDead
 	var altErr error
 	var altUsedHistoryRead atomic.Bool
 
-	remoteSrv := appserver.NewServer(appserver.ServerConfig{ServerName: "remote-post-clear-unconfirmed", Version: "test", SourceID: "local"})
-	t.Cleanup(func() { _ = remoteSrv.Shutdown(context.Background()) })
-	appserver.HandleTyped(remoteSrv.Router(), appwire.MethodThreadHistoryRead, func(_ context.Context, p appwire.ThreadReadParams) (appwire.ThreadHistoryReadResponse, error) {
-		mu.Lock()
-		defer mu.Unlock()
-		if p.Ref == "" && p.ThreadID == "sess-s2" {
-			altUsedHistoryRead.Store(true)
-			if altErr != nil {
-				return appwire.ThreadHistoryReadResponse{}, altErr
-			}
-			return altReply, nil
-		}
-		return refReply, nil
-	})
-	appserver.HandleTyped(remoteSrv.Router(), appwire.MethodThreadRead, func(_ context.Context, p appwire.ThreadReadParams) (appwire.ThreadReadResponse, error) {
-		mu.Lock()
-		defer mu.Unlock()
-		if p.Ref == "" && p.ThreadID == "sess-s2" {
-			if altErr != nil {
-				return appwire.ThreadReadResponse{}, altErr
-			}
-			return altReply.ThreadReadResponse, nil
-		}
-		return refReply.ThreadReadResponse, nil
-	})
-	remoteHTTP := httptest.NewServer(http.HandlerFunc(remoteSrv.ServeWebSocket))
-	t.Cleanup(func() {
-		remoteHTTP.CloseClientConnections()
-		remoteHTTP.Close()
-	})
-	remoteClient := dialHubRPC(t, remoteHTTP)
-	t.Cleanup(func() { _ = remoteClient.Close() })
-	mustInitializeHubClient(t, remoteClient)
-
 	f := newScheduleAdapterFixture(t, nil)
-	remoteSrc := appsource.NewRemoteHubSource("peer-w2p", nil, func(context.Context, string) (*appwire.Client, error) {
-		return remoteClient, nil
+	attachStubRemoteHub(t, f, "peer-post-clear", func(srv *appserver.Server) {
+		appserver.HandleTyped(srv.Router(), appwire.MethodThreadHistoryRead, func(_ context.Context, p appwire.ThreadReadParams) (appwire.ThreadHistoryReadResponse, error) {
+			mu.Lock()
+			defer mu.Unlock()
+			if p.Ref == "" && p.ThreadID == "sess-s2" {
+				altUsedHistoryRead.Store(true)
+				if altErr != nil {
+					return appwire.ThreadHistoryReadResponse{}, altErr
+				}
+				return altReply, nil
+			}
+			return refReply, nil
+		})
+		appserver.HandleTyped(srv.Router(), appwire.MethodThreadRead, func(_ context.Context, p appwire.ThreadReadParams) (appwire.ThreadReadResponse, error) {
+			mu.Lock()
+			defer mu.Unlock()
+			if p.Ref == "" && p.ThreadID == "sess-s2" {
+				if altErr != nil {
+					return appwire.ThreadReadResponse{}, altErr
+				}
+				return altReply.ThreadReadResponse, nil
+			}
+			return refReply.ThreadReadResponse, nil
+		})
 	})
-	remoteSrc.SetHostOnline(func() bool { return true })
-	f.sources.Add(remoteSrc)
-	f.operations.sources = f.sources
-	f.adapter.sources = f.sources
 
-	const ref = "peer-w2p:sess-s1"
+	const ref = "peer-post-clear:sess-s1"
 
 	// Primary read returns an unconfirmed live-read-failed fallback carrying the
 	// pre-clear session S1 while the run belongs to replacement session S2.
-	mu.Lock()
-	refReply = appwire.HistoryReadResponse(appwire.ThreadReadResponse{
-		BootGeneration: appwire.DaemonlessBootGeneration,
-		Thread: appwire.Thread{
-			ID:        "sess-s1",
-			SessionID: "sess-s1",
-			Status:    appwire.ThreadStatus{Type: appwire.ThreadStatusNotLoaded},
-			Evener:    appwire.EvenerThread{Ref: "local:sess-s1"},
-		},
-		ServingFacts: &appwire.HistoryServingFacts{
-			ServedFrom:     "saved-index",
-			FallbackReason: "live-read-failed",
-			AsOf:           "2026-12-08T21:00:00Z",
-		},
-	})
-	// Case 1: Alt read by bare ThreadID=sess-s2 succeeds against LIVE S2 running turn-s2.
-	// PollTurn MUST return StatusRunning with DaemonDead=false (never DaemonDead=true).
-	altReply = appwire.HistoryReadResponse(appwire.ThreadReadResponse{
-		BootGeneration: "live-s2",
-		Thread: appwire.Thread{
-			ID:        "sess-s2",
-			SessionID: "sess-s2",
-			Status:    appwire.ThreadStatus{Type: appwire.ThreadStatusActive},
-			Evener:    appwire.EvenerThread{Ref: "local:sess-s2", InstanceID: "inst-s2", ActiveTurnID: "turn-s2"},
-			Turns:     []appwire.Turn{{ID: "turn-s2", Status: appwire.TurnStatusInProgress}},
-		},
-		ServingFacts: &appwire.HistoryServingFacts{
-			ServedFrom: "live-daemon",
-			AsOf:       "2026-12-08T21:00:00Z",
-		},
-	})
-	mu.Unlock()
+	refReply = stubHistoryResp(
+		stubThreadReadResp(appwire.DaemonlessBootGeneration, "sess-s1", "local:sess-s1", "", appwire.ThreadStatusNotLoaded),
+		"saved-index", "live-read-failed",
+	)
 
-	rs, err := f.adapter.PollTurn(ctx, ref, "sess-s2", "turn-s2")
-	if err != nil || rs.Status != schedule.StatusRunning || rs.DaemonDead {
-		t.Fatalf("PollTurn(post-clear fallback + live alt S2) = (%+v, %v), want StatusRunning DaemonDead=false", rs, err)
-	}
-	if !altUsedHistoryRead.Load() {
-		t.Fatal("alt read did not request ServingFacts via MethodThreadHistoryRead")
-	}
+	liveS2 := stubThreadReadResp("live-s2", "sess-s2", "local:sess-s2", "inst-s2", appwire.ThreadStatusActive,
+		appwire.Turn{ID: "turn-s2", Status: appwire.TurnStatusInProgress})
+	liveS2.Thread.Evener.ActiveTurnID = "turn-s2"
 
-	// Case 2: Alt read also returns an unconfirmed saved fallback without terminal turn -> defer.
-	mu.Lock()
-	altReply = appwire.HistoryReadResponse(appwire.ThreadReadResponse{
-		BootGeneration: appwire.DaemonlessBootGeneration,
-		Thread: appwire.Thread{
-			ID:        "sess-s2",
-			SessionID: "sess-s2",
-			Status:    appwire.ThreadStatus{Type: appwire.ThreadStatusNotLoaded},
-			Evener:    appwire.EvenerThread{Ref: "local:sess-s2"},
+	cases := []struct {
+		name     string
+		altReply appwire.ThreadHistoryReadResponse
+		altErr   error
+		check    func(t *testing.T, rs schedule.RunStatus, err error)
+	}{
+		{
+			name:     "live_alt_S2_reports_running",
+			altReply: stubHistoryResp(liveS2, "live-daemon", ""),
+			check: func(t *testing.T, rs schedule.RunStatus, err error) {
+				if err != nil || rs.Status != schedule.StatusRunning || rs.DaemonDead {
+					t.Fatalf("PollTurn = (%+v, %v), want StatusRunning DaemonDead=false", rs, err)
+				}
+				if !altUsedHistoryRead.Load() {
+					t.Fatal("alt read did not request ServingFacts via MethodThreadHistoryRead")
+				}
+			},
 		},
-		ServingFacts: &appwire.HistoryServingFacts{
-			ServedFrom:     "saved-index",
-			FallbackReason: "live-read-failed",
-			AsOf:           "2026-12-08T21:00:00Z",
+		{
+			name: "unconfirmed_alt_defers",
+			altReply: stubHistoryResp(
+				stubThreadReadResp(appwire.DaemonlessBootGeneration, "sess-s2", "local:sess-s2", "", appwire.ThreadStatusNotLoaded),
+				"saved-index", "live-read-failed",
+			),
+			check: func(t *testing.T, rs schedule.RunStatus, err error) {
+				if err == nil || rs.DaemonDead {
+					t.Fatalf("PollTurn = (%+v, %v), want retryable error (defer)", rs, err)
+				}
+			},
 		},
-	})
-	mu.Unlock()
-	if rs, err := f.adapter.PollTurn(ctx, ref, "sess-s2", "turn-s2"); err == nil || rs.DaemonDead {
-		t.Fatalf("PollTurn(unconfirmed primary + unconfirmed alt) = (%+v, %v), want retryable error (defer)", rs, err)
-	}
-
-	// Case 3: Alt read errors transiently while primary was unconfirmed -> defer.
-	mu.Lock()
-	altErr = appwire.Unavailable("temporary peer error")
-	mu.Unlock()
-	if rs, err := f.adapter.PollTurn(ctx, ref, "sess-s2", "turn-s2"); err == nil || rs.DaemonDead {
-		t.Fatalf("PollTurn(unconfirmed primary + transient alt err) = (%+v, %v), want error (defer)", rs, err)
+		{
+			name:   "transient_alt_err_defers",
+			altErr: appwire.Unavailable("temporary peer error"),
+			check: func(t *testing.T, rs schedule.RunStatus, err error) {
+				if err == nil || rs.DaemonDead {
+					t.Fatalf("PollTurn = (%+v, %v), want error (defer)", rs, err)
+				}
+			},
+		},
+		{
+			name: "terminal_alt_settles_succeeded",
+			altReply: stubHistoryResp(
+				stubThreadReadResp(appwire.DaemonlessBootGeneration, "sess-s2", "local:sess-s2", "", appwire.ThreadStatusNotLoaded,
+					appwire.Turn{ID: "turn-s2", Status: appwire.TurnStatusCompleted}),
+				"saved-index", "live-read-failed",
+			),
+			check: func(t *testing.T, rs schedule.RunStatus, err error) {
+				if err != nil || rs.Status != schedule.StatusSucceeded {
+					t.Fatalf("PollTurn = (%+v, %v), want StatusSucceeded", rs, err)
+				}
+			},
+		},
 	}
 
-	// Case 4: Alt read carries terminal saved outcome -> settles StatusSucceeded.
-	mu.Lock()
-	altErr = nil
-	altReply = appwire.HistoryReadResponse(appwire.ThreadReadResponse{
-		BootGeneration: appwire.DaemonlessBootGeneration,
-		Thread: appwire.Thread{
-			ID:        "sess-s2",
-			SessionID: "sess-s2",
-			Status:    appwire.ThreadStatus{Type: appwire.ThreadStatusNotLoaded},
-			Evener:    appwire.EvenerThread{Ref: "local:sess-s2"},
-			Turns:     []appwire.Turn{{ID: "turn-s2", Status: appwire.TurnStatusCompleted}},
-		},
-		ServingFacts: &appwire.HistoryServingFacts{
-			ServedFrom:     "saved-index",
-			FallbackReason: "live-read-failed",
-			AsOf:           "2026-12-08T21:00:00Z",
-		},
-	})
-	mu.Unlock()
-	if rs, err := f.adapter.PollTurn(ctx, ref, "sess-s2", "turn-s2"); err != nil || rs.Status != schedule.StatusSucceeded {
-		t.Fatalf("PollTurn(unconfirmed primary + terminal alt) = (%+v, %v), want StatusSucceeded", rs, err)
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			mu.Lock()
+			altReply = tc.altReply
+			altErr = tc.altErr
+			mu.Unlock()
+			rs, err := f.adapter.PollTurn(ctx, ref, "sess-s2", "turn-s2")
+			tc.check(t, rs, err)
+		})
 	}
 }
 
@@ -5039,84 +4025,65 @@ func TestScheduleAdapter_RemoteOlderSourceLiveConfirmedAndColdBounded(t *testing
 	var mu sync.Mutex
 	var reply appwire.ThreadReadResponse
 
-	remoteSrv := appserver.NewServer(appserver.ServerConfig{ServerName: "remote-older-peer", Version: "test", SourceID: "local"})
-	t.Cleanup(func() { _ = remoteSrv.Shutdown(context.Background()) })
-	appserver.HandleTyped(remoteSrv.Router(), appwire.MethodThreadHistoryRead, func(_ context.Context, _ appwire.ThreadReadParams) (appwire.ThreadHistoryReadResponse, error) {
-		return appwire.ThreadHistoryReadResponse{}, appwire.MethodNotFound(appwire.MethodThreadHistoryRead)
-	})
-	appserver.HandleTyped(remoteSrv.Router(), appwire.MethodThreadRead, func(_ context.Context, _ appwire.ThreadReadParams) (appwire.ThreadReadResponse, error) {
-		mu.Lock()
-		defer mu.Unlock()
-		return reply, nil
-	})
-	remoteHTTP := httptest.NewServer(http.HandlerFunc(remoteSrv.ServeWebSocket))
-	t.Cleanup(func() {
-		remoteHTTP.CloseClientConnections()
-		remoteHTTP.Close()
-	})
-	remoteClient := dialHubRPC(t, remoteHTTP)
-	t.Cleanup(func() { _ = remoteClient.Close() })
-	mustInitializeHubClient(t, remoteClient)
-
 	f := newScheduleAdapterFixture(t, nil)
-	remoteSrc := appsource.NewRemoteHubSource("peer-stale-cold", nil, func(context.Context, string) (*appwire.Client, error) {
-		return remoteClient, nil
+	attachStubRemoteHub(t, f, "peer-older", func(srv *appserver.Server) {
+		appserver.HandleTyped(srv.Router(), appwire.MethodThreadHistoryRead, func(_ context.Context, _ appwire.ThreadReadParams) (appwire.ThreadHistoryReadResponse, error) {
+			return appwire.ThreadHistoryReadResponse{}, appwire.MethodNotFound(appwire.MethodThreadHistoryRead)
+		})
+		appserver.HandleTyped(srv.Router(), appwire.MethodThreadRead, func(_ context.Context, _ appwire.ThreadReadParams) (appwire.ThreadReadResponse, error) {
+			mu.Lock()
+			defer mu.Unlock()
+			return reply, nil
+		})
 	})
-	remoteSrc.SetHostOnline(func() bool { return true })
-	f.sources.Add(remoteSrc)
-	f.operations.sources = f.sources
-	f.adapter.sources = f.sources
-	const ref = "peer-stale-cold:sess-older"
+	const ref = "peer-older:sess-older"
 
-	// 1. Live daemon answered (live boot generation, idle, turn absent past scan):
-	// confirmed live — must settle StatusInterrupted, not defer forever.
-	mu.Lock()
-	reply = appwire.ThreadReadResponse{
-		BootGeneration: "live-4",
-		Thread: appwire.Thread{
-			ID:        "sess-older",
-			SessionID: "sess-older",
-			Status:    appwire.ThreadStatus{Type: appwire.ThreadStatusIdle},
-			Evener:    appwire.EvenerThread{Ref: "local:sess-older"},
+	cases := []struct {
+		name   string
+		turnID string
+		reply  appwire.ThreadReadResponse
+		check  func(t *testing.T, rs schedule.RunStatus, err error)
+	}{
+		{
+			name:   "live_idle_absent_turn_settles_interrupted",
+			turnID: "turn-past-cap",
+			reply:  stubThreadReadResp("live-4", "sess-older", "local:sess-older", "", appwire.ThreadStatusIdle),
+			check: func(t *testing.T, rs schedule.RunStatus, err error) {
+				if err != nil || rs.Status != schedule.StatusInterrupted || rs.DaemonDead {
+					t.Fatalf("PollTurn = (%+v, %v), want StatusInterrupted, DaemonDead=false, nil err", rs, err)
+				}
+			},
+		},
+		{
+			name:   "cold_non_terminal_returns_ErrLivenessUnconfirmed",
+			turnID: "turn-crashed",
+			reply:  stubThreadReadResp(appwire.DaemonlessBootGeneration, "sess-older", "local:sess-older", "", appwire.ThreadStatusNotLoaded),
+			check: func(t *testing.T, rs schedule.RunStatus, err error) {
+				if !errors.Is(err, schedule.ErrLivenessUnconfirmed) || rs.DaemonDead {
+					t.Fatalf("PollTurn = (%+v, %v), want ErrLivenessUnconfirmed, DaemonDead=false", rs, err)
+				}
+			},
+		},
+		{
+			name:   "restart_required_defers_without_ErrLivenessUnconfirmed",
+			turnID: "turn-rr",
+			reply:  stubThreadReadResp(appwire.DaemonlessBootGeneration, "sess-older", "local:sess-older", "", appwire.ThreadStatusRestartRequired),
+			check: func(t *testing.T, rs schedule.RunStatus, err error) {
+				if err == nil || errors.Is(err, schedule.ErrLivenessUnconfirmed) || rs.DaemonDead {
+					t.Fatalf("PollTurn = (%+v, %v), want plain transient defer (not ErrLivenessUnconfirmed)", rs, err)
+				}
+			},
 		},
 	}
-	mu.Unlock()
-	if rs, err := f.adapter.PollTurn(ctx, ref, "sess-older", "turn-past-cap"); err != nil || rs.Status != schedule.StatusInterrupted || rs.DaemonDead {
-		t.Fatalf("PollTurn(older peer live idle absent turn) = (%+v, %v), want StatusInterrupted, DaemonDead=false, nil err", rs, err)
-	}
 
-	// 2. Cold daemonless response with non-terminal/absent turn on older peer:
-	// returns ErrLivenessUnconfirmed so Loop defers within max_run and settles at max_run/Delete.
-	mu.Lock()
-	reply = appwire.ThreadReadResponse{
-		BootGeneration: appwire.DaemonlessBootGeneration,
-		Thread: appwire.Thread{
-			ID:        "sess-older",
-			SessionID: "sess-older",
-			Status:    appwire.ThreadStatus{Type: appwire.ThreadStatusNotLoaded},
-			Evener:    appwire.EvenerThread{Ref: "local:sess-older"},
-		},
-	}
-	mu.Unlock()
-	if rs, err := f.adapter.PollTurn(ctx, ref, "sess-older", "turn-crashed"); !errors.Is(err, schedule.ErrLivenessUnconfirmed) || rs.DaemonDead {
-		t.Fatalf("PollTurn(older peer cold non-terminal) = (%+v, %v), want ErrLivenessUnconfirmed, DaemonDead=false", rs, err)
-	}
-
-	// 3. ThreadStatusRestartRequired on an older peer MUST keep deferring as a
-	// transient unconfirmed error (NOT ErrLivenessUnconfirmed).
-	mu.Lock()
-	reply = appwire.ThreadReadResponse{
-		BootGeneration: appwire.DaemonlessBootGeneration,
-		Thread: appwire.Thread{
-			ID:        "sess-older",
-			SessionID: "sess-older",
-			Status:    appwire.ThreadStatus{Type: appwire.ThreadStatusRestartRequired},
-			Evener:    appwire.EvenerThread{Ref: "local:sess-older"},
-		},
-	}
-	mu.Unlock()
-	if rs, err := f.adapter.PollTurn(ctx, ref, "sess-older", "turn-rr"); err == nil || errors.Is(err, schedule.ErrLivenessUnconfirmed) || rs.DaemonDead {
-		t.Fatalf("PollTurn(older peer restartRequired) = (%+v, %v), want plain transient defer (not ErrLivenessUnconfirmed)", rs, err)
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			mu.Lock()
+			reply = tc.reply
+			mu.Unlock()
+			rs, err := f.adapter.PollTurn(ctx, ref, "sess-older", tc.turnID)
+			tc.check(t, rs, err)
+		})
 	}
 }
 
@@ -5129,19 +4096,10 @@ func TestScheduleAdapter_LookupTurnLocalDeadSessionGatesOnRosterAndPostClearAltE
 		const ref = "local:" + sessionID
 
 		f := newScheduleAdapterFixture(t, nil)
-		runDir := t.TempDir()
-		writeRendezvous(t, runDir, rendezvous.Entry{
-			PID:       1009,
-			Protocol:  appwire.ProtocolVersion,
-			Endpoint:  "ws://127.0.0.1:1/rpc",
-			SessionID: "unrelated-unconfirmed",
-			ThreadID:  "unrelated-unconfirmed",
+		f.applyCfg(func(cfg *hubcore.WebConfig) {
+			cfg.StateDir = ""
+			cfg.Roster = newUnconfirmedClaimRoster(t, 1009)
 		})
-		incompleteRoster := liveClaimRoster(runDir, &fakeProber{shouldFail: true})
-		incompleteRoster.Refresh()
-		f.cfg.StateDir = ""
-		f.cfg.Roster = incompleteRoster
-		f.adapter.cfg = f.cfg
 
 		_, found, err := f.adapter.LookupTurn(ctx, ref, "mut-unconfirmed")
 		if err == nil || found || errors.Is(err, schedule.ErrTargetMissing) {
@@ -5150,40 +4108,19 @@ func TestScheduleAdapter_LookupTurnLocalDeadSessionGatesOnRosterAndPostClearAltE
 	})
 
 	t.Run("remote_post_clear_transient_altErr_defers_instead_of_DaemonDead", func(t *testing.T) {
-		remoteSrv := appserver.NewServer(appserver.ServerConfig{})
-		appserver.HandleTyped(remoteSrv.Router(), appwire.MethodThreadHistoryRead, func(_ context.Context, params appwire.ThreadReadParams) (appwire.ThreadHistoryReadResponse, error) {
-			if params.ThreadID == "sess-orig" {
-				return appwire.ThreadHistoryReadResponse{}, appwire.Unavailable("transient saved-history read failure")
-			}
-			// Replacement session S2 is confirmed live, so liveResp is confirmed while S1 alt read fails transiently.
-			return appwire.HistoryReadResponse(appwire.ThreadReadResponse{
-				BootGeneration: "live-replacement",
-				ServingFacts:   &appwire.HistoryServingFacts{ServedFrom: "live"},
-				Thread: appwire.Thread{
-					ID:        "sess-repl",
-					SessionID: "sess-repl",
-					Status:    appwire.ThreadStatus{Type: appwire.ThreadStatusIdle},
-					Evener:    appwire.EvenerThread{Ref: "local:sess-orig", InstanceID: "sess-repl"},
-				},
-			}), nil
-		})
-		remoteHTTP := httptest.NewServer(http.HandlerFunc(remoteSrv.ServeWebSocket))
-		t.Cleanup(func() {
-			remoteHTTP.CloseClientConnections()
-			remoteHTTP.Close()
-		})
-		remoteClient := dialHubRPC(t, remoteHTTP)
-		t.Cleanup(func() { _ = remoteClient.Close() })
-		mustInitializeHubClient(t, remoteClient)
-
 		f := newScheduleAdapterFixture(t, nil)
-		remoteSrc := appsource.NewRemoteHubSource("peer-alt", nil, func(context.Context, string) (*appwire.Client, error) {
-			return remoteClient, nil
+		attachStubRemoteHub(t, f, "peer-alt", func(srv *appserver.Server) {
+			appserver.HandleTyped(srv.Router(), appwire.MethodThreadHistoryRead, func(_ context.Context, params appwire.ThreadReadParams) (appwire.ThreadHistoryReadResponse, error) {
+				if params.ThreadID == "sess-orig" {
+					return appwire.ThreadHistoryReadResponse{}, appwire.Unavailable("transient saved-history read failure")
+				}
+				// Replacement session S2 is confirmed live, so liveResp is confirmed while S1 alt read fails transiently.
+				return stubHistoryResp(
+					stubThreadReadResp("live-replacement", "sess-repl", "local:sess-orig", "sess-repl", appwire.ThreadStatusIdle),
+					"live", "",
+				), nil
+			})
 		})
-		remoteSrc.SetHostOnline(func() bool { return true })
-		f.sources.Add(remoteSrc)
-		f.operations.sources = f.sources
-		f.adapter.sources = f.sources
 
 		rs, err := f.adapter.PollTurn(ctx, "peer-alt:sess-orig", "sess-orig", "turn-orig")
 		if err == nil || rs.DaemonDead || errors.Is(err, schedule.ErrTargetMissing) {
