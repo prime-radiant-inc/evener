@@ -263,10 +263,14 @@ func CompileCellMappedWithGlobals(code string, nodeGlobals map[string]bool) (str
 	lineMap = append(lineMap, 0, 0, 0, 0, 0)
 
 	var b strings.Builder
-	b.Grow(len(hoisted) + len(body) + 768)
+	b.Grow(len(hoisted) + len(body) + 1024)
 	b.WriteString("(function(")
 	b.WriteString(wsIdent)
-	b.WriteString(") { const __evener_my_cell__ = (globalThis.__evener_active_cell__ = (globalThis.__evener_active_cell__ || 0) + 1); return (async function() {\nvar __evener_pending_ret__ = false;\nfunction __evener_ret__(v) { __evener_pending_ret__ = v != null && (typeof v === \"object\" || typeof v === \"function\") && typeof v.then === \"function\"; return v; }\nwith (")
+	b.WriteString(") { const __evener_my_cell__ = (globalThis.__evener_active_cell__ = (globalThis.__evener_active_cell__ || 0) + 1); ")
+	if nodeGlobals["require"] {
+		b.WriteString("const __evener_P__ = Promise, __evener_Obj__ = Object, __evener_req__ = globalThis.require; function __evener_imp__(s, o) { try { if (o !== undefined && (o === null || typeof o !== \"object\")) throw new TypeError(\"import() options must be an object\"); if (o != null && o.with != null && __evener_Obj__.keys(o.with).length > 0) throw new TypeError(\"import() attributes are not supported\"); const m = __evener_req__(\"\" + s); if (m != null && (typeof m === \"object\" || typeof m === \"function\") && !__evener_Obj__.prototype.hasOwnProperty.call(m, \"default\") && __evener_Obj__.isExtensible(m)) __evener_Obj__.defineProperty(m, \"default\", { value: m, enumerable: false, configurable: true }); return __evener_P__.resolve(m); } catch (e) { return __evener_P__.reject(e); } } ")
+	}
+	b.WriteString("return (async function() {\nvar __evener_pending_ret__ = false;\nfunction __evener_ret__(v) { __evener_pending_ret__ = v != null && (typeof v === \"object\" || typeof v === \"function\") && typeof v.then === \"function\"; return v; }\nwith (")
 	b.WriteString(wsIdent)
 	b.WriteString(") {\ntry {\n")
 	if hoisted != "" {
@@ -504,9 +508,6 @@ func compileCellBodyMapped(code string, nodeGlobals map[string]bool) (string, []
 		if err := ed.rewriteTopLevelStmt(stmt); err != nil {
 			return "", nil, "", nil, err
 		}
-		if stmt.Type(lang) != "function_declaration" && stmt.Type(lang) != "generator_function_declaration" {
-			ed.rewriteDynamicImportsInBody(stmt)
-		}
 	}
 
 	var hoisted strings.Builder
@@ -572,17 +573,26 @@ func (e *cellEditor) rewriteTopLevelStmt(stmt *gotreesitter.Node) error {
 			return nil
 		}
 		e.addEdit(start, start, ";("+wsIdent+"."+rawName+" = ")
+		e.collectDynamicImportEdits(stmt, e.addEdit)
 		e.addEdit(end, end, ");")
 		return nil
 
 	case "lexical_declaration", "variable_declaration":
-		return e.rewriteVarDecl(stmt, true, true)
+		if err := e.rewriteVarDecl(stmt, true, true); err != nil {
+			return err
+		}
+		e.collectDynamicImportEdits(stmt, e.addEdit)
+		return nil
 
 	case "import_statement":
 		return e.rewriteImportStatement(stmt)
 
 	default:
-		return e.walkCellStmt(stmt, true)
+		if err := e.walkCellStmt(stmt, true); err != nil {
+			return err
+		}
+		e.collectDynamicImportEdits(stmt, e.addEdit)
+		return nil
 	}
 }
 
@@ -683,15 +693,22 @@ func (e *cellEditor) rewriteVarDecl(stmt *gotreesitter.Node, inBlock, topLevel b
 			}
 			continue
 		}
-		if topLevel && kind == "const" && e.isRedundantBuiltinRequireDecl(nameNode, valNode) {
-			// `const fs = require('fs')` re-binds a name the runtime global
-			// already provides: drop the declarator instead of rejecting it or
-			// polluting the workspace snapshot. Only `const` qualifies (reassignment
-			// to a `let` or `var` would overwrite the writable runtime global),
-			// top level only, and newline-padded so line numbers stay 1:1.
-			dStart, dEnd := e.span(decl)
-			e.addEdit(dStart, dEnd, "void 0"+strings.Repeat("\n", strings.Count(e.code[dStart:dEnd], "\n")))
-			continue
+		if topLevel && kind == "const" {
+			if elide, keepExpr := e.isRedundantBuiltinRequireDecl(nameNode, valNode); elide {
+				dStart, dEnd := e.span(decl)
+				valStart, valEnd := e.span(valNode)
+				if keepExpr && dStart >= 0 && dStart <= valStart && valStart <= valEnd && valEnd <= dEnd {
+					// Preserve `await import(...)` execution and microtask turn while
+					// discarding its value instead of binding the reserved global.
+					e.addEdit(dStart, valStart, "void ("+strings.Repeat("\n", strings.Count(e.code[dStart:valStart], "\n")))
+					e.addEdit(valEnd, dEnd, strings.Repeat("\n", strings.Count(e.code[valEnd:dEnd], "\n"))+")")
+				} else {
+					// `const fs = require('fs')` re-binds a name the runtime global
+					// already provides: drop the declarator without polluting the snapshot.
+					e.addEdit(dStart, dEnd, "void 0"+strings.Repeat("\n", strings.Count(e.code[dStart:dEnd], "\n")))
+				}
+				continue
+			}
 		}
 		if err := e.rewriteBindingPattern(nameNode, kind == "var"); err != nil {
 			return err
@@ -705,6 +722,41 @@ func (e *cellEditor) rewriteVarDecl(stmt *gotreesitter.Node, inBlock, topLevel b
 	return nil
 }
 
+func soleNamedChild(n *gotreesitter.Node) *gotreesitter.Node {
+	if n == nil {
+		return nil
+	}
+	var only *gotreesitter.Node
+	count := 0
+	for i := range n.NamedChildCount() {
+		if ch := n.NamedChild(i); ch != nil && !ch.IsExtra() {
+			only, count = ch, count+1
+		}
+	}
+	if count != 1 {
+		return nil
+	}
+	return only
+}
+
+func unparenthesized(n *gotreesitter.Node, lang *gotreesitter.Language) *gotreesitter.Node {
+	for n != nil && n.Type(lang) == "parenthesized_expression" {
+		n = firstNamedChild(n, lang)
+	}
+	return n
+}
+
+func (e *cellEditor) builtinModuleLiteral(n *gotreesitter.Node) (builtinNodeModule, bool) {
+	if n == nil || n.Type(e.lang) != "string" {
+		return builtinNodeModule{}, false
+	}
+	module, ok := moduleFromLiteral(n.Text(e.wrapped))
+	if !ok {
+		return builtinNodeModule{}, false
+	}
+	return lookupBuiltinNodeModule(module)
+}
+
 // builtinRequireCall reports whether node is exactly `require('<built-in module>')`,
 // comments aside, returning the module entry.
 func (e *cellEditor) builtinRequireCall(node *gotreesitter.Node) (builtinNodeModule, bool) {
@@ -715,110 +767,126 @@ func (e *cellEditor) builtinRequireCall(node *gotreesitter.Node) (builtinNodeMod
 	if fn == nil || fn.Type(e.lang) != "identifier" || fn.Text(e.wrapped) != "require" {
 		return builtinNodeModule{}, false
 	}
-	args := node.ChildByFieldName("arguments", e.lang)
-	if args == nil {
-		return builtinNodeModule{}, false
-	}
-	var lit *gotreesitter.Node
-	named := 0
-	for i := range args.NamedChildCount() {
-		ch := args.NamedChild(i)
-		if ch == nil || ch.IsExtra() {
-			continue
-		}
-		lit = ch
-		named++
-	}
-	if named != 1 || lit.Type(e.lang) != "string" {
-		return builtinNodeModule{}, false
-	}
-	module, ok := moduleFromLiteral(lit.Text(e.wrapped))
-	if !ok {
-		return builtinNodeModule{}, false
-	}
-	return lookupBuiltinNodeModule(module)
+	return e.builtinModuleLiteral(soleNamedChild(node.ChildByFieldName("arguments", e.lang)))
 }
 
-// singleDynamicImportArg reports whether node is `import(<single-arg>)` when
-// runtime `require` is active, returning the single argument node.
-func (e *cellEditor) singleDynamicImportArg(node *gotreesitter.Node) (*gotreesitter.Node, bool) {
-	if !e.nodeGlobals["require"] || node == nil || node.Type(e.lang) != "call_expression" {
-		return nil, false
+// isEmptyDynamicImportOptions reports whether opt is `{}` or `{ with: {} }`
+// (the vacuous import-options object literals Node accepts on built-ins).
+func (e *cellEditor) isEmptyDynamicImportOptions(opt *gotreesitter.Node) bool {
+	opt = unparenthesized(opt, e.lang)
+	if opt == nil || opt.Type(e.lang) != "object" {
+		return false
 	}
-	fn := node.ChildByFieldName("function", e.lang)
-	if fn == nil || fn.Type(e.lang) != "import" {
-		return nil, false
-	}
-	args := node.ChildByFieldName("arguments", e.lang)
-	if args == nil {
-		return nil, false
-	}
-	var arg *gotreesitter.Node
-	named := 0
-	for i := range args.NamedChildCount() {
-		ch := args.NamedChild(i)
-		if ch == nil || ch.IsExtra() {
-			continue
+	only := soleNamedChild(opt)
+	if only == nil {
+		for i := range opt.NamedChildCount() {
+			if ch := opt.NamedChild(i); ch != nil && !ch.IsExtra() {
+				return false
+			}
 		}
-		arg = ch
-		named++
+		return true
 	}
-	if named != 1 || arg == nil || arg.Type(e.lang) == "spread_element" {
-		return nil, false
+	if only.Type(e.lang) != "pair" {
+		return false
 	}
-	return arg, true
-}
-
-// builtinResolvedModuleExpr reports whether node evaluates synchronously (via
-// `require('<builtin>')`) or via `await import('<builtin>')` to a supported
-// built-in Node module object. An unawaited `import('<builtin>')` evaluates to
-// a Promise, not the module object, and therefore does not match.
-func (e *cellEditor) builtinResolvedModuleExpr(node *gotreesitter.Node) (builtinNodeModule, bool) {
-	if node == nil {
-		return builtinNodeModule{}, false
+	key := only.ChildByFieldName("key", e.lang)
+	val := unparenthesized(only.ChildByFieldName("value", e.lang), e.lang)
+	if key == nil || val == nil || val.Type(e.lang) != "object" {
+		return false
 	}
-	for node != nil && node.Type(e.lang) == "parenthesized_expression" {
-		node = firstNamedChild(node, e.lang)
-	}
-	if mod, ok := e.builtinRequireCall(node); ok {
-		return mod, true
-	}
-	if node != nil && node.Type(e.lang) == "await_expression" {
-		inner := firstNamedChild(node, e.lang)
-		for inner != nil && inner.Type(e.lang) == "parenthesized_expression" {
-			inner = firstNamedChild(inner, e.lang)
-		}
-		arg, ok := e.singleDynamicImportArg(inner)
-		if !ok || arg.Type(e.lang) != "string" {
-			return builtinNodeModule{}, false
-		}
-		module, ok := moduleFromLiteral(arg.Text(e.wrapped))
+	keyName := ""
+	switch key.Type(e.lang) {
+	case "property_identifier":
+		keyName = decodeJSIdent(key.Text(e.wrapped))
+	case "string":
+		s, ok := moduleFromLiteral(key.Text(e.wrapped))
 		if !ok {
-			return builtinNodeModule{}, false
+			return false
 		}
-		return lookupBuiltinNodeModule(module)
+		keyName = s
+	default:
+		return false
 	}
-	return builtinNodeModule{}, false
+	if keyName != "with" {
+		return false
+	}
+	for i := range val.NamedChildCount() {
+		if ch := val.NamedChild(i); ch != nil && !ch.IsExtra() {
+			return false
+		}
+	}
+	return true
+}
+
+// builtinResolvedModuleExpr reports whether node evaluates via `require('<builtin>')`
+// or `await import('<builtin>'[, { with: {} }])` to a supported built-in Node
+// module object, returning (mod, isAwaitImport, ok).
+func (e *cellEditor) builtinResolvedModuleExpr(node *gotreesitter.Node) (builtinNodeModule, bool, bool) {
+	node = unparenthesized(node, e.lang)
+	if mod, ok := e.builtinRequireCall(node); ok {
+		return mod, false, true
+	}
+	if !e.nodeGlobals["require"] || node == nil || node.Type(e.lang) != "await_expression" {
+		return builtinNodeModule{}, false, false
+	}
+	inner := unparenthesized(firstNamedChild(node, e.lang), e.lang)
+	if inner == nil || inner.Type(e.lang) != "call_expression" {
+		return builtinNodeModule{}, false, false
+	}
+	fn := inner.ChildByFieldName("function", e.lang)
+	if fn == nil || fn.Type(e.lang) != "import" {
+		return builtinNodeModule{}, false, false
+	}
+	args := inner.ChildByFieldName("arguments", e.lang)
+	if args == nil {
+		return builtinNodeModule{}, false, false
+	}
+	var argList []*gotreesitter.Node
+	for i := range args.NamedChildCount() {
+		if ch := args.NamedChild(i); ch != nil && !ch.IsExtra() {
+			argList = append(argList, ch)
+		}
+	}
+	if len(argList) == 0 || len(argList) > 2 {
+		return builtinNodeModule{}, false, false
+	}
+	if len(argList) == 2 && !e.isEmptyDynamicImportOptions(argList[1]) {
+		return builtinNodeModule{}, false, false
+	}
+	mod, ok := e.builtinModuleLiteral(argList[0])
+	return mod, true, ok
 }
 
 func (e *cellEditor) collectDynamicImportEdits(node *gotreesitter.Node, record func(start, end int, text string)) {
-	if node == nil || node.IsExtra() {
+	if !e.nodeGlobals["require"] || node == nil || node.IsExtra() {
 		return
 	}
 	switch node.Type(e.lang) {
-	case "import_statement", "string", "template_string":
+	case "import_statement", "string", "string_fragment":
 		return
 	case "call_expression":
-		if arg, ok := e.singleDynamicImportArg(node); ok {
-			callStart, callEnd := e.span(node)
-			argStart, argEnd := e.span(arg)
-			if callStart >= 0 && callStart <= argStart && argStart <= argEnd && argEnd <= callEnd && callEnd <= len(e.code) {
-				preNL := strings.Repeat("\n", strings.Count(e.code[callStart:argStart], "\n"))
-				postNL := strings.Repeat("\n", strings.Count(e.code[argEnd:callEnd], "\n"))
-				record(callStart, argStart, "Promise.resolve().then(() => globalThis.require("+preNL)
-				e.collectDynamicImportEdits(arg, record)
-				record(argEnd, callEnd, postNL+"))")
-				return
+		fn := node.ChildByFieldName("function", e.lang)
+		if fn != nil && fn.Type(e.lang) == "import" {
+			args := node.ChildByFieldName("arguments", e.lang)
+			hasValidArgs := false
+			if args != nil {
+				count := 0
+				spread := false
+				for i := range args.NamedChildCount() {
+					if ch := args.NamedChild(i); ch != nil && !ch.IsExtra() {
+						count++
+						if ch.Type(e.lang) == "spread_element" {
+							spread = true
+						}
+					}
+				}
+				hasValidArgs = count >= 1 && !spread
+			}
+			if hasValidArgs {
+				fnStart, fnEnd := e.span(fn)
+				if fnStart >= 0 && fnEnd <= len(e.code) && fnStart < fnEnd {
+					record(fnStart, fnEnd, "__evener_imp__")
+				}
 			}
 		}
 	}
@@ -827,20 +895,9 @@ func (e *cellEditor) collectDynamicImportEdits(node *gotreesitter.Node, record f
 	}
 }
 
-func (e *cellEditor) rewriteDynamicImportsInBody(stmt *gotreesitter.Node) {
-	if !e.nodeGlobals["require"] {
-		return
-	}
-	e.collectDynamicImportEdits(stmt, e.addEdit)
-}
-
 func (e *cellEditor) rewriteSubtreeDynamicImports(stmt *gotreesitter.Node, baseStart, baseEnd int) string {
 	raw := e.code[baseStart:baseEnd]
-	if !e.nodeGlobals["require"] {
-		return raw
-	}
 	var localEdits []spanEdit
-	order := 0
 	e.collectDynamicImportEdits(stmt, func(start, end int, text string) {
 		if start < baseStart || end > baseEnd || start > end {
 			return
@@ -848,61 +905,88 @@ func (e *cellEditor) rewriteSubtreeDynamicImports(stmt *gotreesitter.Node, baseS
 		localEdits = append(localEdits, spanEdit{
 			start: start - baseStart,
 			end:   end - baseStart,
-			order: order,
+			order: len(localEdits),
 			text:  text,
 		})
-		order++
 	})
 	return applySpanEdits(raw, localEdits)
 }
 
 // isRedundantBuiltinRequireDecl reports whether the declarator re-binds a
-// reserved runtime global to exactly the built-in module value that global
-// already holds (`const fs = require('fs')`, `const fs = await import('fs')`,
-// `const Buffer = require('buffer').Buffer`, `const { Buffer } = require('buffer')`);
-// any other initializer binds a different value and keeps the rejection.
-func (e *cellEditor) isRedundantBuiltinRequireDecl(nameNode, valNode *gotreesitter.Node) bool {
-	// `const <global> = require('<module>')` (or `await import('<module>')`)
-	// binds the module object, and `(...).<member>` binds the member the global names.
+// reserved runtime global to the built-in module value that global already
+// holds, returning (elide, keepExpr).
+func (e *cellEditor) isRedundantBuiltinRequireDecl(nameNode, valNode *gotreesitter.Node) (bool, bool) {
+	valNode = unparenthesized(valNode, e.lang)
+	if valNode == nil {
+		return false, false
+	}
 	if nameNode.Type(e.lang) == "identifier" {
 		decoded := decodeJSIdent(nameNode.Text(e.wrapped))
 		if !e.isReservedWorkspaceGlobal(decoded) {
-			return false
+			return false, false
 		}
-		call, member := valNode, ""
-		if valNode.Type(e.lang) == "member_expression" {
+		call, member, hasMember := valNode, "", false
+		switch valNode.Type(e.lang) {
+		case "member_expression":
 			obj := valNode.ChildByFieldName("object", e.lang)
 			prop := valNode.ChildByFieldName("property", e.lang)
 			if obj == nil || prop == nil {
-				return false
+				return false, false
 			}
-			call, member = obj, decodeJSIdent(prop.Text(e.wrapped))
+			call, member, hasMember = obj, decodeJSIdent(prop.Text(e.wrapped)), true
+		case "subscript_expression":
+			obj := valNode.ChildByFieldName("object", e.lang)
+			idx := valNode.ChildByFieldName("index", e.lang)
+			if obj == nil || idx == nil || idx.Type(e.lang) != "string" {
+				return false, false
+			}
+			m, ok := moduleFromLiteral(idx.Text(e.wrapped))
+			if !ok {
+				return false, false
+			}
+			call, member, hasMember = obj, m, true
 		}
-		mod, ok := e.builtinResolvedModuleExpr(call)
+		mod, isAwaitImport, ok := e.builtinResolvedModuleExpr(call)
 		if !ok {
-			return false
+			return false, false
 		}
-		return mod.matchesGlobal(decoded, member)
+		if isAwaitImport && hasMember && member == "default" && !mod.globalIsMember {
+			return decoded == mod.global, true
+		}
+		return mod.matchesGlobal(decoded, member), isAwaitImport
 	}
-	// `const { <member> } = require('<member module>')` (or `await import(...)`)
-	// destructures the one member the global names off the module namespace.
 	if nameNode.Type(e.lang) == "object_pattern" {
-		mod, ok := e.builtinResolvedModuleExpr(valNode)
-		if !ok || !mod.globalIsMember || !e.isReservedWorkspaceGlobal(mod.global) {
-			return false
+		mod, isAwaitImport, ok := e.builtinResolvedModuleExpr(valNode)
+		if !ok {
+			return false, false
 		}
-		var bound *gotreesitter.Node
-		count := 0
-		for i := range nameNode.NamedChildCount() {
-			if ch := nameNode.NamedChild(i); ch != nil && !ch.IsExtra() {
-				bound, count = ch, count+1
+		bound := soleNamedChild(nameNode)
+		if bound == nil {
+			return false, false
+		}
+		switch bound.Type(e.lang) {
+		case "shorthand_property_identifier_pattern":
+			return mod.globalIsMember && e.isReservedWorkspaceGlobal(mod.global) &&
+				decodeJSIdent(bound.Text(e.wrapped)) == mod.global, isAwaitImport
+		case "pair_pattern":
+			if !isAwaitImport || mod.globalIsMember || !e.isReservedWorkspaceGlobal(mod.global) {
+				return false, false
+			}
+			key := bound.ChildByFieldName("key", e.lang)
+			val := bound.ChildByFieldName("value", e.lang)
+			if key == nil || val == nil || val.Type(e.lang) != "identifier" || decodeJSIdent(val.Text(e.wrapped)) != mod.global {
+				return false, false
+			}
+			switch key.Type(e.lang) {
+			case "property_identifier":
+				return decodeJSIdent(key.Text(e.wrapped)) == "default", true
+			case "string":
+				k, ok := moduleFromLiteral(key.Text(e.wrapped))
+				return ok && k == "default", true
 			}
 		}
-		return count == 1 && bound != nil &&
-			bound.Type(e.lang) == "shorthand_property_identifier_pattern" &&
-			decodeJSIdent(bound.Text(e.wrapped)) == mod.global
 	}
-	return false
+	return false, false
 }
 
 func (e *cellEditor) rewriteForVarInit(stmt *gotreesitter.Node) error {
@@ -1152,9 +1236,8 @@ func (e *cellEditor) rewriteImportStatement(stmt *gotreesitter.Node) error {
 		return errBuiltinImportOnly("<non-string>")
 	}
 	moduleLit := source.Text(e.wrapped)
-	module, litOK := moduleFromLiteral(moduleLit)
-	mod, modOK := lookupBuiltinNodeModule(module)
-	if !e.nodeGlobals["require"] || source.Type(e.lang) != "string" || !litOK || !modOK {
+	mod, modOK := e.builtinModuleLiteral(source)
+	if !e.nodeGlobals["require"] || !modOK {
 		return errBuiltinImportOnly(moduleLit)
 	}
 
