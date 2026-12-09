@@ -701,7 +701,7 @@ func TestServeACPRetirementFreesLivelockBeforeRemovingEntry(t *testing.T) {
 	var sessionID string
 	type livelockSighting struct {
 		held, exists bool
-		err           error
+		err          error
 	}
 	sightings := make(chan livelockSighting, rendezvousRemovalAttempts)
 	deps.rendezvousRetryPause = func() <-chan time.Time {
