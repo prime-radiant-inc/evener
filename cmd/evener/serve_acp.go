@@ -265,7 +265,7 @@ func serveACP(ctx context.Context, cancel context.CancelFunc, deps serveDeps, pr
 			if meta, err := schema.LoadSessionMeta(stateDir, id); err != nil {
 				serveLogf(deps.serveDiag, id, "ACP notes/human/set: read saved whiteboard: %v", err)
 			} else {
-				srv.RecordAppEvent(events.New(events.NotesUpdatedData{HumanNote: meta.HumanNote, AgentNote: meta.AgentNote}))
+				w.emit(events.New(events.NotesUpdatedData{HumanNote: meta.HumanNote, AgentNote: meta.AgentNote}))
 			}
 			return response, nil
 		})
@@ -277,7 +277,7 @@ func serveACP(ctx context.Context, cancel context.CancelFunc, deps serveDeps, pr
 			if updated, err := schema.LoadSessionMeta(stateDir, id); err != nil {
 				serveLogf(deps.serveDiag, id, "ACP urls/remove: read saved URL list: %v", err)
 			} else {
-				srv.RecordAppEvent(events.New(events.UrlsUpdatedData{URLs: sessionURLEventData(updated.SessionURLs)}))
+				w.emit(events.New(events.UrlsUpdatedData{URLs: sessionURLEventData(updated.SessionURLs)}))
 			}
 			return true, nil
 		})
@@ -344,7 +344,19 @@ func serveACP(ctx context.Context, cancel context.CancelFunc, deps serveDeps, pr
 	srv.SetWorkingDir(cwd)
 	srv.SetState(appwire.ThreadStatusIdle)
 	srv.SetShutdownFunc(cancel)
-	srv.SetClientMutationStatusFunc(w.store.MutationStatus)
+	srv.SetClientMutationStatusFunc(func(keys []string) []appwire.MutationReceipt {
+		receipts := w.store.MutationStatus(keys)
+		// The vendor turns live in acp.json and the headless human surfaces in
+		// mutations/<id>.json. The hub merges both journals for its clients; a
+		// direct owner reads only this callback, so the same merge runs here.
+		native, err := agent.ReadPersistedClientMutationStatus(w.stateDir, w.id, keys)
+		if err != nil {
+			// The native journal is one input, not the whole answer: a snapshot
+			// that cannot be read must not discard the acp.json receipts.
+			return receipts
+		}
+		return agent.MergeMutationReceipts(keys, receipts, native)
+	})
 	srv.SetRetrySafeTurnFunctions(server.RetrySafeTurnFunctions{Start: w.start, Interrupt: w.interrupt})
 	srv.SetACPPermissionResolver(w.resolvePermission)
 	if openErr != nil {

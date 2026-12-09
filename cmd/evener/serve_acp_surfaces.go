@@ -617,12 +617,18 @@ func (s *acpMCPService) taskList(raw json.RawMessage) reviewmcp.Answer {
 		epoch, revision = publishedEpoch, publishedRevision
 		var applyErr error
 		mutation, applyErr = agent.ApplyTaskToolMutation(store, adds, updates, nil)
-		return applyErr
+		if applyErr != nil {
+			return applyErr
+		}
+		// Publication belongs inside the serializer, so concurrent mutations
+		// publish in revision order and the event stream never sees a stale
+		// snapshot pass the fence behind a newer one.
+		s.publishTaskUpdate(mutation.After, epoch, revision)
+		return nil
 	})
 	if err != nil {
 		return toolErrorAnswer(err)
 	}
-	s.publishTaskUpdate(mutation.After, epoch, revision)
 	return toolResultAnswer(agent.TaskToolStateSnapshot(mutation.After, mutation.Started, mutation.Settled))
 }
 
@@ -829,6 +835,7 @@ func (s *acpMCPService) memoryWrite(raw json.RawMessage) reviewmcp.Answer {
 	}
 	out, err := env.WriteFile(filepath.Join(env.WorkingDirectory(), file), string(stamped))
 	if err != nil {
+		s.mcpMemoryAuditResult(journal, "write", filepath.ToSlash(file), "failed")
 		return toolErrorAnswer(err)
 	}
 	s.mcpMemoryAuditResult(journal, "write", filepath.ToSlash(file), "ok")
@@ -877,6 +884,7 @@ func (s *acpMCPService) memoryEdit(ctx context.Context, raw json.RawMessage) rev
 	}
 	out, err := env.EditFileBatchWithCtx(ctx, filepath.Join(env.WorkingDirectory(), file), edits, stamp)
 	if err != nil {
+		s.mcpMemoryAuditResult(journal, "edit", filepath.ToSlash(file), "failed")
 		return toolErrorAnswer(err)
 	}
 	s.mcpMemoryAuditResult(journal, "edit", filepath.ToSlash(file), "ok")
@@ -911,6 +919,7 @@ func (s *acpMCPService) memoryDelete(raw json.RawMessage) reviewmcp.Answer {
 		return toolErrorAnswer(err)
 	}
 	if err := env.RemoveConfinedFile(abs); err != nil {
+		s.mcpMemoryAuditResult(journal, "delete", filepath.ToSlash(file), "failed")
 		return toolErrorAnswer(err)
 	}
 	if existed {

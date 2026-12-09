@@ -372,10 +372,11 @@ func requireMemoryAuditAttempt(t *testing.T, auditPath, sessionID, operation, sc
 	return index
 }
 
-// requireMemoryAuditResult pins that a result record for the same operation and
-// page follows the attempt. The design calls the result best-effort, so it is
-// awaited rather than required to be present the instant the call answers.
-func requireMemoryAuditResult(t *testing.T, auditPath, operation, page string, after int) {
+// requireMemoryAuditResult pins that a result record for the same operation
+// and page follows the attempt, carrying the expected outcome. The design
+// calls the result best-effort, so it is awaited rather than required to be
+// present the instant the call answers.
+func requireMemoryAuditResult(t *testing.T, auditPath, operation, page, outcome string, after int) {
 	t.Helper()
 	testwait.Until(t, "memory audit result record for "+operation+" "+page, func() bool {
 		records := readMemoryAudit(t, auditPath)
@@ -387,8 +388,8 @@ func requireMemoryAuditResult(t *testing.T, auditPath, operation, page string, a
 		t.Fatalf("audit %s result record for %s %q = position %d, want a record after the attempt at %d",
 			auditPath, operation, page, index, after)
 	}
-	if got := auditString(records[index], "outcome"); got == "" {
-		t.Fatalf("audit result %s %q carries no outcome; record = %v", operation, page, records[index])
+	if got := auditString(records[index], "outcome"); got != outcome {
+		t.Fatalf("audit result %s %q outcome = %q, want %q", operation, page, got, outcome)
 	}
 }
 
@@ -923,7 +924,7 @@ func TestServeACPMCPMemoryAuditTwoPhase(t *testing.T) {
 		result, class, code := memoryCall(t, session, 10+i, tc.tool, tc.arguments)
 		requireMemorySuccess(t, result, class, code, tc.tool+" audit")
 		attempt := requireMemoryAuditAttempt(t, auditPath, entry.SessionID, tc.operation, "personal", tc.page)
-		requireMemoryAuditResult(t, auditPath, tc.operation, tc.page, attempt)
+		requireMemoryAuditResult(t, auditPath, tc.operation, tc.page, "ok", attempt)
 	}
 }
 
@@ -955,6 +956,58 @@ func TestServeACPMCPMemoryAuditFailedAppendAborts(t *testing.T) {
 	requireMemoryRefusal(t, result, class, code, "memory_write with a failed attempt append")
 	if _, err := os.Stat(filepath.Join(dir, "aborted.md")); !os.IsNotExist(err) {
 		t.Fatalf("memory_write ran despite the failed attempt append: %v", err)
+	}
+}
+
+// TestServeACPMCPMemoryFailedMutationRecordsFailedOutcome pins the failure
+// half of the two-phase audit: a mutation whose operation fails after the
+// attempt record still appends a result record naming the failed outcome, so
+// the journal never holds an attempt a reader must attribute to a crash. A
+// directory at the page path makes each mutator fail after its attempt.
+func TestServeACPMCPMemoryFailedMutationRecordsFailedOutcome(t *testing.T) {
+	f, client, entry, session := bootMCPSurface(t, "mcp-memory-surface")
+	projectID := memoryProjectID(t, f, entry.SessionID)
+	dir := memoryScopeDir(t, f.root, projectID, "personal")
+	hold := f.startHeldTurn(client, entry)
+	defer f.cancelHeldTurn(client, entry, hold.Turn)
+	auditPath := memoryAuditPath(t, f, entry.SessionID)
+
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatalf("create the personal memory scope: %v", err)
+	}
+	if err := os.Mkdir(filepath.Join(dir, "blocked.md"), 0o700); err != nil {
+		t.Fatalf("block the page path with a directory: %v", err)
+	}
+
+	cases := []struct {
+		tool      string
+		arguments map[string]any
+		operation string
+	}{
+		{"memory_write", map[string]any{
+			"scope":     "personal",
+			"file_path": "blocked.md",
+			"when":      "when the page path is blocked",
+			"body":      "# Blocked\n\nopaque-blocked",
+		}, "write"},
+		{"memory_edit", map[string]any{
+			"scope":     "personal",
+			"file_path": "blocked.md",
+			"edits": []any{map[string]any{
+				"old_string": "opaque-before",
+				"new_string": "opaque-after",
+			}},
+		}, "edit"},
+		{"memory_delete", map[string]any{
+			"scope":     "personal",
+			"file_path": "blocked.md",
+		}, "delete"},
+	}
+	for i, tc := range cases {
+		result, class, code := memoryCall(t, session, 10+i, tc.tool, tc.arguments)
+		requireMemoryRefusal(t, result, class, code, tc.tool+" against a blocked page path")
+		attempt := requireMemoryAuditAttempt(t, auditPath, entry.SessionID, tc.operation, "personal", "blocked.md")
+		requireMemoryAuditResult(t, auditPath, tc.operation, "blocked.md", "failed", attempt)
 	}
 }
 

@@ -127,6 +127,34 @@ func TestServeACPMCPTasksListRegisteredOnOptIn(t *testing.T) {
 	}
 }
 
+// TestServeACPMCPHumanVerbReceiptAnsweredOverDirectWire pins the live
+// mutation-status answer an opted-in ACP root serves its own direct owner:
+// the receipt notes/human/set journaled through the headless store must be
+// answered by the same client's mutation-status call. The hub merges the two
+// journals for its clients; a direct owner reads only the worker's callback,
+// so the same merge must run there.
+func TestServeACPMCPHumanVerbReceiptAnsweredOverDirectWire(t *testing.T) {
+	_, client, entry := bootACPMCPSurfaceRoot(t, true)
+	if _, err := client.NotesHumanSet(t.Context(), appwire.NotesHumanSetParams{
+		Ref:                entry.WorkspaceRef,
+		ExpectedInstanceID: entry.SessionID,
+		ClientMutationID:   "mcp-direct-receipt-notes",
+		Note:               "Now: the direct owner sees the receipt.",
+	}); err != nil {
+		t.Fatalf("notes/human/set on an opted-in ACP root: %v", err)
+	}
+	var response appwire.MutationStatusResponse
+	if err := client.Request(t.Context(), appwire.MethodEvenerMutationStatus, appwire.MutationStatusParams{
+		Ref:               entry.WorkspaceRef,
+		ClientMutationIDs: []string{"mcp-direct-receipt-notes"},
+	}, &response); err != nil {
+		t.Fatalf("mutation/status on an opted-in ACP root: %v", err)
+	}
+	if len(response.Receipts) != 1 || response.Receipts[0].ClientMutationID != "mcp-direct-receipt-notes" {
+		t.Fatalf("mutation/status answered receipts %+v, want the notes/human/set receipt", response.Receipts)
+	}
+}
+
 // TestServeACPMCPSurfacesAbsentWithoutOptIn is the control: a root that did not
 // opt in keeps today's behavior, where none of the three verbs is registered
 // on the owner it serves.

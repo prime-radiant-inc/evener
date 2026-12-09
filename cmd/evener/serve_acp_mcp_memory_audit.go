@@ -53,9 +53,11 @@ func (s *acpMCPService) mcpMemoryAuditAttempt(operation, scope, page string) (st
 	return journal, nil
 }
 
-// mcpMemoryAuditResult appends the result record after a committed mutation.
-// The append is best-effort: the mutation already happened, so a failed append
-// neither undoes it nor changes the tool's answer.
+// mcpMemoryAuditResult appends the result record once a mutation settles: a
+// committed mutation records ok, and one whose operation failed records
+// failed, so an attempt is never left without a result a reader must blame on
+// a crash. The append is best-effort: the mutation already happened, so a
+// failed append neither undoes it nor changes the tool's answer.
 func (s *acpMCPService) mcpMemoryAuditResult(journal, operation, page, outcome string) {
 	record := map[string]any{
 		"phase":     "result",
