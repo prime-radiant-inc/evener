@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"primeradiant.com/evener/appwire"
@@ -1508,6 +1509,237 @@ created_at = "2026-12-07T07:00:00Z"
 			}
 		})
 	}
+}
+
+func TestLoop_NextWakeDelay_ActiveRunsAndDeadlines(t *testing.T) {
+	t.Parallel()
+
+	anchor := time.Date(2026, 12, 7, 7, 0, 0, 0, time.UTC)
+	now := time.Date(2026, 12, 7, 10, 0, 0, 0, time.UTC) // next daily slot is 22h away (60s cap)
+
+	for _, tc := range []struct {
+		name    string
+		enabled bool
+		paused  string
+		inJobs  bool
+		grace   string
+		maxRun  string
+		run     Run
+		wantMin time.Duration
+		wantMax time.Duration
+	}{
+		{
+			name:    "enabled_pending_polls_at_active_cadence",
+			enabled: true, inJobs: true, grace: "10m", maxRun: "30m",
+			run:     Run{RunID: "run_1", Slot: now.Add(-time.Minute), Status: StatusPending, Attempt: 1},
+			wantMin: minWakeInterval, wantMax: 5 * time.Second,
+		},
+		{
+			name:    "disabled_running_polls_at_active_cadence",
+			enabled: false, inJobs: true, grace: "10m", maxRun: "30m",
+			run:     Run{RunID: "run_2", Slot: now.Add(-time.Minute), StartedAt: now.Add(-time.Minute), Status: StatusRunning, TurnID: "t2"},
+			wantMin: minWakeInterval, wantMax: 5 * time.Second,
+		},
+		{
+			name:    "paused_claimed_polls_at_active_cadence",
+			enabled: true, paused: PausedByFailStreak, inJobs: true, grace: "10m", maxRun: "30m",
+			run:     Run{RunID: "run_3", Slot: now.Add(-time.Minute), Status: StatusClaimed, Attempt: 1},
+			wantMin: minWakeInterval, wantMax: 5 * time.Second,
+		},
+		{
+			name:    "pending_bounds_to_near_grace_deadline",
+			enabled: true, inJobs: true, grace: "1m", maxRun: "30m",
+			run:     Run{RunID: "run_4", Slot: now.Add(-58 * time.Second), Status: StatusPending, Attempt: 1},
+			wantMin: 2 * time.Second, wantMax: 2 * time.Second,
+		},
+		{
+			name:    "pending_past_grace_clamps_to_min_wake",
+			enabled: false, inJobs: true, grace: "1m", maxRun: "30m",
+			run:     Run{RunID: "run_5", Slot: now.Add(-2 * time.Minute), Status: StatusPending, Attempt: 1},
+			wantMin: minWakeInterval, wantMax: minWakeInterval,
+		},
+		{
+			name:    "running_bounds_to_near_max_run_deadline",
+			enabled: true, inJobs: true, grace: "10m", maxRun: "1m",
+			run:     Run{RunID: "run_6", Slot: now.Add(-time.Minute), StartedAt: now.Add(-57 * time.Second), Status: StatusRunning, TurnID: "t6"},
+			wantMin: 3 * time.Second, wantMax: 3 * time.Second,
+		},
+		{
+			name:    "running_past_max_run_clamps_to_min_wake",
+			enabled: false, inJobs: true, grace: "10m", maxRun: "1m",
+			run:     Run{RunID: "run_7", Slot: now.Add(-2 * time.Minute), StartedAt: now.Add(-2 * time.Minute), Status: StatusRunning, TurnID: "t7"},
+			wantMin: minWakeInterval, wantMax: minWakeInterval,
+		},
+		{
+			name:    "uncached_state_only_active_run_polls_at_active_cadence",
+			enabled: false, inJobs: false, grace: "10m", maxRun: "30m",
+			run:     Run{RunID: "run_8", Slot: now.Add(-time.Minute), StartedAt: now.Add(-time.Minute), Status: StatusRunning, TurnID: "t8"},
+			wantMin: minWakeInterval, wantMax: 5 * time.Second,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			dir := t.TempDir()
+			store := NewStore(filepath.Join(dir, "state.json"))
+			if tc.inJobs {
+				writeJobFile(t, dir, "wake-job", fmt.Sprintf(`
+enabled = %t
+cron = "0 8 * * *"
+timezone = "UTC"
+session = "local:sess-wake"
+prompt = "go"
+grace = %q
+max_run = %q
+created_at = "2026-12-07T07:00:00Z"
+`, tc.enabled, tc.grace, tc.maxRun), anchor)
+			}
+			run := tc.run
+			if err := store.Save(State{
+				Version: StateVersion,
+				Jobs: map[string]*JobState{
+					"wake-job": {LastSlot: anchor.Add(time.Hour), PausedBy: tc.paused, ActiveRun: &run},
+				},
+			}); err != nil {
+				t.Fatal(err)
+			}
+
+			fake := newFakeAdapter(now)
+			loop := NewLoop(dir, store, fake)
+			loop.refreshDefinitions()
+			got := loop.nextWakeDelay()
+			if got < tc.wantMin || got > tc.wantMax {
+				t.Fatalf("nextWakeDelay() = %v, want in [%v, %v]", got, tc.wantMin, tc.wantMax)
+			}
+		})
+	}
+}
+
+func TestLoop_Grace1mBusyTargetRetriesViaNextWakeDelay(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	store := NewStore(filepath.Join(dir, "state.json"))
+	anchor := time.Date(2026, 12, 7, 7, 0, 0, 0, time.UTC)
+	slot := time.Date(2026, 12, 7, 8, 0, 0, 0, time.UTC)
+
+	writeJobFile(t, dir, "daily-1m", `
+cron = "0 8 * * *"
+timezone = "UTC"
+session = "sticky"
+model = "anthropic/claude-sonnet-4.5"
+cwd = "/srv/repo"
+prompt = "morning check"
+grace = "1m"
+created_at = "2026-12-07T07:00:00Z"
+`, anchor)
+	if err := store.Save(State{
+		Version: StateVersion,
+		Jobs: map[string]*JobState{
+			"daily-1m": {LastSlot: anchor, TargetSession: "local:sess-sticky"},
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	fake := newFakeAdapter(slot.Add(time.Second))
+	fake.addTarget("local:sess-sticky", "inst-1", true) // busy at slot+1s
+	freeAt := slot.Add(3 * time.Second)
+
+	loop := NewLoop(dir, store, fake)
+	for step := range 20 {
+		if !fake.Now().Before(freeAt) {
+			fake.setBusy("local:sess-sticky", false)
+		}
+		if err := loop.Tick(context.Background()); err != nil {
+			t.Fatalf("Tick step %d: %v", step, err)
+		}
+		js := loadJobState(t, store, "daily-1m")
+		if js.ActiveRun != nil && js.ActiveRun.Status == StatusRunning {
+			if fake.Now().Sub(slot) >= time.Minute {
+				t.Fatalf("started at %v (past 1m grace)", fake.Now().Sub(slot))
+			}
+			return
+		}
+		if js.ActiveRun == nil && len(js.Runs) > 0 {
+			t.Fatalf("run terminated at %v before retrying: %+v", fake.Now().Sub(slot), js.Runs[0])
+		}
+		fake.advance(loop.nextWakeDelay())
+	}
+	t.Fatalf("daily-1m never transitioned to running within 20 wake steps (now=%v)", fake.Now())
+}
+
+func TestLoop_StartWakesOnWakeSignal(t *testing.T) {
+	t.Parallel()
+
+	synctest.Test(t, func(t *testing.T) {
+		dir := t.TempDir()
+		store := NewStore(filepath.Join(dir, "state.json"))
+		anchor := time.Date(2026, 12, 7, 7, 0, 0, 0, time.UTC)
+		now := time.Date(2026, 12, 7, 7, 30, 0, 0, time.UTC) // next 08:00 slot is 30m away (60s timer)
+
+		writeJobFile(t, dir, "daily-wake", `
+cron = "0 8 * * *"
+timezone = "UTC"
+session = "local:sess-wake"
+prompt = "go"
+created_at = "2026-12-07T07:00:00Z"
+`, anchor)
+		def, err := LoadDefinition(filepath.Join(dir, "daily-wake.toml"))
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		fake := newFakeAdapter(now)
+		fake.addTarget("local:sess-wake", "inst-wake", false)
+		loop := NewLoop(dir, store, fake)
+		loop.Start(context.Background())
+		defer loop.Stop()
+
+		// Wait until Reconcile + first Tick finish and Loop.run is blocked on the 60s timer.
+		synctest.Wait()
+		if len(fake.pollCalls) != 0 {
+			t.Fatalf("initial pollCalls = %d, want 0", len(fake.pollCalls))
+		}
+
+		// RunNow records a manual running ActiveRun and must wake the 60s timer immediately.
+		if _, err := loop.RunNow(context.Background(), def); err != nil {
+			t.Fatalf("RunNow: %v", err)
+		}
+		synctest.Wait()
+		fake.mu.Lock()
+		polls := len(fake.pollCalls)
+		fake.mu.Unlock()
+		if polls == 0 {
+			t.Fatal("Loop.run stayed asleep on 60s timer after RunNow instead of waking promptly")
+		}
+
+		// Complete the manual run and let Loop.run settle back onto a 60s timer.
+		js := loadJobState(t, store, "daily-wake")
+		fake.setTurn("local:sess-wake", js.ActiveRun.TurnID, RunStatus{Status: appwire.TurnStatusCompleted})
+		loop.wake()
+		synctest.Wait()
+
+		// Advance the fake adapter clock past daily-wake's 08:00 slot while Loop.run
+		// is asleep on a 60s timer; confirmCreated must wake it immediately to fire.
+		fake.mu.Lock()
+		startsBefore := len(fake.startCalls)
+		fake.mu.Unlock()
+
+		svc := NewService(dir, store, loop)
+		fake.setNow(time.Date(2026, 12, 7, 8, 1, 0, 0, time.UTC))
+		if _, err := svc.Create(context.Background(), JobInput{
+			Cron: "0 20 * * *", Timezone: "UTC", Session: "local:sess-wake", Prompt: "ping",
+		}); err != nil {
+			t.Fatalf("Create: %v", err)
+		}
+		synctest.Wait()
+		fake.mu.Lock()
+		startsAfter := len(fake.startCalls)
+		fake.mu.Unlock()
+		if startsAfter <= startsBefore {
+			t.Fatalf("StartTurn calls = %d (before=%d), expected confirmCreated to wake sleeping Loop.run", startsAfter, startsBefore)
+		}
+	})
 }
 
 func TestTick_OlderPeerLivenessUnconfirmedBoundedByMaxRunAndDelete(t *testing.T) {

@@ -20,11 +20,12 @@ import (
 )
 
 const (
-	maxTickInterval = 60 * time.Second
-	minWakeInterval = time.Second
-	collapseCap     = 1000
-	failStreakLimit = 5
-	repairsTotalCap = 3
+	maxTickInterval       = 60 * time.Second
+	activeRunPollInterval = 5 * time.Second
+	minWakeInterval       = time.Second
+	collapseCap           = 1000
+	failStreakLimit       = 5
+	repairsTotalCap       = 3
 )
 
 var untrustedFenceRe = regexp.MustCompile(`(?i)(</?)(untrusted_data)`)
@@ -67,6 +68,7 @@ type Loop struct {
 	started  bool
 	cancel   context.CancelFunc
 	done     chan struct{}
+	wakeCh   chan struct{}
 	onChange func(jobID, reason string)
 }
 
@@ -101,6 +103,7 @@ func NewLoop(dir string, store *Store, adapter Adapter) *Loop {
 		deleting:                make(map[string]bool),
 		clearDeletingOnPassExit: make(map[string]bool),
 		bootReconciling:         make(map[string]string),
+		wakeCh:                  make(chan struct{}, 1),
 	}
 }
 
@@ -141,6 +144,16 @@ func (l *Loop) Stop() {
 	<-done
 }
 
+func (l *Loop) wake() {
+	if l.wakeCh == nil {
+		return
+	}
+	select {
+	case l.wakeCh <- struct{}{}:
+	default:
+	}
+}
+
 func (l *Loop) run(ctx context.Context) {
 	defer close(l.done)
 
@@ -159,6 +172,8 @@ func (l *Loop) run(ctx context.Context) {
 		case <-ctx.Done():
 			timer.Stop()
 			return
+		case <-l.wakeCh:
+			timer.Stop()
 		case <-timer.C:
 		}
 	}
@@ -172,9 +187,12 @@ func (l *Loop) nextWakeDelay() time.Duration {
 	}
 
 	l.mu.Lock()
-	jobs := make([]loadedJob, 0, len(l.jobs))
-	for _, j := range l.jobs {
-		jobs = append(jobs, j)
+	jobs := maps.Clone(l.jobs)
+	for id := range l.disabledAtHash {
+		if j, ok := jobs[id]; ok {
+			j.def.Enabled = false
+			jobs[id] = j
+		}
 	}
 	l.mu.Unlock()
 
@@ -200,6 +218,23 @@ func (l *Loop) nextWakeDelay() time.Duration {
 		}
 		d := max(next.Sub(now), minWakeInterval)
 		best = min(best, d)
+	}
+	for id, js := range st.Jobs {
+		if js == nil || js.ActiveRun == nil {
+			continue
+		}
+		ar := js.ActiveRun
+		best = min(best, activeRunPollInterval)
+		grace, maxRun := DefaultGrace, DefaultMaxRun
+		if j, ok := jobs[id]; ok {
+			grace, maxRun = j.def.Grace, j.def.MaxRun
+		}
+		if (ar.Status == StatusClaimed || ar.Status == StatusPending) && !ar.Manual && !ar.Slot.IsZero() && grace > 0 {
+			best = min(best, max(ar.Slot.Add(grace).Sub(now), minWakeInterval))
+		}
+		if ar.Status == StatusRunning && !ar.StartedAt.IsZero() && maxRun > 0 {
+			best = min(best, max(ar.StartedAt.Add(maxRun).Sub(now), minWakeInterval))
+		}
 	}
 	return best
 }
@@ -1689,7 +1724,6 @@ func (l *Loop) confirmCreated(def Definition, fileHash string, fileMtime, now ti
 		return nil, err
 	}
 	l.mu.Lock()
-	defer l.mu.Unlock()
 
 	l.jobGen[def.ID]++
 	delete(l.deleting, def.ID)
@@ -1700,7 +1734,12 @@ func (l *Loop) confirmCreated(def Definition, fileHash string, fileMtime, now ti
 	} else {
 		delete(l.disabledAtHash, def.ID)
 	}
-	return l.mutateJobLocked(def.ID, def.KeepRuns, applyCreatedState(def.Enabled, fileHash, now))
+	js, err := l.mutateJobLocked(def.ID, def.KeepRuns, applyCreatedState(def.Enabled, fileHash, now))
+	l.mu.Unlock()
+	if err == nil {
+		l.wake()
+	}
+	return js, err
 }
 
 // waitForDispatchUnlock waits for an in-flight scheduled dispatch of jobID
@@ -1766,6 +1805,9 @@ func (l *Loop) confirmUpdated(ctx context.Context, def Definition, path string, 
 
 		js, mErr := l.mutateJobLocked(def.ID, def.KeepRuns, applyEnabledTransition(inEnabled, wasDisabled, hash, now))
 		l.mu.Unlock()
+		if mErr == nil {
+			l.wake()
+		}
 		return js, mErr
 	}
 }
@@ -1812,6 +1854,9 @@ func (l *Loop) confirmSetEnabled(ctx context.Context, jobID string, enabled bool
 
 		_, err := l.mutateJobLocked(jobID, keepRuns, applyEnabledTransition(&enabled, wasDisabled, fileHash, now))
 		l.mu.Unlock()
+		if err == nil && enabled {
+			l.wake()
+		}
 		return err
 	}
 }
@@ -1967,6 +2012,9 @@ func (l *Loop) mutateJob(jobID string, keepRuns int, fn func(js *JobState) bool)
 	res, changed, err := mutateStoreJob(l.store, jobID, keepRuns, fn)
 	l.mu.Unlock()
 	if err == nil && changed {
+		if res != nil && res.ActiveRun != nil {
+			l.wake()
+		}
 		l.notifyChange(jobID, "state_changed")
 	}
 	return res, err
