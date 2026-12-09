@@ -2093,7 +2093,10 @@ func pastEntryThreadSummary(ctx context.Context, cfg hubcore.WebConfig, entry hu
 	} else if status == appwire.ThreadStatusRestartRequired {
 		thread.Evener.Capabilities = readablePastCapabilities()
 	} else {
-		thread = applyHubCapabilities(cfg, thread)
+		// The roots are stamped below from the meta this caller already
+		// decoded; applyHubCapabilities would resolve them through
+		// sessionScratchRoot and decode the same meta.json again.
+		thread = applyHubThreadFacts(cfg, thread)
 	}
 	if harness != "" || markerErr != nil {
 		requireArchiveResume(&thread)
@@ -2112,8 +2115,12 @@ func pastEntryThreadSummary(ctx context.Context, cfg hubcore.WebConfig, entry hu
 	}
 	// The scratch directory is the same kind of place, and the saved entry's
 	// own meta already carries what resolves it, so an unavailable daemon
-	// changes nothing either.
-	thread.Evener.ScratchDir = hubScratchDir(cfg, thread.Evener.Ref)
+	// changes nothing either. A roster-live session keeps the hub's fresh read
+	// (a resume under a restarted daemon may have rewritten the recorded base);
+	// every other row answers from the meta this call already decoded.
+	if rosterOwnsLiveSession(cfg.Roster, row.ID) {
+		thread.Evener.ScratchDir = hubScratchDir(cfg, thread.Evener.Ref)
+	}
 	if thread.Evener.ScratchDir == "" {
 		thread.Evener.ScratchDir = scratchDirFromMeta(meta)
 	}

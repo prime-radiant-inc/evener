@@ -78,8 +78,8 @@ func TestDiscoveryRosterDoesNotLoadEveryMeta(t *testing.T) {
 		t.Fatalf("discovery decoded %d saved sessions (%v), want only the %d rows it returned, never one per roster row (%d)", got, loaded, page, roster)
 	}
 	for _, thread := range result.Threads.Data {
-		if loaded[thread.ID] == 0 {
-			t.Fatalf("returned row %s was served without its detail", thread.ID)
+		if loaded[thread.ID] != 1 {
+			t.Fatalf("returned row %s decoded %d meta.json files, want exactly 1", thread.ID, loaded[thread.ID])
 		}
 	}
 }
