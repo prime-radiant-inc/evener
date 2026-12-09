@@ -1,4 +1,5 @@
 import AppWireTypes
+import EvenerMarkdown
 import Foundation
 
 // Ported from appwire-client/typescript/editDiff.ts. edit_file's diff is
@@ -40,28 +41,9 @@ func editOperations(_ args: [String: JSONValue]) -> [EditOperation]? {
     return [EditOperation(oldString: old ?? "", newString: new ?? "")]
 }
 
-/// The synthesized unified diff text for edits to one file: every old line
-/// prefixed "-", every new line "+", framed by "---"/"+++" headers, with an
-/// "@@ edit N @@" header before each edit of a batch.
-func editDiffText(path: String, edits: [EditOperation]) -> String {
-    guard !edits.isEmpty else { return "" }
-    var lines = ["--- \(path)", "+++ \(path)"]
-    let batch = edits.count > 1
-    for (index, edit) in edits.enumerated() {
-        if batch { lines.append("@@ edit \(index + 1) @@") }
-        lines += editSide(edit.oldString, prefix: "-", other: edit.newString)
-        lines += editSide(edit.newString, prefix: "+", other: edit.oldString)
-    }
-    return lines.joined(separator: "\n")
-}
-
-private func editSide(_ text: String, prefix: String, other: String) -> [String] {
-    var lines = splitDiffLines(text).map { prefix + $0 }
-    let lf = UInt8(ascii: "\n")
-    if !text.isEmpty, text.utf8.last != lf, other.utf8.last == lf {
-        lines.append("\\ No newline at end of edit text")
-    }
-    return lines
+/// Recorded replacements identify their own sides, even when the text looks like a patch header.
+func editDiff(path: String, edits: [EditOperation]) -> UnifiedDiff {
+    UnifiedDiff(path: path, edits: edits.map { DiffEdit(old: $0.oldString, new: $0.newString) })
 }
 
 /// Lines a diff adds and removes.
@@ -73,12 +55,11 @@ public struct DiffStats: Hashable, Sendable {
         self.added = added
         self.removed = removed
     }
-}
 
-private func splitDiffLines(_ text: String) -> [String] {
-    var lines = text.components(separatedBy: "\n")
-    if lines.last == "" { lines.removeLast() }
-    return lines.map { $0.hasSuffix("\r") ? String($0.dropLast()) : $0 }
+    init(_ diff: UnifiedDiff) {
+        added = diff.lines.count { $0.kind == .added }
+        removed = diff.lines.count { $0.kind == .removed }
+    }
 }
 
 /// Counts added and removed lines with the reference client's header rule

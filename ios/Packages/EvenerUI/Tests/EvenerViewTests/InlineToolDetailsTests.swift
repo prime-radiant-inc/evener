@@ -67,6 +67,13 @@ struct InlineToolDetailsTests {
         #expect(diff.removed == 1)
         #expect(diff.lines.allSatisfy { $0.oldNumber == nil && $0.newNumber == nil })
 
+        item.argumentsJSON = #"{"file_path":"example.json","edits":[{"old_string":"-- old\n","new_string":"++ new\n"}]}"#
+        guard case .edit(let path, let evidence, _) = ToolEvidence(item) else { Issue.record("missing edit"); return }
+        #expect(evidence.files.map(\.path) == [path])
+        #expect(evidence.files.first?.rows.map(\.kind) == [.removed, .added])
+        let preview = InlineToolDetails(item, summary: ToolSummary(item), intent: nil, completed: true)
+        #expect(preview.diff?.lines.map(\.text) == ["-- old", "++ new"])
+
         let longLine = String(repeating: "a", count: 4096)
         item.argumentsJSON = #"{"file_path":"example.json","edits":[{"old_string":"before","new_string":"\#(longLine)"}]}"#
         let longEdit = InlineToolDetails(item, summary: ToolSummary(item), intent: nil, completed: true)

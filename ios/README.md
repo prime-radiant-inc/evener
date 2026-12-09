@@ -198,11 +198,12 @@ the recorded text, additional arguments and diagnostics.
 
 Expanded tool steps show changed lines for edits, submitted source for writes,
 and recorded diagnostics for failures. Patch previews keep file headers for
-new files, moves and changes to multiple files. Edit counts describe the old
-and new text in the call. An empty replacement adds no lines; a blank line
-counts once. Tap the tool title for its complete recorded evidence. If both
-sides contain text and only one ends in a newline, the full diff marks the
-line missing the newline. A linked file path opens the current working file.
+new files, moves and changes to multiple files. An edit shows the old and new
+text under the file named in the call, even when a line looks like a patch
+header. Counts cover only that text. An empty replacement adds no lines; a
+blank line counts once. Tap the tool title for its complete recorded evidence.
+If both sides contain text and only one ends in a newline, the full diff marks
+the line missing the newline. A linked file path opens the current working file.
 
 In New Session or a conversation, choose a catalog skill or command to
 insert it as an inline pill. Its slash reference stays in the draft text and

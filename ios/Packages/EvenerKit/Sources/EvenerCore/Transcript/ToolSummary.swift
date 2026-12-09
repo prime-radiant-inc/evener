@@ -182,7 +182,7 @@ extension ToolSummary {
         case "edit_file":
             let path = filePath(args)
             let diff = path.flatMap { path in
-                editOperations(args).map { diffStats(editDiffText(path: path, edits: $0)) }
+                editOperations(args).map { DiffStats(editDiff(path: path, edits: $0)) }
             }
             self = .editFile(path: path, diff: diff)
         case "write_file":

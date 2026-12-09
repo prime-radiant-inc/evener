@@ -41,6 +41,18 @@ public struct UnifiedDiff: Sendable, Equatable {
         self.lines = lines
     }
 
+    /// The diff as patch text again, for copying and sharing.
+    public var patchText: String {
+        lines.map { line in
+            switch line.kind {
+            case .added: "+" + line.text
+            case .removed: "-" + line.text
+            case .context: " " + line.text
+            case .fileHeader, .hunkHeader, .noNewlineMarker: line.text
+            }
+        }.joined(separator: "\n")
+    }
+
     private struct Hunk {
         var nextOld: Int
         var nextNew: Int
