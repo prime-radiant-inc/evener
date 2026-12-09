@@ -76,7 +76,7 @@ test.describe("schedules", () => {
       const rowAfter = page.getByRole("listitem", { name: "E2E Smoke Schedule" });
       await expect(rowAfter).toBeVisible();
 
-      const runsToggle = rowAfter.getByRole("button", { name: /run history/i });
+      const runsToggle = rowAfter.locator("summary");
       await runsToggle.click();
       await expect(rowAfter.getByRole("list", { name: /run history/i })).toBeVisible({ timeout: 15_000 });
 
