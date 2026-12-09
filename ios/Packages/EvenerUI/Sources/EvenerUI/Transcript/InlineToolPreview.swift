@@ -107,7 +107,8 @@ struct InlineToolDetails {
                 let number = readFileLineNumber(String(decoding: line[...tab], as: UTF8.self)), number > 0
             else { break }
             if count < sourcePreviewLines {
-                shown.append(.init(number: number, text: String(decoding: line[line.index(after: tab)...], as: UTF8.self)))
+                let text = String(decoding: line[line.index(after: tab)...], as: UTF8.self)
+                shown.append(.init(number: number, text: compactLine(text)))
             }
             count += 1
         }
@@ -140,9 +141,18 @@ struct InlineToolDetails {
             return (UnifiedDiff(lines: changed), nil)
         }
         guard !changed.isEmpty else { return (nil, nil) }
-        let shown = Array(changed.prefix(diffPreviewLines))
+        let shown = changed.prefix(diffPreviewLines).map { line in
+            var preview = line
+            preview.text = compactLine(line.text)
+            return preview
+        }
         return (UnifiedDiff(lines: changed), InlineDiffPreview(
             lines: shown, added: stats.added, removed: stats.removed, hiddenCount: changed.count - shown.count))
+    }
+
+    private static func compactLine(_ text: String) -> String {
+        let excerpt = text.prefix(320)
+        return excerpt.endIndex == text.endIndex ? text : String(excerpt) + "…"
     }
 
     private static func commandPreview(

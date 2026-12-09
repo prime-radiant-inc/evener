@@ -67,6 +67,13 @@ struct InlineToolDetailsTests {
         #expect(diff.removed == 1)
         #expect(diff.lineRange == nil)
 
+        let longLine = String(repeating: "a", count: 4096)
+        item.argumentsJSON = #"{"file_path":"example.json","edits":[{"old_string":"before","new_string":"\#(longLine)"}]}"#
+        let longEdit = InlineToolDetails(item, summary: ToolSummary(item), intent: nil, completed: true)
+        let added = try #require(longEdit.diff?.lines.last)
+        #expect(added.text.count <= 321)
+        #expect(longEdit.changes?.contains(longLine) == true)
+
         item.output = nil
         item.error = "The file changed before this edit."
         let failed = InlineToolDetails(item, summary: ToolSummary(item), intent: nil, completed: false)
@@ -116,6 +123,13 @@ struct InlineToolDetailsTests {
         let read = try #require(details.read)
         #expect(read.lines.map(\.number) == Array(1...8))
         #expect(read.hiddenCount == 2)
+
+        let longLine = String(repeating: "a", count: 4096)
+        item.output = "1\t\(longLine)\n"
+        let longRead = InlineToolDetails(item, summary: ToolSummary(item), intent: nil, completed: true)
+        let first = try #require(longRead.read?.lines.first)
+        #expect(first.text.count <= 321)
+        #expect(first.text.hasPrefix(longLine.prefix(300)))
     }
 
     @Test func aPurePatchAdditionShowsItsRecordedLineRange() throws {
