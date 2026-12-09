@@ -243,6 +243,18 @@ type FileStater interface {
 	RealpathPath(path string) (string, error)
 }
 
+// NodeFileReader is an optional execution-environment capability for the
+// run_code fs module's literal-path existence, raw read, and budgeted listing
+// operations. Unlike the file tools (which trim accidental surrounding
+// whitespace), Node fs preserves leading and trailing spaces in filenames.
+// Environments without this capability fall back to FileExists,
+// ReadFileRawCtx, and ListDirectoryWithBudget.
+type NodeFileReader interface {
+	FileExistsLiteral(path string) bool
+	ReadFileLiteralCtx(ctx context.Context, path string) ([]byte, error)
+	ListDirectoryLiteralWithBudget(ctx context.Context, path string, depth int, budget *DirListBudget) ([]DirEntry, error)
+}
+
 // ContextualFileReader is an optional execution-environment capability: the
 // formatted file read and edit entries with the caller's context threaded to
 // the read, so a cancelled tool call ends a read parked on a stream. It is

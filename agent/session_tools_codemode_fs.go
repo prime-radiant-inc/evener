@@ -11,6 +11,7 @@ import (
 	"os"
 	"strings"
 	"syscall"
+	"unicode/utf8"
 
 	"primeradiant.com/evener/agent/codemodewire"
 	"primeradiant.com/evener/agent/events"
@@ -169,6 +170,80 @@ func codeFSDirentFrom(e execenv.DirEntry) codeFSDirent {
 		Kind: kind,
 		Mode: codeFSModeBits(kind, e.Mode),
 	}
+}
+
+// utf8String decodes bytes using WHATWG maximal-valid-prefix UTF-8 replacement
+// so fs.readFileSync(path, "utf8") matches Buffer.toString("utf8") and produces
+// valid UTF-8 before JSON serialization.
+func utf8String(data []byte) string {
+	if utf8.Valid(data) {
+		return string(data)
+	}
+	var b strings.Builder
+	b.Grow(len(data))
+	for i := 0; i < len(data); {
+		c := data[i]
+		if c < 0x80 {
+			b.WriteByte(c)
+			i++
+			continue
+		}
+		var size int
+		lo, hi := byte(0x80), byte(0xbf)
+		switch {
+		case c < 0xc2:
+			b.WriteRune(utf8.RuneError)
+			i++
+			continue
+		case c < 0xe0:
+			size = 2
+		case c < 0xf0:
+			size = 3
+			switch c {
+			case 0xe0:
+				lo = 0xa0
+			case 0xed:
+				hi = 0x9f
+			}
+		case c < 0xf5:
+			size = 4
+			switch c {
+			case 0xf0:
+				lo = 0x90
+			case 0xf4:
+				hi = 0x8f
+			}
+		default:
+			b.WriteRune(utf8.RuneError)
+			i++
+			continue
+		}
+		k := 1
+		bad := false
+		for ; k < size; k++ {
+			if i+k >= len(data) {
+				bad = true
+				break
+			}
+			cb := data[i+k]
+			clo, chi := byte(0x80), byte(0xbf)
+			if k == 1 {
+				clo, chi = lo, hi
+			}
+			if cb < clo || cb > chi {
+				bad = true
+				break
+			}
+		}
+		if bad {
+			b.WriteRune(utf8.RuneError)
+			i += k
+			continue
+		}
+		b.Write(data[i : i+size])
+		i += size
+	}
+	return b.String()
 }
 
 // latin1String decodes bytes as Node's latin1/binary — one byte, one code
@@ -334,15 +409,18 @@ func (s *Session) execFSOp(ctx context.Context, req codemodewire.FSCallPayload, 
 				}
 			}
 		}
-		fm, ok := env.(execenv.FileMutator)
-		if !ok {
-			return nil, &codemode.FSHostError{Code: "EOPNOTSUPP", Message: "EOPNOTSUPP: this execution environment does not support fs.readFile"}
-		}
 		var data []byte
 		var err error
-		if cm, cok := env.(execenv.ContextualFileMutator); cok {
-			data, err = cm.ReadFileRawCtx(ctx, path)
-		} else {
+		switch reader := env.(type) {
+		case execenv.NodeFileReader:
+			data, err = reader.ReadFileLiteralCtx(ctx, path)
+		case execenv.ContextualFileMutator:
+			data, err = reader.ReadFileRawCtx(ctx, path)
+		default:
+			fm, ok := env.(execenv.FileMutator)
+			if !ok {
+				return nil, &codemode.FSHostError{Code: "EOPNOTSUPP", Message: "EOPNOTSUPP: this execution environment does not support fs.readFile"}
+			}
 			data, err = fm.ReadFileRaw(path)
 		}
 		if err != nil {
@@ -359,7 +437,7 @@ func (s *Session) execFSOp(ctx context.Context, req codemodewire.FSCallPayload, 
 		case "":
 			result = map[string]any{"dataB64": base64.StdEncoding.EncodeToString(data)}
 		case "utf8", "utf-8":
-			result = map[string]any{"data": string(data)}
+			result = map[string]any{"data": utf8String(data)}
 		case "base64":
 			result = map[string]any{"data": base64.StdEncoding.EncodeToString(data)}
 		case "base64url":
@@ -402,10 +480,16 @@ func (s *Session) execFSOp(ctx context.Context, req codemodewire.FSCallPayload, 
 		var entries []execenv.DirEntry
 		var err error
 		var budget *execenv.DirListBudget
-		lb, hasBudget := env.(execenv.DirListBudgeter)
-		if hasBudget {
+		var listBudgeted func(context.Context, string, int, *execenv.DirListBudget) ([]execenv.DirEntry, error)
+		switch lister := env.(type) {
+		case execenv.NodeFileReader:
+			listBudgeted = lister.ListDirectoryLiteralWithBudget
+		case execenv.DirListBudgeter:
+			listBudgeted = lister.ListDirectoryWithBudget
+		}
+		if listBudgeted != nil {
 			budget = execenv.NewDirListBudget(0, codeFSMaxReaddirEntries, 0)
-			entries, err = lb.ListDirectoryWithBudget(ctx, path, 1, budget)
+			entries, err = listBudgeted(ctx, path, 1, budget)
 		} else {
 			entries, err = env.ListDirectory(path, 1)
 		}
@@ -417,8 +501,8 @@ func (s *Session) execFSOp(ctx context.Context, req codemodewire.FSCallPayload, 
 		// truncated walk at the cap probes one entry past it to distinguish an
 		// exact-cap directory from an overflowing one.
 		overflow := len(entries) > codeFSMaxReaddirEntries
-		if !overflow && hasBudget && budget.TruncatedAt() > 0 {
-			probe, pErr := lb.ListDirectoryWithBudget(ctx, path, 1, execenv.NewDirListBudget(codeFSMaxReaddirEntries, 1, 0))
+		if !overflow && listBudgeted != nil && budget.TruncatedAt() > 0 {
+			probe, pErr := listBudgeted(ctx, path, 1, execenv.NewDirListBudget(codeFSMaxReaddirEntries, 1, 0))
 			if pErr != nil {
 				return nil, fsHostErr(req.Op, path, pErr)
 			}
@@ -478,6 +562,9 @@ func (s *Session) execFSOp(ctx context.Context, req codemodewire.FSCallPayload, 
 		}, nil
 
 	case "exists":
+		if nfr, ok := env.(execenv.NodeFileReader); ok {
+			return map[string]any{"exists": nfr.FileExistsLiteral(path)}, nil
+		}
 		return map[string]any{"exists": env.FileExists(path)}, nil
 
 	case "realpath":

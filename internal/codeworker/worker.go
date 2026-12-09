@@ -362,6 +362,9 @@ func (w *worker) performHandshake(fr *codemodewire.FrameReader) error {
 		}
 		w.installedNodeGlobals = w.probeInstalledNodeGlobals()
 	}
+	if _, err := w.vm.Eval(`delete globalThis.__evenerTakeBootstrapCodecs__;`, quickjs.EvalGlobal); err != nil {
+		return fail(codemodewire.ErrCodeRestoreFailed, fmt.Errorf("clear bootstrap codec handoff: %w", err))
+	}
 
 	blobs, err := w.readInitBlobs(fr, initPayload.BlobIDs)
 	if err != nil {

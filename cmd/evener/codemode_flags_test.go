@@ -340,6 +340,9 @@ func TestCodeMode_RealQuickJSWorkerNodeBuiltinsAndConfinement(t *testing.T) {
 		if err := os.WriteFile(filepath.Join(workDir, "notes", "beta.txt"), []byte("beta body\n"), 0o644); err != nil {
 			t.Fatal(err)
 		}
+		if err := os.WriteFile(filepath.Join(workDir, "trunc-utf8.bin"), []byte{0x61, 0xe1, 0x80}, 0o644); err != nil {
+			t.Fatal(err)
+		}
 		hasRawDir := false
 		if runtime.GOOS == "linux" {
 			rawDir := filepath.Join(workDir, "rawbytes")
@@ -383,6 +386,7 @@ func TestCodeMode_RealQuickJSWorkerNodeBuiltinsAndConfinement(t *testing.T) {
 				cwdOK: process.cwd() === ` + string(rootLit) + `,
 				procOK: Array.isArray(process.argv) && process.argv[0] === 'evener' && process.version === 'v22.0.0',
 				rawOK: ` + rawCheck + `,
+				utf8ParityOK: fs.readFileSync('trunc-utf8.bin', 'utf8') === 'a\ufffd' && fs.readFileSync('trunc-utf8.bin', 'utf8') === fs.readFileSync('trunc-utf8.bin').toString('utf8'),
 			};
 		`
 		cell1Args, err := json.Marshal(map[string]string{"code": cell1Code})
@@ -472,6 +476,7 @@ func TestCodeMode_RealQuickJSWorkerNodeBuiltinsAndConfinement(t *testing.T) {
 			`"fsiOK":true`, `"reqSame":true`, `"fspOK":true`, `"textOK":true`,
 			`"namesOK":true`, `"statOK":true`, `"promisesOK":true`, `"pathOK":true`,
 			`"bufOK":true`, `"cwdOK":true`, `"procOK":true`, `"rawOK":true`,
+			`"utf8ParityOK":true`,
 		} {
 			if !strings.Contains(out1, want) {
 				t.Fatalf("cell 1 output = %q, missing %s", out1, want)

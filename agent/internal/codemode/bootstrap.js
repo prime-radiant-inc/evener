@@ -228,93 +228,16 @@
     return parts.join("");
   }
 
-  // The Buffer and fs bindings share this codec so base64 has exactly one
-  // implementation inside a code-mode worker, and it stays private to the
-  // bootstrap so the bare worker runtime never leaks base64 globals.
-  const B64_CHARS = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-  const B64_LOOKUP = new Uint8Array(128);
-  B64_LOOKUP.fill(255);
-  for (let i = 0; i < B64_CHARS.length; i++) {
-    B64_LOOKUP[B64_CHARS.charCodeAt(i)] = i;
+  // Claim the worker runtime's base64 and UTF-8 byte-length codecs via its
+  // one-shot handoff so one implementation serves both clone/spill and Buffer/fs.
+  const __evenerCodecs =
+    typeof globalThis.__evenerTakeBootstrapCodecs__ === "function"
+      ? globalThis.__evenerTakeBootstrapCodecs__()
+      : null;
+  if (!__evenerCodecs) {
+    throw new Error("code worker runtime did not provide bootstrap codecs");
   }
-
-  function u8ToBase64(bytes) {
-    const len = bytes.length;
-    if (len === 0) return "";
-    const parts = [];
-    const chunk = 768; // multiple of 3, keeps intermediate JS strings small
-    for (let offset = 0; offset < len; offset += chunk) {
-      const end = Math.min(offset + chunk, len);
-      let out = "";
-      let i = offset;
-      for (; i + 2 < end; i += 3) {
-        const n = (bytes[i] << 16) | (bytes[i + 1] << 8) | bytes[i + 2];
-        out += B64_CHARS[(n >> 18) & 63] +
-               B64_CHARS[(n >> 12) & 63] +
-               B64_CHARS[(n >> 6) & 63] +
-               B64_CHARS[n & 63];
-      }
-      if (i < end) {
-        const a = bytes[i];
-        const b = i + 1 < end ? bytes[i + 1] : 0;
-        const n = (a << 16) | (b << 8);
-        out += B64_CHARS[(n >> 18) & 63] + B64_CHARS[(n >> 12) & 63];
-        out += i + 1 < end ? B64_CHARS[(n >> 6) & 63] : "=";
-        out += "=";
-      }
-      parts.push(out);
-    }
-    return parts.join("");
-  }
-
-  function base64ToU8(b64) {
-    // Node's base64 decoder: whitespace is skipped, the base64url alphabet
-    // ('-'/('_') maps onto the standard one, '=' padding ends the input (the
-    // partial quad collected before it still decodes) and everything after
-    // it is ignored, and any other invalid character ends the input there.
-    const s = String(b64);
-    const parts = [];
-    let quad = -1;
-    let quadLen = 0;
-    let done = false;
-    for (let i = 0; i < s.length; i++) {
-      const c = s.charCodeAt(i);
-      if (c === 32 || (c >= 9 && c <= 13)) continue;
-      if (c === 61) {
-        done = true;
-        continue;
-      }
-      if (done) continue;
-      let v;
-      if (c === 45) v = 62;
-      else if (c === 95) v = 63;
-      else if (c >= 43 && c < 128) v = B64_LOOKUP[c];
-      else v = -1;
-      if (v < 0) break;
-      quad = quad < 0 ? v : (quad << 6) | v;
-      quadLen++;
-      if (quadLen === 4) {
-        parts.push((quad >> 16) & 255, (quad >> 8) & 255, quad & 255);
-        quad = -1;
-        quadLen = 0;
-      }
-    }
-    let out;
-    if (quadLen === 2) {
-      out = new Uint8Array(parts.length + 1);
-      for (let i = 0; i < parts.length; i++) out[i] = parts[i];
-      out[parts.length] = (quad >> 4) & 255;
-    } else if (quadLen === 3) {
-      out = new Uint8Array(parts.length + 2);
-      for (let i = 0; i < parts.length; i++) out[i] = parts[i];
-      out[parts.length] = (quad >> 10) & 255;
-      out[parts.length + 1] = (quad >> 2) & 255;
-    } else {
-      out = new Uint8Array(parts.length);
-      for (let i = 0; i < parts.length; i++) out[i] = parts[i];
-    }
-    return out;
-  }
+  const { u8ToBase64, base64ToU8, utf8ByteLength } = __evenerCodecs;
 
   function __evenerEncodeString(str, encoding) {
     const enc = encoding === undefined || encoding === null ? "utf8" : String(encoding).toLowerCase();
@@ -385,6 +308,10 @@
       } else {
         super(0);
       }
+    }
+
+    slice(start, end) {
+      return this.subarray(start, end);
     }
 
     toString(encoding, start, end) {
@@ -473,32 +400,9 @@
     if (str instanceof ArrayBuffer) return str.byteLength;
     if (typeof str === "object" && str !== null && typeof str.byteLength === "number") return str.byteLength;
     const enc = encoding === undefined || encoding === null ? "utf8" : String(encoding).toLowerCase();
-    if (enc === "utf8" || enc === "utf-8") return __evenerUtf8ByteLength(String(str));
+    if (enc === "utf8" || enc === "utf-8") return utf8ByteLength(String(str));
     return __evenerEncodeString(String(str), encoding).length;
   };
-
-  function __evenerUtf8ByteLength(str) {
-    // Arithmetic byte count with no allocation; an unpaired surrogate counts
-    // the three bytes its U+FFFD replacement encodes to.
-    let bytes = 0;
-    for (let i = 0; i < str.length; i++) {
-      const code = str.charCodeAt(i);
-      if (code <= 0x7f) bytes += 1;
-      else if (code <= 0x7ff) bytes += 2;
-      else if (code >= 0xd800 && code <= 0xdbff && i + 1 < str.length) {
-        const next = str.charCodeAt(i + 1);
-        if (next >= 0xdc00 && next <= 0xdfff) {
-          bytes += 4;
-          i++;
-        } else {
-          bytes += 3;
-        }
-      } else {
-        bytes += 3;
-      }
-    }
-    return bytes;
-  }
   Buffer.concat = function (list) {
     const parts = Array.from(list || []);
     let total = 0;

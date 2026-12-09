@@ -15,6 +15,7 @@ import (
 	"primeradiant.com/evener/agent/codemodewire"
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/codemode"
+	"primeradiant.com/evener/llm"
 )
 
 func fsTestSession(t *testing.T) (*Session, *sessionCodeBridgeHost, string) {
@@ -73,6 +74,10 @@ func (e *recordingReadEnv) ReadFileRawCtx(_ context.Context, _ string) ([]byte, 
 	return []byte("recorded"), nil
 }
 
+func (e *recordingReadEnv) ReadFileLiteralCtx(ctx context.Context, path string) ([]byte, error) {
+	return e.ReadFileRawCtx(ctx, path)
+}
+
 // budgetRecorderEnv records whether readdir went through the context-aware
 // budgeted lister.
 type budgetRecorderEnv struct {
@@ -83,6 +88,11 @@ type budgetRecorderEnv struct {
 func (e *budgetRecorderEnv) ListDirectoryWithBudget(ctx context.Context, path string, depth int, budget *execenv.DirListBudget) ([]execenv.DirEntry, error) {
 	e.budgetedCalls++
 	return e.LocalExecutionEnvironment.ListDirectoryWithBudget(ctx, path, depth, budget)
+}
+
+func (e *budgetRecorderEnv) ListDirectoryLiteralWithBudget(ctx context.Context, path string, depth int, budget *execenv.DirListBudget) ([]execenv.DirEntry, error) {
+	e.budgetedCalls++
+	return e.LocalExecutionEnvironment.ListDirectoryLiteralWithBudget(ctx, path, depth, budget)
 }
 
 // platformStubEnv answers a platform the host OS never reports, so a test can
@@ -111,9 +121,16 @@ func fsHostWithEnv(t *testing.T, env execenv.ExecutionEnvironment) (*Session, *s
 // exists answers false and every other op reports it missing.
 func TestCodeFSOpPreservesLiteralPathBytes(t *testing.T) {
 	t.Parallel()
-	_, host, root := fsTestSession(t)
+	sess, host, root := fsTestSession(t)
 	spaced := " spaced.txt "
 	if err := os.WriteFile(filepath.Join(root, spaced), []byte("spaced body"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	spacedDir := "dir "
+	if err := os.MkdirAll(filepath.Join(root, spacedDir), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, spacedDir, "inside.txt"), []byte("in"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 
@@ -134,6 +151,44 @@ func TestCodeFSOpPreservesLiteralPathBytes(t *testing.T) {
 	}
 	if _, err := fsOp(t, host, codemodewire.FSCallPayload{Op: "stat", Path: spaced}); err != nil {
 		t.Fatalf("stat(spaced): %v", err)
+	}
+	if _, err := fsOp(t, host, codemodewire.FSCallPayload{Op: "lstat", Path: spaced}); err != nil {
+		t.Fatalf("lstat(spaced): %v", err)
+	}
+	if _, err := fsOp(t, host, codemodewire.FSCallPayload{Op: "realpath", Path: spaced}); err != nil {
+		t.Fatalf("realpath(spaced): %v", err)
+	}
+	dirEntries, err := fsOp(t, host, codemodewire.FSCallPayload{Op: "readdir", Path: spacedDir})
+	if err != nil {
+		t.Fatalf("readdir(spacedDir): %v", err)
+	}
+	list, _ := dirEntries["entries"].([]codeFSDirent)
+	if len(list) != 1 || list[0].Name != "inside.txt" {
+		t.Fatalf("readdir(spacedDir) = %+v, want [inside.txt]", list)
+	}
+
+	// Existing file tools (write_file) still trim accidental surrounding spaces
+	// and credit the trimmed path on the read-before-write rail.
+	writeArgs, err := json.Marshal(map[string]any{"file_path": "foo.go ", "content": "package foo\n"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeRes := sess.execTool(context.Background(), llm.ToolCallData{ID: "wf-trim", Name: "write_file", Arguments: writeArgs}, "")
+	if writeRes.IsError {
+		t.Fatalf("write_file(foo.go ) failed: %s", writeRes.Output)
+	}
+	gotTrimmed, err := os.ReadFile(filepath.Join(root, "foo.go"))
+	if err != nil {
+		t.Fatalf("write_file(\"foo.go \") must write trimmed \"foo.go\": %v", err)
+	}
+	if string(gotTrimmed) != "package foo\n" {
+		t.Fatalf("foo.go content = %q, want %q", gotTrimmed, "package foo\n")
+	}
+	if _, err := os.Stat(filepath.Join(root, "foo.go ")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("write_file(\"foo.go \") must not create literal trailing-space file, stat err = %v", err)
+	}
+	if warn := sess.fileReadGuard(sess.currentEnv()).ReadBeforeWriteWarning("foo.go"); warn != "" {
+		t.Fatalf("write_file(\"foo.go \") must credit \"foo.go\" on the read rail, got warning %q", warn)
 	}
 
 	// The empty path names no entry: exists false, everything else ENOENT.
@@ -187,6 +242,39 @@ func TestCodeFSOpReadFileValidatesEncodingBeforeReading(t *testing.T) {
 	}
 	if got, _ := b64url["data"].(string); got != "-_8" {
 		t.Fatalf("readFile(base64url) = %q, want %q", got, "-_8")
+	}
+
+	// Invalid UTF-8 sequences must decode with WHATWG maximal-valid-prefix
+	// replacement so fs.readFileSync(p, 'utf8') matches Buffer.toString('utf8').
+	utf8Cases := []struct {
+		name string
+		raw  []byte
+		want string
+	}{
+		{name: "trunc3.bin", raw: []byte{0x61, 0xe1, 0x80}, want: "a\ufffd"},
+		{name: "overlong3.bin", raw: []byte{0xe0, 0x80, 0x80}, want: "\ufffd\ufffd\ufffd"},
+		{name: "surrogate.bin", raw: []byte{0xed, 0xa0, 0x80}, want: "\ufffd\ufffd\ufffd"},
+		{name: "trunc4_ascii.bin", raw: []byte{0xf0, 0x90, 0x80, 0x41}, want: "\ufffdA"},
+	}
+	for _, tc := range utf8Cases {
+		if err := os.WriteFile(filepath.Join(root, tc.name), tc.raw, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		res, err := fsOp(t, host, codemodewire.FSCallPayload{Op: "readFile", Path: tc.name, Encoding: "utf8"})
+		if err != nil {
+			t.Fatalf("readFile(%s, utf8): %v", tc.name, err)
+		}
+		wire, err := codemodewire.MarshalNoEscapeHTML(res)
+		if err != nil {
+			t.Fatalf("marshal %s: %v", tc.name, err)
+		}
+		var decoded map[string]string
+		if err := json.Unmarshal(wire, &decoded); err != nil {
+			t.Fatalf("unmarshal %s: %v", tc.name, err)
+		}
+		if decoded["data"] != tc.want {
+			t.Fatalf("readFile(%s, utf8) = %q (%x), want %q (%x)", tc.name, decoded["data"], []byte(decoded["data"]), tc.want, []byte(tc.want))
+		}
 	}
 }
 

@@ -49,6 +49,14 @@ func (t fileTarget) release() { t.sfs.release() }
 // are confined, else the granted scratch layer when path lies in it, else the
 // plain filesystem.
 func (e *LocalExecutionEnvironment) fileTarget(tool, path string, mode fileTargetMode) (fileTarget, error) {
+	return e.fileTargetWith(tool, path, mode, false)
+}
+
+func (e *LocalExecutionEnvironment) fileTargetLiteral(tool, path string, mode fileTargetMode) (fileTarget, error) {
+	return e.fileTargetWith(tool, path, mode, true)
+}
+
+func (e *LocalExecutionEnvironment) fileTargetWith(tool, path string, mode fileTargetMode, literal bool) (fileTarget, error) {
 	if sfs := e.sandbox(); sfs != nil {
 		if mode == targetWrite {
 			if err := e.requireLiveSandboxRootForRelative(sfs, tool, path); err != nil {
@@ -56,14 +64,26 @@ func (e *LocalExecutionEnvironment) fileTarget(tool, path string, mode fileTarge
 				return fileTarget{}, err
 			}
 		}
+		if literal {
+			return fileTarget{sfs: sfs, abs: e.resolveLiteral(path)}, nil
+		}
 		return fileTarget{sfs: sfs, abs: e.resolve(path)}, nil
 	}
-	abs := e.resolve(path)
+	var abs string
+	if literal {
+		abs = e.resolveLiteral(path)
+	} else {
+		abs = e.resolve(path)
+	}
 	if sfs := e.scratchSandboxFor(abs); sfs != nil {
 		return fileTarget{sfs: sfs, abs: abs}, nil
 	}
 	switch mode {
 	case targetReadRaw:
+		if literal {
+			abs, err := e.resolveWriteLiteral(path)
+			return fileTarget{abs: abs}, err
+		}
 		abs, err := e.resolveWrite(path)
 		return fileTarget{abs: abs}, err
 	case targetWrite:
@@ -732,10 +752,20 @@ func detectDocumentFormat(path string, data []byte) string {
 // FileExists reports whether a file or directory exists at path (resolved
 // relative to RootDir).
 func (e *LocalExecutionEnvironment) FileExists(path string) bool {
+	return e.fileExistsResolved(e.resolve(path))
+}
+
+// FileExistsLiteral reports whether path exists using its literal bytes
+// without trimming leading or trailing whitespace.
+func (e *LocalExecutionEnvironment) FileExistsLiteral(path string) bool {
+	return e.fileExistsResolved(e.resolveLiteral(path))
+}
+
+func (e *LocalExecutionEnvironment) fileExistsResolved(abs string) bool {
 	if sfs := e.sandbox(); sfs != nil {
 		defer sfs.release()
-		return sfs.exists("file_exists", e.resolve(path))
+		return sfs.exists("file_exists", abs)
 	}
-	_, err := os.Stat(e.resolve(path))
+	_, err := os.Stat(abs)
 	return err == nil
 }

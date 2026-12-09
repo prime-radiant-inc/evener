@@ -263,9 +263,23 @@ func (e *LocalExecutionEnvironment) ReadFileRawCtx(ctx context.Context, path str
 	if err != nil {
 		return nil, err
 	}
+	return e.readFileRawTarget(ctx, "apply_patch", t)
+}
+
+// ReadFileLiteralCtx reads path's raw bytes using its literal bytes without
+// trimming leading or trailing whitespace.
+func (e *LocalExecutionEnvironment) ReadFileLiteralCtx(ctx context.Context, path string) ([]byte, error) {
+	t, err := e.fileTargetLiteral("read_file", path, targetReadRaw)
+	if err != nil {
+		return nil, err
+	}
+	return e.readFileRawTarget(ctx, "read_file", t)
+}
+
+func (e *LocalExecutionEnvironment) readFileRawTarget(ctx context.Context, tool string, t fileTarget) ([]byte, error) {
 	defer t.release()
 	if t.sfs != nil {
-		return t.sfs.readFileCtx(ctx, "apply_patch", t.abs)
+		return t.sfs.readFileCtx(ctx, tool, t.abs)
 	}
 	return readFileCappedCtx(ctx, e.filesystem(), t.abs)
 }
@@ -321,7 +335,10 @@ func isAbsentRemove(err error) bool {
 }
 
 // The local environment implements the fs module's stat surface.
-var _ FileStater = (*LocalExecutionEnvironment)(nil)
+var (
+	_ FileStater     = (*LocalExecutionEnvironment)(nil)
+	_ NodeFileReader = (*LocalExecutionEnvironment)(nil)
+)
 
 // StatPath stats path under read admission, following symlinks on the plain
 // arm; the sandbox arm refuses a symlink leaf for follow=true, matching its
@@ -336,7 +353,7 @@ func (e *LocalExecutionEnvironment) LstatPath(path string) (DirEntry, error) {
 }
 
 func (e *LocalExecutionEnvironment) statAs(path string, follow bool) (DirEntry, error) {
-	t, err := e.fileTarget("read_file", path, targetRead)
+	t, err := e.fileTargetLiteral("read_file", path, targetRead)
 	if err != nil {
 		return DirEntry{}, err
 	}
@@ -359,7 +376,7 @@ func (e *LocalExecutionEnvironment) statAs(path string, follow bool) (DirEntry, 
 // RealpathPath resolves path to its canonical absolute form under read
 // admission; a missing target reports os.ErrNotExist like Node's realpath.
 func (e *LocalExecutionEnvironment) RealpathPath(path string) (string, error) {
-	t, err := e.fileTarget("read_file", path, targetRead)
+	t, err := e.fileTargetLiteral("read_file", path, targetRead)
 	if err != nil {
 		return "", err
 	}
