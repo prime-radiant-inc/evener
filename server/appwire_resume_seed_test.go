@@ -3,7 +3,6 @@ package server
 import (
 	"testing"
 
-	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/appwire"
 )
 
@@ -18,14 +17,13 @@ func TestAppResumeSeedPublishesCarriersWithoutSyntheticStart(t *testing.T) {
 	t.Cleanup(srv.Close)
 	setAppIdentity(t, srv, "local", "resumed")
 
-	// The sequence an ACP resume performs when it restores the whiteboards.
-	srv.RecordAppEvent(events.New(events.NotesUpdatedData{
+	srv.SeedAppResumeState(AppResumeSeed{
 		HumanNote: "Resume human note.",
 		AgentNote: "Resume agent note.",
-	}))
-	srv.RecordAppEvent(events.New(events.UrlsUpdatedData{URLs: []events.SessionURLData{
-		{ID: "resume-url", URL: "https://example.invalid/resume"},
-	}}))
+		URLs: []appwire.SessionURL{
+			{ID: "resume-url", URL: "https://example.invalid/resume"},
+		},
+	})
 
 	var notes, urls bool
 	for _, notification := range srv.AppNotificationsAfter(0, "resumed") {

@@ -64,6 +64,17 @@ func TestMain(m *testing.M) {
 		mainWithDeps(defaultMainDeps())
 		os.Exit(0)
 	}
+	// Self-exec ACP wire peers inherit the exact stripped environment their
+	// harness profile built and need none of TestMain's temp-dir or `go env`
+	// setup (avoiding hundreds of redundant `go env` spawns across the ACP
+	// wire suite).
+	if len(os.Args) > 1 {
+		switch os.Args[len(os.Args)-1] {
+		case "acp-wire-peer", "acp-wire-resumable-peer", "acp-wire-mcp-peer":
+			flag.Parse()
+			os.Exit(m.Run())
+		}
+	}
 	// Dispatch hidden _code-worker self-exec before TestMain creates host temp
 	// directories or runs testing (inside the zero-FS bwrap worker sandbox,
 	// host /tmp is absent and stdout carries NDJSON-RPC frames).
@@ -103,6 +114,9 @@ func TestMain(m *testing.M) {
 	// dirs, so without pinning them the subprocess recompiles the whole binary
 	// from cold module + build caches on every run (~8s vs ~0.1s warm).
 	for _, key := range []string{"GOCACHE", "GOPATH", "GOMODCACHE"} {
+		if os.Getenv(key) != "" {
+			continue
+		}
 		if out, err := exec.Command("go", "env", key).Output(); err == nil {
 			if v := strings.TrimSpace(string(out)); v != "" {
 				os.Setenv(key, v)
