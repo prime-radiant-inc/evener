@@ -272,6 +272,29 @@ final class TranscriptTests: EvenerUITestCase {
         XCTAssertEqual(group.value as? String, closed)
     }
 
+    func testOpeningChatActionsAtTheLiveEndKeepsTheCountAndFirstActionInView() {
+        // The idle export session has two adjacent actions followed by a short answer.
+        launch("-demo", "idle", "-session", "local:0f654b7f568197ceae4e53", "-sheet", "settings",
+               "-UIPreferredContentSizeCategoryName", UIContentSizeCategory.medium.rawValue)
+        setTranscriptVerbosity("chat")
+        rotate(to: .landscapeLeft)
+        let group = waitFor("transcript.actionGroup")
+        let area = readableArea()
+        let top = max(area.minY, element("conversation.heading").frame.maxY)
+        let initialCenter = group.frame.midY
+        XCTAssertFalse(element("transcript.jumpToLatest").exists)
+        XCTAssertTrue(group.isHittable)
+        XCTAssertGreaterThanOrEqual(initialCenter, top)
+        group.tap()
+        let firstAction = waitFor("transcript.step")
+        waitUntilStill(firstAction, "the expanded group is in place")
+        XCTAssertEqual(group.frame.midY, initialCenter, accuracy: 1)
+        XCTAssertGreaterThanOrEqual(group.frame.midY, top)
+        XCTAssertGreaterThan(firstAction.frame.midY, group.frame.midY)
+        XCTAssertLessThan(firstAction.frame.midY, area.maxY)
+        XCTAssertTrue(firstAction.isHittable)
+    }
+
     func testIntentOpensTheTappedCallInlineFromTheTrailingSpace() {
         openRoundingConversation("intent")
         let group = waitFor("transcript.actionGroup")

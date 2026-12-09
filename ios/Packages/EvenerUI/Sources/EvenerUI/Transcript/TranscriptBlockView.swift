@@ -61,7 +61,7 @@ struct TranscriptBlockView: View, Equatable {
         case .row(let row, let isOpen):
             rowContent(row, isOpen: isOpen)
         case .actionGroup(let count, let isOpen):
-            ActionGroupLine(count: count, isOpen: isOpen, toggle: toggle)
+            ActionGroupLine(count: count, isOpen: isOpen) { toggleDisclosure(isOpen: isOpen) }
         case .step(let step, let isOpen):
             stepLine(step, isOpen: isOpen)
         case .seenDivider:
@@ -160,12 +160,8 @@ struct TranscriptBlockView: View, Equatable {
     @ViewBuilder
     private func stepLine(_ step: TranscriptRow, isOpen: Bool) -> some View {
         if case .activity(let activity) = step.content {
-            let toggleCall = {
-                // A reader opening this call stays here as its result grows below it.
-                if !isOpen { scope.presentation.leftEnd() }
-                toggle()
-            }
-            StepLine(step: step, scope: scope, agents: isOpen ? scope.inlineAgents(for: step) : [], isOpen: isOpen, toggle: toggleCall,
+            StepLine(step: step, scope: scope, agents: isOpen ? scope.inlineAgents(for: step) : [], isOpen: isOpen,
+                     toggle: { toggleDisclosure(isOpen: isOpen) },
                      file: isOpen ? workingFile(in: step) : nil, openFile: { app.router.push(.document($0)) },
                      openAgent: openAgent) {
                 app.router.push(.evidence(ref: scope.ref, rowKey: step.key))
@@ -199,6 +195,12 @@ struct TranscriptBlockView: View, Equatable {
 
     private var toggle: () -> Void {
         { [presentation = scope.presentation, id = block.id] in presentation.toggle(id) }
+    }
+
+    private func toggleDisclosure(isOpen: Bool) {
+        // Keep the control where the reader tapped as the content below it grows.
+        if !isOpen { scope.presentation.leftEnd() }
+        toggle()
     }
 
     /// The space above the block at the default text size. A machinery line
