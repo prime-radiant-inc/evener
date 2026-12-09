@@ -292,6 +292,11 @@ type grepStream struct {
 	// recent holds the last contextLines non-matching lines, for a match's
 	// before-context.
 	recent []streamLine
+	// transient marks a scan whose lines are views into a buffer the scan
+	// does not own — the streaming windows scroll and reuse theirs — so its
+	// context ring must copy (and clip) what it holds. A whole-file scan's
+	// views point into the caller's own buffer and are held as views.
+	transient bool
 	// last is the last line written from this file, afterEnd the last line
 	// the latest match's after-context reaches; both -1 when none yet.
 	last, afterEnd int
@@ -304,7 +309,7 @@ type grepStream struct {
 
 type streamLine struct {
 	idx     int
-	text    string
+	text    []byte // the held line: a view for a whole-file scan, an owned copy for a transient one
 	clipped bool
 }
 
@@ -348,7 +353,7 @@ func (s *grepStream) line(i int, text []byte) (stop bool) {
 		if held.idx < start || held.idx > i-1 {
 			continue
 		}
-		if a.emitLine(s.name, s.rawPath, s.singleFile, held.idx, "-", held.text) {
+		if a.emitLine(s.name, s.rawPath, s.singleFile, held.idx, "-", string(held.text)) {
 			return true
 		}
 		if held.clipped {
@@ -364,18 +369,25 @@ func (s *grepStream) line(i int, text []byte) (stop bool) {
 }
 
 // remember holds a non-matching line for a later match's before-context.
-// The line arrives as a byte view; what is copied is the held context, never
-// the whole line.
+// A transient scan's views die with the window they came from, so the ring
+// owns a copy, clipped to the share that keeps the whole ring inside the
+// retained budget; a whole-file scan holds the view itself, and what it
+// emits is bounded only by the emitted row's own retained budget, as the
+// whole-file feed always was.
 func (s *grepStream) remember(i int, text []byte) {
 	if s.a.contextLines <= 0 {
 		return
 	}
-	share := grepRetainedBytes / (s.a.contextLines + 1)
-	s.recent = append(s.recent, streamLine{
-		idx:     i,
-		text:    truncateContextLine(text, share),
-		clipped: len(text) > share,
-	})
+	if s.transient {
+		share := grepRetainedBytes / (s.a.contextLines + 1)
+		s.recent = append(s.recent, streamLine{
+			idx:     i,
+			text:    []byte(truncateContextLine(text, share)),
+			clipped: len(text) > share,
+		})
+	} else {
+		s.recent = append(s.recent, streamLine{idx: i, text: text})
+	}
 	if len(s.recent) > s.a.contextLines {
 		s.recent = s.recent[len(s.recent)-s.a.contextLines:]
 	}
@@ -503,7 +515,7 @@ func (a *grepAccum) feedLargeFile(ctx context.Context, r io.ReadSeeker) (stop bo
 	}
 	// Only named targets stream; memory search supplies their scope-relative name.
 	name, rawPath, singleFile := a.resultName(".")
-	s := &grepStream{a: a, name: name, rawPath: rawPath, singleFile: singleFile, last: -1, afterEnd: -1}
+	s := &grepStream{a: a, name: name, rawPath: rawPath, singleFile: singleFile, last: -1, afterEnd: -1, transient: true}
 	buf := make([]byte, grepStreamWindowBytes)
 	var pending []byte
 	i, skipping, binary := 0, false, false
