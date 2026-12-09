@@ -56,7 +56,7 @@ func (s *Session) SetHumanNote(clientMutationID, note string) (appwire.NotesHuma
 		}
 		applyClientMutationRecord(record, result, projection)
 		return nil
-	}, nil)
+	})
 	// A post-rename error can still be a committed effect. Project and wake
 	// that acceptance before reporting uncertainty, so live reads do not wait
 	// for a client retry to discover durable state.

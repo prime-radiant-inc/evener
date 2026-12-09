@@ -52,8 +52,9 @@ func TestHeadlessClientMutationNoteIsReflectedWithoutSteering(t *testing.T) {
 	if response.Note != "sentinel" || response.Receipt.ProjectionState != appwire.MutationProjectionReflected {
 		t.Fatalf("response = %+v, want a reflected canonical note", response)
 	}
-	if persisted.HumanNote != "sentinel" {
-		t.Fatalf("persisted human note = %q, want %q", persisted.HumanNote, "sentinel")
+	canonical, present, err := ReadCanonicalHumanNote(stateDir, headlessSessionID)
+	if err != nil || !present || canonical != "sentinel" {
+		t.Fatalf("ReadCanonicalHumanNote = %q present=%t err=%v, want %q", canonical, present, err, "sentinel")
 	}
 
 	snapshot := loadHeadlessSnapshot(t, stateDir)
@@ -104,49 +105,13 @@ func TestHeadlessClientMutationUnchangedNoteIsRemoved(t *testing.T) {
 	}
 }
 
-// TestHeadlessClientMutationNoteReplayHealsSkippedPersist pins the crash-window
-// recovery: the journal commits before the metadata write, so a crash between
-// the two leaves the journal applied while the metadata never landed. The
-// retry that replays the receipt re-runs the persisted effect, so the
-// metadata catches up instead of the mutation stranding behind the receipt.
-func TestHeadlessClientMutationNoteReplayHealsSkippedPersist(t *testing.T) {
-	t.Parallel()
-	var persisted schema.SessionMeta
-	store, _ := newHeadlessStoreForTest(t, HeadlessClientMutationConfig{
-		NoSteering: true,
-		UpdateMeta: func(mutate func(*schema.SessionMeta)) error {
-			mutate(&persisted)
-			return nil
-		},
-	})
-	if _, err := store.SetHumanNote("window", "crash-window note"); err != nil {
-		t.Fatalf("first SetHumanNote: %v", err)
-	}
-	// Simulate the crash window: the journal's applied record committed, but
-	// the metadata write never landed.
-	persisted = schema.SessionMeta{}
-
-	if _, err := store.SetHumanNote("window", "crash-window note"); err != nil {
-		t.Fatalf("replayed SetHumanNote: %v", err)
-	}
-	if persisted.HumanNote != "crash-window note" {
-		t.Fatalf("persisted human note after replay = %q, want the replay to heal the skipped write", persisted.HumanNote)
-	}
-}
-
-// TestHeadlessClientMutationNoteReplayKeepsNewerNote pins the replay heal's
-// authority: a stale retry of an older note mutation after a newer one
-// committed must not revert the newer note. The heal restores the journal's
-// committed note — the latest — never the older record's own answer.
+// TestHeadlessClientMutationNoteReplayKeepsNewerNote pins that a stale retry
+// of an older note mutation after a newer one committed replays the older
+// receipt without reverting the canonical journal note.
 func TestHeadlessClientMutationNoteReplayKeepsNewerNote(t *testing.T) {
 	t.Parallel()
-	var persisted schema.SessionMeta
-	store, _ := newHeadlessStoreForTest(t, HeadlessClientMutationConfig{
+	store, stateDir := newHeadlessStoreForTest(t, HeadlessClientMutationConfig{
 		NoSteering: true,
-		UpdateMeta: func(mutate func(*schema.SessionMeta)) error {
-			mutate(&persisted)
-			return nil
-		},
 	})
 	if _, err := store.SetHumanNote("older", "first note"); err != nil {
 		t.Fatalf("older SetHumanNote: %v", err)
@@ -158,8 +123,9 @@ func TestHeadlessClientMutationNoteReplayKeepsNewerNote(t *testing.T) {
 	if _, err := store.SetHumanNote("older", "first note"); err != nil {
 		t.Fatalf("stale replay: %v", err)
 	}
-	if persisted.HumanNote != "second note" {
-		t.Fatalf("persisted human note after stale replay = %q, want the newer committed note kept", persisted.HumanNote)
+	canonical, present, err := ReadCanonicalHumanNote(stateDir, headlessSessionID)
+	if err != nil || !present || canonical != "second note" {
+		t.Fatalf("canonical human note after stale replay = %q present=%t err=%v, want the newer committed note kept", canonical, present, err)
 	}
 }
 
@@ -193,18 +159,26 @@ func TestHeadlessClientMutationURLRemoveReplayKeepsReAddedEntry(t *testing.T) {
 	}
 }
 
-// The metadata projection is part of the mutation: when it cannot be written,
-// the journal commit is rolled back so no reader sees an applied receipt the
-// session metadata does not hold, and a retry still owns the mutation.
-func TestHeadlessClientMutationPersistenceFailureRollsBack(t *testing.T) {
+// The metadata projection gates the reflected receipt for urls/remove: when
+// the removal write fails, the reservation stays in flight (never reflected),
+// the URL list stays untouched, and a retry completes the removal.
+func TestHeadlessClientMutationPersistenceFailureLeavesURLRemoveInFlight(t *testing.T) {
 	t.Parallel()
 	injected := errors.New("metadata save failed")
-	fail := true
+	failWrite := true
 	var persisted schema.SessionMeta
+	persisted.SessionURLs = []schema.SessionURL{
+		{ID: "u1", URL: "https://example.test/a"},
+		{ID: "u2", URL: "https://example.test/b"},
+	}
+	seamCalls := 0
 	store, stateDir := newHeadlessStoreForTest(t, HeadlessClientMutationConfig{
 		NoSteering: true,
 		UpdateMeta: func(mutate func(*schema.SessionMeta)) error {
-			if fail {
+			seamCalls++
+			// Call 1 is the prepare read (leaves list unchanged); call 2 is the
+			// actual removal write.
+			if failWrite && seamCalls == 2 {
 				return injected
 			}
 			mutate(&persisted)
@@ -212,40 +186,38 @@ func TestHeadlessClientMutationPersistenceFailureRollsBack(t *testing.T) {
 		},
 	})
 
-	if _, err := store.SetHumanNote("save", "sentinel"); err == nil {
-		t.Fatal("SetHumanNote accepted a metadata persistence failure")
+	if removed, err := store.RemoveSessionURL("rm-fail", "u1"); err == nil || removed {
+		t.Fatalf("RemoveSessionURL accepted a metadata persistence failure: removed=%t err=%v", removed, err)
 	} else {
 		var wire appwire.WireError
 		if !errors.As(err, &wire) {
-			t.Fatalf("SetHumanNote error = %v, want a structured mutation error", err)
+			t.Fatalf("RemoveSessionURL error = %v, want a structured mutation error", err)
 		}
 		info, ok := wire.Data.(appwire.ErrorData)
 		if !ok || info.Cause != "persistenceUnavailable" {
-			t.Fatalf("SetHumanNote error data = %+v, want persistenceUnavailable", wire.Data)
+			t.Fatalf("RemoveSessionURL error data = %+v, want persistenceUnavailable", wire.Data)
 		}
 	}
 	snapshot := loadHeadlessSnapshot(t, stateDir)
-	if _, ok := snapshot.Journal["save"]; ok {
-		t.Fatalf("persistence failure left a journal record: %+v", snapshot.Journal["save"])
+	record, ok := snapshot.Journal["rm-fail"]
+	if !ok || record.OperationState != clientMutationOperationInFlight || record.ProjectionState == appwire.MutationProjectionReflected {
+		t.Fatalf("journal record after metadata write failure = %+v (ok=%t), want in_flight and not reflected", record, ok)
 	}
-	if snapshot.HumanNote != nil {
-		t.Fatalf("persistence failure left human note %q", *snapshot.HumanNote)
-	}
-	if persisted.HumanNote != "" {
-		t.Fatalf("persistence failure wrote metadata note %q", persisted.HumanNote)
-	}
-	receipts, err := ReadPersistedClientMutationStatus(stateDir, headlessSessionID, []string{"save"})
-	if err != nil || len(receipts) != 0 {
-		t.Fatalf("receipts after rollback = %+v, err=%v, want none", receipts, err)
+	if len(persisted.SessionURLs) != 2 {
+		t.Fatalf("metadata URLs after failed write = %+v, want untouched", persisted.SessionURLs)
 	}
 
-	fail = false
-	response, err := store.SetHumanNote("save", "sentinel")
-	if err != nil || response.Receipt.ProjectionState != appwire.MutationProjectionReflected {
-		t.Fatalf("retry after rollback = %+v, err=%v, want reflected", response, err)
+	failWrite = false
+	removed, err := store.RemoveSessionURL("rm-fail", "u1")
+	if err != nil || !removed {
+		t.Fatalf("retry after metadata failure = %t, %v, want removed", removed, err)
 	}
-	if persisted.HumanNote != "sentinel" {
-		t.Fatalf("retry persisted %q, want sentinel", persisted.HumanNote)
+	if len(persisted.SessionURLs) != 1 || persisted.SessionURLs[0].ID != "u2" {
+		t.Fatalf("retry metadata URLs = %+v, want only u2", persisted.SessionURLs)
+	}
+	receipts, err := ReadPersistedClientMutationStatus(stateDir, headlessSessionID, []string{"rm-fail"})
+	if err != nil || len(receipts) != 1 || receipts[0].ProjectionState != appwire.MutationProjectionReflected {
+		t.Fatalf("receipts after retry = %+v, err=%v, want reflected", receipts, err)
 	}
 }
 
@@ -409,5 +381,106 @@ func TestHeadlessClientMutationURLRemoveReusedIDWithDifferentIDConflicts(t *test
 	}
 	if len(persisted.SessionURLs) != 1 || persisted.SessionURLs[0].ID != "u2" {
 		t.Fatalf("urls after conflict = %+v, want only u2", persisted.SessionURLs)
+	}
+}
+
+// TestHeadlessClientMutationURLRemoveReflectsOnlyAfterMetadataWrite pins that
+// evener/mutation/status never observes a reflected receipt before the
+// metadata removal finishes: UpdateMeta runs while the reservation is still
+// in_flight, and a failed metadata write leaves the reservation retryable
+// without reporting reflected.
+func TestHeadlessClientMutationURLRemoveReflectsOnlyAfterMetadataWrite(t *testing.T) {
+	t.Parallel()
+	var persisted schema.SessionMeta
+	persisted.SessionURLs = []schema.SessionURL{
+		{ID: "u1", URL: "https://example.test/a"},
+		{ID: "u2", URL: "https://example.test/b"},
+	}
+	var stateDir string
+	sawDuringWrite := false
+	var statusDuringWrite []appwire.MutationReceipt
+	store, dir := newHeadlessStoreForTest(t, HeadlessClientMutationConfig{
+		NoSteering: true,
+		UpdateMeta: func(mutate func(*schema.SessionMeta)) error {
+			before := len(persisted.SessionURLs)
+			mutate(&persisted)
+			if len(persisted.SessionURLs) < before {
+				sawDuringWrite = true
+				receipts, err := ReadPersistedClientMutationStatus(stateDir, headlessSessionID, []string{"urls-order"})
+				if err != nil {
+					return err
+				}
+				statusDuringWrite = receipts
+			}
+			return nil
+		},
+	})
+	stateDir = dir
+
+	removed, err := store.RemoveSessionURL("urls-order", "u1")
+	if err != nil || !removed {
+		t.Fatalf("RemoveSessionURL = %t, %v, want true, nil", removed, err)
+	}
+	if !sawDuringWrite {
+		t.Fatal("UpdateMeta never ran the removal write")
+	}
+	for _, receipt := range statusDuringWrite {
+		if receipt.ProjectionState == appwire.MutationProjectionReflected {
+			t.Fatalf("mutation/status already reported reflected before metadata write finished: %+v", receipt)
+		}
+	}
+	after, err := ReadPersistedClientMutationStatus(stateDir, headlessSessionID, []string{"urls-order"})
+	if err != nil || len(after) != 1 || after[0].ProjectionState != appwire.MutationProjectionReflected {
+		t.Fatalf("mutation/status after RemoveSessionURL = %+v, err=%v, want reflected", after, err)
+	}
+}
+
+// TestHeadlessClientMutationURLRemoveRetryFinishesAfterReceiptWriteFailure pins
+// that when the metadata removal succeeds and the final receipt write fails,
+// the reservation remains in_flight (not reflected) until retried, and the retry
+// accepts the already-absent entry and marks it reflected.
+func TestHeadlessClientMutationURLRemoveRetryFinishesAfterReceiptWriteFailure(t *testing.T) {
+	t.Parallel()
+	var persisted schema.SessionMeta
+	persisted.SessionURLs = []schema.SessionURL{
+		{ID: "u1", URL: "https://example.test/a"},
+		{ID: "u2", URL: "https://example.test/b"},
+	}
+	store, stateDir := newHeadlessStoreForTest(t, HeadlessClientMutationConfig{
+		NoSteering: true,
+		UpdateMeta: func(mutate func(*schema.SessionMeta)) error {
+			mutate(&persisted)
+			return nil
+		},
+	})
+	failReceipt := true
+	store.store.faults.BeforeEffectSnapshotRename = func() error {
+		if failReceipt {
+			return errors.New("injected receipt write failure")
+		}
+		return nil
+	}
+
+	if removed, err := store.RemoveSessionURL("urls-receipt-fail", "u1"); err == nil || removed {
+		t.Fatalf("first RemoveSessionURL = %t, %v, want receipt write error", removed, err)
+	}
+	if len(persisted.SessionURLs) != 1 || persisted.SessionURLs[0].ID != "u2" {
+		t.Fatalf("urls after metadata write = %+v, want u1 already removed before receipt write", persisted.SessionURLs)
+	}
+	snapshot := loadHeadlessSnapshot(t, stateDir)
+	record := snapshot.Journal["urls-receipt-fail"]
+	if record.OperationState != clientMutationOperationInFlight {
+		t.Fatalf("journal state after failed receipt write = %q, want in_flight", record.OperationState)
+	}
+
+	failReceipt = false
+	removed, err := store.RemoveSessionURL("urls-receipt-fail", "u1")
+	if err != nil || !removed {
+		t.Fatalf("retry RemoveSessionURL = %t, %v, want true, nil", removed, err)
+	}
+	snapshot = loadHeadlessSnapshot(t, stateDir)
+	record = snapshot.Journal["urls-receipt-fail"]
+	if record.OperationState != clientMutationOperationApplied || record.ProjectionState != appwire.MutationProjectionReflected {
+		t.Fatalf("journal state after retry = %+v, want applied reflected", record)
 	}
 }

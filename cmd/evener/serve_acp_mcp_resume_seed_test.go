@@ -9,6 +9,7 @@ import (
 	"sync"
 	"testing"
 
+	"primeradiant.com/evener/agent"
 	"primeradiant.com/evener/agent/schema"
 	taskpkg "primeradiant.com/evener/agent/task"
 	"primeradiant.com/evener/appwire"
@@ -302,12 +303,12 @@ func TestServeACPMCPHistoryOnlyResumeServesHumanVerbs(t *testing.T) {
 	if response.Note != note {
 		t.Fatalf("notes/human/set answered note %q, want the submitted %q", response.Note, note)
 	}
-	meta, err := schema.LoadSessionMeta(f.state, entry.SessionID)
+	canonical, present, err := agent.ReadCanonicalHumanNote(f.state, entry.SessionID)
 	if err != nil {
-		t.Fatalf("reload the saved session meta: %v", err)
+		t.Fatalf("read canonical human note: %v", err)
 	}
-	if meta.HumanNote != note {
-		t.Fatalf("saved human note = %q, want the submitted note persisted", meta.HumanNote)
+	if !present || canonical != note {
+		t.Fatalf("saved canonical human note = %q (present=%t), want the submitted note persisted", canonical, present)
 	}
 }
 
@@ -411,4 +412,59 @@ func TestServeACPMCPResumeSurfaceUpdatesReachSubscriber(t *testing.T) {
 		return agentNote && humanNote && addedURL && removedURL,
 			fmt.Sprintf("agent-note=%t human-note=%t added-url=%t removed-url=%t", agentNote, humanNote, addedURL, removedURL)
 	})
+}
+
+// TestServeACPMCPResumePrefersCanonicalJournalHumanNoteOverStaleMeta pins that
+// a resumed opted-in ACP root reads its human note from the canonical
+// client-mutation journal rather than an older note left in session metadata,
+// serving that canonical note on both thread/read and MCP notes_read.
+func TestServeACPMCPResumePrefersCanonicalJournalHumanNoteOverStaleMeta(t *testing.T) {
+	f, _, entry, closeOwner := startResumableOptedInRoot(t)
+	closeOwner()
+
+	// Write a stale human note in meta.json, then commit a newer canonical note
+	// solely in the client-mutation journal.
+	meta, err := schema.LoadSessionMeta(f.state, entry.SessionID)
+	if err != nil {
+		t.Fatalf("load session meta: %v", err)
+	}
+	meta.HumanNote = "stale meta human note"
+	if err := schema.SaveSessionMeta(f.state, meta); err != nil {
+		t.Fatalf("save stale meta: %v", err)
+	}
+	headless, err := agent.NewHeadlessClientMutationStore(f.state, entry.SessionID, agent.HeadlessClientMutationConfig{
+		NoSteering: true,
+	})
+	if err != nil {
+		t.Fatalf("open headless mutation store: %v", err)
+	}
+	const wantCanonical = "canonical journal human note"
+	if _, err := headless.SetHumanNote("canonical-note-1", wantCanonical); err != nil {
+		t.Fatalf("commit canonical journal human note: %v", err)
+	}
+
+	client, resumed, closeResumed := f.resumeOptedInRoot(t, entry.SessionID)
+	defer closeResumed()
+	read, err := client.ThreadRead(t.Context(), appwire.ThreadReadParams{Ref: resumed.WorkspaceRef})
+	if err != nil {
+		t.Fatalf("first thread/read after resume: %v", err)
+	}
+	if read.Thread.Evener.HumanNote != wantCanonical {
+		t.Fatalf("resumed thread/read HumanNote = %q, want canonical journal note %q", read.Thread.Evener.HumanNote, wantCanonical)
+	}
+
+	session := launchMCPHelperAfterBinding(t, requireEvenerStdio(t, f.recordedServers("session-resume-mcp.json")))
+	defer session.close()
+	initializeMCPHelper(t, session)
+	result, class, code := callNotesTool(t, session, 1, "notes_read", map[string]any{})
+	if class != mcpReplyResult || result.IsError {
+		t.Fatalf("notes_read outcome = %q code=%d isError=%t, want result", class, code, result.IsError)
+	}
+	var snapshot acpMCPNotesSnapshot
+	if err := json.Unmarshal(result.StructuredContent, &snapshot); err != nil {
+		t.Fatalf("decode notes_read snapshot: %v", err)
+	}
+	if snapshot.HumanNote != wantCanonical {
+		t.Fatalf("notes_read HumanNote = %q, want canonical journal note %q", snapshot.HumanNote, wantCanonical)
+	}
 }

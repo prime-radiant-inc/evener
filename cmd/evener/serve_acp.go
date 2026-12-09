@@ -307,11 +307,13 @@ func serveACP(ctx context.Context, cancel context.CancelFunc, deps serveDeps, pr
 			if err != nil {
 				return response, err
 			}
+			var agentNote string
 			if meta, err := schema.LoadSessionMeta(stateDir, id); err != nil {
 				serveLogf(deps.serveDiag, id, "ACP notes/human/set: read saved whiteboard: %v", err)
 			} else {
-				w.emit(events.New(events.NotesUpdatedData{HumanNote: meta.HumanNote, AgentNote: meta.AgentNote}))
+				agentNote = meta.AgentNote
 			}
+			w.emit(events.New(events.NotesUpdatedData{HumanNote: response.Note, AgentNote: agentNote}))
 			return response, nil
 		})
 		srv.SetUrlsRemoveFunc(func(clientMutationID, urlID string) (bool, error) {
@@ -357,6 +359,11 @@ func serveACP(ctx context.Context, cancel context.CancelFunc, deps serveDeps, pr
 			for _, entry := range meta.SessionURLs {
 				seed.URLs = append(seed.URLs, appwire.SessionURL{ID: entry.ID, URL: entry.URL, Label: entry.Label, AddedBy: entry.AddedBy, AddedAt: entry.AddedAt})
 			}
+		}
+		if canonical, err := acpHumanNote(stateDir, id, seed.HumanNote); err != nil {
+			serveLogf(deps.serveDiag, id, "ACP resume: read canonical human note: %v", err)
+		} else {
+			seed.HumanNote = canonical
 		}
 		if err := tasks.Load(); err != nil {
 			serveLogf(deps.serveDiag, id, "ACP resume: read saved task list: %v", err)

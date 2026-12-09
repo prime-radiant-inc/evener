@@ -496,6 +496,20 @@ func (s *acpMCPService) metaSnapshot() (schema.SessionMeta, bool) {
 	return snapshot, true
 }
 
+// acpHumanNote resolves the canonical human note from the client-mutation
+// journal, falling back to session metadata only when no note has been
+// journaled yet.
+func acpHumanNote(stateDir, sessionID, fallback string) (string, error) {
+	note, present, err := agent.ReadCanonicalHumanNote(stateDir, sessionID)
+	if err != nil {
+		return "", err
+	}
+	if present {
+		return note, nil
+	}
+	return fallback, nil
+}
+
 // notesRead answers the human whiteboard, the agent whiteboard and the URL
 // list. The human whiteboard stays read-only here; the hub owns its writes.
 func (s *acpMCPService) notesRead() reviewmcp.Answer {
@@ -503,10 +517,14 @@ func (s *acpMCPService) notesRead() reviewmcp.Answer {
 	if !read {
 		return metaUnavailable()
 	}
+	humanNote, err := acpHumanNote(s.stateDir, s.sessionID, meta.HumanNote)
+	if err != nil {
+		return toolErrorAnswer(fmt.Errorf("notes_read: read human note: %w", err))
+	}
 	urls := make([]schema.SessionURL, len(meta.SessionURLs))
 	copy(urls, meta.SessionURLs)
 	return toolResultAnswer(acpMCPNotesSnapshot{
-		HumanNote: meta.HumanNote,
+		HumanNote: humanNote,
 		AgentNote: meta.AgentNote,
 		URLs:      urls,
 	})
@@ -645,7 +663,16 @@ func (s *acpMCPService) taskList(raw json.RawMessage) reviewmcp.Answer {
 	if snapshot == nil {
 		snapshot = []agent.TaskToolState{}
 	}
-	return toolResultAnswer(acpMCPTaskListAnswer[agent.TaskToolState]{Tasks: snapshot})
+	answer := toolResultAnswer(acpMCPTaskListAnswer[agent.TaskToolState]{Tasks: snapshot})
+	if mutation.AutoAdvanceErr != nil {
+		answer.Result.Content = append(answer.Result.Content, &mcp.TextContent{
+			Text: fmt.Sprintf(
+				"Post-commit warning: the task update was committed, but automatically starting the next task failed: %v. Inspect the committed task state before choosing the next update instead of repeating the committed update.",
+				mutation.AutoAdvanceErr,
+			),
+		})
+	}
+	return answer
 }
 
 // acpMCPTaskListAnswer wraps task_list's slice payload in an object so MCP
@@ -663,7 +690,11 @@ func (s *acpMCPService) publishNotes() {
 	if !read {
 		return
 	}
-	s.emit(events.New(events.NotesUpdatedData{HumanNote: meta.HumanNote, AgentNote: meta.AgentNote}))
+	humanNote := meta.HumanNote
+	if canonical, err := acpHumanNote(s.stateDir, s.sessionID, meta.HumanNote); err == nil {
+		humanNote = canonical
+	}
+	s.emit(events.New(events.NotesUpdatedData{HumanNote: humanNote, AgentNote: meta.AgentNote}))
 }
 
 // publishURLs pushes the URL carrier from the durable snapshot, after a

@@ -4,9 +4,15 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"slices"
+	"strings"
 	"testing"
 
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+	"github.com/spf13/afero"
+
+	"primeradiant.com/evener/agent/events"
 	taskpkg "primeradiant.com/evener/agent/task"
 )
 
@@ -609,5 +615,80 @@ func TestServeACPMCPTaskMutatorGate(t *testing.T) {
 			t.Fatalf("idle task_list %s code = %d, want the live-prompt refusal %d",
 				tc.name, code, wantLivePromptRefusalCode)
 		}
+	}
+}
+
+type failOnNthRenameFS struct {
+	afero.Fs
+	failAt  int
+	renames int
+	err     error
+}
+
+func (f *failOnNthRenameFS) Rename(oldname, newname string) error {
+	f.renames++
+	if f.renames == f.failAt {
+		return f.err
+	}
+	return f.Fs.Rename(oldname, newname)
+}
+
+// TestServeACPMCPTaskListAutoAdvanceFailureWarnsPostCommit pins that when
+// completing a task commits cleanly and the follow-up auto-advance save fails,
+// the MCP handler still returns the committed snapshot as a non-error result
+// AND carries a post-commit text warning containing the underlying failure so
+// the harness knows auto-advance did not land without repeating the update.
+func TestServeACPMCPTaskListAutoAdvanceFailureWarnsPostCommit(t *testing.T) {
+	t.Parallel()
+	mem := afero.NewMemMapFs()
+	seed := taskpkg.NewTaskStore("/state", "s-auto").SetFs(mem)
+	if _, err := seed.Append([]taskpkg.TaskInput{
+		{Type: taskpkg.TaskTypeImplement, Description: "first", Prompt: "finish first"},
+		{Type: taskpkg.TaskTypeImplement, Description: "second", Prompt: "start second"},
+	}); err != nil {
+		t.Fatalf("seed tasks: %v", err)
+	}
+	if _, err := seed.Update([]taskpkg.TaskUpdate{{ID: 1, Status: taskpkg.TaskInProgress}}); err != nil {
+		t.Fatalf("start task 1: %v", err)
+	}
+
+	const causeToken = "auto-advance-save-injected-fault"
+	faultFS := &failOnNthRenameFS{Fs: mem, failAt: 2, err: errors.New(causeToken)}
+	store := taskpkg.NewTaskStore("/state", "s-auto").SetFs(faultFS)
+	if err := store.Load(); err != nil {
+		t.Fatalf("load task store: %v", err)
+	}
+	svc := &acpMCPService{
+		tasks: store,
+		emit:  func(events.SessionEvent) {},
+	}
+	raw := json.RawMessage(`{"update":[{"id":1,"status":"done"}]}`)
+	answer := svc.taskList(raw)
+	if answer.Code != 0 || answer.Result == nil {
+		t.Fatalf("task_list answer = %+v, want a committed tool result", answer)
+	}
+	if answer.Result.IsError {
+		t.Fatalf("task_list returned IsError=true after committed completion, want post-commit warning on non-error result")
+	}
+	encoded, err := json.Marshal(answer.Result.StructuredContent)
+	if err != nil {
+		t.Fatalf("marshal structuredContent: %v", err)
+	}
+	tasks := decodeTaskState(t, mcpNotesToolResult{StructuredContent: encoded})
+	if len(tasks) != 2 || tasks[0].Status != string(taskpkg.TaskDone) || tasks[1].Status != string(taskpkg.TaskOpen) {
+		t.Fatalf("committed snapshot = %+v, want task 1 done and task 2 still open", tasks)
+	}
+	if tasks[0].Settled == nil || !*tasks[0].Settled {
+		t.Fatalf("task 1 settled = %v, want true", tasks[0].Settled)
+	}
+	foundCause := false
+	for _, content := range answer.Result.Content {
+		if text, ok := content.(*mcp.TextContent); ok && strings.Contains(text.Text, causeToken) {
+			foundCause = true
+			break
+		}
+	}
+	if !foundCause {
+		t.Fatalf("task_list content (%d item(s)) omitted the post-commit auto-advance failure cause %q", len(answer.Result.Content), causeToken)
 	}
 }

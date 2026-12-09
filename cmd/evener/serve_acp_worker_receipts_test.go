@@ -100,8 +100,8 @@ func TestACPUnreadableMetaRefusesHeadlessMutation(t *testing.T) {
 	if err != nil {
 		t.Fatalf("open the headless store: %v", err)
 	}
-	if _, err := headless.SetHumanNote("unreadable-meta", "note"); err == nil {
-		t.Fatalf("notes/human/set against unreadable meta = success, want a typed failure")
+	if _, err := headless.RemoveSessionURL("unreadable-meta", "u1"); err == nil {
+		t.Fatalf("urls/remove against unreadable meta = success, want a typed failure")
 	}
 	receipts, err := agent.ReadPersistedClientMutationStatus(stateDir, id, []string{"unreadable-meta"})
 	if err != nil || len(receipts) != 0 {

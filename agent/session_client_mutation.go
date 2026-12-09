@@ -470,7 +470,7 @@ func (s *Session) acceptClientMutation(spec clientMutationSpec, prepare, effect 
 			record.ConversationInputIDs = slices.Compact(record.ConversationInputIDs)
 		}
 		return nil
-	}, effectWithFiles, nil)
+	}, effectWithFiles)
 	if err != nil {
 		return clientMutationLookup{}, err
 	}
@@ -2128,7 +2128,6 @@ func (s *clientMutationStore) executeAtomic(
 	request clientMutationRequest,
 	prepare clientMutationPrepare,
 	effect clientMutationEffect,
-	persist func() error,
 ) (clientMutationLookup, error) {
 	if err := validateClientMutationRequest(request); err != nil {
 		return clientMutationLookup{}, err
@@ -2136,14 +2135,6 @@ func (s *clientMutationStore) executeAtomic(
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
-
-	// A caller that projects the effect into another durable file must be able
-	// to undo the journal commit when that projection fails, so capture the
-	// pre-mutation generation before any state or disk write.
-	var previous clientMutationSnapshot
-	if persist != nil {
-		previous = cloneClientMutationSnapshot(s.state)
-	}
 
 	current, exists := s.state.Journal[request.ClientMutationID]
 	if exists {
@@ -2241,21 +2232,6 @@ func (s *clientMutationStore) executeAtomic(
 	}
 	if !renamed {
 		return clientMutationLookup{}, errors.New("client mutation snapshot was not committed")
-	}
-	if persist != nil && (current.OperationState == clientMutationOperationApplied || current.OperationState == clientMutationOperationTerminal) {
-		if err := persist(); err != nil {
-			// The projection failed, so the journal must not report a success the
-			// other durable file does not hold. Restore the generation that
-			// existed before this call, leaving a retry to own the mutation.
-			rollbackRenamed, rollbackErr := saveClientMutationSnapshotFS(s.fs, s.stateDir, s.sessionID, previous, clientMutationWriteEffect, s.faults)
-			if rollbackRenamed {
-				s.commitStateLocked(previous)
-			}
-			if rollbackErr != nil {
-				return clientMutationLookup{}, errors.Join(err, rollbackErr)
-			}
-			return clientMutationLookup{}, err
-		}
 	}
 	return clientMutationLookup{
 		Disposition: clientMutationDispositionReserved,
@@ -2746,9 +2722,10 @@ type HeadlessClientMutationConfig struct {
 	// the native steering notification. The ACP worker has no steering loop to
 	// consume one.
 	NoSteering bool
-	// UpdateMeta persists the whiteboard projection into session metadata. It
-	// runs under the store serializer after the journal effect is durable, and
-	// an error rolls the mutation back. Nil skips the metadata projection.
+	// UpdateMeta persists URL removals into session metadata before the removal
+	// receipt is marked reflected. Human notes live directly in the canonical
+	// client-mutation journal and do not touch session metadata. Nil skips the
+	// metadata projection.
 	UpdateMeta func(mutate func(*schema.SessionMeta)) error
 }
 
@@ -2777,8 +2754,8 @@ func NewHeadlessClientMutationStore(stateDir, sessionID string, cfg HeadlessClie
 
 // SetHumanNote atomically commits a human-note whiteboard mutation the way the
 // native daemon does: canonical normalization, a journaled retry-safe payload,
-// and a receipt in the same commit. The configured projection step runs under
-// the store serializer; if it fails, the mutation is rolled back.
+// and a reflected receipt in the same commit. The client-mutation journal is
+// the canonical authority for the human note.
 func (s *HeadlessClientMutationStore) SetHumanNote(clientMutationID, note string) (appwire.NotesHumanSetResponse, error) {
 	clientMutationID = strings.TrimSpace(clientMutationID)
 	if clientMutationID == "" {
@@ -2790,10 +2767,8 @@ func (s *HeadlessClientMutationStore) SetHumanNote(clientMutationID, note string
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	var stored string
 	lookup, err := s.store.executeAtomic(request, nil, func(snapshot *clientMutationSnapshot, record *clientMutationRecord) error {
-		var changed bool
-		stored, changed = humanNoteValue(snapshot, note)
+		stored, changed := humanNoteValue(snapshot, note)
 		if changed && snapshot.InterruptFence != nil {
 			rejectClientMutation(record, appwire.Conflict("turn interrupt is pending"))
 			return nil
@@ -2806,42 +2781,19 @@ func (s *HeadlessClientMutationStore) SetHumanNote(clientMutationID, note string
 		}
 		applyClientMutationRecord(record, result, projection)
 		return nil
-	}, func() error {
-		if s.cfg.UpdateMeta == nil {
-			return nil
-		}
-		return s.cfg.UpdateMeta(func(meta *schema.SessionMeta) { meta.HumanNote = stored })
 	})
 	if err != nil {
 		return appwire.NotesHumanSetResponse{}, NormalizeClientMutationError(clientMutationID, err)
 	}
-	if lookup.Disposition == clientMutationDispositionReplayed {
-		s.replayPersistHumanNote()
-	}
 	return replayNotesHumanSetResponse(s.store.sessionID, clientMutationID, lookup)
 }
 
-// replayPersistHumanNote heals the crash window between the journal's commit
-// and the metadata write: the journal's committed note is the canonical
-// authority, so it is what gets restored — never this record's own answer. A
-// stale replay of an older mutation therefore cannot revert a newer committed
-// note (the two agree once the window healed), and a window on the newest
-// mutation heals exactly what the journal says. The restore is idempotent:
-// once metadata and journal agree, the save is a no-op.
-func (s *HeadlessClientMutationStore) replayPersistHumanNote() {
-	if s.cfg.UpdateMeta == nil {
-		return
-	}
-	note := s.store.committedHumanNote()
-	_ = s.cfg.UpdateMeta(func(meta *schema.SessionMeta) { meta.HumanNote = note })
-}
-
-// RemoveSessionURL commits the removal of one URL entry. The entry id and the
-// list it is removed from are both read from the session's FRESH metadata
-// through the configured seam while the store serializer is held, so an entry
-// added after any earlier read survives the removal. The removal is journaled
-// beside the outer client mutation ID so a retry replays success, and the
-// metadata projection rolls back if it cannot be persisted.
+// RemoveSessionURL commits the removal of one URL entry. It reserves an
+// in-flight journal entry after verifying the id exists in fresh metadata,
+// applies the metadata removal before marking the receipt reflected, and
+// leaves the reservation in flight until retried if either persistence step
+// fails. A retry of that reservation accepts an already-absent entry, while a
+// fresh request for an unknown id fails without journaling.
 func (s *HeadlessClientMutationStore) RemoveSessionURL(clientMutationID, id string) (bool, error) {
 	clientMutationID = strings.TrimSpace(clientMutationID)
 	if clientMutationID == "" {
@@ -2860,15 +2812,11 @@ func (s *HeadlessClientMutationStore) RemoveSessionURL(clientMutationID, id stri
 	// The id is caller-supplied and this message is printed by terminals, so
 	// quote it: %q escapes any control sequence. A fresh mutation whose id is
 	// absent is refused BEFORE the journal write; a replayed mutation never
-	// reaches here (executeAtomic answers a settled record first), which is
+	// reaches here (reservePrepared answers a settled record first), which is
 	// what keeps a retry of a successful removal a replay rather than an
 	// unknown-id error.
 	unknown := appwire.InvalidParams(fmt.Sprintf("no URL entry with id %q", id))
-	// takeover records whether this call re-applies a mutation whose earlier
-	// attempt was interrupted after its effect landed. Absence on a takeover
-	// satisfies the removal that attempt already accepted.
-	takeover := false
-	lookup, err := s.store.executeAtomic(request, func(_ *clientMutationSnapshot, _ *clientMutationRecord) error {
+	lookup, err := s.store.reservePrepared(request, func(_ *clientMutationSnapshot, _ *clientMutationRecord) error {
 		urls, verifiable, err := s.sessionURLs()
 		if err != nil {
 			return err
@@ -2883,22 +2831,28 @@ func (s *HeadlessClientMutationStore) RemoveSessionURL(clientMutationID, id stri
 			return unknown
 		}
 		return nil
-	}, func(_ *clientMutationSnapshot, record *clientMutationRecord) error {
-		takeover = record.AttemptGeneration > 1
-		result, err := json.Marshal(appwire.UrlsRemoveResponse{})
-		if err != nil {
-			return err
+	})
+	if err != nil {
+		return false, NormalizeClientMutationError(clientMutationID, err)
+	}
+	switch {
+	case lookup.Record.OperationState == clientMutationOperationRejected:
+		return false, clientMutationRejectionError(lookup.Record)
+	case lookup.Disposition == clientMutationDispositionReplayed:
+		var recorded appwire.UrlsRemoveResponse
+		if err := replayClientMutationResult(lookup.Record, &recorded); err != nil {
+			return false, NormalizeClientMutationError(clientMutationID, err)
 		}
-		applyClientMutationRecord(record, result, appwire.MutationProjectionReflected)
-		return nil
-	}, func() error {
-		if s.cfg.UpdateMeta == nil {
-			return nil
-		}
-		// Compute the removal from the metadata as it is NOW, under the seam
-		// that owns it. A list read before the store ran can predate an
-		// addition, and replacing the whole list with that stale projection
-		// would drop the addition.
+		return true, nil
+	}
+	if lookup.Lease == nil {
+		return false, appwire.InternalError("notes mutation owner is missing")
+	}
+	if s.cfg.UpdateMeta != nil {
+		// Apply the metadata removal BEFORE marking the receipt reflected so
+		// mutation/status never sees a reflected receipt for a removal that
+		// has not yet landed. Computing against fresh metadata under UpdateMeta
+		// preserves any concurrent URL additions.
 		missing := false
 		err := s.cfg.UpdateMeta(func(meta *schema.SessionMeta) {
 			if !ApplySessionURLRemove(&meta.SessionURLs, id) {
@@ -2906,34 +2860,29 @@ func (s *HeadlessClientMutationStore) RemoveSessionURL(clientMutationID, id stri
 			}
 		})
 		if err != nil {
+			lookup.Lease.Release()
+			return false, NormalizeClientMutationError(clientMutationID, err)
+		}
+		if missing && lookup.Record.AttemptGeneration == 1 {
+			if err := s.store.update(lookup.Lease, func(_ *clientMutationSnapshot, record *clientMutationRecord) error {
+				rejectClientMutation(record, unknown)
+				return nil
+			}); err != nil {
+				return false, NormalizeClientMutationError(clientMutationID, err)
+			}
+			return false, unknown
+		}
+	}
+	if err := s.store.update(lookup.Lease, func(_ *clientMutationSnapshot, record *clientMutationRecord) error {
+		result, err := json.Marshal(appwire.UrlsRemoveResponse{})
+		if err != nil {
 			return err
 		}
-		if missing {
-			if takeover {
-				// The earlier attempt accepted this removal and its metadata
-				// write already landed before the interruption, so absence
-				// satisfies the journaled removal. The list is already
-				// post-removal, so this projection changes nothing.
-				return nil
-			}
-			// The entry disappeared between the fresh check and this
-			// projection, so the journaled removal is rolled back and the
-			// caller gets the same typed refusal as any other unknown id.
-			return unknown
-		}
+		applyClientMutationRecord(record, result, appwire.MutationProjectionReflected)
 		return nil
-	})
-	if err != nil {
+	}); err != nil {
 		return false, NormalizeClientMutationError(clientMutationID, err)
 	}
-	if lookup.Record.OperationState == clientMutationOperationRejected {
-		return false, clientMutationRejectionError(lookup.Record)
-	}
-	// A replayed removal does NOT re-run its persisted effect: the journal
-	// holds no URL-list authority to tell a crash window (the removal's
-	// metadata write never landed) from a later re-add of the same entry, and
-	// a blind re-run would destroy the re-added work. The window itself is a
-	// filed, accepted gap.
 	return true, nil
 }
 

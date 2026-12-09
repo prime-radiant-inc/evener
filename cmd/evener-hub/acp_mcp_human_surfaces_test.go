@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"testing"
 
+	"primeradiant.com/evener/agent"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/internal/e2ecap"
@@ -227,8 +228,9 @@ func TestHubACPMCPLiveHumanSurfacesReflect(t *testing.T) {
 	if err != nil {
 		t.Fatalf("load persisted session meta: %v", err)
 	}
-	if meta.HumanNote != wantNote {
-		t.Errorf("persisted HumanNote = %q, want the canonical %q", meta.HumanNote, wantNote)
+	canonicalNote, present, err := agent.ReadCanonicalHumanNote(projectStateDir, sessionID)
+	if err != nil || !present || canonicalNote != wantNote {
+		t.Errorf("persisted canonical HumanNote = %q (present=%t, err=%v), want %q", canonicalNote, present, err, wantNote)
 	}
 	if sessionURLPresent(meta, urlID) {
 		t.Errorf("persisted SessionURLs still holds %q after urls/remove: %+v", urlID, meta.SessionURLs)
