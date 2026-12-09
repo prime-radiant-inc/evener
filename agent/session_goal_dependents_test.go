@@ -105,6 +105,7 @@ func seedRunningBackgroundJob(t *testing.T, sess *Session, jobID string) {
 			Status:         jobstore.StatusRunning,
 			Background:     true,
 			OwnerSessionID: sess.ID(),
+			StartedAt:      jm.now(),
 		},
 		done: make(chan struct{}),
 	}
@@ -435,6 +436,7 @@ func TestGoalHoldForegroundKeptSyncShellDoesNotHold(t *testing.T) {
 			Status:         jobstore.StatusRunning,
 			Background:     false,
 			OwnerSessionID: sess.ID(),
+			StartedAt:      jm.now(),
 		},
 		done: make(chan struct{}),
 	}

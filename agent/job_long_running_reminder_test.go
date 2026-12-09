@@ -823,4 +823,56 @@ func TestGoalHoldActiveOutputShellReceivesBoundedWakes(t *testing.T) {
 			t.Fatalf("reminders for actively printing shell with no parked goal = %+v, want none", reminders)
 		}
 	})
+
+	t.Run("fresh output after exhausted silence stretch re-arms goal hold", func(t *testing.T) {
+		t.Parallel()
+		kicks := 0
+		r := newReminderRig(t, withSteps(
+			func(llm.Request) llm.Response { return quietYieldResponse("q1", quietArgs) },
+			func(llm.Request) llm.Response { return quietYieldResponse("q2", quietArgs) },
+			func(llm.Request) llm.Response { return quietYieldResponse("q3", quietArgs) },
+		))
+		r.sess.SetKickFunc(func(string) { kicks++ })
+		jobID := r.startShell(t)
+		r.sess.getOrCreateGoalStore().Set("wait across phases", r.clock.Now())
+
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second) // TRIPWIRE: scripted in-process adapter on fake clock.
+		defer cancel()
+		if _, err := r.sess.ProcessInputKind(ctx, "continue", nil, EntryContinuation); err != nil {
+			t.Fatalf("initial continuation: %v", err)
+		}
+		if kicks != 0 {
+			t.Fatalf("kicks after initial park = %d, want 0", kicks)
+		}
+
+		// Advance silently through both 55m silence reminders so both counters cap out.
+		r.advance(longRunningJobSilenceInterval)
+		for len(r.woken) > 0 {
+			<-r.woken
+		}
+		if _, err := r.sess.ProcessInputKind(ctx, "", nil, EntryNotification); err != nil {
+			t.Fatalf("first silence reminder turn: %v", err)
+		}
+		r.advance(longRunningJobSilenceInterval)
+		for len(r.woken) > 0 {
+			<-r.woken
+		}
+		if r.sess.jobManager.hasSupervisedRunningJobs() {
+			t.Fatal("after exhausting both silence reminders, unwatched silent shell must not hold the goal")
+		}
+
+		// Fresh output ends the exhausted silence stretch and re-arms the reminder
+		// budget so a subsequent quiet yield holds the goal for the next phase.
+		chunk := []byte("phase 2 started\n")
+		r.sess.jobManager.feedJobOutput(jobID, chunk, int64(len(chunk)))
+		if !r.sess.jobManager.hasSupervisedRunningJobs() {
+			t.Fatal("fresh output after an exhausted silence stretch must re-arm goal supervision")
+		}
+		if _, err := r.sess.ProcessInputKind(ctx, "continue", nil, EntryContinuation); err != nil {
+			t.Fatalf("post-output continuation: %v", err)
+		}
+		if kicks != 0 {
+			t.Fatalf("kicks after fresh output re-armed hold = %d, want 0", kicks)
+		}
+	})
 }

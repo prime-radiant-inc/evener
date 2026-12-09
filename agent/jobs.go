@@ -581,6 +581,16 @@ func (jm *jobManager) stampLastActivityLocked(jobID string) {
 	now := jm.now()
 	run.rec.LastActivity = &now
 	if run.silentRemindersSent > 0 {
+		// Fresh output ending a fully exhausted silence stretch restores both
+		// the silence-reminder budget and the goal-hold budget so the job can
+		// hold a waiting goal across a later phase. Ordinary output before
+		// silence exhaustion leaves goalHoldRemindersSent intact so a
+		// continuously printing shell still releases the hold after its two
+		// bounded check-ins.
+		if run.silentRemindersSent >= longRunningJobMaxRemindersPerStretch {
+			run.goalHoldRemindersSent = 0
+			run.lastGoalHoldReminderAt = time.Time{}
+		}
 		run.silentRemindersSent = 0
 		run.lastSilentReminderAt = time.Time{}
 		jm.reconcileLongRunningTimerLocked(now)

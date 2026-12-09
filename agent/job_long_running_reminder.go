@@ -196,14 +196,14 @@ func (jm *jobManager) fireLongRunningReminder() {
 		goalAt, goalOK := jm.goalHoldJobNextDueLocked(run)
 		goalFired := goalOK && !now.Before(goalAt)
 		if !silenceFired && !goalFired {
-			if run.silentRemindersSent > 0 || run.goalHoldRemindersSent > 0 {
+			if run.silentRemindersSent > 0 || (jm.goalHoldActive && run.goalHoldRemindersSent > 0) {
 				if stillSilent == nil {
 					stillSilent = make(map[string]silentReminderSnapshot)
 				}
 				stillSilent[run.rec.JobID] = silentReminderSnapshot{
 					rec:      run.rec.Clone(),
-					final:    run.silentRemindersSent >= longRunningJobMaxRemindersPerStretch || run.goalHoldRemindersSent >= longRunningJobMaxRemindersPerStretch,
-					goalHold: run.silentRemindersSent == 0 && run.goalHoldRemindersSent > 0,
+					final:    run.silentRemindersSent >= longRunningJobMaxRemindersPerStretch || (jm.goalHoldActive && run.goalHoldRemindersSent >= longRunningJobMaxRemindersPerStretch),
+					goalHold: run.silentRemindersSent == 0 && jm.goalHoldActive && run.goalHoldRemindersSent > 0,
 				}
 			}
 			continue
