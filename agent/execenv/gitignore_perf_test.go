@@ -85,14 +85,14 @@ func BenchmarkGlobBraceExpansion(b *testing.B) {
 					b.Fatalf("globMatches(%q): %v", p, err)
 				}
 				for _, m := range found {
-					drop, err := globMatchExcluded(b.Context(), fsys, ignores, m)
+					drop, err := globMatchExcluded(b.Context(), fsys, ignores, m.path, m.mode)
 					if err != nil {
 						b.Fatalf("globMatchExcluded: %v", err)
 					}
 					if drop {
 						continue
 					}
-					seen[filepath.Join(repoRoot, m)] = struct{}{}
+					seen[filepath.Join(repoRoot, m.path)] = struct{}{}
 				}
 			}
 			last, count = budget, len(seen)
