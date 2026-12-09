@@ -117,6 +117,13 @@ RoboRev never reads rebuttals, so a PR whose only remaining medium-or-above find
 gh pr merge <N> --repo prime-radiant-inc/evener --squash --admin
 ```
 
+## Sequencing parallel and sibling PRs
+
+Open and shepherd each slice against `origin/main` as soon as the symbols and behavior it depends on exist on `main`:
+
+- **Overlapping files:** another open PR touching the same files is handled by Git and the merge queue; whoever lands second rebases or merges `origin/main`. Hold a PR only when your slice calls unmerged symbols or relies on unmerged behavior from that open PR.
+- **Local preparation before waiting:** when a slice genuinely depends on an unmerged PR to land, build, test, `/simplify-code`, and `par`-review the stacked branch locally in an isolated worktree before yielding on a watch.
+
 ## Branching follow-ups after a squash merge
 
 After a squash merge, the feature branch's commits still exist locally and on `origin`, with no ancestry link to `main`'s squash commit. Always branch follow-up work from `origin/main`, never from the merged branch's tip (which re-opens already-landed changes and conflicts with the squash commit).

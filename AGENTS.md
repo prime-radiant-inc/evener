@@ -54,7 +54,8 @@ Before changing `cmd/evener-hub/frontend`, `appwire-client/typescript`, or `mobi
 - **Review.** Run `par` once on the finished change before opening a PR. After that, RoboRev is the review; skip reviewer fan-out on each round.
 - **Spec review.** A spec judged ready stays ready unless implementation reveals a defect in it. Three spec-review rounds without convergence go to Jesse.
 - **Duplicate delegates.** Check running delegates for one already working on the same question or commit before starting another.
-- **Waiting.** Run long work as a background job and end your turn when nothing else can proceed; its completion wakes you. Avoid `sleep` and polling loops, and give any server or loop you start a time bound.
+- **Polling and servers.** Avoid `sleep` and polling loops, and give any server or loop you start a time bound.
+- **Parallel PRs (ASAP).** Open and shepherd each slice against `origin/main` as soon as the symbols and behavior it depends on exist on `main`. Overlapping file paths with an open sibling PR are resolved by Git and the merge queue (whoever lands second rebases); when a slice truly depends on unmerged code in an open PR, build, test, `/simplify-code`, and `par`-review it locally in an isolated worktree before waiting.
 - **Host load.** Run no stress or CPU-burner jobs on this machine. Run `make lint` once before pushing rather than after each edit.
 - **Scope.** Keep requests to find, research, or audit read-only until implementation is requested. Commit only to repositories the request names. Keep the workflow unchanged during a layout redesign.
 - **Missing skill.** If a requested skill is not installed, say so directly without searching the filesystem for it.
