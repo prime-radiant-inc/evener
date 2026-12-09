@@ -1,6 +1,7 @@
 package repoaudit
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"go/ast"
@@ -11,7 +12,6 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
-	"sort"
 	"strconv"
 	"strings"
 )
@@ -216,11 +216,11 @@ func scenarioSourceExtensionAlternation() string {
 	for ext := range scenarioNeedleSourceExtensions {
 		quoted = append(quoted, regexp.QuoteMeta(ext))
 	}
-	sort.Slice(quoted, func(i, j int) bool {
-		if len(quoted[i]) != len(quoted[j]) {
-			return len(quoted[i]) > len(quoted[j])
+	slices.SortFunc(quoted, func(a, b string) int {
+		if c := cmp.Compare(len(b), len(a)); c != 0 {
+			return c
 		}
-		return quoted[i] < quoted[j]
+		return cmp.Compare(a, b)
 	})
 	return strings.Join(quoted, "|")
 }

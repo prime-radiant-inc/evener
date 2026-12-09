@@ -2,7 +2,6 @@ package agent
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -252,15 +251,9 @@ func (s *Session) worktreeList(ctx context.Context, pagination ...int) (Worktree
 	// (issue #4671): the lanes that still exist are still enumerated, and the
 	// dead lane is simply absent from git's registry (or reported prunable when
 	// only its directory was removed).
-	st := s.worktreeStateSnapshotWith(true)
-	if err := st.resolutionError("list"); err != nil {
+	st, err := s.worktreeLifecyclePrelude("list", true)
+	if err != nil {
 		return WorktreeListResult{}, err
-	}
-	if st.env == nil {
-		return WorktreeListResult{}, errors.New("manage_worktree requires a local execution environment")
-	}
-	if st.mainRepoRoot == "" {
-		return WorktreeListResult{}, errors.New("manage_worktree list: not in a git repository")
 	}
 	run, done, err := s.worktreeControlRun(ctx, st.mainRepoRoot)
 	if err != nil {

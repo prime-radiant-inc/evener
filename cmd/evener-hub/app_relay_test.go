@@ -2167,6 +2167,15 @@ func TestHubRelayBlockedActorDoesNotBlockUnrelatedThread(t *testing.T) {
 	}
 }
 
+// The idle tick is a backstop, not a poll (see hubRelayIdleInterval's doc
+// for the rationale), so the default must stay generous: this pin makes
+// re-tightening it a deliberate tuning decision, not a silent one.
+func TestHubRelayIdleIntervalStaysABackstop(t *testing.T) {
+	if hubRelayIdleInterval < 30*time.Second {
+		t.Fatalf("hubRelayIdleInterval = %v, want at least 30s: the idle tick is a backstop, not a poll", hubRelayIdleInterval)
+	}
+}
+
 func TestHubRelayStaleRelayKeyReleaseDoesNotAffectReplacement(t *testing.T) {
 	previousInterval := hubRelayIdleInterval
 	hubRelayIdleInterval = time.Millisecond

@@ -1,11 +1,11 @@
 package dev
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"regexp"
 	"slices"
-	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -135,7 +135,7 @@ func packShards(costs []testCost, n int, envPrefix string) (bins [][]string, loa
 	}
 	byCost := make([]testCost, len(costs))
 	copy(byCost, costs)
-	sort.SliceStable(byCost, func(i, j int) bool { return byCost[i].cost > byCost[j].cost })
+	slices.SortStableFunc(byCost, func(a, b testCost) int { return cmp.Compare(b.cost, a.cost) })
 
 	bins = make([][]string, n)
 	loads = make([]float64, n)

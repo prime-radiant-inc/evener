@@ -2340,8 +2340,9 @@ describe("Find in session (spec 8.7, ruling 29)", () => {
 			const landed = findOffsets();
 			expect(landed.at(-1)).toEqual({ offset: 480 + 44 + (200 + 9 * 90) - 180, animated: true });
 
-			// Reading wake 2's commentary opens it: every wake below moves down,
-			// and the group's cell grows. The settled jump must not chase it.
+			// A wake above the settled match grows taller (its markdown body
+			// laying out): every wake below moves down, and the group's cell grows.
+			// The settled jump must not chase it.
 			for (let index = 3; index < wakes.length; index += 1) layOutEntry(tree, index, 200 + index * 90 + 120);
 			layOutBody(tree, 44);
 			layOutCell(tree, groupIndex(tree), 480);

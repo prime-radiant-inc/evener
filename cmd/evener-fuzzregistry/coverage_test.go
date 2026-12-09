@@ -10,6 +10,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 
 	"golang.org/x/mod/modfile"
@@ -172,10 +173,11 @@ func TestNoBody(t *T)
 	if displayPath("\x00", "x") == "" {
 		t.Fatal("display")
 	}
-	targets := []Target{{Module: "m", Package: "p", Kind: "rapid", Name: "b"}, {Module: "m", Package: "p", Kind: "native", Name: "c"}, {Module: "m", Package: "p", Kind: "native", Name: "a"}}
+	targets := []Target{{Module: "m", Package: "q", Kind: "native", Name: "a"}, {Module: "m", Package: "p", Kind: "rapid", Name: "b"}, {Module: "m", Package: "p", Kind: "native", Name: "c"}, {Module: "m", Package: "p", Kind: "native", Name: "a"}}
 	sortTargets(targets)
-	if targets[0].Name != "a" {
-		t.Fatalf("sort=%v", targets)
+	want := []Target{{Module: "m", Package: "p", Kind: "native", Name: "a"}, {Module: "m", Package: "p", Kind: "native", Name: "c"}, {Module: "m", Package: "p", Kind: "rapid", Name: "b"}, {Module: "m", Package: "q", Kind: "native", Name: "a"}}
+	if !slices.Equal(targets, want) {
+		t.Fatalf("sortTargets = %v, want %v", targets, want)
 	}
 }
 

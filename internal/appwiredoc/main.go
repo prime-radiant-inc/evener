@@ -12,13 +12,14 @@
 package main
 
 import (
+	"cmp"
 	_ "embed"
 	"flag"
 	"fmt"
 	"os"
 	"reflect"
 	"regexp"
-	"sort"
+	"slices"
 	"strings"
 	"text/template"
 
@@ -147,7 +148,7 @@ func build() docData {
 	for _, tv := range typeNames {
 		d.Types = append(d.Types, tv)
 	}
-	sort.Slice(d.Types, func(i, j int) bool { return d.Types[i].Name < d.Types[j].Name })
+	slices.SortFunc(d.Types, func(a, b typeView) int { return cmp.Compare(a.Name, b.Name) })
 	return d
 }
 

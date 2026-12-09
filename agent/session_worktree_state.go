@@ -467,7 +467,7 @@ func laneControlEnv(local *execenv.LocalExecutionEnvironment, lanePath string) (
 func (s *Session) worktreeControlEnv(mainRepoRoot string) (execenv.ExecutionEnvironment, error) {
 	local, ok := s.currentEnv().(*execenv.LocalExecutionEnvironment)
 	if !ok {
-		return nil, errors.New("manage_worktree requires a local execution environment")
+		return nil, errWorktreeLocalEnvRequired
 	}
 	control := local.WithWorkingDirectory(mainRepoRoot)
 	// Carry the CONTROL sandbox policy (main repo + .git/worktrees registry
@@ -481,6 +481,34 @@ func (s *Session) worktreeControlEnv(mainRepoRoot string) (execenv.ExecutionEnvi
 		return nil, err
 	}
 	return control, nil
+}
+
+// errWorktreeLocalEnvRequired is the one refusal the manage_worktree
+// entry checks and the control-env builder share: the session's environment
+// is not a local execution environment, so no lifecycle operation can run.
+var errWorktreeLocalEnvRequired = errors.New("manage_worktree requires a local execution environment")
+
+// worktreeLifecyclePrelude is the shared entry of the manage_worktree
+// lifecycle ops: the occupancy snapshot (with the dead-anchor policy the
+// caller names — only list passes true, resolving the project from the live
+// restore root so surviving lanes are still enumerated, issue #4671), the
+// dead-anchor refusal, the local-environment requirement, and the main-repo
+// requirement. It deliberately stops short of opening the control runner:
+// prune needs the file layer, remove's target resolver never runs git, and
+// switch-by-path and adopt canonicalize their argument before the control
+// env exists.
+func (s *Session) worktreeLifecyclePrelude(op string, allowAnchorFallback bool) (worktreeState, error) {
+	st := s.worktreeStateSnapshotWith(allowAnchorFallback)
+	if err := st.resolutionError(op); err != nil {
+		return st, err
+	}
+	if st.env == nil {
+		return st, errWorktreeLocalEnvRequired
+	}
+	if st.mainRepoRoot == "" {
+		return st, fmt.Errorf("manage_worktree %s: not in a git repository", op)
+	}
+	return st, nil
 }
 
 // worktreeStateSnapshot implements worktreeGuard.state() (spec §7): the session

@@ -235,7 +235,7 @@ func (s *Session) worktreeCreate(ctx context.Context, name, baseRef string) (Wor
 	// placement keys off the stable main repo root (spec §2).
 	active, ok := s.currentEnv().(*execenv.LocalExecutionEnvironment)
 	if !ok {
-		return WorktreeResult{}, errors.New("manage_worktree requires a local execution environment")
+		return WorktreeResult{}, errWorktreeLocalEnvRequired
 	}
 	marker := worktree.FormatSessionMarker(s.id)
 	res, err := s.worktreeCreateCore(ctx, active, name, name, baseRef, worktree.EvCreate, marker, "manage_worktree create", nil)

@@ -302,6 +302,9 @@ export type MobileTimelineItem =
 				label?: string;
 				// The text is markdown, and opens rendered as markdown.
 				rendersMarkdown?: boolean;
+				// A quiet yield's demoted companion prose, riding flat beneath its
+				// note rather than folded behind it.
+				commentary?: string;
 				// The decoded automatic memory refresh, present only when the
 				// recorded raw.memoryContext validates. Absent means the payload
 				// could not be decoded, so an opened refresh falls back to its

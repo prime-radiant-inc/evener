@@ -1402,11 +1402,12 @@ func newHubAppServerWithNavigationAndTrace(cfg hubcore.WebConfig, sources *appso
 	// The notices read the same answers evener/auth/list and evener/plugin/list
 	// give, through the controllers those methods use (S11).
 	notices := &hubNotices{
-		auth:    func() (appwire.AuthListResponse, error) { return authController.List(appwire.EmptyParams{}) },
-		plugins: pluginsController.ListPlugins,
-		sources: sources,
-		roster:  cfg.Roster,
-		remote:  cfg.RemoteThreadCache,
+		auth:        func() (appwire.AuthListResponse, error) { return authController.List(appwire.EmptyParams{}) },
+		plugins:     pluginsController.ListPlugins,
+		pluginStamp: pluginsController.RegistryStamp,
+		sources:     sources,
+		roster:      cfg.Roster,
+		remote:      cfg.RemoteThreadCache,
 	}
 	if instancesController != nil {
 		notices.refreshProviders = instancesController.refreshProviderFile
