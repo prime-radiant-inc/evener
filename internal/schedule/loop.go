@@ -205,13 +205,7 @@ func (l *Loop) nextWakeDelay() time.Duration {
 		if js != nil && js.PausedBy != "" {
 			continue
 		}
-		after := maxTime(j.def.CreatedAt, j.fileMtime)
-		if js != nil && !js.LastSlot.IsZero() {
-			after = js.LastSlot
-		}
-		if after.IsZero() {
-			after = now
-		}
+		after := jobSlotAnchor(j.def.CreatedAt, j.fileMtime, js, now)
 		next := j.cron.Next(after, j.loc)
 		if next.IsZero() {
 			continue
@@ -294,11 +288,7 @@ func (l *Loop) Tick(ctx context.Context) error {
 		if _, exists := jobs[jobID]; exists {
 			continue
 		}
-		if l.jobFileMissing(jobID) {
-			if err := l.cancelMissingDef(ctx, jobID, removed); err != nil {
-				errs = append(errs, err)
-			}
-		} else if err := l.settleBrokenJob(ctx, jobID, js, false); err != nil {
+		if err := l.handleUnloadedJob(ctx, jobID, js, removed, false, false); err != nil {
 			errs = append(errs, err)
 		}
 	}
@@ -343,13 +333,7 @@ func (l *Loop) Reconcile(ctx context.Context) error {
 		}
 		job, hasDef := jobs[jobID]
 		if !hasDef {
-			if l.jobFileMissing(jobID) {
-				if err := l.cancelMissingDef(ctx, jobID, removed); err != nil {
-					errs = append(errs, err)
-				} else {
-					l.clearBootReconciling(jobID, js.ActiveRun.RunID)
-				}
-			} else if err := l.settleBrokenJob(ctx, jobID, js, true); err != nil {
+			if err := l.handleUnloadedJob(ctx, jobID, js, removed, true, true); err != nil {
 				errs = append(errs, err)
 			}
 			continue
@@ -363,6 +347,17 @@ func (l *Loop) Reconcile(ctx context.Context) error {
 		}
 	}
 	return errors.Join(errs...)
+}
+
+func (l *Loop) handleUnloadedJob(ctx context.Context, jobID string, js *JobState, removed map[string]loadedJob, clearBoot, returnLookupErr bool) error {
+	if l.jobFileMissing(jobID) {
+		err := l.cancelMissingDef(ctx, jobID, removed)
+		if err == nil && clearBoot {
+			l.clearBootReconciling(jobID, js.ActiveRun.RunID)
+		}
+		return err
+	}
+	return l.settleBrokenJob(ctx, jobID, js, returnLookupErr)
 }
 
 func (l *Loop) settleBrokenJob(ctx context.Context, jobID string, js *JobState, returnLookupErr bool) error {
@@ -445,6 +440,8 @@ func (l *Loop) RunNow(ctx context.Context, job Definition) (Run, error) {
 			targetRef = ""
 		} else if err != nil {
 			return Run{}, err
+		} else if t.ResumeRequired {
+			return Run{}, fmt.Errorf("%w: target session requires explicit user resume", ErrLaunchRejected)
 		} else if t.Busy {
 			return Run{}, ErrTargetBusy
 		} else {
@@ -493,34 +490,27 @@ func (l *Loop) RunNow(ctx context.Context, job Definition) (Run, error) {
 	res, err := l.adapter.StartTurn(ctx, turnInputFor(job, claimed, targetRef, target.InstanceID))
 	if err != nil {
 		switch {
-		case errors.Is(err, ErrTargetBusy), errors.Is(err, ErrMutationRejected), errors.Is(err, ErrLaunchRejected):
+		case errors.Is(err, ErrTargetMissing) && isSticky:
+			claimed.Attempt++
+			claimed.Ref = ""
+			if _, mErr := l.mutateActiveRun(job.ID, job.KeepRuns, claimed.RunID, func(_ *JobState, ar *Run) bool {
+				ar.Attempt = claimed.Attempt
+				ar.Ref = ""
+				return true
+			}); mErr != nil {
+				return Run{}, mErr
+			}
+			return l.launchManualCreate(ctx, job, claimed, now, true)
+		case errors.Is(err, ErrTargetBusy), errors.Is(err, ErrMutationRejected), errors.Is(err, ErrLaunchRejected), errors.Is(err, ErrTargetMissing):
 			_, _ = l.clearManualActiveRun(job, claimed.RunID, "")
 			return Run{}, err
-		case errors.Is(err, ErrTargetMissing):
-			if isSticky {
-				claimed.Attempt++
-				claimed.Ref = ""
-				if _, mErr := l.mutateActiveRun(job.ID, job.KeepRuns, claimed.RunID, func(_ *JobState, ar *Run) bool {
-					ar.Attempt = claimed.Attempt
-					ar.Ref = ""
-					return true
-				}); mErr != nil {
-					return Run{}, mErr
-				}
-				return l.launchManualCreate(ctx, job, claimed, now, true)
-			}
-			_, _ = l.clearManualActiveRun(job, claimed.RunID, "")
-			return Run{}, ErrTargetMissing
 		default:
 			return l.finishManualError(ctx, job, &JobState{TargetSession: targetRef, ActiveRun: &claimed}, claimed, now, target.InstanceID, false, false, err)
 		}
 	}
 
 	_, running, err := l.adoptTurnAsRunning(job, claimed, targetRef, res, target.InstanceID, now)
-	if err != nil {
-		return Run{}, err
-	}
-	return running, nil
+	return running, err
 }
 
 func (l *Loop) launchManualCreate(ctx context.Context, job Definition, claimed Run, now time.Time, recreated bool) (Run, error) {
@@ -534,10 +524,7 @@ func (l *Loop) launchManualCreate(ctx context.Context, job Definition, claimed R
 	}
 
 	_, running, err := l.adoptCreatedAsRunning(job, claimed, Created(res), now, recreated)
-	if err != nil {
-		return Run{}, err
-	}
-	return running, nil
+	return running, err
 }
 
 func (l *Loop) finishManualError(ctx context.Context, job Definition, js *JobState, claimed Run, now time.Time, fallbackInst string, checkCreated, recreated bool, origErr error) (Run, error) {
@@ -953,10 +940,7 @@ func (l *Loop) settleInactivePending(ctx context.Context, job loadedJob, js *Job
 			js = adopted
 		}
 	}
-	if now.Sub(js.ActiveRun.Slot) > job.def.Grace {
-		return l.recordTerminalRun(ctx, job, *js.ActiveRun, StatusMissed, ReasonGraceExpired, "", now)
-	}
-	return js, nil
+	return l.deferOrExpireGrace(ctx, job, js, *js.ActiveRun, now)
 }
 
 func (l *Loop) settleRunning(ctx context.Context, job loadedJob, js *JobState, now time.Time) (*JobState, error) {
@@ -1054,24 +1038,21 @@ func (l *Loop) dispatchActiveRun(ctx context.Context, job loadedJob, js *JobStat
 
 	target, readErr := l.adapter.ReadTarget(ctx, targetRef)
 	if errors.Is(readErr, ErrTargetMissing) || (readErr == nil && !target.Exists) {
-		if run.Status == StatusPending {
-			return l.recordTerminalRun(ctx, job, run, StatusMissed, ReasonTargetMissing, "", now)
-		}
-		if isSticky {
+		if run.Status != StatusPending && isSticky {
 			return l.createAndStart(ctx, job, run, now, true)
 		}
-		return l.recordTerminalRun(ctx, job, run, StatusFailed, ReasonTargetMissing, "", now)
+		return l.recordTargetMissing(ctx, job, run, now)
 	}
 	if readErr != nil {
 		if ctx.Err() != nil {
 			return js, ctx.Err()
 		}
-		if now.Sub(run.Slot) > job.def.Grace {
-			return l.recordTerminalRun(ctx, job, run, StatusMissed, ReasonGraceExpired, "", now)
-		}
-		return js, nil
+		return l.deferOrExpireGrace(ctx, job, js, run, now)
 	}
 
+	if target.ResumeRequired {
+		return l.recordTerminalRun(ctx, job, run, StatusFailed, "", fmt.Sprintf("%s: target session requires explicit user resume", ErrLaunchRejected), now)
+	}
 	if target.Busy {
 		if now.Sub(run.Slot) > job.def.Grace {
 			return l.recordTerminalRun(ctx, job, run, StatusMissed, ReasonGraceExpired, "", now)
@@ -1096,6 +1077,20 @@ func (l *Loop) dispatchActiveRun(ctx context.Context, job loadedJob, js *JobStat
 	run.Attempt++
 	run.Ref = ""
 	return l.createAndStart(ctx, job, run, now, true)
+}
+
+func (l *Loop) deferOrExpireGrace(ctx context.Context, job loadedJob, js *JobState, run Run, now time.Time) (*JobState, error) {
+	if now.Sub(run.Slot) > job.def.Grace {
+		return l.recordTerminalRun(ctx, job, run, StatusMissed, ReasonGraceExpired, "", now)
+	}
+	return js, nil
+}
+
+func (l *Loop) recordTargetMissing(ctx context.Context, job loadedJob, run Run, now time.Time) (*JobState, error) {
+	if run.Status == StatusPending {
+		return l.recordTerminalRun(ctx, job, run, StatusMissed, ReasonTargetMissing, "", now)
+	}
+	return l.recordTerminalRun(ctx, job, run, StatusFailed, ReasonTargetMissing, "", now)
 }
 
 type adoptOpts struct {
@@ -1285,11 +1280,7 @@ func (l *Loop) dispatchStartTurn(ctx context.Context, job loadedJob, js *JobStat
 		updated, err := l.bumpAttemptOrExpire(ctx, job, run, now, errors.Is(startErr, ErrTargetBusy))
 		return updated, false, err
 	case errors.Is(startErr, ErrTargetMissing):
-		if run.Status == StatusPending {
-			updated, err := l.recordTerminalRun(ctx, job, run, StatusMissed, ReasonTargetMissing, "", now)
-			return updated, false, err
-		}
-		if isSticky {
+		if run.Status != StatusPending && isSticky {
 			updated, err := l.mutateActiveRun(job.def.ID, job.def.KeepRuns, run.RunID, func(_ *JobState, ar *Run) bool {
 				ar.Attempt = run.Attempt + 1
 				ar.Ref = ""
@@ -1298,7 +1289,7 @@ func (l *Loop) dispatchStartTurn(ctx context.Context, job loadedJob, js *JobStat
 			})
 			return updated, err == nil, err
 		}
-		updated, err := l.recordTerminalRun(ctx, job, run, StatusFailed, ReasonTargetMissing, "", now)
+		updated, err := l.recordTargetMissing(ctx, job, run, now)
 		return updated, false, err
 	default:
 		// Uncertain transport error: keep attempt and status unchanged so the next
@@ -1383,13 +1374,13 @@ func (l *Loop) reconcileJob(ctx context.Context, job loadedJob, run Run, targetS
 		TargetSession: targetSession,
 		ActiveRun:     &run,
 	}
+	if run.Manual && (run.Status == StatusClaimed || run.Status == StatusPending) {
+		_, err := l.reconcileManualActiveRun(ctx, job, js, now)
+		return err
+	}
 
 	switch run.Status {
 	case StatusClaimed:
-		if run.Manual {
-			_, err := l.reconcileManualActiveRun(ctx, job, js, now)
-			return err
-		}
 		out, err := l.adoptLandedRun(ctx, job.def, js, run, now, adoptOpts{
 			checkCreated: true,
 			recreated:    run.TargetRecreated,
@@ -1405,10 +1396,6 @@ func (l *Loop) reconcileJob(ctx context.Context, job loadedJob, run Run, targetS
 		return err
 
 	case StatusPending:
-		if run.Manual {
-			_, err := l.reconcileManualActiveRun(ctx, job, js, now)
-			return err
-		}
 		if !job.def.Enabled || pausedBy != "" || l.isDisabledOverride(job.def.ID) {
 			_, err := l.settleInactivePending(ctx, job, js, now, true)
 			return err
@@ -1423,22 +1410,21 @@ func (l *Loop) reconcileJob(ctx context.Context, job loadedJob, run Run, targetS
 		if pollErr != nil {
 			return pollErr
 		}
+		if !out.settled {
+			// Daemon is alive and turn is still in progress: reattach and keep polling.
+			return nil
+		}
+		reason, adoptedRef := "", ""
 		if out.targetMissing {
-			var adoptedRef string
+			reason = ReasonTargetMissing
 			if job.def.Session == SessionSticky && targetSession == "" {
 				if created, found, err := l.adapter.LookupCreated(ctx, dispatchMutationID(job.def.ID, run)); err == nil && found {
 					adoptedRef = normalizeRef(created.Ref, created.SessionID)
 				}
 			}
-			_, err := l.recordTerminalRunWithAdopt(ctx, job, run, StatusInterrupted, ReasonTargetMissing, "", now, adoptedRef)
-			return err
 		}
-		if out.settled {
-			_, err := l.recordTerminalRun(ctx, job, run, out.status, "", out.errText, now)
-			return err
-		}
-		// Daemon is alive and turn is still in progress: reattach and keep polling.
-		return nil
+		_, err := l.recordTerminalRunWithAdopt(ctx, job, run, out.status, reason, out.errText, now, adoptedRef)
+		return err
 
 	default:
 		return nil
@@ -1491,7 +1477,7 @@ func (l *Loop) recordTerminalRunWithAdopt(ctx context.Context, job loadedJob, ru
 	}
 
 	if shouldSendRepair {
-		js, err = l.sendRepair(ctx, job, creatorRef, terminal, now)
+		js, err = l.sendRepair(ctx, job, js, creatorRef, terminal, now)
 		if err != nil {
 			return js, err
 		}
@@ -1499,13 +1485,19 @@ func (l *Loop) recordTerminalRunWithAdopt(ctx context.Context, job loadedJob, ru
 	return js, nil
 }
 
-func (l *Loop) sendRepair(ctx context.Context, job loadedJob, creatorRef string, failedRun Run, now time.Time) (*JobState, error) {
+func (l *Loop) sendRepair(ctx context.Context, job loadedJob, js *JobState, creatorRef string, failedRun Run, now time.Time) (*JobState, error) {
 	target, err := l.adapter.ReadTarget(ctx, creatorRef)
+	if ctx.Err() != nil {
+		return js, ctx.Err()
+	}
 	if errors.Is(err, ErrTargetMissing) || (err == nil && !target.Exists) {
 		return l.recordRepairError(job, "creator session missing")
 	}
 	if err != nil {
 		return l.recordRepairError(job, err.Error())
+	}
+	if target.ResumeRequired {
+		return l.recordRepairError(job, "creator session requires explicit user resume")
 	}
 	if target.Busy {
 		// Repairs are never queued: a busy creator records repair_error without sending.
@@ -1523,6 +1515,9 @@ func (l *Loop) sendRepair(ctx context.Context, job loadedJob, creatorRef string,
 		Input:              prompt,
 		Repair:             true,
 	})
+	if ctx.Err() != nil {
+		return js, ctx.Err()
+	}
 	if startErr != nil {
 		return l.recordRepairError(job, startErr.Error())
 	}
@@ -1776,17 +1771,21 @@ func (l *Loop) confirmCreated(def Definition, fileHash string, fileMtime, now ti
 	delete(l.deleting, def.ID)
 	delete(l.clearDeletingOnPassExit, def.ID)
 	l.jobs[def.ID] = loaded
-	if !def.Enabled {
-		l.disabledAtHash[def.ID] = fileHash
-	} else {
-		delete(l.disabledAtHash, def.ID)
-	}
+	l.setDisabledOverrideLocked(def.ID, def.Enabled, fileHash)
 	js, err := l.mutateJobLocked(def.ID, def.KeepRuns, applyCreatedState(def.Enabled, fileHash, now))
 	l.mu.Unlock()
 	if err == nil {
 		l.wake()
 	}
 	return js, err
+}
+
+func (l *Loop) setDisabledOverrideLocked(jobID string, enabled bool, hash string) {
+	if enabled {
+		delete(l.disabledAtHash, jobID)
+	} else {
+		l.disabledAtHash[jobID] = hash
+	}
 }
 
 // waitForDispatchUnlock waits for an in-flight scheduled dispatch of jobID
@@ -1843,11 +1842,8 @@ func (l *Loop) confirmUpdated(ctx context.Context, def Definition, path string, 
 
 		l.jobGen[def.ID]++
 		l.jobs[def.ID] = loaded
-		switch {
-		case inEnabled != nil && !*inEnabled:
-			l.disabledAtHash[def.ID] = hash
-		case inEnabled != nil && *inEnabled:
-			delete(l.disabledAtHash, def.ID)
+		if inEnabled != nil {
+			l.setDisabledOverrideLocked(def.ID, *inEnabled, hash)
 		}
 
 		js, mErr := l.mutateJobLocked(def.ID, def.KeepRuns, applyEnabledTransition(inEnabled, wasDisabled, hash, now))
@@ -1866,25 +1862,14 @@ func (l *Loop) confirmSetEnabled(ctx context.Context, jobID string, enabled bool
 	for {
 		l.mu.Lock()
 		l.jobGen[jobID]++
-		if enabled {
-			delete(l.disabledAtHash, jobID)
-		} else {
-			l.disabledAtHash[jobID] = fileHash
-		}
-		var cached loadedJob
-		hasCached := false
+		l.setDisabledOverrideLocked(jobID, enabled, fileHash)
+		cached, hasCached := l.jobs[jobID]
 		if updated != nil {
-			cached = *updated
-			hasCached = true
-		} else if j, ok := l.jobs[jobID]; ok {
-			cached = j
-			hasCached = true
+			cached, hasCached = *updated, true
 		}
 		if hasCached {
 			cached.def.Enabled = enabled
-			if fileHash != "" {
-				cached.fileHash = fileHash
-			}
+			cached.fileHash = cmp.Or(fileHash, cached.fileHash)
 			if keepRuns < 1 {
 				keepRuns = cached.def.KeepRuns
 			}
@@ -2277,6 +2262,17 @@ func maxTime(a, b time.Time) time.Time {
 		return b.UTC()
 	}
 	return a.UTC()
+}
+
+func jobSlotAnchor(createdAt, fileMtime time.Time, js *JobState, fallback time.Time) time.Time {
+	anchor := maxTime(createdAt, fileMtime)
+	if js != nil && !js.LastSlot.IsZero() {
+		anchor = js.LastSlot
+	}
+	if anchor.IsZero() {
+		return fallback
+	}
+	return anchor
 }
 
 func sortedKeys[V any](m map[string]V) []string {

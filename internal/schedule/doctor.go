@@ -1,6 +1,7 @@
 package schedule
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -141,44 +142,22 @@ func Doctor(ctx context.Context, in DoctorInput) ([]Finding, error) {
 		}
 		jobID := strings.TrimSuffix(filepath.Base(fe.Path), ".toml")
 		fileErrIDs[jobID] = true
+		detail := map[string]string{"path": fe.Path, "error": fe.Err.Error()}
+		cond := ConditionTOMLParseError
 		if errors.Is(fe.Err, ErrDuplicateDeclarationKey) {
-			detail := map[string]string{
-				"path":  fe.Path,
-				"error": fe.Err.Error(),
-			}
+			cond = ConditionDuplicateDeclarationKey
 			if dupErr, ok := errors.AsType[duplicateDeclarationKeyError](fe.Err); ok {
-				if dupErr.key != "" {
-					detail["declaration_key"] = dupErr.key
-				}
+				setNonEmpty(detail, "declaration_key", dupErr.key)
 				owner := claimedDeclKey[dupErr.key]
 				if owner == "" && dupErr.claimedBy != "" {
 					owner = strings.TrimSuffix(dupErr.claimedBy, ".toml")
 				}
-				if owner != "" {
-					detail["claimed_by"] = owner
-				}
+				setNonEmpty(detail, "claimed_by", owner)
 			}
-			findings = append(findings, Finding{
-				JobID:     jobID,
-				Condition: ConditionDuplicateDeclarationKey,
-				Severity:  SeverityFail,
-				Detail:    detail,
-			})
-			continue
-		}
-		detail := map[string]string{
-			"path":  fe.Path,
-			"error": fe.Err.Error(),
-		}
-		if fe.RootEnabled != nil {
+		} else if fe.RootEnabled != nil {
 			detail["root_enabled"] = strconv.FormatBool(*fe.RootEnabled)
 		}
-		findings = append(findings, Finding{
-			JobID:     jobID,
-			Condition: ConditionTOMLParseError,
-			Severity:  SeverityFail,
-			Detail:    detail,
-		})
+		findings = append(findings, Finding{JobID: jobID, Condition: cond, Severity: SeverityFail, Detail: detail})
 	}
 
 	for _, def := range defs {
@@ -222,12 +201,7 @@ func Doctor(ctx context.Context, in DoctorInput) ([]Finding, error) {
 			detail["runs_count"] = strconv.Itoa(len(js.Runs))
 			detail["has_active_run"] = strconv.FormatBool(js.ActiveRun != nil)
 		}
-		findings = append(findings, Finding{
-			JobID:     jobID,
-			Condition: ConditionOrphanStateEntry,
-			Severity:  SeverityWarn,
-			Detail:    detail,
-		})
+		findings = append(findings, Finding{JobID: jobID, Condition: ConditionOrphanStateEntry, Severity: SeverityWarn, Detail: detail})
 	}
 
 	return findings, nil
@@ -246,55 +220,33 @@ func inspectJob(ctx context.Context, schedulesDir string, def Definition, js *Jo
 		"timezone":    def.Timezone,
 		"target_mode": targetMode,
 	}
-	if targetSession != "" {
-		summaryDetail["target_session"] = targetSession
-	}
-	if !nextFire.IsZero() {
-		summaryDetail["next_fire"] = FormatUTCTime(nextFire)
-	}
-	if js != nil && js.PausedBy != "" {
-		summaryDetail["paused_by"] = js.PausedBy
-	}
-	if js != nil && js.ActiveRun != nil {
-		summaryDetail["active_run_id"] = js.ActiveRun.RunID
-		summaryDetail["active_run_status"] = js.ActiveRun.Status
-	}
-	if js != nil && len(js.Runs) > 0 {
-		last := js.Runs[0]
-		summaryDetail["last_run_id"] = last.RunID
-		summaryDetail["last_run_status"] = last.Status
-		if last.Reason != "" {
-			summaryDetail["last_run_reason"] = last.Reason
+	setNonEmpty(summaryDetail, "target_session", targetSession)
+	setNonEmpty(summaryDetail, "next_fire", FormatUTCTime(nextFire))
+	if js != nil {
+		setNonEmpty(summaryDetail, "paused_by", js.PausedBy)
+		if js.ActiveRun != nil {
+			summaryDetail["active_run_id"] = js.ActiveRun.RunID
+			summaryDetail["active_run_status"] = js.ActiveRun.Status
 		}
-		if !last.Slot.IsZero() {
-			summaryDetail["last_run_slot"] = FormatUTCTime(last.Slot)
-		}
-		if !last.EndedAt.IsZero() {
-			summaryDetail["last_run_ended_at"] = FormatUTCTime(last.EndedAt)
+		if len(js.Runs) > 0 {
+			last := js.Runs[0]
+			summaryDetail["last_run_id"] = last.RunID
+			summaryDetail["last_run_status"] = last.Status
+			setNonEmpty(summaryDetail, "last_run_reason", last.Reason)
+			setNonEmpty(summaryDetail, "last_run_slot", FormatUTCTime(last.Slot))
+			setNonEmpty(summaryDetail, "last_run_ended_at", FormatUTCTime(last.EndedAt))
 		}
 	}
-	findings = append(findings, Finding{
-		JobID:     def.ID,
-		Condition: ConditionJobSummary,
-		Severity:  SeverityInfo,
-		Detail:    summaryDetail,
-	})
+	findings = append(findings, Finding{JobID: def.ID, Condition: ConditionJobSummary, Severity: SeverityInfo, Detail: summaryDetail})
 
 	effectivelyEnabled := def.Enabled && (js == nil || js.PausedBy == "")
 	// When state.json could not be decoded and yielded no entry for this job,
 	// last_slot and pause state are unknown; skip overdue checks rather than
 	// fabricating them from unreadable state.
 	if effectivelyEnabled && (!stateReadOnly || js != nil) && !nextFire.IsZero() && now.Sub(nextFire) > def.Grace {
-		findings = append(findings, Finding{
-			JobID:     def.ID,
-			Condition: ConditionNextFirePastGrace,
-			Severity:  SeverityWarn,
-			Detail: map[string]string{
-				"next_fire":  FormatUTCTime(nextFire),
-				"grace":      FormatDuration(def.Grace),
-				"overdue_by": now.Sub(nextFire).Truncate(time.Second).String(),
-			},
-		})
+		findings = append(findings, Finding{JobID: def.ID, Condition: ConditionNextFirePastGrace, Severity: SeverityWarn, Detail: map[string]string{
+			"next_fire": FormatUTCTime(nextFire), "grace": FormatDuration(def.Grace), "overdue_by": now.Sub(nextFire).Truncate(time.Second).String(),
+		}})
 	}
 
 	if js != nil && js.ActiveRun != nil {
@@ -302,25 +254,13 @@ func inspectJob(ctx context.Context, schedulesDir string, def Definition, js *Jo
 	}
 
 	if js != nil && js.PausedBy == PausedByFailStreak {
-		detail := map[string]string{
-			"paused_by":   js.PausedBy,
-			"fail_streak": strconv.Itoa(js.FailStreak),
-		}
-		if js.RepairError != "" {
-			detail["repair_error"] = js.RepairError
-		}
+		detail := map[string]string{"paused_by": js.PausedBy, "fail_streak": strconv.Itoa(js.FailStreak)}
+		setNonEmpty(detail, "repair_error", js.RepairError)
 		if js.RepairsTotal > 0 {
 			detail["repairs_total"] = strconv.Itoa(js.RepairsTotal)
 		}
-		if !js.RepairSentAt.IsZero() {
-			detail["repair_sent_at"] = FormatUTCTime(js.RepairSentAt)
-		}
-		findings = append(findings, Finding{
-			JobID:     def.ID,
-			Condition: ConditionPausedByFailStreak,
-			Severity:  SeverityFail,
-			Detail:    detail,
-		})
+		setNonEmpty(detail, "repair_sent_at", FormatUTCTime(js.RepairSentAt))
+		findings = append(findings, Finding{JobID: def.ID, Condition: ConditionPausedByFailStreak, Severity: SeverityFail, Detail: detail})
 	}
 
 	if targetSession != "" {
@@ -334,35 +274,31 @@ func inspectJob(ctx context.Context, schedulesDir string, def Definition, js *Jo
 	return findings, nil
 }
 
+func setNonEmpty(m map[string]string, k, v string) {
+	if v != "" {
+		m[k] = v
+	}
+}
+
 func inspectActiveRun(jobID string, ar *Run, grace, maxRun time.Duration, now time.Time) []Finding {
 	var findings []Finding
 	if ar.Status == StatusRunning && !ar.StartedAt.IsZero() && now.Sub(ar.StartedAt) > maxRun {
-		findings = append(findings, Finding{
-			JobID:     jobID,
-			Condition: ConditionRunPastMaxRun,
-			Severity:  SeverityWarn,
-			Detail: map[string]string{
-				"run_id":     ar.RunID,
-				"status":     ar.Status,
-				"started_at": FormatUTCTime(ar.StartedAt),
-				"max_run":    FormatDuration(maxRun),
-				"elapsed":    now.Sub(ar.StartedAt).Truncate(time.Second).String(),
-			},
-		})
+		findings = append(findings, Finding{JobID: jobID, Condition: ConditionRunPastMaxRun, Severity: SeverityWarn, Detail: map[string]string{
+			"run_id":     ar.RunID,
+			"status":     ar.Status,
+			"started_at": FormatUTCTime(ar.StartedAt),
+			"max_run":    FormatDuration(maxRun),
+			"elapsed":    now.Sub(ar.StartedAt).Truncate(time.Second).String(),
+		}})
 	}
 	if ar.Status == StatusPending && !ar.Slot.IsZero() && now.Sub(ar.Slot) > grace {
-		findings = append(findings, Finding{
-			JobID:     jobID,
-			Condition: ConditionPendingPastGrace,
-			Severity:  SeverityWarn,
-			Detail: map[string]string{
-				"run_id":     ar.RunID,
-				"status":     ar.Status,
-				"slot":       FormatUTCTime(ar.Slot),
-				"grace":      FormatDuration(grace),
-				"overdue_by": now.Sub(ar.Slot).Truncate(time.Second).String(),
-			},
-		})
+		findings = append(findings, Finding{JobID: jobID, Condition: ConditionPendingPastGrace, Severity: SeverityWarn, Detail: map[string]string{
+			"run_id":     ar.RunID,
+			"status":     ar.Status,
+			"slot":       FormatUTCTime(ar.Slot),
+			"grace":      FormatDuration(grace),
+			"overdue_by": now.Sub(ar.Slot).Truncate(time.Second).String(),
+		}})
 	}
 	return findings
 }
@@ -427,59 +363,34 @@ func inspectJobTarget(ctx context.Context, def Definition, targetMode, targetSes
 	}
 
 	var findings []Finding
+	addDrift := func(cond, field, fileVal, sessVal string) {
+		findings = append(findings, Finding{
+			JobID:     def.ID,
+			Condition: cond,
+			Severity:  SeverityWarn,
+			Detail: map[string]string{
+				"target_session": targetSession,
+				"field":          field,
+				"file":           fileVal,
+				"session":        sessVal,
+			},
+		})
+	}
 	if defCWD := strings.TrimSpace(def.CWD); defCWD != "" {
 		if sessCWD := strings.TrimSpace(info.CWD); sessCWD != "" {
-			cleanFile := identifier.ResolveClean(defCWD)
-			cleanSess := identifier.ResolveClean(sessCWD)
-			if cleanFile != cleanSess {
-				findings = append(findings, Finding{
-					JobID:     def.ID,
-					Condition: ConditionTargetCWDDiffers,
-					Severity:  SeverityWarn,
-					Detail: map[string]string{
-						"target_session": targetSession,
-						"field":          "cwd",
-						"file":           cleanFile,
-						"session":        cleanSess,
-					},
-				})
+			if cleanFile, cleanSess := identifier.ResolveClean(defCWD), identifier.ResolveClean(sessCWD); cleanFile != cleanSess {
+				addDrift(ConditionTargetCWDDiffers, "cwd", cleanFile, cleanSess)
 			}
 		}
 	}
-
 	if defModel := strings.TrimSpace(def.Model); defModel != "" && (strings.TrimSpace(info.Model) != "" || strings.TrimSpace(info.ProfileID) != "") {
 		if !modelsMatch(defModel, info.ProfileID, info.Model) {
-			findings = append(findings, Finding{
-				JobID:     def.ID,
-				Condition: ConditionTargetModelDiffers,
-				Severity:  SeverityWarn,
-				Detail: map[string]string{
-					"target_session": targetSession,
-					"field":          "model",
-					"file":           defModel,
-					"session":        formatSessionModel(info.ProfileID, info.Model),
-				},
-			})
+			addDrift(ConditionTargetModelDiffers, "model", defModel, formatSessionModel(info.ProfileID, info.Model))
 		}
 	}
-
 	if defSandbox := strings.TrimSpace(def.Sandbox); defSandbox != "" {
-		sessSandbox := strings.TrimSpace(info.Sandbox)
-		if sessSandbox == "" {
-			sessSandbox = SandboxOff
-		}
-		if defSandbox != sessSandbox {
-			findings = append(findings, Finding{
-				JobID:     def.ID,
-				Condition: ConditionTargetSandboxDiffers,
-				Severity:  SeverityWarn,
-				Detail: map[string]string{
-					"target_session": targetSession,
-					"field":          "sandbox",
-					"file":           defSandbox,
-					"session":        sessSandbox,
-				},
-			})
+		if sessSandbox := cmp.Or(strings.TrimSpace(info.Sandbox), SandboxOff); defSandbox != sessSandbox {
+			addDrift(ConditionTargetSandboxDiffers, "sandbox", defSandbox, sessSandbox)
 		}
 	}
 
@@ -500,14 +411,7 @@ func computeNextFire(schedulesDir string, def Definition, js *JobState, now time
 	if info, statErr := os.Stat(filepath.Join(schedulesDir, def.ID+".toml")); statErr == nil {
 		fileMtime = info.ModTime().UTC()
 	}
-	after := maxTime(def.CreatedAt, fileMtime)
-	if js != nil && !js.LastSlot.IsZero() {
-		after = js.LastSlot
-	}
-	if after.IsZero() {
-		after = now
-	}
-	return cron.Next(after, loc)
+	return cron.Next(jobSlotAnchor(def.CreatedAt, fileMtime, js, now), loc)
 }
 
 func resolveJobTarget(def Definition, js *JobState) (mode, sessionRef string) {

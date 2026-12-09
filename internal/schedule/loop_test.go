@@ -1305,6 +1305,192 @@ created_at = "2026-12-07T07:00:00Z"
 	})
 }
 
+func TestLoop_TargetResumeRequiredFailsEarly(t *testing.T) {
+	t.Parallel()
+
+	t.Run("tick_fails_immediately_without_start_turn", func(t *testing.T) {
+		t.Parallel()
+		dir := t.TempDir()
+		store := NewStore(filepath.Join(dir, "state.json"))
+		anchor := time.Date(2026, 12, 7, 7, 0, 0, 0, time.UTC)
+		slot := time.Date(2026, 12, 7, 8, 0, 0, 0, time.UTC)
+		writeJobFile(t, dir, "resume-tick", `
+cron = "0 8 * * *"
+timezone = "UTC"
+session = "local:sess-fenced"
+prompt = "go"
+created_at = "2026-12-07T07:00:00Z"
+`, anchor)
+
+		fake := newFakeAdapter(slot.Add(time.Second))
+		fake.onRead = func(ref string) (Target, error, bool) {
+			return Target{Exists: true, InstanceID: "inst-fenced", ResumeRequired: true}, nil, true
+		}
+		loop := NewLoop(dir, store, fake)
+		if err := loop.Tick(context.Background()); err != nil {
+			t.Fatalf("Tick: %v", err)
+		}
+		if len(fake.startCalls) != 0 {
+			t.Fatalf("StartTurn calls = %d, want 0", len(fake.startCalls))
+		}
+		js := loadJobState(t, store, "resume-tick")
+		if js.ActiveRun != nil || js.FailStreak != 1 || len(js.Runs) != 1 || js.Runs[0].Status != StatusFailed {
+			t.Fatalf("state = %+v, want cleared ActiveRun, failed run, FailStreak=1", js)
+		}
+	})
+
+	t.Run("run_now_returns_ErrLaunchRejected_without_start_turn", func(t *testing.T) {
+		t.Parallel()
+		dir := t.TempDir()
+		store := NewStore(filepath.Join(dir, "state.json"))
+		anchor := time.Date(2026, 12, 7, 7, 0, 0, 0, time.UTC)
+		writeJobFile(t, dir, "resume-manual", `
+cron = "0 9 * * *"
+timezone = "UTC"
+session = "local:sess-fenced"
+prompt = "manual"
+created_at = "2026-12-07T07:00:00Z"
+`, anchor)
+		def, err := LoadDefinition(filepath.Join(dir, "resume-manual.toml"))
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		fake := newFakeAdapter(anchor.Add(5 * time.Minute))
+		fake.onRead = func(ref string) (Target, error, bool) {
+			return Target{Exists: true, InstanceID: "inst-fenced", ResumeRequired: true}, nil, true
+		}
+		loop := NewLoop(dir, store, fake)
+		if _, err := loop.RunNow(context.Background(), def); !errors.Is(err, ErrLaunchRejected) {
+			t.Fatalf("RunNow = %v, want ErrLaunchRejected", err)
+		}
+		if len(fake.startCalls) != 0 {
+			t.Fatalf("StartTurn calls = %d, want 0", len(fake.startCalls))
+		}
+		st, err := store.Load()
+		if err != nil {
+			t.Fatalf("store.Load: %v", err)
+		}
+		if js := st.Jobs["resume-manual"]; js != nil && js.ActiveRun != nil {
+			t.Fatalf("ActiveRun = %+v, want nil", js.ActiveRun)
+		}
+	})
+
+	t.Run("send_repair_records_error_without_calling_start_turn", func(t *testing.T) {
+		t.Parallel()
+		dir := t.TempDir()
+		store := NewStore(filepath.Join(dir, "state.json"))
+		anchor := time.Date(2026, 12, 7, 7, 0, 0, 0, time.UTC)
+		slot := time.Date(2026, 12, 7, 8, 0, 0, 0, time.UTC)
+		writeJobFile(t, dir, "resume-repair", `
+cron = "0 8 * * *"
+timezone = "UTC"
+session = "local:sess-target"
+prompt = "go"
+created_by = "model:local:sess-creator"
+created_at = "2026-12-07T07:00:00Z"
+`, anchor)
+		if err := store.Save(State{
+			Version: StateVersion,
+			Jobs: map[string]*JobState{
+				"resume-repair": {LastSlot: anchor, FailStreak: failStreakLimit - 1},
+			},
+		}); err != nil {
+			t.Fatal(err)
+		}
+
+		fake := newFakeAdapter(slot.Add(time.Second))
+		fake.addTarget("local:sess-target", "inst-t", false)
+		fake.onRead = func(ref string) (Target, error, bool) {
+			if ref == "local:sess-creator" {
+				return Target{Exists: true, InstanceID: "inst-c", ResumeRequired: true}, nil, true
+			}
+			return Target{}, nil, false
+		}
+		fake.onStart = func(in TurnInput) (TurnResult, error, bool) {
+			if in.Ref == "local:sess-target" {
+				return TurnResult{}, ErrLaunchRejected, true
+			}
+			return TurnResult{}, nil, false
+		}
+		loop := NewLoop(dir, store, fake)
+		if err := loop.Tick(context.Background()); err != nil {
+			t.Fatalf("Tick: %v", err)
+		}
+		for _, sc := range fake.startCalls {
+			if sc.Ref == "local:sess-creator" || sc.Repair {
+				t.Fatalf("unexpected repair StartTurn call on ResumeRequired creator: %+v", sc)
+			}
+		}
+		js := loadJobState(t, store, "resume-repair")
+		if js.PausedBy != PausedByFailStreak || js.RepairError == "" || !js.RepairSentAt.IsZero() {
+			t.Fatalf("repair state = %+v, want PausedByFailStreak + non-empty RepairError + zero RepairSentAt", js)
+		}
+	})
+}
+
+func TestSendRepair_ContextCanceledPreservesRepairOpportunity(t *testing.T) {
+	t.Parallel()
+
+	for _, cancelOn := range []string{"read_target", "start_turn"} {
+		t.Run(cancelOn, func(t *testing.T) {
+			t.Parallel()
+			dir := t.TempDir()
+			store := NewStore(filepath.Join(dir, "state.json"))
+			anchor := time.Date(2026, 12, 7, 7, 0, 0, 0, time.UTC)
+			slot := time.Date(2026, 12, 7, 8, 0, 0, 0, time.UTC)
+			writeJobFile(t, dir, "repair-cancel", `
+cron = "0 8 * * *"
+timezone = "UTC"
+session = "local:sess-target"
+prompt = "go"
+created_by = "model:local:sess-creator"
+created_at = "2026-12-07T07:00:00Z"
+`, anchor)
+			if err := store.Save(State{
+				Version: StateVersion,
+				Jobs: map[string]*JobState{
+					"repair-cancel": {LastSlot: anchor, FailStreak: failStreakLimit - 1},
+				},
+			}); err != nil {
+				t.Fatal(err)
+			}
+
+			ctx, cancel := context.WithCancel(context.Background())
+			fake := newFakeAdapter(slot.Add(time.Second))
+			fake.addTarget("local:sess-target", "inst-t", false)
+			fake.addTarget("local:sess-creator", "inst-c", false)
+			fake.onRead = func(ref string) (Target, error, bool) {
+				if ref == "local:sess-creator" && cancelOn == "read_target" {
+					cancel()
+					return Target{}, context.Canceled, true
+				}
+				return Target{}, nil, false
+			}
+			fake.onStart = func(in TurnInput) (TurnResult, error, bool) {
+				if in.Ref == "local:sess-target" {
+					return TurnResult{}, ErrLaunchRejected, true
+				}
+				if in.Repair && cancelOn == "start_turn" {
+					cancel()
+					return TurnResult{}, context.Canceled, true
+				}
+				return TurnResult{}, nil, false
+			}
+
+			loop := NewLoop(dir, store, fake)
+			err := loop.Tick(ctx)
+			if !errors.Is(err, context.Canceled) {
+				t.Fatalf("Tick(%s cancel) = %v, want context.Canceled", cancelOn, err)
+			}
+			js := loadJobState(t, store, "repair-cancel")
+			if js.PausedBy != PausedByFailStreak || js.RepairError != "" || !js.RepairSentAt.IsZero() {
+				t.Fatalf("repair state after ctx cancel = %+v, want PausedByFailStreak, empty RepairError, zero RepairSentAt", js)
+			}
+		})
+	}
+}
+
 func TestLoop_CorruptTOMLAtBootSettlesActiveRun(t *testing.T) {
 	t.Parallel()
 
@@ -5991,7 +6177,7 @@ func TestReconcile_BootDeferredClaimedRunKeepsReconcileSemanticsAcrossTicks(t *t
 		writeJobFile(t, dir, "boot-start", `
 cron = "0 * * * *"
 timezone = "UTC"
-session = "peer-w1:sess-w1"
+session = "peer-boot:sess-boot"
 prompt = "go"
 grace = "6h"
 created_at = "2026-12-07T07:00:00Z"
@@ -6007,8 +6193,8 @@ grace = "6h"
 created_at = "2026-12-07T07:00:00Z"
 `, slot.Add(-time.Hour))
 
-		rStart := Run{RunID: "run_bw1_s", Slot: slot, Status: StatusClaimed, Attempt: 1}
-		rCreate := Run{RunID: "run_bw1_c", Slot: slot, Status: StatusClaimed, Attempt: 1}
+		rStart := Run{RunID: "run_boot_s", Slot: slot, Status: StatusClaimed, Attempt: 1}
+		rCreate := Run{RunID: "run_boot_c", Slot: slot, Status: StatusClaimed, Attempt: 1}
 		if err := store.Save(State{
 			Version: StateVersion,
 			Jobs: map[string]*JobState{
@@ -6021,7 +6207,7 @@ created_at = "2026-12-07T07:00:00Z"
 
 		transientErr := errors.New("peer reconnecting")
 		fake := newFakeAdapter(slot.Add(5 * time.Minute)) // well within 6h grace
-		fake.addTarget("peer-w1:sess-w1", "inst-w1", false)
+		fake.addTarget("peer-boot:sess-boot", "inst-boot", false)
 		fake.onLookupTurn = func(ref, mutID string) (TurnResult, bool, error, bool) {
 			return TurnResult{}, false, transientErr, true
 		}
@@ -6074,7 +6260,7 @@ created_at = "2026-12-07T07:00:00Z"
 		writeJobFile(t, dir, "boot-past-grace", `
 cron = "0 8 * * *"
 timezone = "UTC"
-session = "peer-w1:sess-pg"
+session = "peer-boot:sess-pg"
 prompt = "go"
 grace = "10m"
 created_at = "2026-12-07T07:00:00Z"
@@ -6082,14 +6268,14 @@ created_at = "2026-12-07T07:00:00Z"
 		writeJobFile(t, dir, "boot-manual-defer", `
 cron = "0 8 * * *"
 timezone = "UTC"
-session = "peer-w1:sess-man"
+session = "peer-boot:sess-man"
 prompt = "manual"
 grace = "10m"
 created_at = "2026-12-07T07:00:00Z"
 `, slot.Add(-time.Hour))
 
-		pgRun := Run{RunID: "run_bw1_pg", Slot: slot, Status: StatusClaimed, Attempt: 1}
-		manRun := Run{RunID: "run_bw1_man", Slot: slot, Manual: true, Status: StatusClaimed, Attempt: 1}
+		pgRun := Run{RunID: "run_boot_pg", Slot: slot, Status: StatusClaimed, Attempt: 1}
+		manRun := Run{RunID: "run_boot_man", Slot: slot, Manual: true, Status: StatusClaimed, Attempt: 1}
 		if err := store.Save(State{
 			Version: StateVersion,
 			Jobs: map[string]*JobState{
@@ -6102,8 +6288,8 @@ created_at = "2026-12-07T07:00:00Z"
 
 		transientErr := errors.New("peer still attaching")
 		fake := newFakeAdapter(slot.Add(time.Hour)) // well past 10m grace
-		fake.addTarget("peer-w1:sess-pg", "inst-pg", true)
-		fake.addTarget("peer-w1:sess-man", "inst-man", false)
+		fake.addTarget("peer-boot:sess-pg", "inst-pg", true)
+		fake.addTarget("peer-boot:sess-man", "inst-man", false)
 		fake.onLookupTurn = func(ref, mutID string) (TurnResult, bool, error, bool) {
 			return TurnResult{}, false, transientErr, true
 		}
@@ -6123,7 +6309,7 @@ created_at = "2026-12-07T07:00:00Z"
 
 		// Error clears: past-grace landed turn adopts as running; manual unlanded run clears with 0 runs.
 		fake.onLookupTurn = nil
-		fake.setTurnReceipt("peer-w1:sess-pg", dispatchMutationID("boot-past-grace", pgRun), TurnResult{
+		fake.setTurnReceipt("peer-boot:sess-pg", dispatchMutationID("boot-past-grace", pgRun), TurnResult{
 			SessionID:  "sess-pg",
 			InstanceID: "inst-pg",
 			TurnID:     "turn-pg-landed",
@@ -6152,39 +6338,39 @@ func TestTick_TransientLookupTurnErrorDefersPastGraceWithoutExpiring(t *testing.
 		store := NewStore(filepath.Join(dir, "state.json"))
 		slot1 := time.Date(2026, 12, 7, 8, 0, 0, 0, time.UTC)
 		slot2 := time.Date(2026, 12, 7, 9, 0, 0, 0, time.UTC)
-		writeJobFile(t, dir, "w2-adopt", `
+		writeJobFile(t, dir, "uncertain-adopt", `
 cron = "0 * * * *"
 timezone = "UTC"
-session = "peer-w2:sess-a"
+session = "peer-uncertain:sess-a"
 prompt = "go"
 grace = "10m"
 created_at = "2026-12-07T07:00:00Z"
 `, slot1.Add(-time.Hour))
-		writeJobFile(t, dir, "w2-expire", `
+		writeJobFile(t, dir, "uncertain-expire", `
 cron = "0 * * * *"
 timezone = "UTC"
-session = "peer-w2:sess-e"
+session = "peer-uncertain:sess-e"
 prompt = "go"
 grace = "10m"
 created_at = "2026-12-07T07:00:00Z"
 `, slot1.Add(-time.Hour))
 
-		runA := Run{RunID: "run_w2_a", Slot: slot1, Status: StatusPending, Attempt: 1, StartUncertain: true}
-		runE := Run{RunID: "run_w2_e", Slot: slot1, Status: StatusClaimed, Attempt: 1, StartUncertain: true}
+		runA := Run{RunID: "run_uncertain_a", Slot: slot1, Status: StatusPending, Attempt: 1, StartUncertain: true}
+		runE := Run{RunID: "run_uncertain_e", Slot: slot1, Status: StatusClaimed, Attempt: 1, StartUncertain: true}
 		if err := store.Save(State{
 			Version: StateVersion,
 			Jobs: map[string]*JobState{
-				"w2-adopt":  {LastSlot: slot1, ActiveRun: &runA},
-				"w2-expire": {LastSlot: slot1, ActiveRun: &runE},
+				"uncertain-adopt":  {LastSlot: slot1, ActiveRun: &runA},
+				"uncertain-expire": {LastSlot: slot1, ActiveRun: &runE},
 			},
 		}); err != nil {
 			t.Fatal(err)
 		}
 
-		transientErr := errors.New("peer-w2 temporarily unreachable")
+		transientErr := errors.New("peer-uncertain temporarily unreachable")
 		fake := newFakeAdapter(slot2.Add(5 * time.Minute)) // past 10m grace for slot1, within 10m grace for slot2
-		fake.addTarget("peer-w2:sess-a", "inst-a", true)
-		fake.addTarget("peer-w2:sess-e", "inst-e", false)
+		fake.addTarget("peer-uncertain:sess-a", "inst-a", true)
+		fake.addTarget("peer-uncertain:sess-e", "inst-e", false)
 		fake.onLookupTurn = func(ref, mutID string) (TurnResult, bool, error, bool) {
 			return TurnResult{}, false, transientErr, true
 		}
@@ -6195,36 +6381,36 @@ created_at = "2026-12-07T07:00:00Z"
 		}
 
 		// Neither run expired to missed, and Step 3 still recorded overlap skip for slot2.
-		jsA := loadJobState(t, store, "w2-adopt")
-		if jsA.ActiveRun == nil || jsA.ActiveRun.RunID != "run_w2_a" || jsA.ActiveRun.Status != StatusPending {
-			t.Fatalf("w2-adopt ActiveRun during transient error = %+v, want preserved pending run_w2_a", jsA.ActiveRun)
+		jsA := loadJobState(t, store, "uncertain-adopt")
+		if jsA.ActiveRun == nil || jsA.ActiveRun.RunID != "run_uncertain_a" || jsA.ActiveRun.Status != StatusPending {
+			t.Fatalf("uncertain-adopt ActiveRun during transient error = %+v, want preserved pending run_uncertain_a", jsA.ActiveRun)
 		}
 		if !jsA.LastSlot.Equal(slot2) || len(jsA.Runs) != 1 || jsA.Runs[0].Status != StatusSkipped {
-			t.Fatalf("w2-adopt Step 3 did not advance slot2: last_slot=%v runs=%+v", jsA.LastSlot, jsA.Runs)
+			t.Fatalf("uncertain-adopt Step 3 did not advance slot2: last_slot=%v runs=%+v", jsA.LastSlot, jsA.Runs)
 		}
-		jsE := loadJobState(t, store, "w2-expire")
-		if jsE.ActiveRun == nil || jsE.ActiveRun.RunID != "run_w2_e" || jsE.ActiveRun.Status != StatusClaimed {
-			t.Fatalf("w2-expire ActiveRun during transient error = %+v, want preserved claimed run_w2_e", jsE.ActiveRun)
+		jsE := loadJobState(t, store, "uncertain-expire")
+		if jsE.ActiveRun == nil || jsE.ActiveRun.RunID != "run_uncertain_e" || jsE.ActiveRun.Status != StatusClaimed {
+			t.Fatalf("uncertain-expire ActiveRun during transient error = %+v, want preserved claimed run_uncertain_e", jsE.ActiveRun)
 		}
 
-		// Error clears: w2-adopt finds receipt -> running; w2-expire gets not-found -> missed: grace_expired.
+		// Error clears: uncertain-adopt finds receipt -> running; uncertain-expire gets not-found -> missed: grace_expired.
 		fake.onLookupTurn = nil
-		fake.setTurnReceipt("peer-w2:sess-a", dispatchMutationID("w2-adopt", runA), TurnResult{
+		fake.setTurnReceipt("peer-uncertain:sess-a", dispatchMutationID("uncertain-adopt", runA), TurnResult{
 			SessionID:  "sess-a",
 			InstanceID: "inst-a",
-			TurnID:     "turn-w2-landed",
+			TurnID:     "turn-adopted-landed",
 		})
 		fake.advance(time.Minute)
 		if err := loop.Tick(context.Background()); err != nil {
 			t.Fatalf("Tick after lookup clears: %v", err)
 		}
-		jsA = loadJobState(t, store, "w2-adopt")
-		if jsA.ActiveRun == nil || jsA.ActiveRun.Status != StatusRunning || jsA.ActiveRun.TurnID != "turn-w2-landed" {
-			t.Fatalf("w2-adopt after lookup clears = %+v, want running turn-w2-landed", jsA.ActiveRun)
+		jsA = loadJobState(t, store, "uncertain-adopt")
+		if jsA.ActiveRun == nil || jsA.ActiveRun.Status != StatusRunning || jsA.ActiveRun.TurnID != "turn-adopted-landed" {
+			t.Fatalf("uncertain-adopt after lookup clears = %+v, want running turn-adopted-landed", jsA.ActiveRun)
 		}
-		jsE = loadJobState(t, store, "w2-expire")
+		jsE = loadJobState(t, store, "uncertain-expire")
 		if jsE.ActiveRun != nil || len(jsE.Runs) < 1 || jsE.Runs[0].Status != StatusMissed || jsE.Runs[0].Reason != ReasonGraceExpired {
-			t.Fatalf("w2-expire after clean not-found = %+v, want missed: grace_expired", jsE)
+			t.Fatalf("uncertain-expire after clean not-found = %+v, want missed: grace_expired", jsE)
 		}
 	})
 
@@ -6233,29 +6419,29 @@ created_at = "2026-12-07T07:00:00Z"
 		dir := t.TempDir()
 		store := NewStore(filepath.Join(dir, "state.json"))
 		slot1 := time.Date(2026, 12, 7, 8, 0, 0, 0, time.UTC)
-		writeJobFile(t, dir, "w2-paused", `
+		writeJobFile(t, dir, "uncertain-paused", `
 enabled = false
 cron = "0 8 * * *"
 timezone = "UTC"
-session = "peer-w2:sess-p"
+session = "peer-uncertain:sess-p"
 prompt = "go"
 grace = "10m"
 created_at = "2026-12-07T07:00:00Z"
 `, slot1.Add(-time.Hour))
 
-		runP := Run{RunID: "run_w2_p", Slot: slot1, Status: StatusPending, Attempt: 1, StartUncertain: true}
+		runP := Run{RunID: "run_uncertain_p", Slot: slot1, Status: StatusPending, Attempt: 1, StartUncertain: true}
 		if err := store.Save(State{
 			Version: StateVersion,
 			Jobs: map[string]*JobState{
-				"w2-paused": {LastSlot: slot1, PausedBy: PausedByUser, ActiveRun: &runP},
+				"uncertain-paused": {LastSlot: slot1, PausedBy: PausedByUser, ActiveRun: &runP},
 			},
 		}); err != nil {
 			t.Fatal(err)
 		}
 
-		transientErr := errors.New("peer-w2 down")
+		transientErr := errors.New("peer-uncertain down")
 		fake := newFakeAdapter(slot1.Add(time.Hour))
-		fake.addTarget("peer-w2:sess-p", "inst-p", true)
+		fake.addTarget("peer-uncertain:sess-p", "inst-p", true)
 		fake.onLookupTurn = func(ref, mutID string) (TurnResult, bool, error, bool) {
 			return TurnResult{}, false, transientErr, true
 		}
@@ -6264,14 +6450,14 @@ created_at = "2026-12-07T07:00:00Z"
 		if err := loop.Reconcile(context.Background()); !errors.Is(err, transientErr) {
 			t.Fatalf("Reconcile paused pending err = %v, want transientErr", err)
 		}
-		if js := loadJobState(t, store, "w2-paused"); js.ActiveRun == nil || js.ActiveRun.Status != StatusPending {
-			t.Fatalf("w2-paused after Reconcile transient err = %+v, want preserved pending", js)
+		if js := loadJobState(t, store, "uncertain-paused"); js.ActiveRun == nil || js.ActiveRun.Status != StatusPending {
+			t.Fatalf("uncertain-paused after Reconcile transient err = %+v, want preserved pending", js)
 		}
 		if err := loop.Tick(context.Background()); err != nil {
 			t.Fatalf("Tick paused pending transient err: %v", err)
 		}
-		if js := loadJobState(t, store, "w2-paused"); js.ActiveRun == nil || js.ActiveRun.Status != StatusPending || len(js.Runs) != 0 {
-			t.Fatalf("w2-paused after Tick transient err = %+v, want preserved pending with 0 runs", js)
+		if js := loadJobState(t, store, "uncertain-paused"); js.ActiveRun == nil || js.ActiveRun.Status != StatusPending || len(js.Runs) != 0 {
+			t.Fatalf("uncertain-paused after Tick transient err = %+v, want preserved pending with 0 runs", js)
 		}
 
 		// ErrTargetMissing falls through to missed: grace_expired.
@@ -6282,8 +6468,8 @@ created_at = "2026-12-07T07:00:00Z"
 		if err := loop.Tick(context.Background()); err != nil {
 			t.Fatalf("Tick paused pending ErrTargetMissing: %v", err)
 		}
-		if js := loadJobState(t, store, "w2-paused"); js.ActiveRun != nil || len(js.Runs) != 1 || js.Runs[0].Status != StatusMissed || js.Runs[0].Reason != ReasonGraceExpired {
-			t.Fatalf("w2-paused after ErrTargetMissing = %+v, want missed: grace_expired", js)
+		if js := loadJobState(t, store, "uncertain-paused"); js.ActiveRun != nil || len(js.Runs) != 1 || js.Runs[0].Status != StatusMissed || js.Runs[0].Reason != ReasonGraceExpired {
+			t.Fatalf("uncertain-paused after ErrTargetMissing = %+v, want missed: grace_expired", js)
 		}
 	})
 }
@@ -6448,13 +6634,13 @@ func TestReconcile_BootDeferredClaimedRunDoesNotStarveStep3(t *testing.T) {
 	writeJobFile(t, dir, "boot-step3", `
 cron = "0 * * * *"
 timezone = "UTC"
-session = "peer-nb1:sess-nb1"
+session = "peer-boot-step3:sess-boot-step3"
 prompt = "go"
 grace = "2h"
 created_at = "2026-12-07T07:00:00Z"
 `, slot1.Add(-time.Hour))
 
-	bootRun := Run{RunID: "run_nb1", Slot: slot1, Status: StatusClaimed, Attempt: 1}
+	bootRun := Run{RunID: "run_boot_step3", Slot: slot1, Status: StatusClaimed, Attempt: 1}
 	if err := store.Save(State{
 		Version: StateVersion,
 		Jobs: map[string]*JobState{
@@ -6464,9 +6650,9 @@ created_at = "2026-12-07T07:00:00Z"
 		t.Fatal(err)
 	}
 
-	transientErr := errors.New("peer-nb1 reconnecting")
+	transientErr := errors.New("peer-boot-step3 reconnecting")
 	fake := newFakeAdapter(slot1.Add(5 * time.Minute))
-	fake.addTarget("peer-nb1:sess-nb1", "inst-nb1", false)
+	fake.addTarget("peer-boot-step3:sess-boot-step3", "inst-boot-step3", false)
 	fake.onLookupTurn = func(ref, mutID string) (TurnResult, bool, error, bool) {
 		return TurnResult{}, false, transientErr, true
 	}
@@ -6484,8 +6670,8 @@ created_at = "2026-12-07T07:00:00Z"
 		t.Fatalf("Tick(transient boot lookup): %v", err)
 	}
 	js := loadJobState(t, store, "boot-step3")
-	if js.ActiveRun == nil || js.ActiveRun.RunID != "run_nb1" || js.ActiveRun.Status != StatusClaimed {
-		t.Fatalf("ActiveRun during transient lookup = %+v, want preserved claimed run_nb1", js.ActiveRun)
+	if js.ActiveRun == nil || js.ActiveRun.RunID != "run_boot_step3" || js.ActiveRun.Status != StatusClaimed {
+		t.Fatalf("ActiveRun during transient lookup = %+v, want preserved claimed run_boot_step3", js.ActiveRun)
 	}
 	if !js.LastSlot.Equal(slot2) {
 		t.Fatalf("LastSlot = %v, want %v (Step 3 starved)", js.LastSlot, slot2)
@@ -6500,7 +6686,7 @@ created_at = "2026-12-07T07:00:00Z"
 		t.Fatalf("StartTurn calls during transient boot reconcile = %d, want 0", len(fake.startCalls))
 	}
 
-	// Once lookup succeeds with not-found, reconcileJob settles run_nb1 as
+	// Once lookup succeeds with not-found, reconcileJob settles run_boot_step3 as
 	// interrupted (+1 streak, 0 StartTurn dispatches of the crashed slot).
 	fake.onLookupTurn = nil
 	fake.advance(time.Minute)
@@ -6511,8 +6697,8 @@ created_at = "2026-12-07T07:00:00Z"
 	if js.ActiveRun != nil {
 		t.Fatalf("ActiveRun after reconcile settled = %+v, want nil", js.ActiveRun)
 	}
-	if js.FailStreak != 1 || len(js.Runs) != 2 || js.Runs[0].RunID != "run_nb1" || js.Runs[0].Status != StatusInterrupted {
-		t.Fatalf("state after reconcile settled = (streak=%d, runs=%+v), want interrupted run_nb1 with streak=1", js.FailStreak, js.Runs)
+	if js.FailStreak != 1 || len(js.Runs) != 2 || js.Runs[0].RunID != "run_boot_step3" || js.Runs[0].Status != StatusInterrupted {
+		t.Fatalf("state after reconcile settled = (streak=%d, runs=%+v), want interrupted run_boot_step3 with streak=1", js.FailStreak, js.Runs)
 	}
 	if len(fake.startCalls) != 0 {
 		t.Fatalf("StartTurn calls after boot reconcile settled = %d, want 0", len(fake.startCalls))
@@ -6776,8 +6962,8 @@ func TestReconcile_BrokenDefinitionAtBootArmsBootReconciling(t *testing.T) {
 	writeJobFile(t, dir, "broken-start", `cron = "not a cron"`, anchor)
 	writeJobFile(t, dir, "broken-create", `cron = "not a cron"`, anchor)
 
-	rStart := Run{RunID: "run_nb4_s", Slot: slot, Status: StatusClaimed, Attempt: 1}
-	rCreate := Run{RunID: "run_nb4_c", Slot: slot, Status: StatusClaimed, Attempt: 1}
+	rStart := Run{RunID: "run_broken_s", Slot: slot, Status: StatusClaimed, Attempt: 1}
+	rCreate := Run{RunID: "run_broken_c", Slot: slot, Status: StatusClaimed, Attempt: 1}
 	if err := store.Save(State{
 		Version: StateVersion,
 		Jobs: map[string]*JobState{
@@ -6789,12 +6975,12 @@ func TestReconcile_BrokenDefinitionAtBootArmsBootReconciling(t *testing.T) {
 	}
 
 	fake := newFakeAdapter(slot.Add(2 * time.Minute)) // well within 6h grace
-	fake.addTarget("local:sess-nb4", "inst-nb4", false)
+	fake.addTarget("local:sess-broken", "inst-broken", false)
 	fake.created[dispatchMutationID("broken-create", rCreate)] = Created{
-		Ref:        "local:sess-nb4-created",
-		SessionID:  "sess-nb4-created",
-		InstanceID: "inst-nb4-created",
-		TurnID:     "turn-nb4-landed",
+		Ref:        "local:sess-broken-created",
+		SessionID:  "sess-broken-created",
+		InstanceID: "inst-broken-created",
+		TurnID:     "turn-broken-landed",
 	}
 
 	loop := NewLoop(dir, store, fake)
@@ -6814,7 +7000,7 @@ func TestReconcile_BrokenDefinitionAtBootArmsBootReconciling(t *testing.T) {
 	writeJobFile(t, dir, "broken-start", `
 cron = "0 8 * * *"
 timezone = "UTC"
-session = "local:sess-nb4"
+session = "local:sess-broken"
 prompt = "must-not-redispatch"
 created_at = "2026-12-07T07:00:00Z"
 `, anchor)
@@ -6841,8 +7027,8 @@ created_at = "2026-12-07T07:00:00Z"
 		t.Fatalf("broken-start after repair = %+v, want interrupted streak=1", jsS)
 	}
 	jsC := loadJobState(t, store, "broken-create")
-	if jsC.ActiveRun == nil || jsC.ActiveRun.Status != StatusRunning || jsC.ActiveRun.TurnID != "turn-nb4-landed" {
-		t.Fatalf("broken-create after repair = %+v, want adopted running turn-nb4-landed", jsC.ActiveRun)
+	if jsC.ActiveRun == nil || jsC.ActiveRun.Status != StatusRunning || jsC.ActiveRun.TurnID != "turn-broken-landed" {
+		t.Fatalf("broken-create after repair = %+v, want adopted running turn-broken-landed", jsC.ActiveRun)
 	}
 }
 
@@ -7098,15 +7284,15 @@ func TestCancel_LivePollInNonMatchingActiveTurnBranchDefers(t *testing.T) {
 	dir := t.TempDir()
 	store := NewStore(filepath.Join(dir, "state.json"))
 	slot := time.Date(2026, 12, 7, 8, 0, 0, 0, time.UTC)
-	ref := "peer-w1:sess-live"
+	ref := "peer-boot:sess-live"
 
 	if err := store.Save(State{
 		Version: StateVersion,
 		Jobs: map[string]*JobState{
-			"w1-cancel": {
+			"cancel-live-run": {
 				LastSlot: slot,
 				ActiveRun: &Run{
-					RunID:      "run_w1_live",
+					RunID:      "run_cancel_live",
 					Slot:       slot,
 					Status:     StatusRunning,
 					Ref:        ref,
@@ -7130,14 +7316,14 @@ func TestCancel_LivePollInNonMatchingActiveTurnBranchDefers(t *testing.T) {
 	fake.setActiveTurn(ref, "")
 
 	loop := NewLoop(dir, store, fake)
-	if err := loop.Cancel(context.Background(), "w1-cancel"); err != nil {
+	if err := loop.Cancel(context.Background(), "cancel-live-run"); err != nil {
 		t.Fatalf("Cancel(live turn on fallback read): %v", err)
 	}
 	if len(fake.interruptCalls) != 0 {
 		t.Fatalf("Interrupt calls = %d, want 0 (non-matching ActiveTurnID branch)", len(fake.interruptCalls))
 	}
-	js := loadJobState(t, store, "w1-cancel")
-	if js.ActiveRun == nil || js.ActiveRun.RunID != "run_w1_live" || js.ActiveRun.Status != StatusRunning || len(js.Runs) != 0 {
+	js := loadJobState(t, store, "cancel-live-run")
+	if js.ActiveRun == nil || js.ActiveRun.RunID != "run_cancel_live" || js.ActiveRun.Status != StatusRunning || len(js.Runs) != 0 {
 		t.Fatalf("Cancel cleared live turn as cancelled: active=%+v runs=%+v, want preserved running ActiveRun", js.ActiveRun, js.Runs)
 	}
 
@@ -7146,7 +7332,7 @@ func TestCancel_LivePollInNonMatchingActiveTurnBranchDefers(t *testing.T) {
 	if err := loop.Tick(context.Background()); err != nil {
 		t.Fatalf("Tick(deleted-job cleanup after completion): %v", err)
 	}
-	js = loadJobState(t, store, "w1-cancel")
+	js = loadJobState(t, store, "cancel-live-run")
 	if js.ActiveRun != nil || len(js.Runs) != 1 || js.Runs[0].Status != StatusSucceeded {
 		t.Fatalf("state after completion cleanup = %+v, want cleared ActiveRun + StatusSucceeded", js)
 	}
@@ -7378,8 +7564,8 @@ func TestTick_StartUncertainClearedOnProvenLookupAbsence(t *testing.T) {
 		store := NewStore(filepath.Join(dir, "state.json"))
 		anchor := time.Date(2026, 12, 7, 7, 0, 0, 0, time.UTC)
 		slot := time.Date(2026, 12, 7, 8, 0, 0, 0, time.UTC)
-		ref := "peer-w9:sess-w9"
-		writeJobFile(t, dir, "w9-clear", `
+		ref := "peer-uncertain-clear:sess-clear"
+		writeJobFile(t, dir, "uncertain-clear", `
 cron = "0 8 * * *"
 timezone = "UTC"
 session = "`+ref+`"
@@ -7389,7 +7575,7 @@ created_at = "2026-12-07T07:00:00Z"
 `, anchor)
 
 		fake := newFakeAdapter(slot.Add(time.Minute))
-		fake.addTarget(ref, "inst-w9", false)
+		fake.addTarget(ref, "inst-clear", false)
 		fake.onStart = func(TurnInput) (TurnResult, error, bool) {
 			return TurnResult{}, errors.New("broken pipe"), true
 		}
@@ -7399,7 +7585,7 @@ created_at = "2026-12-07T07:00:00Z"
 		if err := loop.Tick(context.Background()); err != nil {
 			t.Fatalf("Tick 1: %v", err)
 		}
-		if js := loadJobState(t, store, "w9-clear"); js.ActiveRun == nil || !js.ActiveRun.StartUncertain {
+		if js := loadJobState(t, store, "uncertain-clear"); js.ActiveRun == nil || !js.ActiveRun.StartUncertain {
 			t.Fatalf("after Tick 1: ActiveRun = %+v, want StartUncertain=true", js.ActiveRun)
 		}
 
@@ -7411,7 +7597,7 @@ created_at = "2026-12-07T07:00:00Z"
 		if err := loop.Tick(context.Background()); err != nil {
 			t.Fatalf("Tick 2: %v", err)
 		}
-		js := loadJobState(t, store, "w9-clear")
+		js := loadJobState(t, store, "uncertain-clear")
 		if js.ActiveRun == nil || js.ActiveRun.Status != StatusPending || js.ActiveRun.StartUncertain {
 			t.Fatalf("after Tick 2 (proven absence): ActiveRun = %+v, want StatusPending with StartUncertain=false", js.ActiveRun)
 		}
@@ -7430,7 +7616,7 @@ created_at = "2026-12-07T07:00:00Z"
 		}
 
 		// Tick 4 (past grace, peer goes offline): skips LookupTurn and expires missed: grace_expired.
-		offlineErr := errors.New("peer-w9 offline")
+		offlineErr := errors.New("peer-uncertain-clear offline")
 		fake.onRead = func(string) (Target, error, bool) { return Target{}, offlineErr, true }
 		fake.onLookupTurn = func(string, string) (TurnResult, bool, error, bool) { return TurnResult{}, false, offlineErr, true }
 		fake.setNow(slot.Add(15 * time.Minute))
@@ -7440,7 +7626,7 @@ created_at = "2026-12-07T07:00:00Z"
 		if len(fake.lookupTurnCalls) != lookupsAfterTick2 {
 			t.Fatalf("LookupTurn called past grace after proven absence (%d -> %d)", lookupsAfterTick2, len(fake.lookupTurnCalls))
 		}
-		js = loadJobState(t, store, "w9-clear")
+		js = loadJobState(t, store, "uncertain-clear")
 		if js.ActiveRun != nil || len(js.Runs) != 1 || js.Runs[0].Status != StatusMissed || js.Runs[0].Reason != ReasonGraceExpired {
 			t.Fatalf("after Tick 4: state = %+v, want cleared ActiveRun + missed: grace_expired", js)
 		}
@@ -7452,8 +7638,8 @@ created_at = "2026-12-07T07:00:00Z"
 		store := NewStore(filepath.Join(dir, "state.json"))
 		anchor := time.Date(2026, 12, 7, 7, 0, 0, 0, time.UTC)
 		slot := time.Date(2026, 12, 7, 8, 0, 0, 0, time.UTC)
-		ref := "peer-w9b:sess-w9b"
-		writeJobFile(t, dir, "w9-keep", `
+		ref := "peer-uncertain-keep:sess-keep"
+		writeJobFile(t, dir, "uncertain-keep", `
 cron = "0 8 * * *"
 timezone = "UTC"
 session = "`+ref+`"
@@ -7463,7 +7649,7 @@ created_at = "2026-12-07T07:00:00Z"
 `, anchor)
 
 		fake := newFakeAdapter(slot.Add(time.Minute))
-		fake.addTarget(ref, "inst-w9b", false)
+		fake.addTarget(ref, "inst-keep", false)
 		fake.onStart = func(TurnInput) (TurnResult, error, bool) {
 			return TurnResult{}, errors.New("connection reset"), true
 		}
@@ -7480,7 +7666,7 @@ created_at = "2026-12-07T07:00:00Z"
 		if err := loop.Tick(context.Background()); err != nil {
 			t.Fatalf("Tick 2: %v", err)
 		}
-		js := loadJobState(t, store, "w9-keep")
+		js := loadJobState(t, store, "uncertain-keep")
 		if js.ActiveRun == nil || !js.ActiveRun.StartUncertain || len(js.Runs) != 0 {
 			t.Fatalf("unconfirmed start after transient lookup err = %+v, want preserved StartUncertain=true", js)
 		}
@@ -7602,11 +7788,11 @@ created_at = "2026-12-07T07:00:00Z"
 		t.Parallel()
 		slot1 := time.Date(2026, 12, 7, 8, 0, 0, 0, time.UTC)
 		slot2 := time.Date(2026, 12, 7, 9, 0, 0, 0, time.UTC)
-		dir, store := seedRunning(t, "w4-poll", slot1, "4h")
+		dir, store := seedRunning(t, "cancel-poll", slot1, "4h")
 
 		ctx, cancel := context.WithCancel(context.Background())
 		fake := newFakeAdapter(slot2.Add(time.Minute)) // slot2 is due
-		fake.addTarget("local:sess-w4-poll", "inst-w4-poll", true)
+		fake.addTarget("local:sess-cancel-poll", "inst-cancel-poll", true)
 		fake.onPoll = func(_, _, _ string) (RunStatus, error, bool) {
 			cancel()
 			return RunStatus{}, context.Canceled, true
@@ -7615,7 +7801,7 @@ created_at = "2026-12-07T07:00:00Z"
 		if err := loop.Tick(ctx); !errors.Is(err, context.Canceled) {
 			t.Fatalf("Tick(ctx cancel in PollTurn) = %v, want context.Canceled", err)
 		}
-		js := loadJobState(t, store, "w4-poll")
+		js := loadJobState(t, store, "cancel-poll")
 		if !js.LastSlot.Equal(slot1) || len(js.Runs) != 0 || js.ActiveRun == nil {
 			t.Fatalf("state mutated on canceled PollTurn: last_slot=%v runs=%+v active=%+v", js.LastSlot, js.Runs, js.ActiveRun)
 		}
@@ -7627,11 +7813,11 @@ created_at = "2026-12-07T07:00:00Z"
 		slot2 := time.Date(2026, 12, 7, 9, 0, 0, 0, time.UTC)
 
 		// ReadTarget cancels ctx past max_run.
-		dir1, store1 := seedRunning(t, "w4-read", slot1, "30m")
+		dir1, store1 := seedRunning(t, "cancel-read", slot1, "30m")
 		ctx1, cancel1 := context.WithCancel(context.Background())
 		fake1 := newFakeAdapter(slot2.Add(time.Minute))
-		fake1.addTarget("local:sess-w4-read", "inst-w4-read", true)
-		fake1.setActiveTurn("local:sess-w4-read", "turn-w4-read")
+		fake1.addTarget("local:sess-cancel-read", "inst-cancel-read", true)
+		fake1.setActiveTurn("local:sess-cancel-read", "turn-cancel-read")
 		fake1.onRead = func(string) (Target, error, bool) {
 			cancel1()
 			return Target{}, context.Canceled, true
@@ -7639,16 +7825,16 @@ created_at = "2026-12-07T07:00:00Z"
 		if err := NewLoop(dir1, store1, fake1).Tick(ctx1); !errors.Is(err, context.Canceled) {
 			t.Fatalf("Tick(ctx cancel in max_run ReadTarget) = %v, want context.Canceled", err)
 		}
-		if js := loadJobState(t, store1, "w4-read"); !js.LastSlot.Equal(slot1) || len(js.Runs) != 0 {
+		if js := loadJobState(t, store1, "cancel-read"); !js.LastSlot.Equal(slot1) || len(js.Runs) != 0 {
 			t.Fatalf("max_run ReadTarget cancel mutated state: last_slot=%v runs=%+v", js.LastSlot, js.Runs)
 		}
 
 		// Interrupt cancels ctx past max_run.
-		dir2, store2 := seedRunning(t, "w4-int", slot1, "30m")
+		dir2, store2 := seedRunning(t, "cancel-int", slot1, "30m")
 		ctx2, cancel2 := context.WithCancel(context.Background())
 		fake2 := newFakeAdapter(slot2.Add(time.Minute))
-		fake2.addTarget("local:sess-w4-int", "inst-w4-int", true)
-		fake2.setActiveTurn("local:sess-w4-int", "turn-w4-int")
+		fake2.addTarget("local:sess-cancel-int", "inst-cancel-int", true)
+		fake2.setActiveTurn("local:sess-cancel-int", "turn-cancel-int")
 		fake2.onInterrupt = func(_, _, _ string) (error, bool) {
 			cancel2()
 			return context.Canceled, true
@@ -7656,7 +7842,7 @@ created_at = "2026-12-07T07:00:00Z"
 		if err := NewLoop(dir2, store2, fake2).Tick(ctx2); !errors.Is(err, context.Canceled) {
 			t.Fatalf("Tick(ctx cancel in max_run Interrupt) = %v, want context.Canceled", err)
 		}
-		if js := loadJobState(t, store2, "w4-int"); !js.LastSlot.Equal(slot1) || len(js.Runs) != 0 {
+		if js := loadJobState(t, store2, "cancel-int"); !js.LastSlot.Equal(slot1) || len(js.Runs) != 0 {
 			t.Fatalf("max_run Interrupt cancel mutated state: last_slot=%v runs=%+v", js.LastSlot, js.Runs)
 		}
 	})
@@ -7665,17 +7851,17 @@ created_at = "2026-12-07T07:00:00Z"
 		t.Parallel()
 		slot1 := time.Date(2026, 12, 7, 8, 0, 0, 0, time.UTC)
 		slot2 := time.Date(2026, 12, 7, 9, 0, 0, 0, time.UTC)
-		dir, store := seedRunning(t, "w4-trans", slot1, "4h")
+		dir, store := seedRunning(t, "cancel-trans", slot1, "4h")
 
 		fake := newFakeAdapter(slot2.Add(time.Minute))
-		fake.addTarget("local:sess-w4-trans", "inst-w4-trans", true)
+		fake.addTarget("local:sess-cancel-trans", "inst-cancel-trans", true)
 		fake.onPoll = func(_, _, _ string) (RunStatus, error, bool) {
 			return RunStatus{}, errors.New("temporary read error"), true
 		}
 		if err := NewLoop(dir, store, fake).Tick(context.Background()); err != nil {
 			t.Fatalf("Tick(transient non-ctx poll err): %v", err)
 		}
-		js := loadJobState(t, store, "w4-trans")
+		js := loadJobState(t, store, "cancel-trans")
 		if !js.LastSlot.Equal(slot2) || len(js.Runs) != 1 || js.Runs[0].Status != StatusSkipped {
 			t.Fatalf("non-ctx transient poll err did not advance Step 3: last_slot=%v runs=%+v", js.LastSlot, js.Runs)
 		}
@@ -7690,36 +7876,36 @@ func TestCancel_ResolvesLandedTurnForUncertainAndClaimedRuns(t *testing.T) {
 		dir := t.TempDir()
 		store := NewStore(filepath.Join(dir, "state.json"))
 		slot := time.Date(2026, 12, 7, 8, 0, 0, 0, time.UTC)
-		ref := "local:sess-w5-pend"
-		run := Run{RunID: "run_w5_p", Slot: slot, Status: StatusPending, Attempt: 1, StartUncertain: true}
+		ref := "local:sess-cancel-pend"
+		run := Run{RunID: "run_cancel_pend", Slot: slot, Status: StatusPending, Attempt: 1, StartUncertain: true}
 		if err := store.Save(State{
 			Version: StateVersion,
 			Jobs: map[string]*JobState{
-				"w5-pend": {LastSlot: slot, TargetSession: ref, ActiveRun: &run},
+				"cancel-pend": {LastSlot: slot, TargetSession: ref, ActiveRun: &run},
 			},
 		}); err != nil {
 			t.Fatal(err)
 		}
 
 		fake := newFakeAdapter(slot.Add(time.Minute))
-		fake.addTarget(ref, "inst-w5p", true)
-		fake.setActiveTurn(ref, "turn-w5p-landed")
-		fake.setTurnReceipt(ref, dispatchMutationID("w5-pend", run), TurnResult{
-			SessionID:  "sess-w5-pend",
-			InstanceID: "inst-w5p",
-			TurnID:     "turn-w5p-landed",
+		fake.addTarget(ref, "inst-cancel-pend", true)
+		fake.setActiveTurn(ref, "turn-cancel-pend-landed")
+		fake.setTurnReceipt(ref, dispatchMutationID("cancel-pend", run), TurnResult{
+			SessionID:  "sess-cancel-pend",
+			InstanceID: "inst-cancel-pend",
+			TurnID:     "turn-cancel-pend-landed",
 		})
 
 		loop := NewLoop(dir, store, fake)
-		if err := loop.Cancel(context.Background(), "w5-pend"); err != nil {
+		if err := loop.Cancel(context.Background(), "cancel-pend"); err != nil {
 			t.Fatalf("Cancel: %v", err)
 		}
 		if len(fake.interruptCalls) != 1 || fake.interruptCalls[0].ref != ref {
 			t.Fatalf("interruptCalls = %+v, want 1 interrupt on %q", fake.interruptCalls, ref)
 		}
-		js := loadJobState(t, store, "w5-pend")
-		if js.ActiveRun != nil || len(js.Runs) != 1 || js.Runs[0].Status != StatusCancelled || js.Runs[0].TurnID != "turn-w5p-landed" || js.Runs[0].StartUncertain {
-			t.Fatalf("state after Cancel = %+v, want cancelled turn-w5p-landed with StartUncertain=false", js)
+		js := loadJobState(t, store, "cancel-pend")
+		if js.ActiveRun != nil || len(js.Runs) != 1 || js.Runs[0].Status != StatusCancelled || js.Runs[0].TurnID != "turn-cancel-pend-landed" || js.Runs[0].StartUncertain {
+			t.Fatalf("state after Cancel = %+v, want cancelled turn-cancel-pend-landed with StartUncertain=false", js)
 		}
 	})
 
@@ -7728,32 +7914,32 @@ func TestCancel_ResolvesLandedTurnForUncertainAndClaimedRuns(t *testing.T) {
 		dir := t.TempDir()
 		store := NewStore(filepath.Join(dir, "state.json"))
 		slot := time.Date(2026, 12, 7, 8, 0, 0, 0, time.UTC)
-		run := Run{RunID: "run_w5_c", Slot: slot, Status: StatusClaimed, Attempt: 1}
+		run := Run{RunID: "run_cancel_create", Slot: slot, Status: StatusClaimed, Attempt: 1}
 		if err := store.Save(State{
 			Version: StateVersion,
 			Jobs: map[string]*JobState{
-				"w5-create": {LastSlot: slot, ActiveRun: &run},
+				"cancel-create": {LastSlot: slot, ActiveRun: &run},
 			},
 		}); err != nil {
 			t.Fatal(err)
 		}
 
 		fake := newFakeAdapter(slot.Add(time.Minute))
-		fake.addTarget("local:sess-w5-created", "inst-w5c", true)
-		fake.setActiveTurn("local:sess-w5-created", "turn-w5c-landed")
-		fake.created[dispatchMutationID("w5-create", run)] = Created{
-			Ref:        "local:sess-w5-created",
-			SessionID:  "sess-w5-created",
-			InstanceID: "inst-w5c",
-			TurnID:     "turn-w5c-landed",
+		fake.addTarget("local:sess-cancel-created", "inst-cancel-created", true)
+		fake.setActiveTurn("local:sess-cancel-created", "turn-cancel-created-landed")
+		fake.created[dispatchMutationID("cancel-create", run)] = Created{
+			Ref:        "local:sess-cancel-created",
+			SessionID:  "sess-cancel-created",
+			InstanceID: "inst-cancel-created",
+			TurnID:     "turn-cancel-created-landed",
 		}
 
 		loop := NewLoop(dir, store, fake)
-		if err := loop.Cancel(context.Background(), "w5-create"); err != nil {
+		if err := loop.Cancel(context.Background(), "cancel-create"); err != nil {
 			t.Fatalf("Cancel: %v", err)
 		}
-		if len(fake.interruptCalls) != 1 || fake.interruptCalls[0].ref != "local:sess-w5-created" {
-			t.Fatalf("interruptCalls = %+v, want 1 interrupt on local:sess-w5-created", fake.interruptCalls)
+		if len(fake.interruptCalls) != 1 || fake.interruptCalls[0].ref != "local:sess-cancel-created" {
+			t.Fatalf("interruptCalls = %+v, want 1 interrupt on local:sess-cancel-created", fake.interruptCalls)
 		}
 	})
 
@@ -7762,27 +7948,27 @@ func TestCancel_ResolvesLandedTurnForUncertainAndClaimedRuns(t *testing.T) {
 		dir := t.TempDir()
 		store := NewStore(filepath.Join(dir, "state.json"))
 		slot := time.Date(2026, 12, 7, 8, 0, 0, 0, time.UTC)
-		ref := "peer-w5:sess-err"
-		run := Run{RunID: "run_w5_err", Slot: slot, Status: StatusPending, Attempt: 1, StartUncertain: true}
+		ref := "peer-cancel:sess-err"
+		run := Run{RunID: "run_cancel_err", Slot: slot, Status: StatusPending, Attempt: 1, StartUncertain: true}
 		if err := store.Save(State{
 			Version: StateVersion,
 			Jobs: map[string]*JobState{
-				"w5-err": {LastSlot: slot, TargetSession: ref, ActiveRun: &run},
+				"cancel-lookup-err": {LastSlot: slot, TargetSession: ref, ActiveRun: &run},
 			},
 		}); err != nil {
 			t.Fatal(err)
 		}
 
-		lookupErr := errors.New("peer-w5 unreachable")
+		lookupErr := errors.New("peer-cancel unreachable")
 		fake := newFakeAdapter(slot.Add(time.Minute))
 		fake.onLookupTurn = func(string, string) (TurnResult, bool, error, bool) {
 			return TurnResult{}, false, lookupErr, true
 		}
 		loop := NewLoop(dir, store, fake)
-		if err := loop.Cancel(context.Background(), "w5-err"); !errors.Is(err, lookupErr) {
+		if err := loop.Cancel(context.Background(), "cancel-lookup-err"); !errors.Is(err, lookupErr) {
 			t.Fatalf("Cancel(transient lookup err) = %v, want lookupErr", err)
 		}
-		if js := loadJobState(t, store, "w5-err"); js.ActiveRun == nil || len(js.Runs) != 0 {
+		if js := loadJobState(t, store, "cancel-lookup-err"); js.ActiveRun == nil || len(js.Runs) != 0 {
 			t.Fatalf("state mutated despite lookup error: active=%+v runs=%+v", js.ActiveRun, js.Runs)
 		}
 	})
@@ -7792,11 +7978,11 @@ func TestCancel_ResolvesLandedTurnForUncertainAndClaimedRuns(t *testing.T) {
 		dir := t.TempDir()
 		store := NewStore(filepath.Join(dir, "state.json"))
 		slot := time.Date(2026, 12, 7, 8, 0, 0, 0, time.UTC)
-		run := Run{RunID: "run_w5_clean", Slot: slot, Status: StatusPending, Attempt: 1, StartUncertain: false}
+		run := Run{RunID: "run_cancel_createlean", Slot: slot, Status: StatusPending, Attempt: 1, StartUncertain: false}
 		if err := store.Save(State{
 			Version: StateVersion,
 			Jobs: map[string]*JobState{
-				"w5-clean": {LastSlot: slot, TargetSession: "local:sess-clean", ActiveRun: &run},
+				"cancel-clean": {LastSlot: slot, TargetSession: "local:sess-clean", ActiveRun: &run},
 			},
 		}); err != nil {
 			t.Fatal(err)
@@ -7804,7 +7990,7 @@ func TestCancel_ResolvesLandedTurnForUncertainAndClaimedRuns(t *testing.T) {
 
 		fake := newFakeAdapter(slot.Add(time.Minute))
 		loop := NewLoop(dir, store, fake)
-		if err := loop.Cancel(context.Background(), "w5-clean"); err != nil {
+		if err := loop.Cancel(context.Background(), "cancel-clean"); err != nil {
 			t.Fatalf("Cancel: %v", err)
 		}
 		if len(fake.lookupTurnCalls) != 0 || len(fake.lookupCalls) != 0 || len(fake.interruptCalls) != 0 {

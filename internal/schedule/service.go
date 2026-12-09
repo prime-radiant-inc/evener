@@ -143,7 +143,9 @@ func (s *Service) ListWithWarnings(ctx context.Context) ([]JobView, []string, er
 	now := s.now()
 
 	views := make([]JobView, 0, len(defs))
+	defIDs := make(map[string]bool, len(defs))
 	for _, def := range defs {
+		defIDs[def.ID] = true
 		views = append(views, s.buildView(def, st.Jobs[def.ID], now))
 	}
 	var warnings []string
@@ -152,6 +154,14 @@ func (s *Service) ListWithWarnings(ctx context.Context) ([]JobView, []string, er
 	}
 	if roErr != nil {
 		warnings = append(warnings, roErr.Error())
+	}
+	for _, jobID := range sortedKeys(st.Jobs) {
+		if defIDs[jobID] {
+			continue
+		}
+		if js := st.Jobs[jobID]; js != nil && js.ActiveRun != nil {
+			warnings = append(warnings, fmt.Sprintf("schedule %s has an uncancelled %s run while its definition is absent or invalid", jobID, js.ActiveRun.Status))
+		}
 	}
 	return views, warnings, nil
 }
@@ -179,15 +189,10 @@ func (s *Service) loadEffectiveDefinition(id string) (Definition, error) {
 		return def, nil
 	}
 	if errors.Is(err, os.ErrNotExist) {
-		return Definition{}, fmt.Errorf("%w: %s", ErrNotFound, id)
+		return Definition{}, notFoundOrErr(id, err)
 	}
-	if s.loop != nil {
-		if cached, ok := s.loop.CachedDefinition(id); ok {
-			if re := ReadRootEnabled(path); re != nil && !*re {
-				cached.Enabled = false
-			}
-			return cached, nil
-		}
+	if cached, ok := s.cachedWithRootEnabled(id, ReadRootEnabled(path)); ok {
+		return cached, nil
 	}
 	return Definition{}, err
 }
@@ -453,11 +458,8 @@ func (s *Service) SetEnabled(ctx context.Context, id string, enabled bool) (retE
 	path := s.jobPath(id)
 	prevDef, loadErr := LoadDefinition(path)
 	if loadErr != nil {
-		if errors.Is(loadErr, os.ErrNotExist) {
-			return fmt.Errorf("%w: %s", ErrNotFound, id)
-		}
-		if enabled {
-			return loadErr
+		if errors.Is(loadErr, os.ErrNotExist) || enabled {
+			return notFoundOrErr(id, loadErr)
 		}
 	}
 	if err := s.requireWritableState(); err != nil {
@@ -567,12 +569,9 @@ func (s *Service) loadEffectiveDefinitions() ([]Definition, []FileError) {
 		if seen[id] {
 			continue
 		}
-		cached, ok := s.loop.CachedDefinition(id)
+		cached, ok := s.cachedWithRootEnabled(id, fe.RootEnabled)
 		if !ok {
 			continue
-		}
-		if fe.RootEnabled != nil && !*fe.RootEnabled {
-			cached.Enabled = false
 		}
 		defs = append(defs, cached)
 		seen[id] = true
@@ -584,6 +583,20 @@ func (s *Service) loadEffectiveDefinitions() ([]Definition, []FileError) {
 		})
 	}
 	return defs, fileErrs
+}
+
+func (s *Service) cachedWithRootEnabled(id string, rootEnabled *bool) (Definition, bool) {
+	if s.loop == nil {
+		return Definition{}, false
+	}
+	cached, ok := s.loop.CachedDefinition(id)
+	if !ok {
+		return Definition{}, false
+	}
+	if rootEnabled != nil && !*rootEnabled {
+		cached.Enabled = false
+	}
+	return cached, true
 }
 
 func (s *Service) mintJobID() (string, error) {
@@ -642,10 +655,7 @@ func (s *Service) buildView(def Definition, js *JobState, now time.Time) JobView
 		ContentHash: hash,
 	}
 
-	anchor := maxTime(def.CreatedAt, mtime)
-	if js != nil && !js.LastSlot.IsZero() {
-		anchor = js.LastSlot
-	}
+	anchor := jobSlotAnchor(def.CreatedAt, mtime, js, time.Time{})
 	after := maxTime(now, anchor)
 	if cron, err := ParseCron(def.Cron); err == nil {
 		if loc, err := time.LoadLocation(def.Timezone); err == nil {
@@ -721,43 +731,21 @@ func isValidJobID(id string) bool {
 
 func buildDefinition(id string, in JobInput, enabled bool, createdBy string, createdAt time.Time) (Definition, error) {
 	def := Definition{
-		ID:             id,
-		Name:           id,
-		Enabled:        enabled,
-		Cron:           in.Cron,
-		Timezone:       in.Timezone,
-		Session:        DefaultSession,
-		Model:          in.Model,
-		Effort:         in.Effort,
-		CWD:            in.CWD,
-		Prompt:         in.Prompt,
-		Sandbox:        in.Sandbox,
-		Grace:          DefaultGrace,
-		MaxRun:         DefaultMaxRun,
-		KeepRuns:       DefaultKeepRuns,
-		DeclarationKey: in.DeclarationKey,
-		CreatedBy:      createdBy,
-		CreatedAt:      createdAt.UTC(),
+		ID: id, Name: id, Enabled: enabled, Cron: in.Cron, Timezone: in.Timezone,
+		Session: cmp.Or(in.Session, DefaultSession), Model: in.Model, Effort: in.Effort,
+		CWD: in.CWD, Prompt: in.Prompt, Sandbox: in.Sandbox,
+		Grace: DefaultGrace, MaxRun: DefaultMaxRun, KeepRuns: DefaultKeepRuns,
+		DeclarationKey: in.DeclarationKey, CreatedBy: createdBy, CreatedAt: createdAt.UTC(),
 	}
 	if strings.TrimSpace(in.Name) != "" {
 		def.Name = in.Name
 	}
-	if in.Session != "" {
-		def.Session = in.Session
+	var err error
+	if def.Grace, err = parseOptionalDuration(in.Grace, "grace", DefaultGrace); err != nil {
+		return Definition{}, err
 	}
-	if in.Grace != "" {
-		d, err := time.ParseDuration(in.Grace)
-		if err != nil {
-			return Definition{}, fmt.Errorf("grace: %w", err)
-		}
-		def.Grace = d
-	}
-	if in.MaxRun != "" {
-		d, err := time.ParseDuration(in.MaxRun)
-		if err != nil {
-			return Definition{}, fmt.Errorf("max_run: %w", err)
-		}
-		def.MaxRun = d
+	if def.MaxRun, err = parseOptionalDuration(in.MaxRun, "max_run", DefaultMaxRun); err != nil {
+		return Definition{}, err
 	}
 	if in.KeepRuns != nil {
 		def.KeepRuns = *in.KeepRuns
@@ -766,6 +754,17 @@ func buildDefinition(id string, in JobInput, enabled bool, createdBy string, cre
 		return Definition{}, err
 	}
 	return def, nil
+}
+
+func parseOptionalDuration(raw, field string, fallback time.Duration) (time.Duration, error) {
+	if raw == "" {
+		return fallback, nil
+	}
+	d, err := time.ParseDuration(raw)
+	if err != nil {
+		return 0, fmt.Errorf("%s: %w", field, err)
+	}
+	return d, nil
 }
 
 type tomlDefinition struct {

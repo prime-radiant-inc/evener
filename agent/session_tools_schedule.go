@@ -59,13 +59,14 @@ func DefSchedule() llm.ToolDefinition {
 				"job": map[string]any{
 					"type":                 "object",
 					"additionalProperties": false,
+					"description":          "Complete job definition for 'create' and 'update'. Action 'update' replaces the entire job, so include every desired field.",
 					"properties": map[string]any{
 						"name": map[string]any{
 							"type": "string",
 						},
 						"declaration_key": map[string]any{
 							"type":        "string",
-							"description": "Upsert key, unique across jobs.",
+							"description": "Unique upsert key across jobs. Action 'create' with an existing declaration_key updates that job in place and preserves its current enabled state when enabled is omitted.",
 						},
 						"cron": map[string]any{
 							"type":        "string",

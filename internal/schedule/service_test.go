@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -302,13 +303,13 @@ func TestServiceDelete_RetriesCancellationWhenFileRemovedButActiveRunRemains(t *
 	t.Parallel()
 	dir := t.TempDir()
 	store := NewStore(filepath.Join(dir, "state.json"))
-	const ref = "peer:sess-w5-retry"
+	const ref = "peer:sess-delete-retry"
 	slot := time.Date(2026, 12, 8, 9, 0, 0, 0, time.UTC)
 	writeJobFile(t, dir, "del-retry", `
 name = "del-retry"
 cron = "0 9 * * *"
 timezone = "UTC"
-session = "peer:sess-w5-retry"
+session = "peer:sess-delete-retry"
 prompt = "ping"
 created_at = "2026-12-08T08:00:00Z"
 `, slot.Add(-time.Hour))
@@ -317,9 +318,9 @@ created_at = "2026-12-08T08:00:00Z"
 		Slot:       slot,
 		StartedAt:  slot,
 		Status:     StatusRunning,
-		SessionID:  "sess-w5-retry",
-		InstanceID: "sess-w5-retry",
-		TurnID:     "turn-w5-retry",
+		SessionID:  "sess-delete-retry",
+		InstanceID: "sess-delete-retry",
+		TurnID:     "turn-delete-retry",
 	}
 	if err := store.Save(State{
 		Version: StateVersion,
@@ -331,8 +332,8 @@ created_at = "2026-12-08T08:00:00Z"
 	}
 
 	fake := newFakeAdapter(slot.Add(time.Minute))
-	fake.addTarget(ref, "sess-w5-retry", true)
-	fake.setActiveTurn(ref, "turn-w5-retry")
+	fake.addTarget(ref, "sess-delete-retry", true)
+	fake.setActiveTurn(ref, "turn-delete-retry")
 	transientErr := errors.New("temporary peer hiccup")
 	fake.onRead = func(string) (Target, error, bool) {
 		return Target{}, transientErr, true
@@ -2478,14 +2479,14 @@ func TestFailStreak_LivePausedFileHashAndSendRepairRaces(t *testing.T) {
 		t.Parallel()
 		slot := time.Date(2026, 12, 7, 8, 0, 0, 0, time.UTC)
 		dir, store, fake, loop, svc := newTestService(t, slot.Add(10*time.Second))
-		fake.addTarget("local:sess-w7u", "inst-w7u", false)
+		fake.addTarget("local:sess-upsert-streak", "inst-upsert-streak", false)
 
 		created, err := svc.Create(context.Background(), JobInput{
-			Name:           "W7 Upsert",
-			DeclarationKey: "w7-upsert-key",
+			Name:           "Upsert Streak",
+			DeclarationKey: "upsert-streak-key",
 			Cron:           "0 * * * *",
 			Timezone:       "UTC",
-			Session:        "local:sess-w7u",
+			Session:        "local:sess-upsert-streak",
 			Prompt:         "v1",
 			CreatedBy:      "user",
 		})
@@ -2500,13 +2501,13 @@ func TestFailStreak_LivePausedFileHashAndSendRepairRaces(t *testing.T) {
 					LastSlot:   slot,
 					FailStreak: 4,
 					ActiveRun: &Run{
-						RunID:      "run_w7u_5",
+						RunID:      "run_upsert_streak_5",
 						Slot:       slot,
 						Status:     StatusRunning,
-						Ref:        "local:sess-w7u",
-						SessionID:  "sess-w7u",
-						InstanceID: "inst-w7u",
-						TurnID:     "turn-w7u-5",
+						Ref:        "local:sess-upsert-streak",
+						SessionID:  "sess-upsert-streak",
+						InstanceID: "inst-upsert-streak",
+						TurnID:     "turn-upsert-streak-5",
 						Attempt:    1,
 						StartedAt:  slot,
 					},
@@ -2520,7 +2521,7 @@ func TestFailStreak_LivePausedFileHashAndSendRepairRaces(t *testing.T) {
 		pollRelease := make(chan struct{})
 		var once sync.Once
 		fake.onPoll = func(_, _, turnID string) (RunStatus, error, bool) {
-			if turnID == "turn-w7u-5" {
+			if turnID == "turn-upsert-streak-5" {
 				once.Do(func() {
 					close(pollEntered)
 					<-pollRelease
@@ -2536,11 +2537,11 @@ func TestFailStreak_LivePausedFileHashAndSendRepairRaces(t *testing.T) {
 
 		// Concurrent upsert (Enabled omitted) rewrites the TOML file while PollTurn is in flight.
 		if _, err := svc.Create(context.Background(), JobInput{
-			Name:           "W7 Upsert",
-			DeclarationKey: "w7-upsert-key",
+			Name:           "Upsert Streak",
+			DeclarationKey: "upsert-streak-key",
 			Cron:           "0 * * * *",
 			Timezone:       "UTC",
-			Session:        "local:sess-w7u",
+			Session:        "local:sess-upsert-streak",
 			Prompt:         "v2-concurrent-upsert",
 			CreatedBy:      "user",
 		}); err != nil {
@@ -2585,7 +2586,7 @@ func TestFailStreak_LivePausedFileHashAndSendRepairRaces(t *testing.T) {
 				anchor := time.Date(2026, 12, 7, 7, 0, 0, 0, time.UTC)
 				slot := time.Date(2026, 12, 7, 8, 0, 0, 0, time.UTC)
 				dir, store, fake, loop, svc := newTestService(t, slot.Add(10*time.Second))
-				writeJobFile(t, dir, "w7-rep", `
+				writeJobFile(t, dir, "repair-resume", `
 cron = "0 * * * *"
 timezone = "UTC"
 session = "local:sess-work"
@@ -2596,17 +2597,17 @@ created_at = "2026-12-07T07:00:00Z"
 				if err := store.Save(State{
 					Version: StateVersion,
 					Jobs: map[string]*JobState{
-						"w7-rep": {
+						"repair-resume": {
 							LastSlot:   slot,
 							FailStreak: 4,
 							ActiveRun: &Run{
-								RunID:      "run_w7r_5",
+								RunID:      "run_repair_resume_5",
 								Slot:       slot,
 								Status:     StatusRunning,
 								Ref:        "local:sess-work",
 								SessionID:  "sess-work",
 								InstanceID: "inst-work",
-								TurnID:     "turn-w7r-5",
+								TurnID:     "turn-repair-resume-5",
 								Attempt:    1,
 								StartedAt:  slot,
 							},
@@ -2617,7 +2618,7 @@ created_at = "2026-12-07T07:00:00Z"
 				}
 				fake.addTarget("local:sess-work", "inst-work", false)
 				fake.addTarget("local:sess-creator", "inst-creator", false)
-				fake.setTurn("local:sess-work", "turn-w7r-5", RunStatus{Status: appwire.TurnStatusFailed, Error: "boom"})
+				fake.setTurn("local:sess-work", "turn-repair-resume-5", RunStatus{Status: appwire.TurnStatusFailed, Error: "boom"})
 
 				entered := make(chan struct{})
 				release := make(chan struct{})
@@ -2652,7 +2653,7 @@ created_at = "2026-12-07T07:00:00Z"
 				<-entered
 
 				// User clicks Enable while sendRepair is in flight.
-				if err := svc.SetEnabled(context.Background(), "w7-rep", true); err != nil {
+				if err := svc.SetEnabled(context.Background(), "repair-resume", true); err != nil {
 					t.Fatalf("SetEnabled(true): %v", err)
 				}
 				close(release)
@@ -2671,7 +2672,7 @@ created_at = "2026-12-07T07:00:00Z"
 				if repairStarts != tc.wantStarts {
 					t.Fatalf("repair StartTurn calls = %d, want %d", repairStarts, tc.wantStarts)
 				}
-				js := loadJobState(t, store, "w7-rep")
+				js := loadJobState(t, store, "repair-resume")
 				if js.PausedBy != "" || js.FailStreak != 0 {
 					t.Fatalf("resumed job state = (PausedBy=%q, FailStreak=%d), want active with streak=0", js.PausedBy, js.FailStreak)
 				}
@@ -2776,11 +2777,11 @@ func TestDelete_ExplicitRefUncertainRunPreservesTargetAcrossRetryAndUncachedDele
 		t.Parallel()
 		anchor := time.Date(2026, 12, 7, 7, 0, 0, 0, time.UTC)
 		slot := time.Date(2026, 12, 7, 8, 0, 0, 0, time.UTC)
-		ref := "peer-w5r:sess-cached"
+		ref := "peer-delete-ref:sess-cached"
 		dir, store, fake, loop, svc := newTestService(t, slot.Add(time.Minute))
-		fake.addTarget(ref, "inst-w5r1", false)
+		fake.addTarget(ref, "inst-del-cached", false)
 
-		writeJobFile(t, dir, "w5r-cached", `
+		writeJobFile(t, dir, "delete-cached-ref", `
 cron = "0 8 * * *"
 timezone = "UTC"
 session = "`+ref+`"
@@ -2795,10 +2796,10 @@ created_at = "2026-12-07T07:00:00Z"
 			mutID = in.ClientMutationID
 			fake.setTurnReceipt(ref, in.ClientMutationID, TurnResult{
 				SessionID:  "sess-cached",
-				InstanceID: "inst-w5r1",
-				TurnID:     "turn-w5r1-landed",
+				InstanceID: "inst-del-cached",
+				TurnID:     "turn-del-cached-landed",
 			})
-			fake.setActiveTurn(ref, "turn-w5r1-landed")
+			fake.setActiveTurn(ref, "turn-del-cached-landed")
 			return TurnResult{}, errors.New("connection reset"), true
 		}
 		if err := loop.Tick(context.Background()); err != nil {
@@ -2808,16 +2809,16 @@ created_at = "2026-12-07T07:00:00Z"
 		if mutID == "" {
 			t.Fatal("StartTurn did not run")
 		}
-		if js := loadJobState(t, store, "w5r-cached"); js.ActiveRun == nil || !js.ActiveRun.StartUncertain || js.ActiveRun.Ref != ref {
+		if js := loadJobState(t, store, "delete-cached-ref"); js.ActiveRun == nil || !js.ActiveRun.StartUncertain || js.ActiveRun.Ref != ref {
 			t.Fatalf("ActiveRun after uncertain StartTurn = %+v, want StartUncertain=true Ref=%q", js.ActiveRun, ref)
 		}
 
 		// First Delete removes the .toml file and hits a transient LookupTurn error.
-		lookupErr := errors.New("peer-w5r transiently unreachable")
+		lookupErr := errors.New("peer-delete-ref transiently unreachable")
 		fake.onLookupTurn = func(string, string) (TurnResult, bool, error, bool) {
 			return TurnResult{}, false, lookupErr, true
 		}
-		if err := svc.Delete(context.Background(), "w5r-cached"); !errors.Is(err, lookupErr) {
+		if err := svc.Delete(context.Background(), "delete-cached-ref"); !errors.Is(err, lookupErr) {
 			t.Fatalf("Delete(transient lookup err) = %v, want lookupErr", err)
 		}
 
@@ -2831,9 +2832,9 @@ created_at = "2026-12-07T07:00:00Z"
 		if len(fake.interruptCalls) != 1 || fake.interruptCalls[0].ref != ref {
 			t.Fatalf("interruptCalls after cleanup = %+v, want 1 interrupt on %q", fake.interruptCalls, ref)
 		}
-		js := loadJobState(t, store, "w5r-cached")
-		if js.ActiveRun != nil || len(js.Runs) != 1 || js.Runs[0].TurnID != "turn-w5r1-landed" || js.Runs[0].Ref != ref {
-			t.Fatalf("state after cleanup = %+v, want cleared ActiveRun + run with TurnID=turn-w5r1-landed Ref=%q", js, ref)
+		js := loadJobState(t, store, "delete-cached-ref")
+		if js.ActiveRun != nil || len(js.Runs) != 1 || js.Runs[0].TurnID != "turn-del-cached-landed" || js.Runs[0].Ref != ref {
+			t.Fatalf("state after cleanup = %+v, want cleared ActiveRun + run with TurnID=turn-del-cached-landed Ref=%q", js, ref)
 		}
 	})
 
@@ -2841,12 +2842,12 @@ created_at = "2026-12-07T07:00:00Z"
 		t.Parallel()
 		anchor := time.Date(2026, 12, 7, 7, 0, 0, 0, time.UTC)
 		now := time.Date(2026, 12, 7, 8, 5, 0, 0, time.UTC)
-		ref := "peer-w5r:sess-uncached"
+		ref := "peer-delete-ref:sess-uncached"
 		dir, store, fake, _, svc := newTestService(t, now)
-		fake.addTarget(ref, "inst-w5r2", false)
+		fake.addTarget(ref, "inst-del-uncached", false)
 
 		// Place explicit-ref TOML on disk without ever ticking the loop (not in l.jobs).
-		writeJobFile(t, dir, "w5r-uncached", `
+		writeJobFile(t, dir, "delete-uncached-ref", `
 cron = "0 9 * * *"
 timezone = "UTC"
 session = "`+ref+`"
@@ -2859,16 +2860,16 @@ created_at = "2026-12-07T07:00:00Z"
 		fake.onStart = func(in TurnInput) (TurnResult, error, bool) {
 			fake.setTurnReceipt(ref, in.ClientMutationID, TurnResult{
 				SessionID:  "sess-uncached",
-				InstanceID: "inst-w5r2",
-				TurnID:     "turn-w5r2-landed",
+				InstanceID: "inst-del-uncached",
+				TurnID:     "turn-del-uncached-landed",
 			})
-			fake.setActiveTurn(ref, "turn-w5r2-landed")
+			fake.setActiveTurn(ref, "turn-del-uncached-landed")
 			return TurnResult{}, errors.New("broken pipe"), true
 		}
 		fake.onLookupTurn = func(string, string) (TurnResult, bool, error, bool) {
 			return TurnResult{}, false, errors.New("transient lookup err"), true
 		}
-		if _, err := svc.RunNow(context.Background(), "w5r-uncached"); err == nil {
+		if _, err := svc.RunNow(context.Background(), "delete-uncached-ref"); err == nil {
 			t.Fatal("RunNow succeeded, want transport error")
 		}
 		fake.onStart = nil
@@ -2876,16 +2877,16 @@ created_at = "2026-12-07T07:00:00Z"
 
 		// Peer is healthy when Delete runs (job was never cached in l.jobs):
 		// Service.Delete must load the definition before os.Remove so cancelDeleted
-		// resolves and interrupts turn-w5r2-landed on the very first attempt.
-		if err := svc.Delete(context.Background(), "w5r-uncached"); err != nil {
+		// resolves and interrupts turn-del-uncached-landed on the very first attempt.
+		if err := svc.Delete(context.Background(), "delete-uncached-ref"); err != nil {
 			t.Fatalf("Delete(never-cached explicit-ref): %v", err)
 		}
 		if len(fake.interruptCalls) != 1 || fake.interruptCalls[0].ref != ref {
 			t.Fatalf("interruptCalls = %+v, want 1 interrupt on %q", fake.interruptCalls, ref)
 		}
-		js := loadJobState(t, store, "w5r-uncached")
-		if js.ActiveRun != nil || len(js.Runs) != 1 || js.Runs[0].TurnID != "turn-w5r2-landed" || js.Runs[0].Ref != ref {
-			t.Fatalf("state after Delete = %+v, want cleared ActiveRun + run with TurnID=turn-w5r2-landed Ref=%q", js, ref)
+		js := loadJobState(t, store, "delete-uncached-ref")
+		if js.ActiveRun != nil || len(js.Runs) != 1 || js.Runs[0].TurnID != "turn-del-uncached-landed" || js.Runs[0].Ref != ref {
+			t.Fatalf("state after Delete = %+v, want cleared ActiveRun + run with TurnID=turn-del-uncached-landed Ref=%q", js, ref)
 		}
 	})
 
@@ -2893,11 +2894,11 @@ created_at = "2026-12-07T07:00:00Z"
 		t.Parallel()
 		anchor := time.Date(2026, 12, 7, 7, 0, 0, 0, time.UTC)
 		slot := time.Date(2026, 12, 7, 8, 0, 0, 0, time.UTC)
-		ref := "peer-w5r:sess-queued"
+		ref := "peer-delete-ref:sess-queued"
 		dir, store, fake, loop, svc := newTestService(t, slot.Add(time.Minute))
-		fake.addTarget(ref, "inst-w5r3", false)
+		fake.addTarget(ref, "inst-del-queued", false)
 
-		writeJobFile(t, dir, "w5r-queued", `
+		writeJobFile(t, dir, "delete-queued-ref", `
 cron = "0 8 * * *"
 timezone = "UTC"
 session = "`+ref+`"
@@ -2910,10 +2911,10 @@ created_at = "2026-12-07T07:00:00Z"
 		fake.onStart = func(in TurnInput) (TurnResult, error, bool) {
 			fake.setTurnReceipt(ref, in.ClientMutationID, TurnResult{
 				SessionID:  "sess-queued",
-				InstanceID: "inst-w5r3",
-				TurnID:     "turn-w5r3-landed",
+				InstanceID: "inst-del-queued",
+				TurnID:     "turn-del-queued-landed",
 			})
-			fake.setActiveTurn(ref, "turn-w5r3-landed")
+			fake.setActiveTurn(ref, "turn-del-queued-landed")
 			return TurnResult{}, errors.New("connection reset"), true
 		}
 		if err := loop.Tick(context.Background()); err != nil {
@@ -2927,23 +2928,23 @@ created_at = "2026-12-07T07:00:00Z"
 			t.Fatalf("acquirePass: %v", err)
 		}
 		delDone := make(chan error, 1)
-		go func() { delDone <- svc.Delete(context.Background(), "w5r-queued") }()
-		testwait.Until(t, "w5r-queued.toml removed while pass held", func() bool {
-			_, err := os.Stat(filepath.Join(dir, "w5r-queued.toml"))
+		go func() { delDone <- svc.Delete(context.Background(), "delete-queued-ref") }()
+		testwait.Until(t, "delete-queued-ref.toml removed while pass held", func() bool {
+			_, err := os.Stat(filepath.Join(dir, "delete-queued-ref.toml"))
 			return errors.Is(err, os.ErrNotExist)
 		})
 
 		// Simulate the queued Tick winning passSem ahead of cancelDeleted:
-		// refreshDefinitions finds w5r-queued in neither jobs nor removed, so
+		// refreshDefinitions finds delete-queued-ref in neither jobs nor removed, so
 		// deleted-job cleanup invokes cancelLockedPass with nil fallback.
 		jobs, removed := loop.refreshDefinitions()
-		if _, inJobs := jobs["w5r-queued"]; inJobs {
-			t.Fatal("w5r-queued still in jobs after Delete")
+		if _, inJobs := jobs["delete-queued-ref"]; inJobs {
+			t.Fatal("delete-queued-ref still in jobs after Delete")
 		}
-		if _, inRemoved := removed["w5r-queued"]; inRemoved {
-			t.Fatal("w5r-queued unexpectedly in removed after beginDelete evicted l.jobs")
+		if _, inRemoved := removed["delete-queued-ref"]; inRemoved {
+			t.Fatal("delete-queued-ref unexpectedly in removed after beginDelete evicted l.jobs")
 		}
-		if err := loop.cancelLockedPass(context.Background(), "w5r-queued", nil); err != nil {
+		if err := loop.cancelLockedPass(context.Background(), "delete-queued-ref", nil); err != nil {
 			loop.releasePass()
 			t.Fatalf("queued tick cancelLockedPass(nil fallback): %v", err)
 		}
@@ -2955,9 +2956,64 @@ created_at = "2026-12-07T07:00:00Z"
 		if len(fake.interruptCalls) != 1 || fake.interruptCalls[0].ref != ref {
 			t.Fatalf("interruptCalls = %+v, want 1 interrupt on %q (queued tick must not drop landed turn as plain cancelled)", fake.interruptCalls, ref)
 		}
-		js := loadJobState(t, store, "w5r-queued")
-		if js.ActiveRun != nil || len(js.Runs) != 1 || js.Runs[0].TurnID != "turn-w5r3-landed" || js.Runs[0].Ref != ref {
-			t.Fatalf("state after queued-tick delete race = %+v, want cleared ActiveRun + run with TurnID=turn-w5r3-landed Ref=%q", js, ref)
+		js := loadJobState(t, store, "delete-queued-ref")
+		if js.ActiveRun != nil || len(js.Runs) != 1 || js.Runs[0].TurnID != "turn-del-queued-landed" || js.Runs[0].Ref != ref {
+			t.Fatalf("state after queued-tick delete race = %+v, want cleared ActiveRun + run with TurnID=turn-del-queued-landed Ref=%q", js, ref)
 		}
 	})
+}
+
+func TestServiceListWithWarnings_SurfacesOrphanedActiveRunAfterFailedDelete(t *testing.T) {
+	t.Parallel()
+
+	const jobID = "orphan-active-del"
+	const ref = "peer:sess-orphan-del"
+	slot := time.Date(2026, 12, 8, 9, 0, 0, 0, time.UTC)
+	dir, store, fake, _, svc := newTestService(t, slot.Add(time.Minute))
+	writeJobFile(t, dir, jobID, `
+cron = "0 9 * * *"
+timezone = "UTC"
+session = "`+ref+`"
+prompt = "ping"
+created_at = "2026-12-08T08:00:00Z"
+`, slot.Add(-time.Hour))
+	run := Run{
+		RunID: "run_orphan_del", Slot: slot, StartedAt: slot,
+		Status: StatusRunning, Ref: ref, SessionID: "sess-orphan-del", InstanceID: "inst-od", TurnID: "turn-od",
+	}
+	if err := store.Save(State{
+		Version: StateVersion,
+		Jobs:    map[string]*JobState{jobID: {LastSlot: slot, ActiveRun: &run}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	fake.addTarget(ref, "inst-od", true)
+	fake.setActiveTurn(ref, "turn-od")
+	transientErr := errors.New("peer unreachable")
+	fake.onRead = func(string) (Target, error, bool) {
+		return Target{}, transientErr, true
+	}
+
+	if err := svc.Delete(context.Background(), jobID); !errors.Is(err, transientErr) {
+		t.Fatalf("Delete = %v, want transientErr", err)
+	}
+
+	_, warnings, err := svc.ListWithWarnings(context.Background())
+	if err != nil {
+		t.Fatalf("ListWithWarnings: %v", err)
+	}
+	if !slices.ContainsFunc(warnings, func(w string) bool { return strings.Contains(w, jobID) }) {
+		t.Fatalf("warnings = %v, want warning naming %q for uncancelled active run", warnings, jobID)
+	}
+
+	// After Delete retry succeeds and clears ActiveRun, the warning clears.
+	fake.onRead = nil
+	if err := svc.Delete(context.Background(), jobID); err != nil {
+		t.Fatalf("retry Delete: %v", err)
+	}
+	_, warnings, err = svc.ListWithWarnings(context.Background())
+	if err != nil || len(warnings) != 0 {
+		t.Fatalf("ListWithWarnings after retry Delete = (warnings=%v, err=%v), want empty", warnings, err)
+	}
 }
