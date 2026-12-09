@@ -223,13 +223,6 @@ func TestGlobIgnoreDiscoveryStopsOnADirectoryWithTooManyEntries(t *testing.T) {
 	}
 }
 
-// TestGrepIgnoreDiscoveryIsChargedToTheBudget proves the same ignore-discovery
-// budget applies on grep's native fallback, not only glob's: grepNative loads
-// its own ignore set with a fresh budget before it ever walks the tree it
-// greps, so an over-budget tree must fail the grep call, not silently glob
-// past its bound. grepNative is called directly, rather than through a tool
-// dispatch, because that is the "return \"\", err" path a native grep takes
-// when loadIgnoreSet refuses — existing tests such as
 // TestGrep_FallbackWithoutRipgrep reach the same native arm the same way,
 // without needing to defeat ripgrep detection. The error must name "grep" as
 // the operation that spent the budget: the budget is shared code with glob's,
@@ -1575,13 +1568,34 @@ func TestGlobAppliesRulesInsideAnEscapedMetacharacterDirectory(t *testing.T) {
 // N directories plus the base fits a listing budget of exactly N+1. The
 // separate discovery pass the walk used to pay first needed its own N+1
 // listings and refused at the same budget before the search walk began.
+// The nested .gitignore proves the single walk still loads rules where they
+// apply: the excluded file under dir03 is dropped while the same-named file
+// in dir04 stays findable, all inside the same exact budget.
 func TestGrepWalkListsEachDirectoryOnce(t *testing.T) {
-	const dirCount = 6
-	root := globBudgetFixture(t, dirCount)
-	stubMaxGlobDirListings(t, dirCount+1)
+	root := t.TempDir()
+	for i := range 6 {
+		if err := os.MkdirAll(filepath.Join(root, fmt.Sprintf("dir%02d", i)), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(root, "dir03", ".gitignore"), []byte("secret.txt\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for _, dir := range []string{"dir03", "dir04"} {
+		if err := os.WriteFile(filepath.Join(root, dir, "secret.txt"), []byte("needle\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	stubMaxGlobDirListings(t, 7)
 
-	_, err := NewLocalExecutionEnvironment(root).grepNative(t.Context(), "needle", root, "", false, 100, "")
+	out, err := NewLocalExecutionEnvironment(root).grepNative(t.Context(), "needle", root, "", false, 100, "")
 	if err != nil {
-		t.Fatalf("grep over %d directories with a listing budget of %d = %v, want success: the walk lists each directory once", dirCount, dirCount+1, err)
+		t.Fatalf("grep over six directories with a listing budget of 7 = %v, want success: the walk lists each directory once", err)
+	}
+	if strings.Contains(out, "dir03/secret.txt") {
+		t.Fatalf("grep matched the nested .gitignore's excluded file:\n%s", out)
+	}
+	if !strings.Contains(out, "dir04/secret.txt") {
+		t.Fatalf("grep missed the same-named file outside the nested rule's reach:\n%s", out)
 	}
 }

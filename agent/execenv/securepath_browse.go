@@ -730,16 +730,10 @@ func (w grepTreeWalk) runCounts() (excludedByIgnore, oversized int, err error) {
 	// apply only to paths beneath it, so the set's answer for any path is
 	// complete by the time that path is visited. One walk lists each directory
 	// once instead of paying a separate rule-discovery pass over the same tree.
+	// A named file is the walk's only entry, so no directory is visited and no
+	// rules load — the same empty set the old discovery pass produced from a
+	// filesystem rooted at the file itself.
 	ignores := &ignoreSet{}
-	if w.namedFile {
-		// A named file is the whole walk, so no directory is visited to grow
-		// the set from. The only rules that can apply to it are its own
-		// directory's .gitignore (the ignore FS is rooted there); a sibling
-		// subtree's rules cannot reach it.
-		if err := w.loadDirIgnores(ignores, "."); err != nil {
-			return 0, 0, err
-		}
-	}
 	err = w.walk(func(p string, d fs.DirEntry, walkErr error) error {
 		if cancelErr := w.ctx.Err(); cancelErr != nil {
 			return cancelErr
