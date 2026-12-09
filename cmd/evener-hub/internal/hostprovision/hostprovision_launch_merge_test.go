@@ -4,7 +4,7 @@ import (
 	"slices"
 	"testing"
 
-	"primeradiant.com/evener/cmd/evener-hub/internal/launchconfig"
+	"primeradiant.com/evener/internal/launchconfig"
 )
 
 // TestMergePortableLaunchLayer_PreservesRemotePaths pins the merge boundary:

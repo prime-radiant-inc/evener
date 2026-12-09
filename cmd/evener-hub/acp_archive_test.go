@@ -19,10 +19,10 @@ import (
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/cmd/evener-hub/internal/appsource"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hubcore"
-	"primeradiant.com/evener/cmd/evener-hub/internal/launchconfig"
 	"primeradiant.com/evener/identifier"
 	"primeradiant.com/evener/internal/acpbridge"
 	"primeradiant.com/evener/internal/appserver"
+	"primeradiant.com/evener/internal/launchconfig"
 	"primeradiant.com/evener/llm"
 	"primeradiant.com/evener/rendezvous"
 )

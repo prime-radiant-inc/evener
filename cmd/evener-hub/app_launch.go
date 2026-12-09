@@ -14,8 +14,8 @@ import (
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/cmd/evener-hub/internal/fspaths"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hubcore"
-	"primeradiant.com/evener/cmd/evener-hub/internal/launchconfig"
 	"primeradiant.com/evener/internal/commitprovenance"
+	"primeradiant.com/evener/internal/launchconfig"
 )
 
 // errNoLaunchConfigRoot is what a launch settings write answers when no user

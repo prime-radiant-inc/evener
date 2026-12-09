@@ -36,15 +36,15 @@ packages and test files do not count.
 | `EVENER_HUB_TOKEN` | internal | [developing-evener/environment.md](../developing-evener/environment.md) | `cmd/evener` |
 | `EVENER_HUB_URL` | public | [developing-evener/environment.md](../developing-evener/environment.md) | `cmd/evener-hub`, `cmd/evener-hub/frontend/vite.config.ts` |
 | `EVENER_LOGIN_HEADLESS` | public | [developing-evener/environment.md](../developing-evener/environment.md) | `cmd/evener` |
-| `EVENER_MODEL` | public | [developing-evener/environment.md](../developing-evener/environment.md) | `cmd/evener`, `cmd/evener-hub/internal/launchconfig`, `cmd/llmcall` and 2 more |
+| `EVENER_MODEL` | public | [developing-evener/environment.md](../developing-evener/environment.md) | `cmd/evener`, `cmd/llmcall`, `cmdutil` and 2 more |
 | `EVENER_NO_USER_SKILLS` | tooling | [developing-evener/environment.md](../developing-evener/environment.md) | `agent`, `agent/mcpconfig`, `agent/plugin` and 1 more |
 | `EVENER_OFFLINE` | public | [developing-evener/environment.md](../developing-evener/environment.md) | `llm/registry` |
-| `EVENER_OPENAI_RESPONSES_CONTINUATION` | public | [developing-evener/environment.md](../developing-evener/environment.md) | `cmd/evener`, `cmd/evener-hub/internal/launchconfig` |
+| `EVENER_OPENAI_RESPONSES_CONTINUATION` | public | [developing-evener/environment.md](../developing-evener/environment.md) | `cmd/evener`, `internal/launchconfig` |
 | `EVENER_PPROF_ADDR` | tooling | [developing-evener/environment.md](../developing-evener/environment.md) | `cmd/evener`, `cmd/evener-hub`, `cmdutil` |
 | `EVENER_PROVIDER` | public | [developing-evener/environment.md](../developing-evener/environment.md) | `cmd/llmcall` |
 | `EVENER_PROVIDERS_CONFIG` | public | [developing-evener/environment.md](../developing-evener/environment.md) | `agent/internal/liveeval`, `cmd/evener`, `cmd/evener-hub` and 2 more |
 | `EVENER_CREDENTIALS_CONFIG` | public | [developing-evener/environment.md](../developing-evener/environment.md) | `cmd/evener-hub`, `cmdutil` |
-| `EVENER_REASONING_EFFORT` | public | [developing-evener/environment.md](../developing-evener/environment.md) | `cmd/evener`, `cmd/evener-hub/internal/launchconfig`, `tools/tool-fluency/cmd/evener-fluency` |
+| `EVENER_REASONING_EFFORT` | public | [developing-evener/environment.md](../developing-evener/environment.md) | `cmd/evener`, `internal/launchconfig`, `tools/tool-fluency/cmd/evener-fluency` |
 | `EVENER_RECORD_APPWIRE` | tooling | [developing-evener/environment.md](../developing-evener/environment.md) | `appwire` |
 | `EVENER_RECORD_HTTP` | tooling | [developing-evener/environment.md](../developing-evener/environment.md) | `cmd/evener-hub` |
 | `EVENER_FUZZ_RECORD` | tooling | [developing-evener/environment.md](../developing-evener/environment.md) | `envvars` |
