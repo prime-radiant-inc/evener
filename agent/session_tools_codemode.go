@@ -94,7 +94,7 @@ func (s *Session) canRunCode() bool {
 }
 
 const (
-	runCodeHybridDescription = `Run plain ES2020 async JS in a persistent QuickJS workspace (no TS/Node/fs/require/fetch/import; top-level await/return and const/let/var/function bindings survive turns and compaction; tools.*, artifacts.*, phase, log, image, chunks, lines, grepLines, store/load). All MCP server tools (tools.<server>__<tool>) live in run_code: discover via await tools.search(q) -> [{name,summary,...}] or tools.list(), then invoke tools.<name>(args).`
+	runCodeHybridDescription = `Run plain ES2020 async JS in a persistent QuickJS workspace (no TS/Node/fs/require/fetch/import; top-level await/return and const/let/var/function bindings survive turns and compaction; tools.*, artifacts.*, phase, log, globalThis.image, globalThis.chunks, lines, grepLines, store/load). All MCP server tools (tools.<server>__<tool>) live in run_code: discover via await tools.search(q) -> [{name,summary,...}] or tools.list(), then invoke tools.<name>(args).`
 
 	runCodeOnlyDescription = `Run plain ES2020 async JS in a persistent QuickJS workspace (no TS/Node/fs/require/fetch/import; top-level await/return and const/let/var/function survive turns & compaction; never bind reserved globals: tools, artifacts, workspace, phase, communicate, console, store, load, exit).
 APIs (pass intent on nested calls; call phase(name) at stage boundaries):
@@ -103,7 +103,7 @@ APIs (pass intent on nested calls; call phase(name) at stage boundaries):
 - tools.apply_patch({patch,intent}) | tools.edit_file({file_path,edits:[{old_string,new_string,replace_all?}],intent}) | tools.write_file({file_path,content,intent}) (new files/short scripts; use String.raw for backslashes/\x00)
 - tools.web_fetch({url,question,intent}) | tools.task_list({add?,update?,intent}) | tools.grep/glob/list_dir | await tools.search(q) -> [{name,summary,...}], describe(n), list(); invoke MCP/other tools as tools.<name>(args)
 - artifacts.stat(ref) | artifacts.read(ref,{offsetBytes?,maxBytes?}) | artifacts.lines(ref,{startLine?,count?}) | artifacts.search(ref,pat,{limit?,contextLines?})
-- helpers: phase, log, image, sleep, setTimeout, chunks, lines, grepLines, store/load.
+- helpers: phase, log, globalThis.image, sleep, setTimeout, globalThis.chunks, lines, grepLines, store/load.
 Keep parsed datasets in named top-level [workspace] variables across turns.`
 )
 
@@ -637,11 +637,13 @@ func (s *Session) execArtifactReadOp(ref string, req codemode.BridgeArtifactRequ
 			}
 		}
 		// Ensure the JSON-encoded page stays well within the bridge's frame limit
-		// even when HTML/XML angle brackets or control bytes expand up to 6x.
-		buf = fitArtifactReadPageToEncodedBudget(buf, offset, total, maxArtifactReadEncodedBytes)
+		// even when HTML/XML angle brackets expand up to 6x or mid-rune/binary
+		// pages fall back to lossless base64 via encodeRawOutputBytes.
+		buf, encoding, encodedData := fitArtifactReadPageToEncodedBudget(buf, offset, total, maxArtifactReadEncodedBytes)
 		n = len(buf)
 		return map[string]any{
-			"data":        string(buf),
+			"data":        encodedData,
+			"encoding":    encoding,
 			"offsetBytes": offset,
 			"bytesRead":   n,
 			"totalBytes":  total,
@@ -746,10 +748,21 @@ func countReaderLines(r io.Reader) (int, error) {
 	}
 }
 
-func fitArtifactReadPageToEncodedBudget(buf []byte, offset, total int64, budget int) []byte {
-	// Fast path: every byte expands at most 6x under encoding/json (\uXXXX), plus quotes.
-	if len(buf)*6+2 <= budget || jsonEncodedBytes(string(buf)) <= budget {
-		return buf
+func fitArtifactReadPageToEncodedBudget(buf []byte, offset, total int64, budget int) (page []byte, encoding, data string) {
+	encodePage := func(cand []byte) (enc, val string, encodedLen int) {
+		enc, val = encodeRawOutputBytes(cand)
+		if enc == "base64" {
+			// Base64 uses only ASCII [A-Za-z0-9+/=], so JSON adds just the two quotes.
+			return enc, val, len(val) + 2
+		}
+		// Fast path: every UTF-8 byte expands at most 6x under encoding/json (\uXXXX), plus quotes.
+		if len(val)*6+2 <= budget {
+			return enc, val, len(val)*6 + 2
+		}
+		return enc, val, jsonEncodedBytes(val)
+	}
+	if enc, val, encodedLen := encodePage(buf); encodedLen <= budget {
+		return buf, enc, val
 	}
 	trimForOffset := func(n int) []byte {
 		cand := buf[:n]
@@ -761,7 +774,7 @@ func fitArtifactReadPageToEncodedBudget(buf []byte, offset, total int64, budget 
 	lo, hi := 0, len(buf)
 	for lo < hi {
 		mid := (lo + hi + 1) / 2
-		if jsonEncodedBytes(string(trimForOffset(mid))) <= budget {
+		if _, _, encodedLen := encodePage(trimForOffset(mid)); encodedLen <= budget {
 			lo = mid
 		} else {
 			hi = mid - 1
@@ -775,7 +788,8 @@ func fitArtifactReadPageToEncodedBudget(buf []byte, offset, total int64, budget 
 		}
 		cand = buf[:sz]
 	}
-	return cand
+	enc, val := encodeRawOutputBytes(cand)
+	return cand, enc, val
 }
 
 func readArtifactLineWindow(r io.Reader, startLine, count int) (lines []string, totalLines int, clippedLines []int, eof bool, err error) {

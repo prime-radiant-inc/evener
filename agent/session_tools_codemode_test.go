@@ -3,6 +3,7 @@ package agent
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -1365,4 +1366,128 @@ func TestArtifactsRead_PreservesMultibyteUTF8AcrossPageBoundaries(t *testing.T) 
 			t.Fatalf("rebuilt len=%d, want exact len=%d", rebuilt.Len(), len(wantBig))
 		}
 	})
+
+	t.Run("mid-rune starting offset exposes lossless base64 encoding within frame budget while valid UTF-8 stays utf8", func(t *testing.T) {
+		t.Parallel()
+		subHost := sess.newCodeBridgeHost(tripwireCtx(t), "outer-midrune", "cell-midrune", nil)
+
+		// 1. Valid UTF-8 prefix returns encoding="utf8".
+		rawValid, err := subHost.ArtifactOp(tripwireCtx(t), codemode.BridgeArtifactRequest{
+			Op:          "read",
+			Ref:         ref,
+			OffsetBytes: 0,
+			MaxBytes:    6,
+		})
+		if err != nil {
+			t.Fatalf("ArtifactOp(valid prefix): %v", err)
+		}
+		mValid := rawValid.(map[string]any)
+		if mValid["encoding"] != "utf8" || mValid["data"] != "alpha-" || mValid["bytesRead"] != 6 {
+			t.Fatalf("valid prefix page = %#v, want encoding=utf8 data=alpha- bytesRead=6", mValid)
+		}
+
+		// 2. Starting inside multibyte rune "🚀" (byte 7 of "alpha-🚀-β-🎉-omega") returns lossless base64.
+		rawMid, err := subHost.ArtifactOp(tripwireCtx(t), codemode.BridgeArtifactRequest{
+			Op:          "read",
+			Ref:         ref,
+			OffsetBytes: 7,
+			MaxBytes:    64,
+		})
+		if err != nil {
+			t.Fatalf("ArtifactOp(mid-rune): %v", err)
+		}
+		mMid := rawMid.(map[string]any)
+		if mMid["encoding"] != "base64" {
+			t.Fatalf("mid-rune encoding = %#v, want base64", mMid["encoding"])
+		}
+		decoded, decErr := base64.StdEncoding.DecodeString(mMid["data"].(string))
+		if decErr != nil {
+			t.Fatalf("base64 decode mid-rune page: %v", decErr)
+		}
+		wantTail := []byte(want)[7:]
+		if !bytes.Equal(decoded, wantTail) || mMid["bytesRead"] != len(wantTail) || mMid["eof"] != true {
+			t.Fatalf("mid-rune decoded=%x (len %d) bytesRead=%v eof=%v, want %x (len %d) eof=true",
+				decoded, len(decoded), mMid["bytesRead"], mMid["eof"], wantTail, len(wantTail))
+		}
+
+		// 3. Large >2 MiB non-UTF8 page starting mid-rune fits base64 response inside encoded frame budget and pages losslessly to EOF.
+		largeRaw := append([]byte{0x80}, bytes.Repeat([]byte("A"), maxArtifactReadBytes+64*1024)...)
+		largeRef, err := sess.artifactStore.Put(largeRaw)
+		if err != nil {
+			t.Fatalf("Put large mid-rune artifact: %v", err)
+		}
+		var rebuilt []byte
+		var off int64
+		pages := 0
+		for range 16 {
+			raw, err := subHost.ArtifactOp(tripwireCtx(t), codemode.BridgeArtifactRequest{
+				Op:          "read",
+				Ref:         largeRef,
+				OffsetBytes: off,
+				MaxBytes:    maxArtifactReadBytes,
+			})
+			if err != nil {
+				t.Fatalf("ArtifactOp(large mid-rune off=%d): %v", off, err)
+			}
+			m := raw.(map[string]any)
+			frameVal, err := json.Marshal(m)
+			if err != nil {
+				t.Fatalf("marshal page: %v", err)
+			}
+			frame, err := codemodewire.NewFrame(codemodewire.FrameHostResponse, 1, 1, "req_b64_read", codemodewire.HostResponsePayload{
+				OK:     true,
+				Result: frameVal,
+			})
+			if err != nil {
+				t.Fatalf("NewFrame(page=%d): %v", pages, err)
+			}
+			var wireBuf bytes.Buffer
+			if err := codemodewire.WriteFrame(&wireBuf, frame); err != nil {
+				t.Fatalf("WriteFrame(page=%d) exceeded MaxFrameBytes: %v", pages, err)
+			}
+			var chunk []byte
+			switch m["encoding"] {
+			case "utf8":
+				chunk = []byte(m["data"].(string))
+			case "base64":
+				chunk, err = base64.StdEncoding.DecodeString(m["data"].(string))
+				if err != nil {
+					t.Fatalf("page %d base64 decode: %v", pages, err)
+				}
+			default:
+				t.Fatalf("page %d unexpected encoding = %#v", pages, m["encoding"])
+			}
+			n := m["bytesRead"].(int)
+			if len(chunk) != n || (n == 0 && m["eof"] != true) {
+				t.Fatalf("page %d len(chunk)=%d bytesRead=%d eof=%v", pages, len(chunk), n, m["eof"])
+			}
+			rebuilt = append(rebuilt, chunk...)
+			off += int64(n)
+			pages++
+			if m["eof"] == true {
+				break
+			}
+		}
+		if pages < 2 {
+			t.Fatalf("expected large base64 page to split across >=2 pages within encoded budget, got %d", pages)
+		}
+		if !bytes.Equal(rebuilt, largeRaw) {
+			t.Fatalf("rebuilt large mid-rune bytes len=%d, want exact len=%d", len(rebuilt), len(largeRaw))
+		}
+	})
+}
+
+func TestRunCode_DescriptionsAdvertiseQualifiedShadowableHelpers(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		desc string
+	}{
+		{name: "hybrid", desc: defRunCodeForMode(false).Description},
+		{name: "code_mode_only", desc: defRunCodeForMode(true).Description},
+	} {
+		if !strings.Contains(tc.desc, "globalThis.image") || !strings.Contains(tc.desc, "globalThis.chunks") {
+			t.Fatalf("%s run_code description must advertise globalThis.image and globalThis.chunks:\n%s", tc.name, tc.desc)
+		}
+	}
 }

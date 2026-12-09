@@ -478,4 +478,155 @@ return {
 			t.Fatalf("chunks valid = %v, want [abc cde ef]", out.Valid)
 		}
 	})
+
+	t.Run("Promise.all over 40 artifacts.read and 40 tools.describe calls queues client-side to <=16 in-flight", func(t *testing.T) {
+		for _, tc := range []struct {
+			name    string
+			cellGen uint64
+			code    string
+			reply   json.RawMessage
+		}{
+			{
+				name:    "artifacts.read",
+				cellGen: 5,
+				code: `
+const pages = await Promise.all(Array.from({ length: 40 }, (_, i) => artifacts.read("artifact:a", { offsetBytes: i, maxBytes: 1 })));
+return { count: pages.length };
+`,
+				reply: json.RawMessage(`{"data":"x","encoding":"utf8","offsetBytes":0,"bytesRead":1,"totalBytes":40,"eof":false}`),
+			},
+			{
+				name:    "tools.describe",
+				cellGen: 6,
+				code: `
+const specs = await Promise.all(Array.from({ length: 40 }, (_, i) => tools.describe("tool_" + i)));
+return { count: specs.length };
+`,
+				reply: json.RawMessage(`"declare function tool_0(): Promise<any>;"`),
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				h.send(codemodewire.FrameEvalCell, tc.cellGen, "cell-queue-"+tc.name, codemodewire.EvalCellPayload{
+					Code: tc.code,
+				})
+				frameCh := make(chan codemodewire.Frame, 64)
+				go func() {
+					for {
+						f := h.readFrame()
+						frameCh <- f
+						if f.Type == codemodewire.FrameCellDone {
+							return
+						}
+					}
+				}()
+
+				var pending []codemodewire.Frame
+				maxInFlight := 0
+				totalCalls := 0
+				var done codemodewire.CellDonePayload
+				for {
+					select {
+					case f := <-frameCh:
+						switch f.Type {
+						case codemodewire.FrameHostCall:
+							pending = append(pending, f)
+							totalCalls++
+							if len(pending) > maxInFlight {
+								maxInFlight = len(pending)
+							}
+						case codemodewire.FrameCellDone:
+							if err := codemodewire.DecodePayload(f, &done); err != nil {
+								t.Fatalf("decode cell_done: %v", err)
+							}
+							goto gotSubQueue
+						}
+					case <-time.After(15 * time.Millisecond):
+						if len(pending) > 0 {
+							h.send(codemodewire.FrameHostResponse, tc.cellGen, pending[0].ReqID, codemodewire.HostResponsePayload{
+								OK:     true,
+								Result: tc.reply,
+							})
+							pending = pending[1:]
+						}
+					}
+				}
+			gotSubQueue:
+				if !done.OK {
+					t.Fatalf("%s queue cell failed: %+v", tc.name, done)
+				}
+				if totalCalls != 40 {
+					t.Fatalf("%s totalCalls = %d, want 40", tc.name, totalCalls)
+				}
+				if maxInFlight > 16 {
+					t.Fatalf("%s maxInFlight = %d, want <= 16 (client-side concurrency queue)", tc.name, maxInFlight)
+				}
+			})
+		}
+	})
+
+	t.Run("globalThis.image and globalThis.chunks work when workspace bindings shadow image and chunks", func(t *testing.T) {
+		done1, _ := evalWithRealBootstrap(t, h, 7, `
+const image = { mediaRef: "media_saved_1" };
+const chunks = ["kept-binding"];
+return { savedRef: image.mediaRef, savedChunk: chunks[0] };
+`)
+		if !done1.OK {
+			t.Fatalf("cell 1 failed: %+v", done1)
+		}
+
+		h.send(codemodewire.FrameEvalCell, 8, "cell-shadow-helpers", codemodewire.EvalCellPayload{
+			Code: `
+const forwarded = await globalThis.image(image);
+const split = globalThis.chunks("abcdef", 2, 0);
+return {
+  savedRef: image.mediaRef,
+  savedChunk: chunks[0],
+  forwardedMediaRef: forwarded.mediaRef,
+  split,
+};
+`,
+		})
+		var done2 codemodewire.CellDonePayload
+		for {
+			f := h.readFrame()
+			switch f.Type {
+			case codemodewire.FrameHostCall:
+				var hc codemodewire.HostCallPayload
+				if err := codemodewire.DecodePayload(f, &hc); err != nil {
+					t.Fatalf("decode host_call: %v", err)
+				}
+				var args struct {
+					MediaRef string `json:"mediaRef"` //nolint:tagliatelle // JS image() wire payload is camelCase
+				}
+				_ = json.Unmarshal(hc.Args, &args)
+				reply, _ := json.Marshal(map[string]any{"attached": true, "mediaRef": args.MediaRef})
+				h.send(codemodewire.FrameHostResponse, 8, f.ReqID, codemodewire.HostResponsePayload{
+					OK:     true,
+					Result: reply,
+				})
+			case codemodewire.FrameCellDone:
+				if err := codemodewire.DecodePayload(f, &done2); err != nil {
+					t.Fatalf("decode cell_done: %v", err)
+				}
+				goto gotShadow
+			}
+		}
+	gotShadow:
+		if !done2.OK {
+			t.Fatalf("shadowed-helpers cell failed: %+v", done2)
+		}
+		//nolint:tagliatelle // Decodes camelCase properties returned by JS test cells.
+		var out struct {
+			SavedRef          string   `json:"savedRef"`
+			SavedChunk        string   `json:"savedChunk"`
+			ForwardedMediaRef string   `json:"forwardedMediaRef"`
+			Split             []string `json:"split"`
+		}
+		if err := json.Unmarshal(done2.Result, &out); err != nil {
+			t.Fatalf("unmarshal: %v", err)
+		}
+		if out.SavedRef != "media_saved_1" || out.SavedChunk != "kept-binding" || out.ForwardedMediaRef != "media_saved_1" || strings.Join(out.Split, ",") != "ab,cd,ef" {
+			t.Fatalf("shadowed-helpers result = %+v", out)
+		}
+	})
 }

@@ -1163,7 +1163,7 @@ func ExecuteCell(outerTurnCtx context.Context, req CellRequest) CellResult {
 				stateMu.Unlock()
 				_ = writeHostResponse(hostReply{
 					reqID:   frame.ReqID,
-					payload: toolErrorResponse("image", "not_found", fmt.Sprintf("unknown mediaRef %q (mediaRef handles are scoped to the run_code cell that called tools.read_file; call tools.read_file and await image(r) in the same cell)", args.MediaRef), nil, ""),
+					payload: toolErrorResponse("image", "not_found", fmt.Sprintf("unknown mediaRef %q (mediaRef handles are scoped to the run_code cell that called tools.read_file; call tools.read_file and await globalThis.image(r) in the same cell)", args.MediaRef), nil, ""),
 				})
 				return
 			}

@@ -280,9 +280,44 @@
     );
   }
 
+  // Client-side concurrency queue shared by tools.*, catalog queries, and
+  // artifacts.* so Promise.all fan-out over 40+ calls stays bounded at 16
+  // in-flight without tripping the worker's 32-pending host-call limit.
+  const __evenerToolMaxConc = 16;
+  let __evenerToolActive = 0;
+  const __evenerToolQueue = [];
+  function __evenerQueuedHostCall__(method, payloadStr, decorate) {
+    return new Promise((resolve, reject) => {
+      const release = () => {
+        __evenerToolActive--;
+        if (__evenerToolQueue.length > 0) __evenerToolQueue.shift()();
+      };
+      const start = () => {
+        __evenerToolActive++;
+        Promise.resolve()
+          .then(() => globalThis.__hostCall(method, payloadStr))
+          .then(
+            (res) => {
+              release();
+              resolve(decorate ? decorate(res) : res);
+            },
+            (err) => {
+              release();
+              reject(err);
+            }
+          );
+      };
+      if (__evenerToolActive < __evenerToolMaxConc) {
+        start();
+      } else {
+        __evenerToolQueue.push(start);
+      }
+    });
+  }
+
   const toolsTarget = {
     list() {
-      return globalThis.__hostCall("tools_list", "{}");
+      return __evenerQueuedHostCall__("tools_list", "{}");
     },
     search(queryOrObj, opts) {
       const base = queryOrObj && typeof queryOrObj === "object" ? queryOrObj : { query: queryOrObj };
@@ -292,7 +327,7 @@
         opts && typeof opts === "object" ? opts : null
       );
       payload.query = payload.query === undefined || payload.query === null ? "" : String(payload.query);
-      return globalThis.__hostCall("tools_search", JSON.stringify(payload));
+      return __evenerQueuedHostCall__("tools_search", JSON.stringify(payload));
     },
     describe(nameOrObj) {
       let name = "";
@@ -307,15 +342,10 @@
           name = String(nameOrObj);
         }
       }
-      return globalThis.__hostCall("tools_describe", JSON.stringify({ name }));
+      return __evenerQueuedHostCall__("tools_describe", JSON.stringify({ name }));
     },
   };
 
-  // Client-side concurrency queue for tools.* calls so Promise.all fan-out
-  // over 40+ files stays bounded at 16 in-flight without exceeding host limits.
-  const __evenerToolMaxConc = 16;
-  let __evenerToolActive = 0;
-  const __evenerToolQueue = [];
   function __evenerStripLineNumbers__(val) {
     const content = val && typeof val.content === "string" ? val.content : "";
     if (content.length === 0) return "";
@@ -378,32 +408,7 @@
     return val;
   }
   function __evenerQueuedToolCall__(toolName, payloadStr) {
-    return new Promise((resolve, reject) => {
-      const release = () => {
-        __evenerToolActive--;
-        if (__evenerToolQueue.length > 0) __evenerToolQueue.shift()();
-      };
-      const start = () => {
-        __evenerToolActive++;
-        Promise.resolve()
-          .then(() => globalThis.__hostCall("tool", payloadStr))
-          .then(
-            (res) => {
-              release();
-              resolve(__evenerDecorateToolResult__(toolName, res));
-            },
-            (err) => {
-              release();
-              reject(err);
-            }
-          );
-      };
-      if (__evenerToolActive < __evenerToolMaxConc) {
-        start();
-      } else {
-        __evenerToolQueue.push(start);
-      }
-    });
+    return __evenerQueuedHostCall__("tool", payloadStr, (res) => __evenerDecorateToolResult__(toolName, res));
   }
 
   globalThis.tools = new Proxy(toolsTarget, {
@@ -431,7 +436,7 @@
         null,
         "artifacts.stat(ref) -> { ref, bytes, lines }"
       );
-      return globalThis.__hostCall(
+      return __evenerQueuedHostCall__(
         "artifact",
         JSON.stringify({ op: "stat", ref: String(ref), phase: __activePhase })
       );
@@ -442,13 +447,13 @@
         opts,
         { offsetBytes: true, maxBytes: true },
         { offset_bytes: "offsetBytes", max_bytes: "maxBytes", offset: "offsetBytes", limit: "maxBytes" },
-        "artifacts.read(ref, { offsetBytes?, maxBytes? }) -> { data, offsetBytes, bytesRead, totalBytes, eof }"
+        "artifacts.read(ref, { offsetBytes?, maxBytes? }) -> { data, encoding, offsetBytes, bytesRead, totalBytes, eof }"
       );
       const payload = Object.assign(
         { op: "read", ref: String(ref), phase: __activePhase },
         opts && typeof opts === "object" ? opts : null
       );
-      return globalThis.__hostCall("artifact", JSON.stringify(payload));
+      return __evenerQueuedHostCall__("artifact", JSON.stringify(payload));
     },
     lines(ref, opts) {
       __evenerValidateArtifactOpts__(
@@ -462,7 +467,7 @@
         { op: "lines", ref: String(ref), phase: __activePhase },
         opts && typeof opts === "object" ? opts : null
       );
-      return globalThis.__hostCall("artifact", JSON.stringify(payload));
+      return __evenerQueuedHostCall__("artifact", JSON.stringify(payload));
     },
     search(ref, pattern, opts) {
       __evenerValidateArtifactOpts__(
@@ -481,7 +486,7 @@
         },
         opts && typeof opts === "object" ? opts : null
       );
-      return globalThis.__hostCall("artifact", JSON.stringify(payload));
+      return __evenerQueuedHostCall__("artifact", JSON.stringify(payload));
     },
   };
 
