@@ -661,7 +661,7 @@
     return enc;
   }
 
-  const fsTarget = {
+  const fs = {
     readFileSync(filePath, encoding) {
       const enc = __evenerNormalizeFsEncoding(encoding);
       const res = __evenerHostCallSync("fs", { op: "readFile", path: String(filePath), encoding: enc });
@@ -682,9 +682,15 @@
       const encStr =
         typeof opts === "string" ? opts : o.encoding === undefined || o.encoding === null ? "" : String(o.encoding);
       const asBuffer = encStr.toLowerCase() === "buffer";
-      const res = __evenerHostCallSync("fs", { op: "readdir", path: String(dirPath) });
+      const payload = { op: "readdir", path: String(dirPath) };
+      if (asBuffer) {
+        payload.encoding = "buffer";
+      } else if (encStr !== "") {
+        payload.encoding = encStr;
+      }
+      const res = __evenerHostCallSync("fs", payload);
       const entries = (res && res.entries) || [];
-      const name = (e) => (asBuffer ? Buffer.from(e.name, "utf8") : e.name);
+      const name = (e) => (asBuffer ? new Buffer(base64ToU8(String((e && e.name) || "")).buffer) : e.name);
       if (!withTypes) return entries.map(name);
       return entries.map((e) => {
         const kind = __evenerEntryKind(e);
@@ -735,18 +741,6 @@
     }
     return __evenerMakeStats(res || {});
   }
-  // Missing fs methods read as undefined, like a Node build without them:
-  // feature-detecting pasted code must not see a truthy stub, and
-  // require('fs').default stays undefined because import() hands out the
-  // separate cached ESM namespace.
-  const fs = new Proxy(fsTarget, {
-    get(t, prop, receiver) {
-      if (typeof prop === "symbol" || prop === "then" || prop === "toJSON" || prop in t) {
-        return Reflect.get(t, prop, receiver);
-      }
-      return undefined;
-    },
-  });
 
   function __evenerMakeStats(s) {
     const kind = __evenerEntryKind(s);
@@ -754,11 +748,7 @@
       size: s.size || 0,
       mode: s.mode || 0,
       mtimeMs: s.mtimeMs || 0,
-      atimeMs: s.atimeMs || 0,
-      ctimeMs: s.ctimeMs || 0,
       mtime: new Date(s.mtimeMs || 0),
-      atime: new Date(s.atimeMs || 0),
-      ctime: new Date(s.ctimeMs || 0),
       isFile() {
         return kind === "file";
       },
@@ -810,6 +800,10 @@
   }
   const process = {
     env: {},
+    get argv() {
+      return ["evener"];
+    },
+    version: "v22.0.0",
     get platform() {
       if (__evenerProcessFacts === null) __evenerLoadProcessFacts();
       return __evenerProcessFacts.platform;

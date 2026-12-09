@@ -49,6 +49,12 @@ const builtinFixtureBootstrapJS = `
     "fs": fs,
     "fs/promises": fsPromises,
   };
+  for (const key of Object.keys(modules)) {
+    const mod = modules[key];
+    const ns = Object.defineProperties(Object.create(null), Object.getOwnPropertyDescriptors(mod));
+    Object.defineProperty(ns, "default", { value: mod, enumerable: true, configurable: true, writable: true });
+    modules["esm:" + key] = ns;
+  }
   globalThis.__evenerBuiltinModules__ = modules;
 
   globalThis.require = function (name) {
@@ -244,6 +250,27 @@ func TestBootstrapSnapshotRestorePreservesEsmNamespaceDefault(t *testing.T) {
 	if got != want {
 		t.Fatalf("restored esm namespace = %q, want %q\nfailed parts: %s", got, want, strings.Join(mismatchParts(got, want), ", "))
 	}
+
+	// Snapshot restore must look up esm:* entries solely in __evenerBuiltinModules__
+	// rather than synthesizing namespaces from base entries.
+	noEsm := startWorker(t, "test-esm-ns-missing", 1)
+	noEsm.send(codemodewire.FrameInit, 0, "init-missing-esm", codemodewire.InitPayload{
+		ProtocolVersion:   codemodewire.ProtocolVersion,
+		BuildID:           noEsm.buildID,
+		BootstrapJS:       `globalThis.__evenerBuiltinModules__ = { "fs/promises": { readFile: () => "x" } };`,
+		WorkspaceSnapshot: done.WorkspaceSnapshot,
+	})
+	frame := noEsm.readFrame()
+	if frame.Type != codemodewire.FrameReady {
+		t.Fatalf("expected FrameReady, got %q", frame.Type)
+	}
+	var ready codemodewire.ReadyPayload
+	if err := codemodewire.DecodePayload(frame, &ready); err != nil {
+		t.Fatalf("decode ready payload: %v", err)
+	}
+	if ready.OK {
+		t.Fatal("restore succeeded without esm:fs/promises in __evenerBuiltinModules__, want failure")
+	}
 }
 
 func TestWorkerDoesNotLeakUnusedBase64Globals(t *testing.T) {
@@ -319,6 +346,7 @@ func TestUpgradedWorkerPreservesLegacyOptionalNodeBindings(t *testing.T) {
 	done1, blobs1 := legacy.evalSimple(1, `
 		const path = '/saved/dir';
 		store('fs', { custom: 1 });
+		store('Buffer', 'legacy-buffer');
 		return [path, load('path'), load('fs').custom].join('|');
 	`)
 	if !done1.OK {
@@ -333,7 +361,7 @@ func TestUpgradedWorkerPreservesLegacyOptionalNodeBindings(t *testing.T) {
 		BootstrapJS:       readEmbeddedBootstrapForWorkerTest(t),
 		WorkspaceSnapshot: done1.WorkspaceSnapshot,
 	}, blobs1)
-	done2, blobs2 := upgraded.evalSimple(1, `
+	done2, _ := upgraded.evalSimple(1, `
 		const loadedPath = load('path');
 		const shadowedPath = path;
 		const loadedFs = load('fs');
@@ -361,13 +389,66 @@ func TestUpgradedWorkerPreservesLegacyOptionalNodeBindings(t *testing.T) {
 		t.Fatalf("upgraded worker bindings = %s, want %s", got2, want2)
 	}
 
+	// Explicit built-in declarations in a cell must shadow inherited pre-upgrade
+	// workspace bindings cell-locally while leaving load(...) and subsequent cells intact.
+	for _, tc := range []struct {
+		name string
+		code string
+	}{
+		{
+			name: "const_require_path",
+			code: `const path = require('path'); return JSON.stringify([path.join('a', 'b') === 'a/b', load('path') === '/updated/dir']);`,
+		},
+		{
+			name: "static_import_path",
+			code: `import path from 'path'; return JSON.stringify([path.join('a', 'b') === 'a/b', load('path') === '/updated/dir']);`,
+		},
+		{
+			name: "const_await_import_default_path",
+			code: `const path = (await import('node:path')).default; return JSON.stringify([path.join('a', 'b') === 'a/b', load('path') === '/updated/dir']);`,
+		},
+		{
+			name: "const_destructured_default_path",
+			code: `const { default: path } = await import('node:path'); return JSON.stringify([path.join('a', 'b') === 'a/b', load('path') === '/updated/dir']);`,
+		},
+		{
+			name: "const_destructured_Buffer_require",
+			code: `const { Buffer } = require('buffer'); return JSON.stringify([Buffer.from('ok').toString() === 'ok', load('Buffer') === 'legacy-buffer']);`,
+		},
+	} {
+		cellGen := uint64(2)
+		switch tc.name {
+		case "static_import_path":
+			cellGen = 3
+		case "const_await_import_default_path":
+			cellGen = 4
+		case "const_destructured_default_path":
+			cellGen = 5
+		case "const_destructured_Buffer_require":
+			cellGen = 6
+		}
+		doneShadow, _ := upgraded.evalSimple(cellGen, tc.code)
+		if !doneShadow.OK {
+			t.Fatalf("%s failed: code=%q err=%q", tc.name, doneShadow.ErrorCode, doneShadow.Error)
+		}
+		var gotShadow string
+		if err := json.Unmarshal(doneShadow.Result, &gotShadow); err != nil || gotShadow != `[true,true]` {
+			t.Fatalf("%s verdicts = %q (err=%v), want [true,true]", tc.name, gotShadow, err)
+		}
+	}
+	// Re-capture latest snapshot after shadow cells (must still carry /updated/dir and legacy-buffer).
+	done2Final, blobs2 := upgraded.evalSimple(7, `return JSON.stringify([path === '/updated/dir', Buffer === 'legacy-buffer']);`)
+	if !done2Final.OK || string(done2Final.Result) != `"[true,true]"` {
+		t.Fatalf("after shadow cells: ok=%v res=%s err=%q, want \"[true,true]\"", done2Final.OK, string(done2Final.Result), done2Final.Error)
+	}
+
 	// Step 3: Next checkpoint preserves the updated inherited bindings and does not lose them.
 	next := startWorker(t, "test-legacy-upgrade", 3)
 	next.sendInit(codemodewire.InitPayload{
 		ProtocolVersion:   codemodewire.ProtocolVersion,
 		BuildID:           next.buildID,
 		BootstrapJS:       readEmbeddedBootstrapForWorkerTest(t),
-		WorkspaceSnapshot: done2.WorkspaceSnapshot,
+		WorkspaceSnapshot: done2Final.WorkspaceSnapshot,
 	}, blobs2)
 	done3, blobs3 := next.evalSimple(1, `
 		const summary = [path, load('path'), load('fs').custom].join('|');

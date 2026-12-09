@@ -314,3 +314,283 @@ func TestCodeMode_RealQuickJSWorkerEndToEndPersistenceAndRestore(t *testing.T) {
 		t.Fatalf("restored QuickJS workspace output = %q, want base=40, label=alpha, sum=48, bigLen=300002, rejoined=true, keyedOK=true, bytesOK=true", finalMsg)
 	}
 }
+
+func TestCodeMode_RealQuickJSWorkerNodeBuiltinsAndConfinement(t *testing.T) {
+	if runtime.GOOS != "linux" && runtime.GOOS != "darwin" {
+		t.Skip("OS code-worker sandbox supported on linux/darwin only")
+	}
+	t.Parallel()
+
+	exePath, err := os.Executable()
+	if err != nil {
+		t.Fatalf("os.Executable: %v", err)
+	}
+	workerCmd := []string{exePath, "_code-worker"}
+
+	t.Run("builtins_and_cold_restore", func(t *testing.T) {
+		t.Parallel()
+		stateDir := t.TempDir()
+		workDir := t.TempDir()
+		if err := os.MkdirAll(filepath.Join(workDir, "notes"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(workDir, "notes", "alpha.txt"), []byte("alpha body\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(workDir, "notes", "beta.txt"), []byte("beta body\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		hasRawDir := false
+		if runtime.GOOS == "linux" {
+			rawDir := filepath.Join(workDir, "rawbytes")
+			if err := os.MkdirAll(rawDir, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			rawName := string([]byte{0xff, 0xfe}) + ".bin"
+			if err := os.WriteFile(filepath.Join(rawDir, rawName), []byte("raw"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			hasRawDir = true
+		}
+
+		env := execenv.NewLocalExecutionEnvironment(workDir)
+		rootLit, err := json.Marshal(env.WorkingDirectory())
+		if err != nil {
+			t.Fatal(err)
+		}
+		rawCheck := `true`
+		if hasRawDir {
+			rawCheck = `(() => { const b = fs.readdirSync('rawbytes', { encoding: 'buffer' }); return b.length === 1 && Buffer.isBuffer(b[0]) && b[0].length === 6 && b[0][0] === 0xff && b[0][1] === 0xfe; })()`
+		}
+		cell1Code := `
+			const fsi = await import('fs');
+			const req = require('fs');
+			const fsp = await import('fs/promises');
+			const text = fs.readFileSync('notes/alpha.txt', 'utf8');
+			const names = fs.readdirSync('notes').sort();
+			const st = fs.statSync('notes/alpha.txt');
+			const viaPromises = await fs.promises.readFile('notes/alpha.txt', 'utf8');
+			return {
+				fsiOK: typeof fsi.readFileSync === 'function',
+				reqSame: req === fs,
+				fspOK: typeof fsp.readFile === 'function',
+				textOK: text === 'alpha body\n',
+				namesOK: JSON.stringify(names) === JSON.stringify(['alpha.txt', 'beta.txt']),
+				statOK: st.isFile() === true && st.isDirectory() === false && st.mtime instanceof Date && st.ctimeMs === undefined && st.atimeMs === undefined,
+				promisesOK: viaPromises === 'alpha body\n',
+				pathOK: path.join('notes', 'alpha.txt') === 'notes/alpha.txt',
+				bufOK: Buffer.from('hi').toString('base64') === 'aGk=',
+				cwdOK: process.cwd() === ` + string(rootLit) + `,
+				procOK: Array.isArray(process.argv) && process.argv[0] === 'evener' && process.version === 'v22.0.0',
+				rawOK: ` + rawCheck + `,
+			};
+		`
+		cell1Args, err := json.Marshal(map[string]string{"code": cell1Code})
+		if err != nil {
+			t.Fatal(err)
+		}
+		cell2Args, err := json.Marshal(map[string]string{
+			"code": `const text = await fsp.readFile('notes/alpha.txt', 'utf8'); return { restoredFn: typeof fsp.readFile === 'function', restoredText: text === 'alpha body\n' };`,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		collectToolResult := func(req llm.Request) llm.Response {
+			lastMsg := req.Messages[len(req.Messages)-1]
+			var gotText strings.Builder
+			for _, p := range lastMsg.Content {
+				if p.ToolResult != nil {
+					if s, ok := p.ToolResult.Content.(string); ok {
+						gotText.WriteString(s)
+					}
+				}
+			}
+			return scriptedCommunicate(gotText.String())
+		}
+		prov := &scriptedProvider{
+			name: "openai",
+			steps: []func(llm.Request) llm.Response{
+				func(req llm.Request) llm.Response {
+					return llm.Response{
+						Provider: "openai",
+						Model:    req.Model,
+						Message: llm.Message{
+							Role: llm.RoleAssistant,
+							Content: []llm.ContentPart{{
+								Kind: llm.ContentToolCall,
+								ToolCall: &llm.ToolCallData{
+									ID: "rc-node-1", Name: "run_code", Type: "function", Arguments: cell1Args,
+								},
+							}},
+						},
+						Finish: llm.FinishReason{Reason: llm.FinishReasonToolCalls},
+					}
+				},
+				collectToolResult,
+				func(req llm.Request) llm.Response {
+					return llm.Response{
+						Provider: "openai",
+						Model:    req.Model,
+						Message: llm.Message{
+							Role: llm.RoleAssistant,
+							Content: []llm.ContentPart{{
+								Kind: llm.ContentToolCall,
+								ToolCall: &llm.ToolCallData{
+									ID: "rc-node-2", Name: "run_code", Type: "function", Arguments: cell2Args,
+								},
+							}},
+						},
+						Finish: llm.FinishReason{Reason: llm.FinishReasonToolCalls},
+					}
+				},
+				collectToolResult,
+			},
+		}
+
+		client := llm.NewClient()
+		client.Register(prov)
+		profile := provider.NewOpenAIProfile("gpt-test")
+
+		sess1, err := agent.NewSession(client, profile, env, agent.SessionConfig{
+			StateDir:          stateDir,
+			CodeMode:          true,
+			CodeWorkerCommand: workerCmd,
+			ForceRealIO:       true,
+		})
+		if err != nil {
+			t.Fatalf("NewSession: %v", err)
+		}
+		sessID := sess1.ID()
+		out1, err := sess1.ProcessInput(context.Background(), "check node builtins", nil)
+		if err != nil {
+			sess1.Close()
+			t.Fatalf("sess1 ProcessInput: %v", err)
+		}
+		sess1.Close()
+		for _, want := range []string{
+			`"fsiOK":true`, `"reqSame":true`, `"fspOK":true`, `"textOK":true`,
+			`"namesOK":true`, `"statOK":true`, `"promisesOK":true`, `"pathOK":true`,
+			`"bufOK":true`, `"cwdOK":true`, `"procOK":true`, `"rawOK":true`,
+		} {
+			if !strings.Contains(out1, want) {
+				t.Fatalf("cell 1 output = %q, missing %s", out1, want)
+			}
+		}
+
+		meta, err := schema.LoadSessionMeta(stateDir, sessID)
+		if err != nil {
+			t.Fatalf("LoadSessionMeta: %v", err)
+		}
+		sess2, err := agent.RestoreSessionFromMetaWithConfig(client, profile, execenv.NewLocalExecutionEnvironment(workDir), meta, agent.RestoreSessionConfig{
+			StateDir:          stateDir,
+			CodeWorkerCommand: workerCmd,
+			ForceRealIO:       true,
+		})
+		if err != nil {
+			t.Fatalf("RestoreSessionFromMetaWithConfig: %v", err)
+		}
+		defer sess2.Close()
+
+		out2, err := sess2.ProcessInput(context.Background(), "check restored fsp", nil)
+		if err != nil {
+			t.Fatalf("sess2 ProcessInput: %v", err)
+		}
+		if !strings.Contains(out2, `"restoredFn":true`) || !strings.Contains(out2, `"restoredText":true`) {
+			t.Fatalf("restored worker output = %q, want restoredFn=true and restoredText=true", out2)
+		}
+	})
+
+	t.Run("confined_eacces", func(t *testing.T) {
+		t.Parallel()
+		stateRoot := t.TempDir()
+		if err := os.WriteFile(filepath.Join(stateRoot, "secret.txt"), []byte("HOST_SIDE_SECRET"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		confined, err := execenv.NewConfinedFileEnvironment(stateRoot, "ws")
+		if err != nil {
+			t.Fatalf("NewConfinedFileEnvironment: %v", err)
+		}
+		t.Cleanup(confined.Cleanup)
+		wsRoot := filepath.Join(stateRoot, "ws")
+		if err := os.WriteFile(filepath.Join(wsRoot, "inside.txt"), []byte("inside\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink("../secret.txt", filepath.Join(wsRoot, "link.txt")); err != nil {
+			t.Fatal(err)
+		}
+
+		cellArgs, err := json.Marshal(map[string]string{
+			"code": `
+				let symlinkCode = '';
+				try { fs.readFileSync('link.txt', 'utf8'); } catch (e) { symlinkCode = e.code; }
+				let travCode = '';
+				try { fs.statSync('../../secret.txt'); } catch (e) { travCode = e.code; }
+				let escCode = '';
+				try { fs.readFileSync('/etc/hostname', 'utf8'); } catch (e) { escCode = e.code; }
+				let inside = '';
+				try { inside = fs.readFileSync('inside.txt', 'utf8'); } catch (e) { inside = 'err:' + e.code; }
+				return { symlinkCode, travCode, escCode, inside };
+			`,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		prov := &scriptedProvider{
+			name: "openai",
+			steps: []func(llm.Request) llm.Response{
+				func(req llm.Request) llm.Response {
+					return llm.Response{
+						Provider: "openai",
+						Model:    req.Model,
+						Message: llm.Message{
+							Role: llm.RoleAssistant,
+							Content: []llm.ContentPart{{
+								Kind: llm.ContentToolCall,
+								ToolCall: &llm.ToolCallData{
+									ID: "rc-conf-1", Name: "run_code", Type: "function", Arguments: cellArgs,
+								},
+							}},
+						},
+						Finish: llm.FinishReason{Reason: llm.FinishReasonToolCalls},
+					}
+				},
+				func(req llm.Request) llm.Response {
+					lastMsg := req.Messages[len(req.Messages)-1]
+					var gotText strings.Builder
+					for _, p := range lastMsg.Content {
+						if p.ToolResult != nil {
+							if s, ok := p.ToolResult.Content.(string); ok {
+								gotText.WriteString(s)
+							}
+						}
+					}
+					return scriptedCommunicate(gotText.String())
+				},
+			},
+		}
+		client := llm.NewClient()
+		client.Register(prov)
+		profile := provider.NewOpenAIProfile("gpt-test")
+
+		sess, err := agent.NewSession(client, profile, confined, agent.SessionConfig{
+			StateDir:          t.TempDir(),
+			CodeMode:          true,
+			CodeWorkerCommand: workerCmd,
+			ForceRealIO:       true,
+		})
+		if err != nil {
+			t.Fatalf("NewSession: %v", err)
+		}
+		defer sess.Close()
+		out, err := sess.ProcessInput(context.Background(), "check confinement", nil)
+		if err != nil {
+			t.Fatalf("ProcessInput: %v", err)
+		}
+		for _, want := range []string{`"symlinkCode":"EACCES"`, `"travCode":"EACCES"`, `"escCode":"EACCES"`, `"inside":"inside\n"`} {
+			if !strings.Contains(out, want) {
+				t.Fatalf("confined output = %q, missing %s", out, want)
+			}
+		}
+	})
+}

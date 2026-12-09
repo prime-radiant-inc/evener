@@ -206,6 +206,15 @@ func codeFSEncoding(enc string) (string, error) {
 	return "", &codemode.FSHostError{Code: "EINVAL", Message: "EINVAL: unsupported encoding '" + enc + "' (use utf8, base64, base64url, hex, latin1, binary, ascii, or no encoding for a Buffer)"}
 }
 
+func codeFSReaddirEncoding(enc string) (string, error) {
+	norm := strings.ToLower(strings.TrimSpace(enc))
+	switch norm {
+	case "", "utf8", "utf-8", "buffer":
+		return norm, nil
+	}
+	return "", &codemode.FSHostError{Code: "EINVAL", Message: "EINVAL: unsupported encoding '" + enc + "' (use utf8 or buffer)"}
+}
+
 // FSOp executes one confined Node fs operation from a run_code cell. Reads
 // answer raw un-numbered content through the session's current execution
 // environment and track on the read-before-write rail exactly like the
@@ -313,7 +322,6 @@ func (s *Session) execFSOp(ctx context.Context, req codemodewire.FSCallPayload, 
 		if encErr != nil {
 			return nil, encErr
 		}
-		guard := s.fileReadGuard(env)
 		// Refuse a directory from the stat pre-check, and past the read cap,
 		// before reading a byte.
 		if st, ok := env.(execenv.FileStater); ok {
@@ -376,10 +384,14 @@ func (s *Session) execFSOp(ctx context.Context, req codemodewire.FSCallPayload, 
 				Message: fmt.Sprintf("EFBIG: fs read result encodes to %d bytes, past the %d-byte in-cell reply cap — read it via the read_file or shell tool instead", len(encoded), codemodewire.MaxFrameBytes-4096),
 			}
 		}
-		guard.TrackRead(path)
+		s.trackLiteralReadFile(path)
 		return result, nil
 
 	case "readdir":
+		enc, encErr := codeFSReaddirEncoding(req.Encoding)
+		if encErr != nil {
+			return nil, encErr
+		}
 		if cerr := ctx.Err(); cerr != nil {
 			return nil, &codemode.FSHostError{Code: "ECANCELED", Message: "ECANCELED: " + cerr.Error()}
 		}
@@ -430,7 +442,11 @@ func (s *Session) execFSOp(ctx context.Context, req codemodewire.FSCallPayload, 
 		}
 		out := make([]codeFSDirent, 0, len(entries))
 		for _, e := range entries {
-			out = append(out, codeFSDirentFrom(e))
+			d := codeFSDirentFrom(e)
+			if enc == "buffer" {
+				d.Name = base64.StdEncoding.EncodeToString([]byte(e.Name))
+			}
+			out = append(out, d)
 		}
 		return map[string]any{"entries": out}, nil
 

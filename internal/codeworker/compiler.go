@@ -268,10 +268,9 @@ func CompileCellMappedWithGlobals(code string, nodeGlobals map[string]bool) (str
 	b.WriteString(wsIdent)
 	b.WriteString(") { const __evener_my_cell__ = (globalThis.__evener_active_cell__ = (globalThis.__evener_active_cell__ || 0) + 1); ")
 	if nodeGlobals["require"] {
-		// The lazily created namespace copies own property descriptors instead
-		// of reading values, so a getter member (process.platform) never fires
-		// outside a cell: it would make a host call no reader is attached to.
-		b.WriteString("const __evener_P__ = Promise, __evener_Obj__ = Object, __evener_req__ = globalThis.require; function __evener_ns__(m) { const ns = __evener_Obj__.defineProperties(__evener_Obj__.create(null), __evener_Obj__.getOwnPropertyDescriptors(m)); __evener_Obj__.defineProperty(ns, \"default\", { value: m, enumerable: true, configurable: true, writable: true }); return ns; } function __evener_imp__(s, o) { try { if (o !== undefined && (o === null || typeof o !== \"object\")) throw new TypeError(\"import() options must be an object\"); if (o != null && o.with !== undefined && (o.with === null || typeof o.with !== \"object\" || __evener_Obj__.keys(o.with).length > 0)) throw new TypeError(\"import() attributes are not supported\"); const spec = `${s}`; const m = __evener_req__(spec); const reg = globalThis.__evenerBuiltinModules__; if (reg == null) return __evener_P__.resolve(m); const esmKey = \"esm:\" + spec; if (!__evener_Obj__.prototype.hasOwnProperty.call(reg, esmKey)) reg[esmKey] = __evener_ns__(m); return __evener_P__.resolve(reg[esmKey]); } catch (e) { return __evener_P__.reject(e); } } ")
+		// Dynamic import() resolves built-in ESM namespaces populated by
+		// bootstrap.js in globalThis.__evenerBuiltinModules__["esm:" + spec].
+		b.WriteString("const __evener_P__ = Promise, __evener_Obj__ = Object, __evener_req__ = globalThis.require; function __evener_imp__(s, o) { try { if (o !== undefined && (o === null || typeof o !== \"object\")) throw new TypeError(\"import() options must be an object\"); if (o != null && o.with !== undefined && (o.with === null || typeof o.with !== \"object\" || __evener_Obj__.keys(o.with).length > 0)) throw new TypeError(\"import() attributes are not supported\"); const spec = `${s}`; const m = __evener_req__(spec); const reg = globalThis.__evenerBuiltinModules__; const esmKey = \"esm:\" + spec; if (reg != null && __evener_Obj__.prototype.hasOwnProperty.call(reg, esmKey)) return __evener_P__.resolve(reg[esmKey]); return __evener_P__.resolve(m); } catch (e) { return __evener_P__.reject(e); } } ")
 	}
 	b.WriteString("return (async function() {\nvar __evener_pending_ret__ = false;\nfunction __evener_ret__(v) { __evener_pending_ret__ = v != null && (typeof v === \"object\" || typeof v === \"function\") && typeof v.then === \"function\"; return v; }\nwith (")
 	b.WriteString(wsIdent)
@@ -709,24 +708,8 @@ func (e *cellEditor) rewriteVarDecl(stmt *gotreesitter.Node, inBlock, topLevel b
 			continue
 		}
 		if topLevel && kind == "const" {
-			switch e.classifyBuiltinConstDecl(nameNode, valNode) {
-			case builtinDeclDrop:
-				// `const fs = require('fs')` re-binds a name the runtime global
-				// already provides: drop the declarator without polluting the snapshot.
-				dStart, dEnd := e.span(decl)
-				e.addEdit(dStart, dEnd, "void 0"+strings.Repeat("\n", strings.Count(e.code[dStart:dEnd], "\n")))
-				continue
-			case builtinDeclEvalAndDrop:
-				dStart, dEnd := e.span(decl)
-				valStart, valEnd := e.span(valNode)
-				if dStart >= 0 && dStart <= valStart && valStart <= valEnd && valEnd <= dEnd {
-					e.addEdit(dStart, valStart, "void ("+strings.Repeat("\n", strings.Count(e.code[dStart:valStart], "\n")))
-					e.addEdit(valEnd, dEnd, strings.Repeat("\n", strings.Count(e.code[valEnd:dEnd], "\n"))+")")
-					continue
-				}
-			case builtinDeclCellLocal:
-				rawName := nameNode.Text(e.wrapped)
-				e.recordCellLocal(rawName, decodeJSIdent(rawName))
+			if rawName, decoded, ok := e.classifyBuiltinConstDecl(nameNode, valNode); ok {
+				e.recordCellLocal(rawName, decoded)
 				continue
 			}
 		}
@@ -877,6 +860,37 @@ func (e *cellEditor) builtinResolvedModuleExpr(node *gotreesitter.Node) (builtin
 	return mod, true, ok
 }
 
+func (e *cellEditor) isValidAwaitDynamicImport(node *gotreesitter.Node) bool {
+	node = unparenthesized(node, e.lang)
+	if !e.nodeGlobals["require"] || node == nil || node.Type(e.lang) != "await_expression" {
+		return false
+	}
+	inner := unparenthesized(firstNamedChild(node, e.lang), e.lang)
+	if inner == nil || inner.Type(e.lang) != "call_expression" {
+		return false
+	}
+	fn := inner.ChildByFieldName("function", e.lang)
+	if fn == nil || fn.Type(e.lang) != "import" {
+		return false
+	}
+	args := inner.ChildByFieldName("arguments", e.lang)
+	if args == nil {
+		return false
+	}
+	count := 0
+	for i := range args.NamedChildCount() {
+		ch := args.NamedChild(i)
+		if ch == nil || ch.IsExtra() {
+			continue
+		}
+		if ch.Type(e.lang) == "spread_element" {
+			return false
+		}
+		count++
+	}
+	return count >= 1 && count <= 2
+}
+
 func (e *cellEditor) collectDynamicImportEdits(node *gotreesitter.Node, record func(start, end int, text string)) {
 	if !e.nodeGlobals["require"] || node == nil || node.IsExtra() {
 		return
@@ -932,28 +946,23 @@ func (e *cellEditor) rewriteSubtreeDynamicImports(stmt *gotreesitter.Node, baseS
 	return applySpanEdits(raw, localEdits)
 }
 
-type builtinDeclAction uint8
-
-const (
-	builtinDeclNone builtinDeclAction = iota
-	builtinDeclDrop
-	builtinDeclEvalAndDrop
-	builtinDeclCellLocal
-)
-
-// classifyBuiltinConstDecl classifies a top-level const declarator targeting a
-// reserved runtime global: drop when equivalent to require(), evaluate-and-drop
-// when equivalent to await import() (.default or member), or bind cell-locally
-// when await import() produces a distinct ESM namespace carrying .default.
-func (e *cellEditor) classifyBuiltinConstDecl(nameNode, valNode *gotreesitter.Node) builtinDeclAction {
+// classifyBuiltinConstDecl recognizes a top-level const declarator binding an
+// optional Node global to a built-in require() or await import() expression,
+// returning the local identifier to declare cell-locally so the binding
+// shadows any inherited workspace entry without writing onto __evener_ws__.
+func (e *cellEditor) classifyBuiltinConstDecl(nameNode, valNode *gotreesitter.Node) (rawName, decoded string, ok bool) {
 	valNode = unparenthesized(valNode, e.lang)
 	if valNode == nil {
-		return builtinDeclNone
+		return "", "", false
 	}
 	if nameNode.Type(e.lang) == "identifier" {
-		decoded := decodeJSIdent(nameNode.Text(e.wrapped))
+		rawName = nameNode.Text(e.wrapped)
+		decoded = decodeJSIdent(rawName)
 		if !e.isReservedWorkspaceGlobal(decoded) {
-			return builtinDeclNone
+			return "", "", false
+		}
+		if isOptionalNodeGlobalName(decoded) && decoded != "require" && e.isValidAwaitDynamicImport(valNode) {
+			return rawName, decoded, true
 		}
 		call, member, hasMember := valNode, "", false
 		switch valNode.Type(e.lang) {
@@ -961,86 +970,87 @@ func (e *cellEditor) classifyBuiltinConstDecl(nameNode, valNode *gotreesitter.No
 			obj := valNode.ChildByFieldName("object", e.lang)
 			prop := valNode.ChildByFieldName("property", e.lang)
 			if obj == nil || prop == nil {
-				return builtinDeclNone
+				return "", "", false
 			}
 			call, member, hasMember = obj, decodeJSIdent(prop.Text(e.wrapped)), true
 		case "subscript_expression":
 			obj := valNode.ChildByFieldName("object", e.lang)
 			idx := valNode.ChildByFieldName("index", e.lang)
 			if obj == nil || idx == nil || idx.Type(e.lang) != "string" {
-				return builtinDeclNone
+				return "", "", false
 			}
 			m, ok := moduleFromLiteral(idx.Text(e.wrapped))
 			if !ok {
-				return builtinDeclNone
+				return "", "", false
 			}
 			call, member, hasMember = obj, m, true
 		}
 		mod, isAwaitImport, ok := e.builtinResolvedModuleExpr(call)
 		if !ok {
-			return builtinDeclNone
+			return "", "", false
 		}
 		if isAwaitImport {
 			if !hasMember {
-				if decoded == mod.global && isOptionalNodeGlobalName(decoded) {
-					return builtinDeclCellLocal
-				}
-				return builtinDeclNone
+				return "", "", false
 			}
 			if member == "default" && !mod.globalIsMember && decoded == mod.global {
-				return builtinDeclEvalAndDrop
+				return rawName, decoded, true
 			}
 			if mod.matchesGlobal(decoded, member) {
-				return builtinDeclEvalAndDrop
+				return rawName, decoded, true
 			}
-			return builtinDeclNone
+			return "", "", false
 		}
 		if mod.matchesGlobal(decoded, member) {
-			return builtinDeclDrop
+			return rawName, decoded, true
 		}
-		return builtinDeclNone
+		return "", "", false
 	}
 	if nameNode.Type(e.lang) == "object_pattern" {
 		mod, isAwaitImport, ok := e.builtinResolvedModuleExpr(valNode)
 		if !ok {
-			return builtinDeclNone
+			return "", "", false
 		}
 		bound := soleNamedChild(nameNode)
 		if bound == nil {
-			return builtinDeclNone
+			return "", "", false
 		}
 		switch bound.Type(e.lang) {
 		case "shorthand_property_identifier_pattern":
+			rawName = bound.Text(e.wrapped)
+			decoded = decodeJSIdent(rawName)
 			if mod.globalIsMember && e.isReservedWorkspaceGlobal(mod.global) &&
-				decodeJSIdent(bound.Text(e.wrapped)) == mod.global {
-				if isAwaitImport {
-					return builtinDeclEvalAndDrop
-				}
-				return builtinDeclDrop
+				decoded == mod.global {
+				return rawName, decoded, true
 			}
 		case "pair_pattern":
 			if !isAwaitImport || mod.globalIsMember || !e.isReservedWorkspaceGlobal(mod.global) {
-				return builtinDeclNone
+				return "", "", false
 			}
 			key := bound.ChildByFieldName("key", e.lang)
 			val := bound.ChildByFieldName("value", e.lang)
-			if key == nil || val == nil || val.Type(e.lang) != "identifier" || decodeJSIdent(val.Text(e.wrapped)) != mod.global {
-				return builtinDeclNone
+			if key == nil || val == nil || val.Type(e.lang) != "identifier" {
+				return "", "", false
+			}
+			rawName = val.Text(e.wrapped)
+			decoded = decodeJSIdent(rawName)
+			if decoded != mod.global {
+				return "", "", false
 			}
 			switch key.Type(e.lang) {
 			case "property_identifier":
 				if decodeJSIdent(key.Text(e.wrapped)) == "default" {
-					return builtinDeclEvalAndDrop
+					return rawName, decoded, true
 				}
 			case "string":
 				k, ok := moduleFromLiteral(key.Text(e.wrapped))
 				if ok && k == "default" {
-					return builtinDeclEvalAndDrop
+					return rawName, decoded, true
 				}
 			}
 		}
 	}
-	return builtinDeclNone
+	return "", "", false
 }
 
 func (e *cellEditor) rewriteForVarInit(stmt *gotreesitter.Node) error {
@@ -1311,6 +1321,8 @@ func (e *cellEditor) rewriteImportStatement(stmt *gotreesitter.Node) error {
 			if !mod.matchesGlobal(decoded, spec.imported) {
 				return reservedGlobalBindingError{name: decoded}
 			}
+			e.recordCellLocal(spec.local, decoded)
+			hoistParts = append(hoistParts, "("+spec.local+" = globalThis.require('"+mod.module+"')"+spec.access+")")
 			continue
 		}
 		hoistParts = append(hoistParts, "("+wsIdent+"."+spec.local+" = require('"+mod.module+"')"+spec.access+")")
