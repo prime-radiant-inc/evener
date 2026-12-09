@@ -574,6 +574,13 @@ func ProjectEntryParts(turnID string, entryIndex int, turn schema.Turn, reg *Too
 		}
 		return nil, nil
 	case schema.TurnCompletion:
+		// A status-only completion renders nothing (the native shape). A
+		// completion carrying a message is the explanation of an unconfirmed
+		// outcome - the only account of the settle that survives a reload -
+		// so it renders as the turn's uncertain-outcome row.
+		if item, ok := CompletionItem(turnID, entryIndex, turn); ok {
+			return []appwire.ThreadItem{item}, []int{0}
+		}
 		return nil, nil
 	case schema.TurnReopen:
 		// These set the turn's status; they display nothing.

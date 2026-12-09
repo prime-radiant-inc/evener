@@ -58,18 +58,19 @@ func NewSessionScratch(base, workspaceRoot string) (*SessionScratch, error) {
 	if err != nil {
 		return nil, fmt.Errorf("sandbox: create session scratch: %w", err)
 	}
+	dispose := func(cause error) (*SessionScratch, error) {
+		_ = removeTree(dir)
+		return nil, cause
+	}
 	if err := os.Chmod(dir, 0o700); err != nil {
-		_ = os.RemoveAll(dir)
-		return nil, fmt.Errorf("sandbox: secure session scratch: %w", err)
+		return dispose(fmt.Errorf("sandbox: secure session scratch: %w", err))
 	}
 	lease, contended, err := acquireScratchLease(filepath.Join(dir, sessionScratchLeaseName))
 	if err != nil {
-		_ = os.RemoveAll(dir)
-		return nil, fmt.Errorf("sandbox: acquire session scratch lease: %w", err)
+		return dispose(fmt.Errorf("sandbox: acquire session scratch lease: %w", err))
 	}
 	if contended {
-		_ = os.RemoveAll(dir)
-		return nil, errors.New("sandbox: new session scratch lease is already held")
+		return dispose(errors.New("sandbox: new session scratch lease is already held"))
 	}
 	return &SessionScratch{Dir: dir, base: cleanBase, lease: lease}, nil
 }

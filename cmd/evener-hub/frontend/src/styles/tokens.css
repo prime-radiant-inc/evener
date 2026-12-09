@@ -414,6 +414,9 @@ body {
   --font-size-caption: calc(12px * var(--font-scale)); /* timestamps, meta */
   --font-size-ui: calc(13px * var(--font-scale)); /* dense chrome: rail rows, status row, tables, chips, controls */
   --font-size-body: calc(15px * var(--font-scale)); /* composer, forms, settings values */
+  /* Activity labels follow the reader's scale without the phone field-size floor. */
+  --font-size-activity: calc(15px * var(--font-scale));
+  --font-transcript-activity: italic var(--font-weight-regular) var(--font-size-activity) / var(--line-height-ui) var(--font-sans);
   --font-size-prose: calc(16px * var(--font-scale)); /* compact reading text in either viewport */
   --line-height-prose: calc(1.45 * var(--density-scale, 1));
   --font-size-pane-title: calc(20px * var(--font-scale)); /* pane/sheet/dialog titles: sentence case, semibold */

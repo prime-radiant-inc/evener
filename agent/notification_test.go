@@ -1024,6 +1024,10 @@ func TestNotification_BreakerFiresUnderSustainedNotifications(t *testing.T) {
 	adapter := &sustainedNotificationAdapter{name: "openai", t: t, ceil: 60}
 	c.Register(adapter)
 	sess := newSession(t, withClient(c), withDir(dir), withConfig(SessionConfig{}))
+	wireGoalClassifier(sess,
+		goal.ProgressVerdict{Status: goal.ProgressStalled, Evidence: "no progress under notifications", NextStep: "try another approach", ImpedimentKey: "notif_stall"},
+		goal.ProgressVerdict{Status: goal.ProgressStalled, Evidence: "persistent stall under notifications", ImpedimentKey: "notif_stall"},
+	)
 	adapter.sess = sess
 	collect := drainEvents(sess)
 
@@ -1040,16 +1044,16 @@ func TestNotification_BreakerFiresUnderSustainedNotifications(t *testing.T) {
 		t.Fatal("goal snapshot missing after run")
 	}
 	if snap.Status != goal.StatusBlocked {
-		t.Fatalf("goal status = %q (iterations=%d, streak=%d), want %q — the no-progress breaker did not fire; the goal looped under sustained notifications",
+		t.Fatalf("goal status = %q (iterations=%d, streak=%d), want %q — the progress evaluator did not block; the goal looped under sustained notifications",
 			snap.Status, snap.Iterations, snap.NoProgressStreak, goal.StatusBlocked)
 	}
-	if snap.StopReason != "no progress" {
-		t.Fatalf("goal stop reason = %q, want %q (the breaker, not an error/ceiling, must terminate the goal)", snap.StopReason, "no progress")
+	if snap.StopReason != "persistent stall under notifications" {
+		t.Fatalf("goal stop reason = %q, want concrete impediment from progress evaluator", snap.StopReason)
 	}
-	// The breaker fires at NeverProgressedLimit (the goal never progresses); it must
-	// not run unbounded. Iterations counts folded continuations, one per breaker step.
-	if snap.Iterations != goal.NeverProgressedLimit {
-		t.Fatalf("goal Iterations = %d, want %d (one fold per continuation up to the breaker)", snap.Iterations, goal.NeverProgressedLimit)
+	// Turn ProgressCheckNonMutatingTurns triggers intervention; the next continuation blocks.
+	wantIters := goal.ProgressCheckNonMutatingTurns + 1
+	if snap.Iterations != wantIters {
+		t.Fatalf("goal Iterations = %d, want %d (one fold per continuation up to intervention + block)", snap.Iterations, wantIters)
 	}
 
 	sess.Close()

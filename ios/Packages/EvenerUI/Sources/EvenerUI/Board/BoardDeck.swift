@@ -1,4 +1,3 @@
-import AppWireTypes
 import EvenerCore
 import EvenerDesign
 import SwiftUI
@@ -7,10 +6,7 @@ import SwiftUI
 // on. Both are named NeedsYouCard.
 private typealias DeckCard = EvenerCore.NeedsYouCard
 
-/// Needs you: the sessions waiting for the person, as a deck of cards, each
-/// answered where it lies. A card shows at once from the Board row's facts,
-/// and its buttons come alive when the deck's card says it is answerable.
-/// When one resolves, the next slides up.
+/// The sessions waiting for the person. Questions and approvals open their conversation.
 struct BoardDeck: View {
     let hub: HubScope
     /// Whether to say so when nothing needs the person. The Board leaves the
@@ -30,7 +26,10 @@ struct BoardDeck: View {
                 ForEach(cards) { card in
                     BoardDeckCard(
                         card: card,
-                        open: { app.router.open(card.ref) },
+                        open: {
+                            if card.row.state == .approval { app.router.openApproval(card.ref) }
+                            else { app.router.open(card.ref) }
+                        },
                         resolved: { resolvedHere += 1 }
                     )
                     .padding(.horizontal, Metrics.pageMargin)
@@ -64,13 +63,16 @@ private struct BoardDeckCard: View {
     var body: some View {
         Group {
             switch card.row.state {
-            case .question:
-                QuestionCard(card: card, open: open, resolved: resolved)
-            case .approval:
-                ApprovalCard(card: card, open: open, resolved: resolved)
+            case .question, .awaitingAnswer, .approval:
+                CardSurface(row: card.row, open: open) {
+                    EmptyView()
+                } actions: {
+                    EmptyView()
+                }
+                .accessibilityIdentifier(card.row.state == .approval ? "board.card.approvalSummary" : "board.card.questionSummary")
             case .failed:
                 FailedCard(card: card, open: open, resolved: resolved)
-            case .awaitingAnswer, .warning, .restartNeeded, .working, .idle, .shutDown:
+            case .warning, .restartNeeded, .working, .idle, .shutDown:
                 // Nothing to press: the card says why, and opens.
                 CardSurface(row: card.row, open: open) {
                     CardReason(row: card.row)
@@ -125,236 +127,6 @@ private struct CardReason: View {
     }
 }
 
-// MARK: A question
-
-/// A question with its options as buttons. A tap only chooses: one option
-/// for a question with one answer, any for one whose options combine. Send
-/// sends, because an answer cannot be taken back. A session that asked
-/// several questions shows them one after another.
-private struct QuestionCard: View {
-    let card: DeckCard
-    let open: () -> Void
-    let resolved: () -> Void
-
-    var body: some View {
-        let row = card.row
-        // The live question, once the session's thread has been read; the
-        // Board row's copy of it until then.
-        let asked = card.question
-        let chosen = Self.labels(card.answer)
-        // One list under both, keyed by label, so a button keeps its
-        // identity when the live question takes over from the row's.
-        let options = asked?.options ?? (row.question?.options ?? []).map { AskOption(label: $0, detail: "") }
-        CardSurface(row: row, open: open) {
-            if let count = row.question?.count, count > 1 {
-                QuestionCount(count: count, header: asked?.header)
-            }
-        } actions: {
-            VStack(alignment: .leading, spacing: 8) {
-                if let text = asked?.question ?? row.question?.text, !text.isEmpty {
-                    QuestionProse(question: text, why: asked?.why, fallback: asked?.ifUnanswered)
-                        .sessionMarkdownLinks(scope: card.scope, fromBoard: true)
-                } else {
-                    CardReason(row: row)
-                }
-                ForEach(options, id: \.label) { option in
-                    let isOn = chosen.contains(option.label)
-                    Button {
-                        card.choose(option)
-                    } label: {
-                        OptionLabel(option: option, isOn: isOn, multiSelect: asked?.multiSelect == true)
-                    }
-                    .buttonStyle(.option)
-                    .disabled(!card.isAnswerable)
-                    .accessibilityAddTraits(isOn ? .isSelected : [])
-                    .accessibilityIdentifier("board.card.option")
-                }
-
-                ViewThatFits(in: .horizontal) {
-                    HStack(spacing: 8) {
-                        customAnswer.fixedSize()
-                        Spacer(minLength: 0)
-                        sendAnswer.fixedSize()
-                    }
-                    VStack(alignment: .leading, spacing: 4) {
-                        sendAnswer
-                        customAnswer
-                    }
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-            }
-        }
-    }
-
-    private var customAnswer: some View {
-        Button(action: open) {
-            Text("Write an answer", comment: "Opens the conversation to answer in the person's own words.")
-                .textStyle(.supporting)
-                .foregroundStyle(Theme.ink)
-                .frame(minHeight: Metrics.minimumTarget)
-        }
-        .buttonStyle(.plain)
-        .accessibilityIdentifier("board.card.somethingElse")
-    }
-
-    private var sendAnswer: some View {
-        Button(action: send) {
-            if (card.row.question?.count ?? 1) > 1 {
-                Text("Send answers", comment: "Button that sends the answers to a session's questions.")
-            } else {
-                Text("Send answer", comment: "Button that sends the answer to a question.")
-            }
-        }
-        .buttonStyle(.ink)
-        .disabled(!card.isAnswerable || Self.labels(card.answer).isEmpty)
-        .accessibilityIdentifier("board.card.send")
-    }
-
-    private static func labels(_ answer: AskAnswer?) -> [String] {
-        if case .option(let labels)? = answer?.resolution { labels } else { [] }
-    }
-
-    private func send() {
-        switch card.sendAnswers() {
-        case .sent: resolved()
-        // Another question waits that the card has not shown; the
-        // conversation shows them all.
-        case .notReady: open()
-        case .stale, .failed: break
-        }
-    }
-}
-
-/// Says that a session asked more than one question, and which one this is.
-private struct QuestionCount: View {
-    let count: Int
-    let header: String?
-
-    var body: some View {
-        Group {
-            if let header, !header.isEmpty {
-                Text(
-                    "\(count) questions · \(header)",
-                    comment: "Caption on a question card when the session asked several. The placeholders are how many, and the heading of the one on show.")
-            } else {
-                Text("\(count) questions", comment: "Caption on a question card when the session asked several.")
-            }
-        }
-        .textStyle(.caption)
-        .foregroundStyle(Theme.inkTertiary)
-    }
-}
-
-/// An option's label: what it says, what it means when the agent explained
-/// it, and a mark that fills when it is chosen: round for one answer, square
-/// for several, as in the conversation's question dock.
-private struct OptionLabel: View {
-    let option: AskOption
-    let isOn: Bool
-    let multiSelect: Bool
-
-    var body: some View {
-        HStack(alignment: .firstTextBaseline, spacing: 10) {
-            Image(systemName: isOn ? "checkmark.\(shape).fill" : shape)
-                .foregroundStyle(isOn ? Theme.accentInk : Theme.inkTertiary)
-                .accessibilityHidden(true)
-            VStack(alignment: .leading, spacing: 2) {
-                Text(verbatim: option.label)
-                if !option.detail.isEmpty {
-                    Text(verbatim: option.detail)
-                        .textStyle(.supporting)
-                        .foregroundStyle(Theme.inkSecondary)
-                }
-                if option.recommended {
-                    Text("Recommended", comment: "Marks the option the agent recommends.")
-                        .textStyle(.caption)
-                        .foregroundStyle(Theme.inkTertiary)
-                }
-            }
-        }
-    }
-
-    private var shape: String { multiSelect ? "square" : "circle" }
-}
-
-// MARK: An approval
-
-/// What the sandbox blocked, with Allow and Deny.
-private struct ApprovalCard: View {
-    let card: DeckCard
-    let open: () -> Void
-    let resolved: () -> Void
-
-    var body: some View {
-        let row = card.row
-        let request = card.approval
-        CardSurface(row: row, open: open) {
-            if let request {
-                ApprovalDetail(words: ApprovalWords(request))
-            } else if let approval = row.approval {
-                VStack(alignment: .leading, spacing: 6) {
-                    Group {
-                        if approval.tool.isEmpty {
-                            Text("Blocked by the sandbox", comment: "Says an approval is for something the sandbox blocked.")
-                        } else {
-                            Text(
-                                "The sandbox blocked \(Text(verbatim: approval.tool).font(.system(.subheadline, design: .monospaced)))",
-                                comment: "Says which tool an approval is for. The placeholder is the tool's name.")
-                        }
-                    }
-                    .textStyle(.supporting)
-                    .foregroundStyle(Theme.inkSecondary)
-                    if !approval.target.isEmpty {
-                        Text(verbatim: approval.target)
-                            .textStyle(.code)
-                            .foregroundStyle(Theme.ink)
-                    }
-                }
-            } else {
-                CardReason(row: row)
-            }
-        } actions: {
-            if let request { actions(for: request) }
-        }
-    }
-
-    private func actions(for request: SandboxEscalationRequested) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
-            BoardAdaptiveRow {
-                Button {
-                    decide(request, approve: false)
-                } label: {
-                    Text("Deny", comment: "Button that denies an approval.")
-                        .frame(maxWidth: .infinity)
-                }
-                .buttonStyle(.quiet)
-                .accessibilityIdentifier("board.card.deny")
-                Button {
-                    decide(request, approve: true)
-                } label: {
-                    Text("Allow", comment: "Button that allows an approval.")
-                        .frame(maxWidth: .infinity)
-                }
-                .buttonStyle(.ink)
-                .accessibilityIdentifier("board.card.allow")
-            }
-            .disabled(!card.isAnswerable)
-            if card.scope?.approvals.unconfirmed == true {
-                Text(
-                    "The hub didn't confirm that. Allow or deny again.",
-                    comment: "Shown under Allow and Deny when the last decision's outcome is unknown.")
-                    .textStyle(.caption)
-                    .foregroundStyle(Theme.inkSecondary)
-            }
-        }
-    }
-
-    private func decide(_ request: SandboxEscalationRequested, approve: Bool) {
-        Task {
-            if await card.resolve(request, approve: approve) { resolved() }
-        }
-    }
-}
 
 // MARK: A failed turn
 

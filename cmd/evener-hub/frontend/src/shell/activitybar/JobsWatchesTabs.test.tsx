@@ -68,7 +68,8 @@ test("jobs show supplied terminal status and have no invented transcript action"
   expect(screen.getByText("real status")).toBeTruthy();
   const row = screen.getByText("real status").closest("[aria-description]");
   expect(row?.getAttribute("aria-description")).toBe("Command failed");
-  expect(row?.querySelector("[data-activity-meta]")?.getAttribute("data-failed")).toBe("true");
+  // The strip states the failed word visibly, in the row's own status voice.
+  expect(row?.querySelector("[data-activity-word]")?.textContent).toBe("Command failed");
   expect(screen.queryByRole("button", { name: /real status/ })).toBeNull();
 });
 test("job history uses its direct-session summary and waits for unknown totals", async () => {

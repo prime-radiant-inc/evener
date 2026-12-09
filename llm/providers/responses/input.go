@@ -10,26 +10,44 @@ import (
 	"primeradiant.com/evener/llm/providers/internal/openaichat"
 )
 
-func toResponsesResponseFormat(rf llm.ResponseFormat, structured bool) any {
+func toResponsesResponseFormat(rf llm.ResponseFormat, structured bool) (any, string, error) {
 	switch strings.ToLower(strings.TrimSpace(rf.Type)) {
 	case "", "text":
-		return nil
+		return nil, "", nil
 	case "json":
-		return map[string]any{"type": "json"}
+		return map[string]any{"type": "json"}, "", nil
 	case "json_schema":
 		if !structured {
-			return map[string]any{"type": "json_object"}
+			if !rf.NegotiateStrict {
+				if err := openaichat.CheckAcyclicSchema(rf.JSONSchema, ""); err != nil {
+					return nil, "", err
+				}
+				return map[string]any{"type": "json_object"}, "", nil
+			}
+			instr, err := openaichat.JSONObjectFallbackInstruction(rf.JSONSchema)
+			if err != nil {
+				return nil, "", err
+			}
+			return map[string]any{"type": "json_object"}, instr, nil
+		}
+		if err := openaichat.CheckAcyclicSchema(rf.JSONSchema, ""); err != nil {
+			return nil, "", err
+		}
+		schema := rf.JSONSchema
+		strict := rf.Strict
+		if rf.NegotiateStrict {
+			schema, strict = openaichat.NegotiateJSONSchema(rf.JSONSchema)
 		}
 		// Responses API requires a name for json_schema output and expects the
 		// actual JSON Schema under "schema".
 		return map[string]any{
 			"type":   "json_schema",
 			"name":   "output",
-			"schema": rf.JSONSchema,
-			"strict": rf.Strict,
-		}
+			"schema": schema,
+			"strict": strict,
+		}, "", nil
 	default:
-		return nil
+		return nil, "", nil
 	}
 }
 
@@ -147,17 +165,18 @@ func toResponsesTools(tools []llm.ToolDefinition, capsStrict, stated, responsesL
 // toChatCompletionsToolChoice); sending the nested shape to /v1/responses is
 // rejected with "missing required parameter: 'tool_choice.name'".
 func toResponsesToolChoice(tc llm.ToolChoice) (any, error) {
-	switch strings.ToLower(strings.TrimSpace(tc.Mode)) {
-	case "", "auto":
+	mode, err := llm.NormalizeToolChoice(tc)
+	if err != nil {
+		return nil, err
+	}
+	switch mode {
+	case "auto":
 		return "auto", nil
 	case "none":
 		return "none", nil
 	case "required":
 		return "required", nil
 	case "named":
-		if strings.TrimSpace(tc.Name) == "" {
-			return nil, &llm.ConfigurationError{Message: "tool_choice mode=named requires name"}
-		}
 		return map[string]any{"type": "function", "name": tc.Name}, nil
 	default:
 		// Backward-compatible: some callers may have used an unspecified mode to force

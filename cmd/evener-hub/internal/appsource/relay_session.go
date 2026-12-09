@@ -3,7 +3,7 @@ package appsource
 import (
 	"context"
 	"encoding/json"
-	"sort"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -999,7 +999,7 @@ func (s *relaySession) recoveryReadPlanLocked() []appwire.ThreadReadParams {
 			}
 		}
 	}
-	sort.Strings(keys)
+	slices.Sort(keys)
 	for _, key := range keys {
 		params := relayMetadataReadParams(demanded[key].Params)
 		params.Subscribe = true

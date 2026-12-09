@@ -5,7 +5,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
-	"sort"
+	"slices"
 	"strings"
 )
 
@@ -82,7 +82,7 @@ func scriptShellFiles(a *audit) []string {
 	}); err != nil {
 		a.Fatalf("walk scripts/: %v", err)
 	}
-	sort.Strings(paths)
+	slices.Sort(paths)
 	return paths
 }
 
@@ -115,7 +115,7 @@ func noScriptCreatesScratchOutsideTMPDIR(a *audit) {
 			offenders = append(offenders, fmt.Sprintf("%s:%d: %s", path, i+1, trimmed))
 		}
 	}
-	sort.Strings(offenders)
+	slices.Sort(offenders)
 	for _, o := range offenders {
 		a.Errorf("this mktemp ignores TMPDIR on macOS, so the wave's per-suite isolation "+
 			"and its leftover check both miss what it creates; give it an explicit "+
@@ -157,7 +157,7 @@ func scratchDirSubstitutionDoesNotSwallowFailure(a *audit) {
 			}
 		}
 	}
-	sort.Strings(swallowed)
+	slices.Sort(swallowed)
 	for _, o := range swallowed {
 		a.Errorf("scratch_dir reports failure by exiting, which a command substitution "+
 			"swallows — the caller would continue with an empty path. Call it as a "+
@@ -329,13 +329,13 @@ func noScriptFeedsVariableToRecursiveDelete(a *audit) {
 	// user's shell, where a clobbered delete would be someone else's home.
 	allPaths := append([]string{"install.sh"}, paths...)
 	offenders, unreadable, counts := recursiveDeleteOffenders(a, allPaths, recursiveDeleteAllowedLines)
-	sort.Strings(offenders)
+	slices.Sort(offenders)
 	for _, o := range offenders {
 		a.Errorf("this recursive delete takes a variable a caller can clobber (kata 5hs2 "+
 			"deleted a home directory this way); mint scratch with `scratch_dir <var> <prefix>` "+
 			"and reclaim it with the no-argument `scratch_rm` from scripts/lib/scratch-lib.sh:\n  %s", o)
 	}
-	sort.Strings(unreadable)
+	slices.Sort(unreadable)
 	for _, o := range unreadable {
 		a.Errorf(recursiveDeleteUnreadableReason, o)
 	}

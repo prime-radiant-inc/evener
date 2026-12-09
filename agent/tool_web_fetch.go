@@ -18,6 +18,7 @@ import (
 	"primeradiant.com/evener/agent/internal/cheapmodel"
 	"primeradiant.com/evener/agent/internal/mdfence"
 	"primeradiant.com/evener/agent/internal/runetrim"
+	"primeradiant.com/evener/internal/shorthash"
 	"primeradiant.com/evener/llm"
 )
 
@@ -34,7 +35,7 @@ const (
 
 // webFetchCacheKey returns a deterministic 16-char hex key for a URL.
 func webFetchCacheKey(rawURL string) string {
-	return nonProjectHash(rawURL)
+	return shorthash.Sum([]byte(rawURL))
 }
 
 // htmlToMarkdown converts an HTML string to markdown, prepending a non-empty
@@ -397,11 +398,15 @@ func (s *Session) webFetchWithRuntime(ctx context.Context, rawURL string, questi
 
 	cheapResp, err := s.cheap.Complete(ctx, p, cheapReq)
 	if err != nil {
-		if errors.Is(err, cheapmodel.ErrAllModelsRefused) {
+		if errors.Is(err, cheapmodel.ErrAllModelsRefused) || errors.Is(err, llm.ErrToolsForbidden) {
+			fallbackReason := "both_models_refused"
+			if errors.Is(err, llm.ErrToolsForbidden) {
+				fallbackReason = "tools_forbidden"
+			}
 			fallbackContent, truncated := truncateWebFetchContent(readableContent, webFetchRawFallbackMaxContent)
 			result := map[string]any{
 				"fallback":          "raw",
-				"fallback_reason":   "both_models_refused",
+				"fallback_reason":   fallbackReason,
 				"content":           fallbackContent,
 				"content_source":    "raw",
 				"content_truncated": truncated,

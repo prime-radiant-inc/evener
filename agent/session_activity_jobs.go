@@ -75,7 +75,7 @@ func (read *sessionActivityRead) prepareSources(ctx context.Context, walk *sessi
 		if controller != nil {
 			controller.mu.Unlock()
 		}
-		sort.Strings(walk.Owners)
+		slices.Sort(walk.Owners)
 		for _, owner := range walk.Owners {
 			path := filepath.Join(jobsDir(read.stateDir, owner), "jobs.jsonl")
 			info, err := os.Stat(path)
@@ -288,7 +288,7 @@ func (read *sessionActivityRead) refreshWarmSources(ctx context.Context, owners 
 	if len(ordered) == 0 {
 		return false, nil, nil
 	}
-	sort.Strings(ordered)
+	slices.Sort(ordered)
 	// Start after the previous admitted source so a growing journal cannot
 	// consume every summary budget while another established source waits.
 	start := sort.SearchStrings(ordered, read.index.summaryOwner)

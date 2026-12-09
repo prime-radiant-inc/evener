@@ -628,12 +628,7 @@ export function findHits(rows: readonly TranscriptBodyRow[], query: string, view
             }
           : { opens: [key] };
     } else if (groupId !== undefined)
-      placement = groupedSystemNoticePlacement(
-        entry.item,
-        groupId,
-        (rendered) => readable(rendered).includes(needle),
-        ignoreGroupBaseline,
-      );
+      placement = groupedSystemNoticePlacement(entry.item, groupId, ignoreGroupBaseline);
     // A thought opens its own row; no other rule applies to it. The row plan
     // has already decided this notice's grouping, so a standalone notice's
     // disclosure is read off the item the row renders.

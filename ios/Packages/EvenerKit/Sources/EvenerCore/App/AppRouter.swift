@@ -56,15 +56,18 @@ public enum ConversationPush: Hashable, Sendable {
 /// Categories and the items they open share the inspector's navigation stack.
 public enum InspectorPage: Hashable, Sendable {
     case task(ref: String, id: Int)
-    case overview(ref: String, section: OverviewSection?)
+    case watch(ref: String, id: String, recorded: WatchToolResult? = nil)
+    case overview(ref: String, section: OverviewSection?, taskID: Int? = nil)
     case conversation(ConversationPush)
 
     /// The resumed conversation has its own job IDs, transcript rows, and working files.
     fileprivate func followingResume(from source: String, to destination: String) -> Self? {
         switch self {
         case .task(let ref, _) where ref == source: nil
+        case .watch(let ref, _, _) where ref == source: nil
         case let .conversation(.session(ref)): .conversation(.session(ref: ref == source ? destination : ref))
-        case let .overview(ref, section): .overview(ref: ref == source ? destination : ref, section: section)
+        case let .overview(ref, section, taskID):
+            .overview(ref: ref == source ? destination : ref, section: section, taskID: ref == source ? nil : taskID)
         case let .conversation(.delegate(ref)): .conversation(.delegate(ref: ref == source ? destination : ref))
         case let .conversation(.jobLog(ref, _)) where ref == source: nil
         case let .conversation(.evidence(ref, _)) where ref == source: nil
@@ -85,6 +88,8 @@ public enum InspectorPage: Hashable, Sendable {
 @Observable
 public final class AppRouter {
     private var selection: String?
+    /// A Board approval summary asks the selected transcript to reveal its live request.
+    public private(set) var pendingApprovalReveal: String?
     public var inspectorPath: [InspectorPage] = [] {
         didSet { if inspectorPath != oldValue { unresolvedAgentID = nil } }
     }
@@ -140,6 +145,7 @@ public final class AppRouter {
         set {
             guard newValue != selection else { return }
             selection = newValue
+            pendingApprovalReveal = nil
             path = []
             if case .overview = sheet { sheet = nil }
             selectionChanged?(newValue)
@@ -148,11 +154,43 @@ public final class AppRouter {
 
     /// Opens a session's conversation.
     public func open(_ ref: String) {
+        pendingApprovalReveal = nil
         if ref == selection, case .overview = sheet {
             dismissSheet()
             path = []
         }
         selectedSession = ref
+    }
+
+    /// Opens `ref`'s conversation. When `ref` is the session already
+    /// selected beneath what is pushed inside it, that push pops instead,
+    /// so the selected conversation shows again — the triage control's way
+    /// back to the session a link led out of. Under the overview sheet the
+    /// pushed conversation lives in the inspector, and `open` already drops
+    /// the sheet for the session it has selected.
+    public func openOrPop(to ref: String) {
+        if ref == selectedSession, visibleConversation != ref {
+            if case .overview = sheet {
+                open(ref)
+                return
+            }
+            pendingApprovalReveal = nil
+            conversationStack = []
+            return
+        }
+        open(ref)
+    }
+
+    /// Opens the owning conversation at a pending approval, once its thread is read.
+    public func openApproval(_ ref: String) {
+        open(ref)
+        path = []
+        pendingApprovalReveal = ref
+    }
+
+    /// Consumes the Board's request when the selected transcript can handle it.
+    public func consumeApprovalReveal(for ref: String) {
+        if pendingApprovalReveal == ref { pendingApprovalReveal = nil }
     }
 
     func followResume(from source: String, to destination: String) {

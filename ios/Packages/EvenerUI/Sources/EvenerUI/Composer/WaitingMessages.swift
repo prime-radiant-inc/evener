@@ -8,6 +8,12 @@ import SwiftUI
 /// show; it has nothing to decide.
 struct WaitingMessages: View {
     let scope: SessionScope
+    let revealDraft: () -> Void
+
+    static func hasEntries(in scope: SessionScope) -> Bool {
+        scope.transcript.pending.shown.contains { $0.state != .sending }
+            || !scope.composer.heldByStop.isEmpty || !scope.composer.refused.isEmpty
+    }
 
     /// The row an action is running for. One action runs at a time, so a
     /// second press cannot act on a queue the first is still changing.
@@ -97,16 +103,21 @@ struct WaitingMessages: View {
             do {
                 switch (entry.source, action) {
                 case (.row(let row), .steerNow): try composer.steerNow(row)
-                case (.row(let row), .edit): try await composer.edit(row)
+                case (.row(let row), .edit):
+                    try await composer.edit(row)
+                    revealDraft()
                 case (.row(let row), .remove): try await composer.remove(row)
                 case (.held(let id), .steerNow): try composer.sendHeld(id)
                 case (.held(let id), .remove): try composer.discardHeld(id)
-                case (.refused(let id), .edit): try composer.restoreRefused(id)
+                case (.refused(let id), .edit):
+                    try composer.restoreRefused(id)
+                    revealDraft()
                 case (.refused(let id), .remove): try composer.discardRefused(id)
                 case (.held, .edit), (.refused, .steerNow): break
                 }
             } catch WaitingMessageError.movedButStillQueued {
                 problems[entry.id] = .movedButStillQueued
+                revealDraft()
             } catch WaitingMessageError.notRemoved {
                 problems[entry.id] = .notRemoved
             } catch WaitingMessageError.unavailable {

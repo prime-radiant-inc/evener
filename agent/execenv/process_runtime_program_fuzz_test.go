@@ -274,7 +274,7 @@ func (c *processRuntimeCommand) appendTrace(root string, scratch map[string]stri
 		}
 		env[i] = strings.ReplaceAll(env[i], root, "$ROOT")
 	}
-	sort.Strings(env)
+	slices.Sort(env)
 	c.trace.Commands = append(c.trace.Commands, processRuntimeCommandTrace{
 		Name:           c.plan.name,
 		Kind:           c.kind,

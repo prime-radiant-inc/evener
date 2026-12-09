@@ -3,7 +3,10 @@ package agent
 import (
 	"bytes"
 	"encoding/json"
+	"os"
+	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 
 	"primeradiant.com/evener/agent/internal/agenttest"
@@ -75,6 +78,14 @@ func delegateCallResult(t *testing.T, reqs []llm.Request) (isError bool, found b
 // reject the invalid schema instead, so no child session is ever created.
 func TestDelegateLaunchRejectsInvalidResultSchema(t *testing.T) {
 	t.Parallel()
+	secret := filepath.Join(t.TempDir(), "secret.json")
+	if err := os.WriteFile(secret, []byte(`{"type":"string"}`), 0o600); err != nil {
+		t.Fatalf("write temp schema: %v", err)
+	}
+	deepSchema := map[string]any{"type": "string"}
+	for range llm.MaxUntrustedSchemaDepth + 2 {
+		deepSchema = map[string]any{"not": deepSchema}
+	}
 	for name, schema := range map[string]map[string]any{
 		// The exact rejected shape from the lunaroute 400: a properties value
 		// that is a bare type string where a schema belongs.
@@ -94,6 +105,20 @@ func TestDelegateLaunchRejectsInvalidResultSchema(t *testing.T) {
 			"type":       "object",
 			"required":   "rows",
 			"properties": map[string]any{"rows": map[string]any{"type": "array"}},
+		},
+		// Admission must reject schemas over the untrusted byte limit before creating a child.
+		"schema exceeds untrusted byte cap": {
+			"type":        "object",
+			"description": strings.Repeat("x", llm.MaxUntrustedSchemaBytes),
+		},
+		// Admission must reject schemas deeper than the untrusted depth cap before creating a child.
+		"schema exceeds untrusted depth cap": deepSchema,
+		// Admission must reject external file:// refs before creating a child.
+		"schema contains external file ref": {
+			"type": "object",
+			"properties": map[string]any{
+				"secret": map[string]any{"$ref": "file://" + secret},
+			},
 		},
 	} {
 		t.Run(name, func(t *testing.T) {

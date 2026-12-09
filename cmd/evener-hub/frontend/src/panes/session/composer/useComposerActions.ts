@@ -1,4 +1,10 @@
-import { type ComposerMention, checkAttachmentCaps, NO_ACTIVE_TURN, sessionActionError } from "@evener/appwire-client";
+import {
+  type ComposerMention,
+  checkAttachmentCaps,
+  hasForeignHarness,
+  NO_ACTIVE_TURN,
+  sessionActionError,
+} from "@evener/appwire-client";
 import { ownPendingSend } from "@evener/appwire-client/state/mutation";
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { tellIPhoneHost } from "../../../shell/iPhoneHost";
@@ -428,7 +434,7 @@ export function useComposerActions(source: ComposerSourceState, externalBusy = f
     const pendingRefusal = attachments.refusalReason();
     if (pendingRefusal) return toasts.push("error", pendingRefusal);
     const model = liveThreadModel(ref);
-    if (!model) return;
+    if (!model || (hasForeignHarness(model) && attachments.items.length > 0)) return;
     if (kind === "send" || kind === "queue") {
       const allowed = liveAvailability();
       if (!(kind === "send" ? allowed.canSend : allowed.canQueue)) {

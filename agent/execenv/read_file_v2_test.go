@@ -315,6 +315,73 @@ func TestReadFileLineClampingAndSingleLineEscape(t *testing.T) {
 		}
 	})
 
+	t.Run("stray continuation bytes across the byte cap are dropped from the shown row", func(t *testing.T) {
+		t.Parallel()
+		// The cut at the byte budget lands inside a run of stray UTF-8
+		// continuation bytes. The backward boundary walk cannot tell which of
+		// them the cut orphaned, so the shown row drops the whole run instead
+		// of rendering orphaned bytes as replacement characters, and keeps
+		// every x that fits before it.
+		raw := append(bytes.Repeat([]byte("x"), 10), bytes.Repeat([]byte{0x80}, 59_990)...)
+		p := filepath.Join(dir, "stray-continuation.txt")
+		if err := os.WriteFile(p, append(append([]byte(nil), raw...), '\n'), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		off, lim := 1, 1
+		out, meta, err := env.ReadFileRichCtx(t.Context(), p, &off, &lim)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !meta.Truncated || meta.TruncatedBy != "chars" {
+			t.Fatalf("meta = %+v, want Truncated=true TruncatedBy=chars", meta)
+		}
+		body, _, ok := strings.Cut(out, "\n[")
+		if !ok {
+			t.Fatalf("overflow output has no footer: %.300q", out)
+		}
+		const prefix = "1\t"
+		if !strings.HasPrefix(body, prefix) || !strings.HasSuffix(body, "\n") {
+			t.Fatalf("overflow body is not one numbered line: %.120q", body)
+		}
+		content := strings.TrimSuffix(strings.TrimPrefix(body, prefix), "\n")
+		if content != strings.Repeat("x", 10) {
+			t.Fatalf("shown row = %q, want the 10 x bytes before the continuation run", content)
+		}
+	})
+
+	t.Run("a multi-byte rune before the continuation run is kept in the shown row", func(t *testing.T) {
+		t.Parallel()
+		// Same shape as the ASCII case, but the rune that fits before the
+		// stray run is two bytes wide: the shown row keeps it, so the
+		// recovery hint starts at the first stray byte rather than one rune
+		// early.
+		raw := append(append(bytes.Repeat([]byte("x"), 8), []byte("\u00e9")...), bytes.Repeat([]byte{0x80}, 59_990)...)
+		p := filepath.Join(dir, "multibyte-before-run.txt")
+		if err := os.WriteFile(p, append(append([]byte(nil), raw...), '\n'), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		off, lim := 1, 1
+		out, meta, err := env.ReadFileRichCtx(t.Context(), p, &off, &lim)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !meta.Truncated || meta.TruncatedBy != "chars" {
+			t.Fatalf("meta = %+v, want Truncated=true TruncatedBy=chars", meta)
+		}
+		body, _, ok := strings.Cut(out, "\n[")
+		if !ok {
+			t.Fatalf("overflow output has no footer: %.300q", out)
+		}
+		const prefix = "1\t"
+		if !strings.HasPrefix(body, prefix) || !strings.HasSuffix(body, "\n") {
+			t.Fatalf("overflow body is not one numbered line: %.120q", body)
+		}
+		content := strings.TrimSuffix(strings.TrimPrefix(body, prefix), "\n")
+		if content != "xxxxxxxx\u00e9" {
+			t.Fatalf("shown row = %q, want the 8 x bytes and the \u00e9 before the continuation run", content)
+		}
+	})
+
 	t.Run("long path around the footer cap keeps output within caps", func(t *testing.T) {
 		t.Parallel()
 		// A real filesystem rejects these paths, so the fixture lives in memory.

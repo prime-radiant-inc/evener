@@ -1,10 +1,8 @@
-/* Quiet, collapsed-by-default divider for daemon-originated steering
- * (mockup #3: "neutral (not amber) steer tick" - steering is routine
- * bookkeeping, never an attention-worthy event on its own). The quietness
- * now comes from structure - collapsed-by-default disclosure, --ink-mid -
- * not from size: per Jesse ("system Steering should probably be the same
- * font size as other messages"), summary and body both sit at
- * --font-size-body (slack-lean spec decision 6). */
+/* The quiet disclosure supplies secondary ink; only the summary is activity text. */
+.summary {
+  font: var(--font-transcript-activity);
+}
+
 .label {
   min-width: 0;
 }
@@ -16,8 +14,11 @@
   /* biome-ignore lint/suspicious/noDuplicateProperties: css-modules composes takes one declaration per composed class, each with its own `from` */
   composes: ambient from "../../../../styles/railseat.module.css";
   composes: gutterPull from "../../../../styles/railseat.module.css";
+}
+
+.summary .railIcon {
   align-self: center;
-  font-size: var(--font-size-body);
+  font-size: inherit;
 }
 
 .body {

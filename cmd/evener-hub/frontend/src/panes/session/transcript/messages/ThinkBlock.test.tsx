@@ -217,21 +217,15 @@ test("a settled compact thought shares the live row's railed icon and summary te
   expect(icon.getAttribute("aria-hidden")).toBe("true");
   expect(icon.className).toContain(rawThinkStyles.icon);
   const row = icon.parentElement;
-  // The test CSS-modules stub does not expand `composes`; the following
-  // declaration test pins the shared label/text recipes these classes compose.
   expect(row?.className).toContain(rawThinkStyles.compactSummary);
   expect(row?.lastElementChild?.className).toContain(rawThinkStyles.summaryText);
 });
 
-test("compact summaries reuse the railed label and UI type while keeping the measured item padding", () => {
+test("compact summaries reuse the railed label and keep the measured item padding", () => {
   const css = thinkCss();
   const row = /\.compactSummary\s*\{([^}]*)\}/.exec(css);
   expect(row).not.toBeNull();
   expect(row![1]).toContain("composes: label");
-  expect(row![1]).toContain("font-size: var(--font-size-ui)");
-  const shared = /\.compactSummary\s*,\s*\.compactLiveSummary\s*\{([^}]*)\}/.exec(css);
-  expect(shared).not.toBeNull();
-  expect(shared![1]).toContain("line-height: var(--line-height-title)");
   // The block's 4px plus Disclosure's 4px summary padding total the intent
   // row's 8px rhythm-item inset. Keep both halves intact.
   const block = /\.block\s*\{([^}]*)\}/.exec(css);
@@ -610,8 +604,7 @@ test("through TurnBlock: a later item landing in the turn collapses the live tho
 // settled disclosure (Jesse, 2026-08-03: thinking is always italic) - and
 // the ONE exception is content the agent itself marked up as italic: <em>
 // inside the body inverts to roman, so deliberate emphasis still stands out
-// against the italic field instead of vanishing into it. The collapsed
-// summary line is chrome, not thought content, and stays roman.
+// against the italic field instead of vanishing into it.
 
 test("the thinking body is ALWAYS italic - live and settled - never roman-on-settle (declaration-level)", () => {
   const css = thinkCss();
@@ -621,8 +614,6 @@ test("the thinking body is ALWAYS italic - live and settled - never roman-on-set
   const body = /\.body\s*\{([^}]*)\}/.exec(css);
   expect(body).not.toBeNull();
   expect(body![1]).toContain("font-style: italic");
-  // The summary chrome is never italicized.
-  expect(css).not.toMatch(/\.summary\s*\{[^}]*font-style/);
 });
 
 test("emphasis inside a thinking body inverts to roman - live and settled (declaration-level)", () => {

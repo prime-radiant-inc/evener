@@ -10,22 +10,34 @@ async function renderDiagrams() {
   const blocks = [...document.querySelectorAll(".vp-doc .language-mermaid")];
   if (!blocks.length) return;
   renderer ||= import("mermaid").then(({ default: mermaid }) => {
-    mermaid.initialize({ startOnLoad: false, securityLevel: "strict" });
+    // Without this a failed render leaks mermaid's own error diagram into the
+    // page body instead of throwing cleanly.
+    mermaid.initialize({
+      startOnLoad: false,
+      securityLevel: "strict",
+      suppressErrorRendering: true,
+    });
     return mermaid;
   });
   const mermaid = await renderer;
   for (const block of blocks) {
     if (!block.isConnected) continue;
     const source = block.querySelector("code").textContent;
-    const { svg } = await mermaid.render(
-      `evener-diagram-${diagramID++}`,
-      source,
-    );
-    if (!block.isConnected) continue;
-    const diagram = document.createElement("div");
-    diagram.className = "mermaid-diagram";
-    diagram.innerHTML = svg;
-    block.replaceWith(diagram);
+    try {
+      const { svg } = await mermaid.render(
+        `evener-diagram-${diagramID++}`,
+        source,
+      );
+      if (!block.isConnected) continue;
+      const diagram = document.createElement("div");
+      diagram.className = "mermaid-diagram";
+      diagram.innerHTML = svg;
+      block.replaceWith(diagram);
+    } catch (error) {
+      // A fence mermaid cannot parse stays as its raw code block - the visible
+      // signal for its author - and the rest of the page still renders.
+      console.warn("mermaid fence failed to render", error);
+    }
   }
 }
 

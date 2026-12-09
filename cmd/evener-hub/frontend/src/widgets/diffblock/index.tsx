@@ -36,12 +36,6 @@ const KIND_CLASS: Record<DiffLineKind, string> = {
   meta: CLASS.meta,
 };
 
-// Git's exact, unlocalized wording for "this line has no trailing
-// newline in the file" - not a context line (it describes the diff, it
-// isn't part of either file's content), so it gets its own muted tone
-// rather than reading as an unchanged line of code.
-const NO_NEWLINE_MARKER = "\\ No newline at end of file";
-
 /**
  * Classifies each line of unified-diff text. "---"/"+++" file-header lines
  * are recognized as headers while `inHeader` is true: `inHeader` turns false on
@@ -63,7 +57,7 @@ function parseUnifiedDiff(unified: string): DiffLine[] {
   const rawLines = unified.split("\n").map((line) => (line.endsWith("\r") ? line.slice(0, -1) : line));
   // A single trailing newline is a formatting artifact, not a blank line
   // of real diff content.
-  if (rawLines[rawLines.length - 1] === "") rawLines.pop();
+  if (unified.endsWith("\n")) rawLines.pop();
 
   const lines: DiffLine[] = [];
   let inHeader = true;
@@ -87,7 +81,7 @@ function parseUnifiedDiff(unified: string): DiffLine[] {
         inHeader = false;
         seenOldHeader = false;
       }
-    } else if (raw === NO_NEWLINE_MARKER) {
+    } else if (raw.startsWith("\\ ")) {
       lines.push({ kind: "meta", marker: "", content: raw });
     } else if (raw.startsWith("+")) {
       lines.push({ kind: "add", marker: "+", content: raw.slice(1) });

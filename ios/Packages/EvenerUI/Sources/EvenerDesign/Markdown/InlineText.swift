@@ -10,12 +10,14 @@ struct InlineText: View {
     let style: TextStyle
     var trailsCaret = false
 
+    @Environment(\.readingTextScale) private var textScale
+    @Environment(\.readingCodeScale) private var codeScale
     @Environment(\.readingCodeDynamicType) private var codeSize
     @Environment(\.markdownInk) private var ink
     @Environment(\.markdownLinks) private var links
 
     var body: some View {
-        Text(InlineStyling.styled(links(text), in: style, codeSize: codeSize))
+        Text(InlineStyling.styled(links(text), in: style, codeSize: codeSize, textScale: textScale, codeScale: codeScale))
             .textStyle(style)
             .foregroundStyle(ink)
             .tint(Theme.accentInk)
@@ -35,7 +37,8 @@ enum InlineStyling {
     /// `text` with what Markdown says about each run turned into type:
     /// the model marks a run as emphasized, strong, code, struck through,
     /// or a link, and leaves the faces to the renderer.
-    static func styled(_ text: AttributedString, in style: TextStyle, codeSize: DynamicTypeSize?) -> AttributedString {
+    static func styled(_ text: AttributedString, in style: TextStyle, codeSize: DynamicTypeSize?,
+                       textScale: CGFloat = 1, codeScale: CGFloat = 1) -> AttributedString {
         var styled = AttributedString()
         var isPlain = true
         for run in text.runs {
@@ -53,11 +56,11 @@ enum InlineStyling {
             if intent.contains(.code) {
                 // Code keeps one face: it is told from prose by that face
                 // alone, with no box or tint to shout over the sentence.
-                var font = codeSize?.inlineCodeFont ?? TextStyle.inlineCode.font
+                var font = (codeSize?.inlineCodeFont ?? TextStyle.inlineCode.font).scaled(by: codeScale)
                 if intent.contains(.stronglyEmphasized) { font = font.weight(.semibold) }
                 piece.swiftUI.font = font
             } else {
-                var font = style.font
+                var font = style.font.scaled(by: textScale)
                 if intent.contains(.stronglyEmphasized) { font = font.bold() }
                 if intent.contains(.emphasized) { font = font.italic() }
                 piece.swiftUI.font = font

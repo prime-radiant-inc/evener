@@ -195,14 +195,14 @@ func (s *WebServer) projectDelete(ctx context.Context, params appwire.ProjectDel
 	all := s.cfg.Past.All()
 	metas := make([]schema.SessionMeta, 0, len(all))
 	for _, e := range all {
-		metas = append(metas, e.Meta)
+		metas = append(metas, e.Row().Meta())
 	}
 	projects, err := hubcore.ResolveProjectMapStrict(metas, nil)
 	if err != nil {
 		return appwire.ProjectDeleteResponse{}, appwire.InternalError("resolve project membership: " + err.Error())
 	}
 	entries := projectDeleteEntries(all, func(e hubcore.PastEntry) bool {
-		return projects[hubcore.EffectiveWorkingDir(e.Meta)].ID == params.Key
+		return projects[hubcore.EffectiveWorkingDir(e.Row().Meta())].ID == params.Key
 	})
 
 	// Whole-project fast path: refuse when anything is live at entry.
@@ -285,10 +285,11 @@ func (s *WebServer) projectDelete(ctx context.Context, params appwire.ProjectDel
 func projectDeleteEntries(all []hubcore.PastEntry, inProject func(hubcore.PastEntry) bool) []hubcore.PastEntry {
 	subagentsUnder := make(map[string][]int)
 	for i, e := range all {
-		if !e.Meta.IsSubagent {
+		row := e.Row()
+		if !row.IsSubagent {
 			continue
 		}
-		for _, owner := range []string{e.Meta.ParentSessionID, e.Meta.JobTreeRootSessionID} {
+		for _, owner := range []string{row.ParentSessionID, row.JobTreeRootSessionID} {
 			if owner != "" {
 				subagentsUnder[owner] = append(subagentsUnder[owner], i)
 			}
@@ -342,7 +343,7 @@ func (s *WebServer) remoteProjectHosts(ctx context.Context, project identifier.P
 	for host := range seen {
 		hosts = append(hosts, host)
 	}
-	sort.Strings(hosts)
+	slices.Sort(hosts)
 	return hosts
 }
 
@@ -674,8 +675,8 @@ func (s *WebServer) recordedScratchTempDir(sessionID string) []string {
 	if s.cfg.Past == nil {
 		return nil
 	}
-	if entry, ok := s.cfg.Past.FindIndexed(sessionID); ok && entry.Meta.ScratchTempDir != "" {
-		return []string{entry.Meta.ScratchTempDir}
+	if entry, ok := s.cfg.Past.FindIndexed(sessionID); ok && entry.Row().ScratchTempDir != "" {
+		return []string{entry.Row().ScratchTempDir}
 	}
 	return nil
 }

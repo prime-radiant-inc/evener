@@ -208,15 +208,33 @@
   padding: 0;
 }
 
-.rowMeta {
-  composes: truncate from "../../styles/text.module.css";
-  font-size: var(--font-size-caption);
-  color: var(--ink-low);
+/* The job row's label wraps up to two lines: the intent is the row's
+ * identity, and a clamp keeps a long one from stretching the tab. The
+ * ListRow label slot's own truncate rule is one-line, so the clamp restates
+ * the whitespace and overflow rules for the box. */
+.rowIntent {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+  white-space: normal;
+  min-width: 0;
 }
 
-.rowMono {
+.rowIntentMono {
+  composes: rowIntent;
   font-family: var(--font-mono);
   font-size: var(--font-size-caption);
+}
+
+/* The strip's plain chips: the status word and the quietness note sit in
+ * the same quiet ink as the time chip beside them. */
+.rowChip {
+  flex: none;
+  color: var(--ink-low);
+  font-size: var(--font-size-caption);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
 }
 
 .watchGlyph {

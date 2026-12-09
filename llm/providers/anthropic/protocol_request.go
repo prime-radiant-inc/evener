@@ -1,6 +1,7 @@
 package anthropic
 
 import (
+	"slices"
 	"strings"
 
 	"primeradiant.com/evener/llm"
@@ -24,7 +25,17 @@ func buildProtocolBodyForOperation(req llm.Request, res registry.Resolved, enfor
 	// attribution alone.
 	defer func() { err = llm.RewriteErrorProvider(err, res.Instance) }()
 	caps := res.Caps
-	system, messages, err := toAnthropicMessages(req.Messages, llm.RowSeesToolResultMedia(res, "application/pdf"))
+	ttl := registry.StringValue(caps.CacheTTL)
+	pdfCap := llm.RowSeesToolResultMedia(res, "application/pdf")
+	hasUncachedTail := req.UncachedTailMessages > 0 && req.UncachedTailMessages < len(req.Messages)
+
+	split := -1
+	var splitMarker map[string]any
+	if hasUncachedTail {
+		split = len(req.Messages) - req.UncachedTailMessages
+		splitMarker = cacheMarker(ttl)
+	}
+	system, messages, err := toAnthropicMessagesWithCacheSplit(req.Messages, split, splitMarker, pdfCap)
 	if err != nil {
 		return nil, err
 	}
@@ -36,11 +47,12 @@ func buildProtocolBodyForOperation(req llm.Request, res registry.Resolved, enfor
 	if req.MaxTokens != nil && *req.MaxTokens > 0 {
 		maxTokens = *req.MaxTokens
 	}
-	ttl := registry.StringValue(caps.CacheTTL)
 	body := map[string]any{
-		"max_tokens":    maxTokens,
-		"messages":      messages,
-		"cache_control": cacheMarker(ttl),
+		"max_tokens": maxTokens,
+		"messages":   messages,
+	}
+	if !hasUncachedTail {
+		body["cache_control"] = cacheMarker(ttl)
 	}
 	if protocolhttp.ModelInBody(res) {
 		body["model"] = res.WireID
@@ -76,7 +88,7 @@ func buildProtocolBodyForOperation(req llm.Request, res registry.Resolved, enfor
 	applyThinkingShape(body, req, res, enforceCompletionContract)
 	if ov, ok := req.ProviderOptions[registry.ProtocolAnthropic].(map[string]any); ok {
 		for k, v := range ov {
-			if k == "beta_headers" {
+			if k == "beta_headers" || (hasUncachedTail && k == "cache_control") {
 				continue
 			}
 			body[k] = v
@@ -192,4 +204,27 @@ func providerOptionMaxTokens(req llm.Request) any {
 // effort-derived budget the same way.
 func transportBodyMaxTokens(res registry.Resolved) any {
 	return res.Transport.Body["max_tokens"]
+}
+
+func markLastAnthropicContentBlockForCache(messages []map[string]any, marker map[string]any) {
+	for _, msg := range slices.Backward(messages) {
+		blocks, ok := msg["content"].([]map[string]any)
+		if !ok || len(blocks) == 0 {
+			continue
+		}
+		for _, block := range slices.Backward(blocks) {
+			typ, _ := block["type"].(string)
+			if typ == "thinking" || typ == "redacted_thinking" {
+				continue
+			}
+			if typ == "text" {
+				txt, _ := block["text"].(string)
+				if strings.TrimSpace(txt) == "" {
+					continue
+				}
+			}
+			block["cache_control"] = marker
+			return
+		}
+	}
 }

@@ -48,6 +48,32 @@ struct ComposerStoreTests {
         #expect(try reopened.send().displayInput?.first?.name == file.name)
     }
 
+    @Test func anInstalledHarnessTakesOnlyTextSoStagedAttachmentsHoldSend() throws {
+        source.thread = threadModel(status: ThreadStatusValue.idle)
+        source.thread?.capabilities.fileInput = true
+        let (composer, _) = try makeComposer()
+        try composer.setText("look")
+        // A native session keeps photo support.
+        let native = try composer.addAttachment(kind: .image, mediaType: "image/png", data: Data([1]), name: "native.png")
+        #expect(composer.actions.send.isAvailable)
+        try composer.removeAttachment(marker: native.marker)
+
+        // The rule keys on the harness identity, not a capability: even a
+        // foreign harness whose descriptor offers file input takes text
+        // only (mobile-native's acceptsAttachments).
+        source.thread?.harness = "codex"
+        let photo = try composer.addAttachment(kind: .image, mediaType: "image/png", data: Data([2]), name: "shot.png")
+        #expect(!composer.actions.send.isAvailable)
+        #expect(!composer.actions.steer.isAvailable)
+        #expect(throws: ComposerSubmitError.unavailable) { try composer.send() }
+        // The staged photo stays visible and removable, and the remaining
+        // text submits once it is gone.
+        #expect(composer.draft.attachments == [photo])
+        try composer.removeAttachment(marker: photo.marker)
+        #expect(composer.actions.send.isAvailable)
+        #expect(try composer.send().payload.methodName == "turn/start")
+    }
+
     @Test func offlineAMessageWaitsAsAQueuedMessage() throws {
         connection.isConnected = false
         let (composer, _) = try makeComposer()
@@ -134,6 +160,78 @@ struct ComposerStoreTests {
         #expect(record.displayInput?.map(\.name) == ["review", "team:status"])
         #expect(record.displayInput?.map(\.type) == ["skill", "command"])
         #expect(reopened.draft.selections.isEmpty)
+    }
+
+    @Test func identicalPlainTextAndCatalogKindsKeepTheirExactOccurrencesOnSend() throws {
+        source.thread?.capabilities.commandInput = true
+        source.thread?.capabilities.skillInput = true
+        let (composer, _) = try makeComposer()
+        let text = "🧪 /same /same /same"
+        try composer.setText(text)
+        let matches = text.ranges(of: "/same")
+        try composer.insertSelection(.skill("same"), replacing: matches[1], with: "/same")
+        try composer.insertSelection(.command("same"), replacing: matches[2], with: "/same")
+        let (reopened, _) = try makeComposer()
+        #expect(reopened.draft.selections == [.skill("same"), .command("same")])
+        let record = try reopened.send()
+        #expect(record.displayInput?.first?.text == text)
+        #expect(record.displayInput?.first?.mentions == [
+            InputMention(kind: "skill", name: "same", offset: 9),
+            InputMention(kind: "command", name: "same", offset: 15),
+        ])
+        #expect(record.displayInput?.dropFirst().map(\.type) == ["skill", "command"])
+    }
+
+    @Test func deletingOneIdenticalOccurrenceKeepsTheOtherOccurrenceAndItsKind() throws {
+        let (composer, _) = try makeComposer()
+        let text = "🧪 /same /same /same"
+        try composer.setText(text)
+        let matches = text.ranges(of: "/same")
+        try composer.insertSelection(.skill("same"), replacing: matches[0], with: "/same")
+        try composer.insertSelection(.command("same"), replacing: matches[1], with: "/same")
+        try composer.setText("🧪 /same /same", replacing: NSRange(location: 3, length: 6))
+        let (reopened, _) = try makeComposer()
+        #expect(reopened.draft.text == "🧪 /same /same")
+        #expect(reopened.draft.selections == [.command("same")])
+        #expect(reopened.draft.mentions == [InputMention(kind: "command", name: "same", offset: 3)])
+        try reopened.setText("🧪 /same", replacing: NSRange(location: 3, length: 6))
+        #expect(reopened.draft.selections.isEmpty)
+        #expect(reopened.draft.mentions.isEmpty)
+    }
+
+    @Test func deletingAnAttachmentPillLeavesItsTileAndIdenticalProseIntact() throws {
+        let (composer, _) = try makeComposer()
+        let prose = "🧪 [image 1] "
+        try composer.setText(prose)
+        let image = try composer.addAttachment(kind: .image, mediaType: "image/png", data: Data([1]), name: "p.png",
+                                               insertingAt: prose.endIndex..<prose.endIndex)
+        let anchoredLength = image.markerText.utf16.count
+        try composer.setText(prose + " ", replacing: NSRange(location: prose.utf16.count, length: anchoredLength))
+        let (reopened, _) = try makeComposer()
+        #expect(reopened.draft.attachments.map(\.marker) == [image.marker])
+        #expect(reopened.draft.attachmentAnchors.isEmpty)
+        let record = try reopened.send()
+        #expect(record.displayInput?.first?.text == prose + " ")
+        #expect(record.displayInput?.filter { $0.type == "image" }.count == 1)
+    }
+
+    @Test func removingAnAttachmentTileRemovesOnlyItsOwnMarkedOccurrence() throws {
+        let (composer, _) = try makeComposer()
+        let prose = "🧪 [image 1] "
+        try composer.setText(prose)
+        let first = try composer.addAttachment(kind: .image, mediaType: "image/png", data: Data([1]), name: "first.png",
+                                               insertingAt: prose.startIndex..<prose.endIndex)
+        #expect(composer.draft.text.hasPrefix(prose))
+        let current = composer.draft.text
+        let second = try composer.addAttachment(kind: .image, mediaType: "image/png", data: Data([2]), name: "second.png",
+                                                insertingAt: current.startIndex..<current.startIndex)
+        try composer.removeAttachment(marker: first.marker)
+        let (reopened, _) = try makeComposer()
+        #expect(reopened.draft.text == "[image 2] " + prose + " ")
+        #expect(reopened.draft.attachmentAnchors == [ComposerAttachmentAnchor(marker: second.marker, offset: 0)])
+        let record = try reopened.send()
+        #expect(record.displayInput?.first?.text == "(attached image 2: second.png) " + prose + " ")
+        #expect(record.displayInput?.filter { $0.type == "image" }.map(\.name) == ["second.png"])
     }
 
     @Test func quotingRepeatedSelectionsPreservesDraftAndSelectedWhitespaceOnReopen() throws {
@@ -260,6 +358,23 @@ struct ComposerStoreTests {
         #expect(sent.clientMutationId == intent.clientMutationId)
         #expect(sent.input == ComposerInput.build(text: "hello"))
         #expect(connection.calls(to: .threadResume).count == 1)
+    }
+
+    @Test func aSavedForeignHarnessBlocksSendWhileANativeSessionSendsAndResumes() throws {
+        source.thread = threadModel(status: ThreadStatusValue.idle, resumeRequired: true)
+        let (composer, _) = try makeComposer()
+        try composer.setText("parked draft")
+        // A saved foreign harness waits for the person's own Resume; Send
+        // never resumes it (the phone's needsHarnessReconnect fence).
+        source.thread?.harness = "codex"
+        #expect(composer.actions.sendDecision == SendQueueDecision(.none, .recoveryFenced))
+        #expect(!composer.actions.send.isAvailable)
+        #expect(throws: ComposerSubmitError.unavailable) { try composer.send() }
+        #expect(composer.draft.text == "parked draft")
+        // A native session keeps its send-and-resume.
+        source.thread?.harness = ""
+        #expect(composer.actions.sendDecision == SendQueueDecision(.send, .recoverySend))
+        #expect(composer.actions.send.isAvailable)
     }
 
     @Test func aShutDownSessionsFirstMessageIsTheTurnStartThatResumesIt() throws {
@@ -403,6 +518,42 @@ struct ComposerStoreTests {
         let one = try #require(composer.draft.attachments.first { $0.data == Data([1]) })
         let two = try #require(composer.draft.attachments.first { $0.data == Data([2]) })
         #expect(text.contains("a (attached image \(one.marker): one.png) b (attached image \(two.marker): two.png)"))
+    }
+
+    @Test func restoringARefusedPhotoKeepsTheSelectedSkillAndItsOccurrence() throws {
+        source.thread?.capabilities.skillInput = true
+        try persistence.save(ComposerDraft(text: "🧪 literal [image 9]", nextMarker: 9), forKey: "draft:local:s1")
+        let refusedID: String
+        do {
+            let (composer, runtime) = try makeComposer()
+            let end = composer.draft.text.endIndex
+            try composer.addAttachment(kind: .image, mediaType: "image/png", data: Data([7]),
+                                       name: "reference.png", insertingAt: end..<end)
+            let insertion = composer.draft.text.endIndex
+            try composer.insertSelection(.skill("test-plan"), replacing: insertion..<insertion, with: "/test-plan ")
+            let record = try composer.send()
+            try runtime.store.transferToRecovery(record.clientMutationId, kind: .rejected)
+            refusedID = record.clientMutationId
+        }
+
+        try persistence.save(ComposerDraft(text: "🧭 existing", nextMarker: 10), forKey: "draft:local:s1")
+        let (reopened, _) = try makeComposer()
+        try reopened.restoreRefused(refusedID)
+        let draft = reopened.draft
+        let mention = try #require(draft.mentions.first)
+        let slash = try #require(mention.range(in: draft.text))
+        #expect(draft.text == "🧭 existing\n\n🧪 literal [image 9] [image 10] /test-plan ")
+        #expect(draft.text[slash] == "/test-plan")
+        #expect(draft.separateSelections.isEmpty)
+        let anchor = try #require(draft.attachmentAnchors.first)
+        #expect(anchor.marker == 10)
+        let attachment = try #require(draft.attachments.first)
+        let anchorRange = try #require(anchor.range(in: draft.text, attachment: attachment))
+        #expect(draft.text[anchorRange] == "[image 10]")
+
+        try reopened.setText(draft.text.replacingCharacters(in: slash, with: ""), replacing: NSRange(slash, in: draft.text))
+        #expect(reopened.draft.selections.isEmpty)
+        #expect(reopened.draft.attachments == [attachment])
     }
 
     /// Sends `text` with one image, then refuses it as the hub might.

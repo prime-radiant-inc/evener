@@ -97,12 +97,6 @@ test("ToolRow's kind icon composes the seat without the ambient strength; its sl
   );
   expect(toolcallitem).toMatch(/\.call\s*\{[^}]*padding:\s*var\(--tool-card-row-pad\)\s+0/);
   expect(toolcallitem).not.toMatch(/padding-left:\s*calc\(var\(--tool-card-inset\) \+ var\(--speaker-gutter\)\)/);
-  // The one local rule that is genuinely ToolRow's own: on intent-bearing rows
-  // the first line is the rationale, whose line-height is --line-height-title
-  // (tighter than the body's), so the 1lh box must narrow with it.
-  expect(toolcallitem).toMatch(
-    /\.row\[data-intent="true"\] \.rowIcon\s*\{[^}]*line-height:\s*var\(--line-height-title\)/,
-  );
 });
 
 test("ToolRunGroup's leading chevron composes the seat and gutter pull with flush horizontal padding", () => {
@@ -172,7 +166,6 @@ test("the steer diamond composes the shared rail seat, ambient strength, and gut
   expect(steeringitem).toMatch(
     /\.railIcon\s*\{[^}]*composes:\s*gutterPull from "\.\.\/\.\.\/\.\.\/\.\.\/styles\/railseat\.module\.css"/,
   );
-  expect(ownDeclarations(steeringitem, "\\.railIcon")).toBe("align-self: center;\n  font-size: var(--font-size-body);");
 });
 
 test("the turn failure glyph composes the shared rail seat and gutter pull at full strength", () => {

@@ -11,7 +11,6 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"sort"
 	"strings"
 	"testing"
 	"time"
@@ -783,7 +782,7 @@ func sortedNames[V any](m map[string]V) []string {
 	for k := range m {
 		names = append(names, k)
 	}
-	sort.Strings(names)
+	slices.Sort(names)
 	return names
 }
 
@@ -818,7 +817,7 @@ func liveValuedNames(m map[string]any) []string {
 			names = append(names, k)
 		}
 	}
-	sort.Strings(names)
+	slices.Sort(names)
 	return names
 }
 
@@ -961,7 +960,7 @@ func liveModelIDs(body []byte) []string {
 	for _, m := range listing.Models {
 		add(strings.TrimPrefix(m.Name, "models/"))
 	}
-	sort.Strings(ids)
+	slices.Sort(ids)
 	return ids
 }
 

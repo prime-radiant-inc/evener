@@ -5,9 +5,13 @@ import SwiftUI
 
 extension View {
     /// The conversation's title, its one state line, and its toolbar:
-    /// Session details, Find, and the session's actions.
-    func conversationChrome(scope: SessionScope) -> some View {
-        modifier(ConversationChrome(scope: scope))
+    /// the Session details menu, Find, and Session settings. `rail` says whether
+    /// the system's vertical rail carries the toolbar's items, as it does on
+    /// the Duo cover and open poses: the triage button joins them there.
+    /// `showsQuestion` is the same value the dock receives, so the control
+    /// steps aside for a question in both poses.
+    func conversationChrome(scope: SessionScope, rail: Bool, showsQuestion: Bool) -> some View {
+        modifier(ConversationChrome(scope: scope, rail: rail, showsQuestion: showsQuestion))
     }
 }
 
@@ -17,198 +21,85 @@ struct TranscriptToolbar: ToolbarContent {
     @Environment(AppModel.self) private var app
 
     var body: some ToolbarContent {
-        ToolbarItem(placement: .topBarTrailing) {
-            Button {
-                app.router.present(.overview(ref: scope.ref))
-            } label: {
-                Label {
-                    Text("Session details", comment: "Toolbar button that opens the session inspector.")
-                } icon: {
-                    Image(systemName: "info.circle")
+        if scope.presentation.find == nil {
+            ToolbarItem(placement: .topBarTrailing) {
+                Menu {
+                    Button {
+                        app.router.present(.overview(ref: scope.ref))
+                    } label: {
+                        Label {
+                            Text("Session details", comment: "Menu item that opens the session inspector's directory.")
+                        } icon: {
+                            Image(systemName: "info.circle")
+                        }
+                    }
+                    .accessibilityIdentifier("conversation.overview.details")
+                    OverviewSectionMenuItems(current: nil, identifierPrefix: "conversation.section") { section in
+                        app.router.present(.overview(ref: scope.ref, section: section))
+                    }
+                } label: {
+                    Label {
+                        Text("Session details", comment: "Toolbar menu that opens the session inspector or one of its lists.")
+                    } icon: {
+                        Image(systemName: "list.bullet")
+                    }
                 }
+                .accessibilityIdentifier("conversation.overview")
             }
-            .accessibilityIdentifier("conversation.overview")
-        }
-        ToolbarItem(placement: .topBarTrailing) {
-            FindButton(presentation: scope.presentation)
+            ToolbarItem(placement: .topBarTrailing) {
+                FindButton(presentation: scope.presentation)
+            }
         }
     }
 }
 
 private struct ConversationChrome: ViewModifier {
     let scope: SessionScope
+    /// Whether the system's vertical rail carries this conversation's
+    /// toolbar items. Passed in, not read from the environment: the system
+    /// builds toolbar content in the navigation's own environment, which a
+    /// value set at the conversation cannot reach.
+    let rail: Bool
+    /// Whether the conversation shows its question dock, the value the
+    /// conversation computed for the dock: one rule decides the control is
+    /// away, whichever pose would carry it.
+    let showsQuestion: Bool
     @State private var managing = false
-    @State private var showingTranscriptSettings = false
 
     @Environment(AppModel.self) private var app
+
+    /// The triage queue for the rail, where the system holds the button
+    /// beside the conversation's other toolbar actions.
+    private var needsYou: NeedsYouEntries? {
+        guard rail else { return nil }
+        return NeedsYouEntries.offered(hub: app.hub, scope: scope, showsQuestion: showsQuestion)
+    }
 
     func body(content: Content) -> some View {
         content
             .toolbarTitleDisplayMode(.inline)
-            .modifier(TitleAndStateLine(scope: scope))
             .sheet(isPresented: $managing) {
-                if let hub = app.hub { BoardManagementSheet(hub: hub, target: .session(scope.ref, scope.boardRow?.summary)) }
-            }
-            .sheet(isPresented: $showingTranscriptSettings) {
-                NavigationStack {
-                    TranscriptDisplaySettings(settings: app.settings, store: app.hub?.transcriptDisplay)
-                        .toolbar {
-                            ToolbarItem(placement: .cancellationAction) {
-                                Button { showingTranscriptSettings = false } label: { Label("Done", systemImage: "xmark") }
-                                    .accessibilityIdentifier("conversation.verbosity.done")
-                            }
-                        }
+                if let hub = app.hub {
+                    BoardManagementSheet(hub: hub, target: .session(scope.ref, scope.boardRow?.summary), conversation: true)
                 }
             }
+            .modifier(TitleAndStateLine(scope: scope))
             .toolbar {
                 TranscriptToolbar(scope: scope)
-                // The session's actions live in a menu of their own. The
-                // system's ToolbarOverflowMenu drops its items'
-                // accessibility identifiers; a Menu keeps them.
-                if let hub = app.hub {
+                if let entries = needsYou, let next = entries.next {
+                    ToolbarItem(placement: .bottomBar) {
+                        NeedsYouButton(app: app, entries: entries, next: next, pose: .rail)
+                            .equatable()
+                    }
+                    .visibilityPriority(.high)
+                }
+                if scope.presentation.find == nil {
                     ToolbarItem(placement: .topBarTrailing) {
-                        ConversationMenu(
-                            app: app, hub: hub, ref: scope.ref, menu: SessionMenuItems(hub: hub, scope: scope),
-                            managing: $managing, showingTranscriptSettings: $showingTranscriptSettings
-                        )
-                        .equatable()
+                        SessionSettingsButton { managing = true }
+                            .accessibilityIdentifier("conversation.manage")
                     }
                 }
             }
-    }
-}
-
-/// Keep UIKit's menu and its selectable rows intact when the hub updates
-/// something outside the visible actions.
-private struct ConversationMenu: View, Equatable {
-    let app: AppModel
-    let hub: HubScope
-    let ref: String
-    let menu: SessionMenuItems
-    @Binding var managing: Bool
-    @Binding var showingTranscriptSettings: Bool
-
-    nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
-        lhs.app === rhs.app && lhs.hub === rhs.hub && lhs.ref == rhs.ref && lhs.menu == rhs.menu
-    }
-
-    var body: some View {
-        Menu {
-            SessionMenu(app: app, items: menu)
-            if let workspace = menu.files {
-                BrowseWorkspaceFilesButton(workspace: workspace)
-            }
-            SessionSettingsButton { managing = true }
-                .accessibilityIdentifier("conversation.manage")
-            Button { showingTranscriptSettings = true } label: {
-                Label("Transcript verbosity", systemImage: "text.justify.left")
-            }
-            .accessibilityIdentifier("conversation.verbosity")
-            if let enabled = menu.archiveEnabled {
-                ArchiveButton(app: app, hub: hub, ref: ref)
-                    .disabled(!enabled)
-            }
-        } label: {
-            Label {
-                Text("Session actions", comment: "Toolbar menu in a conversation that holds the session's actions.")
-            } icon: {
-                Image(systemName: "ellipsis")
-            }
-        }
-        .accessibilityIdentifier("conversation.actions")
-    }
-}
-
-/// Only these values change what the menu shows. A Board pulse or streamed word
-/// can update the underlying models while a finger is selecting a native menu row.
-private struct SessionMenuItems: Equatable, Sendable {
-    struct Destination: Identifiable, Equatable, Sendable {
-        let id: String
-        let title: Text
-        let subtitle: Text?
-    }
-
-    let files: FileWorkspace?
-    let recent: [Destination]
-    let waiting: [Destination]
-    /// Nil when the session cannot be archived from the Board.
-    let archiveEnabled: Bool?
-
-    @MainActor init(hub: HubScope, scope: SessionScope) {
-        files = FileWorkspace(scope.thread.model)
-        recent = hub.recentConversations.map {
-            Destination(id: $0.ref, title: Text(verbatim: $0.title), subtitle: Text("Recently opened"))
-        }
-        let previous = Set(recent.map(\.id))
-        waiting = hub.deck.cards.lazy.filter { $0.ref != scope.ref && !previous.contains($0.ref) }
-            .prefix(3).map { Destination(id: $0.ref, title: $0.row.titleText, subtitle: $0.row.state.word) }
-        if let row = scope.boardRow, hub.board.canArchive(row) {
-            archiveEnabled = hub.reach == .connected && !hub.board.isArchiving(row)
-        } else {
-            archiveEnabled = nil
-        }
-    }
-}
-
-/// Offers a way back after an interruption, and directly into another
-/// decision. A session appears once, even if it was just open and needs input.
-private struct SessionMenu: View {
-    let app: AppModel
-    let items: SessionMenuItems
-
-    var body: some View {
-        destinations(items.recent, group: "recent")
-        destinations(items.waiting, group: "needsYou")
-        Button {
-            app.router.present(.newSession)
-        } label: {
-            Label("New session", systemImage: "square.and.pencil")
-        }
-        .accessibilityIdentifier("conversation.newSession")
-    }
-
-    @ViewBuilder private func destinations(_ entries: [SessionMenuItems.Destination], group: String) -> some View {
-        if !entries.isEmpty {
-            ForEach(entries) { entry in
-                Button { app.router.open(entry.id) } label: {
-                    entry.title
-                    entry.subtitle
-                }
-                .accessibilityIdentifier("conversation.\(group).\(entry.id)")
-            }
-            Divider()
-        }
-    }
-}
-
-/// Archives the session and goes back to the Board, where it no longer is.
-/// The Board's own Archived list is where it is taken back from.
-private struct ArchiveButton: View {
-    let app: AppModel
-    let hub: HubScope
-    let ref: String
-
-    var body: some View {
-        Button {
-            Task {
-                guard let row = hub.row(for: ref) else { return }
-                // The Board confirms an archive against the hub while
-                // something shows it, and this conversation's header does.
-                let showing = hub.board.observe()
-                let outcome = await hub.board.archive(row)
-                showing.end()
-                // Nothing was sent when the Board could not take it; the
-                // conversation stays as it is.
-                if outcome != .notTaken, app.router.selectedSession == row.ref { app.router.closeConversation() }
-            }
-        } label: {
-            Label {
-                Text("Archive", comment: "Menu item in a conversation: archives the session.")
-            } icon: {
-                Image(systemName: "archivebox")
-            }
-        }
-        .accessibilityIdentifier("conversation.archive")
     }
 }
 
@@ -315,8 +206,7 @@ private struct TitleAndStateLine: ViewModifier {
     func body(content: Content) -> some View {
         let facts = ConversationFacts(scope)
         content
-            .navigationTitle(Text(verbatim: scope.title))
-            .navigationSubtitle(Text(verbatim: facts.line(now: now)))
+            .conversationTitle(scope: scope, stateLine: facts.line(now: now))
             .task(id: facts.workingSince) {
                 guard let since = facts.workingSince else { return }
                 now = .now

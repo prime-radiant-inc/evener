@@ -7,11 +7,26 @@ import Observation
 // (mobile-native/src/session/sendAction.ts), and the verbs it submits through
 // the mutation runtime.
 
+/// The specific marker occurrence written by staging an attachment.
+public struct ComposerAttachmentAnchor: Codable, Hashable, Sendable {
+    public let marker: Int
+    public var offset: Int
+
+    public func range(in text: String, attachment: ComposerAttachment) -> Range<String.Index>? {
+        let literal = attachment.markerText
+        guard offset >= 0, let range = Range(NSRange(location: offset, length: literal.utf16.count), in: text),
+              text[range] == literal else { return nil }
+        return range
+    }
+}
+
 /// The draft as persisted: what the person typed and staged, kept as they
 /// type so a fold, a relaunch or a crash loses nothing.
 public struct ComposerDraft: Codable, Hashable, Sendable {
     public var text: String
     var catalog: [CatalogSelection]?
+    var inlineSelections: [InputMention]?
+    var stagedAnchors: [ComposerAttachmentAnchor]?
     var adoptedForMutation: String?
     var receivedShares: Set<UUID>?
     var pendingSubmission: UUID?
@@ -20,7 +35,10 @@ public struct ComposerDraft: Codable, Hashable, Sendable {
         var receipt: String
     }
     var pendingMove: Move?
-    public var selections: [CatalogSelection] { catalog ?? [] }
+    public var separateSelections: [CatalogSelection] { catalog ?? [] }
+    public var mentions: [InputMention] { inlineSelections ?? [] }
+    public var attachmentAnchors: [ComposerAttachmentAnchor] { stagedAnchors ?? [] }
+    public var selections: [CatalogSelection] { separateSelections + mentions.compactMap(CatalogSelection.init) }
     public var attachments: [ComposerAttachment]
     /// The next attachment marker; only grows, so a marker is never reused
     /// within a draft.
@@ -33,6 +51,121 @@ public struct ComposerDraft: Codable, Hashable, Sendable {
         self.text = text
         self.attachments = attachments
         self.nextMarker = nextMarker
+    }
+
+    mutating func replaceText(_ next: String, replacing edit: NSRange? = nil) {
+        guard next != text else { return }
+        let change = edit.flatMap { range in
+            Range(range, in: text).map { _ in range }
+        } ?? Self.changedRange(from: text, to: next)
+        let delta = next.utf16.count - text.utf16.count
+        func adjusted(_ offset: Int, length: Int) -> Int? {
+            if offset + length <= change.location { return offset }
+            return offset >= NSMaxRange(change) ? offset + delta : nil
+        }
+        inlineSelections = inlineSelections?.compactMap { mention in
+            guard let offset = adjusted(mention.offset, length: 1 + mention.name.utf16.count) else { return nil }
+            let shifted = mention.shifted(by: offset - mention.offset)
+            return shifted.range(in: next) == nil ? nil : shifted
+        }
+        stagedAnchors = stagedAnchors?.compactMap { anchor in
+            guard let attachment = attachments.first(where: { $0.marker == anchor.marker }),
+                  let offset = adjusted(anchor.offset, length: attachment.markerText.utf16.count) else { return nil }
+            let shifted = ComposerAttachmentAnchor(marker: anchor.marker, offset: offset)
+            return shifted.range(in: next, attachment: attachment) == nil ? nil : shifted
+        }
+        text = next
+    }
+
+    /// Used for whole-string edits whose caller does not know the splice.
+    private static func changedRange(from before: String, to after: String) -> NSRange {
+        if after.hasSuffix(before), !after.hasPrefix(before) { return NSRange(location: 0, length: 0) }
+        let old = Array(before.utf16)
+        let new = Array(after.utf16)
+        let prefix = zip(old, new).prefix(while: { $0 == $1 }).count
+        let suffix = zip(old.dropFirst(prefix).reversed(), new.dropFirst(prefix).reversed()).prefix(while: { $0 == $1 }).count
+        return NSRange(location: prefix, length: old.count - prefix - suffix)
+    }
+
+    mutating func append(_ addition: String, mentions added: [InputMention], separate: [CatalogSelection],
+                         anchors: [ComposerAttachmentAnchor]? = nil) {
+        let combined = ComposerInput.mergeDraftText(text, adding: addition)
+        let offset = combined.utf16.count - addition.utf16.count
+        replaceText(combined)
+        inlineSelections = mentions + added.map { $0.shifted(by: offset) }
+        catalog = separateSelections + separate.filter { !separateSelections.contains($0) }
+        if let anchors {
+            stagedAnchors = attachmentAnchors + anchors.map { ComposerAttachmentAnchor(marker: $0.marker, offset: $0.offset + offset) }
+        }
+    }
+
+    mutating func transformText(_ transform: (String) -> String) {
+        let before = text
+        text = transform(before)
+        inlineSelections = inlineSelections?.compactMap { mention in
+            guard let range = mention.range(in: before) else { return nil }
+            let shifted = mention.shifted(by: transform(String(before[..<range.lowerBound])).utf16.count - mention.offset)
+            return shifted.range(in: text) == nil ? nil : shifted
+        }
+    }
+
+    /// Rebase the original occurrences through marker renumbering before
+    /// appending this draft to another draft.
+    mutating func renumberAttachmentReferences(using renumbered: [String: ComposerAttachment]) {
+        let before = text
+        let anchors = stagedAnchors
+        let attachments = attachments
+        let names = renumbered.mapValues(\.markerText)
+        func transform(_ text: String) -> String {
+            if let anchors {
+                return ComposerInput.replacingAttachmentAnchors(in: text, anchors: anchors, attachments: attachments) {
+                    renumbered["\($0.kind.rawValue):\($0.marker)"]?.markerText
+                }
+            }
+            return ComposerInput.remapMarkers(in: text, using: names)
+        }
+        transformText(transform)
+        stagedAnchors = anchors?.compactMap { anchor in
+            guard let old = attachments.first(where: { $0.marker == anchor.marker }),
+                  let item = renumbered["\(old.kind.rawValue):\(old.marker)"],
+                  let range = anchor.range(in: before, attachment: old) else { return nil }
+            let offset = transform(String(before[..<range.lowerBound])).utf16.count
+            return ComposerAttachmentAnchor(marker: item.marker, offset: offset)
+        }
+    }
+
+    mutating func insertSelection(_ selection: CatalogSelection, replacing range: Range<String.Index>, with replacement: String) {
+        let edit = NSRange(range, in: text)
+        let next = text.replacingCharacters(in: range, with: replacement)
+        let mention = InputMention(kind: selection.mentionKind, name: selection.name, offset: edit.location)
+        guard mention.range(in: next) != nil else { return }
+        replaceText(next, replacing: edit)
+        inlineSelections = (mentions.filter { $0.offset != edit.location } + [mention]).sorted { $0.offset < $1.offset }
+    }
+
+    mutating func insertAttachmentAnchor(_ attachment: ComposerAttachment, at selection: Range<String.Index>) {
+        let insertion = selection.upperBound..<selection.upperBound
+        let before = text[..<insertion.lowerBound]
+        let after = text[insertion.upperBound...]
+        let leading = before.last.map { $0.isWhitespace ? "" : " " } ?? ""
+        let trailing = after.first.map { $0.isWhitespace ? "" : " " } ?? " "
+        let replacement = leading + attachment.markerText + trailing
+        let anchor = ComposerAttachmentAnchor(marker: attachment.marker, offset: before.utf16.count + leading.utf16.count)
+        replaceText(text.replacingCharacters(in: insertion, with: replacement), replacing: NSRange(insertion, in: text))
+        stagedAnchors = (stagedAnchors ?? []) + [anchor]
+    }
+
+    mutating func removeAttachment(_ attachment: ComposerAttachment) {
+        if let anchors = stagedAnchors {
+            for anchor in anchors.filter({ $0.marker == attachment.marker }).sorted(by: { $0.offset > $1.offset }) {
+                if let range = anchor.range(in: text, attachment: attachment) {
+                    replaceText(text.replacingCharacters(in: range, with: ""), replacing: NSRange(range, in: text))
+                }
+            }
+        } else {
+            transformText { $0.replacingOccurrences(of: attachment.markerText, with: "") }
+        }
+        attachments.removeAll { $0.marker == attachment.marker }
     }
 
     var isEmpty: Bool { text.isEmpty && attachments.isEmpty && selections.isEmpty }
@@ -135,8 +268,12 @@ public final class ComposerStore {
     // MARK: Editing
 
     /// Replaces the draft's text and saves the draft.
-    public func setText(_ text: String) throws {
-        try save { $0.text = text }
+    public func setText(_ text: String, replacing edit: NSRange? = nil) throws {
+        try save { $0.replaceText(text, replacing: edit) }
+    }
+
+    public func insertSelection(_ selection: CatalogSelection, replacing range: Range<String.Index>, with replacement: String) throws {
+        try save { $0.insertSelection(selection, replacing: range, with: replacement) }
     }
 
     /// Appends the selected words as Markdown, preserving the existing draft
@@ -161,11 +298,12 @@ public final class ComposerStore {
 
     public func toggleSelection(_ selection: CatalogSelection, updatingText text: String? = nil) throws {
         try save { draft in
-            var selected = draft.selections
-            if let index = selected.firstIndex(of: selection) { selected.remove(at: index) }
+            let isSelected = draft.separateSelections.contains(selection)
+            if let text { draft.replaceText(text) }
+            var selected = draft.separateSelections
+            if isSelected { selected.removeAll { $0 == selection } }
             else { selected.append(selection) }
             draft.catalog = selected.isEmpty ? nil : selected
-            if let text { draft.text = text }
         }
     }
 
@@ -173,7 +311,8 @@ public final class ComposerStore {
     /// returns it; the view places its `markerText` in the draft. An image
     /// should already be prepared (`ImagePreparation`).
     @discardableResult
-    public func addAttachment(kind: AttachmentKind, mediaType: String, data: Data, name: String?) throws -> ComposerAttachment {
+    public func addAttachment(kind: AttachmentKind, mediaType: String, data: Data, name: String?,
+                              insertingAt selection: Range<String.Index>? = nil) throws -> ComposerAttachment {
         let fileBytes = draft.attachments.filter { $0.kind == .file }.reduce(0) { $0 + $1.data.count }
         let totalBytes = draft.attachments.reduce(0) { $0 + $1.data.count }
         // The caller already chose the kind; a file is measured as a file
@@ -191,6 +330,7 @@ public final class ComposerStore {
         try save {
             $0.attachments.append(attachment)
             $0.nextMarker += 1
+            if let selection { $0.insertAttachmentAnchor(attachment, at: selection) }
         }
         return attachment
     }
@@ -198,10 +338,7 @@ public final class ComposerStore {
     /// Unstages an attachment and removes its anchors from the text.
     public func removeAttachment(marker: Int) throws {
         guard let attachment = draft.attachments.first(where: { $0.marker == marker }) else { return }
-        try save {
-            $0.attachments.removeAll { $0.marker == marker }
-            $0.text = $0.text.replacingOccurrences(of: attachment.markerText, with: "")
-        }
+        try save { $0.removeAttachment(attachment) }
     }
 
     private func save(_ change: (inout ComposerDraft) -> Void) throws {
@@ -275,19 +412,17 @@ public final class ComposerStore {
                 if next.isEmpty {
                     next = incoming
                 } else {
-                    var anchors: [String: String] = [:]
+                    var renumbered: [String: ComposerAttachment] = [:]
                     for var attachment in incoming.attachments {
-                        let old = "\(attachment.kind.rawValue):\(attachment.marker)"
+                        let old = attachment.marker
                         attachment.marker = next.nextMarker
                         next.nextMarker += 1
                         next.attachments.append(attachment)
-                        anchors[old] = attachment.markerText
+                        renumbered["\(attachment.kind.rawValue):\(old)"] = attachment
                     }
-                    let text = ComposerInput.remapMarkers(in: incoming.text, using: anchors)
-                    next.text = ComposerInput.mergeDraftText(next.text, adding: text)
-                    var selected = next.selections
-                    for item in incoming.selections where !selected.contains(item) { selected.append(item) }
-                    next.catalog = selected.isEmpty ? nil : selected
+                    var moved = incoming
+                    moved.renumberAttachmentReferences(using: renumbered)
+                    next.append(moved.text, mentions: moved.mentions, separate: moved.separateSelections, anchors: moved.stagedAnchors)
                     next.earlierCopy = next.earlierCopy ?? incoming.earlierCopy
                     next.earlierCopy?.restoredText = nil
                 }
@@ -333,15 +468,20 @@ public final class ComposerStore {
             actions.send = .unavailable(.gate(reason))
             return actions
         }
-        if let unsupported = unsupportedInput(for: thread.capabilities) {
+        if let unsupported = unsupportedInput(for: thread) {
             actions.send = .unavailable(.unsupported(unsupported))
             actions.steer = .unavailable(.unsupported(unsupported))
         }
         return actions
     }
 
-    private func unsupportedInput(for capabilities: ThreadCapabilities) -> ComposerActions.UnsupportedInput? {
-        if !capabilities.fileInput && draft.attachments.contains(where: { $0.kind == .file }) { return .file }
+    private func unsupportedInput(for thread: ThreadModel) -> ComposerActions.UnsupportedInput? {
+        // An installed harness takes text only, whatever its descriptor
+        // offers: the rule keys on the harness identity (the phone's
+        // acceptsAttachments), never a capability flag.
+        if thread.hasForeignHarness, !draft.attachments.isEmpty { return .attachments }
+        if !thread.capabilities.fileInput && draft.attachments.contains(where: { $0.kind == .file }) { return .file }
+        let capabilities = thread.capabilities
         guard let selection = draft.selections.first(where: { !$0.supported(by: capabilities) }) else { return nil }
         switch selection {
         case .skill: return .skill
@@ -353,6 +493,9 @@ public final class ComposerStore {
     public var pendingInputs: [PendingInput] { runtime.pendingInputs(for: ref) }
     private var recovery: SendQueueRecovery {
         guard let thread = source.thread, thread.resumeRequired else { return .none }
+        // A saved foreign harness waits for the person's own Resume; Send
+        // never resumes it (the phone's needsHarnessReconnect fence).
+        if thread.needsHarnessReconnect { return .blocked }
         return thread.retainedByParent ? .blocked : .sendResumes
     }
     /// Messages a Stop held before they left the phone.
@@ -476,8 +619,8 @@ public final class ComposerStore {
         if let rejection = AttachmentLimits.capsRejection(current.attachments.map { ($0.kind, $0.data.count) }) {
             throw ComposerSubmitError.attachments(rejection)
         }
-        let input = ComposerInput.build(text: current.text, attachments: current.attachments)
-            + CatalogSelection.inputs(current.selections)
+        let input = ComposerInput.build(text: current.text, attachments: current.attachments, catalog: current.selections,
+                                        mentions: current.mentions, attachmentAnchors: current.stagedAnchors)
         return try submitCurrentDraft { id in
             try runtime.submit(
                 verb,
@@ -487,6 +630,8 @@ public final class ComposerStore {
                     MutationAttachmentRef(marker: $0.marker, kind: $0.kind, name: $0.name ?? "", mediaType: $0.mediaType, size: $0.data.count)
                 },
                 composerText: current.text,
+                composerMentions: current.mentions,
+                composerAttachmentAnchors: current.stagedAnchors,
                 submittedDraft: id,
                 barrier: barrier
             )
@@ -501,9 +646,11 @@ public final class ComposerStore {
         let input = record.displayInput ?? []
         var restored: [ComposerAttachment] = []
         let refusedText = record.composerText ?? input.filter { $0.type == InputItemTypeValue.text }.map(\.text).joined(separator: "\n")
+        var original = ComposerDraft(text: refusedText)
+        original.inlineSelections = record.composerMentions
+        original.stagedAnchors = record.composerAttachmentAnchors
         var nextMarker = draft.nextMarker
-        // Old anchor ("kind:marker") to its renumbered attachment's anchor.
-        var renumbered: [String: String] = [:]
+        var renumbered: [String: ComposerAttachment] = [:]
         for item in input where item.type == InputItemTypeValue.image || item.type == InputItemTypeValue.file {
             let kind: AttachmentKind = item.type == InputItemTypeValue.file ? .file : .image
             let oldMarker = item.metadata[InputItemTypeValue.markerMetadataKey].flatMap(Int.init)
@@ -514,17 +661,24 @@ public final class ComposerStore {
                 data: item.data,
                 name: item.name.isEmpty ? nil : item.name
             )
-            if let oldMarker { renumbered["\(kind.rawValue):\(oldMarker)"] = attachment.markerText }
+            if let oldMarker {
+                var old = attachment
+                old.marker = oldMarker
+                original.attachments.append(old)
+                renumbered["\(kind.rawValue):\(oldMarker)"] = attachment
+            }
             restored.append(attachment)
             nextMarker += 1
         }
-        let text = ComposerInput.remapMarkers(in: refusedText, using: renumbered)
+        original.renumberAttachmentReferences(using: renumbered)
+        let textItems = input.filter { $0.type == InputItemTypeValue.text }
+        let legacyMentions = textItems.count == 1 && textItems.first?.text == original.text ? textItems[0].mentions : []
+        let mentions = record.composerMentions == nil ? legacyMentions : original.mentions
+        let inline = Set(mentions.compactMap(CatalogSelection.init))
         try save {
             let alone = $0.isEmpty
-            $0.text = ComposerInput.mergeDraftText($0.text, adding: text)
-            var selections = $0.selections
-            for item in input.compactMap(CatalogSelection.from) where !selections.contains(item) { selections.append(item) }
-            $0.catalog = selections.isEmpty ? nil : selections
+            $0.append(original.text, mentions: mentions, separate: input.compactMap(CatalogSelection.from).filter { !inline.contains($0) },
+                      anchors: original.stagedAnchors)
             $0.attachments += restored
             $0.nextMarker = nextMarker
             if record.deliveryUncertain {
@@ -606,9 +760,9 @@ public final class ComposerStore {
         return ids.firstIndex(of: entryId).map { ($0, entryId) }
     }
 
-    /// The draft can restore typed catalog chips. It cannot reconstruct an attachment from its
-    /// display label or preserve another client's inline mention positions, so those entries stay queued.
-    private func editableDraft(at index: Int, in thread: ThreadModel) -> (text: String, selections: [CatalogSelection])? {
+    /// Editable queue entries carry their text and catalog positions. An
+    /// attachment cannot be reconstructed from its display label.
+    private func editableDraft(at index: Int, in thread: ThreadModel) -> (text: String, mentions: [InputMention], separate: [CatalogSelection])? {
         guard let queue = thread.queue, let id = queue.ids[safe: index] else { return nil }
         let inputs = QueuedMessageInputs(thread.pendingMutations, local: pendingInputs)
         let mutation = queue.clientMutationIds[safe: index]
@@ -618,8 +772,7 @@ public final class ComposerStore {
         guard !full.isEmpty || hasQueueInputFacts else { return nil }
         guard (queue.imageCounts[safe: index] ?? 0) == 0, (queue.fileCounts[safe: index] ?? 0) == 0,
               inputs.attachments(entry: id, mutation: mutation).isEmpty,
-              (queue.mentions[safe: index] ?? []).isEmpty,
-              full.allSatisfy({ ["text", "skill", "command"].contains($0.type) && $0.mentions.isEmpty && $0.voicePresentation == nil })
+              full.allSatisfy({ ["text", "skill", "command"].contains($0.type) && $0.voicePresentation == nil })
         else { return nil }
         let text = queue.texts[safe: index] ?? (full.isEmpty ? nil : full.filter { $0.type == "text" }.map(\.text).joined(separator: "\n"))
         guard let text else { return nil }
@@ -627,7 +780,11 @@ public final class ComposerStore {
         selections += (queue.skillNames[safe: index] ?? []).map(CatalogSelection.skill)
         selections += (queue.commandNames[safe: index] ?? []).map(CatalogSelection.command)
         guard !text.trimmed.isEmpty || !selections.isEmpty else { return nil }
-        return (text, selections)
+        let textItems = full.filter { $0.type == "text" }
+        let mentions = queue.mentions[safe: index] ?? (textItems.count == 1 && textItems.first?.text == text ? textItems[0].mentions : [])
+        guard mentions.allSatisfy({ $0.range(in: text) != nil && CatalogSelection($0).map(selections.contains) == true }) else { return nil }
+        let inline = Set(mentions.compactMap(CatalogSelection.init))
+        return (text, mentions, selections.filter { !inline.contains($0) })
     }
 
     /// Steers a queued message into the work underway now, or sends one a
@@ -648,14 +805,16 @@ public final class ComposerStore {
             let missing = min(count ?? 0, AttachmentLimits.maxAttachments) - known
             if missing > 0 { attachments.append(contentsOf: repeatElement(InputItem(type: type), count: missing)) }
         }
-        let display = (text.isEmpty ? [] : [InputItem(type: InputItemTypeValue.text, text: text)]) + attachments
-            + CatalogSelection.inputs(restorable?.selections ?? [])
+        let mentions = restorable?.mentions ?? []
+        let display = (text.isEmpty ? [] : [InputItem(type: InputItemTypeValue.text, text: text, mentions: mentions)]) + attachments
+            + CatalogSelection.inputs((restorable?.separate ?? []) + mentions.compactMap(CatalogSelection.init))
         return try runtime.submit(
             .promote(index: entry.index, entryId: entry.id),
             to: MutationTarget(thread),
             input: [],
             display: display,
             composerText: restorable?.text,
+            composerMentions: restorable?.mentions,
             barrier: barrier
         )
     }
@@ -691,10 +850,7 @@ public final class ComposerStore {
             let editable = editableDraft(at: entry.index, in: thread)
         else { throw WaitingMessageError.unavailable }
         try save { draft in
-            draft.text = ComposerInput.mergeDraftText(draft.text, adding: editable.text)
-            var selections = draft.selections
-            for item in editable.selections where !selections.contains(item) { selections.append(item) }
-            draft.catalog = selections.isEmpty ? nil : selections
+            draft.append(editable.text, mentions: editable.mentions, separate: editable.separate)
         }
         do {
             try await runtime.cancelQueued(index: entry.index, entryId: entry.id, on: MutationTarget(thread))

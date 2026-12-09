@@ -3,7 +3,7 @@ package agent
 import (
 	"fmt"
 	"path/filepath"
-	"sort"
+	"slices"
 
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/internal/jobstore"
@@ -88,7 +88,7 @@ func firstLegacyDelegateWatch(events []jobstore.Event, delegateJobIDs map[string
 	if len(watchIDs) == 0 {
 		return "", false
 	}
-	sort.Strings(watchIDs)
+	slices.Sort(watchIDs)
 	return watchIDs[0], true
 }
 

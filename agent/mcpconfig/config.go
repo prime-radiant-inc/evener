@@ -238,7 +238,7 @@ func parseServerMapAuthorized(servers map[string]json.RawMessage, source string,
 	for name := range servers {
 		names = append(names, name)
 	}
-	sort.Strings(names)
+	slices.Sort(names)
 	for _, name := range names {
 		raw := servers[name]
 		if strings.TrimSpace(name) == "" {

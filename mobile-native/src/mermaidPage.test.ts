@@ -94,11 +94,53 @@ describe("mermaid page bootstrap", () => {
 		expect(mermaid.initialize).toHaveBeenCalledWith({
 			startOnLoad: false,
 			securityLevel: "strict",
+			suppressErrorRendering: true,
 			theme: "default",
 			themeVariables: { primaryColor: "#123456" },
 			dompurifyConfig: { FORBID_TAGS: [...MERMAID_FORBID_TAGS] },
 		});
 		expect(purify.sanitize).toHaveBeenCalledWith("<svg></svg>", MERMAID_SANITIZE_CONFIG);
 		expect(viewport.setAttribute).toHaveBeenCalledWith("content", expect.stringContaining("maximum-scale=1"));
+	});
+
+	it("posts the render error to the host when a diagram fails to render", async () => {
+		vi.stubGlobal("MERMAID_FORBID_TAGS", MERMAID_FORBID_TAGS);
+		vi.stubGlobal("MERMAID_SANITIZE_CONFIG", MERMAID_SANITIZE_CONFIG);
+		type Listener = (event: { data?: unknown }) => void;
+		let onMessage: Listener | undefined;
+		const viewport = { setAttribute: vi.fn() };
+		const container = { innerHTML: "", scrollHeight: 240 };
+		const hostMessages: unknown[] = [];
+		vi.stubGlobal("document", {
+			addEventListener: () => {},
+			querySelector: () => viewport,
+			getElementById: () => container,
+		});
+		vi.stubGlobal("window", {
+			addEventListener: (type: string, listener: Listener) => {
+				if (type === "message") onMessage = listener;
+			},
+			ReactNativeWebView: { postMessage: (data: string) => hostMessages.push(JSON.parse(data)) },
+		});
+		mermaid.render.mockRejectedValueOnce(new Error("Parse error on line 1"));
+		const { bootstrapMermaidPage } = await import("./mermaidPageContent");
+		bootstrapMermaidPage();
+
+		if (!onMessage) throw new Error("bootstrap did not subscribe to window messages");
+		onMessage({
+			data: JSON.stringify({
+				type: "render",
+				id: 9,
+				source: "graph TD; A[unclosed",
+				theme: {},
+				mode: "fit",
+			}),
+		});
+		// The {type:"error"} post is the page's only failure UI: the message list
+		// holds exactly the ready handshake and the forwarded error, never a
+		// height for the failed id.
+		await vi.waitFor(() =>
+			expect(hostMessages).toEqual([{ type: "ready" }, { type: "error", message: "Parse error on line 1", id: 9 }]),
+		);
 	});
 });

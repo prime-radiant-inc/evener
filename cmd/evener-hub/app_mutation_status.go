@@ -9,6 +9,7 @@ import (
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/cmd/evener-hub/internal/appsource"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hubcore"
+	"primeradiant.com/evener/internal/acpbridge"
 )
 
 // hubMutationStatus answers evener/mutation/status: which of the named client
@@ -58,8 +59,15 @@ func hubMutationStatus(ctx context.Context, cfg hubcore.WebConfig, sources *apps
 			}
 		}
 	}
-	if entry, ok := pastEntryForRead(cfg, readParams); ok {
-		receipts, err := agent.ReadPersistedClientMutationStatus(entry.StateDir, entry.Meta.ID, params.ClientMutationIDs)
+	if entry, ok := savedEntryForRead(ctx, cfg, readParams); ok {
+		var receipts []appwire.MutationReceipt
+		var err error
+		if entry.StateDir != "" {
+			receipts, err = acpbridge.ReadMutationStatus(entry.StateDir, entry.Row().Meta(), params.ClientMutationIDs)
+		}
+		if err == nil && receipts == nil {
+			receipts, err = agent.ReadPersistedClientMutationStatus(entry.StateDir, entry.Row().ID, params.ClientMutationIDs)
+		}
 		if err != nil {
 			return appwire.MutationStatusResponse{}, appwire.InternalError("read persisted mutation status: " + err.Error())
 		}

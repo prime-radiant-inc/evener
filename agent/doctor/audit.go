@@ -15,6 +15,7 @@ import (
 	"gopkg.in/yaml.v3"
 
 	"primeradiant.com/evener/agent/internal/tool/wirenames"
+	"primeradiant.com/evener/llm/apilog"
 )
 
 // Finding is the atomic output of a doctor audit, per
@@ -684,7 +685,7 @@ func sortedNonReproKeys(sessions map[string]nonReproSession) []string {
 	for k := range sessions {
 		keys = append(keys, k)
 	}
-	sort.Strings(keys)
+	slices.Sort(keys)
 	return keys
 }
 
@@ -780,11 +781,24 @@ func RunAudit(ctx context.Context, stateBase string, runbook Runbook, opts Audit
 
 	res := AuditResult{Runbook: runbook.Name, Manual: append([]string(nil), runbook.ManualSteps...)}
 
+	// One bucket enumeration serves the whole audit: every selector it
+	// resolves, the colliding-bare-sid check, and the --since sweep share it.
+	buckets, stateRoot, resolveErr := resolveBuckets(stateBase)
+	locate := func(selector string) (Paths, error) {
+		if resolveErr != nil {
+			return Paths{}, resolveErr
+		}
+		return locateInBuckets(buckets, stateRoot, selector)
+	}
+
 	var refs []string
 	if len(opts.Sessions) > 0 {
 		refs = opts.Sessions
 	} else {
-		sweep, err := ListSessions(ctx, stateBase, SessionsOpts{Since: opts.Since})
+		if resolveErr != nil {
+			return AuditResult{}, resolveErr
+		}
+		sweep, err := listSessions(ctx, buckets, stateRoot, SessionsOpts{Since: opts.Since})
 		if err != nil {
 			return AuditResult{}, err
 		}
@@ -828,7 +842,7 @@ func RunAudit(ctx context.Context, stateBase string, runbook Runbook, opts Audit
 		if err := ctx.Err(); err != nil {
 			return AuditResult{}, err
 		}
-		paths, err := Locate(stateBase, ref)
+		paths, err := locate(ref)
 		if err != nil {
 			res.Unreadable = append(res.Unreadable, UnreadableSession{SessionID: ref, TranscriptRef: ref, Error: err.Error()})
 			continue
@@ -879,7 +893,7 @@ func RunAudit(ctx context.Context, stateBase string, runbook Runbook, opts Audit
 		// falls back to the bare sid for DoctorCommand.
 		nonReproducible := false
 		if doctorSel == paths.SessionID {
-			if _, err := Locate(stateBase, doctorSel); err != nil {
+			if _, err := locate(doctorSel); err != nil {
 				nonReproducible = true
 			}
 		}
@@ -903,39 +917,31 @@ func RunAudit(ctx context.Context, stateBase string, runbook Runbook, opts Audit
 		// proj: refs.
 		collidingBareSid := false
 		if agentSel == paths.SessionID {
-			if _, err := Locate(stateBase, agentSel); err != nil {
+			if _, err := locate(agentSel); err != nil {
 				// Bare sid is ambiguous or not found. Check whether any other
 				// bucket containing the sid has a canonical name (refFor
 				// returns non-empty) — if so, the agent resolves to it silently.
-				buckets, _, err := resolveBuckets(stateBase)
-				if err != nil {
-					// Bucket enumeration failed — we cannot verify whether the
-					// bare sid collides with a canonical bucket. Fail closed:
-					// treat the sid as colliding and omit it from SessionRefs
-					// (round 13 finding 2). An honest refusal beats a possibly
-					// wrong handle.
-					collidingBareSid = true
-				} else {
-					for _, b := range buckets {
-						if b.projectID == paths.ProjectID {
-							continue // same bucket
-						}
-						if sessionInBucket(b, paths.SessionID) && refFor(b.projectID, paths.SessionID) != "" {
-							collidingBareSid = true
-							break
-						}
+				// The audit's shared enumeration succeeded, so the bucket set
+				// here is complete.
+				for _, b := range buckets {
+					if b.projectID == paths.ProjectID {
+						continue // same bucket
+					}
+					if sessionInBucket(b, paths.SessionID) && refFor(b.projectID, paths.SessionID) != "" {
+						collidingBareSid = true
+						break
 					}
 				}
 			}
 		}
-		health, err := TranscriptHealth(ctx, stateBase, sel)
+		health, err := transcriptHealth(ctx, paths)
 		if err != nil {
 			res.Unreadable = append(res.Unreadable, UnreadableSession{SessionID: paths.SessionID, TranscriptRef: paths.TranscriptRef, Error: err.Error()})
 			continue
 		}
 		source := metricSource{health: health}
 		if needsAPILog {
-			apiRes, err := APILog(ctx, stateBase, sel, APILogOpts{SummaryOnly: true})
+			apiRes, err := apiLogForPaths(ctx, paths, APILogOpts{SummaryOnly: true}, apilog.DecodeMetadataOnly)
 			if err != nil {
 				res.Unreadable = append(res.Unreadable, UnreadableSession{SessionID: paths.SessionID, TranscriptRef: paths.TranscriptRef, Error: err.Error()})
 				continue
@@ -944,7 +950,7 @@ func RunAudit(ctx context.Context, stateBase string, runbook Runbook, opts Audit
 			source.haveAPILog = true
 		}
 		if needsAPIHealth {
-			apiHealthRes, err := APIHealth(ctx, stateBase, sel)
+			apiHealthRes, err := apiHealthForPaths(ctx, paths)
 			if err != nil {
 				res.Unreadable = append(res.Unreadable, UnreadableSession{SessionID: paths.SessionID, TranscriptRef: paths.TranscriptRef, Error: err.Error()})
 				continue

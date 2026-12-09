@@ -24,75 +24,232 @@ func TestStoreSetGetClear(t *testing.T) {
 	}
 }
 
-// TestRecordContinuationNoProgressGrace: leading read-only turns accrue toward the
-// larger NeverProgressedLimit (not blocked early); a progressed turn resets the
-// streak and flips to the tighter NoProgressLimit, after which NoProgressLimit
-// consecutive no-progress turns block.
-func TestRecordContinuationNoProgressGrace(t *testing.T) {
+// TestRecordContinuationTracksCountersWithoutAutoBlocking verifies that
+// RecordContinuation advances Iterations, TurnsSinceEval, and NoProgressStreak
+// without hard-blocking solely on mutation counts — progress judgment belongs
+// to the R06 progress assessment path.
+func TestRecordContinuationTracksCountersWithoutAutoBlocking(t *testing.T) {
+	t.Parallel()
 	s := NewStore()
-	s.Set("obj", clock())
-	for i := range NeverProgressedLimit - 1 {
-		s.RecordContinuation(false /*progressed*/, clock())
-		snap, _ := s.Snapshot()
-		if snap.Status != StatusActive {
-			t.Fatalf("leading turn %d should stay active, got %v", i, snap.Status)
+	s.Set("investigate architecture", clock())
+	for i := range 10 {
+		snap, active := s.RecordContinuation(false, clock().Add(time.Duration(i+1)*time.Minute))
+		if !active || snap.Status != StatusActive {
+			t.Fatalf("read-only turn %d must stay active without evaluator block, got %+v active=%v", i+1, snap, active)
+		}
+		if snap.Iterations != i+1 || snap.NoProgressStreak != i+1 {
+			t.Fatalf("turn %d snapshot = %+v, want Iterations=%d NoProgressStreak=%d", i+1, snap, i+1, i+1)
 		}
 	}
-	// G1: progress turn must (a) remain active, (b) reset NoProgressStreak to 0,
-	// and (c) increment Iterations.
-	snap, active := s.RecordContinuation(true, clock()) // progress: reset + flip to NoProgressLimit
-	if !active {
-		t.Fatal("progress turn must remain active")
-	}
-	if snap.Status != StatusActive {
-		t.Fatalf("after progress turn: want StatusActive, got %v", snap.Status)
-	}
-	if snap.NoProgressStreak != 0 {
-		t.Fatalf("after progress turn: want NoProgressStreak=0, got %d", snap.NoProgressStreak)
-	}
-	// G5: NeverProgressedLimit-1 leading turns + 1 progress turn.
-	wantIters := NeverProgressedLimit
-	if snap.Iterations != wantIters {
-		t.Fatalf("after progress turn: want Iterations=%d, got %d", wantIters, snap.Iterations)
-	}
-	// G4: pin the exact turn at which blocking occurs — must be precisely
-	// NoProgressLimit consecutive no-progress turns after the reset.
-	for i := range NoProgressLimit {
-		snap, active := s.RecordContinuation(false, clock())
-		wantActive := i < NoProgressLimit-1
-		if active != wantActive {
-			t.Fatalf("no-progress turn %d: want active=%v, got %v", i, wantActive, active)
-		}
-		if wantActive && snap.Status != StatusActive {
-			t.Fatalf("no-progress turn %d: want StatusActive, got %v", i, snap.Status)
-		}
-		if !wantActive && (snap.Status != StatusBlocked || snap.StopReason != "no progress") {
-			t.Fatalf("no-progress turn %d: want blocked/no-progress, got %v/%q", i, snap.Status, snap.StopReason)
-		}
+	snap, active := s.RecordContinuation(true, clock().Add(11*time.Minute))
+	if !active || snap.Status != StatusActive || snap.NoProgressStreak != 0 || snap.Iterations != 11 {
+		t.Fatalf("after mutating turn: %+v active=%v", snap, active)
 	}
 }
 
-// TestNeverProgressedBlocks pins the fix for the breaker hole: a goal that never
-// makes a mutating tool call must still stop (at NeverProgressedLimit), not run
-// forever (the /par Critical B1).
-func TestNeverProgressedBlocks(t *testing.T) {
+// TestWillEvaluateAfterContinuationCadence pins the four R06 evaluation
+// triggers through the single production cadence predicate: 3 consecutive
+// non-mutating turns, periodic 8-turn check during sustained mutating work,
+// intra-turn loop detection, and any active stall intervention.
+func TestWillEvaluateAfterContinuationCadence(t *testing.T) {
+	t.Parallel()
+	t0 := clock()
+
+	// 1. Non-mutating suspicion trigger at ProgressCheckNonMutatingTurns (3).
 	s := NewStore()
-	s.Set("summarize the architecture", clock())
-	for i := range NeverProgressedLimit - 1 {
-		if _, active := s.RecordContinuation(false, clock()); !active {
-			t.Fatalf("turn %d: never-progressed goal blocked too early", i)
+	s.Set("research", t0)
+	for i := 1; i < ProgressCheckNonMutatingTurns; i++ {
+		s.FoldContinuation(false, false, t0.Add(time.Duration(i)*time.Minute))
+		if _, due := s.DueEvaluation(); due {
+			t.Fatalf("evaluated too early after non-mutating turn %d", i)
 		}
 	}
-	if _, active := s.RecordContinuation(false, clock()); active {
-		t.Fatal("never-progressed goal must block at NeverProgressedLimit")
+	s.FoldContinuation(false, false, t0.Add(ProgressCheckNonMutatingTurns*time.Minute))
+	eval, due := s.DueEvaluation()
+	if !due || eval.Iterations != ProgressCheckNonMutatingTurns || eval.NoProgressStreak != ProgressCheckNonMutatingTurns {
+		t.Fatalf("at turn %d: DueEvaluation = (%+v, %v), want due with Iterations/NoProgressStreak=%d",
+			ProgressCheckNonMutatingTurns, eval, due, ProgressCheckNonMutatingTurns)
 	}
-	snap, _ := s.Snapshot()
-	if snap.Status != StatusBlocked || snap.StopReason != "no progress" {
-		t.Fatalf("want blocked/no-progress, got %v/%q", snap.Status, snap.StopReason)
+
+	// 2. Intra-turn loop detection triggers immediately even on a mutating turn.
+	sLoop := NewStore()
+	sLoop.Set("fix build", t0)
+	sLoop.FoldContinuation(true, false, t0.Add(time.Minute))
+	if _, due := sLoop.DueEvaluation(); due {
+		t.Fatal("single mutating turn without loop must not trigger evaluation")
 	}
-	// G5: Iterations must equal NeverProgressedLimit after exactly that many turns.
-	if snap.Iterations != NeverProgressedLimit {
-		t.Fatalf("want Iterations=%d, got %d", NeverProgressedLimit, snap.Iterations)
+	sLoop.FoldContinuation(true, true, t0.Add(2*time.Minute))
+	if evalLoop, due := sLoop.DueEvaluation(); !due || !evalLoop.LoopDetected {
+		t.Fatalf("intra-turn loop detection must trigger evaluation immediately, got (%+v, %v)", evalLoop, due)
+	}
+
+	// 3. Periodic check during sustained mutating work at ProgressCheckPeriodicTurns (8).
+	sPeriodic := NewStore()
+	sPeriodic.Set("refactor", t0)
+	for i := 1; i < ProgressCheckPeriodicTurns; i++ {
+		sPeriodic.FoldContinuation(true, false, t0.Add(time.Duration(i)*time.Minute))
+		if _, due := sPeriodic.DueEvaluation(); due {
+			t.Fatalf("periodic check fired early after mutating turn %d", i)
+		}
+	}
+	sPeriodic.FoldContinuation(true, false, t0.Add(ProgressCheckPeriodicTurns*time.Minute))
+	if _, due := sPeriodic.DueEvaluation(); !due {
+		t.Fatalf("expected periodic evaluation at %d mutating turns", ProgressCheckPeriodicTurns)
+	}
+
+	// 4. Active stall intervention triggers on the very next continuation turn.
+	sInt := NewStore()
+	sInt.Set("ship", t0)
+	sInt.FoldContinuation(false, false, t0.Add(time.Minute))
+	_, outcome := sInt.ApplyProgressAssessment(ProgressVerdict{
+		Status:   ProgressStalled,
+		Evidence: "repeating the same failing command",
+		NextStep: "inspect the compiler error",
+	}, t0.Add(2*time.Minute))
+	if outcome != OutcomeIntervene {
+		t.Fatalf("first stall outcome = %v, want OutcomeIntervene", outcome)
+	}
+	if _, due := sInt.DueEvaluation(); due {
+		t.Fatal("applying assessment must clear EvalDue until the recovery turn folds")
+	}
+	sInt.FoldContinuation(true, false, t0.Add(3*time.Minute))
+	if _, due := sInt.DueEvaluation(); !due {
+		t.Fatal("active stall intervention must trigger evaluation after the next continuation turn")
+	}
+}
+
+// TestApplyProgressAssessmentTwoStepAndFailOpen pins the R06 evaluator state
+// transitions: progressing resets streaks and clears intervention, waiting
+// returns OutcomeWait, first stalled records intervention without blocking,
+// second stalled blocks with concrete evidence, and uncertain fails open while
+// preserving any active intervention.
+func TestApplyProgressAssessmentTwoStepAndFailOpen(t *testing.T) {
+	t.Parallel()
+	t0 := clock()
+	s := NewStore()
+	s.Set("investigate and fix", t0)
+
+	// Read-only research judged progressing resets non-mutating streak and stays active.
+	for i := range ProgressCheckNonMutatingTurns {
+		s.RecordContinuation(false, t0.Add(time.Duration(i+1)*time.Minute))
+	}
+	snap, outcome := s.ApplyProgressAssessment(ProgressVerdict{
+		Status:   ProgressProgressing,
+		Evidence: "read three distinct packages narrowing down the bug",
+	}, t0.Add(4*time.Minute))
+	if outcome != OutcomeContinue || snap.Status != StatusActive || snap.NoProgressStreak != 0 {
+		t.Fatalf("progressing verdict = (%+v, %v), want active/continue/streak=0", snap, outcome)
+	}
+
+	// Waiting returns OutcomeWait and resets streak.
+	s.RecordContinuation(false, t0.Add(5*time.Minute))
+	snap, outcome = s.ApplyProgressAssessment(ProgressVerdict{
+		Status:   ProgressWaiting,
+		Evidence: "background job still running",
+	}, t0.Add(6*time.Minute))
+	if outcome != OutcomeWait || snap.Status != StatusActive || snap.NoProgressStreak != 0 {
+		t.Fatalf("waiting verdict = (%+v, %v), want active/wait/streak=0", snap, outcome)
+	}
+
+	// First stalled verdict gives a recovery opportunity instead of blocking.
+	s.RecordContinuation(false, t0.Add(7*time.Minute))
+	snap, outcome = s.ApplyProgressAssessment(ProgressVerdict{
+		Status:        ProgressStalled,
+		Evidence:      "ran the identical failing test command three times",
+		NextStep:      "read the fixture setup before re-running",
+		ImpedimentKey: "repeated_test_failure",
+	}, t0.Add(8*time.Minute))
+	if outcome != OutcomeIntervene || snap.Status != StatusActive {
+		t.Fatalf("first stall = (%+v, %v), want active/OutcomeIntervene", snap, outcome)
+	}
+	eval, ok := s.EvaluationSnapshot()
+	if !ok || eval.StallIntervention == nil || eval.StallIntervention.ImpedimentKey != "repeated_test_failure" {
+		t.Fatalf("EvaluationSnapshot after first stall = (%+v, %v), want recorded intervention", eval, ok)
+	}
+
+	// Uncertain fails open and preserves the active intervention.
+	s.RecordContinuation(false, t0.Add(9*time.Minute))
+	snap, outcome = s.ApplyProgressAssessment(ProgressVerdict{Status: ProgressUncertain}, t0.Add(10*time.Minute))
+	if outcome != OutcomeContinue || snap.Status != StatusActive {
+		t.Fatalf("uncertain verdict = (%+v, %v), want active/OutcomeContinue", snap, outcome)
+	}
+	eval, _ = s.EvaluationSnapshot()
+	if eval.StallIntervention == nil {
+		t.Fatal("uncertain verdict must preserve active StallIntervention")
+	}
+
+	// Progressing after intervention clears StallIntervention.
+	s.RecordContinuation(false, t0.Add(11*time.Minute))
+	snap, outcome = s.ApplyProgressAssessment(ProgressVerdict{
+		Status:   ProgressProgressing,
+		Evidence: "changed approach and isolated root cause",
+	}, t0.Add(12*time.Minute))
+	if outcome != OutcomeContinue || snap.Status != StatusActive {
+		t.Fatalf("recovery progressing = (%+v, %v), want active/OutcomeContinue", snap, outcome)
+	}
+	eval, _ = s.EvaluationSnapshot()
+	if eval.StallIntervention != nil {
+		t.Fatalf("progressing verdict must clear StallIntervention, got %+v", eval.StallIntervention)
+	}
+
+	// First stall then persistent second stall blocks with the concrete impediment.
+	s.RecordContinuation(false, t0.Add(13*time.Minute))
+	if _, outcome = s.ApplyProgressAssessment(ProgressVerdict{
+		Status:        ProgressStalled,
+		Evidence:      "missing AWS credentials for staging deploy",
+		NextStep:      "check local credential env or ask partner",
+		ImpedimentKey: "missing_credentials",
+	}, t0.Add(14*time.Minute)); outcome != OutcomeIntervene {
+		t.Fatalf("re-stall first outcome = %v, want OutcomeIntervene", outcome)
+	}
+	s.RecordContinuation(false, t0.Add(15*time.Minute))
+	snap, outcome = s.ApplyProgressAssessment(ProgressVerdict{
+		Status:        ProgressStalled,
+		Evidence:      "staging deploy still fails due to missing AWS credentials after checking env",
+		ImpedimentKey: "missing_credentials",
+	}, t0.Add(16*time.Minute))
+	if outcome != OutcomeBlocked || snap.Status != StatusBlocked {
+		t.Fatalf("persistent second stall = (%+v, %v), want blocked/OutcomeBlocked", snap, outcome)
+	}
+	if snap.StopReason != "staging deploy still fails due to missing AWS credentials after checking env" {
+		t.Fatalf("StopReason = %q, want concrete impediment evidence", snap.StopReason)
+	}
+
+	// Distinct non-empty impediment_key after first intervention gets one fresh
+	// recovery opportunity, bounded at MaxStallInterventions so key paraphrasing
+	// cannot loop forever.
+	s2 := NewStore()
+	s2.Set("build and verify", t0)
+	s2.RecordContinuation(false, t0.Add(time.Minute))
+	if snap, outcome := s2.ApplyProgressAssessment(ProgressVerdict{
+		Status:        ProgressStalled,
+		Evidence:      "build config missing flag",
+		NextStep:      "add build flag",
+		ImpedimentKey: "build_config",
+	}, t0.Add(2*time.Minute)); outcome != OutcomeIntervene || snap.Status != StatusActive {
+		t.Fatalf("distinct-key first stall = (%+v, %v), want active/OutcomeIntervene", snap, outcome)
+	}
+	s2.RecordContinuation(false, t0.Add(3*time.Minute))
+	if snap, outcome := s2.ApplyProgressAssessment(ProgressVerdict{
+		Status:        ProgressStalled,
+		Evidence:      "integration tests need staging token",
+		NextStep:      "check env for token",
+		ImpedimentKey: "test_credentials",
+	}, t0.Add(4*time.Minute)); outcome != OutcomeIntervene || snap.Status != StatusActive {
+		t.Fatalf("distinct-key second stall = (%+v, %v), want fresh active/OutcomeIntervene", snap, outcome)
+	}
+	eval2, ok := s2.EvaluationSnapshot()
+	if !ok || eval2.StallIntervention == nil || eval2.StallIntervention.ImpedimentKey != "test_credentials" {
+		t.Fatalf("EvaluationSnapshot after distinct-key intervention = %+v, want test_credentials", eval2.StallIntervention)
+	}
+	// Third consecutive stall (even with yet another key) must block at the cap.
+	s2.RecordContinuation(false, t0.Add(5*time.Minute))
+	if snap, outcome := s2.ApplyProgressAssessment(ProgressVerdict{
+		Status:        ProgressStalled,
+		Evidence:      "still blocked after second intervention",
+		ImpedimentKey: "third_paraphrased_key",
+	}, t0.Add(6*time.Minute)); outcome != OutcomeBlocked || snap.Status != StatusBlocked {
+		t.Fatalf("third consecutive stall at cap = (%+v, %v), want blocked/OutcomeBlocked", snap, outcome)
 	}
 }
 
@@ -186,45 +343,104 @@ func TestTransitionTerminal(t *testing.T) {
 }
 
 // TestPersistSnapshotRestoreRoundTrip verifies that PersistSnapshot captures all
-// fields and Restore reconstitutes them faithfully, including madeProgressOnce.
-// The key behavioral invariant: a restored goal with prior progress must use
-// NoProgressLimit (not the larger NeverProgressedLimit).
-// G6: covers the previously untested PersistSnapshot/Restore path.
+// fields including TurnsSinceEval and StallIntervention and Restore
+// reconstitutes them faithfully.
 func TestPersistSnapshotRestoreRoundTrip(t *testing.T) {
+	t.Parallel()
+	t0 := clock()
 	s := NewStore()
-	s.Set("obj", clock())
-	// One progress turn so madeProgressOnce=true, NoProgressStreak=0, Iterations=1.
-	s.RecordContinuation(true, clock())
+	s.Set("obj", t0)
+	s.RecordContinuation(true, t0.Add(time.Minute))
+	s.RecordContinuation(false, t0.Add(2*time.Minute))
+	s.ApplyProgressAssessment(ProgressVerdict{
+		Status:        ProgressStalled,
+		Evidence:      "same error twice",
+		NextStep:      "inspect config",
+		ImpedimentKey: "config_error",
+	}, t0.Add(3*time.Minute))
+	s.RecordContinuation(false, t0.Add(4*time.Minute))
 
-	obj, status, stopReason, iters, streak, madeProg, created, updated, ok := s.PersistSnapshot()
+	ps, ok := s.PersistState()
 	if !ok {
-		t.Fatal("PersistSnapshot: expected ok=true")
+		t.Fatal("PersistState: expected ok=true")
 	}
-	if obj != "obj" || status != string(StatusActive) || stopReason != "" {
-		t.Fatalf("PersistSnapshot: unexpected values: obj=%q status=%q stopReason=%q", obj, status, stopReason)
+	if ps.Objective != "obj" || ps.Status != string(StatusActive) || ps.Iterations != 3 || ps.NoProgressStreak != 1 || ps.TurnsSinceEval != 1 {
+		t.Fatalf("PersistState unexpected values: %+v", ps)
 	}
-	if iters != 1 || streak != 0 || !madeProg {
-		t.Fatalf("PersistSnapshot: unexpected counters: iters=%d streak=%d madeProgressOnce=%v", iters, streak, madeProg)
+	if ps.StallIntervention == nil || ps.StallIntervention.ImpedimentKey != "config_error" || ps.StallIntervention.IterationAt != 2 {
+		t.Fatalf("PersistState StallIntervention = %+v, want recorded intervention", ps.StallIntervention)
 	}
 
-	// Restore into a fresh store and verify the limit regime is NoProgressLimit
-	// (not NeverProgressedLimit), proving madeProgressOnce survived the round-trip.
 	s2 := NewStore()
-	s2.Restore(obj, status, stopReason, iters, streak, madeProg, created, updated)
+	s2.RestoreState(ps)
 
-	for i := range NoProgressLimit - 1 {
-		if _, active := s2.RecordContinuation(false, clock()); !active {
-			t.Fatalf("restored goal: no-progress turn %d blocked too early (want NoProgressLimit=%d)", i, NoProgressLimit)
-		}
+	// After restoring an active StallIntervention + folded recovery turn, EvalDue
+	// is preserved and a second stalled verdict blocks directly.
+	if _, due := s2.DueEvaluation(); !due {
+		t.Fatal("restored goal with EvalDue must trigger evaluation")
 	}
-	if _, active := s2.RecordContinuation(false, clock()); active {
-		t.Fatal("restored goal: must block at NoProgressLimit after prior progress (not NeverProgressedLimit)")
+	snap, outcome := s2.ApplyProgressAssessment(ProgressVerdict{
+		Status:        ProgressStalled,
+		Evidence:      "config error persists after retry",
+		ImpedimentKey: "config_error",
+	}, t0.Add(5*time.Minute))
+	if outcome != OutcomeBlocked || snap.Status != StatusBlocked || snap.StopReason != "config error persists after retry" {
+		t.Fatalf("restored second stall = (%+v, %v), want blocked with concrete impediment", snap, outcome)
 	}
-	snap, _ := s2.Snapshot()
-	if snap.Status != StatusBlocked || snap.StopReason != "no progress" {
-		t.Fatalf("restored goal: want blocked/no-progress, got %v/%q", snap.Status, snap.StopReason)
+}
+
+func TestResetNoProgressStreak(t *testing.T) {
+	t.Parallel()
+	t0 := clock()
+	t1 := t0.Add(time.Minute)
+	t2 := t1.Add(time.Minute)
+
+	// Empty store is a no-op.
+	empty := NewStore()
+	if snap, changed := empty.ResetNoProgressStreak(t1); changed || snap != (Snapshot{}) {
+		t.Fatalf("empty ResetNoProgressStreak = (%+v, %v), want zero/false", snap, changed)
 	}
-	if snap.Objective != "obj" {
-		t.Fatalf("restored goal: objective changed to %q", snap.Objective)
+
+	// Active goal with zero streak is a no-op and keeps UpdatedAt unchanged.
+	s := NewStore()
+	s.Set("obj", t0)
+	if _, changed := s.ResetNoProgressStreak(t1); changed {
+		t.Fatal("ResetNoProgressStreak on zero streak must return changed=false")
+	}
+	ps, _ := s.PersistState()
+	if !ps.UpdatedAt.Equal(t0) {
+		t.Fatalf("UpdatedAt after no-op reset = %v, want %v", ps.UpdatedAt, t0)
+	}
+
+	// Active never-progressed goal with nonzero streak clears streak while
+	// preserving Iterations and madeProgressOnce.
+	s.RecordContinuation(false, t0)
+	s.RecordContinuation(false, t0)
+	snap, changed := s.ResetNoProgressStreak(t1)
+	if !changed {
+		t.Fatal("ResetNoProgressStreak on nonzero streak must return changed=true")
+	}
+	if snap.NoProgressStreak != 0 || snap.Iterations != 2 || snap.Status != StatusActive {
+		t.Fatalf("after reset: %+v, want active Iterations=2 NoProgressStreak=0", snap)
+	}
+	ps, _ = s.PersistState()
+	if ps.Iterations != 2 || ps.NoProgressStreak != 0 || !ps.UpdatedAt.Equal(t1) {
+		t.Fatalf("persisted after reset = %+v, want iters=2 streak=0 updated=%v", ps, t1)
+	}
+
+	// Active goal with prior progress preserves Iterations when streak clears.
+	s.RecordContinuation(true, t1)
+	s.RecordContinuation(false, t1)
+	s.RecordContinuation(false, t1)
+	snap, changed = s.ResetNoProgressStreak(t2)
+	if !changed || snap.NoProgressStreak != 0 || snap.Iterations != 5 {
+		t.Fatalf("after second reset: (%+v, %v), want changed=true Iterations=5 NoProgressStreak=0", snap, changed)
+	}
+
+	// Terminal goal is a no-op even if it ended with a nonzero streak.
+	s.RecordContinuation(false, t2)
+	s.SetTerminal(StatusBlocked, "impediment", t2)
+	if _, changed := s.ResetNoProgressStreak(t2.Add(time.Minute)); changed {
+		t.Fatal("ResetNoProgressStreak on blocked goal must return changed=false")
 	}
 }

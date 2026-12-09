@@ -54,7 +54,7 @@ func reconcileArchivedScratch(ctx context.Context, past *hubcore.PastIndex, arch
 func recordedScratchTempDirs(past *hubcore.PastIndex) []string {
 	var dirs []string
 	for _, entry := range past.All() {
-		if dir := entry.Meta.ScratchTempDir; dir != "" && !slices.Contains(dirs, dir) {
+		if dir := entry.Row().ScratchTempDir; dir != "" && !slices.Contains(dirs, dir) {
 			dirs = append(dirs, dir)
 		}
 	}

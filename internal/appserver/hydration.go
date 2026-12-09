@@ -1,8 +1,9 @@
 package appserver
 
 import (
+	"cmp"
 	"context"
-	"sort"
+	"slices"
 
 	"primeradiant.com/evener/appwire"
 )
@@ -38,9 +39,7 @@ func (c *Connection) takeSupersededHydrations(
 		delete(c.hydrations, key)
 	}
 	c.responseMu.Unlock()
-	sort.Slice(superseded, func(i, j int) bool {
-		return superseded[i].generation > superseded[j].generation
-	})
+	slices.SortFunc(superseded, func(a, b *hydrationResponseFinalizer) int { return cmp.Compare(b.generation, a.generation) })
 	return superseded
 }
 

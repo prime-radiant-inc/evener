@@ -4,8 +4,9 @@
 // one compact line: an outdented status indicator when action or work is
 // present, the title, a trailing disclosure chevron, and the age/actions
 // slot. Session context that used to make rows taller lives in the title's
-// HoverCard; a row in one of Live's bands may add one second line saying why
-// it is there (RailWhy). Pure presentation: every
+// HoverCard; a row in one of Live's bands - or any session row in the flat
+// layout - always adds one second line saying why it is there (RailWhy).
+// Pure presentation: every
 // mutation goes back out through the `actions` prop, which Rail.tsx
 // implements against actions.ts + the tree store's refresh().
 //
@@ -56,6 +57,7 @@ import {
   boardState,
   passedQuotaResetText,
   quotaWaitState,
+  stateWord,
   waitingForQuotaText,
   whyLine,
 } from "@evener/appwire-client/state/navigation";
@@ -118,7 +120,7 @@ import { cadenceStateFor, SIGNAL_STATES } from "../sessionStatus";
 import { SHORT_VIEWPORT_QUERY, TIGHT_VIEWPORT_QUERY, useIsMobile, useMediaQuery } from "../useIsMobile";
 import styles from "./RailRow.module.css";
 import { type RailActivityRead, type RailStatus, useSessionActivityRead, workingStatus } from "./railActivity";
-import { HostGlyph, ICON, MoreIcon, PlusIcon, STROKE } from "./railIcons";
+import { HostGlyph, MoreIcon, PlusIcon } from "./railIcons";
 import {
   activeWatchCount,
   type BandRailNode,
@@ -521,14 +523,22 @@ function RailQuotaWait({ session }: { session: RailSession }): ReactNode {
   );
 }
 
-// RailWhy is a Live row's second line: why the row sits in its band, then its
-// host where the band has to name it (liveBandNodes). It prints only what the
-// band header and the dot do not already say: which kind of attention a
-// Needs-you row wants, and what a working row is waiting on or running. A row
-// that is simply working or idle keeps its one line. Only a row waiting out a
-// usage limit counts down, so only that row reads the rail's clock
-// (RailWhyTicking): every other line is a function of the summary alone and
-// stays asleep through a tick.
+// RailWhy is a session row's status second line: why a Live row sits in its
+// band, then its host where the band has to name it (liveBandNodes). Every
+// Live row keeps this line, so the band reads at a steady two-line rhythm,
+// and the flat layout's session rows keep the same line: it prints what
+// the band header and the dot do not already say - which kind of attention a
+// Needs-you row wants, and what a working row is waiting on or running - and
+// falls back to the row's state word when there is nothing more specific.
+// The fallback lives here, not in the shared whyLine, whose null is the
+// native Board's cue to keep its idle rows one line.
+// While a row works it reads the hub's pulse (useSessionActivityRead, the
+// same read its title card asks for while it is open), so its line names
+// the session's latest tool intent over the job it is running, the way the
+// phone Board's row does.
+// Only a row waiting out a usage limit counts down, so only that row reads the
+// rail's clock (RailWhyTicking): every other line stays asleep through a
+// tick, and a working row's pulse read refreshes its line on its own cadence.
 
 // A host's plain name, plus the rail's one "(offline)" suffix where the
 // manifest says the host is unreachable.
@@ -560,7 +570,8 @@ function RailWhyTicking(props: RailWhyProps): ReactNode {
 }
 
 function RailWhyLine({ session, state, host, showQuestionText, now }: RailWhyProps & { now: number }): ReactNode {
-  const line = whyLine({ row: session, state }, undefined, 0, now);
+  const read = useSessionActivityRead(session.ref, state === "working");
+  const line = whyLine({ row: session, state }, read?.activity, read?.msSinceRead ?? 0, now);
   // A pending question's own words, or the last message an awaited answer
   // stopped on, are the row's useful second line on the flat layout and the
   // compact phone/tablet rail. They read in ordinary ink; the dot names the
@@ -574,28 +585,23 @@ function RailWhyLine({ session, state, host, showQuestionText, now }: RailWhyPro
         : undefined;
   const asked = showQuestionText && ownWords ? ownWords : undefined;
   // A reason line's word names the attention; the sentence after it only
-  // tells the reader to open the session, which the row already invites. The
-  // bare state word repeats the band's own name.
+  // tells the reader to open the session, which the row already invites.
+  const norm = line ?? { kind: "state", text: stateWord(state) };
   const said =
-    line === null || line.kind === "state"
-      ? undefined
-      : line.kind === "reason"
-        ? { text: asked ?? line.word, hue: asked === undefined ? line.hue : undefined, kind: line.kind }
-        : { text: line.text, hue: undefined, kind: line.kind };
-  if (said === undefined && host === undefined) return null;
+    norm.kind === "reason"
+      ? { text: asked ?? norm.word, hue: asked === undefined ? norm.hue : undefined, kind: norm.kind }
+      : { text: norm.text, hue: undefined, kind: norm.kind };
   return (
     <span data-testid="rail-row-why" className={CLASS.why}>
-      {said !== undefined && (
-        <span
-          data-testid="rail-row-why-text"
-          data-why-kind={said.kind}
-          data-hue={said.hue}
-          className={said.hue === undefined ? undefined : CLASS.whyReason}
-        >
-          {said.text}
-        </span>
-      )}
-      {said !== undefined && host !== undefined && " · "}
+      <span
+        data-testid="rail-row-why-text"
+        data-why-kind={said.kind}
+        data-hue={said.hue}
+        className={said.hue === undefined ? undefined : CLASS.whyReason}
+      >
+        {said.text}
+      </span>
+      {host && " · "}
       {host && <RailHostCue {...host} />}
     </span>
   );
@@ -1239,24 +1245,6 @@ function BandRow({ node, info }: { node: BandRailNode; info: TreeRowInfo }) {
         />
       }
     />
-  );
-}
-
-// The clock a watch row leads with, DRAWN rather than typed: the app's font
-// ranges stop at U+2215, so a "◷" (or any other clock code point) falls back
-// to a system font - and the rail's accessible name is name-from-content, so a
-// typed glyph would be announced as a stray character rather than as "watch"
-// aria-hidden because the visually-hidden "Watch:"
-// beside it is the word assistive tech should read.
-//
-// Exported for the activity sidebar's watch rows: the geometry lives here
-// once, and each caller passes its own module's class and its own test id.
-export function WatchGlyph({ className, testId }: { className: string; testId: string }) {
-  return (
-    <svg data-testid={testId} className={className} {...ICON} aria-hidden="true" focusable="false">
-      <circle cx="8" cy="8" r="6.25" {...STROKE} />
-      <path d="M8 4.5V8l2.5 1.5" {...STROKE} />
-    </svg>
   );
 }
 

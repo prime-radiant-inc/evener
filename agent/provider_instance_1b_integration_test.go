@@ -33,7 +33,7 @@ package agent
 
 import (
 	"errors"
-	"sort"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -89,7 +89,7 @@ func TestPhase1b_ClientRouting_AllFiveInstances(t *testing.T) {
 
 	// All five names must be present.
 	names := c.ProviderNames()
-	sort.Strings(names)
+	slices.Sort(names)
 	want := []string{"anthro-corp", "compat-x", "kc", "work", "work2"}
 	if len(names) != len(want) {
 		t.Fatalf("ProviderNames() = %v (len %d), want %v (len %d)", names, len(names), want, len(want))

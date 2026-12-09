@@ -387,6 +387,7 @@ var defaultPreloadedTools = map[string]bool{
 	"tool_search":     true,
 	"session_control": true,
 	"schedule":        true,
+	"run_code":        true,
 }
 
 func (s *Session) isConfiguredPreloadToolLocked(canonicalName string, nameMap map[string]string) bool {
@@ -447,17 +448,15 @@ func (s *Session) hasDeferredToolsLocked() bool {
 
 // deferredToolStub returns the minimal static open-object stub for a deferred tool.
 func deferredToolStub(canonicalName string, nameMap map[string]string) llm.ToolDefinition {
-	strictFalse := false
-	return llm.ToolDefinition{
+	return withStrictOff(llm.ToolDefinition{
 		Name:        providerToolName(canonicalName, nameMap),
 		Description: "",
-		Strict:      &strictFalse,
 		Parameters: map[string]any{
 			"type":                 "object",
 			"properties":           map[string]any{},
 			"additionalProperties": true,
 		},
-	}
+	})
 }
 
 // rebuildToolDefsCache builds the cached tool definition lists from the

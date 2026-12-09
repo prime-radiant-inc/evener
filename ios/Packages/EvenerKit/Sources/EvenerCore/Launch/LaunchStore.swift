@@ -17,6 +17,9 @@ public struct LaunchDraft: Codable, Hashable, Sendable {
     public var manager: Bool?
     public var enabledPlugins: [String]?
     public var catalog: [CatalogSelection]?
+    var promptMentions: [InputMention]? = nil
+    var promptAnchors: [ComposerAttachmentAnchor]? = nil
+    var nextPromptMarker: Int? = nil
     var advanced: [SavedLaunchOptions]?
 }
 
@@ -108,7 +111,7 @@ public final class LaunchStore {
 
     @ObservationIgnored private let session: HubSession
     @ObservationIgnored private let persistence: any Persistence
-    @ObservationIgnored private let encodeFirstMessage: @MainActor (String, [ComposerAttachment]) -> [InputItem]
+    @ObservationIgnored private let encodeFirstMessage: @MainActor (ComposerDraft) -> [InputItem]
     @ObservationIgnored private let memory: LaunchMemory
     @ObservationIgnored private let clock: any SessionClock
     @ObservationIgnored private let draftKey: String
@@ -120,6 +123,11 @@ public final class LaunchStore {
     public private(set) var source = LaunchHost.local
     public private(set) var cwd = ""
     public private(set) var prompt = ""
+    private var inlineSelections: [InputMention]?
+    private var stagedAnchors: [ComposerAttachmentAnchor]?
+    private var nextPromptMarker: Int?
+    public var promptMentions: [InputMention] { inlineSelections ?? [] }
+    public var promptAttachmentAnchors: [ComposerAttachmentAnchor] { stagedAnchors ?? [] }
     public private(set) var harness = ""
     public private(set) var manager = false
     public private(set) var enabledPlugins: [String]?
@@ -129,10 +137,35 @@ public final class LaunchStore {
     public var usesEvenerHarness: Bool {
         harness.isEmpty || harness == "evener" || harnesses.contains { $0.id == harness && $0.kind == "evener" }
     }
+    /// A harness the loaded descriptor list identifies as foreign — an
+    /// installed ACP harness. The native-option rules key on this, never on
+    /// "not known native": before the list loads, a restored draft's harness
+    /// id classifies nothing, so its saved native choices still start (the
+    /// hub is the authority on what a foreign start may carry).
+    public var knownForeignHarness: Bool {
+        harnesses.contains { $0.id == harness && $0.kind != "evener" }
+    }
     public var acceptsFiles: Bool {
         session.features.fileInput && harnesses.contains { $0.id == (harness.isEmpty ? "evener" : harness) && $0.fileInput }
     }
-    public var filesUnsupported: Bool { !acceptsFiles && stagedAttachments.contains { $0.kind == .file } }
+    /// Whether a staged attachment cannot ride a start as the form stands: a
+    /// file on a harness without file input, or any attachment at all on an
+    /// installed harness, which takes text only whatever its descriptor
+    /// offers (the rule keys on the harness identity, as the phone's does).
+    public var attachmentsUnsupported: Bool {
+        (!acceptsFiles && stagedAttachments.contains { $0.kind == .file })
+            || (knownForeignHarness && !stagedAttachments.isEmpty)
+    }
+    /// A confinement the draft remembers that the chosen installed harness
+    /// cannot honor: a real sandbox choice, not the no-sandbox "off". The
+    /// hub refuses any launch override on a foreign harness, so dropping it
+    /// would start unrestricted without anyone choosing that; instead Start
+    /// holds until the Access choice is cleared.
+    public var heldHarnessConfinement: AccessMode? {
+        guard knownForeignHarness, let mode = accessMode else { return nil }
+        let value = mode.rawValue.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return value.isEmpty || value == "off" ? nil : mode
+    }
     /// The first message's attachments as the composer stages them, with
     /// the markers the prompt's anchors name.
     public private(set) var stagedAttachments: [ComposerAttachment] = []
@@ -280,7 +313,7 @@ public final class LaunchStore {
         self.init(
             session: session,
             persistence: persistence,
-            encode: { text, attachments in ComposerInput.build(text: text, attachments: attachments) },
+            encode: Self.composerInput,
             clock: clock
         )
     }
@@ -297,8 +330,16 @@ public final class LaunchStore {
         self.init(
             session: session,
             persistence: persistence,
-            encode: { text, attachments in
-                encodeFirstMessage(text, ComposerInput.build(text: "", attachments: attachments))
+            encode: { draft in
+                let encoded = Self.composerInput(draft)
+                let text = encoded.first { $0.type == InputItemTypeValue.text }
+                let hasInlineContent = !draft.mentions.isEmpty || draft.stagedAnchors != nil
+                let prompt = hasInlineContent ? (text?.text ?? "") : draft.text
+                var input = encodeFirstMessage(prompt, ComposerInput.build(text: "", attachments: draft.attachments))
+                if let text, let index = input.firstIndex(where: { $0.type == InputItemTypeValue.text && $0.text == prompt }) {
+                    input[index].mentions = text.mentions
+                }
+                return input + CatalogSelection.inputs(draft.selections)
             },
             clock: clock
         )
@@ -307,7 +348,7 @@ public final class LaunchStore {
     private init(
         session: HubSession,
         persistence: any Persistence,
-        encode: @escaping @MainActor (String, [ComposerAttachment]) -> [InputItem],
+        encode: @escaping @MainActor (ComposerDraft) -> [InputItem],
         clock: (any SessionClock)?
     ) {
         self.session = session
@@ -389,12 +430,14 @@ public final class LaunchStore {
     public var startBlockReason: StartBlock? {
         startBlock(StartGateInput(
             ready: isReady,
-            busy: !storageLoaded || submitting || loadingModels || movingHost || awaitingModelList || filesUnsupported || preparingAttachments > 0,
+            busy: !storageLoaded || submitting || loadingModels || movingHost || awaitingModelList
+                || attachmentsUnsupported || preparingAttachments > 0,
             cwd: cwd,
             hasFirstMessage: hasFirstMessage,
             reach: hostReach,
-            unconfirmedModel: modelsFailed ? model : nil,
-            startMayRepeat: startMayRepeat
+            unconfirmedModel: !knownForeignHarness && modelsFailed ? model : nil,
+            startMayRepeat: startMayRepeat,
+            acpConfinement: heldHarnessConfinement
         ))
     }
 
@@ -402,7 +445,7 @@ public final class LaunchStore {
     /// (`start()` refuses before then). Until that list loads, or fails and
     /// says so, Start waits for it.
     private var awaitingModelList: Bool {
-        model != nil && loadedContext != currentPlace && !modelsFailed
+        !knownForeignHarness && model != nil && loadedContext != currentPlace && !modelsFailed
     }
 
     private var hasFirstMessage: Bool { !trimmed(prompt).isEmpty || !stagedAttachments.isEmpty || !selections.isEmpty }
@@ -549,25 +592,65 @@ public final class LaunchStore {
 
     // MARK: Editing
 
-    public func setPrompt(_ value: String) {
+    private static func composerInput(_ draft: ComposerDraft) -> [InputItem] {
+        ComposerInput.build(text: draft.text, attachments: draft.attachments, catalog: draft.selections,
+                            mentions: draft.mentions, attachmentAnchors: draft.stagedAnchors)
+    }
+
+    private var promptDraft: ComposerDraft {
+        let nextMarker = max(nextPromptMarker ?? 1, (stagedAttachments.map(\.marker).max() ?? 0) + 1)
+        var draft = ComposerDraft(text: prompt, attachments: stagedAttachments, nextMarker: nextMarker)
+        draft.inlineSelections = inlineSelections
+        draft.stagedAnchors = stagedAnchors
+        draft.catalog = selections
+        return draft
+    }
+
+    private func adoptPrompt(_ draft: ComposerDraft) {
+        prompt = draft.text
+        inlineSelections = draft.inlineSelections
+        stagedAnchors = draft.stagedAnchors
+        nextPromptMarker = draft.nextMarker > 1 ? draft.nextMarker : nil
+        stagedAttachments = draft.attachments
+    }
+
+    public func setPrompt(_ value: String, replacing edit: NSRange? = nil) {
         guard editable else { return }
-        update { prompt = value }
+        var draft = promptDraft
+        draft.replaceText(value, replacing: edit)
+        update { adoptPrompt(draft) }
+    }
+
+    public func insertSelection(_ selection: CatalogSelection, replacing range: Range<String.Index>, with replacement: String) {
+        guard editable else { return }
+        var draft = promptDraft
+        draft.insertSelection(selection, replacing: range, with: replacement)
+        update { adoptPrompt(draft) }
+    }
+
+    public func removeAttachment(marker: Int) {
+        guard editable, let item = stagedAttachments.first(where: { $0.marker == marker }) else { return }
+        var draft = promptDraft
+        draft.removeAttachment(item)
+        update { adoptPrompt(draft) }
     }
 
     func acceptShare(id: UUID, text: String, attachments incoming: [ComposerAttachment], pending: Set<UUID> = []) throws {
         if receivedShares?.contains(id) == true { return }
         guard editable, !retired, !unconfirmedCreation else { throw ComposerSubmitError.unavailable }
-        var message = ComposerDraft(text: prompt, attachments: stagedAttachments, nextMarker: (stagedAttachments.map(\.marker).max() ?? 0) + 1)
+        var message = promptDraft
         try message.appendShare(text: text, attachments: incoming)
         var record = snapshot()
         record.draft = Self.textOnly(record.draft)
         record.draft.prompt = message.text
+        record.draft.promptMentions = message.inlineSelections
+        record.draft.promptAnchors = message.stagedAnchors
+        record.draft.nextPromptMarker = message.nextMarker > 1 ? message.nextMarker : nil
         record.importedAttachments = message.attachments
         record.receivedShares = (receivedShares ?? []).intersection(pending).union([id])
         if !hasLaunchChoices && !hasFirstMessage { record.needsInitialPlacement = true }
         try persistence.save(record, forKey: draftKey)
-        prompt = message.text
-        stagedAttachments = message.attachments
+        adoptPrompt(message)
         receivedShares = record.receivedShares
         needsInitialPlacement = record.needsInitialPlacement == true
         lastSaved = snapshot()
@@ -577,6 +660,8 @@ public final class LaunchStore {
     /// Registers the pick in tap order. Reading can outlive the sheet; an
     /// explicitly discarded draft can never receive a late pick.
     public func prepareAttachment(
+        insertingAt selection: (@MainActor (String) -> Range<String.Index>)? = nil,
+        didStage: (@MainActor (ComposerAttachment) -> Void)? = nil,
         _ read: @escaping @Sendable () async throws -> ComposerAttachment
     ) -> Task<Void, any Error> {
         let generation = attachmentDraft
@@ -593,12 +678,16 @@ public final class LaunchStore {
             guard editable, !retired, attachmentDraft == generation else { throw CancellationError() }
             var attachment = try await read()
             guard editable, !retired, attachmentDraft == generation else { throw CancellationError() }
-            attachment.marker = (stagedAttachments.map(\.marker).max() ?? 0) + 1
-            let next = stagedAttachments + [attachment]
-            if let rejection = AttachmentLimits.capsRejection(next.map { ($0.kind, $0.data.count) }) {
+            var draft = promptDraft
+            attachment.marker = draft.nextMarker
+            draft.attachments.append(attachment)
+            if let rejection = AttachmentLimits.capsRejection(draft.attachments.map { ($0.kind, $0.data.count) }) {
                 throw ComposerSubmitError.attachments(rejection)
             }
-            setStagedAttachments(next)
+            draft.nextMarker += 1
+            if let selection { draft.insertAttachmentAnchor(attachment, at: selection(draft.text)) }
+            update { adoptPrompt(draft) }
+            didStage?(attachment)
         }
         preparation = task
         return task
@@ -644,11 +733,29 @@ public final class LaunchStore {
             if refresh { await loadModels() }
             return
         }
+        _ = selectProject(value, on: source)
+        if refresh { await loadModels() }
+    }
+
+    /// Places the draft on the project owner before opening the form.
+    @discardableResult
+    public func selectProject(_ value: String, on host: String) -> Bool {
+        guard editable else { return false }
+        if host == source, trimmed(value) == trimmed(cwd) { return true }
+        let hostChanged = host != source
         movePlacement()
         loadedContext = nil
         catalog += 1
         refreshingModels = false
         update {
+            if hostChanged {
+                source = host
+                harnessAnswer = nil
+                harness = ""
+                enabledPlugins = nil
+                projects = []
+                projectsFailed = false
+            }
             cwd = value
             hostMove = nil
             modelCatalog = ModelListResponse()
@@ -656,7 +763,7 @@ public final class LaunchStore {
             reasoning = ""
             loadingModels = false
         }
-        if refresh { await loadModels() }
+        return true
     }
 
     /// Chooses a model from `models`, or the hub's default with nil. The
@@ -729,7 +836,11 @@ public final class LaunchStore {
         update {
             if let index = selections.firstIndex(of: selection) { selections.remove(at: index) }
             else { selections.append(selection) }
-            if let text { prompt = text }
+            if let text {
+                var draft = promptDraft
+                draft.replaceText(text)
+                adoptPrompt(draft)
+            }
         }
     }
 
@@ -1057,20 +1168,26 @@ public final class LaunchStore {
     public func start() async -> LaunchOutcome {
         let generation = connection
         guard isReady, !retired, !submitting, !startMayRepeat, !movingHost, !refreshingModels,
-              !trimmed(cwd).isEmpty, hasFirstMessage, storageLoaded, !filesUnsupported, preparingAttachments == 0,
-              model == nil || loadedContext == currentPlace
+              !trimmed(cwd).isEmpty, hasFirstMessage, storageLoaded, !attachmentsUnsupported, preparingAttachments == 0,
+              heldHarnessConfinement == nil, model == nil || knownForeignHarness || loadedContext == currentPlace
         else { return .blocked }
+        // The hub refuses a foreign harness start that carries any native
+        // launch option (prepareLocalSpawn), so an installed harness starts
+        // with only the host, harness, project and prompt: a draft that
+        // still remembers native choices sends none of them.
+        let acpHarness = knownForeignHarness
         let setup = startedSetup()
         let reasoningEffort = model?.reasoningEffortLevels.contains(reasoning) == true ? reasoning : ""
         var params = ThreadStartParams(
             harness: harness,
             source: LaunchHost.isLocal(source) ? "" : source,
             cwd: trimmed(cwd),
-            input: encodeFirstMessage(prompt, stagedAttachments) + CatalogSelection.inputs(selections),
-            modelProvider: model?.provider ?? "",
-            model: model?.model ?? "",
-            reasoningEffort: reasoningEffort,
-            launchOverrides: launchOverrides, manager: manager
+            input: encodeFirstMessage(promptDraft),
+            modelProvider: acpHarness ? "" : model?.provider ?? "",
+            model: acpHarness ? "" : model?.model ?? "",
+            reasoningEffort: acpHarness ? "" : reasoningEffort,
+            launchOverrides: acpHarness ? nil : launchOverrides,
+            manager: acpHarness ? false : manager
         )
         update {
             submitting = true
@@ -1234,6 +1351,9 @@ public final class LaunchStore {
             self.hostMove = nil
             self.cwd = ""
             self.prompt = ""
+            self.inlineSelections = nil
+            self.stagedAnchors = nil
+            self.nextPromptMarker = nil
             self.harness = ""
             self.manager = false
             self.enabledPlugins = nil
@@ -1260,6 +1380,7 @@ public final class LaunchStore {
             reasoning: reasoning,
             accessMode: accessMode, harness: harness.isEmpty ? nil : harness, manager: manager ? true : nil,
             enabledPlugins: enabledPlugins, catalog: selections.isEmpty ? nil : selections,
+            promptMentions: inlineSelections, promptAnchors: stagedAnchors, nextPromptMarker: nextPromptMarker,
             advanced: advancedDrafts.isEmpty ? nil : advancedDrafts
         )
     }
@@ -1368,6 +1489,9 @@ public final class LaunchStore {
                 source = draft.source.isEmpty ? LaunchHost.local : draft.source
                 cwd = draft.cwd
                 prompt = draft.prompt
+                inlineSelections = draft.promptMentions
+                stagedAnchors = draft.promptAnchors
+                nextPromptMarker = draft.nextPromptMarker
                 model = draft.model.map { ModelDescriptor(provider: $0.provider, model: $0.model) }
                 reasoning = draft.reasoning
                 accessMode = draft.accessMode

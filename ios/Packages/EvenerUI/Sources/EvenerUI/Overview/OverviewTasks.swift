@@ -3,20 +3,40 @@ import EvenerCore
 import EvenerDesign
 import SwiftUI
 
-/// The agent's plan as a checklist, in the agent's order. Finished and
-/// cancelled steps are quiet; the step underway is the one in full ink.
+/// Current and remaining work, with the finished steps available on demand.
 struct OverviewTasks: View {
     let scope: SessionScope
     let tasks: [WireTask]
+    let taskID: Int?
+    @State private var finishedExpanded: Bool
+
+    init(scope: SessionScope, tasks: [WireTask], taskID: Int?) {
+        self.scope = scope
+        self.tasks = tasks
+        self.taskID = taskID
+        _finishedExpanded = State(initialValue: taskID != nil)
+    }
 
     var body: some View {
+        let finished = tasks.filter(\.isFinished)
+        taskRows(tasks.filter { $0.status == .inProgress })
+        taskRows(tasks.filter { $0.status != .inProgress && !$0.isFinished })
+        if !finished.isEmpty {
+            OverviewDisclosure(isExpanded: $finishedExpanded) {
+                Text("^[\(finished.count) finished task](inflect: true)")
+            }
+            .accessibilityIdentifier("overview.tasks.finished")
+            if finishedExpanded { taskRows(finished) }
+        }
+    }
+
+    private func taskRows(_ tasks: [WireTask]) -> some View {
         ForEach(tasks, id: \.id) { task in
-            NavigationLink {
-                TaskDetail(scope: scope, id: task.id)
-            } label: {
+            NavigationLink(value: InspectorPage.task(ref: scope.ref, id: task.id)) {
                 TaskRow(task: task)
             }
-            .accessibilityIdentifier("overview.task")
+            .id(task.id)
+            .accessibilityIdentifier(task.id == taskID ? "overview.task.linked.\(task.id)" : "overview.task")
             .overviewRow()
         }
     }
@@ -29,12 +49,12 @@ private struct TaskRow: View {
         MarkedRow {
             Image(systemName: symbol)
                 .font(.system(.body, design: .default, weight: .regular))
-                .foregroundStyle(quiet ? Theme.inkTertiary : Theme.ink)
+                .foregroundStyle(task.isFinished ? Theme.inkTertiary : Theme.ink)
                 .accessibilityHidden(true)
         } content: {
             Text(verbatim: task.description)
                 .textStyle(.supporting)
-                .foregroundStyle(quiet ? Theme.inkTertiary : Theme.ink)
+                .foregroundStyle(task.isFinished ? Theme.inkTertiary : Theme.ink)
                 .fontWeight(task.status == .inProgress ? .semibold : .regular)
                 .strikethrough(task.status == .cancelled, color: Theme.inkTertiary)
                 .lineLimit(6)
@@ -42,10 +62,6 @@ private struct TaskRow: View {
         .inspectorRowPadding(10)
         .accessibilityElement(children: .combine)
         .accessibilityValue(state)
-    }
-
-    private var quiet: Bool {
-        task.status == .done || task.status == .cancelled
     }
 
     private var symbol: String {
@@ -64,6 +80,12 @@ private struct TaskRow: View {
         case .cancelled: Text("Cancelled", comment: "VoiceOver: a task in the plan was cancelled.")
         default: Text("Not started", comment: "VoiceOver: a task in the plan has not started.")
         }
+    }
+}
+
+private extension WireTask {
+    var isFinished: Bool {
+        status == .done || status == .cancelled
     }
 }
 

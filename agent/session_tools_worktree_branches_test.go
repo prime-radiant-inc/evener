@@ -824,6 +824,20 @@ func TestWorktreeUnmanagedSummaryCappedOverTen(t *testing.T) {
 		[]string{"/wt-11", "/wt-13"})
 }
 
+// TestWorktreeUnmanagedSummaryPagedCappedAtFive covers the paged unmanaged
+// digest's own cap — the same tighter cap the paged managed digest keeps.
+func TestWorktreeUnmanagedSummaryPagedCappedAtFive(t *testing.T) {
+	t.Parallel()
+	unmanaged := make([]WorktreeListEntry, 7)
+	for i := range unmanaged {
+		unmanaged[i] = WorktreeListEntry{Path: fmt.Sprintf("/pg-%02d", i+1), Branch: "main"}
+	}
+	result := worktreeUnmanagedSummaryPaged(unmanaged, 7)
+	assertDigestSelects(t, result,
+		[]string{"/pg-01", "/pg-05"},
+		[]string{"/pg-06", "/pg-07"})
+}
+
 // TestWorktreeListPagedDigestCapsAtFive covers the paged digest's own cap
 // through the tool, where it is tighter than the unpaged digest's ten: a page
 // names five lanes and elides the rest, so a full page of fifteen stays

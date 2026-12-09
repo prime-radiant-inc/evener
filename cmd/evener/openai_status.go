@@ -55,37 +55,19 @@ func runOpenAIStatus(args []string, stdout, stderr io.Writer) error {
 }
 
 func formatOpenAIStatus(status authopenai.AuthStatus) string {
-	state := "signed-out"
-	if status.SignedIn {
-		state = "signed-in"
-	}
-
 	source := strings.TrimSpace(status.Source)
 	if source == "" {
 		source = authopenai.AuthSourceSignedOut
 	}
-
-	parts := []string{
-		"state=" + state,
-		"source=" + source,
-	}
-	if status.Email != "" {
-		parts = append(parts, "email="+status.Email)
-	}
-	if status.AccountID != "" {
-		parts = append(parts, "account_id="+status.AccountID)
-	}
-	if status.WorkspaceID != "" {
-		parts = append(parts, "workspace_id="+status.WorkspaceID)
-	}
-	if !status.Expiry.IsZero() {
-		parts = append(parts, "expiry="+status.Expiry.UTC().Format("2006-01-02T15:04:05Z"))
-	}
-	if status.Source == authopenai.AuthSourceOAuth {
-		parts = append(parts,
-			fmt.Sprintf("needs_refresh=%t", status.NeedsRefresh),
-			fmt.Sprintf("needs_login=%t", status.NeedsLogin),
-		)
-	}
-	return strings.Join(parts, " ")
+	return formatAuthStatusLine(authStatusFields{
+		SignedIn:     status.SignedIn,
+		Source:       source,
+		Email:        status.Email,
+		AccountID:    status.AccountID,
+		WorkspaceID:  status.WorkspaceID,
+		Expiry:       status.Expiry,
+		OAuthRecord:  status.Source == authopenai.AuthSourceOAuth,
+		NeedsRefresh: status.NeedsRefresh,
+		NeedsLogin:   status.NeedsLogin,
+	})
 }

@@ -5,6 +5,7 @@ package procgroup
 import (
 	"os"
 	"syscall"
+	"time"
 )
 
 // ProcessGroupsSupported reports whether this build can contain a
@@ -25,6 +26,15 @@ func SysProcAttr() *syscall.SysProcAttr { return nil }
 func Terminate(pid int) { killDirectProcess(pid) }
 
 func Kill(pid int) { killDirectProcess(pid) }
+
+// ProcessStartTime reports no start time here: this platform has no
+// /proc-style reader wired up, so process identity cannot be established and
+// no record guarded by one is ever verified or signaled.
+func ProcessStartTime(pid int) (time.Time, bool) { return time.Time{}, false }
+
+// GroupProbe always reports the process absent: with no groups, a recorded
+// claim is never acted on here.
+func GroupProbe(pid int) error { return syscall.ESRCH }
 
 // KillGroupAfterReap cleans up the process group after the direct child
 // was reaped — a no-op here: this platform has no groups, the direct

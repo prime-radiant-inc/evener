@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"maps"
 	"slices"
-	"sort"
 	"strings"
 	"sync"
 	"testing"
@@ -119,7 +118,7 @@ func TestToolSummaryAdvertisesWhatTheDefaultGrantGrants(t *testing.T) {
 					}
 					got = append(got, name)
 				}
-				sort.Strings(got)
+				slices.Sort(got)
 				childTools := child.providerVisibleToolNames(got)
 				if !slices.Equal(advertised, childTools) {
 					t.Fatalf("advertised tools = %v, child registry = %v (child allowance %d)", advertised, childTools, child.delegationAllowance)

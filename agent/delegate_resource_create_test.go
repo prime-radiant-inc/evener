@@ -9,7 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
-	"sort"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -569,8 +569,8 @@ func TestDelegateResourceCreate_UsesFrozenDescriptorAfterCommit(t *testing.T) {
 	for _, definition := range request.Tools {
 		gotTools = append(gotTools, definition.Name)
 	}
-	sort.Strings(wantTools)
-	sort.Strings(gotTools)
+	slices.Sort(wantTools)
+	slices.Sort(gotTools)
 	if !reflect.DeepEqual(gotTools, wantTools) {
 		t.Fatalf("provider tools = %v, want exact frozen tools %v", gotTools, wantTools)
 	}

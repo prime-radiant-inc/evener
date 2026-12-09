@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -21,6 +22,7 @@ import (
 	"primeradiant.com/evener/appwire/appwiretest"
 	"primeradiant.com/evener/cmd/evener-hub/internal/appsource"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hubcore"
+	"primeradiant.com/evener/internal/acpbridge"
 	"primeradiant.com/evener/internal/appserver"
 	"primeradiant.com/evener/rendezvous"
 )
@@ -177,11 +179,7 @@ type harnessNamedFileInputSource struct {
 
 func (s *harnessNamedFileInputSource) FileInputSupportedIfAttached() bool { return true }
 
-// A harness value names the caller's backend, not a host, so thread/start must
-// never reach a registered source through it — and carrying a file must not
-// change that refusal. Host selection stays the source field's job: a file's
-// presence cannot make a refused request routable, and a refusal must not
-// depend on whether one is attached.
+// Neither a text start nor an attachment can route through a runtime ID.
 func TestFileInputHarnessNamingRegisteredSourceStaysRefused(t *testing.T) {
 	t.Parallel()
 	refusal := func(t *testing.T, input []appwire.InputItem) error {
@@ -191,7 +189,7 @@ func TestFileInputHarnessNamingRegisteredSourceStaysRefused(t *testing.T) {
 			scriptedAppSource: &scriptedAppSource{id: "h1"},
 		}}
 		registry.Add(source)
-		_, _, err := routeThreadStart(t.Context(), registry, appwire.ThreadStartParams{Harness: "h1", Input: input})
+		_, err := hubThreadStart(t.Context(), hubcore.WebConfig{}, registry, appwire.ThreadStartParams{Harness: "h1", Input: input})
 		if err == nil {
 			t.Fatalf("harness naming the registered source routed (%d files)", len(input))
 		}
@@ -203,9 +201,10 @@ func TestFileInputHarnessNamingRegisteredSourceStaysRefused(t *testing.T) {
 
 	fileless := refusal(t, nil)
 	withFile := refusal(t, []appwire.InputItem{{Type: "file", Name: "a.bin", Data: []byte("a")}})
-	if withFile.Error() != fileless.Error() {
-		t.Fatalf("a file changed the refusal: with file = %v, without = %v", withFile, fileless)
+	if !errors.Is(fileless, errSpawnerNotConfigured) {
+		t.Fatalf("fileless start must stay local: %v", fileless)
 	}
+	assertWireCode(t, withFile, appwire.CodeInvalidParams)
 }
 
 // A host's file-input support is live-only: the retained record of an attached
@@ -628,6 +627,12 @@ func writeColdMutationSession(t *testing.T, stateDir, sessionID, clientMutationI
 
 func TestMutationStatusColdLocalSessionReadsPersistedJournal(t *testing.T) {
 	t.Parallel()
+	t.Run("native", testColdNativeMutationStatus)
+	t.Run("ACP", func(t *testing.T) { testColdACPMutationStatus(t, true) })
+	t.Run("unindexed ACP", func(t *testing.T) { testColdACPMutationStatus(t, false) })
+}
+
+func testColdNativeMutationStatus(t *testing.T) {
 	sessionID := "02wMz5Txv1C3Hut0M8GCeB"
 	root := t.TempDir()
 	stateDir := filepath.Join(root, "projects", "project-cold-0000000000")
@@ -664,6 +669,74 @@ func TestMutationStatusColdLocalSessionReadsPersistedJournal(t *testing.T) {
 	}
 	if got, want := string(encodedEmpty), `{"receipts":[]}`; got != want {
 		t.Fatalf("empty mutation status = %s, want %s", got, want)
+	}
+}
+
+func testColdACPMutationStatus(t *testing.T, indexed bool) {
+	cfg, id, cwd := savedACPThread(t)
+	entry, _ := cfg.Past.Find(id)
+	store, err := acpbridge.Open(entry.StateDir, id, "fixture", cwd)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := store.Interrupt("idle-stop", ""); !errors.Is(err, acpbridge.ErrConflict) {
+		t.Fatalf("idle Stop: %v", err)
+	}
+	send, _, err := store.Begin("send", "awaiting reply", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := store.Interrupt("stop", send.TurnID); err != nil {
+		t.Fatal(err)
+	}
+	// Leave an active admission that an owner would recover on open.
+	if err := store.Close(); err != nil {
+		t.Fatal(err)
+	}
+	marker := acpMarkerPath(t, cfg, id)
+	readFile := func(path string) []byte {
+		t.Helper()
+		b, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return b
+	}
+	journal, history := readFile(marker), readFile(store.TranscriptPath())
+	spawner := &recordingSpawner{}
+	cfg.Spawner = spawner
+	if !indexed {
+		cfg.Past = hubcore.NewPastIndex("")
+	}
+	hub := newHubRPCTestServer(t, cfg)
+	defer hub.Close()
+	client := dialHubRPCInitialized(t, hub)
+	query := func(ids ...string) (appwire.MutationStatusResponse, error) {
+		var response appwire.MutationStatusResponse
+		err := client.Request(t.Context(), appwire.MethodEvenerMutationStatus, appwire.MutationStatusParams{Ref: localAppRef(id), ClientMutationIDs: ids}, &response)
+		return response, err
+	}
+	got, err := query("stop", "unknown", "send", "idle-stop", "stop")
+	var want []appwire.MutationReceipt
+	for _, key := range []string{"stop", "send", "stop"} {
+		want = append(want, appwire.MutationReceipt{ClientMutationID: key, ThreadID: id, InstanceID: id, TurnID: send.TurnID, Disposition: appwire.MutationDispositionReplayed, ProjectionState: appwire.MutationProjectionReflected})
+	}
+	if err != nil || !reflect.DeepEqual(got.Receipts, want) {
+		t.Errorf("cold receipts = %+v, want %+v; err=%v", got.Receipts, want, err)
+	}
+	if empty, err := query("unknown", "idle-stop"); err != nil || empty.Receipts == nil || len(empty.Receipts) != 0 {
+		t.Errorf("unknown or rejected receipts = %+v; err=%v", empty, err)
+	}
+	if !bytes.Equal(journal, readFile(marker)) || !bytes.Equal(history, readFile(store.TranscriptPath())) {
+		t.Error("status changed the archived journal or transcript")
+	}
+	if err := os.WriteFile(marker, []byte("{"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	_, err = query("send")
+	assertWireCode(t, err, appwire.CodeInternalError)
+	if len(spawner.Spawns())+len(spawner.Resumes()) != 0 {
+		t.Error("cold mutation status launched an owner")
 	}
 }
 

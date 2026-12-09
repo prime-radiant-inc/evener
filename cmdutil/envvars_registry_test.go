@@ -1,7 +1,7 @@
 package cmdutil
 
 import (
-	"sort"
+	"slices"
 	"sync"
 	"testing"
 
@@ -56,7 +56,7 @@ func TestEveryRegistryEnvVarIsDeclared(t *testing.T) {
 		}
 	}
 	mu.Unlock()
-	sort.Strings(missing)
+	slices.Sort(missing)
 	if len(missing) > 0 {
 		t.Fatalf("the registry reads %d variables envvars does not declare: %v", len(missing), missing)
 	}

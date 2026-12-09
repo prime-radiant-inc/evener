@@ -214,7 +214,7 @@ var (
 // turnStartResumeExplicit and sessionAdmitsResumeRequired (app_sources.go).
 func resumeTurnStartThreadResume(ctx context.Context, cfg hubcore.WebConfig, sources *appsource.Registry, params appwire.ThreadResumeParams) (appwire.ThreadResumeResponse, error) {
 	if !params.Automatic && turnStartResumeExplicit(ctx, cfg, params.Ref, params.Session) {
-		return hubThreadResume(ctx, cfg, sources, params)
+		return resumeThread(ctx, cfg, sources, params, resumeBeforeSend, "")
 	}
 	return hubThreadAutoResume(ctx, cfg, sources, params)
 }
@@ -1060,6 +1060,9 @@ func concurrentForwardedRequest(method string, params json.RawMessage) (pool str
 	if pool, ok := forwardedFilesSearch(method, params); ok {
 		return pool, true
 	}
+	if pool, ok := forwardedHarnessOptions(method, params); ok {
+		return pool, true
+	}
 	if pool, ok := forwardedMutationStatus(method, params); ok {
 		return pool, true
 	}
@@ -1149,6 +1152,21 @@ func forwardedFilesSearch(method string, params json.RawMessage) (string, bool) 
 		return "", false
 	}
 	return parsed.SourceID, true
+}
+
+// forwardedHarnessOptions admits direct ACP harness option discovery into the
+// local concurrent pool so an uncached probe cannot block thread/start or other
+// ordered requests on the browser connection's serial worker. Malformed or
+// native-harness params stay inline so validation error ordering is unchanged.
+func forwardedHarnessOptions(method string, params json.RawMessage) (string, bool) {
+	if method != appwire.MethodEvenerHarnessOptions {
+		return "", false
+	}
+	var opts appwire.HarnessOptionsParams
+	if json.Unmarshal(params, &opts) != nil || !foreignHarness(strings.TrimSpace(opts.Harness)) {
+		return "", false
+	}
+	return appwire.LocalSourceID, true
 }
 
 func newHubAppServer(cfg hubcore.WebConfig, sources *appsource.Registry) *appserver.Server {
@@ -1384,6 +1402,9 @@ func newHubAppServerWithNavigationAndTraceAndSchedules(cfg hubcore.WebConfig, so
 	registerScheduleHandlers(server, schedules)
 	registerThreadNameSetHandler(server, cfg, sources, navigation)
 	registerAuthHandlers(server, authController)
+	h := &harnessAdmin{cfg: cfg}
+	appserver.HandleTyped(server.Router(), appwire.MethodEvenerHarnessList, h.list)
+	appserver.HandleTyped(server.Router(), appwire.MethodEvenerHarnessAction, h.action)
 	// The instance CRUD/list surface belongs to the editable user layer, the
 	// same shape it had when a path-less hub built no controller at all. The
 	// controller above is still constructed whenever a registry is wired: the
@@ -1407,11 +1428,12 @@ func newHubAppServerWithNavigationAndTraceAndSchedules(cfg hubcore.WebConfig, so
 	// The notices read the same answers evener/auth/list and evener/plugin/list
 	// give, through the controllers those methods use (S11).
 	notices := &hubNotices{
-		auth:    func() (appwire.AuthListResponse, error) { return authController.List(appwire.EmptyParams{}) },
-		plugins: pluginsController.ListPlugins,
-		sources: sources,
-		roster:  cfg.Roster,
-		remote:  cfg.RemoteThreadCache,
+		auth:        func() (appwire.AuthListResponse, error) { return authController.List(appwire.EmptyParams{}) },
+		plugins:     pluginsController.ListPlugins,
+		pluginStamp: pluginsController.RegistryStamp,
+		sources:     sources,
+		roster:      cfg.Roster,
+		remote:      cfg.RemoteThreadCache,
 	}
 	if instancesController != nil {
 		notices.refreshProviders = instancesController.refreshProviderFile
@@ -1810,6 +1832,7 @@ func registerThreadHandlers(
 		err = adoptCallerMutationResult(&resp.Receipt, err, params.ClientMutationID)
 		return resp, err
 	})
+	appserver.HandleTyped(server.Router(), appwire.MethodEvenerACPPermissionResolve, operations.resolveACPPermission)
 	appserver.HandleTyped(server.Router(), appwire.MethodEvenerSandboxEscalationResolve, func(ctx context.Context, params appwire.SandboxEscalationResolveParams) (appwire.EmptyResponse, error) {
 		if params.ManagerProof != nil {
 			return appwire.EmptyResponse{}, appwire.InvalidParams("actor metadata is not a human approval argument")
@@ -2295,7 +2318,11 @@ func registerMiscHandlers(server *appserver.Server, cfg hubcore.WebConfig, sourc
 		return hubGitHead(ctx, cfg, params), nil
 	})
 	appserver.HandleTyped(server.Router(), appwire.MethodEvenerHarnessesList, func(context.Context, appwire.HarnessListParams) (appwire.HarnessListResponse, error) {
-		return appwire.HarnessListResponse{Data: launchHarnessDescriptors()}, nil
+		list, err := launchHarnessDescriptors()
+		return appwire.HarnessListResponse{Data: list}, err
+	})
+	appserver.HandleTyped(server.Router(), appwire.MethodEvenerHarnessOptions, func(ctx context.Context, params appwire.HarnessOptionsParams) (appwire.HarnessOptionsResponse, error) {
+		return hubHarnessOptions(ctx, cfg, params)
 	})
 	appserver.HandleTyped(server.Router(), appwire.MethodEvenerCommandList, func(ctx context.Context, _ appwire.EmptyParams) (appwire.CommandListResponse, error) {
 		return hubCommandList(ctx, cfg)

@@ -31,17 +31,133 @@ final class ShellTests: EvenerUITestCase {
         waitFor("transcript")
     }
 
-    func testReturningFromAnotherSessionsDecisionRestoresTheDraft() {
+    func testReturningFromTheNextSessionRestoresTheDraft() {
         launch("-demo", "-session", "long")
         let draft = "Check the retry budget before shipping"
-        type(draft, into: "dock.field")
-        tap("conversation.actions")
-        waitFor(first("conversation.needsYou.")).tap()
+        let conversation = waitFor("conversation.title").label
+        enterDraft(draft)
+        tap("conversation.needsYou")
         waitFor("dock.field")
         XCTAssertNotEqual(element("dock.field").value as? String, draft)
-        tap("conversation.actions")
-        waitFor(first("conversation.recent.")).tap()
+        // The queue still has more after the one that opened.
+        XCTAssertTrue(waitFor("conversation.needsYou").isHittable)
+        shot("conversation-needs-you", wholeScreen: true)
+        // Back through the palette: its session list leads with the
+        // conversation just left, named by the title it carries.
+        app.typeKey("k", modifierFlags: .command)
+        waitFor("palette.query").typeText(conversation)
+        let back = app.buttons
+            .matching(NSPredicate(format: "identifier BEGINSWITH %@", "palette.session."))
+            .firstMatch
+        waitFor(back).tap()
         waitUntil("the original draft returns") { self.element("dock.field").value as? String == draft }
+    }
+
+    func testHoldingNeedsYouListsEverySessionThatNeedsThePerson() {
+        launch("-demo", "busy", "-session", "working")
+        let button = waitFor("conversation.needsYou")
+        // Hold, and the queue shows itself: every session that needs the
+        // person, not only the one a tap would open. The busy world holds six
+        // of them beyond the working session, so a queue that stops anywhere
+        // short of six fails here.
+        button.press(forDuration: 1.2)
+        let rows = app.descendants(matching: .any)
+            .matching(NSPredicate(format: "identifier BEGINSWITH %@", "conversation.needsYou."))
+        waitUntil("the queue lists every session that needs the person") { rows.count == 6 }
+        shot("conversation-needs-you-menu")
+        rows.firstMatch.tap()
+        waitUntilGone(rows.firstMatch)
+        waitFor(first("transcript.row."))
+        shot("conversation-needs-you-opened")
+    }
+
+    func testTappingNeedsYouAdvancesFromTheConversationOnScreen() {
+        launch("-demo", "busy", "-session", "working")
+        let button = waitFor("conversation.needsYou")
+        // Open the second of the deck's two failed sessions: with the other
+        // failure at the head of the queue, a tap that took the queue's head
+        // would bounce back to it and never reach a session waiting on the
+        // person.
+        button.press(forDuration: 1.2)
+        let rows = app.descendants(matching: .any)
+            .matching(NSPredicate(format: "identifier BEGINSWITH %@", "conversation.needsYou."))
+        waitUntil("the queue lists every session that needs the person") { rows.count == 6 }
+        rows.element(boundBy: 1).tap()
+        waitUntilGone(rows.firstMatch)
+        waitFor(first("transcript.row."))
+
+        tap("conversation.needsYou")
+        // The tap advances from the conversation on screen, as the Next
+        // session needing you shortcut does: past this failure to a session
+        // waiting on the person, not back to the failure ahead of it.
+        waitFor("dock.question")
+        XCTAssertFalse(element("transcript.retry").isHittable)
+        shot("conversation-needs-you-advance", wholeScreen: true)
+    }
+
+    func testTheNeedsYouQueueKeepsTheConversationBeneathAPushedSession() {
+        launch("-demo", "-session", "failed", "-push", "session:ended")
+        // The guide's transcript is pushed over the failed session, which
+        // stays selected beneath and still needs the person.
+        waitUntilGone(element("transcript.retry"))
+
+        // The queue lists the conversation beneath, not only the sessions
+        // beyond it: a queue that omits the session a link led out of
+        // strands the person away from it.
+        let button = waitFor("conversation.needsYou")
+        button.press(forDuration: 1.2)
+        let rows = app.descendants(matching: .any)
+            .matching(NSPredicate(format: "identifier BEGINSWITH %@", "conversation.needsYou."))
+        waitUntil("the queue lists the conversation beneath the pushed one") { rows.count == 3 }
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.05, dy: 0.15)).tap()
+        waitUntilGone(rows.firstMatch)
+
+        // The tap goes to the queue's head — the failed session beneath —
+        // and returns to it, where reopening it would leave the pushed
+        // transcript on screen.
+        tap("conversation.needsYou")
+        waitFor("transcript.retry")
+        shot("conversation-needs-you-pop-back", wholeScreen: true)
+    }
+
+    func testTheNeedsYouButtonStaysInReachWithTheKeyboardUp() {
+        launch("-demo", "-session", "long")
+        let field = waitFor("dock.field")
+        field.tap()
+        waitFor(app.keyboards.firstMatch)
+        XCTAssertTrue(waitFor("conversation.needsYou").isHittable)
+    }
+
+    func testFindKeepsTheSessionIdentityAndSuspendsSessionNavigation() {
+        launch("-demo", "-session", "long")
+        waitFor("conversation.needsYou")
+        tap("conversation.find")
+        waitFor("find.field")
+        waitUntilGone(element("conversation.needsYou"))
+        XCTAssertFalse(element("conversation.overview").isHittable)
+        XCTAssertFalse(element("conversation.manage").isHittable)
+        waitFor("conversation.title")
+        waitFor("conversation.project")
+        shot("conversation-focused-find", wholeScreen: true)
+
+        tap("find.done")
+        waitFor("conversation.needsYou")
+        tap("conversation.overview")
+        tap("conversation.overview.details")
+        waitFor("sheet.overview")
+    }
+
+    private func enterDraft(_ draft: String) {
+        let field = waitFor("dock.field")
+        field.tap()
+        let keyboard = waitFor(app.keyboards.firstMatch)
+        field.typeText(draft)
+        XCTAssertEqual(field.value as? String, draft)
+        // The keyboard down, so the dock below reads at rest.
+        let start = waitFor("transcript").coordinate(withNormalizedOffset: CGVector(dx: 0.45, dy: 0.25))
+        let end = keyboard.coordinate(withNormalizedOffset: CGVector(dx: 0.45, dy: 0.4))
+        start.press(forDuration: 0.05, thenDragTo: end, withVelocity: .slow, thenHoldForDuration: 0.1)
+        waitUntilGone(keyboard)
     }
 
     func testOpeningASessionAndSendingALine() {
@@ -53,7 +169,7 @@ final class ShellTests: EvenerUITestCase {
         tap("board.jump.recent")
         let row = waitFor(first("board.row.", in: waitFor("board.section.recent")))
         row.tap()
-        waitFor("transcript")
+        let transcript = waitFor("transcript")
         waitFor(first("transcript.row."))
         shot("shell-conversation")
 
@@ -66,7 +182,14 @@ final class ShellTests: EvenerUITestCase {
         // row that showed it waiting is gone when the recorded one is there.
         waitFor(element("transcript.row.user", holding: message))
         waitUntilGone(element("transcript.pending", holding: message))
-        XCTAssertEqual(count(of: "transcript.row.user", holding: message), 1)
+        // Following the agent's reply can move the sent message out of the
+        // lazy list's rendered rows while the keyboard is up.
+        var recordedCopies = count(of: "transcript.row.user", holding: message)
+        for _ in 0..<6 where recordedCopies == 0 {
+            transcript.swipeDown()
+            recordedCopies = count(of: "transcript.row.user", holding: message)
+        }
+        XCTAssertEqual(recordedCopies, 1)
         shot("shell-conversation-sent")
     }
 
@@ -86,6 +209,7 @@ final class ShellTests: EvenerUITestCase {
 
         waitFor(first("board.row.", in: waitFor("board.section.working"))).tap()
         tap("conversation.overview")
+        tap("conversation.overview.details")
         waitFor("overview.directory.agents")
         shot("shell-sheet-overview")
         tap("sheet.overview.done")
@@ -104,7 +228,7 @@ final class ShellTests: EvenerUITestCase {
 
     func testAToolCallsEvidenceIsPushed() {
         launch("-demo", "-session", "long", "-push", "evidence")
-        waitFor("evidence.kind")
+        waitFor("evidence")
         shot("shell-push-evidence")
     }
 
@@ -122,6 +246,6 @@ final class ShellTests: EvenerUITestCase {
         // The approval's session is the conversation now, and the banner
         // has gone with the tap.
         waitUntilGone(element("alert.banner"))
-        waitFor("dock.approval.allow")
+        waitFor("transcript.approval.allow")
     }
 }

@@ -21,6 +21,13 @@
   padding: var(--rhythm-line) 0;
 }
 
+/* The demoted companion prose rides flat beneath the note: the same muted
+ * prose tokens, set apart by space alone. */
+.quietYieldCommentary {
+  composes: quietYieldSummary;
+  margin-top: var(--space-2);
+}
+
 /* A human's Allow or Deny: the quiet line, its time after it. */
 .approval {
   composes: line;

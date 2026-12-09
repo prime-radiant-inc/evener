@@ -1,6 +1,5 @@
 import AppWireTypes
 import EvenerCore
-import EvenerMarkdown
 import Foundation
 import SwiftUI
 
@@ -8,43 +7,30 @@ import SwiftUI
 // beside it. The stores give the facts; the wording lives here.
 
 extension ToolSummary {
-    /// What the call did to what, short enough for a navigation bar.
+    /// The kind of tool call. The body carries the full input and targets.
     var evidenceTitle: Text {
         switch self {
-        case .readFile(let path, _):
-            if let name = fileName(path) { return Text("Read \(name)", comment: "Evidence title: the agent read a file. The variable is its name.") }
-            return Text("Read a file", comment: "Evidence title: the agent read a file it did not name.")
-        case .grep(let pattern, _, _, _):
-            if let pattern { return Text("Searched for \(pattern)", comment: "Evidence title: the agent searched files for a pattern.") }
+        case .readFile:
+            return Text("Read a file", comment: "Evidence title: the agent read a file.")
+        case .grep:
             return Text("Searched files", comment: "Evidence title: the agent searched files.")
-        case .glob(let pattern, _):
-            if let pattern { return Text("Found files matching \(pattern)", comment: "Evidence title: the agent looked for files by a glob pattern.") }
-            return Text("Found files", comment: "Evidence title: the agent looked for files.")
-        case .listDir(let path, _, _):
-            if let name = fileName(path) { return Text("Listed \(name)", comment: "Evidence title: the agent listed a folder. The variable is its name.") }
+        case .glob:
+            return Text("Matched file paths", comment: "Evidence title: the agent looked for files by a glob pattern.")
+        case .listDir:
             return Text("Listed a folder", comment: "Evidence title: the agent listed a folder.")
-        case .editFile(let path, _):
-            if let name = fileName(path) { return Text("Edited \(name)", comment: "Evidence title: the agent edited a file. The variable is its name.") }
+        case .editFile:
             return Text("Edited a file", comment: "Evidence title: the agent edited a file.")
-        case .writeFile(let path):
-            if let name = fileName(path) { return Text("Wrote \(name)", comment: "Evidence title: the agent wrote a file. The variable is its name.") }
+        case .writeFile:
             return Text("Wrote a file", comment: "Evidence title: the agent wrote a file.")
-        case .applyPatch(let files, _):
-            if files.count == 1, let name = fileName(files[0]) {
-                return Text("Patched \(name)", comment: "Evidence title: the agent patched one file. The variable is its name.")
-            }
-            return Text("Patched \(files.count) files", comment: "Evidence title: the agent patched several files. The variable is how many.")
+        case .applyPatch:
+            return Text("Applied a patch", comment: "Evidence title: the agent applied a patch to files.")
         case .shell:
-            return Text("Ran a command", comment: "Evidence title: the agent ran a shell command.")
-        case .webFetch(let url, _):
-            if let host = url.flatMap({ URL(string: $0)?.host() }) {
-                return Text("Fetched \(host)", comment: "Evidence title: the agent fetched a web page. The variable is the site.")
-            }
+            return Text("Command", comment: "Evidence title for a shell command.")
+        case .webFetch:
             return Text("Fetched a page", comment: "Evidence title: the agent fetched a web page.")
         case .webSearch:
             return Text("Searched the web", comment: "Evidence title: the agent searched the web.")
-        case .useSkill(let name):
-            if let name { return Text("Loaded \(name)", comment: "Evidence title: the agent loaded a skill. The variable is its name.") }
+        case .useSkill:
             return Text("Loaded a skill", comment: "Evidence title: the agent loaded a skill.")
         case .taskList(_, let changes):
             return changes
@@ -58,8 +44,8 @@ extension ToolSummary {
             return Text("Listed jobs", comment: "Evidence title: the agent listed its background jobs.")
         case .jobStop:
             return Text("Stopped a job", comment: "Evidence title: the agent stopped a background job.")
-        case .jobWatch:
-            return Text("Watched a job", comment: "Evidence title: the agent set up or read a watch on a job.")
+        case .jobWatch(let operation, _):
+            return Text(verbatim: WatchToolWords.summary(operation: operation, result: nil))
         case .job(let toolName, _):
             return Text(verbatim: toolName)
         case .delegate:
@@ -74,32 +60,11 @@ extension ToolSummary {
     }
 }
 
-/// The last part of a path: a file's name, a folder's name. Nil for none.
-func fileName(_ path: String?) -> String? {
-    guard let path, !path.isEmpty else { return nil }
-    let name = (path as NSString).lastPathComponent
-    return name.isEmpty ? path : name
-}
-
 /// A file's language as a code block labels it: its extension.
 func codeLanguage(of path: String?) -> String? {
     guard let path else { return nil }
     let ext = (path as NSString).pathExtension.lowercased()
     return ext.isEmpty ? nil : ext
-}
-
-extension UnifiedDiff {
-    /// The diff as patch text again, for copying and sharing.
-    var patchText: String {
-        lines.map { line in
-            switch line.kind {
-            case .added: "+" + line.text
-            case .removed: "-" + line.text
-            case .context: " " + line.text
-            case .fileHeader, .hunkHeader, .noNewlineMarker: line.text
-            }
-        }.joined(separator: "\n")
-    }
 }
 
 /// How long something took, to the second or, under one, to the millisecond.

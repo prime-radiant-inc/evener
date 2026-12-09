@@ -4846,6 +4846,7 @@ const SCALAR_ONLY_NOTIFICATIONS = [
   "thread/vision-model/changed",
   "evener/task/updated",
   "evener/thread/name/changed",
+  "evener/acp/permissions/changed",
   "evener/sandbox/escalation/requested",
   "evener/sandbox/escalation/resolved",
   "evener/job/started",
@@ -5039,6 +5040,31 @@ test("delegate/updated carries a subagent hold and clears it by hold sequence", 
   result = applyNotification(result, delegateNotification("ref_t", held), 4000);
   expect(result.delegates?.[0]?.drainHeldBySubagents ?? false).toBe(false);
   expect(result.delegates?.[0]?.holdSequence).toBe(9);
+});
+
+test("ACP live snapshots replace only the addressed thread's offered options", () => {
+  const card = {
+    requestId: "boot.7",
+    title: "Open report",
+    options: [{ optionId: "no:7", name: "Skip", kind: "reject_once" }],
+  };
+  const model = testHydrate({ evener: { pendingAcpPermissions: [card] } });
+  expect(model.pendingAcpPermissions).toEqual([card]);
+  const clear = {
+    method: "evener/acp/permissions/changed",
+    params: { threadId: model.threadId, ref: model.ref },
+  } as const;
+  const other = applyNotification(model, { ...clear, params: { ref: "other:workspace", threadId: "elsewhere" } }, 2);
+  expect(other.pendingAcpPermissions).toEqual([card]);
+  expect(applyNotification(model, clear, 3).pendingAcpPermissions).toEqual([]);
+});
+
+test("an authoritative reread without ACP permissions retires a missed live card", () => {
+  const model = testHydrateV6({
+    evener: { pendingAcpPermissions: [{ requestId: "gone", title: "write", options: [] }] },
+  });
+  const read = testHydrateV6();
+  expect(applyReadModel(model, read).pendingAcpPermissions ?? []).toEqual([]);
 });
 
 test("a history update that advances the snapshot drops the prior live flush row", () => {

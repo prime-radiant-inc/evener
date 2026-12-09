@@ -38,14 +38,13 @@ type LiveEntry struct {
 	Crashed             bool // true only for a retained record whose daemon PID is confirmed gone
 	PendingAsk          bool // true while the daemon reports an unanswered ask_user question
 	AwaitingAnswer      bool // true while the daemon reports send_and_await_answer still awaiting the human's reply
-	PendingEscalation   bool // true while the daemon reports a blocked sandbox-exemption escalation (M7)
+	PendingEscalation   bool // true while a native sandbox escalation or ACP permission awaits a decision
 	// Manager is the session's own start-time Manager property, as its daemon
 	// projects it. It is fixed for the session's life, so one probe answer
 	// stays current for the entry's lifetime.
 	Manager bool
-	// PendingEscalations is the daemon's blocked escalation cards, in the order
-	// it raised them, so the oldest is first. Every producer sets it from the
-	// same read as PendingEscalation, which stays len(PendingEscalations) > 0.
+	// PendingEscalations holds only native sandbox cards, oldest first. An ACP
+	// permission sets PendingEscalation without adding a sandbox card.
 	// A card carries the full literal denied path for informed consent, so it
 	// reaches human clients only, as thread/read's cards already do.
 	PendingEscalations []appwire.SandboxEscalationRequested
@@ -757,7 +756,7 @@ func (r *Roster) publishListingLocked(bySess map[string]LiveEntry, byPID map[int
 			publication.statusChanges = append(publication.statusChanges, id)
 		}
 	}
-	sort.Strings(publication.statusChanges)
+	slices.Sort(publication.statusChanges)
 	r.bySess, r.byPID, r.unconfirmed, r.fingerprint = bySess, byPID, unconfirmed, fp
 	return publication
 }
@@ -1440,7 +1439,7 @@ func (r *Roster) ResidentEntries() []ResidentEntry {
 	for pid := range r.byPID {
 		pids = append(pids, pid)
 	}
-	sort.Ints(pids)
+	slices.Sort(pids)
 	for _, pid := range pids {
 		live := CloneLiveEntry(r.byPID[pid])
 		out = append(out, ResidentEntry{Entry: live.Entry, Confirmed: &live})
@@ -1539,7 +1538,7 @@ func (r *Roster) ReadSpawnedThread(ctx context.Context, entry rendezvous.Entry, 
 		for childID := range result.RunningSubagentStates {
 			result.RunningSubagentIDs = append(result.RunningSubagentIDs, childID)
 		}
-		sort.Strings(result.RunningSubagentIDs)
+		slices.Sort(result.RunningSubagentIDs)
 	}
 	return response, r.publishConfirmedEntry(entry, result, generation)
 }

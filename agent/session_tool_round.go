@@ -15,6 +15,7 @@ import (
 	"primeradiant.com/evener/agent/provenance"
 	"primeradiant.com/evener/agent/provider"
 	"primeradiant.com/evener/agent/schema"
+	"primeradiant.com/evener/internal/shorthash"
 	"primeradiant.com/evener/llm"
 )
 
@@ -486,6 +487,12 @@ func (s *Session) notifyStrategyAfterAction(ctx context.Context) error {
 	s.mu.Lock()
 	hist := append([]schema.Turn(nil), s.history...)
 	s.mu.Unlock()
+	// The strategy reasons over the turns themselves, so the stubs are read back
+	// first: it must see the payloads every other reader of these turns sees.
+	hist, err := s.hydrateCapturedTurns(ctx, hist)
+	if err != nil {
+		return err
+	}
 	// The strategy reasons over the same projection the next request will
 	// expand, so it obeys the same withholding rule: a still-pending watch row
 	// must not reach the strategy any more than it may reach an unleased
@@ -528,7 +535,7 @@ func (s *Session) injectPostToolSteering(ctx context.Context, calls []llm.ToolCa
 	for i, call := range calls {
 		// RawArguments is always empty here: calls come from resp.ToolCalls()
 		// (value copies), before assistantHistoryMessage sets RawArguments.
-		*toolSigs = append(*toolSigs, call.Name+":"+shortHash(call.Arguments))
+		*toolSigs = append(*toolSigs, call.Name+":"+shorthash.Sum(call.Arguments))
 		failed := haveResults && results[i].IsError
 		*toolSigFailed = append(*toolSigFailed, failed)
 		if failed {

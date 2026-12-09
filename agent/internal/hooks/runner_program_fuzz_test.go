@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -355,7 +356,7 @@ func (r *hookRunnerProgramCommandRuntime) snapshotPlans() []hookRunnerProgramCom
 	defer r.mu.Unlock()
 	plans := append([]hookRunnerProgramCommandPlan(nil), r.plans...)
 	for i := range plans {
-		sort.Strings(plans[i].Env)
+		slices.Sort(plans[i].Env)
 	}
 	sort.Slice(plans, func(i, j int) bool {
 		if plans[i].Program != plans[j].Program {
@@ -853,7 +854,7 @@ func summarizeHookRunnerProgramCounts(values map[plugin.HookEvent]int) []string 
 	for event, count := range values {
 		counts = append(counts, string(event)+"="+strconv.Itoa(count))
 	}
-	sort.Strings(counts)
+	slices.Sort(counts)
 	return counts
 }
 

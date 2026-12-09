@@ -6,11 +6,11 @@ import (
 	"go/ast"
 	"go/parser"
 	"go/token"
+	"maps"
 	"os"
 	"path/filepath"
 	"reflect"
 	"slices"
-	"sort"
 	"strings"
 	"testing"
 	"time"
@@ -49,11 +49,7 @@ func assertDirHolds(t *testing.T, dir string, files map[string]string) {
 			committed = append(committed, entry.Name())
 		}
 	}
-	var want []string
-	for name := range files {
-		want = append(want, name)
-	}
-	sort.Strings(want)
+	want := slices.Sorted(maps.Keys(files))
 	if !slices.Equal(committed, want) {
 		t.Fatalf("%s holds %v, want %v: run `make generate`", dir, committed, want)
 	}
@@ -150,18 +146,14 @@ func TestWireFieldsMatchEncodingJSON(t *testing.T) {
 	if err := json.Unmarshal(data, &members); err != nil {
 		t.Fatal(err)
 	}
-	var want []string
-	for name := range members {
-		want = append(want, name)
-	}
-	sort.Strings(want)
+	want := slices.Sorted(maps.Keys(members))
 
 	var got []string
 	for _, f := range wireFields(reflect.TypeFor[flattening]()) {
 		got = append(got, f.name)
 	}
 	sorted := slices.Clone(got)
-	sort.Strings(sorted)
+	slices.Sort(sorted)
 	if !slices.Equal(sorted, want) {
 		t.Fatalf("wireFields = %v, encoding/json writes %v", got, want)
 	}
@@ -621,7 +613,7 @@ func TestErrorDataRootsCoverEveryErrorDataStruct(t *testing.T) {
 	for _, v := range errorDataRoots {
 		listed[reflect.TypeOf(v).Name()] = true
 	}
-	sort.Strings(found)
+	slices.Sort(found)
 	var missing []string
 	for _, name := range found {
 		if !listed[name] {

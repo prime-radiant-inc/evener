@@ -41,7 +41,7 @@ import Testing
     }
 
     @Test func editsCountTheirSynthesizedDiff() throws {
-        #expect(try summary("call_edit_file") == .editFile(path: "agent/tree.go", diff: DiffStats(added: 4, removed: 2)))
+        #expect(try summary("call_edit_file") == .editFile(path: "agent/tree.go", diff: DiffStats(added: 3, removed: 1)))
         #expect(try summary("call_write_file") == .writeFile(path: "agent/tree_order.go"))
         #expect(
             try summary("call_apply_patch")

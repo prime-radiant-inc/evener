@@ -6,7 +6,6 @@ import (
 	"hash/fnv"
 	"reflect"
 	"slices"
-	"sort"
 	"strings"
 	"time"
 
@@ -130,7 +129,7 @@ func hashFields(h hash.Hash64, v reflect.Value, node fieldTrie) {
 		for name := range node {
 			names = append(names, name)
 		}
-		sort.Strings(names)
+		slices.Sort(names)
 		for _, name := range names {
 			hashFields(h, v.FieldByName(name), node[name])
 		}
@@ -182,7 +181,7 @@ func rosterFingerprint(bySess map[string]LiveEntry) uint64 {
 	for id := range bySess {
 		ids = append(ids, id)
 	}
-	sort.Strings(ids)
+	slices.Sort(ids)
 	h := fnv.New64a()
 	for _, id := range ids {
 		writeHashString(h, id)

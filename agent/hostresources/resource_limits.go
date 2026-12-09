@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"primeradiant.com/evener/agent/execenv"
+	"primeradiant.com/evener/agent/internal/mountinfo"
 	"primeradiant.com/evener/agent/schema"
 )
 
@@ -609,8 +610,8 @@ func parseCgroupMounts(text string) []cgroupMount {
 		}
 		mounts = append(mounts, cgroupMount{
 			v2:          fsType == "cgroup2",
-			root:        cleanAbsolute(unescapeMountInfo(pre[3])),
-			mountPoint:  cleanAbsolute(unescapeMountInfo(pre[4])),
+			root:        cleanAbsolute(mountinfo.Unescape(pre[3])),
+			mountPoint:  cleanAbsolute(mountinfo.Unescape(pre[4])),
 			controllers: controllers,
 		})
 	}
@@ -748,18 +749,6 @@ func cleanAbsolute(path string) string {
 		path = "/" + path
 	}
 	return filepath.Clean(path)
-}
-
-func unescapeMountInfo(path string) string {
-	for _, replacement := range []struct{ escaped, value string }{
-		{`\040`, " "},
-		{`\011`, "\t"},
-		{`\012`, "\n"},
-		{`\134`, `\`},
-	} {
-		path = strings.ReplaceAll(path, replacement.escaped, replacement.value)
-	}
-	return path
 }
 
 func countCPUSet(text string) (int, bool) {

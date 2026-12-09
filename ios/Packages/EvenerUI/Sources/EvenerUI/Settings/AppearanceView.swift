@@ -20,6 +20,8 @@ struct AppearanceView: View {
             Section {
                 SizeStepper(title: "Text size", choices: AppTextSize.allCases, selection: $settings.textSize) {
                     switch $0 {
+                    case .smallest: "Smallest"
+                    case .verySmall: "Very small"
                     case .smaller: "Smaller"
                     case .system: "iPhone default"
                     case .larger: "Larger"
@@ -29,6 +31,8 @@ struct AppearanceView: View {
                 .accessibilityIdentifier("appearance.textSize")
                 SizeStepper(title: "Code size", choices: AppCodeSize.allCases, selection: $settings.codeSize) {
                     switch $0 {
+                    case .smallest: "Smallest"
+                    case .verySmall: "Very small"
                     case .smaller: "Smaller"
                     case .followText: "Follow text size"
                     case .larger: "Larger"

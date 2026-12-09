@@ -624,6 +624,11 @@ type ResponseFormat struct {
 	Type       string         `json:"type"`                  // "text", "json", "json_schema"
 	JSONSchema map[string]any `json:"json_schema,omitempty"` // when type=json_schema
 	Strict     bool           `json:"strict,omitempty"`
+	// NegotiateStrict asks OpenAI-family adapters to determine wire strictness
+	// from JSONSchema via openaichat.StrictExpressible: strict=true with a
+	// StrictifyJSONSchema copy when expressible, else strict=false with the
+	// original schema.
+	NegotiateStrict bool `json:"negotiate_strict,omitempty"`
 }
 
 // Request is a provider-agnostic chat-completion request.
@@ -660,8 +665,12 @@ type Request struct {
 	ProviderOptions map[string]any `json:"provider_options,omitempty"`
 
 	WebSearch bool `json:"web_search,omitempty"`
+	// RequireNoTools enforces that the final wire body carries no tool
+	// definitions, tool-choice controls, or native search fields before send.
+	RequireNoTools bool `json:"require_no_tools,omitempty"`
 
 	HistoryMode                    HistoryMode           `json:"-"`
+	UncachedTailMessages           int                   `json:"-"`
 	Continuation                   *ContinuationMetadata `json:"-"`
 	InputTokensEstimate            int                   `json:"-"`
 	FullHistoryInputTokensEstimate int                   `json:"-"`
@@ -1236,8 +1245,9 @@ func EffortReachesWire(tier string, res registry.Resolved) bool {
 	return false
 }
 
-// IntFromAny extracts an integer from a JSON-decoded value.
-// Handles json.Number, float64, and int; returns 0 for other types.
+// IntFromAny extracts an integer from a loosely typed numeric value.
+// Handles json.Number, float64, int, and int64 — provider-option decoding can
+// hand over int64 where a JSON decoder never would; returns 0 for other types.
 func IntFromAny(v any) int {
 	switch x := v.(type) {
 	case json.Number:
@@ -1247,6 +1257,8 @@ func IntFromAny(v any) int {
 		return int(x)
 	case int:
 		return x
+	case int64:
+		return int(x)
 	default:
 		return 0
 	}

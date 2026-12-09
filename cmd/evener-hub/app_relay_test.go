@@ -618,7 +618,7 @@ func TestHubRelayAnnouncesGoneWhenARetainedDaemonsPIDIsReused(t *testing.T) {
 	// The daemon crashes and its PID is reused: the endpoint stops answering,
 	// the process (here, still the fixture's) is no longer the daemon.
 	identity.Store(int32(hubcore.ProcessNotOwner))
-	daemon.server.Close()
+	daemon.CloseEndpoint()
 	hub.roster.Refresh()
 	awaitRelayResync(t, hub.client.Notifications(), "reused", "local:reused", 10*time.Second)
 }
@@ -2164,6 +2164,15 @@ func TestHubRelayBlockedActorDoesNotBlockUnrelatedThread(t *testing.T) {
 	close(releaseBlockedRead)
 	if err := <-blockedResult; err != nil {
 		t.Fatalf("blocked readThread: %v", err)
+	}
+}
+
+// The idle tick is a backstop, not a poll (see hubRelayIdleInterval's doc
+// for the rationale), so the default must stay generous: this pin makes
+// re-tightening it a deliberate tuning decision, not a silent one.
+func TestHubRelayIdleIntervalStaysABackstop(t *testing.T) {
+	if hubRelayIdleInterval < 30*time.Second {
+		t.Fatalf("hubRelayIdleInterval = %v, want at least 30s: the idle tick is a backstop, not a poll", hubRelayIdleInterval)
 	}
 }
 

@@ -1113,18 +1113,23 @@ public struct SearchParams: Codable, Hashable, Sendable {
     /// older hub ignores it and answers as for all; SearchResponse.Scope says
     /// whether it was applied.
     public var scope: String
+    /// SessionKind selects root sessions or includes subagents in all search groups.
+    public var sessionKind: String
 
     public init(
         query: String = "",
-        scope: String = ""
+        scope: String = "",
+        sessionKind: String = ""
     ) {
         self.query = query
         self.scope = scope
+        self.sessionKind = sessionKind
     }
 
     private enum CodingKeys: String, CodingKey {
         case query
         case scope
+        case sessionKind
     }
 
     public init(from decoder: any Decoder) throws {
@@ -1135,6 +1140,7 @@ public struct SearchParams: Codable, Hashable, Sendable {
         let container: KeyedDecodingContainer<CodingKeys> = try decoder.container(keyedBy: CodingKeys.self)
         self.query = try container.decodeIfPresent(String.self, forKey: .query) ?? ""
         self.scope = try container.decodeIfPresent(String.self, forKey: .scope) ?? ""
+        self.sessionKind = try container.decodeIfPresent(String.self, forKey: .sessionKind) ?? ""
     }
 
     public func encode(to encoder: any Encoder) throws {
@@ -1144,6 +1150,9 @@ public struct SearchParams: Codable, Hashable, Sendable {
         }
         if !self.scope.isEmpty {
             try container.encode(self.scope, forKey: .scope)
+        }
+        if !self.sessionKind.isEmpty {
+            try container.encode(self.sessionKind, forKey: .sessionKind)
         }
     }
 }
@@ -1158,17 +1167,21 @@ public struct SearchResponse: Codable, Hashable, Sendable {
     /// Scope is the scope the answer applied. An older hub leaves it out, so a
     /// client knows it offers no Archived scope and no message hits.
     public var scope: String
+    /// SessionKind echoes the explicit lineage scope applied before limiting results.
+    public var sessionKind: String
 
     public init(
         live: [SearchResult] = [],
         past: [SearchResult] = [],
         inSessions: [SearchResult] = [],
-        scope: String = ""
+        scope: String = "",
+        sessionKind: String = ""
     ) {
         self.live = live
         self.past = past
         self.inSessions = inSessions
         self.scope = scope
+        self.sessionKind = sessionKind
     }
 
     private enum CodingKeys: String, CodingKey {
@@ -1176,6 +1189,7 @@ public struct SearchResponse: Codable, Hashable, Sendable {
         case past
         case inSessions
         case scope
+        case sessionKind
     }
 
     public init(from decoder: any Decoder) throws {
@@ -1188,6 +1202,7 @@ public struct SearchResponse: Codable, Hashable, Sendable {
         self.past = try container.decodeIfPresent([SearchResult].self, forKey: .past) ?? []
         self.inSessions = try container.decodeIfPresent([SearchResult].self, forKey: .inSessions) ?? []
         self.scope = try container.decodeIfPresent(String.self, forKey: .scope) ?? ""
+        self.sessionKind = try container.decodeIfPresent(String.self, forKey: .sessionKind) ?? ""
     }
 
     public func encode(to encoder: any Encoder) throws {
@@ -1199,6 +1214,9 @@ public struct SearchResponse: Codable, Hashable, Sendable {
         }
         if !self.scope.isEmpty {
             try container.encode(self.scope, forKey: .scope)
+        }
+        if !self.sessionKind.isEmpty {
+            try container.encode(self.sessionKind, forKey: .sessionKind)
         }
     }
 }
@@ -1226,6 +1244,8 @@ public struct SearchResult: Codable, Hashable, Sendable {
     /// decision, its project's, or two weeks without activity (S14). Absent
     /// when it is not, and from an older hub.
     public var archived: Bool
+    /// IsSubagent identifies a child even when its top-level ancestor cannot be resolved.
+    public var isSubagent: Bool
     /// Hits are the session's newest messages that match the search, newest
     /// first, and HitCount how many match in all. Only an InSessions result
     /// carries them (S14).
@@ -1234,9 +1254,7 @@ public struct SearchResult: Codable, Hashable, Sendable {
     /// TopLevel names the top-level session this hit groups under when the
     /// hit is a subagent session: its first non-subagent ancestor, then
     /// through fork supersessions to the row the navigation tree would show.
-    /// Present only on a Past result whose session is a subagent and whose
-    /// ancestry resolves; absent from an older hub and from every Live
-    /// result, and ignored by clients that do not group.
+    /// Present when a child’s ancestry resolves in a scoped search or in the Past group.
     public var topLevel: SearchTopLevel?
 
     public init(
@@ -1250,6 +1268,7 @@ public struct SearchResult: Codable, Hashable, Sendable {
         approvalPending: Bool = false,
         awaitingAnswer: Bool = false,
         archived: Bool = false,
+        isSubagent: Bool = false,
         hits: [SearchHit] = [],
         hitCount: Int = 0,
         topLevel: SearchTopLevel? = nil
@@ -1264,6 +1283,7 @@ public struct SearchResult: Codable, Hashable, Sendable {
         self.approvalPending = approvalPending
         self.awaitingAnswer = awaitingAnswer
         self.archived = archived
+        self.isSubagent = isSubagent
         self.hits = hits
         self.hitCount = hitCount
         self.topLevel = topLevel
@@ -1280,6 +1300,7 @@ public struct SearchResult: Codable, Hashable, Sendable {
         case approvalPending
         case awaitingAnswer
         case archived
+        case isSubagent
         case hits
         case hitCount
         case topLevel
@@ -1301,6 +1322,7 @@ public struct SearchResult: Codable, Hashable, Sendable {
         self.approvalPending = try container.decodeIfPresent(Bool.self, forKey: .approvalPending) ?? false
         self.awaitingAnswer = try container.decodeIfPresent(Bool.self, forKey: .awaitingAnswer) ?? false
         self.archived = try container.decodeIfPresent(Bool.self, forKey: .archived) ?? false
+        self.isSubagent = try container.decodeIfPresent(Bool.self, forKey: .isSubagent) ?? false
         self.hits = try container.decodeIfPresent([SearchHit].self, forKey: .hits) ?? []
         self.hitCount = try container.decodeIfPresent(Int.self, forKey: .hitCount) ?? 0
         self.topLevel = try container.decodeIfPresent(SearchTopLevel.self, forKey: .topLevel)
@@ -1325,6 +1347,9 @@ public struct SearchResult: Codable, Hashable, Sendable {
         }
         if self.archived {
             try container.encode(self.archived, forKey: .archived)
+        }
+        if self.isSubagent {
+            try container.encode(self.isSubagent, forKey: .isSubagent)
         }
         if !self.hits.isEmpty {
             try container.encode(self.hits, forKey: .hits)

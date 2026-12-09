@@ -1,4 +1,4 @@
-import type { ThreadStartParams, ThreadStartResponse } from "@evener/appwire-client";
+import type { HarnessOptionsResponse, ThreadStartParams, ThreadStartResponse } from "@evener/appwire-client";
 import { RequestTimeoutError, WireError } from "@evener/appwire-client";
 import { deferred } from "@evener/appwire-client/testing/deferred";
 import type { FakeClient } from "@evener/appwire-client/testing/fakeClient";
@@ -8,6 +8,7 @@ import { toastKinds, toastReasons } from "../../widgets/toast/toastTestUtils";
 import { selectEditorText } from "../session/testing/editor";
 import { selectSpawnDirectory } from "./spawnDrafts";
 import {
+  accessRowTrigger,
   chooseHost,
   effortControl,
   effortOptionValues,
@@ -75,6 +76,238 @@ test("a staged file holds Start when the selected harness does not take files", 
   await screen.findByTestId("spawn-file-unsupported");
   expect((screen.getByTestId("spawn-submit") as HTMLButtonElement).disabled).toBe(true);
   expect(fake.calls.filter((call) => call.method === "thread/start")).toEqual([]);
+});
+
+test("choosing an ACP harness keeps a staged image removable and starts with text only", async () => {
+  const user = setupUser();
+  const acp = { id: "review-agent", kind: "acp", label: "Reviewer" };
+  const cwd = "/tmp/review";
+  const draft = selectSpawnDirectory(cwd);
+  window.history.pushState({}, "", `/new?dir=${cwd}`);
+  const fake = readyClient((f) =>
+    f.on("evener/harnesses/list", () => ({
+      data: [{ id: "evener", kind: "evener", label: "Evener" }, acp],
+    })),
+  );
+  installCanvasStubs();
+  renderSpawn(fake);
+  await settled();
+  await act(async () => pastePngInto(promptField(), "notes.png"));
+  await user.click(screen.getByText("Advanced"));
+  await user.selectOptions(screen.getByLabelText("Harness"), acp.id);
+  expect(draft.fields.getState().harness).toBe(acp.id);
+  expect(screen.queryByTestId("spawn-model-trigger")).toBeNull();
+  expect(screen.queryByTestId("spawn-attach")).toBeNull();
+  expect((screen.getByTestId("spawn-submit") as HTMLButtonElement).disabled).toBe(true);
+  fireEvent.keyDown(promptField(), { key: "Enter", ctrlKey: true });
+  await settled();
+  expect(fake.calls.filter((call) => call.method === "thread/start")).toEqual([]);
+  await user.click(screen.getByRole("button", { name: "Remove notes.png" }));
+  await fillPrompt(user, "review");
+  await user.click(screen.getByTestId("spawn-submit"));
+  await waitFor(() =>
+    expect(fake.calls.find((call) => call.method === "thread/start")?.params).toEqual({
+      cwd,
+      harness: acp.id,
+      input: [{ type: "text", text: "review" }],
+    }),
+  );
+});
+
+test("a remembered access restriction holds Start on an ACP harness until cleared", async () => {
+  const user = setupUser();
+  const acp = { id: "review-agent", kind: "acp", label: "Reviewer" };
+  const cwd = "/tmp/review";
+  const draft = selectSpawnDirectory(cwd);
+  window.history.pushState({}, "", `/new?dir=${cwd}`);
+  const fake = readyClient((f) =>
+    f.on("evener/harnesses/list", () => ({
+      data: [{ id: "evener", kind: "evener", label: "Evener" }, acp],
+    })),
+  );
+  installCanvasStubs();
+  renderSpawn(fake);
+  await settled();
+  // The draft remembers a confinement chosen under the native harness.
+  await user.click(accessRowTrigger());
+  await user.selectOptions(screen.getByLabelText("Access mode"), "restricted");
+  await user.click(screen.getByText("Advanced"));
+  await user.selectOptions(screen.getByLabelText("Harness"), acp.id);
+  expect(draft.fields.getState().harness).toBe(acp.id);
+  // The remembered choice stays visible and named instead of being dropped.
+  expect(screen.getByTestId("spawn-effective-access").getAttribute("hidden")).toBeNull();
+  await fillPrompt(user, "review");
+  await user.click(screen.getByTestId("spawn-submit"));
+  await waitFor(() => expect(toastKinds()).toContain("error"));
+  expect(fake.calls.filter((call) => call.method === "thread/start")).toEqual([]);
+  // Clearing the remembered choice releases the start (the row stayed open).
+  await user.selectOptions(screen.getByLabelText("Access mode"), "");
+  await user.click(screen.getByTestId("spawn-submit"));
+  await waitFor(() =>
+    expect(fake.calls.find((call) => call.method === "thread/start")?.params).toEqual({
+      cwd,
+      harness: acp.id,
+      input: [{ type: "text", text: "review" }],
+    }),
+  );
+});
+
+test("clearing the Access choice releases an Advanced-override confinement", async () => {
+  const user = setupUser();
+  const acp = { id: "review-agent", kind: "acp", label: "Reviewer" };
+  const cwd = "/tmp/review";
+  const draft = selectSpawnDirectory(cwd);
+  draft.fields.setState({ advancedOverrides: { sandbox: "read-only" } });
+  window.history.pushState({}, "", `/new?dir=${cwd}`);
+  const fake = readyClient((f) => {
+    f.on("evener/harnesses/list", () => ({
+      data: [{ id: "evener", kind: "evener", label: "Evener" }, acp],
+    }));
+    // The host's schema must offer the sandbox field, or the native phase
+    // strips the remembered override before the harness ever switches.
+    f.on("evener/launch/schema", () => ({
+      options: [
+        {
+          field: "sandbox",
+          wireField: "sandbox",
+          label: "Sandbox",
+          group: "sandbox",
+          kind: "select",
+          perLaunch: true,
+          choices: ["", "off", "read-only", "workspace-write", "restricted"].map((value) => ({
+            value,
+            label: value,
+          })),
+        },
+      ],
+    }));
+  });
+  installCanvasStubs();
+  renderSpawn(fake);
+  await settled();
+  await user.click(screen.getByText("Advanced"));
+  await user.selectOptions(screen.getByLabelText("Harness"), acp.id);
+  expect(draft.fields.getState().harness).toBe(acp.id);
+  // The remembered Advanced choice stays visible and holds Start.
+  expect(screen.getByTestId("spawn-effective-access").getAttribute("hidden")).toBeNull();
+  await fillPrompt(user, "review");
+  await user.click(screen.getByTestId("spawn-submit"));
+  await waitFor(() => expect(toastKinds()).toContain("error"));
+  expect(fake.calls.filter((call) => call.method === "thread/start")).toEqual([]);
+  // The default option is the way out: it clears the Access choice and the
+  // Advanced override together, since the ACP panel cannot reach the latter.
+  await user.click(accessRowTrigger());
+  await user.selectOptions(screen.getByLabelText("Access mode"), "");
+  await user.click(screen.getByTestId("spawn-submit"));
+  await waitFor(() =>
+    expect(fake.calls.find((call) => call.method === "thread/start")?.params).toEqual({
+      cwd,
+      harness: acp.id,
+      input: [{ type: "text", text: "review" }],
+    }),
+  );
+  expect(draft.fields.getState().advancedOverrides.sandbox).toBeUndefined();
+});
+
+test("the held ACP row clears an Advanced-only restriction with an explicit action", async () => {
+  const user = setupUser();
+  const acp = { id: "review-agent", kind: "acp", label: "Reviewer" };
+  const cwd = "/tmp/review";
+  const draft = selectSpawnDirectory(cwd);
+  draft.fields.setState({ advancedOverrides: { sandbox: "read-only" } });
+  window.history.pushState({}, "", `/new?dir=${cwd}`);
+  const fake = readyClient((f) => {
+    f.on("evener/harnesses/list", () => ({
+      data: [{ id: "evener", kind: "evener", label: "Evener" }, acp],
+    }));
+    // The host's schema must offer the sandbox field, or the native phase
+    // strips the remembered override before the harness ever switches.
+    f.on("evener/launch/schema", () => ({
+      options: [
+        {
+          field: "sandbox",
+          wireField: "sandbox",
+          label: "Sandbox",
+          group: "sandbox",
+          kind: "select",
+          perLaunch: true,
+          choices: ["", "off", "read-only", "workspace-write", "restricted"].map((value) => ({
+            value,
+            label: value,
+          })),
+        },
+      ],
+    }));
+  });
+  installCanvasStubs();
+  renderSpawn(fake);
+  await settled();
+  await user.click(screen.getByText("Advanced"));
+  await user.selectOptions(screen.getByLabelText("Harness"), acp.id);
+  await fillPrompt(user, "review");
+  await user.click(screen.getByTestId("spawn-submit"));
+  await waitFor(() => expect(toastKinds()).toContain("error"));
+  // Access sits at its default and the restriction lives only in the
+  // Advanced override: a browser select at its default fires no change
+  // event for its own value picked again, so the held row carries an
+  // explicit clear that releases the hold without the select.
+  await user.click(accessRowTrigger());
+  await user.click(await screen.findByTestId("spawn-access-clear"));
+  expect(draft.fields.getState().advancedOverrides.sandbox).toBeUndefined();
+  await user.click(screen.getByTestId("spawn-submit"));
+  await waitFor(() =>
+    expect(fake.calls.find((call) => call.method === "thread/start")?.params).toEqual({
+      cwd,
+      harness: acp.id,
+      input: [{ type: "text", text: "review" }],
+    }),
+  );
+});
+
+test("a whitespace-only sandbox override holds nothing on an ACP harness", async () => {
+  const user = setupUser();
+  const acp = { id: "review-agent", kind: "acp", label: "Reviewer" };
+  const cwd = "/tmp/review";
+  const draft = selectSpawnDirectory(cwd);
+  draft.fields.setState({ advancedOverrides: { sandbox: "   " } });
+  window.history.pushState({}, "", `/new?dir=${cwd}`);
+  const fake = readyClient((f) => {
+    f.on("evener/harnesses/list", () => ({
+      data: [{ id: "evener", kind: "evener", label: "Evener" }, acp],
+    }));
+    f.on("evener/launch/schema", () => ({
+      options: [
+        {
+          field: "sandbox",
+          wireField: "sandbox",
+          label: "Sandbox",
+          group: "sandbox",
+          kind: "select",
+          perLaunch: true,
+          choices: ["", "off", "read-only", "workspace-write", "restricted"].map((value) => ({
+            value,
+            label: value,
+          })),
+        },
+      ],
+    }));
+  });
+  installCanvasStubs();
+  renderSpawn(fake);
+  await settled();
+  await user.click(screen.getByText("Advanced"));
+  await user.selectOptions(screen.getByLabelText("Harness"), acp.id);
+  await fillPrompt(user, "review");
+  // A blank override is no confinement: nothing is held, nothing shows.
+  expect(screen.getByTestId("spawn-effective-access").getAttribute("hidden")).not.toBeNull();
+  await user.click(screen.getByTestId("spawn-submit"));
+  await waitFor(() =>
+    expect(fake.calls.find((call) => call.method === "thread/start")?.params).toEqual({
+      cwd,
+      harness: acp.id,
+      input: [{ type: "text", text: "review" }],
+    }),
+  );
 });
 
 test("a staged file starts on a target that accepts it and rides thread/start", async () => {
@@ -197,6 +430,7 @@ test("failed creation retains images and advanced/plugin settings through remoun
   await fillPrompt(user, "retained-sentinel");
   act(() => pastePngInto(promptField(), "retained.png"));
   await screen.findByRole("button", { name: "View retained.png" });
+  expect(promptField().querySelector('[data-attachment-marker="1"]')?.textContent).toBe("[image 1]");
   await openDesktopPluginSelection(user);
   await user.click(screen.getByRole("switch", { name: "beta" }));
   await user.click(screen.getByText("Advanced"));
@@ -209,6 +443,7 @@ test("failed creation retains images and advanced/plugin settings through remoun
   mounted.unmount();
   renderSpawn(fake);
   expect(promptField().textContent).toBe("retained-sentinel[image 1]");
+  expect(promptField().querySelector('[data-attachment-marker="1"]')?.textContent).toBe("[image 1]");
   expect(screen.getByRole("button", { name: "View retained.png" })).toBeTruthy();
   await user.click(screen.getByText("Advanced"));
   expect((screen.getByLabelText("Max rounds") as HTMLInputElement).value).toBe("7");
@@ -228,6 +463,21 @@ test("failed creation retains images and advanced/plugin settings through remoun
   expect(submissions).toHaveLength(2);
   expect(submissions[1]?.params).toEqual(submissions[0]?.params);
   expect(submissions[1]?.params).toMatchObject({ launchOverrides: { maxRounds: 7, enabledPlugins: ["alpha"] } });
+});
+
+test("a pasted image's marker renders as a pill while a typed literal stays prose", async () => {
+  installCanvasStubs();
+  const user = setupUser();
+  const fake = readyClient();
+  renderSpawn(fake);
+  await fillPrompt(user, "typed [image 7]");
+  expect(promptField().querySelectorAll("[data-attachment-marker]")).toHaveLength(0);
+  act(() => pastePngInto(promptField(), "pasted.png"));
+  await screen.findByRole("button", { name: "View pasted.png" });
+  const pills = promptField().querySelectorAll("[data-attachment-marker]");
+  expect(pills).toHaveLength(1);
+  expect(pills[0]?.textContent).toBe("[image 1]");
+  expect(pills[0]?.getAttribute("data-attachment-kind")).toBe("image");
 });
 
 test("successful submitted snapshot clears only its images and preserves newer edits after remount", async () => {
@@ -1316,4 +1566,240 @@ test("a staged file's blocked reason renders once, as the file notice", async ()
   stageFile();
   await screen.findByTestId("spawn-file-unsupported");
   expect(screen.queryByTestId("spawn-start-reason")).toBeNull();
+});
+
+// An ACP harness that advertised select-type options offers Model and Effort
+// rows; the chosen values ride thread/start as initial config options.
+test("an ACP harness with advertised selectors starts with the chosen model and effort", async () => {
+  const user = setupUser();
+  const acp = {
+    id: "review-agent",
+    kind: "acp",
+    label: "Reviewer",
+    configOptions: [
+      {
+        id: "model",
+        label: "Model",
+        category: "model",
+        currentValue: "default",
+        values: [
+          { value: "default", label: "Default" },
+          { value: "opus", label: "Opus" },
+        ],
+      },
+      {
+        id: "effort",
+        label: "Effort",
+        category: "thought_level",
+        currentValue: "low",
+        values: [
+          { value: "low", label: "Low" },
+          { value: "high", label: "High" },
+        ],
+      },
+    ],
+  };
+  const cwd = "/tmp/review";
+  window.history.pushState({}, "", `/new?dir=${cwd}`);
+  const fake = readyClient((f) =>
+    f.on("evener/harnesses/list", () => ({
+      data: [{ id: "evener", kind: "evener", label: "Evener" }, acp],
+    })),
+  );
+  installCanvasStubs();
+  renderSpawn(fake);
+  await settled();
+  await user.click(screen.getByText("Advanced"));
+  await user.selectOptions(screen.getByLabelText("Harness"), acp.id);
+  const model = await screen.findByRole("combobox", { name: "Model" });
+  const effort = screen.getByRole("combobox", { name: "Effort" });
+  await user.selectOptions(model, "opus");
+  await user.selectOptions(effort, "high");
+  await fillPrompt(user, "review");
+  await user.click(screen.getByTestId("spawn-submit"));
+  await waitFor(() =>
+    expect(fake.calls.find((call) => call.method === "thread/start")?.params).toEqual({
+      cwd,
+      harness: acp.id,
+      input: [{ type: "text", text: "review" }],
+      configOptions: [
+        { configId: "model", value: "opus" },
+        { configId: "effort", value: "high" },
+      ],
+    }),
+  );
+});
+
+// A descriptor without cached options asks the host to probe the harness;
+// untouched defaults are left to the harness so discovery arriving during an
+// uncertain start never changes the retry fingerprint or clientMutationId.
+test("a harness without cached options is probed on selection and leaves untouched defaults omitted", async () => {
+  const user = setupUser();
+  const acp = { id: "review-agent", kind: "acp", label: "Reviewer" };
+  const cwd = "/tmp/review";
+  window.history.pushState({}, "", `/new?dir=${cwd}`);
+  const fake = readyClient((f) => {
+    f.on("evener/harnesses/list", () => ({
+      data: [{ id: "evener", kind: "evener", label: "Evener" }, acp],
+    }));
+    f.on("evener/harness/options", () => ({
+      options: [
+        {
+          id: "model",
+          label: "Model",
+          category: "model",
+          currentValue: "default",
+          values: [
+            { value: "default", label: "Default" },
+            { value: "opus", label: "Opus" },
+          ],
+        },
+      ],
+    }));
+  });
+  installCanvasStubs();
+  renderSpawn(fake);
+  await settled();
+  await user.click(screen.getByText("Advanced"));
+  await user.selectOptions(screen.getByLabelText("Harness"), acp.id);
+  const model = await screen.findByRole("combobox", { name: "Model" });
+  expect(screen.queryByRole("combobox", { name: "Effort" })).toBeNull();
+  expect(fake.calls.find((call) => call.method === "evener/harness/options")?.params).toEqual({
+    harness: acp.id,
+  });
+  expect((model as HTMLSelectElement).value).toBe("default");
+  await fillPrompt(user, "review");
+  await user.click(screen.getByTestId("spawn-submit"));
+  await waitFor(() =>
+    expect(fake.calls.find((call) => call.method === "thread/start")?.params).toEqual({
+      cwd,
+      harness: acp.id,
+      input: [{ type: "text", text: "review" }],
+    }),
+  );
+});
+
+test("option discovery completing after an uncertain start keeps the retry clientMutationId stable", async () => {
+  const user = setupUser();
+  const acp = { id: "review-agent", kind: "acp", label: "Reviewer" };
+  const cwd = "/tmp/review-retry";
+  window.history.pushState({}, "", `/new?dir=${cwd}`);
+  const optionsGate = deferred<HarnessOptionsResponse>();
+  const secondStart = deferred<ThreadStartResponse>();
+  let startAttempt = 0;
+  const fake = capableClient((f) => {
+    f.on("evener/harnesses/list", () => ({
+      data: [{ id: "evener", kind: "evener", label: "Evener" }, acp],
+    }));
+    f.on("evener/harness/options", () => optionsGate.promise);
+    f.on("thread/start", () => {
+      startAttempt += 1;
+      if (startAttempt === 1) {
+        return Promise.reject(new Error("connection dropped"));
+      }
+      return secondStart.promise;
+    });
+  });
+  installCanvasStubs();
+  renderSpawn(fake);
+  await settled();
+  await user.click(screen.getByText("Advanced"));
+  await user.selectOptions(screen.getByLabelText("Harness"), acp.id);
+  await fillPrompt(user, "retry-me");
+  await user.click(screen.getByTestId("spawn-submit"));
+  await waitFor(() => expect(fake.calls.filter((call) => call.method === "thread/start")).toHaveLength(1));
+
+  // Discovery finishes before the user presses Start again without changing
+  // any selector; the retry must reuse the exact same clientMutationId.
+  optionsGate.resolve({
+    options: [
+      {
+        id: "model",
+        label: "Model",
+        category: "model",
+        currentValue: "default",
+        values: [
+          { value: "default", label: "Default" },
+          { value: "opus", label: "Opus" },
+        ],
+      },
+    ],
+  });
+  await screen.findByRole("combobox", { name: "Model" });
+  await user.click(screen.getByTestId("spawn-submit"));
+  await waitFor(() => expect(fake.calls.filter((call) => call.method === "thread/start")).toHaveLength(2));
+  const [first, second] = fake.calls.filter((call) => call.method === "thread/start");
+  const firstParams = first?.params as Record<string, unknown> | undefined;
+  const secondParams = second?.params as Record<string, unknown> | undefined;
+  expect(firstParams?.clientMutationId).toBeTruthy();
+  expect(secondParams?.clientMutationId).toBe(firstParams?.clientMutationId);
+  expect(secondParams?.configOptions).toBeUndefined();
+});
+
+// Compact web unmounts New Session when navigating away (for example to
+// Settings); explicit ACP model and effort choices stay with the draft.
+test("chosen ACP model and effort survive a pane unmount and remount", async () => {
+  const user = setupUser();
+  const acp = {
+    id: "review-agent",
+    kind: "acp",
+    label: "Reviewer",
+    configOptions: [
+      {
+        id: "model",
+        label: "Model",
+        category: "model",
+        currentValue: "default",
+        values: [
+          { value: "default", label: "Default" },
+          { value: "opus", label: "Opus" },
+        ],
+      },
+      {
+        id: "effort",
+        label: "Effort",
+        category: "thought_level",
+        currentValue: "low",
+        values: [
+          { value: "low", label: "Low" },
+          { value: "high", label: "High" },
+        ],
+      },
+    ],
+  };
+  const cwd = "/tmp/review-remount";
+  window.history.pushState({}, "", `/new?dir=${cwd}`);
+  const fake = readyClient((f) =>
+    f.on("evener/harnesses/list", () => ({
+      data: [{ id: "evener", kind: "evener", label: "Evener" }, acp],
+    })),
+  );
+  installCanvasStubs();
+  const first = renderSpawn(fake);
+  await settled();
+  await user.click(screen.getByText("Advanced"));
+  await user.selectOptions(screen.getByLabelText("Harness"), acp.id);
+  await user.selectOptions(await screen.findByRole("combobox", { name: "Model" }), "opus");
+  await user.selectOptions(screen.getByRole("combobox", { name: "Effort" }), "high");
+  first.unmount();
+
+  renderSpawn(fake);
+  await settled();
+  const model = (await screen.findByRole("combobox", { name: "Model" })) as HTMLSelectElement;
+  const effort = screen.getByRole("combobox", { name: "Effort" }) as HTMLSelectElement;
+  expect(model.value).toBe("opus");
+  expect(effort.value).toBe("high");
+  await fillPrompt(user, "after-remount");
+  await user.click(screen.getByTestId("spawn-submit"));
+  await waitFor(() =>
+    expect(fake.calls.find((call) => call.method === "thread/start")?.params).toEqual({
+      cwd,
+      harness: acp.id,
+      input: [{ type: "text", text: "after-remount" }],
+      configOptions: [
+        { configId: "model", value: "opus" },
+        { configId: "effort", value: "high" },
+      ],
+    }),
+  );
 });

@@ -8,7 +8,6 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"sort"
 	"strings"
 	"syscall"
 	"time"
@@ -318,7 +317,7 @@ func missingDelegateRestoreInputs(
 		descriptors[id] = cloneDelegateStartDescriptor(aggregate.Descriptor)
 	}
 	controller.mu.Unlock()
-	sort.Strings(ids)
+	slices.Sort(ids)
 	reasons := make(map[string]string)
 	for _, id := range ids {
 		reason, err := missingDelegateRestoreInputReason(stateDir, descriptors[id], stat, readFile)

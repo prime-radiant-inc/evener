@@ -72,11 +72,42 @@ func TestCut(t *testing.T) {
 		{"a€b", 2, "a"},
 		{"a€b", 4, "a€"},
 		{"😀😀", 5, "😀"},
+		{"xy\x96z", 2, "xy"},
+		{"a\u00e9\x80", 3, "a\u00e9"},
+		{"a\U0001F600\x80", 5, "a\U0001F600"},
 		{"€", 0, ""},
 		{"", 4, ""},
 	} {
 		if got := Cut(tc.in, tc.max); got != tc.want {
 			t.Errorf("Cut(%q, %d) = %q, want %q", tc.in, tc.max, got, tc.want)
+		}
+	}
+}
+
+func TestCutBytes(t *testing.T) {
+	for _, tc := range []struct {
+		in   []byte
+		max  int
+		want []byte
+	}{
+		{[]byte("a\U0001F600"), 2, []byte("a")},
+		// A run of stray continuation bytes at the cut edge is dropped whole:
+		// the walk cannot tell which of them a cut orphaned. A complete rune
+		// that fits before the run is kept, ASCII or multi-byte alike — 0x96
+		// here is a CP1252 en dash, not UTF-8 — exactly like Cut on the string
+		// side.
+		{[]byte{'a', 0x80, 0x81}, 2, []byte("a")},
+		{[]byte{'x', 'y', 0x96, 'z'}, 2, []byte("xy")},
+		{[]byte("a\u00e9\x80"), 3, []byte("a\u00e9")},
+		{[]byte("a\U0001F600\x80"), 5, []byte("a\U0001F600")},
+		// Nothing fits before the run, so the whole budget's worth goes.
+		{[]byte{0x80, 0x81, 0x82}, 2, []byte{}},
+		{[]byte("\u20ac"), 0, nil},
+		{[]byte("ok"), -1, nil},
+		{[]byte{}, 4, []byte{}},
+	} {
+		if got := CutBytes(tc.in, tc.max); !bytes.Equal(got, tc.want) {
+			t.Errorf("CutBytes(%x, %d) = %x, want %x", tc.in, tc.max, got, tc.want)
 		}
 	}
 }

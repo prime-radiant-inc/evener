@@ -327,8 +327,30 @@ func (a *interactionStreamAccumulator) handleStepStart(idx int, step map[string]
 	}
 }
 
-func (a *interactionStreamAccumulator) handleStepDelta(idx int, delta map[string]any, evData []byte) {
-	deltaType := stringVal(delta["type"])
+// interactionStreamEvent is the typed first pass over one Interactions SSE
+// event. Fields whose arms read a map or need byte-faithful bytes stay raw.
+type interactionStreamEvent struct {
+	EventType json.RawMessage `json:"event_type"`
+	Index     json.RawMessage `json:"index"`
+	Usage     json.RawMessage `json:"usage"`
+	Step      json.RawMessage `json:"step"`
+	Delta     json.RawMessage `json:"delta"`
+}
+
+// interactionDelta is the typed first pass over a step delta. Arms that read a
+// whole object decode it from the delta's raw token instead of a second event
+// decode.
+type interactionDelta struct {
+	Type             json.RawMessage `json:"type"`
+	Text             json.RawMessage `json:"text"`
+	Content          json.RawMessage `json:"content"`
+	Signature        json.RawMessage `json:"signature"`
+	Arguments        json.RawMessage `json:"arguments"`
+	PartialArguments json.RawMessage `json:"partial_arguments"`
+}
+
+func (a *interactionStreamAccumulator) handleStepDelta(idx int, delta interactionDelta, deltaRaw json.RawMessage, rawClean bool) {
+	deltaType := protocolhttp.RawString(delta.Type)
 	slot := a.ensureSlot(idx, "")
 	switch deltaType {
 	case "thought_summary":
@@ -336,11 +358,14 @@ func (a *interactionStreamAccumulator) handleStepDelta(idx int, delta map[string
 			return
 		}
 		var itemText string
-		if c, ok := delta["content"].(map[string]any); ok {
-			itemText = stringVal(c["text"])
+		var content struct {
+			Text json.RawMessage `json:"text"`
+		}
+		if err := json.Unmarshal(delta.Content, &content); err == nil {
+			itemText = protocolhttp.RawString(content.Text)
 		}
 		if itemText == "" {
-			itemText = stringVal(delta["text"])
+			itemText = protocolhttp.RawString(delta.Text)
 		}
 		if itemText == "" {
 			return
@@ -357,11 +382,11 @@ func (a *interactionStreamAccumulator) handleStepDelta(idx int, delta map[string
 		slot.hadStreamedSummary = true
 		a.emit(slot, llm.StreamEvent{Type: llm.StreamEventReasoningDelta, ReasoningDelta: emitDelta})
 	case "thought_signature":
-		if sig := strings.TrimSpace(stringVal(delta["signature"])); sig != "" {
+		if sig := strings.TrimSpace(protocolhttp.RawString(delta.Signature)); sig != "" {
 			slot.signature = sig
 		}
 	case "text":
-		chunk := stringVal(delta["text"])
+		chunk := protocolhttp.RawString(delta.Text)
 		if chunk == "" {
 			return
 		}
@@ -377,12 +402,12 @@ func (a *interactionStreamAccumulator) handleStepDelta(idx int, delta map[string
 		slot.hadStreamedText = true
 		a.emit(slot, llm.StreamEvent{Type: llm.StreamEventTextDelta, TextID: slot.textID, Delta: chunk})
 	case "text_annotation_delta":
-		slot.citations = appendUniqueSources(slot.citations, extractCitationAnnotations(delta))
+		slot.citations = appendUniqueSources(slot.citations, extractCitationAnnotations(protocolhttp.DecodeObject(deltaRaw)))
 	case "image", "audio", "video", "document":
 		slot.nonTextModalities = appendUniqueStrings(slot.nonTextModalities, deltaType)
 		slot.textNeedsNewBuilder = true
 	case "arguments_delta":
-		frag := extractDeltaArgFragment(delta, evData)
+		frag := extractDeltaArgFragment(delta, rawClean)
 		if len(frag) == 0 {
 			break
 		}
@@ -402,20 +427,22 @@ func (a *interactionStreamAccumulator) handleStepDelta(idx int, delta map[string
 			},
 		})
 	case "google_search_call":
+		deltaMap := protocolhttp.DecodeObject(deltaRaw)
 		if slot.stepMap == nil {
 			slot.stepMap = map[string]any{"type": "google_search_call"}
 		}
-		if args, ok := delta["arguments"].(map[string]any); ok {
+		if args, ok := deltaMap["arguments"].(map[string]any); ok {
 			slot.stepMap["arguments"] = args
 		}
-		if sig := stringVal(delta["signature"]); sig != "" {
+		if sig := stringVal(deltaMap["signature"]); sig != "" {
 			slot.stepMap["signature"] = sig
 		}
 	case "google_search_result":
+		deltaMap := protocolhttp.DecodeObject(deltaRaw)
 		if slot.stepMap == nil {
 			slot.stepMap = map[string]any{"type": "google_search_result"}
 		}
-		mergeSearchResultDelta(slot.stepMap, delta)
+		mergeSearchResultDelta(slot.stepMap, deltaMap)
 	}
 }
 
@@ -462,9 +489,9 @@ func mergeSearchResultDelta(dst, delta map[string]any) {
 	}
 }
 
-func (a *interactionStreamAccumulator) handleStepStop(idx int, payload map[string]any) {
-	if u, ok := payload["usage"].(map[string]any); ok && len(u) > 0 {
-		a.latestUsage = u
+func (a *interactionStreamAccumulator) handleStepStop(idx int, usage map[string]any) {
+	if len(usage) > 0 {
+		a.latestUsage = usage
 	}
 	slot, ok := a.slots[idx]
 	if !ok {
@@ -822,39 +849,41 @@ func decodeInteractionStream(
 			if ev.Event == "done" || bytes.Equal(bytes.TrimSpace(ev.Data), []byte("[DONE]")) {
 				return nil
 			}
-			var payload map[string]any
-			dec := json.NewDecoder(bytes.NewReader(ev.Data))
-			dec.UseNumber()
-			if err := dec.Decode(&payload); err != nil {
+			var event interactionStreamEvent
+			rawClean, err := protocolhttp.DecodeEvent(ev.Data, &event)
+			if err != nil {
 				s.Send(llm.StreamEvent{Type: llm.StreamEventProviderEvent, Raw: map[string]any{"event": ev.Event, "data": string(ev.Data)}})
 				return nil //nolint:nilerr // decode failure is surfaced as a raw passthrough event, not a fatal error
 			}
-			eventType := stringVal(payload["event_type"])
+			eventType := protocolhttp.RawString(event.EventType)
 			if eventType == "" {
 				eventType = ev.Event
 			}
 			switch eventType {
 			case "interaction.created", "interaction.status_update":
-				acc.handleLifecycle(eventType, payload)
+				acc.handleLifecycle(eventType, protocolhttp.DecodeObject(ev.Data))
 			case "step.start", "step.delta", "step.stop":
-				idx := llm.IntFromAny(payload["index"])
+				idx := protocolhttp.RawInt(event.Index)
 				if idx < 0 {
 					return &transport.FatalStreamError{Err: llm.NewStreamError(provider, fmt.Sprintf("%s stream %s has negative step index %d", provider, eventType, idx), nil)}
 				}
 				switch eventType {
 				case "step.start":
-					if step, ok := payload["step"].(map[string]any); ok {
+					if step := protocolhttp.DecodeObject(event.Step); step != nil {
 						acc.handleStepStart(idx, step, ev.Data)
 					}
 				case "step.delta":
-					if delta, ok := payload["delta"].(map[string]any); ok {
-						acc.handleStepDelta(idx, delta, ev.Data)
+					if protocolhttp.RawPresent(event.Delta) {
+						var delta interactionDelta
+						if err := json.Unmarshal(event.Delta, &delta); err == nil {
+							acc.handleStepDelta(idx, delta, event.Delta, rawClean)
+						}
 					}
 				case "step.stop":
-					acc.handleStepStop(idx, payload)
+					acc.handleStepStop(idx, protocolhttp.DecodeObject(event.Usage))
 				}
 			case "interaction.completed":
-				r, err := acc.complete(payload, ev.Data)
+				r, err := acc.complete(protocolhttp.DecodeObject(ev.Data), ev.Data)
 				if err != nil {
 					return &transport.FatalStreamError{Err: llm.RewriteErrorProvider(err, provider)}
 				}
@@ -862,6 +891,7 @@ func decodeInteractionStream(
 				llm.StampContinuationIDHash(sctx, &r, hasher)
 				runner.Finish(r)
 			case "error":
+				payload := protocolhttp.DecodeObject(ev.Data)
 				errObj, _ := payload["error"].(map[string]any)
 				code := stringVal(errObj["code"])
 				msg := stringVal(errObj["message"])
@@ -875,7 +905,7 @@ func decodeInteractionStream(
 				err := classifyInteractionError(code, msg, errRaw)
 				return &transport.FatalStreamError{Err: llm.RewriteErrorProvider(err, provider)}
 			default:
-				s.Send(llm.StreamEvent{Type: llm.StreamEventProviderEvent, Raw: payload})
+				s.Send(llm.StreamEvent{Type: llm.StreamEventProviderEvent, Raw: protocolhttp.DecodeObject(ev.Data)})
 			}
 			return nil
 		},
@@ -913,42 +943,42 @@ func captureCompletedStepsArgsRaw(evData []byte) []json.RawMessage {
 	return collectStepArgsRaw(focused.Interaction.Steps)
 }
 
-func extractDeltaArgFragment(delta map[string]any, evData []byte) []byte {
-	val := delta["arguments"]
-	if val == nil {
-		val = delta["partial_arguments"]
+// extractDeltaArgFragment returns the argument bytes a delta carries. A string
+// token yields its decoded value unless it holds replacement characters; then,
+// and for non-string tokens, the raw token is the byte-faithful source whenever
+// the frame held a single JSON value. A frame with trailing bytes keeps the
+// primary decode's view, which is all a whole-buffer decode could ever see.
+func extractDeltaArgFragment(delta interactionDelta, rawClean bool) []byte {
+	tok := delta.Arguments
+	if !protocolhttp.RawPresent(tok) {
+		tok = delta.PartialArguments
 	}
-	if s, ok := val.(string); ok && !strings.ContainsRune(s, '\ufffd') {
-		return []byte(s)
-	}
-	var focused struct {
-		Delta struct {
-			Arguments        json.RawMessage `json:"arguments"`
-			PartialArguments json.RawMessage `json:"partial_arguments"`
-		} `json:"delta"`
-	}
-	if err := rawArgsBodyDecode(evData, &focused); err == nil {
-		tok := bytes.TrimSpace(focused.Delta.Arguments)
-		if len(tok) == 0 || bytes.Equal(tok, []byte("null")) {
-			tok = bytes.TrimSpace(focused.Delta.PartialArguments)
-		}
-		if len(tok) > 0 && !bytes.Equal(tok, []byte("null")) {
-			if tok[0] == '"' {
+	if protocolhttp.RawPresent(tok) {
+		if tok[0] == '"' {
+			if s := protocolhttp.RawString(tok); !strings.ContainsRune(s, '\ufffd') {
+				return []byte(s)
+			}
+			if rawClean {
 				if content, err := protocolhttp.RawStringContent(tok); err == nil {
 					return content
 				}
-			} else {
-				return tok
 			}
+		} else if rawClean {
+			return bytes.TrimSpace(tok)
 		}
 	}
-	switch v := val.(type) {
-	case string:
-		return []byte(v)
-	case nil:
+	if !protocolhttp.RawPresent(tok) {
 		return nil
-	default:
-		b, _ := json.Marshal(normalizeJSONNumbers(v))
-		return b
 	}
+	if tok[0] == '"' {
+		return []byte(protocolhttp.RawString(tok))
+	}
+	dec := json.NewDecoder(bytes.NewReader(tok))
+	dec.UseNumber()
+	var v any
+	if err := dec.Decode(&v); err != nil {
+		return nil
+	}
+	b, _ := json.Marshal(normalizeJSONNumbers(v))
+	return b
 }

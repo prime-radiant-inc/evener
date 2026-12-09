@@ -14,7 +14,6 @@ import (
 	"syscall"
 	"time"
 
-	"primeradiant.com/evener/agent"
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/buildinfo"
 	"primeradiant.com/evener/cmd/evener-hub/internal/appsource"
@@ -744,6 +743,7 @@ func (r *hubRuntime) buildWeb(appwireTrace *appserver.WebSocketTrace, localHostN
 		PastIndexPath:             r.pastIndexDB,
 		Roster:                    r.roster,
 		Past:                      r.past,
+		ProjectMapCache:           hubcore.NewProjectMapCache(),
 		Archive:                   r.archive,
 		Favorite:                  r.favorite,
 		PinSections:               r.pinSections,
@@ -755,6 +755,7 @@ func (r *hubRuntime) buildWeb(appwireTrace *appserver.WebSocketTrace, localHostN
 		DeletionStore:             r.deletionStore,
 		ResumeLocks:               r.resumeLocks,
 		PastPerPage:               cfg.PastResultsPerPage,
+		NavigationCacheBytes:      cfg.NavigationCacheBytes,
 		StateDir:                  r.stateDir,
 		CredsStore:                r.credsStore,
 		Registry:                  r.hubReg,
@@ -763,7 +764,7 @@ func (r *hubRuntime) buildWeb(appwireTrace *appserver.WebSocketTrace, localHostN
 		NoUserLayer:               r.noUserLayer,
 		PokeAttention:             r.pokeAttention,
 		ScratchReconcile:          r.scratchReconcile.Kick,
-		ReapSessionJobs:           agent.ReapSessionBackgroundJobs,
+		ReapSessionJobs:           reapSessionJobs,
 		Inputs:                    r.inputs,
 		RemoteThreadCache:         r.remoteCache,
 		RemoteHosts:               r.hostEntries,

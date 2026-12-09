@@ -52,12 +52,14 @@ func TestGapMap(t *testing.T) {
 		"m/a": "json.Unmarshal",
 		"m/b": "func Parse",
 		"m/c": "toml.Decode",
+		"m/d": "yaml.Unmarshal",
 	}
-	fuzzed := map[string]bool{"m/a": true}
-	ignore := map[string]bool{"m/c": true}
+	fuzzed := map[string]bool{"m/c": true}
+	ignore := map[string]bool{"m/d": true}
 	got := gapMap(universe, fuzzed, ignore)
-	if len(got) != 1 || got[0][0] != "m/b" {
-		t.Fatalf("gapMap = %v, want only m/b", got)
+	want := [][2]string{{"m/a", "json.Unmarshal"}, {"m/b", "func Parse"}}
+	if !slices.Equal(got, want) {
+		t.Fatalf("gapMap = %v, want %v", got, want)
 	}
 }
 

@@ -264,6 +264,9 @@ public struct ComposerActions: Hashable, Sendable {
 
     public enum UnsupportedInput: Hashable, Sendable {
         case file, skill, command
+        /// Staged attachments of any kind on an installed harness, which
+        /// takes text only.
+        case attachments
     }
 
     /// Why Steer is unavailable.

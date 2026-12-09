@@ -426,6 +426,47 @@ public func flattenActivity(_ root: ActivitySessionNode) -> [ActivityListRow] {
     return rows
 }
 
+/// Loaded delegate branches that need attention, followed by routine history.
+public struct DelegateTriage: Sendable {
+    public let priority: [SubagentRow]
+    public let finished: [SubagentRow]
+
+    public init(_ root: ActivitySessionNode) {
+        let rows = flattenActivity(root).compactMap { entry -> SubagentRow? in
+            if case .subagent(let row) = entry { return row }
+            return nil
+        }
+        var roots: [Int] = []
+        var children = Array(repeating: [Int](), count: rows.count)
+        var ancestors: [Int] = []
+        for (index, row) in rows.enumerated() {
+            while ancestors.count > row.depth { ancestors.removeLast() }
+            if let parent = ancestors.last {
+                children[parent].append(index)
+            } else {
+                roots.append(index)
+            }
+            ancestors.append(index)
+        }
+
+        // Propagate a descendant's priority through every visible ancestor.
+        var rank = rows.map { $0.state == .failed ? 2 : ($0.active ? 1 : 0) }
+        for index in rows.indices.reversed() {
+            rank[index] = max(rank[index], children[index].map { rank[$0] }.max() ?? 0)
+        }
+        var prioritized: [SubagentRow] = []
+        func visit(_ siblings: [Int]) {
+            for index in siblings.filter({ rank[$0] > 0 }).sorted(by: { rank[$0] > rank[$1] }) {
+                prioritized.append(rows[index])
+                visit(children[index])
+            }
+        }
+        visit(roots)
+        priority = prioritized
+        finished = rows.indices.filter { rank[$0] == 0 }.map { rows[$0] }
+    }
+}
+
 /// One section of the flat list: every row in one state.
 public struct ActivitySection: Hashable, Sendable, Identifiable {
     public var state: ActivityRowState

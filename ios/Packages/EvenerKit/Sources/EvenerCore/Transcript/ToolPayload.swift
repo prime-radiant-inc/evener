@@ -7,6 +7,7 @@ public struct ToolPayload: Equatable, Sendable {
     public enum Part: Equatable, Sendable {
         case text(String)
         case literal(String)
+        case completionReceipt(String)
         case message(role: String, text: String)
         case value(JSONValue)
         case attachment(kind: String, mimeType: String?, uri: String?)
@@ -37,7 +38,11 @@ public struct ToolPayload: Equatable, Sendable {
             if shell.timedOut { metadata["timed_out"] = true }
             if shell.windowed { metadata["windowed"] = true }
             return
-        case "read_file", "write_file", "edit_file", "apply_patch":
+        case "write_file", "edit_file":
+            // A successful mutation returns a summary. The source and edits live in the arguments.
+            if let output, !isBinaryPayload(output) { result.append(isError ? .literal(output) : .completionReceipt(output)) }
+            return
+        case "read_file", "apply_patch":
             if let output, !isBinaryPayload(output) { result.append(.literal(output)) }
             return
         case "read_transcript", "read_session_transcript":

@@ -2,13 +2,13 @@ import EvenerCore
 import EvenerDesign
 import SwiftUI
 
-/// The toolbar button that opens Find, and closes it again.
+/// The toolbar button that opens Find.
 struct FindButton: View {
     let presentation: TranscriptPresentation
 
     var body: some View {
         Button {
-            if presentation.find == nil { presentation.beginFind() } else { presentation.endFind() }
+            presentation.beginFind()
         } label: {
             Label {
                 Text("Find", comment: "Toolbar button that opens Find in a conversation's transcript.")
@@ -94,7 +94,7 @@ struct FindBar: View {
                 .searchable(text: Binding(
                     get: { presentation.find?.query ?? "" },
                     set: { if $0 != presentation.find?.query { presentation.setFindQuery($0, near: near()) } }
-                ), prompt: "Find in conversation")
+                ), placement: .navigationBarDrawer(displayMode: .always), prompt: "Find in conversation")
                 .task(id: presentation.canSearchEarlier ? presentation.find?.query : nil) {
                     guard presentation.canSearchEarlier else { return }
                     // The sheet searches the entire session. Let the reader
@@ -177,6 +177,7 @@ struct FindBar: View {
 /// The same exact source passage in the results list and at its destination.
 struct FindPassage: View {
     let result: TranscriptMatch
+    var includesContext = true
 
     var body: some View {
         if let field = result.agentReceiptField {
@@ -192,12 +193,12 @@ struct FindPassage: View {
     }
 
     private var passage: some View {
-        var text = AttributedString(result.before)
+        var text = AttributedString(includesContext ? result.before : "")
         var found = AttributedString(result.matched)
         found.inlinePresentationIntent = .stronglyEmphasized
         found.backgroundColor = Theme.accentInk.opacity(0.20)
         text.append(found)
-        text.append(AttributedString(result.after))
+        if includesContext { text.append(AttributedString(result.after)) }
         return Text(text).foregroundStyle(Theme.ink)
     }
 }

@@ -242,10 +242,9 @@ type NavigationSessionSummary struct {
 	// the row in NeedsYou like a question, but it is not one: AskPending stays
 	// false. Additive: an older hub omits it, decoding as false.
 	AwaitingAnswer bool `json:"awaiting_answer,omitempty"`
-	// ApprovalPending is true while the session is blocked on a sandbox
-	// escalation a human must allow or deny (M7). The row keeps its real State
-	// ("active": the escalation blocks mid-turn); the flag says why the session
-	// is in NeedsYou, beside AskPending for a question.
+	// ApprovalPending puts a session waiting on a native sandbox escalation
+	// or an ACP permission in Needs You without changing its State. The
+	// harness's permission options belong to the conversation, not this row.
 	ApprovalPending bool `json:"approval_pending,omitempty"`
 	// ApprovalTool and ApprovalTarget say what the oldest pending escalation
 	// asks for, so the row can say why it waits ("wants to write outside the

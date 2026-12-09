@@ -378,6 +378,13 @@ func (s *Session) filterDeliverableJobNotifications(raw []jobNotification) ([]de
 			if n.WatchID != "" && !n.Terminal && !s.timerWatchIsLive(n.WatchID) {
 				continue // the timer was cleared after this tick was built
 			}
+			if n.isLongRunningJobsReminder() {
+				var keep bool
+				n, keep = s.refreshLongRunningReminder(n)
+				if !keep {
+					continue
+				}
+			}
 			survivors = append(survivors, deliverableJobNotification{notification: n})
 			continue
 		}
@@ -466,15 +473,14 @@ func (s *Session) jobNotificationAlreadyInjected(jobID string) bool {
 		return false
 	}
 	needle := fmt.Sprintf("job_id=%q", jobID)
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	for _, turn := range s.history {
-		// Only runtime notification steering can acknowledge delivery. Untyped
-		// runtime steering remains eligible for replay recovery.
-		if turn.Kind != schema.TurnSteering || turn.SteeringSource != "" ||
-			(turn.SteeringKind != "" && turn.SteeringKind != events.SteeringKindNotification) {
-			continue
-		}
+	// Only runtime notification steering can acknowledge delivery. Untyped
+	// runtime steering remains eligible for replay recovery. The turn's shape
+	// answers the filter, its text answers the acknowledgement, so the matches
+	// are hydrated after the lock.
+	for _, turn := range s.hydrateResidentTurns(func(t schema.Turn) bool {
+		return t.Kind == schema.TurnSteering && t.SteeringSource == "" &&
+			(t.SteeringKind == "" || t.SteeringKind == events.SteeringKindNotification)
+	}) {
 		if durableJobNotificationAlreadyInjected(turn.Message.Text(), needle) {
 			return true
 		}
@@ -566,7 +572,11 @@ func jobNotifications(notifs []deliverableJobNotification) []jobNotification {
 func (s *Session) formatJobNotificationReminder(jobNotifs []deliverableJobNotification) string {
 	blocks := make([]string, 0, len(jobNotifs))
 	for _, n := range jobNotifs {
-		blocks = append(blocks, formatJobNotificationBlock(n.notification, s.terminalNotificationExcerpt(n.notification), s.canInstructTool("read_transcript")))
+		block := formatJobNotificationBlock(n.notification, s.terminalNotificationExcerpt(n.notification), s.canInstructTool("read_transcript"))
+		if len(n.notification.finalSilenceReminderJobs) > 0 {
+			block += "\n" + longRunningJobsFinalNotice(n.notification.finalSilenceReminderJobs, s.canInstructTool("job_watch"))
+		}
+		blocks = append(blocks, block)
 	}
 	return strings.Join(blocks, "\n")
 }

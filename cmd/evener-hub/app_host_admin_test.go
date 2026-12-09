@@ -435,6 +435,9 @@ func TestHostAdminAllowListMatchesCatalog(t *testing.T) {
 	// against the recipient's local session state, so a peer hub must not be
 	// able to drive it by forwarding the request.
 	policy := map[string]bool{
+		// Permission replies travel with the thread reference to its owner.
+		"evener/acp/permission/resolve": false,
+
 		// The pulse meter read is not an admin RPC: the controller's own
 		// evener/activity/read already asks each attached host for its
 		// sessions (RemoteHubSource.ReadSessionActivity), so the proxy has no
@@ -475,6 +478,9 @@ func TestHostAdminAllowListMatchesCatalog(t *testing.T) {
 		"evener/files/search":          true, // discovery: fuzzy-search files under a remote host directory
 		"evener/git/head":              true, // discovery: read-only branch metadata for a remote path
 		"evener/harnesses/list":        true, // discovery: the host's own harnesses
+		"evener/harness/list":          true,
+		"evener/harness/action":        true,
+		"evener/harness/options":       true, // discovery: one harness's advertised config options
 		"evener/host/request":          false,
 		// Private Manager input requires the caller's authenticated bridge
 		// binding and must never be available through the generic admin proxy.
@@ -768,6 +774,8 @@ func TestHostAdminAllowListNamesEverySettingsPaneMethod(t *testing.T) {
 		appwire.MethodEvenerDirsCreate,
 		appwire.MethodEvenerProjectsRecent,
 		appwire.MethodEvenerHarnessesList,
+		appwire.MethodEvenerHarnessList,
+		appwire.MethodEvenerHarnessAction,
 		appwire.MethodEvenerSpawnSlashCatalog,
 		appwire.MethodEvenerGitHead,
 		appwire.MethodModelList,
@@ -1856,6 +1864,8 @@ func TestHostAdminMutationClassificationMatchesAllowList(t *testing.T) {
 		appwire.MethodEvenerPathValidate:         true,
 		appwire.MethodEvenerProjectsRecent:       true,
 		appwire.MethodEvenerHarnessesList:        true,
+		appwire.MethodEvenerHarnessList:          true,
+		appwire.MethodEvenerHarnessOptions:       true,
 		appwire.MethodEvenerSpawnSlashCatalog:    true,
 		appwire.MethodEvenerGitHead:              true,
 		appwire.MethodModelList:                  true,

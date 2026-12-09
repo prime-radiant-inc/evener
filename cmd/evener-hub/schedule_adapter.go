@@ -804,7 +804,7 @@ func isScheduleThreadBusy(thread appwire.Thread) bool {
 			}
 		}
 	}
-	return len(ev.PendingEscalations) > 0
+	return len(ev.PendingEscalations) > 0 || len(ev.PendingACPPermissions) > 0
 }
 
 func isScheduleTargetMissingError(cfg hubcore.WebConfig, ref string, err error) bool {
@@ -883,7 +883,9 @@ func isResumeRequiredWireError(err error) bool {
 		return false
 	}
 	return strings.Contains(wire.Message, "explicit thread/resume") ||
-		strings.Contains(wire.Message, "session recovery requires Resume on a fresh connection")
+		strings.Contains(wire.Message, "session recovery requires Resume on a fresh connection") ||
+		strings.Contains(wire.Message, "ACP owner disconnected; resume the thread explicitly") ||
+		strings.Contains(wire.Message, "saved ACP history is read-only; explicitly resume the owning harness to continue")
 }
 
 func isInterruptPendingOrQuiescedError(err error) bool {
@@ -1083,11 +1085,11 @@ func (a *hubScheduleAdapter) pollSavedTurn(ctx context.Context, ref, sessionID, 
 		ItemsView:    appwire.ItemsViewOutline,
 		ItemLimit:    appwire.OutlineTranscriptItemPageLimit,
 	}
-	entry, ok := pastEntryForRead(cfg, readParams)
+	entry, ok := savedEntryForRead(ctx, cfg, readParams)
 	if !ok && cfg.Past != nil {
 		if targetID, local := localPastThreadID(readParams); local && targetID != "" {
 			cfg.Past.RefreshOne(targetID)
-			entry, ok = pastEntryForRead(cfg, readParams)
+			entry, ok = savedEntryForRead(ctx, cfg, readParams)
 		}
 	}
 	if !ok {

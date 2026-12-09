@@ -41,6 +41,18 @@ public struct UnifiedDiff: Sendable, Equatable {
         self.lines = lines
     }
 
+    /// The diff as patch text again, for copying and sharing.
+    public var patchText: String {
+        lines.map { line in
+            switch line.kind {
+            case .added: "+" + line.text
+            case .removed: "-" + line.text
+            case .context: " " + line.text
+            case .fileHeader, .hunkHeader, .noNewlineMarker: line.text
+            }
+        }.joined(separator: "\n")
+    }
+
     private struct Hunk {
         var nextOld: Int
         var nextNew: Int
@@ -59,6 +71,8 @@ public struct UnifiedDiff: Sendable, Equatable {
         var inFileHeader = false
         // After a "---" header line, a "+++" line completes the pair.
         var sawOldFileHeader = false
+        // In a scoped patch, the text after @@ locates context, not a line number.
+        var inScopedPatch = false
         // nil outside a hunk or inside a hunk whose header had no ranges.
         var hunk: Hunk?
 
@@ -80,12 +94,13 @@ public struct UnifiedDiff: Sendable, Equatable {
                 result.append(DiffLine(kind: .fileHeader, text: line))
                 inFileHeader = false
                 sawOldFileHeader = false
+                inScopedPatch = !line.hasPrefix("*** End Patch")
                 hunk = nil
             } else if line.hasPrefix("@@") {
                 result.append(DiffLine(kind: .hunkHeader, text: line))
                 inFileHeader = false
                 sawOldFileHeader = false
-                hunk = parseHunkHeader(line)
+                hunk = inScopedPatch ? nil : parseHunkHeader(line)
             } else if isOldFileHeader(line),
                 inFileHeader || (index + 1 < raw.count && isNewFileHeader(raw[index + 1]))
             {

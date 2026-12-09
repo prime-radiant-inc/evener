@@ -136,13 +136,13 @@ type navigationProjection struct {
 	// is down, indexed once per projection so every row can answer "is my
 	// source unreachable?" from the same capture the manifest serves.
 	offlineSources map[string]bool
-	// archivedRevisions caches archivedListRevision by catalog and project
+	// archivedLists caches archive snapshots by catalog, project and order
 	// key: the projection never changes once built, and paging a long list
 	// would otherwise fingerprint the whole list on every page. It is lazy on
 	// purpose: archived rows stay out of the build-time fingerprint pass, so a
 	// build never hashes every archive. Nil (a projection not made by
 	// buildNavigationProjection) caches nothing.
-	archivedRevisions *sync.Map
+	archivedLists *sync.Map
 }
 
 type navigationPinSection struct {
@@ -164,7 +164,7 @@ func buildNavigationProjection(ctx context.Context, inputs navigationBuildInputs
 	if err != nil {
 		return navigationProjection{}, err
 	}
-	p := navigationProjection{inputs: cloned, pinSectionIDs: make(map[string]bool), projects: make(map[string]hubcore.TreeProject), catalogs: make(map[navigationResourceKind][]hubcore.TreeProject), locations: make(map[string]hubapi.NavigationSessionLocation), offlineSources: offlineSourceIDs(cloned.Sources), archivedRevisions: &sync.Map{}}
+	p := navigationProjection{inputs: cloned, pinSectionIDs: make(map[string]bool), projects: make(map[string]hubcore.TreeProject), catalogs: make(map[navigationResourceKind][]hubcore.TreeProject), locations: make(map[string]hubapi.NavigationSessionLocation), offlineSources: offlineSourceIDs(cloned.Sources), archivedLists: &sync.Map{}}
 	p.live = p.inputs.Tree.Live
 	p.needsYou = p.inputs.Tree.NeedsYou
 	p.pinCandidates, err = navigationPinCandidatesContext(ctx, p.inputs.Tree)
@@ -590,7 +590,7 @@ func navigationMergeProjectSources(first, next []string) []string {
 			out = append(out, source)
 		}
 	}
-	sort.Strings(out)
+	slices.Sort(out)
 	return out
 }
 

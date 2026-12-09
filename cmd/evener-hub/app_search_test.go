@@ -225,6 +225,36 @@ func TestHubSearchIncludesMatchingPastSession(t *testing.T) {
 	}
 }
 
+// A saved ACP harness thread is an ordinary session to search: the hub lists
+// it in the Past group by its recorded task, and the message index finds its
+// transcript text, both admitted the way a native top-level session is.
+func TestHubSearchFindsSavedACPThreadInPastAndMessages(t *testing.T) {
+	cfg, id, _ := savedACPThread(t)
+	index, err := hubcore.OpenMessageSearch(filepath.Join(t.TempDir(), "search.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = index.Close() })
+	refreshHubMessageSearchOnce(context.Background(), index, cfg.Past)
+	search := hubcore.WebConfig{Past: cfg.Past, MessageSearch: index}
+
+	past, err := hubSearch(context.Background(), search, appwire.SearchParams{Query: "observation", SessionKind: appwire.SearchSessionKindRoot}, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(past.Past) != 1 || past.Past[0].ID != id {
+		t.Fatalf("past = %+v, want only the saved ACP thread matched by its task", past.Past)
+	}
+
+	messages, err := hubSearch(context.Background(), search, appwire.SearchParams{Query: "observed", SessionKind: appwire.SearchSessionKindRoot}, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(messages.InSessions) != 1 || messages.InSessions[0].ID != id || messages.InSessions[0].HitCount != 1 || len(messages.InSessions[0].Hits) != 1 {
+		t.Fatalf("inSessions = %+v, want the saved ACP thread's transcript hit", messages.InSessions)
+	}
+}
+
 // TestHubSearchLiveResultCarriesApprovalPending pins #2567's wire contract: a
 // live session blocked on a sandbox approval surfaces in search the same way
 // it surfaces in navigation, computed from the same LiveEntry.PendingEscalation

@@ -1,13 +1,19 @@
 package hubcore
 
 import (
+	"bytes"
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
+	"strconv"
+	"sync"
 	"testing"
 
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/identifier"
+	"primeradiant.com/evener/internal/testfs"
 )
 
 // TestResolveProjectMapStrictRejectsAnUnresolvableLivePath pins that strict
@@ -172,4 +178,546 @@ func TestResolveProjectMapStrictStillRejectsBeforeCarriedIdentity(t *testing.T) 
 	if projects != nil {
 		t.Fatalf("ResolveProjectMapStrict projects = %#v, want nil", projects)
 	}
+}
+
+// makeRepoRootAt creates a directory with a .git subdirectory at path, the
+// shape mainCheckoutLocal resolves as a plain repository root.
+func makeRepoRootAt(path string) error {
+	return os.MkdirAll(filepath.Join(path, ".git"), 0o755)
+}
+
+// makeLinkedWorktreeAt creates a linked-worktree lane whose .git pointer file
+// names root's worktrees/<name> admin directory, the same shape git writes, so
+// identifier.ResolveProject validates it without a git binary.
+func makeLinkedWorktreeAt(lane, root, name string) error {
+	if err := os.MkdirAll(lane, 0o755); err != nil {
+		return err
+	}
+	admin := filepath.Join(root, ".git", "worktrees", name)
+	if err := os.MkdirAll(admin, 0o755); err != nil {
+		return err
+	}
+	return os.WriteFile(filepath.Join(lane, ".git"), []byte("gitdir: "+admin+"\n"), 0o644)
+}
+
+func projectMapCacheMetas(pairs ...string) []schema.SessionMeta {
+	metas := make([]schema.SessionMeta, 0, len(pairs))
+	for i, path := range pairs {
+		metas = append(metas, schema.SessionMeta{ID: fmt.Sprintf("meta-%d", i), EnvInfo: schema.EnvironmentInfo{WorkingDir: path}})
+	}
+	return metas
+}
+
+// TestProjectMapCacheMatchesUncachedResolution proves a cached capture equals
+// the uncached one across every resolution shape: plain repository roots,
+// linked worktrees, non-git directories, repository subdirectories, and
+// symlinks. The second pass re-resolves through populated cache entries.
+func TestProjectMapCacheMatchesUncachedResolution(t *testing.T) {
+	base := t.TempDir()
+	root := filepath.Join(base, "repo")
+	if err := makeRepoRootAt(root); err != nil {
+		t.Fatal(err)
+	}
+	lane := filepath.Join(base, "lane")
+	if err := makeLinkedWorktreeAt(lane, root, "w1"); err != nil {
+		t.Fatal(err)
+	}
+	plain := filepath.Join(base, "plain")
+	if err := os.MkdirAll(plain, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	subdir := filepath.Join(root, "subdir")
+	if err := os.MkdirAll(subdir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(base, "link")
+	if err := os.Symlink(root, link); err != nil {
+		t.Fatal(err)
+	}
+	metas := projectMapCacheMetas(root, lane, plain, subdir, link)
+	live := []LiveEntry{
+		{SessionID: "live-root", WorkingDir: root},
+		{SessionID: "live-lane", WorkingDir: lane, Project: identifier.ProjectFromCanonicalPath(root)},
+	}
+	want := ResolveProjectMap(metas, live)
+	cache := NewProjectMapCache()
+	for pass := range 2 {
+		got := cache.ResolveProjectMap(metas, live)
+		if !reflect.DeepEqual(got, want) {
+			t.Fatalf("cached pass %d projects = %#v, want uncached %#v", pass, got, want)
+		}
+	}
+}
+
+// TestProjectMapCacheReResolvesRetargetedSymlink pins the freshness contract
+// from resolveProjectMap's own comment: a directory identity that changed
+// between captures must resolve anew on the next capture, not replay a cached
+// answer. A retargeted symlink is the observable shape of that change.
+func TestProjectMapCacheReResolvesRetargetedSymlink(t *testing.T) {
+	base := testfs.CanonicalTempDir(t)
+	repoA := filepath.Join(base, "repoA")
+	repoB := filepath.Join(base, "repoB")
+	for _, repo := range []string{repoA, repoB} {
+		if err := makeRepoRootAt(repo); err != nil {
+			t.Fatal(err)
+		}
+	}
+	link := filepath.Join(base, "link")
+	if err := os.Symlink(repoA, link); err != nil {
+		t.Fatal(err)
+	}
+	metas := projectMapCacheMetas(link)
+	cache := NewProjectMapCache()
+	first := cache.ResolveProjectMap(metas, nil)
+	if got, ok := first[link]; !ok || got.ID != identifier.ProjectFromCanonicalPath(repoA).ID {
+		t.Fatalf("first capture projects[%q] = %#v, want repoA identity", link, first[link])
+	}
+	if err := os.Remove(link); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(repoB, link); err != nil {
+		t.Fatal(err)
+	}
+	second := cache.ResolveProjectMap(metas, nil)
+	if got, ok := second[link]; !ok || got.ID != identifier.ProjectFromCanonicalPath(repoB).ID {
+		t.Fatalf("capture after retarget projects[%q] = %#v, want repoB identity (fresh resolution, not the cached answer)", link, second[link])
+	}
+}
+
+// TestProjectMapCacheNoticesWorktreePointerChange proves a lane re-registered
+// onto a different main checkout resolves to the new checkout, not the cached
+// one: the pointer file's identity is part of every cache hit's guard set.
+func TestProjectMapCacheNoticesWorktreePointerChange(t *testing.T) {
+	base := testfs.CanonicalTempDir(t)
+	rootA := filepath.Join(base, "rootA")
+	rootB := filepath.Join(base, "rootB")
+	for _, root := range []string{rootA, rootB} {
+		if err := makeRepoRootAt(root); err != nil {
+			t.Fatal(err)
+		}
+	}
+	lane := filepath.Join(base, "lane")
+	if err := makeLinkedWorktreeAt(lane, rootA, "w1"); err != nil {
+		t.Fatal(err)
+	}
+	metas := projectMapCacheMetas(lane)
+	cache := NewProjectMapCache()
+	first := cache.ResolveProjectMap(metas, nil)
+	if got, ok := first[lane]; !ok || got.ID != identifier.ProjectFromCanonicalPath(rootA).ID {
+		t.Fatalf("first capture projects[%q] = %#v, want rootA identity", lane, first[lane])
+	}
+	if err := makeLinkedWorktreeAt(lane, rootB, "w1"); err != nil {
+		t.Fatal(err)
+	}
+	second := cache.ResolveProjectMap(metas, nil)
+	if got, ok := second[lane]; !ok || got.ID != identifier.ProjectFromCanonicalPath(rootB).ID {
+		t.Fatalf("capture after pointer rewrite projects[%q] = %#v, want rootB identity", lane, second[lane])
+	}
+}
+
+// TestProjectMapCacheNoticesPrunedWorktreeAdmin proves a cache hit whose lane's
+// worktree admin directory was pruned fails resolution like a fresh capture,
+// instead of replaying the cached success.
+func TestProjectMapCacheNoticesPrunedWorktreeAdmin(t *testing.T) {
+	base := t.TempDir()
+	root := filepath.Join(base, "root")
+	if err := makeRepoRootAt(root); err != nil {
+		t.Fatal(err)
+	}
+	lane := filepath.Join(base, "lane")
+	if err := makeLinkedWorktreeAt(lane, root, "w1"); err != nil {
+		t.Fatal(err)
+	}
+	metas := projectMapCacheMetas(lane)
+	cache := NewProjectMapCache()
+	first := cache.ResolveProjectMap(metas, nil)
+	if _, ok := first[lane]; !ok {
+		t.Fatalf("first capture omitted the linked worktree %q", lane)
+	}
+	if err := os.RemoveAll(filepath.Join(root, ".git", "worktrees", "w1")); err != nil {
+		t.Fatal(err)
+	}
+	second := cache.ResolveProjectMap(metas, nil)
+	if _, ok := second[lane]; ok {
+		t.Fatalf("capture after prune kept %q: %#v, want it absent like an uncached capture", lane, second[lane])
+	}
+	if _, ok := ResolveProjectMap(metas, nil)[lane]; ok {
+		t.Fatal("uncached capture kept the pruned lane; parity baseline changed")
+	}
+}
+
+// TestProjectMapCacheNoticesRemovedMainCheckout proves a cache hit guarded by
+// the resolved main checkout's identity fails when that checkout is deleted,
+// matching fresh resolution.
+func TestProjectMapCacheNoticesRemovedMainCheckout(t *testing.T) {
+	base := t.TempDir()
+	root := filepath.Join(base, "root")
+	if err := makeRepoRootAt(root); err != nil {
+		t.Fatal(err)
+	}
+	lane := filepath.Join(base, "lane")
+	if err := makeLinkedWorktreeAt(lane, root, "w1"); err != nil {
+		t.Fatal(err)
+	}
+	metas := projectMapCacheMetas(lane)
+	cache := NewProjectMapCache()
+	if _, ok := cache.ResolveProjectMap(metas, nil)[lane]; !ok {
+		t.Fatalf("first capture omitted the linked worktree %q", lane)
+	}
+	if err := os.RemoveAll(root); err != nil {
+		t.Fatal(err)
+	}
+	second := cache.ResolveProjectMap(metas, nil)
+	if _, ok := second[lane]; ok {
+		t.Fatalf("capture after main checkout removal kept %q: %#v, want it absent like an uncached capture", lane, second[lane])
+	}
+}
+
+// TestProjectMapCacheConcurrentCaptures verifies concurrent captures over one
+// cache stay race-free and agree with the uncaptured answer: hub start runs
+// the periodic wake, the prefetch, and first requests together.
+func TestProjectMapCacheConcurrentCaptures(t *testing.T) {
+	base := t.TempDir()
+	root := filepath.Join(base, "root")
+	if err := makeRepoRootAt(root); err != nil {
+		t.Fatal(err)
+	}
+	lane := filepath.Join(base, "lane")
+	if err := makeLinkedWorktreeAt(lane, root, "w1"); err != nil {
+		t.Fatal(err)
+	}
+	metas := projectMapCacheMetas(root, lane)
+	want := ResolveProjectMap(metas, nil)
+	cache := NewProjectMapCache()
+	var captures sync.WaitGroup
+	for range 8 {
+		captures.Go(func() {
+			got := cache.ResolveProjectMap(metas, nil)
+			if !reflect.DeepEqual(got, want) {
+				t.Errorf("concurrent capture projects = %#v, want %#v", got, want)
+			}
+		})
+	}
+	captures.Wait()
+}
+
+// TestProjectMapCacheDoesNotCacheAncestorDecidedPaths proves a directory
+// whose project was decided by an ancestor's .git re-resolves when it gains
+// a repository of its own: the uncaptureable shape must never pin the
+// ancestor's answer.
+func TestProjectMapCacheDoesNotCacheAncestorDecidedPaths(t *testing.T) {
+	base := testfs.CanonicalTempDir(t)
+	root := filepath.Join(base, "repo")
+	if err := makeRepoRootAt(root); err != nil {
+		t.Fatal(err)
+	}
+	subdir := filepath.Join(root, "subdir")
+	if err := os.MkdirAll(subdir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	metas := projectMapCacheMetas(subdir)
+	cache := NewProjectMapCache()
+	first := cache.ResolveProjectMap(metas, nil)
+	if got, ok := first[subdir]; !ok || got.ID != identifier.ProjectFromCanonicalPath(root).ID {
+		t.Fatalf("first capture projects[%q] = %#v, want the ancestor root's identity", subdir, first[subdir])
+	}
+	if err := makeRepoRootAt(subdir); err != nil {
+		t.Fatal(err)
+	}
+	second := cache.ResolveProjectMap(metas, nil)
+	if got, ok := second[subdir]; !ok || got.ID != identifier.ProjectFromCanonicalPath(subdir).ID {
+		t.Fatalf("capture after the subdirectory gained a repository projects[%q] = %#v, want its own identity (fresh resolution, not the cached ancestor answer)", subdir, second[subdir])
+	}
+}
+
+// TestProjectMapCacheLeavesGitBinaryPointersUncached proves the cache gate:
+// pointer shapes whose resolution falls through to the git binary (a
+// submodule's .git/modules pointer) are never admitted, because no stat
+// guard can re-check what git reads, while linked-worktree pointers stay
+// cacheable.
+func TestProjectMapCacheLeavesGitBinaryPointersUncached(t *testing.T) {
+	base := t.TempDir()
+	root := filepath.Join(base, "root")
+	if err := makeRepoRootAt(root); err != nil {
+		t.Fatal(err)
+	}
+	lane := filepath.Join(base, "lane")
+	if err := os.MkdirAll(lane, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	modulesDir := filepath.Join(root, ".git", "modules", "sub")
+	if err := os.MkdirAll(modulesDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(lane, ".git"), []byte("gitdir: "+modulesDir+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	inputs, ok := readProjectMapGuardInputs(lane)
+	if !ok || !inputs.hasPointer {
+		t.Fatal("fixture did not produce a readable pointer file")
+	}
+	if _, cached := newProjectMapCacheEntry(lane, identifier.ProjectFromCanonicalPath(root), inputs); cached {
+		t.Fatal("a git-binary pointer shape was admitted to the cache; no stat guard can mirror what git reads")
+	}
+	worktreeLane := filepath.Join(base, "wl")
+	if err := makeLinkedWorktreeAt(worktreeLane, root, "w1"); err != nil {
+		t.Fatal(err)
+	}
+	worktreeInputs, ok := readProjectMapGuardInputs(worktreeLane)
+	if !ok || !worktreeInputs.hasPointer {
+		t.Fatal("linked-worktree fixture did not produce a readable pointer file")
+	}
+	if _, cached := newProjectMapCacheEntry(worktreeLane, identifier.ProjectFromCanonicalPath(root), worktreeInputs); !cached {
+		t.Fatal("linked-worktree pointer shape was refused by the cache gate")
+	}
+}
+
+// TestProjectMapCacheOversizePointerDoesNotReplayStaleEntry proves a pointer
+// that grew past the guarded reader's cap fails the guard and the fresh
+// resolution alike, instead of replaying the cached answer.
+func TestProjectMapCacheOversizePointerDoesNotReplayStaleEntry(t *testing.T) {
+	base := t.TempDir()
+	root := filepath.Join(base, "root")
+	if err := makeRepoRootAt(root); err != nil {
+		t.Fatal(err)
+	}
+	lane := filepath.Join(base, "lane")
+	if err := makeLinkedWorktreeAt(lane, root, "w1"); err != nil {
+		t.Fatal(err)
+	}
+	metas := projectMapCacheMetas(lane)
+	cache := NewProjectMapCache()
+	if _, ok := cache.ResolveProjectMap(metas, nil)[lane]; !ok {
+		t.Fatal("first capture omitted the linked worktree")
+	}
+	if err := os.WriteFile(filepath.Join(lane, ".git"), bytes.Repeat([]byte("x"), 5000), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	second := cache.ResolveProjectMap(metas, nil)
+	if _, ok := second[lane]; ok {
+		t.Fatalf("oversize pointer replayed a cached entry: %#v", second[lane])
+	}
+	if _, ok := ResolveProjectMap(metas, nil)[lane]; ok {
+		t.Fatal("uncached capture kept the lane; parity baseline changed")
+	}
+}
+
+// TestProjectMapCacheRequiresGuardableRoot pins that an answer whose
+// canonical root cannot be stat'd is never admitted: a missing guard would
+// leave a dependency re-checked by nothing, so a main checkout that vanishes
+// mid-capture must not pin a stale project across later captures.
+func TestProjectMapCacheRequiresGuardableRoot(t *testing.T) {
+	base := testfs.CanonicalTempDir(t)
+	root := filepath.Join(base, "root")
+	if err := makeRepoRootAt(root); err != nil {
+		t.Fatal(err)
+	}
+	lane := filepath.Join(base, "lane")
+	if err := makeLinkedWorktreeAt(lane, root, "w1"); err != nil {
+		t.Fatal(err)
+	}
+	inputs, ok := readProjectMapGuardInputs(lane)
+	if !ok || !inputs.hasPointer {
+		t.Fatal("fixture did not produce a readable pointer file")
+	}
+	deadRoot := identifier.ProjectFromCanonicalPath(filepath.Join(base, "gone"))
+	if _, cached := newProjectMapCacheEntry(lane, deadRoot, inputs); cached {
+		t.Fatal("an unguardable canonical root was admitted to the cache")
+	}
+}
+
+// TestProjectMapCacheNoticesSymlinkedCanonical pins the moved-checkout
+// shape: a rename preserves device, inode, mtime, and size, so when a
+// checkout moves and a symlink is left at its old path every stat guard
+// still matches. The cached canonical path must therefore still BE the
+// canonical path, not a symlink to the moved directory, or later captures
+// keep the session grouped under the old project while a fresh resolution
+// derives the new one.
+func TestProjectMapCacheNoticesSymlinkedCanonical(t *testing.T) {
+	base := testfs.CanonicalTempDir(t)
+	repo := filepath.Join(base, "repo")
+	if err := makeRepoRootAt(repo); err != nil {
+		t.Fatal(err)
+	}
+	metas := projectMapCacheMetas(repo)
+	cache := NewProjectMapCache()
+	first := cache.ResolveProjectMap(metas, nil)
+	if got, ok := first[repo]; !ok || got.ID != identifier.ProjectFromCanonicalPath(repo).ID {
+		t.Fatalf("first capture projects[%q] = %#v, want the checkout's own identity", repo, first[repo])
+	}
+	moved := filepath.Join(base, "moved")
+	if err := os.Rename(repo, moved); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(moved, repo); err != nil {
+		t.Fatal(err)
+	}
+	second := cache.ResolveProjectMap(metas, nil)
+	want := identifier.ProjectFromCanonicalPath(moved).ID
+	if got, ok := second[repo]; !ok || got.ID != want {
+		t.Fatalf("capture after the checkout moved behind a symlink projects[%q] = %#v, want the moved path's identity (fresh resolution, not the cached answer)", repo, second[repo])
+	}
+	if uncached := ResolveProjectMap(metas, nil); uncached[repo].ID != want {
+		t.Fatalf("uncached capture = %#v, want the moved path's identity; parity baseline changed", uncached[repo])
+	}
+}
+
+// TestProjectMapCacheNoticesRelocatedParent pins the parent-relocation
+// shape: Lstat refuses only the leaf's symlink, so a parent directory that
+// moved with a symlink left behind still looks like itself to a per-leaf
+// check, and the rename keeps every inode. The cached canonical path must
+// resolve through the whole path to itself, or later captures keep grouping
+// the session under the old project while a fresh resolution derives the
+// new one.
+func TestProjectMapCacheNoticesRelocatedParent(t *testing.T) {
+	base := testfs.CanonicalTempDir(t)
+	repo := filepath.Join(base, "src", "repo")
+	if err := makeRepoRootAt(repo); err != nil {
+		t.Fatal(err)
+	}
+	metas := projectMapCacheMetas(repo)
+	cache := NewProjectMapCache()
+	first := cache.ResolveProjectMap(metas, nil)
+	if got, ok := first[repo]; !ok || got.ID != identifier.ProjectFromCanonicalPath(repo).ID {
+		t.Fatalf("first capture projects[%q] = %#v, want the checkout's own identity", repo, first[repo])
+	}
+	code := filepath.Join(base, "code")
+	if err := os.Rename(filepath.Join(base, "src"), code); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(code, filepath.Join(base, "src")); err != nil {
+		t.Fatal(err)
+	}
+	second := cache.ResolveProjectMap(metas, nil)
+	want := identifier.ProjectFromCanonicalPath(filepath.Join(code, "repo")).ID
+	if got, ok := second[repo]; !ok || got.ID != want {
+		t.Fatalf("capture after the parent moved behind a symlink projects[%q] = %#v, want the relocated path's identity (fresh resolution, not the cached answer)", repo, second[repo])
+	}
+	if uncached := ResolveProjectMap(metas, nil); uncached[repo].ID != want {
+		t.Fatalf("uncached capture = %#v, want the relocated path's identity; parity baseline changed", uncached[repo])
+	}
+}
+
+// TestProjectMapCacheNoticesRelativePointerWorktreeRelocation pins the one
+// worktree shape whose meaning moves with the checkout: a relative gitdir
+// pointer names its admin directory relative to the worktree's physical
+// location, so after the containing directory moves behind a symlink — with
+// the main checkout left in place — the guarded absolute admin path still
+// exists while a fresh resolution joins the pointer at the new location and
+// finds nothing. The cached capture must agree with the fresh one.
+func TestProjectMapCacheNoticesRelativePointerWorktreeRelocation(t *testing.T) {
+	base := testfs.CanonicalTempDir(t)
+	main := filepath.Join(base, "main")
+	lane := filepath.Join(base, "trees", "lane")
+	if err := makeRepoRootAt(main); err != nil {
+		t.Fatal(err)
+	}
+	if err := makeLinkedWorktreeAt(lane, main, "lane"); err != nil {
+		t.Fatal(err)
+	}
+	relative := "gitdir: ../../main/.git/worktrees/lane\n"
+	if err := os.WriteFile(filepath.Join(lane, ".git"), []byte(relative), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	metas := projectMapCacheMetas(lane)
+	cache := NewProjectMapCache()
+	first := cache.ResolveProjectMap(metas, nil)
+	want := identifier.ProjectFromCanonicalPath(main)
+	if got, ok := first[lane]; !ok || got.ID != want.ID {
+		t.Fatalf("first capture projects[%q] = %#v, want the main checkout's identity %#v; the relative pointer must resolve in-process or this test proves nothing", lane, first[lane], want)
+	}
+	if err := os.MkdirAll(filepath.Join(base, "deep"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(filepath.Join(base, "trees"), filepath.Join(base, "deep", "trees")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(base, "deep", "trees"), filepath.Join(base, "trees")); err != nil {
+		t.Fatal(err)
+	}
+	second := cache.ResolveProjectMap(metas, nil)
+	if got, ok := second[lane]; ok {
+		t.Fatalf("capture after the move reports %q for a worktree whose relative pointer names no admin directory at its new location; a fresh resolution reports nothing", got.ID)
+	}
+	if fresh := ResolveProjectMap(metas, nil); len(fresh) != 0 {
+		t.Fatalf("uncached capture = %#v, want no project; parity baseline changed", fresh)
+	}
+}
+
+// TestProjectMapCacheOverflowKeepsWarmEntries pins the overflow contract:
+// admitting a new key at capacity evicts one entry and keeps the rest, so a
+// history larger than the cache costs the overflow per capture — the entries
+// that still fit stay warm. A whole-map flush instead re-resolves every
+// directory on every capture once the history passes capacity, which the
+// allocation ratio catches: warm captures stay far under cold ones when the
+// cache retains entries, and sit at the cold count when it does not.
+func TestProjectMapCacheOverflowKeepsWarmEntries(t *testing.T) {
+	base := testfs.CanonicalTempDir(t)
+	const paths = 5
+	dirs := make([]string, paths)
+	metas := make([]schema.SessionMeta, 0, paths)
+	for i := range paths {
+		dirs[i] = filepath.Join(base, fmt.Sprintf("repo-%02d", i))
+		if err := makeRepoRootAt(dirs[i]); err != nil {
+			t.Fatal(err)
+		}
+		metas = append(metas, schema.SessionMeta{ID: fmt.Sprintf("meta-%d", i), EnvInfo: schema.EnvironmentInfo{WorkingDir: dirs[i]}})
+	}
+	newFullCache := func() *ProjectMapCache {
+		cache := NewProjectMapCache()
+		cache.maxEntries = 4
+		return cache
+	}
+	var before, after runtime.MemStats
+	runtime.GC()
+	runtime.ReadMemStats(&before)
+	newFullCache().ResolveProjectMap(metas, nil)
+	runtime.ReadMemStats(&after)
+	cold := after.Mallocs - before.Mallocs
+
+	cache := newFullCache()
+	cache.ResolveProjectMap(metas, nil)
+	warm := testing.AllocsPerRun(20, func() { cache.ResolveProjectMap(metas, nil) })
+	if projects := cache.ResolveProjectMap(metas, nil); len(projects) != paths {
+		t.Fatalf("overflowing capture produced %d projects, want %d; the fixture stopped exercising the path", len(projects), paths)
+	}
+	if 4*warm >= 3*float64(cold) {
+		t.Fatalf("overflowing warm capture made %.0f allocations against %d cold, want under three quarters; admission at capacity is discarding the whole cache instead of one entry", warm, cold)
+	}
+}
+
+// BenchmarkProjectMapResolve measures one capture over a fleet of repository
+// roots and linked worktrees, uncached versus a warmed ProjectMapCache.
+func BenchmarkProjectMapResolve(b *testing.B) {
+	base := b.TempDir()
+	var metas []schema.SessionMeta
+	for i := range 64 {
+		root := filepath.Join(base, "repo", strconv.Itoa(i))
+		if err := makeRepoRootAt(root); err != nil {
+			b.Fatal(err)
+		}
+		lane := filepath.Join(base, "lane", strconv.Itoa(i))
+		if err := makeLinkedWorktreeAt(lane, root, "w"+strconv.Itoa(i)); err != nil {
+			b.Fatal(err)
+		}
+		metas = append(metas,
+			schema.SessionMeta{ID: fmt.Sprintf("root-%d", i), EnvInfo: schema.EnvironmentInfo{WorkingDir: root}},
+			schema.SessionMeta{ID: fmt.Sprintf("lane-%d", i), EnvInfo: schema.EnvironmentInfo{WorkingDir: lane}},
+		)
+	}
+	b.Run("uncached", func(b *testing.B) {
+		b.ReportAllocs()
+		for i := 0; i < b.N; i++ {
+			ResolveProjectMap(metas, nil)
+		}
+	})
+	b.Run("cached", func(b *testing.B) {
+		cache := NewProjectMapCache()
+		cache.ResolveProjectMap(metas, nil)
+		b.ReportAllocs()
+		b.ResetTimer()
+		for i := 0; i < b.N; i++ {
+			cache.ResolveProjectMap(metas, nil)
+		}
+	})
 }

@@ -4,19 +4,22 @@ import EvenerDesign
 import SwiftUI
 
 /// Failed, running and completed shell jobs, newest first within each group.
-struct OverviewJobs: View {
+struct OverviewJobs<SearchStatus: View>: View {
     let store: SessionActivityStore
+    let query: SessionObjectQuery
     let open: (ShellJobRow) -> Void
+    @ViewBuilder let searchStatus: (Bool) -> SearchStatus
 
     var body: some View {
-        let jobs = jobRows
-        if !jobs.isEmpty || store.jobs.hasMore {
+        let rows = jobRows
+        let jobs = query.isActive ? rows.filter(query.matches) : rows
+        if !jobs.isEmpty || (!query.isActive && store.jobs.hasMore) {
             Section {
                 ForEach(jobs) { job in
                     JobRow(row: job, open: open)
                         .overviewRow()
                 }
-                if store.jobs.hasMore {
+                if !query.isActive && store.jobs.hasMore {
                     MoreActivity(title: "More jobs", loading: store.jobs.read.loading) {
                         await store.loadMore(.jobs)
                     }
@@ -24,6 +27,7 @@ struct OverviewJobs: View {
                 }
             }
         }
+        if query.isActive { searchStatus(!jobs.isEmpty) }
     }
 
     private var jobRows: [ShellJobRow] {
@@ -154,6 +158,7 @@ private struct JobProgress: View {
 /// One watch: what it watches and how often it has fired.
 private struct WatchRowView: View {
     let row: WatchRow
+    var showsOutputRule = true
 
     var body: some View {
         MarkedRow {
@@ -180,7 +185,7 @@ private struct WatchRowView: View {
                         .foregroundStyle(Theme.inkSecondary)
                         .lineLimit(2)
                 }
-                if let match = row.outputMatch {
+                if showsOutputRule, let match = row.outputMatch {
                     Text(verbatim: match)
                         .textStyle(.code)
                         .foregroundStyle(Theme.inkSecondary)
@@ -225,10 +230,11 @@ private struct WatchRowView: View {
     }
 }
 
-private struct WatchDetail: View {
+struct WatchDetail: View {
     let scope: SessionScope
     let receiverRef: String
     let id: String
+    var recorded: WatchToolResult? = nil
 
     var body: some View {
         let collection = scope.activity.watches
@@ -241,7 +247,7 @@ private struct WatchDetail: View {
                 if collection.complete {
                     Text("Watch no longer listed").foregroundStyle(Theme.inkSecondary)
                         .accessibilityIdentifier("overview.watch.removed")
-                } else if collection.hasMore {
+                } else if collection.hasMore && !collection.read.loading {
                     Text("Watch is outside the loaded results").foregroundStyle(Theme.inkSecondary)
                 } else {
                     ProgressView("Loading…")
@@ -249,6 +255,10 @@ private struct WatchDetail: View {
             }
             if let watch {
                 WatchDetailRows(row: WatchRow(watch, jobs: scope.activity.jobs.rows, delegates: scope.delegates.delegates.rows))
+            } else if let recorded {
+                Section("Recorded watch") {
+                    WatchToolRows(result: recorded, scope: scope, showsDestinations: false)
+                }
             }
         }
         .navigationTitle(Text("Watch"))
@@ -256,6 +266,7 @@ private struct WatchDetail: View {
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("overview.watch.detail")
         .modifier(InspectorDemand(scope: scope, section: .watches))
+        .task { await scope.activity.revealWatch(id, receiverRef: receiverRef) }
     }
 }
 
@@ -264,7 +275,8 @@ private struct WatchDetailRows: View {
 
     var body: some View {
         Section {
-            WatchRowView(row: row)
+            WatchRowView(row: row, showsOutputRule: false)
+                .accessibilityIdentifier("overview.watch.summary")
             if !row.watch.receiverRef.isEmpty {
                 LabeledContent("Notifies", value: row.watch.receiverRef)
             }
@@ -275,6 +287,14 @@ private struct WatchDetailRows: View {
             }
             if !row.watch.watch.endReason.isEmpty {
                 LabeledContent("Ended", value: row.watch.watch.endReason)
+            }
+        }
+        if let outputRule = row.outputMatch {
+            Section("Output rule") {
+                Text(verbatim: outputRule)
+                    .textStyle(.code)
+                    .textSelection(.enabled)
+                    .accessibilityIdentifier("overview.watch.outputRule")
             }
         }
         if !row.watch.watch.cadence.isEmpty {

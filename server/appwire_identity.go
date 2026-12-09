@@ -4,7 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
-	"sort"
+	"slices"
 	"strings"
 
 	"primeradiant.com/evener/agent"
@@ -152,6 +152,10 @@ func (s *Server) ReplaceAppIdentity(prepared PreparedAppIdentity, activate func(
 		if old := s.appHistories.get(oldThreadID); old != nil && oldRef == newRef && oldThreadID != prepared.threadID {
 			epoch = old.Epoch() + 1
 		}
+		if oldThreadID != "" && (oldThreadID != prepared.threadID || oldRef != newRef || s.appBootGeneration != prepared.bootGeneration) {
+			s.acpPermissions = nil
+			s.acpPermissionResolver = nil
+		}
 		s.appSourceID = prepared.sourceID
 		s.appThreadID = prepared.threadID
 		s.appBootGeneration = prepared.bootGeneration
@@ -209,7 +213,7 @@ func (s *Server) ReplaceAppIdentity(prepared PreparedAppIdentity, activate func(
 				Reason:   "replaced",
 			})}
 		}
-		sort.Strings(oldDescendantIDs)
+		slices.Sort(oldDescendantIDs)
 		for _, threadID := range oldDescendantIDs {
 			notifications = append(notifications, s.appNotifier.Record(threadID, appwire.NotifyThreadClosed, appwire.ThreadClosedParams{
 				ThreadID: threadID,

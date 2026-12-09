@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -2225,5 +2226,63 @@ func TestDoWithAPIAttemptsOwnershipLoggerRetainsNoEvidence(t *testing.T) {
 	}
 	if got := group.Protocol(); got != "openai-chat" {
 		t.Fatalf("group protocol = %q, want openai-chat", got)
+	}
+}
+
+// A snapshot must alias the retained buffer instead of copying it: the old
+// copy made every captured body cost one body-sized allocation per snapshot
+// — request and response per attempt, repeated per retry — and observedExactly
+// paid the same copy to read a bool. Pin the snapshot allocation to a
+// constant independent of the body size.
+func TestObservedBodySnapshotAllocationBudget(t *testing.T) {
+	// Not parallel: reads process-wide allocator statistics.
+	const bodySize = 512 << 10
+	data := bytes.Repeat([]byte{0xA5}, bodySize)
+	body := newObservedBodyWithLimit(context.Background(), io.NopCloser(bytes.NewReader(data)), int64(bodySize), maxObservedBodyBytes)
+	if _, err := io.ReadAll(body); err != nil {
+		t.Fatalf("read observed body to EOF: %v", err)
+	}
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+	for range 64 {
+		_ = body.snapshot()
+	}
+	runtime.ReadMemStats(&after)
+	// A copying snapshot would allocate roughly 64x bodySize here; the budget
+	// tolerates 8x for background allocations from this package's parallel
+	// tests, which share the process-wide counter.
+	if grew := after.TotalAlloc - before.TotalAlloc; grew > 8*bodySize {
+		t.Fatalf("64 snapshots of a %d-byte body allocated %d bytes, want under %d; snapshot must alias, not copy", bodySize, grew, 8*bodySize)
+	}
+}
+
+// The bytes a snapshot hands out stay stable after later reads append more
+// data to the buffer: the attempt record is serialized on the drain goroutine
+// while the wrapped body can still be read, so a later read must never
+// rewrite bytes the record already holds.
+func TestObservedBodySnapshotBytesStableAcrossLaterReads(t *testing.T) {
+	t.Parallel()
+	first, second := "first chunk ", "second chunk"
+	data := []byte(first + second)
+	body := newObservedBodyWithLimit(context.Background(), io.NopCloser(bytes.NewReader(data)), int64(len(data)), maxObservedBodyBytes)
+
+	head := make([]byte, len(first))
+	if _, err := io.ReadFull(body, head); err != nil {
+		t.Fatalf("read first chunk: %v", err)
+	}
+	snapshotOne := body.snapshot()
+	rest, err := io.ReadAll(body)
+	if err != nil {
+		t.Fatalf("read remaining bytes: %v", err)
+	}
+	if string(rest) != second {
+		t.Fatalf("remaining bytes = %q, want %q", rest, second)
+	}
+	snapshotTwo := body.snapshot()
+	if string(snapshotOne.bytes) != first {
+		t.Fatalf("first snapshot changed after later reads: %q, want %q", snapshotOne.bytes, first)
+	}
+	if !bytes.Equal(snapshotTwo.bytes, data) {
+		t.Fatalf("second snapshot = %q, want %q", snapshotTwo.bytes, data)
 	}
 }

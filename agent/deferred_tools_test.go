@@ -213,7 +213,7 @@ func TestDeferredToolsTurn1ToolsAndPromptAvailability(t *testing.T) {
 		}
 	}
 	// Turn-1 system prompt renders delegate guidance when delegate is preloaded without mentioning tool_search indirection.
-	promptBody, _, _ := strings.Cut(sess.cachedSystemPrompt, "\n<environment>\n")
+	promptBody := basePromptInstructions(t, sess.cachedSystemPrompt)
 	if strings.Contains(promptBody, "`tool_search`") {
 		t.Errorf("Turn 1 prompt body must not tell the model to load preloaded delegate via tool_search:\n%s", promptBody)
 	}
@@ -681,8 +681,7 @@ func TestToolSearchSchemasStaticToolsAndOmission(t *testing.T) {
 	if noDefData, _ := noDefSess.buildPromptData(noDefSess.currentEnv()); slices.Contains(noDefData.CallableToolNames, "job_watch") {
 		t.Errorf("promptData.CallableToolNames contains unregistered job_watch: %v", noDefData.CallableToolNames)
 	}
-	noDefBody, _, _ := strings.Cut(noDefSess.cachedSystemPrompt, "\nCurrent role/session:\n")
-	noDefBody, _, _ = strings.Cut(noDefBody, "\n<environment>\n")
+	noDefBody, _, _ := strings.Cut(basePromptInstructions(t, noDefSess.cachedSystemPrompt), "\nCurrent role/session:\n")
 	if strings.Contains(noDefBody, "job_watch") {
 		t.Errorf("operational prompt mentions unavailable job_watch:\n%s", noDefSess.cachedSystemPrompt)
 	}
@@ -1371,8 +1370,7 @@ func TestDelegationCueAbsentWhenDelegateUnregistered(t *testing.T) {
 	if noDel.reg.Get("delegate") != nil || hasToolDef(noDel.ToolDefinitions(), "delegate") {
 		t.Fatal("delegate must not be registered or advertised when DisableSubagents=true")
 	}
-	noDelBody, _, _ := strings.Cut(noDel.cachedSystemPrompt, "\nCurrent role/session:\n")
-	noDelBody, _, _ = strings.Cut(noDelBody, "\n<environment>\n")
+	noDelBody, _, _ := strings.Cut(basePromptInstructions(t, noDel.cachedSystemPrompt), "\nCurrent role/session:\n")
 	if strings.Contains(noDelBody, "## Delegating") || strings.Contains(noDelBody, "`delegate`") {
 		t.Errorf("prompt body named `delegate` when delegate is unregistered:\n%s", noDelBody)
 	}
@@ -1398,8 +1396,7 @@ func TestDelegationCueAbsentWhenDelegateUnregistered(t *testing.T) {
 	if leaf.reg.Get("delegate") != nil || hasToolDef(leaf.ToolDefinitions(), "delegate") {
 		t.Fatal("leaf subagent must not have delegate registered or advertised")
 	}
-	leafBody, _, _ := strings.Cut(leaf.cachedSystemPrompt, "\nCurrent role/session:\n")
-	leafBody, _, _ = strings.Cut(leafBody, "\n<environment>\n")
+	leafBody, _, _ := strings.Cut(basePromptInstructions(t, leaf.cachedSystemPrompt), "\nCurrent role/session:\n")
 	if strings.Contains(leafBody, "## Delegating") || strings.Contains(leafBody, "`delegate`") {
 		t.Errorf("leaf subagent prompt body named `delegate`:\n%s", leafBody)
 	}

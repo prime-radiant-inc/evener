@@ -3,7 +3,7 @@ package contextmgr
 import (
 	"encoding/json"
 	"fmt"
-	"sort"
+	"slices"
 	"strings"
 
 	"primeradiant.com/evener/agent/internal/runetrim"
@@ -288,8 +288,8 @@ func formatCheckpoint(data checkpointData, meta *CompactionMeta, maxChars int) s
 			attempted = append(attempted, f+" (no result)")
 		}
 	}
-	sort.Strings(modified)
-	sort.Strings(attempted)
+	slices.Sort(modified)
+	slices.Sort(attempted)
 	if len(modified) > 0 {
 		fmt.Fprintf(&fixed, "Files modified: %s\n", strings.Join(modified, ", "))
 	}
@@ -304,7 +304,7 @@ func formatCheckpoint(data checkpointData, meta *CompactionMeta, maxChars int) s
 		for name := range data.toolCounts {
 			toolNames = append(toolNames, name)
 		}
-		sort.Strings(toolNames)
+		slices.Sort(toolNames)
 		for i, name := range toolNames {
 			if i > 0 {
 				fixed.WriteString(", ")
@@ -333,8 +333,20 @@ func formatCheckpoint(data checkpointData, meta *CompactionMeta, maxChars int) s
 		for s := range data.activatedSkills {
 			skillNames = append(skillNames, s)
 		}
-		sort.Strings(skillNames)
+		slices.Sort(skillNames)
 		fmt.Fprintf(&fixed, "Activated skills: %s\n", strings.Join(skillNames, ", "))
+	}
+
+	// Active code workspace generation and compact L2 variable manifest.
+	if meta != nil && (meta.CodeWorkspaceGenID != "" || meta.CodeWorkspaceManifest != "") {
+		switch {
+		case meta.CodeWorkspaceGenID != "" && meta.CodeWorkspaceManifest != "":
+			fmt.Fprintf(&fixed, "Code workspace: generation=%s; bindings: %s\n", meta.CodeWorkspaceGenID, meta.CodeWorkspaceManifest)
+		case meta.CodeWorkspaceGenID != "":
+			fmt.Fprintf(&fixed, "Code workspace: generation=%s\n", meta.CodeWorkspaceGenID)
+		default:
+			fmt.Fprintf(&fixed, "Code workspace: bindings: %s\n", meta.CodeWorkspaceManifest)
+		}
 	}
 
 	fixedStr := fixed.String()

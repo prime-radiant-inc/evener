@@ -18,11 +18,12 @@ package covstmt
 
 import (
 	"bufio"
+	"cmp"
 	"fmt"
 	"io"
 	"os"
 	"regexp"
-	"sort"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -250,36 +251,33 @@ func BlocksReader(r io.Reader) ([]Block, error) {
 	for p := range seen {
 		positions = append(positions, p)
 	}
-	sort.Slice(positions, func(i, j int) bool {
-		a, b := positions[i], positions[j]
-		if a.file != b.file {
-			return a.file < b.file
-		}
+	slices.SortFunc(positions, func(a, b blockPos) int {
 		ae, be := seen[a], seen[b]
-		if ae.startLine != be.startLine {
-			return ae.startLine < be.startLine
+		if c := cmp.Compare(a.file, b.file); c != 0 {
+			return c
 		}
-		if ae.startCol != be.startCol {
-			return ae.startCol < be.startCol
+		if c := cmp.Compare(ae.startLine, be.startLine); c != 0 {
+			return c
 		}
-		if ae.endLine != be.endLine {
-			return ae.endLine < be.endLine
+		if c := cmp.Compare(ae.startCol, be.startCol); c != 0 {
+			return c
 		}
-		if ae.endCol != be.endCol {
-			return ae.endCol < be.endCol
+		if c := cmp.Compare(ae.endLine, be.endLine); c != 0 {
+			return c
 		}
-		// Same parsed position but different raw text (`010` vs `10`): order by
-		// the raw captures so the order stays total and map-independent.
-		if a.startLine != b.startLine {
-			return a.startLine < b.startLine
+		if c := cmp.Compare(ae.endCol, be.endCol); c != 0 {
+			return c
 		}
-		if a.startCol != b.startCol {
-			return a.startCol < b.startCol
+		if c := cmp.Compare(a.startLine, b.startLine); c != 0 {
+			return c
 		}
-		if a.endLine != b.endLine {
-			return a.endLine < b.endLine
+		if c := cmp.Compare(a.startCol, b.startCol); c != 0 {
+			return c
 		}
-		return a.endCol < b.endCol
+		if c := cmp.Compare(a.endLine, b.endLine); c != 0 {
+			return c
+		}
+		return cmp.Compare(a.endCol, b.endCol)
 	})
 	out := make([]Block, 0, len(positions))
 	for _, p := range positions {

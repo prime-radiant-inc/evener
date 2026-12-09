@@ -402,3 +402,21 @@ func TestReclaimOwnRejectsSignedPidSuffixes(t *testing.T) {
 		t.Fatalf("reclaim removed a signed-suffix decoy: %v", err)
 	}
 }
+
+// pidAlive keeps non-pid numbers unreadable: the reclaimer's ownerPid already
+// drops zero and negative pids before the call, but a liveness helper that
+// answers signal 0 for pid 0 (the caller's own process group) or -1 (every
+// signalable process) would report them alive, and a future caller that
+// skipped ownerPid's parse would then never reclaim its leftovers.
+func TestPidAliveRefusesNonPositivePids(t *testing.T) {
+	t.Parallel()
+	if pidAlive(0) {
+		t.Error("pidAlive(0) = true, want false: 0 is not a pid")
+	}
+	if pidAlive(-1) {
+		t.Error("pidAlive(-1) = true, want false: -1 is not a pid")
+	}
+	if !pidAlive(os.Getpid()) {
+		t.Errorf("pidAlive(current) = false, want true")
+	}
+}

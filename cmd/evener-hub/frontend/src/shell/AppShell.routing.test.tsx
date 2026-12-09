@@ -2928,7 +2928,7 @@ test("following a contextual top-level session link on mobile keeps the originat
   await waitFor(() => expect(workspaceStore.getState().mainPane()?.params).toEqual({ ref: "local:origin" }));
 
   const user = userEvent.setup();
-  await user.click(screen.getByRole("link", { name: "other session" }));
+  await user.click(screen.getByRole("link", { name: "other session session" }));
 
   await waitFor(() => {
     const state = workspaceStore.getState();

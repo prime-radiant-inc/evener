@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"compress/zlib"
 	"encoding/binary"
+	"errors"
 	"hash/crc32"
 	"image"
 	"image/color"
@@ -307,8 +308,9 @@ func TestPrepareImageForModelAnimatedGIF(t *testing.T) {
 	old := MaxModelImageBytes
 	MaxModelImageBytes = len(data) - 1
 	defer func() { MaxModelImageBytes = old }()
-	if _, err := PrepareImageForModel(data); err == nil {
-		t.Fatal("animated GIF over the byte cap was accepted; want an error rather than flattening it to one frame")
+	_, err = PrepareImageForModel(data)
+	if !errors.Is(err, errAnimatedGIFOverCap) {
+		t.Fatalf("animated GIF over the byte cap: got %v, want the image byte-cap rejection", err)
 	}
 }
 
@@ -337,5 +339,115 @@ func TestPrepareImageForModelRejectsDecompressionBomb(t *testing.T) {
 	}
 	if _, err := PrepareImageForModel(bomb); err == nil {
 		t.Fatalf("a %dx%d PNG was accepted; want a pixel-budget error before decode", cfg.Width, cfg.Height)
+	}
+}
+
+// imageScaleLoopedAnimatedGIF builds a multi-frame GIF with a loop-count
+// extension, so a structural walk must skip extension sub-blocks to reach the
+// image descriptors.
+func imageScaleLoopedAnimatedGIF(t *testing.T, size, frames int) []byte {
+	t.Helper()
+	data := imageScaleAnimatedGIF(t, size, frames)
+	// A decoded GIF carries LoopCount -1 for "no loop"; gif.EncodeAll writes
+	// the NETSCAPE2.0 loop extension for any count >= 0 on a multi-frame GIF,
+	// so re-encode through a GIF that sets one.
+	decoded, err := gif.DecodeAll(bytes.NewReader(data))
+	if err != nil {
+		t.Fatalf("decode animated GIF fixture: %v", err)
+	}
+	decoded.LoopCount = 3
+	var buf bytes.Buffer
+	if err := gif.EncodeAll(&buf, decoded); err != nil {
+		t.Fatalf("encode looped animated GIF fixture: %v", err)
+	}
+	looped := buf.Bytes()
+	if !bytes.Contains(looped, []byte("NETSCAPE2.0")) {
+		t.Fatal("looped animated GIF fixture is missing the NETSCAPE2.0 extension")
+	}
+	return looped
+}
+
+// imageScaleCorruptThirdFrameGIF appends a structurally intact but
+// undecodable third frame to a valid two-frame GIF: a structural walk sees
+// three frames, while no decoder can decode the file.
+func imageScaleCorruptThirdFrameGIF(t *testing.T) []byte {
+	t.Helper()
+	data := imageScaleAnimatedGIF(t, 8, 2)
+	if data[len(data)-1] != 0x3B {
+		t.Fatal("animated GIF fixture does not end with a trailer byte")
+	}
+	// Replace the trailer with a third image descriptor whose LZW data is
+	// garbage, then a new trailer.
+	data = append(data[:len(data)-1],
+		0x2C, 0x00, 0x00, 0x00, 0x00, 0x08, 0x00, 0x08, 0x00, 0x00,
+		0x08, 0x04, 'j', 'u', 'n', 'k', 0x00, 0x3B)
+	if _, err := gif.DecodeAll(bytes.NewReader(data)); err == nil {
+		t.Fatal("fixture with a corrupt third frame must not fully decode")
+	}
+	return data
+}
+
+// gifHasMultipleFrames answers from structure alone: real multi-frame GIFs
+// (plain and loop-extended, including one whose late frame is corrupt) say
+// true, and anything the walk cannot vouch for says false so callers fall
+// back to the full decoder.
+func TestGIFHasMultipleFrames(t *testing.T) {
+	t.Parallel()
+	corruptThird := imageScaleCorruptThirdFrameGIF(t)
+
+	bareHeader := append([]byte("GIF89a"), 0x00, 0x08, 0x00, 0x08, 0x00, 0x00, 0x00) // header + screen descriptor, no color table
+	unknownBlock := append(bytes.Clone(bareHeader), 0x55)
+
+	tests := []struct {
+		name string
+		data []byte
+		want bool
+	}{
+		{"single frame", imageScaleAnimatedGIF(t, 8, 1), false},
+		{"two frames", imageScaleAnimatedGIF(t, 8, 2), true},
+		{"looped two frames", imageScaleLoopedAnimatedGIF(t, 8, 2), true},
+		{"corrupt third frame", corruptThird, true},
+		{"header only", bareHeader, false},
+		{"unknown block", unknownBlock, false},
+		{"truncated header", bareHeader[:8], false},
+		{"empty", nil, false},
+	}
+	for _, test := range tests {
+		if got := gifHasMultipleFrames(test.data); got != test.want {
+			t.Errorf("%s: gifHasMultipleFrames = %v, want %v", test.name, got, test.want)
+		}
+	}
+}
+
+// An over-cap animated GIF is rejected before its frames are decoded, so a
+// corrupt late frame cannot mask the cap error behind a decode failure.
+func TestPrepareImageForModelOverCapAnimatedGIFRejectsBeforeDecoding(t *testing.T) {
+	// Not parallel: lowers the package-level cap on purpose.
+	corruptThird := imageScaleCorruptThirdFrameGIF(t)
+
+	old := MaxModelImageBytes
+	MaxModelImageBytes = len(corruptThird) - 1
+	defer func() { MaxModelImageBytes = old }()
+	_, err := PrepareImageForModel(corruptThird)
+	if !errors.Is(err, errAnimatedGIFOverCap) {
+		t.Fatalf("over-cap animated GIF with a corrupt late frame: got %v, want the image byte-cap rejection before any decode", err)
+	}
+}
+
+// An over-cap SINGLE-frame GIF is the case the probe must never refuse: it
+// takes the ordinary oversized-image path (re-encode ladder), never the
+// animated-GIF cap error. A probe that answered true here would silently
+// refuse files that today downscale. The artificial cap can still make the
+// ladder itself fail to fit — that failure is fine; only the animated
+// refusal would be the probe's fault.
+func TestPrepareImageForModelOverCapSingleFrameGIFNotRefusedAsAnimated(t *testing.T) {
+	// Not parallel: lowers the package-level cap on purpose.
+	data := imageScaleAnimatedGIF(t, 64, 1)
+	old := MaxModelImageBytes
+	MaxModelImageBytes = len(data) - 1
+	defer func() { MaxModelImageBytes = old }()
+	_, err := PrepareImageForModel(data)
+	if errors.Is(err, errAnimatedGIFOverCap) {
+		t.Fatal("over-cap single-frame GIF was refused with the animated-GIF cap error; the probe must not fire for single frames")
 	}
 }

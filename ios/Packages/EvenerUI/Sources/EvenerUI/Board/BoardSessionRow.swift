@@ -5,7 +5,7 @@ import SwiftUI
 
 /// One session's row, wherever the Board lists it: Working, Recent, a pinned
 /// section or a project. Tapping it opens the conversation, a swipe archives
-/// it, and a long press shows more of it with the same actions.
+/// it, and a long press offers session actions.
 struct BoardSessionRow: View {
     let hub: HubScope
     let row: BoardRow
@@ -18,7 +18,6 @@ struct BoardSessionRow: View {
 
     @Environment(AppModel.self) private var app
     @State private var managing = false
-    @State private var previewing = false
 
     var body: some View {
         let board = hub.board
@@ -51,27 +50,12 @@ struct BoardSessionRow: View {
                     Image(systemName: "bubble.left")
                 }
             }
-            Button("Session preview", systemImage: "eye") { previewing = true }
-                .accessibilityIdentifier("board.rowAction.preview")
             if row.unseen { BoardMarkReadButton(board: board, row: row) }
             SessionSettingsButton { managing = true }
                 .accessibilityIdentifier("board.rowAction.manage")
             if canArchive { BoardArchiveButton(board: board, row: row) }
-        } preview: {
-            BoardRowPreview(hub: hub, row: row)
         }
         .sheet(isPresented: $managing) { BoardManagementSheet(hub: hub, target: .session(row.ref, row.summary)) }
-        .sheet(isPresented: $previewing) {
-            NavigationStack {
-                ScrollView { BoardRowPreview(hub: hub, row: row) }
-                    .frame(maxWidth: .infinity)
-                    .background(Theme.paper)
-                    .navigationTitle("Session preview")
-                    .navigationBarTitleDisplayMode(.inline)
-                    .toolbar { Button("Done") { previewing = false } }
-            }
-            .presentationDetents([.medium, .large])
-        }
     }
 }
 
@@ -270,67 +254,6 @@ struct BoardRowButtonStyle: ButtonStyle {
     }
 }
 
-/// More of a session, for a long press: its name, where it runs, and the
-/// opening of what its agent last said.
-private struct BoardRowPreview: View {
-    let hub: HubScope
-    let row: BoardRow
-    @State private var notes: EvenerThread?
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            VStack(alignment: .leading, spacing: 4) {
-                row.titleText
-                    .textStyle(.sectionTitle)
-                    .foregroundStyle(Theme.ink)
-                Text(verbatim: [row.project, row.summary.modelName].filter { !$0.isEmpty }.joined(separator: " · "))
-                    .textStyle(.caption)
-                    .foregroundStyle(Theme.inkTertiary)
-            }
-            if row.state.signal != nil, let line = row.secondLine() {
-                line
-                    .textStyle(.supporting)
-                    .foregroundStyle(Theme.inkSecondary)
-            }
-            if let tasks = row.summary.tasks, tasks.total > 0 {
-                VStack(alignment: .leading, spacing: 3) {
-                    Text("\(tasks.done) of \(tasks.total) tasks done").textStyle(.supporting)
-                    if tasks.cancelled > 0 { Text("\(tasks.cancelled) cancelled").textStyle(.caption) }
-                    if !tasks.current.isEmpty { Text(verbatim: tasks.current).textStyle(.supporting) }
-                }
-                .accessibilityIdentifier("board.preview.tasks")
-            }
-            if let notes, notes.capabilities.sharedNotes {
-                note("Your note", notes.humanNote, id: "human")
-                note("Agent note", notes.agentNote, id: "agent")
-            }
-            if let lastMessage = row.lastMessageText {
-                lastMessage
-                    .textStyle(.prose)
-                    .foregroundStyle(Theme.ink)
-            }
-        }
-        .padding(20)
-        .frame(minWidth: 280, idealWidth: 340, maxWidth: 400, alignment: .leading)
-        .fixedSize(horizontal: false, vertical: true)
-        .background(Theme.paper)
-        .task(id: row.ref) {
-            // A preview reads metadata without subscribing, loading turns, or marking the session read.
-            let read = try? await hub.session.call(.threadRead, ThreadReadParams(ref: row.ref, includeTurns: false))
-            if !Task.isCancelled { notes = read?.thread.evener }
-        }
-    }
-
-    @ViewBuilder private func note(_ heading: LocalizedStringKey, _ body: String, id: String) -> some View {
-        if !body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            VStack(alignment: .leading, spacing: 3) {
-                Text(heading).textStyle(.caption).foregroundStyle(Theme.inkSecondary)
-                Text(verbatim: body).textStyle(.supporting).lineLimit(4)
-            }
-            .accessibilityIdentifier("board.preview.note." + id)
-        }
-    }
-}
 
 /// Things that share a line at ordinary text sizes and stack at the
 /// accessibility sizes, where a line is too narrow to hold them side by side.

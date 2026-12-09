@@ -116,19 +116,20 @@ func lookupDaemonOwnerIn(ctx context.Context, cfg hubcore.WebConfig, view roster
 		}
 		// A fork's parent records provenance, not daemon ownership. An
 		// independent activity root does not require its parent's metadata.
-		if !child.Meta.IsSubagent && (child.Meta.JobTreeRootSessionID == "" || child.Meta.JobTreeRootSessionID == threadID) {
+		row := child.Row()
+		if !row.IsSubagent && (row.JobTreeRootSessionID == "" || row.JobTreeRootSessionID == threadID) {
 			reachedRoot = true
 			break
 		}
-		subagentAncestry = subagentAncestry || child.Meta.IsSubagent
+		subagentAncestry = subagentAncestry || row.IsSubagent
 		if jobTreeRootID == "" {
-			jobTreeRootID = child.Meta.JobTreeRootSessionID
+			jobTreeRootID = row.JobTreeRootSessionID
 		}
-		if child.Meta.ParentSessionID == "" {
-			reachedRoot = !child.Meta.IsSubagent
+		if row.ParentSessionID == "" {
+			reachedRoot = !row.IsSubagent
 			break
 		}
-		parentID := child.Meta.ParentSessionID
+		parentID := row.ParentSessionID
 		stateDir := child.StateDir
 		if parent, ok := pastEntryForRead(cfg, appwire.ThreadReadParams{ThreadID: parentID}); ok {
 			stateDir = parent.StateDir
@@ -136,7 +137,7 @@ func lookupDaemonOwnerIn(ctx context.Context, cfg hubcore.WebConfig, view roster
 		// Missing indexed metadata cannot hide a known live parent. The next
 		// iteration checks the roster first; verifying its descriptor then
 		// reports unreadable ownership instead of permitting a delegate write.
-		edges = append(edges, ownershipEdge{stateDir: stateDir, ownerID: parentID, childID: threadID, isSubagent: child.Meta.IsSubagent})
+		edges = append(edges, ownershipEdge{stateDir: stateDir, ownerID: parentID, childID: threadID, isSubagent: row.IsSubagent})
 		threadID = parentID
 	}
 
@@ -168,9 +169,21 @@ func ownershipEntry(ctx context.Context, cfg hubcore.WebConfig, threadID string)
 // ownershipEntryIn is ownershipEntry with its roster question answered from the
 // caller's publication, so a walk does not consult a newer one here either.
 func ownershipEntryIn(ctx context.Context, cfg hubcore.WebConfig, view rosterView, threadID string) (hubcore.PastEntry, bool, error) {
+	entry, ok, err := persistedEntry(ctx, cfg, threadID)
+	if err == nil && !ok && cfg.StateDir != "" && !view.absence() {
+		return hubcore.PastEntry{}, false, fmt.Errorf("cannot locate ownership metadata for session %s", threadID)
+	}
+	return entry, ok, err
+}
+
+func persistedEntry(ctx context.Context, cfg hubcore.WebConfig, threadID string) (hubcore.PastEntry, bool, error) {
 	if entry, ok := pastEntryForRead(cfg, appwire.ThreadReadParams{ThreadID: threadID}); ok {
 		return entry, true, nil
 	}
+	return unindexedEntry(ctx, cfg, threadID)
+}
+
+func unindexedEntry(ctx context.Context, cfg hubcore.WebConfig, threadID string) (hubcore.PastEntry, bool, error) {
 	if cfg.StateDir == "" {
 		return hubcore.PastEntry{}, false, nil
 	}
@@ -203,9 +216,6 @@ func ownershipEntryIn(ctx context.Context, cfg hubcore.WebConfig, view rosterVie
 			return hubcore.PastEntry{}, false, fmt.Errorf("session %s has ambiguous project ownership", threadID)
 		}
 		found = hubcore.PastEntry{ID: threadID, Meta: meta, StateDir: dir}
-	}
-	if found.ID == "" && !view.absence() {
-		return hubcore.PastEntry{}, false, fmt.Errorf("cannot locate ownership metadata for session %s", threadID)
 	}
 	return found, found.ID != "", nil
 }

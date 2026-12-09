@@ -133,6 +133,7 @@ struct BoardManagementTests {
         defer { observation.end() }
         #expect(await hub.board.archive(row) == .confirmed)
         await archive.read(more: false)
+        #expect(archive.orderedByActivity)
         let archived = try #require(archive.rows.first { $0.ref == row.ref })
         await archive.read(more: false)
         #expect(archive.rows.contains { $0.ref == row.ref })
@@ -140,6 +141,59 @@ struct BoardManagementTests {
         await archive.read(more: false)
         #expect(!archive.rows.contains { $0.ref == row.ref })
         #expect(archive.error == nil)
+    }
+
+    @Test func archiveReadsOnePageAtATimeAndRestartsWhenItsRevisionChanges() async throws {
+        let harness = try BoardHarness()
+        try await harness.connect()
+        let archive = ArchivedSessionList(organization: BoardOrganization(session: harness.session), project: "project", catalog: .projects)
+
+        func answer(cursor: String = "", revision: String, next: String, ref: String) async throws {
+            let pending = Task { await archive.read(more: !cursor.isEmpty) }
+            let request = try #require(await harness.next("evener/archived/list"))
+            let params = try request.params(as: ArchivedListParams.self)
+            #expect(params.cursor == cursor)
+            #expect(params.limit == 50)
+            #expect(params.sortKey == ProjectSessionOrder.lastActivity.rawValue)
+            let rows = try JSONValue(encoding: [NavigationSessionSummary(ref: ref)])
+            harness.reply(request, ArchivedListResponse(sessions: rows, nextCursor: next, total: 150, revision: revision))
+            if cursor == "second" {
+                let refresh = try #require(await harness.next("evener/archived/list"))
+                #expect(try refresh.params(as: ArchivedListParams.self).cursor.isEmpty)
+                let fresh = try JSONValue(encoding: [NavigationSessionSummary(ref: "local:fresh")])
+                harness.reply(refresh, ArchivedListResponse(sessions: fresh, nextCursor: "restart", total: 150, revision: revision))
+            }
+            await pending.value
+        }
+
+        try await answer(revision: "v1", next: "first", ref: "local:a")
+        #expect(archive.rows.map(\.ref) == ["local:a"])
+        #expect(!archive.orderedByActivity)
+        try await answer(cursor: "first", revision: "v1", next: "second", ref: "local:b")
+        #expect(archive.rows.map(\.ref) == ["local:a", "local:b"])
+        try await answer(cursor: "second", revision: "v2", next: "third", ref: "local:c")
+        #expect(archive.rows.map(\.ref) == ["local:fresh"])
+        #expect(archive.cursor == "restart")
+        #expect(archive.pages == 1)
+    }
+
+    @Test func archiveBucketsUseCalendarBoundaries() throws {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = try #require(TimeZone(secondsFromGMT: 0))
+        calendar.firstWeekday = 2
+        func date(_ month: Int, _ day: Int) throws -> Date {
+            try #require(calendar.date(from: DateComponents(year: 2026, month: month, day: day)))
+        }
+        let now = try date(12, 18)
+        let cases: [(Date?, ArchiveRecency)] = [
+            (try date(12, 18), .today), (try date(12, 17), .yesterday),
+            (try date(12, 11), .pastWeek), (try date(12, 10), .pastMonth),
+            (try date(11, 18), .pastMonth), (try date(11, 17), .month(try date(11, 1))),
+            (try date(10, 31), .month(try date(10, 1))), (nil, .undated),
+        ]
+        for (day, bucket) in cases {
+            #expect(ArchiveRecency(date: day, now: now, calendar: calendar) == bucket)
+        }
     }
 
     @Test func permanentDeletionRequiresTheRightLocalOwnerAndAStoppedOrCrashedSession() {

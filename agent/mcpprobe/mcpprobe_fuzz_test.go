@@ -6,7 +6,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
-	"sort"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -98,9 +98,9 @@ func FuzzProbe(f *testing.F) {
 		}
 
 		lookups, requests := observed.snapshot()
-		sort.Strings(lookups)
+		slices.Sort(lookups)
 		wantLookups := []string{availableCommand, missingCommand}
-		sort.Strings(wantLookups)
+		slices.Sort(wantLookups)
 		if strings.Join(lookups, "\x00") != strings.Join(wantLookups, "\x00") {
 			t.Errorf("lookup calls = %q, want %q", lookups, wantLookups)
 		}

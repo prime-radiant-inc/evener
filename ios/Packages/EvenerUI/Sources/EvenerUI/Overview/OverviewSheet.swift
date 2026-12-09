@@ -21,12 +21,17 @@ struct OverviewSheet: View {
                                 TaskDetail(scope: owner, id: id)
                                     .sessionMarkdownLinks(scope: owner)
                             }
-                        case let .overview(ref, section):
+                        case let .watch(ref, id, recorded):
+                            SessionScopeReader(hub: hub, ref: ref) { receiver in
+                                WatchDetail(scope: receiver, receiverRef: ref, id: id, recorded: recorded)
+                                    .sessionMarkdownLinks(scope: receiver)
+                            }
+                        case let .overview(ref, section, taskID):
                             if ref == scope.ref {
-                                OverviewPage(scope: scope, section: section)
+                                OverviewPage(scope: scope, section: section, taskID: taskID)
                             } else {
                                 SessionScopeReader(hub: hub, ref: ref) { child in
-                                    OverviewPage(scope: child, section: section)
+                                    OverviewPage(scope: child, section: section, taskID: taskID)
                                 }
                             }
                         case let .conversation(push):
@@ -49,6 +54,7 @@ struct InspectorDemand: ViewModifier {
     let scope: SessionScope
     let section: OverviewSection?
     @State private var observation: ActivityObservation?
+    @State private var summaryObservation: ActivityObservation?
 
     func body(content: Content) -> some View {
         let tasks = section == .tasks ? scope.tasks : nil
@@ -56,6 +62,8 @@ struct InspectorDemand: ViewModifier {
             .task(id: tasks.map(ObjectIdentifier.init)) {
                 guard !Task.isCancelled else { return }
                 observation?.release()
+                summaryObservation?.release()
+                summaryObservation = section == .agents ? scope.delegates.observeSummary() : nil
                 switch section {
                 case nil: observation = scope.delegates.observeSummary()
                 case .agents: observation = scope.delegates.observe(.delegates)
@@ -68,6 +76,8 @@ struct InspectorDemand: ViewModifier {
             .onDisappear {
                 observation?.release()
                 observation = nil
+                summaryObservation?.release()
+                summaryObservation = nil
             }
     }
 }
@@ -75,12 +85,19 @@ struct InspectorDemand: ViewModifier {
 private struct OverviewPage: View {
     let scope: SessionScope
     let section: OverviewSection?
+    var taskID: Int? = nil
     @Environment(AppModel.self) private var app
+    @State private var searchText = ""
+    @State private var finishedScan: SessionActivityStore.SearchScanID?
+
+    private var query: SessionObjectQuery { SessionObjectQuery(searchText) }
 
     var body: some View {
         page
             .modifier(InspectorDemand(scope: scope, section: section))
-            .id(InspectorPage.overview(ref: scope.ref, section: section))
+            .id(InspectorPage.overview(ref: scope.ref, section: section, taskID: taskID))
+            .onChange(of: section) { searchText = "" }
+            .onChange(of: scope.ref) { searchText = "" }
     }
 
     @ViewBuilder private var page: some View {
@@ -88,43 +105,37 @@ private struct OverviewPage: View {
             category(section)
         } else {
             PaperList(.flat) {
-                directoryGroup("Activity", sections: [.agents, .jobs, .watches, .tasks])
+                directoryGroup("Activity", sections: [.agents, .jobs, .watches, .tasks], workspace: FileWorkspace(scope.thread.model))
                 directoryGroup("Session", sections: [.links, .notes, .about])
             }
             .scrollDismissesKeyboard(.interactively)
             .navigationTitle("Session details")
             .navigationSubtitle(Text(verbatim: scope.title))
             .toolbarTitleDisplayMode(.inline)
-            .toolbar { doneButton }
+            .toolbar { closeButton }
             .task { await scope.notes.retryKeptNote() }
         }
     }
 
-    private func directoryGroup(_ title: LocalizedStringKey, sections: [OverviewSection]) -> some View {
+    private func directoryGroup(
+        _ title: LocalizedStringKey, sections: [OverviewSection], workspace: FileWorkspace? = nil
+    ) -> some View {
         Section {
             ForEach(sections, id: \.self) { section in
                 NavigationLink(value: InspectorPage.overview(ref: scope.ref, section: section)) {
-                    HStack(spacing: 14) {
-                        Image(systemName: section.symbol)
-                            .font(.body)
-                            .frame(width: 24)
-                            .foregroundStyle(Theme.inkSecondary)
-                            .accessibilityHidden(true)
-                        Text(section.title)
-                            .font(.body.weight(.medium))
-                            .foregroundStyle(Theme.ink)
-                        Spacer(minLength: 6)
-                        if let count = directoryCount(for: section) {
-                            count
-                                .font(.subheadline.monospacedDigit())
-                                .foregroundStyle(Theme.inkSecondary)
-                        }
-                    }
-                    .frame(minHeight: Metrics.minimumTarget)
+                    directoryRow(Text(section.title), symbol: section.symbol, count: directoryCount(for: section))
                 }
                 .listRowInsets(EdgeInsets(top: 0, leading: Metrics.pageMargin, bottom: 0, trailing: Metrics.pageMargin))
                 .listRowSeparatorTint(Theme.hairline)
                 .accessibilityIdentifier("overview.directory.\(section.rawValue)")
+            }
+            if let workspace {
+                NavigationLink(value: InspectorPage.conversation(.files(workspace))) {
+                    directoryRow(Text("Files"), symbol: "folder")
+                }
+                .listRowInsets(EdgeInsets(top: 0, leading: Metrics.pageMargin, bottom: 0, trailing: Metrics.pageMargin))
+                .listRowSeparatorTint(Theme.hairline)
+                .accessibilityIdentifier("overview.directory.files")
             }
         } header: {
             Text(title)
@@ -133,6 +144,26 @@ private struct OverviewPage: View {
                 .textCase(nil)
                 .accessibilityAddTraits(.isHeader)
         }
+    }
+
+    private func directoryRow(_ title: Text, symbol: String, count: Text? = nil) -> some View {
+        HStack(spacing: 14) {
+            Image(systemName: symbol)
+                .font(.body)
+                .frame(width: 24)
+                .foregroundStyle(Theme.inkSecondary)
+                .accessibilityHidden(true)
+            title
+                .font(.body.weight(.medium))
+                .foregroundStyle(Theme.ink)
+            Spacer(minLength: 6)
+            if let count {
+                count
+                    .font(.subheadline.monospacedDigit())
+                    .foregroundStyle(Theme.inkSecondary)
+            }
+        }
+        .frame(minHeight: Metrics.minimumTarget)
     }
 
     private func directoryCount(for section: OverviewSection) -> Text? {
@@ -158,8 +189,39 @@ private struct OverviewPage: View {
         return Text(counts.total, format: .number)
     }
 
-    private func category(_ section: OverviewSection) -> some View {
-        PaperList(.flat) { rows(for: section) }
+    @ViewBuilder private func category(_ section: OverviewSection) -> some View {
+        switch section {
+        case .agents:
+            let scan = scope.delegates.searchScanID(for: scope.delegates.delegates, matching: query)
+            categoryList(section)
+                .searchable(text: $searchText, placement: .navigationBarDrawer(displayMode: .always), prompt: "Search agents")
+                .task(id: scan) {
+                    await searchPages(scope.delegates, kind: .delegates, scan: scan)
+                }
+        case .jobs:
+            let scan = scope.activity.searchScanID(for: scope.activity.jobs, matching: query)
+            categoryList(section)
+                .searchable(text: $searchText, placement: .navigationBarDrawer(displayMode: .always), prompt: "Search jobs")
+                .task(id: scan) {
+                    await searchPages(scope.activity, kind: .jobs, scan: scan)
+                }
+        case .links:
+            categoryList(section)
+                .searchable(text: $searchText, placement: .navigationBarDrawer(displayMode: .always), prompt: "Search saved links")
+        default:
+            categoryList(section)
+        }
+    }
+
+    private func categoryList(_ section: OverviewSection) -> some View {
+        ScrollViewReader { reader in
+            PaperList(.flat) { rows(for: section) }
+                .task(id: visibleTaskID) {
+                    guard let id = visibleTaskID else { return }
+                    await Task.yield()
+                    if !Task.isCancelled { reader.scrollTo(id, anchor: .center) }
+                }
+        }
             .scrollDismissesKeyboard(.interactively)
             .navigationTitle(Text(section.title))
             .navigationSubtitle(Text(verbatim: scope.title))
@@ -167,31 +229,30 @@ private struct OverviewPage: View {
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
                     Menu {
-                        ForEach(OverviewSection.allCases, id: \.self) { destination in
-                            Button {
-                                guard section != destination, let current = app.router.inspectorPath.indices.last else { return }
-                                app.router.inspectorPath[current] = .overview(ref: scope.ref, section: destination)
-                            } label: {
-                                Label {
-                                    Text(destination.title)
-                                } icon: {
-                                    Image(systemName: destination == section ? "checkmark" : destination.symbol)
-                                }
-                            }
-                            .accessibilityIdentifier("overview.jump.\(destination.rawValue)")
+                        OverviewSectionMenuItems(current: section, identifierPrefix: "overview.jump") { destination in
+                            guard section != destination, let current = app.router.inspectorPath.indices.last else { return }
+                            app.router.inspectorPath[current] = .overview(ref: scope.ref, section: destination)
                         }
                     } label: {
                         Label("Switch section", systemImage: "list.bullet")
                     }
                     .accessibilityIdentifier("overview.sections")
                 }
-                doneButton
+                closeButton
             }
     }
 
-    @ToolbarContentBuilder private var doneButton: some ToolbarContent {
-        ToolbarItem(placement: .confirmationAction) {
-            Button { app.router.dismissSheet() } label: { Label("Done", systemImage: "checkmark") }
+    private var visibleTaskID: Int? {
+        guard let taskID,
+              app.router.inspectorPath.last == .overview(ref: scope.ref, section: .tasks, taskID: taskID),
+              scope.tasks?.tasks?.contains(where: { $0.id == taskID }) == true
+        else { return nil }
+        return taskID
+    }
+
+    @ToolbarContentBuilder private var closeButton: some ToolbarContent {
+        ToolbarItem(placement: .topBarTrailing) {
+            Button("Close", systemImage: "xmark") { app.router.dismissSheet() }
                 .accessibilityIdentifier("sheet.overview.done")
         }
     }
@@ -205,15 +266,19 @@ private struct OverviewPage: View {
                     .foregroundStyle(Theme.inkSecondary)
                     .accessibilityIdentifier("overview.agent.unavailable")
             }
-            OverviewAgents(store: scope.delegates, canStop: scope.thread.model?.capabilities.stopSubagent == true) { ref in
+            OverviewAgents(store: scope.delegates, query: query, canStop: scope.thread.model?.capabilities.stopSubagent == true) { ref in
                 app.router.push(.delegate(ref: ref))
+            } searchStatus: { hasMatches in
+                searchStatus(scope.delegates.delegates, in: scope.delegates, hasMatches: hasMatches)
             }
-            collectionStatus(scope.delegates.delegates, empty: "No agents")
+            if !query.isActive { collectionStatus(scope.delegates.delegates, empty: "No agents") }
         case .jobs:
-            OverviewJobs(store: scope.activity) { row in
+            OverviewJobs(store: scope.activity, query: query) { row in
                 app.router.push(.jobLog(ownerRef: row.ownerRef, jobId: row.job.jobId))
+            } searchStatus: { hasMatches in
+                searchStatus(scope.activity.jobs, in: scope.activity, hasMatches: hasMatches)
             }
-            collectionStatus(scope.activity.jobs, empty: "No jobs")
+            if !query.isActive { collectionStatus(scope.activity.jobs, empty: "No jobs") }
         case .watches:
             OverviewWatches(scope: scope)
             collectionStatus(scope.activity.watches, empty: "No watches")
@@ -224,13 +289,17 @@ private struct OverviewPage: View {
                 } else if let tasks = store.tasks {
                     if tasks.isEmpty { message("No tasks") }
                 } else { loading }
-                if let tasks = store.tasks, !tasks.isEmpty { OverviewTasks(scope: scope, tasks: tasks) }
+                if let tasks = store.tasks, !tasks.isEmpty { OverviewTasks(scope: scope, tasks: tasks, taskID: taskID) }
             } else { threadStatus }
         case .links:
             if let model = scope.thread.model {
-                if model.sessionUrls.isEmpty { message("No saved links") }
-                else {
-                    OverviewLinks(notes: scope.notes, links: model.sessionUrls, writable: model.capabilities.sharedNotes)
+                let query = query
+                let links = query.isActive ? model.sessionUrls.filter(query.matches) : model.sessionUrls
+                if links.isEmpty {
+                    if query.isActive { message("No matching saved links").accessibilityIdentifier("overview.search.empty") }
+                    else { message("No saved links") }
+                } else {
+                    OverviewLinks(notes: scope.notes, links: links, writable: model.capabilities.sharedNotes)
                         .sessionMarkdownLinks(scope: scope)
                 }
             } else { threadStatus }
@@ -244,6 +313,36 @@ private struct OverviewPage: View {
             if let model = scope.thread.model {
                 OverviewAbout(model: model, scope: scope, host: host)
             } else { threadStatus }
+        }
+    }
+
+    private func searchPages(
+        _ store: SessionActivityStore, kind: ActivityCollectionKind, scan: SessionActivityStore.SearchScanID?
+    ) async {
+        guard !Task.isCancelled else { return }
+        finishedScan = nil
+        guard let scan else { return }
+        await store.loadRemaining(kind)
+        if !Task.isCancelled { finishedScan = scan }
+    }
+
+    @ViewBuilder private func searchStatus<Row>(
+        _ collection: ActivityCollection<Row>, in store: SessionActivityStore, hasMatches: Bool
+    ) -> some View {
+        let incomplete = collection.read.failure != nil || collection.read.unavailable || !collection.issues.isEmpty
+        if !incomplete && collection.complete && !collection.read.pending {
+            if !hasMatches {
+                message("No matches").accessibilityIdentifier("overview.search.empty")
+            }
+        } else if !incomplete && (collection.read.loading || collection.context == nil
+                    || (collection.hasMore && finishedScan != store.searchScanID(for: collection, matching: query))) {
+            ProgressView("Searching…")
+                .frame(maxWidth: .infinity)
+                .listRowSeparator(.hidden)
+                .accessibilityIdentifier("overview.search.loading")
+        } else {
+            message("Some search results may be missing")
+                .accessibilityIdentifier("overview.search.incomplete")
         }
     }
 

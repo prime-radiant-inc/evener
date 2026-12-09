@@ -158,3 +158,19 @@ func TestBuildBodyRefusesUndecodableClaimedRaster(t *testing.T) {
 		t.Fatalf("undecodable claimed raster error = %T %v, want *llm.ConfigurationError", err, err)
 	}
 }
+
+// A tool result with image data and no claimed media type reads as the image
+// default the tool layer applies, so a non-multimodal model must refuse it
+// exactly as it refuses a claimed raster: if the empty spelling stopped
+// classifying as an image, the image would be silently dropped instead.
+func TestBuildBodyGatesAnUnclaimedToolResultImageOnNonMultimodalModels(t *testing.T) {
+	t.Parallel()
+	req := llm.Request{Model: "gemini-x", Messages: []llm.Message{
+		{Role: llm.RoleAssistant, Content: []llm.ContentPart{{Kind: llm.ContentToolCall, ToolCall: &llm.ToolCallData{ID: "c1", Name: "shot", Arguments: []byte(`{}`)}}}},
+		{Role: llm.RoleTool, Content: []llm.ContentPart{{Kind: llm.ContentToolResult, ToolResult: &llm.ToolResultData{ToolCallID: "c1", Name: "shot", Content: "ok", ImageData: testPNG(t)}}}},
+	}}
+	_, err := (&Protocol{}).BuildBody(req, protoRes(nil))
+	if _, ok := errors.AsType[*llm.ConfigurationError](err); !ok {
+		t.Fatalf("unclaimed tool-result image on a non-multimodal model = %T %v, want *llm.ConfigurationError", err, err)
+	}
+}

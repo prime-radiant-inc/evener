@@ -75,6 +75,8 @@ enum ComposerWords {
     private static func unsupported(_ input: ComposerActions.UnsupportedInput) -> LocalizedStringResource {
         switch input {
         case .file: "This session can’t receive files. Remove the file to send the rest."
+        case .attachments:
+            "This harness accepts only text. Remove the attachments to send the rest."
         case .skill: "This session can’t use the selected skill. Remove it to send the rest."
         case .command: "This session can’t run the selected command. Remove it to send the rest."
         }

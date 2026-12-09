@@ -73,7 +73,11 @@ import { WarningBlock } from "./WarningItem";
 const CLASS = {
   line: requireClass(styles.line, "systemnoticeitem.module.css", "line"),
   quietYield: requireClass(styles.quietYield, "systemnoticeitem.module.css", "quietYield"),
-  quietYieldSummary: requireClass(styles.quietYieldSummary, "systemnoticeitem.module.css", "quietYieldSummary"),
+  quietYieldCommentary: requireClass(
+    styles.quietYieldCommentary,
+    "systemnoticeitem.module.css",
+    "quietYieldCommentary",
+  ),
   failure: requireClass(styles.failure, "systemnoticeitem.module.css", "failure"),
   failureIcon: requireClass(styles.failureIcon, "systemnoticeitem.module.css", "failureIcon"),
   failureText: requireClass(styles.failureText, "systemnoticeitem.module.css", "failureText"),
@@ -270,36 +274,22 @@ function FailureLine({ item, turn }: { item: ItemModel; turn: TurnModel }) {
   );
 }
 
-function QuietYieldLine({ item, sessionRef }: { item: ItemModel; sessionRef?: string }) {
+// QuietYieldLine is the quiet communicate({next:"log_quietly_and_end_turn"})
+// note, and it is a chat message, not a disclosure: the full note renders
+// as flat selectable prose, with any companion assistant prose demoted onto
+// the item rendered flat beneath it.
+function QuietYieldLine({ item }: { item: ItemModel }) {
   const words = systemEventWords(item);
-  const summary = words.label ?? words.text;
-  const context = useTranscriptRenderContext();
-  const disclosureScope = disclosureScopeForSession(context, sessionRef);
-  const disclosureKey = scopedDisclosureId(disclosureScope, item.id);
-  if (!words.rendersMarkdown) {
-    return (
-      <div className={CLASS.quietYield} data-testid="system-notice-line" data-message-body="">
-        <AgentMarkdown source={summary} />
-      </div>
-    );
-  }
+  const commentary = words.commentary;
   return (
-    <Disclosure
-      variant="quiet"
-      id={disclosureKey}
-      defaultOpen={false}
-      ignoreBaseline
-      data-testid="system-notice-quiet-yield"
-      summary={
-        <span className={CLASS.quietYieldSummary}>
-          <AgentMarkdown source={summary} />
-        </span>
-      }
-    >
-      <div className={CLASS.scaffoldBody} data-testid="system-notice-quiet-yield-body" data-message-body="">
-        <AgentMarkdown source={words.text} />
-      </div>
-    </Disclosure>
+    <div className={CLASS.quietYield} data-testid="system-notice-line" data-message-body="">
+      <AgentMarkdown source={words.text} />
+      {commentary !== undefined && (
+        <div className={CLASS.quietYieldCommentary} data-testid="system-notice-quiet-commentary" data-message-body="">
+          <AgentMarkdown source={commentary} />
+        </div>
+      )}
+    </div>
   );
 }
 
@@ -329,7 +319,7 @@ function SystemLine({
   if (isScaffoldItem(item)) return <ScaffoldDisclosure item={item} sessionRef={sessionRef} />;
   if (isRoundTimingsItem(item)) return <RoundTimingsLine item={item} />;
   if (item.eventKind === APPROVAL_DECISION_EVENT_KIND) return <ApprovalDecisionLine item={item} />;
-  if (isQuietYield(item)) return <QuietYieldLine item={item} sessionRef={sessionRef} />;
+  if (isQuietYield(item)) return <QuietYieldLine item={item} />;
   return <NoticeLine text={noticeText(item)} fallback={!systemEventWords(item).text} />;
 }
 

@@ -60,9 +60,9 @@ func diffNavigationSnapshots(key navigationResourceKey, baseVersion, currentVers
 		delta.Metadata = append(json.RawMessage(nil), current.Metadata...)
 	}
 	sort.Slice(delta.UpsertedEntities, func(i, j int) bool { return delta.UpsertedEntities[i].Key < delta.UpsertedEntities[j].Key })
-	sort.Strings(delta.RemovedEntityKeys)
+	slices.Sort(delta.RemovedEntityKeys)
 	sort.Slice(delta.UpsertedContainers, func(i, j int) bool { return delta.UpsertedContainers[i].Key < delta.UpsertedContainers[j].Key })
-	sort.Strings(delta.RemovedContainerKeys)
+	slices.Sort(delta.RemovedContainerKeys)
 	if err := delta.Validate(string(key.Kind)); err != nil {
 		return hubapi.NavigationDelta{}, err
 	}

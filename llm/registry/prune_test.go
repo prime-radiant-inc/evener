@@ -2,7 +2,7 @@ package registry
 
 import (
 	"reflect"
-	"sort"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -41,7 +41,7 @@ func TestPrunableTable_MatchesSpec(t *testing.T) {
 			t.Errorf("%s baseline = %v", proto, got)
 		}
 		paths := PrunablePaths(proto)
-		if !sort.StringsAreSorted(paths) || len(paths) != len(table) {
+		if !slices.IsSorted(paths) || len(paths) != len(table) {
 			t.Errorf("%s PrunablePaths = %v", proto, paths)
 		}
 	}
@@ -103,7 +103,7 @@ func TestPrune_RemovesOnlyFalsePaths(t *testing.T) {
 		}
 		body := fullBody(proto)
 		pruned := Prune(body, allFalse, ProtocolOpenAIChat)
-		if !sort.StringsAreSorted(pruned) {
+		if !slices.IsSorted(pruned) {
 			t.Errorf("%s: pruned list must be sorted: %v", proto, pruned)
 		}
 		for _, p := range PrunablePaths(proto) {

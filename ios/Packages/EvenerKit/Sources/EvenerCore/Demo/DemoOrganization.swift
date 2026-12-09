@@ -92,17 +92,18 @@ extension DemoWorld {
 
     func archivedList(_ params: ArchivedListParams) throws -> ArchivedListResponse {
         guard project(params.projectKey) != nil else { throw DemoWireError.invalidNavigationParams }
-        let rows = projectTier(params.projectKey, DemoNavigationName.archived).map(navigationRow)
+        let rows = projectTier(params.projectKey, DemoNavigationName.archived, sortKey: params.sortKey).map(navigationRow)
         let revision = String(navigation.revision(.project(params.projectKey)))
         if params.cursor.isEmpty, params.revision == revision {
-            return ArchivedListResponse(total: rows.count, catalog: params.catalog, revision: revision, unchanged: true)
+            return ArchivedListResponse(total: rows.count, catalog: params.catalog, sortKey: params.sortKey,
+                revision: revision, unchanged: true)
         }
         let offset = Int(params.cursor) ?? 0
         guard offset >= 0, offset <= rows.count else { throw DemoWireError.invalidNavigationParams }
         let page = Array(rows.dropFirst(offset).prefix(params.limit == 0 ? 50 : params.limit))
         let next = offset + page.count
         return ArchivedListResponse(sessions: try JSONValue(encoding: page),
-            nextCursor: next < rows.count ? String(next) : "", total: rows.count, catalog: params.catalog,
+            nextCursor: next < rows.count ? String(next) : "", total: rows.count, catalog: params.catalog, sortKey: params.sortKey,
             revision: revision)
     }
 }

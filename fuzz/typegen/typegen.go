@@ -15,7 +15,7 @@ import (
 	"encoding/json"
 	"maps"
 	"reflect"
-	"sort"
+	"slices"
 	"strings"
 
 	"pgregory.net/rapid"
@@ -151,7 +151,7 @@ func structSchema(t reflect.Type, overrides map[reflect.Type]map[string]any, vis
 	props := map[string]any{}
 	var required []string
 	collectFields(t, overrides, visited, props, &required)
-	sort.Strings(required)
+	slices.Sort(required)
 	return map[string]any{
 		"type":                 "object",
 		"properties":           props,

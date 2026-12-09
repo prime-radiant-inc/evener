@@ -1313,6 +1313,7 @@ func TestHubRPCRegistersExpectedHandlerSet(t *testing.T) {
 		appwire.MethodTurnSteer,
 		appwire.MethodTurnInterrupt,
 		appwire.MethodEvenerSandboxEscalationResolve,
+		appwire.MethodEvenerACPPermissionResolve,
 		appwire.MethodEvenerDelegateStop,
 		appwire.MethodEvenerJobsStop, // Manager stop surface.
 		appwire.MethodTurnQueue,
@@ -1403,6 +1404,9 @@ func TestHubRPCRegistersExpectedHandlerSet(t *testing.T) {
 		appwire.MethodEvenerDevicePairingCancel,
 
 		appwire.MethodEvenerHarnessesList,
+		appwire.MethodEvenerHarnessList,
+		appwire.MethodEvenerHarnessOptions,
+		appwire.MethodEvenerHarnessAction,
 		appwire.MethodEvenerCommandList,
 		appwire.MethodEvenerSpawnSlashCatalog,
 		appwire.MethodEvenerSettingsOverview,

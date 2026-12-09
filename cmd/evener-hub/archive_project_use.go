@@ -13,11 +13,19 @@ import (
 // after that decision. Navigation files an archived project's sessions as
 // archived whatever their own decision says, so without this a session
 // launched into an archived project is filed as archived at birth.
-func unarchiveProjectsUsedSinceNewSessions(archive *hubcore.ArchiveStore, snapshot navigationSnapshot) {
+// It reports the first archive read or write that failed, so the caller can
+// retry the reconcile instead of treating it as done — while still
+// completing the work that did not fail: one unreadable session or failing
+// write must not block other projects' unarchives.
+func unarchiveProjectsUsedSinceNewSessions(archive *hubcore.ArchiveStore, snapshot navigationSnapshot) error {
 	decisions, err := archive.DecisionStates()
-	if err != nil || len(decisions) == 0 {
-		return
+	if err != nil {
+		return err
 	}
+	if len(decisions) == 0 {
+		return nil
+	}
+	var firstErr error
 	roots := hubcore.NewRootIndex(snapshot.metas)
 	running := hubcore.RunningSubagentIDs(snapshot.live)
 	sessions := make([]hubcore.SessionProject, 0, len(snapshot.metas)+len(snapshot.live))
@@ -53,6 +61,12 @@ func unarchiveProjectsUsedSinceNewSessions(archive *hubcore.ArchiveStore, snapsh
 		}
 		meta, err := schema.LoadSessionMeta(live.StateDir, live.SessionID)
 		if err != nil {
+			// Remember the failure and keep reconciling: the unreadable
+			// session retries next wake (the caller leaves the gate
+			// unsettled), while other projects' unarchives still land.
+			if firstErr == nil {
+				firstErr = err
+			}
 			continue
 		}
 		if projectID == "" {
@@ -71,8 +85,13 @@ func unarchiveProjectsUsedSinceNewSessions(archive *hubcore.ArchiveStore, snapsh
 	for _, key := range hubcore.ProjectsToUnarchive(decisions, sessions) {
 		if _, err := archive.SetIfArchived(key.Source, key.Kind, key.ID, time.Now()); err != nil {
 			log.Info("unarchive project", "project", key.ID, "source", key.Source, "err", err)
+			if firstErr == nil {
+				firstErr = err
+			}
+			continue
 		}
 	}
+	return firstErr
 }
 
 // sessionProject fills the launch rule's inputs for one session.

@@ -51,6 +51,13 @@ let interactionToolNames: Set<String> = [
     "sandbox_escalation",
 ]
 
+/// A named tool call that stands in the transcript as an ordinary action: a
+/// question, an approval, a subagent launch and an indistinct call stay out.
+func isOrdinaryToolName(_ name: String?) -> Bool {
+    guard let name, !name.isEmpty else { return false }
+    return !interactionToolNames.contains(name) && !ownRowToolNames.contains(name)
+}
+
 private enum Decision {
     case item, intent, thinking, critical, hidden
 }
@@ -84,7 +91,7 @@ private func isInterruptMarker(_ item: ItemModel) -> Bool {
             || item.steeringKind == SteeringKind.interruptedSalvage.rawValue)
 }
 
-private let criticalSystemEventKinds:Set<ThreadItemEventKind> = [.error, .warning, .interrupted]
+private let criticalSystemEventKinds:Set<ThreadItemEventKind> = [.error, .warning, .interrupted, .turnUncertain]
 
 private func systemDecision(_ item: ItemModel, verbosity: TranscriptVerbosity) -> Decision {
     guard let kind = item.eventKind, !kind.rawValue.isEmpty, ThreadItemEventKind.allKnown.contains(kind) else {
@@ -113,6 +120,13 @@ private func decision(for item: ItemModel, in turn: TurnModel, verbosity: Transc
     if verbosity.chatOnly {
         if item.type == "userMessage" || item.type == "agentMessage" { return .item }
         if item.type == "steering", !isDaemonSteer(item) { return .critical }
+        // Chat keeps ordinary actions, folded into one quiet line. A failed
+        // call never joins that line, and a question or approval keeps its
+        // dedicated presentation.
+        if item.type == "commandExecution" {
+            guard isOrdinaryToolName(item.toolName) else { return .hidden }
+            return hasItemFailure(item) ? .critical : .intent
+        }
         return .hidden
     }
     if item.type == "userMessage" || item.type == "agentMessage" { return .item }

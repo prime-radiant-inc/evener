@@ -1,7 +1,5 @@
-Evener’s iPhone app is now written in Swift and requires iOS 27.1 or later.
+In Chat, tap the action count between messages to see what the agent did. Switch to Intent to read those actions by default. Tap any intent to open that call in place. Tools adds the command or target, Activity shows results, and Full includes recorded thinking.
 
-Before updating, reconnect the previous app and let queued messages reach their conversations. For a message marked “Delivery uncertain,” check the hub transcript and queue before sending it again. Copy remaining draft text and finish pending shares. If a draft has an unsent attachment, send it or keep the original file before closing the previous app.
+Open the sections menu on a conversation to jump straight to its agents, jobs, tasks, or other session details.
 
-The Swift app starts fresh on the phone. Pair your hubs again to see their sessions. If TestFlight already updated Evener and you need a message from the old queue, keep Evener installed. While build 0.3.36 is available, open Evener in TestFlight, choose Previous Builds, and install 0.3.36 over this build. If it opens to a blank screen, swipe Evener away in the App Switcher and reopen it. Open the same hub to check the queue. Return to the latest build after saving or confirming delivery.
-
-Open a session from the Board, follow a live reply, and inspect a tool result or an agent’s work. Try sharing a file into a draft, then background and reopen the app before sending it.
+Evener requires iOS 27.1 or later.

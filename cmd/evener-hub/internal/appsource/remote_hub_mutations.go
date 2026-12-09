@@ -123,26 +123,13 @@ type remoteNotSentError struct {
 func (e remoteNotSentError) Error() string   { return e.wire.Error() }
 func (e remoteNotSentError) Unwrap() []error { return []error{e.wire, e.cause} }
 
-// StartThread forwards thread/start, which the remote hub serves hub-scoped and
-// spawns on its own host. ThreadStartParams carries no ref, so its Harness field
-// is the controller's source selector and must not be forwarded verbatim: the
-// remote hub would look for a source named after this host and fail with
-// "spawn source is not available". It is rewritten to the remote hub's own
-// harness ("evener" resolves to the remote's "local" source, hubThreadStart),
-// mirroring hubModelListInner, which clears the selector before ListModels.
+// The controller consumes Source. Runtime selection belongs to the destination.
 func (s *RemoteHubSource) StartThread(ctx context.Context, params appwire.ThreadStartParams) (appwire.ThreadStartResponse, error) {
 	remote := params
-	remote.Harness = "evener"
-	// Source and a non-"evener" Harness are both controller-side routing hints:
-	// Source names this source in the controller's registry, and the remote
-	// hub's launchSourceID reads any non-"evener" Harness as a source id too.
-	// The remote hub would resolve either against its own registry, so neither
-	// may be forwarded: Source is cleared, and Harness is neutralized to the
-	// remote hub's own default. Leaving Harness set would re-route a start the
-	// controller already targeted at this host (Source=remote-a, Harness=remote-b
-	// would spawn on remote-b on the remote hub); the remote hub's own local
-	// spawn is the intended target.
 	remote.Source = ""
+	if remote.Harness == "" {
+		remote.Harness = "evener"
+	}
 	if params.ClientMutationID == "" {
 		var out appwire.ThreadStartResponse
 		if err := s.call(ctx, appwire.MethodThreadStart, remote, &out); err != nil {

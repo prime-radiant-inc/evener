@@ -95,6 +95,17 @@ struct LaunchRulesTests {
         #expect(block?.field == nil)
     }
 
+    @Test func holdsAConfinementAnInstalledHarnessCannotHonor() {
+        let block = startBlock(with { $0.acpConfinement = .readOnly })
+        #expect(block == .harnessConfinement(.readOnly))
+        #expect(block?.field == .access)
+        // It comes after everything the form itself can still fix.
+        #expect(startBlock(with {
+            $0.acpConfinement = .readOnly
+            $0.cwd = ""
+        }) == .needsProject)
+    }
+
     // MARK: Changing host
 
     @Test func keepsAProjectTheNewHostHas() {

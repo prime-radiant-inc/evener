@@ -33,8 +33,9 @@ public enum MarkdownLinks {
     }
 
     /// Inline prose in a message bubble, question or notice keeps the author's line breaks.
-    public static func inline(_ source: String) -> AttributedString {
-        let options = AttributedString.MarkdownParsingOptions(interpretedSyntax: .inlineOnlyPreservingWhitespace)
+    public static func inline(_ source: String, tracksSource: Bool = false) -> AttributedString {
+        let options = AttributedString.MarkdownParsingOptions(
+            interpretedSyntax: .inlineOnlyPreservingWhitespace, appliesSourcePositionAttributes: tracksSource)
         var text = (try? AttributedString(markdown: source, options: options)) ?? AttributedString(source)
         Autolinker.linkBareURLs(in: &text)
         return text

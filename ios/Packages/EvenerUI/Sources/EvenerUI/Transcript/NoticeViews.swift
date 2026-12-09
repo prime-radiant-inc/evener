@@ -100,10 +100,8 @@ private struct FoldingCaption: View {
                 Button(action: toggle) {
                     HStack(alignment: .firstTextBaseline, spacing: 5) {
                         words.caption
-                        Image(systemName: "chevron.right")
-                            .font(.system(.caption2, design: .default, weight: .semibold))
-                            .rotationEffect(.degrees(isOpen ? 90 : 0))
-                            .accessibilityHidden(true)
+                        (isOpen ? Text("Hide") : Text("Show"))
+                            .foregroundStyle(Theme.accentInk)
                     }
                     .textStyle(.caption)
                     .foregroundStyle(Theme.inkTertiary)
@@ -185,18 +183,44 @@ struct NotificationCard: View {
 
     /// The session's jobs, read while a watch's card names one.
     @State private var jobs: ActivityObservation?
+    @State private var watches: ActivityObservation?
+    @Environment(AppModel.self) private var app
 
     var body: some View {
         let words = NotificationWords(notification, watchedJob: watchedJobTitle)
-        CardBody(words: words, action: action, agentProse: notification.source == .delegate)
+        Group {
+            if isRoutineReport, let body = words.body, let action {
+                RoutineAgentReport(words: words, finding: body, openAgent: action)
+            } else {
+                CardBody(words: words, action: action, agentProse: notification.source == .delegate,
+                         sourceJob: notification.watchId != nil || words.match != nil ? sourceJob : nil,
+                         headerIdentifier: headerIdentifier)
+            }
+        }
         // A watch's notification names its job only by id; the session's
         // jobs say what it runs.
         .onAppear {
             if watchedJob != nil, jobs == nil { jobs = scope.activity.observe(.jobs) }
+            if notification.watchId != nil, (watchedJob != nil || words.match != nil), watches == nil {
+                watches = scope.activity.observe(.watches)
+            }
         }
         .onDisappear {
             jobs?.release()
             jobs = nil
+            watches?.release()
+            watches = nil
+        }
+    }
+
+    private var isRoutineReport: Bool {
+        guard notification.source == .delegate, notification.concerns.isEmpty,
+              notification.error == nil, notification.excerpt.isEmpty,
+              notification.structuredResult == nil, notification.structuredResultValid != false,
+              notification.tone == .neutral || notification.tone == .success else { return false }
+        switch notification.headline {
+        case .delegateUpdate, .delegateOutcome(.completed): return true
+        default: return false
         }
     }
 
@@ -205,6 +229,20 @@ struct NotificationCard: View {
     private var watchedJobTitle: String? {
         guard let watchedJob, case .job(let title) = scope.activity.watchSubject(watchedJob) else { return nil }
         return title
+    }
+
+    private var headerIdentifier: String {
+        if case .outputMatched = notification.headline { return "transcript.watch.match" }
+        guard notification.watchId != nil else { return "transcript.card" }
+        if case .watchProgress = notification.headline { return "transcript.watch.progress" }
+        return "transcript.watch.notification"
+    }
+
+    private var watchRow: WatchRow? {
+        guard let id = notification.watchId, let watch = scope.activity.watches.rows.first(where: {
+            $0.receiverRef == scope.ref && $0.watch.id == id
+        }) else { return nil }
+        return WatchRow(watch)
     }
 
     /// The job a watch's card is about, when it is one of the session's.
@@ -227,8 +265,78 @@ struct NotificationCard: View {
             guard let job = notification.jobId, job != "self" else { return nil }
             return { openJob(job) }
         case .watch, .watchSend, .observerCallback:
-            return nil
+            if let id = notification.watchId {
+                return { app.router.openWatch(id, receiverRef: scope.ref) }
+            }
+            if case .outputMatched = notification.headline { return nil }
+            return sourceJob
         }
+    }
+
+    private var sourceJob: (() -> Void)? {
+        guard let id = watchedJob else { return nil }
+        let knownJob = scope.activity.jobs.rows.first { $0.jobId == id }
+        if id.hasPrefix("job_"), let watch = watchRow?.watch,
+           watch.watch.source == id, !watch.sourceRef.isEmpty {
+            return { app.router.push(.jobLog(ownerRef: watch.sourceRef, jobId: id)) }
+        }
+        if let owner = knownJob?.ownerRef, !owner.isEmpty {
+            return { app.router.push(.jobLog(ownerRef: owner, jobId: id)) }
+        }
+        guard let link = SessionEntityLink(id), case .job = link else { return nil }
+        return { Task { await app.router.open(link, from: scope) } }
+    }
+}
+
+/// The finding stays beside its parent reply. The agent and the original report
+/// are separate destinations so reading the evidence preserves the parent's position.
+private struct RoutineAgentReport: View {
+    let words: NotificationWords
+    let finding: String
+    let openAgent: () -> Void
+    @State private var expanded = false
+    @State private var content = MarkdownContent()
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack(spacing: 4) {
+                Button(action: openAgent) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        HStack(alignment: .firstTextBaseline, spacing: 6) {
+                            Text(verbatim: words.title).textStyle(.rowTitle).foregroundStyle(Theme.accentInk)
+                            words.outcome.textStyle(.caption).foregroundStyle(Theme.inkSecondary)
+                        }
+                        if !expanded {
+                            Text(verbatim: String(MarkdownLinks.inline(String(finding.prefix(512))).characters))
+                                .textStyle(.supporting)
+                                .foregroundStyle(Theme.inkSecondary).lineLimit(1)
+                        }
+                    }
+                    .frame(maxWidth: .infinity, minHeight: Metrics.minimumTarget, alignment: .leading)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(CardButtonStyle())
+                .accessibilityHint("Opens the agent transcript")
+                .accessibilityIdentifier("transcript.agentReport")
+                Button {
+                    expanded.toggle()
+                } label: {
+                    Image(systemName: expanded ? "text.justify.left" : "doc.text")
+                        .frame(width: Metrics.minimumTarget, height: Metrics.minimumTarget)
+                }
+                .foregroundStyle(Theme.inkSecondary)
+                .accessibilityLabel(expanded ? Text("Collapse report") : Text("Read full report"))
+                .accessibilityIdentifier("transcript.reportDetail")
+            }
+            if expanded {
+                MarkdownView(content, compactHeadings: true)
+                    .environment(\.wrapsToolContent, true)
+                    .accessibilityElement(children: .contain)
+                    .accessibilityIdentifier("transcript.reportText")
+                    .task(id: finding) { await content.update(finding, isStreaming: false).value }
+            }
+        }
+        .multilineTextAlignment(.leading)
     }
 }
 
@@ -236,6 +344,8 @@ private struct CardBody: View {
     let words: NotificationWords
     let action: (() -> Void)?
     let agentProse: Bool
+    let sourceJob: (() -> Void)?
+    let headerIdentifier: String
 
     var body: some View {
         if let action, agentProse {
@@ -252,12 +362,19 @@ private struct CardBody: View {
         let shape = RoundedRectangle(cornerRadius: 16, style: .continuous)
         return VStack(alignment: .leading, spacing: 8) {
             if let action {
-                Button(action: action) { header.frame(minHeight: Metrics.minimumTarget).contentShape(Rectangle()) }
+                Button(action: action) {
+                    header.frame(maxWidth: .infinity, minHeight: Metrics.minimumTarget, alignment: .leading)
+                        .contentShape(Rectangle())
+                }
                     .buttonStyle(CardButtonStyle())
                     .accessibilityElement(children: .combine)
-                    .accessibilityIdentifier("transcript.card")
+                    .accessibilityHint(words.match != nil ? Text("Opens watch details") : Text(""))
+                    .accessibilityIdentifier(headerIdentifier)
             } else {
-                header.accessibilityElement(children: .combine).accessibilityIdentifier("transcript.card")
+                header.accessibilityElement(children: .combine).accessibilityIdentifier(headerIdentifier)
+            }
+            if let match = words.match {
+                WatchMatchDetails(match: match)
             }
             if let body = words.body {
                 Group {
@@ -278,6 +395,22 @@ private struct CardBody: View {
                     .foregroundStyle(Theme.inkSecondary)
                     .lineLimit(6)
             }
+            if let sourceJob {
+                Button(action: sourceJob) {
+                    Label {
+                        words.match?.subject.map { Text(verbatim: $0) }
+                            ?? (words.match != nil ? Text("Source job") : Text("Open source job"))
+                    } icon: {
+                        Image(systemName: "terminal")
+                    }
+                    .textStyle(.caption)
+                    .frame(minHeight: Metrics.minimumTarget)
+                }
+                .accessibilityHint(Text("Opens the source job log"))
+                .accessibilityIdentifier("transcript.watch.sourceJob")
+            } else if let subject = words.match?.subject {
+                Text(verbatim: subject).textStyle(.caption).foregroundStyle(Theme.inkSecondary)
+            }
         }
         .multilineTextAlignment(.leading)
         .padding(14)
@@ -287,20 +420,28 @@ private struct CardBody: View {
         .contentShape(shape)
     }
 
-    private var header: some View {
-        ViewThatFits(in: .horizontal) {
-            HStack(alignment: .firstTextBaseline, spacing: 8) {
-                title
-                outcome
-                Spacer(minLength: 8)
-                chevron
+    @ViewBuilder private var header: some View {
+        if words.match != nil {
+            HStack(alignment: .firstTextBaseline) {
+                Text(verbatim: words.title).textStyle(.rowTitle).foregroundStyle(Theme.ink)
+                if action != nil {
+                    Spacer()
+                    Text("View watch").textStyle(.caption).foregroundStyle(Theme.accentInk)
+                }
             }
-            VStack(alignment: .leading, spacing: 2) {
-                title
+        } else {
+            ViewThatFits(in: .horizontal) {
                 HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    title
                     outcome
-                    Spacer(minLength: 0)
-                    chevron
+                    Spacer(minLength: 8)
+                }
+                VStack(alignment: .leading, spacing: 2) {
+                    title
+                    HStack(alignment: .firstTextBaseline, spacing: 8) {
+                        outcome
+                        Spacer(minLength: 0)
+                    }
                 }
             }
         }
@@ -314,7 +455,7 @@ private struct CardBody: View {
                 .accessibilityHidden(true)
             Text(verbatim: words.title)
                 .textStyle(.rowTitle)
-                .foregroundStyle(Theme.ink)
+                .foregroundStyle(action == nil ? Theme.ink : Theme.accentInk)
                 .lineLimit(2)
         }
     }
@@ -328,13 +469,67 @@ private struct CardBody: View {
         }
     }
 
-    @ViewBuilder private var chevron: some View {
-        if action != nil {
-            Image(systemName: "chevron.right")
-                .font(.system(.caption, design: .default, weight: .semibold))
-                .foregroundStyle(Theme.inkTertiary)
-                .accessibilityHidden(true)
+}
+
+private struct WatchMatchDetails: View {
+    let match: NotificationWords.WatchMatch
+
+    var body: some View {
+        let matched = match.text.map { String(ANSI.attributedString($0).characters) }
+        let excerpt = match.excerpt.map { String(ANSI.attributedString($0).characters) }
+        if let matched, !matched.isEmpty {
+            if let excerpt, let range = excerpt.range(of: matched) {
+                outputText(Text(highlightedOutput(excerpt, match: range)))
+            } else {
+                outputText(Text(verbatim: matched).bold())
+                if let excerpt, !excerpt.isEmpty { excerptText(excerpt) }
+            }
+        } else {
+            Text("Matched text unavailable")
+                .textStyle(.caption)
+                .foregroundStyle(Theme.inkSecondary)
+                .accessibilityIdentifier("transcript.watch.matchUnavailable")
+            if let excerpt, !excerpt.isEmpty { excerptText(excerpt) }
         }
+        if let message = match.message {
+            SessionMarkdownText(message, style: .supporting)
+                .textSelection(.enabled)
+                .accessibilityIdentifier("transcript.watch.message")
+        }
+        if let note = match.note {
+            Text(verbatim: note)
+                .textStyle(.supporting)
+                .foregroundStyle(Theme.inkSecondary)
+                .lineLimit(3)
+                .accessibilityIdentifier("transcript.watch.note")
+        }
+    }
+
+    private func highlightedOutput(_ excerpt: String, match: Range<String.Index>) -> AttributedString {
+        let left = excerpt[..<match.lowerBound]
+        let right = excerpt[match.upperBound...]
+        let before = left.suffix(120).split(separator: "\n", omittingEmptySubsequences: false)
+            .suffix(2).joined(separator: "\n")
+        let after = right.prefix(320)
+        var output = AttributedString((before.count < left.count ? "…" : "") + before)
+        var emphasis = AttributedString(String(excerpt[match]))
+        emphasis.inlinePresentationIntent = .stronglyEmphasized
+        output.append(emphasis)
+        output.append(AttributedString(String(after) + (after.endIndex < right.endIndex ? "…" : "")))
+        return output
+    }
+
+    private func excerptText(_ excerpt: String) -> some View {
+        outputText(Text(verbatim: excerpt), identifier: "transcript.watch.outputExcerpt")
+    }
+
+    private func outputText(_ text: Text, identifier: String = "transcript.watch.matchedOutput") -> some View {
+        text.textStyle(.code)
+            .foregroundStyle(Theme.ink)
+            .lineLimit(6)
+            .textSelection(.enabled)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .accessibilityIdentifier(identifier)
     }
 }
 

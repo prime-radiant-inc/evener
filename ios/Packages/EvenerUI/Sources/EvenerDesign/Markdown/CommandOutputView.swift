@@ -13,6 +13,7 @@ public struct CommandOutputView: View {
     private let command: String?
     private let exitStatus: Int?
     private let surface: BlockSurfaceStyle
+    private let title: LocalizedStringResource?
 
     @State private var isExpanded = false
     @Environment(\.blocksShowEveryLine) private var showsEveryLine
@@ -22,21 +23,39 @@ public struct CommandOutputView: View {
     ///   - command: The command line that printed it, shown in the header.
     ///   - exitStatus: The command's exit status, shown in the header when
     ///     given. Leave it nil while the command runs.
-    public init(_ output: TerminalOutput, command: String? = nil, exitStatus: Int? = nil, surface: BlockSurfaceStyle = .inset) {
+    ///   - title: A section heading for full output on a page with its own Copy action.
+    public init(_ output: TerminalOutput, command: String? = nil, exitStatus: Int? = nil, surface: BlockSurfaceStyle = .inset,
+                title: LocalizedStringResource? = nil) {
         self.output = output
         self.command = command
         self.exitStatus = exitStatus
         self.surface = surface
+        self.title = title
     }
 
     public var body: some View {
+        if let title {
+            VStack(alignment: .leading, spacing: 8) {
+                Text(title)
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(Theme.inkSecondary)
+                    .accessibilityAddTraits(.isHeader)
+                MonospacedLines(text: Text(AttributedString(terminalLines: output.lines)), inset: false)
+            }
+        } else {
+            block
+        }
+    }
+
+    private var block: some View {
         let lineCount = output.lines.count
         let isLong = lineCount > BlockMetrics.lineLimit && !showsEveryLine
         let shown = isLong && !isExpanded ? output.lines.prefix(BlockMetrics.previewLines) : output.lines[...]
-        BlockSurface(
+        let hasLabel = command != nil || exitStatus != nil
+        return BlockSurface(
             copies: output.plainText,
             copyLabel: LocalizedStringResource("Copy output", comment: "Button on a block of command output: copies the output."),
-            hasLabel: command != nil || exitStatus != nil,
+            hasLabel: hasLabel,
             hiddenLineCount: lineCount - shown.count,
             lineCount: lineCount,
             style: surface,
@@ -46,7 +65,7 @@ public struct CommandOutputView: View {
         } content: {
             MonospacedLines(
                 text: Text(AttributedString(terminalLines: shown)),
-                clearsCopyControl: command == nil && exitStatus == nil
+                clearsCopyControl: !hasLabel
             )
         }
     }

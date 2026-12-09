@@ -58,6 +58,13 @@
   font-family: var(--font-mono);
 }
 
+/* Operational figures (a timestamp, an age, a count) stay on the sans face
+   and align by tabular figures - the faces law never buys alignment by
+   switching a readable figure to the mono face. */
+.tabular {
+  font-variant-numeric: tabular-nums;
+}
+
 .muted {
   color: var(--ink-mid);
 }

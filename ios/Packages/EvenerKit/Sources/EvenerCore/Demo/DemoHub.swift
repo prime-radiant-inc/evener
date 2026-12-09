@@ -188,6 +188,8 @@ public enum DemoSessionAlias: String, Sendable, CaseIterable {
     case failed
     /// A long conversation that shows everything a transcript can hold.
     case long
+    /// A stopped top-level conversation in the project's recent history.
+    case ended
 
     /// The project and title the session is created with, which make its id.
     var identity: (project: DemoProject, title: String) {
@@ -197,6 +199,7 @@ public enum DemoSessionAlias: String, Sendable, CaseIterable {
         case .approval: (DemoProjects.ledgerline, "Regenerate the billing API client")
         case .failed: (DemoProjects.orchard, "Move the scheduler onto the new job queue")
         case .long: (DemoProjects.harbor, "Fix dead-letter replays that drop signatures")
+        case .ended: (DemoProjects.harbor, "Write the receiver signing guide")
         }
     }
 }
@@ -243,4 +246,10 @@ public enum DemoScenario: Sendable, CaseIterable {
     /// The standard projects and history with nothing running and nothing
     /// waiting.
     case idle
+    /// Holds a working turn and has a conversation with simultaneous approvals.
+    case approvalTesting
+    /// A pending approval with a follow-up waiting behind the current turn.
+    case queuedApproval
+    /// An idle conversation with its delegates split across pages.
+    case pagedActivity
 }

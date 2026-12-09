@@ -126,7 +126,7 @@ struct InlineAgentResolver {
         return String(ref[..<colon]) + String(child.dropFirst("local".count))
     }
 
-    fileprivate func jobAgent(_ row: JSONValue?) -> InlineAgent? {
+    func jobAgent(_ row: JSONValue?) -> InlineAgent? {
         guard row?["type"]?.stringValue == "delegate" else { return nil }
         let child = recordedChildRef(row?["transcript_ref"]?.stringValue)
         return agent(id: row?["id"]?.stringValue, ref: child,

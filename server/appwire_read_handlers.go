@@ -5,7 +5,7 @@ import (
 	"context"
 	"io"
 	"os"
-	"sort"
+	"slices"
 	"strings"
 	"time"
 
@@ -24,27 +24,31 @@ const transcriptHeaderReadBufferBytes = 64 * 1024
 
 func (s *Server) registerAppWireHandlers() {
 	router := s.appServer.Router()
-	s.registerSessionActivityHandlers()
+	appserver.HandleTyped(router, appwire.MethodEvenerACPPermissionResolve, s.handleAppACPPermissionResolve)
 	appserver.HandleTyped(router, appwire.MethodThreadList, s.handleAppThreadList)
 	appserver.HandleThreadHistory(router, s.handleAppThreadRead, s.handleAppThreadTurnsList)
 	appserver.HandleTyped(router, appwire.MethodThreadHistoryItemsFetch, s.handleAppThreadHistoryItemsFetch)
 	appserver.HandleTyped(router, appwire.MethodThreadUnsubscribe, s.handleAppThreadUnsubscribe)
 	appserver.HandleTyped(router, appwire.MethodTurnStart, s.handleAppTurnStart)
+	appserver.HandleTyped(router, appwire.MethodTurnInterrupt, s.handleAppTurnInterrupt)
+	appserver.HandleTyped(router, appwire.MethodThreadShutdown, s.handleAppThreadShutdown)
+	appserver.HandleTyped(router, appwire.MethodEvenerMutationStatus, s.handleAppMutationStatus)
+	if s.acpHarness != "" {
+		return
+	}
+	s.registerSessionActivityHandlers()
 	appserver.HandleTyped(router, appwire.MethodTurnSteer, s.handleAppTurnSteer)
 	appserver.HandleTyped(router, appwire.MethodEvenerSandboxEscalationResolve, s.handleAppSandboxEscalationResolve)
 	appserver.HandleTyped(router, appwire.MethodEvenerDelegateStop, s.handleAppDelegateStop)
 	appserver.HandleTyped(router, appwire.MethodEvenerJobsStop, s.handleAppJobsStop)
-	appserver.HandleTyped(router, appwire.MethodTurnInterrupt, s.handleAppTurnInterrupt)
 	appserver.HandleTyped(router, appwire.MethodTurnQueue, s.handleAppTurnQueue)
 	appserver.HandleTyped(router, appwire.MethodTurnDrainAsSteer, s.handleAppTurnDrainAsSteer)
 	appserver.HandleTyped(router, appwire.MethodTurnPromoteQueuedAsSteer, s.handleAppTurnPromoteQueuedAsSteer)
 	appserver.HandleTyped(router, appwire.MethodTurnCancelQueued, s.handleAppTurnCancelQueued)
-	appserver.HandleTyped(router, appwire.MethodEvenerMutationStatus, s.handleAppMutationStatus)
 	appserver.HandleTyped(router, appwire.MethodGoalSet, s.handleAppGoalSet)
 	appserver.HandleTyped(router, appwire.MethodNotesHumanSet, s.handleAppNotesHumanSet)
 	appserver.HandleTyped(router, appwire.MethodUrlsRemove, s.handleAppUrlsRemove)
 	appserver.HandleTyped(router, appwire.MethodThreadCompactStart, s.handleAppThreadCompactStart)
-	appserver.HandleTyped(router, appwire.MethodThreadShutdown, s.handleAppThreadShutdown)
 	appserver.HandleTyped(router, appwire.MethodEvenerDaemonStatus, s.handleAppDaemonStatus)
 	appserver.HandleTyped(router, appwire.MethodEvenerDaemonRetire, s.handleAppDaemonRetire)
 	appserver.HandleTyped(router, appwire.MethodEvenerDaemonIdleTimeoutSet, s.handleAppDaemonIdleTimeoutSet)
@@ -98,7 +102,7 @@ func (s *Server) handleAppThreadList(_ context.Context, params appwire.ThreadLis
 	for id := range s.appDescendants {
 		ids = append(ids, id)
 	}
-	sort.Strings(ids)
+	slices.Sort(ids)
 	for _, id := range ids {
 		projection := s.appDescendants[id]
 		thread := projection.thread

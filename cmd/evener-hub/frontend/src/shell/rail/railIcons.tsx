@@ -27,6 +27,15 @@ export const STROKE = {
 
 const CONTROL_ICON = { ...ICON, className: symbolStyles.symbol };
 
+export function WatchGlyph({ className, testId }: { className?: string; testId?: string }) {
+  return (
+    <svg data-testid={testId} className={className} {...ICON} aria-hidden="true" focusable="false">
+      <circle cx="8" cy="8" r="6.25" {...STROKE} />
+      <path d="M8 4.5V8l2.5 1.5" {...STROKE} />
+    </svg>
+  );
+}
+
 export function HostGlyph({ className = symbolStyles.symbol, testId }: { className?: string; testId?: string }) {
   return (
     <svg data-testid={testId} className={className} {...ICON} aria-hidden="true" focusable="false">

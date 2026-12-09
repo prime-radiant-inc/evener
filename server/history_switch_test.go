@@ -8,7 +8,6 @@ import (
 	"path/filepath"
 	"reflect"
 	"slices"
-	"sort"
 	"strings"
 	"sync"
 	"testing"
@@ -376,7 +375,7 @@ func describeItems(items map[string]appwire.ThreadItem) string {
 	for key, item := range items {
 		keys = append(keys, key+"="+item.Type+"@"+strings.TrimSpace(item.Text))
 	}
-	sort.Strings(keys)
+	slices.Sort(keys)
 	return strings.Join(keys, "\n        ")
 }
 

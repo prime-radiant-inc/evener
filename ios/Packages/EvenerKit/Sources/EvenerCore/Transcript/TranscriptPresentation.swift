@@ -1,3 +1,4 @@
+import AppWire
 import AppWireTypes
 import EvenerMarkdown
 import Foundation
@@ -12,6 +13,8 @@ public struct TranscriptFind: Hashable, Sendable {
     public var matches: [String] { results.map(\.id.block) }
     /// The match the person is on, as an index into `matches`.
     public var current: Int?
+    /// These calls follow the reader's choice instead of this query's automatic reveal.
+    fileprivate var manuallyToggledCalls: Set<String> = []
 
     /// The block the person is on.
     public var currentBlockID: String? {
@@ -43,11 +46,39 @@ public final class TranscriptPresentation {
     /// Find, while it is open.
     public private(set) var find: TranscriptFind?
     public private(set) var resultReveals = 0
+    public private(set) var boardHitAnchor: String?
+    public private(set) var readingPassage: TranscriptMatch?
+    public var boardHitScrollID: String? { readingPassage?.anchor ?? boardHitAnchor }
+    public private(set) var boardHitReveals = 0
+    public private(set) var boardHitUnavailable = false
+    public var isSeekingBoardHit: Bool { boardHit != nil }
+    public private(set) var boardHitDiagnostic = ""
+    public var showingLocatedHistory: Bool { locatedHistory != nil }
+    public var locatedHistoryHasEarlier: Bool { locatedHistory?.olderCursor.isEmpty == false }
+    public var locatedHistoryHasLater: Bool {
+        guard let locatedHistory else { return false }
+        guard let latest = thread.model?.history?.turns.last?.items.last?.position else { return true }
+        return comparePositions(locatedHistory.tail.position, latest) == .orderedAscending
+    }
+    public private(set) var loadingLocatedHistory = false
+    public private(set) var locatedHistoryFailed = false
+    private var locatedHistory: IndexedTranscriptWindow?
+    @ObservationIgnored private var locatedHistoryLoad: Task<Void, Never>?
+    @ObservationIgnored private var liveReadingPlace: (block: String?, following: Bool)?
+    private var boardHit: SearchHit?
+    @ObservationIgnored private var boardHitQuery = ""
+    @ObservationIgnored private var boardHitLoad: Task<Void, Never>?
+    @ObservationIgnored private var boardHitRequest = 0
+    @ObservationIgnored private var boardHitIncarnation: String?
+    @ObservationIgnored private var boardHitReader: (name: String, release: @MainActor () -> Void)?
+    @ObservationIgnored private var boardHitCursors: Set<String> = []
+    @ObservationIgnored private var boardHitCursor: String?
+    @ObservationIgnored private var locatedHistoryAttempt: ThreadStore.IndexedHistoryIdentity?
     public private(set) var searchingEarlier = false
     private var hasUndownloadedHistory: Bool { thread.model?.olderCursor != nil || !unreadBodyPositions.isEmpty }
-    public var canSearchEarlier: Bool { thread.isConnectionReady && hasUndownloadedHistory }
+    public var canSearchEarlier: Bool { !showingLocatedHistory && thread.isConnectionReady && hasUndownloadedHistory }
     public var earlierSearchIncomplete: Bool {
-        searchFailed || thread.model == nil || thread.model?.olderFrontier == .unknown
+        showingLocatedHistory || searchFailed || thread.model == nil || thread.model?.olderFrontier == .unknown
             || (!thread.isConnectionReady && hasUndownloadedHistory)
     }
     private var searchFailed = false
@@ -69,7 +100,6 @@ public final class TranscriptPresentation {
     @ObservationIgnored private let transcript: SessionTranscript
     @ObservationIgnored private let thread: ThreadStore
     @ObservationIgnored private var replies: [String: Reply] = [:]
-    @ObservationIgnored private var summaries: [String: (steps: [TranscriptRow], summary: RunSummary)] = [:]
     /// Disclosures the person toggled away from the preset's default.
     @ObservationIgnored private var opened: Set<String> = []
     public private(set) var arrangedVerbosity: TranscriptVerbosity?
@@ -112,7 +142,8 @@ public final class TranscriptPresentation {
     }
     private var viewportBodies: [String: BodyDemand] = [:]
     public func visibleDemand(for blockIDs: [String]) -> [BodyDemand] {
-        guard find == nil, thread.canReadBodies else { return [] }
+        // Typing in Find can reveal an outline match. It searches downloaded text only.
+        guard !showingLocatedHistory, find == nil, thread.canReadBodies else { return [] }
         return blockIDs.compactMap { viewportBodies[$0] }
     }
 
@@ -120,11 +151,54 @@ public final class TranscriptPresentation {
         try? await thread.hydrateBodies(at: demand.map(\.position))
     }
 
-    /// Opens what the block folds, or folds it again: a long run, a thought,
-    /// a notice that holds text.
+    /// Opens what the block folds, or folds it again: an action group, a
+    /// thought, a notice that holds text.
     public func toggle(_ blockID: String) {
-        if opened.remove(blockID) == nil { opened.insert(blockID) }
+        clearMembers(of: blockID)
+        if find != nil, let isOpen = blocks.first(where: { $0.id == blockID })?.callDetailsOpen {
+            find?.manuallyToggledCalls.insert(blockID)
+            let wantsOpen = !isOpen
+            if wantsOpen != transcript.verbosity.stepDetailsOpenByDefault { opened.insert(blockID) }
+            else { opened.remove(blockID) }
+        } else if opened.remove(blockID) == nil {
+            opened.insert(blockID)
+        }
         arrange()
+        // Opening this disclosure requests its evidence. An automatic Find match does not.
+        if find != nil, !showingLocatedHistory, thread.canReadBodies, let body = viewportBodies[blockID] {
+            Task { await hydrateVisible([body]) }
+        }
+    }
+
+    /// Collapsing a group hides its calls; reopening starts them folded. Only
+    /// the calls the group's count names are its members, so a standalone step
+    /// that follows a closed group keeps its own disclosure.
+    private func clearMembers(of blockID: String) {
+        opened = Self.openedAfterClearingMembers(of: blockID, in: blocks, opened: opened)
+    }
+
+    static func openedAfterClearingMembers(
+        of blockID: String, in blocks: [TranscriptBlock], opened: Set<String>
+    ) -> Set<String> {
+        guard let index = blocks.firstIndex(where: { $0.id == blockID }),
+              case .actionGroup(let count, true) = blocks[index].content
+        else { return opened }
+        var opened = opened
+        var cleared = 0
+        var next = index + 1
+        while next < blocks.count, cleared < count {
+            switch blocks[next].content {
+            case .step:
+                opened.remove(blocks[next].id)
+                cleared += 1
+            case .warning:
+                break
+            default:
+                return opened
+            }
+            next += 1
+        }
+        return opened
     }
 
     // MARK: Where the person is reading
@@ -134,7 +208,10 @@ public final class TranscriptPresentation {
     /// transcript saved, else the first block of the row it saved, else the first reply they have not seen
     /// when the transcript says to open there.
     public var startBlockID: String? {
-        if let selected = find?.selected, place == selected.id.block { return selected.anchor }
+        if let passage = find?.selected ?? readingPassage, place == passage.id.block,
+           blocks.contains(where: { $0.id == passage.id.block }) {
+            return passage.anchor
+        }
         if let place, blocks.contains(where: { $0.id == place }) { return place }
         if let key = transcript.readingAnchor {
             let saved = transcript.readingBlock
@@ -149,7 +226,9 @@ public final class TranscriptPresentation {
 
     /// The person reached the live end.
     public func reachedEnd() {
+        guard !showingLocatedHistory else { return }
         place = nil
+        readingPassage = nil
         transcript.readingAnchor = nil
         endWhenLeft = nil
         if !isFollowing { isFollowing = true }
@@ -166,12 +245,14 @@ public final class TranscriptPresentation {
     /// The person stopped scrolling with this block at the top, away from
     /// the live end. The place is saved, so it outlives the session's scope.
     public func settled(on blockID: String) {
-        if let selected = find?.selected, blockID == selected.anchor || blockID == selected.anchor + "-after" {
+        if let selected = find?.selected ?? readingPassage, selected.containsAnchor(blockID) {
             settled(on: selected.id.block)
             return
         }
         guard let index = blocks.firstIndex(where: { $0.id == blockID }) else { return }
         place = blockID
+        if readingPassage?.id.block != blockID { readingPassage = nil }
+        guard !showingLocatedHistory else { return }
         // A block no row stands behind is saved as the row above it.
         if let above = blocks[...index].last(where: { $0.rowKey != nil }) {
             transcript.setReadingPlace(row: above.rowKey, block: above.id)
@@ -182,14 +263,360 @@ public final class TranscriptPresentation {
 
     /// Opens Find with no words yet.
     public func beginFind() {
+        cancelBoardHit()
+        boardHitAnchor = nil
+        readingPassage = nil
         if find == nil { find = TranscriptFind(query: "", results: [], current: nil) }
+    }
+
+    /// Publishes a jump only for the indexed item, regardless of its depth.
+    public func revealBoardHit(_ hit: SearchHit, query: String) {
+        cancelBoardHit()
+        leaveLocatedHistory()
+        locatedHistoryAttempt = nil
+        boardHitDiagnostic = ""
+        boardHitAnchor = nil
+        readingPassage = nil
+        boardHit = hit
+        boardHitQuery = query
+        if find != nil { endFind(keepingPassage: false) }
+        arrange()
+    }
+
+    public func cancelBoardHit() {
+        guard boardHit != nil || boardHitLoad != nil || boardHitUnavailable else { return }
+        boardHitRequest += 1
+        stopBoardHitPaging()
+        boardHitLoad?.cancel()
+        boardHitLoad = nil
+        boardHit = nil
+        boardHitQuery = ""
+        boardHitCursors.removeAll()
+        boardHitCursor = nil
+        boardHitIncarnation = nil
+        boardHitUnavailable = false
+    }
+
+    private func continueBoardHit() {
+        guard let hit = boardHit, isReady else { return }
+        // Cached rows can render while the latest read verifies their
+        // identity. Wait for it before using them or spending a position probe.
+        if !showingLocatedHistory, thread.isReading {
+            noteBoardHit("waiting-for-read")
+            return
+        }
+        if let history = thread.model?.history, history.isLive, let incarnation = history.incarnation {
+            if let previous = boardHitIncarnation, previous != incarnation {
+                noteBoardHit("incarnation-changed")
+                unavailableBoardHit()
+                return
+            }
+            boardHitIncarnation = incarnation
+        }
+        let items = readingTurns?.lazy.flatMap(\.items)
+        let terms = [boardHitQuery] + hit.snippet.filter(\.match).map(\.text)
+        let source = items?.first { $0.transcriptKey == hit.transcriptKey }
+        if let source, source.bodyOmitted == true, let position = source.position {
+            stopBoardHitPaging()
+            hydrateBoardHit(at: position)
+            return
+        }
+        let candidates = blocks.filter {
+            $0.rowKey == hit.transcriptKey || (source?.position != nil && $0.position == source?.position)
+        }
+        let match = terms.lazy.filter { !$0.isEmpty }.compactMap { term in
+            candidates.lazy.compactMap { TranscriptMatch.occurrences(of: term, in: $0).first }.first
+        }.first
+        if let blockID = match?.id.block ?? candidates.first?.id {
+            cancelBoardHit()
+            leftEnd()
+            settled(on: blockID)
+            boardHitAnchor = blockID
+            readingPassage = match
+            boardHitReveals += 1
+            return
+        }
+        guard thread.isConnectionReady else { return }
+        if showingLocatedHistory {
+            noteBoardHit("item-not-projected")
+            unavailableBoardHit()
+            return
+        }
+        if source == nil, boardHitLoad == nil, thread.model?.capabilities.pageBefore == true,
+           !hit.transcriptKey.isEmpty, let identity = thread.indexedHistoryIdentity,
+           locatedHistoryAttempt != identity {
+            locateBoardHit(hit, identity: identity)
+            return
+        }
+        guard boardHitLoad == nil else { return }
+        if locatedHistoryAttempt == nil {
+            noteBoardHit(thread.model?.capabilities.pageBefore != true ? "position-unsupported" :
+                (thread.indexedHistoryIdentity == nil ? "identity-unavailable" : "position-unavailable"))
+        }
+        let pages = thread.olderPages
+        let passedPosition = hit.position != ThreadItemPosition() && items?.compactMap(\.position).first.map {
+            comparePositions($0, hit.position) != .orderedDescending
+        } == true
+        guard source == nil, !passedPosition, !pages.state.permanent,
+              let cursor = thread.model?.olderCursor else {
+            unavailableBoardHit()
+            return
+        }
+        if cursor == boardHitCursor {
+            // HistoryPaging can retry a failed read. A successful read that
+            // returns its own cursor does not provide any older evidence.
+            if !pages.state.loading, pages.state.pending, pages.state.failure == nil {
+                unavailableBoardHit()
+            }
+            return
+        }
+        guard !pages.state.loading else { return }
+        guard boardHitCursors.insert(cursor).inserted else {
+            unavailableBoardHit()
+            return
+        }
+        let reader = "board-search-hit-\(boardHitRequest)"
+        if boardHitReader == nil { boardHitReader = (reader, pages.activate(reader)) }
+        boardHitCursor = cursor
+        pages.request(reader)
+    }
+
+    private var readingTurns: [TurnModel]? { locatedHistory?.turns ?? thread.model?.history?.turns }
+
+    private func noteBoardHit(_ state: String) {
+        #if DEBUG
+        if CommandLine.arguments.contains("-board-hit-diagnostics"), boardHitDiagnostic != state {
+            boardHitDiagnostic = state
+        }
+        #endif
+    }
+
+    private func locateBoardHit(_ hit: SearchHit, identity: ThreadStore.IndexedHistoryIdentity) {
+        locatedHistoryAttempt = identity
+        let request = boardHitRequest
+        boardHitLoad = Task { [weak self] in
+            guard let self else { return }
+            var found: IndexedTranscriptWindow?
+            do {
+                noteBoardHit("requesting-position")
+                let page = try await thread.indexedHistoryPage(before: hit.position)
+                guard !Task.isCancelled, boardHitRequest == request, boardHit == hit else { return }
+                guard !thread.isReading, thread.indexedHistoryIdentity == identity else {
+                    boardHitLoad = nil
+                    continueBoardHit()
+                    return
+                }
+                if let snapshot = page.snapshot, let boundary = try await indexedBoundary(for: hit, snapshot: snapshot) {
+                    found = IndexedTranscriptWindow(page: page, boundary: boundary, imageSessionRoute: thread.model?.imageSessionRoute)
+                    noteBoardHit(found == nil ? "position-item-mismatch" : "position-verified")
+                } else {
+                    noteBoardHit("position-item-mismatch")
+                }
+            } catch {
+                noteBoardHit(error is CancellationError ? "position-identity-mismatch" : "position-request-rejected")
+            }
+            guard !Task.isCancelled, boardHitRequest == request, boardHit == hit else { return }
+            boardHitLoad = nil
+            guard !thread.isReading, thread.indexedHistoryIdentity == identity else { continueBoardHit(); return }
+            if let found {
+                liveReadingPlace = (place, isFollowing)
+                isFollowing = false
+                locatedHistory = found
+                arrange()
+            } else {
+                continueBoardHit()
+            }
+        }
+    }
+
+    private func indexedBoundary(for hit: SearchHit, snapshot: SnapshotIdentity) async throws -> Turn? {
+        func matches(_ item: ThreadItem) -> Bool {
+            item.transcriptKey == hit.transcriptKey && item.position == hit.position && !item.bodyOmitted && !item.truncated
+        }
+        do {
+            guard let fetched = try await thread.indexedHistoryItem(at: hit.position, snapshot: snapshot),
+                  matches(fetched), !fetched.turnId.isEmpty else { return nil }
+            return Turn(id: fetched.turnId, items: [fetched], version: fetched.version, hasEarlierItems: true, hasLaterItems: true)
+        } catch where isMethodNotFound(error)
+            || (error as? WireCallError)?.evenerErrorInfo == ErrorInfo.outlineUnsupported.rawValue {
+            // This wire key includes the owning turn. Older peers can still
+            // return a full turn, which must independently verify the hit.
+            let parts = hit.transcriptKey.split(separator: ":", omittingEmptySubsequences: false)
+            guard canReadLocatedTurns, hit.position.entry != 0, parts.count >= 4,
+                  parts[0] == "apptranscript-item-v1" || parts[0] == "apptranscript-item-v2" else { return nil }
+            let turnId = parts.dropFirst().dropLast(2).joined(separator: ":")
+            guard !turnId.isEmpty else { return nil }
+            let response = try await thread.indexedHistoryTurns(ThreadTurnWindow(turn: turnId))
+            guard response.snapshot == snapshot else { return nil }
+            for turn in response.thread.turns {
+                if let item = turn.items.first(where: matches) { return boundaryItem(item, in: turn) }
+            }
+            return nil
+        }
+    }
+
+    private func boundaryItem(_ item: ThreadItem, in turn: Turn) -> Turn {
+        var result = turn
+        result.items = [item]
+        result.elision = nil
+        result.hasEarlierItems = turn.hasEarlierItems || turn.items.first?.position != item.position
+        result.hasLaterItems = turn.hasLaterItems || turn.items.last?.position != item.position
+        return result
+    }
+
+    /// Leaving this window restores the live reader's position. The window's
+    /// rows never write canonical reading anchors, even when explicitly focused.
+    public func leaveLocatedHistory() {
+        guard showingLocatedHistory else { return }
+        cancelLocatedHistoryPaging()
+        locatedHistoryFailed = false
+        locatedHistory = nil
+        boardHitAnchor = nil
+        readingPassage = nil
+        if let liveReadingPlace {
+            place = liveReadingPlace.block
+            isFollowing = liveReadingPlace.following
+        }
+        liveReadingPlace = nil
+        arrange()
+    }
+
+    public func cancelLocatedHistoryPaging() {
+        locatedHistoryLoad?.cancel()
+        locatedHistoryLoad = nil
+        loadingLocatedHistory = false
+    }
+
+    public func pageLocatedHistory(earlier: Bool) {
+        guard let current = locatedHistory, locatedHistoryLoad == nil,
+              earlier ? locatedHistoryHasEarlier : locatedHistoryHasLater else { return }
+        loadingLocatedHistory = true
+        locatedHistoryFailed = false
+        locatedHistoryLoad = Task { [weak self] in
+            guard let self else { return }
+            var next = current
+            do {
+                guard let held = thread.model?.history, held.incarnation == next.incarnation,
+                      held.bootGeneration == next.boot, held.epoch == next.epoch
+                else { throw LocatedHistoryError.unavailable }
+                if earlier {
+                    let page = try await thread.indexedHistoryPage(cursor: next.olderCursor)
+                    guard page.nextCursor != next.olderCursor else { throw LocatedHistoryError.unavailable }
+                    next.prepend(page, imageSessionRoute: thread.model?.imageSessionRoute)
+                } else {
+                    try await loadLaterLocatedHistory(&next)
+                }
+                guard !Task.isCancelled, locatedHistory?.id == current.id else { return }
+                locatedHistory = next
+                arrange()
+            } catch {
+                guard !Task.isCancelled, locatedHistory?.id == current.id else { return }
+                locatedHistoryFailed = true
+            }
+            locatedHistoryLoad = nil
+            loadingLocatedHistory = false
+        }
+    }
+
+    private enum LocatedHistoryError: Error { case unavailable }
+
+    private var canReadLocatedTurns: Bool {
+        guard let model = thread.model else { return false }
+        // A saved-index response comes from the hub, which serves turn
+        // windows even when it has no daemon capability to report.
+        return model.capabilities.windowRead
+            || (model.servingFacts?.servedFrom == ThreadWireValues.ServedFrom.savedIndex
+                && model.history?.bootGeneration == BootGeneration.daemonless)
+    }
+
+    public func locatedHistoryRow(forKey key: String) -> TranscriptRow? {
+        guard let locatedHistory else { return nil }
+        return TranscriptRows.unrolled(transcript.rows(inLocatedHistory: locatedHistory.turns,
+                                                       hasEarlier: locatedHistoryHasEarlier))
+            .first { $0.key == key }
+    }
+
+    private func loadLaterLocatedHistory(_ next: inout IndexedTranscriptWindow) async throws {
+        guard let tail = next.tail.position else { throw LocatedHistoryError.unavailable }
+        let route = thread.model?.imageSessionRoute
+        if canReadLocatedTurns {
+            let since = ThreadTurnWindow(since: next.tail.turnId, limit: 2)
+            let selectors = next.tailTurnIsComplete ? [since] : [ThreadTurnWindow(turn: next.tail.turnId), since]
+            for selector in selectors {
+                try Task.checkCancellation()
+                guard let hints = try? await thread.indexedHistoryTurns(selector), let snapshot = hints.snapshot else { continue }
+                let candidates = hints.thread.turns.flatMap { turn in
+                    turn.items.compactMap { item -> (ThreadItemPosition, Turn)? in
+                        guard let position = item.position, comparePositions(position, tail) == .orderedDescending
+                        else { return nil }
+                        return (position, boundaryItem(item, in: turn))
+                    }
+                }.sorted { comparePositions($0.0, $1.0) == .orderedAscending }
+                for (boundary, var turn) in candidates.prefix(3).reversed() {
+                    try Task.checkCancellation()
+                    guard let page = try? await thread.indexedHistoryPage(before: boundary), page.snapshot == snapshot,
+                          let candidate = turn.items.first else { continue }
+                    if candidate.truncated || candidate.bodyOmitted {
+                        guard let body = try? await thread.indexedHistoryItem(at: boundary, snapshot: snapshot),
+                              body.position == candidate.position, body.transcriptKey == candidate.transcriptKey,
+                              body.version == candidate.version, !body.bodyOmitted, !body.truncated else { continue }
+                        turn.items = [body]
+                    }
+                    if next.append(page.data + [turn], imageSessionRoute: route) { return }
+                }
+            }
+        }
+        throw LocatedHistoryError.unavailable
+    }
+
+    private func hydrateBoardHit(at position: ThreadItemPosition) {
+        guard boardHitLoad == nil, thread.isConnectionReady else { return }
+        let request = boardHitRequest
+        boardHitLoad = Task { [weak self] in
+            guard let self else { return }
+            do {
+                try await thread.hydrateBodies(at: [position])
+            } catch {
+                guard !Task.isCancelled, boardHitRequest == request else { return }
+                boardHitLoad = nil
+                if thread.isConnectionReady { unavailableBoardHit() }
+                return
+            }
+            guard !Task.isCancelled, boardHitRequest == request else { return }
+            boardHitLoad = nil
+            transcript.project()
+            arrange()
+        }
+    }
+
+    private func stopBoardHitPaging() {
+        guard let reader = boardHitReader else { return }
+        thread.olderPages.cancel(reader.name)
+        reader.release()
+        boardHitReader = nil
+    }
+
+    private func unavailableBoardHit() {
+        let query = boardHitQuery.isEmpty ? (boardHit?.snippet.first(where: \.match)?.text ?? "") : boardHitQuery
+        cancelBoardHit()
+        leaveLocatedHistory()
+        find = TranscriptFind(query: "", results: [], current: nil)
+        setFindQuery(query, near: startBlockID, selectsMatch: false)
+        boardHitUnavailable = true
     }
 
     /// Searches the arranged transcript for `query`, ignoring case and
     /// accents. The current match is the first at or after `blockID`, where
     /// the person is reading, else the last one before it.
-    public func setFindQuery(_ query: String, near blockID: String?) {
+    public func setFindQuery(_ query: String, near blockID: String?, selectsMatch: Bool = true) {
         guard find != nil else { return }
+        let selected = find?.selected
+        let near = if let blockID, let selected, selected.containsAnchor(blockID) {
+            selected.id.block
+        } else {
+            blockID
+        }
+        boardHitUnavailable = false
         stopSearchingEarlier()
         searchFailed = false
         find = TranscriptFind(query: query, results: [], current: nil)
@@ -197,9 +624,9 @@ public final class TranscriptPresentation {
         arrange()
         let matches = matches(for: query)
         var current: Int?
-        if !matches.isEmpty {
+        if selectsMatch, !matches.isEmpty {
             current = matches.count - 1
-            if let blockID, let from = blocks.firstIndex(where: { $0.id == blockID }) {
+            if let near, let from = blocks.firstIndex(where: { $0.id == near }) {
                 let later = Set(blocks[from...].map(\.id))
                 current = matches.firstIndex(where: { later.contains($0.id.block) }) ?? current
             }
@@ -209,6 +636,7 @@ public final class TranscriptPresentation {
 
     public func selectMatch(_ id: TranscriptMatch.ID) {
         guard var find, let index = find.results.firstIndex(where: { $0.id == id }) else { return }
+        boardHitUnavailable = false
         find.current = index
         self.find = find
         resultReveals += 1
@@ -227,8 +655,20 @@ public final class TranscriptPresentation {
     }
 
     /// Closes Find.
-    public func endFind() {
+    public func endFind(keepingPassage: Bool = true) {
+        if keepingPassage, let selected = find?.selected, place == selected.id.block,
+           let block = blocks.first(where: { $0.id == selected.id.block }) {
+            switch block.content {
+            case .prose:
+                readingPassage = selected
+            case .row(let row, _):
+                if case .user = row.content { readingPassage = selected }
+            default:
+                break
+            }
+        }
         stopSearchingEarlier()
+        boardHitUnavailable = false
         find = nil
         transcript.enableFullSearch(false)
         arrange()
@@ -237,6 +677,13 @@ public final class TranscriptPresentation {
     private func startSearch(direction: Int, all: Bool = false) {
         guard let find, !find.query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
               !searchingEarlier else { return }
+        if showingLocatedHistory {
+            guard !find.results.isEmpty else { return }
+            let current = find.current ?? (direction < 0 ? 0 : -1)
+            let next = (current + direction + find.results.count) % find.results.count
+            selectMatch(find.results[next].id)
+            return
+        }
         searchBoundary = find.selected?.id
         searchDirection = direction
         seekingAll = all
@@ -354,6 +801,8 @@ public final class TranscriptPresentation {
                     case .activity, .user, .notice, .note, .failure: viewport[block.id] = body
                     default: break
                     }
+                case .step(let row, let open):
+                    if open, case .activity = row.content { viewport[block.id] = body }
                 default: break
                 }
             }
@@ -376,7 +825,8 @@ public final class TranscriptPresentation {
         let matches = matches(for: find.query)
         guard matches != find.results else { return }
         find.results = matches
-        find.current = was.flatMap { id in matches.firstIndex { $0.id == id } } ?? (matches.isEmpty ? nil : matches.count - 1)
+        find.current = was.flatMap { id in matches.firstIndex { $0.id == id } }
+            ?? (matches.isEmpty || boardHitUnavailable ? nil : matches.count - 1)
         self.find = find
     }
 
@@ -385,6 +835,8 @@ public final class TranscriptPresentation {
     /// The scope closed: nothing is arranged from now on.
     func close() {
         stopSearchingEarlier()
+        cancelBoardHit()
+        locatedHistoryLoad?.cancel()
         closed = true
     }
 
@@ -394,15 +846,15 @@ public final class TranscriptPresentation {
             _ = transcript.rows
             _ = transcript.searchRows
             _ = transcript.verbosity
-            _ = transcript.liveRunID
             _ = transcript.opening
             _ = transcript.loaded
             _ = transcript.displayInstance
             _ = transcript.pending
             _ = thread.unplacedWarnings
             _ = thread.isConnectionReady
+            _ = thread.isReading
             _ = thread.model?.olderCursor
-            _ = thread.olderPages.state.permanent
+            _ = thread.olderPages.state
             // A streaming reply gains and loses rows as it is parsed.
             for reply in replies.values where reply.streaming { _ = reply.content.rows }
         } onChange: { [weak self] in
@@ -419,6 +871,13 @@ public final class TranscriptPresentation {
     }
 
     private func arrange() {
+        let indexed = boardHit.flatMap { hit in
+            readingTurns?.lazy.flatMap(\.items).first { $0.transcriptKey == hit.transcriptKey }
+        }
+        // The wire model may publish a page before SessionTranscript's own
+        // observation projects it. Resolve against the new rows, never a
+        // previous arrangement that cannot contain the just-arrived item.
+        if let indexed, indexed.bodyOmitted != true, !showingLocatedHistory { transcript.project() }
         if arrangedInstance != transcript.displayInstance || (isReady && !transcript.loaded) {
             arrangedInstance = transcript.displayInstance
             blocks = []
@@ -426,6 +885,12 @@ public final class TranscriptPresentation {
             isReady = false
         }
         guard transcript.loaded else { return }
+        // An outline page far from the target need not rebuild the transcript
+        // and parse every intermediate reply just to ask for the next page.
+        if isReady, boardHit != nil, indexed == nil || indexed?.bodyOmitted == true {
+            continueBoardHit()
+            return
+        }
         let rows = rowsForDisplay()
         let changesDetail = arrangedVerbosity != transcript.verbosity
         if changesDetail { opened.removeAll() }
@@ -436,14 +901,12 @@ public final class TranscriptPresentation {
 
         let arranged = TranscriptBlock.arrange(
             rows: rows,
-            liveRunID: transcript.liveRunID,
             opened: opened,
-            matchingFind: foldsMatchingFind(in: rows),
+            findDisclosures: disclosuresForFind(in: rows),
             verbosity: transcript.verbosity,
-            dividerTurnId: transcript.opening?.boundary.dividerTurnId,
-            pending: transcript.pending,
-            warnings: thread.unplacedWarnings,
-            summary: { [self] in summary(of: $0) },
+            dividerTurnId: showingLocatedHistory ? nil : transcript.opening?.boundary.dividerTurnId,
+            pending: showingLocatedHistory ? nil : transcript.pending,
+            warnings: showingLocatedHistory ? [] : thread.unplacedWarnings,
             reply: { [replies] in replies[$0]?.content })
         // If the preset hides the passage itself, keep the nearest surviving
         // passage. This work is only needed when the person changes presets.
@@ -468,11 +931,15 @@ public final class TranscriptPresentation {
         if news != hasNewBelow { hasNewBelow = news }
         refreshFind()
         continueSearchingEarlier()
+        continueBoardHit()
     }
 
     /// Keep the reading preset's normal rows. Find can temporarily reveal a
     /// matching thought, notice or tool that the preset otherwise leaves out.
     private func rowsForDisplay() -> [TranscriptRow] {
+        if let locatedHistory {
+            return transcript.rows(inLocatedHistory: locatedHistory.turns, hasEarlier: locatedHistoryHasEarlier)
+        }
         guard let all = transcript.searchRows, let query = find?.query.trimmingCharacters(in: .whitespacesAndNewlines),
               !query.isEmpty else { return transcript.rows }
         var shown = Set<String>()
@@ -481,7 +948,7 @@ public final class TranscriptPresentation {
             if case .run(let run) = row.content { shown.formUnion(run.steps.map(\.key)) }
         }
         func visible(_ row: TranscriptRow) -> Bool {
-            shown.contains(row.key) || row.searchText(isOpen: true).range(of: query, options: [.caseInsensitive, .diacriticInsensitive]) != nil
+            shown.contains(row.key) || TranscriptMatch.exists(for: query, in: row)
         }
         return all.compactMap { row in
             guard case .run(var run) = row.content else { return visible(row) ? row : nil }
@@ -493,20 +960,35 @@ public final class TranscriptPresentation {
         }
     }
 
-    /// Only folds containing the query open for Find. Clearing the query restores
-    /// the folds the reader opened personally.
-    private func foldsMatchingFind(in rows: [TranscriptRow]) -> Set<String> {
-        guard let query = find?.query.trimmingCharacters(in: .whitespacesAndNewlines), !query.isEmpty else { return [] }
-        func matches(_ row: TranscriptRow) -> Bool {
-            row.searchText(isOpen: true).range(of: query, options: [.caseInsensitive, .diacriticInsensitive]) != nil
+    /// Find reveals downloaded matches until the person toggles the call for this query.
+    private func disclosuresForFind(in rows: [TranscriptRow]) -> [String: Bool] {
+        guard let find else { return [:] }
+        let query = find.query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !query.isEmpty else { return [:] }
+        var result: [String: Bool] = [:]
+        func reveal(_ row: TranscriptRow, group: String? = nil) {
+            guard TranscriptMatch.exists(for: query, in: row) else { return }
+            if let group { result[group] = true }
+            guard !find.manuallyToggledCalls.contains(row.key) else { return }
+            if case .activity(let activity) = row.content, activity.family != .reasoning, activity.item.bodyOmitted == true {
+                // An untouched outline stays folded even at a preset that opens calls by default.
+                if !opened.contains(row.key) { result[row.key] = false }
+            } else {
+                result[row.key] = true
+            }
         }
-        var result = Set<String>()
         for row in rows {
             switch row.content {
             case .run(let run):
-                if run.steps.count > runFoldLimit && run.steps.contains(where: matches) { result.insert("fold:\(run.key)") }
+                if transcript.verbosity.arrangesActionGroups {
+                    for span in actionSpans(in: run) {
+                        for step in span.steps { reveal(step, group: span.id) }
+                    }
+                } else {
+                    for step in run.steps { reveal(step) }
+                }
             case .activity, .failure, .notice:
-                if matches(row) { result.insert(row.key) }
+                reveal(row)
             default: break
             }
         }
@@ -552,18 +1034,10 @@ public final class TranscriptPresentation {
                 self.arrange()
             }
         }
-        if held.count != replies.count { replies = replies.filter { held.contains($0.key) } }
-        // A transcript holds at most a run a row; more summaries than that
-        // are runs long gone.
-        if summaries.count > rows.count { summaries.removeAll(keepingCapacity: true) }
-    }
-
-    /// A run's summary, read from its calls' arguments once and kept while
-    /// the run's calls stay the same.
-    private func summary(of run: Run) -> RunSummary {
-        if let known = summaries[run.key], known.steps == run.steps { return known.summary }
-        let summary = run.summary
-        summaries[run.key] = (run.steps, summary)
-        return summary
+        // Keep the live blocks parsed while the historical window is on
+        // screen so returning can restore the saved block on the first layout.
+        if !showingLocatedHistory, held.count != replies.count {
+            replies = replies.filter { held.contains($0.key) }
+        }
     }
 }

@@ -62,7 +62,7 @@ func entryMatchesOwned(disk, expected Entry) bool {
 }
 
 func readOwnershipEntry(dir string, pid int) (Entry, bool, error) {
-	data, err := os.ReadFile(filepath.Join(dir, fmt.Sprintf("%d.json", pid)))
+	data, err := os.ReadFile(ArtifactPath(dir, pid))
 	if errors.Is(err, os.ErrNotExist) {
 		return Entry{}, false, nil
 	}
@@ -114,7 +114,7 @@ func RemoveIfOwned(dir string, expected Entry) error {
 // rendezvous: the precise loss RemoveIfOwned exists to prevent.
 func RemoveUnlessRegular(dir string, pid int) error {
 	return withOwnershipLock(dir, pid, func() error {
-		target := filepath.Join(dir, fmt.Sprintf("%d.json", pid))
+		target := ArtifactPath(dir, pid)
 		fi, err := os.Lstat(target)
 		if errors.Is(err, os.ErrNotExist) {
 			return nil

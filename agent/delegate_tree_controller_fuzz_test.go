@@ -5,6 +5,7 @@ package agent
 import (
 	"fmt"
 	"reflect"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -131,7 +132,7 @@ func delegateControllerSortedIDs(state delegatestore.State) []string {
 	for id := range state {
 		ids = append(ids, id)
 	}
-	sort.Strings(ids)
+	slices.Sort(ids)
 	return ids
 }
 

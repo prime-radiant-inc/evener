@@ -3,6 +3,7 @@ package transcriptindex
 import (
 	"bufio"
 	"bytes"
+	"cmp"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
@@ -14,7 +15,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
-	"sort"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -1687,7 +1688,7 @@ func persistCommCalls(m map[string]commState) []persistedCommCall {
 	for id, state := range m {
 		list = append(list, persistedCommCall{ID: id, RawArgs: state.rawArgs, persistedPos: posOf(state.pos), TurnID: state.turnID, Authorship: state.authorship.Clone()})
 	}
-	sort.Slice(list, func(i, j int) bool { return list[i].ID < list[j].ID })
+	slices.SortFunc(list, func(a, b persistedCommCall) int { return cmp.Compare(a.ID, b.ID) })
 	return list
 }
 

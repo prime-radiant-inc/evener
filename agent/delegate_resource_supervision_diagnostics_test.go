@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"reflect"
 	"runtime"
-	"sort"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -356,7 +356,7 @@ func stableSupervisionFailureSnapshot(root *Session, sub *subagent, adapter *fak
 	sess := sub.sess
 	if sess.attentionMu.TryLock() {
 		ids := keys(sess.delegateAttentionArmIDs)
-		sort.Strings(ids)
+		slices.Sort(ids)
 		snapshot["arm_retry_ids"] = ids
 		sess.attentionMu.Unlock()
 	} else {

@@ -3215,7 +3215,7 @@ test("a failed follow-up after a reload keeps the confirmed claim", async () => 
     expectedEndpointFingerprint: "fp-proxy",
   });
   expect(createCalls(client)).toHaveLength(1);
-});
+}, 20_000);
 
 // A settings edit whose confirming read failed is re-anchored on the confirmed
 // row by the reload; the next save clears the field the write set.

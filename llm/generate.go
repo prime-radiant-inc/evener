@@ -498,8 +498,7 @@ var (
 )
 
 func compileSchemaUnlocked(params map[string]any) (*jsonschema.Schema, error) {
-	c := jsonschema.NewCompiler()
-	c.Draft = jsonschema.Draft2020
+	c := NewClosedSchemaCompiler()
 	b, err := json.Marshal(params)
 	if err != nil {
 		return nil, err

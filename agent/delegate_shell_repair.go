@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"time"
 
@@ -87,7 +88,7 @@ func repairStableShellAttentionTarget(target stableShellAttentionBootstrapTarget
 			jobIDs = append(jobIDs, jobID)
 		}
 	}
-	sort.Strings(jobIDs)
+	slices.Sort(jobIDs)
 	path, sessionID, err := delegateTranscriptPathFromRef(stateDir, target.descriptor.TranscriptRef)
 	if err != nil {
 		return err
@@ -172,7 +173,7 @@ func collectDelegateReconcileEvidence(stateDir string, requirements delegateReco
 	for id := range ids {
 		ordered = append(ordered, id)
 	}
-	sort.Strings(ordered)
+	slices.Sort(ordered)
 	for _, delegateID := range ordered {
 		// The source shell ledger is always read before its receiver transcript.
 		// A durable source acknowledgement follows receiver fsync, so this order
@@ -210,7 +211,7 @@ func collectShellRuntimeLossEvidence(path string) (shellRuntimeLossEvidence, err
 	for jobID := range records {
 		ids = append(ids, jobID)
 	}
-	sort.Strings(ids)
+	slices.Sort(ids)
 	var evidence shellRuntimeLossEvidence
 	for _, jobID := range ids {
 		record := records[jobID]
@@ -310,7 +311,7 @@ func executeDelegateShellRepair(plan delegateShellRepairPlan, now time.Time) (er
 	spoke := watchGenerationsThatSpoke(stored)
 
 	runningIDs := append([]string(nil), plan.runningJobIDs...)
-	sort.Strings(runningIDs)
+	slices.Sort(runningIDs)
 	events := make([]jobstore.Event, 0, len(runningIDs)*3+len(plan.pendingNotification))
 	clearedJobs := make(map[string]struct{})
 	seenRunning := make(map[string]struct{})
@@ -422,7 +423,7 @@ func executeDelegateShellRepair(plan delegateShellRepairPlan, now time.Time) (er
 	for jobID := range clearedJobs {
 		clearedIDs = append(clearedIDs, jobID)
 	}
-	sort.Strings(clearedIDs)
+	slices.Sort(clearedIDs)
 	for _, jobID := range clearedIDs {
 		events = append(events, recoveredTerminalSendWatchClearEvents(watches, jobID, now)...)
 	}
@@ -456,7 +457,7 @@ func watchEndNoticeEvents(watches map[string]*jobstore.WatchRecord, record *jobs
 		}
 		watchIDs = append(watchIDs, watchID)
 	}
-	sort.Strings(watchIDs)
+	slices.Sort(watchIDs)
 	var events []jobstore.Event
 	for _, watchID := range watchIDs {
 		watch := watches[watchID]

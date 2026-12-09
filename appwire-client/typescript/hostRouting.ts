@@ -22,8 +22,8 @@ export const LOCAL_HOST = "local";
 // HOST_DEPENDENT_DISCOVERY_METHODS is the exact set of spawn-form calls that
 // must be issued against the selected host (component 06 §"Frontend changes",
 // acceptance criterion 10; component 07 §"Proxy method"). It names the methods
-// the remote proxy allow-lists: model discovery, harnesses, launch
-// resolution/schema, path completion/validation, directory creation, recent
+// the remote proxy allow-lists: model discovery, harnesses and their
+// advertised options, launch resolution/schema, path completion/validation, recent
 // projects, the spawn slash catalog, the branch/location git HEAD read, the
 // plugin-preview panel, and the provider-instance list. A method removed from
 // the product should be removed from both this set and the allow-list.
@@ -36,6 +36,7 @@ export const LOCAL_HOST = "local";
 export const HOST_DEPENDENT_DISCOVERY_METHODS = [
   "model/list",
   "evener/harnesses/list",
+  "evener/harness/options",
   "evener/launch/resolve",
   "evener/launch/schema",
   "evener/paths/complete",

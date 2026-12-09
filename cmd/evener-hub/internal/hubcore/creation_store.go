@@ -374,7 +374,7 @@ func (s *CreationStore) commitLocked(next map[string]CreationRecord) (bool, erro
 		s.records = next
 		return true, nil
 	}
-	renamed, err := writeStateFileAtomic(s.fs, creationStatePath(s.root), "creation", data, s.faults.BeforeRename, s.faults.AfterRename)
+	renamed, err := writeStateFileAtomic(s.fs, creationStatePath(s.root), s.root, "creation", data, s.faults.BeforeRename, s.faults.AfterRename)
 	if renamed {
 		s.records = next
 	}

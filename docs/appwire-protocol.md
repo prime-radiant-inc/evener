@@ -277,6 +277,9 @@ no router (reserved).
 | `evener/activity/read` | hub | [ActivityReadParams](#activityreadparams) | [ActivityReadResponse](#activityreadresponse) | Reads the pulse meter (seven one-minute activity counts over the whole tree), running subagents, quiet time, the newest tool intent and when the tree last moved, of the hub's live top-level sessions and its attached hosts' (S5). A client polls it while a Board or session is on screen; it is never part of navigation. |
 | `evener/notices/list` | hub | [EmptyParams](#emptyparams) | [NoticesListResponse](#noticeslistresponse) | Lists the hub's notices (S11): provider instances on this hub that need signing in again, hosts that are offline, and installed plugins that are broken, each with the live sessions it blocks when the hub can count them. evener/notices/changed announces every change. |
 | `evener/harnesses/list` | hub | [HarnessListParams](#harnesslistparams) | [HarnessListResponse](#harnesslistresponse) | Lists available harness descriptors. |
+| `evener/harness/list` | hub | [EmptyParams](#emptyparams) | [HarnessInventoryResponse](#harnessinventoryresponse) | Lists external harnesses and operations on this host. |
+| `evener/harness/action` | hub | [HarnessActionParams](#harnessactionparams) | [HarnessActionResponse](#harnessactionresponse) | Starts an external harness operation on this host. |
+| `evener/harness/options` | hub | [HarnessOptionsParams](#harnessoptionsparams) | [HarnessOptionsResponse](#harnessoptionsresponse) | Lists the config option selectors one external harness advertises for new sessions. |
 | `evener/upgrade` | hub | [UpgradeParams](#upgradeparams) | [UpgradeResponse](#upgraderesponse) | Performs or reports an Evener binary upgrade. |
 | `evener/update/check` | hub | [UpdateCheckParams](#updatecheckparams) | [UpdateCheckResponse](#updatecheckresponse) | Compares the running hub build against a release channel's current commit and reports whether that channel's build can be installed. |
 | `evener/update/apply` | hub | [UpdateApplyParams](#updateapplyparams) | [UpdateApplyResponse](#updateapplyresponse) | Downloads and installs a channel's build, then execs it in place of the running hub. |
@@ -341,6 +344,7 @@ no router (reserved).
 | `evener/settings/agentsDoc/set` | hub | [AgentsDocSetParams](#agentsdocsetparams) | [AgentsDocResponse](#agentsdocresponse) | Replaces the personal AGENTS.md whole (no precondition); broadcasts evener/settings/agentsDoc/changed. |
 | `evener/settings/skillDirs/get` | hub | [EmptyParams](#emptyparams) | [SkillDirsResponse](#skilldirsresponse) | Reads the built-in home and user-config skill directories this host scans, for the Settings skill-directory reference. |
 | `evener/sandbox/escalation/resolve` | both | [SandboxEscalationResolveParams](#sandboxescalationresolveparams) | [EmptyResponse](#emptyresponse) | Delivers a human's approve/deny decision for a pending sandbox-exemption escalation (M7); the daemon unblocks the waiting tool-exec goroutine, the hub relays. |
+| `evener/acp/permission/resolve` | both | [ACPPermissionResolveParams](#acppermissionresolveparams) | [EmptyResponse](#emptyresponse) | Deliver the selected ACP option to the live worker that owns this request. |
 | `evener/delegate/stop` | both | [DelegateStopParams](#delegatestopparams) | [DelegateStopResponse](#delegatestopresponse) | Ends one subagent's current run at the user's request (S6): that subagent alone, while the subagents it started keep running; the root's daemon serves it, the hub relays. Answers stopping or notRunning. |
 | `evener/jobs/stop` | both | [SessionStopRequest](#sessionstoprequest) | [SessionStopResponse](#sessionstopresponse) | Runs the human job_stop owner for a typed job_ target (includeChildren stops only immediate shell children) or owned_delegate dlg_ target (recursive owned subtree). The separate delegate mode ends only one run. |
 | `evener/host/request` | hub | [HostRequestParams](#hostrequestparams) | [HostForwardedResult](#hostforwardedresult) | Forwards one hub-scoped admin RPC to a named remote host's hub through the allow-listed proxy (component 07a); the result is the forwarded method's own result, verbatim — an opaque JSON object, not a wrapper, so a typed client must treat the result as unknown and cast it to the forwarded method's own result type (see HostForwardedResult). |
@@ -404,6 +408,7 @@ the shared [TypeScript client](../appwire-client/typescript/README.md).
 | `evener/urls/updated` | [UrlsUpdatedParams](#urlsupdatedparams) | The session's shared-notes URL list changed. |
 | `evener/sandbox/escalation/requested` | [SandboxEscalationRequested](#sandboxescalationrequested) | A harness-raised, human-gated sandbox-exemption approval card (M7); the tool-exec goroutine blocks until answered via `evener/sandbox/escalation/resolve`. |
 | `evener/sandbox/escalation/resolved` | [SandboxEscalationResolved](#sandboxescalationresolved) | A previously-raised sandbox escalation left the pending set — resolved, turn-interrupted, or cleared by session close (M7); every OTHER subscribed client clears its now-stale copy of the card. |
+| `evener/acp/permissions/changed` | [ACPPermissionsChangedParams](#acppermissionschangedparams) | Replace the pending ACP permission cards for this thread. |
 | `evener/settings/transcriptDisplay/changed` | [TranscriptDisplayChangedParams](#transcriptdisplaychangedparams) | Broadcast after a transcript-display default changes; carries the layout, revision, and canonical configuration. |
 | `evener/settings/keybindings/changed` | [KeybindingsOverrides](#keybindingsoverrides) | Broadcast after the user keybinding overrides change; carries the revision and canonical rules. |
 | `evener/settings/agentsDoc/changed` | [AgentsDocResponse](#agentsdocresponse) | Broadcast after the personal AGENTS.md is written; carries the new path, existence, and content. |
@@ -433,6 +438,42 @@ containing field. Do not infer fields from their Go internals.
 It does not say whether a request field is optional, nullable, or valid.
 Method validation and capability checks still apply, including to fields
 without that tag. These tables describe fields, not every validation constraint.
+
+
+### `ACPPermission`
+
+| Field | Go type | Omitempty | Embedded |
+|-------|---------|-----------|----------|
+| `requestId` | string |  |  |
+| `title` | string |  |  |
+| `options` | [][appwire.ACPPermissionOption](#acppermissionoption) |  |  |
+
+
+### `ACPPermissionOption`
+
+| Field | Go type | Omitempty | Embedded |
+|-------|---------|-----------|----------|
+| `optionId` | string |  |  |
+| `name` | string |  |  |
+| `kind` | string |  |  |
+
+
+### `ACPPermissionResolveParams`
+
+| Field | Go type | Omitempty | Embedded |
+|-------|---------|-----------|----------|
+| `ref` | string |  |  |
+| `requestId` | string |  |  |
+| `optionId` | string |  |  |
+
+
+### `ACPPermissionsChangedParams`
+
+| Field | Go type | Omitempty | Embedded |
+|-------|---------|-----------|----------|
+| `ref` | string |  |  |
+| `threadId` | string |  |  |
+| `permissions` | [][appwire.ACPPermission](#acppermission) | yes |  |
 
 
 ### `ActivityReadParams`
@@ -535,6 +576,7 @@ Underlying Go kind: `string` (no struct fields).
 | `projectKey` | string |  |  |
 | `cursor` | string | yes |  |
 | `limit` | int | yes |  |
+| `sortKey` | string | yes |  |
 | `revision` | string | yes |  |
 
 
@@ -546,6 +588,7 @@ Underlying Go kind: `string` (no struct fields).
 | `nextCursor` | string | yes |  |
 | `total` | int |  |  |
 | `catalog` | string | yes |  |
+| `sortKey` | string | yes |  |
 | `revision` | string | yes |  |
 | `unchanged` | bool | yes |  |
 
@@ -1321,6 +1364,7 @@ Underlying Go kind: `string` (no struct fields).
 
 | Field | Go type | Omitempty | Embedded |
 |-------|---------|-----------|----------|
+| `harness` | string | yes |  |
 | `conversationProvenance` | \*[appwire.ConversationProvenanceState](#conversationprovenancestate) | yes |  |
 | `pendingAsk` | \*[appwire.PendingAskState](#pendingaskstate) | yes |  |
 | `latestExecutionTurnId` | string | yes |  |
@@ -1370,6 +1414,7 @@ Underlying Go kind: `string` (no struct fields).
 | `pendingQuestion` | \*[appwire.PendingQuestion](#pendingquestion) | yes |  |
 | `failure` | \*[appwire.ThreadFailure](#threadfailure) | yes |  |
 | `pendingEscalations` | [][appwire.SandboxEscalationRequested](#sandboxescalationrequested) | yes |  |
+| `pendingAcpPermissions` | [][appwire.ACPPermission](#acppermission) | yes |  |
 | `reasoningEffort` | string | yes |  |
 | `reasoningEffortLevels` | []string | yes |  |
 | `supportsReasoning` | bool | yes |  |
@@ -1582,6 +1627,48 @@ Underlying Go kind: `string` (no struct fields).
 | `goal` | \*[appwire.GoalState](#goalstate) |  |  |
 
 
+### `HarnessActionParams`
+
+| Field | Go type | Omitempty | Embedded |
+|-------|---------|-----------|----------|
+| `id` | string |  |  |
+| `action` | string |  |  |
+
+
+### `HarnessActionResponse`
+
+| Field | Go type | Omitempty | Embedded |
+|-------|---------|-----------|----------|
+| `operation` | [appwire.HarnessOperation](#harnessoperation) |  |  |
+
+
+### `HarnessConfigOption`
+
+| Field | Go type | Omitempty | Embedded |
+|-------|---------|-----------|----------|
+| `id` | string |  |  |
+| `label` | string |  |  |
+| `category` | string | yes |  |
+| `currentValue` | string | yes |  |
+| `values` | [][appwire.HarnessConfigValue](#harnessconfigvalue) | yes |  |
+
+
+### `HarnessConfigOptionChoice`
+
+| Field | Go type | Omitempty | Embedded |
+|-------|---------|-----------|----------|
+| `configId` | string |  |  |
+| `value` | string |  |  |
+
+
+### `HarnessConfigValue`
+
+| Field | Go type | Omitempty | Embedded |
+|-------|---------|-----------|----------|
+| `value` | string |  |  |
+| `label` | string |  |  |
+
+
 ### `HarnessDescriptor`
 
 | Field | Go type | Omitempty | Embedded |
@@ -1592,6 +1679,38 @@ Underlying Go kind: `string` (no struct fields).
 | `emptyTaskUnsupportedReason` | string | yes |  |
 | `emptyTaskUnsupportedNextAction` | string | yes |  |
 | `fileInput` | bool | yes |  |
+| `configOptions` | [][appwire.HarnessConfigOption](#harnessconfigoption) | yes |  |
+
+
+### `HarnessEntry`
+
+| Field | Go type | Omitempty | Embedded |
+|-------|---------|-----------|----------|
+| `id` | string |  |  |
+| `label` | string |  |  |
+| `builtIn` | bool |  |  |
+| `manual` | bool |  |  |
+| `registered` | bool |  |  |
+| `installed` | bool |  |  |
+| `launchBlocked` | bool | yes |  |
+| `configPath` | string | yes |  |
+| `loginCommand` | string | yes |  |
+| `recipe` | \*[appwire.HarnessRecipe](#harnessrecipe) | yes |  |
+| `operation` | \*[appwire.HarnessOperation](#harnessoperation) | yes |  |
+| `connection` | string | yes |  |
+| `turnLoginRequired` | bool | yes |  |
+| `repairRequired` | bool | yes |  |
+| `repairComponent` | string | yes |  |
+| `inspecting` | bool | yes |  |
+
+
+### `HarnessInventoryResponse`
+
+| Field | Go type | Omitempty | Embedded |
+|-------|---------|-----------|----------|
+| `host` | string |  |  |
+| `account` | string |  |  |
+| `entries` | [][appwire.HarnessEntry](#harnessentry) |  |  |
 
 
 ### `HarnessListParams`
@@ -1604,6 +1723,42 @@ Underlying Go kind: `struct` (no struct fields).
 | Field | Go type | Omitempty | Embedded |
 |-------|---------|-----------|----------|
 | `data` | [][appwire.HarnessDescriptor](#harnessdescriptor) |  |  |
+
+
+### `HarnessOperation`
+
+| Field | Go type | Omitempty | Embedded |
+|-------|---------|-----------|----------|
+| `id` | string |  |  |
+| `action` | string |  |  |
+| `stage` | string |  |  |
+| `failedStage` | string | yes |  |
+| `failureReason` | string | yes |  |
+
+
+### `HarnessOptionsParams`
+
+| Field | Go type | Omitempty | Embedded |
+|-------|---------|-----------|----------|
+| `harness` | string |  |  |
+
+
+### `HarnessOptionsResponse`
+
+| Field | Go type | Omitempty | Embedded |
+|-------|---------|-----------|----------|
+| `options` | [][appwire.HarnessConfigOption](#harnessconfigoption) |  |  |
+
+
+### `HarnessRecipe`
+
+| Field | Go type | Omitempty | Embedded |
+|-------|---------|-----------|----------|
+| `packages` | []string |  |  |
+| `versions` | []string |  |  |
+| `sources` | []string |  |  |
+| `supported` | bool |  |  |
+| `unsupportedReason` | string | yes |  |
 
 
 ### `HistoryChanges`
@@ -2666,6 +2821,7 @@ Underlying Go kind: `struct` (no struct fields).
 | `retainedStartBytes` | int64 |  |  |
 | `encoding` | string |  |  |
 | `data` | string |  |  |
+| `job` | \*[appwire.JobActivityJob](#jobactivityjob) | yes |  |
 
 
 ### `JobOutputPrunedErrorData`
@@ -4180,6 +4336,7 @@ Underlying Go kind: `string` (no struct fields).
 |-------|---------|-----------|----------|
 | `query` | string | yes |  |
 | `scope` | string | yes |  |
+| `sessionKind` | string | yes |  |
 
 
 ### `SearchResponse`
@@ -4190,6 +4347,7 @@ Underlying Go kind: `string` (no struct fields).
 | `past` | [][appwire.SearchResult](#searchresult) |  |  |
 | `inSessions` | [][appwire.SearchResult](#searchresult) | yes |  |
 | `scope` | string | yes |  |
+| `sessionKind` | string | yes |  |
 
 
 ### `SearchResult`
@@ -4206,6 +4364,7 @@ Underlying Go kind: `string` (no struct fields).
 | `approvalPending` | bool | yes |  |
 | `awaitingAnswer` | bool | yes |  |
 | `archived` | bool | yes |  |
+| `isSubagent` | bool | yes |  |
 | `hits` | [][appwire.SearchHit](#searchhit) | yes |  |
 | `hitCount` | int | yes |  |
 | `topLevel` | \*[appwire.SearchTopLevel](#searchtoplevel) | yes |  |
@@ -5714,6 +5873,7 @@ Underlying Go kind: `string` (no struct fields).
 | `nonInteractive` | \*bool | yes |  |
 | `launchOverrides` | \*[appwire.LaunchConfigLayer](#launchconfiglayer) | yes |  |
 | `manager` | bool | yes |  |
+| `configOptions` | [][appwire.HarnessConfigOptionChoice](#harnessconfigoptionchoice) | yes |  |
 | `clientMutationId` | string | yes |  |
 
 

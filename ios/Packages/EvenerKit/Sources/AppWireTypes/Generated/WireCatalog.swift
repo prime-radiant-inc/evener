@@ -37,6 +37,9 @@ public enum WireProtocol {
         "evener/dirs/create",
         "evener/files/search",
         "evener/git/head",
+        "evener/harness/action",
+        "evener/harness/list",
+        "evener/harness/options",
         "evener/harnesses/list",
         "evener/instance/create",
         "evener/instance/edit",
@@ -481,6 +484,21 @@ extension WireMethod where Params == HarnessListParams, Result == HarnessListRes
     public static var evenerHarnessesList: WireMethod<HarnessListParams, HarnessListResponse> { WireMethod<HarnessListParams, HarnessListResponse>("evener/harnesses/list") }
 }
 
+extension WireMethod where Params == NoParams, Result == HarnessInventoryResponse {
+    /// Lists external harnesses and operations on this host.
+    public static var evenerHarnessList: WireMethod<NoParams, HarnessInventoryResponse> { WireMethod<NoParams, HarnessInventoryResponse>("evener/harness/list") }
+}
+
+extension WireMethod where Params == HarnessActionParams, Result == HarnessActionResponse {
+    /// Starts an external harness operation on this host.
+    public static var evenerHarnessAction: WireMethod<HarnessActionParams, HarnessActionResponse> { WireMethod<HarnessActionParams, HarnessActionResponse>("evener/harness/action") }
+}
+
+extension WireMethod where Params == HarnessOptionsParams, Result == HarnessOptionsResponse {
+    /// Lists the config option selectors one external harness advertises for new sessions.
+    public static var evenerHarnessOptions: WireMethod<HarnessOptionsParams, HarnessOptionsResponse> { WireMethod<HarnessOptionsParams, HarnessOptionsResponse>("evener/harness/options") }
+}
+
 extension WireMethod where Params == UpgradeParams, Result == UpgradeResponse {
     /// Performs or reports an Evener binary upgrade.
     public static var evenerUpgrade: WireMethod<UpgradeParams, UpgradeResponse> { WireMethod<UpgradeParams, UpgradeResponse>("evener/upgrade") }
@@ -801,6 +819,11 @@ extension WireMethod where Params == SandboxEscalationResolveParams, Result == E
     public static var evenerSandboxEscalationResolve: WireMethod<SandboxEscalationResolveParams, EmptyResponse> { WireMethod<SandboxEscalationResolveParams, EmptyResponse>("evener/sandbox/escalation/resolve") }
 }
 
+extension WireMethod where Params == ACPPermissionResolveParams, Result == EmptyResponse {
+    /// Deliver the selected ACP option to the live worker that owns this request.
+    public static var evenerAcpPermissionResolve: WireMethod<ACPPermissionResolveParams, EmptyResponse> { WireMethod<ACPPermissionResolveParams, EmptyResponse>("evener/acp/permission/resolve") }
+}
+
 extension WireMethod where Params == DelegateStopParams, Result == DelegateStopResponse {
     /// Ends one subagent's current run at the user's request (S6): that subagent alone, while the subagents it started keep running; the root's daemon serves it, the hub relays. Answers stopping or notRunning.
     public static var evenerDelegateStop: WireMethod<DelegateStopParams, DelegateStopResponse> { WireMethod<DelegateStopParams, DelegateStopResponse>("evener/delegate/stop") }
@@ -1079,6 +1102,11 @@ extension WireNotification where Params == SandboxEscalationRequested {
 extension WireNotification where Params == SandboxEscalationResolved {
     /// A previously-raised sandbox escalation left the pending set — resolved, turn-interrupted, or cleared by session close (M7); every OTHER subscribed client clears its now-stale copy of the card.
     public static var evenerSandboxEscalationResolved: WireNotification<SandboxEscalationResolved> { WireNotification<SandboxEscalationResolved>("evener/sandbox/escalation/resolved") }
+}
+
+extension WireNotification where Params == ACPPermissionsChangedParams {
+    /// Replace the pending ACP permission cards for this thread.
+    public static var evenerAcpPermissionsChanged: WireNotification<ACPPermissionsChangedParams> { WireNotification<ACPPermissionsChangedParams>("evener/acp/permissions/changed") }
 }
 
 extension WireNotification where Params == TranscriptDisplayChangedParams {

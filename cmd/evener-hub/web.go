@@ -187,6 +187,9 @@ func newWebServer(cfg hubcore.WebConfig, appwireTrace *appserver.WebSocketTrace)
 	if cfg.PluginManager == nil {
 		cfg.PluginManager = plugins.NewManager(cfg.PluginRoot)
 	}
+	if cfg.ProjectMapCache == nil {
+		cfg.ProjectMapCache = hubcore.NewProjectMapCache()
+	}
 	fHash, _ := frontendDistHash(distFS())
 	web := &WebServer{
 		cfg:                       cfg,
@@ -218,7 +221,7 @@ func newWebServer(cfg hubcore.WebConfig, appwireTrace *appserver.WebSocketTrace)
 	if web.cfg.LaunchModels == nil {
 		web.cfg.LaunchModels = web.fetchLaunchModels
 	}
-	web.navigation = newNavigationService(navigationServiceConfig{Source: webNavigationSource{web: web}, SubagentParent: web.navigationSubagentParent, Log: navigationStatsLogFor(web.cfg)})
+	web.navigation = newNavigationService(navigationServiceConfig{Source: webNavigationSource{web: web}, SubagentParent: web.navigationSubagentParent, Log: navigationStatsLogFor(web.cfg), historyBytes: web.cfg.NavigationCacheBytes})
 	web.navigation.deleteSession = web.sessionDelete
 	server, hostAdmin, hostManage, notices, auth, pairings, schedules := newHubAppServerWithNavigationAndTraceAndSchedules(web.cfg, sources, web.navigation, web.resolveTopLevelSessionRef, appwireTrace)
 	web.appRPC = server

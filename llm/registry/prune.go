@@ -3,7 +3,7 @@ package registry
 import (
 	"fmt"
 	"maps"
-	"sort"
+	"slices"
 	"strings"
 )
 
@@ -69,7 +69,7 @@ func PrunablePaths(protocol string) []string {
 	for p := range table {
 		paths = append(paths, p)
 	}
-	sort.Strings(paths)
+	slices.Sort(paths)
 	return paths
 }
 
@@ -160,7 +160,7 @@ func ValidateFields(fields map[string]bool, protocol, where string) error {
 	for k := range fields {
 		keys = append(keys, k)
 	}
-	sort.Strings(keys)
+	slices.Sort(keys)
 	for _, k := range keys {
 		if _, ok := table[k]; !ok {
 			if protocol == ProtocolGoogle {
@@ -230,7 +230,7 @@ func Prune(body map[string]any, caps Caps, protocol string) []string {
 			pruned = append(pruned, path)
 		}
 	}
-	sort.Strings(pruned)
+	slices.Sort(pruned)
 	return pruned
 }
 
@@ -247,7 +247,7 @@ func ApplyBodyConstants(body map[string]any, constants map[string]any) {
 	for k := range constants {
 		keys = append(keys, k)
 	}
-	sort.Strings(keys)
+	slices.Sort(keys)
 	for _, k := range keys {
 		setPath(body, k, cloneAnyValue(constants[k]))
 	}

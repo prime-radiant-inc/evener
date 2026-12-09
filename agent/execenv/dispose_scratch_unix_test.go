@@ -16,7 +16,8 @@ import (
 )
 
 // resolvedTempBase is a test temp dir with its symlinks resolved, so it compares
-// equal to the scratch paths minted under it on macOS (/var -> /private/var).
+// equal to the scratch paths minted under it. The macOS symlink mechanics live
+// in testfs.CanonicalTempDir's doc.
 func resolvedTempBase(t *testing.T) string {
 	t.Helper()
 	return testfs.CanonicalTempDir(t)

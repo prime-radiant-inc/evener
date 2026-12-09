@@ -16,6 +16,7 @@ import (
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/envvars/userdirs"
 	"primeradiant.com/evener/identifier"
+	"primeradiant.com/evener/internal/shorthash"
 )
 
 const (
@@ -25,18 +26,18 @@ const (
 
 // newStateHome creates a shared stateHome temp dir for all buckets in a test.
 // Returns the stateHome path.
-func newStateHome(t *testing.T) string {
+func newStateHome(t testing.TB) string {
 	t.Helper()
 	return realTempDirForTest(t)
 }
 
 // newBucketUnder creates a new project state dir under the given stateHome.
 // Returns the bucket state dir (i.e. <stateHome>/evener/projects/<projectID>).
-func newBucketUnder(t *testing.T, stateHome string) string {
+func newBucketUnder(t testing.TB, stateHome string) string {
 	t.Helper()
 	// Use a unique name based on a random temp dir suffix to avoid collisions.
 	tmp := t.TempDir()
-	projectID := "test-" + hexHash(tmp)[:10]
+	projectID := "test-" + shorthash.Sum([]byte(tmp))[:10]
 	dir := filepath.Join(stateHome, "evener", "projects", projectID)
 	if err := os.MkdirAll(filepath.Join(dir, "sessions"), 0o755); err != nil {
 		t.Fatalf("newBucketUnder: %v", err)
@@ -45,7 +46,7 @@ func newBucketUnder(t *testing.T, stateHome string) string {
 }
 
 // newBucket creates a fresh stateHome and one bucket under it.
-func newBucket(t *testing.T) string {
+func newBucket(t testing.TB) string {
 	t.Helper()
 	return newBucketUnder(t, newStateHome(t))
 }
@@ -95,7 +96,7 @@ func newConfiguredBucket(t *testing.T) string {
 	if err != nil {
 		t.Fatalf("configured state root: %v", err)
 	}
-	projectID := "test-" + hexHash(t.TempDir())[:10]
+	projectID := "test-" + shorthash.Sum([]byte(t.TempDir()))[:10]
 	dir := filepath.Join(root, "projects", projectID)
 	if err := os.MkdirAll(filepath.Join(dir, "sessions"), 0o755); err != nil {
 		t.Fatalf("newConfiguredBucket: %v", err)

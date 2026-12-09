@@ -27,6 +27,7 @@ import (
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/envvars"
 	"primeradiant.com/evener/identifier"
+	"primeradiant.com/evener/llm"
 )
 
 var errJobManagerClosing = errors.New("job manager is closing")
@@ -96,12 +97,6 @@ type jobManager struct {
 	// the active set, surfaced by job_list so a fired-then-removed watch stays
 	// legible. Guarded by jm.mu.
 	watchHistory []watchHistoryEntry
-	// lastFedOffset records the highest stream end offset fed to the output
-	// matcher per job. The per-job output pump is single-goroutine, so this is
-	// monotone; a regression signals a caller bug and the offending chunk is
-	// dropped rather than corrupting the matcher's scan-offset accounting.
-	// Guarded by jm.mu.
-	lastFedOffset map[string]int64
 	// deliveredWatchSendIDs is the set of watch-send delivery IDs that have
 	// settled delivered, keyed by delivery_id. It is the delivered() oracle the
 	// self-influence depth metric consults so a coalesced-away (never delivered)
@@ -237,13 +232,21 @@ type jobManager struct {
 	// Nil in production.
 	stableWatchArmFailure func(attentionID string) error
 	clock                 clock.Clock
-	// longRunningTimer is the armed reminder cadence for long-running shell
-	// jobs, nil while no shell job is running. Guarded by mu.
-	longRunningTimer clock.Timer
+	// longRunningTimer is the armed reminder timer for background shell jobs
+	// (output-silence reminders plus bounded check-ins while a goal is parked),
+	// nil while no shell job has an upcoming reminder, and longRunningTimerAt is
+	// the instant it is scheduled to fire. goalHoldActive, goalHoldSince, and
+	// goalHoldEpoch mirror the owning session's parked goal hold so ongoing
+	// output cannot postpone a parked goal's wake indefinitely. All guarded by mu.
+	longRunningTimer   clock.Timer
+	longRunningTimerAt time.Time
+	goalHoldActive     bool
+	goalHoldSince      time.Time
+	goalHoldEpoch      uint64
 	// reminderClock times that cadence. It is deliberately not clock: the
 	// job-lifecycle timers (foreground wait, finalize retry) must stay the only
 	// waiters on the job clock, or a test counting them with BlockUntil would
-	// see the 30-minute reminder instead.
+	// see the silence reminder instead.
 	reminderClock clock.Clock
 	// closeGrace bounds how long closeRuntimeState waits for each still-running
 	// job to finalize before abandoning it. Seeded from defaultCloseGrace at
@@ -375,36 +378,27 @@ func (jm *jobManager) currentCausalProvenance() *provenance.Causal {
 }
 
 // hasSupervisedRunningJobs reports whether a live job is guaranteed to deliver
-// the session another wake: a running job covered by a progress-interval watch
-// that can still deliver a tick, on top of the automatic terminal notification
-// every jm.running entry gets (detached processes are deliberately kept out of
-// the manager, session_tools_jobs.go).
+// the session another wake: either an owned background shell whose automatic
+// silence-reminder budget has not yet capped out (or that is already
+// transitioning to terminal), or a running job covered by a progress-interval
+// watch that can still deliver a tick. Detached processes stay out of
+// jm.running, and non-background kept-sync shells never arm silence reminders
+// or owner completion notifications, so neither qualifies.
 //
 // The goal gate's hold keys on this. A hold is a promise about the future, so
 // only a wake that will actually arrive may sustain it — never a dependent
-// merely existing. Progress watches coalesce ticks that carry no new output
-// (decideProgressTick), so a watch that already delivered its first tick over a
-// target that has written nothing since is not a wake source: counting it would
-// park a goal whose next continuation makes no progress with the no-progress
-// breaker unreachable and no scheduled tick to end the wait. A watch that
-// already delivered therefore qualifies only while a later tick is still
-// certain — output the watch has not delivered yet, or a target in transition
-// (a state change is never coalesced).
+// merely existing. Background shells arm automatic silence reminders
+// (longRunningJobNextDue: 55m, then +55m, resetting on new output) in addition
+// to their terminal completion notification, so an unwatched background shell
+// is guaranteed to wake the session until its silent stretch exhausts
+// longRunningJobMaxRemindersPerStretch. Once those automatic reminders stop
+// for a silent stretch, only a target in transition or a progress watch that
+// can still deliver a tick sustains the hold. Progress watches coalesce ticks
+// that carry no new output (decideProgressTick), so after automatic silence
+// reminders cap out, a watch that already delivered over a quiet target does
+// not qualify until new output arrives or the target transitions.
 //
-// Only a concrete job target can qualify at all, because the scan below keys on
-// a live jm.running entry: a timer and a session target both name the session,
-// which is never a running job. The cadences that decideProgressTick never
-// coalesces are unreachable here for that reason, not because this predicate
-// carves them out.
-//
-// A bare running job does NOT qualify: jobs have no watchdog, so a
-// never-exiting unwatched job delivers nothing, and the goal gate's
-// wake-pending hold must not park the goal on it with the no-progress breaker
-// unreachable. This mirrors the wait contract session_jobtree_drain.go
-// teaches the model: to wait on a long command, watch it with a
-// progress_interval.
-//
-// Scope caveat: the scan does not filter by the watch's receiver. A watch
+// Scope caveat: the watch scan does not filter by the watch's receiver. A watch
 // configured on behalf of a descendant (configureDescendantReceiverWatch)
 // routes its ticks to that descendant's session, not to this one, so counting
 // it would hold the goal on ticks that wake someone else. That shape is not
@@ -417,6 +411,11 @@ func (jm *jobManager) hasSupervisedRunningJobs() bool {
 	}
 	jm.mu.Lock()
 	defer jm.mu.Unlock()
+	for _, run := range jm.running {
+		if run != nil && isOwnedDrainJob(run.rec, jm.sessionID) && runningShellGuaranteesFutureWakeLocked(run) {
+			return true
+		}
+	}
 	for _, cfg := range jm.watches {
 		run := jm.running[cfg.target]
 		if cfg.progressIntervalMS > 0 && run != nil && watchGuaranteesFutureWakeLocked(cfg, run) {
@@ -424,6 +423,66 @@ func (jm *jobManager) hasSupervisedRunningJobs() bool {
 		}
 	}
 	return false
+}
+
+type backgroundShellInfo struct {
+	ID      string
+	Command string
+}
+
+// runningBackgroundShells returns live owned background shells sorted by JobID.
+func (jm *jobManager) runningBackgroundShells() []backgroundShellInfo {
+	if jm == nil {
+		return nil
+	}
+	jm.mu.Lock()
+	defer jm.mu.Unlock()
+	var ids []string
+	for id, run := range jm.running {
+		if run != nil && isOwnedDrainJob(run.rec, jm.sessionID) && run.rec.Background && run.terminal == nil {
+			ids = append(ids, id)
+		}
+	}
+	if len(ids) == 0 {
+		return nil
+	}
+	slices.Sort(ids)
+	out := make([]backgroundShellInfo, 0, len(ids))
+	for _, id := range ids {
+		out = append(out, backgroundShellInfo{
+			ID:      id,
+			Command: jm.running[id].rec.Command,
+		})
+	}
+	return out
+}
+
+// runningShellGuaranteesFutureWakeLocked reports whether an owned live shell in
+// jm.running is guaranteed to wake its owner without an explicit watch. Only
+// background (or promoted) shells carry automatic silence reminders and owner
+// completion notifications; a non-background kept-sync shell retrying
+// persistence does neither. Once a silent stretch exhausts
+// longRunningJobMaxRemindersPerStretch, longRunningJobNextDue returns false
+// until new output resets silentRemindersSent or the shell enters a terminal
+// transition. Caller must hold jm.mu.
+func runningShellGuaranteesFutureWakeLocked(run *runningJob) bool {
+	if run == nil || run.rec == nil || !run.rec.Background {
+		return false
+	}
+	if run.isTransitioningLocked() {
+		return true
+	}
+	if run.goalHoldRemindersSent >= longRunningJobMaxRemindersPerStretch {
+		return false
+	}
+	_, ok := longRunningJobNextDue(run)
+	return ok
+}
+
+// isTransitioningLocked reports whether run has entered terminal/finalize/stop
+// handling and therefore owes a state-change wake. Caller must hold jm.mu.
+func (run *runningJob) isTransitioningLocked() bool {
+	return run != nil && (run.terminal != nil || run.finalize != nil || run.stopStatus != "")
 }
 
 // watchGuaranteesFutureWakeLocked reports whether one progress watch over a
@@ -441,7 +500,7 @@ func (jm *jobManager) hasSupervisedRunningJobs() bool {
 // delivered tick moves the baseline, so the next tick compares a larger length
 // against the same baseline. The caller must hold jm.mu.
 func watchGuaranteesFutureWakeLocked(cfg *watchConfig, run *runningJob) bool {
-	if run.terminal != nil || run.finalize != nil || run.stopStatus != "" {
+	if run.isTransitioningLocked() {
 		return true
 	}
 	if !cfg.tickFired {
@@ -462,6 +521,14 @@ type runningJob struct {
 	terminal        *terminalJob
 	finalize        *finalizeAttempt
 	forwardDisabled bool
+	// lastFedOffset is the highest stream end offset fed to this job's output
+	// matcher, the monotone guard a regressed feed trips: the per-job output
+	// pump is single-goroutine, so this is monotone; a regression signals a
+	// caller bug and the offending chunk is dropped rather than corrupting the
+	// matcher's scan-offset accounting. It lives on the run so the guard dies
+	// with the job and a late feed from a draining pump cannot resurrect it
+	// for an exited job. Guarded by jm.mu.
+	lastFedOffset int64
 	// completion distinguishes a durable terminal close of done from teardown
 	// abandonment. Stop receipts must not treat both channel closes as the same
 	// lifecycle proof.
@@ -469,6 +536,16 @@ type runningJob struct {
 	// delegateShell is the exact process receipt for a shell owned by a stable
 	// delegate generation. It remains nil for root-owned shells.
 	delegateShell *delegateShellReceipt
+	// silentRemindersSent and lastSilentReminderAt track automatic silence
+	// reminders emitted during the job's current continuous silent stretch.
+	// Reset when stampLastActivityLocked observes new output.
+	// goalHoldRemindersSent and lastGoalHoldReminderAt track bounded check-ins
+	// delivered while an active goal is parked on this job and are NOT reset by
+	// ongoing output. Guarded by jm.mu.
+	silentRemindersSent    int
+	lastSilentReminderAt   time.Time
+	goalHoldRemindersSent  int
+	lastGoalHoldReminderAt time.Time
 }
 
 // treeReservation is a single tree-counter slot held by a running delegate turn.
@@ -535,6 +612,21 @@ func (jm *jobManager) stampLastActivityLocked(jobID string) {
 	}
 	now := jm.now()
 	run.rec.LastActivity = &now
+	if run.silentRemindersSent > 0 {
+		// Fresh output ending a fully exhausted silence stretch restores both
+		// the silence-reminder budget and the goal-hold budget so the job can
+		// hold a waiting goal across a later phase. Ordinary output before
+		// silence exhaustion leaves goalHoldRemindersSent intact so a
+		// continuously printing shell still releases the hold after its two
+		// bounded check-ins.
+		if run.silentRemindersSent >= longRunningJobMaxRemindersPerStretch {
+			run.goalHoldRemindersSent = 0
+			run.lastGoalHoldReminderAt = time.Time{}
+		}
+		run.silentRemindersSent = 0
+		run.lastSilentReminderAt = time.Time{}
+		jm.reconcileLongRunningTimerLocked(now)
+	}
 }
 
 // liveWorkHandle pairs a live job's launch-time working directory with a
@@ -664,6 +756,15 @@ type jobNotification struct {
 	// says the event was caused by the receiver's own message
 	// (ownMessageNotice).
 	ownMessageHops int
+	// finalSilenceReminderJobs names the shell job IDs in a long_running_jobs
+	// reminder that just reached longRunningJobMaxRemindersPerStretch for their
+	// current silent stretch; Session.formatJobNotificationReminder appends a
+	// system notification for them.
+	finalSilenceReminderJobs []string
+	// longRunningReminder carries the structured job snapshot for a
+	// long_running_jobs reminder so replacing an undelivered entry in
+	// pendingJobNotifs can preserve still-silent jobs without locking jm.mu.
+	longRunningReminder *longRunningReminderState
 	// receiverSessionID/receiverNotify route no-send watch notifications for
 	// concrete descendant watches back to the ancestor session that installed
 	// them. They are in-memory only; active watches are not restored without a
@@ -738,7 +839,6 @@ func newJobManagerWithRestore(stateDir, sessionID string, enqueue func(jobNotifi
 		store:                 store,
 		running:               make(map[string]*runningJob),
 		watches:               make(map[watchKey]*watchConfig),
-		lastFedOffset:         make(map[string]int64),
 		deliveredWatchSendIDs: make(map[string]struct{}),
 		deliveringWatchSends:  make(map[string]struct{}),
 		appendEvent:           store.Append,
@@ -1323,21 +1423,24 @@ func (jm *jobManager) readOutputHeadTail(jobID string, inlineMaxBytes, headBytes
 	return readJobOutputHeadTail(closedJobOutputEdgeReader(jm.outputPathForJob(rec, jobID), rec), inlineMaxBytes, headBytes, tailBytes)
 }
 
-// readOutputPage resolves the live owner first and reads one coherent raw page.
-func (jm *jobManager) readOutputPage(jobID string, beforeBytes *int64, maxBytes int) (jobstore.OutputWindowSnapshot, bool, error) {
+// readOutputPage resolves the live owner first and reads one coherent raw
+// page. The record it resolved is the projection's one source, so the rider
+// never pairs this page's bytes with a record a second lookup re-resolved
+// (settlement can land between the two).
+func (jm *jobManager) readOutputPage(jobID string, beforeBytes *int64, maxBytes int) (jobstore.OutputWindowSnapshot, *jobstore.JobRecord, bool, error) {
 	run, rec, err := jm.recordForRead(jobID)
 	if err != nil {
-		return jobstore.OutputWindowSnapshot{}, false, err
+		return jobstore.OutputWindowSnapshot{}, nil, false, err
 	}
 	if run != nil {
 		page, err := run.output.ReadPage(beforeBytes, maxBytes)
-		return page, true, err
+		return page, rec, true, err
 	}
 	if rec == nil {
-		return jobstore.OutputWindowSnapshot{}, false, nil
+		return jobstore.OutputWindowSnapshot{}, nil, false, nil
 	}
 	page, err := readJobOutputPageForRecord(jm.outputPathForJob(rec, jobID), rec, beforeBytes, maxBytes)
-	return page, true, err
+	return page, rec, true, err
 }
 
 func readJobOutputPageForRecord(path string, rec *jobstore.JobRecord, beforeBytes *int64, maxBytes int) (jobstore.OutputWindowSnapshot, error) {
@@ -1523,7 +1626,7 @@ func watchClearEventsForRecords(watches map[string]*jobstore.WatchRecord, ts tim
 		}
 		watchIDs = append(watchIDs, watchID)
 	}
-	sort.Strings(watchIDs)
+	slices.Sort(watchIDs)
 	events := make([]jobstore.Event, 0, len(watchIDs))
 	for _, watchID := range watchIDs {
 		watch := watches[watchID]
@@ -1928,7 +2031,7 @@ func validateStructuredResultWithAddResource(value any, resultSchema any, addRes
 	if err != nil {
 		return err
 	}
-	c := jsonschema.NewCompiler()
+	c := llm.NewClosedSchemaCompiler()
 	const schemaURI = "urn:evener:delegate-result-schema"
 	if err := addResource(c, schemaURI, bytes.NewReader(b)); err != nil {
 		return err

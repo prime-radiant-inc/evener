@@ -69,13 +69,14 @@ import Testing
             [user, humanSteer, thought, tool, reply, question, approval, notice, daemonSteer, parentSteer])
 
         #expect(projectTranscript([turn], verbosity: .chat).flatMap(\.entries).map(\.id)
-            == [user.id, humanSteer.id, reply.id, parentSteer.id])
+            == [user.id, humanSteer.id, tool.id, reply.id, parentSteer.id])
         let rows = TranscriptTimelineCache().timeline(turns: [turn], verbosity: .chat)
-        #expect(rows.map(\.id) == [user.id, humanSteer.id, reply.id, parentSteer.id])
+        #expect(rows.map(\.id) == [user.id, humanSteer.id, tool.id, reply.id, parentSteer.id])
         #expect(rows.allSatisfy { row in
             switch row.content {
             case .user, .assistant: true
             case .notice(let notice): notice.origin == .steering
+            case .activity(let activity): activity.intentOnly && !isOwnRowTool(activity)
             default: false
             }
         })
@@ -85,6 +86,10 @@ import Testing
         #expect(failureRows.allSatisfy { row in
             if case .failure = row.content { false } else { true }
         })
+    }
+
+    private func isOwnRowTool(_ activity: Activity) -> Bool {
+        activity.family == .tool && ["ask_user", "delegate"].contains(activity.toolName)
     }
 
     @Test @MainActor func changingTheOpenConversationPreservesItsDraftAndResetsDisclosures() async throws {
@@ -164,8 +169,8 @@ import Testing
         #expect(duration == turn.durationMs && usage == turn.usage && cost == turn.cost)
     }
 
-    @Test @MainActor func aLongToolRunExpandsAtActivityAndCanStillBeFolded() throws {
-        let calls = (0...runFoldLimit).map { i in
+    @Test @MainActor func aLongToolRunGroupsAtChatAndOpensAtActivity() throws {
+        let calls = (0..<5).map { i in
             makeItem("shell-\(i)", "commandExecution") {
                 $0.toolName = "shell"
                 $0.callId = $0.id
@@ -173,16 +178,34 @@ import Testing
         }
         let turn = makeTurn(calls)
         let rows = TranscriptRows.session(TranscriptRows.timeline(turns: [turn]), turns: [turn], calendar: .current)
-        func fold(_ level: TranscriptVerbosity, toggled: Set<String> = []) throws -> (id: String, open: Bool) {
+        func group(_ level: TranscriptVerbosity, toggled: Set<String> = []) throws -> (id: String, open: Bool) {
             let blocks = TranscriptBlock.arrange(rows: rows, opened: toggled, verbosity: level) { _ in nil }
             for block in blocks {
-                if case .fold(let run) = block.content { return (block.id, run.isOpen) }
+                if case .actionGroup(_, let open) = block.content { return (block.id, open) }
             }
-            throw FixtureError.malformed("missing folded tool run")
+            throw FixtureError.malformed("missing action group")
         }
-        let tools = try fold(.tools)
-        #expect(!tools.open)
-        #expect(try fold(.activity).open)
-        #expect(try !fold(.full, toggled: [tools.id]).open)
+        let chat = try group(.chat)
+        #expect(!chat.open)
+        #expect(try group(.intent).open)
+        let opened = TranscriptBlock.arrange(rows: rows, opened: [chat.id], verbosity: .chat) { _ in nil }
+        #expect(opened.compactMap { block -> Bool? in
+            if case .step(_, let open) = block.content { return open }
+            return nil
+        } == [false, false, false, false, false])
+
+        for level in [TranscriptVerbosity.tools, .activity, .full] {
+            let blocks = TranscriptBlock.arrange(rows: rows, verbosity: level) { _ in nil }
+            #expect(!blocks.contains { block in
+                if case .actionGroup = block.content { return true }
+                return false
+            })
+            let steps = blocks.compactMap { block -> Bool? in
+                if case .step(_, let open) = block.content { return open }
+                return nil
+            }
+            #expect(steps.count == calls.count)
+            #expect(steps.allSatisfy { $0 == (level != .tools) })
+        }
     }
 }

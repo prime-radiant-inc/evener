@@ -5,8 +5,9 @@ import SwiftUI
 
 /// The questions the session waits on, one at a time: what is asked, its
 /// options as buttons, and a field for an answer in the person's own words.
-/// Choosing only chooses; `QuestionDockActions`, which the dock keeps in
-/// sight below the part that scrolls, sends.
+/// The card is a row of the transcript, so one gesture moves it with the
+/// conversation. Choosing only chooses; `QuestionDockActions`, which the
+/// dock keeps in sight below the part that scrolls, sends.
 ///
 /// Every answer in progress lives in the session's `QuestionStore`, so a
 /// fold, a rotation or a trip to the Board and back changes nothing.
@@ -196,19 +197,12 @@ private struct QuestionCard: View {
                 OwnWordsAnswer(
                     text: freeText, open: writing || freeText != nil, focused: $writingFocused,
                     write: { act(.write) }, written: { act(.written($0)) })
-                    // While the person types their own answer, the field
-                    // stays above the keyboard, which shrinks the room the
-                    // dock scrolls in.
-                    .keptInDockSight("dock.question.ownWords", while: writingFocused)
             }
         }
         // Answers on their way are not edited.
         .disabled(batch.sending)
         .padding(16)
-        .dockCardSurface(.details)
-        // The question starts in sight, whatever else the dock holds above
-        // it, until the person types an answer, which then is kept in sight.
-        .keptInDockSight("dock.question.card", while: !writingFocused, anchor: .top)
+        .dockCardSurface()
     }
 
     private func isSelected(_ option: AskOption) -> Bool {

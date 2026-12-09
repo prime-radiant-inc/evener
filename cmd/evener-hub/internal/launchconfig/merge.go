@@ -48,11 +48,12 @@ func validEnvName(key string) bool {
 	return key != "" && !strings.ContainsAny(key, "=\x00")
 }
 
-// sandboxModeIsOff reports whether a launch-config sandbox mode denotes no
-// confinement — empty (unset) or "off" (case/space-insensitive). sandbox_net has
-// no effect in that state (evener ignores --sandbox-net without a sandbox mode), so
-// ToArgs suppresses the flag and mergeLayers warns.
-func sandboxModeIsOff(mode string) bool {
+// SandboxIsOff reports whether a launch-config sandbox mode denotes no
+// confinement — empty (unset) or "off" (case/space-insensitive), the way
+// evener's --sandbox parser reads it. Callers deciding whether an operation
+// can run unsandboxed must use this, never a literal comparison, or a
+// tolerated case or whitespace variant reads as a confinement requirement.
+func SandboxIsOff(mode string) bool {
 	m := strings.ToLower(strings.TrimSpace(mode))
 	return m == "" || m == "off"
 }
@@ -282,7 +283,7 @@ func mergeLayers(layers map[LayerName]Layer) (Resolved, []Diagnostic) {
 	// serve (mirroring the delegate path, which now refuses the same combination), so
 	// warn. Checked on the EFFECTIVE config, not per layer, because the mode and net
 	// may legitimately arrive from different layers.
-	if eff.SandboxNet != nil && sandboxModeIsOff(eff.Sandbox) {
+	if eff.SandboxNet != nil && SandboxIsOff(eff.Sandbox) {
 		diags = append(diags, Diagnostic{
 			Layer:   prov["sandbox_net"],
 			Field:   "sandbox_net",

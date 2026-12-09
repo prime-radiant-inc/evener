@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"time"
 
@@ -376,7 +377,7 @@ func (c *delegateTreeController) stableWatchBootstrapSnapshot() stableWatchBoots
 	for path := range paths {
 		storePaths = append(storePaths, path)
 	}
-	sort.Strings(storePaths)
+	slices.Sort(storePaths)
 	return stableWatchBootstrapSnapshot{
 		stateDir:      c.stateDir,
 		storePaths:    storePaths,

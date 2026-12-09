@@ -68,6 +68,8 @@ const (
 )
 
 type EvenerThread struct {
+	// Harness identifies a foreign runtime on the owning Source. Native threads omit it.
+	Harness                string                       `json:"harness,omitempty"`
 	ConversationProvenance *ConversationProvenanceState `json:"conversationProvenance,omitempty"`
 	PendingAsk             *PendingAskState             `json:"pendingAsk,omitempty"`
 	LatestExecutionTurnID  string                       `json:"latestExecutionTurnId,omitempty"`
@@ -259,7 +261,8 @@ type EvenerThread struct {
 	// surfaces the card(s). It is a HUMAN-CLIENT field only — it is never part of the
 	// model's transcript or any model-visible projection. Absent on old daemons
 	// and source-backed threads that omit the field.
-	PendingEscalations []SandboxEscalationRequested `json:"pendingEscalations,omitempty"`
+	PendingEscalations    []SandboxEscalationRequested `json:"pendingEscalations,omitempty"`
+	PendingACPPermissions []ACPPermission              `json:"pendingAcpPermissions,omitempty"`
 	// ReasoningEffort, ReasoningEffortLevels, and SupportsReasoning are the
 	// live reasoning-effort settings for the session's current profile, so a
 	// cold-attached client can render both settings and populate pickers

@@ -254,6 +254,10 @@ func bindServerCallbacks(ctx context.Context, srv serveServer, deps serveDeps, l
 		// metadata does, and the replacement must not re-enable delegation.
 		clearCfg.DisableSubagents = oldMeta.Config.DisableSubagents
 		clearCfg.MaxSubagentDepth = oldMeta.Config.MaxSubagentDepth
+		// Code-mode settings belong to the session configuration; clear copies
+		// them onto the replacement while leaving the predecessor's
+		// code_workspace/ intact on disk under its own session ID.
+		applyCodeModeLaunchFlags(&clearCfg, oldMeta.Config.CodeMode)
 		// The launch picked the first session's ID into sessionCfg; the cleared
 		// session is a new session and picks its own.
 		clearCfg.SessionID = ""

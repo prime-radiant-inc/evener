@@ -7,7 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"sort"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -480,7 +480,7 @@ func lcycRunReserve(t *testing.T, m *subagentManager, rounds int) string {
 		for id := range seen {
 			ids = append(ids, id)
 		}
-		sort.Strings(ids)
+		slices.Sort(ids)
 		fmt.Fprintf(&sb, "r%d:err=%v,ev=%v,counted=%d;", round, err != nil, ids, countedAfter)
 	}
 	return sb.String()
@@ -602,12 +602,12 @@ func lcycRunInit(t *testing.T, dirs []string, kind plugin.SessionStartKind) stri
 	for name := range sess.skills.Entries {
 		skillNames = append(skillNames, name)
 	}
-	sort.Strings(skillNames)
+	slices.Sort(skillNames)
 	agentNames := make([]string, 0, len(sess.pluginAgents))
 	for name := range sess.pluginAgents {
 		agentNames = append(agentNames, name)
 	}
-	sort.Strings(agentNames)
+	slices.Sort(agentNames)
 
 	errStr := "nil"
 	if err != nil {

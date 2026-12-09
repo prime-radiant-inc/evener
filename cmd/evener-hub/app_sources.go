@@ -477,7 +477,7 @@ func admitSessionRecovery(ctx context.Context, cfg hubcore.WebConfig, message ap
 			return ctx
 		}
 		rawRef, id = params.Ref, strings.TrimSpace(params.ThreadID)
-	case appwire.MethodEvenerSandboxEscalationResolve, appwire.MethodEvenerDelegateStop:
+	case appwire.MethodEvenerACPPermissionResolve, appwire.MethodEvenerSandboxEscalationResolve, appwire.MethodEvenerDelegateStop:
 		var params appwire.SandboxEscalationResolveParams
 		if json.Unmarshal(message.Request.Params, &params) != nil {
 			return ctx
@@ -580,10 +580,11 @@ func sessionConnectionRecoveryError(ctx context.Context, cfg hubcore.WebConfig, 
 		if err != nil {
 			return err
 		}
-		if !found || (!child.Meta.IsSubagent && (child.Meta.JobTreeRootSessionID == "" || child.Meta.JobTreeRootSessionID == threadID)) {
+		row := child.Row()
+		if !found || (!row.IsSubagent && (row.JobTreeRootSessionID == "" || row.JobTreeRootSessionID == threadID)) {
 			return nil
 		}
-		parent := child.Meta.ParentSessionID
+		parent := row.ParentSessionID
 		if parent == "" {
 			return nil
 		}

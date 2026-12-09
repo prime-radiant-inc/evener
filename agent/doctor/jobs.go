@@ -4,7 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"sort"
+	"slices"
 	"strings"
 	"time"
 
@@ -267,7 +267,7 @@ func projectDoctorDelegates(stateBase, ownerSessionID string, state delegatestor
 			ids = append(ids, id)
 		}
 	}
-	sort.Strings(ids)
+	slices.Sort(ids)
 	rows := make([]DelegateView, 0, len(ids))
 	for _, id := range ids {
 		aggregate := state[id]
@@ -312,7 +312,7 @@ func legacyDelegateFailures(events []jobstore.Event) []StateFailure {
 		for id := range legacyIDs {
 			ids = append(ids, id)
 		}
-		sort.Strings(ids)
+		slices.Sort(ids)
 		failures = append(failures, StateFailure{Code: "legacy_delegate_state", Detail: "retired delegate activation jobs: " + strings.Join(ids, ", ")})
 	}
 	var watchIDs []string
@@ -326,7 +326,7 @@ func legacyDelegateFailures(events []jobstore.Event) []StateFailure {
 		}
 	}
 	if len(watchIDs) != 0 {
-		sort.Strings(watchIDs)
+		slices.Sort(watchIDs)
 		failures = append(failures, StateFailure{Code: "legacy_delegate_watch_state", Detail: "retired delegate activation watches: " + strings.Join(watchIDs, ", ")})
 	}
 	return failures

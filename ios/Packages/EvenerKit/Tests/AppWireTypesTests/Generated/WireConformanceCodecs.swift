@@ -7,6 +7,14 @@ import Foundation
 /// re-encodes it, or returns nil for a name this catalog does not generate.
 func conformanceRoundTrip(typeName: String, json: Data) throws -> ConformanceResult? {
     switch typeName {
+    case "ACPPermission":
+        return try reencode(ACPPermission.self, from: json)
+    case "ACPPermissionOption":
+        return try reencode(ACPPermissionOption.self, from: json)
+    case "ACPPermissionResolveParams":
+        return try reencode(ACPPermissionResolveParams.self, from: json)
+    case "ACPPermissionsChangedParams":
+        return try reencode(ACPPermissionsChangedParams.self, from: json)
     case "ActivityReadParams":
         return try reencode(ActivityReadParams.self, from: json)
     case "ActivityReadResponse":
@@ -241,12 +249,34 @@ func conformanceRoundTrip(typeName: String, json: Data) throws -> ConformanceRes
         return try reencode(GoalStatus.self, from: json)
     case "GoalUpdatedParams":
         return try reencode(GoalUpdatedParams.self, from: json)
+    case "HarnessActionParams":
+        return try reencode(HarnessActionParams.self, from: json)
+    case "HarnessActionResponse":
+        return try reencode(HarnessActionResponse.self, from: json)
+    case "HarnessConfigOption":
+        return try reencode(HarnessConfigOption.self, from: json)
+    case "HarnessConfigOptionChoice":
+        return try reencode(HarnessConfigOptionChoice.self, from: json)
+    case "HarnessConfigValue":
+        return try reencode(HarnessConfigValue.self, from: json)
     case "HarnessDescriptor":
         return try reencode(HarnessDescriptor.self, from: json)
+    case "HarnessEntry":
+        return try reencode(HarnessEntry.self, from: json)
+    case "HarnessInventoryResponse":
+        return try reencode(HarnessInventoryResponse.self, from: json)
     case "HarnessListParams":
         return try reencode(HarnessListParams.self, from: json)
     case "HarnessListResponse":
         return try reencode(HarnessListResponse.self, from: json)
+    case "HarnessOperation":
+        return try reencode(HarnessOperation.self, from: json)
+    case "HarnessOptionsParams":
+        return try reencode(HarnessOptionsParams.self, from: json)
+    case "HarnessOptionsResponse":
+        return try reencode(HarnessOptionsResponse.self, from: json)
+    case "HarnessRecipe":
+        return try reencode(HarnessRecipe.self, from: json)
     case "HealthCapabilities":
         return try reencode(HealthCapabilities.self, from: json)
     case "HealthResponse":
@@ -1461,6 +1491,12 @@ func decodeRequestParams(method: String, json: Data) throws -> JSONValue? {
         return try decodeParams(WireMethod<NoParams, NoticesListResponse>.evenerNoticesList, named: method, from: json)
     case "evener/harnesses/list":
         return try decodeParams(WireMethod<HarnessListParams, HarnessListResponse>.evenerHarnessesList, named: method, from: json)
+    case "evener/harness/list":
+        return try decodeParams(WireMethod<NoParams, HarnessInventoryResponse>.evenerHarnessList, named: method, from: json)
+    case "evener/harness/action":
+        return try decodeParams(WireMethod<HarnessActionParams, HarnessActionResponse>.evenerHarnessAction, named: method, from: json)
+    case "evener/harness/options":
+        return try decodeParams(WireMethod<HarnessOptionsParams, HarnessOptionsResponse>.evenerHarnessOptions, named: method, from: json)
     case "evener/upgrade":
         return try decodeParams(WireMethod<UpgradeParams, UpgradeResponse>.evenerUpgrade, named: method, from: json)
     case "evener/update/check":
@@ -1589,6 +1625,8 @@ func decodeRequestParams(method: String, json: Data) throws -> JSONValue? {
         return try decodeParams(WireMethod<NoParams, SkillDirsResponse>.evenerSettingsSkillDirsGet, named: method, from: json)
     case "evener/sandbox/escalation/resolve":
         return try decodeParams(WireMethod<SandboxEscalationResolveParams, EmptyResponse>.evenerSandboxEscalationResolve, named: method, from: json)
+    case "evener/acp/permission/resolve":
+        return try decodeParams(WireMethod<ACPPermissionResolveParams, EmptyResponse>.evenerAcpPermissionResolve, named: method, from: json)
     case "evener/delegate/stop":
         return try decodeParams(WireMethod<DelegateStopParams, DelegateStopResponse>.evenerDelegateStop, named: method, from: json)
     case "evener/jobs/stop":
@@ -1808,6 +1846,12 @@ func decodeResponseResult(method: String, json: Data) throws -> JSONValue? {
         return try decodeResult(WireMethod<NoParams, NoticesListResponse>.evenerNoticesList, named: method, from: json)
     case "evener/harnesses/list":
         return try decodeResult(WireMethod<HarnessListParams, HarnessListResponse>.evenerHarnessesList, named: method, from: json)
+    case "evener/harness/list":
+        return try decodeResult(WireMethod<NoParams, HarnessInventoryResponse>.evenerHarnessList, named: method, from: json)
+    case "evener/harness/action":
+        return try decodeResult(WireMethod<HarnessActionParams, HarnessActionResponse>.evenerHarnessAction, named: method, from: json)
+    case "evener/harness/options":
+        return try decodeResult(WireMethod<HarnessOptionsParams, HarnessOptionsResponse>.evenerHarnessOptions, named: method, from: json)
     case "evener/upgrade":
         return try decodeResult(WireMethod<UpgradeParams, UpgradeResponse>.evenerUpgrade, named: method, from: json)
     case "evener/update/check":
@@ -1936,6 +1980,8 @@ func decodeResponseResult(method: String, json: Data) throws -> JSONValue? {
         return try decodeResult(WireMethod<NoParams, SkillDirsResponse>.evenerSettingsSkillDirsGet, named: method, from: json)
     case "evener/sandbox/escalation/resolve":
         return try decodeResult(WireMethod<SandboxEscalationResolveParams, EmptyResponse>.evenerSandboxEscalationResolve, named: method, from: json)
+    case "evener/acp/permission/resolve":
+        return try decodeResult(WireMethod<ACPPermissionResolveParams, EmptyResponse>.evenerAcpPermissionResolve, named: method, from: json)
     case "evener/delegate/stop":
         return try decodeResult(WireMethod<DelegateStopParams, DelegateStopResponse>.evenerDelegateStop, named: method, from: json)
     case "evener/jobs/stop":
@@ -2058,6 +2104,8 @@ func decodeNotificationParams(method: String, json: Data) throws -> JSONValue? {
         return try decodeParams(WireNotification<SandboxEscalationRequested>.evenerSandboxEscalationRequested, named: method, from: json)
     case "evener/sandbox/escalation/resolved":
         return try decodeParams(WireNotification<SandboxEscalationResolved>.evenerSandboxEscalationResolved, named: method, from: json)
+    case "evener/acp/permissions/changed":
+        return try decodeParams(WireNotification<ACPPermissionsChangedParams>.evenerAcpPermissionsChanged, named: method, from: json)
     case "evener/settings/transcriptDisplay/changed":
         return try decodeParams(WireNotification<TranscriptDisplayChangedParams>.evenerSettingsTranscriptDisplayChanged, named: method, from: json)
     case "evener/settings/keybindings/changed":
@@ -2090,6 +2138,10 @@ func decodeThreadSnapshot(json: Data) throws -> JSONValue {
 /// Names every generated type where Foundation is also imported, so a name
 /// both declare fails to compile here first.
 func generatedTypeNamesAreUnambiguous() {
+    let _: ACPPermission? = nil
+    let _: ACPPermissionOption? = nil
+    let _: ACPPermissionResolveParams? = nil
+    let _: ACPPermissionsChangedParams? = nil
     let _: ActivityReadParams? = nil
     let _: ActivityReadResponse? = nil
     let _: AgentsDocResponse? = nil
@@ -2207,9 +2259,20 @@ func generatedTypeNamesAreUnambiguous() {
     let _: GoalState? = nil
     let _: GoalStatus? = nil
     let _: GoalUpdatedParams? = nil
+    let _: HarnessActionParams? = nil
+    let _: HarnessActionResponse? = nil
+    let _: HarnessConfigOption? = nil
+    let _: HarnessConfigOptionChoice? = nil
+    let _: HarnessConfigValue? = nil
     let _: HarnessDescriptor? = nil
+    let _: HarnessEntry? = nil
+    let _: HarnessInventoryResponse? = nil
     let _: HarnessListParams? = nil
     let _: HarnessListResponse? = nil
+    let _: HarnessOperation? = nil
+    let _: HarnessOptionsParams? = nil
+    let _: HarnessOptionsResponse? = nil
+    let _: HarnessRecipe? = nil
     let _: HealthCapabilities? = nil
     let _: HealthResponse? = nil
     let _: HistoryChanges? = nil

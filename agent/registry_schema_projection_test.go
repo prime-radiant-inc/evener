@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"reflect"
 	"slices"
-	"sort"
 	"testing"
 
 	"github.com/santhosh-tekuri/jsonschema/v5"
@@ -586,7 +585,7 @@ func uniqueProjectionStrings(values []string) []string {
 			out = append(out, value)
 		}
 	}
-	sort.Strings(out)
+	slices.Sort(out)
 	return out
 }
 

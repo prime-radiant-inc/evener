@@ -16,6 +16,7 @@ import (
 	"strings"
 	"time"
 
+	"primeradiant.com/evener/agent/internal/cappedoutput"
 	"primeradiant.com/evener/agent/searchresult"
 	"primeradiant.com/evener/identifier"
 )
@@ -62,6 +63,7 @@ type grepAccum struct {
 	maxResults   int
 	contextLines int
 	results      []string
+	rows         []StructuredGrepRow
 	// pathPrefix rebases result names for memory search. An empty prefix keeps
 	// ordinary grep's search-base-relative and unnamed-single-file output.
 	pathPrefix string
@@ -89,6 +91,12 @@ type grepAccum struct {
 	// holding it whole; the walk never streams, so it stays zero there.
 	// finishNotes turns it into the incompleteness note.
 	overlongSkipped int
+	// oversizedSkipped counts directory-walk files larger than grepMaxFileBytes
+	// recorded by finishWalk so structured callers observe incompleteness directly.
+	oversizedSkipped int
+	// contextClipped records that at least one emitted before-context line was
+	// shortened by truncateContextLine during large-file streaming.
+	contextClipped bool
 }
 
 // compileGrepPattern compiles a grep pattern as the native search reads it.
@@ -142,24 +150,25 @@ func newGrepAccum(pattern string, caseInsensitive bool, maxResults int, outputMo
 
 // resultName rebases only the path field, before escaping and formatting.
 // A rebased explicit file has a real name, rather than grep's "." sentinel.
-func (a *grepAccum) resultName(relPath string) (name string, singleFile bool) {
+// rawPath preserves the unquoted display path for structured rows.
+func (a *grepAccum) resultName(relPath string) (name, rawPath string, singleFile bool) {
 	if a.pathPrefix != "" {
 		relPath = filepath.Join(a.pathPrefix, relPath)
-		return GrepPath(relPath), relPath == "."
+		return GrepPath(relPath), relPath, relPath == "."
 	}
 	if a.namedFile || relPath == "." {
 		disp := a.namedFilePath
 		if disp == "" {
 			disp = "."
 		}
-		return GrepPath(disp), true
+		return GrepPath(disp), disp, true
 	}
 	if a.baseDir != "" {
 		fullPath := filepath.Join(a.baseDir, relPath)
 		disp := grepDisplayPath(fullPath, a.displayRoot)
-		return GrepPath(disp), false
+		return GrepPath(disp), disp, false
 	}
-	return GrepPath(relPath), false
+	return GrepPath(relPath), relPath, false
 }
 
 // feed scans one file's lines and records matches per output mode; it returns true
@@ -177,14 +186,14 @@ func (a *grepAccum) feed(relPath string, data []byte) (stop bool) {
 	if bytes.IndexByte(data, 0) >= 0 {
 		return false
 	}
-	name, singleFile := a.resultName(relPath)
+	name, rawPath, singleFile := a.resultName(relPath)
 	lines := fileLines(string(data))
 	switch a.outputMode {
 	case "files_with_matches":
 		if !slices.ContainsFunc(lines, a.re.MatchString) {
 			return false
 		}
-		return a.emit(name)
+		return a.emitRow(name, &StructuredGrepRow{Path: rawPath})
 	case "count":
 		n := 0
 		for _, line := range lines {
@@ -198,12 +207,13 @@ func (a *grepAccum) feed(relPath string, data []byte) (stop bool) {
 		// One row per file in walk order, capped like files_with_matches —
 		// the same first-N truncation the ripgrep path applies to rg
 		// --count. A named file's row is the bare count, as rg prints it.
+		row := &StructuredGrepRow{Path: rawPath, Count: n}
 		if singleFile {
-			return a.emit(strconv.Itoa(n))
+			return a.emitRow(strconv.Itoa(n), row)
 		}
-		return a.emit(name + ":" + strconv.Itoa(n))
+		return a.emitRow(name+":"+strconv.Itoa(n), row)
 	default:
-		return a.feedContent(name, singleFile, lines)
+		return a.feedContent(name, rawPath, singleFile, lines)
 	}
 }
 
@@ -223,14 +233,14 @@ func fileLines(text string) []string {
 // match line takes ":" where a context line takes "-". The cap counts output
 // lines, separators and context included, as the ripgrep arm's cap does and
 // the grep tool's max_results promises for content.
-func (a *grepAccum) feedContent(name string, singleFile bool, lines []string) (stop bool) {
+func (a *grepAccum) feedContent(name, rawPath string, singleFile bool, lines []string) (stop bool) {
 	// last is the last line written from this file; afterEnd is the last line
 	// the latest match's after-context reaches.
 	last, afterEnd := -1, -1
 	// context writes lines lo through hi as context, up to the last line.
 	context := func(lo, hi int) (stop bool) {
 		for k := lo; k <= min(hi, len(lines)-1); k++ {
-			if a.emitLine(name, singleFile, k, "-", lines[k]) {
+			if a.emitLine(name, rawPath, singleFile, k, "-", lines[k]) {
 				return true
 			}
 			last = k
@@ -248,7 +258,7 @@ func (a *grepAccum) feedContent(name string, singleFile bool, lines []string) (s
 		if a.contextLines > 0 && len(a.results) > 0 && (last < 0 || start > last+1) && a.emit("--") {
 			return true
 		}
-		if context(start, i-1) || a.emitLine(name, singleFile, i, ":", line) {
+		if context(start, i-1) || a.emitLine(name, rawPath, singleFile, i, ":", line) {
 			return true
 		}
 		last, afterEnd = i, i+a.contextLines
@@ -258,15 +268,25 @@ func (a *grepAccum) feedContent(name string, singleFile bool, lines []string) (s
 
 // emitLine writes line index k of a file as a content line: "12:text" for a
 // named file, else "path:12:text", with sep in place of ":" on a context line.
-func (a *grepAccum) emitLine(name string, singleFile bool, k int, sep, text string) (stop bool) {
-	if singleFile {
-		return a.emit(fmt.Sprintf("%d%s%s", k+1, sep, text))
+func (a *grepAccum) emitLine(name, rawPath string, singleFile bool, k int, sep, text string) (stop bool) {
+	row := &StructuredGrepRow{
+		Path:      rawPath,
+		Line:      k + 1,
+		Text:      text,
+		IsContext: sep == "-",
 	}
-	return a.emit(fmt.Sprintf("%s%s%d%s%s", name, sep, k+1, sep, text))
+	if singleFile {
+		return a.emitRow(fmt.Sprintf("%d%s%s", k+1, sep, text), row)
+	}
+	return a.emitRow(fmt.Sprintf("%s%s%d%s%s", name, sep, k+1, sep, text), row)
 }
 
 // emit adds one content output line, or reports the cap cut it off.
 func (a *grepAccum) emit(line string) (stop bool) {
+	return a.emitRow(line, nil)
+}
+
+func (a *grepAccum) emitRow(line string, row *StructuredGrepRow) (stop bool) {
 	if len(a.results) >= a.maxResults {
 		return a.cutAtCap()
 	}
@@ -275,6 +295,13 @@ func (a *grepAccum) emit(line string) (stop bool) {
 	}
 	a.results = append(a.results, line)
 	a.retained += len(line)
+	if row != nil {
+		// Clone row strings so short matches never pin whole-file backing buffers.
+		cloned := *row
+		cloned.Path = strings.Clone(cloned.Path)
+		cloned.Text = strings.Clone(cloned.Text)
+		a.rows = append(a.rows, cloned)
+	}
 	return false
 }
 
@@ -301,6 +328,7 @@ func (a *grepAccum) cutAtRetainedCap() (stop bool) {
 type grepStream struct {
 	a          *grepAccum
 	name       string
+	rawPath    string
 	singleFile bool
 	// recent holds the last contextLines non-matching lines, for a match's
 	// before-context.
@@ -316,8 +344,9 @@ type grepStream struct {
 }
 
 type streamLine struct {
-	idx  int
-	text string
+	idx     int
+	text    string
+	clipped bool
 }
 
 // line applies the feed's rules to line index i (0-based); stop is the
@@ -330,7 +359,7 @@ func (s *grepStream) line(i int, text string) (stop bool) {
 			return false
 		}
 		s.done = true
-		return a.emit(s.name)
+		return a.emitRow(s.name, &StructuredGrepRow{Path: s.rawPath})
 	case "count":
 		if a.re.MatchString(text) {
 			s.count++
@@ -345,7 +374,7 @@ func (s *grepStream) line(i int, text string) (stop bool) {
 		// Inside the latest match's after-context: emit the context line
 		// the moment it arrives, as the whole-file feed emits it in its
 		// next block or the trailing one.
-		if a.emitLine(s.name, s.singleFile, i, "-", text) {
+		if a.emitLine(s.name, s.rawPath, s.singleFile, i, "-", text) {
 			return true
 		}
 		s.last = i
@@ -359,12 +388,15 @@ func (s *grepStream) line(i int, text string) (stop bool) {
 		if held.idx < start || held.idx > i-1 {
 			continue
 		}
-		if a.emitLine(s.name, s.singleFile, held.idx, "-", held.text) {
+		if a.emitLine(s.name, s.rawPath, s.singleFile, held.idx, "-", held.text) {
 			return true
+		}
+		if held.clipped {
+			a.contextClipped = true
 		}
 		s.last = held.idx
 	}
-	if a.emitLine(s.name, s.singleFile, i, ":", text) {
+	if a.emitLine(s.name, s.rawPath, s.singleFile, i, ":", text) {
 		return true
 	}
 	s.last, s.afterEnd = i, i+a.contextLines
@@ -377,7 +409,11 @@ func (s *grepStream) remember(i int, text string) {
 		return
 	}
 	share := grepRetainedBytes / (s.a.contextLines + 1)
-	s.recent = append(s.recent, streamLine{idx: i, text: truncateContextLine(text, share)})
+	s.recent = append(s.recent, streamLine{
+		idx:     i,
+		text:    truncateContextLine(text, share),
+		clipped: len(text) > share,
+	})
 	if len(s.recent) > s.a.contextLines {
 		s.recent = s.recent[len(s.recent)-s.a.contextLines:]
 	}
@@ -390,7 +426,6 @@ func (s *grepStream) remember(i int, text string) {
 // the retained budget while the match it exists to orient keeps room of its
 // own.
 func truncateContextLine(text string, keep int) string {
-	const format = "[... %d bytes omitted ...]"
 	if len(text) <= keep {
 		return text
 	}
@@ -399,18 +434,18 @@ func truncateContextLine(text string, keep int) string {
 	// computed from a shorter placeholder would under-report by the digits the
 	// marker grew. Iterate; the count rises by at most one digit per step and
 	// settles there.
-	omitted := len(text) - keep + len(fmt.Sprintf(format, 0))
+	omitted := len(text) - keep + len(fmt.Sprintf(cappedoutput.OmissionMarkerPlain, 0))
 	for {
-		next := len(text) - keep + len(fmt.Sprintf(format, omitted))
+		next := len(text) - keep + len(fmt.Sprintf(cappedoutput.OmissionMarkerPlain, omitted))
 		if next == omitted {
 			break
 		}
 		omitted = next
 	}
-	marker := fmt.Sprintf(format, omitted)
+	marker := fmt.Sprintf(cappedoutput.OmissionMarkerPlain, omitted)
 	if len(marker) >= keep {
 		// No room for any of the line: the marker alone, disclosing all of it.
-		return fmt.Sprintf(format, len(text))
+		return fmt.Sprintf(cappedoutput.OmissionMarkerPlain, len(text))
 	}
 	return marker + text[len(text)-keep+len(marker):]
 }
@@ -419,10 +454,11 @@ func truncateContextLine(text string, keep int) string {
 // whole-file feed does after scanning the last line.
 func (s *grepStream) eof() (stop bool) {
 	if s.a.outputMode == "count" && s.count > 0 {
+		row := &StructuredGrepRow{Path: s.rawPath, Count: s.count}
 		if s.singleFile {
-			return s.a.emit(strconv.Itoa(s.count))
+			return s.a.emitRow(strconv.Itoa(s.count), row)
 		}
-		return s.a.emit(s.name + ":" + strconv.Itoa(s.count))
+		return s.a.emitRow(s.name+":"+strconv.Itoa(s.count), row)
 	}
 	return false
 }
@@ -504,8 +540,8 @@ func (a *grepAccum) feedLargeFile(ctx context.Context, r io.ReadSeeker) (stop bo
 		defer disarm()
 	}
 	// Only named targets stream; memory search supplies their scope-relative name.
-	name, singleFile := a.resultName(".")
-	s := &grepStream{a: a, name: name, singleFile: singleFile, last: -1, afterEnd: -1}
+	name, rawPath, singleFile := a.resultName(".")
+	s := &grepStream{a: a, name: name, rawPath: rawPath, singleFile: singleFile, last: -1, afterEnd: -1}
 	buf := make([]byte, grepStreamWindowBytes)
 	var pending []byte
 	i, skipping, binary := 0, false, false
@@ -601,12 +637,17 @@ func (a *grepAccum) feedLargeFile(ctx context.Context, r io.ReadSeeker) (stop bo
 // however many matches came back, and each one can still be searched by
 // naming it directly.
 func (a *grepAccum) finishWalk(excludedByIgnore, oversized int) string {
+	a.oversizedSkipped = oversized
 	out, notes := a.finishNotes()
 	notes = grepOmissionNotes(notes, out, oversized, excludedByIgnore)
 	if len(notes) > 0 {
 		return searchresult.WithNotes(out, notes...)
 	}
 	return out
+}
+
+func (a *grepAccum) resultTruncated() bool {
+	return a.truncated || a.retainedTruncated || a.overlongSkipped > 0 || a.oversizedSkipped > 0 || a.contextClipped
 }
 
 // grepOmissionNotes appends the notes both grep arms owe for files they left
@@ -684,29 +725,23 @@ func (w grepTreeWalk) run() (string, error) {
 // gitignore rules skipped, and how many files the read cap left out. run uses
 // both; the rg arm's empty-result disclosure uses the first.
 func (w grepTreeWalk) runCounts() (excludedByIgnore, oversized int, err error) {
-	// Never list or read into a masked subtree while collecting .gitignore rules.
-	ignores, err := loadIgnoreSetCached(w.ctx, w.ignoreFS, func(rel string) bool {
-		abs := filepath.Join(w.root, rel)
-		return w.isMasked(abs) || walkSkipsPseudoDir(w.root, abs)
-	}, w.budget, wholeBaseIgnoreScope(), w.ignoreRoot, w.ignoreCache)
-	if err != nil {
-		return 0, 0, err
-	}
+	// The ignore set grows during the walk itself: fs.WalkDir visits every
+	// directory's ancestors before the directory, and a .gitignore's rules
+	// apply only to paths beneath it, so the set's answer for any path is
+	// complete by the time that path is visited. One walk lists each directory
+	// once instead of paying a separate rule-discovery pass over the same tree.
+	// A named file is the walk's only entry, so no directory is visited and no
+	// rules load — the same empty set the old discovery pass produced from a
+	// filesystem rooted at the file itself.
+	ignores := &ignoreSet{}
 	err = w.walk(func(p string, d fs.DirEntry, walkErr error) error {
 		if cancelErr := w.ctx.Err(); cancelErr != nil {
 			return cancelErr
 		}
 		if walkErr != nil {
-			// loadIgnoreSet's walk above already visits every directory this
-			// one would — its skip set (dot-prefixed, masked and pseudo
-			// directories) is a strict subset of this walk's (which also skips
-			// gitignored ones) — so it always reaches an oversized directory
-			// first on any static tree and this guard cannot be reached that
-			// way. It is reachable only when a directory grows past the entry
-			// bound in the gap between the two passes, which the
-			// *WalkCarriesTheEntriesRefusalWhenADirectoryGrowsAfterIgnoreDiscovery
-			// tests force by stubbing the walk itself to grow the tree after
-			// ignore discovery has already listed it.
+			// Rule discovery rides this walk, so a budget refusal can surface
+			// nowhere else: swallowing it here would report a partial tree as
+			// complete and silently under-exclude everything after it.
 			if _, refused := errors.AsType[*globBudgetError](walkErr); refused {
 				return walkErr
 			}
@@ -740,12 +775,21 @@ func (w grepTreeWalk) runCounts() (excludedByIgnore, oversized int, err error) {
 			}
 			// fs.WalkDir never follows a directory symlink, so this walk cannot
 			// cycle back into itself the way the glob pattern walk's ancestor
-			// check has to guard against — the same reason ignore discovery's own
-			// budget charge is always cycleSafe. Charged only here, once the
+			// check has to guard against — the same reason the listing charge
+			// below is always cycleSafe. Charged only here, once the
 			// masked/dot/gitignore skips above have already passed, so a
 			// directory the walk is about to skip anyway costs nothing.
 			if berr := w.budget.listing(true); berr != nil {
 				return berr
+			}
+			// The directory's own .gitignore loads after the listing charge and
+			// before the walk descends — git's own order, parents before
+			// children — so every entry below carries the rules that apply to
+			// it. A gitignored directory never gets here, so its own rules are
+			// never read, which is also git's answer: ripgrep does not descend
+			// an excluded directory to look for re-inclusion rules inside it.
+			if err := w.loadDirIgnores(ignores, p); err != nil {
+				return err
 			}
 			return nil
 		}
@@ -798,6 +842,31 @@ func (w grepTreeWalk) runCounts() (excludedByIgnore, oversized int, err error) {
 		return 0, 0, err
 	}
 	return excludedByIgnore, oversized, nil
+}
+
+// loadDirIgnores reads dir's own .gitignore into set. The caller has already
+// decided the subtree is searched — masked, dot, gitignored, and pseudo skips
+// all passed, and the listing charged — so the read rides the same budget as
+// the walk itself. Masking is per path: an unmasked directory can still hold
+// a masked .gitignore, and the base itself is never masked while a .gitignore
+// directly inside it can be, so the file's path clears masking on its own
+// before it is read.
+func (w grepTreeWalk) loadDirIgnores(set *ignoreSet, dir string) error {
+	rel := ".gitignore"
+	if dir != "." {
+		rel = dir + "/.gitignore"
+	}
+	if w.isMasked(filepath.Join(w.root, rel)) {
+		return nil
+	}
+	matcher, _, _, err := readIgnoreRules(w.ctx, w.ignoreFS, w.ignoreRoot, rel, w.budget, w.ignoreCache)
+	if err != nil {
+		return err
+	}
+	if matcher != nil {
+		set.dirs = append(set.dirs, ignoreDir{rel: dir, matcher: matcher})
+	}
+	return nil
 }
 
 // grepTruncationNote is the note on a grep result the cap cut short, so a

@@ -583,6 +583,59 @@ test("a merely-resumable local session shows no standalone Resume notice", async
   expect(screen.queryByRole("alert")).toBeNull();
 });
 
+test("a saved harness reconnects without sending the parked prompt", async ({ onTestFinished }) => {
+  onTestFinished(stubSessionSlots);
+  vi.mocked(ComposerModule.Composer).mockRestore();
+  const ref = "ref_a";
+  const fake = connectReadyFakeClient();
+  let cold = true;
+  let canSend = false;
+  const snapshot = () =>
+    readResponse(ref, {
+      status: { type: canSend ? "idle" : "notLoaded" },
+      turns: [turnFixture("old-turn", "Saved harness output")],
+      evener: {
+        ref,
+        harness: "pi",
+        capabilities: { ...CAPABILITIES, send: canSend, queue: false },
+        resumeRequired: cold,
+        resumeOnlyFoldable: false,
+        queue: { revision: 0 },
+      },
+    });
+  fake.on("thread/read", snapshot);
+  fake.on("thread/resume", () => {
+    cold = false;
+    return snapshot();
+  });
+  render(
+    <ClientProvider client={fake}>
+      <Session params={{ ref }} paneId="p1" focused={true} />
+    </ClientProvider>,
+  );
+  await screen.findByText("Saved harness output");
+  expect(screen.queryByTestId("composer-submit")).toBeNull();
+  let parked = "";
+  await act(async () => {
+    await expect(threadsStore.getState().send(ref, "next prompt")).rejects.toThrow();
+    expect(await mutationStorage.listOutbox(ref)).toHaveLength(0);
+    parked = await seedPendingSend(mutationStorage, ref);
+  });
+  expect(fake.calls.filter((c) => c.method === "thread/resume")).toHaveLength(0);
+  await userEvent.click(screen.getByTestId("reconnect-harness"));
+  await waitFor(() => expect(screen.queryByTestId("reconnect-harness")).toBeNull());
+  expect(fake.calls.filter((c) => c.method === "thread/resume").map((c) => c.params)).toEqual([{ ref }]);
+  expect(screen.queryByTestId("composer-submit")).toBeNull();
+  canSend = true;
+  await act(async () => {
+    await threadsStore.getState().refreshThread(ref);
+  });
+  await flushPendingTurnsProjectionForTests();
+  expect(await screen.findByTestId("composer-submit")).not.toBeNull();
+  expect((await mutationStorage.getOutbox(parked))?.state).toBe("canceled");
+  expect(fake.calls.filter((c) => ["turn/start", "turn/queue"].includes(c.method))).toHaveLength(0);
+});
+
 test("a daemon exit clears the notice without closing its pane", async () => {
   const fake = connectReadyFakeClient();
   let replaced = false;

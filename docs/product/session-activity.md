@@ -1,18 +1,85 @@
 # Session activity
 
 The Swift iPhone client's Overview opens a child conversation by its own
-qualified reference. The child's thread provides its draft and input
-capabilities. An activity context for a different session identity keeps the
-dock hidden while the transcript resynchronizes. The session's watch details
+qualified reference. The child transcript header shows its parent identity
+when the current thread and activity read can resolve it. The child's thread
+provides its draft and input capabilities. An activity context for a different
+session identity keeps the dock hidden while the transcript resynchronizes.
+The session's watch details
 use the daemon's cadence and delivery timestamps, and task details retain the
 agent's dependency order, prompt and progress notes.
+Watch tool rows show the recorded conditions and state. Transcript notices
+identify output matches and periodic updates, and open the identified watch
+in the receiving session or the source job's log in its owning session.
+An output-match notice shows the bytes that matched and preserves the
+delivered message and note. When the delivery includes surrounding output,
+the notice highlights the matched bytes within it. Watch details show the
+configured rule.
+
+On iPhone, the Board's pending sandbox approval summary opens the owning
+conversation at its live approval. The live transcript groups the operation,
+its target and scope, and both decision buttons together. If the card exceeds
+the transcript viewport, the jump starts at the operation and the reader
+scrolls to the decision buttons. The composer yields
+while any request is pending and restores its draft once the session has no
+pending requests. Queued-message controls stay available while the editor is
+hidden. Stop remains available when the turn can be interrupted.
+
+Native Board and command-palette search combine session names with the hub's
+indexed transcript hits. Search starts with top-level sessions and includes
+subagents only when selected. One session appears once, with its newest
+matching message when available. The hub returns up to 20 metadata hits in
+its Past group and 20 sessions with three transcript hits each. Older hubs may leave message
+ancestry unknown. The native root view uses only known roots in those replies
+and indicates the limitation.
+With subagents included, running and ended delegates appear under their
+top-level conversation when the hub provides ancestry.
+
+Opening a transcript result seeks its exact indexed item in the existing
+conversation. Selecting a Board result dismisses the search keyboard and
+keeps the query available in the Board. When the hub supports position reads, the conversation opens
+around that result with its surrounding messages, using the indexed message's
+position and verified body. Earlier and Later extend the visible history with
+adjacent messages at positions returned by the hub. Live restores the previous
+reading place and the conversation's live updates continue while reading
+history. The hub's saved index serves these pages for stopped sessions.
+When a position read is unavailable, the client pages older history
+without a depth limit and fetches the target's full body when served an outline.
+Leaving the conversation or cancelling stops the seek. If the indexed
+location no longer exists, Find opens with the original query and explains
+the lookup failure without selecting another message.
+
+Find distinguishes the selected occurrence within a reply and keeps the
+selected passage in view when the reader closes Find. The original message
+keeps its reading actions, including Copy and expand for code blocks.
+When matched prose or a sent message is taller than the reading area, Find and
+indexed search anchor the matched words. The rest of a plain passage remains
+in reading order around the match.
+While Find or indexed history has the reading surface, the draft editor yields
+and the current session's Stop and waiting-message controls stay available
+when there is work to interrupt or a message to manage.
 
 Session activity describes the delegates, shell jobs and watches owned by a
-conversation. The primary navigation rail reduces each navigation summary to a
-one-line status and title; its title HoverCard exposes the summary's project,
+conversation. Native tool evidence links to recorded jobs and watches and
+lets the reader expand the original result after live state changes.
+Evidence for file changes shows the recorded tool receipt after the submitted
+source or diff.
+
+Agents, Jobs and Saved links in iPhone Session details have collection search.
+Agents search their subtree by name, identifier or parent. Jobs search the
+owning session by description, command or identifier. Saved links search by
+title and URL. Searches walk available activity pages and indicate when results
+may be incomplete. An active search keeps its loaded matches across
+reconnects and resyncs and continues paging after the collection refreshes.
+
+The primary navigation rail reduces each navigation summary to a
+compact title row whose Live rows and flat-layout session rows always carry
+their status second line; its title HoverCard exposes the summary's project,
 host, branch, model, running-job, subagent, watch, task progress (settled of
 total, plus the task in progress), session id, start time, pin-section, tier
-and age context.
+and age context. A pending [ACP permission](acp-harnesses.md) puts the session
+in Needs You. The owning hub passes `waitingOnApproval` in its shallow list so
+a connected hub can show the same state without fetching the harness's choices.
 Those context rows remain a navigation-domain read. The card's status line is
 the exception: on a working row it reads that session's pulse from the
 hub-level [`evener/activity/read`](pulse-meter.md) while the card is open.
@@ -62,9 +129,9 @@ note rows, each clamped to two lines and to one on a short viewport. When both
 previews show, Usage keeps only its context line. On a short desktop card, a
 note preview takes the space of Project, Pinned, and the Repo and Branch pair.
 A card with no preview keeps those rows; Overview About keeps the full details.
-Hovering the title or focusing its tree row reveals that context; on a
-hoverless device, a long press on the title reveals it, and a tap activates the
-session. The card floats beside the sidebar, aligned with the row, with
+Hovering the title or focusing its tree row reveals that context. On a
+touchscreen, a finger hold reveals it and a tap opens the session, even with
+a mouse attached. The card floats beside the sidebar, aligned with the row, with
 viewport-aware above/below fallback in the sessions drawer or a narrow window.
 Scroll and resize cancel visible and pending reveals; a fresh gesture opens it
 at the new position. See the [placement contract](../web-ui/design-system.md).
@@ -170,6 +237,10 @@ mounted delegate card, notification, or inline entity reference misses in an
 incomplete subtree delegate result, it advances that binding's pagination to
 recover settled state under the resolved session owner.
 
+On iPhone, the child transcript uses its activity alias as the compact title.
+Tapping the title reveals the conversation name and the immediate parent from
+the child's activity context, including when a link opens a nested child directly.
+
 ## Navigation session status
 
 A top-level session's Broken/Failed status comes from its own `errored` state.
@@ -231,9 +302,10 @@ answer, a pending approval, and a restart requirement outrank work and show the
 amber Needs-you dot. A warning keeps that dot while no work runs and yields to
 work unless it also blocks on a question or awaited answer. A Live row's
 second line (`RailWhy`) names a usage-limit wait first, then a working row's
-running subagents, running job intent or command. A working row with none of
-those details omits the status text (it can still show a host cue); a Needs-you
-row keeps its attention reason.
+running subagents, then the shared quiet/stuck rule, then the session's
+latest tool intent (its own pulse read), then the running job's intent or
+command, else the row's state word. A Needs-you row keeps its attention
+reason.
 The title HoverCard's detail line names a pending question, approval, or failure
 title, then, while the session is idle or ended, `last_message`: the opening of
 the last agent message, including a reply to a background job notification.
@@ -271,16 +343,14 @@ identifies a pending approval, its tool and target travel together into the
 Board card and alert for that session. A newer Live row that has resolved
 the approval, or a different session at the same ref, takes precedence.
 
-The rail's title card is the one navigation surface that also consumes the
-[session pulse meter](pulse-meter.md). While the card is open on a working row,
-the [rail activity hook](../../cmd/evener-hub/frontend/src/shell/rail/railActivity.ts)
-reads `evener/activity/read` for that row's ref: immediately on open, then
-every ten seconds while the tab is visible. The timer pauses while the tab is
-hidden, and the next visible moment reads at once. A read older than two poll
-intervals (twenty seconds) is treated as absent, and the read is withheld while
-the connection is not ready or after the row stops working, so a resumed card
-asks afresh. A method-not-found answer means the hub predates the read: the
-card stops asking and keeps its fallback.
+The rail's title card and its working rows are the navigation surfaces that
+also consume the [session pulse meter](pulse-meter.md): while the card is
+open on a working row, and while a Live row works, each asks the [rail
+activity hook](../../cmd/evener-hub/frontend/src/shell/rail/railActivity.ts)
+for that row's ref on the read's documented cadence and ground rules, so a
+working row's second line names the session's latest tool intent over the
+job it is running, the way the phone Board's row does; the card keeps its
+own read while it is open.
 
 The card settles a working status in the phone Board's order: running
 subagents, then the shared quiet/stuck rule, then `latestIntent`, then the
@@ -880,6 +950,14 @@ visible complete glyph by its source-byte offset and pixel position within the
 pane body. When pages arrive or window trimming repairs a row, restoration uses
 the existing virtualizer's row measurement and scroll-offset APIs.
 
+The pane is one window onto the log. The job's command is the log's first row
+and scrolls away with the output inside the log's own scroll surface — no
+capped command block and no second scrollbar. The body's band above the log
+carries the full wrapping intent (the pane title stays the one-line tab
+label), the shared status strip every job surface states state with, and one
+metadata line: Refresh, Copy job ID, and Jump to latest, which returns to the
+log's live tail.
+
 Scrolling loads adjacent pages in either direction. Evicted retained text can
 be fetched again. An unloaded interval remains a paging boundary until its
 bytes have been read, including pages containing only terminal controls.
@@ -918,15 +996,42 @@ for these shared ownership contracts.
 
 ## Swift iPhone session details
 
-In the Swift iPhone client, every transcript has a Session details button,
+In the Swift iPhone client, every transcript has a Session details menu,
 including a read-only delegate opened from a transcript card or the Agents list.
-It opens details for the session being read. Tasks shows that session's checklist.
-Agents covers the selected session's delegate subtree. Jobs and Watches show
-activity owned by that session. Counts describe the requested scope independently
-of the number of rows loaded. Tasks, Links, Notes and About also open separately.
-Readers can switch categories from anywhere in a list. Opening a job or delegate
+Choose a section to open it for the session being read, or choose Session details
+for the directory, which includes Files. Tasks puts current steps first,
+followed by remaining steps and a collapsed finished group. Each group keeps
+the agent's plan order. A task link opens the exact task; returning to its list
+reveals the linked row. Agents covers the selected session's delegate subtree.
+Failed branches appear first, followed by active branches; both keep the
+ancestors of loaded descendants visible. Routine finished agents sit behind
+a count of the loaded rows in that group. More agents stays above that history
+and reports loaded and hub totals when the hub knows the total. Jobs and
+Watches show activity owned by that session. Files browses the workspace of
+the session being read, including a delegate's workspace. Tasks, Links, Notes
+and About also open separately.
+The activity lists have a category switcher. Opening a job or delegate
 from a list keeps that list in the sheet's navigation stack. Closing the sheet
 reveals the underlying transcript at its reading position with its unsent draft.
+
+The conversation carries the Needs you triage as one floating control over the
+content, on the line of the waiting or refused pill above the composer:
+tapping opens the next session that needs attention in the Board's order,
+holding lists every session that does, and the control is gone when nothing
+does or while the open conversation's own question waits for its answer. From
+a conversation pushed over another, the queue keeps the one beneath, and the
+tap returns to it when it is the next that needs attention. The first row of
+the dock stops short of it, and it stays in reach with the keyboard up. The
+question's card is a row of the transcript and scrolls with it, while its
+Send stays above the composer. Where the device draws a vertical rail, as
+the Duo cover and open poses do, the control lives in the rail with the
+conversation's other toolbar actions. The Board keeps recent conversations
+and New session; the system chevron and edge swipe return there. Session
+settings sits in the toolbar beside the Session details menu and Find, and offers
+Archive for an eligible stopped top-level session, including a fork
+continuation. Delegate identity comes from the thread type or the matching
+activity record. Settings holds the iPhone's transcript verbosity and the hub
+defaults.
 
 ## Native activity histories
 
@@ -1195,7 +1300,9 @@ per-session persistence without changing another category's disclosure or scroll
 
 The composer names its receiving conversation even when a child or output pane
 has focus. Job rows and output tabs use the job description when present, and
-output details retain the command and exit status. Each output pane publishes
+an output pane's body carries the full intent in its band above the log, the
+command as the log's own scroll-away preamble, and the settled status and exit
+code through the shared status strip. Each output pane publishes
 its already loaded title through the [pane chrome store](../../cmd/evener-hub/frontend/src/shell/chromeStore.ts);
 tab naming adds no metadata request. Closing Overview returns keyboard focus to
 its visible, connected opener or a visible session-actions control for the intended
@@ -1228,8 +1335,13 @@ folds every terminal background job under Completed, including failed,
 cancelled, stopped, killed and unknown outcomes. Current jobs remain outside
 the fold. Terminal Jobs and Agents glyphs use ordinary quiet color while their
 non-success status text retains the actual outcome. Successful settled Agents
-and Jobs use one compact title-and-time line; live work, failed, cancelled,
-stopped, exhausted and unknown outcomes keep their context line. Live input and
+use one compact title-and-time line; live work, failed, cancelled, stopped,
+exhausted and unknown outcomes keep their context line. A Jobs row leads with
+the job's stated intent, clamped to two lines, falling back to the command's
+first line and then a compact job handle; the raw command stays out of the row
+(the log pane owns it), while every row keeps a status word chip that retains
+the actual outcome, the elapsed or settled time, and — while live and quiet — a
+quietness chip. Live input and
 approval requests retain attention color. Closing history leaves the existing
 visible page boundary active, so current work on later pages remains discoverable.
 Opening output uses the returned job owner and transcript ref in a secondary pane.
@@ -1308,8 +1420,22 @@ human-readable labels: `job:<id>` for a shell job, `task:<id>` for a task,
 known hub source ID for remote sessions), and a relative path or
 `file:///abs/path` inside the session's served roots for a file. The
 transcript link parser also accepts raw scheme-less `job_`, `dlg_`, and
-`watch_` link targets alongside existing bare-id prose auto-linking. The
-browser transcript resolves each link in place (including quiet-yield notices):
+`watch_` link targets. In browser transcript prose, including questions and
+quiet-yield notices, an entity link has a leading kind glyph and underlined
+words. It shows the writer's Markdown label, then the entity's known title if
+the label is empty, then a short typed handle such as `job U89VhR6qIWFO`.
+A watch uses the same note for its title and its preview, including in saved transcripts.
+Screen readers announce the words and entity kind. Hover, focus, or long-press
+to see the full ID above the details. Escape closes the card, keeps focus on
+the link, and leaves Overview open. A bare ID becomes a link only when its
+owner and destination are unambiguous; a failed watch lookup or a clear that
+only echoes an unknown ID leaves it literal. Find matches the original bare ID,
+even when the link displays a title.
+Searching for all or part of the ID highlights the link; a phrase that spans
+the ID also highlights the matching words around it. Find can also highlight
+a phrase across an empty Markdown link; its generated label adds no search terms.
+Code stays literal.
+The browser resolves each link in place:
 a job opens its log beside (with its hover card when loaded), a delegate opens
 its conversation beside with its hover card when loaded (or the Overview Agents
 tab while unresolved), a task opens the Overview Tasks tab and reveals the

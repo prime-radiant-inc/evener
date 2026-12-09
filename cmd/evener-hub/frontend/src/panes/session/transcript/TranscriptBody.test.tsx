@@ -2713,7 +2713,7 @@ describe("consecutive quiet_yield cross-turn grouping", () => {
     },
   );
 
-  test("keeps newly arriving quiet_yield commentary and quietYieldGroup collapsed when Full baseline is active", async () => {
+  test("keeps a standalone quiet_yield's commentary visible at Full while the quietYieldGroup stays collapsed until opened", async () => {
     const initialModel: ThreadModel = {
       ...fixture,
       turns: [
@@ -2802,10 +2802,16 @@ describe("consecutive quiet_yield cross-turn grouping", () => {
       ),
     );
 
-    const standalone = screen.getByTestId("system-notice-quiet-yield") as HTMLDetailsElement;
+    // A standalone quiet yield reads as a chat message at Full: its note and
+    // demoted commentary are both visible, with no disclosure to open.
+    expect(screen.getByText("standalone-full-commentary")).toBeTruthy();
+    expect(screen.queryByTestId("system-notice-quiet-yield")).toBeNull();
+
     const group = screen.getByTestId("quiet-yield-group") as HTMLDetailsElement;
-    expect(standalone.open).toBe(false);
     expect(group.open).toBe(false);
+    // The group still ignores the Full baseline: its members stay hidden
+    // until the reader opens it.
+    expect(screen.queryByText("grouped-full-commentary")).toBeNull();
 
     const groupSummary = group.querySelector(":scope > summary");
     if (!groupSummary) throw new Error("missing group summary");
@@ -2813,9 +2819,9 @@ describe("consecutive quiet_yield cross-turn grouping", () => {
       fireEvent.click(groupSummary);
     });
     expect(group.open).toBe(true);
-    for (const notice of screen.getAllByTestId("system-notice-quiet-yield")) {
-      expect((notice as HTMLDetailsElement).open).toBe(false);
-    }
+    // Members render flat inside the opened group - no fold anywhere.
+    expect(screen.getByText("grouped-full-commentary")).toBeTruthy();
+    expect(screen.queryByTestId("system-notice-quiet-yield")).toBeNull();
 
     await act(async () =>
       rendered.rerender(
@@ -2828,9 +2834,7 @@ describe("consecutive quiet_yield cross-turn grouping", () => {
       ),
     );
     expect((screen.getByTestId("quiet-yield-group") as HTMLDetailsElement).open).toBe(true);
-    for (const notice of screen.getAllByTestId("system-notice-quiet-yield")) {
-      expect((notice as HTMLDetailsElement).open).toBe(false);
-    }
+    expect(screen.getByText("grouped-full-commentary")).toBeTruthy();
   });
 
   test("folds quiet wakes carrying routine housekeeping (round_timings, exit-0 hooks) while breaking on boundaries", () => {

@@ -4,7 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"sort"
+	"slices"
 	"strings"
 
 	"primeradiant.com/evener/agent/internal/bucketref"
@@ -34,15 +34,21 @@ type bucket struct {
 // under it). It resolves by globbing the on-disk layout — it never
 // recomputes a project ID.
 func Locate(stateBase, selector string) (Paths, error) {
-	sel, err := parseSelector(selector)
-	if err != nil {
-		return Paths{}, err
-	}
 	buckets, stateRoot, err := resolveBuckets(stateBase)
 	if err != nil {
 		return Paths{}, err
 	}
+	return locateInBuckets(buckets, stateRoot, selector)
+}
 
+// locateInBuckets resolves selector against an already-enumerated bucket set.
+// One command enumerates buckets once and reuses the result for every
+// selector it resolves.
+func locateInBuckets(buckets []bucket, stateRoot, selector string) (Paths, error) {
+	sel, err := parseSelector(selector)
+	if err != nil {
+		return Paths{}, err
+	}
 	if sel.projectID != "" {
 		return locateInBucket(buckets, stateRoot, sel)
 	}
@@ -108,7 +114,7 @@ func locateAcrossBuckets(buckets []bucket, stateRoot string, sel selector) (Path
 		for _, b := range found {
 			projectIDs = append(projectIDs, b.projectID)
 		}
-		sort.Strings(projectIDs)
+		slices.Sort(projectIDs)
 		return Paths{}, fmt.Errorf("session %s is ambiguous across %d buckets: %s (disambiguate with proj:<project-id>:%s)",
 			sel.sid, len(found), strings.Join(projectIDs, ", "), sel.sid)
 	}

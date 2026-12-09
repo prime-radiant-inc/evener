@@ -22,15 +22,4 @@ extension HousekeepingAction {
         }
     }
 
-    var symbol: String {
-        switch self {
-        case .updateNote, .clearNote, .readNotes: "note.text"
-        case .addLink, .removeLink: "link"
-        case .updateGoal, .completeGoal, .blockGoal, .unchangedGoal: "flag"
-        case .compact, .clearCompactionNote: "text.badge.minus"
-        case .listModels, .listMoreModels: "list.bullet"
-        case .checkRecords: "stethoscope"
-        case .report: "arrowshape.turn.up.left"
-        }
-    }
 }

@@ -19,7 +19,7 @@ struct NewSessionSheet: View {
     let hub: HubScope
 
     @Environment(AppModel.self) private var app
-    @FocusState private var promptFocused: Bool
+    @State private var promptFocused = false
     @State private var confirmingCancel = false
     @State private var focusedOnOpen = false
     /// A start has been out long enough to say so. Most land before.
@@ -34,7 +34,7 @@ struct NewSessionSheet: View {
                 // while that draft's start is out; a field that looked
                 // editable then would show text the draft never got.
                 let editable = launch.storageLoaded && !launch.submitting
-                PromptSection(launch: launch, focused: $promptFocused)
+                PromptSection(launch: launch, focused: $promptFocused, start: start)
                     .disabled(!editable)
                 LaunchStatusSection(launch: launch, slowStart: slowStart)
                 // A picker that opens takes the prompt's focus away. Otherwise
@@ -153,6 +153,9 @@ struct NewSessionSheet: View {
             Text("Needs a prompt.", comment: "VoiceOver hint of a dimmed Start while the prompt is empty.")
         case .needsProject:
             Text("Needs a project.", comment: "VoiceOver hint of a dimmed Start while no project is chosen.")
+        case .harnessConfinement:
+            Text("Clear the access choice to start.",
+                 comment: "VoiceOver hint of a dimmed Start while a remembered confinement holds it on an installed harness.")
         default: nil
         }
     }
@@ -180,34 +183,67 @@ struct NewSessionSheet: View {
 /// The first message: the largest thing on the sheet, growing with its text.
 private struct PromptSection: View {
     let launch: LaunchStore
-    var focused: FocusState<Bool>.Binding
+    @Binding var focused: Bool
+    let start: () -> Void
 
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @State private var selection: TextSelection?
     @State private var completionProblem: ComposerProblem?
 
     var body: some View {
+        let mentions = launch.promptMentions
+        let attachmentRanges = launch.promptAttachmentAnchors.compactMap { anchor -> NSRange? in
+            guard let item = launch.stagedAttachments.first(where: { $0.marker == anchor.marker }),
+                  let range = anchor.range(in: launch.prompt, attachment: item) else { return nil }
+            return NSRange(range, in: launch.prompt)
+        }
         Section {
-            TextField(
-                text: Binding(get: { launch.prompt }, set: { launch.setPrompt($0) }), selection: $selection,
-                prompt: Text("What should the agent do?", comment: "Placeholder of the New session prompt."),
-                axis: .vertical
-            ) {
-                Text("Prompt", comment: "Accessibility label of the New session prompt.")
+            ComposerTextView(
+                text: { launch.prompt }, didEdit: { launch.setPrompt($0, replacing: $1) },
+                selection: $selection,
+                focused: $focused,
+                mentions: { mentions },
+                attachmentRanges: { attachmentRanges },
+                accessibilityIdentifier: "newSession.prompt",
+                accessibilityLabel: String(localized: "Prompt", comment: "Accessibility label of the New session prompt."),
+                minLines: dynamicTypeSize.isAccessibilitySize ? 2 : 3,
+                lines: dynamicTypeSize.isAccessibilitySize ? 4 : 8,
+                enterToSend: false, send: {}, steer: {}, commandReturn: start
+            )
+            .overlay(alignment: .topLeading) {
+                if launch.prompt.isEmpty {
+                    Text("What should the agent do?", comment: "Placeholder of the New session prompt.")
+                        .textStyle(.message)
+                        .foregroundStyle(.placeholder)
+                        .allowsHitTesting(false)
+                        .accessibilityHidden(true)
+                }
             }
-            .textStyle(.message)
-            .foregroundStyle(Theme.ink)
-            // Keep the project and agent settings in reach with the keyboard
-            // open. A longer prompt scrolls in the editor.
-            .lineLimit(dynamicTypeSize.isAccessibilitySize ? 2...4 : 3...8)
-            .focused(focused)
             .padding(.vertical, 4)
-            .accessibilityIdentifier("newSession.prompt")
-            CompletionStrip(target: .launch(launch), selection: $selection, focused: focused.wrappedValue,
-                            problem: $completionProblem, command: .constant(nil))
-            LaunchAttachmentRow(launch: launch)
+            CompletionStrip(target: .launch(launch), selection: $selection, focused: focused,
+                            problem: $completionProblem)
+            LaunchAttachmentRow(launch: launch, selection: $selection) { symbol in
+                insert(symbol)
+                focused = true
+            }
         }
     }
+
+    private func insert(_ text: String) {
+        let prompt = launch.prompt
+        let range = launchPromptRange(selection, in: prompt)
+        let offset = prompt.distance(from: prompt.startIndex, to: range.lowerBound) + text.count
+        let next = prompt.replacingCharacters(in: range, with: text)
+        launch.setPrompt(next, replacing: NSRange(range, in: prompt))
+        selection = TextSelection(insertionPoint: next.index(next.startIndex, offsetBy: offset))
+    }
+}
+
+func launchPromptRange(_ selection: TextSelection?, in text: String) -> Range<String.Index> {
+    if let selection, case .selection(let range) = selection.indices,
+       range.lowerBound >= text.startIndex, range.upperBound <= text.endIndex,
+       Range(NSRange(range, in: text), in: text) != nil { return range }
+    return text.endIndex..<text.endIndex
 }
 
 // MARK: Status
@@ -440,46 +476,63 @@ private struct AgentSection: View {
 
     var body: some View {
         Section {
-            NavigationLink {
-                ModelPicker(launch: launch)
-                    .onAppear(perform: openingPicker)
-            } label: {
-                LabeledContent {
-                    ModelValue(launch: launch)
+            // The model is a native launch option; an installed harness
+            // brings its own, and the hub refuses a chosen one there.
+            if !launch.knownForeignHarness {
+                NavigationLink {
+                    ModelPicker(launch: launch)
+                        .onAppear(perform: openingPicker)
                 } label: {
-                    Label {
-                        Text("Model", comment: "Label of the New session row for the model and its effort.")
-                    } icon: {
-                        Image(systemName: "cpu")
+                    LabeledContent {
+                        ModelValue(launch: launch)
+                    } label: {
+                        Label {
+                            Text("Model", comment: "Label of the New session row for the model and its effort.")
+                        } icon: {
+                            Image(systemName: "cpu")
+                        }
                     }
                 }
+                .accessibilityIdentifier("newSession.model")
             }
-            .accessibilityIdentifier("newSession.model")
-            NavigationLink {
-                AccessPicker(launch: launch)
-                    .onAppear(perform: openingPicker)
-            } label: {
-                LabeledContent {
-                    if let mode = launch.knownAccessMode {
-                        LaunchWords.title(mode).foregroundStyle(Theme.ink)
-                    } else {
-                        LaunchWords.hubDefault.foregroundStyle(Theme.inkSecondary)
-                    }
+            // The Access row stays for an installed harness while a
+            // confinement is held, so the remembered choice stays visible
+            // and can be cleared; nothing else about access applies there.
+            if !launch.knownForeignHarness || launch.heldHarnessConfinement != nil {
+                NavigationLink {
+                    AccessPicker(launch: launch)
+                        .onAppear(perform: openingPicker)
                 } label: {
-                    Label {
-                        Text("Access", comment: "Label of the New session row for the agent's access mode.")
-                    } icon: {
-                        Image(systemName: "lock.shield")
+                    LabeledContent {
+                        if let mode = launch.knownAccessMode {
+                            LaunchWords.title(mode).foregroundStyle(Theme.ink)
+                        } else {
+                            LaunchWords.hubDefault.foregroundStyle(Theme.inkSecondary)
+                        }
+                    } label: {
+                        Label {
+                            Text("Access", comment: "Label of the New session row for the agent's access mode.")
+                        } icon: {
+                            Image(systemName: "lock.shield")
+                        }
                     }
                 }
+                .accessibilityIdentifier("newSession.access")
             }
-            .accessibilityIdentifier("newSession.access")
         } footer: {
-            if case .modelUnconfirmed(let model) = launch.startBlockReason {
+            switch launch.startBlockReason {
+            case .harnessConfinement:
+                Text("An installed harness runs outside the sandbox, so this access choice can't be applied to it. Clear it in Access to start.",
+                     comment: "Shown under the New session rows while a remembered confinement holds Start on an installed harness.")
+                    .textStyle(.caption)
+                    .foregroundStyle(Theme.inkSecondary)
+            case .modelUnconfirmed(let model):
                 Text("Couldn't load this host's models, so \(LaunchWords.model(model)) can't be checked. The hub default still starts.",
                      comment: "Shown when the chosen model cannot be confirmed. The placeholder is the model's name.")
                     .textStyle(.caption)
                     .foregroundStyle(Theme.inkSecondary)
+            default:
+                EmptyView()
             }
         }
     }

@@ -1,7 +1,7 @@
 package apptranscript
 
 import (
-	"sort"
+	"slices"
 
 	"primeradiant.com/evener/agent/argrepair"
 	"primeradiant.com/evener/appwire"
@@ -24,7 +24,7 @@ func flushUnpairedCommunicateItems(reg *ToolCallRegistry, turnID string) []appwi
 	for id := range reg.CommRawArgs {
 		callIDs = append(callIDs, id)
 	}
-	sort.Strings(callIDs)
+	slices.Sort(callIDs)
 	var items []appwire.ThreadItem
 	for _, callID := range callIDs {
 		rawArgs := reg.CommRawArgs[callID]
