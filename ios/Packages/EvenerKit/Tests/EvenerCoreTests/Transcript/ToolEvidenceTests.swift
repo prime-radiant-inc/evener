@@ -65,6 +65,8 @@ import Testing
             return
         }
         #expect(timedOut.output.timedOut)
+        #expect(timedOut.output.stillRunning)
+        #expect(!timedOut.output.stoppedOnTimeout)
     }
 
     @Test func aReadShowsTheFileContent() throws {
@@ -216,6 +218,7 @@ import Testing
         #expect(read.text == "hello")
         #expect(read.exitCode == 2)
         #expect(read.timedOut)
+        #expect(read.stoppedOnTimeout)
         // A bracket the command printed itself is output.
         let printed = shellOutput("[exit 9] in the middle\nmore output")
         #expect(printed.exitCode == nil)

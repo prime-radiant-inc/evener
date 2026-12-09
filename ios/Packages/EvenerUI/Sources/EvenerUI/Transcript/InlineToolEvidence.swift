@@ -190,7 +190,7 @@ struct InlineCommandPreviewView: View {
         if !preview.completed {
             return (Text("Running", comment: "A command preview: the command has not finished."), Signal.working.ink)
         }
-        if preview.output.timedOut {
+        if preview.output.stoppedOnTimeout {
             return (Text("Timed out", comment: "A command preview: the command ran out of time."), Signal.failed.ink)
         }
         if preview.output.stillRunning {

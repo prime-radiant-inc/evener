@@ -16,6 +16,8 @@ public struct ShellOutput: Hashable, Sendable {
     public var timedOut: Bool
     /// The command kept running as a background job.
     public var stillRunning: Bool
+    /// The command itself stopped at a time limit.
+    public var stoppedOnTimeout: Bool { timedOut && !stillRunning }
     /// The output was long, so only its start and end are here.
     public var windowed: Bool
 
