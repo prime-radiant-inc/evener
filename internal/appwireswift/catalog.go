@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"maps"
 	"reflect"
 	"slices"
 	"strings"
@@ -227,11 +228,7 @@ func (r *registry) union(method string, arms []any) *unionModel {
 		if len(literals) == 0 {
 			panic(fmt.Sprintf("appwireswift: union arm %s of %s has no string discriminator to decode it by", t, method))
 		}
-		keys := make([]string, 0, len(literals))
-		for key := range literals {
-			keys = append(keys, key)
-		}
-		slices.Sort(keys)
+		keys := slices.Sorted(maps.Keys(literals))
 		if keySet == "" {
 			keySet = strings.Join(keys, ",")
 		} else if keySet != strings.Join(keys, ",") {

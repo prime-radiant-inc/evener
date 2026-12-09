@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 
@@ -113,11 +114,7 @@ func sourceFiles(model *catalogModel) map[string]string {
 	files := map[string]string{}
 	reg := model.reg
 
-	structNames := make([]string, 0, len(reg.structs))
-	for name := range reg.structs {
-		structNames = append(structNames, name)
-	}
-	slices.Sort(structNames)
+	structNames := slices.Sorted(maps.Keys(reg.structs))
 	groups := map[string][]string{}
 	for _, name := range structNames {
 		letter := strings.ToUpper(name[:1])
@@ -134,11 +131,7 @@ func sourceFiles(model *catalogModel) map[string]string {
 		files["WireTypes"+letter+".swift"] = b.String()
 	}
 
-	enumNames := make([]string, 0, len(reg.enums))
-	for name := range reg.enums {
-		enumNames = append(enumNames, name)
-	}
-	slices.Sort(enumNames)
+	enumNames := slices.Sorted(maps.Keys(reg.enums))
 	var enums strings.Builder
 	enums.WriteString(generatedHeader)
 	for _, name := range enumNames {

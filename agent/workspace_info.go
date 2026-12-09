@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -384,10 +385,5 @@ func parsePackageJsonScripts(path string) []string {
 		return nil
 	}
 
-	var scripts []string
-	for name := range pkg.Scripts {
-		scripts = append(scripts, name)
-	}
-	slices.Sort(scripts)
-	return scripts
+	return slices.Sorted(maps.Keys(pkg.Scripts))
 }

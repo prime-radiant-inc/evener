@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -174,12 +175,7 @@ func reviveExportedRuleCoversLibraryFiles(a *audit) {
 }
 
 func sortedInventoryGOOSes(inventories map[string]execsupportInventory) []string {
-	gooses := make([]string, 0, len(inventories))
-	for goos := range inventories {
-		gooses = append(gooses, goos)
-	}
-	slices.Sort(gooses)
-	return gooses
+	return slices.Sorted(maps.Keys(inventories))
 }
 
 func assertReviveExportedRuleCoversPackages(a *audit, root, pathExcept string, re *regexp.Regexp, goos string, packages []goListPackage) {

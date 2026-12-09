@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -541,11 +542,7 @@ func (m *Manager) UpdateAll(ctx context.Context) ([]InstallEntry, error) {
 	if err != nil {
 		return nil, err
 	}
-	var keys []string
-	for key := range reg.Plugins {
-		keys = append(keys, key)
-	}
-	slices.Sort(keys)
+	keys := slices.Sorted(maps.Keys(reg.Plugins))
 
 	var updated []InstallEntry
 	var errs []string
