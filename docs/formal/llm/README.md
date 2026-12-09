@@ -75,8 +75,9 @@ cat "$RUN_DIR/$cfg.log"
 ```
 
 Set `module=StreamCommit` for every `StreamCommit*` configuration,
-`module=StreamSteps` for `StreamSteps*`, and `module=RetryBudget` for `RetryBudget*`.
-Use separate metadata directories as above. No jar, TLC state directory, or
+`module=StreamSteps` for `StreamSteps*`, `module=RetryBudget` for `RetryBudget*`,
+and `module=StreamSteer` for `StreamSteer*`. Use separate metadata directories
+as above. No jar, TLC state directory, or
 runtime dependency belongs in the repository. Do not use `-continue`: the
 candidate runs intentionally stop at the first violating state. The passing
 safety configurations explore beyond those states without pretending the
@@ -447,3 +448,21 @@ this finite abstraction cannot prove the Go implementation or live provider path
   model alone is not a confirmed production bug: SC-1 and SS-1 were separately
   reproduced through real Client/StreamGenerate/RetryStream before their fixes.
   RB-D1 remains a diagnostic of a stronger, unconfirmed contract.
+
+## StreamSteer: WebSocket live steering settlement, 2026-12-09
+
+[The Responses WebSocket live-steer design](../../design/2026-12-09-responses-websocket-live-steer.md)
+uses `StreamSteer.tla` (`MaxSteers = 2`) to verify bounded user steers (`S1`, `S2`)
+across `streaming_prose`, `streaming_tool_calls`, `socket_drop`, `steer_failed`,
+and `user_stop`, followed by Round `N+1` (`chained_ws` vs `full_replay_sse`).
+Run with `module=StreamSteer` using the TLC v1.7.4 command in [Reproduce](#reproduce):
+
+| Configuration | Bounds / variant | Exit | Generated / distinct | Depth | Verdict |
+|---|---|---:|---:|---:|---|
+| `StreamSteer` | `MaxSteers=2`, `BugResendPending=FALSE`, `BugDropOnDisconnect=FALSE` | 0 | 638 / 266 | 11 | Passes `TypeOK`, `NoLostSteer`, `LocalMatchesPerceived`, `AtMostOnceDelivery`, `CausalOrderPreserved`, `ContextMeterMatchesLatest` |
+| `StreamSteerBugResendPending` | `MaxSteers=2`, `BugResendPending=TRUE` | 12 | 296 / 155 | 7 | Fails `AtMostOnceDelivery` (double-sends `steer.pending` on `chained_ws` Round `N+1`) |
+| `StreamSteerBugDropOnDisconnect` | `MaxSteers=2`, `BugDropOnDisconnect=TRUE` | 12 | 32 / 23 | 4 | Fails `NoLostSteer` (drops uncommitted in-flight steer on socket disconnect) |
+
+Shortest negative-control traces:
+- `StreamSteerBugResendPending`: `AdmitSteer("S1")` -> `EnterToolCalls` -> `SendSteer` -> `SteerPendingOnToolCalls` -> `CompleteToolRound` -> `DispatchRoundNPlus1("chained_ws")` places `"S1"` twice in `modelPerceived`.
+- `StreamSteerBugDropOnDisconnect`: `AdmitSteer("S1")` -> `SendSteer` -> `SocketDrop` clears `inFlight` without returning `"S1"` to `pending`.
