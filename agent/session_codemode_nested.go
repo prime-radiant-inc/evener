@@ -482,8 +482,11 @@ func (s *Session) execNestedTool(cellCtx, outerTurnCtx context.Context, outerCal
 	if registered == nil {
 		return failOutcome(codeErrRejected, fmt.Sprintf("unknown tool %q", canonical), tool.ExecResult{Rejected: true})
 	}
+	if rawErr != nil {
+		return failOutcome(codeErrValidation, rawErr.Error(), tool.ExecResult{PrevalOnly: true, Err: rawErr})
+	}
 
-	if canonical == "shell" && rawErr == nil && argsMap != nil {
+	if canonical == "shell" && argsMap != nil {
 		var tErr error
 		argsMap, rawArgs, tErr = prepareNestedShellArgsForHooks(argsMap, rawArgs)
 		if tErr != nil {
@@ -522,8 +525,7 @@ func (s *Session) execNestedTool(cellCtx, outerTurnCtx context.Context, outerCal
 		Arguments: rawArgs,
 	}
 	prep := prepareResult{
-		Call:                 call,
-		RawArgumentsRejected: rawErr != nil,
+		Call: call,
 	}
 
 	dispatchCtx := nestedDispatchContext(cellCtx, outerTurnCtx, outerCallID, innerCallID)
@@ -531,12 +533,13 @@ func (s *Session) execNestedTool(cellCtx, outerTurnCtx context.Context, outerCal
 	if early, changed := s.runPreToolHooks(dispatchCtx, &call, prep); early != nil {
 		return failOutcome(codeErrRejected, early.Output, *early)
 	} else if changed {
-		if tool.ValidateRawArguments(call.Arguments) == nil {
-			var updatedArgs map[string]any
-			if json.Unmarshal(call.Arguments, &updatedArgs) == nil {
-				argsMap = updatedArgs
-				intent = resolveNestedToolIntent(canonical, argsMap)
-			}
+		if err := tool.ValidateRawArguments(call.Arguments); err != nil {
+			return failOutcome(codeErrValidation, err.Error(), tool.ExecResult{PrevalOnly: true, Err: err})
+		}
+		var updatedArgs map[string]any
+		if json.Unmarshal(call.Arguments, &updatedArgs) == nil {
+			argsMap = updatedArgs
+			intent = resolveNestedToolIntent(canonical, argsMap)
 		}
 		argsPreview = nestedToolArgsPreview(call.Arguments)
 	}

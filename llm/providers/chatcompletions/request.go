@@ -167,7 +167,9 @@ func buildBody(req llm.Request, res registry.Resolved, stream bool) (out map[str
 		body["stream_options"] = map[string]any{"include_usage": true}
 	}
 	for k, v := range options {
-		if (reasoningOff && isReasoningControlKey(k)) || (req.AuthoritativeTools && k == "tools") {
+		if (reasoningOff && isReasoningControlKey(k)) ||
+			(req.AuthoritativeTools && k == "tools") ||
+			(req.AuthoritativeTools && !req.WebSearch && k == "web_search_options") {
 			continue
 		}
 		body[k] = v

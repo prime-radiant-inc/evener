@@ -269,3 +269,103 @@ func TestPrepare_ForbidTools(t *testing.T) {
 		}
 	})
 }
+
+func TestPrepare_AuthoritativeToolsStripsNativeSearchWhenWebSearchDisabled(t *testing.T) {
+	t.Parallel()
+
+	t.Run("strips body and transport native search fields while keeping tools and other settings", func(t *testing.T) {
+		t.Parallel()
+		res := registry.Resolved{
+			Instance: "inst-auth",
+			Protocol: registry.ProtocolOpenAIChat,
+			Transport: registry.Transport{
+				Auth: registry.AuthNone,
+				Body: map[string]any{
+					"tools":                                 []any{map[string]any{"type": "web_search"}},
+					"web_search_options":                    map[string]any{"search_context_size": "medium"},
+					"web_search_options.user_location.type": "approximate",
+					"google_search":                         map[string]any{},
+					"generation_config.google_search":       map[string]any{},
+					"generation_config.temperature":         0.2,
+					"seed":                                  7,
+				},
+			},
+			Caps: registry.Caps{Fields: registry.Baseline(registry.ProtocolOpenAIChat)},
+		}
+		body := map[string]any{
+			"model":              "m",
+			"tools":              []any{map[string]any{"type": "function", "function": map[string]any{"name": "run_code"}}},
+			"web_search_options": map[string]any{"search_context_size": "high"},
+			"google_search":      true,
+			"temperature":        0.5,
+		}
+		p, err := Prepare(context.Background(), &Call{
+			Method: http.MethodPost,
+			URL:    "https://api.example.test/v1/chat/completions",
+			Body:   body,
+			Req:    llm.Request{AuthoritativeTools: true, WebSearch: false},
+			Res:    res,
+		})
+		if err != nil {
+			t.Fatalf("Prepare: %v", err)
+		}
+		var wire map[string]any
+		if err := json.Unmarshal(p.Body, &wire); err != nil {
+			t.Fatalf("unmarshal wire body: %v", err)
+		}
+		for _, k := range []string{"web_search_options", "google_search"} {
+			if _, exists := wire[k]; exists {
+				t.Fatalf("wire body unexpectedly kept native search field %q: %s", k, p.Body)
+			}
+		}
+		if genCfg, ok := wire["generation_config"].(map[string]any); ok {
+			if _, exists := genCfg["google_search"]; exists {
+				t.Fatalf("wire body unexpectedly kept generation_config.google_search: %s", p.Body)
+			}
+			if genCfg["temperature"] != 0.2 {
+				t.Fatalf("generation_config.temperature = %#v, want 0.2", genCfg["temperature"])
+			}
+		} else {
+			t.Fatalf("generation_config missing non-search temperature setting: %s", p.Body)
+		}
+		toolsSlice, _ := wire["tools"].([]any)
+		if len(toolsSlice) != 1 {
+			t.Fatalf("prepared tools catalog altered: %#v", wire["tools"])
+		}
+		if wire["seed"] != float64(7) || wire["temperature"] != 0.5 {
+			t.Fatalf("unrelated provider settings altered: seed=%#v temperature=%#v", wire["seed"], wire["temperature"])
+		}
+	})
+
+	t.Run("preserves native search fields when WebSearch is enabled", func(t *testing.T) {
+		t.Parallel()
+		res := registry.Resolved{
+			Instance: "inst-auth-search",
+			Protocol: registry.ProtocolOpenAIChat,
+			Transport: registry.Transport{
+				Auth: registry.AuthNone,
+				Body: map[string]any{
+					"web_search_options": map[string]any{"search_context_size": "low"},
+				},
+			},
+			Caps: registry.Caps{Fields: registry.Baseline(registry.ProtocolOpenAIChat)},
+		}
+		p, err := Prepare(context.Background(), &Call{
+			Method: http.MethodPost,
+			URL:    "https://api.example.test/v1/chat/completions",
+			Body:   map[string]any{"model": "m"},
+			Req:    llm.Request{AuthoritativeTools: true, WebSearch: true},
+			Res:    res,
+		})
+		if err != nil {
+			t.Fatalf("Prepare: %v", err)
+		}
+		var wire map[string]any
+		if err := json.Unmarshal(p.Body, &wire); err != nil {
+			t.Fatalf("unmarshal wire body: %v", err)
+		}
+		if _, exists := wire["web_search_options"]; !exists {
+			t.Fatalf("expected web_search_options preserved when WebSearch=true: %s", p.Body)
+		}
+	})
+}

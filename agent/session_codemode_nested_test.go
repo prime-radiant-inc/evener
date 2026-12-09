@@ -333,6 +333,78 @@ func TestExecNestedTool_HookSemantics(t *testing.T) {
 		}
 	})
 
+	t.Run("raw argument validation failure rejects shell before normalization or dispatch even when PreToolUse denies", func(t *testing.T) {
+		t.Parallel()
+		sess, _ := intg_hookSession(t, `{
+			"hooks": {
+				"PreToolUse": [
+					{"matcher": "Bash", "hooks": [{"type": "command", "command": "echo '{\"hookSpecificOutput\":{\"hookEventName\":\"PreToolUse\",\"permissionDecision\":\"deny\",\"permissionDecisionReason\":\"shell-denied\"}}'"}]}
+				]
+			}
+		}`)
+
+		cases := []struct {
+			name string
+			raw  func(marker string) json.RawMessage
+		}{
+			{
+				name: "oversized padded JSON with timeout_ms",
+				raw: func(marker string) json.RawMessage {
+					prefix, err := json.Marshal(map[string]any{
+						"command":    fmt.Sprintf("touch '%s'", marker),
+						"timeout_ms": 5000,
+					})
+					if err != nil {
+						t.Fatal(err)
+					}
+					return json.RawMessage(string(prefix) + strings.Repeat(" ", tool.MaxToolArgumentBytes+64-len(prefix)))
+				},
+			},
+			{
+				name: "invalid UTF-8 intent with timeout_ms",
+				raw: func(marker string) json.RawMessage {
+					return json.RawMessage(fmt.Sprintf("{\"command\":\"touch '%s'\",\"timeout_ms\":5000,\"intent\":\"bad\xffbyte\"}", marker))
+				},
+			},
+		}
+
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				marker := filepath.Join(t.TempDir(), "pwned")
+				out := sess.execNestedTool(tripwireCtx(t), tripwireCtx(t), "outer_raw_sh", "cell_raw_sh", nil, NestedToolRequest{
+					Tool: "shell",
+					Args: tc.raw(marker),
+				})
+				if out.OK || out.ErrorCode != codeErrValidation {
+					t.Fatalf("raw invalid shell = ok:%v code:%q msg:%q, want ok:false code:%q", out.OK, out.ErrorCode, out.ErrorMessage, codeErrValidation)
+				}
+				if _, err := os.Stat(marker); !errors.Is(err, os.ErrNotExist) {
+					t.Fatalf("denied shell executed despite raw validation failure (marker stat=%v)", err)
+				}
+			})
+		}
+
+		// Valid shell call with timeout_ms still runs PreToolUse and honors its denial.
+		validMarker := filepath.Join(t.TempDir(), "denied-valid")
+		validArgs, err := json.Marshal(map[string]any{
+			"command":    fmt.Sprintf("touch '%s'", validMarker),
+			"timeout_ms": 5000,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		validOut := sess.execNestedTool(tripwireCtx(t), tripwireCtx(t), "outer_valid_sh", "cell_valid_sh", nil, NestedToolRequest{
+			Tool: "shell",
+			Args: validArgs,
+		})
+		if validOut.OK || validOut.ErrorCode != codeErrRejected {
+			t.Fatalf("valid denied shell = ok:%v code:%q msg:%q, want ok:false code:%q", validOut.OK, validOut.ErrorCode, validOut.ErrorMessage, codeErrRejected)
+		}
+		if _, err := os.Stat(validMarker); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("valid denied shell executed despite PreToolUse denial (marker stat=%v)", err)
+		}
+	})
+
 	t.Run("PreToolUse continue:false rejects only that call and updatedInput rewrites args", func(t *testing.T) {
 		t.Parallel()
 		sess, _ := intg_hookSession(t, `{
@@ -994,6 +1066,73 @@ func TestExecNestedTool_GoalProgressTracksSettledNestedMutations(t *testing.T) {
 			}
 		})
 	}
+
+	t.Run("persistent workspace checkpoint generation changes count as progress while unchanged and empty cells do not", func(t *testing.T) {
+		t.Parallel()
+		wsSess := newSession(t)
+		ws := wsSess.codeWorkspaceStore()
+
+		emptyGen, err := ws.StageGeneration([]byte(`{"schema_version":1,"bindings":[],"blobs":[]}`), nil)
+		if err != nil {
+			t.Fatalf("StageGeneration(empty): %v", err)
+		}
+		if got := wsSess.toolResultsMadeProgress([]tool.ExecResult{{
+			ToolName:         "run_code",
+			CodeCallEvidence: &schema.CodeCallEvidence{WorkspaceGenID: emptyGen},
+		}}); got {
+			t.Fatal("initial empty workspace snapshot from read-only cell must not count as progress")
+		}
+
+		g1, err := ws.StageGeneration([]byte(`{"schema_version":1,"bindings":[["prepared",{"stage":1}]],"blobs":[]}`), nil)
+		if err != nil {
+			t.Fatalf("StageGeneration(g1): %v", err)
+		}
+		if got := wsSess.toolResultsMadeProgress([]tool.ExecResult{{
+			ToolName:         "run_code",
+			CodeCallEvidence: &schema.CodeCallEvidence{WorkspaceGenID: g1, WorkspaceManifest: "[workspace] prepared (obj)"},
+		}}); !got {
+			t.Fatal("new persistent workspace checkpoint g1 must count as progress")
+		}
+
+		// Failed cell must not count workspace mutation as progress.
+		if got := wsSess.toolResultsMadeProgress([]tool.ExecResult{{
+			ToolName:         "run_code",
+			IsError:          true,
+			CodeCallEvidence: &schema.CodeCallEvidence{WorkspaceGenID: g1, WorkspaceManifest: "[workspace] prepared (obj)"},
+		}}); got {
+			t.Fatal("failed run_code cell with no succeeded mutating nested tool must not count as progress")
+		}
+
+		// Commit g1 as durable head; an unchanged checkpoint reusing g1 is not progress.
+		if err := ws.PromoteHead(g1); err != nil {
+			t.Fatalf("PromoteHead(g1): %v", err)
+		}
+		g1Same, err := ws.StageGeneration([]byte(`{"schema_version":1,"bindings":[["prepared",{"stage":1}]],"blobs":[]}`), nil)
+		if err != nil {
+			t.Fatalf("StageGeneration(g1Same): %v", err)
+		}
+		if g1Same != g1 {
+			t.Fatalf("StageGeneration reused = %q, want %q", g1Same, g1)
+		}
+		if got := wsSess.toolResultsMadeProgress([]tool.ExecResult{{
+			ToolName:         "run_code",
+			CodeCallEvidence: &schema.CodeCallEvidence{WorkspaceGenID: g1Same, WorkspaceManifest: "[workspace] prepared (obj)"},
+		}}); got {
+			t.Fatal("unchanged workspace checkpoint reusing committed generation must not count as progress")
+		}
+
+		// Mutating workspace into g2 != g1 counts as progress.
+		g2, err := ws.StageGeneration([]byte(`{"schema_version":1,"bindings":[["prepared",{"stage":2}]],"blobs":[]}`), nil)
+		if err != nil {
+			t.Fatalf("StageGeneration(g2): %v", err)
+		}
+		if got := wsSess.toolResultsMadeProgress([]tool.ExecResult{{
+			ToolName:         "run_code",
+			CodeCallEvidence: &schema.CodeCallEvidence{WorkspaceGenID: g2, WorkspaceManifest: "[workspace] prepared (obj)"},
+		}}); !got {
+			t.Fatal("mutated persistent workspace checkpoint g2 must count as progress")
+		}
+	})
 }
 
 func TestExecNestedTool_EscalationPausesCellTimerSerializesCardsAndCarriesOuterInnerIDs(t *testing.T) {

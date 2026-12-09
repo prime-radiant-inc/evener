@@ -623,4 +623,34 @@ func TestBuildBody_ResponseFormatNegotiateStrictAndFallback(t *testing.T) {
 			t.Fatalf("BuildBody cyclic err = %T (%v) provider=%q, want *llm.ConfigurationError wrapping ErrCyclicSchema for %q", err, err, cfgErr.Provider(), res.Instance)
 		}
 	})
+
+	t.Run("AuthoritativeTools with WebSearch disabled drops web_search_options from ProviderOptions", func(t *testing.T) {
+		t.Parallel()
+		req := userReq("hi")
+		req.AuthoritativeTools = true
+		req.WebSearch = false
+		req.Tools = []llm.ToolDefinition{{
+			Name:       "run_code",
+			Parameters: map[string]any{"type": "object"},
+		}}
+		req.ProviderOptions = map[string]any{
+			registry.ProtocolOpenAIChat: map[string]any{
+				"tools":              []any{map[string]any{"type": "web_search"}},
+				"web_search_options": map[string]any{"search_context_size": "medium"},
+				"seed":               42,
+			},
+		}
+		res := resolved(nil)
+		body := build(t, req, res)
+		if _, exists := body["web_search_options"]; exists {
+			t.Fatalf("BuildBody unexpectedly forwarded web_search_options when AuthoritativeTools=true and WebSearch=false: %#v", body)
+		}
+		if body["seed"] != 42 {
+			t.Fatalf("unrelated ProviderOptions seed = %#v, want 42", body["seed"])
+		}
+		toolsVal, _ := body["tools"].([]map[string]any)
+		if len(toolsVal) != 1 {
+			t.Fatalf("prepared tools catalog altered: %#v", body["tools"])
+		}
+	})
 }

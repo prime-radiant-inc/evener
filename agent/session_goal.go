@@ -205,7 +205,7 @@ func (s *Session) toolResultsMadeProgress(results []tool.ExecResult) bool {
 	resultName := s.resultToolName()
 	for _, r := range results {
 		if r.ToolName == "run_code" {
-			if s.codeCallMadeProgress(r.CodeCallEvidence, resultName) {
+			if s.codeCallMadeProgress(r, resultName) {
 				return true
 			}
 			continue
@@ -227,8 +227,10 @@ func (s *Session) toolResultsMadeProgress(results []tool.ExecResult) bool {
 
 // codeCallMadeProgress reports whether a run_code cell completed at least one
 // real mutating nested action (a succeeded !ReadOnly nested tool other than the
-// result tool and task_list), regardless of whether the outer JS cell later threw.
-func (s *Session) codeCallMadeProgress(ev *schema.CodeCallEvidence, resultName string) bool {
+// result tool and task_list, even if outer JS later threw) OR successfully
+// persisted a changed workspace checkpoint relative to the committed head.
+func (s *Session) codeCallMadeProgress(r tool.ExecResult, resultName string) bool {
+	ev := r.CodeCallEvidence
 	if ev == nil || s.reg == nil {
 		return false
 	}
@@ -240,7 +242,27 @@ func (s *Session) codeCallMadeProgress(ev *schema.CodeCallEvidence, resultName s
 			return true
 		}
 	}
-	return false
+	if r.IsError || ev.WorkspaceGenID == "" {
+		return false
+	}
+	s.mu.Lock()
+	ws := s.codeWorkspace
+	prevGen := s.lastCodeWorkspaceGenID
+	s.mu.Unlock()
+	if ws != nil {
+		if headGen, _, err := ws.LoadHead(); err == nil && headGen != "" {
+			prevGen = headGen
+		}
+	}
+	if prevGen != "" {
+		return ev.WorkspaceGenID != prevGen
+	}
+	if ws != nil {
+		if hasBindings, ok := ws.GenerationHasBindings(ev.WorkspaceGenID); ok {
+			return hasBindings
+		}
+	}
+	return ev.WorkspaceManifest != ""
 }
 
 // hasWakePendingDependents reports whether the session owns work that is

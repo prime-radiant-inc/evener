@@ -82,6 +82,9 @@ func Prepare(ctx context.Context, c *Call) (*Prepared, error) {
 			}
 		}
 		registry.ApplyBodyConstants(c.Body, constants)
+		if c.Req.AuthoritativeTools && !c.Req.WebSearch {
+			stripNativeSearchFields(c.Body)
+		}
 	}
 	httpReq, err := http.NewRequestWithContext(ctx, c.Method, c.URL, nil)
 	if err != nil {
@@ -116,6 +119,9 @@ func Prepare(ctx context.Context, c *Call) (*Prepared, error) {
 			return nil, err
 		}
 	}
+	if c.Body != nil && c.Req.AuthoritativeTools && !c.Req.WebSearch {
+		stripNativeSearchFields(c.Body)
+	}
 	p := &Prepared{Request: httpReq, PrunedFields: pruned}
 	if c.Body != nil {
 		b, err := MarshalBody(c.Body)
@@ -141,6 +147,20 @@ var (
 	forbiddenSearchKeys     = []string{"web_search_options", "google_search"}
 	forbiddenGenCfgToolKeys = []string{"tools", "tool_choice", "tool_config", "toolConfig"}
 )
+
+func stripNativeSearchFields(body map[string]any) {
+	for _, k := range forbiddenSearchKeys {
+		delete(body, k)
+	}
+	if genCfg, ok := body["generation_config"].(map[string]any); ok {
+		if _, has := genCfg["google_search"]; has {
+			delete(genCfg, "google_search")
+			if len(genCfg) == 0 {
+				delete(body, "generation_config")
+			}
+		}
+	}
+}
 
 func checkNoToolsInWireJSON(raw []byte, instance string) error {
 	var body map[string]any
