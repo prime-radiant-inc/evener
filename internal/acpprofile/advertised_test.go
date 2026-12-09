@@ -1,0 +1,77 @@
+package acpprofile
+
+import (
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"reflect"
+	"testing"
+)
+
+func sampleOptions() []AdvertisedOption {
+	return []AdvertisedOption{{
+		ID: "model", Name: "Model", Category: "model", CurrentValue: "default",
+		Values: []AdvertisedValue{{Value: "default", Name: "Default"}, {Value: "opus", Name: "Opus"}},
+	}}
+}
+
+func TestAdvertisedOptionsRoundtrip(t *testing.T) {
+	root := t.TempDir()
+	if err := SaveAdvertisedOptions(root, "claude", "fp-1", sampleOptions()); err != nil {
+		t.Fatal(err)
+	}
+	got := AdvertisedOptionsFor(root, "claude", "fp-1")
+	if len(got) != 1 || !reflect.DeepEqual(got[0], sampleOptions()[0]) {
+		t.Fatalf("unexpected roundtrip: %+v", got)
+	}
+	// The cache carries the fingerprint it was pinned to.
+	data, err := os.ReadFile(filepath.Join(root, "harnesses", "claude", "advertised-options.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var file struct {
+		Fingerprint string            `json:"fingerprint"`
+		Options     []json.RawMessage `json:"options"`
+	}
+	if json.Unmarshal(data, &file) != nil || file.Fingerprint != "fp-1" || len(file.Options) != 1 {
+		t.Fatalf("unexpected cache file: %s", data)
+	}
+	// The cache sits beside the harness's install directory.
+	entries, err := os.ReadDir(filepath.Join(root, "harnesses", "claude"))
+	if err != nil || len(entries) != 1 {
+		t.Fatalf("cache layout: %v %v", entries, err)
+	}
+	if info, err := entries[0].Info(); err != nil || info.Mode().Perm() != 0600 {
+		t.Fatalf("cache permissions: %v %v", entries, err)
+	}
+}
+
+func TestAdvertisedOptionsFingerprintGate(t *testing.T) {
+	root := t.TempDir()
+	if err := SaveAdvertisedOptions(root, "claude", "fp-1", sampleOptions()); err != nil {
+		t.Fatal(err)
+	}
+	if got := AdvertisedOptionsFor(root, "claude", "fp-2"); got != nil {
+		t.Fatalf("stale fingerprint served: %+v", got)
+	}
+	if got := AdvertisedOptionsFor(root, "codex", "fp-1"); got != nil {
+		t.Fatalf("unknown profile served: %+v", got)
+	}
+}
+
+func TestAdvertisedOptionsAbsentAndMalformed(t *testing.T) {
+	root := t.TempDir()
+	if got := AdvertisedOptionsFor(root, "claude", "fp-1"); got != nil {
+		t.Fatalf("absent cache served: %+v", got)
+	}
+	dir := filepath.Join(root, "harnesses", "claude")
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "advertised-options.json"), []byte("not json"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if got := AdvertisedOptionsFor(root, "claude", "fp-1"); got != nil {
+		t.Fatalf("malformed cache served: %+v", got)
+	}
+}

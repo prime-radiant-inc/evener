@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -35,6 +36,7 @@ type Session struct {
 	done       chan struct{}
 	mu         sync.Mutex
 	id         acp.SessionId
+	advertised []acp.SessionConfigOption
 	turn       context.Context
 	cancelAsks context.CancelFunc
 	pgid       int
@@ -84,33 +86,28 @@ func rpcError(err error, fallback string) error {
 
 // Open takes ownership of an unstarted command. A supplied SysProcAttr must
 // place it in its own process group. The context bounds negotiation only.
-func Open(ctx context.Context, cmd *exec.Cmd, cwd, resumeID string, observer Observer) (*Session, error) {
+// initialConfig carries the config option values a new session should start
+// with; the harness ignores values it does not know.
+func Open(ctx context.Context, cmd *exec.Cmd, cwd, resumeID string, observer Observer, initialConfig ...acp.InitialSessionConfigOption) (*Session, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
 	if cmd == nil || cmd.Process != nil || cmd.Env == nil || !filepath.IsAbs(cmd.Path) || !filepath.IsAbs(cmd.Dir) || !filepath.IsAbs(cwd) || cmd.Stdin != nil || cmd.Stdout != nil {
 		return nil, errors.New("ACP requires a configured command with unclaimed stdio")
 	}
-	if cmd.SysProcAttr == nil {
-		cmd.SysProcAttr = procgroup.SysProcAttr()
-	}
-	// nil connects stderr to the null device, including when a descendant inherits it.
-	cmd.Stderr = nil
-	output, childOut, err := os.Pipe()
-	if err != nil {
-		return nil, err
-	}
-	cmd.Stdout = childOut
 	input, err := cmd.StdinPipe()
 	if err != nil {
-		return nil, errors.Join(err, childOut.Close(), output.Close())
+		return nil, err
 	}
 	s := &Session{observer: observer, done: make(chan struct{}), id: acp.SessionId(resumeID)}
 	s.life, s.shutdown = context.WithCancel(context.Background())
 	s.input.Writer = input
-	s.conn = acp.NewClientSideConnection((*callbacks)(s), &s.input, output)
-	// Install before Start: the SDK's default parse diagnostics include raw frames.
-	s.conn.SetLogger(slog.New(slog.DiscardHandler))
+	var output, childOut *os.File
+	s.conn, output, childOut, err = connectHarness(cmd, (*callbacks)(s), &s.input)
+	if err != nil {
+		_ = input.Close()
+		return nil, err
+	}
 	err = cmd.Start()
 	_ = childOut.Close()
 	if err != nil {
@@ -131,7 +128,7 @@ func Open(ctx context.Context, cmd *exec.Cmd, cwd, resumeID string, observer Obs
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 	stopTimeout := context.AfterFunc(ctx, s.shutdown)
-	err = s.bind(ctx, cwd, resumeID)
+	err = s.bind(ctx, cwd, resumeID, initialConfig)
 	if !stopTimeout() || err != nil {
 		closeErr := s.Close()
 		ctxErr := ctx.Err()
@@ -143,7 +140,27 @@ func Open(ctx context.Context, cmd *exec.Cmd, cwd, resumeID string, observer Obs
 	return s, nil
 }
 
-func (s *Session) bind(ctx context.Context, cwd, resumeID string) error {
+// connectHarness prepares an unstarted harness command for the SDK: its own
+// process group, discarded stderr, and a connection over freshly claimed
+// stdio pipes. The caller starts the command and closes the child's pipe end.
+func connectHarness(cmd *exec.Cmd, client acp.Client, input io.Writer) (conn *acp.ClientSideConnection, output, childOut *os.File, err error) {
+	if cmd.SysProcAttr == nil {
+		cmd.SysProcAttr = procgroup.SysProcAttr()
+	}
+	// nil connects stderr to the null device, including when a descendant inherits it.
+	cmd.Stderr = nil
+	output, childOut, err = os.Pipe()
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	cmd.Stdout = childOut
+	conn = acp.NewClientSideConnection(client, input, output)
+	// Install before Start: the SDK's default parse diagnostics include raw frames.
+	conn.SetLogger(slog.New(slog.DiscardHandler))
+	return conn, output, childOut, nil
+}
+
+func (s *Session) bind(ctx context.Context, cwd, resumeID string, initialConfig []acp.InitialSessionConfigOption) error {
 	init, err := s.conn.Initialize(ctx, acp.InitializeRequest{ProtocolVersion: acp.ProtocolVersionNumber})
 	if err != nil {
 		return rpcError(err, "ACP initialization failed")
@@ -161,12 +178,13 @@ func (s *Session) bind(ctx context.Context, cwd, resumeID string) error {
 		}
 		return nil
 	}
-	r, err := s.conn.NewSession(ctx, acp.NewSessionRequest{Cwd: cwd, McpServers: []acp.McpServer{}})
+	r, err := s.conn.NewSession(ctx, acp.NewSessionRequest{Cwd: cwd, McpServers: []acp.McpServer{}, ConfigOptions: initialConfig})
 	if err != nil || r.SessionId == "" {
 		return rpcError(err, "ACP new session failed")
 	}
 	s.mu.Lock()
 	s.id = r.SessionId
+	s.advertised = r.ConfigOptions
 	s.mu.Unlock()
 	return nil
 }
@@ -213,6 +231,14 @@ func (s *Session) Close() error {
 	}
 }
 func (s *Session) ID() string { s.mu.Lock(); defer s.mu.Unlock(); return string(s.id) }
+
+// ConfigOptions reports the config options and values the session actually
+// has, as the harness reported them at admission.
+func (s *Session) ConfigOptions() []acp.SessionConfigOption {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return slices.Clone(s.advertised)
+}
 
 type PromptResult struct {
 	Reason acp.StopReason
