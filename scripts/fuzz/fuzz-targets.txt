@@ -33,6 +33,7 @@ native:.:./internal/acpbridge:FuzzACPJournalOwnership
 native:.:./internal/acpclient:FuzzPromptPipeWrite
 native:.:./internal/acpinstall:FuzzReceiptDecode
 native:.:./internal/acpprofile:FuzzRegistryDiscovery
+native:.:./internal/reviewmcp:FuzzAnswerDecode
 native:.:./internal/appitempaging:FuzzCursorCodec
 native:.:./internal/apphistory:FuzzHistoryContentCursor
 native:.:./internal/transcriptindex:FuzzReadMeta
