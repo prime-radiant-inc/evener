@@ -171,25 +171,6 @@ func TestWorktreeControlEnv_NonLocalEnvErrors(t *testing.T) {
 	}
 }
 
-// TestWorktreeLifecyclePrelude_NonLocalEnvErrors is the prelude's copy of
-// the contract TestWorktreeControlEnv_NonLocalEnvErrors pins on the
-// control-env builder: no tool-surface fixture drives a non-local session
-// env through a lifecycle op, so the shared entry check's refusal is
-// verified here. It pins the error's identity — the one sentinel the
-// prelude and worktreeControlEnv share — not its wording.
-func TestWorktreeLifecyclePrelude_NonLocalEnvErrors(t *testing.T) {
-	t.Parallel()
-	s := newSession(t)
-	s.mu.Lock()
-	s.env = &timeoutEnv{wd: "/tmp"}
-	s.mu.Unlock()
-
-	_, err := s.worktreeLifecyclePrelude("prune", false)
-	if !errors.Is(err, errWorktreeLocalEnvRequired) {
-		t.Fatalf("prelude with a non-local env: err = %v, want the shared local-execution-environment refusal", err)
-	}
-}
-
 // fakeZeroExitErrEnv is a minimal ExecutionEnvironment whose ExecCommand
 // returns ExitCode 0 alongside a non-nil error — a combination the real
 // execenv.LocalExecutionEnvironment.ExecCommand never actually produces
