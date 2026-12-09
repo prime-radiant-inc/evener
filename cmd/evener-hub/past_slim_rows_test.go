@@ -41,19 +41,31 @@ func (r *pastMetaLoadRecorder) Snapshot() map[string]int {
 	return maps.Clone(r.counts)
 }
 
-// recordPastMetaLoads routes MetaFor through the real loader while recording
-// how many detail reads each session incurred.
+// recordPastMetaLoads routes both hub-side meta loads through the real loader
+// while recording how many detail reads each session incurred: the PastIndex
+// seam and the scratch resolver's disk read.
 func recordPastMetaLoads(t *testing.T) *pastMetaLoadRecorder {
 	t.Helper()
 	recorder := &pastMetaLoadRecorder{counts: map[string]int{}}
-	restore := hubcore.SetSessionMetaLoaderForTest(func(stateDir, id string) (schema.SessionMeta, error) {
+	count := func(stateDir, id string) (schema.SessionMeta, error) {
 		recorder.mu.Lock()
 		recorder.counts[id]++
 		recorder.mu.Unlock()
 		return schema.LoadSessionMeta(stateDir, id)
-	})
+	}
+	restore := hubcore.SetSessionMetaLoaderForTest(count)
 	t.Cleanup(restore)
+	restoreScratch := setScratchMetaLoaderForTest(count)
+	t.Cleanup(restoreScratch)
 	return recorder
+}
+
+// setScratchMetaLoaderForTest replaces the loader the scratch resolver uses and
+// returns a restore func.
+func setScratchMetaLoaderForTest(fn func(stateDir, id string) (schema.SessionMeta, error)) (restore func()) {
+	previous := loadSessionMetaForScratch
+	loadSessionMetaForScratch = fn
+	return func() { loadSessionMetaForScratch = previous }
 }
 
 func totalPastMetaLoads(loaded *pastMetaLoadRecorder) int {

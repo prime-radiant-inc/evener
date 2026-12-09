@@ -667,6 +667,17 @@ func (i *PastIndex) All() []PastEntry {
 
 // snapshot returns a copy of i.all together with the generation it was taken
 // at, under a single lock, so a caller can publish exactly the state it saw.
+// installedSnapshot returns the row slice the index serves and its generation
+// without copying. publishFTS retains the slice it is handed as the delta
+// baseline, so a repair publishes the installed slice itself; a copy would
+// keep a second full row slice resident until the next publish. Callers treat
+// the slice as immutable, as every mutation installs a fresh one.
+func (i *PastIndex) installedSnapshot() ([]PastEntry, uint64) {
+	i.mu.RLock()
+	defer i.mu.RUnlock()
+	return i.all, i.gen
+}
+
 func (i *PastIndex) snapshot() ([]PastEntry, uint64) {
 	i.mu.RLock()
 	defer i.mu.RUnlock()
@@ -771,7 +782,7 @@ func (i *PastIndex) ensureFTSFresh() {
 	ftsStale := i.dbPath != "" && !i.fts
 	i.mu.RUnlock()
 	if ftsStale {
-		all, gen := i.snapshot()
+		all, gen := i.installedSnapshot()
 		i.publishAndSignal(all, gen)
 	}
 }

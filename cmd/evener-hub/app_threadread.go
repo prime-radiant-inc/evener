@@ -1679,6 +1679,21 @@ func hubScratchDir(cfg hubcore.WebConfig, ref string) string {
 	return sessionScratchRoot(context.Background(), cfg, ref)
 }
 
+// hubScratchDirForSavedEntry is hubScratchDir for a saved thread whose meta
+// the caller already decoded. When the stable ref still names that session in
+// the same state directory, the decoded meta is the fresh read the resolver
+// would perform — a roster-live session keeps the fresh read only because a
+// resume may have rewritten its recorded scratch base — so it answers
+// directly. A ref that followed a Clear to another session keeps the
+// resolver.
+func hubScratchDirForSavedEntry(cfg hubcore.WebConfig, ref, session, stateDir string, meta schema.SessionMeta) string {
+	resolvedStateDir, resolvedSession, ok := docSessionScope(context.Background(), cfg, ref)
+	if ok && resolvedSession == session && resolvedStateDir == stateDir {
+		return scratchDirFromMeta(meta)
+	}
+	return hubScratchDir(cfg, ref)
+}
+
 // hubPagesBefore is the hub's answer to ThreadCapabilities.PageBefore: whether
 // thread/turns/list pages a thread from a before position, with or without a
 // cursor. This hub mints such pages for its local and saved threads. A thread
@@ -2159,11 +2174,11 @@ func pastEntryThreadSummary(ctx context.Context, cfg hubcore.WebConfig, entry hu
 	}
 	// The scratch directory is the same kind of place, and the saved entry's
 	// own meta already carries what resolves it, so an unavailable daemon
-	// changes nothing either. A roster-live session keeps the hub's fresh read
-	// (a resume under a restarted daemon may have rewritten the recorded base);
-	// every other row answers from the meta this call already decoded.
+	// changes nothing either. A roster-live session whose ref still names it
+	// answers from the meta this read just decoded — the fresh read a resume
+	// needs; a ref that followed a Clear keeps the resolver's own read.
 	if rosterOwnsLiveSession(cfg.Roster, row.ID) {
-		thread.Evener.ScratchDir = hubScratchDir(cfg, thread.Evener.Ref)
+		thread.Evener.ScratchDir = hubScratchDirForSavedEntry(cfg, thread.Evener.Ref, row.ID, entry.StateDir, meta)
 	}
 	if thread.Evener.ScratchDir == "" {
 		thread.Evener.ScratchDir = scratchDirFromMeta(meta)

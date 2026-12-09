@@ -216,6 +216,45 @@ func TestFTSPublishBaselineSharesRows(t *testing.T) {
 	}
 }
 
+// TestFTSSearchRepairSharesRows pins that a search-triggered FTS repair
+// installs the indexed row slice as its delta baseline. A repair that publishes
+// a copy keeps a second full row slice resident until the next publish.
+func TestFTSSearchRepairSharesRows(t *testing.T) {
+	dir := t.TempDir()
+	proj := hubtest.ProjectDir(t, dir, "fts-repair")
+	writeMeta(t, proj, schema.SessionMeta{
+		ID:             hubtest.SessionID(t),
+		Name:           "alpha",
+		OriginalPrompt: "prompt alpha",
+		UpdatedAt:      time.Unix(1_700_000_000, 0).UTC(),
+		EnvInfo:        schema.EnvironmentInfo{WorkingDir: "/work/alpha"},
+	})
+	dbPath := filepath.Join(dir, "index.db")
+	idx := closeOnCleanup(t, NewPastIndexWithDB(filepath.Join(dir, "*"), dbPath))
+	if _, err := idx.Rebuild(); err != nil {
+		t.Fatalf("Rebuild: %v", err)
+	}
+	// A stale mirror is what Search repairs through ensureFTSFresh.
+	idx.mu.Lock()
+	idx.fts = false
+	idx.mu.Unlock()
+	if got := idx.Search("alpha", 10, 0); len(got) == 0 {
+		t.Fatalf("Search after staleness returned no match")
+	}
+	idx.ftsMu.Lock()
+	idx.mu.RLock()
+	shared := len(idx.published) > 0 && len(idx.all) > 0 && &idx.published[0] == &idx.all[0]
+	published, installed := len(idx.published), len(idx.all)
+	idx.mu.RUnlock()
+	idx.ftsMu.Unlock()
+	if published != installed {
+		t.Fatalf("repair baseline holds %d rows, index holds %d", published, installed)
+	}
+	if !shared {
+		t.Fatalf("the search repair's baseline is a copy of the installed rows, not the slice itself")
+	}
+}
+
 // readFTSContent renders the mirror's rows, so a test can compare the table
 // across two publishes without depending on SQLite's internal layout.
 func readFTSContent(t *testing.T, dbPath string) string {

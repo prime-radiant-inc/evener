@@ -6,14 +6,21 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"reflect"
 	"testing"
 	"time"
 
+	agentsandbox "primeradiant.com/evener/agent/sandbox"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/cmd/evener-hub/internal/appsource"
+	"primeradiant.com/evener/cmd/evener-hub/internal/hubcore"
+	"primeradiant.com/evener/cmd/evener-hub/internal/hubtest"
+	"primeradiant.com/evener/internal/testfs"
 	"primeradiant.com/evener/llm"
+	"primeradiant.com/evener/rendezvous"
 )
 
 type servingLiveSource struct {
@@ -139,6 +146,63 @@ func TestHistoryReadSavedFallbackDecodesTheMetaOnce(t *testing.T) {
 	}
 	if got := loaded.Count(entry.Row().ID); got != 1 {
 		t.Fatalf("saved fallback read decoded the meta %d times, want exactly 1: the item page and the enrichment merge share one projection (all loads: %v)", got, loaded.Snapshot())
+	}
+}
+
+// TestHistoryReadLiveRosterSavedFallbackDecodesTheMetaOnce pins the saved
+// fallback of a session the roster is still running: the read decodes the meta
+// for its projection, and the advertised scratch directory answers from that
+// same decode rather than from a second disk read.
+func TestHistoryReadLiveRosterSavedFallbackDecodesTheMetaOnce(t *testing.T) {
+	root := t.TempDir()
+	stateDir := filepath.Join(root, "projects", "project-live-fallback-0000000000")
+	sessionID := hubtest.SessionID(t)
+	scratchBase := testfs.CanonicalTempDir(t)
+	now := time.Unix(1700000000, 0).UTC()
+	seedPastJournal(t, stateDir, sessionID, "", schema.SessionMeta{
+		ProfileID: "openai", Model: "gpt-5",
+		EnvInfo: schema.EnvironmentInfo{WorkingDir: t.TempDir()}, ScratchTempDir: scratchBase,
+		CreatedAt: now, UpdatedAt: now,
+	},
+		execution("older", schema.NewTurn(schema.TurnUserInput, llm.User("saved-only"))),
+		execution("older", schema.NewTurn(schema.TurnAssistant, llm.Assistant("saved-recent"))),
+		completedExecution("older"))
+	scratch := agentsandbox.SessionScratchDirPath(scratchBase, sessionID, sessionID)
+	if err := os.MkdirAll(scratch, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	cfg := hubcore.WebConfig{
+		Past: newRebuiltPastIndex(t, filepath.Join(root, "projects", "*")),
+		Roster: hubcore.NewRosterWithEntries(hubcore.LiveEntry{
+			Entry:     rendezvous.Entry{PID: os.Getpid(), Endpoint: "ws://127.0.0.1:1/rpc", Protocol: appwire.ProtocolVersion, SourceID: appwire.LocalSourceID, ThreadID: sessionID, SessionID: sessionID},
+			SessionID: sessionID,
+		}),
+	}
+	sources := appsource.NewRegistry()
+	source := &servingLiveSource{read: appwire.ThreadReadResponse{
+		Thread:         appwire.Thread{ID: sessionID, Evener: appwire.EvenerThread{Ref: "local:" + sessionID, InstanceID: "new-instance", ActiveTurnID: "newer", LatestExecutionTurnID: "newer"}},
+		BootGeneration: "42", Epoch: 7,
+	}}
+	source.canceled = make(chan struct{})
+	sources.Add(source)
+	app := newHubAppServer(cfg, sources)
+	hub := httptest.NewServer(http.HandlerFunc(app.ServeWebSocket))
+	defer hub.Close()
+	client := dialHubRPCInitialized(t, hub)
+	loaded := recordPastMetaLoads(t)
+
+	var response appwire.ThreadReadResponse
+	if err := client.Request(t.Context(), appwire.MethodThreadHistoryRead, appwire.ThreadReadParams{Ref: "local:" + sessionID, IncludeTurns: true, ItemLimit: 1}, &response); err != nil {
+		t.Fatal(err)
+	}
+	if len(response.Thread.Turns) == 0 {
+		t.Fatal("saved fallback did not serve items")
+	}
+	if got := response.Thread.Evener.ScratchDir; got != scratch {
+		t.Fatalf("saved fallback advertised scratch %q, want %q", got, scratch)
+	}
+	if got := loaded.Count(sessionID); got != 1 {
+		t.Fatalf("live-roster saved fallback decoded the meta %d times, want exactly 1: the scratch announcement shares the projection's decode (all loads: %v)", got, loaded.Snapshot())
 	}
 }
 
