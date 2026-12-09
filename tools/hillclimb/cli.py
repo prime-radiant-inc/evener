@@ -28,7 +28,10 @@ def main(argv: Sequence[str] | None = None) -> int:
     args = p.parse_args(argv)
     if args.cmd == "mine":
         payload = json.dumps(mine_commits(args.repo, limit=args.limit, seed=args.seed, holdout_fraction=args.holdout_fraction), indent=2)
-        print(payload) if (args.dry_run or not args.out) else Path(args.out).write_text(payload + "\n", encoding="utf-8")
+        if args.dry_run or not args.out:
+            print(payload)
+        else:
+            Path(args.out).write_text(payload + "\n", encoding="utf-8")
     elif args.cmd == "evaluate":
         data = json.loads(Path(args.input).read_text(encoding="utf-8"))
         print(evaluate_tournament(data["baseline"], data["candidates"], data.get("holdout"), alpha=args.alpha, planned_candidates=args.planned_candidates).render_report())

@@ -9,7 +9,6 @@ import stat
 import subprocess
 import tempfile
 import unittest
-from fractions import Fraction
 from pathlib import Path
 
 from tools.hillclimb.mine_prs import assign_split, extract_go_tests_from_diff, mine_commits

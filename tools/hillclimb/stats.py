@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+import statistics
 from collections import defaultdict
 from enum import Enum
 from fractions import Fraction
@@ -104,8 +105,7 @@ def noise_band(train_scores_by_rep: Sequence[float]) -> float:
     reps = len(train_scores_by_rep)
     if reps < 2:
         return 0.0
-    mean = sum(train_scores_by_rep) / reps
-    return 2.0 * math.sqrt(sum((x - mean) ** 2 for x in train_scores_by_rep) / (reps - 1)) * math.sqrt(2.0 / reps)
+    return 2.0 * statistics.stdev(train_scores_by_rep) * math.sqrt(2.0 / reps)
 
 
 def _means(units: dict[str, UnitSummary]) -> tuple[Fraction, Fraction, Fraction, int]:
@@ -130,15 +130,13 @@ def evaluate_tournament(
 ) -> TournamentResult:
     if not candidates:
         raise ValueError("at least one candidate is required")
-    if isinstance(holdout_loader, Mapping) and len([k for k in holdout_loader if k != "baseline"]) > 1:
-        raise NonWinnerHoldoutError("holdout supplied for multiple candidates")
-    base_units = cluster_by_unit(baseline)
+    base_rows = [_row(r) for r in baseline]
+    base_units = cluster_by_unit(base_rows)
     base_pass, base_calls, base_tokens, _ = _means(base_units)
     planned = max(1, planned_candidates if planned_candidates is not None else len(candidates))
     if train_scores_by_rep is None:
         by_rep: dict[int, list[TrialRow]] = defaultdict(list)
-        for r in baseline:
-            row = _row(r)
+        for row in base_rows:
             by_rep[row.rep].append(row)
         train_scores_by_rep = [float(_means(cluster_by_unit(v))[0]) for _, v in sorted(by_rep.items())] if len(by_rep) >= 2 else []
     band = noise_band(train_scores_by_rep)
@@ -146,10 +144,15 @@ def evaluate_tournament(
     for name, cand_rows in candidates.items():
         cu = cluster_by_unit(cand_rows)
         cp, cc, ct, cf = _means(cu)
-        shared = sorted(set(base_units) & set(cu))
-        wins = sum(cu[u].pass_rate > base_units[u].pass_rate for u in shared)
-        losses = sum(cu[u].pass_rate < base_units[u].pass_rate for u in shared)
-        creg = sum(cu[u].critical_failure and not base_units[u].critical_failure for u in shared)
+        shared = base_units.keys() & cu.keys()
+        wins = losses = creg = 0
+        for u in shared:
+            b, c = base_units[u], cu[u]
+            if c.pass_rate > b.pass_rate:
+                wins += 1
+            elif c.pass_rate < b.pass_rate:
+                losses += 1
+            creg += int(c.critical_failure and not b.critical_failure)
         raw_p = paired_binomial_tail(wins, losses)
         scored[name] = CandidateResult(name, cp, float(cp - base_pass), wins, losses, len(shared) - wins - losses, len(shared), raw_p, min(1.0, raw_p * planned), cf, creg, cc, ct)
         rank_keys.append((cf, creg, -cp, cc, ct, name))  # wall-clock excluded
@@ -174,7 +177,7 @@ def evaluate_tournament(
         hb_rows, hc_rows = _check_holdout(loaded, winner) if isinstance(loaded, Mapping) else loaded
         hb, hc = cluster_by_unit(hb_rows), cluster_by_unit(hc_rows)
         h_delta = float(_means(hc)[0] - _means(hb)[0])
-        if sum(hc[u].critical_failure and not hb[u].critical_failure for u in set(hb) & set(hc)) > 0:
+        if any(hc[u].critical_failure and not hb[u].critical_failure for u in hb.keys() & hc.keys()):
             verdict = Verdict.REJECT_CRITICAL_REGRESSION
         elif (not is_economy and h_delta <= 0.0) or (is_economy and h_delta < 0.0):
             verdict = Verdict.REJECT_OVERFIT

@@ -22,9 +22,10 @@ def extract_go_tests_from_diff(diff_text: str) -> tuple[list[str], list[str], li
     for line in diff_text.splitlines():
         if m := _DIFF_HDR_RE.match(line):
             cur = m.group(2)
-            target = test_files if cur.endswith("_test.go") else (prod_files if cur.endswith(".go") else None)
-            if target is not None and cur not in target:
-                target.append(cur)
+            if cur.endswith("_test.go") and cur not in test_files:
+                test_files.append(cur)
+            elif cur.endswith(".go") and not cur.endswith("_test.go") and cur not in prod_files:
+                prod_files.append(cur)
         elif line == "+++ /dev/null":
             cur = ""
         elif cur.endswith("_test.go") and (m := _GO_TEST_FN_RE.match(line)) and m.group(2) != "TestMain":
