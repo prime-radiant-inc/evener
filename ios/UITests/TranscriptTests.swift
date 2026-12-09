@@ -570,9 +570,18 @@ final class TranscriptTests: EvenerUITestCase {
         openLongConversation()
         let transcript = element("transcript")
         transcript.swipeDown()
-        transcript.swipeDown()
         waitFor("transcript.jumpToLatest")
-        let reading = readingRow().label
+        // Choose text near the reading edge: a row far down the portrait
+        // screen can fall below the landscape dock without the reader moving.
+        let area = readableArea()
+        let readingEdge = area.minY + area.height / 8
+        var passage = readingRow()
+        for _ in 0..<8 where passage.frame.minY > readingEdge {
+            dragBack(transcript)
+            passage = readingRow()
+        }
+        XCTAssertLessThanOrEqual(passage.frame.minY, readingEdge)
+        let reading = passage.label
         shot("transcript-portrait")
 
         rotate(to: .landscapeLeft)
