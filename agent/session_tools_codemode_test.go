@@ -23,6 +23,7 @@ import (
 	"primeradiant.com/evener/agent/internal/codemode"
 	"primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/agent/schema"
+	"primeradiant.com/evener/internal/testwait"
 	"primeradiant.com/evener/llm"
 )
 
@@ -813,6 +814,99 @@ func TestCodeModeBridge_ArtifactsHonorsReadTranscriptPreToolUseHook(t *testing.T
 			t.Fatalf("plain search matches = %+v, want 2 matches starting at line 1 byteOffset 0", plainDecoded.Matches)
 		}
 	})
+
+	t.Run("ArtifactOp cancels execArtifactReadOp promptly when cell context cancels after admission", func(t *testing.T) {
+		t.Parallel()
+		sigDir := t.TempDir()
+		readyFile := filepath.Join(sigDir, "hook-ready")
+		goFile := filepath.Join(sigDir, "hook-go")
+		// PreToolUse hook signals readyFile, waits for the test to cancel ctx and write goFile, then allows the call.
+		hookCmd := fmt.Sprintf(`python3 -c 'import os,time; open(%q,"w").close(); [time.sleep(0.005) for _ in iter(lambda: not os.path.exists(%q), False)]'`, readyFile, goFile)
+		cfgJSON, err := json.Marshal(map[string]any{
+			"hooks": map[string]any{
+				"PreToolUse": []any{
+					map[string]any{
+						"matcher": "read_transcript",
+						"hooks":   []any{map[string]any{"type": "command", "command": hookCmd}},
+					},
+				},
+			},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		cancelSess, _ := intg_hookSession(t, string(cfgJSON))
+		bigArt := strings.Repeat("no match on this line\n", 10000)
+		artRef, err := cancelSess.artifactStore.Put([]byte(bigArt))
+		if err != nil {
+			t.Fatalf("Put artifact: %v", err)
+		}
+		cancelHost := cancelSess.newCodeBridgeHost(tripwireCtx(t), "outer-art-cancel", "cell-art-cancel", nil)
+
+		callCtx, cancelCall := context.WithCancel(tripwireCtx(t))
+		defer cancelCall()
+		go func() {
+			testwait.Until(t, "PreToolUse hook reaches cancel point", func() bool {
+				_, statErr := os.Stat(readyFile)
+				return statErr == nil
+			})
+			cancelCall()
+			_ = os.WriteFile(goFile, []byte("ok"), 0o644)
+		}()
+
+		_, opErr := cancelHost.ArtifactOp(callCtx, codemode.BridgeArtifactRequest{
+			Op:      "search",
+			Ref:     artRef,
+			Pattern: "ABSENT_PATTERN",
+		})
+		var artErr *codemode.ArtifactHostError
+		if !errors.As(opErr, &artErr) || artErr.Code != codeErrCanceled {
+			t.Fatalf("ArtifactOp(search) after context cancel = %v, want ArtifactHostError(code=%q)", opErr, codeErrCanceled)
+		}
+
+		// Also verify mid-scan cancellation aborts searchArtifactLines, countReaderLines,
+		// and readArtifactLineWindow promptly after bounded reads without scanning to EOF.
+		type cancelingChunkReader struct {
+			reads  int
+			cancel context.CancelFunc
+			chunk  []byte
+		}
+		makeCancelingReader := func(cancel context.CancelFunc) (*cancelingChunkReader, io.Reader) {
+			cr := &cancelingChunkReader{
+				cancel: cancel,
+				chunk:  bytes.Repeat([]byte("absent line payload\n"), 2048),
+			}
+			return cr, artifactTestReaderFunc(func(p []byte) (int, error) {
+				cr.reads++
+				if cr.reads == 3 {
+					cr.cancel()
+				}
+				if cr.reads > 20 {
+					return 0, errors.New("scan did not abort promptly on context cancellation")
+				}
+				n := copy(p, cr.chunk)
+				return n, nil
+			})
+		}
+
+		sCtx, sCancel := context.WithCancel(tripwireCtx(t))
+		sCR, sR := makeCancelingReader(sCancel)
+		if _, _, err := searchArtifactLines(sCtx, sR, regexp.MustCompile("ABSENT"), 10, 0, 0); !errors.Is(err, context.Canceled) {
+			t.Fatalf("searchArtifactLines mid-scan cancel err = %v (reads=%d), want context.Canceled", err, sCR.reads)
+		}
+
+		cCtx, cCancel := context.WithCancel(tripwireCtx(t))
+		cCR, cR := makeCancelingReader(cCancel)
+		if _, err := countReaderLines(cCtx, cR); !errors.Is(err, context.Canceled) {
+			t.Fatalf("countReaderLines mid-scan cancel err = %v (reads=%d), want context.Canceled", err, cCR.reads)
+		}
+
+		lCtx, lCancel := context.WithCancel(tripwireCtx(t))
+		lCR, lR := makeCancelingReader(lCancel)
+		if _, _, _, _, err := readArtifactLineWindow(lCtx, lR, 1, 100000); !errors.Is(err, context.Canceled) {
+			t.Fatalf("readArtifactLineWindow mid-scan cancel err = %v (reads=%d), want context.Canceled", err, lCR.reads)
+		}
+	})
 }
 
 func TestRunCode_ToolsShellSupportsTimeoutMS(t *testing.T) {
@@ -1040,6 +1134,57 @@ func TestRunCode_ToolsShellSupportsTimeoutMS(t *testing.T) {
 			t.Fatalf("hook-rewritten detached command launched despite rejection (stat=%v)", statErr)
 		}
 	})
+
+	t.Run("nested tools.shell large >256 KiB output exposes job transcript_ref without digest-only artifactRef", func(t *testing.T) {
+		cmd := `python3 -c 'import sys; pad="x"*1000; [sys.stdout.write(f"L{i:05d}:{pad}\n") for i in range(150)]; sys.stdout.write("OMITTED_MIDDLE_MARKER_999\n"); [sys.stdout.write(f"R{i:05d}:{pad}\n") for i in range(150)]'`
+		args, err := json.Marshal(map[string]any{
+			"command": cmd,
+			"intent":  "Generating >256 KiB output to verify job transcript_ref recovery",
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		out := sess.execNestedTool(tripwireCtx(t), tripwireCtx(t), "outer-sh-big", "cell-big", nil, NestedToolRequest{
+			CallID: "inner-sh-big",
+			Tool:   "shell",
+			Args:   args,
+		})
+		if !out.OK {
+			t.Fatalf("large nested shell failed: code=%q msg=%q", out.ErrorCode, out.ErrorMessage)
+		}
+		sv, ok := out.StructuredValue.(map[string]any)
+		if !ok {
+			t.Fatalf("StructuredValue = %T, want map[string]any", out.StructuredValue)
+		}
+		if sv["truncated"] != true {
+			t.Fatalf("expected truncated=true for >256 KiB output, got %#v", sv["truncated"])
+		}
+		jobID, _ := sv["job_id"].(string)
+		if jobID == "" {
+			t.Fatalf("expected non-empty job_id on large streaming shell result, got %#v", sv)
+		}
+		if out.ArtifactRef != "" {
+			t.Fatalf("job-backed shell result must not mint digest-only ArtifactRef, got %q", out.ArtifactRef)
+		}
+		wantRef := "job:" + jobID
+		if sv["transcript_ref"] != wantRef {
+			t.Fatalf("StructuredValue[transcript_ref] = %#v, want %q", sv["transcript_ref"], wantRef)
+		}
+		// Verify the omitted middle line is recoverable via tools.read_transcript using transcript_ref.
+		readArgs, _ := json.Marshal(map[string]any{
+			"transcript_ref": wantRef,
+			"output_match":   "OMITTED_MIDDLE_MARKER_999",
+			"intent":         "Recovering omitted middle line from job transcript_ref",
+		})
+		readOut := sess.execNestedTool(tripwireCtx(t), tripwireCtx(t), "outer-sh-big", "cell-big", nil, NestedToolRequest{
+			CallID: "inner-read-job",
+			Tool:   "read_transcript",
+			Args:   readArgs,
+		})
+		if !readOut.OK || !strings.Contains(readOut.Result.Output, "OMITTED_MIDDLE_MARKER_999") {
+			t.Fatalf("nested read_transcript(%s) failed to recover omitted marker: ok=%v out=%s", wantRef, readOut.OK, readOut.Result.Output)
+		}
+	})
 }
 
 func TestSearchArtifactLines_BoundsEncodedResultUnderFrameLimit(t *testing.T) {
@@ -1051,7 +1196,7 @@ func TestSearchArtifactLines_BoundsEncodedResultUnderFrameLimit(t *testing.T) {
 		fmt.Fprintf(&logBuf, "ERR line=%03d %s\n", i+1, pad)
 	}
 	re := regexp.MustCompile(`^ERR `)
-	matches, truncated, err := searchArtifactLines(strings.NewReader(logBuf.String()), re, 150, 10, 0)
+	matches, truncated, err := searchArtifactLines(tripwireCtx(t), strings.NewReader(logBuf.String()), re, 150, 10, 0)
 	if err != nil {
 		t.Fatalf("searchArtifactLines: %v", err)
 	}
@@ -1085,7 +1230,7 @@ func TestSearchArtifactLines_BoundsEncodedResultUnderFrameLimit(t *testing.T) {
 
 	// Token beyond 512 KiB on a single long line (e.g. minified bundle) must still match.
 	longLine := strings.Repeat("a", 560*1024) + "NEEDLE_PAST_512K" + strings.Repeat("b", 1024) + "\n"
-	longMatches, _, err := searchArtifactLines(strings.NewReader(longLine), regexp.MustCompile(`NEEDLE_PAST_512K`), 10, 0, 0)
+	longMatches, _, err := searchArtifactLines(tripwireCtx(t), strings.NewReader(longLine), regexp.MustCompile(`NEEDLE_PAST_512K`), 10, 0, 0)
 	if err != nil {
 		t.Fatalf("searchArtifactLines(longLine): %v", err)
 	}
@@ -1105,7 +1250,7 @@ func TestReadArtifactLineWindowAndGrep_BoundEncodedResultUnderFrameLimit(t *test
 			buf.WriteString(quotedLine)
 			buf.WriteByte('\n')
 		}
-		lines, total, _, eof, err := readArtifactLineWindow(strings.NewReader(buf.String()), 1, 12)
+		lines, total, _, eof, err := readArtifactLineWindow(tripwireCtx(t), strings.NewReader(buf.String()), 1, 12)
 		if err != nil {
 			t.Fatalf("readArtifactLineWindow: %v", err)
 		}
@@ -1491,3 +1636,7 @@ func TestRunCode_DescriptionsAdvertiseQualifiedShadowableHelpers(t *testing.T) {
 		}
 	}
 }
+
+type artifactTestReaderFunc func([]byte) (int, error)
+
+func (f artifactTestReaderFunc) Read(p []byte) (int, error) { return f(p) }

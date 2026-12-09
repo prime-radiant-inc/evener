@@ -847,6 +847,7 @@ func shellStructuredValue(res shellResult, out shellToolResult) map[string]any {
 	}
 	if out.JobID != "" {
 		sv["job_id"] = out.JobID
+		sv["transcript_ref"] = "job:" + out.JobID
 	}
 	return sv
 }

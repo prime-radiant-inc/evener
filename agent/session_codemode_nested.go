@@ -587,10 +587,13 @@ func (s *Session) execNestedTool(cellCtx, outerTurnCtx context.Context, outerCal
 		res = s.escalateNestedSandboxDenial(dispatchCtx, escMu, pauseTimer, outerCallID, call, res)
 	}
 
-	artifactRef := s.retainToolArtifact(&res)
-	if artifactRef == "" && structuredValueTruncated(res.StructuredValue) && len(res.RecoverableOutput) > 0 {
-		if ref, err := s.putArtifact(res.RecoverableOutput); err == nil {
-			artifactRef = ref
+	var artifactRef string
+	if !hasJobTranscriptRef(res.StructuredValue) {
+		artifactRef = s.retainToolArtifact(&res)
+		if artifactRef == "" && structuredValueTruncated(res.StructuredValue) && len(res.RecoverableOutput) > 0 {
+			if ref, err := s.putArtifact(res.RecoverableOutput); err == nil {
+				artifactRef = ref
+			}
 		}
 	}
 	settledJob := extractNestedSettledJob(canonical, res)
@@ -714,6 +717,20 @@ func structuredValueTruncated(v any) bool {
 	}
 	trunc, _ := m["truncated"].(bool)
 	return trunc
+}
+
+func hasJobTranscriptRef(v any) bool {
+	m, ok := v.(map[string]any)
+	if !ok {
+		return false
+	}
+	if ref, _ := m["transcript_ref"].(string); strings.HasPrefix(ref, "job:") {
+		return true
+	}
+	if jobID, _ := m["job_id"].(string); jobID != "" {
+		return true
+	}
+	return false
 }
 
 func resolveNestedToolIntent(canonical string, args map[string]any) string {

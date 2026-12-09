@@ -98,7 +98,7 @@ const (
 
 	runCodeOnlyDescription = `Run plain ES2020 async JS in a persistent QuickJS workspace (no TS/Node/fs/require/fetch/import; top-level await/return and const/let/var/function survive turns & compaction; never bind reserved globals: tools, artifacts, workspace, phase, communicate, console, store, load, exit).
 APIs (pass intent on nested calls; call phase(name) at stage boundaries):
-- tools.shell({command,cwd?,mode?,timeout_ms?,intent}) -> {output,exit_code,truncated,artifactRef?} (buffered envs also populate stdout,stderr)
+- tools.shell({command,cwd?,mode?,timeout_ms?,intent}) -> {output,exit_code,truncated,job_id?,transcript_ref?,artifactRef?} (job-backed output: use tools.read_transcript({transcript_ref}); buffered envs also populate stdout,stderr)
 - tools.read_file({file_path,offset?,limit?,intent}) -> returns {content,raw,truncated,artifactRef?} (result.raw strips line numbers)
 - tools.apply_patch({patch,intent}) | tools.edit_file({file_path,edits:[{old_string,new_string,replace_all?}],intent}) | tools.write_file({file_path,content,intent}) (new files/short scripts; use String.raw for backslashes/\x00)
 - tools.web_fetch({url,question,intent}) | tools.task_list({add?,update?,intent}) | tools.grep/glob/list_dir | await tools.search(q) -> [{name,summary,...}], describe(n), list(); invoke MCP/other tools as tools.<name>(args)
@@ -524,7 +524,7 @@ func (h *sessionCodeBridgeHost) ArtifactOp(ctx context.Context, req codemode.Bri
 	})
 
 	startTime := s.sclock().Now()
-	val, opErr := s.execArtifactReadOp(ref, req)
+	val, opErr := s.execArtifactReadOp(ctx, ref, req)
 	durMS := max(s.sclock().Now().Sub(startTime).Milliseconds(), 0)
 
 	if s.hookRunner != nil && (s.hookRunner.Has(plugin.HookPostToolUse) || s.hookRunner.Has(plugin.HookPostToolUseFailure)) {
@@ -574,7 +574,32 @@ func (h *sessionCodeBridgeHost) ArtifactOp(ctx context.Context, req codemode.Bri
 	return val, nil
 }
 
-func (s *Session) execArtifactReadOp(ref string, req codemode.BridgeArtifactRequest) (any, error) {
+type ctxReader struct {
+	ctx context.Context
+	r   io.Reader
+}
+
+func (cr ctxReader) Read(p []byte) (int, error) {
+	if err := cr.ctx.Err(); err != nil {
+		return 0, err
+	}
+	return cr.r.Read(p)
+}
+
+func artifactReadHostError(err error) *codemode.ArtifactHostError {
+	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return &codemode.ArtifactHostError{Code: codeErrCanceled, Message: err.Error()}
+	}
+	return &codemode.ArtifactHostError{Code: codeErrToolError, Message: err.Error()}
+}
+
+func (s *Session) execArtifactReadOp(ctx context.Context, ref string, req codemode.BridgeArtifactRequest) (any, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, &codemode.ArtifactHostError{Code: codeErrCanceled, Message: err.Error()}
+	}
 	deps := newToolDeps(s)
 	reader, total, err := openArtifactTranscript(deps, ref)
 	if err != nil {
@@ -584,9 +609,9 @@ func (s *Session) execArtifactReadOp(ref string, req codemode.BridgeArtifactRequ
 
 	switch req.Op {
 	case "stat":
-		linesCount, err := countReaderLines(io.NewSectionReader(reader, 0, total))
+		linesCount, err := countReaderLines(ctx, ctxReader{ctx: ctx, r: io.NewSectionReader(reader, 0, total)})
 		if err != nil {
-			return nil, &codemode.ArtifactHostError{Code: codeErrToolError, Message: err.Error()}
+			return nil, artifactReadHostError(err)
 		}
 		return map[string]any{
 			"ref":   ref,
@@ -611,9 +636,9 @@ func (s *Session) execArtifactReadOp(ref string, req codemode.BridgeArtifactRequ
 		}
 		toRead := min(int64(maxBytes), total-offset)
 		buf := make([]byte, int(toRead))
-		n, err := io.ReadFull(io.NewSectionReader(reader, offset, toRead), buf)
+		n, err := io.ReadFull(ctxReader{ctx: ctx, r: io.NewSectionReader(reader, offset, toRead)}, buf)
 		if err != nil && !errors.Is(err, io.EOF) && !errors.Is(err, io.ErrUnexpectedEOF) {
-			return nil, &codemode.ArtifactHostError{Code: codeErrToolError, Message: err.Error()}
+			return nil, artifactReadHostError(err)
 		}
 		buf = buf[:n]
 		// When not at EOF, end the page on complete UTF-8 characters so paging
@@ -627,7 +652,7 @@ func (s *Session) execArtifactReadOp(ref string, req codemode.BridgeArtifactRequ
 				runeCap := min(int64(utf8.UTFMax), total-offset)
 				if runeCap > int64(n) {
 					runeBuf := make([]byte, int(runeCap))
-					rn, rErr := io.ReadFull(io.NewSectionReader(reader, offset, runeCap), runeBuf)
+					rn, rErr := io.ReadFull(ctxReader{ctx: ctx, r: io.NewSectionReader(reader, offset, runeCap)}, runeBuf)
 					if rErr == nil || errors.Is(rErr, io.EOF) || errors.Is(rErr, io.ErrUnexpectedEOF) {
 						if _, sz := utf8.DecodeRune(runeBuf[:rn]); sz > 0 {
 							buf = runeBuf[:sz]
@@ -635,6 +660,9 @@ func (s *Session) execArtifactReadOp(ref string, req codemode.BridgeArtifactRequ
 					}
 				}
 			}
+		}
+		if err := ctx.Err(); err != nil {
+			return nil, &codemode.ArtifactHostError{Code: codeErrCanceled, Message: err.Error()}
 		}
 		// Ensure the JSON-encoded page stays well within the bridge's frame limit
 		// even when HTML/XML angle brackets expand up to 6x or mid-rune/binary
@@ -662,9 +690,9 @@ func (s *Session) execArtifactReadOp(ref string, req codemode.BridgeArtifactRequ
 		if count > maxArtifactLineCount {
 			count = maxArtifactLineCount
 		}
-		selected, totalLines, clippedLines, eof, err := readArtifactLineWindow(io.NewSectionReader(reader, 0, total), startLine, count)
+		selected, totalLines, clippedLines, eof, err := readArtifactLineWindow(ctx, ctxReader{ctx: ctx, r: io.NewSectionReader(reader, 0, total)}, startLine, count)
 		if err != nil {
-			return nil, &codemode.ArtifactHostError{Code: codeErrToolError, Message: err.Error()}
+			return nil, artifactReadHostError(err)
 		}
 		res := map[string]any{
 			"lines":      selected,
@@ -705,9 +733,9 @@ func (s *Session) execArtifactReadOp(ref string, req codemode.BridgeArtifactRequ
 			limit = maxArtifactSearchCap
 		}
 		ctxLines := min(max(req.ContextLines, 0), 10)
-		matches, truncated, err := searchArtifactLines(io.NewSectionReader(reader, 0, total), re, limit, ctxLines, req.OffsetBytes)
+		matches, truncated, err := searchArtifactLines(ctx, ctxReader{ctx: ctx, r: io.NewSectionReader(reader, 0, total)}, re, limit, ctxLines, req.OffsetBytes)
 		if err != nil {
-			return nil, &codemode.ArtifactHostError{Code: codeErrToolError, Message: err.Error()}
+			return nil, artifactReadHostError(err)
 		}
 		return map[string]any{
 			"matches":   matches,
@@ -719,12 +747,18 @@ func (s *Session) execArtifactReadOp(ref string, req codemode.BridgeArtifactRequ
 	}
 }
 
-func countReaderLines(r io.Reader) (int, error) {
+func countReaderLines(ctx context.Context, r io.Reader) (int, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	br := bufio.NewReaderSize(r, 32<<10)
 	lines := 0
 	var lastByte byte
 	sawAny := false
 	for {
+		if err := ctx.Err(); err != nil {
+			return 0, err
+		}
 		chunk, err := br.ReadSlice('\n')
 		if len(chunk) > 0 {
 			sawAny = true
@@ -792,17 +826,23 @@ func fitArtifactReadPageToEncodedBudget(buf []byte, offset, total int64, budget 
 	return cand, enc, val
 }
 
-func readArtifactLineWindow(r io.Reader, startLine, count int) (lines []string, totalLines int, clippedLines []int, eof bool, err error) {
+func readArtifactLineWindow(ctx context.Context, r io.Reader, startLine, count int) (lines []string, totalLines int, clippedLines []int, eof bool, err error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	br := bufio.NewReaderSize(r, 32<<10)
 	lines = make([]string, 0, min(count, 64))
 	endLine := startLine + count - 1
 	usedBytes := len(`{"lines":[],"startLine":0,"totalLines":0,"eof":false,"truncated":true,"clippedLines":[],"hint":""}`) + 256
 	budgetFull := false
 	for {
+		if err := ctx.Err(); err != nil {
+			return nil, 0, nil, false, err
+		}
 		// Once past the requested window or out of frame budget, count the
 		// remaining lines with zero per-line string allocations.
 		if totalLines >= endLine || budgetFull {
-			rem, countErr := countReaderLines(br)
+			rem, countErr := countReaderLines(ctx, br)
 			if countErr != nil {
 				return nil, 0, nil, false, countErr
 			}
@@ -813,6 +853,9 @@ func readArtifactLineWindow(r io.Reader, startLine, count int) (lines []string, 
 		if totalLines+1 < startLine {
 			sawAny := false
 			for {
+				if err := ctx.Err(); err != nil {
+					return nil, 0, nil, false, err
+				}
 				chunk, sliceErr := br.ReadSlice('\n')
 				if len(chunk) > 0 {
 					sawAny = true
@@ -955,7 +998,10 @@ func applyArtifactHookUpdatedInput(req *codemode.BridgeArtifactRequest, rawArgs 
 	return nil
 }
 
-func searchArtifactLines(r io.Reader, re *regexp.Regexp, limit, contextLines int, startOffset int64) ([]artifactSearchMatch, bool, error) {
+func searchArtifactLines(ctx context.Context, r io.Reader, re *regexp.Regexp, limit, contextLines int, startOffset int64) ([]artifactSearchMatch, bool, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	br := bufio.NewReaderSize(r, 32<<10)
 	matches := make([]artifactSearchMatch, 0)
 	var beforeRing []string
@@ -971,6 +1017,9 @@ func searchArtifactLines(r io.Reader, re *regexp.Regexp, limit, contextLines int
 	usedBytes := len(`{"matches":[],"truncated":false}`)
 
 	for {
+		if err := ctx.Err(); err != nil {
+			return nil, false, err
+		}
 		raw, err := br.ReadString('\n')
 		if len(raw) > 0 {
 			lineNum++
