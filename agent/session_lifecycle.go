@@ -2190,11 +2190,17 @@ func (s *Session) processOneInput(ctx context.Context, input string, images []Im
 		// §5.1) — either ends the turn; deliverIfCommunicated decides the
 		// boundary state and composes them.
 		askedThisRound := s.askPendingCount() > askBefore
-		if batchBlocked && !askedThisRound {
-			// A tool post-hook stop yields to a visible reply or a pending ask,
-			// never to a silent quiet yield: let batchBlocked publish and record
-			// its reason instead of settling silently.
-			s.clearQuietBoundaryForBatchStop()
+		if batchBlocked {
+			// A post-tool hook stopped this round: skip the progress classifier
+			// at the reply boundary as well so no further model call runs for
+			// this turn, leaving any due check for the next eligible continuation.
+			s.cancelContinuationProgressEval()
+			if !askedThisRound {
+				// A tool post-hook stop yields to a visible reply or a pending ask,
+				// never to a silent quiet yield: let batchBlocked publish and record
+				// its reason instead of settling silently.
+				s.clearQuietBoundaryForBatchStop()
+			}
 		}
 		done, text, deliverErr := s.deliverIfCommunicated(roundCtx, askedThisRound)
 		if deliverErr != nil {

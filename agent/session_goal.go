@@ -306,6 +306,12 @@ func (s *Session) takeContinuationGoalIdentity() goalIdentity {
 	return id
 }
 
+func (s *Session) cancelContinuationProgressEval() {
+	s.mu.Lock()
+	s.contEval = continuationEvalState{}
+	s.mu.Unlock()
+}
+
 // runPendingContinuationProgressEval runs any due cheap-model progress
 // evaluation for the active EntryContinuation turn BEFORE
 // finishProcessingAtBoundary transitions the session to SessionIdle and before
@@ -344,7 +350,7 @@ func (s *Session) runPendingContinuationProgressEval(ctx context.Context) error 
 // Stop/interrupt path without applying a verdict.
 func (s *Session) prefetchGoalProgressEvaluation(ctx context.Context, st continuationEvalState, loopDetected bool) (prefetchedGoalEval, error) {
 	awaiting, awaitingAnswer := s.awaitingDrainGates()
-	if awaiting || awaitingAnswer || s.hookStoppedTheInput() || s.steeringParkedNow() {
+	if awaiting || awaitingAnswer || s.hookStoppedTheInput() || s.stopHookReplacedReplyNow() || s.steeringParkedNow() {
 		return prefetchedGoalEval{}, nil
 	}
 	s.mu.Lock()

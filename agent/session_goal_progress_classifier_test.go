@@ -1392,6 +1392,148 @@ func TestGoalProgressClassifier_InterruptibleAndRespectsQueuedFollowUp(t *testin
 			t.Fatalf("total classifier calls = %d, want 1 (deferred to next eligible continuation)", got)
 		}
 	})
+
+	t.Run("PostToolBatch exit 2 with communicate skips classifier and preserves reply", func(t *testing.T) {
+		t.Parallel()
+		workDir := t.TempDir()
+		probe := filepath.Join(workDir, "probe.txt")
+		if err := os.WriteFile(probe, []byte("probe data\n"), 0o600); err != nil {
+			t.Fatalf("write probe: %v", err)
+		}
+		flagFile := filepath.Join(workDir, "blocked_comm_once.flag")
+		hookCmd := fmt.Sprintf(`if [ ! -f %q ]; then touch %q; echo "batch blocked with communicate" >&2; exit 2; fi`, flagFile, flagFile)
+		hooksJSON, err := json.Marshal(map[string]any{
+			"hooks": map[string]any{
+				"PostToolBatch": []any{
+					map[string]any{"hooks": []any{map[string]any{"type": "command", "command": hookCmd}}},
+				},
+			},
+		})
+		if err != nil {
+			t.Fatalf("encode hooks.json: %v", err)
+		}
+		pluginDir := writePluginHooks(t, "post-tool-batch-comm-goal-plugin", string(hooksJSON))
+
+		var evalCountAtTurn4 int
+		var evalAdapter *goalEvalDispatchAdapter
+		mainSteps := []func(llm.Request) llm.Response{
+			// Continuation 3: calls read_file AND communicate in the same batch;
+			// PostToolBatch exits 2. Reply is preserved, but classifier must not run.
+			func(llm.Request) llm.Response {
+				return agenttest.ToolCallResponse(goalReadFileCall("pbc1", probe), communicateCall("c_pbc1", "preserved_batch_reply_99"))
+			},
+			// Continuation 4: sees 0 classifier calls so far, finishes cleanly so the due check runs.
+			func(llm.Request) llm.Response {
+				evalCountAtTurn4 = len(evalAdapter.Requests())
+				return agenttest.ToolCallResponse(communicateCall("c_pbc2", "after batch stop"))
+			},
+			// Continuation 5: completes the goal.
+			func(llm.Request) llm.Response {
+				return agenttest.ToolCallResponse(updateGoalCall("pbc_done", "complete"))
+			},
+			func(llm.Request) llm.Response {
+				return agenttest.ToolCallResponse(communicateCall("c_pbc3", "done"))
+			},
+		}
+		evalSteps := []func(llm.Request) llm.Response{
+			func(llm.Request) llm.Response {
+				return goalEvalResponse(goal.ProgressProgressing, "continuing after batch+comm hook stop", "", "")
+			},
+		}
+		sess, ea := newGoalClassifierSession(t, mainSteps, evalSteps, withDir(workDir), withConfig(SessionConfig{
+			StateDir:   t.TempDir(),
+			PluginDirs: []string{pluginDir},
+			testOnly:   testConfig{skipGitSnapshot: true},
+		}))
+		evalAdapter = ea
+		store := sess.getOrCreateGoalStore()
+		store.Set("post-tool-batch communicate goal", time.Now())
+		store.RecordContinuation(false, time.Now())
+		store.RecordContinuation(false, time.Now())
+
+		out, err := sess.ProcessInputKind(tripwireCtx(t), "continue", nil, EntryContinuation)
+		if err != nil {
+			t.Fatalf("ProcessInputKind: %v", err)
+		}
+		if !strings.Contains(out, "preserved_batch_reply_99") {
+			t.Fatalf("accepted reply lost when PostToolBatch exited 2, output=%q", out)
+		}
+		if evalCountAtTurn4 != 0 {
+			t.Fatalf("classifier ran %d time(s) on PostToolBatch+communicate stopped turn, want 0", evalCountAtTurn4)
+		}
+		if got := len(evalAdapter.Requests()); got != 1 {
+			t.Fatalf("total classifier calls = %d, want 1 (deferred to next eligible continuation)", got)
+		}
+	})
+
+	t.Run("Stop hook continue false skips classifier and preserves replacement reply", func(t *testing.T) {
+		t.Parallel()
+		workDir := t.TempDir()
+		flagFile := filepath.Join(workDir, "stop_once.flag")
+		hookCmd := fmt.Sprintf(`if [ ! -f %q ]; then touch %q; printf '%%s' '{"continue":false,"stopReason":"stop_hook_replacement_77"}'; fi`, flagFile, flagFile)
+		hooksJSON, err := json.Marshal(map[string]any{
+			"hooks": map[string]any{
+				"Stop": []any{
+					map[string]any{"hooks": []any{map[string]any{"type": "command", "command": hookCmd}}},
+				},
+			},
+		})
+		if err != nil {
+			t.Fatalf("encode hooks.json: %v", err)
+		}
+		pluginDir := writePluginHooks(t, "stop-continue-false-goal-plugin", string(hooksJSON))
+
+		var evalCountAtTurn4 int
+		var evalAdapter *goalEvalDispatchAdapter
+		mainSteps := []func(llm.Request) llm.Response{
+			// Continuation 3: calls communicate; Stop hook returns continue:false
+			// replacing the reply and stopping further model calls for this turn.
+			func(llm.Request) llm.Response {
+				return agenttest.ToolCallResponse(communicateCall("c_st1", "vetoed_reply"))
+			},
+			// Continuation 4: sees 0 classifier calls so far, finishes cleanly so due check runs.
+			func(llm.Request) llm.Response {
+				evalCountAtTurn4 = len(evalAdapter.Requests())
+				return agenttest.ToolCallResponse(communicateCall("c_st2", "after stop hook"))
+			},
+			// Continuation 5: completes goal.
+			func(llm.Request) llm.Response {
+				return agenttest.ToolCallResponse(updateGoalCall("st_done", "complete"))
+			},
+			func(llm.Request) llm.Response {
+				return agenttest.ToolCallResponse(communicateCall("c_st3", "done"))
+			},
+		}
+		evalSteps := []func(llm.Request) llm.Response{
+			func(llm.Request) llm.Response {
+				return goalEvalResponse(goal.ProgressProgressing, "continuing after stop hook", "", "")
+			},
+		}
+		sess, ea := newGoalClassifierSession(t, mainSteps, evalSteps, withDir(workDir), withConfig(SessionConfig{
+			StateDir:   t.TempDir(),
+			PluginDirs: []string{pluginDir},
+			testOnly:   testConfig{skipGitSnapshot: true},
+		}))
+		evalAdapter = ea
+		store := sess.getOrCreateGoalStore()
+		store.Set("stop hook goal", time.Now())
+		store.RecordContinuation(false, time.Now())
+		store.RecordContinuation(false, time.Now())
+
+		out, err := sess.ProcessInputKind(tripwireCtx(t), "continue", nil, EntryContinuation)
+		if err != nil {
+			t.Fatalf("ProcessInputKind: %v", err)
+		}
+		if !strings.Contains(out, "stop_hook_replacement_77") {
+			t.Fatalf("Stop hook replacement reply lost, output=%q", out)
+		}
+		if evalCountAtTurn4 != 0 {
+			t.Fatalf("classifier ran %d time(s) on Stop continue:false turn, want 0", evalCountAtTurn4)
+		}
+		if got := len(evalAdapter.Requests()); got != 1 {
+			t.Fatalf("total classifier calls = %d, want 1 (deferred to next eligible continuation)", got)
+		}
+	})
 }
 
 type blockingEvalAdapter struct {
