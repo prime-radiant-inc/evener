@@ -4778,6 +4778,228 @@ func TestScheduleAdapter_RemoteStartTurnHonorsForceStopFenceAndNoFoldedResume(t 
 	})
 }
 
+type rttTransitionRemoteSource struct {
+	appsource.Source
+	firstReadDone    atomic.Bool
+	onFirstRead      func()
+	syntheticLiveRef string
+	syntheticSessID  string
+}
+
+func (s *rttTransitionRemoteSource) ReadThread(ctx context.Context, params appwire.ThreadReadParams) (appwire.ThreadReadResponse, error) {
+	if s.syntheticSessID != "" && s.firstReadDone.CompareAndSwap(false, true) {
+		return appwire.ThreadReadResponse{
+			BootGeneration: "live-pre-rtt",
+			Thread: appwire.Thread{
+				ID:        s.syntheticSessID,
+				SessionID: s.syntheticSessID,
+				Status:    appwire.ThreadStatus{Type: appwire.ThreadStatusIdle},
+				Evener: appwire.EvenerThread{
+					Ref:        s.syntheticLiveRef,
+					InstanceID: s.syntheticSessID,
+				},
+			},
+		}, nil
+	}
+	resp, err := s.Source.ReadThread(ctx, params)
+	if err == nil && s.onFirstRead != nil && s.firstReadDone.CompareAndSwap(false, true) {
+		s.onFirstRead()
+	}
+	return resp, err
+}
+
+func TestScheduleAdapter_RemoteStartTurnRTTWindowColdRecovery(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 25*time.Second)
+	defer cancel()
+
+	wireRemoteHub := func(t *testing.T, remote *scheduleAdapterFixture, peerID string) (*scheduleAdapterFixture, *appsource.RemoteHubSource) {
+		t.Helper()
+		remoteSrv := newHubAppServer(remote.cfg, remote.sources)
+		remoteHTTP := httptest.NewServer(http.HandlerFunc(remoteSrv.ServeWebSocket))
+		t.Cleanup(func() {
+			remoteHTTP.CloseClientConnections()
+			remoteHTTP.Close()
+		})
+		remoteClient := dialHubRPC(t, remoteHTTP)
+		t.Cleanup(func() { _ = remoteClient.Close() })
+		mustInitializeHubClient(t, remoteClient)
+
+		controller := newScheduleAdapterFixture(t, nil)
+		remoteSrc := appsource.NewRemoteHubSource(peerID, nil, func(context.Context, string) (*appwire.Client, error) {
+			return remoteClient, nil
+		})
+		remoteSrc.SetHostOnline(func() bool { return true })
+		return controller, remoteSrc
+	}
+
+	t.Run("idle_exit_in_RTT_window_resumes_and_starts", func(t *testing.T) {
+		remoteProv := &scheduleScriptedProvider{}
+		remote := newScheduleAdapterFixture(t, remoteProv)
+		remote.cfg.ResumeLocks = hubcore.NewResumeLocks()
+		remote.cfg.Roster = hubcore.NewRoster("", nil)
+		remote.operations.cfg = remote.cfg
+		remote.adapter.cfg = remote.cfg
+
+		daemon := newScheduleTestDaemon(t, remote.stateDir, remote.workDir, true, remoteProv)
+		remote.spawner.addExistingDaemon(daemon)
+		sessID := daemon.entry.SessionID
+
+		controller, remoteSrc := wireRemoteHub(t, remote, "peer-rtt-idle")
+		wrapped := &rttTransitionRemoteSource{
+			Source: remoteSrc,
+			onFirstRead: func() {
+				remote.spawner.stopDaemon(sessID)
+				remote.cfg.Past.RefreshOne(sessID)
+			},
+		}
+		controller.sources.Add(wrapped)
+		controller.operations.sources = controller.sources
+		controller.adapter.sources = controller.sources
+
+		res, err := controller.adapter.StartTurn(ctx, schedule.TurnInput{
+			Ref:                "peer-rtt-idle:" + sessID,
+			ExpectedInstanceID: sessID,
+			ClientMutationID:   "mut-par5-r1-idle",
+			Input:              "resume after RTT idle exit",
+		})
+		if err != nil {
+			t.Fatalf("StartTurn(remote RTT idle exit) = %v, want automatic cold-resume + start", err)
+		}
+		if res.TurnID == "" {
+			t.Fatalf("StartTurn(remote RTT idle exit) TurnID = %q, want non-empty", res.TurnID)
+		}
+	})
+
+	t.Run("force_stop_in_RTT_window_refuses_ErrLaunchRejected_and_keeps_fence", func(t *testing.T) {
+		remoteProv := &scheduleScriptedProvider{}
+		remote := newScheduleAdapterFixture(t, remoteProv)
+		locks := hubcore.NewResumeLocks()
+		remote.cfg.ResumeLocks = locks
+		remote.cfg.Roster = hubcore.NewRoster("", nil)
+		remote.operations.cfg = remote.cfg
+		remote.adapter.cfg = remote.cfg
+
+		daemon := newScheduleTestDaemon(t, remote.stateDir, remote.workDir, true, remoteProv)
+		remote.spawner.addExistingDaemon(daemon)
+		sessID := daemon.entry.SessionID
+
+		controller, remoteSrc := wireRemoteHub(t, remote, "peer-rtt-fs")
+		wrapped := &rttTransitionRemoteSource{
+			Source: remoteSrc,
+			onFirstRead: func() {
+				remote.spawner.stopDaemon(sessID)
+				remote.cfg.Past.RefreshOne(sessID)
+				finish := locks.BeginForceStop([]string{sessID})
+				if _, err := locks.PersistForceStop([]string{sessID}, sessID, daemonprocess.Target{}); err != nil {
+					t.Errorf("PersistForceStop: %v", err)
+				}
+				if err := locks.ConfirmForceStop(sessID); err != nil {
+					t.Errorf("ConfirmForceStop: %v", err)
+				}
+				finish.Finish(true)
+			},
+		}
+		controller.sources.Add(wrapped)
+		controller.operations.sources = controller.sources
+		controller.adapter.sources = controller.sources
+
+		_, err := controller.adapter.StartTurn(ctx, schedule.TurnInput{
+			Ref:                "peer-rtt-fs:" + sessID,
+			ExpectedInstanceID: sessID,
+			ClientMutationID:   "mut-par5-r1-fs",
+			Input:              "MUST-NOT-CLEAR-FORCE-STOP",
+		})
+		if !errors.Is(err, schedule.ErrLaunchRejected) {
+			t.Fatalf("StartTurn(remote RTT force-stop) = %v, want ErrLaunchRejected", err)
+		}
+		if !locks.RecoveryState(sessID).ResumeRequired {
+			t.Fatal("remote Force-Stop ResumeRequired fence was cleared during RTT-window recovery")
+		}
+	})
+
+	t.Run("ask_user_cold_exit_in_RTT_window_returns_ErrTargetBusy_without_answering", func(t *testing.T) {
+		remoteProv := &scheduleScriptedProvider{
+			handler: func(_ context.Context, callIndex int, _ llm.Request) (llm.Response, error) {
+				if callIndex == 0 {
+					args, _ := json.Marshal(map[string]any{
+						"questions": []any{
+							map[string]any{
+								"question": "Deploy now?",
+								"options": []any{
+									map[string]any{"label": "Yes", "description": "Deploy"},
+									map[string]any{"label": "No", "description": "Wait"},
+								},
+							},
+						},
+					})
+					return llm.Response{
+						Message: llm.Message{
+							Role: llm.RoleAssistant,
+							Content: []llm.ContentPart{{
+								Kind:     llm.ContentToolCall,
+								ToolCall: &llm.ToolCallData{ID: "call_par5_r1_ask", Name: "ask_user", Arguments: args},
+							}},
+						},
+					}, nil
+				}
+				return activityRelayTool("communicate", map[string]any{"message": "must-not-answer", "next": "send_and_end_turn"}), nil
+			},
+		}
+		remote := newScheduleAdapterFixture(t, remoteProv)
+		remote.cfg.ResumeLocks = hubcore.NewResumeLocks()
+		remote.cfg.Roster = hubcore.NewRoster("", nil)
+		remote.operations.cfg = remote.cfg
+		remote.adapter.cfg = remote.cfg
+
+		daemon := newScheduleTestDaemon(t, remote.stateDir, remote.workDir, false, remoteProv)
+		remote.spawner.addExistingDaemon(daemon)
+		sessID := daemon.entry.SessionID
+		if _, err := remote.adapter.StartTurn(ctx, schedule.TurnInput{
+			Ref:                daemon.ref,
+			ExpectedInstanceID: sessID,
+			ClientMutationID:   "mut-par5-r1-ask-setup",
+			Input:              "ask user",
+		}); err != nil {
+			t.Fatalf("remote setup StartTurn: %v", err)
+		}
+		testwait.Until(t, "remote session rests on ask_user", func() bool {
+			if !daemon.currentSession().HasPendingAsk() {
+				return false
+			}
+			daemon.mu.Lock()
+			inFlight := daemon.turnDone != nil
+			daemon.mu.Unlock()
+			return !inFlight
+		})
+		remote.spawner.stopDaemon(sessID)
+		remote.cfg.Past.RefreshOne(sessID)
+
+		controller, remoteSrc := wireRemoteHub(t, remote, "peer-rtt-ask")
+		remoteRef := "peer-rtt-ask:" + sessID
+		wrapped := &rttTransitionRemoteSource{
+			Source:           remoteSrc,
+			syntheticLiveRef: remoteRef,
+			syntheticSessID:  sessID,
+		}
+		controller.sources.Add(wrapped)
+		controller.operations.sources = controller.sources
+		controller.adapter.sources = controller.sources
+
+		_, err := controller.adapter.StartTurn(ctx, schedule.TurnInput{
+			Ref:                remoteRef,
+			ExpectedInstanceID: sessID,
+			ClientMutationID:   "mut-par5-r1-ask",
+			Input:              "MUST-NOT-ANSWER-REMOTE-ASK",
+		})
+		if !errors.Is(err, schedule.ErrTargetBusy) {
+			t.Fatalf("StartTurn(remote RTT cold ask_user) = %v, want ErrTargetBusy", err)
+		}
+		if got := remoteProv.callCount(); got != 1 {
+			t.Fatalf("remote provider calls = %d, want 1 (must not answer ask_user)", got)
+		}
+	})
+}
+
 func TestScheduleAdapter_RemotePostClearUnconfirmedFallbackNeverClaimsDaemonDead(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
 	defer cancel()

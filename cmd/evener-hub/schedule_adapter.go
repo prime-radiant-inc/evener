@@ -371,7 +371,14 @@ func (a *hubScheduleAdapter) startNeedsColdResume(params appwire.TurnStartParams
 	if isLifecycleRetiringError(err) {
 		return true, true
 	}
-	if params.Ref != "" && !hubKnowsRef(a.cfg, params.Ref) {
+	isLocal := true
+	if parsed, parseErr := appwire.ParseRef(params.Ref); parseErr == nil && parsed.SourceID != appwire.LocalSourceID {
+		isLocal = false
+	}
+	if isLocal && params.Ref != "" && !hubKnowsRef(a.cfg, params.Ref) {
+		return false, false
+	}
+	if isTargetDeletedError(err) {
 		return false, false
 	}
 	return isSessionUnavailableError(err), false
@@ -875,7 +882,8 @@ func isResumeRequiredWireError(err error) bool {
 	if !ok || wire.Code != appwire.CodeUnavailable {
 		return false
 	}
-	return strings.Contains(wire.Message, "explicit thread/resume")
+	return strings.Contains(wire.Message, "explicit thread/resume") ||
+		strings.Contains(wire.Message, "session recovery requires Resume on a fresh connection")
 }
 
 func isInterruptPendingOrQuiescedError(err error) bool {
