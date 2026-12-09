@@ -13,6 +13,30 @@ import (
 	"primeradiant.com/evener/llm/providers/internal/transport"
 )
 
+// messagesStreamEvent is the typed first pass over one messages SSE frame.
+// Fields ride as json.RawMessage so a loosely typed value the decoder does not
+// consume can never fail the frame; the switch reads only the fields its event
+// names.
+type messagesStreamEvent struct {
+	Message      json.RawMessage `json:"message"`
+	Index        json.RawMessage `json:"index"`
+	ContentBlock json.RawMessage `json:"content_block"`
+	Delta        json.RawMessage `json:"delta"`
+	Usage        json.RawMessage `json:"usage"`
+}
+
+// messageDeltaFields is the typed view of a frame's nested "delta" object.
+// content_block_delta and message_delta share the key, with disjoint fields.
+type messageDeltaFields struct {
+	Type        json.RawMessage `json:"type"`
+	Text        json.RawMessage `json:"text"`
+	PartialJSON json.RawMessage `json:"partial_json"`
+	Thinking    json.RawMessage `json:"thinking"`
+	Signature   json.RawMessage `json:"signature"`
+	StopReason  json.RawMessage `json:"stop_reason"`
+	StopDetails json.RawMessage `json:"stop_details"`
+}
+
 // messageStopToolCallPart assembles the final conversation part for one
 // completed tool_use block, normalizing the accumulated arguments. Empty
 // arguments substitute "{}" so an assembled call always carries non-empty
@@ -121,10 +145,9 @@ func decodeMessagesStream(sctx context.Context, cancel context.CancelFunc, resp 
 			if len(ev.Data) == 0 {
 				return nil
 			}
-			var payload map[string]any
-			dec := json.NewDecoder(bytes.NewReader(ev.Data))
-			dec.UseNumber()
-			if err := dec.Decode(&payload); err != nil {
+			var event messagesStreamEvent
+			rawClean, err := protocolhttp.DecodeEvent(ev.Data, &event)
+			if err != nil {
 				// Undecodable event: forward it raw and keep the stream alive
 				// rather than aborting on a single malformed/unknown event.
 				s.Send(llm.StreamEvent{Type: llm.StreamEventProviderEvent, Raw: map[string]any{"event": ev.Event, "data": string(ev.Data)}})
@@ -133,7 +156,7 @@ func decodeMessagesStream(sctx context.Context, cancel context.CancelFunc, resp 
 
 			switch ev.Event {
 			case "message_start":
-				if msgAny, ok := payload["message"].(map[string]any); ok {
+				if msgAny := protocolhttp.DecodeObject(event.Message); msgAny != nil {
 					if id, _ := msgAny["id"].(string); id != "" {
 						msgID = id
 					}
@@ -146,13 +169,13 @@ func decodeMessagesStream(sctx context.Context, cancel context.CancelFunc, resp 
 					}
 				}
 			case "content_block_start":
-				idx := llm.IntFromAny(payload["index"])
-				cb, _ := payload["content_block"].(map[string]any)
+				idx := protocolhttp.RawInt(event.Index)
+				cb := protocolhttp.DecodeObject(event.ContentBlock)
 				typ, _ := cb["type"].(string)
 				st := getBlock(idx)
 				st.typ = typ
 				st.rawStart = cb
-				if cb, ok := payload["content_block"].(map[string]any); ok {
+				if cb != nil {
 					switch typ {
 					case "text":
 						if st.textID == "" {
@@ -202,12 +225,16 @@ func decodeMessagesStream(sctx context.Context, cancel context.CancelFunc, resp 
 					}
 				}
 			case "content_block_delta":
-				idx := llm.IntFromAny(payload["index"])
+				idx := protocolhttp.RawInt(event.Index)
 				st := getBlock(idx)
-				if d, ok := payload["delta"].(map[string]any); ok {
-					switch typ, _ := d["type"].(string); typ {
+				if protocolhttp.RawPresent(event.Delta) {
+					var d messageDeltaFields
+					if err := json.Unmarshal(event.Delta, &d); err != nil {
+						break
+					}
+					switch typ := protocolhttp.RawString(d.Type); typ {
 					case "text_delta":
-						if delta, _ := d["text"].(string); delta != "" {
+						if delta := protocolhttp.RawString(d.Text); delta != "" {
 							if st.textID == "" {
 								st.textID = fmt.Sprintf("text_%d", idx)
 							}
@@ -219,14 +246,13 @@ func decodeMessagesStream(sctx context.Context, cancel context.CancelFunc, resp 
 							s.Send(llm.StreamEvent{Type: llm.StreamEventTextDelta, TextID: st.textID, Delta: delta})
 						}
 					case "input_json_delta":
-						if delta, _ := d["partial_json"].(string); delta != "" {
-							// Capture the partial_json fragment as raw bytes
-							// from ev.Data to preserve bytes that
-							// json.Unmarshal into string would coerce to
-							// U+FFFD. Degrade, never drop: fall back to the
-							// string-form delta.
-							if rawFrag, ok := captureAnthropicPartialJSONRaw(ev.Data); ok && rawFrag != nil {
-								if content, cerr := protocolhttp.RawStringContent(rawFrag); cerr == nil {
+						if delta := protocolhttp.RawString(d.PartialJSON); delta != "" {
+							// The typed event kept partial_json's string
+							// token, so the byte-faithful fragment costs no
+							// second decode. Degrade, never drop: fall back
+							// to the string-form delta.
+							if rawClean && len(d.PartialJSON) > 0 {
+								if content, cerr := protocolhttp.RawStringContent(d.PartialJSON); cerr == nil {
 									st.toolArgs.Write(content)
 									delta = string(content)
 								} else {
@@ -250,9 +276,9 @@ func decodeMessagesStream(sctx context.Context, cancel context.CancelFunc, resp 
 							}
 						}
 					case "thinking_delta":
-						delta, _ := d["thinking"].(string)
+						delta := protocolhttp.RawString(d.Thinking)
 						if delta == "" {
-							delta, _ = d["text"].(string)
+							delta = protocolhttp.RawString(d.Text)
 						}
 						if delta != "" {
 							if !st.thinkingStarted {
@@ -263,13 +289,13 @@ func decodeMessagesStream(sctx context.Context, cancel context.CancelFunc, resp 
 							emitReasoningDelta(idx, delta)
 						}
 					case "signature_delta":
-						if delta, _ := d["signature"].(string); delta != "" {
+						if delta := protocolhttp.RawString(d.Signature); delta != "" {
 							st.signature.WriteString(delta)
 						}
 					}
 				}
 			case "content_block_stop":
-				idx := llm.IntFromAny(payload["index"])
+				idx := protocolhttp.RawInt(event.Index)
 				st := blocks[idx]
 				if st == nil {
 					return nil
@@ -304,19 +330,20 @@ func decodeMessagesStream(sctx context.Context, cancel context.CancelFunc, resp 
 				// message object which carries it at the top level. Read the nested
 				// path so a streamed response reports its true finish reason (e.g.
 				// max_tokens -> length) instead of always defaulting to stop.
-				if delta, ok := payload["delta"].(map[string]any); ok {
-					if sr, _ := delta["stop_reason"].(string); sr != "" {
+				var d messageDeltaFields
+				if protocolhttp.RawPresent(event.Delta) && json.Unmarshal(event.Delta, &d) == nil {
+					if sr := protocolhttp.RawString(d.StopReason); sr != "" {
 						finish = llm.NormalizeFinishReason("anthropic", sr)
 					}
 					// Claude 5+ attaches stop_details to a "refusal" stop
 					// reason; capture it for the final Response's warnings.
-					if details, ok := delta["stop_details"].(map[string]any); ok {
+					if details := protocolhttp.DecodeObject(d.StopDetails); details != nil {
 						if w := refusalWarning("", details); w != nil {
 							refusalWarn = w
 						}
 					}
 				}
-				if u, ok := payload["usage"].(map[string]any); ok {
+				if u := protocolhttp.DecodeObject(event.Usage); u != nil {
 					u2 := parseUsage(u)
 					if u2.OutputTokens > 0 {
 						usage.OutputTokens = u2.OutputTokens
@@ -442,29 +469,12 @@ func decodeMessagesStream(sctx context.Context, cancel context.CancelFunc, resp 
 				// below would drop the payload and degrade the failure to the
 				// generic incomplete-stream error, hiding the
 				// overload/rate-limit/auth cause from retry logic and forensics.
-				return &transport.FatalStreamError{Err: llm.RewriteErrorProvider(inbandStreamError(payload), provider)}
+				return &transport.FatalStreamError{Err: llm.RewriteErrorProvider(inbandStreamError(protocolhttp.DecodeObject(ev.Data)), provider)}
 			default:
-				s.Send(llm.StreamEvent{Type: llm.StreamEventProviderEvent, Raw: payload})
+				s.Send(llm.StreamEvent{Type: llm.StreamEventProviderEvent, Raw: protocolhttp.DecodeObject(ev.Data)})
 			}
-			return nil
+			return nil //nolint:nilerr // each arm returns its own error or a raw passthrough event
 		},
 	}
 	runner.Run(sctx)
-}
-
-// captureAnthropicPartialJSONRaw decodes an SSE event's raw data with a
-// focused struct that captures the "partial_json" field as json.RawMessage
-// (the string token) rather than string, preserving bytes that
-// json.Unmarshal into string would coerce. Returns (nil, false) if the
-// focused decode fails.
-func captureAnthropicPartialJSONRaw(eventData []byte) (json.RawMessage, bool) {
-	var focused struct {
-		Delta struct {
-			PartialJSON json.RawMessage `json:"partial_json"`
-		} `json:"delta"`
-	}
-	if err := json.Unmarshal(eventData, &focused); err != nil {
-		return nil, false
-	}
-	return focused.Delta.PartialJSON, true
 }

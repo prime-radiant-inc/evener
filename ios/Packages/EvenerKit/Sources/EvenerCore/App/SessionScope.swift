@@ -252,7 +252,7 @@ public final class SessionScope {
             instanceId: { thread.model?.instanceId },
             savedNote: { thread.model?.humanNote ?? "" },
             working: { thread.model?.runningTurnId != nil },
-            writable: { thread.model?.capabilities.sharedNotes == true })
+            writable: { thread.model?.canEditSharedNotes == true })
     }()
 
     /// The output of one of this session's jobs, or of a job a delegate

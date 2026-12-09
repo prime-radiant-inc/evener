@@ -1,4 +1,4 @@
-import type { ThreadStartParams, ThreadStartResponse } from "@evener/appwire-client";
+import type { HarnessOptionsResponse, ThreadStartParams, ThreadStartResponse } from "@evener/appwire-client";
 import { RequestTimeoutError, WireError } from "@evener/appwire-client";
 import { deferred } from "@evener/appwire-client/testing/deferred";
 import type { FakeClient } from "@evener/appwire-client/testing/fakeClient";
@@ -1566,4 +1566,240 @@ test("a staged file's blocked reason renders once, as the file notice", async ()
   stageFile();
   await screen.findByTestId("spawn-file-unsupported");
   expect(screen.queryByTestId("spawn-start-reason")).toBeNull();
+});
+
+// An ACP harness that advertised select-type options offers Model and Effort
+// rows; the chosen values ride thread/start as initial config options.
+test("an ACP harness with advertised selectors starts with the chosen model and effort", async () => {
+  const user = setupUser();
+  const acp = {
+    id: "review-agent",
+    kind: "acp",
+    label: "Reviewer",
+    configOptions: [
+      {
+        id: "model",
+        label: "Model",
+        category: "model",
+        currentValue: "default",
+        values: [
+          { value: "default", label: "Default" },
+          { value: "opus", label: "Opus" },
+        ],
+      },
+      {
+        id: "effort",
+        label: "Effort",
+        category: "thought_level",
+        currentValue: "low",
+        values: [
+          { value: "low", label: "Low" },
+          { value: "high", label: "High" },
+        ],
+      },
+    ],
+  };
+  const cwd = "/tmp/review";
+  window.history.pushState({}, "", `/new?dir=${cwd}`);
+  const fake = readyClient((f) =>
+    f.on("evener/harnesses/list", () => ({
+      data: [{ id: "evener", kind: "evener", label: "Evener" }, acp],
+    })),
+  );
+  installCanvasStubs();
+  renderSpawn(fake);
+  await settled();
+  await user.click(screen.getByText("Advanced"));
+  await user.selectOptions(screen.getByLabelText("Harness"), acp.id);
+  const model = await screen.findByRole("combobox", { name: "Model" });
+  const effort = screen.getByRole("combobox", { name: "Effort" });
+  await user.selectOptions(model, "opus");
+  await user.selectOptions(effort, "high");
+  await fillPrompt(user, "review");
+  await user.click(screen.getByTestId("spawn-submit"));
+  await waitFor(() =>
+    expect(fake.calls.find((call) => call.method === "thread/start")?.params).toEqual({
+      cwd,
+      harness: acp.id,
+      input: [{ type: "text", text: "review" }],
+      configOptions: [
+        { configId: "model", value: "opus" },
+        { configId: "effort", value: "high" },
+      ],
+    }),
+  );
+});
+
+// A descriptor without cached options asks the host to probe the harness;
+// untouched defaults are left to the harness so discovery arriving during an
+// uncertain start never changes the retry fingerprint or clientMutationId.
+test("a harness without cached options is probed on selection and leaves untouched defaults omitted", async () => {
+  const user = setupUser();
+  const acp = { id: "review-agent", kind: "acp", label: "Reviewer" };
+  const cwd = "/tmp/review";
+  window.history.pushState({}, "", `/new?dir=${cwd}`);
+  const fake = readyClient((f) => {
+    f.on("evener/harnesses/list", () => ({
+      data: [{ id: "evener", kind: "evener", label: "Evener" }, acp],
+    }));
+    f.on("evener/harness/options", () => ({
+      options: [
+        {
+          id: "model",
+          label: "Model",
+          category: "model",
+          currentValue: "default",
+          values: [
+            { value: "default", label: "Default" },
+            { value: "opus", label: "Opus" },
+          ],
+        },
+      ],
+    }));
+  });
+  installCanvasStubs();
+  renderSpawn(fake);
+  await settled();
+  await user.click(screen.getByText("Advanced"));
+  await user.selectOptions(screen.getByLabelText("Harness"), acp.id);
+  const model = await screen.findByRole("combobox", { name: "Model" });
+  expect(screen.queryByRole("combobox", { name: "Effort" })).toBeNull();
+  expect(fake.calls.find((call) => call.method === "evener/harness/options")?.params).toEqual({
+    harness: acp.id,
+  });
+  expect((model as HTMLSelectElement).value).toBe("default");
+  await fillPrompt(user, "review");
+  await user.click(screen.getByTestId("spawn-submit"));
+  await waitFor(() =>
+    expect(fake.calls.find((call) => call.method === "thread/start")?.params).toEqual({
+      cwd,
+      harness: acp.id,
+      input: [{ type: "text", text: "review" }],
+    }),
+  );
+});
+
+test("option discovery completing after an uncertain start keeps the retry clientMutationId stable", async () => {
+  const user = setupUser();
+  const acp = { id: "review-agent", kind: "acp", label: "Reviewer" };
+  const cwd = "/tmp/review-retry";
+  window.history.pushState({}, "", `/new?dir=${cwd}`);
+  const optionsGate = deferred<HarnessOptionsResponse>();
+  const secondStart = deferred<ThreadStartResponse>();
+  let startAttempt = 0;
+  const fake = capableClient((f) => {
+    f.on("evener/harnesses/list", () => ({
+      data: [{ id: "evener", kind: "evener", label: "Evener" }, acp],
+    }));
+    f.on("evener/harness/options", () => optionsGate.promise);
+    f.on("thread/start", () => {
+      startAttempt += 1;
+      if (startAttempt === 1) {
+        return Promise.reject(new Error("connection dropped"));
+      }
+      return secondStart.promise;
+    });
+  });
+  installCanvasStubs();
+  renderSpawn(fake);
+  await settled();
+  await user.click(screen.getByText("Advanced"));
+  await user.selectOptions(screen.getByLabelText("Harness"), acp.id);
+  await fillPrompt(user, "retry-me");
+  await user.click(screen.getByTestId("spawn-submit"));
+  await waitFor(() => expect(fake.calls.filter((call) => call.method === "thread/start")).toHaveLength(1));
+
+  // Discovery finishes before the user presses Start again without changing
+  // any selector; the retry must reuse the exact same clientMutationId.
+  optionsGate.resolve({
+    options: [
+      {
+        id: "model",
+        label: "Model",
+        category: "model",
+        currentValue: "default",
+        values: [
+          { value: "default", label: "Default" },
+          { value: "opus", label: "Opus" },
+        ],
+      },
+    ],
+  });
+  await screen.findByRole("combobox", { name: "Model" });
+  await user.click(screen.getByTestId("spawn-submit"));
+  await waitFor(() => expect(fake.calls.filter((call) => call.method === "thread/start")).toHaveLength(2));
+  const [first, second] = fake.calls.filter((call) => call.method === "thread/start");
+  const firstParams = first?.params as Record<string, unknown> | undefined;
+  const secondParams = second?.params as Record<string, unknown> | undefined;
+  expect(firstParams?.clientMutationId).toBeTruthy();
+  expect(secondParams?.clientMutationId).toBe(firstParams?.clientMutationId);
+  expect(secondParams?.configOptions).toBeUndefined();
+});
+
+// Compact web unmounts New Session when navigating away (for example to
+// Settings); explicit ACP model and effort choices stay with the draft.
+test("chosen ACP model and effort survive a pane unmount and remount", async () => {
+  const user = setupUser();
+  const acp = {
+    id: "review-agent",
+    kind: "acp",
+    label: "Reviewer",
+    configOptions: [
+      {
+        id: "model",
+        label: "Model",
+        category: "model",
+        currentValue: "default",
+        values: [
+          { value: "default", label: "Default" },
+          { value: "opus", label: "Opus" },
+        ],
+      },
+      {
+        id: "effort",
+        label: "Effort",
+        category: "thought_level",
+        currentValue: "low",
+        values: [
+          { value: "low", label: "Low" },
+          { value: "high", label: "High" },
+        ],
+      },
+    ],
+  };
+  const cwd = "/tmp/review-remount";
+  window.history.pushState({}, "", `/new?dir=${cwd}`);
+  const fake = readyClient((f) =>
+    f.on("evener/harnesses/list", () => ({
+      data: [{ id: "evener", kind: "evener", label: "Evener" }, acp],
+    })),
+  );
+  installCanvasStubs();
+  const first = renderSpawn(fake);
+  await settled();
+  await user.click(screen.getByText("Advanced"));
+  await user.selectOptions(screen.getByLabelText("Harness"), acp.id);
+  await user.selectOptions(await screen.findByRole("combobox", { name: "Model" }), "opus");
+  await user.selectOptions(screen.getByRole("combobox", { name: "Effort" }), "high");
+  first.unmount();
+
+  renderSpawn(fake);
+  await settled();
+  const model = (await screen.findByRole("combobox", { name: "Model" })) as HTMLSelectElement;
+  const effort = screen.getByRole("combobox", { name: "Effort" }) as HTMLSelectElement;
+  expect(model.value).toBe("opus");
+  expect(effort.value).toBe("high");
+  await fillPrompt(user, "after-remount");
+  await user.click(screen.getByTestId("spawn-submit"));
+  await waitFor(() =>
+    expect(fake.calls.find((call) => call.method === "thread/start")?.params).toEqual({
+      cwd,
+      harness: acp.id,
+      input: [{ type: "text", text: "after-remount" }],
+      configOptions: [
+        { configId: "model", value: "opus" },
+        { configId: "effort", value: "high" },
+      ],
+    }),
+  );
 });

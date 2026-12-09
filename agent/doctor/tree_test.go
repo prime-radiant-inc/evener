@@ -82,6 +82,25 @@ func TestTree_DelegateEdgeCrossBucket(t *testing.T) {
 	}
 }
 
+func TestTreeEnumeratesBucketsOnce(t *testing.T) {
+	base, rootSID := treeFixture(t)
+
+	originalGlob := globProjectBuckets
+	globs := 0
+	globProjectBuckets = func(pattern string) ([]string, error) {
+		globs++
+		return originalGlob(pattern)
+	}
+	t.Cleanup(func() { globProjectBuckets = originalGlob })
+
+	if _, err := Tree(t.Context(), base, rootSID, TreeOpts{Observers: true}); err != nil {
+		t.Fatal(err)
+	}
+	if globs != 1 {
+		t.Fatalf("project bucket enumerations = %d, want 1 for the whole tree", globs)
+	}
+}
+
 // In doctor.Tree, a delegate child in the same project bucket must emit the
 // canonical proj:<bucket>:<id> ref matching the root node's ref, even when
 // delegates.jsonl recorded a local:<id> descriptor (issue #6179).

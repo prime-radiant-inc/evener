@@ -24,7 +24,7 @@ func (w *acpWorker) publishPermissionsLocked() {
 	slices.SortFunc(cards, func(a, b appwire.ACPPermission) int {
 		return strings.Compare(a.RequestID, b.RequestID)
 	})
-	w.srv.SetACPPermissions(cards)
+	w.srv.Load().SetACPPermissions(cards)
 }
 
 func (w *acpWorker) Permission(ctx context.Context, request acp.RequestPermissionRequest) (acp.RequestPermissionResponse, error) {

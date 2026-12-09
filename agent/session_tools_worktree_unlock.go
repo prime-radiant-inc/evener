@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"path/filepath"
 	"strings"
 
 	"primeradiant.com/evener/agent/internal/worktree"
@@ -50,55 +49,23 @@ type WorktreeUnlockResult struct {
 // handed off while a child runtime is still resident (#2066), and the delegate
 // keeps its durable identity and lane for a later revival.
 func (s *Session) worktreeUnlock(ctx context.Context, id string) (WorktreeUnlockResult, error) {
-	id = strings.TrimSpace(id)
-	if id == "" {
-		return WorktreeUnlockResult{}, errors.New("invalid_request: manage_worktree unlock: id is required")
+	lane, release, err := s.acquireDelegateLaneOp("unlock", "unlocking", id, errWorktreeLaneBusy)
+	if err != nil {
+		return WorktreeUnlockResult{}, err
 	}
-	if !isDelegateID(id) {
-		return WorktreeUnlockResult{}, fmt.Errorf("invalid_request: manage_worktree unlock: %q is not a delegate id", id)
-	}
-	// Same session-close admission/join gate dispose holds: unlock mutates
-	// delegate lane state (git lock, sidecar mtime, controller fence), so a
-	// closing session must refuse it and Close() must join an admitted one
-	// before draining the lane.
-	if !s.beginDispose() {
-		return WorktreeUnlockResult{}, errors.New("manage_worktree unlock: session is closing")
-	}
-	defer s.endDispose()
-	return s.unlockDelegateLane(ctx, id)
+	defer release()
+	return s.unlockDelegateLane(ctx, lane)
 }
 
-// unlockDelegateLane performs the unlock from the stable delegate descriptor
-// and controller state, mirroring disposeDelegateLane's ownership, control-env
-// and quiescence handling without the disposal ladder.
-func (s *Session) unlockDelegateLane(ctx context.Context, id string) (WorktreeUnlockResult, error) {
-	if s.delegateController == nil {
-		return WorktreeUnlockResult{}, errors.New("manage_worktree unlock: stable delegate controller is unavailable")
-	}
-	// Fence the whole subtree before the quiescence snapshot and keep it through
-	// the lane release, exactly as dispose does: a point-in-time read cannot see
-	// a cold-restore commit, and a descendant that starts after the read would run
-	// in a lane being unlocked.
-	if s.delegateController.beginSubtreeLaneHandoff(id) != laneHandoffAcquired {
-		if ownerErr := s.delegateController.stableWorktreeOwnerError(s, id); ownerErr != nil {
-			return WorktreeUnlockResult{}, worktreeDelegateOwnerError("unlock", id, ownerErr)
-		}
-		return WorktreeUnlockResult{}, fmt.Errorf("manage_worktree unlock: %s became active while unlocking; retry once it is idle: %w", id, errWorktreeLaneBusy)
-	}
-	defer s.delegateController.endSubtreeLaneHandoff(id)
-	state, err := s.delegateController.stableWorktreeSnapshotForOwner(s, id)
-	if err != nil {
-		return WorktreeUnlockResult{}, worktreeDelegateOwnerError("unlock", id, err)
-	}
-	lanePath := filepath.Clean(strings.TrimSpace(state.descriptor.WorkingDir))
-	if lanePath == "" || lanePath == "." {
-		return WorktreeUnlockResult{}, fmt.Errorf("manage_worktree unlock: %s has no recorded lane path", id)
-	}
+// unlockDelegateLane performs the unlock from the admitted lane's stable
+// delegate descriptor and controller state, mirroring disposeDelegateLane's
+// control-env and quiescence handling without the disposal ladder.
+func (s *Session) unlockDelegateLane(ctx context.Context, lane delegateLaneAdmission) (WorktreeUnlockResult, error) {
+	id, state, lanePath, metaDir := lane.id, lane.state, lane.lanePath, lane.metaDir
 	if !laneWorktreePresent(lanePath) {
 		return WorktreeUnlockResult{}, fmt.Errorf("manage_worktree unlock: %s lane at %s is not present", id, lanePath)
 	}
 
-	metaDir := metaDirForLane(lanePath)
 	sc, scErr := worktree.ReadSidecar(metaDir, id)
 	if scErr != nil {
 		return WorktreeUnlockResult{}, fmt.Errorf("manage_worktree unlock: %s sidecar unreadable; cannot resolve its git control environment: %w", id, scErr)
@@ -137,6 +104,7 @@ func (s *Session) unlockDelegateLane(ctx context.Context, id string) (WorktreeUn
 			return WorktreeUnlockResult{}, fmt.Errorf("manage_worktree unlock: %s became active while unlocking; retry once it is idle: %w", id, errWorktreeLaneBusy)
 		}
 		defer sub.clearDisposeGate()
+		var err error
 		state, err = s.delegateController.stableWorktreeSnapshotForOwner(s, id)
 		if err != nil {
 			return WorktreeUnlockResult{}, worktreeDelegateOwnerError("unlock", id, err)

@@ -1356,6 +1356,27 @@ func TestAPIHealth_UnrecordedWhenZeroAttemptsAndTurnFailureInTranscript(t *testi
 	}
 }
 
+// TestAPIHealthToleratesCorruptProviderBody pins APIHealth's metadata-only
+// contract: it reads scalar recorded fields, so a provider body that cannot
+// be decoded must not fail the health scan. The refusal and model-fallback
+// classifiers decode only the specific bodies they can use and ignore a body
+// they cannot.
+func TestAPIHealthToleratesCorruptProviderBody(t *testing.T) {
+	base := t.TempDir()
+	bucket := stateHomeBucket(base, hash1)
+	attempt := doctorAttempt("ag_corrupt_body", 1, apilog.AttemptSuccess, 1, 10, 5, 0, 3, 0)
+	attempt.Response.Body = apilog.EncodedBody{Encoding: apilog.BodyBase64, Data: "!!!not-base64", ByteCount: 1, Exact: true}
+	writeRichSession(t, bucket, sidA, nil, []apilog.APILogRecord{attempt}, schema.SessionMeta{})
+
+	res, err := APIHealth(context.Background(), base, sidA)
+	if err != nil {
+		t.Fatalf("APIHealth with an undecodable provider body: %v", err)
+	}
+	if res.Attempts != 1 || res.Status != "recorded" {
+		t.Fatalf("attempts=%d status=%q, want 1 and recorded", res.Attempts, res.Status)
+	}
+}
+
 func TestAPIHealth_MalformedTranscriptPropagatesError(t *testing.T) {
 	base := t.TempDir()
 	bucket := stateHomeBucket(base, hash1)

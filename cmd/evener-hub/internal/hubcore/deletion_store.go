@@ -353,7 +353,7 @@ func saveDeletionSnapshotFS(
 	if err != nil {
 		return false, fmt.Errorf("marshal deletion state: %w", err)
 	}
-	return writeStateFileAtomic(fs, deletionStatePath(stateRoot), "deletion", data, faults.BeforeRename, faults.AfterRename)
+	return writeStateFileAtomic(fs, deletionStatePath(stateRoot), stateRoot, "deletion", data, faults.BeforeRename, faults.AfterRename)
 }
 
 func validateDeletionSnapshot(state deletionSnapshot) error {

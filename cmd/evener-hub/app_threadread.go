@@ -2159,6 +2159,7 @@ func pastEntryThreadSummary(ctx context.Context, cfg hubcore.WebConfig, entry hu
 	}
 	if harness != "" || markerErr != nil {
 		requireArchiveResume(&thread)
+		thread.Evener.Capabilities.SharedNotes = archiveSharedNotes(meta.MCPToolsEnabled, false)
 	}
 	// The artifacts directory is a place the hub serves, not a capability of
 	// the daemon: a saved read whose daemon is unavailable or on an older build

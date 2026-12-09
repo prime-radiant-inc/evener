@@ -89,8 +89,11 @@ func decodeStream(sctx context.Context, cancel context.CancelFunc, resp *http.Re
 			if len(ev.Data) == 0 {
 				return nil
 			}
-			data := string(ev.Data)
-			if data == "[DONE]" {
+			// The event bytes are owned per frame (the SSE parser drops its
+			// reference at flush), so they feed the sentinel compare and the
+			// unmarshals directly. Only the raw passthrough arm needs a string,
+			// and it converts on its own rare path.
+			if string(ev.Data) == "[DONE]" {
 				finished = true
 
 				// Close reasoning if still open.
@@ -195,14 +198,14 @@ func decodeStream(sctx context.Context, cancel context.CancelFunc, resp *http.Re
 			}
 
 			var chunk chatCompletionChunk
-			if err := json.Unmarshal([]byte(data), &chunk); err != nil {
+			if err := json.Unmarshal(ev.Data, &chunk); err != nil {
 				// Keep the stream alive for a single malformed chunk, but
 				// surface the undecodable bytes as a raw passthrough event
 				// rather than dropping them: silently discarding the chunk
 				// would make corruption indistinguishable from an empty
 				// successful stream. This matches the anthropic, google and
 				// responses transports.
-				s.Send(llm.StreamEvent{Type: llm.StreamEventProviderEvent, Raw: map[string]any{"event": ev.Event, "data": data}})
+				s.Send(llm.StreamEvent{Type: llm.StreamEventProviderEvent, Raw: map[string]any{"event": ev.Event, "data": string(ev.Data)}})
 				return nil //nolint:nilerr // decode failure is surfaced as a raw passthrough event, not a fatal error
 			}
 			if chunk.Error != nil {
@@ -213,7 +216,7 @@ func decodeStream(sctx context.Context, cancel context.CancelFunc, resp *http.Re
 				// rate-limit/quota/upstream causes from retry and settlement
 				// logic.
 				var raw map[string]any
-				_ = json.Unmarshal([]byte(data), &raw)
+				_ = json.Unmarshal(ev.Data, &raw)
 				msg := strings.TrimSpace(chunk.Error.Message)
 				if msg == "" {
 					msg = "provider reported an in-band stream error"

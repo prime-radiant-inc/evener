@@ -58,6 +58,8 @@ To start a conversation from the web or phone, open a new session, select the wo
 evener serve --acp-harness opencode --dir "$PWD" --addr 127.0.0.1:0
 ```
 
+When the selected harness advertises select-type config options, the web's New Session offers a Model row for the option in the `model` category and an Effort row for the one in the `thought_level` category. The chosen values ride the launch as the session's initial config options; the harness ignores any it does not know, and a harness without advertised options shows no rows. To pass the same values from a terminal, repeat `--acp-config-option <option id>=<value>`.
+
 ### Launch recipes and observed results
 
 Each ID below works with a single `[[harness]]` table and no `command` override. Run the setup commands yourself, in a terminal on the host. They do **not** belong in `args`.
@@ -71,6 +73,8 @@ Each ID below works with a single `[[harness]]` table and no `command` override.
 | `codex` | `codex-acp` ([`@agentclientprotocol/codex-acp`](https://github.com/agentclientprotocol/codex-acp/tree/5fa267a01c4a6eae1b26d3852ee2bab84bd37354), 2.12.1 with `@openai/codex` 0.172.0) | Set up the host account with `codex login`. The adapter also supports a preconfigured gateway; see the loopback check below. | Failed at new; Codex requested authentication. |
 
 All five versions negotiated ACP v1. The Evener transport distinguishes a vendor's authentication requirement from other startup failures without exposing vendor diagnostics. OpenCode, Pi, Claude, and Codex returned assistant text and `end_turn` through Evener against scripted loopback **providers**. These checks do not demonstrate paid inference or cold restoration.
+
+At the versions above, Claude and Codex advertise config options a session can start with (a model selector and a reasoning-effort selector among them); OpenCode and Antigravity advertise none. An adapter that is not installed cannot be checked: Pi's adapter was absent from the probe host, so its table row keeps only the executable facts.
 
 With `evener serve --acp-harness codex` and the adapter's `INITIAL_AGENT_MODE=read-only`, the loopback provider requested `touch ./marker.txt` in an empty workspace. `thread/read` exposed the vendor's permission options before the marker existed. The rejection had `optionId: "cancel"` and `kind: "reject_once"`. Passing that offer's ID to `evener/acp/permission/resolve` cleared the request; AppWire reported a failed command and an interrupted turn, and the marker remained absent. The [upstream shell-approval tests](https://github.com/agentclientprotocol/codex-acp/blob/5fa267a01c4a6eae1b26d3852ee2bab84bd37354/src/__tests__/integration/shell-approval.test.ts) also exercised **allow** using the upstream client; the Evener check exercised rejection only.
 
@@ -139,9 +143,67 @@ Use the second-terminal command above with the matching registry ID and `-acp-pr
 
 Claude uses a different wire format. The check served the repository's [Anthropic Messages SSE response](../../llm/provider_wire_testkit_test.go) at `POST /v1/messages`. In an empty home, the `claude` profile passed `ANTHROPIC_BASE_URL` pointing to that loopback server and `ANTHROPIC_API_KEY=loopback-only`, a placeholder the server ignored. `TestLiveProfile -acp-profile=claude -acp-prompt` reached the fixture twice. The adapter sent the fixture's exact `hello` as an ACP `agent_message_chunk` with text content, followed by `stopReason: end_turn`.
 
+## Give the harness Evener’s MCP tools
+
+An ACP session starts without Evener’s tools. Opt a profile in with an overlay
+table in the same `acp-harnesses.toml`:
+
+```toml
+[mcp.opencode]
+tools = true
+```
+
+Settings-managed harnesses opt in through the same table. The overlay attaches
+MCP policy without replacing the profile’s command, private bin directory or
+installation check. A malformed block or an unknown key removes the tools for
+that profile alone and leaves its text sessions working. Pi stores the flag but
+does not forward session servers on its pinned adapter, so it runs without the
+tools.
+
+An opted-in session offers ten tools: `notes_read`, `notes_agent_set`,
+`urls_add`, `urls_remove`, `task_list`, `memory_read`, `memory_write`,
+`memory_edit`, `memory_search`, and `memory_delete`. They read and write the
+same session whiteboards and URL list, the same file-backed task store, and the
+same project and personal memory pages as a native session. `notes_read`
+returns both notes and links. A bare `task_list` is a view; `add` and `update`
+steer the list, and completion information comes back in the tool output
+because an ACP worker has no steering channel. `memory_read` covers both
+scopes and is text-only: image and PDF inputs are refused. `MEMORY.md` is a
+generated index, so `memory_read` renders it read-only and writes, edits and
+deletes against it are refused. Memory writes and edits stamp `by:` frontmatter
+the way a native session does.
+
+The worker supplies the harness with its own executable as `evener
+acp-mcp-helper` and speaks MCP over the helper’s stdio. The helper relays calls
+over a private Unix socket and holds one unguessable grant per live binding; it
+never calls the hub, opens a listener, or receives the hub token, provider
+credentials or a second app-server identity. Only `initialize` and `tools/list`
+answer before the session’s store commits. Every tool call needs that committed
+binding, and a call that changes durable state also needs a live parent prompt:
+a helper whose parent is idle cannot mutate anything. Resuming a root whose
+overlay was revoked or became invalid keeps the binding in revoked state, so it
+refuses every surface tool while the thread’s saved notes, links and tasks stay
+visible.
+
+Each memory mutation first appends an `attempt` record to
+`<sessionDir>/mcp-memory-audit.jsonl` and syncs it before touching the page; the
+mutation aborts if that append fails. A best-effort `result` record follows.
+The journal is the attribution of record for memory changes, and session
+retention covers it.
+
+The relay never retries a call. A harness that loses a reply recovers by
+reading the surface before resending: `notes_agent_set`, `urls_add`,
+`memory_write` and `memory_delete` are idempotent, while `task_list` with `add`
+or `update`, a repeated `urls_remove`, and a repeated `memory_edit` are not.
+When the harness asks its own approval for an MCP tool call, that request
+reaches the person through the same permission surface as its other requests,
+and Evener adds no second approval layer.
+
 ## Route and recover a thread
 
 In AppWire, ask the selected host for `evener/harnesses/list`. In `thread/start`, `source` names the host and `harness` names a profile on that host. For example, `{"source":"buildbox","harness":"pi","cwd":"/work/widget"}` requests Pi on buildbox. Clients select IDs, never arbitrary commands or environment values. A missing profile does not select native Evener or another host.
+
+`evener/harness/options` reports one harness's advertised options. The host answers from a cache pinned to the harness's current installation; a missing or stale cache is refreshed by starting the harness once and asking `session/options` — initialize and options only, so no session is created, no prompt is sent, and a sign-in requirement does not block the answer. A connection check and every fresh launch refresh the recorded options. An answer that cannot be recorded is still served.
 
 If the selected harness disappears, the web and phone keep your draft. Check the installation and `acp-harnesses.toml` on that host, then retry discovery. You can also choose Evener to start a native session, even if the optional ACP registry is malformed. A text-only draft with Evener already selected can start on the same host if the harness list fails to load. A draft with a different harness or an attachment still needs confirmation from the host.
 
@@ -167,4 +229,4 @@ The detached owner can keep running while a hub reconnects. You can read a saved
 
 Resuming leaves a parked message unsent. Once the owner can accept a new turn, choose **Retry** on that message in the web workspace (including iPhone), or **Send now** in the retained native client. You can also leave the message parked and compose a new one.
 
-If the owner process is gone, only an advertised, successful stable ACP `session/resume` can restore the vendor session. History records what Evener observed; it cannot reconstruct the vendor's model context. When a resume cannot restore, the conversation shows the harness's own explanation in the composer's place and stays read-only; nothing in that thread can reach the failed generation. If a send reached disk but delivery or its outcome is uncertain, Evener never replays it automatically. Evener ends the harness's process group when it learns the owner died without teardown, so a crashed worker does not leave harness processes running in the workspace. Read the thread, inspect any workspace side effects, and start a distinct thread when the old session cannot resume.
+If the owner process is gone, only an advertised, successful stable ACP `session/resume` can restore the vendor session. History records what Evener observed; it cannot reconstruct the vendor's model context. When a resume cannot restore, the conversation shows the harness's own explanation in the composer's place and stays read-only; nothing in that thread can reach the failed generation. On an opted-in root, saved notes, links and tasks stay visible, and a human can still edit the notes or remove a saved link. If a send reached disk but delivery or its outcome is uncertain, Evener never replays it automatically. Evener ends the harness's process group when it learns the owner died without teardown, so a crashed worker does not leave harness processes running in the workspace. Read the thread, inspect any workspace side effects, and start a distinct thread when the old session cannot resume.

@@ -44,7 +44,7 @@ func forkSummarize(ctx context.Context, cheap *cheapmodel.Caller, profile *provi
 
 		text := strings.TrimSpace(resp.Text())
 		// Strip markdown code fences if the model wraps JSON in them.
-		text = stripCodeFence(text)
+		text = StripCodeFence(text)
 
 		var entry sessionlog.SessionLogEntry
 		if err := json.Unmarshal([]byte(text), &entry); err == nil {
@@ -123,9 +123,9 @@ func truncate(s string, limit int) string {
 	return s
 }
 
-// stripCodeFence removes markdown code fences from a string. Some models
+// StripCodeFence removes markdown code fences from a string. Some models
 // wrap JSON output in ```json ... ``` despite being asked not to.
-func stripCodeFence(s string) string {
+func StripCodeFence(s string) string {
 	s = strings.TrimSpace(s)
 	if strings.HasPrefix(s, "```") {
 		// Remove opening fence line.

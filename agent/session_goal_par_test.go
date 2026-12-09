@@ -36,15 +36,24 @@ func TestGoalGateBlockIsPersisted(t *testing.T) {
 	t.Parallel()
 	sess, stateDir, stop := newStateGoalSession(t)
 	defer stop()
+	wireGoalClassifier(sess,
+		goal.ProgressVerdict{Status: goal.ProgressStalled, Evidence: "stalled once", NextStep: "pivot", ImpedimentKey: "stall"},
+		goal.ProgressVerdict{Status: goal.ProgressStalled, Evidence: "stalled persistently", ImpedimentKey: "stall"},
+	)
 
 	store := sess.getOrCreateGoalStore()
 	store.Set("do the impossible", time.Now())
-	// One progressed turn, then NoProgressLimit no-progress continuations: the last
-	// blocks the goal inside the gate.
 	if _, ok := sess.armGoalContinuation(true, true); !ok {
 		t.Fatal("first progressed continuation should keep the goal active")
 	}
-	for range goal.NoProgressLimit {
+	for range goal.ProgressCheckNonMutatingTurns + 2 {
+		_, proceed, err := sess.evaluateDueGoalProgressAtContinuationStart(context.Background(), "continue")
+		if err != nil {
+			t.Fatalf("evaluateDueGoalProgressAtContinuationStart: %v", err)
+		}
+		if !proceed {
+			break
+		}
 		sess.armGoalContinuation(false, true)
 	}
 

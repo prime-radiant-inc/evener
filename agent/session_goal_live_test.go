@@ -141,7 +141,7 @@ func TestGoalLive_ImpossibleAutoBlocks(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 180*time.Second)
 	defer cancel()
 
-	driveGoalToTerminal(ctx, t, sess, "Begin working toward the goal.", goal.NoProgressLimit+3)
+	driveGoalToTerminal(ctx, t, sess, "Begin working toward the goal.", goal.ProgressCheckNonMutatingTurns+3)
 	sess.Close()
 	evs := collectEvents()
 
@@ -152,10 +152,10 @@ func TestGoalLive_ImpossibleAutoBlocks(t *testing.T) {
 	if ended[0].Status != "blocked" {
 		t.Fatalf("EventGoalEnded.Status = %q, want %q", ended[0].Status, "blocked")
 	}
-	// The breaker (or a model self-declaring blocked) must fire within the bound:
-	// NoProgressLimit+1 continuation turns (Iterations counts continuation turns).
-	if ended[0].Iterations > goal.NoProgressLimit+1 {
-		t.Fatalf("blocked after %d continuation turns, want <= %d", ended[0].Iterations, goal.NoProgressLimit+1)
+	// The evaluator (or a model self-declaring blocked) must stop within the
+	// intervention + block bound: ProgressCheckNonMutatingTurns+2 turns.
+	if ended[0].Iterations > goal.ProgressCheckNonMutatingTurns+2 {
+		t.Fatalf("blocked after %d continuation turns, want <= %d", ended[0].Iterations, goal.ProgressCheckNonMutatingTurns+2)
 	}
 
 	t.Logf("LIVE PROOF: blocked after %d continuation turns, reason=%q", ended[0].Iterations, ended[0].Reason)

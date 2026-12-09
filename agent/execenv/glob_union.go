@@ -12,12 +12,18 @@ import (
 )
 
 // globCandidate is one path a call's patterns matched, with how many of the
-// expanded patterns selected it. The count is what keeps the exclusion tally
-// identical to a per-pattern loop's: a path two patterns both match and the
-// default exclusions drop was counted twice there, once per pattern.
+// expanded patterns selected it and the type bits the walk's directory entry
+// reported for it. The count is what keeps the exclusion tally identical to a
+// per-pattern loop's: a path two patterns both match and the default
+// exclusions drop was counted twice there, once per pattern. The type bits
+// are what let the exclusion filter answer directory-only .gitignore rules
+// without stat'ing the path again — the walk already read the entry; only a
+// symlink's bits need resolving through the filesystem, because the rules
+// ask about what a link points at.
 type globCandidate struct {
 	path     string
 	patterns int
+	mode     fs.FileMode
 }
 
 // globUnionGroup is one traversal shared by several expanded patterns whose
@@ -175,9 +181,7 @@ func globSinglePatternCandidates(ctx context.Context, fsys fs.FS, patterns []str
 		if err != nil {
 			return nil, err
 		}
-		for _, m := range matches {
-			out = append(out, globCandidate{path: m, patterns: 1})
-		}
+		out = append(out, matches...)
 	}
 	return out, nil
 }
@@ -209,7 +213,7 @@ func globUnionWalk(ctx context.Context, fsys fs.FS, group globUnionGroup, budget
 	budget.resetLive()
 	walk := &globWalkFS{FS: fsys, ctx: ctx, budget: budget}
 	var out []globCandidate
-	err := doublestar.GlobWalk(walk, group.cover, func(p string, _ fs.DirEntry) error {
+	err := doublestar.GlobWalk(walk, group.cover, func(p string, d fs.DirEntry) error {
 		if cerr := ctx.Err(); cerr != nil {
 			return cerr
 		}
@@ -232,7 +236,7 @@ func globUnionWalk(ctx context.Context, fsys fs.FS, group globUnionGroup, budget
 		if !budget.match() {
 			return errGlobMatchesFull
 		}
-		out = append(out, globCandidate{path: p, patterns: selected})
+		out = append(out, globCandidate{path: p, patterns: selected, mode: d.Type()})
 		return nil
 	}, doublestar.WithFailOnIOErrors())
 	// A cancelled walk must not come back as a plausible-looking short list, so
@@ -273,7 +277,7 @@ func globExpandedMatches(ctx context.Context, fsys fs.FS, base string, patterns 
 	excluded := 0
 	for _, candidate := range candidates {
 		if !includeIgnored {
-			drop, derr := globMatchExcluded(ctx, fsys, ignores, candidate.path)
+			drop, derr := globMatchExcluded(ctx, fsys, ignores, candidate.path, candidate.mode)
 			if derr != nil {
 				return nil, 0, derr
 			}

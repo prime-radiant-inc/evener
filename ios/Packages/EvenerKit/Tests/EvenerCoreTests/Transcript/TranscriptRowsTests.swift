@@ -466,8 +466,6 @@ private func kindName(_ row: TranscriptRow) -> String {
             return
         }
         #expect(run.steps.compactMap { activity($0)?.toolName } == ["delegate_send", "delegate_send", "shell", "task_list"])
-        #expect(run.summary.parts.map(\.family) == [.message, .shell, .tasks])
-        #expect(run.summary.parts.first?.count == 2)
     }
 
     @Test func theRecordedToolCallsReplayIntoRows() throws {

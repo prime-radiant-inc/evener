@@ -432,6 +432,12 @@ func parseRangeErr(spec string, entryCount int) (startSeq, endSeq int, err error
 // the output builder is grown up front to the exact byte size, and cap
 // enforcement is a single linear prefix walk — never a re-decode or re-copy of
 // the accumulator per line.
+// rawLinePublic reports whether a raw transcript line holds a public entry,
+// without necessarily decoding the whole entry. It is a seam so a test can
+// compare the scan's publicness verdict against a full decode of every
+// line.
+var rawLinePublic = transcriptLinePublic
+
 func rawLinesForRange(ctx context.Context, path, root string, startSeq, endSeq int) (content string, lines int, skipped int, truncated bool, err error) {
 	f, err := openTranscriptFile(path, root)
 	if err != nil {
@@ -447,8 +453,10 @@ func rawLinesForRange(ctx context.Context, path, root string, startSeq, endSeq i
 	// (below) possibly replaced wholesale by the re-encoded system_prompt-free
 	// form, so retaining the subslice is safe.
 	var header []byte
+	lineNumber := 0
 	for header == nil {
 		headerBytes, complete, _, readErr := transcript.ReadLine(reader, transcript.DefaultMaxLineBytes)
+		lineNumber++
 		if readErr != nil {
 			return "", 0, 0, false, fmt.Errorf("reading transcript header: %w", readErr)
 		}
@@ -498,6 +506,7 @@ func rawLinesForRange(ctx context.Context, path, root string, startSeq, endSeq i
 			return "", 0, skipped, false, err
 		}
 		line, complete, bytesRead, readErr := transcript.ReadLine(reader, transcript.DefaultMaxLineBytes)
+		lineNumber++
 		if readErr != nil {
 			return "", 0, skipped, false, fmt.Errorf("reading transcript: %w", readErr)
 		}
@@ -514,31 +523,37 @@ func rawLinesForRange(ctx context.Context, path, root string, startSeq, endSeq i
 		if len(bytes.TrimSpace(line)) == 0 {
 			continue
 		}
-		// Strict validation stays DecodeEntry's job (unknown-field and trailing-
-		// data rejection); publicTranscriptLine does the public projection, and
-		// the decision to include the entry is DecodeEntry's own decoded turn —
-		// the one definition of a public position — never a second reading of
-		// these bytes. Fusing them into a single JSON parse would mean
-		// reimplementing the strict semantics here, so the two calls stay.
+		public, err := rawLinePublic(line)
+		if err != nil {
+			return "", 0, skipped, false, &transcript.LineError{Line: lineNumber, Err: err}
+		}
+		if !public {
+			continue
+		}
+		entryPos++
+		if entryPos < startSeq || entryPos > endSeq {
+			continue
+		}
+		// Only an emitted entry is strictly decoded and projected: the
+		// projection redacts fields and renumbers seq, and the decode is the
+		// one definition of the turn's public position this line's scan
+		// already decided.
 		decoded, err := transcript.DecodeEntry(line)
 		if err != nil {
-			return "", 0, skipped, false, fmt.Errorf("parse transcript entry: %w", err)
+			return "", 0, skipped, false, &transcript.LineError{Line: lineNumber, Err: err}
 		}
-		encoded, include, err := publicTranscriptLine(line, entryPos+1, decoded.Turn)
+		encoded, include, err := publicTranscriptLine(line, entryPos, decoded.Turn)
 		if err != nil {
 			return "", 0, skipped, false, err
 		}
 		if !include {
-			continue
+			return "", 0, skipped, false, &transcript.LineError{Line: lineNumber, Err: errors.New("entry scan and strict decode disagree on this entry's public position")}
 		}
-		entryPos++
-		if entryPos >= startSeq && entryPos <= endSeq {
-			included = append(included, encoded)
-			lr := utf8.RuneCount(encoded)
-			includedRunes = append(includedRunes, lr)
-			totalRunes += lr + 1 // line + "\n"
-			totalBytes += len(encoded) + 1
-		}
+		included = append(included, encoded)
+		lr := utf8.RuneCount(encoded)
+		includedRunes = append(includedRunes, lr)
+		totalRunes += lr + 1 // line + "\n"
+		totalBytes += len(encoded) + 1
 	}
 
 	// Build output: header first, then included lines, joined with "\n" + trailing newline.
@@ -1257,8 +1272,7 @@ func renderRangeWithTailMarker(header transcript.Header, entries []transcript.En
 func budgetedStart(header transcript.Header, entries []transcript.Entry, start, end int, opt renderOpts) int {
 	first := start
 	for first < end {
-		body := renderMarkdown(header, entries[first:end+1], first, opt)
-		if len(body) <= convBudgetChars {
+		if renderMarkdownFits(header, entries[first:end+1], first, opt, convBudgetChars) {
 			break
 		}
 		if opt.fullResultFor != nil && *opt.fullResultFor == first {

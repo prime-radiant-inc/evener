@@ -199,6 +199,11 @@ public struct ThreadModel: Hashable, Sendable {
     /// a prompt: resume is the person's own action, never Send's.
     public var needsHarnessReconnect: Bool { hasForeignHarness && resumeRequired }
 
+    /// Whether shared notes and saved links can be edited right now: the owner
+    /// advertised SharedNotes and is serving the thread (including after a
+    /// history-only resume), rather than waiting for an explicit archive resume.
+    public var canEditSharedNotes: Bool { capabilities.sharedNotes && !resumeRequired }
+
     /// A failed harness generation's explanation, for the notice beside the
     /// composer this thread can no longer feed: the failure title, shown
     /// only while the thread rests on the system error that failed the

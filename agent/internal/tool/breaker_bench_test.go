@@ -13,7 +13,7 @@ import (
 // once. The output is large enough that the duplicate work is visible.
 func BenchmarkFailureLedger_RecordRepeatFailure(b *testing.B) {
 	l := newFailureLedger()
-	key := newDispatchKey("read_file", []byte(`{"path":"broken"}`), nil)
+	key := dispatchKeyFor("read_file", []byte(`{"path":"broken"}`), nil)
 	output := strings.Repeat("error: connection refused while dialing the host; retry was not scheduled\n", 40)
 
 	b.ReportAllocs()
@@ -29,7 +29,7 @@ func BenchmarkFailureLedger_RecordRepeatFailure(b *testing.B) {
 // fingerprint was a SHA-256 over the whole body; this one is maphash.
 func BenchmarkFailureLedger_RecordLargeSuccessfulOutput(b *testing.B) {
 	l := newFailureLedger()
-	key := newDispatchKey("read_file", []byte(`{"path":"big"}`), nil)
+	key := dispatchKeyFor("read_file", []byte(`{"path":"big"}`), nil)
 	output := strings.Repeat("line of representative tool output content here\n", 64<<10)
 
 	b.SetBytes(int64(len(output)))

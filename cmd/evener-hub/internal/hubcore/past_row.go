@@ -34,6 +34,7 @@ type PastRow struct {
 	ProfileID            string
 	ACPHarness           string
 	Manager              bool
+	MCPToolsEnabled      bool
 	LastMessage          string
 	LastTurnEndedAt      time.Time
 	TurnCount            int
@@ -68,6 +69,7 @@ func rowFromMeta(meta schema.SessionMeta) PastRow {
 		ProfileID:            meta.ProfileID,
 		ACPHarness:           meta.ACPHarness,
 		Manager:              meta.Manager,
+		MCPToolsEnabled:      meta.MCPToolsEnabled,
 		LastMessage:          meta.LastMessage,
 		LastTurnEndedAt:      meta.LastTurnEndedAt,
 		TurnCount:            meta.TurnCount,
@@ -104,6 +106,7 @@ func (r PastRow) Meta() schema.SessionMeta {
 		ProfileID:            r.ProfileID,
 		ACPHarness:           r.ACPHarness,
 		Manager:              r.Manager,
+		MCPToolsEnabled:      r.MCPToolsEnabled,
 		LastMessage:          r.LastMessage,
 		LastTurnEndedAt:      r.LastTurnEndedAt,
 		TurnCount:            r.TurnCount,

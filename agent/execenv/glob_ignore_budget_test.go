@@ -223,13 +223,6 @@ func TestGlobIgnoreDiscoveryStopsOnADirectoryWithTooManyEntries(t *testing.T) {
 	}
 }
 
-// TestGrepIgnoreDiscoveryIsChargedToTheBudget proves the same ignore-discovery
-// budget applies on grep's native fallback, not only glob's: grepNative loads
-// its own ignore set with a fresh budget before it ever walks the tree it
-// greps, so an over-budget tree must fail the grep call, not silently glob
-// past its bound. grepNative is called directly, rather than through a tool
-// dispatch, because that is the "return \"\", err" path a native grep takes
-// when loadIgnoreSet refuses — existing tests such as
 // TestGrep_FallbackWithoutRipgrep reach the same native arm the same way,
 // without needing to defeat ripgrep detection. The error must name "grep" as
 // the operation that spent the budget: the budget is shared code with glob's,
@@ -257,14 +250,15 @@ func TestGrepIgnoreDiscoveryIsChargedToTheBudget(t *testing.T) {
 	}
 }
 
-// TestGrepWalkIsChargedToTheBudget proves grepNative's own directory walk
-// charges every directory it visits to the shared budget, on top of whatever
-// ignore discovery already charged for the same tree, so a huge tree
-// grepNative walks after ignore discovery completes still costs unbounded
-// work.
+// TestGrepWalkIsChargedToTheBudget proves grepNative's directory walk
+// charges every directory it descends into to the shared budget — the walk
+// and rule discovery share one pass — so a huge tree still refuses instead
+// of costing unbounded work. The tree below has no dot or gitignored
+// directories, so the single walk lists the base plus all 30 directories:
+// 31 listings, and a budget of 25 cannot cover them.
 func TestGrepWalkIsChargedToTheBudget(t *testing.T) {
 	const dirCount = 30
-	const budget = 40
+	const budget = 25
 	root := globBudgetFixture(t, dirCount)
 	stubMaxGlobDirListings(t, budget)
 
@@ -289,20 +283,15 @@ func TestGrepWalkIsChargedToTheBudget(t *testing.T) {
 // nothing. The tree here mixes both kinds of exclusion the callback applies —
 // dot-prefixed directories and directories a root .gitignore matches — and
 // its excluded directories alone outnumber the lowered listing budget, while
-// only a handful of directories are ever actually listed. loadIgnoreSet runs
-// first over the same tree on the same budget, and it skips only the
-// dot-prefixed directories, not the gitignored ones, so its own pass already
-// charges the base plus every real and gitignored directory (1 + 3 + 10 = 14
-// listings) before grepNative's walk begins. grepWalk's own pass then adds 4
-// more — the base plus the 3 real directories it actually descends into —
-// for a total of 18, comfortably under the budget of 25 and comfortably
-// above ignore discovery's 14-listing cost alone, so headroom cannot hide a
-// regression here. Moving the charge above the skip checks would instead
-// start charging the 20 dot and 10 gitignored directories the walk was about
-// to skip anyway, which on their own are more than enough to cross the
-// budget of 25 partway through (the walk gives up as soon as the running
-// total does, well short of a legitimate 18): that is the only way this test
-// can fail.
+// only a handful of directories are ever actually listed: the base plus the
+// 3 real directories = 4 listings, comfortably under the budget of 25 and
+// comfortably below what charging the exclusions would spend, so headroom
+// cannot hide a regression here. Moving the charge above the skip checks
+// would instead start charging the 20 dot and 10 gitignored directories the
+// walk was about to skip anyway, which on their own are more than enough to
+// cross the budget of 25 partway through (the walk gives up as soon as the
+// running total does, well short of a legitimate 4): that is the only way
+// this test can fail.
 func TestGrepWalkDoesNotChargeSkippedDirectories(t *testing.T) {
 	root := t.TempDir()
 
@@ -1571,5 +1560,42 @@ func TestGlobAppliesRulesInsideAnEscapedMetacharacterDirectory(t *testing.T) {
 	}
 	if len(kept) != 1 {
 		t.Fatalf(`Glob("a/\*/target.txt") = %v, want the one file`, kept)
+	}
+}
+
+// TestGrepWalkListsEachDirectoryOnce proves the native grep pays one listing
+// per searched directory: rule discovery rides the search walk, so a tree of
+// N directories plus the base fits a listing budget of exactly N+1. The
+// separate discovery pass the walk used to pay first needed its own N+1
+// listings and refused at the same budget before the search walk began.
+// The nested .gitignore proves the single walk still loads rules where they
+// apply: the excluded file under dir03 is dropped while the same-named file
+// in dir04 stays findable, all inside the same exact budget.
+func TestGrepWalkListsEachDirectoryOnce(t *testing.T) {
+	root := t.TempDir()
+	for i := range 6 {
+		if err := os.MkdirAll(filepath.Join(root, fmt.Sprintf("dir%02d", i)), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(root, "dir03", ".gitignore"), []byte("secret.txt\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for _, dir := range []string{"dir03", "dir04"} {
+		if err := os.WriteFile(filepath.Join(root, dir, "secret.txt"), []byte("needle\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	stubMaxGlobDirListings(t, 7)
+
+	out, err := NewLocalExecutionEnvironment(root).grepNative(t.Context(), "needle", root, "", false, 100, "")
+	if err != nil {
+		t.Fatalf("grep over six directories with a listing budget of 7 = %v, want success: the walk lists each directory once", err)
+	}
+	if strings.Contains(out, "dir03/secret.txt") {
+		t.Fatalf("grep matched the nested .gitignore's excluded file:\n%s", out)
+	}
+	if !strings.Contains(out, "dir04/secret.txt") {
+		t.Fatalf("grep missed the same-named file outside the nested rule's reach:\n%s", out)
 	}
 }

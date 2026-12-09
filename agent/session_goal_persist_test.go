@@ -4,8 +4,11 @@ import (
 	"testing"
 	"time"
 
+	"primeradiant.com/evener/agent/execenv"
+	"primeradiant.com/evener/agent/internal/agenttest"
 	"primeradiant.com/evener/agent/internal/goal"
 	"primeradiant.com/evener/agent/schema"
+	"primeradiant.com/evener/llm"
 )
 
 // TestGoalPersist_MetaPopulated verifies that Meta() includes a populated
@@ -41,9 +44,6 @@ func TestGoalPersist_MetaPopulated(t *testing.T) {
 	}
 	if g.NoProgressStreak != 1 {
 		t.Errorf("NoProgressStreak: got %d, want 1", g.NoProgressStreak)
-	}
-	if !g.MadeProgressOnce {
-		t.Error("MadeProgressOnce: got false, want true")
 	}
 	if !g.CreatedAt.Equal(now) {
 		t.Errorf("CreatedAt: got %v, want %v", g.CreatedAt, now)
@@ -88,7 +88,16 @@ func TestGoalPersist_RestoreRoundTrip(t *testing.T) {
 	// Restore into a fresh store.
 	fresh := goal.NewStore()
 	g := meta.Goal
-	fresh.Restore(g.Objective, g.Status, g.StopReason, g.Iterations, g.NoProgressStreak, g.MadeProgressOnce, g.CreatedAt, g.UpdatedAt)
+	fresh.RestoreState(goal.PersistedState{
+		Objective:        g.Objective,
+		Status:           g.Status,
+		StopReason:       g.StopReason,
+		Iterations:       g.Iterations,
+		NoProgressStreak: g.NoProgressStreak,
+		TurnsSinceEval:   g.TurnsSinceEval,
+		CreatedAt:        g.CreatedAt,
+		UpdatedAt:        g.UpdatedAt,
+	})
 
 	snap, ok := fresh.Snapshot()
 	if !ok {
@@ -108,38 +117,104 @@ func TestGoalPersist_RestoreRoundTrip(t *testing.T) {
 	}
 }
 
-// TestGoalPersist_RestorePreservesMadeProgressOnce verifies that after
-// Restore, the madeProgressOnce grace flag is correctly reinstated: a
-// no-progress turn AFTER restore accrues the streak (not the grace period).
-func TestGoalPersist_RestorePreservesMadeProgressOnce(t *testing.T) {
+// TestGoalPersist_RestorePreservesStallIntervention exercises the full
+// production session save and RestoreSessionFromMetaWithConfig path: a first
+// stall is driven through the classifier and persisted to meta.json, the
+// session is closed and restored through RestoreSessionFromMetaWithConfig, and
+// a persistent stall on the next continuation blocks directly without issuing
+// a second first-stall intervention.
+func TestGoalPersist_RestorePreservesStallIntervention(t *testing.T) {
 	t.Parallel()
-	now := time.Date(2026, 3, 1, 9, 0, 0, 0, time.UTC)
+	stateDir := t.TempDir()
+	workDir := t.TempDir()
 
-	// Build snapshot with madeProgressOnce=true via the schema wire type.
-	g := &schema.GoalSnapshot{
-		Objective:        "persist and continue",
-		Status:           "active",
-		Iterations:       1,
-		NoProgressStreak: 0,
-		MadeProgressOnce: true,
-		CreatedAt:        now,
-		UpdatedAt:        now.Add(time.Minute),
+	// Session 1: drive 3 non-mutating continuations; turn 3 triggers the first
+	// stall intervention (persisted to meta.json) and turn 4 completes via ask
+	// or quiet pause so we can cleanly close and restore while the goal is still
+	// active with StallIntervention pending.
+	mainSteps1 := []func(llm.Request) llm.Response{
+		func(llm.Request) llm.Response { return agenttest.ToolCallResponse(communicateCall("c1", "try 1")) },
+		func(llm.Request) llm.Response { return agenttest.ToolCallResponse(communicateCall("c2", "try 2")) },
+		func(llm.Request) llm.Response { return agenttest.ToolCallResponse(communicateCall("c3", "try 3")) },
+		func(llm.Request) llm.Response {
+			return agenttest.ToolCallResponse(rawCommunicateCall("c4", `{"message":"pausing for partner","next":"send_and_await_answer"}`))
+		},
+	}
+	evalSteps1 := []func(llm.Request) llm.Response{
+		func(llm.Request) llm.Response {
+			return goalEvalResponse(goal.ProgressStalled, "sentinel_persisted_stall_1", "try checking credentials", "missing_creds")
+		},
+	}
+	sess1, _ := newGoalClassifierSession(t, mainSteps1, evalSteps1, withDir(workDir), withStateDir(stateDir))
+	sess1.getOrCreateGoalStore().Set("persist stall across restart", time.Now())
+
+	if _, err := sess1.ProcessInputKind(tripwireCtx(t), "continue", nil, EntryContinuation); err != nil {
+		t.Fatalf("sess1 ProcessInputKind: %v", err)
+	}
+	sessID := sess1.ID()
+	sess1.Close()
+
+	meta, err := schema.LoadSessionMeta(stateDir, sessID)
+	if err != nil {
+		t.Fatalf("LoadSessionMeta: %v", err)
+	}
+	if meta.Goal == nil || meta.Goal.Status != string(goal.StatusActive) || meta.Goal.StallIntervention == nil {
+		t.Fatalf("persisted meta.Goal = %+v, want active with StallIntervention", meta.Goal)
+	}
+	if meta.Goal.StallIntervention.Evidence != "sentinel_persisted_stall_1" || meta.Goal.StallIntervention.ImpedimentKey != "missing_creds" || meta.Goal.StallIntervention.Count != 1 {
+		t.Fatalf("persisted StallIntervention = %+v, want sentinel_persisted_stall_1 / missing_creds / count=1", meta.Goal.StallIntervention)
 	}
 
-	fresh := goal.NewStore()
-	fresh.Restore(g.Objective, g.Status, g.StopReason, g.Iterations, g.NoProgressStreak, g.MadeProgressOnce, g.CreatedAt, g.UpdatedAt)
+	// Session 2: restore via production RestoreSessionFromMetaWithConfig and
+	// drive one continuation turn; the persistent second stall must block
+	// immediately rather than repeating step 1.
+	client2 := llm.NewClient()
+	client2.Register(newFakeAdapter("openai",
+		func(llm.Request) llm.Response {
+			return agenttest.ToolCallResponse(communicateCall("r1", "still stuck after restart"))
+		},
+		func(llm.Request) llm.Response {
+			t.Errorf("restored session continued instead of blocking on persistent second stall")
+			return llm.Response{}
+		},
+	))
+	evalAdapter2 := &goalEvalDispatchAdapter{
+		name: "goal-eval",
+		steps: []func(llm.Request) llm.Response{
+			func(llm.Request) llm.Response {
+				return goalEvalResponse(goal.ProgressStalled, "sentinel_persisted_stall_2", "", "missing_creds")
+			},
+		},
+	}
+	client2.Register(evalAdapter2)
+	profile2 := WithCheapModel(NewOpenAIProfile("gpt-5.2"), "goal-eval/model")
+	restored, err := RestoreSessionFromMetaWithConfig(
+		client2,
+		profile2,
+		execenv.NewLocalExecutionEnvironment(workDir),
+		meta,
+		RestoreSessionConfig{StateDir: stateDir},
+	)
+	if err != nil {
+		t.Fatalf("RestoreSessionFromMetaWithConfig: %v", err)
+	}
+	defer restored.Close()
 
-	// With madeProgressOnce=true, consecutive no-progress turns must accrue the
-	// streak. Fire goal.NoProgressLimit no-progress turns; the store should
-	// transition to blocked.
-	for i := range goal.NoProgressLimit {
-		fresh.RecordContinuation(false, now.Add(time.Duration(i+2)*time.Minute))
+	if _, err := restored.ProcessInputKind(tripwireCtx(t), "continue", nil, EntryContinuation); err != nil {
+		t.Fatalf("restored ProcessInputKind: %v", err)
 	}
-	snap, ok := fresh.Snapshot()
-	if !ok {
-		t.Fatal("store should still have a goal")
+	if got := len(evalAdapter2.Requests()); got != 1 {
+		t.Fatalf("restored classifier calls = %d, want 1", got)
 	}
-	if snap.Status != goal.StatusBlocked {
-		t.Errorf("Status: got %v, want blocked (streak should have accrued after restore)", snap.Status)
+	snap := goalSnapshot(t, restored)
+	if snap.Status != goal.StatusBlocked || snap.StopReason != "sentinel_persisted_stall_2" {
+		t.Fatalf("restored goal = %+v, want blocked with sentinel_persisted_stall_2", snap)
+	}
+	meta2, err := schema.LoadSessionMeta(stateDir, sessID)
+	if err != nil {
+		t.Fatalf("LoadSessionMeta after restored block: %v", err)
+	}
+	if meta2.Goal == nil || meta2.Goal.Status != string(goal.StatusBlocked) || meta2.Goal.StopReason != "sentinel_persisted_stall_2" {
+		t.Fatalf("persisted restored block = %+v, want blocked with sentinel_persisted_stall_2", meta2.Goal)
 	}
 }

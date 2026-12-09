@@ -120,7 +120,7 @@ func TestSlimRowsDoNotRetainDetailFields(t *testing.T) {
 		"ID", "CreatedAt", "UpdatedAt", "NameUpdatedAt", "Revision", "Name",
 		"OriginalPrompt", "ForkLabel", "IsSubagent", "ParentSessionID",
 		"JobTreeRootSessionID", "Origin", "Model", "ProfileID", "ACPHarness",
-		"Manager", "LastMessage", "LastTurnEndedAt", "TurnCount",
+		"Manager", "MCPToolsEnabled", "LastMessage", "LastTurnEndedAt", "TurnCount",
 		"AcceptedInputTurns", "ObservedBy", "WorkingDir", "GitBranch",
 		"WorktreePath", "WorktreeManaged", "WorktreeRestoreRoot", "ScratchTempDir",
 	}

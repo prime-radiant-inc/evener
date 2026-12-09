@@ -60,11 +60,10 @@ struct TranscriptBlockView: View, Equatable {
             ReplyRowView(prose: prose, findWords: findWords, matched: matchedProse, passage: { block.searchText })
         case .row(let row, let isOpen):
             rowContent(row, isOpen: isOpen)
-        case .fold(let fold):
-            FoldLine(fold: fold, toggle: toggle)
-                .equatable()
-        case .step(let step):
-            stepLine(step)
+        case .actionGroup(let count, let isOpen):
+            ActionGroupLine(count: count, isOpen: isOpen) { toggleDisclosure(isOpen: isOpen) }
+        case .step(let step, let isOpen):
+            stepLine(step, isOpen: isOpen)
         case .seenDivider:
             SeenDivider()
         case .pending(let pending):
@@ -108,7 +107,7 @@ struct TranscriptBlockView: View, Equatable {
             } else {
                 // A delegate's start, an answered question, an item of a kind
                 // this build does not know: each a line of its own.
-                stepLine(row)
+                stepLine(row, isOpen: isOpen)
             }
         case .notice(let notice):
             NoticeView(
@@ -159,19 +158,24 @@ struct TranscriptBlockView: View, Equatable {
     }
 
     @ViewBuilder
-    private func stepLine(_ step: TranscriptRow) -> some View {
-        StepLine(step: step, scope: scope, agents: scope.inlineAgents(for: step), expandsTools: scope.transcript.verbosity.expandsTools,
-                 file: workingFile(in: step), openFile: { app.router.push(.document($0)) },
-                 openAgent: openAgent) {
-            app.router.push(.evidence(ref: scope.ref, rowKey: step.key))
-        }
+    private func stepLine(_ step: TranscriptRow, isOpen: Bool) -> some View {
+        if case .activity(let activity) = step.content {
+            StepLine(step: step, scope: scope, agents: isOpen ? scope.inlineAgents(for: step) : [], isOpen: isOpen,
+                     toggle: { toggleDisclosure(isOpen: isOpen) },
+                     file: isOpen ? workingFile(in: step) : nil, openFile: { app.router.push(.document($0)) },
+                     openAgent: openAgent) {
+                app.router.push(.evidence(ref: scope.ref, rowKey: step.key))
+            }
             .equatable()
-        if case .activity(let activity) = step.content, !activity.images.isEmpty {
-            ImageStrip(
-                images: activity.images, fromSender: false, shelf: shelf,
-                read: { [scope] in try await scope.imageData(for: $0) }, open: openImage
-            )
-            .padding(.bottom, 8)
+            .accessibilityElement(children: .contain)
+            .accessibilityIdentifier("transcript.call.\(activity.toolName ?? activity.item.type).\(step.key)")
+            if isOpen, !activity.images.isEmpty {
+                ImageStrip(
+                    images: activity.images, fromSender: false, shelf: shelf,
+                    read: { [scope] in try await scope.imageData(for: $0) }, open: openImage
+                )
+                .padding(.bottom, 8)
+            }
         }
     }
 
@@ -191,6 +195,12 @@ struct TranscriptBlockView: View, Equatable {
 
     private var toggle: () -> Void {
         { [presentation = scope.presentation, id = block.id] in presentation.toggle(id) }
+    }
+
+    private func toggleDisclosure(isOpen: Bool) {
+        // Keep the control where the reader tapped as the content below it grows.
+        if !isOpen { scope.presentation.leftEnd() }
+        toggle()
     }
 
     /// The space above the block at the default text size. A machinery line
@@ -225,7 +235,7 @@ struct TranscriptBlockView: View, Equatable {
 
     private var isMachinery: Bool {
         switch block.content {
-        case .fold, .step:
+        case .actionGroup, .step:
             return true
         case .row(let row, _):
             switch row.content {

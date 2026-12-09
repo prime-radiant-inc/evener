@@ -125,10 +125,19 @@ func (c *rgCapture) Write(p []byte) (int, error) {
 // passed. A record is its pathname up to a NUL and then its line; a pathname may
 // hold newlines, which is why a newline inside one does not end it, and a line
 // that opens without the directory prefix frames no path at all.
+//
+// The hot states advance by IndexByte rather than per byte: a payload or
+// pathless line runs to its newline, and a pathname whose head is complete
+// runs to its NUL, both in one scan over the bytes between. Only the states a
+// record actually transitions through see single bytes — the record's first
+// byte, and the pathname's opening head — so the per-byte switch no longer
+// prices every byte of an oversized stream.
 func (c *rgCapture) trackFraming(p []byte) {
-	for _, b := range p {
+	for i := 0; i < len(p); {
 		switch c.frame {
 		case frameRecordStart:
+			b := p[i]
+			i++
 			c.unitHead = append(c.unitHead[:0], b)
 			switch {
 			case b == 0:
@@ -139,26 +148,48 @@ func (c *rgCapture) trackFraming(p []byte) {
 				c.frame = framePath
 			}
 		case framePath:
-			if b == 0 {
-				// A files-only record is its path and NUL: the NUL ends it, so the
-				// state moves straight to the next record's start.
-				if c.filesOnly {
-					c.frame = frameRecordStart
-				} else {
-					c.frame = framePayload
-				}
-				continue
-			}
 			if len(c.unitHead) < len(c.prefix) {
+				// The pathname's head is still accumulating: one byte at a time,
+				// because each byte can end the path or rule it out.
+				b := p[i]
+				i++
+				if b == 0 {
+					// A files-only record is its path and NUL: the NUL ends it, so
+					// the state moves straight to the next record's start.
+					if c.filesOnly {
+						c.frame = frameRecordStart
+					} else {
+						c.frame = framePayload
+					}
+					continue
+				}
 				c.unitHead = append(c.unitHead, b)
 				if !c.unitHeadIsPath() {
 					c.frame = framePathless
 				}
+				continue
+			}
+			// The head is complete, so nothing before the NUL can change the
+			// state: scan for it in one go.
+			nul := bytes.IndexByte(p[i:], 0)
+			if nul < 0 {
+				i = len(p) // the pathname continues into the next write
+				continue
+			}
+			i += nul + 1
+			if c.filesOnly {
+				c.frame = frameRecordStart
+			} else {
+				c.frame = framePayload
 			}
 		case framePayload, framePathless:
-			if b == '\n' {
-				c.frame = frameRecordStart
+			nl := bytes.IndexByte(p[i:], '\n')
+			if nl < 0 {
+				i = len(p) // the line continues into the next write
+				continue
 			}
+			i += nl + 1
+			c.frame = frameRecordStart
 		}
 	}
 }

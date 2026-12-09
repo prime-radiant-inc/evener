@@ -694,12 +694,12 @@ extension DemoWorld {
                 "Write up the rollup tables' schema for the analytics team.",
                 [DemoRound(prose: "Reading the table definitions.", tools: [
                     DemoTools.read("orchard/rollups/schema.sql", "Read the rollup schema", """
-                    CREATE TABLE daily_rollups (
-                      day date NOT NULL,
-                      account_id bigint NOT NULL,
-                      deliveries integer NOT NULL,
-                      PRIMARY KEY (day, account_id)
-                    );
+                    1\tCREATE TABLE daily_rollups (
+                    2\t  day date NOT NULL,
+                    3\t  account_id bigint NOT NULL,
+                    4\t  deliveries integer NOT NULL,
+                    5\t  PRIMARY KEY (day, account_id)
+                    6\t);
 
                     """),
                 ])],

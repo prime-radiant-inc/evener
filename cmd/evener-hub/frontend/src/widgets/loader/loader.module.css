@@ -107,6 +107,10 @@
   composes: gutterPull from "../../styles/railseat.module.css";
 }
 
+.rail .label {
+  font: inherit;
+}
+
 .rail .grid {
   width: var(--speaker-avatar-size);
   justify-content: center;

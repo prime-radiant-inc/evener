@@ -243,7 +243,7 @@ func saveKeybindingsSnapshotFS(fs afero.Fs, stateRoot string, state keybindingsS
 	if stateRoot == "" {
 		return true, nil
 	}
-	return writeStateFileAtomic(fs, keybindingsStatePath(stateRoot), "keybindings", data, faults.BeforeRename, faults.AfterRename)
+	return writeStateFileAtomic(fs, keybindingsStatePath(stateRoot), stateRoot, "keybindings", data, faults.BeforeRename, faults.AfterRename)
 }
 
 func validateKeybindingsSnapshot(state keybindingsSnapshot) error {

@@ -766,7 +766,25 @@ func launchHarnessDescriptors() ([]appwire.HarnessDescriptor, error) {
 		return out, nil //nolint:nilerr // The built-in harness does not depend on the optional ACP registry.
 	}
 	for _, p := range profiles {
-		out = append(out, appwire.HarnessDescriptor{ID: p.ID, Label: p.Label, Kind: "acp"})
+		descriptor := appwire.HarnessDescriptor{ID: p.ID, Label: p.Label, Kind: "acp"}
+		descriptor.ConfigOptions = harnessConfigOptions(acpprofile.AdvertisedOptionsFor(root, p.ID, p.Fingerprint()))
+		out = append(out, descriptor)
 	}
 	return out, nil
+}
+
+// harnessConfigOptions projects persisted harness options onto the wire.
+func harnessConfigOptions(options []acpprofile.AdvertisedOption) []appwire.HarnessConfigOption {
+	if len(options) == 0 {
+		return nil
+	}
+	out := make([]appwire.HarnessConfigOption, 0, len(options))
+	for _, o := range options {
+		option := appwire.HarnessConfigOption{ID: o.ID, Label: o.Name, Category: o.Category, CurrentValue: o.CurrentValue}
+		for _, v := range o.Values {
+			option.Values = append(option.Values, appwire.HarnessConfigValue{Value: v.Value, Label: v.Name})
+		}
+		out = append(out, option)
+	}
+	return out
 }

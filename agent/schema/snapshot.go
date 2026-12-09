@@ -143,7 +143,11 @@ type SessionMeta struct {
 	ID         string `json:"id"`                    // session identifier
 	ProfileID  string `json:"profile_id"`            // ID of the provider profile in use
 	ACPHarness string `json:"acp_harness,omitempty"` // foreign owner, independent of its receipt journal
-	Model      string `json:"model"`                 // model name the session is driving
+	// MCPToolsEnabled is a nonsecret marker recording that this ACP session
+	// started with its MCP surface tools opted in. It is set once at session
+	// start and persists so a resume keeps the session's surfaces.
+	MCPToolsEnabled bool   `json:"mcp_tools_enabled,omitempty"`
+	Model           string `json:"model"` // model name the session is driving
 	// CheapModel is the configured cheap/fast model for side calls, as a
 	// WithCheapModel ref ("provider/model" when cross-provider, else bare model).
 	// Empty when none is configured. Persisted so the cheap routing survives
@@ -367,19 +371,35 @@ type CumulativeUsage struct {
 	TotalTokens     int64 `json:"total_tokens,omitzero"`
 }
 
+// GoalStallIntervention is the wire form of a goal.StallIntervention persisted
+// inside GoalSnapshot so a pending stall intervention survives restart.
+type GoalStallIntervention struct {
+	Evidence      string `json:"evidence,omitempty"`
+	NextStep      string `json:"next_step,omitempty"`
+	ImpedimentKey string `json:"impediment_key,omitempty"`
+	IterationAt   int    `json:"iteration_at,omitempty"`
+	Count         int    `json:"count,omitempty"`
+}
+
 // GoalSnapshot is the wire form of a goal.Goal persisted inside SessionMeta.
-// It captures full fidelity (including madeProgressOnce and timestamps) so a
-// restored session can continue exactly where it left off. The "reported" flag
+// It captures full fidelity (including progress evaluation cadence state, any
+// pending stall intervention, and timestamps) so a restored session can
+// continue exactly where it left off. MadeProgressOnce is retained as a retired
+// wire field so older meta.json files deserialize cleanly. The "reported" flag
 // is intentionally omitted — it is runtime-only and always starts false on load.
 type GoalSnapshot struct {
-	Objective        string    `json:"objective"`
-	Status           string    `json:"status"`
-	Iterations       int       `json:"iterations,omitempty"`
-	NoProgressStreak int       `json:"no_progress_streak,omitempty"`
-	MadeProgressOnce bool      `json:"made_progress_once,omitempty"`
-	StopReason       string    `json:"stop_reason,omitempty"`
-	CreatedAt        time.Time `json:"created_at,omitzero"`
-	UpdatedAt        time.Time `json:"updated_at,omitzero"`
+	Objective         string                 `json:"objective"`
+	Status            string                 `json:"status"`
+	Iterations        int                    `json:"iterations,omitempty"`
+	NoProgressStreak  int                    `json:"no_progress_streak,omitempty"`
+	TurnsSinceEval    int                    `json:"turns_since_eval,omitempty"`
+	EvalDue           bool                   `json:"eval_due,omitempty"`
+	EvalLoopDetected  bool                   `json:"eval_loop_detected,omitempty"`
+	MadeProgressOnce  bool                   `json:"made_progress_once,omitempty"`
+	StallIntervention *GoalStallIntervention `json:"stall_intervention,omitempty"`
+	StopReason        string                 `json:"stop_reason,omitempty"`
+	CreatedAt         time.Time              `json:"created_at,omitzero"`
+	UpdatedAt         time.Time              `json:"updated_at,omitzero"`
 }
 
 // SessionURL is one entry in a session's shared-notes URL list.

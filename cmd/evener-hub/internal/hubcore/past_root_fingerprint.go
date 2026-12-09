@@ -28,10 +28,11 @@ import (
 // AcceptedInputTurns decide dormancy; Model, LastMessage and LastTurnEndedAt are
 // row facts for an ended session; ObservedBy re-saves without moving UpdatedAt;
 // Manager is the role the row marks; JobTreeRootSessionID feeds the
-// restart-required ownership walk.
+// restart-required ownership walk; MCPToolsEnabled lets an archived navigation
+// row advertise the session's MCP surface tools.
 var shownMetaFields = []string{
 	"ID", "Name", "OriginalPrompt", "ForkLabel", "ParentSessionID", "IsSubagent",
-	"Origin", "Model", "Manager", "CreatedAt", "UpdatedAt", "LastTurnEndedAt", "LastMessage",
+	"Origin", "Model", "Manager", "MCPToolsEnabled", "CreatedAt", "UpdatedAt", "LastTurnEndedAt", "LastMessage",
 	"TurnCount", "AcceptedInputTurns", "ObservedBy",
 	"WorktreePath", "WorktreeManaged", "WorktreeRestoreRoot",
 	"EnvInfo.WorkingDir", "EnvInfo.GitBranch", "JobTreeRootSessionID",
