@@ -118,15 +118,9 @@ func (s *Session) resolveRemoveTarget(name string) (removeTarget, error) {
 	if err := worktree.ValidateName(name); err != nil {
 		return removeTarget{}, fmt.Errorf("manage_worktree remove: %w", err)
 	}
-	st := s.worktreeStateSnapshot()
-	if err := st.resolutionError("remove"); err != nil {
+	st, err := s.worktreeLifecyclePrelude("remove", false)
+	if err != nil {
 		return removeTarget{}, err
-	}
-	if st.env == nil {
-		return removeTarget{}, errors.New("manage_worktree requires a local execution environment")
-	}
-	if st.mainRepoRoot == "" {
-		return removeTarget{}, errors.New("manage_worktree remove: not in a git repository")
 	}
 	projectDir := filepath.Join(st.worktreeRoot, st.project.ID)
 	metaDir := metaDirForProject(projectDir)
