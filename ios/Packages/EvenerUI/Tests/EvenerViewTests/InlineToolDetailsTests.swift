@@ -163,16 +163,28 @@ struct InlineToolDetailsTests {
         #expect(diff.lines.allSatisfy { $0.oldNumber == nil && $0.newNumber == nil })
     }
 
-    @Test func aMultiFilePatchKeepsEveryFilePathInsteadOfShowingAnUnlabelledHunk() throws {
+    @Test func aPatchKeepsTheHeadersThatIdentifyItsFilesAndOperations() throws {
         var item = ItemModel(id: "patch", turnId: "turn", type: "commandExecution")
         item.toolName = "apply_patch"
         item.argumentsJSON = #"{"patch":"*** Begin Patch\n*** Update File: a.txt\n@@\n-one\n+uno\n*** Update File: b.txt\n@@\n-two\n+dos\n*** End Patch\n"}"#
-        item.output = "Applied."
+        item.output = "applied patch to:\nM a.txt\nM b.txt"
         let details = InlineToolDetails(item, summary: ToolSummary(item), intent: nil, completed: true)
         #expect(details.diff == nil)
         let changes = try #require(details.changes)
         #expect(changes.contains("a.txt"))
         #expect(changes.contains("b.txt"))
+
+        item.argumentsJSON = #"{"patch":"*** Begin Patch\n*** Add File: created.txt\n+one\n*** End Patch\n"}"#
+        item.output = "applied patch to:\nA created.txt"
+        let added = InlineToolDetails(item, summary: ToolSummary(item), intent: nil, completed: true)
+        #expect(added.diff == nil)
+        #expect(added.changes == "*** Add File: created.txt\n+one")
+
+        item.argumentsJSON = #"{"patch":"*** Begin Patch\n*** Update File: before.txt\n*** Move to: after.txt\n@@\n-one\n+two\n*** End Patch\n"}"#
+        item.output = "applied patch to:\nR before.txt -> after.txt"
+        let moved = InlineToolDetails(item, summary: ToolSummary(item), intent: nil, completed: true)
+        #expect(moved.diff == nil)
+        #expect(moved.changes == "*** Update File: before.txt\n*** Move to: after.txt\n-one\n+two")
     }
 
     @Test func aShellPreviewsItsRecordedExitAndDurationWithoutTurningANonzeroExitIntoAToolFailure() throws {

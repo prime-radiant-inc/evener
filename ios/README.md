@@ -197,10 +197,11 @@ Notes, link changes and compaction requests have native evidence views showing
 the recorded text, additional arguments and diagnostics.
 
 Expanded tool steps show changed lines for edits, submitted source for writes,
-and recorded diagnostics for failures. Edit counts describe the old and new
-text in the call. An empty replacement adds no lines; a blank line counts once.
-Tap the tool title for its complete recorded evidence. A linked file path opens
-the current working file.
+and recorded diagnostics for failures. Patch previews keep file headers for
+new files, moves and changes to multiple files. Edit counts describe the old
+and new text in the call. An empty replacement adds no lines; a blank line
+counts once. Tap the tool title for its complete recorded evidence. A linked
+file path opens the current working file.
 
 In New Session or a conversation, choose a catalog skill or command to
 insert it as an inline pill. Its slash reference stays in the draft text and

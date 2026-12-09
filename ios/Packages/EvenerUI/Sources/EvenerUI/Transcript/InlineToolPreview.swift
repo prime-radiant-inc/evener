@@ -127,7 +127,7 @@ struct InlineToolDetails {
         case .patch(let files, let patch, let patchStats):
             diff = patch
             stats = patchStats
-            keepsPaths = files.count > 1
+            keepsPaths = files.count > 1 || patch.files.contains { $0.change != .modified }
         default:
             return (nil, nil)
         }
@@ -136,7 +136,6 @@ struct InlineToolDetails {
                 || (keepsPaths && line.kind == .fileHeader && line.text != "*** Begin Patch" && line.text != "*** End Patch")
         }
         if keepsPaths {
-            // A multi-file patch needs its headers to identify the changed files.
             guard changed.contains(where: { $0.kind == .added || $0.kind == .removed }) else { return (nil, nil) }
             return (UnifiedDiff(lines: changed), nil)
         }
