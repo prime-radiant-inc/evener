@@ -44,9 +44,10 @@ func FuzzIgnoreSetMatches(f *testing.F) {
 	f.Add("/anchored/only\nrel/*.md\n", "anchored/only", true)
 	f.Add("/anchored/only\nrel/*.md\n", "x/anchored/only", false)
 	f.Add("*.md\n!README.md\n", "docs/README.md", true)
-	f.Add("a\n!\n", "a", false)      // a bare "!" clears what came before
-	f.Add("*\n! [a]\n", " a", false) // a space-exposed negation resets the fold
-	f.Add("  # [a]\n", " a", false)  // a space-exposed comment's pattern still matches
+	f.Add("a\n!\n", "a", false)           // a bare "!" clears what came before
+	f.Add("*\n! [a]\n", " a", false)      // a space-exposed negation resets the fold
+	f.Add("  # [a]\n", " a", false)       // a space-exposed comment's pattern still matches
+	f.Add("  #*.md\n", "notes.md", false) // an indented comment still compiles live for the fold
 
 	f.Fuzz(func(t *testing.T, content string, relPath string, isDir bool) {
 		if strings.ContainsRune(relPath, 0) {

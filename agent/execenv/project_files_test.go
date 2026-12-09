@@ -153,18 +153,21 @@ func TestWalkProjectFilesSecurityAndDenylist(t *testing.T) {
 	t.Run("indented comments and space-after-bang lines stay inert in the project walk", func(t *testing.T) {
 		t.Parallel()
 		root := t.TempDir()
-		mustWriteProjectFile(t, filepath.Join(root, ".gitignore"), "*.log\n*.txt\n  # *.md\n! *.txt\n")
+		mustWriteProjectFile(t, filepath.Join(root, ".gitignore"), "*.log\n*.txt\n  # *.md\n  #*.json\n! *.txt\n")
 		mustWriteProjectFile(t, filepath.Join(root, "debug.log"), "x\n")
 		mustWriteProjectFile(t, filepath.Join(root, "a.txt"), "x\n")
 		mustWriteProjectFile(t, filepath.Join(root, "notes.md"), "x\n")
+		mustWriteProjectFile(t, filepath.Join(root, "data.json"), "x\n")
 
 		res, err := WalkProjectFiles(t.Context(), root, ProjectFilesOptions{})
 		if err != nil {
 			t.Fatalf("WalkProjectFiles: %v", err)
 		}
 		got := projectEntryMap(res.Entries)
-		if _, ok := got["notes.md"]; !ok {
-			t.Fatalf("expected the indented comment to exclude nothing, missing notes.md in %v", res.Entries)
+		for _, want := range []string{"notes.md", "data.json"} {
+			if _, ok := got[want]; !ok {
+				t.Fatalf("expected the indented comment to exclude nothing, missing %s in %v", want, res.Entries)
+			}
 		}
 		if _, ok := got["a.txt"]; ok {
 			t.Fatalf("expected the space-after-bang line to stay inert, a.txt re-included in %v", res.Entries)

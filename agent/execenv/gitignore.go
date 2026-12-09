@@ -220,12 +220,7 @@ func compileIgnoreRuleList(lines []string) []compiledIgnoreRule {
 		// The library's parser, from here on: strip one "!", then one more
 		// "#" or "!" — "!!x" negates a plain "x" rule, "!#x" the same — and
 		// never trim again. The per-rule tests therefore classify the
-		// stripped line, while the one-line matcher compiles from the line
-		// that keeps the pattern the whole-file compile builds: a space the
-		// strips expose stays in that pattern (an indented "  # *.log"
-		// comment compiles to a dead, space-prefixed literal), and
-		// CompileIgnoreLines would trim the space back off and activate the
-		// rule, so those lines compile from their pre-strip form instead.
+		// stripped line.
 		stripped := line
 		negate := false
 		if stripped[0] == '!' {
@@ -243,8 +238,19 @@ func compileIgnoreRuleList(lines []string) []compiledIgnoreRule {
 			})
 			continue
 		}
+		// The one-line matcher compiles from the pre-strip line for an
+		// indented comment (the library's own "#" check reads only the
+		// untrimmed line, so "  #*.md" compiles live there and grep has always
+		// excluded it, while the walk's one-line compiler saw "#*.md" and
+		// skipped it) and for a space the strips expose (the library keeps
+		// that space in the pattern, and CompileIgnoreLines would trim it
+		// back off and activate a rule the whole-file compile leaves dead).
+		// Both keep the walk's old answers; "!!" and "!#" keep their
+		// stripped, live negations.
+		headComment := strings.HasPrefix(line, "#")
+		spaceExposed := strings.HasPrefix(stripped, " ")
 		matcherLine := stripped
-		if strings.HasPrefix(stripped, " ") {
+		if headComment || spaceExposed {
 			matcherLine = line
 		}
 		var dirChildrenOnly string
@@ -262,8 +268,12 @@ func compileIgnoreRuleList(lines []string) []compiledIgnoreRule {
 			litSlash:        literal + "/",
 			slashLit:        "/" + literal,
 			slashMid:        "/" + literal + "/",
-			foldInexact:     strings.HasPrefix(stripped, " ") && fast == fastNone,
-			matcher:         gitignore.CompileIgnoreLines(matcherLine),
+			// The same two shapes with regex after the strip are beyond every
+			// one-line matcher: the library builds their pattern from the
+			// remainder while the walk compiles the line inert, so the
+			// directory answers through its whole-file matcher instead.
+			foldInexact: (headComment || spaceExposed) && fast == fastNone,
+			matcher:     gitignore.CompileIgnoreLines(matcherLine),
 		})
 	}
 	return rules
