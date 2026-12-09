@@ -2,62 +2,36 @@ package google
 
 import (
 	"bytes"
-	"context"
 	"fmt"
-	"io"
-	"net/http"
+	"strings"
 	"testing"
 
 	"primeradiant.com/evener/llm"
 )
 
-// streamInteractionEvents drives a recorded Interactions stream end to end and
-// returns every event the decoder emitted alongside the final response.
-func streamInteractionEvents(sse []byte) ([]llm.StreamEvent, *llm.Response, bool) {
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	resp := &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(bytes.NewReader(sse))}
-	s := llm.NewChanStream(cancel)
-	go decodeInteractionStream(ctx, cancel, resp, s, llm.Request{Model: "delta-model"}, "google-delta", "delta-model", "http://delta.local/endpoint", llm.APILogCredentialMaterial{}, nil, false, false, nil)
-
-	var events []llm.StreamEvent
-	var final *llm.Response
-	sawError := false
-	for ev := range s.Events() {
-		switch ev.Type {
-		case llm.StreamEventError:
-			sawError = true
-		case llm.StreamEventFinish:
-			final = ev.Response
-		default:
-			events = append(events, ev)
-		}
-	}
-	return events, final, sawError
-}
-
 // functionCallDeltaSSE builds a stream whose function call settles from the
 // given argument fragments. Each delta frame carries one fragment as a JSON
 // string; junk is appended after the frame's object to exercise trailing bytes.
-func functionCallDeltaSSE(fragments [][]byte, junk string, partial bool) []byte {
+func functionCallDeltaSSE(fragments [][]byte, junk string, partial bool) string {
 	field := "arguments"
 	if partial {
 		field = "partial_arguments"
 	}
-	var b bytes.Buffer
-	b.WriteString("event: step.start\n")
-	b.WriteString(`data: {"event_type":"step.start","index":0,"step":{"type":"function_call","id":"call_1","name":"write_file","arguments":{}}}` + "\n\n")
-	for _, frag := range fragments {
-		b.WriteString("event: step.delta\n")
-		b.WriteString(`data: {"event_type":"step.delta","index":0,"delta":{"type":"arguments_delta","` + field + `":`)
-		b.Write(quoteFragmentRaw(frag))
-		b.WriteString(`}}` + junk + "\n\n")
+	frames := [][2]string{
+		{"step.start", `{"event_type":"step.start","index":0,"step":{"type":"function_call","id":"call_1","name":"write_file","arguments":{}}}`},
 	}
-	b.WriteString("event: step.stop\n")
-	b.WriteString(`data: {"event_type":"step.stop","index":0}` + "\n\n")
-	b.WriteString("event: interaction.completed\n")
-	b.WriteString(`data: {"event_type":"interaction.completed","interaction":{"id":"int_delta","model":"delta-model","status":"requires_action"}}` + "\n\n")
-	return b.Bytes()
+	for _, frag := range fragments {
+		var data strings.Builder
+		data.WriteString(`{"event_type":"step.delta","index":0,"delta":{"type":"arguments_delta","` + field + `":`)
+		data.Write(quoteFragmentRaw(frag))
+		data.WriteString(`}}` + junk)
+		frames = append(frames, [2]string{"step.delta", data.String()})
+	}
+	frames = append(frames,
+		[2]string{"step.stop", `{"event_type":"step.stop","index":0}`},
+		[2]string{"interaction.completed", `{"event_type":"interaction.completed","interaction":{"id":"int_delta","model":"delta-model","status":"requires_action"}}`},
+	)
+	return buildSSE(frames...)
 }
 
 // quoteFragmentRaw wraps fragment in JSON string quotes while passing bytes
@@ -105,9 +79,9 @@ func TestInteractionsStreamArgumentFragmentsPreserveInvalidUTF8(t *testing.T) {
 	t.Parallel()
 	want := []byte(`{"path":"` + "\xff" + `file.txt"}`)
 	fragments := [][]byte{[]byte(`{"path":"` + "\xff"), []byte(`file.txt"}`)}
-	events, final, sawError := streamInteractionEvents(functionCallDeltaSSE(fragments, "", false))
-	if sawError || final == nil {
-		t.Fatalf("stream ended in an error (sawError=%v, final=%v)", sawError, final)
+	final, events, err := runInteractionsSSETest(t, functionCallDeltaSSE(fragments, "", false), "google-delta", "delta-model", false)
+	if err != nil {
+		t.Fatalf("stream error: %v", err)
 	}
 	got := scatteredArguments(events)
 	if !bytes.Equal(got, want) {
@@ -131,9 +105,9 @@ func TestInteractionsStreamArgumentFragmentsTrailingJunkUseDecodedSpelling(t *te
 	// keeps the primary decode's replacement-character view.
 	want := []byte(`{"path":"` + "\uFFFD" + `file.txt"}`)
 	fragments := [][]byte{[]byte(`{"path":"` + "\xff" + `file.txt"}`)}
-	events, final, sawError := streamInteractionEvents(functionCallDeltaSSE(fragments, " trailing", false))
-	if sawError || final == nil {
-		t.Fatalf("stream ended in an error (sawError=%v, final=%v)", sawError, final)
+	final, events, err := runInteractionsSSETest(t, functionCallDeltaSSE(fragments, " trailing", false), "google-delta", "delta-model", false)
+	if err != nil {
+		t.Fatalf("stream error: %v", err)
 	}
 	got := scatteredArguments(events)
 	if !bytes.Equal(got, want) {
@@ -142,14 +116,19 @@ func TestInteractionsStreamArgumentFragmentsTrailingJunkUseDecodedSpelling(t *te
 	if bytes.Contains(got, []byte{0xff}) {
 		t.Fatalf("streamed argument fragments kept raw 0xff despite trailing bytes: % x", got)
 	}
+	if len(final.ToolCalls()) != 1 {
+		t.Fatalf("got %d tool calls, want 1", len(final.ToolCalls()))
+	}
 }
 
 func TestInteractionsStreamArgumentFragmentsKeepRawObjectToken(t *testing.T) {
 	t.Parallel()
-	want := []byte(`{"a":1}`)
-	events, final, sawError := streamInteractionEvents(functionCallDeltaSSE([][]byte{want}, "", false))
-	if sawError || final == nil {
-		t.Fatalf("stream ended in an error (sawError=%v, final=%v)", sawError, final)
+	// A non-string token reaches the stream as its own bytes, so distinctive
+	// spacing in the wire token survives.
+	want := []byte("{ \"a\" : 1 }")
+	final, events, err := runInteractionsSSETest(t, functionCallDeltaSSE([][]byte{want}, "", false), "google-delta", "delta-model", false)
+	if err != nil {
+		t.Fatalf("stream error: %v", err)
 	}
 	if got := scatteredArguments(events); !bytes.Equal(got, want) {
 		t.Fatalf("streamed argument fragments = %q, want %q", got, want)
@@ -163,9 +142,9 @@ func TestInteractionsStreamArgumentFragmentsKeepRawObjectToken(t *testing.T) {
 func TestInteractionsStreamArgumentFragmentsFallBackToPartialArguments(t *testing.T) {
 	t.Parallel()
 	want := []byte(`{"path":"a.txt"}`)
-	events, final, sawError := streamInteractionEvents(functionCallDeltaSSE([][]byte{want}, "", true))
-	if sawError || final == nil {
-		t.Fatalf("stream ended in an error (sawError=%v, final=%v)", sawError, final)
+	final, events, err := runInteractionsSSETest(t, functionCallDeltaSSE([][]byte{want}, "", true), "google-delta", "delta-model", false)
+	if err != nil {
+		t.Fatalf("stream error: %v", err)
 	}
 	if got := scatteredArguments(events); !bytes.Equal(got, want) {
 		t.Fatalf("streamed argument fragments = %q, want %q", got, want)

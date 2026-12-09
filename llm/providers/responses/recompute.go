@@ -127,7 +127,7 @@ func extractResponsesFromSSE(body []byte, requestedModel string) (llm.Response, 
 				rawResp = protocolhttp.DecodeObject(ev.Data)
 			}
 			terminal = rawResp
-			terminalRaw = append(terminalRaw[:0], extractResponseObjectRaw(ev.Data)...)
+			terminalRaw = append(terminalRaw[:0], terminalResponseBody(&event, ev.Data, rawClean)...)
 		}
 		return nil
 	})

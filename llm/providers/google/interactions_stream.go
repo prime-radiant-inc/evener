@@ -335,7 +335,6 @@ type interactionStreamEvent struct {
 	Usage     json.RawMessage `json:"usage"`
 	Step      json.RawMessage `json:"step"`
 	Delta     json.RawMessage `json:"delta"`
-	Error     json.RawMessage `json:"error"`
 }
 
 // interactionDelta is the typed first pass over a step delta. Arms that read a
@@ -893,7 +892,7 @@ func decodeInteractionStream(
 				runner.Finish(r)
 			case "error":
 				payload := protocolhttp.DecodeObject(ev.Data)
-				errObj := protocolhttp.DecodeObject(event.Error)
+				errObj, _ := payload["error"].(map[string]any)
 				code := stringVal(errObj["code"])
 				msg := stringVal(errObj["message"])
 				errRaw := maps.Clone(payload)

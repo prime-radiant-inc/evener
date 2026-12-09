@@ -272,10 +272,12 @@ func responsesReasoningPartIndex(ev *responsesEvent, summary bool) (int, bool) {
 	return 0, false
 }
 
-func (acc *responsesOutputAccumulator) HandleDelta(ev *responsesEvent, kind string, summary bool) {
+// HandleDelta merges one text or reasoning delta and returns the decoded delta
+// text, so a live caller emits exactly the string this merge consumed.
+func (acc *responsesOutputAccumulator) HandleDelta(ev *responsesEvent, kind string, summary bool) string {
 	delta := responsesDeltaText(ev)
 	if delta == "" {
-		return
+		return ""
 	}
 	entry, _ := acc.pending(ev, kind)
 	slot := len(entry.parts) - 1
@@ -287,6 +289,21 @@ func (acc *responsesOutputAccumulator) HandleDelta(ev *responsesEvent, kind stri
 	}
 	entry.parts[slot].data = append(entry.parts[slot].data, delta...)
 	entry.summaries = entry.summaries || summary
+	return delta
+}
+
+// terminalResponseBody returns the raw response-object bytes a terminal frame
+// carried. Only a frame holding a single JSON value can be captured
+// byte-faithfully; a nested "response" object is the response, otherwise the
+// frame itself is.
+func terminalResponseBody(ev *responsesEvent, data []byte, rawClean bool) []byte {
+	if !rawClean {
+		return nil
+	}
+	if len(ev.Response) > 0 {
+		return ev.Response
+	}
+	return data
 }
 
 func (acc *responsesOutputAccumulator) HandleReasoningPart(ev *responsesEvent, summary bool) bool {
@@ -823,11 +840,10 @@ func (p *Protocol) decodeStream(sctx context.Context, cancel context.CancelFunc,
 					acc.HandleOutputItemAdded(&event, item)
 				}
 			case "response.output_text.delta":
-				delta := responsesDeltaText(&event)
+				delta := acc.HandleDelta(&event, "message", false)
 				if delta == "" {
 					return nil
 				}
-				acc.HandleDelta(&event, "message", false)
 				if !textStarted {
 					textStarted = true
 					s.Send(llm.StreamEvent{Type: llm.StreamEventTextStart, TextID: textID})
@@ -838,11 +854,10 @@ func (p *Protocol) decodeStream(sctx context.Context, cancel context.CancelFunc,
 				// (lunaroute fronting GLM) stream the raw reasoning text
 				// instead. Both are the model thinking, so both render as
 				// reasoning.
-				delta := responsesDeltaText(&event)
+				delta := acc.HandleDelta(&event, "reasoning", typ == "response.reasoning_summary_text.delta")
 				if delta == "" {
 					return nil
 				}
-				acc.HandleDelta(&event, "reasoning", typ == "response.reasoning_summary_text.delta")
 				s.Send(llm.StreamEvent{Type: llm.StreamEventReasoningDelta, ReasoningDelta: delta})
 			case "response.reasoning_summary_part.added", "response.reasoning_part.added":
 				// Detailed reasoning arrives as multiple parts; separate them
@@ -902,17 +917,9 @@ func (p *Protocol) decodeStream(sctx context.Context, cancel context.CancelFunc,
 				if rawResp == nil {
 					rawResp = protocolhttp.DecodeObject(ev.Data)
 				}
-				// The raw response object bytes ride the typed event for
-				// byte-faithful argument capture (the lossy map has already
-				// coerced invalid UTF-8). When the frame nests the response
-				// under "response", that sub-object's bytes are it.
-				var respBody []byte
-				if rawClean {
-					respBody = ev.Data
-					if len(event.Response) > 0 {
-						respBody = event.Response
-					}
-				}
+				// Byte-faithful argument capture still needs the raw object
+				// bytes; the lossy map has already coerced invalid UTF-8.
+				respBody := terminalResponseBody(&event, ev.Data, rawClean)
 				built := fromResponses(rawResp, req.Model, respBody)
 				settleResponsesTerminalOutput(&built, rawResp, acc)
 				built.Provider = res.Instance
@@ -986,23 +993,4 @@ func responsesContentBearingPassthrough(typ string) bool {
 	default:
 		return false
 	}
-}
-
-// extractResponseObjectRaw extracts the raw bytes of the "response" object
-// from a response.completed SSE event. When the payload nests the response
-// under "response", that sub-object's raw JSON is returned; when the
-// payload IS the response, the full event data is returned. Returns nil
-// when extraction fails — the caller falls back to the lossy map path.
-func extractResponseObjectRaw(eventData []byte) []byte {
-	var focused struct {
-		Response json.RawMessage `json:"response"`
-	}
-	if err := json.Unmarshal(eventData, &focused); err != nil {
-		return nil
-	}
-	if len(focused.Response) > 0 {
-		return focused.Response
-	}
-	// No "response" field — the payload itself is the response object.
-	return eventData
 }
