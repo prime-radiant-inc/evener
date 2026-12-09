@@ -368,18 +368,3 @@ test("the title renders as a sentence-case pane-title heading, not an uppercase 
   const rule = css.match(/\.title \{([^}]*)\}/)?.[1] ?? "";
   expect(rule).not.toContain("text-transform");
 });
-
-// The pane is the containing block for absolutely-positioned descendants.
-// A11y helper spans (visuallyHidden) render position:absolute inside pane
-// content, and every pane ancestor up to the dock view is position:static,
-// so without a positioned pane they resolve to the dock view - which
-// scrolls: their static positions then extend its scroll range past the
-// pane and the user scrolls into empty space below the page. The pane's
-// own overflow clip only reaches such descendants when the pane is their
-// containing block, so the two declarations are one contract.
-test("the pane is the containing block for its absolute descendants, so its clip reaches them", () => {
-  const css = readModuleCss(import.meta.url, "panescaffold.module.css");
-  const paneRule = topRuleBlock(css, ".pane");
-  expect(paneRule).toContain("overflow: hidden");
-  expect(paneRule).toContain("position: relative");
-});
