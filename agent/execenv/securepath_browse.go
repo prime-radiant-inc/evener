@@ -10,7 +10,6 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
-	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -182,39 +181,35 @@ func (a *grepAccum) resultName(relPath string) (name, rawPath string, singleFile
 // same here; otherwise the tool's output would differ between environments with
 // and without rg on PATH. A path is written as GrepPath gives it. A
 // binary file (one holding a NUL byte) is skipped.
+//
+// The line walk is the streaming scan's own (grepStream), so a file read whole
+// and the same file streamed in windows answer identically — and the walk
+// touches no bytes it does not need to: lines are handed to the scan as views
+// of the buffer the reader already produced, and only emitted output and held
+// context ever copy a line's bytes.
 func (a *grepAccum) feed(relPath string, data []byte) (stop bool) {
 	if bytes.IndexByte(data, 0) >= 0 {
 		return false
 	}
 	name, rawPath, singleFile := a.resultName(relPath)
-	lines := fileLines(string(data))
-	switch a.outputMode {
-	case "files_with_matches":
-		if !slices.ContainsFunc(lines, a.re.MatchString) {
-			return false
+	s := &grepStream{a: a, name: name, rawPath: rawPath, singleFile: singleFile, last: -1, afterEnd: -1}
+	// Lines as rg counts them: a newline ends the line it terminates — a
+	// final one ends the last line rather than starting another, and an empty
+	// file has none at all. A segment left after the last newline is a line;
+	// nothing left after it is not.
+	for i := 0; len(data) > 0; i++ {
+		sep := bytes.IndexByte(data, '\n')
+		var line []byte
+		if sep < 0 {
+			line, data = data, nil
+		} else {
+			line, data = data[:sep], data[sep+1:]
 		}
-		return a.emitRow(name, &StructuredGrepRow{Path: rawPath})
-	case "count":
-		n := 0
-		for _, line := range lines {
-			if a.re.MatchString(line) {
-				n++
-			}
+		if s.line(i, line) {
+			return true
 		}
-		if n == 0 {
-			return false
-		}
-		// One row per file in walk order, capped like files_with_matches —
-		// the same first-N truncation the ripgrep path applies to rg
-		// --count. A named file's row is the bare count, as rg prints it.
-		row := &StructuredGrepRow{Path: rawPath, Count: n}
-		if singleFile {
-			return a.emitRow(strconv.Itoa(n), row)
-		}
-		return a.emitRow(name+":"+strconv.Itoa(n), row)
-	default:
-		return a.feedContent(name, rawPath, singleFile, lines)
 	}
+	return s.eof()
 }
 
 // fileLines is a file's lines as rg counts them: none in an empty file, and
@@ -225,45 +220,6 @@ func fileLines(text string) []string {
 		return nil
 	}
 	return strings.Split(strings.TrimSuffix(text, "\n"), "\n")
-}
-
-// feedContent records a file's matching lines, and with contextLines the
-// lines around each, the way rg -C prints them: windows that overlap or touch
-// join into one group, a "--" goes between groups (across files too), and a
-// match line takes ":" where a context line takes "-". The cap counts output
-// lines, separators and context included, as the ripgrep arm's cap does and
-// the grep tool's max_results promises for content.
-func (a *grepAccum) feedContent(name, rawPath string, singleFile bool, lines []string) (stop bool) {
-	// last is the last line written from this file; afterEnd is the last line
-	// the latest match's after-context reaches.
-	last, afterEnd := -1, -1
-	// context writes lines lo through hi as context, up to the last line.
-	context := func(lo, hi int) (stop bool) {
-		for k := lo; k <= min(hi, len(lines)-1); k++ {
-			if a.emitLine(name, rawPath, singleFile, k, "-", lines[k]) {
-				return true
-			}
-			last = k
-		}
-		return false
-	}
-	for i, line := range lines {
-		if !a.re.MatchString(line) {
-			continue
-		}
-		if context(last+1, min(i-1, afterEnd)) {
-			return true
-		}
-		start := max(last+1, i-a.contextLines)
-		if a.contextLines > 0 && len(a.results) > 0 && (last < 0 || start > last+1) && a.emit("--") {
-			return true
-		}
-		if context(start, i-1) || a.emitLine(name, rawPath, singleFile, i, ":", line) {
-			return true
-		}
-		last, afterEnd = i, i+a.contextLines
-	}
-	return context(last+1, afterEnd)
 }
 
 // emitLine writes line index k of a file as a content line: "12:text" for a
@@ -324,7 +280,10 @@ func (a *grepAccum) cutAtRetainedCap() (stop bool) {
 // searched without ever holding it whole. The output order is the feed's:
 // a match's before-context is known at the match, and its after-context
 // lines are emitted the moment each arrives — the same lines, in the same
-// order, the whole-file feed prints in its deferred blocks.
+// order, the whole-file feed prints in its deferred blocks. A line is
+// handed to the scan as a byte view; the scan materializes a line's bytes
+// only where output needs them — an emitted row, or context held for a later
+// match.
 type grepStream struct {
 	a          *grepAccum
 	name       string
@@ -333,6 +292,11 @@ type grepStream struct {
 	// recent holds the last contextLines non-matching lines, for a match's
 	// before-context.
 	recent []streamLine
+	// transient marks a scan whose lines are views into a buffer the scan
+	// does not own — the streaming windows scroll and reuse theirs — so its
+	// context ring must copy (and clip) what it holds. A whole-file scan's
+	// views point into the caller's own buffer and are held as views.
+	transient bool
 	// last is the last line written from this file, afterEnd the last line
 	// the latest match's after-context reaches; both -1 when none yet.
 	last, afterEnd int
@@ -345,28 +309,29 @@ type grepStream struct {
 
 type streamLine struct {
 	idx     int
-	text    string
+	text    []byte // the held line: a view for a whole-file scan, an owned copy for a transient one
 	clipped bool
 }
 
 // line applies the feed's rules to line index i (0-based); stop is the
-// feed's: the results cap cut the output off.
-func (s *grepStream) line(i int, text string) (stop bool) {
+// feed's: the results cap cut the output off. text is a view into the file's
+// bytes and is materialized only where output needs it.
+func (s *grepStream) line(i int, text []byte) (stop bool) {
 	a := s.a
 	switch a.outputMode {
 	case "files_with_matches":
-		if s.done || !a.re.MatchString(text) {
+		if s.done || !a.re.Match(text) {
 			return false
 		}
 		s.done = true
 		return a.emitRow(s.name, &StructuredGrepRow{Path: s.rawPath})
 	case "count":
-		if a.re.MatchString(text) {
+		if a.re.Match(text) {
 			s.count++
 		}
 		return false
 	}
-	if !a.re.MatchString(text) {
+	if !a.re.Match(text) {
 		if i > s.afterEnd {
 			s.remember(i, text)
 			return false
@@ -374,7 +339,7 @@ func (s *grepStream) line(i int, text string) (stop bool) {
 		// Inside the latest match's after-context: emit the context line
 		// the moment it arrives, as the whole-file feed emits it in its
 		// next block or the trailing one.
-		if a.emitLine(s.name, s.rawPath, s.singleFile, i, "-", text) {
+		if a.emitLine(s.name, s.rawPath, s.singleFile, i, "-", string(text)) {
 			return true
 		}
 		s.last = i
@@ -388,7 +353,7 @@ func (s *grepStream) line(i int, text string) (stop bool) {
 		if held.idx < start || held.idx > i-1 {
 			continue
 		}
-		if a.emitLine(s.name, s.rawPath, s.singleFile, held.idx, "-", held.text) {
+		if a.emitLine(s.name, s.rawPath, s.singleFile, held.idx, "-", string(held.text)) {
 			return true
 		}
 		if held.clipped {
@@ -396,7 +361,7 @@ func (s *grepStream) line(i int, text string) (stop bool) {
 		}
 		s.last = held.idx
 	}
-	if a.emitLine(s.name, s.rawPath, s.singleFile, i, ":", text) {
+	if a.emitLine(s.name, s.rawPath, s.singleFile, i, ":", string(text)) {
 		return true
 	}
 	s.last, s.afterEnd = i, i+a.contextLines
@@ -404,16 +369,25 @@ func (s *grepStream) line(i int, text string) (stop bool) {
 }
 
 // remember holds a non-matching line for a later match's before-context.
-func (s *grepStream) remember(i int, text string) {
+// A transient scan's views die with the window they came from, so the ring
+// owns a copy, clipped to the share that keeps the whole ring inside the
+// retained budget; a whole-file scan holds the view itself, and what it
+// emits is bounded only by the emitted row's own retained budget, as the
+// whole-file feed always was.
+func (s *grepStream) remember(i int, text []byte) {
 	if s.a.contextLines <= 0 {
 		return
 	}
-	share := grepRetainedBytes / (s.a.contextLines + 1)
-	s.recent = append(s.recent, streamLine{
-		idx:     i,
-		text:    truncateContextLine(text, share),
-		clipped: len(text) > share,
-	})
+	if s.transient {
+		share := grepRetainedBytes / (s.a.contextLines + 1)
+		s.recent = append(s.recent, streamLine{
+			idx:     i,
+			text:    []byte(truncateContextLine(text, share)),
+			clipped: len(text) > share,
+		})
+	} else {
+		s.recent = append(s.recent, streamLine{idx: i, text: text})
+	}
 	if len(s.recent) > s.a.contextLines {
 		s.recent = s.recent[len(s.recent)-s.a.contextLines:]
 	}
@@ -424,10 +398,10 @@ func (s *grepStream) remember(i int, text string) {
 // headed by a marker disclosing how much was left out, so the cut shows in
 // the output itself. The share a caller passes keeps the whole ring within
 // the retained budget while the match it exists to orient keeps room of its
-// own.
-func truncateContextLine(text string, keep int) string {
+// own. The line arrives as a byte view: only the kept tail is materialized.
+func truncateContextLine(text []byte, keep int) string {
 	if len(text) <= keep {
-		return text
+		return string(text)
 	}
 	// The tail is sliced with the final marker's length, so the reported count
 	// must be the fixed point of n = len(text)-keep+len(marker(n)): a count
@@ -447,7 +421,7 @@ func truncateContextLine(text string, keep int) string {
 		// No room for any of the line: the marker alone, disclosing all of it.
 		return fmt.Sprintf(cappedoutput.OmissionMarkerPlain, len(text))
 	}
-	return marker + text[len(text)-keep+len(marker):]
+	return marker + string(text[len(text)-keep+len(marker):])
 }
 
 // eof finishes the file: count mode emits its one row, exactly as the
@@ -541,7 +515,7 @@ func (a *grepAccum) feedLargeFile(ctx context.Context, r io.ReadSeeker) (stop bo
 	}
 	// Only named targets stream; memory search supplies their scope-relative name.
 	name, rawPath, singleFile := a.resultName(".")
-	s := &grepStream{a: a, name: name, rawPath: rawPath, singleFile: singleFile, last: -1, afterEnd: -1}
+	s := &grepStream{a: a, name: name, rawPath: rawPath, singleFile: singleFile, last: -1, afterEnd: -1, transient: true}
 	buf := make([]byte, grepStreamWindowBytes)
 	var pending []byte
 	i, skipping, binary := 0, false, false
@@ -583,7 +557,7 @@ func (a *grepAccum) feedLargeFile(ctx context.Context, r io.ReadSeeker) (stop bo
 						i++
 						continue
 					}
-					if s.line(i, string(line)) {
+					if s.line(i, line) {
 						return true, nil
 					}
 					i++
@@ -617,7 +591,7 @@ func (a *grepAccum) feedLargeFile(ctx context.Context, r io.ReadSeeker) (stop bo
 		if err := ctx.Err(); err != nil {
 			return false, err
 		}
-		if s.line(i, string(pending)) {
+		if s.line(i, pending) {
 			return true, nil
 		}
 	}
