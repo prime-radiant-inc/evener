@@ -349,7 +349,16 @@
   function __evenerStripLineNumbers__(val) {
     const content = val && typeof val.content === "string" ? val.content : "";
     if (content.length === 0) return "";
-    if (val.numbered === false) return content;
+    if (val.numbered === false) {
+      if (typeof val.shown_lines === "number" && val.shown_lines > 0) {
+        const headerLines = typeof val.header_lines === "number" && val.header_lines >= 0 ? val.header_lines : 0;
+        const lines = content.split("\n");
+        if (headerLines < lines.length) {
+          return lines.slice(headerLines, headerLines + val.shown_lines).join("\n");
+        }
+      }
+      return content;
+    }
     const startLine = typeof val.start_line === "number" && val.start_line > 0 ? val.start_line : 0;
     const endLine = typeof val.end_line === "number" && val.end_line >= startLine ? val.end_line : 0;
     if (startLine > 0 && endLine >= startLine) {

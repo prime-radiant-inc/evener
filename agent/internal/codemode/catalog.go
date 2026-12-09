@@ -351,6 +351,10 @@ func capDescribeUTF8(s string, maxBytes int) string {
 }
 
 func renderSchemaType(schema map[string]any, depth int) string {
+	return renderSchemaTypeWithParentProps(schema, nil, depth)
+}
+
+func renderSchemaTypeWithParentProps(schema, parentProps map[string]any, depth int) string {
 	if len(schema) == 0 || depth > maxSchemaDepth {
 		return "any"
 	}
@@ -365,16 +369,31 @@ func renderSchemaType(schema map[string]any, depth int) string {
 		}
 		return strings.Join(parts, " | ")
 	}
-	for _, key := range []string{"anyOf", "oneOf"} {
+
+	ownProps, _ := schema["properties"].(map[string]any)
+	mergedProps := mergeParentProps(parentProps, ownProps)
+
+	// Render composition keywords (oneOf, anyOf, allOf) alongside any sibling
+	// object properties/required fields rather than letting composition branches
+	// discard the parent's declared argument shape.
+	var compClauses []string
+	for _, key := range []string{"oneOf", "anyOf"} {
 		if variants, ok := asAnySlice(schema[key]); ok && len(variants) > 0 {
 			parts := make([]string, 0, len(variants))
 			for _, v := range variants {
 				if m, ok := v.(map[string]any); ok {
-					parts = append(parts, renderSchemaType(m, depth+1))
+					rendered := renderSchemaTypeWithParentProps(m, mergedProps, depth+1)
+					if rendered != "" {
+						parts = append(parts, rendered)
+					}
 				}
 			}
 			if len(parts) > 0 {
-				return strings.Join(parts, " | ")
+				clause := strings.Join(parts, " | ")
+				if len(parts) > 1 {
+					clause = "(" + clause + ")"
+				}
+				compClauses = append(compClauses, clause)
 			}
 		}
 	}
@@ -382,38 +401,159 @@ func renderSchemaType(schema map[string]any, depth int) string {
 		parts := make([]string, 0, len(allOf))
 		for _, v := range allOf {
 			if m, ok := v.(map[string]any); ok {
-				parts = append(parts, renderSchemaType(m, depth+1))
+				rendered := renderSchemaTypeWithParentProps(m, mergedProps, depth+1)
+				if rendered != "" {
+					parts = append(parts, rendered)
+				}
 			}
 		}
 		if len(parts) > 0 {
-			return strings.Join(parts, " & ")
+			compClauses = append(compClauses, strings.Join(parts, " & "))
 		}
 	}
 
-	if rawType, ok := schema["type"]; ok {
-		if t, ok := rawType.(string); ok {
-			return renderSingleSchemaType(t, schema, depth)
-		}
-		if items, ok := asAnySlice(rawType); ok {
-			parts := make([]string, 0, len(items))
-			for _, item := range items {
-				if ts, ok := item.(string); ok {
-					parts = append(parts, renderSingleSchemaType(ts, schema, depth))
+	base := ""
+	switch {
+	case len(ownProps) > 0:
+		base = renderObjectTypeWithProps(schema, ownProps, parentProps, depth)
+	case len(parentProps) > 0 && hasRequiredList(schema):
+		// A refinement branch (e.g. {type:"object", required:["message"]}) that
+		// narrows required fields without redeclaring properties inherits types
+		// from the enclosing object's properties map.
+		base = renderRequiredRefinement(schema, parentProps, depth)
+	case len(compClauses) == 0:
+		if rawType, ok := schema["type"]; ok {
+			if t, ok := rawType.(string); ok {
+				if t == "object" && len(parentProps) > 0 && hasNotConstraint(schema) {
+					return "{}"
+				}
+				return renderSingleSchemaType(t, schema, depth)
+			}
+			if items, ok := asAnySlice(rawType); ok {
+				parts := make([]string, 0, len(items))
+				for _, item := range items {
+					if ts, ok := item.(string); ok {
+						parts = append(parts, renderSingleSchemaType(ts, schema, depth))
+					}
+				}
+				if len(parts) > 0 {
+					return strings.Join(parts, " | ")
 				}
 			}
-			if len(parts) > 0 {
-				return strings.Join(parts, " | ")
-			}
 		}
+		if _, hasItems := schema["items"]; hasItems {
+			return renderArrayType(schema, depth)
+		}
+		return "any"
 	}
 
-	if _, hasProps := schema["properties"]; hasProps {
+	if len(compClauses) == 0 {
+		return base
+	}
+	if base == "" {
+		// Unwrap redundant outer parentheses when a single union is the entire type.
+		if len(compClauses) == 1 {
+			c := compClauses[0]
+			if strings.HasPrefix(c, "(") && strings.HasSuffix(c, ")") {
+				return c[1 : len(c)-1]
+			}
+			return c
+		}
+		return strings.Join(compClauses, " & ")
+	}
+	return base + " & " + strings.Join(compClauses, " & ")
+}
+
+func mergeParentProps(parentProps, ownProps map[string]any) map[string]any {
+	if len(parentProps) == 0 {
+		return ownProps
+	}
+	if len(ownProps) == 0 {
+		return parentProps
+	}
+	merged := maps.Clone(parentProps)
+	for k, v := range ownProps {
+		merged[k] = enrichPropFromParent(v, parentProps[k])
+	}
+	return merged
+}
+
+func enrichPropFromParent(own, parent any) any {
+	ownMap, ok := own.(map[string]any)
+	if !ok {
+		return own
+	}
+	parentMap, ok := parent.(map[string]any)
+	if !ok {
+		return own
+	}
+	// If the branch narrows a property (e.g. array minItems:1 without repeating
+	// items), carry over the parent's structural type definitions.
+	if ownMap["type"] == "array" && ownMap["items"] == nil && parentMap["items"] != nil {
+		cloned := maps.Clone(ownMap)
+		cloned["items"] = parentMap["items"]
+		return cloned
+	}
+	if ownMap["type"] == nil && ownMap["const"] == nil && ownMap["enum"] == nil && ownMap["properties"] == nil && ownMap["anyOf"] == nil && ownMap["oneOf"] == nil {
+		return parentMap
+	}
+	return own
+}
+
+func requiredStringKeys(schema map[string]any) []string {
+	reqs, ok := asAnySlice(schema["required"])
+	if !ok || len(reqs) == 0 {
+		return nil
+	}
+	out := make([]string, 0, len(reqs))
+	for _, r := range reqs {
+		if rs, ok := r.(string); ok && rs != "" {
+			out = append(out, rs)
+		}
+	}
+	return out
+}
+
+func hasRequiredList(schema map[string]any) bool {
+	return len(requiredStringKeys(schema)) > 0
+}
+
+func hasNotConstraint(schema map[string]any) bool {
+	_, ok := schema["not"]
+	return ok
+}
+
+func renderRequiredRefinement(schema, parentProps map[string]any, depth int) string {
+	reqs := requiredStringKeys(schema)
+	if len(reqs) == 0 {
+		return "{}"
+	}
+	slices.Sort(reqs)
+	parts := make([]string, 0, len(reqs))
+	for _, k := range reqs {
+		propType := "any"
+		if ps, ok := parentProps[k].(map[string]any); ok {
+			propType = renderSchemaTypeWithParentProps(ps, nil, depth+1)
+		}
+		parts = append(parts, formatTSPropKey(k)+": "+propType)
+	}
+	return "{ " + strings.Join(parts, "; ") + " }"
+}
+
+func renderObjectTypeWithProps(schema, props, parentProps map[string]any, depth int) string {
+	if len(props) == 0 {
 		return renderObjectType(schema, depth)
 	}
-	if _, hasItems := schema["items"]; hasItems {
-		return renderArrayType(schema, depth)
+	if len(parentProps) == 0 {
+		return renderObjectType(schema, depth)
 	}
-	return "any"
+	enriched := make(map[string]any, len(props))
+	for k, v := range props {
+		enriched[k] = enrichPropFromParent(v, parentProps[k])
+	}
+	cloned := maps.Clone(schema)
+	cloned["properties"] = enriched
+	return renderObjectType(cloned, depth)
 }
 
 func renderSingleSchemaType(t string, schema map[string]any, depth int) string {

@@ -310,12 +310,14 @@ return {
 		}
 	})
 
-	t.Run("read_file .raw excludes window EOF and truncation footers while keeping them in .content", func(t *testing.T) {
+	t.Run("read_file .raw excludes window EOF, unnumbered tail header, and truncation footers while keeping them in .content", func(t *testing.T) {
 		h.send(codemodewire.FrameEvalCell, 2, "cell-raw-window", codemodewire.EvalCellPayload{
 			Code: `
 const rfJson = await tools.read_file({ file_path: "pkg.json", offset: 1, limit: 100, intent: "read json" });
 const rfPaged = await tools.read_file({ file_path: "paged.txt", offset: 10, limit: 2, intent: "read paged" });
+const rfTail = await tools.read_file({ file_path: "huge.jsonl", offset: -12, limit: 2, intent: "read tail" });
 const parsed = JSON.parse(rfJson.raw);
+const tailRecords = rfTail.raw.split("\n").map((line) => JSON.parse(line));
 return {
   ok: parsed.ok,
   itemsLen: parsed.items.length,
@@ -323,6 +325,11 @@ return {
   pagedRaw: rfPaged.raw,
   pagedContentHasFooter: rfPaged.content.includes("[lines 10-11/20; offset=12]"),
   pagedTruncated: rfPaged.truncated,
+  tailCount: tailRecords.length,
+  tailFirstMsg: tailRecords[0].msg,
+  tailSecondId: tailRecords[1].id,
+  tailContentHasHeader: rfTail.content.includes("[tail huge.jsonl:"),
+  tailContentHasMore: rfTail.content.includes("[10 more tail lines; offset=-10]"),
 };
 `,
 		})
@@ -347,6 +354,8 @@ return {
 					raw = json.RawMessage(`{"content":"1\t{\n2\t  \"ok\": true,\n3\t  \"items\": [1, 2]\n4\t}\n[lines 1-4/4 (EOF)]","start_line":1,"end_line":4,"numbered":true,"truncated":false}`)
 				case "paged.txt":
 					raw = json.RawMessage(`{"content":"10\talpha\n11\tbeta\n[lines 10-11/20; offset=12]\n[1 line(s) truncated at 2000 chars; offset=N limit=1 reads uncut]","start_line":10,"end_line":11,"numbered":true,"truncated":true}`)
+				case "huge.jsonl":
+					raw = json.RawMessage(`{"content":"[tail huge.jsonl: 2 lines from -12 (>2 MiB, unnumbered)]\n{\"id\":1,\"msg\":\"1:keep\\tliteral\"}\n{\"id\":2,\"msg\":\"second\"}\n[10 more tail lines; offset=-10]","numbered":false,"header_lines":1,"shown_lines":2,"truncated":true}`)
 				}
 				h.send(codemodewire.FrameHostResponse, 2, f.ReqID, codemodewire.HostResponsePayload{
 					OK:     true,
@@ -371,12 +380,20 @@ return {
 			PagedRaw              string `json:"pagedRaw"`
 			PagedContentHasFooter bool   `json:"pagedContentHasFooter"`
 			PagedTruncated        bool   `json:"pagedTruncated"`
+			TailCount             int    `json:"tailCount"`
+			TailFirstMsg          string `json:"tailFirstMsg"`
+			TailSecondID          int    `json:"tailSecondId"`
+			TailContentHasHeader  bool   `json:"tailContentHasHeader"`
+			TailContentHasMore    bool   `json:"tailContentHasMore"`
 		}
 		if err := json.Unmarshal(done.Result, &out); err != nil {
 			t.Fatalf("unmarshal raw-window result: %v (%s)", err, string(done.Result))
 		}
 		if !out.OK || out.ItemsLen != 2 || !out.JSONContentHasEOF || out.PagedRaw != "alpha\nbeta" || !out.PagedContentHasFooter || !out.PagedTruncated {
 			t.Fatalf("raw-window result = %+v", out)
+		}
+		if out.TailCount != 2 || out.TailFirstMsg != "1:keep\tliteral" || out.TailSecondID != 2 || !out.TailContentHasHeader || !out.TailContentHasMore {
+			t.Fatalf("unnumbered tail raw result = %+v", out)
 		}
 	})
 

@@ -494,6 +494,9 @@ func TestReadFileStructuredValue_SetsNumberedFlagForHugeUnnumberedTail(t *testin
 	if numbered, has := tailSV["numbered"].(bool); !has || numbered {
 		t.Fatalf("tail StructuredValue[numbered] = %#v (has=%v), want false", tailSV["numbered"], has)
 	}
+	if tailSV["header_lines"] != 1 || tailSV["shown_lines"] != 2 {
+		t.Fatalf("tail StructuredValue header_lines=%#v shown_lines=%#v, want 1 and 2", tailSV["header_lines"], tailSV["shown_lines"])
+	}
 
 	// 2. Positive offset window -> numbered lines with start_line/end_line.
 	headArgs, _ := json.Marshal(map[string]any{"file_path": logPath, "offset": 1, "limit": 2})

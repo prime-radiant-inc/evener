@@ -1803,6 +1803,57 @@ func TestRunCode_DescriptionsAdvertiseQualifiedShadowableHelpers(t *testing.T) {
 	}
 }
 
+func TestCodeCatalog_DescribePreservesPropertiesAlongsideComposition(t *testing.T) {
+	t.Parallel()
+	mgrSend := managerSendDefinition(tool.DefDelegateSendNamed("communicate"), true)
+	mgrWatchHub := hubWatchSelectorSchema(map[string]any{
+		"ref": map[string]any{"type": "string", "description": "Canonical target ref."},
+	}, []string{"ref"})
+	cat := codemode.NewCatalog([]codemode.CatalogEntry{
+		{
+			CanonicalName:  "delegate_send",
+			WireName:       "delegate_send",
+			NormalizedName: "delegate_send",
+			Summary:        mgrSend.Description,
+			Parameters:     mgrSend.Parameters,
+		},
+		{
+			CanonicalName:  "job_watch",
+			WireName:       "job_watch",
+			NormalizedName: "job_watch",
+			Summary:        "Watch a Manager target",
+			Parameters: map[string]any{
+				"type":       "object",
+				"required":   []string{"hub"},
+				"properties": map[string]any{"hub": mgrWatchHub},
+			},
+		},
+	})
+
+	sendDTS, err := cat.Describe("delegate_send")
+	if err != nil {
+		t.Fatalf("Describe(delegate_send): %v", err)
+	}
+	for _, want := range []string{"to: string", "input_mode", "client_mutation_id", "expected_instance_id", "message"} {
+		if !strings.Contains(sendDTS, want) {
+			t.Fatalf("Describe(delegate_send) missing %q:\n%s", want, sendDTS)
+		}
+	}
+	if len(sendDTS) > codemode.MaxDescribeBytes {
+		t.Fatalf("Describe(delegate_send) exceeded MaxDescribeBytes: %d", len(sendDTS))
+	}
+
+	watchDTS, err := cat.Describe("job_watch")
+	if err != nil {
+		t.Fatalf("Describe(job_watch): %v", err)
+	}
+	for _, want := range []string{"hub:", "ref: string", "events", "completion"} {
+		if !strings.Contains(watchDTS, want) {
+			t.Fatalf("Describe(job_watch) missing %q:\n%s", want, watchDTS)
+		}
+	}
+}
+
 type artifactTestReaderFunc func([]byte) (int, error)
 
 func (f artifactTestReaderFunc) Read(p []byte) (int, error) { return f(p) }
