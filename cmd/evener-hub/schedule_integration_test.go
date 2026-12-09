@@ -509,30 +509,7 @@ func TestScheduleIntegration_TwoHubRemoteDispatchBusyAndFence(t *testing.T) {
 	peerProv := &scheduleScriptedProvider{
 		handler: func(_ context.Context, callIndex int, _ llm.Request) (llm.Response, error) {
 			if callIndex == 1 {
-				args, _ := json.Marshal(map[string]any{
-					"questions": []any{
-						map[string]any{
-							"question": "Approve remote deploy?",
-							"options": []any{
-								map[string]any{"label": "Yes", "description": "Proceed"},
-								map[string]any{"label": "No", "description": "Abort"},
-							},
-						},
-					},
-				})
-				return llm.Response{
-					Message: llm.Message{
-						Role: llm.RoleAssistant,
-						Content: []llm.ContentPart{{
-							Kind: llm.ContentToolCall,
-							ToolCall: &llm.ToolCallData{
-								ID:        "call_remote_ask",
-								Name:      "ask_user",
-								Arguments: args,
-							},
-						}},
-					},
-				}, nil
+				return scheduleAskUserResponse("call_remote_ask", "Approve remote deploy?"), nil
 			}
 			return activityRelayTool("communicate", map[string]any{
 				"message": "remote hub ok",

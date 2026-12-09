@@ -838,30 +838,7 @@ func TestAdapter_TargetPendingQuestionIsBusy(t *testing.T) {
 	prov := &scheduleScriptedProvider{
 		handler: func(_ context.Context, callIndex int, _ llm.Request) (llm.Response, error) {
 			if callIndex == 0 {
-				args, _ := json.Marshal(map[string]any{
-					"questions": []any{
-						map[string]any{
-							"question": "Proceed with deployment?",
-							"options": []any{
-								map[string]any{"label": "Yes", "description": "Continue"},
-								map[string]any{"label": "No", "description": "Stop"},
-							},
-						},
-					},
-				})
-				return llm.Response{
-					Message: llm.Message{
-						Role: llm.RoleAssistant,
-						Content: []llm.ContentPart{{
-							Kind: llm.ContentToolCall,
-							ToolCall: &llm.ToolCallData{
-								ID:        "call_ask_sched_1",
-								Name:      "ask_user",
-								Arguments: args,
-							},
-						}},
-					},
-				}, nil
+				return scheduleAskUserResponse("call_ask_sched_1", "Proceed with deployment?"), nil
 			}
 			return activityRelayTool("communicate", map[string]any{"message": "unexpected", "next": "send_and_end_turn"}), nil
 		},
@@ -1548,30 +1525,7 @@ func TestScheduleAdapter_ColdTargetRestoringAskStaysPending(t *testing.T) {
 	prov := &scheduleScriptedProvider{
 		handler: func(_ context.Context, callIndex int, _ llm.Request) (llm.Response, error) {
 			if callIndex == 0 {
-				args, _ := json.Marshal(map[string]any{
-					"questions": []any{
-						map[string]any{
-							"question": "Approve release?",
-							"options": []any{
-								map[string]any{"label": "Yes", "description": "Ship"},
-								map[string]any{"label": "No", "description": "Hold"},
-							},
-						},
-					},
-				})
-				return llm.Response{
-					Message: llm.Message{
-						Role: llm.RoleAssistant,
-						Content: []llm.ContentPart{{
-							Kind: llm.ContentToolCall,
-							ToolCall: &llm.ToolCallData{
-								ID:        "call_cold_ask_1",
-								Name:      "ask_user",
-								Arguments: args,
-							},
-						}},
-					},
-				}, nil
+				return scheduleAskUserResponse("call_cold_ask_1", "Approve release?"), nil
 			}
 			return activityRelayTool("communicate", map[string]any{"message": "should-never-run", "next": "send_and_end_turn"}), nil
 		},
@@ -3621,30 +3575,7 @@ func TestScheduleAdapter_SavedFallbackNeverDefeatsBusyGate(t *testing.T) {
 		prov := &scheduleScriptedProvider{
 			handler: func(_ context.Context, callIndex int, _ llm.Request) (llm.Response, error) {
 				if callIndex == 0 {
-					args, _ := json.Marshal(map[string]any{
-						"questions": []any{
-							map[string]any{
-								"question": "Proceed?",
-								"options": []any{
-									map[string]any{"label": "Yes", "description": "Go"},
-									map[string]any{"label": "No", "description": "Stop"},
-								},
-							},
-						},
-					})
-					return llm.Response{
-						Message: llm.Message{
-							Role: llm.RoleAssistant,
-							Content: []llm.ContentPart{{
-								Kind: llm.ContentToolCall,
-								ToolCall: &llm.ToolCallData{
-									ID:        "call_busy_ask",
-									Name:      "ask_user",
-									Arguments: args,
-								},
-							}},
-						},
-					}, nil
+					return scheduleAskUserResponse("call_busy_ask", "Proceed?"), nil
 				}
 				return activityRelayTool("communicate", map[string]any{"message": "must-not-run", "next": "send_and_end_turn"}), nil
 			},
@@ -4132,30 +4063,7 @@ func TestScheduleAdapter_StartTurnReverifiesLocalLiveBusyBeforeSendingInput(t *t
 		prov := &scheduleScriptedProvider{
 			handler: func(_ context.Context, callIndex int, _ llm.Request) (llm.Response, error) {
 				if callIndex == 0 {
-					args, _ := json.Marshal(map[string]any{
-						"questions": []any{
-							map[string]any{
-								"question": "Approve?",
-								"options": []any{
-									map[string]any{"label": "Yes", "description": "Approve"},
-									map[string]any{"label": "No", "description": "Deny"},
-								},
-							},
-						},
-					})
-					return llm.Response{
-						Message: llm.Message{
-							Role: llm.RoleAssistant,
-							Content: []llm.ContentPart{{
-								Kind: llm.ContentToolCall,
-								ToolCall: &llm.ToolCallData{
-									ID:        "call_local_live_ask",
-									Name:      "ask_user",
-									Arguments: args,
-								},
-							}},
-						},
-					}, nil
+					return scheduleAskUserResponse("call_local_live_ask", "Approve?"), nil
 				}
 				return activityRelayTool("communicate", map[string]any{"message": "must-not-run", "next": "send_and_end_turn"}), nil
 			},
@@ -4685,32 +4593,9 @@ func TestScheduleAdapter_RemoteStartTurnHonorsForceStopFenceAndNoFoldedResume(t 
 	t.Run("remote_cold_ask_in_RTT_window_never_folds_resume_with_input", func(t *testing.T) {
 		remoteProv := &scheduleScriptedProvider{
 			handler: func(_ context.Context, callIndex int, _ llm.Request) (llm.Response, error) {
-				if callIndex == 0 {
-					args, _ := json.Marshal(map[string]any{
-						"questions": []any{
-							map[string]any{
-								"question": "Ship to prod?",
-								"options": []any{
-									map[string]any{"label": "Yes", "description": "Ship"},
-									map[string]any{"label": "No", "description": "Hold"},
-								},
-							},
-						},
-					})
-					return llm.Response{
-						Message: llm.Message{
-							Role: llm.RoleAssistant,
-							Content: []llm.ContentPart{{
-								Kind: llm.ContentToolCall,
-								ToolCall: &llm.ToolCallData{
-									ID:        "call_remote_cold_ask",
-									Name:      "ask_user",
-									Arguments: args,
-								},
-							}},
-						},
-					}, nil
-				}
+			if callIndex == 0 {
+				return scheduleAskUserResponse("call_remote_cold_ask", "Ship to prod?"), nil
+			}
 				return activityRelayTool("communicate", map[string]any{"message": "must-not-answer", "next": "send_and_end_turn"}), nil
 			},
 		}
@@ -4929,26 +4814,7 @@ func TestScheduleAdapter_RemoteStartTurnRTTWindowColdRecovery(t *testing.T) {
 		remoteProv := &scheduleScriptedProvider{
 			handler: func(_ context.Context, callIndex int, _ llm.Request) (llm.Response, error) {
 				if callIndex == 0 {
-					args, _ := json.Marshal(map[string]any{
-						"questions": []any{
-							map[string]any{
-								"question": "Deploy now?",
-								"options": []any{
-									map[string]any{"label": "Yes", "description": "Deploy"},
-									map[string]any{"label": "No", "description": "Wait"},
-								},
-							},
-						},
-					})
-					return llm.Response{
-						Message: llm.Message{
-							Role: llm.RoleAssistant,
-							Content: []llm.ContentPart{{
-								Kind:     llm.ContentToolCall,
-								ToolCall: &llm.ToolCallData{ID: "call_remote_rtt_ask", Name: "ask_user", Arguments: args},
-							}},
-						},
-					}, nil
+					return scheduleAskUserResponse("call_remote_rtt_ask", "Deploy now?"), nil
 				}
 				return activityRelayTool("communicate", map[string]any{"message": "must-not-answer", "next": "send_and_end_turn"}), nil
 			},
