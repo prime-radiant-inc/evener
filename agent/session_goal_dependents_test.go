@@ -707,3 +707,226 @@ func TestGoalBreakerSystemTurnAppendedOnce(t *testing.T) {
 		t.Fatalf("breaker steering notes in history = %d, want exactly 1", breakerNotes)
 	}
 }
+
+// TestGoalHoldQuietYieldParksActiveGoal pins that an explicit quiet yield
+// (communicate next="log_quietly_and_end_turn") parks an active goal
+// immediately whenever wake-pending dependents exist — across progressed
+// continuations (while still folding and persisting the turn's progress),
+// standalone notification turns, and user-input turns.
+func TestGoalHoldQuietYieldParksActiveGoal(t *testing.T) {
+	t.Parallel()
+	const quietArgs = `{"message":"waiting on verification job","next":"log_quietly_and_end_turn"}`
+
+	tests := []struct {
+		name           string
+		kind           EntryKind
+		input          string
+		enqueueNotif   bool
+		makeSteps      func(t *testing.T) []func(llm.Request) llm.Response
+		wantIterations int
+	}{
+		{
+			name:  "progressed continuation folds persists and parks",
+			kind:  EntryContinuation,
+			input: "continue toward the goal",
+			makeSteps: func(t *testing.T) []func(llm.Request) llm.Response {
+				return []func(llm.Request) llm.Response{
+					func(llm.Request) llm.Response {
+						return agenttest.ToolCallResponse(writeFileCall("w1", "work.txt", "updated"))
+					},
+					func(llm.Request) llm.Response {
+						return quietYieldResponse("q1", quietArgs)
+					},
+					func(llm.Request) llm.Response {
+						t.Fatalf("reached a second turn after progressed quiet yield: goal must park while background work runs")
+						return llm.Response{}
+					},
+				}
+			},
+			wantIterations: 1,
+		},
+		{
+			name:         "standalone notification quiet yield parks",
+			kind:         EntryNotification,
+			enqueueNotif: true,
+			makeSteps: func(t *testing.T) []func(llm.Request) llm.Response {
+				return []func(llm.Request) llm.Response{
+					func(llm.Request) llm.Response {
+						return quietYieldResponse("q1", quietArgs)
+					},
+					func(llm.Request) llm.Response {
+						t.Fatalf("reached a second turn after notification quiet yield: goal must park while background work runs")
+						return llm.Response{}
+					},
+				}
+			},
+			wantIterations: 0,
+		},
+		{
+			name:  "user input quiet yield parks",
+			kind:  EntryUserInput,
+			input: "wait for the running job",
+			makeSteps: func(t *testing.T) []func(llm.Request) llm.Response {
+				return []func(llm.Request) llm.Response{
+					func(llm.Request) llm.Response {
+						return quietYieldResponse("q1", quietArgs)
+					},
+					func(llm.Request) llm.Response {
+						t.Fatalf("reached a second turn after user-input quiet yield: goal must park while background work runs")
+						return llm.Response{}
+					},
+				}
+			},
+			wantIterations: 0,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			stateDir := t.TempDir()
+			sess := newSession(t, withDir(t.TempDir()), withStateDir(stateDir), withSteps(tc.makeSteps(t)...))
+			kicks := wireKickAndNotify(sess)
+			seedRunningBackgroundJob(t, sess, "job_verify")
+			sess.getOrCreateGoalStore().Set("verify the patch", time.Now())
+			if tc.enqueueNotif {
+				sess.enqueueJobNotification(watchNotification("job_prev", "output_match: done"))
+			}
+
+			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second) // TRIPWIRE: scripted in-process adapter, no real I/O.
+			defer cancel()
+			if _, err := sess.ProcessInputKind(ctx, tc.input, nil, tc.kind); err != nil {
+				t.Fatalf("ProcessInputKind: %v", err)
+			}
+
+			snap := goalSnapshot(t, sess)
+			if snap.Status != goal.StatusActive || snap.Iterations != tc.wantIterations || snap.NoProgressStreak != 0 {
+				t.Fatalf("snapshot = %+v, want active Iterations=%d NoProgressStreak=0", snap, tc.wantIterations)
+			}
+			if *kicks != 0 {
+				t.Fatalf("kicks = %d, want 0 while background job is wake-pending", *kicks)
+			}
+			if tc.wantIterations > 0 {
+				meta, err := schema.LoadSessionMeta(stateDir, sess.ID())
+				if err != nil {
+					t.Fatalf("LoadSessionMeta: %v", err)
+				}
+				if meta.Goal == nil || meta.Goal.Iterations != tc.wantIterations {
+					t.Fatalf("persisted goal = %+v, want Iterations=%d", meta.Goal, tc.wantIterations)
+				}
+			}
+		})
+	}
+}
+
+// TestGoalHoldInterleavedNotificationQuietYieldDropsDeferredContinuation pins
+// that when a continuation defers its next turn behind an interleaved
+// notification and that notification turn explicitly yields quietly while a
+// live background job runs, the stale deferred continuation is dropped instead
+// of firing immediately.
+func TestGoalHoldInterleavedNotificationQuietYieldDropsDeferredContinuation(t *testing.T) {
+	t.Parallel()
+	const quietArgs = `{"message":"waiting on new background run","next":"log_quietly_and_end_turn"}`
+
+	var sess *Session
+	sess = newSession(t, withDir(t.TempDir()), withSteps(
+		func(llm.Request) llm.Response {
+			return agenttest.ToolCallResponse(writeFileCall("w1", "work.txt", "step 1"))
+		},
+		func(llm.Request) llm.Response {
+			sess.enqueueJobNotification(watchNotification("job_prev", "output_match: done"))
+			return agenttest.ToolCallResponse(communicateCall("c1", "step 1 done"))
+		},
+		func(llm.Request) llm.Response {
+			return quietYieldResponse("q1", quietArgs)
+		},
+		func(llm.Request) llm.Response {
+			t.Fatalf("stale deferred continuation ran after interleaved notification quiet yield")
+			return llm.Response{}
+		},
+	))
+	kicks := wireKickAndNotify(sess)
+	seedRunningBackgroundJob(t, sess, "job_verify")
+	sess.getOrCreateGoalStore().Set("ship and verify", time.Now())
+
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second) // TRIPWIRE: scripted in-process adapter, no real I/O.
+	defer cancel()
+	if _, err := sess.ProcessInputKind(ctx, "continue toward the goal", nil, EntryContinuation); err != nil {
+		t.Fatalf("ProcessInputKind: %v", err)
+	}
+
+	snap := goalSnapshot(t, sess)
+	if snap.Status != goal.StatusActive || snap.Iterations != 1 || snap.NoProgressStreak != 0 {
+		t.Fatalf("snapshot = %+v, want active Iterations=1 NoProgressStreak=0", snap)
+	}
+	if *kicks != 0 {
+		t.Fatalf("kicks = %d, want 0 after interleaved notification quiet yield", *kicks)
+	}
+}
+
+// TestGoalHoldQuietYieldOneShotContinuesInline pins the one-shot boundary:
+// without kickFunc/notifyFunc wired, quiet yield must not park and strand an
+// active goal that relies on the drain's inline continuation chain.
+func TestGoalHoldQuietYieldOneShotContinuesInline(t *testing.T) {
+	t.Parallel()
+	const quietArgs = `{"message":"waiting on verification","next":"log_quietly_and_end_turn"}`
+
+	sess := newSession(t, withDir(t.TempDir()), withSteps(
+		func(llm.Request) llm.Response {
+			return agenttest.ToolCallResponse(writeFileCall("w1", "work.txt", "step 1"))
+		},
+		func(llm.Request) llm.Response {
+			return quietYieldResponse("q1", quietArgs)
+		},
+		func(llm.Request) llm.Response {
+			return agenttest.ToolCallResponse(updateGoalCall("ug1", "complete"))
+		},
+		func(llm.Request) llm.Response {
+			return agenttest.ToolCallResponse(communicateCall("c2", "goal done"))
+		},
+	))
+	seedRunningBackgroundJob(t, sess, "job_verify")
+	sess.getOrCreateGoalStore().Set("one-shot verify", time.Now())
+
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second) // TRIPWIRE: scripted in-process adapter, no real I/O.
+	defer cancel()
+	if _, err := sess.ProcessInputKind(ctx, "continue toward the goal", nil, EntryContinuation); err != nil {
+		t.Fatalf("ProcessInputKind: %v", err)
+	}
+
+	if snap := goalSnapshot(t, sess); snap.Status != goal.StatusComplete {
+		t.Fatalf("goal status = %q, want complete (one-shot run must continue inline)", snap.Status)
+	}
+}
+
+// TestGoalHoldInterleavedNotificationNormalReplyRearmsAfterQuietYield ensures
+// that a hold recorded by a quiet-yielding continuation does not leak across
+// an interleaved notification turn whose own reply is a normal send_and_end_turn.
+func TestGoalHoldInterleavedNotificationNormalReplyRearmsAfterQuietYield(t *testing.T) {
+	t.Parallel()
+	const quietArgs = `{"message":"waiting on verification","next":"log_quietly_and_end_turn"}`
+
+	var sess *Session
+	sess = newSession(t, withSteps(
+		func(llm.Request) llm.Response {
+			sess.enqueueJobNotification(watchNotification("job_prev", "output_match: done"))
+			return quietYieldResponse("q1", quietArgs)
+		},
+		func(llm.Request) llm.Response {
+			return agenttest.ToolCallResponse(communicateCall("c2", "handled notification, ready to continue"))
+		},
+	))
+	kicks := wireKickAndNotify(sess)
+	seedRunningBackgroundJob(t, sess, "job_verify")
+	sess.getOrCreateGoalStore().Set("verify and continue", time.Now())
+
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second) // TRIPWIRE: scripted in-process adapter, no real I/O.
+	defer cancel()
+	if _, err := sess.ProcessInputKind(ctx, "continue toward the goal", nil, EntryContinuation); err != nil {
+		t.Fatalf("ProcessInputKind: %v", err)
+	}
+
+	if *kicks != 1 {
+		t.Fatalf("kicks = %d, want 1 (prior quiet-yield hold must not leak past a normal notification reply)", *kicks)
+	}
+}

@@ -1008,6 +1008,11 @@ func (s *Session) processInputKindWithProvenance(ctx context.Context, input stri
 			if _, ok := s.armGoalContinuation(progressed, ranKind == EntryContinuation); ok {
 				haveDeferredCont = true
 			}
+		} else if !awaiting && !awaitingAnswer && !hookStoppedInput && !s.steeringParkedNow() && s.holdGoalForQuietYield() {
+			// A skipped-gate turn (such as an EntryNotification turn) explicitly
+			// yielded quietly while wake-pending dependents run: drop any stale
+			// deferred continuation and let settleGoalOnIdle park on the armed hold.
+			haveDeferredCont = false
 		}
 		// Notification interleave (priority 3): pending notification work runs
 		// AFTER the fold above but BEFORE the deferred continuation, so it is
@@ -1308,6 +1313,9 @@ func (s *Session) processOneInput(ctx context.Context, input string, images []Im
 	// caller input or attention generation starts fresh.
 	preserveUpdate := kind != EntryUserInput && kind != EntryDelegateAttention
 	updated := s.comm.updated
+	// A previous turn's dependents hold belongs only to that turn's settle;
+	// clearing it on entry keeps an interleaved turn from inheriting a stale hold.
+	s.goalDependentsHeld = false
 	s.comm = communicateResult{}
 	if preserveUpdate {
 		s.comm.updated = updated

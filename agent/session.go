@@ -1343,14 +1343,14 @@ type Session struct {
 	// session running a model no event ever named. Lock order: acquired
 	// before s.mu, never the other way.
 	modelSwitchPublishMu sync.Mutex
-	// goalDependentsHeld records that the goal gate just held its continuation
-	// because wake-pending dependents (running delegates or non-detached
-	// background jobs) guarantee a future wake: the no-progress fold was
-	// skipped, so the idle-settle must not immediately re-kick the same goal
-	// past the same wait. Set at the gate, consumed (read-and-cleared) by
+	// goalDependentsHeld records that the just-finished turn held its goal
+	// continuation because wake-pending dependents (running delegates or
+	// supervised background jobs) guarantee a future wake, so settleGoalOnIdle
+	// must not immediately re-kick the same goal past the same wait. Set by the
+	// goal gate or quiet-yield hold, consumed (read-and-cleared) by
 	// settleGoalOnIdle — which recomputes the predicate so a stale hold whose
-	// dependents already drained still kicks — and cleared by SetGoal/ClearGoal
-	// (a retarget voids a pending hold). Guarded by s.mu.
+	// dependents already drained still kicks — and cleared on every turn entry
+	// and by SetGoal/ClearGoal. Guarded by s.mu.
 	goalDependentsHeld bool
 	// kickFunc, when set via SetKickFunc, lets an idle SetGoal start the goal
 	// loop immediately by feeding the first continuation prompt back into the
