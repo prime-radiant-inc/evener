@@ -65,14 +65,12 @@ func (h *onChangeHook) Fire() bool {
 }
 
 // FireOutside is the payload-less FireOutside of CommitHook: read the
-// callback, run release, then fire it when keep is true. The host must call
-// this while still holding the lock that guards registration.
-func (h *onChangeHook) FireOutside(keep bool, release func()) bool {
+// callback, run release, then fire it when one is registered. The host must
+// call this while still holding the lock that guards registration.
+func (h *onChangeHook) FireOutside(release func()) {
 	fn := h.fn
 	release()
-	if keep && fn != nil {
+	if fn != nil {
 		fn()
-		return true
 	}
-	return false
 }

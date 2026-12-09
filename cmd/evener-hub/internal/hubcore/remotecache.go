@@ -89,7 +89,7 @@ func (c *RemoteThreadCache) Store(snapshot RemoteThreadSnapshot, sourceGeneratio
 	}
 	snapshot.Generation = c.snapshot.Generation + 1
 	c.snapshot = cloneRemoteThreadSnapshot(snapshot)
-	c.hook.FireOutside(true, c.mu.Unlock)
+	c.hook.FireOutside(c.mu.Unlock)
 }
 
 // RegisterSource records sourceID's registration and assigns it the next
@@ -183,7 +183,7 @@ func (c *RemoteThreadCache) RemoveSource(sourceID string) {
 	}
 	snapshot.Generation = c.snapshot.Generation + 1
 	c.snapshot = cloneRemoteThreadSnapshot(snapshot)
-	c.hook.FireOutside(true, c.mu.Unlock)
+	c.hook.FireOutside(c.mu.Unlock)
 }
 
 // withoutStaleSources strips every stale source's rows and per-source entry

@@ -107,27 +107,8 @@ func TestOnChangeHookFireOutsideReleasesThenFires(t *testing.T) {
 		}
 	})
 
-	if !hook.FireOutside(true, func() { released = true }) {
-		t.Error("FireOutside with registration reported false")
-	}
+	hook.FireOutside(func() { released = true })
 	if !released {
 		t.Error("release did not run")
-	}
-}
-
-func TestOnChangeHookFireOutsideSkipsWhenKeepFalse(t *testing.T) {
-	t.Parallel()
-	var hook onChangeHook
-	fired, released := false, false
-	hook.Set(func() { fired = true })
-
-	if hook.FireOutside(false, func() { released = true }) {
-		t.Error("FireOutside with keep=false reported true")
-	}
-	if !released {
-		t.Error("keep=false skipped release")
-	}
-	if fired {
-		t.Error("keep=false fired the callback")
 	}
 }
