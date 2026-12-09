@@ -199,6 +199,14 @@ func openRootWithRetiredChild(t *testing.T, f hubRelayProgressFixture, backgroun
 		}
 		consumers = append(consumers, background)
 	}
+	// The child's read releases its relay command only after the response is
+	// handed off; the unsubscribe must land on an idle route. A departure
+	// consumed while the command is still held is spent — the closed
+	// departure channel is re-read as a fresh open one, and nothing
+	// re-announces a departure that already happened — so retirement would
+	// wait for the idle tick, which the fixture's deadline cannot cover at
+	// the production interval.
+	awaitActivityRelayCondition(ctx, t, func() bool { return f.relays.relayCommandCount(childRef) == 0 }, "child read command release")
 	if _, err := child.ThreadUnsubscribe(ctx, appwire.ThreadUnsubscribeParams{Ref: childRef}); err != nil {
 		t.Fatal(err)
 	}
