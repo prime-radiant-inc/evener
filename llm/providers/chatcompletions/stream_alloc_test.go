@@ -4,23 +4,25 @@ import (
 	"testing"
 )
 
-// Bounds are derived from the pre-fix measurement minus the payload copies:
-// see the test's doc comment. Calibrated on the pre-fix tree, so the test
-// fails there and passes only when the copies are gone.
+// Each bound is one below the count its payload copy adds, so the pins fail
+// while that copy exists.
 const (
 	streamDoneAllocBound    = 52
 	streamChunkedAllocBound = 350
 )
 
 // TestStreamEventDataIsNotCopied pins the per-event data path's allocation
-// cost. The decoder used to copy every frame's payload into a Go string before
-// the [DONE] sentinel compare and then back into []byte for each unmarshal, so
-// the hot loop paid two payload copies per chunk and one for the sentinel
-// frame. The bounds sit just under the pre-fix cost: restoring any of those
-// copies pushes the count over.
+// cost. The sentinel compare, the chunk unmarshal, and the in-band error
+// unmarshal all read the frame's bytes directly, so the hot loop's per-chunk
+// and per-sentinel cost is the JSON decode alone. The bounds sit just under
+// the cost the payload copies would add: restoring any of those copies pushes
+// the count over.
 //
 // Not parallel: testing.AllocsPerRun must not run beside other tests.
 func TestStreamEventDataIsNotCopied(t *testing.T) {
+	if raceDetectorEnabled {
+		t.Skip("race instrumentation adds allocations of its own, so counts under -race do not represent the copy being pinned")
+	}
 	done := []byte("data: [DONE]\n\n")
 	var doneErr error
 	doneAllocs := testing.AllocsPerRun(20, func() {
