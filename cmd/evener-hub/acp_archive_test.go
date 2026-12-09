@@ -90,7 +90,7 @@ func TestSavedACPReadResolvesOwnerDespiteStaleIndex(t *testing.T) {
 	entry, _ := cfg.Past.Find(id)
 	stale := entry.Row()
 	stale.ACPHarness = "stale"
-	thread, err := pastEntryThread(t.Context(), cfg, entry, false)
+	thread, err := pastEntryThread(t.Context(), cfg, entry, pastThreadMeta(t, entry), false)
 	if err != nil || thread.Evener.Harness != "fixture" {
 		t.Fatalf("saved read harness=%q, err=%v", thread.Evener.Harness, err)
 	}

@@ -216,7 +216,7 @@ func TestPastThreadRead_FailureCountIsIndependentOfTheTurnWindow(t *testing.T) {
 func TestPastEntryThread_DoesNotDeriveTheFailureCountOnTheListSweepPath(t *testing.T) {
 	cfg, entry := seedPastSessionWithShellExits(t, 0, []shellRound{{isError: true}, {isError: true}})
 
-	thread, err := pastEntryThread(context.Background(), cfg, entry, false)
+	thread, err := pastEntryThread(context.Background(), cfg, entry, pastThreadMeta(t, entry), false)
 	if err != nil {
 		t.Fatalf("pastEntryThread: %v", err)
 	}
@@ -230,13 +230,13 @@ func TestPastThreadListDoesNotDiscoverSkills(t *testing.T) {
 	cfg, entry := seedPastSessionWithSkillFixtures(t)
 	var calls int
 	previous := discoverPastThreadSkillCatalog
-	discoverPastThreadSkillCatalog = func(hubcore.PastEntry) pastThreadSkillCatalog {
+	discoverPastThreadSkillCatalog = func(schema.SessionMeta) pastThreadSkillCatalog {
 		calls++
 		return pastThreadSkillCatalog{Skills: []appwire.EvenerSkillInfo{{Name: "unexpected"}}}
 	}
 	t.Cleanup(func() { discoverPastThreadSkillCatalog = previous })
 
-	if _, err := pastEntryThread(context.Background(), cfg, entry, false); err != nil {
+	if _, err := pastEntryThread(context.Background(), cfg, entry, pastThreadMeta(t, entry), false); err != nil {
 		t.Fatal(err)
 	}
 	sources := appsource.NewRegistry()
@@ -257,7 +257,7 @@ func TestPastThreadTurnsListDoesNotDiscoverSkills(t *testing.T) {
 	cfg, entry := seedPastSessionWithSkillFixtures(t)
 	var calls int
 	previous := discoverPastThreadSkillCatalog
-	discoverPastThreadSkillCatalog = func(hubcore.PastEntry) pastThreadSkillCatalog {
+	discoverPastThreadSkillCatalog = func(schema.SessionMeta) pastThreadSkillCatalog {
 		calls++
 		return pastThreadSkillCatalog{Skills: []appwire.EvenerSkillInfo{{Name: "unexpected"}}}
 	}
@@ -276,7 +276,7 @@ func TestMergePastThreadForReadKeepsLiveDiagnostics(t *testing.T) {
 	cfg, entry := seedPastSessionWithSkillFixtures(t)
 	var calls int
 	previous := discoverPastThreadSkillCatalog
-	discoverPastThreadSkillCatalog = func(hubcore.PastEntry) pastThreadSkillCatalog {
+	discoverPastThreadSkillCatalog = func(schema.SessionMeta) pastThreadSkillCatalog {
 		calls++
 		return pastThreadSkillCatalog{Skills: []appwire.EvenerSkillInfo{{Name: "unexpected"}}}
 	}

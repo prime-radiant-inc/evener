@@ -93,7 +93,7 @@ func TestPastThreadReadProjectsPersistedGoal(t *testing.T) {
 		meta.Goal = &schema.GoalSnapshot{Objective: "past goal objective", Status: "active", Iterations: 2}
 	})
 
-	thread, err := pastEntryThread(context.Background(), cfg, entry, false)
+	thread, err := pastEntryThread(context.Background(), cfg, entry, pastThreadMeta(t, entry), false)
 	if err != nil {
 		t.Fatalf("pastEntryThread: %v", err)
 	}

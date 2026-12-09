@@ -178,7 +178,7 @@ func TestPendingLaunchKeepsPastSessionReadAndListServing(t *testing.T) {
 	if entry.Row().ID == "" {
 		t.Fatal("past index did not index the session")
 	}
-	thread, err := pastEntryThread(t.Context(), cfg, entry, false)
+	thread, err := pastEntryThread(t.Context(), cfg, entry, pastThreadMeta(t, entry), false)
 	if err != nil {
 		t.Fatalf("thread/read of a restoring session failed: %v", err)
 	}

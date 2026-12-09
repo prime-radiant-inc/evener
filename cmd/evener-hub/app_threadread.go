@@ -110,16 +110,23 @@ func pastThreadForRead(ctx context.Context, cfg hubcore.WebConfig, params appwir
 	if !ok {
 		return appwire.Thread{}, false, nil
 	}
-	thread, err := pastEntryThread(ctx, cfg, entry, params.IncludeTurns)
+	// One read, one revision: the summary projection, skill catalog, and
+	// derived-totals cut all consume the meta decoded here instead of each
+	// re-reading the same file mid-request.
+	meta, err := entry.MetaFor()
+	if err != nil {
+		return appwire.Thread{}, true, err
+	}
+	thread, err := pastEntryThread(ctx, cfg, entry, meta, params.IncludeTurns)
 	if err != nil {
 		return thread, true, err
 	}
-	thread = attachPastThreadSkillCatalog(entry, thread)
+	thread = attachPastThreadSkillCatalog(meta, thread)
 	// One thread, one transcript: this path can afford the full-transcript
 	// scans the per-entry list sweeps cannot (see stampDerivedTotals).
 	// One combined scan answers both figures; two separate ones would read and
 	// decode the same immutable bytes twice.
-	return stampDerivedTotals(cfg, entry, thread), true, nil
+	return stampDerivedTotals(cfg, entry, meta, thread), true, nil
 }
 
 // afterSavedSubscriptionCapture lets tests hold a saved read between its
@@ -385,7 +392,7 @@ func pastThreadTurnsListOwned(
 	}
 	if params.TurnWindow != nil {
 		loaded, _, err := resolveTranscriptWindowContinuation(ctx, params, itemLimit, func(ctx context.Context, selector *appwire.ThreadTurnWindow) (transcriptWindowLoadedRange, error) {
-			page, loadErr := pastEntryTurnWindowItems(ctx, entry, *selector, false, params.Ref)
+			page, loadErr := pastEntryTurnWindowItems(ctx, entry, *selector, false, 0, params.Ref)
 			if loadErr != nil {
 				return transcriptWindowLoadedRange{}, loadErr
 			}
@@ -473,7 +480,13 @@ func pastEntryItemReadResponseOwned(
 		return appwire.ThreadReadResponse{}, true, err
 	}
 	fullDiagnostics := params.ItemsView != appwire.ItemsViewOutline
-	thread, err := projectPastEntryThread(ctx, cfg, entry, pastEntryThreadProjection{
+	// One read, one revision: the projection, skill catalog, page totals, and
+	// derived stamps all consume the meta decoded here.
+	meta, err := entry.MetaFor()
+	if err != nil {
+		return appwire.ThreadReadResponse{}, true, err
+	}
+	thread, err := projectPastEntryThread(ctx, cfg, entry, meta, pastEntryThreadProjection{
 		turns:       false,
 		tasks:       true,
 		diagnostics: fullDiagnostics,
@@ -482,7 +495,7 @@ func pastEntryItemReadResponseOwned(
 	if err != nil {
 		return appwire.ThreadReadResponse{}, true, err
 	}
-	thread = attachPastThreadSkills(entry, thread, fullDiagnostics)
+	thread = attachPastThreadSkills(meta, thread, fullDiagnostics)
 	if query := params.AnswerContinuation; query != nil {
 		verdict := appwire.AnswerContinuationVerdict{AncestorTurnID: query.AncestorTurnID, CandidateTurnID: query.CandidateTurnID}
 		var snapshot appwire.SnapshotIdentity
@@ -506,15 +519,15 @@ func pastEntryItemReadResponseOwned(
 	}
 	if !params.IncludeTurns {
 		if appwire.HistoryServingFactsRequested(ctx) {
-			page, err := pastEntryLatestItems(ctx, entry, "", 1, nil, false, params.Ref)
+			page, err := pastEntryLatestItems(ctx, entry, "", 1, nil, false, 0, params.Ref)
 			if err != nil {
 				return appwire.ThreadReadResponse{}, true, err
 			}
 			thread.Evener.LatestExecutionTurnID = page.LatestExecutionTurnID
-			return appwire.ThreadReadResponse{Thread: stampDerivedTotals(cfg, entry, thread), RequestGeneration: params.RequestGeneration, BootGeneration: appwire.DaemonlessBootGeneration, ServingFacts: savedServingFacts(page.AsOf)}, true, nil
+			return appwire.ThreadReadResponse{Thread: stampDerivedTotals(cfg, entry, meta, thread), RequestGeneration: params.RequestGeneration, BootGeneration: appwire.DaemonlessBootGeneration, ServingFacts: savedServingFacts(page.AsOf)}, true, nil
 		}
 		return appwire.ThreadReadResponse{
-			Thread:            stampDerivedTotals(cfg, entry, thread),
+			Thread:            stampDerivedTotals(cfg, entry, meta, thread),
 			RequestGeneration: params.RequestGeneration,
 			BootGeneration:    appwire.DaemonlessBootGeneration,
 		}, true, nil
@@ -526,13 +539,13 @@ func pastEntryItemReadResponseOwned(
 		return appwire.ThreadReadResponse{}, true, err
 	}
 	if params.ItemsView == appwire.ItemsViewOutline {
-		return pastEntryOutlineReadResponse(ctx, cfg, params, entry, thread, itemLimit)
+		return pastEntryOutlineReadResponse(ctx, cfg, params, entry, meta, thread, itemLimit)
 	}
 	var page pastItemPage
 	if params.TurnWindow != nil {
-		page, err = pastEntryTurnWindowItems(ctx, entry, *params.TurnWindow, true, params.Ref)
+		page, err = pastEntryTurnWindowItems(ctx, entry, *params.TurnWindow, true, meta.DivergenceTurn, params.Ref)
 	} else {
-		page, err = pastEntryLatestItems(ctx, entry, params.ItemsView, itemLimit, params.HeldSnapshot, true, params.Ref)
+		page, err = pastEntryLatestItems(ctx, entry, params.ItemsView, itemLimit, params.HeldSnapshot, true, meta.DivergenceTurn, params.Ref)
 	}
 	if err != nil {
 		return appwire.ThreadReadResponse{}, true, err
@@ -556,7 +569,7 @@ func pastEntryItemReadResponseOwned(
 			return packThreadReadWindowItemCandidates(candidates, func(response appwire.ThreadReadResponse) (appwire.ThreadReadResponse, error) {
 				thread.Turns = response.Thread.Turns
 				stampPastTurnCosts(pastEntryCost(cfg, entry), thread.Turns)
-				thread = stampDerivedTotalsWith(cfg, entry, thread, page.Derived)
+				thread = stampDerivedTotalsWith(cfg, entry, meta, thread, page.Derived)
 				response.Thread = thread
 				response.LatestExecutionTurnID = page.LatestExecutionTurnID
 				return response, nil
@@ -574,7 +587,7 @@ func pastEntryItemReadResponseOwned(
 	}
 	packed, packErr := pack(page.candidateResult(), func(response appwire.ThreadReadResponse) (appwire.ThreadReadResponse, error) {
 		thread.Turns = response.Thread.Turns
-		thread = stampDerivedTotalsWith(cfg, entry, thread, page.Derived)
+		thread = stampDerivedTotalsWith(cfg, entry, meta, thread, page.Derived)
 		response.Thread = thread
 		response.LatestExecutionTurnID = page.LatestExecutionTurnID
 		return response, nil
@@ -599,15 +612,16 @@ func pastEntryOutlineReadResponse(
 	cfg hubcore.WebConfig,
 	params appwire.ThreadReadParams,
 	entry hubcore.PastEntry,
+	meta schema.SessionMeta,
 	thread appwire.Thread,
 	itemLimit int,
 ) (appwire.ThreadReadResponse, bool, error) {
-	page, err := pastEntryOutlineItems(ctx, entry, itemLimit, params.HeldSnapshot, true, params.Ref)
+	page, err := pastEntryOutlineItems(ctx, entry, itemLimit, params.HeldSnapshot, true, meta.DivergenceTurn, params.Ref)
 	if err != nil {
 		return appwire.ThreadReadResponse{}, true, err
 	}
 	thread.Turns = nil
-	thread = stampDerivedTotalsWith(cfg, entry, thread, page.Derived)
+	thread = stampDerivedTotalsWith(cfg, entry, meta, thread, page.Derived)
 	if page.DeltaOnly {
 		response := stampSavedOutlineRead(appwire.ThreadReadResponse{Thread: thread}, page, params)
 		response.Changes = pastHistoryChanges(cfg, entry, page.Changes, nil)
@@ -615,7 +629,7 @@ func pastEntryOutlineReadResponse(
 	}
 	packed, packErr := packThreadReadItemCandidatesWithOptions(page.candidateResult(), func(response appwire.ThreadReadResponse) (appwire.ThreadReadResponse, error) {
 		thread.Turns = response.Thread.Turns
-		thread = stampDerivedTotalsWith(cfg, entry, thread, page.Derived)
+		thread = stampDerivedTotalsWith(cfg, entry, meta, thread, page.Derived)
 		response.Thread = thread
 		response.LatestExecutionTurnID = page.LatestExecutionTurnID
 		return response, nil
@@ -949,7 +963,7 @@ func answerPastTranscriptIndexError(entry hubcore.PastEntry, err error) error {
 // snapshot of the same incarnation, what changed since it. Only a caller that
 // returns the session totals (thread/read) asks for them with includeTotals; a
 // history page discards them and must not pay to derive them.
-func pastEntryLatestItems(ctx context.Context, entry hubcore.PastEntry, itemsView string, limit int, held *appwire.SnapshotIdentity, includeTotals bool, requestRef string) (pastItemPage, error) {
+func pastEntryLatestItems(ctx context.Context, entry hubcore.PastEntry, itemsView string, limit int, held *appwire.SnapshotIdentity, includeTotals bool, divergenceTurn int, requestRef string) (pastItemPage, error) {
 	var page pastItemPage
 	err := withPastServingView(ctx, entry, func(index pastTranscriptView, asOf string) error {
 		var window transcriptindex.Window
@@ -972,7 +986,7 @@ func pastEntryLatestItems(ctx context.Context, entry hubcore.PastEntry, itemsVie
 		page = pastItemPageFromWindow(entry, window, requestRef)
 		page.AsOf = asOf
 		if includeTotals {
-			page.Derived = pastIndexDerivedTotals(index, entry)
+			page.Derived = pastIndexDerivedTotals(index, divergenceTurn)
 		}
 		page.Changes = changes
 		return nil
@@ -980,7 +994,7 @@ func pastEntryLatestItems(ctx context.Context, entry hubcore.PastEntry, itemsVie
 	return page, err
 }
 
-func pastEntryTurnWindowItems(ctx context.Context, entry hubcore.PastEntry, selector appwire.ThreadTurnWindow, includeTotals bool, requestRef string) (pastItemPage, error) {
+func pastEntryTurnWindowItems(ctx context.Context, entry hubcore.PastEntry, selector appwire.ThreadTurnWindow, includeTotals bool, divergenceTurn int, requestRef string) (pastItemPage, error) {
 	var page pastItemPage
 	err := withPastServingView(ctx, entry, func(index pastTranscriptView, asOf string) error {
 		resolved, err := index.ResolveTurnWindow(selector)
@@ -1004,7 +1018,7 @@ func pastEntryTurnWindowItems(ctx context.Context, entry hubcore.PastEntry, sele
 		}
 		page.AsOf = asOf
 		if includeTotals {
-			page.Derived = pastIndexDerivedTotals(index, entry)
+			page.Derived = pastIndexDerivedTotals(index, divergenceTurn)
 		}
 		return nil
 	})
@@ -1014,7 +1028,7 @@ func pastEntryTurnWindowItems(ctx context.Context, entry hubcore.PastEntry, sele
 // pastEntryOutlineItems reads one outline page, or the delta since held when
 // the index can still answer it. A held snapshot that cannot be resumed by the
 // same incarnation yields a replacing window in the same round trip.
-func pastEntryOutlineItems(ctx context.Context, entry hubcore.PastEntry, limit int, held *appwire.SnapshotIdentity, includeTotals bool, requestRef string) (pastItemPage, error) {
+func pastEntryOutlineItems(ctx context.Context, entry hubcore.PastEntry, limit int, held *appwire.SnapshotIdentity, includeTotals bool, divergenceTurn int, requestRef string) (pastItemPage, error) {
 	var page pastItemPage
 	err := withPastServingView(ctx, entry, func(index pastTranscriptView, asOf string) error {
 		latest, err := index.Latest(1)
@@ -1033,7 +1047,7 @@ func pastEntryOutlineItems(ctx context.Context, entry hubcore.PastEntry, limit i
 				page.DeltaOnly = true
 				page.AsOf = asOf
 				if includeTotals {
-					page.Derived = pastIndexDerivedTotals(index, entry)
+					page.Derived = pastIndexDerivedTotals(index, divergenceTurn)
 				}
 				return nil
 			}
@@ -1046,7 +1060,7 @@ func pastEntryOutlineItems(ctx context.Context, entry hubcore.PastEntry, limit i
 		page.ReplacedHeldHistory = held != nil
 		page.AsOf = asOf
 		if includeTotals {
-			page.Derived = pastIndexDerivedTotals(index, entry)
+			page.Derived = pastIndexDerivedTotals(index, divergenceTurn)
 		}
 		return nil
 	})
@@ -1055,13 +1069,11 @@ func pastEntryOutlineItems(ctx context.Context, entry hubcore.PastEntry, limit i
 
 // pastIndexDerivedTotals reads the session's own-span totals from the index, or
 // nil when the index cannot answer them (a quarantined line), leaving the
-// caller to fall back to the transcript scan.
-func pastIndexDerivedTotals(index pastTranscriptView, entry hubcore.PastEntry) *pastDerivedTotals {
-	meta, err := entry.MetaFor()
-	if err != nil {
-		return nil
-	}
-	usage, failures, err := index.DerivedTotals(meta.DivergenceTurn)
+// caller to fall back to the transcript scan. The divergence cut comes from
+// the revision the calling read already decoded, so the totals answer the
+// same revision the summary and skills served.
+func pastIndexDerivedTotals(index pastTranscriptView, divergenceTurn int) *pastDerivedTotals {
+	usage, failures, err := index.DerivedTotals(divergenceTurn)
 	if err != nil {
 		return nil
 	}
@@ -1076,7 +1088,7 @@ func pastIndexDerivedTotals(index pastTranscriptView, entry hubcore.PastEntry) *
 func pastEntryPageItems(ctx context.Context, entry hubcore.PastEntry, params appwire.ThreadTurnsListParams, limit int) (pastItemPage, error) {
 	if params.Cursor == "" && params.Before == nil {
 		if params.ItemsView != appwire.ItemsViewOutline {
-			return pastEntryLatestItems(ctx, entry, params.ItemsView, limit, nil, false, params.Ref)
+			return pastEntryLatestItems(ctx, entry, params.ItemsView, limit, nil, false, 0, params.Ref)
 		}
 		var page pastItemPage
 		err := withPastServingView(ctx, entry, func(index pastTranscriptView, asOf string) error {
@@ -1268,7 +1280,11 @@ func mergePastThreadForRead(ctx context.Context, cfg hubcore.WebConfig, params a
 	// fallback for a live source that returned none; the metadata merged below
 	// does not use pastThreadForRead's full-transcript usage or failure scans.
 	fullDiagnostics := params.ItemsView != appwire.ItemsViewOutline
-	past, err := projectPastEntryThread(ctx, cfg, entry, pastEntryThreadProjection{
+	meta, err := entry.MetaFor()
+	if err != nil {
+		return appwire.Thread{}, err
+	}
+	past, err := projectPastEntryThread(ctx, cfg, entry, meta, pastEntryThreadProjection{
 		turns:       includePastTurns,
 		tasks:       live.Evener.Tasks == nil,
 		diagnostics: live.Evener.Diagnostics == nil && fullDiagnostics,
@@ -1277,7 +1293,7 @@ func mergePastThreadForRead(ctx context.Context, cfg hubcore.WebConfig, params a
 		return appwire.Thread{}, err
 	}
 	if live.Evener.Diagnostics == nil {
-		past = attachPastThreadSkills(entry, past, fullDiagnostics)
+		past = attachPastThreadSkills(meta, past, fullDiagnostics)
 	}
 	if live.ID == "" {
 		live.ID = past.ID
@@ -1371,11 +1387,7 @@ func pastThreadSkillAvailability(meta schema.SessionMeta) skill.SessionAvailabil
 	}
 }
 
-func discoverPastThreadSkills(entry hubcore.PastEntry) pastThreadSkillCatalog {
-	meta, err := entry.MetaFor()
-	if err != nil {
-		return pastThreadSkillCatalog{}
-	}
+func discoverPastThreadSkills(meta schema.SessionMeta) pastThreadSkillCatalog {
 	home, _ := os.UserHomeDir()
 	sources, pluginDiagnostics := plugin.SkillSources(meta.Config.PluginDirs)
 	var env execenv.ExecutionEnvironment
@@ -1429,15 +1441,15 @@ func pastThreadSkillDiagnostic(d skill.Diagnostic) appwire.EvenerSkillDiagnostic
 	}
 }
 
-func attachPastThreadSkillCatalog(entry hubcore.PastEntry, thread appwire.Thread) appwire.Thread {
-	return attachPastThreadSkills(entry, thread, true)
+func attachPastThreadSkillCatalog(meta schema.SessionMeta, thread appwire.Thread) appwire.Thread {
+	return attachPastThreadSkills(meta, thread, true)
 }
 
-func attachPastThreadSkills(entry hubcore.PastEntry, thread appwire.Thread, includeDiagnostics bool) appwire.Thread {
+func attachPastThreadSkills(meta schema.SessionMeta, thread appwire.Thread, includeDiagnostics bool) appwire.Thread {
 	if thread.Evener.Harness != "" {
 		return thread
 	}
-	catalog := discoverPastThreadSkillCatalog(entry)
+	catalog := discoverPastThreadSkillCatalog(meta)
 	var diagnostics []appwire.EvenerSkillDiagnostic
 	if includeDiagnostics {
 		diagnostics = catalog.Diagnostics
@@ -2129,8 +2141,8 @@ func pastEntryThreadSummary(ctx context.Context, cfg hubcore.WebConfig, entry hu
 	return thread, nil
 }
 
-func pastEntryThread(ctx context.Context, cfg hubcore.WebConfig, entry hubcore.PastEntry, includeTurns bool) (appwire.Thread, error) {
-	return projectPastEntryThread(ctx, cfg, entry, pastEntryThreadProjection{turns: includeTurns, tasks: true, diagnostics: true, projects: true})
+func pastEntryThread(ctx context.Context, cfg hubcore.WebConfig, entry hubcore.PastEntry, meta schema.SessionMeta, includeTurns bool) (appwire.Thread, error) {
+	return projectPastEntryThread(ctx, cfg, entry, meta, pastEntryThreadProjection{turns: includeTurns, tasks: true, diagnostics: true, projects: true})
 }
 
 // A live merge requests only missing fields. In particular, reconstructing
@@ -2148,11 +2160,7 @@ type pastEntryThreadProjection struct {
 	projects bool
 }
 
-func projectPastEntryThread(ctx context.Context, cfg hubcore.WebConfig, entry hubcore.PastEntry, projection pastEntryThreadProjection) (appwire.Thread, error) {
-	meta, err := entry.MetaFor()
-	if err != nil {
-		return appwire.Thread{}, err
-	}
+func projectPastEntryThread(ctx context.Context, cfg hubcore.WebConfig, entry hubcore.PastEntry, meta schema.SessionMeta, projection pastEntryThreadProjection) (appwire.Thread, error) {
 	thread, err := pastEntryThreadSummary(ctx, cfg, entry, meta, savedACPHarness)
 	if err != nil {
 		return appwire.Thread{}, err
@@ -2331,8 +2339,8 @@ var pastTranscriptCache = apptranscript.NewTurnCache()
 // renders an absent total as nothing rather than "↑0 ↓0" and an absent count as
 // nothing rather than "clean", and a missing figure is no reason to fail the
 // whole thread projection.
-func stampDerivedTotals(cfg hubcore.WebConfig, entry hubcore.PastEntry, thread appwire.Thread) appwire.Thread {
-	return stampDerivedTotalsWith(cfg, entry, thread, nil)
+func stampDerivedTotals(cfg hubcore.WebConfig, entry hubcore.PastEntry, meta schema.SessionMeta, thread appwire.Thread) appwire.Thread {
+	return stampDerivedTotalsWith(cfg, entry, meta, thread, nil)
 }
 
 // pastDerivedTotalsScan is the transcript-scan fallback for a read that holds no
@@ -2347,17 +2355,14 @@ var pastDerivedTotalsScan = func(path string, fromEntryOrdinal int) (*appwire.Ev
 // runs; the precedence is the one the scan path has always held — a meta
 // cumulative usage wins over a derived one, and the failure count is always
 // stamped. With no derived answer it falls back to the transcript scan exactly
-// as before.
-func stampDerivedTotalsWith(cfg hubcore.WebConfig, entry hubcore.PastEntry, thread appwire.Thread, derived *pastDerivedTotals) appwire.Thread {
+// as before. The meta (and its divergence cut) is the revision the calling read
+// already decoded, so every figure answers the same revision.
+func stampDerivedTotalsWith(cfg hubcore.WebConfig, entry hubcore.PastEntry, meta schema.SessionMeta, thread appwire.Thread, derived *pastDerivedTotals) appwire.Thread {
 	if derived != nil {
 		return stampTotals(cfg, entry, thread, derived.usage, derived.failures)
 	}
 	if thread.Evener.Usage != nil {
-		return stampDerivedFailureCount(entry, thread)
-	}
-	meta, err := entry.MetaFor()
-	if err != nil {
-		return thread
+		return stampDerivedFailureCount(entry, meta, thread)
 	}
 	total, failures, err := pastDerivedTotalsScan(pastTranscriptPath(entry), meta.DivergenceTurn)
 	if err != nil {
@@ -2384,11 +2389,7 @@ func stampTotals(cfg hubcore.WebConfig, entry hubcore.PastEntry, thread appwire.
 // span for the failure count alone. The full rationale — why the count is
 // derived server-side, the divergence cut, error-means-absent — is stamped above
 // stampDerivedTotals.
-func stampDerivedFailureCount(entry hubcore.PastEntry, thread appwire.Thread) appwire.Thread {
-	meta, err := entry.MetaFor()
-	if err != nil {
-		return thread
-	}
+func stampDerivedFailureCount(entry hubcore.PastEntry, meta schema.SessionMeta, thread appwire.Thread) appwire.Thread {
 	count, err := pastTranscriptCache.FailedToolCallsFromFile(pastTranscriptPath(entry), transcript.DefaultMaxLineBytes, meta.DivergenceTurn)
 	if err != nil {
 		return thread

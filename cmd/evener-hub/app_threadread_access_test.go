@@ -23,7 +23,7 @@ func TestPastThreadReadCarriesThePersistedAccess(t *testing.T) {
 		meta.Config.SandboxNet = &networkOff
 	})
 
-	thread, err := pastEntryThread(context.Background(), cfg, entry, false)
+	thread, err := pastEntryThread(context.Background(), cfg, entry, pastThreadMeta(t, entry), false)
 	if err != nil {
 		t.Fatalf("pastEntryThread: %v", err)
 	}
@@ -36,7 +36,7 @@ func TestPastThreadReadCarriesThePersistedAccess(t *testing.T) {
 		meta.Config.Sandbox = ""
 		meta.Config.SandboxNet = nil
 	})
-	thread, err = pastEntryThread(context.Background(), cfg, entry, false)
+	thread, err = pastEntryThread(context.Background(), cfg, entry, pastThreadMeta(t, entry), false)
 	if err != nil {
 		t.Fatalf("pastEntryThread: %v", err)
 	}

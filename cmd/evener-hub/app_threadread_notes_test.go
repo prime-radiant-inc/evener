@@ -32,7 +32,7 @@ func TestPastThreadReadProjectsPersistedAgentNotesAndURLs(t *testing.T) {
 		}
 	})
 
-	thread, err := pastEntryThread(context.Background(), cfg, entry, false)
+	thread, err := pastEntryThread(context.Background(), cfg, entry, pastThreadMeta(t, entry), false)
 	if err != nil {
 		t.Fatalf("pastEntryThread: %v", err)
 	}
@@ -137,7 +137,7 @@ func TestPastThreadReadNotesAbsentWhenUnset(t *testing.T) {
 	if !ok {
 		t.Fatal("past entry not found")
 	}
-	thread, err := pastEntryThread(context.Background(), cfg, entry, false)
+	thread, err := pastEntryThread(context.Background(), cfg, entry, pastThreadMeta(t, entry), false)
 	if err != nil {
 		t.Fatalf("pastEntryThread: %v", err)
 	}
@@ -167,7 +167,7 @@ func TestPastThreadReadCanonicalHumanNote(t *testing.T) {
 			if err := os.WriteFile(path, data, 0600); err != nil {
 				t.Fatal(err)
 			}
-			thread, err := pastEntryThread(context.Background(), cfg, entry, false)
+			thread, err := pastEntryThread(context.Background(), cfg, entry, pastThreadMeta(t, entry), false)
 			if err != nil {
 				t.Fatal(err)
 			}

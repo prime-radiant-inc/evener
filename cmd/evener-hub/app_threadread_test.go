@@ -196,7 +196,7 @@ func TestPastThreadSkillCatalogLayerPrecedence(t *testing.T) {
 	t.Run("project overrides embedded", func(t *testing.T) {
 		workingDir := t.TempDir()
 		writeSkillFixture(t, filepath.Join(workingDir, "skills"), "doctoring-evener", "project wins")
-		got := discoverPastThreadSkills(pastEntryWithMeta(t, schema.SessionMeta{EnvInfo: schema.EnvironmentInfo{WorkingDir: workingDir}}))
+		got := discoverPastThreadSkillsForEntry(t, pastEntryWithMeta(t, schema.SessionMeta{EnvInfo: schema.EnvironmentInfo{WorkingDir: workingDir}}))
 		if description := skillDescription(got.Skills, "doctoring-evener"); description != "project wins" {
 			t.Fatalf("project-over-embedded description = %q", description)
 		}
@@ -206,7 +206,7 @@ func TestPastThreadSkillCatalogLayerPrecedence(t *testing.T) {
 		workingDir, extraDir := t.TempDir(), t.TempDir()
 		writeSkillFixture(t, filepath.Join(workingDir, "skills"), "layered-skill", "project value")
 		writeSkillFixture(t, extraDir, "layered-skill", "extra value")
-		got := discoverPastThreadSkills(pastEntryWithMeta(t, schema.SessionMeta{
+		got := discoverPastThreadSkillsForEntry(t, pastEntryWithMeta(t, schema.SessionMeta{
 			EnvInfo: schema.EnvironmentInfo{WorkingDir: workingDir}, Config: schema.ConfigSnapshot{SkillsDirs: []string{extraDir}},
 		}))
 		if description := skillDescription(got.Skills, "layered-skill"); description != "extra value" {
@@ -216,7 +216,7 @@ func TestPastThreadSkillCatalogLayerPrecedence(t *testing.T) {
 
 	t.Run("plugin metadata is canonical", func(t *testing.T) {
 		pluginDir := writeThreadSkillPlugin(t, t.TempDir(), "metadata-plugin", "plugin-skill", "plugin value")
-		got := discoverPastThreadSkills(pastEntryWithMeta(t, schema.SessionMeta{Config: schema.ConfigSnapshot{PluginDirs: []string{pluginDir}}}))
+		got := discoverPastThreadSkillsForEntry(t, pastEntryWithMeta(t, schema.SessionMeta{Config: schema.ConfigSnapshot{PluginDirs: []string{pluginDir}}}))
 		if description := skillDescription(got.Skills, "metadata-plugin:plugin-skill"); description != "plugin value" {
 			t.Fatalf("plugin description = %q", description)
 		}
@@ -231,7 +231,7 @@ func TestPastThreadSkillCatalogIncludesAutomaticUserSkills(t *testing.T) {
 	writeSkillFixture(t, filepath.Join(xdg, "evener", "skills"), "cold-user-skill", "user description")
 	writeSkillFixture(t, filepath.Join(xdg, "evener", "skills"), "doctoring-evener", "user override")
 
-	got := discoverPastThreadSkills(pastEntryWithMeta(t, schema.SessionMeta{
+	got := discoverPastThreadSkillsForEntry(t, pastEntryWithMeta(t, schema.SessionMeta{
 		EnvInfo: schema.EnvironmentInfo{WorkingDir: workingDir},
 	}))
 	if description := skillDescription(got.Skills, "cold-user-skill"); description != "user description" {
@@ -247,7 +247,7 @@ func TestPastThreadSkillCatalogUsesFirstDuplicatePlugin(t *testing.T) {
 	root := t.TempDir()
 	first := writeThreadSkillPlugin(t, root, "duplicate-plugin", "same-skill", "first value")
 	second := writeThreadSkillPlugin(t, root, "duplicate-plugin", "same-skill", "second value")
-	got := discoverPastThreadSkills(pastEntryWithMeta(t, schema.SessionMeta{Config: schema.ConfigSnapshot{PluginDirs: []string{first, second}}}))
+	got := discoverPastThreadSkillsForEntry(t, pastEntryWithMeta(t, schema.SessionMeta{Config: schema.ConfigSnapshot{PluginDirs: []string{first, second}}}))
 	if description := skillDescription(got.Skills, "duplicate-plugin:same-skill"); description != "first value" {
 		t.Fatalf("duplicate plugin description = %q, want first plugin value", description)
 	}
@@ -272,7 +272,7 @@ func TestPastThreadSkillCatalogUsesFirstManifestDuplicatePlugin(t *testing.T) {
 		t.Fatalf("startup duplicate selection = loaded=%+v skipped=%+v, want first manifest selected then skipped", loaded, skipped)
 	}
 
-	got := discoverPastThreadSkills(pastEntryWithMeta(t, schema.SessionMeta{Config: schema.ConfigSnapshot{
+	got := discoverPastThreadSkillsForEntry(t, pastEntryWithMeta(t, schema.SessionMeta{Config: schema.ConfigSnapshot{
 		PluginDirs: []string{first, second},
 	}}))
 	if description := skillDescription(got.Skills, "successful-duplicate:same-skill"); description != "broken first" {
@@ -302,7 +302,7 @@ func TestPastThreadSkillLoaderIgnoresMalformedPluginComponents(t *testing.T) {
 			if instance, err := plugin.Load(dir); err == nil && len(instance.SkippedComponents) == 0 {
 				t.Fatal("full plugin loader unexpectedly accepted malformed component")
 			}
-			got := discoverPastThreadSkills(pastEntryWithMeta(t, schema.SessionMeta{Config: schema.ConfigSnapshot{PluginDirs: []string{dir}}}))
+			got := discoverPastThreadSkillsForEntry(t, pastEntryWithMeta(t, schema.SessionMeta{Config: schema.ConfigSnapshot{PluginDirs: []string{dir}}}))
 			if description := skillDescription(got.Skills, "malformed-plugin:valid-skill"); description != "valid value" {
 				t.Fatalf("skill-only loader lost valid skill: description=%q catalog=%+v", description, got)
 			}
@@ -644,7 +644,7 @@ func TestPastEntryCostNeverMintsCommandCredential(t *testing.T) {
 
 func requirePastEntryThread(t testing.TB, cfg hubcore.WebConfig, entry hubcore.PastEntry, includeTurns bool) appwire.Thread {
 	t.Helper()
-	thread, err := pastEntryThread(context.Background(), cfg, entry, includeTurns)
+	thread, err := pastEntryThread(context.Background(), cfg, entry, pastThreadMeta(t, entry), includeTurns)
 	if err != nil {
 		t.Fatalf("pastEntryThread: %v", err)
 	}
@@ -664,7 +664,7 @@ func TestPastEntryThreadStampsInstanceID(t *testing.T) {
 	if !ok {
 		t.Fatal("past entry not found")
 	}
-	thread, err := pastEntryThread(context.Background(), cfg, entry, false)
+	thread, err := pastEntryThread(context.Background(), cfg, entry, pastThreadMeta(t, entry), false)
 	if err != nil {
 		t.Fatalf("pastEntryThread: %v", err)
 	}
@@ -1956,7 +1956,7 @@ func TestPastThreadSkillPortableFilteredWithoutCWD(t *testing.T) {
 	writeSkillFixture(t, filepath.Join(home, ".agents", "skills"), "portable-cold", "PORTABLE_COLD_1")
 	writeSkillFixture(t, extra, "configured-cold", "CONFIGURED_COLD_1")
 	writeSkillFile(t, filepath.Join(extra, "hidden", "SKILL.md"), "---\nname: hidden\ndescription: fixture\nuser-invocable: false\n---\nHIDDEN_1\n")
-	got := discoverPastThreadSkills(pastEntryWithMeta(t, schema.SessionMeta{Config: schema.ConfigSnapshot{SkillsDirs: []string{extra}}}))
+	got := discoverPastThreadSkillsForEntry(t, pastEntryWithMeta(t, schema.SessionMeta{Config: schema.ConfigSnapshot{SkillsDirs: []string{extra}}}))
 	if !hasSkill(got.Skills, "portable-cold") || !hasSkill(got.Skills, "configured-cold") || hasSkill(got.Skills, "hidden") {
 		t.Fatalf("cold catalog=%+v", got)
 	}
@@ -1976,7 +1976,7 @@ func isolateThreadSkillHome(t *testing.T) {
 // EvenerDiagnostics.SkillDiagnostics instead of discarding them.
 func TestDiscoverPastThreadSkillsCarriesDiagnostics(t *testing.T) {
 	_, entry := seedPastSessionWithSkillFixtures(t)
-	catalog := discoverPastThreadSkillCatalog(entry)
+	catalog := discoverPastThreadSkillCatalog(pastThreadMeta(t, entry))
 	if len(catalog.Skills) == 0 {
 		t.Fatal("expected the fixture's user-advertised skills")
 	}
@@ -1990,7 +1990,7 @@ func TestDiscoverPastThreadSkillsCarriesDiagnostics(t *testing.T) {
 		t.Fatalf("discovery diagnostics missing the doctoring-evener collision: %+v", catalog.Diagnostics)
 	}
 
-	thread := attachPastThreadSkillCatalog(entry, appwire.Thread{ID: entry.Row().ID})
+	thread := attachPastThreadSkillCatalog(pastThreadMeta(t, entry), appwire.Thread{ID: entry.Row().ID})
 	if thread.Evener.Diagnostics == nil || len(thread.Evener.Diagnostics.SkillDiagnostics) == 0 {
 		t.Fatalf("attach dropped the discovery diagnostics: %+v", thread.Evener.Diagnostics)
 	}
@@ -2009,7 +2009,7 @@ func TestDiscoverPastThreadSkillsCarriesPluginDiagnostics(t *testing.T) {
 	second := writeThreadSkillPlugin(t, root, "dup-plugin", "plugin-skill", "second")
 	missing := filepath.Join(root, "absent-plugin")
 	entry := pastEntryWithMeta(t, schema.SessionMeta{Config: schema.ConfigSnapshot{PluginDirs: []string{first, second, missing}}})
-	catalog := discoverPastThreadSkills(entry)
+	catalog := discoverPastThreadSkillCatalog(pastThreadMeta(t, entry))
 
 	var collision, unreadable bool
 	for _, d := range catalog.Diagnostics {
@@ -2168,7 +2168,7 @@ func TestPastEntryTurns_FlushesUnpairedCommunicate(t *testing.T) {
 	// Paged past-entry read already flushes internally (item-window path
 	// flushes), so it must also include the flushed agentMessage — proving
 	// full-read and paged-read parity.
-	page, err := pastEntryLatestItems(context.Background(), entry, "", 40, nil, false, "")
+	page, err := pastEntryLatestItems(context.Background(), entry, "", 40, nil, false, 0, "")
 	if err != nil {
 		t.Fatalf("pastEntryLatestItems: %v", err)
 	}

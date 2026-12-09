@@ -26,17 +26,17 @@ func TestPastThreadSkillCatalogHonorsSessionMemoryAvailability(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			entry := base
+			meta, err := entry.MetaFor()
+			if err != nil {
+				t.Fatal(err)
+			}
 			if tc.mutate != nil {
-				meta, err := entry.MetaFor()
-				if err != nil {
-					t.Fatal(err)
-				}
 				tc.mutate(&meta)
 				if err := schema.SaveSessionMeta(entry.StateDir, meta); err != nil {
 					t.Fatal(err)
 				}
 			}
-			catalog := discoverPastThreadSkills(entry)
+			catalog := discoverPastThreadSkills(meta)
 			if got := hasSkill(catalog.Skills, "gardening-memory"); got != tc.offered {
 				t.Fatalf("gardening-memory offered = %t, want %t; catalog = %+v", got, tc.offered, catalog.Skills)
 			}
@@ -57,7 +57,7 @@ func TestPastThreadSkillCatalogHonorsSessionMemoryAvailability(t *testing.T) {
 	if err := schema.SaveSessionMeta(denied.StateDir, deniedMeta); err != nil {
 		t.Fatal(err)
 	}
-	thread := attachPastThreadSkillCatalog(denied, appwire.Thread{ID: denied.Row().ID})
+	thread := attachPastThreadSkillCatalog(deniedMeta, appwire.Thread{ID: denied.Row().ID})
 	if thread.Evener.Diagnostics == nil || hasSkill(thread.Evener.Diagnostics.Skills, "gardening-memory") {
 		t.Fatalf("attached past-thread diagnostics still offer gardening-memory: %+v", thread.Evener.Diagnostics)
 	}

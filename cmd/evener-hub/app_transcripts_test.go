@@ -91,7 +91,7 @@ func TestHubTranscriptListPastFallbackDoesNotDiscoverSkills(t *testing.T) {
 	sources.Add(&pastFallbackRelaySource{readErr: appwire.SessionUnavailable("live source unavailable")})
 	var calls int
 	previous := discoverPastThreadSkillCatalog
-	discoverPastThreadSkillCatalog = func(hubcore.PastEntry) pastThreadSkillCatalog {
+	discoverPastThreadSkillCatalog = func(schema.SessionMeta) pastThreadSkillCatalog {
 		calls++
 		return pastThreadSkillCatalog{Skills: []appwire.EvenerSkillInfo{{Name: "unexpected"}}}
 	}

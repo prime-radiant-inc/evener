@@ -356,3 +356,27 @@ func TestFilteredLiveRowCostsNoDetailLoad(t *testing.T) {
 		t.Fatalf("returned row paid no detail load (all loads: %v)", loaded)
 	}
 }
+
+// A saved single-thread read decodes the session's meta.json exactly once:
+// the summary projection, the skill catalog, and the derived-totals cut all
+// share the one revision the read handler loaded.
+func TestSavedThreadReadLoadsTheMetaOnce(t *testing.T) {
+	root := t.TempDir()
+	stateDir := filepath.Join(root, "projects", "project-slim-read-0000000000")
+	savedID := hubtest.SessionID(t)
+	base := time.Unix(1700000000, 0).UTC()
+	seedPastJournal(t, stateDir, savedID, "", schema.SessionMeta{Name: "saved read", CreatedAt: base, UpdatedAt: base})
+	cfg := testWebConfig(t, hubcore.WebConfig{Past: newRebuiltPastIndex(t, filepath.Join(root, "projects", "*"))})
+	loaded := recordPastMetaLoads(t)
+
+	thread, ok, err := pastThreadForRead(context.Background(), cfg, appwire.ThreadReadParams{Ref: "local:" + savedID, IncludeTurns: true})
+	if err != nil || !ok {
+		t.Fatalf("saved read: ok=%v err=%v", ok, err)
+	}
+	if thread.ID != savedID {
+		t.Fatalf("read thread = %q, want %q", thread.ID, savedID)
+	}
+	if got := loaded[savedID]; got != 1 {
+		t.Fatalf("saved read decoded %s's meta %d times, want exactly 1: the summary, skill catalog, and totals cut share one load (all loads: %v)", savedID, got, loaded)
+	}
+}
