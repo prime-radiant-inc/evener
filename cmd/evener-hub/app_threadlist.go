@@ -471,13 +471,23 @@ func mergePastMetadataForList(ctx context.Context, cfg hubcore.WebConfig, source
 	if !ok {
 		return live, nil
 	}
-	past, err := pastEntryThreadForList(ctx, cfg, entry)
-	if err != nil {
-		if ctxErr := ctx.Err(); ctxErr != nil {
-			return appwire.Thread{}, ctxErr
-		}
-		return live, nil
+	if err := ctx.Err(); err != nil {
+		return appwire.Thread{}, err
 	}
+	// The merge copies only identity, title, timestamps, paths, and the harness
+	// label — everything pastRowThreadBase derives from the resident row. The
+	// full construction (persisted-note read, roster ownership walk, cost and
+	// reasoning facts, resume requirement, roots, capabilities) pays for fields
+	// the merge discards — the list-path twin of the read path's #4692
+	// projection — so the merge reads the base and only the saved-only leg
+	// keeps the full row.
+	row := entry.Row()
+	past := pastRowThreadBase(row)
+	// The label's error rides along as data — an unreadable marker still
+	// distinguishes a foreign archive, so the harness arm treats it like a
+	// label — exactly as the full construction does.
+	harness, markerErr := listedACPHarnessForRow(row, entry)
+	applyArchiveHarnessIdentity(harness, markerErr, &past)
 	if live.ID == "" {
 		live.ID = past.ID
 	}
