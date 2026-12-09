@@ -530,9 +530,43 @@ func TestBuildGoalProgressPromptStructureAndBounds(t *testing.T) {
 	if !strings.Contains(renderedHuge, "dir_11/") || !strings.Contains(renderedHuge, "result_sentinel_11_") {
 		t.Fatalf("oversized single batch must retain newest paired call and result, got:\n%s", renderedHuge)
 	}
+	// An oversized tool batch followed by a short communicate exchange must keep
+	// both the communicate reply AND the newest complete (call+result) pairs from
+	// the batch rather than dropping the whole batch.
+	hugeBatchThenReply := append(append([]schema.Turn(nil), hugeBatch...),
+		schema.Turn{
+			Kind: schema.TurnAssistant,
+			Message: llm.Message{
+				Role: llm.RoleAssistant,
+				Content: []llm.ContentPart{{
+					Kind:     llm.ContentToolCall,
+					ToolCall: &llm.ToolCallData{ID: "comm_tail", Name: "communicate", Arguments: json.RawMessage(`{"message":"final_reply_sentinel_77"}`)},
+				}},
+			},
+		},
+		schema.Turn{
+			Kind: schema.TurnToolResults,
+			Message: llm.Message{
+				Role: llm.RoleTool,
+				Content: []llm.ContentPart{{
+					Kind:       llm.ContentToolResult,
+					ToolResult: &llm.ToolResultData{ToolCallID: "comm_tail", Name: "communicate", Content: "accepted"},
+				}},
+			},
+		},
+	)
+	renderedHugeWithReply := renderGoalProgressHistory(hugeBatchThenReply, 900)
+	if len(renderedHugeWithReply) > 900 {
+		t.Fatalf("oversized batch + communicate exceeded budget: %d > 900", len(renderedHugeWithReply))
+	}
+	for _, want := range []string{"final_reply_sentinel_77", "dir_11/", "result_sentinel_11_"} {
+		if !strings.Contains(renderedHugeWithReply, want) {
+			t.Fatalf("oversized batch + short communicate missing %q, got:\n%s", want, renderedHugeWithReply)
+		}
+	}
 	renderedTiny := renderGoalProgressHistory(hugeBatch, 140)
-	if len(renderedTiny) > 140 || !strings.Contains(renderedTiny, "TOOL_CALL") || !strings.Contains(renderedTiny, "TOOL_RESULT") {
-		t.Fatalf("tiny budget must retain both call and result within 140 bytes, got (%d bytes):\n%s", len(renderedTiny), renderedTiny)
+	if len(renderedTiny) > 140 {
+		t.Fatalf("tiny budget exceeded 140 bytes: %d bytes", len(renderedTiny))
 	}
 
 	// Long pasted work plans (>4 KiB) must keep the full objective unclipped so
@@ -1919,6 +1953,93 @@ func TestGoalProgressClassifier_InterruptibleAndRespectsQueuedFollowUp(t *testin
 		}
 		if snap := goalSnapshot(t, sess); snap.Status != goal.StatusComplete {
 			t.Fatalf("goal status = %q, want complete (terminal completion during classifier must defer stale block)", snap.Status)
+		}
+	})
+
+	t.Run("direct delegate attention report during in-flight classifier defers stale stalled verdict", func(t *testing.T) {
+		t.Parallel()
+		evalStarted := make(chan struct{})
+		releaseEval := make(chan struct{})
+		var evalCall int
+		var secondEvalSawDelegate bool
+		evalAdapter := &blockingEvalAdapter{
+			name: "goal-eval",
+			onComplete: func(_ context.Context, req llm.Request) (llm.Response, error) {
+				evalCall++
+				if evalCall == 1 {
+					close(evalStarted)
+					<-releaseEval
+					return goalEvalResponse(goal.ProgressStalled, "missing root cause diagnosis", "", "missing_diagnosis"), nil
+				}
+				if strings.Contains(req.Messages[1].Text(), "DELEGATE_DIAGNOSIS_SENTINEL_42") {
+					secondEvalSawDelegate = true
+				}
+				return goalEvalResponse(goal.ProgressProgressing, "delegate supplied diagnosis", "", ""), nil
+			},
+		}
+		mainSteps := []func(llm.Request) llm.Response{
+			// EntryNotification turn presents the direct-delegate report before resumption.
+			func(llm.Request) llm.Response {
+				return agenttest.ToolCallResponse(communicateCall("c_da1", "reviewed delegate diagnosis"))
+			},
+			// Resumed continuation completes the goal after classifier #2 sees the report.
+			func(llm.Request) llm.Response {
+				return agenttest.ToolCallResponse(updateGoalCall("da_done", "complete"))
+			},
+			func(llm.Request) llm.Response {
+				return agenttest.ToolCallResponse(communicateCall("c_da2", "done"))
+			},
+		}
+		client := llm.NewClient()
+		client.Register(newFakeAdapter("openai", mainSteps...))
+		client.Register(evalAdapter)
+		profile := WithCheapModel(NewOpenAIProfile("gpt-5.2"), "goal-eval/model")
+		sess := newSession(t, withClient(client), withProfile(profile), withDir(t.TempDir()), withStateDir(t.TempDir()))
+		store := sess.getOrCreateGoalStore()
+		store.Set("fix bug with delegate investigation", time.Now())
+		store.RecordContinuation(false, time.Now())
+		store.ApplyProgressAssessment(goal.ProgressVerdict{
+			Status:        goal.ProgressStalled,
+			Evidence:      "missing root cause diagnosis",
+			NextStep:      "wait for delegate diagnosis",
+			ImpedimentKey: "missing_diagnosis",
+		}, time.Now())
+		store.RecordContinuation(false, time.Now())
+
+		tripCtx := tripwireCtx(t)
+		done := make(chan error, 1)
+		go func() {
+			_, err := sess.ProcessInputKind(tripCtx, "continue", nil, EntryContinuation)
+			done <- err
+		}()
+
+		select {
+		case <-evalStarted:
+		case <-tripCtx.Done():
+			t.Fatal("classifier call never started")
+		}
+		const attentionID = "delegate:dlg_investigator/delivery/1"
+		if _, err := sess.appendDelegateNotificationDurably(attentionID, `<delegate-notification delegate_id="dlg_investigator" kind="report">DELEGATE_DIAGNOSIS_SENTINEL_42</delegate-notification>`); err != nil {
+			t.Fatalf("appendDelegateNotificationDurably: %v", err)
+		}
+		if err := sess.armDelegateAttention(attentionID); err != nil {
+			t.Fatalf("armDelegateAttention: %v", err)
+		}
+		close(releaseEval)
+
+		select {
+		case err := <-done:
+			if err != nil {
+				t.Fatalf("ProcessInputKind: %v", err)
+			}
+		case <-tripCtx.Done():
+			t.Fatal("ProcessInputKind timed out")
+		}
+		if !secondEvalSawDelegate {
+			t.Fatal("second evaluation after delegate attention delivery did not see DELEGATE_DIAGNOSIS_SENTINEL_42")
+		}
+		if snap := goalSnapshot(t, sess); snap.Status != goal.StatusComplete {
+			t.Fatalf("goal status = %q, want complete (delegate report arriving during classifier must defer stale block)", snap.Status)
 		}
 	})
 

@@ -184,69 +184,6 @@ func buildGoalProgressPrompt(eval goal.EvalState, rt goalProgressRuntimeState, h
 	return b.String()
 }
 
-type goalProgressExchange struct {
-	header string
-	items  []string
-}
-
-func (ex goalProgressExchange) render() string {
-	if ex.header == "" {
-		return strings.Join(ex.items, "\n")
-	}
-	if len(ex.items) == 0 {
-		return ex.header
-	}
-	return ex.header + "\n" + strings.Join(ex.items, "\n")
-}
-
-func (ex goalProgressExchange) fitNewest(maxBytes int) string {
-	if maxBytes <= 0 {
-		return ""
-	}
-	if len(ex.items) == 0 {
-		return runetrim.Cut(ex.header, maxBytes)
-	}
-	var kept []string
-	used := 0
-	for _, item := range slices.Backward(ex.items) {
-		need := len(item)
-		if len(kept) > 0 {
-			need++
-		}
-		if used+need > maxBytes {
-			if len(kept) == 0 {
-				kept = append(kept, fitGoalProgressItem(item, maxBytes))
-			}
-			break
-		}
-		kept = append(kept, item)
-		used += need
-	}
-	if ex.header != "" && used+1+len(ex.header) <= maxBytes {
-		kept = append(kept, ex.header)
-	}
-	slices.Reverse(kept)
-	return strings.Join(kept, "\n")
-}
-
-func fitGoalProgressItem(item string, maxBytes int) string {
-	if len(item) <= maxBytes {
-		return item
-	}
-	callLine, resLine, hasPair := strings.Cut(item, "\n")
-	if !hasPair || maxBytes < 2 {
-		return runetrim.Cut(item, maxBytes)
-	}
-	avail := maxBytes - 1
-	callBudget := min(len(callLine), avail/2)
-	resBudget := avail - callBudget
-	if len(resLine) < resBudget {
-		resBudget = len(resLine)
-		callBudget = min(len(callLine), avail-resBudget)
-	}
-	return runetrim.Cut(callLine, callBudget) + "\n" + runetrim.Cut(resLine, resBudget)
-}
-
 func filterGoalProgressTurns(history []schema.Turn) []schema.Turn {
 	out := make([]schema.Turn, 0, len(history))
 	for _, t := range history {
@@ -259,21 +196,23 @@ func filterGoalProgressTurns(history []schema.Turn) []schema.Turn {
 }
 
 // renderGoalProgressHistory reuses expandHistory for tool-round, legacy
-// TurnTool, and deferred-steering order, groups each assistant message with all
-// of its following tool results into one exchange (omitting any leading
-// orphaned tool results whose call fell before the captured tail), and budgets
-// whole exchanges from newest to oldest within maxBytes.
+// TurnTool, and deferred-steering order, emits each conversation message and
+// matched (TOOL_CALL + TOOL_RESULT) pair as a single item (omitting leading
+// orphaned RoleTool messages whose assistant call fell outside the captured
+// tail), and budgets items in one newest-to-oldest pass within maxBytes. An
+// individually oversized item is omitted rather than split.
 func renderGoalProgressHistory(history []schema.Turn, maxBytes int) string {
+	if maxBytes <= 0 {
+		return ""
+	}
 	msgs := expandHistory(filterGoalProgressTurns(history), replayScope{})
-	var exchanges []goalProgressExchange
+	var items []string
 	for i := 0; i < len(msgs); {
 		m := msgs[i]
 		switch m.Role {
 		case llm.RoleUser:
 			if txt := strings.TrimSpace(m.Text()); txt != "" {
-				exchanges = append(exchanges, goalProgressExchange{
-					header: "USER: " + runetrim.Cut(txt, goalProgressMaxTextRunes),
-				})
+				items = append(items, "USER: "+runetrim.Cut(txt, goalProgressMaxTextRunes))
 			}
 			i++
 		case llm.RoleAssistant:
@@ -281,9 +220,7 @@ func renderGoalProgressHistory(history []schema.Turn, maxBytes int) string {
 			for j < len(msgs) && msgs[j].Role == llm.RoleTool {
 				j++
 			}
-			if ex := formatGoalProgressAssistantExchange(m, msgs[i+1:j]); ex.header != "" || len(ex.items) > 0 {
-				exchanges = append(exchanges, ex)
-			}
+			items = append(items, formatGoalProgressAssistantItems(m, msgs[i+1:j])...)
 			i = j
 		default:
 			// Leading RoleTool whose RoleAssistant fell outside the captured tail
@@ -294,32 +231,28 @@ func renderGoalProgressHistory(history []schema.Turn, maxBytes int) string {
 
 	var kept []string
 	used := 0
-	for _, ex := range slices.Backward(exchanges) {
-		entry := ex.render()
-		if entry == "" {
-			continue
-		}
-		need := len(entry)
+	for _, item := range slices.Backward(items) {
+		need := len(item)
 		if len(kept) > 0 {
-			need += 2
+			need++
 		}
 		if used+need > maxBytes {
-			if len(kept) == 0 && maxBytes > 0 {
-				kept = append(kept, ex.fitNewest(maxBytes))
+			if len(item) > maxBytes {
+				continue
 			}
 			break
 		}
-		kept = append(kept, entry)
+		kept = append(kept, item)
 		used += need
 	}
 	slices.Reverse(kept)
-	return strings.Join(kept, "\n\n")
+	return strings.Join(kept, "\n")
 }
 
-func formatGoalProgressAssistantExchange(asst llm.Message, toolMsgs []llm.Message) goalProgressExchange {
-	var ex goalProgressExchange
+func formatGoalProgressAssistantItems(asst llm.Message, toolMsgs []llm.Message) []string {
+	var items []string
 	if txt := strings.TrimSpace(asst.Text()); txt != "" {
-		ex.header = "ASSISTANT: " + runetrim.Cut(txt, goalProgressMaxTextRunes)
+		items = append(items, "ASSISTANT: "+runetrim.Cut(txt, goalProgressMaxTextRunes))
 	}
 	var results []*llm.ToolResultData
 	resultsByCallID := make(map[string][]*llm.ToolResultData)
@@ -352,14 +285,14 @@ func formatGoalProgressAssistantExchange(asst llm.Message, toolMsgs []llm.Messag
 			delete(resultsByCallID, tc.ID)
 			unit = strings.Join(lines, "\n")
 		}
-		ex.items = append(ex.items, unit)
+		items = append(items, unit)
 	}
 	for _, tr := range results {
 		if !consumed[tr] {
-			ex.items = append(ex.items, formatGoalProgressToolResultLine(tr))
+			items = append(items, formatGoalProgressToolResultLine(tr))
 		}
 	}
-	return ex
+	return items
 }
 
 func formatGoalProgressToolResultLine(tr *llm.ToolResultData) string {

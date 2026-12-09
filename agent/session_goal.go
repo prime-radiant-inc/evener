@@ -323,12 +323,16 @@ func (s *Session) hasInlineDrainableNotification() bool {
 	return s.peekNotifications() > 0 || s.pendingRootDelegateAttention()
 }
 
-// hasInlineDrainableTerminalJobCompletion reports whether a terminal background
-// job completion is owed to the inline drain (excluding routine watch progress
-// ticks and post-reply one-shot completions owned by the outer job drain).
-func (s *Session) hasInlineDrainableTerminalJobCompletion() bool {
+// hasInlineDrainableTerminalCompletion reports whether a terminal background
+// job completion or direct-delegate attention report is owed to the inline
+// drain (excluding routine watch progress ticks and post-reply one-shot
+// completions owned by the outer job drain).
+func (s *Session) hasInlineDrainableTerminalCompletion() bool {
 	if s.hasAcceptedTerminalCommunicate() {
 		return false
+	}
+	if s.pendingRootDelegateAttention() {
+		return true
 	}
 	s.pendingJobNotifsMu.Lock()
 	defer s.pendingJobNotifsMu.Unlock()
@@ -372,11 +376,12 @@ func (s *Session) evaluateDueGoalProgressAtContinuationStart(ctx context.Context
 	if evalErr != nil {
 		verdict = goal.ProgressVerdict{Status: goal.ProgressUncertain}
 	}
-	if s.hasRunnableUserInput() || (verdict.Status == goal.ProgressStalled && s.hasInlineDrainableTerminalJobCompletion()) {
-		// Runnable user input (or a terminal job completion whose result could
-		// invalidate a stalled verdict) arrived while the classifier ran: leave
-		// EvalDue set without applying a pre-arrival verdict so the drain
-		// processes that arrival first and a later assessment sees its evidence.
+	if s.hasRunnableUserInput() || (verdict.Status == goal.ProgressStalled && s.hasInlineDrainableTerminalCompletion()) {
+		// Runnable user input (or a terminal job completion / direct-delegate
+		// report whose result could invalidate a stalled verdict) arrived while
+		// the classifier ran: leave EvalDue set without applying a pre-arrival
+		// verdict so the drain processes that arrival first and a later
+		// assessment sees its evidence.
 		return "", false, nil
 	}
 
