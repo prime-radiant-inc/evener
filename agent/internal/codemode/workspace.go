@@ -93,10 +93,9 @@ type WorkspaceStore struct {
 	stagedSnapshot []byte
 
 	// In-memory backing store (used when sessionDir == "").
-	memBlobs          map[string][]byte
-	memTotalBlobBytes int64
-	memGenerations    map[string]generationRecord
-	memHeadGenID      string
+	memBlobs       map[string][]byte
+	memGenerations map[string]generationRecord
+	memHeadGenID   string
 
 	genSeq atomic.Uint64
 }
@@ -182,7 +181,8 @@ func (w *WorkspaceStore) putBlobStreamTracked(r io.Reader, maxBytes int64) (stri
 	}
 	defer unlock()
 
-	return confinedWriteBlobStream(w.root, r, maxBytes, quota)
+	exempt := w.activeReferencedBlobsDiskLocked()
+	return confinedWriteBlobStream(w.root, r, maxBytes, quota, exempt)
 }
 
 func (w *WorkspaceStore) putBlobStreamMemory(r io.Reader, maxBytes, quota int64) (string, int64, bool, error) {
@@ -202,11 +202,25 @@ func (w *WorkspaceStore) putBlobStreamMemory(r io.Reader, maxBytes, quota int64)
 	if existing, ok := w.memBlobs[hash]; ok {
 		return hash, int64(len(existing)), false, nil
 	}
-	if w.memTotalBlobBytes+int64(len(data)) > quota {
+	exempt := make(map[string]struct{})
+	for _, id := range []string{w.memHeadGenID, w.stagedGenID} {
+		if rec, ok := w.memGenerations[id]; ok {
+			for _, h := range rec.BlobHashes {
+				exempt[h] = struct{}{}
+			}
+		}
+	}
+	var unreferencedBytes int64
+	for h, b := range w.memBlobs {
+		if _, isActive := exempt[h]; isActive {
+			continue
+		}
+		unreferencedBytes += int64(len(b))
+	}
+	if unreferencedBytes+int64(len(data)) > quota {
 		return "", 0, false, ErrBlobQuotaExceeded
 	}
 	w.memBlobs[hash] = data
-	w.memTotalBlobBytes += int64(len(data))
 	return hash, int64(len(data)), true, nil
 }
 
@@ -235,10 +249,7 @@ func (w *WorkspaceStore) cleanupUnstagedBlobs(hashes []string) {
 			if _, used := referenced[h]; used {
 				continue
 			}
-			if data, ok := w.memBlobs[h]; ok {
-				delete(w.memBlobs, h)
-				w.memTotalBlobBytes = max(w.memTotalBlobBytes-int64(len(data)), 0)
-			}
+			delete(w.memBlobs, h)
 		}
 		return
 	}
@@ -340,12 +351,19 @@ func (w *WorkspaceStore) StageGeneration(snapshot []byte, blobHashes []string) (
 		return "", err
 	}
 
+	quota := w.effectiveSessionQuota()
 	if w.inMemory {
 		w.mu.Lock()
 		defer w.mu.Unlock()
+		var activeBytes int64
 		for _, h := range deduped {
-			if _, ok := w.memBlobs[h]; !ok {
+			data, ok := w.memBlobs[h]
+			if !ok {
 				return "", fmt.Errorf("%w: %s", ErrBlobNotFound, h)
+			}
+			activeBytes += int64(len(data))
+			if activeBytes > quota {
+				return "", ErrBlobQuotaExceeded
 			}
 		}
 		activeID := w.stagedGenID
@@ -361,43 +379,38 @@ func (w *WorkspaceStore) StageGeneration(snapshot []byte, blobHashes []string) (
 		w.memGenerations[genID] = newGenerationRecord(genID, snapshot, deduped)
 		w.stagedGenID = genID
 		w.stagedSnapshot = append([]byte(nil), snapshot...)
-		w.pruneInMemoryLocked()
+		w.pruneInMemoryLocked(false)
 		return genID, nil
 	}
 
-	unlock, err := lockWorkspaceGC(w.root, false)
+	unlock, err := lockWorkspaceGC(w.root, true)
 	if err != nil {
-		if !os.IsNotExist(err) {
-			return "", err
-		}
-		unlock, err = lockWorkspaceGC(w.root, true)
-		if err != nil {
-			return "", err
-		}
+		return "", err
 	}
 	defer unlock()
 
+	var activeBytes int64
 	for _, h := range deduped {
-		ok, err := confinedHasRegularFile(w.root, []string{"blobs"}, h)
+		ok, size, err := confinedStatBlob(w.root, h)
 		if err != nil {
 			return "", err
 		}
 		if !ok {
 			return "", fmt.Errorf("%w: %s", ErrBlobNotFound, h)
 		}
+		activeBytes += size
+		if activeBytes > quota {
+			return "", ErrBlobQuotaExceeded
+		}
 	}
 
 	// Reuse the active generation when the snapshot and blob set are unchanged.
+	headGenID := w.readHeadGenIDDiskLocked()
 	w.mu.Lock()
 	activeID := w.stagedGenID
 	w.mu.Unlock()
 	if activeID == "" {
-		if rawHead, headErr := confinedReadRegularFile(w.root, nil, "head.json", maxHeadFileBytes); headErr == nil {
-			var head headRecord
-			if json.Unmarshal(rawHead, &head) == nil {
-				activeID = head.GenID
-			}
-		}
+		activeID = headGenID
 	}
 	if activeID != "" {
 		if curSnap, curBlobs, loadErr := w.loadGenerationWithBlobs(activeID); loadErr == nil &&
@@ -420,11 +433,13 @@ func (w *WorkspaceStore) StageGeneration(snapshot []byte, blobHashes []string) (
 	w.stagedGenID = genID
 	w.stagedSnapshot = append([]byte(nil), snapshot...)
 	w.mu.Unlock()
+	w.pruneDiskLocked(headGenID, genID, false)
 	return genID, nil
 }
 
 // PromoteHead atomically promotes durable head.json to genID after confirming
-// generations/<genID>.json exists, and clears the round-local staged head.
+// generations/<genID>.json exists, clears the round-local staged head, and
+// reclaims superseded generations and unreferenced blobs.
 func (w *WorkspaceStore) PromoteHead(genID string) error {
 	if w == nil {
 		return errors.New("codemode: nil workspace store")
@@ -442,11 +457,11 @@ func (w *WorkspaceStore) PromoteHead(genID string) error {
 		w.memHeadGenID = genID
 		w.stagedGenID = ""
 		w.stagedSnapshot = nil
-		w.pruneInMemoryLocked()
+		w.pruneInMemoryLocked(true)
 		return nil
 	}
 
-	unlock, err := lockWorkspaceGC(w.root, false)
+	unlock, err := lockWorkspaceGCExisting(w.root, true)
 	if err != nil {
 		if os.IsNotExist(err) {
 			return fmt.Errorf("%w: %s", ErrGenerationNotFound, genID)
@@ -475,11 +490,13 @@ func (w *WorkspaceStore) PromoteHead(genID string) error {
 	w.stagedGenID = ""
 	w.stagedSnapshot = nil
 	w.mu.Unlock()
+	w.pruneDiskLocked(genID, "", true)
 	return nil
 }
 
 // ClearStagedHead drops the round-local staged head so ActiveHead falls back
-// to durable head.json.
+// to durable head.json, and reclaims the discarded staged generation and its
+// unreferenced blobs.
 func (w *WorkspaceStore) ClearStagedHead() {
 	if w == nil {
 		return
@@ -488,15 +505,63 @@ func (w *WorkspaceStore) ClearStagedHead() {
 	w.stagedGenID = ""
 	w.stagedSnapshot = nil
 	if w.inMemory {
-		w.pruneInMemoryLocked()
+		w.pruneInMemoryLocked(true)
+		w.mu.Unlock()
+		return
 	}
 	w.mu.Unlock()
+
+	unlock, err := lockWorkspaceGCExisting(w.root, true)
+	if err != nil {
+		return
+	}
+	defer unlock()
+
+	headGenID := w.readHeadGenIDDiskLocked()
+	w.pruneDiskLocked(headGenID, "", true)
+}
+
+func (w *WorkspaceStore) readHeadGenIDDiskLocked() string {
+	rawHead, err := confinedReadRegularFile(w.root, nil, "head.json", maxHeadFileBytes)
+	if err != nil {
+		return ""
+	}
+	var head headRecord
+	if json.Unmarshal(rawHead, &head) != nil {
+		return ""
+	}
+	return head.GenID
+}
+
+// activeReferencedBlobsDiskLocked returns blob hashes referenced by the
+// committed durable head and/or current round-local staged generation.
+// Caller holds the workspace GC lock.
+func (w *WorkspaceStore) activeReferencedBlobsDiskLocked() map[string]struct{} {
+	w.mu.Lock()
+	stagedID := w.stagedGenID
+	w.mu.Unlock()
+	headID := w.readHeadGenIDDiskLocked()
+
+	referenced := make(map[string]struct{})
+	for _, id := range []string{headID, stagedID} {
+		if id == "" {
+			continue
+		}
+		_, blobs, err := w.loadGenerationWithBlobs(id)
+		if err != nil {
+			continue
+		}
+		for _, h := range blobs {
+			referenced[h] = struct{}{}
+		}
+	}
+	return referenced
 }
 
 // pruneInMemoryLocked drops superseded in-memory generations so only the
-// committed head and active staged generation remain, and releases blobs that
-// were referenced only by evicted generations. Caller holds w.mu.
-func (w *WorkspaceStore) pruneInMemoryLocked() {
+// committed head and active staged generation remain, and releases blobs no
+// longer needed by surviving generations. Caller holds w.mu.
+func (w *WorkspaceStore) pruneInMemoryLocked(sweepAllUnreferenced bool) {
 	var evictedBlobs []string
 	for id, rec := range w.memGenerations {
 		if id == w.memHeadGenID || id == w.stagedGenID {
@@ -505,7 +570,7 @@ func (w *WorkspaceStore) pruneInMemoryLocked() {
 		evictedBlobs = append(evictedBlobs, rec.BlobHashes...)
 		delete(w.memGenerations, id)
 	}
-	if len(evictedBlobs) == 0 {
+	if !sweepAllUnreferenced && len(evictedBlobs) == 0 {
 		return
 	}
 	referenced := make(map[string]struct{})
@@ -514,15 +579,115 @@ func (w *WorkspaceStore) pruneInMemoryLocked() {
 			referenced[h] = struct{}{}
 		}
 	}
-	for _, h := range evictedBlobs {
-		if _, used := referenced[h]; used {
-			continue
+	if sweepAllUnreferenced {
+		for h := range w.memBlobs {
+			if _, used := referenced[h]; !used {
+				delete(w.memBlobs, h)
+			}
 		}
-		if data, ok := w.memBlobs[h]; ok {
+		return
+	}
+	for _, h := range evictedBlobs {
+		if _, used := referenced[h]; !used {
 			delete(w.memBlobs, h)
-			w.memTotalBlobBytes = max(w.memTotalBlobBytes-int64(len(data)), 0)
 		}
 	}
+}
+
+// pruneDiskLocked drops superseded generation files on disk so only keepGenA
+// and keepGenB remain, and unlinks blobs no longer needed by them.
+// Caller holds the exclusive workspace GC lock.
+func (w *WorkspaceStore) pruneDiskLocked(keepGenA, keepGenB string, sweepAllUnreferenced bool) {
+	genFiles, err := confinedListGenerationFiles(w.root)
+	if err != nil {
+		return
+	}
+
+	referenced := make(map[string]struct{})
+	var staleGens []string
+	var evictedBlobs []string
+	sawKeepA := keepGenA == ""
+	sawKeepB := keepGenB == ""
+
+	for _, name := range genFiles {
+		if !strings.HasSuffix(name, ".json") {
+			continue
+		}
+		id := strings.TrimSuffix(name, ".json")
+		isKept := (keepGenA != "" && id == keepGenA) || (keepGenB != "" && id == keepGenB)
+		raw, err := confinedReadRegularFile(w.root, []string{"generations"}, name, maxGenerationFileBytes)
+		if err != nil {
+			if os.IsNotExist(err) {
+				continue
+			}
+			// Fail safe: if any kept generation cannot be read, do not unlink blobs.
+			if isKept {
+				return
+			}
+			staleGens = append(staleGens, name)
+			continue
+		}
+		var rec generationRecord
+		if err := json.Unmarshal(raw, &rec); err != nil {
+			if isKept {
+				return
+			}
+			staleGens = append(staleGens, name)
+			continue
+		}
+		if isKept {
+			if id == keepGenA {
+				sawKeepA = true
+			}
+			if id == keepGenB {
+				sawKeepB = true
+			}
+			for _, h := range rec.BlobHashes {
+				referenced[h] = struct{}{}
+			}
+			continue
+		}
+		staleGens = append(staleGens, name)
+		evictedBlobs = append(evictedBlobs, rec.BlobHashes...)
+	}
+
+	if !sawKeepA || !sawKeepB {
+		return
+	}
+	if len(staleGens) > 0 {
+		if err := confinedDeleteGenerations(w.root, staleGens); err != nil {
+			return
+		}
+	}
+
+	var candidates []string
+	if sweepAllUnreferenced {
+		blobFiles, err := confinedListBlobFiles(w.root)
+		if err != nil {
+			return
+		}
+		for _, name := range blobFiles {
+			if validateBlobHash(name) != nil {
+				continue
+			}
+			if _, used := referenced[name]; !used {
+				candidates = append(candidates, name)
+			}
+		}
+	} else {
+		seen := make(map[string]struct{}, len(evictedBlobs))
+		for _, h := range evictedBlobs {
+			if _, used := referenced[h]; used {
+				continue
+			}
+			if _, dup := seen[h]; dup {
+				continue
+			}
+			seen[h] = struct{}{}
+			candidates = append(candidates, h)
+		}
+	}
+	_ = confinedDeleteBlobs(w.root, candidates)
 }
 
 // ActiveHead returns the round-local staged head if present (for mid-batch

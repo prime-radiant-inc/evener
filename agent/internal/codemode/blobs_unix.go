@@ -94,6 +94,19 @@ func confinedStatEntry(dirFd int, name string) (exists bool, size int64, err err
 	}
 }
 
+func confinedStatBlob(wsRoot string, hash string) (bool, int64, error) {
+	dirFd, err := openConfinedDir(wsRoot, []string{"blobs"}, false)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return false, 0, nil
+		}
+		return false, 0, err
+	}
+	defer func() { _ = unix.Close(dirFd) }()
+
+	return confinedStatEntry(dirFd, hash)
+}
+
 func confinedHasRegularFile(wsRoot string, subdirs []string, name string) (bool, error) {
 	dirFd, err := openConfinedDir(wsRoot, subdirs, false)
 	if err != nil {
@@ -192,7 +205,7 @@ func confinedWriteRegularFileAtomic(wsRoot string, subdirs []string, name string
 	return unix.Fsync(dirFd)
 }
 
-func confinedWriteBlobStream(wsRoot string, r io.Reader, maxBytes int64, sessionQuota int64) (string, int64, bool, error) {
+func confinedWriteBlobStream(wsRoot string, r io.Reader, maxBytes int64, sessionQuota int64, exemptHashes map[string]struct{}) (string, int64, bool, error) {
 	dirFd, err := openConfinedDir(wsRoot, []string{"blobs"}, true)
 	if err != nil {
 		return "", 0, false, err
@@ -241,11 +254,11 @@ func confinedWriteBlobStream(wsRoot string, r io.Reader, maxBytes int64, session
 		netAdded = max(written-existingSize, 0)
 	}
 	if netAdded > 0 {
-		totalExisting, err := confinedSumBlobBytesInDir(dirFd)
+		totalUnreferenced, err := confinedSumBlobBytesInDir(dirFd, exemptHashes)
 		if err != nil {
 			return "", 0, false, err
 		}
-		if totalExisting+netAdded > sessionQuota {
+		if totalUnreferenced+netAdded > sessionQuota {
 			return "", 0, false, ErrBlobQuotaExceeded
 		}
 	}
@@ -261,23 +274,39 @@ func confinedWriteBlobStream(wsRoot string, r io.Reader, maxBytes int64, session
 }
 
 func confinedListGenerationFiles(wsRoot string) ([]string, error) {
-	dirFd, err := openConfinedDir(wsRoot, []string{"generations"}, false)
+	return confinedListDirFiles(wsRoot, []string{"generations"})
+}
+
+func confinedListBlobFiles(wsRoot string) ([]string, error) {
+	return confinedListDirFiles(wsRoot, []string{"blobs"})
+}
+
+func confinedListDirFiles(wsRoot string, subdirs []string) ([]string, error) {
+	dirFd, err := openConfinedDir(wsRoot, subdirs, false)
 	if err != nil {
 		if os.IsNotExist(err) {
 			return nil, nil
 		}
 		return nil, err
 	}
-	dirFile := os.NewFile(uintptr(dirFd), "generations")
+	dirFile := os.NewFile(uintptr(dirFd), subdirs[len(subdirs)-1])
 	defer func() { _ = dirFile.Close() }()
 	return dirFile.Readdirnames(-1)
 }
 
+func confinedDeleteGenerations(wsRoot string, names []string) error {
+	return confinedUnlinkFiles(wsRoot, []string{"generations"}, names)
+}
+
 func confinedDeleteBlobs(wsRoot string, hashes []string) error {
-	if len(hashes) == 0 {
+	return confinedUnlinkFiles(wsRoot, []string{"blobs"}, hashes)
+}
+
+func confinedUnlinkFiles(wsRoot string, subdirs []string, names []string) error {
+	if len(names) == 0 {
 		return nil
 	}
-	dirFd, err := openConfinedDir(wsRoot, []string{"blobs"}, false)
+	dirFd, err := openConfinedDir(wsRoot, subdirs, false)
 	if err != nil {
 		if os.IsNotExist(err) {
 			return nil
@@ -286,8 +315,8 @@ func confinedDeleteBlobs(wsRoot string, hashes []string) error {
 	}
 	defer func() { _ = unix.Close(dirFd) }()
 	removed := false
-	for _, h := range hashes {
-		if err := unix.Unlinkat(dirFd, h, 0); err != nil && !errors.Is(err, unix.ENOENT) {
+	for _, name := range names {
+		if err := unix.Unlinkat(dirFd, name, 0); err != nil && !errors.Is(err, unix.ENOENT) {
 			return err
 		}
 		removed = true
@@ -298,7 +327,7 @@ func confinedDeleteBlobs(wsRoot string, hashes []string) error {
 	return nil
 }
 
-func confinedSumBlobBytesInDir(dirFd int) (int64, error) {
+func confinedSumBlobBytesInDir(dirFd int, exemptHashes map[string]struct{}) (int64, error) {
 	dupFd, err := unix.FcntlInt(uintptr(dirFd), unix.F_DUPFD_CLOEXEC, 0)
 	if err != nil {
 		return 0, err
@@ -318,6 +347,9 @@ func confinedSumBlobBytesInDir(dirFd int) (int64, error) {
 		if validateBlobHash(name) != nil {
 			continue
 		}
+		if _, exempt := exemptHashes[name]; exempt {
+			continue
+		}
 		_, size, err := confinedStatEntry(dirFd, name)
 		if err != nil {
 			return 0, err
@@ -328,7 +360,15 @@ func confinedSumBlobBytesInDir(dirFd int) (int64, error) {
 }
 
 func lockWorkspaceGC(wsRoot string, exclusive bool) (func(), error) {
-	dirFd, err := openConfinedDir(wsRoot, nil, exclusive)
+	return lockWorkspaceGCWithCreate(wsRoot, exclusive, exclusive)
+}
+
+func lockWorkspaceGCExisting(wsRoot string, exclusive bool) (func(), error) {
+	return lockWorkspaceGCWithCreate(wsRoot, exclusive, false)
+}
+
+func lockWorkspaceGCWithCreate(wsRoot string, exclusive, create bool) (func(), error) {
+	dirFd, err := openConfinedDir(wsRoot, nil, create)
 	if err != nil {
 		return nil, err
 	}

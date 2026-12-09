@@ -246,276 +246,216 @@ func extractSnapshotBlobRefs(snap []byte) []blobRestoreRef {
 }
 
 // rewriteSnapshotBlobIDs replaces worker-local blob IDs in the structured-clone
-// snapshot with daemon-computed SHA-256 hashes while preserving all unrelated
-// JSON keys and values verbatim (so unpaired UTF-16 surrogate escapes like
-// \ud83d emitted by QuickJS are never decoded into U+FFFD).
+// snapshot envelope with daemon-computed SHA-256 hashes using encoding/json and
+// json.RawMessage so user strings and tuple keys stay raw JSON (preserving
+// unpaired UTF-16 surrogate escapes like \ud83d emitted by QuickJS).
 func rewriteSnapshotBlobIDs(snap []byte, idToHash map[string]string) ([]byte, error) {
 	if len(idToHash) == 0 {
 		return snap, nil
 	}
-	if !json.Valid(snap) {
-		return nil, errors.New("decode snapshot for blob hash rewrite: invalid JSON")
+	var env map[string]json.RawMessage
+	if err := json.Unmarshal(snap, &env); err != nil {
+		return nil, fmt.Errorf("decode snapshot for blob hash rewrite: %w", err)
 	}
-	allPlainASCII := true
-	for id := range idToHash {
-		for i := range len(id) {
-			c := id[i]
-			if c < 0x20 || c >= 0x7f || c == '"' || c == '\\' {
-				allPlainASCII = false
-				break
+	changed := false
+
+	if rawBlobs, ok := env["blobs"]; ok {
+		var blobs []map[string]json.RawMessage
+		if err := json.Unmarshal(rawBlobs, &blobs); err != nil {
+			return nil, fmt.Errorf("decode snapshot blobs for blob hash rewrite: %w", err)
+		}
+		blobsChanged := false
+		for i := range blobs {
+			if rewriteRawStringID(blobs[i], "id", idToHash) {
+				blobsChanged = true
 			}
 		}
-		if !allPlainASCII {
-			break
+		if blobsChanged {
+			enc, err := codemodewire.MarshalNoEscapeHTML(blobs)
+			if err != nil {
+				return nil, fmt.Errorf("encode snapshot blobs for blob hash rewrite: %w", err)
+			}
+			env["blobs"] = enc
+			changed = true
 		}
 	}
-	out, err := rewriteRawJSONValue(snap, idToHash, false, true, allPlainASCII)
+
+	if rawBindings, ok := env["bindings"]; ok {
+		var bindings [][]json.RawMessage
+		if err := json.Unmarshal(rawBindings, &bindings); err != nil {
+			return nil, fmt.Errorf("decode snapshot bindings for blob hash rewrite: %w", err)
+		}
+		bindingsChanged := false
+		for i := range bindings {
+			if len(bindings[i]) < 2 {
+				continue
+			}
+			rewritten, valChanged, err := rewriteEncodedCloneValue(bindings[i][1], idToHash)
+			if err != nil {
+				return nil, fmt.Errorf("decode snapshot binding for blob hash rewrite: %w", err)
+			}
+			if valChanged {
+				bindings[i][1] = rewritten
+				bindingsChanged = true
+			}
+		}
+		if bindingsChanged {
+			enc, err := codemodewire.MarshalNoEscapeHTML(bindings)
+			if err != nil {
+				return nil, fmt.Errorf("encode snapshot bindings for blob hash rewrite: %w", err)
+			}
+			env["bindings"] = enc
+			changed = true
+		}
+	}
+
+	if !changed {
+		return snap, nil
+	}
+	out, err := codemodewire.MarshalNoEscapeHTML(env)
 	if err != nil {
-		return nil, fmt.Errorf("decode snapshot for blob hash rewrite: %w", err)
+		return nil, fmt.Errorf("encode snapshot for blob hash rewrite: %w", err)
 	}
 	return out, nil
 }
 
-type rawJSONPair struct {
-	rawKey []byte
-	rawVal []byte
-}
-
-func containsAnyBlobID(raw []byte, idToHash map[string]string) bool {
-	for id := range idToHash {
-		if bytes.Contains(raw, []byte(id)) {
-			return true
-		}
+func rewriteRawStringID(obj map[string]json.RawMessage, key string, idToHash map[string]string) bool {
+	rawVal, ok := obj[key]
+	if !ok {
+		return false
 	}
-	return false
+	var id string
+	if json.Unmarshal(rawVal, &id) != nil {
+		return false
+	}
+	hash, mapped := idToHash[id]
+	if !mapped {
+		return false
+	}
+	enc, err := json.Marshal(hash)
+	if err != nil {
+		return false
+	}
+	obj[key] = enc
+	return true
 }
 
-func rewriteRawJSONValue(raw []byte, idToHash map[string]string, inBlobsArray, isRoot, allPlainASCII bool) ([]byte, error) {
+func rewriteEncodedCloneValue(raw json.RawMessage, idToHash map[string]string) (json.RawMessage, bool, error) {
 	trimmed := bytes.TrimSpace(raw)
-	if len(trimmed) == 0 {
-		return raw, nil
+	if len(trimmed) == 0 || trimmed[0] != '{' {
+		return raw, false, nil
 	}
-	if allPlainASCII && !containsAnyBlobID(trimmed, idToHash) {
-		return trimmed, nil
+	var obj map[string]json.RawMessage
+	if err := json.Unmarshal(trimmed, &obj); err != nil {
+		return nil, false, err
 	}
-	switch trimmed[0] {
-	case '[':
-		elems, err := splitRawJSONArray(trimmed)
-		if err != nil {
-			return nil, err
+	rawTag, hasTag := obj["$t"]
+	if !hasTag {
+		return raw, false, nil
+	}
+	var tag string
+	if err := json.Unmarshal(rawTag, &tag); err != nil {
+		return nil, false, err
+	}
+
+	changed := false
+	switch tag {
+	case "blob":
+		if rewriteRawStringID(obj, "blob_id", idToHash) {
+			changed = true
 		}
-		var b bytes.Buffer
-		b.WriteByte('[')
-		for i, elem := range elems {
-			if i > 0 {
-				b.WriteByte(',')
-			}
-			rewritten, err := rewriteRawJSONValue(elem, idToHash, inBlobsArray, false, allPlainASCII)
+		if rewriteRawStringID(obj, "id", idToHash) {
+			changed = true
+		}
+	case "arr", "set":
+		rawElems, ok := obj["v"]
+		if !ok {
+			return raw, false, nil
+		}
+		var elems []json.RawMessage
+		if err := json.Unmarshal(rawElems, &elems); err != nil {
+			return nil, false, err
+		}
+		for i := range elems {
+			rewritten, elemChanged, err := rewriteEncodedCloneValue(elems[i], idToHash)
 			if err != nil {
-				return nil, err
+				return nil, false, err
 			}
-			b.Write(rewritten)
-		}
-		b.WriteByte(']')
-		return b.Bytes(), nil
-
-	case '{':
-		pairs, err := splitRawJSONObject(trimmed)
-		if err != nil {
-			return nil, err
-		}
-		isBlobRef := false
-		if !inBlobsArray {
-			for _, p := range pairs {
-				if bytes.Equal(p.rawKey, []byte(`"$t"`)) && bytes.Equal(bytes.TrimSpace(p.rawVal), []byte(`"blob"`)) {
-					isBlobRef = true
-					break
-				}
+			if elemChanged {
+				elems[i] = rewritten
+				changed = true
 			}
 		}
-		var b bytes.Buffer
-		b.WriteByte('{')
-		for i, p := range pairs {
-			if i > 0 {
-				b.WriteByte(',')
-			}
-			b.Write(p.rawKey)
-			b.WriteByte(':')
-			val := bytes.TrimSpace(p.rawVal)
-			replaceID := (inBlobsArray && bytes.Equal(p.rawKey, []byte(`"id"`))) ||
-				(isBlobRef && (bytes.Equal(p.rawKey, []byte(`"blob_id"`)) || bytes.Equal(p.rawKey, []byte(`"id"`))))
-			if replaceID && len(val) > 0 && val[0] == '"' {
-				var id string
-				if json.Unmarshal(val, &id) == nil {
-					if hash, mapped := idToHash[id]; mapped {
-						enc, err := json.Marshal(hash)
-						if err != nil {
-							return nil, err
-						}
-						b.Write(enc)
-						continue
-					}
-				}
-			}
-			childInBlobs := isRoot && bytes.Equal(p.rawKey, []byte(`"blobs"`))
-			rewritten, err := rewriteRawJSONValue(val, idToHash, childInBlobs, false, allPlainASCII)
+		if changed {
+			enc, err := codemodewire.MarshalNoEscapeHTML(elems)
 			if err != nil {
-				return nil, err
+				return nil, false, err
 			}
-			b.Write(rewritten)
+			obj["v"] = enc
 		}
-		b.WriteByte('}')
-		return b.Bytes(), nil
-
-	default:
-		return trimmed, nil
-	}
-}
-
-func skipJSONWS(b []byte, i int) int {
-	for i < len(b) {
-		switch b[i] {
-		case ' ', '\t', '\r', '\n':
-			i++
-		default:
-			return i
+	case "obj", "map", "sarr":
+		rawEntries, ok := obj["e"]
+		if !ok {
+			return raw, false, nil
 		}
-	}
-	return i
-}
-
-func skipJSONString(b []byte, i int) (int, error) {
-	if i >= len(b) || b[i] != '"' {
-		return 0, errors.New("expected JSON string")
-	}
-	i++
-	for i < len(b) {
-		switch b[i] {
-		case '\\':
-			i += 2
-		case '"':
-			return i + 1, nil
-		default:
-			i++
+		var entries [][]json.RawMessage
+		if err := json.Unmarshal(rawEntries, &entries); err != nil {
+			return nil, false, err
 		}
-	}
-	return 0, errors.New("unterminated JSON string")
-}
-
-func skipJSONValue(b []byte, i int) (int, error) {
-	i = skipJSONWS(b, i)
-	if i >= len(b) {
-		return 0, errors.New("unexpected end of JSON")
-	}
-	switch b[i] {
-	case '"':
-		return skipJSONString(b, i)
-	case '{', '[':
-		depth := 0
-		for i < len(b) {
-			switch b[i] {
-			case '"':
-				next, err := skipJSONString(b, i)
+		for i := range entries {
+			if tag == "map" && len(entries[i]) >= 1 {
+				rewritten, keyChanged, err := rewriteEncodedCloneValue(entries[i][0], idToHash)
 				if err != nil {
-					return 0, err
+					return nil, false, err
 				}
-				i = next
-				continue
-			case '{', '[':
-				depth++
-			case '}', ']':
-				depth--
-				if depth == 0 {
-					return i + 1, nil
+				if keyChanged {
+					entries[i][0] = rewritten
+					changed = true
 				}
 			}
-			i++
+			if len(entries[i]) >= 2 {
+				rewritten, valChanged, err := rewriteEncodedCloneValue(entries[i][1], idToHash)
+				if err != nil {
+					return nil, false, err
+				}
+				if valChanged {
+					entries[i][1] = rewritten
+					changed = true
+				}
+			}
 		}
-		return 0, errors.New("unterminated JSON composite")
+		if changed {
+			enc, err := codemodewire.MarshalNoEscapeHTML(entries)
+			if err != nil {
+				return nil, false, err
+			}
+			obj["e"] = enc
+		}
+	case "u8v":
+		rawBuf, ok := obj["buf"]
+		if !ok {
+			return raw, false, nil
+		}
+		rewritten, bufChanged, err := rewriteEncodedCloneValue(rawBuf, idToHash)
+		if err != nil {
+			return nil, false, err
+		}
+		if bufChanged {
+			obj["buf"] = rewritten
+			changed = true
+		}
 	default:
-		for i < len(b) {
-			switch b[i] {
-			case ',', '}', ']', ' ', '\t', '\r', '\n':
-				return i, nil
-			}
-			i++
-		}
-		return i, nil
+		return raw, false, nil
 	}
-}
 
-func splitRawJSONArray(b []byte) ([][]byte, error) {
-	if len(b) < 2 || b[0] != '[' || b[len(b)-1] != ']' {
-		return nil, errors.New("invalid JSON array")
+	if !changed {
+		return raw, false, nil
 	}
-	i := skipJSONWS(b, 1)
-	if i < len(b) && b[i] == ']' {
-		return nil, nil
+	out, err := codemodewire.MarshalNoEscapeHTML(obj)
+	if err != nil {
+		return nil, false, err
 	}
-	var out [][]byte
-	for i < len(b) {
-		start := i
-		end, err := skipJSONValue(b, start)
-		if err != nil {
-			return nil, err
-		}
-		out = append(out, b[start:end])
-		i = skipJSONWS(b, end)
-		if i >= len(b) {
-			return nil, errors.New("unterminated JSON array")
-		}
-		if b[i] == ']' {
-			return out, nil
-		}
-		if b[i] != ',' {
-			return nil, errors.New("expected ',' in JSON array")
-		}
-		i = skipJSONWS(b, i+1)
-	}
-	return nil, errors.New("unterminated JSON array")
-}
-
-func splitRawJSONObject(b []byte) ([]rawJSONPair, error) {
-	if len(b) < 2 || b[0] != '{' || b[len(b)-1] != '}' {
-		return nil, errors.New("invalid JSON object")
-	}
-	i := skipJSONWS(b, 1)
-	if i < len(b) && b[i] == '}' {
-		return nil, nil
-	}
-	var out []rawJSONPair
-	for i < len(b) {
-		keyStart := i
-		keyEnd, err := skipJSONString(b, keyStart)
-		if err != nil {
-			return nil, err
-		}
-		i = skipJSONWS(b, keyEnd)
-		if i >= len(b) || b[i] != ':' {
-			return nil, errors.New("expected ':' in JSON object")
-		}
-		valStart := skipJSONWS(b, i+1)
-		valEnd, err := skipJSONValue(b, valStart)
-		if err != nil {
-			return nil, err
-		}
-		out = append(out, rawJSONPair{
-			rawKey: b[keyStart:keyEnd],
-			rawVal: b[valStart:valEnd],
-		})
-		i = skipJSONWS(b, valEnd)
-		if i >= len(b) {
-			return nil, errors.New("unterminated JSON object")
-		}
-		if b[i] == '}' {
-			return out, nil
-		}
-		if b[i] != ',' {
-			return nil, errors.New("expected ',' in JSON object")
-		}
-		i = skipJSONWS(b, i+1)
-	}
-	return nil, errors.New("unterminated JSON object")
+	return out, true, nil
 }
 
 type frameRead struct {
@@ -786,7 +726,7 @@ func ExecuteCell(outerTurnCtx context.Context, req CellRequest) CellResult {
 			return
 		}
 		totalBlobBytes += int64(len(raw))
-		if totalBlobBytes > MaxBlobBytes {
+		if totalBlobBytes > req.Workspace.effectiveSessionQuota() {
 			blobUploadErr = ErrBlobQuotaExceeded
 			return
 		}
@@ -1286,31 +1226,79 @@ func appendManifestFooter(body, footer string) string {
 	return body + footer
 }
 
+func appendLine(body, line string) string {
+	if line == "" {
+		return body
+	}
+	if body == "" {
+		return line
+	}
+	if strings.HasSuffix(body, "\n") {
+		return body + line
+	}
+	return body + "\n" + line
+}
+
+func splitPreviewPieces(source string, strategy schema.TruncationStrategy, previewBudget int) (head, tail string) {
+	if previewBudget <= 0 || source == "" {
+		return "", ""
+	}
+	switch strategy {
+	case schema.TruncTail:
+		tailStart := max(len(source)-previewBudget, 0)
+		return "", runetrim.TrimLeadingPartialString(source[tailStart:])
+	case schema.TruncHead, schema.TruncHeadCount:
+		return runetrim.Cut(source, previewBudget), ""
+	default:
+		if previewBudget < 2 {
+			return runetrim.Cut(source, previewBudget), ""
+		}
+		headLen := max((previewBudget*6)/10, 1)
+		tailLen := previewBudget - headLen
+		head = runetrim.Cut(source, headLen)
+		tailStart := max(len(source)-tailLen, len(head))
+		tail = runetrim.TrimLeadingPartialString(source[tailStart:])
+		return head, tail
+	}
+}
+
+func joinPreview(head, marker, tail string) string {
+	switch {
+	case head != "" && tail != "":
+		return head + "\n" + marker + "\n" + tail
+	case head != "":
+		return head + "\n" + marker
+	case tail != "":
+		return marker + "\n" + tail
+	default:
+		return marker
+	}
+}
+
 func projectCellOutput(raw string, maxChars int, outLimit schema.ToolOutputLimit, manifestText string, retain func([]byte) (string, error)) (projected, artifactRef string, retentionFailed bool, truncatedBy tool.TruncationReason) {
 	if maxChars <= 0 {
 		maxChars = DefaultOutputTokens * 4
 	}
 
-	footer := ""
-	bodyLimit := maxChars
-	if manifestText != "" {
-		sepLen := 0
-		if raw != "" && !strings.HasSuffix(raw, "\n") {
-			sepLen = 1
+	needsLineLimit := outLimit.MaxLines > 0 && strings.Count(raw, "\n")+1 > outLimit.MaxLines
+	if !needsLineLimit {
+		if manifestText != "" {
+			if withFooter := appendManifestFooter(raw, manifestText); len(withFooter) <= maxChars {
+				return withFooter, "", false, ""
+			}
 		}
-		if len(raw)+sepLen+len(manifestText) <= maxChars {
-			footer = manifestText
-			bodyLimit = maxChars - sepLen - len(footer)
-		} else if maxChars > len(manifestText)+160 {
-			footer = manifestText
-			bodyLimit = maxChars - 1 - len(footer)
+		if len(raw) <= maxChars && (manifestText == "" || maxChars <= len(manifestText)+160) {
+			return raw, "", false, ""
 		}
 	}
 
-	needsLineLimit := outLimit.MaxLines > 0 && strings.Count(raw, "\n")+1 > outLimit.MaxLines
-	needsCharLimit := len(raw) > bodyLimit
-	if !needsCharLimit && !needsLineLimit {
-		return appendManifestFooter(raw, footer), "", false, ""
+	// Reserve the workspace manifest footer and one mandatory newline separator
+	// up front so any body <= bodyLimit guarantees len(projected) <= maxChars.
+	footer := ""
+	bodyLimit := maxChars
+	if manifestText != "" && maxChars > len(manifestText)+160 {
+		footer = manifestText
+		bodyLimit = maxChars - 1 - len(footer)
 	}
 
 	var retentionNote string
@@ -1331,153 +1319,57 @@ func projectCellOutput(raw string, maxChars int, outLimit schema.ToolOutputLimit
 		compactNotice = "[truncated]"
 	}
 
-	noteReserve := 0
-	if retentionNote != "" {
-		noteReserve = len(retentionNote) + 1
-	}
-
 	source := raw
 	reason := tool.TruncatedByChars
 	if needsLineLimit {
-		cut, lineReason := tool.ApplyOutputLimit(raw, schema.ToolOutputLimit{
+		if cut, lineReason := tool.ApplyOutputLimit(raw, schema.ToolOutputLimit{
 			MaxLines: outLimit.MaxLines,
 			Strategy: outLimit.Strategy,
-		})
-		if lineReason != "" {
+		}); lineReason != "" {
 			source = cut
 			reason = lineReason
 		}
-		if len(source)+noteReserve <= bodyLimit {
-			body := source
-			if retentionNote != "" {
-				if body != "" && !strings.HasSuffix(body, "\n") {
-					body += "\n"
-				}
-				body += retentionNote
-			}
+		if body := appendLine(source, retentionNote); len(body) <= bodyLimit {
 			return appendManifestFooter(body, footer), artifactRef, retentionFailed, reason
 		}
-		// Line-limited output still exceeds byte budget; fall through to
-		// byte-bounded projection on the line-limited text.
+		if body := appendLine(source, compactNotice); len(body) <= bodyLimit {
+			return appendManifestFooter(body, footer), artifactRef, retentionFailed, reason
+		}
 		reason = tool.TruncatedByChars
 	}
 
-	if outLimit.Strategy != "" && outLimit.Strategy != schema.TruncHeadTail {
-		// Reserve space for both the retention notice and tool.ApplyOutputLimit's
-		// truncation marker (~80 bytes) so the assembled output fits <= bodyLimit.
-		const strategyMarkerSlack = 80
-		applyChars := bodyLimit - noteReserve - strategyMarkerSlack
-		if applyChars >= 24 {
-			cut, stratReason := tool.ApplyOutputLimit(source, schema.ToolOutputLimit{
-				MaxChars: applyChars,
-				MaxLines: outLimit.MaxLines,
-				Strategy: outLimit.Strategy,
-			})
-			if stratReason != "" {
-				reason = stratReason
-			}
-			maxCutBytes := max(bodyLimit-noteReserve, 0)
-			if len(cut) > maxCutBytes {
-				if outLimit.Strategy == schema.TruncTail {
-					cut = runetrim.TrimLeadingPartialString(cut[len(cut)-maxCutBytes:])
-				} else {
-					cut = runetrim.Cut(cut, maxCutBytes)
-				}
-			}
-			body := cut
-			if retentionNote != "" {
-				if body != "" && !strings.HasSuffix(body, "\n") {
-					body += "\n"
-				}
-				body += retentionNote
-			}
-			return appendManifestFooter(body, footer), artifactRef, retentionFailed, reason
-		}
+	sepBytes := 2
+	if outLimit.Strategy == schema.TruncTail || outLimit.Strategy == schema.TruncHead || outLimit.Strategy == schema.TruncHeadCount {
+		sepBytes = 1
 	}
 
-	// Reserve exact space for the omission marker and retention note so the
-	// projected string never exceeds bodyLimit (and total <= maxChars).
-	var maxMarker string
-	switch outLimit.Strategy {
-	case schema.TruncTail:
-		maxMarker = fmt.Sprintf("... [%d bytes omitted] ...\n", len(source))
-	case schema.TruncHead, schema.TruncHeadCount:
-		maxMarker = fmt.Sprintf("\n... [%d bytes omitted] ...", len(source))
-	default:
-		maxMarker = fmt.Sprintf("\n... [%d bytes omitted] ...\n", len(source))
+	formatDetailed := func(omitted int) string {
+		marker := fmt.Sprintf("... [%d bytes omitted] ...", omitted)
+		if retentionNote != "" {
+			return marker + "\n" + retentionNote
+		}
+		return marker
 	}
-	overhead := len(maxMarker) + noteReserve
-	previewBudget := bodyLimit - overhead
-	if previewBudget < 24 || len(source) <= previewBudget {
-		if len(source)+noteReserve <= bodyLimit {
-			body := source
-			if retentionNote != "" {
-				if body != "" && !strings.HasSuffix(body, "\n") {
-					body += "\n"
-				}
-				body += retentionNote
-			}
-			return appendManifestFooter(body, footer), artifactRef, retentionFailed, reason
-		}
-		if len(compactNotice) >= bodyLimit {
-			return appendManifestFooter(runetrim.Cut(compactNotice, bodyLimit), footer), artifactRef, retentionFailed, reason
-		}
-		headBudget := bodyLimit - len(compactNotice) - 1
-		if headBudget <= 0 {
-			return appendManifestFooter(compactNotice, footer), artifactRef, retentionFailed, reason
-		}
-		var preview string
-		if outLimit.Strategy == schema.TruncTail {
-			preview = runetrim.TrimLeadingPartialString(source[len(source)-min(headBudget, len(source)):])
-		} else {
-			preview = runetrim.Cut(source, headBudget)
-		}
-		if preview == "" {
-			return appendManifestFooter(compactNotice, footer), artifactRef, retentionFailed, reason
-		}
-		if outLimit.Strategy == schema.TruncTail {
-			return appendManifestFooter(compactNotice+"\n"+preview, footer), artifactRef, retentionFailed, reason
-		}
-		return appendManifestFooter(preview+"\n"+compactNotice, footer), artifactRef, retentionFailed, reason
+	maxDetailed := formatDetailed(len(source))
+	if previewBudget := bodyLimit - len(maxDetailed) - sepBytes; previewBudget >= 24 {
+		head, tail := splitPreviewPieces(source, outLimit.Strategy, previewBudget)
+		marker := formatDetailed(max(len(source)-len(head)-len(tail), 0))
+		return appendManifestFooter(joinPreview(head, marker, tail), footer), artifactRef, retentionFailed, reason
 	}
 
-	var b strings.Builder
-	switch outLimit.Strategy {
-	case schema.TruncTail:
-		tailStart := max(len(source)-previewBudget, 0)
-		tail := runetrim.TrimLeadingPartialString(source[tailStart:])
-		omitted := max(len(source)-len(tail), 0)
-		fmt.Fprintf(&b, "... [%d bytes omitted] ...\n", omitted)
-		if retentionNote != "" {
-			b.WriteString(retentionNote)
-			b.WriteByte('\n')
+	// Space is tight: drop detailed byte counts and use the compact notice (or
+	// a bare "[truncated]" if even the inline artifact ref cannot fit; the ref
+	// still rides on the tool completion event).
+	for _, marker := range []string{compactNotice, "[truncated]"} {
+		if previewBudget := bodyLimit - len(marker) - sepBytes; previewBudget >= 2 {
+			head, tail := splitPreviewPieces(source, outLimit.Strategy, previewBudget)
+			return appendManifestFooter(joinPreview(head, marker, tail), footer), artifactRef, retentionFailed, reason
 		}
-		b.WriteString(tail)
-	case schema.TruncHead, schema.TruncHeadCount:
-		head := runetrim.Cut(source, previewBudget)
-		omitted := max(len(source)-len(head), 0)
-		b.WriteString(head)
-		fmt.Fprintf(&b, "\n... [%d bytes omitted] ...", omitted)
-		if retentionNote != "" {
-			b.WriteByte('\n')
-			b.WriteString(retentionNote)
+		if len(marker) <= bodyLimit {
+			return appendManifestFooter(marker, footer), artifactRef, retentionFailed, reason
 		}
-	default:
-		headLen := (previewBudget * 6) / 10
-		tailLen := previewBudget - headLen
-		head := runetrim.Cut(source, headLen)
-		tailStart := max(len(source)-tailLen, len(head))
-		tail := runetrim.TrimLeadingPartialString(source[tailStart:])
-		omitted := max(len(source)-len(tail)-len(head), 0)
-		b.WriteString(head)
-		fmt.Fprintf(&b, "\n... [%d bytes omitted] ...\n", omitted)
-		if retentionNote != "" {
-			b.WriteString(retentionNote)
-			b.WriteByte('\n')
-		}
-		b.WriteString(tail)
 	}
-	return appendManifestFooter(b.String(), footer), artifactRef, retentionFailed, reason
+	return appendManifestFooter(runetrim.Cut("[truncated]", bodyLimit), footer), artifactRef, retentionFailed, reason
 }
 
 // FormatWorkspaceManifest renders a compact L2 variable manifest footer capped

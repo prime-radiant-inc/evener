@@ -331,68 +331,194 @@ func TestWorkspaceStore_StagePromoteAndActiveHead(t *testing.T) {
 		}
 	})
 
-	t.Run("in-memory store prunes superseded generations and unreferenced blobs on promote and rollback", func(t *testing.T) {
+	t.Run("store prunes superseded generations and unreferenced blobs on promote and rollback", func(t *testing.T) {
 		t.Parallel()
-		store := NewWorkspaceStore("")
+		for _, tc := range []struct {
+			name       string
+			sessionDir string
+		}{
+			{name: "disk", sessionDir: t.TempDir()},
+			{name: "memory", sessionDir: ""},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				store := NewWorkspaceStore(tc.sessionDir)
+				inMemory := tc.sessionDir == ""
 
-		sharedBlob, _, err := store.PutBlobStream(bytes.NewReader([]byte("shared-dataset")), MaxBlobBytes)
-		if err != nil {
-			t.Fatalf("PutBlobStream(shared): %v", err)
-		}
-		var prevOnlyBlob string
-		for i := range 5 {
-			onlyBlob, _, err := store.PutBlobStream(bytes.NewReader([]byte{byte('a' + i), byte('0' + i)}), MaxBlobBytes)
-			if err != nil {
-				t.Fatalf("PutBlobStream(iter %d): %v", i, err)
-			}
-			snap := []byte(`{"counter":` + string(rune('0'+i)) + `}`)
-			gen, err := store.StageGeneration(snap, []string{sharedBlob, onlyBlob})
-			if err != nil {
-				t.Fatalf("StageGeneration(iter %d): %v", i, err)
-			}
-			if len(store.memGenerations) > 2 {
-				t.Fatalf("iter %d memGenerations len = %d while staged, want <= 2", i, len(store.memGenerations))
-			}
-			if err := store.PromoteHead(gen); err != nil {
-				t.Fatalf("PromoteHead(iter %d): %v", i, err)
-			}
-			if len(store.memGenerations) != 1 {
-				t.Fatalf("iter %d memGenerations len = %d after promote, want 1", i, len(store.memGenerations))
-			}
-			if prevOnlyBlob != "" {
-				if _, err := store.ReadBlob(prevOnlyBlob); !errors.Is(err, ErrBlobNotFound) {
-					t.Fatalf("iter %d superseded blob %s still readable (err=%v), want ErrBlobNotFound", i, prevOnlyBlob, err)
+				countGenerations := func() int {
+					if inMemory {
+						return len(store.memGenerations)
+					}
+					entries, err := os.ReadDir(filepath.Join(tc.sessionDir, workspaceDirName, "generations"))
+					if err != nil {
+						t.Fatalf("ReadDir generations: %v", err)
+					}
+					return len(entries)
 				}
-			}
-			if _, err := store.ReadBlob(sharedBlob); err != nil {
-				t.Fatalf("iter %d shared blob missing: %v", i, err)
-			}
-			prevOnlyBlob = onlyBlob
-		}
 
-		// Stage a new generation with a temporary blob, then roll it back via ClearStagedHead.
-		rolledBlob, _, err := store.PutBlobStream(bytes.NewReader([]byte("rolled-back-blob")), MaxBlobBytes)
-		if err != nil {
-			t.Fatalf("PutBlobStream(rolled): %v", err)
+				sharedBlob, _, err := store.PutBlobStream(bytes.NewReader([]byte("shared-dataset")), MaxBlobBytes)
+				if err != nil {
+					t.Fatalf("PutBlobStream(shared): %v", err)
+				}
+				var prevOnlyBlob string
+				for i := range 5 {
+					onlyBlob, _, err := store.PutBlobStream(bytes.NewReader([]byte{byte('a' + i), byte('0' + i)}), MaxBlobBytes)
+					if err != nil {
+						t.Fatalf("PutBlobStream(iter %d): %v", i, err)
+					}
+					snap := []byte(`{"counter":` + string(rune('0'+i)) + `}`)
+					gen, err := store.StageGeneration(snap, []string{sharedBlob, onlyBlob})
+					if err != nil {
+						t.Fatalf("StageGeneration(iter %d): %v", i, err)
+					}
+					if n := countGenerations(); n > 2 {
+						t.Fatalf("iter %d generations len = %d while staged, want <= 2", i, n)
+					}
+					if err := store.PromoteHead(gen); err != nil {
+						t.Fatalf("PromoteHead(iter %d): %v", i, err)
+					}
+					if n := countGenerations(); n != 1 {
+						t.Fatalf("iter %d generations len = %d after promote, want 1", i, n)
+					}
+					if prevOnlyBlob != "" {
+						if _, err := store.ReadBlob(prevOnlyBlob); !errors.Is(err, ErrBlobNotFound) {
+							t.Fatalf("iter %d superseded blob %s still readable (err=%v), want ErrBlobNotFound", i, prevOnlyBlob, err)
+						}
+					}
+					if _, err := store.ReadBlob(sharedBlob); err != nil {
+						t.Fatalf("iter %d shared blob missing: %v", i, err)
+					}
+					prevOnlyBlob = onlyBlob
+				}
+
+				// Stage a new generation with a temporary blob, then roll it back via ClearStagedHead.
+				rolledBlob, _, err := store.PutBlobStream(bytes.NewReader([]byte("rolled-back-blob")), MaxBlobBytes)
+				if err != nil {
+					t.Fatalf("PutBlobStream(rolled): %v", err)
+				}
+				if _, err := store.StageGeneration([]byte(`{"counter":99}`), []string{sharedBlob, rolledBlob}); err != nil {
+					t.Fatalf("StageGeneration(rolled): %v", err)
+				}
+				if n := countGenerations(); n != 2 {
+					t.Fatalf("generations len with staged rollback candidate = %d, want 2", n)
+				}
+				store.ClearStagedHead()
+				if n := countGenerations(); n != 1 {
+					t.Fatalf("generations len after ClearStagedHead = %d, want 1", n)
+				}
+				if _, err := store.ReadBlob(rolledBlob); !errors.Is(err, ErrBlobNotFound) {
+					t.Fatalf("rolled-back blob still readable after ClearStagedHead (err=%v), want ErrBlobNotFound", err)
+				}
+				if _, err := store.ReadBlob(sharedBlob); err != nil {
+					t.Fatalf("committed shared blob damaged by ClearStagedHead: %v", err)
+				}
+				if _, err := store.ReadBlob(prevOnlyBlob); err != nil {
+					t.Fatalf("committed head blob damaged by ClearStagedHead: %v", err)
+				}
+			})
 		}
-		if _, err := store.StageGeneration([]byte(`{"counter":99}`), []string{sharedBlob, rolledBlob}); err != nil {
-			t.Fatalf("StageGeneration(rolled): %v", err)
-		}
-		if len(store.memGenerations) != 2 {
-			t.Fatalf("memGenerations len with staged rollback candidate = %d, want 2", len(store.memGenerations))
-		}
-		store.ClearStagedHead()
-		if len(store.memGenerations) != 1 {
-			t.Fatalf("memGenerations len after ClearStagedHead = %d, want 1", len(store.memGenerations))
-		}
-		if _, err := store.ReadBlob(rolledBlob); !errors.Is(err, ErrBlobNotFound) {
-			t.Fatalf("rolled-back blob still readable after ClearStagedHead (err=%v), want ErrBlobNotFound", err)
-		}
-		if _, err := store.ReadBlob(sharedBlob); err != nil {
-			t.Fatalf("committed shared blob damaged by ClearStagedHead: %v", err)
-		}
-		if _, err := store.ReadBlob(prevOnlyBlob); err != nil {
-			t.Fatalf("committed head blob damaged by ClearStagedHead: %v", err)
+	})
+
+	t.Run("replacing 40 MiB blob with a different 40 MiB blob succeeds within 64 MiB active quota", func(t *testing.T) {
+		t.Parallel()
+		for _, tc := range []struct {
+			name       string
+			sessionDir string
+		}{
+			{name: "disk", sessionDir: t.TempDir()},
+			{name: "memory", sessionDir: ""},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				store := NewWorkspaceStore(tc.sessionDir)
+				// Scale 64 MiB -> 640 KiB so the 40 MiB -> 40 MiB sequence runs fast under -race.
+				store.sessionQuota = 640 << 10
+
+				blob1 := bytes.Repeat([]byte{0xA1}, 400<<10)
+				h1, _, err := store.PutBlobStream(bytes.NewReader(blob1), MaxBlobBytes)
+				if err != nil {
+					t.Fatalf("PutBlobStream(blob1): %v", err)
+				}
+				g1, err := store.StageGeneration([]byte(`{"v":1}`), []string{h1})
+				if err != nil {
+					t.Fatalf("StageGeneration(g1): %v", err)
+				}
+				if err := store.PromoteHead(g1); err != nil {
+					t.Fatalf("PromoteHead(g1): %v", err)
+				}
+
+				// Direct replacement without an intermediate reset: active set is 400 KiB <= 640 KiB,
+				// while g1 stays recoverable until PromoteHead commits g2.
+				blob2 := bytes.Repeat([]byte{0xB2}, 400<<10)
+				h2, _, err := store.PutBlobStream(bytes.NewReader(blob2), MaxBlobBytes)
+				if err != nil {
+					t.Fatalf("PutBlobStream(blob2 replacement): %v", err)
+				}
+				if _, err := store.StageGeneration([]byte(`{"v":2}`), []string{h2}); err != nil {
+					t.Fatalf("StageGeneration(g2 replacement): %v", err)
+				}
+				// Rollback before promote must keep g1+h1 intact and reclaim g2+h2.
+				store.ClearStagedHead()
+				if got, err := store.ReadBlob(h1); err != nil || len(got) != len(blob1) {
+					t.Fatalf("committed h1 damaged after replacement rollback: len=%d err=%v", len(got), err)
+				}
+				if _, err := store.ReadBlob(h2); !errors.Is(err, ErrBlobNotFound) {
+					t.Fatalf("rolled-back replacement h2 still present (err=%v), want ErrBlobNotFound", err)
+				}
+
+				// Re-stage replacement and commit it: g1+h1 must be reclaimed.
+				h2, _, err = store.PutBlobStream(bytes.NewReader(blob2), MaxBlobBytes)
+				if err != nil {
+					t.Fatalf("PutBlobStream(blob2 commit): %v", err)
+				}
+				g2, err := store.StageGeneration([]byte(`{"v":2}`), []string{h2})
+				if err != nil {
+					t.Fatalf("StageGeneration(g2 commit): %v", err)
+				}
+				if err := store.PromoteHead(g2); err != nil {
+					t.Fatalf("PromoteHead(g2): %v", err)
+				}
+				if _, err := store.ReadBlob(h1); !errors.Is(err, ErrBlobNotFound) {
+					t.Fatalf("superseded h1 still present after PromoteHead(g2) (err=%v), want ErrBlobNotFound", err)
+				}
+				if got, err := store.ReadBlob(h2); err != nil || len(got) != len(blob2) {
+					t.Fatalf("committed h2 unreadable after PromoteHead(g2): len=%d err=%v", len(got), err)
+				}
+
+				// Attempting to keep h2 (400 KiB) AND add 300 KiB (700 KiB > 640 KiB active quota) must fail.
+				blobExtra := bytes.Repeat([]byte{0xC3}, 300<<10)
+				hExtra, _, err := store.PutBlobStream(bytes.NewReader(blobExtra), MaxBlobBytes)
+				if err != nil {
+					t.Fatalf("PutBlobStream(blobExtra): %v", err)
+				}
+				if _, err := store.StageGeneration([]byte(`{"v":3}`), []string{h2, hExtra}); !errors.Is(err, ErrBlobQuotaExceeded) {
+					t.Fatalf("StageGeneration exceeding active quota err = %v, want ErrBlobQuotaExceeded", err)
+				}
+
+				// Separately committed reset frees space for another 400 KiB replacement.
+				gEmpty, err := store.StageGeneration([]byte(`{"v":"reset"}`), nil)
+				if err != nil {
+					t.Fatalf("StageGeneration(reset): %v", err)
+				}
+				if err := store.PromoteHead(gEmpty); err != nil {
+					t.Fatalf("PromoteHead(reset): %v", err)
+				}
+				if _, err := store.ReadBlob(h2); !errors.Is(err, ErrBlobNotFound) {
+					t.Fatalf("h2 still present after committed reset (err=%v), want ErrBlobNotFound", err)
+				}
+				blob3 := bytes.Repeat([]byte{0xD4}, 400<<10)
+				h3, _, err := store.PutBlobStream(bytes.NewReader(blob3), MaxBlobBytes)
+				if err != nil {
+					t.Fatalf("PutBlobStream(blob3 after reset): %v", err)
+				}
+				g3, err := store.StageGeneration([]byte(`{"v":4}`), []string{h3})
+				if err != nil {
+					t.Fatalf("StageGeneration(g3 after reset): %v", err)
+				}
+				if err := store.PromoteHead(g3); err != nil {
+					t.Fatalf("PromoteHead(g3): %v", err)
+				}
+			})
 		}
 	})
 }

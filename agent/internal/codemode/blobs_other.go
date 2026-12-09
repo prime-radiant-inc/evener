@@ -73,6 +73,17 @@ func checkRegularOrAbsent(path string) (bool, int64, error) {
 	return true, info.Size(), nil
 }
 
+func confinedStatBlob(wsRoot string, hash string) (bool, int64, error) {
+	dir, err := confinedTargetDir(wsRoot, []string{"blobs"}, false)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return false, 0, nil
+		}
+		return false, 0, err
+	}
+	return checkRegularOrAbsent(filepath.Join(dir, hash))
+}
+
 func confinedHasRegularFile(wsRoot string, subdirs []string, name string) (bool, error) {
 	dir, err := confinedTargetDir(wsRoot, subdirs, false)
 	if err != nil {
@@ -131,7 +142,7 @@ func confinedWriteRegularFileAtomic(wsRoot string, subdirs []string, name string
 	return fsatomic.Write(finalPath, data, 0o600)
 }
 
-func confinedWriteBlobStream(wsRoot string, r io.Reader, maxBytes int64, sessionQuota int64) (string, int64, bool, error) {
+func confinedWriteBlobStream(wsRoot string, r io.Reader, maxBytes int64, sessionQuota int64, exemptHashes map[string]struct{}) (string, int64, bool, error) {
 	dir, err := confinedTargetDir(wsRoot, []string{"blobs"}, true)
 	if err != nil {
 		return "", 0, false, err
@@ -181,18 +192,21 @@ func confinedWriteBlobStream(wsRoot string, r io.Reader, maxBytes int64, session
 		if err != nil {
 			return "", 0, false, err
 		}
-		var totalExisting int64
+		var totalUnreferenced int64
 		for _, e := range entries {
 			if validateBlobHash(e.Name()) != nil {
+				continue
+			}
+			if _, exempt := exemptHashes[e.Name()]; exempt {
 				continue
 			}
 			_, sz, err := checkRegularOrAbsent(filepath.Join(dir, e.Name()))
 			if err != nil {
 				return "", 0, false, err
 			}
-			totalExisting += sz
+			totalUnreferenced += sz
 		}
-		if totalExisting+netAdded > sessionQuota {
+		if totalUnreferenced+netAdded > sessionQuota {
 			return "", 0, false, ErrBlobQuotaExceeded
 		}
 	}
@@ -205,7 +219,15 @@ func confinedWriteBlobStream(wsRoot string, r io.Reader, maxBytes int64, session
 }
 
 func confinedListGenerationFiles(wsRoot string) ([]string, error) {
-	dir, err := confinedTargetDir(wsRoot, []string{"generations"}, false)
+	return confinedListDirFiles(wsRoot, []string{"generations"})
+}
+
+func confinedListBlobFiles(wsRoot string) ([]string, error) {
+	return confinedListDirFiles(wsRoot, []string{"blobs"})
+}
+
+func confinedListDirFiles(wsRoot string, subdirs []string) ([]string, error) {
+	dir, err := confinedTargetDir(wsRoot, subdirs, false)
 	if err != nil {
 		if os.IsNotExist(err) {
 			return nil, nil
@@ -226,19 +248,27 @@ func confinedListGenerationFiles(wsRoot string) ([]string, error) {
 	return names, nil
 }
 
+func confinedDeleteGenerations(wsRoot string, names []string) error {
+	return confinedUnlinkFiles(wsRoot, []string{"generations"}, names)
+}
+
 func confinedDeleteBlobs(wsRoot string, hashes []string) error {
-	if len(hashes) == 0 {
+	return confinedUnlinkFiles(wsRoot, []string{"blobs"}, hashes)
+}
+
+func confinedUnlinkFiles(wsRoot string, subdirs []string, names []string) error {
+	if len(names) == 0 {
 		return nil
 	}
-	dir, err := confinedTargetDir(wsRoot, []string{"blobs"}, false)
+	dir, err := confinedTargetDir(wsRoot, subdirs, false)
 	if err != nil {
 		if os.IsNotExist(err) {
 			return nil
 		}
 		return err
 	}
-	for _, h := range hashes {
-		if err := os.Remove(filepath.Join(dir, h)); err != nil && !os.IsNotExist(err) {
+	for _, name := range names {
+		if err := os.Remove(filepath.Join(dir, name)); err != nil && !os.IsNotExist(err) {
 			return err
 		}
 	}
@@ -246,7 +276,15 @@ func confinedDeleteBlobs(wsRoot string, hashes []string) error {
 }
 
 func lockWorkspaceGC(wsRoot string, exclusive bool) (func(), error) {
-	if _, err := confinedTargetDir(wsRoot, nil, exclusive); err != nil {
+	return lockWorkspaceGCWithCreate(wsRoot, exclusive, exclusive)
+}
+
+func lockWorkspaceGCExisting(wsRoot string, exclusive bool) (func(), error) {
+	return lockWorkspaceGCWithCreate(wsRoot, exclusive, false)
+}
+
+func lockWorkspaceGCWithCreate(wsRoot string, exclusive, create bool) (func(), error) {
+	if _, err := confinedTargetDir(wsRoot, nil, create); err != nil {
 		return nil, err
 	}
 	key := filepath.Clean(wsRoot)

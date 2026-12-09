@@ -677,6 +677,61 @@ func TestCodeModeBridge_MaxOutputTokensClampedAndRespectsMaxOutputChars(t *testi
 		}
 	})
 
+	t.Run("tight default TruncHeadTail keeps both head and tail when preview space remains", func(t *testing.T) {
+		t.Parallel()
+		report := "HEAD_SENTINEL_" + strings.Repeat("x", 300) + "_TAIL_SENTINEL"
+		retainFn := func([]byte) (string, error) { return "artifact:0123456789abcdef0123456789abcdef", nil }
+		// 96-byte budget: detailed marker+retention note exceeds budget, so the
+		// compact notice path runs and must still keep both head and tail.
+		out, ref, _, _ := projectCellOutput(report, 96, schema.ToolOutputLimit{
+			MaxChars: 16_000,
+			Strategy: schema.TruncHeadTail,
+		}, "", retainFn)
+		if len(out) > 96 {
+			t.Fatalf("TruncHeadTail 96-byte output len = %d > 96: %q", len(out), out)
+		}
+		if ref == "" || !strings.Contains(out, ref) {
+			t.Fatalf("expected retained artifact ref %q in output: %q", ref, out)
+		}
+		if !strings.Contains(out, "HEAD_SENTINEL") || !strings.Contains(out, "TAIL_SENTINEL") {
+			t.Fatalf("TruncHeadTail under tight 96-byte budget dropped head or tail: %q", out)
+		}
+	})
+
+	t.Run("line-limited trailing-newline output with workspace manifest never exceeds maxChars", func(t *testing.T) {
+		t.Parallel()
+		raw := "line-1\nline-2\nline-3\nline-4\nline-5\n" // ends in \n (sepLen == 0 when unedited)
+		manifest := "[workspace] x:number=1"
+		// Exact budget where len(raw)+len(manifest) == maxChars, so a rebuilt
+		// preview ending without \n needs a separator byte before manifest.
+		maxChars := len(raw) + len(manifest)
+		retainFn := func([]byte) (string, error) { return "artifact:0123456789abcdef0123456789abcdef", nil }
+		for _, strategy := range []schema.TruncationStrategy{"", schema.TruncHeadTail, schema.TruncHead, schema.TruncTail, schema.TruncHeadCount} {
+			out, ref, _, _ := projectCellOutput(raw, maxChars, schema.ToolOutputLimit{
+				MaxChars: maxChars,
+				MaxLines: 2,
+				Strategy: strategy,
+			}, manifest, retainFn)
+			if len(out) > maxChars {
+				t.Fatalf("strategy=%q produced len=%d > maxChars=%d: %q", strategy, len(out), maxChars, out)
+			}
+			if ref != "artifact:0123456789abcdef0123456789abcdef" {
+				t.Fatalf("strategy=%q lost artifactRef on completion event: got %q", strategy, ref)
+			}
+		}
+		// Tiny maxChars cannot fit inline artifact ref but still returns it for the completion event.
+		tinyOut, tinyRef, _, _ := projectCellOutput(raw, 16, schema.ToolOutputLimit{
+			MaxChars: 16,
+			Strategy: schema.TruncHeadTail,
+		}, manifest, retainFn)
+		if len(tinyOut) > 16 {
+			t.Fatalf("tiny maxChars=16 output len=%d > 16: %q", len(tinyOut), tinyOut)
+		}
+		if tinyRef != "artifact:0123456789abcdef0123456789abcdef" {
+			t.Fatalf("tiny maxChars=16 lost artifactRef: got %q", tinyRef)
+		}
+	})
+
 	t.Run("line-limited short output under tight max_output_tokens=40 does not panic and stays within budget", func(t *testing.T) {
 		t.Parallel()
 		elevenLines := "a\nb\nc\nd\ne\nf\ng\nh\ni\nj\nk" // 21 bytes, 11 lines
@@ -1204,21 +1259,31 @@ func TestCodeModeBridge_BoundsPhaseEvidenceAsItArrives(t *testing.T) {
 func TestRewriteSnapshotBlobIDs_PreservesUnpairedUTF16Surrogates(t *testing.T) {
 	t.Parallel()
 
-	const hash = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
-	// Snapshot has both a spilled blob AND inline lone UTF-16 surrogate halves
-	// (value strings AND object key), matching internal/codeworker/clone.go output.
-	snap := []byte(`{"schema_version":1,"bindings":[["src",{"$t":"blob","blob_id":"blob_1_0","kind":"string"}],["hi","\ud83d"],["lo","\ude00"],["obj",{"\ud83d":"pair"}]],"blobs":[{"id":"blob_1_0","kind":"string","bytes":300000}]}`)
+	const hash1 = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+	const hash2 = "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210"
+	// Snapshot covers real internal/codeworker/clone.go tagged structures:
+	// spilled string + spilled ArrayBuffer inside u8v + obj/map/arr/set/sarr
+	// alongside inline lone UTF-16 surrogate halves in values and tuple keys.
+	snap := []byte(`{"schema_version":1,"bindings":[` +
+		`["src",{"$t":"blob","blob_id":"blob_1_1","kind":"string","bytes":300000}],` +
+		`["hi","\ud83d"],["lo","\ude00"],` +
+		`["obj",{"$t":"obj","id":1,"e":[["\ud83d","\ude00"],["nested",{"$t":"arr","id":2,"v":[{"$t":"u8v","id":3,"buf":{"$t":"blob","id":4,"kind":"uint8array","ab":true,"blob_id":"blob_1_2","bytes":300000},"o":0,"l":300000}]}]]}],` +
+		`["mp",{"$t":"map","id":5,"e":[[{"$t":"blob","blob_id":"blob_1_1","kind":"string","bytes":300000},{"$t":"set","id":6,"v":[{"$t":"sarr","id":7,"l":3,"e":[[0,{"$t":"blob","blob_id":"blob_1_2","kind":"uint8array","bytes":300000}]]}]}]]}]` +
+		`],"blobs":[{"id":"blob_1_1","kind":"string","bytes":300000},{"id":"blob_1_2","kind":"uint8array","bytes":300000}]}`)
 
-	rewritten, err := rewriteSnapshotBlobIDs(snap, map[string]string{"blob_1_0": hash})
+	rewritten, err := rewriteSnapshotBlobIDs(snap, map[string]string{
+		"blob_1_1": hash1,
+		"blob_1_2": hash2,
+	})
 	if err != nil {
 		t.Fatalf("rewriteSnapshotBlobIDs: %v", err)
 	}
 	s := string(rewritten)
-	if strings.Contains(s, "blob_1_0") {
+	if strings.Contains(s, "blob_1_1") || strings.Contains(s, "blob_1_2") {
 		t.Fatalf("rewritten snapshot still contains worker blob_id: %s", s)
 	}
-	if strings.Count(s, hash) != 2 {
-		t.Fatalf("rewritten snapshot contains hash %d times, want 2: %s", strings.Count(s, hash), s)
+	if strings.Count(s, hash1) != 3 || strings.Count(s, hash2) != 3 {
+		t.Fatalf("rewritten snapshot hash counts = (%d, %d), want (3, 3): %s", strings.Count(s, hash1), strings.Count(s, hash2), s)
 	}
 	if strings.Contains(s, "\ufffd") || strings.Contains(strings.ToLower(s), `\ufffd`) {
 		t.Fatalf("rewritten snapshot corrupted lone UTF-16 surrogate into U+FFFD: %s", s)
@@ -1281,10 +1346,12 @@ func TestCodeModeBridge_FailedBlobQuotaCleansUpNewlyPublishedBlobs(t *testing.T)
 				}
 			}
 
-			// Cell 1 uploads 240 KiB (succeeds: 400+240=640 KiB) then 160 KiB (fails 640 KiB quota).
-			blob24 := bytes.Repeat([]byte("B"), 240<<10)
-			blob16 := bytes.Repeat([]byte("C"), 160<<10)
-			blob16Next := bytes.Repeat([]byte("D"), 160<<10)
+			// Cell 1 uploads 400 KiB (succeeds) then 300 KiB (400+300=700 KiB > 640 KiB
+			// active quota -> fails). Cleanup must remove the orphaned 400 KiB blob so
+			// Cell 2 can replace g0's 400 KiB blob with a different 400 KiB blob.
+			blob40Fail := bytes.Repeat([]byte("B"), 400<<10)
+			blob30Fail := bytes.Repeat([]byte("C"), 300<<10)
+			blob40Replace := bytes.Repeat([]byte("D"), 400<<10)
 
 			var cellNum atomic.Int32
 			pool := NewWorkerPool(PoolConfig{
@@ -1295,23 +1362,23 @@ func TestCodeModeBridge_FailedBlobQuotaCleansUpNewlyPublishedBlobs(t *testing.T)
 					return spawnScriptedWorker("blob-cleanup-test", func(epoch uint64, eval codemodewire.Frame, fr *codemodewire.FrameReader, send func(codemodewire.Frame) error) {
 						n := cellNum.Add(1)
 						if n == 1 {
-							streamBlob(epoch, eval.CellGen, eval.ReqID, "b24", blob24, send)
-							streamBlob(epoch, eval.CellGen, eval.ReqID, "b16", blob16, send)
-							snap := json.RawMessage(`{"schema_version":1,"bindings":[["x",{"$t":"blob","blob_id":"b24","kind":"string"}],["y",{"$t":"blob","blob_id":"b16","kind":"string"}]],"blobs":[{"id":"b24","kind":"string","bytes":25165824},{"id":"b16","kind":"string","bytes":16777216}]}`)
+							streamBlob(epoch, eval.CellGen, eval.ReqID, "b40", blob40Fail, send)
+							streamBlob(epoch, eval.CellGen, eval.ReqID, "b30", blob30Fail, send)
+							snap := json.RawMessage(`{"schema_version":1,"bindings":[["x",{"$t":"blob","blob_id":"b40","kind":"string"}],["y",{"$t":"blob","blob_id":"b30","kind":"string"}]],"blobs":[{"id":"b40","kind":"string","bytes":409600},{"id":"b30","kind":"string","bytes":307200}]}`)
 							done, _ := codemodewire.NewFrame(codemodewire.FrameCellDone, epoch, eval.CellGen, eval.ReqID, codemodewire.CellDonePayload{
 								OK:                true,
 								WorkspaceSnapshot: snap,
-								BlobIDs:           []string{"b24", "b16"},
+								BlobIDs:           []string{"b40", "b30"},
 							})
 							_ = send(done)
 							return
 						}
-						streamBlob(epoch, eval.CellGen, eval.ReqID, "b16next", blob16Next, send)
-						snap := json.RawMessage(`{"schema_version":1,"bindings":[["z",{"$t":"blob","blob_id":"b16next","kind":"string"}]],"blobs":[{"id":"b16next","kind":"string","bytes":16777216}]}`)
+						streamBlob(epoch, eval.CellGen, eval.ReqID, "b40next", blob40Replace, send)
+						snap := json.RawMessage(`{"schema_version":1,"bindings":[["z",{"$t":"blob","blob_id":"b40next","kind":"string"}]],"blobs":[{"id":"b40next","kind":"string","bytes":409600}]}`)
 						done, _ := codemodewire.NewFrame(codemodewire.FrameCellDone, epoch, eval.CellGen, eval.ReqID, codemodewire.CellDonePayload{
 							OK:                true,
 							WorkspaceSnapshot: snap,
-							BlobIDs:           []string{"b16next"},
+							BlobIDs:           []string{"b40next"},
 						})
 						_ = send(done)
 					}), nil
@@ -1328,7 +1395,7 @@ func TestCodeModeBridge_FailedBlobQuotaCleansUpNewlyPublishedBlobs(t *testing.T)
 			res1 := ExecuteCell(context.Background(), CellRequest{
 				CellID:    "cell-quota-fail",
 				CellGen:   1,
-				Code:      "b1 = 24MiB; b2 = 16MiB;",
+				Code:      "b1 = 40MiB; b2 = 30MiB;",
 				Lease:     lease,
 				Workspace: ws,
 				Host:      &stubBridgeHost{},
@@ -1342,18 +1409,30 @@ func TestCodeModeBridge_FailedBlobQuotaCleansUpNewlyPublishedBlobs(t *testing.T)
 				t.Fatalf("committed 40 MiB blob damaged after failed checkpoint: len=%d err=%v", len(got), err)
 			}
 
-			// Cell 2 uploads 16 MiB (40 + 16 = 56 MiB <= 64 MiB): must succeed because
-			// the orphaned 24 MiB blob from cell 1 was cleaned up.
+			// Cell 2 replaces g0's 40 MiB blob with a different 40 MiB blob: succeeds
+			// because cell 1's orphaned 40 MiB blob was cleaned up and active-set quota
+			// allows a 40 MiB replacement while keeping g0 recoverable until PromoteHead.
 			res2 := ExecuteCell(context.Background(), CellRequest{
 				CellID:    "cell-quota-recover",
 				CellGen:   2,
-				Code:      "b3 = 16MiB;",
+				Code:      "b3 = 40MiB;",
 				Lease:     lease,
 				Workspace: ws,
 				Host:      &stubBridgeHost{},
 			})
 			if !res2.OK || res2.WorkspaceGenID == "" {
-				t.Fatalf("cell 2 failed to stage 16 MiB blob after cell 1 cleanup: ok=%v gen=%q output=%q", res2.OK, res2.WorkspaceGenID, res2.Output)
+				t.Fatalf("cell 2 failed to stage 40 MiB replacement blob after cell 1 cleanup: ok=%v gen=%q output=%q", res2.OK, res2.WorkspaceGenID, res2.Output)
+			}
+			// Before PromoteHead, g0's committed 40 MiB blob is still recoverable.
+			if got, err := ws.ReadBlob(existingHash); err != nil || len(got) != len(existingBytes) {
+				t.Fatalf("committed 40 MiB blob missing before PromoteHead: len=%d err=%v", len(got), err)
+			}
+			// After PromoteHead, superseded g0 blob is reclaimed.
+			if err := ws.PromoteHead(res2.WorkspaceGenID); err != nil {
+				t.Fatalf("PromoteHead(res2): %v", err)
+			}
+			if _, err := ws.ReadBlob(existingHash); !errors.Is(err, ErrBlobNotFound) {
+				t.Fatalf("superseded 40 MiB blob still present after PromoteHead (err=%v), want ErrBlobNotFound", err)
 			}
 		})
 	}
