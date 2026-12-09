@@ -58,6 +58,12 @@ type shellArgs struct {
 	BlockTimeoutMS         int
 	MaxRuntimeMS           int
 	WaitForRuntimeDeadline bool
+	// NotifyOnKeptSync arms the normal owner terminal notification for a
+	// retained foreground shell job (used by nested run_code calls whose outer
+	// cell output may omit the job_id, letting outer-round settlement consume
+	// the notification only when surfaced). Direct shell calls leave this false
+	// so finalizeKeptSync avoids duplicate inline notifications.
+	NotifyOnKeptSync bool
 	// WorkingDir is the resolved, validated absolute directory the command
 	// runs in: env.WorkingDirectory() by default, or the shell tool's
 	// optional model-supplied `cwd` argument once resolved and checked against
@@ -284,10 +290,18 @@ func runShell(ctx context.Context, jm *jobManager, se execenv.StreamingExecutor,
 				jm.discardDelayedShell(run)
 				return ""
 			}
-			// finalizeKeptSync writes the terminal event without arming owner
-			// notification (spec §6.4d: synchronous completion needs no duplicate
-			// terminal notification). Retry that same no-notification path on error.
-			if err := jm.finalizeKeptSync(run, status, reason, exitCode); err != nil {
+			if args.NotifyOnKeptSync {
+				// Nested run_code shell calls can discard or summarize the job
+				// handle in the outer reply, so arm the durable terminal
+				// notification and let outer-round settlement consume it only
+				// when surfaced.
+				if err := jm.finalizeShellWithRetry(run.rec.JobID, status, reason, exitCode); err != nil {
+					go jm.finalizeShellUntilDurable(run.rec.JobID, status, reason, exitCode)
+				}
+			} else if err := jm.finalizeKeptSync(run, status, reason, exitCode); err != nil {
+				// finalizeKeptSync writes the terminal event without arming owner
+				// notification (spec §6.4d: synchronous completion needs no duplicate
+				// terminal notification). Retry that same no-notification path on error.
 				go jm.finalizeKeptSyncUntilDurable(run, status, reason, exitCode)
 			}
 			return run.rec.JobID

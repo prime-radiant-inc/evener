@@ -642,7 +642,7 @@ func TestExecNestedTool_HookSemantics(t *testing.T) {
 		}))
 
 		// Arm a self watch for successful read_file calls via the real job_watch tool.
-		watchArgs, err := json.Marshal(map[string]any{
+		watchArgsJSON, err := json.Marshal(map[string]any{
 			"operation":    "create",
 			"source":       "self",
 			"events":       []string{"assistant.tool"},
@@ -656,7 +656,7 @@ func TestExecNestedTool_HookSemantics(t *testing.T) {
 		watchOut := sess.execNestedTool(tripwireCtx(t), tripwireCtx(t), "outer-arm-watch", "cell-watch", nil, NestedToolRequest{
 			CallID: "arm-watch-1",
 			Tool:   "job_watch",
-			Args:   watchArgs,
+			Args:   watchArgsJSON,
 		})
 		if !watchOut.OK {
 			t.Fatalf("nested job_watch create failed: code=%q msg=%q", watchOut.ErrorCode, watchOut.ErrorMessage)
@@ -718,6 +718,62 @@ func TestExecNestedTool_HookSemantics(t *testing.T) {
 			default:
 				break checkEvents
 			}
+		}
+
+		// 3. A 500-byte write_file call must preserve complete, valid JSON in the watch
+		// frame's arguments_json (using the 1,024-char watch bound, not the 256-byte evidence preview).
+		if _, err := sess.jobManager.configureWatch(watchArgs{
+			Operation:   "create",
+			Source:      "self",
+			Target:      "self",
+			Events:      []string{"assistant.tool"},
+			EventFilter: &watchEventFilter{ToolName: "write_file", Status: "ok"},
+			Send:        &watchSendArgs{To: "caller"},
+		}); err != nil {
+			t.Fatalf("configureWatch(write_file send): %v", err)
+		}
+		payload500 := strings.Repeat("a", 500)
+		writePath := filepath.Join(dir, "watch-500.txt")
+		writeArgs, _ := json.Marshal(map[string]any{
+			"file_path": writePath,
+			"content":   payload500,
+			"intent":    "Writing 500-byte file for watch frame parity",
+		})
+		writeOut := sess.execNestedTool(tripwireCtx(t), tripwireCtx(t), "outer-watch", "cell-watch", nil, NestedToolRequest{
+			CallID: "inner-watch-write",
+			Tool:   "write_file",
+			Args:   writeArgs,
+		})
+		if !writeOut.OK {
+			t.Fatalf("nested write_file failed: code=%q msg=%q", writeOut.ErrorCode, writeOut.ErrorMessage)
+		}
+		if len(writeOut.Record.ArgsPreview) > schema.MaxCodeCallArgsPreviewBytes {
+			t.Fatalf("CodeToolCallRecord.ArgsPreview len=%d, want <= %d", len(writeOut.Record.ArgsPreview), schema.MaxCodeCallArgsPreviewBytes)
+		}
+		pendingSends := sess.jobManager.pendingWatchSendDeliveries(nil)
+		var renderedFrame string
+		for _, p := range pendingSends {
+			if p.cfg.eventFilter != nil && p.cfg.eventFilter.ToolName == "write_file" {
+				renderedFrame = sess.jobManager.renderWatchSendFrame(p.cfg, p.state)
+				break
+			}
+		}
+		if renderedFrame == "" {
+			t.Fatal("expected pending watch send frame for nested write_file")
+		}
+		var rawArgsJSON string
+		for _, line := range strings.Split(renderedFrame, "\n") {
+			if rest, ok := strings.CutPrefix(line, "  arguments_json: "); ok {
+				rawArgsJSON = rest
+				break
+			}
+		}
+		var parsedArgs map[string]any
+		if err := json.Unmarshal([]byte(rawArgsJSON), &parsedArgs); err != nil {
+			t.Fatalf("watch frame arguments_json is not valid JSON (%v): %q", err, rawArgsJSON)
+		}
+		if parsedArgs["content"] != payload500 {
+			t.Fatalf("watch frame arguments_json content len=%d, want 500", len(fmt.Sprint(parsedArgs["content"])))
 		}
 	})
 }
@@ -1411,6 +1467,93 @@ func TestExecNestedTool_JobSettlementConservativeOnSwallowedResult(t *testing.T)
 		}
 		if rec := loadShellRecord(t, s3.jobManager, jobID3); rec.NotifyState != jobstore.NotifyPending || s3.peekNotifications() == 0 {
 			t.Fatalf("tight-budget cell that omitted footer must leave job notification pending: notify=%q pending=%d output=%q", rec.NotifyState, s3.peekNotifications(), resTight.Output)
+		}
+	})
+
+	t.Run("nested retained foreground shell arms terminal notification when omitted from outer reply and consumes it when surfaced", func(t *testing.T) {
+		t.Parallel()
+		stateDir := t.TempDir()
+		workDir := t.TempDir()
+		var step atomic.Int32
+		var jobIDs [2]string
+
+		pool := newTestCodeWorkerPoolStub(t, func(epoch uint64, evalFrame codemodewire.Frame, fr *codemodewire.FrameReader, send func(codemodewire.Frame) error) {
+			n := step.Add(1)
+			shellArgs, _ := json.Marshal(map[string]any{
+				"name": "shell",
+				"args": map[string]any{
+					"command": `python3 -c 'print("B"*8000)'`,
+					"intent":  "Running >6 KiB foreground build inside run_code",
+				},
+			})
+			hc, _ := codemodewire.NewFrame(codemodewire.FrameHostCall, epoch, evalFrame.CellGen, fmt.Sprintf("hc_sh_fg_%d", n), codemodewire.HostCallPayload{
+				Method: "tool",
+				Args:   shellArgs,
+			})
+			_ = send(hc)
+			rf, _ := fr.ReadFrame()
+			var hr codemodewire.HostResponsePayload
+			_ = codemodewire.DecodePayload(rf, &hr)
+			var decoded struct {
+				JobID string `json:"job_id"`
+			}
+			_ = json.Unmarshal(hr.Result, &decoded)
+			jobIDs[n-1] = decoded.JobID
+
+			var resJSON json.RawMessage
+			if n == 1 {
+				// Short summary omitting the job ID.
+				resJSON = json.RawMessage(`{"summary":"build passed"}`)
+			} else {
+				// Full shell result surfacing job_id + terminal status.
+				resJSON = hr.Result
+			}
+			done, _ := codemodewire.NewFrame(codemodewire.FrameCellDone, epoch, evalFrame.CellGen, evalFrame.ReqID, codemodewire.CellDonePayload{
+				OK:     true,
+				Result: resJSON,
+			})
+			_ = send(done)
+		})
+		defer pool.Close()
+
+		s4 := newSession(t, withDir(workDir), withConfig(SessionConfig{
+			StateDir:       stateDir,
+			CodeMode:       true,
+			codeWorkerPool: pool,
+		}))
+
+		// Cell 1: >6 KiB foreground shell retained as a job, outer summary omits job_id -> notification must be pending.
+		ctx1 := context.WithValue(tripwireCtx(t), ctxToolCallID, "outer_rc_fg_omit")
+		raw1, err := s4.execRunCode(ctx1, map[string]any{"code": "await tools.shell(...); return {summary:'build passed'};"})
+		if err != nil {
+			t.Fatalf("execRunCode (omit): %v", err)
+		}
+		res1 := raw1.(tool.ExecResult)
+		if jobIDs[0] == "" {
+			t.Fatal("expected >6 KiB foreground nested shell to retain a job_id")
+		}
+		if err := s4.persistToolResults(tripwireCtx(t), []llm.ToolCallData{{ID: "outer_rc_fg_omit", Name: "run_code", Type: "function"}}, []tool.ExecResult{res1}); err != nil {
+			t.Fatalf("persistToolResults (omit): %v", err)
+		}
+		if rec := loadShellRecord(t, s4.jobManager, jobIDs[0]); rec.NotifyState != jobstore.NotifyPending || s4.peekNotifications() == 0 {
+			t.Fatalf("omitted nested retained foreground shell must leave notification pending: notify=%q pending=%d", rec.NotifyState, s4.peekNotifications())
+		}
+
+		// Cell 2: >6 KiB foreground shell surfaced in outer reply -> notification must be consumed.
+		ctx2 := context.WithValue(tripwireCtx(t), ctxToolCallID, "outer_rc_fg_surface")
+		raw2, err := s4.execRunCode(ctx2, map[string]any{"code": "return await tools.shell(...);"})
+		if err != nil {
+			t.Fatalf("execRunCode (surface): %v", err)
+		}
+		res2 := raw2.(tool.ExecResult)
+		if jobIDs[1] == "" {
+			t.Fatal("expected second >6 KiB foreground nested shell to retain a job_id")
+		}
+		if err := s4.persistToolResults(tripwireCtx(t), []llm.ToolCallData{{ID: "outer_rc_fg_surface", Name: "run_code", Type: "function"}}, []tool.ExecResult{res2}); err != nil {
+			t.Fatalf("persistToolResults (surface): %v", err)
+		}
+		if rec := loadShellRecord(t, s4.jobManager, jobIDs[1]); rec.NotifyState != jobstore.NotifyConsumed {
+			t.Fatalf("surfaced nested retained foreground shell must consume notification: notify=%q output=%q", rec.NotifyState, res2.Output)
 		}
 	})
 }

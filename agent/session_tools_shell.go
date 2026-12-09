@@ -442,6 +442,9 @@ func parseShellToolArgs(ctx context.Context, args map[string]any) (shellArgs, er
 	// deadline via context so direct DefShell schema stays untouched. Give the
 	// foreground block window a small grace margin above MaxRuntimeMS so the
 	// explicit deadline kills and reports timed_out: true instead of auto-backgrounding.
+	if outerCallID, _ := ctx.Value(ctxOuterToolCallID).(string); outerCallID != "" {
+		parsed.NotifyOnKeptSync = true
+	}
 	if nestedMS, ok := nestedShellTimeoutMSFromContext(ctx); ok && nestedMS > 0 {
 		if parsed.Mode == shellModeDetached {
 			return shellArgs{}, errDetachedShellTimeout

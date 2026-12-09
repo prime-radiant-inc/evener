@@ -275,23 +275,28 @@ func (s *Session) emitCodeCallActivity(ev events.CodeCallActivityData) {
 // into the session's watch matcher as an assistant.tool event without emitting
 // a top-level EventToolCallEnd onto the session stream or creating transcript
 // rows. Preserves watch event_filter (canonical tool_name, ok/error status),
-// every-Nth throttling, target matching, and causal provenance rules.
+// every-Nth throttling, target matching, causal provenance rules, and the same
+// watch-frame argument/output bounding as direct tool calls.
 func (s *Session) notifyNestedToolWatch(toolName, callID string, args json.RawMessage, output, errText string, toolState json.RawMessage) {
 	if s == nil || s.jobManager == nil || toolName == "" {
 		return
 	}
+	data := events.ToolCallEndData{
+		ToolName:      toolName,
+		CallID:        callID,
+		ArgumentsJSON: strings.TrimSpace(string(args)),
+		ToolState:     toolState,
+	}
+	if errText != "" {
+		data.Error, data.ErrorBytes = events.BoundToolField(errText)
+	} else {
+		data.Output, data.OutputBytes = events.BoundToolField(output)
+	}
 	ev := events.SessionEvent{
-		Kind:      events.EventToolCallEnd,
-		Timestamp: s.sclock().Now(),
-		SessionID: s.id,
-		Data: events.ToolCallEndData{
-			ToolName:      toolName,
-			CallID:        callID,
-			ArgumentsJSON: nestedToolArgsPreview(args),
-			Output:        appwire.Excerpt(output, appwire.MaxIntentRunes),
-			Error:         appwire.Excerpt(errText, appwire.MaxIntentRunes),
-			ToolState:     toolState,
-		},
+		Kind:       events.EventToolCallEnd,
+		Timestamp:  s.sclock().Now(),
+		SessionID:  s.id,
+		Data:       data,
 		Provenance: provenance.Clone(s.activeCausalProvenance()),
 	}
 	s.jobManager.onSessionEvent(ev)
@@ -657,7 +662,16 @@ func (s *Session) execNestedTool(cellCtx, outerTurnCtx context.Context, outerCal
 		Error:          endErr,
 		LaunchedHandle: launchedHandle,
 	})
-	s.notifyNestedToolWatch(canonical, innerCallID, call.Arguments, res.Output, endErr, res.ToolState)
+	watchOut := res.FullOutput
+	if watchOut == "" {
+		watchOut = res.Output
+	}
+	watchErr := ""
+	if res.IsError {
+		watchErr = watchOut
+		watchOut = ""
+	}
+	s.notifyNestedToolWatch(canonical, innerCallID, call.Arguments, watchOut, watchErr, res.ToolState)
 
 	return nestedToolOutcome{
 		Result:          res,
