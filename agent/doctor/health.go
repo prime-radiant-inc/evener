@@ -151,6 +151,12 @@ func TranscriptHealth(ctx context.Context, stateBase, selector string) (HealthRe
 	if err != nil {
 		return HealthResult{}, err
 	}
+	return transcriptHealth(ctx, paths)
+}
+
+// transcriptHealth computes HealthResult for an already-resolved session, so
+// a command that also reads the session's other files resolves it once.
+func transcriptHealth(ctx context.Context, paths Paths) (HealthResult, error) {
 	doc, err := loadRecordedTranscriptContext(ctx, paths.TranscriptPath)
 	if err != nil {
 		return HealthResult{}, err
@@ -168,7 +174,7 @@ func TranscriptHealth(ctx context.Context, stateBase, selector string) (HealthRe
 	var occurrences []toolCallOccurrence
 	resultSeen := map[string]bool{}
 	resultErrors := map[string]bool{}
-	pairedResults := pairToolResults(doc.Entries)
+	pairedResults := pairToolResultsFor(doc.Entries)
 	resolver := newSessionToolResolver(doc.Entries, resultTool)
 
 	for i, e := range doc.Entries {
@@ -230,7 +236,7 @@ func TranscriptHealth(ctx context.Context, stateBase, selector string) (HealthRe
 
 	res.LongestIdenticalRun = longestIdenticalRun(occurrences, resultSeen, resultErrors)
 
-	if final := finalEndTurnIndex(doc.Entries, resultTool); final >= 0 {
+	if final := finalEndTurnIndex(doc.Entries, resultTool, pairedResults); final >= 0 {
 		for _, e := range doc.Entries[final+1:] {
 			switch e.Turn.Kind {
 			case schema.TurnUserInput:
@@ -309,8 +315,7 @@ func longestIdenticalRun(occ []toolCallOccurrence, resultSeen, resultErrors map[
 // finalEndTurnIndex returns the index of the last accepted terminal reply,
 // or -1 if none exists. StaleNotifications and UserCorrections measure
 // trailing activity from this boundary.
-func finalEndTurnIndex(entries []transcript.Entry, resultTool string) int {
-	results := pairToolResults(entries)
+func finalEndTurnIndex(entries []transcript.Entry, resultTool string, results map[toolCallPosition]pairedToolResult) int {
 	last := -1
 	for i, e := range entries {
 		if e.Turn.AcceptedReply {
