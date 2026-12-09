@@ -191,6 +191,7 @@ func decodeArtifactArgs(data []byte) (artifactWireArgs, error) {
 
 // BridgeArtifactRequest describes one artifacts.* host RPC.
 type BridgeArtifactRequest struct {
+	CallID       string
 	Op           string // "stat" | "read" | "lines" | "search"
 	Ref          string
 	OffsetBytes  int64
@@ -1334,6 +1335,7 @@ func ExecuteCell(outerTurnCtx context.Context, req CellRequest) CellResult {
 				defer untrack()
 				artStart := clk.Now()
 				val, err := req.Host.ArtifactOp(cellCtx, BridgeArtifactRequest{
+					CallID:       frame.ReqID,
 					Op:           raw.Op,
 					Ref:          raw.Ref,
 					OffsetBytes:  raw.OffsetBytes,

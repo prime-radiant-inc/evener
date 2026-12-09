@@ -628,11 +628,27 @@ func TestExecNestedTool_HookSemantics(t *testing.T) {
 	})
 }
 
-func TestExecNestedTool_DelegateSendQueuesCommitUnderOuterCallID(t *testing.T) {
+func TestExecNestedTool_DelegateSendReplaysOmittedReplyAndUpdatesViaParentNotification(t *testing.T) {
 	t.Parallel()
 
+	var childCall atomic.Int32
 	adapter := newChoiceAdapter("openai", func(round int, req llm.Request) llm.Response {
-		return agenttest.CommunicateResponse(true, "nested-delegate-reply")
+		n := childCall.Add(1)
+		switch n {
+		case 1:
+			// Initial spawn settles idle.
+			return agenttest.CommunicateResponse(true, "ready")
+		case 2:
+			// Follow-up run first sends a progress update (send_and_continue), then final report.
+			return agenttest.ToolCallResponse(llm.ToolCallData{
+				ID:        "child-upd-1",
+				Name:      "communicate",
+				Type:      "function",
+				Arguments: json.RawMessage(`{"message":"earlier-progress-update","next":"send_and_continue"}`),
+			})
+		default:
+			return agenttest.CommunicateResponse(true, "nested-delegate-reply")
+		}
 	})
 	client := llm.NewClient()
 	client.Register(adapter)
@@ -672,13 +688,26 @@ func TestExecNestedTool_DelegateSendQueuesCommitUnderOuterCallID(t *testing.T) {
 		return agg != nil && agg.Phase == "idle"
 	})
 	// Drain any initial spawn report before testing nested delegate_send.
-	root.delegateController.mu.Lock()
-	for id, agg := range root.delegateController.durable {
-		if id == created.DelegateID {
-			agg.PendingDeliveries = nil
-		}
+	if err := root.flushPendingDelegateDeliveries(); err != nil {
+		t.Fatalf("flush initial spawn delivery: %v", err)
 	}
-	root.delegateController.mu.Unlock()
+	testwait.Until(t, "initial spawn delivery drained", func() bool {
+		root.delegateController.mu.Lock()
+		defer root.delegateController.mu.Unlock()
+		agg := root.delegateController.durable[created.DelegateID]
+		return agg != nil && len(agg.PendingDeliveries) == 0
+	})
+
+	// Simulate an active parent turn (matching real run_code execution inside ProcessInput)
+	// so the update arriving mid-run is held and carried by the inline delegate_send reply.
+	root.mu.Lock()
+	root.state = SessionProcessing
+	root.mu.Unlock()
+	t.Cleanup(func() {
+		root.mu.Lock()
+		root.state = SessionIdle
+		root.mu.Unlock()
+	})
 
 	outerCallID := "outer_run_code_ds"
 	innerCallID := "inner_delegate_send_1"
@@ -696,42 +725,62 @@ func TestExecNestedTool_DelegateSendQueuesCommitUnderOuterCallID(t *testing.T) {
 	if !out.OK || out.Result.IsError {
 		t.Fatalf("nested delegate_send failed: ok=%v code=%q out=%s", out.OK, out.ErrorCode, out.Result.Output)
 	}
+	if !strings.Contains(out.Result.Output, "nested-delegate-reply") || !strings.Contains(out.Result.Output, "earlier-progress-update") {
+		t.Fatalf("nested delegate_send output should still return update and reply to JS, got: %s", out.Result.Output)
+	}
 
-	// Delivery commit must be queued under outerCallID, NOT innerCallID.
+	// Nested delegate_send must NOT queue inline delivery commits under outerCallID
+	// or innerCallID because the outer run_code cell can discard or truncate the reply.
 	root.delegateDeliveryMu.Lock()
 	outerQueued := len(root.delegateDeliveryCommits[outerCallID])
 	innerQueued := len(root.delegateDeliveryCommits[innerCallID])
 	root.delegateDeliveryMu.Unlock()
-	if outerQueued == 0 || innerQueued != 0 {
-		t.Fatalf("queued commits outer=%d inner=%d, want outer>0 and inner==0", outerQueued, innerQueued)
+	if outerQueued != 0 || innerQueued != 0 {
+		t.Fatalf("queued commits outer=%d inner=%d, want 0 and 0 (release through normal delivery replay instead)", outerQueued, innerQueued)
 	}
 
-	// Persisting the outer run_code tool result must take and commit the delivery atomically.
+	// Persisting an outer run_code result that omits the delegate reply ("ok") must
+	// still deliver BOTH the earlier update and the final report via the parent's
+	// durable notification path (flushPendingDelegateDeliveries inside appendToolResults).
 	outerCall := llm.ToolCallData{ID: outerCallID, Name: "run_code", Type: "function"}
-	outerResult := tool.ExecResult{ToolName: "run_code", CallID: outerCallID, Output: "ok"}
+	outerResult := tool.ExecResult{ToolName: "run_code", CallID: outerCallID, Output: `{"done":true}`}
 	part := llm.ContentPart{
 		Kind: llm.ContentToolResult,
 		ToolResult: &llm.ToolResultData{
 			ToolCallID: outerCallID,
 			Name:       "run_code",
-			Content:    "ok",
+			Content:    `{"done":true}`,
 		},
 	}
 	if err := root.appendToolResults(context.Background(), []llm.ToolCallData{outerCall}, []tool.ExecResult{outerResult}, []llm.ContentPart{part}); err != nil {
 		t.Fatalf("appendToolResults: %v", err)
 	}
 
-	root.delegateDeliveryMu.Lock()
-	remainingQueued := len(root.delegateDeliveryCommits[outerCallID])
-	root.delegateDeliveryMu.Unlock()
-	if remainingQueued != 0 {
-		t.Fatalf("remaining queued commits on outerCallID = %d, want 0", remainingQueued)
+	root.mu.Lock()
+	var historyText strings.Builder
+	for _, turn := range root.history {
+		if turn.Message.Role == llm.RoleUser {
+			historyText.WriteString(turn.Message.Text())
+			historyText.WriteByte('\n')
+		}
 	}
+	root.mu.Unlock()
+	gotNotifications := historyText.String()
+	updPos := strings.Index(gotNotifications, "earlier-progress-update")
+	repPos := strings.Index(gotNotifications, "nested-delegate-reply")
+	if updPos < 0 || repPos < 0 || updPos > repPos {
+		t.Fatalf("parent transcript missing replayed update/report in order (updPos=%d repPos=%d):\n%s", updPos, repPos, gotNotifications)
+	}
+
 	root.delegateController.mu.Lock()
 	stranded := len(root.delegateController.deliveries)
+	var pendingCount int
+	if agg := root.delegateController.durable[created.DelegateID]; agg != nil {
+		pendingCount = len(agg.PendingDeliveries)
+	}
 	root.delegateController.mu.Unlock()
-	if stranded != 0 {
-		t.Fatalf("stranded controller deliveries = %d, want 0", stranded)
+	if stranded != 0 || pendingCount != 0 {
+		t.Fatalf("after replay delivery: stranded=%d pending=%d, want 0 and 0", stranded, pendingCount)
 	}
 }
 
@@ -1221,10 +1270,9 @@ func TestExecNestedTool_QueuedShellExtendsCellTimeoutAfterAdmission(t *testing.T
 		ReadOnly:   false,
 		Exec: func(ctx context.Context, _ execenv.ExecutionEnvironment, _ map[string]any) (any, error) {
 			clk.Advance(160 * time.Second)
-			select {
-			case <-ctx.Done():
+			if clk.BlockedCount() == 0 {
+				<-ctx.Done()
 				return nil, ctx.Err()
-			case <-time.After(30 * time.Millisecond):
 			}
 			return tool.StructuredResult{Output: "ok", Value: map[string]any{"output": "ok", "exit_code": 0}}, nil
 		},

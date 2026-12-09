@@ -299,6 +299,9 @@ func extractNestedShellTimeoutMS(argsMap map[string]any, rawArgs json.RawMessage
 	if !ok || f < 1 || f > float64(codemode.MaxTimeoutMS) || f != float64(int(f)) {
 		return 0, false, rawArgs, fmt.Errorf("timeout_ms must be an integer between 1 and %d", codemode.MaxTimeoutMS)
 	}
+	if mode, _ := argsMap["mode"].(string); shellMode(mode) == shellModeDetached {
+		return 0, false, rawArgs, errDetachedShellTimeout
+	}
 	cleaned := maps.Clone(argsMap)
 	delete(cleaned, "timeout_ms")
 	stripped, err := json.Marshal(cleaned)

@@ -404,6 +404,8 @@ func registerShellTools(reg *tool.Registry, s *Session, deps *toolDeps) error {
 	return nil
 }
 
+var errDetachedShellTimeout = errors.New(`invalid_request: timeout_ms cannot be combined with mode "detached" because detached processes outlive the session without a runtime timer; use mode "background" for a timed background command or omit timeout_ms to launch detached`)
+
 func parseShellToolArgs(ctx context.Context, args map[string]any) (shellArgs, error) {
 	mode, err := parseShellMode(args)
 	if err != nil {
@@ -441,6 +443,9 @@ func parseShellToolArgs(ctx context.Context, args map[string]any) (shellArgs, er
 	// foreground block window a small grace margin above MaxRuntimeMS so the
 	// explicit deadline kills and reports timed_out: true instead of auto-backgrounding.
 	if nestedMS, ok := nestedShellTimeoutMSFromContext(ctx); ok && nestedMS > 0 {
+		if parsed.Mode == shellModeDetached {
+			return shellArgs{}, errDetachedShellTimeout
+		}
 		parsed.MaxRuntimeMS = nestedMS
 		if parsed.Mode == shellModeForeground {
 			parsed.BlockTimeoutMS = min(nestedMS+5000, maxShellBlockTimeoutMS)

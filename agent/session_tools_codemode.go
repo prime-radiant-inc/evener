@@ -31,6 +31,7 @@ import (
 const (
 	defaultArtifactReadBytes      = 256 << 10
 	maxArtifactReadBytes          = 2 << 20
+	maxArtifactReadEncodedBytes   = 2 << 20
 	defaultArtifactLineCount      = 500
 	maxArtifactLineCount          = 5000
 	defaultArtifactSearchCap      = 100
@@ -311,7 +312,7 @@ func withCodeModeShellTimeoutParam(params map[string]any) map[string]any {
 	clonedProps := maps.Clone(props)
 	clonedProps["timeout_ms"] = map[string]any{
 		"type":        "integer",
-		"description": "Optional per-command timeout in milliseconds (extends default cell timeout up to 1800000 when outer run_code timeout_ms is omitted).",
+		"description": "Optional per-command timeout in milliseconds (foreground/background only, incompatible with mode \"detached\"; extends default cell timeout up to 1800000 when outer run_code timeout_ms is omitted).",
 	}
 	cloned["properties"] = clonedProps
 	return cloned
@@ -437,7 +438,10 @@ func (h *sessionCodeBridgeHost) ArtifactOp(ctx context.Context, req codemode.Bri
 		return nil, &codemode.ArtifactHostError{Code: codeErrCanceled, Message: err.Error()}
 	}
 
-	innerCallID := "code-" + ulid.Make().String()
+	innerCallID := strings.TrimSpace(req.CallID)
+	if innerCallID == "" {
+		innerCallID = "code-" + ulid.Make().String()
+	}
 	hookArgs := map[string]any{
 		"transcript_ref": strings.TrimSpace(req.Ref),
 	}
@@ -595,7 +599,6 @@ func (s *Session) execArtifactReadOp(ref string, req codemode.BridgeArtifactRequ
 			trimmed := runetrim.TrimTrailingPartial(buf)
 			if len(trimmed) > 0 {
 				buf = trimmed
-				n = len(buf)
 			} else if n > 0 && !utf8.FullRune(buf) {
 				runeCap := min(int64(utf8.UTFMax), total-offset)
 				if runeCap > int64(n) {
@@ -604,12 +607,15 @@ func (s *Session) execArtifactReadOp(ref string, req codemode.BridgeArtifactRequ
 					if rErr == nil || errors.Is(rErr, io.EOF) || errors.Is(rErr, io.ErrUnexpectedEOF) {
 						if _, sz := utf8.DecodeRune(runeBuf[:rn]); sz > 0 {
 							buf = runeBuf[:sz]
-							n = sz
 						}
 					}
 				}
 			}
 		}
+		// Ensure the JSON-encoded page stays well within the bridge's frame limit
+		// even when HTML/XML angle brackets or control bytes expand up to 6x.
+		buf = fitArtifactReadPageToEncodedBudget(buf, offset, total, maxArtifactReadEncodedBytes)
+		n = len(buf)
 		return map[string]any{
 			"data":        string(buf),
 			"offsetBytes": offset,
@@ -630,16 +636,22 @@ func (s *Session) execArtifactReadOp(ref string, req codemode.BridgeArtifactRequ
 		if count > maxArtifactLineCount {
 			count = maxArtifactLineCount
 		}
-		selected, totalLines, eof, err := readArtifactLineWindow(io.NewSectionReader(reader, 0, total), startLine, count)
+		selected, totalLines, clippedLines, eof, err := readArtifactLineWindow(io.NewSectionReader(reader, 0, total), startLine, count)
 		if err != nil {
 			return nil, &codemode.ArtifactHostError{Code: codeErrToolError, Message: err.Error()}
 		}
-		return map[string]any{
+		res := map[string]any{
 			"lines":      selected,
 			"startLine":  startLine,
 			"totalLines": totalLines,
 			"eof":        eof,
-		}, nil
+		}
+		if len(clippedLines) > 0 {
+			res["truncated"] = true
+			res["clippedLines"] = clippedLines
+			res["hint"] = "one or more returned lines were clipped to fit line/frame limits; use artifacts.read(ref, { offsetBytes, maxBytes }) to read their complete content"
+		}
+		return res, nil
 
 	case "search":
 		if req.Pattern == "" {
@@ -704,11 +716,43 @@ func countReaderLines(r io.Reader) (int, error) {
 	}
 }
 
-func readArtifactLineWindow(r io.Reader, startLine, count int) (lines []string, totalLines int, eof bool, err error) {
+func fitArtifactReadPageToEncodedBudget(buf []byte, offset, total int64, budget int) []byte {
+	// Fast path: every byte expands at most 6x under encoding/json (\uXXXX), plus quotes.
+	if len(buf)*6+2 <= budget || jsonEncodedBytes(string(buf)) <= budget {
+		return buf
+	}
+	trimForOffset := func(n int) []byte {
+		cand := buf[:n]
+		if offset+int64(n) < total {
+			cand = runetrim.TrimTrailingPartial(cand)
+		}
+		return cand
+	}
+	lo, hi := 0, len(buf)
+	for lo < hi {
+		mid := (lo + hi + 1) / 2
+		if jsonEncodedBytes(string(trimForOffset(mid))) <= budget {
+			lo = mid
+		} else {
+			hi = mid - 1
+		}
+	}
+	cand := trimForOffset(lo)
+	if len(cand) == 0 && len(buf) > 0 {
+		_, sz := utf8.DecodeRune(buf)
+		if sz <= 0 {
+			sz = 1
+		}
+		cand = buf[:sz]
+	}
+	return cand
+}
+
+func readArtifactLineWindow(r io.Reader, startLine, count int) (lines []string, totalLines int, clippedLines []int, eof bool, err error) {
 	br := bufio.NewReaderSize(r, 32<<10)
 	lines = make([]string, 0, min(count, 64))
 	endLine := startLine + count - 1
-	usedBytes := len(`{"lines":[],"startLine":0,"totalLines":0,"eof":false}`) + 32
+	usedBytes := len(`{"lines":[],"startLine":0,"totalLines":0,"eof":false,"truncated":true,"clippedLines":[],"hint":""}`) + 256
 	budgetFull := false
 	for {
 		// Once past the requested window or out of frame budget, count the
@@ -716,7 +760,7 @@ func readArtifactLineWindow(r io.Reader, startLine, count int) (lines []string, 
 		if totalLines >= endLine || budgetFull {
 			rem, countErr := countReaderLines(br)
 			if countErr != nil {
-				return nil, 0, false, countErr
+				return nil, 0, nil, false, countErr
 			}
 			totalLines += rem
 			break
@@ -737,10 +781,10 @@ func readArtifactLineWindow(r io.Reader, startLine, count int) (lines []string, 
 						totalLines++
 					}
 					eof = startLine+len(lines)-1 >= totalLines || totalLines == 0
-					return lines, totalLines, eof, nil
+					return lines, totalLines, clippedLines, eof, nil
 				}
 				if sliceErr != nil {
-					return nil, 0, false, sliceErr
+					return nil, 0, nil, false, sliceErr
 				}
 				if sawAny {
 					totalLines++
@@ -753,8 +797,10 @@ func readArtifactLineWindow(r io.Reader, startLine, count int) (lines []string, 
 		if len(line) > 0 {
 			totalLines++
 			trimmed := strings.TrimSuffix(strings.TrimSuffix(line, "\n"), "\r")
+			clipped := false
 			if len(trimmed) > maxArtifactLineBytes {
 				trimmed = runetrim.Cut(trimmed, maxArtifactLineBytes)
+				clipped = true
 			}
 			lineDelta := jsonEncodedBytes(trimmed) + 1
 			if len(lines) == 0 && usedBytes+lineDelta > maxArtifactLinesEncodedBytes {
@@ -762,6 +808,7 @@ func readArtifactLineWindow(r io.Reader, startLine, count int) (lines []string, 
 					trimmed = runetrim.Cut(trimmed, len(trimmed)/2)
 					lineDelta = jsonEncodedBytes(trimmed) + 1
 				}
+				clipped = true
 				budgetFull = true
 			}
 			if usedBytes+lineDelta > maxArtifactLinesEncodedBytes {
@@ -769,17 +816,21 @@ func readArtifactLineWindow(r io.Reader, startLine, count int) (lines []string, 
 			} else {
 				lines = append(lines, trimmed)
 				usedBytes += lineDelta
+				if clipped {
+					clippedLines = append(clippedLines, totalLines)
+					usedBytes += 12
+				}
 			}
 		}
 		if errors.Is(readErr, io.EOF) {
 			break
 		}
 		if readErr != nil {
-			return nil, 0, false, readErr
+			return nil, 0, nil, false, readErr
 		}
 	}
 	eof = startLine+len(lines)-1 >= totalLines || totalLines == 0
-	return lines, totalLines, eof, nil
+	return lines, totalLines, clippedLines, eof, nil
 }
 
 type artifactSearchMatch struct {

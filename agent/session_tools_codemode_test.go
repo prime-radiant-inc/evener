@@ -626,6 +626,95 @@ func TestCodeModeBridge_ArtifactsHonorsReadTranscriptPreToolUseHook(t *testing.T
 			t.Fatalf("rewritten read data = %#v, want rewritten target content", readMap["data"])
 		}
 	})
+
+	t.Run("artifacts.* correlates PreToolUse, PostToolUse, CodeCallActivity, and CodeCallEvidence on frame ReqID", func(t *testing.T) {
+		t.Parallel()
+		hookLogPath := filepath.Join(t.TempDir(), "art-hook-ids.log")
+		hookCmd := fmt.Sprintf(`python3 -c 'import json,sys; d=json.load(sys.stdin); open(%q,"a").write(d.get("hook_event_name","")+"="+d.get("tool_use_id","")+"\n")'`, hookLogPath)
+		cfgJSON, err := json.Marshal(map[string]any{
+			"hooks": map[string]any{
+				"PreToolUse": []any{
+					map[string]any{"matcher": "read_transcript", "hooks": []any{map[string]any{"type": "command", "command": hookCmd}}},
+				},
+				"PostToolUse": []any{
+					map[string]any{"matcher": "read_transcript", "hooks": []any{map[string]any{"type": "command", "command": hookCmd}}},
+				},
+			},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		corrSess, _ := intg_hookSession(t, string(cfgJSON))
+		corrRef, err := corrSess.artifactStore.Put([]byte("artifact correlation payload"))
+		if err != nil {
+			t.Fatalf("Put corrRef: %v", err)
+		}
+
+		const wantReqID = "art_req_corr_1"
+		pool := newTestCodeWorkerPoolStub(t, func(epoch uint64, evalFrame codemodewire.Frame, fr *codemodewire.FrameReader, send func(codemodewire.Frame) error) {
+			raw, _ := json.Marshal(map[string]any{"op": "read", "ref": corrRef})
+			hc, _ := codemodewire.NewFrame(codemodewire.FrameHostCall, epoch, evalFrame.CellGen, wantReqID, codemodewire.HostCallPayload{
+				Method: "artifact",
+				Args:   raw,
+			})
+			_ = send(hc)
+			_, _ = fr.ReadFrame()
+			done, _ := codemodewire.NewFrame(codemodewire.FrameCellDone, epoch, evalFrame.CellGen, evalFrame.ReqID, codemodewire.CellDonePayload{OK: true})
+			_ = send(done)
+		})
+		defer pool.Close()
+
+		lease, err := pool.AcquireWithInit(tripwireCtx(t), "sess-art-corr", nil)
+		if err != nil {
+			t.Fatalf("Acquire: %v", err)
+		}
+		defer lease.Release()
+
+		corrHost := corrSess.newCodeBridgeHost(tripwireCtx(t), "outer-art-corr", "cell-art-corr", nil)
+		cellRes := codemode.ExecuteCell(tripwireCtx(t), codemode.CellRequest{
+			CellID:      "cell-art-corr",
+			OuterCallID: "outer-art-corr",
+			CellGen:     1,
+			Code:        "return 1",
+			Lease:       lease,
+			Host:        corrHost,
+			Catalog:     corrSess.buildCodeCatalog(),
+		})
+		if !cellRes.OK {
+			t.Fatalf("ExecuteCell failed: %s", cellRes.Output)
+		}
+		if len(cellRes.Evidence.ToolCalls) != 1 || cellRes.Evidence.ToolCalls[0].CallID != wantReqID {
+			t.Fatalf("Evidence.ToolCalls = %+v, want 1 record with CallID=%q", cellRes.Evidence.ToolCalls, wantReqID)
+		}
+		var gotActIDs []string
+	drainCorrEvents:
+		for {
+			select {
+			case ev, ok := <-corrSess.Events():
+				if !ok {
+					break drainCorrEvents
+				}
+				if ev.Kind == events.EventCodeCallActivity {
+					if data, ok := ev.Data.(events.CodeCallActivityData); ok && data.Name == "read_transcript" {
+						gotActIDs = append(gotActIDs, data.InnerCallID)
+					}
+				}
+			default:
+				break drainCorrEvents
+			}
+		}
+		if len(gotActIDs) != 2 || gotActIDs[0] != wantReqID || gotActIDs[1] != wantReqID {
+			t.Fatalf("CodeCallActivity InnerCallIDs = %v, want [%q %q]", gotActIDs, wantReqID, wantReqID)
+		}
+		logBytes, err := os.ReadFile(hookLogPath)
+		if err != nil {
+			t.Fatalf("read hook log: %v", err)
+		}
+		lines := strings.Split(strings.TrimSpace(string(logBytes)), "\n")
+		if len(lines) != 2 || lines[0] != "PreToolUse="+wantReqID || lines[1] != "PostToolUse="+wantReqID {
+			t.Fatalf("hook tool_use_id log = %v, want [PreToolUse=%s PostToolUse=%s]", lines, wantReqID, wantReqID)
+		}
+	})
 }
 
 func TestRunCode_ToolsShellSupportsTimeoutMS(t *testing.T) {
@@ -710,6 +799,61 @@ func TestRunCode_ToolsShellSupportsTimeoutMS(t *testing.T) {
 			t.Fatalf("NUL error = %q, want actionable NUL + String.raw diagnostic", out.ErrorMessage)
 		}
 	})
+
+	t.Run("nested tools.shell rejects mode=detached combined with timeout_ms before launching", func(t *testing.T) {
+		marker := filepath.Join(dir, "detached-timeout-ran")
+		args, err := json.Marshal(map[string]any{
+			"command":    fmt.Sprintf("touch %q", marker),
+			"mode":       "detached",
+			"timeout_ms": 5000,
+			"intent":     "Testing detached with timeout_ms rejection",
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		extended := false
+		out := sess.execNestedTool(context.Background(), context.Background(), "outer-sh-det-to", "cell-1", nil, NestedToolRequest{
+			Tool: "shell",
+			Args: args,
+			ExtendTimeout: func(time.Duration) {
+				extended = true
+			},
+		})
+		if out.OK || out.ErrorCode != codeErrValidation {
+			t.Fatalf("detached+timeout_ms got ok=%v code=%q msg=%q, want validation error", out.OK, out.ErrorCode, out.ErrorMessage)
+		}
+		if extended {
+			t.Fatal("detached+timeout_ms must not extend the cell timeout")
+		}
+		if _, statErr := os.Stat(marker); !errors.Is(statErr, os.ErrNotExist) {
+			t.Fatalf("detached command launched despite timeout_ms rejection (stat err=%v)", statErr)
+		}
+
+		// Also verify parseShellToolArgs directly in case a PreToolUse hook rewrites mode to detached.
+		if _, parseErr := parseShellToolArgs(withNestedShellTimeoutMS(context.Background(), 5000), map[string]any{
+			"command": "exec true",
+			"mode":    "detached",
+		}); parseErr == nil {
+			t.Fatal("parseShellToolArgs accepted mode=detached with nested timeout_ms in context")
+		}
+	})
+
+	t.Run("nested tools.shell allows mode=detached when timeout_ms is omitted", func(t *testing.T) {
+		out := sess.execNestedTool(context.Background(), context.Background(), "outer-sh-det-ok", "cell-1", nil, NestedToolRequest{
+			Tool: "shell",
+			Args: json.RawMessage(`{"command":"exec true","mode":"detached","intent":"Testing detached without timeout"}`),
+		})
+		if !out.OK {
+			t.Fatalf("detached without timeout_ms failed: code=%q msg=%q", out.ErrorCode, out.ErrorMessage)
+		}
+		var receipt detachedShellToolResult
+		if err := json.Unmarshal([]byte(out.Result.Output), &receipt); err != nil {
+			t.Fatalf("unmarshal detached receipt %q: %v", out.Result.Output, err)
+		}
+		if receipt.Mode != "detached" || receipt.PID <= 0 {
+			t.Fatalf("detached receipt = %+v, want mode=detached pid>0", receipt)
+		}
+	})
 }
 
 func TestSearchArtifactLines_BoundsEncodedResultUnderFrameLimit(t *testing.T) {
@@ -775,7 +919,7 @@ func TestReadArtifactLineWindowAndGrep_BoundEncodedResultUnderFrameLimit(t *test
 			buf.WriteString(quotedLine)
 			buf.WriteByte('\n')
 		}
-		lines, total, eof, err := readArtifactLineWindow(strings.NewReader(buf.String()), 1, 12)
+		lines, total, _, eof, err := readArtifactLineWindow(strings.NewReader(buf.String()), 1, 12)
 		if err != nil {
 			t.Fatalf("readArtifactLineWindow: %v", err)
 		}
@@ -842,6 +986,84 @@ func TestReadArtifactLineWindowAndGrep_BoundEncodedResultUnderFrameLimit(t *test
 			t.Fatalf("encoded grep result = %d bytes, want < %d", len(raw), codemodewire.MaxFrameBytes)
 		}
 	})
+
+	t.Run("artifacts.lines marks >512 KiB clipped line explicitly and keeps line pagination", func(t *testing.T) {
+		t.Parallel()
+		sess := newSession(t)
+		longBundle := strings.Repeat("x", 600*1024)
+		singleRef, err := sess.artifactStore.Put([]byte(longBundle))
+		if err != nil {
+			t.Fatalf("Put single-line bundle: %v", err)
+		}
+		twoLineRef, err := sess.artifactStore.Put([]byte(longBundle + "\nline-two\n"))
+		if err != nil {
+			t.Fatalf("Put two-line bundle: %v", err)
+		}
+		host := sess.newCodeBridgeHost(tripwireCtx(t), "outer-lines-clip", "cell-lines-clip", nil)
+
+		// Single-line 600 KiB bundle: eof=true for line pagination, but explicitly flagged as clipped.
+		rawSingle, err := host.ArtifactOp(tripwireCtx(t), codemode.BridgeArtifactRequest{
+			Op:        "lines",
+			Ref:       singleRef,
+			StartLine: 1,
+			Count:     10,
+		})
+		if err != nil {
+			t.Fatalf("ArtifactOp(lines single): %v", err)
+		}
+		mSingle := rawSingle.(map[string]any)
+		if mSingle["eof"] != true {
+			t.Fatalf("single-line eof = %#v, want true", mSingle["eof"])
+		}
+		if mSingle["truncated"] != true {
+			t.Fatalf("single-line truncated = %#v, want true when line exceeded 512 KiB", mSingle["truncated"])
+		}
+		clipped, _ := mSingle["clippedLines"].([]int)
+		if len(clipped) != 1 || clipped[0] != 1 {
+			t.Fatalf("single-line clippedLines = %#v, want [1]", mSingle["clippedLines"])
+		}
+		hint, _ := mSingle["hint"].(string)
+		if !strings.Contains(hint, "artifacts.read") {
+			t.Fatalf("single-line hint = %q, want guidance referencing artifacts.read", hint)
+		}
+
+		// Two-line artifact: page 1 flags line 1 as clipped with eof=false; page 2 advances to line 2 cleanly with no clipped flag.
+		rawPage1, err := host.ArtifactOp(tripwireCtx(t), codemode.BridgeArtifactRequest{
+			Op:        "lines",
+			Ref:       twoLineRef,
+			StartLine: 1,
+			Count:     1,
+		})
+		if err != nil {
+			t.Fatalf("ArtifactOp(lines page1): %v", err)
+		}
+		mPage1 := rawPage1.(map[string]any)
+		if mPage1["eof"] != false || mPage1["truncated"] != true {
+			t.Fatalf("page1 eof=%#v truncated=%#v, want eof=false truncated=true", mPage1["eof"], mPage1["truncated"])
+		}
+		p1Clipped, _ := mPage1["clippedLines"].([]int)
+		if len(p1Clipped) != 1 || p1Clipped[0] != 1 {
+			t.Fatalf("page1 clippedLines = %#v, want [1]", mPage1["clippedLines"])
+		}
+
+		rawPage2, err := host.ArtifactOp(tripwireCtx(t), codemode.BridgeArtifactRequest{
+			Op:        "lines",
+			Ref:       twoLineRef,
+			StartLine: 2,
+			Count:     1,
+		})
+		if err != nil {
+			t.Fatalf("ArtifactOp(lines page2): %v", err)
+		}
+		mPage2 := rawPage2.(map[string]any)
+		p2Lines := mPage2["lines"].([]string)
+		if len(p2Lines) != 1 || p2Lines[0] != "line-two" || mPage2["eof"] != true {
+			t.Fatalf("page2 = %#v, want lines=[line-two] eof=true", mPage2)
+		}
+		if _, hasClipped := mPage2["clippedLines"]; hasClipped {
+			t.Fatalf("page2 unexpectedly reported clippedLines: %#v", mPage2["clippedLines"])
+		}
+	})
 }
 
 func TestArtifactsRead_PreservesMultibyteUTF8AcrossPageBoundaries(t *testing.T) {
@@ -890,4 +1112,71 @@ func TestArtifactsRead_PreservesMultibyteUTF8AcrossPageBoundaries(t *testing.T) 
 			}
 		})
 	}
+
+	t.Run("bounds tag-heavy 2 MiB page under MaxFrameBytes and reconstructs full artifact", func(t *testing.T) {
+		t.Parallel()
+		// Angle brackets expand 6x under Go json.Marshal (\u003c / \u003e), so a 2 MiB
+		// raw slice of "<tag>🚀</tag>" would exceed the 4 MiB bridge frame limit unless
+		// artifacts.read fits the page to its encoded JSON budget.
+		unit := "<tag>🚀</tag>"
+		reps := (maxArtifactReadBytes + 128*1024) / len(unit)
+		wantBig := strings.Repeat(unit, reps)
+		bigRef, err := sess.artifactStore.Put([]byte(wantBig))
+		if err != nil {
+			t.Fatalf("Put big tag artifact: %v", err)
+		}
+		var rebuilt strings.Builder
+		var offset int64
+		pages := 0
+		for range 32 {
+			raw, err := host.ArtifactOp(tripwireCtx(t), codemode.BridgeArtifactRequest{
+				Op:          "read",
+				Ref:         bigRef,
+				OffsetBytes: offset,
+				MaxBytes:    maxArtifactReadBytes,
+			})
+			if err != nil {
+				t.Fatalf("ArtifactOp(read offset=%d): %v", offset, err)
+			}
+			m := raw.(map[string]any)
+			// Verify the full wire HostResponse frame fits inside MaxFrameBytes.
+			frameVal, err := json.Marshal(m)
+			if err != nil {
+				t.Fatalf("marshal read page: %v", err)
+			}
+			frame, err := codemodewire.NewFrame(codemodewire.FrameHostResponse, 1, 1, "req_tag_read", codemodewire.HostResponsePayload{
+				OK:     true,
+				Result: frameVal,
+			})
+			if err != nil {
+				t.Fatalf("NewFrame(page=%d, raw=%d): %v", pages, len(frameVal), err)
+			}
+			var wireBuf bytes.Buffer
+			if err := codemodewire.WriteFrame(&wireBuf, frame); err != nil {
+				t.Fatalf("WriteFrame(page=%d) exceeded MaxFrameBytes: %v", pages, err)
+			}
+
+			chunk := m["data"].(string)
+			bytesRead := m["bytesRead"].(int)
+			eof := m["eof"].(bool)
+			if !utf8.ValidString(chunk) || strings.ContainsRune(chunk, utf8.RuneError) {
+				t.Fatalf("page %d corrupted UTF-8", pages)
+			}
+			if bytesRead <= 0 && !eof {
+				t.Fatalf("page %d made zero progress", pages)
+			}
+			rebuilt.WriteString(chunk)
+			offset += int64(bytesRead)
+			pages++
+			if eof {
+				break
+			}
+		}
+		if pages < 2 {
+			t.Fatalf("expected tag-heavy 2 MiB+ artifact to split across >=2 encoded-bounded pages, got %d", pages)
+		}
+		if rebuilt.String() != wantBig {
+			t.Fatalf("rebuilt len=%d, want exact len=%d", rebuilt.Len(), len(wantBig))
+		}
+	})
 }
