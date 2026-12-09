@@ -2505,12 +2505,10 @@ func (s *Session) hookContextAlreadyPresent(text string) bool {
 		return false
 	}
 	wrapped := wrapHookContext(text)
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	for _, turn := range s.history {
-		if turn.Kind == schema.TurnSteering &&
-			turn.SteeringKind == events.SteeringKindHookContext &&
-			turn.Message.Text() == wrapped {
+	for _, turn := range s.hydrateResidentTurns(func(t schema.Turn) bool {
+		return t.Kind == schema.TurnSteering && t.SteeringKind == events.SteeringKindHookContext
+	}) {
+		if turn.Message.Text() == wrapped {
 			return true
 		}
 	}
@@ -3698,14 +3696,11 @@ func (a *subagent) lastAssistantText() string {
 	if a == nil || a.sess == nil {
 		return ""
 	}
-	a.sess.mu.Lock()
-	defer a.sess.mu.Unlock()
-	for _, turn := range slices.Backward(a.sess.history) {
-		if turn.Kind == schema.TurnAssistant {
-			return turn.Message.Text()
-		}
+	turn, ok := a.sess.hydrateResidentTurn(true, func(t schema.Turn) bool { return t.Kind == schema.TurnAssistant })
+	if !ok {
+		return ""
 	}
-	return ""
+	return turn.Message.Text()
 }
 
 func (a *subagent) followUpProvenance(inputProvenance *provenance.Causal) *provenance.Causal {

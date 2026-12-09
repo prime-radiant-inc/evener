@@ -3434,24 +3434,27 @@ func (s *Session) recordDelegateTerminalSeen(ctx context.Context) {
 // input of a root session. Inherited conversation does not redefine the task.
 func (s *Session) extractOriginalPrompt() string {
 	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.isSubagentSession() && s.cfg.spawn.subagentTask != "" {
+	task := s.cfg.spawn.subagentTask
+	s.mu.Unlock()
+	if s.isSubagentSession() && task != "" {
+		return task
+	}
+	// OriginalPrompt feeds titles and search, so the first user input's payload
+	// is read from the transcript when a stub dropped it.
+	turn, ok := s.hydrateResidentTurn(false, func(t schema.Turn) bool { return t.Kind == schema.TurnUserInput })
+	if !ok {
+		s.mu.Lock()
+		defer s.mu.Unlock()
 		return s.cfg.spawn.subagentTask
 	}
-	for _, t := range s.history {
-		if t.Kind == schema.TurnUserInput {
-			// The first user input may carry machinery note parts (the
-			// attachment manifest); OriginalPrompt feeds titles and search,
-			// so project the user's own words only. A file-only input has
-			// none, and is identified by its attachment names instead.
-			text := apptranscript.UserFacingTextForTurn(t.Message, len(t.Files) > 0)
-			if text == "" && len(t.Files) > 0 {
-				return attachedFileSummary(t.Files)
-			}
-			return text
-		}
+	// The first user input may carry machinery note parts (the attachment
+	// manifest); project the user's own words only. A file-only input has none,
+	// and is identified by its attachment names instead.
+	text := apptranscript.UserFacingTextForTurn(turn.Message, len(turn.Files) > 0)
+	if text == "" && len(turn.Files) > 0 {
+		return attachedFileSummary(turn.Files)
 	}
-	return s.cfg.spawn.subagentTask
+	return text
 }
 
 func (s *Session) appendTurn(kind schema.TurnKind, m llm.Message) {

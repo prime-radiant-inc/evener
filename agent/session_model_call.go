@@ -714,6 +714,15 @@ func (s *Session) foldHistoryBeforeRequest(ctx context.Context, round, sysLen in
 			snapRevision := s.historyRevision
 			snapAppends := s.persistedPairLogBase + len(s.persistedPairLog)
 			s.mu.Unlock()
+			// The summarizer reads turn bodies, so a stubbed snapshot is hydrated
+			// before it is folded. A failed read abandons this fold: the round's own
+			// request hydration reports the damaged transcript with its error.
+			hydrated, hydrateErr := s.hydrateCapturedTurns(ctx, historyTurns)
+			if hydrateErr != nil {
+				s.emit(bareWarningDataFromError("hydrate history for compaction", hydrateErr))
+				return false
+			}
+			historyTurns = hydrated
 
 			// Compaction is an auxiliary provider call made on an UNLEASED
 			// turn too, so its input obeys THE RULE as well (LIFE-01, #2340):
