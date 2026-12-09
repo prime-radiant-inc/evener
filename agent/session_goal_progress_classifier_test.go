@@ -351,7 +351,9 @@ func TestGoalProgressClassifier_ReadOnlyResearchCompletesWithoutBlocking(t *test
 	}
 	mainSteps = append(mainSteps,
 		func(llm.Request) llm.Response { return agenttest.ToolCallResponse(updateGoalCall("ug1", "complete")) },
-		func(llm.Request) llm.Response { return agenttest.ToolCallResponse(communicateCall("c_done", "research complete")) },
+		func(llm.Request) llm.Response {
+			return agenttest.ToolCallResponse(communicateCall("c_done", "research complete"))
+		},
 	)
 
 	// Classifier fires at turn 3 and turn 6 (every ProgressCheckNonMutatingTurns=3),
@@ -398,7 +400,9 @@ func TestGoalProgressClassifier_TwoStepInterventionRecoveryAndBlock(t *testing.T
 			func(llm.Request) llm.Response { return agenttest.ToolCallResponse(communicateCall("c2", "attempt 2")) },
 			func(llm.Request) llm.Response { return agenttest.ToolCallResponse(communicateCall("c3", "attempt 3")) },
 			// Turn 4 (after intervention): agent changes approach and edits a file.
-			func(llm.Request) llm.Response { return agenttest.ToolCallResponse(writeFileCall("w1", "fixed.txt", "ok")) },
+			func(llm.Request) llm.Response {
+				return agenttest.ToolCallResponse(writeFileCall("w1", "fixed.txt", "ok"))
+			},
 			func(llm.Request) llm.Response { return agenttest.ToolCallResponse(communicateCall("c4", "pivoted")) },
 			// Turn 5: completes goal.
 			func(llm.Request) llm.Response { return agenttest.ToolCallResponse(updateGoalCall("ug1", "complete")) },
@@ -457,7 +461,9 @@ func TestGoalProgressClassifier_TwoStepInterventionRecoveryAndBlock(t *testing.T
 			func(llm.Request) llm.Response { return agenttest.ToolCallResponse(communicateCall("c1", "try 1")) },
 			func(llm.Request) llm.Response { return agenttest.ToolCallResponse(communicateCall("c2", "try 2")) },
 			func(llm.Request) llm.Response { return agenttest.ToolCallResponse(communicateCall("c3", "try 3")) },
-			func(llm.Request) llm.Response { return agenttest.ToolCallResponse(communicateCall("c4", "still stuck")) },
+			func(llm.Request) llm.Response {
+				return agenttest.ToolCallResponse(communicateCall("c4", "still stuck"))
+			},
 			func(llm.Request) llm.Response {
 				t.Errorf("loop continued after persistent stall block")
 				return llm.Response{}
@@ -515,7 +521,9 @@ func TestGoalProgressClassifier_PeriodicMutatingCheckAndFailOpen(t *testing.T) {
 			cID := fmt.Sprintf("c%d", i)
 			body := fmt.Sprintf("churn-%d", i)
 			mainSteps = append(mainSteps,
-				func(llm.Request) llm.Response { return agenttest.ToolCallResponse(writeFileCall(wID, "churn.txt", body)) },
+				func(llm.Request) llm.Response {
+					return agenttest.ToolCallResponse(writeFileCall(wID, "churn.txt", body))
+				},
 				func(llm.Request) llm.Response { return agenttest.ToolCallResponse(communicateCall(cID, "edited")) },
 			)
 		}

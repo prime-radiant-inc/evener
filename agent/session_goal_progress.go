@@ -19,13 +19,13 @@ import (
 )
 
 const (
-	goalProgressEvalTimeout          = 15 * time.Second
-	goalProgressMaxObjectiveBytes    = 4 * 1024
-	goalProgressMaxTranscriptBytes   = 24 * 1024
-	goalProgressMaxToolArgsRunes     = 400
-	goalProgressMaxToolOutputRunes   = 600
-	goalProgressMaxTextRunes         = 800
-	goalProgressMaxVerdictFieldRunes = 400
+	goalProgressEvalTimeout           = 15 * time.Second
+	goalProgressMaxObjectiveBytes     = 4 * 1024
+	goalProgressMaxTranscriptBytes    = 24 * 1024
+	goalProgressMaxToolArgsRunes      = 400
+	goalProgressMaxToolOutputRunes    = 600
+	goalProgressMaxTextRunes          = 800
+	goalProgressMaxVerdictFieldRunes  = 400
 	goalProgressMaxImpedimentKeyRunes = 80
 	goalProgressMaxShellSummaries     = 8
 	goalProgressMaxShellCommandRunes  = 100
