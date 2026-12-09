@@ -450,6 +450,7 @@ func parseShellToolArgs(ctx context.Context, args map[string]any) (shellArgs, er
 			parsed.MaxRuntimeMS = nestedMS
 		}
 		if parsed.Mode == shellModeForeground {
+			parsed.WaitForRuntimeDeadline = true
 			parsed.BlockTimeoutMS = min(parsed.MaxRuntimeMS+5000, maxShellBlockTimeoutMS)
 		}
 	}

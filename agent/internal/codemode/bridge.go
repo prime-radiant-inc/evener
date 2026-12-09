@@ -736,8 +736,10 @@ type frameRead struct {
 }
 
 type hostReply struct {
-	reqID   string
-	payload codemodewire.HostResponsePayload
+	reqID       string
+	toolName    string
+	artifactRef string
+	payload     codemodewire.HostResponsePayload
 }
 
 type blobUploadResult struct {
@@ -989,6 +991,17 @@ func ExecuteCell(outerTurnCtx context.Context, req CellRequest) CellResult {
 		}
 	}
 
+	sendToolReply := func(reqID, toolName, artifactRef string, payload codemodewire.HostResponsePayload) {
+		if hookStoppedFlag.Load() {
+			return
+		}
+		select {
+		case replyCh <- hostReply{reqID: reqID, toolName: toolName, artifactRef: artifactRef, payload: payload}:
+		case <-cellCtx.Done():
+		case <-loopDone:
+		}
+	}
+
 	writeHostResponse := func(rep hostReply) error {
 		frame, err := codemodewire.NewFrame(codemodewire.FrameHostResponse, epoch, cellGen, rep.reqID, rep.payload)
 		if err != nil {
@@ -996,14 +1009,11 @@ func ExecuteCell(outerTurnCtx context.Context, req CellRequest) CellResult {
 		}
 		err = req.Lease.WriteFrame(frame)
 		if errors.Is(err, codemodewire.ErrFrameTooLarge) {
-			fallback := codemodewire.HostResponsePayload{
-				OK: false,
-				Error: &codemodewire.HostError{
-					Name:    "ToolError",
-					Code:    "response_too_large",
-					Message: fmt.Sprintf("host response exceeded wire frame limit (%d bytes)", codemodewire.MaxFrameBytes),
-				},
+			msg := fmt.Sprintf("host response exceeded wire frame limit (%d bytes)", codemodewire.MaxFrameBytes)
+			if rep.artifactRef != "" {
+				msg += fmt.Sprintf("; inspect retained output via artifacts.read(%q) or artifacts.search(%q, pattern)", rep.artifactRef, rep.artifactRef)
 			}
+			fallback := toolErrorResponse(rep.toolName, "response_too_large", msg, nil, rep.artifactRef)
 			frame, err = codemodewire.NewFrame(codemodewire.FrameHostResponse, epoch, cellGen, rep.reqID, fallback)
 			if err != nil {
 				return err
@@ -1310,11 +1320,11 @@ func ExecuteCell(outerTurnCtx context.Context, req CellRequest) CellResult {
 							structuredErr = map[string]any{"signature": dts}
 						}
 					}
-					sendReply(frame.ReqID, toolErrorResponse(args.Name, out.ErrorCode, errMsg, structuredErr, out.ArtifactRef))
+					sendToolReply(frame.ReqID, args.Name, out.ArtifactRef, toolErrorResponse(args.Name, out.ErrorCode, errMsg, structuredErr, out.ArtifactRef))
 					return
 				}
 				if mediaDesc != nil {
-					sendReply(frame.ReqID, okJSONResponse(mediaDesc))
+					sendToolReply(frame.ReqID, args.Name, out.ArtifactRef, okJSONResponse(mediaDesc))
 					return
 				}
 				val := out.Value
@@ -1325,7 +1335,7 @@ func ExecuteCell(outerTurnCtx context.Context, req CellRequest) CellResult {
 						val = cloned
 					}
 				}
-				sendReply(frame.ReqID, okJSONResponse(val))
+				sendToolReply(frame.ReqID, args.Name, out.ArtifactRef, okJSONResponse(val))
 			})
 
 		case "artifact":

@@ -3,6 +3,7 @@ package agent
 import (
 	"bufio"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -19,6 +20,7 @@ import (
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/artifactstore"
 	"primeradiant.com/evener/agent/internal/codemode"
+	"primeradiant.com/evener/agent/internal/jobstore"
 	"primeradiant.com/evener/agent/internal/runetrim"
 	"primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/agent/plugin"
@@ -29,16 +31,15 @@ import (
 )
 
 const (
-	defaultArtifactReadBytes      = 256 << 10
-	maxArtifactReadBytes          = 2 << 20
-	maxArtifactReadEncodedBytes   = 2 << 20
-	defaultArtifactLineCount      = 500
-	maxArtifactLineCount          = 5000
-	defaultArtifactSearchCap      = 100
-	maxArtifactSearchCap          = 1000
-	maxArtifactLineBytes          = 512 << 10
-	maxArtifactLinesEncodedBytes  = 2 << 20
-	maxArtifactSearchEncodedBytes = 2 << 20
+	defaultArtifactReadBytes = 256 << 10
+	// maxArtifactReadBytes caps one artifacts.read page at 512 KiB so even worst-case
+	// 6x JSON escaping (\u003c on every byte) stays at 3 MiB, safely under the 4 MiB
+	// bridge wire frame cap without a separate JSON page-fitting binary search.
+	maxArtifactReadBytes         = 512 << 10
+	defaultArtifactLineCount     = 500
+	maxArtifactLineCount         = 5000
+	maxArtifactLineBytes         = 512 << 10
+	maxArtifactLinesEncodedBytes = 2 << 20
 )
 
 // resolveCodeWorkerPool resolves the shared root-tree code worker pool for a
@@ -586,6 +587,30 @@ func (cr ctxReader) Read(p []byte) (int, error) {
 	return cr.r.Read(p)
 }
 
+type ctxReaderAt struct {
+	ctx context.Context
+	r   io.ReaderAt
+}
+
+func (cr ctxReaderAt) ReadAt(p []byte, off int64) (int, error) {
+	if err := cr.ctx.Err(); err != nil {
+		return 0, err
+	}
+	return cr.r.ReadAt(p, off)
+}
+
+type ctxSearchSource struct {
+	ctx context.Context
+	src searchSource
+}
+
+func (s ctxSearchSource) ReadWindow(offset int64, maxBytes int) (jobstore.OutputWindowSnapshot, error) {
+	if err := s.ctx.Err(); err != nil {
+		return jobstore.OutputWindowSnapshot{}, err
+	}
+	return s.src.ReadWindow(offset, maxBytes)
+}
+
 func artifactReadHostError(err error) *codemode.ArtifactHostError {
 	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 		return &codemode.ArtifactHostError{Code: codeErrCanceled, Message: err.Error()}
@@ -634,49 +659,56 @@ func (s *Session) execArtifactReadOp(ctx context.Context, ref string, req codemo
 		if maxBytes > maxArtifactReadBytes {
 			maxBytes = maxArtifactReadBytes
 		}
-		toRead := min(int64(maxBytes), total-offset)
-		buf := make([]byte, int(toRead))
-		n, err := io.ReadFull(ctxReader{ctx: ctx, r: io.NewSectionReader(reader, offset, toRead)}, buf)
-		if err != nil && !errors.Is(err, io.EOF) && !errors.Is(err, io.ErrUnexpectedEOF) {
+		ra := ctxReaderAt{ctx: ctx, r: reader}
+		page, err := readRetainedPageWithMaxBytes(ra, 0, total, offset, maxBytes)
+		if err != nil {
 			return nil, artifactReadHostError(err)
 		}
-		buf = buf[:n]
-		// When not at EOF, end the page on complete UTF-8 characters so paging
-		// across a multibyte rune advances offsetBytes to the rune start and
-		// concatenating consecutive pages reconstructs the original text.
-		if offset+int64(n) < total {
-			trimmed := runetrim.TrimTrailingPartial(buf)
-			if len(trimmed) > 0 {
-				buf = trimmed
-			} else if n > 0 && !utf8.FullRune(buf) {
-				runeCap := min(int64(utf8.UTFMax), total-offset)
-				if runeCap > int64(n) {
-					runeBuf := make([]byte, int(runeCap))
-					rn, rErr := io.ReadFull(ctxReader{ctx: ctx, r: io.NewSectionReader(reader, offset, runeCap)}, runeBuf)
-					if rErr == nil || errors.Is(rErr, io.EOF) || errors.Is(rErr, io.ErrUnexpectedEOF) {
-						if _, sz := utf8.DecodeRune(runeBuf[:rn]); sz > 0 {
-							buf = runeBuf[:sz]
+		// When paging across a valid UTF-8 stream (not at EOF), trim a split
+		// trailing multibyte rune so consecutive UTF-8 pages concatenate cleanly;
+		// mid-rune starts or binary bytes stay lossless base64 from readRetainedPage.
+		if page.Encoding == "base64" && page.Continuation != nil {
+			if raw, decErr := base64.StdEncoding.DecodeString(page.Data); decErr == nil && len(raw) > 0 {
+				trimmed := runetrim.TrimTrailingPartial(raw)
+				switch {
+				case len(trimmed) > 0 && len(trimmed) < len(raw) && utf8.Valid(trimmed):
+					page, err = readRetainedPageWithMaxBytes(ra, 0, total, offset, len(trimmed))
+					if err != nil {
+						return nil, artifactReadHostError(err)
+					}
+				case len(trimmed) == 0 && !utf8.FullRune(raw):
+					// Tiny maxBytes smaller than one leading multibyte rune: expand up to UTFMax
+					// so UTF-8 paging still advances by one complete character.
+					if runePage, rErr := readRetainedPageWithMaxBytes(ra, 0, total, offset, utf8.UTFMax); rErr == nil {
+						var runeRaw []byte
+						if runePage.Encoding == "utf8" {
+							runeRaw = []byte(runePage.Data)
+						} else if d, dErr := base64.StdEncoding.DecodeString(runePage.Data); dErr == nil {
+							runeRaw = d
+						}
+						if _, sz := utf8.DecodeRune(runeRaw); sz > 0 && utf8.Valid(runeRaw[:sz]) {
+							if exact, eErr := readRetainedPageWithMaxBytes(ra, 0, total, offset, sz); eErr == nil {
+								page = exact
+							}
 						}
 					}
 				}
 			}
 		}
-		if err := ctx.Err(); err != nil {
-			return nil, &codemode.ArtifactHostError{Code: codeErrCanceled, Message: err.Error()}
+		res := map[string]any{
+			"data":        page.Data,
+			"encoding":    page.Encoding,
+			"offsetBytes": page.OffsetBytes,
+			"bytesRead":   int(page.BytesReturned),
+			"totalBytes":  page.TotalBytes,
+			"eof":         page.Continuation == nil,
 		}
-		// Ensure the JSON-encoded page stays well within the bridge's frame limit
-		// even when HTML/XML angle brackets expand up to 6x or mid-rune/binary
-		// pages fall back to lossless base64 via encodeRawOutputBytes.
-		buf, encoding, encodedData := fitArtifactReadPageToEncodedBudget(buf, offset, total, maxArtifactReadEncodedBytes)
-		n = len(buf)
-		return map[string]any{
-			"data":        encodedData,
-			"encoding":    encoding,
-			"offsetBytes": offset,
-			"bytesRead":   n,
-			"totalBytes":  total,
-			"eof":         offset+int64(n) >= total,
-		}, nil
+		if page.Continuation != nil {
+			res["continuation"] = map[string]any{
+				"offsetBytes": page.Continuation.OffsetBytes,
+			}
+		}
+		return res, nil
 
 	case "lines":
 		startLine := req.StartLine
@@ -727,23 +759,93 @@ func (s *Session) execArtifactReadOp(ctx context.Context, ref string, req codemo
 		}
 		limit := req.Limit
 		if limit <= 0 {
-			limit = defaultArtifactSearchCap
+			limit = retainedSearchMaxMatches
 		}
-		if limit > maxArtifactSearchCap {
-			limit = maxArtifactSearchCap
+		if limit > retainedSearchMaxMatches {
+			limit = retainedSearchMaxMatches
 		}
 		ctxLines := min(max(req.ContextLines, 0), 10)
-		matches, truncated, err := searchArtifactLines(ctx, ctxReader{ctx: ctx, r: io.NewSectionReader(reader, 0, total)}, re, limit, ctxLines, req.OffsetBytes)
+		baseLine := 0
+		if req.OffsetBytes > 0 {
+			baseLine, err = countNewlinesBefore(ctx, ctxReader{ctx: ctx, r: io.NewSectionReader(reader, 0, req.OffsetBytes)})
+			if err != nil {
+				return nil, artifactReadHostError(err)
+			}
+		}
+		env, err := searchRetainedOutput(
+			ctxSearchSource{ctx: ctx, src: artifactSearchSource{reader: reader, total: total}},
+			retainedSearchOptions{
+				Ctx:          ctx,
+				Regexp:       re,
+				StartOffset:  req.OffsetBytes,
+				MaxMatches:   limit,
+				ContextLines: ctxLines,
+			},
+		)
 		if err != nil {
 			return nil, artifactReadHostError(err)
 		}
-		return map[string]any{
+		matches := make([]artifactSearchMatch, 0, len(env.Matches))
+		for _, m := range env.Matches {
+			matches = append(matches, artifactSearchMatch{
+				Line:       baseLine + 1 + m.LineOffset,
+				ByteOffset: m.LineStartByte,
+				Text:       m.Line,
+				Before:     m.Before,
+				After:      m.After,
+			})
+		}
+		truncated := !env.SearchComplete || len(env.SkippedOversized) > 0
+		res := map[string]any{
 			"matches":   matches,
 			"truncated": truncated,
-		}, nil
+		}
+		if env.Continuation != nil {
+			res["continuation"] = map[string]any{
+				"offsetBytes": env.Continuation.OffsetBytes,
+			}
+		}
+		if len(env.SkippedOversized) > 0 {
+			skipped := make([]map[string]any, 0, len(env.SkippedOversized))
+			for _, sk := range env.SkippedOversized {
+				skipped = append(skipped, map[string]any{
+					"startByte": sk.StartByte,
+					"endByte":   sk.EndByte,
+				})
+			}
+			res["skippedOversized"] = skipped
+			res["hint"] = "oversized line(s) were skipped; use artifacts.read(ref, { offsetBytes, maxBytes }) to inspect those byte ranges"
+		}
+		return res, nil
 
 	default:
 		return nil, &codemode.ArtifactHostError{Code: codeErrValidation, Message: fmt.Sprintf("invalid_request: unsupported artifact op %q", req.Op)}
+	}
+}
+
+func countNewlinesBefore(ctx context.Context, r io.Reader) (int, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	br := bufio.NewReaderSize(r, 32<<10)
+	count := 0
+	for {
+		if err := ctx.Err(); err != nil {
+			return 0, err
+		}
+		chunk, err := br.ReadSlice('\n')
+		if len(chunk) > 0 && chunk[len(chunk)-1] == '\n' {
+			count++
+		}
+		if errors.Is(err, bufio.ErrBufferFull) {
+			continue
+		}
+		if errors.Is(err, io.EOF) {
+			return count, nil
+		}
+		if err != nil {
+			return 0, err
+		}
 	}
 }
 
@@ -780,50 +882,6 @@ func countReaderLines(ctx context.Context, r io.Reader) (int, error) {
 			return 0, err
 		}
 	}
-}
-
-func fitArtifactReadPageToEncodedBudget(buf []byte, offset, total int64, budget int) (page []byte, encoding, data string) {
-	encodePage := func(cand []byte) (enc, val string, encodedLen int) {
-		enc, val = encodeRawOutputBytes(cand)
-		if enc == "base64" {
-			// Base64 uses only ASCII [A-Za-z0-9+/=], so JSON adds just the two quotes.
-			return enc, val, len(val) + 2
-		}
-		// Fast path: every UTF-8 byte expands at most 6x under encoding/json (\uXXXX), plus quotes.
-		if len(val)*6+2 <= budget {
-			return enc, val, len(val)*6 + 2
-		}
-		return enc, val, jsonEncodedBytes(val)
-	}
-	if enc, val, encodedLen := encodePage(buf); encodedLen <= budget {
-		return buf, enc, val
-	}
-	trimForOffset := func(n int) []byte {
-		cand := buf[:n]
-		if offset+int64(n) < total {
-			cand = runetrim.TrimTrailingPartial(cand)
-		}
-		return cand
-	}
-	lo, hi := 0, len(buf)
-	for lo < hi {
-		mid := (lo + hi + 1) / 2
-		if _, _, encodedLen := encodePage(trimForOffset(mid)); encodedLen <= budget {
-			lo = mid
-		} else {
-			hi = mid - 1
-		}
-	}
-	cand := trimForOffset(lo)
-	if len(cand) == 0 && len(buf) > 0 {
-		_, sz := utf8.DecodeRune(buf)
-		if sz <= 0 {
-			sz = 1
-		}
-		cand = buf[:sz]
-	}
-	enc, val := encodeRawOutputBytes(cand)
-	return cand, enc, val
 }
 
 func readArtifactLineWindow(ctx context.Context, r io.Reader, startLine, count int) (lines []string, totalLines int, clippedLines []int, eof bool, err error) {
@@ -996,160 +1054,6 @@ func applyArtifactHookUpdatedInput(req *codemode.BridgeArtifactRequest, rawArgs 
 		}
 	}
 	return nil
-}
-
-func searchArtifactLines(ctx context.Context, r io.Reader, re *regexp.Regexp, limit, contextLines int, startOffset int64) ([]artifactSearchMatch, bool, error) {
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	br := bufio.NewReaderSize(r, 32<<10)
-	matches := make([]artifactSearchMatch, 0)
-	var beforeRing []string
-	type pendingAfter struct {
-		idx       int
-		remaining int
-	}
-	var pending []pendingAfter
-	var byteOffset int64
-	lineNum := 0
-	truncated := false
-	budgetFull := false
-	usedBytes := len(`{"matches":[],"truncated":false}`)
-
-	for {
-		if err := ctx.Err(); err != nil {
-			return nil, false, err
-		}
-		raw, err := br.ReadString('\n')
-		if len(raw) > 0 {
-			lineNum++
-			lineStart := byteOffset
-			byteOffset += int64(len(raw))
-			if startOffset > 0 {
-				if byteOffset <= startOffset {
-					if errors.Is(err, io.EOF) {
-						break
-					}
-					continue
-				}
-				if lineStart < startOffset {
-					skip := int(startOffset - lineStart)
-					if skip >= len(raw) {
-						if errors.Is(err, io.EOF) {
-							break
-						}
-						continue
-					}
-					raw = raw[skip:]
-					lineStart = startOffset
-				}
-			}
-			fullText := strings.TrimSuffix(strings.TrimSuffix(raw, "\n"), "\r")
-			contextText := fullText
-			if len(contextText) > maxArtifactLineBytes {
-				contextText = runetrim.Cut(contextText, maxArtifactLineBytes)
-			}
-
-			// Feed trailing context for recent matches within the encoded frame budget.
-			nextPending := pending[:0]
-			if len(pending) > 0 {
-				afterDelta := jsonEncodedBytes(contextText) + 12
-				for _, p := range pending {
-					if usedBytes+afterDelta <= maxArtifactSearchEncodedBytes {
-						matches[p.idx].After = append(matches[p.idx].After, contextText)
-						usedBytes += afterDelta
-						p.remaining--
-						if p.remaining > 0 {
-							nextPending = append(nextPending, p)
-						}
-					} else {
-						truncated = true
-						budgetFull = true
-					}
-				}
-			}
-			pending = nextPending
-
-			if truncated && len(pending) == 0 {
-				break
-			}
-			if !truncated {
-				if loc := re.FindStringIndex(fullText); loc != nil {
-					if len(matches) >= limit || budgetFull {
-						truncated = true
-						if len(pending) == 0 {
-							break
-						}
-					} else {
-						matchText := fullText
-						if len(matchText) > maxArtifactLineBytes {
-							start := 0
-							if loc[1] > maxArtifactLineBytes {
-								start = max(loc[0]-256, 0)
-							}
-							win := fullText[start:]
-							if start > 0 {
-								win = runetrim.TrimLeadingPartialString(win)
-							}
-							matchText = runetrim.Cut(win, maxArtifactLineBytes)
-						}
-						m := artifactSearchMatch{
-							Line:       lineNum,
-							ByteOffset: lineStart,
-							Text:       matchText,
-						}
-						if contextLines > 0 && len(beforeRing) > 0 {
-							m.Before = append([]string(nil), beforeRing...)
-						}
-						mBytes := jsonEncodedBytes(m) + 1
-						if len(matches) == 0 && usedBytes+mBytes > maxArtifactSearchEncodedBytes {
-							truncated = true
-							for len(m.Before) > 0 && usedBytes+mBytes > maxArtifactSearchEncodedBytes {
-								m.Before = m.Before[1:]
-								mBytes = jsonEncodedBytes(m) + 1
-							}
-							if len(m.Before) == 0 {
-								m.Before = nil
-							}
-							for len(m.Text) > 0 && usedBytes+mBytes > maxArtifactSearchEncodedBytes {
-								m.Text = runetrim.Cut(m.Text, len(m.Text)/2)
-								mBytes = jsonEncodedBytes(m) + 1
-							}
-						}
-						if usedBytes+mBytes > maxArtifactSearchEncodedBytes {
-							truncated = true
-							budgetFull = true
-							if len(pending) == 0 {
-								break
-							}
-						} else {
-							matches = append(matches, m)
-							usedBytes += mBytes
-							if contextLines > 0 && !budgetFull {
-								pending = append(pending, pendingAfter{idx: len(matches) - 1, remaining: contextLines})
-							}
-						}
-					}
-				}
-			}
-
-			if contextLines > 0 {
-				if len(beforeRing) >= contextLines {
-					copy(beforeRing, beforeRing[1:])
-					beforeRing[len(beforeRing)-1] = contextText
-				} else {
-					beforeRing = append(beforeRing, contextText)
-				}
-			}
-		}
-		if errors.Is(err, io.EOF) {
-			break
-		}
-		if err != nil {
-			return nil, false, err
-		}
-	}
-	return matches, truncated, nil
 }
 
 func (h *sessionCodeBridgeHost) OnPhase(phase string, _ int64) {

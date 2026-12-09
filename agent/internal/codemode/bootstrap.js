@@ -473,9 +473,9 @@
       __evenerValidateArtifactOpts__(
         "search",
         opts,
-        { limit: true, ignoreCase: true, contextLines: true },
-        { ignore_case: "ignoreCase", case_insensitive: "ignoreCase", context_lines: "contextLines", max_results: "limit" },
-        "artifacts.search(ref, pattern, { limit?, ignoreCase?, contextLines? }) -> { matches, truncated }"
+        { offsetBytes: true, limit: true, ignoreCase: true, contextLines: true },
+        { offset_bytes: "offsetBytes", offset: "offsetBytes", ignore_case: "ignoreCase", case_insensitive: "ignoreCase", context_lines: "contextLines", max_results: "limit" },
+        "artifacts.search(ref, pattern, { offsetBytes?, limit?, ignoreCase?, contextLines? }) -> { matches, truncated, continuation?, skippedOversized? }"
       );
       const payload = Object.assign(
         {

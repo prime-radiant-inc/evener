@@ -1889,3 +1889,84 @@ func TestExecuteCell_HookStopPreventsReplyAndWorkspaceCheckpoint(t *testing.T) {
 		}
 	}
 }
+
+func TestExecuteCell_ResponseTooLargePreservesArtifactRef(t *testing.T) {
+	t.Parallel()
+
+	var bigResp, smallResp codemodewire.HostResponsePayload
+	pool := NewWorkerPool(PoolConfig{
+		BuildID: "resp-too-large-art",
+		SpawnFn: func(context.Context) (*execenv.PipeHandle, error) {
+			return spawnScriptedWorker("resp-too-large-art", func(epoch uint64, eval codemodewire.Frame, fr *codemodewire.FrameReader, send func(codemodewire.Frame) error) {
+				call := func(reqID, name string) codemodewire.HostResponsePayload {
+					hc, _ := codemodewire.NewFrame(codemodewire.FrameHostCall, epoch, eval.CellGen, reqID, codemodewire.HostCallPayload{
+						Method: "tool",
+						Args:   json.RawMessage(`{"name":"` + name + `","args":{"pattern":"**/*"}}`),
+					})
+					_ = send(hc)
+					rf, _ := fr.ReadFrame()
+					var hr codemodewire.HostResponsePayload
+					_ = codemodewire.DecodePayload(rf, &hr)
+					return hr
+				}
+				bigResp = call("hc-glob-big", "glob")
+				smallResp = call("hc-glob-small", "glob")
+				done, _ := codemodewire.NewFrame(codemodewire.FrameCellDone, epoch, eval.CellGen, eval.ReqID, codemodewire.CellDonePayload{OK: true})
+				_ = send(done)
+			}), nil
+		},
+	})
+	defer pool.Close()
+
+	lease, err := pool.Acquire(context.Background(), "sess-resp-too-large")
+	if err != nil {
+		t.Fatalf("Acquire: %v", err)
+	}
+	defer lease.Release()
+
+	res := ExecuteCell(context.Background(), CellRequest{
+		CellID:  "cell-resp-too-large",
+		CellGen: 1,
+		Code:    "await tools.glob({pattern:'**/*'});",
+		Lease:   lease,
+		Host: &stubBridgeHost{
+			execTool: func(_ context.Context, req BridgeToolRequest) BridgeToolResult {
+				if req.CallID == "hc-glob-big" {
+					return BridgeToolResult{
+						OK:          true,
+						ArtifactRef: "artifact:glob_big_1",
+						Value:       map[string]any{"paths": []string{strings.Repeat("p", codemodewire.MaxFrameBytes)}},
+						Record:      schema.CodeToolCallRecord{CallID: req.CallID, Tool: "glob", OK: true},
+					}
+				}
+				return BridgeToolResult{
+					OK:     true,
+					Value:  map[string]any{"paths": []string{"a.go", "b.go"}},
+					Record: schema.CodeToolCallRecord{CallID: req.CallID, Tool: "glob", OK: true},
+				}
+			},
+		},
+	})
+	if !res.OK {
+		t.Fatalf("ExecuteCell failed: status=%q err=%q", res.Status, res.ErrorMessage)
+	}
+	if bigResp.OK || bigResp.Error == nil || bigResp.Error.Code != "response_too_large" {
+		t.Fatalf("bigResp = %+v, want response_too_large ToolError", bigResp)
+	}
+	var env struct {
+		Tool        string `json:"tool"`
+		ArtifactRef string `json:"artifactRef"` //nolint:tagliatelle // JS ToolError structured payload is camelCase
+	}
+	if err := json.Unmarshal(bigResp.Error.StructuredContent, &env); err != nil {
+		t.Fatalf("bigResp.Error.StructuredContent = %q: %v", string(bigResp.Error.StructuredContent), err)
+	}
+	if env.ArtifactRef != "artifact:glob_big_1" || env.Tool != "glob" {
+		t.Fatalf("response_too_large structured payload = %+v, want tool=glob artifactRef=artifact:glob_big_1", env)
+	}
+	if !strings.Contains(bigResp.Error.Message, "artifact:glob_big_1") {
+		t.Fatalf("response_too_large message %q missing artifactRef", bigResp.Error.Message)
+	}
+	if !smallResp.OK || !strings.Contains(string(smallResp.Result), `"a.go"`) {
+		t.Fatalf("smallResp = %+v, want preserved structured glob response", smallResp)
+	}
+}

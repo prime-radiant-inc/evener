@@ -20,7 +20,9 @@ import (
 	"primeradiant.com/evener/agent/codemodewire"
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/execenv"
+	"primeradiant.com/evener/agent/internal/agenttest"
 	"primeradiant.com/evener/agent/internal/codemode"
+	"primeradiant.com/evener/agent/internal/jobstore"
 	"primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/internal/testwait"
@@ -890,9 +892,30 @@ func TestCodeModeBridge_ArtifactsHonorsReadTranscriptPreToolUseHook(t *testing.T
 		}
 
 		sCtx, sCancel := context.WithCancel(tripwireCtx(t))
-		sCR, sR := makeCancelingReader(sCancel)
-		if _, _, err := searchArtifactLines(sCtx, sR, regexp.MustCompile("ABSENT"), 10, 0, 0); !errors.Is(err, context.Canceled) {
-			t.Fatalf("searchArtifactLines mid-scan cancel err = %v (reads=%d), want context.Canceled", err, sCR.reads)
+		sReads := 0
+		sChunk := bytes.Repeat([]byte("absent line payload\n"), 800)
+		sSrc := ctxSearchSource{
+			ctx: sCtx,
+			src: artifactTestSearchSourceFunc(func(offset int64, maxBytes int) (jobstore.OutputWindowSnapshot, error) {
+				sReads++
+				if sReads == 3 {
+					sCancel()
+				}
+				if sReads > 20 {
+					return jobstore.OutputWindowSnapshot{}, errors.New("search did not abort promptly on context cancellation")
+				}
+				take := min(maxBytes, len(sChunk))
+				return jobstore.OutputWindowSnapshot{
+					Start:      offset,
+					End:        offset + int64(take),
+					TotalBytes: 1 << 30,
+					Content:    sChunk[:take],
+					Truncated:  true,
+				}, nil
+			}),
+		}
+		if _, err := searchRetainedOutput(sSrc, retainedSearchOptions{Ctx: sCtx, Regexp: regexp.MustCompile("ABSENT")}); !errors.Is(err, context.Canceled) {
+			t.Fatalf("searchRetainedOutput mid-scan cancel err = %v (reads=%d), want context.Canceled", err, sReads)
 		}
 
 		cCtx, cCancel := context.WithCancel(tripwireCtx(t))
@@ -1185,33 +1208,89 @@ func TestRunCode_ToolsShellSupportsTimeoutMS(t *testing.T) {
 			t.Fatalf("nested read_transcript(%s) failed to recover omitted marker: ok=%v out=%s", wantRef, readOut.OK, readOut.Result.Output)
 		}
 	})
+
+	t.Run("nested foreground tools.shell with timeout_ms > 10m waits for runtime deadline instead of auto-backgrounding", func(t *testing.T) {
+		jm := newTestJM(t)
+		clk := agenttest.NewFakeClock()
+		jm.clock = clk
+		se := newSignalCompletesStreamingExecutor()
+		t.Cleanup(func() { se.once.Do(func() { close(se.done) }) })
+
+		shellArgs, err := parseShellToolArgs(withNestedShellTimeoutMS(tripwireCtx(t), 900_000), map[string]any{
+			"command": "long-build",
+			"mode":    "foreground",
+		})
+		if err != nil {
+			t.Fatalf("parseShellToolArgs: %v", err)
+		}
+		resCh := make(chan shellResult, 1)
+		go func() {
+			resCh <- runShell(tripwireCtx(t), jm, se, shellArgs)
+		}()
+		<-se.started
+		clk.BlockUntil(1)
+
+		// Advance past the 10-minute default foreground block ceiling (11 minutes):
+		// the command still has 4 minutes on its explicit 15m timeout_ms and must NOT auto-background.
+		clk.Advance(11 * time.Minute)
+		// Advance the remaining 4 minutes to hit the 15-minute explicit runtime deadline.
+		clk.Advance(4 * time.Minute)
+
+		var finalRes shellResult
+		select {
+		case finalRes = <-resCh:
+		case <-tripwireCtx(t).Done():
+			t.Fatal("foreground nested shell did not finish when 15m timeout_ms elapsed")
+		}
+		if finalRes.RunningInBackground || finalRes.Status != string(jobstore.StatusStopped) || finalRes.Reason != "run_timeout" {
+			t.Fatalf("finalRes = %+v, want foreground stopped/run_timeout (not auto-backgrounded at 10m)", finalRes)
+		}
+		if se.signals.Load() == 0 {
+			t.Fatal("expected process to be signaled at 15m runtime deadline")
+		}
+	})
 }
 
 func TestSearchArtifactLines_BoundsEncodedResultUnderFrameLimit(t *testing.T) {
 	t.Parallel()
 
+	sess := newSession(t)
+	host := sess.newCodeBridgeHost(tripwireCtx(t), "outer-art-search-bound", "cell-art-search-bound", nil)
 	var logBuf strings.Builder
 	pad := strings.Repeat("x", 4000)
 	for i := range 150 {
 		fmt.Fprintf(&logBuf, "ERR line=%03d %s\n", i+1, pad)
 	}
-	re := regexp.MustCompile(`^ERR `)
-	matches, truncated, err := searchArtifactLines(tripwireCtx(t), strings.NewReader(logBuf.String()), re, 150, 10, 0)
+	logRef, err := sess.artifactStore.Put([]byte(logBuf.String()))
 	if err != nil {
-		t.Fatalf("searchArtifactLines: %v", err)
+		t.Fatalf("Put logBuf: %v", err)
 	}
-	if !truncated {
-		t.Fatalf("expected truncated=true when overlapping context exceeds encoded budget (got %d matches)", len(matches))
-	}
-	if len(matches) == 0 {
-		t.Fatal("expected at least one match to fit within encoded budget")
-	}
-	raw, err := json.Marshal(map[string]any{
-		"matches":   matches,
-		"truncated": truncated,
+	rawRes, err := host.ArtifactOp(tripwireCtx(t), codemode.BridgeArtifactRequest{
+		Op:           "search",
+		Ref:          logRef,
+		Pattern:      `^ERR `,
+		Limit:        150,
+		ContextLines: 10,
 	})
 	if err != nil {
+		t.Fatalf("ArtifactOp(search): %v", err)
+	}
+	raw, err := json.Marshal(rawRes)
+	if err != nil {
 		t.Fatalf("marshal search result: %v", err)
+	}
+	var decoded struct {
+		Matches   []artifactSearchMatch `json:"matches"`
+		Truncated bool                  `json:"truncated"`
+	}
+	if err := json.Unmarshal(raw, &decoded); err != nil {
+		t.Fatalf("unmarshal search result: %v", err)
+	}
+	if !decoded.Truncated {
+		t.Fatalf("expected truncated=true when overlapping context exceeds serialized budget (got %d matches)", len(decoded.Matches))
+	}
+	if len(decoded.Matches) == 0 {
+		t.Fatal("expected at least one match to fit within serialized budget")
 	}
 	if len(raw) >= codemodewire.MaxFrameBytes {
 		t.Fatalf("encoded search result = %d bytes, want < %d (MaxFrameBytes)", len(raw), codemodewire.MaxFrameBytes)
@@ -1228,15 +1307,102 @@ func TestSearchArtifactLines_BoundsEncodedResultUnderFrameLimit(t *testing.T) {
 		t.Fatalf("WriteFrame(host_response) rejected search result: %v (payload=%d bytes)", err, len(raw))
 	}
 
-	// Token beyond 512 KiB on a single long line (e.g. minified bundle) must still match.
-	longLine := strings.Repeat("a", 560*1024) + "NEEDLE_PAST_512K" + strings.Repeat("b", 1024) + "\n"
-	longMatches, _, err := searchArtifactLines(tripwireCtx(t), strings.NewReader(longLine), regexp.MustCompile(`NEEDLE_PAST_512K`), 10, 0, 0)
-	if err != nil {
-		t.Fatalf("searchArtifactLines(longLine): %v", err)
-	}
-	if len(longMatches) != 1 || longMatches[0].Line != 1 || !strings.Contains(longMatches[0].Text, "NEEDLE_PAST_512K") {
-		t.Fatalf("searchArtifactLines(longLine) = %+v, want 1 match on line 1 containing NEEDLE_PAST_512K", longMatches)
-	}
+	t.Run("artifacts.search returns continuation on size cutoff and skippedOversized on oversized lines", func(t *testing.T) {
+		t.Parallel()
+		sess := newSession(t)
+		host := sess.newCodeBridgeHost(tripwireCtx(t), "outer-art-cont", "cell-art-cont", nil)
+
+		// 1. Serialized-size cutoff returns continuation.offsetBytes so caller can page through all matches.
+		var many strings.Builder
+		pad := strings.Repeat("z", 1024)
+		for i := range 200 {
+			fmt.Fprintf(&many, "MATCH_%03d %s\n", i, pad)
+		}
+		manyRef, err := sess.artifactStore.Put([]byte(many.String()))
+		if err != nil {
+			t.Fatalf("Put many matches: %v", err)
+		}
+		seen := map[string]bool{}
+		var nextOff int64
+		pages := 0
+		for range 32 {
+			raw, err := host.ArtifactOp(tripwireCtx(t), codemode.BridgeArtifactRequest{
+				Op:          "search",
+				Ref:         manyRef,
+				Pattern:     `MATCH_\d{3}`,
+				OffsetBytes: nextOff,
+				Limit:       200,
+			})
+			if err != nil {
+				t.Fatalf("ArtifactOp(search page=%d off=%d): %v", pages, nextOff, err)
+			}
+			b, _ := json.Marshal(raw)
+			var page struct {
+				Matches      []artifactSearchMatch `json:"matches"`
+				Truncated    bool                  `json:"truncated"`
+				Continuation *struct {
+					OffsetBytes int64 `json:"offsetBytes"` //nolint:tagliatelle // JS artifacts.search contract is camelCase
+				} `json:"continuation"`
+			}
+			if err := json.Unmarshal(b, &page); err != nil {
+				t.Fatalf("unmarshal search page: %v", err)
+			}
+			for _, m := range page.Matches {
+				key := fmt.Sprintf("%d:%d", m.Line, m.ByteOffset)
+				if seen[key] {
+					t.Fatalf("duplicate match across continuation pages: %s", key)
+				}
+				seen[key] = true
+			}
+			pages++
+			if page.Continuation == nil {
+				if page.Truncated {
+					t.Fatalf("page %d truncated=true without continuation", pages)
+				}
+				break
+			}
+			if !page.Truncated || page.Continuation.OffsetBytes <= nextOff {
+				t.Fatalf("page %d invalid continuation: truncated=%v nextOff=%d cont=%+v", pages, page.Truncated, nextOff, page.Continuation)
+			}
+			nextOff = page.Continuation.OffsetBytes
+		}
+		if pages < 2 || len(seen) != 200 {
+			t.Fatalf("paged search got %d unique matches across %d pages, want 200 across >=2 pages", len(seen), pages)
+		}
+
+		// 2. Oversized >64 KiB single line is reported in skippedOversized with truncated=true (never silently clipped with truncated=false).
+		oversized := strings.Repeat("a", 80*1024) + "NEEDLE_OVERSIZED" + strings.Repeat("b", 1024) + "\nnormal_match\n"
+		overRef, err := sess.artifactStore.Put([]byte(oversized))
+		if err != nil {
+			t.Fatalf("Put oversized: %v", err)
+		}
+		overRaw, err := host.ArtifactOp(tripwireCtx(t), codemode.BridgeArtifactRequest{
+			Op:      "search",
+			Ref:     overRef,
+			Pattern: `NEEDLE_OVERSIZED|normal_match`,
+		})
+		if err != nil {
+			t.Fatalf("ArtifactOp(search oversized): %v", err)
+		}
+		ob, _ := json.Marshal(overRaw)
+		var overPage struct {
+			Matches          []artifactSearchMatch `json:"matches"`
+			Truncated        bool                  `json:"truncated"`
+			SkippedOversized []struct {
+				StartByte int64 `json:"startByte"` //nolint:tagliatelle // JS artifacts.search contract is camelCase
+				EndByte   int64 `json:"endByte"`   //nolint:tagliatelle // JS artifacts.search contract is camelCase
+			} `json:"skippedOversized"` //nolint:tagliatelle // JS artifacts.search contract is camelCase
+		}
+		if err := json.Unmarshal(ob, &overPage); err != nil {
+			t.Fatalf("unmarshal oversized search: %v", err)
+		}
+		if !overPage.Truncated || len(overPage.SkippedOversized) != 1 || overPage.SkippedOversized[0].StartByte != 0 {
+			t.Fatalf("oversized search = %+v, want truncated=true and 1 skippedOversized range starting at 0", overPage)
+		}
+		if len(overPage.Matches) != 1 || overPage.Matches[0].Line != 2 || overPage.Matches[0].Text != "normal_match" {
+			t.Fatalf("oversized search matches = %+v, want line 2 normal_match", overPage.Matches)
+		}
+	})
 }
 
 func TestReadArtifactLineWindowAndGrep_BoundEncodedResultUnderFrameLimit(t *testing.T) {
@@ -1640,3 +1806,9 @@ func TestRunCode_DescriptionsAdvertiseQualifiedShadowableHelpers(t *testing.T) {
 type artifactTestReaderFunc func([]byte) (int, error)
 
 func (f artifactTestReaderFunc) Read(p []byte) (int, error) { return f(p) }
+
+type artifactTestSearchSourceFunc func(offset int64, maxBytes int) (jobstore.OutputWindowSnapshot, error)
+
+func (f artifactTestSearchSourceFunc) ReadWindow(offset int64, maxBytes int) (jobstore.OutputWindowSnapshot, error) {
+	return f(offset, maxBytes)
+}

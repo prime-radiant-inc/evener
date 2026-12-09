@@ -52,11 +52,12 @@ type shellArgs struct {
 	// Intent is the tool call's `intent` argument (see tool.IntentFromContext):
 	// why the model says it is running the command. Stamped onto the job
 	// record so job surfaces can show it with the command.
-	Intent         string
-	Mode           shellMode
-	Background     bool
-	BlockTimeoutMS int
-	MaxRuntimeMS   int
+	Intent                 string
+	Mode                   shellMode
+	Background             bool
+	BlockTimeoutMS         int
+	MaxRuntimeMS           int
+	WaitForRuntimeDeadline bool
 	// WorkingDir is the resolved, validated absolute directory the command
 	// runs in: env.WorkingDirectory() by default, or the shell tool's
 	// optional model-supplied `cwd` argument once resolved and checked against
@@ -252,8 +253,12 @@ func runShell(ctx context.Context, jm *jobManager, se execenv.StreamingExecutor,
 	// the elapsed wait reported to the model is the real interval the mockable
 	// clock observed, not the command's own intended duration (#501).
 	waitStarted := jm.clock.Now()
-	timer := jm.clock.NewTimer(blockTimeout)
-	defer timer.Stop()
+	var blockTimerCh <-chan time.Time
+	if !args.WaitForRuntimeDeadline || args.MaxRuntimeMS <= 0 {
+		timer := jm.clock.NewTimer(blockTimeout)
+		defer timer.Stop()
+		blockTimerCh = timer.C()
+	}
 	var ctxDone <-chan struct{}
 	if ctx != nil {
 		ctxDone = ctx.Done()
@@ -303,7 +308,7 @@ func runShell(ctx context.Context, jm *jobManager, se execenv.StreamingExecutor,
 	case <-runtimeTimeoutCh:
 		wait := <-waitCh
 		return jm.finishForegroundRuntimeTimeout(run, wait)
-	case <-timer.C():
+	case <-blockTimerCh:
 		if jm.shellBeforeBlockTimeoutDecision != nil {
 			jm.shellBeforeBlockTimeoutDecision(&runtimeTimedOut)
 		}
