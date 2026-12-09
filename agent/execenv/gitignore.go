@@ -86,6 +86,12 @@ type compiledIgnoreRule struct {
 	litSlash string
 	slashLit string
 	slashMid string
+	// foldInexact marks the one stripped shape the per-rule fold cannot
+	// answer: a space the strips exposed before regex syntax. The library
+	// keeps that space in the pattern, and a lone rule cannot fold it, so
+	// the directory holding such a rule answers through its whole-file
+	// matcher instead.
+	foldInexact bool
 }
 
 // ruleFast is which literal shape answers a rule without its regex.
@@ -211,20 +217,25 @@ func compileIgnoreRuleList(lines []string) []compiledIgnoreRule {
 		if line == "" {
 			continue
 		}
+		// The library's parser, from here on: strip one "!", then one more
+		// "#" or "!" — "!!x" negates a plain "x" rule, "!#x" the same — and
+		// never trim again. The per-rule tests therefore classify the
+		// stripped line, while the one-line matcher compiles from the line
+		// that keeps the pattern the whole-file compile builds: a space the
+		// strips expose stays in that pattern (an indented "  # *.log"
+		// comment compiles to a dead, space-prefixed literal), and
+		// CompileIgnoreLines would trim the space back off and activate the
+		// rule, so those lines compile from their pre-strip form instead.
+		stripped := line
 		negate := false
-		if line[0] == '!' {
+		if stripped[0] == '!' {
 			negate = true
-			line = line[1:]
+			stripped = stripped[1:]
 		}
-		// The library's parser strips one more leading "#" or "!" after the
-		// negation — "!!x" negates a plain "x" rule, "!#x" the same — so the
-		// per-rule compile must see the same line its whole-file compile does,
-		// or the two answer differently on those shapes. A line the strips
-		// leave bare ("!" alone) compiles to a pattern matching every path.
-		if line != "" && (line[0] == '#' || line[0] == '!') {
-			line = line[1:]
+		if stripped != "" && (stripped[0] == '#' || stripped[0] == '!') {
+			stripped = stripped[1:]
 		}
-		if line == "" {
+		if stripped == "" {
 			rules = append(rules, compiledIgnoreRule{
 				negate:  negate,
 				fast:    fastBare,
@@ -232,12 +243,16 @@ func compileIgnoreRuleList(lines []string) []compiledIgnoreRule {
 			})
 			continue
 		}
-		var dirChildrenOnly string
-		anchored := strings.HasPrefix(line, "/")
-		if strings.HasSuffix(line, "/*") && !strings.HasSuffix(line, "/**") && !strings.HasSuffix(line, "\\/*") {
-			dirChildrenOnly = strings.TrimPrefix(strings.TrimSuffix(line, "*"), "/")
+		matcherLine := stripped
+		if strings.HasPrefix(stripped, " ") {
+			matcherLine = line
 		}
-		fast, literal := classifyRuleFast(line, anchored)
+		var dirChildrenOnly string
+		anchored := strings.HasPrefix(stripped, "/")
+		if strings.HasSuffix(stripped, "/*") && !strings.HasSuffix(stripped, "/**") && !strings.HasSuffix(stripped, "\\/*") {
+			dirChildrenOnly = strings.TrimPrefix(strings.TrimSuffix(stripped, "*"), "/")
+		}
+		fast, literal := classifyRuleFast(stripped, anchored)
 		rules = append(rules, compiledIgnoreRule{
 			negate:          negate,
 			anchored:        anchored,
@@ -247,7 +262,8 @@ func compileIgnoreRuleList(lines []string) []compiledIgnoreRule {
 			litSlash:        literal + "/",
 			slashLit:        "/" + literal,
 			slashMid:        "/" + literal + "/",
-			matcher:         gitignore.CompileIgnoreLines(line),
+			foldInexact:     strings.HasPrefix(stripped, " ") && fast == fastNone,
+			matcher:         gitignore.CompileIgnoreLines(matcherLine),
 		})
 	}
 	return rules
@@ -429,6 +445,22 @@ type ignoreDir struct {
 	// last-match-wins, the same order the whole-file matcher folded its
 	// patterns, so a later rule still reverses an earlier one.
 	rules []compiledIgnoreRule
+	// wholeFile answers this directory when rules holds one the fold cannot
+	// express. It is nil for every ordinary rules file, so those directories
+	// never walk a regex per candidate.
+	wholeFile *gitignore.GitIgnore
+}
+
+// wholeFileIfInexact returns the rules file's whole matcher when one of its
+// rules is beyond the per-rule fold, and nil otherwise, so ordinary
+// directories keep the fast path.
+func wholeFileIfInexact(matcher *gitignore.GitIgnore, rules []compiledIgnoreRule) *gitignore.GitIgnore {
+	for _, r := range rules {
+		if r.foldInexact {
+			return matcher
+		}
+	}
+	return nil
 }
 
 // ignoreScope is one region of the base discovery has to inspect: a literal
@@ -833,7 +865,7 @@ func loadIgnoreSetCached(ctx context.Context, fsys fs.FS, skip func(relPath stri
 			if cerr := ctx.Err(); cerr != nil {
 				return set, cerr
 			}
-			_, rules, read, berr := readIgnoreRules(ctx, fsys, root, p, budget, cache)
+			matcher, rules, read, berr := readIgnoreRules(ctx, fsys, root, p, budget, cache)
 			if berr != nil {
 				return set, berr
 			}
@@ -846,7 +878,7 @@ func loadIgnoreSetCached(ctx context.Context, fsys fs.FS, skip func(relPath stri
 			if len(rules) == 0 {
 				continue
 			}
-			set.dirs = append(set.dirs, ignoreDir{rel: dir, rules: rules})
+			set.dirs = append(set.dirs, ignoreDir{rel: dir, rules: rules, wholeFile: wholeFileIfInexact(matcher, rules)})
 		}
 	}
 
@@ -940,7 +972,7 @@ func loadIgnoreSetCached(ctx context.Context, fsys fs.FS, skip func(relPath stri
 			if loadedRules[p] {
 				return nil
 			}
-			_, rules, read, berr := readIgnoreRules(ctx, fsys, root, p, budget, cache)
+			matcher, rules, read, berr := readIgnoreRules(ctx, fsys, root, p, budget, cache)
 			if berr != nil {
 				budgetErr = berr
 				return berr
@@ -952,7 +984,7 @@ func loadIgnoreSetCached(ctx context.Context, fsys fs.FS, skip func(relPath stri
 				return nil
 			}
 			dir := path.Dir(p)
-			set.dirs = append(set.dirs, ignoreDir{rel: dir, rules: rules})
+			set.dirs = append(set.dirs, ignoreDir{rel: dir, rules: rules, wholeFile: wholeFileIfInexact(matcher, rules)})
 			return nil
 		})
 		// The walk's own return is the backstop for a failure the callback
@@ -999,6 +1031,14 @@ func (s *ignoreSet) matches(relPath string, isDir bool) bool {
 		}
 		if isDir {
 			rel += "/"
+		}
+		if id.wholeFile != nil {
+			// A rule beyond the per-rule fold lives in this directory: the
+			// whole file answers it, exactly as the matcher always did.
+			if id.wholeFile.MatchesPath(rel) {
+				return true
+			}
+			continue
 		}
 		// The rule fold is the whole-file matcher's own: rules answer in line
 		// order and the last matching one decides, so a later rule still
