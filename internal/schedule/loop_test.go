@@ -1304,6 +1304,212 @@ created_at = "2026-12-07T07:00:00Z"
 	})
 }
 
+func TestTick_UncertainStartPersistsRefAcrossSessionEdit(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name       string
+		editedTOML string
+	}{
+		{
+			name: "edit_to_new_explicit_ref",
+			editedTOML: `
+cron = "0 8 * * *"
+timezone = "UTC"
+session = "local:S2"
+prompt = "go"
+grace = "1h"
+created_at = "2026-12-07T07:00:00Z"
+`,
+		},
+		{
+			name: "edit_to_fresh",
+			editedTOML: `
+cron = "0 8 * * *"
+timezone = "UTC"
+session = "fresh"
+model = "anthropic/claude-sonnet-4.5"
+cwd = "/srv/repo"
+prompt = "go"
+grace = "1h"
+created_at = "2026-12-07T07:00:00Z"
+`,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			dir := t.TempDir()
+			store := NewStore(filepath.Join(dir, "state.json"))
+			anchor := time.Date(2026, 12, 7, 7, 0, 0, 0, time.UTC)
+			slot := time.Date(2026, 12, 7, 8, 0, 0, 0, time.UTC)
+
+			writeJobFile(t, dir, "edit-ref", `
+cron = "0 8 * * *"
+timezone = "UTC"
+session = "local:S1"
+prompt = "go"
+grace = "1h"
+created_at = "2026-12-07T07:00:00Z"
+`, anchor)
+
+			fake := newFakeAdapter(slot.Add(time.Second))
+			fake.addTarget("local:S1", "inst-s1", false)
+			fake.addTarget("local:S2", "inst-s2", false)
+			fake.onStart = func(in TurnInput) (TurnResult, error, bool) {
+				fake.setTurnReceipt("local:S1", in.ClientMutationID, TurnResult{
+					SessionID:  "S1",
+					InstanceID: "inst-s1",
+					TurnID:     "turn-s1-landed",
+				})
+				fake.setActiveTurn("local:S1", "turn-s1-landed")
+				return TurnResult{}, errors.New("connection reset"), true
+			}
+
+			loop := NewLoop(dir, store, fake)
+			if err := loop.Tick(context.Background()); err != nil {
+				t.Fatalf("Tick 1: %v", err)
+			}
+			js := loadJobState(t, store, "edit-ref")
+			if js.ActiveRun == nil || !js.ActiveRun.StartUncertain || js.ActiveRun.Ref != "local:S1" {
+				t.Fatalf("after uncertain StartTurn: ActiveRun = %+v, want StartUncertain=true Ref=local:S1", js.ActiveRun)
+			}
+
+			writeJobFile(t, dir, "edit-ref", tc.editedTOML, anchor.Add(time.Minute))
+			fake.onStart = nil
+			fake.advance(5 * time.Second)
+			if err := loop.Tick(context.Background()); err != nil {
+				t.Fatalf("Tick 2: %v", err)
+			}
+			if len(fake.startCalls) != 1 || len(fake.createCalls) != 0 {
+				t.Fatalf("dispatched duplicate work after session edit: start=%d create=%d", len(fake.startCalls), len(fake.createCalls))
+			}
+			js = loadJobState(t, store, "edit-ref")
+			if js.ActiveRun == nil || js.ActiveRun.Status != StatusRunning || js.ActiveRun.Ref != "local:S1" || js.ActiveRun.TurnID != "turn-s1-landed" {
+				t.Fatalf("after adoption Tick 2: ActiveRun = %+v, want running on local:S1 turn-s1-landed", js.ActiveRun)
+			}
+		})
+	}
+
+	t.Run("RunNow_persists_ref_before_StartTurn", func(t *testing.T) {
+		t.Parallel()
+		dir := t.TempDir()
+		store := NewStore(filepath.Join(dir, "state.json"))
+		anchor := time.Date(2026, 12, 7, 7, 0, 0, 0, time.UTC)
+		now := time.Date(2026, 12, 7, 8, 5, 0, 0, time.UTC)
+
+		writeJobFile(t, dir, "manual-ref", `
+cron = "0 9 * * *"
+timezone = "UTC"
+session = "local:S1"
+prompt = "manual"
+created_at = "2026-12-07T07:00:00Z"
+`, anchor)
+		def, err := LoadDefinition(filepath.Join(dir, "manual-ref.toml"))
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		fake := newFakeAdapter(now)
+		fake.addTarget("local:S1", "inst-s1", false)
+		fake.addTarget("local:S2", "inst-s2", false)
+		fake.onStart = func(in TurnInput) (TurnResult, error, bool) {
+			fake.setTurnReceipt("local:S1", in.ClientMutationID, TurnResult{
+				SessionID:  "S1",
+				InstanceID: "inst-s1",
+				TurnID:     "turn-manual-landed",
+			})
+			return TurnResult{}, errors.New("broken pipe"), true
+		}
+		fake.onLookupTurn = func(string, string) (TurnResult, bool, error, bool) {
+			return TurnResult{}, false, errors.New("transient lookup err"), true
+		}
+
+		loop := NewLoop(dir, store, fake)
+		if _, err := loop.RunNow(context.Background(), def); err == nil {
+			t.Fatal("RunNow succeeded, want transport error")
+		}
+		js := loadJobState(t, store, "manual-ref")
+		if js.ActiveRun == nil || js.ActiveRun.Ref != "local:S1" {
+			t.Fatalf("after uncertain RunNow: ActiveRun = %+v, want Ref=local:S1", js.ActiveRun)
+		}
+
+		writeJobFile(t, dir, "manual-ref", `
+cron = "0 9 * * *"
+timezone = "UTC"
+session = "local:S2"
+prompt = "manual"
+created_at = "2026-12-07T07:00:00Z"
+`, anchor.Add(time.Minute))
+		fake.onStart = nil
+		fake.onLookupTurn = nil
+		fake.advance(5 * time.Second)
+		if err := loop.Tick(context.Background()); err != nil {
+			t.Fatalf("Tick(adopt manual): %v", err)
+		}
+		js = loadJobState(t, store, "manual-ref")
+		if js.ActiveRun == nil || js.ActiveRun.Status != StatusRunning || js.ActiveRun.Ref != "local:S1" || js.ActiveRun.TurnID != "turn-manual-landed" {
+			t.Fatalf("after manual adoption: ActiveRun = %+v, want running on local:S1 turn-manual-landed", js.ActiveRun)
+		}
+	})
+}
+
+func TestTick_UncertainCreateAdoptsViaLookupCreated(t *testing.T) {
+	t.Parallel()
+
+	for _, sessionMode := range []string{SessionFresh, SessionSticky} {
+		t.Run(sessionMode, func(t *testing.T) {
+			t.Parallel()
+			dir := t.TempDir()
+			store := NewStore(filepath.Join(dir, "state.json"))
+			anchor := time.Date(2026, 12, 7, 7, 0, 0, 0, time.UTC)
+			slot := time.Date(2026, 12, 7, 8, 0, 0, 0, time.UTC)
+
+			writeJobFile(t, dir, "uncertain-create", `
+cron = "0 8 * * *"
+timezone = "UTC"
+session = "`+sessionMode+`"
+model = "anthropic/claude-sonnet-4.5"
+cwd = "/srv/repo"
+prompt = "go"
+grace = "5m"
+created_at = "2026-12-07T07:00:00Z"
+`, anchor)
+
+			fake := newFakeAdapter(slot.Add(time.Second))
+			fake.onCreate = func(in LaunchInput) (LaunchResult, error, bool) {
+				fake.created[in.ClientMutationID] = Created{
+					Ref:        "local:sess-created",
+					SessionID:  "sess-created",
+					InstanceID: "inst-created",
+					TurnID:     "turn-created-landed",
+				}
+				return LaunchResult{}, errors.New("eof"), true
+			}
+
+			loop := NewLoop(dir, store, fake)
+			if err := loop.Tick(context.Background()); err != nil {
+				t.Fatalf("Tick 1: %v", err)
+			}
+			// Advance past grace to prove adoption runs before grace expiry too.
+			fake.onCreate = nil
+			fake.setNow(slot.Add(10 * time.Minute))
+			if err := loop.Tick(context.Background()); err != nil {
+				t.Fatalf("Tick 2: %v", err)
+			}
+			if len(fake.createCalls) != 1 {
+				t.Fatalf("CreateSession calls = %d, want 1 (must adopt, not recreate)", len(fake.createCalls))
+			}
+			js := loadJobState(t, store, "uncertain-create")
+			if js.ActiveRun == nil || js.ActiveRun.Status != StatusRunning || js.ActiveRun.TurnID != "turn-created-landed" || js.ActiveRun.Ref != "local:sess-created" {
+				t.Fatalf("ActiveRun after adoption = %+v, want running turn-created-landed on local:sess-created", js.ActiveRun)
+			}
+			if sessionMode == SessionSticky && js.TargetSession != "local:sess-created" {
+				t.Fatalf("TargetSession = %q, want local:sess-created", js.TargetSession)
+			}
+		})
+	}
+}
+
 func TestTick_OlderPeerLivenessUnconfirmedBoundedByMaxRunAndDelete(t *testing.T) {
 	t.Parallel()
 

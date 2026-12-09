@@ -2789,7 +2789,7 @@ created_at = "2026-12-07T07:00:00Z"
 `, anchor)
 
 		// Tick 1 caches the definition in l.jobs, claims slot, and simulates StartTurn
-		// landing on the peer while its response is lost (ActiveRun.Ref stays "", StartUncertain=true).
+		// landing on the peer while its response is lost (ActiveRun.Ref persisted before StartTurn, StartUncertain=true).
 		var mutID string
 		fake.onStart = func(in TurnInput) (TurnResult, error, bool) {
 			mutID = in.ClientMutationID
@@ -2808,8 +2808,8 @@ created_at = "2026-12-07T07:00:00Z"
 		if mutID == "" {
 			t.Fatal("StartTurn did not run")
 		}
-		if js := loadJobState(t, store, "w5r-cached"); js.ActiveRun == nil || !js.ActiveRun.StartUncertain || js.ActiveRun.Ref != "" {
-			t.Fatalf("ActiveRun after uncertain StartTurn = %+v, want StartUncertain=true Ref=\"\"", js.ActiveRun)
+		if js := loadJobState(t, store, "w5r-cached"); js.ActiveRun == nil || !js.ActiveRun.StartUncertain || js.ActiveRun.Ref != ref {
+			t.Fatalf("ActiveRun after uncertain StartTurn = %+v, want StartUncertain=true Ref=%q", js.ActiveRun, ref)
 		}
 
 		// First Delete removes the .toml file and hits a transient LookupTurn error.

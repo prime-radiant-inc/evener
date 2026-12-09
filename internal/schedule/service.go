@@ -158,17 +158,14 @@ func (s *Service) ListWithWarnings(ctx context.Context) ([]JobView, []string, er
 
 // Get returns the view for a single schedule definition by id.
 func (s *Service) Get(ctx context.Context, id string) (JobView, error) {
-	if err := ctx.Err(); err != nil {
+	if err := validateIDCall(ctx, id); err != nil {
 		return JobView{}, err
-	}
-	if !isValidJobID(id) {
-		return JobView{}, fmt.Errorf("%w: invalid job id %q", ErrValidation, id)
 	}
 	def, err := s.loadEffectiveDefinition(id)
 	if err != nil {
 		return JobView{}, err
 	}
-	st := s.loadStateForRead()
+	st, _ := s.loadStateForReadWithReason()
 	return s.buildView(def, st.Jobs[def.ID], s.now()), nil
 }
 
@@ -215,19 +212,7 @@ func (s *Service) Create(ctx context.Context, in JobInput) (res CreateResult, re
 
 	now := s.now().Truncate(time.Second)
 
-	var existing *Definition
-	if in.DeclarationKey != "" {
-		defs, _ := s.loadEffectiveDefinitions()
-		for i := range defs {
-			if defs[i].DeclarationKey == in.DeclarationKey {
-				cp := defs[i]
-				existing = &cp
-				break
-			}
-		}
-	}
-
-	if existing != nil {
+	if existing := s.findByDeclarationKey(in.DeclarationKey, ""); existing != nil {
 		return s.upsertLocked(ctx, existing, in, now)
 	}
 	return s.createNewLocked(in, now)
@@ -238,10 +223,7 @@ func (s *Service) createNewLocked(in JobInput, now time.Time) (CreateResult, err
 	if err != nil {
 		return CreateResult{}, err
 	}
-	createdBy := in.CreatedBy
-	if createdBy == "" {
-		createdBy = "user"
-	}
+	createdBy := cmp.Or(in.CreatedBy, "user")
 	enabled := true
 	if in.Enabled != nil {
 		enabled = *in.Enabled
@@ -266,14 +248,7 @@ func (s *Service) createNewLocked(in JobInput, now time.Time) (CreateResult, err
 	if s.loop != nil {
 		js, err = s.loop.confirmCreated(def, hash, mtime, now)
 	} else {
-		js, err = s.mutateJob(id, def.KeepRuns, func(cur *JobState) bool {
-			cur.LastSlot = now
-			if !def.Enabled {
-				cur.PausedBy = PausedByUser
-				cur.PausedFileHash = hash
-			}
-			return true
-		})
+		js, err = s.mutateJob(id, def.KeepRuns, applyCreatedState(def.Enabled, hash, now))
 	}
 	if err != nil {
 		return CreateResult{}, err
@@ -299,46 +274,7 @@ func (s *Service) upsertLocked(ctx context.Context, existing *Definition, in Job
 		return CreateResult{}, err
 	}
 
-	path := s.jobPath(def.ID)
-	if s.loop != nil {
-		js, err := s.loop.confirmUpdated(ctx, def, path, in.Enabled, !existing.Enabled, now)
-		if err != nil {
-			return CreateResult{}, err
-		}
-		return CreateResult{
-			Job:     s.buildView(def, js, now),
-			Outcome: CreateOutcomeUpdated,
-		}, nil
-	}
-
-	if err := writeDefinitionFile(path, def); err != nil {
-		return CreateResult{}, err
-	}
-	hash, _, _ := fileHashAndMtime(path)
-
-	js, err := s.mutateJob(def.ID, def.KeepRuns, func(cur *JobState) bool {
-		switch {
-		case in.Enabled == nil:
-			// Preserve enabled, fail_streak, and pause state; update
-			// paused_file_hash so the upsert's file change is not misread as a
-			// resuming hand edit on the next tick.
-			if cur.PausedBy != "" {
-				cur.PausedFileHash = hash
-				return true
-			}
-			return false
-		case *in.Enabled:
-			if cur.PausedBy != "" || !existing.Enabled {
-				clearPauseAndRebase(cur, now)
-				return true
-			}
-			return false
-		default:
-			cur.PausedBy = PausedByUser
-			cur.PausedFileHash = hash
-			return true
-		}
-	})
+	js, err := s.applyUpdate(ctx, def, s.jobPath(def.ID), in.Enabled, !existing.Enabled, now)
 	if err != nil {
 		return CreateResult{}, err
 	}
@@ -349,14 +285,22 @@ func (s *Service) upsertLocked(ctx context.Context, existing *Definition, in Job
 	}, nil
 }
 
+func (s *Service) applyUpdate(ctx context.Context, def Definition, path string, inEnabled *bool, wasDisabled bool, now time.Time) (*JobState, error) {
+	if s.loop != nil {
+		return s.loop.confirmUpdated(ctx, def, path, inEnabled, wasDisabled, now)
+	}
+	if err := writeDefinitionFile(path, def); err != nil {
+		return nil, err
+	}
+	hash, _, _ := fileHashAndMtime(path)
+	return s.mutateJob(def.ID, def.KeepRuns, applyEnabledTransition(inEnabled, wasDisabled, hash, now))
+}
+
 // Update replaces the entire definition for id using the same validation path
 // as Create. Creation metadata (created_by, created_at) is preserved.
 func (s *Service) Update(ctx context.Context, id string, in JobInput) (retErr error) {
-	if err := ctx.Err(); err != nil {
+	if err := validateIDCall(ctx, id); err != nil {
 		return err
-	}
-	if !isValidJobID(id) {
-		return fmt.Errorf("%w: invalid job id %q", ErrValidation, id)
 	}
 	defer func() {
 		if retErr == nil {
@@ -369,10 +313,7 @@ func (s *Service) Update(ctx context.Context, id string, in JobInput) (retErr er
 
 	path := s.jobPath(id)
 	if _, err := os.Stat(path); err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return fmt.Errorf("%w: %s", ErrNotFound, id)
-		}
-		return err
+		return notFoundOrErr(id, err)
 	}
 
 	now := s.now().Truncate(time.Second)
@@ -383,24 +324,17 @@ func (s *Service) Update(ctx context.Context, id string, in JobInput) (retErr er
 			existingErr = nil
 		}
 	}
-	createdBy := in.CreatedBy
+	createdBy := cmp.Or(in.CreatedBy, "user")
 	createdAt := now
 	wasDisabled := false
 	if existingErr == nil {
 		createdBy = existing.CreatedBy
 		createdAt = existing.CreatedAt
 		wasDisabled = !existing.Enabled
-	} else if createdBy == "" {
-		createdBy = "user"
 	}
 
-	if in.DeclarationKey != "" {
-		defs, _ := s.loadEffectiveDefinitions()
-		for _, other := range defs {
-			if other.ID != id && other.DeclarationKey == in.DeclarationKey {
-				return fmt.Errorf("%w: %w: %q already claimed by %s", ErrValidation, ErrDuplicateDeclarationKey, in.DeclarationKey, other.ID)
-			}
-		}
+	if other := s.findByDeclarationKey(in.DeclarationKey, id); other != nil {
+		return fmt.Errorf("%w: %w: %q already claimed by %s", ErrValidation, ErrDuplicateDeclarationKey, in.DeclarationKey, other.ID)
 	}
 
 	enabled := true
@@ -415,40 +349,16 @@ func (s *Service) Update(ctx context.Context, id string, in JobInput) (retErr er
 		return err
 	}
 
-	if s.loop != nil {
-		enabledFlag := def.Enabled
-		_, err := s.loop.confirmUpdated(ctx, def, path, &enabledFlag, wasDisabled, now)
-		return err
-	}
-
-	if err := writeDefinitionFile(path, def); err != nil {
-		return err
-	}
-	hash, _, _ := fileHashAndMtime(path)
-
-	_, err = s.mutateJob(id, def.KeepRuns, func(cur *JobState) bool {
-		if def.Enabled {
-			if cur.PausedBy != "" || wasDisabled {
-				clearPauseAndRebase(cur, now)
-				return true
-			}
-			return false
-		}
-		cur.PausedBy = PausedByUser
-		cur.PausedFileHash = hash
-		return true
-	})
+	enabledFlag := def.Enabled
+	_, err = s.applyUpdate(ctx, def, path, &enabledFlag, wasDisabled, now)
 	return err
 }
 
 // Delete removes the job's definition file first so no new slot can fire, then
 // delegates live-run cancellation and in-flight dispatch settling to Loop.Cancel.
 func (s *Service) Delete(ctx context.Context, id string) error {
-	if err := ctx.Err(); err != nil {
+	if err := validateIDCall(ctx, id); err != nil {
 		return err
-	}
-	if !isValidJobID(id) {
-		return fmt.Errorf("%w: invalid job id %q", ErrValidation, id)
 	}
 	if err := s.requireWritableState(); err != nil {
 		return err
@@ -497,29 +407,22 @@ func (s *Service) Delete(ctx context.Context, id string) error {
 	}
 	s.writeMu.Unlock()
 	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return fmt.Errorf("%w: %s", ErrNotFound, id)
-		}
-		return err
+		return notFoundOrErr(id, err)
 	}
 
+	var cancelErr error
 	if s.loop != nil {
-		cancelErr := s.loop.cancelDeleted(ctx, id, cancelPrev, cancelHadPrev)
-		s.notifyChange(id, "deleted")
-		return cancelErr
+		cancelErr = s.loop.cancelDeleted(ctx, id, cancelPrev, cancelHadPrev)
 	}
 	s.notifyChange(id, "deleted")
-	return nil
+	return cancelErr
 }
 
 // RunNow loads the job definition and delegates manual execution to Loop.RunNow,
 // preserving typed refusal errors (ErrActiveRun, ErrTargetBusy, ErrTargetMissing).
 func (s *Service) RunNow(ctx context.Context, id string) (Run, error) {
-	if err := ctx.Err(); err != nil {
+	if err := validateIDCall(ctx, id); err != nil {
 		return Run{}, err
-	}
-	if !isValidJobID(id) {
-		return Run{}, fmt.Errorf("%w: invalid job id %q", ErrValidation, id)
 	}
 	def, err := s.loadEffectiveDefinition(id)
 	if err != nil {
@@ -535,11 +438,8 @@ func (s *Service) RunNow(ctx context.Context, id string) (Run, error) {
 // updates pause state in state.json (clearing streak/user pauses and rebasing
 // last_slot to now when enabling).
 func (s *Service) SetEnabled(ctx context.Context, id string, enabled bool) (retErr error) {
-	if err := ctx.Err(); err != nil {
+	if err := validateIDCall(ctx, id); err != nil {
 		return err
-	}
-	if !isValidJobID(id) {
-		return fmt.Errorf("%w: invalid job id %q", ErrValidation, id)
 	}
 	defer func() {
 		if retErr == nil {
@@ -583,34 +483,16 @@ func (s *Service) SetEnabled(ctx context.Context, id string, enabled bool) (retE
 	}
 
 	if s.loop != nil {
-		if enabled {
-			return s.loop.confirmEnabled(id, hash, keepRuns, !prevDef.Enabled, now, updatedJob)
-		}
-		return s.loop.confirmDisabled(ctx, id, hash, keepRuns, updatedJob)
+		return s.loop.confirmSetEnabled(ctx, id, enabled, hash, keepRuns, !prevDef.Enabled, now, updatedJob)
 	}
-
-	_, err := s.mutateJob(id, keepRuns, func(cur *JobState) bool {
-		if enabled {
-			if cur.PausedBy != "" || !prevDef.Enabled {
-				clearPauseAndRebase(cur, now)
-				return true
-			}
-			return false
-		}
-		cur.PausedBy = PausedByUser
-		cur.PausedFileHash = hash
-		return true
-	})
+	_, err := s.mutateJob(id, keepRuns, applyEnabledTransition(&enabled, !prevDef.Enabled, hash, now))
 	return err
 }
 
 // Runs returns a newest-first page of terminal run records for id.
 func (s *Service) Runs(ctx context.Context, id string, limit, offset int) ([]Run, error) {
-	if err := ctx.Err(); err != nil {
+	if err := validateIDCall(ctx, id); err != nil {
 		return nil, err
-	}
-	if !isValidJobID(id) {
-		return nil, fmt.Errorf("%w: invalid job id %q", ErrValidation, id)
 	}
 	if limit < 0 || offset < 0 {
 		return nil, fmt.Errorf("%w: limit and offset must be non-negative", ErrValidation)
@@ -626,10 +508,7 @@ func (s *Service) Runs(ctx context.Context, id string, limit, offset int) ([]Run
 			return nil, roErr
 		}
 		if _, err := os.Stat(s.jobPath(id)); err != nil {
-			if errors.Is(err, os.ErrNotExist) {
-				return nil, fmt.Errorf("%w: %s", ErrNotFound, id)
-			}
-			return nil, err
+			return nil, notFoundOrErr(id, err)
 		}
 		return []Run{}, nil
 	}
@@ -652,6 +531,20 @@ func (s *Service) now() time.Time {
 
 func (s *Service) jobPath(id string) string {
 	return filepath.Join(s.dir, id+".toml")
+}
+
+func (s *Service) findByDeclarationKey(key, excludeID string) *Definition {
+	if key == "" {
+		return nil
+	}
+	defs, _ := s.loadEffectiveDefinitions()
+	for i := range defs {
+		if defs[i].ID != excludeID && defs[i].DeclarationKey == key {
+			cp := defs[i]
+			return &cp
+		}
+	}
+	return nil
 }
 
 // loadEffectiveDefinitions merges the loop's cached last-good definitions for
@@ -706,11 +599,6 @@ func (s *Service) mintJobID() (string, error) {
 	}
 }
 
-func (s *Service) loadStateForRead() State {
-	st, _ := s.loadStateForReadWithReason()
-	return st
-}
-
 func (s *Service) loadStateForReadWithReason() (State, error) {
 	if s.store == nil {
 		return emptyState(), nil
@@ -743,25 +631,8 @@ func (s *Service) mutateJob(jobID string, keepRuns int, fn func(js *JobState) bo
 	s.stateMu.Lock()
 	defer s.stateMu.Unlock()
 
-	if keepRuns >= 1 {
-		s.store.SetKeepRuns(jobID, keepRuns)
-	}
-	st, roErr := s.store.Load()
-	if roErr != nil {
-		return nil, roErr
-	}
-	js := st.Jobs[jobID]
-	if js == nil {
-		js = &JobState{}
-		st.Jobs[jobID] = js
-	}
-	if !fn(js) {
-		return cloneJobState(js), nil
-	}
-	if err := s.store.Save(st); err != nil {
-		return nil, err
-	}
-	return cloneJobState(js), nil
+	js, _, err := mutateStoreJob(s.store, jobID, keepRuns, fn)
+	return js, err
 }
 
 func (s *Service) buildView(def Definition, js *JobState, now time.Time) JobView {
@@ -771,24 +642,16 @@ func (s *Service) buildView(def Definition, js *JobState, now time.Time) JobView
 		ContentHash: hash,
 	}
 
-	after := now
-	if js != nil && js.LastSlot.After(after) {
-		after = js.LastSlot
+	anchor := maxTime(def.CreatedAt, mtime)
+	if js != nil && !js.LastSlot.IsZero() {
+		anchor = js.LastSlot
 	}
-	if js == nil || js.LastSlot.IsZero() {
-		if anchor := maxTime(def.CreatedAt, mtime); anchor.After(after) {
-			after = anchor
-		}
-	}
+	after := maxTime(now, anchor)
 	if cron, err := ParseCron(def.Cron); err == nil {
 		if loc, err := time.LoadLocation(def.Timezone); err == nil {
 			var out []time.Time
 			paused := !def.Enabled || (js != nil && js.PausedBy != "")
 			if !paused {
-				anchor := maxTime(def.CreatedAt, mtime)
-				if js != nil && !js.LastSlot.IsZero() {
-					anchor = js.LastSlot
-				}
 				if !anchor.IsZero() && anchor.Before(now) {
 					lo := anchor
 					if minAnchor := now.Add(-def.Grace).Add(-time.Second); minAnchor.After(lo) {
@@ -833,6 +696,23 @@ func nextOccurrences(cron CronSchedule, loc *time.Location, after time.Time, cou
 		cur = next
 	}
 	return out
+}
+
+func validateIDCall(ctx context.Context, id string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if !isValidJobID(id) {
+		return fmt.Errorf("%w: invalid job id %q", ErrValidation, id)
+	}
+	return nil
+}
+
+func notFoundOrErr(id string, err error) error {
+	if errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("%w: %s", ErrNotFound, id)
+	}
+	return err
 }
 
 func isValidJobID(id string) bool {
