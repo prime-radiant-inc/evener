@@ -134,7 +134,6 @@ func (s *Session) execRunCode(outerTurnCtx context.Context, args map[string]any)
 	if rt := s.reg.Get("run_code"); rt != nil {
 		toolLimit = rt.Limit
 	}
-	maxOutputChars := toolLimit.MaxChars
 
 	outerCallID, _ := outerTurnCtx.Value(ctxToolCallID).(string)
 	cellGen := s.codeCellSeq.Add(1)
@@ -161,7 +160,7 @@ func (s *Session) execRunCode(outerTurnCtx context.Context, args map[string]any)
 		Code:            code,
 		TimeoutMS:       timeoutMS,
 		MaxOutputTokens: maxOutputTokens,
-		MaxOutputChars:  maxOutputChars,
+		OutputLimit:     toolLimit,
 		Lease:           lease,
 		Host:            host,
 		Workspace:       ws,
@@ -174,61 +173,20 @@ func (s *Session) execRunCode(outerTurnCtx context.Context, args map[string]any)
 		lease.Release()
 	}
 
-	output := cellRes.Output
-	truncated := cellRes.RetainedArtifactRef != "" || cellRes.OutputCappedAtIngress || cellRes.RetentionFailed
-	var truncatedBy tool.TruncationReason
-	if truncated {
-		truncatedBy = tool.TruncatedByChars
-	}
-	if toolLimit.MaxLines > 0 || (toolLimit.Strategy != "" && toolLimit.Strategy != schema.TruncHeadTail) {
-		effectiveLimit := toolLimit
-		tokenBudgetChars := codemode.DefaultOutputTokens * 4
-		if maxOutputTokens > 0 {
-			tokenBudgetChars = min(maxOutputTokens, codemode.MaxCellOutputTokens) * 4
-		}
-		if effectiveLimit.MaxChars <= 0 || tokenBudgetChars < effectiveLimit.MaxChars {
-			effectiveLimit.MaxChars = tokenBudgetChars
-		}
-		if cut, reason := tool.ApplyOutputLimit(cellRes.FullOutput, effectiveLimit); reason != "" {
-			truncated = true
-			truncatedBy = reason
-			note := ""
-			if ref := cellRes.RetainedArtifactRef; ref != "" {
-				note = fmt.Sprintf("[full output retained: %s]", ref)
-			} else if ref, rErr := host.RetainArtifact([]byte(cellRes.FullOutput)); rErr != nil {
-				note = fmt.Sprintf("[retention_failed: %v]", rErr)
-			} else if ref != "" {
-				note = fmt.Sprintf("[full output retained: %s]", ref)
-			}
-			var b strings.Builder
-			b.WriteString(cut)
-			if note != "" {
-				if cut != "" && !strings.HasSuffix(cut, "\n") {
-					b.WriteByte('\n')
-				}
-				b.WriteString(note)
-			}
-			if cellRes.WorkspaceManifest != "" {
-				if b.Len() > 0 && !strings.HasSuffix(b.String(), "\n") {
-					b.WriteByte('\n')
-				}
-				b.WriteString(cellRes.WorkspaceManifest)
-			}
-			output = b.String()
-		}
-	}
-
 	ev := cellRes.Evidence.Clone()
 	outerRes := tool.ExecResult{
-		ToolName:         "run_code",
-		CallID:           outerCallID,
-		Output:           output,
-		FullOutput:       cellRes.FullOutput,
-		Truncated:        truncated,
-		TruncatedBy:      truncatedBy,
-		IsError:          !cellRes.OK,
-		DurationMS:       cellRes.DurationMS,
-		CodeCallEvidence: &ev,
+		ToolName:                 "run_code",
+		CallID:                   outerCallID,
+		Output:                   cellRes.Output,
+		FullOutput:               cellRes.FullOutput,
+		RecoverableOutput:        cellRes.FullOutput,
+		Truncated:                cellRes.Truncated,
+		TruncatedBy:              cellRes.TruncatedBy,
+		PreRetainedArtifactRef:   cellRes.RetainedArtifactRef,
+		ArtifactRetentionHandled: cellRes.RetainedArtifactRef != "" || cellRes.RetentionFailed,
+		IsError:                  !cellRes.OK,
+		DurationMS:               cellRes.DurationMS,
+		CodeCallEvidence:         &ev,
 	}
 	return outerRes, nil
 }

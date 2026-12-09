@@ -18,6 +18,7 @@ import (
 
 	"primeradiant.com/evener/agent/codemodewire"
 	"primeradiant.com/evener/agent/execenv"
+	"primeradiant.com/evener/agent/schema"
 )
 
 type stubBridgeHost struct {
@@ -197,6 +198,74 @@ func TestCodeModeBridge_IngressCapsAndArtifactOverflow(t *testing.T) {
 	if len(res.Output) > 4096 {
 		t.Fatalf("projected output len = %d, expected bounded by max_output_tokens=200", len(res.Output))
 	}
+
+	t.Run("streamed report under 8 MiB plus inline summary exceeding 8 MiB emits ingress-cap notice", func(t *testing.T) {
+		t.Parallel()
+		const capBytes = 1024 // use Limits.MaxUncompressedOutputBytes for fast deterministic test
+		streamedReport := strings.Repeat("R", capBytes-32)
+		inlineSummary := `{"summary":"` + strings.Repeat("S", 128) + `"}`
+
+		pool2 := NewWorkerPool(PoolConfig{
+			MaxActiveCPU:   2,
+			MaxLiveWorkers: 2,
+			BuildID:        "cap-trailer-test",
+			SpawnFn: func(ctx context.Context) (*execenv.PipeHandle, error) {
+				return spawnScriptedWorker("cap-trailer-test", func(epoch uint64, eval codemodewire.Frame, fr *codemodewire.FrameReader, send func(codemodewire.Frame) error) {
+					out, _ := codemodewire.NewFrame(codemodewire.FrameCellOutput, epoch, eval.CellGen, eval.ReqID, codemodewire.CellOutputPayload{
+						Channel: "text",
+						Data:    streamedReport,
+					})
+					_ = send(out)
+					done, _ := codemodewire.NewFrame(codemodewire.FrameCellDone, epoch, eval.CellGen, eval.ReqID, codemodewire.CellDonePayload{
+						OK:     true,
+						Result: json.RawMessage(inlineSummary),
+					})
+					_ = send(done)
+				}), nil
+			},
+		})
+		defer pool2.Close()
+
+		var retainedBytes []byte
+		lease2, err := pool2.Acquire(context.Background(), "sess-cap-trailer")
+		if err != nil {
+			t.Fatalf("Acquire: %v", err)
+		}
+		defer lease2.Release()
+
+		res2 := ExecuteCell(context.Background(), CellRequest{
+			CellID:          "cell-cap-trailer",
+			CellGen:         1,
+			Code:            "text(report); return summary;",
+			MaxOutputTokens: 64,
+			Limits:          CellLimits{MaxUncompressedOutputBytes: capBytes},
+			Lease:           lease2,
+			Host: &stubBridgeHost{
+				retainArtifact: func(data []byte) (string, error) {
+					retainedBytes = append([]byte(nil), data...)
+					return "artifact:11111111111111111111111111111111", nil
+				},
+			},
+		})
+		if !res2.OK {
+			t.Fatalf("expected OK, got err=%q", res2.ErrorMessage)
+		}
+		if !res2.OutputCappedAtIngress {
+			t.Fatal("expected OutputCappedAtIngress=true when streamed report + inline summary exceeded ingress cap")
+		}
+		if len(res2.FullOutput) > capBytes {
+			t.Fatalf("FullOutput len = %d > capBytes %d", len(res2.FullOutput), capBytes)
+		}
+		if !strings.Contains(res2.FullOutput, "ingress limit") {
+			t.Fatalf("FullOutput missing ingress-cap marker:\n%s", res2.FullOutput)
+		}
+		if !strings.Contains(res2.FullOutput, inlineSummary) {
+			t.Fatalf("FullOutput lost inline summary:\n%s", res2.FullOutput)
+		}
+		if !strings.Contains(string(retainedBytes), "ingress limit") {
+			t.Fatalf("retained artifact silently omitted ingress-cap marker:\n%s", string(retainedBytes))
+		}
+	})
 }
 
 func TestCodeModeBridge_BlobCheckpointAndRestoreStream(t *testing.T) {
@@ -523,7 +592,7 @@ func TestCodeModeBridge_MaxOutputTokensClampedAndRespectsMaxOutputChars(t *testi
 			CellGen:         1,
 			Code:            "text(big)",
 			MaxOutputTokens: 4_000,
-			MaxOutputChars:  1_200,
+			OutputLimit:     schema.ToolOutputLimit{MaxChars: 1_200, Strategy: schema.TruncHeadTail},
 			Lease:           lease,
 			Host:            &stubBridgeHost{},
 		})

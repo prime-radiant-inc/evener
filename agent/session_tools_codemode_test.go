@@ -282,6 +282,40 @@ func TestRunCode_ToolRegistrationAndExecution(t *testing.T) {
 		if !strings.Contains(res2.Output, "artifact:") {
 			t.Fatalf("expected tight-limit overflow to retain full output in artifactstore:\n%s", res2.Output)
 		}
+		// Verify TOOL_CALL_END published the REAL retained artifact (not an empty
+		// duplicate) and no second footer blew past ToolOutputLimits["run_code"].
+		if len(res2.Output) > 1_024 {
+			t.Fatalf("tight-limit res2.Output len = %d > 1024 (duplicate footer appended?):\n%s", len(res2.Output), res2.Output)
+		}
+		var tightOutputRef string
+	drainTight:
+		for {
+			select {
+			case ev := <-sessTight.Events():
+				if ev.Kind == events.EventToolCallEnd {
+					if d, ok := ev.Data.(events.ToolCallEndData); ok && d.CallID == "rc-clamp-2" {
+						tightOutputRef = d.OutputRef
+					}
+				}
+			default:
+				break drainTight
+			}
+		}
+		if tightOutputRef == "" {
+			t.Fatal("expected TOOL_CALL_END.OutputRef to carry retained artifact ref")
+		}
+		af, err := sessTight.artifactStore.Open(tightOutputRef)
+		if err != nil {
+			t.Fatalf("artifactStore.Open(%q): %v", tightOutputRef, err)
+		}
+		stored, err := io.ReadAll(af)
+		_ = af.Close()
+		if err != nil {
+			t.Fatalf("ReadAll(%q): %v", tightOutputRef, err)
+		}
+		if string(stored) != res2.FullOutput || len(stored) != len(bigOut) {
+			t.Fatalf("retained artifact at OutputRef %q len = %d, want FullOutput len %d", tightOutputRef, len(stored), len(bigOut))
+		}
 
 		// 3. Configured MaxLines and Strategy on ToolOutputLimits["run_code"] are enforced.
 		var reportLines []string
@@ -357,7 +391,7 @@ func TestRunCode_ToolRegistrationAndExecution(t *testing.T) {
 			CodeMode:       true,
 			codeWorkerPool: tailPool,
 			ToolOutputLimits: map[string]schema.ToolOutputLimit{
-				"run_code": {MaxChars: 120, Strategy: schema.TruncTail},
+				"run_code": {MaxChars: 240, Strategy: schema.TruncTail},
 			},
 		}))
 		resTail := sessTail.execTool(context.Background(), llm.ToolCallData{
@@ -368,6 +402,9 @@ func TestRunCode_ToolRegistrationAndExecution(t *testing.T) {
 		}, "")
 		if resTail.IsError {
 			t.Fatalf("tail-limited run_code failed: %s", resTail.Output)
+		}
+		if len(resTail.Output) > 240 {
+			t.Fatalf("TruncTail resTail.Output len = %d > MaxChars 240:\n%s", len(resTail.Output), resTail.Output)
 		}
 		if strings.Contains(resTail.Output, "HEAD_SENTINEL") || !strings.Contains(resTail.Output, "TAIL_SENTINEL") {
 			t.Fatalf("TruncTail output should drop HEAD_SENTINEL and preserve TAIL_SENTINEL:\n%s", resTail.Output)

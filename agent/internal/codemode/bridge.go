@@ -18,6 +18,7 @@ import (
 	"primeradiant.com/evener/agent/codemodewire"
 	"primeradiant.com/evener/agent/internal/clock"
 	"primeradiant.com/evener/agent/internal/runetrim"
+	"primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/agent/schema"
 )
 
@@ -113,7 +114,7 @@ type CellRequest struct {
 	Code            string
 	TimeoutMS       int
 	MaxOutputTokens int
-	MaxOutputChars  int
+	OutputLimit     schema.ToolOutputLimit
 
 	Lease     *WorkerLease
 	Host      BridgeHost
@@ -137,6 +138,8 @@ type CellResult struct {
 	DurationMS            int64
 	DiscardWorker         bool
 	OutputCappedAtIngress bool
+	Truncated             bool
+	TruncatedBy           tool.TruncationReason
 	RetentionFailed       bool
 	RetainedArtifactRef   string
 	Evidence              schema.CodeCallEvidence
@@ -1156,43 +1159,25 @@ loop:
 		req.Workspace.cleanupUnstagedBlobs(newlyPublishedBlobs)
 	}
 
-	rawOutput := buildRawCellOutput(outputBuf.String(), donePayload, res, outputCapped, checkpointWarning, limits.MaxUncompressedOutputBytes)
+	rawOutput, wasCapped := buildRawCellOutput(outputBuf.String(), donePayload, res, outputCapped, checkpointWarning, limits.MaxUncompressedOutputBytes)
+	res.OutputCappedAtIngress = wasCapped
 	res.FullOutput = rawOutput
 
 	manifestText := FormatWorkspaceManifest(donePayload.Manifest, ManifestMaxChars)
 	res.WorkspaceManifest = manifestText
 
 	maxChars := maxOutputTokens * 4
-	if req.MaxOutputChars > 0 && req.MaxOutputChars < maxChars {
-		maxChars = req.MaxOutputChars
+	if req.OutputLimit.MaxChars > 0 && req.OutputLimit.MaxChars < maxChars {
+		maxChars = req.OutputLimit.MaxChars
 	}
-	footer := ""
-	bodyLimit := maxChars
-	if manifestText != "" && maxChars > 0 {
-		sepLen := 0
-		if rawOutput != "" && !strings.HasSuffix(rawOutput, "\n") {
-			sepLen = 1
-		}
-		if len(rawOutput)+sepLen+len(manifestText) <= maxChars {
-			footer = manifestText
-			bodyLimit = maxChars - sepLen - len(footer)
-		} else if maxChars > len(manifestText)+160 {
-			// Reserve space for the workspace manifest footer when the budget
-			// comfortably holds both the overflow/artifact notice and footer.
-			footer = manifestText
-			bodyLimit = maxChars - 1 - len(footer)
-		}
-	}
-
-	projected, retainedRef, retentionFailed := projectCellOutput(rawOutput, bodyLimit, req.Host.RetainArtifact)
+	projected, retainedRef, retentionFailed, truncatedBy := projectCellOutput(rawOutput, maxChars, req.OutputLimit, manifestText, req.Host.RetainArtifact)
 	res.RetainedArtifactRef = retainedRef
 	res.RetentionFailed = retentionFailed
-
-	if footer != "" {
-		if projected != "" && !strings.HasSuffix(projected, "\n") {
-			projected += "\n"
-		}
-		projected += footer
+	res.Truncated = truncatedBy != "" || wasCapped
+	if truncatedBy != "" {
+		res.TruncatedBy = truncatedBy
+	} else if wasCapped {
+		res.TruncatedBy = tool.TruncatedByChars
 	}
 	res.Output = projected
 
@@ -1240,26 +1225,32 @@ func appendBoundedOutput(buf *strings.Builder, current *int64, capped *bool, max
 	*capped = true
 }
 
-func buildRawCellOutput(streamed string, done codemodewire.CellDonePayload, res CellResult, capped bool, checkpointWarning string, maxBytes int64) string {
-	var parts []string
+const ingressCapMarker = "[cell output capped at 8 MiB ingress limit; excess output dropped]"
+
+func buildRawCellOutput(streamed string, done codemodewire.CellDonePayload, res CellResult, capped bool, checkpointWarning string, maxBytes int64) (string, bool) {
+	var tailParts []string
+	if res.OK {
+		if len(done.Result) > 0 {
+			tailParts = append(tailParts, string(done.Result))
+		} else if done.ResultText != "" && done.ResultText != "undefined" {
+			tailParts = append(tailParts, done.ResultText)
+		}
+	} else if res.ErrorMessage != "" {
+		tailParts = append(tailParts, res.ErrorMessage)
+	}
+	if checkpointWarning != "" {
+		tailParts = append(tailParts, checkpointWarning)
+	}
+
+	parts := make([]string, 0, 2+len(tailParts))
 	if streamed != "" {
 		parts = append(parts, streamed)
 	}
 	if capped {
-		parts = append(parts, "[cell output capped at 8 MiB ingress limit; excess output dropped]")
+		parts = append(parts, ingressCapMarker)
 	}
-	if res.OK {
-		if len(done.Result) > 0 {
-			parts = append(parts, string(done.Result))
-		} else if done.ResultText != "" && done.ResultText != "undefined" {
-			parts = append(parts, done.ResultText)
-		}
-	} else if res.ErrorMessage != "" {
-		parts = append(parts, res.ErrorMessage)
-	}
-	if checkpointWarning != "" {
-		parts = append(parts, checkpointWarning)
-	}
+	parts = append(parts, tailParts...)
+
 	totalLen := 0
 	for i, p := range parts {
 		if i > 0 {
@@ -1268,26 +1259,58 @@ func buildRawCellOutput(streamed string, done codemodewire.CellDonePayload, res 
 		totalLen += len(p)
 	}
 	if maxBytes > 0 && int64(totalLen) > maxBytes {
-		const marker = "\n[cell output capped at 8 MiB ingress limit; excess output dropped]"
-		trailer := ""
-		if len(parts) > 1 {
-			trailer = "\n" + strings.Join(parts[1:], "\n")
+		trailerParts := make([]string, 0, 1+len(tailParts))
+		trailerParts = append(trailerParts, ingressCapMarker)
+		trailerParts = append(trailerParts, tailParts...)
+		trailerStr := strings.Join(trailerParts, "\n")
+		if streamed == "" {
+			return runetrim.Cut(trailerStr, int(maxBytes)), true
 		}
-		if trailer == "" {
-			trailer = marker
+		trailer := "\n" + trailerStr
+		if len(trailer) >= int(maxBytes) {
+			return runetrim.Cut(trailerStr, int(maxBytes)), true
 		}
-		bodyBudget := max(int(maxBytes)-len(trailer), 0)
-		return runetrim.Cut(streamed, bodyBudget) + trailer
+		bodyBudget := int(maxBytes) - len(trailer)
+		return runetrim.Cut(streamed, bodyBudget) + trailer, true
 	}
-	return strings.Join(parts, "\n")
+	return strings.Join(parts, "\n"), capped
 }
 
-func projectCellOutput(raw string, maxChars int, retain func([]byte) (string, error)) (projected, artifactRef string, retentionFailed bool) {
+func appendManifestFooter(body, footer string) string {
+	if footer == "" {
+		return body
+	}
+	if body != "" && !strings.HasSuffix(body, "\n") {
+		return body + "\n" + footer
+	}
+	return body + footer
+}
+
+func projectCellOutput(raw string, maxChars int, outLimit schema.ToolOutputLimit, manifestText string, retain func([]byte) (string, error)) (projected, artifactRef string, retentionFailed bool, truncatedBy tool.TruncationReason) {
 	if maxChars <= 0 {
 		maxChars = DefaultOutputTokens * 4
 	}
-	if len(raw) <= maxChars {
-		return raw, "", false
+
+	footer := ""
+	bodyLimit := maxChars
+	if manifestText != "" {
+		sepLen := 0
+		if raw != "" && !strings.HasSuffix(raw, "\n") {
+			sepLen = 1
+		}
+		if len(raw)+sepLen+len(manifestText) <= maxChars {
+			footer = manifestText
+			bodyLimit = maxChars - sepLen - len(footer)
+		} else if maxChars > len(manifestText)+160 {
+			footer = manifestText
+			bodyLimit = maxChars - 1 - len(footer)
+		}
+	}
+
+	needsLineLimit := outLimit.MaxLines > 0 && strings.Count(raw, "\n")+1 > outLimit.MaxLines
+	needsCharLimit := len(raw) > bodyLimit
+	if !needsCharLimit && !needsLineLimit {
+		return appendManifestFooter(raw, footer), "", false, ""
 	}
 
 	var retentionNote string
@@ -1308,34 +1331,80 @@ func projectCellOutput(raw string, maxChars int, retain func([]byte) (string, er
 		compactNotice = "[truncated]"
 	}
 
+	useSharedStrategy := outLimit.MaxLines > 0 || (outLimit.Strategy != "" && outLimit.Strategy != schema.TruncHeadTail)
+	if useSharedStrategy {
+		noteReserve := 0
+		if retentionNote != "" {
+			noteReserve = len(retentionNote) + 1
+		}
+		// Reserve space for both the retention notice and tool.ApplyOutputLimit's
+		// truncation marker (~80 bytes) so the assembled output fits <= bodyLimit.
+		const strategyMarkerSlack = 80
+		applyChars := bodyLimit - noteReserve - strategyMarkerSlack
+		if applyChars >= 24 {
+			cut, reason := tool.ApplyOutputLimit(raw, schema.ToolOutputLimit{
+				MaxChars: applyChars,
+				MaxLines: outLimit.MaxLines,
+				Strategy: outLimit.Strategy,
+			})
+			if reason == "" {
+				reason = tool.TruncatedByChars
+			}
+			maxCutBytes := max(bodyLimit-noteReserve, 0)
+			if len(cut) > maxCutBytes {
+				if outLimit.Strategy == schema.TruncTail {
+					cut = runetrim.TrimLeadingPartialString(cut[len(cut)-maxCutBytes:])
+				} else {
+					cut = runetrim.Cut(cut, maxCutBytes)
+				}
+			}
+			body := cut
+			if retentionNote != "" {
+				if body != "" && !strings.HasSuffix(body, "\n") {
+					body += "\n"
+				}
+				body += retentionNote
+			}
+			return appendManifestFooter(body, footer), artifactRef, retentionFailed, reason
+		}
+	}
+
 	// Reserve exact space for the omission marker and retention note so the
-	// projected string never exceeds maxChars.
+	// projected string never exceeds bodyLimit (and total <= maxChars).
 	maxMarker := fmt.Sprintf("\n... [%d bytes omitted] ...\n", len(raw))
 	overhead := len(maxMarker)
 	if retentionNote != "" {
 		overhead += len(retentionNote) + 1
 	}
 
-	bodyBudget := maxChars - overhead
-	if bodyBudget < 24 {
-		// Tight budget: emit a bounded preview prefix plus compact artifact
-		// reference rather than raising the budget past maxChars.
-		if len(compactNotice) >= maxChars {
-			return runetrim.Cut(compactNotice, maxChars), artifactRef, retentionFailed
-		}
-		headBudget := maxChars - len(compactNotice) - 1
-		if headBudget <= 0 {
-			return compactNotice, artifactRef, retentionFailed
-		}
-		head := runetrim.Cut(raw, headBudget)
-		if head == "" {
-			return compactNotice, artifactRef, retentionFailed
-		}
-		return head + "\n" + compactNotice, artifactRef, retentionFailed
+	reason := tool.TruncatedByChars
+	if !needsCharLimit && needsLineLimit {
+		reason = tool.TruncatedByLines
 	}
 
-	headLen := (bodyBudget * 6) / 10
-	tailLen := bodyBudget - headLen
+	previewBudget := bodyLimit - overhead
+	if previewBudget < 24 {
+		if len(compactNotice) >= bodyLimit {
+			return appendManifestFooter(runetrim.Cut(compactNotice, bodyLimit), footer), artifactRef, retentionFailed, reason
+		}
+		headBudget := bodyLimit - len(compactNotice) - 1
+		if headBudget <= 0 {
+			return appendManifestFooter(compactNotice, footer), artifactRef, retentionFailed, reason
+		}
+		var preview string
+		if outLimit.Strategy == schema.TruncTail {
+			preview = runetrim.TrimLeadingPartialString(raw[len(raw)-min(headBudget, len(raw)):])
+		} else {
+			preview = runetrim.Cut(raw, headBudget)
+		}
+		if preview == "" {
+			return appendManifestFooter(compactNotice, footer), artifactRef, retentionFailed, reason
+		}
+		return appendManifestFooter(preview+"\n"+compactNotice, footer), artifactRef, retentionFailed, reason
+	}
+
+	headLen := (previewBudget * 6) / 10
+	tailLen := previewBudget - headLen
 	head := runetrim.Cut(raw, headLen)
 	tail := runetrim.TrimLeadingPartialString(raw[len(raw)-tailLen:])
 	omitted := max(len(raw)-len(tail)-len(head), 0)
@@ -1348,7 +1417,7 @@ func projectCellOutput(raw string, maxChars int, retain func([]byte) (string, er
 		b.WriteByte('\n')
 	}
 	b.WriteString(tail)
-	return b.String(), artifactRef, retentionFailed
+	return appendManifestFooter(b.String(), footer), artifactRef, retentionFailed, reason
 }
 
 // FormatWorkspaceManifest renders a compact L2 variable manifest footer capped

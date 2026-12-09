@@ -441,6 +441,14 @@ type ExecResult struct {
 	// persistence on TurnToolResults. Never serialized directly on ExecResult.
 	CodeCallEvidence *schema.CodeCallEvidence `json:"-"`
 
+	// PreRetainedArtifactRef and ArtifactRetentionHandled let tools that
+	// budget their own artifact retention notice inside Output (such as
+	// run_code) hand their single retained artifact reference to session tool
+	// completion without creating a duplicate artifact or appending a second
+	// footer past the output budget. Never serialized.
+	PreRetainedArtifactRef   string `json:"-"`
+	ArtifactRetentionHandled bool   `json:"-"`
+
 	// Err is the raw error the tool executor returned, preserved verbatim so a
 	// caller can type-inspect it after FullOutput has already been rendered —
 	// M7's escalation seam recovers the typed sandbox.DeniedError via
