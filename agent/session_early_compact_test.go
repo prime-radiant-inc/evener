@@ -30,15 +30,19 @@ func recordUsedTokens(t *testing.T, s *Session, tokens int) {
 	s.contextMgr.RecordInputTokens(tokens, n, "")
 }
 
+func newEarlyCompactTestSession(t *testing.T, model string, window int, extraOpts ...sessionOpt) *Session {
+	t.Helper()
+	prof := withContextWindow(newOpenAICompatProfile("gw", model, 0), window)
+	opts := append([]sessionOpt{withProfile(prof)}, extraOpts...)
+	s := newSession(t, opts...)
+	drainSessionEvents(s)
+	return s
+}
+
 func TestEarlyCompactDisclosure_ThresholdAndLatch(t *testing.T) {
 	t.Parallel()
 	const millionWindow = 1_000_000
-	prof := withContextWindow(newOpenAICompatProfile("gw", "deepseek-4.1-flash", 0), millionWindow)
-	s := newSession(t, withProfile(prof))
-	go func() {
-		for range s.Events() {
-		}
-	}()
+	s := newEarlyCompactTestSession(t, "deepseek-4.1-flash", millionWindow)
 
 	// Unfoldable short history never triggers even above 64k tokens.
 	seedFoldableTurns(t, s, 2)
@@ -97,12 +101,7 @@ func TestEarlyCompactDisclosure_WindowScalingAndWarnDeferral(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			prof := withContextWindow(newOpenAICompatProfile("gw", "model-x", 0), tc.window)
-			s := newSession(t, withProfile(prof))
-			go func() {
-				for range s.Events() {
-				}
-			}()
+			s := newEarlyCompactTestSession(t, "model-x", tc.window)
 			seedFoldableTurns(t, s, 10)
 
 			recordUsedTokens(t, s, tc.belowTokens)
@@ -117,12 +116,7 @@ func TestEarlyCompactDisclosure_WindowScalingAndWarnDeferral(t *testing.T) {
 	}
 
 	// Above WarnThreshold defers to maybeNudgeSelfCompact instead of early disclosure.
-	prof := withContextWindow(newOpenAICompatProfile("gw", "model-warn", 0), 200_000)
-	s := newSession(t, withProfile(prof))
-	go func() {
-		for range s.Events() {
-		}
-	}()
+	s := newEarlyCompactTestSession(t, "model-warn", 200_000)
 	seedFoldableTurns(t, s, 10)
 	recordUsedTokens(t, s, 160_000) // 0.80 >= default 0.75 WarnThreshold
 	if s.maybeDiscloseEarlyCompact(0, false) {
@@ -132,15 +126,10 @@ func TestEarlyCompactDisclosure_WindowScalingAndWarnDeferral(t *testing.T) {
 
 func TestEarlyCompactDisclosure_TaskCompletionSeam(t *testing.T) {
 	t.Parallel()
-	prof := withContextWindow(newOpenAICompatProfile("gw", "deepseek-4.1-flash", 0), 1_000_000)
-	s := newSession(t, withProfile(prof), withConfig(SessionConfig{
+	s := newEarlyCompactTestSession(t, "deepseek-4.1-flash", 1_000_000, withConfig(SessionConfig{
 		StateDir:       t.TempDir(),
 		NonInteractive: true,
 	}))
-	go func() {
-		for range s.Events() {
-		}
-	}()
 	seedFoldableTurns(t, s, 10)
 
 	// Add 3 tasks so completing task 1 leaves actionable work, and completing
@@ -219,15 +208,10 @@ func TestEarlyCompactDisclosure_TaskCompletionSeam(t *testing.T) {
 
 func TestEarlyCompactDisclosure_ResetsAfterCompaction(t *testing.T) {
 	t.Parallel()
-	prof := withContextWindow(newOpenAICompatProfile("gw", "deepseek-4.1-flash", 0), 1_000_000)
-	s := newSession(t, withProfile(prof), withConfig(SessionConfig{
+	s := newEarlyCompactTestSession(t, "deepseek-4.1-flash", 1_000_000, withConfig(SessionConfig{
 		StateDir:       t.TempDir(),
 		NonInteractive: true,
 	}))
-	go func() {
-		for range s.Events() {
-		}
-	}()
 	seedFoldableTurns(t, s, 10)
 	recordUsedTokens(t, s, 64_000)
 	if !s.maybeDiscloseEarlyCompact(0, false) {
@@ -255,12 +239,7 @@ func TestEarlyCompactDisclosure_ResetsAfterCompaction(t *testing.T) {
 func TestEarlyCompactDisclosure_TaskSeamCountsCachedSystemPrompt(t *testing.T) {
 	t.Parallel()
 	// 128k window -> task seam threshold is min(12.5%, 32k) = 16,000 tokens (~64,000 chars).
-	prof := withContextWindow(newOpenAICompatProfile("gw", "model-sysprompt", 0), 128_000)
-	s := newSession(t, withProfile(prof))
-	go func() {
-		for range s.Events() {
-		}
-	}()
+	s := newEarlyCompactTestSession(t, "model-sysprompt", 128_000)
 	seedFoldableTurns(t, s, 10)
 
 	// Without recorded provider usage or a large cached system prompt, tiny turns stay below 16k.
@@ -278,5 +257,38 @@ func TestEarlyCompactDisclosure_TaskSeamCountsCachedSystemPrompt(t *testing.T) {
 	s.mu.Unlock()
 	if !s.maybeDiscloseEarlyCompact(0, true) {
 		t.Fatal("expected sysPromptChars=0 fallback to count cachedSystemPrompt and fire at task seam")
+	}
+}
+
+func TestMaybeNudgeOrDiscloseCompact_Precedence(t *testing.T) {
+	t.Parallel()
+	// Below WarnThreshold (>= 25% of 200k = 50k): fires early disclosure, leaving warn latch open.
+	s := newEarlyCompactTestSession(t, "model-roundtail", 200_000)
+	seedFoldableTurns(t, s, 10)
+	recordUsedTokens(t, s, 55_000)
+	s.maybeNudgeOrDiscloseCompact(0)
+	steered := s.drainSteering()
+	if len(steered) != 1 || steered[0].Kind != events.SteeringKindCompactNudge {
+		t.Fatalf("below WarnThreshold steered = %+v, want 1 early disclosure", steered)
+	}
+	s.mu.Lock()
+	earlyLatched, warnLatched := s.earlyCompactDisclosedSinceCompact, s.nudgedSinceCompact
+	s.mu.Unlock()
+	if !earlyLatched || warnLatched {
+		t.Fatalf("after early disclosure latches = (early=%v, warn=%v), want (true, false)", earlyLatched, warnLatched)
+	}
+
+	// Crossing WarnThreshold (80% >= 75%) still fires the low-headroom warn nudge once.
+	recordUsedTokens(t, s, 160_000)
+	s.maybeNudgeOrDiscloseCompact(0)
+	steered = s.drainSteering()
+	if len(steered) != 1 || steered[0].Kind != events.SteeringKindCompactNudge {
+		t.Fatalf("at WarnThreshold steered = %+v, want 1 warn nudge", steered)
+	}
+	s.mu.Lock()
+	warnLatched = s.nudgedSinceCompact
+	s.mu.Unlock()
+	if !warnLatched {
+		t.Fatal("expected nudgedSinceCompact latch to be set after crossing WarnThreshold")
 	}
 }

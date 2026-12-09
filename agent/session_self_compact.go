@@ -103,6 +103,25 @@ func (s *Session) pinnedNote() string {
 	return s.pinnedNoteText
 }
 
+// hasFoldableTurns reports whether history holds turns older than preserve
+// that a compaction would fold once the in-flight TurnToolResults turn is
+// appended at the round seam, without allocating a simulated slice copy.
+func hasFoldableTurns(history []schema.Turn, preserve int) bool {
+	if preserve <= 0 {
+		return true
+	}
+	if preserve == 1 {
+		for _, turn := range history {
+			if turn.Kind != schema.TurnAttentionResolution {
+				return true
+			}
+		}
+		return false
+	}
+	_, foldable := attentionTransparentRecentCutoff(history, preserve-1)
+	return foldable
+}
+
 // hasFoldableHistory reports whether s.history holds turns older than
 // PreserveRecentTurns that a compaction would fold. It simulates the
 // in-flight TurnToolResults turn that persistToolResults is guaranteed to
@@ -114,9 +133,7 @@ func (s *Session) hasFoldableHistory() bool {
 	if s.contextMgr != nil {
 		preserve = s.contextMgr.PreserveRecentTurns
 	}
-	simulated := append(slices.Clip(s.history), schema.Turn{Kind: schema.TurnToolResults})
-	_, foldable := attentionTransparentRecentCutoff(simulated, preserve)
-	return foldable
+	return hasFoldableTurns(s.history, preserve)
 }
 
 // pinnedNoteSnapshot returns the current note together with its generation,
@@ -179,9 +196,18 @@ func formatLoadedSkillList(loadedNames []string) string {
 	return b.String()
 }
 
-func selfCompactNudge(canCompact bool, loadedNames []string) string {
+func appendCompactSkillReloadAdvice(advice string, loadedNames []string) string {
 	list := formatLoadedSkillList(loadedNames)
+	if list == "" {
+		return advice
+	}
+	return advice + list + "Compaction drops their instruction bodies; pass the exact names " +
+		"you want restored as compact_context's reload_skills array ([] reloads none)."
+}
+
+func selfCompactNudge(canCompact bool, loadedNames []string) string {
 	if !canCompact {
+		list := formatLoadedSkillList(loadedNames)
 		advice := "You are running low on context-window headroom. Summarize and drop stale " +
 			"context in your next messages — restate the exact details that must survive " +
 			"(ids, paths, numbers, decisions, next steps) and stop carrying the rest " +
@@ -197,11 +223,95 @@ func selfCompactNudge(canCompact bool, loadedNames []string) string {
 		"older history into a summary checkpoint and free headroom — include a note_to_self " +
 		"with the exact details that must survive (and optional compaction_instructions). " +
 		"If you don't, an automatic compaction will run without your steering."
-	if list == "" {
-		return advice
+	return appendCompactSkillReloadAdvice(advice, loadedNames)
+}
+
+func (s *Session) steerCompactNotice(msg string, discloseCompact bool, failPrefix string) bool {
+	disclosed := false
+	if discloseCompact {
+		if notice := formatDeferredToolSchemas(s.deferredToolDefsForDisclosure([]string{"compact_context"}, false)); notice != "" {
+			msg += "\n" + notice
+			disclosed = true
+		}
 	}
-	return advice + list + "Compaction drops their instruction bodies; pass the exact names " +
-		"you want restored as compact_context's reload_skills array ([] reloads none)."
+	if err := s.steerKind(msg, events.SteeringKindCompactNudge); err != nil {
+		s.emitDiagnosticWarning(events.WarningData{Message: fmt.Sprintf("%s: %v", failPrefix, err)})
+		return false
+	}
+	if disclosed {
+		s.markToolSchemasDisclosed([]string{"compact_context"})
+	}
+	return true
+}
+
+func (s *Session) fireWarnCompactNudge() bool {
+	s.mu.Lock()
+	if s.nudgedSinceCompact {
+		s.mu.Unlock()
+		return false
+	}
+	s.nudgedSinceCompact = true
+	s.mu.Unlock()
+	canCompact := s.canInstructTool("compact_context")
+	nudge := selfCompactNudge(canCompact, skillInventoryNames(s.advertisedSkillInventory()))
+	if !s.steerCompactNotice(nudge, canCompact, "compact nudge admission failed") {
+		s.mu.Lock()
+		s.nudgedSinceCompact = false
+		s.mu.Unlock()
+		return false
+	}
+	return true
+}
+
+func (s *Session) fireEarlyCompactDisclosure(usedTokens int) bool {
+	s.mu.Lock()
+	if s.nudgedSinceCompact || s.earlyCompactDisclosedSinceCompact {
+		s.mu.Unlock()
+		return false
+	}
+	s.earlyCompactDisclosedSinceCompact = true
+	s.mu.Unlock()
+	msg := earlyCompactDisclosure(usedTokens, skillInventoryNames(s.advertisedSkillInventory()))
+	if !s.steerCompactNotice(msg, true, "early compact disclosure admission failed") {
+		s.mu.Lock()
+		s.earlyCompactDisclosedSinceCompact = false
+		s.mu.Unlock()
+		return false
+	}
+	return true
+}
+
+// maybeNudgeOrDiscloseCompact runs the round-tail compaction steering check
+// with one history snapshot and one context estimate: it emits the low-headroom
+// warning at WarnThreshold, or otherwise queues the one-time early compact
+// disclosure once foldable history crosses min(25% window, 64k tokens).
+func (s *Session) maybeNudgeOrDiscloseCompact(sysPromptChars int) {
+	if s.contextMgr == nil {
+		return
+	}
+	s.mu.Lock()
+	if s.nudgedSinceCompact {
+		s.mu.Unlock()
+		return
+	}
+	earlyDone := s.earlyCompactDisclosedSinceCompact
+	foldable := !earlyDone && hasFoldableTurns(s.history, s.contextMgr.PreserveRecentTurns)
+	hist := append([]schema.Turn{}, s.history...)
+	s.mu.Unlock()
+
+	metrics, pressure, prof := s.contextMgr.EstimateStatusFor(hist, sysPromptChars)
+	if pressure >= s.contextMgr.WarnThresholdFor(prof) {
+		s.fireWarnCompactNudge()
+		return
+	}
+	if earlyDone || !foldable || !s.canInstructTool("compact_context") {
+		return
+	}
+	threshold := earlyCompactThresholdTokens(metrics.Window, false)
+	if threshold <= 0 || metrics.Used < threshold {
+		return
+	}
+	s.fireEarlyCompactDisclosure(metrics.Used)
 }
 
 // maybeNudgeSelfCompact injects a one-time steering nudge when pressure crosses
@@ -231,29 +341,7 @@ func (s *Session) maybeNudgeSelfCompact(sysPromptChars int) bool {
 	if pressure < s.contextMgr.WarnThresholdFor(prof) {
 		return false
 	}
-	s.mu.Lock()
-	s.nudgedSinceCompact = true
-	s.mu.Unlock()
-	canCompact := s.canInstructTool("compact_context")
-	nudge := selfCompactNudge(canCompact, skillInventoryNames(s.advertisedSkillInventory()))
-	discloseCompact := false
-	if canCompact {
-		if notice := formatDeferredToolSchemas(s.deferredToolDefsForDisclosure([]string{"compact_context"}, false)); notice != "" {
-			nudge += "\n" + notice
-			discloseCompact = true
-		}
-	}
-	if err := s.steerKind(nudge, events.SteeringKindCompactNudge); err != nil {
-		s.mu.Lock()
-		s.nudgedSinceCompact = false
-		s.mu.Unlock()
-		s.emitDiagnosticWarning(events.WarningData{Message: fmt.Sprintf("compact nudge admission failed: %v", err)})
-		return false
-	}
-	if discloseCompact {
-		s.markToolSchemasDisclosed([]string{"compact_context"})
-	}
-	return true
+	return s.fireWarnCompactNudge()
 }
 
 const (
@@ -280,11 +368,7 @@ func earlyCompactThresholdTokens(window int, taskSeam bool) int {
 		frac = earlyCompactTaskSeamFraction
 		capTokens = earlyCompactTaskSeamCapTokens
 	}
-	threshold := int(float64(window) * frac)
-	if threshold > capTokens {
-		threshold = capTokens
-	}
-	return threshold
+	return min(int(float64(window)*frac), capTokens)
 }
 
 func earlyCompactDisclosure(usedTokens int, loadedNames []string) string {
@@ -295,12 +379,7 @@ func earlyCompactDisclosure(usedTokens int, loadedNames []string) string {
 			"while keeping exact details in `note_to_self`.",
 		approxK,
 	)
-	list := formatLoadedSkillList(loadedNames)
-	if list == "" {
-		return advice
-	}
-	return advice + list + "Compaction drops their instruction bodies; pass the exact names " +
-		"you want restored as compact_context's reload_skills array ([] reloads none)."
+	return appendCompactSkillReloadAdvice(advice, loadedNames)
 }
 
 // maybeDiscloseEarlyCompact queues a single calm, cache-preserving tail notice
@@ -310,11 +389,11 @@ func earlyCompactDisclosure(usedTokens int, loadedNames []string) string {
 // separate from maybeNudgeSelfCompact (WarnThreshold) and latches until the
 // next compaction.
 func (s *Session) maybeDiscloseEarlyCompact(sysPromptChars int, taskSeam bool) bool {
-	if s.contextMgr == nil {
+	if s.contextMgr == nil || !s.canInstructTool("compact_context") {
 		return false
 	}
 	s.mu.Lock()
-	if s.nudgedSinceCompact || s.earlyCompactDisclosedSinceCompact {
+	if s.nudgedSinceCompact || s.earlyCompactDisclosedSinceCompact || !hasFoldableTurns(s.history, s.contextMgr.PreserveRecentTurns) {
 		s.mu.Unlock()
 		return false
 	}
@@ -324,10 +403,6 @@ func (s *Session) maybeDiscloseEarlyCompact(sysPromptChars int, taskSeam bool) b
 	}
 	s.mu.Unlock()
 
-	if !s.canInstructTool("compact_context") || !s.hasFoldableHistory() {
-		return false
-	}
-
 	metrics, pressure, prof := s.contextMgr.EstimateStatusFor(hist, sysPromptChars)
 	if pressure >= s.contextMgr.WarnThresholdFor(prof) {
 		return false
@@ -336,32 +411,7 @@ func (s *Session) maybeDiscloseEarlyCompact(sysPromptChars int, taskSeam bool) b
 	if threshold <= 0 || metrics.Used < threshold {
 		return false
 	}
-
-	s.mu.Lock()
-	if s.nudgedSinceCompact || s.earlyCompactDisclosedSinceCompact {
-		s.mu.Unlock()
-		return false
-	}
-	s.earlyCompactDisclosedSinceCompact = true
-	s.mu.Unlock()
-
-	msg := earlyCompactDisclosure(metrics.Used, skillInventoryNames(s.advertisedSkillInventory()))
-	discloseCompact := false
-	if notice := formatDeferredToolSchemas(s.deferredToolDefsForDisclosure([]string{"compact_context"}, false)); notice != "" {
-		msg += "\n" + notice
-		discloseCompact = true
-	}
-	if err := s.steerKind(msg, events.SteeringKindCompactNudge); err != nil {
-		s.mu.Lock()
-		s.earlyCompactDisclosedSinceCompact = false
-		s.mu.Unlock()
-		s.emitDiagnosticWarning(events.WarningData{Message: fmt.Sprintf("early compact disclosure admission failed: %v", err)})
-		return false
-	}
-	if discloseCompact {
-		s.markToolSchemasDisclosed([]string{"compact_context"})
-	}
-	return true
+	return s.fireEarlyCompactDisclosure(metrics.Used)
 }
 
 // requestForceCompact records that a compaction was requested for the round
