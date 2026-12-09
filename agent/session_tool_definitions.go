@@ -655,10 +655,11 @@ func (s *Session) rebuildToolDefsCache() {
 			}
 		}
 		defs = filtered
-	} else if s.canRunCode() && s.effectiveToolMode() != ToolModeDirect && len(s.mcpTools) > 0 {
+	} else if s.partitionsMCPIntoRunCodeForDefs(defs, nameMap) {
 		// In hybrid mode, connected MCP server tools are partitioned into
-		// run_code (tools.<server>__<tool>) so Turn-1 req.Tools stays free of MCP
-		// catalog bloat while all built-in direct tools remain intact.
+		// run_code (tools.<server>__<tool>) only when run_code is actually in
+		// the session's tool catalog, so a delegate whose tool ceiling excludes
+		// run_code keeps its authorized MCP tools directly callable.
 		mcpSet := make(map[string]bool, len(s.mcpTools))
 		for _, m := range s.mcpTools {
 			mcpSet[m.Name] = true
@@ -716,6 +717,19 @@ func (s *Session) rebuildToolDefsCache() {
 	s.cachedDeferredFullDefs = deferredFull
 	s.cachedToolDefsJSONBytes = llm.ToolsJSONBytes(defs)
 	s.toolDefsGen++
+}
+
+// partitionsMCPIntoRunCodeForDefs reports whether hybrid mode partitions
+// connected MCP server tools out of direct req.Tools into run_code. It holds
+// only when run_code is present in defs so restricted sessions and restored
+// delegates whose ceiling excludes run_code keep their authorized MCP tools.
+func (s *Session) partitionsMCPIntoRunCodeForDefs(defs []llm.ToolDefinition, nameMap map[string]string) bool {
+	if !s.canRunCode() || s.effectiveToolMode() != ToolModeHybrid || len(s.mcpTools) == 0 {
+		return false
+	}
+	return slices.ContainsFunc(defs, func(td llm.ToolDefinition) bool {
+		return canonicalToolName(td.Name, nameMap) == "run_code"
+	})
 }
 
 // normalizeRegistryToolDefinition keeps directly registered tools acceptable

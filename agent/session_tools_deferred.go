@@ -339,7 +339,7 @@ func (s *Session) execToolSearch(_ context.Context, _ execenv.ExecutionEnvironme
 	}
 
 	mcpHint := ""
-	if s.canRunCode() && s.effectiveToolMode() == ToolModeHybrid && len(s.mcpTools) > 0 {
+	if s.partitionsMCPIntoRunCodeForDefs(s.cachedToolDefs, nameMap) {
 		mcpHint = " MCP server tools live inside run_code: call await tools.search(query) or tools.list() inside run_code."
 	}
 

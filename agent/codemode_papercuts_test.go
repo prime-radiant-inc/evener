@@ -258,6 +258,42 @@ func TestCleanHybridPartitionsMCPToolsIntoRunCodeOnly(t *testing.T) {
 			t.Errorf("%s mode unexpectedly hid MCP tool mcp__demo__op_a from direct req.Tools", label)
 		}
 	}
+
+	// A restored hybrid delegate whose tool ceiling includes an MCP tool and excludes
+	// run_code must keep its authorized MCP tools directly discoverable and callable,
+	// without emitting a run_code hint from tool_search.
+	delegateNoRunCode := newSession(t, withEnv(execenv.NewLocalExecutionEnvironment(dir)), withConfig(SessionConfig{
+		CodeMode:       true,
+		ToolMode:       ToolModeHybrid,
+		codeWorkerPool: newTestCodeWorkerPoolStub(t, nil),
+	}))
+	registerFakeMCP(t, delegateNoRunCode, 2)
+	delegateNoRunCode.mu.Lock()
+	delegateNoRunCode.reg.Remove("run_code")
+	delegateNoRunCode.rebuildToolDefsCache()
+	delegateNoRunCode.mu.Unlock()
+
+	dlgWire := toolNameSetFromDefinitions(delegateNoRunCode.ToolDefinitions())
+	if dlgWire["run_code"] {
+		t.Fatal("delegate without run_code unexpectedly advertised run_code")
+	}
+	if !dlgWire["mcp__demo__op_a"] {
+		t.Fatalf("hybrid delegate without run_code lost authorized MCP tool mcp__demo__op_a: %v", toolNamesFromDefinitions(delegateNoRunCode.ToolDefinitions()))
+	}
+	dlgSearchHit, err := delegateNoRunCode.execToolSearch(tripwireCtx(t), delegateNoRunCode.currentEnv(), map[string]any{"names": []any{"mcp__demo__op_a"}})
+	if err != nil {
+		t.Fatalf("execToolSearch(mcp__demo__op_a): %v", err)
+	}
+	if sr, ok := dlgSearchHit.(tool.StateResult); !ok || sr.IsError || !strings.Contains(sr.Output, "mcp__demo__op_a") {
+		t.Fatalf("delegate without run_code tool_search(mcp__demo__op_a) = %#v, want schema discovery", dlgSearchHit)
+	}
+	dlgSearchMiss, err := delegateNoRunCode.execToolSearch(tripwireCtx(t), delegateNoRunCode.currentEnv(), map[string]any{"names": []any{"no_such_tool"}})
+	if err != nil {
+		t.Fatalf("execToolSearch(no_such_tool): %v", err)
+	}
+	if sr, ok := dlgSearchMiss.(tool.StateResult); ok && strings.Contains(sr.Output, "run_code") {
+		t.Fatalf("delegate without run_code emitted misleading run_code hint: %q", sr.Output)
+	}
 }
 
 func TestRunCodeNestedCallsTriggerDynamicGuideDisclosures(t *testing.T) {
