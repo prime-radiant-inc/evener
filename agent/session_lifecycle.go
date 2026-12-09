@@ -955,8 +955,8 @@ func (s *Session) processInputKindWithProvenance(ctx context.Context, input stri
 		// one-shot turn path is followed by DrainJobTree (cmd/evener run,
 		// drainForFinalization), and the drain's own turn gate reads the same
 		// two signals.
-		if noQueued && !awaiting && ranKind != EntryNotification && !s.hasAcceptedTerminalCommunicate() {
-			notificationsPending = s.peekNotifications() > 0 || s.pendingRootDelegateAttention()
+		if noQueued && !awaiting && ranKind != EntryNotification {
+			notificationsPending = s.hasInlineDrainableNotification()
 		}
 		// A hook stop (prompt continue:false, Stop continue:false, or a
 		// PostToolBatch/PostToolUse round stop) owns this input: no autonomous

@@ -1753,6 +1753,59 @@ func TestGoalProgressClassifier_InterruptibleAndRespectsQueuedFollowUp(t *testin
 		}
 	})
 
+	t.Run("one-shot post-reply notification does not livelock due progress check", func(t *testing.T) {
+		t.Parallel()
+		mainSteps := []func(llm.Request) llm.Response{
+			func(llm.Request) llm.Response {
+				return agenttest.ToolCallResponse(updateGoalCall("os_done", "complete"))
+			},
+			func(llm.Request) llm.Response {
+				return agenttest.ToolCallResponse(communicateCall("c_os", "completed"))
+			},
+		}
+		evalSteps := []func(llm.Request) llm.Response{
+			func(llm.Request) llm.Response {
+				return goalEvalResponse(goal.ProgressProgressing, "progressing in one-shot run", "", "")
+			},
+		}
+		sess, evalAdapter := newGoalClassifierSession(t, mainSteps, evalSteps, withConfig(SessionConfig{
+			TurnEndsProcess: true,
+			testOnly:        testConfig{skipGitSnapshot: true},
+		}))
+		store := sess.getOrCreateGoalStore()
+		store.Set("one-shot resumed goal", time.Now())
+		for range goal.ProgressCheckNonMutatingTurns {
+			store.RecordContinuation(false, time.Now())
+		}
+		// Simulate one-shot post-reply state: terminal communicate accepted and a
+		// background job completion queued for the outer DrainJobTree (not inline drain).
+		sess.acceptTerminalCommunicate()
+		enqueueCompletedJobNotification(t, sess, "oneshot-bg-1")
+
+		if _, proceed, err := sess.evaluateDueGoalProgressAtContinuationStart(tripwireCtx(t), "continue"); err != nil || !proceed {
+			t.Fatalf("evaluateDueGoalProgressAtContinuationStart = (proceed=%v, err=%v), want proceed=true (inline drain does not consume post-reply one-shot notifications)", proceed, err)
+		}
+		// Re-arm EvalDue and drive full ProcessInputKind to prove no inline livelock
+		// and that the post-reply notification remains owned by the outer job drain.
+		for range goal.ProgressCheckNonMutatingTurns {
+			store.RecordContinuation(false, time.Now())
+		}
+		evalAdapter.mu.Lock()
+		evalAdapter.steps = append(evalAdapter.steps, func(llm.Request) llm.Response {
+			return goalEvalResponse(goal.ProgressProgressing, "progressing in ProcessInputKind", "", "")
+		})
+		evalAdapter.mu.Unlock()
+		if _, err := sess.ProcessInputKind(tripwireCtx(t), "continue", nil, EntryContinuation); err != nil {
+			t.Fatalf("ProcessInputKind: %v", err)
+		}
+		if snap := goalSnapshot(t, sess); snap.Status != goal.StatusComplete {
+			t.Fatalf("goal status = %q, want complete", snap.Status)
+		}
+		if sess.peekNotifications() == 0 {
+			t.Fatal("post-reply one-shot notification was unexpectedly consumed by inline drain")
+		}
+	})
+
 	t.Run("queued follow-up already pending at continuation boundary skips classifier", func(t *testing.T) {
 		t.Parallel()
 		var sess *Session

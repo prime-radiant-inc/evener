@@ -307,10 +307,24 @@ func (s *Session) hasRunnableUserInput() bool {
 	if s.pendingQueueDepth() > 0 {
 		return true
 	}
-	if s.clientMutations != nil && s.clientMutations.queueHeld() {
+	if s.steeringParkedNow() || (s.clientMutations != nil && s.clientMutations.queueHeld()) {
 		return false
 	}
 	return s.hasPendingUserSteering()
+}
+
+// hasInlineDrainableNotification reports whether the inline drain loop will
+// run an EntryNotification turn ahead of goal work, excluding post-reply
+// completions that one-shot runs leave for the outer job drain.
+func (s *Session) hasInlineDrainableNotification() bool {
+	if s.hasAcceptedTerminalCommunicate() {
+		return false
+	}
+	return s.peekNotifications() > 0 || s.pendingRootDelegateAttention()
+}
+
+func (s *Session) hasInlinePreemptingWork() bool {
+	return s.hasRunnableUserInput() || s.hasInlineDrainableNotification()
 }
 
 // evaluateDueGoalProgressAtContinuationStart runs any due cheap-model progress
@@ -330,16 +344,16 @@ func (s *Session) evaluateDueGoalProgressAtContinuationStart(ctx context.Context
 	if !due {
 		return fallbackInput, true, nil
 	}
-	if s.hasRunnableUserInput() || s.peekNotifications() > 0 {
+	if s.hasInlinePreemptingWork() {
 		return "", false, nil
 	}
 	verdict, evalErr := s.evaluateGoalProgress(ctx, evalState, evalState.LoopDetected)
 	if ctx.Err() != nil {
 		return "", false, ctx.Err()
 	}
-	if s.hasRunnableUserInput() || s.peekNotifications() > 0 {
-		// Higher-priority user input or a job notification arrived while the
-		// classifier ran: leave EvalDue set without applying a verdict from
+	if s.hasInlinePreemptingWork() {
+		// Higher-priority user input or a drainable notification arrived while
+		// the classifier ran: leave EvalDue set without applying a verdict from
 		// pre-arrival history so the drain runs that work first and a later
 		// assessment can use its evidence.
 		return "", false, nil
@@ -359,7 +373,7 @@ func (s *Session) evaluateDueGoalProgressAtContinuationStart(ctx context.Context
 		// Goal was cleared or retargeted while evaluation ran: drop stale
 		// verdict and proceed with a fresh render of the replacement objective.
 		s.goalUpdateMu.Unlock()
-		if s.hasRunnableUserInput() || s.peekNotifications() > 0 {
+		if s.hasInlinePreemptingWork() {
 			return "", false, nil
 		}
 		return goal.Render(curEval.Objective), true, nil
@@ -387,7 +401,7 @@ func (s *Session) evaluateDueGoalProgressAtContinuationStart(ctx context.Context
 				return "", false, nil
 			}
 			if waitOK {
-				if s.hasRunnableUserInput() || s.peekNotifications() > 0 {
+				if s.hasInlinePreemptingWork() {
 					return "", false, nil
 				}
 				return goal.Render(waitEval.Objective), true, nil
@@ -413,7 +427,7 @@ func (s *Session) evaluateDueGoalProgressAtContinuationStart(ctx context.Context
 		s.maybeAutoSave()
 	}
 
-	if s.hasRunnableUserInput() || s.peekNotifications() > 0 {
+	if s.hasInlinePreemptingWork() {
 		return "", false, nil
 	}
 	return goal.Render(snap.Objective), true, nil
