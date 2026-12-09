@@ -253,6 +253,18 @@ func (d *DirEntry) setFileInfo(size int64, mode fs.FileMode, modTime time.Time) 
 	d.IsExec = mode&0o111 != 0
 }
 
+// dirEntryFromStat builds the DirEntry a stat or fstatat reports: the type
+// bits name the entry and setFileInfo records its size, mode, and mod time.
+func dirEntryFromStat(name string, size int64, mode fs.FileMode, modTime time.Time) DirEntry {
+	de := DirEntry{
+		Name:      name,
+		IsDir:     mode.IsDir(),
+		IsSymlink: mode&os.ModeSymlink != 0,
+	}
+	de.setFileInfo(size, mode, modTime)
+	return de
+}
+
 // osDirEntry is newDirEntry for an entry of an os-level directory read, taking
 // a non-directory's stat from the entry itself.
 func osDirEntry(relName string, ent fs.DirEntry) DirEntry {

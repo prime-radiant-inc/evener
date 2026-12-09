@@ -73,7 +73,7 @@ func (s *Session) canRunCode() bool {
 	return s.codeWorkerPool != nil && s.codeWorkerPool.HasSpawnFn()
 }
 
-const runCodeDescription = `Run plain ES2020 async JavaScript in a sandboxed, persistent QuickJS workspace (no TypeScript, Node globals, filesystem, network, or ES module imports; top-level await/return; structured-cloneable const/let/var bindings and store/load values survive turns, worker eviction, and compaction, while functions and closures live only for the warm worker lifetime; helpers include phase, log, sleep, setTimeout, lines, grepLines, and workspace.keys()/reset()).`
+const runCodeDescription = `Run plain ES2020 async JavaScript in a sandboxed, persistent QuickJS workspace (no TypeScript or network; confined read-only Node built-ins: fs.readFileSync/readdirSync/statSync/lstatSync/existsSync/realpathSync, fs.promises reads, path, Buffer, process.cwd(), and require('fs'/'node:fs'/'fs/promises'/'path'/'buffer'/'process'); top-level await/return; structured-cloneable const/let/var bindings and store/load values survive turns, worker eviction, and compaction, while functions and closures live only for the warm worker lifetime; helpers include phase, log, sleep, setTimeout, lines, grepLines, and workspace.keys()/reset()).`
 
 func defRunCode() llm.ToolDefinition {
 	return llm.ToolDefinition{

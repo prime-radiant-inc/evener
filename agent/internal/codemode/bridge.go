@@ -99,11 +99,27 @@ func (l CellLimits) withDefaults() CellLimits {
 	return l
 }
 
+// FSHostError is one Node-shaped fs failure: Code is the errno name the JS
+// runtime surfaces as err.code (ENOENT, ENOTDIR, EISDIR, EACCES, ...) and
+// Message the full human-readable line.
+type FSHostError struct {
+	Code    string
+	Message string
+}
+
+func (e *FSHostError) Error() string {
+	if e == nil {
+		return ""
+	}
+	return e.Message
+}
+
 // BridgeHost provides the session-side callbacks invoked by ExecuteCell.
 type BridgeHost interface {
 	OnPhase(phase string, timestampMS int64)
 	OnLog(message, phase string)
 	RetainArtifact(data []byte) (string, error)
+	FSOp(ctx context.Context, req codemodewire.FSCallPayload) (any, error)
 }
 
 // CellRequest configures one run_code cell execution over an acquired WorkerLease.
@@ -856,6 +872,44 @@ func ExecuteCell(outerTurnCtx context.Context, req CellRequest) CellResult {
 				}
 			})
 
+		case codemodewire.MethodFS:
+			var fsReq codemodewire.FSCallPayload
+			if err := json.Unmarshal(hc.Args, &fsReq); err != nil {
+				_ = writeHostResponse(hostReply{
+					reqID:   frame.ReqID,
+					payload: toolErrorResponse("fs", "validation", err.Error()),
+				})
+				return
+			}
+			inFlight++
+			hostCallWG.Go(func() {
+				untrack := trackInFlight(frame.ReqID, "fs:"+fsReq.Op)
+				defer untrack()
+				val, err := req.Host.FSOp(cellCtx, fsReq)
+				if err != nil {
+					// Replies must drain through the reply channel so the main loop
+					// releases the in-flight slot; writing directly here leaks the
+					// outstanding-host-calls budget one fs call at a time.
+					sendReply(frame.ReqID, fsErrorResponse(err))
+					return
+				}
+				payload := okJSONResponse(val)
+				// A reply the frame cap would refuse is lost, which would hang a
+				// blocked __hostCallSync__ until the cell times out; answer EFBIG
+				// instead so the cell fails fast with a usable message. Replies drain
+				// through the reply channel so the main loop releases the in-flight
+				// slot; writing directly would leak the outstanding-host-calls budget.
+				// The envelope adds ~100 bytes on top of the payload; reserve
+				// headroom so a reply that passes here can never die at the writer.
+				if encoded, mErr := json.Marshal(payload); mErr == nil && len(encoded)+1 > codemodewire.MaxFrameBytes-4096 {
+					payload = fsErrorResponse(&FSHostError{
+						Code:    "EFBIG",
+						Message: fmt.Sprintf("EFBIG: fs read result (%d bytes) exceeds the single-response frame cap; read it via the read_file or shell tool instead", len(encoded)),
+					})
+				}
+				sendReply(frame.ReqID, payload)
+			})
+
 		default:
 			_ = writeHostResponse(hostReply{
 				reqID: frame.ReqID,
@@ -1419,6 +1473,18 @@ func okJSONResponse(val any) codemodewire.HostResponsePayload {
 		}
 	}
 	return codemodewire.HostResponsePayload{OK: true, Result: raw}
+}
+
+// fsErrorResponse maps an FSOp failure onto the wire as a Node-shaped error
+// so bootstrap.js rebuilds it with its errno on err.code.
+func fsErrorResponse(err error) codemodewire.HostResponsePayload {
+	if fsErr, ok := errors.AsType[*FSHostError](err); ok {
+		return codemodewire.HostResponsePayload{
+			OK:    false,
+			Error: &codemodewire.HostError{Name: "Error", Code: fsErr.Code, Message: fsErr.Message},
+		}
+	}
+	return toolErrorResponse("fs", "io_error", err.Error())
 }
 
 func toolErrorResponse(toolName, code, msg string) codemodewire.HostResponsePayload {

@@ -25,6 +25,7 @@ type stubBridgeHost struct {
 	onPhase        func(phase string, timestampMS int64)
 	onLog          func(message, phase string)
 	retainArtifact func(data []byte) (string, error)
+	fsOp           func(ctx context.Context, req codemodewire.FSCallPayload) (any, error)
 }
 
 func (h *stubBridgeHost) OnPhase(phase string, timestampMS int64) {
@@ -44,6 +45,13 @@ func (h *stubBridgeHost) RetainArtifact(data []byte) (string, error) {
 		return h.retainArtifact(data)
 	}
 	return "artifact:0123456789abcdef0123456789abcdef", nil
+}
+
+func (h *stubBridgeHost) FSOp(ctx context.Context, req codemodewire.FSCallPayload) (any, error) {
+	if h.fsOp != nil {
+		return h.fsOp(ctx, req)
+	}
+	return nil, &FSHostError{Code: "EOPNOTSUPP", Message: "stub host has no filesystem"}
 }
 
 // spawnScriptedWorker launches an in-process pipe worker whose cell loop is

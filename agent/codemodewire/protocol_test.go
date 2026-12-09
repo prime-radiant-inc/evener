@@ -2,6 +2,7 @@ package codemodewire_test
 
 import (
 	"bytes"
+	"encoding/json"
 	"errors"
 	"io"
 	"os"
@@ -130,5 +131,46 @@ func TestWriteFrame_PreservesXMLWithoutHTMLEscapingExpansion(t *testing.T) {
 	}
 	if !bytes.Equal(done.WorkspaceSnapshot, snap) {
 		t.Fatalf("round-tripped snapshot len=%d != original len=%d", len(done.WorkspaceSnapshot), len(snap))
+	}
+}
+
+func TestMethodFSHostCallRoundTrip(t *testing.T) {
+	t.Parallel()
+
+	args, err := json.Marshal(codemodewire.FSCallPayload{Op: "readFile", Path: "notes/a.txt"})
+	if err != nil {
+		t.Fatalf("marshal fs call args: %v", err)
+	}
+
+	// A confined Node fs host call carries its op, path, and requested text
+	// encoding; an empty encoding (binary mode) must stay absent from the wire
+	// so the JS side can distinguish it from an explicit "" codec request.
+	frame, err := codemodewire.NewFrame(codemodewire.FrameHostCall, 1, 1, "req-fs", codemodewire.HostCallPayload{
+		Method: codemodewire.MethodFS,
+		Args:   args,
+	})
+	if err != nil {
+		t.Fatalf("NewFrame: %v", err)
+	}
+	if !bytes.Contains(frame.Payload, []byte(`"method":"fs"`)) {
+		t.Fatalf("fs host call payload = %s, want method %q", frame.Payload, codemodewire.MethodFS)
+	}
+	if bytes.Contains(frame.Payload, []byte("encoding")) {
+		t.Fatalf("fs host call payload = %s, want the empty encoding omitted", frame.Payload)
+	}
+
+	var hc codemodewire.HostCallPayload
+	if err := json.Unmarshal(frame.Payload, &hc); err != nil {
+		t.Fatalf("decode host call: %v", err)
+	}
+	if hc.Method != codemodewire.MethodFS {
+		t.Fatalf("host call method = %q, want %q", hc.Method, codemodewire.MethodFS)
+	}
+	var call codemodewire.FSCallPayload
+	if err := json.Unmarshal(hc.Args, &call); err != nil {
+		t.Fatalf("decode fs call args: %v", err)
+	}
+	if call.Op != "readFile" || call.Path != "notes/a.txt" || call.Encoding != "" {
+		t.Fatalf("fs call = %+v, want op readFile path notes/a.txt with no encoding", call)
 	}
 }

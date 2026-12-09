@@ -754,6 +754,54 @@ func (s *sandboxFS) exists(tool, abs string) bool {
 	return st.Mode&unix.S_IFMT != unix.S_IFLNK
 }
 
+// stat reports the entry at abs without following the final symlink, using
+// the same fd-anchored parent admission exists() performs. follow is honored
+// by refusing a symlink leaf exactly like the sandbox read surface, so a
+// following stat on a symlink answers the denial while lstat reports the
+// link itself.
+func (s *sandboxFS) stat(tool, abs string, follow bool) (DirEntry, error) {
+	abs = filepath.Clean(abs)
+	if s.underMasked(abs) {
+		return DirEntry{}, s.deny(tool, abs, denyReasonMasked)
+	}
+	// A granted root's parent lies outside the policy (statSync(".") on the
+	// workspace root), so the root itself is judged by opening it directly
+	// and fstat-ing the fd — the same shape exists() uses.
+	if s.isGrantedRoot(abs) || abs == "/" {
+		return statOpenedFd(tool, s, abs)
+	}
+	parent := filepath.Dir(abs)
+	leaf := filepath.Base(abs)
+	fd, err := s.openRead(tool, parent, unix.O_RDONLY|unix.O_DIRECTORY)
+	if err != nil {
+		return DirEntry{}, err
+	}
+	defer func() { _ = unix.Close(fd) }()
+	size, mode, modTime, serr := fstatatEntryInfo(fd, leaf)
+	if serr != nil {
+		return DirEntry{}, serr
+	}
+	if follow && mode&os.ModeSymlink != 0 {
+		return DirEntry{}, s.deny(tool, abs, denyReasonSymlink)
+	}
+	return dirEntryFromStat(leaf, size, mode, modTime), nil
+}
+
+// statOpenedFd stats abs by opening it directly and fstat-ing the fd, for
+// targets whose parent is not resolvable under the policy (granted roots).
+func statOpenedFd(tool string, s *sandboxFS, abs string) (DirEntry, error) {
+	fd, err := s.openRead(tool, abs, unix.O_RDONLY|unix.O_DIRECTORY)
+	if err != nil {
+		return DirEntry{}, err
+	}
+	defer func() { _ = unix.Close(fd) }()
+	var st unix.Stat_t
+	if ferr := unix.Fstat(fd, &st); ferr != nil {
+		return DirEntry{}, ferr
+	}
+	return dirEntryFromStat(filepath.Base(abs), st.Size, statFileMode(st.Mode), time.Unix(st.Mtim.Unix())), nil
+}
+
 // listDir returns the entries beneath abs, recursing up to depth levels, using
 // only fd-anchored operations: the top directory is resolved beneath the correct
 // root, and each subdirectory is re-opened beneath its parent's fd with

@@ -1,0 +1,490 @@
+package agent
+
+import (
+	"context"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"sync"
+	"testing"
+
+	"primeradiant.com/evener/agent/codemodewire"
+	"primeradiant.com/evener/agent/execenv"
+	"primeradiant.com/evener/agent/internal/codemode"
+	"primeradiant.com/evener/agent/internal/tool"
+)
+
+func fsTestSession(t *testing.T) (*Session, *sessionCodeBridgeHost, string) {
+	t.Helper()
+	root := t.TempDir()
+	sess := newSession(t, withEnv(execenv.NewLocalExecutionEnvironment(root)))
+	_ = drainEvents(sess)
+	host := &sessionCodeBridgeHost{session: sess, outerCallID: "outer-tr", cellID: "cell-tr"}
+	wd := sess.currentEnv().WorkingDirectory()
+	if wd == "" {
+		t.Fatal("test session has no working directory")
+	}
+	return sess, host, wd
+}
+
+func fsOp(t *testing.T, host *sessionCodeBridgeHost, req codemodewire.FSCallPayload) (map[string]any, error) {
+	t.Helper()
+	raw, err := host.FSOp(context.Background(), req)
+	if err != nil {
+		return nil, err
+	}
+	m, ok := raw.(map[string]any)
+	if !ok {
+		t.Fatalf("fs.%s(%q) returned %T, want a result object", req.Op, req.Path, raw)
+	}
+	return m, nil
+}
+
+func fsErrCode(t *testing.T, host *sessionCodeBridgeHost, req codemodewire.FSCallPayload) string {
+	t.Helper()
+	_, err := host.FSOp(context.Background(), req)
+	if err == nil {
+		t.Fatalf("fs.%s(%q) succeeded, want an error", req.Op, req.Path)
+	}
+	var fsErr *codemode.FSHostError
+	if !errors.As(err, &fsErr) {
+		t.Fatalf("fs.%s(%q) err = %T (%v), want *codemode.FSHostError", req.Op, req.Path, err, err)
+	}
+	return fsErr.Code
+}
+
+// TestCodeFSOpReadFileReturnsRawUnnumberedContent pins the core ergonomic
+// contract: fs.readFileSync returns the file's raw bytes, never read_file's
+// numbered rendering, text encodings decode host-side, and no-encoding reads
+// answer base64 for the Buffer path.
+func TestCodeFSOpReadFileReturnsRawUnnumberedContent(t *testing.T) {
+	t.Parallel()
+	_, host, root := fsTestSession(t)
+	if err := os.WriteFile(filepath.Join(root, "notes.txt"), []byte("alpha\nbeta\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	read, err := fsOp(t, host, codemodewire.FSCallPayload{Op: "readFile", Path: "notes.txt", Encoding: "utf8"})
+	if err != nil {
+		t.Fatalf("readFile: %v", err)
+	}
+	if got, _ := read["data"].(string); got != "alpha\nbeta\n" {
+		t.Fatalf("readFile data = %q, want the raw un-numbered content", got)
+	}
+
+	bin, err := fsOp(t, host, codemodewire.FSCallPayload{Op: "readFile", Path: "notes.txt"})
+	if err != nil {
+		t.Fatalf("readFile (no encoding): %v", err)
+	}
+	b64, _ := bin["dataB64"].(string)
+	raw, decErr := base64.StdEncoding.DecodeString(b64)
+	if decErr != nil || string(raw) != "alpha\nbeta\n" {
+		t.Fatalf("readFile dataB64 = %q (err=%v), want the raw file bytes", b64, decErr)
+	}
+
+	asB64, err := fsOp(t, host, codemodewire.FSCallPayload{Op: "readFile", Path: "notes.txt", Encoding: "base64"})
+	if err != nil {
+		t.Fatalf("readFile base64: %v", err)
+	}
+	if got, _ := asB64["data"].(string); got != base64.StdEncoding.EncodeToString([]byte("alpha\nbeta\n")) {
+		t.Fatalf("readFile base64 data = %q", got)
+	}
+
+	if code := fsErrCode(t, host, codemodewire.FSCallPayload{Op: "readFile", Path: "missing.txt", Encoding: "utf8"}); code != "ENOENT" {
+		t.Fatalf("readFile(missing) code = %q, want ENOENT", code)
+	}
+}
+
+// TestCodeFSOpReadTracksOnTheReadRail pins the read-before-write guard
+// parity: an fs read clears edit_file's blind-write warning for the file
+// exactly like a read_file tool call does.
+func TestCodeFSOpReadTracksOnTheReadRail(t *testing.T) {
+	t.Parallel()
+	sess, host, root := fsTestSession(t)
+	if err := os.WriteFile(filepath.Join(root, "blind.txt"), []byte("untouched"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	guard := sess.fileReadGuard(sess.currentEnv())
+	if warn := guard.ReadBeforeWriteWarning("blind.txt"); warn == "" {
+		t.Fatal("a session-unseen existing file must carry a read-first warning")
+	}
+	if _, err := fsOp(t, host, codemodewire.FSCallPayload{Op: "readFile", Path: "blind.txt", Encoding: "utf8"}); err != nil {
+		t.Fatalf("readFile of blind.txt: %v", err)
+	}
+	if warn := guard.ReadBeforeWriteWarning("blind.txt"); warn != "" {
+		t.Fatalf("an fs read must clear the read-first warning, got %q", warn)
+	}
+}
+
+// TestCodeFSOpDirectorySurface pins readdir/stat/lstat/realpath/cwd over the
+// confined environment.
+func TestCodeFSOpDirectorySurface(t *testing.T) {
+	t.Parallel()
+	_, host, root := fsTestSession(t)
+
+	if err := os.MkdirAll(filepath.Join(root, "a"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "a", "f.txt"), []byte("0123456789"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	entries, err := fsOp(t, host, codemodewire.FSCallPayload{Op: "readdir", Path: "a"})
+	if err != nil {
+		t.Fatalf("readdir: %v", err)
+	}
+	list, _ := entries["entries"].([]map[string]any)
+	if len(list) != 1 {
+		t.Fatalf("readdir entries = %#v, want f.txt", entries["entries"])
+	}
+	if list[0]["name"] != "f.txt" || list[0]["isRegular"] != true {
+		t.Fatalf("readdir entry = %#v, want a regular f.txt", list[0])
+	}
+
+	st, err := fsOp(t, host, codemodewire.FSCallPayload{Op: "stat", Path: "a/f.txt"})
+	if err != nil {
+		t.Fatalf("stat: %v", err)
+	}
+	if st["size"] != float64(10) || st["isDir"] != false || st["isRegular"] != true {
+		t.Fatalf("stat = %#v, want a 10-byte regular file", st)
+	}
+	if mtime, _ := st["mtimeMs"].(float64); mtime <= 0 {
+		t.Fatalf("stat mtimeMs = %#v, want a timestamp", st["mtimeMs"])
+	}
+
+	if err := os.Symlink("f.txt", filepath.Join(root, "a", "link.txt")); err != nil {
+		t.Fatal(err)
+	}
+	lst, err := fsOp(t, host, codemodewire.FSCallPayload{Op: "lstat", Path: "a/link.txt"})
+	if err != nil {
+		t.Fatalf("lstat: %v", err)
+	}
+	if lst["isSymlink"] != true {
+		t.Fatalf("lstat(link) = %#v, want isSymlink", lst)
+	}
+
+	rp, err := fsOp(t, host, codemodewire.FSCallPayload{Op: "realpath", Path: "a/../a/f.txt"})
+	if err != nil {
+		t.Fatalf("realpath: %v", err)
+	}
+	if got, _ := rp["path"].(string); got != filepath.Join(root, "a", "f.txt") {
+		t.Fatalf("realpath = %q, want %q", got, filepath.Join(root, "a", "f.txt"))
+	}
+
+	cwd, err := fsOp(t, host, codemodewire.FSCallPayload{Op: "cwd"})
+	if err != nil {
+		t.Fatalf("cwd: %v", err)
+	}
+	if cwd["path"] != root || cwd["platform"] != runtime.GOOS {
+		t.Fatalf("cwd = %#v, want path=%q platform=%q", cwd, root, runtime.GOOS)
+	}
+}
+
+// TestCodeFSOpErrorsAreNodeShaped pins the errno mapping.
+func TestCodeFSOpErrorsAreNodeShaped(t *testing.T) {
+	t.Parallel()
+	_, host, root := fsTestSession(t)
+	if err := os.WriteFile(filepath.Join(root, "plain.txt"), []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	if code := fsErrCode(t, host, codemodewire.FSCallPayload{Op: "readdir", Path: "plain.txt"}); code != "ENOTDIR" {
+		t.Fatalf("readdir(file) code = %q, want ENOTDIR", code)
+	}
+	if code := fsErrCode(t, host, codemodewire.FSCallPayload{Op: "stat", Path: "missing"}); code != "ENOENT" {
+		t.Fatalf("stat(missing) code = %q, want ENOENT", code)
+	}
+	if code := fsErrCode(t, host, codemodewire.FSCallPayload{Op: "nope", Path: "x"}); code != "EINVAL" {
+		t.Fatalf("unknown op code = %q, want EINVAL", code)
+	}
+}
+
+// TestCodeFSOpRefusesReadsOverTheFrameBudget pins the size ceiling: a file
+// whose raw bytes cannot cross a single host-response frame is refused with
+// a clear pointer at the alternatives instead of hanging the sync call.
+func TestCodeFSOpRefusesReadsOverTheFrameBudget(t *testing.T) {
+	t.Parallel()
+	_, host, root := fsTestSession(t)
+	big := make([]byte, 3<<20)
+	if err := os.WriteFile(filepath.Join(root, "big.bin"), big, 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	_, err := host.FSOp(context.Background(), codemodewire.FSCallPayload{Op: "readFile", Path: "big.bin"})
+	var fsErr *codemode.FSHostError
+	if !errors.As(err, &fsErr) {
+		t.Fatalf("readFile(3 MiB) err = %T (%v), want FSHostError", err, err)
+	}
+	if fsErr.Code != "EFBIG" {
+		t.Fatalf("readFile(3 MiB) code = %q, want EFBIG", fsErr.Code)
+	}
+}
+
+// TestCodeFSOpExistsNeverThrows pins Node's existsSync contract: any failure
+// answers exists=false.
+func TestCodeFSOpExistsNeverThrows(t *testing.T) {
+	t.Parallel()
+	_, host, root := fsTestSession(t)
+	if err := os.WriteFile(filepath.Join(root, "here.txt"), []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	got, err := fsOp(t, host, codemodewire.FSCallPayload{Op: "exists", Path: "here.txt"})
+	if err != nil || got["exists"] != true {
+		t.Fatalf("exists(here) = %#v err=%v", got, err)
+	}
+	missing, err := fsOp(t, host, codemodewire.FSCallPayload{Op: "exists", Path: "gone.txt"})
+	if err != nil || missing["exists"] != false {
+		t.Fatalf("exists(gone) = %#v err=%v, want exists=false without error", missing, err)
+	}
+}
+
+// TestCodeFSOpUnknownEncodingRefused pins the codec surface: only the
+// encodings the host decodes are accepted, anything else answers EINVAL.
+func TestCodeFSOpUnknownEncodingRefused(t *testing.T) {
+	t.Parallel()
+	_, host, root := fsTestSession(t)
+	if err := os.WriteFile(filepath.Join(root, "f.txt"), []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := fsOp(t, host, codemodewire.FSCallPayload{Op: "readFile", Path: "f.txt", Encoding: "utf16le"}); err == nil {
+		t.Fatal("readFile with an unsupported encoding succeeded, want EINVAL")
+	} else if code := fsErrCode(t, host, codemodewire.FSCallPayload{Op: "readFile", Path: "f.txt", Encoding: "utf16le"}); code != "EINVAL" {
+		t.Fatalf("unsupported encoding code = %q, want EINVAL", code)
+	}
+}
+
+// --- End-to-end over a real code worker ---
+
+var nodefsRealWorkerBinFixture struct {
+	once sync.Once
+	path string
+	skip string
+	err  error
+}
+
+// nodefsRealWorkerBinary compiles ../cmd/evener once per test binary into the
+// agent tests' shared temp root with CGO_ENABLED=0, so the spawned code worker
+// runs the real bootstrap.js end to end. Outside the mono-repo checkout it
+// skips gracefully.
+func nodefsRealWorkerBinary(t *testing.T) string {
+	t.Helper()
+	nodefsRealWorkerBinFixture.once.Do(func() {
+		repoRoot, err := filepath.Abs("..")
+		if err != nil {
+			nodefsRealWorkerBinFixture.err = fmt.Errorf("resolve repo root: %w", err)
+			return
+		}
+		cmdDir := filepath.Join(repoRoot, "cmd", "evener")
+		if info, err := os.Stat(cmdDir); err != nil || !info.IsDir() {
+			nodefsRealWorkerBinFixture.skip = "cmd/evener not present beside agent module"
+			return
+		}
+		var outDir string
+		if sharedAgentTempRoot != "" {
+			outDir, err = os.MkdirTemp(sharedAgentTempRoot, "evener-nodefs-bin-*")
+		} else {
+			outDir, err = os.MkdirTemp("", "evener-nodefs-bin-*")
+		}
+		if err != nil {
+			nodefsRealWorkerBinFixture.err = fmt.Errorf("create binary temp dir: %w", err)
+			return
+		}
+		outPath := filepath.Join(outDir, "evener")
+		cmd := exec.Command("go", "build", "-o", outPath, "./cmd/evener")
+		cmd.Dir = repoRoot
+		cmd.Env = append(os.Environ(), "CGO_ENABLED=0")
+		if out, err := cmd.CombinedOutput(); err != nil {
+			nodefsRealWorkerBinFixture.err = fmt.Errorf("go build ./cmd/evener: %w\n%s", err, string(out))
+			return
+		}
+		nodefsRealWorkerBinFixture.path = outPath
+	})
+	if nodefsRealWorkerBinFixture.skip != "" {
+		t.Skip(nodefsRealWorkerBinFixture.skip)
+	}
+	if nodefsRealWorkerBinFixture.err != nil {
+		t.Fatalf("%v", nodefsRealWorkerBinFixture.err)
+	}
+	return nodefsRealWorkerBinFixture.path
+}
+
+func runCodeCell(t *testing.T, sess *Session, code string) tool.ExecResult {
+	t.Helper()
+	res, err := sess.execRunCode(context.Background(), map[string]any{"code": code})
+	if err != nil {
+		t.Fatalf("execRunCode: %v", err)
+	}
+	execRes, ok := res.(tool.ExecResult)
+	if !ok {
+		t.Fatalf("execRunCode returned %T, want tool.ExecResult", res)
+	}
+	if execRes.IsError {
+		t.Fatalf("run_code cell failed: %s", execRes.Output)
+	}
+	return execRes
+}
+
+// cellResultDoc decodes the JSON document a cell returned from run_code's
+// output projection: the first line is the encoded return value, the rest is
+// the workspace manifest.
+func cellResultDoc(t *testing.T, res tool.ExecResult) string {
+	t.Helper()
+	firstLine, _, _ := strings.Cut(res.Output, "\n")
+	var doc string
+	if err := json.Unmarshal([]byte(firstLine), &doc); err != nil {
+		t.Fatalf("cell output %q: %v", res.Output, err)
+	}
+	return doc
+}
+
+// TestRunCodeNodeFsBuiltinsEndToEnd drives a real code worker through the
+// session bridge: dynamic import(), require(), the read-only fs surface,
+// path, Buffer, and process.cwd() all resolve inside one cell, and a bound
+// fs/promises module singleton survives the workspace snapshot/restore into
+// a cold replacement worker.
+func TestRunCodeNodeFsBuiltinsEndToEnd(t *testing.T) {
+	t.Parallel()
+	bin := nodefsRealWorkerBinary(t)
+
+	root := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(root, "notes"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "notes", "alpha.txt"), []byte("alpha body\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "notes", "beta.txt"), []byte("beta body\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	sess := newSession(t,
+		withEnv(execenv.NewLocalExecutionEnvironment(root)),
+		withConfig(SessionConfig{
+			CodeMode:          true,
+			CodeWorkerCommand: []string{bin, "_code-worker"},
+			testOnly:          testConfig{noSyncJobStore: true},
+		}),
+	)
+	_ = drainEvents(sess)
+
+	rootLit, err := json.Marshal(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cell1 := `
+		const fsi = await import('fs');
+		const req = require('fs');
+		const fsp = await import('fs/promises');
+		const text = fs.readFileSync('notes/alpha.txt', 'utf8');
+		const names = fs.readdirSync('notes').sort();
+		const st = fs.statSync('notes/alpha.txt');
+		const viaPromises = await fs.promises.readFile('notes/alpha.txt', 'utf8');
+		return JSON.stringify([
+			typeof fsi.readFileSync === 'function',
+			req === fs,
+			typeof fsp.readFile === 'function',
+			text === 'alpha body\n',
+			JSON.stringify(names) === JSON.stringify(['alpha.txt', 'beta.txt']),
+			st.isFile() === true && st.isDirectory() === false && typeof st.size === 'number',
+			viaPromises === 'alpha body\n',
+			path.join('notes', 'alpha.txt') === 'notes/alpha.txt',
+			Buffer.from('hi').toString('base64') === 'aGk=',
+			process.cwd() === ` + string(rootLit) + `,
+		]);
+	`
+	res1 := runCodeCell(t, sess, cell1)
+	var checks []bool
+	if err := json.Unmarshal([]byte(cellResultDoc(t, res1)), &checks); err != nil {
+		t.Fatalf("cell 1 result = %q: %v", res1.Output, err)
+	}
+	if len(checks) != 10 {
+		t.Fatalf("cell 1 result = %q, want 10 checks", res1.Output)
+	}
+	for i, ok := range checks {
+		if !ok {
+			t.Fatalf("cell 1 check %d failed: %s", i, res1.Output)
+		}
+	}
+
+	// Evict the session's worker so the next cell cold-starts a fresh worker
+	// and must restore fsp from the workspace snapshot.
+	sess.codeWorkerPool.CloseSessionWorker(sess.id)
+
+	res2 := runCodeCell(t, sess, `
+		const text = await fsp.readFile('notes/alpha.txt', 'utf8');
+		return JSON.stringify([typeof fsp.readFile === 'function', text === 'alpha body\n']);
+	`)
+	var restored []bool
+	if err := json.Unmarshal([]byte(cellResultDoc(t, res2)), &restored); err != nil {
+		t.Fatalf("cell 2 result = %q: %v", res2.Output, err)
+	}
+	if len(restored) != 2 || !restored[0] || !restored[1] {
+		t.Fatalf("fsp did not survive the snapshot/restore: %s", res2.Output)
+	}
+}
+
+// TestRunCodeNodeFsConfinedEndToEnd pins the confinement contract through the
+// full stack: on a sandbox-anchored environment, symlinked leaves, rooted
+// traversal, and absolute escapes all answer Node-shaped EACCES.
+func TestRunCodeNodeFsConfinedEndToEnd(t *testing.T) {
+	t.Parallel()
+	bin := nodefsRealWorkerBinary(t)
+
+	stateRoot := t.TempDir()
+	if err := os.WriteFile(filepath.Join(stateRoot, "secret.txt"), []byte("HOST_SIDE_SECRET"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	confined, err := execenv.NewConfinedFileEnvironment(stateRoot, "ws")
+	if err != nil {
+		t.Fatalf("NewConfinedFileEnvironment: %v", err)
+	}
+	t.Cleanup(confined.Cleanup)
+	wsRoot := filepath.Join(stateRoot, "ws")
+	if err := os.WriteFile(filepath.Join(wsRoot, "inside.txt"), []byte("inside\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("../secret.txt", filepath.Join(wsRoot, "link.txt")); err != nil {
+		t.Fatal(err)
+	}
+
+	sess := newSession(t,
+		withEnv(confined),
+		withConfig(SessionConfig{
+			CodeMode:          true,
+			CodeWorkerCommand: []string{bin, "_code-worker"},
+			testOnly:          testConfig{noSyncJobStore: true},
+		}),
+	)
+	_ = drainEvents(sess)
+
+	res := runCodeCell(t, sess, `
+		let symlinkCode = '';
+		try { fs.readFileSync('link.txt', 'utf8'); } catch (e) { symlinkCode = e.code; }
+		let travCode = '';
+		try { fs.statSync('../../secret.txt'); } catch (e) { travCode = e.code; }
+		let escCode = '';
+		try { fs.readFileSync('/etc/hostname', 'utf8'); } catch (e) { escCode = e.code; }
+		let inside = '';
+		try { inside = fs.readFileSync('inside.txt', 'utf8'); } catch (e) { inside = 'err:' + e.code; }
+		return JSON.stringify([symlinkCode, travCode, escCode, inside]);
+	`)
+	var got []string
+	if err := json.Unmarshal([]byte(cellResultDoc(t, res)), &got); err != nil {
+		t.Fatalf("confined cell result = %q: %v", res.Output, err)
+	}
+	if len(got) != 4 {
+		t.Fatalf("confined cell result = %q, want 4 verdicts", res.Output)
+	}
+	for i, want := range []string{"EACCES", "EACCES", "EACCES", "inside\n"} {
+		if got[i] != want {
+			t.Fatalf("confined verdict %d = %q, want %q (all: %s)", i, got[i], want, res.Output)
+		}
+	}
+}

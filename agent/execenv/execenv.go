@@ -224,6 +224,21 @@ type FileMutator interface {
 	RenamePath(oldPath, newPath string) error
 }
 
+// FileStater is an optional execution-environment capability for the
+// run_code fs module's stat, lstat, and realpath operations. It is separate
+// from ExecutionEnvironment like the other optional capabilities, and it
+// follows the same admission rules as the file tools: stat, lstat, and
+// realpath admit as reads, so sandbox ceilings, masked surfaces, and
+// protected paths apply identically.
+type FileStater interface {
+	// StatPath stats path, following symlinks where the environment allows.
+	StatPath(path string) (DirEntry, error)
+	// LstatPath stats path itself without following a final symlink.
+	LstatPath(path string) (DirEntry, error)
+	// RealpathPath resolves path to its canonical absolute form.
+	RealpathPath(path string) (string, error)
+}
+
 // ContextualFileReader is an optional execution-environment capability: the
 // formatted file read and edit entries with the caller's context threaded to
 // the read, so a cancelled tool call ends a read parked on a stream. It is

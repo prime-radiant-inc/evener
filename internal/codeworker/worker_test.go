@@ -5,6 +5,8 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"io"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -55,6 +57,15 @@ func (h *testHarness) waitErr() error {
 	h.t.Helper()
 	<-h.doneCh
 	return h.runErr
+}
+
+func readEmbeddedBootstrapForWorkerTest(t *testing.T) string {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join("..", "..", "agent", "internal", "codemode", "bootstrap.js"))
+	if err != nil {
+		t.Fatalf("read bootstrap.js: %v", err)
+	}
+	return string(data)
 }
 
 func (h *testHarness) send(typ codemodewire.FrameType, cellGen uint64, reqID string, payload any) {

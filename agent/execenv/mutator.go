@@ -320,6 +320,73 @@ func isAbsentRemove(err error) bool {
 	return errors.Is(err, os.ErrNotExist) || errors.Is(err, syscall.ENOTDIR)
 }
 
+var errRealpathMissing = errors.New("realpath: target does not exist")
+
+// The local environment implements the fs module's stat surface.
+var _ FileStater = (*LocalExecutionEnvironment)(nil)
+
+// StatPath stats path under read admission, following symlinks on the plain
+// arm; the sandbox arm refuses a symlink leaf for follow=true, matching its
+// symlink-refusing read surface.
+func (e *LocalExecutionEnvironment) StatPath(path string) (DirEntry, error) {
+	return e.statAs("read_file", path, true)
+}
+
+// LstatPath stats path itself without following a final symlink.
+func (e *LocalExecutionEnvironment) LstatPath(path string) (DirEntry, error) {
+	return e.statAs("read_file", path, false)
+}
+
+func (e *LocalExecutionEnvironment) statAs(tool, path string, follow bool) (DirEntry, error) {
+	t, err := e.fileTarget(tool, path, targetRead)
+	if err != nil {
+		return DirEntry{}, err
+	}
+	defer t.release()
+	if t.sfs != nil {
+		return t.sfs.stat(tool, t.abs, follow)
+	}
+	var fi os.FileInfo
+	if follow {
+		fi, err = os.Stat(t.abs)
+	} else {
+		fi, err = os.Lstat(t.abs)
+	}
+	if err != nil {
+		return DirEntry{}, err
+	}
+	return dirEntryFromStat(filepath.Base(t.abs), fi.Size(), fi.Mode(), fi.ModTime()), nil
+}
+
+// RealpathPath resolves path to its canonical absolute form under read
+// admission; a missing target reports os.ErrNotExist like Node's realpath.
+func (e *LocalExecutionEnvironment) RealpathPath(path string) (string, error) {
+	t, err := e.fileTarget("read_file", path, targetRead)
+	if err != nil {
+		return "", err
+	}
+	defer t.release()
+	if t.sfs != nil {
+		// The sandbox admits through root fds and refuses symlinks, so an
+		// admitted path is already canonical — but only once the target passes
+		// the same admission a read does: missing, masked, out-of-root, and
+		// symlinked targets must all refuse exactly like statSync instead of
+		// resolving by name unchecked.
+		if _, err := t.sfs.stat("read_file", t.abs, true); err != nil {
+			return "", err
+		}
+		return t.abs, nil
+	}
+	rp, err := filepath.EvalSymlinks(t.abs)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return "", err
+		}
+		return "", fmt.Errorf("%w: %w", errRealpathMissing, err)
+	}
+	return rp, nil
+}
+
 // RenamePath moves oldPath to newPath, creating newPath's parents. Both endpoints
 // must satisfy the active policy.
 func (e *LocalExecutionEnvironment) RenamePath(oldPath, newPath string) error {
