@@ -215,15 +215,19 @@ func (c *Catalog) Search(query string, limit int, namespace string) []CatalogLis
 		limit = maxSearchLimit
 	}
 	nsFilter := strings.ToLower(strings.TrimSpace(namespace))
+	normNSFilter := strings.ToLower(NormalizeToolName(nsFilter))
 	matchesNS := func(item indexedCatalogEntry) bool {
 		if nsFilter == "" {
 			return true
 		}
-		if item.namespaceLC == nsFilter {
-			return true
+		if item.namespaceLC != "" {
+			return item.namespaceLC == nsFilter || (normNSFilter != "" && strings.ToLower(NormalizeToolName(item.entry.Namespace)) == normNSFilter)
 		}
 		nameLC := strings.ToLower(item.entry.NormalizedName)
-		return strings.HasPrefix(nameLC, nsFilter+"_") || strings.HasPrefix(nameLC, "mcp__"+nsFilter+"__")
+		return strings.HasPrefix(nameLC, nsFilter+"__") ||
+			(normNSFilter != "" && strings.HasPrefix(nameLC, normNSFilter+"__")) ||
+			strings.HasPrefix(nameLC, "mcp__"+nsFilter+"__") ||
+			(normNSFilter != "" && strings.HasPrefix(nameLC, "mcp__"+normNSFilter+"__"))
 	}
 
 	qTokens := tokenize(query)

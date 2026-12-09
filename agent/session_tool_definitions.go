@@ -657,7 +657,7 @@ func (s *Session) rebuildToolDefsCache() {
 		defs = filtered
 	} else if s.canRunCode() && s.effectiveToolMode() != ToolModeDirect && len(s.mcpTools) > 0 {
 		// In hybrid mode, connected MCP server tools are partitioned into
-		// run_code (tools.mcp__*) so Turn-1 req.Tools stays free of MCP
+		// run_code (tools.<server>__<tool>) so Turn-1 req.Tools stays free of MCP
 		// catalog bloat while all built-in direct tools remain intact.
 		mcpSet := make(map[string]bool, len(s.mcpTools))
 		for _, m := range s.mcpTools {

@@ -310,8 +310,78 @@ return {
 		}
 	})
 
+	t.Run("read_file .raw excludes window EOF and truncation footers while keeping them in .content", func(t *testing.T) {
+		h.send(codemodewire.FrameEvalCell, 2, "cell-raw-window", codemodewire.EvalCellPayload{
+			Code: `
+const rfJson = await tools.read_file({ file_path: "pkg.json", offset: 1, limit: 100, intent: "read json" });
+const rfPaged = await tools.read_file({ file_path: "paged.txt", offset: 10, limit: 2, intent: "read paged" });
+const parsed = JSON.parse(rfJson.raw);
+return {
+  ok: parsed.ok,
+  itemsLen: parsed.items.length,
+  jsonContentHasEOF: rfJson.content.includes("[lines 1-4/4 (EOF)]"),
+  pagedRaw: rfPaged.raw,
+  pagedContentHasFooter: rfPaged.content.includes("[lines 10-11/20; offset=12]"),
+  pagedTruncated: rfPaged.truncated,
+};
+`,
+		})
+		var done codemodewire.CellDonePayload
+		for {
+			f := h.readFrame()
+			switch f.Type {
+			case codemodewire.FrameHostCall:
+				var hc codemodewire.HostCallPayload
+				if err := codemodewire.DecodePayload(f, &hc); err != nil {
+					t.Fatalf("decode host_call: %v", err)
+				}
+				var callArgs struct {
+					Args struct {
+						FilePath string `json:"file_path"`
+					} `json:"args"`
+				}
+				_ = json.Unmarshal(hc.Args, &callArgs)
+				var raw json.RawMessage
+				switch callArgs.Args.FilePath {
+				case "pkg.json":
+					raw = json.RawMessage(`{"content":"1\t{\n2\t  \"ok\": true,\n3\t  \"items\": [1, 2]\n4\t}\n[lines 1-4/4 (EOF)]","start_line":1,"end_line":4,"numbered":true,"truncated":false}`)
+				case "paged.txt":
+					raw = json.RawMessage(`{"content":"10\talpha\n11\tbeta\n[lines 10-11/20; offset=12]\n[1 line(s) truncated at 2000 chars; offset=N limit=1 reads uncut]","start_line":10,"end_line":11,"numbered":true,"truncated":true}`)
+				}
+				h.send(codemodewire.FrameHostResponse, 2, f.ReqID, codemodewire.HostResponsePayload{
+					OK:     true,
+					Result: raw,
+				})
+			case codemodewire.FrameCellDone:
+				if err := codemodewire.DecodePayload(f, &done); err != nil {
+					t.Fatalf("decode cell_done: %v", err)
+				}
+				goto gotRawWindow
+			}
+		}
+	gotRawWindow:
+		if !done.OK {
+			t.Fatalf("raw-window cell failed: %+v", done)
+		}
+		//nolint:tagliatelle // Decodes camelCase properties returned by JS test cells.
+		var out struct {
+			OK                    bool   `json:"ok"`
+			ItemsLen              int    `json:"itemsLen"`
+			JSONContentHasEOF     bool   `json:"jsonContentHasEOF"`
+			PagedRaw              string `json:"pagedRaw"`
+			PagedContentHasFooter bool   `json:"pagedContentHasFooter"`
+			PagedTruncated        bool   `json:"pagedTruncated"`
+		}
+		if err := json.Unmarshal(done.Result, &out); err != nil {
+			t.Fatalf("unmarshal raw-window result: %v (%s)", err, string(done.Result))
+		}
+		if !out.OK || out.ItemsLen != 2 || !out.JSONContentHasEOF || out.PagedRaw != "alpha\nbeta" || !out.PagedContentHasFooter || !out.PagedTruncated {
+			t.Fatalf("raw-window result = %+v", out)
+		}
+	})
+
 	t.Run("Promise.all over 40 tools.* calls queues client-side to <=16 in-flight", func(t *testing.T) {
-		h.send(codemodewire.FrameEvalCell, 2, "cell-queue", codemodewire.EvalCellPayload{
+		h.send(codemodewire.FrameEvalCell, 3, "cell-queue", codemodewire.EvalCellPayload{
 			Code: `
 const ids = Array.from({ length: 40 }, (_, i) => "f" + i);
 const results = await Promise.all(ids.map((p) => tools.read_file({ file_path: p, intent: "read" })));
@@ -335,7 +405,7 @@ return { count: results.length, last: results[39].raw };
 		totalCalls := 0
 		var done codemodewire.CellDonePayload
 		replyOne := func(f codemodewire.Frame) {
-			h.send(codemodewire.FrameHostResponse, 2, f.ReqID, codemodewire.HostResponsePayload{
+			h.send(codemodewire.FrameHostResponse, 3, f.ReqID, codemodewire.HostResponsePayload{
 				OK:     true,
 				Result: json.RawMessage(`{"content":"1\tok"}`),
 			})
@@ -376,7 +446,7 @@ return { count: results.length, last: results[39].raw };
 	})
 
 	t.Run("chunks rejects fractional widths that floor to zero or zero step", func(t *testing.T) {
-		done, calls := evalWithRealBootstrap(t, h, 3, `
+		done, calls := evalWithRealBootstrap(t, h, 4, `
 const checkErr = (fn) => {
   try { fn(); return "no-error"; } catch (e) { return e.name; }
 };

@@ -180,6 +180,29 @@ func TestCleanHybridPartitionsMCPToolsIntoRunCodeOnly(t *testing.T) {
 	if !hybridWire["run_code"] || !hybridWire["read_file"] {
 		t.Fatalf("hybrid direct req.Tools missing core tools: %v", toolNamesFromDefinitions(hybridSess.ToolDefinitions()))
 	}
+	// Hybrid run_code description must advertise the registered <server>__<tool> naming scheme, not tools.mcp__*.
+	for _, td := range hybridSess.ToolDefinitions() {
+		if td.Name == "run_code" {
+			if strings.Contains(td.Description, "tools.mcp__*") || !strings.Contains(td.Description, "tools.<server>__<tool>") {
+				t.Fatalf("hybrid run_code description = %q, want tools.<server>__<tool> (not tools.mcp__*)", td.Description)
+			}
+		}
+	}
+	// Register an MCP server named "job" alongside built-in job_* tools and verify buildCodeCatalog populates Namespace.
+	jobMCPTool := llm.ToolDefinition{Name: "job__submit", Description: "Submit MCP job", Parameters: map[string]any{"type": "object"}}
+	if err := hybridSess.reg.Register(tool.RegisteredTool{
+		Definition: jobMCPTool,
+		Exec:       func(context.Context, execenv.ExecutionEnvironment, map[string]any) (any, error) { return "ok", nil },
+	}); err != nil {
+		t.Fatalf("register job__submit: %v", err)
+	}
+	hybridSess.mu.Lock()
+	hybridSess.mcpTools = append(hybridSess.mcpTools, jobMCPTool)
+	hybridSess.mu.Unlock()
+	jobNSResults := hybridSess.buildCodeCatalog().Search("", 2, "job")
+	if len(jobNSResults) != 1 || jobNSResults[0].Name != "job__submit" {
+		t.Fatalf("buildCodeCatalog().Search('', 2, 'job') = %+v, want only [job__submit] (not built-in job_* tools)", jobNSResults)
+	}
 	host := hybridSess.newCodeBridgeHost(tripwireCtx(t), "outer-mcp-1", "cell-mcp-1", &nestedCallScheduler{})
 	mcpRes := host.ExecTool(tripwireCtx(t), codemode.BridgeToolRequest{
 		CallID: "hc-mcp-1",

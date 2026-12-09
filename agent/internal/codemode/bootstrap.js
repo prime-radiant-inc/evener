@@ -324,6 +324,7 @@
     const endLine = typeof val.end_line === "number" && val.end_line >= startLine ? val.end_line : 0;
     if (startLine > 0 && endLine >= startLine) {
       const lines = content.split("\n");
+      const out = [];
       let expected = startLine;
       let sep = null;
       for (let i = 0; i < lines.length && expected <= endLine; i++) {
@@ -335,10 +336,13 @@
             sep = ch;
           }
           if (sep !== null && ch === sep) {
-            lines[i] = line.slice(prefix.length + 1);
+            out.push(line.slice(prefix.length + 1));
             expected++;
           }
         }
+      }
+      if (out.length > 0) {
+        return out.join("\n");
       }
       return lines.join("\n");
     }

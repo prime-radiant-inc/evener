@@ -446,9 +446,11 @@ func parseShellToolArgs(ctx context.Context, args map[string]any) (shellArgs, er
 		if parsed.Mode == shellModeDetached {
 			return shellArgs{}, errDetachedShellTimeout
 		}
-		parsed.MaxRuntimeMS = nestedMS
+		if parsed.MaxRuntimeMS == 0 || nestedMS < parsed.MaxRuntimeMS {
+			parsed.MaxRuntimeMS = nestedMS
+		}
 		if parsed.Mode == shellModeForeground {
-			parsed.BlockTimeoutMS = min(nestedMS+5000, maxShellBlockTimeoutMS)
+			parsed.BlockTimeoutMS = min(parsed.MaxRuntimeMS+5000, maxShellBlockTimeoutMS)
 		}
 	}
 	return parsed, nil

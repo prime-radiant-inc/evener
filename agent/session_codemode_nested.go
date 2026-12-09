@@ -284,31 +284,109 @@ func nestedShellTimeoutMSFromContext(ctx context.Context) (int, bool) {
 	return ms, ok && ms > 0
 }
 
-// extractNestedShellTimeoutMS validates and strips an optional positive
-// integer timeout_ms field from nested tools.shell arguments so run_code cells
-// can pass per-command deadlines without tripping DefShell's strict schema.
-func extractNestedShellTimeoutMS(argsMap map[string]any, rawArgs json.RawMessage) (int, bool, json.RawMessage, error) {
+// prepareNestedShellArgsForHooks validates an optional nested timeout_ms
+// argument on tools.shell and translates it to max_runtime_ms in the JSON
+// arguments handed to PreToolUse hooks so hooks can observe and cap the
+// effective command runtime.
+func prepareNestedShellArgsForHooks(argsMap map[string]any, rawArgs json.RawMessage) (map[string]any, json.RawMessage, error) {
 	if argsMap == nil {
-		return 0, false, rawArgs, nil
+		return nil, rawArgs, nil
 	}
 	rawVal, exists := argsMap["timeout_ms"]
 	if !exists || rawVal == nil {
-		return 0, false, rawArgs, nil
+		return argsMap, rawArgs, nil
 	}
 	f, ok := rawVal.(float64)
 	if !ok || f < 1 || f > float64(codemode.MaxTimeoutMS) || f != float64(int(f)) {
-		return 0, false, rawArgs, fmt.Errorf("timeout_ms must be an integer between 1 and %d", codemode.MaxTimeoutMS)
+		return nil, rawArgs, fmt.Errorf("timeout_ms must be an integer between 1 and %d", codemode.MaxTimeoutMS)
 	}
 	if mode, _ := argsMap["mode"].(string); shellMode(mode) == shellModeDetached {
-		return 0, false, rawArgs, errDetachedShellTimeout
+		return nil, rawArgs, errDetachedShellTimeout
 	}
 	cleaned := maps.Clone(argsMap)
 	delete(cleaned, "timeout_ms")
-	stripped, err := json.Marshal(cleaned)
-	if err != nil {
-		return 0, false, rawArgs, err
+	// Preserve an existing tighter max_runtime_ms if both were supplied.
+	effective := int(f)
+	if existing, ok := cleaned["max_runtime_ms"]; ok && existing != nil {
+		ef, ok := existing.(float64)
+		if !ok || ef < 0 || ef > float64(codemode.MaxTimeoutMS) || ef != float64(int(ef)) {
+			return nil, rawArgs, fmt.Errorf("max_runtime_ms must be an integer between 0 and %d", codemode.MaxTimeoutMS)
+		}
+		if ef > 0 && int(ef) < effective {
+			effective = int(ef)
+		}
 	}
-	return int(f), true, stripped, nil
+	cleaned["max_runtime_ms"] = float64(effective)
+	encoded, err := json.Marshal(cleaned)
+	if err != nil {
+		return nil, rawArgs, err
+	}
+	return cleaned, encoded, nil
+}
+
+// finalizeNestedShellRuntime validates the post-hook runtime fields
+// (max_runtime_ms and/or timeout_ms), rejects mode="detached" with a positive
+// deadline, and returns both the effective runtime and a schema-clean JSON copy
+// with runtime-only keys stripped so DefShell's strict schema stays intact.
+func finalizeNestedShellRuntime(rawArgs json.RawMessage) (effectiveMS int, dispatchArgs json.RawMessage, err error) {
+	if len(bytes.TrimSpace(rawArgs)) == 0 {
+		return 0, rawArgs, nil
+	}
+	var argsMap map[string]any
+	_ = json.Unmarshal(rawArgs, &argsMap)
+	if argsMap == nil {
+		return 0, rawArgs, nil
+	}
+	parseOptMS := func(key string) (int, bool, error) {
+		v, exists := argsMap[key]
+		if !exists || v == nil {
+			return 0, false, nil
+		}
+		f, ok := v.(float64)
+		if !ok || f < 0 || f > float64(codemode.MaxTimeoutMS) || f != float64(int(f)) {
+			return 0, false, fmt.Errorf("%s must be an integer between 0 and %d", key, codemode.MaxTimeoutMS)
+		}
+		return int(f), true, nil
+	}
+	maxMS, hasMax, err := parseOptMS("max_runtime_ms")
+	if err != nil {
+		return 0, rawArgs, err
+	}
+	timeoutMS, hasTimeout, err := parseOptMS("timeout_ms")
+	if err != nil {
+		return 0, rawArgs, err
+	}
+	if !hasMax && !hasTimeout {
+		return 0, rawArgs, nil
+	}
+	switch {
+	case hasMax && hasTimeout:
+		switch {
+		case maxMS == 0:
+			effectiveMS = timeoutMS
+		case timeoutMS == 0:
+			effectiveMS = maxMS
+		default:
+			effectiveMS = min(maxMS, timeoutMS)
+		}
+	case hasTimeout:
+		effectiveMS = timeoutMS
+	default:
+		effectiveMS = maxMS
+	}
+	if effectiveMS > 0 {
+		if mode, _ := argsMap["mode"].(string); shellMode(mode) == shellModeDetached {
+			return 0, rawArgs, errDetachedShellTimeout
+		}
+	}
+	stripped := maps.Clone(argsMap)
+	delete(stripped, "max_runtime_ms")
+	delete(stripped, "timeout_ms")
+	encoded, err := json.Marshal(stripped)
+	if err != nil {
+		return 0, rawArgs, err
+	}
+	return effectiveMS, encoded, nil
 }
 
 // execNestedTool dispatches one nested host tool call on behalf of a run_code
@@ -395,11 +473,9 @@ func (s *Session) execNestedTool(cellCtx, outerTurnCtx context.Context, outerCal
 		return failOutcome(codeErrRejected, fmt.Sprintf("unknown tool %q", canonical), tool.ExecResult{Rejected: true})
 	}
 
-	var nestedShellTimeoutMS int
-	var hasNestedShellTimeout bool
 	if canonical == "shell" && rawErr == nil && argsMap != nil {
 		var tErr error
-		nestedShellTimeoutMS, hasNestedShellTimeout, rawArgs, tErr = extractNestedShellTimeoutMS(argsMap, rawArgs)
+		argsMap, rawArgs, tErr = prepareNestedShellArgsForHooks(argsMap, rawArgs)
 		if tErr != nil {
 			return failOutcome(codeErrValidation, tErr.Error(), tool.ExecResult{Err: tErr})
 		}
@@ -441,9 +517,6 @@ func (s *Session) execNestedTool(cellCtx, outerTurnCtx context.Context, outerCal
 	}
 
 	dispatchCtx := nestedDispatchContext(cellCtx, outerTurnCtx, outerCallID, innerCallID)
-	if hasNestedShellTimeout {
-		dispatchCtx = withNestedShellTimeoutMS(dispatchCtx, nestedShellTimeoutMS)
-	}
 
 	if early, changed := s.runPreToolHooks(dispatchCtx, &call, prep); early != nil {
 		return failOutcome(codeErrRejected, early.Output, *early)
@@ -468,11 +541,25 @@ func (s *Session) execNestedTool(cellCtx, outerTurnCtx context.Context, outerCal
 		return failOutcome(codeErrCanceled, err.Error(), tool.ExecResult{Err: err})
 	}
 
+	dispatchCall := call
+	var effectiveShellTimeoutMS int
+	if canonical == "shell" {
+		var tErr error
+		effectiveShellTimeoutMS, dispatchCall.Arguments, tErr = finalizeNestedShellRuntime(call.Arguments)
+		if tErr != nil {
+			return failOutcome(codeErrValidation, tErr.Error(), tool.ExecResult{Err: tErr})
+		}
+		if effectiveShellTimeoutMS > 0 {
+			dispatchCtx = withNestedShellTimeoutMS(dispatchCtx, effectiveShellTimeoutMS)
+		}
+	}
+
 	// Extend the default cell timeout right before dispatching an admitted
-	// shell command (after FIFO scheduler wait and PreToolUse hooks) so queued
-	// commands do not starve later serial shells out of their individual deadline.
-	if hasNestedShellTimeout && req.ExtendTimeout != nil {
-		req.ExtendTimeout(time.Duration(nestedShellTimeoutMS)*time.Millisecond + 10*time.Second)
+	// shell command (after FIFO scheduler wait and PreToolUse hooks) using the
+	// validated post-hook runtime so queued commands do not starve later serial
+	// shells while hook caps take full effect.
+	if effectiveShellTimeoutMS > 0 && req.ExtendTimeout != nil {
+		req.ExtendTimeout(time.Duration(effectiveShellTimeoutMS)*time.Millisecond + 10*time.Second)
 	}
 
 	s.emitCodeCallActivity(events.CodeCallActivityData{
@@ -486,7 +573,7 @@ func (s *Session) execNestedTool(cellCtx, outerTurnCtx context.Context, outerCal
 		Status:      "started",
 	})
 
-	res := s.dispatchToolCall(dispatchCtx, call, false)
+	res := s.dispatchToolCall(dispatchCtx, dispatchCall, false)
 
 	// Serialize sandbox escalations to at most 1 pending card per cell, pause the
 	// cell wall-clock timer while awaiting the human so human latency never trips

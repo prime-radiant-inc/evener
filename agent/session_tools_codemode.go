@@ -94,7 +94,7 @@ func (s *Session) canRunCode() bool {
 }
 
 const (
-	runCodeHybridDescription = `Run plain ES2020 async JS in a persistent QuickJS workspace (no TS/Node/fs/require/fetch/import; top-level await/return and const/let/var/function bindings survive turns and compaction; tools.*, artifacts.*, phase, log, image, chunks, lines, grepLines, store/load). All MCP server tools (tools.mcp__*) live in run_code: discover via await tools.search(q) -> [{name,summary,...}] or tools.list(), then invoke tools.<name>(args).`
+	runCodeHybridDescription = `Run plain ES2020 async JS in a persistent QuickJS workspace (no TS/Node/fs/require/fetch/import; top-level await/return and const/let/var/function bindings survive turns and compaction; tools.*, artifacts.*, phase, log, image, chunks, lines, grepLines, store/load). All MCP server tools (tools.<server>__<tool>) live in run_code: discover via await tools.search(q) -> [{name,summary,...}] or tools.list(), then invoke tools.<name>(args).`
 
 	runCodeOnlyDescription = `Run plain ES2020 async JS in a persistent QuickJS workspace (no TS/Node/fs/require/fetch/import; top-level await/return and const/let/var/function survive turns & compaction; never bind reserved globals: tools, artifacts, workspace, phase, communicate, console, store, load, exit).
 APIs (pass intent on nested calls; call phase(name) at stage boundaries):
@@ -263,6 +263,7 @@ func (s *Session) buildCodeCatalog() *codemode.Catalog {
 		nameMap = prof.ToolNameMap()
 	}
 	resultTool := s.resultToolName()
+	mcpNamespaces := s.mcpToolNamespaces()
 	names := s.reg.Names()
 	entries := make([]codemode.CatalogEntry, 0, len(names))
 	for _, canonical := range names {
@@ -279,12 +280,47 @@ func (s *Session) buildCodeCatalog() *codemode.Catalog {
 			CanonicalName:  canonical,
 			WireName:       wireName,
 			NormalizedName: codemode.NormalizeToolName(wireName),
+			Namespace:      mcpNamespaces[canonical],
 			Summary:        regTool.Definition.Description,
 			ReadOnly:       regTool.ReadOnly,
 			Parameters:     params,
 		})
 	}
 	return codemode.NewCatalog(entries)
+}
+
+func (s *Session) mcpToolNamespaces() map[string]string {
+	out := map[string]string{}
+	if s == nil {
+		return out
+	}
+	if s.mcpMgr != nil {
+		for _, srv := range detailedStatusMCPServers(s) {
+			for _, toolName := range srv.Tools {
+				if srv.Name != "" {
+					out[toolName] = srv.Name
+				}
+			}
+		}
+	}
+	s.mu.Lock()
+	mcpTools := append([]llm.ToolDefinition(nil), s.mcpTools...)
+	s.mu.Unlock()
+	for _, td := range mcpTools {
+		if out[td.Name] != "" {
+			continue
+		}
+		if prefix, rest, ok := strings.Cut(td.Name, "__"); ok && prefix != "" {
+			if prefix == "mcp" {
+				if srv, _, ok2 := strings.Cut(rest, "__"); ok2 && srv != "" {
+					out[td.Name] = srv
+					continue
+				}
+			}
+			out[td.Name] = prefix
+		}
+	}
+	return out
 }
 
 func attachArtifactRefToStructuredValue(val any, artifactRef string) any {
@@ -445,7 +481,7 @@ func (h *sessionCodeBridgeHost) ArtifactOp(ctx context.Context, req codemode.Bri
 	hookArgs := map[string]any{
 		"transcript_ref": strings.TrimSpace(req.Ref),
 	}
-	if req.Op == "read" && req.OffsetBytes > 0 {
+	if (req.Op == "read" || req.Op == "search") && req.OffsetBytes > 0 {
 		hookArgs["offset_bytes"] = req.OffsetBytes
 	}
 	if req.Op == "search" {
@@ -466,20 +502,8 @@ func (h *sessionCodeBridgeHost) ArtifactOp(ctx context.Context, req codemode.Bri
 	if early, changed := s.runPreToolHooks(dispatchCtx, &call, prepareResult{Call: call}); early != nil {
 		return nil, &codemode.ArtifactHostError{Code: codeErrRejected, Message: early.Output}
 	} else if changed {
-		var updated map[string]any
-		if json.Unmarshal(call.Arguments, &updated) == nil {
-			if newRef, ok := updated["transcript_ref"].(string); ok {
-				req.Ref = strings.TrimSpace(newRef)
-			}
-			if newMatch, ok := updated["output_match"].(string); ok && req.Op == "search" {
-				req.Pattern = newMatch
-			}
-			if newOff := optionalIntArg(updated, "offset_bytes"); newOff != nil && req.Op == "read" {
-				req.OffsetBytes = int64(*newOff)
-			}
-			if newCtx := optionalIntArg(updated, "context_lines"); newCtx != nil && req.Op == "search" {
-				req.ContextLines = *newCtx
-			}
+		if err := applyArtifactHookUpdatedInput(&req, call.Arguments); err != nil {
+			return nil, &codemode.ArtifactHostError{Code: codeErrValidation, Message: err.Error()}
 		}
 	}
 
@@ -657,6 +681,12 @@ func (s *Session) execArtifactReadOp(ref string, req codemode.BridgeArtifactRequ
 		if req.Pattern == "" {
 			return nil, &codemode.ArtifactHostError{Code: codeErrValidation, Message: "invalid_request: pattern is required"}
 		}
+		if req.OffsetBytes < 0 || req.OffsetBytes > total {
+			return nil, &codemode.ArtifactHostError{
+				Code:    codeErrValidation,
+				Message: fmt.Sprintf("invalid_request: offsetBytes %d out of range [0,%d]", req.OffsetBytes, total),
+			}
+		}
 		pat := req.Pattern
 		if req.IgnoreCase {
 			pat = "(?i)" + pat
@@ -673,7 +703,7 @@ func (s *Session) execArtifactReadOp(ref string, req codemode.BridgeArtifactRequ
 			limit = maxArtifactSearchCap
 		}
 		ctxLines := min(max(req.ContextLines, 0), 10)
-		matches, truncated, err := searchArtifactLines(io.NewSectionReader(reader, 0, total), re, limit, ctxLines)
+		matches, truncated, err := searchArtifactLines(io.NewSectionReader(reader, 0, total), re, limit, ctxLines, req.OffsetBytes)
 		if err != nil {
 			return nil, &codemode.ArtifactHostError{Code: codeErrToolError, Message: err.Error()}
 		}
@@ -841,7 +871,77 @@ type artifactSearchMatch struct {
 	After      []string `json:"after,omitempty"`
 }
 
-func searchArtifactLines(r io.Reader, re *regexp.Regexp, limit, contextLines int) ([]artifactSearchMatch, bool, error) {
+func applyArtifactHookUpdatedInput(req *codemode.BridgeArtifactRequest, rawArgs json.RawMessage) error {
+	var updated map[string]any
+	if err := json.Unmarshal(rawArgs, &updated); err != nil {
+		return fmt.Errorf("invalid_request: invalid hook updatedInput JSON: %w", err)
+	}
+	parseNonNegInt64 := func(key string, v any) (int64, error) {
+		f, ok := v.(float64)
+		if !ok || f < 0 || f != float64(int64(f)) {
+			return 0, fmt.Errorf("invalid_request: %s must be a non-negative integer", key)
+		}
+		return int64(f), nil
+	}
+	for k, v := range updated {
+		if v == nil {
+			continue
+		}
+		switch k {
+		case "intent":
+			if _, ok := v.(string); !ok {
+				return errors.New("invalid_request: intent must be a string")
+			}
+		case "transcript_ref":
+			s, ok := v.(string)
+			if !ok {
+				return errors.New("invalid_request: transcript_ref must be a string")
+			}
+			req.Ref = strings.TrimSpace(s)
+		case "offset_bytes":
+			off, err := parseNonNegInt64(k, v)
+			if err != nil {
+				return err
+			}
+			if req.Op != "read" && req.Op != "search" {
+				if off != 0 {
+					return fmt.Errorf("invalid_request: offset_bytes rewrite cannot be honored by artifacts.%s", req.Op)
+				}
+				continue
+			}
+			req.OffsetBytes = off
+		case "output_match":
+			s, ok := v.(string)
+			if !ok {
+				return errors.New("invalid_request: output_match must be a string")
+			}
+			if req.Op != "search" {
+				if s != "" {
+					return fmt.Errorf("invalid_request: output_match rewrite cannot be honored by artifacts.%s", req.Op)
+				}
+				continue
+			}
+			req.Pattern = s
+		case "context_lines":
+			cl, err := parseNonNegInt64(k, v)
+			if err != nil {
+				return err
+			}
+			if req.Op != "search" {
+				if cl != 0 {
+					return fmt.Errorf("invalid_request: context_lines rewrite cannot be honored by artifacts.%s", req.Op)
+				}
+				continue
+			}
+			req.ContextLines = int(cl)
+		default:
+			return fmt.Errorf("invalid_request: hook updatedInput field %q cannot be honored by artifacts.%s", k, req.Op)
+		}
+	}
+	return nil
+}
+
+func searchArtifactLines(r io.Reader, re *regexp.Regexp, limit, contextLines int, startOffset int64) ([]artifactSearchMatch, bool, error) {
 	br := bufio.NewReaderSize(r, 32<<10)
 	matches := make([]artifactSearchMatch, 0)
 	var beforeRing []string
@@ -862,6 +962,25 @@ func searchArtifactLines(r io.Reader, re *regexp.Regexp, limit, contextLines int
 			lineNum++
 			lineStart := byteOffset
 			byteOffset += int64(len(raw))
+			if startOffset > 0 {
+				if byteOffset <= startOffset {
+					if errors.Is(err, io.EOF) {
+						break
+					}
+					continue
+				}
+				if lineStart < startOffset {
+					skip := int(startOffset - lineStart)
+					if skip >= len(raw) {
+						if errors.Is(err, io.EOF) {
+							break
+						}
+						continue
+					}
+					raw = raw[skip:]
+					lineStart = startOffset
+				}
+			}
 			fullText := strings.TrimSuffix(strings.TrimSuffix(raw, "\n"), "\r")
 			contextText := fullText
 			if len(contextText) > maxArtifactLineBytes {

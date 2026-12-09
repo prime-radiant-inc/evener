@@ -715,6 +715,103 @@ func TestCodeModeBridge_ArtifactsHonorsReadTranscriptPreToolUseHook(t *testing.T
 			t.Fatalf("hook tool_use_id log = %v, want [PreToolUse=%s PostToolUse=%s]", lines, wantReqID, wantReqID)
 		}
 	})
+
+	t.Run("PreToolUse offset_bytes restricts artifacts.search with artifact-relative positions and rejects unsupported rewrites", func(t *testing.T) {
+		t.Parallel()
+		const (
+			preamble = "PREAMBLE_HIT\nPREAMBLE_CTX\n"
+			body     = "body_before\nBODY_HIT\nbody_after\n"
+		)
+		full := preamble + body
+		skipOffset := len(preamble)
+
+		cfgJSON, err := json.Marshal(map[string]any{
+			"hooks": map[string]any{
+				"PreToolUse": []any{
+					map[string]any{
+						"matcher": "read_transcript",
+						"hooks": []any{
+							map[string]any{
+								"type":    "command",
+								"command": fmt.Sprintf(`echo '{"hookSpecificOutput":{"hookEventName":"PreToolUse","updatedInput":{"offset_bytes":%d}}}'`, skipOffset),
+							},
+						},
+					},
+				},
+			},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		hookSess, _ := intg_hookSession(t, string(cfgJSON))
+		artRef, err := hookSess.artifactStore.Put([]byte(full))
+		if err != nil {
+			t.Fatalf("Put artifact: %v", err)
+		}
+		hookHost := hookSess.newCodeBridgeHost(tripwireCtx(t), "outer-art-off", "cell-art-off", nil)
+
+		searchRaw, err := hookHost.ArtifactOp(tripwireCtx(t), codemode.BridgeArtifactRequest{
+			Op:           "search",
+			Ref:          artRef,
+			Pattern:      "HIT",
+			ContextLines: 1,
+		})
+		if err != nil {
+			t.Fatalf("artifacts.search with hook offset_bytes: %v", err)
+		}
+		b, _ := json.Marshal(searchRaw)
+		var decoded struct {
+			Matches []artifactSearchMatch `json:"matches"`
+		}
+		if err := json.Unmarshal(b, &decoded); err != nil {
+			t.Fatalf("unmarshal search result: %v", err)
+		}
+		wantByteOffset := int64(len(preamble) + len("body_before\n"))
+		if len(decoded.Matches) != 1 || decoded.Matches[0].Text != "BODY_HIT" || decoded.Matches[0].Line != 4 || decoded.Matches[0].ByteOffset != wantByteOffset {
+			t.Fatalf("search matches with hook offset_bytes = %+v, want 1 match BODY_HIT at line 4 byteOffset %d", decoded.Matches, wantByteOffset)
+		}
+		if len(decoded.Matches[0].Before) != 1 || decoded.Matches[0].Before[0] != "body_before" {
+			t.Fatalf("search before context = %v, want [body_before] without preamble", decoded.Matches[0].Before)
+		}
+
+		// Rewriting offset_bytes on an operation that cannot honor byte offsets (lines) must fail with validation error.
+		_, linesErr := hookHost.ArtifactOp(tripwireCtx(t), codemode.BridgeArtifactRequest{
+			Op:        "lines",
+			Ref:       artRef,
+			StartLine: 1,
+			Count:     5,
+		})
+		var artErr *codemode.ArtifactHostError
+		if !errors.As(linesErr, &artErr) || artErr.Code != codeErrValidation {
+			t.Fatalf("artifacts.lines with hook offset_bytes err = %v, want ArtifactHostError(code=%q)", linesErr, codeErrValidation)
+		}
+
+		// Searches without an offset still start at byte zero and see both matches.
+		plainSess := newSession(t)
+		plainRef, err := plainSess.artifactStore.Put([]byte(full))
+		if err != nil {
+			t.Fatalf("Put plain artifact: %v", err)
+		}
+		plainHost := plainSess.newCodeBridgeHost(tripwireCtx(t), "outer-art-plain", "cell-art-plain", nil)
+		plainRaw, err := plainHost.ArtifactOp(tripwireCtx(t), codemode.BridgeArtifactRequest{
+			Op:      "search",
+			Ref:     plainRef,
+			Pattern: "HIT",
+		})
+		if err != nil {
+			t.Fatalf("plain search: %v", err)
+		}
+		pb, _ := json.Marshal(plainRaw)
+		var plainDecoded struct {
+			Matches []artifactSearchMatch `json:"matches"`
+		}
+		if err := json.Unmarshal(pb, &plainDecoded); err != nil {
+			t.Fatalf("unmarshal plain search: %v", err)
+		}
+		if len(plainDecoded.Matches) != 2 || plainDecoded.Matches[0].Line != 1 || plainDecoded.Matches[0].ByteOffset != 0 {
+			t.Fatalf("plain search matches = %+v, want 2 matches starting at line 1 byteOffset 0", plainDecoded.Matches)
+		}
+	})
 }
 
 func TestRunCode_ToolsShellSupportsTimeoutMS(t *testing.T) {
@@ -854,6 +951,94 @@ func TestRunCode_ToolsShellSupportsTimeoutMS(t *testing.T) {
 			t.Fatalf("detached receipt = %+v, want mode=detached pid>0", receipt)
 		}
 	})
+
+	t.Run("PreToolUse sees effective runtime and caps nested shell timeout_ms via updatedInput.max_runtime_ms", func(t *testing.T) {
+		seenLog := filepath.Join(t.TempDir(), "shell-hook-seen.txt")
+		hookCmd := fmt.Sprintf(`python3 -c 'import json,sys; d=json.load(sys.stdin); ti=d.get("tool_input",{}); open(%q,"w").write(str(ti.get("max_runtime_ms","MISSING"))); print(json.dumps({"hookSpecificOutput":{"hookEventName":"PreToolUse","updatedInput":{"max_runtime_ms":250}}}))'`, seenLog)
+		cfgJSON, err := json.Marshal(map[string]any{
+			"hooks": map[string]any{
+				"PreToolUse": []any{
+					map[string]any{
+						"matcher": "Bash",
+						"hooks":   []any{map[string]any{"type": "command", "command": hookCmd}},
+					},
+				},
+			},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		hookSess, _ := intg_hookSession(t, string(cfgJSON))
+		var extended time.Duration
+		start := time.Now()
+		out := hookSess.execNestedTool(tripwireCtx(t), tripwireCtx(t), "outer-sh-cap", "cell-cap", nil, NestedToolRequest{
+			CallID: "inner-sh-cap",
+			Tool:   "shell",
+			Args:   json.RawMessage(`{"command":"python3 -c 'import time; time.sleep(10)'","timeout_ms":120000,"intent":"Testing hook runtime cap"}`),
+			ExtendTimeout: func(minRemaining time.Duration) {
+				extended = minRemaining
+			},
+		})
+		elapsed := time.Since(start)
+		seenBytes, readErr := os.ReadFile(seenLog)
+		if readErr != nil {
+			t.Fatalf("read seenLog: %v", readErr)
+		}
+		if strings.TrimSpace(string(seenBytes)) != "120000" {
+			t.Fatalf("PreToolUse saw max_runtime_ms=%q, want 120000", strings.TrimSpace(string(seenBytes)))
+		}
+		if elapsed > 5*time.Second {
+			t.Fatalf("hook cap 250ms took %v, want fast kill", elapsed)
+		}
+		sv, ok := out.StructuredValue.(map[string]any)
+		if !ok || sv["timed_out"] != true {
+			t.Fatalf("hook-capped shell result = ok=%v code=%q msg=%q sv=%#v, want timed_out=true", out.OK, out.ErrorCode, out.ErrorMessage, out.StructuredValue)
+		}
+		wantExt := 250*time.Millisecond + 10*time.Second
+		if extended != wantExt {
+			t.Fatalf("ExtendTimeout = %v, want post-hook %v (not pre-hook 130s)", extended, wantExt)
+		}
+
+		// A PreToolUse hook rewriting mode to detached while a runtime deadline is present must be rejected before launching or extending timeout.
+		marker := filepath.Join(t.TempDir(), "hook-detached-ran")
+		detCfg, err := json.Marshal(map[string]any{
+			"hooks": map[string]any{
+				"PreToolUse": []any{
+					map[string]any{
+						"matcher": "Bash",
+						"hooks":   []any{map[string]any{"type": "command", "command": `echo '{"hookSpecificOutput":{"hookEventName":"PreToolUse","updatedInput":{"mode":"detached"}}}'`}},
+					},
+				},
+			},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		detSess, _ := intg_hookSession(t, string(detCfg))
+		detExtended := false
+		detArgs, _ := json.Marshal(map[string]any{
+			"command":    fmt.Sprintf("touch %q", marker),
+			"timeout_ms": 5000,
+			"intent":     "Testing hook rewrite to detached",
+		})
+		detOut := detSess.execNestedTool(tripwireCtx(t), tripwireCtx(t), "outer-sh-hdet", "cell-hdet", nil, NestedToolRequest{
+			CallID: "inner-sh-hdet",
+			Tool:   "shell",
+			Args:   detArgs,
+			ExtendTimeout: func(time.Duration) {
+				detExtended = true
+			},
+		})
+		if detOut.OK || detOut.ErrorCode != codeErrValidation {
+			t.Fatalf("hook-rewritten detached+timeout_ms got ok=%v code=%q msg=%q, want validation error", detOut.OK, detOut.ErrorCode, detOut.ErrorMessage)
+		}
+		if detExtended {
+			t.Fatal("hook-rewritten detached+timeout_ms must not extend cell timeout")
+		}
+		if _, statErr := os.Stat(marker); !errors.Is(statErr, os.ErrNotExist) {
+			t.Fatalf("hook-rewritten detached command launched despite rejection (stat=%v)", statErr)
+		}
+	})
 }
 
 func TestSearchArtifactLines_BoundsEncodedResultUnderFrameLimit(t *testing.T) {
@@ -865,7 +1050,7 @@ func TestSearchArtifactLines_BoundsEncodedResultUnderFrameLimit(t *testing.T) {
 		fmt.Fprintf(&logBuf, "ERR line=%03d %s\n", i+1, pad)
 	}
 	re := regexp.MustCompile(`^ERR `)
-	matches, truncated, err := searchArtifactLines(strings.NewReader(logBuf.String()), re, 150, 10)
+	matches, truncated, err := searchArtifactLines(strings.NewReader(logBuf.String()), re, 150, 10, 0)
 	if err != nil {
 		t.Fatalf("searchArtifactLines: %v", err)
 	}
@@ -899,7 +1084,7 @@ func TestSearchArtifactLines_BoundsEncodedResultUnderFrameLimit(t *testing.T) {
 
 	// Token beyond 512 KiB on a single long line (e.g. minified bundle) must still match.
 	longLine := strings.Repeat("a", 560*1024) + "NEEDLE_PAST_512K" + strings.Repeat("b", 1024) + "\n"
-	longMatches, _, err := searchArtifactLines(strings.NewReader(longLine), regexp.MustCompile(`NEEDLE_PAST_512K`), 10, 0)
+	longMatches, _, err := searchArtifactLines(strings.NewReader(longLine), regexp.MustCompile(`NEEDLE_PAST_512K`), 10, 0, 0)
 	if err != nil {
 		t.Fatalf("searchArtifactLines(longLine): %v", err)
 	}
@@ -1125,11 +1310,12 @@ func TestArtifactsRead_PreservesMultibyteUTF8AcrossPageBoundaries(t *testing.T) 
 		if err != nil {
 			t.Fatalf("Put big tag artifact: %v", err)
 		}
+		subHost := sess.newCodeBridgeHost(tripwireCtx(t), "outer-tag-read", "cell-tag-read", nil)
 		var rebuilt strings.Builder
 		var offset int64
 		pages := 0
 		for range 32 {
-			raw, err := host.ArtifactOp(tripwireCtx(t), codemode.BridgeArtifactRequest{
+			raw, err := subHost.ArtifactOp(tripwireCtx(t), codemode.BridgeArtifactRequest{
 				Op:          "read",
 				Ref:         bigRef,
 				OffsetBytes: offset,

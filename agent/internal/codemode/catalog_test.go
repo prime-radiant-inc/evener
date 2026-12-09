@@ -104,6 +104,27 @@ func TestCatalog_SearchAndDescribeDTS(t *testing.T) {
 				t.Fatalf("namespace=github returned non-github match: %+v", m)
 			}
 		}
+
+		// MCP server namespace "job" must not match built-in job_* tools or let them consume limit slots.
+		jobCat := NewCatalog([]CatalogEntry{
+			{CanonicalName: "job_list", WireName: "job_list", NormalizedName: "job_list", Summary: "List jobs"},
+			{CanonicalName: "job_status", WireName: "job_status", NormalizedName: "job_status", Summary: "Inspect job status"},
+			{CanonicalName: "job_stop", WireName: "job_stop", NormalizedName: "job_stop", Summary: "Stop a job"},
+			{CanonicalName: "job__submit", WireName: "job__submit", NormalizedName: "job__submit", Namespace: "job", Summary: "Submit MCP job"},
+			{CanonicalName: "job__inspect", WireName: "job__inspect", NormalizedName: "job__inspect", Namespace: "job", Summary: "Inspect MCP job"},
+		})
+		jobNS := jobCat.Search("", 5, "job")
+		if len(jobNS) != 2 || jobNS[0].Name != "job__inspect" || jobNS[1].Name != "job__submit" {
+			t.Fatalf("Search('', 5, 'job') = %+v, want only MCP server 'job' tools", jobNS)
+		}
+		if got := jobCat.Search("list", 2, "job"); len(got) != 0 {
+			t.Fatalf("Search('list', 2, 'job') = %+v, want no built-in job_list match under namespace 'job'", got)
+		}
+		// Unfiltered discovery still finds both built-ins and MCP tools.
+		unfiltered := jobCat.Search("job", 10, "")
+		if len(unfiltered) < 5 {
+			t.Fatalf("unfiltered Search('job') returned %d items, want all 5", len(unfiltered))
+		}
 	})
 
 	t.Run("describe renders deterministic .d.ts and enforces 16 KiB cap", func(t *testing.T) {
