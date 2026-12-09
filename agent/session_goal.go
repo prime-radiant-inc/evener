@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/internal/goal"
@@ -272,10 +273,21 @@ type prefetchedGoalEval struct {
 	valid   bool
 }
 
+type goalIdentity struct {
+	objective string
+	createdAt time.Time
+	valid     bool
+}
+
+func (id goalIdentity) matches(eval goal.EvalState) bool {
+	return !id.valid || (id.objective == eval.Objective && id.createdAt.Equal(eval.CreatedAt))
+}
+
 type continuationEvalState struct {
 	active     bool
 	progressed bool
 	loopBefore int
+	goalID     goalIdentity
 }
 
 func (s *Session) takePrefetchedGoalEval() prefetchedGoalEval {
@@ -284,6 +296,14 @@ func (s *Session) takePrefetchedGoalEval() prefetchedGoalEval {
 	p := s.prefetchedGoalEval
 	s.prefetchedGoalEval = prefetchedGoalEval{}
 	return p
+}
+
+func (s *Session) takeContinuationGoalIdentity() goalIdentity {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	id := s.contGoalIdentity
+	s.contGoalIdentity = goalIdentity{}
+	return id
 }
 
 // runPendingContinuationProgressEval runs any due cheap-model progress
@@ -304,7 +324,7 @@ func (s *Session) runPendingContinuationProgressEval(ctx context.Context) error 
 	loopDetected := s.loopDetectionCount > st.loopBefore
 	s.mu.Unlock()
 
-	eval, cancelErr := s.prefetchGoalProgressEvaluation(ctx, st.progressed, loopDetected)
+	eval, cancelErr := s.prefetchGoalProgressEvaluation(ctx, st, loopDetected)
 	if cancelErr != nil {
 		return cancelErr
 	}
@@ -322,7 +342,7 @@ func (s *Session) runPendingContinuationProgressEval(ctx context.Context) error 
 // and drain selection sees follow-ups queued while it ran). Returns a non-nil
 // error only when ctx was canceled so the caller routes through the existing
 // Stop/interrupt path without applying a verdict.
-func (s *Session) prefetchGoalProgressEvaluation(ctx context.Context, progressed, loopDetected bool) (prefetchedGoalEval, error) {
+func (s *Session) prefetchGoalProgressEvaluation(ctx context.Context, st continuationEvalState, loopDetected bool) (prefetchedGoalEval, error) {
 	awaiting, awaitingAnswer := s.awaitingDrainGates()
 	if awaiting || awaitingAnswer || s.hookStoppedTheInput() || s.steeringParkedNow() {
 		return prefetchedGoalEval{}, nil
@@ -331,11 +351,11 @@ func (s *Session) prefetchGoalProgressEvaluation(ctx context.Context, progressed
 	quietYield := s.quietBoundaryLocked()
 	wired := s.kickFunc != nil && s.notifyFunc != nil
 	s.mu.Unlock()
-	if wired && (!progressed || quietYield) && s.hasWakePendingDependents() {
+	if wired && (!st.progressed || quietYield) && s.hasWakePendingDependents() {
 		return prefetchedGoalEval{}, nil
 	}
-	evalState, shouldEval := s.getOrCreateGoalStore().WillEvaluateAfterContinuation(progressed, loopDetected)
-	if !shouldEval {
+	evalState, shouldEval := s.getOrCreateGoalStore().WillEvaluateAfterContinuation(st.progressed, loopDetected)
+	if !shouldEval || !st.goalID.matches(evalState) {
 		return prefetchedGoalEval{}, nil
 	}
 	verdict, evalErr := s.evaluateGoalProgress(ctx, evalState, loopDetected)
@@ -392,6 +412,7 @@ func (s *Session) armGoalContinuation(progressed, wasContinuation bool) (string,
 		}
 	}
 	prefetched := s.takePrefetchedGoalEval()
+	admittedGoalID := s.takeContinuationGoalIdentity()
 
 	s.goalUpdateMu.Lock()
 	store := s.getOrCreateGoalStore()
@@ -428,6 +449,13 @@ func (s *Session) armGoalContinuation(progressed, wasContinuation bool) (string,
 		// streak or the iteration count — only the goal's own continuation turns
 		// count toward those (/par #4).
 		return goal.Render(snap.Objective), true
+	}
+	if curBeforeFold, okBeforeFold := store.EvaluationSnapshot(); okBeforeFold && !admittedGoalID.matches(curBeforeFold) {
+		// The goal was replaced while this continuation was running: do not fold
+		// the old goal's turn or apply any stale verdict into the new goal — let
+		// the drain start the new objective with fresh counters.
+		s.goalUpdateMu.Unlock()
+		return goal.Render(curBeforeFold.Objective), true
 	}
 	snap, stillActive := store.RecordContinuation(progressed, s.sclock().Now())
 	s.emitGoalUpdated(snap)

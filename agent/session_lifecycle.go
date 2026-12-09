@@ -1324,6 +1324,7 @@ func (s *Session) processOneInput(ctx context.Context, input string, images []Im
 	updated := s.comm.updated
 	s.comm = communicateResult{}
 	s.prefetchedGoalEval = prefetchedGoalEval{}
+	s.contGoalIdentity = goalIdentity{}
 	s.contEval = continuationEvalState{
 		active:     kind == EntryContinuation,
 		loopBefore: s.loopDetectionCount,
@@ -2694,8 +2695,15 @@ func (s *Session) acceptContinuationInput(_ context.Context, input, stableTurnID
 	// so emitting the whole ~2.5KB prompt floods the thread every iteration (/par B6).
 	// The model still receives the full prompt via the steering turn below.
 	marker := goalContinuationMarker
-	if snap, ok := s.getOrCreateGoalStore().Snapshot(); ok && snap.Objective != "" {
-		marker = "Continuing toward: " + snap.Objective
+	if eval, ok := s.getOrCreateGoalStore().EvaluationSnapshot(); ok {
+		if eval.Objective != "" {
+			marker = "Continuing toward: " + eval.Objective
+		}
+		id := goalIdentity{objective: eval.Objective, createdAt: eval.CreatedAt, valid: true}
+		s.mu.Lock()
+		s.contEval.goalID = id
+		s.contGoalIdentity = id
+		s.mu.Unlock()
 	}
 	turn := schema.NewTurn(schema.TurnSteering, llm.User(input))
 	turn.GoalContinuation = &schema.GoalContinuationInfo{Text: marker}

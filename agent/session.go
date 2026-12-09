@@ -1375,6 +1375,7 @@ type Session struct {
 	// finishProcessingAtBoundary. Guarded by s.mu.
 	prefetchedGoalEval prefetchedGoalEval
 	contEval           continuationEvalState
+	contGoalIdentity   goalIdentity
 	// kickFunc, when set via SetKickFunc, lets an idle SetGoal start the goal
 	// loop immediately by feeding the first continuation prompt back into the
 	// serve loop's input channel. It is a callback because the agent module must

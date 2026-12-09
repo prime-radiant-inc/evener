@@ -463,6 +463,51 @@ func TestBuildGoalProgressPromptStructureAndBounds(t *testing.T) {
 	if !strings.Contains(renderedShell, "[error status=failed]") {
 		t.Fatalf("shell tool failure lost error distinction, got:\n%s", renderedShell)
 	}
+
+	// An async delegate report recorded as TurnSteering between a foreground
+	// shell TurnAssistant call and its TurnToolResults must preserve BOTH the
+	// delegate report and the complete shell exchange (including exit_code),
+	// even when the tail cutoff lands on the interleaved steering or result.
+	interleavedDelegate := []schema.Turn{
+		{Kind: schema.TurnUserInput, Message: llm.User("verify while delegate runs")},
+		{
+			Kind: schema.TurnAssistant,
+			Message: llm.Message{
+				Role: llm.RoleAssistant,
+				Content: []llm.ContentPart{{
+					Kind:     llm.ContentToolCall,
+					ToolCall: &llm.ToolCallData{ID: "fg_sh", Name: "shell", Arguments: json.RawMessage(`{"command":"go test ./pkg"}`)},
+				}},
+			},
+		},
+		{Kind: schema.TurnSteering, Message: llm.User("delegate_report_sentinel_55")},
+		{
+			Kind: schema.TurnToolResults,
+			Message: llm.Message{
+				Role: llm.RoleTool,
+				Content: []llm.ContentPart{{
+					Kind: llm.ContentToolResult,
+					ToolResult: &llm.ToolResultData{
+						ToolCallID: "fg_sh",
+						Name:       "shell",
+						Content:    "pkg_test_failed_sentinel_55",
+						IsError:    false,
+						ToolState:  json.RawMessage(`{"type":"shell","status":"command_exited_nonzero","exit_code":2}`),
+					},
+				}},
+			},
+		},
+	}
+	slicedInterleaved := sliceGoalProgressHistoryTail(interleavedDelegate, 2)
+	if slicedInterleaved[0].Kind != schema.TurnAssistant {
+		t.Fatalf("tail cutoff on interleaved steering started at %q, want TurnAssistant", slicedInterleaved[0].Kind)
+	}
+	renderedInterleaved := renderGoalProgressHistory(slicedInterleaved, goalProgressMaxTranscriptBytes)
+	for _, want := range []string{"go test ./pkg", "exit_code=2", "pkg_test_failed_sentinel_55", "delegate_report_sentinel_55"} {
+		if !strings.Contains(renderedInterleaved, want) {
+			t.Fatalf("interleaved delegate report prompt missing %q, got:\n%s", want, renderedInterleaved)
+		}
+	}
 }
 
 func TestEvaluateGoalProgressWireContractAndLockFreedom(t *testing.T) {
@@ -916,6 +961,62 @@ func TestGoalProgressClassifier_WaitingAndConcurrentRetarget(t *testing.T) {
 		}
 		if _, due := store.WillEvaluateAfterContinuation(false, false); !due {
 			t.Fatal("skipped drain gate must leave evaluation due for the next interruptible continuation")
+		}
+	})
+
+	t.Run("mid-continuation goal retarget skips evaluation and folding for old continuation", func(t *testing.T) {
+		t.Parallel()
+		workDir := t.TempDir()
+		target := filepath.Join(workDir, "retarget_loop.txt")
+		if err := os.WriteFile(target, []byte("same"), 0o644); err != nil {
+			t.Fatalf("write fixture: %v", err)
+		}
+		var sess *Session
+		var retargetOnce sync.Once
+		// Turn 1 (admitted for Goal A): triggers intra-turn loop detection (4x
+		// identical read_file), then replaces the goal with Goal B mid-turn
+		// before calling communicate. Turn 2 runs Goal B cleanly to completion.
+		mainSteps := []func(llm.Request) llm.Response{
+			func(llm.Request) llm.Response { return agenttest.ToolCallResponse(goalReadFileCall("r1", target)) },
+			func(llm.Request) llm.Response { return agenttest.ToolCallResponse(goalReadFileCall("r2", target)) },
+			func(llm.Request) llm.Response { return agenttest.ToolCallResponse(goalReadFileCall("r3", target)) },
+			func(llm.Request) llm.Response {
+				retargetOnce.Do(func() {
+					_, _ = sess.SetGoal(context.Background(), "replacement objective B")
+				})
+				return agenttest.ToolCallResponse(goalReadFileCall("r4", target))
+			},
+			func(llm.Request) llm.Response {
+				return agenttest.ToolCallResponse(communicateCall("c1", "finished old turn"))
+			},
+			func(llm.Request) llm.Response { return agenttest.ToolCallResponse(updateGoalCall("ug1", "complete")) },
+			func(llm.Request) llm.Response {
+				return agenttest.ToolCallResponse(communicateCall("c2", "finished new goal"))
+			},
+		}
+		evalSteps := []func(llm.Request) llm.Response{
+			func(llm.Request) llm.Response {
+				t.Errorf("classifier must not evaluate Goal A's loop against replacement Goal B")
+				return goalEvalResponse(goal.ProgressStalled, "wrongly stalled Goal B", "fix", "wrong_stall")
+			},
+		}
+		enableLoop := true
+		var evalAdapter *goalEvalDispatchAdapter
+		sess, evalAdapter = newGoalClassifierSession(t, mainSteps, evalSteps, withDir(workDir), withConfig(SessionConfig{
+			EnableLoopDetection: &enableLoop,
+			LoopDetectionWindow: 4,
+		}))
+		sess.getOrCreateGoalStore().Set("original objective A", time.Now())
+
+		if _, err := sess.ProcessInputKind(tripwireCtx(t), "continue", nil, EntryContinuation); err != nil {
+			t.Fatalf("ProcessInputKind: %v", err)
+		}
+		if got := len(evalAdapter.Requests()); got != 0 {
+			t.Fatalf("classifier calls after mid-continuation retarget = %d, want 0", got)
+		}
+		snap := goalSnapshot(t, sess)
+		if snap.Status != goal.StatusComplete || snap.Objective != "replacement objective B" || snap.Iterations != 0 {
+			t.Fatalf("replacement goal = %+v, want complete replacement objective B with fresh Iterations=0", snap)
 		}
 	})
 }

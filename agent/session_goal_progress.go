@@ -177,12 +177,18 @@ func buildGoalProgressPrompt(eval goal.EvalState, rt goalProgressRuntimeState, h
 func sliceGoalProgressHistoryTail(history []schema.Turn, maxTurns int) []schema.Turn {
 	start := max(0, len(history)-maxTurns)
 	first := start
-	for first < len(history) && isGoalProgressTransparentTurn(history[first].Kind) {
+	for first < len(history) && (isGoalProgressTransparentTurn(history[first].Kind) || history[first].Kind == schema.TurnSteering) {
 		first++
 	}
 	if first < len(history) && isToolResultTurnKind(history[first].Kind) {
-		if prev := prevNonTransparentTurnIndex(history, first); prev >= 0 && history[prev].Kind == schema.TurnAssistant {
-			start = prev
+		for prev := first - 1; prev >= 0; prev-- {
+			if isGoalProgressTransparentTurn(history[prev].Kind) || history[prev].Kind == schema.TurnSteering {
+				continue
+			}
+			if history[prev].Kind == schema.TurnAssistant {
+				start = prev
+			}
+			break
 		}
 	}
 	return append([]schema.Turn(nil), history[start:]...)
@@ -206,40 +212,87 @@ func isGoalProgressTransparentTurn(kind schema.TurnKind) bool {
 	}
 }
 
-func prevNonTransparentTurnIndex(history []schema.Turn, idx int) int {
-	for i := idx - 1; i >= 0; i-- {
-		if !isGoalProgressTransparentTurn(history[i].Kind) {
-			return i
+// orderGoalProgressTurns mirrors expandHistory's deferredSteering rule
+// (agent/session_model_call.go): drops transparent records and moves any
+// TurnSteering recorded while a tool round was in flight (such as an async
+// delegate report arriving during a foreground shell command) immediately after
+// the matching tool result so call/result pairs stay adjacent and both the
+// tool result and the interleaved steering remain visible.
+func orderGoalProgressTurns(turns []schema.Turn) []schema.Turn {
+	out := make([]schema.Turn, 0, len(turns))
+	var pendingToolCalls map[string]struct{}
+	var deferredSteering []schema.Turn
+
+	flushDeferred := func() {
+		out = append(out, deferredSteering...)
+		deferredSteering = nil
+	}
+
+	for _, t := range turns {
+		if isGoalProgressTransparentTurn(t.Kind) {
+			continue
+		}
+		switch t.Kind {
+		case schema.TurnAssistant:
+			flushDeferred()
+			pendingToolCalls = nil
+			for _, p := range t.Message.Content {
+				if p.Kind == llm.ContentToolCall && p.ToolCall != nil && p.ToolCall.ID != "" {
+					if pendingToolCalls == nil {
+						pendingToolCalls = make(map[string]struct{})
+					}
+					pendingToolCalls[p.ToolCall.ID] = struct{}{}
+				}
+			}
+			out = append(out, t)
+		case schema.TurnSteering:
+			if len(pendingToolCalls) > 0 {
+				deferredSteering = append(deferredSteering, t)
+			} else {
+				out = append(out, t)
+			}
+		case schema.TurnToolResults, schema.TurnTool:
+			out = append(out, t)
+			for _, p := range t.Message.Content {
+				if p.Kind == llm.ContentToolResult && p.ToolResult != nil {
+					delete(pendingToolCalls, p.ToolResult.ToolCallID)
+				}
+			}
+			if len(pendingToolCalls) == 0 {
+				flushDeferred()
+			}
+		default:
+			flushDeferred()
+			pendingToolCalls = nil
+			out = append(out, t)
 		}
 	}
-	return -1
+	flushDeferred()
+	return out
 }
 
-// renderGoalProgressHistory walks history backward from newest to oldest,
-// formatting each TurnAssistant paired with its following TurnToolResults or
-// TurnTool (skipping transparent records like TurnHookCompleted in between) as
-// one indivisible group until maxBytes is reached. Any orphaned tool result
+// renderGoalProgressHistory normalizes interleaved steering after tool results
+// and walks history backward from newest to oldest, formatting each
+// TurnAssistant paired with its following TurnToolResults or TurnTool as one
+// indivisible group until maxBytes is reached. Any orphaned tool result
 // without a preceding assistant turn is omitted so the evaluator never sees
 // tool output detached from its call.
 func renderGoalProgressHistory(history []schema.Turn, maxBytes int) string {
+	ordered := orderGoalProgressTurns(history)
 	var kept []string
 	used := 0
-	for i := len(history) - 1; i >= 0; i-- {
-		if isGoalProgressTransparentTurn(history[i].Kind) {
-			continue
-		}
+	for i := len(ordered) - 1; i >= 0; i-- {
 		var entry string
-		if isToolResultTurnKind(history[i].Kind) {
-			prev := prevNonTransparentTurnIndex(history, i)
-			if prev < 0 || history[prev].Kind != schema.TurnAssistant {
+		if isToolResultTurnKind(ordered[i].Kind) {
+			if i == 0 || ordered[i-1].Kind != schema.TurnAssistant {
 				continue
 			}
-			a := formatGoalProgressTurn(history[prev])
-			r := formatGoalProgressTurn(history[i])
-			i = prev
+			a := formatGoalProgressTurn(ordered[i-1])
+			r := formatGoalProgressTurn(ordered[i])
+			i--
 			entry = strings.TrimSpace(a + "\n" + r)
 		} else {
-			entry = formatGoalProgressTurn(history[i])
+			entry = formatGoalProgressTurn(ordered[i])
 		}
 		if entry == "" {
 			continue
