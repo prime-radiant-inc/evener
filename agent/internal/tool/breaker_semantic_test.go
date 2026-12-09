@@ -178,10 +178,10 @@ func TestBreakerDispatch_SuccessClearsOnlyMatchingRun(t *testing.T) {
 		t.Fatalf("setup invocations = %d, want 5", fake.calls)
 	}
 
-	if streak, _, _ := r.breaker.check(newDispatchKey("read_transcript", []byte(`{"transcript_ref":"job:job_a"}`), nil)); streak != 1 {
+	if streak, _, _ := r.breaker.check(dispatchKeyFor("read_transcript", []byte(`{"transcript_ref":"job:job_a"}`), nil)); streak != 1 {
 		t.Fatalf("A's run after its own success = %d, want 1", streak)
 	}
-	if streak, _, _ := r.breaker.check(newDispatchKey("read_transcript", []byte(`{"transcript_ref":"job:job_b"}`), nil)); streak != 2 {
+	if streak, _, _ := r.breaker.check(dispatchKeyFor("read_transcript", []byte(`{"transcript_ref":"job:job_b"}`), nil)); streak != 2 {
 		t.Fatalf("B's run was altered by A's success: streak = %d, want 2", streak)
 	}
 
@@ -231,7 +231,7 @@ func TestBreakerDispatch_BypassStillExecutesSemanticallyParkedCall(t *testing.T)
 }
 
 func fp(name, args string) string {
-	return failureFingerprint(name, []byte(args), nil)
+	return failureFingerprint(name, []byte(args), parseArguments([]byte(args)), nil)
 }
 
 func TestFailureFingerprint_KeyOrderWhitespaceAndIntentAreEquivalent(t *testing.T) {
@@ -294,7 +294,9 @@ func TestFailureFingerprint_ToolNormalizerFoldsWhatItRemoves(t *testing.T) {
 		}
 		return out, nil
 	}
-	nfp := func(args string) string { return failureFingerprint("t", []byte(args), dropEmptyNote) }
+	nfp := func(args string) string {
+		return failureFingerprint("t", []byte(args), parseArguments([]byte(args)), dropEmptyNote)
+	}
 	if nfp(`{"count":1,"note":""}`) != nfp(`{"count":1}`) {
 		t.Error("a field the normalizer removes must fingerprint as omitted")
 	}
@@ -450,7 +452,7 @@ func TestFailureFingerprint_UnparseableArgumentsFallBackToExact(t *testing.T) {
 		`{"a":1}{"b":2}`,
 		`not json`,
 	} {
-		if got, want := failureFingerprint("t", []byte(args), nil), exactSignature("t", []byte(args)); got != want {
+		if got, want := failureFingerprint("t", []byte(args), parseArguments([]byte(args)), nil), exactSignature("t", []byte(args)); got != want {
 			t.Errorf("fallback fingerprint(%s) = %q, want exact %q", args, got, want)
 		}
 	}
@@ -537,7 +539,7 @@ func TestBreakerDispatch_SuccessFloodDoesNotEvictPendingFailureRun(t *testing.T)
 	if churn.calls != maxFailureLedgerEntries+1 {
 		t.Fatalf("churn invocations = %d, want %d", churn.calls, maxFailureLedgerEntries+1)
 	}
-	if streak, _, _ := r.breaker.check(newDispatchKey("flaky", []byte(`{"target":"a"}`), nil)); streak != 1 {
+	if streak, _, _ := r.breaker.check(dispatchKeyFor("flaky", []byte(`{"target":"a"}`), nil)); streak != 1 {
 		t.Fatalf("pending failure run was evicted by successful traffic: streak = %d, want 1", streak)
 	}
 
