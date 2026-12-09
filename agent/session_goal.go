@@ -350,7 +350,9 @@ func (s *Session) runPendingContinuationProgressEval(ctx context.Context) error 
 // Stop/interrupt path without applying a verdict.
 func (s *Session) prefetchGoalProgressEvaluation(ctx context.Context, st continuationEvalState, loopDetected bool) (prefetchedGoalEval, error) {
 	awaiting, awaitingAnswer := s.awaitingDrainGates()
-	if awaiting || awaitingAnswer || s.hookStoppedTheInput() || s.stopHookReplacedReplyNow() || s.steeringParkedNow() {
+	hasPendingUserWork := s.pendingQueueDepth() > 0 ||
+		((s.clientMutations == nil || !s.clientMutations.queueHeld()) && s.hasPendingUserSteering())
+	if awaiting || awaitingAnswer || s.hookStoppedTheInput() || s.stopHookReplacedReplyNow() || s.steeringParkedNow() || hasPendingUserWork {
 		return prefetchedGoalEval{}, nil
 	}
 	s.mu.Lock()

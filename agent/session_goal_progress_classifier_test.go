@@ -534,6 +534,15 @@ func TestBuildGoalProgressPromptStructureAndBounds(t *testing.T) {
 	if len(renderedTiny) > 140 || !strings.Contains(renderedTiny, "TOOL_CALL") || !strings.Contains(renderedTiny, "TOOL_RESULT") {
 		t.Fatalf("tiny budget must retain both call and result within 140 bytes, got (%d bytes):\n%s", len(renderedTiny), renderedTiny)
 	}
+
+	// Long pasted work plans (>4 KiB) must keep the full objective unclipped so
+	// verification requirements near the end stay visible within the combined budget.
+	longPlan := strings.Repeat("step details line\n", 300) + "FINAL_VERIFICATION_STEP_SENTINEL_88"
+	longPlanEval := goal.EvalState{Objective: longPlan, Iterations: 3, NoProgressStreak: 3}
+	longPlanPrompt := buildGoalProgressPrompt(longPlanEval, rt, history, false)
+	if !strings.Contains(longPlanPrompt, "FINAL_VERIFICATION_STEP_SENTINEL_88") {
+		t.Fatalf("long pasted objective (>4 KiB) was clipped before tail verification requirement")
+	}
 }
 
 func TestEvaluateGoalProgressWireContractAndLockFreedom(t *testing.T) {
@@ -576,6 +585,21 @@ func TestEvaluateGoalProgressWireContractAndLockFreedom(t *testing.T) {
 	}
 	if len(gotReq.Messages) != 2 || gotReq.Messages[0].Role != llm.RoleSystem || gotReq.Messages[1].Role != llm.RoleUser {
 		t.Fatalf("messages = %d roles=[...], want System + single flattened User", len(gotReq.Messages))
+	}
+
+	// An objective exceeding goalProgressMaxObjectiveBytes must fail open as
+	// uncertain without calling the classifier on a clipped objective.
+	oversizedEval := eval
+	oversizedEval.Objective = strings.Repeat("oversized plan ", 2000) + "TAIL_REQ"
+	oversizedVerdict, err := sess.evaluateGoalProgress(context.Background(), oversizedEval, false)
+	if err != nil {
+		t.Fatalf("evaluateGoalProgress(oversized): %v", err)
+	}
+	if oversizedVerdict.Status != goal.ProgressUncertain {
+		t.Fatalf("oversized objective verdict = %q, want %q", oversizedVerdict.Status, goal.ProgressUncertain)
+	}
+	if len(evalAdapter.Requests()) != 1 {
+		t.Fatalf("oversized objective must not invoke classifier; requests = %d, want 1", len(evalAdapter.Requests()))
 	}
 }
 
@@ -1532,6 +1556,58 @@ func TestGoalProgressClassifier_InterruptibleAndRespectsQueuedFollowUp(t *testin
 		}
 		if got := len(evalAdapter.Requests()); got != 1 {
 			t.Fatalf("total classifier calls = %d, want 1 (deferred to next eligible continuation)", got)
+		}
+	})
+
+	t.Run("queued follow-up already pending at continuation boundary skips classifier", func(t *testing.T) {
+		t.Parallel()
+		var sess *Session
+		var evalAdapter *goalEvalDispatchAdapter
+		var evalCountAtFollowUp int
+		mainSteps := []func(llm.Request) llm.Response{
+			// Continuation 3 (due for eval): user queues a follow-up before the turn ends.
+			func(llm.Request) llm.Response {
+				if err := sess.Enqueue(context.Background(), "user_followup_before_boundary"); err != nil {
+					t.Errorf("Enqueue: %v", err)
+				}
+				return agenttest.ToolCallResponse(communicateCall("c_q1", "finishing cont 3"))
+			},
+			// Queued user follow-up runs immediately without waiting on a discarded classifier call.
+			func(llm.Request) llm.Response {
+				evalCountAtFollowUp = len(evalAdapter.Requests())
+				return agenttest.ToolCallResponse(communicateCall("c_q2", "answered follow-up"))
+			},
+			// Continuation 4: runs after follow-up and triggers the still-due progress check.
+			func(llm.Request) llm.Response {
+				return agenttest.ToolCallResponse(communicateCall("c_q3", "cont 4"))
+			},
+			// Continuation 5: completes the goal.
+			func(llm.Request) llm.Response {
+				return agenttest.ToolCallResponse(updateGoalCall("q_done", "complete"))
+			},
+			func(llm.Request) llm.Response {
+				return agenttest.ToolCallResponse(communicateCall("c_q4", "done"))
+			},
+		}
+		evalSteps := []func(llm.Request) llm.Response{
+			func(llm.Request) llm.Response {
+				return goalEvalResponse(goal.ProgressProgressing, "progressing after follow-up", "", "")
+			},
+		}
+		sess, evalAdapter = newGoalClassifierSession(t, mainSteps, evalSteps)
+		store := sess.getOrCreateGoalStore()
+		store.Set("queued followup skip goal", time.Now())
+		store.RecordContinuation(false, time.Now())
+		store.RecordContinuation(false, time.Now())
+
+		if _, err := sess.ProcessInputKind(tripwireCtx(t), "continue", nil, EntryContinuation); err != nil {
+			t.Fatalf("ProcessInputKind: %v", err)
+		}
+		if evalCountAtFollowUp != 0 {
+			t.Fatalf("classifier ran %d time(s) despite queued user follow-up at boundary, want 0", evalCountAtFollowUp)
+		}
+		if got := len(evalAdapter.Requests()); got != 1 {
+			t.Fatalf("total classifier calls = %d, want 1 (deferred to continuation after follow-up)", got)
 		}
 	})
 }

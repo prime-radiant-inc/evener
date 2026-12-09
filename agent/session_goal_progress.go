@@ -20,7 +20,8 @@ import (
 
 const (
 	goalProgressEvalTimeout           = 15 * time.Second
-	goalProgressMaxObjectiveBytes     = 4 * 1024
+	goalProgressMaxObjectiveBytes     = 16 * 1024
+	goalProgressMaxContextBytes       = 28 * 1024
 	goalProgressMaxTranscriptBytes    = 24 * 1024
 	goalProgressMaxToolArgsRunes      = 400
 	goalProgressMaxToolOutputRunes    = 600
@@ -101,6 +102,11 @@ func (s *Session) goalProgressRuntimeSnapshot() goalProgressRuntimeState {
 }
 
 func (s *Session) evaluateGoalProgress(ctx context.Context, eval goal.EvalState, loopDetected bool) (goal.ProgressVerdict, error) {
+	if len(strings.TrimSpace(eval.Objective)) > goalProgressMaxObjectiveBytes {
+		// Never evaluate or apply a stall verdict from a clipped objective:
+		// fail open so oversized pasted plans keep running without false stalls.
+		return goal.ProgressVerdict{Status: goal.ProgressUncertain}, nil
+	}
 	if s.cheap == nil {
 		return goal.ProgressVerdict{}, errors.New("goal progress evaluator: cheap caller unavailable")
 	}
@@ -167,10 +173,13 @@ func buildGoalProgressPrompt(eval goal.EvalState, rt goalProgressRuntimeState, h
 		b.WriteString("prior_stall_intervention: none\n")
 	}
 
+	obj := strings.TrimSpace(eval.Objective)
+	transcriptBudget := min(goalProgressMaxTranscriptBytes, max(0, goalProgressMaxContextBytes-len(obj)))
+
 	b.WriteString("\n<objective>\n")
-	b.WriteString(html.EscapeString(runetrim.Cut(strings.TrimSpace(eval.Objective), goalProgressMaxObjectiveBytes)))
+	b.WriteString(html.EscapeString(obj))
 	b.WriteString("\n</objective>\n\n<recent_turns>\n")
-	b.WriteString(html.EscapeString(renderGoalProgressHistory(history, goalProgressMaxTranscriptBytes)))
+	b.WriteString(html.EscapeString(renderGoalProgressHistory(history, transcriptBudget)))
 	b.WriteString("\n</recent_turns>")
 	return b.String()
 }
