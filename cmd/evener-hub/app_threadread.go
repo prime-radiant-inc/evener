@@ -1282,7 +1282,16 @@ func mergePastThreadForRead(ctx context.Context, cfg hubcore.WebConfig, params a
 	fullDiagnostics := params.ItemsView != appwire.ItemsViewOutline
 	meta, err := entry.MetaFor()
 	if err != nil {
-		return appwire.Thread{}, err
+		// The live window is the whole answer; saved metadata only enriches it.
+		// An unreadable saved meta must not discard the response a healthy
+		// daemon supplied (and roll back the subscription it established).
+		if includePastTurns {
+			return appwire.Thread{}, err
+		}
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return appwire.Thread{}, ctxErr
+		}
+		return live, nil
 	}
 	past, err := projectPastEntryThread(ctx, cfg, entry, meta, pastEntryThreadProjection{
 		turns:       includePastTurns,
@@ -2174,7 +2183,7 @@ func projectPastEntryThread(ctx context.Context, cfg hubcore.WebConfig, entry hu
 		thread.Evener.Tasks = persistedTaskAggregate(entry.StateDir, row.ID)
 	}
 	if projection.diagnostics {
-		delegates, delegateDiagnostics, err := pastEntryDelegateStatus(ctx, entry)
+		delegates, delegateDiagnostics, err := pastEntryDelegateStatus(ctx, entry, meta)
 		if err != nil {
 			return appwire.Thread{}, err
 		}
@@ -2210,7 +2219,7 @@ func projectPastEntryThread(ctx context.Context, cfg hubcore.WebConfig, entry hu
 	return thread, nil
 }
 
-func pastEntryDelegateStatus(ctx context.Context, entry hubcore.PastEntry) ([]agent.DelegateStatusInfo, []string, error) {
+func pastEntryDelegateStatus(ctx context.Context, entry hubcore.PastEntry, meta schema.SessionMeta) ([]agent.DelegateStatusInfo, []string, error) {
 	row := entry.Row()
 	sessionID := strings.TrimSpace(row.ID)
 	if schema.ValidateSessionID(sessionID) != nil {
@@ -2230,7 +2239,7 @@ func pastEntryDelegateStatus(ctx context.Context, entry hubcore.PastEntry) ([]ag
 		}
 		return nil, nil, err
 	}
-	return agent.LoadSessionDelegateStatus(ctx, entry.StateDir, sessionID)
+	return agent.LoadSessionDelegateStatus(ctx, entry.StateDir, sessionID, meta)
 }
 
 // persistedTaskAggregate returns a task count only when the session has a

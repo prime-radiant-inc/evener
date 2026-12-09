@@ -88,8 +88,31 @@ func hubThreadListWithSourceTimeout(ctx context.Context, cfg hubcore.WebConfig, 
 }
 
 func hubThreadListWithSourceTimeoutAndStates(ctx context.Context, cfg hubcore.WebConfig, sources *appsource.Registry, params appwire.ThreadListParams, sourceTimeout time.Duration, states map[string]appwire.SessionSourceState) (appwire.ThreadListResponse, error) {
-	response, _, err := hubThreadListCore(ctx, cfg, sources, params, sourceTimeout, states, true)
-	return response, err
+	response, pending, err := hubThreadListCore(ctx, cfg, sources, params, sourceTimeout, states, true)
+	if err != nil {
+		return response, err
+	}
+	stampLocalThreadRoots(cfg, response.Data, pending)
+	return response, nil
+}
+
+// stampLocalThreadRoots resolves the hub-owned artifact and scratch directories
+// for a returned page's local-source rows. It runs after paging: a retained
+// row's roots read its saved metadata, so resolving a row the page omits would
+// decode meta.json for a session the caller never sees. Past-entry skeletons
+// resolve their roots with the detail fill, and a remote row keeps its serving
+// host's answer.
+func stampLocalThreadRoots(cfg hubcore.WebConfig, threads []appwire.Thread, pastPending map[string]bool) {
+	for n := range threads {
+		if pastPending[threadListSourceKey(appwire.LocalSourceID, threads[n].ID)] {
+			continue
+		}
+		if ref, err := appwire.ParseRef(threads[n].Evener.Ref); err == nil && ref.SourceID != appwire.LocalSourceID && ref.SourceID == threads[n].Source {
+			continue
+		}
+		threads[n].Evener.ArtifactsDir = hubArtifactsDir(cfg, threads[n].Evener.Ref)
+		threads[n].Evener.ScratchDir = hubScratchDir(cfg, threads[n].Evener.Ref)
+	}
 }
 
 func hubThreadListCore(ctx context.Context, cfg hubcore.WebConfig, sources *appsource.Registry, params appwire.ThreadListParams, sourceTimeout time.Duration, states map[string]appwire.SessionSourceState, fillDetail bool) (appwire.ThreadListResponse, map[string]bool, error) {
@@ -233,11 +256,12 @@ func hubThreadListCore(ctx context.Context, cfg hubcore.WebConfig, sources *apps
 			if err != nil {
 				return appwire.ThreadListResponse{}, nil, err
 			}
-			// Stamp capabilities only for a row that survives the filters: a live
-			// row's scratch path comes from its saved meta, so answering a filtered
-			// row would decode meta.json for a session the caller never sees.
+			// Capabilities and thread kind are resident-only and stamped for a row
+			// that survives the filters. The artifact and scratch roots read saved
+			// metadata, so they resolve after paging in stampLocalThreadRoots for
+			// the page the caller actually receives.
 			if appThreadMatches(thread, params) {
-				threads = append(threads, applyHubCapabilities(cfg, thread))
+				threads = append(threads, applyHubThreadFacts(cfg, thread))
 			}
 		}
 	}

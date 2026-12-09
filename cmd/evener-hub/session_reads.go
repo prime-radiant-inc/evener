@@ -74,6 +74,10 @@ func (o *sessionOperations) discover(ctx context.Context, params appwire.ThreadL
 		threads.Data = threads.Data[:pageLimit]
 		threads.NextCursor = encodeDiscoveryCursor(threads.Data[len(threads.Data)-1])
 	}
+	// The list pipeline deliberately leaves local roots unresolved: discovery
+	// owns its page boundary, so only the rows this read returns read their
+	// saved metadata for the artifact and scratch directories.
+	stampLocalThreadRoots(o.cfg, threads.Data, pastPending)
 	// Detail is owed only to the page that survives paging: the roster was
 	// ordered on resident rows, so one meta.json per returned row is the whole
 	// disk cost of a discovery read.

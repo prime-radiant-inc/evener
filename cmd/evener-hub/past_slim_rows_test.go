@@ -360,23 +360,97 @@ func TestFilteredLiveRowCostsNoDetailLoad(t *testing.T) {
 // A saved single-thread read decodes the session's meta.json exactly once:
 // the summary projection, the skill catalog, and the derived-totals cut all
 // share the one revision the read handler loaded.
+// The metadata a saved read decodes is the only copy anything downstream may
+// use: the delegate-status projection resolves its activity root from it, so a
+// session with a delegate journal must not reopen meta.json. The hook keeps
+// answering after the file is corrupted, so a second on-disk decode — the one
+// the agent package used to perform for the delegate journal's root — fails.
 func TestSavedThreadReadLoadsTheMetaOnce(t *testing.T) {
 	root := t.TempDir()
 	stateDir := filepath.Join(root, "projects", "project-slim-read-0000000000")
 	savedID := hubtest.SessionID(t)
+	childID := hubtest.SessionID(t)
 	base := time.Unix(1700000000, 0).UTC()
 	seedPastJournal(t, stateDir, savedID, "", schema.SessionMeta{Name: "saved read", CreatedAt: base, UpdatedAt: base})
+	seedPastDelegateJournal(t, stateDir, savedID, childID)
 	cfg := testWebConfig(t, hubcore.WebConfig{Past: newRebuiltPastIndex(t, filepath.Join(root, "projects", "*"))})
-	loaded := recordPastMetaLoads(t)
+	decoded, err := schema.LoadSessionMeta(stateDir, savedID)
+	if err != nil {
+		t.Fatalf("capture meta: %v", err)
+	}
+	loaded := map[string]int{}
+	restore := hubcore.SetSessionMetaLoaderForTest(func(stateDir, id string) (schema.SessionMeta, error) {
+		loaded[id]++
+		if id == savedID {
+			return decoded, nil
+		}
+		return schema.LoadSessionMeta(stateDir, id)
+	})
+	t.Cleanup(restore)
+	if err := os.WriteFile(schema.SessionMetaPath(stateDir, savedID), []byte("{not json"), 0o600); err != nil {
+		t.Fatalf("corrupt meta: %v", err)
+	}
 
 	thread, ok, err := pastThreadForRead(context.Background(), cfg, appwire.ThreadReadParams{Ref: "local:" + savedID, IncludeTurns: true})
 	if err != nil || !ok {
-		t.Fatalf("saved read: ok=%v err=%v", ok, err)
+		t.Fatalf("saved read with delegate journal: ok=%v err=%v", ok, err)
 	}
 	if thread.ID != savedID {
 		t.Fatalf("read thread = %q, want %q", thread.ID, savedID)
 	}
+	if thread.Evener.Diagnostics == nil || len(thread.Evener.Diagnostics.Delegates) != 1 {
+		t.Fatalf("delegate journal did not reach the read projection: %+v", thread.Evener.Diagnostics)
+	}
 	if got := loaded[savedID]; got != 1 {
-		t.Fatalf("saved read decoded %s's meta %d times, want exactly 1: the summary, skill catalog, and totals cut share one load (all loads: %v)", savedID, got, loaded)
+		t.Fatalf("saved read decoded %s's meta %d times, want exactly 1: the summary, skill catalog, totals cut, and delegate-status root share one load (all loads: %v)", savedID, got, loaded)
+	}
+}
+
+// seedPastDelegateJournal writes one delegate-created record for childID under
+// rootID, the shape the activity scanner folds into a stable delegate row.
+func seedPastDelegateJournal(t *testing.T, stateDir, rootID, childID string) {
+	t.Helper()
+	path := schema.SessionDelegateJournalPath(stateDir, rootID)
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	line := fmt.Sprintf("{\"version\":1}\n{\"events\":[{\"kind\":\"delegate_created\",\"seq\":1,\"delegate_id\":%q,\"created\":{\"descriptor\":{\"child_session_id\":%q,\"transcript_ref\":\"local:%s\",\"owner_session_id\":%q,\"task\":\"probe\",\"agent_type\":\"default\",\"tool_name_ceiling\":[\"communicate\"]}}}]}\n",
+		childID, childID, childID, rootID)
+	if err := os.WriteFile(path, []byte(line), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// The roots pass runs on the page that survives paging: a live-source row the
+// page omits resolves nothing, so its retained meta.json is not decoded for a
+// caller who never sees the row.
+func TestListResolvesRootsOnlyForTheReturnedPage(t *testing.T) {
+	root := t.TempDir()
+	stateDir := filepath.Join(root, "projects", "project-slim-page-0000000000")
+	base := time.Unix(1700000000, 0).UTC()
+	const newerID = "02wMz5Txv1C3Hut0M8GCeC"
+	const olderID = "02wMz5Txv1C3Hut0M8GCeD"
+	seedPastJournal(t, stateDir, newerID, "", schema.SessionMeta{CreatedAt: base, UpdatedAt: base})
+	seedPastJournal(t, stateDir, olderID, "", schema.SessionMeta{CreatedAt: base.Add(-time.Minute), UpdatedAt: base.Add(-time.Minute)})
+	cfg := testWebConfig(t, hubcore.WebConfig{Past: newRebuiltPastIndex(t, filepath.Join(root, "projects", "*"))})
+	sources := appsource.NewRegistry()
+	sources.Add(&discoveryPageSource{scriptedAppSource: &scriptedAppSource{id: appwire.LocalSourceID}, rows: []appwire.Thread{
+		discoveryRow(newerID, base.Unix(), base.Unix(), nil),
+		discoveryRow(olderID, base.Add(-time.Minute).Unix(), base.Add(-time.Minute).Unix(), nil),
+	}})
+	loaded := recordPastMetaLoads(t)
+
+	response, err := hubThreadListWithSourceTimeout(context.Background(), cfg, sources, appwire.ThreadListParams{Limit: 1}, time.Second)
+	if err != nil {
+		t.Fatalf("thread list: %v", err)
+	}
+	if len(response.Data) != 1 || response.Data[0].ID != newerID {
+		t.Fatalf("page = %+v, want one row for %s", response.Data, newerID)
+	}
+	if got := loaded[olderID]; got != 0 {
+		t.Fatalf("omitted row decoded its meta %d times, want 0 (all loads: %v)", got, loaded)
+	}
+	if got := loaded[newerID]; got == 0 {
+		t.Fatalf("returned row resolved no roots from its meta (all loads: %v)", loaded)
 	}
 }

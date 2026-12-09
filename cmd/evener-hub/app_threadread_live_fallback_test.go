@@ -8,12 +8,49 @@ import (
 	"reflect"
 	"testing"
 
+	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/task"
 	"primeradiant.com/evener/appwire"
 )
 
 // A discarded saved diagnostic must not make an authoritative live read fail.
 // A directory at the journal path makes an attempted read fail even as root.
+// A live window that already supplies history is the whole answer. Saved
+// metadata only enriches it, so an unreadable meta.json must not discard the
+// live response and roll back its subscription; a read that needs saved turns
+// still surfaces the failure, and a cancelled read still fails.
+func TestMergePastThreadForReadKeepsTheLiveWindowWhenSavedMetaIsUnreadable(t *testing.T) {
+	cfg, entry := seedPastSessionWithShellExits(t, 0, []shellRound{{exitCode: 0}})
+	params := appwire.ThreadReadParams{Ref: "local:" + entry.Row().ID}
+	if err := os.WriteFile(schema.SessionMetaPath(entry.StateDir, entry.Row().ID), []byte("{not json"), 0o600); err != nil {
+		t.Fatalf("corrupt meta: %v", err)
+	}
+	live := appwire.Thread{
+		ID:        entry.Row().ID,
+		SessionID: entry.Row().ID,
+		Turns:     []appwire.Turn{{ID: "turn_live", Status: appwire.TurnStatusCompleted}},
+		Evener:    appwire.EvenerThread{Diagnostics: &appwire.EvenerDiagnostics{}, Tasks: &appwire.TaskAggregate{}},
+	}
+
+	got, err := mergePastThreadForRead(context.Background(), cfg, params, live, false)
+	if err != nil {
+		t.Fatalf("unreadable saved meta discarded the live window: %v", err)
+	}
+	if got.ID != live.ID || len(got.Turns) != 1 {
+		t.Fatalf("live window changed: %+v", got)
+	}
+
+	if _, err := mergePastThreadForRead(context.Background(), cfg, params, appwire.Thread{ID: entry.Row().ID}, true); err == nil {
+		t.Fatal("a read that depends on saved turns must surface an unreadable saved meta")
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err := mergePastThreadForRead(ctx, cfg, params, live, false); !errors.Is(err, context.Canceled) {
+		t.Fatalf("cancelled read = %v, want context.Canceled", err)
+	}
+}
+
 func TestMergePastThreadForReadSkipsUnusedSavedDelegateDiagnostics(t *testing.T) {
 	cfg, entry := seedPastSessionWithShellExits(t, 0, []shellRound{{exitCode: 0}})
 	journalPath := filepath.Join(entry.StateDir, "sessions", entry.Row().ID, "delegates.jsonl")

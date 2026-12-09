@@ -5,10 +5,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
+	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/cmd/evener-hub/internal/appsource"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hubcore"
@@ -64,6 +67,43 @@ func discoveryRowRefs(rows []appwire.Thread) []string {
 // over a roster whose rows keep updating return the same order and the
 // continuation cursor resumes after the page's last row instead of restarting
 // at the top.
+// Discovery's roster is ordered before its own page cut; a live-source row
+// beyond that cut resolves nothing, so its retained meta.json is decoded only
+// for the rows the page returns.
+func TestManagerDiscoveryResolvesRootsOnlyForThePage(t *testing.T) {
+	root := t.TempDir()
+	stateDir := filepath.Join(root, "projects", "project-slim-discovery-0000000000")
+	base := time.Unix(1700000000, 0).UTC()
+	const newerID = "02wMz5Txv1C3Hut0M8GCeE"
+	const olderID = "02wMz5Txv1C3Hut0M8GCeF"
+	seedPastJournal(t, stateDir, newerID, "", schema.SessionMeta{CreatedAt: base, UpdatedAt: base})
+	seedPastJournal(t, stateDir, olderID, "", schema.SessionMeta{CreatedAt: base.Add(-time.Minute), UpdatedAt: base.Add(-time.Minute)})
+	cfg := testWebConfig(t, hubcore.WebConfig{Past: newRebuiltPastIndex(t, filepath.Join(root, "projects", "*"))})
+	source := &discoveryPageSource{scriptedAppSource: &scriptedAppSource{id: "local"}, rows: []appwire.Thread{
+		discoveryRow(newerID, base.Unix(), base.Unix(), nil),
+		discoveryRow(olderID, base.Add(-time.Minute).Unix(), base.Add(-time.Minute).Unix(), nil),
+	}}
+	sources := appsource.NewRegistry()
+	sources.Add(source)
+	server := appserver.NewServer(appserver.ServerConfig{})
+	owner := &sessionOperations{cfg: cfg, sources: sources, relays: newHubRelay(server, cfg, sources), server: server}
+	loaded := recordPastMetaLoads(t)
+
+	result, err := owner.discover(context.Background(), appwire.ThreadListParams{Limit: 1})
+	if err != nil {
+		t.Fatalf("discovery: %v", err)
+	}
+	if got := discoveryIDs(result.Threads.Data); len(got) != 1 || got[0] != newerID {
+		t.Fatalf("page = %v, want [%s]", got, newerID)
+	}
+	if got := loaded[olderID]; got != 0 {
+		t.Fatalf("omitted row decoded its meta %d times, want 0 (all loads: %v)", got, loaded)
+	}
+	if got := loaded[newerID]; got == 0 {
+		t.Fatalf("returned row resolved no roots from its meta (all loads: %v)", loaded)
+	}
+}
+
 func TestManagerDiscoveryPagesInStableCreatedOrder(t *testing.T) {
 	t.Parallel()
 	owner, source, caller := discoveryPageFixture(t,
