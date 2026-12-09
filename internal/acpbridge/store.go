@@ -176,7 +176,8 @@ func Open(stateDir, threadID, profile, cwd string) (*Store, error) {
 	}
 	release, applied, err := schema.AcquireSessionLivelock(stateDir, threadID)
 	if err != nil {
-		return nil, err
+		// The refusal means another live process holds this session.
+		return nil, fmt.Errorf("ACP ownership lock for session %s: %w", threadID, err)
 	}
 	if !applied {
 		return nil, errors.New("ACP ownership lock unavailable")
