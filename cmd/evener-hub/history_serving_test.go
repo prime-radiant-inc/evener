@@ -109,6 +109,39 @@ func TestHistoryServingSavedFallbackFacts(t *testing.T) {
 	}
 }
 
+// The saved page a live read falls back to already carries the session's
+// projection, so the enrichment merge reuses it: the read decodes meta.json
+// once, not once per helper.
+func TestHistoryReadSavedFallbackDecodesTheMetaOnce(t *testing.T) {
+	cfg, entry, _ := seedIndexedPastSession(t,
+		execution("older", schema.NewTurn(schema.TurnUserInput, llm.User("saved-only"))),
+		execution("older", schema.NewTurn(schema.TurnAssistant, llm.Assistant("saved-recent"))),
+		completedExecution("older"))
+	sources := appsource.NewRegistry()
+	source := &servingLiveSource{read: appwire.ThreadReadResponse{
+		Thread:         appwire.Thread{ID: entry.Row().ID, Evener: appwire.EvenerThread{Ref: "local:" + entry.Row().ID, InstanceID: "new-instance", ActiveTurnID: "newer", LatestExecutionTurnID: "newer"}},
+		BootGeneration: "42", Epoch: 7,
+	}}
+	source.canceled = make(chan struct{})
+	sources.Add(source)
+	app := newHubAppServer(cfg, sources)
+	hub := httptest.NewServer(http.HandlerFunc(app.ServeWebSocket))
+	defer hub.Close()
+	client := dialHubRPCInitialized(t, hub)
+	loaded := recordPastMetaLoads(t)
+
+	var response appwire.ThreadReadResponse
+	if err := client.Request(t.Context(), appwire.MethodThreadHistoryRead, appwire.ThreadReadParams{Ref: "local:" + entry.Row().ID, IncludeTurns: true, ItemLimit: 1}, &response); err != nil {
+		t.Fatal(err)
+	}
+	if len(response.Thread.Turns) == 0 {
+		t.Fatal("saved fallback did not serve items")
+	}
+	if got := loaded[entry.Row().ID]; got != 1 {
+		t.Fatalf("saved fallback read decoded the meta %d times, want exactly 1: the item page and the enrichment merge share one projection (all loads: %v)", got, loaded)
+	}
+}
+
 func TestHistoryServingNormalSavedShapesAndLegacyWire(t *testing.T) {
 	cfg, entry, _ := seedIndexedPastSession(t,
 		execution("A", schema.NewTurn(schema.TurnUserInput, llm.User("A"))), completedExecution("A"),

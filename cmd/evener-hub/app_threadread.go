@@ -1304,6 +1304,23 @@ func mergePastThreadForRead(ctx context.Context, cfg hubcore.WebConfig, params a
 	if live.Evener.Diagnostics == nil {
 		past = attachPastThreadSkills(meta, past, fullDiagnostics)
 	}
+	return fillLiveWindowFromPast(live, past, includePastTurns), nil
+}
+
+// mergeSavedPastThreadForRead fills a live read's missing fields from the saved
+// item page the same request already projected, instead of re-reading the
+// session's metadata: one read, one decode. The saved page's roots describe the
+// same session, so the live thread inherits them where it names none.
+func mergeSavedPastThreadForRead(live appwire.Thread, saved appwire.ThreadReadResponse, includePastTurns bool) appwire.Thread {
+	if !liveThreadCanMergeLocalPast(live) {
+		return live
+	}
+	return fillLiveWindowFromPast(live, saved.Thread, includePastTurns)
+}
+
+// fillLiveWindowFromPast fills a live window's missing fields from a saved
+// projection of the same session.
+func fillLiveWindowFromPast(live, past appwire.Thread, includePastTurns bool) appwire.Thread {
 	if live.ID == "" {
 		live.ID = past.ID
 	}
@@ -1359,10 +1376,16 @@ func mergePastThreadForRead(ctx context.Context, cfg hubcore.WebConfig, params a
 	if live.Evener.Diagnostics == nil {
 		live.Evener.Diagnostics = past.Evener.Diagnostics
 	}
+	if live.Evener.ArtifactsDir == "" {
+		live.Evener.ArtifactsDir = past.Evener.ArtifactsDir
+	}
+	if live.Evener.ScratchDir == "" {
+		live.Evener.ScratchDir = past.Evener.ScratchDir
+	}
 	if includePastTurns && len(live.Turns) == 0 {
 		live.Turns = past.Turns
 	}
-	return live, nil
+	return live
 }
 
 // discoverPastThreadSkillCatalog discovers the current user advertisement view
