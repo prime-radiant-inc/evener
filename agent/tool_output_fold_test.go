@@ -1544,6 +1544,163 @@ func TestToolOutputFold_ProviderContextLengthRetryDropsPendingPreview(t *testing
 			t.Fatalf("post-compaction retry re-overlaid the declined preview after compaction cleared LastInputTokens (uncached=%d)", toolReqs[2].UncachedTailMessages)
 		}
 	})
+
+	t.Run("final_allowed_round_retries_digest_within_round_cap", func(t *testing.T) {
+		t.Parallel()
+		dir := t.TempDir()
+		var lines []string
+		for i := range 260 {
+			tag := "row"
+			if i == 130 {
+				tag = "FINAL_ROUND_MID_8490"
+			}
+			lines = append(lines, fmt.Sprintf("FINAL_ROUND_8490 %04d %s %s", i, tag, strings.Repeat("r", 84)))
+		}
+		if err := os.WriteFile(filepath.Join(dir, "corpus.txt"), []byte(strings.Join(lines, "\n")+"\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+
+		c := llm.NewClient()
+		adapter := &agenttest.ModelTrackingAdapter{
+			Provider: "anthropic",
+			Respond: func(req llm.Request) (llm.Response, error) {
+				if toolResultTextForCall(req, "gr_final") == "" {
+					return agenttest.ToolCallResponse(llm.ToolCallData{
+						ID:        "gr_final",
+						Name:      "grep",
+						Arguments: json.RawMessage(`{"pattern":"FINAL_ROUND_8490","max_results":300,"intent":"Searching corpus"}`),
+						Type:      "function",
+					}), nil
+				}
+				if strings.Contains(toolResultTextForCall(req, "gr_final"), "FINAL_ROUND_MID_8490") {
+					return llm.Response{}, ctxLenErr
+				}
+				return agenttest.ToolCallResponse(communicateCall("done_final_round", "completed_within_cap")), nil
+			},
+		}
+		c.Register(adapter)
+
+		sess := newSession(t, withClient(c), withProfile(newAnthropicProfile("claude-test")), withDir(dir), withConfig(SessionConfig{
+			StateDir:              t.TempDir(),
+			MemoryStateRoot:       t.TempDir(),
+			MemoryProjectID:       "fold-ctxlen-final-round",
+			AgentsDocPath:         filepath.Join(t.TempDir(), "no-AGENTS.md"),
+			MaxToolRoundsPerInput: 2,
+		}))
+		defer sess.Close()
+
+		got, err := sess.ProcessInput(tripwireCtx(t), "search corpus within 2 rounds", nil)
+		if err != nil {
+			t.Fatalf("ProcessInput: %v", err)
+		}
+		if got != "completed_within_cap" {
+			t.Fatalf("ProcessInput result = %q, want %q (digest retry skipped at MaxToolRoundsPerInput cap)", got, "completed_within_cap")
+		}
+		reqs := adapter.Requests()
+		if len(reqs) != 3 {
+			t.Fatalf("requests = %d, want 3 (round 0 grep, round 1 rejected preview, round 1 digest retry)", len(reqs))
+		}
+	})
+
+	t.Run("http_413_with_pdf_and_preview_retries_digest_preserving_pdf", func(t *testing.T) {
+		t.Parallel()
+		dir := t.TempDir()
+		if err := os.WriteFile(filepath.Join(dir, "spec.pdf"), validPDFFixture(t), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		var lines []string
+		for i := range 260 {
+			tag := "row"
+			if i == 130 {
+				tag = "PDF_PREVIEW_MID_8490"
+			}
+			lines = append(lines, fmt.Sprintf("PDF_PREVIEW_8490 %04d %s %s", i, tag, strings.Repeat("p", 84)))
+		}
+		if err := os.WriteFile(filepath.Join(dir, "corpus.txt"), []byte(strings.Join(lines, "\n")+"\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+
+		err413 := llm.ErrorFromHTTPStatus("anthropic", 413, "request_too_large: request exceeds maximum size", nil, nil)
+		if llm.Kind(err413) != llm.KindContextLength || !isDocumentPayloadSizeRejection(err413) {
+			t.Fatalf("fixture err413 kind=%v docSize=%v, want KindContextLength and document size rejection", llm.Kind(err413), isDocumentPayloadSizeRejection(err413))
+		}
+
+		c := llm.NewClient()
+		firstTurnSettled := false
+		adapter := &agenttest.ModelTrackingAdapter{
+			Provider: "anthropic",
+			Respond: func(req llm.Request) (llm.Response, error) {
+				if len(req.Tools) == 0 {
+					return llm.Response{Message: llm.Assistant("pdf search")}, nil
+				}
+				if toolResultTextForCall(req, "gr_pdf_413") == "" {
+					return agenttest.ToolCallResponse(
+						llm.ToolCallData{
+							ID:        "rd_pdf_413",
+							Name:      "read_file",
+							Arguments: json.RawMessage(`{"file_path":"spec.pdf","intent":"Reading PDF"}`),
+							Type:      "function",
+						},
+						llm.ToolCallData{
+							ID:        "gr_pdf_413",
+							Name:      "grep",
+							Arguments: json.RawMessage(`{"pattern":"PDF_PREVIEW_8490","max_results":300,"intent":"Searching corpus"}`),
+							Type:      "function",
+						},
+					), nil
+				}
+				if strings.Contains(toolResultTextForCall(req, "gr_pdf_413"), "PDF_PREVIEW_MID_8490") {
+					return llm.Response{}, err413
+				}
+				if !firstTurnSettled {
+					firstTurnSettled = true
+					return agenttest.ToolCallResponse(communicateCall("done_pdf_turn1", "ok1")), nil
+				}
+				return agenttest.ToolCallResponse(communicateCall("done_pdf_turn2", "ok2")), nil
+			},
+		}
+		c.Register(adapter)
+
+		profile := newAnthropicProfile("claude-opus-4-6")
+		if !profile.SeesToolResultMedia("application/pdf") {
+			t.Fatal("test premise: Anthropic profile must see native PDF tool results")
+		}
+		sess := newSession(t, withClient(c), withProfile(profile), withDir(dir), withConfig(SessionConfig{
+			StateDir:        t.TempDir(),
+			MemoryStateRoot: t.TempDir(),
+			MemoryProjectID: "fold-ctxlen-pdf-413",
+			AgentsDocPath:   filepath.Join(t.TempDir(), "no-AGENTS.md"),
+		}))
+		defer sess.Close()
+
+		if _, err := sess.ProcessInput(tripwireCtx(t), "read pdf and search corpus", nil); err != nil {
+			t.Fatalf("first ProcessInput: %v", err)
+		}
+		if _, err := sess.ProcessInput(tripwireCtx(t), "follow up on pdf", nil); err != nil {
+			t.Fatalf("second ProcessInput: %v", err)
+		}
+		var reqs []llm.Request
+		for _, r := range adapter.Requests() {
+			if len(r.Tools) > 0 {
+				reqs = append(reqs, r)
+			}
+		}
+		if len(reqs) != 4 {
+			t.Fatalf("requests = %d, want 4 (tools, 413 preview+pdf, digest+pdf retry, turn 2 with pdf intact)", len(reqs))
+		}
+		if !docRejectionHasDocument(reqs[1]) || reqs[1].UncachedTailMessages < 1 {
+			t.Fatalf("request 1 missing native PDF or preview (hasDoc=%v uncached=%d)", docRejectionHasDocument(reqs[1]), reqs[1].UncachedTailMessages)
+		}
+		if !docRejectionHasDocument(reqs[2]) {
+			t.Fatal("413 recovery stripped the PDF before trying the compact grep digest")
+		}
+		if strings.Contains(toolResultTextForCall(reqs[2], "gr_pdf_413"), "PDF_PREVIEW_MID_8490") {
+			t.Fatal("413 recovery resent the rejected preview instead of the compact digest")
+		}
+		if !docRejectionHasDocument(reqs[3]) {
+			t.Fatal("follow-up turn suppressed the PDF even though the compact digest resolved the 413")
+		}
+	})
 }
 
 func TestToolOutputFold_ColdRestoreInvalidatesAnchorOverExpiredArtifactGrepDigest(t *testing.T) {
