@@ -1863,6 +1863,70 @@ func pastRowThreadTitle(row hubcore.PastRow) (title, name string) {
 	return title, name
 }
 
+// pastRowThreadIdentity derives a saved row's local ref, parent ref and kind.
+// The list projection and the full saved-row construction must answer these
+// identically, so both derive them here.
+func pastRowThreadIdentity(row hubcore.PastRow) (ref, parentRef, kind string) {
+	ref = appwire.Ref{SourceID: appwire.LocalSourceID, ThreadID: row.ID}.String()
+	if row.ParentSessionID != "" {
+		parentRef = appwire.Ref{SourceID: appwire.LocalSourceID, ThreadID: row.ParentSessionID}.String()
+	}
+	kind = "session"
+	if row.IsSubagent {
+		kind = "subagent"
+	} else if row.ParentSessionID != "" {
+		kind = "fork"
+	}
+	return ref, parentRef, kind
+}
+
+// pastRowThreadBase is the saved row's merge-visible projection: identity,
+// title, ordering timestamps, and project fields. pastEntryThreadSummary
+// builds the served row on top of it (status, notes, usage, capabilities,
+// roots), and the live-row merge of a thread list copies from it directly —
+// the fields a merge consumes are the ones this constructor owns, so the two
+// paths cannot drift. Status, notes, cost, reasoning, resume requirements,
+// roots, and capabilities stay with their own paths, as does the harness
+// label, whose read-only effects each path applies through
+// applyArchiveHarnessIdentity.
+func pastRowThreadBase(row hubcore.PastRow) appwire.Thread {
+	title, name := pastRowThreadTitle(row)
+	ref, parentRef, kind := pastRowThreadIdentity(row)
+	cwd := row.WorkingDir
+	return appwire.Thread{
+		ID:            row.ID,
+		SessionID:     row.ID,
+		Preview:       title,
+		Name:          name,
+		ModelProvider: row.Model,
+		CreatedAt:     hubcore.UnixSeconds(hubcore.OrderCreatedAt(row.CreatedAt, row.UpdatedAt)),
+		UpdatedAt:     hubcore.UnixSeconds(hubcore.OrderUpdatedAt(row.UpdatedAt, row.CreatedAt)),
+		Path:          filepath.Base(cwd),
+		CWD:           cwd,
+		Source:        "local",
+		Evener: appwire.EvenerThread{
+			Ref:       ref,
+			ParentRef: parentRef,
+			Kind:      kind,
+			Profile:   row.ProfileID,
+			ForkLabel: row.ForkLabel,
+		},
+	}
+}
+
+// applyArchiveHarnessIdentity carries the ACP-harness arm's read-only
+// effects onto a saved row's identity: a labeled archive — or even an
+// unreadably marked one — must not reach a client as a native identity, so
+// the label lands and the profile and model it would contradict clear. Both
+// saved-row paths (the full construction and the live-row merge) apply it.
+func applyArchiveHarnessIdentity(harness string, markerErr error, thread *appwire.Thread) {
+	if harness != "" || markerErr != nil {
+		thread.Evener.Harness = harness
+		thread.Evener.Profile = ""
+		thread.ModelProvider = ""
+	}
+}
+
 // pastRowThreadStatus is the status a saved row reports: the roster's live
 // subagent state when it has one, else not-loaded, with the restart-required
 // ownership walk overriding it. The walk's discovery failure is reported apart
@@ -1900,6 +1964,12 @@ func pastEntryThreadForList(ctx context.Context, cfg hubcore.WebConfig, entry hu
 	return pastEntryThreadSummary(ctx, cfg, entry, meta, listedACPHarness)
 }
 
+// readPersistedHumanNote is pastEntryThreadSummary's note seam. It exists as
+// a var so tests can prove the live-row merge of a thread list never pays for
+// the saved row's construction (the #4692 discipline: swap the disk-backed
+// leg, count, and assert the cheap path never reaches it).
+var readPersistedHumanNote = agent.ReadPersistedHumanNote
+
 func pastEntryThreadSummary(ctx context.Context, cfg hubcore.WebConfig, entry hubcore.PastEntry, meta schema.SessionMeta, archiveHarness func(hubcore.PastEntry) (string, error)) (appwire.Thread, error) {
 	if err := ctx.Err(); err != nil {
 		return appwire.Thread{}, err
@@ -1913,26 +1983,11 @@ func pastEntryThreadSummary(ctx context.Context, cfg hubcore.WebConfig, entry hu
 	// top-level projection, not the strict authority decode: this function runs
 	// once per past entry, only displays the note, and must not decode and
 	// validate a journal-sized snapshot for it.
-	if note, _, err := agent.ReadPersistedHumanNote(entry.StateDir, row.ID); err == nil {
+	if note, _, err := readPersistedHumanNote(entry.StateDir, row.ID); err == nil {
 		meta.HumanNote = note
 	} else {
 		meta.HumanNote = ""
 	}
-	title, name := pastRowThreadTitle(row)
-	cwd := row.WorkingDir
-	ref := appwire.Ref{SourceID: appwire.LocalSourceID, ThreadID: row.ID}.String()
-	parentRef := ""
-	if row.ParentSessionID != "" {
-		parentRef = appwire.Ref{SourceID: appwire.LocalSourceID, ThreadID: row.ParentSessionID}.String()
-	}
-	kind := "session"
-	if row.IsSubagent {
-		kind = "subagent"
-	} else if row.ParentSessionID != "" {
-		kind = "fork"
-	}
-	createdAt := hubcore.OrderCreatedAt(row.CreatedAt, row.UpdatedAt)
-	updatedAt := hubcore.OrderUpdatedAt(row.UpdatedAt, row.CreatedAt)
 	status, discoveryFailure, statusErr := pastRowThreadStatus(ctx, cfg, row)
 	// cumulativeUsage is the persisted full-session token total; the cost stamp
 	// derives its "~$X.XX" from it at the session model's price (empty when
@@ -1955,54 +2010,32 @@ func pastEntryThreadSummary(ctx context.Context, cfg hubcore.WebConfig, entry hu
 	// session too. A row the registry cannot resolve stays honestly absent: no
 	// fabricated ladder, no invented capability, no guessed default.
 	reasoningEffort, reasoningEffortLevels, supportsReasoning, defaultReasoningEffort := pastEntryReasoningFacts(cfg, entry, meta)
-	thread := appwire.Thread{
-		ID:            row.ID,
-		SessionID:     row.ID,
-		Preview:       title,
-		Name:          name,
-		ModelProvider: row.Model,
-		CreatedAt:     hubcore.UnixSeconds(createdAt),
-		UpdatedAt:     hubcore.UnixSeconds(updatedAt),
-		Status:        appwire.ThreadStatus{Type: status},
-		Path:          filepath.Base(cwd),
-		CWD:           cwd,
-		Source:        "local",
-		// A past session has no live daemon, so it has no instance id of its own;
-		// InstanceID falls back to the thread id, the same rule the daemon-backed
-		// read uses. Frontends key their fork/queue affordances on instanceId, and
-		// the hub advertises forkFromTurn on these sessions, so the wire must carry
-		// one. AskPending stays false: a past session has no live ask to be pending.
-		Evener: appwire.EvenerThread{
-			Ref:                    ref,
-			InstanceID:             row.ID,
-			Manager:                row.Manager,
-			ParentRef:              parentRef,
-			Kind:                   kind,
-			ForkLabel:              row.ForkLabel,
-			Profile:                row.ProfileID,
-			Goal:                   persistedGoalState(meta.Goal),
-			HumanNote:              meta.HumanNote,
-			AgentNote:              agent.SanitizeNoteTextForDisplay(meta.AgentNote),
-			SessionURLs:            persistedSessionURLs(meta.SessionURLs),
-			Capabilities:           pastThreadCapabilities(),
-			WorkMillis:             meta.WorkMillis,
-			Usage:                  cumulativeUsage,
-			Cost:                   appwire.EstimateCost(pastEntryCost(cfg, entry), cumulativeUsage),
-			ReasoningEffort:        reasoningEffort,
-			ReasoningEffortLevels:  reasoningEffortLevels,
-			SupportsReasoning:      supportsReasoning,
-			DefaultReasoningEffort: defaultReasoningEffort,
-			// ActiveTurnStartedAt stays 0 because the parent status payload does not
-			// expose the in-process child's turn start time.
-		},
-	}
+	thread := pastRowThreadBase(row)
+	thread.Status = appwire.ThreadStatus{Type: status}
+	// A past session has no live daemon, so it has no instance id of its own;
+	// InstanceID falls back to the thread id, the same rule the daemon-backed
+	// read uses. Frontends key their fork/queue affordances on instanceId, and
+	// the hub advertises forkFromTurn on these sessions, so the wire must carry
+	// one. AskPending stays false: a past session has no live ask to be pending.
+	thread.Evener.InstanceID = row.ID
+	thread.Evener.Manager = row.Manager
+	thread.Evener.Goal = persistedGoalState(meta.Goal)
+	thread.Evener.HumanNote = meta.HumanNote
+	thread.Evener.AgentNote = agent.SanitizeNoteTextForDisplay(meta.AgentNote)
+	thread.Evener.SessionURLs = persistedSessionURLs(meta.SessionURLs)
+	thread.Evener.Capabilities = pastThreadCapabilities()
+	thread.Evener.WorkMillis = meta.WorkMillis
+	thread.Evener.Usage = cumulativeUsage
+	thread.Evener.Cost = appwire.EstimateCost(pastEntryCost(cfg, entry), cumulativeUsage)
+	thread.Evener.ReasoningEffort = reasoningEffort
+	thread.Evener.ReasoningEffortLevels = reasoningEffortLevels
+	thread.Evener.SupportsReasoning = supportsReasoning
+	thread.Evener.DefaultReasoningEffort = defaultReasoningEffort
+	// ActiveTurnStartedAt stays 0 because the parent status payload does not
+	// expose the in-process child's turn start time.
 	harness, markerErr := archiveHarness(entry)
-	if harness != "" || markerErr != nil {
-		thread.Evener.Harness = harness
-		thread.Evener.Profile = ""
-		thread.ModelProvider = ""
-	}
-	thread = applyThreadResumeRequirement(ctx, cfg, ref, row.ID, thread)
+	applyArchiveHarnessIdentity(harness, markerErr, &thread)
+	thread = applyThreadResumeRequirement(ctx, cfg, thread.Evener.Ref, row.ID, thread)
 	if statusErr != nil {
 		if !discoveryFailure {
 			// The filled row rides beside the error so the roster projection can

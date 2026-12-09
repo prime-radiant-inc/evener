@@ -9,19 +9,30 @@ import (
 )
 
 func savedACPHarness(entry hubcore.PastEntry) (string, error) {
+	return savedACPHarnessForRow(entry.Row(), entry)
+}
+
+func savedACPHarnessForRow(row hubcore.PastRow, entry hubcore.PastEntry) (string, error) {
 	if entry.StateDir == "" {
 		return "", nil
 	}
-	return acpbridge.ProfileForSession(entry.StateDir, entry.Row().Meta())
+	return acpbridge.ProfileForSession(entry.StateDir, row.Meta())
 }
 
 func listedACPHarness(entry hubcore.PastEntry) (string, error) {
+	return listedACPHarnessForRow(entry.Row(), entry)
+}
+
+// listedACPHarnessForRow is listedACPHarness for a caller that already
+// derived the entry's resident row, so a harness-labeled row does not pay a
+// second row projection.
+func listedACPHarnessForRow(row hubcore.PastRow, entry hubcore.PastEntry) (string, error) {
 	// The indexed owner is sufficient to label a read-only row. Without it,
 	// check the journal: even a damaged marker distinguishes a foreign archive.
-	if row := entry.Row(); row.ACPHarness != "" {
+	if row.ACPHarness != "" {
 		return row.ACPHarness, nil
 	}
-	return savedACPHarness(entry)
+	return savedACPHarnessForRow(row, entry)
 }
 
 func refuseACPArchiveMutation(entry hubcore.PastEntry) error {
