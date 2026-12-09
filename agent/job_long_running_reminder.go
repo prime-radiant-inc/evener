@@ -68,13 +68,12 @@ func longRunningJobNextDue(run *runningJob) (time.Time, bool) {
 
 // goalHoldJobNextDueLocked returns the instant run next earns a bounded
 // check-in while an active goal is parked on this manager, regardless of
-// ongoing output. Returns false when no goal is parked or run has exhausted
-// its automatic goal-hold wake budget. Callers must hold jm.mu.
+// ongoing output. Eligibility shares runningShellGuaranteesFutureWakeLocked so
+// a shell that cannot hold the goal (for example, one whose silence budget is
+// already exhausted) cannot schedule a goal-hold check-in either. Callers must
+// hold jm.mu.
 func (jm *jobManager) goalHoldJobNextDueLocked(run *runningJob) (time.Time, bool) {
-	if !jm.goalHoldActive || run == nil || run.rec == nil || run.rec.Type != jobstore.JobShell || !run.rec.Background || run.terminal != nil {
-		return time.Time{}, false
-	}
-	if run.goalHoldRemindersSent >= longRunningJobMaxRemindersPerStretch {
+	if !jm.goalHoldActive || run == nil || !isOwnedDrainJob(run.rec, jm.sessionID) || !runningShellGuaranteesFutureWakeLocked(run) || run.isTransitioningLocked() {
 		return time.Time{}, false
 	}
 	if run.goalHoldRemindersSent == 0 {
@@ -202,8 +201,8 @@ func (jm *jobManager) fireLongRunningReminder() {
 				}
 				stillSilent[run.rec.JobID] = silentReminderSnapshot{
 					rec:      run.rec.Clone(),
-					final:    run.silentRemindersSent >= longRunningJobMaxRemindersPerStretch || (jm.goalHoldActive && run.goalHoldRemindersSent >= longRunningJobMaxRemindersPerStretch),
-					goalHold: run.silentRemindersSent == 0 && jm.goalHoldActive && run.goalHoldRemindersSent > 0,
+					final:    run.silentRemindersSent >= longRunningJobMaxRemindersPerStretch,
+					goalHold: run.silentRemindersSent == 0,
 				}
 			}
 			continue
@@ -212,7 +211,7 @@ func (jm *jobManager) fireLongRunningReminder() {
 			run.silentRemindersSent++
 			run.lastSilentReminderAt = now
 		}
-		if goalFired || (silenceFired && jm.goalHoldActive && run.rec.Background && run.goalHoldRemindersSent < longRunningJobMaxRemindersPerStretch) {
+		if goalFired || (silenceFired && jm.goalHoldActive && runningShellGuaranteesFutureWakeLocked(run)) {
 			run.goalHoldRemindersSent++
 			run.lastGoalHoldReminderAt = now
 		}
@@ -223,8 +222,7 @@ func (jm *jobManager) fireLongRunningReminder() {
 			}
 			goalHoldJobIDs[run.rec.JobID] = true
 		}
-		if (silenceFired && run.silentRemindersSent >= longRunningJobMaxRemindersPerStretch) ||
-			(jm.goalHoldActive && run.goalHoldRemindersSent >= longRunningJobMaxRemindersPerStretch) {
+		if silenceFired && run.silentRemindersSent >= longRunningJobMaxRemindersPerStretch {
 			finalJobIDs = append(finalJobIDs, run.rec.JobID)
 		}
 	}
@@ -362,8 +360,7 @@ func (s *Session) refreshLongRunningReminder(n jobNotification) (jobNotification
 			continue
 		}
 		jobs = append(jobs, run.rec.Clone())
-		if (!snap.goalHold && run.silentRemindersSent >= longRunningJobMaxRemindersPerStretch) ||
-			(snap.goalHold && run.goalHoldRemindersSent >= longRunningJobMaxRemindersPerStretch) {
+		if !snap.goalHold && run.silentRemindersSent >= longRunningJobMaxRemindersPerStretch {
 			finalJobIDs = append(finalJobIDs, id)
 		}
 	}

@@ -783,7 +783,8 @@ func TestGoalHoldActiveOutputShellReceivesBoundedWakes(t *testing.T) {
 		}
 
 		// Wake 2 (final): another 60m of continuous output fires the final wake
-		// and exhausts the shell's automatic goal-hold wake budget.
+		// and exhausts the shell's automatic goal-hold wake budget without
+		// falsely labeling an actively printing job as a final silence reminder.
 		for range 3 {
 			r.advance(20 * time.Minute)
 			emitHeartbeat()
@@ -794,6 +795,14 @@ func TestGoalHoldActiveOutputShellReceivesBoundedWakes(t *testing.T) {
 		for len(r.woken) > 0 {
 			<-r.woken
 		}
+		r.sess.pendingJobNotifsMu.Lock()
+		for _, n := range r.sess.pendingJobNotifs {
+			if n.isLongRunningJobsReminder() && len(n.finalSilenceReminderJobs) > 0 {
+				r.sess.pendingJobNotifsMu.Unlock()
+				t.Fatalf("continuously printing job check-in set finalSilenceReminderJobs = %v, want empty", n.finalSilenceReminderJobs)
+			}
+		}
+		r.sess.pendingJobNotifsMu.Unlock()
 		if r.sess.jobManager.hasSupervisedRunningJobs() {
 			t.Fatal("after exhausting automatic goal-hold wakes, unwatched shell must stop holding the goal")
 		}
@@ -873,6 +882,62 @@ func TestGoalHoldActiveOutputShellReceivesBoundedWakes(t *testing.T) {
 		}
 		if kicks != 0 {
 			t.Fatalf("kicks after fresh output re-armed hold = %d, want 0", kicks)
+		}
+	})
+
+	t.Run("exhausted silent shell does not fire check-in while another shell holds goal", func(t *testing.T) {
+		t.Parallel()
+		kicks := 0
+		r := newReminderRig(t, withSteps(
+			func(llm.Request) llm.Response { return quietYieldResponse("q1", quietArgs) },
+		))
+		r.sess.SetKickFunc(func(string) { kicks++ })
+		exhaustedJob := r.startShell(t)
+		holderJob := r.startShell(t)
+
+		// Exhaust exhaustedJob's silence reminders while holderJob keeps printing
+		// and no goal is parked yet (so exhaustedJob has silentRemindersSent==2
+		// and goalHoldRemindersSent==0).
+		var holderOff int64
+		pingHolder := func() {
+			chunk := []byte("still running\n")
+			holderOff += int64(len(chunk))
+			r.sess.jobManager.feedJobOutput(holderJob, chunk, holderOff)
+		}
+		for range 6 {
+			r.advance(20 * time.Minute)
+			pingHolder()
+		}
+		for len(r.woken) > 0 {
+			<-r.woken
+		}
+		r.reminders()
+
+		// Park an active goal: holderJob sustains the hold, while exhaustedJob
+		// is ineligible and must not receive another check-in.
+		r.sess.getOrCreateGoalStore().Set("wait on holder", r.clock.Now())
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second) // TRIPWIRE: scripted in-process adapter on fake clock.
+		defer cancel()
+		if _, err := r.sess.ProcessInputKind(ctx, "continue", nil, EntryContinuation); err != nil {
+			t.Fatalf("park continuation: %v", err)
+		}
+		if kicks != 0 {
+			t.Fatalf("kicks after parking on holderJob = %d, want 0", kicks)
+		}
+
+		for range 3 {
+			r.advance(20 * time.Minute)
+			pingHolder()
+		}
+		reminders := r.reminders()
+		if len(reminders) != 1 {
+			t.Fatalf("reminders = %d, want 1 (for %s)", len(reminders), holderJob)
+		}
+		if !listed(reminders[0], holderJob) {
+			t.Fatalf("reminder must list %s, got:\n%s", holderJob, reminders[0].Note)
+		}
+		if listed(reminders[0], exhaustedJob) {
+			t.Fatalf("exhausted silent shell %s must not receive a goal-hold check-in, got:\n%s", exhaustedJob, reminders[0].Note)
 		}
 	})
 }
