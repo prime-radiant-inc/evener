@@ -119,19 +119,22 @@ func TestArmGoalContinuationNoProgressBlocks(t *testing.T) {
 		t.Fatal("first progressed continuation should keep the goal active")
 	}
 
-	// ProgressCheckNonMutatingTurns non-mutating turns trigger the first stall
-	// intervention (goal stays active); the next turn re-evaluates and blocks.
+	// ProgressCheckNonMutatingTurns non-mutating turns fold EvalDue; the next
+	// continuation's start evaluates and triggers the first stall intervention
+	// (goal stays active); after that recovery turn folds, the following
+	// continuation's start re-evaluates and blocks.
 	runGateTurn := func(progressed bool) bool {
-		sess.mu.Lock()
-		sess.contEval = continuationEvalState{active: true, progressed: progressed}
-		sess.mu.Unlock()
-		if err := sess.runPendingContinuationProgressEval(context.Background()); err != nil {
-			t.Fatalf("runPendingContinuationProgressEval: %v", err)
+		_, proceed, err := sess.evaluateDueGoalProgressAtContinuationStart(context.Background(), "continue")
+		if err != nil {
+			t.Fatalf("evaluateDueGoalProgressAtContinuationStart: %v", err)
+		}
+		if !proceed {
+			return false
 		}
 		_, ok := sess.armGoalContinuation(progressed, true)
 		return ok
 	}
-	for i := range goal.ProgressCheckNonMutatingTurns {
+	for i := range goal.ProgressCheckNonMutatingTurns + 1 {
 		if !runGateTurn(false) {
 			t.Fatalf("non-mutating turn %d blocked before recovery opportunity", i+1)
 		}

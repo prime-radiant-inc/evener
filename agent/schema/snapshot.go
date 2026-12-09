@@ -389,6 +389,8 @@ type GoalSnapshot struct {
 	Iterations        int                    `json:"iterations,omitempty"`
 	NoProgressStreak  int                    `json:"no_progress_streak,omitempty"`
 	TurnsSinceEval    int                    `json:"turns_since_eval,omitempty"`
+	EvalDue           bool                   `json:"eval_due,omitempty"`
+	EvalLoopDetected  bool                   `json:"eval_loop_detected,omitempty"`
 	MadeProgressOnce  bool                   `json:"made_progress_once,omitempty"`
 	StallIntervention *GoalStallIntervention `json:"stall_intervention,omitempty"`
 	StopReason        string                 `json:"stop_reason,omitempty"`

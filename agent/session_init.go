@@ -1495,6 +1495,8 @@ func RestoreSessionFromMetaWithConfig(client *llm.Client, profile *provider.Prof
 			Iterations:        g.Iterations,
 			NoProgressStreak:  g.NoProgressStreak,
 			TurnsSinceEval:    g.TurnsSinceEval,
+			EvalDue:           g.EvalDue,
+			EvalLoopDetected:  g.EvalLoopDetected,
 			StallIntervention: intervention,
 			CreatedAt:         g.CreatedAt,
 			UpdatedAt:         g.UpdatedAt,

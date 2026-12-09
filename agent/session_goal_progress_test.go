@@ -233,7 +233,7 @@ func TestGoalReadOnlyInvestigationSurvivesWhileStallBlocks(t *testing.T) {
 	store := sess.getOrCreateGoalStore()
 	store.Set("ship it", sess.sclock().Now())
 
-	for i := range 9 {
+	for i := range 10 {
 		_, progressed, err := sess.processOneInput(context.Background(), "continue", nil, EntryContinuation, nil)
 		if err != nil {
 			t.Fatalf("continuation turn %d: %v", i, err)
@@ -250,7 +250,7 @@ func TestGoalReadOnlyInvestigationSurvivesWhileStallBlocks(t *testing.T) {
 			if !progressed || snap.NoProgressStreak != 0 {
 				t.Fatalf("successful mutation: progressed=%t streak=%d, want progress and streak reset", progressed, snap.NoProgressStreak)
 			}
-		case 8:
+		case 9:
 			if continued {
 				t.Fatal("goal continued past persistent second stall")
 			}

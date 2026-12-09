@@ -46,12 +46,13 @@ func TestGoalGateBlockIsPersisted(t *testing.T) {
 	if _, ok := sess.armGoalContinuation(true, true); !ok {
 		t.Fatal("first progressed continuation should keep the goal active")
 	}
-	for range goal.ProgressCheckNonMutatingTurns + 1 {
-		sess.mu.Lock()
-		sess.contEval = continuationEvalState{active: true, progressed: false}
-		sess.mu.Unlock()
-		if err := sess.runPendingContinuationProgressEval(context.Background()); err != nil {
-			t.Fatalf("runPendingContinuationProgressEval: %v", err)
+	for range goal.ProgressCheckNonMutatingTurns + 2 {
+		_, proceed, err := sess.evaluateDueGoalProgressAtContinuationStart(context.Background(), "continue")
+		if err != nil {
+			t.Fatalf("evaluateDueGoalProgressAtContinuationStart: %v", err)
+		}
+		if !proceed {
+			break
 		}
 		sess.armGoalContinuation(false, true)
 	}

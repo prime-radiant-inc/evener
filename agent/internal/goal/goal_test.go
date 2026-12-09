@@ -59,44 +59,48 @@ func TestWillEvaluateAfterContinuationCadence(t *testing.T) {
 	s := NewStore()
 	s.Set("research", t0)
 	for i := 1; i < ProgressCheckNonMutatingTurns; i++ {
-		if _, due := s.WillEvaluateAfterContinuation(false, false); due {
-			t.Fatalf("evaluated too early before non-mutating turn %d", i)
+		s.FoldContinuation(false, false, t0.Add(time.Duration(i)*time.Minute))
+		if _, due := s.DueEvaluation(); due {
+			t.Fatalf("evaluated too early after non-mutating turn %d", i)
 		}
-		s.RecordContinuation(false, t0.Add(time.Duration(i)*time.Minute))
 	}
-	eval, due := s.WillEvaluateAfterContinuation(false, false)
+	s.FoldContinuation(false, false, t0.Add(ProgressCheckNonMutatingTurns*time.Minute))
+	eval, due := s.DueEvaluation()
 	if !due || eval.Iterations != ProgressCheckNonMutatingTurns || eval.NoProgressStreak != ProgressCheckNonMutatingTurns {
-		t.Fatalf("at turn %d: WillEvaluateAfterContinuation = (%+v, %v), want due with Iterations/NoProgressStreak=%d",
+		t.Fatalf("at turn %d: DueEvaluation = (%+v, %v), want due with Iterations/NoProgressStreak=%d",
 			ProgressCheckNonMutatingTurns, eval, due, ProgressCheckNonMutatingTurns)
 	}
 
 	// 2. Intra-turn loop detection triggers immediately even on a mutating turn.
 	sLoop := NewStore()
 	sLoop.Set("fix build", t0)
-	if _, due := sLoop.WillEvaluateAfterContinuation(true, false); due {
+	sLoop.FoldContinuation(true, false, t0.Add(time.Minute))
+	if _, due := sLoop.DueEvaluation(); due {
 		t.Fatal("single mutating turn without loop must not trigger evaluation")
 	}
-	if _, due := sLoop.WillEvaluateAfterContinuation(true, true); !due {
-		t.Fatal("intra-turn loop detection must trigger evaluation immediately")
+	sLoop.FoldContinuation(true, true, t0.Add(2*time.Minute))
+	if evalLoop, due := sLoop.DueEvaluation(); !due || !evalLoop.LoopDetected {
+		t.Fatalf("intra-turn loop detection must trigger evaluation immediately, got (%+v, %v)", evalLoop, due)
 	}
 
 	// 3. Periodic check during sustained mutating work at ProgressCheckPeriodicTurns (8).
 	sPeriodic := NewStore()
 	sPeriodic.Set("refactor", t0)
 	for i := 1; i < ProgressCheckPeriodicTurns; i++ {
-		if _, due := sPeriodic.WillEvaluateAfterContinuation(true, false); due {
-			t.Fatalf("periodic check fired early before mutating turn %d", i)
+		sPeriodic.FoldContinuation(true, false, t0.Add(time.Duration(i)*time.Minute))
+		if _, due := sPeriodic.DueEvaluation(); due {
+			t.Fatalf("periodic check fired early after mutating turn %d", i)
 		}
-		sPeriodic.RecordContinuation(true, t0.Add(time.Duration(i)*time.Minute))
 	}
-	if _, due := sPeriodic.WillEvaluateAfterContinuation(true, false); !due {
+	sPeriodic.FoldContinuation(true, false, t0.Add(ProgressCheckPeriodicTurns*time.Minute))
+	if _, due := sPeriodic.DueEvaluation(); !due {
 		t.Fatalf("expected periodic evaluation at %d mutating turns", ProgressCheckPeriodicTurns)
 	}
 
 	// 4. Active stall intervention triggers on the very next continuation turn.
 	sInt := NewStore()
 	sInt.Set("ship", t0)
-	sInt.RecordContinuation(false, t0.Add(time.Minute))
+	sInt.FoldContinuation(false, false, t0.Add(time.Minute))
 	_, outcome := sInt.ApplyProgressAssessment(ProgressVerdict{
 		Status:   ProgressStalled,
 		Evidence: "repeating the same failing command",
@@ -105,8 +109,12 @@ func TestWillEvaluateAfterContinuationCadence(t *testing.T) {
 	if outcome != OutcomeIntervene {
 		t.Fatalf("first stall outcome = %v, want OutcomeIntervene", outcome)
 	}
-	if _, due := sInt.WillEvaluateAfterContinuation(true, false); !due {
-		t.Fatal("active stall intervention must trigger evaluation on the next continuation turn")
+	if _, due := sInt.DueEvaluation(); due {
+		t.Fatal("applying assessment must clear EvalDue until the recovery turn folds")
+	}
+	sInt.FoldContinuation(true, false, t0.Add(3*time.Minute))
+	if _, due := sInt.DueEvaluation(); !due {
+		t.Fatal("active stall intervention must trigger evaluation after the next continuation turn")
 	}
 }
 
@@ -366,10 +374,10 @@ func TestPersistSnapshotRestoreRoundTrip(t *testing.T) {
 	s2 := NewStore()
 	s2.RestoreState(ps)
 
-	// After restoring an active StallIntervention, the next continuation is due
-	// for evaluation and a second stalled verdict blocks directly.
-	if _, due := s2.WillEvaluateAfterContinuation(false, false); !due {
-		t.Fatal("restored goal with active StallIntervention must trigger evaluation")
+	// After restoring an active StallIntervention + folded recovery turn, EvalDue
+	// is preserved and a second stalled verdict blocks directly.
+	if _, due := s2.DueEvaluation(); !due {
+		t.Fatal("restored goal with EvalDue must trigger evaluation")
 	}
 	snap, outcome := s2.ApplyProgressAssessment(ProgressVerdict{
 		Status:        ProgressStalled,

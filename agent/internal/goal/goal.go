@@ -91,6 +91,8 @@ type Goal struct {
 	Iterations        int                // goal continuation turns taken
 	NoProgressStreak  int                // consecutive continuation turns without a successful mutation or progressing evaluation
 	TurnsSinceEval    int                // continuation turns since the last progress evaluation
+	EvalDue           bool               // true once a continuation fold triggers a pending semantic progress check
+	EvalLoopDetected  bool               // true when intra-turn loop detection triggered the pending check
 	StallIntervention *StallIntervention // non-nil after the first supported stall finding until recovery or block
 	StopReason        string             // set on blocked or error termination
 	reported          bool               // terminal report (EventGoalEnded) already emitted once
@@ -105,6 +107,7 @@ type EvalState struct {
 	Objective         string
 	Iterations        int
 	NoProgressStreak  int
+	LoopDetected      bool
 	StallIntervention *StallIntervention
 	CreatedAt         time.Time
 }
@@ -118,6 +121,8 @@ type PersistedState struct {
 	Iterations        int
 	NoProgressStreak  int
 	TurnsSinceEval    int
+	EvalDue           bool
+	EvalLoopDetected  bool
 	StallIntervention *StallIntervention
 	CreatedAt         time.Time
 	UpdatedAt         time.Time
@@ -224,11 +229,20 @@ func (s *Store) TakeTerminalReport() (Snapshot, bool) {
 	return s.snapLocked(), true
 }
 
-// RecordContinuation folds one finished goal turn's mutation signal into the
-// goal counters and increments Iterations and TurnsSinceEval. Returns the
-// post-update snapshot and whether the goal is still active. Mutation absence
-// alone never blocks the goal — progress evaluation decides stalls.
+// RecordContinuation folds one finished goal turn's mutation signal without an
+// intra-turn loop signal. See FoldContinuation for the full cadence rule.
 func (s *Store) RecordContinuation(progressed bool, now time.Time) (Snapshot, bool) {
+	return s.FoldContinuation(progressed, false, now)
+}
+
+// FoldContinuation folds one finished goal turn's mutation and loop signals
+// into the goal counters and marks EvalDue when a semantic progress evaluation
+// is owed before the next admitted continuation starts work: on every turn
+// following an active stall intervention, immediately when intra-turn loop
+// detection fired, after ProgressCheckNonMutatingTurns consecutive non-mutating
+// turns, or every ProgressCheckPeriodicTurns turns during sustained mutating
+// work. Mutation absence alone never blocks the goal.
+func (s *Store) FoldContinuation(progressed, loopDetected bool, now time.Time) (Snapshot, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.goal == nil {
@@ -246,40 +260,32 @@ func (s *Store) RecordContinuation(progressed bool, now time.Time) (Snapshot, bo
 	} else {
 		g.NoProgressStreak++
 	}
+	if loopDetected {
+		g.EvalLoopDetected = true
+	}
+	if g.StallIntervention != nil ||
+		loopDetected ||
+		g.NoProgressStreak >= ProgressCheckNonMutatingTurns ||
+		g.TurnsSinceEval >= ProgressCheckPeriodicTurns {
+		g.EvalDue = true
+	}
 	return s.snapLocked(), true
 }
 
-// WillEvaluateAfterContinuation reports whether the active goal will be due for
-// semantic progress evaluation after RecordContinuation(progressed) runs: on
-// every turn following an active stall intervention, immediately when
-// intra-turn loop detection fired, after ProgressCheckNonMutatingTurns
-// consecutive non-mutating turns, or every ProgressCheckPeriodicTurns turns
-// during sustained mutating work. Returns the projected post-turn EvalState so
-// the caller can run the bounded evaluation while the continuation's
-// interruptible execution is still active.
-func (s *Store) WillEvaluateAfterContinuation(progressed, loopDetected bool) (EvalState, bool) {
+// DueEvaluation returns the active goal's EvalState when a semantic progress
+// evaluation is due before the next admitted continuation starts work.
+func (s *Store) DueEvaluation() (EvalState, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.goal == nil || s.goal.Status != StatusActive {
+	if s.goal == nil || s.goal.Status != StatusActive || !s.goal.EvalDue {
 		return EvalState{}, false
 	}
 	g := s.goal
-	nextStreak := 0
-	if !progressed {
-		nextStreak = g.NoProgressStreak + 1
-	}
-	nextTurnsSinceEval := g.TurnsSinceEval + 1
-	shouldEval := g.StallIntervention != nil ||
-		loopDetected ||
-		nextStreak >= ProgressCheckNonMutatingTurns ||
-		nextTurnsSinceEval >= ProgressCheckPeriodicTurns
-	if !shouldEval {
-		return EvalState{}, false
-	}
 	return EvalState{
 		Objective:         g.Objective,
-		Iterations:        g.Iterations + 1,
-		NoProgressStreak:  nextStreak,
+		Iterations:        g.Iterations,
+		NoProgressStreak:  g.NoProgressStreak,
+		LoopDetected:      g.EvalLoopDetected,
 		StallIntervention: cloneStallIntervention(g.StallIntervention),
 		CreatedAt:         g.CreatedAt,
 	}, true
@@ -321,6 +327,8 @@ func (s *Store) ApplyProgressAssessment(verdict ProgressVerdict, now time.Time) 
 		return s.snapLocked(), OutcomeBlocked
 	}
 	g.TurnsSinceEval = 0
+	g.EvalDue = false
+	g.EvalLoopDetected = false
 	g.UpdatedAt = now
 	switch verdict.Status {
 	case ProgressProgressing:
@@ -406,6 +414,8 @@ func (s *Store) PersistState() (PersistedState, bool) {
 		Iterations:        g.Iterations,
 		NoProgressStreak:  g.NoProgressStreak,
 		TurnsSinceEval:    g.TurnsSinceEval,
+		EvalDue:           g.EvalDue,
+		EvalLoopDetected:  g.EvalLoopDetected,
 		StallIntervention: cloneStallIntervention(g.StallIntervention),
 		CreatedAt:         g.CreatedAt,
 		UpdatedAt:         g.UpdatedAt,
@@ -427,6 +437,8 @@ func (s *Store) RestoreState(ps PersistedState) {
 		Iterations:        ps.Iterations,
 		NoProgressStreak:  ps.NoProgressStreak,
 		TurnsSinceEval:    ps.TurnsSinceEval,
+		EvalDue:           ps.EvalDue,
+		EvalLoopDetected:  ps.EvalLoopDetected,
 		StallIntervention: intervention,
 		StopReason:        ps.StopReason,
 		CreatedAt:         ps.CreatedAt,

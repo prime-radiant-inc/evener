@@ -967,21 +967,19 @@ func TestGoalProgressClassifier_WaitingAndConcurrentRetarget(t *testing.T) {
 		}
 		sess, _ = newGoalClassifierSession(t, nil, evalSteps)
 		sess.getOrCreateGoalStore().Set("old objective", time.Now())
-		// Pre-arm an intervention + trigger threshold on the old goal so a stale
-		// stalled verdict would have blocked it if not dropped.
+		// Pre-arm an intervention + EvalDue on the old goal so a stale stalled
+		// verdict would have blocked it if not dropped.
 		store := sess.getOrCreateGoalStore()
 		store.RecordContinuation(false, time.Now())
 		store.ApplyProgressAssessment(goal.ProgressVerdict{Status: goal.ProgressStalled, Evidence: "prior"}, time.Now())
+		store.RecordContinuation(false, time.Now())
 
-		sess.mu.Lock()
-		sess.contEval = continuationEvalState{active: true, progressed: false}
-		sess.mu.Unlock()
-		if err := sess.runPendingContinuationProgressEval(context.Background()); err != nil {
-			t.Fatalf("runPendingContinuationProgressEval: %v", err)
+		prompt, proceed, err := sess.evaluateDueGoalProgressAtContinuationStart(context.Background(), "stale prompt")
+		if err != nil {
+			t.Fatalf("evaluateDueGoalProgressAtContinuationStart: %v", err)
 		}
-		prompt, ok := sess.armGoalContinuation(false, true)
-		if !ok || !strings.Contains(prompt, "brand new objective") {
-			t.Fatalf("armGoalContinuation after concurrent retarget = (%q, %v), want active continuation for new objective", prompt, ok)
+		if !proceed || !strings.Contains(prompt, "brand new objective") {
+			t.Fatalf("evaluateDueGoalProgressAtContinuationStart after concurrent retarget = (%q, %v), want active continuation for new objective", prompt, proceed)
 		}
 		if snap := goalSnapshot(t, sess); snap.Status != goal.StatusActive || snap.Objective != "brand new objective" {
 			t.Fatalf("goal after concurrent retarget = %+v, want active brand new objective", snap)
@@ -1009,8 +1007,8 @@ func TestGoalProgressClassifier_WaitingAndConcurrentRetarget(t *testing.T) {
 		if evalCalls != 0 {
 			t.Fatalf("drain gate invoked classifier %d times out of band, want 0", evalCalls)
 		}
-		if _, due := store.WillEvaluateAfterContinuation(false, false); !due {
-			t.Fatal("skipped drain gate must leave evaluation due for the next interruptible continuation")
+		if _, due := store.DueEvaluation(); !due {
+			t.Fatal("drain gate must mark EvalDue for the next admitted continuation")
 		}
 	})
 
@@ -1161,10 +1159,14 @@ func TestGoalProgressClassifier_InterruptibleAndRespectsQueuedFollowUp(t *testin
 		defer cancelTurn()
 		markedCtx := WithQueuedInputDrainOnInterrupt(turnCtx, rootCtx)
 
-		done := make(chan error, 1)
+		type runResult struct {
+			out string
+			err error
+		}
+		done := make(chan runResult, 1)
 		go func() {
-			_, err := sess.ProcessInputKind(markedCtx, "continue", nil, EntryContinuation)
-			done <- err
+			out, err := sess.ProcessInputKind(markedCtx, "continue", nil, EntryContinuation)
+			done <- runResult{out: out, err: err}
 		}()
 
 		trip := tripwireCtx(t).Done()
@@ -1183,9 +1185,12 @@ func TestGoalProgressClassifier_InterruptibleAndRespectsQueuedFollowUp(t *testin
 		}
 
 		select {
-		case runErr := <-done:
-			if !errors.Is(runErr, context.Canceled) {
-				t.Fatalf("ProcessInputKind err = %v, want context.Canceled", runErr)
+		case res := <-done:
+			if !errors.Is(res.err, context.Canceled) {
+				t.Fatalf("ProcessInputKind err = %v, want context.Canceled", res.err)
+			}
+			if !strings.Contains(res.out, "step 3") {
+				t.Fatalf("ProcessInputKind dropped prior turn's accepted reply on classifier cancel: out=%q", res.out)
 			}
 		case <-trip:
 			t.Fatal("ProcessInputKind did not stop promptly when canceled during classifier call")
@@ -1662,6 +1667,59 @@ func TestGoalProgressClassifier_InterruptibleAndRespectsQueuedFollowUp(t *testin
 		}
 		if got := len(evalAdapter.Requests()); got != 1 {
 			t.Fatalf("total classifier calls = %d, want 1 (evaluated after notification delivery)", got)
+		}
+	})
+
+	t.Run("recurring mid-batch timer notifications still evaluate and block stalled goal", func(t *testing.T) {
+		t.Parallel()
+		workDir := t.TempDir()
+		probe := filepath.Join(workDir, "probe.txt")
+		if err := os.WriteFile(probe, []byte("probe data\n"), 0o600); err != nil {
+			t.Fatalf("write probe: %v", err)
+		}
+		var sess *Session
+		var contAttempt int
+		var mainSteps []func(llm.Request) llm.Response
+		// Each continuation attempt runs a read_file while a recurring timer
+		// notification lands during the batch (yielding early via peekNotifications).
+		// Notifications must deliver first on every handoff, yet EvalDue must fire
+		// before the next admitted continuation starts more work and block after
+		// persistent stall.
+		for i := range 6 {
+			idx := i
+			mainSteps = append(mainSteps,
+				func(llm.Request) llm.Response {
+					contAttempt++
+					enqueueCompletedJobNotification(t, sess, fmt.Sprintf("watch-timer-%d", idx))
+					return agenttest.ToolCallResponse(goalReadFileCall(fmt.Sprintf("rt_%d", idx), probe))
+				},
+				func(llm.Request) llm.Response {
+					return agenttest.ToolCallResponse(communicateCall(fmt.Sprintf("rt_n_%d", idx), "timer noted"))
+				},
+			)
+		}
+		evalSteps := []func(llm.Request) llm.Response{
+			func(llm.Request) llm.Response {
+				return goalEvalResponse(goal.ProgressStalled, "repeating stalled build across timer ticks", "change build flags", "timer_build_loop")
+			},
+			func(llm.Request) llm.Response {
+				return goalEvalResponse(goal.ProgressStalled, "build still stalled after intervention", "", "timer_build_loop")
+			},
+		}
+		sess, evalAdapter := newGoalClassifierSession(t, mainSteps, evalSteps, withDir(workDir))
+		sess.getOrCreateGoalStore().Set("troubleshoot build under recurring timer", time.Now())
+
+		if _, err := sess.ProcessInputKind(tripwireCtx(t), "continue", nil, EntryContinuation); err != nil {
+			t.Fatalf("ProcessInputKind: %v", err)
+		}
+		if snap := goalSnapshot(t, sess); snap.Status != goal.StatusBlocked {
+			t.Fatalf("goal status = %q (attempts=%d), want blocked under recurring mid-batch notifications", snap.Status, contAttempt)
+		}
+		if got := len(evalAdapter.Requests()); got != 2 {
+			t.Fatalf("classifier calls = %d, want 2 (intervene then block)", got)
+		}
+		if contAttempt != goal.ProgressCheckNonMutatingTurns+1 {
+			t.Fatalf("continuation attempts = %d, want %d (must block before starting attempt 5)", contAttempt, goal.ProgressCheckNonMutatingTurns+1)
 		}
 	})
 

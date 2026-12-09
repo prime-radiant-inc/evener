@@ -267,12 +267,6 @@ func (s *Session) hasWakePendingDependents() bool {
 	return s.delegateController.hasWakePendingDelegateFor(s)
 }
 
-type prefetchedGoalEval struct {
-	state   goal.EvalState
-	verdict goal.ProgressVerdict
-	valid   bool
-}
-
 type goalIdentity struct {
 	objective string
 	createdAt time.Time
@@ -283,21 +277,6 @@ func (id goalIdentity) matches(eval goal.EvalState) bool {
 	return !id.valid || (id.objective == eval.Objective && id.createdAt.Equal(eval.CreatedAt))
 }
 
-type continuationEvalState struct {
-	active     bool
-	progressed bool
-	loopBefore int
-	goalID     goalIdentity
-}
-
-func (s *Session) takePrefetchedGoalEval() prefetchedGoalEval {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	p := s.prefetchedGoalEval
-	s.prefetchedGoalEval = prefetchedGoalEval{}
-	return p
-}
-
 func (s *Session) takeContinuationGoalIdentity() goalIdentity {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -306,98 +285,136 @@ func (s *Session) takeContinuationGoalIdentity() goalIdentity {
 	return id
 }
 
-func (s *Session) cancelContinuationProgressEval() {
+func (s *Session) takeContinuationRunSignals() (stoodDown, loopDetected bool) {
 	s.mu.Lock()
-	s.contEval = continuationEvalState{}
-	s.mu.Unlock()
+	defer s.mu.Unlock()
+	stoodDown = s.contStoodDown
+	s.contStoodDown = false
+	if s.contLoopTracked {
+		loopDetected = s.loopDetectionCount > s.contLoopBefore
+		s.contLoopTracked = false
+	}
+	return stoodDown, loopDetected
 }
 
-// runPendingContinuationProgressEval runs any due cheap-model progress
-// evaluation for the active EntryContinuation turn BEFORE
-// finishProcessingAtBoundary transitions the session to SessionIdle and before
-// releaseRunningTurnID releases the active turn ID. Returns a non-nil error
-// only when ctx was canceled (e.g. by Stop / InterruptClientMutation) so the
-// turn unwinds through the standard cancellation path without applying a
-// verdict.
-func (s *Session) runPendingContinuationProgressEval(ctx context.Context) error {
+func (s *Session) goalDependentsHeldNow() bool {
 	s.mu.Lock()
-	st := s.contEval
-	if !st.active {
-		s.mu.Unlock()
-		return nil
-	}
-	s.contEval = continuationEvalState{}
-	loopDetected := s.loopDetectionCount > st.loopBefore
-	s.mu.Unlock()
-
-	eval, cancelErr := s.prefetchGoalProgressEvaluation(ctx, st, loopDetected)
-	if cancelErr != nil {
-		return cancelErr
-	}
-	if eval.valid {
-		s.mu.Lock()
-		s.prefetchedGoalEval = eval
-		s.mu.Unlock()
-	}
-	return nil
+	defer s.mu.Unlock()
+	return s.goalDependentsHeld
 }
 
-// prefetchGoalProgressEvaluation runs the bounded cheap-model progress
-// evaluation for a finishing EntryContinuation while the turn's interruptible
-// execution and active turn ID are still live (so Stop cancels it immediately
-// and drain selection sees follow-ups queued while it ran). Returns a non-nil
-// error only when ctx was canceled so the caller routes through the existing
-// Stop/interrupt path without applying a verdict.
-func (s *Session) prefetchGoalProgressEvaluation(ctx context.Context, st continuationEvalState, loopDetected bool) (prefetchedGoalEval, error) {
-	awaiting, awaitingAnswer := s.awaitingDrainGates()
-	hasPendingUserWork := s.pendingQueueDepth() > 0 ||
-		((s.clientMutations == nil || !s.clientMutations.queueHeld()) && s.hasPendingUserSteering())
-	if awaiting || awaitingAnswer || s.hookStoppedTheInput() || s.stopHookReplacedReplyNow() || s.steeringParkedNow() || hasPendingUserWork {
-		return prefetchedGoalEval{}, nil
+func (s *Session) hasRunnableUserInput() bool {
+	if s.pendingQueueDepth() > 0 {
+		return true
 	}
-	s.mu.Lock()
-	quietYield := s.quietBoundaryLocked()
-	wired := s.kickFunc != nil && s.notifyFunc != nil
-	s.mu.Unlock()
-	if wired && (!st.progressed || quietYield) && s.hasWakePendingDependents() {
-		return prefetchedGoalEval{}, nil
+	if s.clientMutations != nil && s.clientMutations.queueHeld() {
+		return false
 	}
-	evalState, shouldEval := s.getOrCreateGoalStore().WillEvaluateAfterContinuation(st.progressed, loopDetected)
-	if !shouldEval || !st.goalID.matches(evalState) {
-		return prefetchedGoalEval{}, nil
+	return s.hasPendingUserSteering()
+}
+
+// evaluateDueGoalProgressAtContinuationStart runs any due cheap-model progress
+// evaluation ONCE at the start of an admitted EntryContinuation turn, under the
+// turn's own cancellation context while SessionProcessing and runningTurnID are
+// live (so Stop cancels it promptly, prior turn replies are already settled,
+// and user input / job notifications always run ahead of continuations).
+//
+// Returns (renderedInput, true, nil) to proceed into acceptContinuationInput,
+// ("", false, nil) to stand down cleanly (blocked, cleared, parked on
+// dependents, or higher-priority user input / notification arrived during the
+// check), or ("", false, ctx.Err()) when canceled so the turn unwinds through
+// the standard cancellation handler without applying a verdict.
+func (s *Session) evaluateDueGoalProgressAtContinuationStart(ctx context.Context, fallbackInput string) (string, bool, error) {
+	store := s.getOrCreateGoalStore()
+	evalState, due := store.DueEvaluation()
+	if !due {
+		return fallbackInput, true, nil
 	}
-	verdict, evalErr := s.evaluateGoalProgress(ctx, evalState, loopDetected)
+	verdict, evalErr := s.evaluateGoalProgress(ctx, evalState, evalState.LoopDetected)
 	if ctx.Err() != nil {
-		return prefetchedGoalEval{}, ctx.Err()
+		return "", false, ctx.Err()
 	}
 	if evalErr != nil {
 		verdict = goal.ProgressVerdict{Status: goal.ProgressUncertain}
 	}
-	return prefetchedGoalEval{
-		state:   evalState,
-		verdict: verdict,
-		valid:   true,
-	}, nil
-}
 
-// finishContinuationAtFailureBoundary runs any due goal-progress evaluation
-// while the continuation turn is still processing and interruptible, then
-// settles through finishProcessingAtFailureBoundary.
-func (s *Session) finishContinuationAtFailureBoundary(ctx context.Context) error {
-	if err := s.runPendingContinuationProgressEval(ctx); err != nil {
-		return err
+	s.goalUpdateMu.Lock()
+	curEval, curOK := store.EvaluationSnapshot()
+	if !curOK {
+		s.goalUpdateMu.Unlock()
+		s.reportGoalEnded()
+		return "", false, nil
 	}
-	s.finishProcessingAtFailureBoundary(ctx)
-	return nil
+	if curEval.Objective != evalState.Objective || !curEval.CreatedAt.Equal(evalState.CreatedAt) {
+		// Goal was cleared or retargeted while evaluation ran: drop stale
+		// verdict and proceed with a fresh render of the replacement objective.
+		s.goalUpdateMu.Unlock()
+		if s.hasRunnableUserInput() || s.peekNotifications() > 0 {
+			return "", false, nil
+		}
+		return goal.Render(curEval.Objective), true, nil
+	}
+
+	snap, outcome := store.ApplyProgressAssessment(verdict, s.sclock().Now())
+	s.emitGoalUpdated(snap)
+	s.goalUpdateMu.Unlock()
+
+	switch outcome {
+	case goal.OutcomeWait:
+		s.mu.Lock()
+		canPark := s.kickFunc != nil && s.notifyFunc != nil
+		s.mu.Unlock()
+		if canPark && s.hasWakePendingDependents() {
+			s.goalUpdateMu.Lock()
+			waitEval, waitOK := store.EvaluationSnapshot()
+			sameGoal := waitOK && waitEval.Objective == evalState.Objective && waitEval.CreatedAt.Equal(evalState.CreatedAt)
+			if sameGoal {
+				s.markGoalDependentsHeld()
+			}
+			s.goalUpdateMu.Unlock()
+			if sameGoal {
+				s.maybeAutoSave()
+				return "", false, nil
+			}
+			if waitOK {
+				if s.hasRunnableUserInput() || s.peekNotifications() > 0 {
+					return "", false, nil
+				}
+				return goal.Render(waitEval.Objective), true, nil
+			}
+			return "", false, nil
+		}
+		s.maybeAutoSave()
+	case goal.OutcomeIntervene:
+		// First supported stall finding: surface specific evidence and next step
+		// to the working agent as durable steering before this recovery turn
+		// runs, and persist the intervention so a later assessment examines
+		// progress since this opportunity.
+		s.appendTurn(schema.TurnSteering, llm.User(formatGoalStallIntervention(verdict)))
+		s.maybeAutoSave()
+	case goal.OutcomeBlocked:
+		// Persistent impediment after the recovery opportunity: record the block
+		// durably in the transcript, emit EventGoalEnded once, and persist.
+		s.appendTurn(schema.TurnSteering, llm.User(formatGoalBlockedSteering(snap.StopReason)))
+		s.reportGoalEnded()
+		s.maybeAutoSave()
+		return "", false, nil
+	default:
+		s.maybeAutoSave()
+	}
+
+	if s.hasRunnableUserInput() || s.peekNotifications() > 0 {
+		return "", false, nil
+	}
+	return goal.Render(snap.Objective), true, nil
 }
 
-// armGoalContinuation runs in the drain-loop gate (on the turn goroutine) after a
-// goal continuation turn completes. progressed reports whether the just-finished
-// turn executed a successful mutating tool call. It folds the turn into the goal
-// store and consumes any progress evaluation prefetched while the continuation's
-// interruptible execution was active — never issuing an out-of-band classifier
-// request from the drain gate (if no prefetched verdict is present, the check
-// remains due for the next interruptible continuation).
+// armGoalContinuation runs in the drain-loop gate (on the turn goroutine) after
+// a turn completes. progressed reports whether the just-finished turn executed
+// a successful mutating tool call. It folds continuation cadence into the goal
+// store (setting EvalDue when a semantic progress check is owed) and never
+// invokes the classifier directly; any due evaluation runs at the start of the
+// next admitted continuation under that turn's cancellation context.
 //
 // It returns (renderedPrompt, true) to continue, or ("", false) when there is
 // nothing to drive right now: no goal is set, the goal is terminal (emitting
@@ -419,8 +436,8 @@ func (s *Session) armGoalContinuation(progressed, wasContinuation bool) (string,
 			wakePending = s.hasWakePendingDependents()
 		}
 	}
-	prefetched := s.takePrefetchedGoalEval()
 	admittedGoalID := s.takeContinuationGoalIdentity()
+	stoodDown, loopDetected := s.takeContinuationRunSignals()
 
 	s.goalUpdateMu.Lock()
 	store := s.getOrCreateGoalStore()
@@ -438,6 +455,18 @@ func (s *Session) armGoalContinuation(progressed, wasContinuation bool) (string,
 		// repeat on every subsequent turn.
 		s.reportGoalEnded()
 		return "", false
+	}
+	if stoodDown {
+		// This continuation stood down before admitting a model turn (parked on
+		// dependents by OutcomeWait or yielded to user input / notification that
+		// arrived during start-of-turn evaluation). Never fold a turn that did
+		// not run.
+		if s.goalDependentsHeldNow() {
+			s.goalUpdateMu.Unlock()
+			return "", false
+		}
+		s.goalUpdateMu.Unlock()
+		return goal.Render(snap.Objective), true
 	}
 	if wakePending && ((!wasContinuation && quietYield) || (wasContinuation && !progressed)) {
 		// Wake-pending hold without folding: either a non-continuation turn
@@ -460,12 +489,12 @@ func (s *Session) armGoalContinuation(progressed, wasContinuation bool) (string,
 	}
 	if curBeforeFold, okBeforeFold := store.EvaluationSnapshot(); okBeforeFold && !admittedGoalID.matches(curBeforeFold) {
 		// The goal was replaced while this continuation was running: do not fold
-		// the old goal's turn or apply any stale verdict into the new goal — let
-		// the drain start the new objective with fresh counters.
+		// the old goal's turn or loop signal into the new goal — let the drain
+		// start the new objective with fresh counters.
 		s.goalUpdateMu.Unlock()
 		return goal.Render(curBeforeFold.Objective), true
 	}
-	snap, stillActive := store.RecordContinuation(progressed, s.sclock().Now())
+	snap, stillActive := store.FoldContinuation(progressed, loopDetected, s.sclock().Now())
 	s.emitGoalUpdated(snap)
 	if !stillActive {
 		s.goalUpdateMu.Unlock()
@@ -481,61 +510,9 @@ func (s *Session) armGoalContinuation(progressed, wasContinuation bool) (string,
 		s.maybeAutoSave()
 		return "", false
 	}
-	curEval, curOK := store.EvaluationSnapshot()
-	if !curOK || !prefetched.valid ||
-		prefetched.state.Objective != curEval.Objective ||
-		!prefetched.state.CreatedAt.Equal(curEval.CreatedAt) {
-		// No matching prefetched verdict: either evaluation was not due, the
-		// goal was retargeted while evaluation ran, or this exit bypassed
-		// prefetch (leaving the check due for the next interruptible turn).
-		s.goalUpdateMu.Unlock()
-		return goal.Render(snap.Objective), true
-	}
-
-	snap, outcome := store.ApplyProgressAssessment(prefetched.verdict, s.sclock().Now())
-	s.emitGoalUpdated(snap)
 	s.goalUpdateMu.Unlock()
-
-	switch outcome {
-	case goal.OutcomeWait:
-		s.mu.Lock()
-		canPark := s.kickFunc != nil && s.notifyFunc != nil
-		s.mu.Unlock()
-		if canPark && s.hasWakePendingDependents() {
-			s.goalUpdateMu.Lock()
-			waitEval, waitOK := store.EvaluationSnapshot()
-			sameGoal := waitOK && waitEval.Objective == prefetched.state.Objective && waitEval.CreatedAt.Equal(prefetched.state.CreatedAt)
-			if sameGoal {
-				s.markGoalDependentsHeld()
-			}
-			s.goalUpdateMu.Unlock()
-			if sameGoal {
-				s.maybeAutoSave()
-				return "", false
-			}
-			if waitOK {
-				return goal.Render(waitEval.Objective), true
-			}
-			return "", false
-		}
-		return goal.Render(snap.Objective), true
-	case goal.OutcomeIntervene:
-		// First supported stall finding: surface specific evidence and next step
-		// to the working agent as durable steering and persist the intervention so
-		// a later assessment examines progress since this opportunity.
-		s.appendTurn(schema.TurnSteering, llm.User(formatGoalStallIntervention(prefetched.verdict)))
-		s.maybeAutoSave()
-		return goal.Render(snap.Objective), true
-	case goal.OutcomeBlocked:
-		// Persistent impediment after the recovery opportunity: record the block
-		// durably in the transcript, emit EventGoalEnded once, and persist.
-		s.appendTurn(schema.TurnSteering, llm.User(formatGoalBlockedSteering(snap.StopReason)))
-		s.reportGoalEnded()
-		s.maybeAutoSave()
-		return "", false
-	default:
-		return goal.Render(snap.Objective), true
-	}
+	s.maybeAutoSave()
+	return goal.Render(snap.Objective), true
 }
 
 // recordExternalGoalProgress clears an active goal's accumulated

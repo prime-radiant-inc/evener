@@ -547,6 +547,8 @@ func (s *Session) goalSnapshotForMeta() *schema.GoalSnapshot {
 		Iterations:        ps.Iterations,
 		NoProgressStreak:  ps.NoProgressStreak,
 		TurnsSinceEval:    ps.TurnsSinceEval,
+		EvalDue:           ps.EvalDue,
+		EvalLoopDetected:  ps.EvalLoopDetected,
 		StallIntervention: intervention,
 		StopReason:        ps.StopReason,
 		CreatedAt:         ps.CreatedAt,
