@@ -833,12 +833,12 @@ func (w grepTreeWalk) loadDirIgnores(set *ignoreSet, dir string) error {
 	if w.isMasked(filepath.Join(w.root, rel)) {
 		return nil
 	}
-	matcher, _, _, err := readIgnoreRules(w.ctx, w.ignoreFS, w.ignoreRoot, rel, w.budget, w.ignoreCache)
+	_, rules, _, err := readIgnoreRules(w.ctx, w.ignoreFS, w.ignoreRoot, rel, w.budget, w.ignoreCache)
 	if err != nil {
 		return err
 	}
-	if matcher != nil {
-		set.dirs = append(set.dirs, ignoreDir{rel: dir, matcher: matcher})
+	if len(rules) > 0 {
+		set.dirs = append(set.dirs, ignoreDir{rel: dir, rules: rules})
 	}
 	return nil
 }

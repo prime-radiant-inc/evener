@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/bmatcuk/doublestar/v4"
 	gitignore "github.com/sabhiram/go-gitignore"
@@ -74,6 +75,129 @@ type compiledIgnoreRule struct {
 	anchored        bool
 	dirChildrenOnly string
 	matcher         *gitignore.GitIgnore
+	// fast names the literal test that answers this rule without its regex,
+	// and literal the literal it answers with; fastNone leaves the regex to
+	// decide.
+	fast    ruleFast
+	literal string
+	// The fast tests stitch the literal together with slashes at every
+	// candidate they answer, and each rule runs once per candidate path, so
+	// the stitched forms are precomputed here rather than rebuilt per match.
+	litSlash string
+	slashLit string
+	slashMid string
+}
+
+// ruleFast is which literal shape answers a rule without its regex.
+type ruleFast uint8
+
+const (
+	fastNone ruleFast = iota
+	// fastName: a "name" rule. The test asks whether the name sits at a path
+	// segment boundary; the anchored form ("/name") matches only at the base.
+	fastName
+	// fastDirName: a "name/" rule. The compile keeps the trailing slash,
+	// so the test asks for the name as a path segment with its slash —
+	// "build/" matches the directory build and everything under it, and
+	// nothing else. The anchored form ("/name/") matches only at the base.
+	fastDirName
+	// fastSuffix: a "*.ext" rule. The test asks for the extension at a
+	// segment end, with anything after a following slash.
+	fastSuffix
+	// fastDirChild: a "dir/*" rule. The compile matches the whole subtree
+	// below dir (not one segment, as git would read it), so the test asks for
+	// the directory at any segment boundary with a slash after it.
+	fastDirChild
+	// fastBare: the strips left the line bare ("!" alone, or "!!"), which
+	// the parser compiles into a pattern matching only the empty path and
+	// slash-only shapes — a leading slash, a trailing one, or an empty
+	// segment. Negated, in every shape that reaches it.
+	fastBare
+)
+
+// literalSafe reports whether s compiles to a pattern with no regex syntax in
+// it, so a string test can stand in for the match. The library escapes "."
+// and makes "?" a literal, so both are safe; a character the regex would read
+// as syntax is not, and neither is a byte sequence the compile would reject
+// outright — the library drops a pattern whose regexp fails to build, and a
+// fast test must drop with it rather than answer for a rule that does not
+// exist.
+func literalSafe(s string) bool {
+	return utf8.ValidString(s) && !strings.ContainsAny(s, `\*[](){}+|^$`)
+}
+
+// classifyRuleFast reports the literal test that answers line without its
+// regex, when it has one. The shapes it recognizes are the ones whose
+// compiled pattern is exactly a segment-boundary literal check — the forms
+// real rules files use — and every gate excludes a line the regex would read
+// as syntax, so anything unrecognized falls back to the regex instead of
+// guessing.
+func classifyRuleFast(line string, anchored bool) (ruleFast, string) {
+	body := strings.TrimPrefix(line, "/")
+	switch {
+	case body == "":
+		return fastNone, "" // a bare "/" matches everything; the regex answers it
+	case strings.HasSuffix(body, "/"):
+		name := strings.TrimSuffix(body, "/")
+		if name == "" || !literalSafe(name) {
+			return fastNone, ""
+		}
+		return fastDirName, name
+	case strings.HasPrefix(body, "*"):
+		ext := body[1:]
+		if ext == "" || strings.ContainsAny(ext, "*/") || !literalSafe(ext) {
+			return fastNone, "" // a bare "*" matches every segment; the regex answers it
+		}
+		if anchored {
+			return fastNone, "" // "/*.ext" anchors at the base; the regex answers it
+		}
+		return fastSuffix, ext
+	case strings.HasSuffix(body, "/*"):
+		dir := strings.TrimSuffix(body, "/*")
+		if dir == "" || strings.Contains(dir, "/") || !literalSafe(dir) {
+			return fastNone, ""
+		}
+		return fastDirChild, dir
+	default:
+		if !literalSafe(body) {
+			return fastNone, ""
+		}
+		return fastName, body
+	}
+}
+
+// matchesRel reports whether the rule matches rel, the candidate's path
+// relative to the rule's own directory (with a trailing "/" for a directory
+// entry). The fast tests answer the literal shapes; each is exactly its
+// compiled pattern's answer, and every other shape runs the matcher.
+func (r compiledIgnoreRule) matchesRel(rel string) bool {
+	switch r.fast {
+	case fastName:
+		if r.anchored {
+			return rel == r.literal || strings.HasPrefix(rel, r.litSlash)
+		}
+		return rel == r.literal || strings.HasPrefix(rel, r.litSlash) ||
+			strings.Contains(rel, r.slashMid) || strings.HasSuffix(rel, r.slashLit)
+	case fastDirName:
+		if r.anchored {
+			return strings.HasPrefix(rel, r.litSlash)
+		}
+		return strings.HasPrefix(rel, r.litSlash) || strings.Contains(rel, r.slashMid)
+	case fastSuffix:
+		return strings.HasSuffix(rel, r.literal) || strings.Contains(rel, r.litSlash)
+	case fastDirChild:
+		if r.anchored {
+			return strings.HasPrefix(rel, r.litSlash)
+		}
+		return strings.HasPrefix(rel, r.litSlash) || strings.Contains(rel, r.slashMid)
+	case fastBare:
+		// The bare line's pattern is ^(|.*/)(|/.*)$: the empty string, or a
+		// path that is all prefix-separator (leading /, trailing /, or an
+		// empty segment).
+		return rel == "" || strings.HasPrefix(rel, "/") || strings.HasSuffix(rel, "/") || strings.Contains(rel, "//")
+	default:
+		return r.matcher.MatchesPath(rel)
+	}
 }
 
 func compileIgnoreRuleList(lines []string) []compiledIgnoreRule {
@@ -92,7 +216,20 @@ func compileIgnoreRuleList(lines []string) []compiledIgnoreRule {
 			negate = true
 			line = line[1:]
 		}
+		// The library's parser strips one more leading "#" or "!" after the
+		// negation — "!!x" negates a plain "x" rule, "!#x" the same — so the
+		// per-rule compile must see the same line its whole-file compile does,
+		// or the two answer differently on those shapes. A line the strips
+		// leave bare ("!" alone) compiles to a pattern matching every path.
+		if line != "" && (line[0] == '#' || line[0] == '!') {
+			line = line[1:]
+		}
 		if line == "" {
+			rules = append(rules, compiledIgnoreRule{
+				negate:  negate,
+				fast:    fastBare,
+				matcher: gitignore.CompileIgnoreLines(""),
+			})
 			continue
 		}
 		var dirChildrenOnly string
@@ -100,10 +237,16 @@ func compileIgnoreRuleList(lines []string) []compiledIgnoreRule {
 		if strings.HasSuffix(line, "/*") && !strings.HasSuffix(line, "/**") && !strings.HasSuffix(line, "\\/*") {
 			dirChildrenOnly = strings.TrimPrefix(strings.TrimSuffix(line, "*"), "/")
 		}
+		fast, literal := classifyRuleFast(line, anchored)
 		rules = append(rules, compiledIgnoreRule{
 			negate:          negate,
 			anchored:        anchored,
 			dirChildrenOnly: dirChildrenOnly,
+			fast:            fast,
+			literal:         literal,
+			litSlash:        literal + "/",
+			slashLit:        "/" + literal,
+			slashMid:        "/" + literal + "/",
 			matcher:         gitignore.CompileIgnoreLines(line),
 		})
 	}
@@ -281,8 +424,11 @@ type ignoreSet struct {
 }
 
 type ignoreDir struct {
-	rel     string // "." for the base itself, else slash-separated relative dir
-	matcher *gitignore.GitIgnore
+	rel string // "." for the base itself, else slash-separated relative dir
+	// rules is the file's compiled rules in line order. Matching folds them
+	// last-match-wins, the same order the whole-file matcher folded its
+	// patterns, so a later rule still reverses an earlier one.
+	rules []compiledIgnoreRule
 }
 
 // ignoreScope is one region of the base discovery has to inspect: a literal
@@ -687,7 +833,7 @@ func loadIgnoreSetCached(ctx context.Context, fsys fs.FS, skip func(relPath stri
 			if cerr := ctx.Err(); cerr != nil {
 				return set, cerr
 			}
-			matcher, _, read, berr := readIgnoreRules(ctx, fsys, root, p, budget, cache)
+			_, rules, read, berr := readIgnoreRules(ctx, fsys, root, p, budget, cache)
 			if berr != nil {
 				return set, berr
 			}
@@ -697,10 +843,10 @@ func loadIgnoreSetCached(ctx context.Context, fsys fs.FS, skip func(relPath stri
 			if read {
 				loadedRules[p] = true
 			}
-			if matcher == nil {
+			if len(rules) == 0 {
 				continue
 			}
-			set.dirs = append(set.dirs, ignoreDir{rel: dir, matcher: matcher})
+			set.dirs = append(set.dirs, ignoreDir{rel: dir, rules: rules})
 		}
 	}
 
@@ -794,7 +940,7 @@ func loadIgnoreSetCached(ctx context.Context, fsys fs.FS, skip func(relPath stri
 			if loadedRules[p] {
 				return nil
 			}
-			matcher, _, read, berr := readIgnoreRules(ctx, fsys, root, p, budget, cache)
+			_, rules, read, berr := readIgnoreRules(ctx, fsys, root, p, budget, cache)
 			if berr != nil {
 				budgetErr = berr
 				return berr
@@ -802,11 +948,11 @@ func loadIgnoreSetCached(ctx context.Context, fsys fs.FS, skip func(relPath stri
 			if read {
 				loadedRules[p] = true
 			}
-			if matcher == nil {
+			if len(rules) == 0 {
 				return nil
 			}
 			dir := path.Dir(p)
-			set.dirs = append(set.dirs, ignoreDir{rel: dir, matcher: matcher})
+			set.dirs = append(set.dirs, ignoreDir{rel: dir, rules: rules})
 			return nil
 		})
 		// The walk's own return is the backstop for a failure the callback
@@ -854,7 +1000,16 @@ func (s *ignoreSet) matches(relPath string, isDir bool) bool {
 		if isDir {
 			rel += "/"
 		}
-		if id.matcher.MatchesPath(rel) {
+		// The rule fold is the whole-file matcher's own: rules answer in line
+		// order and the last matching one decides, so a later rule still
+		// reverses an earlier one within the same file.
+		ignored := false
+		for _, rule := range id.rules {
+			if rule.matchesRel(rel) {
+				ignored = !rule.negate
+			}
+		}
+		if ignored {
 			return true
 		}
 	}
