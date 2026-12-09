@@ -183,8 +183,8 @@ historyLoop:
 							break
 						}
 						b.WriteString(entry)
-					} else if instructions != "" {
-						entry := fmt.Sprintf("Tool Call: %s(%s)\n", p.ToolCall.Name, truncate(string(p.ToolCall.Arguments), 500))
+					} else {
+						entry := fmt.Sprintf("Tool Call: %s(%s)\n", p.ToolCall.Name, truncate(escapeHelperText(t, string(p.ToolCall.Arguments)), 500))
 						if b.Len()+len(entry) > maxHistoryChars {
 							b.WriteString("\n[... truncated ...]\n")
 							truncated = true
@@ -234,13 +234,12 @@ historyLoop:
 		}
 	}
 
-	// When compaction instructions are supplied and the fold began with a
-	// deterministic checkpoint, extract tool calls and bounded tool results
-	// from checkpointed newest-first into any remaining budget. Older tool
-	// results yield to newer ones, while the checkpoint baseline above
-	// guarantees that all file-write and partner-conversation metadata is
-	// preserved regardless of tool output volume.
-	if instructions != "" && len(checkpointed) > 0 && b.Len() < maxHistoryChars {
+	// When the fold began with a deterministic checkpoint, extract tool calls,
+	// bounded tool results, and assistant prose from checkpointed newest-first
+	// into any remaining budget. Older turns yield to newer ones, while the
+	// checkpoint baseline above guarantees that all file-write and
+	// partner-conversation metadata is preserved regardless of tool output volume.
+	if len(checkpointed) > 0 && b.Len() < maxHistoryChars {
 		var excerpts []string
 		excerptsLen := 0
 		const header = "\nFolded tool excerpts:\n"
@@ -263,13 +262,21 @@ historyLoop:
 				case schema.TurnAssistant:
 					for _, p := range slices.Backward(t.Message.Content) {
 						if p.Kind == llm.ContentToolCall && p.ToolCall != nil && p.ToolCall.Name != cm.resultToolName() {
-							entry := fmt.Sprintf("Tool Call: %s(%s)\n", p.ToolCall.Name, truncate(string(p.ToolCall.Arguments), 500))
+							entry := fmt.Sprintf("Tool Call: %s(%s)\n", p.ToolCall.Name, truncate(escapeHelperText(t, string(p.ToolCall.Arguments)), 500))
 							if excerptsLen+len(entry) > remaining {
 								break collect
 							}
 							excerpts = append(excerpts, entry)
 							excerptsLen += len(entry)
 						}
+					}
+					if text := t.Message.Text(); text != "" && !t.AcceptedReply {
+						entry := fmt.Sprintf("Assistant: %s\n", truncate(escapeHelperText(t, text), 500))
+						if excerptsLen+len(entry) > remaining {
+							break collect
+						}
+						excerpts = append(excerpts, entry)
+						excerptsLen += len(entry)
 					}
 				}
 			}
@@ -360,20 +367,19 @@ func safeCutoff(history []schema.Turn, cutoff int) int {
 	return cutoff
 }
 
-// formatToolResult formats a tool result content string for summarization.
-// When instructions are empty, it uses the conservative 200-char truncation.
-// When instructions are non-empty, it preserves up to 4,000 chars using a
-// UTF-8-safe head+tail excerpt so errors and discrepancies near the end of
-// multi-line tool outputs survive into the prompt.
+// formatToolResult formats a tool result content string for summarization using
+// a UTF-8-safe head+tail excerpt so errors and summaries near the end of
+// multi-line tool outputs survive into the prompt. Default compactions keep up
+// to 1,000 chars; explicit compaction instructions widen the excerpt to 4,000.
 func formatToolResult(content string, instructions string) string {
-	if instructions == "" {
-		return truncate(content, 200)
+	maxChars := 1_000
+	if instructions != "" {
+		maxChars = 4_000
 	}
-	const maxChars = 4_000
-	const edge = 2_000
 	if len(content) <= maxChars {
 		return content
 	}
+	edge := maxChars / 2
 	head := runetrim.Cut(content, edge)
 	tail := string(runetrim.TrimLeadingPartial([]byte(content[len(content)-edge:])))
 	return head + "\n...[truncated]...\n" + tail
