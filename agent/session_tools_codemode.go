@@ -21,6 +21,7 @@ import (
 	"primeradiant.com/evener/agent/internal/codemode"
 	"primeradiant.com/evener/agent/internal/runetrim"
 	"primeradiant.com/evener/agent/internal/tool"
+	"primeradiant.com/evener/agent/plugin"
 	"primeradiant.com/evener/agent/sandbox"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/buildinfo"
@@ -89,37 +90,6 @@ func (s *Session) canRunCode() bool {
 		return false
 	}
 	return s.codeWorkerPool != nil && s.codeWorkerPool.HasSpawnFn()
-}
-
-func (s *Session) isWorkerEpochTainted(epoch uint64) bool {
-	if s == nil || epoch == 0 {
-		return false
-	}
-	s.mu.Lock()
-	tainted := s.taintedWorkerEpochs[epoch]
-	s.mu.Unlock()
-	return tainted
-}
-
-func (s *Session) markWorkerEpochTainted(epoch uint64) {
-	if s == nil || epoch == 0 {
-		return
-	}
-	s.mu.Lock()
-	if s.taintedWorkerEpochs == nil {
-		s.taintedWorkerEpochs = make(map[uint64]bool)
-	}
-	s.taintedWorkerEpochs[epoch] = true
-	s.mu.Unlock()
-}
-
-func (s *Session) clearWorkerEpochTaint(epoch uint64) {
-	if s == nil || epoch == 0 {
-		return
-	}
-	s.mu.Lock()
-	delete(s.taintedWorkerEpochs, epoch)
-	s.mu.Unlock()
 }
 
 const (
@@ -221,34 +191,26 @@ func (s *Session) execRunCode(outerTurnCtx context.Context, args map[string]any)
 		return nil, fmt.Errorf("acquire code worker: %w", err)
 	}
 
-	epoch := lease.WorkerEpoch()
-	initiallyTainted := s.isWorkerEpochTainted(epoch)
 	sched := &nestedCallScheduler{}
 	host := s.newCodeBridgeHost(outerTurnCtx, outerCallID, cellID, sched)
 
 	cellRes := codemode.ExecuteCell(outerTurnCtx, codemode.CellRequest{
-		CellID:           cellID,
-		OuterCallID:      outerCallID,
-		CellGen:          cellGen,
-		Code:             code,
-		TimeoutMS:        timeoutMS,
-		MaxOutputTokens:  maxOutputTokens,
-		OutputLimit:      toolLimit,
-		InitiallyTainted: initiallyTainted,
-		Lease:            lease,
-		Host:             host,
-		Catalog:          s.buildCodeCatalog(),
-		Workspace:        ws,
-		Clock:            s.sclock(),
+		CellID:          cellID,
+		OuterCallID:     outerCallID,
+		CellGen:         cellGen,
+		Code:            code,
+		TimeoutMS:       timeoutMS,
+		MaxOutputTokens: maxOutputTokens,
+		OutputLimit:     toolLimit,
+		Lease:           lease,
+		Host:            host,
+		Catalog:         s.buildCodeCatalog(),
+		Workspace:       ws,
+		Clock:           s.sclock(),
 	})
 
-	if cellRes.PrivateTainted {
-		s.markWorkerEpochTainted(epoch)
+	if cellRes.PrivateTainted || cellRes.DiscardWorker {
 		lease.Discard()
-		s.clearWorkerEpochTaint(epoch)
-	} else if cellRes.DiscardWorker {
-		lease.Discard()
-		s.clearWorkerEpochTaint(epoch)
 	} else {
 		lease.Release()
 	}
@@ -534,24 +496,26 @@ func (h *sessionCodeBridgeHost) ArtifactOp(ctx context.Context, req codemode.Bri
 	val, opErr := s.execArtifactReadOp(ref, req)
 	durMS := max(s.sclock().Now().Sub(startTime).Milliseconds(), 0)
 
-	execRes := tool.ExecResult{
-		ToolName:   "read_transcript",
-		CallID:     innerCallID,
-		DurationMS: durMS,
-		IsError:    opErr != nil,
-	}
-	if opErr != nil {
-		execRes.Output = opErr.Error()
-		execRes.FullOutput = opErr.Error()
-		execRes.Err = opErr
-	} else if encoded, err := json.Marshal(val); err == nil {
-		execRes.Output = string(encoded)
-		execRes.FullOutput = string(encoded)
-	}
+	if s.hookRunner != nil && (s.hookRunner.Has(plugin.HookPostToolUse) || s.hookRunner.Has(plugin.HookPostToolUseFailure)) {
+		execRes := tool.ExecResult{
+			ToolName:   "read_transcript",
+			CallID:     innerCallID,
+			DurationMS: durMS,
+			IsError:    opErr != nil,
+		}
+		if opErr != nil {
+			execRes.Output = opErr.Error()
+			execRes.FullOutput = opErr.Error()
+			execRes.Err = opErr
+		} else if encoded, err := json.Marshal(val); err == nil {
+			execRes.Output = string(encoded)
+			execRes.FullOutput = string(encoded)
+		}
 
-	_, hookStopped, hookStopReason := s.runPostToolHooksWithStatus(dispatchCtx, call, execRes)
-	if hookStopped && req.OnHookStop != nil {
-		req.OnHookStop(hookStopReason)
+		_, hookStopped, hookStopReason := s.runPostToolHooksWithStatus(dispatchCtx, call, execRes)
+		if hookStopped && req.OnHookStop != nil {
+			req.OnHookStop(hookStopReason)
+		}
 	}
 
 	endStatus := "completed"
@@ -744,28 +708,64 @@ func readArtifactLineWindow(r io.Reader, startLine, count int) (lines []string, 
 	usedBytes := len(`{"lines":[],"startLine":0,"totalLines":0,"eof":false}`) + 32
 	budgetFull := false
 	for {
+		// Once past the requested window or out of frame budget, count the
+		// remaining lines with zero per-line string allocations.
+		if totalLines >= endLine || budgetFull {
+			rem, countErr := countReaderLines(br)
+			if countErr != nil {
+				return nil, 0, false, countErr
+			}
+			totalLines += rem
+			break
+		}
+		// Skip lines before startLine with ReadSlice to avoid allocating strings.
+		if totalLines+1 < startLine {
+			sawAny := false
+			for {
+				chunk, sliceErr := br.ReadSlice('\n')
+				if len(chunk) > 0 {
+					sawAny = true
+				}
+				if errors.Is(sliceErr, bufio.ErrBufferFull) {
+					continue
+				}
+				if errors.Is(sliceErr, io.EOF) {
+					if sawAny {
+						totalLines++
+					}
+					eof = startLine+len(lines)-1 >= totalLines || totalLines == 0
+					return lines, totalLines, eof, nil
+				}
+				if sliceErr != nil {
+					return nil, 0, false, sliceErr
+				}
+				if sawAny {
+					totalLines++
+				}
+				break
+			}
+			continue
+		}
 		line, readErr := br.ReadString('\n')
 		if len(line) > 0 {
 			totalLines++
-			if totalLines >= startLine && totalLines <= endLine && !budgetFull {
-				trimmed := strings.TrimSuffix(strings.TrimSuffix(line, "\n"), "\r")
-				if len(trimmed) > maxArtifactLineBytes {
-					trimmed = runetrim.Cut(trimmed, maxArtifactLineBytes)
+			trimmed := strings.TrimSuffix(strings.TrimSuffix(line, "\n"), "\r")
+			if len(trimmed) > maxArtifactLineBytes {
+				trimmed = runetrim.Cut(trimmed, maxArtifactLineBytes)
+			}
+			lineDelta := jsonEncodedBytes(trimmed) + 1
+			if len(lines) == 0 && usedBytes+lineDelta > maxArtifactLinesEncodedBytes {
+				for len(trimmed) > 0 && usedBytes+lineDelta > maxArtifactLinesEncodedBytes {
+					trimmed = runetrim.Cut(trimmed, len(trimmed)/2)
+					lineDelta = jsonEncodedBytes(trimmed) + 1
 				}
-				lineDelta := jsonEncodedBytes(trimmed) + 1
-				if len(lines) == 0 && usedBytes+lineDelta > maxArtifactLinesEncodedBytes {
-					for len(trimmed) > 0 && usedBytes+lineDelta > maxArtifactLinesEncodedBytes {
-						trimmed = runetrim.Cut(trimmed, len(trimmed)/2)
-						lineDelta = jsonEncodedBytes(trimmed) + 1
-					}
-					budgetFull = true
-				}
-				if usedBytes+lineDelta > maxArtifactLinesEncodedBytes {
-					budgetFull = true
-				} else {
-					lines = append(lines, trimmed)
-					usedBytes += lineDelta
-				}
+				budgetFull = true
+			}
+			if usedBytes+lineDelta > maxArtifactLinesEncodedBytes {
+				budgetFull = true
+			} else {
+				lines = append(lines, trimmed)
+				usedBytes += lineDelta
 			}
 		}
 		if errors.Is(readErr, io.EOF) {
@@ -833,7 +833,10 @@ func searchArtifactLines(r io.Reader, re *regexp.Regexp, limit, contextLines int
 			}
 			pending = nextPending
 
-			if re.MatchString(text) {
+			if truncated && len(pending) == 0 {
+				break
+			}
+			if !truncated && re.MatchString(text) {
 				if len(matches) >= limit || budgetFull {
 					truncated = true
 					if len(pending) == 0 {

@@ -285,20 +285,13 @@
       return globalThis.__hostCall("tools_list", "{}");
     },
     search(queryOrObj, opts) {
-      let payload;
-      if (queryOrObj && typeof queryOrObj === "object") {
-        payload = Object.assign(
-          { query: "" },
-          queryOrObj,
-          opts && typeof opts === "object" ? opts : null
-        );
-        payload.query = payload.query === undefined || payload.query === null ? "" : String(payload.query);
-      } else {
-        payload = Object.assign(
-          { query: queryOrObj === undefined || queryOrObj === null ? "" : String(queryOrObj) },
-          opts && typeof opts === "object" ? opts : null
-        );
-      }
+      const base = queryOrObj && typeof queryOrObj === "object" ? queryOrObj : { query: queryOrObj };
+      const payload = Object.assign(
+        { query: "" },
+        base,
+        opts && typeof opts === "object" ? opts : null
+      );
+      payload.query = payload.query === undefined || payload.query === null ? "" : String(payload.query);
       return globalThis.__hostCall("tools_search", JSON.stringify(payload));
     },
     describe(nameOrObj) {
@@ -382,19 +375,21 @@
   }
   function __evenerQueuedToolCall__(toolName, payloadStr) {
     return new Promise((resolve, reject) => {
+      const release = () => {
+        __evenerToolActive--;
+        if (__evenerToolQueue.length > 0) __evenerToolQueue.shift()();
+      };
       const start = () => {
         __evenerToolActive++;
         Promise.resolve()
           .then(() => globalThis.__hostCall("tool", payloadStr))
           .then(
             (res) => {
-              __evenerToolActive--;
-              if (__evenerToolQueue.length > 0) __evenerToolQueue.shift()();
+              release();
               resolve(__evenerDecorateToolResult__(toolName, res));
             },
             (err) => {
-              __evenerToolActive--;
-              if (__evenerToolQueue.length > 0) __evenerToolQueue.shift()();
+              release();
               reject(err);
             }
           );

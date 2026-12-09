@@ -1313,8 +1313,7 @@ func ExecuteCell(outerTurnCtx context.Context, req CellRequest) CellResult {
 				val := out.Value
 				if out.BreakerHint != "" {
 					if m, ok := val.(map[string]any); ok {
-						cloned := make(map[string]any, len(m)+1)
-						maps.Copy(cloned, m)
+						cloned := maps.Clone(m)
 						cloned["breakerHint"] = out.BreakerHint
 						val = cloned
 					}
@@ -1363,21 +1362,21 @@ func ExecuteCell(outerTurnCtx context.Context, req CellRequest) CellResult {
 					OK:         err == nil,
 					DurationMS: durMS,
 				}
+				errCode := ""
 				if err != nil {
-					code := "tool_error"
+					errCode = "tool_error"
 					if te, ok := errors.AsType[*ArtifactHostError](err); ok && te.Code != "" {
-						code = te.Code
+						errCode = te.Code
 					}
-					rec.ErrorCode = code
-					stateMu.Lock()
-					toolCalls = append(toolCalls, rec)
-					stateMu.Unlock()
-					sendReply(frame.ReqID, toolErrorResponse("read_transcript", code, err.Error(), nil, ""))
-					return
+					rec.ErrorCode = errCode
 				}
 				stateMu.Lock()
 				toolCalls = append(toolCalls, rec)
 				stateMu.Unlock()
+				if err != nil {
+					sendReply(frame.ReqID, toolErrorResponse("read_transcript", errCode, err.Error(), nil, ""))
+					return
+				}
 				sendReply(frame.ReqID, okJSONResponse(val))
 			})
 
@@ -1807,16 +1806,6 @@ func buildRawCellOutput(streamed string, done codemodewire.CellDonePayload, res 
 	return strings.Join(parts, "\n"), capped
 }
 
-func appendManifestFooter(body, footer string) string {
-	if footer == "" {
-		return body
-	}
-	if body != "" && !strings.HasSuffix(body, "\n") {
-		return body + "\n" + footer
-	}
-	return body + footer
-}
-
 func appendLine(body, line string) string {
 	if line == "" {
 		return body
@@ -1874,8 +1863,12 @@ func projectCellOutput(raw string, maxChars int, outLimit schema.ToolOutputLimit
 	needsLineLimit := outLimit.MaxLines > 0 && strings.Count(raw, "\n")+1 > outLimit.MaxLines
 	if !needsLineLimit {
 		if manifestText != "" {
-			if withFooter := appendManifestFooter(raw, manifestText); len(withFooter) <= maxChars {
-				return withFooter, "", false, ""
+			sepLen := 0
+			if raw != "" && !strings.HasSuffix(raw, "\n") {
+				sepLen = 1
+			}
+			if len(raw)+sepLen+len(manifestText) <= maxChars {
+				return appendLine(raw, manifestText), "", false, ""
 			}
 		}
 		if len(raw) <= maxChars && (manifestText == "" || maxChars <= len(manifestText)+160) {
@@ -1921,10 +1914,10 @@ func projectCellOutput(raw string, maxChars int, outLimit schema.ToolOutputLimit
 			reason = lineReason
 		}
 		if body := appendLine(source, retentionNote); len(body) <= bodyLimit {
-			return appendManifestFooter(body, footer), artifactRef, retentionFailed, reason
+			return appendLine(body, footer), artifactRef, retentionFailed, reason
 		}
 		if body := appendLine(source, compactNotice); len(body) <= bodyLimit {
-			return appendManifestFooter(body, footer), artifactRef, retentionFailed, reason
+			return appendLine(body, footer), artifactRef, retentionFailed, reason
 		}
 		reason = tool.TruncatedByChars
 	}
@@ -1945,7 +1938,7 @@ func projectCellOutput(raw string, maxChars int, outLimit schema.ToolOutputLimit
 	if previewBudget := bodyLimit - len(maxDetailed) - sepBytes; previewBudget >= 24 {
 		head, tail := splitPreviewPieces(source, outLimit.Strategy, previewBudget)
 		marker := formatDetailed(max(len(source)-len(head)-len(tail), 0))
-		return appendManifestFooter(joinPreview(head, marker, tail), footer), artifactRef, retentionFailed, reason
+		return appendLine(joinPreview(head, marker, tail), footer), artifactRef, retentionFailed, reason
 	}
 
 	// Space is tight: drop detailed byte counts and use the compact notice (or
@@ -1954,13 +1947,13 @@ func projectCellOutput(raw string, maxChars int, outLimit schema.ToolOutputLimit
 	for _, marker := range []string{compactNotice, "[truncated]"} {
 		if previewBudget := bodyLimit - len(marker) - sepBytes; previewBudget >= 2 {
 			head, tail := splitPreviewPieces(source, outLimit.Strategy, previewBudget)
-			return appendManifestFooter(joinPreview(head, marker, tail), footer), artifactRef, retentionFailed, reason
+			return appendLine(joinPreview(head, marker, tail), footer), artifactRef, retentionFailed, reason
 		}
 		if len(marker) <= bodyLimit {
-			return appendManifestFooter(marker, footer), artifactRef, retentionFailed, reason
+			return appendLine(marker, footer), artifactRef, retentionFailed, reason
 		}
 	}
-	return appendManifestFooter(runetrim.Cut("[truncated]", bodyLimit), footer), artifactRef, retentionFailed, reason
+	return appendLine(runetrim.Cut("[truncated]", bodyLimit), footer), artifactRef, retentionFailed, reason
 }
 
 // FormatWorkspaceManifest renders a compact L2 variable manifest footer capped

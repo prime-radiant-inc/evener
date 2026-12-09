@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"math"
 	"slices"
 	"strings"
@@ -264,6 +265,11 @@ func (c *Catalog) Search(query string, limit int, namespace string) []CatalogLis
 		bm25B  = 0.75
 	)
 	nDocs := float64(len(c.entries))
+	queryIDFs := make([]float64, len(uniqueQ))
+	for i, qt := range uniqueQ {
+		df := float64(c.df[qt])
+		queryIDFs[i] = math.Log(1.0 + (nDocs-df+0.5)/(df+0.5))
+	}
 	type scored struct {
 		item  indexedCatalogEntry
 		score float64
@@ -274,15 +280,13 @@ func (c *Catalog) Search(query string, limit int, namespace string) []CatalogLis
 			continue
 		}
 		score := 0.0
-		for _, qt := range uniqueQ {
+		for i, qt := range uniqueQ {
 			tf := item.termFreq[qt]
 			if tf <= 0 {
 				continue
 			}
-			df := float64(c.df[qt])
-			idf := math.Log(1.0 + (nDocs-df+0.5)/(df+0.5))
 			denom := tf + bm25K1*(1.0-bm25B+bm25B*(item.docLen/c.avgLen))
-			score += idf * ((tf * (bm25K1 + 1.0)) / denom)
+			score += queryIDFs[i] * ((tf * (bm25K1 + 1.0)) / denom)
 		}
 		if score > 0 {
 			results = append(results, scored{item: item, score: score})
@@ -290,11 +294,8 @@ func (c *Catalog) Search(query string, limit int, namespace string) []CatalogLis
 	}
 
 	slices.SortFunc(results, func(a, b scored) int {
-		if a.score != b.score {
-			if a.score > b.score {
-				return -1
-			}
-			return 1
+		if c := cmp.Compare(b.score, a.score); c != 0 {
+			return c
 		}
 		return cmp.Compare(a.item.entry.NormalizedName, b.item.entry.NormalizedName)
 	})
@@ -323,10 +324,9 @@ func (c *Catalog) Describe(name string) (string, error) {
 	}
 	var b strings.Builder
 	if summary := strings.TrimSpace(entry.Summary); summary != "" {
-		clean := strings.ReplaceAll(summary, "*/", "* /")
-		clean = strings.ReplaceAll(clean, "\r\n", "\n")
+		clean := runetrim.OneLine(strings.ReplaceAll(summary, "*/", "* /"))
 		b.WriteString("/** ")
-		b.WriteString(strings.ReplaceAll(clean, "\n", " "))
+		b.WriteString(clean)
 		b.WriteString(" */\n")
 	}
 	argsType := renderSchemaType(entry.Parameters, 0)
@@ -391,23 +391,15 @@ func renderSchemaType(schema map[string]any, depth int) string {
 	}
 
 	if rawType, ok := schema["type"]; ok {
-		switch t := rawType.(type) {
-		case string:
+		if t, ok := rawType.(string); ok {
 			return renderSingleSchemaType(t, schema, depth)
-		case []any:
-			parts := make([]string, 0, len(t))
-			for _, item := range t {
+		}
+		if items, ok := asAnySlice(rawType); ok {
+			parts := make([]string, 0, len(items))
+			for _, item := range items {
 				if ts, ok := item.(string); ok {
 					parts = append(parts, renderSingleSchemaType(ts, schema, depth))
 				}
-			}
-			if len(parts) > 0 {
-				return strings.Join(parts, " | ")
-			}
-		case []string:
-			parts := make([]string, 0, len(t))
-			for _, ts := range t {
-				parts = append(parts, renderSingleSchemaType(ts, schema, depth))
 			}
 			if len(parts) > 0 {
 				return strings.Join(parts, " | ")
@@ -466,17 +458,9 @@ func renderObjectType(schema map[string]any, depth int) string {
 				requiredSet[rs] = true
 			}
 		}
-	} else if reqStrs, ok := schema["required"].([]string); ok {
-		for _, rs := range reqStrs {
-			requiredSet[rs] = true
-		}
 	}
 
-	keys := make([]string, 0, len(props))
-	for k := range props {
-		keys = append(keys, k)
-	}
-	slices.Sort(keys)
+	keys := slices.Sorted(maps.Keys(props))
 
 	indent := strings.Repeat("  ", depth+1)
 	closeIndent := strings.Repeat("  ", depth)
@@ -485,11 +469,9 @@ func renderObjectType(schema map[string]any, depth int) string {
 	for _, k := range keys {
 		propSchema, _ := props[k].(map[string]any)
 		if desc, _ := propSchema["description"].(string); strings.TrimSpace(desc) != "" {
-			clean := strings.ReplaceAll(strings.TrimSpace(desc), "*/", "* /")
-			clean = strings.ReplaceAll(clean, "\r\n", "\n")
-			clean = strings.ReplaceAll(clean, "\n", " ")
+			clean := runetrim.OneLine(strings.ReplaceAll(strings.TrimSpace(desc), "*/", "* /"))
 			if len(clean) > 120 {
-				clean = clean[:120] + "..."
+				clean = runetrim.Cut(clean, 120) + "..."
 			}
 			fmt.Fprintf(&b, "%s/** %s */\n", indent, clean)
 		}

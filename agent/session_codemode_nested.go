@@ -350,7 +350,7 @@ func (s *Session) execNestedTool(cellCtx, outerTurnCtx context.Context, outerCal
 	rawErr := tool.ValidateRawArguments(rawArgs)
 
 	var argsMap map[string]any
-	if rawErr == nil && json.Valid(rawArgs) {
+	if rawErr == nil {
 		_ = json.Unmarshal(rawArgs, &argsMap)
 	}
 	intent := resolveNestedToolIntent(canonical, argsMap)
@@ -472,7 +472,7 @@ func (s *Session) execNestedTool(cellCtx, outerTurnCtx context.Context, outerCal
 	if early, changed := s.runPreToolHooks(dispatchCtx, &call, prep); early != nil {
 		return failOutcome(codeErrRejected, early.Output, *early)
 	} else if changed {
-		if tool.ValidateRawArguments(call.Arguments) == nil && json.Valid(call.Arguments) {
+		if tool.ValidateRawArguments(call.Arguments) == nil {
 			var updatedArgs map[string]any
 			if json.Unmarshal(call.Arguments, &updatedArgs) == nil {
 				argsMap = updatedArgs
@@ -609,11 +609,7 @@ func (s *Session) escalateNestedSandboxDenial(dispatchCtx context.Context, escMu
 		pauseTimer(true)
 		defer pauseTimer(false)
 	}
-	escCtx := context.WithValue(dispatchCtx, ctxToolCallID, call.ID)
-	if outerCallID != "" {
-		escCtx = context.WithValue(escCtx, ctxOuterToolCallID, outerCallID)
-	}
-	return s.escalateOnSandboxDenialWithIDs(escCtx, call.Name, outerCallID, call.ID, res, toolCallRerunner{session: s, call: call}.run)
+	return s.escalateOnSandboxDenialWithIDs(dispatchCtx, call.Name, outerCallID, call.ID, res, toolCallRerunner{session: s, call: call}.run)
 }
 
 func classifyNestedToolErrorCode(res tool.ExecResult) string {
@@ -704,7 +700,7 @@ func extractNestedLaunchedHandle(canonical string, args map[string]any, result t
 		TimedOut   bool   `json:"timed_out"`
 	}
 	raw := result.ToolState
-	if len(raw) == 0 && json.Valid([]byte(result.Output)) {
+	if len(raw) == 0 && len(result.Output) > 0 {
 		raw = []byte(result.Output)
 	}
 	if len(raw) == 0 || json.Unmarshal(raw, &payload) != nil {
@@ -751,7 +747,7 @@ func applyForwardedMedia(outer *tool.ExecResult, media *NestedMedia) bool {
 	if outer == nil || media == nil || len(media.Data) == 0 || len(outer.ImageData) > 0 {
 		return false
 	}
-	outer.ImageData = slices.Clone(media.Data)
+	outer.ImageData = media.Data
 	outer.ImageMediaType = media.MediaType
 	outer.ImagePrompt = media.Prompt
 	outer.ImageSourcePath = media.SourcePath
@@ -802,19 +798,10 @@ func ParseCodeSettledJobsFooter(output string) []NestedSettledJob {
 	_, raw, ok := strings.CutLast(trimmed, codeSettledJobsFooterPrefix)
 	if !ok {
 		// Also accept a footer that begins at offset 0 when output had no prefix body.
-		const barePrefix = "[code_settled_jobs] "
-		if !strings.HasPrefix(trimmed, barePrefix) {
+		raw, ok = strings.CutPrefix(trimmed, "[code_settled_jobs] ")
+		if !ok {
 			return nil
 		}
-		raw := trimmed[len(barePrefix):]
-		if strings.ContainsAny(raw, "\r\n") {
-			return nil
-		}
-		var payload codeSettledJobsPayload
-		if err := json.Unmarshal([]byte(raw), &payload); err != nil {
-			return nil
-		}
-		return normalizeSettledJobs(payload.Jobs)
 	}
 	if strings.ContainsAny(raw, "\r\n") {
 		return nil
