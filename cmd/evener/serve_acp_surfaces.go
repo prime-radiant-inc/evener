@@ -217,7 +217,7 @@ var acpMCPToolDescriptions = map[string]string{
 	"urls_remove":     "Remove a URL from the session's link list by id.",
 	"task_list":       "Read the session's task list; with add or update, mutate it.",
 	"memory_read":     "Read a personal or project memory page, or the memory index.",
-	"memory_write":    "Write or append to a memory page.",
+	"memory_write":    "Write or replace one memory page; Evener generates frontmatter from when. Use memory_edit for incremental edits.",
 	"memory_edit":     "Edit a memory page with string replacements.",
 	"memory_search":   "Search memory pages for matching lines.",
 	"memory_delete":   "Delete a memory page.",

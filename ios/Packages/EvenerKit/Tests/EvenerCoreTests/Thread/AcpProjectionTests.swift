@@ -106,4 +106,24 @@ struct AcpProjectionTests {
             ACPPermissionsChangedParams(ref: K.ref, threadId: K.threadId, permissions: [permission("req-1")]))
         #expect(!frame.touchesTranscript)
     }
+
+    @Test func savedSharedNotesStayReadOnlyUntilResumed() {
+        var archived = read(harness: "codex", resumeRequired: true)
+        archived.thread.evener.capabilities.sharedNotes = true
+        let archivedModel = K.hydrate(archived).model
+        #expect(archivedModel.capabilities.sharedNotes)
+        #expect(!archivedModel.canEditSharedNotes)
+
+        var live = read(harness: "codex", resumeRequired: false)
+        live.thread.evener.capabilities.sharedNotes = true
+        #expect(K.hydrate(live).model.canEditSharedNotes)
+
+        var historyOnly = read(harness: "codex", resumeRequired: false)
+        historyOnly.thread.status = ThreadStatus(type: ThreadStatusValue.systemError)
+        historyOnly.thread.evener.capabilities.sharedNotes = true
+        #expect(K.hydrate(historyOnly).model.canEditSharedNotes)
+
+        let plain = read(harness: "codex", resumeRequired: false)
+        #expect(!K.hydrate(plain).model.canEditSharedNotes)
+    }
 }

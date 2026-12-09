@@ -545,7 +545,7 @@ func mergePastMetadataForList(ctx context.Context, cfg hubcore.WebConfig, source
 		}
 		if !probed {
 			requireArchiveResume(&live)
-			live.Evener.Capabilities.SharedNotes = archiveSharedNotes(entry.Meta.MCPToolsEnabled, false)
+			live.Evener.Capabilities.SharedNotes = archiveSharedNotes(entry.Row().MCPToolsEnabled, false)
 		}
 	}
 	if live.Evener.ForkLabel == "" {
