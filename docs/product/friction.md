@@ -48,7 +48,6 @@ and should not be presented as reproduced production incidents.
 | [R03](#r03-watch-intent-after-restart) | High | Restart can end monitoring without informing the owning agent | S08, S12 |
 | [R04](#r04-idle-child-blocks-parent-restore) | High | One idle child's IO problem prevents its healthy parent from restoring | S08, S12, S13 |
 | [R05](#r05-goal-blocking-after-transient-failure) | Medium | A temporary execution failure leaves an authorized goal blocked | S09, S15 |
-| [R06](#r06-read-only-goal-progress) | Medium | Useful research can count as no progress while attempted writes count | S09, S14 |
 | [R07](#r07-restored-goals-without-a-wake) | Medium | An active restored goal can remain idle until another turn arrives | S08, S09 |
 | [R08](#r08-compaction-with-a-pending-question) | Low (deferred) | A pending question prevents explicit compaction | S09, S10 |
 | [H01](#h01-credential-store-failure-scope) | High | A credential-file problem prevents the entire hub from starting | S01, S06, S15 |
@@ -733,61 +732,6 @@ normal retries, then heal it. Requests remain paced during the outage,
 and the authorized goal continues with its preserved progress without a repair
 click or re-entering the objective. Canceled and budget-exhausted goals do not
 resume; newer instructions take precedence over the objective that was waiting.
-
-### R06 Read-only goal progress
-
-**Current behavior.** Goal progress accounting credits only executed,
-successful, progress-eligible tool results. Read-only tools,
-result/communicate, task_list, unknown tool names, and failed calls (including
-structured shell, delegate-send and invalid-argument failures) do not reset
-the no-progress streak. Useful read-only investigation can therefore still
-accumulate no-progress turns even when it advances the work.
-
-**Evidence.** [toolResultsMadeProgress](../../agent/session_goal.go#L178), its
-[lifecycle call site](../../agent/session_lifecycle.go#L2034), and
-[goal progress state](../../agent/internal/goal/goal.go#L18) encode the rule.
-Root daemon sessions with continuation and notification wiring already exempt
-waiting for dependents that can guarantee a wake. Child and one-shot sessions
-do not share that exemption.
-
-**Decision.** Useful investigation, reasoning, planning and review qualify as
-progress toward the user's objective. An agent does not need to change files to
-keep a goal running, and attempting a mutation does not establish progress by
-itself. Suspected loops prompt reassessment of the evidence, obstacle and
-available approaches before a decision to block the goal. A blocked outcome
-identifies a concrete impediment the agent cannot resolve. Preserve explicit
-resource limits and cancellation. Implementation remains pending.
-
-**Decision — evaluator authority.** A progress evaluator may eventually block a
-goal, but its first supported finding of stalled work goes to the working agent
-as specific evidence and an opportunity to change approach. A later assessment
-examines progress since that intervention. Blocking requires a persistent,
-concrete impediment after the agent has had an opportunity to recover. An
-unavailable or inconclusive evaluator leaves authorized work running, subject
-to explicit resource limits and cancellation.
-
-**Discuss — progress evaluator.** A side LLM call that reviews recent turns and
-returns a structured assessment is a candidate for evaluating useful progress.
-The evaluator needs the current objective and relevant instructions as well as
-observed actions and results; a short transcript window alone can omit what the
-work is meant to accomplish. Existing [auxiliary call
-routing](../../agent/internal/cheapmodel/caller.go#L60) and [schema-validated
-output](../../llm/generate_object.go#L32) provide implementation references.
-Context selection, evaluation cadence and model choice remain open design
-questions. The proposed assessment distinguishes progressing, waiting, stalled
-and uncertain work, cites evidence from the supplied turns and suggests a next
-step. A bounded context window should preserve complete action/result pairs and
-enough earlier progress and dependency context to distinguish new learning from
-repetition. Choosing the evaluator mechanism remains implementation design work.
-
-**Acceptance.** A read-only investigation producing useful evidence can finish
-without false no-progress blocking. Repeated ineffective or failed mutating
-calls prompt reassessment rather than resetting progress solely because of the
-tool category. A blocked outcome explains the unresolved impediment; explicit
-resource limits and cancellation still take effect. When an evaluator flags a
-stall, an agent that changes approach and makes useful progress continues. A
-persistent, evidenced impediment can lead to blocking after the recovery
-opportunity. An unavailable or inconclusive evaluator does not stop the goal.
 
 ### R07 Restored goals without a wake
 
