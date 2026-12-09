@@ -959,9 +959,10 @@ func (s *Session) processInputKindWithProvenance(ctx context.Context, input stri
 			notificationsPending = s.peekNotifications() > 0 || s.pendingRootDelegateAttention()
 		}
 		// A hook's continue:false owns this input: no autonomous turn may run
-		// behind it. Read once here so the decision and the idle goal kick below
-		// cannot disagree.
+		// behind it. Read hookStoppedInput and steeringParked once here so the
+		// selector, quiet-yield hold, and deferred continuation all agree.
 		hookStoppedInput := s.hookStoppedTheInput()
+		steeringParked := s.steeringParkedNow()
 		action, skipGoalGate := selectDrainNextAction(drainInputs{
 			RanKind:              ranKind,
 			HaveDeferredCont:     haveDeferredCont,
@@ -974,7 +975,7 @@ func (s *Session) processInputKindWithProvenance(ctx context.Context, input stri
 			Awaiting:             awaiting,
 			AwaitingAnswer:       awaitingAnswer,
 			QueuedCarrier:        queued.SteeringCarrier,
-			SteeringParked:       s.steeringParkedNow(),
+			SteeringParked:       steeringParked,
 			HookStoppedInput:     hookStoppedInput,
 		})
 
@@ -985,6 +986,8 @@ func (s *Session) processInputKindWithProvenance(ctx context.Context, input stri
 			s.rearmSessionEnd()
 			continue
 		}
+
+		canDriveGoal := !awaiting && !awaitingAnswer && !hookStoppedInput && !steeringParked
 
 		// Goal continuation gate (priority 4, strictly below user input): runs in
 		// its NORMAL tail position so the just-finished continuation folds its
@@ -1014,7 +1017,7 @@ func (s *Session) processInputKindWithProvenance(ctx context.Context, input stri
 			if _, ok := s.armGoalContinuation(progressed, ranKind == EntryContinuation); ok {
 				haveDeferredCont = true
 			}
-		} else if !awaiting && !awaitingAnswer && !hookStoppedInput && !s.steeringParkedNow() && s.holdGoalForQuietYield() {
+		} else if canDriveGoal && s.holdGoalForQuietYield() {
 			// A skipped-gate turn (such as an EntryNotification turn) explicitly
 			// yielded quietly while wake-pending dependents run: drop any stale
 			// deferred continuation and let settleGoalOnIdle park on the armed hold.
@@ -1052,7 +1055,7 @@ func (s *Session) processInputKindWithProvenance(ctx context.Context, input stri
 		// the continuation's acceptance drains steering, and the parked steer
 		// belongs to the carrier the next external wake runs; the goal is
 		// untouched in the store and the settle after that carrier kicks it.
-		if !awaiting && !awaitingAnswer && haveDeferredCont && !hookStoppedInput && !s.steeringParkedNow() {
+		if canDriveGoal && haveDeferredCont {
 			haveDeferredCont = false
 			// Re-validate against the goal store before running: the user may have
 			// cleared (/goal clear) or retargeted (/goal <new>) the goal during the

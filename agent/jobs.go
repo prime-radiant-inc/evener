@@ -425,17 +425,24 @@ func (jm *jobManager) hasSupervisedRunningJobs() bool {
 // background (or promoted) shells carry automatic silence reminders and owner
 // completion notifications; a non-background kept-sync shell retrying
 // persistence does neither. Once a silent stretch exhausts
-// longRunningJobMaxRemindersPerStretch, no further automatic silence reminder
-// fires until new output resets silentRemindersSent or the shell enters a
-// terminal transition. Caller must hold jm.mu.
+// longRunningJobMaxRemindersPerStretch, longRunningJobNextDue returns false
+// until new output resets silentRemindersSent or the shell enters a terminal
+// transition. Caller must hold jm.mu.
 func runningShellGuaranteesFutureWakeLocked(run *runningJob) bool {
 	if run == nil || run.rec == nil || !run.rec.Background {
 		return false
 	}
-	if run.terminal != nil || run.finalize != nil || run.stopStatus != "" {
+	if run.isTransitioningLocked() {
 		return true
 	}
-	return run.silentRemindersSent < longRunningJobMaxRemindersPerStretch
+	_, ok := longRunningJobNextDue(run)
+	return ok
+}
+
+// isTransitioningLocked reports whether run has entered terminal/finalize/stop
+// handling and therefore owes a state-change wake. Caller must hold jm.mu.
+func (run *runningJob) isTransitioningLocked() bool {
+	return run != nil && (run.terminal != nil || run.finalize != nil || run.stopStatus != "")
 }
 
 // watchGuaranteesFutureWakeLocked reports whether one progress watch over a
@@ -453,7 +460,7 @@ func runningShellGuaranteesFutureWakeLocked(run *runningJob) bool {
 // delivered tick moves the baseline, so the next tick compares a larger length
 // against the same baseline. The caller must hold jm.mu.
 func watchGuaranteesFutureWakeLocked(cfg *watchConfig, run *runningJob) bool {
-	if run.terminal != nil || run.finalize != nil || run.stopStatus != "" {
+	if run.isTransitioningLocked() {
 		return true
 	}
 	if !cfg.tickFired {
