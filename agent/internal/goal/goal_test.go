@@ -47,10 +47,11 @@ func TestRecordContinuationTracksCountersWithoutAutoBlocking(t *testing.T) {
 	}
 }
 
-// TestShouldEvaluateProgressCadence pins the four R06 evaluation triggers:
-// 3 consecutive non-mutating turns, periodic 8-turn check during sustained
-// mutating work, intra-turn loop detection, and any active stall intervention.
-func TestShouldEvaluateProgressCadence(t *testing.T) {
+// TestWillEvaluateAfterContinuationCadence pins the four R06 evaluation
+// triggers through the single production cadence predicate: 3 consecutive
+// non-mutating turns, periodic 8-turn check during sustained mutating work,
+// intra-turn loop detection, and any active stall intervention.
+func TestWillEvaluateAfterContinuationCadence(t *testing.T) {
 	t.Parallel()
 	t0 := clock()
 
@@ -58,24 +59,24 @@ func TestShouldEvaluateProgressCadence(t *testing.T) {
 	s := NewStore()
 	s.Set("research", t0)
 	for i := 1; i < ProgressCheckNonMutatingTurns; i++ {
-		s.RecordContinuation(false, t0.Add(time.Duration(i)*time.Minute))
-		if s.ShouldEvaluateProgress(false) {
-			t.Fatalf("evaluated too early at non-mutating turn %d", i)
+		if _, due := s.WillEvaluateAfterContinuation(false, false); due {
+			t.Fatalf("evaluated too early before non-mutating turn %d", i)
 		}
+		s.RecordContinuation(false, t0.Add(time.Duration(i)*time.Minute))
 	}
-	s.RecordContinuation(false, t0.Add(3*time.Minute))
-	if !s.ShouldEvaluateProgress(false) {
-		t.Fatalf("expected evaluation at %d consecutive non-mutating turns", ProgressCheckNonMutatingTurns)
+	eval, due := s.WillEvaluateAfterContinuation(false, false)
+	if !due || eval.Iterations != ProgressCheckNonMutatingTurns || eval.NoProgressStreak != ProgressCheckNonMutatingTurns {
+		t.Fatalf("at turn %d: WillEvaluateAfterContinuation = (%+v, %v), want due with Iterations/NoProgressStreak=%d",
+			ProgressCheckNonMutatingTurns, eval, due, ProgressCheckNonMutatingTurns)
 	}
 
-	// 2. Intra-turn loop detection triggers immediately even after a mutation.
+	// 2. Intra-turn loop detection triggers immediately even on a mutating turn.
 	sLoop := NewStore()
 	sLoop.Set("fix build", t0)
-	sLoop.RecordContinuation(true, t0.Add(time.Minute))
-	if sLoop.ShouldEvaluateProgress(false) {
+	if _, due := sLoop.WillEvaluateAfterContinuation(true, false); due {
 		t.Fatal("single mutating turn without loop must not trigger evaluation")
 	}
-	if !sLoop.ShouldEvaluateProgress(true) {
+	if _, due := sLoop.WillEvaluateAfterContinuation(true, true); !due {
 		t.Fatal("intra-turn loop detection must trigger evaluation immediately")
 	}
 
@@ -83,13 +84,12 @@ func TestShouldEvaluateProgressCadence(t *testing.T) {
 	sPeriodic := NewStore()
 	sPeriodic.Set("refactor", t0)
 	for i := 1; i < ProgressCheckPeriodicTurns; i++ {
-		sPeriodic.RecordContinuation(true, t0.Add(time.Duration(i)*time.Minute))
-		if sPeriodic.ShouldEvaluateProgress(false) {
-			t.Fatalf("periodic check fired early at mutating turn %d", i)
+		if _, due := sPeriodic.WillEvaluateAfterContinuation(true, false); due {
+			t.Fatalf("periodic check fired early before mutating turn %d", i)
 		}
+		sPeriodic.RecordContinuation(true, t0.Add(time.Duration(i)*time.Minute))
 	}
-	sPeriodic.RecordContinuation(true, t0.Add(ProgressCheckPeriodicTurns*time.Minute))
-	if !sPeriodic.ShouldEvaluateProgress(false) {
+	if _, due := sPeriodic.WillEvaluateAfterContinuation(true, false); !due {
 		t.Fatalf("expected periodic evaluation at %d mutating turns", ProgressCheckPeriodicTurns)
 	}
 
@@ -105,8 +105,7 @@ func TestShouldEvaluateProgressCadence(t *testing.T) {
 	if outcome != OutcomeIntervene {
 		t.Fatalf("first stall outcome = %v, want OutcomeIntervene", outcome)
 	}
-	sInt.RecordContinuation(true, t0.Add(3*time.Minute))
-	if !sInt.ShouldEvaluateProgress(false) {
+	if _, due := sInt.WillEvaluateAfterContinuation(true, false); !due {
 		t.Fatal("active stall intervention must trigger evaluation on the next continuation turn")
 	}
 }
@@ -320,7 +319,7 @@ func TestPersistSnapshotRestoreRoundTrip(t *testing.T) {
 	if !ok {
 		t.Fatal("PersistState: expected ok=true")
 	}
-	if ps.Objective != "obj" || ps.Status != string(StatusActive) || ps.Iterations != 3 || ps.NoProgressStreak != 1 || ps.TurnsSinceEval != 1 || !ps.MadeProgressOnce {
+	if ps.Objective != "obj" || ps.Status != string(StatusActive) || ps.Iterations != 3 || ps.NoProgressStreak != 1 || ps.TurnsSinceEval != 1 {
 		t.Fatalf("PersistState unexpected values: %+v", ps)
 	}
 	if ps.StallIntervention == nil || ps.StallIntervention.ImpedimentKey != "config_error" || ps.StallIntervention.IterationAt != 2 {
@@ -330,9 +329,9 @@ func TestPersistSnapshotRestoreRoundTrip(t *testing.T) {
 	s2 := NewStore()
 	s2.RestoreState(ps)
 
-	// After restoring an active StallIntervention, the next stalled assessment
-	// immediately blocks rather than resetting back to a first intervention.
-	if !s2.ShouldEvaluateProgress(false) {
+	// After restoring an active StallIntervention, the next continuation is due
+	// for evaluation and a second stalled verdict blocks directly.
+	if _, due := s2.WillEvaluateAfterContinuation(false, false); !due {
 		t.Fatal("restored goal with active StallIntervention must trigger evaluation")
 	}
 	snap, outcome := s2.ApplyProgressAssessment(ProgressVerdict{
@@ -380,21 +379,17 @@ func TestResetNoProgressStreak(t *testing.T) {
 		t.Fatalf("after reset: %+v, want active Iterations=2 NoProgressStreak=0", snap)
 	}
 	ps, _ = s.PersistState()
-	if ps.Iterations != 2 || ps.NoProgressStreak != 0 || ps.MadeProgressOnce || !ps.UpdatedAt.Equal(t1) {
-		t.Fatalf("persisted after reset = %+v, want iters=2 streak=0 madeProg=false updated=%v", ps, t1)
+	if ps.Iterations != 2 || ps.NoProgressStreak != 0 || !ps.UpdatedAt.Equal(t1) {
+		t.Fatalf("persisted after reset = %+v, want iters=2 streak=0 updated=%v", ps, t1)
 	}
 
-	// Active goal with prior progress keeps madeProgressOnce=true and Iterations.
+	// Active goal with prior progress preserves Iterations when streak clears.
 	s.RecordContinuation(true, t1)
 	s.RecordContinuation(false, t1)
 	s.RecordContinuation(false, t1)
 	snap, changed = s.ResetNoProgressStreak(t2)
 	if !changed || snap.NoProgressStreak != 0 || snap.Iterations != 5 {
 		t.Fatalf("after second reset: (%+v, %v), want changed=true Iterations=5 NoProgressStreak=0", snap, changed)
-	}
-	ps, _ = s.PersistState()
-	if !ps.MadeProgressOnce {
-		t.Fatal("ResetNoProgressStreak must preserve madeProgressOnce=true")
 	}
 
 	// Terminal goal is a no-op even if it ended with a nonzero streak.

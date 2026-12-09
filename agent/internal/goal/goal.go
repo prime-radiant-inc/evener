@@ -69,7 +69,6 @@ type StallIntervention struct {
 	NextStep      string
 	ImpedimentKey string
 	IterationAt   int
-	At            time.Time
 }
 
 func cloneStallIntervention(in *StallIntervention) *StallIntervention {
@@ -87,7 +86,6 @@ type Goal struct {
 	Iterations        int                // goal continuation turns taken
 	NoProgressStreak  int                // consecutive continuation turns without a successful mutation or progressing evaluation
 	TurnsSinceEval    int                // continuation turns since the last progress evaluation
-	madeProgressOnce  bool               // whether the goal has ever executed a mutating tool call
 	StallIntervention *StallIntervention // non-nil after the first supported stall finding until recovery or block
 	StopReason        string             // set on blocked or error termination
 	reported          bool               // terminal report (EventGoalEnded) already emitted once
@@ -102,7 +100,6 @@ type EvalState struct {
 	Objective         string
 	Iterations        int
 	NoProgressStreak  int
-	TurnsSinceEval    int
 	StallIntervention *StallIntervention
 	CreatedAt         time.Time
 }
@@ -116,7 +113,6 @@ type PersistedState struct {
 	Iterations        int
 	NoProgressStreak  int
 	TurnsSinceEval    int
-	MadeProgressOnce  bool
 	StallIntervention *StallIntervention
 	CreatedAt         time.Time
 	UpdatedAt         time.Time
@@ -241,7 +237,6 @@ func (s *Store) RecordContinuation(progressed bool, now time.Time) (Snapshot, bo
 	g.TurnsSinceEval++
 	g.UpdatedAt = now
 	if progressed {
-		g.madeProgressOnce = true
 		g.NoProgressStreak = 0
 	} else {
 		g.NoProgressStreak++
@@ -249,28 +244,14 @@ func (s *Store) RecordContinuation(progressed bool, now time.Time) (Snapshot, bo
 	return s.snapLocked(), true
 }
 
-// ShouldEvaluateProgress reports whether the active goal is due for a semantic
-// progress evaluation: on every turn following an active stall intervention,
-// immediately when intra-turn loop detection fired, after
-// ProgressCheckNonMutatingTurns consecutive non-mutating turns, or every
-// ProgressCheckPeriodicTurns turns during sustained mutating work.
-func (s *Store) ShouldEvaluateProgress(loopDetected bool) bool {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.goal == nil || s.goal.Status != StatusActive {
-		return false
-	}
-	g := s.goal
-	return g.StallIntervention != nil ||
-		loopDetected ||
-		g.NoProgressStreak >= ProgressCheckNonMutatingTurns ||
-		g.TurnsSinceEval >= ProgressCheckPeriodicTurns
-}
-
-// WillEvaluateAfterContinuation reports whether RecordContinuation(progressed)
-// will trigger ShouldEvaluateProgress(loopDetected), returning the projected
-// post-turn EvalState so the caller can run the bounded progress evaluation
-// while the continuation turn's interruptible execution is still active.
+// WillEvaluateAfterContinuation reports whether the active goal will be due for
+// semantic progress evaluation after RecordContinuation(progressed) runs: on
+// every turn following an active stall intervention, immediately when
+// intra-turn loop detection fired, after ProgressCheckNonMutatingTurns
+// consecutive non-mutating turns, or every ProgressCheckPeriodicTurns turns
+// during sustained mutating work. Returns the projected post-turn EvalState so
+// the caller can run the bounded evaluation while the continuation's
+// interruptible execution is still active.
 func (s *Store) WillEvaluateAfterContinuation(progressed, loopDetected bool) (EvalState, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -294,14 +275,13 @@ func (s *Store) WillEvaluateAfterContinuation(progressed, loopDetected bool) (Ev
 		Objective:         g.Objective,
 		Iterations:        g.Iterations + 1,
 		NoProgressStreak:  nextStreak,
-		TurnsSinceEval:    nextTurnsSinceEval,
 		StallIntervention: cloneStallIntervention(g.StallIntervention),
 		CreatedAt:         g.CreatedAt,
 	}, true
 }
 
 // EvaluationSnapshot captures the active goal's identity and evaluation context
-// so the caller can run the progress evaluator outside Store and Session locks.
+// for comparison on re-entry after an out-of-lock evaluation.
 func (s *Store) EvaluationSnapshot() (EvalState, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -313,7 +293,6 @@ func (s *Store) EvaluationSnapshot() (EvalState, bool) {
 		Objective:         g.Objective,
 		Iterations:        g.Iterations,
 		NoProgressStreak:  g.NoProgressStreak,
-		TurnsSinceEval:    g.TurnsSinceEval,
 		StallIntervention: cloneStallIntervention(g.StallIntervention),
 		CreatedAt:         g.CreatedAt,
 	}, true
@@ -355,7 +334,6 @@ func (s *Store) ApplyProgressAssessment(verdict ProgressVerdict, now time.Time) 
 				NextStep:      strings.TrimSpace(verdict.NextStep),
 				ImpedimentKey: strings.TrimSpace(verdict.ImpedimentKey),
 				IterationAt:   g.Iterations,
-				At:            now,
 			}
 			return s.snapLocked(), OutcomeIntervene
 		}
@@ -409,7 +387,6 @@ func (s *Store) PersistState() (PersistedState, bool) {
 		Iterations:        g.Iterations,
 		NoProgressStreak:  g.NoProgressStreak,
 		TurnsSinceEval:    g.TurnsSinceEval,
-		MadeProgressOnce:  g.madeProgressOnce,
 		StallIntervention: cloneStallIntervention(g.StallIntervention),
 		CreatedAt:         g.CreatedAt,
 		UpdatedAt:         g.UpdatedAt,
@@ -427,7 +404,6 @@ func (s *Store) RestoreState(ps PersistedState) {
 		Iterations:        ps.Iterations,
 		NoProgressStreak:  ps.NoProgressStreak,
 		TurnsSinceEval:    ps.TurnsSinceEval,
-		madeProgressOnce:  ps.MadeProgressOnce,
 		StallIntervention: cloneStallIntervention(ps.StallIntervention),
 		StopReason:        ps.StopReason,
 		CreatedAt:         ps.CreatedAt,

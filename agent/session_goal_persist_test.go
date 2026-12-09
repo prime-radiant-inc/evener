@@ -45,9 +45,6 @@ func TestGoalPersist_MetaPopulated(t *testing.T) {
 	if g.NoProgressStreak != 1 {
 		t.Errorf("NoProgressStreak: got %d, want 1", g.NoProgressStreak)
 	}
-	if !g.MadeProgressOnce {
-		t.Error("MadeProgressOnce: got false, want true")
-	}
 	if !g.CreatedAt.Equal(now) {
 		t.Errorf("CreatedAt: got %v, want %v", g.CreatedAt, now)
 	}
@@ -98,7 +95,6 @@ func TestGoalPersist_RestoreRoundTrip(t *testing.T) {
 		Iterations:       g.Iterations,
 		NoProgressStreak: g.NoProgressStreak,
 		TurnsSinceEval:   g.TurnsSinceEval,
-		MadeProgressOnce: g.MadeProgressOnce,
 		CreatedAt:        g.CreatedAt,
 		UpdatedAt:        g.UpdatedAt,
 	})

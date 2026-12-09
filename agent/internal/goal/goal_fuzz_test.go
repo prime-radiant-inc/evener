@@ -105,7 +105,6 @@ func assertFuzzGoalPersistence(t *testing.T, phase string, got, want fuzzGoalPer
 		got.state.Iterations != want.state.Iterations ||
 		got.state.NoProgressStreak != want.state.NoProgressStreak ||
 		got.state.TurnsSinceEval != want.state.TurnsSinceEval ||
-		got.state.MadeProgressOnce != want.state.MadeProgressOnce ||
 		!got.state.CreatedAt.Equal(want.state.CreatedAt) ||
 		!got.state.UpdatedAt.Equal(want.state.UpdatedAt) ||
 		(got.state.StallIntervention == nil) != (want.state.StallIntervention == nil) {

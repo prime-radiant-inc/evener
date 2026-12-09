@@ -769,7 +769,7 @@ func TestGoalProgressClassifier_PeriodicMutatingCheckAndFailOpen(t *testing.T) {
 func TestGoalProgressClassifier_WaitingAndConcurrentRetarget(t *testing.T) {
 	t.Parallel()
 
-	t.Run("waiting verdict parks only when wake-pending dependents exist", func(t *testing.T) {
+	t.Run("waiting verdict without wake-pending dependents still runs classifier and completes", func(t *testing.T) {
 		t.Parallel()
 		mainSteps := []func(llm.Request) llm.Response{
 			func(llm.Request) llm.Response { return agenttest.ToolCallResponse(writeFileCall("w1", "a.txt", "1")) },
@@ -783,7 +783,7 @@ func TestGoalProgressClassifier_WaitingAndConcurrentRetarget(t *testing.T) {
 			},
 		}
 
-		sess, _ := newGoalClassifierSession(t, mainSteps, evalSteps)
+		sess, evalAdapter := newGoalClassifierSession(t, mainSteps, evalSteps)
 		wireKickAndNotify(sess)
 		sess.getOrCreateGoalStore().Set("do not strand on empty wait", time.Now())
 		// Pre-load TurnsSinceEval so turn 1 triggers evaluation.
@@ -791,13 +791,70 @@ func TestGoalProgressClassifier_WaitingAndConcurrentRetarget(t *testing.T) {
 		ps.TurnsSinceEval = goal.ProgressCheckPeriodicTurns - 1
 		sess.getOrCreateGoalStore().RestoreState(ps)
 
-		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second) // TRIPWIRE: scripted in-process adapters.
-		defer cancel()
-		if _, err := sess.ProcessInputKind(ctx, "continue", nil, EntryContinuation); err != nil {
+		if _, err := sess.ProcessInputKind(tripwireCtx(t), "continue", nil, EntryContinuation); err != nil {
 			t.Fatalf("ProcessInputKind: %v", err)
+		}
+		if got := len(evalAdapter.Requests()); got != 1 {
+			t.Fatalf("classifier calls = %d, want 1", got)
 		}
 		if snap := goalSnapshot(t, sess); snap.Status != goal.StatusComplete {
 			t.Fatalf("goal status = %q, want complete (waiting without wake-pending dependents must not strand)", snap.Status)
+		}
+	})
+
+	t.Run("waiting verdict on mutating continuation parks on owned job and resumes on notification", func(t *testing.T) {
+		t.Parallel()
+		mainSteps := []func(llm.Request) llm.Response{
+			// Turn 1: mutating continuation ending loudly (so neither !progressed
+			// nor quietYield triggers a pre-existing hold; only the classifier's
+			// waiting verdict parks the goal).
+			func(llm.Request) llm.Response { return agenttest.ToolCallResponse(writeFileCall("w1", "a.txt", "1")) },
+			func(llm.Request) llm.Response {
+				return agenttest.ToolCallResponse(communicateCall("c1", "started job"))
+			},
+			// Turn 2 (notification turn after job wakes session): loud reply resumes goal.
+			func(llm.Request) llm.Response {
+				return agenttest.ToolCallResponse(communicateCall("c2", "handled job completion"))
+			},
+		}
+		evalSteps := []func(llm.Request) llm.Response{
+			func(req llm.Request) llm.Response {
+				if !strings.Contains(req.Messages[1].Text(), "job_wait_classifier") {
+					t.Errorf("classifier runtime_state missing live owned background shell")
+				}
+				return goalEvalResponse(goal.ProgressWaiting, "owned background job still running", "", "")
+			},
+		}
+
+		sess, evalAdapter := newGoalClassifierSession(t, mainSteps, evalSteps)
+		kicks := wireKickAndNotify(sess)
+		seedRunningBackgroundJob(t, sess, "job_wait_classifier")
+		sess.getOrCreateGoalStore().Set("wait for job via classifier", time.Now())
+		// Pre-load TurnsSinceEval so turn 1 triggers the periodic classifier check.
+		ps, _ := sess.getOrCreateGoalStore().PersistState()
+		ps.TurnsSinceEval = goal.ProgressCheckPeriodicTurns - 1
+		sess.getOrCreateGoalStore().RestoreState(ps)
+
+		if _, err := sess.ProcessInputKind(tripwireCtx(t), "continue", nil, EntryContinuation); err != nil {
+			t.Fatalf("ProcessInputKind continuation: %v", err)
+		}
+		if got := len(evalAdapter.Requests()); got != 1 {
+			t.Fatalf("classifier calls = %d, want 1", got)
+		}
+		if snap := goalSnapshot(t, sess); snap.Status != goal.StatusActive || snap.Iterations != 1 {
+			t.Fatalf("goal after waiting verdict = %+v, want active Iterations=1", snap)
+		}
+		if *kicks != 0 {
+			t.Fatalf("kicks while parked on classifier waiting verdict = %d, want 0", *kicks)
+		}
+
+		// Deliver job notification: goal resumes via kick.
+		sess.enqueueJobNotification(watchNotification("job_wait_classifier", "output_match: done"))
+		if _, err := sess.ProcessInputKind(tripwireCtx(t), "", nil, EntryNotification); err != nil {
+			t.Fatalf("ProcessInputKind notification: %v", err)
+		}
+		if *kicks != 1 {
+			t.Fatalf("kicks after notification woke parked goal = %d, want 1", *kicks)
 		}
 	})
 
@@ -857,7 +914,7 @@ func TestGoalProgressClassifier_WaitingAndConcurrentRetarget(t *testing.T) {
 		if evalCalls != 0 {
 			t.Fatalf("drain gate invoked classifier %d times out of band, want 0", evalCalls)
 		}
-		if !store.ShouldEvaluateProgress(false) {
+		if _, due := store.WillEvaluateAfterContinuation(false, false); !due {
 			t.Fatal("skipped drain gate must leave evaluation due for the next interruptible continuation")
 		}
 	})

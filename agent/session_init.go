@@ -1485,7 +1485,6 @@ func RestoreSessionFromMetaWithConfig(client *llm.Client, profile *provider.Prof
 				NextStep:      g.StallIntervention.NextStep,
 				ImpedimentKey: g.StallIntervention.ImpedimentKey,
 				IterationAt:   g.StallIntervention.IterationAt,
-				At:            g.StallIntervention.At,
 			}
 		}
 		s.getOrCreateGoalStore().RestoreState(goal.PersistedState{
@@ -1495,7 +1494,6 @@ func RestoreSessionFromMetaWithConfig(client *llm.Client, profile *provider.Prof
 			Iterations:        g.Iterations,
 			NoProgressStreak:  g.NoProgressStreak,
 			TurnsSinceEval:    g.TurnsSinceEval,
-			MadeProgressOnce:  g.MadeProgressOnce,
 			StallIntervention: intervention,
 			CreatedAt:         g.CreatedAt,
 			UpdatedAt:         g.UpdatedAt,

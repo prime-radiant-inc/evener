@@ -52,15 +52,16 @@ func FuzzGoalLifecycleProgram(f *testing.F) {
 		if snap, active := neverProgressed.RecordContinuation(false, start.Add(time.Second)); !active || snap.NoProgressStreak != 1 {
 			t.Fatalf("never-progress continuation = %+v active=%v", snap, active)
 		}
-		for i := range ProgressCheckNonMutatingTurns {
+		for i := range ProgressCheckNonMutatingTurns - 1 {
 			snap, active := store.RecordContinuation(false, start.Add(time.Duration(i+2)*time.Second))
 			if !active || snap.Status != StatusActive {
 				t.Fatalf("non-mutating turn %d unexpectedly blocked without assessment: %+v active=%v", i, snap, active)
 			}
 		}
-		if !store.ShouldEvaluateProgress(false) {
-			t.Fatal("expected ShouldEvaluateProgress after ProgressCheckNonMutatingTurns")
+		if _, due := store.WillEvaluateAfterContinuation(false, false); !due {
+			t.Fatal("expected WillEvaluateAfterContinuation after ProgressCheckNonMutatingTurns")
 		}
+		store.RecordContinuation(false, start.Add(5*time.Second))
 		if snap, outcome := store.ApplyProgressAssessment(ProgressVerdict{Status: ProgressStalled, Evidence: "first stall", NextStep: "pivot"}, start.Add(6*time.Second)); outcome != OutcomeIntervene || snap.Status != StatusActive {
 			t.Fatalf("first stall = (%+v, %v), want active/OutcomeIntervene", snap, outcome)
 		}

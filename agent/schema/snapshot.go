@@ -370,18 +370,18 @@ type CumulativeUsage struct {
 // GoalStallIntervention is the wire form of a goal.StallIntervention persisted
 // inside GoalSnapshot so a pending stall intervention survives restart.
 type GoalStallIntervention struct {
-	Evidence      string    `json:"evidence,omitempty"`
-	NextStep      string    `json:"next_step,omitempty"`
-	ImpedimentKey string    `json:"impediment_key,omitempty"`
-	IterationAt   int       `json:"iteration_at,omitempty"`
-	At            time.Time `json:"at,omitzero"`
+	Evidence      string `json:"evidence,omitempty"`
+	NextStep      string `json:"next_step,omitempty"`
+	ImpedimentKey string `json:"impediment_key,omitempty"`
+	IterationAt   int    `json:"iteration_at,omitempty"`
 }
 
 // GoalSnapshot is the wire form of a goal.Goal persisted inside SessionMeta.
-// It captures full fidelity (including madeProgressOnce, progress evaluation
-// cadence state, any pending stall intervention, and timestamps) so a restored
-// session can continue exactly where it left off. The "reported" flag is
-// intentionally omitted — it is runtime-only and always starts false on load.
+// It captures full fidelity (including progress evaluation cadence state, any
+// pending stall intervention, and timestamps) so a restored session can
+// continue exactly where it left off. MadeProgressOnce is retained as a retired
+// wire field so older meta.json files deserialize cleanly. The "reported" flag
+// is intentionally omitted — it is runtime-only and always starts false on load.
 type GoalSnapshot struct {
 	Objective         string                 `json:"objective"`
 	Status            string                 `json:"status"`
