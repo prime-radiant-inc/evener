@@ -60,6 +60,10 @@ public struct TranscriptMatch: Identifiable, Hashable, Sendable {
         return (source[..<startIndex], source[endIndex...])
     }
 
+    static func exists(for query: String, in row: TranscriptRow) -> Bool {
+        row.searchText(isOpen: true).range(of: query, options: searchOptions) != nil
+    }
+
     @MainActor static func occurrences(of query: String, in block: TranscriptBlock) -> [Self] {
         let text = block.searchText
         switch block.content {

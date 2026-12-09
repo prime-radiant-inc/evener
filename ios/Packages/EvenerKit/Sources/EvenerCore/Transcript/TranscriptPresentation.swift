@@ -948,7 +948,7 @@ public final class TranscriptPresentation {
             if case .run(let run) = row.content { shown.formUnion(run.steps.map(\.key)) }
         }
         func visible(_ row: TranscriptRow) -> Bool {
-            shown.contains(row.key) || row.searchText(isOpen: true).range(of: query, options: [.caseInsensitive, .diacriticInsensitive]) != nil
+            shown.contains(row.key) || TranscriptMatch.exists(for: query, in: row)
         }
         return all.compactMap { row in
             guard case .run(var run) = row.content else { return visible(row) ? row : nil }
@@ -968,7 +968,7 @@ public final class TranscriptPresentation {
         guard !query.isEmpty else { return [] }
         var result = Set<String>()
         func reveal(_ row: TranscriptRow, group: String? = nil) {
-            guard row.searchText(isOpen: true).range(of: query, options: [.caseInsensitive, .diacriticInsensitive]) != nil else { return }
+            guard TranscriptMatch.exists(for: query, in: row) else { return }
             if let group { result.insert(group) }
             // A matching outline stays visible, but only opening the call requests its missing result.
             if case .activity(let activity) = row.content, activity.family != .reasoning, activity.item.bodyOmitted == true { return }
