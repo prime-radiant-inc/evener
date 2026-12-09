@@ -315,6 +315,30 @@ final class TranscriptTests: EvenerUITestCase {
         XCTAssertTrue(element("transcript.step.input").exists)
     }
 
+    func testOpeningAReadAtTheLiveEndKeepsItsTitleAndEvidenceInReach() {
+        // The rollup schema session ends with a numbered file read and its answer.
+        launch("-demo", "-session", "local:d0560ec5b1779c9fed2e71", "-sheet", "settings",
+               "-UIPreferredContentSizeCategoryName", UIContentSizeCategory.medium.rawValue)
+        setTranscriptVerbosity("tools")
+        rotate(to: .landscapeLeft)
+        let title = waitFor("transcript.step")
+        XCTAssertFalse(element("transcript.jumpToLatest").exists)
+        XCTAssertTrue(title.isHittable)
+        let initialCenter = title.frame.midY
+        XCTAssertGreaterThanOrEqual(initialCenter, element("conversation.heading").frame.maxY)
+        title.tap()
+        let evidence = waitFor("transcript.step.evidence")
+        waitUntilStill(evidence, "the expanded read is in place")
+        let area = readableArea()
+        let top = max(area.minY, element("conversation.heading").frame.maxY)
+        XCTAssertGreaterThanOrEqual(title.frame.midY, top)
+        XCTAssertEqual(title.frame.midY, initialCenter, accuracy: 1)
+        XCTAssertGreaterThanOrEqual(evidence.frame.midY, top)
+        XCTAssertLessThan(evidence.frame.midY, area.maxY)
+        evidence.tap()
+        waitFor("evidence")
+    }
+
     func testInlineShellOutputRendersTerminalEscapes() throws {
         launch("-demo", "-session", "long", "-sheet", "settings")
         setTranscriptVerbosity("full")

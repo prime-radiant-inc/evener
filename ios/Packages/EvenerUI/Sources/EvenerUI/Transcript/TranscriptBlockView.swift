@@ -160,7 +160,12 @@ struct TranscriptBlockView: View, Equatable {
     @ViewBuilder
     private func stepLine(_ step: TranscriptRow, isOpen: Bool) -> some View {
         if case .activity(let activity) = step.content {
-            StepLine(step: step, scope: scope, agents: isOpen ? scope.inlineAgents(for: step) : [], isOpen: isOpen, toggle: toggle,
+            let toggleCall = {
+                // A reader opening this call stays here as its result grows below it.
+                if !isOpen { scope.presentation.leftEnd() }
+                toggle()
+            }
+            StepLine(step: step, scope: scope, agents: isOpen ? scope.inlineAgents(for: step) : [], isOpen: isOpen, toggle: toggleCall,
                      file: isOpen ? workingFile(in: step) : nil, openFile: { app.router.push(.document($0)) },
                      openAgent: openAgent) {
                 app.router.push(.evidence(ref: scope.ref, rowKey: step.key))
