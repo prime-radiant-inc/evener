@@ -123,10 +123,10 @@ type PastIndex struct {
 	// missing something the next scan has to retry".
 	covered bool
 
-	// onRootChange, when set via SetOnRootChange, is fired by a publish only
-	// when a root's shown fields change or the set of subagents changes (see
+	// hook, armed via SetOnRootChange, is fired by a publish only when a
+	// root's shown fields change or the set of subagents changes (see
 	// rootFingerprint).
-	onRootChange func()
+	hook onChangeHook
 	// rootFingerprint is the rootFingerprint hash from the most recent publish,
 	// gating onRootChange against no-op rebuilds and non-root writes.
 	rootFingerprint uint64
@@ -214,7 +214,7 @@ func (i *PastIndex) StateGlob() string {
 // entries fingerprint to a non-zero FNV constant, never equal to the zero-value
 // initial rootFingerprint — so wiring the hook first fires a spurious "change"
 // on nothing (hub startup seeds via the initial Rebuild before wiring).
-func (i *PastIndex) SetOnRootChange(fn func()) { i.onRootChange = fn }
+func (i *PastIndex) SetOnRootChange(fn func()) { i.hook.Set(fn) }
 
 // SetSearchProbeForTest installs an observer for the limit and offset of each
 // Search call. It is a test-only seam: a caller can pin that its past fetch
@@ -612,10 +612,7 @@ func (i *PastIndex) publishAndSignal(all []PastEntry, gen uint64) bool {
 	rootChanged := rootFP != i.rootFingerprint
 	i.rootFingerprint = rootFP
 	i.mu.Unlock()
-	if rootChanged && i.onRootChange != nil {
-		i.onRootChange()
-	}
-	return rootChanged && i.onRootChange != nil
+	return rootChanged && i.hook.Fire()
 }
 
 // RefreshOne re-reads one already-indexed session's on-disk meta and folds it

@@ -161,8 +161,8 @@ func saveAgentsDoc(path, content string) (appwire.AgentsDocResponse, error) {
 type agentsDocStore struct {
 	path string
 
-	mu          sync.Mutex
-	onCommitted func(appwire.AgentsDocResponse)
+	mu   sync.Mutex
+	hook hubcore.CommitHook[appwire.AgentsDocResponse]
 }
 
 func newAgentsDocStore(path string) *agentsDocStore {
@@ -181,7 +181,7 @@ func (s *agentsDocStore) OnCommitted(fn func(appwire.AgentsDocResponse)) {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.onCommitted = fn
+	s.hook.OnCommitted(fn)
 }
 
 // Get reports the file as it is on disk, serialized against Set so a save's
@@ -208,8 +208,8 @@ func (s *agentsDocStore) Set(content string) (appwire.AgentsDocResponse, error) 
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	resp, err := saveAgentsDoc(s.path, content)
-	if writeDidApply(err) && s.onCommitted != nil {
-		s.onCommitted(resp)
+	if writeDidApply(err) {
+		s.hook.EmitCommitted(resp)
 	}
 	return resp, err
 }

@@ -107,8 +107,8 @@ type hubAuthController struct {
 	flows       map[string]hubAuthFlow
 	deviceFlows map[string]deviceFlow
 
-	commitMu    sync.Mutex
-	onCommitted func(authCommitted)
+	commitMu sync.Mutex
+	hook     hubcore.CommitHook[authCommitted]
 }
 
 // authCommitted is one credential or OAuth write that landed. Err is the error
@@ -131,7 +131,7 @@ func (c *hubAuthController) OnCommitted(fn func(authCommitted)) {
 	}
 	c.commitMu.Lock()
 	defer c.commitMu.Unlock()
-	c.onCommitted = fn
+	c.hook.OnCommitted(fn)
 }
 
 // commitAuthWrite emits the owner's post-commit event. applied reports whether
@@ -143,11 +143,7 @@ func (c *hubAuthController) commitAuthWrite(applied bool, status appwire.AuthSta
 		return
 	}
 	c.commitMu.Lock()
-	onCommitted := c.onCommitted
-	c.commitMu.Unlock()
-	if onCommitted != nil {
-		onCommitted(authCommitted{Status: status, Err: err, OriginClientID: originClientID})
-	}
+	c.hook.FireOutside(true, c.commitMu.Unlock, authCommitted{Status: status, Err: err, OriginClientID: originClientID})
 }
 
 // hubAuthControllerSetup, when non-nil, is invoked on every hub auth controller
