@@ -16,6 +16,7 @@ import (
 	"golang.org/x/net/html"
 
 	"primeradiant.com/evener/agent/internal/cheapmodel"
+	"primeradiant.com/evener/agent/internal/codemode"
 	"primeradiant.com/evener/agent/internal/mdfence"
 	"primeradiant.com/evener/agent/internal/runetrim"
 	"primeradiant.com/evener/internal/shorthash"
@@ -396,7 +397,18 @@ func (s *Session) webFetchWithRuntime(ctx context.Context, rawURL string, questi
 		},
 	}
 
+	var reconcileBudget func(int64)
+	if budget := s.effectiveRootCodeBudget(ctx); budget != nil {
+		var budgetErr error
+		reconcileBudget, budgetErr = budget.ReserveModelTokens(codemode.EstimateLLMRequestTokens(cheapReq))
+		if budgetErr != nil {
+			return nil, fmt.Errorf("cheap model call blocked by root code budget: %w", budgetErr)
+		}
+	}
 	cheapResp, err := s.cheap.Complete(ctx, p, cheapReq)
+	if reconcileBudget != nil {
+		reconcileBudget(codemode.UsageBudgetTokens(cheapResp.Usage))
+	}
 	if err != nil {
 		if errors.Is(err, cheapmodel.ErrAllModelsRefused) || errors.Is(err, llm.ErrToolsForbidden) {
 			fallbackReason := "both_models_refused"

@@ -83,6 +83,11 @@ func TestWorker_BootstrapProxyDiagnosticsAndValidation(t *testing.T) {
 				wantHints: []string{"workspace.get", "load", "keys"},
 			},
 			{
+				name:      "llm.query_batched suggests llm.map",
+				code:      `await llm.query_batched(["a"], x => x);`,
+				wantHints: []string{"llm.query_batched", "llm.map", "query"},
+			},
+			{
 				name:      "workspace.set suggests store",
 				code:      `workspace.set("k", 1);`,
 				wantHints: []string{"workspace.set", "store", "reset"},
@@ -110,14 +115,17 @@ func TestWorker_BootstrapProxyDiagnosticsAndValidation(t *testing.T) {
 		done, calls := evalWithRealBootstrap(t, h, nextGen(), `
 const wsKeys = Object.keys(workspace).sort();
 const artKeys = Object.keys(artifacts).sort();
+const llmKeys = Object.keys(llm).sort();
 const resolved = await Promise.all([
   Promise.resolve(artifacts),
   Promise.resolve(workspace),
+  Promise.resolve(llm),
 ]);
 return {
   wsKeys,
   artKeys,
-  sameRefs: resolved[0] === artifacts && resolved[1] === workspace,
+  llmKeys,
+  sameRefs: resolved[0] === artifacts && resolved[1] === workspace && resolved[2] === llm,
 };
 `)
 		if !done.OK {
@@ -130,6 +138,7 @@ return {
 		var out struct {
 			WSKeys   []string `json:"wsKeys"`
 			ArtKeys  []string `json:"artKeys"`
+			LLMKeys  []string `json:"llmKeys"`
 			SameRefs bool     `json:"sameRefs"`
 		}
 		if err := json.Unmarshal(done.Result, &out); err != nil {
@@ -138,11 +147,14 @@ return {
 		if !out.SameRefs {
 			t.Fatal("Promise.resolve(namespace) did not resolve to the namespace proxy itself")
 		}
-		if strings.Join(out.WSKeys, ",") != "keys,reset" {
-			t.Fatalf("workspace keys = %v, want [keys reset]", out.WSKeys)
+		if strings.Join(out.WSKeys, ",") != "budget,keys,reset" {
+			t.Fatalf("workspace keys = %v, want [budget keys reset]", out.WSKeys)
 		}
 		if strings.Join(out.ArtKeys, ",") != "lines,read,search,stat" {
 			t.Fatalf("artifacts keys = %v, want [lines read search stat]", out.ArtKeys)
+		}
+		if strings.Join(out.LLMKeys, ",") != "map,query" {
+			t.Fatalf("llm keys = %v, want [map query]", out.LLMKeys)
 		}
 	})
 
@@ -216,6 +228,376 @@ return { st, rd, ln, sr };
 		}
 		if len(okCalls) != 4 {
 			t.Fatalf("valid artifacts.* host RPCs = %d, want 4", len(okCalls))
+		}
+	})
+
+	t.Run("llm.query accepts object-form arguments, forwards cache/repair, and rejects malformed objects", func(t *testing.T) {
+		done, calls := evalWithRealBootstrap(t, h, nextGen(), `
+const res = await llm.query({ prompt: "classify log", model: "fast", max_tokens: 256, cache: false, repair: false, intent: "Classify" });
+const budgetSnap = await workspace.budget();
+return { res, budgetSnap };
+`)
+		if !done.OK {
+			t.Fatalf("object-form llm.query / workspace.budget failed: %+v", done)
+		}
+		if len(calls) != 2 || calls[0].Method != "llm_query" || calls[1].Method != "budget" {
+			t.Fatalf("calls = %+v, want [llm_query, budget]", calls)
+		}
+		var sent struct {
+			Prompt    string `json:"prompt"`
+			Model     string `json:"model"`
+			MaxTokens int    `json:"max_tokens"`
+			Cache     *bool  `json:"cache"`
+			Repair    *bool  `json:"repair"`
+			Intent    string `json:"intent"`
+		}
+		if err := json.Unmarshal(calls[0].Args, &sent); err != nil {
+			t.Fatalf("unmarshal llm_query args: %v", err)
+		}
+		if sent.Prompt != "classify log" || sent.Model != "fast" || sent.MaxTokens != 256 || sent.Intent != "Classify" ||
+			sent.Cache == nil || *sent.Cache || sent.Repair == nil || *sent.Repair {
+			t.Fatalf("llm.query object-form sent %+v", sent)
+		}
+
+		for _, tc := range []struct {
+			code      string
+			wantToken string
+		}{
+			{`await llm.query({ text: "missing prompt key" });`, "prompt"},
+			{`await llm.map(["a"], "not-a-fn");`, "buildPrompt"},
+			{`await llm.map(["a"], () => ({ system: "missing prompt" }));`, "prompt"},
+		} {
+			badDone, badCalls := evalWithRealBootstrap(t, h, nextGen(), tc.code)
+			if badDone.OK {
+				t.Fatalf("expected error for %s, got OK=%s", tc.code, string(badDone.Result))
+			}
+			if len(badCalls) != 0 {
+				t.Fatalf("expected zero host RPCs for %s, got %d", tc.code, len(badCalls))
+			}
+			if !strings.Contains(badDone.Error, tc.wantToken) {
+				t.Errorf("error %q for %s missing %q", badDone.Error, tc.code, tc.wantToken)
+			}
+		}
+	})
+
+	t.Run("pipeline runs variadic multi-stage chains barrier-free and reports failing stage", func(t *testing.T) {
+		done, calls := evalWithRealBootstrap(t, h, nextGen(), `
+const order = [];
+let releaseSlow;
+const slowGate = new Promise((res) => { releaseSlow = res; });
+
+const chained = await pipeline(
+  ["slow", "fast"],
+  async (item, idx) => {
+    order.push("s1-start:" + item + ":" + idx);
+    if (item === "slow") await slowGate;
+    return item.toUpperCase();
+  },
+  async (prev, orig, idx) => {
+    order.push("s2:" + prev + ":" + orig + ":" + idx);
+    if (orig === "fast") releaseSlow();
+    return prev + "!";
+  },
+  async (prev, orig) => prev + ":" + orig,
+  { concurrency: 2 }
+);
+
+const collected = await pipeline(
+  ["ok", "boom"],
+  (x) => x + "-1",
+  (prev, orig) => {
+    if (orig === "boom") throw new Error("stage-two-fail");
+    return prev + "-2";
+  },
+  { concurrency: 2, on_error: "collect" }
+);
+
+const singleStage = await pipeline([10, 20], (x, i) => x + i);
+
+let missingStageErr = "";
+try {
+  await pipeline([1], { concurrency: 2 });
+} catch (e) {
+  missingStageErr = String(e);
+}
+
+return { order, chained, collected, singleStage, missingStageErr };
+`)
+		if !done.OK {
+			t.Fatalf("multi-stage pipeline cell failed: %+v", done)
+		}
+		if len(calls) != 0 {
+			t.Fatalf("expected zero host RPCs, got %d", len(calls))
+		}
+		//nolint:tagliatelle // Decodes camelCase properties returned by JS test cells.
+		var out struct {
+			Order           []string `json:"order"`
+			Chained         []string `json:"chained"`
+			SingleStage     []int    `json:"singleStage"`
+			MissingStageErr string   `json:"missingStageErr"`
+			Collected       []struct {
+				OK    bool   `json:"ok"`
+				Stage int    `json:"stage"`
+				Value string `json:"value"`
+			} `json:"collected"`
+		}
+		if err := json.Unmarshal(done.Result, &out); err != nil {
+			t.Fatalf("unmarshal: %v", err)
+		}
+		if strings.Join(out.Chained, ",") != "SLOW!:slow,FAST!:fast" {
+			t.Fatalf("chained = %v, want [SLOW!:slow FAST!:fast]", out.Chained)
+		}
+		fastS2, slowS2 := -1, -1
+		for i, ev := range out.Order {
+			if strings.HasPrefix(ev, "s2:FAST:") {
+				fastS2 = i
+			}
+			if strings.HasPrefix(ev, "s2:SLOW:") {
+				slowS2 = i
+			}
+		}
+		if fastS2 < 0 || slowS2 < 0 || fastS2 >= slowS2 {
+			t.Fatalf("expected barrier-free interleaving (fast s2 before slow s2), got order=%v", out.Order)
+		}
+		if len(out.Collected) != 2 || !out.Collected[0].OK || out.Collected[0].Value != "ok-1-2" || out.Collected[1].OK || out.Collected[1].Stage != 1 {
+			t.Fatalf("collected = %+v, want [ok-1-2, {ok:false stage:1}]", out.Collected)
+		}
+		if len(out.SingleStage) != 2 || out.SingleStage[0] != 10 || out.SingleStage[1] != 21 {
+			t.Fatalf("singleStage = %v, want [10 21]", out.SingleStage)
+		}
+		if out.MissingStageErr == "" {
+			t.Fatal("expected TypeError when pipeline called without stage functions")
+		}
+	})
+
+	t.Run("checkpoint memoizes by semantic key across cells including falsy values and supports clear/keys", func(t *testing.T) {
+		done1, _ := evalWithRealBootstrap(t, h, nextGen(), `
+let ran = 0;
+const a = await checkpoint("task:1", async () => { ran++; return { ok: true }; });
+const z = await checkpoint("task:zero", () => { ran++; return 0; });
+const f = await checkpoint("task:false", () => { ran++; return false; });
+const n = await checkpoint("task:null", () => { ran++; return null; });
+const e = await checkpoint("other:empty", () => { ran++; return ""; });
+return { ran, a, z, f, n, e, keys: checkpoint.keys() };
+`)
+		if !done1.OK {
+			t.Fatalf("checkpoint cell 1 failed: %+v", done1)
+		}
+		done2, _ := evalWithRealBootstrap(t, h, nextGen(), `
+let ran2 = 0;
+const a = await checkpoint("task:1", () => { ran2++; return { ok: false }; });
+const hasBefore = checkpoint.has("task:1");
+const hasZero = checkpoint.has("task:zero");
+const hasMissing = checkpoint.has("missing:key");
+const z = await checkpoint("task:zero", () => { ran2++; return 99; });
+const f = await checkpoint("task:false", () => { ran2++; return true; });
+const n = await checkpoint("task:null", () => { ran2++; return "not-null"; });
+const e = await checkpoint("other:empty", () => { ran2++; return "non-empty"; });
+checkpoint.clear("task:");
+const afterPrefixClear = checkpoint.keys();
+const hasAfterClear = checkpoint.has("task:1");
+checkpoint.clear();
+const afterFullClear = checkpoint.keys();
+return { ran2, hasBefore, hasZero, hasMissing, hasAfterClear, a, z, f, n, e, afterPrefixClear, afterFullClear };
+`)
+		if !done2.OK {
+			t.Fatalf("checkpoint cell 2 failed: %+v", done2)
+		}
+		//nolint:tagliatelle // Decodes camelCase properties returned by JS test cells.
+		var out struct {
+			Ran2             int      `json:"ran2"`
+			HasBefore        bool     `json:"hasBefore"`
+			HasZero          bool     `json:"hasZero"`
+			HasMissing       bool     `json:"hasMissing"`
+			HasAfterClear    bool     `json:"hasAfterClear"`
+			Z                int      `json:"z"`
+			F                bool     `json:"f"`
+			N                any      `json:"n"`
+			E                string   `json:"e"`
+			AfterPrefixClear []string `json:"afterPrefixClear"`
+			AfterFullClear   []string `json:"afterFullClear"`
+		}
+		if err := json.Unmarshal(done2.Result, &out); err != nil {
+			t.Fatalf("unmarshal: %v", err)
+		}
+		if out.Ran2 != 0 || !out.HasBefore || !out.HasZero || out.HasMissing || out.HasAfterClear {
+			t.Fatalf("unexpected checkpoint.has/ran2 state: %+v", out)
+		}
+		if out.Z != 0 || out.F != false || out.N != nil || out.E != "" {
+			t.Fatalf("falsy checkpoint values corrupted: %+v", out)
+		}
+		if strings.Join(out.AfterPrefixClear, ",") != "other:empty" {
+			t.Fatalf("afterPrefixClear = %v, want [other:empty]", out.AfterPrefixClear)
+		}
+		if len(out.AfterFullClear) != 0 {
+			t.Fatalf("afterFullClear = %v, want []", out.AfterFullClear)
+		}
+	})
+
+	t.Run("scheduleDAG detects cycles and missing deps upfront, maximizes parallelism, and skips downstream on collect", func(t *testing.T) {
+		done, calls := evalWithRealBootstrap(t, h, nextGen(), `
+let cycleRan = 0;
+let cycleErr = null;
+try {
+  await scheduleDAG([
+    { id: "a", deps: ["b"] },
+    { id: "b", deps: ["a"] },
+  ], { run: () => { cycleRan++; } });
+} catch (e) {
+  cycleErr = { name: e.name, kind: e.kind, cycle: e.cycle, msg: e.message };
+}
+
+let missingErr = null;
+try {
+  await scheduleDAG([{ id: "a", deps: ["ghost"] }], { run: () => {} });
+} catch (e) {
+  missingErr = { name: e.name, kind: e.kind, msg: e.message };
+}
+
+const events = [];
+let releaseB;
+const bGate = new Promise((res) => { releaseB = res; });
+const out = await scheduleDAG([
+  { id: "a", deps: [] },
+  { id: "b", deps: [] },
+  { id: "c", deps: ["a"] },
+  { id: "d", deps: ["a", "b"] },
+], {
+  concurrency: 3,
+  run: async (task, depResults) => {
+    events.push("start:" + task.id);
+    if (task.id === "b") await bGate;
+    if (task.id === "c") releaseB();
+    events.push("done:" + task.id);
+    return { id: task.id, got: Object.keys(depResults).sort() };
+  },
+});
+
+let ranDownstream = false;
+const collected = await scheduleDAG([
+  { id: "ok", deps: [] },
+  { id: "bad", deps: [] },
+  { id: "after_bad", deps: ["ok", "bad"] },
+  { id: "leaf_after_bad", deps: ["after_bad"] },
+], {
+  on_error: "collect",
+  run: async (task) => {
+    if (task.id === "bad") throw new Error("boom");
+    if (task.id === "after_bad" || task.id === "leaf_after_bad") ranDownstream = true;
+    return task.id + ":ok";
+  },
+});
+
+return { cycleRan, cycleErr, missingErr, events, out, ranDownstream, collected };
+`)
+		if !done.OK {
+			t.Fatalf("scheduleDAG cell failed: %+v", done)
+		}
+		if len(calls) != 0 {
+			t.Fatalf("expected 0 host RPCs, got %d", len(calls))
+		}
+		//nolint:tagliatelle // Decodes camelCase properties returned by JS test cells.
+		var res struct {
+			CycleRan int `json:"cycleRan"`
+			CycleErr struct {
+				Name  string   `json:"name"`
+				Kind  string   `json:"kind"`
+				Cycle []string `json:"cycle"`
+				Msg   string   `json:"msg"`
+			} `json:"cycleErr"`
+			MissingErr struct {
+				Name string `json:"name"`
+				Kind string `json:"kind"`
+			} `json:"missingErr"`
+			Events        []string                  `json:"events"`
+			Out           map[string]any            `json:"out"`
+			RanDownstream bool                      `json:"ranDownstream"`
+			Collected     map[string]map[string]any `json:"collected"`
+		}
+		if err := json.Unmarshal(done.Result, &res); err != nil {
+			t.Fatalf("unmarshal: %v", err)
+		}
+		if res.CycleRan != 0 || res.CycleErr.Name != "DAGError" || res.CycleErr.Kind != "dag" || len(res.CycleErr.Cycle) != 2 {
+			t.Fatalf("cycle detection failed: ran=%d err=%+v", res.CycleRan, res.CycleErr)
+		}
+		if res.MissingErr.Name != "DAGError" || res.MissingErr.Kind != "dag" {
+			t.Fatalf("missing dep error = %+v, want DAGError(kind=dag)", res.MissingErr)
+		}
+		if len(res.Out) != 4 {
+			t.Fatalf("out len = %d, want 4: %+v", len(res.Out), res.Out)
+		}
+		if res.RanDownstream {
+			t.Fatal("downstream of failed task ran under on_error:collect")
+		}
+		if res.Collected["ok"]["ok"] != true || res.Collected["bad"]["ok"] != false ||
+			res.Collected["after_bad"]["skipped"] != true || res.Collected["leaf_after_bad"]["skipped"] != true {
+			t.Fatalf("collected DAG state = %+v", res.Collected)
+		}
+	})
+
+	t.Run("pass-through errors rethrow even under on_error collect and parallel handles array and object shapes", func(t *testing.T) {
+		done, _ := evalWithRealBootstrap(t, h, nextGen(), `
+const lim = new LimitError("budget exhausted", { code: "budget_exceeded" });
+const toolErr = new ToolError("transient", { tool: "shell", code: "tool_error" });
+const cancelErr = new ToolError("canceled", { tool: "llm.query", code: "canceled" });
+
+let pipeRethrew = "";
+try {
+  await pipeline([1, 2], (x) => {
+    if (x === 1) throw lim;
+    return x;
+  }, { on_error: "collect" });
+} catch (e) {
+  pipeRethrew = e.name + ":" + e.kind;
+}
+
+let dagRethrew = "";
+try {
+  await scheduleDAG([{ id: "a" }], {
+    on_error: "collect",
+    run: () => { throw cancelErr; },
+  });
+} catch (e) {
+  dagRethrew = e.name + ":" + e.kind;
+}
+
+const parArr = await parallel([() => 1, Promise.resolve(2)]);
+const parObj = await parallel({ first: async () => "a", second: "b" });
+
+return {
+  ptLim: isPassThroughError(lim),
+  ptTool: isPassThroughError(toolErr),
+  ptCancel: isPassThroughError(cancelErr),
+  pipeRethrew,
+  dagRethrew,
+  parArr,
+  parObj,
+};
+`)
+		if !done.OK {
+			t.Fatalf("pass-through / parallel cell failed: %+v", done)
+		}
+		//nolint:tagliatelle // Decodes camelCase properties returned by JS test cells.
+		var out struct {
+			PtLim       bool              `json:"ptLim"`
+			PtTool      bool              `json:"ptTool"`
+			PtCancel    bool              `json:"ptCancel"`
+			PipeRethrew string            `json:"pipeRethrew"`
+			DagRethrew  string            `json:"dagRethrew"`
+			ParArr      []int             `json:"parArr"`
+			ParObj      map[string]string `json:"parObj"`
+		}
+		if err := json.Unmarshal(done.Result, &out); err != nil {
+			t.Fatalf("unmarshal: %v", err)
+		}
+		if !out.PtLim || out.PtTool || !out.PtCancel {
+			t.Fatalf("passThrough flags = %+v, want true/false/true", out)
+		}
+		if out.PipeRethrew != "LimitError:budget" || out.DagRethrew != "ToolError:cancelled" {
+			t.Fatalf("rethrow = pipe:%q dag:%q", out.PipeRethrew, out.DagRethrew)
+		}
+		if len(out.ParArr) != 2 || out.ParArr[0] != 1 || out.ParArr[1] != 2 || out.ParObj["first"] != "a" || out.ParObj["second"] != "b" {
+			t.Fatalf("parallel results = arr:%v obj:%v", out.ParArr, out.ParObj)
 		}
 	})
 }

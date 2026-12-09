@@ -202,6 +202,8 @@ type Session struct {
 	ownsArtifactStore         bool
 	codeWorkerPool            *codemode.WorkerPool
 	ownsCodeWorkerPool        bool
+	rootCodeBudget            *codemode.RootCodeBudget
+	codeLLMPromptCache        *codemode.PromptCache
 	codeWorkspace             *codemode.WorkspaceStore
 	lastCodeWorkspaceGenID    string
 	lastCodeWorkspaceManifest string
@@ -4095,6 +4097,11 @@ func (s *Session) recordTranscriptLocked(t schema.Turn, door transcript.Door, pl
 // the entry's usage can be priced from the entry alone, unless t already
 // names one.
 func (s *Session) withEntryModel(t schema.Turn) schema.Turn {
+	// TurnToolResults carrying code-mode sub-LM usage leave Model empty so
+	// transcriptindex sums Usage without clobbering the span's model identity.
+	if t.Kind == schema.TurnToolResults && len(t.CodeCalls.Slice()) > 0 {
+		return t
+	}
 	if t.Model == "" {
 		if profile := s.currentProfile(); profile != nil {
 			t.Model = profile.Model()

@@ -302,6 +302,7 @@ func mainWithDeps(deps mainDeps) {
 		codeMode:                    *flags.codeMode,
 		codeModeExplicit:            explicitBoolFlag(fs, "code-mode", *flags.codeMode),
 		toolMode:                    *flags.toolMode,
+		codeLLMModel:                *flags.codeLLMModel,
 		runTimeout:                  *flags.runTimeout,
 		askResponder:                *flags.askResponder,
 		stdout:                      deps.stdout,

@@ -259,6 +259,7 @@ func bindServerCallbacks(ctx context.Context, srv serveServer, deps serveDeps, l
 		// code_workspace/ intact on disk under its own session ID.
 		clearCfg.CodeMode = oldMeta.Config.CodeMode
 		clearCfg.ToolMode = oldMeta.Config.ToolMode
+		clearCfg.CodeLLMModel = oldMeta.Config.CodeLLMModel
 		if clearCfg.CodeMode && len(clearCfg.CodeWorkerCommand) == 0 {
 			clearCfg.CodeWorkerCommand = defaultCodeWorkerCommand()
 		}

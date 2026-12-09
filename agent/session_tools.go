@@ -878,8 +878,13 @@ func skippedToolResult(call llm.ToolCallData, err error) tool.ExecResult {
 	}
 }
 
-func codeCallsFromResults(results []tool.ExecResult) ([]schema.CodeCallEvidence, string) {
+func codeCallsAndUsageFromResults(results []tool.ExecResult) ([]schema.CodeCallEvidence, llm.Usage, string) {
 	var codeCalls []schema.CodeCallEvidence
+	var usage llm.Usage
+	var cacheRead int
+	var cacheWrite int
+	var reasoning int
+	var hasCacheRead, hasCacheWrite, hasReasoning bool
 	var lastGenID string
 
 	for i, res := range results {
@@ -897,8 +902,41 @@ func codeCallsFromResults(results []tool.ExecResult) ([]schema.CodeCallEvidence,
 		if ev.WorkspaceGenID != "" {
 			lastGenID = ev.WorkspaceGenID
 		}
+		for _, llmCall := range ev.LLMCalls {
+			if llmCall.InputTokens > 0 || llmCall.OutputTokens > 0 || llmCall.CacheReadTokens > 0 ||
+				llmCall.CacheWriteTokens > 0 || llmCall.ReasoningTokens > 0 || llmCall.TotalTokens > 0 {
+				usage.InputTokens += llmCall.InputTokens
+				usage.OutputTokens += llmCall.OutputTokens
+				if llmCall.TotalTokens > 0 {
+					usage.TotalTokens += llmCall.TotalTokens
+				} else {
+					usage.TotalTokens += llmCall.InputTokens + llmCall.OutputTokens
+				}
+				if llmCall.CacheReadTokens > 0 {
+					cacheRead += llmCall.CacheReadTokens
+					hasCacheRead = true
+				}
+				if llmCall.CacheWriteTokens > 0 {
+					cacheWrite += llmCall.CacheWriteTokens
+					hasCacheWrite = true
+				}
+				if llmCall.ReasoningTokens > 0 {
+					reasoning += llmCall.ReasoningTokens
+					hasReasoning = true
+				}
+			}
+		}
 	}
-	return schema.BoundCodeCallsEvidence(codeCalls), lastGenID
+	if hasCacheRead {
+		usage.CacheReadTokens = &cacheRead
+	}
+	if hasCacheWrite {
+		usage.CacheWriteTokens = &cacheWrite
+	}
+	if hasReasoning {
+		usage.ReasoningTokens = &reasoning
+	}
+	return schema.BoundCodeCallsEvidence(codeCalls), usage, lastGenID
 }
 
 func (s *Session) appendCanceledToolResults(calls []llm.ToolCallData, results []tool.ExecResult, err error) {
@@ -944,10 +982,14 @@ func (s *Session) appendCanceledToolResults(calls []llm.ToolCallData, results []
 	liveTurn := s.newToolResultsTurn(llm.Message{Role: llm.RoleTool, Content: liveParts})
 	persistedTurn := liveTurn
 	persistedTurn.Message = llm.Message{Role: llm.RoleTool, Content: persistedParts}
-	codeCalls, lastGenID := codeCallsFromResults(results)
+	codeCalls, codeUsage, lastGenID := codeCallsAndUsageFromResults(results)
 	if len(codeCalls) > 0 {
 		liveTurn.CodeCalls = schema.NewCodeCalls(codeCalls)
 		persistedTurn.CodeCalls = liveTurn.CodeCalls.Clone()
+		if hasSingleCallUsage(codeUsage) {
+			liveTurn.Usage = codeUsage
+			persistedTurn.Usage = codeUsage
+		}
 	}
 	if lastGenID != "" {
 		_ = s.commitToolResultsSynced(liveTurn, persistedTurn, nil, false, lastGenID)
@@ -962,7 +1004,7 @@ func (s *Session) appendToolResults(ctx context.Context, calls []llm.ToolCallDat
 	// their pending identity in the tool-state side channel (or a typed error),
 	// and it attaches to the recorded turn's SkillTurnState first.
 	skillState := s.skillTurnStateForToolRound(results)
-	codeCalls, lastGenID := codeCallsFromResults(results)
+	codeCalls, codeUsage, lastGenID := codeCallsAndUsageFromResults(results)
 	workspaceCommit := lastGenID != ""
 	if abortErr := s.withResponseSideEffects(ctx, func() {
 		commits := s.takeDelegateDeliveryCommits(calls)
@@ -1010,6 +1052,10 @@ func (s *Session) appendToolResults(ctx context.Context, calls []llm.ToolCallDat
 		if len(codeCalls) > 0 {
 			liveTurn.CodeCalls = schema.NewCodeCalls(codeCalls)
 			persistedTurn.CodeCalls = liveTurn.CodeCalls.Clone()
+			if hasSingleCallUsage(codeUsage) {
+				liveTurn.Usage = codeUsage
+				persistedTurn.Usage = codeUsage
+			}
 		}
 		if len(commits) != 0 || skillState != nil || workspaceCommit {
 			persistErr = s.commitToolResultsSynced(liveTurn, persistedTurn, commits, skillState != nil, lastGenID)

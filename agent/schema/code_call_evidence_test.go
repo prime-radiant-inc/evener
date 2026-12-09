@@ -44,6 +44,20 @@ func TestTurnCodeCalls_JSONRoundTrip(t *testing.T) {
 				DurationMS:     12,
 				LaunchedHandle: "job_123",
 			}},
+			LLMCalls: []CodeLLMCallRecord{{
+				QueryID:         "q_1",
+				AttemptGroupID:  "ag_1",
+				Intent:          "Summarizing chunk",
+				Phase:           "load",
+				RequestedRoute:  "openai/gpt-mini",
+				ActualRoute:     "openai/gpt-mini",
+				InputTokens:     120,
+				OutputTokens:    45,
+				CacheReadTokens: 30,
+				TotalTokens:     195,
+				DurationMS:      25,
+				Status:          "ok",
+			}},
 		}}),
 	}
 
@@ -69,12 +83,18 @@ func TestTurnCodeCalls_JSONRoundTrip(t *testing.T) {
 	if len(got.ToolCalls) != 1 || got.ToolCalls[0].Tool != "read_file" || got.ToolCalls[0].LaunchedHandle != "job_123" {
 		t.Fatalf("tool_calls mismatch: %+v", got.ToolCalls)
 	}
+	if len(got.LLMCalls) != 1 || got.LLMCalls[0].QueryID != "q_1" || got.LLMCalls[0].TotalTokens != 195 {
+		t.Fatalf("llm_calls mismatch: %+v", got.LLMCalls)
+	}
 
 	// Mutating Clone must never mutate the original.
 	cloned := orig.CodeCalls.Clone()
 	cloned.Slice()[0].Phases[0].Phase = "mutated"
 	cloned.Slice()[0].ToolCalls[0].Tool = "mutated"
-	if orig.CodeCalls.Slice()[0].Phases[0].Phase != "load" || orig.CodeCalls.Slice()[0].ToolCalls[0].Tool != "read_file" {
+	cloned.Slice()[0].LLMCalls[0].Status = "mutated"
+	if orig.CodeCalls.Slice()[0].Phases[0].Phase != "load" ||
+		orig.CodeCalls.Slice()[0].ToolCalls[0].Tool != "read_file" ||
+		orig.CodeCalls.Slice()[0].LLMCalls[0].Status != "ok" {
 		t.Fatal("CodeCalls.Clone aliased nested slices")
 	}
 }
@@ -196,6 +216,39 @@ func TestBoundCodeCallsEvidence_CapsManifestPhasesAndTurnBytes(t *testing.T) {
 		out := BoundCodeCallsEvidence(in)
 		if b, _ := json.Marshal(out); len(b) > MaxCodeCallsTurnBytes {
 			t.Fatalf("header-clamped len = %d > %d", len(b), MaxCodeCallsTurnBytes)
+		}
+	})
+
+	t.Run("trims LLMCalls error tails before dropping oldest LLMCalls", func(t *testing.T) {
+		t.Parallel()
+		calls := make([]CodeLLMCallRecord, 0, 50)
+		for i := range 50 {
+			calls = append(calls, CodeLLMCallRecord{
+				QueryID:        fmt.Sprintf("q-%03d", i),
+				RequestedRoute: "fast",
+				ActualRoute:    "openai/gpt-mini",
+				InputTokens:    100,
+				OutputTokens:   20,
+				TotalTokens:    120,
+				Status:         "error",
+				Error:          strings.Repeat("e", 2048),
+			})
+		}
+		in := []CodeCallEvidence{{
+			OuterCallID: "call-llm-cap",
+			CellID:      "cell-llm-cap",
+			Status:      "completed",
+			LLMCalls:    calls,
+		}}
+		out := BoundCodeCallsEvidence(in)
+		if b, _ := json.Marshal(out); len(b) > MaxCodeCallsTurnBytes {
+			t.Fatalf("bounded LLMCalls len = %d > %d", len(b), MaxCodeCallsTurnBytes)
+		}
+		if len(out[0].LLMCalls) != len(calls) || out[0].OmittedCalls != 0 {
+			t.Fatalf("expected all LLMCalls kept once error tails capped: kept=%d omitted=%d", len(out[0].LLMCalls), out[0].OmittedCalls)
+		}
+		if len(out[0].LLMCalls[0].Error) > codeCallErrorTailCapBytes {
+			t.Fatalf("LLMCalls[0].Error len = %d, want <= %d", len(out[0].LLMCalls[0].Error), codeCallErrorTailCapBytes)
 		}
 	})
 }

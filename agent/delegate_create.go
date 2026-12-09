@@ -143,6 +143,22 @@ func (runtime delegateRuntime) create(ctx context.Context, args delegateArgs) de
 	// Read the overlap before this delegate is prepared or tracked, while the
 	// siblings it would join are still the only running children.
 	sharedWorkspaceAdvisory := s.sharedWorkspaceDelegateWarning(isolationName, &descriptor)
+	var (
+		refundAgentRun func()
+		agentLaunched  bool
+	)
+	if budget := s.effectiveRootCodeBudget(ctx); budget != nil {
+		refund, err := budget.ReserveAgentRun()
+		if err != nil {
+			return delegateStartFailed(err)
+		}
+		refundAgentRun = refund
+	}
+	defer func() {
+		if refundAgentRun != nil && !agentLaunched {
+			refundAgentRun()
+		}
+	}()
 	reservation, err := s.delegateController.ReserveCreate(actor, descriptor)
 	if err != nil {
 		return delegateStartFailed(err)
@@ -278,6 +294,7 @@ func (runtime delegateRuntime) create(ctx context.Context, args delegateArgs) de
 	s.startDelegateQuietWatchdog(started.ctx, started.lease)
 	degradedSandboxAdvisory := degradedReadOnlyDelegateAdvisory(prepared.sub.sess.currentEnv())
 	s.launchSubagentRun(prepared.runCtx, prepared.sub, prepared.runCancel, prepared.input, started.descriptor.Provenance)
+	agentLaunched = true
 	result := createResult(startedDelegateResult(started.descriptor, started.lease.delegateID, started.plan, plans, nil))
 	// The advisories ride the launched delegate's own result only: they are
 	// metadata for the caller's next isolation choice, not delegate output, not

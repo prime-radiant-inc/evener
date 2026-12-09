@@ -10,6 +10,7 @@ import (
 	"unicode/utf16"
 
 	"primeradiant.com/evener/agent/events"
+	"primeradiant.com/evener/agent/internal/codemode"
 	"primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/llm"
 )
@@ -227,24 +228,45 @@ func (s *Session) callModel(ctx context.Context, policy llm.RetryPolicy, route r
 			group.observe(attemptRecord{Phase: llm.PhaseOpen, Err: deliveryErr, Duration: time.Since(attemptStart)}, nil)
 			return llm.AttemptReport{Phase: llm.PhaseOpen}, deliveryErr
 		}
+		var reconcileBudget func(int64)
+		rootBudget := s.effectiveRootCodeBudget(ctx)
+		if rootBudget != nil && s.shouldGateRootCodeBudget(ctx) {
+			var rbErr error
+			reconcileBudget, rbErr = rootBudget.ReserveModelTokens(codemode.EstimateLLMRequestTokens(dispatchReq))
+			if rbErr != nil {
+				group.observe(attemptRecord{Phase: llm.PhaseOpen, Err: rbErr, Duration: time.Since(attemptStart)}, nil)
+				return llm.AttemptReport{Phase: llm.PhaseOpen}, rbErr
+			}
+		}
 		conversation := s.freezeConversationRequest()
 		st, err := s.client.Stream(ctx, dispatchReq)
 		if streamUnavailable(err) || (err == nil && st == nil) {
 			// Nothing was attempted against the provider: the call falls
 			// through to the non-streaming path below, so no attempt is
 			// recorded for it.
+			if reconcileBudget != nil {
+				reconcileBudget(0)
+			}
 			streamUnavailableForProfile = true
 			return llm.AttemptReport{}, nil
 		}
 		if err != nil {
 			// Rejected before or at stream open — open-phase by definition;
 			// consumeModelStream never runs, so it cannot classify this one.
+			if reconcileBudget != nil {
+				reconcileBudget(0)
+			}
 			group.observe(attemptRecord{Phase: llm.PhaseOpen, Err: err, Duration: time.Since(attemptStart)}, nil)
 			return llm.AttemptReport{Phase: llm.PhaseOpen}, err
 		}
 		var obs attemptObservation
 		var consumeErr error
 		result, obs, consumeErr = s.consumeModelStream(ctx, req, st)
+		if reconcileBudget != nil {
+			reconcileBudget(codemode.UsageBudgetTokens(result.Response.Usage))
+		} else if rootBudget != nil {
+			rootBudget.RecordTokens(codemode.UsageBudgetTokens(result.Response.Usage))
+		}
 		result.conversation = conversation
 		rememberPreviewCalls(result.CommunicatePreviewCallIDs)
 		if sessionCallModelAfterConsumeHook != nil {
@@ -288,8 +310,23 @@ func (s *Session) callModel(ctx context.Context, policy llm.RetryPolicy, route r
 		if deliveryErr := s.finalizeSkillDelivery(ctx, dispatchReq); deliveryErr != nil {
 			return llm.Response{}, deliveryErr
 		}
+		var reconcileBudget func(int64)
+		rootBudget := s.effectiveRootCodeBudget(ctx)
+		if rootBudget != nil && s.shouldGateRootCodeBudget(ctx) {
+			var rbErr error
+			reconcileBudget, rbErr = rootBudget.ReserveModelTokens(codemode.EstimateLLMRequestTokens(dispatchReq))
+			if rbErr != nil {
+				return llm.Response{}, rbErr
+			}
+		}
 		conversation = s.freezeConversationRequest()
-		return s.client.Complete(ctx, dispatchReq)
+		resp, compErr := s.client.Complete(ctx, dispatchReq)
+		if reconcileBudget != nil {
+			reconcileBudget(codemode.UsageBudgetTokens(resp.Usage))
+		} else if rootBudget != nil {
+			rootBudget.RecordTokens(codemode.UsageBudgetTokens(resp.Usage))
+		}
+		return resp, compErr
 	})
 	if err != nil {
 		return sessionModelResponse{}, err

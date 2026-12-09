@@ -52,6 +52,7 @@ func TestCLI_CodeModeFlagsReachSessionConfig(t *testing.T) {
 		if err := fs.Parse([]string{
 			"--model", "openai/gpt-test",
 			"--tool-mode", "code_mode_only",
+			"--code-llm-model", "openai/gpt-mini",
 			"hello",
 		}); err != nil {
 			t.Fatalf("parse run flags: %v", err)
@@ -64,6 +65,7 @@ func TestCLI_CodeModeFlagsReachSessionConfig(t *testing.T) {
 			codeMode:              *flags.codeMode,
 			codeModeExplicit:      explicitBoolFlag(fs, "code-mode", *flags.codeMode),
 			toolMode:              *flags.toolMode,
+			codeLLMModel:          *flags.codeLLMModel,
 			noDefaultMarketplaces: true,
 			stdout:                &bytes.Buffer{},
 			stderr:                &bytes.Buffer{},
@@ -71,8 +73,8 @@ func TestCLI_CodeModeFlagsReachSessionConfig(t *testing.T) {
 		if !errors.Is(err, stopCreate) {
 			t.Fatalf("run error = %v, want %v", err, stopCreate)
 		}
-		if !got.CodeMode || got.ToolMode != agent.ToolModeCodeModeOnly {
-			t.Fatalf("run SessionConfig = (CodeMode=%v, ToolMode=%q), want (true, code_mode_only)", got.CodeMode, got.ToolMode)
+		if !got.CodeMode || got.ToolMode != agent.ToolModeCodeModeOnly || got.CodeLLMModel != "openai/gpt-mini" {
+			t.Fatalf("run SessionConfig = (CodeMode=%v, ToolMode=%q, CodeLLMModel=%q), want (true, code_mode_only, openai/gpt-mini)", got.CodeMode, got.ToolMode, got.CodeLLMModel)
 		}
 		if len(got.CodeWorkerCommand) != 2 || got.CodeWorkerCommand[0] != "/opt/evener/bin/evener" || got.CodeWorkerCommand[1] != "_code-worker" {
 			t.Fatalf("run CodeWorkerCommand = %v, want [/opt/evener/bin/evener _code-worker]", got.CodeWorkerCommand)
@@ -98,6 +100,7 @@ func TestCLI_CodeModeFlagsReachSessionConfig(t *testing.T) {
 		if err := fsResume.Parse([]string{
 			"--code-mode",
 			"--tool-mode", "hybrid",
+			"--code-llm-model", "anthropic/claude-haiku",
 			"hello",
 		}); err != nil {
 			t.Fatalf("parse resume flags: %v", err)
@@ -127,6 +130,7 @@ func TestCLI_CodeModeFlagsReachSessionConfig(t *testing.T) {
 			codeMode:              *flagsResume.codeMode,
 			codeModeExplicit:      explicitBoolFlag(fsResume, "code-mode", *flagsResume.codeMode),
 			toolMode:              *flagsResume.toolMode,
+			codeLLMModel:          *flagsResume.codeLLMModel,
 			noDefaultMarketplaces: true,
 			stdout:                &bytes.Buffer{},
 			stderr:                &bytes.Buffer{},
@@ -134,8 +138,8 @@ func TestCLI_CodeModeFlagsReachSessionConfig(t *testing.T) {
 		if !errors.Is(err, stopCreate) {
 			t.Fatalf("run resume error = %v, want %v", err, stopCreate)
 		}
-		if gotRestore.CodeMode == nil || !*gotRestore.CodeMode || gotRestore.ToolMode != agent.ToolModeHybrid {
-			t.Fatalf("run resume RestoreSessionConfig = (CodeMode=%v, ToolMode=%q), want (&true, hybrid)", gotRestore.CodeMode, gotRestore.ToolMode)
+		if gotRestore.CodeMode == nil || !*gotRestore.CodeMode || gotRestore.ToolMode != agent.ToolModeHybrid || gotRestore.CodeLLMModel != "anthropic/claude-haiku" {
+			t.Fatalf("run resume RestoreSessionConfig = (CodeMode=%v, ToolMode=%q, CodeLLMModel=%q), want (&true, hybrid, anthropic/claude-haiku)", gotRestore.CodeMode, gotRestore.ToolMode, gotRestore.CodeLLMModel)
 		}
 	})
 
@@ -161,12 +165,13 @@ func TestCLI_CodeModeFlagsReachSessionConfig(t *testing.T) {
 			"--state-dir", t.TempDir(),
 			"--run-dir", t.TempDir(),
 			"--tool-mode", "code_mode_only",
+			"--code-llm-model", "anthropic/claude-haiku",
 		}
 		if err := runServeWithDeps(args, deps); !errors.Is(err, errStop) {
 			t.Fatalf("serve error = %v, want %v", err, errStop)
 		}
-		if !got.CodeMode || got.ToolMode != agent.ToolModeCodeModeOnly {
-			t.Fatalf("serve SessionConfig = (CodeMode=%v, ToolMode=%q), want (true, code_mode_only)", got.CodeMode, got.ToolMode)
+		if !got.CodeMode || got.ToolMode != agent.ToolModeCodeModeOnly || got.CodeLLMModel != "anthropic/claude-haiku" {
+			t.Fatalf("serve SessionConfig = (CodeMode=%v, ToolMode=%q, CodeLLMModel=%q), want (true, code_mode_only, anthropic/claude-haiku)", got.CodeMode, got.ToolMode, got.CodeLLMModel)
 		}
 		if len(got.CodeWorkerCommand) != 2 || got.CodeWorkerCommand[0] != "/opt/evener/bin/evener" || got.CodeWorkerCommand[1] != "_code-worker" {
 			t.Fatalf("serve CodeWorkerCommand = %v, want [/opt/evener/bin/evener _code-worker]", got.CodeWorkerCommand)

@@ -21,11 +21,13 @@ import (
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/agenttest"
 	"primeradiant.com/evener/agent/schema"
+	"primeradiant.com/evener/llm"
 )
 
 type stubBridgeHost struct {
 	execTool       func(ctx context.Context, req BridgeToolRequest) BridgeToolResult
 	artifactOp     func(ctx context.Context, req BridgeArtifactRequest) (any, error)
+	llmQuery       func(ctx context.Context, req BridgeLLMRequest) BridgeLLMResult
 	onPhase        func(phase string, timestampMS int64)
 	onLog          func(message, phase string)
 	retainArtifact func(data []byte) (string, error)
@@ -43,6 +45,13 @@ func (h *stubBridgeHost) ArtifactOp(ctx context.Context, req BridgeArtifactReque
 		return h.artifactOp(ctx, req)
 	}
 	return map[string]any{"ref": req.Ref}, nil
+}
+
+func (h *stubBridgeHost) LLMQuery(ctx context.Context, req BridgeLLMRequest) BridgeLLMResult {
+	if h.llmQuery != nil {
+		return h.llmQuery(ctx, req)
+	}
+	return BridgeLLMResult{Text: "ok"}
 }
 
 func (h *stubBridgeHost) OnPhase(phase string, timestampMS int64) {
@@ -1968,5 +1977,107 @@ func TestExecuteCell_ResponseTooLargePreservesArtifactRef(t *testing.T) {
 	}
 	if !smallResp.OK || !strings.Contains(string(smallResp.Result), `"a.go"`) {
 		t.Fatalf("smallResp = %+v, want preserved structured glob response", smallResp)
+	}
+}
+
+func TestExecuteCell_LLMQueryLimitsBudgetRPCAndEvidence(t *testing.T) {
+	t.Parallel()
+
+	var (
+		okResp, overPromptResp, overCountResp, budgetResp codemodewire.HostResponsePayload
+	)
+	pool := NewWorkerPool(PoolConfig{
+		MaxActiveCPU:   2,
+		MaxLiveWorkers: 2,
+		BuildID:        "llm-limits-test",
+		SpawnFn: func(ctx context.Context) (*execenv.PipeHandle, error) {
+			return spawnScriptedWorker("llm-limits-test", func(epoch uint64, eval codemodewire.Frame, fr *codemodewire.FrameReader, send func(codemodewire.Frame) error) {
+				call := func(reqID, method string, args any) codemodewire.HostResponsePayload {
+					raw, _ := json.Marshal(args)
+					hc, _ := codemodewire.NewFrame(codemodewire.FrameHostCall, epoch, eval.CellGen, reqID, codemodewire.HostCallPayload{
+						Method: method,
+						Args:   raw,
+					})
+					_ = send(hc)
+					rf, _ := fr.ReadFrame()
+					var hr codemodewire.HostResponsePayload
+					_ = codemodewire.DecodePayload(rf, &hr)
+					return hr
+				}
+				overPromptResp = call("hc_q0", "llm_query", map[string]any{"prompt": strings.Repeat("x", 25)})
+				okResp = call("hc_q1", "llm_query", map[string]any{"prompt": "hi", "intent": "Greet", "phase": "p1"})
+				overCountResp = call("hc_q2", "llm_query", map[string]any{"prompt": "second"})
+				budgetResp = call("hc_b", "budget", map[string]any{})
+				done, _ := codemodewire.NewFrame(codemodewire.FrameCellDone, epoch, eval.CellGen, eval.ReqID, codemodewire.CellDonePayload{OK: true})
+				_ = send(done)
+			}), nil
+		},
+	})
+	defer pool.Close()
+
+	budget := NewRootCodeBudget(BudgetConfig{
+		MaxLLMQueries: 10,
+		MaxAgentRuns:  5,
+		MaxTokens:     25_000,
+	})
+	lease, err := pool.Acquire(context.Background(), "sess-llm-limits")
+	if err != nil {
+		t.Fatalf("Acquire: %v", err)
+	}
+	defer lease.Release()
+
+	cacheRead := 8
+	res := ExecuteCell(context.Background(), CellRequest{
+		CellID:  "cell-llm-limits",
+		CellGen: 1,
+		Code:    "return 1",
+		Lease:   lease,
+		Budget:  budget,
+		Limits: CellLimits{
+			MaxLLMQueries:     1,
+			MaxLLMPromptChars: 16,
+		},
+		Host: &stubBridgeHost{
+			llmQuery: func(ctx context.Context, req BridgeLLMRequest) BridgeLLMResult {
+				if RootBudgetFromContext(ctx) != budget {
+					return BridgeLLMResult{Err: errors.New("missing RootCodeBudget on cellCtx")}
+				}
+				return BridgeLLMResult{
+					Text:           "hello back",
+					RequestedRoute: "fast",
+					ActualRoute:    "openai/gpt-mini",
+					AttemptGroupID: "ag_1",
+					Usage:          llm.Usage{InputTokens: 20, OutputTokens: 10, CacheReadTokens: &cacheRead, TotalTokens: 38},
+					DurationMS:     14,
+				}
+			},
+		},
+	})
+	if !res.OK {
+		t.Fatalf("ExecuteCell failed: %+v", res)
+	}
+	if !okResp.OK || string(okResp.Result) != `"hello back"` {
+		t.Fatalf("okResp = %+v, want OK \"hello back\"", okResp)
+	}
+	if overPromptResp.OK || overPromptResp.Error == nil || overPromptResp.Error.Name != "LimitError" || overPromptResp.Error.Code != "max_llm_prompt_chars" {
+		t.Fatalf("overPromptResp = %+v, want LimitError(max_llm_prompt_chars)", overPromptResp)
+	}
+	if overCountResp.OK || overCountResp.Error == nil || overCountResp.Error.Name != "LimitError" || overCountResp.Error.Code != "max_llm_queries" {
+		t.Fatalf("overCountResp = %+v, want LimitError(max_llm_queries)", overCountResp)
+	}
+	if !budgetResp.OK {
+		t.Fatalf("budgetResp = %+v, want OK", budgetResp)
+	}
+	var snap BudgetSnapshot
+	if err := json.Unmarshal(budgetResp.Result, &snap); err != nil {
+		t.Fatalf("unmarshal budget snapshot: %v", err)
+	}
+	if snap.MaxTokens != 25_000 || snap.MaxLLMQueries != 10 || snap.MaxAgentRuns != 5 {
+		t.Fatalf("budget snapshot = %+v, want MaxTokens=25000 MaxLLMQueries=10 MaxAgentRuns=5", snap)
+	}
+	if len(res.Evidence.LLMCalls) != 1 || res.Evidence.LLMCalls[0].ActualRoute != "openai/gpt-mini" ||
+		res.Evidence.LLMCalls[0].CacheReadTokens != 8 || res.Evidence.LLMCalls[0].TotalTokens != 38 ||
+		res.Evidence.LLMCalls[0].Intent != "Greet" || res.Evidence.LLMCalls[0].Phase != "p1" {
+		t.Fatalf("Evidence.LLMCalls = %+v", res.Evidence.LLMCalls)
 	}
 }
