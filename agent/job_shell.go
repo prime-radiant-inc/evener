@@ -52,11 +52,18 @@ type shellArgs struct {
 	// Intent is the tool call's `intent` argument (see tool.IntentFromContext):
 	// why the model says it is running the command. Stamped onto the job
 	// record so job surfaces can show it with the command.
-	Intent         string
-	Mode           shellMode
-	Background     bool
-	BlockTimeoutMS int
-	MaxRuntimeMS   int
+	Intent                 string
+	Mode                   shellMode
+	Background             bool
+	BlockTimeoutMS         int
+	MaxRuntimeMS           int
+	WaitForRuntimeDeadline bool
+	// NotifyOnKeptSync arms the normal owner terminal notification for a
+	// retained foreground shell job (used by nested run_code calls whose outer
+	// cell output may omit the job_id, letting outer-round settlement consume
+	// the notification only when surfaced). Direct shell calls leave this false
+	// so finalizeKeptSync avoids duplicate inline notifications.
+	NotifyOnKeptSync bool
 	// WorkingDir is the resolved, validated absolute directory the command
 	// runs in: env.WorkingDirectory() by default, or the shell tool's
 	// optional model-supplied `cwd` argument once resolved and checked against
@@ -252,8 +259,12 @@ func runShell(ctx context.Context, jm *jobManager, se execenv.StreamingExecutor,
 	// the elapsed wait reported to the model is the real interval the mockable
 	// clock observed, not the command's own intended duration (#501).
 	waitStarted := jm.clock.Now()
-	timer := jm.clock.NewTimer(blockTimeout)
-	defer timer.Stop()
+	var blockTimerCh <-chan time.Time
+	if !args.WaitForRuntimeDeadline || args.MaxRuntimeMS <= 0 {
+		timer := jm.clock.NewTimer(blockTimeout)
+		defer timer.Stop()
+		blockTimerCh = timer.C()
+	}
 	var ctxDone <-chan struct{}
 	if ctx != nil {
 		ctxDone = ctx.Done()
@@ -279,10 +290,18 @@ func runShell(ctx context.Context, jm *jobManager, se execenv.StreamingExecutor,
 				jm.discardDelayedShell(run)
 				return ""
 			}
-			// finalizeKeptSync writes the terminal event without arming owner
-			// notification (spec §6.4d: synchronous completion needs no duplicate
-			// terminal notification). Retry that same no-notification path on error.
-			if err := jm.finalizeKeptSync(run, status, reason, exitCode); err != nil {
+			if args.NotifyOnKeptSync {
+				// Nested run_code shell calls can discard or summarize the job
+				// handle in the outer reply, so arm the durable terminal
+				// notification and let outer-round settlement consume it only
+				// when surfaced.
+				if err := jm.finalizeShellWithRetry(run.rec.JobID, status, reason, exitCode); err != nil {
+					go jm.finalizeShellUntilDurable(run.rec.JobID, status, reason, exitCode)
+				}
+			} else if err := jm.finalizeKeptSync(run, status, reason, exitCode); err != nil {
+				// finalizeKeptSync writes the terminal event without arming owner
+				// notification (spec §6.4d: synchronous completion needs no duplicate
+				// terminal notification). Retry that same no-notification path on error.
 				go jm.finalizeKeptSyncUntilDurable(run, status, reason, exitCode)
 			}
 			return run.rec.JobID
@@ -303,7 +322,7 @@ func runShell(ctx context.Context, jm *jobManager, se execenv.StreamingExecutor,
 	case <-runtimeTimeoutCh:
 		wait := <-waitCh
 		return jm.finishForegroundRuntimeTimeout(run, wait)
-	case <-timer.C():
+	case <-blockTimerCh:
 		if jm.shellBeforeBlockTimeoutDecision != nil {
 			jm.shellBeforeBlockTimeoutDecision(&runtimeTimedOut)
 		}

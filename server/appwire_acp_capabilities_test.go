@@ -23,3 +23,53 @@ func TestACPThreadAdvertisesOnlyLiveHarnessControls(t *testing.T) {
 		t.Fatalf("unexpected stopped ACP thread: %+v", stopped)
 	}
 }
+
+// wireACPNotes installs both shared-notes verbs, the seam pair an opted-in ACP
+// root exposes over its app RPCs.
+func wireACPNotes(t *testing.T, s *Server) {
+	t.Helper()
+	s.SetNotesHumanSetFunc(func(string, string) (appwire.NotesHumanSetResponse, error) {
+		return appwire.NotesHumanSetResponse{}, nil
+	})
+	s.SetUrlsRemoveFunc(func(string, string) (bool, error) { return false, nil })
+}
+
+// TestACPThreadAdvertisesSharedNotesWhenBothVerbsWired pins the live ACP
+// advertisement: an opted-in root whose notes and URL verbs are wired answers
+// SharedNotes, the capability every notes/urls relay gates on.
+func TestACPThreadAdvertisesSharedNotesWhenBothVerbsWired(t *testing.T) {
+	s := NewServer(ServerConfig{ACPHarness: "fixture"})
+	defer s.Close()
+	wireACPNotes(t, s)
+	if caps := s.appCapabilities(appwire.ThreadStatusIdle, false); !caps.SharedNotes {
+		t.Fatalf("ACP thread capabilities %+v do not advertise SharedNotes with both verbs wired", caps)
+	}
+}
+
+// TestACPThreadWithholdsSharedNotesWithOneVerbMissing is the wiring control: a
+// half-wired server must not promise a notes surface one of whose verbs it
+// cannot answer.
+func TestACPThreadWithholdsSharedNotesWithOneVerbMissing(t *testing.T) {
+	s := NewServer(ServerConfig{ACPHarness: "fixture"})
+	defer s.Close()
+	s.SetNotesHumanSetFunc(func(string, string) (appwire.NotesHumanSetResponse, error) {
+		return appwire.NotesHumanSetResponse{}, nil
+	})
+	if caps := s.appCapabilities(appwire.ThreadStatusIdle, false); caps.SharedNotes {
+		t.Fatalf("ACP thread capabilities %+v advertise SharedNotes with no URL verb wired", caps)
+	}
+}
+
+// TestACPThreadAdvertisesSharedNotesOnHarnessFailure pins the history-only
+// contract: a root whose harness could not restore its session can accept no
+// future input, but its saved notes and URLs stay readable and human-editable.
+// Only a closed root withholds SharedNotes; a harness failure does not.
+func TestACPThreadAdvertisesSharedNotesOnHarnessFailure(t *testing.T) {
+	s := NewServer(ServerConfig{ACPHarness: "fixture"})
+	defer s.Close()
+	wireACPNotes(t, s)
+	s.SetACPHarnessFailure("fixture")
+	if caps := s.appCapabilities(appwire.ThreadStatusSystemError, false); !caps.SharedNotes {
+		t.Fatalf("ACP history-only capabilities %+v withhold SharedNotes after a failed resume; saved notes stay human-editable", caps)
+	}
+}

@@ -14,14 +14,26 @@ func TestSandboxEscalationWireKeys(t *testing.T) {
 		ThreadID: "t1", Ref: "local:t1",
 		EscalationID: "esc_1", Mode: "read-only", Tool: "write_file", Kind: "file_tool",
 		DeniedPath: "hosts", Command: "cmd", OutputSoFar: "out", PartiallyRan: true,
+		OuterCallID: "outer_1", InnerCallID: "inner_1",
 	}
 	b, err := json.Marshal(req)
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, key := range []string{"threadId", "ref", "escalationId", "mode", "tool", "kind", "deniedPath", "command", "outputSoFar", "partiallyRan"} {
+	for _, key := range []string{"threadId", "ref", "escalationId", "mode", "tool", "kind", "deniedPath", "command", "outputSoFar", "partiallyRan", "outerCallId", "innerCallId"} {
 		if !strings.Contains(string(b), `"`+key+`":`) {
 			t.Errorf("SandboxEscalationRequested is missing wire key %q in %s", key, b)
+		}
+	}
+
+	emptyIDs := SandboxEscalationRequested{ThreadID: "t1", Ref: "local:t1", EscalationID: "esc_2", Mode: "read-only", Tool: "read_file", Kind: "file_tool", DeniedPath: "x"}
+	bEmpty, err := json.Marshal(emptyIDs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, omitted := range []string{"outerCallId", "innerCallId"} {
+		if strings.Contains(string(bEmpty), `"`+omitted+`"`) {
+			t.Errorf("SandboxEscalationRequested must omit empty %q, got %s", omitted, bEmpty)
 		}
 	}
 

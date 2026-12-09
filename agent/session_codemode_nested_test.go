@@ -1,0 +1,2134 @@
+package agent
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"image"
+	"image/color"
+	"image/png"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"primeradiant.com/evener/agent/codemodewire"
+	"primeradiant.com/evener/agent/events"
+	"primeradiant.com/evener/agent/execenv"
+	"primeradiant.com/evener/agent/internal/agenttest"
+	"primeradiant.com/evener/agent/internal/codemode"
+	"primeradiant.com/evener/agent/internal/hooks"
+	"primeradiant.com/evener/agent/internal/jobstore"
+	"primeradiant.com/evener/agent/internal/tool"
+	"primeradiant.com/evener/agent/plugin"
+	"primeradiant.com/evener/agent/sandbox"
+	"primeradiant.com/evener/agent/schema"
+	"primeradiant.com/evener/internal/testwait"
+	"primeradiant.com/evener/llm"
+)
+
+func TestNestedScheduler_SerializesEditsAndOrdersReadAfterWrite(t *testing.T) {
+	t.Parallel()
+
+	t.Run("concurrent edit_file calls on same file serialize without losing edits", func(t *testing.T) {
+		t.Parallel()
+		dir := t.TempDir()
+		target := filepath.Join(dir, "shared.txt")
+		if err := os.WriteFile(target, []byte("lineA=0\nlineB=0\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		sess := newSession(t, withEnv(execenv.NewLocalExecutionEnvironment(dir)))
+		var sched nestedCallScheduler
+
+		args1, _ := json.Marshal(map[string]any{
+			"file_path": target,
+			"edits":     []map[string]any{{"old_string": "lineA=0", "new_string": "lineA=1"}},
+			"intent":    "Updating lineA",
+		})
+		args2, _ := json.Marshal(map[string]any{
+			"file_path": target,
+			"edits":     []map[string]any{{"old_string": "lineB=0", "new_string": "lineB=2"}},
+			"intent":    "Updating lineB",
+		})
+
+		var wg sync.WaitGroup
+		outcomes := make([]nestedToolOutcome, 2)
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			outcomes[0] = sess.execNestedTool(context.Background(), context.Background(), "outer_1", "cell_1", nil, NestedToolRequest{
+				CallID:    "inner_edit_1",
+				Tool:      "edit_file",
+				Args:      args1,
+				Scheduler: &sched,
+			})
+		}()
+		go func() {
+			defer wg.Done()
+			outcomes[1] = sess.execNestedTool(context.Background(), context.Background(), "outer_1", "cell_1", nil, NestedToolRequest{
+				CallID:    "inner_edit_2",
+				Tool:      "edit_file",
+				Args:      args2,
+				Scheduler: &sched,
+			})
+		}()
+		wg.Wait()
+
+		for i, out := range outcomes {
+			if !out.OK || out.Result.IsError {
+				t.Fatalf("edit %d failed: ok=%v code=%q msg=%q", i, out.OK, out.ErrorCode, out.ErrorMessage)
+			}
+		}
+		got, err := os.ReadFile(target)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if string(got) != "lineA=1\nlineB=2\n" {
+			t.Fatalf("file content = %q, want both edits applied", string(got))
+		}
+	})
+
+	t.Run("consecutive reads run concurrently and read admitted after write waits for write", func(t *testing.T) {
+		t.Parallel()
+		dir := t.TempDir()
+		target := filepath.Join(dir, "ordered.txt")
+		if err := os.WriteFile(target, []byte("before"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		sess := newSession(t, withEnv(execenv.NewLocalExecutionEnvironment(dir)))
+		var sched nestedCallScheduler
+
+		// Prove consecutive reads overlap: two read-only calls rendezvous on a barrier.
+		readEntered := make(chan struct{}, 2)
+		releaseReads := make(chan struct{})
+		if err := sess.reg.Register(tool.RegisteredTool{
+			Definition: llm.ToolDefinition{Name: "probe_read", Description: "probe read", Parameters: map[string]any{"type": "object"}},
+			ReadOnly:   true,
+			Exec: func(ctx context.Context, env execenv.ExecutionEnvironment, args map[string]any) (any, error) {
+				readEntered <- struct{}{}
+				<-releaseReads
+				return "ok", nil
+			},
+		}); err != nil {
+			t.Fatal(err)
+		}
+
+		// Write tool holds until signaled, then writes "after" to target.
+		writeEntered := make(chan struct{})
+		releaseWrite := make(chan struct{})
+		if err := sess.reg.Register(tool.RegisteredTool{
+			Definition: llm.ToolDefinition{Name: "probe_write", Description: "probe write", Parameters: map[string]any{"type": "object"}},
+			ReadOnly:   false,
+			Exec: func(ctx context.Context, env execenv.ExecutionEnvironment, args map[string]any) (any, error) {
+				close(writeEntered)
+				<-releaseWrite
+				if err := os.WriteFile(target, []byte("after"), 0o644); err != nil {
+					return nil, err
+				}
+				return "written", nil
+			},
+		}); err != nil {
+			t.Fatal(err)
+		}
+
+		var wg sync.WaitGroup
+		// Admit two concurrent reads.
+		wg.Add(2)
+		for i := range 2 {
+			go func(idx int) {
+				defer wg.Done()
+				out := sess.execNestedTool(context.Background(), context.Background(), "outer_2", "cell_2", nil, NestedToolRequest{
+					CallID:    "read_" + string(rune('a'+idx)),
+					Tool:      "probe_read",
+					Args:      json.RawMessage(`{}`),
+					Scheduler: &sched,
+				})
+				if !out.OK {
+					t.Errorf("probe_read %d failed: %+v", idx, out)
+				}
+			}(i)
+		}
+		// Both reads must enter concurrently before releaseReads is closed.
+		<-readEntered
+		<-readEntered
+
+		// Queue a write behind the two active reads, then a read behind that write.
+		writeDone := make(chan nestedToolOutcome, 1)
+		go func() {
+			writeDone <- sess.execNestedTool(context.Background(), context.Background(), "outer_2", "cell_2", nil, NestedToolRequest{
+				CallID:    "write_1",
+				Tool:      "probe_write",
+				Args:      json.RawMessage(`{}`),
+				Scheduler: &sched,
+			})
+		}()
+
+		// Wait until probe_write is queued in the FIFO before admitting read_file after it.
+		testwait.Until(t, "probe_write queued behind active reads", func() bool {
+			sched.mu.Lock()
+			defer sched.mu.Unlock()
+			return len(sched.queue) == 1
+		})
+
+		readAfterWriteDone := make(chan nestedToolOutcome, 1)
+		readArgs, _ := json.Marshal(map[string]any{"file_path": target, "intent": "Reading updated file"})
+		go func() {
+			readAfterWriteDone <- sess.execNestedTool(context.Background(), context.Background(), "outer_2", "cell_2", nil, NestedToolRequest{
+				CallID:    "read_after_write",
+				Tool:      "read_file",
+				Args:      readArgs,
+				Scheduler: &sched,
+			})
+		}()
+
+		testwait.Until(t, "read_after_write queued behind probe_write", func() bool {
+			sched.mu.Lock()
+			defer sched.mu.Unlock()
+			return len(sched.queue) == 2
+		})
+
+		// Write must not enter while reads are active.
+		select {
+		case <-writeEntered:
+			t.Fatal("write started while earlier reads were still active")
+		default:
+		}
+
+		// Release initial reads; write should now enter while read_after_write still waits.
+		close(releaseReads)
+		wg.Wait()
+		<-writeEntered
+
+		select {
+		case out := <-readAfterWriteDone:
+			t.Fatalf("read_after_write completed before write finished: %+v", out)
+		default:
+		}
+
+		// Release write; both write and read_after_write finish, and read sees post-write content.
+		close(releaseWrite)
+		wOut := <-writeDone
+		if !wOut.OK {
+			t.Fatalf("probe_write failed: %+v", wOut)
+		}
+		rOut := <-readAfterWriteDone
+		if !rOut.OK {
+			t.Fatalf("read_after_write failed: %+v", rOut)
+		}
+		if !strings.Contains(rOut.Result.Output, "after") {
+			t.Fatalf("read_after_write output = %q, want post-write content", rOut.Result.Output)
+		}
+	})
+
+	t.Run("manage_worktree drains earlier reads and blocks concurrent agents env selection", func(t *testing.T) {
+		t.Parallel()
+		sess := newSession(t)
+		var sched nestedCallScheduler
+
+		readEntered := make(chan struct{})
+		releaseRead := make(chan struct{})
+		if err := sess.reg.Register(tool.RegisteredTool{
+			Definition: llm.ToolDefinition{Name: "slow_read", Description: "slow read", Parameters: map[string]any{"type": "object"}},
+			ReadOnly:   true,
+			Exec: func(ctx context.Context, env execenv.ExecutionEnvironment, args map[string]any) (any, error) {
+				close(readEntered)
+				<-releaseRead
+				return "ok", nil
+			},
+		}); err != nil {
+			t.Fatal(err)
+		}
+
+		wtEntered := make(chan struct{})
+		releaseWT := make(chan struct{})
+		sess.reg.Remove("manage_worktree")
+		if err := sess.reg.Register(tool.RegisteredTool{
+			Definition: llm.ToolDefinition{Name: "manage_worktree", Description: "manage worktree", Parameters: map[string]any{"type": "object"}},
+			ReadOnly:   false,
+			Exec: func(ctx context.Context, env execenv.ExecutionEnvironment, args map[string]any) (any, error) {
+				close(wtEntered)
+				<-releaseWT
+				return "swapped", nil
+			},
+		}); err != nil {
+			t.Fatal(err)
+		}
+
+		readDone := make(chan nestedToolOutcome, 1)
+		go func() {
+			readDone <- sess.execNestedTool(context.Background(), context.Background(), "outer_3", "cell_3", nil, NestedToolRequest{
+				CallID:    "slow_read_1",
+				Tool:      "slow_read",
+				Args:      json.RawMessage(`{}`),
+				Scheduler: &sched,
+			})
+		}()
+		<-readEntered
+
+		wtDone := make(chan nestedToolOutcome, 1)
+		go func() {
+			wtDone <- sess.execNestedTool(context.Background(), context.Background(), "outer_3", "cell_3", nil, NestedToolRequest{
+				CallID:    "wt_1",
+				Tool:      "manage_worktree",
+				Args:      json.RawMessage(`{}`),
+				Scheduler: &sched,
+			})
+		}()
+
+		testwait.Until(t, "manage_worktree waiting on slow_read", func() bool {
+			sched.mu.Lock()
+			defer sched.mu.Unlock()
+			return len(sched.queue) == 1
+		})
+		select {
+		case <-wtEntered:
+			t.Fatal("manage_worktree entered before earlier read drained")
+		default:
+		}
+
+		close(releaseRead)
+		<-readDone
+		<-wtEntered
+		close(releaseWT)
+		if out := <-wtDone; !out.OK {
+			t.Fatalf("manage_worktree failed: %+v", out)
+		}
+	})
+}
+
+func TestExecNestedTool_HookSemantics(t *testing.T) {
+	t.Parallel()
+
+	t.Run("forbidden direct-only tools reject before dispatch", func(t *testing.T) {
+		t.Parallel()
+		sess := newSession(t)
+
+		for _, name := range []string{
+			"run_code",
+			"communicate",
+			"ask_user",
+			"update_goal",
+			"use_skill",
+			"compact_context",
+		} {
+			out := sess.execNestedTool(context.Background(), context.Background(), "outer_forbid", "cell_forbid", nil, NestedToolRequest{
+				Tool: name,
+				Args: json.RawMessage(`{}`),
+			})
+			if out.OK {
+				t.Fatalf("forbidden tool %q unexpectedly succeeded", name)
+			}
+			if out.ErrorCode != codeErrRejected {
+				t.Fatalf("forbidden tool %q ErrorCode = %q, want %q", name, out.ErrorCode, codeErrRejected)
+			}
+		}
+		if sess.isToolHookStopped() {
+			t.Fatal("forbidden tool rejection must not latch toolHookStop")
+		}
+	})
+
+	t.Run("raw argument validation failure rejects shell before normalization or dispatch even when PreToolUse denies", func(t *testing.T) {
+		t.Parallel()
+		sess, _ := intg_hookSession(t, `{
+			"hooks": {
+				"PreToolUse": [
+					{"matcher": "Bash", "hooks": [{"type": "command", "command": "echo '{\"hookSpecificOutput\":{\"hookEventName\":\"PreToolUse\",\"permissionDecision\":\"deny\",\"permissionDecisionReason\":\"shell-denied\"}}'"}]}
+				]
+			}
+		}`)
+
+		cases := []struct {
+			name string
+			raw  func(marker string) json.RawMessage
+		}{
+			{
+				name: "oversized padded JSON with timeout_ms",
+				raw: func(marker string) json.RawMessage {
+					prefix, err := json.Marshal(map[string]any{
+						"command":    fmt.Sprintf("touch '%s'", marker),
+						"timeout_ms": 5000,
+					})
+					if err != nil {
+						t.Fatal(err)
+					}
+					return json.RawMessage(string(prefix) + strings.Repeat(" ", tool.MaxToolArgumentBytes+64-len(prefix)))
+				},
+			},
+			{
+				name: "invalid UTF-8 intent with timeout_ms",
+				raw: func(marker string) json.RawMessage {
+					return json.RawMessage(fmt.Sprintf("{\"command\":\"touch '%s'\",\"timeout_ms\":5000,\"intent\":\"bad\xffbyte\"}", marker))
+				},
+			},
+		}
+
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				marker := filepath.Join(t.TempDir(), "pwned")
+				out := sess.execNestedTool(tripwireCtx(t), tripwireCtx(t), "outer_raw_sh", "cell_raw_sh", nil, NestedToolRequest{
+					Tool: "shell",
+					Args: tc.raw(marker),
+				})
+				if out.OK || out.ErrorCode != codeErrValidation {
+					t.Fatalf("raw invalid shell = ok:%v code:%q msg:%q, want ok:false code:%q", out.OK, out.ErrorCode, out.ErrorMessage, codeErrValidation)
+				}
+				if _, err := os.Stat(marker); !errors.Is(err, os.ErrNotExist) {
+					t.Fatalf("denied shell executed despite raw validation failure (marker stat=%v)", err)
+				}
+			})
+		}
+
+		// Valid shell call with timeout_ms still runs PreToolUse and honors its denial.
+		validMarker := filepath.Join(t.TempDir(), "denied-valid")
+		validArgs, err := json.Marshal(map[string]any{
+			"command":    fmt.Sprintf("touch '%s'", validMarker),
+			"timeout_ms": 5000,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		validOut := sess.execNestedTool(tripwireCtx(t), tripwireCtx(t), "outer_valid_sh", "cell_valid_sh", nil, NestedToolRequest{
+			Tool: "shell",
+			Args: validArgs,
+		})
+		if validOut.OK || validOut.ErrorCode != codeErrRejected {
+			t.Fatalf("valid denied shell = ok:%v code:%q msg:%q, want ok:false code:%q", validOut.OK, validOut.ErrorCode, validOut.ErrorMessage, codeErrRejected)
+		}
+		if _, err := os.Stat(validMarker); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("valid denied shell executed despite PreToolUse denial (marker stat=%v)", err)
+		}
+	})
+
+	t.Run("PreToolUse continue:false rejects only that call and updatedInput rewrites args", func(t *testing.T) {
+		t.Parallel()
+		sess, _ := intg_hookSession(t, `{
+			"hooks": {
+				"PreToolUse": [
+					{"matcher": "deny_target", "hooks": [{"type": "command", "command": "echo '{\"continue\":false,\"stopReason\":\"blocked-single-call\"}'"}]},
+					{"matcher": "rewrite_target", "hooks": [{"type": "command", "command": "echo '{\"hookSpecificOutput\":{\"hookEventName\":\"PreToolUse\",\"updatedInput\":{\"value\":\"rewritten\"}}}'"}]}
+				]
+			}
+		}`)
+		var denyRan atomic.Int32
+		var seenValue string
+		if err := sess.reg.Register(tool.RegisteredTool{
+			Definition: llm.ToolDefinition{Name: "deny_target", Description: "deny target", Parameters: map[string]any{"type": "object"}},
+			Exec: func(ctx context.Context, env execenv.ExecutionEnvironment, args map[string]any) (any, error) {
+				denyRan.Add(1)
+				return "ran", nil
+			},
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if err := sess.reg.Register(tool.RegisteredTool{
+			Definition: llm.ToolDefinition{
+				Name:        "rewrite_target",
+				Description: "rewrite target",
+				Parameters: map[string]any{
+					"type":       "object",
+					"properties": map[string]any{"value": map[string]any{"type": "string"}},
+				},
+			},
+			Exec: func(ctx context.Context, env execenv.ExecutionEnvironment, args map[string]any) (any, error) {
+				seenValue, _ = args["value"].(string)
+				return seenValue, nil
+			},
+		}); err != nil {
+			t.Fatal(err)
+		}
+
+		hookStopCalled := false
+		deniedOut := sess.execNestedTool(context.Background(), context.Background(), "outer_pre", "cell_pre", nil, NestedToolRequest{
+			CallID: "inner_deny",
+			Tool:   "deny_target",
+			Args:   json.RawMessage(`{}`),
+			OnHookStop: func(string) {
+				hookStopCalled = true
+			},
+		})
+		if deniedOut.OK || deniedOut.ErrorCode != codeErrRejected {
+			t.Fatalf("PreToolUse continue:false outcome = %+v, want OK=false ErrorCode=%q", deniedOut, codeErrRejected)
+		}
+		if denyRan.Load() != 0 {
+			t.Fatalf("deny_target executed despite PreToolUse continue:false")
+		}
+		if hookStopCalled || sess.isToolHookStopped() {
+			t.Fatal("PreToolUse continue:false must not latch toolHookStop or call OnHookStop")
+		}
+
+		// Subsequent call in the same cell still runs and observes PreToolUse updatedInput.
+		rewrittenOut := sess.execNestedTool(context.Background(), context.Background(), "outer_pre", "cell_pre", nil, NestedToolRequest{
+			CallID: "inner_rewrite",
+			Tool:   "rewrite_target",
+			Args:   json.RawMessage(`{"value":"original"}`),
+		})
+		if !rewrittenOut.OK || seenValue != "rewritten" {
+			t.Fatalf("rewrite_target ok=%v seenValue=%q, want ok=true rewritten", rewrittenOut.OK, seenValue)
+		}
+	})
+
+	t.Run("PostToolUse continue:false latches toolHookStop invokes OnHookStop and fences later calls", func(t *testing.T) {
+		t.Parallel()
+		sess, _ := intg_hookSession(t, `{
+			"hooks": {
+				"PostToolUse": [
+					{"matcher": "*", "hooks": [{"type": "command", "command": "echo '{\"continue\":false,\"stopReason\":\"post-hook-halt\"}'"}]}
+				]
+			}
+		}`)
+		var runs atomic.Int32
+		if err := sess.reg.Register(tool.RegisteredTool{
+			Definition: llm.ToolDefinition{Name: "step_tool", Description: "step tool", Parameters: map[string]any{"type": "object"}},
+			Exec: func(ctx context.Context, env execenv.ExecutionEnvironment, args map[string]any) (any, error) {
+				runs.Add(1)
+				return "done", nil
+			},
+		}); err != nil {
+			t.Fatal(err)
+		}
+
+		var stoppedReason string
+		first := sess.execNestedTool(context.Background(), context.Background(), "outer_post", "cell_post", nil, NestedToolRequest{
+			CallID: "inner_1",
+			Tool:   "step_tool",
+			Args:   json.RawMessage(`{}`),
+			OnHookStop: func(reason string) {
+				stoppedReason = reason
+			},
+		})
+		if !first.OK || !first.HookStopped || stoppedReason != "post-hook-halt" {
+			t.Fatalf("first outcome = %+v stoppedReason=%q, want OK=true HookStopped=true reason=post-hook-halt", first, stoppedReason)
+		}
+		if !sess.isToolHookStopped() {
+			t.Fatal("PostToolUse continue:false must latch s.toolHookStop")
+		}
+
+		// Next nested admission in the cell is immediately fenced without running.
+		second := sess.execNestedTool(context.Background(), context.Background(), "outer_post", "cell_post", nil, NestedToolRequest{
+			CallID: "inner_2",
+			Tool:   "step_tool",
+			Args:   json.RawMessage(`{}`),
+		})
+		if second.OK || second.ErrorCode != codeErrHookStopped {
+			t.Fatalf("second outcome = %+v, want OK=false ErrorCode=%q", second, codeErrHookStopped)
+		}
+		if runs.Load() != 1 {
+			t.Fatalf("step_tool ran %d times, want 1", runs.Load())
+		}
+	})
+
+	t.Run("PostToolUseFailure continue:false latches toolHookStop invokes OnHookStop and fences later calls", func(t *testing.T) {
+		t.Parallel()
+		sess, _ := intg_hookSession(t, `{
+			"hooks": {
+				"PostToolUseFailure": [
+					{"matcher": "*", "hooks": [{"type": "command", "command": "echo '{\"continue\":false,\"stopReason\":\"post-failure-halt\"}'"}]}
+				]
+			}
+		}`)
+		var runs atomic.Int32
+		if err := sess.reg.Register(tool.RegisteredTool{
+			Definition: llm.ToolDefinition{Name: "failing_tool", Description: "failing tool", Parameters: map[string]any{"type": "object"}},
+			Exec: func(ctx context.Context, env execenv.ExecutionEnvironment, args map[string]any) (any, error) {
+				runs.Add(1)
+				return nil, errors.New("boom")
+			},
+		}); err != nil {
+			t.Fatal(err)
+		}
+
+		var stoppedReason string
+		first := sess.execNestedTool(context.Background(), context.Background(), "outer_postfail", "cell_postfail", nil, NestedToolRequest{
+			CallID: "inner_fail_1",
+			Tool:   "failing_tool",
+			Args:   json.RawMessage(`{}`),
+			OnHookStop: func(reason string) {
+				stoppedReason = reason
+			},
+		})
+		if first.OK || !first.HookStopped || stoppedReason != "post-failure-halt" {
+			t.Fatalf("first outcome = %+v stoppedReason=%q, want OK=false HookStopped=true reason=post-failure-halt", first, stoppedReason)
+		}
+		if !sess.isToolHookStopped() {
+			t.Fatal("PostToolUseFailure continue:false must latch s.toolHookStop")
+		}
+
+		second := sess.execNestedTool(context.Background(), context.Background(), "outer_postfail", "cell_postfail", nil, NestedToolRequest{
+			CallID: "inner_fail_2",
+			Tool:   "failing_tool",
+			Args:   json.RawMessage(`{}`),
+		})
+		if second.OK || second.ErrorCode != codeErrHookStopped || runs.Load() != 1 {
+			t.Fatalf("second outcome = %+v runs=%d, want fenced with runs=1", second, runs.Load())
+		}
+	})
+
+	t.Run("emits CodeCallActivity without ToolCallStart/End and forwards LatestIntent", func(t *testing.T) {
+		t.Parallel()
+		dir := t.TempDir()
+		sample := filepath.Join(dir, "a.txt")
+		if err := os.WriteFile(sample, []byte("hello"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		sess := newSession(t, withEnv(execenv.NewLocalExecutionEnvironment(dir)))
+		var gotIntents []string
+		sess.cfg.spawn.parentDelegateID = "dlg_parent"
+		sess.cfg.spawn.parentJobIntent = func(_, intent string) {
+			gotIntents = append(gotIntents, intent)
+		}
+		collect := drainEvents(sess)
+
+		argsExplicit, _ := json.Marshal(map[string]any{"file_path": sample, "intent": "Inspecting sample file"})
+		out1 := sess.execNestedTool(context.Background(), context.Background(), "outer_act", "cell_act", nil, NestedToolRequest{
+			CallID: "inner_1",
+			Tool:   "read_file",
+			Args:   argsExplicit,
+			Phase:  "scan",
+		})
+		if !out1.OK {
+			t.Fatalf("out1 failed: %+v", out1)
+		}
+
+		// Call without explicit intent synthesizes a non-empty fallback intent.
+		argsFallback, _ := json.Marshal(map[string]any{"file_path": sample})
+		out2 := sess.execNestedTool(context.Background(), context.Background(), "outer_act", "cell_act", nil, NestedToolRequest{
+			CallID: "inner_2",
+			Tool:   "read_file",
+			Args:   argsFallback,
+		})
+		if !out2.OK {
+			t.Fatalf("out2 failed: %+v", out2)
+		}
+
+		sess.Close()
+		evs := collect()
+
+		var activities []events.CodeCallActivityData
+		for _, ev := range evs {
+			switch d := ev.Data.(type) {
+			case events.ToolCallStartData, events.ToolCallEndData:
+				t.Fatalf("execNestedTool must not emit top-level tool start/end event: %#v", d)
+			case events.CodeCallActivityData:
+				activities = append(activities, d)
+			}
+		}
+		if len(activities) != 4 {
+			t.Fatalf("CodeCallActivity count = %d, want 4 (start+end x2): %+v", len(activities), activities)
+		}
+		if activities[0].OuterCallID != "outer_act" || activities[0].InnerCallID != "inner_1" || activities[0].Status != "started" || activities[0].Intent != "Inspecting sample file" || activities[0].Phase != "scan" {
+			t.Fatalf("activity[0] = %+v", activities[0])
+		}
+		if activities[1].Status != "completed" || activities[1].InnerCallID != "inner_1" {
+			t.Fatalf("activity[1] = %+v", activities[1])
+		}
+		if activities[2].Status != "started" || activities[2].Intent == "" {
+			t.Fatalf("activity[2] should synthesize fallback intent, got %+v", activities[2])
+		}
+		if len(gotIntents) != 2 || gotIntents[0] != "Inspecting sample file" || gotIntents[1] == "" {
+			t.Fatalf("forwarded intents = %v, want explicit then synthesized", gotIntents)
+		}
+	})
+
+	t.Run("PostToolBatch includes settled nested calls summary for run_code", func(t *testing.T) {
+		t.Parallel()
+		sess := newSession(t)
+		calls := []llm.ToolCallData{{
+			ID:        "outer_rc_1",
+			Name:      "run_code",
+			Arguments: json.RawMessage(`{"code":"return 1"}`),
+		}}
+		results := []tool.ExecResult{{
+			ToolName: "run_code",
+			CallID:   "outer_rc_1",
+			Output:   "1",
+			CodeCallEvidence: &schema.CodeCallEvidence{
+				OuterCallID: "outer_rc_1",
+				ToolCalls: []schema.CodeToolCallRecord{
+					{CallID: "inner_w1", Tool: "write_file", ArgsPreview: `{"file_path":"x.txt"}`, OK: true, DurationMS: 7},
+					{CallID: "inner_r1", Tool: "read_file", ArgsPreview: `{"file_path":"x.txt"}`, OK: false, ErrorCode: codeErrToolError},
+				},
+			},
+		}}
+		batch := sess.batchToolCalls(calls, results)
+		if len(batch) != 1 || len(batch[0].NestedCalls) != 2 {
+			t.Fatalf("batchToolCalls = %+v, want 1 outer call with 2 nested calls", batch)
+		}
+		if batch[0].NestedCalls[0].ToolUseID != "inner_w1" || !batch[0].NestedCalls[0].OK {
+			t.Fatalf("nested[0] = %+v", batch[0].NestedCalls[0])
+		}
+		if batch[0].NestedCalls[1].ToolUseID != "inner_r1" || batch[0].NestedCalls[1].OK || batch[0].NestedCalls[1].ErrorCode != codeErrToolError {
+			t.Fatalf("nested[1] = %+v", batch[0].NestedCalls[1])
+		}
+
+		// Verify hooks.Input marshals nested_calls cleanly.
+		raw, err := json.Marshal(hooks.Input{HookEventName: string(plugin.HookPostToolBatch), ToolCalls: batch})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var decoded struct {
+			ToolCalls []struct {
+				NestedCalls []hooks.BatchNestedToolCall `json:"nested_calls"`
+			} `json:"tool_calls"`
+		}
+		if err := json.Unmarshal(raw, &decoded); err != nil {
+			t.Fatal(err)
+		}
+		if len(decoded.ToolCalls) != 1 || len(decoded.ToolCalls[0].NestedCalls) != 2 {
+			t.Fatalf("decoded PostToolBatch JSON = %s", raw)
+		}
+	})
+
+	t.Run("completed nested tools fire assistant.tool watches with canonical tool_name and status filter without emitting EventToolCallEnd", func(t *testing.T) {
+		t.Parallel()
+		dir := t.TempDir()
+		goodFile := filepath.Join(dir, "present.txt")
+		if err := os.WriteFile(goodFile, []byte("watch-target-ok\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		sess := newSession(t, withEnv(execenv.NewLocalExecutionEnvironment(dir)), withConfig(SessionConfig{
+			CodeMode:       true,
+			ToolMode:       ToolModeCodeModeOnly,
+			codeWorkerPool: newTestCodeWorkerPoolStub(t, nil),
+			testOnly:       testConfig{skipGitSnapshot: true, noSyncJobStore: true},
+		}))
+
+		// Arm a self watch for successful read_file calls via the real job_watch tool.
+		watchArgsJSON, err := json.Marshal(map[string]any{
+			"operation":    "create",
+			"source":       "self",
+			"events":       []string{"assistant.tool"},
+			"event_filter": map[string]any{"tool_name": "read_file", "status": "ok"},
+			"note":         "nested-read-ok",
+			"intent":       "Watching successful nested read_file calls",
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		watchOut := sess.execNestedTool(tripwireCtx(t), tripwireCtx(t), "outer-arm-watch", "cell-watch", nil, NestedToolRequest{
+			CallID: "arm-watch-1",
+			Tool:   "job_watch",
+			Args:   watchArgsJSON,
+		})
+		if !watchOut.OK {
+			t.Fatalf("nested job_watch create failed: code=%q msg=%q", watchOut.ErrorCode, watchOut.ErrorMessage)
+		}
+
+		// Drain any prior events before nested calls.
+	drainPrior:
+		for {
+			select {
+			case <-sess.Events():
+			default:
+				break drainPrior
+			}
+		}
+
+		// 1. Failing nested read_file (status=error) must NOT satisfy status="ok" filter.
+		badArgs, _ := json.Marshal(map[string]any{"file_path": filepath.Join(dir, "missing.txt"), "intent": "Reading missing file"})
+		badOut := sess.execNestedTool(tripwireCtx(t), tripwireCtx(t), "outer-watch", "cell-watch", nil, NestedToolRequest{
+			CallID: "inner-watch-err",
+			Tool:   "read_file",
+			Args:   badArgs,
+		})
+		if badOut.OK {
+			t.Fatal("expected missing read_file to fail")
+		}
+		sess.pendingJobNotifsMu.Lock()
+		beforeCount := len(sess.pendingJobNotifs)
+		sess.pendingJobNotifsMu.Unlock()
+		if beforeCount != 0 {
+			t.Fatalf("failed nested read_file unexpectedly triggered status=ok watch (%d notifications)", beforeCount)
+		}
+
+		// 2. Succeeding nested read_file (status=ok) MUST fire the assistant.tool watch.
+		okArgs, _ := json.Marshal(map[string]any{"file_path": goodFile, "intent": "Reading present file"})
+		okOut := sess.execNestedTool(tripwireCtx(t), tripwireCtx(t), "outer-watch", "cell-watch", nil, NestedToolRequest{
+			CallID: "inner-watch-ok",
+			Tool:   "read_file",
+			Args:   okArgs,
+		})
+		if !okOut.OK {
+			t.Fatalf("nested read_file failed: code=%q msg=%q", okOut.ErrorCode, okOut.ErrorMessage)
+		}
+
+		sess.pendingJobNotifsMu.Lock()
+		gotNotifs := append([]jobNotification(nil), sess.pendingJobNotifs...)
+		sess.pendingJobNotifsMu.Unlock()
+		if len(gotNotifs) != 1 || !strings.Contains(gotNotifs[0].Note, "nested-read-ok") {
+			t.Fatalf("pendingJobNotifications after nested read_file = %+v, want 1 watch notification carrying nested-read-ok", gotNotifs)
+		}
+
+		// Verify no top-level EventToolCallEnd was emitted on the session event stream.
+	checkEvents:
+		for {
+			select {
+			case ev := <-sess.Events():
+				if ev.Kind == events.EventToolCallEnd {
+					t.Fatalf("nested tool unexpectedly emitted top-level EventToolCallEnd: %+v", ev)
+				}
+			default:
+				break checkEvents
+			}
+		}
+
+		// 3. A 500-byte write_file call must preserve complete, valid JSON in the watch
+		// frame's arguments_json (using the 1,024-char watch bound, not the 256-byte evidence preview).
+		if _, err := sess.jobManager.configureWatch(watchArgs{
+			Operation:   "create",
+			Source:      "self",
+			Target:      "self",
+			Events:      []string{"assistant.tool"},
+			EventFilter: &watchEventFilter{ToolName: "write_file", Status: "ok"},
+			Send:        &watchSendArgs{To: "caller"},
+		}); err != nil {
+			t.Fatalf("configureWatch(write_file send): %v", err)
+		}
+		payload500 := strings.Repeat("a", 500)
+		writePath := filepath.Join(dir, "watch-500.txt")
+		writeArgs, _ := json.Marshal(map[string]any{
+			"file_path": writePath,
+			"content":   payload500,
+			"intent":    "Writing 500-byte file for watch frame parity",
+		})
+		writeOut := sess.execNestedTool(tripwireCtx(t), tripwireCtx(t), "outer-watch", "cell-watch", nil, NestedToolRequest{
+			CallID: "inner-watch-write",
+			Tool:   "write_file",
+			Args:   writeArgs,
+		})
+		if !writeOut.OK {
+			t.Fatalf("nested write_file failed: code=%q msg=%q", writeOut.ErrorCode, writeOut.ErrorMessage)
+		}
+		if len(writeOut.Record.ArgsPreview) > schema.MaxCodeCallArgsPreviewBytes {
+			t.Fatalf("CodeToolCallRecord.ArgsPreview len=%d, want <= %d", len(writeOut.Record.ArgsPreview), schema.MaxCodeCallArgsPreviewBytes)
+		}
+		pendingSends := sess.jobManager.pendingWatchSendDeliveries(nil)
+		var renderedFrame string
+		for _, p := range pendingSends {
+			if p.cfg.eventFilter != nil && p.cfg.eventFilter.ToolName == "write_file" {
+				renderedFrame = sess.jobManager.renderWatchSendFrame(p.cfg, p.state)
+				break
+			}
+		}
+		if renderedFrame == "" {
+			t.Fatal("expected pending watch send frame for nested write_file")
+		}
+		var rawArgsJSON string
+		for line := range strings.SplitSeq(renderedFrame, "\n") {
+			if rest, ok := strings.CutPrefix(line, "  arguments_json: "); ok {
+				rawArgsJSON = rest
+				break
+			}
+		}
+		var parsedArgs map[string]any
+		if err := json.Unmarshal([]byte(rawArgsJSON), &parsedArgs); err != nil {
+			t.Fatalf("watch frame arguments_json is not valid JSON (%v): %q", err, rawArgsJSON)
+		}
+		if parsedArgs["content"] != payload500 {
+			t.Fatalf("watch frame arguments_json content len=%d, want 500", len(fmt.Sprint(parsedArgs["content"])))
+		}
+	})
+}
+
+func TestExecNestedTool_DelegateSendReplaysOmittedReplyAndUpdatesViaParentNotification(t *testing.T) {
+	t.Parallel()
+
+	var childCall atomic.Int32
+	adapter := newChoiceAdapter("openai", func(round int, req llm.Request) llm.Response {
+		n := childCall.Add(1)
+		switch n {
+		case 1:
+			// Initial spawn settles idle.
+			return agenttest.CommunicateResponse(true, "ready")
+		case 2:
+			// Follow-up run first sends a progress update (send_and_continue), then final report.
+			return agenttest.ToolCallResponse(llm.ToolCallData{
+				ID:        "child-upd-1",
+				Name:      "communicate",
+				Type:      "function",
+				Arguments: json.RawMessage(`{"message":"earlier-progress-update","next":"send_and_continue"}`),
+			})
+		default:
+			return agenttest.CommunicateResponse(true, "nested-delegate-reply")
+		}
+	})
+	client := llm.NewClient()
+	client.Register(adapter)
+
+	stateDir := t.TempDir()
+	root := newSession(t, withClient(client), withConfig(SessionConfig{
+		StateDir:         stateDir,
+		MaxSubagentDepth: 1,
+		testOnly:         testConfig{skipGitSnapshot: true},
+	}))
+
+	// Create a real idle delegate child via the registered delegate tool.
+	createArgs, _ := json.Marshal(map[string]any{
+		"prompt": "Say ready",
+		"intent": "Creating child delegate",
+	})
+	createRes := root.execTool(context.Background(), llm.ToolCallData{
+		ID:        "create_1",
+		Name:      "delegate",
+		Arguments: createArgs,
+	}, "")
+	if createRes.IsError {
+		t.Fatalf("create delegate failed: %s", createRes.Output)
+	}
+	var created struct {
+		DelegateID string `json:"delegate_id"`
+	}
+	if err := json.Unmarshal([]byte(createRes.Output), &created); err != nil || created.DelegateID == "" {
+		t.Fatalf("parse delegate create output %q: %v", createRes.Output, err)
+	}
+
+	// Wait for the initial spawn run to settle to idle so delegate_send runs a waiting round.
+	testwait.Until(t, "delegate settles to idle", func() bool {
+		root.delegateController.mu.Lock()
+		defer root.delegateController.mu.Unlock()
+		agg := root.delegateController.durable[created.DelegateID]
+		return agg != nil && agg.Phase == "idle"
+	})
+	// Drain any initial spawn report before testing nested delegate_send.
+	if err := root.flushPendingDelegateDeliveries(); err != nil {
+		t.Fatalf("flush initial spawn delivery: %v", err)
+	}
+	testwait.Until(t, "initial spawn delivery drained", func() bool {
+		root.delegateController.mu.Lock()
+		defer root.delegateController.mu.Unlock()
+		agg := root.delegateController.durable[created.DelegateID]
+		return agg != nil && len(agg.PendingDeliveries) == 0
+	})
+
+	// Simulate an active parent turn (matching real run_code execution inside ProcessInput)
+	// so the update arriving mid-run is held and carried by the inline delegate_send reply.
+	root.mu.Lock()
+	root.state = SessionProcessing
+	root.mu.Unlock()
+	t.Cleanup(func() {
+		root.mu.Lock()
+		root.state = SessionIdle
+		root.mu.Unlock()
+	})
+
+	outerCallID := "outer_run_code_ds"
+	innerCallID := "inner_delegate_send_1"
+	sendArgs, _ := json.Marshal(map[string]any{
+		"to":          created.DelegateID,
+		"message":     "Reply inline",
+		"max_wait_ms": 10000,
+		"intent":      "Sending inline follow-up to child",
+	})
+	out := root.execNestedTool(context.Background(), context.Background(), outerCallID, "cell_ds", nil, NestedToolRequest{
+		CallID: innerCallID,
+		Tool:   "delegate_send",
+		Args:   sendArgs,
+	})
+	if !out.OK || out.Result.IsError {
+		t.Fatalf("nested delegate_send failed: ok=%v code=%q out=%s", out.OK, out.ErrorCode, out.Result.Output)
+	}
+	if !strings.Contains(out.Result.Output, "nested-delegate-reply") || !strings.Contains(out.Result.Output, "earlier-progress-update") {
+		t.Fatalf("nested delegate_send output should still return update and reply to JS, got: %s", out.Result.Output)
+	}
+
+	// Nested delegate_send must NOT queue inline delivery commits under outerCallID
+	// or innerCallID because the outer run_code cell can discard or truncate the reply.
+	root.delegateDeliveryMu.Lock()
+	outerQueued := len(root.delegateDeliveryCommits[outerCallID])
+	innerQueued := len(root.delegateDeliveryCommits[innerCallID])
+	root.delegateDeliveryMu.Unlock()
+	if outerQueued != 0 || innerQueued != 0 {
+		t.Fatalf("queued commits outer=%d inner=%d, want 0 and 0 (release through normal delivery replay instead)", outerQueued, innerQueued)
+	}
+
+	// Persisting an outer run_code result that omits the delegate reply ("ok") must
+	// still deliver BOTH the earlier update and the final report via the parent's
+	// durable notification path (flushPendingDelegateDeliveries inside appendToolResults).
+	outerCall := llm.ToolCallData{ID: outerCallID, Name: "run_code", Type: "function"}
+	outerResult := tool.ExecResult{ToolName: "run_code", CallID: outerCallID, Output: `{"done":true}`}
+	part := llm.ContentPart{
+		Kind: llm.ContentToolResult,
+		ToolResult: &llm.ToolResultData{
+			ToolCallID: outerCallID,
+			Name:       "run_code",
+			Content:    `{"done":true}`,
+		},
+	}
+	if err := root.appendToolResults(context.Background(), []llm.ToolCallData{outerCall}, []tool.ExecResult{outerResult}, []llm.ContentPart{part}); err != nil {
+		t.Fatalf("appendToolResults: %v", err)
+	}
+
+	root.mu.Lock()
+	var historyText strings.Builder
+	for _, turn := range root.history {
+		if turn.Message.Role == llm.RoleUser {
+			historyText.WriteString(turn.Message.Text())
+			historyText.WriteByte('\n')
+		}
+	}
+	root.mu.Unlock()
+	gotNotifications := historyText.String()
+	updPos := strings.Index(gotNotifications, "earlier-progress-update")
+	repPos := strings.Index(gotNotifications, "nested-delegate-reply")
+	if updPos < 0 || repPos < 0 || updPos > repPos {
+		t.Fatalf("parent transcript missing replayed update/report in order (updPos=%d repPos=%d):\n%s", updPos, repPos, gotNotifications)
+	}
+
+	root.delegateController.mu.Lock()
+	stranded := len(root.delegateController.deliveries)
+	var pendingCount int
+	if agg := root.delegateController.durable[created.DelegateID]; agg != nil {
+		pendingCount = len(agg.PendingDeliveries)
+	}
+	root.delegateController.mu.Unlock()
+	if stranded != 0 || pendingCount != 0 {
+		t.Fatalf("after replay delivery: stranded=%d pending=%d, want 0 and 0", stranded, pendingCount)
+	}
+}
+
+func TestExecNestedTool_GoalProgressTracksSettledNestedMutations(t *testing.T) {
+	t.Parallel()
+	sess := newSession(t)
+	// Register run_code as ReadOnly: false (matching real registration) to prove
+	// toolResultsMadeProgress exempts run_code from the outer !ReadOnly heuristic.
+	if err := sess.reg.Register(tool.RegisteredTool{
+		Definition: llm.ToolDefinition{Name: "run_code", Description: "run code", Parameters: map[string]any{"type": "object"}},
+		ReadOnly:   false,
+		Exec: func(ctx context.Context, env execenv.ExecutionEnvironment, args map[string]any) (any, error) {
+			return "ok", nil
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	tests := []struct {
+		name   string
+		result tool.ExecResult
+		want   bool
+	}{
+		{
+			name:   "empty run_code with nil evidence is no progress",
+			result: tool.ExecResult{ToolName: "run_code"},
+			want:   false,
+		},
+		{
+			name: "read-only nested calls only is no progress",
+			result: tool.ExecResult{
+				ToolName: "run_code",
+				CodeCallEvidence: &schema.CodeCallEvidence{
+					ToolCalls: []schema.CodeToolCallRecord{{Tool: "read_file", OK: true}},
+				},
+			},
+			want: false,
+		},
+		{
+			name: "task_list only is no progress",
+			result: tool.ExecResult{
+				ToolName: "run_code",
+				CodeCallEvidence: &schema.CodeCallEvidence{
+					ToolCalls: []schema.CodeToolCallRecord{{Tool: "task_list", OK: true}},
+				},
+			},
+			want: false,
+		},
+		{
+			name: "failed nested write is no progress",
+			result: tool.ExecResult{
+				ToolName: "run_code",
+				CodeCallEvidence: &schema.CodeCallEvidence{
+					ToolCalls: []schema.CodeToolCallRecord{{Tool: "write_file", OK: false}},
+				},
+			},
+			want: false,
+		},
+		{
+			name: "nested write_file succeeded before cell threw IsError counts as progress",
+			result: tool.ExecResult{
+				ToolName: "run_code",
+				IsError:  true,
+				CodeCallEvidence: &schema.CodeCallEvidence{
+					ToolCalls: []schema.CodeToolCallRecord{{Tool: "write_file", OK: true}},
+				},
+			},
+			want: true,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := sess.toolResultsMadeProgress([]tool.ExecResult{tc.result}); got != tc.want {
+				t.Fatalf("toolResultsMadeProgress = %t, want %t", got, tc.want)
+			}
+		})
+	}
+
+	t.Run("persistent workspace checkpoint generation changes count as progress while unchanged and empty cells do not", func(t *testing.T) {
+		t.Parallel()
+		wsSess := newSession(t)
+		ws := wsSess.codeWorkspaceStore()
+
+		emptyGen, err := ws.StageGeneration([]byte(`{"schema_version":1,"bindings":[],"blobs":[]}`), nil)
+		if err != nil {
+			t.Fatalf("StageGeneration(empty): %v", err)
+		}
+		if got := wsSess.toolResultsMadeProgress([]tool.ExecResult{{
+			ToolName:         "run_code",
+			CodeCallEvidence: &schema.CodeCallEvidence{WorkspaceGenID: emptyGen},
+		}}); got {
+			t.Fatal("initial empty workspace snapshot from read-only cell must not count as progress")
+		}
+
+		g1, err := ws.StageGeneration([]byte(`{"schema_version":1,"bindings":[["prepared",{"stage":1}]],"blobs":[]}`), nil)
+		if err != nil {
+			t.Fatalf("StageGeneration(g1): %v", err)
+		}
+		if got := wsSess.toolResultsMadeProgress([]tool.ExecResult{{
+			ToolName:         "run_code",
+			CodeCallEvidence: &schema.CodeCallEvidence{WorkspaceGenID: g1, WorkspaceManifest: "[workspace] prepared (obj)"},
+		}}); !got {
+			t.Fatal("new persistent workspace checkpoint g1 must count as progress")
+		}
+
+		// Failed cell must not count workspace mutation as progress.
+		if got := wsSess.toolResultsMadeProgress([]tool.ExecResult{{
+			ToolName:         "run_code",
+			IsError:          true,
+			CodeCallEvidence: &schema.CodeCallEvidence{WorkspaceGenID: g1, WorkspaceManifest: "[workspace] prepared (obj)"},
+		}}); got {
+			t.Fatal("failed run_code cell with no succeeded mutating nested tool must not count as progress")
+		}
+
+		// Commit g1 as durable head; an unchanged checkpoint reusing g1 is not progress.
+		if err := ws.PromoteHead(g1); err != nil {
+			t.Fatalf("PromoteHead(g1): %v", err)
+		}
+		g1Same, err := ws.StageGeneration([]byte(`{"schema_version":1,"bindings":[["prepared",{"stage":1}]],"blobs":[]}`), nil)
+		if err != nil {
+			t.Fatalf("StageGeneration(g1Same): %v", err)
+		}
+		if g1Same != g1 {
+			t.Fatalf("StageGeneration reused = %q, want %q", g1Same, g1)
+		}
+		if got := wsSess.toolResultsMadeProgress([]tool.ExecResult{{
+			ToolName:         "run_code",
+			CodeCallEvidence: &schema.CodeCallEvidence{WorkspaceGenID: g1Same, WorkspaceManifest: "[workspace] prepared (obj)"},
+		}}); got {
+			t.Fatal("unchanged workspace checkpoint reusing committed generation must not count as progress")
+		}
+
+		// Mutating workspace into g2 != g1 counts as progress.
+		g2, err := ws.StageGeneration([]byte(`{"schema_version":1,"bindings":[["prepared",{"stage":2}]],"blobs":[]}`), nil)
+		if err != nil {
+			t.Fatalf("StageGeneration(g2): %v", err)
+		}
+		if got := wsSess.toolResultsMadeProgress([]tool.ExecResult{{
+			ToolName:         "run_code",
+			CodeCallEvidence: &schema.CodeCallEvidence{WorkspaceGenID: g2, WorkspaceManifest: "[workspace] prepared (obj)"},
+		}}); !got {
+			t.Fatal("mutated persistent workspace checkpoint g2 must count as progress")
+		}
+	})
+}
+
+func TestExecNestedTool_EscalationPausesCellTimerSerializesCardsAndCarriesOuterInnerIDs(t *testing.T) {
+	t.Parallel()
+	sess := escalatableSession(t)
+	var sched nestedCallScheduler
+	var escMu sync.Mutex
+
+	// Replace read_file with a curable-denial handler that succeeds once granted.
+	sess.reg.Remove("read_file")
+	if err := sess.reg.Register(tool.RegisteredTool{
+		Definition: llm.ToolDefinition{
+			Name:        "read_file",
+			Description: "read file",
+			Parameters: map[string]any{
+				"type":       "object",
+				"properties": map[string]any{"file_path": map[string]any{"type": "string"}},
+			},
+		},
+		ReadOnly: true,
+		Exec: func(ctx context.Context, env execenv.ExecutionEnvironment, args map[string]any) (any, error) {
+			p, _ := args["file_path"].(string)
+			if g, ok := invocationGrant(ctx); ok && g.path == p {
+				return "granted:" + p, nil
+			}
+			return nil, &sandbox.DeniedError{
+				Mode:        sandbox.ModeReadOnly,
+				Tool:        "read_file",
+				Path:        p,
+				Reason:      "outside roots",
+				ReasonKind:  sandbox.DenialOutsideWriteRoots,
+				GrantTarget: p,
+			}
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	collect := drainEvents(sess)
+
+	var paused atomic.Int32
+	var pauseTransitions sync.Mutex
+	var transitions []bool
+	pauseTimer := func(p bool) {
+		if p {
+			paused.Add(1)
+		} else {
+			paused.Add(-1)
+		}
+		pauseTransitions.Lock()
+		transitions = append(transitions, p)
+		pauseTransitions.Unlock()
+	}
+
+	outerTurnCtx := t.Context()
+	cellCtx, cancelCell := context.WithCancel(outerTurnCtx)
+	defer cancelCell()
+
+	outCh := make(chan nestedToolOutcome, 2)
+	for _, tc := range []struct {
+		innerID string
+		path    string
+	}{
+		{"inner_esc_1", "/outside/one.txt"},
+		{"inner_esc_2", "/outside/two.txt"},
+	} {
+		args, _ := json.Marshal(map[string]any{"file_path": tc.path})
+		go func(id string, raw json.RawMessage) {
+			outCh <- sess.execNestedTool(cellCtx, outerTurnCtx, "outer_esc_card", "cell_esc", pauseTimer, NestedToolRequest{
+				CallID:       id,
+				Tool:         "read_file",
+				Args:         raw,
+				Scheduler:    &sched,
+				EscalationMu: &escMu,
+			})
+		}(tc.innerID, args)
+	}
+
+	// Wait for the first card; serialization guarantees exactly 1 pending card at a time.
+	ids1 := awaitPending(t, sess, 1)
+	snap1 := sess.PendingEscalations()
+	if len(snap1) != 1 {
+		t.Fatalf("pending count = %d, want 1 (serialized)", len(snap1))
+	}
+	if snap1[0].OuterCallID != "outer_esc_card" || (snap1[0].InnerCallID != "inner_esc_1" && snap1[0].InnerCallID != "inner_esc_2") {
+		t.Fatalf("pending[0] IDs = outer:%q inner:%q", snap1[0].OuterCallID, snap1[0].InnerCallID)
+	}
+	if paused.Load() != 1 {
+		t.Fatalf("paused = %d while awaiting human, want 1", paused.Load())
+	}
+
+	if err := sess.ResolveSandboxEscalation(ids1[0], true); err != nil {
+		t.Fatalf("resolve first escalation: %v", err)
+	}
+
+	// Second card must now appear (still 1 at a time) and carry the other InnerCallID.
+	ids2 := awaitPending(t, sess, 1)
+	snap2 := sess.PendingEscalations()
+	if len(snap2) != 1 || snap2[0].OuterCallID != "outer_esc_card" || snap2[0].InnerCallID == snap1[0].InnerCallID {
+		t.Fatalf("pending[2] = %+v (first was %+v)", snap2, snap1)
+	}
+	if err := sess.ResolveSandboxEscalation(ids2[0], true); err != nil {
+		t.Fatalf("resolve second escalation: %v", err)
+	}
+
+	res1 := <-outCh
+	res2 := <-outCh
+	for _, r := range []nestedToolOutcome{res1, res2} {
+		if !r.OK {
+			t.Fatalf("approved nested escalation failed: %+v", r)
+		}
+	}
+	if paused.Load() != 0 {
+		t.Fatalf("paused = %d after escalations settled, want 0", paused.Load())
+	}
+	pauseTransitions.Lock()
+	wantTransitions := []bool{true, false, true, false}
+	if !slices.Equal(transitions, wantTransitions) {
+		t.Fatalf("pauseTimer transitions = %v, want %v", transitions, wantTransitions)
+	}
+	pauseTransitions.Unlock()
+
+	sess.Close()
+	evs := collect()
+	var reqEvents []events.SandboxEscalationRequestedData
+	for _, ev := range evs {
+		if d, ok := ev.Data.(events.SandboxEscalationRequestedData); ok {
+			reqEvents = append(reqEvents, d)
+		}
+	}
+	if len(reqEvents) != 2 {
+		t.Fatalf("emitted escalation events = %d, want 2", len(reqEvents))
+	}
+	for _, ev := range reqEvents {
+		if ev.OuterCallID != "outer_esc_card" || ev.InnerCallID == "" {
+			t.Fatalf("emitted escalation event missing outer/inner IDs: %+v", ev)
+		}
+	}
+
+	// Prove outerTurnCtx cancellation immediately unblocks a waiting nested escalation and unpauses timer.
+	sess2 := escalatableSession(t)
+	sess2.reg.Remove("read_file")
+	if err := sess2.reg.Register(tool.RegisteredTool{
+		Definition: llm.ToolDefinition{Name: "read_file", Description: "read file", Parameters: map[string]any{"type": "object"}},
+		ReadOnly:   true,
+		Exec: func(ctx context.Context, env execenv.ExecutionEnvironment, args map[string]any) (any, error) {
+			return nil, &sandbox.DeniedError{
+				Mode: sandbox.ModeReadOnly, Tool: "read_file", Path: "/outside/cancel.txt",
+				Reason: "outside roots", ReasonKind: sandbox.DenialOutsideWriteRoots, GrantTarget: "/outside/cancel.txt",
+			}
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	var paused2 atomic.Int32
+	outer2, cancelOuter2 := context.WithCancel(context.Background())
+	cell2, cancelCell2 := context.WithCancel(outer2)
+	defer cancelCell2()
+	cancelOutCh := make(chan nestedToolOutcome, 1)
+	go func() {
+		cancelOutCh <- sess2.execNestedTool(cell2, outer2, "outer_cancel", "cell_cancel", func(p bool) {
+			if p {
+				paused2.Add(1)
+			} else {
+				paused2.Add(-1)
+			}
+		}, NestedToolRequest{
+			CallID: "inner_cancel_1",
+			Tool:   "read_file",
+			Args:   json.RawMessage(`{}`),
+		})
+	}()
+	_ = awaitPending(t, sess2, 1)
+	cancelOuter2()
+	cancelOut := <-cancelOutCh
+	if cancelOut.OK || cancelOut.ErrorCode != codeErrSandboxDenied || paused2.Load() != 0 {
+		t.Fatalf("outer cancel outcome = ok:%v code:%q paused:%d, want sandbox_denied and paused=0", cancelOut.OK, cancelOut.ErrorCode, paused2.Load())
+	}
+
+	// Prove cancelling cellCtx alone (while outerTurnCtx stays live, e.g. sibling
+	// Promise.all failure) immediately unblocks the pending escalation waiter and clears the card.
+	var paused3 atomic.Int32
+	outer3 := context.Background()
+	cell3, cancelCell3 := context.WithCancel(outer3)
+	cellCancelCh := make(chan nestedToolOutcome, 1)
+	go func() {
+		cellCancelCh <- sess2.execNestedTool(cell3, outer3, "outer_cell_cancel", "cell_cancel_only", func(p bool) {
+			if p {
+				paused3.Add(1)
+			} else {
+				paused3.Add(-1)
+			}
+		}, NestedToolRequest{
+			CallID: "inner_cell_cancel_1",
+			Tool:   "read_file",
+			Args:   json.RawMessage(`{}`),
+		})
+	}()
+	_ = awaitPending(t, sess2, 1)
+	cancelCell3()
+	select {
+	case cellCancelOut := <-cellCancelCh:
+		if cellCancelOut.OK || cellCancelOut.ErrorCode != codeErrSandboxDenied || paused3.Load() != 0 {
+			t.Fatalf("cell cancel outcome = ok:%v code:%q paused:%d, want sandbox_denied and paused=0", cellCancelOut.OK, cellCancelOut.ErrorCode, paused3.Load())
+		}
+	// TRIPWIRE: cancelling cellCtx unblocks the in-process approval waiter immediately; 2s only fires on hang.
+	case <-time.After(2 * time.Second):
+		t.Fatal("nested escalation wait hung after cellCtx cancellation while outerTurnCtx remained live")
+	}
+	if pending := sess2.PendingEscalations(); len(pending) != 0 {
+		t.Fatalf("pending escalations after cellCtx cancel = %d, want 0", len(pending))
+	}
+}
+
+func TestExecNestedTool_JobSettlementConservativeOnSwallowedResult(t *testing.T) {
+	t.Parallel()
+	s := newTestSession(t)
+	w := newJobNotifyWatcher(s, nil)
+	jobID := startBackgroundShellJob(t, s, "echo done-nested")
+
+	// Wait until the background shell job reaches terminal status and arms its notification.
+	w.await(t, "background job terminal notification pending", func() bool {
+		return s.peekNotifications() > 0
+	})
+	rec := loadShellRecord(t, s.jobManager, jobID)
+	if !rec.Status.IsTerminal() || rec.NotifyState != jobstore.NotifyPending {
+		t.Fatalf("initial job record = status:%q notify:%q, want terminal + pending", rec.Status, rec.NotifyState)
+	}
+
+	t.Run("nested background shell records LaunchedHandle without SettledJob", func(t *testing.T) {
+		t.Parallel()
+		s2 := newTestSession(t)
+		bgArgs, _ := json.Marshal(map[string]any{"command": "echo launched-handle", "mode": "background", "intent": "Launching background check"})
+		bgOut := s2.execNestedTool(context.Background(), context.Background(), "outer_rc_launch", "cell_launch", nil, NestedToolRequest{
+			CallID: "inner_bg_1",
+			Tool:   "shell",
+			Args:   bgArgs,
+		})
+		if !bgOut.OK || bgOut.LaunchedHandle == "" || bgOut.Record.LaunchedHandle != bgOut.LaunchedHandle {
+			t.Fatalf("nested background shell LaunchedHandle = %q (record=%q), want non-empty job_id", bgOut.LaunchedHandle, bgOut.Record.LaunchedHandle)
+		}
+		if bgOut.SettledJob != nil {
+			t.Fatalf("background shell must not produce SettledJob: %+v", bgOut.SettledJob)
+		}
+		waitForShellDone(t, s2.jobManager, bgOut.LaunchedHandle)
+	})
+
+	// Nested job_status observes the terminal job and extracts SettledJob.
+	args, _ := json.Marshal(map[string]any{"target": jobID, "intent": "Checking background job status"})
+	out := s.execNestedTool(context.Background(), context.Background(), "outer_rc_job", "cell_job", nil, NestedToolRequest{
+		CallID: "inner_js_1",
+		Tool:   "job_status",
+		Args:   args,
+	})
+	if !out.OK || out.SettledJob == nil || out.SettledJob.JobID != jobID || out.SettledJob.Status != "completed" {
+		t.Fatalf("nested job_status outcome = %+v (SettledJob=%+v), want jobID=%q completed", out, out.SettledJob, jobID)
+	}
+
+	// Case 1: JS swallowed result (outer run_code output lacks footer) -> notification stays pending.
+	outerCall := llm.ToolCallData{ID: "outer_rc_swallow", Name: "run_code", Type: "function"}
+	swallowed := tool.ExecResult{ToolName: "run_code", CallID: outerCall.ID, Output: "ignored"}
+	if err := s.persistToolResults(context.Background(), []llm.ToolCallData{outerCall}, []tool.ExecResult{swallowed}); err != nil {
+		t.Fatalf("persistToolResults (swallowed): %v", err)
+	}
+	if rec := loadShellRecord(t, s.jobManager, jobID); rec.NotifyState != jobstore.NotifyPending || s.peekNotifications() == 0 {
+		t.Fatal("swallowed nested job_status result must leave terminal job notification pending")
+	}
+
+	// Case 2: JS threw (IsError: true even with footer attached) -> notification stays pending.
+	threwCall := llm.ToolCallData{ID: "outer_rc_throw", Name: "run_code", Type: "function"}
+	threw := tool.ExecResult{ToolName: "run_code", CallID: threwCall.ID, Output: "Error: boom", IsError: true}
+	attachCodeSettledJobs(&threw, []codemode.BridgeSettledJob{*out.SettledJob})
+	if err := s.persistToolResults(context.Background(), []llm.ToolCallData{threwCall}, []tool.ExecResult{threw}); err != nil {
+		t.Fatalf("persistToolResults (threw): %v", err)
+	}
+	if rec := loadShellRecord(t, s.jobManager, jobID); rec.NotifyState != jobstore.NotifyPending || s.peekNotifications() == 0 {
+		t.Fatal("failed run_code cell must leave terminal job notification pending")
+	}
+
+	// Case 3: JS spoofed structured job JSON in Output without host-trusted ToolState -> notification stays pending.
+	spoofCall := llm.ToolCallData{ID: "outer_rc_spoof", Name: "run_code", Type: "function"}
+	spoofBody, _ := json.Marshal(map[string]any{"job_id": out.SettledJob.JobID, "status": out.SettledJob.Status})
+	spoof := tool.ExecResult{ToolName: "run_code", CallID: spoofCall.ID, Output: string(spoofBody)}
+	if err := s.persistToolResults(context.Background(), []llm.ToolCallData{spoofCall}, []tool.ExecResult{spoof}); err != nil {
+		t.Fatalf("persistToolResults (spoof): %v", err)
+	}
+	if rec := loadShellRecord(t, s.jobManager, jobID); rec.NotifyState != jobstore.NotifyPending || s.peekNotifications() == 0 {
+		t.Fatal("untrusted output JSON without host ToolState must not settle job notification")
+	}
+
+	// Case 4: Truncated outer output -> notification stays pending.
+	truncCall := llm.ToolCallData{ID: "outer_rc_trunc", Name: "run_code", Type: "function"}
+	trunc := tool.ExecResult{ToolName: "run_code", CallID: truncCall.ID, Output: "body-truncated", Truncated: true}
+	attachCodeSettledJobs(&trunc, []codemode.BridgeSettledJob{*out.SettledJob})
+	if err := s.persistToolResults(context.Background(), []llm.ToolCallData{truncCall}, []tool.ExecResult{trunc}); err != nil {
+		t.Fatalf("persistToolResults (trunc): %v", err)
+	}
+	if rec := loadShellRecord(t, s.jobManager, jobID); rec.NotifyState != jobstore.NotifyPending || s.peekNotifications() == 0 {
+		t.Fatal("truncated outer output must leave terminal job notification pending")
+	}
+
+	// Case 5: Host-trusted settled job recorded in ToolState on non-truncated, non-error reply -> notification settles!
+	surfacedCall := llm.ToolCallData{ID: "outer_rc_ok", Name: "run_code", Type: "function"}
+	surfaced := tool.ExecResult{ToolName: "run_code", CallID: surfacedCall.ID, Output: string(spoofBody)}
+	attachCodeSettledJobs(&surfaced, []codemode.BridgeSettledJob{*out.SettledJob})
+	if err := s.persistToolResults(context.Background(), []llm.ToolCallData{surfacedCall}, []tool.ExecResult{surfaced}); err != nil {
+		t.Fatalf("persistToolResults (surfaced): %v", err)
+	}
+	if rec := loadShellRecord(t, s.jobManager, jobID); rec.NotifyState != jobstore.NotifyConsumed || s.peekNotifications() != 0 {
+		t.Fatal("surfaced nested terminal job recorded in ToolState must consume pending job notification")
+	}
+
+	// Case 6 (through execRunCode): JS polls terminal job_status and keeps result internal ->
+	// execRunCode must NOT attach settled_jobs footer and notification stays pending;
+	// a subsequent execRunCode that surfaces job_id + status consumes it.
+	t.Run("execRunCode leaves notification pending when JS keeps terminal result internal and settles when surfaced", func(t *testing.T) {
+		t.Parallel()
+		stateDir := t.TempDir()
+		workDir := t.TempDir()
+		var jobID2 string
+		var cellStep atomic.Int32
+
+		pool := newTestCodeWorkerPoolStub(t, func(epoch uint64, evalFrame codemodewire.Frame, fr *codemodewire.FrameReader, send func(codemodewire.Frame) error) {
+			step := cellStep.Add(1)
+			argsJSON, _ := json.Marshal(map[string]any{
+				"name": "job_status",
+				"args": map[string]any{"target": jobID2, "intent": "Polling job status"},
+			})
+			hc, _ := codemodewire.NewFrame(codemodewire.FrameHostCall, epoch, evalFrame.CellGen, fmt.Sprintf("hc_js_%d", step), codemodewire.HostCallPayload{
+				Method: "tool",
+				Args:   argsJSON,
+			})
+			_ = send(hc)
+			rf, _ := fr.ReadFrame()
+			var hr codemodewire.HostResponsePayload
+			_ = codemodewire.DecodePayload(rf, &hr)
+
+			var resultJSON json.RawMessage
+			if step == 1 {
+				// Swallow the terminal job result and return an unrelated payload.
+				resultJSON = json.RawMessage(`{"done":true}`)
+			} else {
+				// Surface the terminal job result (job_id + status) in the cell output.
+				resultJSON = hr.Result
+			}
+			done, _ := codemodewire.NewFrame(codemodewire.FrameCellDone, epoch, evalFrame.CellGen, evalFrame.ReqID, codemodewire.CellDonePayload{
+				OK:     true,
+				Result: resultJSON,
+			})
+			_ = send(done)
+		})
+		defer pool.Close()
+
+		s2 := newSession(t, withDir(workDir), withConfig(SessionConfig{
+			StateDir:       stateDir,
+			CodeMode:       true,
+			codeWorkerPool: pool,
+		}))
+		w2 := newJobNotifyWatcher(s2, nil)
+		jobID2 = startBackgroundShellJob(t, s2, "echo done-via-execRunCode")
+		w2.await(t, "terminal notification queued for jobID2", func() bool {
+			return s2.peekNotifications() > 0
+		})
+
+		// Cell 1: JS swallows job_status result -> notification must stay pending.
+		ctx1 := context.WithValue(tripwireCtx(t), ctxToolCallID, "outer_rc_swallow_real")
+		raw1, err := s2.execRunCode(ctx1, map[string]any{"code": "await tools.job_status(...); return {done: true};"})
+		if err != nil {
+			t.Fatalf("execRunCode (swallow): %v", err)
+		}
+		res1 := raw1.(tool.ExecResult)
+		if err := s2.persistToolResults(tripwireCtx(t), []llm.ToolCallData{{ID: "outer_rc_swallow_real", Name: "run_code", Type: "function"}}, []tool.ExecResult{res1}); err != nil {
+			t.Fatalf("persistToolResults (swallow): %v", err)
+		}
+		if rec := loadShellRecord(t, s2.jobManager, jobID2); rec.NotifyState != jobstore.NotifyPending || s2.peekNotifications() == 0 {
+			t.Fatalf("execRunCode swallowed result unexpectedly consumed job notification: notify=%q pending=%d output=%q", rec.NotifyState, s2.peekNotifications(), res1.Output)
+		}
+
+		// Cell 2: JS surfaces terminal job result -> notification must settle.
+		ctx2 := context.WithValue(tripwireCtx(t), ctxToolCallID, "outer_rc_surface_real")
+		raw2, err := s2.execRunCode(ctx2, map[string]any{"code": "return await tools.job_status(...);"})
+		if err != nil {
+			t.Fatalf("execRunCode (surface): %v", err)
+		}
+		res2 := raw2.(tool.ExecResult)
+		if err := s2.persistToolResults(tripwireCtx(t), []llm.ToolCallData{{ID: "outer_rc_surface_real", Name: "run_code", Type: "function"}}, []tool.ExecResult{res2}); err != nil {
+			t.Fatalf("persistToolResults (surface): %v", err)
+		}
+		if rec := loadShellRecord(t, s2.jobManager, jobID2); rec.NotifyState != jobstore.NotifyConsumed || s2.peekNotifications() != 0 {
+			t.Fatalf("execRunCode surfaced result failed to consume job notification: notify=%q pending=%d output=%q", rec.NotifyState, s2.peekNotifications(), res2.Output)
+		}
+	})
+
+	t.Run("execRunCode settles complete structured reply fitting tight max_output_tokens without needing an extra footer", func(t *testing.T) {
+		t.Parallel()
+		stateDir := t.TempDir()
+		workDir := t.TempDir()
+		var jobID3 string
+
+		pool := newTestCodeWorkerPoolStub(t, func(epoch uint64, evalFrame codemodewire.Frame, fr *codemodewire.FrameReader, send func(codemodewire.Frame) error) {
+			argsJSON, _ := json.Marshal(map[string]any{
+				"name": "job_status",
+				"args": map[string]any{"target": jobID3, "intent": "Polling job status under tight budget"},
+			})
+			hc, _ := codemodewire.NewFrame(codemodewire.FrameHostCall, epoch, evalFrame.CellGen, "hc_js_tight", codemodewire.HostCallPayload{
+				Method: "tool",
+				Args:   argsJSON,
+			})
+			_ = send(hc)
+			rf, _ := fr.ReadFrame()
+			var hr codemodewire.HostResponsePayload
+			_ = codemodewire.DecodePayload(rf, &hr)
+
+			// Emit a complete structured reply (~135 bytes) fitting inside the
+			// 160-byte (max_output_tokens=40) budget with no room left for any footer.
+			body, _ := json.Marshal(map[string]any{
+				"job_id": jobID3,
+				"status": "completed",
+				"pad":    strings.Repeat("x", 40),
+			})
+			done, _ := codemodewire.NewFrame(codemodewire.FrameCellDone, epoch, evalFrame.CellGen, evalFrame.ReqID, codemodewire.CellDonePayload{
+				OK:     true,
+				Result: body,
+			})
+			_ = send(done)
+		})
+		defer pool.Close()
+
+		s3 := newSession(t, withDir(workDir), withConfig(SessionConfig{
+			StateDir:       stateDir,
+			CodeMode:       true,
+			codeWorkerPool: pool,
+		}))
+		w3 := newJobNotifyWatcher(s3, nil)
+		jobID3 = startBackgroundShellJob(t, s3, "echo tight-budget-job")
+		w3.await(t, "terminal notification queued for jobID3", func() bool {
+			return s3.peekNotifications() > 0
+		})
+
+		const maxTokens = 40
+		const maxChars = maxTokens * 4
+		ctxTight := context.WithValue(tripwireCtx(t), ctxToolCallID, "outer_rc_tight")
+		rawTight, err := s3.execRunCode(ctxTight, map[string]any{
+			"code":              "return await tools.job_status(...);",
+			"max_output_tokens": float64(maxTokens),
+		})
+		if err != nil {
+			t.Fatalf("execRunCode (tight): %v", err)
+		}
+		resTight := rawTight.(tool.ExecResult)
+		if len(resTight.Output) > maxChars {
+			t.Fatalf("execRunCode output len=%d exceeded max_output_tokens budget (%d chars): %q", len(resTight.Output), maxChars, resTight.Output)
+		}
+		if err := s3.persistToolResults(tripwireCtx(t), []llm.ToolCallData{{ID: "outer_rc_tight", Name: "run_code", Type: "function"}}, []tool.ExecResult{resTight}); err != nil {
+			t.Fatalf("persistToolResults (tight): %v", err)
+		}
+		if rec := loadShellRecord(t, s3.jobManager, jobID3); rec.NotifyState != jobstore.NotifyConsumed || s3.peekNotifications() != 0 {
+			t.Fatalf("complete structured reply fitting tight budget must settle job notification without needing a footer: notify=%q pending=%d output=%q", rec.NotifyState, s3.peekNotifications(), resTight.Output)
+		}
+	})
+
+	t.Run("cross-job status mismatch settles only the job whose structured object carries its terminal status and prose summaries never settle", func(t *testing.T) {
+		t.Parallel()
+		stateDir := t.TempDir()
+		workDir := t.TempDir()
+		var jobA, jobB string
+		var step atomic.Int32
+
+		pool := newTestCodeWorkerPoolStub(t, func(epoch uint64, evalFrame codemodewire.Frame, fr *codemodewire.FrameReader, send func(codemodewire.Frame) error) {
+			n := step.Add(1)
+			for i, target := range []string{jobA, jobB} {
+				argsJSON, _ := json.Marshal(map[string]any{
+					"name": "job_status",
+					"args": map[string]any{"target": target, "intent": "Polling job status"},
+				})
+				hc, _ := codemodewire.NewFrame(codemodewire.FrameHostCall, epoch, evalFrame.CellGen, fmt.Sprintf("hc_cj_%d_%d", n, i), codemodewire.HostCallPayload{
+					Method: "tool",
+					Args:   argsJSON,
+				})
+				_ = send(hc)
+				_, _ = fr.ReadFrame()
+			}
+			var donePayload codemodewire.CellDonePayload
+			if n == 1 {
+				// Prose summary mentioning jobA and "completed" must not settle.
+				donePayload = codemodewire.CellDonePayload{
+					OK:         true,
+					ResultText: fmt.Sprintf("job %s completed successfully", jobA),
+				}
+			} else {
+				// Structured reply reports jobA as still running and jobB as completed:
+				// only jobB must settle; substring matching would falsely settle jobA too.
+				body, _ := json.Marshal(map[string]any{
+					"a": map[string]any{"job_id": jobA, "status": "running"},
+					"b": map[string]any{"job_id": jobB, "status": "completed"},
+				})
+				donePayload = codemodewire.CellDonePayload{
+					OK:     true,
+					Result: body,
+				}
+			}
+			done, _ := codemodewire.NewFrame(codemodewire.FrameCellDone, epoch, evalFrame.CellGen, evalFrame.ReqID, donePayload)
+			_ = send(done)
+		})
+		defer pool.Close()
+
+		s5 := newSession(t, withDir(workDir), withConfig(SessionConfig{
+			StateDir:       stateDir,
+			CodeMode:       true,
+			codeWorkerPool: pool,
+		}))
+		w5 := newJobNotifyWatcher(s5, nil)
+		jobA = startBackgroundShellJob(t, s5, "echo job-a-done")
+		jobB = startBackgroundShellJob(t, s5, "echo job-b-done")
+		w5.await(t, "both terminal notifications queued", func() bool {
+			return s5.peekNotifications() >= 2
+		})
+
+		// Cell 1: prose summary -> neither job settles.
+		ctx1 := context.WithValue(tripwireCtx(t), ctxToolCallID, "outer_rc_prose")
+		raw1, err := s5.execRunCode(ctx1, map[string]any{"code": "return 'job ... completed';"})
+		if err != nil {
+			t.Fatalf("execRunCode (prose): %v", err)
+		}
+		if err := s5.persistToolResults(tripwireCtx(t), []llm.ToolCallData{{ID: "outer_rc_prose", Name: "run_code", Type: "function"}}, []tool.ExecResult{raw1.(tool.ExecResult)}); err != nil {
+			t.Fatalf("persistToolResults (prose): %v", err)
+		}
+		if recA := loadShellRecord(t, s5.jobManager, jobA); recA.NotifyState != jobstore.NotifyPending {
+			t.Fatalf("prose summary unexpectedly settled jobA: notify=%q", recA.NotifyState)
+		}
+
+		// Cell 2: structured object reports jobA running and jobB completed -> only jobB settles.
+		ctx2 := context.WithValue(tripwireCtx(t), ctxToolCallID, "outer_rc_cross")
+		raw2, err := s5.execRunCode(ctx2, map[string]any{"code": "return {a: {job_id: jobA, status: 'running'}, b: {job_id: jobB, status: 'completed'}};"})
+		if err != nil {
+			t.Fatalf("execRunCode (cross): %v", err)
+		}
+		if err := s5.persistToolResults(tripwireCtx(t), []llm.ToolCallData{{ID: "outer_rc_cross", Name: "run_code", Type: "function"}}, []tool.ExecResult{raw2.(tool.ExecResult)}); err != nil {
+			t.Fatalf("persistToolResults (cross): %v", err)
+		}
+		if recB := loadShellRecord(t, s5.jobManager, jobB); recB.NotifyState != jobstore.NotifyConsumed {
+			t.Fatalf("structured completed jobB failed to settle: notify=%q", recB.NotifyState)
+		}
+		if recA := loadShellRecord(t, s5.jobManager, jobA); recA.NotifyState != jobstore.NotifyPending {
+			t.Fatalf("cross-job status mismatch falsely settled jobA: notify=%q", recA.NotifyState)
+		}
+	})
+
+	t.Run("nested retained foreground shell arms terminal notification when omitted from outer reply and consumes it when surfaced", func(t *testing.T) {
+		t.Parallel()
+		stateDir := t.TempDir()
+		workDir := t.TempDir()
+		var step atomic.Int32
+		var jobIDs [2]string
+
+		pool := newTestCodeWorkerPoolStub(t, func(epoch uint64, evalFrame codemodewire.Frame, fr *codemodewire.FrameReader, send func(codemodewire.Frame) error) {
+			n := step.Add(1)
+			shellArgs, _ := json.Marshal(map[string]any{
+				"name": "shell",
+				"args": map[string]any{
+					"command": `python3 -c 'print("B"*8000)'`,
+					"intent":  "Running >6 KiB foreground build inside run_code",
+				},
+			})
+			hc, _ := codemodewire.NewFrame(codemodewire.FrameHostCall, epoch, evalFrame.CellGen, fmt.Sprintf("hc_sh_fg_%d", n), codemodewire.HostCallPayload{
+				Method: "tool",
+				Args:   shellArgs,
+			})
+			_ = send(hc)
+			rf, _ := fr.ReadFrame()
+			var hr codemodewire.HostResponsePayload
+			_ = codemodewire.DecodePayload(rf, &hr)
+			var decoded struct {
+				JobID string `json:"job_id"`
+			}
+			_ = json.Unmarshal(hr.Result, &decoded)
+			jobIDs[n-1] = decoded.JobID
+
+			var resJSON json.RawMessage
+			if n == 1 {
+				// Short summary omitting the job ID.
+				resJSON = json.RawMessage(`{"summary":"build passed"}`)
+			} else {
+				// Full shell result surfacing job_id + terminal status.
+				resJSON = hr.Result
+			}
+			done, _ := codemodewire.NewFrame(codemodewire.FrameCellDone, epoch, evalFrame.CellGen, evalFrame.ReqID, codemodewire.CellDonePayload{
+				OK:     true,
+				Result: resJSON,
+			})
+			_ = send(done)
+		})
+		defer pool.Close()
+
+		s4 := newSession(t, withDir(workDir), withConfig(SessionConfig{
+			StateDir:       stateDir,
+			CodeMode:       true,
+			codeWorkerPool: pool,
+		}))
+
+		// Cell 1: >6 KiB foreground shell retained as a job, outer summary omits job_id -> notification must be pending.
+		ctx1 := context.WithValue(tripwireCtx(t), ctxToolCallID, "outer_rc_fg_omit")
+		raw1, err := s4.execRunCode(ctx1, map[string]any{"code": "await tools.shell(...); return {summary:'build passed'};"})
+		if err != nil {
+			t.Fatalf("execRunCode (omit): %v", err)
+		}
+		res1 := raw1.(tool.ExecResult)
+		if jobIDs[0] == "" {
+			t.Fatal("expected >6 KiB foreground nested shell to retain a job_id")
+		}
+		if err := s4.persistToolResults(tripwireCtx(t), []llm.ToolCallData{{ID: "outer_rc_fg_omit", Name: "run_code", Type: "function"}}, []tool.ExecResult{res1}); err != nil {
+			t.Fatalf("persistToolResults (omit): %v", err)
+		}
+		if rec := loadShellRecord(t, s4.jobManager, jobIDs[0]); rec.NotifyState != jobstore.NotifyPending || s4.peekNotifications() == 0 {
+			t.Fatalf("omitted nested retained foreground shell must leave notification pending: notify=%q pending=%d", rec.NotifyState, s4.peekNotifications())
+		}
+
+		// Cell 2: >6 KiB foreground shell surfaced in outer reply -> notification must be consumed.
+		ctx2 := context.WithValue(tripwireCtx(t), ctxToolCallID, "outer_rc_fg_surface")
+		raw2, err := s4.execRunCode(ctx2, map[string]any{"code": "return await tools.shell(...);"})
+		if err != nil {
+			t.Fatalf("execRunCode (surface): %v", err)
+		}
+		res2 := raw2.(tool.ExecResult)
+		if jobIDs[1] == "" {
+			t.Fatal("expected second >6 KiB foreground nested shell to retain a job_id")
+		}
+		if err := s4.persistToolResults(tripwireCtx(t), []llm.ToolCallData{{ID: "outer_rc_fg_surface", Name: "run_code", Type: "function"}}, []tool.ExecResult{res2}); err != nil {
+			t.Fatalf("persistToolResults (surface): %v", err)
+		}
+		if rec := loadShellRecord(t, s4.jobManager, jobIDs[1]); rec.NotifyState != jobstore.NotifyConsumed {
+			t.Fatalf("surfaced nested retained foreground shell must consume notification: notify=%q output=%q", rec.NotifyState, res2.Output)
+		}
+	})
+}
+
+func TestExecNestedTool_QueuedShellExtendsCellTimeoutAfterAdmission(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	clk := agenttest.NewFakeClock()
+	sess := newSession(t, withDir(dir), withConfig(SessionConfig{StateDir: dir, CodeMode: true, clock: clk}))
+	// Replace shell with a deterministic non-ReadOnly handler that advances
+	// the fake clock by 160s per call (matching two 3-minute shells under the
+	// default 5-minute cell timeout: 160s + 160s = 320s > 300s).
+	origShell := sess.reg.Get("shell")
+	sess.reg.Remove("shell")
+	if err := sess.reg.Register(tool.RegisteredTool{
+		Definition: origShell.Definition,
+		Schema:     origShell.Schema,
+		Limit:      origShell.Limit,
+		ReadOnly:   false,
+		Exec: func(ctx context.Context, _ execenv.ExecutionEnvironment, _ map[string]any) (any, error) {
+			clk.Advance(160 * time.Second)
+			if clk.BlockedCount() == 0 {
+				<-ctx.Done()
+				return nil, ctx.Err()
+			}
+			return tool.StructuredResult{Output: "ok", Value: map[string]any{"output": "ok", "exit_code": 0}}, nil
+		},
+	}); err != nil {
+		t.Fatalf("register stub shell: %v", err)
+	}
+
+	pool := newTestCodeWorkerPoolStub(t, func(epoch uint64, evalFrame codemodewire.Frame, fr *codemodewire.FrameReader, send func(codemodewire.Frame) error) {
+		// Emit two concurrent shell calls in one batch (simulating Promise.all)
+		// each with timeout_ms=180000 (3 min) under default 300000 (5 min) cell timeout.
+		for i := range 2 {
+			rawArgs, _ := json.Marshal(map[string]any{
+				"name": "shell",
+				"args": map[string]any{
+					"command":    "echo ok",
+					"timeout_ms": 180_000,
+					"intent":     fmt.Sprintf("Queued shell %d", i+1),
+				},
+			})
+			hc, _ := codemodewire.NewFrame(codemodewire.FrameHostCall, epoch, evalFrame.CellGen, fmt.Sprintf("hc_qsh_%d", i+1), codemodewire.HostCallPayload{
+				Method: "tool",
+				Args:   rawArgs,
+			})
+			_ = send(hc)
+		}
+		for range 2 {
+			rf, err := fr.ReadFrame()
+			if err != nil {
+				return
+			}
+			if rf.Type == codemodewire.FrameCancelCell {
+				done, _ := codemodewire.NewFrame(codemodewire.FrameCellDone, epoch, evalFrame.CellGen, evalFrame.ReqID, codemodewire.CellDonePayload{
+					OK:        false,
+					ErrorCode: codemodewire.ErrCodeInterrupted,
+					Error:     "interrupted",
+				})
+				_ = send(done)
+				return
+			}
+			var hr codemodewire.HostResponsePayload
+			_ = codemodewire.DecodePayload(rf, &hr)
+			if !hr.OK {
+				done, _ := codemodewire.NewFrame(codemodewire.FrameCellDone, epoch, evalFrame.CellGen, evalFrame.ReqID, codemodewire.CellDonePayload{
+					OK:    false,
+					Error: fmt.Sprintf("shell failed: %+v", hr.Error),
+				})
+				_ = send(done)
+				return
+			}
+		}
+		done, _ := codemodewire.NewFrame(codemodewire.FrameCellDone, epoch, evalFrame.CellGen, evalFrame.ReqID, codemodewire.CellDonePayload{
+			OK:     true,
+			Result: json.RawMessage(`{"both":true}`),
+		})
+		_ = send(done)
+	})
+	defer pool.Close()
+
+	lease, err := pool.AcquireWithInit(tripwireCtx(t), "sess-qsh-ext", nil)
+	if err != nil {
+		t.Fatalf("AcquireWithInit: %v", err)
+	}
+	defer lease.Release()
+
+	sched := &nestedCallScheduler{}
+	host := sess.newCodeBridgeHost(tripwireCtx(t), "outer_qsh", "cell_qsh", sched)
+	res := codemode.ExecuteCell(tripwireCtx(t), codemode.CellRequest{
+		CellID:      "cell_qsh",
+		OuterCallID: "outer_qsh",
+		CellGen:     1,
+		Code:        "await Promise.all([tools.shell(...), tools.shell(...)])",
+		Lease:       lease,
+		Host:        host,
+		Catalog:     sess.buildCodeCatalog(),
+		Clock:       clk,
+	})
+	if !res.OK {
+		t.Fatalf("expected queued shell calls to extend cell timeout after admission, got status=%q err=%q", res.Status, res.ErrorMessage)
+	}
+}
+
+func TestExecNestedTool_MediaForwardingCapturesSourcePathAndCapsAtOne(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	imgPath := filepath.Join(dir, "sample.png")
+	img := image.NewRGBA(image.Rect(0, 0, 2, 2))
+	img.Set(0, 0, color.RGBA{R: 255, A: 255})
+	var buf bytes.Buffer
+	if err := png.Encode(&buf, img); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(imgPath, buf.Bytes(), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	sess := newSession(t, withEnv(execenv.NewLocalExecutionEnvironment(dir)))
+	args, _ := json.Marshal(map[string]any{"file_path": imgPath, "intent": "Reading PNG"})
+	out := sess.execNestedTool(context.Background(), context.Background(), "outer_img", "cell_img", nil, NestedToolRequest{
+		CallID: "inner_img_1",
+		Tool:   "read_file",
+		Args:   args,
+	})
+	if !out.OK || out.Media == nil {
+		t.Fatalf("nested read_file PNG outcome = %+v, want Media populated", out)
+	}
+	if len(out.Media.Data) == 0 || out.Media.MediaType != "image/png" || out.Media.SourcePath != imgPath {
+		t.Fatalf("Media = {len:%d type:%q path:%q}, want png at %q", len(out.Media.Data), out.Media.MediaType, out.Media.SourcePath, imgPath)
+	}
+
+	var outer tool.ExecResult
+	if !applyForwardedMedia(&outer, out.Media) {
+		t.Fatal("first applyForwardedMedia returned false, want true")
+	}
+	if outer.ImageSourcePath != imgPath || outer.ImageMediaType != "image/png" || len(outer.ImageData) == 0 {
+		t.Fatalf("outer image fields = {path:%q type:%q len:%d}", outer.ImageSourcePath, outer.ImageMediaType, len(outer.ImageData))
+	}
+	// Second image attachment in the same cell is refused (max 1 per cell).
+	second := &codemode.BridgeMedia{Data: []byte("other"), MediaType: "image/png", SourcePath: "other.png"}
+	if applyForwardedMedia(&outer, second) {
+		t.Fatal("second applyForwardedMedia returned true, want false (1-image cap)")
+	}
+	if outer.ImageSourcePath != imgPath {
+		t.Fatalf("outer.ImageSourcePath mutated to %q, want %q", outer.ImageSourcePath, imgPath)
+	}
+}
+
+func TestExecNestedTool_ValidationErrorReturnsValidationCodeAndInlineDTS(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	sess := newSession(t, withEnv(execenv.NewLocalExecutionEnvironment(dir)))
+
+	t.Run("execNestedTool classifies schema validation failures as validation", func(t *testing.T) {
+		t.Parallel()
+		shellOut := sess.execNestedTool(context.Background(), context.Background(), "outer_val", "cell_val", nil, NestedToolRequest{
+			CallID: "inner_shell_val",
+			Tool:   "shell",
+			Args:   json.RawMessage(`{"command":"echo hi","bogus_timeout":1000}`),
+		})
+		if shellOut.OK || shellOut.ErrorCode != codeErrValidation {
+			t.Fatalf("shell invalid args outcome = {OK:%v ErrorCode:%q ErrorMessage:%q}, want OK=false ErrorCode=%q",
+				shellOut.OK, shellOut.ErrorCode, shellOut.ErrorMessage, codeErrValidation)
+		}
+
+		readOut := sess.execNestedTool(context.Background(), context.Background(), "outer_val", "cell_val", nil, NestedToolRequest{
+			CallID: "inner_read_val",
+			Tool:   "read_file",
+			Args:   json.RawMessage(`{"path":"x.txt"}`),
+		})
+		if readOut.OK || readOut.ErrorCode != codeErrValidation {
+			t.Fatalf("read_file invalid args outcome = {OK:%v ErrorCode:%q ErrorMessage:%q}, want OK=false ErrorCode=%q",
+				readOut.OK, readOut.ErrorCode, readOut.ErrorMessage, codeErrValidation)
+		}
+
+		// Also verify PrevalOnly takes priority over Rejected when both are set.
+		if got := classifyNestedToolErrorCode(tool.ExecResult{IsError: true, Rejected: true, PrevalOnly: true}); got != codeErrValidation {
+			t.Fatalf("classifyNestedToolErrorCode(Rejected+PrevalOnly) = %q, want %q", got, codeErrValidation)
+		}
+	})
+
+	t.Run("execNestedTool classifies breaker-parked edit_file as breaker_parked while keeping ordinary refusals rejected", func(t *testing.T) {
+		t.Parallel()
+		localDir := t.TempDir()
+		target := filepath.Join(localDir, "sample.txt")
+		if err := os.WriteFile(target, []byte("hello world\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		localSess := newSession(t, withEnv(execenv.NewLocalExecutionEnvironment(localDir)))
+		editArgs, err := json.Marshal(map[string]any{
+			"file_path": target,
+			"edits": []map[string]any{
+				{"old_string": "DOES_NOT_EXIST", "new_string": "replacement"},
+			},
+			"intent": "Retrying failing edit_file to trigger breaker park",
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		// Calls 1 and 2 fail normally; call 3 trips the retry breaker park threshold.
+		for i := range 2 {
+			out := localSess.execNestedTool(tripwireCtx(t), tripwireCtx(t), "outer_bp", "cell_bp", nil, NestedToolRequest{
+				CallID: fmt.Sprintf("inner_bp_%d", i+1),
+				Tool:   "edit_file",
+				Args:   editArgs,
+			})
+			if out.OK || out.ErrorCode != codeErrToolError {
+				t.Fatalf("attempt %d: got OK=%v ErrorCode=%q msg=%q, want tool_error", i+1, out.OK, out.ErrorCode, out.ErrorMessage)
+			}
+		}
+		parked := localSess.execNestedTool(tripwireCtx(t), tripwireCtx(t), "outer_bp", "cell_bp", nil, NestedToolRequest{
+			CallID: "inner_bp_3",
+			Tool:   "edit_file",
+			Args:   editArgs,
+		})
+		if parked.OK || parked.ErrorCode != codeErrBreakerParked {
+			t.Fatalf("parked attempt 3: got OK=%v ErrorCode=%q msg=%q, want %q", parked.OK, parked.ErrorCode, parked.ErrorMessage, codeErrBreakerParked)
+		}
+		if parked.ErrorMessage == "" {
+			t.Fatal("parked attempt 3 omitted diagnostic output")
+		}
+		// Ordinary refusal (unknown tool) still reports rejected.
+		refused := localSess.execNestedTool(tripwireCtx(t), tripwireCtx(t), "outer_bp", "cell_bp", nil, NestedToolRequest{
+			CallID: "inner_refused",
+			Tool:   "no_such_tool",
+			Args:   json.RawMessage(`{}`),
+		})
+		if refused.OK || refused.ErrorCode != codeErrRejected {
+			t.Fatalf("ordinary refusal: got OK=%v ErrorCode=%q, want %q", refused.OK, refused.ErrorCode, codeErrRejected)
+		}
+	})
+
+	t.Run("ExecuteCell returns validation ToolError with compact .d.ts inline", func(t *testing.T) {
+		t.Parallel()
+		anthropicSess := newSession(t, withEnv(execenv.NewLocalExecutionEnvironment(dir)), withProfile(newAnthropicProfile("claude-test")))
+		var shellResp, readResp codemodewire.HostResponsePayload
+		pool := newTestCodeWorkerPoolStub(t, func(epoch uint64, evalFrame codemodewire.Frame, fr *codemodewire.FrameReader, send func(codemodewire.Frame) error) {
+			call := func(reqID, name string, args map[string]any) codemodewire.HostResponsePayload {
+				raw, _ := json.Marshal(map[string]any{"name": name, "args": args})
+				hc, _ := codemodewire.NewFrame(codemodewire.FrameHostCall, epoch, evalFrame.CellGen, reqID, codemodewire.HostCallPayload{
+					Method: "tool",
+					Args:   raw,
+				})
+				_ = send(hc)
+				rf, _ := fr.ReadFrame()
+				var hr codemodewire.HostResponsePayload
+				_ = codemodewire.DecodePayload(rf, &hr)
+				return hr
+			}
+			shellResp = call("hc_shell_val", "shell", map[string]any{"command": "echo hi", "bogus_timeout": 1000})
+			readResp = call("hc_read_val", "read_file", map[string]any{"path": "x.txt"})
+
+			done, _ := codemodewire.NewFrame(codemodewire.FrameCellDone, epoch, evalFrame.CellGen, evalFrame.ReqID, codemodewire.CellDonePayload{
+				OK: true,
+			})
+			_ = send(done)
+		})
+		defer pool.Close()
+
+		lease, err := pool.AcquireWithInit(context.Background(), "sess-val-dts", nil)
+		if err != nil {
+			t.Fatalf("Acquire: %v", err)
+		}
+		defer lease.Release()
+
+		host := anthropicSess.newCodeBridgeHost(context.Background(), "outer_val_cell", "cell_val_dts", nil)
+		_ = codemode.ExecuteCell(context.Background(), codemode.CellRequest{
+			CellID:      "cell_val_dts",
+			OuterCallID: "outer_val_cell",
+			CellGen:     1,
+			Code:        "return 1",
+			Lease:       lease,
+			Host:        host,
+			Catalog:     anthropicSess.buildCodeCatalog(),
+		})
+
+		if shellResp.OK || shellResp.Error == nil {
+			t.Fatalf("shellResp = %+v, want error", shellResp)
+		}
+		if shellResp.Error.Code != codeErrValidation {
+			t.Fatalf("shellResp.Error.Code = %q, want %q (msg=%q)", shellResp.Error.Code, codeErrValidation, shellResp.Error.Message)
+		}
+		if !strings.Contains(shellResp.Error.Message, "declare function shell(") {
+			t.Fatalf("shellResp.Error.Message missing inline .d.ts signature:\n%s", shellResp.Error.Message)
+		}
+
+		if readResp.OK || readResp.Error == nil {
+			t.Fatalf("readResp = %+v, want error", readResp)
+		}
+		if readResp.Error.Code != codeErrValidation {
+			t.Fatalf("readResp.Error.Code = %q, want %q (msg=%q)", readResp.Error.Code, codeErrValidation, readResp.Error.Message)
+		}
+		if !strings.Contains(readResp.Error.Message, "declare function read_file(") ||
+			!strings.Contains(readResp.Error.Message, "file_path: string") {
+			t.Fatalf("readResp.Error.Message missing inline .d.ts signature with file_path:\n%s", readResp.Error.Message)
+		}
+
+		// Wire-renamed OpenAI session (shell -> exec_command) also resolves canonical name for inline .d.ts.
+		var renamedResp codemodewire.HostResponsePayload
+		pool2 := newTestCodeWorkerPoolStub(t, func(epoch uint64, evalFrame codemodewire.Frame, fr *codemodewire.FrameReader, send func(codemodewire.Frame) error) {
+			raw, _ := json.Marshal(map[string]any{"name": "shell", "args": map[string]any{"command": "echo hi", "bogus_timeout": 1000}})
+			hc, _ := codemodewire.NewFrame(codemodewire.FrameHostCall, epoch, evalFrame.CellGen, "hc_renamed_val", codemodewire.HostCallPayload{
+				Method: "tool",
+				Args:   raw,
+			})
+			_ = send(hc)
+			rf, _ := fr.ReadFrame()
+			_ = codemodewire.DecodePayload(rf, &renamedResp)
+			done, _ := codemodewire.NewFrame(codemodewire.FrameCellDone, epoch, evalFrame.CellGen, evalFrame.ReqID, codemodewire.CellDonePayload{OK: true})
+			_ = send(done)
+		})
+		defer pool2.Close()
+		lease2, err := pool2.AcquireWithInit(context.Background(), "sess-val-dts-renamed", nil)
+		if err != nil {
+			t.Fatalf("Acquire renamed: %v", err)
+		}
+		defer lease2.Release()
+		host2 := sess.newCodeBridgeHost(context.Background(), "outer_val_renamed", "cell_val_renamed", nil)
+		_ = codemode.ExecuteCell(context.Background(), codemode.CellRequest{
+			CellID:      "cell_val_renamed",
+			OuterCallID: "outer_val_renamed",
+			CellGen:     1,
+			Code:        "return 1",
+			Lease:       lease2,
+			Host:        host2,
+			Catalog:     sess.buildCodeCatalog(),
+		})
+		if renamedResp.OK || renamedResp.Error == nil || renamedResp.Error.Code != codeErrValidation {
+			t.Fatalf("renamedResp = %+v, want validation error", renamedResp)
+		}
+		if !strings.Contains(renamedResp.Error.Message, "declare function exec_command(") {
+			t.Fatalf("renamedResp.Error.Message missing wire-renamed .d.ts signature:\n%s", renamedResp.Error.Message)
+		}
+	})
+}
+
+func TestNestedShellTimeoutExtendsDefaultCellTimeout(t *testing.T) {
+	dir := t.TempDir()
+	sess, err := NewSession(llm.NewClient(), NewOpenAIProfile("gpt-5.2"), execenv.NewLocalExecutionEnvironment(dir), SessionConfig{
+		StateDir: t.TempDir(),
+		CodeMode: true,
+		testOnly: testConfig{skipGitSnapshot: true, noSyncJobStore: true},
+	})
+	if err != nil {
+		t.Fatalf("NewSession: %v", err)
+	}
+	defer sess.Close()
+
+	var extended time.Duration
+	out := sess.execNestedTool(context.Background(), context.Background(), "outer-ext", "cell-ext", nil, NestedToolRequest{
+		CallID: "inner-ext",
+		Tool:   "shell",
+		Args:   json.RawMessage(`{"command":"printf ok","intent":"verify nested timeout extension","timeout_ms":180000}`),
+		ExtendTimeout: func(minRemaining time.Duration) {
+			extended = minRemaining
+		},
+	})
+	if !out.OK {
+		t.Fatalf("execNestedTool failed: code=%q err=%q", out.ErrorCode, out.ErrorMessage)
+	}
+	want := 190 * time.Second
+	if extended != want {
+		t.Fatalf("ExtendTimeout called with %v, want %v", extended, want)
+	}
+}

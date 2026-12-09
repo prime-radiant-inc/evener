@@ -246,6 +246,21 @@ func unavailableToolNames(profileDefs, actualDefs []llm.ToolDefinition) []string
 	return missing
 }
 
+func unavailableToolNamesWithCallable(profileDefs, actualDefs []llm.ToolDefinition, callable map[string]bool, nameMap map[string]string) []string {
+	actual := toolNameSetFromDefinitions(actualDefs)
+	missing := make([]string, 0)
+	for _, td := range profileDefs {
+		if td.Name == "" || actual[td.Name] {
+			continue
+		}
+		if callable[canonicalToolName(td.Name, nameMap)] {
+			continue
+		}
+		missing = append(missing, td.Name)
+	}
+	return missing
+}
+
 func summarizeTaskPrompt(prompt string) string {
 	return boundedFirstSentence(prompt, "(no description)", 120)
 }

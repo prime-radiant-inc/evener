@@ -746,6 +746,33 @@ func (w *WorkspaceStore) loadGenerationWithBlobs(genID string) ([]byte, []string
 	return rec.snapshotBytes(), append([]string(nil), rec.BlobHashes...), nil
 }
 
+// GenerationHasBindings reports whether the stored generation genID carries at
+// least one persisted binding or blob (as opposed to an empty initial snapshot).
+// ok is false when genID cannot be loaded.
+func (w *WorkspaceStore) GenerationHasBindings(genID string) (hasBindings bool, ok bool) {
+	snap, blobs, err := w.loadGenerationWithBlobs(genID)
+	if err != nil {
+		return false, false
+	}
+	if len(blobs) > 0 {
+		return true, true
+	}
+	trimmed := bytes.TrimSpace(snap)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("{}")) {
+		return false, true
+	}
+	var envelope map[string]json.RawMessage
+	if err := json.Unmarshal(trimmed, &envelope); err == nil {
+		if rawBindings, exists := envelope["bindings"]; exists {
+			var bindings []json.RawMessage
+			if err := json.Unmarshal(rawBindings, &bindings); err == nil {
+				return len(bindings) > 0, true
+			}
+		}
+	}
+	return true, true
+}
+
 // LoadHead reads the durable head.json and its referenced generation snapshot.
 // An absent head.json (empty workspace) returns ("", nil, nil), distinct from
 // ErrPrunedGeneration when head.json names a missing generation file.

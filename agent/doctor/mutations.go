@@ -52,6 +52,7 @@ type MutationRecordView struct {
 	Method           string `json:"method"`
 	OperationState   string `json:"operation_state"`
 	ExecutionState   string `json:"execution_state"`
+	ProjectionState  string `json:"projection_state"`
 	StableTurnID     string `json:"stable_turn_id,omitempty"`
 	RejectionCode    int    `json:"rejection_code,omitempty"`
 	RejectionMessage string `json:"rejection_message,omitempty"`
@@ -113,6 +114,7 @@ func Mutations(stateBase, selector string) (MutationReport, error) {
 			Method:           record.Method,
 			OperationState:   record.OperationState,
 			ExecutionState:   record.ExecutionState,
+			ProjectionState:  record.ProjectionState,
 			StableTurnID:     record.StableTurnID,
 		}
 		if record.Rejection != nil {

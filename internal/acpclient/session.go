@@ -88,7 +88,10 @@ func rpcError(err error, fallback string) error {
 // place it in its own process group. The context bounds negotiation only.
 // initialConfig carries the config option values a new session should start
 // with; the harness ignores values it does not know.
-func Open(ctx context.Context, cmd *exec.Cmd, cwd, resumeID string, observer Observer, initialConfig ...acp.InitialSessionConfigOption) (*Session, error) {
+func Open(ctx context.Context, cmd *exec.Cmd, cwd, resumeID string, mcpServers []acp.McpServer, observer Observer, initialConfig ...acp.InitialSessionConfigOption) (*Session, error) {
+	if mcpServers == nil {
+		mcpServers = []acp.McpServer{}
+	}
 	s, err := startHarness(ctx, cmd, cwd, resumeID, observer, true)
 	if err != nil {
 		return nil, err
@@ -96,7 +99,7 @@ func Open(ctx context.Context, cmd *exec.Cmd, cwd, resumeID string, observer Obs
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 	stopTimeout := context.AfterFunc(ctx, s.shutdown)
-	err = s.bind(ctx, cwd, resumeID, initialConfig)
+	err = s.bind(ctx, cwd, resumeID, mcpServers, initialConfig)
 	if !stopTimeout() || err != nil {
 		closeErr := s.Close()
 		ctxErr := ctx.Err()
@@ -184,7 +187,7 @@ func connectHarness(cmd *exec.Cmd, client acp.Client, input io.Writer) (conn *ac
 	return conn, output, childOut, nil
 }
 
-func (s *Session) bind(ctx context.Context, cwd, resumeID string, initialConfig []acp.InitialSessionConfigOption) error {
+func (s *Session) bind(ctx context.Context, cwd, resumeID string, mcpServers []acp.McpServer, initialConfig []acp.InitialSessionConfigOption) error {
 	init, err := s.initialize(ctx)
 	if err != nil {
 		return err
@@ -193,13 +196,13 @@ func (s *Session) bind(ctx context.Context, cwd, resumeID string, initialConfig 
 		if init.AgentCapabilities.SessionCapabilities.Resume == nil {
 			return errors.New("harness cannot resume ACP sessions")
 		}
-		_, err = s.conn.ResumeSession(ctx, acp.ResumeSessionRequest{SessionId: acp.SessionId(resumeID), Cwd: cwd})
+		_, err = s.conn.ResumeSession(ctx, acp.ResumeSessionRequest{SessionId: acp.SessionId(resumeID), Cwd: cwd, McpServers: mcpServers})
 		if err != nil {
 			return rpcError(err, "ACP resume failed")
 		}
 		return nil
 	}
-	r, err := s.conn.NewSession(ctx, acp.NewSessionRequest{Cwd: cwd, McpServers: []acp.McpServer{}, ConfigOptions: initialConfig})
+	r, err := s.conn.NewSession(ctx, acp.NewSessionRequest{Cwd: cwd, McpServers: mcpServers, ConfigOptions: initialConfig})
 	if err != nil || r.SessionId == "" {
 		return rpcError(err, "ACP new session failed")
 	}

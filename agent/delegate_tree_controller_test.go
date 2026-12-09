@@ -482,7 +482,7 @@ var delegateControllerDormancyExpectedInventory = map[delegateControllerDormancy
 	{filename: "session_tools.go", function: "abortDelegateToolCallDeliveryCommits", kind: "delivery commit method", symbol: "Complete"}:                                               1,
 	{filename: "session_tools.go", function: "(*Session).abortDelegateDeliveryCommits", kind: "delivery commit method", symbol: "Complete"}:                                            1,
 	{filename: "session_tools.go", function: "(*Session).queueDelegateDeliveryCommit", kind: "delivery commit method", symbol: "Complete"}:                                             1,
-	{filename: "session_tools.go", function: "(*Session).execTool", kind: "lifecycle method", symbol: "BeginTool"}:                                                                     1,
+	{filename: "session_tools.go", function: "(*Session).admitToolExecution", kind: "lifecycle method", symbol: "BeginTool"}:                                                           1,
 	{filename: "delegate_tree_finish.go", function: "(*delegateTreeController).BeginSettlement", kind: "lifecycle method", symbol: "BeginFinalization"}:                                1,
 	{filename: "subagents.go", function: "(*subagent).run", kind: "lifecycle method", symbol: "BeginRunFinalization"}:                                                                  1,
 	{filename: "subagents.go", function: "(*subagent).run", kind: "lifecycle method", symbol: "CompleteSettlement"}:                                                                    1,

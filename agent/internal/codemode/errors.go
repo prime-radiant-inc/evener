@@ -10,6 +10,12 @@ import (
 	"primeradiant.com/evener/agent/codemodewire"
 )
 
+const (
+	// MaxValidationDTSChars bounds inline .d.ts signatures appended to tool
+	// validation errors so error messages stay compact and self-correcting.
+	MaxValidationDTSChars = 2048
+)
+
 // CellErrorContext supplies cell metadata for FormatCellError self-correcting
 // diagnostics.
 type CellErrorContext struct {
@@ -35,11 +41,11 @@ func FormatCellError(ctx CellErrorContext) string {
 	lineNum := extractCellErrorLine(ctx.ErrorMessage)
 	ambientHint := ""
 	if isAmbientNodeOrImportError(ctx.ErrorCode, ctx.ErrorMessage, ctx.Code) {
-		ambientHint = "Hint: this sandbox has no Node/FS/network globals or ES module imports; use plain ES2020 JavaScript and persistent workspace bindings (store/load) instead."
+		ambientHint = "Hint: this sandbox has no Node/FS/network globals or ES module imports; use tools.* (e.g. tools.write_file({file_path, content}) directly without Buffer/base64, or tools.list()/tools.search()) and artifacts.* instead."
 	} else if isTemplateLiteralEscapeError(ctx.ErrorMessage, ctx.Code, lineNum) {
-		ambientHint = `Hint: JS template literals evaluate ${...}, unescape \n/\x00/\0, and break on unescaped backticks. When embedding source text, use String.raw` + "`...`" + ` (escaping only backticks and ${) or Array.join("\n") with plain strings.`
+		ambientHint = `Hint: JS template literals evaluate ${...}, unescape \n/\x00/\0, and break on unescaped backticks. When embedding source text, use String.raw` + "`...`" + ` (escaping only backticks and ${), Array.join("\n") with plain strings, or tools.edit_file on smaller hunks.`
 	} else if ctx.ErrorCode == "timeout" {
-		ambientHint = "Hint: pass a larger timeout_ms on run_code (up to 1800000 ms), or split long computation across cells using persistent workspace bindings."
+		ambientHint = `Hint: pass a larger timeout_ms on run_code (up to 1800000 ms), or launch long builds/tests with tools.shell({ command, mode: "background", intent }) and track the returned job_id.`
 	}
 
 	var sections []string
@@ -180,4 +186,40 @@ func formatLimitDiagnostics(ctx CellErrorContext) string {
 		parts = append(parts, "cancelled_in_flight=["+strings.Join(sorted, ", ")+"]")
 	}
 	return "[limit_diagnostics] " + strings.Join(parts, " ")
+}
+
+// EnrichUnknownToolError appends up to 3 BM25 catalog matches and a
+// tools.describe("<top>") hint for an unknown tools.<name> call.
+func EnrichUnknownToolError(catalog *Catalog, requestedName, baseMsg string) (string, []string) {
+	if catalog == nil || strings.TrimSpace(requestedName) == "" {
+		return baseMsg, nil
+	}
+	matches := catalog.Search(requestedName, 3, "")
+	if len(matches) == 0 {
+		return baseMsg, nil
+	}
+	names := make([]string, len(matches))
+	for i, m := range matches {
+		names[i] = m.Name
+	}
+	enriched := fmt.Sprintf("%s\nClosest tools: %s. Inspect schema with tools.describe(%q).",
+		strings.TrimSpace(baseMsg), strings.Join(names, ", "), names[0])
+	return enriched, names
+}
+
+// EnrichValidationToolError appends the compact .d.ts signature for toolName
+// inline onto a validation ToolError so the caller sees exact required fields.
+func EnrichValidationToolError(catalog *Catalog, toolName, baseMsg string) (string, string) {
+	if catalog == nil || strings.TrimSpace(toolName) == "" {
+		return baseMsg, ""
+	}
+	dts, err := catalog.Describe(toolName)
+	if err != nil || dts == "" {
+		return baseMsg, ""
+	}
+	if len(dts) > MaxValidationDTSChars {
+		dts = capDescribeUTF8(dts, MaxValidationDTSChars)
+	}
+	enriched := fmt.Sprintf("%s\nExpected signature:\n%s", strings.TrimSpace(baseMsg), dts)
+	return enriched, dts
 }

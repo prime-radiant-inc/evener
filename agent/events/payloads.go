@@ -415,6 +415,8 @@ type SandboxEscalationRequestedData struct {
 	Command       string `json:"command,omitempty"`
 	OutputSoFar   string `json:"output_so_far,omitempty"`
 	PartiallyRan  bool   `json:"partially_ran,omitempty"`
+	OuterCallID   string `json:"outer_call_id,omitempty"`
+	InnerCallID   string `json:"inner_call_id,omitempty"`
 }
 
 // SandboxEscalationResolvedData is the payload for an
@@ -1178,11 +1180,15 @@ type TurnStartedData struct {
 // CodeCallActivityData is the payload for an EventCodeCallActivity event. It
 // reports live activity inside a run_code cell.
 type CodeCallActivityData struct {
-	OuterCallID string `json:"outer_call_id,omitempty"`
-	CellID      string `json:"cell_id,omitempty"`
-	Kind        string `json:"kind"` // "phase" | "log"
-	Name        string `json:"name,omitempty"`
-	Intent      string `json:"intent,omitempty"`
-	Phase       string `json:"phase,omitempty"`
-	Status      string `json:"status,omitempty"` // "started" | "completed" | "error"
+	OuterCallID    string `json:"outer_call_id,omitempty"`
+	InnerCallID    string `json:"inner_call_id,omitempty"`
+	CellID         string `json:"cell_id,omitempty"`
+	Kind           string `json:"kind"` // "tool" | "phase" | "log"
+	Name           string `json:"name,omitempty"`
+	Intent         string `json:"intent,omitempty"`
+	Phase          string `json:"phase,omitempty"`
+	Status         string `json:"status,omitempty"` // "started" | "completed" | "error"
+	DurationMS     int64  `json:"duration_ms,omitempty"`
+	Error          string `json:"error,omitempty"`
+	LaunchedHandle string `json:"launched_handle,omitempty"`
 }

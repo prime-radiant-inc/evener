@@ -299,13 +299,13 @@ private struct OverviewPage: View {
                     if query.isActive { message("No matching saved links").accessibilityIdentifier("overview.search.empty") }
                     else { message("No saved links") }
                 } else {
-                    OverviewLinks(notes: scope.notes, links: links, writable: model.capabilities.sharedNotes)
+                    OverviewLinks(notes: scope.notes, links: links, writable: model.canEditSharedNotes)
                         .sessionMarkdownLinks(scope: scope)
                 }
             } else { threadStatus }
         case .notes:
             if let model = scope.thread.model {
-                OverviewNotes(notes: scope.notes, agentNote: model.agentNote, writable: model.capabilities.sharedNotes)
+                OverviewNotes(notes: scope.notes, agentNote: model.agentNote, writable: model.canEditSharedNotes)
                     .sessionMarkdownLinks(scope: scope)
                     .task { await scope.notes.retryKeptNote() }
             } else { threadStatus }

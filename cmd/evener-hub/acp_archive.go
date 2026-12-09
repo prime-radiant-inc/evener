@@ -46,6 +46,14 @@ func refuseACPArchiveMutation(entry hubcore.PastEntry) error {
 	return nil
 }
 
+// archiveSharedNotes is the shared advertisement key for a saved root's notes
+// surface: the root opted in to the MCP tools and the thread is not closed.
+// Every site that mints an archived capability set reads it from the thread's
+// own state rather than from a package default.
+func archiveSharedNotes(mcpToolsEnabled, closed bool) bool {
+	return mcpToolsEnabled && !closed
+}
+
 func archivedCapabilities(foreignOwner bool) appwire.ThreadCapabilities {
 	if foreignOwner {
 		return savedACPCapabilities()

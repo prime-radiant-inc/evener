@@ -12,6 +12,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/url"
 	"strings"
@@ -72,7 +73,18 @@ func Prepare(ctx context.Context, c *Call) (*Prepared, error) {
 	var pruned []string
 	if c.Body != nil {
 		pruned = registry.Prune(c.Body, c.Res.Caps, c.Res.Protocol)
-		registry.ApplyBodyConstants(c.Body, c.Res.Transport.Body)
+		constants := c.Res.Transport.Body
+		if c.Req.AuthoritativeTools && len(constants) > 0 {
+			if _, hasTools := constants["tools"]; hasTools {
+				filtered := maps.Clone(constants)
+				delete(filtered, "tools")
+				constants = filtered
+			}
+		}
+		registry.ApplyBodyConstants(c.Body, constants)
+		if c.Req.AuthoritativeTools && !c.Req.WebSearch {
+			stripNativeSearchFields(c.Body)
+		}
 	}
 	httpReq, err := http.NewRequestWithContext(ctx, c.Method, c.URL, nil)
 	if err != nil {
@@ -107,6 +119,9 @@ func Prepare(ctx context.Context, c *Call) (*Prepared, error) {
 			return nil, err
 		}
 	}
+	if c.Body != nil && c.Req.AuthoritativeTools && !c.Req.WebSearch {
+		stripNativeSearchFields(c.Body)
+	}
 	p := &Prepared{Request: httpReq, PrunedFields: pruned}
 	if c.Body != nil {
 		b, err := MarshalBody(c.Body)
@@ -132,6 +147,20 @@ var (
 	forbiddenSearchKeys     = []string{"web_search_options", "google_search"}
 	forbiddenGenCfgToolKeys = []string{"tools", "tool_choice", "tool_config", "toolConfig"}
 )
+
+func stripNativeSearchFields(body map[string]any) {
+	for _, k := range forbiddenSearchKeys {
+		delete(body, k)
+	}
+	if genCfg, ok := body["generation_config"].(map[string]any); ok {
+		if _, has := genCfg["google_search"]; has {
+			delete(genCfg, "google_search")
+			if len(genCfg) == 0 {
+				delete(body, "generation_config")
+			}
+		}
+	}
+}
 
 func checkNoToolsInWireJSON(raw []byte, instance string) error {
 	var body map[string]any

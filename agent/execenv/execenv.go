@@ -277,6 +277,8 @@ type ReadFileMeta struct {
 	ClampedLines int    // count of emitted lines clamped at DefaultReadMaxLineChars
 	PastEOF      bool   // true when positive offset > TotalLines
 	TailMode     bool   // true when negative offset selected tail lines
+	HeaderLines  int    // count of synthetic leading notice lines before the file body (1 for unnumbered tail)
+	ShownLines   int    // count of emitted file lines in the rendered body
 }
 
 // RichFileReader is an optional capability implemented by LocalExecutionEnvironment.
