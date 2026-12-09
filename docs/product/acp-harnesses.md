@@ -58,6 +58,8 @@ To start a conversation from the web or phone, open a new session, select the wo
 evener serve --acp-harness opencode --dir "$PWD" --addr 127.0.0.1:0
 ```
 
+When the selected harness advertises select-type config options, the web's New Session offers a Model row for the option in the `model` category and an Effort row for the one in the `thought_level` category. The chosen values ride the launch as the session's initial config options; the harness ignores any it does not know, and a harness without advertised options shows no rows. To pass the same values from a terminal, repeat `--acp-config-option <option id>=<value>`.
+
 ### Launch recipes and observed results
 
 Each ID below works with a single `[[harness]]` table and no `command` override. Run the setup commands yourself, in a terminal on the host. They do **not** belong in `args`.
@@ -71,6 +73,8 @@ Each ID below works with a single `[[harness]]` table and no `command` override.
 | `codex` | `codex-acp` ([`@agentclientprotocol/codex-acp`](https://github.com/agentclientprotocol/codex-acp/tree/5fa267a01c4a6eae1b26d3852ee2bab84bd37354), 2.12.1 with `@openai/codex` 0.172.0) | Set up the host account with `codex login`. The adapter also supports a preconfigured gateway; see the loopback check below. | Failed at new; Codex requested authentication. |
 
 All five versions negotiated ACP v1. The Evener transport distinguishes a vendor's authentication requirement from other startup failures without exposing vendor diagnostics. OpenCode, Pi, Claude, and Codex returned assistant text and `end_turn` through Evener against scripted loopback **providers**. These checks do not demonstrate paid inference or cold restoration.
+
+At the versions above, Claude and Codex advertise config options a session can start with (a model selector and a reasoning-effort selector among them); OpenCode and Antigravity advertise none. An adapter that is not installed cannot be checked: Pi's adapter was absent from the probe host, so its table row keeps only the executable facts.
 
 With `evener serve --acp-harness codex` and the adapter's `INITIAL_AGENT_MODE=read-only`, the loopback provider requested `touch ./marker.txt` in an empty workspace. `thread/read` exposed the vendor's permission options before the marker existed. The rejection had `optionId: "cancel"` and `kind: "reject_once"`. Passing that offer's ID to `evener/acp/permission/resolve` cleared the request; AppWire reported a failed command and an interrupted turn, and the marker remained absent. The [upstream shell-approval tests](https://github.com/agentclientprotocol/codex-acp/blob/5fa267a01c4a6eae1b26d3852ee2bab84bd37354/src/__tests__/integration/shell-approval.test.ts) also exercised **allow** using the upstream client; the Evener check exercised rejection only.
 
@@ -198,6 +202,8 @@ and Evener adds no second approval layer.
 ## Route and recover a thread
 
 In AppWire, ask the selected host for `evener/harnesses/list`. In `thread/start`, `source` names the host and `harness` names a profile on that host. For example, `{"source":"buildbox","harness":"pi","cwd":"/work/widget"}` requests Pi on buildbox. Clients select IDs, never arbitrary commands or environment values. A missing profile does not select native Evener or another host.
+
+`evener/harness/options` reports one harness's advertised options. The host answers from a cache pinned to the harness's current installation; a missing or stale cache is refreshed by starting the harness once and asking `session/options` — initialize and options only, so no session is created, no prompt is sent, and a sign-in requirement does not block the answer. A connection check and every fresh launch refresh the recorded options. An answer that cannot be recorded is still served.
 
 If the selected harness disappears, the web and phone keep your draft. Check the installation and `acp-harnesses.toml` on that host, then retry discovery. You can also choose Evener to start a native session, even if the optional ACP registry is malformed. A text-only draft with Evener already selected can start on the same host if the harness list fails to load. A draft with a different harness or an attachment still needs confirmation from the host.
 

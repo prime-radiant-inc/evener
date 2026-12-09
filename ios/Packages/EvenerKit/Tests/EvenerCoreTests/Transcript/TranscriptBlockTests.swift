@@ -51,14 +51,14 @@ private func parsed(_ rows: [TranscriptRow]) async -> [String: MarkdownContent] 
 
 @MainActor
 private func arrange(
-    _ turns: [TurnModel], opened: Set<String> = [], matchingFind: Set<String> = [],
+    _ turns: [TurnModel], opened: Set<String> = [], findDisclosures: [String: Bool] = [:],
     verbosity: TranscriptVerbosity = .tools, dividerTurnId: String? = nil, pending: PendingRows? = nil,
     warnings: [UnplacedWarning] = []
 ) async -> [TranscriptBlock] {
     let rows = sessionRows(turns, verbosity: verbosity)
     let replies = await parsed(rows)
     return TranscriptBlock.arrange(
-        rows: rows, opened: opened, matchingFind: matchingFind, verbosity: verbosity,
+        rows: rows, opened: opened, findDisclosures: findDisclosures, verbosity: verbosity,
         dividerTurnId: dividerTurnId, pending: pending, warnings: warnings, reply: { replies[$0] })
 }
 
@@ -546,7 +546,7 @@ private func shape(_ blocks: [TranscriptBlock]) -> [String] {
         #expect(group.block.searchText.isEmpty)
 
         let found = await arrange(
-            [makeTurn(calls)], matchingFind: [group.block.id], verbosity: .chat)
+            [makeTurn(calls)], findDisclosures: [group.block.id: true], verbosity: .chat)
 
         #expect(actionGroup(found)?.isOpen == true)
         #expect(stepBlocks(found).count == 3)

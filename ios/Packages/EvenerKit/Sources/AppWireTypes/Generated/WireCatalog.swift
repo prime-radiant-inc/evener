@@ -39,6 +39,7 @@ public enum WireProtocol {
         "evener/git/head",
         "evener/harness/action",
         "evener/harness/list",
+        "evener/harness/options",
         "evener/harnesses/list",
         "evener/instance/create",
         "evener/instance/edit",
@@ -491,6 +492,11 @@ extension WireMethod where Params == NoParams, Result == HarnessInventoryRespons
 extension WireMethod where Params == HarnessActionParams, Result == HarnessActionResponse {
     /// Starts an external harness operation on this host.
     public static var evenerHarnessAction: WireMethod<HarnessActionParams, HarnessActionResponse> { WireMethod<HarnessActionParams, HarnessActionResponse>("evener/harness/action") }
+}
+
+extension WireMethod where Params == HarnessOptionsParams, Result == HarnessOptionsResponse {
+    /// Lists the config option selectors one external harness advertises for new sessions.
+    public static var evenerHarnessOptions: WireMethod<HarnessOptionsParams, HarnessOptionsResponse> { WireMethod<HarnessOptionsParams, HarnessOptionsResponse>("evener/harness/options") }
 }
 
 extension WireMethod where Params == UpgradeParams, Result == UpgradeResponse {

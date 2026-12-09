@@ -876,6 +876,26 @@ final class TranscriptTests: EvenerUITestCase {
 
     // MARK: Find
 
+    func testTappingAFindMatchedCallFoldsItsOutputAndKeepsTheMatch() {
+        openRoundingConversation("tools")
+        let evidence = element("transcript.step.evidence")
+        XCTAssertFalse(evidence.exists)
+        tap("conversation.find")
+        type("rounding.test.ts", into: "find.field")
+        waitFor(evidence)
+        let passage = waitFor("find.passage")
+        let selected = passage.label
+        shot("find-matched-call-open")
+        tap("transcript.step")
+        waitUntilGone(evidence)
+        XCTAssertEqual(waitFor(passage).label, selected)
+        shot("find-matched-call-folded")
+        tap("find.done")
+        waitUntilGone(element("find.field"))
+        XCTAssertTrue(element("transcript.step").exists)
+        XCTAssertFalse(evidence.exists)
+    }
+
     func testSearchResultsLandOnEachOccurrenceInOlderToolOutput() {
         openLongConversation()
         tap("conversation.find")

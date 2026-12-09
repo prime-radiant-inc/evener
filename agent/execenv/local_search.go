@@ -899,21 +899,12 @@ func (e *LocalExecutionEnvironment) grepNativeSkippingStructured(ctx context.Con
 		admitDevice: singleFile,
 		rootPseudo:  grepRootIsPseudo(path),
 	}
-	// No masking concept off the sandboxed path: no-op skip.
+	// No masking concept off the sandboxed path: no-op skip. A named file's
+	// search is the file's own entry, so no directory of it is ever listed and
+	// the ignore set stays empty — the same empty set the old discovery pass
+	// built from a filesystem rooted at the file itself.
 	ignoreFS := fsys
 	ignoreRoot := path
-	if singleFile {
-		// Preserve the old single-file behavior: ignore rules are rooted at the
-		// file argument, which cannot contain a .gitignore tree of its own.
-		ignoreFS = grepAdmitFS{
-			FS:          cancelFS{ctx: ctx, fsys: boundedDirFS{FS: os.DirFS(filepath.Join(path, walkRoot)), budget: budget, ctx: ctx}},
-			root:        filepath.Join(path, walkRoot),
-			ctx:         ctx,
-			admitDevice: true,
-			rootPseudo:  grepRootIsPseudo(filepath.Join(path, walkRoot)),
-		}
-		ignoreRoot = filepath.Join(path, walkRoot)
-	}
 	walk := grepTreeWalk{
 		ctx:         ctx,
 		acc:         a,

@@ -541,7 +541,7 @@ func cmgpCheckForkSummarize(t *testing.T, ctx context.Context, token string, pro
 	if !strings.Contains(prompt, "User: ") || !strings.Contains(prompt, "Tool(shell) ERROR") || !strings.Contains(prompt, "System: keep "+token) || !strings.Contains(prompt, "...") {
 		t.Fatalf("fork prompt omitted a turn shape: %q", prompt)
 	}
-	if truncate("short", 10) != "short" || truncate("abcdef", 3) != "abc..." || stripCodeFence("```json\n{}\n```") != "{}" {
+	if truncate("short", 10) != "short" || truncate("abcdef", 3) != "abc..." || StripCodeFence("```json\n{}\n```") != "{}" {
 		t.Fatal("fork formatting helpers changed")
 	}
 }

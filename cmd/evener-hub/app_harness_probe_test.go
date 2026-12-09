@@ -19,6 +19,7 @@ import (
 
 	"primeradiant.com/evener/cmd/evener-hub/internal/hubcore"
 	"primeradiant.com/evener/envvars/userdirs"
+	"primeradiant.com/evener/internal/acpprofile"
 )
 
 func TestHarnessProbePeer(t *testing.T) {
@@ -67,7 +68,11 @@ func TestHarnessProbePeer(t *testing.T) {
 				time.Sleep(time.Minute)
 				os.Exit(6)
 			default:
-				result = `"result":{"sessionId":"fixture"}`
+				if os.Getenv("PROBE_ADVERTISE") == "1" {
+					result = `"result":{"sessionId":"fixture","configOptions":[{"type":"select","id":"model","name":"Model","category":"model","currentValue":"default","options":[{"value":"default","name":"Default"},{"value":"opus","name":"Opus"}]}]}`
+				} else {
+					result = `"result":{"sessionId":"fixture"}`
+				}
 			}
 		default:
 			os.Exit(5)
@@ -173,5 +178,45 @@ func TestHarnessProbe(t *testing.T) {
 				t.Fatalf("probe directory remains: %v", err)
 			}
 		})
+	}
+}
+
+// A successful connection check also refreshes the config options the
+// installation advertises, so New Session selectors appear without first
+// launching a session.
+func TestHarnessProbeRefreshesAdvertisedOptions(t *testing.T) {
+	dir := acpTestHost(t)
+	alias := filepath.Join(dir, "temp")
+	if err := os.Symlink(t.TempDir(), alias); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("TMPDIR", alias)
+	root, err := userdirs.DefaultStateRoot()
+	if err != nil {
+		t.Fatal(err)
+	}
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	config := fmt.Sprintf("[[harness]]\nid='probe'\ncommand=%q\nargs=['-test.run=^TestHarnessProbePeer$','--','harness-probe-peer']\nenv=['PROBE_TRACE','PROBE_MODE','PROBE_ADVERTISE']\n", exe)
+	if err := os.WriteFile(filepath.Join(root, "acp-harnesses.toml"), []byte(config), 0600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PROBE_TRACE", filepath.Join(dir, "trace"))
+	t.Setenv("PROBE_MODE", "opened")
+	t.Setenv("PROBE_ADVERTISE", "1")
+	cfg := hubcore.WebConfig{LaunchConfigRoot: t.TempDir()}
+	profile, err := lookupACPProfile("probe")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := probeResolvedHarness(t.Context(), cfg, profile); got != "opened" {
+		t.Fatal(got)
+	}
+	cached := acpprofile.AdvertisedOptionsFor(root, "probe", profile.Fingerprint())
+	if len(cached) != 1 || cached[0].ID != "model" || cached[0].Category != "model" ||
+		len(cached[0].Values) != 2 || cached[0].Values[1].Value != "opus" {
+		t.Fatalf("refreshed options: %+v", cached)
 	}
 }

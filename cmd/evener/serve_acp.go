@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	acp "github.com/coder/acp-go-sdk"
@@ -35,7 +36,7 @@ func validateACPLaunch(fs *flag.FlagSet) error {
 	var err error
 	fs.Visit(func(f *flag.Flag) {
 		switch f.Name {
-		case "acp-harness", "addr", "dir", "state-dir", "run-dir", "app-replay-size", "resume", "resume-last":
+		case "acp-harness", "acp-config-option", "addr", "dir", "state-dir", "run-dir", "app-replay-size", "resume", "resume-last":
 			return
 		default:
 			if f.Value.String() != f.DefValue && err == nil {
@@ -71,7 +72,27 @@ func evenerMCPServers(service *acpMCPService) ([]acp.McpServer, error) {
 	}}}, nil
 }
 
-func serveACP(ctx context.Context, cancel context.CancelFunc, deps serveDeps, profileID, resume, cwd, stateDir, runDir, addr string, replaySize int) (result error) {
+// initialConfigOptions parses repeated <option id>=<value> flag entries into
+// the session setup shape. The harness ignores option ids it does not know.
+func initialConfigOptions(entries []string) ([]acp.InitialSessionConfigOption, error) {
+	if len(entries) == 0 {
+		return nil, nil
+	}
+	out := make([]acp.InitialSessionConfigOption, 0, len(entries))
+	for _, entry := range entries {
+		id, value, ok := strings.Cut(entry, "=")
+		id, value = strings.TrimSpace(id), strings.TrimSpace(value)
+		if !ok || id == "" || value == "" {
+			return nil, fmt.Errorf("--acp-config-option needs <option id>=<value> (got %q)", entry)
+		}
+		out = append(out, acp.InitialSessionConfigOption{ValueId: &acp.InitialSessionConfigOptionValueId{
+			ConfigId: acp.SessionConfigId(id), Value: acp.SessionConfigValueId(value),
+		}})
+	}
+	return out, nil
+}
+
+func serveACP(ctx context.Context, cancel context.CancelFunc, deps serveDeps, profileID, resume, cwd, stateDir, runDir, addr string, replaySize int, configOptions []string) (result error) {
 	cwd, err := filepath.Abs(cwd)
 	if err != nil {
 		return err
@@ -166,16 +187,31 @@ func serveACP(ctx context.Context, cancel context.CancelFunc, deps serveDeps, pr
 			}
 		}
 		cmd := profile.NewCommand(ctx, cwd)
+		initial, err := initialConfigOptions(configOptions)
+		if err != nil {
+			return nil, err
+		}
 		startup, stop := context.WithTimeout(ctx, 45*time.Second)
 		defer stop()
-		session, err := acpclient.Open(startup, cmd, cwd, vendorID, servers, w)
-		if err == nil {
-			// The binding exists only once the vendor accepted session/new (or
-			// its supported resume); until then every tool call is a binding
-			// refusal.
-			surfaces.markCommitted()
+		child, err := acpclient.Open(startup, cmd, cwd, vendorID, servers, w, initial...)
+		if err != nil {
+			return nil, err
 		}
-		return session, err
+		// The binding exists only once the vendor accepted session/new (or
+		// its supported resume); until then every tool call is a binding
+		// refusal.
+		surfaces.markCommitted()
+		// An unconfigured fresh launch learns the default options this
+		// installation advertises; a launch carrying explicit overrides skips
+		// the cache refresh so overridden currentValues never replace defaults
+		// shown on the next New Session draft.
+		if resume == "" && len(initial) == 0 {
+			advertised := acpprofile.FromSessionConfigOptions(child.ConfigOptions())
+			if saveErr := acpprofile.SaveAdvertisedOptions(root, profile.ID, profile.Fingerprint(), advertised); saveErr != nil {
+				_, _ = fmt.Fprintln(deps.diagnosticOut(), "evener serve: could not record harness config options")
+			}
+		}
+		return child, nil
 	}
 	child, openErr := open()
 	if openErr != nil && resume == "" {

@@ -1228,30 +1228,34 @@ func readMarkdownPage(ctx context.Context, path, root, ref string, meta schema.S
 	}
 
 	renderOpt := renderOpts{meta: meta, fullResultFor: expandTurn}
+	var boundedExpansion bool
 	if expandTurn != nil {
 		renderOpt.fullResultFor = &expansionFirst
 		exact, err = transcriptExpansionJSONL(data, *expandTurn)
 		if err != nil {
 			return nil, err
 		}
-	}
-	content, rmeta := renderTranscript(data.Header, data.Entries, effectiveRange, renderOpt)
-	var expansion *transcriptTurnExpansion
-	var continuation *transcriptTurnContinuation
-	if expandTurn != nil {
 		if maxBytes == 0 {
 			maxBytes = defaultExpansionBytes
 		}
 		if offsetBytes > len(exact) {
 			return nil, fmt.Errorf("invalid_request: offset_bytes %d exceeds expanded turn length %d", offsetBytes, len(exact))
 		}
-		if offsetBytes > 0 || len(exact) > maxBytes {
-			boundedOpt := renderOpts{meta: meta}
-			boundedOpt.fullResultFor = &expansionFirst
-			boundedOpt.headTailEvidenceFor = &expansionFirst
-			content, rmeta = renderTranscript(data.Header, data.Entries, effectiveRange, boundedOpt)
-			rmeta.Truncated = true
+		// A page-wise expansion serves the expanded turn as head/tail evidence
+		// rather than its full body. Deciding here, before the render, keeps the
+		// page-wise shape to one render of the transcript.
+		boundedExpansion = offsetBytes > 0 || len(exact) > maxBytes
+		if boundedExpansion {
+			renderOpt.headTailEvidenceFor = &expansionFirst
 		}
+	}
+	content, rmeta := renderTranscriptForRead(data.Header, data.Entries, effectiveRange, renderOpt)
+	if boundedExpansion {
+		rmeta.Truncated = true
+	}
+	var expansion *transcriptTurnExpansion
+	var continuation *transcriptTurnContinuation
+	if expandTurn != nil {
 		end := min(offsetBytes+maxBytes, len(exact))
 		chunk := exact[offsetBytes:end]
 		expansion = &transcriptTurnExpansion{
@@ -1572,6 +1576,11 @@ var readRawLinesForRange = rawLinesForRange
 // holds. It is a seam so a test can prove the scan's count agrees with a full
 // decode of every line.
 var countPublicTranscriptEntries = countPublicTranscriptEntriesSkim
+
+// renderTranscriptForRead is the read path's renderer, held as a variable so a
+// test can count how many times one transcript read renders the entries.
+// Production always uses renderTranscript.
+var renderTranscriptForRead = renderTranscript
 
 // readRawEnvelope is the wire shape for bounded semantic transcript-v2 NDJSON.
 type readRawEnvelope struct {

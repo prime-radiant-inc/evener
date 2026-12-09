@@ -480,6 +480,7 @@ func TestHostAdminAllowListMatchesCatalog(t *testing.T) {
 		"evener/harnesses/list":        true, // discovery: the host's own harnesses
 		"evener/harness/list":          true,
 		"evener/harness/action":        true,
+		"evener/harness/options":       true, // discovery: one harness's advertised config options
 		"evener/host/request":          false,
 		// Private Manager input requires the caller's authenticated bridge
 		// binding and must never be available through the generic admin proxy.
@@ -1857,6 +1858,7 @@ func TestHostAdminMutationClassificationMatchesAllowList(t *testing.T) {
 		appwire.MethodEvenerProjectsRecent:       true,
 		appwire.MethodEvenerHarnessesList:        true,
 		appwire.MethodEvenerHarnessList:          true,
+		appwire.MethodEvenerHarnessOptions:       true,
 		appwire.MethodEvenerSpawnSlashCatalog:    true,
 		appwire.MethodEvenerGitHead:              true,
 		appwire.MethodModelList:                  true,
