@@ -104,6 +104,10 @@ var hostRequestMethods = map[string]struct{}{
 	MethodEvenerDirsCreate:        {},
 	MethodEvenerProjectsRecent:    {},
 	MethodEvenerHarnessesList:     {},
+	// evener/harness/options reports one registered harness's advertised
+	// config options; the spawn form asks the selected host, whose registry
+	// and installation the answer describes.
+	MethodEvenerHarnessOptions: {},
 	MethodEvenerSpawnSlashCatalog: {},
 	// evener/settings/skillDirs/get answers with the host's own home and
 	// user-config skill roots, which the Settings pane shows beside its

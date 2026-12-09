@@ -1567,3 +1567,114 @@ test("a staged file's blocked reason renders once, as the file notice", async ()
   await screen.findByTestId("spawn-file-unsupported");
   expect(screen.queryByTestId("spawn-start-reason")).toBeNull();
 });
+
+// An ACP harness that advertised select-type options offers Model and Effort
+// rows; the chosen values ride thread/start as initial config options.
+test("an ACP harness with advertised selectors starts with the chosen model and effort", async () => {
+  const user = setupUser();
+  const acp = {
+    id: "review-agent",
+    kind: "acp",
+    label: "Reviewer",
+    configOptions: [
+      {
+        id: "model",
+        label: "Model",
+        category: "model",
+        currentValue: "default",
+        values: [
+          { value: "default", label: "Default" },
+          { value: "opus", label: "Opus" },
+        ],
+      },
+      {
+        id: "effort",
+        label: "Effort",
+        category: "thought_level",
+        currentValue: "low",
+        values: [
+          { value: "low", label: "Low" },
+          { value: "high", label: "High" },
+        ],
+      },
+    ],
+  };
+  const cwd = "/tmp/review";
+  window.history.pushState({}, "", `/new?dir=${cwd}`);
+  const fake = readyClient((f) =>
+    f.on("evener/harnesses/list", () => ({
+      data: [{ id: "evener", kind: "evener", label: "Evener" }, acp],
+    })),
+  );
+  installCanvasStubs();
+  renderSpawn(fake);
+  await settled();
+  await user.click(screen.getByText("Advanced"));
+  await user.selectOptions(screen.getByLabelText("Harness"), acp.id);
+  const model = await screen.findByRole("combobox", { name: "Model" });
+  const effort = screen.getByRole("combobox", { name: "Effort" });
+  await user.selectOptions(model, "opus");
+  await user.selectOptions(effort, "high");
+  await fillPrompt(user, "review");
+  await user.click(screen.getByTestId("spawn-submit"));
+  await waitFor(() =>
+    expect(fake.calls.find((call) => call.method === "thread/start")?.params).toEqual({
+      cwd,
+      harness: acp.id,
+      input: [{ type: "text", text: "review" }],
+      configOptions: [
+        { configId: "model", value: "opus" },
+        { configId: "effort", value: "high" },
+      ],
+    }),
+  );
+});
+
+// A descriptor without cached options asks the host to probe the harness;
+// the harness's defaults stand in until the person picks something.
+test("a harness without cached options is probed on selection and starts with defaults", async () => {
+  const user = setupUser();
+  const acp = { id: "review-agent", kind: "acp", label: "Reviewer" };
+  const cwd = "/tmp/review";
+  window.history.pushState({}, "", `/new?dir=${cwd}`);
+  const fake = readyClient((f) => {
+    f.on("evener/harnesses/list", () => ({
+      data: [{ id: "evener", kind: "evener", label: "Evener" }, acp],
+    }));
+    f.on("evener/harness/options", () => ({
+      options: [
+        {
+          id: "model",
+          label: "Model",
+          category: "model",
+          currentValue: "default",
+          values: [
+            { value: "default", label: "Default" },
+            { value: "opus", label: "Opus" },
+          ],
+        },
+      ],
+    }));
+  });
+  installCanvasStubs();
+  renderSpawn(fake);
+  await settled();
+  await user.click(screen.getByText("Advanced"));
+  await user.selectOptions(screen.getByLabelText("Harness"), acp.id);
+  const model = await screen.findByRole("combobox", { name: "Model" });
+  expect(screen.queryByRole("combobox", { name: "Effort" })).toBeNull();
+  expect(fake.calls.find((call) => call.method === "evener/harness/options")?.params).toEqual({
+    harness: acp.id,
+  });
+  expect((model as HTMLSelectElement).value).toBe("default");
+  await fillPrompt(user, "review");
+  await user.click(screen.getByTestId("spawn-submit"));
+  await waitFor(() =>
+    expect(fake.calls.find((call) => call.method === "thread/start")?.params).toEqual({
+      cwd,
+      harness: acp.id,
+      input: [{ type: "text", text: "review" }],
+      configOptions: [{ configId: "model", value: "default" }],
+    }),
+  );
+});

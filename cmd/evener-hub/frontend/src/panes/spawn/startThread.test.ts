@@ -241,6 +241,32 @@ test("passes the direct optional fields (harness/model/provider/effort/overrides
   });
 });
 
+// ACP harness config option choices ride thread/start as configOptions.
+test("passes harness config option choices through", async () => {
+  const fake = new FakeClient("ready");
+  fake.on("thread/start", () => startResponse("local:r"));
+
+  await startThread(fake, {
+    cwd: "/tmp/p",
+    prompt: "go",
+    harness: "claude",
+    harnessConfigOptions: [
+      { configId: "model", value: "opus" },
+      { configId: "effort", value: "high" },
+    ],
+  });
+
+  expect(fake.calls[0]?.params).toEqual({
+    cwd: "/tmp/p",
+    input: [{ type: "text", text: "go" }],
+    harness: "claude",
+    configOptions: [
+      { configId: "model", value: "opus" },
+      { configId: "effort", value: "high" },
+    ],
+  });
+});
+
 // Component 06b: the host picker threads an explicit launch source. A LOCAL
 // choice stays off the wire entirely so the single-host request is
 // byte-identical to what it was before the picker existed.

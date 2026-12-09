@@ -4,7 +4,13 @@
 // directory picker commits once, so browsing does not churn
 // directory-dependent configuration.
 
-import type { HarnessDescriptor, LaunchConfigLayer, LaunchOption, ModelListResponse } from "@evener/appwire-client";
+import type {
+  HarnessConfigOption,
+  HarnessDescriptor,
+  LaunchConfigLayer,
+  LaunchOption,
+  ModelListResponse,
+} from "@evener/appwire-client";
 import {
   type AdvancedValues,
   attachmentMarkerKey,
@@ -256,6 +262,16 @@ function splitDirectoryPath(path: string): [string, string] | null {
   return [path.slice(0, slash + 1), path.slice(slash + 1)];
 }
 
+// The harness's offered values, with its current value kept selectable even
+// when the list omits it, so the row never shows a blank face.
+function acpSelectValues(option: HarnessConfigOption) {
+  const values = (option.values ?? []).map((value) => ({ value: value.value, label: value.label }));
+  if (option.currentValue && !values.some((value) => value.value === option.currentValue)) {
+    values.unshift({ value: option.currentValue, label: option.currentValue });
+  }
+  return values;
+}
+
 function pluginCountSummary(enabledCount: number, totalCount: number): string {
   if (enabledCount === 0 || totalCount === 0) return "None";
   if (enabledCount === totalCount) return `${enabledCount} enabled`;
@@ -436,6 +452,22 @@ function SpawnForm({
   // A custom ID is opaque until this host describes it. Only legacy and
   // native runtimes take Evener launch settings; ACP takes plain text.
   const nativeSettings = selectedHarness ? selectedHarness.kind !== "acp" : harnessUsesEvenerModels(harness, []);
+  const [acpConfigOptions, setAcpConfigOptions] = useState<HarnessConfigOption[]>([]);
+  // Chosen values keyed by the harness's own option id; an untouched row
+  // submits the value the harness reported as current.
+  const [harnessOptionChoices, setHarnessOptionChoices] = useState<Record<string, string>>({});
+  const acpModelOption = acpConfigOptions.find((option) => option.category === "model");
+  const acpEffortOption = acpConfigOptions.find((option) => option.category === "thought_level");
+  const harnessConfigChoices =
+    selectedHarness && selectedHarness.kind === "acp"
+      ? [acpModelOption, acpEffortOption]
+          .flatMap((option) =>
+            option
+              ? [{ configId: option.id, value: harnessOptionChoices[option.id] ?? option.currentValue ?? "" }]
+              : [],
+          )
+          .filter((choice) => choice.value !== "")
+      : [];
   const providerSetup = useProviderSetup(submittedSource, nativeSettings);
   // The generation of the attempt whose dialog is mounted, or null. It is the
   // attempt's generation rather than a bare flag so a revocation can close
@@ -1726,6 +1758,36 @@ function SpawnForm({
     };
   }, [client, submittedSource, setPluginSelection, setKnownSelectionIssues, catalogRetryRevision]);
 
+  // ACP harness selectors: the descriptor carries options the host already
+  // probed; a cold cache asks the host for one probe on selection. A harness
+  // without advertised options - or one whose probe cannot run - shows no
+  // selectors, and the launch never depends on them.
+  useEffect(() => {
+    setAcpConfigOptions([]);
+    setHarnessOptionChoices({});
+    const selected =
+      harnessesHostSettled === submittedSource
+        ? harnesses.find((candidate) => candidate.id === (harness || "evener"))
+        : undefined;
+    if (selected?.kind !== "acp") return;
+    if (selected.configOptions?.length) {
+      setAcpConfigOptions(selected.configOptions);
+      return;
+    }
+    let active = true;
+    void hostRequest(client, submittedSource, "evener/harness/options", { harness: selected.id }).then(
+      (r) => {
+        if (active) setAcpConfigOptions(r.options ?? []);
+      },
+      () => {
+        if (active) setAcpConfigOptions([]);
+      },
+    );
+    return () => {
+      active = false;
+    };
+  }, [client, submittedSource, harness, harnesses, harnessesHostSettled]);
+
   // biome-ignore lint/correctness/useExhaustiveDependencies: entering a draft or retrying refreshes its native schema along with the harness catalog
   useEffect(() => {
     if (!nativeSettings) return;
@@ -2528,6 +2590,7 @@ function SpawnForm({
       cwd,
       harness: harness || undefined,
       source: submittedSource,
+      ...(harnessConfigChoices.length > 0 && { harnessConfigOptions: harnessConfigChoices }),
       // A matched builtin is consumed: its invocation text is stripped so the
       // session starts dormant/configured rather than with a literal slash
       // line as its first turn. Anything else spawns verbatim.
@@ -3047,7 +3110,7 @@ function SpawnForm({
                    wherever it happens, so it is the same component
                    (ModelSwitchTrigger) and the same StatusRow quiet-effort
                    recipe rather than a bespoke boxed variant below the card. */
-                nativeSettings && (
+                nativeSettings ? (
                   <div className={CLASS.leading}>
                     <AttachControl inputRef={fileInputRef} testId="spawn-attach" />
                     {/* The label follows the same rules the old desktop field's
@@ -3091,6 +3154,39 @@ function SpawnForm({
                       offerNone
                     />
                   </div>
+                ) : (
+                  (acpModelOption || acpEffortOption) && (
+                    <div className={CLASS.leading}>
+                      {acpModelOption && (
+                        <Select
+                          ariaLabel="Model"
+                          data-testid="spawn-acp-model"
+                          value={harnessOptionChoices[acpModelOption.id] ?? acpModelOption.currentValue ?? ""}
+                          onChange={(event) =>
+                            setHarnessOptionChoices((choices) => ({
+                              ...choices,
+                              [acpModelOption.id]: event.target.value,
+                            }))
+                          }
+                          options={acpSelectValues(acpModelOption)}
+                        />
+                      )}
+                      {acpEffortOption && (
+                        <Select
+                          ariaLabel="Effort"
+                          data-testid="spawn-acp-effort"
+                          value={harnessOptionChoices[acpEffortOption.id] ?? acpEffortOption.currentValue ?? ""}
+                          onChange={(event) =>
+                            setHarnessOptionChoices((choices) => ({
+                              ...choices,
+                              [acpEffortOption.id]: event.target.value,
+                            }))
+                          }
+                          options={acpSelectValues(acpEffortOption)}
+                        />
+                      )}
+                    </div>
+                  )
                 )
               }
               actions={
