@@ -192,7 +192,7 @@ func decodeArtifactArgs(data []byte) (artifactWireArgs, error) {
 // BridgeArtifactRequest describes one artifacts.* host RPC.
 type BridgeArtifactRequest struct {
 	CallID       string
-	Op           string // "stat" | "read" | "lines" | "search"
+	Op           string // "stat" | "read" | "lines" | "search" | "list" | "last"
 	Ref          string
 	OffsetBytes  int64
 	MaxBytes     int

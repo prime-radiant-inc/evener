@@ -30,6 +30,8 @@ var (
 	cellLinePattern        = regexp.MustCompile(`(?:\(cell:|<eval>:|<input>:|\bline\s+)(\d+)`)
 	ambientNodeGlobalRegex = regexp.MustCompile(`ReferenceError:[^\n]*\b(fs|require|process|fetch|Buffer|__dirname|__filename)\b`)
 	importSyntaxErrorRegex = regexp.MustCompile(`(?:SyntaxError:[^\n]*\b(?:import|export)\b|cannot use import statement|module import)`)
+	rawShellArgRegex       = regexp.MustCompile(`^(?:--[A-Za-z0-9]|-[A-Za-z0-9]|\.\.?/|[A-Za-z0-9/~_'"])`)
+	rawShellHeredocRegex   = regexp.MustCompile(`^[A-Za-z/][A-Za-z0-9_/-]*(?:\s+[^"'` + "`" + `(){}\[\]=,;:\n]+)?\s+<<-?(?:'EOF'|"EOF"|EOF)`)
 )
 
 // FormatCellError enriches a failed cell's error message with an original-code
@@ -40,11 +42,15 @@ func FormatCellError(ctx CellErrorContext) string {
 	base := strings.TrimRight(ctx.ErrorMessage, "\r\n")
 	lineNum := extractCellErrorLine(ctx.ErrorMessage)
 	ambientHint := ""
-	if isAmbientNodeOrImportError(ctx.ErrorCode, ctx.ErrorMessage, ctx.Code) {
+	templateEscape := isTemplateLiteralEscapeError(ctx.ErrorMessage, ctx.Code, lineNum)
+	switch {
+	case ctx.ErrorCode == codemodewire.ErrCodeSyntax && isRawShellOrPythonPasteError(ctx.Code):
+		ambientHint = `Hint: run_code executes JavaScript (ES2020), not shell or Python; run shell or Python commands via: const r = await tools.shell({ command: "...", intent: "..." }); return r.output;`
+	case isAmbientNodeOrImportError(ctx.ErrorCode, ctx.ErrorMessage, ctx.Code):
 		ambientHint = "Hint: this sandbox has no Node/FS/network globals or ES module imports; use tools.* (e.g. tools.write_file({file_path, content}) directly without Buffer/base64, or tools.list()/tools.search()) and artifacts.* instead."
-	} else if isTemplateLiteralEscapeError(ctx.ErrorMessage, ctx.Code, lineNum) {
+	case templateEscape:
 		ambientHint = `Hint: JS template literals evaluate ${...}, unescape \n/\x00/\0, and break on unescaped backticks. When embedding source text, use String.raw` + "`...`" + ` (escaping only backticks and ${), Array.join("\n") with plain strings, or tools.edit_file on smaller hunks.`
-	} else if ctx.ErrorCode == "timeout" {
+	case ctx.ErrorCode == "timeout":
 		ambientHint = `Hint: pass a larger timeout_ms on run_code (up to 1800000 ms), or launch long builds/tests with tools.shell({ command, mode: "background", intent }) and track the returned job_id.`
 	}
 
@@ -111,6 +117,37 @@ func renderSourceExcerpt(code string, failLine int) string {
 		fmt.Fprintf(&b, "%s%*d | %s", prefix, width, ln, lines[ln-1])
 	}
 	return b.String()
+}
+
+func isRawShellOrPythonPasteError(code string) bool {
+	trimmed := strings.TrimSpace(code)
+	if trimmed == "" {
+		return false
+	}
+	firstLine, _, hasNL := strings.Cut(trimmed, "\n")
+	firstLine = strings.TrimSpace(firstLine)
+	if strings.HasPrefix(firstLine, "#!/") {
+		return true
+	}
+	for _, jsPrefix := range []string{"const ", "let ", "var ", "return ", "await ", "function ", "async ", "import ", "export ", "(", "{", "[", "//", "/*"} {
+		if strings.HasPrefix(firstLine, jsPrefix) {
+			return false
+		}
+	}
+	fields := strings.Fields(firstLine)
+	if len(fields) >= 2 {
+		switch fields[0] {
+		case "python3", "python", "bash", "pytest", "cargo":
+			if rawShellArgRegex.MatchString(fields[1]) {
+				return true
+			}
+		case "sh":
+			return fields[1] == "-c"
+		case "go":
+			return fields[1] == "test"
+		}
+	}
+	return hasNL && rawShellHeredocRegex.MatchString(firstLine)
 }
 
 func isAmbientNodeOrImportError(errCode, errMsg, code string) bool {

@@ -85,6 +85,71 @@ func TestFormatCellError_SourceExcerptAndHints(t *testing.T) {
 		}
 	})
 
+	t.Run("raw shell or Python pastes get tools.shell hint instead of ES module import hint", func(t *testing.T) {
+		t.Parallel()
+		cases := []struct {
+			name string
+			code string
+		}{
+			{"python_heredoc", "python3 - <<'EOF'\nimport numpy as np\nprint(np.zeros(2))\nEOF"},
+			{"shebang", "#!/usr/bin/env python3\nimport sys\nprint(sys.version)"},
+			{"bash_cmd", "bash -lc 'echo ok'"},
+			{"pytest_cmd", "pytest -q tests/"},
+			{"cargo_cmd", "cargo test --workspace"},
+			{"go_test_cmd", "go test ./..."},
+			{"bare_heredoc", "cat <<EOF\nimport foo\nEOF"},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				got := FormatCellError(CellErrorContext{
+					Code:         tc.code,
+					ErrorCode:    codemodewire.ErrCodeSyntax,
+					ErrorMessage: "SyntaxError: unexpected syntax at cell:1:11",
+				})
+				if !strings.Contains(got, "tools.shell") {
+					t.Fatalf("case %s missing tools.shell guidance:\n%s", tc.name, got)
+				}
+				if strings.Contains(got, "ES module") {
+					t.Fatalf("case %s misfired ES module import hint:\n%s", tc.name, got)
+				}
+			})
+		}
+	})
+
+	t.Run("valid JS patterns and runtime JSON.parse SyntaxError do not false-positive raw shell paste hint", func(t *testing.T) {
+		t.Parallel()
+		cases := []struct {
+			name    string
+			code    string
+			errCode string
+			errMsg  string
+		}{
+			{"runtime_json_parse", "python3 -c 'ok'\nJSON.parse('{bad}')", codemodewire.ErrCodeRuntime, "SyntaxError: unexpected token in JSON"},
+			{"js_const_heredoc", "const x = await tools.shell({ command: \"cat <<'EOF'\\nhi\\nEOF\", intent: 'x' });\nreturn x;", codemodewire.ErrCodeSyntax, "SyntaxError: unexpected token"},
+			{"js_return_prefix", "return python3 + 1;", codemodewire.ErrCodeSyntax, "SyntaxError: unexpected token"},
+			{"js_comment_prefix", "// python3 -c 'hi'\nconst x = {;", codemodewire.ErrCodeSyntax, "SyntaxError: unexpected token"},
+			{"js_bitshift_heredoc", "1<<EOF\nconst x = {;", codemodewire.ErrCodeSyntax, "SyntaxError: unexpected token"},
+			{"js_tools_shell_call", "tools.shell({command: \"cat <<'EOF'\"})\nconst x = {;", codemodewire.ErrCodeSyntax, "SyntaxError: unexpected token"},
+			{"js_python_assign", "python = 1 +;\n", codemodewire.ErrCodeSyntax, "SyntaxError: unexpected token"},
+			{"js_sh_minus_c", "sh - c +;\n", codemodewire.ErrCodeSyntax, "SyntaxError: unexpected token"},
+			{"js_bash_op", "bash + 1 =;\n", codemodewire.ErrCodeSyntax, "SyntaxError: unexpected token"},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				got := FormatCellError(CellErrorContext{
+					Code:         tc.code,
+					ErrorCode:    tc.errCode,
+					ErrorMessage: tc.errMsg,
+				})
+				if strings.Contains(got, "not shell or Python") {
+					t.Fatalf("case %s falsely emitted raw shell/Python paste hint:\n%s", tc.name, got)
+				}
+			})
+		}
+	})
+
 	t.Run("timeout and limit errors append limit diagnostics and sorted cancelled in-flight calls", func(t *testing.T) {
 		t.Parallel()
 		got := FormatCellError(CellErrorContext{

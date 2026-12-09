@@ -1,0 +1,320 @@
+package agent
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"slices"
+	"strings"
+
+	"primeradiant.com/evener/agent/internal/codemode"
+	"primeradiant.com/evener/agent/internal/tool"
+	"primeradiant.com/evener/llm"
+)
+
+const (
+	codeErrPolicyDenied           = "policy_denied"
+	outerToolResultsCap           = 64
+	outerToolResultsInlineBytes   = 8 << 20
+	outerToolResultEntryInlineCap = 256 << 10
+)
+
+// outerToolResult retains one settled outer tool call for artifacts.* access.
+// Excluded entries tombstone private evidence/api_log calls without content.
+type outerToolResult struct {
+	CallID   string
+	Tool     string
+	IsError  bool
+	Excluded bool
+	Ref      string
+	Output   string
+	Bytes    int
+}
+
+// noteOuterToolResult records one settled outer tool call in the bounded ring.
+func (s *Session) noteOuterToolResult(call llm.ToolCallData, res tool.ExecResult, artifactRef string) {
+	if s == nil || call.ID == "" || s.reg == nil || s.reg.Get("run_code") == nil {
+		return
+	}
+	entry := outerToolResult{
+		CallID:  call.ID,
+		Tool:    canonicalToolName(call.Name, s.currentToolNameMap()),
+		IsError: res.IsError,
+		Bytes:   len(res.FullOutput),
+	}
+	if res.PrivateEvidence || isAPILogToolCall(entry.Tool, call.Arguments) {
+		entry.Excluded = true
+	} else {
+		if artifactRef != "" {
+			entry.Ref = artifactRef
+		} else if jobID, totalBytes := shellResultJobInfo(res); jobID != "" {
+			entry.Ref, entry.Bytes = "job:"+jobID, max(entry.Bytes, int(totalBytes))
+		} else if entry.Bytes <= outerToolResultEntryInlineCap {
+			entry.Output = shellFamilyRawOutput(entry.Tool, res, res.FullOutput)
+			entry.Bytes = len(entry.Output)
+		} else {
+			return
+		}
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closing {
+		return
+	}
+	s.outerToolResults = append(s.outerToolResults, entry)
+	s.outerToolResultsBytes += len(entry.Output)
+	for len(s.outerToolResults) > outerToolResultsCap ||
+		(s.outerToolResultsBytes > outerToolResultsInlineBytes && len(s.outerToolResults) > 1) {
+		s.outerToolResultsBytes -= len(s.outerToolResults[0].Output)
+		s.outerToolResults[0] = outerToolResult{}
+		s.outerToolResults = s.outerToolResults[1:]
+	}
+}
+
+func isAPILogToolCall(canonicalTool string, rawArgs json.RawMessage) bool {
+	if (canonicalTool != "read_transcript" && canonicalTool != "read_session_transcript") || len(rawArgs) == 0 {
+		return false
+	}
+	var probe struct {
+		Source    string `json:"source"`
+		AttemptID string `json:"attempt_id"`
+	}
+	return json.Unmarshal(rawArgs, &probe) == nil &&
+		(strings.TrimSpace(probe.Source) == apiLogSource || strings.TrimSpace(probe.AttemptID) != "")
+}
+
+func shellResultJobInfo(res tool.ExecResult) (string, int64) {
+	var probe struct {
+		JobID      string `json:"job_id"`
+		TotalBytes int64  `json:"total_bytes"`
+	}
+	_ = json.Unmarshal(res.ToolState, &probe)
+	return probe.JobID, probe.TotalBytes
+}
+
+// shellFamilyRawOutput extracts raw command output from shell ToolState without [exit N] footers.
+func shellFamilyRawOutput(toolName string, res tool.ExecResult, fallback string) string {
+	if toolName != "shell" && toolName != "run_shell_command" && toolName != "exec_command" && toolName != "exec" {
+		return fallback
+	}
+	var probe struct {
+		Output *string `json:"output"`
+	}
+	if json.Unmarshal(res.ToolState, &probe) != nil || probe.Output == nil {
+		return fallback
+	}
+	return *probe.Output
+}
+
+// lastOuterToolResult resolves the newest non-error, non-excluded outer result.
+func (s *Session) lastOuterToolResult(toolFilter string) (outerToolResult, bool) {
+	toolFilter = canonicalToolName(toolFilter, s.currentToolNameMap())
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, e := range slices.Backward(s.outerToolResults) {
+		if e.Excluded || e.IsError || e.Tool == "run_code" || e.Tool == s.resultToolName() {
+			continue
+		}
+		if toolFilter != "" && e.Tool != toolFilter {
+			continue
+		}
+		return e, true
+	}
+	return outerToolResult{}, false
+}
+
+// listOuterToolResults returns visible ring entries newest-first plus total visible count.
+func (s *Session) listOuterToolResults(limit int) ([]outerToolResult, int) {
+	if limit <= 0 {
+		limit = 20
+	}
+	limit = min(limit, outerToolResultsCap)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var out []outerToolResult
+	visible := 0
+	for _, e := range slices.Backward(s.outerToolResults) {
+		if e.Excluded {
+			continue
+		}
+		visible++
+		if len(out) < limit {
+			out = append(out, e)
+		}
+	}
+	return out, visible
+}
+
+func outerToolResultListValue(e outerToolResult) map[string]any {
+	out := map[string]any{"ref": "call:" + e.CallID, "tool": e.Tool, "bytes": e.Bytes, "isError": e.IsError}
+	if e.Ref != "" {
+		out["handle"] = e.Ref
+	}
+	return out
+}
+
+func outerToolResultLastValue(e outerToolResult) map[string]any {
+	out := map[string]any{"ref": "call:" + e.CallID, "tool": e.Tool, "callId": e.CallID, "bytes": e.Bytes, "truncated": false}
+	if e.Ref != "" {
+		out["handle"] = e.Ref
+	} else {
+		out["data"] = e.Output
+	}
+	return out
+}
+
+func lastRefLabel(filter string) string {
+	if filter == "" {
+		return "last"
+	}
+	return "last:" + filter
+}
+
+func normalizeArtifactsRef(ref string) string {
+	ref = strings.TrimSpace(ref)
+	if strings.HasPrefix(ref, "job_") {
+		return "job:" + ref
+	}
+	return ref
+}
+
+func (s *Session) preResolveArtifactsRef(op, ref string) (*outerToolResult, string) {
+	switch {
+	case op == "last":
+		if entry, ok := s.lastOuterToolResult(ref); ok {
+			return &entry, normalizeArtifactsRef(entry.Ref)
+		}
+	case strings.HasPrefix(ref, "call:") || ref == "last" || strings.HasPrefix(ref, "last:"):
+		if entry, err := s.resolveOuterToolResultRef(ref); err == nil {
+			return &entry, normalizeArtifactsRef(entry.Ref)
+		}
+	}
+	return nil, ""
+}
+
+func validArtifactsRef(ref string) bool {
+	if validArtifactTranscriptRef(ref) || strings.HasPrefix(ref, "job_") || ref == "last" || strings.HasPrefix(ref, "last:") {
+		return true
+	}
+	if rest, ok := strings.CutPrefix(ref, "job:"); ok {
+		return strings.TrimSpace(rest) != ""
+	}
+	rest, ok := strings.CutPrefix(ref, "call:")
+	return ok && strings.TrimSpace(rest) != ""
+}
+
+func (s *Session) resolveOuterToolResultRef(ref string) (outerToolResult, error) {
+	if id, ok := strings.CutPrefix(ref, "call:"); ok {
+		id = strings.TrimSpace(id)
+		s.mu.Lock()
+		for _, e := range slices.Backward(s.outerToolResults) {
+			if e.CallID == id {
+				s.mu.Unlock()
+				if e.Excluded {
+					return outerToolResult{}, &codemode.ArtifactHostError{Code: codeErrPolicyDenied, Message: "policy_denied: that tool result carries private evidence and is not available to artifacts.*"}
+				}
+				return e, nil
+			}
+		}
+		s.mu.Unlock()
+		return outerToolResult{}, &codemode.ArtifactHostError{Code: codeErrToolError, Message: "invalid_request: call:" + id + " is not in this session's tool-result window (it predates resume, was evicted, or never ran)"}
+	}
+	filter := ""
+	if ref != "last" {
+		if rest, isLast := strings.CutPrefix(ref, "last:"); isLast {
+			filter = strings.TrimSpace(rest)
+		} else {
+			return outerToolResult{}, &codemode.ArtifactHostError{Code: codeErrValidation, Message: `invalid_request: artifact ref must be artifact:<id>, job:<job_id>, call:<tool_call_id>, or "last"/"last:<tool>"`}
+		}
+	}
+	entry, ok := s.lastOuterToolResult(filter)
+	if !ok {
+		return outerToolResult{}, &codemode.ArtifactHostError{Code: codeErrToolError, Message: fmt.Sprintf("invalid_request: no captured non-error outer tool result matches %q", lastRefLabel(filter))}
+	}
+	return entry, nil
+}
+
+type artifactsSource interface {
+	io.ReaderAt
+	io.Closer
+}
+
+type closeWrapReaderAt struct{ io.ReaderAt }
+
+func (closeWrapReaderAt) Close() error { return nil }
+
+// openArtifactsReader resolves any accepted ref form to a bounded reader plus total size.
+func (s *Session) openArtifactsReader(deps *toolDeps, ref string) (artifactsSource, int64, error) {
+	if validArtifactTranscriptRef(ref) {
+		reader, total, err := openArtifactTranscript(deps, ref)
+		if err != nil {
+			return nil, 0, &codemode.ArtifactHostError{Code: codeErrToolError, Message: err.Error()}
+		}
+		return reader, total, nil
+	}
+	if norm := normalizeArtifactsRef(ref); strings.HasPrefix(norm, "job:") {
+		rAt, window, err := s.openJobRetainedReader(deps, norm)
+		if err != nil {
+			return nil, 0, err
+		}
+		return closeWrapReaderAt{rAt}, window, nil
+	}
+	entry, err := s.resolveOuterToolResultRef(ref)
+	if err != nil {
+		return nil, 0, err
+	}
+	if entry.Ref != "" {
+		return s.openArtifactsReader(deps, entry.Ref)
+	}
+	return closeWrapReaderAt{strings.NewReader(entry.Output)}, int64(len(entry.Output)), nil
+}
+
+// jobRetainedReaderAt adapts a job's retained output window to io.ReaderAt anchored at retainedStart.
+type jobRetainedReaderAt struct {
+	source localJobSearchSource
+	base   int64
+	total  int64
+}
+
+func (r *jobRetainedReaderAt) ReadAt(p []byte, off int64) (int, error) {
+	if off < 0 {
+		return 0, errors.New("jobRetainedReaderAt.ReadAt: negative offset")
+	}
+	if len(p) == 0 {
+		return 0, nil
+	}
+	rem := r.total - r.base - off
+	if rem <= 0 {
+		return 0, io.EOF
+	}
+	want := int(min(int64(len(p)), rem))
+	snap, err := r.source.ReadWindow(r.base+off, want)
+	if err != nil {
+		return 0, err
+	}
+	n := copy(p[:want], snap.Content)
+	if n < len(p) {
+		return n, io.EOF
+	}
+	return n, nil
+}
+
+func (s *Session) openJobRetainedReader(deps *toolDeps, ref string) (io.ReaderAt, int64, error) {
+	if deps == nil {
+		return nil, 0, &codemode.ArtifactHostError{Code: codeErrToolError, Message: "job transcript unavailable: session state is not readable"}
+	}
+	jobID, err := parseJobTranscriptID(normalizeArtifactsRef(ref))
+	if err != nil {
+		return nil, 0, &codemode.ArtifactHostError{Code: codeErrValidation, Message: err.Error()}
+	}
+	target, err := locateLocalJobRetainedTarget(deps.stateDir, jobID)
+	if err != nil {
+		return nil, 0, &codemode.ArtifactHostError{Code: codeErrToolError, Message: err.Error()}
+	}
+	meta, err := readLocalJobRetainedMetadata(target)
+	if err != nil {
+		return nil, 0, &codemode.ArtifactHostError{Code: codeErrToolError, Message: err.Error()}
+	}
+	return &jobRetainedReaderAt{source: localJobSearchSource{target: target}, base: meta.RetainedStart, total: meta.TotalBytes}, meta.TotalBytes - meta.RetainedStart, nil
+}
