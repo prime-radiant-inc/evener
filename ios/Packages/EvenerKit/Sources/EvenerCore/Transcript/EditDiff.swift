@@ -49,8 +49,8 @@ func editDiffText(path: String, edits: [EditOperation]) -> String {
     let batch = edits.count > 1
     for (index, edit) in edits.enumerated() {
         if batch { lines.append("@@ edit \(index + 1) @@") }
-        lines += edit.oldString.components(separatedBy: "\n").map { "-" + $0 }
-        lines += edit.newString.components(separatedBy: "\n").map { "+" + $0 }
+        lines += splitDiffLines(edit.oldString).map { "-" + $0 }
+        lines += splitDiffLines(edit.newString).map { "+" + $0 }
     }
     return lines.joined(separator: "\n")
 }
@@ -66,19 +66,22 @@ public struct DiffStats: Hashable, Sendable {
     }
 }
 
+private func splitDiffLines(_ text: String) -> [String] {
+    var lines = text.components(separatedBy: "\n").map { $0.hasSuffix("\r") ? String($0.dropLast()) : $0 }
+    if lines.last == "" { lines.removeLast() }
+    return lines
+}
+
 /// Counts added and removed lines with the reference client's header rule
 /// (editDiff.ts classifyDiffLineKinds): header mode holds from the start
 /// until a "---"/"+++" pair or an "@@" line, so a flat synthesized diff's
 /// own file headers never count as a change.
 func diffStats(_ text: String) -> DiffStats {
-    guard !text.isEmpty else { return DiffStats(added: 0, removed: 0) }
-    var lines = text.components(separatedBy: "\n").map { $0.hasSuffix("\r") ? String($0.dropLast()) : $0 }
-    if lines.last == "" { lines.removeLast() }
     var added = 0
     var removed = 0
     var inHeader = true
     var sawMinusHeader = false
-    for line in lines {
+    for line in splitDiffLines(text) {
         if line.hasPrefix("diff --git") || line.hasPrefix("index ") {
             inHeader = true
             sawMinusHeader = false

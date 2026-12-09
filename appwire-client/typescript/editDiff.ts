@@ -47,8 +47,8 @@ export function editBatchDiffText(path: string, edits: readonly EditOperation[])
   const multi = edits.length > 1;
   for (const [index, edit] of edits.entries()) {
     if (multi) lines.push(`@@ edit ${index + 1} @@`);
-    for (const line of edit.oldString.split("\n")) lines.push(`-${line}`);
-    for (const line of edit.newString.split("\n")) lines.push(`+${line}`);
+    for (const line of splitDiffLines(edit.oldString)) lines.push(`-${line}`);
+    for (const line of splitDiffLines(edit.newString)) lines.push(`+${line}`);
   }
   return lines.join("\n");
 }

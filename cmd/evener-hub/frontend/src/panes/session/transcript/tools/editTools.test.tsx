@@ -44,13 +44,14 @@ test("edit_file: an edit with identical line counts still reports both sides", (
   expect(d.summary(item({ toolName: "edit_file", argumentsJSON: args }))).toBe("Edited a.ts · +1 -1");
 });
 
-test("edit_file: an empty old_string/new_string still counts as one blank line per side (not a fabricated `ok`)", () => {
-  // "".split("\n") is ["" ] (one element, not zero) - a blank line is real
-  // diff content, same as DiffBlock's own semantics for an actual deleted/
-  // added blank line, so this reports +1 -1 rather than "ok".
+test.each([
+  { newString: "", counts: [] },
+  { newString: "\n", counts: ["+1", "-0"] },
+])("edit_file: summary distinguishes inserting empty text from a blank line ($counts)", ({ newString, counts }) => {
   const d = toolRendererFor("edit_file");
-  const args = JSON.stringify({ file_path: "a.ts", old_string: "", new_string: "" });
-  expect(d.summary(item({ toolName: "edit_file", argumentsJSON: args }))).toBe("Edited a.ts · +1 -1");
+  const args = JSON.stringify({ file_path: "a.ts", old_string: "", new_string: newString });
+  const summary = d.summary(item({ toolName: "edit_file", argumentsJSON: args }));
+  expect(summary.match(/[+-]\d+/g) ?? []).toEqual(counts);
 });
 
 test("edit_file: body renders a synthesized unified-style diff via DiffBlock", () => {
