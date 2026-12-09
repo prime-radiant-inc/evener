@@ -762,7 +762,7 @@ func TestExecNestedTool_HookSemantics(t *testing.T) {
 			t.Fatal("expected pending watch send frame for nested write_file")
 		}
 		var rawArgsJSON string
-		for _, line := range strings.Split(renderedFrame, "\n") {
+		for line := range strings.SplitSeq(renderedFrame, "\n") {
 			if rest, ok := strings.CutPrefix(line, "  arguments_json: "); ok {
 				rawArgsJSON = rest
 				break

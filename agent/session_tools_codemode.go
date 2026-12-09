@@ -516,6 +516,10 @@ func (h *sessionCodeBridgeHost) ArtifactOp(ctx context.Context, req codemode.Bri
 		hookArgs["offset_bytes"] = req.OffsetBytes
 	}
 	if req.Op == "search" {
+		if req.IgnoreCase && req.Pattern != "" {
+			req.Pattern = "(?i)" + req.Pattern
+			req.IgnoreCase = false
+		}
 		hookArgs["output_match"] = req.Pattern
 		if req.ContextLines > 0 {
 			hookArgs["context_lines"] = req.ContextLines

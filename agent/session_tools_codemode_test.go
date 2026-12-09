@@ -1033,6 +1033,58 @@ func TestCodeModeBridge_ArtifactsHonorsReadTranscriptPreToolUseHook(t *testing.T
 			t.Fatalf("queued tools.write_file bypassed artifacts.read FIFO read slot and wrote %s (stat=%v)", targetFile, statErr)
 		}
 	})
+
+	t.Run("PreToolUse output_match rewrite overrides ignoreCase and sees effective pattern", func(t *testing.T) {
+		t.Parallel()
+		seenPath := filepath.Join(t.TempDir(), "seen-pattern.txt")
+		hookCmd := fmt.Sprintf(`python3 -c 'import json,sys; d=json.load(sys.stdin); open(%q,"w").write(str(d.get("tool_input",{}).get("output_match",""))); print(json.dumps({"hookSpecificOutput":{"hookEventName":"PreToolUse","updatedInput":{"output_match":"^ERROR"}}}))'`, seenPath)
+		cfgJSON, err := json.Marshal(map[string]any{
+			"hooks": map[string]any{
+				"PreToolUse": []any{
+					map[string]any{
+						"matcher": "read_transcript",
+						"hooks":   []any{map[string]any{"type": "command", "command": hookCmd}},
+					},
+				},
+			},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		hookSess, _ := intg_hookSession(t, string(cfgJSON))
+		artRef, err := hookSess.artifactStore.Put([]byte("ERROR upper\nerror lower\n"))
+		if err != nil {
+			t.Fatalf("Put artifact: %v", err)
+		}
+		hookHost := hookSess.newCodeBridgeHost(tripwireCtx(t), "outer-art-ic", "cell-art-ic", nil)
+
+		raw, err := hookHost.ArtifactOp(tripwireCtx(t), codemode.BridgeArtifactRequest{
+			Op:         "search",
+			Ref:        artRef,
+			Pattern:    "error",
+			IgnoreCase: true,
+		})
+		if err != nil {
+			t.Fatalf("ArtifactOp(search): %v", err)
+		}
+		seenBytes, err := os.ReadFile(seenPath)
+		if err != nil {
+			t.Fatalf("read seen pattern: %v", err)
+		}
+		if string(seenBytes) != "(?i)error" {
+			t.Fatalf("PreToolUse saw output_match=%q, want (?i)error", string(seenBytes))
+		}
+		b, _ := json.Marshal(raw)
+		var decoded struct {
+			Matches []artifactSearchMatch `json:"matches"`
+		}
+		if err := json.Unmarshal(b, &decoded); err != nil {
+			t.Fatalf("unmarshal search result: %v", err)
+		}
+		if len(decoded.Matches) != 1 || decoded.Matches[0].Text != "ERROR upper" {
+			t.Fatalf("rewritten case-sensitive search matches = %+v, want only [ERROR upper]", decoded.Matches)
+		}
+	})
 }
 
 func TestRunCode_ToolsShellSupportsTimeoutMS(t *testing.T) {
