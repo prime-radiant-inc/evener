@@ -142,10 +142,6 @@ test("paneToURL returns null for a doc pane (no deep link defined yet)", () => {
   expect(paneToURL("doc", { ref: "ref_abc123", path: "README.md" })).toBeNull();
 });
 
-test("paneToURL returns null for the schedules pane (opened on demand via palette)", () => {
-  expect(paneToURL("schedules", {})).toBeNull();
-});
-
 test("paneToURL encodes a ref that needs it", () => {
   expect(paneToURL("session", { ref: "local:ref with space" })).toBe("/s/local%3Aref%20with%20space");
 });
@@ -246,20 +242,6 @@ test("navigate is a no-op when already at the identical path and query", () => {
   window.removeEventListener("popstate", handler);
   expect(window.location.search).toBe("?dir=/tmp/project-a");
   expect(handler).not.toHaveBeenCalled();
-});
-
-test("ordinary same-URL navigate replaces history without pushing and notifies popstate", () => {
-  window.history.pushState({}, "", "/settings");
-  const historyBefore = window.history.length;
-  const beforeId = routeHistoryEntryId(window.history.state);
-  const handler = vi.fn();
-  window.addEventListener("popstate", handler);
-  navigate("/settings", { ordinary: true });
-  window.removeEventListener("popstate", handler);
-  expect(window.history.length).toBe(historyBefore);
-  expect(routeHistoryEntryId(window.history.state)).not.toBeNull();
-  expect(routeHistoryEntryId(window.history.state)).not.toBe(beforeId);
-  expect(handler).toHaveBeenCalledTimes(1);
 });
 
 test("ordinary session routes use navigation without an attention binding", () => {
@@ -389,6 +371,11 @@ test("navigate does not carry an empty host parameter", () => {
   navigate("/settings/theme");
   expect(window.location.pathname).toBe("/settings/theme");
   expect(window.location.search).toBe("");
+});
+
+test("urlToPane and paneToURL round-trip /schedules", () => {
+  expect(urlToPane("/schedules")).toEqual({ type: "schedules", params: {} });
+  expect(paneToURL("schedules", {})).toBe("/schedules");
 });
 
 // --- sameParams: the one structural params comparison ---------------------

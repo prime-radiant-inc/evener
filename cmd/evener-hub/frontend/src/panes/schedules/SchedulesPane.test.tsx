@@ -4,7 +4,7 @@ import { act, cleanup, render, screen, waitFor, within } from "@testing-library/
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { paneFor } from "../../shell/paneRegistry";
-import { resetWorkspaceStoreForTests, workspaceStore } from "../../shell/workspace";
+import { resetWorkspaceStoreForTests } from "../../shell/workspace";
 import { connectionStore, resetConnectionStoreForTests } from "../../stores/connection";
 import { openSchedules } from "./openSchedules";
 import SchedulesPane from "./SchedulesPane";
@@ -300,18 +300,13 @@ test("transient refresh failure keeps already-loaded rows mounted alongside the 
   expect(callsTo(client, "evener/hub/schedule/list")).toBe(3);
 });
 
-test("importing openSchedules registers the schedules pane and opens it as a singleton", () => {
+test("importing openSchedules registers the schedules pane and navigates to /schedules", () => {
   expect(paneFor("schedules").id).toBe("schedules");
   expect(paneFor("schedules").singleton).toBe(true);
 
-  const firstId = openSchedules();
-  const secondId = openSchedules();
-
-  expect(secondId).toBe(firstId);
-  const opened = workspaceStore.getState().panes.filter((pane) => pane.type === "schedules");
-  expect(opened).toHaveLength(1);
-  expect(opened[0]?.slot).toBe("secondary");
-  expect(workspaceStore.getState().focusedPaneId).toBe(firstId);
+  window.history.pushState({}, "", "/");
+  openSchedules();
+  expect(window.location.pathname).toBe("/schedules");
 });
 
 test("renders an in-body refresh control outside PaneScaffold header actions", async () => {

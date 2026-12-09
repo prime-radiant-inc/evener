@@ -264,7 +264,7 @@ export function buildCommands(): Command[] {
       keywords: [],
       scope: "global",
       run: () => {
-        navigate("/new", { ordinary: true });
+        navigate("/new");
       },
     },
     {
@@ -277,7 +277,7 @@ export function buildCommands(): Command[] {
         kind: "free",
         placeholder: "prompt to start…",
         run: (_ctx, text) => {
-          navigate(`/new?prompt=${encodeURIComponent(text || "")}`, { ordinary: true });
+          navigate(`/new?prompt=${encodeURIComponent(text || "")}`);
         },
       },
     },
@@ -288,7 +288,7 @@ export function buildCommands(): Command[] {
       keywords: ["prefs"],
       scope: "global",
       run: () => {
-        navigate("/settings", { ordinary: true });
+        navigate("/settings");
       },
     },
     {

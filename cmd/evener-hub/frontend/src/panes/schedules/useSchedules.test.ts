@@ -435,3 +435,37 @@ test("refreshes schedule list when deleteJob, runNow, or setEnabled rejects with
   });
   await waitFor(() => expect(result.current.state.jobs.map((job) => job.id)).toEqual(["busy-job"]));
 });
+
+test("refreshes the schedule list when evener/hub/schedule/updated fires and unsubscribes on unmount", async () => {
+  let version = 1;
+  client.on("evener/hub/schedule/list", () => ({
+    jobs: [makeJob({ id: "job-push", name: version === 1 ? "Initial name" : "Updated via push" })],
+    warnings: [],
+    schedulesDir: "/var/lib/evener/schedules",
+  }));
+
+  const { result, unmount } = renderHook(() => useSchedules());
+  await waitFor(() => expect(result.current.state.status).toBe("ready"));
+  expect(result.current.state.jobs[0]?.name).toBe("Initial name");
+  expect(callsTo(client, "evener/hub/schedule/list")).toBe(1);
+
+  version = 2;
+  act(() => {
+    client.emitNotification({
+      method: "evener/hub/schedule/updated",
+      params: { jobId: "job-push", reason: "updated" },
+    });
+  });
+
+  await waitFor(() => expect(result.current.state.jobs[0]?.name).toBe("Updated via push"));
+  expect(callsTo(client, "evener/hub/schedule/list")).toBe(2);
+
+  unmount();
+  act(() => {
+    client.emitNotification({
+      method: "evener/hub/schedule/updated",
+      params: { jobId: "job-push", reason: "deleted" },
+    });
+  });
+  expect(callsTo(client, "evener/hub/schedule/list")).toBe(2);
+});

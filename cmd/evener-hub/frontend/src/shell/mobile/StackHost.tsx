@@ -1074,10 +1074,6 @@ export function StackHost({ railSlot, routeDeferred = false, singlePane = false 
         }
       }
     }
-    if (!target && focusedPane?.type === "schedules" && focusedPane.slot === "secondary") {
-      const mainId = workspaceStore.getState().mainPane()?.id;
-      if (mainId !== undefined && mainId !== focusedPaneId) target = mainId;
-    }
     wentBackRef.current = true;
     if (target) {
       workspaceStore.getState().focusPane(target);
@@ -1193,7 +1189,7 @@ export function StackHost({ railSlot, routeDeferred = false, singlePane = false 
   };
   const openNewSessionFromDrawerGutter = () => {
     closePanel();
-    navigate("/new", { ordinary: true });
+    navigate("/new");
   };
   const drawerLeads = !actionsAtEdge && drawer !== null && !showBack && focusedSessionRef === undefined;
   const paletteTrigger = !singlePane ? (

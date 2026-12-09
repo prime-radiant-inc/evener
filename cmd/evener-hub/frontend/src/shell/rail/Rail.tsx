@@ -1428,7 +1428,7 @@ function NavigationRail({
               <RailCreateButton
                 onCreate={() => {
                   dismissNavigationChrome?.();
-                  navigate("/new", { ordinary: true });
+                  navigate("/new");
                 }}
               />
             </div>

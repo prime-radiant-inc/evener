@@ -16,6 +16,7 @@ import {
   useToasts,
 } from "../../widgets";
 import { RunsDisclosure, runStatusTone } from "./RunsDisclosure";
+import { SessionRefLink } from "./SessionRefLink";
 import styles from "./schedulesPane.module.css";
 import { type RunNowRefusalCause, runNowRefusalCause } from "./useSchedules";
 
@@ -86,6 +87,12 @@ export function JobRow({ job, now, onLoadRuns, onRunNow, onSetEnabled, onDelete 
 
   const displayName = job.name || job.id;
   const target = targetModeFor(job.session);
+  const activeRunRef = job.activeRun?.ref?.trim() ?? "";
+  const targetSessionRef = job.targetSession?.trim() ?? "";
+  const jobCwd = job.cwd?.trim() ?? "";
+  const jobModel = job.model?.trim() ?? "";
+  const jobEffort = job.effort?.trim() ?? "";
+  const jobPrompt = job.prompt?.trim() ?? "";
   const effectivelyEnabled = job.enabled && !job.pausedBy;
   const nextIso = effectivelyEnabled ? job.nextOccurrences?.[0] : undefined;
   const nextMs = parseTimestampMs(nextIso);
@@ -167,9 +174,12 @@ export function JobRow({ job, now, onLoadRuns, onRunNow, onSetEnabled, onDelete 
           hasChips ? (
             <>
               {job.activeRun !== undefined && (
-                <Chip tone={activeRunTone(job.activeRun.status)} kind="active-run">
-                  {job.activeRun.status}
-                </Chip>
+                <>
+                  <Chip tone={activeRunTone(job.activeRun.status)} kind="active-run">
+                    {job.activeRun.status}
+                  </Chip>
+                  {activeRunRef !== "" && <SessionRefLink sessionRef={activeRunRef} />}
+                </>
               )}
               {job.lastRun !== undefined && (
                 <Chip tone={runStatusTone(job.lastRun.status)} kind="last-run">
@@ -197,7 +207,16 @@ export function JobRow({ job, now, onLoadRuns, onRunNow, onSetEnabled, onDelete 
               <span className={styles.mono}>{job.cron}</span>
               <span>{job.timezone}</span>
             </span>
-            <span className={target.isExplicitRef ? styles.mono : undefined}>{target.label}</span>
+            {target.isExplicitRef ? (
+              <SessionRefLink sessionRef={target.label} />
+            ) : target.label === "sticky" && targetSessionRef !== "" ? (
+              <span className={styles.metaItem}>
+                <span>sticky</span>
+                <SessionRefLink sessionRef={targetSessionRef} />
+              </span>
+            ) : (
+              <span>{target.label}</span>
+            )}
             {nextMs !== undefined && nextIso !== undefined && (
               <span className={styles.metaItem}>
                 <span>Next</span>
@@ -226,6 +245,20 @@ export function JobRow({ job, now, onLoadRuns, onRunNow, onSetEnabled, onDelete 
           />
         }
       />
+
+      {(jobCwd !== "" || jobModel !== "" || jobPrompt !== "") && (
+        <div className={styles.jobDetails}>
+          {(jobCwd !== "" || jobModel !== "") && (
+            <div className={styles.metaLine}>
+              {jobCwd !== "" && <span className={styles.mono}>{jobCwd}</span>}
+              {jobModel !== "" && (
+                <span className={styles.mono}>{jobEffort !== "" ? `${jobModel} (${jobEffort})` : jobModel}</span>
+              )}
+            </div>
+          )}
+          {jobPrompt !== "" && <p className={styles.promptText}>{jobPrompt}</p>}
+        </div>
+      )}
 
       <div className={styles.rowActions}>
         <Button variant="secondary" size="xs" disabled={pendingAction !== null} onClick={() => void handleRunNow()}>

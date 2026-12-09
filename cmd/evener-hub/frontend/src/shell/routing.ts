@@ -17,6 +17,10 @@ const ROUTE_ENTRY_KEY = "__evenerRouteEntry";
 // entry is current.
 export const ATTENTION_ENTRY_STATE_KEY = "__evenerAttention";
 
+function attentionBound(state: unknown): boolean {
+  return !!state && typeof state === "object" && !!(state as Record<string, unknown>)[ATTENTION_ENTRY_STATE_KEY];
+}
+
 /** The per-entry identity for an app-built history entry, if this state has one. */
 export function routeHistoryEntryId(state: unknown): string | null {
   if (!state || typeof state !== "object") return null;
@@ -83,6 +87,7 @@ function assertNever(x: never): never {
 export function urlToPane(pathname: string): { type: PaneTypeId; params: unknown } | null {
   if (pathname === "/") return { type: "welcome", params: {} };
   if (pathname === "/new") return { type: "spawn", params: {} };
+  if (pathname === "/schedules") return { type: "schedules", params: {} };
   if (pathname === "/settings") return { type: "settings", params: {} };
   // Dedicated top-level alias (Global Constraints lists /credentials as its
   // own deep link, distinct from the generic /settings/{section} pattern
@@ -141,14 +146,12 @@ export function paneToURL(type: PaneTypeId, params: unknown): string | null {
       // No deep link yet - doc panes open contextually from a session, not
       // via a standalone URL. Revisit if/when a wave needs one.
       return null;
+    case "schedules":
+      return "/schedules";
     case "sessionTasks":
     case "sessionDetails":
       // Session panel panes are contextual surfaces opened beside a session;
       // they intentionally have no standalone URL.
-      return null;
-    case "schedules":
-      // Schedules opens on demand through the command palette with no
-      // standalone URL route in phase 1b.
       return null;
     default:
       return assertNever(type);
@@ -282,13 +285,12 @@ export function navigate(
   const target = options.carrySettingsHost === false ? pathname : withSettingsHost(pathname);
   const current = `${window.location.pathname}${window.location.search}${window.location.hash}`;
   const sameURL = current === target;
-  // An explicit ordinary activation (rail, palette, shortcut) at the current
-  // URL must leave any attention binding behind AND mint a fresh route-entry
-  // identity so AppShell returns focus to the routed primary pane when a
-  // secondary companion (such as Schedules) currently holds focus. Replace
-  // rather than push so history does not gain a duplicate entry.
-  const sameURLActivation = sameURL && options.ordinary === true;
-  if (sameURL && !options.attentionEntry && !sameURLActivation) return;
+  // An explicit ordinary activation (a rail press, say) at an attention-owned
+  // URL has to leave that binding behind: the target names the same URL, so a
+  // silent return would leave the attention placement in charge and the press
+  // would do nothing. Replace rather than push - the URL is already right.
+  const leavesAttention = sameURL && options.ordinary === true && attentionBound(window.history.state);
+  if (sameURL && !options.attentionEntry && !leavesAttention) return;
   const priorState = window.history.state && typeof window.history.state === "object" ? window.history.state : {};
   const state = {
     ...(options.attentionEntry ? { ...priorState, __evenerAttention: options.attentionEntry } : {}),
@@ -296,7 +298,7 @@ export function navigate(
     // context, and crypto.randomUUID() does not exist there.
     [ROUTE_ENTRY_KEY]: createSecureUUID(),
   };
-  const replace = options.replace === true || sameURLActivation;
+  const replace = options.replace === true || leavesAttention;
   if (replace) window.history.replaceState(state, "", target);
   else window.history.pushState(state, "", target);
   for (const observer of routeHistoryObservers) {

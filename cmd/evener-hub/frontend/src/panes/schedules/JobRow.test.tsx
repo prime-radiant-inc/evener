@@ -9,11 +9,22 @@ import { WireError } from "@evener/appwire-client";
 import { callsTo, FakeClient, gateSettlements } from "@evener/appwire-client/testing/fakeClient";
 import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { afterEach, beforeEach, expect, test } from "vitest";
+import { lazy } from "react";
+import { afterAll, afterEach, beforeEach, expect, test } from "vitest";
+import { registerPaneForTests } from "../../shell/paneRegistry";
+import { resetWorkspaceStoreForTests } from "../../shell/workspace";
 import { connectionStore, resetConnectionStoreForTests } from "../../stores/connection";
 import { Toast } from "../../widgets";
 import { resetToastStoreForTests } from "../../widgets/toast/store";
 import SchedulesPane from "./SchedulesPane";
+
+afterAll(
+  registerPaneForTests({
+    id: "session",
+    title: () => "test session",
+    component: lazy(() => Promise.resolve({ default: () => null })),
+  }),
+);
 
 const CODE_CONFLICT = -32013;
 
@@ -41,6 +52,8 @@ let client: FakeClient;
 beforeEach(() => {
   resetConnectionStoreForTests();
   resetToastStoreForTests();
+  resetWorkspaceStoreForTests();
+  window.history.replaceState({}, "", "/");
   client = new FakeClient("ready");
   connectionStore.getState().connect(client);
 });
@@ -49,6 +62,8 @@ afterEach(() => {
   cleanup();
   resetConnectionStoreForTests();
   resetToastStoreForTests();
+  resetWorkspaceStoreForTests();
+  window.history.replaceState({}, "", "/");
 });
 
 function renderPaneWithToasts() {
@@ -445,4 +460,59 @@ test("delete re-reads list so warnings from the removed schedule file clear", as
   await waitFor(() => expect(screen.queryByRole("listitem", { name: "Broken job" })).toBeNull());
   await waitFor(() => expect(callsTo(client, "evener/hub/schedule/list")).toBe(2));
   await waitFor(() => expect(screen.queryByText(staleWarning)).toBeNull());
+});
+
+test("renders prompt, cwd, model, and clickable links for active, sticky, and explicit session targets", async () => {
+  client.on("evener/hub/schedule/list", () => ({
+    jobs: [
+      makeJob({
+        id: "sticky-live",
+        name: "Sticky live review",
+        session: "sticky",
+        targetSession: "local:sess-sticky-01",
+        cwd: "/srv/repos/evener",
+        model: "anthropic/claude-sonnet-4-6",
+        effort: "high",
+        prompt: "Check overnight CI failures.",
+        activeRun: {
+          runId: "run_live_1",
+          slot: "2026-12-07T16:30:00Z",
+          status: "running",
+          ref: "local:sess-live-02",
+          startedAt: "2026-12-07T16:30:01Z",
+        },
+      }),
+      makeJob({
+        id: "explicit-target",
+        name: "Explicit target job",
+        session: "peer-a:sess-explicit-09",
+        cwd: "/srv/repos/other",
+        model: "",
+        prompt: "Summarize metrics.",
+      }),
+    ],
+    warnings: [],
+    schedulesDir: "/tmp/schedules",
+  }));
+
+  renderPaneWithToasts();
+  const stickyRow = await screen.findByRole("listitem", { name: "Sticky live review" });
+  expect(within(stickyRow).getByText("/srv/repos/evener")).toBeTruthy();
+  expect(within(stickyRow).getByText("anthropic/claude-sonnet-4-6 (high)")).toBeTruthy();
+  expect(within(stickyRow).getByText("Check overnight CI failures.")).toBeTruthy();
+
+  const liveLink = within(stickyRow).getByRole("link", { name: "local:sess-live-02" });
+  expect(liveLink.getAttribute("href")).toBe("/s/local%3Asess-live-02");
+  const stickyLink = within(stickyRow).getByRole("link", { name: "local:sess-sticky-01" });
+  expect(stickyLink.getAttribute("href")).toBe("/s/local%3Asess-sticky-01");
+
+  const explicitRow = screen.getByRole("listitem", { name: "Explicit target job" });
+  expect(within(explicitRow).getByText("/srv/repos/other")).toBeTruthy();
+  expect(within(explicitRow).getByText("Summarize metrics.")).toBeTruthy();
+  const explicitLink = within(explicitRow).getByRole("link", { name: "peer-a:sess-explicit-09" });
+  expect(explicitLink.getAttribute("href")).toBe("/s/peer-a%3Asess-explicit-09");
+
+  const user = userEvent.setup();
+  await user.click(liveLink);
+  expect(window.location.pathname).toBe("/s/local%3Asess-live-02");
 });

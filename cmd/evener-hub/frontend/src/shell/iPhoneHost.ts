@@ -350,7 +350,12 @@ function receiveHostCommand(event: MessageEvent, openNeedsYou: () => void): void
   if (route?.type === "session") {
     const ref = refParam(route.params);
     if (ref) openSessionByRef(ref);
-  } else if (route?.type === "spawn" || route?.type === "settings" || route?.type === "welcome") {
+  } else if (
+    route?.type === "spawn" ||
+    route?.type === "settings" ||
+    route?.type === "schedules" ||
+    route?.type === "welcome"
+  ) {
     navigate(command.path);
   }
 }

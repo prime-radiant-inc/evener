@@ -450,11 +450,9 @@ test("/spawn navigates to /new with the URL-encoded prompt", () => {
   expect(window.location.search).toBe("?prompt=fix%20the%20bug");
 });
 
-test("/schedules opens the schedules pane", () => {
+test("/schedules navigates to the schedules route", () => {
   cmd("schedules").run?.(runContext());
-  const opened = workspaceStore.getState().panes.find((pane) => pane.type === "schedules");
-  expect(opened).toBeDefined();
-  expect(workspaceStore.getState().focusedPaneId).toBe(opened?.id);
+  expect(window.location.pathname).toBe("/schedules");
 });
 
 // --- /theme: the hazard-#1 FIX (§4.4) ---

@@ -333,6 +333,7 @@ func (s *WebServer) Handler() http.Handler {
 	mux.HandleFunc("/s/", s.handleSession)
 	mux.HandleFunc("/thread/", s.handleThreadDocument)
 	mux.HandleFunc("/new", s.handleIndex)
+	mux.HandleFunc("/schedules", s.handleIndex)
 
 	// Document panes — read-only file/markdown viewer framed by a side pane.
 	mux.HandleFunc("/doc/file", s.handleDocFile)

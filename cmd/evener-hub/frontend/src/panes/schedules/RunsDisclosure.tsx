@@ -1,9 +1,8 @@
 import type { ScheduleRun } from "@evener/appwire-client";
 import { formatElapsed, friendlyErrorMessage, parseTimestampMs } from "@evener/appwire-client";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { paneToURL } from "../../shell/routing";
-import { openSessionByRef } from "../../shell/sessionPlacement";
 import { Button, Chip, type ChipTone, Disclosure, EmptyState, InlineNotice, Skeleton, Timestamp } from "../../widgets";
+import { SessionRefLink } from "./SessionRefLink";
 import styles from "./schedulesPane.module.css";
 
 export const RUNS_PAGE_SIZE = 20;
@@ -147,7 +146,6 @@ export function RunsDisclosure({ jobId, jobName, latestRunId, now, onLoadRuns }:
               const duration = startMs !== undefined && endMs !== undefined ? formatElapsed(endMs - startMs) : null;
               const collapsed = run.collapsedCount ?? 0;
               const runRef = run.ref?.trim() ?? "";
-              const sessionUrl = runRef ? (paneToURL("session", { ref: runRef }) ?? undefined) : undefined;
 
               return (
                 <li key={run.runId} className={styles.runItem} aria-label={run.runId}>
@@ -168,21 +166,7 @@ export function RunsDisclosure({ jobId, jobName, latestRunId, now, onLoadRuns }:
                         {`+${collapsed} collapsed`}
                       </Chip>
                     )}
-                    {runRef && (
-                      <a
-                        className={styles.sessionLink}
-                        href={sessionUrl}
-                        onClick={(event) => {
-                          if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey || event.button !== 0) {
-                            return;
-                          }
-                          event.preventDefault();
-                          openSessionByRef(runRef);
-                        }}
-                      >
-                        {runRef}
-                      </a>
-                    )}
+                    {runRef !== "" && <SessionRefLink sessionRef={runRef} />}
                     <span className={styles.runId}>{run.runId}</span>
                   </span>
                   {run.error && <p className={styles.runError}>{run.error}</p>}

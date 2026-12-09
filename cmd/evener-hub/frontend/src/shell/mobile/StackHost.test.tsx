@@ -2597,36 +2597,6 @@ test("collapsed tablet Board toggle carries the Needs You badge and count only w
   }
 });
 
-test("empty-stack Back with secondary schedules focused returns to the main pane instead of opening welcome", async () => {
-  const restoreSchedules = registerPaneForTests({
-    id: "schedules",
-    singleton: true,
-    title: () => "Schedules",
-    component: lazy(() => Promise.resolve({ default: () => <div>schedules body</div> })),
-  });
-  try {
-    const mainId = workspaceStore.getState().openPane("session", { ref: "local:main" }, { slot: "main" });
-    const schedulesId = workspaceStore.getState().openPane("schedules", {}, { slot: "secondary" });
-    expect(workspaceStore.getState().focusedPaneId).toBe(schedulesId);
-
-    // Mounting after both panes exist mirrors a desktop->mobile breakpoint crossing
-    // where StackHost starts with an empty local back stack.
-    const host = render(<StackHost />);
-    await screen.findByText("schedules body");
-
-    const user = userEvent.setup();
-    await user.click(screen.getByRole("button", { name: "Back" }));
-
-    const state = workspaceStore.getState();
-    expect(state.focusedPaneId).toBe(mainId);
-    expect(state.mainPane()?.id).toBe(mainId);
-    expect(state.panes.some((pane) => pane.type === "welcome")).toBe(false);
-    host.unmount();
-  } finally {
-    restoreSchedules();
-  }
-});
-
 test.each(["phone", "tablet to phone"])("a slide discards the leaving scroller after %s layout", async (layout) => {
   const slides = installSlideAnimations();
   const originalMedia = window.matchMedia;

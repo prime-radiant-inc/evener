@@ -99,7 +99,7 @@ export function IPhoneSessionsToolbar({
       else if (mode === "launcher" && command.action === "search" && canSearch) search();
       else if (mode === "list" && command.action === "newSession") {
         toggle();
-        navigate("/new", { ordinary: true });
+        navigate("/new");
       } else if (mode === "list" && (command.action === "hubs" || command.action === "settings")) {
         openRailDestination(command.action);
       }

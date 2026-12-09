@@ -208,5 +208,14 @@ export function useSchedules(): UseSchedulesResult {
     };
   }, [client, isReady, requestSeq]);
 
+  useEffect(() => {
+    if (!client || !isReady || typeof client.onNotification !== "function") return;
+    return client.onNotification((notification) => {
+      if (notification.method === "evener/hub/schedule/updated") {
+        setRequestSeq((seq) => seq + 1);
+      }
+    });
+  }, [client, isReady]);
+
   return { state, refreshing, refresh, runs, runNow, setEnabled, deleteJob };
 }
