@@ -393,8 +393,20 @@ func (s *Session) armGoalContinuation(ctx context.Context, progressed, wasContin
 		canPark := s.kickFunc != nil && s.notifyFunc != nil
 		s.mu.Unlock()
 		if canPark && s.hasWakePendingDependents() {
-			s.markGoalDependentsHeld()
-			s.maybeAutoSave()
+			s.goalUpdateMu.Lock()
+			waitEval, waitOK := store.EvaluationSnapshot()
+			sameGoal := waitOK && waitEval.Objective == evalState.Objective && waitEval.CreatedAt.Equal(evalState.CreatedAt)
+			if sameGoal {
+				s.markGoalDependentsHeld()
+			}
+			s.goalUpdateMu.Unlock()
+			if sameGoal {
+				s.maybeAutoSave()
+				return "", false
+			}
+			if waitOK {
+				return goal.Render(waitEval.Objective), true
+			}
 			return "", false
 		}
 		return goal.Render(snap.Objective), true

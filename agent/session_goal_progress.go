@@ -170,7 +170,7 @@ func buildGoalProgressPrompt(eval goal.EvalState, rt goalProgressRuntimeState, h
 	b.WriteString("\n<objective>\n")
 	b.WriteString(html.EscapeString(runetrim.Cut(strings.TrimSpace(eval.Objective), goalProgressMaxObjectiveBytes)))
 	b.WriteString("\n</objective>\n\n<recent_turns>\n")
-	b.WriteString(renderGoalProgressHistory(history, goalProgressMaxTranscriptBytes))
+	b.WriteString(html.EscapeString(renderGoalProgressHistory(history, goalProgressMaxTranscriptBytes)))
 	b.WriteString("\n</recent_turns>")
 	return b.String()
 }
