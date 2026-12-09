@@ -176,8 +176,14 @@ func buildGoalProgressPrompt(eval goal.EvalState, rt goalProgressRuntimeState, h
 
 func sliceGoalProgressHistoryTail(history []schema.Turn, maxTurns int) []schema.Turn {
 	start := max(0, len(history)-maxTurns)
-	if start > 0 && isToolResultTurnKind(history[start].Kind) && history[start-1].Kind == schema.TurnAssistant {
-		start--
+	first := start
+	for first < len(history) && isGoalProgressTransparentTurn(history[first].Kind) {
+		first++
+	}
+	if first < len(history) && isToolResultTurnKind(history[first].Kind) {
+		if prev := prevNonTransparentTurnIndex(history, first); prev >= 0 && history[prev].Kind == schema.TurnAssistant {
+			start = prev
+		}
 	}
 	return append([]schema.Turn(nil), history[start:]...)
 }
@@ -186,23 +192,51 @@ func isToolResultTurnKind(kind schema.TurnKind) bool {
 	return kind == schema.TurnToolResults || kind == schema.TurnTool
 }
 
+// isGoalProgressTransparentTurn reports whether kind is a non-conversation
+// record (such as TurnHookCompleted, TurnEnvironment, or TurnNotesContext) that
+// does not enter the evaluator prompt and must not break assistant/tool-result
+// pairing.
+func isGoalProgressTransparentTurn(kind schema.TurnKind) bool {
+	switch kind {
+	case schema.TurnUserInput, schema.TurnSteering, schema.TurnCheckpoint, schema.TurnSummary,
+		schema.TurnAssistant, schema.TurnToolResults, schema.TurnTool:
+		return false
+	default:
+		return true
+	}
+}
+
+func prevNonTransparentTurnIndex(history []schema.Turn, idx int) int {
+	for i := idx - 1; i >= 0; i-- {
+		if !isGoalProgressTransparentTurn(history[i].Kind) {
+			return i
+		}
+	}
+	return -1
+}
+
 // renderGoalProgressHistory walks history backward from newest to oldest,
-// formatting each TurnAssistant paired with its immediately following
-// TurnToolResults/TurnTool as one indivisible group until maxBytes is reached.
-// Any orphaned tool result without an immediately preceding assistant turn is
-// omitted so the evaluator never sees tool output detached from its call.
+// formatting each TurnAssistant paired with its following TurnToolResults or
+// TurnTool (skipping transparent records like TurnHookCompleted in between) as
+// one indivisible group until maxBytes is reached. Any orphaned tool result
+// without a preceding assistant turn is omitted so the evaluator never sees
+// tool output detached from its call.
 func renderGoalProgressHistory(history []schema.Turn, maxBytes int) string {
 	var kept []string
 	used := 0
 	for i := len(history) - 1; i >= 0; i-- {
+		if isGoalProgressTransparentTurn(history[i].Kind) {
+			continue
+		}
 		var entry string
 		if isToolResultTurnKind(history[i].Kind) {
-			if i == 0 || history[i-1].Kind != schema.TurnAssistant {
+			prev := prevNonTransparentTurnIndex(history, i)
+			if prev < 0 || history[prev].Kind != schema.TurnAssistant {
 				continue
 			}
-			a := formatGoalProgressTurn(history[i-1])
+			a := formatGoalProgressTurn(history[prev])
 			r := formatGoalProgressTurn(history[i])
-			i--
+			i = prev
 			entry = strings.TrimSpace(a + "\n" + r)
 		} else {
 			entry = formatGoalProgressTurn(history[i])

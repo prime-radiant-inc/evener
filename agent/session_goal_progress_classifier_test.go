@@ -358,6 +358,45 @@ func TestBuildGoalProgressPromptStructureAndBounds(t *testing.T) {
 	if !strings.Contains(renderedOrphan, "kept_user_sentinel") {
 		t.Fatalf("subsequent turn missing after dropping orphan: %s", renderedOrphan)
 	}
+
+	// Hook completion records (PreToolUse/PostToolUse) between TurnAssistant and
+	// TurnToolResults must be treated as transparent in both tail slicing and
+	// pair grouping so tool results are never dropped when hooks are enabled.
+	hookedHistory := []schema.Turn{
+		{Kind: schema.TurnUserInput, Message: llm.User("inspect with hooks")},
+		{
+			Kind: schema.TurnAssistant,
+			Message: llm.Message{
+				Role: llm.RoleAssistant,
+				Content: []llm.ContentPart{{
+					Kind:     llm.ContentToolCall,
+					ToolCall: &llm.ToolCallData{ID: "hook_tc1", Name: "read_file", Arguments: json.RawMessage(`{"file_path":"hooked_file_1.go"}`)},
+				}},
+			},
+		},
+		{Kind: schema.TurnHookCompleted, Message: llm.User("PreToolUse ok")},
+		{
+			Kind: schema.TurnToolResults,
+			Message: llm.Message{
+				Role: llm.RoleTool,
+				Content: []llm.ContentPart{{
+					Kind:       llm.ContentToolResult,
+					ToolResult: &llm.ToolResultData{ToolCallID: "hook_tc1", Name: "read_file", Content: "hooked_body_sentinel_1"},
+				}},
+			},
+		},
+	}
+	renderedHooked := renderGoalProgressHistory(hookedHistory, goalProgressMaxTranscriptBytes)
+	if !strings.Contains(renderedHooked, "hooked_file_1.go") || !strings.Contains(renderedHooked, "hooked_body_sentinel_1") {
+		t.Fatalf("hooked assistant/tool-result pair lost call or result, got: %s", renderedHooked)
+	}
+	// When the tail cutoff lands on the TurnHookCompleted record between the
+	// assistant call and tool result, sliceGoalProgressHistoryTail must still
+	// step back to include TurnAssistant.
+	hookCut := sliceGoalProgressHistoryTail(hookedHistory, 2)
+	if hookCut[0].Kind != schema.TurnAssistant {
+		t.Fatalf("tail cutoff landing on TurnHookCompleted started at %q, want TurnAssistant", hookCut[0].Kind)
+	}
 }
 
 func TestEvaluateGoalProgressWireContractAndLockFreedom(t *testing.T) {
@@ -792,9 +831,10 @@ func TestGoalProgressClassifier_InterruptibleAndRespectsQueuedFollowUp(t *testin
 			done <- err
 		}()
 
+		trip := tripwireCtx(t).Done()
 		select {
 		case <-evalStarted:
-		case <-time.After(10 * time.Second):
+		case <-trip:
 			t.Fatal("classifier call never started")
 		}
 
@@ -811,7 +851,7 @@ func TestGoalProgressClassifier_InterruptibleAndRespectsQueuedFollowUp(t *testin
 			if !errors.Is(runErr, context.Canceled) {
 				t.Fatalf("ProcessInputKind err = %v, want context.Canceled", runErr)
 			}
-		case <-time.After(10 * time.Second):
+		case <-trip:
 			t.Fatal("ProcessInputKind did not stop promptly when canceled during classifier call")
 		}
 		if snap := goalSnapshot(t, sess); snap.Status != goal.StatusActive {
@@ -859,17 +899,16 @@ func TestGoalProgressClassifier_InterruptibleAndRespectsQueuedFollowUp(t *testin
 		sess := newSession(t, withClient(client), withProfile(profile), withDir(t.TempDir()))
 		sess.getOrCreateGoalStore().Set("respect queued input", time.Now())
 
+		tripCtx := tripwireCtx(t)
 		done := make(chan error, 1)
 		go func() {
-			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-			defer cancel()
-			_, err := sess.ProcessInputKind(ctx, "continue", nil, EntryContinuation)
+			_, err := sess.ProcessInputKind(tripCtx, "continue", nil, EntryContinuation)
 			done <- err
 		}()
 
 		select {
 		case <-evalStarted:
-		case <-time.After(10 * time.Second):
+		case <-tripCtx.Done():
 			t.Fatal("classifier call never started")
 		}
 
@@ -883,7 +922,7 @@ func TestGoalProgressClassifier_InterruptibleAndRespectsQueuedFollowUp(t *testin
 			if err != nil {
 				t.Fatalf("ProcessInputKind: %v", err)
 			}
-		case <-time.After(10 * time.Second):
+		case <-tripCtx.Done():
 			t.Fatal("ProcessInputKind timed out")
 		}
 		if !turn4SawFollowUp {
