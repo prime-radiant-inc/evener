@@ -323,8 +323,26 @@ func (s *Session) hasInlineDrainableNotification() bool {
 	return s.peekNotifications() > 0 || s.pendingRootDelegateAttention()
 }
 
-func (s *Session) hasInlinePreemptingWork() bool {
-	return s.hasRunnableUserInput() || s.hasInlineDrainableNotification()
+// hasInlineDrainableTerminalJobCompletion reports whether a terminal background
+// job completion is owed to the inline drain (excluding routine watch progress
+// ticks and post-reply one-shot completions owned by the outer job drain).
+func (s *Session) hasInlineDrainableTerminalJobCompletion() bool {
+	if s.hasAcceptedTerminalCommunicate() {
+		return false
+	}
+	s.pendingJobNotifsMu.Lock()
+	defer s.pendingJobNotifsMu.Unlock()
+	for _, n := range s.pendingJobNotifs {
+		if n.Kind == jobNotificationKindTerminal {
+			return true
+		}
+	}
+	for _, a := range s.jobNotifsAwaitingRequest {
+		if a.deliverable.notification.Kind == jobNotificationKindTerminal {
+			return true
+		}
+	}
+	return false
 }
 
 // evaluateDueGoalProgressAtContinuationStart runs any due cheap-model progress
@@ -344,22 +362,22 @@ func (s *Session) evaluateDueGoalProgressAtContinuationStart(ctx context.Context
 	if !due {
 		return fallbackInput, true, nil
 	}
-	if s.hasInlinePreemptingWork() {
+	if s.hasRunnableUserInput() {
 		return "", false, nil
 	}
 	verdict, evalErr := s.evaluateGoalProgress(ctx, evalState, evalState.LoopDetected)
 	if ctx.Err() != nil {
 		return "", false, ctx.Err()
 	}
-	if s.hasInlinePreemptingWork() {
-		// Higher-priority user input or a drainable notification arrived while
-		// the classifier ran: leave EvalDue set without applying a verdict from
-		// pre-arrival history so the drain runs that work first and a later
-		// assessment can use its evidence.
-		return "", false, nil
-	}
 	if evalErr != nil {
 		verdict = goal.ProgressVerdict{Status: goal.ProgressUncertain}
+	}
+	if s.hasRunnableUserInput() || (verdict.Status == goal.ProgressStalled && s.hasInlineDrainableTerminalJobCompletion()) {
+		// Runnable user input (or a terminal job completion whose result could
+		// invalidate a stalled verdict) arrived while the classifier ran: leave
+		// EvalDue set without applying a pre-arrival verdict so the drain
+		// processes that arrival first and a later assessment sees its evidence.
+		return "", false, nil
 	}
 
 	s.goalUpdateMu.Lock()
@@ -373,7 +391,7 @@ func (s *Session) evaluateDueGoalProgressAtContinuationStart(ctx context.Context
 		// Goal was cleared or retargeted while evaluation ran: drop stale
 		// verdict and proceed with a fresh render of the replacement objective.
 		s.goalUpdateMu.Unlock()
-		if s.hasInlinePreemptingWork() {
+		if s.hasRunnableUserInput() {
 			return "", false, nil
 		}
 		return goal.Render(curEval.Objective), true, nil
@@ -401,7 +419,7 @@ func (s *Session) evaluateDueGoalProgressAtContinuationStart(ctx context.Context
 				return "", false, nil
 			}
 			if waitOK {
-				if s.hasInlinePreemptingWork() {
+				if s.hasRunnableUserInput() {
 					return "", false, nil
 				}
 				return goal.Render(waitEval.Objective), true, nil
@@ -427,7 +445,7 @@ func (s *Session) evaluateDueGoalProgressAtContinuationStart(ctx context.Context
 		s.maybeAutoSave()
 	}
 
-	if s.hasInlinePreemptingWork() {
+	if s.hasRunnableUserInput() {
 		return "", false, nil
 	}
 	return goal.Render(snap.Objective), true, nil

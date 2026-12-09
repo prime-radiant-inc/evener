@@ -1806,6 +1806,122 @@ func TestGoalProgressClassifier_InterruptibleAndRespectsQueuedFollowUp(t *testin
 		}
 	})
 
+	t.Run("routine job_watch progress ticks do not starve due goal progress check", func(t *testing.T) {
+		t.Parallel()
+		var sess *Session
+		evalSteps := []func(llm.Request) llm.Response{
+			func(llm.Request) llm.Response {
+				// Another routine watch progress tick arrives while the classifier is in flight.
+				sess.enqueueJobNotification(watchNotification("bg-verbose-build", "progress: compiling 43/100"))
+				return goalEvalResponse(goal.ProgressProgressing, "making edits while build runs", "", "")
+			},
+		}
+		var evalAdapter *goalEvalDispatchAdapter
+		sess, evalAdapter = newGoalClassifierSession(t, nil, evalSteps)
+		store := sess.getOrCreateGoalStore()
+		store.Set("edit while watching verbose build", time.Now())
+		for range goal.ProgressCheckNonMutatingTurns {
+			store.RecordContinuation(false, time.Now())
+		}
+		// A routine watch progress tick is already queued when the continuation starts.
+		sess.enqueueJobNotification(watchNotification("bg-verbose-build", "progress: compiling 42/100"))
+
+		_, proceed, err := sess.evaluateDueGoalProgressAtContinuationStart(tripwireCtx(t), "continue")
+		if err != nil {
+			t.Fatalf("evaluateDueGoalProgressAtContinuationStart: %v", err)
+		}
+		if !proceed {
+			t.Fatal("routine job_watch progress ticks starved continuation progress check (proceed=false, want true)")
+		}
+		if got := len(evalAdapter.Requests()); got != 1 {
+			t.Fatalf("classifier calls = %d, want 1", got)
+		}
+		if _, due := store.DueEvaluation(); due {
+			t.Fatal("EvalDue remained true after settling assessment under routine watch ticks")
+		}
+	})
+
+	t.Run("terminal job completion during in-flight classifier defers stale stalled verdict", func(t *testing.T) {
+		t.Parallel()
+		evalStarted := make(chan struct{})
+		releaseEval := make(chan struct{})
+		var evalCall int
+		var secondEvalSawCompletion bool
+		evalAdapter := &blockingEvalAdapter{
+			name: "goal-eval",
+			onComplete: func(_ context.Context, req llm.Request) (llm.Response, error) {
+				evalCall++
+				if evalCall == 1 {
+					close(evalStarted)
+					<-releaseEval
+					return goalEvalResponse(goal.ProgressStalled, "build still missing output", "", "waiting_build"), nil
+				}
+				if strings.Contains(req.Messages[1].Text(), "bg-build-finished-88") {
+					secondEvalSawCompletion = true
+				}
+				return goalEvalResponse(goal.ProgressProgressing, "build completed and delivered", "", ""), nil
+			},
+		}
+		mainSteps := []func(llm.Request) llm.Response{
+			// EntryNotification turn delivers the completed job before the resumed continuation.
+			func(llm.Request) llm.Response {
+				return agenttest.ToolCallResponse(communicateCall("c_tc1", "saw bg-build-finished-88"))
+			},
+			// Resumed continuation completes the goal after classifier #2 sees the completion.
+			func(llm.Request) llm.Response {
+				return agenttest.ToolCallResponse(updateGoalCall("tc_done", "complete"))
+			},
+			func(llm.Request) llm.Response {
+				return agenttest.ToolCallResponse(communicateCall("c_tc2", "done"))
+			},
+		}
+		client := llm.NewClient()
+		client.Register(newFakeAdapter("openai", mainSteps...))
+		client.Register(evalAdapter)
+		profile := WithCheapModel(NewOpenAIProfile("gpt-5.2"), "goal-eval/model")
+		sess := newSession(t, withClient(client), withProfile(profile), withDir(t.TempDir()))
+		store := sess.getOrCreateGoalStore()
+		store.Set("wait for build completion", time.Now())
+		store.RecordContinuation(false, time.Now())
+		store.ApplyProgressAssessment(goal.ProgressVerdict{
+			Status:        goal.ProgressStalled,
+			Evidence:      "build still missing output",
+			NextStep:      "check build",
+			ImpedimentKey: "waiting_build",
+		}, time.Now())
+		store.RecordContinuation(false, time.Now())
+
+		tripCtx := tripwireCtx(t)
+		done := make(chan error, 1)
+		go func() {
+			_, err := sess.ProcessInputKind(tripCtx, "continue", nil, EntryContinuation)
+			done <- err
+		}()
+
+		select {
+		case <-evalStarted:
+		case <-tripCtx.Done():
+			t.Fatal("classifier call never started")
+		}
+		enqueueCompletedJobNotification(t, sess, "bg-build-finished-88")
+		close(releaseEval)
+
+		select {
+		case err := <-done:
+			if err != nil {
+				t.Fatalf("ProcessInputKind: %v", err)
+			}
+		case <-tripCtx.Done():
+			t.Fatal("ProcessInputKind timed out")
+		}
+		if !secondEvalSawCompletion {
+			t.Fatal("second evaluation after terminal job delivery did not see bg-build-finished-88")
+		}
+		if snap := goalSnapshot(t, sess); snap.Status != goal.StatusComplete {
+			t.Fatalf("goal status = %q, want complete (terminal completion during classifier must defer stale block)", snap.Status)
+		}
+	})
+
 	t.Run("queued follow-up already pending at continuation boundary skips classifier", func(t *testing.T) {
 		t.Parallel()
 		var sess *Session
