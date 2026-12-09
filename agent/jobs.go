@@ -373,36 +373,27 @@ func (jm *jobManager) currentCausalProvenance() *provenance.Causal {
 }
 
 // hasSupervisedRunningJobs reports whether a live job is guaranteed to deliver
-// the session another wake: a running job covered by a progress-interval watch
-// that can still deliver a tick, on top of the automatic terminal notification
-// every jm.running entry gets (detached processes are deliberately kept out of
-// the manager, session_tools_jobs.go).
+// the session another wake: either an owned background shell whose automatic
+// silence-reminder budget has not yet capped out (or that is already
+// transitioning to terminal), or a running job covered by a progress-interval
+// watch that can still deliver a tick. Detached processes stay out of
+// jm.running, and non-background kept-sync shells never arm silence reminders
+// or owner completion notifications, so neither qualifies.
 //
 // The goal gate's hold keys on this. A hold is a promise about the future, so
 // only a wake that will actually arrive may sustain it — never a dependent
-// merely existing. Progress watches coalesce ticks that carry no new output
-// (decideProgressTick), so a watch that already delivered its first tick over a
-// target that has written nothing since is not a wake source: counting it would
-// park a goal whose next continuation makes no progress with the no-progress
-// breaker unreachable and no scheduled tick to end the wait. A watch that
-// already delivered therefore qualifies only while a later tick is still
-// certain — output the watch has not delivered yet, or a target in transition
-// (a state change is never coalesced).
+// merely existing. Background shells arm automatic silence reminders
+// (longRunningJobNextDue: 55m, then +55m, resetting on new output) in addition
+// to their terminal completion notification, so an unwatched background shell
+// is guaranteed to wake the session until its silent stretch exhausts
+// longRunningJobMaxRemindersPerStretch. Once those automatic reminders stop
+// for a silent stretch, only a target in transition or a progress watch that
+// can still deliver a tick sustains the hold. Progress watches coalesce ticks
+// that carry no new output (decideProgressTick), so after automatic silence
+// reminders cap out, a watch that already delivered over a quiet target does
+// not qualify until new output arrives or the target transitions.
 //
-// Only a concrete job target can qualify at all, because the scan below keys on
-// a live jm.running entry: a timer and a session target both name the session,
-// which is never a running job. The cadences that decideProgressTick never
-// coalesces are unreachable here for that reason, not because this predicate
-// carves them out.
-//
-// A bare running job does NOT qualify: jobs have no watchdog, so a
-// never-exiting unwatched job delivers nothing, and the goal gate's
-// wake-pending hold must not park the goal on it with the no-progress breaker
-// unreachable. This mirrors the wait contract session_jobtree_drain.go
-// teaches the model: to wait on a long command, watch it with a
-// progress_interval.
-//
-// Scope caveat: the scan does not filter by the watch's receiver. A watch
+// Scope caveat: the watch scan does not filter by the watch's receiver. A watch
 // configured on behalf of a descendant (configureDescendantReceiverWatch)
 // routes its ticks to that descendant's session, not to this one, so counting
 // it would hold the goal on ticks that wake someone else. That shape is not
@@ -415,6 +406,11 @@ func (jm *jobManager) hasSupervisedRunningJobs() bool {
 	}
 	jm.mu.Lock()
 	defer jm.mu.Unlock()
+	for _, run := range jm.running {
+		if run != nil && isOwnedDrainJob(run.rec, jm.sessionID) && runningShellGuaranteesFutureWakeLocked(run) {
+			return true
+		}
+	}
 	for _, cfg := range jm.watches {
 		run := jm.running[cfg.target]
 		if cfg.progressIntervalMS > 0 && run != nil && watchGuaranteesFutureWakeLocked(cfg, run) {
@@ -422,6 +418,24 @@ func (jm *jobManager) hasSupervisedRunningJobs() bool {
 		}
 	}
 	return false
+}
+
+// runningShellGuaranteesFutureWakeLocked reports whether an owned live shell in
+// jm.running is guaranteed to wake its owner without an explicit watch. Only
+// background (or promoted) shells carry automatic silence reminders and owner
+// completion notifications; a non-background kept-sync shell retrying
+// persistence does neither. Once a silent stretch exhausts
+// longRunningJobMaxRemindersPerStretch, no further automatic silence reminder
+// fires until new output resets silentRemindersSent or the shell enters a
+// terminal transition. Caller must hold jm.mu.
+func runningShellGuaranteesFutureWakeLocked(run *runningJob) bool {
+	if run == nil || run.rec == nil || !run.rec.Background {
+		return false
+	}
+	if run.terminal != nil || run.finalize != nil || run.stopStatus != "" {
+		return true
+	}
+	return run.silentRemindersSent < longRunningJobMaxRemindersPerStretch
 }
 
 // watchGuaranteesFutureWakeLocked reports whether one progress watch over a

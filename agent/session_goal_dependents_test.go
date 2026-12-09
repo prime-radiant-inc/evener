@@ -89,15 +89,40 @@ func attachDelegateController(t *testing.T, sess *Session) {
 	sess.delegateController = c
 }
 
-// seedRunningBackgroundJob registers one live job in the job manager. Detached
-// processes deliberately stay out of jm.running, so any entry there is a
-// non-detached job whose terminal notification is guaranteed.
+// seedRunningBackgroundJob registers one live owned background shell job in the
+// job manager. Detached processes deliberately stay out of jm.running, so any
+// background entry here carries both automatic silence reminders and a
+// guaranteed terminal notification.
 func seedRunningBackgroundJob(t *testing.T, sess *Session, jobID string) {
 	t.Helper()
 	jm := sess.jobManager
 	jm.mu.Lock()
 	defer jm.mu.Unlock()
-	jm.running[jobID] = &runningJob{rec: &jobstore.JobRecord{JobID: jobID, Status: jobstore.StatusRunning}, done: make(chan struct{})}
+	jm.running[jobID] = &runningJob{
+		rec: &jobstore.JobRecord{
+			JobID:          jobID,
+			Type:           jobstore.JobShell,
+			Status:         jobstore.StatusRunning,
+			Background:     true,
+			OwnerSessionID: sess.ID(),
+		},
+		done: make(chan struct{}),
+	}
+}
+
+// exhaustSilenceReminders advances a seeded running job past its automatic
+// silence-reminder cap so only a progress watch with an undelivered wake or a
+// lifecycle transition can sustain a goal hold.
+func exhaustSilenceReminders(t *testing.T, sess *Session, jobID string) {
+	t.Helper()
+	jm := sess.jobManager
+	jm.mu.Lock()
+	defer jm.mu.Unlock()
+	run := jm.running[jobID]
+	if run == nil {
+		t.Fatalf("precondition: job %s is not running", jobID)
+	}
+	run.silentRemindersSent = longRunningJobMaxRemindersPerStretch
 }
 
 // seedProgressWatch installs an active progress-interval watch on a job, the
@@ -279,24 +304,22 @@ func seedJobOutputBytes(t *testing.T, sess *Session, jobID string, n int) {
 	jm.mu.Unlock()
 }
 
-// TestGoalHoldQuietDeliveredProgressWatchDoesNotHold pins the contract the
-// coalescing change made load-bearing: the hold must depend on an actual future
-// wake, not on a job existing. A progress watch that already delivered its
-// first tick over a target that has written nothing since has no tick left that
-// reaches the model — every later tick coalesces — so holding the goal on it
-// would park the goal with the no-progress breaker unreachable until the job
-// exits on its own. The gate must fold and re-arm instead, so the breaker stays
-// reachable.
+// TestGoalHoldQuietDeliveredProgressWatchDoesNotHold pins the liveness boundary
+// after automatic silence reminders have capped out: once no automatic silence
+// reminder remains, a progress watch that already delivered over a silent job
+// has no tick left that reaches the model — every later tick coalesces — so the
+// gate must fold and re-arm rather than park the goal forever.
 func TestGoalHoldQuietDeliveredProgressWatchDoesNotHold(t *testing.T) {
 	t.Parallel()
 	sess := newGoalMethodSession(t)
 	defer sess.Close()
 	wireKickAndNotify(sess)
 	seedRunningBackgroundJob(t, sess, "job_quiet")
+	exhaustSilenceReminders(t, sess, "job_quiet")
 	seedProgressWatchState(t, sess, "job_quiet", true, 0)
 
 	if got := sess.jobManager.hasSupervisedRunningJobs(); got {
-		t.Fatal("a delivered progress watch over a silent job reported a guaranteed wake")
+		t.Fatal("a delivered progress watch over a silent job with exhausted silence reminders reported a guaranteed wake")
 	}
 	sess.getOrCreateGoalStore().Set("wait for the build", time.Now())
 	if _, ok := sess.armGoalContinuation(true, true); !ok {
@@ -311,16 +334,16 @@ func TestGoalHoldQuietDeliveredProgressWatchDoesNotHold(t *testing.T) {
 	}
 }
 
-// The boundary in the other direction: a watch that already delivered still
-// holds while its target has output it has not reported yet, because that
-// tick is certain to fire. Without this, the narrowed hold would drop goals
-// that are genuinely waiting on the next tick.
+// The boundary in the other direction: even after automatic silence reminders
+// cap out, a watch that already delivered still holds while its target has
+// output it has not reported yet, because that tick is certain to fire.
 func TestGoalHoldUndeliveredOutputStillHolds(t *testing.T) {
 	t.Parallel()
 	sess := newGoalMethodSession(t)
 	defer sess.Close()
 	wireKickAndNotify(sess)
 	seedRunningBackgroundJob(t, sess, "job_output")
+	exhaustSilenceReminders(t, sess, "job_output")
 	seedJobOutputBytes(t, sess, "job_output", 32)
 	seedProgressWatchState(t, sess, "job_output", true, 8)
 
@@ -341,15 +364,15 @@ func TestGoalHoldUndeliveredOutputStillHolds(t *testing.T) {
 	}
 }
 
-// A target in transition is a state change the watch never coalesces, so the
-// hold survives a delivered and otherwise quiet watch when the job is stopping.
-// This is the case where the job genuinely owes the session one more wake.
+// A target in transition owes a terminal completion notification even after
+// automatic silence reminders cap out and any progress watch is quiet.
 func TestGoalHoldStoppingTargetStillHolds(t *testing.T) {
 	t.Parallel()
 	sess := newGoalMethodSession(t)
 	defer sess.Close()
 	wireKickAndNotify(sess)
 	seedRunningBackgroundJob(t, sess, "job_stopping")
+	exhaustSilenceReminders(t, sess, "job_stopping")
 	seedProgressWatchState(t, sess, "job_stopping", true, 0)
 	jm := sess.jobManager
 	jm.mu.Lock()
@@ -357,15 +380,15 @@ func TestGoalHoldStoppingTargetStillHolds(t *testing.T) {
 	jm.mu.Unlock()
 
 	if !sess.jobManager.hasSupervisedRunningJobs() {
-		t.Fatal("a stopping target reported no guaranteed wake, want the transition tick")
+		t.Fatal("a stopping target reported no guaranteed wake, want the transition wake")
 	}
 }
 
-// TestGoalHoldUnwatchedBackgroundJobDoesNotHold pins the liveness bound: a
-// bare running job delivers nothing until it exits (jobs have no watchdog),
-// so it must NOT hold — a never-exiting unwatched job would otherwise park
-// the goal forever with the breaker unreachable.
-func TestGoalHoldUnwatchedBackgroundJobDoesNotHold(t *testing.T) {
+// TestGoalHoldUnwatchedBackgroundJobHolds pins that an unwatched owned
+// background shell holds an active goal while automatic silence reminders
+// remain, and stops holding once the silent stretch exhausts its automatic
+// reminder cap without a watch guaranteeing another wake.
+func TestGoalHoldUnwatchedBackgroundJobHolds(t *testing.T) {
 	t.Parallel()
 	sess := newGoalMethodSession(t)
 	defer sess.Close()
@@ -376,11 +399,49 @@ func TestGoalHoldUnwatchedBackgroundJobDoesNotHold(t *testing.T) {
 	if _, ok := sess.armGoalContinuation(true, true); !ok {
 		t.Fatal("progressed continuation should keep the goal active")
 	}
+	for i := range goal.NoProgressLimit + 1 {
+		if prompt, ok := sess.armGoalContinuation(false, true); ok || prompt != "" {
+			t.Fatalf("gate %d with unwatched background shell = (%q, %v), want held", i, prompt, ok)
+		}
+	}
+	if snap := goalSnapshot(t, sess); snap.Status != goal.StatusActive || snap.Iterations != 1 || snap.NoProgressStreak != 0 {
+		t.Fatalf("snapshot while background shell is supervised = %+v, want active Iterations=1 NoProgressStreak=0", snap)
+	}
+
+	exhaustSilenceReminders(t, sess, "job_unwatched")
 	if _, ok := sess.armGoalContinuation(false, true); !ok {
-		t.Fatal("non-progressed continuation with only an unwatched job must fold and re-arm (no hold)")
+		t.Fatal("once automatic silence reminders are exhausted, an unwatched silent shell must fold and re-arm")
 	}
 	if snap := goalSnapshot(t, sess); snap.Iterations != 2 || snap.NoProgressStreak != 1 {
-		t.Fatalf("snapshot = %+v, want the no-progress turn folded (streak 1)", snap)
+		t.Fatalf("snapshot after exhausted silence reminders = %+v, want Iterations=2 NoProgressStreak=1", snap)
+	}
+}
+
+// TestGoalHoldForegroundKeptSyncShellDoesNotHold ensures a non-background
+// shell still in jm.running (such as a foreground shell retrying
+// finalizeKeptSync) does not hold the goal, because it arms neither automatic
+// silence reminders nor an owner completion notification.
+func TestGoalHoldForegroundKeptSyncShellDoesNotHold(t *testing.T) {
+	t.Parallel()
+	sess := newGoalMethodSession(t)
+	defer sess.Close()
+	wireKickAndNotify(sess)
+	jm := sess.jobManager
+	jm.mu.Lock()
+	jm.running["job_sync"] = &runningJob{
+		rec: &jobstore.JobRecord{
+			JobID:          "job_sync",
+			Type:           jobstore.JobShell,
+			Status:         jobstore.StatusRunning,
+			Background:     false,
+			OwnerSessionID: sess.ID(),
+		},
+		done: make(chan struct{}),
+	}
+	jm.mu.Unlock()
+
+	if sess.jobManager.hasSupervisedRunningJobs() {
+		t.Fatal("non-background shell in jm.running must not hold the goal")
 	}
 }
 
