@@ -861,37 +861,22 @@ func (s *ignoreSet) matches(relPath string, isDir bool) bool {
 	return false
 }
 
-// globMatchIsDir reports whether m (a path relative to fsys, as returned by
-// the glob walk) names a directory. doublestar's match strings carry no type
-// information of their own, so this stats the entry; a stat failure is treated
-// as "not a directory" (best-effort, matching the rest of this file's error
-// handling).
-//
-// A cancelled walk is the exception. Reading the cancellation as "not a
-// directory" would quietly turn off every directory-only .gitignore rule and
-// hand the caller a plausible list with a nil error, which is the failure mode
-// the glob walk itself no longer has — so the cancellation is reported.
-func globMatchIsDir(ctx context.Context, fsys fs.FS, m string) (bool, error) {
-	info, err := fs.Stat(fsys, m)
-	if err != nil {
-		if cerr := ctx.Err(); cerr != nil {
-			return false, cerr
-		}
-		return false, nil
-	}
-	return info.IsDir(), nil
-}
-
 // globMatchExcluded reports whether the default dotfile/gitignore exclusion
-// drops the glob match m. Shared by the off and sandboxed glob so the two
-// arms exclude — and report a cancellation — identically.
-func globMatchExcluded(ctx context.Context, fsys fs.FS, ignores *ignoreSet, m string) (bool, error) {
+// drops the glob match m. isDir is the match's directory-ness as the walk's
+// own directory entry reported it — the walk already read the entry, so the
+// filter needs no stat of its own. Shared by the off and sandboxed glob so
+// the two arms exclude — and report a cancellation — identically.
+//
+// A cancellation that lands between the walk and this filter is reported
+// rather than answered as a plausible list with a nil error: answering past
+// a cancelled call is the failure mode the walk itself no longer has, and
+// the filter is the only step left that can still see it.
+func globMatchExcluded(ctx context.Context, ignores *ignoreSet, m string, isDir bool) (bool, error) {
 	if IsDotPath(m) {
 		return true, nil
 	}
-	isDir, err := globMatchIsDir(ctx, fsys, m)
-	if err != nil {
-		return false, err
+	if cerr := ctx.Err(); cerr != nil {
+		return false, cerr
 	}
 	return ignores.matches(m, isDir), nil
 }

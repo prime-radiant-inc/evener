@@ -370,16 +370,16 @@ func globPerPatternResult(t *testing.T, root, pattern string, includeIgnored boo
 		}
 		for _, m := range found {
 			if !includeIgnored {
-				drop, derr := globMatchExcluded(t.Context(), fsys, ignores, m)
+				drop, derr := globMatchExcluded(t.Context(), ignores, m.path, m.isDir)
 				if derr != nil {
-					t.Fatalf("globMatchExcluded(%q): %v", m, derr)
+					t.Fatalf("globMatchExcluded(%q): %v", m.path, derr)
 				}
 				if drop {
 					excluded++
 					continue
 				}
 			}
-			abs := filepath.Join(root, m)
+			abs := filepath.Join(root, m.path)
 			if _, ok := seen[abs]; ok {
 				continue
 			}
@@ -391,6 +391,116 @@ func globPerPatternResult(t *testing.T, root, pattern string, includeIgnored boo
 		t.Fatalf("sortPathsByMtimeDesc: %v", err)
 	}
 	return matches, excluded
+}
+
+// TestGlobExclusionDoesNotRestatTheWalk pins the cost shape of the default
+// exclusion path: a match's directory-ness arrives from the walk's own
+// directory entry, so filtering the matches against the .gitignore rules
+// spends no stat of its own. Both arms below walk the same tree under the
+// same patterns — only the filter differs — so any extra stat the filtered
+// arm spends is the filter re-asking a question the walk already answered.
+func TestGlobExclusionDoesNotRestatTheWalk(t *testing.T) {
+	root := t.TempDir()
+	for _, rel := range []string{
+		"a/one.txt", // one single-pattern walk
+		"b/two.txt", // a second single with a different root
+		"src/x.txt", // one shared walk under src
+		"src/y.md",
+	} {
+		full := filepath.Join(root, rel)
+		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(full, []byte("x"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// The two rootless singles keep their own walks; the two src patterns
+	// share one. A nil ignoreSet keeps the filter running (it drops nothing)
+	// while leaving both arms' walk floors identical.
+	patterns := []string{"a/*.txt", "b/*.txt", "src/**/*.txt", "src/**/*.md"}
+
+	run := func(includeIgnored bool) (matches []string, stats int) {
+		counted := &countingFS{FS: os.DirFS(root)}
+		matches, _, err := globExpandedMatches(t.Context(), counted, root, patterns, includeIgnored, nil, newGlobBudget("glob"), nil)
+		if err != nil {
+			t.Fatalf("globExpandedMatches(includeIgnored=%v): %v", includeIgnored, err)
+		}
+		return matches, counted.stats
+	}
+	kept, keptStats := run(true)
+	filtered, filteredStats := run(false)
+
+	if !slices.Equal(filtered, kept) {
+		t.Fatalf("the exclusion filter changed the matches: %v, want %v", filtered, kept)
+	}
+	if extra := filteredStats - keptStats; extra != 0 {
+		t.Fatalf("the exclusion filter spent %d stats beyond the walk it filters, want 0: each match's type is the walk's own directory entry", extra)
+	}
+}
+
+// TestGlobDirOnlyIgnoreRulesFollowTheMatchType pins what the carried
+// directory entry must preserve in the filter: a trailing-slash .gitignore
+// rule drops a matched directory and keeps a matched file of the same name,
+// through both traversal shapes.
+func TestGlobDirOnlyIgnoreRulesFollowTheMatchType(t *testing.T) {
+	run := func(t *testing.T, layout, patterns []string) (root string, matches []string, excluded int) {
+		t.Helper()
+		root = t.TempDir()
+		if err := os.WriteFile(filepath.Join(root, ".gitignore"), []byte("gen/\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		for _, rel := range layout {
+			full := filepath.Join(root, rel)
+			if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(full, []byte("x"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+		budget := newGlobBudget("glob")
+		fsys := cancelFS{ctx: t.Context(), fsys: os.DirFS(root)}
+		ignores, err := loadIgnoreSet(t.Context(), fsys, nil, budget, ignoreScopeForPatterns(patterns))
+		if err != nil {
+			t.Fatalf("loadIgnoreSet: %v", err)
+		}
+		matches, excluded, err = globExpandedMatches(t.Context(), fsys, root, patterns, false, ignores, budget, nil)
+		if err != nil {
+			t.Fatalf("globExpandedMatches: %v", err)
+		}
+		return root, matches, excluded
+	}
+
+	t.Run("single walk drops a matched directory", func(t *testing.T) {
+		_, matches, excluded := run(t, []string{"gen/inner.txt"}, []string{"gen"})
+		if excluded != 1 {
+			t.Fatalf("excluded = %d, want 1 (the directory-only rule drops the matched directory)", excluded)
+		}
+		if len(matches) != 0 {
+			t.Fatalf("matches = %v, want none", matches)
+		}
+	})
+	t.Run("single walk keeps a matched file the same rule text cannot drop", func(t *testing.T) {
+		root, matches, excluded := run(t, []string{"gen"}, []string{"gen"})
+		if excluded != 0 {
+			t.Fatalf("excluded = %d, want 0 (the rule is directory-only)", excluded)
+		}
+		want := filepath.Join(root, "gen")
+		if len(matches) != 1 || matches[0] != want {
+			t.Fatalf("matches = %v, want [%s]", matches, want)
+		}
+	})
+	t.Run("shared walk drops a matched directory", func(t *testing.T) {
+		root, matches, excluded := run(t, []string{"src/gen/inner.txt", "src/other"}, []string{"src/**/gen", "src/**/other"})
+		if excluded != 1 {
+			t.Fatalf("excluded = %d, want 1 (the directory-only rule drops the matched directory)", excluded)
+		}
+		want := filepath.Join(root, "src", "other")
+		if len(matches) != 1 || matches[0] != want {
+			t.Fatalf("matches = %v, want [%s]", matches, want)
+		}
+	})
 }
 
 // TestGlobBraceExpansionMatchesEveryAlternativeIdentically is the equivalence

@@ -12,8 +12,8 @@ import (
 	"primeradiant.com/evener/agent/sandbox"
 )
 
-// countingFS counts the ReadDir calls a walk makes and, when cancel is set,
-// cancels the walk's context on the cancelOn'th one.
+// countingFS counts the ReadDir and Stat calls a walk makes and, when cancel
+// is set, cancels the walk's context on the cancelOn'th ReadDir.
 //
 // It must sit OUTSIDE the ctx-observing wrapper: a counter placed inside it
 // stops being reached the moment the wrapper starts short-circuiting, so it
@@ -24,6 +24,7 @@ type countingFS struct {
 	cancelOn int
 	cancel   context.CancelFunc
 	calls    int
+	stats    int
 }
 
 func (c *countingFS) ReadDir(name string) ([]fs.DirEntry, error) {
@@ -35,6 +36,7 @@ func (c *countingFS) ReadDir(name string) ([]fs.DirEntry, error) {
 }
 
 func (c *countingFS) Stat(name string) (fs.FileInfo, error) {
+	c.stats++
 	return fs.Stat(c.FS, name)
 }
 
@@ -292,26 +294,25 @@ func TestSandboxedGlobReportsCancellation(t *testing.T) {
 	}
 }
 
-// TestGlobMatchIsDirReportsCancellation covers the post-walk gitignore check:
-// treating a cancelled stat as "not a directory" would silently disable
-// directory-only .gitignore rules and hand back a plausible result with a nil
-// error — the failure mode the walk itself no longer has.
-func TestGlobMatchIsDirReportsCancellation(t *testing.T) {
-	tree := fstest.MapFS{"dir/file.txt": &fstest.MapFile{Data: []byte("x")}}
+// TestGlobMatchExcludedReportsCancellation covers the post-walk exclusion
+// filter: a cancellation landing between the walk and the filter must be
+// reported rather than answered as a plausible result with a nil error —
+// the failure mode the walk itself no longer has.
+func TestGlobMatchExcludedReportsCancellation(t *testing.T) {
+	ignores := loadIgnoreSetFromLines(t, ".", "dir/")
 
-	isDir, err := globMatchIsDir(t.Context(), cancelFS{ctx: t.Context(), fsys: tree}, "dir")
-	if err != nil || !isDir {
-		t.Fatalf("globMatchIsDir(dir) = (%v, %v), want (true, nil)", isDir, err)
+	if drop, err := globMatchExcluded(t.Context(), ignores, "dir", true); err != nil || !drop {
+		t.Fatalf("globMatchExcluded(dir) = (%v, %v), want (true, nil)", drop, err)
 	}
 
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	isDir, err = globMatchIsDir(ctx, cancelFS{ctx: ctx, fsys: tree}, "dir")
+	drop, err := globMatchExcluded(ctx, ignores, "dir", true)
 	if !errors.Is(err, context.Canceled) {
-		t.Fatalf("globMatchIsDir after cancellation = (%v, %v), want context.Canceled", isDir, err)
+		t.Fatalf("globMatchExcluded after cancellation = (%v, %v), want context.Canceled", drop, err)
 	}
-	if isDir {
-		t.Fatalf("globMatchIsDir after cancellation = true, want false")
+	if drop {
+		t.Fatalf("globMatchExcluded after cancellation = true, want false")
 	}
 }
 
