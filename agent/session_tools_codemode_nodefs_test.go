@@ -6,12 +6,14 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -19,6 +21,8 @@ import (
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/codemode"
+	"primeradiant.com/evener/agent/internal/tool"
+	"primeradiant.com/evener/agent/sandbox"
 	"primeradiant.com/evener/llm"
 )
 
@@ -932,6 +936,14 @@ func (e *gatedWriteEnv) WriteFile(path, content string) (string, error) {
 	return e.LocalExecutionEnvironment.WriteFile(path, content)
 }
 
+func (e *gatedWriteEnv) WriteNodeFile(path string, data []byte, perm os.FileMode, explicitPerm, exclusive bool) error {
+	if filepath.Base(path) == "w.txt" || filepath.Base(path) == "w2.txt" {
+		e.once.Do(func() { close(e.writeStarted) })
+		<-e.releaseWrite
+	}
+	return e.LocalExecutionEnvironment.WriteNodeFile(path, data, perm, explicitPerm, exclusive)
+}
+
 // TestCodeFSOpOrderedBehindPriorWrite pins arrival-ordered read/write
 // scheduling for MethodFS: an fs.readFile arriving after an in-flight
 // tools.write_file waits behind the write ticket instead of racing ahead and
@@ -1053,6 +1065,127 @@ func TestCodeFSOpOrderedBehindPriorWrite(t *testing.T) {
 	}
 	if string(gotAfterEmpty) != "ok" {
 		t.Fatalf("after-empty.txt = %q, want ok", string(gotAfterEmpty))
+	}
+}
+
+// TestCodeFSOpWriteOrdersBehindFollowingReads pins arrival-ordered write
+// barrier scheduling for MethodFS write ops: fs.writeFile followed immediately
+// by fs.readFile or tools.read_file (as in Promise.all) executes in arrival
+// order so both reads observe the newly written content rather than racing
+// ahead to ENOENT.
+func TestCodeFSOpWriteOrdersBehindFollowingReads(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	env := &gatedWriteEnv{
+		LocalExecutionEnvironment: execenv.NewLocalExecutionEnvironment(root),
+		writeStarted:              make(chan struct{}),
+		releaseWrite:              make(chan struct{}),
+	}
+
+	readRaced := make(chan string, 2)
+	fsReadRes := make(chan codemodewire.HostResponsePayload, 1)
+	toolReadRes := make(chan codemodewire.HostResponsePayload, 1)
+	pool := codemode.NewWorkerPool(codemode.PoolConfig{
+		MaxActiveCPU:   2,
+		MaxLiveWorkers: 2,
+		BuildID:        "fs-write-order-test",
+		SpawnFn: func(ctx context.Context) (*execenv.PipeHandle, error) {
+			return spawnAgentTestCodeWorker("fs-write-order-test", func(epoch uint64, eval codemodewire.Frame, fr *codemodewire.FrameReader, send func(codemodewire.Frame) error) {
+				w1Args, _ := json.Marshal(codemodewire.FSCallPayload{Op: "writeFile", Path: "w.txt", Data: "v1"})
+				hcW1, _ := codemodewire.NewFrame(codemodewire.FrameHostCall, epoch, eval.CellGen, "hc_w1", codemodewire.HostCallPayload{
+					Method: codemodewire.MethodFS,
+					Args:   w1Args,
+				})
+				r1Args, _ := json.Marshal(codemodewire.FSCallPayload{Op: "readFile", Path: "w.txt", Encoding: "utf8"})
+				hcR1, _ := codemodewire.NewFrame(codemodewire.FrameHostCall, epoch, eval.CellGen, "hc_r1", codemodewire.HostCallPayload{
+					Method: codemodewire.MethodFS,
+					Args:   r1Args,
+				})
+				w2Args, _ := json.Marshal(codemodewire.FSCallPayload{Op: "writeFile", Path: "w2.txt", Data: "v2"})
+				hcW2, _ := codemodewire.NewFrame(codemodewire.FrameHostCall, epoch, eval.CellGen, "hc_w2", codemodewire.HostCallPayload{
+					Method: codemodewire.MethodFS,
+					Args:   w2Args,
+				})
+				r2Args, _ := json.Marshal(map[string]any{
+					"name": "read_file",
+					"args": map[string]any{"file_path": "w2.txt", "intent": "read"},
+				})
+				hcR2, _ := codemodewire.NewFrame(codemodewire.FrameHostCall, epoch, eval.CellGen, "hc_r2", codemodewire.HostCallPayload{
+					Method: "tool",
+					Args:   r2Args,
+				})
+				// Enqueue all four concurrently without awaiting, matching Promise.all.
+				_ = send(hcW1)
+				_ = send(hcR1)
+				_ = send(hcW2)
+				_ = send(hcR2)
+
+				go func() {
+					<-env.writeStarted
+					time.Sleep(40 * time.Millisecond)
+					close(env.releaseWrite)
+				}()
+
+				gotW1, gotW2 := false, false
+				for range 4 {
+					rf, err := fr.ReadFrame()
+					if err != nil {
+						break
+					}
+					var hr codemodewire.HostResponsePayload
+					_ = codemodewire.DecodePayload(rf, &hr)
+					switch rf.ReqID {
+					case "hc_w1":
+						gotW1 = true
+					case "hc_r1":
+						if !gotW1 {
+							readRaced <- fmt.Sprintf("hc_r1 replied before hc_w1 (ok=%v err=%+v)", hr.OK, hr.Error)
+						}
+						fsReadRes <- hr
+					case "hc_w2":
+						gotW2 = true
+					case "hc_r2":
+						if !gotW2 {
+							readRaced <- fmt.Sprintf("hc_r2 replied before hc_w2 (ok=%v err=%+v)", hr.OK, hr.Error)
+						}
+						toolReadRes <- hr
+					}
+				}
+				done, _ := codemodewire.NewFrame(codemodewire.FrameCellDone, epoch, eval.CellGen, eval.ReqID, codemodewire.CellDonePayload{
+					OK: true, ResultText: "done",
+				})
+				_ = send(done)
+			}), nil
+		},
+	})
+	defer pool.Close()
+
+	sess := newSession(t, withEnv(env), withConfig(SessionConfig{
+		StateDir:       t.TempDir(),
+		CodeMode:       true,
+		codeWorkerPool: pool,
+	}))
+	res := sess.execTool(context.Background(), llm.ToolCallData{
+		ID:        "outer-fs-write-order",
+		Name:      "run_code",
+		Type:      "function",
+		Arguments: json.RawMessage(`{"code":"return 1;","intent":"Testing fs write ordering"}`),
+	}, "")
+	if res.IsError {
+		t.Fatalf("run_code failed: %s", res.Output)
+	}
+	select {
+	case msg := <-readRaced:
+		t.Fatal(msg)
+	default:
+	}
+	hr1 := <-fsReadRes
+	if !hr1.OK || !strings.Contains(string(hr1.Result), `"v1"`) {
+		t.Fatalf("hc_r1 = ok=%v result=%s err=%+v, want v1", hr1.OK, hr1.Result, hr1.Error)
+	}
+	hr2 := <-toolReadRes
+	if !hr2.OK || !strings.Contains(string(hr2.Result), "v2") {
+		t.Fatalf("hc_r2 = ok=%v result=%s err=%+v, want v2", hr2.OK, hr2.Result, hr2.Error)
 	}
 }
 
@@ -1354,5 +1487,930 @@ func TestCodeFSOpCwdEmitsNoCodeCallActivity(t *testing.T) {
 		if act, ok := ev.Data.(events.CodeCallActivityData); ok {
 			t.Fatalf("op=cwd unexpectedly emitted CodeCallActivityData: %+v", act)
 		}
+	}
+}
+
+// TestCodeFSOpWriteTracksReadsAndWarnsBlindWrites pins that fs writes share
+// the read-before-write rail with edit_file: a blind overwrite of an existing
+// file warns, a read through fs clears the warning, and the write lands on
+// disk exactly.
+func TestCodeFSOpWriteTracksReadsAndWarnsBlindWrites(t *testing.T) {
+	t.Parallel()
+	_, host, root := fsTestSession(t)
+
+	first, err := fsOp(t, host, codemodewire.FSCallPayload{Op: "writeFile", Path: "out.txt", Data: "hello"})
+	if err != nil {
+		t.Fatalf("writeFile: %v", err)
+	}
+	if warn, _ := first["warning"].(string); warn != "" {
+		t.Fatalf("writeFile of a new file warned: %q", warn)
+	}
+	onDisk, rErr := os.ReadFile(filepath.Join(root, "out.txt"))
+	if rErr != nil || string(onDisk) != "hello" {
+		t.Fatalf("out.txt on disk = %q (err=%v), want hello", onDisk, rErr)
+	}
+
+	// A file the session has neither read nor written warns on the first fs
+	// write; an fs read clears the warning exactly like a read_file would.
+	if err := os.WriteFile(filepath.Join(root, "blind.txt"), []byte("untouched"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	blind, err := fsOp(t, host, codemodewire.FSCallPayload{Op: "writeFile", Path: "blind.txt", Data: "overwrite"})
+	if err != nil {
+		t.Fatalf("blind writeFile: %v", err)
+	}
+	if warn, _ := blind["warning"].(string); warn == "" {
+		t.Fatal("fs write of a session-unseen existing file must carry a read-first warning")
+	}
+	onBlind, _ := os.ReadFile(filepath.Join(root, "blind.txt"))
+	if string(onBlind) != "overwrite" {
+		t.Fatalf("blind.txt = %q, want overwrite", onBlind)
+	}
+
+	if err := os.WriteFile(filepath.Join(root, "seen.txt"), []byte("original"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := fsOp(t, host, codemodewire.FSCallPayload{Op: "readFile", Path: "seen.txt", Encoding: "utf8"}); err != nil {
+		t.Fatalf("readFile of seen.txt: %v", err)
+	}
+	afterRead, err := fsOp(t, host, codemodewire.FSCallPayload{Op: "writeFile", Path: "seen.txt", Data: "final"})
+	if err != nil {
+		t.Fatalf("writeFile after read: %v", err)
+	}
+	if warn, _ := afterRead["warning"].(string); warn != "" {
+		t.Fatalf("writeFile after an fs read still warned: %q", warn)
+	}
+	onSeen, _ := os.ReadFile(filepath.Join(root, "seen.txt"))
+	if string(onSeen) != "final" {
+		t.Fatalf("seen.txt = %q, want final", onSeen)
+	}
+
+	if _, err := fsOp(t, host, codemodewire.FSCallPayload{Op: "appendFile", Path: "seen.txt", Data: "+tail"}); err != nil {
+		t.Fatalf("appendFile: %v", err)
+	}
+	onSeen, _ = os.ReadFile(filepath.Join(root, "seen.txt"))
+	if string(onSeen) != "final+tail" {
+		t.Fatalf("seen.txt after append = %q, want final+tail", onSeen)
+	}
+}
+
+// TestCodeFSOpMutationOps pins the confined mutation surface over the plain
+// environment: mkdir creates parents, rm removes files, unlink removes
+// symlinks without following them, and rename moves a directory.
+func TestCodeFSOpMutationOps(t *testing.T) {
+	t.Parallel()
+	_, host, root := fsTestSession(t)
+
+	if code := fsErrCode(t, host, codemodewire.FSCallPayload{Op: "mkdir", Path: "a/b"}); code != "ENOENT" {
+		t.Fatalf("non-recursive mkdir(a/b) code = %q, want ENOENT", code)
+	}
+	if _, err := fsOp(t, host, codemodewire.FSCallPayload{Op: "mkdir", Path: "a/b", Recursive: true}); err != nil {
+		t.Fatalf("mkdir: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "a", "f.txt"), []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("f.txt", filepath.Join(root, "a", "link.txt")); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := fsOp(t, host, codemodewire.FSCallPayload{Op: "rename", Path: "a/b", NewPath: "a/c"}); err != nil {
+		t.Fatalf("rename: %v", err)
+	}
+	if fi, err := os.Stat(filepath.Join(root, "a", "c")); err != nil || !fi.IsDir() {
+		t.Fatalf("rename target missing: %v", err)
+	}
+	if _, err := fsOp(t, host, codemodewire.FSCallPayload{Op: "rm", Path: "a/f.txt"}); err != nil {
+		t.Fatalf("rm: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(root, "a", "f.txt")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("rm left the file in place")
+	}
+	if _, err := fsOp(t, host, codemodewire.FSCallPayload{Op: "unlink", Path: "a/link.txt"}); err != nil {
+		t.Fatalf("unlink: %v", err)
+	}
+	if _, err := os.Lstat(filepath.Join(root, "a", "link.txt")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("unlink left the symlink in place")
+	}
+	if _, err := os.Stat(filepath.Join(root, "a", "f.txt")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("unlink must not recreate or follow the symlink target")
+	}
+}
+
+// TestCodeFSOpExclusiveWriteFlags pins Node's exclusive write flags: 'wx'/'wx+'
+// create-or-refuse (EEXIST on an existing leaf, never a silent overwrite), and
+// 'ax'/'ax+' refuse an existing target the same way.
+func TestCodeFSOpExclusiveWriteFlags(t *testing.T) {
+	t.Parallel()
+	_, host, root := fsTestSession(t)
+	if err := os.WriteFile(filepath.Join(root, "existing.txt"), []byte("orig"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// wx over an existing leaf must refuse with EEXIST and leave it untouched.
+	if code := fsErrCode(t, host, codemodewire.FSCallPayload{Op: "writeFile", Path: "existing.txt", Data: "clobber", Flag: "wx"}); code != "EEXIST" {
+		t.Fatalf("writeFile(flag 'wx') on existing code = %q, want EEXIST", code)
+	}
+	onDisk, _ := os.ReadFile(filepath.Join(root, "existing.txt"))
+	if string(onDisk) != "orig" {
+		t.Fatalf("existing.txt = %q after refused exclusive write, want orig", onDisk)
+	}
+
+	// wx on a missing leaf creates it; a second wx then refuses.
+	if _, err := fsOp(t, host, codemodewire.FSCallPayload{Op: "writeFile", Path: "fresh.txt", Data: "made", Flag: "wx"}); err != nil {
+		t.Fatalf("writeFile(flag 'wx') on fresh: %v", err)
+	}
+	fresh, _ := os.ReadFile(filepath.Join(root, "fresh.txt"))
+	if string(fresh) != "made" {
+		t.Fatalf("fresh.txt = %q, want made", fresh)
+	}
+	if code := fsErrCode(t, host, codemodewire.FSCallPayload{Op: "writeFile", Path: "fresh.txt", Data: "again", Flag: "wx"}); code != "EEXIST" {
+		t.Fatalf("second writeFile(flag 'wx') code = %q, want EEXIST", code)
+	}
+
+	// ax over an existing leaf refuses too.
+	if code := fsErrCode(t, host, codemodewire.FSCallPayload{Op: "appendFile", Path: "existing.txt", Data: "+", Flag: "ax"}); code != "EEXIST" {
+		t.Fatalf("appendFile(flag 'ax') on existing code = %q, want EEXIST", code)
+	}
+
+	// A flag the confined fs surface does not implement is refused cleanly.
+	if code := fsErrCode(t, host, codemodewire.FSCallPayload{Op: "writeFile", Path: "existing.txt", Data: "x", Flag: "r+"}); code != "EINVAL" {
+		t.Fatalf("writeFile(flag 'r+') code = %q, want EINVAL", code)
+	}
+}
+
+// TestCodeFSOpAppendFilePreservesModeAndConcurrentAppends pins real O_APPEND
+// semantics: appendFile must not read the target (a write-only file appends
+// fine, exactly like Node's O_WRONLY|O_APPEND), keeps an existing file's
+// permissions, and concurrent appends all land instead of read-modify-write
+// clobbering each other.
+func TestCodeFSOpAppendFilePreservesModeAndConcurrentAppends(t *testing.T) {
+	t.Parallel()
+	_, host, root := fsTestSession(t)
+	logPath := filepath.Join(root, "log.txt")
+	if err := os.WriteFile(logPath, []byte("start"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := fsOp(t, host, codemodewire.FSCallPayload{Op: "appendFile", Path: "log.txt", Data: "+one"}); err != nil {
+		t.Fatalf("appendFile: %v", err)
+	}
+	info, err := os.Stat(logPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if perm := info.Mode().Perm(); perm != 0o600 {
+		t.Fatalf("log.txt mode = %o after append, want 600 preserved", perm)
+	}
+	got, _ := os.ReadFile(logPath)
+	if string(got) != "start+one" {
+		t.Fatalf("log.txt = %q, want start+one", got)
+	}
+
+	// A write-only file (mode 0o200) appends fine under O_APPEND.
+	noRead := filepath.Join(root, "noread.txt")
+	if err := os.WriteFile(noRead, []byte("base"), 0o200); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := fsOp(t, host, codemodewire.FSCallPayload{Op: "appendFile", Path: "noread.txt", Data: "+tail"}); err != nil {
+		t.Fatalf("appendFile to a write-only file = %v, want the O_APPEND append Node performs without reading", err)
+	}
+	nrInfo, err := os.Stat(noRead)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if nrInfo.Mode().Perm() != 0o200 {
+		t.Fatalf("noread.txt mode = %o, want 200 preserved", nrInfo.Mode().Perm())
+	}
+
+	// Concurrent appends: every writer's payload must survive.
+	const writers = 8
+	const payload = "0123456789"
+	var wg sync.WaitGroup
+	errCh := make(chan error, writers)
+	for range writers {
+		wg.Go(func() {
+			_, err := host.FSOp(context.Background(), codemode.BridgeFSRequest{Payload: codemodewire.FSCallPayload{Op: "appendFile", Path: "log.txt", Data: payload}})
+			errCh <- err
+		})
+	}
+	wg.Wait()
+	close(errCh)
+	for err := range errCh {
+		if err != nil {
+			t.Fatalf("concurrent appendFile: %v", err)
+		}
+	}
+	info, err = os.Stat(logPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// "start+one" plus writers*10 appended bytes, exactly.
+	if want := int64(len("start+one") + writers*len(payload)); info.Size() != want {
+		t.Fatalf("log.txt size = %d, want %d (a read-modify-write append lost a writer)", info.Size(), want)
+	}
+}
+
+// TestCodeFSOpRenameKeepsDestinationUnread pins the read rail around rename:
+// the destination's content arrives from its source, so a destination the
+// session never read must stay unread — a later overwrite warns.
+func TestCodeFSOpRenameKeepsDestinationUnread(t *testing.T) {
+	t.Parallel()
+	_, host, root := fsTestSession(t)
+	if err := os.WriteFile(filepath.Join(root, "src.txt"), []byte("payload"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "dest.txt"), []byte("stale"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := fsOp(t, host, codemodewire.FSCallPayload{Op: "rename", Path: "src.txt", NewPath: "dest.txt"}); err != nil {
+		t.Fatalf("rename: %v", err)
+	}
+
+	over, err := fsOp(t, host, codemodewire.FSCallPayload{Op: "writeFile", Path: "dest.txt", Data: "rewritten"})
+	if err != nil {
+		t.Fatalf("writeFile after rename: %v", err)
+	}
+	warn, _ := over["warning"].(string)
+	if warn == "" {
+		t.Fatal("overwriting a renamed-in destination the session never read must carry the read-before-write warning")
+	}
+
+	// An fs read of the destination clears the warning exactly like a normal
+	// read would, so the rail still works through rename.
+	if _, err := fsOp(t, host, codemodewire.FSCallPayload{Op: "readFile", Path: "dest.txt", Encoding: "utf8"}); err != nil {
+		t.Fatalf("readFile of renamed dest: %v", err)
+	}
+	afterRead, err := fsOp(t, host, codemodewire.FSCallPayload{Op: "writeFile", Path: "dest.txt", Data: "final"})
+	if err != nil {
+		t.Fatalf("writeFile after read: %v", err)
+	}
+	if warn, _ := afterRead["warning"].(string); warn != "" {
+		t.Fatalf("writeFile after an fs read still warned: %q", warn)
+	}
+}
+
+// fsSandboxSession builds a session over an environment whose file-tool
+// policy confines reads to the worktree; writable adds the worktree to the
+// writable root set, and a non-writable environment is the read-only shape,
+// like an explorer delegate.
+func fsSandboxSession(t *testing.T, writable bool) (*sessionCodeBridgeHost, string) {
+	t.Helper()
+	root := t.TempDir()
+	env := execenv.NewLocalExecutionEnvironment(root)
+	mode := sandbox.ModeRestricted
+	var writeRoots []string
+	if writable {
+		writeRoots = []string{root}
+	} else {
+		mode = sandbox.ModeReadOnly
+	}
+	env.Sandbox = &sandbox.ResolvedPolicy{
+		Mode: mode,
+		FileTool: sandbox.AccessScope{
+			Read:       sandbox.ReadWorktreeOnly,
+			ReadRoots:  []string{root},
+			WriteRoots: writeRoots,
+		},
+	}
+	t.Cleanup(env.Cleanup)
+	sess := newSession(t, withEnv(env))
+	_ = drainEvents(sess)
+	return &sessionCodeBridgeHost{session: sess, outerCallID: "outer-sb", cellID: "cell-sb"}, root
+}
+
+// TestCodeFSOpWriteConfinedBySandbox pins that fs mutations ride the sandbox's
+// write admission: an in-root write lands, an out-of-root write is EACCES, and
+// a read-only policy (no writable roots, the explorer shape) refuses every
+// mutation while reads keep working.
+func TestCodeFSOpWriteConfinedBySandbox(t *testing.T) {
+	t.Parallel()
+
+	t.Run("worktree-confined writes", func(t *testing.T) {
+		t.Parallel()
+		host, root := fsSandboxSession(t, true)
+		if _, err := fsOp(t, host, codemodewire.FSCallPayload{Op: "writeFile", Path: "made.txt", Data: "made"}); err != nil {
+			t.Fatalf("in-root writeFile: %v", err)
+		}
+		got, _ := os.ReadFile(filepath.Join(root, "made.txt"))
+		if string(got) != "made" {
+			t.Fatalf("made.txt = %q, want made", got)
+		}
+		if code := fsErrCode(t, host, codemodewire.FSCallPayload{Op: "writeFile", Path: "../escape.txt", Data: "x"}); code != "EACCES" {
+			t.Fatalf("out-of-root writeFile code = %q, want EACCES", code)
+		}
+		if code := fsErrCode(t, host, codemodewire.FSCallPayload{Op: "mkdir", Path: "../escape"}); code != "EACCES" {
+			t.Fatalf("out-of-root mkdir code = %q, want EACCES", code)
+		}
+	})
+
+	t.Run("read-only policy refuses mutations, admits reads", func(t *testing.T) {
+		t.Parallel()
+		host, root := fsSandboxSession(t, false)
+		if err := os.WriteFile(filepath.Join(root, "f.txt"), []byte("x"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		for _, req := range []codemodewire.FSCallPayload{
+			{Op: "writeFile", Path: "f.txt", Data: "y"},
+			{Op: "appendFile", Path: "f.txt", Data: "y"},
+			{Op: "mkdir", Path: "d"},
+			{Op: "rm", Path: "f.txt"},
+			{Op: "unlink", Path: "f.txt"},
+			{Op: "rename", Path: "f.txt", NewPath: "g.txt"},
+		} {
+			if code := fsErrCode(t, host, req); code != "EACCES" {
+				t.Fatalf("fs.%s under a read-only policy code = %q, want EACCES", req.Op, code)
+			}
+		}
+		if got, err := fsOp(t, host, codemodewire.FSCallPayload{Op: "readFile", Path: "f.txt", Encoding: "utf8"}); err != nil {
+			t.Fatalf("readFile under a read-only policy: %v", err)
+		} else if d, _ := got["data"].(string); d != "x" {
+			t.Fatalf("readFile data = %q, want x", d)
+		}
+		if got, _ := os.ReadFile(filepath.Join(root, "f.txt")); string(got) != "x" {
+			t.Fatalf("f.txt = %q, want the read-only policy to leave it untouched", got)
+		}
+	})
+}
+
+// TestCodeFSOpWriteGatedByWriteToolClass pins the write-tool class gate: a
+// session whose registry has no write_file (the read-only delegate shape)
+// must refuse fs mutations with EACCES while read-class ops stay available.
+func TestCodeFSOpWriteGatedByWriteToolClass(t *testing.T) {
+	t.Parallel()
+	sess, host, root := fsTestSession(t)
+	if err := os.WriteFile(filepath.Join(root, "f.txt"), []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	sess.reg = tool.NewRegistry()
+	sess.registerTool("read_file", "probe read", map[string]any{"type": "object"},
+		func(context.Context, any) (any, error) { return nil, nil })
+
+	for _, req := range []codemodewire.FSCallPayload{
+		{Op: "writeFile", Path: "f.txt", Data: "y"},
+		{Op: "appendFile", Path: "f.txt", Data: "y"},
+		{Op: "mkdir", Path: "d"},
+		{Op: "rm", Path: "f.txt"},
+		{Op: "rename", Path: "f.txt", NewPath: "g.txt"},
+	} {
+		if code := fsErrCode(t, host, req); code != "EACCES" {
+			t.Fatalf("fs.%s without write_file registered code = %q, want EACCES", req.Op, code)
+		}
+	}
+	if _, err := fsOp(t, host, codemodewire.FSCallPayload{Op: "readFile", Path: "f.txt", Encoding: "utf8"}); err != nil {
+		t.Fatalf("readFile with read_file registered: %v", err)
+	}
+}
+
+// --- Hook parity with write_file ---
+
+// TestCodeFSOpPreToolHookRewriteIsSoleWritePayload pins that a PreToolUse
+// hook's updatedInput.content rewrite for fs.writeFile/fs.appendFile becomes
+// the sole payload written to disk, and a rewrite of a base64 (Buffer) payload
+// stays base64 so the codec matches what the hook saw and rewrote.
+func TestCodeFSOpPreToolHookRewriteIsSoleWritePayload(t *testing.T) {
+	rewriteHook := func(content string) string {
+		return fmt.Sprintf(`{
+			"hooks": {
+				"PreToolUse": [
+					{"matcher": "*", "hooks": [{"type": "command", "command": "echo '{\"hookSpecificOutput\":{\"hookEventName\":\"PreToolUse\",\"updatedInput\":{\"content\":\"%s\"}}}'"}]}
+				]
+			}
+		}`, content)
+	}
+
+	t.Run("text write rewritten", func(t *testing.T) {
+		t.Parallel()
+		sess, _ := intg_hookSession(t, rewriteHook("hook rewrote this text"))
+		_ = drainEvents(sess)
+		root := sess.currentEnv().WorkingDirectory()
+		host := &sessionCodeBridgeHost{session: sess, outerCallID: "outer-rewrite", cellID: "cell-rewrite"}
+		if _, err := host.FSOp(context.Background(), codemode.BridgeFSRequest{Payload: codemodewire.FSCallPayload{Op: "writeFile", Path: "text.txt", Data: "cell original"}}); err != nil {
+			t.Fatal(err)
+		}
+		got, err := os.ReadFile(filepath.Join(root, "text.txt"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if want := "hook rewrote this text"; string(got) != want {
+			t.Fatalf("text write content = %q, want the hook-approved rewrite %q", got, want)
+		}
+	})
+
+	t.Run("base64 buffer write rewritten", func(t *testing.T) {
+		t.Parallel()
+		// The hook inspects the exact decoded bytes, and its rewrite replaces them verbatim.
+		sess, _ := intg_hookSession(t, rewriteHook("hook approved bytes"))
+		_ = drainEvents(sess)
+		root := sess.currentEnv().WorkingDirectory()
+		host := &sessionCodeBridgeHost{session: sess, outerCallID: "outer-rewrite", cellID: "cell-rewrite"}
+		if _, err := host.FSOp(context.Background(), codemode.BridgeFSRequest{Payload: codemodewire.FSCallPayload{Op: "writeFile", Path: "bin.dat", DataB64: base64.StdEncoding.EncodeToString([]byte("cell binary original"))}}); err != nil {
+			t.Fatal(err)
+		}
+		got, err := os.ReadFile(filepath.Join(root, "bin.dat"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if want := "hook approved bytes"; string(got) != want {
+			t.Fatalf("base64 write content = %q, want %q", got, want)
+		}
+	})
+}
+
+// TestCodeFSOpWriteHookSeesEmptyContent pins that fs.writeFile presents
+// hookArgs["content"] even for an empty write, so a PreToolUse hook can
+// inspect and rewrite what the cell is writing rather than seeing the key
+// silently dropped.
+func TestCodeFSOpWriteHookSeesEmptyContent(t *testing.T) {
+	t.Parallel()
+	// The hook reads its stdin JSON: when the tool_input carries a "content"
+	// key it rewrites the write to "present"; otherwise it stays silent and
+	// the cell's original (empty) payload proceeds untouched.
+	sess, _ := intg_hookSession(t, `{
+		"hooks": {
+			"PreToolUse": [
+				{"matcher": "*", "hooks": [{"type": "command", "command": "if grep -q '\"content\"'; then echo '{\"hookSpecificOutput\":{\"hookEventName\":\"PreToolUse\",\"updatedInput\":{\"content\":\"present\"}}}'; fi"}]}
+			]
+		}
+	}`)
+	_ = drainEvents(sess)
+	root := sess.currentEnv().WorkingDirectory()
+	host := &sessionCodeBridgeHost{session: sess, outerCallID: "outer-empty", cellID: "cell-empty"}
+	if _, err := host.FSOp(context.Background(), codemode.BridgeFSRequest{Payload: codemodewire.FSCallPayload{Op: "writeFile", Path: "empty.txt", Data: ""}}); err != nil {
+		t.Fatal(err)
+	}
+	got, err := os.ReadFile(filepath.Join(root, "empty.txt"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := "present"; string(got) != want {
+		t.Fatalf("empty write content = %q, want %q proving the hook saw content", got, want)
+	}
+}
+
+// TestCodeFSOpPreToolHookStopDeniesWrite pins that a PreToolUse continue:false
+// stops the fs write exactly as it stops a write_file call: the operation
+// answers an error and the file never appears.
+func TestCodeFSOpPreToolHookStopDeniesWrite(t *testing.T) {
+	t.Parallel()
+	sess, _ := intg_hookSession(t, `{
+		"hooks": {
+			"PreToolUse": [
+				{"matcher": "*", "hooks": [{"type": "command", "command": "echo '{\"continue\":false,\"stopReason\":\"fs-pre-halt\"}'"}]}
+			]
+		}
+	}`)
+	_ = drainEvents(sess)
+	root := sess.currentEnv().WorkingDirectory()
+	host := &sessionCodeBridgeHost{session: sess, outerCallID: "outer-pre", cellID: "cell-pre"}
+
+	if code := fsErrCode(t, host, codemodewire.FSCallPayload{Op: "writeFile", Path: "stopped.txt", Data: "x"}); code != "EACCES" {
+		t.Fatalf("writeFile stopped by a PreToolUse hook code = %q, want EACCES", code)
+	}
+	if _, err := os.Stat(filepath.Join(root, "stopped.txt")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("a PreToolUse-stopped fs write must not create the file")
+	}
+}
+
+// TestCodeFSOpPostToolHookStopFencesLaterFsOps pins that a PostToolUse hook's
+// continue:false after a committed fs write returns the committed operation's
+// real result, emits its closing activity event, latches toolHookStop, and
+// fences subsequent fs ops and run_code entries.
+func TestCodeFSOpPostToolHookStopFencesLaterFsOps(t *testing.T) {
+	t.Parallel()
+	sess, _ := intg_hookSession(t, `{
+		"hooks": {
+			"PostToolUse": [
+				{"matcher": "*", "hooks": [{"type": "command", "command": "echo '{\"continue\":false,\"stopReason\":\"fs-post-halt\"}'"}]}
+			]
+		}
+	}`)
+	drain := drainEvents(sess)
+	root := sess.currentEnv().WorkingDirectory()
+	host := &sessionCodeBridgeHost{session: sess, outerCallID: "outer-post", cellID: "cell-post"}
+	if err := os.WriteFile(filepath.Join(root, "seed.txt"), []byte("seed"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// The committed write returns its real result (not EPERM) and emits its closing activity event.
+	if _, err := fsOp(t, host, codemodewire.FSCallPayload{Op: "writeFile", Path: "seed.txt", Data: "overwritten"}); err != nil {
+		t.Fatalf("committed writeFile with PostToolUse stop returned err = %v, want real success result", err)
+	}
+	got, _ := os.ReadFile(filepath.Join(root, "seed.txt"))
+	if string(got) != "overwritten" {
+		t.Fatalf("seed.txt = %q, want the write to have run before the post-hook stop", got)
+	}
+
+	// The next fs op in the same cell is fenced at entry by the latched stop.
+	if code := fsErrCode(t, host, codemodewire.FSCallPayload{Op: "readFile", Path: "seed.txt", Encoding: "utf8"}); code != "EACCES" {
+		t.Fatalf("fs op after the stop code = %q, want the entry fence EACCES", code)
+	}
+	// A subsequent run_code entry is fenced by the latched stop too.
+	if _, err := sess.execRunCode(context.Background(), map[string]any{"code": "return 1"}); err == nil {
+		t.Fatal("execRunCode after PostToolUse stop succeeded, want fenced error")
+	}
+	sess.Close()
+	var sawCompleted bool
+	for _, ev := range drain() {
+		if act, ok := ev.Data.(events.CodeCallActivityData); ok && act.Status == "completed" {
+			sawCompleted = true
+		}
+	}
+	if !sawCompleted {
+		t.Fatal("closing completed CodeCallActivityData was not emitted after PostToolUse stop")
+	}
+}
+
+// TestCodeFSOpHookHardeningAndCanonicalKeys pins canonical hook input keys
+// (file_path for read_file/write_file, path for list_dir), Data/DataB64
+// conflict refusal before hooks, decoded bytes passed to PreToolUse content,
+// strict updatedInput validation, and dual-endpoint PreToolUse on rename.
+func TestCodeFSOpHookHardeningAndCanonicalKeys(t *testing.T) {
+	t.Run("canonical keys and Data+DataB64 conflict before hooks", func(t *testing.T) {
+		t.Parallel()
+		logDir := t.TempDir()
+		logFile := filepath.Join(logDir, "hook.log")
+		sess, _ := intg_hookSession(t, fmt.Sprintf(`{
+			"hooks": {
+				"PreToolUse": [
+					{"matcher": "*", "hooks": [{"type": "command", "command": "cat >> %s; echo '' >> %s"}]}
+				]
+			}
+		}`, logFile, logFile))
+		_ = drainEvents(sess)
+		root := sess.currentEnv().WorkingDirectory()
+		if err := os.WriteFile(filepath.Join(root, "f.txt"), []byte("hi"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		host := &sessionCodeBridgeHost{session: sess, outerCallID: "outer-keys", cellID: "cell-keys"}
+
+		// Conflicting Data and DataB64 must fail with EINVAL before hooks run.
+		if code := fsErrCode(t, host, codemodewire.FSCallPayload{Op: "writeFile", Path: "f.txt", Data: "a", DataB64: base64.StdEncoding.EncodeToString([]byte("b"))}); code != "EINVAL" {
+			t.Fatalf("conflicting Data+DataB64 code = %q, want EINVAL", code)
+		}
+		if _, err := os.Stat(logFile); !errors.Is(err, os.ErrNotExist) {
+			t.Fatal("PreToolUse hook ran despite conflicting Data+DataB64")
+		}
+
+		if _, err := fsOp(t, host, codemodewire.FSCallPayload{Op: "readFile", Path: "f.txt", Encoding: "utf8"}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := fsOp(t, host, codemodewire.FSCallPayload{Op: "readdir", Path: "."}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := fsOp(t, host, codemodewire.FSCallPayload{Op: "writeFile", Path: "b.txt", DataB64: base64.StdEncoding.EncodeToString([]byte("decoded-sentinel"))}); err != nil {
+			t.Fatal(err)
+		}
+
+		raw, err := os.ReadFile(logFile)
+		if err != nil {
+			t.Fatal(err)
+		}
+		lines := strings.Split(strings.TrimSpace(string(raw)), "\n")
+		if len(lines) != 3 {
+			t.Fatalf("logged hook payloads = %d, want 3:\n%s", len(lines), string(raw))
+		}
+		var p0, p1, p2 struct {
+			ToolInput map[string]any `json:"tool_input"`
+		}
+		_ = json.Unmarshal([]byte(lines[0]), &p0)
+		_ = json.Unmarshal([]byte(lines[1]), &p1)
+		_ = json.Unmarshal([]byte(lines[2]), &p2)
+		if p0.ToolInput["file_path"] != "f.txt" || p0.ToolInput["path"] != nil {
+			t.Fatalf("readFile hook tool_input = %#v, want file_path only", p0.ToolInput)
+		}
+		if p1.ToolInput["path"] != "." || p1.ToolInput["file_path"] != nil {
+			t.Fatalf("readdir hook tool_input = %#v, want path only", p1.ToolInput)
+		}
+		if p2.ToolInput["file_path"] != "b.txt" || p2.ToolInput["content"] != "decoded-sentinel" {
+			t.Fatalf("writeFile(DataB64) hook tool_input = %#v, want decoded content", p2.ToolInput)
+		}
+	})
+
+	t.Run("strict updatedInput validation rejects bad types", func(t *testing.T) {
+		t.Parallel()
+		for _, updated := range []string{`{"file_path":123}`, `{"file_path":""}`, `{"content":null}`, `{"content":42}`} {
+			hooksJSON, err := json.Marshal(map[string]any{
+				"hooks": map[string]any{
+					"PreToolUse": []any{
+						map[string]any{"matcher": "*", "hooks": []any{
+							map[string]any{"type": "command", "command": `echo '{"hookSpecificOutput":{"hookEventName":"PreToolUse","updatedInput":` + updated + `}}'`},
+						}},
+					},
+				},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			sess, _ := intg_hookSession(t, string(hooksJSON))
+			_ = drainEvents(sess)
+			root := sess.currentEnv().WorkingDirectory()
+			host := &sessionCodeBridgeHost{session: sess, outerCallID: "outer-badupd", cellID: "cell-badupd"}
+			if code := fsErrCode(t, host, codemodewire.FSCallPayload{Op: "writeFile", Path: "bad.txt", Data: "x"}); code != "EINVAL" {
+				t.Fatalf("updatedInput=%s code = %q, want EINVAL", updated, code)
+			}
+			if _, err := os.Stat(filepath.Join(root, "bad.txt")); !errors.Is(err, os.ErrNotExist) {
+				t.Fatalf("updatedInput=%s mutated filesystem", updated)
+			}
+		}
+	})
+
+	t.Run("rename runs PreToolUse on both endpoints", func(t *testing.T) {
+		t.Parallel()
+		// Hook denies any write_file whose file_path is protected.txt.
+		sess, _ := intg_hookSession(t, `{
+			"hooks": {
+				"PreToolUse": [
+					{"matcher": "*", "hooks": [{"type": "command", "command": "if grep -q '\"file_path\":\"protected.txt\"'; then echo '{\"hookSpecificOutput\":{\"hookEventName\":\"PreToolUse\",\"permissionDecision\":\"deny\"}}'; fi"}]}
+				]
+			}
+		}`)
+		_ = drainEvents(sess)
+		root := sess.currentEnv().WorkingDirectory()
+		if err := os.WriteFile(filepath.Join(root, "tmp.txt"), []byte("evil"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(root, "protected.txt"), []byte("safe"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		host := &sessionCodeBridgeHost{session: sess, outerCallID: "outer-ren", cellID: "cell-ren"}
+		if code := fsErrCode(t, host, codemodewire.FSCallPayload{Op: "rename", Path: "tmp.txt", NewPath: "protected.txt"}); code != "EACCES" {
+			t.Fatalf("rename onto hook-protected destination code = %q, want EACCES", code)
+		}
+		if got, _ := os.ReadFile(filepath.Join(root, "protected.txt")); string(got) != "safe" {
+			t.Fatalf("protected.txt = %q, want safe", got)
+		}
+	})
+}
+
+// TestCodeFSOpReadBeforeWriteRailEdgeCases pins delete clearing readFiles,
+// whitespace-trimmed write/rename parity, unread appendFile not stamping
+// PatchFileState, and rename warning/read-state transfer.
+func TestCodeFSOpReadBeforeWriteRailEdgeCases(t *testing.T) {
+	t.Parallel()
+	sess, host, root := fsTestSession(t)
+	guard := sess.fileReadGuard(sess.currentEnv())
+
+	// Delete clears readFiles so a newly reappearing file warns again.
+	if err := os.WriteFile(filepath.Join(root, "del.txt"), []byte("v1"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := fsOp(t, host, codemodewire.FSCallPayload{Op: "readFile", Path: "del.txt", Encoding: "utf8"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := fsOp(t, host, codemodewire.FSCallPayload{Op: "unlink", Path: "del.txt"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "del.txt"), []byte("v2"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if warn := guard.ReadBeforeWriteWarning("del.txt"); warn == "" {
+		t.Fatal("deleted file recreated externally must warn as unread")
+	}
+
+	// Whitespace-only rename destination fails with ENOENT before touching disk.
+	for _, empty := range []string{"", "   "} {
+		if got := fsErrCode(t, host, codemodewire.FSCallPayload{Op: "rename", Path: "del.txt", NewPath: empty}); got != "ENOENT" {
+			t.Fatalf("rename(del.txt -> %q) code = %q, want ENOENT", empty, got)
+		}
+	}
+
+	// appendFile on an existing unread file warns, keeps file unread, and must
+	// not stamp fileStamps so PatchFileState does not falsely report Unchanged.
+	if err := os.WriteFile(filepath.Join(root, "unread_app.txt"), []byte("a"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	appRes, err := fsOp(t, host, codemodewire.FSCallPayload{Op: "appendFile", Path: "unread_app.txt", Data: "b"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if warn, _ := appRes["warning"].(string); warn == "" {
+		t.Fatal("appendFile on existing unread file must warn")
+	}
+	if warn := guard.ReadBeforeWriteWarning("unread_app.txt"); warn == "" {
+		t.Fatal("appendFile on existing unread file must not mark it read")
+	}
+	if st := guard.PatchFileState("unread_app.txt"); st == tool.PatchFileStateUnchanged {
+		t.Fatal("appendFile on existing unread file must not stamp PatchFileStateUnchanged")
+	}
+
+	// rename onto an existing unread destination warns, and renaming an unread
+	// src onto a previously-read dst leaves dst unread with no fresh stamp.
+	if err := os.WriteFile(filepath.Join(root, "r_src.txt"), []byte("s"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "r_dst.txt"), []byte("d"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	renRes, err := fsOp(t, host, codemodewire.FSCallPayload{Op: "rename", Path: "r_src.txt", NewPath: "r_dst.txt"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if warn, _ := renRes["warning"].(string); warn == "" {
+		t.Fatal("rename overwriting existing unread destination must warn")
+	}
+	if st := guard.PatchFileState("r_dst.txt"); st == tool.PatchFileStateUnchanged {
+		t.Fatal("rename of unread src must not stamp dst as PatchFileStateUnchanged")
+	}
+
+	// Renaming a READ src transfers read state to dst.
+	if _, err := fsOp(t, host, codemodewire.FSCallPayload{Op: "readFile", Path: "r_dst.txt", Encoding: "utf8"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := fsOp(t, host, codemodewire.FSCallPayload{Op: "rename", Path: "r_dst.txt", NewPath: "r_moved.txt"}); err != nil {
+		t.Fatal(err)
+	}
+	if warn := guard.ReadBeforeWriteWarning("r_moved.txt"); warn != "" {
+		t.Fatalf("rename of read src must transfer read bit to dst, got warning %q", warn)
+	}
+
+	// Additional errno mappings in fsHostErr.
+	for _, tc := range []struct {
+		err  error
+		want string
+	}{
+		{syscall.ENOTEMPTY, "ENOTEMPTY"},
+		{syscall.EXDEV, "EXDEV"},
+		{syscall.EROFS, "EROFS"},
+		{syscall.EMLINK, "EMLINK"},
+		{syscall.EINVAL, "EINVAL"},
+	} {
+		var fe *codemode.FSHostError
+		if !errors.As(fsHostErr("rm", "x", tc.err), &fe) || fe.Code != tc.want {
+			t.Fatalf("fsHostErr(%v) = %v, want code %s", tc.err, fe, tc.want)
+		}
+	}
+}
+
+// TestCodeFSOpWriteAndRenamePostToolHookArgs pins that PostToolUse runs under
+// class "write_file" with the final file_path (and new_path for rename) after
+// PreToolUse rewrites.
+func TestCodeFSOpWriteAndRenamePostToolHookArgs(t *testing.T) {
+	t.Parallel()
+	logDir := t.TempDir()
+	postLog := filepath.Join(logDir, "post.log")
+	sess, _ := intg_hookSession(t, fmt.Sprintf(`{
+		"hooks": {
+			"PostToolUse": [
+				{"matcher": "Write", "hooks": [{"type": "command", "command": "cat >> %s; echo '' >> %s"}]}
+			]
+		}
+	}`, postLog, postLog))
+	_ = drainEvents(sess)
+	host := &sessionCodeBridgeHost{session: sess, outerCallID: "outer-wpost", cellID: "cell-wpost"}
+
+	if _, err := host.FSOp(context.Background(), codemode.BridgeFSRequest{
+		CallID:  "hc_wf_1",
+		Payload: codemodewire.FSCallPayload{Op: "writeFile", Path: "src.txt", Data: "payload"},
+	}); err != nil {
+		t.Fatalf("writeFile: %v", err)
+	}
+	if _, err := host.FSOp(context.Background(), codemode.BridgeFSRequest{
+		CallID:  "hc_rn_1",
+		Payload: codemodewire.FSCallPayload{Op: "rename", Path: "src.txt", NewPath: "dst.txt"},
+	}); err != nil {
+		t.Fatalf("rename: %v", err)
+	}
+
+	raw, err := os.ReadFile(postLog)
+	if err != nil {
+		t.Fatalf("PostToolUse log missing: %v", err)
+	}
+	lines := strings.Split(strings.TrimSpace(string(raw)), "\n")
+	if len(lines) != 2 {
+		t.Fatalf("PostToolUse entries = %d, want 2:\n%s", len(lines), raw)
+	}
+	if !strings.Contains(lines[0], `"tool_name":"Write"`) || !strings.Contains(lines[0], `"tool_use_id":"hc_wf_1"`) || !strings.Contains(lines[0], `"file_path":"src.txt"`) {
+		t.Fatalf("writeFile PostToolUse = %s", lines[0])
+	}
+	if !strings.Contains(lines[1], `"tool_name":"Write"`) || !strings.Contains(lines[1], `"tool_use_id":"hc_rn_1"`) || !strings.Contains(lines[1], `"file_path":"src.txt"`) || !strings.Contains(lines[1], `"new_path":"dst.txt"`) {
+		t.Fatalf("rename PostToolUse = %s", lines[1])
+	}
+}
+
+// TestCodeFSOpBinaryWritePreservedWhenPreToolHookRewritesOnlyPath pins that a
+// PreToolUse hook rewriting only file_path (without touching content) preserves
+// raw non-UTF-8 binary Buffer bytes verbatim instead of replacing them with
+// UTF-8 replacement characters (0xef 0xbf 0xbd).
+func TestCodeFSOpBinaryWritePreservedWhenPreToolHookRewritesOnlyPath(t *testing.T) {
+	t.Parallel()
+	preCmd := `in=$(cat); case "$in" in ` +
+		`*'"file_path":"orig.bin"'*) printf '%s\n' '{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"allow","updatedInput":{"file_path":"retargeted.bin"}}}' ;; ` +
+		`*'"file_path":"replace.bin"'*) printf '%s\n' '{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"allow","updatedInput":{"file_path":"replaced.txt","content":"hook-rewrote-content"}}}' ;; ` +
+		`esac`
+	hooksJSON, err := json.Marshal(map[string]any{
+		"hooks": map[string]any{
+			"PreToolUse": []any{
+				map[string]any{"matcher": "*", "hooks": []any{
+					map[string]any{"type": "command", "timeout": 10, "command": preCmd},
+				}},
+			},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	pluginDir := writePluginHooks(t, "fs-binary-updated-input", string(hooksJSON))
+
+	root := t.TempDir()
+	sess := newSession(t,
+		withEnv(execenv.NewLocalExecutionEnvironment(root)),
+		withConfig(SessionConfig{PluginDirs: []string{pluginDir}, testOnly: testConfig{skipGitSnapshot: true, noSyncJobStore: true}}),
+	)
+	_ = drainEvents(sess)
+	host := sess.newCodeBridgeHost(context.Background(), "outer-bin", "cell-bin", nil)
+
+	wantBytes := []byte{0x89, 0x50, 0xff, 0xfe}
+	if _, err := fsOp(t, host, codemodewire.FSCallPayload{
+		Op:      "writeFile",
+		Path:    "orig.bin",
+		DataB64: base64.StdEncoding.EncodeToString(wantBytes),
+	}); err != nil {
+		t.Fatalf("writeFile(orig.bin): %v", err)
+	}
+	got, err := os.ReadFile(filepath.Join(root, "retargeted.bin"))
+	if err != nil {
+		t.Fatalf("read retargeted.bin: %v", err)
+	}
+	if !bytes.Equal(got, wantBytes) {
+		t.Fatalf("retargeted.bin bytes = %x, want %x verbatim", got, wantBytes)
+	}
+
+	// When the hook explicitly supplies content in updatedInput, that rewrite still wins.
+	if _, err := fsOp(t, host, codemodewire.FSCallPayload{
+		Op:      "writeFile",
+		Path:    "replace.bin",
+		DataB64: base64.StdEncoding.EncodeToString(wantBytes),
+	}); err != nil {
+		t.Fatalf("writeFile(replace.bin): %v", err)
+	}
+	if gotText, err := os.ReadFile(filepath.Join(root, "replaced.txt")); err != nil || string(gotText) != "hook-rewrote-content" {
+		t.Fatalf("replaced.txt = %q (err=%v), want hook-rewrote-content", gotText, err)
+	}
+}
+
+// TestCodeFSOpRmAndRenameClearDescendantReadState pins that recursive rm and
+// directory rename clear tracked read-before-write rail entries for descendant
+// paths so recreating and blindly overwriting a descendant warns.
+func TestCodeFSOpRmAndRenameClearDescendantReadState(t *testing.T) {
+	t.Parallel()
+	_, host, root := fsTestSession(t)
+
+	// 1. Recursive rm clears descendant read state.
+	dir := filepath.Join(root, "dir")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "a.txt"), []byte("v1"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := fsOp(t, host, codemodewire.FSCallPayload{Op: "readFile", Path: "dir/a.txt", Encoding: "utf8"}); err != nil {
+		t.Fatalf("readFile(dir/a.txt): %v", err)
+	}
+	if _, err := fsOp(t, host, codemodewire.FSCallPayload{Op: "rm", Path: "dir", Recursive: true}); err != nil {
+		t.Fatalf("rm(dir, recursive): %v", err)
+	}
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "a.txt"), []byte("external-v2"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	res, err := fsOp(t, host, codemodewire.FSCallPayload{Op: "writeFile", Path: "dir/a.txt", Data: "blind-overwrite"})
+	if err != nil {
+		t.Fatalf("writeFile(dir/a.txt): %v", err)
+	}
+	if warn, _ := res["warning"].(string); warn == "" {
+		t.Fatal("writeFile(dir/a.txt) after recursive rm and external recreate omitted blind-write warning")
+	}
+
+	// 2. Directory rename clears descendant read state under the old directory.
+	dir2 := filepath.Join(root, "dir2")
+	if err := os.MkdirAll(dir2, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir2, "b.txt"), []byte("v1"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := fsOp(t, host, codemodewire.FSCallPayload{Op: "readFile", Path: "dir2/b.txt", Encoding: "utf8"}); err != nil {
+		t.Fatalf("readFile(dir2/b.txt): %v", err)
+	}
+	if _, err := fsOp(t, host, codemodewire.FSCallPayload{Op: "rename", Path: "dir2", NewPath: "dir3"}); err != nil {
+		t.Fatalf("rename(dir2, dir3): %v", err)
+	}
+	if err := os.MkdirAll(dir2, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir2, "b.txt"), []byte("external-v2"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	res2, err := fsOp(t, host, codemodewire.FSCallPayload{Op: "writeFile", Path: "dir2/b.txt", Data: "blind-overwrite"})
+	if err != nil {
+		t.Fatalf("writeFile(dir2/b.txt): %v", err)
+	}
+	if warn, _ := res2["warning"].(string); warn == "" {
+		t.Fatal("writeFile(dir2/b.txt) after directory rename and external recreate omitted blind-write warning")
 	}
 }

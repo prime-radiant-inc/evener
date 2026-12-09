@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
@@ -290,6 +291,151 @@ func (e *LocalExecutionEnvironment) WriteFileRaw(path string, data []byte, perm 
 	return e.writeFileAs("apply_patch", path, data, perm)
 }
 
+var _ NodeFileMutator = (*LocalExecutionEnvironment)(nil)
+
+func (e *LocalExecutionEnvironment) withWriteTarget(path string, fn func(fileTarget) error) error {
+	t, err := e.fileTarget("write_file", path, targetWrite)
+	if err != nil {
+		return err
+	}
+	defer t.release()
+	return fn(t)
+}
+
+// WriteNodeFile writes data to path with Node parent/exclusive/mode semantics.
+func (e *LocalExecutionEnvironment) WriteNodeFile(path string, data []byte, perm fs.FileMode, explicitPerm, exclusive bool) error {
+	return e.nodeWriteOrAppend(path, data, perm, explicitPerm, false, exclusive)
+}
+
+// AppendNodeFile appends data to path with Node O_APPEND/exclusive/mode semantics.
+func (e *LocalExecutionEnvironment) AppendNodeFile(path string, data []byte, perm fs.FileMode, explicitPerm, exclusive bool) error {
+	return e.nodeWriteOrAppend(path, data, perm, explicitPerm, true, exclusive)
+}
+
+// RenameNode moves oldPath to newPath without creating missing destination parents.
+func (e *LocalExecutionEnvironment) RenameNode(oldPath, newPath string) error {
+	return e.renameWithCreate("write_file", oldPath, newPath, false)
+}
+
+func (e *LocalExecutionEnvironment) nodeWriteOrAppend(path string, data []byte, perm fs.FileMode, explicitPerm, appendMode, exclusive bool) error {
+	return e.withWriteTarget(path, func(t fileTarget) error {
+		if t.sfs != nil {
+			return t.sfs.writeOrAppendNodeFile("write_file", t.abs, data, perm, explicitPerm, appendMode, exclusive)
+		}
+		return plainNodeWriteOrAppend(t.abs, data, perm, explicitPerm, appendMode, exclusive)
+	})
+}
+
+// plainNodeWriteOrAppend writes or appends data to abs on the unsandboxed
+// plain arm using portable os.OpenFile (no Unix-only syscall flags), refusing
+// directories and non-regular files (such as readerless FIFOs) before open.
+func plainNodeWriteOrAppend(abs string, data []byte, perm fs.FileMode, explicitPerm, appendMode, exclusive bool) error {
+	createPerm := fs.FileMode(0o666)
+	if explicitPerm {
+		createPerm = perm.Perm()
+	}
+	flags := os.O_WRONLY | os.O_CREATE
+	if appendMode {
+		flags |= os.O_APPEND
+	}
+	if exclusive {
+		flags |= os.O_EXCL
+	} else if fi, err := os.Stat(abs); err == nil {
+		if fi.IsDir() {
+			return syscall.EISDIR
+		}
+		if !fi.Mode().IsRegular() {
+			return syscall.EINVAL
+		}
+	}
+	if !exclusive && !appendMode {
+		flags |= os.O_TRUNC
+	}
+	f, err := os.OpenFile(abs, flags|os.O_EXCL, createPerm)
+	created := err == nil
+	if err != nil {
+		if exclusive || !errors.Is(err, os.ErrExist) {
+			return err
+		}
+		f, err = os.OpenFile(abs, flags, createPerm)
+		if err != nil {
+			return err
+		}
+	}
+	defer func() { _ = f.Close() }()
+	if fi, serr := f.Stat(); serr != nil {
+		return serr
+	} else if fi.IsDir() {
+		return syscall.EISDIR
+	} else if !fi.Mode().IsRegular() {
+		return syscall.EINVAL
+	}
+	if created && explicitPerm {
+		_ = f.Chmod(perm.Perm())
+	}
+	_, err = f.Write(data)
+	return err
+}
+
+// MkdirNode creates path with Node mkdirSync recursive/mode semantics.
+func (e *LocalExecutionEnvironment) MkdirNode(path string, perm fs.FileMode, explicitPerm, recursive bool) error {
+	return e.withWriteTarget(path, func(t fileTarget) error {
+		if t.sfs != nil {
+			return t.sfs.mkdirNode("write_file", t.abs, perm, explicitPerm, recursive)
+		}
+		mode := fs.FileMode(0o777)
+		if explicitPerm {
+			mode = perm.Perm()
+		}
+		var err error
+		if !recursive {
+			err = os.Mkdir(t.abs, mode)
+		} else if fi, lerr := os.Lstat(t.abs); lerr == nil && !fi.IsDir() {
+			return syscall.EEXIST
+		} else {
+			err = os.MkdirAll(t.abs, mode)
+		}
+		if err == nil && explicitPerm {
+			_ = os.Chmod(t.abs, perm.Perm())
+		}
+		return err
+	})
+}
+
+// UnlinkNode unlinks a single non-directory entry with Node unlinkSync semantics.
+func (e *LocalExecutionEnvironment) UnlinkNode(path string) error {
+	return e.withWriteTarget(path, func(t fileTarget) error {
+		if t.sfs != nil {
+			return t.sfs.unlinkNode("write_file", t.abs)
+		}
+		return plainUnlinkNode(t.abs)
+	})
+}
+
+// RmNode removes a file or directory tree with Node rmSync recursive/force semantics.
+func (e *LocalExecutionEnvironment) RmNode(path string, recursive, force bool) error {
+	return e.withWriteTarget(path, func(t fileTarget) error {
+		if t.sfs != nil {
+			return t.sfs.rmNode("write_file", t.abs, recursive, force)
+		}
+		fi, err := os.Lstat(t.abs)
+		if err == nil {
+			if fi.IsDir() {
+				if !recursive {
+					return syscall.EISDIR
+				}
+				err = os.RemoveAll(t.abs)
+			} else {
+				err = os.Remove(t.abs)
+			}
+		}
+		if err != nil && force && isAbsentRemove(err) {
+			return nil
+		}
+		return err
+	})
+}
+
 // writeFileAs is the write both WriteFile and WriteFileRaw perform; tool names
 // the caller in a sandbox denial.
 func (e *LocalExecutionEnvironment) writeFileAs(tool, path string, data []byte, perm os.FileMode) error {
@@ -394,15 +540,19 @@ func (e *LocalExecutionEnvironment) RealpathPath(path string) (string, error) {
 // RenamePath moves oldPath to newPath, creating newPath's parents. Both endpoints
 // must satisfy the active policy.
 func (e *LocalExecutionEnvironment) RenamePath(oldPath, newPath string) error {
+	return e.renameWithCreate("apply_patch", oldPath, newPath, true)
+}
+
+func (e *LocalExecutionEnvironment) renameWithCreate(tool, oldPath, newPath string, createDstParent bool) error {
 	if sfs := e.sandbox(); sfs != nil {
 		defer sfs.release()
-		if err := e.requireLiveSandboxRootForRelative(sfs, "apply_patch", oldPath); err != nil {
+		if err := e.requireLiveSandboxRootForRelative(sfs, tool, oldPath); err != nil {
 			return err
 		}
-		if err := e.requireLiveSandboxRootForRelative(sfs, "apply_patch", newPath); err != nil {
+		if err := e.requireLiveSandboxRootForRelative(sfs, tool, newPath); err != nil {
 			return err
 		}
-		return sfs.rename("apply_patch", e.resolve(oldPath), e.resolve(newPath))
+		return sfs.renameWithCreate(tool, e.resolve(oldPath), e.resolve(newPath), createDstParent)
 	}
 	oldAbs := e.resolve(oldPath)
 	newAbs := e.resolve(newPath)
@@ -410,9 +560,7 @@ func (e *LocalExecutionEnvironment) RenamePath(oldPath, newPath string) error {
 		defer sfs.release()
 		if targetFS := e.scratchSandboxFor(newAbs); targetFS != nil {
 			defer targetFS.release()
-			// Both endpoints are inside the same one-session scratch root. Reuse
-			// the first layer's cached root fd; its policy root is identical.
-			return sfs.rename("apply_patch", oldAbs, newAbs)
+			return sfs.renameWithCreate(tool, oldAbs, newAbs, createDstParent)
 		}
 		return fmt.Errorf("%s: cannot rename from the session scratch root outside that root", newPath)
 	}
@@ -435,8 +583,10 @@ func (e *LocalExecutionEnvironment) RenamePath(oldPath, newPath string) error {
 	if err != nil {
 		return err
 	}
-	if err := e.filesystem().MkdirAll(filepath.Dir(newAbs), 0o755); err != nil {
-		return err
+	if createDstParent {
+		if err := e.filesystem().MkdirAll(filepath.Dir(newAbs), 0o755); err != nil {
+			return err
+		}
 	}
 	return e.filesystem().Rename(oldAbs, newAbs)
 }

@@ -76,8 +76,8 @@ const (
 )
 
 // MethodFS is the host_call method carrying one confined Node fs operation
-// from a run_code cell (ops: readFile, readdir, stat, lstat, exists,
-// realpath, cwd).
+// from a run_code cell (ops: readFile, writeFile, appendFile, readdir, stat,
+// lstat, exists, mkdir, rm, unlink, rename, realpath, cwd).
 const MethodFS = "fs"
 
 // FSClass maps a MethodFS operation onto the canonical tool class its
@@ -89,6 +89,8 @@ func FSClass(op string) (class string, ok bool) {
 		return "read_file", true
 	case "readdir":
 		return "list_dir", true
+	case "writeFile", "appendFile", "mkdir", "rm", "unlink", "rename":
+		return "write_file", true
 	case "cwd":
 		return "", true
 	}
@@ -151,13 +153,19 @@ type HostCallPayload struct {
 	Args   json.RawMessage `json:"args,omitempty"`
 }
 
-// FSCallPayload is the args of a MethodFS host call: the op name, its path,
-// and the caller's requested text encoding. An empty Encoding means binary
-// mode, which answers DataB64 instead of Data.
+// FSCallPayload is the args of a MethodFS host call. Mode is a pointer so an
+// explicit zero mode is distinguishable from an omitted mode.
 type FSCallPayload struct {
-	Op       string `json:"op"`
-	Path     string `json:"path"`
-	Encoding string `json:"encoding,omitempty"`
+	Op        string  `json:"op"`
+	Path      string  `json:"path"`
+	NewPath   string  `json:"new_path,omitempty"`
+	Data      string  `json:"data,omitempty"`
+	DataB64   string  `json:"data_base64,omitempty"`
+	Encoding  string  `json:"encoding,omitempty"`
+	Flag      string  `json:"flag,omitempty"`
+	Mode      *uint32 `json:"mode,omitempty"`
+	Recursive bool    `json:"recursive,omitempty"`
+	Force     bool    `json:"force,omitempty"`
 }
 
 // HostError carries structured error metadata from host back to JS Promises.

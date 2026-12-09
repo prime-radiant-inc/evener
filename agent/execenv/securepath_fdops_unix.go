@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"slices"
 	"sort"
+	"syscall"
 	"time"
 
 	"golang.org/x/sys/unix"
@@ -113,15 +114,6 @@ func (s *sandboxFS) closeStaleFdsLocked() {
 		_ = unix.Close(fd)
 	}
 	s.staleFds = nil
-}
-
-// isTraversalRefusal reports whether an open error from a component walk means the
-// component could not be traversed as a real directory beneath the root (a symlink
-// → ELOOP, or a non-directory → ENOTDIR). Both are sandbox refusals, not genuine
-// I/O errors, and are classified without a second syscall so a concurrent swap
-// cannot change the classification after the fact.
-func isTraversalRefusal(err error) bool {
-	return errors.Is(err, unix.ELOOP) || errors.Is(err, unix.ENOTDIR)
 }
 
 // mapOpenErr turns a raw open error into a typed denial when it is a
@@ -319,27 +311,18 @@ func (s *sandboxFS) recheckFdAgainst(tool, orig string, fd int, masked func(stri
 	return nil
 }
 
-// recheckWriteTargetFd re-runs the masked AND git-protected checks against the
-// kernel's canonical path for an already-open parent directory fd joined with the
-// leaf, closing the same case/normalization-insensitivity bypass for writes (e.g.
-// a ".GIT/hooks" plant on APFS). Fails closed on platforms that require the
-// re-check when canonicalization is unavailable.
-func (s *sandboxFS) recheckWriteTargetFd(tool, orig string, parentFd int, leaf string) error {
-	canon, err := canonicalPathForFd(parentFd)
+func (s *sandboxFS) recheckFdPolicy(tool, orig string, fd int, leaf string, subtree bool) error {
+	canon, err := canonicalPathForFd(fd)
 	if err != nil || canon == "" {
 		if s.canonicalRecheck {
 			return s.deny(tool, orig, denyReasonProtected)
 		}
 		return nil
 	}
-	target := filepath.Join(canon, leaf)
-	if s.underMaskedForWrite(target) {
-		return s.deny(tool, orig, denyReasonMasked)
+	if leaf != "" {
+		canon = filepath.Join(canon, leaf)
 	}
-	if s.underProtected(target) {
-		return s.deny(tool, orig, denyReasonProtected)
-	}
-	return nil
+	return s.denyPathPolicy(tool, orig, canon, s.canonicalRecheck, subtree)
 }
 
 // grantFdRecheckRefuses reports whether the fd-anchored recheck a grant applies
@@ -357,7 +340,7 @@ func (s *sandboxFS) grantFdRecheckRefuses(target string, write bool) bool {
 			return true
 		}
 		defer func() { _ = unix.Close(parentFd) }()
-		return s.recheckWriteTargetFd("write_file", target, parentFd, filepath.Base(target)) != nil
+		return s.recheckFdPolicy("write_file", target, parentFd, filepath.Base(target), false) != nil
 	}
 	fd, err := openAbsNoSymlinks(target, unix.O_RDONLY|unix.O_NONBLOCK, 0)
 	if err != nil {
@@ -374,6 +357,10 @@ func (s *sandboxFS) grantFdRecheckRefuses(target string, write bool) bool {
 // directories are created beneath the root fd (each component openat'd with
 // O_NOFOLLOW so a symlinked component is refused, never followed).
 func (s *sandboxFS) openWriteParent(tool, abs string, create bool) (int, string, error) {
+	return s.openWriteParentPolicy(tool, abs, create, false)
+}
+
+func (s *sandboxFS) openWriteParentPolicy(tool, abs string, create, subtree bool) (int, string, error) {
 	abs = filepath.Clean(abs)
 	// A per-invocation grant permits EXACTLY this one leaf at its approved target,
 	// even in read-only mode (empty WriteRoots): the target's parent is opened from
@@ -381,7 +368,21 @@ func (s *sandboxFS) openWriteParent(tool, abs string, create bool) (int, string,
 	// the approved target, and no out-of-policy intermediate directory is created.
 	// Masking, git-protection, and the leaf's symlink refusal still apply.
 	if s.isGranted(abs) {
-		return s.grantedWriteParent(tool, abs)
+		parentFd, leaf, err := s.grantedWriteParent(tool, abs)
+		if err != nil {
+			return -1, "", err
+		}
+		if subtree {
+			if err := s.denyPathPolicy(tool, abs, abs, s.canonicalRecheck, true); err != nil {
+				_ = unix.Close(parentFd)
+				return -1, "", err
+			}
+			if err := s.recheckFdPolicy(tool, abs, parentFd, leaf, true); err != nil {
+				_ = unix.Close(parentFd)
+				return -1, "", err
+			}
+		}
+		return parentFd, leaf, nil
 	}
 	if len(s.policy.FileTool.WriteRoots) == 0 {
 		return -1, "", s.denyOutsideRoots(tool, abs, denyReasonWriteDenied, true)
@@ -390,11 +391,13 @@ func (s *sandboxFS) openWriteParent(tool, abs string, create bool) (int, string,
 	if !ok {
 		return -1, "", s.denyOutsideRoots(tool, abs, denyReasonOutsideWrite, true)
 	}
-	if s.underMaskedForWrite(abs) {
-		return -1, "", s.deny(tool, abs, denyReasonMasked)
+	if err := s.denyPathPolicy(tool, abs, abs, s.canonicalRecheck, subtree); err != nil {
+		return -1, "", err
 	}
-	if s.underProtected(abs) {
-		return -1, "", s.deny(tool, abs, denyReasonProtected)
+	if joined := filepath.Join(root, filepath.FromSlash(rel)); joined != abs {
+		if err := s.denyPathPolicy(tool, abs, joined, s.canonicalRecheck, subtree); err != nil {
+			return -1, "", err
+		}
 	}
 	dir, leaf := splitLeaf(rel)
 	if leaf == "" {
@@ -405,7 +408,7 @@ func (s *sandboxFS) openWriteParent(tool, abs string, create bool) (int, string,
 		return -1, "", err
 	}
 	if create {
-		if err := ensureDirsBeneath(rootFd, dir); err != nil {
+		if err := s.ensureDirsBeneath(tool, abs, rootFd, dir, 0o755, false, false); err != nil {
 			return -1, "", s.mapOpenErr(tool, abs, err)
 		}
 	}
@@ -413,7 +416,7 @@ func (s *sandboxFS) openWriteParent(tool, abs string, create bool) (int, string,
 	if err != nil {
 		return -1, "", s.mapOpenErr(tool, abs, err)
 	}
-	if rerr := s.recheckWriteTargetFd(tool, abs, parentFd, leaf); rerr != nil {
+	if rerr := s.recheckFdPolicy(tool, abs, parentFd, leaf, subtree); rerr != nil {
 		_ = unix.Close(parentFd)
 		return -1, "", rerr
 	}
@@ -448,7 +451,7 @@ func (s *sandboxFS) grantedWriteParent(tool, abs string) (int, string, error) {
 	if err != nil {
 		return -1, "", s.mapOpenErr(tool, abs, err)
 	}
-	if rerr := s.recheckWriteTargetFd(tool, abs, parentFd, leaf); rerr != nil {
+	if rerr := s.recheckFdPolicy(tool, abs, parentFd, leaf, false); rerr != nil {
 		_ = unix.Close(parentFd)
 		return -1, "", rerr
 	}
@@ -568,6 +571,121 @@ func (s *sandboxFS) writeFile(tool, abs string, data []byte, perm os.FileMode) e
 	return atomicWriteAt(parentFd, leaf, data, perm)
 }
 
+func createModeFor(perm os.FileMode, explicitPerm bool, def uint32) uint32 {
+	if explicitPerm {
+		return uint32(perm.Perm())
+	}
+	return def
+}
+
+func checkWriteFileType[M uint16 | uint32](mode M, denySymlink func() error) error {
+	switch uint32(mode) & unix.S_IFMT {
+	case unix.S_IFLNK:
+		if denySymlink != nil {
+			return denySymlink()
+		}
+		return syscall.EINVAL
+	case unix.S_IFDIR:
+		return syscall.EISDIR
+	case unix.S_IFREG:
+		return nil
+	default:
+		return syscall.EINVAL
+	}
+}
+
+// openAndWriteRegular handles atomic O_CREAT|O_EXCL create-or-reopen beneath
+// dirFd with O_NOFOLLOW|O_NONBLOCK, FIFO/dir/symlink/hard-link/canonical-fd
+// checks, race-free chmod/truncate, clearing O_NONBLOCK, and writing data.
+func (s *sandboxFS) openAndWriteRegular(tool, abs string, dirFd int, leaf string, data []byte, perm os.FileMode, explicitPerm, appendMode, exclusive bool) error {
+	flags := unix.O_WRONLY | unix.O_CLOEXEC | unix.O_NONBLOCK | unix.O_NOFOLLOW
+	if appendMode {
+		flags |= unix.O_APPEND
+	}
+	created := false
+	fd, err := secureOpenat(dirFd, leaf, flags|unix.O_CREAT|unix.O_EXCL, createModeFor(perm, explicitPerm, 0o666))
+	if err == nil {
+		created = true
+	} else if errors.Is(err, unix.EEXIST) {
+		if exclusive {
+			return os.ErrExist
+		}
+		if _, _, eerr := s.checkExistingWriteLeaf(tool, abs, dirFd, leaf); eerr != nil {
+			return eerr
+		}
+		if fd, err = secureOpenat(dirFd, leaf, flags, 0); err != nil {
+			if errors.Is(err, unix.ENXIO) {
+				return syscall.EINVAL
+			}
+		}
+	}
+	if err != nil {
+		return s.mapOpenErr(tool, abs, err)
+	}
+	defer func() { _ = unix.Close(fd) }()
+	var st unix.Stat_t
+	if err := unix.Fstat(fd, &st); err != nil {
+		return err
+	}
+	if err := checkWriteFileType(st.Mode, nil); err != nil {
+		return err
+	}
+	if appendMode && st.Nlink > 1 {
+		return s.deny(tool, abs, denyReasonSymlink)
+	}
+	if err := s.recheckFdPolicy(tool, abs, fd, "", false); err != nil {
+		return err
+	}
+	if created && explicitPerm {
+		if err := unix.Fchmod(fd, uint32(perm.Perm())); err != nil {
+			return err
+		}
+	} else if !created && !appendMode {
+		if err := unix.Ftruncate(fd, 0); err != nil {
+			return err
+		}
+	}
+	if fl, err := unix.FcntlInt(uintptr(fd), unix.F_GETFL, 0); err != nil {
+		return err
+	} else if _, err := unix.FcntlInt(uintptr(fd), unix.F_SETFL, fl&^unix.O_NONBLOCK); err != nil {
+		return err
+	}
+	return writeAllFd(fd, data)
+}
+
+func plainUnlinkNode(abs string) error { return unix.Unlink(abs) }
+
+func (s *sandboxFS) checkExistingWriteLeaf(tool, abs string, parentFd int, leaf string) (os.FileMode, bool, error) {
+	var st unix.Stat_t
+	if err := unix.Fstatat(parentFd, leaf, &st, unix.AT_SYMLINK_NOFOLLOW); err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return 0, false, nil
+		}
+		return 0, false, err
+	}
+	if err := checkWriteFileType(st.Mode, func() error { return s.deny(tool, abs, denyReasonSymlink) }); err != nil {
+		return 0, false, err
+	}
+	return os.FileMode(st.Mode & 0o777), true, nil
+}
+
+func (s *sandboxFS) writeOrAppendNodeFile(tool, abs string, data []byte, perm os.FileMode, explicitPerm, appendMode, exclusive bool) error {
+	parentFd, leaf, err := s.openWriteParent(tool, abs, false)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = unix.Close(parentFd) }()
+	if !appendMode && !exclusive {
+		if existingPerm, exists, serr := s.checkExistingWriteLeaf(tool, abs, parentFd, leaf); serr != nil {
+			return serr
+		} else if exists {
+			perm, explicitPerm = existingPerm, true
+		}
+		return atomicWriteAtMode(parentFd, leaf, data, perm, explicitPerm)
+	}
+	return s.openAndWriteRegular(tool, abs, parentFd, leaf, data, perm, explicitPerm, appendMode, exclusive)
+}
+
 // remove deletes abs if it is beneath a writable root. A path outside the
 // writable set (or under a masked/protected surface) is a typed denial; an
 // in-root unlink that fails because the target is absent is not an error
@@ -679,7 +797,109 @@ func (s *sandboxFS) removeEmptyDirectory(tool, abs string) error {
 // root; the destination's parents are created beneath its root fd. The rename is
 // a single renameat between the two checked directory fds.
 func (s *sandboxFS) rename(tool, oldAbs, newAbs string) error {
-	return s.betweenWriteParents(tool, oldAbs, newAbs, unix.Renameat)
+	return s.renameWithCreate(tool, oldAbs, newAbs, true)
+}
+
+func (s *sandboxFS) renameWithCreate(tool, oldAbs, newAbs string, createDstParent bool) error {
+	return s.betweenWriteParentsWithCreate(tool, oldAbs, newAbs, createDstParent, unix.Renameat)
+}
+
+func (s *sandboxFS) unlinkNode(tool, abs string) error {
+	parentFd, leaf, err := s.openWriteParent(tool, abs, false)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = unix.Close(parentFd) }()
+	return secureUnlinkat(parentFd, leaf, 0)
+}
+
+func (s *sandboxFS) rmNode(tool, abs string, recursive, force bool) error {
+	abs = filepath.Clean(abs)
+	ignoreAbsent := func(err error) error {
+		var denied *sandbox.DeniedError
+		if err != nil && force && !errors.As(err, &denied) && isAbsentRemove(err) {
+			return nil
+		}
+		return err
+	}
+	parentFd, leaf, err := s.openWriteParentPolicy(tool, abs, false, true)
+	if err != nil {
+		return ignoreAbsent(err)
+	}
+	defer func() { _ = unix.Close(parentFd) }()
+	var st unix.Stat_t
+	if serr := unix.Fstatat(parentFd, leaf, &st, unix.AT_SYMLINK_NOFOLLOW); serr != nil {
+		return ignoreAbsent(serr)
+	}
+	if st.Mode&unix.S_IFMT != unix.S_IFDIR {
+		return ignoreAbsent(secureUnlinkat(parentFd, leaf, 0))
+	}
+	if !recursive {
+		return syscall.EISDIR
+	}
+	dirFd, oerr := secureOpenat(parentFd, leaf, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+	if oerr != nil {
+		return ignoreAbsent(s.mapOpenErr(tool, abs, oerr))
+	}
+	defer func() { _ = unix.Close(dirFd) }()
+	for _, dryRun := range []bool{true, false} {
+		if err := s.walkRemoveTreeFd(tool, abs, dirFd, dryRun); err != nil {
+			return err
+		}
+	}
+	return ignoreAbsent(secureUnlinkat(parentFd, leaf, unix.AT_REMOVEDIR))
+}
+
+func (s *sandboxFS) walkRemoveTreeFd(tool, orig string, dirFd int, dryRun bool) error {
+	canonDir, canonErr := canonicalPathForFd(dirFd)
+	if canonErr != nil || canonDir == "" {
+		if s.canonicalRecheck {
+			return s.deny(tool, orig, denyReasonProtected)
+		}
+	} else if err := s.denyPathPolicy(tool, orig, canonDir, s.canonicalRecheck, true); err != nil {
+		return err
+	}
+	ents, err := readDirEntries(dirFd)
+	if err != nil {
+		return err
+	}
+	for _, ent := range ents {
+		name := ent.Name()
+		if canonErr == nil && canonDir != "" {
+			if err := s.denyPathPolicy(tool, orig, filepath.Join(canonDir, name), s.canonicalRecheck, true); err != nil {
+				return err
+			}
+		}
+		var st unix.Stat_t
+		if serr := unix.Fstatat(dirFd, name, &st, unix.AT_SYMLINK_NOFOLLOW); serr != nil {
+			if !dryRun && isAbsentRemove(serr) {
+				continue
+			}
+			return serr
+		}
+		unlinkFlag := 0
+		if st.Mode&unix.S_IFMT == unix.S_IFDIR {
+			childFd, oerr := secureOpenat(dirFd, name, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+			if oerr != nil {
+				if !dryRun && isAbsentRemove(oerr) {
+					continue
+				}
+				return s.mapOpenErr(tool, orig, oerr)
+			}
+			rerr := s.walkRemoveTreeFd(tool, orig, childFd, dryRun)
+			_ = unix.Close(childFd)
+			if rerr != nil {
+				return rerr
+			}
+			unlinkFlag = unix.AT_REMOVEDIR
+		}
+		if !dryRun {
+			if uerr := secureUnlinkat(dirFd, name, unlinkFlag); uerr != nil && !isAbsentRemove(uerr) {
+				return uerr
+			}
+		}
+	}
+	return nil
 }
 
 // link gives the file at oldAbs the second name newAbs, with the same
@@ -694,12 +914,16 @@ func (s *sandboxFS) link(tool, oldAbs, newAbs string) error {
 // betweenWriteParents runs op on the checked parent fds and leaves of oldAbs
 // and newAbs, creating newAbs's parents beneath its root fd.
 func (s *sandboxFS) betweenWriteParents(tool, oldAbs, newAbs string, op func(oldParent int, oldLeaf string, newParent int, newLeaf string) error) error {
-	oldParent, oldLeaf, err := s.openWriteParent(tool, oldAbs, false)
+	return s.betweenWriteParentsWithCreate(tool, oldAbs, newAbs, true, op)
+}
+
+func (s *sandboxFS) betweenWriteParentsWithCreate(tool, oldAbs, newAbs string, createDstParent bool, op func(oldParent int, oldLeaf string, newParent int, newLeaf string) error) error {
+	oldParent, oldLeaf, err := s.openWriteParentPolicy(tool, oldAbs, false, true)
 	if err != nil {
 		return err
 	}
 	defer func() { _ = unix.Close(oldParent) }()
-	newParent, newLeaf, err := s.openWriteParent(tool, newAbs, true)
+	newParent, newLeaf, err := s.openWriteParentPolicy(tool, newAbs, createDstParent, true)
 	if err != nil {
 		return err
 	}
@@ -707,9 +931,29 @@ func (s *sandboxFS) betweenWriteParents(tool, oldAbs, newAbs string, op func(old
 	return op(oldParent, oldLeaf, newParent, newLeaf)
 }
 
-// mkdirAll creates abs (and any missing parents) beneath a writable root.
 func (s *sandboxFS) mkdirAll(tool, abs string) error {
+	return s.mkdirNode(tool, abs, 0o755, false, true)
+}
+
+func (s *sandboxFS) mkdirNode(tool, abs string, perm os.FileMode, explicitPerm, recursive bool) error {
 	abs = filepath.Clean(abs)
+	if !recursive {
+		parentFd, leaf, err := s.openWriteParent(tool, abs, false)
+		if err != nil {
+			return err
+		}
+		defer func() { _ = unix.Close(parentFd) }()
+		if err := unix.Mkdirat(parentFd, leaf, createModeFor(perm, explicitPerm, 0o777)); err != nil {
+			return err
+		}
+		if explicitPerm && perm.Perm()&0o400 != 0 {
+			if fd, oerr := unix.Openat(parentFd, leaf, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0); oerr == nil {
+				_ = unix.Fchmod(fd, uint32(perm.Perm()))
+				_ = unix.Close(fd)
+			}
+		}
+		return nil
+	}
 	if len(s.policy.FileTool.WriteRoots) == 0 {
 		return s.deny(tool, abs, denyReasonWriteDenied)
 	}
@@ -717,17 +961,19 @@ func (s *sandboxFS) mkdirAll(tool, abs string) error {
 	if !ok {
 		return s.deny(tool, abs, denyReasonOutsideWrite)
 	}
-	if s.underMaskedForWrite(abs) {
-		return s.deny(tool, abs, denyReasonMasked)
+	if err := s.denyPathPolicy(tool, abs, abs, s.canonicalRecheck, false); err != nil {
+		return err
 	}
-	if s.underProtected(abs) {
-		return s.deny(tool, abs, denyReasonProtected)
+	if joined := filepath.Join(root, filepath.FromSlash(rel)); joined != abs {
+		if err := s.denyPathPolicy(tool, abs, joined, s.canonicalRecheck, false); err != nil {
+			return err
+		}
 	}
 	rootFd, err := s.rootFd(root)
 	if err != nil {
 		return err
 	}
-	if err := ensureDirsBeneath(rootFd, rel); err != nil {
+	if err := s.ensureDirsBeneath(tool, abs, rootFd, rel, perm, explicitPerm, true); err != nil {
 		return s.mapOpenErr(tool, abs, err)
 	}
 	return nil
@@ -1116,15 +1362,21 @@ func browseBasePath(fd int, spelled string) string {
 // onto leaf within the SAME dirFd. On any failure the temp file is unlinked. All
 // operations use dirFd — the path is never re-resolved after the parent check.
 func atomicWriteAt(dirFd int, leaf string, data []byte, perm os.FileMode) error {
+	return atomicWriteAtMode(dirFd, leaf, data, perm, true)
+}
+
+func atomicWriteAtMode(dirFd int, leaf string, data []byte, perm os.FileMode, explicitPerm bool) error {
 	tmp := tempName()
-	fd, err := secureOpenat(dirFd, tmp, unix.O_CREAT|unix.O_EXCL|unix.O_WRONLY|unix.O_CLOEXEC|unix.O_NOFOLLOW, uint32(perm.Perm()))
+	fd, err := secureOpenat(dirFd, tmp, unix.O_CREAT|unix.O_EXCL|unix.O_WRONLY|unix.O_CLOEXEC|unix.O_NOFOLLOW, createModeFor(perm, explicitPerm, 0o666))
 	if err != nil {
 		return err
 	}
-	if chmodErr := unix.Fchmod(fd, uint32(perm.Perm())); chmodErr != nil {
-		_ = unix.Close(fd)
-		_ = unix.Unlinkat(dirFd, tmp, 0)
-		return chmodErr
+	if explicitPerm {
+		if chmodErr := unix.Fchmod(fd, uint32(perm.Perm())); chmodErr != nil {
+			_ = unix.Close(fd)
+			_ = unix.Unlinkat(dirFd, tmp, 0)
+			return chmodErr
+		}
 	}
 	if werr := writeAllFd(fd, data); werr != nil {
 		_ = unix.Close(fd)
@@ -1165,16 +1417,18 @@ func readDirEntries(dirFd int) ([]os.DirEntry, error) {
 	if err != nil {
 		return nil, err
 	}
+	_, _ = unix.Seek(dup, 0, 0)
 	f := os.NewFile(uintptr(dup), "")
 	defer func() { _ = f.Close() }()
 	return f.ReadDir(-1)
 }
 
 // ensureDirsBeneath creates each component of relDir beneath rootFd if missing,
-// descending one component at a time with O_NOFOLLOW so a symlinked component is
-// refused rather than followed. relDir is slash-relative and cleaned; "" or "."
-// is a no-op.
-func ensureDirsBeneath(rootFd int, relDir string) error {
+// descending one component at a time with O_NOFOLLOW and rechecking every
+// component against MaskedPaths and Git.ProtectedPaths. Existing non-directory
+// non-symlink components return EEXIST (on the leaf when leafNonDirEEXIST is
+// true) or ENOTDIR (on intermediates) instead of a symlink denial.
+func (s *sandboxFS) ensureDirsBeneath(tool, orig string, rootFd int, relDir string, perm os.FileMode, explicitPerm, leafNonDirEEXIST bool) error {
 	comps := relComponents(relDir)
 	if len(comps) == 0 {
 		return nil
@@ -1186,22 +1440,42 @@ func ensureDirsBeneath(rootFd int, relDir string) error {
 			_ = unix.Close(cur)
 		}
 	}
-	for _, comp := range comps {
+	createMode := createModeFor(perm, explicitPerm, 0o777)
+	for i, comp := range comps {
 		if comp == ".." {
 			closeCur()
 			return errEscapesRoot
 		}
-		if err := unix.Mkdirat(cur, comp, 0o755); err != nil && !errors.Is(err, unix.EEXIST) {
+		if rerr := s.recheckFdPolicy(tool, orig, cur, comp, false); rerr != nil {
+			closeCur()
+			return rerr
+		}
+		created := false
+		if err := unix.Mkdirat(cur, comp, createMode); err == nil {
+			created = true
+		} else if !errors.Is(err, unix.EEXIST) {
 			closeCur()
 			return err
 		}
 		next, err := unix.Openat(cur, comp, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
 		if err != nil {
-			if isTraversalRefusal(err) {
+			if errors.Is(err, unix.ELOOP) {
 				err = errSymlinkComponent
+			} else if errors.Is(err, unix.ENOTDIR) {
+				var st unix.Stat_t
+				if serr := unix.Fstatat(cur, comp, &st, unix.AT_SYMLINK_NOFOLLOW); serr == nil && st.Mode&unix.S_IFMT != unix.S_IFLNK && st.Mode&unix.S_IFMT != unix.S_IFDIR {
+					if leafNonDirEEXIST && i == len(comps)-1 {
+						err = syscall.EEXIST
+					}
+				} else {
+					err = errSymlinkComponent
+				}
 			}
 			closeCur()
 			return err
+		}
+		if created && explicitPerm {
+			_ = unix.Fchmod(next, uint32(perm.Perm()))
 		}
 		closeCur()
 		cur, curOwned = next, true
