@@ -1409,10 +1409,11 @@ type Session struct {
 	// when SetHumanNote commits, and when a projection marks the store as ever
 	// projected. The live fields above remain the staging store for mutators;
 	// this pointer is the readers' view. The value is never mutated in place.
-	notesCommitted      atomic.Pointer[committedNotesState]
-	pendingInstructions string // transient compaction_instructions copy for the round-tail trigger; the persisted forced operation is the durable owner
-	forceRequested      bool   // a compaction is requested for this round tail (transient trigger; re-armed from a persisted forced operation at resume)
-	nudgedSinceCompact  bool   // warning-nudge latch; reset on any compaction
+	notesCommitted                    atomic.Pointer[committedNotesState]
+	pendingInstructions               string // transient compaction_instructions copy for the round-tail trigger; the persisted forced operation is the durable owner
+	forceRequested                    bool   // a compaction is requested for this round tail (transient trigger; re-armed from a persisted forced operation at resume)
+	nudgedSinceCompact                bool   // warning-nudge latch; reset on any compaction
+	earlyCompactDisclosedSinceCompact bool   // early gentle compact-disclosure latch; reset on any compaction
 
 	// elicitNoteFn overrides the note-elicitation call (tests inject a stub); nil
 	// uses contextMgr.ElicitNote (Variant B of the forced-note mechanism — see
