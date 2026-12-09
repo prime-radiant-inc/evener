@@ -30,13 +30,15 @@ type advertisedOptionsFile struct {
 	Options     []AdvertisedOption `json:"options"`
 }
 
-const advertisedOptionsName = "advertised-options.json"
+const advertisedOptionsDir = "harness-options"
 
 // FromSessionConfigOptions projects a harness's advertised session config
 // options onto the persisted profile shape. Only single-value selectors
-// survive; nothing else has a New Session surface.
+// survive; nothing else has a New Session surface. Returns a non-nil empty
+// slice when no selectors are advertised so callers distinguish an empty probe
+// from a cache miss.
 func FromSessionConfigOptions(options []acp.SessionConfigOption) []AdvertisedOption {
-	var out []AdvertisedOption
+	out := []AdvertisedOption{}
 	for _, o := range options {
 		if o.Select == nil {
 			continue
@@ -65,37 +67,44 @@ func FromSessionConfigOptions(options []acp.SessionConfigOption) []AdvertisedOpt
 	return out
 }
 
-// SaveAdvertisedOptions persists the options a harness advertised, beside its
-// installation under the harness registry. Callers that treat options as
-// optional may ignore the error; a launch never depends on this cache.
+// SaveAdvertisedOptions persists the options a harness advertised in a cache
+// directory outside the managed harness installation directories (creating
+// harnesses/<id> would make Settings treat a PATH installation as a broken
+// managed install). Callers that treat options as optional may ignore the
+// error; a launch never depends on this cache.
 func SaveAdvertisedOptions(root, id, fingerprint string, options []AdvertisedOption) error {
 	if !filepath.IsAbs(root) {
 		return errors.New("ACP profile registry requires an absolute host state directory")
 	}
-	dir := filepath.Join(root, "harnesses", id)
+	dir := filepath.Join(root, advertisedOptionsDir)
 	if err := os.MkdirAll(dir, 0700); err != nil {
 		return err
+	}
+	if options == nil {
+		options = []AdvertisedOption{}
 	}
 	data, err := json.Marshal(advertisedOptionsFile{Fingerprint: fingerprint, Options: options})
 	if err != nil {
 		return err
 	}
-	return fsatomic.Write(filepath.Join(dir, advertisedOptionsName), data, 0600)
+	return fsatomic.Write(filepath.Join(dir, id+".json"), data, 0600)
 }
 
 // AdvertisedOptionsFor returns the options persisted for the given
 // installation fingerprint, or nil when none are recorded, the installation
-// changed, or the file cannot be read. Absent options degrade to no selectors.
+// changed, or the file cannot be read. A successful probe that advertised zero
+// options returns a non-nil empty slice so callers do not re-probe on every
+// visit.
 func AdvertisedOptionsFor(root, id, fingerprint string) []AdvertisedOption {
 	if !filepath.IsAbs(root) || fingerprint == "" {
 		return nil
 	}
-	data, err := os.ReadFile(filepath.Join(root, "harnesses", id, advertisedOptionsName))
+	data, err := os.ReadFile(filepath.Join(root, advertisedOptionsDir, id+".json"))
 	if err != nil {
 		return nil
 	}
 	var file advertisedOptionsFile
-	if json.Unmarshal(data, &file) != nil || file.Fingerprint != fingerprint {
+	if json.Unmarshal(data, &file) != nil || file.Fingerprint != fingerprint || file.Options == nil {
 		return nil
 	}
 	return file.Options

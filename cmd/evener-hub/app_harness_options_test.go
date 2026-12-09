@@ -53,6 +53,8 @@ func TestHarnessOptionsPeer(t *testing.T) {
 			}
 			if os.Getenv("PROBE_MODE") == "broken" {
 				result = `"error":{"code":-32603,"message":"private vendor data"}`
+			} else if os.Getenv("PROBE_MODE") == "empty" {
+				result = `"result":{"configOptions":[]}`
 			} else {
 				result = optionsFixtureResponse
 			}
@@ -109,9 +111,12 @@ func TestHarnessOptionsProbesAndCaches(t *testing.T) {
 		t.Fatal(err)
 	}
 	assertHarnessOptionsFixture(t, resp.Options)
-	// The probed options are pinned to this installation for later callers.
-	if _, err := os.Stat(filepath.Join(root, "harnesses", "opts", "advertised-options.json")); err != nil {
+	// The probed options are pinned to this installation outside harnesses/<id>.
+	if _, err := os.Stat(filepath.Join(root, "harness-options", "opts.json")); err != nil {
 		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(root, "harnesses", "opts")); !os.IsNotExist(err) {
+		t.Fatalf("option discovery created managed harness dir: err=%v", err)
 	}
 	// A second call is served from the cache: even a broken harness process
 	// answers from what the last probe recorded.
@@ -204,5 +209,58 @@ func TestHarnessDescriptorsCarryCachedOptions(t *testing.T) {
 	}
 	if options := descriptors().ConfigOptions; len(options) != 0 {
 		t.Fatalf("stale options on descriptor: %+v", options)
+	}
+}
+
+func TestHarnessOptionsEmptyResultCachesAndMarshalsAsArray(t *testing.T) {
+	_, trace := harnessOptionsHost(t)
+	t.Setenv("PROBE_MODE", "empty")
+	cfg := hubcore.WebConfig{LaunchConfigRoot: t.TempDir()}
+	ctx := t.Context()
+
+	resp, err := hubHarnessOptions(ctx, cfg, appwire.HarnessOptionsParams{Harness: "opts"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	wire, err := json.Marshal(resp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(wire) != `{"options":[]}` {
+		t.Fatalf("empty options JSON = %s, want {\"options\":[]}", wire)
+	}
+
+	// Second call must hit the cached empty result rather than re-probing.
+	t.Setenv("PROBE_MODE", "broken")
+	again, err := hubHarnessOptions(ctx, cfg, appwire.HarnessOptionsParams{Harness: "opts"})
+	if err != nil {
+		t.Fatalf("second call re-probed instead of hitting empty cache: %v", err)
+	}
+	wireAgain, err := json.Marshal(again)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(wireAgain) != `{"options":[]}` {
+		t.Fatalf("cached empty options JSON = %s, want {\"options\":[]}", wireAgain)
+	}
+	b, err := os.ReadFile(trace)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if methods := strings.Fields(string(b)); !slices.Equal(methods, []string{"initialize", "session/options"}) {
+		t.Fatalf("peer methods = %q, want a single probe", methods)
+	}
+}
+
+func TestHarnessOptionsConcurrentDispatchAdmitsDirectACP(t *testing.T) {
+	pool, ok := concurrentForwardedRequest(appwire.MethodEvenerHarnessOptions, json.RawMessage(`{"harness":"claude"}`))
+	if !ok || pool != appwire.LocalSourceID {
+		t.Fatalf("concurrentForwardedRequest(evener/harness/options) = (%q, %t), want (%q, true)", pool, ok, appwire.LocalSourceID)
+	}
+	if _, ok := concurrentForwardedRequest(appwire.MethodEvenerHarnessOptions, json.RawMessage(`{"harness":"evener"}`)); ok {
+		t.Fatal("native harness must stay inline for deterministic validation")
+	}
+	if _, ok := concurrentForwardedRequest(appwire.MethodEvenerHarnessOptions, json.RawMessage(`{invalid`)); ok {
+		t.Fatal("malformed params must stay inline for deterministic validation")
 	}
 }

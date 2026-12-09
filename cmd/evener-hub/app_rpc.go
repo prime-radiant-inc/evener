@@ -1060,6 +1060,9 @@ func concurrentForwardedRequest(method string, params json.RawMessage) (pool str
 	if pool, ok := forwardedFilesSearch(method, params); ok {
 		return pool, true
 	}
+	if pool, ok := forwardedHarnessOptions(method, params); ok {
+		return pool, true
+	}
 	if pool, ok := forwardedMutationStatus(method, params); ok {
 		return pool, true
 	}
@@ -1149,6 +1152,21 @@ func forwardedFilesSearch(method string, params json.RawMessage) (string, bool) 
 		return "", false
 	}
 	return parsed.SourceID, true
+}
+
+// forwardedHarnessOptions admits direct ACP harness option discovery into the
+// local concurrent pool so an uncached probe cannot block thread/start or other
+// ordered requests on the browser connection's serial worker. Malformed or
+// native-harness params stay inline so validation error ordering is unchanged.
+func forwardedHarnessOptions(method string, params json.RawMessage) (string, bool) {
+	if method != appwire.MethodEvenerHarnessOptions {
+		return "", false
+	}
+	var opts appwire.HarnessOptionsParams
+	if json.Unmarshal(params, &opts) != nil || !foreignHarness(strings.TrimSpace(opts.Harness)) {
+		return "", false
+	}
+	return appwire.LocalSourceID, true
 }
 
 func newHubAppServer(cfg hubcore.WebConfig, sources *appsource.Registry) *appserver.Server {

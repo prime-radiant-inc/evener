@@ -1858,6 +1858,7 @@ func TestHostAdminMutationClassificationMatchesAllowList(t *testing.T) {
 		appwire.MethodEvenerProjectsRecent:       true,
 		appwire.MethodEvenerHarnessesList:        true,
 		appwire.MethodEvenerHarnessList:          true,
+		appwire.MethodEvenerHarnessOptions:       true,
 		appwire.MethodEvenerSpawnSlashCatalog:    true,
 		appwire.MethodEvenerGitHead:              true,
 		appwire.MethodModelList:                  true,

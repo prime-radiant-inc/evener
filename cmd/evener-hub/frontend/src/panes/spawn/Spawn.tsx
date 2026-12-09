@@ -453,9 +453,30 @@ function SpawnForm({
   // native runtimes take Evener launch settings; ACP takes plain text.
   const nativeSettings = selectedHarness ? selectedHarness.kind !== "acp" : harnessUsesEvenerModels(harness, []);
   const [acpConfigOptions, setAcpConfigOptions] = useState<HarnessConfigOption[]>([]);
-  // Chosen values keyed by the harness's own option id; an untouched row
-  // submits the value the harness reported as current.
-  const [harnessOptionChoices, setHarnessOptionChoices] = useState<Record<string, string>>({});
+  // Explicit choices live in the draft store, scoped to the host and harness so
+  // compact-web pane unmounts preserve them; untouched rows submit the current
+  // value the harness reported.
+  const [storedOptionChoices, setStoredOptionChoices] = useDraftField(draft, "harnessOptionChoices");
+  const activeHarnessId = harness || "evener";
+  const harnessOptionChoices =
+    storedOptionChoices &&
+    storedOptionChoices.source === submittedSource &&
+    storedOptionChoices.harness === activeHarnessId
+      ? storedOptionChoices.values
+      : {};
+  const setHarnessOptionChoice = useCallback(
+    (optionId: string, value: string) => {
+      setStoredOptionChoices((prev) => {
+        const current = prev && prev.source === submittedSource && prev.harness === activeHarnessId ? prev.values : {};
+        return {
+          source: submittedSource,
+          harness: activeHarnessId,
+          values: { ...current, [optionId]: value },
+        };
+      });
+    },
+    [setStoredOptionChoices, submittedSource, activeHarnessId],
+  );
   const acpModelOption = acpConfigOptions.find((option) => option.category === "model");
   const acpEffortOption = acpConfigOptions.find((option) => option.category === "thought_level");
   const harnessConfigChoices =
@@ -1764,7 +1785,6 @@ function SpawnForm({
   // selectors, and the launch never depends on them.
   useEffect(() => {
     setAcpConfigOptions([]);
-    setHarnessOptionChoices({});
     const selected =
       harnessesHostSettled === submittedSource
         ? harnesses.find((candidate) => candidate.id === (harness || "evener"))
@@ -3162,12 +3182,7 @@ function SpawnForm({
                           ariaLabel="Model"
                           data-testid="spawn-acp-model"
                           value={harnessOptionChoices[acpModelOption.id] ?? acpModelOption.currentValue ?? ""}
-                          onChange={(event) =>
-                            setHarnessOptionChoices((choices) => ({
-                              ...choices,
-                              [acpModelOption.id]: event.target.value,
-                            }))
-                          }
+                          onChange={(event) => setHarnessOptionChoice(acpModelOption.id, event.target.value)}
                           options={acpSelectValues(acpModelOption)}
                         />
                       )}
@@ -3176,12 +3191,7 @@ function SpawnForm({
                           ariaLabel="Effort"
                           data-testid="spawn-acp-effort"
                           value={harnessOptionChoices[acpEffortOption.id] ?? acpEffortOption.currentValue ?? ""}
-                          onChange={(event) =>
-                            setHarnessOptionChoices((choices) => ({
-                              ...choices,
-                              [acpEffortOption.id]: event.target.value,
-                            }))
-                          }
+                          onChange={(event) => setHarnessOptionChoice(acpEffortOption.id, event.target.value)}
                           options={acpSelectValues(acpEffortOption)}
                         />
                       )}

@@ -1678,3 +1678,71 @@ test("a harness without cached options is probed on selection and starts with de
     }),
   );
 });
+
+// Compact web unmounts New Session when navigating away (for example to
+// Settings); explicit ACP model and effort choices stay with the draft.
+test("chosen ACP model and effort survive a pane unmount and remount", async () => {
+  const user = setupUser();
+  const acp = {
+    id: "review-agent",
+    kind: "acp",
+    label: "Reviewer",
+    configOptions: [
+      {
+        id: "model",
+        label: "Model",
+        category: "model",
+        currentValue: "default",
+        values: [
+          { value: "default", label: "Default" },
+          { value: "opus", label: "Opus" },
+        ],
+      },
+      {
+        id: "effort",
+        label: "Effort",
+        category: "thought_level",
+        currentValue: "low",
+        values: [
+          { value: "low", label: "Low" },
+          { value: "high", label: "High" },
+        ],
+      },
+    ],
+  };
+  const cwd = "/tmp/review-remount";
+  window.history.pushState({}, "", `/new?dir=${cwd}`);
+  const fake = readyClient((f) =>
+    f.on("evener/harnesses/list", () => ({
+      data: [{ id: "evener", kind: "evener", label: "Evener" }, acp],
+    })),
+  );
+  installCanvasStubs();
+  const first = renderSpawn(fake);
+  await settled();
+  await user.click(screen.getByText("Advanced"));
+  await user.selectOptions(screen.getByLabelText("Harness"), acp.id);
+  await user.selectOptions(await screen.findByRole("combobox", { name: "Model" }), "opus");
+  await user.selectOptions(screen.getByRole("combobox", { name: "Effort" }), "high");
+  first.unmount();
+
+  renderSpawn(fake);
+  await settled();
+  const model = (await screen.findByRole("combobox", { name: "Model" })) as HTMLSelectElement;
+  const effort = screen.getByRole("combobox", { name: "Effort" }) as HTMLSelectElement;
+  expect(model.value).toBe("opus");
+  expect(effort.value).toBe("high");
+  await fillPrompt(user, "after-remount");
+  await user.click(screen.getByTestId("spawn-submit"));
+  await waitFor(() =>
+    expect(fake.calls.find((call) => call.method === "thread/start")?.params).toEqual({
+      cwd,
+      harness: acp.id,
+      input: [{ type: "text", text: "after-remount" }],
+      configOptions: [
+        { configId: "model", value: "opus" },
+        { configId: "effort", value: "high" },
+      ],
+    }),
+  );
+});

@@ -35,7 +35,7 @@ func hubHarnessOptions(ctx context.Context, cfg hubcore.WebConfig, params appwir
 		return appwire.HarnessOptionsResponse{Options: []appwire.HarnessConfigOption{}}, appwire.Unavailable(err.Error())
 	}
 	if cached := acpprofile.AdvertisedOptionsFor(root, id, profile.Fingerprint()); cached != nil {
-		return appwire.HarnessOptionsResponse{Options: harnessConfigOptions(cached)}, nil
+		return appwire.HarnessOptionsResponse{Options: harnessOptionsList(cached)}, nil
 	}
 	dir, err := os.MkdirTemp("", "evener-acp-probe-")
 	if err != nil {
@@ -61,5 +61,16 @@ func hubHarnessOptions(ctx context.Context, cfg hubcore.WebConfig, params appwir
 	if err := acpprofile.SaveAdvertisedOptions(root, id, profile.Fingerprint(), advertised); err != nil {
 		componentlog.NewWriter("hub", hubDiagnosticOutput()).Warn("could not persist advertised ACP harness options")
 	}
-	return appwire.HarnessOptionsResponse{Options: harnessConfigOptions(advertised)}, nil
+	return appwire.HarnessOptionsResponse{Options: harnessOptionsList(advertised)}, nil
+}
+
+// harnessOptionsList converts advertised options into a non-nil slice so the
+// evener/harness/options RPC always marshals an array (never null) for
+// harnesses that advertise zero options.
+func harnessOptionsList(options []acpprofile.AdvertisedOption) []appwire.HarnessConfigOption {
+	out := harnessConfigOptions(options)
+	if out == nil {
+		return []appwire.HarnessConfigOption{}
+	}
+	return out
 }

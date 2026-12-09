@@ -769,14 +769,32 @@ func TestServeACPForwardsInitialConfigOptions(t *testing.T) {
 		fs.SetOutput(io.Discard)
 		return fs
 	}
+	published := make(chan rendezvous.Entry, 1)
+	register := deps.register
+	deps.register = func(r *rvreg.Registration, dir string, entry rendezvous.Entry) error {
+		if err := register(r, dir, entry); err != nil {
+			return err
+		}
+		published <- entry
+		return nil
+	}
 	done := make(chan error, 1)
 	args := []string{"--addr", "127.0.0.1:0", "--dir", wd, "--state-dir", state, "--run-dir", run, "--acp-harness", "fixture",
 		"--acp-config-option", "model=opus", "--acp-config-option", "effort=high"}
 	go func() { done <- runServeWithDeps(args, deps) }()
-	testwait.Until(t, "vendor session received the chosen options", func() bool {
-		_, err := os.Stat(filepath.Join(wd, "options-received"))
-		return err == nil
-	})
+	select {
+	case err := <-done:
+		stop()
+		t.Fatalf("serve exited before discovery: %v", err)
+	case <-published:
+	case <-ctx.Done():
+		stop()
+		t.Fatal(ctx.Err())
+	}
+	if _, err := os.Stat(filepath.Join(wd, "options-received")); err != nil {
+		stop()
+		t.Fatalf("vendor session did not record chosen options before rendezvous: %v", err)
+	}
 	stop()
 	select {
 	case err := <-done:
