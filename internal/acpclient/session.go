@@ -89,6 +89,30 @@ func rpcError(err error, fallback string) error {
 // initialConfig carries the config option values a new session should start
 // with; the harness ignores values it does not know.
 func Open(ctx context.Context, cmd *exec.Cmd, cwd, resumeID string, observer Observer, initialConfig ...acp.InitialSessionConfigOption) (*Session, error) {
+	s, err := startHarness(ctx, cmd, cwd, resumeID, observer, true)
+	if err != nil {
+		return nil, err
+	}
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	stopTimeout := context.AfterFunc(ctx, s.shutdown)
+	err = s.bind(ctx, cwd, resumeID, initialConfig)
+	if !stopTimeout() || err != nil {
+		closeErr := s.Close()
+		ctxErr := ctx.Err()
+		if resumeID == "" && closeErr == nil && ctxErr == nil && errors.Is(err, ErrAuthenticationRequired) {
+			return nil, ErrStartAuthRequired
+		}
+		return nil, errors.Join(err, ctxErr, closeErr)
+	}
+	return s, nil
+}
+
+// startHarness validates and starts an unstarted ACP harness process, connects
+// the SDK client over freshly claimed stdio pipes, optionally captures the
+// unreaped process-group identity for durable session claims, and starts the
+// supervisor goroutine.
+func startHarness(ctx context.Context, cmd *exec.Cmd, cwd, resumeID string, observer Observer, claimProcessGroup bool) (*Session, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -118,26 +142,26 @@ func Open(ctx context.Context, cmd *exec.Cmd, cwd, resumeID string, observer Obs
 	// Capture the group's identity while the child is still unreaped: os/exec
 	// holds its pid until Wait, so this read cannot land on a recycled pid, and
 	// a later reap of a recorded claim never signals an unrelated group.
-	if procgroup.ProcessGroupsSupported {
+	if claimProcessGroup && procgroup.ProcessGroupsSupported {
 		s.pgid = cmd.Process.Pid
 		if started, ok := procgroup.ProcessStartTime(s.pgid); ok {
 			s.started = started
 		}
 	}
 	go s.supervise(cmd, output)
-	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
-	defer cancel()
-	stopTimeout := context.AfterFunc(ctx, s.shutdown)
-	err = s.bind(ctx, cwd, resumeID, initialConfig)
-	if !stopTimeout() || err != nil {
-		closeErr := s.Close()
-		ctxErr := ctx.Err()
-		if resumeID == "" && closeErr == nil && ctxErr == nil && errors.Is(err, ErrAuthenticationRequired) {
-			return nil, ErrStartAuthRequired
-		}
-		return nil, errors.Join(err, ctxErr, closeErr)
-	}
 	return s, nil
+}
+
+// initialize negotiates the ACP protocol version with a started harness.
+func (s *Session) initialize(ctx context.Context) (acp.InitializeResponse, error) {
+	init, err := s.conn.Initialize(ctx, acp.InitializeRequest{ProtocolVersion: acp.ProtocolVersionNumber})
+	if err != nil {
+		return acp.InitializeResponse{}, rpcError(err, "ACP initialization failed")
+	}
+	if init.ProtocolVersion != acp.ProtocolVersionNumber {
+		return acp.InitializeResponse{}, errors.New("incompatible ACP protocol version")
+	}
+	return init, nil
 }
 
 // connectHarness prepares an unstarted harness command for the SDK: its own
@@ -161,12 +185,9 @@ func connectHarness(cmd *exec.Cmd, client acp.Client, input io.Writer) (conn *ac
 }
 
 func (s *Session) bind(ctx context.Context, cwd, resumeID string, initialConfig []acp.InitialSessionConfigOption) error {
-	init, err := s.conn.Initialize(ctx, acp.InitializeRequest{ProtocolVersion: acp.ProtocolVersionNumber})
+	init, err := s.initialize(ctx)
 	if err != nil {
-		return rpcError(err, "ACP initialization failed")
-	}
-	if init.ProtocolVersion != acp.ProtocolVersionNumber {
-		return errors.New("incompatible ACP protocol version")
+		return err
 	}
 	if resumeID != "" {
 		if init.AgentCapabilities.SessionCapabilities.Resume == nil {

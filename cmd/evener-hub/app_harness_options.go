@@ -2,7 +2,6 @@ package hub
 
 import (
 	"context"
-	"os"
 	"strings"
 	"time"
 
@@ -37,18 +36,14 @@ func hubHarnessOptions(ctx context.Context, cfg hubcore.WebConfig, params appwir
 	if cached := acpprofile.AdvertisedOptionsFor(root, id, profile.Fingerprint()); cached != nil {
 		return appwire.HarnessOptionsResponse{Options: harnessOptionsList(cached)}, nil
 	}
-	dir, err := os.MkdirTemp("", "evener-acp-probe-")
+	dir, cleanup, sandboxRefused, err := prepareACPProbeDir(cfg)
 	if err != nil {
+		if sandboxRefused {
+			return appwire.HarnessOptionsResponse{Options: []appwire.HarnessConfigOption{}}, appwire.Unavailable("This host's sandbox does not allow starting the harness.")
+		}
 		return appwire.HarnessOptionsResponse{Options: []appwire.HarnessConfigOption{}}, appwire.Unavailable(err.Error())
 	}
-	defer func(path string) { _ = os.RemoveAll(path) }(dir)
-	dir, err = hubCanonicalizeDir(dir)
-	if err != nil {
-		return appwire.HarnessOptionsResponse{Options: []appwire.HarnessConfigOption{}}, appwire.Unavailable(err.Error())
-	}
-	if _, err := admitACPLaunch(cfg, dir); err != nil {
-		return appwire.HarnessOptionsResponse{Options: []appwire.HarnessConfigOption{}}, appwire.Unavailable("This host's sandbox does not allow starting the harness.")
-	}
+	defer cleanup()
 	probe, cancel := context.WithTimeout(ctx, 45*time.Second)
 	defer cancel()
 	options, err := acpclient.ProbeConfigOptions(probe, profile.NewCommand(probe, dir), dir)
