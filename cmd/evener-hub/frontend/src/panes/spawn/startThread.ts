@@ -24,6 +24,9 @@ export interface SpawnRequest {
   commandNames?: readonly string[];
   mentions?: readonly ComposerMention[];
   harness?: string;
+  // ACP harness config option choices, as advertised by evener/harness/options.
+  // They ride thread/start as configOptions; the harness ignores unknown ids.
+  harnessConfigOptions?: { configId: string; value: string }[];
   modelProvider?: string; // evener-model harness: "<provider>/<model>" split -> provider half
   model?: string; // model id (bare id for a non-evener harness - floor §1.4)
   reasoningEffort?: string; // wire camelCase - floor §1.11
@@ -52,6 +55,7 @@ export interface SpawnResult {
 function threadStartMeta(req: SpawnRequest): Omit<ThreadStartParams, "input" | "clientMutationId"> {
   const meta: Omit<ThreadStartParams, "input" | "clientMutationId"> = { cwd: req.cwd };
   if (req.harness) meta.harness = req.harness;
+  if (req.harnessConfigOptions?.length) meta.configOptions = req.harnessConfigOptions;
   if (req.modelProvider) meta.modelProvider = req.modelProvider;
   if (req.model) meta.model = req.model;
   if (req.reasoningEffort) meta.reasoningEffort = req.reasoningEffort;

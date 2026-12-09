@@ -49,6 +49,10 @@ interface DraftFields {
   promptRevision: number;
   selectionRestoreRevision: number;
   harness: string;
+  /** Explicit ACP harness selector choices (e.g. model, effort), scoped to the
+   * host and harness they were chosen for so compact-web pane unmounts keep the
+   * draft's selections intact while switching host or harness drops them. */
+  harnessOptionChoices: { source: string; harness: string; values: Record<string, string> } | null;
   model: string;
   /** How many explicit model choices this draft has recorded. A draft starts at
    * 1 when its model came from saved defaults and at 0 otherwise; every
@@ -145,6 +149,7 @@ function createDraft(cwd: string) {
       promptRevision: 0,
       selectionRestoreRevision: 0,
       harness: defaults.harness ?? "",
+      harnessOptionChoices: null,
       model: savedModel,
       modelChoiceRevision: savedModel.trim() === "" ? 0 : 1,
       providerConnectionScope: null,

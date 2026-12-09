@@ -253,6 +253,12 @@ func conformanceRoundTrip(typeName: String, json: Data) throws -> ConformanceRes
         return try reencode(HarnessActionParams.self, from: json)
     case "HarnessActionResponse":
         return try reencode(HarnessActionResponse.self, from: json)
+    case "HarnessConfigOption":
+        return try reencode(HarnessConfigOption.self, from: json)
+    case "HarnessConfigOptionChoice":
+        return try reencode(HarnessConfigOptionChoice.self, from: json)
+    case "HarnessConfigValue":
+        return try reencode(HarnessConfigValue.self, from: json)
     case "HarnessDescriptor":
         return try reencode(HarnessDescriptor.self, from: json)
     case "HarnessEntry":
@@ -265,6 +271,10 @@ func conformanceRoundTrip(typeName: String, json: Data) throws -> ConformanceRes
         return try reencode(HarnessListResponse.self, from: json)
     case "HarnessOperation":
         return try reencode(HarnessOperation.self, from: json)
+    case "HarnessOptionsParams":
+        return try reencode(HarnessOptionsParams.self, from: json)
+    case "HarnessOptionsResponse":
+        return try reencode(HarnessOptionsResponse.self, from: json)
     case "HarnessRecipe":
         return try reencode(HarnessRecipe.self, from: json)
     case "HealthCapabilities":
@@ -1459,6 +1469,8 @@ func decodeRequestParams(method: String, json: Data) throws -> JSONValue? {
         return try decodeParams(WireMethod<NoParams, HarnessInventoryResponse>.evenerHarnessList, named: method, from: json)
     case "evener/harness/action":
         return try decodeParams(WireMethod<HarnessActionParams, HarnessActionResponse>.evenerHarnessAction, named: method, from: json)
+    case "evener/harness/options":
+        return try decodeParams(WireMethod<HarnessOptionsParams, HarnessOptionsResponse>.evenerHarnessOptions, named: method, from: json)
     case "evener/upgrade":
         return try decodeParams(WireMethod<UpgradeParams, UpgradeResponse>.evenerUpgrade, named: method, from: json)
     case "evener/update/check":
@@ -1802,6 +1814,8 @@ func decodeResponseResult(method: String, json: Data) throws -> JSONValue? {
         return try decodeResult(WireMethod<NoParams, HarnessInventoryResponse>.evenerHarnessList, named: method, from: json)
     case "evener/harness/action":
         return try decodeResult(WireMethod<HarnessActionParams, HarnessActionResponse>.evenerHarnessAction, named: method, from: json)
+    case "evener/harness/options":
+        return try decodeResult(WireMethod<HarnessOptionsParams, HarnessOptionsResponse>.evenerHarnessOptions, named: method, from: json)
     case "evener/upgrade":
         return try decodeResult(WireMethod<UpgradeParams, UpgradeResponse>.evenerUpgrade, named: method, from: json)
     case "evener/update/check":
@@ -2201,12 +2215,17 @@ func generatedTypeNamesAreUnambiguous() {
     let _: GoalUpdatedParams? = nil
     let _: HarnessActionParams? = nil
     let _: HarnessActionResponse? = nil
+    let _: HarnessConfigOption? = nil
+    let _: HarnessConfigOptionChoice? = nil
+    let _: HarnessConfigValue? = nil
     let _: HarnessDescriptor? = nil
     let _: HarnessEntry? = nil
     let _: HarnessInventoryResponse? = nil
     let _: HarnessListParams? = nil
     let _: HarnessListResponse? = nil
     let _: HarnessOperation? = nil
+    let _: HarnessOptionsParams? = nil
+    let _: HarnessOptionsResponse? = nil
     let _: HarnessRecipe? = nil
     let _: HealthCapabilities? = nil
     let _: HealthResponse? = nil

@@ -1027,6 +1027,9 @@ type ThreadStartParams struct {
 	// reach. It is a start-time property, not a setting: the daemon persists it
 	// with the session, so a resume keeps it and nothing can turn it off.
 	Manager bool `json:"manager,omitempty"`
+	// ConfigOptions carries the harness config option values the client chose
+	// for an ACP harness launch. Empty for native Evener launches.
+	ConfigOptions []HarnessConfigOptionChoice `json:"configOptions,omitempty"`
 	// Optional caller-generated idempotency key (1 to 128 UTF-8 bytes, no
 	// surrounding whitespace or ASCII control bytes). Empty runs keyless.
 	ClientMutationID string `json:"clientMutationId,omitempty"`

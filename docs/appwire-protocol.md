@@ -279,6 +279,7 @@ no router (reserved).
 | `evener/harnesses/list` | hub | [HarnessListParams](#harnesslistparams) | [HarnessListResponse](#harnesslistresponse) | Lists available harness descriptors. |
 | `evener/harness/list` | hub | [EmptyParams](#emptyparams) | [HarnessInventoryResponse](#harnessinventoryresponse) | Lists external harnesses and operations on this host. |
 | `evener/harness/action` | hub | [HarnessActionParams](#harnessactionparams) | [HarnessActionResponse](#harnessactionresponse) | Starts an external harness operation on this host. |
+| `evener/harness/options` | hub | [HarnessOptionsParams](#harnessoptionsparams) | [HarnessOptionsResponse](#harnessoptionsresponse) | Lists the config option selectors one external harness advertises for new sessions. |
 | `evener/upgrade` | hub | [UpgradeParams](#upgradeparams) | [UpgradeResponse](#upgraderesponse) | Performs or reports an Evener binary upgrade. |
 | `evener/update/check` | hub | [UpdateCheckParams](#updatecheckparams) | [UpdateCheckResponse](#updatecheckresponse) | Compares the running hub build against a release channel's current commit and reports whether that channel's build can be installed. |
 | `evener/update/apply` | hub | [UpdateApplyParams](#updateapplyparams) | [UpdateApplyResponse](#updateapplyresponse) | Downloads and installs a channel's build, then execs it in place of the running hub. |
@@ -1636,6 +1637,33 @@ Underlying Go kind: `string` (no struct fields).
 | `operation` | [appwire.HarnessOperation](#harnessoperation) |  |  |
 
 
+### `HarnessConfigOption`
+
+| Field | Go type | Omitempty | Embedded |
+|-------|---------|-----------|----------|
+| `id` | string |  |  |
+| `label` | string |  |  |
+| `category` | string | yes |  |
+| `currentValue` | string | yes |  |
+| `values` | [][appwire.HarnessConfigValue](#harnessconfigvalue) | yes |  |
+
+
+### `HarnessConfigOptionChoice`
+
+| Field | Go type | Omitempty | Embedded |
+|-------|---------|-----------|----------|
+| `configId` | string |  |  |
+| `value` | string |  |  |
+
+
+### `HarnessConfigValue`
+
+| Field | Go type | Omitempty | Embedded |
+|-------|---------|-----------|----------|
+| `value` | string |  |  |
+| `label` | string |  |  |
+
+
 ### `HarnessDescriptor`
 
 | Field | Go type | Omitempty | Embedded |
@@ -1646,6 +1674,7 @@ Underlying Go kind: `string` (no struct fields).
 | `emptyTaskUnsupportedReason` | string | yes |  |
 | `emptyTaskUnsupportedNextAction` | string | yes |  |
 | `fileInput` | bool | yes |  |
+| `configOptions` | [][appwire.HarnessConfigOption](#harnessconfigoption) | yes |  |
 
 
 ### `HarnessEntry`
@@ -1700,6 +1729,20 @@ Underlying Go kind: `struct` (no struct fields).
 | `stage` | string |  |  |
 | `failedStage` | string | yes |  |
 | `failureReason` | string | yes |  |
+
+
+### `HarnessOptionsParams`
+
+| Field | Go type | Omitempty | Embedded |
+|-------|---------|-----------|----------|
+| `harness` | string |  |  |
+
+
+### `HarnessOptionsResponse`
+
+| Field | Go type | Omitempty | Embedded |
+|-------|---------|-----------|----------|
+| `options` | [][appwire.HarnessConfigOption](#harnessconfigoption) |  |  |
 
 
 ### `HarnessRecipe`
@@ -5663,6 +5706,7 @@ Underlying Go kind: `string` (no struct fields).
 | `nonInteractive` | \*bool | yes |  |
 | `launchOverrides` | \*[appwire.LaunchConfigLayer](#launchconfiglayer) | yes |  |
 | `manager` | bool | yes |  |
+| `configOptions` | [][appwire.HarnessConfigOptionChoice](#harnessconfigoptionchoice) | yes |  |
 | `clientMutationId` | string | yes |  |
 
 
