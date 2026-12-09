@@ -454,8 +454,9 @@ function SpawnForm({
   const nativeSettings = selectedHarness ? selectedHarness.kind !== "acp" : harnessUsesEvenerModels(harness, []);
   const [acpConfigOptions, setAcpConfigOptions] = useState<HarnessConfigOption[]>([]);
   // Explicit choices live in the draft store, scoped to the host and harness so
-  // compact-web pane unmounts preserve them; untouched rows submit the current
-  // value the harness reported.
+  // compact-web pane unmounts preserve them; untouched rows are omitted so the
+  // harness resolves its own defaults and discovery arriving mid-flight keeps
+  // the retry fingerprint and clientMutationId stable.
   const [storedOptionChoices, setStoredOptionChoices] = useDraftField(draft, "harnessOptionChoices");
   const activeHarnessId = harness || "evener";
   const harnessOptionChoices =
@@ -482,11 +483,7 @@ function SpawnForm({
   const harnessConfigChoices =
     selectedHarness && selectedHarness.kind === "acp"
       ? [acpModelOption, acpEffortOption]
-          .flatMap((option) =>
-            option
-              ? [{ configId: option.id, value: harnessOptionChoices[option.id] ?? option.currentValue ?? "" }]
-              : [],
-          )
+          .flatMap((option) => (option ? [{ configId: option.id, value: harnessOptionChoices[option.id] ?? "" }] : []))
           .filter((choice) => choice.value !== "")
       : [];
   const providerSetup = useProviderSetup(submittedSource, nativeSettings);

@@ -1,4 +1,4 @@
-import type { ThreadStartParams, ThreadStartResponse } from "@evener/appwire-client";
+import type { HarnessOptionsResponse, ThreadStartParams, ThreadStartResponse } from "@evener/appwire-client";
 import { RequestTimeoutError, WireError } from "@evener/appwire-client";
 import { deferred } from "@evener/appwire-client/testing/deferred";
 import type { FakeClient } from "@evener/appwire-client/testing/fakeClient";
@@ -1631,8 +1631,9 @@ test("an ACP harness with advertised selectors starts with the chosen model and 
 });
 
 // A descriptor without cached options asks the host to probe the harness;
-// the harness's defaults stand in until the person picks something.
-test("a harness without cached options is probed on selection and starts with defaults", async () => {
+// untouched defaults are left to the harness so discovery arriving during an
+// uncertain start never changes the retry fingerprint or clientMutationId.
+test("a harness without cached options is probed on selection and leaves untouched defaults omitted", async () => {
   const user = setupUser();
   const acp = { id: "review-agent", kind: "acp", label: "Reviewer" };
   const cwd = "/tmp/review";
@@ -1674,9 +1675,65 @@ test("a harness without cached options is probed on selection and starts with de
       cwd,
       harness: acp.id,
       input: [{ type: "text", text: "review" }],
-      configOptions: [{ configId: "model", value: "default" }],
     }),
   );
+});
+
+test("option discovery completing after an uncertain start keeps the retry clientMutationId stable", async () => {
+  const user = setupUser();
+  const acp = { id: "review-agent", kind: "acp", label: "Reviewer" };
+  const cwd = "/tmp/review-retry";
+  window.history.pushState({}, "", `/new?dir=${cwd}`);
+  const optionsGate = deferred<HarnessOptionsResponse>();
+  const secondStart = deferred<ThreadStartResponse>();
+  let startAttempt = 0;
+  const fake = capableClient((f) => {
+    f.on("evener/harnesses/list", () => ({
+      data: [{ id: "evener", kind: "evener", label: "Evener" }, acp],
+    }));
+    f.on("evener/harness/options", () => optionsGate.promise);
+    f.on("thread/start", () => {
+      startAttempt += 1;
+      if (startAttempt === 1) {
+        return Promise.reject(new Error("connection dropped"));
+      }
+      return secondStart.promise;
+    });
+  });
+  installCanvasStubs();
+  renderSpawn(fake);
+  await settled();
+  await user.click(screen.getByText("Advanced"));
+  await user.selectOptions(screen.getByLabelText("Harness"), acp.id);
+  await fillPrompt(user, "retry-me");
+  await user.click(screen.getByTestId("spawn-submit"));
+  await waitFor(() => expect(fake.calls.filter((call) => call.method === "thread/start")).toHaveLength(1));
+
+  // Discovery finishes before the user presses Start again without changing
+  // any selector; the retry must reuse the exact same clientMutationId.
+  optionsGate.resolve({
+    options: [
+      {
+        id: "model",
+        label: "Model",
+        category: "model",
+        currentValue: "default",
+        values: [
+          { value: "default", label: "Default" },
+          { value: "opus", label: "Opus" },
+        ],
+      },
+    ],
+  });
+  await screen.findByRole("combobox", { name: "Model" });
+  await user.click(screen.getByTestId("spawn-submit"));
+  await waitFor(() => expect(fake.calls.filter((call) => call.method === "thread/start")).toHaveLength(2));
+  const [first, second] = fake.calls.filter((call) => call.method === "thread/start");
+  const firstParams = first?.params as Record<string, unknown> | undefined;
+  const secondParams = second?.params as Record<string, unknown> | undefined;
+  expect(firstParams?.clientMutationId).toBeTruthy();
+  expect(secondParams?.clientMutationId).toBe(firstParams?.clientMutationId);
+  expect(secondParams?.configOptions).toBeUndefined();
 });
 
 // Compact web unmounts New Session when navigating away (for example to
