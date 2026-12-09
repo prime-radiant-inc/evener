@@ -38,8 +38,6 @@ const (
 	codeErrToolError     = "tool_error"
 )
 
-const codeSettledJobsFooterPrefix = "\n[code_settled_jobs] "
-
 // nestedCallScheduler enforces arrival-ordered FIFO read/write barriers across
 // concurrent nested tool calls within one code cell (and doubles as the
 // session's environment-switch RW barrier for manage_worktree vs agents.*):
@@ -861,10 +859,6 @@ func applyForwardedMedia(outer *tool.ExecResult, media *codemode.BridgeMedia) bo
 	return true
 }
 
-type codeSettledJobsPayload struct {
-	Jobs []codemode.BridgeSettledJob `json:"jobs"`
-}
-
 func normalizeSettledJobs(jobs []codemode.BridgeSettledJob) []codemode.BridgeSettledJob {
 	if len(jobs) == 0 {
 		return nil
@@ -883,73 +877,93 @@ func normalizeSettledJobs(jobs []codemode.BridgeSettledJob) []codemode.BridgeSet
 	return out
 }
 
-// formatCodeSettledJobsFooter renders the canonical non-truncatable footer
-// appended to an outer run_code result so outer-round job settlement can verify
-// which terminal jobs were actually surfaced to the model.
-func formatCodeSettledJobsFooter(jobs []codemode.BridgeSettledJob) string {
-	valid := normalizeSettledJobs(jobs)
+// matchedStructuredSettledJobs returns the subset of host-observed terminal
+// jobs whose complete structured result ({job_id, status}) appears in the
+// cell's non-truncated JSON reply (excluding the trailing workspace manifest).
+// Prose summaries, malformed/partial JSON, truncated text envelopes, and
+// cross-job status mismatches return no match so normal notifications remain
+// pending.
+func matchedStructuredSettledJobs(output, workspaceManifest string, observed []codemode.BridgeSettledJob) []codemode.BridgeSettledJob {
+	valid := normalizeSettledJobs(observed)
 	if len(valid) == 0 {
-		return ""
-	}
-	b, err := json.Marshal(codeSettledJobsPayload{Jobs: valid})
-	if err != nil {
-		return ""
-	}
-	return codeSettledJobsFooterPrefix + string(b)
-}
-
-// parseCodeSettledJobsFooter parses the trailing structured settled-jobs footer
-// from an outer run_code Output string, returning nil when absent or truncated.
-func parseCodeSettledJobsFooter(output string) []codemode.BridgeSettledJob {
-	trimmed := strings.TrimRight(output, "\r\n")
-	_, raw, ok := strings.CutLast(trimmed, codeSettledJobsFooterPrefix)
-	if !ok {
-		// Also accept a footer that begins at offset 0 when output had no prefix body.
-		raw, ok = strings.CutPrefix(trimmed, "[code_settled_jobs] ")
-		if !ok {
-			return nil
-		}
-	}
-	if strings.ContainsAny(raw, "\r\n") {
 		return nil
 	}
-	var payload codeSettledJobsPayload
-	if err := json.Unmarshal([]byte(raw), &payload); err != nil {
-		return nil
-	}
-	return normalizeSettledJobs(payload.Jobs)
-}
-
-// outputSurfacedSettledJob reports whether the cell's model-facing output body
-// (excluding the trailing workspace manifest) actually surfaced both the job ID
-// and its terminal status, rather than keeping the polled status internal.
-func outputSurfacedSettledJob(output, workspaceManifest, jobID, status string) bool {
 	body := output
 	if workspaceManifest != "" {
 		body = strings.TrimSuffix(body, workspaceManifest)
 	}
-	jobID = strings.TrimSpace(jobID)
-	status = strings.TrimSpace(status)
-	if jobID == "" || status == "" {
-		return false
+	body = strings.TrimSpace(body)
+	if body == "" {
+		return nil
 	}
-	return strings.Contains(body, jobID) && strings.Contains(body, status)
+	var parsed any
+	if err := json.Unmarshal([]byte(body), &parsed); err != nil {
+		return nil
+	}
+	want := make(map[string]string, len(valid))
+	for _, j := range valid {
+		want[j.JobID] = j.Status
+	}
+	matched := make(map[string]bool, len(valid))
+	var walk func(v any, depth int)
+	walk = func(v any, depth int) {
+		if depth > 32 || len(matched) == len(want) {
+			return
+		}
+		switch x := v.(type) {
+		case map[string]any:
+			if id, ok1 := x["job_id"].(string); ok1 {
+				if st, ok2 := x["status"].(string); ok2 {
+					id = strings.TrimSpace(id)
+					st = strings.TrimSpace(st)
+					if want[id] == st {
+						matched[id] = true
+					}
+				}
+			}
+			// Unwrap complete non-truncated text envelopes produced by tools
+			// without a StructuredValue (for example return await tools.job_status(...)).
+			if trunc, hasTrunc := x["truncated"].(bool); hasTrunc && !trunc {
+				if txt, ok := x["text"].(string); ok {
+					if hint, ok := x["breakerHint"].(string); ok && hint != "" {
+						txt = strings.TrimSuffix(txt, "\n\n"+hint)
+					}
+					var inner any
+					if json.Unmarshal([]byte(strings.TrimSpace(txt)), &inner) == nil {
+						walk(inner, depth+1)
+					}
+				}
+			}
+			for _, child := range x {
+				walk(child, depth+1)
+			}
+		case []any:
+			for _, elem := range x {
+				walk(elem, depth+1)
+			}
+		}
+	}
+	walk(parsed, 0)
+	if len(matched) == 0 {
+		return nil
+	}
+	out := make([]codemode.BridgeSettledJob, 0, len(matched))
+	for _, j := range valid {
+		if matched[j.JobID] {
+			out = append(out, j)
+		}
+	}
+	return out
 }
 
 // attachCodeSettledJobs records host-trusted settled terminal jobs onto an
-// outer run_code ToolState AND appends the non-truncatable structured footer to
-// Output/FullOutput. Both must survive persistence for outer-round settlement
-// to consume the pending job notification.
+// outer run_code ToolState for durable outer-round settlement.
 func attachCodeSettledJobs(res *tool.ExecResult, jobs []codemode.BridgeSettledJob) {
 	if res == nil {
 		return
 	}
 	valid := normalizeSettledJobs(jobs)
 	if len(valid) == 0 {
-		return
-	}
-	footer := formatCodeSettledJobsFooter(valid)
-	if footer == "" {
 		return
 	}
 	state := map[string]any{}
@@ -960,19 +974,14 @@ func attachCodeSettledJobs(res *tool.ExecResult, jobs []codemode.BridgeSettledJo
 	if b, err := json.Marshal(state); err == nil {
 		res.ToolState = b
 	}
-	res.Output += footer
-	if res.FullOutput != "" {
-		res.FullOutput += footer
-	}
 }
 
 // runCodeSettledJobIDs returns the terminal job IDs that an outer run_code
 // result may settle. Settlement is strictly conservative: the outer cell must
-// have succeeded (!IsError), host-trusted ToolState must record the observed
-// terminal (job_id, status), AND the persisted Output must end with the intact
-// structured footer naming the exact same (job_id, status).
+// have succeeded (!IsError), must not be truncated (!Truncated), and must carry
+// host-trusted ToolState settled_jobs recorded from a matching structured reply.
 func runCodeSettledJobIDs(result tool.ExecResult) []string {
-	if result.IsError || len(result.ToolState) == 0 {
+	if result.IsError || result.Truncated || len(result.ToolState) == 0 {
 		return nil
 	}
 	var state struct {
@@ -985,19 +994,9 @@ func runCodeSettledJobIDs(result tool.ExecResult) []string {
 	if len(trusted) == 0 {
 		return nil
 	}
-	surfaced := parseCodeSettledJobsFooter(result.Output)
-	if len(surfaced) == 0 {
-		return nil
-	}
-	surfacedStatus := make(map[string]string, len(surfaced))
-	for _, j := range surfaced {
-		surfacedStatus[j.JobID] = j.Status
-	}
-	var ids []string
+	ids := make([]string, 0, len(trusted))
 	for _, j := range trusted {
-		if surfacedStatus[j.JobID] == j.Status {
-			ids = append(ids, j.JobID)
-		}
+		ids = append(ids, j.JobID)
 	}
 	return ids
 }

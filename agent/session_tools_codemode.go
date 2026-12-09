@@ -235,20 +235,9 @@ func (s *Session) execRunCode(outerTurnCtx context.Context, args map[string]any)
 	if cellRes.ForwardedMedia != nil {
 		applyForwardedMedia(&outerRes, cellRes.ForwardedMedia)
 	}
-	if cellRes.OK && len(cellRes.SettledJobs) > 0 {
-		var surfaced []codemode.BridgeSettledJob
-		for _, j := range cellRes.SettledJobs {
-			if outputSurfacedSettledJob(cellRes.Output, cellRes.WorkspaceManifest, j.JobID, j.Status) {
-				surfaced = append(surfaced, j)
-			}
-		}
-		if len(surfaced) > 0 {
-			footer := formatCodeSettledJobsFooter(surfaced)
-			fitsChars := cellRes.OutputMaxChars <= 0 || len(outerRes.Output)+len(footer) <= cellRes.OutputMaxChars
-			fitsLines := toolLimit.MaxLines <= 0 || strings.Count(outerRes.Output+footer, "\n")+1 <= toolLimit.MaxLines
-			if footer != "" && fitsChars && fitsLines {
-				attachCodeSettledJobs(&outerRes, surfaced)
-			}
+	if cellRes.OK && !cellRes.Truncated && len(cellRes.SettledJobs) > 0 {
+		if matched := matchedStructuredSettledJobs(cellRes.Output, cellRes.WorkspaceManifest, cellRes.SettledJobs); len(matched) > 0 {
+			attachCodeSettledJobs(&outerRes, matched)
 		}
 	}
 	return outerRes, nil
@@ -550,7 +539,9 @@ func (h *sessionCodeBridgeHost) ArtifactOp(ctx context.Context, req codemode.Bri
 			encodedOut = string(encoded)
 		}
 	}
-	if s.hookRunner != nil && (s.hookRunner.Has(plugin.HookPostToolUse) || s.hookRunner.Has(plugin.HookPostToolUseFailure)) {
+	var hostErr *codemode.ArtifactHostError
+	isValidationErr := errors.As(opErr, &hostErr) && hostErr.Code == codeErrValidation
+	if !isValidationErr && s.hookRunner != nil && (s.hookRunner.Has(plugin.HookPostToolUse) || s.hookRunner.Has(plugin.HookPostToolUseFailure)) {
 		execRes := tool.ExecResult{
 			ToolName:   "read_transcript",
 			CallID:     innerCallID,

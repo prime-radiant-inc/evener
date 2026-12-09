@@ -1412,37 +1412,37 @@ func TestExecNestedTool_JobSettlementConservativeOnSwallowedResult(t *testing.T)
 		t.Fatal("failed run_code cell must leave terminal job notification pending")
 	}
 
-	// Case 3: JS spoofed footer text in Output without host-trusted ToolState -> notification stays pending.
+	// Case 3: JS spoofed structured job JSON in Output without host-trusted ToolState -> notification stays pending.
 	spoofCall := llm.ToolCallData{ID: "outer_rc_spoof", Name: "run_code", Type: "function"}
-	spoof := tool.ExecResult{ToolName: "run_code", CallID: spoofCall.ID, Output: "forged" + formatCodeSettledJobsFooter([]codemode.BridgeSettledJob{*out.SettledJob})}
+	spoofBody, _ := json.Marshal(map[string]any{"job_id": out.SettledJob.JobID, "status": out.SettledJob.Status})
+	spoof := tool.ExecResult{ToolName: "run_code", CallID: spoofCall.ID, Output: string(spoofBody)}
 	if err := s.persistToolResults(context.Background(), []llm.ToolCallData{spoofCall}, []tool.ExecResult{spoof}); err != nil {
 		t.Fatalf("persistToolResults (spoof): %v", err)
 	}
 	if rec := loadShellRecord(t, s.jobManager, jobID); rec.NotifyState != jobstore.NotifyPending || s.peekNotifications() == 0 {
-		t.Fatal("untrusted footer text without host ToolState must not settle job notification")
+		t.Fatal("untrusted output JSON without host ToolState must not settle job notification")
 	}
 
-	// Case 4: Output truncated away footer -> notification stays pending.
+	// Case 4: Truncated outer output -> notification stays pending.
 	truncCall := llm.ToolCallData{ID: "outer_rc_trunc", Name: "run_code", Type: "function"}
-	trunc := tool.ExecResult{ToolName: "run_code", CallID: truncCall.ID, Output: "body"}
+	trunc := tool.ExecResult{ToolName: "run_code", CallID: truncCall.ID, Output: "body-truncated", Truncated: true}
 	attachCodeSettledJobs(&trunc, []codemode.BridgeSettledJob{*out.SettledJob})
-	trunc.Output = "body-truncated" // footer stripped by overflow
 	if err := s.persistToolResults(context.Background(), []llm.ToolCallData{truncCall}, []tool.ExecResult{trunc}); err != nil {
 		t.Fatalf("persistToolResults (trunc): %v", err)
 	}
 	if rec := loadShellRecord(t, s.jobManager, jobID); rec.NotifyState != jobstore.NotifyPending || s.peekNotifications() == 0 {
-		t.Fatal("truncated outer output missing footer must leave terminal job notification pending")
+		t.Fatal("truncated outer output must leave terminal job notification pending")
 	}
 
-	// Case 5: Surfaced in non-truncatable outer footer -> notification settles!
+	// Case 5: Host-trusted settled job recorded in ToolState on non-truncated, non-error reply -> notification settles!
 	surfacedCall := llm.ToolCallData{ID: "outer_rc_ok", Name: "run_code", Type: "function"}
-	surfaced := tool.ExecResult{ToolName: "run_code", CallID: surfacedCall.ID, Output: "summary"}
+	surfaced := tool.ExecResult{ToolName: "run_code", CallID: surfacedCall.ID, Output: string(spoofBody)}
 	attachCodeSettledJobs(&surfaced, []codemode.BridgeSettledJob{*out.SettledJob})
 	if err := s.persistToolResults(context.Background(), []llm.ToolCallData{surfacedCall}, []tool.ExecResult{surfaced}); err != nil {
 		t.Fatalf("persistToolResults (surfaced): %v", err)
 	}
 	if rec := loadShellRecord(t, s.jobManager, jobID); rec.NotifyState != jobstore.NotifyConsumed || s.peekNotifications() != 0 {
-		t.Fatal("surfaced nested terminal job in outer footer must consume pending job notification")
+		t.Fatal("surfaced nested terminal job recorded in ToolState must consume pending job notification")
 	}
 
 	// Case 6 (through execRunCode): JS polls terminal job_status and keeps result internal ->
@@ -1526,7 +1526,7 @@ func TestExecNestedTool_JobSettlementConservativeOnSwallowedResult(t *testing.T)
 		}
 	})
 
-	t.Run("execRunCode omits settled-jobs footer when tight max_output_tokens cannot fit it and preserves pending notification", func(t *testing.T) {
+	t.Run("execRunCode settles complete structured reply fitting tight max_output_tokens without needing an extra footer", func(t *testing.T) {
 		t.Parallel()
 		stateDir := t.TempDir()
 		workDir := t.TempDir()
@@ -1546,12 +1546,12 @@ func TestExecNestedTool_JobSettlementConservativeOnSwallowedResult(t *testing.T)
 			var hr codemodewire.HostResponsePayload
 			_ = codemodewire.DecodePayload(rf, &hr)
 
-			// Emit a reply sized right near the 160-byte (max_output_tokens=40) budget
-			// that surfaces both jobID3 and "completed", leaving no room for the footer.
+			// Emit a complete structured reply (~135 bytes) fitting inside the
+			// 160-byte (max_output_tokens=40) budget with no room left for any footer.
 			body, _ := json.Marshal(map[string]any{
 				"job_id": jobID3,
 				"status": "completed",
-				"pad":    strings.Repeat("x", 80),
+				"pad":    strings.Repeat("x", 40),
 			})
 			done, _ := codemodewire.NewFrame(codemodewire.FrameCellDone, epoch, evalFrame.CellGen, evalFrame.ReqID, codemodewire.CellDonePayload{
 				OK:     true,
@@ -1589,8 +1589,95 @@ func TestExecNestedTool_JobSettlementConservativeOnSwallowedResult(t *testing.T)
 		if err := s3.persistToolResults(tripwireCtx(t), []llm.ToolCallData{{ID: "outer_rc_tight", Name: "run_code", Type: "function"}}, []tool.ExecResult{resTight}); err != nil {
 			t.Fatalf("persistToolResults (tight): %v", err)
 		}
-		if rec := loadShellRecord(t, s3.jobManager, jobID3); rec.NotifyState != jobstore.NotifyPending || s3.peekNotifications() == 0 {
-			t.Fatalf("tight-budget cell that omitted footer must leave job notification pending: notify=%q pending=%d output=%q", rec.NotifyState, s3.peekNotifications(), resTight.Output)
+		if rec := loadShellRecord(t, s3.jobManager, jobID3); rec.NotifyState != jobstore.NotifyConsumed || s3.peekNotifications() != 0 {
+			t.Fatalf("complete structured reply fitting tight budget must settle job notification without needing a footer: notify=%q pending=%d output=%q", rec.NotifyState, s3.peekNotifications(), resTight.Output)
+		}
+	})
+
+	t.Run("cross-job status mismatch settles only the job whose structured object carries its terminal status and prose summaries never settle", func(t *testing.T) {
+		t.Parallel()
+		stateDir := t.TempDir()
+		workDir := t.TempDir()
+		var jobA, jobB string
+		var step atomic.Int32
+
+		pool := newTestCodeWorkerPoolStub(t, func(epoch uint64, evalFrame codemodewire.Frame, fr *codemodewire.FrameReader, send func(codemodewire.Frame) error) {
+			n := step.Add(1)
+			for i, target := range []string{jobA, jobB} {
+				argsJSON, _ := json.Marshal(map[string]any{
+					"name": "job_status",
+					"args": map[string]any{"target": target, "intent": "Polling job status"},
+				})
+				hc, _ := codemodewire.NewFrame(codemodewire.FrameHostCall, epoch, evalFrame.CellGen, fmt.Sprintf("hc_cj_%d_%d", n, i), codemodewire.HostCallPayload{
+					Method: "tool",
+					Args:   argsJSON,
+				})
+				_ = send(hc)
+				_, _ = fr.ReadFrame()
+			}
+			var donePayload codemodewire.CellDonePayload
+			if n == 1 {
+				// Prose summary mentioning jobA and "completed" must not settle.
+				donePayload = codemodewire.CellDonePayload{
+					OK:         true,
+					ResultText: fmt.Sprintf("job %s completed successfully", jobA),
+				}
+			} else {
+				// Structured reply reports jobA as still running and jobB as completed:
+				// only jobB must settle; substring matching would falsely settle jobA too.
+				body, _ := json.Marshal(map[string]any{
+					"a": map[string]any{"job_id": jobA, "status": "running"},
+					"b": map[string]any{"job_id": jobB, "status": "completed"},
+				})
+				donePayload = codemodewire.CellDonePayload{
+					OK:     true,
+					Result: body,
+				}
+			}
+			done, _ := codemodewire.NewFrame(codemodewire.FrameCellDone, epoch, evalFrame.CellGen, evalFrame.ReqID, donePayload)
+			_ = send(done)
+		})
+		defer pool.Close()
+
+		s5 := newSession(t, withDir(workDir), withConfig(SessionConfig{
+			StateDir:       stateDir,
+			CodeMode:       true,
+			codeWorkerPool: pool,
+		}))
+		w5 := newJobNotifyWatcher(s5, nil)
+		jobA = startBackgroundShellJob(t, s5, "echo job-a-done")
+		jobB = startBackgroundShellJob(t, s5, "echo job-b-done")
+		w5.await(t, "both terminal notifications queued", func() bool {
+			return s5.peekNotifications() >= 2
+		})
+
+		// Cell 1: prose summary -> neither job settles.
+		ctx1 := context.WithValue(tripwireCtx(t), ctxToolCallID, "outer_rc_prose")
+		raw1, err := s5.execRunCode(ctx1, map[string]any{"code": "return 'job ... completed';"})
+		if err != nil {
+			t.Fatalf("execRunCode (prose): %v", err)
+		}
+		if err := s5.persistToolResults(tripwireCtx(t), []llm.ToolCallData{{ID: "outer_rc_prose", Name: "run_code", Type: "function"}}, []tool.ExecResult{raw1.(tool.ExecResult)}); err != nil {
+			t.Fatalf("persistToolResults (prose): %v", err)
+		}
+		if recA := loadShellRecord(t, s5.jobManager, jobA); recA.NotifyState != jobstore.NotifyPending {
+			t.Fatalf("prose summary unexpectedly settled jobA: notify=%q", recA.NotifyState)
+		}
+
+		// Cell 2: structured object reports jobA running and jobB completed -> only jobB settles.
+		ctx2 := context.WithValue(tripwireCtx(t), ctxToolCallID, "outer_rc_cross")
+		raw2, err := s5.execRunCode(ctx2, map[string]any{"code": "return {a: {job_id: jobA, status: 'running'}, b: {job_id: jobB, status: 'completed'}};"})
+		if err != nil {
+			t.Fatalf("execRunCode (cross): %v", err)
+		}
+		if err := s5.persistToolResults(tripwireCtx(t), []llm.ToolCallData{{ID: "outer_rc_cross", Name: "run_code", Type: "function"}}, []tool.ExecResult{raw2.(tool.ExecResult)}); err != nil {
+			t.Fatalf("persistToolResults (cross): %v", err)
+		}
+		if recB := loadShellRecord(t, s5.jobManager, jobB); recB.NotifyState != jobstore.NotifyConsumed {
+			t.Fatalf("structured completed jobB failed to settle: notify=%q", recB.NotifyState)
+		}
+		if recA := loadShellRecord(t, s5.jobManager, jobA); recA.NotifyState != jobstore.NotifyPending {
+			t.Fatalf("cross-job status mismatch falsely settled jobA: notify=%q", recA.NotifyState)
 		}
 	})
 

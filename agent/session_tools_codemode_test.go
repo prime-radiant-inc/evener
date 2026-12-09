@@ -1085,6 +1085,60 @@ func TestCodeModeBridge_ArtifactsHonorsReadTranscriptPreToolUseHook(t *testing.T
 			t.Fatalf("rewritten case-sensitive search matches = %+v, want only [ERROR upper]", decoded.Matches)
 		}
 	})
+
+	t.Run("artifact argument validation errors skip PostToolUseFailure while admitted read errors fire it", func(t *testing.T) {
+		t.Parallel()
+		cfgJSON, err := json.Marshal(map[string]any{
+			"hooks": map[string]any{
+				"PostToolUseFailure": []any{
+					map[string]any{
+						"matcher": "read_transcript",
+						"hooks":   []any{map[string]any{"type": "command", "command": `echo '{"continue":false,"stopReason":"stop-on-read-failure"}'`}},
+					},
+				},
+			},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		hookSess, _ := intg_hookSession(t, string(cfgJSON))
+		artRef, err := hookSess.artifactStore.Put([]byte("hello world\n"))
+		if err != nil {
+			t.Fatalf("Put artifact: %v", err)
+		}
+		hookHost := hookSess.newCodeBridgeHost(tripwireCtx(t), "outer-art-val", "cell-art-val", nil)
+
+		hookStopped := false
+		for _, req := range []codemode.BridgeArtifactRequest{
+			{Op: "read", Ref: artRef, OffsetBytes: -5},
+			{Op: "search", Ref: artRef, Pattern: "[unclosed"},
+		} {
+			req.OnHookStop = func(string) { hookStopped = true }
+			_, opErr := hookHost.ArtifactOp(tripwireCtx(t), req)
+			var hostErr *codemode.ArtifactHostError
+			if !errors.As(opErr, &hostErr) || hostErr.Code != codeErrValidation {
+				t.Fatalf("ArtifactOp(%s) err = %v, want ArtifactHostError(code=%q)", req.Op, opErr, codeErrValidation)
+			}
+			if hookStopped || hookSess.isToolHookStopped() {
+				t.Fatalf("ArtifactOp(%s) validation error unexpectedly fired PostToolUseFailure hook", req.Op)
+			}
+		}
+
+		// Admitted read failure (missing artifact) must still fire PostToolUseFailure.
+		missingStopped := false
+		_, missErr := hookHost.ArtifactOp(tripwireCtx(t), codemode.BridgeArtifactRequest{
+			Op:         "read",
+			Ref:        "artifact:00000000000000000000000000000000",
+			OnHookStop: func(string) { missingStopped = true },
+		})
+		var missHostErr *codemode.ArtifactHostError
+		if !errors.As(missErr, &missHostErr) || missHostErr.Code != codeErrToolError {
+			t.Fatalf("ArtifactOp(missing) err = %v, want ArtifactHostError(code=%q)", missErr, codeErrToolError)
+		}
+		if !missingStopped || !hookSess.isToolHookStopped() {
+			t.Fatal("admitted read error failed to fire PostToolUseFailure hook")
+		}
+	})
 }
 
 func TestRunCode_ToolsShellSupportsTimeoutMS(t *testing.T) {
