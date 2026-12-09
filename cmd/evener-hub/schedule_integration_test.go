@@ -3,6 +3,7 @@ package hub
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"slices"
@@ -12,6 +13,9 @@ import (
 	"time"
 
 	"primeradiant.com/evener/appwire"
+	"primeradiant.com/evener/cmd/evener-hub/internal/appsource"
+	"primeradiant.com/evener/cmd/evener-hub/internal/hubcore"
+	"primeradiant.com/evener/internal/daemonprocess"
 	"primeradiant.com/evener/internal/schedule"
 	"primeradiant.com/evener/internal/testwait"
 	"primeradiant.com/evener/llm"
@@ -389,5 +393,267 @@ func TestScheduleIntegration_StickyLifecycleOverlapAndBoundedRuns(t *testing.T) 
 	}
 	if completedTurnIDs[run1.TurnID] != appwire.TurnStatusCompleted || completedTurnIDs[run2TurnID] != appwire.TurnStatusCompleted {
 		t.Fatalf("sticky session turns = %v, want both %q and %q completed", completedTurnIDs, run1.TurnID, run2TurnID)
+	}
+}
+
+func TestScheduleIntegration_HubRestartReconcilesRunningAndCompletedTurns(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+
+	turnStarted := make(chan struct{}, 2)
+	releaseTurn := make(chan struct{})
+	var releaseOnce sync.Once
+	unblockTurn := func() { releaseOnce.Do(func() { close(releaseTurn) }) }
+	t.Cleanup(unblockTurn)
+
+	prov := &scheduleScriptedProvider{
+		handler: func(callCtx context.Context, callIndex int, _ llm.Request) (llm.Response, error) {
+			select {
+			case turnStarted <- struct{}{}:
+			default:
+			}
+			if callIndex == 0 {
+				select {
+				case <-releaseTurn:
+				case <-callCtx.Done():
+					return llm.Response{}, callCtx.Err()
+				}
+			}
+			return activityRelayTool("communicate", map[string]any{
+				"message": "restart-reconcile ok",
+				"next":    "send_and_end_turn",
+			}), nil
+		},
+	}
+
+	hubStateRoot, workDir, spawner, web, _, _ := newScheduleRPCWebFixture(t, prov)
+	t0 := time.Date(2026, 12, 8, 10, 0, 0, 0, time.UTC)
+	clock := &scheduleIntegrationClock{now: t0}
+	web.schedules.adapter.now = clock.Now
+
+	created, err := web.schedules.service.Create(ctx, schedule.JobInput{
+		Name:      "Restart Reconcile",
+		Cron:      "0 * * * *",
+		Timezone:  "UTC",
+		Session:   schedule.SessionSticky,
+		Model:     "openai/gpt-5.2",
+		CWD:       workDir,
+		Prompt:    "RESTART-RECONCILE-PROMPT",
+		CreatedBy: "user",
+	})
+	if err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+	jobID := created.Job.Definition.ID
+
+	// Fire 1 at 11:00: turn stays running while we tear down and recreate hubSchedules.
+	clock.Set(t0.Add(time.Hour))
+	if err := web.schedules.loop.Tick(ctx); err != nil {
+		t.Fatalf("Tick(fire): %v", err)
+	}
+	select {
+	case <-turnStarted:
+	case <-ctx.Done():
+		t.Fatal("scheduled turn did not reach provider")
+	}
+
+	// Simulate hub restart #1 while the turn is still live on the surviving daemon:
+	// a fresh hubSchedules stack over the same hubStateRoot must keep ActiveRun running.
+	restarted1 := newHubSchedules(web.cfg, web.sources, web.schedules.adapter.relays, web.schedules.operations, nil)
+	restarted1.adapter.now = clock.Now
+	if err := restarted1.loop.Reconcile(ctx); err != nil {
+		t.Fatalf("Reconcile(while running): %v", err)
+	}
+	st1, err := restarted1.store.Load()
+	if err != nil {
+		t.Fatalf("store.Load(after restart 1): %v", err)
+	}
+	if js := st1.Jobs[jobID]; js == nil || js.ActiveRun == nil || js.ActiveRun.Status != schedule.StatusRunning {
+		t.Fatalf("state after restart while running = %+v, want ActiveRun StatusRunning", js)
+	}
+	runID := st1.Jobs[jobID].ActiveRun.RunID
+	targetSessionID := st1.Jobs[jobID].ActiveRun.SessionID
+	targetRef := st1.Jobs[jobID].ActiveRun.Ref
+	runTurnID := st1.Jobs[jobID].ActiveRun.TurnID
+
+	// Complete the turn while the hub is "down", then simulate hub restart #2:
+	// Reconcile must observe the completed turn and settle it as StatusSucceeded.
+	unblockTurn()
+	testwait.Until(t, "turn finishes on surviving daemon", func() bool {
+		rs, pollErr := restarted1.adapter.PollTurn(ctx, targetRef, targetSessionID, runTurnID)
+		return pollErr == nil && rs.Status == schedule.StatusSucceeded
+	})
+	_ = spawner
+
+	clock.Set(t0.Add(time.Hour + 5*time.Second))
+	restarted2 := newHubSchedules(web.cfg, web.sources, web.schedules.adapter.relays, web.schedules.operations, nil)
+	restarted2.adapter.now = clock.Now
+	if err := restarted2.loop.Reconcile(ctx); err != nil {
+		t.Fatalf("Reconcile(after completion): %v", err)
+	}
+	st2, err := restarted2.store.Load()
+	if err != nil {
+		t.Fatalf("store.Load(after restart 2): %v", err)
+	}
+	js2 := st2.Jobs[jobID]
+	if js2 == nil || js2.ActiveRun != nil || len(js2.Runs) != 1 || js2.Runs[0].RunID != runID || js2.Runs[0].Status != schedule.StatusSucceeded {
+		t.Fatalf("state after restart 2 = %+v, want settled StatusSucceeded for %s (dir=%s)", js2, runID, hubStateRoot)
+	}
+}
+
+func TestScheduleIntegration_TwoHubRemoteDispatchBusyAndFence(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+
+	// Peer hub owns a real scripted daemon whose 2nd turn raises ask_user.
+	peerProv := &scheduleScriptedProvider{
+		handler: func(_ context.Context, callIndex int, _ llm.Request) (llm.Response, error) {
+			if callIndex == 1 {
+				args, _ := json.Marshal(map[string]any{
+					"questions": []any{
+						map[string]any{
+							"question": "Approve remote deploy?",
+							"options": []any{
+								map[string]any{"label": "Yes", "description": "Proceed"},
+								map[string]any{"label": "No", "description": "Abort"},
+							},
+						},
+					},
+				})
+				return llm.Response{
+					Message: llm.Message{
+						Role: llm.RoleAssistant,
+						Content: []llm.ContentPart{{
+							Kind: llm.ContentToolCall,
+							ToolCall: &llm.ToolCallData{
+								ID:        "call_remote_ask",
+								Name:      "ask_user",
+								Arguments: args,
+							},
+						}},
+					},
+				}, nil
+			}
+			return activityRelayTool("communicate", map[string]any{
+				"message": "remote hub ok",
+				"next":    "send_and_end_turn",
+			}), nil
+		},
+	}
+
+	_, peerWorkDir, peerSpawner, peerWeb, dialPeer, _ := newScheduleRPCWebFixture(t, peerProv)
+	peerLocks := hubcore.NewResumeLocks()
+	peerWeb.cfg.ResumeLocks = peerLocks
+	peerWeb.schedules.operations.cfg = peerWeb.cfg
+	peerDaemon := newScheduleTestDaemon(t, peerSpawner.stateDir, peerWorkDir, false, peerProv)
+	peerSpawner.addExistingDaemon(peerDaemon)
+	peerSessID := peerDaemon.entry.SessionID
+
+	peerClient := dialPeer()
+	defer func() { _ = peerClient.Close() }()
+
+	// Controller hub connects to peer hub over a real RemoteHubSource.
+	_, ctrlWorkDir, _, ctrlWeb, _, _ := newScheduleRPCWebFixture(t, nil)
+	remoteSrc := appsource.NewRemoteHubSource("peer", nil, func(context.Context, string) (*appwire.Client, error) {
+		return peerClient, nil
+	})
+	remoteSrc.SetHostOnline(func() bool { return true })
+	ctrlWeb.sources.Add(remoteSrc)
+	ctrlWeb.schedules.operations.sources = ctrlWeb.sources
+	ctrlWeb.schedules.adapter.sources = ctrlWeb.sources
+
+	t0 := time.Date(2026, 12, 8, 12, 0, 0, 0, time.UTC)
+	clock := &scheduleIntegrationClock{now: t0}
+	ctrlWeb.schedules.adapter.now = clock.Now
+
+	remoteRef := "peer:" + peerSessID
+	created, err := ctrlWeb.schedules.service.Create(ctx, schedule.JobInput{
+		Name:      "Remote Peer Job",
+		Cron:      "* * * * *",
+		Timezone:  "UTC",
+		Session:   remoteRef,
+		CWD:       ctrlWorkDir,
+		Prompt:    "REMOTE-INTEGRATION-PROMPT",
+		CreatedBy: "user",
+	})
+	if err != nil {
+		t.Fatalf("Create(remote): %v", err)
+	}
+	jobID := created.Job.Definition.ID
+
+	// 1. Healthy idle remote target: dispatches turn 1 over RemoteHubSource and settles succeeded.
+	clock.Set(t0.Add(time.Minute))
+	if err := ctrlWeb.schedules.loop.Tick(ctx); err != nil {
+		t.Fatalf("Tick(remote fire 1): %v", err)
+	}
+	testwait.Until(t, "remote turn 1 completes on peer daemon", func() bool {
+		stNow, _ := ctrlWeb.schedules.store.Load()
+		if js := stNow.Jobs[jobID]; js != nil && js.ActiveRun != nil {
+			rs, pollErr := ctrlWeb.schedules.adapter.PollTurn(ctx, remoteRef, js.ActiveRun.SessionID, js.ActiveRun.TurnID)
+			return pollErr == nil && rs.Status == schedule.StatusSucceeded
+		}
+		return false
+	})
+	clock.Set(t0.Add(time.Minute + 5*time.Second))
+	if err := ctrlWeb.schedules.loop.Tick(ctx); err != nil {
+		t.Fatalf("Tick(remote settle 1): %v", err)
+	}
+	st, _ := ctrlWeb.schedules.store.Load()
+	if js := st.Jobs[jobID]; js == nil || js.ActiveRun != nil || len(js.Runs) != 1 || js.Runs[0].Status != schedule.StatusSucceeded {
+		t.Fatalf("state after remote fire 1 = %+v, want settled StatusSucceeded", js)
+	}
+
+	// 2. Peer session raises ask_user (callIndex 1): controller must refuse with
+	//    ErrTargetBusy / StatusPending without answering the pending question.
+	if _, err := peerWeb.schedules.operations.Start(ctx, appwire.TurnStartParams{
+		Ref:                peerDaemon.ref,
+		ExpectedInstanceID: peerSessID,
+		ClientMutationID:   "mut-trigger-remote-ask",
+		Input:              []appwire.InputItem{{Type: "text", Text: "ask user now"}},
+	}); err != nil {
+		t.Fatalf("start ask turn on peer: %v", err)
+	}
+	testwait.Until(t, "peer daemon parks on ask_user", func() bool {
+		return peerDaemon.currentSession().HasPendingAsk()
+	})
+
+	clock.Set(t0.Add(2 * time.Minute))
+	if err := ctrlWeb.schedules.loop.Tick(ctx); err != nil {
+		t.Fatalf("Tick(remote busy ask): %v", err)
+	}
+	if !peerDaemon.currentSession().HasPendingAsk() {
+		t.Fatal("scheduled remote fire answered peer's pending ask_user")
+	}
+	if got := peerProv.callCount(); got != 2 {
+		t.Fatalf("peer provider calls = %d, want 2", got)
+	}
+	st, _ = ctrlWeb.schedules.store.Load()
+	if js := st.Jobs[jobID]; js == nil || js.ActiveRun == nil || js.ActiveRun.Status != schedule.StatusPending {
+		t.Fatalf("state while peer rests on ask_user = %+v, want StatusPending", js)
+	}
+
+	// 3. Stop peer daemon and place a Force-Stop ResumeRequired fence on peerWeb:
+	//    controller StartTurn (RequireIdle: true) must refuse with ErrLaunchRejected
+	//    and leave peer's ResumeRequired fence intact.
+	peerSpawner.stopDaemon(peerSessID)
+	peerWeb.cfg.Past.RefreshOne(peerSessID)
+	finishStop := peerLocks.BeginForceStop([]string{peerSessID})
+	if _, err := peerLocks.PersistForceStop([]string{peerSessID}, peerSessID, daemonprocess.Target{}); err != nil {
+		t.Fatal(err)
+	}
+	if err := peerLocks.ConfirmForceStop(peerSessID); err != nil {
+		t.Fatal(err)
+	}
+	finishStop.Finish(true)
+	if _, err := ctrlWeb.schedules.adapter.StartTurn(ctx, schedule.TurnInput{
+		Ref:                remoteRef,
+		ExpectedInstanceID: peerSessID,
+		ClientMutationID:   "mut-remote-force-stop-integration",
+		Input:              "MUST-NOT-CLEAR-PEER-FENCE",
+	}); !errors.Is(err, schedule.ErrLaunchRejected) {
+		t.Fatalf("StartTurn(remote Force-Stop) = %v, want ErrLaunchRejected", err)
+	}
+	if !peerLocks.RecoveryState(peerSessID).ResumeRequired {
+		t.Fatal("peer Force-Stop ResumeRequired fence was cleared by controller StartTurn")
 	}
 }

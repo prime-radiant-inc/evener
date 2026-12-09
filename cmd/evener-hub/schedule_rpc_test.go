@@ -876,7 +876,7 @@ func TestArm_RunNowRemoteSendsPlainTurnStartNotSessionToolsInput(t *testing.T) {
 		Schedule: &appwire.ScheduleRequest{
 			Action: appwire.ScheduleActionCreate,
 			Job: &appwire.ScheduleJobInput{
-				Name:     "Remote W3 Job",
+				Name:     "Remote Target Job",
 				Cron:     "0 9 * * *",
 				Timezone: "UTC",
 				Session:  "peer-w3:sess-remote-w3",

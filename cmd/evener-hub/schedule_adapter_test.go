@@ -2346,99 +2346,92 @@ created_at = "2026-12-07T08:58:00Z"
 	}
 }
 
-func TestScheduleAdapter_ClassifyStartTurnLaunchRefusals(t *testing.T) {
-	cfg := hubcore.WebConfig{}
-	const ref = "local:sess-start-refuse"
-
-	launchRefusals := []struct {
-		name string
-		err  error
-	}{
-		{"hub_launch_error", appwire.HubLaunchError("expired credentials")},
-		{"provider_unavailable", appwire.WireError{Code: appwire.CodeUnavailable, Message: "provider unavailable", Data: appwire.ErrorData{EvenerErrorInfo: appwire.ErrorProviderUnavailable}}},
-		{"invalid_params", appwire.InvalidParams("invalid input")},
-		{"invalid_request", appwire.WireError{Code: appwire.CodeInvalidRequest, Message: "invalid request"}},
-		{"not_accepted_non_conflict", appwire.InternalError("refused").NotAccepted("mut-refused")},
-	}
-	for _, tc := range launchRefusals {
-		if got := classifyScheduleStartTurnError(cfg, ref, tc.err); !errors.Is(got, schedule.ErrLaunchRejected) {
-			t.Errorf("%s: classifyScheduleStartTurnError = %v, want ErrLaunchRejected", tc.name, got)
-		}
-	}
-
-	// Conflict mappings remain unchanged.
-	if got := classifyScheduleStartTurnError(cfg, ref, appwire.Conflict("turn is already active")); !errors.Is(got, schedule.ErrTargetBusy) {
-		t.Errorf("active turn conflict = %v, want ErrTargetBusy", got)
-	}
-	if got := classifyScheduleStartTurnError(cfg, ref, appwire.Conflict("payload hash mismatch")); !errors.Is(got, schedule.ErrMutationRejected) {
-		t.Errorf("payload conflict = %v, want ErrMutationRejected", got)
-	}
-
-	// Transient unavailable errors must NOT fail fast as ErrLaunchRejected.
-	transients := []error{
-		appwire.SessionUnavailable("local daemon unavailable: eof"),
-		appwire.Unavailable("peer disconnected"),
-		appwire.LifecycleUnavailable("preparing"),
-		appwire.BackpressureRefusal("mut-bp", "queue saturated"),
-		appwire.HardCapRefusal("mut-hc", "queue full"),
-		causedWireError{wire: appwire.HubLaunchError("canceled").NotAccepted("mut-cancel"), cause: context.Canceled},
-	}
-	for _, err := range transients {
-		if got := classifyScheduleStartTurnError(cfg, ref, err); errors.Is(got, schedule.ErrLaunchRejected) {
-			t.Errorf("transient %v mapped to ErrLaunchRejected, want unclassified", err)
-		}
+func scheduleAskUserResponse(callID, question string) llm.Response {
+	args, _ := json.Marshal(map[string]any{
+		"questions": []any{
+			map[string]any{
+				"question": question,
+				"options": []any{
+					map[string]any{"label": "Yes", "description": "Go"},
+					map[string]any{"label": "No", "description": "Stop"},
+				},
+			},
+		},
+	})
+	return llm.Response{
+		Message: llm.Message{
+			Role: llm.RoleAssistant,
+			Content: []llm.ContentPart{{
+				Kind: llm.ContentToolCall,
+				ToolCall: &llm.ToolCallData{
+					ID:        callID,
+					Name:      "ask_user",
+					Arguments: args,
+				},
+			}},
+		},
 	}
 }
 
-func TestScheduleAdapter_InterruptPendingConflictMapsToTargetBusy(t *testing.T) {
+func TestScheduleAdapter_ClassifyStartTurnErrors(t *testing.T) {
 	cfg := hubcore.WebConfig{}
-	const ref = "local:sess-int-pending"
+	const localRef = "local:sess-start-classify"
+	const remoteRef = "peer-1:sess-start-classify"
 
-	journaled := appwire.Conflict("turn interrupt is pending").NotAccepted("mut-int-pending")
-	data, _ := appwire.ErrorDataOf(journaled.Data)
-	data.Cause = appwire.JournaledRejectionCause
-	journaled.Data = data
-
-	for _, tc := range []struct {
-		name string
-		err  error
-	}{
-		{"bare_conflict", appwire.Conflict("turn interrupt is pending")},
-		{"journaled_rejection", journaled},
-	} {
-		got := classifyScheduleStartTurnError(cfg, ref, tc.err)
-		if !errors.Is(got, schedule.ErrTargetBusy) {
-			t.Fatalf("%s: classifyScheduleStartTurnError = %v, want ErrTargetBusy", tc.name, got)
-		}
-		if errors.Is(got, schedule.ErrMutationRejected) {
-			t.Fatalf("%s: classifyScheduleStartTurnError wrapped ErrMutationRejected: %v", tc.name, got)
-		}
+	withJournaledCause := func(w appwire.WireError, mutID string) appwire.WireError {
+		w = w.NotAccepted(mutID)
+		data, _ := appwire.ErrorDataOf(w.Data)
+		data.Cause = appwire.JournaledRejectionCause
+		w.Data = data
+		return w
 	}
-}
 
-func TestScheduleAdapter_MaxTurnsExhaustionMapsToLaunchRejected(t *testing.T) {
-	cfg := hubcore.WebConfig{}
-	const ref = "local:sess-max-turns"
-
-	journaled := appwire.Conflict("max_turns exhausted at limit 25").NotAccepted("mut-max-turns")
-	data, _ := appwire.ErrorDataOf(journaled.Data)
-	data.Cause = appwire.JournaledRejectionCause
-	journaled.Data = data
-
-	for _, tc := range []struct {
+	cases := []struct {
 		name string
+		ref  string
 		err  error
+		want error // nil means must remain unwrapped/transient
 	}{
-		{"bare_conflict", appwire.Conflict("max_turns exhausted at limit 10")},
-		{"journaled_rejection", journaled},
-	} {
-		got := classifyScheduleStartTurnError(cfg, ref, tc.err)
-		if !errors.Is(got, schedule.ErrLaunchRejected) {
-			t.Fatalf("%s: classifyScheduleStartTurnError = %v, want ErrLaunchRejected", tc.name, got)
-		}
-		if errors.Is(got, schedule.ErrMutationRejected) {
-			t.Fatalf("%s: classifyScheduleStartTurnError wrapped ErrMutationRejected: %v", tc.name, got)
-		}
+		{"hub_launch_error", localRef, appwire.HubLaunchError("expired credentials"), schedule.ErrLaunchRejected},
+		{"provider_unavailable", localRef, appwire.WireError{Code: appwire.CodeUnavailable, Message: "provider unavailable", Data: appwire.ErrorData{EvenerErrorInfo: appwire.ErrorProviderUnavailable}}, schedule.ErrLaunchRejected},
+		{"invalid_params", localRef, appwire.InvalidParams("invalid input"), schedule.ErrLaunchRejected},
+		{"invalid_request", localRef, appwire.WireError{Code: appwire.CodeInvalidRequest, Message: "invalid request"}, schedule.ErrLaunchRejected},
+		{"not_accepted_non_conflict", localRef, appwire.InternalError("refused").NotAccepted("mut-refused"), schedule.ErrLaunchRejected},
+		{"typed_budget_exhausted", localRef, withJournaledCause(appwire.BudgetExhausted("max_turns exhausted at limit 25"), "mut-budget"), schedule.ErrLaunchRejected},
+		{"legacy_budget_exhausted_bare", localRef, appwire.Conflict("max_turns exhausted at limit 10"), schedule.ErrLaunchRejected},
+		{"legacy_budget_exhausted_journaled", localRef, withJournaledCause(appwire.Conflict("max_turns exhausted at limit 25"), "mut-max-turns"), schedule.ErrLaunchRejected},
+		{"acp_owner_disconnected", remoteRef, appwire.Unavailable("ACP owner disconnected; resume the thread explicitly"), schedule.ErrLaunchRejected},
+		{"acp_archive_readonly", remoteRef, appwire.Unavailable("saved ACP history is read-only; explicitly resume the owning harness to continue"), schedule.ErrLaunchRejected},
+		{"typed_target_busy", localRef, withJournaledCause(appwire.TargetBusy("target session is busy"), "mut-busy"), schedule.ErrTargetBusy},
+		{"active_turn_conflict", localRef, appwire.Conflict("turn is already active"), schedule.ErrTargetBusy},
+		{"interrupt_pending_bare", localRef, appwire.Conflict("turn interrupt is pending"), schedule.ErrTargetBusy},
+		{"interrupt_pending_journaled", localRef, withJournaledCause(appwire.Conflict("turn interrupt is pending"), "mut-int-pending"), schedule.ErrTargetBusy},
+		{"payload_hash_conflict", localRef, appwire.Conflict("payload hash mismatch"), schedule.ErrMutationRejected},
+		{"resource_not_found", remoteRef, appwire.ResourceNotFound("session not found: peer-1:sess-start-classify"), schedule.ErrTargetMissing},
+		{"remote_clean_dead_session_stays_transient", remoteRef, appwire.SessionUnavailable("thread not found: sess-start-classify"), nil},
+		{"local_eof_transient", localRef, appwire.SessionUnavailable("local daemon unavailable: eof"), nil},
+		{"peer_disconnected", remoteRef, appwire.Unavailable("peer disconnected"), nil},
+		{"lifecycle_preparing", localRef, appwire.LifecycleUnavailable("preparing"), nil},
+		{"backpressure", localRef, appwire.BackpressureRefusal("mut-bp", "queue saturated"), nil},
+		{"hard_cap", localRef, appwire.HardCapRefusal("mut-hc", "queue full"), nil},
+		{"canceled_wrapped", localRef, causedWireError{wire: appwire.HubLaunchError("canceled").NotAccepted("mut-cancel"), cause: context.Canceled}, nil},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := classifyScheduleStartTurnError(cfg, tc.ref, tc.err)
+			if tc.want != nil {
+				if !errors.Is(got, tc.want) {
+					t.Fatalf("classifyScheduleStartTurnError = %v, want %v", got, tc.want)
+				}
+				return
+			}
+			for _, sentinel := range []error{schedule.ErrLaunchRejected, schedule.ErrTargetBusy, schedule.ErrMutationRejected, schedule.ErrTargetMissing} {
+				if errors.Is(got, sentinel) {
+					t.Fatalf("transient error mapped to %v (%v), want unclassified", sentinel, got)
+				}
+			}
+		})
 	}
 }
 
@@ -2472,7 +2465,7 @@ func TestScheduleAdapter_RemoteDaemonRestartRequiredDefersWithoutAttemptChurn(t 
 	// forwards Automatic: true on MethodThreadResume and defers raw on refusal.
 	var resumeSawAutomatic atomic.Bool
 	var resumeCalls atomic.Int32
-	remoteSrv := appserver.NewServer(appserver.ServerConfig{ServerName: "remote-par5-w8", Version: "test", SourceID: "local"})
+	remoteSrv := appserver.NewServer(appserver.ServerConfig{ServerName: "remote-restart-req", Version: "test", SourceID: "local"})
 	t.Cleanup(func() { _ = remoteSrv.Shutdown(context.Background()) })
 	readReply := func(_ context.Context, _ appwire.ThreadReadParams) (appwire.ThreadReadResponse, error) {
 		return appwire.ThreadReadResponse{
@@ -3095,7 +3088,7 @@ func TestScheduleAdapter_StaleRetryResumesColdAndInterruptNeverMisclassifiesSave
 		t1, err := f.adapter.StartTurn(ctx, schedule.TurnInput{
 			Ref:                origRef,
 			ExpectedInstanceID: origID,
-			ClientMutationID:   "mut-w4-t1",
+			ClientMutationID:   "mut-stale-t1",
 			Input:              "turn 1",
 		})
 		if err != nil {
@@ -3127,7 +3120,7 @@ func TestScheduleAdapter_StaleRetryResumesColdAndInterruptNeverMisclassifiesSave
 		res, err := f.adapter.StartTurn(ctx, schedule.TurnInput{
 			Ref:                origRef,
 			ExpectedInstanceID: "stale-old-instance",
-			ClientMutationID:   "mut-w4-t2",
+			ClientMutationID:   "mut-stale-t2",
 			Input:              "turn 2 after cold stale retry",
 		})
 		if err != nil {
@@ -3140,15 +3133,15 @@ func TestScheduleAdapter_StaleRetryResumesColdAndInterruptNeverMisclassifiesSave
 
 	t.Run("remote_cold_at_stale_retry_resumes_without_input_and_checks_busy", func(t *testing.T) {
 		f := newScheduleAdapterFixture(t, nil)
-		remoteSrc := &remoteStaleColdSource{id: "peer-w4"}
+		remoteSrc := &remoteStaleColdSource{id: "peer-stale-cold"}
 		f.sources.Add(remoteSrc)
 		f.operations.sources = f.sources
 		f.adapter.sources = f.sources
 
 		_, err := f.adapter.StartTurn(ctx, schedule.TurnInput{
-			Ref:                "peer-w4:sess-rc",
+			Ref:                "peer-stale-cold:sess-rc",
 			ExpectedInstanceID: "inst-old",
-			ClientMutationID:   "mut-w4-remote-stale",
+			ClientMutationID:   "mut-remote-stale",
 			Input:              "PROMPT-MUST-NOT-BE-FORWARDED-BEFORE-RESUME",
 		})
 		if !errors.Is(err, schedule.ErrTargetBusy) {
@@ -3171,11 +3164,11 @@ func TestScheduleAdapter_StaleRetryResumesColdAndInterruptNeverMisclassifiesSave
 		if got := classifyScheduleStartTurnError(f.cfg, origRef, deadErr); errors.Is(got, schedule.ErrTargetMissing) {
 			t.Fatalf("classifyScheduleStartTurnError(dead local in Past) = %v, want non-ErrTargetMissing", got)
 		}
-		if got := f.adapter.Interrupt(ctx, origRef, origID, "mut-w4-int-dead-past"); !errors.Is(got, schedule.ErrInterruptConflict) {
+		if got := f.adapter.Interrupt(ctx, origRef, origID, "mut-int-dead-past"); !errors.Is(got, schedule.ErrInterruptConflict) {
 			t.Fatalf("Interrupt(dead local in Past) = %v, want ErrInterruptConflict (poll saved history, not target_missing)", got)
 		}
 		// Truly missing session still maps to ErrTargetMissing.
-		if got := f.adapter.Interrupt(ctx, "local:truly-gone", "inst-gone", "mut-w4-int-gone"); !errors.Is(got, schedule.ErrTargetMissing) {
+		if got := f.adapter.Interrupt(ctx, "local:truly-gone", "inst-gone", "mut-int-gone"); !errors.Is(got, schedule.ErrTargetMissing) {
 			t.Fatalf("Interrupt(truly missing) = %v, want ErrTargetMissing", got)
 		}
 	})
@@ -3197,7 +3190,7 @@ func TestScheduleAdapter_PollSavedTurnPropagatesRetryableIndexErrors(t *testing.
 	t1, err := f.adapter.StartTurn(ctx, schedule.TurnInput{
 		Ref:                origRef,
 		ExpectedInstanceID: origID,
-		ClientMutationID:   "mut-w6-t1",
+		ClientMutationID:   "mut-index-err-t1",
 		Input:              "completed before exit",
 	})
 	if err != nil {
@@ -3222,7 +3215,7 @@ func TestScheduleAdapter_PollSavedTurnPropagatesRetryableIndexErrors(t *testing.
 	now := time.Date(2026, 12, 7, 9, 0, 0, 0, time.UTC)
 	anchor := time.Date(2026, 12, 7, 8, 0, 0, 0, time.UTC)
 	f.adapter.now = func() time.Time { return now }
-	jobPath := filepath.Join(schedDir, "w6-job.toml")
+	jobPath := filepath.Join(schedDir, "index-err-job.toml")
 	jobTOML := fmt.Sprintf(`
 cron = "0 8 * * *"
 timezone = "UTC"
@@ -3240,10 +3233,10 @@ created_at = "2026-12-07T08:00:00Z"
 	if err := store.Save(schedule.State{
 		Version: schedule.StateVersion,
 		Jobs: map[string]*schedule.JobState{
-			"w6-job": {
+			"index-err-job": {
 				LastSlot: anchor,
 				ActiveRun: &schedule.Run{
-					RunID:      "run_w6_1",
+					RunID:      "run_index_err_1",
 					Slot:       anchor,
 					Status:     schedule.StatusRunning,
 					Ref:        origRef,
@@ -3276,7 +3269,7 @@ created_at = "2026-12-07T08:00:00Z"
 		t.Fatalf("Tick 1 (rebuilding): %v", err)
 	}
 	st, _ := store.Load()
-	js := st.Jobs["w6-job"]
+	js := st.Jobs["index-err-job"]
 	if js == nil || js.ActiveRun == nil || js.ActiveRun.Status != schedule.StatusRunning || len(js.Runs) != 0 || js.FailStreak != 0 {
 		t.Fatalf("after TranscriptIndexRebuilding tick: js = %+v, want ActiveRun still running, 0 runs, streak=0", js)
 	}
@@ -3288,7 +3281,7 @@ created_at = "2026-12-07T08:00:00Z"
 		t.Fatalf("Tick 2 (after rebuild): %v", err)
 	}
 	st, _ = store.Load()
-	js = st.Jobs["w6-job"]
+	js = st.Jobs["index-err-job"]
 	if js.ActiveRun != nil || len(js.Runs) != 1 || js.Runs[0].Status != schedule.StatusSucceeded || js.FailStreak != 0 {
 		t.Fatalf("after rebuild complete tick: js = %+v, want succeeded, streak=0", js)
 	}
@@ -3645,7 +3638,7 @@ func TestScheduleAdapter_SavedFallbackNeverDefeatsBusyGate(t *testing.T) {
 							Content: []llm.ContentPart{{
 								Kind: llm.ContentToolCall,
 								ToolCall: &llm.ToolCallData{
-									ID:        "call_w1_ask",
+									ID:        "call_busy_ask",
 									Name:      "ask_user",
 									Arguments: args,
 								},
@@ -3670,7 +3663,7 @@ func TestScheduleAdapter_SavedFallbackNeverDefeatsBusyGate(t *testing.T) {
 		if _, err := f.adapter.StartTurn(ctx, schedule.TurnInput{
 			Ref:                targetRef,
 			ExpectedInstanceID: t0.InstanceID,
-			ClientMutationID:   "mut-w1-ask-setup",
+			ClientMutationID:   "mut-busy-ask-setup",
 			Input:              "ask user",
 		}); err != nil {
 			t.Fatalf("setup StartTurn: %v", err)
@@ -3716,7 +3709,7 @@ session = %q
 prompt = "SCHEDULED-PROMPT-MUST-NOT-ANSWER-ASK"
 created_at = "2026-12-07T07:00:00Z"
 `, targetRef)
-		jobPath := filepath.Join(schedDir, "w1-ask.toml")
+		jobPath := filepath.Join(schedDir, "busy-ask-job.toml")
 		if err := os.WriteFile(jobPath, []byte(jobTOML), 0o600); err != nil {
 			t.Fatal(err)
 		}
@@ -3736,22 +3729,22 @@ created_at = "2026-12-07T07:00:00Z"
 			t.Fatal("pending ask_user was answered despite transient live read error")
 		}
 		st, _ := store.Load()
-		if js := st.Jobs["w1-ask"]; js == nil || js.ActiveRun == nil || js.ActiveRun.Status != schedule.StatusClaimed {
-			t.Fatalf("w1-ask state = %+v, want deferred StatusClaimed", js)
+		if js := st.Jobs["busy-ask-job"]; js == nil || js.ActiveRun == nil || js.ActiveRun.Status != schedule.StatusClaimed {
+			t.Fatalf("busy-ask-job state = %+v, want deferred StatusClaimed", js)
 		}
 	})
 
 	t.Run("remote_post_resume_daemonless_fallback_refuses_to_send_input", func(t *testing.T) {
 		f := newScheduleAdapterFixture(t, nil)
-		remoteSrc := &remotePostResumeColdSource{id: "peer-w1-pr"}
+		remoteSrc := &remotePostResumeColdSource{id: "peer-clean-exit"}
 		f.sources.Add(remoteSrc)
 		f.operations.sources = f.sources
 		f.adapter.sources = f.sources
 
 		_, err := f.adapter.StartTurn(ctx, schedule.TurnInput{
-			Ref:                "peer-w1-pr:sess-pr",
+			Ref:                "peer-clean-exit:sess-pr",
 			ExpectedInstanceID: "inst-pr",
-			ClientMutationID:   "mut-w1-pr",
+			ClientMutationID:   "mut-clean-exit",
 			Input:              "MUST-NOT-SEND-ON-DAEMONLESS-POST-RESUME",
 		})
 		if err == nil {
@@ -3782,7 +3775,7 @@ created_at = "2026-12-07T07:00:00Z"
 		res, err := f.adapter.StartTurn(ctx, schedule.TurnInput{
 			Ref:                targetRef,
 			ExpectedInstanceID: tgt.InstanceID,
-			ClientMutationID:   "mut-w1-cold-ok",
+			ClientMutationID:   "mut-cold-resume-ok",
 			Input:              "cold resume ok",
 		})
 		if err != nil || res.TurnID == "" {
@@ -3834,7 +3827,7 @@ func TestScheduleAdapter_ReadTargetGatesUnconfirmedLocalDeadSession(t *testing.T
 	slot := time.Date(2026, 12, 7, 8, 0, 0, 0, time.UTC)
 	anchor := slot.Add(-time.Hour)
 	f.adapter.now = func() time.Time { return slot.Add(time.Minute) }
-	jobPath := filepath.Join(schedDir, "w2-sticky.toml")
+	jobPath := filepath.Join(schedDir, "unconfirmed-sticky.toml")
 	jobTOML := `
 cron = "0 8 * * *"
 timezone = "UTC"
@@ -3854,7 +3847,7 @@ created_at = "2026-12-07T07:00:00Z"
 	if err := store.Save(schedule.State{
 		Version: schedule.StateVersion,
 		Jobs: map[string]*schedule.JobState{
-			"w2-sticky": {LastSlot: anchor, TargetSession: ref},
+			"unconfirmed-sticky": {LastSlot: anchor, TargetSession: ref},
 		},
 	}); err != nil {
 		t.Fatal(err)
@@ -3864,8 +3857,8 @@ created_at = "2026-12-07T07:00:00Z"
 		t.Fatalf("Tick(sticky with unconfirmed roster): %v", err)
 	}
 	st, _ := store.Load()
-	if js := st.Jobs["w2-sticky"]; js == nil || js.TargetSession != ref || js.ActiveRun == nil || js.ActiveRun.Status != schedule.StatusClaimed || js.ActiveRun.TargetRecreated {
-		t.Fatalf("w2-sticky after unconfirmed roster blip = %+v, want TargetSession=%q and deferred StatusClaimed without recreation", js, ref)
+	if js := st.Jobs["unconfirmed-sticky"]; js == nil || js.TargetSession != ref || js.ActiveRun == nil || js.ActiveRun.Status != schedule.StatusClaimed || js.ActiveRun.TargetRecreated {
+		t.Fatalf("unconfirmed-sticky after unconfirmed roster blip = %+v, want TargetSession=%q and deferred StatusClaimed without recreation", js, ref)
 	}
 
 	// 2. Roster-confirmed absence + no Past entry -> Exists: false, nil err.
@@ -3959,7 +3952,7 @@ func TestScheduleAdapter_PollTurnDeepHistoryAndPaginationCap(t *testing.T) {
 	t.Run("buried_turn_beyond_20_full_pages_settles_via_outline_view", func(t *testing.T) {
 		f := newScheduleAdapterFixture(t, nil)
 		src := &deepHistorySource{
-			id:             "peer-w6-out",
+			id:             "peer-deep-out",
 			deepTurnID:     "turn-deep-completed",
 			deepTurnStatus: appwire.TurnStatusCompleted,
 			totalFullPages: 25, // beyond old 20-page full-view cap
@@ -3968,7 +3961,7 @@ func TestScheduleAdapter_PollTurnDeepHistoryAndPaginationCap(t *testing.T) {
 		f.operations.sources = f.sources
 		f.adapter.sources = f.sources
 
-		rs, err := f.adapter.PollTurn(ctx, "peer-w6-out:sess-deep", "sess-deep", "turn-deep-completed")
+		rs, err := f.adapter.PollTurn(ctx, "peer-deep-out:sess-deep", "sess-deep", "turn-deep-completed")
 		if err != nil {
 			t.Fatalf("PollTurn(deep turn): %v", err)
 		}
@@ -3983,7 +3976,7 @@ func TestScheduleAdapter_PollTurnDeepHistoryAndPaginationCap(t *testing.T) {
 	t.Run("non_active_turn_past_pagination_cap_settles_instead_of_wedging_running", func(t *testing.T) {
 		f := newScheduleAdapterFixture(t, nil)
 		src := &deepHistorySource{
-			id:                 "peer-w6-cap",
+			id:                 "peer-deep-cap",
 			outlineUnsupported: true,
 			deepTurnID:         "turn-way-too-old",
 			deepTurnStatus:     appwire.TurnStatusCompleted,
@@ -3993,7 +3986,7 @@ func TestScheduleAdapter_PollTurnDeepHistoryAndPaginationCap(t *testing.T) {
 		f.operations.sources = f.sources
 		f.adapter.sources = f.sources
 
-		rs, err := f.adapter.PollTurn(ctx, "peer-w6-cap:sess-deep", "sess-deep", "turn-way-too-old")
+		rs, err := f.adapter.PollTurn(ctx, "peer-deep-cap:sess-deep", "sess-deep", "turn-way-too-old")
 		if err != nil {
 			t.Fatalf("PollTurn(past cap): %v", err)
 		}
@@ -4008,7 +4001,7 @@ func TestScheduleAdapter_PollTurnDeepHistoryAndPaginationCap(t *testing.T) {
 	t.Run("genuinely_active_turn_still_reports_running_and_max_run_interrupts", func(t *testing.T) {
 		f := newScheduleAdapterFixture(t, nil)
 		src := &deepHistorySource{
-			id:             "peer-w6-live",
+			id:             "peer-deep-live",
 			activeTurnID:   "turn-still-active",
 			totalFullPages: 25,
 		}
@@ -4016,7 +4009,7 @@ func TestScheduleAdapter_PollTurnDeepHistoryAndPaginationCap(t *testing.T) {
 		f.operations.sources = f.sources
 		f.adapter.sources = f.sources
 
-		rs, err := f.adapter.PollTurn(ctx, "peer-w6-live:sess-deep", "sess-deep", "turn-still-active")
+		rs, err := f.adapter.PollTurn(ctx, "peer-deep-live:sess-deep", "sess-deep", "turn-still-active")
 		if err != nil || rs.Status != schedule.StatusRunning || rs.DaemonDead {
 			t.Fatalf("PollTurn(active turn) = (%+v, %v), want StatusRunning, DaemonDead=false", rs, err)
 		}
@@ -4034,25 +4027,25 @@ func TestScheduleAdapter_PollTurnDeepHistoryAndPaginationCap(t *testing.T) {
 		jobTOML := `
 cron = "0 8 * * *"
 timezone = "UTC"
-session = "peer-w6-live:sess-deep"
+session = "peer-deep-live:sess-deep"
 prompt = "go"
 max_run = "1h"
 created_at = "2026-12-07T07:00:00Z"
 `
-		if err := os.WriteFile(filepath.Join(schedDir, "w6-live.toml"), []byte(jobTOML), 0o600); err != nil {
+		if err := os.WriteFile(filepath.Join(schedDir, "deep-live-job.toml"), []byte(jobTOML), 0o600); err != nil {
 			t.Fatal(err)
 		}
 		store := schedule.NewStore(filepath.Join(schedDir, "state.json"))
 		if err := store.Save(schedule.State{
 			Version: schedule.StateVersion,
 			Jobs: map[string]*schedule.JobState{
-				"w6-live": {
+				"deep-live-job": {
 					LastSlot: slot,
 					ActiveRun: &schedule.Run{
-						RunID:      "run_w6_live",
+						RunID:      "run_deep_live",
 						Slot:       slot,
 						Status:     schedule.StatusRunning,
-						Ref:        "peer-w6-live:sess-deep",
+						Ref:        "peer-deep-live:sess-deep",
 						SessionID:  "sess-deep",
 						InstanceID: "inst-deep",
 						TurnID:     "turn-still-active",
@@ -4156,7 +4149,7 @@ func TestScheduleAdapter_StartTurnReverifiesLocalLiveBusyBeforeSendingInput(t *t
 							Content: []llm.ContentPart{{
 								Kind: llm.ContentToolCall,
 								ToolCall: &llm.ToolCallData{
-									ID:        "call_w1_g2_ask",
+									ID:        "call_local_live_ask",
 									Name:      "ask_user",
 									Arguments: args,
 								},
@@ -4180,7 +4173,7 @@ func TestScheduleAdapter_StartTurnReverifiesLocalLiveBusyBeforeSendingInput(t *t
 		if _, err := f.adapter.StartTurn(ctx, schedule.TurnInput{
 			Ref:                targetRef,
 			ExpectedInstanceID: t0.InstanceID,
-			ClientMutationID:   "mut-w1-g2-setup",
+			ClientMutationID:   "mut-local-live-setup",
 			Input:              "ask user",
 		}); err != nil {
 			t.Fatalf("setup StartTurn: %v", err)
@@ -4205,7 +4198,7 @@ func TestScheduleAdapter_StartTurnReverifiesLocalLiveBusyBeforeSendingInput(t *t
 		if _, err := f.adapter.StartTurn(ctx, schedule.TurnInput{
 			Ref:                targetRef,
 			ExpectedInstanceID: t0.InstanceID,
-			ClientMutationID:   "mut-w1-g2-blocked",
+			ClientMutationID:   "mut-local-live-blocked",
 			Input:              "MUST-NOT-ANSWER-ASK",
 		}); !errors.Is(err, schedule.ErrTargetBusy) {
 			t.Fatalf("StartTurn(local live ask-resting) = %v, want ErrTargetBusy", err)
@@ -4227,7 +4220,7 @@ func TestScheduleAdapter_StartTurnReverifiesLocalLiveBusyBeforeSendingInput(t *t
 		if _, err := f.adapter.StartTurn(ctx, schedule.TurnInput{
 			Ref:                targetRef,
 			ExpectedInstanceID: t0.InstanceID,
-			ClientMutationID:   "mut-w1-g2-defer",
+			ClientMutationID:   "mut-local-live-defer",
 			Input:              "MUST-NOT-ANSWER-ON-READ-ERR",
 		}); err == nil {
 			t.Fatal("StartTurn(local transient read error) = nil, want deferrable error")
@@ -4250,7 +4243,7 @@ func TestScheduleAdapter_StartTurnReverifiesLocalLiveBusyBeforeSendingInput(t *t
 		res, err := f.adapter.StartTurn(ctx, schedule.TurnInput{
 			Ref:                daemon.ref,
 			ExpectedInstanceID: tgt.InstanceID,
-			ClientMutationID:   "mut-w1-g2-ok",
+			ClientMutationID:   "mut-local-live-ok",
 			Input:              "hello idle local",
 		})
 		if err != nil || res.TurnID == "" {
@@ -4267,7 +4260,7 @@ func TestScheduleAdapter_RemotePollTurnDefersOnUnconfirmedServingFacts(t *testin
 	var reply appwire.ThreadHistoryReadResponse
 	var olderPeer bool
 
-	remoteSrv := appserver.NewServer(appserver.ServerConfig{ServerName: "remote-par4-w1", Version: "test", SourceID: "local"})
+	remoteSrv := appserver.NewServer(appserver.ServerConfig{ServerName: "remote-serving-facts", Version: "test", SourceID: "local"})
 	t.Cleanup(func() { _ = remoteSrv.Shutdown(context.Background()) })
 	appserver.HandleTyped(remoteSrv.Router(), appwire.MethodThreadHistoryRead, func(_ context.Context, _ appwire.ThreadReadParams) (appwire.ThreadHistoryReadResponse, error) {
 		mu.Lock()
@@ -4535,7 +4528,7 @@ func TestScheduleAdapter_StartTurnRefusesResumeRequiredFence(t *testing.T) {
 		_, err := f.adapter.StartTurn(ctx, schedule.TurnInput{
 			Ref:                targetRef,
 			ExpectedInstanceID: sessID,
-			ClientMutationID:   "mut-w2-local-fs",
+			ClientMutationID:   "mut-local-force-stop",
 			Input:              "MUST-NOT-CLEAR-LOCAL-FORCE-STOP",
 		})
 		if !errors.Is(err, schedule.ErrLaunchRejected) {
@@ -4710,7 +4703,7 @@ func TestScheduleAdapter_RemoteStartTurnHonorsForceStopFenceAndNoFoldedResume(t 
 							Content: []llm.ContentPart{{
 								Kind: llm.ContentToolCall,
 								ToolCall: &llm.ToolCallData{
-									ID:        "call_par5_w1_ask",
+									ID:        "call_remote_cold_ask",
 									Name:      "ask_user",
 									Arguments: args,
 								},
@@ -4739,7 +4732,7 @@ func TestScheduleAdapter_RemoteStartTurnHonorsForceStopFenceAndNoFoldedResume(t 
 		if _, err := remote.adapter.StartTurn(ctx, schedule.TurnInput{
 			Ref:                daemon.ref,
 			ExpectedInstanceID: t0.InstanceID,
-			ClientMutationID:   "mut-par5-w1-ask-setup",
+			ClientMutationID:   "mut-remote-cold-ask-setup",
 			Input:              "ask user",
 		}); err != nil {
 			t.Fatalf("remote setup StartTurn: %v", err)
@@ -4874,7 +4867,7 @@ func TestScheduleAdapter_RemoteStartTurnRTTWindowColdRecovery(t *testing.T) {
 		res, err := controller.adapter.StartTurn(ctx, schedule.TurnInput{
 			Ref:                "peer-rtt-idle:" + sessID,
 			ExpectedInstanceID: sessID,
-			ClientMutationID:   "mut-par5-r1-idle",
+			ClientMutationID:   "mut-remote-rtt-idle",
 			Input:              "resume after RTT idle exit",
 		})
 		if err != nil {
@@ -4921,7 +4914,7 @@ func TestScheduleAdapter_RemoteStartTurnRTTWindowColdRecovery(t *testing.T) {
 		_, err := controller.adapter.StartTurn(ctx, schedule.TurnInput{
 			Ref:                "peer-rtt-fs:" + sessID,
 			ExpectedInstanceID: sessID,
-			ClientMutationID:   "mut-par5-r1-fs",
+			ClientMutationID:   "mut-remote-rtt-fs",
 			Input:              "MUST-NOT-CLEAR-FORCE-STOP",
 		})
 		if !errors.Is(err, schedule.ErrLaunchRejected) {
@@ -4952,7 +4945,7 @@ func TestScheduleAdapter_RemoteStartTurnRTTWindowColdRecovery(t *testing.T) {
 							Role: llm.RoleAssistant,
 							Content: []llm.ContentPart{{
 								Kind:     llm.ContentToolCall,
-								ToolCall: &llm.ToolCallData{ID: "call_par5_r1_ask", Name: "ask_user", Arguments: args},
+								ToolCall: &llm.ToolCallData{ID: "call_remote_rtt_ask", Name: "ask_user", Arguments: args},
 							}},
 						},
 					}, nil
@@ -4972,7 +4965,7 @@ func TestScheduleAdapter_RemoteStartTurnRTTWindowColdRecovery(t *testing.T) {
 		if _, err := remote.adapter.StartTurn(ctx, schedule.TurnInput{
 			Ref:                daemon.ref,
 			ExpectedInstanceID: sessID,
-			ClientMutationID:   "mut-par5-r1-ask-setup",
+			ClientMutationID:   "mut-remote-rtt-ask-setup",
 			Input:              "ask user",
 		}); err != nil {
 			t.Fatalf("remote setup StartTurn: %v", err)
@@ -5003,7 +4996,7 @@ func TestScheduleAdapter_RemoteStartTurnRTTWindowColdRecovery(t *testing.T) {
 		_, err := controller.adapter.StartTurn(ctx, schedule.TurnInput{
 			Ref:                remoteRef,
 			ExpectedInstanceID: sessID,
-			ClientMutationID:   "mut-par5-r1-ask",
+			ClientMutationID:   "mut-remote-rtt-ask",
 			Input:              "MUST-NOT-ANSWER-REMOTE-ASK",
 		})
 		if !errors.Is(err, schedule.ErrTargetBusy) {
@@ -5025,7 +5018,7 @@ func TestScheduleAdapter_RemotePostClearUnconfirmedFallbackNeverClaimsDaemonDead
 	var altErr error
 	var altUsedHistoryRead atomic.Bool
 
-	remoteSrv := appserver.NewServer(appserver.ServerConfig{ServerName: "remote-par5-w2", Version: "test", SourceID: "local"})
+	remoteSrv := appserver.NewServer(appserver.ServerConfig{ServerName: "remote-post-clear-unconfirmed", Version: "test", SourceID: "local"})
 	t.Cleanup(func() { _ = remoteSrv.Shutdown(context.Background()) })
 	appserver.HandleTyped(remoteSrv.Router(), appwire.MethodThreadHistoryRead, func(_ context.Context, p appwire.ThreadReadParams) (appwire.ThreadHistoryReadResponse, error) {
 		mu.Lock()
@@ -5180,7 +5173,7 @@ func TestScheduleAdapter_RemoteOlderSourceLiveConfirmedAndColdBounded(t *testing
 	var mu sync.Mutex
 	var reply appwire.ThreadReadResponse
 
-	remoteSrv := appserver.NewServer(appserver.ServerConfig{ServerName: "remote-par5-w4", Version: "test", SourceID: "local"})
+	remoteSrv := appserver.NewServer(appserver.ServerConfig{ServerName: "remote-older-peer", Version: "test", SourceID: "local"})
 	t.Cleanup(func() { _ = remoteSrv.Shutdown(context.Background()) })
 	appserver.HandleTyped(remoteSrv.Router(), appwire.MethodThreadHistoryRead, func(_ context.Context, _ appwire.ThreadReadParams) (appwire.ThreadHistoryReadResponse, error) {
 		return appwire.ThreadHistoryReadResponse{}, appwire.MethodNotFound(appwire.MethodThreadHistoryRead)
@@ -5200,14 +5193,14 @@ func TestScheduleAdapter_RemoteOlderSourceLiveConfirmedAndColdBounded(t *testing
 	mustInitializeHubClient(t, remoteClient)
 
 	f := newScheduleAdapterFixture(t, nil)
-	remoteSrc := appsource.NewRemoteHubSource("peer-w4", nil, func(context.Context, string) (*appwire.Client, error) {
+	remoteSrc := appsource.NewRemoteHubSource("peer-stale-cold", nil, func(context.Context, string) (*appwire.Client, error) {
 		return remoteClient, nil
 	})
 	remoteSrc.SetHostOnline(func() bool { return true })
 	f.sources.Add(remoteSrc)
 	f.operations.sources = f.sources
 	f.adapter.sources = f.sources
-	const ref = "peer-w4:sess-older"
+	const ref = "peer-stale-cold:sess-older"
 
 	// 1. Live daemon answered (live boot generation, idle, turn absent past scan):
 	// confirmed live — must settle StatusInterrupted, not defer forever.
