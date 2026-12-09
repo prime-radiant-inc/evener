@@ -370,10 +370,17 @@ func TestDecodeJSONObject_Invalid(t *testing.T) {
 	}
 }
 
-// TestDecodeSSEPayload_Invalid covers the JSON decode error.
-func TestDecodeSSEPayload_Invalid(t *testing.T) {
+// TestExtractResponsesFromSSE_SkipsUndecodableEvent pins that an undecodable
+// frame is skipped and the terminal still settles.
+func TestExtractResponsesFromSSE_SkipsUndecodableEvent(t *testing.T) {
 	t.Parallel()
-	if _, ok := decodeSSEPayload([]byte("{invalid")); ok {
-		t.Fatal("decodeSSEPayload with invalid JSON should return false")
+	body := "data: {invalid\n\n" +
+		"data: {\"type\":\"response.completed\",\"response\":{\"id\":\"r1\",\"status\":\"completed\",\"output\":[]}}\n\n"
+	resp, err := ExtractRecordedResponse([]byte(body), "m")
+	if err != nil {
+		t.Fatalf("ExtractRecordedResponse: %v", err)
+	}
+	if resp.ID != "r1" {
+		t.Fatalf("ID = %q, want r1", resp.ID)
 	}
 }
