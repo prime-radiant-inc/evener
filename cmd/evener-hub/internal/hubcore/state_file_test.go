@@ -3,6 +3,8 @@ package hubcore
 import (
 	"bytes"
 	"errors"
+	"os"
+	"path/filepath"
 	"syscall"
 	"testing"
 
@@ -105,5 +107,58 @@ func TestDecodeStateFileStrict(t *testing.T) {
 	}
 	if err := decodeStateFileStrict([]byte(`{"name":"a"} {}`), "deletion", &out); !errContains(err, "trailing JSON value") {
 		t.Fatalf("trailing err = %v, want trailing JSON value", err)
+	}
+}
+
+// TestWriteStateFileAtomicPreservesAStricterMode pins the mode rule the shared
+// writer adopts: a state file that already carries an owner-only,
+// owner-readable mode stricter than the temp default keeps that mode when a
+// replacement lands, instead of being widened back to the temp default.
+func TestWriteStateFileAtomicPreservesAStricterMode(t *testing.T) {
+	fs := afero.NewMemMapFs()
+	path := "/state/deletions/state.json"
+	if _, err := writeStateFileAtomic(fs, path, "deletion", []byte("first"), nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := fs.Chmod(path, 0o400); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := writeStateFileAtomic(fs, path, "deletion", []byte("second"), nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	info, err := fs.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := info.Mode().Perm(); got != 0o400 {
+		t.Fatalf("replacement mode = %o, want the preserved 0400", got)
+	}
+}
+
+// TestWriteStateFileAtomicRefusesToReplaceASymlink pins the fail-closed kind
+// rule the shared writer adopts: a target that became a symlink since it was
+// last read is refused, not silently replaced by the rename.
+func TestWriteStateFileAtomicRefusesToReplaceASymlink(t *testing.T) {
+	fs := afero.NewOsFs()
+	path := filepath.Join(t.TempDir(), "state.json")
+	if err := afero.WriteFile(fs, path, []byte("first"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(filepath.Dir(path), "elsewhere"), path); err != nil {
+		t.Fatal(err)
+	}
+	renamed, err := writeStateFileAtomic(fs, path, "deletion", []byte("second"), nil, nil)
+	if err == nil {
+		t.Fatal("write onto a symlink target accepted")
+	}
+	if renamed {
+		t.Fatal("write onto a symlink target reported renamed")
+	}
+	info, statErr := os.Lstat(path)
+	if statErr != nil || info.Mode()&os.ModeSymlink == 0 {
+		t.Fatalf("symlink was replaced by the write: %v, %v", info, statErr)
 	}
 }

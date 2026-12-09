@@ -1079,76 +1079,7 @@ func saveFS(fs afero.Fs, path string, state snapshot, faults storeFaults) (renam
 	if err := checkStoreBytes(data); err != nil {
 		return false, fmt.Errorf("hostops: refuse to write a store this store cannot load: %w", err)
 	}
-	dir := filepath.Dir(path)
-	sync := syncDirFS
-	if faults.syncDir != nil {
-		sync = faults.syncDir
-	}
-	if err := ensureStoreDir(fs, dir, sync); err != nil {
-		return false, err
-	}
-	temp, err := afero.TempFile(fs, dir, filepath.Base(path)+".tmp-*")
-	if err != nil {
-		return false, fmt.Errorf("hostops: create temp store: %w", err)
-	}
-	tempPath := temp.Name()
-	defer func() {
-		if temp != nil {
-			_ = temp.Close()
-		}
-		if !renamed {
-			_ = fs.Remove(tempPath)
-		}
-	}()
-	if _, err := temp.Write(data); err != nil {
-		return false, fmt.Errorf("hostops: write temp store: %w", err)
-	}
-	// Spec §4: "Replacements preserve the mode." The temp file is created 0600;
-	// when the store it replaces already carried a stricter owner-only,
-	// owner-readable mode, that mode is what the replacement lands with — applied
-	// before the sync below, so the mode the replacement carries is covered by the
-	// fsync the write already pays for.
-	if perm, ok := preservedMode(fs, path); ok {
-		if err := fs.Chmod(tempPath, perm); err != nil {
-			return false, fmt.Errorf("hostops: preserve store mode: %w", err)
-		}
-	}
-	if err := temp.Sync(); err != nil && !fsatomic.SyncUnsupported(err) {
-		return false, fmt.Errorf("hostops: sync temp store: %w", err)
-	}
-	if err := temp.Close(); err != nil {
-		return false, fmt.Errorf("hostops: close temp store: %w", err)
-	}
-	temp = nil
-	if faults.beforeRename != nil {
-		if err := faults.beforeRename(); err != nil {
-			return false, err
-		}
-	}
-	// The fail-closed kind rule is re-run here, immediately before the rename: a
-	// path that was a regular store file when it was opened can be swapped for a
-	// link or a fifo since, and the rename would replace it instead of refusing.
-	// The gap between this check and the rename cannot be closed on the afero
-	// seam — there is no portable rename-onto-a-regular-file-only — so this
-	// narrows the window to that gap and makes every non-racy case refuse.
-	kind, err := lstat(fs, path)
-	switch {
-	case errors.Is(err, os.ErrNotExist):
-	case err != nil:
-		return false, fmt.Errorf("hostops: stat store %s: %w", path, err)
-	default:
-		if err := rejectNonStoreFileKind(path, kind); err != nil {
-			return false, err
-		}
-	}
-	if err := fs.Rename(tempPath, path); err != nil {
-		return false, fmt.Errorf("hostops: rename store: %w", err)
-	}
-	renamed = true
-	if err := sync(fs, dir); err != nil {
-		return true, &postRenameError{err: err}
-	}
-	return true, nil
+	return WriteStoreFileAtomic(fs, path, "hostops store", data, StoreWriteFaults{BeforeRename: faults.beforeRename, SyncDir: faults.syncDir})
 }
 
 // ensureStoreDir creates the store's directory and every missing level above it,
@@ -1169,17 +1100,17 @@ func ensureStoreDir(fs afero.Fs, dir string, sync func(afero.Fs, string) error) 
 				return err
 			}
 		} else if err != nil {
-			return fmt.Errorf("hostops: stat store directory %s: %w", parent, err)
+			return fmt.Errorf("stat store directory %s: %w", parent, err)
 		}
 	}
 	info, err := lstat(fs, dir)
 	switch {
 	case errors.Is(err, os.ErrNotExist):
 		if err := fs.Mkdir(dir, 0o700); err != nil && !errors.Is(err, os.ErrExist) {
-			return fmt.Errorf("hostops: create store directory: %w", err)
+			return fmt.Errorf("create store directory: %w", err)
 		}
 	case err != nil:
-		return fmt.Errorf("hostops: stat store directory %s: %w", dir, err)
+		return fmt.Errorf("stat store directory %s: %w", dir, err)
 	default:
 		if err := ensureDirectory(fs, dir, info); err != nil {
 			return err
@@ -1222,13 +1153,13 @@ func ensureDirectory(fs afero.Fs, dir string, info os.FileInfo) error {
 	if info.Mode()&os.ModeSymlink != 0 {
 		followed, err := fs.Stat(dir)
 		if err != nil {
-			return fmt.Errorf("hostops: store directory %s does not resolve to a directory", dir)
+			return fmt.Errorf("store directory %s does not resolve to a directory", dir)
 		}
 		if followed.IsDir() {
 			return nil
 		}
 	}
-	return fmt.Errorf("hostops: store parent %q is not a directory", dir)
+	return fmt.Errorf("store parent %q is not a directory", dir)
 }
 
 // syncDirFS opens dir, syncs it and closes it: the durability half of the
@@ -1239,14 +1170,14 @@ func ensureDirectory(fs afero.Fs, dir string, info os.FileInfo) error {
 func syncDirFS(fs afero.Fs, dir string) error {
 	directory, err := fs.Open(dir)
 	if err != nil {
-		return fmt.Errorf("hostops: open store directory: %w", err)
+		return fmt.Errorf("open store directory: %w", err)
 	}
 	if err := directory.Sync(); err != nil && !fsatomic.SyncUnsupported(err) {
 		_ = directory.Close()
-		return fmt.Errorf("hostops: sync store directory: %w", err)
+		return fmt.Errorf("sync store directory: %w", err)
 	}
 	if err := directory.Close(); err != nil {
-		return fmt.Errorf("hostops: close store directory: %w", err)
+		return fmt.Errorf("close store directory: %w", err)
 	}
 	return nil
 }
@@ -1612,11 +1543,11 @@ func pathLabel(path string) string {
 func rejectNonStoreFileKind(path string, info os.FileInfo) error {
 	switch {
 	case info.IsDir():
-		return fmt.Errorf("hostops: store %s is a directory, not a store file", path)
+		return fmt.Errorf("store %s is a directory, not a store file", path)
 	case info.Mode()&os.ModeSymlink != 0:
-		return fmt.Errorf("hostops: store %s is a symlink; the store file must be a regular file", path)
+		return fmt.Errorf("store %s is a symlink; the store file must be a regular file", path)
 	case !info.Mode().IsRegular():
-		return fmt.Errorf("hostops: store %s is not a regular file", path)
+		return fmt.Errorf("store %s is not a regular file", path)
 	}
 	return nil
 }
