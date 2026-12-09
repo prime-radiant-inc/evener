@@ -1331,24 +1331,50 @@ func projectCellOutput(raw string, maxChars int, outLimit schema.ToolOutputLimit
 		compactNotice = "[truncated]"
 	}
 
-	useSharedStrategy := outLimit.MaxLines > 0 || (outLimit.Strategy != "" && outLimit.Strategy != schema.TruncHeadTail)
-	if useSharedStrategy {
-		noteReserve := 0
-		if retentionNote != "" {
-			noteReserve = len(retentionNote) + 1
+	noteReserve := 0
+	if retentionNote != "" {
+		noteReserve = len(retentionNote) + 1
+	}
+
+	source := raw
+	reason := tool.TruncatedByChars
+	if needsLineLimit {
+		cut, lineReason := tool.ApplyOutputLimit(raw, schema.ToolOutputLimit{
+			MaxLines: outLimit.MaxLines,
+			Strategy: outLimit.Strategy,
+		})
+		if lineReason != "" {
+			source = cut
+			reason = lineReason
 		}
+		if len(source)+noteReserve <= bodyLimit {
+			body := source
+			if retentionNote != "" {
+				if body != "" && !strings.HasSuffix(body, "\n") {
+					body += "\n"
+				}
+				body += retentionNote
+			}
+			return appendManifestFooter(body, footer), artifactRef, retentionFailed, reason
+		}
+		// Line-limited output still exceeds byte budget; fall through to
+		// byte-bounded projection on the line-limited text.
+		reason = tool.TruncatedByChars
+	}
+
+	if outLimit.Strategy != "" && outLimit.Strategy != schema.TruncHeadTail {
 		// Reserve space for both the retention notice and tool.ApplyOutputLimit's
 		// truncation marker (~80 bytes) so the assembled output fits <= bodyLimit.
 		const strategyMarkerSlack = 80
 		applyChars := bodyLimit - noteReserve - strategyMarkerSlack
 		if applyChars >= 24 {
-			cut, reason := tool.ApplyOutputLimit(raw, schema.ToolOutputLimit{
+			cut, stratReason := tool.ApplyOutputLimit(source, schema.ToolOutputLimit{
 				MaxChars: applyChars,
 				MaxLines: outLimit.MaxLines,
 				Strategy: outLimit.Strategy,
 			})
-			if reason == "" {
-				reason = tool.TruncatedByChars
+			if stratReason != "" {
+				reason = stratReason
 			}
 			maxCutBytes := max(bodyLimit-noteReserve, 0)
 			if len(cut) > maxCutBytes {
@@ -1371,19 +1397,20 @@ func projectCellOutput(raw string, maxChars int, outLimit schema.ToolOutputLimit
 
 	// Reserve exact space for the omission marker and retention note so the
 	// projected string never exceeds bodyLimit (and total <= maxChars).
-	maxMarker := fmt.Sprintf("\n... [%d bytes omitted] ...\n", len(raw))
-	overhead := len(maxMarker)
-	if retentionNote != "" {
-		overhead += len(retentionNote) + 1
-	}
-
-	reason := tool.TruncatedByChars
-	if !needsCharLimit && needsLineLimit {
-		reason = tool.TruncatedByLines
-	}
-
+	maxMarker := fmt.Sprintf("\n... [%d bytes omitted] ...\n", len(source))
+	overhead := len(maxMarker) + noteReserve
 	previewBudget := bodyLimit - overhead
-	if previewBudget < 24 {
+	if previewBudget < 24 || len(source) <= previewBudget {
+		if len(source)+noteReserve <= bodyLimit {
+			body := source
+			if retentionNote != "" {
+				if body != "" && !strings.HasSuffix(body, "\n") {
+					body += "\n"
+				}
+				body += retentionNote
+			}
+			return appendManifestFooter(body, footer), artifactRef, retentionFailed, reason
+		}
 		if len(compactNotice) >= bodyLimit {
 			return appendManifestFooter(runetrim.Cut(compactNotice, bodyLimit), footer), artifactRef, retentionFailed, reason
 		}
@@ -1393,9 +1420,9 @@ func projectCellOutput(raw string, maxChars int, outLimit schema.ToolOutputLimit
 		}
 		var preview string
 		if outLimit.Strategy == schema.TruncTail {
-			preview = runetrim.TrimLeadingPartialString(raw[len(raw)-min(headBudget, len(raw)):])
+			preview = runetrim.TrimLeadingPartialString(source[len(source)-min(headBudget, len(source)):])
 		} else {
-			preview = runetrim.Cut(raw, headBudget)
+			preview = runetrim.Cut(source, headBudget)
 		}
 		if preview == "" {
 			return appendManifestFooter(compactNotice, footer), artifactRef, retentionFailed, reason
@@ -1405,9 +1432,10 @@ func projectCellOutput(raw string, maxChars int, outLimit schema.ToolOutputLimit
 
 	headLen := (previewBudget * 6) / 10
 	tailLen := previewBudget - headLen
-	head := runetrim.Cut(raw, headLen)
-	tail := runetrim.TrimLeadingPartialString(raw[len(raw)-tailLen:])
-	omitted := max(len(raw)-len(tail)-len(head), 0)
+	head := runetrim.Cut(source, headLen)
+	tailStart := max(len(source)-tailLen, len(head))
+	tail := runetrim.TrimLeadingPartialString(source[tailStart:])
+	omitted := max(len(source)-len(tail)-len(head), 0)
 
 	var b strings.Builder
 	b.WriteString(head)

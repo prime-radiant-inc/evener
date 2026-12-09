@@ -655,6 +655,79 @@ func TestCodeModeBridge_MaxOutputTokensClampedAndRespectsMaxOutputChars(t *testi
 			t.Fatalf("expected artifact reference in projected Output, got: %q", res.Output)
 		}
 	})
+
+	t.Run("line-limited short output under tight max_output_tokens=40 does not panic and stays within budget", func(t *testing.T) {
+		t.Parallel()
+		elevenLines := "a\nb\nc\nd\ne\nf\ng\nh\ni\nj\nk" // 21 bytes, 11 lines
+		pool := NewWorkerPool(PoolConfig{
+			MaxActiveCPU:   2,
+			MaxLiveWorkers: 2,
+			BuildID:        "line-tight-test",
+			SpawnFn: func(ctx context.Context) (*execenv.PipeHandle, error) {
+				return spawnScriptedWorker("line-tight-test", func(epoch uint64, eval codemodewire.Frame, fr *codemodewire.FrameReader, send func(codemodewire.Frame) error) {
+					out, _ := codemodewire.NewFrame(codemodewire.FrameCellOutput, epoch, eval.CellGen, eval.ReqID, codemodewire.CellOutputPayload{
+						Channel: "text",
+						Data:    elevenLines,
+					})
+					_ = send(out)
+					done, _ := codemodewire.NewFrame(codemodewire.FrameCellDone, epoch, eval.CellGen, eval.ReqID, codemodewire.CellDonePayload{OK: true})
+					_ = send(done)
+				}), nil
+			},
+		})
+		defer pool.Close()
+
+		lease, err := pool.Acquire(context.Background(), "sess-line-tight")
+		if err != nil {
+			t.Fatalf("Acquire: %v", err)
+		}
+		defer lease.Release()
+
+		res := ExecuteCell(context.Background(), CellRequest{
+			CellID:          "cell-line-tight",
+			CellGen:         1,
+			Code:            "text('a\\nb\\nc\\nd\\ne\\nf\\ng\\nh\\ni\\nj\\nk')",
+			MaxOutputTokens: 40, // 160-byte budget
+			OutputLimit:     schema.ToolOutputLimit{MaxChars: 16_000, MaxLines: 10, Strategy: schema.TruncHeadTail},
+			Lease:           lease,
+			Host:            &stubBridgeHost{},
+		})
+		if !res.OK {
+			t.Fatalf("expected OK, got err=%q", res.ErrorMessage)
+		}
+		if len(res.Output) > 160 {
+			t.Fatalf("projected Output len = %d > 160: %q", len(res.Output), res.Output)
+		}
+		if !strings.Contains(res.Output, "artifact:") {
+			t.Fatalf("expected artifact reference in projected Output, got: %q", res.Output)
+		}
+		if strings.Contains(res.Output, "\nf\n") {
+			t.Fatalf("expected middle line 'f' omitted by 10-line limit, got: %q", res.Output)
+		}
+
+		// Exhaustive matrix over tight budgets, strategies, and line limits to
+		// guarantee projectCellOutput never panics and always stays <= maxChars.
+		strategies := []schema.TruncationStrategy{"", schema.TruncHeadTail, schema.TruncHead, schema.TruncTail, schema.TruncHeadCount}
+		inputs := []string{"x", elevenLines, strings.Repeat("é", 40), strings.Repeat("line\n", 30)}
+		retainFn := func([]byte) (string, error) { return "artifact:0123456789abcdef0123456789abcdef", nil }
+		for _, strategy := range strategies {
+			for _, maxLines := range []int{0, 1, 5, 10} {
+				for _, maxChars := range []int{4, 32, 64, 128, 160, 256, 512} {
+					for _, in := range inputs {
+						out, _, _, _ := projectCellOutput(in, maxChars, schema.ToolOutputLimit{
+							MaxChars: maxChars,
+							MaxLines: maxLines,
+							Strategy: strategy,
+						}, "[workspace] a:number=1", retainFn)
+						if len(out) > maxChars {
+							t.Fatalf("projectCellOutput(len=%d, maxChars=%d, maxLines=%d, strategy=%q) produced len %d > %d: %q",
+								len(in), maxChars, maxLines, strategy, len(out), maxChars, out)
+						}
+					}
+				}
+			}
+		}
+	})
 }
 
 func TestCodeModeBridge_SleepHostCallAndCancel(t *testing.T) {
