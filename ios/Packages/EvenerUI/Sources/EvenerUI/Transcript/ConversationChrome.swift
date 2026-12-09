@@ -5,7 +5,7 @@ import SwiftUI
 
 extension View {
     /// The conversation's title, its one state line, and its toolbar:
-    /// Session details, Find, and Session settings. `rail` says whether
+    /// the Session details menu, Find, and Session settings. `rail` says whether
     /// the system's vertical rail carries the toolbar's items, as it does on
     /// the Duo cover and open poses: the triage button joins them there.
     /// `showsQuestion` is the same value the dock receives, so the control
@@ -23,13 +23,25 @@ struct TranscriptToolbar: ToolbarContent {
     var body: some ToolbarContent {
         if scope.presentation.find == nil {
             ToolbarItem(placement: .topBarTrailing) {
-                Button {
-                    app.router.present(.overview(ref: scope.ref))
+                Menu {
+                    Button {
+                        app.router.present(.overview(ref: scope.ref))
+                    } label: {
+                        Label {
+                            Text("Session details", comment: "Menu item that opens the session inspector's directory.")
+                        } icon: {
+                            Image(systemName: "info.circle")
+                        }
+                    }
+                    .accessibilityIdentifier("conversation.overview.details")
+                    OverviewSectionMenuItems(current: nil, identifierPrefix: "conversation.section") { section in
+                        app.router.present(.overview(ref: scope.ref, section: section))
+                    }
                 } label: {
                     Label {
-                        Text("Session details", comment: "Toolbar button that opens the session inspector.")
+                        Text("Session details", comment: "Toolbar menu that opens the session inspector or one of its lists.")
                     } icon: {
-                        Image(systemName: "info.circle")
+                        Image(systemName: "list.bullet")
                     }
                 }
                 .accessibilityIdentifier("conversation.overview")

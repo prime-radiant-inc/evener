@@ -880,11 +880,20 @@ struct ThreadStoreTests {
         if preset == .chat { #expect(!presentation.blocks.contains { $0.id == thoughtBlock }) }
     }
 
-    @Test func aColdOutlineFetchesOnlyTheDemandedBodyAndCachesItsVersion() async throws {
+    @Test(arguments: [nil, "", "harbor.yaml"] as [String?])
+    func aColdOutlineFetchesOnlyTheDemandedBodyAndCachesItsVersion(queryAtTap: String?) async throws {
         wire.offersHistoryOutlines = true
-        let body = K.item("t", 5) { $0.type = "commandExecution"; $0.toolName = "shell"; $0.output = "body-only needle" }
+        let path = "config/harbor.yaml"
+        let body = K.item("t", 5) {
+            $0.type = "commandExecution"
+            $0.toolName = "read_file"
+            $0.argumentsJson = #"{"file_path":"config/harbor.yaml"}"#
+            $0.output = "1\tretries: 3"
+        }
         var outline = body
         outline.bodyOmitted = true
+        outline.argumentsJson = ""
+        outline.outlineMeta = .init(summaryTarget: path)
         outline.output = ""
         let other = K.item("t", 6) { $0.bodyOmitted = true }
         serve([K.turn("t", 9, [outline, other])])
@@ -895,7 +904,27 @@ struct ThreadStoreTests {
         #expect(try wire.calls(to: historyRead.name).first?.decoded(ThreadReadParams.self).itemsView == "outline")
         #expect(wire.calls(to: fetch.name).isEmpty)
         let position = try #require(body.position)
-        try await handle.store.hydrateBodies(at: [position])
+        let reader = SessionTranscript(thread: handle.store, pendingInputs: { [] }, persistence: InMemoryPersistence(), readingKey: "place")
+        reader.project(verbosity: .tools)
+        let presentation = TranscriptPresentation(transcript: reader, thread: handle.store)
+        defer { presentation.close() }
+        await eventually { presentation.isReady }
+        presentation.beginFind()
+        presentation.setFindQuery(path, near: nil)
+        let match = try #require(presentation.find?.selected?.id.block)
+        await presentation.hydrateVisible(presentation.visibleDemand(for: [match]))
+        #expect(wire.calls(to: fetch.name).isEmpty)
+        if let queryAtTap {
+            presentation.setFindQuery(queryAtTap, near: nil)
+            if !queryAtTap.isEmpty { #expect(presentation.find?.selected?.id.block == match) }
+        } else {
+            presentation.endFind()
+        }
+        presentation.toggle(match)
+        let demand = presentation.visibleDemand(for: [match])
+        if queryAtTap == nil { #expect(demand.map(\.position) == [position]) }
+        await presentation.hydrateVisible(demand)
+        await eventually { handle.store.conversationCheckpoint?.turns.first?.items.first?.output == body.output }
         try await handle.store.hydrateBodies(at: [position])
         #expect(try wire.calls(to: fetch.name).map { try $0.decoded(ThreadHistoryItemsFetchParams.self).positions } == [[position]])
         let items = try #require(handle.store.conversationCheckpoint?.turns.first?.items)

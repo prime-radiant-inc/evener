@@ -61,7 +61,7 @@ public struct TranscriptMatch: Identifiable, Hashable, Sendable {
     @MainActor static func occurrences(of query: String, in block: TranscriptBlock) -> [Self] {
         let text = block.searchText
         switch block.content {
-        case .step(let row), .row(let row, _):
+        case .step(let row, _), .row(let row, _):
             if case .activity(let activity) = row.content,
                activity.toolName == "delegate" || activity.toolName == "job_status",
                let output = activity.item.output, output.range(of: query, options: searchOptions) != nil,

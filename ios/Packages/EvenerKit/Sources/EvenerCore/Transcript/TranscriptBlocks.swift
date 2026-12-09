@@ -8,10 +8,6 @@ import Foundation
 // of its own. A lazy list then builds only what is on screen, however long a
 // reply or a run is, and always knows how many blocks it has.
 
-/// A settled run of more calls than this folds to one line that opens in
-/// place. Shorter runs show every call: a line each costs less than the fold.
-public let runFoldLimit = 2
-
 /// One block of the transcript.
 public struct TranscriptBlock: Identifiable, Equatable, Sendable {
     /// How a block stands to the one above it. The view turns it into space.
@@ -36,10 +32,11 @@ public struct TranscriptBlock: Identifiable, Equatable, Sendable {
         /// failure, images, a time marker. `isOpen` is whether the person
         /// opened what it folds.
         case row(TranscriptRow, isOpen: Bool)
-        /// The one line a long settled run folds to.
-        case fold(RunFold)
+        /// A run of ordinary tool actions. While it is open, the actions
+        /// follow as `.step` blocks.
+        case actionGroup(count: Int, isOpen: Bool)
         /// One call of a run.
-        case step(TranscriptRow)
+        case step(TranscriptRow, isOpen: Bool)
         /// The line between what this phone has shown and what came since.
         case seenDivider
         /// A message that waits to reach the agent.
@@ -91,42 +88,28 @@ public struct ReplyRow: Equatable, Sendable {
     }
 }
 
-/// A long settled run, folded to one line.
-public struct RunFold: Hashable, Sendable {
-    public let summary: RunSummary
-    public let isOpen: Bool
-    /// How many calls the fold hides while it is closed. A failed call is
-    /// never hidden.
-    public let hidden: Int
-}
-
 extension TranscriptBlock {
     /// Arranges a conversation's rows into blocks.
     ///
     /// - Parameters:
     ///   - rows: `SessionTranscript.rows`.
-    ///   - liveRunID: the run still growing, which never folds.
     ///   - opened: the disclosures the person toggled away from the preset's default.
     ///   - matchingFind: disclosures kept open while their contents match Find.
     ///   - dividerTurnId: the first turn not seen to its end, when the seen
     ///     divider shows.
     ///   - pending: what waits to reach the agent.
     ///   - warnings: the warnings the thread could not place in a turn.
-    ///   - summary: what a run did. Reading it parses every call's
-    ///     arguments, so a caller that arranges often keeps the answers.
     ///   - reply: the parsed Markdown of the reply with a row key. A reply
     ///     with no parsed rows has no blocks yet.
     @MainActor
     static func arrange(
         rows: [TranscriptRow],
-        liveRunID: String? = nil,
         opened: Set<String> = [],
         matchingFind: Set<String> = [],
         verbosity: TranscriptVerbosity = .tools,
         dividerTurnId: String? = nil,
         pending: PendingRows? = nil,
         warnings: [UnplacedWarning] = [],
-        summary: (Run) -> RunSummary = { $0.summary },
         reply: (String) -> MarkdownContent?
     ) -> [TranscriptBlock] {
         var blocks: [TranscriptBlock] = []
@@ -178,25 +161,49 @@ extension TranscriptBlock {
                         row: row, joins: .reply(key))
                 }
             case .run(let run):
-                let folds = row.id != liveRunID && run.steps.count > runFoldLimit
-                    && run.steps.contains(where: { !$0.isFailedStep })
-                var showsSteps = true
-                if folds {
-                    let id = "fold:\(run.key)"
-                    showsSteps = isOpen(id, byDefault: verbosity.expandsTools)
-                    let failed = run.steps.count(where: \.isFailedStep)
-                    append(
-                        id,
-                        .fold(RunFold(summary: summary(run), isOpen: showsSteps, hidden: showsSteps ? 0 : run.steps.count - failed)),
-                        row: row, joins: .machinery(row.turnId))
-                }
-                for step in run.steps where showsSteps || step.isFailedStep {
-                    append(step.key, .step(step), row: step, joins: .machinery(row.turnId))
+                func appendStep(_ step: TranscriptRow, opensDetails: Bool) {
+                    if step.isFailedStep {
+                        append(
+                            step.key,
+                            .row(step, isOpen: isOpen(step.key, byDefault: verbosity.stepDetailsOpenByDefault)),
+                            row: step, joins: .other)
+                    } else {
+                        append(
+                            step.key,
+                            .step(step, isOpen: isOpen(step.key, byDefault: opensDetails)),
+                            row: step, joins: .machinery(row.turnId))
+                    }
                     lastBlock[step.transcriptKey ?? step.id] = blocks.count - 1
                 }
+                if verbosity.arrangesActionGroups {
+                    for span in actionSpans(in: run) {
+                        guard let first = span.steps.first else { continue }
+                        guard let id = span.id else {
+                            appendStep(first, opensDetails: verbosity.stepDetailsOpenByDefault)
+                            continue
+                        }
+                        let open = isOpen(id, byDefault: verbosity.actionGroupOpensByDefault)
+                        append(
+                            id, .actionGroup(count: span.steps.count, isOpen: open), row: first,
+                            joins: .machinery(row.turnId))
+                        let group = blocks.count - 1
+                        if open {
+                            for step in span.steps { appendStep(step, opensDetails: false) }
+                        } else {
+                            for step in span.steps {
+                                lastBlock[step.transcriptKey ?? step.id] = group
+                            }
+                        }
+                    }
+                } else {
+                    for step in run.steps {
+                        appendStep(step, opensDetails: verbosity.stepDetailsOpenByDefault)
+                    }
+                }
             case .activity(let activity):
-                let showThought = verbosity.vector.thinkingOpenByDefault && activity.family == .reasoning
-                append(row.key, .row(row, isOpen: isOpen(row.key, byDefault: showThought)), row: row, joins: .machinery(row.turnId))
+                let opens = activity.family == .reasoning
+                    ? verbosity.vector.thinkingOpenByDefault : verbosity.stepDetailsOpenByDefault
+                append(row.key, .row(row, isOpen: isOpen(row.key, byDefault: opens)), row: row, joins: .machinery(row.turnId))
             case .failure(let failure):
                 // A thought its turn cut short is still a thought.
                 let joins: Group
@@ -292,10 +299,57 @@ extension TranscriptBlock {
 private let attachmentsSuffix = ":attachments"
 
 extension TranscriptRow {
-    /// A call that failed, which a folded run still shows.
+    /// A call that failed, which never joins an action group.
     fileprivate var isFailedStep: Bool {
         if case .activity(let activity) = content { return activity.state == .failed }
         return false
+    }
+}
+
+/// A stretch of a run's calls that stands together: either an action group,
+/// or one call that stays a row of its own.
+struct ActionSpan {
+    var steps: [TranscriptRow]
+    /// The group's disclosure id; nil for a call that stands alone.
+    var id: String?
+}
+
+/// The id an action group stands under: the run's key for the first group,
+/// which stays put as calls arrive, and its first call's key after that.
+func actionGroupID(_ key: String) -> String {
+    "action-group:\(key)"
+}
+
+/// A run's calls split into the stretches the named levels arrange. At Chat
+/// and Intent, consecutive ordinary calls make one action group; a failed or
+/// non-ordinary call, or a result message that is not a logical action, stands
+/// on its own.
+func actionSpans(in run: Run) -> [ActionSpan] {
+    var spans: [ActionSpan] = []
+    var actions: [TranscriptRow] = []
+    func flush() {
+        guard !actions.isEmpty else { return }
+        let id = spans.isEmpty ? actionGroupID(run.key) : actionGroupID(actions[0].key)
+        spans.append(ActionSpan(steps: actions, id: id))
+        actions.removeAll(keepingCapacity: true)
+    }
+    for step in run.steps {
+        if step.isOrdinaryAction {
+            actions.append(step)
+        } else {
+            flush()
+            spans.append(ActionSpan(steps: [step], id: nil))
+        }
+    }
+    flush()
+    return spans
+}
+
+extension TranscriptRow {
+    /// A completed ordinary tool call, the only call an action group holds.
+    fileprivate var isOrdinaryAction: Bool {
+        guard case .activity(let activity) = content else { return false }
+        return activity.family == .tool && activity.state != .failed && isOrdinaryToolName(activity.toolName)
     }
 }
 
@@ -318,13 +372,13 @@ extension TranscriptBlock {
             return prose.row?.plainText ?? ""
         case .row(let row, let isOpen):
             return row.searchText(isOpen: isOpen)
-        case .step(let step):
-            return step.searchText(isOpen: false)
+        case .step(let step, let isOpen):
+            return step.searchText(isOpen: isOpen)
         case .pending(let pending):
             return pending.text
         case .warning(let warning):
             return [warning.text, warning.warning.title, warning.warning.hint].compactMap { $0 }.joined(separator: "\n")
-        case .fold, .seenDivider, .moreQueued:
+        case .actionGroup, .seenDivider, .moreQueued:
             return ""
         }
     }

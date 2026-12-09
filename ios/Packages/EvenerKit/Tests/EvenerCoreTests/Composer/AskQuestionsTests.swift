@@ -158,7 +158,6 @@ struct LiveAskQuestionsTests {
         #expect(AskQuestions.reply(to: live, answers: [askID("c"): answer(.option(labels: ["Stage"])), second: answer(.skip)]) != nil)
         #expect(AskQuestions.reply(to: live, answers: [askID("c"): answer(.option(labels: ["A"])), second: answer(.skip)]) == nil)
         #expect(ToolSummary(call) == .askUser(headers: ["Release", nil]))
-        #expect(RunSummary(steps: TranscriptRows.timeline(turns: model.turns)).parts.first?.questions == 2)
         guard case .questions(let recorded) = ToolEvidence(call) else {
             Issue.record("Missing recorded question")
             return

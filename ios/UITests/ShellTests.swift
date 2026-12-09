@@ -143,6 +143,7 @@ final class ShellTests: EvenerUITestCase {
         tap("find.done")
         waitFor("conversation.needsYou")
         tap("conversation.overview")
+        tap("conversation.overview.details")
         waitFor("sheet.overview")
     }
 
@@ -208,6 +209,7 @@ final class ShellTests: EvenerUITestCase {
 
         waitFor(first("board.row.", in: waitFor("board.section.working"))).tap()
         tap("conversation.overview")
+        tap("conversation.overview.details")
         waitFor("overview.directory.agents")
         shot("shell-sheet-overview")
         tap("sheet.overview.done")

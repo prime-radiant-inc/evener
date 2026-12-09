@@ -18,6 +18,11 @@ private func isProse(_ block: TranscriptBlock) -> Bool {
     return false
 }
 
+private func stepIsOpen(_ block: TranscriptBlock) -> Bool? {
+    if case .step(_, let open) = block.content { return open }
+    return nil
+}
+
 @MainActor
 @Suite(.timeLimit(.minutes(2)))
 struct TranscriptPresentationTests {
@@ -88,6 +93,103 @@ struct TranscriptPresentationTests {
         presentation.toggle(folded.id)
 
         #expect(thought()?.isOpen == false)
+    }
+
+    @Test(arguments: [TranscriptVerbosity.chat, .intent])
+    func closingAnActionGroupFoldsItsMembersAgain(_ level: TranscriptVerbosity) async throws {
+        let (harness, hub) = try await AppHarness.exploring()
+        harness.app.router.open(DemoHub.ref(of: .long))
+        let scope = try #require(hub.conversation)
+        let presentation = scope.presentation
+        try await settled("the transcript is arranged") { presentation.isReady }
+        hub.transcriptDisplay.setLocal(level)
+        try await settled("the transcript uses the requested level") { presentation.arrangedVerbosity == level }
+
+        let group = try #require(presentation.blocks.first { block in
+            if case .actionGroup = block.content { return true }
+            return false
+        })
+        if case .actionGroup(_, let open) = group.content, !open { presentation.toggle(group.id) }
+
+        func groupBlock() -> TranscriptBlock? {
+            presentation.blocks.first { $0.id == group.id }
+        }
+        func members() -> [TranscriptBlock] {
+            guard let index = presentation.blocks.firstIndex(where: { $0.id == group.id }),
+                  case .actionGroup(let count, _) = presentation.blocks[index].content
+            else { return [] }
+            var members: [TranscriptBlock] = []
+            for offset in 1...count {
+                let position = index + offset
+                guard position < presentation.blocks.count, stepIsOpen(presentation.blocks[position]) != nil else { break }
+                members.append(presentation.blocks[position])
+            }
+            return members
+        }
+        let member = try #require(members().first)
+        #expect(stepIsOpen(member) == false)
+        presentation.toggle(member.id)
+        #expect(members().first.flatMap(stepIsOpen) == true)
+
+        presentation.toggle(group.id)
+        guard case .actionGroup(_, let closed) = try #require(groupBlock()).content else {
+            Issue.record("the group stopped being an action group")
+            return
+        }
+        #expect(!closed)
+        #expect(members().isEmpty)
+
+        presentation.toggle(group.id)
+        #expect(members().allSatisfy { stepIsOpen($0) == false })
+    }
+
+    @Test func findOpensOnlyTheMatchingToolStepAtTools() async throws {
+        let (harness, hub) = try await AppHarness.exploring()
+        harness.app.router.open(DemoHub.ref(of: .long))
+        let scope = try #require(hub.conversation)
+        let presentation = scope.presentation
+        try await settled("the transcript is arranged") { presentation.isReady }
+        hub.transcriptDisplay.setLocal(.tools)
+        try await settled("the transcript uses Tools") { presentation.arrangedVerbosity == .tools }
+
+        func uniqueToken(in text: String) -> String? {
+            let tokens = text.split(whereSeparator: { !$0.isLetter && !$0.isNumber && $0 != "_" })
+                .map(String.init)
+                .filter { $0.count >= 8 }
+            for token in tokens.sorted(by: { $0.count > $1.count }) {
+                let hits = presentation.blocks.filter {
+                    $0.searchText.localizedCaseInsensitiveContains(token)
+                }
+                if hits.count == 1 { return token }
+            }
+            return nil
+        }
+
+        var target: (block: TranscriptBlock, token: String)?
+        for block in presentation.blocks {
+            guard case .step(let row, false) = block.content, case .activity(let activity) = row.content,
+                  let text = activity.item.output ?? activity.item.text.nonEmpty, let token = uniqueToken(in: text)
+            else { continue }
+            target = (block, token)
+            break
+        }
+        let (block, token) = try #require(target, "no tool step has a unique output token")
+        presentation.beginFind()
+        presentation.setFindQuery(token, near: nil)
+
+        #expect(presentation.find?.matches.contains(block.id) == true)
+        let targetNow = try #require(presentation.blocks.first { $0.id == block.id })
+        #expect(stepIsOpen(targetNow) == true)
+        let index = try #require(presentation.blocks.firstIndex { $0.id == block.id })
+        var start = index
+        while start > 0, stepIsOpen(presentation.blocks[start - 1]) != nil { start -= 1 }
+        var end = index
+        while end + 1 < presentation.blocks.count, stepIsOpen(presentation.blocks[end + 1]) != nil { end += 1 }
+        let siblings = presentation.blocks[start...end].filter { $0.id != block.id }
+        #expect(siblings.allSatisfy { stepIsOpen($0) == false })
+
+        presentation.endFind()
+        #expect(stepIsOpen(try #require(presentation.blocks.first { $0.id == block.id })) == false)
     }
 
     @Test func findStepsThroughTheBlocksThatHoldTheWords() async throws {
