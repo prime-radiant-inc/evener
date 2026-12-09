@@ -57,6 +57,17 @@ public struct TranscriptBlock: Identifiable, Equatable, Sendable {
     public var position: ThreadItemPosition? = nil
     public let content: Content
     public let lead: Lead
+
+    /// Ordinary and failed calls share the same disclosure control.
+    var callDetailsOpen: Bool? {
+        switch content {
+        case .step(_, let open): return open
+        case .row(let row, let open):
+            guard case .activity(let activity) = row.content, activity.family != .reasoning else { return nil }
+            return open
+        default: return nil
+        }
+    }
 }
 
 /// One row of a reply's Markdown, by reference to the reply's parsed rows.

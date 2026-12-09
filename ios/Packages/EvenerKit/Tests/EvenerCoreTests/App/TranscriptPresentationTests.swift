@@ -188,6 +188,15 @@ struct TranscriptPresentationTests {
         let siblings = presentation.blocks[start...end].filter { $0.id != block.id }
         #expect(siblings.allSatisfy { stepIsOpen($0) == false })
 
+        presentation.toggle(block.id)
+        #expect(stepIsOpen(try #require(presentation.blocks.first { $0.id == block.id })) == false)
+        #expect(presentation.find?.currentBlockID == block.id)
+        presentation.endFind()
+        #expect(stepIsOpen(try #require(presentation.blocks.first { $0.id == block.id })) == false)
+
+        presentation.beginFind()
+        presentation.setFindQuery(token, near: nil)
+        #expect(stepIsOpen(try #require(presentation.blocks.first { $0.id == block.id })) == true)
         presentation.endFind()
         #expect(stepIsOpen(try #require(presentation.blocks.first { $0.id == block.id })) == false)
     }

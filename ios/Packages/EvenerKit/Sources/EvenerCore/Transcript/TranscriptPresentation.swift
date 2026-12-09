@@ -13,6 +13,8 @@ public struct TranscriptFind: Hashable, Sendable {
     public var matches: [String] { results.map(\.id.block) }
     /// The match the person is on, as an index into `matches`.
     public var current: Int?
+    /// These calls follow the reader's choice instead of this query's automatic reveal.
+    fileprivate var manuallyToggledCalls: Set<String> = []
 
     /// The block the person is on.
     public var currentBlockID: String? {
@@ -153,7 +155,14 @@ public final class TranscriptPresentation {
     /// thought, a notice that holds text.
     public func toggle(_ blockID: String) {
         clearMembers(of: blockID)
-        if opened.remove(blockID) == nil { opened.insert(blockID) }
+        if find != nil, let isOpen = blocks.first(where: { $0.id == blockID })?.callDetailsOpen {
+            find?.manuallyToggledCalls.insert(blockID)
+            let wantsOpen = !isOpen
+            if wantsOpen != transcript.verbosity.stepDetailsOpenByDefault { opened.insert(blockID) }
+            else { opened.remove(blockID) }
+        } else if opened.remove(blockID) == nil {
+            opened.insert(blockID)
+        }
         arrange()
         // Opening this disclosure requests its evidence. An automatic Find match does not.
         if find != nil, !showingLocatedHistory, thread.canReadBodies, let body = viewportBodies[blockID] {
@@ -954,26 +963,29 @@ public final class TranscriptPresentation {
     /// Only the disclosures containing the query open for Find. Clearing the
     /// query restores the disclosures the reader opened personally.
     private func foldsMatchingFind(in rows: [TranscriptRow]) -> Set<String> {
-        guard let query = find?.query.trimmingCharacters(in: .whitespacesAndNewlines), !query.isEmpty else { return [] }
-        func matches(_ row: TranscriptRow) -> Bool {
-            row.searchText(isOpen: true).range(of: query, options: [.caseInsensitive, .diacriticInsensitive]) != nil
-        }
+        guard let find else { return [] }
+        let query = find.query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !query.isEmpty else { return [] }
         var result = Set<String>()
+        func reveal(_ row: TranscriptRow, group: String? = nil) {
+            guard row.searchText(isOpen: true).range(of: query, options: [.caseInsensitive, .diacriticInsensitive]) != nil else { return }
+            if let group { result.insert(group) }
+            // A matching outline stays visible, but only opening the call requests its missing result.
+            if case .activity(let activity) = row.content, activity.family != .reasoning, activity.item.bodyOmitted == true { return }
+            if !find.manuallyToggledCalls.contains(row.key) { result.insert(row.key) }
+        }
         for row in rows {
             switch row.content {
             case .run(let run):
                 if transcript.verbosity.arrangesActionGroups {
                     for span in actionSpans(in: run) {
-                        let matching = span.steps.filter(matches).map(\.key)
-                        guard !matching.isEmpty else { continue }
-                        if let id = span.id { result.insert(id) }
-                        result.formUnion(matching)
+                        for step in span.steps { reveal(step, group: span.id) }
                     }
                 } else {
-                    result.formUnion(run.steps.filter(matches).map(\.key))
+                    for step in run.steps { reveal(step) }
                 }
             case .activity, .failure, .notice:
-                if matches(row) { result.insert(row.key) }
+                reveal(row)
             default: break
             }
         }

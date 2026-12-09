@@ -880,6 +880,37 @@ struct ThreadStoreTests {
         if preset == .chat { #expect(!presentation.blocks.contains { $0.id == thoughtBlock }) }
     }
 
+    @Test func aFailedCallCanBeFoldedWithoutLosingItsFindMatch() async throws {
+        let call = K.item("t", 5) {
+            $0.type = "commandExecution"
+            $0.toolName = "exec_command"
+            $0.output = "partial receipt"
+            $0.error = "exit status 1"
+        }
+        serve([K.turn("t", 9, [call])])
+        let handle = await opened()
+        defer { handle.release() }
+        let reader = SessionTranscript(thread: handle.store, pendingInputs: { [] }, persistence: InMemoryPersistence(), readingKey: "place")
+        reader.project(verbosity: .activity)
+        let presentation = TranscriptPresentation(transcript: reader, thread: handle.store)
+        defer { presentation.close() }
+        presentation.beginFind()
+        presentation.setFindQuery("receipt", near: nil)
+        let selected = try #require(presentation.find?.selected?.id)
+        func isOpen() -> Bool? {
+            guard case .row(_, let open) = presentation.blocks.first(where: { $0.id == selected.block })?.content else { return nil }
+            return open
+        }
+        #expect(isOpen() == true)
+        presentation.toggle(selected.block)
+        #expect(isOpen() == false)
+        #expect(presentation.find?.selected?.id == selected)
+        presentation.setFindQuery("partial", near: nil)
+        #expect(isOpen() == true)
+        presentation.endFind()
+        #expect(isOpen() == false)
+    }
+
     @Test(arguments: [nil, "", "harbor.yaml"] as [String?])
     func aColdOutlineFetchesOnlyTheDemandedBodyAndCachesItsVersion(queryAtTap: String?) async throws {
         wire.offersHistoryOutlines = true
@@ -920,7 +951,13 @@ struct ThreadStoreTests {
         } else {
             presentation.endFind()
         }
+        func isOpen() -> Bool? {
+            guard case .step(_, let isOpen) = presentation.blocks.first(where: { $0.id == match })?.content else { return nil }
+            return isOpen
+        }
+        #expect(isOpen() == false)
         presentation.toggle(match)
+        #expect(isOpen() == true)
         let demand = presentation.visibleDemand(for: [match])
         if queryAtTap == nil { #expect(demand.map(\.position) == [position]) }
         await presentation.hydrateVisible(demand)
