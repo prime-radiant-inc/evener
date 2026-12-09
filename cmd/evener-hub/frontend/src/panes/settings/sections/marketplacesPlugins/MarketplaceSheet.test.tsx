@@ -1,7 +1,7 @@
 import type { MarketplaceEntry } from "@evener/appwire-client";
 import { WireError } from "@evener/appwire-client";
 import type { FakeClient } from "@evener/appwire-client/testing/fakeClient";
-import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { connectionStore, resetConnectionStoreForTests } from "../../../../stores/connection";
@@ -238,6 +238,34 @@ test("Enter in the form never saves - the footer's Save is the only path", async
   renderSheet();
   await user.type(field("Name"), "x{Enter}");
   expect(edit).not.toHaveBeenCalled();
+});
+
+// jsdom never performs a browser's implicit submission (user-event only
+// clicks a submit button that lives INSIDE the form element, and this
+// sheet's Add sits in the footer outside it), so the Enter contract pins
+// its two halves directly: the footer's Add declares itself the form's
+// submit button - the association a real browser needs to fire Enter -
+// and the form's submit event performs the add - the event that Enter
+// produces. The edit sheet above stays under the opposite law: its footer
+// Save never associates, so Enter there submits nothing.
+test("Enter submits the add - the footer's Add is the form's submit button", async () => {
+  const user = userEvent.setup();
+  const fake = connectReadyFakeClient();
+  const add = vi.fn(() => ({ marketplaces: [ACME] }));
+  fake.on("evener/marketplace/add", add);
+  renderSheet({ marketplaceName: null, adding: true });
+  await user.click(screen.getByRole("radio", { name: "owner/repo" }));
+  await user.type(screen.getByPlaceholderText("owner/repo"), "acme/plugins");
+  const form = screen.getByRole("form", { name: "Add marketplace" });
+  const addButton = screen.getByRole("button", { name: "Add" }) as HTMLButtonElement;
+  expect(form.id).not.toBe("");
+  expect(addButton.type).toBe("submit");
+  expect(addButton.getAttribute("form")).toBe(form.id);
+  await act(async () => {
+    fireEvent.submit(form);
+  });
+  await waitFor(() => expect(add).toHaveBeenCalledTimes(1));
+  expect(add).toHaveBeenCalledWith({ name: "", source: { kind: "github", repo: "acme/plugins" } });
 });
 
 test("Refresh refreshes the marketplace and then re-browses its catalog", async () => {
