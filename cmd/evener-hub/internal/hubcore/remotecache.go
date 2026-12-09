@@ -44,7 +44,7 @@ type RemoteThreadSnapshot struct {
 type RemoteThreadCache struct {
 	mu       sync.RWMutex
 	snapshot RemoteThreadSnapshot
-	onChange func()
+	hook     onChangeHook
 	// generations maps each registered source to the identity generation its
 	// current registration carries, assigned from nextGeneration — the same
 	// shape hostreg's registry chose: one cache-wide monotonic counter,
@@ -65,7 +65,7 @@ type RemoteThreadCache struct {
 // SetOnChange installs the post-commit content-change hook. The callback is
 // intentionally invoked outside the cache lock so consumers may capture the
 // source immediately without lock inversion.
-func (c *RemoteThreadCache) SetOnChange(fn func()) { c.mu.Lock(); c.onChange = fn; c.mu.Unlock() }
+func (c *RemoteThreadCache) SetOnChange(fn func()) { c.mu.Lock(); c.hook.Set(fn); c.mu.Unlock() }
 
 // Store atomically publishes snapshot as one unit, assigning a monotonic
 // Generation (ignoring any caller Generation) and invoking onChange outside the
@@ -89,11 +89,7 @@ func (c *RemoteThreadCache) Store(snapshot RemoteThreadSnapshot, sourceGeneratio
 	}
 	snapshot.Generation = c.snapshot.Generation + 1
 	c.snapshot = cloneRemoteThreadSnapshot(snapshot)
-	onChange := c.onChange
-	c.mu.Unlock()
-	if onChange != nil {
-		onChange()
-	}
+	c.hook.FireOutside(true, c.mu.Unlock)
 }
 
 // RegisterSource records sourceID's registration and assigns it the next
@@ -187,11 +183,7 @@ func (c *RemoteThreadCache) RemoveSource(sourceID string) {
 	}
 	snapshot.Generation = c.snapshot.Generation + 1
 	c.snapshot = cloneRemoteThreadSnapshot(snapshot)
-	onChange := c.onChange
-	c.mu.Unlock()
-	if onChange != nil {
-		onChange()
-	}
+	c.hook.FireOutside(true, c.mu.Unlock)
 }
 
 // withoutStaleSources strips every stale source's rows and per-source entry

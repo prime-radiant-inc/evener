@@ -93,8 +93,8 @@ type hubInstancesController struct {
 	// means githubcopilot.DeleteAuth.
 	deleteCopilotAuth func(stateDir, instance string) error
 
-	commitMu    sync.Mutex
-	onCommitted func(instanceCommitted)
+	commitMu sync.Mutex
+	hook     hubcore.CommitHook[instanceCommitted]
 }
 
 // instanceCommitted is one provider-instance mutation's outcome: Err is the
@@ -117,7 +117,7 @@ func (c *hubInstancesController) OnCommitted(fn func(instanceCommitted)) {
 	}
 	c.commitMu.Lock()
 	defer c.commitMu.Unlock()
-	c.onCommitted = fn
+	c.hook.OnCommitted(fn)
 }
 
 func (c *hubInstancesController) committed(originClientID string, err error) {
@@ -125,11 +125,7 @@ func (c *hubInstancesController) committed(originClientID string, err error) {
 		return
 	}
 	c.commitMu.Lock()
-	onCommitted := c.onCommitted
-	c.commitMu.Unlock()
-	if onCommitted != nil {
-		onCommitted(instanceCommitted{OriginClientID: originClientID, Err: err})
-	}
+	c.hook.FireOutside(true, c.commitMu.Unlock, instanceCommitted{OriginClientID: originClientID, Err: err})
 }
 
 // observeInstancesController, when set, receives the instances controller the
