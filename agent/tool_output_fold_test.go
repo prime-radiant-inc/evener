@@ -470,7 +470,9 @@ func TestToolOutputFold_LocalContextBudgetAdmissionRetriesWithDigest(t *testing.
 			// but strictly below the ~30 KiB (~7,500-token) preview so local route.admit
 			// returns *llm.ContextBudgetError unless the preview folds to its digest.
 			baseEst := llm.EstimateInputTokens(req).Tokens
-			sess.profile = withContextWindow(sess.currentProfile(), baseEst+3_500)
+			sess.mu.Lock()
+			sess.profile = withContextWindow(sess.profile, baseEst+3_500)
+			sess.mu.Unlock()
 			return agenttest.ToolCallResponse(llm.ToolCallData{
 				ID:        "sh_tight",
 				Name:      "shell",
@@ -587,7 +589,9 @@ func TestToolOutputFold_LocalContextBudgetAdmissionRetriesWithDigest(t *testing.
 				// Preview request totals ~14,731 tokens (including tool schemas);
 				// window=15,200 leaves ~469 output tokens (1..1024), so route.admit
 				// succeeds while starving Anthropic budget thinking unless retried with digest.
-				btSess.profile = withContextWindow(btSess.currentProfile(), 15_200)
+				btSess.mu.Lock()
+				btSess.profile = withContextWindow(btSess.profile, 15_200)
+				btSess.mu.Unlock()
 				return agenttest.ToolCallResponse(llm.ToolCallData{
 					ID:        "sh_bt",
 					Name:      "shell",
@@ -735,8 +739,8 @@ func TestToolOutputFold_LocalContextBudgetAdmissionRetriesWithDigest(t *testing.
 				// Window=18,500 fits the ~14,731-token preview BEFORE skill reload
 				// (leaving ~3,769 > 1,024 thinking tokens), while appending the ~3,500-token
 				// reloaded skill pushes preview total to ~18,231 (leaving < 1,024 tokens).
-				skSess.profile = withContextWindow(skSess.currentProfile(), 18_500)
 				skSess.mu.Lock()
+				skSess.profile = withContextWindow(skSess.profile, 18_500)
 				skSess.skillLifecycle.Obligations = append(skSess.skillLifecycle.Obligations, schema.SkillDeliveryObligation{
 					InvocationID: "inv-skill-overflow",
 					Identity:     schema.SkillContentIdentity{Name: "heavy-skill", DeclaredName: "heavy-skill", Source: skillFile},
@@ -1364,212 +1368,342 @@ func TestToolOutputFold_LineWindowedShortShellDeliversOneTurnPreviewThenFolds(t 
 
 func TestToolOutputFold_ProviderContextLengthRetryDropsPendingPreview(t *testing.T) {
 	t.Parallel()
-	dir := t.TempDir()
-	var lines []string
-	for i := range 260 {
-		tag := "row"
-		if i == 130 {
-			tag = "CTXLEN_RETRY_MID_8490"
-		}
-		lines = append(lines, fmt.Sprintf("CTXLEN_8490 %04d %s %s", i, tag, strings.Repeat("x", 84)))
-	}
-	if err := os.WriteFile(filepath.Join(dir, "corpus.txt"), []byte(strings.Join(lines, "\n")+"\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-
-	c := llm.NewClient()
 	ctxLenErr := llm.ErrorFromHTTPStatus("anthropic", 400,
 		"prompt is too long: 90000 tokens > 40000 maximum", nil, nil)
 	if llm.Kind(ctxLenErr) != llm.KindContextLength {
 		t.Fatalf("fixture kind = %v, want KindContextLength", llm.Kind(ctxLenErr))
 	}
-	calls := 0
-	adapter := &agenttest.ModelTrackingAdapter{
-		Provider: "anthropic",
-		Respond: func(req llm.Request) (llm.Response, error) {
-			calls++
-			if calls == 1 {
-				return agenttest.ToolCallResponse(llm.ToolCallData{
-					ID:        "gr_ctxlen",
-					Name:      "grep",
-					Arguments: json.RawMessage(`{"pattern":"CTXLEN_8490","max_results":300,"intent":"Searching corpus"}`),
-					Type:      "function",
-				}), nil
-			}
-			if strings.Contains(toolResultTextForCall(req, "gr_ctxlen"), "CTXLEN_RETRY_MID_8490") {
-				return llm.Response{}, ctxLenErr
-			}
-			return agenttest.ToolCallResponse(communicateCall("done_ctxlen", "ok")), nil
-		},
-	}
-	c.Register(adapter)
 
-	sess := newSession(t, withClient(c), withProfile(newAnthropicProfile("claude-test")), withDir(dir), withConfig(SessionConfig{
-		StateDir:        t.TempDir(),
-		MemoryStateRoot: t.TempDir(),
-		MemoryProjectID: "fold-ctxlen-retry",
-		AgentsDocPath:   filepath.Join(t.TempDir(), "no-AGENTS.md"),
-	}))
-	defer sess.Close()
+	t.Run("repeated_preview_rejections_retry_digest_without_compacting", func(t *testing.T) {
+		t.Parallel()
+		dir := t.TempDir()
+		var lines []string
+		for i := range 260 {
+			tag := "row"
+			if i == 130 {
+				tag = "CTXLEN_RETRY_MID_8490"
+			}
+			lines = append(lines, fmt.Sprintf("CTXLEN_8490 %04d %s %s", i, tag, strings.Repeat("x", 84)))
+		}
+		if err := os.WriteFile(filepath.Join(dir, "corpus.txt"), []byte(strings.Join(lines, "\n")+"\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
 
-	if _, err := sess.ProcessInput(tripwireCtx(t), "search corpus", nil); err != nil {
-		t.Fatalf("ProcessInput: %v", err)
-	}
-	reqs := adapter.Requests()
-	if len(reqs) < 3 {
-		t.Fatalf("requests = %d, want >= 3 (grep round, rejected preview dispatch, digest retry)", len(reqs))
-	}
-	if reqs[1].UncachedTailMessages < 1 || !strings.Contains(toolResultTextForCall(reqs[1], "gr_ctxlen"), "CTXLEN_RETRY_MID_8490") {
-		t.Fatalf("rejected request did not carry the one-turn preview (uncached=%d)", reqs[1].UncachedTailMessages)
-	}
-	retryOut := toolResultTextForCall(reqs[2], "gr_ctxlen")
-	if strings.Contains(retryOut, "CTXLEN_RETRY_MID_8490") {
-		t.Fatalf("retry after a provider context-length rejection re-dispatched the rejected preview instead of the compact digest:\n%s", retryOut)
-	}
-	if artifactRefTokenRe.FindString(retryOut) == "" && jobRefTokenRe.FindString(retryOut) == "" {
-		t.Fatalf("retry digest missing recoverable ref:\n%s", retryOut)
-	}
-	sess.mu.Lock()
-	remaining := len(sess.pendingToolPreviews)
-	sess.mu.Unlock()
-	if remaining != 0 {
-		t.Fatalf("pendingToolPreviews kept %d entries after a provider context-length rejection", remaining)
-	}
+		c := llm.NewClient()
+		secondIssued := false
+		adapter := &agenttest.ModelTrackingAdapter{
+			Provider: "anthropic",
+			Respond: func(req llm.Request) (llm.Response, error) {
+				if toolResultTextForCall(req, "gr_ctxlen_1") == "" {
+					return agenttest.ToolCallResponse(llm.ToolCallData{
+						ID:        "gr_ctxlen_1",
+						Name:      "grep",
+						Arguments: json.RawMessage(`{"pattern":"CTXLEN_8490","max_results":300,"intent":"Searching corpus first pass"}`),
+						Type:      "function",
+					}), nil
+				}
+				if strings.Contains(toolResultTextForCall(req, "gr_ctxlen_1"), "CTXLEN_RETRY_MID_8490") {
+					return llm.Response{}, ctxLenErr
+				}
+				if !secondIssued {
+					secondIssued = true
+					return agenttest.ToolCallResponse(llm.ToolCallData{
+						ID:        "gr_ctxlen_2",
+						Name:      "grep",
+						Arguments: json.RawMessage(`{"pattern":"CTXLEN_8490","max_results":300,"intent":"Searching corpus second pass"}`),
+						Type:      "function",
+					}), nil
+				}
+				if strings.Contains(toolResultTextForCall(req, "gr_ctxlen_2"), "CTXLEN_RETRY_MID_8490") {
+					return llm.Response{}, ctxLenErr
+				}
+				return agenttest.ToolCallResponse(communicateCall("done_ctxlen", "ok")), nil
+			},
+		}
+		c.Register(adapter)
+
+		sess := newSession(t, withClient(c), withProfile(newAnthropicProfile("claude-test")), withDir(dir), withConfig(SessionConfig{
+			StateDir:        t.TempDir(),
+			MemoryStateRoot: t.TempDir(),
+			MemoryProjectID: "fold-ctxlen-retry",
+			AgentsDocPath:   filepath.Join(t.TempDir(), "no-AGENTS.md"),
+		}))
+		defer sess.Close()
+
+		if _, err := sess.ProcessInput(tripwireCtx(t), "search corpus twice", nil); err != nil {
+			t.Fatalf("ProcessInput: %v", err)
+		}
+		reqs := adapter.Requests()
+		if len(reqs) != 5 {
+			t.Fatalf("requests = %d, want 5 (grep1, rejected preview1, digest1->grep2, rejected preview2, digest2->done)", len(reqs))
+		}
+		for _, pair := range []struct {
+			rejectedIdx int
+			retryIdx    int
+			callID      string
+		}{
+			{rejectedIdx: 1, retryIdx: 2, callID: "gr_ctxlen_1"},
+			{rejectedIdx: 3, retryIdx: 4, callID: "gr_ctxlen_2"},
+		} {
+			if reqs[pair.rejectedIdx].UncachedTailMessages < 1 || !strings.Contains(toolResultTextForCall(reqs[pair.rejectedIdx], pair.callID), "CTXLEN_RETRY_MID_8490") {
+				t.Fatalf("request %d (%s) did not carry the one-turn preview (uncached=%d)", pair.rejectedIdx, pair.callID, reqs[pair.rejectedIdx].UncachedTailMessages)
+			}
+			retryOut := toolResultTextForCall(reqs[pair.retryIdx], pair.callID)
+			if strings.Contains(retryOut, "CTXLEN_RETRY_MID_8490") {
+				t.Fatalf("retry %d (%s) re-dispatched the rejected preview instead of the compact digest:\n%s", pair.retryIdx, pair.callID, retryOut)
+			}
+			if artifactRefTokenRe.FindString(retryOut) == "" && jobRefTokenRe.FindString(retryOut) == "" {
+				t.Fatalf("retry %d (%s) digest missing recoverable ref:\n%s", pair.retryIdx, pair.callID, retryOut)
+			}
+		}
+		sess.mu.Lock()
+		remaining := len(sess.pendingToolPreviews)
+		var compacted bool
+		for _, turn := range sess.history {
+			if turn.Kind == schema.TurnSummary {
+				compacted = true
+			}
+		}
+		sess.mu.Unlock()
+		if compacted {
+			t.Fatal("preview-only context-length rejection ran destructive context compaction before trying the compact digest")
+		}
+		if remaining != 0 {
+			t.Fatalf("pendingToolPreviews kept %d entries after provider context-length rejections", remaining)
+		}
+	})
+
+	t.Run("declined_preview_does_not_reoverlay_after_digest_compaction", func(t *testing.T) {
+		t.Parallel()
+		dir := t.TempDir()
+		var lines []string
+		for i := range 260 {
+			tag := "row"
+			if i == 130 {
+				tag = "DECLINED_MID_8490"
+			}
+			lines = append(lines, fmt.Sprintf("DECLINED_8490 %04d %s %s", i, tag, strings.Repeat("d", 82)))
+		}
+		if err := os.WriteFile(filepath.Join(dir, "corpus.txt"), []byte(strings.Join(lines, "\n")+"\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+
+		c := llm.NewClient()
+		digestRejected := false
+		adapter := &agenttest.ModelTrackingAdapter{
+			Provider: "anthropic",
+			Respond: func(req llm.Request) (llm.Response, error) {
+				if toolResultTextForCall(req, "gr_declined") == "" {
+					// Compaction calls the client with zero tools; let it summarize cleanly.
+					if len(req.Tools) == 0 {
+						return llm.Response{Message: llm.Assistant("summary")}, nil
+					}
+					resp := agenttest.ToolCallResponse(llm.ToolCallData{
+						ID:        "gr_declined",
+						Name:      "grep",
+						Arguments: json.RawMessage(`{"pattern":"DECLINED_8490","max_results":300,"intent":"Searching corpus"}`),
+						Type:      "function",
+					})
+					resp.Usage = llm.Usage{InputTokens: 46_000}
+					return resp, nil
+				}
+				if !digestRejected {
+					digestRejected = true
+					return llm.Response{}, ctxLenErr
+				}
+				return agenttest.ToolCallResponse(communicateCall("done_declined", "ok")), nil
+			},
+		}
+		c.Register(adapter)
+
+		sess := newSession(t, withClient(c), withProfile(withContextWindow(newAnthropicProfile("claude-test"), 50_000)), withDir(dir), withConfig(SessionConfig{
+			StateDir:         t.TempDir(),
+			MemoryStateRoot:  t.TempDir(),
+			MemoryProjectID:  "fold-ctxlen-declined",
+			AgentsDocPath:    filepath.Join(t.TempDir(), "no-AGENTS.md"),
+			CompactAtPercent: 99,
+		}))
+		defer sess.Close()
+
+		if _, err := sess.ProcessInput(tripwireCtx(t), "search corpus under tight headroom", nil); err != nil {
+			t.Fatalf("ProcessInput: %v", err)
+		}
+		var toolReqs []llm.Request
+		for _, r := range adapter.Requests() {
+			if len(r.Tools) > 0 {
+				toolReqs = append(toolReqs, r)
+			}
+		}
+		if len(toolReqs) != 3 {
+			t.Fatalf("tool-bearing requests = %d, want 3 (grep, rejected digest, post-compaction digest retry)", len(toolReqs))
+		}
+		if toolReqs[1].UncachedTailMessages != 0 || strings.Contains(toolResultTextForCall(toolReqs[1], "gr_declined"), "DECLINED_MID_8490") {
+			t.Fatalf("first post-grep request unexpectedly carried the preview over 46k/50k measured headroom (uncached=%d)", toolReqs[1].UncachedTailMessages)
+		}
+		if toolReqs[2].UncachedTailMessages != 0 || strings.Contains(toolResultTextForCall(toolReqs[2], "gr_declined"), "DECLINED_MID_8490") {
+			t.Fatalf("post-compaction retry re-overlaid the declined preview after compaction cleared LastInputTokens (uncached=%d)", toolReqs[2].UncachedTailMessages)
+		}
+	})
 }
 
 func TestToolOutputFold_ColdRestoreInvalidatesAnchorOverExpiredArtifactGrepDigest(t *testing.T) {
 	t.Parallel()
-	dir := t.TempDir()
-	stateDir := t.TempDir()
-	memDir := t.TempDir()
-	noAgents := filepath.Join(t.TempDir(), "no-AGENTS.md")
-
-	// ~27 KiB across 260 lines: the registry truncates the persisted grep
-	// result past the 20,000-char default with a "Full output: artifact:"
-	// footer, minting the artifact a cold-restored process can no longer read.
-	var grepLines []string
-	for i := range 260 {
-		tag := "row"
-		if i == 130 {
-			tag = "ANCHOR_MID_8491"
-		}
-		grepLines = append(grepLines, fmt.Sprintf("ANCHOR_GREP_8491 %04d %s %s", i, tag, strings.Repeat("a", 80)))
-	}
-	if err := os.WriteFile(filepath.Join(dir, "corpus.txt"), []byte(strings.Join(grepLines, "\n")+"\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-
-	c := llm.NewClient()
-	anchorResp := agenttest.ToolCallResponse(communicateCall("done_anchor_8491", "ok"))
-	anchorResp.ID = "resp_anchor_8491"
-	anchorResp.Raw = map[string]any{
-		"id_hash":      "resp-anchor-8491-hash",
-		"endpoint_url": "https://api.openai.com/v1/responses",
-	}
-	adapter := &agenttest.FakeAdapter{
-		Provider: "openai",
-		PlanResponsesContinuationFunc: func(req llm.Request) (llm.ResponsesContinuationPlan, error) {
-			return phase4DIContinuationPlan(req), nil
+	cases := []struct {
+		name       string
+		lineCount  int
+		wantFooter bool
+	}{
+		{
+			name:       "truncated_artifact_footer",
+			lineCount:  260, // ~27 KiB: truncated past 20,000 chars with "Full output: artifact:"
+			wantFooter: true,
+		},
+		{
+			name:       "complete_within_limit",
+			lineCount:  110, // ~11 KiB: >6 KiB fold threshold, <20,000-char/200-line cap (no persisted footer, live ephemeral artifact)
+			wantFooter: false,
 		},
 	}
-	adapter.SetSteps([]func(llm.Request) llm.Response{
-		func(llm.Request) llm.Response {
-			return agenttest.ToolCallResponse(llm.ToolCallData{
-				ID:        "gr_anchor_8491",
-				Name:      "grep",
-				Arguments: json.RawMessage(`{"pattern":"ANCHOR_GREP_8491","max_results":300,"intent":"Searching corpus"}`),
-				Type:      "function",
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			dir := t.TempDir()
+			stateDir := t.TempDir()
+			memDir := t.TempDir()
+			noAgents := filepath.Join(t.TempDir(), "no-AGENTS.md")
+
+			midIdx := tc.lineCount / 2
+			var grepLines []string
+			for i := range tc.lineCount {
+				tag := "row"
+				if i == midIdx {
+					tag = "ANCHOR_MID_8491"
+				}
+				grepLines = append(grepLines, fmt.Sprintf("ANCHOR_GREP_8491 %04d %s %s", i, tag, strings.Repeat("a", 80)))
+			}
+			if err := os.WriteFile(filepath.Join(dir, "corpus.txt"), []byte(strings.Join(grepLines, "\n")+"\n"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+
+			c := llm.NewClient()
+			anchorResp := agenttest.ToolCallResponse(communicateCall("done_anchor_8491", "ok"))
+			anchorResp.ID = "resp_anchor_8491"
+			anchorResp.Raw = map[string]any{
+				"id_hash":      "resp-anchor-8491-hash",
+				"endpoint_url": "https://api.openai.com/v1/responses",
+			}
+			adapter := &agenttest.FakeAdapter{
+				Provider: "openai",
+				PlanResponsesContinuationFunc: func(req llm.Request) (llm.ResponsesContinuationPlan, error) {
+					return phase4DIContinuationPlan(req), nil
+				},
+			}
+			adapter.SetSteps([]func(llm.Request) llm.Response{
+				func(llm.Request) llm.Response {
+					return agenttest.ToolCallResponse(llm.ToolCallData{
+						ID:        "gr_anchor_8491",
+						Name:      "grep",
+						Arguments: json.RawMessage(`{"pattern":"ANCHOR_GREP_8491","max_results":300,"intent":"Searching corpus"}`),
+						Type:      "function",
+					})
+				},
+				func(llm.Request) llm.Response {
+					return agenttest.ToolCallResponse(llm.ToolCallData{
+						ID:        "ls_anchor_8491",
+						Name:      "list_dir",
+						Arguments: json.RawMessage(`{"intent":"Checking workspace"}`),
+						Type:      "function",
+					})
+				},
+				func(llm.Request) llm.Response { return anchorResp },
 			})
-		},
-		func(llm.Request) llm.Response {
-			// A follow-up tool call consumes the grep round's one-turn
-			// preview: the overlay request carries no continuation metadata,
-			// so the round that records the ResponseID anchor must come after
-			// the preview is consumed.
-			return agenttest.ToolCallResponse(llm.ToolCallData{
-				ID:        "ls_anchor_8491",
-				Name:      "list_dir",
-				Arguments: json.RawMessage(`{"intent":"Checking workspace"}`),
-				Type:      "function",
+			c.Register(adapter)
+
+			sess := newSession(t, withClient(c), withProfile(NewOpenAIProfile("gpt-5.4")), withDir(dir), withConfig(SessionConfig{
+				StateDir:                    stateDir,
+				MemoryStateRoot:             memDir,
+				MemoryProjectID:             "fold-anchor-restore-" + tc.name,
+				AgentsDocPath:               noAgents,
+				OpenAIResponsesContinuation: "auto",
+			}))
+			defer sess.Close()
+
+			if _, err := sess.ProcessInput(tripwireCtx(t), "search corpus", nil); err != nil {
+				t.Fatalf("ProcessInput: %v", err)
+			}
+			liveReqs := adapter.Requests()
+			if len(liveReqs) != 3 {
+				t.Fatalf("live requests = %d, want 3", len(liveReqs))
+			}
+			anchorPrefixGrep := toolResultTextForCall(liveReqs[2], "gr_anchor_8491")
+			if artifactRefTokenRe.FindString(anchorPrefixGrep) == "" {
+				t.Fatalf("live anchor-recording request did not carry an ephemeral artifact ref in its folded grep digest:\n%s", anchorPrefixGrep)
+			}
+
+			rawTranscript, err := os.ReadFile(filepath.Join(stateDir, "sessions", sess.ID()+".transcript.jsonl"))
+			if err != nil {
+				t.Fatalf("read transcript: %v", err)
+			}
+			hasFooter := strings.Contains(string(rawTranscript), "Full output: artifact:")
+			if hasFooter != tc.wantFooter {
+				t.Fatalf("persisted grep result artifact footer = %v, want %v", hasFooter, tc.wantFooter)
+			}
+
+			savedMeta, err := schema.LoadSessionMeta(stateDir, sess.ID())
+			if err != nil {
+				t.Fatalf("LoadSessionMeta: %v", err)
+			}
+			rc := llm.NewClient()
+			ra := &agenttest.FakeAdapter{
+				Provider: "openai",
+				PlanResponsesContinuationFunc: func(req llm.Request) (llm.ResponsesContinuationPlan, error) {
+					return phase4DIContinuationPlan(req), nil
+				},
+			}
+			ra.SetSteps([]func(llm.Request) llm.Response{
+				func(llm.Request) llm.Response {
+					return agenttest.ToolCallResponse(communicateCall("done_restored_8491", "ok"))
+				},
 			})
-		},
-		func(llm.Request) llm.Response { return anchorResp },
-	})
-	c.Register(adapter)
+			rc.Register(ra)
+			restored, err := RestoreSessionFromMetaWithConfig(
+				rc,
+				NewOpenAIProfile("gpt-5.4"),
+				execenv.NewLocalExecutionEnvironment(dir),
+				savedMeta,
+				RestoreSessionConfig{
+					StateDir:                    stateDir,
+					MemoryStateRoot:             memDir,
+					OpenAIResponsesContinuation: "auto",
+				},
+			)
+			if err != nil {
+				t.Fatalf("RestoreSessionFromMetaWithConfig: %v", err)
+			}
+			defer restored.Close()
 
-	sess := newSession(t, withClient(c), withProfile(NewOpenAIProfile("gpt-5.4")), withDir(dir), withConfig(SessionConfig{
-		StateDir:                    stateDir,
-		MemoryStateRoot:             memDir,
-		MemoryProjectID:             "fold-anchor-restore",
-		AgentsDocPath:               noAgents,
-		OpenAIResponsesContinuation: "auto",
-	}))
-	defer sess.Close()
-
-	if _, err := sess.ProcessInput(tripwireCtx(t), "search corpus", nil); err != nil {
-		t.Fatalf("ProcessInput: %v", err)
-	}
-	rawTranscript, err := os.ReadFile(filepath.Join(stateDir, "sessions", sess.ID()+".transcript.jsonl"))
-	if err != nil {
-		t.Fatalf("read transcript: %v", err)
-	}
-	if !strings.Contains(string(rawTranscript), "Full output: artifact:") {
-		t.Fatal("persisted grep result never minted an artifact footer")
-	}
-
-	savedMeta, err := schema.LoadSessionMeta(stateDir, sess.ID())
-	if err != nil {
-		t.Fatalf("LoadSessionMeta: %v", err)
-	}
-	rc := llm.NewClient()
-	ra := &agenttest.FakeAdapter{
-		Provider: "openai",
-		PlanResponsesContinuationFunc: func(req llm.Request) (llm.ResponsesContinuationPlan, error) {
-			return phase4DIContinuationPlan(req), nil
-		},
-	}
-	ra.SetSteps([]func(llm.Request) llm.Response{
-		func(llm.Request) llm.Response {
-			return agenttest.ToolCallResponse(communicateCall("done_restored_8491", "ok"))
-		},
-	})
-	rc.Register(ra)
-	restored, err := RestoreSessionFromMetaWithConfig(
-		rc,
-		NewOpenAIProfile("gpt-5.4"),
-		execenv.NewLocalExecutionEnvironment(dir),
-		savedMeta,
-		RestoreSessionConfig{
-			StateDir:                    stateDir,
-			MemoryStateRoot:             memDir,
-			OpenAIResponsesContinuation: "auto",
-		},
-	)
-	if err != nil {
-		t.Fatalf("RestoreSessionFromMetaWithConfig: %v", err)
-	}
-	defer restored.Close()
-
-	if _, err := restored.ProcessInput(tripwireCtx(t), "continue after resume", nil); err != nil {
-		t.Fatalf("restored ProcessInput: %v", err)
-	}
-	rReqs := ra.Requests()
-	if len(rReqs) < 1 {
-		t.Fatal("restored session issued no requests")
-	}
-	req := rReqs[0]
-	if req.PreviousResponseID != "" {
-		t.Fatalf("resumed request continued from stored anchor %q whose server prefix predates the rewritten expand_turn grep digest", req.PreviousResponseID)
-	}
-	resumedGrep := toolResultTextForCall(req, "gr_anchor_8491")
-	if expandTurnTokenRe.FindString(resumedGrep) == "" {
-		t.Fatalf("resumed request missing the expand_turn grep digest:\n%s", resumedGrep)
-	}
-	if artifactRefTokenRe.FindString(resumedGrep) != "" {
-		t.Fatalf("resumed digest kept the expired artifact ref:\n%s", resumedGrep)
-	}
-	if strings.Contains(resumedGrep, "ANCHOR_MID_8491") {
-		t.Fatalf("resumed digest replayed the full grep output:\n%s", resumedGrep)
+			if _, err := restored.ProcessInput(tripwireCtx(t), "continue after resume", nil); err != nil {
+				t.Fatalf("restored ProcessInput: %v", err)
+			}
+			rReqs := ra.Requests()
+			if len(rReqs) < 1 {
+				t.Fatal("restored session issued no requests")
+			}
+			req := rReqs[0]
+			if req.PreviousResponseID != "" {
+				t.Fatalf("resumed request continued from stored anchor %q whose server prefix predates the rewritten expand_turn grep digest", req.PreviousResponseID)
+			}
+			resumedGrep := toolResultTextForCall(req, "gr_anchor_8491")
+			if expandTurnTokenRe.FindString(resumedGrep) == "" {
+				t.Fatalf("resumed request missing the expand_turn grep digest:\n%s", resumedGrep)
+			}
+			if artifactRefTokenRe.FindString(resumedGrep) != "" {
+				t.Fatalf("resumed digest kept the expired artifact ref:\n%s", resumedGrep)
+			}
+			if strings.Contains(resumedGrep, "ANCHOR_MID_8491") {
+				t.Fatalf("resumed digest replayed the full grep output:\n%s", resumedGrep)
+			}
+		})
 	}
 }
 
@@ -1577,7 +1711,7 @@ func TestToolOutputFold_MeasuredBaselineHeadroomDeclinesPreview(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
 	// ~26 KiB across 260 lines: the staged one-turn preview is ~6,500 tokens,
-	// far above the 2,000-token measured headroom the seeded baseline leaves.
+	// above the measured headroom left by the 44,000/45,000 provider counts.
 	var lines []string
 	for i := range 260 {
 		tag := "row"
@@ -1591,21 +1725,28 @@ func TestToolOutputFold_MeasuredBaselineHeadroomDeclinesPreview(t *testing.T) {
 	}
 
 	c := llm.NewClient()
-	var sess *Session
 	adapter := newFakeAdapter("anthropic",
 		func(req llm.Request) llm.Response {
-			// A 50,000-token window against a provider-measured baseline of
-			// 44,000 leaves ~6,000 tokens of measured headroom — above the
-			// local char/4 estimate even with the preview, but below the
-			// ~6,700-token incremental cost of the preview itself.
-			sess.profile = withContextWindow(sess.currentProfile(), 50_000)
 			resp := agenttest.ToolCallResponse(llm.ToolCallData{
-				ID:        "gr_measured",
+				ID:        "gr_measured_1",
 				Name:      "grep",
-				Arguments: json.RawMessage(`{"pattern":"MEASURED_GREP_8492","max_results":300,"intent":"Searching corpus"}`),
+				Arguments: json.RawMessage(`{"pattern":"MEASURED_GREP_8492","max_results":300,"intent":"Searching corpus round 1"}`),
 				Type:      "function",
 			})
 			resp.Usage = llm.Usage{InputTokens: 44_000}
+			return resp
+		},
+		func(llm.Request) llm.Response {
+			// Settling the first digest round records fresh provider usage
+			// (45,000) and then cleans up gr_measured_1's pending preview;
+			// cleanup must not wipe that measurement before gr_measured_2.
+			resp := agenttest.ToolCallResponse(llm.ToolCallData{
+				ID:        "gr_measured_2",
+				Name:      "grep",
+				Arguments: json.RawMessage(`{"pattern":"MEASURED_GREP_8492","max_results":300,"intent":"Searching corpus round 2"}`),
+				Type:      "function",
+			})
+			resp.Usage = llm.Usage{InputTokens: 45_000}
 			return resp
 		},
 		func(llm.Request) llm.Response {
@@ -1614,7 +1755,7 @@ func TestToolOutputFold_MeasuredBaselineHeadroomDeclinesPreview(t *testing.T) {
 	)
 	c.Register(adapter)
 
-	sess = newSession(t, withClient(c), withProfile(newAnthropicProfile("claude-test")), withDir(dir), withConfig(SessionConfig{
+	sess := newSession(t, withClient(c), withProfile(withContextWindow(newAnthropicProfile("claude-test"), 50_000)), withDir(dir), withConfig(SessionConfig{
 		StateDir:         t.TempDir(),
 		MemoryStateRoot:  t.TempDir(),
 		MemoryProjectID:  "fold-measured-baseline",
@@ -1623,21 +1764,29 @@ func TestToolOutputFold_MeasuredBaselineHeadroomDeclinesPreview(t *testing.T) {
 	}))
 	defer sess.Close()
 
-	if _, err := sess.ProcessInput(tripwireCtx(t), "search corpus", nil); err != nil {
+	if _, err := sess.ProcessInput(tripwireCtx(t), "search corpus twice", nil); err != nil {
 		t.Fatalf("ProcessInput: %v", err)
 	}
 	reqs := adapter.Requests()
-	if len(reqs) < 2 {
-		t.Fatalf("requests = %d, want >= 2", len(reqs))
+	if len(reqs) != 3 {
+		t.Fatalf("requests = %d, want 3", len(reqs))
 	}
-	if reqs[1].UncachedTailMessages != 0 {
-		t.Fatalf("overlay admitted the preview over a measured baseline with less headroom than the preview's incremental cost (uncached=%d)", reqs[1].UncachedTailMessages)
-	}
-	delivered := toolResultTextForCall(reqs[1], "gr_measured")
-	if strings.Contains(delivered, "MEASURED_MID_8492") {
-		t.Fatalf("request carried the preview past the measured headroom (len=%d)", len(delivered))
-	}
-	if artifactRefTokenRe.FindString(delivered) == "" && jobRefTokenRe.FindString(delivered) == "" {
-		t.Fatalf("declined preview left no recoverable digest ref:\n%s", delivered)
+	for _, check := range []struct {
+		reqIdx int
+		callID string
+	}{
+		{reqIdx: 1, callID: "gr_measured_1"},
+		{reqIdx: 2, callID: "gr_measured_2"},
+	} {
+		if reqs[check.reqIdx].UncachedTailMessages != 0 {
+			t.Fatalf("request %d (%s) admitted the preview over a measured baseline with less headroom than the preview's incremental cost (uncached=%d)", check.reqIdx, check.callID, reqs[check.reqIdx].UncachedTailMessages)
+		}
+		delivered := toolResultTextForCall(reqs[check.reqIdx], check.callID)
+		if strings.Contains(delivered, "MEASURED_MID_8492") {
+			t.Fatalf("request %d (%s) carried the preview past the measured headroom (len=%d)", check.reqIdx, check.callID, len(delivered))
+		}
+		if artifactRefTokenRe.FindString(delivered) == "" && jobRefTokenRe.FindString(delivered) == "" {
+			t.Fatalf("request %d (%s) declined preview left no recoverable digest ref:\n%s", check.reqIdx, check.callID, delivered)
+		}
 	}
 }

@@ -177,9 +177,6 @@ func (s *Session) clearPendingToolPreviewsLocked() {
 		return
 	}
 	clear(s.pendingToolPreviews)
-	if s.contextMgr != nil {
-		s.contextMgr.ClearInputMeasurement()
-	}
 }
 
 func (s *Session) prunePendingToolPreviewsLocked() {
@@ -300,7 +297,6 @@ func (s *Session) tryOverlayPendingToolPreviews(profile *provider.Profile, route
 	if uncachedTail <= 0 {
 		return llm.Request{}, llm.TokenBudget{}, false
 	}
-	baseReq = route.withInputEstimate(baseReq)
 	cand := baseReq
 	cand.Messages = overlaidMsgs
 	cand.UncachedTailMessages = uncachedTail
@@ -309,11 +305,15 @@ func (s *Session) tryOverlayPendingToolPreviews(profile *provider.Profile, route
 	cand.ConversationID = ""
 	cand.Continuation = nil
 	cand = route.withInputEstimate(cand)
-	// The baseline baseReq.FullHistoryInputTokensEstimate carries can already
-	// include the digest's tokens, so the overlay bills only its incremental
-	// cost on top of it.
-	previewDelta := max(0, cand.InputTokensEstimate-baseReq.InputTokensEstimate)
-	cand.FullHistoryInputTokensEstimate = max(baseReq.FullHistoryInputTokensEstimate+previewDelta, cand.InputTokensEstimate)
+	if baseReq.FullHistoryInputTokensEstimate > 0 {
+		if baseReq.InputTokensEstimate == 0 {
+			baseReq = route.withInputEstimate(baseReq)
+		}
+		previewDelta := max(0, cand.InputTokensEstimate-baseReq.InputTokensEstimate)
+		cand.FullHistoryInputTokensEstimate = max(baseReq.FullHistoryInputTokensEstimate+previewDelta, cand.InputTokensEstimate)
+	} else {
+		cand.FullHistoryInputTokensEstimate = cand.InputTokensEstimate
+	}
 	admitted, ovBudget, err := route.admit(cand)
 	if err != nil || previewStarvesThinkingBudget(profile, admitted, ovBudget) {
 		return llm.Request{}, llm.TokenBudget{}, false
@@ -419,7 +419,7 @@ func foldTranscriptGrepResults(
 	}
 
 	var out []schema.Turn
-	firstExpiredArtifactRewrite := -1
+	firstColdDigestRewrite := -1
 	for i := range lastConsuming {
 		if turns[i].Kind != schema.TurnToolResults {
 			continue
@@ -442,8 +442,8 @@ func foldTranscriptGrepResults(
 				digest = shellInlineDigestWithinWithRef(cleanBody, artSize, 0, 0, shellToolResultDefaultMaxChars, artRef) + "\n" + artifactTranscriptFooter(artRef)
 			} else {
 				digest = shellInlineDigestForTranscriptTurn(raw, pubSeq, shellToolResultDefaultMaxChars)
-				if !foldAll && firstExpiredArtifactRewrite < 0 && strings.Contains(raw, "\nFull output: artifact:") {
-					firstExpiredArtifactRewrite = i
+				if firstColdDigestRewrite < 0 {
+					firstColdDigestRewrite = i
 				}
 			}
 			if out == nil {
@@ -460,12 +460,12 @@ func foldTranscriptGrepResults(
 			out[i].Message.Content = clonedParts
 		}
 	}
-	if !foldAll && firstExpiredArtifactRewrite >= 0 {
+	if firstColdDigestRewrite >= 0 {
 		// A stored Responses anchor predating this rewrite would continue the
-		// provider's prefix, which still holds the expired artifact link; the
-		// anchors after it are dropped so the first resumed request replays
-		// full history once with the working expand_turn digest.
-		for i := firstExpiredArtifactRewrite + 1; i < len(out); i++ {
+		// provider's prefix, which still holds the prior process's expired
+		// artifact link; drop anchors after it so the first request replays
+		// full history once with the expand_turn digest.
+		for i := firstColdDigestRewrite + 1; i < len(out); i++ {
 			if out[i].Kind != schema.TurnAssistant {
 				continue
 			}
