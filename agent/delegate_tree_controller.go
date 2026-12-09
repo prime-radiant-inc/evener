@@ -1275,10 +1275,12 @@ func (c *delegateTreeController) delegateOwnerCanInstructTool(reporter *Session,
 // delegates the session can see — but without Snapshot()'s full-tree JSON
 // clones and row sort.
 func (c *delegateTreeController) hasWakePendingDelegateFor(owner *Session) bool {
-	return c.wakePendingDelegateCountFor(owner) > 0
+	return c.wakePendingDelegateCountFor(owner, 1) > 0
 }
 
-func (c *delegateTreeController) wakePendingDelegateCountFor(owner *Session) int {
+// wakePendingDelegateCountFor counts visible running/settling/stopping
+// delegates owned by owner, stopping early once limit > 0 matches are found.
+func (c *delegateTreeController) wakePendingDelegateCountFor(owner *Session, limit int) int {
 	if c == nil || owner == nil || owner.delegateController != c {
 		return 0
 	}
@@ -1293,6 +1295,9 @@ func (c *delegateTreeController) wakePendingDelegateCountFor(owner *Session) int
 			continue
 		}
 		count++
+		if limit > 0 && count >= limit {
+			return count
+		}
 	}
 	return count
 }

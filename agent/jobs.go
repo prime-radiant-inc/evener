@@ -13,7 +13,6 @@ import (
 	"regexp"
 	"slices"
 	"sort"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -426,9 +425,13 @@ func (jm *jobManager) hasSupervisedRunningJobs() bool {
 	return false
 }
 
-// runningBackgroundShellSummaries returns bounded summaries of live owned
-// background shells for the goal progress evaluator's [runtime_state] header.
-func (jm *jobManager) runningBackgroundShellSummaries() []string {
+type backgroundShellInfo struct {
+	ID      string
+	Command string
+}
+
+// runningBackgroundShells returns live owned background shells sorted by JobID.
+func (jm *jobManager) runningBackgroundShells() []backgroundShellInfo {
 	if jm == nil {
 		return nil
 	}
@@ -444,13 +447,12 @@ func (jm *jobManager) runningBackgroundShellSummaries() []string {
 		return nil
 	}
 	slices.Sort(ids)
-	if len(ids) > goalProgressMaxShellSummaries {
-		ids = ids[:goalProgressMaxShellSummaries]
-	}
-	out := make([]string, 0, len(ids))
+	out := make([]backgroundShellInfo, 0, len(ids))
 	for _, id := range ids {
-		cmd := limitWatchText(strings.Join(strings.Fields(jm.running[id].rec.Command), " "), goalProgressMaxShellCommandRunes)
-		out = append(out, id+": "+cmd)
+		out = append(out, backgroundShellInfo{
+			ID:      id,
+			Command: jm.running[id].rec.Command,
+		})
 	}
 	return out
 }

@@ -10,8 +10,10 @@ import (
 	"strings"
 	"time"
 
+	"primeradiant.com/evener/agent/internal/contextmgr"
 	"primeradiant.com/evener/agent/internal/goal"
 	"primeradiant.com/evener/agent/internal/runetrim"
+	"primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/llm"
 )
@@ -80,10 +82,20 @@ func goalProgressSchema() map[string]any {
 func (s *Session) goalProgressRuntimeSnapshot() goalProgressRuntimeState {
 	var rt goalProgressRuntimeState
 	if s.jobManager != nil {
-		rt.RunningBackgroundShells = s.jobManager.runningBackgroundShellSummaries()
+		shells := s.jobManager.runningBackgroundShells()
+		if len(shells) > goalProgressMaxShellSummaries {
+			shells = shells[:goalProgressMaxShellSummaries]
+		}
+		if len(shells) > 0 {
+			rt.RunningBackgroundShells = make([]string, 0, len(shells))
+			for _, sh := range shells {
+				cmd := limitWatchText(strings.Join(strings.Fields(sh.Command), " "), goalProgressMaxShellCommandRunes)
+				rt.RunningBackgroundShells = append(rt.RunningBackgroundShells, sh.ID+": "+cmd)
+			}
+		}
 	}
 	if s.delegateController != nil {
-		rt.RunningDelegates = s.delegateController.wakePendingDelegateCountFor(s)
+		rt.RunningDelegates = s.delegateController.wakePendingDelegateCountFor(s, 0)
 	}
 	return rt
 }
@@ -163,35 +175,26 @@ func buildGoalProgressPrompt(eval goal.EvalState, rt goalProgressRuntimeState, h
 	return b.String()
 }
 
-// renderGoalProgressHistory formats the newest turns up to maxBytes while
-// keeping each TurnAssistant paired with its immediately following
-// TurnToolResults so the evaluator always sees complete action/result pairs.
+// renderGoalProgressHistory walks history backward from newest to oldest,
+// formatting each TurnAssistant paired with its immediately following
+// TurnToolResults/TurnTool as one indivisible group until maxBytes is reached.
 func renderGoalProgressHistory(history []schema.Turn, maxBytes int) string {
-	type turnGroup struct {
-		text string
-	}
-	var groups []turnGroup
-	for i := 0; i < len(history); i++ {
-		t := history[i]
-		if t.Kind == schema.TurnAssistant && i+1 < len(history) && history[i+1].Kind == schema.TurnToolResults {
-			a := formatGoalProgressTurn(t)
-			r := formatGoalProgressTurn(history[i+1])
-			i++
-			combined := strings.TrimSpace(strings.Join([]string{a, r}, "\n"))
-			if combined != "" {
-				groups = append(groups, turnGroup{text: combined})
-			}
-			continue
-		}
-		if s := formatGoalProgressTurn(t); s != "" {
-			groups = append(groups, turnGroup{text: s})
-		}
-	}
-
 	var kept []string
 	used := 0
-	for i := len(groups) - 1; i >= 0; i-- {
-		entry := groups[i].text
+	for i := len(history) - 1; i >= 0; i-- {
+		var entry string
+		if (history[i].Kind == schema.TurnToolResults || history[i].Kind == schema.TurnTool) &&
+			i > 0 && history[i-1].Kind == schema.TurnAssistant {
+			a := formatGoalProgressTurn(history[i-1])
+			r := formatGoalProgressTurn(history[i])
+			i--
+			entry = strings.TrimSpace(a + "\n" + r)
+		} else {
+			entry = formatGoalProgressTurn(history[i])
+		}
+		if entry == "" {
+			continue
+		}
 		need := len(entry)
 		if len(kept) > 0 {
 			need += 2
@@ -211,24 +214,19 @@ func renderGoalProgressHistory(history []schema.Turn, maxBytes int) string {
 
 func formatGoalProgressTurn(t schema.Turn) string {
 	switch t.Kind {
-	case schema.TurnUserInput:
+	case schema.TurnUserInput, schema.TurnSteering, schema.TurnCheckpoint, schema.TurnSummary:
 		txt := strings.TrimSpace(t.Message.Text())
 		if txt == "" {
 			return ""
 		}
-		return "USER: " + runetrim.Cut(txt, goalProgressMaxTextRunes)
-	case schema.TurnSteering:
-		txt := strings.TrimSpace(t.Message.Text())
-		if txt == "" {
-			return ""
+		label := "SUMMARY: "
+		switch t.Kind {
+		case schema.TurnUserInput:
+			label = "USER: "
+		case schema.TurnSteering:
+			label = "STEERING: "
 		}
-		return "STEERING: " + runetrim.Cut(txt, goalProgressMaxTextRunes)
-	case schema.TurnCheckpoint, schema.TurnSummary:
-		txt := strings.TrimSpace(t.Message.Text())
-		if txt == "" {
-			return ""
-		}
-		return "SUMMARY: " + runetrim.Cut(txt, goalProgressMaxTextRunes)
+		return label + runetrim.Cut(txt, goalProgressMaxTextRunes)
 	case schema.TurnAssistant:
 		var lines []string
 		if txt := strings.TrimSpace(t.Message.Text()); txt != "" {
@@ -278,7 +276,7 @@ func toolResultContentText(content any) string {
 }
 
 func parseGoalProgressVerdict(raw string) (goal.ProgressVerdict, error) {
-	text := stripGoalProgressCodeFence(strings.TrimSpace(raw))
+	text := contextmgr.StripCodeFence(strings.TrimSpace(raw))
 	if text == "" {
 		return goal.ProgressVerdict{}, errors.New("goal progress evaluator: empty response")
 	}
@@ -299,37 +297,15 @@ func parseGoalProgressVerdict(raw string) (goal.ProgressVerdict, error) {
 	}
 	v := goal.ProgressVerdict{
 		Status:        status,
-		Evidence:      clampRunes(strings.TrimSpace(decoded.Evidence), goalProgressMaxVerdictFieldRunes),
-		NextStep:      clampRunes(strings.TrimSpace(decoded.NextStep), goalProgressMaxVerdictFieldRunes),
-		ImpedimentKey: clampRunes(strings.TrimSpace(decoded.ImpedimentKey), goalProgressMaxImpedimentKeyRunes),
+		Evidence:      strings.TrimSpace(tool.TruncateRunes(strings.TrimSpace(decoded.Evidence), goalProgressMaxVerdictFieldRunes)),
+		NextStep:      strings.TrimSpace(tool.TruncateRunes(strings.TrimSpace(decoded.NextStep), goalProgressMaxVerdictFieldRunes)),
+		ImpedimentKey: strings.TrimSpace(tool.TruncateRunes(strings.TrimSpace(decoded.ImpedimentKey), goalProgressMaxImpedimentKeyRunes)),
 	}
 	if v.Status == goal.ProgressStalled && v.Evidence == "" {
 		// Blocking or intervening requires concrete evidence (R06); fail open.
 		v.Status = goal.ProgressUncertain
 	}
 	return v, nil
-}
-
-func stripGoalProgressCodeFence(s string) string {
-	if !strings.HasPrefix(s, "```") {
-		return s
-	}
-	if nl := strings.IndexByte(s, '\n'); nl >= 0 {
-		s = s[nl+1:]
-	}
-	s = strings.TrimSuffix(strings.TrimSpace(s), "```")
-	return strings.TrimSpace(s)
-}
-
-func clampRunes(s string, maxRunes int) string {
-	if maxRunes <= 0 {
-		return ""
-	}
-	r := []rune(s)
-	if len(r) <= maxRunes {
-		return s
-	}
-	return strings.TrimSpace(string(r[:maxRunes]))
 }
 
 func formatGoalStallIntervention(v goal.ProgressVerdict) string {
