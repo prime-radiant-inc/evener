@@ -257,14 +257,15 @@ func TestGrepIgnoreDiscoveryIsChargedToTheBudget(t *testing.T) {
 	}
 }
 
-// TestGrepWalkIsChargedToTheBudget proves grepNative's own directory walk
-// charges every directory it visits to the shared budget, on top of whatever
-// ignore discovery already charged for the same tree, so a huge tree
-// grepNative walks after ignore discovery completes still costs unbounded
-// work.
+// TestGrepWalkIsChargedToTheBudget proves grepNative's directory walk
+// charges every directory it descends into to the shared budget — the walk
+// and rule discovery share one pass — so a huge tree still refuses instead
+// of costing unbounded work. The tree below has no dot or gitignored
+// directories, so the single walk lists the base plus all 30 directories:
+// 31 listings, and a budget of 25 cannot cover them.
 func TestGrepWalkIsChargedToTheBudget(t *testing.T) {
 	const dirCount = 30
-	const budget = 40
+	const budget = 25
 	root := globBudgetFixture(t, dirCount)
 	stubMaxGlobDirListings(t, budget)
 
@@ -289,20 +290,15 @@ func TestGrepWalkIsChargedToTheBudget(t *testing.T) {
 // nothing. The tree here mixes both kinds of exclusion the callback applies —
 // dot-prefixed directories and directories a root .gitignore matches — and
 // its excluded directories alone outnumber the lowered listing budget, while
-// only a handful of directories are ever actually listed. loadIgnoreSet runs
-// first over the same tree on the same budget, and it skips only the
-// dot-prefixed directories, not the gitignored ones, so its own pass already
-// charges the base plus every real and gitignored directory (1 + 3 + 10 = 14
-// listings) before grepNative's walk begins. grepWalk's own pass then adds 4
-// more — the base plus the 3 real directories it actually descends into —
-// for a total of 18, comfortably under the budget of 25 and comfortably
-// above ignore discovery's 14-listing cost alone, so headroom cannot hide a
-// regression here. Moving the charge above the skip checks would instead
-// start charging the 20 dot and 10 gitignored directories the walk was about
-// to skip anyway, which on their own are more than enough to cross the
-// budget of 25 partway through (the walk gives up as soon as the running
-// total does, well short of a legitimate 18): that is the only way this test
-// can fail.
+// only a handful of directories are ever actually listed: the base plus the
+// 3 real directories = 4 listings, comfortably under the budget of 25 and
+// comfortably below what charging the exclusions would spend, so headroom
+// cannot hide a regression here. Moving the charge above the skip checks
+// would instead start charging the 20 dot and 10 gitignored directories the
+// walk was about to skip anyway, which on their own are more than enough to
+// cross the budget of 25 partway through (the walk gives up as soon as the
+// running total does, well short of a legitimate 4): that is the only way
+// this test can fail.
 func TestGrepWalkDoesNotChargeSkippedDirectories(t *testing.T) {
 	root := t.TempDir()
 
@@ -1571,5 +1567,21 @@ func TestGlobAppliesRulesInsideAnEscapedMetacharacterDirectory(t *testing.T) {
 	}
 	if len(kept) != 1 {
 		t.Fatalf(`Glob("a/\*/target.txt") = %v, want the one file`, kept)
+	}
+}
+
+// TestGrepWalkListsEachDirectoryOnce proves the native grep pays one listing
+// per searched directory: rule discovery rides the search walk, so a tree of
+// N directories plus the base fits a listing budget of exactly N+1. The
+// separate discovery pass the walk used to pay first needed its own N+1
+// listings and refused at the same budget before the search walk began.
+func TestGrepWalkListsEachDirectoryOnce(t *testing.T) {
+	const dirCount = 6
+	root := globBudgetFixture(t, dirCount)
+	stubMaxGlobDirListings(t, dirCount+1)
+
+	_, err := NewLocalExecutionEnvironment(root).grepNative(t.Context(), "needle", root, "", false, 100, "")
+	if err != nil {
+		t.Fatalf("grep over %d directories with a listing budget of %d = %v, want success: the walk lists each directory once", dirCount, dirCount+1, err)
 	}
 }

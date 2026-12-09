@@ -13,19 +13,17 @@ import (
 	"primeradiant.com/evener/agent/sandbox"
 )
 
-// TestSandboxedGrepWalkCarriesTheEntriesRefusalWhenADirectoryGrowsAfterIgnoreDiscovery
-// is the sandboxed counterpart: sandboxFS.grepNative runs the same two-pass
-// shape as the off-sandbox arm — loadIgnoreSet walks the base once, then
-// secureBrowseWalkDir walks it again under the same budget — so the same
-// concurrent-growth gap exists and is just as unreachable from a static
-// fixture. This stubs secureBrowseWalkDir the way the off-sandbox probe above
-// stubs grepWalk: it grows the sandboxed worktree only once
-// secureBrowseWalkDir is invoked, after loadIgnoreSet has already listed it
-// at its original, in-budget size, then delegates to the real fs.WalkDir.
-// Growing the tree through the os.WriteFile calls below reaches the
-// filesystem directly, the same way the test's own fixture setup does; it is
-// not an operation the sandboxed environment under test performs.
-func TestSandboxedGrepWalkCarriesTheEntriesRefusalWhenADirectoryGrowsAfterIgnoreDiscovery(t *testing.T) {
+// TestSandboxedGrepWalkCarriesTheEntriesRefusalWhenADirectoryGrowsPastTheEntryBound
+// is the sandboxed counterpart: the sandboxed grep shares the single-walk
+// shape — rule discovery rides the same secureBrowseWalkDir traversal — so a
+// directory that grows past maxGlobDirEntries before the walk lists it raises
+// the entries refusal from inside the walk itself. This stubs
+// secureBrowseWalkDir the way the off-sandbox probe above stubs grepWalk: it
+// grows the sandboxed worktree just before the real fs.WalkDir runs. Growing
+// the tree through the os.WriteFile calls below reaches the filesystem
+// directly, the same way the test's own fixture setup does; it is not an
+// operation the sandboxed environment under test performs.
+func TestSandboxedGrepWalkCarriesTheEntriesRefusalWhenADirectoryGrowsPastTheEntryBound(t *testing.T) {
 	env, _, worktree := sandboxedEnv(t, sandbox.ModeReadOnly)
 
 	const fileCount = 3
@@ -49,7 +47,7 @@ func TestSandboxedGrepWalkCarriesTheEntriesRefusalWhenADirectoryGrowsAfterIgnore
 	_, err := env.Grep(t.Context(), "needle", worktree, "", false, 100, "")
 	budgetErr, refused := errors.AsType[*globBudgetError](err)
 	if !refused {
-		t.Fatalf("sandboxed Grep over a directory that grows past the entry budget of %d between ignore discovery's pass and the walk's own = %v, want a *globBudgetError from grepNative's own callback guard", budget, err)
+		t.Fatalf("sandboxed Grep over a directory that grows past the entry budget of %d before the walk lists it = %v, want a *globBudgetError from grepNative's own callback guard", budget, err)
 	}
 	if budgetErr.kind != budgetEntries {
 		t.Fatalf("globBudgetError.kind = %v, want budgetEntries", budgetErr.kind)

@@ -27,24 +27,16 @@ func growDirWithFiles(t *testing.T, dir string, n int) {
 	}
 }
 
-// TestGrepWalkCarriesTheEntriesRefusalWhenADirectoryGrowsAfterIgnoreDiscovery
-// forces the concurrent-growth case that no static fixture can produce.
-// grepNative runs two independent passes over the same tree under the same
-// budget: loadIgnoreSet's fs.WalkDir first, then grepWalk's own. Ignore
-// discovery's skip set (dot-prefixed directories only) is always a subset of
-// grepWalk's (which also skips gitignored ones), so on any fixture built up
-// front ignore discovery always reaches an oversized directory first and
-// grepWalk's own callback guard never gets a turn — that guard exists only
-// for a directory that grows past maxGlobDirEntries in the gap between the
-// two passes. This stubs grepWalk itself to open that exact gap: the stub
-// grows the walk root only once grepWalk is invoked, which is after
-// loadIgnoreSet has already listed the same root at its original, in-budget
-// size, and only then delegates to the real fs.WalkDir. The now-oversized
-// root's ReadDir raises the entries refusal from inside grepWalk's own
-// listing, so a pass here can only mean grepNative's own callback guard — not
-// ignore discovery's — carried it out instead of swallowing it as an
-// unreadable entry.
-func TestGrepWalkCarriesTheEntriesRefusalWhenADirectoryGrowsAfterIgnoreDiscovery(t *testing.T) {
+// TestGrepWalkCarriesTheEntriesRefusalWhenADirectoryGrowsPastTheEntryBound
+// forces the concurrent-growth case that no static fixture can produce. Rule
+// discovery rides grepNative's one walk, so a directory that was in budget
+// when the environment was built but grows past maxGlobDirEntries before the
+// walk lists it raises the entries refusal from inside the walk itself. This
+// stubs grepWalk to grow the walk root just before the real fs.WalkDir runs,
+// so the now-oversized root's ReadDir raises the refusal from within
+// grepNative's own callback — a pass here can only mean the callback carried
+// it out instead of swallowing it as an unreadable entry.
+func TestGrepWalkCarriesTheEntriesRefusalWhenADirectoryGrowsPastTheEntryBound(t *testing.T) {
 	const fileCount = 3
 	root := flatEntriesFixture(t, fileCount)
 
@@ -61,7 +53,7 @@ func TestGrepWalkCarriesTheEntriesRefusalWhenADirectoryGrowsAfterIgnoreDiscovery
 	_, err := NewLocalExecutionEnvironment(root).grepNative(t.Context(), "needle", root, "", false, 100, "")
 	budgetErr, refused := errors.AsType[*globBudgetError](err)
 	if !refused {
-		t.Fatalf("grepNative over a directory that grows past the entry budget of %d between ignore discovery's pass and grepWalk's own = %v, want a *globBudgetError from grepWalk's own callback guard", budget, err)
+		t.Fatalf("grepNative over a directory that grows past the entry budget of %d before the walk lists it = %v, want a *globBudgetError carried by grepNative's own callback guard", budget, err)
 	}
 	if budgetErr.kind != budgetEntries {
 		t.Fatalf("globBudgetError.kind = %v, want budgetEntries", budgetErr.kind)
