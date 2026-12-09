@@ -911,8 +911,9 @@ struct ThreadStoreTests {
         #expect(isOpen() == false)
     }
 
-    @Test(arguments: [nil, "", "harbor.yaml"] as [String?])
-    func aColdOutlineFetchesOnlyTheDemandedBodyAndCachesItsVersion(queryAtTap: String?) async throws {
+    @Test(arguments: [(TranscriptVerbosity.tools, nil as String?), (.tools, ""), (.tools, "harbor.yaml"),
+                      (.activity, "harbor.yaml"), (.full, "harbor.yaml")])
+    func aColdOutlineFetchesOnlyTheDemandedBodyAndCachesItsVersion(preset: TranscriptVerbosity, queryAtTap: String?) async throws {
         wire.offersHistoryOutlines = true
         let path = "config/harbor.yaml"
         let body = K.item("t", 5) {
@@ -936,28 +937,31 @@ struct ThreadStoreTests {
         #expect(wire.calls(to: fetch.name).isEmpty)
         let position = try #require(body.position)
         let reader = SessionTranscript(thread: handle.store, pendingInputs: { [] }, persistence: InMemoryPersistence(), readingKey: "place")
-        reader.project(verbosity: .tools)
+        reader.project(verbosity: preset)
         let presentation = TranscriptPresentation(transcript: reader, thread: handle.store)
         defer { presentation.close() }
         await eventually { presentation.isReady }
         presentation.beginFind()
         presentation.setFindQuery(path, near: nil)
         let match = try #require(presentation.find?.selected?.id.block)
+        func isOpen() -> Bool? {
+            guard case .step(_, let isOpen) = presentation.blocks.first(where: { $0.id == match })?.content else { return nil }
+            return isOpen
+        }
         await presentation.hydrateVisible(presentation.visibleDemand(for: [match]))
         #expect(wire.calls(to: fetch.name).isEmpty)
+        presentation.setFindQuery("", near: nil)
+        #expect(isOpen() == (preset == .activity || preset == .full))
         if let queryAtTap {
             presentation.setFindQuery(queryAtTap, near: nil)
             if !queryAtTap.isEmpty { #expect(presentation.find?.selected?.id.block == match) }
         } else {
             presentation.endFind()
         }
-        func isOpen() -> Bool? {
-            guard case .step(_, let isOpen) = presentation.blocks.first(where: { $0.id == match })?.content else { return nil }
-            return isOpen
-        }
-        #expect(isOpen() == false)
+        try #require(isOpen() == false)
         presentation.toggle(match)
         #expect(isOpen() == true)
+        if let queryAtTap, !queryAtTap.isEmpty { #expect(presentation.find?.selected?.id.block == match) }
         let demand = presentation.visibleDemand(for: [match])
         if queryAtTap == nil { #expect(demand.map(\.position) == [position]) }
         await presentation.hydrateVisible(demand)

@@ -902,7 +902,7 @@ public final class TranscriptPresentation {
         let arranged = TranscriptBlock.arrange(
             rows: rows,
             opened: opened,
-            matchingFind: foldsMatchingFind(in: rows),
+            findDisclosures: disclosuresForFind(in: rows),
             verbosity: transcript.verbosity,
             dividerTurnId: showingLocatedHistory ? nil : transcript.opening?.boundary.dividerTurnId,
             pending: showingLocatedHistory ? nil : transcript.pending,
@@ -960,19 +960,22 @@ public final class TranscriptPresentation {
         }
     }
 
-    /// Only the disclosures containing the query open for Find. Clearing the
-    /// query restores the disclosures the reader opened personally.
-    private func foldsMatchingFind(in rows: [TranscriptRow]) -> Set<String> {
-        guard let find else { return [] }
+    /// Find reveals downloaded matches until the person toggles the call for this query.
+    private func disclosuresForFind(in rows: [TranscriptRow]) -> [String: Bool] {
+        guard let find else { return [:] }
         let query = find.query.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !query.isEmpty else { return [] }
-        var result = Set<String>()
+        guard !query.isEmpty else { return [:] }
+        var result: [String: Bool] = [:]
         func reveal(_ row: TranscriptRow, group: String? = nil) {
             guard TranscriptMatch.exists(for: query, in: row) else { return }
-            if let group { result.insert(group) }
-            // A matching outline stays visible, but only opening the call requests its missing result.
-            if case .activity(let activity) = row.content, activity.family != .reasoning, activity.item.bodyOmitted == true { return }
-            if !find.manuallyToggledCalls.contains(row.key) { result.insert(row.key) }
+            if let group { result[group] = true }
+            guard !find.manuallyToggledCalls.contains(row.key) else { return }
+            if case .activity(let activity) = row.content, activity.family != .reasoning, activity.item.bodyOmitted == true {
+                // An untouched outline stays folded even at a preset that opens calls by default.
+                if !opened.contains(row.key) { result[row.key] = false }
+            } else {
+                result[row.key] = true
+            }
         }
         for row in rows {
             switch row.content {
