@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"primeradiant.com/evener/agent/internal/worktree"
@@ -386,4 +387,37 @@ func TestDelegateHasResidentDescendants(t *testing.T) {
 	if !c.delegateHasResidentDescendants(parentID) {
 		t.Fatal("nested isolated delegate's resident runtime was not reported")
 	}
+}
+
+// The admission ladder unlock shares with dispose refuses malformed ids
+// before any lane state is touched, and refuses the whole operation once the
+// session is closing, naming the unlock operation in both refusals.
+func TestManageWorktreeUnlock_RefusesAtAdmission(t *testing.T) {
+	t.Parallel()
+	for name, id := range map[string]string{
+		"empty id":        "",
+		"whitespace id":   "  ",
+		"non-delegate id": "job_1",
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, err := (&Session{}).worktreeUnlock(context.Background(), id)
+			if err == nil {
+				t.Fatal("expected a refusal")
+			}
+			if !strings.Contains(err.Error(), "invalid_request: manage_worktree unlock:") {
+				t.Fatalf("refusal = %v, want unlock's invalid_request form", err)
+			}
+		})
+	}
+	t.Run("closing session", func(t *testing.T) {
+		s := &Session{}
+		s.closing = true
+		_, err := s.worktreeUnlock(context.Background(), "dlg_valid")
+		if err == nil {
+			t.Fatal("expected a refusal on a closing session")
+		}
+		if !strings.Contains(err.Error(), "session is closing") {
+			t.Fatalf("refusal = %v, want the closing refusal", err)
+		}
+	})
 }
