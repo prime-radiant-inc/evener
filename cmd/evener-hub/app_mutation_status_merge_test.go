@@ -174,3 +174,79 @@ func TestMutationStatusArchivedACPSharedIDPrefersNativeJournal(t *testing.T) {
 		t.Fatalf("shared-id receipt = %+v, want the native journal's applied reflected receipt", got)
 	}
 }
+
+// TestMutationStatusArchivedACPPartialJournalFailureResolvesCoveredIDs pins
+// that when one of the two persisted journals (acp.json or mutations/<id>.json)
+// is unreadable, hubMutationStatus still returns verified receipts when the
+// readable journal resolves every requested ID, and preserves the read error
+// whenever any requested ID remains unresolved.
+func TestMutationStatusArchivedACPPartialJournalFailureResolvesCoveredIDs(t *testing.T) {
+	t.Parallel()
+	t.Run("unreadable native journal still answers covered acp receipt", func(t *testing.T) {
+		t.Parallel()
+		cfg, id, _ := savedACPThread(t)
+		entry, ok := cfg.Past.Find(id)
+		if !ok {
+			t.Fatalf("saved ACP thread %s is not in the past index", id)
+		}
+		mutDir := filepath.Join(entry.StateDir, "mutations")
+		if err := os.MkdirAll(mutDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(mutDir, id+".json"), []byte("{corrupt"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		registry := appsource.NewRegistry()
+		registry.Add(appsource.NewLocalDaemonSource("local", func() []rendezvous.Entry { return nil }, nil))
+
+		resp, err := hubMutationStatus(t.Context(), cfg, registry, appwire.MutationStatusParams{
+			Ref:               "local:" + id,
+			ClientMutationIDs: []string{"first"},
+		})
+		if err != nil {
+			t.Fatalf("covered acp receipt with unreadable native journal failed: %v", err)
+		}
+		if len(resp.Receipts) != 1 || resp.Receipts[0].ClientMutationID != "first" {
+			t.Fatalf("receipts = %+v, want [first]", resp.Receipts)
+		}
+		if _, err := hubMutationStatus(t.Context(), cfg, registry, appwire.MutationStatusParams{
+			Ref:               "local:" + id,
+			ClientMutationIDs: []string{"first", "unresolved"},
+		}); err == nil {
+			t.Fatal("unresolved id with unreadable native journal succeeded, want read error")
+		}
+	})
+
+	t.Run("unreadable acp journal still answers covered native receipt", func(t *testing.T) {
+		t.Parallel()
+		cfg, id, _ := savedACPThread(t)
+		entry, ok := cfg.Past.Find(id)
+		if !ok {
+			t.Fatalf("saved ACP thread %s is not in the past index", id)
+		}
+		const nativeID = "cm_note_only"
+		writeReflectedHumanNoteSnapshot(t, entry.StateDir, id, nativeID, "kept note")
+		if err := os.WriteFile(filepath.Join(entry.StateDir, "sessions", id, "acp.json"), []byte("{corrupt"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		registry := appsource.NewRegistry()
+		registry.Add(appsource.NewLocalDaemonSource("local", func() []rendezvous.Entry { return nil }, nil))
+
+		resp, err := hubMutationStatus(t.Context(), cfg, registry, appwire.MutationStatusParams{
+			Ref:               "local:" + id,
+			ClientMutationIDs: []string{nativeID},
+		})
+		if err != nil {
+			t.Fatalf("covered native receipt with unreadable acp journal failed: %v", err)
+		}
+		if len(resp.Receipts) != 1 || resp.Receipts[0].ClientMutationID != nativeID {
+			t.Fatalf("receipts = %+v, want [%s]", resp.Receipts, nativeID)
+		}
+		if _, err := hubMutationStatus(t.Context(), cfg, registry, appwire.MutationStatusParams{
+			Ref:               "local:" + id,
+			ClientMutationIDs: []string{nativeID, "unresolved"},
+		}); err == nil {
+			t.Fatal("unresolved id with unreadable acp journal succeeded, want read error")
+		}
+	})
+}
