@@ -76,6 +76,9 @@ function MarketplacesPluginsBody({ host }: { host: string }) {
   // sheet's own Close, scrim, and Escape close it.
   const [selectedMarketplace, setSelectedMarketplace] = useState<string | null>(null);
   const [selectedPlugin, setSelectedPlugin] = useState<PluginDetailTarget | null>(null);
+  // The marketplace sheet's add form is open: a page-level selection like
+  // the two row selections, so it dies with the segment and its own close.
+  const [addingMarketplace, setAddingMarketplace] = useState(false);
   // The registry removal can finish after its sheet closes. Keep its
   // no-repeat marker at the page lifecycle, and tie
   // it to the host that owns the catalog AND the client that owns the
@@ -143,7 +146,18 @@ function MarketplacesPluginsBody({ host }: { host: string }) {
     setActiveSegment(segment);
     setSelectedMarketplace(null);
     setSelectedPlugin(null);
+    setAddingMarketplace(false);
   }
+
+  // The Add control opens the marketplace sheet's own add form: one quiet
+  // control at the top of the Plugins list, instead of a form at its bottom.
+  // The add sheet belongs to the Plugins segment like every other selection
+  // there, so opening it clears both row selections.
+  const handleOpenAdd = useCallback(() => {
+    setSelectedMarketplace(null);
+    setSelectedPlugin(null);
+    setAddingMarketplace(true);
+  }, []);
 
   // A marketplace that vanishes takes any plugin sheet opened inside it too:
   // the group is the marketplace, so the page clears a selectedPlugin whose
@@ -171,7 +185,10 @@ function MarketplacesPluginsBody({ host }: { host: string }) {
   // Stable closers: both sheets' vanish-close effects list onClose in their
   // deps, so a fresh closure per list publication would refire them on every
   // store change that touched nothing they watch.
-  const closeMarketplace = useCallback(() => setSelectedMarketplace(null), []);
+  const closeMarketplace = useCallback(() => {
+    setSelectedMarketplace(null);
+    setAddingMarketplace(false);
+  }, []);
   const closePlugin = useCallback(() => setSelectedPlugin(null), []);
 
   const pluginCount = plugins?.length ?? 0;
@@ -227,6 +244,8 @@ function MarketplacesPluginsBody({ host }: { host: string }) {
             appliedRemovalNames={appliedRemovalNames}
             connectionClient={connectionClient}
             onAppliedRemoval={markAppliedRemoval}
+            adding={addingMarketplace}
+            onOpenAdd={handleOpenAdd}
           />
         ))}
     </section>

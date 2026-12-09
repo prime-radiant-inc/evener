@@ -76,7 +76,10 @@ func (s *Session) skillInventorySummary(ctx context.Context) ([]schema.SkillInve
 	}
 	history := append([]schema.Turn{}, s.history...)
 	s.mu.Unlock()
-
+	// The availability answer reads the carriers' skill content, which a stub
+	// drops, and an unread carrier would report a skill this session still holds
+	// as unavailable.
+	history = s.hydrateCapturedTurnsBestEffort(history)
 	slices.Sort(names)
 	summaries := make([]schema.SkillInventorySummary, 0, len(names))
 	var diagnostics []skill.Diagnostic
@@ -610,9 +613,8 @@ func (s *Session) consumedReloadPublicationsLocked(outcomes []schema.SkillActiva
 // skillContentInLiveHistory reports whether the live history carries the
 // complete content for identity — the retained-tail reuse check.
 func (s *Session) skillContentInLiveHistory(identity schema.SkillContentIdentity) bool {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return completeSkillContentInTurns(s.history, identity)
+	turns := s.hydrateResidentTurns(func(schema.Turn) bool { return true })
+	return completeSkillContentInTurns(turns, identity)
 }
 
 // recordSkillReloadNotification appends one typed reload notification turn to

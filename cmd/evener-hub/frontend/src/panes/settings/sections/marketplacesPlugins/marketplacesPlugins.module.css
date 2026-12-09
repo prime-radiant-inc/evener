@@ -75,18 +75,12 @@
   align-self: flex-start;
 }
 
-/* The layout inside the add form's outlined Card. */
-.addForm {
-  composes: stack3 from "../../../../styles/surface.module.css";
-}
-
-.formActions {
-  display: flex;
-  gap: var(--space-2);
-}
-
+/* The filter row: the search input and the quiet Add control that opens
+   the marketplace sheet's add form. */
 .filterRow {
   display: flex;
+  gap: var(--space-2);
+  align-items: center;
 }
 
 .treeChildren {
