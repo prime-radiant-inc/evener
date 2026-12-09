@@ -9,10 +9,25 @@ import (
 	"primeradiant.com/evener/llm"
 )
 
+// argFragment is one argument value for a delta frame: text is sent as a JSON
+// string token, while raw is sent as its own pre-encoded JSON token so a test
+// can exercise non-string wire shapes.
+type argFragment struct {
+	text string
+	raw  []byte
+}
+
+func (f argFragment) token() []byte {
+	if f.raw != nil {
+		return f.raw
+	}
+	return quoteFragmentRaw([]byte(f.text))
+}
+
 // functionCallDeltaSSE builds a stream whose function call settles from the
-// given argument fragments. Each delta frame carries one fragment as a JSON
-// string; junk is appended after the frame's object to exercise trailing bytes.
-func functionCallDeltaSSE(fragments [][]byte, junk string, partial bool) string {
+// given argument fragments. junk is appended after each frame's object to
+// exercise trailing bytes.
+func functionCallDeltaSSE(fragments []argFragment, junk string, partial bool) string {
 	field := "arguments"
 	if partial {
 		field = "partial_arguments"
@@ -23,7 +38,7 @@ func functionCallDeltaSSE(fragments [][]byte, junk string, partial bool) string 
 	for _, frag := range fragments {
 		var data strings.Builder
 		data.WriteString(`{"event_type":"step.delta","index":0,"delta":{"type":"arguments_delta","` + field + `":`)
-		data.Write(quoteFragmentRaw(frag))
+		data.Write(frag.token())
 		data.WriteString(`}}` + junk)
 		frames = append(frames, [2]string{"step.delta", data.String()})
 	}
@@ -78,7 +93,7 @@ func scatteredArguments(events []llm.StreamEvent) []byte {
 func TestInteractionsStreamArgumentFragmentsPreserveInvalidUTF8(t *testing.T) {
 	t.Parallel()
 	want := []byte(`{"path":"` + "\xff" + `file.txt"}`)
-	fragments := [][]byte{[]byte(`{"path":"` + "\xff"), []byte(`file.txt"}`)}
+	fragments := []argFragment{{text: `{"path":"` + "\xff"}, {text: `file.txt"}`}}
 	final, events, err := runInteractionsSSETest(t, functionCallDeltaSSE(fragments, "", false), "google-delta", "delta-model", false)
 	if err != nil {
 		t.Fatalf("stream error: %v", err)
@@ -104,7 +119,7 @@ func TestInteractionsStreamArgumentFragmentsTrailingJunkUseDecodedSpelling(t *te
 	// Trailing bytes make a whole-buffer re-decode impossible, so the fragment
 	// keeps the primary decode's replacement-character view.
 	want := []byte(`{"path":"` + "\uFFFD" + `file.txt"}`)
-	fragments := [][]byte{[]byte(`{"path":"` + "\xff" + `file.txt"}`)}
+	fragments := []argFragment{{text: `{"path":"` + "\xff" + `file.txt"}`}}
 	final, events, err := runInteractionsSSETest(t, functionCallDeltaSSE(fragments, " trailing", false), "google-delta", "delta-model", false)
 	if err != nil {
 		t.Fatalf("stream error: %v", err)
@@ -126,7 +141,7 @@ func TestInteractionsStreamArgumentFragmentsKeepRawObjectToken(t *testing.T) {
 	// A non-string token reaches the stream as its own bytes, so distinctive
 	// spacing in the wire token survives.
 	want := []byte("{ \"a\" : 1 }")
-	final, events, err := runInteractionsSSETest(t, functionCallDeltaSSE([][]byte{want}, "", false), "google-delta", "delta-model", false)
+	final, events, err := runInteractionsSSETest(t, functionCallDeltaSSE([]argFragment{{raw: want}}, "", false), "google-delta", "delta-model", false)
 	if err != nil {
 		t.Fatalf("stream error: %v", err)
 	}
@@ -142,7 +157,7 @@ func TestInteractionsStreamArgumentFragmentsKeepRawObjectToken(t *testing.T) {
 func TestInteractionsStreamArgumentFragmentsFallBackToPartialArguments(t *testing.T) {
 	t.Parallel()
 	want := []byte(`{"path":"a.txt"}`)
-	final, events, err := runInteractionsSSETest(t, functionCallDeltaSSE([][]byte{want}, "", true), "google-delta", "delta-model", false)
+	final, events, err := runInteractionsSSETest(t, functionCallDeltaSSE([]argFragment{{text: string(want)}}, "", true), "google-delta", "delta-model", false)
 	if err != nil {
 		t.Fatalf("stream error: %v", err)
 	}
