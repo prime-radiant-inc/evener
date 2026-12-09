@@ -34,15 +34,21 @@ type bucket struct {
 // under it). It resolves by globbing the on-disk layout — it never
 // recomputes a project ID.
 func Locate(stateBase, selector string) (Paths, error) {
-	sel, err := parseSelector(selector)
-	if err != nil {
-		return Paths{}, err
-	}
 	buckets, stateRoot, err := resolveBuckets(stateBase)
 	if err != nil {
 		return Paths{}, err
 	}
+	return locateInBuckets(buckets, stateRoot, selector)
+}
 
+// locateInBuckets resolves selector against an already-enumerated bucket set.
+// One command enumerates buckets once and reuses the result for every
+// selector it resolves.
+func locateInBuckets(buckets []bucket, stateRoot, selector string) (Paths, error) {
+	sel, err := parseSelector(selector)
+	if err != nil {
+		return Paths{}, err
+	}
 	if sel.projectID != "" {
 		return locateInBucket(buckets, stateRoot, sel)
 	}

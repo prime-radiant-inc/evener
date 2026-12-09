@@ -1553,6 +1553,24 @@ export interface HarnessActionResponse {
   operation: HarnessOperation;
 }
 
+export interface HarnessConfigOption {
+  id: string;
+  label: string;
+  category?: string;
+  currentValue?: string;
+  values?: HarnessConfigValue[];
+}
+
+export interface HarnessConfigOptionChoice {
+  configId: string;
+  value: string;
+}
+
+export interface HarnessConfigValue {
+  value: string;
+  label: string;
+}
+
 export interface HarnessDescriptor {
   id: string;
   label: string;
@@ -1564,6 +1582,12 @@ export interface HarnessDescriptor {
    * attachments. Older servers omit it, which a client reads as false.
    */
   fileInput?: boolean;
+  /**
+   * ConfigOptions lists the config selectors an ACP harness advertised for
+   * new sessions. Older servers omit it; an empty list means the harness
+   * offers no selectors and the client shows none.
+   */
+  configOptions?: HarnessConfigOption[];
 }
 
 export interface HarnessEntry {
@@ -1607,6 +1631,14 @@ export interface HarnessOperation {
    * FailureReason is disk_full, download, verification, or other for a failed install action.
    */
   failureReason?: string;
+}
+
+export interface HarnessOptionsParams {
+  harness: string;
+}
+
+export interface HarnessOptionsResponse {
+  options: HarnessConfigOption[];
 }
 
 export interface HarnessRecipe {
@@ -6137,6 +6169,11 @@ export interface ThreadStartParams {
    */
   manager?: boolean;
   /**
+   * ConfigOptions carries the harness config option values the client chose
+   * for an ACP harness launch. Empty for native Evener launches.
+   */
+  configOptions?: HarnessConfigOptionChoice[];
+  /**
    * Optional caller-generated idempotency key (1 to 128 UTF-8 bytes, no
    * surrounding whitespace or ASCII control bytes). Empty runs keyless.
    */
@@ -6832,6 +6869,7 @@ export const METHOD_NAMES = [
   "evener/harnesses/list",
   "evener/harness/list",
   "evener/harness/action",
+  "evener/harness/options",
   "evener/upgrade",
   "evener/update/check",
   "evener/update/apply",
@@ -6938,6 +6976,7 @@ export const HOST_REQUEST_METHODS = [
   "evener/git/head",
   "evener/harness/action",
   "evener/harness/list",
+  "evener/harness/options",
   "evener/harnesses/list",
   "evener/instance/create",
   "evener/instance/edit",
@@ -7535,6 +7574,7 @@ export interface MethodTypes {
   "evener/harnesses/list": { params: HarnessListParams; result: HarnessListResponse };
   "evener/harness/list": { params: EmptyParams; result: HarnessInventoryResponse };
   "evener/harness/action": { params: HarnessActionParams; result: HarnessActionResponse };
+  "evener/harness/options": { params: HarnessOptionsParams; result: HarnessOptionsResponse };
   "evener/upgrade": { params: UpgradeParams; result: UpgradeResponse };
   "evener/update/check": { params: UpdateCheckParams; result: UpdateCheckResponse };
   "evener/update/apply": { params: UpdateApplyParams; result: UpdateApplyResponse };

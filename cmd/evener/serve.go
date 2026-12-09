@@ -411,6 +411,8 @@ func runServeWithDeps(args []string, deps serveDeps) error {
 	fs := deps.newFlagSet("serve", flag.ExitOnError)
 	lf := registerLaunchFlags(fs)
 	acpHarness := fs.String("acp-harness", "", "start an installed ACP harness by host profile ID")
+	var acpConfigOptions cmdutil.StringSliceFlag
+	fs.Var(&acpConfigOptions, "acp-config-option", "initial ACP harness config option, as <option id>=<value> (repeatable)")
 	addr := fs.String("addr", "127.0.0.1:9131", "listen address")
 	runDirFlag := fs.String("run-dir", "", "override rendezvous run directory")
 	appReplaySize := fs.Int("app-replay-size", 0, "AppWire notification replay ring size (default 1000)")
@@ -538,7 +540,7 @@ func runServeWithDeps(args []string, deps serveDeps) error {
 		if resuming {
 			wd = resumedMeta.EnvInfo.WorkingDir
 		}
-		return serveACP(ctx, cancel, deps, *acpHarness, resumedMeta.ID, wd, sd, runDir, *addr, *appReplaySize)
+		return serveACP(ctx, cancel, deps, *acpHarness, resumedMeta.ID, wd, sd, runDir, *addr, *appReplaySize, acpConfigOptions)
 	}
 	resolvePlugins := deps.resolvePlugins
 	if resolvePlugins == nil {

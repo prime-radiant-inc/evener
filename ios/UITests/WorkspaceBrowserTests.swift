@@ -4,6 +4,7 @@ final class WorkspaceBrowserTests: EvenerUITestCase {
     func testWorkingDirectoryInSessionDetailsOpensHiddenFileAndReturns() {
         launch("-demo", "idle", "-session", "working")
         tap("conversation.overview")
+        tap("conversation.overview.details")
         tap("overview.directory.about")
         tap("overview.about.directory")
         waitFor("files.folder.docs")

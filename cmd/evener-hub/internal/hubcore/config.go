@@ -314,6 +314,7 @@ type Spawner interface {
 // SpawnRequest carries the per-spawn knobs passed directly from the caller.
 type SpawnRequest struct {
 	ACPHarness    string
+	ConfigOptions []appwire.HarnessConfigOptionChoice // initial ACP harness config option values, forwarded to the child serve process
 	Project       identifier.Project
 	Resolved      launchconfig.Resolved
 	WorkingDir    string

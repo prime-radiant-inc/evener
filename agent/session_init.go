@@ -1491,7 +1491,29 @@ func RestoreSessionFromMetaWithConfig(client *llm.Client, profile *provider.Prof
 	// (the once-gate resets on load) and leave a stale terminal status chip (/par #2).
 	if meta.Goal != nil && meta.Goal.Status == string(goal.StatusActive) {
 		g := meta.Goal
-		s.getOrCreateGoalStore().Restore(g.Objective, g.Status, g.StopReason, g.Iterations, g.NoProgressStreak, g.MadeProgressOnce, g.CreatedAt, g.UpdatedAt)
+		var intervention *goal.StallIntervention
+		if g.StallIntervention != nil {
+			intervention = &goal.StallIntervention{
+				Evidence:      g.StallIntervention.Evidence,
+				NextStep:      g.StallIntervention.NextStep,
+				ImpedimentKey: g.StallIntervention.ImpedimentKey,
+				IterationAt:   g.StallIntervention.IterationAt,
+				Count:         g.StallIntervention.Count,
+			}
+		}
+		s.getOrCreateGoalStore().RestoreState(goal.PersistedState{
+			Objective:         g.Objective,
+			Status:            g.Status,
+			StopReason:        g.StopReason,
+			Iterations:        g.Iterations,
+			NoProgressStreak:  g.NoProgressStreak,
+			TurnsSinceEval:    g.TurnsSinceEval,
+			EvalDue:           g.EvalDue,
+			EvalLoopDetected:  g.EvalLoopDetected,
+			StallIntervention: intervention,
+			CreatedAt:         g.CreatedAt,
+			UpdatedAt:         g.UpdatedAt,
+		})
 	}
 	s.pinnedNoteText = meta.PinnedNote
 	// Legacy values predate the write-path control strip: a note or URL label

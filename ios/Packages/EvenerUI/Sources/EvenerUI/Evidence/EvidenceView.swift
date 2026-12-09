@@ -235,7 +235,7 @@ private struct EvidenceHeader: View {
             return (.working, Text("Running", comment: "Evidence state: the tool call has not finished."))
         }
         if case .command(let command) = evidence {
-            if command.output.timedOut {
+            if command.output.stoppedOnTimeout {
                 return (.failed, Text("Timed out", comment: "Evidence state: the command ran out of time."))
             }
             if let code = command.exitCode, code != 0 {
@@ -267,7 +267,7 @@ private struct EvidenceHeader: View {
             break
         }
         if case .command(let command) = evidence, activity.state != .running,
-           let code = command.exitCode, code == 0 || command.output.timedOut {
+           let code = command.exitCode, code == 0 || command.output.stoppedOnTimeout {
             facts.append(String(localized: "Exit \(code)", comment: "Evidence fact: a shell command's exit code."))
         }
         if let duration = activity.duration, duration >= 0 {

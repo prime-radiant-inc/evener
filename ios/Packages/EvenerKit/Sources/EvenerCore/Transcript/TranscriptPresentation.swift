@@ -13,6 +13,8 @@ public struct TranscriptFind: Hashable, Sendable {
     public var matches: [String] { results.map(\.id.block) }
     /// The match the person is on, as an index into `matches`.
     public var current: Int?
+    /// These calls follow the reader's choice instead of this query's automatic reveal.
+    fileprivate var manuallyToggledCalls: Set<String> = []
 
     /// The block the person is on.
     public var currentBlockID: String? {
@@ -98,7 +100,6 @@ public final class TranscriptPresentation {
     @ObservationIgnored private let transcript: SessionTranscript
     @ObservationIgnored private let thread: ThreadStore
     @ObservationIgnored private var replies: [String: Reply] = [:]
-    @ObservationIgnored private var summaries: [String: (steps: [TranscriptRow], summary: RunSummary)] = [:]
     /// Disclosures the person toggled away from the preset's default.
     @ObservationIgnored private var opened: Set<String> = []
     public private(set) var arrangedVerbosity: TranscriptVerbosity?
@@ -141,6 +142,7 @@ public final class TranscriptPresentation {
     }
     private var viewportBodies: [String: BodyDemand] = [:]
     public func visibleDemand(for blockIDs: [String]) -> [BodyDemand] {
+        // Typing in Find can reveal an outline match. It searches downloaded text only.
         guard !showingLocatedHistory, find == nil, thread.canReadBodies else { return [] }
         return blockIDs.compactMap { viewportBodies[$0] }
     }
@@ -149,11 +151,54 @@ public final class TranscriptPresentation {
         try? await thread.hydrateBodies(at: demand.map(\.position))
     }
 
-    /// Opens what the block folds, or folds it again: a long run, a thought,
-    /// a notice that holds text.
+    /// Opens what the block folds, or folds it again: an action group, a
+    /// thought, a notice that holds text.
     public func toggle(_ blockID: String) {
-        if opened.remove(blockID) == nil { opened.insert(blockID) }
+        clearMembers(of: blockID)
+        if find != nil, let isOpen = blocks.first(where: { $0.id == blockID })?.callDetailsOpen {
+            find?.manuallyToggledCalls.insert(blockID)
+            let wantsOpen = !isOpen
+            if wantsOpen != transcript.verbosity.stepDetailsOpenByDefault { opened.insert(blockID) }
+            else { opened.remove(blockID) }
+        } else if opened.remove(blockID) == nil {
+            opened.insert(blockID)
+        }
         arrange()
+        // Opening this disclosure requests its evidence. An automatic Find match does not.
+        if find != nil, !showingLocatedHistory, thread.canReadBodies, let body = viewportBodies[blockID] {
+            Task { await hydrateVisible([body]) }
+        }
+    }
+
+    /// Collapsing a group hides its calls; reopening starts them folded. Only
+    /// the calls the group's count names are its members, so a standalone step
+    /// that follows a closed group keeps its own disclosure.
+    private func clearMembers(of blockID: String) {
+        opened = Self.openedAfterClearingMembers(of: blockID, in: blocks, opened: opened)
+    }
+
+    static func openedAfterClearingMembers(
+        of blockID: String, in blocks: [TranscriptBlock], opened: Set<String>
+    ) -> Set<String> {
+        guard let index = blocks.firstIndex(where: { $0.id == blockID }),
+              case .actionGroup(let count, true) = blocks[index].content
+        else { return opened }
+        var opened = opened
+        var cleared = 0
+        var next = index + 1
+        while next < blocks.count, cleared < count {
+            switch blocks[next].content {
+            case .step:
+                opened.remove(blocks[next].id)
+                cleared += 1
+            case .warning:
+                break
+            default:
+                return opened
+            }
+            next += 1
+        }
+        return opened
     }
 
     // MARK: Where the person is reading
@@ -756,6 +801,8 @@ public final class TranscriptPresentation {
                     case .activity, .user, .notice, .note, .failure: viewport[block.id] = body
                     default: break
                     }
+                case .step(let row, let open):
+                    if open, case .activity = row.content { viewport[block.id] = body }
                 default: break
                 }
             }
@@ -799,7 +846,6 @@ public final class TranscriptPresentation {
             _ = transcript.rows
             _ = transcript.searchRows
             _ = transcript.verbosity
-            _ = transcript.liveRunID
             _ = transcript.opening
             _ = transcript.loaded
             _ = transcript.displayInstance
@@ -855,14 +901,12 @@ public final class TranscriptPresentation {
 
         let arranged = TranscriptBlock.arrange(
             rows: rows,
-            liveRunID: showingLocatedHistory ? nil : transcript.liveRunID,
             opened: opened,
-            matchingFind: foldsMatchingFind(in: rows),
+            findDisclosures: disclosuresForFind(in: rows),
             verbosity: transcript.verbosity,
             dividerTurnId: showingLocatedHistory ? nil : transcript.opening?.boundary.dividerTurnId,
             pending: showingLocatedHistory ? nil : transcript.pending,
             warnings: showingLocatedHistory ? [] : thread.unplacedWarnings,
-            summary: { [self] in summary(of: $0) },
             reply: { [replies] in replies[$0]?.content })
         // If the preset hides the passage itself, keep the nearest surviving
         // passage. This work is only needed when the person changes presets.
@@ -904,7 +948,7 @@ public final class TranscriptPresentation {
             if case .run(let run) = row.content { shown.formUnion(run.steps.map(\.key)) }
         }
         func visible(_ row: TranscriptRow) -> Bool {
-            shown.contains(row.key) || row.searchText(isOpen: true).range(of: query, options: [.caseInsensitive, .diacriticInsensitive]) != nil
+            shown.contains(row.key) || TranscriptMatch.exists(for: query, in: row)
         }
         return all.compactMap { row in
             guard case .run(var run) = row.content else { return visible(row) ? row : nil }
@@ -916,20 +960,35 @@ public final class TranscriptPresentation {
         }
     }
 
-    /// Only folds containing the query open for Find. Clearing the query restores
-    /// the folds the reader opened personally.
-    private func foldsMatchingFind(in rows: [TranscriptRow]) -> Set<String> {
-        guard let query = find?.query.trimmingCharacters(in: .whitespacesAndNewlines), !query.isEmpty else { return [] }
-        func matches(_ row: TranscriptRow) -> Bool {
-            row.searchText(isOpen: true).range(of: query, options: [.caseInsensitive, .diacriticInsensitive]) != nil
+    /// Find reveals downloaded matches until the person toggles the call for this query.
+    private func disclosuresForFind(in rows: [TranscriptRow]) -> [String: Bool] {
+        guard let find else { return [:] }
+        let query = find.query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !query.isEmpty else { return [:] }
+        var result: [String: Bool] = [:]
+        func reveal(_ row: TranscriptRow, group: String? = nil) {
+            guard TranscriptMatch.exists(for: query, in: row) else { return }
+            if let group { result[group] = true }
+            guard !find.manuallyToggledCalls.contains(row.key) else { return }
+            if case .activity(let activity) = row.content, activity.family != .reasoning, activity.item.bodyOmitted == true {
+                // An untouched outline stays folded even at a preset that opens calls by default.
+                if !opened.contains(row.key) { result[row.key] = false }
+            } else {
+                result[row.key] = true
+            }
         }
-        var result = Set<String>()
         for row in rows {
             switch row.content {
             case .run(let run):
-                if run.steps.count > runFoldLimit && run.steps.contains(where: matches) { result.insert("fold:\(run.key)") }
+                if transcript.verbosity.arrangesActionGroups {
+                    for span in actionSpans(in: run) {
+                        for step in span.steps { reveal(step, group: span.id) }
+                    }
+                } else {
+                    for step in run.steps { reveal(step) }
+                }
             case .activity, .failure, .notice:
-                if matches(row) { result.insert(row.key) }
+                reveal(row)
             default: break
             }
         }
@@ -980,17 +1039,5 @@ public final class TranscriptPresentation {
         if !showingLocatedHistory, held.count != replies.count {
             replies = replies.filter { held.contains($0.key) }
         }
-        // A transcript holds at most a run a row; more summaries than that
-        // are runs long gone.
-        if summaries.count > rows.count { summaries.removeAll(keepingCapacity: true) }
-    }
-
-    /// A run's summary, read from its calls' arguments once and kept while
-    /// the run's calls stay the same.
-    private func summary(of run: Run) -> RunSummary {
-        if let known = summaries[run.key], known.steps == run.steps { return known.summary }
-        let summary = run.summary
-        summaries[run.key] = (run.steps, summary)
-        return summary
     }
 }

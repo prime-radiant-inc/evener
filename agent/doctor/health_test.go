@@ -17,6 +17,25 @@ import (
 	"primeradiant.com/evener/llm"
 )
 
+func TestTranscriptHealthPairsToolResultsOnce(t *testing.T) {
+	base, sid := countFixture(t)
+
+	originalPairs := pairToolResultsFor
+	pairs := 0
+	pairToolResultsFor = func(entries []transcript.Entry) map[toolCallPosition]pairedToolResult {
+		pairs++
+		return originalPairs(entries)
+	}
+	t.Cleanup(func() { pairToolResultsFor = originalPairs })
+
+	if _, err := TranscriptHealth(t.Context(), base, sid); err != nil {
+		t.Fatal(err)
+	}
+	if pairs != 1 {
+		t.Fatalf("tool-call/result pairings = %d, want 1 per health check", pairs)
+	}
+}
+
 // healthToolCall and healthToolResult build tool call/result parts with an
 // explicit, caller-chosen id — unlike transcript_test.go's toolCall/
 // toolResult (which derive a fixed "tc-"+name id), a health fixture needs
@@ -792,7 +811,7 @@ func TestTranscriptHealth_AwaitAnswerNotificationWakeNotStale(t *testing.T) {
 			healthToolCall("c-await", "communicate", `{"message":"Which region?","next":"send_and_await_answer"}`),
 		}})},
 	}
-	if got := finalEndTurnIndex(unrecorded, "communicate"); got != -1 {
+	if got := finalEndTurnIndex(unrecorded, "communicate", pairToolResults(unrecorded)); got != -1 {
 		t.Fatalf("finalEndTurnIndex(unrecorded send_and_await_answer) = %d, want -1", got)
 	}
 }
@@ -1025,11 +1044,11 @@ func acceptedBareTextEntry(t *testing.T) transcript.Entry {
 
 func TestRootBareTextFallbackFinalEndTurnIndex(t *testing.T) {
 	entries := finalReplyThenQuietEntries()
-	if got := finalEndTurnIndex(entries, "communicate"); got != 0 {
+	if got := finalEndTurnIndex(entries, "communicate", pairToolResults(entries)); got != 0 {
 		t.Errorf("final index after quiet yield = %d, want 0", got)
 	}
 	entries[0] = acceptedBareTextEntry(t)
-	if got := finalEndTurnIndex(entries, "communicate"); got != 0 {
+	if got := finalEndTurnIndex(entries, "communicate", pairToolResults(entries)); got != 0 {
 		t.Errorf("bare-text final index = %d, want 0", got)
 	}
 }

@@ -29,6 +29,30 @@ extension OverviewSection {
     }
 }
 
+/// The section choices the inspector's switcher and the conversation's
+/// session menu share, in the one order `OverviewSection` declares.
+/// `current` marks the page on show; the conversation has none.
+struct OverviewSectionMenuItems: View {
+    let current: OverviewSection?
+    let identifierPrefix: String
+    let choose: (OverviewSection) -> Void
+
+    var body: some View {
+        ForEach(OverviewSection.allCases, id: \.self) { destination in
+            Button {
+                choose(destination)
+            } label: {
+                Label {
+                    Text(destination.title)
+                } icon: {
+                    Image(systemName: destination == current ? "checkmark" : destination.symbol)
+                }
+            }
+            .accessibilityIdentifier("\(identifierPrefix).\(destination.rawValue)")
+        }
+    }
+}
+
 /// The next page stays available even when the first page had no visible
 /// rows. Each request belongs to the collection whose button was pressed.
 struct MoreActivity: View {

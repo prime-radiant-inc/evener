@@ -87,6 +87,12 @@ import Testing
         #expect(diff.lines.allSatisfy { $0.oldNumber == nil && $0.newNumber == nil })
     }
 
+    @Test func aScopedPatchUsesItsHintAsTextEvenWhenItLooksLikeLineNumbers() {
+        let diff = UnifiedDiff(parsing: "*** Begin Patch\n*** Update File: example.diff\n@@ -5,0 +6,2 @@\n+one\n+two\n*** End Patch\n")
+        #expect(shape(diff) == [.fileHeader, .fileHeader, .hunkHeader, .added, .added, .fileHeader])
+        #expect(diff.lines.allSatisfy { $0.oldNumber == nil && $0.newNumber == nil })
+    }
+
     @Test func blankLineInsideAHunkIsContext() {
         let diff = UnifiedDiff(parsing: "@@ -1,3 +1,3 @@\n a\n\n b\n")
         #expect(shape(diff) == [.hunkHeader, .context, .context, .context])

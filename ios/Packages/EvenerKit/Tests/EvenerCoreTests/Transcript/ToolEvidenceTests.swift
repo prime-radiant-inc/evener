@@ -24,9 +24,9 @@ import Testing
             return
         }
         #expect(path == "agent/tree.go")
-        #expect(stats == DiffStats(added: 4, removed: 2))
-        #expect(diff.lines.filter { $0.kind == .added }.count == 4)
-        #expect(diff.lines.filter { $0.kind == .removed }.count == 2)
+        #expect(stats == DiffStats(added: 3, removed: 1))
+        #expect(diff.lines.filter { $0.kind == .added }.count == 3)
+        #expect(diff.lines.filter { $0.kind == .removed }.count == 1)
         #expect(diff.lines.prefix(2).allSatisfy { $0.kind == .fileHeader })
     }
 
@@ -65,6 +65,8 @@ import Testing
             return
         }
         #expect(timedOut.output.timedOut)
+        #expect(timedOut.output.stillRunning)
+        #expect(!timedOut.output.stoppedOnTimeout)
     }
 
     @Test func aReadShowsTheFileContent() throws {
@@ -216,6 +218,7 @@ import Testing
         #expect(read.text == "hello")
         #expect(read.exitCode == 2)
         #expect(read.timedOut)
+        #expect(read.stoppedOnTimeout)
         // A bracket the command printed itself is output.
         let printed = shellOutput("[exit 9] in the middle\nmore output")
         #expect(printed.exitCode == nil)
@@ -269,16 +272,26 @@ import Testing
     }
 
     @Test func diffStatsSkipTheFlatDiffsHeaders() {
-        let text = editDiffText(path: "a.go", edits: [EditOperation(oldString: "x\ny", newString: "z")])
+        let text = editDiff(path: "a.go", edits: [EditOperation(oldString: "x\ny", newString: "z")]).patchText
         #expect(text == "--- a.go\n+++ a.go\n-x\n-y\n+z")
         #expect(diffStats(text) == DiffStats(added: 1, removed: 2))
-        let batch = editDiffText(
-            path: "a.go", edits: [EditOperation(oldString: "a", newString: "b"), EditOperation(oldString: "c", newString: "d")])
+        let deletion = editDiff(path: "a.go", edits: [EditOperation(oldString: "x\n", newString: "")]).patchText
+        #expect(deletion == "--- a.go\n+++ a.go\n-x")
+        #expect(diffStats(deletion) == DiffStats(added: 0, removed: 1))
+        #expect(editDiff(path: "a.go", edits: [EditOperation(oldString: "", newString: "x")]).patchText == "--- a.go\n+++ a.go\n+x")
+        let blank = editDiff(path: "a.go", edits: [EditOperation(oldString: "x\n", newString: "z\n\n")]).patchText
+        #expect(blank == "--- a.go\n+++ a.go\n-x\n+z\n+")
+        #expect(diffStats(blank) == DiffStats(added: 2, removed: 1))
+        let blankEnding = editDiff(path: "a.go", edits: [EditOperation(oldString: "\r", newString: "\r\n")])
+        #expect(DiffStats(blankEnding) == DiffStats(added: 1, removed: 1))
+        #expect(diffStats(blankEnding.patchText) == DiffStats(added: 1, removed: 1))
+        let batch = editDiff(
+            path: "a.go", edits: [EditOperation(oldString: "a", newString: "b"), EditOperation(oldString: "c", newString: "d")]).patchText
         #expect(batch.contains("@@ edit 1 @@"))
         #expect(batch.contains("@@ edit 2 @@"))
         #expect(diffStats(batch) == DiffStats(added: 2, removed: 2))
         // A removed line that looks like a header is still a removal.
-        #expect(diffStats(editDiffText(path: "a", edits: [EditOperation(oldString: "-- x", newString: "")])) == DiffStats(added: 1, removed: 1))
+        #expect(diffStats(editDiff(path: "a", edits: [EditOperation(oldString: "-- x", newString: "")]).patchText) == DiffStats(added: 0, removed: 1))
     }
 
     @Test func editOperationsReadEditsOrTheHistoricalPair() {

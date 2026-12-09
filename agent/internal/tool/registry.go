@@ -61,6 +61,69 @@ func ValidateRawArguments(arguments []byte) error {
 	return nil
 }
 
+// dispatchArguments converts the call's single parsed argument value into the
+// map dispatch handlers receive, exactly as decoding the body with
+// encoding/json would: numbers become float64 and the root is an object (or
+// nil, which dispatch treats as no arguments). ok is false when the value is
+// not an object or holds a number json.Unmarshal would refuse, so the caller
+// falls back to the tool's own decoder and keeps its diagnostic.
+//
+// The conversion rewrites the parsed tree in place. The tree belongs to this
+// dispatch: the semantic fingerprint has already read it and leaves it
+// untouched, and nothing else retains it.
+func dispatchArguments(parsed parsedArguments) (map[string]any, bool) {
+	if !parsed.ok {
+		return nil, false
+	}
+	if parsed.value == nil {
+		return map[string]any{}, true
+	}
+	args, ok := parsed.value.(map[string]any)
+	if !ok || !numbersAsFloat64(args) {
+		return nil, false
+	}
+	return args, true
+}
+
+// numbersAsFloat64 replaces every json.Number reachable from v with the float64
+// encoding/json would have produced, and reports false when a number is outside
+// the range encoding/json accepts.
+func numbersAsFloat64(v any) bool {
+	switch x := v.(type) {
+	case map[string]any:
+		for key, value := range x {
+			converted, ok := numbersAsFloat64Value(value)
+			if !ok {
+				return false
+			}
+			x[key] = converted
+		}
+	case []any:
+		for i, value := range x {
+			converted, ok := numbersAsFloat64Value(value)
+			if !ok {
+				return false
+			}
+			x[i] = converted
+		}
+	}
+	return true
+}
+
+// numbersAsFloat64Value returns the value encoding/json would have placed at
+// one position: a number becomes its float64, and a nested container is
+// converted in place and returned unchanged.
+func numbersAsFloat64Value(v any) (any, bool) {
+	if number, ok := v.(json.Number); ok {
+		f, err := number.Float64()
+		if err != nil {
+			return nil, false
+		}
+		return f, true
+	}
+	return v, numbersAsFloat64(v)
+}
+
 // ctxIntentKey is the context key carrying a tool call's `intent` argument
 // past the registry's strip point (see ExecuteCall): handlers that want it —
 // the shell tool, stamping it onto the job record — read it with IntentFromContext.
@@ -635,6 +698,20 @@ type Registry struct {
 	// One registry per session, so the ledger is per-session; it carries its
 	// own mutex and is never guarded by r.mu.
 	breaker *failureLedger
+
+	// argumentParseObserver is a test observation seam: when non-nil it runs
+	// once per argument-body parse, so a test can prove dispatch parses a
+	// call's arguments once. Nil in production.
+	argumentParseObserver func()
+}
+
+// parseArguments decodes one argument body through the observation seam.
+func (r *Registry) parseArguments(raw []byte) parsedArguments {
+	parsed := parseArguments(raw)
+	if r.argumentParseObserver != nil {
+		r.argumentParseObserver()
+	}
+	return parsed
 }
 
 // NewRegistry returns an empty Registry ready for tool registration.
@@ -917,7 +994,10 @@ func (r *Registry) executeCall(ctx context.Context, env execenv.ExecutionEnviron
 	// applies below; an unknown tool's zero RegisteredTool has none, so it is
 	// still judged on its raw arguments.
 	replayed := []byte(call.WireArguments())
-	key := newDispatchKey(name, replayed, t.NormalizeArgs)
+	// Parse the body once: the semantic ledger key and the handler's argument
+	// map both read this decode, rather than paying a second parse per call.
+	parsed := r.parseArguments(replayed)
+	key := newDispatchKey(name, replayed, parsed, t.NormalizeArgs)
 	if judged {
 		if !t.ReadOnly {
 			if failStreak, _, snippets := r.breaker.check(key); failStreak >= breakerThreshold {
@@ -946,7 +1026,12 @@ func (r *Registry) executeCall(ctx context.Context, env execenv.ExecutionEnviron
 	}
 
 	var args map[string]any
-	if len(call.Arguments) > 0 {
+	if t.UnmarshalArgs == nil {
+		if decoded, ok := dispatchArguments(parsed); ok {
+			args = decoded
+		}
+	}
+	if args == nil && len(call.Arguments) > 0 {
 		if err := t.UnmarshalArguments(call.Arguments, &args); err != nil {
 			msg := fmt.Sprintf("invalid tool arguments JSON: %v", err)
 			return validationRejectedResult(name, callID, msg, t.Limit)

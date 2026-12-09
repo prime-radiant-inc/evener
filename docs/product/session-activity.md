@@ -996,9 +996,10 @@ for these shared ownership contracts.
 
 ## Swift iPhone session details
 
-In the Swift iPhone client, every transcript has a Session details button,
+In the Swift iPhone client, every transcript has a Session details menu,
 including a read-only delegate opened from a transcript card or the Agents list.
-It opens details for the session being read. Tasks puts current steps first,
+Choose a section to open it for the session being read, or choose Session details
+for the directory, which includes Files. Tasks puts current steps first,
 followed by remaining steps and a collapsed finished group. Each group keeps
 the agent's plan order. A task link opens the exact task; returning to its list
 reveals the linked row. Agents covers the selected session's delegate subtree.
@@ -1026,7 +1027,7 @@ Send stays above the composer. Where the device draws a vertical rail, as
 the Duo cover and open poses do, the control lives in the rail with the
 conversation's other toolbar actions. The Board keeps recent conversations
 and New session; the system chevron and edge swipe return there. Session
-settings sits in the toolbar beside Session details and Find, and offers
+settings sits in the toolbar beside the Session details menu and Find, and offers
 Archive for an eligible stopped top-level session, including a fork
 continuation. Delegate identity comes from the thread type or the matching
 activity record. Settings holds the iPhone's transcript verbosity and the hub

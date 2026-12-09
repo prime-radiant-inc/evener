@@ -59,6 +59,22 @@ class EvenerUITestCase: XCTestCase {
         app.launch()
     }
 
+    /// Scrolls back to a recorded call and opens its inline details. Keep the
+    /// stable call identifier so later queries cannot pick a sibling's link.
+    func revealRecordedCall(_ tool: String, file: StaticString = #filePath, line: UInt = #line) -> XCUIElement {
+        let transcript = waitFor("transcript", file: file, line: line)
+        let candidate = first("transcript.call.\(tool).")
+        let title = candidate.buttons["transcript.step"].firstMatch
+        for _ in 0..<18 where !title.isHittable { transcript.swipeDown() }
+        let call = element(waitFor(candidate, file: file, line: line).identifier)
+        let details = first("transcript.step.evidence", in: call)
+        if !details.exists {
+            waitFor(call.buttons["transcript.step"].firstMatch, file: file, line: line).tap()
+        }
+        waitFor(details, file: file, line: line)
+        return call
+    }
+
     // MARK: Finding
 
     /// The element with exactly this accessibility identifier, whatever kind

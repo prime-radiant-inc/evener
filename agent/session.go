@@ -909,6 +909,11 @@ type Session struct {
 	// carry the hook's text, not the communicated reply it vetoed. Cleared at the
 	// start of every turn. Guarded by mu.
 	stopHookReplacedReply bool
+	// batchHookStoppedTurn records that a PostToolBatch exit 2 or
+	// PostToolUse/PostToolUseFailure continue:false stopped this turn's round
+	// loop so the drain stops auto-re-arming a goal behind the hook veto.
+	// Cleared at the start of every turn. Guarded by mu.
+	batchHookStoppedTurn bool
 	// dispatchedToolArgs holds each call's arguments as they were dispatched,
 	// after the repair step and any PreToolUse updatedInput. PostToolBatch
 	// renders these, so a hook sees the arguments the tool actually ran with
@@ -1351,15 +1356,30 @@ type Session struct {
 	// session running a model no event ever named. Lock order: acquired
 	// before s.mu, never the other way.
 	modelSwitchPublishMu sync.Mutex
-	// goalDependentsHeld records that the goal gate just held its continuation
-	// because wake-pending dependents (running delegates or non-detached
-	// background jobs) guarantee a future wake: the no-progress fold was
-	// skipped, so the idle-settle must not immediately re-kick the same goal
-	// past the same wait. Set at the gate, consumed (read-and-cleared) by
+	// goalDependentsHeld records that the just-finished turn held its goal
+	// continuation because wake-pending dependents (running delegates or
+	// supervised background jobs) guarantee a future wake, so settleGoalOnIdle
+	// must not immediately re-kick the same goal past the same wait. Set by the
+	// goal gate or quiet-yield hold, consumed (read-and-cleared) by
 	// settleGoalOnIdle — which recomputes the predicate so a stale hold whose
-	// dependents already drained still kicks — and cleared by SetGoal/ClearGoal
-	// (a retarget voids a pending hold). Guarded by s.mu.
+	// dependents already drained still kicks — and cleared once a real
+	// subsequent turn is admitted or by SetGoal/ClearGoal. Guarded by s.mu.
 	goalDependentsHeld bool
+	// goalParkedOnDependents records that settleGoalOnIdle left the active goal
+	// parked waiting on wake-pending dependents. Unlike goalDependentsHeld, it
+	// survives redundant no-op notification wakes that admit no turn and clears
+	// once a real turn is admitted, dependents drain at settle, or SetGoal /
+	// ClearGoal runs. goalHoldEpoch orders its sync into jobManager outside s.mu.
+	// Guarded by s.mu.
+	goalParkedOnDependents bool
+	goalHoldEpoch          uint64
+	// contGoalIdentity, contLoopBefore/Tracked, and contStoodDown carry
+	// per-continuation turn state from admission to armGoalContinuation.
+	// Guarded by s.mu.
+	contGoalIdentity goalIdentity
+	contLoopBefore   int
+	contLoopTracked  bool
+	contStoodDown    bool
 	// kickFunc, when set via SetKickFunc, lets an idle SetGoal start the goal
 	// loop immediately by feeding the first continuation prompt back into the
 	// serve loop's input channel. It is a callback because the agent module must
@@ -1390,10 +1410,11 @@ type Session struct {
 	// when SetHumanNote commits, and when a projection marks the store as ever
 	// projected. The live fields above remain the staging store for mutators;
 	// this pointer is the readers' view. The value is never mutated in place.
-	notesCommitted      atomic.Pointer[committedNotesState]
-	pendingInstructions string // transient compaction_instructions copy for the round-tail trigger; the persisted forced operation is the durable owner
-	forceRequested      bool   // a compaction is requested for this round tail (transient trigger; re-armed from a persisted forced operation at resume)
-	nudgedSinceCompact  bool   // warning-nudge latch; reset on any compaction
+	notesCommitted                    atomic.Pointer[committedNotesState]
+	pendingInstructions               string // transient compaction_instructions copy for the round-tail trigger; the persisted forced operation is the durable owner
+	forceRequested                    bool   // a compaction is requested for this round tail (transient trigger; re-armed from a persisted forced operation at resume)
+	nudgedSinceCompact                bool   // warning-nudge latch; reset on any compaction
+	earlyCompactDisclosedSinceCompact bool   // early gentle compact-disclosure latch; reset on any compaction
 
 	// elicitNoteFn overrides the note-elicitation call (tests inject a stub); nil
 	// uses contextMgr.ElicitNote (Variant B of the forced-note mechanism — see
@@ -2197,29 +2218,37 @@ func (s *Session) ReportedModelRef() (model, provider string) {
 }
 
 // ReasoningEffort returns the session's current reasoning-effort configuration
-// (already normalized by SetReasoningEffort; empty means unset/default).
+// (already normalized by SetReasoningEffort; empty means unset/default). The
+// setting is written only at a turn boundary, so this is a pure read under
+// the read lock: concurrent readers proceed in parallel instead of
+// serializing on the write lock.
 func (s *Session) ReasoningEffort() string {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	s.mu.RLock()
+	defer s.mu.RUnlock()
 	return s.cfg.ReasoningEffort
 }
 
-// currentProfile returns the active profile under s.mu so reads never race
-// SetModel's swap (s.profile is reassigned under s.mu). Callers that already
-// hold s.mu must read s.profile directly instead of calling this.
+// currentProfile returns the active profile. The profile pointer is swapped
+// only by a writer (SetModel's admission path), so this is a pure read:
+// the read lock admits the concurrent readers the streaming and relay paths
+// take per tool-call event without serializing them against each other.
+// Callers that already hold s.mu must read s.profile directly instead of
+// calling this — s.mu is not reentrant, under either lock mode.
 func (s *Session) currentProfile() *provider.Profile {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	s.mu.RLock()
+	defer s.mu.RUnlock()
 	return s.profile
 }
 
-// currentEnv returns the active execution environment under s.mu so reads
-// never race a future env swap (a locked swap helper reassigns s.env under
-// s.mu). Callers that already hold s.mu must read s.env directly instead of
-// calling this — s.mu is not reentrant.
+// currentEnv returns the active execution environment. Only a writer (a
+// locked swap helper) reassigns s.env, so this is a pure read under the read
+// lock: concurrent readers — every env-consulting tool call — proceed in
+// parallel instead of serializing on the write lock. Callers that already
+// hold s.mu must read s.env directly instead of calling this — s.mu is not
+// reentrant, under either lock mode.
 func (s *Session) currentEnv() execenv.ExecutionEnvironment {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	s.mu.RLock()
+	defer s.mu.RUnlock()
 	return s.env
 }
 

@@ -99,6 +99,7 @@ func hubThreadStart(ctx context.Context, cfg hubcore.WebConfig, sources *appsour
 func spawnRequestForPlan(cfg hubcore.WebConfig, params appwire.ThreadStartParams, plan localSpawnPlan) hubcore.SpawnRequest {
 	return hubcore.SpawnRequest{
 		ACPHarness:    plan.acpHarness,
+		ConfigOptions: plan.configOptions,
 		Project:       plan.resolved.Project,
 		Resolved:      plan.resolved,
 		WorkingDir:    plan.workingDir,
@@ -589,10 +590,11 @@ func sourceFileInputSupported(source appsource.Source) bool {
 // localSpawnPlan is what a local thread/start spawns with, once every check
 // before the spawn has passed.
 type localSpawnPlan struct {
-	acpHarness string
-	workingDir string
-	resolved   launchconfig.Resolved
-	modelRef   cmdutil.ModelRef
+	acpHarness    string
+	workingDir    string
+	resolved      launchconfig.Resolved
+	modelRef      cmdutil.ModelRef
+	configOptions []appwire.HarnessConfigOptionChoice
 }
 
 // admitACPLaunch reads launch layers only to detect isolation the owner cannot
@@ -619,6 +621,23 @@ func admitACPLaunch(cfg hubcore.WebConfig, workingDir string) (identifier.Projec
 	return resolved.Project, nil
 }
 
+// validateHarnessConfigOptions normalizes the client's chosen config option
+// values. The harness ignores choices it does not recognize; the hub only
+// rejects structurally empty entries that could never name a value.
+func validateHarnessConfigOptions(choices []appwire.HarnessConfigOptionChoice) ([]appwire.HarnessConfigOptionChoice, error) {
+	if len(choices) == 0 {
+		return nil, nil
+	}
+	out := make([]appwire.HarnessConfigOptionChoice, 0, len(choices))
+	for _, choice := range choices {
+		if strings.TrimSpace(choice.ConfigID) == "" || strings.TrimSpace(choice.Value) == "" {
+			return nil, appwire.InvalidParams("config options need an option id and a value")
+		}
+		out = append(out, appwire.HarnessConfigOptionChoice{ConfigID: strings.TrimSpace(choice.ConfigID), Value: strings.TrimSpace(choice.Value)})
+	}
+	return out, nil
+}
+
 // prepareLocalSpawn runs every check a local thread/start makes before it
 // spawns: the working directory, the launch config, the model and plugins, and
 // a caller still waiting. Everything it refuses, it refuses before any session
@@ -642,6 +661,10 @@ func prepareLocalSpawn(ctx context.Context, cfg hubcore.WebConfig, params appwir
 		if params.Model != "" || params.ModelProvider != "" || params.Profile != "" || params.ReasoningEffort != "" || params.NonInteractive != nil || params.Manager || (params.LaunchOverrides != nil && !reflect.ValueOf(*params.LaunchOverrides).IsZero()) {
 			return localSpawnPlan{}, appwire.InvalidParams("ACP harnesses do not accept native launch options")
 		}
+		configOptions, err := validateHarnessConfigOptions(params.ConfigOptions)
+		if err != nil {
+			return localSpawnPlan{}, err
+		}
 		if _, err := lookupACPProfile(id); err != nil {
 			return localSpawnPlan{}, appwire.Unavailable(err.Error())
 		}
@@ -652,7 +675,10 @@ func prepareLocalSpawn(ctx context.Context, cfg hubcore.WebConfig, params appwir
 		if err := ctx.Err(); err != nil {
 			return localSpawnPlan{}, launchRefusal(err)
 		}
-		return localSpawnPlan{acpHarness: id, workingDir: workingDir, resolved: launchconfig.Resolved{Project: project}}, nil
+		return localSpawnPlan{acpHarness: id, workingDir: workingDir, resolved: launchconfig.Resolved{Project: project}, configOptions: configOptions}, nil
+	}
+	if len(params.ConfigOptions) > 0 {
+		return localSpawnPlan{}, appwire.InvalidParams("config options belong to an ACP harness launch")
 	}
 	var overrides launchconfig.Layer
 	if params.LaunchOverrides != nil {

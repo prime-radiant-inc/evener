@@ -273,7 +273,7 @@ func saveTranscriptDisplaySnapshotFS(fs afero.Fs, stateRoot string, state transc
 	if stateRoot == "" {
 		return true, nil
 	}
-	return writeStateFileAtomic(fs, transcriptDisplayStatePath(stateRoot), "transcript display", data, faults.BeforeRename, faults.AfterRename)
+	return writeStateFileAtomic(fs, transcriptDisplayStatePath(stateRoot), stateRoot, "transcript display", data, faults.BeforeRename, faults.AfterRename)
 }
 
 func validateTranscriptDisplaySnapshot(state transcriptDisplaySnapshot) error {

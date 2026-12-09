@@ -37,20 +37,13 @@ func EncodeCursor(identity CursorIdentity, before appwire.ThreadItemPosition) (s
 	if !validIdentity(identity) {
 		return "", appwire.TranscriptItemCursorStale()
 	}
-	raw, err := json.Marshal(transcriptItemCursorV1{
+	return EncodeCursorEnvelope("", transcriptItemCursorV1{
 		Version:           CursorVersion,
 		ThreadRef:         identity.ThreadRef,
 		Incarnation:       identity.Incarnation,
 		ProjectionVersion: identity.ProjectionVersion,
 		Before:            before,
 	})
-	if err != nil {
-		return "", appwire.TranscriptItemCursorStale()
-	}
-	if base64.RawURLEncoding.EncodedLen(len(raw)) > maxCursorEncodedBytes {
-		return "", appwire.TranscriptItemCursorStale()
-	}
-	return base64.RawURLEncoding.EncodeToString(raw), nil
 }
 
 // DecodeCursor validates the cursor's complete identity fence. The caller
@@ -91,23 +84,50 @@ func RebaseCursor(encoded string, before appwire.ThreadItemPosition) (string, er
 	}, before)
 }
 
-func decodeCursor(encoded string) (transcriptItemCursorV1, error) {
-	if encoded == "" || len(encoded) > maxCursorEncodedBytes {
-		return transcriptItemCursorV1{}, appwire.TranscriptItemCursorStale()
+// EncodeCursorEnvelope wraps value in the opaque cursor envelope: an
+// optional kind prefix plus unpadded base64url over its JSON form, capped at
+// maxCursorEncodedBytes. A value the envelope cannot round-trip is never
+// minted; every failure is the stale-cursor error.
+func EncodeCursorEnvelope(prefix string, value any) (string, error) {
+	raw, err := json.Marshal(value)
+	if err != nil {
+		return "", appwire.TranscriptItemCursorStale()
 	}
-	raw, err := base64.RawURLEncoding.DecodeString(encoded)
+	if base64.RawURLEncoding.EncodedLen(len(raw)) > maxCursorEncodedBytes {
+		return "", appwire.TranscriptItemCursorStale()
+	}
+	return prefix + base64.RawURLEncoding.EncodeToString(raw), nil
+}
+
+// DecodeCursorEnvelope reverses EncodeCursorEnvelope for one cursor kind.
+// It rejects cursors that are empty, oversized, unprefixed, malformed
+// base64, invalid UTF-8 on the wire, non-strict JSON (unknown fields), or
+// carrying trailing values, always with the stale-cursor error; the caller
+// keeps its own kind's field validation.
+func DecodeCursorEnvelope(prefix, encoded string, into any) error {
+	if encoded == "" || len(encoded) > maxCursorEncodedBytes || !strings.HasPrefix(encoded, prefix) {
+		return appwire.TranscriptItemCursorStale()
+	}
+	raw, err := base64.RawURLEncoding.DecodeString(encoded[len(prefix):])
 	if err != nil || !utf8.Valid(raw) {
-		return transcriptItemCursorV1{}, appwire.TranscriptItemCursorStale()
+		return appwire.TranscriptItemCursorStale()
 	}
-	var cursor transcriptItemCursorV1
 	decoder := json.NewDecoder(bytes.NewReader(raw))
 	decoder.DisallowUnknownFields()
-	if err := decoder.Decode(&cursor); err != nil {
-		return transcriptItemCursorV1{}, appwire.TranscriptItemCursorStale()
+	if err := decoder.Decode(into); err != nil {
+		return appwire.TranscriptItemCursorStale()
 	}
 	var extra any
 	if err := decoder.Decode(&extra); err != io.EOF {
-		return transcriptItemCursorV1{}, appwire.TranscriptItemCursorStale()
+		return appwire.TranscriptItemCursorStale()
+	}
+	return nil
+}
+
+func decodeCursor(encoded string) (transcriptItemCursorV1, error) {
+	var cursor transcriptItemCursorV1
+	if err := DecodeCursorEnvelope("", encoded, &cursor); err != nil {
+		return transcriptItemCursorV1{}, err
 	}
 	if cursor.Version != CursorVersion || !validIdentity(CursorIdentity{
 		ThreadRef:         cursor.ThreadRef,

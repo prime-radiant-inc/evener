@@ -1187,14 +1187,20 @@ func readMarkdownPage(ctx context.Context, path, root, ref string, meta schema.S
 	var data transcriptData
 	var err error
 	if expandTurn == nil {
-		data, err = readTranscriptFull(ctx, path, root)
+		// The range read decodes only the entries this render's window shows.
+		// An expansion retains every line, so it keeps the whole-file read.
+		data, err = readTranscriptPublicRange(ctx, path, root, func(total int) (int, int) {
+			return parseRange(rangeArg, total)
+		})
 	} else {
 		data, err = readTranscriptFullWithEntryLines(ctx, path, root)
 	}
 	if err != nil {
 		return nil, err
 	}
-	data = publicTranscriptData(data)
+	if expandTurn != nil {
+		data = publicTranscriptData(data)
+	}
 
 	// Try the strict parser; on a malformed spec, fall back to the default and
 	// record a warning. parseRangeErr never errors on "".
@@ -1222,30 +1228,34 @@ func readMarkdownPage(ctx context.Context, path, root, ref string, meta schema.S
 	}
 
 	renderOpt := renderOpts{meta: meta, fullResultFor: expandTurn}
+	var boundedExpansion bool
 	if expandTurn != nil {
 		renderOpt.fullResultFor = &expansionFirst
 		exact, err = transcriptExpansionJSONL(data, *expandTurn)
 		if err != nil {
 			return nil, err
 		}
-	}
-	content, rmeta := renderTranscript(data.Header, data.Entries, effectiveRange, renderOpt)
-	var expansion *transcriptTurnExpansion
-	var continuation *transcriptTurnContinuation
-	if expandTurn != nil {
 		if maxBytes == 0 {
 			maxBytes = defaultExpansionBytes
 		}
 		if offsetBytes > len(exact) {
 			return nil, fmt.Errorf("invalid_request: offset_bytes %d exceeds expanded turn length %d", offsetBytes, len(exact))
 		}
-		if offsetBytes > 0 || len(exact) > maxBytes {
-			boundedOpt := renderOpts{meta: meta}
-			boundedOpt.fullResultFor = &expansionFirst
-			boundedOpt.headTailEvidenceFor = &expansionFirst
-			content, rmeta = renderTranscript(data.Header, data.Entries, effectiveRange, boundedOpt)
-			rmeta.Truncated = true
+		// A page-wise expansion serves the expanded turn as head/tail evidence
+		// rather than its full body. Deciding here, before the render, keeps the
+		// page-wise shape to one render of the transcript.
+		boundedExpansion = offsetBytes > 0 || len(exact) > maxBytes
+		if boundedExpansion {
+			renderOpt.headTailEvidenceFor = &expansionFirst
 		}
+	}
+	content, rmeta := renderTranscriptForRead(data.Header, data.Entries, effectiveRange, renderOpt)
+	if boundedExpansion {
+		rmeta.Truncated = true
+	}
+	var expansion *transcriptTurnExpansion
+	var continuation *transcriptTurnContinuation
+	if expandTurn != nil {
 		end := min(offsetBytes+maxBytes, len(exact))
 		chunk := exact[offsetBytes:end]
 		expansion = &transcriptTurnExpansion{
@@ -1521,11 +1531,18 @@ const formatOutline = "outline"
 // range applied) so the model is never silently wrong. Valid ranges produce the
 // filtered outline with absolute turn numbers.
 func readOutline(ctx context.Context, path, root, ref, rangeArg string) (any, error) {
-	data, err := readTranscriptFull(ctx, path, root)
+	data, err := readTranscriptPublicOutlineRange(ctx, path, root, func(total int) (int, int) {
+		if rangeArg == "" {
+			return 0, total - 1
+		}
+		if start, end, err := parseRangeErr(rangeArg, total); err == nil {
+			return start, end
+		}
+		return 0, total - 1
+	})
 	if err != nil {
 		return nil, err
 	}
-	data = publicTranscriptData(data)
 
 	n := len(data.Entries)
 	start, end := 0, n-1
@@ -1555,6 +1572,16 @@ const formatJSONL = "jsonl"
 
 var readRawLinesForRange = rawLinesForRange
 
+// countPublicTranscriptEntries reports how many public entries a transcript
+// holds. It is a seam so a test can prove the scan's count agrees with a full
+// decode of every line.
+var countPublicTranscriptEntries = countPublicTranscriptEntriesSkim
+
+// renderTranscriptForRead is the read path's renderer, held as a variable so a
+// test can count how many times one transcript read renders the entries.
+// Production always uses renderTranscript.
+var renderTranscriptForRead = renderTranscript
+
 // readRawEnvelope is the wire shape for bounded semantic transcript-v2 NDJSON.
 type readRawEnvelope struct {
 	TranscriptRef string      `json:"transcript_ref,omitempty"`
@@ -1577,20 +1604,19 @@ type readRawMeta struct {
 // malformed range falls back to the default and records range_warning; expand_turn
 // does not apply to raw output.
 func readRaw(ctx context.Context, path, root, ref, rangeArg string) (any, error) {
-	_, entries, _, err := readTranscript(ctx, path, root)
+	total, err := countPublicTranscriptEntries(ctx, path, root)
 	if err != nil {
 		return nil, err
 	}
-	entries = publicTranscriptEntries(entries)
 
 	effectiveRange := rangeArg
 	var rangeWarning string
-	if _, _, err := parseRangeErr(rangeArg, len(entries)); err != nil {
+	if _, _, err := parseRangeErr(rangeArg, total); err != nil {
 		rangeWarning = fmt.Sprintf("invalid range %q; rendered the default instead. Accepted: %s", rangeArg, turnwindow.Grammar)
 		effectiveRange = ""
 	}
 
-	start, end := parseRange(effectiveRange, len(entries))
+	start, end := parseRange(effectiveRange, total)
 	content, lines, skipped, truncated, err := readRawLinesForRange(ctx, path, root, start, end)
 	if err != nil {
 		return nil, err
