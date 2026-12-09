@@ -2,13 +2,16 @@ package agent
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
 	"strings"
 
 	"primeradiant.com/evener/agent/events"
+	"primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/agent/schema"
+	taskpkg "primeradiant.com/evener/agent/task"
 )
 
 // maybeElicitNoteBeforeCompaction implements Variant B of the forced-note
@@ -287,6 +290,35 @@ type compactSteerOptions struct {
 	taskSeam   bool
 }
 
+// taskResultsCompletedWithRemaining reports whether any successful task_list
+// call in results newly transitioned a task to done while actionable tasks
+// still remain.
+func taskResultsCompletedWithRemaining(results []tool.ExecResult) bool {
+	for _, res := range results {
+		if res.IsError || res.ToolName != "task_list" {
+			continue
+		}
+		var states []taskToolState
+		if len(res.ToolState) == 0 || json.Unmarshal(res.ToolState, &states) != nil {
+			continue
+		}
+		completedAny := false
+		actionableRemain := false
+		for _, st := range states {
+			if st.Status == taskpkg.TaskDone && st.Settled != nil && *st.Settled {
+				completedAny = true
+			}
+			if st.Status != taskpkg.TaskDone && st.Status != taskpkg.TaskCancelled {
+				actionableRemain = true
+			}
+		}
+		if completedAny && actionableRemain {
+			return true
+		}
+	}
+	return false
+}
+
 // maybeSteerCompact evaluates compaction steering with one history snapshot and
 // one context estimate. When allowWarn is set, crossing WarnThreshold emits the
 // low-headroom warning nudge; otherwise, when allowEarly is set and foldable
@@ -312,20 +344,13 @@ func (s *Session) maybeSteerCompact(sysPromptChars int, opts compactSteerOptions
 	}
 	var foldable bool
 	if earlyEligible {
-		if opts.taskSeam {
-			foldable = hasFoldableTurns(s.history, s.contextMgr.PreserveRecentTurns)
-		} else {
-			_, foldable = attentionTransparentRecentCutoff(s.history, s.contextMgr.PreserveRecentTurns)
-		}
+		_, foldable = attentionTransparentRecentCutoff(s.history, s.contextMgr.PreserveRecentTurns)
 		if !opts.allowWarn && !foldable {
 			s.mu.Unlock()
 			return false
 		}
 	}
 	hist := append([]schema.Turn{}, s.history...)
-	if opts.taskSeam && sysPromptChars <= 0 {
-		sysPromptChars = len(s.cachedSystemPrompt)
-	}
 	s.mu.Unlock()
 
 	metrics, pressure, prof := s.contextMgr.EstimateStatusFor(hist, sysPromptChars)

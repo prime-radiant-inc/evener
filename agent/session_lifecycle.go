@@ -1949,6 +1949,10 @@ func (s *Session) processOneInput(ctx context.Context, input string, images []Im
 			calls[i].Name = s.canonicalToolName(calls[i].Name)
 		}
 
+		if len(calls) == 0 && !skipHistory {
+			s.maybeSteerCompact(len(sys), compactSteerOptions{allowEarly: true})
+		}
+
 		if bareReply {
 			done, reply, err := s.deliverBareReply(ctx, lastText, bareStop)
 			if done || err != nil {
@@ -2101,9 +2105,15 @@ func (s *Session) processOneInput(ctx context.Context, input string, images []Im
 
 		timings.AfterAction = time.Since(tPhaseStart)
 
-		// Evaluate post-tool context usage (including persisted tool outputs)
-		// before injectPostToolSteering drains steering into the next request.
-		s.maybeSteerCompact(len(sys), compactSteerOptions{allowWarn: true, allowEarly: true})
+		// Evaluate post-tool context usage (including persisted tool outputs and
+		// any completed task_list seam in this batch) before injectPostToolSteering
+		// drains steering into the next request. WarnThreshold stays governed by
+		// maybeNudgeSelfCompact and automatic compaction so near-limit tool results
+		// never inject extra steering right before checkpointing.
+		s.maybeSteerCompact(len(sys), compactSteerOptions{
+			allowEarly: true,
+			taskSeam:   taskResultsCompletedWithRemaining(results),
+		})
 
 		yieldToObserverCallback, steerErr := s.injectPostToolSteering(ctx, calls, results, &toolSigs, &toolSigFailed)
 		steerErr = errors.Join(steerErr, sessionLifecycleFault(ctx, "post_tool_steer"))

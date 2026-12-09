@@ -11,6 +11,7 @@ import (
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/agenttest"
+	"primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/llm"
 )
@@ -48,28 +49,28 @@ func TestEarlyCompactDisclosure_ThresholdAndLatch(t *testing.T) {
 	const millionWindow = 1_000_000
 	s := newEarlyCompactTestSession(t, "deepseek-4.1-flash", millionWindow)
 
-	roundOpts := compactSteerOptions{allowWarn: true, allowEarly: true}
+	earlyOpts := compactSteerOptions{allowEarly: true}
 
 	// Unfoldable short history never triggers even above 64k tokens.
 	seedFoldableTurns(t, s, 2)
 	recordUsedTokens(t, s, 70_000)
-	if s.maybeSteerCompact(0, roundOpts) {
+	if s.maybeSteerCompact(0, earlyOpts) {
 		t.Fatal("fired on unfoldable short history")
 	}
 
 	// Foldable history below 64k cap on a 1M window does not fire.
 	seedFoldableTurns(t, s, 10)
 	recordUsedTokens(t, s, 63_999)
-	if s.maybeSteerCompact(0, roundOpts) {
+	if s.maybeSteerCompact(0, earlyOpts) {
 		t.Fatal("fired below 64k token cap on 1M window")
 	}
 
 	// Crossing 64k fires once, discloses deferred compact_context schema, and latches.
 	recordUsedTokens(t, s, 64_000)
-	if !s.maybeSteerCompact(0, roundOpts) {
+	if !s.maybeSteerCompact(0, earlyOpts) {
 		t.Fatal("did not fire at 64k token cap on 1M window")
 	}
-	if s.maybeSteerCompact(0, roundOpts) {
+	if s.maybeSteerCompact(0, earlyOpts) {
 		t.Fatal("fired a second time despite per-compaction latch")
 	}
 
@@ -110,26 +111,29 @@ func TestEarlyCompactDisclosure_WindowScalingAndWarnDeferral(t *testing.T) {
 			s := newEarlyCompactTestSession(t, "model-x", tc.window)
 			seedFoldableTurns(t, s, 10)
 
-			roundOpts := compactSteerOptions{allowWarn: true, allowEarly: true}
+			earlyOpts := compactSteerOptions{allowEarly: true}
 			recordUsedTokens(t, s, tc.belowTokens)
-			if s.maybeSteerCompact(0, roundOpts) {
+			if s.maybeSteerCompact(0, earlyOpts) {
 				t.Fatalf("fired at %d tokens (below %d)", tc.belowTokens, tc.atTokens)
 			}
 			recordUsedTokens(t, s, tc.atTokens)
-			if !s.maybeSteerCompact(0, roundOpts) {
+			if !s.maybeSteerCompact(0, earlyOpts) {
 				t.Fatalf("did not fire at %d tokens", tc.atTokens)
 			}
 		})
 	}
 
-	// Above WarnThreshold defers to the warn nudge instead of early disclosure.
+	// Above WarnThreshold defers to maybeNudgeSelfCompact instead of early disclosure.
 	s := newEarlyCompactTestSession(t, "model-warn", 200_000)
 	seedFoldableTurns(t, s, 10)
 	recordUsedTokens(t, s, 160_000) // 0.80 >= default 0.75 WarnThreshold
 	if s.maybeSteerCompact(0, compactSteerOptions{allowEarly: true, taskSeam: true}) {
 		t.Fatal("early disclosure fired at or above WarnThreshold on task seam")
 	}
-	if !s.maybeSteerCompact(0, compactSteerOptions{allowWarn: true, allowEarly: true}) {
+	if s.maybeSteerCompact(0, compactSteerOptions{allowEarly: true}) {
+		t.Fatal("early disclosure fired at or above WarnThreshold on ordinary round")
+	}
+	if !s.maybeNudgeSelfCompact(0) {
 		t.Fatal("expected warn nudge to fire at or above WarnThreshold")
 	}
 	s.mu.Lock()
@@ -174,10 +178,11 @@ func TestEarlyCompactDisclosure_TaskCompletionSeam(t *testing.T) {
 	if res1.IsError {
 		t.Fatalf("task_list update 1 failed: %s", res1.Output)
 	}
-	for _, st := range s.drainSteering() {
-		if st.Kind == events.SteeringKindCompactNudge {
-			t.Fatalf("unexpected compact disclosure at 20k tokens: %+v", st)
-		}
+	if !taskResultsCompletedWithRemaining([]tool.ExecResult{res1}) {
+		t.Fatal("expected taskResultsCompletedWithRemaining=true when task 1 finished with tasks remaining")
+	}
+	if s.maybeSteerCompact(0, compactSteerOptions{allowEarly: true, taskSeam: taskResultsCompletedWithRemaining([]tool.ExecResult{res1})}) {
+		t.Fatal("unexpected compact disclosure at 20k tokens")
 	}
 
 	// Completing task 2 at 32k tokens with task 3 remaining MUST trigger early disclosure once.
@@ -189,6 +194,9 @@ func TestEarlyCompactDisclosure_TaskCompletionSeam(t *testing.T) {
 	}, "")
 	if res2.IsError {
 		t.Fatalf("task_list update 2 failed: %s", res2.Output)
+	}
+	if !s.maybeSteerCompact(0, compactSteerOptions{allowEarly: true, taskSeam: taskResultsCompletedWithRemaining([]tool.ExecResult{res2})}) {
+		t.Fatal("expected compact disclosure at 32k task seam with task 3 remaining")
 	}
 	var compactSteers []steeringMessage
 	for _, st := range s.drainSteering() {
@@ -203,7 +211,7 @@ func TestEarlyCompactDisclosure_TaskCompletionSeam(t *testing.T) {
 		t.Fatalf("task seam disclosure missing compact_context schema: %q", compactSteers[0].Text)
 	}
 
-	// Completing the final task (no actionable tasks remain) must NOT trigger even if latch is reset.
+	// Completing the final task (no actionable tasks remain) must NOT select the task seam even if latch is reset.
 	s.mu.Lock()
 	s.earlyCompactDisclosedSinceCompact = false
 	s.mu.Unlock()
@@ -215,10 +223,11 @@ func TestEarlyCompactDisclosure_TaskCompletionSeam(t *testing.T) {
 	if res3.IsError {
 		t.Fatalf("task_list update 3 failed: %s", res3.Output)
 	}
-	for _, st := range s.drainSteering() {
-		if st.Kind == events.SteeringKindCompactNudge {
-			t.Fatalf("unexpected compact disclosure when all tasks completed: %+v", st)
-		}
+	if taskResultsCompletedWithRemaining([]tool.ExecResult{res3}) {
+		t.Fatal("expected taskResultsCompletedWithRemaining=false when all tasks completed")
+	}
+	if s.maybeSteerCompact(0, compactSteerOptions{allowEarly: true, taskSeam: taskResultsCompletedWithRemaining([]tool.ExecResult{res3})}) {
+		t.Fatal("unexpected compact disclosure at 32k when all tasks completed")
 	}
 }
 
@@ -228,10 +237,10 @@ func TestEarlyCompactDisclosure_ResetsAfterCompaction(t *testing.T) {
 		StateDir:       t.TempDir(),
 		NonInteractive: true,
 	}))
-	roundOpts := compactSteerOptions{allowWarn: true, allowEarly: true}
+	earlyOpts := compactSteerOptions{allowEarly: true}
 	seedFoldableTurns(t, s, 10)
 	recordUsedTokens(t, s, 64_000)
-	if !s.maybeSteerCompact(0, roundOpts) {
+	if !s.maybeSteerCompact(0, earlyOpts) {
 		t.Fatal("initial early disclosure did not fire")
 	}
 	_ = s.drainSteering()
@@ -244,7 +253,7 @@ func TestEarlyCompactDisclosure_ResetsAfterCompaction(t *testing.T) {
 
 	seedFoldableTurns(t, s, 10)
 	recordUsedTokens(t, s, 64_000)
-	if !s.maybeSteerCompact(0, roundOpts) {
+	if !s.maybeSteerCompact(0, earlyOpts) {
 		t.Fatal("early disclosure did not re-fire after compaction reset")
 	}
 	steered := s.drainSteering()
@@ -253,39 +262,28 @@ func TestEarlyCompactDisclosure_ResetsAfterCompaction(t *testing.T) {
 	}
 }
 
-func TestEarlyCompactDisclosure_TaskSeamCountsCachedSystemPrompt(t *testing.T) {
+func TestEarlyCompactDisclosure_TaskSeamCountsSystemPrompt(t *testing.T) {
 	t.Parallel()
 	// 128k window -> task seam threshold is min(12.5%, 32k) = 16,000 tokens (~64,000 chars).
 	s := newEarlyCompactTestSession(t, "model-sysprompt", 128_000)
 	seedFoldableTurns(t, s, 10)
 
 	seamOpts := compactSteerOptions{allowEarly: true, taskSeam: true}
-	// Without recorded provider usage or a large cached system prompt, tiny turns stay below 16k.
-	s.mu.Lock()
-	s.cachedSystemPrompt = ""
-	s.mu.Unlock()
 	if s.maybeSteerCompact(0, seamOpts) {
-		t.Fatal("fired on tiny history with empty cachedSystemPrompt")
+		t.Fatal("fired on tiny history with zero system prompt size")
 	}
-
-	// With cachedSystemPrompt large enough to cross 16k tokens, passing sysPromptChars=0
-	// (the task_list seam call path) falls back to len(s.cachedSystemPrompt) and fires.
-	s.mu.Lock()
-	s.cachedSystemPrompt = strings.Repeat("a", 70_000)
-	s.mu.Unlock()
-	if !s.maybeSteerCompact(0, seamOpts) {
-		t.Fatal("expected sysPromptChars=0 fallback to count cachedSystemPrompt and fire at task seam")
+	if !s.maybeSteerCompact(70_000, seamOpts) {
+		t.Fatal("expected passed sysPromptChars to count toward 16k task-seam threshold")
 	}
 }
 
 func TestMaybeSteerCompact_Precedence(t *testing.T) {
 	t.Parallel()
-	roundOpts := compactSteerOptions{allowWarn: true, allowEarly: true}
 	// Below WarnThreshold (>= 25% of 200k = 50k): fires early disclosure, leaving warn latch open.
 	s := newEarlyCompactTestSession(t, "model-roundtail", 200_000)
 	seedFoldableTurns(t, s, 10)
 	recordUsedTokens(t, s, 55_000)
-	if !s.maybeSteerCompact(0, roundOpts) {
+	if !s.maybeSteerCompact(0, compactSteerOptions{allowEarly: true}) {
 		t.Fatal("expected early disclosure below WarnThreshold")
 	}
 	steered := s.drainSteering()
@@ -301,7 +299,7 @@ func TestMaybeSteerCompact_Precedence(t *testing.T) {
 
 	// Crossing WarnThreshold (80% >= 75%) still fires the low-headroom warn nudge once.
 	recordUsedTokens(t, s, 160_000)
-	if !s.maybeSteerCompact(0, roundOpts) {
+	if !s.maybeNudgeSelfCompact(0) {
 		t.Fatal("expected warn nudge at WarnThreshold")
 	}
 	steered = s.drainSteering()
@@ -384,5 +382,144 @@ func TestEarlyCompactDisclosure_ThresholdCrossingToolResultDeliveredNextRequest(
 	req2Text := reqMessagesText(reqs[1])
 	if !strings.Contains(req2Text, `"name":"compact_context"`) || !strings.Contains(req2Text, "note_to_self") {
 		t.Fatalf("second request carrying threshold-crossing read_file result missed early compact_context disclosure:\n%s", req2Text)
+	}
+}
+
+func TestEarlyCompactDisclosure_ToolFreeReplyQueuesForNextTurn(t *testing.T) {
+	t.Parallel()
+	var reqs []llm.Request
+	adapter := newFakeAdapter("gw",
+		func(req llm.Request) llm.Response {
+			reqs = append(reqs, req)
+			return llm.Response{
+				Message: llm.Assistant("detailed analysis without tools"),
+				Finish:  llm.FinishReason{Reason: llm.FinishReasonStop},
+				Usage:   llm.Usage{InputTokens: 34_000}, // above 32k (25% of 128k), below 96k WarnThreshold
+			}
+		},
+		func(req llm.Request) llm.Response {
+			reqs = append(reqs, req)
+			return llm.Response{
+				Message: llm.Assistant("follow-up reply"),
+				Finish:  llm.FinishReason{Reason: llm.FinishReasonStop},
+				Usage:   llm.Usage{InputTokens: 36_000},
+			}
+		},
+	)
+	client := llm.NewClient()
+	client.Register(adapter)
+
+	s := newEarlyCompactTestSession(t, "deepseek-4.1-flash", 128_000, withClient(client), withConfig(SessionConfig{
+		StateDir:       t.TempDir(),
+		NonInteractive: true,
+	}))
+	seedFoldableTurns(t, s, 10)
+
+	if _, err := s.ProcessInput(context.Background(), "analyze without tools", nil); err != nil {
+		t.Fatalf("ProcessInput turn 1: %v", err)
+	}
+	if len(reqs) != 1 {
+		t.Fatalf("turn 1 model requests = %d, want 1 (must not trigger extra model call)", len(reqs))
+	}
+	if _, err := s.ProcessInput(context.Background(), "next question", nil); err != nil {
+		t.Fatalf("ProcessInput turn 2: %v", err)
+	}
+	if len(reqs) != 2 {
+		t.Fatalf("total model requests = %d, want 2", len(reqs))
+	}
+
+	var b strings.Builder
+	for _, m := range reqs[1].Messages {
+		if m.Role != llm.RoleSystem {
+			b.WriteString(m.Text())
+			b.WriteByte('\n')
+		}
+	}
+	if !strings.Contains(b.String(), `"name":"compact_context"`) || !strings.Contains(b.String(), "note_to_self") {
+		t.Fatalf("next-turn request after tool-free threshold crossing missed early compact_context disclosure:\n%s", b.String())
+	}
+}
+
+func TestEarlyCompactDisclosure_BatchedTaskCompletionWithReadFile(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	// ~36 KB file (~9k tokens) pushes 10k -> ~19k: above 16k task seam (12.5% of 128k), below 32k ordinary threshold.
+	if err := os.WriteFile(filepath.Join(dir, "batch.txt"), []byte(strings.Repeat("batched context line!\n", 1650)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	var reqs []llm.Request
+	adapter := newFakeAdapter("gw",
+		func(req llm.Request) llm.Response {
+			reqs = append(reqs, req)
+			resp := agenttest.ToolCallResponse(
+				llm.ToolCallData{
+					ID:        "done-1",
+					Name:      "task_list",
+					Type:      "function",
+					Arguments: []byte(`{"update":[{"id":1,"status":"done"}]}`),
+				},
+				llm.ToolCallData{
+					ID:        "read-batch",
+					Name:      "read_file",
+					Type:      "function",
+					Arguments: []byte(`{"file_path":"batch.txt","intent":"Read file for next task"}`),
+				},
+			)
+			resp.Usage = llm.Usage{InputTokens: 10_000}
+			return resp
+		},
+		func(req llm.Request) llm.Response {
+			reqs = append(reqs, req)
+			resp := agenttest.FinalResponse("all set")
+			resp.Usage = llm.Usage{InputTokens: 20_000}
+			return resp
+		},
+	)
+	client := llm.NewClient()
+	client.Register(adapter)
+
+	prof := withContextWindow(newOpenAICompatProfile("gw", "deepseek-4.1-flash", 0), 128_000)
+	s, err := NewSession(client, prof, execenv.NewLocalExecutionEnvironment(dir), SessionConfig{
+		StateDir:        t.TempDir(),
+		NonInteractive:  true,
+		TurnEndsProcess: true,
+	})
+	if err != nil {
+		t.Fatalf("NewSession: %v", err)
+	}
+	t.Cleanup(func() { s.Close() })
+	drainSessionEvents(s)
+	seedFoldableTurns(t, s, 10)
+
+	// Seed 2 tasks so completing task 1 leaves actionable task 2 remaining.
+	addRes := s.execTool(context.Background(), llm.ToolCallData{
+		ID:   "seed-tasks",
+		Name: "task_list",
+		Arguments: json.RawMessage(`{"add":[
+			{"description":"step 1","prompt":"do step 1"},
+			{"description":"step 2","prompt":"do step 2"}
+		]}`),
+	}, "")
+	if addRes.IsError {
+		t.Fatalf("task_list add failed: %s", addRes.Output)
+	}
+	_ = s.drainSteering()
+
+	if _, err := s.ProcessInput(context.Background(), "finish step 1 and read batch.txt", nil); err != nil {
+		t.Fatalf("ProcessInput: %v", err)
+	}
+	if len(reqs) != 2 {
+		t.Fatalf("model request count = %d, want 2", len(reqs))
+	}
+	var b strings.Builder
+	for _, m := range reqs[1].Messages {
+		if m.Role != llm.RoleSystem {
+			b.WriteString(m.Text())
+			b.WriteByte('\n')
+		}
+	}
+	if !strings.Contains(b.String(), `"name":"compact_context"`) || !strings.Contains(b.String(), "note_to_self") {
+		t.Fatalf("second request after batched task_list+read_file crossing 16k seam missed early disclosure:\n%s", b.String())
 	}
 }

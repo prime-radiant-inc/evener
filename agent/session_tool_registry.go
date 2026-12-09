@@ -261,7 +261,6 @@ func (s *Session) fileReadGuard(env execenv.ExecutionEnvironment) readGuard {
 type taskGuard struct {
 	getOrCreateTaskStore func() *taskpkg.TaskStore
 	markUsed             func()
-	onTaskCompleted      func()
 	// beforeBareTaskView is a test-only scheduling seam immediately before a
 	// bare task-list view. Production leaves it nil.
 	beforeBareTaskView func()
@@ -354,9 +353,6 @@ func newToolDeps(s *Session) *toolDeps {
 				s.taskToolEverUsed = true
 				s.taskToolLastRound = s.totalRounds
 				s.mu.Unlock()
-			},
-			onTaskCompleted: func() {
-				s.maybeSteerCompact(0, compactSteerOptions{allowEarly: true, taskSeam: true})
 			},
 		},
 		blockingDelegateIDs: func() []string {
