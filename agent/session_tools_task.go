@@ -391,7 +391,15 @@ func DecodeTaskListArgs(args map[string]any, withReasoningEffort bool) (adds []t
 			}
 		}
 		if u.Status == "" && u.Notes == "" && u.DependsOn == nil && u.ReasoningEffort == "" {
-			return nil, nil, fmt.Errorf("update entry for task %d changes nothing (placeholder values are ignored). Include a status, real notes, new depends_on IDs, depends_on: [0] to clear dependencies, or reasoning_effort", u.ID)
+			// The advice names only the fields the calling surface reads:
+			// the ACP worker's task_list decodes with withReasoningEffort off,
+			// and telling that caller to try reasoning_effort can never satisfy
+			// the check.
+			advice := "Include a status, real notes, or new depends_on IDs (depends_on: [0] clears dependencies)"
+			if withReasoningEffort {
+				advice = "Include a status, real notes, new depends_on IDs, depends_on: [0] to clear dependencies, or reasoning_effort"
+			}
+			return nil, nil, fmt.Errorf("update entry for task %d changes nothing (placeholder values are ignored). %s", u.ID, advice)
 		}
 		updates = append(updates, u)
 	}

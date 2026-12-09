@@ -2815,7 +2815,28 @@ func (s *HeadlessClientMutationStore) SetHumanNote(clientMutationID, note string
 	if err != nil {
 		return appwire.NotesHumanSetResponse{}, NormalizeClientMutationError(clientMutationID, err)
 	}
+	if lookup.Disposition == clientMutationDispositionReplayed {
+		s.replayPersistHumanNote(lookup)
+	}
 	return replayNotesHumanSetResponse(s.store.sessionID, clientMutationID, lookup)
+}
+
+// replayPersistHumanNote re-runs the persisted effect of a replayed human-note
+// set. The journal commits before the metadata write, so a crash between the
+// two leaves the journal applied while the metadata never landed; the retry
+// that replays the receipt is the one place that can heal it. The re-run is
+// idempotent — it writes the note the journal already answered — so a replay
+// against healed metadata changes nothing. A persist that fails here leaves
+// the receipt answering as journaled and the same window for the next retry.
+func (s *HeadlessClientMutationStore) replayPersistHumanNote(lookup clientMutationLookup) {
+	if s.cfg.UpdateMeta == nil {
+		return
+	}
+	var response appwire.NotesHumanSetResponse
+	if err := replayClientMutationResult(lookup.Record, &response); err != nil {
+		return
+	}
+	_ = s.cfg.UpdateMeta(func(meta *schema.SessionMeta) { meta.HumanNote = response.Note })
 }
 
 // RemoveSessionURL commits the removal of one URL entry. The entry id and the
@@ -2911,7 +2932,21 @@ func (s *HeadlessClientMutationStore) RemoveSessionURL(clientMutationID, id stri
 	if lookup.Record.OperationState == clientMutationOperationRejected {
 		return false, clientMutationRejectionError(lookup.Record)
 	}
+	if lookup.Disposition == clientMutationDispositionReplayed {
+		s.replayPersistURLRemoval(id)
+	}
 	return true, nil
+}
+
+// replayPersistURLRemoval re-runs the persisted removal for a replayed
+// urls/remove, for the same crash window replayPersistHumanNote documents. An
+// entry that is already absent is the removal's goal state, so it satisfies
+// the replayed removal instead of refusing it.
+func (s *HeadlessClientMutationStore) replayPersistURLRemoval(id string) {
+	if s.cfg.UpdateMeta == nil {
+		return
+	}
+	_ = s.cfg.UpdateMeta(func(meta *schema.SessionMeta) { ApplySessionURLRemove(&meta.SessionURLs, id) })
 }
 
 // sessionURLs reports the URL list held by session metadata as of now. The

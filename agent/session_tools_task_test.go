@@ -145,14 +145,15 @@ func TestTaskTool_AutoAdvanceSaveFailureReportsCommittedMutation(t *testing.T) {
 		t.Fatalf("seed tasks: %v", err)
 	}
 
-	// One successful save consumes MkdirAll, OpenFile, Write, and Rename. Fail
-	// the next save at its MkdirAll so the explicit terminal update commits but
-	// its follow-up auto-advance cannot be persisted.
-	plan := make([]byte, 9)
+	// One successful mutation consumes its freshness stat, MkdirAll, OpenFile,
+	// Write, and Rename (plus the post-save stat). Fail the auto-advance at
+	// its MkdirAll so the explicit terminal update commits but its follow-up
+	// auto-advance cannot be persisted.
+	plan := make([]byte, 11)
 	for i := range plan {
 		plan[i] = 1
 	}
-	plan[4] = 0
+	plan[7] = 0
 	store.SetFs(fault.FS(base, fault.FromBytes(plan)))
 
 	h := newTaskToolHarness(t, nil)

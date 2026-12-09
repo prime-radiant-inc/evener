@@ -117,7 +117,11 @@ func TestTaskTool_FailedReloadRetainsErrorAfterConcurrentRecovery(t *testing.T) 
 	base, store, original := seededTaskToolStore(t, "reload-race")
 	initialCause := fault.ErrInjected
 	retryCause := io.ErrUnexpectedEOF
-	failing := fault.FS(base, fault.FromBytes([]byte{0, 4}))
+	// The load path's first operation is the store's freshness stat, which a
+	// load treats as advisory: the plan passes it, faults the initial load's
+	// open with the initial cause, passes the retry load's stat, and faults
+	// the retry's open with the retry cause.
+	failing := fault.FS(base, fault.FromBytes([]byte{1, 0, 1, 4}))
 	store.SetFs(failing)
 	initialErr := store.Load()
 	if initialErr == nil || !errors.Is(initialErr, initialCause) || errors.Is(initialErr, retryCause) {

@@ -104,6 +104,66 @@ func TestHeadlessClientMutationUnchangedNoteIsRemoved(t *testing.T) {
 	}
 }
 
+// TestHeadlessClientMutationNoteReplayHealsSkippedPersist pins the crash-window
+// recovery: the journal commits before the metadata write, so a crash between
+// the two leaves the journal applied while the metadata never landed. The
+// retry that replays the receipt re-runs the persisted effect, so the
+// metadata catches up instead of the mutation stranding behind the receipt.
+func TestHeadlessClientMutationNoteReplayHealsSkippedPersist(t *testing.T) {
+	t.Parallel()
+	var persisted schema.SessionMeta
+	store, _ := newHeadlessStoreForTest(t, HeadlessClientMutationConfig{
+		NoSteering: true,
+		UpdateMeta: func(mutate func(*schema.SessionMeta)) error {
+			mutate(&persisted)
+			return nil
+		},
+	})
+	if _, err := store.SetHumanNote("window", "crash-window note"); err != nil {
+		t.Fatalf("first SetHumanNote: %v", err)
+	}
+	// Simulate the crash window: the journal's applied record committed, but
+	// the metadata write never landed.
+	persisted = schema.SessionMeta{}
+
+	if _, err := store.SetHumanNote("window", "crash-window note"); err != nil {
+		t.Fatalf("replayed SetHumanNote: %v", err)
+	}
+	if persisted.HumanNote != "crash-window note" {
+		t.Fatalf("persisted human note after replay = %q, want the replay to heal the skipped write", persisted.HumanNote)
+	}
+}
+
+// TestHeadlessClientMutationURLRemoveReplayHealsSkippedPersist pins the same
+// crash-window recovery for urls/remove: the replay re-runs the removal, and
+// an entry already absent — the removal's goal state — satisfies it.
+func TestHeadlessClientMutationURLRemoveReplayHealsSkippedPersist(t *testing.T) {
+	t.Parallel()
+	var persisted schema.SessionMeta
+	store, _ := newHeadlessStoreForTest(t, HeadlessClientMutationConfig{
+		NoSteering: true,
+		UpdateMeta: func(mutate func(*schema.SessionMeta)) error {
+			mutate(&persisted)
+			return nil
+		},
+	})
+	persisted.SessionURLs = []schema.SessionURL{{ID: "u1", URL: "https://example.test/a"}}
+	if _, err := store.RemoveSessionURL("urls-window", "u1"); err != nil {
+		t.Fatalf("first RemoveSessionURL: %v", err)
+	}
+	// Simulate the crash window: the journaled removal stands, but the
+	// persisted list still carries the entry.
+	persisted.SessionURLs = []schema.SessionURL{{ID: "u1", URL: "https://example.test/a"}}
+
+	removed, err := store.RemoveSessionURL("urls-window", "u1")
+	if err != nil || !removed {
+		t.Fatalf("replayed RemoveSessionURL = %t, %v, want the replayed removal", removed, err)
+	}
+	if len(persisted.SessionURLs) != 0 {
+		t.Fatalf("persisted urls after replay = %+v, want the replay to heal the skipped removal", persisted.SessionURLs)
+	}
+}
+
 // The metadata projection is part of the mutation: when it cannot be written,
 // the journal commit is rolled back so no reader sees an applied receipt the
 // session metadata does not hold, and a retry still owns the mutation.

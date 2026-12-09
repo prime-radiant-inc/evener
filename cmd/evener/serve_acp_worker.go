@@ -208,7 +208,10 @@ func (w *acpWorker) receiptsExcept(failedTurn, failedMutation string) func([]str
 		// crossed the failed boundary.
 		nativeReceipts, err := agent.ReadPersistedClientMutationStatus(w.stateDir, w.id, keys)
 		if err != nil {
-			return nil
+			// The native journal is one input, not the whole answer: a snapshot
+			// that cannot be read must not discard the acp.json turn receipts
+			// the caller can still rely on.
+			nativeReceipts = nil
 		}
 		receipts = agent.MergeMutationReceipts(keys, receipts, nativeReceipts)
 		return slices.DeleteFunc(receipts, func(r appwire.MutationReceipt) bool {

@@ -1,6 +1,8 @@
 package main
 
 import (
+	"os"
+	"path/filepath"
 	"testing"
 
 	"primeradiant.com/evener/agent"
@@ -68,5 +70,60 @@ func TestACPFaultFallbackKeepsNativeReceipts(t *testing.T) {
 	}
 	if got, ok := byID["note-receipt"]; !ok || got.ProjectionState != appwire.MutationProjectionReflected {
 		t.Fatalf("fault fallback receipts %+v dropped the native human receipt", receipts)
+	}
+}
+
+// TestACPFaultFallbackDegradesWhenNativeSnapshotUnreadable pins the fallback's
+// degraded answer: a native mutation snapshot that cannot be decoded must not
+// discard the acp.json turn receipts the caller can still rely on.
+func TestACPFaultFallbackDegradesWhenNativeSnapshotUnreadable(t *testing.T) {
+	stateDir, cwd := t.TempDir(), t.TempDir()
+	id := identifier.MustNewSessionID()
+	store, err := acpbridge.Open(stateDir, id, "fixture", cwd)
+	if err != nil {
+		t.Fatalf("open ACP journal: %v", err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+	done, _, err := store.Begin("turn-done", "done", []byte(`{"text":"done"}`))
+	if err != nil {
+		t.Fatalf("journal a confirmed turn: %v", err)
+	}
+	if err := store.Finish(done.TurnID, acpbridge.StatusCompleted, ""); err != nil {
+		t.Fatalf("settle the confirmed turn: %v", err)
+	}
+	headless, err := agent.NewHeadlessClientMutationStore(stateDir, id, agent.HeadlessClientMutationConfig{
+		NoSteering: true,
+		UpdateMeta: func(mutate func(*schema.SessionMeta)) error {
+			return nil
+		},
+	})
+	if err != nil {
+		t.Fatalf("open the native mutation snapshot: %v", err)
+	}
+	if _, err := headless.SetHumanNote("note-receipt", "saved"); err != nil {
+		t.Fatalf("journal the native human receipt: %v", err)
+	}
+	// Corrupt the native snapshot the receipt reader decodes.
+	nativePath := filepath.Join(stateDir, "mutations", id+".json")
+	if err := os.MkdirAll(filepath.Dir(nativePath), 0o755); err != nil {
+		t.Fatalf("create the mutations directory: %v", err)
+	}
+	if err := os.WriteFile(nativePath, []byte("{undecodable"), 0o644); err != nil {
+		t.Fatalf("corrupt the native mutation snapshot: %v", err)
+	}
+
+	w := &acpWorker{id: id, stateDir: stateDir, profile: "fixture"}
+	receipts := w.receiptsExcept("", "")([]string{"turn-done", "note-receipt"})
+	var answered bool
+	for _, receipt := range receipts {
+		if receipt.ClientMutationID == "turn-done" {
+			answered = true
+		}
+		if receipt.ClientMutationID == "note-receipt" {
+			t.Fatalf("degraded receipts %+v answered the unreadable native store's receipt", receipts)
+		}
+	}
+	if !answered {
+		t.Fatalf("degraded receipts %+v dropped the acp.json turn receipt along with the unreadable native snapshot", receipts)
 	}
 }
