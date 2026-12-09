@@ -213,14 +213,30 @@ func (s *Session) batchToolCalls(calls []llm.ToolCallData, results []tool.ExecRe
 		call.ID = callID
 		input := s.batchToolInput(call)
 		response := ""
+		var nestedCalls []hooks.BatchNestedToolCall
 		if i < len(results) {
 			response = results[i].Output
+			if ev := results[i].CodeCallEvidence; ev != nil && len(ev.ToolCalls) > 0 {
+				nestedCalls = make([]hooks.BatchNestedToolCall, 0, len(ev.ToolCalls))
+				for _, tc := range ev.ToolCalls {
+					nestedCalls = append(nestedCalls, hooks.BatchNestedToolCall{
+						ToolName:       toolname.EvenerToClaude(tc.Tool),
+						ToolUseID:      tc.CallID,
+						ArgsPreview:    tc.ArgsPreview,
+						OK:             tc.OK,
+						DurationMS:     tc.DurationMS,
+						ErrorCode:      tc.ErrorCode,
+						LaunchedHandle: tc.LaunchedHandle,
+					})
+				}
+			}
 		}
 		out[i] = hooks.BatchToolCall{
 			ToolName:     toolname.EvenerToClaude(call.Name),
 			ToolInput:    input,
 			ToolUseID:    callID,
 			ToolResponse: response,
+			NestedCalls:  nestedCalls,
 		}
 	}
 	return out
@@ -233,6 +249,10 @@ func (s *Session) batchToolCalls(calls []llm.ToolCallData, results []tool.ExecRe
 // records canceled results for the outstanding calls — keeping history well-formed —
 // and returns the abort error alongside the partial results.
 func (s *Session) execToolBatch(ctx context.Context, calls []llm.ToolCallData, profile *provider.Profile, finishReason string) ([]tool.ExecResult, error) {
+	return s.execToolBatchWithAdmitted(ctx, calls, profile, finishReason, nil)
+}
+
+func (s *Session) execToolBatchWithAdmitted(ctx context.Context, calls []llm.ToolCallData, profile *provider.Profile, finishReason string, admitted *admittedDirectTools) ([]tool.ExecResult, error) {
 	results := make([]tool.ExecResult, len(calls))
 	if len(calls) > 1 {
 		// Ordered-group algorithm: batch consecutive read-only calls for
@@ -245,7 +265,7 @@ func (s *Session) execToolBatch(ctx context.Context, calls []llm.ToolCallData, p
 				if abortErr := s.abortResponseProcessing(ctx); abortErr != nil {
 					return abortErr
 				}
-				results[batch[0]] = s.execTool(ctx, calls[batch[0]], finishReason)
+				results[batch[0]] = s.execToolWithAdmitted(ctx, calls[batch[0]], finishReason, admitted)
 			default:
 				var wg sync.WaitGroup
 				var panicValue any
@@ -266,7 +286,7 @@ func (s *Session) execToolBatch(ctx context.Context, calls []llm.ToolCallData, p
 						if abortErr := s.abortResponseProcessing(ctx); abortErr != nil {
 							panic(abortErr)
 						}
-						results[i] = s.execTool(ctx, calls[i], finishReason)
+						results[i] = s.execToolWithAdmitted(ctx, calls[i], finishReason, admitted)
 					}()
 				}
 				wg.Wait()
@@ -280,6 +300,9 @@ func (s *Session) execToolBatch(ctx context.Context, calls []llm.ToolCallData, p
 		var readBatch []int
 		for i, call := range calls {
 			t := s.reg.Get(call.Name)
+			if admitted != nil && !admitted.allowsCanonical(call.Name) {
+				t = nil
+			}
 			if t != nil && t.ReadOnly {
 				readBatch = append(readBatch, i)
 			} else {
@@ -296,7 +319,7 @@ func (s *Session) execToolBatch(ctx context.Context, calls []llm.ToolCallData, p
 					}
 					return results, abortErr
 				}
-				results[i] = s.execTool(ctx, call, finishReason)
+				results[i] = s.execToolWithAdmitted(ctx, call, finishReason, admitted)
 			}
 		}
 		if err := flushReadBatch(readBatch); err != nil {
@@ -313,7 +336,7 @@ func (s *Session) execToolBatch(ctx context.Context, calls []llm.ToolCallData, p
 				}
 				return results, abortErr
 			}
-			results[i] = s.execTool(ctx, calls[i], finishReason)
+			results[i] = s.execToolWithAdmitted(ctx, calls[i], finishReason, admitted)
 		}
 	}
 
@@ -373,8 +396,8 @@ func (s *Session) persistToolResults(ctx context.Context, calls []llm.ToolCallDa
 
 	for i, r := range results {
 		if len(r.ImageData) > 0 {
-			path := ""
-			if i < len(calls) {
+			path := r.ImageSourcePath
+			if path == "" && i < len(calls) {
 				var args map[string]any
 				if json.Unmarshal(calls[i].Arguments, &args) == nil {
 					path, _ = args["file_path"].(string)
@@ -397,7 +420,7 @@ func hasTerminalJobResult(calls []llm.ToolCallData, results []tool.ExecResult) b
 		return false
 	}
 	for i, call := range calls {
-		if _, ok := terminalJobResult(call, results[i]); ok {
+		if len(terminalJobResults(call, results[i])) > 0 {
 			return true
 		}
 	}
@@ -429,6 +452,16 @@ func terminalJobResult(call llm.ToolCallData, result tool.ExecResult) (string, b
 	return reply.JobID, true
 }
 
+func terminalJobResults(call llm.ToolCallData, result tool.ExecResult) []string {
+	if jobID, ok := terminalJobResult(call, result); ok {
+		return []string{jobID}
+	}
+	if call.Name == "run_code" {
+		return runCodeSettledJobIDs(result)
+	}
+	return nil
+}
+
 // consumePersistedTerminalJobNotifications settles the notification of every
 // job a just-persisted tool reply told the caller had ended. Settling only
 // after the reply is durable keeps the crash case right: a reply that never
@@ -454,15 +487,13 @@ func (s *Session) consumePersistedTerminalJobNotifications(calls []llm.ToolCallD
 		if i >= len(results) {
 			continue
 		}
-		jobID, ok := terminalJobResult(call, results[i])
-		if !ok {
-			continue
+		for _, jobID := range terminalJobResults(call, results[i]) {
+			jm, rec, err := s.nestedOrLocalJobManager(jobID)
+			if err != nil {
+				continue
+			}
+			consumeTerminalJobNotification(s, jm, rec)
 		}
-		jm, rec, err := s.nestedOrLocalJobManager(jobID)
-		if err != nil {
-			continue
-		}
-		consumeTerminalJobNotification(s, jm, rec)
 	}
 }
 

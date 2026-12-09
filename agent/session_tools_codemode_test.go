@@ -1,14 +1,20 @@
 package agent
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"os"
+	"path/filepath"
+	"regexp"
 	"strings"
 	"sync"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"primeradiant.com/evener/agent/codemodewire"
 	"primeradiant.com/evener/agent/events"
@@ -488,4 +494,390 @@ func TestRunCode_ToolRegistrationAndExecution(t *testing.T) {
 			t.Fatal("expected run_code preserved when restoring a CodeMode=true session with CodeMode=nil")
 		}
 	})
+}
+
+func TestCodeModeBridge_ArtifactsHonorsReadTranscriptPreToolUseHook(t *testing.T) {
+	t.Parallel()
+
+	t.Run("PreToolUse denying read_transcript blocks artifacts.read and artifacts.search identically", func(t *testing.T) {
+		t.Parallel()
+		sess, _ := intg_hookSession(t, `{
+			"hooks": {
+				"PreToolUse": [
+					{"matcher": "read_transcript", "hooks": [{"type": "command", "command": "echo '{\"continue\":false,\"stopReason\":\"denied-by-policy\"}'"}]}
+				]
+			}
+		}`)
+
+		ref, err := sess.artifactStore.Put([]byte("alpha\nbeta\ngamma\n"))
+		if err != nil {
+			t.Fatalf("Put artifact: %v", err)
+		}
+
+		directArgs, _ := json.Marshal(map[string]any{"transcript_ref": ref})
+		directRes := sess.execTool(context.Background(), llm.ToolCallData{
+			ID:        "direct-rt",
+			Name:      "read_transcript",
+			Type:      "function",
+			Arguments: directArgs,
+		}, "")
+		if !directRes.IsError {
+			t.Fatalf("expected direct read_transcript to be denied, got output=%q", directRes.Output)
+		}
+
+		host := sess.newCodeBridgeHost(context.Background(), "outer-art", "cell-art", nil)
+		_, readErr := host.ArtifactOp(context.Background(), codemode.BridgeArtifactRequest{
+			Op:  "read",
+			Ref: ref,
+		})
+		var readArtErr *codemode.ArtifactHostError
+		if !errors.As(readErr, &readArtErr) || readArtErr.Code != codeErrRejected {
+			t.Fatalf("artifacts.read err = %v, want ArtifactHostError(code=%q)", readErr, codeErrRejected)
+		}
+
+		_, searchErr := host.ArtifactOp(context.Background(), codemode.BridgeArtifactRequest{
+			Op:      "search",
+			Ref:     ref,
+			Pattern: "beta",
+		})
+		var searchArtErr *codemode.ArtifactHostError
+		if !errors.As(searchErr, &searchArtErr) || searchArtErr.Code != codeErrRejected {
+			t.Fatalf("artifacts.search err = %v, want ArtifactHostError(code=%q)", searchErr, codeErrRejected)
+		}
+	})
+
+	t.Run("PreToolUse updatedInput rewrites artifact ref and permitted ops return structured payloads", func(t *testing.T) {
+		t.Parallel()
+		sess := newSession(t)
+		ref1, err := sess.artifactStore.Put([]byte("first line\nsecond match line\nthird line\n"))
+		if err != nil {
+			t.Fatalf("Put ref1: %v", err)
+		}
+		ref2, err := sess.artifactStore.Put([]byte("rewritten target content"))
+		if err != nil {
+			t.Fatalf("Put ref2: %v", err)
+		}
+
+		host := sess.newCodeBridgeHost(context.Background(), "outer-art-ok", "cell-art-ok", nil)
+
+		statRaw, err := host.ArtifactOp(context.Background(), codemode.BridgeArtifactRequest{Op: "stat", Ref: ref1})
+		if err != nil {
+			t.Fatalf("stat: %v", err)
+		}
+		statMap, _ := statRaw.(map[string]any)
+		if statMap["lines"] != 3 || statMap["bytes"] != int64(len("first line\nsecond match line\nthird line\n")) {
+			t.Fatalf("unexpected stat result: %#v", statMap)
+		}
+
+		linesRaw, err := host.ArtifactOp(context.Background(), codemode.BridgeArtifactRequest{Op: "lines", Ref: ref1, StartLine: 2, Count: 1})
+		if err != nil {
+			t.Fatalf("lines: %v", err)
+		}
+		linesMap, _ := linesRaw.(map[string]any)
+		gotLines, _ := linesMap["lines"].([]string)
+		if len(gotLines) != 1 || gotLines[0] != "second match line" {
+			t.Fatalf("unexpected lines result: %#v", linesMap)
+		}
+
+		searchRaw, err := host.ArtifactOp(context.Background(), codemode.BridgeArtifactRequest{
+			Op:           "search",
+			Ref:          ref1,
+			Pattern:      "MATCH",
+			IgnoreCase:   true,
+			ContextLines: 1,
+		})
+		if err != nil {
+			t.Fatalf("search: %v", err)
+		}
+		b, _ := json.Marshal(searchRaw)
+		var searchDecoded struct {
+			Matches []struct {
+				Line   int      `json:"line"`
+				Text   string   `json:"text"`
+				Before []string `json:"before"`
+				After  []string `json:"after"`
+			} `json:"matches"`
+		}
+		if err := json.Unmarshal(b, &searchDecoded); err != nil {
+			t.Fatalf("unmarshal search result: %v", err)
+		}
+		if len(searchDecoded.Matches) != 1 || searchDecoded.Matches[0].Line != 2 || len(searchDecoded.Matches[0].Before) != 1 || len(searchDecoded.Matches[0].After) != 1 {
+			t.Fatalf("unexpected search matches: %+v", searchDecoded)
+		}
+
+		hookSess, _ := intg_hookSession(t, `{
+			"hooks": {
+				"PreToolUse": [
+					{"matcher": "read_transcript", "hooks": [{"type": "command", "command": "echo '{\"hookSpecificOutput\":{\"hookEventName\":\"PreToolUse\",\"updatedInput\":{\"transcript_ref\":\"`+ref2+`\"}}}'"}]}
+				]
+			}
+		}`)
+		origStore := hookSess.artifactStore
+		hookSess.artifactStore = sess.artifactStore
+		t.Cleanup(func() { hookSess.artifactStore = origStore })
+
+		hookHost := hookSess.newCodeBridgeHost(context.Background(), "outer-art-rw", "cell-art-rw", nil)
+		readRaw, err := hookHost.ArtifactOp(context.Background(), codemode.BridgeArtifactRequest{Op: "read", Ref: ref1})
+		if err != nil {
+			t.Fatalf("rewritten read: %v", err)
+		}
+		readMap, _ := readRaw.(map[string]any)
+		if readMap["data"] != "rewritten target content" {
+			t.Fatalf("rewritten read data = %#v, want rewritten target content", readMap["data"])
+		}
+	})
+}
+
+func TestRunCode_ToolsShellSupportsTimeoutMS(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	sess := newSession(t, withDir(dir), withConfig(SessionConfig{
+		StateDir: dir,
+		CodeMode: true,
+	}))
+
+	t.Run("code catalog Describe(shell) advertises timeout_ms", func(t *testing.T) {
+		dts, err := sess.buildCodeCatalog().Describe("shell")
+		if err != nil {
+			t.Fatalf("Describe(shell): %v", err)
+		}
+		if !strings.Contains(dts, "timeout_ms") {
+			t.Fatalf("Describe(shell) missing timeout_ms:\n%s", dts)
+		}
+	})
+
+	t.Run("nested tools.shell accepts timeout_ms without schema error", func(t *testing.T) {
+		out := sess.execNestedTool(context.Background(), context.Background(), "outer-sh-1", "cell-1", nil, NestedToolRequest{
+			Tool: "shell",
+			Args: json.RawMessage(`{"command":"echo timeout-ok","timeout_ms":5000,"intent":"Testing shell timeout_ms"}`),
+		})
+		if !out.OK {
+			t.Fatalf("nested shell with timeout_ms failed: code=%q msg=%q", out.ErrorCode, out.ErrorMessage)
+		}
+		sv, ok := out.StructuredValue.(map[string]any)
+		if !ok || !strings.Contains(fmt.Sprint(sv["output"]), "timeout-ok") {
+			t.Fatalf("unexpected structured output: %#v", out.StructuredValue)
+		}
+		if _, hasStdout := sv["stdout"]; hasStdout {
+			t.Fatalf("streaming shell should not fabricate stdout on combined stream: %#v", sv)
+		}
+		if _, hasStderr := sv["stderr"]; hasStderr {
+			t.Fatalf("streaming shell should not fabricate stderr on combined stream: %#v", sv)
+		}
+	})
+
+	t.Run("nested tools.shell enforces short timeout_ms and reports timed_out", func(t *testing.T) {
+		start := time.Now()
+		out := sess.execNestedTool(context.Background(), context.Background(), "outer-sh-2", "cell-1", nil, NestedToolRequest{
+			Tool: "shell",
+			Args: json.RawMessage(`{"command":"python3 -c 'import time; time.sleep(10)'","timeout_ms":200,"intent":"Testing short shell timeout enforcement"}`),
+		})
+		elapsed := time.Since(start)
+		if elapsed > 5*time.Second {
+			t.Fatalf("shell timeout_ms=200 took %v, want fast kill", elapsed)
+		}
+		sv, ok := out.StructuredValue.(map[string]any)
+		if !ok || sv["timed_out"] != true {
+			t.Fatalf("expected timed_out=true in structured output, got ok=%v code=%q msg=%q sv=%#v", out.OK, out.ErrorCode, out.ErrorMessage, out.StructuredValue)
+		}
+	})
+
+	t.Run("nested tools.shell rejects invalid timeout_ms with validation error", func(t *testing.T) {
+		for _, raw := range []string{
+			`{"command":"echo hi","timeout_ms":-1,"intent":"Negative timeout"}`,
+			`{"command":"echo hi","timeout_ms":"5000","intent":"String timeout"}`,
+			`{"command":"echo hi","timeout_ms":0,"intent":"Zero timeout"}`,
+		} {
+			out := sess.execNestedTool(context.Background(), context.Background(), "outer-sh-bad", "cell-1", nil, NestedToolRequest{
+				Tool: "shell",
+				Args: json.RawMessage(raw),
+			})
+			if out.OK || out.ErrorCode != codeErrValidation {
+				t.Fatalf("args=%s -> ok=%v code=%q msg=%q, want validation error", raw, out.OK, out.ErrorCode, out.ErrorMessage)
+			}
+		}
+	})
+
+	t.Run("nested tools.shell rejects embedded NUL byte with actionable escaping error", func(t *testing.T) {
+		out := sess.execNestedTool(context.Background(), context.Background(), "outer-sh-nul", "cell-1", nil, NestedToolRequest{
+			Tool: "shell",
+			Args: json.RawMessage(`{"command":"python3 -c 'print(b\"\u0000\")'","intent":"Testing embedded NUL diagnostic"}`),
+		})
+		if out.OK {
+			t.Fatalf("expected NUL-byte shell command to fail, got ok=%v sv=%#v", out.OK, out.StructuredValue)
+		}
+		if !strings.Contains(out.ErrorMessage, "NUL") || !strings.Contains(out.ErrorMessage, "String.raw") {
+			t.Fatalf("NUL error = %q, want actionable NUL + String.raw diagnostic", out.ErrorMessage)
+		}
+	})
+}
+
+func TestSearchArtifactLines_BoundsEncodedResultUnderFrameLimit(t *testing.T) {
+	t.Parallel()
+
+	var logBuf strings.Builder
+	pad := strings.Repeat("x", 4000)
+	for i := range 150 {
+		fmt.Fprintf(&logBuf, "ERR line=%03d %s\n", i+1, pad)
+	}
+	re := regexp.MustCompile(`^ERR `)
+	matches, truncated, err := searchArtifactLines(strings.NewReader(logBuf.String()), re, 150, 10)
+	if err != nil {
+		t.Fatalf("searchArtifactLines: %v", err)
+	}
+	if !truncated {
+		t.Fatalf("expected truncated=true when overlapping context exceeds encoded budget (got %d matches)", len(matches))
+	}
+	if len(matches) == 0 {
+		t.Fatal("expected at least one match to fit within encoded budget")
+	}
+	raw, err := json.Marshal(map[string]any{
+		"matches":   matches,
+		"truncated": truncated,
+	})
+	if err != nil {
+		t.Fatalf("marshal search result: %v", err)
+	}
+	if len(raw) >= codemodewire.MaxFrameBytes {
+		t.Fatalf("encoded search result = %d bytes, want < %d (MaxFrameBytes)", len(raw), codemodewire.MaxFrameBytes)
+	}
+	frame, err := codemodewire.NewFrame(codemodewire.FrameHostResponse, 1, 1, "req-art-search", codemodewire.HostResponsePayload{
+		OK:     true,
+		Result: raw,
+	})
+	if err != nil {
+		t.Fatalf("NewFrame(host_response): %v", err)
+	}
+	var wire bytes.Buffer
+	if err := codemodewire.WriteFrame(&wire, frame); err != nil {
+		t.Fatalf("WriteFrame(host_response) rejected search result: %v (payload=%d bytes)", err, len(raw))
+	}
+}
+
+func TestReadArtifactLineWindowAndGrep_BoundEncodedResultUnderFrameLimit(t *testing.T) {
+	t.Parallel()
+
+	t.Run("readArtifactLineWindow bounds encoded JSON under MaxFrameBytes", func(t *testing.T) {
+		t.Parallel()
+		var buf strings.Builder
+		quotedLine := strings.Repeat(`"`, 300*1024)
+		for range 12 {
+			buf.WriteString(quotedLine)
+			buf.WriteByte('\n')
+		}
+		lines, total, eof, err := readArtifactLineWindow(strings.NewReader(buf.String()), 1, 12)
+		if err != nil {
+			t.Fatalf("readArtifactLineWindow: %v", err)
+		}
+		if total != 12 {
+			t.Fatalf("totalLines = %d, want 12", total)
+		}
+		if eof {
+			t.Fatalf("expected eof=false when lines are bounded by encoded size (got %d/%d lines)", len(lines), total)
+		}
+		if len(lines) == 0 {
+			t.Fatal("expected at least one line to fit")
+		}
+		raw, err := json.Marshal(map[string]any{
+			"lines":      lines,
+			"startLine":  1,
+			"totalLines": total,
+			"eof":        eof,
+		})
+		if err != nil {
+			t.Fatalf("marshal lines result: %v", err)
+		}
+		if len(raw) >= codemodewire.MaxFrameBytes {
+			t.Fatalf("encoded lines result = %d bytes, want < %d", len(raw), codemodewire.MaxFrameBytes)
+		}
+	})
+
+	t.Run("execFileGrep bounds structured matches under MaxFrameBytes with truncated=true", func(t *testing.T) {
+		t.Parallel()
+		dir := t.TempDir()
+		logPath := filepath.Join(dir, "huge.log")
+		var sb strings.Builder
+		pad := strings.Repeat("x", 20*1024)
+		for i := range 250 {
+			fmt.Fprintf(&sb, "HIT_%03d %s\n", i, pad)
+		}
+		if err := os.WriteFile(logPath, []byte(sb.String()), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		env := execenv.NewLocalExecutionEnvironment(dir)
+		sess := newSession(t, withEnv(env))
+		out := sess.execNestedTool(tripwireCtx(t), tripwireCtx(t), "outer-grep-big", "cell-grep-big", nil, NestedToolRequest{
+			CallID: "inner-grep-big",
+			Tool:   "grep",
+			Args:   json.RawMessage(`{"pattern":"HIT_","max_results":250,"intent":"Grepping large log"}`),
+		})
+		if !out.OK {
+			t.Fatalf("nested grep failed: code=%q msg=%q", out.ErrorCode, out.ErrorMessage)
+		}
+		sv, ok := out.StructuredValue.(map[string]any)
+		if !ok {
+			t.Fatalf("grep StructuredValue = %T, want map[string]any", out.StructuredValue)
+		}
+		if sv["truncated"] != true {
+			t.Fatalf("grep StructuredValue[truncated] = %#v, want true", sv["truncated"])
+		}
+		if out.ArtifactRef == "" {
+			t.Fatalf("expected non-empty ArtifactRef when grep output is truncated")
+		}
+		raw, err := json.Marshal(attachArtifactRefToStructuredValue(sv, out.ArtifactRef))
+		if err != nil {
+			t.Fatalf("marshal grep result: %v", err)
+		}
+		if len(raw) >= codemodewire.MaxFrameBytes {
+			t.Fatalf("encoded grep result = %d bytes, want < %d", len(raw), codemodewire.MaxFrameBytes)
+		}
+	})
+}
+
+func TestArtifactsRead_PreservesMultibyteUTF8AcrossPageBoundaries(t *testing.T) {
+	t.Parallel()
+
+	sess := newSession(t)
+	want := "alpha-🚀-β-🎉-omega"
+	ref, err := sess.artifactStore.Put([]byte(want))
+	if err != nil {
+		t.Fatalf("Put artifact: %v", err)
+	}
+	host := sess.newCodeBridgeHost(tripwireCtx(t), "outer-utf8", "cell-utf8", nil)
+
+	for _, pageSize := range []int{7, 2} {
+		t.Run(fmt.Sprintf("maxBytes=%d", pageSize), func(t *testing.T) {
+			var rebuilt strings.Builder
+			var offset int64
+			for range 64 {
+				raw, err := host.ArtifactOp(tripwireCtx(t), codemode.BridgeArtifactRequest{
+					Op:          "read",
+					Ref:         ref,
+					OffsetBytes: offset,
+					MaxBytes:    pageSize,
+				})
+				if err != nil {
+					t.Fatalf("ArtifactOp(read offset=%d): %v", offset, err)
+				}
+				m := raw.(map[string]any)
+				chunk := m["data"].(string)
+				bytesRead := m["bytesRead"].(int)
+				eof := m["eof"].(bool)
+				if !utf8.ValidString(chunk) || strings.ContainsRune(chunk, utf8.RuneError) {
+					t.Fatalf("page at offset=%d corrupted UTF-8: %q", offset, chunk)
+				}
+				if bytesRead <= 0 && !eof {
+					t.Fatalf("page at offset=%d made zero progress (bytesRead=%d eof=%v)", offset, bytesRead, eof)
+				}
+				rebuilt.WriteString(chunk)
+				offset += int64(bytesRead)
+				if eof {
+					break
+				}
+			}
+			if rebuilt.String() != want {
+				t.Fatalf("rebuilt = %q, want exact %q", rebuilt.String(), want)
+			}
+		})
+	}
 }

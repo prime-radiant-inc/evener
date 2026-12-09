@@ -411,6 +411,12 @@ type ExecResult struct {
 	// false.
 	Rejected bool
 
+	// ValidationRejected marks a registry refusal caused by invalid arguments,
+	// normalization, pre-validation, or JSON Schema validation (as opposed to
+	// breaker parking or unknown tool names). Always paired with Rejected=true.
+	// Never serialized.
+	ValidationRejected bool `json:"-"`
+
 	// DurationMS is the wall-clock duration of the tool execution in milliseconds.
 	DurationMS int64
 
@@ -432,6 +438,10 @@ type ExecResult struct {
 	// programmatic consumers (such as code mode) while keeping model-facing
 	// Output unchanged. Never serialized.
 	StructuredValue any `json:"-"`
+
+	// PrivateEvidence marks results carrying private evidence that must not
+	// leave authorized contexts. Never serialized.
+	PrivateEvidence bool `json:"-"`
 
 	// BreakerHint carries non-parking repetition or failure advice appended to
 	// Output by the repeated-call breaker. Never serialized.
@@ -462,8 +472,10 @@ type ExecResult struct {
 // unpacks Output as the direct model text and places Value on
 // ExecResult.StructuredValue without altering direct-call Output.
 type StructuredResult struct {
-	Output string
-	Value  any
+	Output          string
+	Value           any
+	IsError         bool
+	PrivateEvidence bool
 }
 
 // GrepMatch represents one structured grep entry across content,
@@ -588,6 +600,8 @@ type RegisteredTool struct {
 	Schema     *jsonschema.Schema
 	Limit      schema.ToolOutputLimit
 	OmitIntent bool
+	// CodeForbidden excludes this tool from code-mode runtime bindings.
+	CodeForbidden bool
 	// CommunicateOutputBound disables default-envelope repairs on the result
 	// tool when its output schema or allowed decisions were explicitly bound.
 	CommunicateOutputBound bool
@@ -930,14 +944,14 @@ func (r *Registry) executeCall(ctx context.Context, env execenv.ExecutionEnviron
 	}
 
 	if err := ValidateRawArguments(replayed); err != nil {
-		return rejectedResult(name, callID, err.Error(), defaultToolLimit(name))
+		return validationRejectedResult(name, callID, err.Error(), defaultToolLimit(name))
 	}
 
 	var args map[string]any
 	if len(call.Arguments) > 0 {
 		if err := t.UnmarshalArguments(call.Arguments, &args); err != nil {
 			msg := fmt.Sprintf("invalid tool arguments JSON: %v", err)
-			return rejectedResult(name, callID, msg, t.Limit)
+			return validationRejectedResult(name, callID, msg, t.Limit)
 		}
 	}
 	if args == nil {
@@ -949,27 +963,27 @@ func (r *Registry) executeCall(ctx context.Context, env execenv.ExecutionEnviron
 	if name == "ask_user" {
 		normalized, err := NormalizeAskUserArgs(args)
 		if err != nil {
-			return rejectedResult(name, callID, err.Error(), t.Limit)
+			return validationRejectedResult(name, callID, err.Error(), t.Limit)
 		}
 		args = normalized
 	}
 	if t.NormalizeArgs != nil {
 		normalized, err := t.NormalizeArgs(args)
 		if err != nil {
-			return rejectedResult(name, callID, err.Error(), t.Limit)
+			return validationRejectedResult(name, callID, err.Error(), t.Limit)
 		}
 		args = normalized
 	}
 
 	if !prevalidated && t.PreValidate != nil {
 		if err := t.PreValidate(args); err != nil {
-			return rejectedResult(name, callID, err.Error(), t.Limit)
+			return validationRejectedResult(name, callID, err.Error(), t.Limit)
 		}
 	}
 
 	if err := t.Schema.Validate(args); err != nil {
 		msg := fmt.Sprintf("tool args schema validation failed: %v", err)
-		return rejectedResult(name, callID, msg, t.Limit)
+		return validationRejectedResult(name, callID, msg, t.Limit)
 	}
 
 	intent, _ := args["intent"].(string)
@@ -1021,13 +1035,14 @@ func (r *Registry) executeCall(ctx context.Context, env execenv.ExecutionEnviron
 func dispatchedResult(name, callID string, lim schema.ToolOutputLimit, v any, err error) ExecResult {
 	if sr, ok := v.(StructuredResult); ok {
 		full := sr.Output
-		isErr := err != nil
+		isErr := err != nil || sr.IsError
 		if err != nil && strings.TrimSpace(full) == "" {
 			full = fmt.Sprintf("%v", err)
 		}
 		res := truncateResult(name, callID, full, isErr, lim)
 		res.Err = err
 		res.StructuredValue = sr.Value
+		res.PrivateEvidence = sr.PrivateEvidence
 		return res
 	}
 	if err != nil {
@@ -1212,6 +1227,12 @@ func truncateResult(toolName, callID, full string, isErr bool, lim schema.ToolOu
 func rejectedResult(toolName, callID, full string, lim schema.ToolOutputLimit) ExecResult {
 	res := truncateResult(toolName, callID, full, true, lim)
 	res.Rejected = true
+	return res
+}
+
+func validationRejectedResult(toolName, callID, full string, lim schema.ToolOutputLimit) ExecResult {
+	res := rejectedResult(toolName, callID, full, lim)
+	res.ValidationRejected = true
 	return res
 }
 

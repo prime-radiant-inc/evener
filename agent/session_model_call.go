@@ -2099,6 +2099,9 @@ func (s *Session) providerWebSearchEnabled(profile *provider.Profile) bool {
 	if !profile.SupportsWebSearch() {
 		return false
 	}
+	if s.isCodeModeOnlySurface() {
+		return false
+	}
 	if w := s.sandboxWrapper(); w != nil && !w.Policy().Network {
 		return sandbox.ProviderWebAllowedUnderNetOff(profile.ProviderID())
 	}

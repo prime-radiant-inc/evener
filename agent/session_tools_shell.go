@@ -423,6 +423,9 @@ func parseShellToolArgs(ctx context.Context, args map[string]any) (shellArgs, er
 		// dispatch, which also supplies the env.WorkingDirectory() fallback.
 		WorkingDir: stringArg(args, "cwd"),
 	}
+	if strings.IndexByte(parsed.Command, 0) >= 0 {
+		return shellArgs{}, errors.New("shell command contains an embedded NUL byte (0x00); in JavaScript template literals \\x00 and \\0 evaluate to literal NUL bytes, so use String.raw`...`, escape as \\\\x00/\\\\0, or write scripts via write_file")
+	}
 	var ok bool
 	if parsed.MaxRuntimeMS, ok = shellIntArg(args, "max_runtime_ms"); !ok {
 		parsed.MaxRuntimeMS = 0
@@ -432,6 +435,16 @@ func parseShellToolArgs(ctx context.Context, args map[string]any) (shellArgs, er
 	}
 	if parsed.MaxRuntimeMS > 0 && parsed.MaxRuntimeMS < minShellMaxRuntimeMS {
 		parsed.MaxRuntimeMS = minShellMaxRuntimeMS
+	}
+	// Nested run_code tools.shell({ timeout_ms }) supplies an explicit per-command
+	// deadline via context so direct DefShell schema stays untouched. Give the
+	// foreground block window a small grace margin above MaxRuntimeMS so the
+	// explicit deadline kills and reports timed_out: true instead of auto-backgrounding.
+	if nestedMS, ok := nestedShellTimeoutMSFromContext(ctx); ok && nestedMS > 0 {
+		parsed.MaxRuntimeMS = nestedMS
+		if parsed.Mode == shellModeForeground {
+			parsed.BlockTimeoutMS = min(nestedMS+5000, maxShellBlockTimeoutMS)
+		}
 	}
 	return parsed, nil
 }

@@ -79,7 +79,10 @@ func delegateSendTool(ctx context.Context, s *Session, args map[string]any, maxC
 	}
 	if outcome.commit != nil {
 		commits := append(slices.Clone(outcome.earlierCommits), outcome.commit)
-		callID, _ := ctx.Value(ctxToolCallID).(string)
+		callID, _ := ctx.Value(ctxOuterToolCallID).(string)
+		if callID == "" {
+			callID, _ = ctx.Value(ctxToolCallID).(string)
+		}
 		if callID == "" {
 			for _, commit := range commits {
 				_, _ = commit.Complete(false)

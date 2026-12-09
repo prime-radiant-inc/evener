@@ -187,6 +187,17 @@
     return globalThis.__hostCall("log", JSON.stringify({ message: msg, phase: __activePhase }));
   };
 
+  globalThis.image = function (mediaRef) {
+    let ref = mediaRef;
+    if (ref && typeof ref === "object" && typeof ref.mediaRef === "string") {
+      ref = ref.mediaRef;
+    }
+    return globalThis.__hostCall(
+      "image",
+      JSON.stringify({ mediaRef: ref === undefined || ref === null ? "" : String(ref) })
+    );
+  };
+
   function __evenerSuggestMethod__(namespace, name, target, aliases) {
     if (aliases && Object.prototype.hasOwnProperty.call(aliases, name)) {
       return aliases[name];
@@ -224,6 +235,31 @@
     });
   }
 
+  function __evenerValidateArtifactOpts__(op, opts, allowed, hints, sig) {
+    if (opts === undefined || opts === null) return;
+    if (typeof opts !== "object" || Array.isArray(opts)) {
+      throw new ToolError("artifacts." + op + ": options must be a plain object. Signature: " + sig, {
+        tool: "read_transcript",
+        code: "validation",
+      });
+    }
+    const keys = Object.keys(opts);
+    const bad = [];
+    for (let i = 0; i < keys.length; i++) {
+      const k = keys[i];
+      if (!Object.prototype.hasOwnProperty.call(allowed, k)) {
+        const mapped = hints && Object.prototype.hasOwnProperty.call(hints, k) ? hints[k] : "";
+        bad.push(mapped ? '"' + k + '" (use camelCase "' + mapped + '")' : '"' + k + '"');
+      }
+    }
+    if (bad.length > 0) {
+      throw new ToolError(
+        "artifacts." + op + ": unknown option(s) " + bad.join(", ") + ". Signature: " + sig,
+        { tool: "read_transcript", code: "validation" }
+      );
+    }
+  }
+
   if (globalThis.workspace && typeof globalThis.workspace === "object") {
     globalThis.workspace = __evenerMakeNamespaceProxy__(
       "workspace",
@@ -243,6 +279,255 @@
       }
     );
   }
+
+  const toolsTarget = {
+    list() {
+      return globalThis.__hostCall("tools_list", "{}");
+    },
+    search(queryOrObj, opts) {
+      let payload;
+      if (queryOrObj && typeof queryOrObj === "object") {
+        payload = Object.assign(
+          { query: "" },
+          queryOrObj,
+          opts && typeof opts === "object" ? opts : null
+        );
+        payload.query = payload.query === undefined || payload.query === null ? "" : String(payload.query);
+      } else {
+        payload = Object.assign(
+          { query: queryOrObj === undefined || queryOrObj === null ? "" : String(queryOrObj) },
+          opts && typeof opts === "object" ? opts : null
+        );
+      }
+      return globalThis.__hostCall("tools_search", JSON.stringify(payload));
+    },
+    describe(nameOrObj) {
+      let name = "";
+      if (nameOrObj !== undefined && nameOrObj !== null) {
+        if (typeof nameOrObj === "object") {
+          if (nameOrObj.name !== undefined && nameOrObj.name !== null) {
+            name = String(nameOrObj.name);
+          } else if (nameOrObj.tool !== undefined && nameOrObj.tool !== null) {
+            name = String(nameOrObj.tool);
+          }
+        } else {
+          name = String(nameOrObj);
+        }
+      }
+      return globalThis.__hostCall("tools_describe", JSON.stringify({ name }));
+    },
+  };
+
+  // Client-side concurrency queue for tools.* calls so Promise.all fan-out
+  // over 40+ files stays bounded at 16 in-flight without exceeding host limits.
+  const __evenerToolMaxConc = 16;
+  let __evenerToolActive = 0;
+  const __evenerToolQueue = [];
+  function __evenerStripLineNumbers__(val) {
+    const content = val && typeof val.content === "string" ? val.content : "";
+    if (content.length === 0) return "";
+    if (val.numbered === false) return content;
+    const startLine = typeof val.start_line === "number" && val.start_line > 0 ? val.start_line : 0;
+    const endLine = typeof val.end_line === "number" && val.end_line >= startLine ? val.end_line : 0;
+    if (startLine > 0 && endLine >= startLine) {
+      const lines = content.split("\n");
+      let expected = startLine;
+      let sep = null;
+      for (let i = 0; i < lines.length && expected <= endLine; i++) {
+        const line = lines[i];
+        const prefix = String(expected);
+        if (line.startsWith(prefix)) {
+          const ch = line.charAt(prefix.length);
+          if (sep === null && (ch === "\t" || ch === ":")) {
+            sep = ch;
+          }
+          if (sep !== null && ch === sep) {
+            lines[i] = line.slice(prefix.length + 1);
+            expected++;
+          }
+        }
+      }
+      return lines.join("\n");
+    }
+    return content.replace(/^\d+[\t:]/gm, "");
+  }
+  function __evenerDecorateToolResult__(toolName, val) {
+    if (!val || typeof val !== "object" || Array.isArray(val)) return val;
+    if ((toolName === "shell" || toolName === "run_shell_command") && !Object.prototype.hasOwnProperty.call(val, "text")) {
+      if (typeof val.output === "string") {
+        Object.defineProperty(val, "text", {
+          get() { return this.output; },
+          enumerable: false,
+          configurable: true,
+        });
+      } else if (typeof val.stdout === "string") {
+        Object.defineProperty(val, "text", {
+          get() { return this.stdout; },
+          enumerable: false,
+          configurable: true,
+        });
+      }
+    } else if (toolName === "read_file" && typeof val.content === "string" && !Object.prototype.hasOwnProperty.call(val, "raw")) {
+      let cachedRaw;
+      Object.defineProperty(val, "raw", {
+        get() {
+          if (cachedRaw === undefined) cachedRaw = __evenerStripLineNumbers__(this);
+          return cachedRaw;
+        },
+        enumerable: false,
+        configurable: true,
+      });
+    }
+    return val;
+  }
+  function __evenerQueuedToolCall__(toolName, payloadStr) {
+    return new Promise((resolve, reject) => {
+      const start = () => {
+        __evenerToolActive++;
+        Promise.resolve()
+          .then(() => globalThis.__hostCall("tool", payloadStr))
+          .then(
+            (res) => {
+              __evenerToolActive--;
+              if (__evenerToolQueue.length > 0) __evenerToolQueue.shift()();
+              resolve(__evenerDecorateToolResult__(toolName, res));
+            },
+            (err) => {
+              __evenerToolActive--;
+              if (__evenerToolQueue.length > 0) __evenerToolQueue.shift()();
+              reject(err);
+            }
+          );
+      };
+      if (__evenerToolActive < __evenerToolMaxConc) {
+        start();
+      } else {
+        __evenerToolQueue.push(start);
+      }
+    });
+  }
+
+  globalThis.tools = new Proxy(toolsTarget, {
+    get(target, prop, receiver) {
+      if (typeof prop === "symbol" || prop === "then" || prop in target) {
+        return Reflect.get(target, prop, receiver);
+      }
+      const toolName = String(prop);
+      return function __evenerHostCall__(args) {
+        const callArgs = args === undefined ? {} : args;
+        return __evenerQueuedToolCall__(
+          toolName,
+          JSON.stringify({ name: toolName, args: callArgs, phase: __activePhase })
+        );
+      };
+    },
+  });
+
+  const artifactsTarget = {
+    stat(ref, opts) {
+      __evenerValidateArtifactOpts__(
+        "stat",
+        opts,
+        {},
+        null,
+        "artifacts.stat(ref) -> { ref, bytes, lines }"
+      );
+      return globalThis.__hostCall(
+        "artifact",
+        JSON.stringify({ op: "stat", ref: String(ref), phase: __activePhase })
+      );
+    },
+    read(ref, opts) {
+      __evenerValidateArtifactOpts__(
+        "read",
+        opts,
+        { offsetBytes: true, maxBytes: true },
+        { offset_bytes: "offsetBytes", max_bytes: "maxBytes", offset: "offsetBytes", limit: "maxBytes" },
+        "artifacts.read(ref, { offsetBytes?, maxBytes? }) -> { data, offsetBytes, bytesRead, totalBytes, eof }"
+      );
+      const payload = Object.assign(
+        { op: "read", ref: String(ref), phase: __activePhase },
+        opts && typeof opts === "object" ? opts : null
+      );
+      return globalThis.__hostCall("artifact", JSON.stringify(payload));
+    },
+    lines(ref, opts) {
+      __evenerValidateArtifactOpts__(
+        "lines",
+        opts,
+        { startLine: true, count: true },
+        { start_line: "startLine", offset: "startLine", max_lines: "count", limit: "count" },
+        "artifacts.lines(ref, { startLine?, count? }) -> { lines, startLine, totalLines, eof }"
+      );
+      const payload = Object.assign(
+        { op: "lines", ref: String(ref), phase: __activePhase },
+        opts && typeof opts === "object" ? opts : null
+      );
+      return globalThis.__hostCall("artifact", JSON.stringify(payload));
+    },
+    search(ref, pattern, opts) {
+      __evenerValidateArtifactOpts__(
+        "search",
+        opts,
+        { limit: true, ignoreCase: true, contextLines: true },
+        { ignore_case: "ignoreCase", case_insensitive: "ignoreCase", context_lines: "contextLines", max_results: "limit" },
+        "artifacts.search(ref, pattern, { limit?, ignoreCase?, contextLines? }) -> { matches, truncated }"
+      );
+      const payload = Object.assign(
+        {
+          op: "search",
+          ref: String(ref),
+          pattern: pattern === undefined || pattern === null ? "" : String(pattern),
+          phase: __activePhase,
+        },
+        opts && typeof opts === "object" ? opts : null
+      );
+      return globalThis.__hostCall("artifact", JSON.stringify(payload));
+    },
+  };
+
+  globalThis.artifacts = __evenerMakeNamespaceProxy__(
+    "artifacts",
+    artifactsTarget,
+    "stat(ref), read(ref, { offsetBytes?, maxBytes? }), lines(ref, { startLine?, count? }), search(ref, pattern, { limit?, ignoreCase?, contextLines? })",
+    {
+      info: "artifacts.stat",
+      meta: "artifacts.stat",
+      size: "artifacts.stat",
+      get: "artifacts.read",
+      fetch: "artifacts.read",
+      open: "artifacts.read",
+      cat: "artifacts.read",
+      readLines: "artifacts.lines",
+      read_lines: "artifacts.lines",
+      getLines: "artifacts.lines",
+      slice: "artifacts.lines",
+      grep: "artifacts.search",
+      find: "artifacts.search",
+      match: "artifacts.search",
+    }
+  );
+
+  globalThis.chunks = function (str, maxChars, overlap) {
+    const s = str === undefined || str === null ? "" : String(str);
+    const size = Number(maxChars);
+    const ov = overlap === undefined ? 0 : Number(overlap);
+    if (!Number.isFinite(size) || size <= 0) {
+      throw new RangeError("chunks: maxChars must be a positive number");
+    }
+    if (!Number.isFinite(ov) || ov < 0 || ov >= size) {
+      throw new RangeError("chunks: overlap must satisfy 0 <= overlap < maxChars");
+    }
+    if (s.length === 0) return [];
+    const step = Math.floor(size) - Math.floor(ov);
+    const chunkLen = Math.floor(size);
+    const out = [];
+    for (let i = 0; i < s.length; i += step) {
+      out.push(s.slice(i, i + chunkLen));
+      if (i + chunkLen >= s.length) break;
+    }
+    return out;
+  };
 
   globalThis.lines = function (str) {
     const s = str === undefined || str === null ? "" : String(str);

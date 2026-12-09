@@ -1570,6 +1570,25 @@ func (s *Session) prepareSubagentRunFromSelection(
 	if err != nil {
 		return nil, err
 	}
+	// Resolve inherited ToolMode/CodeMode after computing the child's final
+	// effective tool policy/ceiling: when run_code is excluded, fall back to
+	// direct so authorized direct tools stay callable.
+	parentHasRunCode := s.reg != nil && s.reg.Get("run_code") != nil
+	childDropsRunCode := slices.Contains(subCfg.spawn.deniedToolNames, "run_code")
+	if frozen != nil {
+		childDropsRunCode = childDropsRunCode || (parentHasRunCode && !slices.Contains(subCfg.spawn.toolNameCeiling, "run_code"))
+	} else if !allTools {
+		if len(allowedTools) > 0 && !slices.Contains(allowedTools, "run_code") {
+			childDropsRunCode = true
+		} else if slices.Contains(deniedTools, "run_code") {
+			childDropsRunCode = true
+		}
+	}
+	roleName := ""
+	if agent != nil {
+		roleName = agent.Name
+	}
+	applyChildCodeToolMode(&subCfg.CodeMode, &subCfg.ToolMode, childDropsRunCode, roleName)
 
 	subEnv, ownsFreshEnv, hasPreparedEnv, err := s.prepareChildEnvironment(ctx, workingDir, subCfg.spawn.sessionID, allTools, allowedTools, frozen)
 	if err != nil {

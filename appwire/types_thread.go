@@ -598,6 +598,8 @@ type SandboxEscalationRequested struct {
 	Command       string `json:"command,omitempty"`
 	OutputSoFar   string `json:"outputSoFar,omitempty"`
 	PartiallyRan  bool   `json:"partiallyRan,omitempty"`
+	OuterCallID   string `json:"outerCallId,omitempty"`
+	InnerCallID   string `json:"innerCallId,omitempty"`
 }
 
 // SandboxEscalationResolved is the payload of a evener/sandbox/escalation/resolved

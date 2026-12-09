@@ -480,21 +480,23 @@ func (c *CodeCalls) Clone() *CodeCalls {
 // CodeCallEvidence records structured execution provenance for one run_code
 // tool call on its owning TurnToolResults entry.
 type CodeCallEvidence struct {
-	OuterCallID       string            `json:"outer_call_id"`
-	ResultOrdinal     int               `json:"result_ordinal"`
-	CellID            string            `json:"cell_id,omitempty"`
-	WorkspaceGenID    string            `json:"workspace_gen_id,omitempty"`
-	DurationMS        int64             `json:"duration_ms,omitempty"`
-	Status            string            `json:"status,omitempty"`
-	WorkspaceManifest string            `json:"workspace_manifest,omitempty"`
-	Phases            []CodePhaseRecord `json:"phases,omitempty"`
-	OmittedCalls      int               `json:"omitted_calls,omitempty"`
+	OuterCallID       string               `json:"outer_call_id"`
+	ResultOrdinal     int                  `json:"result_ordinal"`
+	CellID            string               `json:"cell_id,omitempty"`
+	WorkspaceGenID    string               `json:"workspace_gen_id,omitempty"`
+	DurationMS        int64                `json:"duration_ms,omitempty"`
+	Status            string               `json:"status,omitempty"`
+	WorkspaceManifest string               `json:"workspace_manifest,omitempty"`
+	Phases            []CodePhaseRecord    `json:"phases,omitempty"`
+	ToolCalls         []CodeToolCallRecord `json:"tool_calls,omitempty"`
+	OmittedCalls      int                  `json:"omitted_calls,omitempty"`
 }
 
 // Clone returns an independently mutable copy of CodeCallEvidence.
 func (e CodeCallEvidence) Clone() CodeCallEvidence {
 	out := e
 	out.Phases = append([]CodePhaseRecord(nil), e.Phases...)
+	out.ToolCalls = append([]CodeToolCallRecord(nil), e.ToolCalls...)
 	return out
 }
 
@@ -514,6 +516,19 @@ func CloneCodeCallEvidences(src []CodeCallEvidence) []CodeCallEvidence {
 type CodePhaseRecord struct {
 	Phase       string `json:"phase"`
 	TimestampMS int64  `json:"timestamp_ms"`
+}
+
+// CodeToolCallRecord records one nested host tool call issued from inside a code cell.
+type CodeToolCallRecord struct {
+	CallID         string `json:"call_id,omitempty"`
+	Tool           string `json:"tool"`
+	Intent         string `json:"intent,omitempty"`
+	Phase          string `json:"phase,omitempty"`
+	ArgsPreview    string `json:"args_preview,omitempty"`
+	OK             bool   `json:"ok"`
+	DurationMS     int64  `json:"duration_ms,omitempty"`
+	ErrorCode      string `json:"error_code,omitempty"`
+	LaunchedHandle string `json:"launched_handle,omitempty"`
 }
 
 // HookInfo is the persisted detail of one completed hook: the same fields the

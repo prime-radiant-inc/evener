@@ -199,6 +199,12 @@ func goalControlsRoundCap(cfg int, kind EntryKind) bool {
 func (s *Session) toolResultsMadeProgress(results []tool.ExecResult) bool {
 	resultName := s.resultToolName()
 	for _, r := range results {
+		if r.ToolName == "run_code" {
+			if s.codeCallMadeProgress(r.CodeCallEvidence, resultName) {
+				return true
+			}
+			continue
+		}
 		if r.ToolName == resultName || r.ToolName == "task_list" {
 			continue
 		}
@@ -210,6 +216,24 @@ func (s *Session) toolResultsMadeProgress(results []tool.ExecResult) bool {
 			continue
 		}
 		return true
+	}
+	return false
+}
+
+// codeCallMadeProgress reports whether a run_code cell completed at least one
+// real mutating nested action (a succeeded !ReadOnly nested tool other than the
+// result tool and task_list), regardless of whether the outer JS cell later threw.
+func (s *Session) codeCallMadeProgress(ev *schema.CodeCallEvidence, resultName string) bool {
+	if ev == nil || s.reg == nil {
+		return false
+	}
+	for _, tc := range ev.ToolCalls {
+		if !tc.OK || tc.Tool == resultName || tc.Tool == "task_list" || tc.Tool == "run_code" {
+			continue
+		}
+		if t := s.reg.Get(tc.Tool); t != nil && !t.ReadOnly {
+			return true
+		}
 	}
 	return false
 }

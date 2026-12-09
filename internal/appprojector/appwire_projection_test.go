@@ -481,6 +481,8 @@ func TestProject_SandboxEscalationRequested(t *testing.T) {
 			Tool:         "write_file",
 			Kind:         "file_tool",
 			DeniedPath:   "/etc/hosts", // full path for informed consent (set at the session)
+			OuterCallID:  "outer_rc_1",
+			InnerCallID:  "inner_wf_1",
 		},
 	})
 	if len(out) != 1 || out[0].Method != appwire.NotifyEvenerSandboxEscalationRequested {
@@ -492,6 +494,9 @@ func TestProject_SandboxEscalationRequested(t *testing.T) {
 	}
 	if params.EscalationID != "esc_1" || params.Kind != "file_tool" || params.DeniedPath != "/etc/hosts" {
 		t.Fatalf("params = %+v", params)
+	}
+	if params.OuterCallID != "outer_rc_1" || params.InnerCallID != "inner_wf_1" {
+		t.Fatalf("nested escalation IDs = outer:%q inner:%q", params.OuterCallID, params.InnerCallID)
 	}
 	// The notification must carry its session ref/threadId so a client can route it
 	// by session (answer the right one, enqueue a non-viewed one).

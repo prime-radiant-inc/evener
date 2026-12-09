@@ -205,6 +205,9 @@ type Session struct {
 	codeWorkspace             *codemode.WorkspaceStore
 	lastCodeWorkspaceGenID    string
 	lastCodeWorkspaceManifest string
+	codeEnvBarrier            nestedCallScheduler
+	codeEscalationMu          sync.Mutex
+	taintedWorkerEpochs       map[uint64]bool
 	codeCellSeq               atomic.Uint64
 	client                    *llm.Client
 	cheap                     *cheapmodel.Caller

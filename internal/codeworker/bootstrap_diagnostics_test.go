@@ -1,0 +1,367 @@
+package codeworker_test
+
+import (
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"primeradiant.com/evener/agent/codemodewire"
+)
+
+func readEmbeddedBootstrapForWorkerTest(t *testing.T) string {
+	t.Helper()
+	b, err := os.ReadFile(filepath.Join("..", "..", "agent", "internal", "codemode", "bootstrap.js"))
+	if err != nil {
+		t.Fatalf("read bootstrap.js: %v", err)
+	}
+	return string(b)
+}
+
+func evalWithRealBootstrap(t *testing.T, h *testHarness, gen uint64, code string) (codemodewire.CellDonePayload, []codemodewire.HostCallPayload) {
+	t.Helper()
+	h.send(codemodewire.FrameEvalCell, gen, "cell-diag", codemodewire.EvalCellPayload{Code: code})
+	var calls []codemodewire.HostCallPayload
+	for {
+		f := h.readFrame()
+		switch f.Type {
+		case codemodewire.FrameHostCall:
+			var hc codemodewire.HostCallPayload
+			if err := codemodewire.DecodePayload(f, &hc); err != nil {
+				t.Fatalf("decode host_call: %v", err)
+			}
+			calls = append(calls, hc)
+			h.send(codemodewire.FrameHostResponse, gen, f.ReqID, codemodewire.HostResponsePayload{
+				OK:     true,
+				Result: hc.Args,
+			})
+		case codemodewire.FrameCellDone:
+			var done codemodewire.CellDonePayload
+			if err := codemodewire.DecodePayload(f, &done); err != nil {
+				t.Fatalf("decode cell_done: %v", err)
+			}
+			return done, calls
+		}
+	}
+}
+
+func TestWorker_BootstrapProxyDiagnosticsAndValidation(t *testing.T) {
+	t.Parallel()
+	bootstrapJS := readEmbeddedBootstrapForWorkerTest(t)
+	h := startWorker(t, "test-proxy-diag", 1)
+	h.send(codemodewire.FrameInit, 0, "init-proxy", codemodewire.InitPayload{
+		ProtocolVersion: codemodewire.ProtocolVersion,
+		BuildID:         "test-proxy-diag",
+		BootstrapJS:     bootstrapJS,
+	})
+	if rf := h.readFrame(); rf.Type != codemodewire.FrameReady {
+		t.Fatalf("expected ready, got %q", rf.Type)
+	}
+
+	var gen uint64
+	nextGen := func() uint64 {
+		gen++
+		return gen
+	}
+
+	t.Run("unknown namespace methods fail with target API suggestions", func(t *testing.T) {
+		cases := []struct {
+			name      string
+			code      string
+			wantHints []string
+		}{
+			{
+				name:      "artifacts.readLines suggests artifacts.lines",
+				code:      `await artifacts.readLines("artifact:1", { startLine: 1 });`,
+				wantHints: []string{"artifacts.readLines", "artifacts.lines", "stat"},
+			},
+			{
+				name:      "workspace.get suggests load",
+				code:      `workspace.get("k");`,
+				wantHints: []string{"workspace.get", "load", "keys"},
+			},
+			{
+				name:      "workspace.set suggests store",
+				code:      `workspace.set("k", 1);`,
+				wantHints: []string{"workspace.set", "store", "reset"},
+			},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				done, calls := evalWithRealBootstrap(t, h, nextGen(), tc.code)
+				if done.OK {
+					t.Fatalf("expected error for %s, got OK result=%s", tc.name, string(done.Result))
+				}
+				if len(calls) != 0 {
+					t.Fatalf("expected zero host RPCs on unknown namespace method, got %d", len(calls))
+				}
+				for _, hint := range tc.wantHints {
+					if !strings.Contains(done.Error, hint) {
+						t.Errorf("error %q missing diagnostic token %q", done.Error, hint)
+					}
+				}
+			})
+		}
+	})
+
+	t.Run("namespace proxies preserve enumeration and non-thenable Promise resolution", func(t *testing.T) {
+		done, calls := evalWithRealBootstrap(t, h, nextGen(), `
+const wsKeys = Object.keys(workspace).sort();
+const artKeys = Object.keys(artifacts).sort();
+const resolved = await Promise.all([
+  Promise.resolve(artifacts),
+  Promise.resolve(workspace),
+]);
+return {
+  wsKeys,
+  artKeys,
+  sameRefs: resolved[0] === artifacts && resolved[1] === workspace,
+};
+`)
+		if !done.OK {
+			t.Fatalf("cell failed: %+v", done)
+		}
+		if len(calls) != 0 {
+			t.Fatalf("expected zero host RPCs, got %d", len(calls))
+		}
+		//nolint:tagliatelle // Decodes camelCase properties returned by JS test cells.
+		var out struct {
+			WSKeys   []string `json:"wsKeys"`
+			ArtKeys  []string `json:"artKeys"`
+			SameRefs bool     `json:"sameRefs"`
+		}
+		if err := json.Unmarshal(done.Result, &out); err != nil {
+			t.Fatalf("unmarshal: %v", err)
+		}
+		if !out.SameRefs {
+			t.Fatal("Promise.resolve(namespace) did not resolve to the namespace proxy itself")
+		}
+		if strings.Join(out.WSKeys, ",") != "keys,reset" {
+			t.Fatalf("workspace keys = %v, want [keys reset]", out.WSKeys)
+		}
+		if strings.Join(out.ArtKeys, ",") != "lines,read,search,stat" {
+			t.Fatalf("artifacts keys = %v, want [lines read search stat]", out.ArtKeys)
+		}
+	})
+
+	t.Run("artifacts.* rejects snake_case and unknown options with camelCase and return-shape hints", func(t *testing.T) {
+		cases := []struct {
+			code       string
+			wantTokens []string
+		}{
+			{
+				code:       `await artifacts.stat("artifact:1", { maxBytes: 10 });`,
+				wantTokens: []string{"maxBytes", "stat"},
+			},
+			{
+				code:       `await artifacts.read("artifact:1", { max_bytes: 40000, offset_bytes: 10 });`,
+				wantTokens: []string{"max_bytes", "maxBytes", "offset_bytes", "offsetBytes", "data"},
+			},
+			{
+				code:       `await artifacts.lines("artifact:1", { start_line: 10, max_lines: 50 });`,
+				wantTokens: []string{"start_line", "startLine", "max_lines", "count", "lines"},
+			},
+			{
+				code:       `await artifacts.search("artifact:1", "ERR", { context_lines: 2, ignore_case: true });`,
+				wantTokens: []string{"context_lines", "contextLines", "ignore_case", "ignoreCase", "matches"},
+			},
+		}
+		for _, tc := range cases {
+			done, calls := evalWithRealBootstrap(t, h, nextGen(), `
+try {
+  `+tc.code+`
+  return { threw: false };
+} catch (err) {
+  return { threw: true, name: err.name, code: err.code, message: err.message };
+}
+`)
+			if !done.OK {
+				t.Fatalf("wrapper cell failed: %+v", done)
+			}
+			if len(calls) != 0 {
+				t.Fatalf("expected zero host RPCs for invalid artifact opts, got %d", len(calls))
+			}
+			var out struct {
+				Threw   bool   `json:"threw"`
+				Name    string `json:"name"`
+				Code    string `json:"code"`
+				Message string `json:"message"`
+			}
+			if err := json.Unmarshal(done.Result, &out); err != nil {
+				t.Fatalf("unmarshal: %v", err)
+			}
+			if !out.Threw || out.Name != "ToolError" || out.Code != "validation" {
+				t.Fatalf("got %+v, want ToolError with code=validation", out)
+			}
+			for _, tok := range tc.wantTokens {
+				if !strings.Contains(out.Message, tok) {
+					t.Errorf("artifact validation message %q missing %q", out.Message, tok)
+				}
+			}
+		}
+
+		okDone, okCalls := evalWithRealBootstrap(t, h, nextGen(), `
+const [st, rd, ln, sr] = await Promise.all([
+  artifacts.stat("artifact:1"),
+  artifacts.read("artifact:1", { offsetBytes: 12, maxBytes: 40000 }),
+  artifacts.lines("artifact:1", { startLine: 5, count: 20 }),
+  artifacts.search("artifact:1", "ERR", { limit: 10, ignoreCase: true, contextLines: 2 }),
+]);
+return { st, rd, ln, sr };
+`)
+		if !okDone.OK {
+			t.Fatalf("valid camelCase artifacts.* calls failed: %+v", okDone)
+		}
+		if len(okCalls) != 4 {
+			t.Fatalf("valid artifacts.* host RPCs = %d, want 4", len(okCalls))
+		}
+	})
+}
+
+func TestWorker_BootstrapToolResultGettersAndConcurrencyQueue(t *testing.T) {
+	t.Parallel()
+
+	bootstrapJS := readEmbeddedBootstrapForWorkerTest(t)
+	h := startWorker(t, "test-getters-queue", 1)
+	h.send(codemodewire.FrameInit, 0, "init-gq", codemodewire.InitPayload{
+		ProtocolVersion: codemodewire.ProtocolVersion,
+		BuildID:         "test-getters-queue",
+		BootstrapJS:     bootstrapJS,
+	})
+	if rf := h.readFrame(); rf.Type != codemodewire.FrameReady {
+		t.Fatalf("expected ready, got %q", rf.Type)
+	}
+
+	t.Run("shell .text and read_file .raw are non-enumerable getters", func(t *testing.T) {
+		h.send(codemodewire.FrameEvalCell, 1, "cell-getters", codemodewire.EvalCellPayload{
+			Code: `
+const sh = await tools.shell({ command: "echo hi", intent: "test" });
+const rf = await tools.read_file({ file_path: "a.txt", intent: "test" });
+return {
+  shSame: sh.text === sh.stdout,
+  shHasEnumText: Object.keys(sh).includes("text"),
+  rfRaw: rf.raw,
+  rfHasEnumRaw: Object.keys(rf).includes("raw"),
+};
+`,
+		})
+		var done codemodewire.CellDonePayload
+		for {
+			f := h.readFrame()
+			switch f.Type {
+			case codemodewire.FrameHostCall:
+				var hc codemodewire.HostCallPayload
+				if err := codemodewire.DecodePayload(f, &hc); err != nil {
+					t.Fatalf("decode host_call: %v", err)
+				}
+				var args struct {
+					Name string `json:"name"`
+				}
+				_ = json.Unmarshal(hc.Args, &args)
+				var raw json.RawMessage
+				switch args.Name {
+				case "shell":
+					raw = json.RawMessage(`{"stdout":"hi\n","exit_code":0}`)
+				case "read_file":
+					raw = json.RawMessage(`{"content":"1\talpha\n2:\tbeta\n3\tgamma"}`)
+				}
+				h.send(codemodewire.FrameHostResponse, 1, f.ReqID, codemodewire.HostResponsePayload{
+					OK:     true,
+					Result: raw,
+				})
+			case codemodewire.FrameCellDone:
+				if err := codemodewire.DecodePayload(f, &done); err != nil {
+					t.Fatalf("decode cell_done: %v", err)
+				}
+				goto gotGetters
+			}
+		}
+	gotGetters:
+		if !done.OK {
+			t.Fatalf("getters cell failed: %+v", done)
+		}
+		//nolint:tagliatelle // Decodes camelCase properties returned by JS test cells.
+		var out struct {
+			ShSame        bool   `json:"shSame"`
+			ShHasEnumText bool   `json:"shHasEnumText"`
+			RfRaw         string `json:"rfRaw"`
+			RfHasEnumRaw  bool   `json:"rfHasEnumRaw"`
+		}
+		if err := json.Unmarshal(done.Result, &out); err != nil {
+			t.Fatalf("unmarshal result: %v (%s)", err, string(done.Result))
+		}
+		if !out.ShSame || out.ShHasEnumText {
+			t.Fatalf("shell getter mismatch: %+v, want ShSame=true ShHasEnumText=false", out)
+		}
+		if out.RfRaw != "alpha\n\tbeta\ngamma" || out.RfHasEnumRaw {
+			t.Fatalf("read_file raw getter mismatch: %+v, want RfRaw=%q RfHasEnumRaw=false", out, "alpha\n\tbeta\ngamma")
+		}
+	})
+
+	t.Run("Promise.all over 40 tools.* calls queues client-side to <=16 in-flight", func(t *testing.T) {
+		h.send(codemodewire.FrameEvalCell, 2, "cell-queue", codemodewire.EvalCellPayload{
+			Code: `
+const ids = Array.from({ length: 40 }, (_, i) => "f" + i);
+const results = await Promise.all(ids.map((p) => tools.read_file({ file_path: p, intent: "read" })));
+return { count: results.length, last: results[39].raw };
+`,
+		})
+
+		frameCh := make(chan codemodewire.Frame, 64)
+		go func() {
+			for {
+				f := h.readFrame()
+				frameCh <- f
+				if f.Type == codemodewire.FrameCellDone {
+					return
+				}
+			}
+		}()
+
+		var pending []codemodewire.Frame
+		maxInFlight := 0
+		totalCalls := 0
+		var done codemodewire.CellDonePayload
+		replyOne := func(f codemodewire.Frame) {
+			h.send(codemodewire.FrameHostResponse, 2, f.ReqID, codemodewire.HostResponsePayload{
+				OK:     true,
+				Result: json.RawMessage(`{"content":"1\tok"}`),
+			})
+		}
+		for {
+			select {
+			case f := <-frameCh:
+				switch f.Type {
+				case codemodewire.FrameHostCall:
+					pending = append(pending, f)
+					totalCalls++
+					if len(pending) > maxInFlight {
+						maxInFlight = len(pending)
+					}
+				case codemodewire.FrameCellDone:
+					if err := codemodewire.DecodePayload(f, &done); err != nil {
+						t.Fatalf("decode cell_done: %v", err)
+					}
+					goto gotQueue
+				}
+			case <-time.After(25 * time.Millisecond):
+				if len(pending) > 0 {
+					replyOne(pending[0])
+					pending = pending[1:]
+				}
+			}
+		}
+	gotQueue:
+		if !done.OK {
+			t.Fatalf("queue cell failed: %+v", done)
+		}
+		if totalCalls != 40 {
+			t.Fatalf("totalCalls = %d, want 40", totalCalls)
+		}
+		if maxInFlight > 16 {
+			t.Fatalf("maxInFlight = %d, want <= 16 (client-side concurrency queue)", maxInFlight)
+		}
+	})
+}

@@ -2021,7 +2021,19 @@ func (s *Session) processOneInput(ctx context.Context, input string, images []Im
 		// Execute tool calls (possibly in parallel) and send results back.
 		s.noteParentJobActivity(jobPhaseToolRunning)
 		s.beginToolRound()
-		results, execErr := s.execToolBatch(roundCtx, calls, profile, resp.Finish.Reason)
+		dispatchProfile := usedProfile
+		if dispatchProfile == nil {
+			dispatchProfile = profile
+		}
+		var dispatchNameMap map[string]string
+		if dispatchProfile != nil {
+			dispatchNameMap = dispatchProfile.ToolNameMap()
+		}
+		var admitted *admittedDirectTools
+		if s.isCodeModeOnlySurface() || (s.cfg.CodeMode && s.effectiveToolMode() == ToolModeDirect) {
+			admitted = snapshotAdmittedDirectTools(req.Tools, dispatchNameMap)
+		}
+		results, execErr := s.execToolBatchWithAdmitted(roundCtx, calls, dispatchProfile, resp.Finish.Reason, admitted)
 		execErr = errors.Join(execErr, sessionLifecycleFault(ctx, "exec_tools"))
 		if execErr != nil {
 			return "", progressed, execErr
