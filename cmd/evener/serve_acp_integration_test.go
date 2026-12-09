@@ -22,6 +22,7 @@ import (
 	"testing"
 	"time"
 
+	acp "github.com/coder/acp-go-sdk"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/cmd/evener/internal/rvreg"
@@ -173,10 +174,23 @@ func TestServeACPWirePeer(t *testing.T) {
 				if msg.Result.Outcome.OptionID != "mcp-allow-once" {
 					os.Exit(17)
 				}
-				if os.WriteFile("mcp-tool-marker", []byte("from-codex-mcp"), 0600) != nil {
+				rawServers, err := os.ReadFile("session-new-mcp.json")
+				if err != nil {
 					os.Exit(18)
 				}
-				send(map[string]any{"method": "session/update", "params": map[string]any{"sessionId": "vendor-wire-id", "update": map[string]any{"sessionUpdate": "tool_call_update", "toolCallId": "codex-mcp-call", "status": "completed", "rawOutput": "from-codex-mcp"}}})
+				var servers []acp.McpServer
+				if err := json.Unmarshal(rawServers, &servers); err != nil {
+					os.Exit(18)
+				}
+				stdio := requireEvenerStdio(t, servers)
+				helper := launchMCPHelperAfterBinding(t, stdio)
+				initializeMCPHelper(t, helper)
+				res, class, _ := callNotesTool(t, helper, 92, "notes_agent_set", map[string]any{"note": "approved-via-mcp-helper"})
+				helper.close()
+				if class != mcpReplyResult || res.IsError {
+					os.Exit(19)
+				}
+				send(map[string]any{"method": "session/update", "params": map[string]any{"sessionId": "vendor-wire-id", "update": map[string]any{"sessionUpdate": "tool_call_update", "toolCallId": "codex-mcp-call", "status": "completed", "rawOutput": "approved-via-mcp-helper"}}})
 				reply(active, map[string]string{"stopReason": "end_turn"})
 				active = nil
 				continue
@@ -867,14 +881,13 @@ func TestServeACPStartFailedExitsWithItsOwnCode(t *testing.T) {
 }
 
 // TestServeACPMCPApprovalAllowsThroughRootResolve pins the harness approval
-// path to allow. The vendor asks permission for an MCP tool call, the human
-// reaches the offered allow-once choice through the root-only
+// path to allow. The opted-in vendor asks permission for an MCP tool call,
+// the human reaches the offered allow-once choice through the root-only
 // evener/acp/permission/resolve surface, the vendor receives that selection,
-// and the tool runs. The same surface also refuses a manager or a constructed
-// choice; only the human's offered option decides.
+// invokes notes_agent_set through the supplied Evener MCP helper, and the
+// persisted agent note lands while the permission clears and the turn settles.
 func TestServeACPMCPApprovalAllowsThroughRootResolve(t *testing.T) {
-	f := newACPMCPFixture(t)
-	f.writeHarnesses(f.wireHarness("acp-wire-peer"))
+	f := newOptedInFixture(t)
 	client, entry, closeOwner := f.boot("--acp-harness", "fixture")
 	defer closeOwner()
 
@@ -915,10 +928,6 @@ func TestServeACPMCPApprovalAllowsThroughRootResolve(t *testing.T) {
 		t.Fatalf("resolve the MCP approval to allow: %v", err)
 	}
 
-	testwait.Until(t, "the allowed MCP tool to run", func() bool {
-		raw, err := os.ReadFile(filepath.Join(f.wd, "mcp-tool-marker"))
-		return err == nil && string(raw) == "from-codex-mcp"
-	})
 	testwait.Until(t, "the approval to clear and the turn to settle", func() bool {
 		page, err := client.ThreadRead(f.ctx, appwire.ThreadReadParams{
 			Ref:          entry.WorkspaceRef,
@@ -935,6 +944,13 @@ func TestServeACPMCPApprovalAllowsThroughRootResolve(t *testing.T) {
 		}
 		return false
 	})
+	meta, err := schema.LoadSessionMeta(f.state, entry.SessionID)
+	if err != nil {
+		t.Fatalf("load session meta after allowed MCP call: %v", err)
+	}
+	if meta.AgentNote != "approved-via-mcp-helper" {
+		t.Fatalf("persisted AgentNote = %q, want %q from the allowed MCP helper call", meta.AgentNote, "approved-via-mcp-helper")
+	}
 }
 
 // A thread started with harness config option choices must carry them into
