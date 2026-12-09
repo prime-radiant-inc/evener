@@ -1164,4 +1164,74 @@ final class TranscriptTests: EvenerUITestCase {
         waitUntilGone(sheet)
         XCTAssertEqual(waitFor("dock.field").value as? String, parentDraft)
     }
+
+    // MARK: The heading
+
+    /// The session's title, project and state line give their room to the
+    /// transcript while the person reads earlier messages, and come back
+    /// when the person scrolls toward the latest ones. The composer keeps
+    /// its place throughout.
+    func testTheSessionHeadingScrollsAwayWhileReadingEarlierAndReturns() {
+        launch("-demo", "-session", "long")
+        let transcript = waitFor("transcript")
+        let heading = waitFor("conversation.heading")
+        XCTAssertGreaterThan(heading.frame.height, 0, "the heading is not shown in the opening frame")
+        let composerTop = waitFor("dock.field").frame.minY
+        shot("heading-top")
+
+        // A finger drag down carries the transcript toward earlier messages.
+        drag(transcript, by: 260)
+        waitUntil("the heading makes room while reading earlier") {
+            !heading.exists || heading.frame.height == 0
+        }
+        XCTAssertEqual(waitFor("dock.field").frame.minY, composerTop, accuracy: 1)
+        shot("heading-reading")
+
+        // Read further back, then reverse only a little. The heading comes
+        // back while the transcript is still away from the latest message,
+        // so resting at the end is not what brings it back.
+        drag(transcript, by: 260)
+        waitFor("transcript.jumpToLatest")
+        drag(transcript, by: -120)
+        waitUntil("the heading returns on a short reverse, still reading earlier") {
+            heading.exists && heading.frame.height > 0
+        }
+        XCTAssertTrue(element("transcript.jumpToLatest").exists,
+                      "the short reverse reached the latest message")
+        XCTAssertEqual(waitFor("dock.field").frame.minY, composerTop, accuracy: 1)
+        shot("heading-return")
+
+        // Continuing toward the latest messages keeps the heading in view.
+        for _ in 0..<5 where element("transcript.jumpToLatest").exists {
+            drag(transcript, by: -260)
+        }
+        waitUntilGone(element("transcript.jumpToLatest"))
+        XCTAssertGreaterThan(waitFor("conversation.heading").frame.height, 0,
+                             "reaching the latest message put the heading away")
+    }
+
+    /// Drags the transcript `dy` points vertically, slowly enough that the
+    /// list is following the finger rather than coasting.
+    private func drag(_ transcript: XCUIElement, by dy: CGFloat) {
+        let start = transcript.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.4))
+        start.press(forDuration: 0.05, thenDragTo: start.withOffset(CGVector(dx: 0, dy: dy)),
+                   withVelocity: .slow, thenHoldForDuration: 0.15)
+    }
+
+    /// A search moves the transcript itself. That is not the person reading
+    /// earlier messages, so the heading stays where it is.
+    func testTheSessionHeadingStaysWhileFindMovesTheTranscript() {
+        openLongConversation()
+        waitFor("conversation.heading")
+        tap("conversation.find")
+        type("budget", into: "find.field")
+        let count = waitFor("find.count")
+        let first = count.label
+        waitFor("find.passage")
+
+        tap("find.next")
+        waitUntil("the search moves to another match") { count.label != first }
+        let heading = waitFor("conversation.heading")
+        XCTAssertGreaterThan(heading.frame.height, 0, "a search jump put the heading away")
+    }
 }
