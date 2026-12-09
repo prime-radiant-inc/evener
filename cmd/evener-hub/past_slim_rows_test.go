@@ -3,8 +3,10 @@ package hub
 import (
 	"context"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
+	"sync"
 	"testing"
 	"time"
 
@@ -17,22 +19,46 @@ import (
 	"primeradiant.com/evener/internal/appserver"
 )
 
+// pastMetaLoadRecorder counts how many detail reads each session incurred.
+// WebSocket-served tests record from the server's request goroutine and assert
+// from the test goroutine, so every access goes through mu.
+type pastMetaLoadRecorder struct {
+	mu     sync.Mutex
+	counts map[string]int
+}
+
+// Count returns the loads recorded for one session.
+func (r *pastMetaLoadRecorder) Count(id string) int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.counts[id]
+}
+
+// Snapshot copies the per-session counts for diagnostics.
+func (r *pastMetaLoadRecorder) Snapshot() map[string]int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return maps.Clone(r.counts)
+}
+
 // recordPastMetaLoads routes MetaFor through the real loader while recording
 // how many detail reads each session incurred.
-func recordPastMetaLoads(t *testing.T) map[string]int {
+func recordPastMetaLoads(t *testing.T) *pastMetaLoadRecorder {
 	t.Helper()
-	loaded := map[string]int{}
+	recorder := &pastMetaLoadRecorder{counts: map[string]int{}}
 	restore := hubcore.SetSessionMetaLoaderForTest(func(stateDir, id string) (schema.SessionMeta, error) {
-		loaded[id]++
+		recorder.mu.Lock()
+		recorder.counts[id]++
+		recorder.mu.Unlock()
 		return schema.LoadSessionMeta(stateDir, id)
 	})
 	t.Cleanup(restore)
-	return loaded
+	return recorder
 }
 
-func totalPastMetaLoads(loaded map[string]int) int {
+func totalPastMetaLoads(loaded *pastMetaLoadRecorder) int {
 	total := 0
-	for _, n := range loaded {
+	for _, n := range loaded.Snapshot() {
 		total += n
 	}
 	return total
@@ -74,12 +100,12 @@ func TestDiscoveryRosterDoesNotLoadEveryMeta(t *testing.T) {
 	if got := len(result.Threads.Data); got != page {
 		t.Fatalf("discovery page rows = %d, want %d", got, page)
 	}
-	if got := len(loaded); got != page {
-		t.Fatalf("discovery decoded %d saved sessions (%v), want only the %d rows it returned, never one per roster row (%d)", got, loaded, page, roster)
+	if got := len(loaded.Snapshot()); got != page {
+		t.Fatalf("discovery decoded %d saved sessions (%v), want only the %d rows it returned, never one per roster row (%d)", got, loaded.Snapshot(), page, roster)
 	}
 	for _, thread := range result.Threads.Data {
-		if loaded[thread.ID] != 1 {
-			t.Fatalf("returned row %s decoded %d meta.json files, want exactly 1", thread.ID, loaded[thread.ID])
+		if loaded.Count(thread.ID) != 1 {
+			t.Fatalf("returned row %s decoded %d meta.json files, want exactly 1", thread.ID, loaded.Count(thread.ID))
 		}
 	}
 }
@@ -232,7 +258,7 @@ func TestTranscriptTargetsReadNoMetas(t *testing.T) {
 		t.Fatalf("transcript targets = %d, want %d", got, delegates+1)
 	}
 	for _, id := range delegateIDs {
-		if n := loaded[id]; n != 0 {
+		if n := loaded.Count(id); n != 0 {
 			t.Fatalf("delegate %s loaded %d metas, want 0: a named or prompted saved target is answered from its resident row", id, n)
 		}
 	}
@@ -349,10 +375,10 @@ func TestFilteredLiveRowCostsNoDetailLoad(t *testing.T) {
 	if got := discoveryIDs(result.Threads.Data); len(got) != 1 || got[0] != savedID {
 		t.Fatalf("filtered page = %v, want [%s]", got, savedID)
 	}
-	if got := loaded[liveID]; got != 0 {
-		t.Fatalf("detail loads for the filtered-out live row = %d, want 0 (all loads: %v)", got, loaded)
+	if got := loaded.Count(liveID); got != 0 {
+		t.Fatalf("detail loads for the filtered-out live row = %d, want 0 (all loads: %v)", got, loaded.Snapshot())
 	}
-	if got := loaded[savedID]; got == 0 {
+	if got := loaded.Count(savedID); got == 0 {
 		t.Fatalf("returned row paid no detail load (all loads: %v)", loaded)
 	}
 }
@@ -378,9 +404,11 @@ func TestSavedThreadReadLoadsTheMetaOnce(t *testing.T) {
 	if err != nil {
 		t.Fatalf("capture meta: %v", err)
 	}
-	loaded := map[string]int{}
+	loaded := &pastMetaLoadRecorder{counts: map[string]int{}}
 	restore := hubcore.SetSessionMetaLoaderForTest(func(stateDir, id string) (schema.SessionMeta, error) {
-		loaded[id]++
+		loaded.mu.Lock()
+		loaded.counts[id]++
+		loaded.mu.Unlock()
 		if id == savedID {
 			return decoded, nil
 		}
@@ -401,8 +429,8 @@ func TestSavedThreadReadLoadsTheMetaOnce(t *testing.T) {
 	if thread.Evener.Diagnostics == nil || len(thread.Evener.Diagnostics.Delegates) != 1 {
 		t.Fatalf("delegate journal did not reach the read projection: %+v", thread.Evener.Diagnostics)
 	}
-	if got := loaded[savedID]; got != 1 {
-		t.Fatalf("saved read decoded %s's meta %d times, want exactly 1: the summary, skill catalog, totals cut, and delegate-status root share one load (all loads: %v)", savedID, got, loaded)
+	if got := loaded.Count(savedID); got != 1 {
+		t.Fatalf("saved read decoded %s's meta %d times, want exactly 1: the summary, skill catalog, totals cut, and delegate-status root share one load (all loads: %v)", savedID, got, loaded.Snapshot())
 	}
 }
 
@@ -447,10 +475,10 @@ func TestListResolvesRootsOnlyForTheReturnedPage(t *testing.T) {
 	if len(response.Data) != 1 || response.Data[0].ID != newerID {
 		t.Fatalf("page = %+v, want one row for %s", response.Data, newerID)
 	}
-	if got := loaded[olderID]; got != 0 {
-		t.Fatalf("omitted row decoded its meta %d times, want 0 (all loads: %v)", got, loaded)
+	if got := loaded.Count(olderID); got != 0 {
+		t.Fatalf("omitted row decoded its meta %d times, want 0 (all loads: %v)", got, loaded.Snapshot())
 	}
-	if got := loaded[newerID]; got == 0 {
+	if got := loaded.Count(newerID); got == 0 {
 		t.Fatalf("returned row resolved no roots from its meta (all loads: %v)", loaded)
 	}
 }

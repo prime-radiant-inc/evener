@@ -137,8 +137,8 @@ func TestHistoryReadSavedFallbackDecodesTheMetaOnce(t *testing.T) {
 	if len(response.Thread.Turns) == 0 {
 		t.Fatal("saved fallback did not serve items")
 	}
-	if got := loaded[entry.Row().ID]; got != 1 {
-		t.Fatalf("saved fallback read decoded the meta %d times, want exactly 1: the item page and the enrichment merge share one projection (all loads: %v)", got, loaded)
+	if got := loaded.Count(entry.Row().ID); got != 1 {
+		t.Fatalf("saved fallback read decoded the meta %d times, want exactly 1: the item page and the enrichment merge share one projection (all loads: %v)", got, loaded.Snapshot())
 	}
 }
 

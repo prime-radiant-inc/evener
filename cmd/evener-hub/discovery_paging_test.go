@@ -96,10 +96,10 @@ func TestManagerDiscoveryResolvesRootsOnlyForThePage(t *testing.T) {
 	if got := discoveryIDs(result.Threads.Data); len(got) != 1 || got[0] != newerID {
 		t.Fatalf("page = %v, want [%s]", got, newerID)
 	}
-	if got := loaded[olderID]; got != 0 {
-		t.Fatalf("omitted row decoded its meta %d times, want 0 (all loads: %v)", got, loaded)
+	if got := loaded.Count(olderID); got != 0 {
+		t.Fatalf("omitted row decoded its meta %d times, want 0 (all loads: %v)", got, loaded.Snapshot())
 	}
-	if got := loaded[newerID]; got == 0 {
+	if got := loaded.Count(newerID); got == 0 {
 		t.Fatalf("returned row resolved no roots from its meta (all loads: %v)", loaded)
 	}
 }
