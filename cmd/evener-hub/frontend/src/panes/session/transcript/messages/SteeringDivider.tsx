@@ -17,6 +17,7 @@ import { itemScopeKey } from "../tools/subagentModuleStore";
 import styles from "./steeringitem.module.css";
 
 const CLASS = {
+  summary: requireClass(styles.summary, "steeringitem.module.css", "summary"),
   railIcon: requireClass(styles.railIcon, "steeringitem.module.css", "railIcon"),
   label: requireClass(styles.label, "steeringitem.module.css", "label"),
   body: requireClass(styles.body, "steeringitem.module.css", "body"),
@@ -60,6 +61,7 @@ export function SteeringDivider({
   return (
     <Disclosure
       variant="quiet"
+      summaryClassName={CLASS.summary}
       id={disclosureKey}
       ignoreBaseline={ignoreBaseline}
       data-testid={testId}

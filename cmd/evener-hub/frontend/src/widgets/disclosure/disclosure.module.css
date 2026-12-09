@@ -51,19 +51,16 @@
   background: none;
 }
 
-/* The rule variant: the summary is an italic caption centred between two
- * hairlines that stretch to the column's edges, a quiet divider over a folded
- * run of transcript actions. The caption itself is the affordance, so there is
+/* The rule variant: the action count sits between two hairlines that stretch
+ * to the column's edges. The count itself is the affordance, so there is
  * no chevron (index.tsx omits it), no hover fill and no open wash; the summary
  * keeps the shared token focus ring so keyboard focus still shows. */
 .details[data-variant="rule"] > .summary {
   justify-content: center;
   gap: var(--space-3);
   padding: var(--rhythm-line) 0;
-  color: var(--ink-low);
-  font-family: var(--font-sans);
-  font-size: var(--font-size-caption);
-  font-style: italic;
+  color: var(--ink-hi);
+  font: var(--font-transcript-activity);
   text-align: center;
 }
 
