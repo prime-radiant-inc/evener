@@ -27,6 +27,48 @@ type responsesToolState struct {
 	args         bytes.Buffer
 }
 
+// responsesEvent is the typed first pass over one SSE frame. Fields ride as
+// json.RawMessage so a loosely typed value the decoder does not consume can
+// never fail the frame; the accessors read only the fields the event's switch
+// arm names. rawClean reports that the frame held no trailing bytes, which is
+// when a byte-faithful capture of a field matches what it did before.
+type responsesEvent struct {
+	Type         json.RawMessage `json:"type"`
+	Delta        json.RawMessage `json:"delta"`
+	Text         json.RawMessage `json:"text"`
+	Arguments    json.RawMessage `json:"arguments"`
+	Item         json.RawMessage `json:"item"`
+	OutputItem   json.RawMessage `json:"output_item"`
+	ItemID       json.RawMessage `json:"item_id"`
+	CallID       json.RawMessage `json:"call_id"`
+	ID           json.RawMessage `json:"id"`
+	Name         json.RawMessage `json:"name"`
+	OutputIndex  json.RawMessage `json:"output_index"`
+	ContentIndex json.RawMessage `json:"content_index"`
+	SummaryIndex json.RawMessage `json:"summary_index"`
+	Response     json.RawMessage `json:"response"`
+}
+
+// pendingItem returns the item object a frame names, preferring "item" and
+// falling back to "output_item" exactly as the map decode did: a key holding
+// JSON null is absent, while any other value that is not an object leaves no
+// item at all.
+func (ev *responsesEvent) pendingItem() map[string]any {
+	if protocolhttp.RawPresent(ev.Item) {
+		return protocolhttp.DecodeObject(ev.Item)
+	}
+	if protocolhttp.RawPresent(ev.OutputItem) {
+		return protocolhttp.DecodeObject(ev.OutputItem)
+	}
+	return nil
+}
+
+// outputIndex reports a frame's output_index and whether the frame carried a
+// non-null value for it.
+func (ev *responsesEvent) outputIndex() (int, bool) {
+	return protocolhttp.RawInt(ev.OutputIndex), protocolhttp.RawPresent(ev.OutputIndex)
+}
+
 // responsesOutputAccumulator tracks response.output_item.added/done and
 // response.function_call_arguments.delta/done events to reconstruct the
 // output array a response.completed payload should have carried, for
@@ -191,13 +233,16 @@ func (acc *responsesOutputAccumulator) recoveredOutput(terminalOutput []any) (ou
 	return out, raw
 }
 
-func (acc *responsesOutputAccumulator) pending(payload map[string]any, kind string) (*responsesAccumEntry, bool) {
-	item, _ := cmp.Or(payload["item"], payload["output_item"]).(map[string]any)
-	id1, _ := payload["item_id"].(string)
+func (acc *responsesOutputAccumulator) pending(ev *responsesEvent, kind string) (*responsesAccumEntry, bool) {
+	return acc.pendingWith(ev, ev.pendingItem(), kind)
+}
+
+func (acc *responsesOutputAccumulator) pendingWith(ev *responsesEvent, item map[string]any, kind string) (*responsesAccumEntry, bool) {
+	id1 := protocolhttp.RawString(ev.ItemID)
 	id2, _ := item["id"].(string)
 	index, id := -1, cmp.Or(id1, id2)
-	if v := payload["output_index"]; v != nil {
-		index = llm.IntFromAny(v)
+	if idx, hasIndex := ev.outputIndex(); hasIndex {
+		index = idx
 	}
 	for i := len(acc.entries) - 1; i >= 0; i-- {
 		e := &acc.entries[i]
@@ -210,35 +255,33 @@ func (acc *responsesOutputAccumulator) pending(payload map[string]any, kind stri
 	return &acc.entries[len(acc.entries)-1], true
 }
 
-func responsesDeltaText(payload map[string]any) string {
-	delta, _ := payload["delta"].(string)
-	text, _ := payload["text"].(string)
-	return cmp.Or(delta, text)
+func responsesDeltaText(ev *responsesEvent) string {
+	return cmp.Or(protocolhttp.RawString(ev.Delta), protocolhttp.RawString(ev.Text))
 }
 
-func responsesReasoningPartIndex(payload map[string]any, summary bool) (int, bool) {
-	key := "content_index"
+func responsesReasoningPartIndex(ev *responsesEvent, summary bool) (int, bool) {
+	raw := ev.ContentIndex
 	if summary {
-		key = "summary_index"
+		raw = ev.SummaryIndex
 	}
-	if v := payload[key]; v != nil {
-		if idx := llm.IntFromAny(v); idx >= 0 {
+	if protocolhttp.RawPresent(raw) {
+		if idx := protocolhttp.RawInt(raw); idx >= 0 {
 			return idx, true
 		}
 	}
 	return 0, false
 }
 
-func (acc *responsesOutputAccumulator) HandleDelta(payload map[string]any, kind string, summary bool) {
-	delta := responsesDeltaText(payload)
+func (acc *responsesOutputAccumulator) HandleDelta(ev *responsesEvent, kind string, summary bool) {
+	delta := responsesDeltaText(ev)
 	if delta == "" {
 		return
 	}
-	entry, _ := acc.pending(payload, kind)
+	entry, _ := acc.pending(ev, kind)
 	slot := len(entry.parts) - 1
 	if kind == "reasoning" {
 		acc.reasoningTextSeen = true
-		if idx, ok := responsesReasoningPartIndex(payload, summary); ok {
+		if idx, ok := responsesReasoningPartIndex(ev, summary); ok {
 			slot, _ = entry.ensurePartSlot(idx)
 		}
 	}
@@ -246,11 +289,11 @@ func (acc *responsesOutputAccumulator) HandleDelta(payload map[string]any, kind 
 	entry.summaries = entry.summaries || summary
 }
 
-func (acc *responsesOutputAccumulator) HandleReasoningPart(payload map[string]any, summary bool) bool {
-	entry, fresh := acc.pending(payload, "reasoning")
+func (acc *responsesOutputAccumulator) HandleReasoningPart(ev *responsesEvent, summary bool) bool {
+	entry, fresh := acc.pending(ev, "reasoning")
 	hasContent := entry.hasPartContent()
 	created := false
-	if idx, ok := responsesReasoningPartIndex(payload, summary); ok {
+	if idx, ok := responsesReasoningPartIndex(ev, summary); ok {
 		_, created = entry.ensurePartSlot(idx)
 	} else if hasContent {
 		entry.parts = append(entry.parts, responsesAccumPart{})
@@ -274,14 +317,13 @@ type responsesToolRef struct {
 	hasIndex           bool
 }
 
-func toolRefFromPayload(payload map[string]any) responsesToolRef {
-	ref := responsesToolRef{}
-	ref.callID, _ = payload["call_id"].(string)
-	ref.itemID, _ = payload["item_id"].(string)
-	ref.id, _ = payload["id"].(string)
-	if v := payload["output_index"]; v != nil {
-		ref.index, ref.hasIndex = llm.IntFromAny(v), true
+func toolRefFromEvent(ev *responsesEvent) responsesToolRef {
+	ref := responsesToolRef{
+		callID: protocolhttp.RawString(ev.CallID),
+		itemID: protocolhttp.RawString(ev.ItemID),
+		id:     protocolhttp.RawString(ev.ID),
 	}
+	ref.index, ref.hasIndex = ev.outputIndex()
 	return ref
 }
 
@@ -368,11 +410,11 @@ func (st *responsesToolState) noteIssuedCallID(callID, itemID string) {
 // response.output_item.added event's item, keyed by whichever of
 // call_id/item_id are present. Non-function_call items are a no-op (the
 // wire shape carries no other item type worth pre-registering here).
-func (acc *responsesOutputAccumulator) HandleOutputItemAdded(payload, item map[string]any) {
+func (acc *responsesOutputAccumulator) HandleOutputItemAdded(ev *responsesEvent, item map[string]any) {
 	itemType, _ := item["type"].(string)
 	if itemType != "function_call" {
 		if phase, _ := item["phase"].(string); itemType == "message" && phase != "" {
-			entry, _ := acc.pending(payload, "message")
+			entry, _ := acc.pendingWith(ev, item, "message")
 			entry.item["phase"] = phase
 		}
 		return
@@ -384,9 +426,7 @@ func (acc *responsesOutputAccumulator) HandleOutputItemAdded(payload, item map[s
 		return
 	}
 	ref := responsesToolRef{callID: callID, itemID: itemID}
-	if v := payload["output_index"]; v != nil {
-		ref.index, ref.hasIndex = llm.IntFromAny(v), true
-	}
+	ref.index, ref.hasIndex = ev.outputIndex()
 	st := acc.toolStateFor(ref, false, name)
 	if st == nil {
 		return
@@ -405,19 +445,20 @@ func (acc *responsesOutputAccumulator) HandleOutputItemAdded(payload, item map[s
 
 // HandleFunctionCallArgumentsDelta merges one
 // response.function_call_arguments.delta event's argument fragment into
-// tool state, resolving call_id via item_id when call_id is absent. eventData
-// preserves bytes the decoded payload string coerced; capture or unescape
-// failure falls back to that string. The returned delta is the effective
-// fragment written to state, for byte-identical live emission. ok is false
-// when the event can't be mapped to a tool call at all -- the caller should
-// pass the raw payload through unmodified in that case.
-func (acc *responsesOutputAccumulator) HandleFunctionCallArgumentsDelta(payload map[string]any, eventData []byte) (state *responsesToolState, delta string, ok bool) {
-	delta, _ = payload["delta"].(string)
+// tool state, resolving call_id via item_id when call_id is absent. The typed
+// event keeps the fragment's string token, so the raw capture costs no second
+// decode; an unescape failure falls back to the decoded string. The returned
+// delta is the effective fragment written to state, for byte-identical live
+// emission. ok is false when the event can't be mapped to a tool call at all --
+// the caller should pass the raw payload through unmodified in that case.
+func (acc *responsesOutputAccumulator) HandleFunctionCallArgumentsDelta(ev *responsesEvent, rawClean bool) (state *responsesToolState, delta string, ok bool) {
+	decodedDelta := protocolhttp.RawString(ev.Delta)
+	delta = decodedDelta
 	if delta == "" {
-		delta, _ = payload["arguments"].(string)
+		delta = protocolhttp.RawString(ev.Arguments)
 	}
-	ref := toolRefFromPayload(payload)
-	name, _ := payload["name"].(string)
+	ref := toolRefFromEvent(ev)
+	name := protocolhttp.RawString(ev.Name)
 	if (ref.callID == "" && ref.itemID == "" && ref.id == "" && !ref.hasIndex) || (delta == "" && name == "") {
 		return nil, "", false
 	}
@@ -433,9 +474,15 @@ func (acc *responsesOutputAccumulator) HandleFunctionCallArgumentsDelta(payload 
 	}
 	if delta != "" {
 		fragment := []byte(delta)
-		if rawDelta, rawOK := captureResponsesDeltaRaw(eventData); rawOK && rawDelta != nil {
-			if content, err := protocolhttp.RawStringContent(rawDelta); err == nil && len(content) > 0 {
-				fragment = content
+		if rawClean {
+			token := ev.Arguments
+			if decodedDelta != "" {
+				token = ev.Delta
+			}
+			if token != nil {
+				if content, err := protocolhttp.RawStringContent(token); err == nil && len(content) > 0 {
+					fragment = content
+				}
 			}
 		}
 		st.args.Write(fragment)
@@ -447,14 +494,14 @@ func (acc *responsesOutputAccumulator) HandleFunctionCallArgumentsDelta(payload 
 // HandleFunctionCallArgumentsDone applies a
 // response.function_call_arguments.done event's authoritative full-arguments
 // bytes, overriding whatever deltas were accumulated so far, resolving
-// call_id via item_id when needed. eventData preserves bytes the decoded
-// payload string coerced; capture or unescape failure falls back to that
-// string. ok is false when the event carried no resolvable call_id -- the
-// caller should pass the raw payload through.
-func (acc *responsesOutputAccumulator) HandleFunctionCallArgumentsDone(payload map[string]any, eventData []byte) (state *responsesToolState, ok bool) {
-	argsStr, _ := payload["arguments"].(string)
-	ref := toolRefFromPayload(payload)
-	name, _ := payload["name"].(string)
+// call_id via item_id when needed. The typed event keeps the arguments string
+// token, so the raw capture costs no second decode; an unescape failure falls
+// back to the decoded string. ok is false when the event carried no resolvable
+// call_id -- the caller should pass the raw payload through.
+func (acc *responsesOutputAccumulator) HandleFunctionCallArgumentsDone(ev *responsesEvent, rawClean bool) (state *responsesToolState, ok bool) {
+	argsStr := protocolhttp.RawString(ev.Arguments)
+	ref := toolRefFromEvent(ev)
+	name := protocolhttp.RawString(ev.Name)
 	if ref.callID == "" && ref.itemID == "" && ref.id == "" {
 		return nil, false
 	}
@@ -470,8 +517,8 @@ func (acc *responsesOutputAccumulator) HandleFunctionCallArgumentsDone(payload m
 	}
 	if argsStr != "" {
 		st.args.Reset()
-		if rawArgs, rawOK := captureResponsesArgumentsDoneRaw(eventData); rawOK && rawArgs != nil {
-			if content, err := protocolhttp.RawStringContent(rawArgs); err == nil {
+		if rawClean && len(ev.Arguments) > 0 {
+			if content, err := protocolhttp.RawStringContent(ev.Arguments); err == nil {
 				st.args.Write(content)
 				return st, true
 			}
@@ -495,23 +542,25 @@ func (acc *responsesOutputAccumulator) HandleFunctionCallArgumentsDone(payload m
 // (rawItem is non-nil, not appended) -- callers distinguish the two by
 // checking rawItem's own "type" field, matching the two different
 // live-stream fallbacks (best-effort end-of-text vs. raw passthrough).
-func (acc *responsesOutputAccumulator) HandleOutputItemDone(payload map[string]any, eventData []byte) (rawItem map[string]any, state *responsesToolState, argsStr string, ok bool) {
-	itemAny := payload["item"]
-	if itemAny == nil {
-		itemAny = payload["output_item"]
-	}
-	item, mapOK := itemAny.(map[string]any)
-	if !mapOK {
+func (acc *responsesOutputAccumulator) HandleOutputItemDone(ev *responsesEvent, rawClean bool) (rawItem map[string]any, state *responsesToolState, argsStr string, ok bool) {
+	item := ev.pendingItem()
+	if item == nil {
 		return nil, nil, "", false
 	}
-	rawItemToken := captureResponsesOutputItemRaw(eventData)
+	var rawItemToken json.RawMessage
+	if rawClean {
+		rawItemToken = ev.OutputItem
+		if len(ev.Item) > 0 {
+			rawItemToken = ev.Item
+		}
+	}
 	it, _ := item["type"].(string)
 	index := -1
-	if v := payload["output_index"]; v != nil {
-		index = llm.IntFromAny(v)
+	if idx, hasIndex := ev.outputIndex(); hasIndex {
+		index = idx
 	}
 	if it != "function_call" {
-		entry, _ := acc.pending(payload, it)
+		entry, _ := acc.pendingWith(ev, item, it)
 		if it == "message" && !slices.ContainsFunc(responsesReasoningParts(item["content"]), func(p llm.ResponsesReasoningPart) bool { return p.Text != "" || p.Type != "output_text" }) {
 			item["content"] = []any{map[string]any{"type": "output_text", "text": string(entry.joinedParts())}}
 		}
@@ -752,16 +801,15 @@ func (p *Protocol) decodeStream(sctx context.Context, cancel context.CancelFunc,
 			if len(ev.Data) == 0 {
 				return nil
 			}
-			var payload map[string]any
-			dec := json.NewDecoder(bytes.NewReader(ev.Data))
-			dec.UseNumber()
-			if err := dec.Decode(&payload); err != nil {
+			var event responsesEvent
+			rawClean, err := protocolhttp.DecodeEvent(ev.Data, &event)
+			if err != nil {
 				// Emit raw passthrough and continue; returning the error would
 				// abort the whole stream on a single malformed event.
 				s.Send(llm.StreamEvent{Type: llm.StreamEventProviderEvent, Raw: map[string]any{"event": ev.Event, "data": string(ev.Data)}})
 				return nil //nolint:nilerr // decode failure is surfaced as a raw passthrough event, not a fatal error
 			}
-			typ, _ := payload["type"].(string)
+			typ := protocolhttp.RawString(event.Type)
 			if typ == "" {
 				typ = ev.Event
 			}
@@ -771,15 +819,15 @@ func (p *Protocol) decodeStream(sctx context.Context, cancel context.CancelFunc,
 
 			switch typ {
 			case "response.output_item.added":
-				if item, ok := payload["item"].(map[string]any); ok {
-					acc.HandleOutputItemAdded(payload, item)
+				if item := protocolhttp.DecodeObject(event.Item); item != nil {
+					acc.HandleOutputItemAdded(&event, item)
 				}
 			case "response.output_text.delta":
-				delta := responsesDeltaText(payload)
+				delta := responsesDeltaText(&event)
 				if delta == "" {
 					return nil
 				}
-				acc.HandleDelta(payload, "message", false)
+				acc.HandleDelta(&event, "message", false)
 				if !textStarted {
 					textStarted = true
 					s.Send(llm.StreamEvent{Type: llm.StreamEventTextStart, TextID: textID})
@@ -790,23 +838,23 @@ func (p *Protocol) decodeStream(sctx context.Context, cancel context.CancelFunc,
 				// (lunaroute fronting GLM) stream the raw reasoning text
 				// instead. Both are the model thinking, so both render as
 				// reasoning.
-				delta := responsesDeltaText(payload)
+				delta := responsesDeltaText(&event)
 				if delta == "" {
 					return nil
 				}
-				acc.HandleDelta(payload, "reasoning", typ == "response.reasoning_summary_text.delta")
+				acc.HandleDelta(&event, "reasoning", typ == "response.reasoning_summary_text.delta")
 				s.Send(llm.StreamEvent{Type: llm.StreamEventReasoningDelta, ReasoningDelta: delta})
 			case "response.reasoning_summary_part.added", "response.reasoning_part.added":
 				// Detailed reasoning arrives as multiple parts; separate them
 				// with a blank line so the rendered thought stays readable.
-				if acc.HandleReasoningPart(payload, typ == "response.reasoning_summary_part.added") {
+				if acc.HandleReasoningPart(&event, typ == "response.reasoning_summary_part.added") {
 					s.Send(llm.StreamEvent{Type: llm.StreamEventReasoningDelta, ReasoningDelta: reasoningPartSeparator})
 				}
 			case "response.function_call_arguments.delta":
-				st, delta, ok := acc.HandleFunctionCallArgumentsDelta(payload, ev.Data)
+				st, delta, ok := acc.HandleFunctionCallArgumentsDelta(&event, rawClean)
 				if !ok {
 					// Can't map reliably; pass through.
-					s.Send(llm.StreamEvent{Type: llm.StreamEventProviderEvent, Raw: payload, ContentBearing: true})
+					s.Send(llm.StreamEvent{Type: llm.StreamEventProviderEvent, Raw: protocolhttp.DecodeObject(ev.Data), ContentBearing: true})
 					return nil
 				}
 				if !st.started {
@@ -817,11 +865,11 @@ func (p *Protocol) decodeStream(sctx context.Context, cancel context.CancelFunc,
 				tc := llm.ToolCallData{ID: st.id, ItemID: st.itemID, Name: st.name, Arguments: []byte(delta), Type: "function"}
 				s.Send(llm.StreamEvent{Type: llm.StreamEventToolCallDelta, ToolCall: &tc})
 			case "response.function_call_arguments.done":
-				if _, ok := acc.HandleFunctionCallArgumentsDone(payload, ev.Data); !ok {
-					s.Send(llm.StreamEvent{Type: llm.StreamEventProviderEvent, Raw: payload, ContentBearing: true})
+				if _, ok := acc.HandleFunctionCallArgumentsDone(&event, rawClean); !ok {
+					s.Send(llm.StreamEvent{Type: llm.StreamEventProviderEvent, Raw: protocolhttp.DecodeObject(ev.Data), ContentBearing: true})
 				}
 			case "response.output_item.done":
-				rawItem, st, argsStr, ok := acc.HandleOutputItemDone(payload, ev.Data)
+				rawItem, st, argsStr, ok := acc.HandleOutputItemDone(&event, rawClean)
 				switch {
 				case ok:
 					if !st.started {
@@ -841,7 +889,7 @@ func (p *Protocol) decodeStream(sctx context.Context, cancel context.CancelFunc,
 				default:
 					if it, _ := rawItem["type"].(string); it == "function_call" {
 						// Unfinished function_call or no resolvable call_id.
-						s.Send(llm.StreamEvent{Type: llm.StreamEventProviderEvent, Raw: payload, ContentBearing: true})
+						s.Send(llm.StreamEvent{Type: llm.StreamEventProviderEvent, Raw: protocolhttp.DecodeObject(ev.Data), ContentBearing: true})
 					} else if textStarted {
 						// Best-effort: treat as end-of-text.
 						s.Send(llm.StreamEvent{Type: llm.StreamEventTextEnd, TextID: textID})
@@ -850,15 +898,21 @@ func (p *Protocol) decodeStream(sctx context.Context, cancel context.CancelFunc,
 				}
 			case "response.completed", "response.incomplete":
 				// Response object may be nested under "response" or be the payload itself.
-				rawResp, _ := payload["response"].(map[string]any)
+				rawResp := protocolhttp.DecodeObject(event.Response)
 				if rawResp == nil {
-					rawResp = payload
+					rawResp = protocolhttp.DecodeObject(ev.Data)
 				}
-				// Extract the raw response object bytes from ev.Data for
+				// The raw response object bytes ride the typed event for
 				// byte-faithful argument capture (the lossy map has already
-				// coerced invalid UTF-8). When the response is nested under
-				// "response", extract that sub-object's raw bytes.
-				respBody := extractResponseObjectRaw(ev.Data)
+				// coerced invalid UTF-8). When the frame nests the response
+				// under "response", that sub-object's bytes are it.
+				var respBody []byte
+				if rawClean {
+					respBody = ev.Data
+					if len(event.Response) > 0 {
+						respBody = event.Response
+					}
+				}
 				built := fromResponses(rawResp, req.Model, respBody)
 				settleResponsesTerminalOutput(&built, rawResp, acc)
 				built.Provider = res.Instance
@@ -881,7 +935,7 @@ func (p *Protocol) decodeStream(sctx context.Context, cancel context.CancelFunc,
 				if inband := responsesInbandError(ev.Data); inband != nil {
 					return &transport.FatalStreamError{Err: llm.RewriteErrorProvider(inband, res.Instance)}
 				}
-				s.Send(llm.StreamEvent{Type: llm.StreamEventProviderEvent, Raw: payload})
+				s.Send(llm.StreamEvent{Type: llm.StreamEventProviderEvent, Raw: protocolhttp.DecodeObject(ev.Data)})
 			default:
 				// A failure frame can miss the switch above two ways: a gateway
 				// can wrap an upstream rejection as {"error": {...}} with no
@@ -893,6 +947,7 @@ func (p *Protocol) decodeStream(sctx context.Context, cancel context.CancelFunc,
 				// empty-stream sentinel, which calls a transient upstream
 				// failure a permanent protocol mismatch and skips the retry
 				// chain.
+				payload := protocolhttp.DecodeObject(ev.Data)
 				_, carriesError := payload["error"]
 				failureFrame := ev.Event == "error" || typ == "error" || carriesError
 				if failureFrame {
@@ -931,57 +986,6 @@ func responsesContentBearingPassthrough(typ string) bool {
 	default:
 		return false
 	}
-}
-
-// captureResponsesDeltaRaw decodes an SSE event's raw data with a focused
-// struct that captures the selected fragment as json.RawMessage (the string
-// token) rather than string, preserving bytes that json.Unmarshal into string
-// would coerce. It mirrors HandleFunctionCallArgumentsDelta's field order:
-// prefer a non-empty string delta, else use arguments. Returns (nil, false) if
-// the focused decode fails.
-func captureResponsesDeltaRaw(eventData []byte) (json.RawMessage, bool) {
-	var focused struct {
-		Delta     json.RawMessage `json:"delta"`
-		Arguments json.RawMessage `json:"arguments"`
-	}
-	if err := json.Unmarshal(eventData, &focused); err != nil {
-		return nil, false
-	}
-	var delta string
-	if len(focused.Delta) > 0 && json.Unmarshal(focused.Delta, &delta) == nil && delta != "" {
-		return focused.Delta, true
-	}
-	return focused.Arguments, true
-}
-
-// captureResponsesArgumentsDoneRaw captures an arguments.done event's
-// authoritative string token without decoding it through a Go string first.
-func captureResponsesArgumentsDoneRaw(eventData []byte) (json.RawMessage, bool) {
-	var focused struct {
-		Arguments json.RawMessage `json:"arguments"`
-	}
-	if err := json.Unmarshal(eventData, &focused); err != nil {
-		return nil, false
-	}
-	return focused.Arguments, true
-}
-
-// captureResponsesOutputItemRaw extracts the raw item token from an
-// output_item.done event, accepting both documented field spellings used by
-// the decoded fallback above. The token remains aligned with the accumulated
-// decoded item so terminal-empty settlement can preserve argument bytes.
-func captureResponsesOutputItemRaw(eventData []byte) json.RawMessage {
-	var focused struct {
-		Item       json.RawMessage `json:"item"`
-		OutputItem json.RawMessage `json:"output_item"`
-	}
-	if err := json.Unmarshal(eventData, &focused); err != nil {
-		return nil
-	}
-	if len(focused.Item) > 0 {
-		return focused.Item
-	}
-	return focused.OutputItem
 }
 
 // extractResponseObjectRaw extracts the raw bytes of the "response" object
