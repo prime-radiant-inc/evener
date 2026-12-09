@@ -16,15 +16,14 @@ from tools.hillclimb.stats import evaluate_tournament
 def main(argv: Sequence[str] | None = None) -> int:
     p = argparse.ArgumentParser(prog="python3 -m tools.hillclimb.cli", description="PR-mined hillclimber tools.")
     sub = p.add_subparsers(dest="cmd", required=True)
-    m = sub.add_parser("mine", help="Mine Go PR commits with >= 2 added Test* functions.")
-    for f, k in [("--repo", {"default": "."}), ("--limit", {"type": int, "default": 50}), ("--seed", {"default": "0"}), ("--holdout-fraction", {"type": float, "default": 0.3}), ("--dry-run", {"action": "store_true"}), ("--out", {})]:
-        m.add_argument(f, **k)
-    e = sub.add_parser("evaluate", help="Evaluate candidate arms with clustered sign-test and gates.")
-    for f, k in [("--input", {"required": True}), ("--alpha", {"type": float, "default": 0.05}), ("--planned-candidates", {"type": int})]:
-        e.add_argument(f, **k)
-    pin = sub.add_parser("pin", help="Pin an evaluator file or executable into an isolated directory.")
-    for f, k in [("--src", {"required": True}), ("--dst-dir", {"required": True}), ("--sha256", {}), ("--executable", {"action": "store_true"})]:
-        pin.add_argument(f, **k)
+    for cmd, h, opts in [
+        ("mine", "Mine Go PR commits with >= 2 added Test* functions.", [("--repo", {"default": "."}), ("--limit", {"type": int, "default": 50}), ("--seed", {"default": "0"}), ("--holdout-fraction", {"type": float, "default": 0.3}), ("--dry-run", {"action": "store_true"}), ("--out", {})]),
+        ("evaluate", "Evaluate candidate arms with clustered sign-test and gates.", [("--input", {"required": True}), ("--alpha", {"type": float, "default": 0.05}), ("--planned-candidates", {"type": int})]),
+        ("pin", "Pin an evaluator file or executable into an isolated directory.", [("--src", {"required": True}), ("--dst-dir", {"required": True}), ("--sha256", {}), ("--executable", {"action": "store_true"})]),
+    ]:
+        sp = sub.add_parser(cmd, help=h)
+        for f, k in opts:
+            sp.add_argument(f, **k)
     args = p.parse_args(argv)
     if args.cmd == "mine":
         payload = json.dumps(mine_commits(args.repo, limit=args.limit, seed=args.seed, holdout_fraction=args.holdout_fraction), indent=2)

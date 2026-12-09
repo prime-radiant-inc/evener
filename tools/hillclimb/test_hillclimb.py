@@ -180,6 +180,16 @@ class TestClusteredStats(unittest.TestCase):
             )
 
 
+    def test_mismatched_unit_ids_raise_value_error(self) -> None:
+        base = [TrialRow("u1", True), TrialRow("u2", False)]
+        partial_cand = [TrialRow("u1", True)]
+        with self.assertRaises(ValueError):
+            evaluate_tournament(base, {"partial": partial_cand})
+        extra_cand = [TrialRow("u1", True), TrialRow("u2", True), TrialRow("u3", True)]
+        with self.assertRaises(ValueError):
+            evaluate_tournament(base, {"extra": extra_cand})
+
+
 class TestSnapshotPinning(unittest.TestCase):
     def test_pin_rejects_symlink_writable_and_sha_mismatch(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -214,6 +224,15 @@ class TestSnapshotPinning(unittest.TestCase):
             with self.assertRaises(ValueError):
                 pin_executable_or_file(src, dst_dir / "s3", expected_sha256="0" * 64)
 
+            # Symlink dst_dir refused without modifying target
+            real_target = root / "real_target"
+            real_target.mkdir()
+            real_target.chmod(0o755)
+            link_dir = root / "link_dir"
+            link_dir.symlink_to(real_target)
+            with self.assertRaises(PermissionError):
+                pin_executable_or_file(src, link_dir)
+
 
 class TestGoDiffMining(unittest.TestCase):
     def test_extract_go_tests_filters_non_unit_tests(self) -> None:
@@ -239,6 +258,30 @@ class TestGoDiffMining(unittest.TestCase):
         self.assertEqual(prod_files, ["pkg/calc.go"])
         self.assertEqual(test_files, ["pkg/calc_test.go"])
         self.assertEqual(added_tests, ["TestAddPositive", "TestAddNegative", "TestAddZero"])
+
+    def test_extract_go_tests_ignores_deleted_files_and_moved_tests(self) -> None:
+        diff = "\n".join([
+            "diff --git a/pkg/old.go b/pkg/old.go",
+            "deleted file mode 100644",
+            "--- a/pkg/old.go",
+            "+++ /dev/null",
+            "@@ -1 +0,0 @@",
+            "-package pkg",
+            "diff --git a/pkg/old_test.go b/pkg/old_test.go",
+            "deleted file mode 100644",
+            "--- a/pkg/old_test.go",
+            "+++ /dev/null",
+            "@@ -1 +0,0 @@",
+            "-func TestMoved(t *testing.T) {}",
+            "diff --git a/pkg/new_test.go b/pkg/new_test.go",
+            "new file mode 100644",
+            "--- /dev/null",
+            "+++ b/pkg/new_test.go",
+            "@@ -0,0 +1,2 @@",
+            "+func TestMoved(t *testing.T) {}",
+        ])
+        prod_files, test_files, added_tests = extract_go_tests_from_diff(diff)
+        self.assertEqual((prod_files, test_files, added_tests), ([], ["pkg/new_test.go"], []))
 
     def test_mine_commits_skips_insufficient_and_assigns_deterministic_split(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -284,11 +327,12 @@ class TestGoDiffMining(unittest.TestCase):
                 "func TestHoldoutCase2(t *testing.T) {}\n"
             )
             subprocess.run(["git", "add", "."], cwd=repo, check=True)
-            subprocess.run(["git", "commit", "-q", "-m", "qualifying pr commit"], cwd=repo, check=True)
+            subprocess.run(["git", "commit", "-q", "-m", "qualifying __COMMIT__ pr commit"], cwd=repo, check=True)
 
             tasks = mine_commits(repo, limit=10, seed="seed-42", holdout_fraction=0.3)
             self.assertEqual(len(tasks), 1)
             task = tasks[0]
+            self.assertEqual(task["subject"], "qualifying __COMMIT__ pr commit")
             self.assertEqual(task["public_test"], "TestPublicCase")
             self.assertEqual(task["holdout_test"], ["TestHoldoutCase1", "TestHoldoutCase2"])
             self.assertEqual(task["prod_files"], ["lib.go"])

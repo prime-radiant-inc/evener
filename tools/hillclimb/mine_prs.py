@@ -18,17 +18,17 @@ def assign_split(task_id: str, seed: str = "0", holdout_fraction: float = 0.3) -
 
 
 def extract_go_tests_from_diff(diff_text: str) -> tuple[list[str], list[str], list[str]]:
-    prod_files, test_files, added, removed, cur = [], [], [], set(), ""
+    prod_files, test_files, added, removed, in_test = [], [], [], set(), False
     for line in diff_text.splitlines():
         if m := _DIFF_HDR_RE.match(line):
-            cur = m.group(2)
+            in_test = m.group(1).endswith("_test.go") or m.group(2).endswith("_test.go")
+        elif line.startswith("+++ b/"):
+            cur = line[6:]
             if cur.endswith("_test.go") and cur not in test_files:
                 test_files.append(cur)
             elif cur.endswith(".go") and not cur.endswith("_test.go") and cur not in prod_files:
                 prod_files.append(cur)
-        elif line == "+++ /dev/null":
-            cur = ""
-        elif cur.endswith("_test.go") and (m := _GO_TEST_FN_RE.match(line)) and m.group(2) != "TestMain":
+        elif in_test and (m := _GO_TEST_FN_RE.match(line)) and m.group(2) != "TestMain":
             if m.group(1) == "+" and m.group(2) not in added:
                 added.append(m.group(2))
             elif m.group(1) == "-":
@@ -37,10 +37,10 @@ def extract_go_tests_from_diff(diff_text: str) -> tuple[list[str], list[str], li
 
 
 def mine_commits(repo: str | Path, *, limit: int = 50, seed: str = "0", holdout_fraction: float = 0.3) -> list[dict[str, Any]]:
-    cmd = ["git", "-C", str(repo), "log", "--first-parent", "-m", f"-n{limit}", "--no-renames", "--unified=0", "--format=__COMMIT__%H\t%s", "-p"]
-    out = subprocess.run(cmd, capture_output=True, text=True, check=True).stdout
+    cmd = ["git", "-C", str(repo), "log", "--first-parent", "-m", f"-n{limit}", "--no-renames", "--unified=0", "--format=%x00%H\t%s", "-p"]
+    out = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", check=True).stdout
     tasks: list[dict[str, Any]] = []
-    for block in out.split("__COMMIT__"):
+    for block in out.split("\x00"):
         if not block.strip():
             continue
         header, _, diff_text = block.partition("\n")

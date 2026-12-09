@@ -19,13 +19,15 @@ class PinnedFile(NamedTuple):
 def pin_executable_or_file(
     src: str | Path, dst_dir: str | Path, *, expected_sha256: str | None = None, executable: bool = False,
 ) -> PinnedFile:
-    src_path, nofollow = Path(src), getattr(os, "O_NOFOLLOW", 0)
-    try:
-        fd = os.open(src_path, os.O_RDONLY | nofollow)
-    except OSError as exc:
-        if exc.errno == errno.ELOOP:
-            raise PermissionError(f"symlink refused: {src_path}") from exc
-        raise
+    def _open_nofollow(path: str | Path, flags: int, mode: int = 0o777, dir_fd: int | None = None) -> int:
+        try:
+            return os.open(path, flags | getattr(os, "O_NOFOLLOW", 0), mode, dir_fd=dir_fd)
+        except OSError as exc:
+            if exc.errno == errno.ELOOP:
+                raise PermissionError(f"symlink refused: {path}") from exc
+            raise
+    src_path = Path(src)
+    fd = _open_nofollow(src_path, os.O_RDONLY)
     try:
         st1 = os.fstat(fd)
         if not stat.S_ISREG(st1.st_mode) or (st1.st_mode & 0o022) != 0:
@@ -40,10 +42,16 @@ def pin_executable_or_file(
     if expected_sha256 is not None and digest != expected_sha256.lower():
         raise ValueError(f"sha256 mismatch for {src_path}")
     out_dir = Path(dst_dir)
+    if out_dir.is_symlink():
+        raise PermissionError(f"symlink dst_dir refused: {out_dir}")
     out_dir.mkdir(parents=True, exist_ok=True)
-    os.chmod(out_dir, 0o700)
     dst_path, mode = out_dir / src_path.name, 0o700 if (executable or (st1.st_mode & stat.S_IXUSR)) else 0o600
-    dst_fd = os.open(dst_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | nofollow, mode)
+    dir_fd = _open_nofollow(out_dir, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0))
+    try:
+        os.fchmod(dir_fd, 0o700)
+        dst_fd = _open_nofollow(src_path.name, os.O_WRONLY | os.O_CREAT | os.O_EXCL, mode, dir_fd=dir_fd)
+    finally:
+        os.close(dir_fd)
     try:
         view, written = memoryview(data), 0
         while written < len(data):

@@ -144,40 +144,35 @@ def evaluate_tournament(
     for name, cand_rows in candidates.items():
         cu = cluster_by_unit(cand_rows)
         cp, cc, ct, cf = _means(cu)
-        shared = base_units.keys() & cu.keys()
+        if cu.keys() != base_units.keys():
+            raise ValueError(f"unit_id mismatch for {name!r}")
         wins = losses = creg = 0
-        for u in shared:
-            b, c = base_units[u], cu[u]
-            if c.pass_rate > b.pass_rate:
-                wins += 1
-            elif c.pass_rate < b.pass_rate:
-                losses += 1
+        for u, b in base_units.items():
+            c = cu[u]
+            wins += c.pass_rate > b.pass_rate
+            losses += c.pass_rate < b.pass_rate
             creg += int(c.critical_failure and not b.critical_failure)
-        raw_p = paired_binomial_tail(wins, losses)
-        scored[name] = CandidateResult(name, cp, float(cp - base_pass), wins, losses, len(shared) - wins - losses, len(shared), raw_p, min(1.0, raw_p * planned), cf, creg, cc, ct)
+        raw_p, nu = paired_binomial_tail(wins, losses), len(base_units)
+        scored[name] = CandidateResult(name, cp, float(cp - base_pass), wins, losses, nu - wins - losses, nu, raw_p, min(1.0, raw_p * planned), cf, creg, cc, ct)
         rank_keys.append((cf, creg, -cp, cc, ct, name))  # wall-clock excluded
     winner = min(rank_keys)[-1]
     if isinstance(holdout_loader, Mapping):
         _check_holdout(holdout_loader, winner)
     w = scored[winner]
     is_economy = w.pass_rate == base_pass and w.losses == 0 and w.critical_regressions == 0 and (w.tool_calls < base_calls or (w.tool_calls == base_calls and w.tokens < base_tokens))
-    if w.critical_regressions > 0:
-        verdict = Verdict.REJECT_CRITICAL_REGRESSION
-    elif is_economy:
-        verdict = Verdict.PROMOTE
-    elif w.pass_rate <= base_pass or w.train_delta <= band:
-        verdict = Verdict.REJECT_NOISE
-    elif w.bonferroni_p > alpha:
-        verdict = Verdict.REJECT_BONFERRONI
-    else:
-        verdict = Verdict.PROMOTE
+    verdict = Verdict.PROMOTE
+    if w.critical_regressions > 0: verdict = Verdict.REJECT_CRITICAL_REGRESSION
+    elif not is_economy and (w.pass_rate <= base_pass or w.train_delta <= band): verdict = Verdict.REJECT_NOISE
+    elif not is_economy and w.bonferroni_p > alpha: verdict = Verdict.REJECT_BONFERRONI
     h_delta: float | None = None
     if verdict == Verdict.PROMOTE and holdout_loader is not None:
         loaded = holdout_loader(winner) if callable(holdout_loader) else holdout_loader
         hb_rows, hc_rows = _check_holdout(loaded, winner) if isinstance(loaded, Mapping) else loaded
         hb, hc = cluster_by_unit(hb_rows), cluster_by_unit(hc_rows)
+        if hc.keys() != hb.keys():
+            raise ValueError(f"holdout unit_id mismatch for {winner!r}")
         h_delta = float(_means(hc)[0] - _means(hb)[0])
-        if any(hc[u].critical_failure and not hb[u].critical_failure for u in hb.keys() & hc.keys()):
+        if any(hc[u].critical_failure and not hb[u].critical_failure for u in hb):
             verdict = Verdict.REJECT_CRITICAL_REGRESSION
         elif (not is_economy and h_delta <= 0.0) or (is_economy and h_delta < 0.0):
             verdict = Verdict.REJECT_OVERFIT
