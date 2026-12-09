@@ -93,3 +93,53 @@ func TestSandboxStatRechecksMaskedLeafAgainstCanonicalPath(t *testing.T) {
 		t.Fatal("the via-link spelling must not be textually masked for this case to prove the recheck")
 	}
 }
+
+// TestSandboxStatExistsRealpathDenyMaskedLeafViaSymlinkedAncestorOnLinux pins
+// that on Linux (canonicalRecheckRequired == false), a masked leaf under a
+// symlinked workspace ancestor is still denied by stat/exists/realpath via the
+// admitted parent descriptor's canonical path, without needing an extra leaf open.
+func TestSandboxStatExistsRealpathDenyMaskedLeafViaSymlinkedAncestorOnLinux(t *testing.T) {
+	base := realTempDir(t)
+	realParent := filepath.Join(base, "real")
+	wtReal := filepath.Join(realParent, "project")
+	if err := os.MkdirAll(wtReal, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	secret := filepath.Join(wtReal, "secret")
+	if err := os.WriteFile(secret, []byte("HOST_SIDE_SECRET"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(base, "link")
+	if err := os.Symlink(realParent, link); err != nil {
+		t.Fatal(err)
+	}
+	wtViaLink := filepath.Join(link, "project")
+
+	s := newSandboxFS(&sandbox.ResolvedPolicy{
+		Mode:    sandbox.ModeRestricted,
+		Backend: sandbox.BackendBwrap,
+		FileTool: sandbox.AccessScope{
+			Read:       sandbox.ReadWorktreeOnly,
+			ReadRoots:  []string{wtViaLink},
+			WriteRoots: []string{wtViaLink},
+		},
+		MaskedPaths: []string{secret},
+	}, "")
+	t.Cleanup(s.close)
+
+	if canonicalRecheckRequired {
+		t.Fatal("expected canonicalRecheckRequired == false on Linux")
+	}
+	viaLinkSecret := filepath.Join(wtViaLink, "secret")
+	st, err := s.stat("read_file", viaLinkSecret, true)
+	var denied *sandbox.DeniedError
+	if !errors.As(err, &denied) || denied.ReasonKind != sandbox.DenialMasked {
+		t.Fatalf("stat(%q) = %+v err=%v, want masked denial", viaLinkSecret, st, err)
+	}
+	if s.exists("read_file", viaLinkSecret) {
+		t.Fatalf("exists(%q) = true, want false for masked leaf via symlinked ancestor", viaLinkSecret)
+	}
+	if rp, err := s.realpath("read_file", viaLinkSecret); !errors.As(err, &denied) || denied.ReasonKind != sandbox.DenialMasked {
+		t.Fatalf("realpath(%q) = %q err=%v, want masked denial", viaLinkSecret, rp, err)
+	}
+}

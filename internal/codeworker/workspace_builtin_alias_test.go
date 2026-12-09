@@ -304,3 +304,95 @@ func TestDefaultWorkerKeepsNodeGlobalNamesUsableForDeclarationsStoreAndRestore(t
 		t.Fatalf("restored cell result = %q (err=%v), want %q", got2, err, "reports/summary.txt|42|raw")
 	}
 }
+
+// TestUpgradedWorkerPreservesLegacyOptionalNodeBindings pins upgrade recovery:
+// a checkpoint saved before optional Node globals (fs, path, Buffer, process,
+// require) existed must keep its user-saved values across restore into a
+// bootstrapped worker, allow updating inherited keys via store() or assignment,
+// keep require()/import() returning the built-in module, still reject fresh
+// store() on non-inherited optional Node globals, and skip built-in singletons.
+func TestUpgradedWorkerPreservesLegacyOptionalNodeBindings(t *testing.T) {
+	t.Parallel()
+	// Step 1: Pre-upgrade worker (no BootstrapJS) saves user values under path and fs.
+	legacy := startWorker(t, "test-legacy-upgrade", 1)
+	legacy.initOK(nil, nil)
+	done1, blobs1 := legacy.evalSimple(1, `
+		const path = '/saved/dir';
+		store('fs', { custom: 1 });
+		return [path, load('path'), load('fs').custom].join('|');
+	`)
+	if !done1.OK {
+		t.Fatalf("legacy cell failed: code=%q err=%q", done1.ErrorCode, done1.Error)
+	}
+
+	// Step 2: Upgraded worker restores the legacy snapshot after bootstrap.js installs globals.
+	upgraded := startWorker(t, "test-legacy-upgrade", 2)
+	upgraded.sendInit(codemodewire.InitPayload{
+		ProtocolVersion:   codemodewire.ProtocolVersion,
+		BuildID:           upgraded.buildID,
+		BootstrapJS:       readEmbeddedBootstrapForWorkerTest(t),
+		WorkspaceSnapshot: done1.WorkspaceSnapshot,
+	}, blobs1)
+	done2, blobs2 := upgraded.evalSimple(1, `
+		const loadedPath = load('path');
+		const shadowedPath = path;
+		const loadedFs = load('fs');
+		const reqPathJoin = require('path').join('a', 'b');
+		const impPathJoin = (await import('path')).join('c', 'd');
+		store('path', '/updated/dir');
+		fs = { custom: 2 };
+		let freshStoreRejected = false;
+		try {
+			store('process', 'blocked');
+		} catch (e) {
+			freshStoreRejected = e instanceof TypeError;
+		}
+		return JSON.stringify([loadedPath, shadowedPath, loadedFs && loadedFs.custom, reqPathJoin, impPathJoin, load('path'), fs.custom, freshStoreRejected]);
+	`)
+	if !done2.OK {
+		t.Fatalf("upgraded cell failed: code=%q err=%q", done2.ErrorCode, done2.Error)
+	}
+	var got2 string
+	if err := json.Unmarshal(done2.Result, &got2); err != nil {
+		t.Fatalf("decode upgraded result: %v", err)
+	}
+	want2 := `["/saved/dir","/saved/dir",1,"a/b","c/d","/updated/dir",2,true]`
+	if got2 != want2 {
+		t.Fatalf("upgraded worker bindings = %s, want %s", got2, want2)
+	}
+
+	// Step 3: Next checkpoint preserves the updated inherited bindings and does not lose them.
+	next := startWorker(t, "test-legacy-upgrade", 3)
+	next.sendInit(codemodewire.InitPayload{
+		ProtocolVersion:   codemodewire.ProtocolVersion,
+		BuildID:           next.buildID,
+		BootstrapJS:       readEmbeddedBootstrapForWorkerTest(t),
+		WorkspaceSnapshot: done2.WorkspaceSnapshot,
+	}, blobs2)
+	done3, blobs3 := next.evalSimple(1, `
+		const summary = [path, load('path'), load('fs').custom].join('|');
+		store('fs', require('fs'));
+		return summary;
+	`)
+	if !done3.OK {
+		t.Fatalf("re-checkpointed cell failed: code=%q err=%q", done3.ErrorCode, done3.Error)
+	}
+	var got3 string
+	if err := json.Unmarshal(done3.Result, &got3); err != nil || got3 != "/updated/dir|/updated/dir|2" {
+		t.Fatalf("re-checkpointed bindings = %q (err=%v), want %q", got3, err, "/updated/dir|/updated/dir|2")
+	}
+
+	// Step 4: A snapshot entry whose value is the built-in singleton itself is skipped on restore.
+	clean := startWorker(t, "test-legacy-upgrade", 4)
+	clean.sendInit(codemodewire.InitPayload{
+		ProtocolVersion:   codemodewire.ProtocolVersion,
+		BuildID:           clean.buildID,
+		BootstrapJS:       readEmbeddedBootstrapForWorkerTest(t),
+		WorkspaceSnapshot: done3.WorkspaceSnapshot,
+	}, blobs3)
+	done4, _ := clean.evalSimple(1, `return String(Object.prototype.hasOwnProperty.call(globalThis.__evener_ws__, 'fs'));`)
+	var got4 string
+	if !done4.OK || json.Unmarshal(done4.Result, &got4) != nil || got4 != "false" {
+		t.Fatalf("built-in singleton restore check = (ok=%v res=%s err=%q), want \"false\"", done4.OK, string(done4.Result), done4.Error)
+	}
+}

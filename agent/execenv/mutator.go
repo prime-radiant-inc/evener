@@ -365,24 +365,7 @@ func (e *LocalExecutionEnvironment) RealpathPath(path string) (string, error) {
 	}
 	defer t.release()
 	if t.sfs != nil {
-		// The sandbox admits through root fds and refuses symlinks, so an
-		// admitted path is already canonical — but only once it is cleaned (an
-		// absolute spelling with ".."/"." segments must not come back with
-		// them) and the target passes the same admission a read does: missing,
-		// masked, out-of-root, and symlinked targets must all refuse exactly
-		// like statSync instead of resolving by name unchecked. A granted root
-		// answered through a symlinked ancestor spelling reports its canonical
-		// spelling, the same one browseBasePath reports for browse bases.
-		abs := filepath.Clean(t.abs)
-		if _, err := t.sfs.stat("read_file", abs, true); err != nil {
-			return "", err
-		}
-		for _, roots := range [][]string{t.sfs.policy.FileTool.ReadRoots, t.sfs.policy.FileTool.WriteRoots} {
-			if _, rel, ok := containingRoot(roots, abs); ok && rel == "." {
-				return resolveDanglingSymlinks(abs), nil
-			}
-		}
-		return abs, nil
+		return t.sfs.realpath("read_file", t.abs)
 	}
 	rp, err := filepath.EvalSymlinks(t.abs)
 	if err != nil {

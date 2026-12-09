@@ -396,6 +396,7 @@ type cellEditor struct {
 	hoistedLn      []int
 	hoistedVars    []string
 	hoistedVarSeen map[string]bool
+	cellLocalSeen  map[string]bool
 }
 
 func (e *cellEditor) isReservedWorkspaceGlobal(name string) bool {
@@ -418,6 +419,17 @@ func (e *cellEditor) recordHoistedVar(rawName, decoded string) error {
 	e.hoistedVarSeen[decoded] = true
 	e.hoistedVars = append(e.hoistedVars, fmt.Sprintf("if (!(%q in %s)) %s.%s = undefined;", decoded, wsIdent, wsIdent, rawName))
 	return nil
+}
+
+func (e *cellEditor) recordCellLocal(rawName, decoded string) {
+	if e.cellLocalSeen[decoded] {
+		return
+	}
+	if e.cellLocalSeen == nil {
+		e.cellLocalSeen = make(map[string]bool)
+	}
+	e.cellLocalSeen[decoded] = true
+	e.hoistedVars = append(e.hoistedVars, "let "+rawName+";")
 }
 
 func (e *cellEditor) span(n *gotreesitter.Node) (int, int) {
@@ -697,19 +709,24 @@ func (e *cellEditor) rewriteVarDecl(stmt *gotreesitter.Node, inBlock, topLevel b
 			continue
 		}
 		if topLevel && kind == "const" {
-			if elide, keepExpr := e.isRedundantBuiltinRequireDecl(nameNode, valNode); elide {
+			switch e.classifyBuiltinConstDecl(nameNode, valNode) {
+			case builtinDeclDrop:
+				// `const fs = require('fs')` re-binds a name the runtime global
+				// already provides: drop the declarator without polluting the snapshot.
+				dStart, dEnd := e.span(decl)
+				e.addEdit(dStart, dEnd, "void 0"+strings.Repeat("\n", strings.Count(e.code[dStart:dEnd], "\n")))
+				continue
+			case builtinDeclEvalAndDrop:
 				dStart, dEnd := e.span(decl)
 				valStart, valEnd := e.span(valNode)
-				if keepExpr && dStart >= 0 && dStart <= valStart && valStart <= valEnd && valEnd <= dEnd {
-					// Preserve `await import(...)` execution and microtask turn while
-					// discarding its value instead of binding the reserved global.
+				if dStart >= 0 && dStart <= valStart && valStart <= valEnd && valEnd <= dEnd {
 					e.addEdit(dStart, valStart, "void ("+strings.Repeat("\n", strings.Count(e.code[dStart:valStart], "\n")))
 					e.addEdit(valEnd, dEnd, strings.Repeat("\n", strings.Count(e.code[valEnd:dEnd], "\n"))+")")
-				} else {
-					// `const fs = require('fs')` re-binds a name the runtime global
-					// already provides: drop the declarator without polluting the snapshot.
-					e.addEdit(dStart, dEnd, "void 0"+strings.Repeat("\n", strings.Count(e.code[dStart:dEnd], "\n")))
+					continue
 				}
+			case builtinDeclCellLocal:
+				rawName := nameNode.Text(e.wrapped)
+				e.recordCellLocal(rawName, decodeJSIdent(rawName))
 				continue
 			}
 		}
@@ -915,18 +932,28 @@ func (e *cellEditor) rewriteSubtreeDynamicImports(stmt *gotreesitter.Node, baseS
 	return applySpanEdits(raw, localEdits)
 }
 
-// isRedundantBuiltinRequireDecl reports whether the declarator re-binds a
-// reserved runtime global to the built-in module value that global already
-// holds, returning (elide, keepExpr).
-func (e *cellEditor) isRedundantBuiltinRequireDecl(nameNode, valNode *gotreesitter.Node) (bool, bool) {
+type builtinDeclAction uint8
+
+const (
+	builtinDeclNone builtinDeclAction = iota
+	builtinDeclDrop
+	builtinDeclEvalAndDrop
+	builtinDeclCellLocal
+)
+
+// classifyBuiltinConstDecl classifies a top-level const declarator targeting a
+// reserved runtime global: drop when equivalent to require(), evaluate-and-drop
+// when equivalent to await import() (.default or member), or bind cell-locally
+// when await import() produces a distinct ESM namespace carrying .default.
+func (e *cellEditor) classifyBuiltinConstDecl(nameNode, valNode *gotreesitter.Node) builtinDeclAction {
 	valNode = unparenthesized(valNode, e.lang)
 	if valNode == nil {
-		return false, false
+		return builtinDeclNone
 	}
 	if nameNode.Type(e.lang) == "identifier" {
 		decoded := decodeJSIdent(nameNode.Text(e.wrapped))
 		if !e.isReservedWorkspaceGlobal(decoded) {
-			return false, false
+			return builtinDeclNone
 		}
 		call, member, hasMember := valNode, "", false
 		switch valNode.Type(e.lang) {
@@ -934,62 +961,86 @@ func (e *cellEditor) isRedundantBuiltinRequireDecl(nameNode, valNode *gotreesitt
 			obj := valNode.ChildByFieldName("object", e.lang)
 			prop := valNode.ChildByFieldName("property", e.lang)
 			if obj == nil || prop == nil {
-				return false, false
+				return builtinDeclNone
 			}
 			call, member, hasMember = obj, decodeJSIdent(prop.Text(e.wrapped)), true
 		case "subscript_expression":
 			obj := valNode.ChildByFieldName("object", e.lang)
 			idx := valNode.ChildByFieldName("index", e.lang)
 			if obj == nil || idx == nil || idx.Type(e.lang) != "string" {
-				return false, false
+				return builtinDeclNone
 			}
 			m, ok := moduleFromLiteral(idx.Text(e.wrapped))
 			if !ok {
-				return false, false
+				return builtinDeclNone
 			}
 			call, member, hasMember = obj, m, true
 		}
 		mod, isAwaitImport, ok := e.builtinResolvedModuleExpr(call)
 		if !ok {
-			return false, false
+			return builtinDeclNone
 		}
-		if isAwaitImport && hasMember && member == "default" && !mod.globalIsMember {
-			return decoded == mod.global, true
+		if isAwaitImport {
+			if !hasMember {
+				if decoded == mod.global && isOptionalNodeGlobalName(decoded) {
+					return builtinDeclCellLocal
+				}
+				return builtinDeclNone
+			}
+			if member == "default" && !mod.globalIsMember && decoded == mod.global {
+				return builtinDeclEvalAndDrop
+			}
+			if mod.matchesGlobal(decoded, member) {
+				return builtinDeclEvalAndDrop
+			}
+			return builtinDeclNone
 		}
-		return mod.matchesGlobal(decoded, member), isAwaitImport
+		if mod.matchesGlobal(decoded, member) {
+			return builtinDeclDrop
+		}
+		return builtinDeclNone
 	}
 	if nameNode.Type(e.lang) == "object_pattern" {
 		mod, isAwaitImport, ok := e.builtinResolvedModuleExpr(valNode)
 		if !ok {
-			return false, false
+			return builtinDeclNone
 		}
 		bound := soleNamedChild(nameNode)
 		if bound == nil {
-			return false, false
+			return builtinDeclNone
 		}
 		switch bound.Type(e.lang) {
 		case "shorthand_property_identifier_pattern":
-			return mod.globalIsMember && e.isReservedWorkspaceGlobal(mod.global) &&
-				decodeJSIdent(bound.Text(e.wrapped)) == mod.global, isAwaitImport
+			if mod.globalIsMember && e.isReservedWorkspaceGlobal(mod.global) &&
+				decodeJSIdent(bound.Text(e.wrapped)) == mod.global {
+				if isAwaitImport {
+					return builtinDeclEvalAndDrop
+				}
+				return builtinDeclDrop
+			}
 		case "pair_pattern":
 			if !isAwaitImport || mod.globalIsMember || !e.isReservedWorkspaceGlobal(mod.global) {
-				return false, false
+				return builtinDeclNone
 			}
 			key := bound.ChildByFieldName("key", e.lang)
 			val := bound.ChildByFieldName("value", e.lang)
 			if key == nil || val == nil || val.Type(e.lang) != "identifier" || decodeJSIdent(val.Text(e.wrapped)) != mod.global {
-				return false, false
+				return builtinDeclNone
 			}
 			switch key.Type(e.lang) {
 			case "property_identifier":
-				return decodeJSIdent(key.Text(e.wrapped)) == "default", true
+				if decodeJSIdent(key.Text(e.wrapped)) == "default" {
+					return builtinDeclEvalAndDrop
+				}
 			case "string":
 				k, ok := moduleFromLiteral(key.Text(e.wrapped))
-				return ok && k == "default", true
+				if ok && k == "default" {
+					return builtinDeclEvalAndDrop
+				}
 			}
 		}
 	}
-	return false, false
+	return builtinDeclNone
 }
 
 func (e *cellEditor) rewriteForVarInit(stmt *gotreesitter.Node) error {

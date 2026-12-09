@@ -319,7 +319,7 @@
   function __evenerEncodeString(str, encoding) {
     const enc = encoding === undefined || encoding === null ? "utf8" : String(encoding).toLowerCase();
     if (enc === "utf8" || enc === "utf-8") return __evenerUtf8Encode(str);
-    if (enc === "base64") return base64ToU8(str);
+    if (enc === "base64" || enc === "base64url") return base64ToU8(str);
     if (enc === "hex") {
       // Node's hex decoder stops at the first incomplete or invalid pair.
       const s = String(str);
@@ -339,7 +339,7 @@
       for (let i = 0; i < str.length; i++) out[i] = str.charCodeAt(i) & 0xff;
       return out;
     }
-    throw new TypeError("unsupported encoding '" + encoding + "' (use utf8, base64, hex, latin1, or binary)");
+    throw new TypeError("unsupported encoding '" + encoding + "' (use utf8, base64, base64url, hex, latin1, binary, or ascii)");
   }
 
   function hexVal(c) {
@@ -392,6 +392,7 @@
       const view = this.subarray(start === undefined ? 0 : start, end === undefined ? this.length : end);
       if (enc === "utf8" || enc === "utf-8") return __evenerUtf8Decode(view);
       if (enc === "base64") return u8ToBase64(view);
+      if (enc === "base64url") return u8ToBase64(view).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
       if (enc === "hex") return __evenerBytesToHex(view);
       if (enc === "latin1" || enc === "binary" || enc === "ascii") {
         // Chunked assembly keeps a multi-megabyte decode linear-time; ascii
@@ -407,10 +408,18 @@
         }
         return parts.join("");
       }
-      throw new TypeError("Buffer.toString: unsupported encoding '" + encoding + "' (use utf8, base64, hex, latin1, or binary)");
+      throw new TypeError("Buffer.toString: unsupported encoding '" + encoding + "' (use utf8, base64, base64url, hex, latin1, binary, or ascii)");
     }
 
     fill(value, offset, end, encoding) {
+      if (typeof offset === "string") {
+        encoding = offset;
+        offset = 0;
+        end = this.length;
+      } else if (typeof end === "string") {
+        encoding = end;
+        end = this.length;
+      }
       const start = offset === undefined || offset === null ? 0 : Math.trunc(Number(offset)) || 0;
       const stop = end === undefined || end === null ? this.length : Math.trunc(Number(end)) || 0;
       if (start < 0 || start >= this.length || start >= stop) return this;
@@ -436,11 +445,29 @@
   };
   Buffer.alloc = function (size, fill, encoding) {
     const b = new Buffer(size);
-    if (fill !== undefined && fill !== null) b.fill(fill, encoding);
+    if (fill !== undefined && fill !== null) {
+      if (encoding !== undefined) b.fill(fill, 0, b.length, encoding); else b.fill(fill);
+    }
     return b;
   };
   Buffer.isBuffer = function (v) {
     return v instanceof Buffer;
+  };
+  Buffer.isEncoding = function (encoding) {
+    if (typeof encoding !== "string") return false;
+    switch (encoding.toLowerCase()) {
+      case "utf8":
+      case "utf-8":
+      case "base64":
+      case "base64url":
+      case "hex":
+      case "latin1":
+      case "binary":
+      case "ascii":
+        return true;
+      default:
+        return false;
+    }
   };
   Buffer.byteLength = function (str, encoding) {
     if (str instanceof ArrayBuffer) return str.byteLength;

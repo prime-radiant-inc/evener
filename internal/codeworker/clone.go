@@ -173,16 +173,20 @@ const cloneBootstrapJS = `
     require: true,
   };
 
-  function isReservedWsKey(k) {
-    if (Object.prototype.hasOwnProperty.call(CORE_RESERVED_WS_KEYS, k) || k.startsWith("__evener")) {
-      return true;
-    }
+  function isCoreReservedWsKey(k) {
+    return Object.prototype.hasOwnProperty.call(CORE_RESERVED_WS_KEYS, k) || k.startsWith("__evener");
+  }
+
+  function isOptionalNodeWsKey(k) {
     return Object.prototype.hasOwnProperty.call(OPTIONAL_NODE_WS_KEYS, k) && typeof globalThis[k] !== "undefined";
   }
 
   globalThis.store = function(key, val) {
     const k = String(key);
-    if (isReservedWsKey(k)) {
+    if (
+      isCoreReservedWsKey(k) ||
+      (isOptionalNodeWsKey(k) && !Object.prototype.hasOwnProperty.call(globalThis.__evener_ws__, k))
+    ) {
       throw new TypeError("cannot store reserved Code Mode global " + JSON.stringify(k) + "; choose a different key");
     }
     globalThis.__evener_ws__[k] = val;
@@ -803,7 +807,10 @@ const cloneBootstrapJS = `
       const pair = envelope.bindings[i];
       const key = String(pair[0]);
       const val = decode(pair[1]);
-      if (isReservedWsKey(key)) {
+      if (isCoreReservedWsKey(key)) {
+        continue;
+      }
+      if (isOptionalNodeWsKey(key) && val === globalThis[key]) {
         continue;
       }
       nextWS[key] = val;

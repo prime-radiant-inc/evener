@@ -15,7 +15,7 @@ import (
 // stat follows them, and realpath resolves to the cleaned absolute path.
 func TestFileStaterStatLstatRealpath(t *testing.T) {
 	t.Parallel()
-	worktree := t.TempDir()
+	worktree := realTempDir(t)
 	if err := os.WriteFile(filepath.Join(worktree, "f.txt"), []byte("hello"), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -145,6 +145,16 @@ func TestFileStaterRecognizesGrantedRootBehindSymlinkedAncestor(t *testing.T) {
 		}
 		if _, err := env.StatPath(viaOther); err != nil {
 			t.Fatalf("StatPath(%s): %v", viaOther, err)
+		}
+		// Descendant realpath through the symlinked spelling must still return the canonical path.
+		for _, target := range []string{"a/f.txt", filepath.Join(wtViaLink, "a", "f.txt")} {
+			got, err := env.RealpathPath(target)
+			if err != nil {
+				t.Fatalf("RealpathPath(%q) (viaLink=%v): %v", target, viaLink, err)
+			}
+			if want := filepath.Join(wtReal, "a", "f.txt"); got != want {
+				t.Fatalf("RealpathPath(%q) (viaLink=%v) = %q, want canonical %q", target, viaLink, got, want)
+			}
 		}
 	}
 }

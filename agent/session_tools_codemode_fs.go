@@ -200,10 +200,10 @@ func asciiString(data []byte) string {
 func codeFSEncoding(enc string) (string, error) {
 	norm := strings.ToLower(strings.TrimSpace(enc))
 	switch norm {
-	case "", "utf8", "utf-8", "base64", "hex", "latin1", "binary", "ascii":
+	case "", "utf8", "utf-8", "base64", "base64url", "hex", "latin1", "binary", "ascii":
 		return norm, nil
 	}
-	return "", &codemode.FSHostError{Code: "EINVAL", Message: "EINVAL: unsupported encoding '" + enc + "' (use utf8, base64, hex, latin1, binary, ascii, or no encoding for a Buffer)"}
+	return "", &codemode.FSHostError{Code: "EINVAL", Message: "EINVAL: unsupported encoding '" + enc + "' (use utf8, base64, base64url, hex, latin1, binary, ascii, or no encoding for a Buffer)"}
 }
 
 // FSOp executes one confined Node fs operation from a run_code cell. Reads
@@ -278,19 +278,26 @@ func (h *sessionCodeBridgeHost) FSOp(ctx context.Context, req codemodewire.FSCal
 // decision refuses the operation with EACCES before the filesystem is
 // touched; a hook that rewrites the input can retarget the path.
 func (h *sessionCodeBridgeHost) runFSOpPreToolHooks(ctx context.Context, class string, req codemodewire.FSCallPayload) (string, error) {
-	args, _ := json.Marshal(map[string]any{"path": req.Path})
+	argKey := "path"
+	if class == "read_file" {
+		argKey = "file_path"
+	}
+	args, _ := json.Marshal(map[string]any{argKey: req.Path})
 	call := llm.ToolCallData{ID: h.outerCallID, Name: class, Arguments: args}
 	early, changed := h.session.runPreToolHooks(ctx, &call, prepareResult{})
 	if early != nil {
 		return "", &codemode.FSHostError{Code: "EACCES", Message: "EACCES: " + early.Output}
 	}
 	if changed {
-		var updated struct {
-			Path string `json:"path"`
+		var updated map[string]any
+		if err := json.Unmarshal(call.Arguments, &updated); err != nil {
+			return "", &codemode.FSHostError{Code: "EINVAL", Message: "EINVAL: PreToolUse hook produced invalid arguments for " + class}
 		}
-		if json.Unmarshal(call.Arguments, &updated) == nil && updated.Path != "" {
-			return updated.Path, nil
+		rewritten, ok := updated[argKey].(string)
+		if !ok || rewritten == "" {
+			return "", &codemode.FSHostError{Code: "EINVAL", Message: "EINVAL: PreToolUse hook rewrote " + argKey + " to an invalid or empty value"}
 		}
+		return rewritten, nil
 	}
 	return req.Path, nil
 }
@@ -347,6 +354,8 @@ func (s *Session) execFSOp(ctx context.Context, req codemodewire.FSCallPayload, 
 			result = map[string]any{"data": string(data)}
 		case "base64":
 			result = map[string]any{"data": base64.StdEncoding.EncodeToString(data)}
+		case "base64url":
+			result = map[string]any{"data": base64.RawURLEncoding.EncodeToString(data)}
 		case "hex":
 			result = map[string]any{"data": hex.EncodeToString(data)}
 		case "latin1", "binary":
@@ -380,20 +389,33 @@ func (s *Session) execFSOp(ctx context.Context, req codemodewire.FSCallPayload, 
 		// plain listing.
 		var entries []execenv.DirEntry
 		var err error
-		if lb, ok := env.(execenv.DirListBudgeter); ok {
-			entries, err = lb.ListDirectoryWithBudget(ctx, path, 1, execenv.NewDirListBudget(0, codeFSMaxReaddirEntries, 0))
+		var budget *execenv.DirListBudget
+		lb, hasBudget := env.(execenv.DirListBudgeter)
+		if hasBudget {
+			budget = execenv.NewDirListBudget(0, codeFSMaxReaddirEntries, 0)
+			entries, err = lb.ListDirectoryWithBudget(ctx, path, 1, budget)
 		} else {
 			entries, err = env.ListDirectory(path, 1)
 		}
 		if err != nil {
 			return nil, fsHostErr(req.Op, path, err)
 		}
-		// Bound the listing before serializing entries: a fallback listing
-		// without the budget fails fast with a pointer at the alternatives.
-		if len(entries) > codeFSMaxReaddirEntries {
+		// Bound the listing before serializing entries. Because DirListBudget
+		// clamps its retained window at maxListDirWalkEntries (10,000), a
+		// truncated walk at the cap probes one entry past it to distinguish an
+		// exact-cap directory from an overflowing one.
+		overflow := len(entries) > codeFSMaxReaddirEntries
+		if !overflow && hasBudget && budget.TruncatedAt() > 0 {
+			probe, pErr := lb.ListDirectoryWithBudget(ctx, path, 1, execenv.NewDirListBudget(codeFSMaxReaddirEntries, 1, 0))
+			if pErr != nil {
+				return nil, fsHostErr(req.Op, path, pErr)
+			}
+			overflow = len(probe) > 0
+		}
+		if overflow {
 			return nil, &codemode.FSHostError{
 				Code:    "EFBIG",
-				Message: fmt.Sprintf("EFBIG: directory has %d entries; in-cell fs.readdir caps at %d — page through the list_dir or shell tool instead", len(entries), codeFSMaxReaddirEntries),
+				Message: fmt.Sprintf("EFBIG: directory exceeds %d entries; in-cell fs.readdir caps at %d — page through the list_dir or shell tool instead", codeFSMaxReaddirEntries, codeFSMaxReaddirEntries),
 			}
 		}
 		nameBytes := 0

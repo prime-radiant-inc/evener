@@ -1254,10 +1254,10 @@ func (s *Session) readBeforeWriteWarningIn(env execenv.ExecutionEnvironment, pat
 func (s *Session) resolveFilePath(path string) string { return resolvePathIn(s.currentEnv(), path) }
 
 func resolvePathIn(env execenv.ExecutionEnvironment, path string) string {
-	p := strings.TrimSpace(path)
-	if p == "" {
+	if path == "" {
 		return ""
 	}
+	p := path
 	if !filepath.IsAbs(p) && env != nil {
 		p = filepath.Join(env.WorkingDirectory(), p)
 	}

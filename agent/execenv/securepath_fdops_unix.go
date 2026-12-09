@@ -811,14 +811,16 @@ func (s *sandboxFS) statOpenedFd(tool, abs string) (DirEntry, error) {
 // recheckMaskedLeaf re-runs the masked denylist against the leaf itself,
 // through an fd: on a case- or normalization-insensitive filesystem the
 // pre-open textual check judged the REQUESTED spelling, which can differ from
-// the stored spelling enough to miss a mask (canonicalRecheckRequired). The
-// leaf is opened no-follow beneath the admitted parent fd — on darwin with
-// O_SYMLINK|O_EVTONLY so even a symlink leaf opens as itself, without read
-// permission — and its kernel-canonical path is judged like every other
-// admitted descriptor. Platforms whose textual check is authoritative skip
-// the recheck; a leaf that cannot be opened fails the stat with the open
-// error rather than reporting metadata the policy cannot verify.
+// the stored spelling enough to miss a mask (canonicalRecheckRequired), and on
+// any Unix platform a workspace reached through a symlinked ancestor has a
+// canonical parent path that differs from the requested spelling. Checking the
+// admitted parent fd's canonical path joined with leaf closes symlinked-ancestor
+// masks with no extra leaf open; platforms that require leaf canonicalization
+// also open the leaf no-follow and re-check its kernel-canonical path.
 func (s *sandboxFS) recheckMaskedLeaf(tool, abs string, parentFd int, leaf string) error {
+	if canonParent, err := canonicalPathForFd(parentFd); err == nil && canonParent != "" && s.underMasked(filepath.Join(canonParent, leaf)) {
+		return s.deny(tool, abs, denyReasonMasked)
+	}
 	if !canonicalRecheckRequired {
 		return nil
 	}
@@ -828,6 +830,55 @@ func (s *sandboxFS) recheckMaskedLeaf(tool, abs string, parentFd int, leaf strin
 	}
 	defer func() { _ = unix.Close(leafFd) }()
 	return s.recheckMaskedFd(tool, abs, leafFd)
+}
+
+// realpath resolves abs to its canonical path under read admission, refusing
+// masked, missing, out-of-root, and symlink targets just like stat(follow=true).
+func (s *sandboxFS) realpath(tool, abs string) (string, error) {
+	abs = filepath.Clean(abs)
+	if s.underMasked(abs) {
+		return "", s.deny(tool, abs, denyReasonMasked)
+	}
+	if s.isGrantedRoot(abs) || abs == "/" {
+		fd, err := s.openRead(tool, abs, unix.O_RDONLY|unix.O_DIRECTORY)
+		if err != nil {
+			return "", err
+		}
+		defer func() { _ = unix.Close(fd) }()
+		if canon, err := canonicalPathForFd(fd); err == nil && canon != "" {
+			return canon, nil
+		}
+		return resolveDanglingSymlinks(abs), nil
+	}
+	parent := filepath.Dir(abs)
+	leaf := filepath.Base(abs)
+	parentFd, err := s.openRead(tool, parent, unix.O_RDONLY|unix.O_DIRECTORY)
+	if err != nil {
+		return "", err
+	}
+	defer func() { _ = unix.Close(parentFd) }()
+	_, mode, _, serr := secureEntryInfo(parentFd, leaf)
+	if serr != nil {
+		return "", serr
+	}
+	if rerr := s.recheckMaskedLeaf(tool, abs, parentFd, leaf); rerr != nil {
+		return "", rerr
+	}
+	if mode&os.ModeSymlink != 0 {
+		return "", s.deny(tool, abs, denyReasonSymlink)
+	}
+	if canonicalRecheckRequired {
+		leafFd, err := secureOpenat(parentFd, leaf, unix.O_RDONLY|secureStatLeafFlags, 0)
+		if err != nil {
+			return "", err
+		}
+		defer func() { _ = unix.Close(leafFd) }()
+		return canonicalPathForFd(leafFd)
+	}
+	if canonParent, err := canonicalPathForFd(parentFd); err == nil && canonParent != "" {
+		return filepath.Join(canonParent, leaf), nil
+	}
+	return resolveDanglingSymlinks(abs), nil
 }
 
 // listDir returns the entries beneath abs, recursing up to depth levels, using

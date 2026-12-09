@@ -182,6 +182,17 @@ func TestCodeFSOpReadFileValidatesEncodingBeforeReading(t *testing.T) {
 	if got, _ := ascii["data"].(string); got != "\x00Ai" {
 		t.Fatalf("readFile(ascii) = %q, want 7-bit masked decoding", got)
 	}
+
+	if err := os.WriteFile(filepath.Join(root, "b64u.bin"), []byte{0xfb, 0xff}, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	b64url, err := fsOp(t, host, codemodewire.FSCallPayload{Op: "readFile", Path: "b64u.bin", Encoding: "base64url"})
+	if err != nil {
+		t.Fatalf("readFile(base64url): %v", err)
+	}
+	if got, _ := b64url["data"].(string); got != "-_8" {
+		t.Fatalf("readFile(base64url) = %q, want %q", got, "-_8")
+	}
 }
 
 // TestCodeFSOpReadFileRefusesDirectoryWithoutReading pins that a readFile of a
@@ -263,8 +274,8 @@ func TestCodeFSOpReadFileRefusesEncodedOverflowAndKeepsReadUntracked(t *testing.
 // TestCodeFSOpReaddirIsBudgetedAndTyped pins the readdir contract: the walk
 // goes through the environment's context-aware budgeted lister, entries
 // serialize as typed values carrying the file type kind and real POSIX mode
-// bits, and a directory past the entry cap stops at the cap instead of
-// failing the whole call.
+// bits, an exact-cap directory succeeds completely, and a directory past the
+// entry cap fails with EFBIG instead of silently truncating.
 func TestCodeFSOpReaddirIsBudgetedAndTyped(t *testing.T) {
 	t.Parallel()
 	env := &budgetRecorderEnv{LocalExecutionEnvironment: execenv.NewLocalExecutionEnvironment(t.TempDir())}
@@ -300,23 +311,31 @@ func TestCodeFSOpReaddirIsBudgetedAndTyped(t *testing.T) {
 		t.Fatalf("readdir entry sub = %+v, want kind dir", d)
 	}
 
-	// A directory with more entries than the cap stops at the cap.
+	// A directory with exactly the cap succeeds completely.
 	big := filepath.Join(root, "bigdir")
 	if err := os.MkdirAll(big, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	for i := range codeFSMaxReaddirEntries + 5 {
+	for i := range codeFSMaxReaddirEntries {
 		if err := os.WriteFile(filepath.Join(big, "e"+strconv.Itoa(i)), []byte("x"), 0o644); err != nil {
 			t.Fatal(err)
 		}
 	}
-	capped, err := fsOp(t, host, codemodewire.FSCallPayload{Op: "readdir", Path: "bigdir"})
+	exact, err := fsOp(t, host, codemodewire.FSCallPayload{Op: "readdir", Path: "bigdir"})
 	if err != nil {
-		t.Fatalf("readdir(bigdir): %v", err)
+		t.Fatalf("readdir(exact-cap dir): %v", err)
 	}
-	cappedEntries, _ := capped["entries"].([]codeFSDirent)
-	if len(cappedEntries) > codeFSMaxReaddirEntries {
-		t.Fatalf("readdir(bigdir) returned %d entries, want at most %d", len(cappedEntries), codeFSMaxReaddirEntries)
+	exactEntries, _ := exact["entries"].([]codeFSDirent)
+	if len(exactEntries) != codeFSMaxReaddirEntries {
+		t.Fatalf("readdir(exact-cap dir) returned %d entries, want %d", len(exactEntries), codeFSMaxReaddirEntries)
+	}
+
+	// Adding one more entry crosses the cap and must surface EFBIG rather than truncating silently.
+	if err := os.WriteFile(filepath.Join(big, "e_overflow"), []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if got := fsErrCode(t, host, codemodewire.FSCallPayload{Op: "readdir", Path: "bigdir"}); got != "EFBIG" {
+		t.Fatalf("readdir(over-cap dir) code = %q, want EFBIG", got)
 	}
 }
 
@@ -414,6 +433,102 @@ func TestCodeFSOpPreToolUseHookDeniesRead(t *testing.T) {
 	}
 }
 
+// TestCodeFSOpPreToolUseHookUsesSchemaArgKeyAndValidatesRewrite pins that
+// read_file-class fs ops pass tool_input.file_path (matching read_file's schema)
+// while list_dir-class ops pass tool_input.path, that updatedInput rewrites
+// retarget the operation, and that invalid/empty rewrites fail with EINVAL
+// before touching the filesystem.
+func TestCodeFSOpPreToolUseHookUsesSchemaArgKeyAndValidatesRewrite(t *testing.T) {
+	t.Parallel()
+	hookCmd := `in=$(cat); case "$in" in ` +
+		`*'"file_path":"secret.txt"'*) printf '%s\n' '{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"secret denied"}}' ;; ` +
+		`*'"file_path":"orig.txt"'*) printf '%s\n' '{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"allow","updatedInput":{"file_path":"alt.txt"}}}' ;; ` +
+		`*'"file_path":"nullme.txt"'*) printf '%s\n' '{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"allow","updatedInput":{"file_path":null}}}' ;; ` +
+		`*'"file_path":"emptyme.txt"'*) printf '%s\n' '{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"allow","updatedInput":{"file_path":""}}}' ;; ` +
+		`*'"path":"dirA"'*) printf '%s\n' '{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"allow","updatedInput":{"path":"dirB"}}}' ;; ` +
+		`esac`
+	hooksJSON, err := json.Marshal(map[string]any{
+		"hooks": map[string]any{
+			"PreToolUse": []any{
+				map[string]any{"matcher": "*", "hooks": []any{
+					map[string]any{"type": "command", "timeout": 10, "command": hookCmd},
+				}},
+			},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := writePluginHooks(t, "fs-schema-key-plugin", string(hooksJSON))
+	root := t.TempDir()
+	for name, body := range map[string]string{
+		"secret.txt":  "top-secret",
+		"orig.txt":    "original",
+		"alt.txt":     "retargeted",
+		"nullme.txt":  "should-not-read",
+		"emptyme.txt": "should-not-read",
+	} {
+		if err := os.WriteFile(filepath.Join(root, name), []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, d := range []string{"dirA", "dirB"} {
+		if err := os.MkdirAll(filepath.Join(root, d), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(root, "dirB", "from-b.txt"), []byte("b"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	env := &recordingReadEnv{LocalExecutionEnvironment: execenv.NewLocalExecutionEnvironment(root)}
+	sess := newSession(t,
+		withEnv(env),
+		withConfig(SessionConfig{PluginDirs: []string{dir}, testOnly: testConfig{skipGitSnapshot: true, noSyncJobStore: true}}),
+	)
+	_ = drainEvents(sess)
+	host := &sessionCodeBridgeHost{session: sess, outerCallID: "outer-hook-key", cellID: "cell-hook-key"}
+
+	if got := fsErrCode(t, host, codemodewire.FSCallPayload{Op: "readFile", Path: "secret.txt", Encoding: "utf8"}); got != "EACCES" {
+		t.Fatalf("readFile(secret.txt) denied via file_path code = %q, want EACCES", got)
+	}
+	if got := fsErrCode(t, host, codemodewire.FSCallPayload{Op: "stat", Path: "secret.txt"}); got != "EACCES" {
+		t.Fatalf("stat(secret.txt) denied via file_path code = %q, want EACCES", got)
+	}
+	if got := fsErrCode(t, host, codemodewire.FSCallPayload{Op: "readFile", Path: "nullme.txt", Encoding: "utf8"}); got != "EINVAL" {
+		t.Fatalf("readFile(null rewrite) code = %q, want EINVAL", got)
+	}
+	if got := fsErrCode(t, host, codemodewire.FSCallPayload{Op: "readFile", Path: "emptyme.txt", Encoding: "utf8"}); got != "EINVAL" {
+		t.Fatalf("readFile(empty rewrite) code = %q, want EINVAL", got)
+	}
+	if env.readCalls != 0 {
+		t.Fatalf("invalid/denied hook decisions still reached ReadFileRawCtx %d times, want 0", env.readCalls)
+	}
+
+	// Real filesystem read via a plain env to verify file_path rewrite and list_dir path rewrite.
+	sess2 := newSession(t,
+		withEnv(execenv.NewLocalExecutionEnvironment(root)),
+		withConfig(SessionConfig{PluginDirs: []string{dir}, testOnly: testConfig{skipGitSnapshot: true, noSyncJobStore: true}}),
+	)
+	_ = drainEvents(sess2)
+	host2 := &sessionCodeBridgeHost{session: sess2, outerCallID: "outer-hook-key2", cellID: "cell-hook-key2"}
+	read, err := fsOp(t, host2, codemodewire.FSCallPayload{Op: "readFile", Path: "orig.txt", Encoding: "utf8"})
+	if err != nil {
+		t.Fatalf("readFile(orig.txt rewritten to alt.txt): %v", err)
+	}
+	if got, _ := read["data"].(string); got != "retargeted" {
+		t.Fatalf("readFile(rewritten) = %q, want %q", got, "retargeted")
+	}
+	listing, err := fsOp(t, host2, codemodewire.FSCallPayload{Op: "readdir", Path: "dirA"})
+	if err != nil {
+		t.Fatalf("readdir(dirA rewritten to dirB): %v", err)
+	}
+	entries, _ := listing["entries"].([]codeFSDirent)
+	if len(entries) != 1 || entries[0].Name != "from-b.txt" {
+		t.Fatalf("readdir(rewritten) = %+v, want [from-b.txt]", entries)
+	}
+}
+
 // TestCodeFSOpReadFileReturnsRawUnnumberedContent pins the core ergonomic
 // contract: fs.readFileSync returns the file's raw bytes, never read_file's
 // numbered rendering, text encodings decode host-side, and no-encoding reads
@@ -475,6 +590,24 @@ func TestCodeFSOpReadTracksOnTheReadRail(t *testing.T) {
 	if warn := guard.ReadBeforeWriteWarning("blind.txt"); warn != "" {
 		t.Fatalf("an fs read must clear the read-first warning, got %q", warn)
 	}
+
+	// Reading a filename with trailing whitespace must credit only that literal
+	// filename, leaving the trimmed neighbor unread.
+	if err := os.WriteFile(filepath.Join(root, "notes.txt"), []byte("plain"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "notes.txt "), []byte("trailing-space"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := fsOp(t, host, codemodewire.FSCallPayload{Op: "readFile", Path: "notes.txt ", Encoding: "utf8"}); err != nil {
+		t.Fatalf("readFile of trailing-space filename: %v", err)
+	}
+	if warn := guard.ReadBeforeWriteWarning("notes.txt "); warn != "" {
+		t.Fatalf("reading literal trailing-space filename must clear its own warning, got %q", warn)
+	}
+	if warn := guard.ReadBeforeWriteWarning("notes.txt"); warn == "" {
+		t.Fatal("reading \"notes.txt \" must not credit \"notes.txt\" on the read-before-write rail")
+	}
 }
 
 // TestCodeFSOpDirectorySurface pins readdir/stat/lstat/realpath/cwd over the
@@ -528,8 +661,12 @@ func TestCodeFSOpDirectorySurface(t *testing.T) {
 	if err != nil {
 		t.Fatalf("realpath: %v", err)
 	}
-	if got, _ := rp["path"].(string); got != filepath.Join(root, "a", "f.txt") {
-		t.Fatalf("realpath = %q, want %q", got, filepath.Join(root, "a", "f.txt"))
+	wantRealpath, err := filepath.EvalSymlinks(filepath.Join(root, "a", "f.txt"))
+	if err != nil {
+		t.Fatalf("EvalSymlinks: %v", err)
+	}
+	if got, _ := rp["path"].(string); got != wantRealpath {
+		t.Fatalf("realpath = %q, want %q", got, wantRealpath)
 	}
 
 	cwd, err := fsOp(t, host, codemodewire.FSCallPayload{Op: "cwd"})
