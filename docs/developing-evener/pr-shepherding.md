@@ -1,6 +1,6 @@
 # Shepherding a PR through RoboRev and the merge queue
 
-This runbook covers pre-PR preparation, review rounds, RoboRev triage, merge-queue handling, and post-squash follow-up branching. For frontend formatting and gate rules before pushing, see [frontend-gates.md](frontend-gates.md).
+This runbook covers pre-PR preparation, review rounds, RoboRev triage, merge-queue handling, parallel PR sequencing, and post-squash follow-up branching. For frontend formatting and gate rules before pushing, see [frontend-gates.md](frontend-gates.md).
 
 ## Pre-PR quality and skills
 
@@ -121,8 +121,8 @@ gh pr merge <N> --repo prime-radiant-inc/evener --squash --admin
 
 Open and shepherd each slice against `origin/main` as soon as the symbols and behavior it depends on exist on `main`:
 
-- **Overlapping files:** another open PR touching the same files is handled by Git and the merge queue; whoever lands second rebases or merges `origin/main`. Hold a PR only when your slice calls unmerged symbols or relies on unmerged behavior from that open PR.
-- **Local preparation before waiting:** when a slice genuinely depends on an unmerged PR to land, build, test, `/simplify-code`, and `par`-review the stacked branch locally in an isolated worktree before yielding on a watch.
+- **Overlapping files:** Hold a PR only when it depends on unmerged code. When two open PRs edit disjoint hunks in the same file, let the merge queue test and land both untouched; merge `origin/main` into the second open PR only if the first PR's landing produces an actual merge conflict or merge-ref failure (avoid rebasing or force-pushing an already-pushed PR without permission).
+- **Local preparation before waiting:** When a slice depends on an unmerged PR to land, build, test, `/simplify-code`, and `par`-review the stacked branch locally in an isolated worktree before yielding on a watch. Once the upstream PR squash-merges, replay only the unpushed stacked commits onto `origin/main` with `git rebase --onto origin/main <old-tip> <branch>` (see below) before pushing and opening the PR.
 
 ## Branching follow-ups after a squash merge
 
