@@ -690,7 +690,11 @@ const cloneBootstrapJS = `
           if (!reg || !Object.prototype.hasOwnProperty.call(reg, node.m)) {
             throw new Error("unknown built-in module alias: " + String(node.m));
           }
-          return reg[node.m];
+          const bmod = reg[node.m];
+          if (bmod != null && (typeof bmod === "object" || typeof bmod === "function") && !Object.prototype.hasOwnProperty.call(bmod, "default") && Object.isExtensible(bmod)) {
+            Object.defineProperty(bmod, "default", { value: bmod, enumerable: false, configurable: true });
+          }
+          return bmod;
         }
         case "blob": {
           const typedKey = node.kind + ":" + node.blob_id;
