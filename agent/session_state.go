@@ -538,6 +538,7 @@ func (s *Session) goalSnapshotForMeta() *schema.GoalSnapshot {
 			NextStep:      ps.StallIntervention.NextStep,
 			ImpedimentKey: ps.StallIntervention.ImpedimentKey,
 			IterationAt:   ps.StallIntervention.IterationAt,
+			Count:         ps.StallIntervention.Count,
 		}
 	}
 	return &schema.GoalSnapshot{

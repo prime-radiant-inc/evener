@@ -958,10 +958,11 @@ func (s *Session) processInputKindWithProvenance(ctx context.Context, input stri
 		if noQueued && !awaiting && ranKind != EntryNotification && !s.hasAcceptedTerminalCommunicate() {
 			notificationsPending = s.peekNotifications() > 0 || s.pendingRootDelegateAttention()
 		}
-		// A hook's continue:false owns this input: no autonomous turn may run
-		// behind it. Read hookStoppedInput and steeringParked once here so the
-		// selector, quiet-yield hold, and deferred continuation all agree.
-		hookStoppedInput := s.hookStoppedTheInput()
+		// A hook stop (prompt continue:false, Stop continue:false, or a
+		// PostToolBatch/PostToolUse round stop) owns this input: no autonomous
+		// goal continuation may run behind it, while accepted replies, pending
+		// asks, and the active goal stay intact for the user to resume.
+		hookStoppedInput := s.hookStoppedTheInput() || s.stopHookReplacedReplyNow() || s.batchHookStoppedTurnNow()
 		steeringParked := s.steeringParkedNow()
 		action, skipGoalGate := selectDrainNextAction(drainInputs{
 			RanKind:              ranKind,
@@ -1348,8 +1349,10 @@ func (s *Session) processOneInput(ctx context.Context, input string, images []Im
 	// stopped. The drain reads it for that input; the next input starts clean.
 	s.hookStoppedInput = false
 	s.hookStopReason = ""
-	// A Stop hook's replacement reply belongs to the turn that raised it.
+	// A Stop hook's replacement reply and any post-tool batch stop belong to
+	// the turn that raised them.
 	s.stopHookReplacedReply = false
+	s.batchHookStoppedTurn = false
 	// A claimed answering steering carrier has already crossed its durable
 	// admission boundary before this carrier turn runs, so preserve its
 	// established entry-clear behavior. Ordinary user input clears only after
@@ -2026,9 +2029,7 @@ func (s *Session) processOneInput(ctx context.Context, input string, images []Im
 				return "", progressed, nil
 			}
 			if kind != EntryNotification && s.peekNotifications() > 0 {
-				if evalErr := s.finishContinuationAtFailureBoundary(ctx); evalErr != nil {
-					return "", progressed, evalErr
-				}
+				s.finishProcessingAtFailureBoundary(ctx)
 				return "", progressed, nil
 			}
 			continue
@@ -2192,8 +2193,11 @@ func (s *Session) processOneInput(ctx context.Context, input string, images []Im
 		askedThisRound := s.askPendingCount() > askBefore
 		if batchBlocked {
 			// A post-tool hook stopped this round: skip the progress classifier
-			// at the reply boundary as well so no further model call runs for
-			// this turn, leaving any due check for the next eligible continuation.
+			// at the reply boundary and stop automatic goal re-arming for this
+			// input so no further model call runs behind the hook stop.
+			s.mu.Lock()
+			s.batchHookStoppedTurn = true
+			s.mu.Unlock()
 			s.cancelContinuationProgressEval()
 			if !askedThisRound {
 				// A tool post-hook stop yields to a visible reply or a pending ask,
@@ -2259,9 +2263,7 @@ func (s *Session) processOneInput(ctx context.Context, input string, images []Im
 		// delivery already: it folds the arrival in at the start of its next
 		// round, once that round is certain to make a model request.
 		if kind != EntryNotification && s.peekNotifications() > 0 {
-			if evalErr := s.finishContinuationAtFailureBoundary(ctx); evalErr != nil {
-				return "", progressed, evalErr
-			}
+			s.finishProcessingAtFailureBoundary(ctx)
 			return "", progressed, nil
 		}
 	}
@@ -2411,6 +2413,12 @@ func (s *Session) hookStoppedTheInput() bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.hookStoppedInput
+}
+
+func (s *Session) batchHookStoppedTurnNow() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.batchHookStoppedTurn
 }
 
 // acceptUserInputWithSkillSelection is acceptUserInput plus the typed skill

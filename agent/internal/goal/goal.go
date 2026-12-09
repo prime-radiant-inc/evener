@@ -31,6 +31,10 @@ const (
 	ProgressCheckNonMutatingTurns = 3
 	ProgressCheckPeriodicTurns    = 8
 	GoalTurnMaxRounds             = 30
+	// MaxStallInterventions bounds consecutive stall interventions without an
+	// intervening progressing verdict so distinct impediment_keys get a fresh
+	// recovery turn while key paraphrasing cannot loop indefinitely.
+	MaxStallInterventions = 2
 )
 
 // ProgressStatus is the structured verdict returned by the goal progress
@@ -69,6 +73,7 @@ type StallIntervention struct {
 	NextStep      string
 	ImpedimentKey string
 	IterationAt   int
+	Count         int
 }
 
 func cloneStallIntervention(in *StallIntervention) *StallIntervention {
@@ -328,18 +333,32 @@ func (s *Store) ApplyProgressAssessment(verdict ProgressVerdict, now time.Time) 
 	case ProgressStalled:
 		g.NoProgressStreak = 0
 		evidence := strings.TrimSpace(verdict.Evidence)
+		key := strings.TrimSpace(verdict.ImpedimentKey)
 		if g.StallIntervention == nil {
 			g.StallIntervention = &StallIntervention{
 				Evidence:      evidence,
 				NextStep:      strings.TrimSpace(verdict.NextStep),
-				ImpedimentKey: strings.TrimSpace(verdict.ImpedimentKey),
+				ImpedimentKey: key,
 				IterationAt:   g.Iterations,
+				Count:         1,
+			}
+			return s.snapLocked(), OutcomeIntervene
+		}
+		prevKey := strings.TrimSpace(g.StallIntervention.ImpedimentKey)
+		count := max(1, g.StallIntervention.Count)
+		if prevKey != "" && key != "" && key != prevKey && count < MaxStallInterventions {
+			g.StallIntervention = &StallIntervention{
+				Evidence:      evidence,
+				NextStep:      strings.TrimSpace(verdict.NextStep),
+				ImpedimentKey: key,
+				IterationAt:   g.Iterations,
+				Count:         count + 1,
 			}
 			return s.snapLocked(), OutcomeIntervene
 		}
 		reason := evidence
 		if reason == "" {
-			reason = strings.TrimSpace(verdict.ImpedimentKey)
+			reason = key
 		}
 		if reason == "" {
 			reason = "persistent stall after intervention"
@@ -398,13 +417,17 @@ func (s *Store) PersistState() (PersistedState, bool) {
 func (s *Store) RestoreState(ps PersistedState) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	intervention := cloneStallIntervention(ps.StallIntervention)
+	if intervention != nil && intervention.Count < 1 {
+		intervention.Count = 1
+	}
 	s.goal = &Goal{
 		Objective:         ps.Objective,
 		Status:            Status(ps.Status),
 		Iterations:        ps.Iterations,
 		NoProgressStreak:  ps.NoProgressStreak,
 		TurnsSinceEval:    ps.TurnsSinceEval,
-		StallIntervention: cloneStallIntervention(ps.StallIntervention),
+		StallIntervention: intervention,
 		StopReason:        ps.StopReason,
 		CreatedAt:         ps.CreatedAt,
 		UpdatedAt:         ps.UpdatedAt,

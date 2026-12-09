@@ -161,8 +161,8 @@ func TestGoalPersist_RestorePreservesStallIntervention(t *testing.T) {
 	if meta.Goal == nil || meta.Goal.Status != string(goal.StatusActive) || meta.Goal.StallIntervention == nil {
 		t.Fatalf("persisted meta.Goal = %+v, want active with StallIntervention", meta.Goal)
 	}
-	if meta.Goal.StallIntervention.Evidence != "sentinel_persisted_stall_1" || meta.Goal.StallIntervention.ImpedimentKey != "missing_creds" {
-		t.Fatalf("persisted StallIntervention = %+v, want sentinel_persisted_stall_1 / missing_creds", meta.Goal.StallIntervention)
+	if meta.Goal.StallIntervention.Evidence != "sentinel_persisted_stall_1" || meta.Goal.StallIntervention.ImpedimentKey != "missing_creds" || meta.Goal.StallIntervention.Count != 1 {
+		t.Fatalf("persisted StallIntervention = %+v, want sentinel_persisted_stall_1 / missing_creds / count=1", meta.Goal.StallIntervention)
 	}
 
 	// Session 2: restore via production RestoreSessionFromMetaWithConfig and

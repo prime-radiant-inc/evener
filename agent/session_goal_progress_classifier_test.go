@@ -1340,15 +1340,18 @@ func TestGoalProgressClassifier_InterruptibleAndRespectsQueuedFollowUp(t *testin
 		}
 	})
 
-	t.Run("PostToolBatch exit 2 skips classifier and leaves check due", func(t *testing.T) {
+	t.Run("PostToolBatch exit 2 skips classifier and stops automatic goal re-arming", func(t *testing.T) {
 		t.Parallel()
 		workDir := t.TempDir()
 		probe := filepath.Join(workDir, "probe.txt")
 		if err := os.WriteFile(probe, []byte("probe data\n"), 0o600); err != nil {
 			t.Fatalf("write probe: %v", err)
 		}
-		flagFile := filepath.Join(workDir, "blocked_once.flag")
-		hookCmd := fmt.Sprintf(`if [ ! -f %q ]; then touch %q; echo "batch blocked once" >&2; exit 2; fi`, flagFile, flagFile)
+		blockFlag := filepath.Join(workDir, "keep_blocking.flag")
+		if err := os.WriteFile(blockFlag, []byte("1"), 0o600); err != nil {
+			t.Fatalf("write block flag: %v", err)
+		}
+		hookCmd := fmt.Sprintf(`if [ -f %q ]; then echo "batch blocked for review" >&2; exit 2; fi`, blockFlag)
 		hooksJSON, err := json.Marshal(map[string]any{
 			"hooks": map[string]any{
 				"PostToolBatch": []any{
@@ -1361,28 +1364,29 @@ func TestGoalProgressClassifier_InterruptibleAndRespectsQueuedFollowUp(t *testin
 		}
 		pluginDir := writePluginHooks(t, "post-tool-batch-goal-plugin", string(hooksJSON))
 
-		var evalCountAtTurn4 int
-		var evalAdapter *goalEvalDispatchAdapter
+		var mainCalls int
 		mainSteps := []func(llm.Request) llm.Response{
-			// Continuation 3: calls read_file; PostToolBatch exits 2 and stops the round
-			// before any further model call (including the goal progress classifier).
+			// Continuation 3: calls read_file; PostToolBatch exits 2 and stops the
+			// input without calling the classifier or re-arming an infinite loop.
 			func(llm.Request) llm.Response {
+				mainCalls++
 				return agenttest.ToolCallResponse(goalReadFileCall("pb1", probe))
 			},
-			// Continuation 4: starts after the hook-stopped turn; must observe 0 classifier
-			// requests so far, then finishes cleanly so the still-due check runs.
+			// User later clears the review gate and resumes: the still-due check runs.
 			func(llm.Request) llm.Response {
-				evalCountAtTurn4 = len(evalAdapter.Requests())
+				mainCalls++
 				return agenttest.ToolCallResponse(goalReadFileCall("pb2", probe))
 			},
 			func(llm.Request) llm.Response {
-				return agenttest.ToolCallResponse(communicateCall("c_pb2", "checked after hook"))
+				mainCalls++
+				return agenttest.ToolCallResponse(communicateCall("c_pb2", "checked after resume"))
 			},
-			// Continuation 5: complete the goal.
 			func(llm.Request) llm.Response {
+				mainCalls++
 				return agenttest.ToolCallResponse(updateGoalCall("pb_done", "complete"))
 			},
 			func(llm.Request) llm.Response {
+				mainCalls++
 				return agenttest.ToolCallResponse(communicateCall("c_pb3", "all done"))
 			},
 		}
@@ -1391,12 +1395,11 @@ func TestGoalProgressClassifier_InterruptibleAndRespectsQueuedFollowUp(t *testin
 				return goalEvalResponse(goal.ProgressProgressing, "continuing after hook stop", "", "")
 			},
 		}
-		sess, ea := newGoalClassifierSession(t, mainSteps, evalSteps, withDir(workDir), withConfig(SessionConfig{
+		sess, evalAdapter := newGoalClassifierSession(t, mainSteps, evalSteps, withDir(workDir), withConfig(SessionConfig{
 			StateDir:   t.TempDir(),
 			PluginDirs: []string{pluginDir},
 			testOnly:   testConfig{skipGitSnapshot: true},
 		}))
-		evalAdapter = ea
 		if sess.hookRunner == nil {
 			t.Fatal("test setup: PostToolBatch hook did not reach hook runner")
 		}
@@ -1407,25 +1410,45 @@ func TestGoalProgressClassifier_InterruptibleAndRespectsQueuedFollowUp(t *testin
 		store.RecordContinuation(false, time.Now())
 
 		if _, err := sess.ProcessInputKind(tripwireCtx(t), "continue", nil, EntryContinuation); err != nil {
-			t.Fatalf("ProcessInputKind: %v", err)
+			t.Fatalf("ProcessInputKind(blocked): %v", err)
 		}
-		if evalCountAtTurn4 != 0 {
-			t.Fatalf("classifier ran %d time(s) on PostToolBatch exit-2 stopped turn, want 0", evalCountAtTurn4)
+		if mainCalls != 1 {
+			t.Fatalf("main model calls after persistent PostToolBatch exit 2 = %d, want 1 (must stop re-arming)", mainCalls)
+		}
+		if got := len(evalAdapter.Requests()); got != 0 {
+			t.Fatalf("classifier ran %d time(s) on PostToolBatch exit-2 stopped turn, want 0", got)
+		}
+		if snap := goalSnapshot(t, sess); snap.Status != goal.StatusActive {
+			t.Fatalf("goal status after hook stop = %q, want active so user can resume", snap.Status)
+		}
+
+		// Clear the hook gate and resume the active goal: the due check runs now.
+		if err := os.Remove(blockFlag); err != nil {
+			t.Fatalf("remove block flag: %v", err)
+		}
+		if _, err := sess.ProcessInputKind(tripwireCtx(t), "continue", nil, EntryContinuation); err != nil {
+			t.Fatalf("ProcessInputKind(resumed): %v", err)
 		}
 		if got := len(evalAdapter.Requests()); got != 1 {
-			t.Fatalf("total classifier calls = %d, want 1 (deferred to next eligible continuation)", got)
+			t.Fatalf("total classifier calls after resume = %d, want 1", got)
+		}
+		if snap := goalSnapshot(t, sess); snap.Status != goal.StatusComplete {
+			t.Fatalf("goal status after resume = %q, want complete", snap.Status)
 		}
 	})
 
-	t.Run("PostToolBatch exit 2 with communicate skips classifier and preserves reply", func(t *testing.T) {
+	t.Run("PostToolBatch exit 2 with communicate skips classifier, preserves reply, and stops re-arming", func(t *testing.T) {
 		t.Parallel()
 		workDir := t.TempDir()
 		probe := filepath.Join(workDir, "probe.txt")
 		if err := os.WriteFile(probe, []byte("probe data\n"), 0o600); err != nil {
 			t.Fatalf("write probe: %v", err)
 		}
-		flagFile := filepath.Join(workDir, "blocked_comm_once.flag")
-		hookCmd := fmt.Sprintf(`if [ ! -f %q ]; then touch %q; echo "batch blocked with communicate" >&2; exit 2; fi`, flagFile, flagFile)
+		blockFlag := filepath.Join(workDir, "keep_blocking_comm.flag")
+		if err := os.WriteFile(blockFlag, []byte("1"), 0o600); err != nil {
+			t.Fatalf("write block flag: %v", err)
+		}
+		hookCmd := fmt.Sprintf(`if [ -f %q ]; then echo "batch blocked with communicate" >&2; exit 2; fi`, blockFlag)
 		hooksJSON, err := json.Marshal(map[string]any{
 			"hooks": map[string]any{
 				"PostToolBatch": []any{
@@ -1438,24 +1461,22 @@ func TestGoalProgressClassifier_InterruptibleAndRespectsQueuedFollowUp(t *testin
 		}
 		pluginDir := writePluginHooks(t, "post-tool-batch-comm-goal-plugin", string(hooksJSON))
 
-		var evalCountAtTurn4 int
-		var evalAdapter *goalEvalDispatchAdapter
+		var mainCalls int
 		mainSteps := []func(llm.Request) llm.Response{
-			// Continuation 3: calls read_file AND communicate in the same batch;
-			// PostToolBatch exits 2. Reply is preserved, but classifier must not run.
 			func(llm.Request) llm.Response {
+				mainCalls++
 				return agenttest.ToolCallResponse(goalReadFileCall("pbc1", probe), communicateCall("c_pbc1", "preserved_batch_reply_99"))
 			},
-			// Continuation 4: sees 0 classifier calls so far, finishes cleanly so the due check runs.
 			func(llm.Request) llm.Response {
-				evalCountAtTurn4 = len(evalAdapter.Requests())
-				return agenttest.ToolCallResponse(communicateCall("c_pbc2", "after batch stop"))
+				mainCalls++
+				return agenttest.ToolCallResponse(communicateCall("c_pbc2", "after resume"))
 			},
-			// Continuation 5: completes the goal.
 			func(llm.Request) llm.Response {
+				mainCalls++
 				return agenttest.ToolCallResponse(updateGoalCall("pbc_done", "complete"))
 			},
 			func(llm.Request) llm.Response {
+				mainCalls++
 				return agenttest.ToolCallResponse(communicateCall("c_pbc3", "done"))
 			},
 		}
@@ -1464,12 +1485,11 @@ func TestGoalProgressClassifier_InterruptibleAndRespectsQueuedFollowUp(t *testin
 				return goalEvalResponse(goal.ProgressProgressing, "continuing after batch+comm hook stop", "", "")
 			},
 		}
-		sess, ea := newGoalClassifierSession(t, mainSteps, evalSteps, withDir(workDir), withConfig(SessionConfig{
+		sess, evalAdapter := newGoalClassifierSession(t, mainSteps, evalSteps, withDir(workDir), withConfig(SessionConfig{
 			StateDir:   t.TempDir(),
 			PluginDirs: []string{pluginDir},
 			testOnly:   testConfig{skipGitSnapshot: true},
 		}))
-		evalAdapter = ea
 		store := sess.getOrCreateGoalStore()
 		store.Set("post-tool-batch communicate goal", time.Now())
 		store.RecordContinuation(false, time.Now())
@@ -1477,24 +1497,40 @@ func TestGoalProgressClassifier_InterruptibleAndRespectsQueuedFollowUp(t *testin
 
 		out, err := sess.ProcessInputKind(tripwireCtx(t), "continue", nil, EntryContinuation)
 		if err != nil {
-			t.Fatalf("ProcessInputKind: %v", err)
+			t.Fatalf("ProcessInputKind(blocked): %v", err)
 		}
 		if !strings.Contains(out, "preserved_batch_reply_99") {
 			t.Fatalf("accepted reply lost when PostToolBatch exited 2, output=%q", out)
 		}
-		if evalCountAtTurn4 != 0 {
-			t.Fatalf("classifier ran %d time(s) on PostToolBatch+communicate stopped turn, want 0", evalCountAtTurn4)
+		if mainCalls != 1 {
+			t.Fatalf("main model calls after PostToolBatch+communicate exit 2 = %d, want 1 (must stop re-arming)", mainCalls)
+		}
+		if got := len(evalAdapter.Requests()); got != 0 {
+			t.Fatalf("classifier ran %d time(s) on PostToolBatch+communicate stopped turn, want 0", got)
+		}
+		if snap := goalSnapshot(t, sess); snap.Status != goal.StatusActive {
+			t.Fatalf("goal status = %q, want active so user can resume", snap.Status)
+		}
+
+		if err := os.Remove(blockFlag); err != nil {
+			t.Fatalf("remove block flag: %v", err)
+		}
+		if _, err := sess.ProcessInputKind(tripwireCtx(t), "continue", nil, EntryContinuation); err != nil {
+			t.Fatalf("ProcessInputKind(resumed): %v", err)
 		}
 		if got := len(evalAdapter.Requests()); got != 1 {
-			t.Fatalf("total classifier calls = %d, want 1 (deferred to next eligible continuation)", got)
+			t.Fatalf("total classifier calls after resume = %d, want 1", got)
 		}
 	})
 
-	t.Run("Stop hook continue false skips classifier and preserves replacement reply", func(t *testing.T) {
+	t.Run("Stop hook continue false skips classifier, preserves replacement reply, and stops re-arming", func(t *testing.T) {
 		t.Parallel()
 		workDir := t.TempDir()
-		flagFile := filepath.Join(workDir, "stop_once.flag")
-		hookCmd := fmt.Sprintf(`if [ ! -f %q ]; then touch %q; printf '%%s' '{"continue":false,"stopReason":"stop_hook_replacement_77"}'; fi`, flagFile, flagFile)
+		blockFlag := filepath.Join(workDir, "keep_stopping.flag")
+		if err := os.WriteFile(blockFlag, []byte("1"), 0o600); err != nil {
+			t.Fatalf("write block flag: %v", err)
+		}
+		hookCmd := fmt.Sprintf(`if [ -f %q ]; then printf '%%s' '{"continue":false,"stopReason":"stop_hook_replacement_77"}'; fi`, blockFlag)
 		hooksJSON, err := json.Marshal(map[string]any{
 			"hooks": map[string]any{
 				"Stop": []any{
@@ -1507,24 +1543,22 @@ func TestGoalProgressClassifier_InterruptibleAndRespectsQueuedFollowUp(t *testin
 		}
 		pluginDir := writePluginHooks(t, "stop-continue-false-goal-plugin", string(hooksJSON))
 
-		var evalCountAtTurn4 int
-		var evalAdapter *goalEvalDispatchAdapter
+		var mainCalls int
 		mainSteps := []func(llm.Request) llm.Response{
-			// Continuation 3: calls communicate; Stop hook returns continue:false
-			// replacing the reply and stopping further model calls for this turn.
 			func(llm.Request) llm.Response {
+				mainCalls++
 				return agenttest.ToolCallResponse(communicateCall("c_st1", "vetoed_reply"))
 			},
-			// Continuation 4: sees 0 classifier calls so far, finishes cleanly so due check runs.
 			func(llm.Request) llm.Response {
-				evalCountAtTurn4 = len(evalAdapter.Requests())
-				return agenttest.ToolCallResponse(communicateCall("c_st2", "after stop hook"))
+				mainCalls++
+				return agenttest.ToolCallResponse(communicateCall("c_st2", "after resume"))
 			},
-			// Continuation 5: completes goal.
 			func(llm.Request) llm.Response {
+				mainCalls++
 				return agenttest.ToolCallResponse(updateGoalCall("st_done", "complete"))
 			},
 			func(llm.Request) llm.Response {
+				mainCalls++
 				return agenttest.ToolCallResponse(communicateCall("c_st3", "done"))
 			},
 		}
@@ -1533,12 +1567,11 @@ func TestGoalProgressClassifier_InterruptibleAndRespectsQueuedFollowUp(t *testin
 				return goalEvalResponse(goal.ProgressProgressing, "continuing after stop hook", "", "")
 			},
 		}
-		sess, ea := newGoalClassifierSession(t, mainSteps, evalSteps, withDir(workDir), withConfig(SessionConfig{
+		sess, evalAdapter := newGoalClassifierSession(t, mainSteps, evalSteps, withDir(workDir), withConfig(SessionConfig{
 			StateDir:   t.TempDir(),
 			PluginDirs: []string{pluginDir},
 			testOnly:   testConfig{skipGitSnapshot: true},
 		}))
-		evalAdapter = ea
 		store := sess.getOrCreateGoalStore()
 		store.Set("stop hook goal", time.Now())
 		store.RecordContinuation(false, time.Now())
@@ -1546,16 +1579,89 @@ func TestGoalProgressClassifier_InterruptibleAndRespectsQueuedFollowUp(t *testin
 
 		out, err := sess.ProcessInputKind(tripwireCtx(t), "continue", nil, EntryContinuation)
 		if err != nil {
-			t.Fatalf("ProcessInputKind: %v", err)
+			t.Fatalf("ProcessInputKind(stopped): %v", err)
 		}
 		if !strings.Contains(out, "stop_hook_replacement_77") {
 			t.Fatalf("Stop hook replacement reply lost, output=%q", out)
 		}
-		if evalCountAtTurn4 != 0 {
-			t.Fatalf("classifier ran %d time(s) on Stop continue:false turn, want 0", evalCountAtTurn4)
+		if mainCalls != 1 {
+			t.Fatalf("main model calls after persistent Stop continue:false = %d, want 1 (must stop re-arming)", mainCalls)
+		}
+		if got := len(evalAdapter.Requests()); got != 0 {
+			t.Fatalf("classifier ran %d time(s) on Stop continue:false turn, want 0", got)
+		}
+		if snap := goalSnapshot(t, sess); snap.Status != goal.StatusActive {
+			t.Fatalf("goal status = %q, want active so user can resume", snap.Status)
+		}
+
+		if err := os.Remove(blockFlag); err != nil {
+			t.Fatalf("remove block flag: %v", err)
+		}
+		if _, err := sess.ProcessInputKind(tripwireCtx(t), "continue", nil, EntryContinuation); err != nil {
+			t.Fatalf("ProcessInputKind(resumed): %v", err)
 		}
 		if got := len(evalAdapter.Requests()); got != 1 {
-			t.Fatalf("total classifier calls = %d, want 1 (deferred to next eligible continuation)", got)
+			t.Fatalf("total classifier calls after resume = %d, want 1", got)
+		}
+	})
+
+	t.Run("mid-batch completed job notification yields without running classifier first", func(t *testing.T) {
+		t.Parallel()
+		workDir := t.TempDir()
+		probe := filepath.Join(workDir, "probe.txt")
+		if err := os.WriteFile(probe, []byte("probe data\n"), 0o600); err != nil {
+			t.Fatalf("write probe: %v", err)
+		}
+		var sess *Session
+		var evalAdapter *goalEvalDispatchAdapter
+		var evalCountAtNotification int
+		mainSteps := []func(llm.Request) llm.Response{
+			// Continuation 3 (due for eval): queues a job completion while the tool batch
+			// runs so the tool boundary yields early to deliver the notification.
+			func(llm.Request) llm.Response {
+				enqueueCompletedJobNotification(t, sess, "bg-build-77")
+				return agenttest.ToolCallResponse(goalReadFileCall("nb1", probe))
+			},
+			// EntryNotification turn: must run immediately with 0 classifier calls so far.
+			func(llm.Request) llm.Response {
+				evalCountAtNotification = len(evalAdapter.Requests())
+				return agenttest.ToolCallResponse(communicateCall("c_nb1", "saw bg-build-77"))
+			},
+			// Deferred continuation: finishes cleanly so the still-due check runs with the
+			// delivered build notification visible in history.
+			func(llm.Request) llm.Response {
+				return agenttest.ToolCallResponse(communicateCall("c_nb2", "continuing with build result"))
+			},
+			// Complete goal.
+			func(llm.Request) llm.Response {
+				return agenttest.ToolCallResponse(updateGoalCall("nb_done", "complete"))
+			},
+			func(llm.Request) llm.Response {
+				return agenttest.ToolCallResponse(communicateCall("c_nb3", "done"))
+			},
+		}
+		evalSteps := []func(llm.Request) llm.Response{
+			func(req llm.Request) llm.Response {
+				if !strings.Contains(req.Messages[1].Text(), "bg-build-77") {
+					t.Errorf("classifier prompt after notification delivery missing bg-build-77")
+				}
+				return goalEvalResponse(goal.ProgressProgressing, "acted on bg-build-77 result", "", "")
+			},
+		}
+		sess, evalAdapter = newGoalClassifierSession(t, mainSteps, evalSteps, withDir(workDir))
+		store := sess.getOrCreateGoalStore()
+		store.Set("background build goal", time.Now())
+		store.RecordContinuation(false, time.Now())
+		store.RecordContinuation(false, time.Now())
+
+		if _, err := sess.ProcessInputKind(tripwireCtx(t), "continue", nil, EntryContinuation); err != nil {
+			t.Fatalf("ProcessInputKind: %v", err)
+		}
+		if evalCountAtNotification != 0 {
+			t.Fatalf("classifier ran %d time(s) before yielding to pending job notification, want 0", evalCountAtNotification)
+		}
+		if got := len(evalAdapter.Requests()); got != 1 {
+			t.Fatalf("total classifier calls = %d, want 1 (evaluated after notification delivery)", got)
 		}
 	})
 

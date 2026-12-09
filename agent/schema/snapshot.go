@@ -374,6 +374,7 @@ type GoalStallIntervention struct {
 	NextStep      string `json:"next_step,omitempty"`
 	ImpedimentKey string `json:"impediment_key,omitempty"`
 	IterationAt   int    `json:"iteration_at,omitempty"`
+	Count         int    `json:"count,omitempty"`
 }
 
 // GoalSnapshot is the wire form of a goal.Goal persisted inside SessionMeta.

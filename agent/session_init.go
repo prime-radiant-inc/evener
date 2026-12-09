@@ -1485,6 +1485,7 @@ func RestoreSessionFromMetaWithConfig(client *llm.Client, profile *provider.Prof
 				NextStep:      g.StallIntervention.NextStep,
 				ImpedimentKey: g.StallIntervention.ImpedimentKey,
 				IterationAt:   g.StallIntervention.IterationAt,
+				Count:         g.StallIntervention.Count,
 			}
 		}
 		s.getOrCreateGoalStore().RestoreState(goal.PersistedState{

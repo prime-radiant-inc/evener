@@ -206,6 +206,43 @@ func TestApplyProgressAssessmentTwoStepAndFailOpen(t *testing.T) {
 	if snap.StopReason != "staging deploy still fails due to missing AWS credentials after checking env" {
 		t.Fatalf("StopReason = %q, want concrete impediment evidence", snap.StopReason)
 	}
+
+	// Distinct non-empty impediment_key after first intervention gets one fresh
+	// recovery opportunity, bounded at MaxStallInterventions so key paraphrasing
+	// cannot loop forever.
+	s2 := NewStore()
+	s2.Set("build and verify", t0)
+	s2.RecordContinuation(false, t0.Add(time.Minute))
+	if snap, outcome := s2.ApplyProgressAssessment(ProgressVerdict{
+		Status:        ProgressStalled,
+		Evidence:      "build config missing flag",
+		NextStep:      "add build flag",
+		ImpedimentKey: "build_config",
+	}, t0.Add(2*time.Minute)); outcome != OutcomeIntervene || snap.Status != StatusActive {
+		t.Fatalf("distinct-key first stall = (%+v, %v), want active/OutcomeIntervene", snap, outcome)
+	}
+	s2.RecordContinuation(false, t0.Add(3*time.Minute))
+	if snap, outcome := s2.ApplyProgressAssessment(ProgressVerdict{
+		Status:        ProgressStalled,
+		Evidence:      "integration tests need staging token",
+		NextStep:      "check env for token",
+		ImpedimentKey: "test_credentials",
+	}, t0.Add(4*time.Minute)); outcome != OutcomeIntervene || snap.Status != StatusActive {
+		t.Fatalf("distinct-key second stall = (%+v, %v), want fresh active/OutcomeIntervene", snap, outcome)
+	}
+	eval2, ok := s2.EvaluationSnapshot()
+	if !ok || eval2.StallIntervention == nil || eval2.StallIntervention.ImpedimentKey != "test_credentials" {
+		t.Fatalf("EvaluationSnapshot after distinct-key intervention = %+v, want test_credentials", eval2.StallIntervention)
+	}
+	// Third consecutive stall (even with yet another key) must block at the cap.
+	s2.RecordContinuation(false, t0.Add(5*time.Minute))
+	if snap, outcome := s2.ApplyProgressAssessment(ProgressVerdict{
+		Status:        ProgressStalled,
+		Evidence:      "still blocked after second intervention",
+		ImpedimentKey: "third_paraphrased_key",
+	}, t0.Add(6*time.Minute)); outcome != OutcomeBlocked || snap.Status != StatusBlocked {
+		t.Fatalf("third consecutive stall at cap = (%+v, %v), want blocked/OutcomeBlocked", snap, outcome)
+	}
 }
 
 func TestSetTerminal(t *testing.T) {
