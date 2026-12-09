@@ -2196,29 +2196,37 @@ func (s *Session) ReportedModelRef() (model, provider string) {
 }
 
 // ReasoningEffort returns the session's current reasoning-effort configuration
-// (already normalized by SetReasoningEffort; empty means unset/default).
+// (already normalized by SetReasoningEffort; empty means unset/default). The
+// setting is written only at a turn boundary, so this is a pure read under
+// the read lock: concurrent readers proceed in parallel instead of
+// serializing on the write lock.
 func (s *Session) ReasoningEffort() string {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	s.mu.RLock()
+	defer s.mu.RUnlock()
 	return s.cfg.ReasoningEffort
 }
 
-// currentProfile returns the active profile under s.mu so reads never race
-// SetModel's swap (s.profile is reassigned under s.mu). Callers that already
-// hold s.mu must read s.profile directly instead of calling this.
+// currentProfile returns the active profile. The profile pointer is swapped
+// only by a writer (SetModel's admission path), so this is a pure read:
+// the read lock admits the concurrent readers the streaming and relay paths
+// take per tool-call event without serializing them against each other.
+// Callers that already hold s.mu must read s.profile directly instead of
+// calling this — s.mu is not reentrant, under either lock mode.
 func (s *Session) currentProfile() *provider.Profile {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	s.mu.RLock()
+	defer s.mu.RUnlock()
 	return s.profile
 }
 
-// currentEnv returns the active execution environment under s.mu so reads
-// never race a future env swap (a locked swap helper reassigns s.env under
-// s.mu). Callers that already hold s.mu must read s.env directly instead of
-// calling this — s.mu is not reentrant.
+// currentEnv returns the active execution environment. Only a writer (a
+// locked swap helper) reassigns s.env, so this is a pure read under the read
+// lock: concurrent readers — every env-consulting tool call — proceed in
+// parallel instead of serializing on the write lock. Callers that already
+// hold s.mu must read s.env directly instead of calling this — s.mu is not
+// reentrant, under either lock mode.
 func (s *Session) currentEnv() execenv.ExecutionEnvironment {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	s.mu.RLock()
+	defer s.mu.RUnlock()
 	return s.env
 }
 
