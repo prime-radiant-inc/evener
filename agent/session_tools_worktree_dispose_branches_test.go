@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"primeradiant.com/evener/agent/internal/worktree"
 )
@@ -306,6 +307,41 @@ func TestWorktreeDisposeNonDelegateID(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), "not a delegate id") {
 		t.Fatalf("expected 'not a delegate id' error, got %v", err)
+	}
+}
+
+// The closing gate refuses the whole op before the controller is consulted.
+func TestWorktreeDisposeRefusesOnClosingSession(t *testing.T) {
+	t.Parallel()
+	s := &Session{}
+	s.closing = true
+	_, err := s.worktreeDispose(context.TODO(), "dlg_valid", false, false)
+	if err == nil {
+		t.Fatal("expected a refusal on a closing session")
+	}
+	if !strings.Contains(err.Error(), "session is closing") {
+		t.Fatalf("expected closing refusal, got %v", err)
+	}
+}
+
+// A refused admission must release the close-gate registration it took:
+// Close() joins disposeWG before draining, so a registration leaked by a
+// refusal would hang the session's teardown forever.
+func TestWorktreeDisposeRefusedAdmissionReleasesCloseGate(t *testing.T) {
+	t.Parallel()
+	s := newSession(t)
+	if _, err := s.worktreeDispose(context.TODO(), "dlg_never_seeded", false, false); err == nil {
+		t.Fatal("expected a refusal for an unseeded delegate id")
+	}
+	done := make(chan struct{})
+	go func() {
+		s.Close()
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(30 * time.Second):
+		t.Fatal("Close did not return after a refused admission; the close-gate registration leaked")
 	}
 }
 
