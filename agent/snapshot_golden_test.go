@@ -215,12 +215,13 @@ func TestConfigSnapshot_CodeModeRoundTrip(t *testing.T) {
 	cfg := SessionConfig{
 		MaxSubagentDepth:  2,
 		CodeMode:          true,
+		ToolMode:          ToolModeCodeModeOnly,
 		CodeWorkerCommand: []string{"/usr/local/bin/evener", "_code-worker"},
 	}
 	snap := cfg.toSnapshot()
 	out := configFromSnapshot(snap)
-	if out.CodeMode != cfg.CodeMode {
-		t.Fatalf("CodeMode round-trip mismatch: got %v, want %v", out.CodeMode, cfg.CodeMode)
+	if out.CodeMode != cfg.CodeMode || out.ToolMode != cfg.ToolMode {
+		t.Fatalf("CodeMode/ToolMode round-trip mismatch: got (%v, %q), want (%v, %q)", out.CodeMode, out.ToolMode, cfg.CodeMode, cfg.ToolMode)
 	}
 	if len(out.CodeWorkerCommand) != 0 {
 		t.Fatalf("CodeWorkerCommand must not persist via snapshot, got %v", out.CodeWorkerCommand)

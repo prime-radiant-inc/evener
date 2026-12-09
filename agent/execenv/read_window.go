@@ -445,6 +445,10 @@ func finalizeReadOutput(rw renderedWindow, opts readFooterOpts) (string, ReadFil
 		truncatedBy = "lines"
 	}
 
+	headerLines := 0
+	if opts.unnumbered {
+		headerLines = 1
+	}
 	meta := ReadFileMeta{
 		StartLine:    rw.startLine,
 		EndLine:      rw.endLine,
@@ -453,6 +457,8 @@ func finalizeReadOutput(rw renderedWindow, opts readFooterOpts) (string, ReadFil
 		TruncatedBy:  truncatedBy,
 		ClampedLines: rw.clampedLines,
 		TailMode:     p.tailMode,
+		HeaderLines:  headerLines,
+		ShownLines:   rw.shownCount,
 	}
 
 	var out strings.Builder

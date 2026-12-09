@@ -399,6 +399,17 @@ func (runtime delegateRuntime) describe(ctx context.Context, args delegateArgs, 
 	childConfig.ReasoningEffort = reasoningEffort
 	childConfig.MCPConfigFiles = nil
 	childConfig.MCPInline = nil
+	// Resolve inherited ToolMode/CodeMode after the child's final effective tool
+	// ceiling: when the ceiling or explicit role allowlist omits run_code, fall
+	// back to direct so authorized direct tools stay callable instead of stranded.
+	parentHasRunCode := s.reg != nil && s.reg.Get("run_code") != nil
+	childDropsRunCode := (parentHasRunCode && !slices.Contains(toolNameCeiling, "run_code")) ||
+		(selection.agent != nil && len(selection.agent.Tools) > 0 && !slices.Contains(selection.agent.Tools, "run_code"))
+	roleName := ""
+	if selection.agent != nil {
+		roleName = selection.agent.Name
+	}
+	applyChildCodeToolMode(&childConfig.CodeMode, &childConfig.ToolMode, childDropsRunCode, roleName)
 	childConfig.Sandbox = ""
 	childConfig.SandboxNet = nil
 	if sandboxSnapshot != nil {
@@ -879,4 +890,24 @@ func latestDelegateMutationSnapshot(delegateID string, committed delegateUpdateP
 		}
 	}
 	return latest
+}
+
+// applyChildCodeToolMode resolves a child delegate's effective CodeMode and
+// ToolMode after its final tool ceiling/policy is known.
+func applyChildCodeToolMode(codeMode *bool, toolMode *string, childDropsRunCode bool, roleName string) {
+	if codeMode == nil || toolMode == nil {
+		return
+	}
+	if childDropsRunCode {
+		if *codeMode || strings.TrimSpace(*toolMode) != "" {
+			*toolMode = ToolModeDirect
+		}
+		*codeMode = false
+		return
+	}
+	// Explorer keeps direct read/search/shell tools upfront alongside run_code
+	// in Hybrid mode even under a code_mode_only parent.
+	if roleName == "explorer" && *codeMode && strings.EqualFold(strings.TrimSpace(*toolMode), ToolModeCodeModeOnly) {
+		*toolMode = ToolModeHybrid
+	}
 }

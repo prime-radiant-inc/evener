@@ -79,21 +79,40 @@ func delegateSendTool(ctx context.Context, s *Session, args map[string]any, maxC
 	}
 	if outcome.commit != nil {
 		commits := append(slices.Clone(outcome.earlierCommits), outcome.commit)
-		callID, _ := ctx.Value(ctxToolCallID).(string)
-		if callID == "" {
-			for _, commit := range commits {
-				_, _ = commit.Complete(false)
+		if outerCallID, _ := ctx.Value(ctxOuterToolCallID).(string); outerCallID != "" {
+			// A nested run_code call can filter, discard, or truncate the delegate
+			// reply before the outer tool result persists, and may send to the same
+			// delegate again in the same cell. Release the inline receipt and replay
+			// the durable delivery through the owner's normal notification path so
+			// reports and earlier updates are acknowledged only once durably written
+			// onto the parent transcript.
+			releaseNestedDelegateDeliveryCommits(s, commits)
+		} else {
+			callID, _ := ctx.Value(ctxToolCallID).(string)
+			if callID == "" {
+				for _, commit := range commits {
+					_, _ = commit.Complete(false)
+				}
+				return nil, errors.New("delegate result cannot be committed outside a tool round")
 			}
-			return nil, errors.New("delegate result cannot be committed outside a tool round")
-		}
-		for _, commit := range commits {
-			s.queueDelegateDeliveryCommit(callID, commit)
+			for _, commit := range commits {
+				s.queueDelegateDeliveryCommit(callID, commit)
+			}
 		}
 	}
 	if len(outcome.result.Tools) > 0 {
 		outcome.result.Tools = providerVisibleToolNames(outcome.result.Tools, s.currentToolNameMap())
 	}
 	return marshalDelegateSendResult(outcome.result, maxChars, s.currentToolNameMap())
+}
+
+func releaseNestedDelegateDeliveryCommits(s *Session, commits []*delegateToolResultCommit) {
+	bindings := make([]delegateToolCallDeliveryCommit, 0, len(commits))
+	for _, commit := range commits {
+		bindings = append(bindings, delegateToolCallDeliveryCommit{commit: commit})
+	}
+	abortDelegateToolCallDeliveryCommits(bindings)
+	s.requeueReplayableDelegateDeliveries(nil)
 }
 
 func delegateCreateTool(ctx context.Context, s *Session, args map[string]any, maxChars int) (string, error) {

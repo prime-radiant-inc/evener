@@ -273,6 +273,8 @@ func (p *AppEventProjector) Project(event events.SessionEvent) []AppNotification
 			Command:       data.Command,
 			OutputSoFar:   data.OutputSoFar,
 			PartiallyRan:  data.PartiallyRan,
+			OuterCallID:   data.OuterCallID,
+			InnerCallID:   data.InnerCallID,
 		})}
 	case events.EventSandboxEscalationResolved:
 		// The pair to EventSandboxEscalationRequested above: a previously-raised

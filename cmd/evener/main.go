@@ -301,6 +301,7 @@ func mainWithDeps(deps mainDeps) {
 		preloadTools:                []string(flags.preloadTools),
 		codeMode:                    *flags.codeMode,
 		codeModeExplicit:            explicitBoolFlag(fs, "code-mode", *flags.codeMode),
+		toolMode:                    *flags.toolMode,
 		runTimeout:                  *flags.runTimeout,
 		askResponder:                *flags.askResponder,
 		stdout:                      deps.stdout,

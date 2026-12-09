@@ -236,8 +236,14 @@ func buildBodyWithPolicy(req llm.Request, res registry.Resolved, stream, fallbac
 
 	// Tools and google_search: resolve effective tools after ProviderOptions and Transport.Body replacements.
 	toolsSupported := caps.Tools == nil || *caps.Tools
-	pinnedTools, hasPinnedTools := res.Transport.Body["tools"]
-	rawOptTools, hasOptTools := options["tools"]
+	var pinnedTools any
+	var hasPinnedTools bool
+	var rawOptTools any
+	var hasOptTools bool
+	if !req.AuthoritativeTools {
+		pinnedTools, hasPinnedTools = res.Transport.Body["tools"]
+		rawOptTools, hasOptTools = options["tools"]
+	}
 	var clonedOptTools any
 	if hasOptTools {
 		cloned, err := cloneJSONValueWithPath(rawOptTools, active, res.Instance)
