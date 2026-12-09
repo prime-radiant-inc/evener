@@ -1,6 +1,7 @@
 package codemode
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -16,10 +17,9 @@ import (
 
 // TestCodeModeBridge_OversizedFSReplyAnswersEFBIG pins the wire frame
 // boundary: an fs reply whose payload alone squeaks under the frame cap but
-// whose full encoded envelope exceeds it must still answer the cell with a
-// catchable EFBIG error. The payload-only guard used to pass such replies,
-// the frame writer then refused the whole frame, and the cell died with
-// frame_too_large while the worker never saw any reply.
+// whose full envelope exceeds it must still answer the cell with a catchable
+// EFBIG error, never a lost reply — a lost reply hangs a blocked
+// __hostCallSync__ until the cell times out while the worker never sees it.
 func TestCodeModeBridge_OversizedFSReplyAnswersEFBIG(t *testing.T) {
 	defer goleak.VerifyNone(t, goleak.IgnoreCurrent())
 
@@ -86,6 +86,79 @@ func TestCodeModeBridge_OversizedFSReplyAnswersEFBIG(t *testing.T) {
 	})
 	if !res.OK {
 		t.Fatalf("cell result = ok:%v status:%q code:%q err:%q, want the oversized read answered with a catchable EFBIG", res.OK, res.Status, res.ErrorCode, res.ErrorMessage)
+	}
+}
+
+// TestCodeModeBridge_XMLHeavyFSReplyRidesUnescaped pins that an fs reply
+// carrying markup-heavy text is sized and encoded without Go's default JSON
+// HTML escaping: '<'/'>"/'&' are legal inside JSON strings, and escaping each
+// to a six-byte \u00XX form multiplies markup files past the frame cap that
+// the raw bytes fit comfortably.
+func TestCodeModeBridge_XMLHeavyFSReplyRidesUnescaped(t *testing.T) {
+	defer goleak.VerifyNone(t, goleak.IgnoreCurrent())
+
+	pool := NewWorkerPool(PoolConfig{
+		MaxActiveCPU:   1,
+		MaxLiveWorkers: 1,
+		BuildID:        "bridge-test",
+		SpawnFn: func(ctx context.Context) (*execenv.PipeHandle, error) {
+			return spawnScriptedWorker("bridge-test", func(epoch uint64, eval codemodewire.Frame, fr *codemodewire.FrameReader, send func(codemodewire.Frame) error) {
+				hc, _ := codemodewire.NewFrame(codemodewire.FrameHostCall, epoch, eval.CellGen, "hc_xml", codemodewire.HostCallPayload{
+					Method: codemodewire.MethodFS,
+					Args:   json.RawMessage(`{"op":"readFile","path":"index.xml","encoding":"utf8"}`),
+				})
+				_ = send(hc)
+				ok := false
+				for {
+					f, err := fr.ReadFrame()
+					if err != nil {
+						break
+					}
+					if f.Type != codemodewire.FrameHostResponse || f.ReqID != "hc_xml" {
+						continue
+					}
+					var rep codemodewire.HostResponsePayload
+					if codemodewire.DecodePayload(f, &rep) == nil && rep.OK {
+						ok = !bytes.Contains(rep.Result, []byte(`\u003c`)) && len(rep.Result) < 3_000_000
+					}
+					break
+				}
+				done := codemodewire.CellDonePayload{Manifest: []codemodewire.ManifestEntry{}}
+				if ok {
+					done.OK = true
+				} else {
+					done.Error = "xml reply was escaped or oversized"
+				}
+				doneFrame, _ := codemodewire.NewFrame(codemodewire.FrameCellDone, epoch, eval.CellGen, eval.ReqID, done)
+				_ = send(doneFrame)
+			}), nil
+		},
+	})
+	defer pool.Close()
+
+	// 700 KiB of markup: raw it fits the frame cap easily; with each '<'
+	// HTML-escaped to a six-byte form it would blow past it.
+	host := &stubBridgeHost{
+		fsOp: func(ctx context.Context, req codemodewire.FSCallPayload) (any, error) {
+			return map[string]any{"data": strings.Repeat("<tag>&", 100_000)}, nil
+		},
+	}
+
+	lease, err := pool.Acquire(context.Background(), "sess-fs-xml")
+	if err != nil {
+		t.Fatalf("Acquire: %v", err)
+	}
+	defer lease.Release()
+
+	res := ExecuteCell(context.Background(), CellRequest{
+		CellID:  "cell-fs-xml",
+		CellGen: 1,
+		Code:    "fs.readFileSync('index.xml', 'utf8')",
+		Lease:   lease,
+		Host:    host,
+	})
+	if !res.OK {
+		t.Fatalf("cell result = ok:%v status:%q code:%q err:%q, want the markup-heavy read delivered unescaped", res.OK, res.Status, res.ErrorCode, res.ErrorMessage)
 	}
 }
 

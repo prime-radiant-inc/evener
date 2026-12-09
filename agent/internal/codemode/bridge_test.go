@@ -921,18 +921,18 @@ func TestCodeModeBridge_OversizedHostResponseReturnsCatchableErrorAndKeepsWorker
 	t.Parallel()
 
 	var respCount atomic.Int32
-	// Send raw '<' characters in the inbound phase args (well under
-	// MaxFrameBytes); okJSONResponse uses json.Marshal which escapes each '<'
-	// to '\u003c' (6x expansion), pushing the outbound HostResponsePayload over
-	// MaxFrameBytes so writeHostResponse delivers a catchable response_too_large.
-	bigPhase := strings.Repeat("<", codemodewire.MaxFrameBytes/5+1024)
-	rawArgs := json.RawMessage(`{"phase":"` + bigPhase + `"}`)
+	// The stub host answers an fs read with a result whose raw bytes already
+	// exceed MaxFrameBytes (no escaping tricks: the reply is sized and
+	// delivered without HTML expansion). The bridge answers EFBIG instead of
+	// losing the reply, so the worker observes exactly one host response and
+	// the cell settles.
+	rawArgs := json.RawMessage(`{"op":"readFile","path":"big.txt","encoding":"utf8"}`)
 	pool := NewWorkerPool(PoolConfig{
 		BuildID: "oversized-reply",
 		SpawnFn: func(ctx context.Context) (*execenv.PipeHandle, error) {
 			return spawnScriptedWorker("oversized-reply", func(epoch uint64, eval codemodewire.Frame, fr *codemodewire.FrameReader, send func(codemodewire.Frame) error) {
 				hc, _ := codemodewire.NewFrame(codemodewire.FrameHostCall, epoch, eval.CellGen, "hc-big", codemodewire.HostCallPayload{
-					Method: "phase",
+					Method: codemodewire.MethodFS,
 					Args:   rawArgs,
 				})
 				_ = send(hc)
@@ -962,6 +962,11 @@ func TestCodeModeBridge_OversizedHostResponseReturnsCatchableErrorAndKeepsWorker
 	})
 	defer pool.Close()
 
+	oversizedHost := &stubBridgeHost{
+		fsOp: func(ctx context.Context, req codemodewire.FSCallPayload) (any, error) {
+			return map[string]any{"data": strings.Repeat("x", codemodewire.MaxFrameBytes+64*1024)}, nil
+		},
+	}
 	lease, err := pool.Acquire(context.Background(), "sess-oversized-reply")
 	if err != nil {
 		t.Fatalf("Acquire: %v", err)
@@ -971,10 +976,10 @@ func TestCodeModeBridge_OversizedHostResponseReturnsCatchableErrorAndKeepsWorker
 	res := ExecuteCell(context.Background(), CellRequest{
 		CellID:    "cell-oversized-reply",
 		CellGen:   1,
-		Code:      "try { await phase(bigPhase); } catch (e) { return e.code; }",
+		Code:      "try { fs.readFileSync('big.txt', 'utf8'); } catch (e) { return e.code; }",
 		TimeoutMS: 30000,
 		Lease:     lease,
-		Host:      &stubBridgeHost{},
+		Host:      oversizedHost,
 	})
 	if !res.OK {
 		t.Fatalf("cell aborted instead of delivering catchable error: status=%q code=%q err=%q", res.Status, res.ErrorCode, res.ErrorMessage)
@@ -982,8 +987,8 @@ func TestCodeModeBridge_OversizedHostResponseReturnsCatchableErrorAndKeepsWorker
 	if respCount.Load() != 1 {
 		t.Fatalf("worker received %d host responses, want 1", respCount.Load())
 	}
-	if !strings.Contains(res.Output, `"response_too_large"`) {
-		t.Fatalf("cell output = %q, want catchable response_too_large error", res.Output)
+	if !strings.Contains(res.Output, `"EFBIG"`) {
+		t.Fatalf("cell output = %q, want catchable EFBIG error", res.Output)
 	}
 }
 

@@ -687,14 +687,25 @@ const cloneBootstrapJS = `
         }
         case "builtin": {
           const reg = globalThis.__evenerBuiltinModules__;
-          if (!reg || !Object.prototype.hasOwnProperty.call(reg, node.m)) {
-            throw new Error("unknown built-in module alias: " + String(node.m));
+          if (reg && Object.prototype.hasOwnProperty.call(reg, node.m)) {
+            return reg[node.m];
           }
-          const bmod = reg[node.m];
-          if (bmod != null && (typeof bmod === "object" || typeof bmod === "function") && !Object.prototype.hasOwnProperty.call(bmod, "default") && Object.isExtensible(bmod)) {
-            Object.defineProperty(bmod, "default", { value: bmod, enumerable: false, configurable: true });
+          // An ESM namespace alias recorded before this worker ran the
+          // import that created it resolves from the base module: the
+          // namespace is derived from the singleton, so it is rebuilt and
+          // cached here without mutating the require() singleton itself.
+          // Descriptors are copied, never read: a getter member (the
+          // process.platform getter) must not fire during restore, when no
+          // host-call reader is attached yet.
+          const base = String(node.m).startsWith("esm:") ? String(node.m).slice(4) : "";
+          if (reg && base && Object.prototype.hasOwnProperty.call(reg, base)) {
+            const mod = reg[base];
+            const ns = Object.defineProperties(Object.create(null), Object.getOwnPropertyDescriptors(mod));
+            Object.defineProperty(ns, "default", { value: mod, enumerable: true, configurable: true, writable: true });
+            reg[node.m] = ns;
+            return ns;
           }
-          return bmod;
+          throw new Error("unknown built-in module alias: " + String(node.m));
         }
         case "blob": {
           const typedKey = node.kind + ":" + node.blob_id;

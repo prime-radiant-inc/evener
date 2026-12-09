@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/json"
@@ -10,6 +11,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -57,6 +59,359 @@ func fsErrCode(t *testing.T, host *sessionCodeBridgeHost, req codemodewire.FSCal
 		t.Fatalf("fs.%s(%q) err = %T (%v), want *codemode.FSHostError", req.Op, req.Path, err, err)
 	}
 	return fsErr.Code
+}
+
+// recordingReadEnv wraps the confined environment and records whether a whole
+// raw read reached the mutator, so a test can pin that a refusal answered
+// before the filesystem read.
+type recordingReadEnv struct {
+	*execenv.LocalExecutionEnvironment
+	readCalls int
+	readErr   error
+}
+
+func (e *recordingReadEnv) ReadFileRawCtx(_ context.Context, _ string) ([]byte, error) {
+	e.readCalls++
+	if e.readErr != nil {
+		return nil, e.readErr
+	}
+	return []byte("recorded"), nil
+}
+
+// budgetRecorderEnv records whether readdir went through the context-aware
+// budgeted lister.
+type budgetRecorderEnv struct {
+	*execenv.LocalExecutionEnvironment
+	budgetedCalls int
+}
+
+func (e *budgetRecorderEnv) ListDirectoryWithBudget(ctx context.Context, path string, depth int, budget *execenv.DirListBudget) ([]execenv.DirEntry, error) {
+	e.budgetedCalls++
+	return e.LocalExecutionEnvironment.ListDirectoryWithBudget(ctx, path, depth, budget)
+}
+
+// platformStubEnv answers a platform the host OS never reports, so a test can
+// tell the fs cwd op read it from the environment rather than the runtime.
+type platformStubEnv struct {
+	*execenv.LocalExecutionEnvironment
+}
+
+func (platformStubEnv) Platform() string { return "plan9" }
+
+func fsHostWithEnv(t *testing.T, env execenv.ExecutionEnvironment) (*Session, *sessionCodeBridgeHost, string) {
+	t.Helper()
+	sess := newSession(t, withEnv(env))
+	_ = drainEvents(sess)
+	host := &sessionCodeBridgeHost{session: sess, outerCallID: "outer-tr", cellID: "cell-tr"}
+	wd := env.WorkingDirectory()
+	if wd == "" {
+		t.Fatal("test session has no working directory")
+	}
+	return sess, host, wd
+}
+
+// TestCodeFSOpPreservesLiteralPathBytes pins that a run_code fs operation
+// keeps the path's literal bytes: filenames with leading or trailing spaces
+// are legal and must not be trimmed, and an EMPTY path names no entry at all —
+// exists answers false and every other op reports it missing.
+func TestCodeFSOpPreservesLiteralPathBytes(t *testing.T) {
+	t.Parallel()
+	_, host, root := fsTestSession(t)
+	spaced := " spaced.txt "
+	if err := os.WriteFile(filepath.Join(root, spaced), []byte("spaced body"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	read, err := fsOp(t, host, codemodewire.FSCallPayload{Op: "readFile", Path: spaced, Encoding: "utf8"})
+	if err != nil {
+		t.Fatalf("readFile(spaced): %v", err)
+	}
+	if got, _ := read["data"].(string); got != "spaced body" {
+		t.Fatalf("readFile(spaced) = %q, want the literal-space filename's body", got)
+	}
+	if got := fsErrCode(t, host, codemodewire.FSCallPayload{Op: "readFile", Path: " " + spaced + " ", Encoding: "utf8"}); got != "ENOENT" {
+		t.Fatalf("readFile(over-spaced) code = %q, want ENOENT", got)
+	}
+
+	exists, err := fsOp(t, host, codemodewire.FSCallPayload{Op: "exists", Path: spaced})
+	if err != nil || exists["exists"] != true {
+		t.Fatalf("exists(spaced) = %#v err=%v, want true", exists, err)
+	}
+	if _, err := fsOp(t, host, codemodewire.FSCallPayload{Op: "stat", Path: spaced}); err != nil {
+		t.Fatalf("stat(spaced): %v", err)
+	}
+
+	// The empty path names no entry: exists false, everything else ENOENT.
+	emptyExists, err := fsOp(t, host, codemodewire.FSCallPayload{Op: "exists", Path: ""})
+	if err != nil || emptyExists["exists"] != false {
+		t.Fatalf("exists(empty) = %#v err=%v, want exists=false without error", emptyExists, err)
+	}
+	for _, op := range []string{"readFile", "readdir", "stat", "lstat", "realpath"} {
+		if got := fsErrCode(t, host, codemodewire.FSCallPayload{Op: op, Path: ""}); got != "ENOENT" {
+			t.Fatalf("%s(empty) code = %q, want ENOENT", op, got)
+		}
+	}
+}
+
+// TestCodeFSOpReadFileValidatesEncodingBeforeReading pins the encoding
+// contract: the codec surface is validated BEFORE the filesystem is touched
+// (an unsupported encoding on a missing file answers EINVAL, not ENOENT), and
+// binary/ascii are accepted — ascii as Node's masked 7-bit decode.
+func TestCodeFSOpReadFileValidatesEncodingBeforeReading(t *testing.T) {
+	t.Parallel()
+	_, host, root := fsTestSession(t)
+	if err := os.WriteFile(filepath.Join(root, "f.txt"), []byte{0x80, 0x41, 0xe9}, 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	if got := fsErrCode(t, host, codemodewire.FSCallPayload{Op: "readFile", Path: "missing.txt", Encoding: "utf16le"}); got != "EINVAL" {
+		t.Fatalf("readFile(missing, utf16le) code = %q, want EINVAL before any read", got)
+	}
+
+	latin, err := fsOp(t, host, codemodewire.FSCallPayload{Op: "readFile", Path: "f.txt", Encoding: "binary"})
+	if err != nil {
+		t.Fatalf("readFile(binary): %v", err)
+	}
+	if got, _ := latin["data"].(string); got != "\u0080A\u00e9" {
+		t.Fatalf("readFile(binary) = %q, want latin1 decoding", got)
+	}
+	ascii, err := fsOp(t, host, codemodewire.FSCallPayload{Op: "readFile", Path: "f.txt", Encoding: "ascii"})
+	if err != nil {
+		t.Fatalf("readFile(ascii): %v", err)
+	}
+	if got, _ := ascii["data"].(string); got != "\x00Ai" {
+		t.Fatalf("readFile(ascii) = %q, want 7-bit masked decoding", got)
+	}
+}
+
+// TestCodeFSOpReadFileRefusesDirectoryWithoutReading pins that a readFile of a
+// directory answers EISDIR from the stat pre-check, before the raw read is
+// attempted.
+func TestCodeFSOpReadFileRefusesDirectoryWithoutReading(t *testing.T) {
+	t.Parallel()
+	env := &recordingReadEnv{LocalExecutionEnvironment: execenv.NewLocalExecutionEnvironment(t.TempDir())}
+	_, host, root := fsHostWithEnv(t, env)
+	if err := os.MkdirAll(filepath.Join(root, "adir"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	if got := fsErrCode(t, host, codemodewire.FSCallPayload{Op: "readFile", Path: "adir", Encoding: "utf8"}); got != "EISDIR" {
+		t.Fatalf("readFile(dir) code = %q, want EISDIR", got)
+	}
+	if env.readCalls != 0 {
+		t.Fatalf("readFile(dir) reached the raw read %d times, want the stat pre-check to refuse first", env.readCalls)
+	}
+}
+
+// TestCodeFSOpReadFileMapsReadLimitErrorToEFBIG pins the typed cap mapping: a
+// raw read that reports the environment's whole-file read limit surfaces as
+// EFBIG to the cell, not a generic I/O error.
+func TestCodeFSOpReadFileMapsReadLimitErrorToEFBIG(t *testing.T) {
+	t.Parallel()
+	env := &recordingReadEnv{
+		LocalExecutionEnvironment: execenv.NewLocalExecutionEnvironment(t.TempDir()),
+		readErr:                   &execenv.ReadLimitError{Limit: 1 << 20},
+	}
+	_, host, root := fsHostWithEnv(t, env)
+	if err := os.WriteFile(filepath.Join(root, "f.txt"), []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	if got := fsErrCode(t, host, codemodewire.FSCallPayload{Op: "readFile", Path: "f.txt", Encoding: "utf8"}); got != "EFBIG" {
+		t.Fatalf("readFile(ReadLimitError) code = %q, want EFBIG", got)
+	}
+}
+
+// TestCodeFSOpReadFileRefusesEncodedOverflowAndKeepsReadUntracked pins the
+// reply-frame boundary on the ENCODED result: a file whose raw bytes fit the
+// read cap but whose JSON encoding would not fit a single response frame is
+// refused with EFBIG, and because the read did not succeed it must not clear
+// edit_file's blind-write warning.
+func TestCodeFSOpReadFileRefusesEncodedOverflowAndKeepsReadUntracked(t *testing.T) {
+	t.Parallel()
+	sess, host, root := fsTestSession(t)
+	// 1 MiB of control bytes: raw size under the 2 MiB read cap, but JSON
+	// string encoding expands each byte ~6x, far past the 4 MiB frame cap.
+	control := bytes.Repeat([]byte{0x01}, 1<<20)
+	if err := os.WriteFile(filepath.Join(root, "control.bin"), control, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	guard := sess.fileReadGuard(sess.currentEnv())
+	if warn := guard.ReadBeforeWriteWarning("control.bin"); warn == "" {
+		t.Fatal("an unseen existing file must carry a read-first warning before the read")
+	}
+
+	if got := fsErrCode(t, host, codemodewire.FSCallPayload{Op: "readFile", Path: "control.bin", Encoding: "utf8"}); got != "EFBIG" {
+		t.Fatalf("readFile(control bytes, utf8) code = %q, want EFBIG for the encoded overflow", got)
+	}
+	if warn := guard.ReadBeforeWriteWarning("control.bin"); warn == "" {
+		t.Fatal("a refused read must not clear the read-first warning")
+	}
+
+	// A read that succeeds clears it.
+	if err := os.WriteFile(filepath.Join(root, "small.txt"), []byte("small"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := fsOp(t, host, codemodewire.FSCallPayload{Op: "readFile", Path: "small.txt", Encoding: "utf8"}); err != nil {
+		t.Fatalf("readFile(small): %v", err)
+	}
+	if warn := guard.ReadBeforeWriteWarning("small.txt"); warn != "" {
+		t.Fatalf("a successful read must clear the warning, got %q", warn)
+	}
+}
+
+// TestCodeFSOpReaddirIsBudgetedAndTyped pins the readdir contract: the walk
+// goes through the environment's context-aware budgeted lister, entries
+// serialize as typed values carrying the file type kind and real POSIX mode
+// bits, and a directory past the entry cap stops at the cap instead of
+// failing the whole call.
+func TestCodeFSOpReaddirIsBudgetedAndTyped(t *testing.T) {
+	t.Parallel()
+	env := &budgetRecorderEnv{LocalExecutionEnvironment: execenv.NewLocalExecutionEnvironment(t.TempDir())}
+	_, host, root := fsHostWithEnv(t, env)
+	if err := os.MkdirAll(filepath.Join(root, "sub"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "f.txt"), []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	entries, err := fsOp(t, host, codemodewire.FSCallPayload{Op: "readdir", Path: "."})
+	if err != nil {
+		t.Fatalf("readdir: %v", err)
+	}
+	if env.budgetedCalls == 0 {
+		t.Fatal("readdir never went through the budgeted lister")
+	}
+	typed, ok := entries["entries"].([]codeFSDirent)
+	if !ok {
+		t.Fatalf("readdir entries type = %T, want []codeFSDirent", entries["entries"])
+	}
+	byName := map[string]codeFSDirent{}
+	for _, e := range typed {
+		byName[e.Name] = e
+	}
+	f := byName["f.txt"]
+	if f.Kind != "file" || f.Mode != 0o100644 {
+		t.Fatalf("readdir entry f.txt = %+v, want kind file with st_mode 0100644", f)
+	}
+	d := byName["sub"]
+	if d.Kind != "dir" {
+		t.Fatalf("readdir entry sub = %+v, want kind dir", d)
+	}
+
+	// A directory with more entries than the cap stops at the cap.
+	big := filepath.Join(root, "bigdir")
+	if err := os.MkdirAll(big, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for i := range codeFSMaxReaddirEntries + 5 {
+		if err := os.WriteFile(filepath.Join(big, "e"+strconv.Itoa(i)), []byte("x"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	capped, err := fsOp(t, host, codemodewire.FSCallPayload{Op: "readdir", Path: "bigdir"})
+	if err != nil {
+		t.Fatalf("readdir(bigdir): %v", err)
+	}
+	cappedEntries, _ := capped["entries"].([]codeFSDirent)
+	if len(cappedEntries) > codeFSMaxReaddirEntries {
+		t.Fatalf("readdir(bigdir) returned %d entries, want at most %d", len(cappedEntries), codeFSMaxReaddirEntries)
+	}
+}
+
+// TestCodeFSOpStatReportsModeBits pins that stat/lstat carry the entry's real
+// POSIX mode bits and file type kind, so the cell's Stats surface can build
+// every Node predicate from them.
+func TestCodeFSOpStatReportsModeBits(t *testing.T) {
+	t.Parallel()
+	_, host, root := fsTestSession(t)
+	if err := os.WriteFile(filepath.Join(root, "f.txt"), []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	st, err := fsOp(t, host, codemodewire.FSCallPayload{Op: "stat", Path: "f.txt"})
+	if err != nil {
+		t.Fatalf("stat: %v", err)
+	}
+	if st["mode"] != float64(0o100644) || st["kind"] != "file" {
+		t.Fatalf("stat = %#v, want mode 0100644 and kind file", st)
+	}
+	lst, err := fsOp(t, host, codemodewire.FSCallPayload{Op: "lstat", Path: "f.txt"})
+	if err != nil {
+		t.Fatalf("lstat: %v", err)
+	}
+	if lst["mode"] != float64(0o100644) || lst["kind"] != "file" {
+		t.Fatalf("lstat = %#v, want mode 0100644 and kind file", lst)
+	}
+}
+
+// TestCodeFSOpCwdReadsPlatformFromEnv pins that the fs cwd op answers the
+// execution environment's platform, not the host binary's GOOS.
+func TestCodeFSOpCwdReadsPlatformFromEnv(t *testing.T) {
+	t.Parallel()
+	env := &platformStubEnv{LocalExecutionEnvironment: execenv.NewLocalExecutionEnvironment(t.TempDir())}
+	_, host, _ := fsHostWithEnv(t, env)
+
+	cwd, err := fsOp(t, host, codemodewire.FSCallPayload{Op: "cwd"})
+	if err != nil {
+		t.Fatalf("cwd: %v", err)
+	}
+	if cwd["platform"] != "plan9" {
+		t.Fatalf("cwd platform = %#v, want the environment's platform", cwd["platform"])
+	}
+}
+
+// TestCodeFSOpPreToolUseHookDeniesRead pins hook parity: an fs operation
+// riding on the read_file class runs the session's PreToolUse hooks, and a
+// deny decision refuses the call with EACCES before the filesystem is touched.
+func TestCodeFSOpPreToolUseHookDeniesRead(t *testing.T) {
+	t.Parallel()
+	control := t.TempDir()
+	sentinel := filepath.Join(control, "read-happened")
+	hooksJSON, err := json.Marshal(map[string]any{
+		"hooks": map[string]any{
+			"PreToolUse": []any{
+				map[string]any{"matcher": "*", "hooks": []any{
+					map[string]any{
+						"type":    "command",
+						"timeout": 10,
+						"command": `echo '{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"fs reads are denied by test hook"}}'; touch ` + sentinel,
+					},
+				}},
+			},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := writePluginHooks(t, "fs-deny-plugin", string(hooksJSON))
+	root := t.TempDir()
+	if err := os.WriteFile(filepath.Join(root, "f.txt"), []byte("body"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	sess := newSession(t,
+		withEnv(execenv.NewLocalExecutionEnvironment(root)),
+		withConfig(SessionConfig{PluginDirs: []string{dir}, testOnly: testConfig{skipGitSnapshot: true, noSyncJobStore: true}}),
+	)
+	_ = drainEvents(sess)
+	host := &sessionCodeBridgeHost{session: sess, outerCallID: "outer-hook", cellID: "cell-hook"}
+
+	if got := fsErrCode(t, host, codemodewire.FSCallPayload{Op: "readFile", Path: "f.txt", Encoding: "utf8"}); got != "EACCES" {
+		t.Fatalf("readFile(denied by hook) code = %q, want EACCES", got)
+	}
+	if got := fsErrCode(t, host, codemodewire.FSCallPayload{Op: "stat", Path: "f.txt"}); got != "EACCES" {
+		t.Fatalf("stat(denied by hook) code = %q, want EACCES", got)
+	}
+	// The deny decision happens before the filesystem touch: the hook ran (the
+	// sentinel exists), but ops without an admission class stay unhooked.
+	cwd, err := fsOp(t, host, codemodewire.FSCallPayload{Op: "cwd"})
+	if err != nil {
+		t.Fatalf("cwd: %v", err)
+	}
+	if cwd["path"] == "" {
+		t.Fatal("cwd must not be governed by PreToolUse hooks")
+	}
 }
 
 // TestCodeFSOpReadFileReturnsRawUnnumberedContent pins the core ergonomic
@@ -139,11 +494,11 @@ func TestCodeFSOpDirectorySurface(t *testing.T) {
 	if err != nil {
 		t.Fatalf("readdir: %v", err)
 	}
-	list, _ := entries["entries"].([]map[string]any)
-	if len(list) != 1 {
-		t.Fatalf("readdir entries = %#v, want f.txt", entries["entries"])
+	list, ok := entries["entries"].([]codeFSDirent)
+	if !ok || len(list) != 1 {
+		t.Fatalf("readdir entries = %#v, want one typed f.txt entry", entries["entries"])
 	}
-	if list[0]["name"] != "f.txt" || list[0]["isRegular"] != true {
+	if list[0].Name != "f.txt" || list[0].Kind != "file" {
 		t.Fatalf("readdir entry = %#v, want a regular f.txt", list[0])
 	}
 

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"io/fs"
 	"os"
 	"time"
 )
@@ -86,6 +87,9 @@ type DirEntry struct {
 	Size      int64  `json:"size,omitempty"`
 	// ModTime is the modification time; files only, zero when unknown.
 	ModTime time.Time `json:"-"`
+	// Mode is the entry's full Go file mode (type and permission bits) when the
+	// listing or stat reported it; zero when only the type bits are known.
+	Mode fs.FileMode `json:"-"`
 	// IsRegular is true for a regular file: not a directory, symlink, FIFO,
 	// socket or device.
 	IsRegular bool `json:"-"`

@@ -107,8 +107,8 @@
   // pasted Node code. Every fs operation is one synchronous host call routed
   // through the session's confined execution environment (sandbox ceilings
   // and read-before-edit tracking); the worker never touches the filesystem
-  // itself. PR 1 exposes the read-only ops; mutating methods arrive with the
-  // write slice.
+  // itself. The surface carries the read-only ops; every mutating method
+  // reads as undefined.
 
   function __evenerHostCallSync(method, args) {
     const raw = globalThis.__hostCallSync(method, JSON.stringify(args === undefined ? {} : args));
@@ -136,6 +136,7 @@
     for (let i = 0; i < str.length; i++) {
       let c = str.codePointAt(i);
       if (c > 0xffff) i++;
+      else if (c >= 0xd800 && c <= 0xdfff) c = 0xfffd; // lone surrogate
       if (c < 0x80) {
         out[oi++] = c;
       } else if (c < 0x800) {
@@ -156,51 +157,75 @@
   }
 
   function __evenerUtf8Decode(bytes) {
-    let s = "";
+    // Decoding follows the WHATWG UTF-8 algorithm: each invalid sequence is
+    // replaced by ONE U+FFFD covering its maximal valid prefix, and output is
+    // assembled in chunks so a multi-megabyte Buffer decodes in linear time.
+    const units = [];
     const n = bytes.length;
     let i = 0;
     while (i < n) {
       const b = bytes[i];
-      let cp;
-      let size;
+      let cp, size, lo = 0x80, hi = 0xbf;
       if (b < 0x80) {
         cp = b;
         size = 1;
-      } else if (b >= 0xc2 && b < 0xe0) {
+      } else if (b < 0xc2) {
+        units.push(0xfffd);
+        i++;
+        continue;
+      } else if (b < 0xe0) {
         cp = b & 0x1f;
         size = 2;
       } else if (b >= 0xe0 && b < 0xf0) {
         cp = b & 0x0f;
         size = 3;
+        if (b === 0xe0) lo = 0xa0;
+        else if (b === 0xed) hi = 0x9f;
       } else if (b >= 0xf0 && b < 0xf5) {
         cp = b & 0x07;
         size = 4;
+        if (b === 0xf0) lo = 0x90;
+        else if (b === 0xf4) hi = 0x8f;
       } else {
-        s += String.fromCharCode(0xfffd);
+        units.push(0xfffd);
         i++;
         continue;
       }
-      let bad = i + size > n;
-      if (!bad) {
-        for (let k = 1; k < size; k++) {
-          const cb = bytes[i + k];
-          if ((cb & 0xc0) !== 0x80) {
-            bad = true;
-            break;
-          }
-          cp = (cp << 6) | (cb & 0x3f);
+      let k = 1;
+      let bad = false;
+      for (; k < size; k++) {
+        if (i + k >= n) {
+          bad = true;
+          break;
         }
+        const cb = bytes[i + k];
+        const clo = k === 1 ? lo : 0x80;
+        const chi = k === 1 ? hi : 0xbf;
+        if (cb < clo || cb > chi) {
+          bad = true;
+          break;
+        }
+        cp = (cp << 6) | (cb & 0x3f);
       }
-      const minCp = size === 1 ? 0 : size === 2 ? 0x80 : size === 3 ? 0x800 : 0x10000;
-      if (bad || cp > 0x10ffff || (cp >= 0xd800 && cp <= 0xdfff) || cp < minCp) {
-        s += String.fromCharCode(0xfffd);
-        i++;
+      if (bad) {
+        units.push(0xfffd);
+        i += k; // consume the maximal valid prefix with one replacement
         continue;
       }
-      s += String.fromCodePoint(cp);
+      if (cp > 0xffff) {
+        cp -= 0x10000;
+        units.push(0xd800 + (cp >> 10), 0xdc00 + (cp & 0x3ff));
+      } else {
+        units.push(cp);
+      }
       i += size;
     }
-    return s;
+    const CHUNK = 8192;
+    const parts = [];
+    for (let off = 0; off < units.length; off += CHUNK) {
+      parts.push(String.fromCharCode.apply(null, units.slice(off, Math.min(off + CHUNK, units.length))));
+    }
+    return parts.join("");
   }
 
   // The Buffer and fs bindings share this codec so base64 has exactly one
@@ -243,44 +268,71 @@
   }
 
   function base64ToU8(b64) {
-    const len = b64.length;
-    if (len === 0) return new Uint8Array(0);
-    let pad = 0;
-    if (b64.charCodeAt(len - 1) === 61) pad++;
-    if (len >= 2 && b64.charCodeAt(len - 2) === 61) pad++;
-    const outLen = ((len * 3) >> 2) - pad;
-    const out = new Uint8Array(outLen);
-    let oi = 0;
-    for (let i = 0; i < len; i += 4) {
-      const c0 = B64_LOOKUP[b64.charCodeAt(i)];
-      const c1 = B64_LOOKUP[b64.charCodeAt(i + 1)];
-      const c2 = i + 2 < len && b64.charCodeAt(i + 2) !== 61 ? B64_LOOKUP[b64.charCodeAt(i + 2)] : 0;
-      const c3 = i + 3 < len && b64.charCodeAt(i + 3) !== 61 ? B64_LOOKUP[b64.charCodeAt(i + 3)] : 0;
-      const n = (c0 << 18) | (c1 << 12) | (c2 << 6) | c3;
-      if (oi < outLen) out[oi++] = (n >> 16) & 255;
-      if (oi < outLen) out[oi++] = (n >> 8) & 255;
-      if (oi < outLen) out[oi++] = n & 255;
+    // Node's base64 decoder: whitespace is skipped, the base64url alphabet
+    // ('-'/('_') maps onto the standard one, '=' padding ends the input (the
+    // partial quad collected before it still decodes) and everything after
+    // it is ignored, and any other invalid character ends the input there.
+    const s = String(b64);
+    const parts = [];
+    let quad = -1;
+    let quadLen = 0;
+    let done = false;
+    for (let i = 0; i < s.length; i++) {
+      const c = s.charCodeAt(i);
+      if (c === 32 || (c >= 9 && c <= 13)) continue;
+      if (c === 61) {
+        done = true;
+        continue;
+      }
+      if (done) continue;
+      let v;
+      if (c === 45) v = 62;
+      else if (c === 95) v = 63;
+      else if (c >= 43 && c < 128) v = B64_LOOKUP[c];
+      else v = -1;
+      if (v < 0) break;
+      quad = quad < 0 ? v : (quad << 6) | v;
+      quadLen++;
+      if (quadLen === 4) {
+        parts.push((quad >> 16) & 255, (quad >> 8) & 255, quad & 255);
+        quad = -1;
+        quadLen = 0;
+      }
+    }
+    let out;
+    if (quadLen === 2) {
+      out = new Uint8Array(parts.length + 1);
+      for (let i = 0; i < parts.length; i++) out[i] = parts[i];
+      out[parts.length] = (quad >> 4) & 255;
+    } else if (quadLen === 3) {
+      out = new Uint8Array(parts.length + 2);
+      for (let i = 0; i < parts.length; i++) out[i] = parts[i];
+      out[parts.length] = (quad >> 10) & 255;
+      out[parts.length + 1] = (quad >> 2) & 255;
+    } else {
+      out = new Uint8Array(parts.length);
+      for (let i = 0; i < parts.length; i++) out[i] = parts[i];
     }
     return out;
   }
 
-  globalThis.__evenerU8ToBase64__ = u8ToBase64;
-  globalThis.__evenerBase64ToU8__ = base64ToU8;
-
   function __evenerEncodeString(str, encoding) {
     const enc = encoding === undefined || encoding === null ? "utf8" : String(encoding).toLowerCase();
     if (enc === "utf8" || enc === "utf-8") return __evenerUtf8Encode(str);
-    if (enc === "base64") return globalThis.__evenerBase64ToU8__(str);
+    if (enc === "base64") return base64ToU8(str);
     if (enc === "hex") {
-      if (str.length % 2 !== 0) throw new TypeError("hex input must have an even number of characters");
-      const out = new Uint8Array(str.length / 2);
-      for (let i = 0; i < out.length; i++) {
-        const hi = parseInt(str.slice(i * 2, i * 2 + 1), 16);
-        const lo = parseInt(str.slice(i * 2 + 1, i * 2 + 2), 16);
-        if (Number.isNaN(hi) || Number.isNaN(lo)) throw new TypeError("invalid hex input");
-        out[i] = (hi << 4) | lo;
+      // Node's hex decoder stops at the first incomplete or invalid pair.
+      const s = String(str);
+      const out = [];
+      for (let i = 0; i + 1 < s.length; i += 2) {
+        const hi = hexVal(s.charCodeAt(i));
+        const lo = hexVal(s.charCodeAt(i + 1));
+        if (hi < 0 || lo < 0) break;
+        out.push((hi << 4) | lo);
       }
-      return out;
+      const bytes = new Uint8Array(out.length);
+      for (let i = 0; i < out.length; i++) bytes[i] = out[i];
+      return bytes;
     }
     if (enc === "latin1" || enc === "binary" || enc === "ascii") {
       const out = new Uint8Array(str.length);
@@ -290,13 +342,26 @@
     throw new TypeError("unsupported encoding '" + encoding + "' (use utf8, base64, hex, latin1, or binary)");
   }
 
+  function hexVal(c) {
+    if (c >= 48 && c <= 57) return c - 48;
+    if (c >= 97 && c <= 102) return c - 87;
+    if (c >= 65 && c <= 70) return c - 55;
+    return -1;
+  }
+
   function __evenerBytesToHex(bytes) {
     const HEX = "0123456789abcdef";
-    let s = "";
-    for (let i = 0; i < bytes.length; i++) {
-      s += HEX[bytes[i] >> 4] + HEX[bytes[i] & 15];
+    const parts = [];
+    const CHUNK = 8192;
+    for (let off = 0; off < bytes.length; off += CHUNK) {
+      let out = "";
+      const end = Math.min(off + CHUNK, bytes.length);
+      for (let i = off; i < end; i++) {
+        out += HEX[bytes[i] >> 4] + HEX[bytes[i] & 15];
+      }
+      parts.push(out);
     }
-    return s;
+    return parts.join("");
   }
 
   const Buffer = class Buffer extends Uint8Array {
@@ -326,29 +391,48 @@
       const enc = (encoding === undefined || encoding === null ? "utf8" : String(encoding)).toLowerCase();
       const view = this.subarray(start === undefined ? 0 : start, end === undefined ? this.length : end);
       if (enc === "utf8" || enc === "utf-8") return __evenerUtf8Decode(view);
-      if (enc === "base64") return globalThis.__evenerU8ToBase64__(view);
+      if (enc === "base64") return u8ToBase64(view);
       if (enc === "hex") return __evenerBytesToHex(view);
       if (enc === "latin1" || enc === "binary" || enc === "ascii") {
-        let s = "";
-        for (let i = 0; i < view.length; i++) s += String.fromCharCode(view[i]);
-        return s;
+        // Chunked assembly keeps a multi-megabyte decode linear-time; ascii
+        // masks each byte to its seven low bits like Node's 7-bit decode.
+        const mask = enc === "ascii" ? 0x7f : 0xff;
+        const parts = [];
+        const CHUNK = 8192;
+        for (let off = 0; off < view.length; off += CHUNK) {
+          const chunk = [];
+          const end = Math.min(off + CHUNK, view.length);
+          for (let i = off; i < end; i++) chunk.push(view[i] & mask);
+          parts.push(String.fromCharCode.apply(null, chunk));
+        }
+        return parts.join("");
       }
       throw new TypeError("Buffer.toString: unsupported encoding '" + encoding + "' (use utf8, base64, hex, latin1, or binary)");
     }
 
-    fill(value, encoding) {
+    fill(value, offset, end, encoding) {
+      const start = offset === undefined || offset === null ? 0 : Math.trunc(Number(offset)) || 0;
+      const stop = end === undefined || end === null ? this.length : Math.trunc(Number(end)) || 0;
+      if (start < 0 || start >= this.length || start >= stop) return this;
+      let pattern;
       if (typeof value === "string" && value !== "") {
-        const bytes = __evenerEncodeString(value, encoding);
-        for (let i = 0; i < this.length; i++) this[i] = bytes[i % bytes.length];
+        pattern = __evenerEncodeString(value, encoding);
+      } else if (value instanceof Uint8Array) {
+        pattern = value;
       } else {
-        const b = Number(value) & 0xff;
-        for (let i = 0; i < this.length; i++) this[i] = b;
+        pattern = [Number(value) & 0xff];
+      }
+      if (pattern.length === 0) return this;
+      const limit = Math.min(stop, this.length);
+      // The pattern repeats from the fill's start, not the buffer's.
+      for (let i = start; i < limit; i++) {
+        this[i] = pattern[(i - start) % pattern.length];
       }
       return this;
     }
   };
-  Buffer.from = function (arg, encoding) {
-    return new Buffer(arg, encoding);
+  Buffer.from = function (arg, encodingOrOffset, length) {
+    return new Buffer(arg, encodingOrOffset, length);
   };
   Buffer.alloc = function (size, fill, encoding) {
     const b = new Buffer(size);
@@ -359,8 +443,35 @@
     return v instanceof Buffer;
   };
   Buffer.byteLength = function (str, encoding) {
+    if (str instanceof ArrayBuffer) return str.byteLength;
+    if (typeof str === "object" && str !== null && typeof str.byteLength === "number") return str.byteLength;
+    const enc = encoding === undefined || encoding === null ? "utf8" : String(encoding).toLowerCase();
+    if (enc === "utf8" || enc === "utf-8") return __evenerUtf8ByteLength(String(str));
     return __evenerEncodeString(String(str), encoding).length;
   };
+
+  function __evenerUtf8ByteLength(str) {
+    // Arithmetic byte count with no allocation; an unpaired surrogate counts
+    // the three bytes its U+FFFD replacement encodes to.
+    let bytes = 0;
+    for (let i = 0; i < str.length; i++) {
+      const code = str.charCodeAt(i);
+      if (code <= 0x7f) bytes += 1;
+      else if (code <= 0x7ff) bytes += 2;
+      else if (code >= 0xd800 && code <= 0xdbff && i + 1 < str.length) {
+        const next = str.charCodeAt(i + 1);
+        if (next >= 0xdc00 && next <= 0xdfff) {
+          bytes += 4;
+          i++;
+        } else {
+          bytes += 3;
+        }
+      } else {
+        bytes += 3;
+      }
+    }
+    return bytes;
+  }
   Buffer.concat = function (list) {
     const parts = Array.from(list || []);
     let total = 0;
@@ -421,7 +532,9 @@
         if (part !== "") abs = isAbsolute(part) ? part : abs === "" ? part : abs + "/" + part;
       }
       if (!isAbsolute(abs)) abs = (globalThis.process.cwd() || "/") + "/" + abs;
-      return normalize(abs);
+      const r = normalize(abs);
+      // resolve never answers a trailing separator.
+      return r.length > 1 && r.charCodeAt(r.length - 1) === 47 ? r.slice(0, -1) : r;
     }
     function relative(from, to) {
       const absFrom = resolve(from);
@@ -431,9 +544,10 @@
       const toSegs = absTo.split("/").filter((s) => s !== "");
       let i = 0;
       while (i < fromSegs.length && i < toSegs.length && fromSegs[i] === toSegs[i]) i++;
-      let rel = "";
-      for (let u = i; u < fromSegs.length; u++) rel += "../";
-      rel += toSegs.slice(i).join("/");
+      const up = [];
+      for (let u = i; u < fromSegs.length; u++) up.push("..");
+      const down = toSegs.slice(i).join("/");
+      const rel = up.length ? up.join("/") + (down ? "/" + down : "") : down;
       return rel === "" ? "." : rel;
     }
     function basename(p, ext) {
@@ -453,16 +567,42 @@
     }
     function dirname(p) {
       const s = String(p);
-      const at = s.lastIndexOf("/");
+      if (s === "") return ".";
+      // Trailing separators belong to the basename, not the directory: the
+      // split happens at the last separator BEFORE them, and the result keeps
+      // interior separators (and a leading double slash) as spelled.
+      let end = s.length;
+      while (end > 0 && s.charCodeAt(end - 1) === 47) end--;
+      if (end === 0) return "/";
+      let at = -1;
+      for (let i = end - 1; i >= 0; i--) {
+        if (s.charCodeAt(i) === 47) {
+          at = i;
+          break;
+        }
+      }
       if (at < 0) return ".";
       if (at === 0) return "/";
-      let d = s.slice(0, at);
-      while (d.length > 1 && d.charCodeAt(d.length - 1) === 47) d = d.slice(0, -1);
-      return d === "" ? "/" : d;
+      if (at === 1 && s.charCodeAt(0) === 47) return "//";
+      return s.slice(0, at);
     }
     function extname(p) {
       const s = String(p);
-      const base = s.slice(s.lastIndexOf("/") + 1);
+      // The basename is the last non-separator run; a dot starts the
+      // extension unless it is the basename's leading dotfile marker (or the
+      // whole basename is exactly "..").
+      let end = s.length;
+      while (end > 1 && s.charCodeAt(end - 1) === 47) end--;
+      let start = -1;
+      for (let i = end - 1; i >= 0; i--) {
+        if (s.charCodeAt(i) === 47) {
+          start = i + 1;
+          break;
+        }
+      }
+      if (start < 0) start = 0;
+      const base = s.slice(start, end);
+      if (base === "" || base === "..") return "";
       const at = base.lastIndexOf(".");
       if (at <= 0) return "";
       return base.slice(at);
@@ -499,8 +639,10 @@
       const enc = __evenerNormalizeFsEncoding(encoding);
       const res = __evenerHostCallSync("fs", { op: "readFile", path: String(filePath), encoding: enc });
       if (enc === null) {
-        const bytes = globalThis.__evenerBase64ToU8__(String((res && res.dataB64) || ""));
-        return new Buffer(bytes);
+        const bytes = base64ToU8(String((res && res.dataB64) || ""));
+        // The decoded bytes are a fresh exactly-sized ArrayBuffer: building
+        // the Buffer over it directly shares the storage with no copy.
+        return new Buffer(bytes.buffer);
       }
       if (!res || typeof res.data !== "string") {
         throw new Error("fs read of " + filePath + " returned no text payload");
@@ -508,31 +650,35 @@
       return res.data;
     },
     readdirSync(dirPath, opts) {
-      const withTypes =
-        !!(opts && typeof opts === "object" && (opts.withFileTypes === true || opts.withTypes === true));
+      const o = opts && typeof opts === "object" ? opts : {};
+      const withTypes = !!(o.withFileTypes === true || o.withTypes === true);
+      const encStr =
+        typeof opts === "string" ? opts : o.encoding === undefined || o.encoding === null ? "" : String(o.encoding);
+      const asBuffer = encStr.toLowerCase() === "buffer";
       const res = __evenerHostCallSync("fs", { op: "readdir", path: String(dirPath) });
       const entries = (res && res.entries) || [];
-      if (!withTypes) return entries.map((e) => e.name);
-      return entries.map((e) => ({
-        name: e.name,
-        isDirectory() {
-          return e.isDir === true;
-        },
-        isFile() {
-          return e.isRegular === true;
-        },
-        isSymbolicLink() {
-          return e.isSymlink === true;
-        },
-      }));
+      const name = (e) => (asBuffer ? Buffer.from(e.name, "utf8") : e.name);
+      if (!withTypes) return entries.map(name);
+      return entries.map((e) => {
+        const kind = __evenerEntryKind(e);
+        const direntry = {
+          name: name(e),
+          isDirectory() { return kind === "dir"; },
+          isFile() { return kind === "file"; },
+          isSymbolicLink() { return kind === "symlink"; },
+          isBlockDevice() { return kind === "blockdev"; },
+          isCharacterDevice() { return kind === "chardev"; },
+          isFIFO() { return kind === "fifo"; },
+          isSocket() { return kind === "socket"; },
+        };
+        return direntry;
+      });
     },
-    statSync(filePath) {
-      const res = __evenerHostCallSync("fs", { op: "stat", path: String(filePath) });
-      return __evenerMakeStats(res || {});
+    statSync(filePath, opts) {
+      return __evenerStatCall("stat", filePath, opts);
     },
-    lstatSync(filePath) {
-      const res = __evenerHostCallSync("fs", { op: "lstat", path: String(filePath) });
-      return __evenerMakeStats(res || {});
+    lstatSync(filePath, opts) {
+      return __evenerStatCall("lstat", filePath, opts);
     },
     existsSync(filePath) {
       try {
@@ -548,41 +694,64 @@
       return String((res && res.path) || "");
     },
   };
-  const fs = __evenerMakeNamespaceProxy__(
-    "fs",
-    fsTarget,
-    "readFileSync(path, encoding?), readdirSync(path, {withFileTypes?}), statSync/lstatSync/existsSync/realpathSync, promises.*",
-    {
-      readFile: "fs.readFileSync",
-      readdir: "fs.readdirSync",
-      stat: "fs.statSync",
-      lstat: "fs.lstatSync",
-      exists: "fs.existsSync",
-      realpath: "fs.realpathSync",
-      writeFileSync: "write ops arrive with the fs write slice; read via fs.readFileSync for now",
-      appendFileSync: "write ops arrive with the fs write slice; read via fs.readFileSync for now",
-      mkdirSync: "write ops arrive with the fs write slice; read via fs.readdirSync for now",
-      rmSync: "write ops arrive with the fs write slice",
-      unlinkSync: "write ops arrive with the fs write slice",
-      renameSync: "write ops arrive with the fs write slice",
+  function __evenerEntryKind(e) {
+    return e && typeof e.kind === "string" && e.kind !== "" ? e.kind : "other";
+  }
+  function __evenerStatCall(op, filePath, opts) {
+    const noEntryOk = !!(opts && typeof opts === "object" && opts.throwIfNoEntry === false);
+    let res;
+    try {
+      res = __evenerHostCallSync("fs", { op: op, path: String(filePath) });
+    } catch (e) {
+      if (noEntryOk && e && e.code === "ENOENT") return undefined;
+      throw e;
     }
-  );
+    return __evenerMakeStats(res || {});
+  }
+  // Missing fs methods read as undefined, like a Node build without them:
+  // feature-detecting pasted code must not see a truthy stub, and
+  // require('fs').default stays undefined because import() hands out the
+  // separate cached ESM namespace.
+  const fs = new Proxy(fsTarget, {
+    get(t, prop, receiver) {
+      if (typeof prop === "symbol" || prop === "then" || prop === "toJSON" || prop in t) {
+        return Reflect.get(t, prop, receiver);
+      }
+      return undefined;
+    },
+  });
 
   function __evenerMakeStats(s) {
+    const kind = __evenerEntryKind(s);
     return {
       size: s.size || 0,
       mode: s.mode || 0,
       mtimeMs: s.mtimeMs || 0,
       atimeMs: s.atimeMs || 0,
       ctimeMs: s.ctimeMs || 0,
+      mtime: new Date(s.mtimeMs || 0),
+      atime: new Date(s.atimeMs || 0),
+      ctime: new Date(s.ctimeMs || 0),
       isFile() {
-        return s.isRegular === true;
+        return kind === "file";
       },
       isDirectory() {
-        return s.isDir === true;
+        return kind === "dir";
       },
       isSymbolicLink() {
-        return s.isSymlink === true;
+        return kind === "symlink";
+      },
+      isBlockDevice() {
+        return kind === "blockdev";
+      },
+      isCharacterDevice() {
+        return kind === "chardev";
+      },
+      isFIFO() {
+        return kind === "fifo";
+      },
+      isSocket() {
+        return kind === "socket";
       },
     };
   }
@@ -604,22 +773,37 @@
   }
   fs.promises = fsPromises;
 
-  let __evenerPlatformCache = "";
+  let __evenerProcessFacts = null;
+  function __evenerLoadProcessFacts() {
+    const res = __evenerHostCallSync("fs", { op: "cwd" });
+    __evenerProcessFacts = {
+      path: String((res && res.path) || ""),
+      platform: String((res && res.platform) || ""),
+    };
+  }
   const process = {
     env: {},
     get platform() {
-      if (__evenerPlatformCache === "") {
-        const res = __evenerHostCallSync("fs", { op: "cwd" });
-        __evenerPlatformCache = String((res && res.platform) || "");
-      }
-      return __evenerPlatformCache;
+      if (__evenerProcessFacts === null) __evenerLoadProcessFacts();
+      return __evenerProcessFacts.platform;
     },
     cwd() {
-      const res = __evenerHostCallSync("fs", { op: "cwd" });
-      return String((res && res.path) || "");
+      if (__evenerProcessFacts === null) __evenerLoadProcessFacts();
+      return __evenerProcessFacts.path;
     },
   };
 
+  // require() hands out ONE shared module object per built-in (buffer and
+  // node:buffer are the same module), and dynamic import() resolves a
+  // separate cached ESM namespace per module: a null-prototype object
+  // carrying the module's members plus default, registered in the same
+  // registry the snapshot codec tags built-ins against so a bound namespace
+  // survives a cold-worker restore without mutating the require() singletons.
+  // The namespace copies each member's own property descriptor, never reading
+  // a value: a getter member (process.platform) stays a lazy getter instead
+  // of firing — a host call here, during bootstrap load, would deadlock the
+  // init handshake waiting for a reader that only exists inside a cell.
+  const bufferMod = { Buffer: Buffer };
   const __evenerBuiltinModules = {
     fs: fs,
     "node:fs": fs,
@@ -627,11 +811,21 @@
     "node:fs/promises": fsPromises,
     path: path,
     "node:path": path,
-    buffer: { Buffer: Buffer },
-    "node:buffer": { Buffer: Buffer },
+    buffer: bufferMod,
+    "node:buffer": bufferMod,
     process: process,
     "node:process": process,
   };
+  for (const key of Object.keys(__evenerBuiltinModules)) {
+    const mod = __evenerBuiltinModules[key];
+    __evenerBuiltinModules["esm:" + key] = __evenerEsmNamespace(mod);
+  }
+
+  function __evenerEsmNamespace(mod) {
+    const ns = Object.defineProperties(Object.create(null), Object.getOwnPropertyDescriptors(mod));
+    Object.defineProperty(ns, "default", { value: mod, enumerable: true, configurable: true, writable: true });
+    return ns;
+  }
   const require = function require(module) {
     const key = String(module);
     if (Object.prototype.hasOwnProperty.call(__evenerBuiltinModules, key)) {
@@ -662,6 +856,7 @@
 
   globalThis.__evenerResetCellPhase__ = function () {
     __activePhase = "";
+    __evenerProcessFacts = null; // process.cwd()/platform re-fetch per cell
     __timerGen++;
     __activeTimers = Object.create(null);
   };

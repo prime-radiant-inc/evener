@@ -249,6 +249,7 @@ func newDirEntry(relName string, ent fs.DirEntry) DirEntry {
 func (d *DirEntry) setFileInfo(size int64, mode fs.FileMode, modTime time.Time) {
 	d.Size = size
 	d.ModTime = modTime
+	d.Mode = mode
 	d.IsRegular = mode.IsRegular()
 	d.IsExec = mode&0o111 != 0
 }

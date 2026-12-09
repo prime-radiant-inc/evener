@@ -887,24 +887,22 @@ func ExecuteCell(outerTurnCtx context.Context, req CellRequest) CellResult {
 				defer untrack()
 				val, err := req.Host.FSOp(cellCtx, fsReq)
 				if err != nil {
-					// Replies must drain through the reply channel so the main loop
-					// releases the in-flight slot; writing directly here leaks the
-					// outstanding-host-calls budget one fs call at a time.
 					sendReply(frame.ReqID, fsErrorResponse(err))
 					return
 				}
 				payload := okJSONResponse(val)
 				// A reply the frame cap would refuse is lost, which would hang a
 				// blocked __hostCallSync__ until the cell times out; answer EFBIG
-				// instead so the cell fails fast with a usable message. Replies drain
-				// through the reply channel so the main loop releases the in-flight
-				// slot; writing directly would leak the outstanding-host-calls budget.
-				// The envelope adds ~100 bytes on top of the payload; reserve
-				// headroom so a reply that passes here can never die at the writer.
-				if encoded, mErr := json.Marshal(payload); mErr == nil && len(encoded)+1 > codemodewire.MaxFrameBytes-4096 {
+				// instead so the cell fails fast with a usable message. Every
+				// reply drains through the reply channel so the main loop
+				// releases the in-flight slot. The encoded result is sized
+				// directly against the frame cap with headroom for the request
+				// id and envelope, with no second marshal: a reply that passes
+				// here never dies at the writer.
+				if size := len(payload.Result) + len(frame.ReqID) + 256; size > codemodewire.MaxFrameBytes {
 					payload = fsErrorResponse(&FSHostError{
 						Code:    "EFBIG",
-						Message: fmt.Sprintf("EFBIG: fs read result (%d bytes) exceeds the single-response frame cap; read it via the read_file or shell tool instead", len(encoded)),
+						Message: fmt.Sprintf("EFBIG: fs read result (%d bytes) exceeds the single-response frame cap; read it via the read_file or shell tool instead", len(payload.Result)),
 					})
 				}
 				sendReply(frame.ReqID, payload)
@@ -1465,7 +1463,10 @@ func FormatWorkspaceManifest(entries []codemodewire.ManifestEntry, maxChars int)
 }
 
 func okJSONResponse(val any) codemodewire.HostResponsePayload {
-	raw, err := json.Marshal(val)
+	// The cell decodes with JSON.parse, so '<'/'>"/'&' stay raw: escaping each
+	// to a six-byte \u00XX form multiplies markup-heavy results past the frame
+	// cap the raw bytes fit.
+	raw, err := codemodewire.MarshalNoEscapeHTML(val)
 	if err != nil {
 		return codemodewire.HostResponsePayload{
 			OK:    false,

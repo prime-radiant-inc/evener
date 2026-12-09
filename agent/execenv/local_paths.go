@@ -48,7 +48,9 @@ var coreEnvVars = []envvars.Var{
 }
 
 func (e *LocalExecutionEnvironment) resolve(path string) string {
-	p := strings.TrimSpace(path)
+	// A path's literal bytes are preserved: leading/trailing spaces are legal
+	// filename characters, so only the empty path means the working directory.
+	p := path
 	if p == "" {
 		return e.RootDir
 	}
@@ -63,7 +65,7 @@ func (e *LocalExecutionEnvironment) resolve(path string) string {
 // workspace restriction; confined policies retain their workspace and scratch
 // limits.
 func (e *LocalExecutionEnvironment) resolveWrite(path string) (string, error) {
-	p := strings.TrimSpace(path)
+	p := path
 	if p == "" {
 		return "", errors.New("empty path")
 	}

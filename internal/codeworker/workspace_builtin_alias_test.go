@@ -206,6 +206,46 @@ func TestBootstrapSnapshotRestorePreservesBufferSubarrayAliasing(t *testing.T) {
 	}
 }
 
+// TestBootstrapSnapshotRestorePreservesEsmNamespaceDefault pins the fixture
+// registry's cold-restore path: a dynamic import()'s ESM namespace — a
+// distinct object from the require() singleton, carrying the singleton as
+// its default — restores into a fresh worker intact, resolved from the base
+// module without mutating the require() singleton.
+func TestBootstrapSnapshotRestorePreservesEsmNamespaceDefault(t *testing.T) {
+	t.Parallel()
+
+	src := startWorker(t, "test-esm-ns-a", 1)
+	initBuiltinWorker(t, src, nil, nil)
+	done, _ := src.evalSimple(1, `
+		const fspF = await import('fs/promises');
+		return "saved";
+	`)
+	if !done.OK {
+		t.Fatalf("setup cell failed: %s", done.Error)
+	}
+
+	dst := startWorker(t, "test-esm-ns-b", 1)
+	initBuiltinWorker(t, dst, done.WorkspaceSnapshot, nil)
+	after, _ := dst.evalSimple(1, `
+		return [
+			typeof fspF.readFile,
+			fspF.default === fs.promises,
+			fspF !== fs.promises,
+		].join("|");
+	`)
+	if !after.OK {
+		t.Fatalf("cell after restore failed: %s", after.Error)
+	}
+	var got string
+	if err := json.Unmarshal(after.Result, &got); err != nil {
+		t.Fatalf("decode result: %v", err)
+	}
+	want := "function|true|true"
+	if got != want {
+		t.Fatalf("restored esm namespace = %q, want %q\nfailed parts: %s", got, want, strings.Join(mismatchParts(got, want), ", "))
+	}
+}
+
 func TestWorkerDoesNotLeakUnusedBase64Globals(t *testing.T) {
 	t.Parallel()
 	h := startWorker(t, "test-no-b64-globals", 1)

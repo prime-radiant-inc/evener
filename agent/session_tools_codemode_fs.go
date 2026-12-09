@@ -4,10 +4,11 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
-	"runtime"
 	"strings"
 	"syscall"
 
@@ -16,6 +17,7 @@ import (
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/codemode"
 	"primeradiant.com/evener/agent/sandbox"
+	"primeradiant.com/evener/llm"
 )
 
 // codeFSMaxReadBytes caps one fs read's raw size: a host response must fit a
@@ -27,19 +29,29 @@ const (
 	codeFSMaxReaddirNameBytes = 2 << 20
 )
 
+// codeFSDirent is one readdir entry a run_code cell receives: the name, the
+// file type kind bootstrap.js builds its Dirent predicates on, and the
+// POSIX-style mode bits (file type | permissions) a Stats surface reports.
+type codeFSDirent struct {
+	Name string `json:"name"`
+	Kind string `json:"kind"`
+	Mode uint32 `json:"mode"`
+}
+
 // codeFSClass maps each fs op onto the canonical tool class its admission
 // rides on, so sandbox ceilings and tool authorization apply exactly like the
-// file tools. An empty class needs no tool admission (process facts only).
-func codeFSClass(op string) string {
+// file tools. ok is false for an operation the surface does not carry; an ok
+// op with an empty class (process facts) needs no tool admission.
+func codeFSClass(op string) (class string, ok bool) {
 	switch op {
 	case "readFile", "stat", "lstat", "exists", "realpath":
-		return "read_file"
+		return "read_file", true
 	case "readdir":
-		return "list_dir"
+		return "list_dir", true
 	case "cwd":
-		return ""
+		return "", true
 	}
-	return ""
+	return "", false
 }
 
 func fsVerb(op string) string {
@@ -57,13 +69,17 @@ func fsVerb(op string) string {
 }
 
 // fsHostErr maps one environment failure onto Node's errno shape so the cell
-// sees err.code (ENOENT, ENOTDIR, EACCES, ...); sandbox denials become EACCES.
+// sees err.code (ENOENT, ENOTDIR, EACCES, ...); sandbox denials become EACCES
+// and the whole-file read cap becomes EFBIG.
 func fsHostErr(op, path string, err error) error {
 	if err == nil {
 		return nil
 	}
 	if _, denied := sandbox.AsDenied(err); denied {
 		return &codemode.FSHostError{Code: "EACCES", Message: "EACCES: " + err.Error()}
+	}
+	if _, limited := errors.AsType[*execenv.ReadLimitError](err); limited {
+		return &codemode.FSHostError{Code: "EFBIG", Message: "EFBIG: " + err.Error()}
 	}
 	verb := fsVerb(op)
 	switch {
@@ -80,30 +96,143 @@ func fsHostErr(op, path string, err error) error {
 	}
 }
 
-func latin1String(data []byte) string {
-	var b strings.Builder
-	b.Grow(len(data))
-	for _, c := range data {
-		b.WriteRune(rune(c))
+// fsReadTooBig answers the EFBIG refusal every in-cell read past the raw cap
+// shares, pointing at the read_file and shell tools for the oversized bytes.
+func fsReadTooBig(size int64) error {
+	return &codemode.FSHostError{
+		Code:    "EFBIG",
+		Message: fmt.Sprintf("EFBIG: file is %d bytes; in-cell fs reads cap at %d — read it via the read_file or shell tool instead", size, codeFSMaxReadBytes),
 	}
-	return b.String()
+}
+
+// codeFSKind names an entry's file type for the cell's Stats and Dirent
+// predicates. The stat-reported mode is authoritative when the listing filled
+// it; the typed flags cover entries whose listing only classified them.
+func codeFSKind(e execenv.DirEntry) string {
+	if e.Mode != 0 {
+		switch {
+		case e.Mode.IsDir():
+			return "dir"
+		case e.Mode&os.ModeSymlink != 0:
+			return "symlink"
+		case e.Mode&os.ModeNamedPipe != 0:
+			return "fifo"
+		case e.Mode&os.ModeSocket != 0:
+			return "socket"
+		case e.Mode&os.ModeDevice != 0 && e.Mode&os.ModeCharDevice != 0:
+			return "chardev"
+		case e.Mode&os.ModeDevice != 0:
+			return "blockdev"
+		case e.Mode.IsRegular():
+			return "file"
+		}
+		return "other"
+	}
+	switch {
+	case e.IsDir:
+		return "dir"
+	case e.IsSymlink:
+		return "symlink"
+	case e.IsRegular:
+		return "file"
+	}
+	return "other"
+}
+
+// codeFSModeBits assembles the POSIX st_mode Node's Stats.mode carries: the
+// file type bits for kind joined with the permission bits the stat reported.
+func codeFSModeBits(kind string, mode fs.FileMode) uint32 {
+	var typeBits uint32
+	switch kind {
+	case "file":
+		typeBits = 0o100000
+	case "dir":
+		typeBits = 0o40000
+	case "symlink":
+		typeBits = 0o120000
+	case "fifo":
+		typeBits = 0o10000
+	case "socket":
+		typeBits = 0o140000
+	case "chardev":
+		typeBits = 0o20000
+	case "blockdev":
+		typeBits = 0o60000
+	}
+	return typeBits | uint32(mode.Perm())
+}
+
+func codeFSDirentFrom(e execenv.DirEntry) codeFSDirent {
+	kind := codeFSKind(e)
+	return codeFSDirent{
+		Name: e.Name,
+		Kind: kind,
+		Mode: codeFSModeBits(kind, e.Mode),
+	}
+}
+
+// latin1String decodes bytes as Node's latin1/binary — one byte, one code
+// point — into UTF-8 text.
+func latin1String(data []byte) string {
+	out := make([]byte, 0, len(data)*2)
+	for _, c := range data {
+		if c < 0x80 {
+			out = append(out, c)
+		} else {
+			out = append(out, 0xc0|c>>6, 0x80|c&0x3f)
+		}
+	}
+	return string(out)
+}
+
+// asciiString decodes bytes as Node's ascii: every byte masked to its seven
+// low bits.
+func asciiString(data []byte) string {
+	out := make([]byte, len(data))
+	for i, c := range data {
+		out[i] = c & 0x7f
+	}
+	return string(out)
+}
+
+// codeFSEncoding validates the text encoding one readFile asked for, before
+// any filesystem touch. The empty encoding is the Buffer (binary) shape.
+func codeFSEncoding(enc string) (string, error) {
+	norm := strings.ToLower(strings.TrimSpace(enc))
+	switch norm {
+	case "", "utf8", "utf-8", "base64", "hex", "latin1", "binary", "ascii":
+		return norm, nil
+	}
+	return "", &codemode.FSHostError{Code: "EINVAL", Message: "EINVAL: unsupported encoding '" + enc + "' (use utf8, base64, hex, latin1, binary, ascii, or no encoding for a Buffer)"}
 }
 
 // FSOp executes one confined Node fs operation from a run_code cell. Reads
 // answer raw un-numbered content through the session's current execution
 // environment and track on the read-before-write rail exactly like the
 // read_file tool, so an fs read clears edit_file's blind-write warning and
-// vice versa.
+// vice versa. Operations riding on the read_file or list_dir classes run the
+// session's PreToolUse hooks first, honoring deny and stop decisions exactly
+// like the tool call they stand in for.
 func (h *sessionCodeBridgeHost) FSOp(ctx context.Context, req codemodewire.FSCallPayload) (any, error) {
 	s := h.session
 	if s == nil {
 		return nil, &codemode.FSHostError{Code: "EACCES", Message: "EACCES: session unavailable for fs." + req.Op}
 	}
-	class := codeFSClass(req.Op)
-	if req.Op != "cwd" && class == "" {
+	class, known := codeFSClass(req.Op)
+	if req.Op != "cwd" && !known {
 		return nil, &codemode.FSHostError{Code: "EINVAL", Message: "EINVAL: unknown fs operation " + req.Op}
 	}
-	path := strings.TrimSpace(req.Path)
+	// The path's literal bytes are preserved: leading/trailing spaces are
+	// legal filename characters. An empty path names no entry at all: exists
+	// answers false and every other op reports it missing, before hooks or
+	// any filesystem touch.
+	path := req.Path
+	if req.Op != "cwd" && path == "" {
+		if req.Op == "exists" {
+			return map[string]any{"exists": false}, nil
+		}
+		return nil, fsHostErr(req.Op, "", os.ErrNotExist)
+	}
 
 	if err := s.abortIfClosing(ctx); err != nil {
 		return nil, &codemode.FSHostError{Code: "ECANCELED", Message: "ECANCELED: " + err.Error()}
@@ -116,47 +245,77 @@ func (h *sessionCodeBridgeHost) FSOp(ctx context.Context, req codemodewire.FSCal
 	if path != "" {
 		intent += " " + path
 	}
-	s.emitCodeCallActivity(events.CodeCallActivityData{
+	activity := events.CodeCallActivityData{
 		OuterCallID: h.outerCallID,
 		CellID:      h.cellID,
 		Kind:        "tool",
 		Name:        class,
 		Intent:      intent,
 		Status:      "started",
-	})
-
-	val, opErr := s.execFSOp(ctx, req, class, path)
-
-	endStatus := "completed"
-	if opErr != nil {
-		endStatus = "error"
 	}
-	s.emitCodeCallActivity(events.CodeCallActivityData{
-		OuterCallID: h.outerCallID,
-		CellID:      h.cellID,
-		Kind:        "tool",
-		Name:        class,
-		Intent:      intent,
-		Status:      endStatus,
-	})
+	s.emitCodeCallActivity(activity)
+
+	var val any
+	var opErr error
+	if class != "" {
+		path, opErr = h.runFSOpPreToolHooks(ctx, class, req)
+	}
+	if opErr == nil {
+		val, opErr = s.execFSOp(ctx, req, path)
+	}
+
+	activity.Status = "completed"
+	if opErr != nil {
+		activity.Status = "error"
+	}
+	s.emitCodeCallActivity(activity)
 	return val, opErr
+}
+
+// runFSOpPreToolHooks runs the PreToolUse hooks for one fs operation, under
+// the canonical tool class its admission rides on so a hook sees the same
+// input shape a read_file or list_dir tool call produces. A deny or stop
+// decision refuses the operation with EACCES before the filesystem is
+// touched; a hook that rewrites the input can retarget the path.
+func (h *sessionCodeBridgeHost) runFSOpPreToolHooks(ctx context.Context, class string, req codemodewire.FSCallPayload) (string, error) {
+	args, _ := json.Marshal(map[string]any{"path": req.Path})
+	call := llm.ToolCallData{ID: h.outerCallID, Name: class, Arguments: args}
+	early, changed := h.session.runPreToolHooks(ctx, &call, prepareResult{})
+	if early != nil {
+		return "", &codemode.FSHostError{Code: "EACCES", Message: "EACCES: " + early.Output}
+	}
+	if changed {
+		var updated struct {
+			Path string `json:"path"`
+		}
+		if json.Unmarshal(call.Arguments, &updated) == nil && updated.Path != "" {
+			return updated.Path, nil
+		}
+	}
+	return req.Path, nil
 }
 
 // execFSOp performs req's filesystem operation on the session's current
 // environment, tracking reads on the read-before-write guard.
-func (s *Session) execFSOp(ctx context.Context, req codemodewire.FSCallPayload, class, path string) (any, error) {
+func (s *Session) execFSOp(ctx context.Context, req codemodewire.FSCallPayload, path string) (any, error) {
 	env := s.currentEnv()
-	guard := s.fileReadGuard(env)
-	enc := strings.ToLower(strings.TrimSpace(req.Encoding))
 
 	switch req.Op {
 	case "readFile":
-		// Refuse past the response-frame budget before reading a byte.
+		enc, encErr := codeFSEncoding(req.Encoding)
+		if encErr != nil {
+			return nil, encErr
+		}
+		guard := s.fileReadGuard(env)
+		// Refuse a directory from the stat pre-check, and past the read cap,
+		// before reading a byte.
 		if st, ok := env.(execenv.FileStater); ok {
-			if info, err := st.StatPath(path); err == nil && info.Size > codeFSMaxReadBytes {
-				return nil, &codemode.FSHostError{
-					Code:    "EFBIG",
-					Message: fmt.Sprintf("EFBIG: file is %d bytes; in-cell fs reads cap at %d — read it via the read_file or shell tool instead", info.Size, codeFSMaxReadBytes),
+			if info, err := st.StatPath(path); err == nil {
+				if info.IsDir {
+					return nil, fsHostErr(req.Op, path, syscall.EISDIR)
+				}
+				if info.Size > codeFSMaxReadBytes {
+					return nil, fsReadTooBig(info.Size)
 				}
 			}
 		}
@@ -176,39 +335,61 @@ func (s *Session) execFSOp(ctx context.Context, req codemodewire.FSCallPayload, 
 		}
 		// The stat pre-check above can miss a file that grew between stat and
 		// read (or an environment without FileStater); refuse here so a reply
-		// past the frame budget can never be built.
+		// past the read cap can never be built.
 		if len(data) > codeFSMaxReadBytes {
+			return nil, fsReadTooBig(int64(len(data)))
+		}
+		var result map[string]any
+		switch enc {
+		case "":
+			result = map[string]any{"dataB64": base64.StdEncoding.EncodeToString(data)}
+		case "utf8", "utf-8":
+			result = map[string]any{"data": string(data)}
+		case "base64":
+			result = map[string]any{"data": base64.StdEncoding.EncodeToString(data)}
+		case "hex":
+			result = map[string]any{"data": hex.EncodeToString(data)}
+		case "latin1", "binary":
+			result = map[string]any{"data": latin1String(data)}
+		case "ascii":
+			result = map[string]any{"data": asciiString(data)}
+		}
+		// The reply must fit a single host-response frame: JSON string escapes
+		// can expand text well past the raw cap, so the encoded result is
+		// sized before the read is credited anywhere.
+		encoded, mErr := codemodewire.MarshalNoEscapeHTML(result)
+		if mErr != nil {
+			return nil, fsHostErr(req.Op, path, mErr)
+		}
+		if len(encoded) > codemodewire.MaxFrameBytes-4096 {
 			return nil, &codemode.FSHostError{
 				Code:    "EFBIG",
-				Message: fmt.Sprintf("EFBIG: file is %d bytes; in-cell fs reads cap at %d — read it via the read_file or shell tool instead", len(data), codeFSMaxReadBytes),
+				Message: fmt.Sprintf("EFBIG: fs read result encodes to %d bytes, past the %d-byte in-cell reply cap — read it via the read_file or shell tool instead", len(encoded), codemodewire.MaxFrameBytes-4096),
 			}
 		}
 		guard.TrackRead(path)
-		switch enc {
-		case "":
-			return map[string]any{"dataB64": base64.StdEncoding.EncodeToString(data)}, nil
-		case "utf8", "utf-8":
-			return map[string]any{"data": string(data)}, nil
-		case "base64":
-			return map[string]any{"data": base64.StdEncoding.EncodeToString(data)}, nil
-		case "hex":
-			return map[string]any{"data": hex.EncodeToString(data)}, nil
-		case "latin1", "binary", "ascii":
-			return map[string]any{"data": latin1String(data)}, nil
-		}
-		return nil, &codemode.FSHostError{Code: "EINVAL", Message: "EINVAL: unsupported encoding '" + req.Encoding + "' (use utf8, base64, hex, latin1, or no encoding for a Buffer)"}
+		return result, nil
 
 	case "readdir":
 		if cerr := ctx.Err(); cerr != nil {
 			return nil, &codemode.FSHostError{Code: "ECANCELED", Message: "ECANCELED: " + cerr.Error()}
 		}
-		entries, err := env.ListDirectory(path, 1)
+		// The budgeted lister is cancellation-aware and entry-capped, so a
+		// readerless FIFO or a huge directory cannot deadlock or flood the
+		// cell; environments without the budgeted seam fall back to the
+		// plain listing.
+		var entries []execenv.DirEntry
+		var err error
+		if lb, ok := env.(execenv.DirListBudgeter); ok {
+			entries, err = lb.ListDirectoryWithBudget(ctx, path, 1, execenv.NewDirListBudget(0, codeFSMaxReaddirEntries, 0))
+		} else {
+			entries, err = env.ListDirectory(path, 1)
+		}
 		if err != nil {
 			return nil, fsHostErr(req.Op, path, err)
 		}
-		// Bound the listing before allocating per-entry maps: a huge directory
-		// fails fast with a pointer at the alternatives instead of
-		// materializing every entry first and failing at the frame cap.
+		// Bound the listing before serializing entries: a fallback listing
+		// without the budget fails fast with a pointer at the alternatives.
 		if len(entries) > codeFSMaxReaddirEntries {
 			return nil, &codemode.FSHostError{
 				Code:    "EFBIG",
@@ -225,14 +406,9 @@ func (s *Session) execFSOp(ctx context.Context, req codemodewire.FSCallPayload, 
 				Message: fmt.Sprintf("EFBIG: directory entry names total %d bytes; in-cell fs.readdir caps at %d — page through the list_dir or shell tool instead", nameBytes, codeFSMaxReaddirNameBytes),
 			}
 		}
-		out := make([]map[string]any, 0, len(entries))
+		out := make([]codeFSDirent, 0, len(entries))
 		for _, e := range entries {
-			out = append(out, map[string]any{
-				"name":      e.Name,
-				"isDir":     e.IsDir,
-				"isSymlink": e.IsSymlink,
-				"isRegular": e.IsRegular,
-			})
+			out = append(out, codeFSDirentFrom(e))
 		}
 		return map[string]any{"entries": out}, nil
 
@@ -251,8 +427,11 @@ func (s *Session) execFSOp(ctx context.Context, req codemodewire.FSCallPayload, 
 		if err != nil {
 			return nil, fsHostErr(req.Op, path, err)
 		}
+		kind := codeFSKind(info)
 		return map[string]any{
 			"size":      float64(info.Size),
+			"mode":      float64(codeFSModeBits(kind, info.Mode)),
+			"kind":      kind,
 			"isDir":     info.IsDir,
 			"isSymlink": info.IsSymlink,
 			"isRegular": info.IsRegular,
@@ -261,12 +440,7 @@ func (s *Session) execFSOp(ctx context.Context, req codemodewire.FSCallPayload, 
 		}, nil
 
 	case "exists":
-		if st, ok := env.(execenv.FileStater); ok {
-			if _, err := st.StatPath(path); err == nil {
-				return map[string]any{"exists": true}, nil
-			}
-		}
-		return map[string]any{"exists": false}, nil
+		return map[string]any{"exists": env.FileExists(path)}, nil
 
 	case "realpath":
 		st, ok := env.(execenv.FileStater)
@@ -280,7 +454,9 @@ func (s *Session) execFSOp(ctx context.Context, req codemodewire.FSCallPayload, 
 		return map[string]any{"path": rp}, nil
 
 	case "cwd":
-		return map[string]any{"path": env.WorkingDirectory(), "platform": runtime.GOOS}, nil
+		return map[string]any{"path": env.WorkingDirectory(), "platform": env.Platform()}, nil
+
+	default:
+		return nil, &codemode.FSHostError{Code: "EINVAL", Message: "EINVAL: unknown fs operation " + req.Op}
 	}
-	return nil, &codemode.FSHostError{Code: "EINVAL", Message: "EINVAL: unknown fs operation " + req.Op}
 }

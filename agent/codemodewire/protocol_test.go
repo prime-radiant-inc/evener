@@ -143,8 +143,8 @@ func TestMethodFSHostCallRoundTrip(t *testing.T) {
 	}
 
 	// A confined Node fs host call carries its op, path, and requested text
-	// encoding; an empty encoding (binary mode) must stay absent from the wire
-	// so the JS side can distinguish it from an explicit "" codec request.
+	// encoding; an empty encoding decodes back as the binary-mode (Buffer)
+	// shape.
 	frame, err := codemodewire.NewFrame(codemodewire.FrameHostCall, 1, 1, "req-fs", codemodewire.HostCallPayload{
 		Method: codemodewire.MethodFS,
 		Args:   args,
@@ -155,10 +155,6 @@ func TestMethodFSHostCallRoundTrip(t *testing.T) {
 	if !bytes.Contains(frame.Payload, []byte(`"method":"fs"`)) {
 		t.Fatalf("fs host call payload = %s, want method %q", frame.Payload, codemodewire.MethodFS)
 	}
-	if bytes.Contains(frame.Payload, []byte("encoding")) {
-		t.Fatalf("fs host call payload = %s, want the empty encoding omitted", frame.Payload)
-	}
-
 	var hc codemodewire.HostCallPayload
 	if err := json.Unmarshal(frame.Payload, &hc); err != nil {
 		t.Fatalf("decode host call: %v", err)

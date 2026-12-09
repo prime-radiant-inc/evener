@@ -8,7 +8,6 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"slices"
 )
 
 // This file holds the platform-independent helpers that only the Unix
@@ -49,8 +48,17 @@ var errSymlinkComponent = errors.New("sandbox: refused non-traversable path comp
 
 // isGrantedRoot reports whether abs is exactly one of the policy's granted roots
 // (file-tool read or write roots), whose parent may lie outside the policy.
+// A root spelled through a symlinked ancestor names the same granted root, so
+// containment is judged with the same ancestor tolerance the read and write
+// paths use: statSync(".")+friends must recognize the root itself, not just
+// files beneath it.
 func (s *sandboxFS) isGrantedRoot(abs string) bool {
-	return slices.Contains(s.policy.FileTool.ReadRoots, abs) || slices.Contains(s.policy.FileTool.WriteRoots, abs)
+	for _, roots := range [][]string{s.policy.FileTool.ReadRoots, s.policy.FileTool.WriteRoots} {
+		if _, rel, ok := containingRoot(roots, abs); ok && rel == "." {
+			return true
+		}
+	}
+	return false
 }
 
 // tempName returns an unpredictable temp basename for the atomic write. The

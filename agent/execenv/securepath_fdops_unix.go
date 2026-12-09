@@ -751,7 +751,10 @@ func (s *sandboxFS) exists(tool, abs string) bool {
 	if err := unix.Fstatat(fd, leaf, &st, unix.AT_SYMLINK_NOFOLLOW); err != nil {
 		return false
 	}
-	return st.Mode&unix.S_IFMT != unix.S_IFLNK
+	if st.Mode&unix.S_IFMT == unix.S_IFLNK {
+		return false
+	}
+	return s.recheckMaskedLeaf(tool, abs, fd, leaf) == nil
 }
 
 // stat reports the entry at abs without following the final symlink, using
@@ -768,7 +771,7 @@ func (s *sandboxFS) stat(tool, abs string, follow bool) (DirEntry, error) {
 	// workspace root), so the root itself is judged by opening it directly
 	// and fstat-ing the fd — the same shape exists() uses.
 	if s.isGrantedRoot(abs) || abs == "/" {
-		return statOpenedFd(tool, s, abs)
+		return s.statOpenedFd(tool, abs)
 	}
 	parent := filepath.Dir(abs)
 	leaf := filepath.Base(abs)
@@ -777,9 +780,12 @@ func (s *sandboxFS) stat(tool, abs string, follow bool) (DirEntry, error) {
 		return DirEntry{}, err
 	}
 	defer func() { _ = unix.Close(fd) }()
-	size, mode, modTime, serr := fstatatEntryInfo(fd, leaf)
+	size, mode, modTime, serr := secureEntryInfo(fd, leaf)
 	if serr != nil {
 		return DirEntry{}, serr
+	}
+	if rerr := s.recheckMaskedLeaf(tool, abs, fd, leaf); rerr != nil {
+		return DirEntry{}, rerr
 	}
 	if follow && mode&os.ModeSymlink != 0 {
 		return DirEntry{}, s.deny(tool, abs, denyReasonSymlink)
@@ -789,7 +795,7 @@ func (s *sandboxFS) stat(tool, abs string, follow bool) (DirEntry, error) {
 
 // statOpenedFd stats abs by opening it directly and fstat-ing the fd, for
 // targets whose parent is not resolvable under the policy (granted roots).
-func statOpenedFd(tool string, s *sandboxFS, abs string) (DirEntry, error) {
+func (s *sandboxFS) statOpenedFd(tool, abs string) (DirEntry, error) {
 	fd, err := s.openRead(tool, abs, unix.O_RDONLY|unix.O_DIRECTORY)
 	if err != nil {
 		return DirEntry{}, err
@@ -800,6 +806,28 @@ func statOpenedFd(tool string, s *sandboxFS, abs string) (DirEntry, error) {
 		return DirEntry{}, ferr
 	}
 	return dirEntryFromStat(filepath.Base(abs), st.Size, statFileMode(st.Mode), time.Unix(st.Mtim.Unix())), nil
+}
+
+// recheckMaskedLeaf re-runs the masked denylist against the leaf itself,
+// through an fd: on a case- or normalization-insensitive filesystem the
+// pre-open textual check judged the REQUESTED spelling, which can differ from
+// the stored spelling enough to miss a mask (canonicalRecheckRequired). The
+// leaf is opened no-follow beneath the admitted parent fd — on darwin with
+// O_SYMLINK|O_EVTONLY so even a symlink leaf opens as itself, without read
+// permission — and its kernel-canonical path is judged like every other
+// admitted descriptor. Platforms whose textual check is authoritative skip
+// the recheck; a leaf that cannot be opened fails the stat with the open
+// error rather than reporting metadata the policy cannot verify.
+func (s *sandboxFS) recheckMaskedLeaf(tool, abs string, parentFd int, leaf string) error {
+	if !canonicalRecheckRequired {
+		return nil
+	}
+	leafFd, err := secureOpenat(parentFd, leaf, unix.O_RDONLY|secureStatLeafFlags, 0)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = unix.Close(leafFd) }()
+	return s.recheckMaskedFd(tool, abs, leafFd)
 }
 
 // listDir returns the entries beneath abs, recursing up to depth levels, using
