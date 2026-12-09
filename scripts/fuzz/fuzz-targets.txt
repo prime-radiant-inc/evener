@@ -57,6 +57,7 @@ native:agent:./internal/delegatestore:FuzzDelegateEventEnvelope
 native:agent:./internal/delegatestore:FuzzStoreReplay
 native:agent:./internal/delegatestore:FuzzReadEvents
 native:agent:./codemodewire:FuzzFrameCodecRoundTrip
+native:agent:./internal/codemode:FuzzWorkspaceStoreDecode
 native:agent:.:FuzzDelegateControllerTransitions
 native:agent:.:FuzzDelegateConversationTransitions
 native:agent:.:FuzzDelegateRestartEquivalence

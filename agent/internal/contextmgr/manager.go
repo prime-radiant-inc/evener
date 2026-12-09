@@ -43,6 +43,13 @@ type CompactionMeta struct {
 	// whose transcript could not be created has a session id but no kept
 	// transcript.
 	TranscriptKept bool
+
+	// CodeWorkspaceGenID is the latest committed code_workspace generation ID
+	// active at compaction time, when the session has persistent code workspace state.
+	CodeWorkspaceGenID string
+	// CodeWorkspaceManifest is the compact L2 variable manifest for the active
+	// code workspace generation.
+	CodeWorkspaceManifest string
 }
 
 // compactionPointer is the line a compaction artifact opens with to say that
