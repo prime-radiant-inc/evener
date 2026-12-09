@@ -420,25 +420,20 @@ func fill(ctx context.Context, params appwire.ThreadTurnsListParams, page appwir
 		// Retained source cursors can expire while a sparse page is filled.
 		// Page by position and fence the returned source history instead.
 		cursor := contentCursor{Selection: selection.Key(), Ref: strings.TrimSpace(params.Ref), ThreadID: strings.TrimSpace(params.ThreadID), Snapshot: *result.Snapshot, BootGeneration: result.BootGeneration, Epoch: result.Epoch, Before: selected[0].Position}
-		raw, err := json.Marshal(cursor)
+		result.NextCursor, err = appitempaging.EncodeCursorEnvelope(cursorPrefix, cursor)
 		if err != nil {
 			return appwire.ThreadTurnsListResponse{}, err
 		}
-		result.NextCursor = cursorPrefix + base64.RawURLEncoding.EncodeToString(raw)
 	}
 	return result, nil
 }
 
 func decodeCursor(encoded string, selection appwire.ThreadContentSelection) (contentCursor, error) {
 	var cursor contentCursor
-	if len(encoded) > 1<<20 {
-		return cursor, appwire.TranscriptItemCursorStale()
+	if err := appitempaging.DecodeCursorEnvelope(cursorPrefix, encoded, &cursor); err != nil {
+		return contentCursor{}, err
 	}
-	raw, err := base64.RawURLEncoding.DecodeString(strings.TrimPrefix(encoded, cursorPrefix))
-	if err != nil {
-		return cursor, appwire.TranscriptItemCursorStale()
-	}
-	if err = json.Unmarshal(raw, &cursor); err != nil || cursor.Selection == "" || cursor.Selection != selection.Key() || cursor.Snapshot.Incarnation == "" {
+	if cursor.Selection == "" || cursor.Selection != selection.Key() || cursor.Snapshot.Incarnation == "" {
 		return contentCursor{}, appwire.TranscriptItemCursorStale()
 	}
 	return cursor, nil
