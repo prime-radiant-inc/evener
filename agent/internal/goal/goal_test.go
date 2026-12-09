@@ -228,3 +228,64 @@ func TestPersistSnapshotRestoreRoundTrip(t *testing.T) {
 		t.Fatalf("restored goal: objective changed to %q", snap.Objective)
 	}
 }
+
+func TestResetNoProgressStreak(t *testing.T) {
+	t.Parallel()
+	t0 := clock()
+	t1 := t0.Add(time.Minute)
+	t2 := t1.Add(time.Minute)
+
+	// Empty store is a no-op.
+	empty := NewStore()
+	if snap, changed := empty.ResetNoProgressStreak(t1); changed || snap != (Snapshot{}) {
+		t.Fatalf("empty ResetNoProgressStreak = (%+v, %v), want zero/false", snap, changed)
+	}
+
+	// Active goal with zero streak is a no-op and keeps UpdatedAt unchanged.
+	s := NewStore()
+	s.Set("obj", t0)
+	if _, changed := s.ResetNoProgressStreak(t1); changed {
+		t.Fatal("ResetNoProgressStreak on zero streak must return changed=false")
+	}
+	_, _, _, _, _, _, _, updated, _ := s.PersistSnapshot()
+	if !updated.Equal(t0) {
+		t.Fatalf("UpdatedAt after no-op reset = %v, want %v", updated, t0)
+	}
+
+	// Active never-progressed goal with nonzero streak clears streak while
+	// preserving Iterations and madeProgressOnce.
+	s.RecordContinuation(false, t0)
+	s.RecordContinuation(false, t0)
+	snap, changed := s.ResetNoProgressStreak(t1)
+	if !changed {
+		t.Fatal("ResetNoProgressStreak on nonzero streak must return changed=true")
+	}
+	if snap.NoProgressStreak != 0 || snap.Iterations != 2 || snap.Status != StatusActive {
+		t.Fatalf("after reset: %+v, want active Iterations=2 NoProgressStreak=0", snap)
+	}
+	_, _, _, iters, streak, madeProg, _, updated, _ := s.PersistSnapshot()
+	if iters != 2 || streak != 0 || madeProg || !updated.Equal(t1) {
+		t.Fatalf("persisted after reset = (iters=%d streak=%d madeProg=%v updated=%v), want (2, 0, false, %v)", iters, streak, madeProg, updated, t1)
+	}
+
+	// Active goal with prior progress keeps madeProgressOnce=true and Iterations.
+	s.RecordContinuation(true, t1)
+	s.RecordContinuation(false, t1)
+	s.RecordContinuation(false, t1)
+	snap, changed = s.ResetNoProgressStreak(t2)
+	if !changed || snap.NoProgressStreak != 0 || snap.Iterations != 5 {
+		t.Fatalf("after second reset: (%+v, %v), want changed=true Iterations=5 NoProgressStreak=0", snap, changed)
+	}
+	_, _, _, _, _, madeProg, _, _, _ = s.PersistSnapshot()
+	if !madeProg {
+		t.Fatal("ResetNoProgressStreak must preserve madeProgressOnce=true")
+	}
+
+	// Terminal goal is a no-op even if it ended with a nonzero streak.
+	for range NoProgressLimit {
+		s.RecordContinuation(false, t2)
+	}
+	if _, changed := s.ResetNoProgressStreak(t2.Add(time.Minute)); changed {
+		t.Fatal("ResetNoProgressStreak on blocked goal must return changed=false")
+	}
+}

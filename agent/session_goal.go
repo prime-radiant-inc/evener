@@ -372,6 +372,22 @@ func (s *Session) armGoalContinuation(progressed, wasContinuation bool) (string,
 	return goal.Render(snap.Objective), true
 }
 
+// recordExternalGoalProgress clears an active goal's accumulated
+// NoProgressStreak when a non-continuation turn (such as EntryNotification or
+// EntryUserInput) finishes with a mutating tool call, without incrementing
+// Iterations or changing madeProgressOnce.
+func (s *Session) recordExternalGoalProgress() {
+	s.goalUpdateMu.Lock()
+	resetSnap, changed := s.getOrCreateGoalStore().ResetNoProgressStreak(s.sclock().Now())
+	if changed {
+		s.emitGoalUpdated(resetSnap)
+	}
+	s.goalUpdateMu.Unlock()
+	if changed {
+		s.maybeAutoSave()
+	}
+}
+
 // holdGoalForQuietYield parks an active goal for the idle settle when a turn
 // that skipped the goal gate (such as an EntryNotification turn) ended via an
 // explicit quiet yield while wake-pending dependents exist and both serve-loop

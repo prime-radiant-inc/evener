@@ -913,6 +913,12 @@ func (s *Session) processInputKindWithProvenance(ctx context.Context, input stri
 		if popRefusal != nil {
 			return strings.Join(outputs, "\n"), s.refuseTurnOnUnhealthyTranscript(processCtx)
 		}
+		// Real mutating progress during an EntryNotification or EntryUserInput
+		// turn resets an active goal's accumulated NoProgressStreak without
+		// bumping Iterations (non-mutating turns leave the streak untouched).
+		if ranKind != EntryContinuation && progressed {
+			s.recordExternalGoalProgress()
+		}
 		// User steering the turn that just ran left behind -- a queue
 		// drained as steering after its last model call was in flight --
 		// has no turn of its own, and the input is not over until it has

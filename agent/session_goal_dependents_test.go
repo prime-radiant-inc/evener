@@ -930,3 +930,94 @@ func TestGoalHoldInterleavedNotificationNormalReplyRearmsAfterQuietYield(t *test
 		t.Fatalf("kicks = %d, want 1 (prior quiet-yield hold must not leak past a normal notification reply)", *kicks)
 	}
 }
+
+// TestGoalExternalProgressResetsNoProgressStreak pins that real mutating work
+// performed inside a non-continuation turn (EntryNotification or
+// EntryUserInput) resets an active goal's accumulated NoProgressStreak and
+// persists the reset without advancing Iterations, while non-mutating
+// notifications leave the streak untouched.
+func TestGoalExternalProgressResetsNoProgressStreak(t *testing.T) {
+	t.Parallel()
+	const quietArgs = `{"message":"waiting on next verification run","next":"log_quietly_and_end_turn"}`
+
+	tests := []struct {
+		name       string
+		kind       EntryKind
+		input      string
+		mutate     bool
+		wantStreak int
+	}{
+		{
+			name:       "mutating notification resets streak without bumping iterations",
+			kind:       EntryNotification,
+			mutate:     true,
+			wantStreak: 0,
+		},
+		{
+			name:       "non-mutating notification preserves streak",
+			kind:       EntryNotification,
+			mutate:     false,
+			wantStreak: goal.NoProgressLimit - 1,
+		},
+		{
+			name:       "mutating user input resets streak without bumping iterations",
+			kind:       EntryUserInput,
+			input:      "apply the fix and wait",
+			mutate:     true,
+			wantStreak: 0,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			stateDir := t.TempDir()
+			var steps []func(llm.Request) llm.Response
+			if tc.mutate {
+				steps = append(steps, func(llm.Request) llm.Response {
+					return agenttest.ToolCallResponse(writeFileCall("w1", "fix.txt", "patched"))
+				})
+			}
+			steps = append(steps, func(llm.Request) llm.Response {
+				return quietYieldResponse("q1", quietArgs)
+			})
+			sess := newSession(t, withDir(t.TempDir()), withStateDir(stateDir), withSteps(steps...))
+			wireKickAndNotify(sess)
+			seedRunningBackgroundJob(t, sess, "job_verify")
+
+			store := sess.getOrCreateGoalStore()
+			now := time.Now()
+			store.Set("fix failing UI checks", now)
+			store.RecordContinuation(true, now)
+			for range goal.NoProgressLimit - 1 {
+				store.RecordContinuation(false, now)
+			}
+			wantIters := 1 + (goal.NoProgressLimit - 1)
+			if before := goalSnapshot(t, sess); before.Iterations != wantIters || before.NoProgressStreak != goal.NoProgressLimit-1 {
+				t.Fatalf("precondition snapshot = %+v, want Iterations=%d NoProgressStreak=%d", before, wantIters, goal.NoProgressLimit-1)
+			}
+
+			if tc.kind == EntryNotification {
+				sess.enqueueJobNotification(watchNotification("job_prev", "output_match: done"))
+			}
+
+			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second) // TRIPWIRE: scripted in-process adapter, no real I/O.
+			defer cancel()
+			if _, err := sess.ProcessInputKind(ctx, tc.input, nil, tc.kind); err != nil {
+				t.Fatalf("ProcessInputKind: %v", err)
+			}
+
+			snap := goalSnapshot(t, sess)
+			if snap.Status != goal.StatusActive || snap.Iterations != wantIters || snap.NoProgressStreak != tc.wantStreak {
+				t.Fatalf("snapshot = %+v, want active Iterations=%d NoProgressStreak=%d", snap, wantIters, tc.wantStreak)
+			}
+			meta, err := schema.LoadSessionMeta(stateDir, sess.ID())
+			if err != nil {
+				t.Fatalf("LoadSessionMeta: %v", err)
+			}
+			if meta.Goal == nil || meta.Goal.NoProgressStreak != tc.wantStreak || meta.Goal.Iterations != wantIters {
+				t.Fatalf("persisted goal = %+v, want Iterations=%d NoProgressStreak=%d", meta.Goal, wantIters, tc.wantStreak)
+			}
+		})
+	}
+}
