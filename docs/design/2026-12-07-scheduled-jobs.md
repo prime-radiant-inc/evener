@@ -370,15 +370,20 @@ sets it. A job that omits `sandbox` inherits the user's `launch.toml` layers ins
 stripping a workspace-write floor.
 
 **A turn in an existing session** goes through `sessionOperations.Start` with
-`SessionOperationRequest{Start: &TurnStartParams{Ref, ExpectedInstanceID, ClientMutationID, Input}}`
+`TurnStartParams{Ref, ExpectedInstanceID, ClientMutationID, Input, RequireIdle: true}`
 (`cmd/evener-hub/session_input.go:11`), the same call `createHubDelegate` uses
 (`agent/session_tools_hub.go:832-836`) and the repair turn uses (§10). It returns
 `TurnStartResponse{Turn{ID, Status}}`, so the run records a `turn_id` and can be polled and bounded.
-It cold-resumes a closed, retiring, or archived target without unarchiving it, and a resume never
-carries input: the cold path restores state first (a pending question included), busy is re-checked
-against the restored session, and the prompt is delivered only when it is idle (§8). A target
-carrying a resume fence (the user pressed Force-Stop) is refused as a launch rejection, local and
-remote alike: the fence is the user's, and a scheduled, repair, or manual run never clears it.
+`RequireIdle: true` moves the busy and fence invariants onto the owning hub and daemon atomically,
+local and remote alike: the owning hub cold-resumes a closed, retiring, or archived target without
+unarchiving it via automatic resume (never clearing a Force-Stop or disconnected-ACP explicit-resume
+fence), and the target daemon atomically rejects the turn with typed `ErrorTargetBusy` if any active
+turn, draining interrupt, pending ask, awaiting answer, escalation, ACP permission, resting queue, or
+parked steering/whiteboard mutation exists — preserving `QueueHeld` and `SteeringHeld`. A target
+carrying a resume fence (Force-Stop or disconnected ACP harness) is refused as a launch rejection,
+local and remote alike: the fence is the user's, and a scheduled, repair, or manual run never clears
+it. Permanent `max_turns` budget exhaustion stamps typed `ErrorBudgetExhausted` and records one
+failed run rather than retrying until `grace`.
 
 Polling is by session id and turn id, never by ref alone: `thread/clear` keeps the workspace ref and
 replaces the session (`docs/product/session-input.md:35-45`), so a poll that follows the ref into the
@@ -492,23 +497,28 @@ so fail-five → repair → resume cannot loop.
   resolve whether a turn landed (a lost start response may have started one); a found turn is
   interrupted and recorded like a `running` run. They cancel without an interrupt only once the
   lookup proves no turn landed, and a transient lookup error fails the delete for a retry rather
-  than succeeding over a live turn. The target ref persists on the run at the delete barrier, so
-  cleanup — after a failed delete, or in a pass that slips in before the cancel — still finds the
-  turn once the definition is gone. A sticky run's session is the user's own,
-  so delete interrupts the user's turn when they are talking to it, and the page says so first.
+  than succeeding over a live turn. The target ref persists on `active_run` before `StartTurn` and
+  at the delete barrier, so cleanup — after a failed delete, a retry, or a pass that slips in before
+  the cancel — still finds the turn once the definition is gone; retrying `delete` after the file is
+  removed retries cancelling the remaining `active_run`. A sticky run's session is shared with the
+  user, so delete confirms before interrupting the job's recorded active turn (and never interrupts a
+  different user turn).
 - The store mutex is not held across a spawn or a turn RPC. `SpawnTimeout` is 30 seconds
   (`cmd/evener-hub/config.go:214-216`), so holding it across a create would stall `list` and
   `set_enabled` for that long; the tick writes the claim, releases, dispatches, and writes again.
 
 ### 11.1 Schedules page
 
-A hub route that reads and controls; it does not edit definitions. Creating and editing a job stays
-with the Manager tool and the TOML file, so there is one validator and one grammar.
+A hub route at `/schedules` (also reachable from the command palette) that reads and controls; it
+does not edit definitions. Creating and editing a job stays with the Manager tool and the TOML
+file, so there is one validator and one grammar.
 
-- A table of jobs: name, id, cron in the job's zone, next fire, target mode, last run status and time,
-  fail streak, paused reason. The next fire is the first unhandled occurrence, not the first future
-  one: a due slot inside `grace` shows as due, and the page polls until the slot is handled or
-  `grace` passes.
+- A list of jobs: name, id, cron in the job's zone, next fire, target mode (linking active, sticky,
+  and explicit session refs directly to `/s/<ref>`), cwd, model/effort, prompt, last run status and
+  time, fail streak, paused reason. The next fire is the first unhandled occurrence, not the first
+  future one: a due slot inside `grace` shows as due, and the page refreshes immediately on
+  `evener/hub/schedule/updated` broadcasts (with a fallback poll while a run is live or a slot is
+  due).
 - A row expands to run history from `runs`: slot, status, reason, duration, and a link to the run's
   session.
 - Per row: run now, enable/disable, delete.
@@ -516,15 +526,16 @@ with the Manager tool and the TOML file, so there is one validator and one gramm
 - Rail badges and an Overview section wait for phase 2: they need a per-user `seen` marker, and the
   page already answers "did it run".
 
-Five AppWire methods serve it, beside the other hub endpoints:
+Five AppWire methods and one hub notification serve it, beside the other hub endpoints:
 
-| Method | Returns |
+| Method / Notification | Behavior |
 | --- | --- |
-| `evener/hub/schedule/list` | Jobs with definition, derived next fire, last run, and load warnings |
+| `evener/hub/schedule/list` | Jobs with definition, derived next fire, last run, load warnings, and warnings for any orphaned uncancelled `active_run` |
 | `evener/hub/schedule/runs` | One job's run records, paged; a `state.json` no reader can decode answers `CodeUnavailable`, not an empty page |
 | `evener/hub/schedule/set_enabled` | Writes `enabled` in the TOML, clears a streak pause when enabling, and confirms Disable only once the job can no longer dispatch |
-| `evener/hub/schedule/run_now` | Starts a manual run; refuses with `active_run` while a live run is active, and returns `target_busy` when the target is mid-turn |
-| `evener/hub/schedule/delete` | Removes the file and cancels a live run |
+| `evener/hub/schedule/run_now` | Starts a manual run; refuses with `active_run` while `active_run` is set, and `target_busy` when the target is busy |
+| `evener/hub/schedule/delete` | Removes the file and cancels a live run (retrying cancellation if the file was already removed while `active_run` remains) |
+| `evener/hub/schedule/updated` | Hub broadcast after definition or run-state mutations so open `/schedules` views refresh immediately |
 
 `set_enabled` is the page's only definition write, and it rewrites one key, so it cannot clobber a
 concurrent edit to the rest of the file the way a whole-job `update` could.
@@ -641,8 +652,8 @@ One live run at a time, plus terminal records.
 
 | State | Entered when | Leaves to |
 | --- | --- | --- |
-| `claimed` | Run record and `last_slot` written, fsynced | `pending`, `running`, `failed`, `cancelled`, `interrupted` |
-| `pending` | The target was busy: a running turn, a pending question, an awaiting answer, a live escalation, a parked queue, steer, or whiteboard note | `running`, `missed`, `cancelled`, `interrupted` |
+| `claimed` | Run record and `last_slot` written, fsynced | `pending`, `running`, `failed`, `missed`, `cancelled`, `interrupted` |
+| `pending` | The target was busy: a running turn, a pending question, an awaiting answer, a live escalation, an ACP permission, a parked queue, steer, or whiteboard note | `running`, `missed`, `cancelled`, `interrupted` |
 | `running` | The turn was accepted | `succeeded`, `failed`, `cancelled`, `interrupted` |
 | `succeeded` | Turn ended cleanly | — |
 | `failed` | Turn ended in error, or the explicit target was missing | — |
