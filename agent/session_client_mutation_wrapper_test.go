@@ -134,10 +134,40 @@ func TestHeadlessClientMutationNoteReplayHealsSkippedPersist(t *testing.T) {
 	}
 }
 
-// TestHeadlessClientMutationURLRemoveReplayHealsSkippedPersist pins the same
-// crash-window recovery for urls/remove: the replay re-runs the removal, and
-// an entry already absent — the removal's goal state — satisfies it.
-func TestHeadlessClientMutationURLRemoveReplayHealsSkippedPersist(t *testing.T) {
+// TestHeadlessClientMutationNoteReplayKeepsNewerNote pins the replay heal's
+// authority: a stale retry of an older note mutation after a newer one
+// committed must not revert the newer note. The heal restores the journal's
+// committed note — the latest — never the older record's own answer.
+func TestHeadlessClientMutationNoteReplayKeepsNewerNote(t *testing.T) {
+	t.Parallel()
+	var persisted schema.SessionMeta
+	store, _ := newHeadlessStoreForTest(t, HeadlessClientMutationConfig{
+		NoSteering: true,
+		UpdateMeta: func(mutate func(*schema.SessionMeta)) error {
+			mutate(&persisted)
+			return nil
+		},
+	})
+	if _, err := store.SetHumanNote("older", "first note"); err != nil {
+		t.Fatalf("older SetHumanNote: %v", err)
+	}
+	if _, err := store.SetHumanNote("newer", "second note"); err != nil {
+		t.Fatalf("newer SetHumanNote: %v", err)
+	}
+
+	if _, err := store.SetHumanNote("older", "first note"); err != nil {
+		t.Fatalf("stale replay: %v", err)
+	}
+	if persisted.HumanNote != "second note" {
+		t.Fatalf("persisted human note after stale replay = %q, want the newer committed note kept", persisted.HumanNote)
+	}
+}
+
+// TestHeadlessClientMutationURLRemoveReplayKeepsReAddedEntry pins that a
+// replayed urls/remove never re-runs its persisted effect: the journal holds
+// no URL-list authority to distinguish a crash window from a later re-add of
+// the same entry, so a blind re-run would destroy the re-added work.
+func TestHeadlessClientMutationURLRemoveReplayKeepsReAddedEntry(t *testing.T) {
 	t.Parallel()
 	var persisted schema.SessionMeta
 	store, _ := newHeadlessStoreForTest(t, HeadlessClientMutationConfig{
@@ -148,19 +178,18 @@ func TestHeadlessClientMutationURLRemoveReplayHealsSkippedPersist(t *testing.T) 
 		},
 	})
 	persisted.SessionURLs = []schema.SessionURL{{ID: "u1", URL: "https://example.test/a"}}
-	if _, err := store.RemoveSessionURL("urls-window", "u1"); err != nil {
+	if _, err := store.RemoveSessionURL("urls-stale", "u1"); err != nil {
 		t.Fatalf("first RemoveSessionURL: %v", err)
 	}
-	// Simulate the crash window: the journaled removal stands, but the
-	// persisted list still carries the entry.
+	// The entry is back: a later add re-created what the removal took.
 	persisted.SessionURLs = []schema.SessionURL{{ID: "u1", URL: "https://example.test/a"}}
 
-	removed, err := store.RemoveSessionURL("urls-window", "u1")
+	removed, err := store.RemoveSessionURL("urls-stale", "u1")
 	if err != nil || !removed {
-		t.Fatalf("replayed RemoveSessionURL = %t, %v, want the replayed removal", removed, err)
+		t.Fatalf("replayed RemoveSessionURL = %t, %v, want the replayed removal receipt", removed, err)
 	}
-	if len(persisted.SessionURLs) != 0 {
-		t.Fatalf("persisted urls after replay = %+v, want the replay to heal the skipped removal", persisted.SessionURLs)
+	if len(persisted.SessionURLs) != 1 || persisted.SessionURLs[0].ID != "u1" {
+		t.Fatalf("persisted urls after replay = %+v, want the re-added entry kept", persisted.SessionURLs)
 	}
 }
 

@@ -73,6 +73,42 @@ func TestACPFaultFallbackKeepsNativeReceipts(t *testing.T) {
 	}
 }
 
+// TestACPUnreadableMetaRefusesHeadlessMutation pins the seam's honesty: when
+// the session meta cannot be read, the headless verbs refuse with a typed
+// failure and leave the mutation retryable, instead of journaling a success
+// the metadata does not hold.
+func TestACPUnreadableMetaRefusesHeadlessMutation(t *testing.T) {
+	stateDir, cwd := t.TempDir(), t.TempDir()
+	id := identifier.MustNewSessionID()
+	store, err := acpbridge.Open(stateDir, id, "fixture", cwd)
+	if err != nil {
+		t.Fatalf("open ACP journal: %v", err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+	metaPath := schema.SessionMetaPath(stateDir, id)
+	if err := os.MkdirAll(filepath.Dir(metaPath), 0o755); err != nil {
+		t.Fatalf("create the meta directory: %v", err)
+	}
+	if err := os.WriteFile(metaPath, []byte("{undecodable"), 0o644); err != nil {
+		t.Fatalf("corrupt the session meta: %v", err)
+	}
+
+	headless, err := agent.NewHeadlessClientMutationStore(stateDir, id, agent.HeadlessClientMutationConfig{
+		NoSteering: true,
+		UpdateMeta: store.UpdateMeta,
+	})
+	if err != nil {
+		t.Fatalf("open the headless store: %v", err)
+	}
+	if _, err := headless.SetHumanNote("unreadable-meta", "note"); err == nil {
+		t.Fatalf("notes/human/set against unreadable meta = success, want a typed failure")
+	}
+	receipts, err := agent.ReadPersistedClientMutationStatus(stateDir, id, []string{"unreadable-meta"})
+	if err != nil || len(receipts) != 0 {
+		t.Fatalf("receipts after the refusal = %v err=%v, want none applied so the retry still owns it", receipts, err)
+	}
+}
+
 // TestACPFaultFallbackDegradesWhenNativeSnapshotUnreadable pins the fallback's
 // degraded answer: a native mutation snapshot that cannot be decoded must not
 // discard the acp.json turn receipts the caller can still rely on.

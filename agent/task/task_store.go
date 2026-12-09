@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -258,11 +260,43 @@ type TaskStore struct {
 }
 
 // taskFileStamp identifies one saved generation of the task file by the
-// filesystem's own view of it.
+// filesystem's own view of it. The inode dimension is what makes the identity
+// complete: an atomic replace installs a new inode, so every save through the
+// temp-and-rename path is a new identity even when a rewrite leaves the size
+// and modification time unchanged.
 type taskFileStamp struct {
 	modTime time.Time
 	size    int64
 	exists  bool
+	inode   string
+}
+
+// fileInodeIdentity names the file's inode across every dimension a
+// same-size, same-clock-tick rewrite can leave unchanged: the device, the
+// inode number, and the inode's change time. A FileInfo whose system data is
+// not a struct (in-memory test filesystems) reports "", and the stamp falls
+// back to modtime and size.
+func fileInodeIdentity(info os.FileInfo) string {
+	if info == nil || info.Sys() == nil {
+		return ""
+	}
+	value := reflect.Indirect(reflect.ValueOf(info.Sys()))
+	if !value.IsValid() || value.Kind() != reflect.Struct {
+		return ""
+	}
+	var parts []string
+	for _, name := range []string{"Dev", "Ino"} {
+		if field := value.FieldByName(name); field.IsValid() && field.CanInterface() {
+			parts = append(parts, fmt.Sprintf("%s=%v", name, field.Interface()))
+		}
+	}
+	for _, name := range []string{"Ctim", "Ctimespec", "Ctime"} {
+		if field := value.FieldByName(name); field.IsValid() && field.CanInterface() {
+			parts = append(parts, fmt.Sprintf("%s=%v", name, field.Interface()))
+			break
+		}
+	}
+	return strings.Join(parts, " ")
 }
 
 // beforeMutationPublicationWaitHook, when non-nil, runs when MutateAndPublish
@@ -436,7 +470,7 @@ func (s *TaskStore) statFileStamp() (taskFileStamp, bool) {
 		}
 		return taskFileStamp{}, false
 	}
-	return taskFileStamp{modTime: info.ModTime(), size: info.Size(), exists: true}, true
+	return taskFileStamp{modTime: info.ModTime(), size: info.Size(), exists: true, inode: fileInodeIdentity(info)}, true
 }
 
 // beginMutationLocked joins the file-level writer seam and refreshes the store

@@ -378,9 +378,19 @@ func (s *acpMCPService) answer(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// writeMCPRefusal answers one admission refusal as a JSON-RPC error code.
+// writeMCPRefusal answers one admission refusal as a JSON-RPC error code,
+// with the one-line reason a harness's diagnostics print.
 func writeMCPRefusal(w http.ResponseWriter, code int64) {
-	writeMCPAnswer(w, reviewmcp.Answer{Code: code})
+	writeMCPAnswer(w, reviewmcp.Answer{Code: code, Message: acpMCPRefusalMessages[code]})
+}
+
+// acpMCPRefusalMessages pairs each stable refusal code with its reason. The
+// codes are the contract; the messages exist so a harness's error surface is
+// not blank.
+var acpMCPRefusalMessages = map[int64]string{
+	acpMCPBindingRefusalCode:        "the tool call was refused: no admitted binding for this surface",
+	acpMCPNotImplementedRefusalCode: "the tool is not implemented by this surface",
+	acpMCPLivePromptRefusalCode:     "the call changes durable state and needs a live prompt to belong to",
 }
 
 func writeMCPAnswer(w http.ResponseWriter, answer reviewmcp.Answer) {

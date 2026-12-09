@@ -193,6 +193,70 @@ func TestTaskStoreMutationKeepsCrossProcessSave(t *testing.T) {
 	}
 }
 
+// TestTaskStoreStampSurvivesMaskedRewrite pins the stamp's inode dimension: a
+// same-length rewrite that restores the file's modification time moves neither
+// the size nor the mtime the stamp tracks, so only the new inode tells a
+// loaded store to refresh before it stages — without it, the store silently
+// stages over the rewrite.
+func TestTaskStoreStampSurvivesMaskedRewrite(t *testing.T) {
+	dir := t.TempDir()
+	const sessionID = "stamp-masked-rewrite"
+	store := NewTaskStore(dir, sessionID)
+	if err := store.Load(); err != nil {
+		t.Fatalf("load the task store: %v", err)
+	}
+	if _, err := store.Append([]TaskInput{{Type: TaskTypeImplement, Description: "masked AAAA rewrite", Prompt: "p"}}); err != nil {
+		t.Fatalf("seed the task: %v", err)
+	}
+	path := filepath.Join(dir, "tasks", sessionID+".json")
+	before, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// A second writer saves a same-length rewrite and restores the recorded
+	// modification time, leaving every dimension but the inode unchanged.
+	masked := bytes.ReplaceAll(before, []byte("AAAA"), []byte("BBBB"))
+	if len(masked) != len(before) || bytes.Equal(masked, before) {
+		t.Fatalf("the masked rewrite must be same-length and different")
+	}
+	tmp := path + ".tmp"
+	if err := os.WriteFile(tmp, masked, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(tmp, path); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(path, info.ModTime(), info.ModTime()); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := store.Append([]TaskInput{{Type: TaskTypeVerify, Description: "after the rewrite", Prompt: "p"}}); err != nil {
+		t.Fatalf("append after the masked rewrite: %v", err)
+	}
+
+	oracle := NewTaskStore(dir, sessionID)
+	if err := oracle.Load(); err != nil {
+		t.Fatal(err)
+	}
+	var maskedSeen, appended int
+	for _, task := range oracle.View() {
+		switch task.Description {
+		case "masked BBBB rewrite":
+			maskedSeen++
+		case "after the rewrite":
+			appended++
+		}
+	}
+	if maskedSeen != 1 || appended != 1 {
+		t.Fatalf("durable store = masked=%d appended=%d, want both: %v", maskedSeen, appended, oracle.View())
+	}
+}
+
 // TestTaskStoreWriterCreatesStoreLockFile pins the lock-file convention the
 // cross-process contract implies: an uncontended writer still creates the
 // store's sidecar lock file, and today's behavior is otherwise unchanged (the

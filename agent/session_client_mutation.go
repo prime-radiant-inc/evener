@@ -2816,27 +2816,24 @@ func (s *HeadlessClientMutationStore) SetHumanNote(clientMutationID, note string
 		return appwire.NotesHumanSetResponse{}, NormalizeClientMutationError(clientMutationID, err)
 	}
 	if lookup.Disposition == clientMutationDispositionReplayed {
-		s.replayPersistHumanNote(lookup)
+		s.replayPersistHumanNote()
 	}
 	return replayNotesHumanSetResponse(s.store.sessionID, clientMutationID, lookup)
 }
 
-// replayPersistHumanNote re-runs the persisted effect of a replayed human-note
-// set. The journal commits before the metadata write, so a crash between the
-// two leaves the journal applied while the metadata never landed; the retry
-// that replays the receipt is the one place that can heal it. The re-run is
-// idempotent — it writes the note the journal already answered — so a replay
-// against healed metadata changes nothing. A persist that fails here leaves
-// the receipt answering as journaled and the same window for the next retry.
-func (s *HeadlessClientMutationStore) replayPersistHumanNote(lookup clientMutationLookup) {
+// replayPersistHumanNote heals the crash window between the journal's commit
+// and the metadata write: the journal's committed note is the canonical
+// authority, so it is what gets restored — never this record's own answer. A
+// stale replay of an older mutation therefore cannot revert a newer committed
+// note (the two agree once the window healed), and a window on the newest
+// mutation heals exactly what the journal says. The restore is idempotent:
+// once metadata and journal agree, the save is a no-op.
+func (s *HeadlessClientMutationStore) replayPersistHumanNote() {
 	if s.cfg.UpdateMeta == nil {
 		return
 	}
-	var response appwire.NotesHumanSetResponse
-	if err := replayClientMutationResult(lookup.Record, &response); err != nil {
-		return
-	}
-	_ = s.cfg.UpdateMeta(func(meta *schema.SessionMeta) { meta.HumanNote = response.Note })
+	note := s.store.committedHumanNote()
+	_ = s.cfg.UpdateMeta(func(meta *schema.SessionMeta) { meta.HumanNote = note })
 }
 
 // RemoveSessionURL commits the removal of one URL entry. The entry id and the
@@ -2932,21 +2929,12 @@ func (s *HeadlessClientMutationStore) RemoveSessionURL(clientMutationID, id stri
 	if lookup.Record.OperationState == clientMutationOperationRejected {
 		return false, clientMutationRejectionError(lookup.Record)
 	}
-	if lookup.Disposition == clientMutationDispositionReplayed {
-		s.replayPersistURLRemoval(id)
-	}
+	// A replayed removal does NOT re-run its persisted effect: the journal
+	// holds no URL-list authority to tell a crash window (the removal's
+	// metadata write never landed) from a later re-add of the same entry, and
+	// a blind re-run would destroy the re-added work. The window itself is a
+	// filed, accepted gap.
 	return true, nil
-}
-
-// replayPersistURLRemoval re-runs the persisted removal for a replayed
-// urls/remove, for the same crash window replayPersistHumanNote documents. An
-// entry that is already absent is the removal's goal state, so it satisfies
-// the replayed removal instead of refusing it.
-func (s *HeadlessClientMutationStore) replayPersistURLRemoval(id string) {
-	if s.cfg.UpdateMeta == nil {
-		return
-	}
-	_ = s.cfg.UpdateMeta(func(meta *schema.SessionMeta) { ApplySessionURLRemove(&meta.SessionURLs, id) })
 }
 
 // sessionURLs reports the URL list held by session metadata as of now. The

@@ -445,7 +445,13 @@ func (s *Store) UpdateMeta(mutate func(*schema.SessionMeta)) error {
 	defer s.metaMu.Unlock()
 	meta, err := schema.LoadSessionMeta(s.stateDir, s.disk.ThreadID)
 	if err != nil {
-		return nil
+		// A session that has no metadata yet starts from the empty document;
+		// the save below creates it. Any other read failure must reach the
+		// caller: a caller whose contract depends on the write answers an
+		// error instead of a success the session meta does not hold.
+		if !errors.Is(err, os.ErrNotExist) {
+			return fmt.Errorf("read session meta: %w", err)
+		}
 	}
 	updated := meta
 	mutate(&updated)
