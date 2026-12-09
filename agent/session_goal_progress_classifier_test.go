@@ -15,6 +15,7 @@ import (
 	"primeradiant.com/evener/agent/internal/agenttest"
 	"primeradiant.com/evener/agent/internal/goal"
 	"primeradiant.com/evener/agent/schema"
+	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/llm"
 )
 
@@ -282,6 +283,80 @@ func TestBuildGoalProgressPromptStructureAndBounds(t *testing.T) {
 	}
 	if len(prompt) > goalProgressMaxTranscriptBytes+goalProgressMaxObjectiveBytes+4096 {
 		t.Fatalf("prompt exceeded expected size bound: %d bytes", len(prompt))
+	}
+
+	// Tail cutoff alignment: when len(history)-48 lands on a TurnToolResults,
+	// sliceGoalProgressHistoryTail must step back to include its TurnAssistant
+	// so the classifier keeps the file path and arguments paired with the result.
+	var longHistory []schema.Turn
+	longHistory = append(longHistory, schema.Turn{Kind: schema.TurnUserInput, Message: llm.User("start")})
+	for i := range 26 {
+		callID := fmt.Sprintf("call_%d", i)
+		path := fmt.Sprintf("file_%d.go", i)
+		longHistory = append(longHistory,
+			schema.Turn{
+				Kind: schema.TurnAssistant,
+				Message: llm.Message{
+					Role: llm.RoleAssistant,
+					Content: []llm.ContentPart{{
+						Kind:     llm.ContentToolCall,
+						ToolCall: &llm.ToolCallData{ID: callID, Name: "read_file", Arguments: json.RawMessage(fmt.Sprintf(`{"file_path":%q}`, path))},
+					}},
+				},
+			},
+			schema.Turn{
+				Kind: schema.TurnToolResults,
+				Message: llm.Message{
+					Role: llm.RoleTool,
+					Content: []llm.ContentPart{{
+						Kind:       llm.ContentToolResult,
+						ToolResult: &llm.ToolResultData{ToolCallID: callID, Name: "read_file", Content: fmt.Sprintf("body_%d", i)},
+					}},
+				},
+			},
+		)
+	}
+	// 25 pairs + User = 51 turns; prepending 1 pad turn yields 52 turns where
+	// index 52-48 == 4 is Asst1, so use 25 pairs + 2 pad turns -> len 53,
+	// index 53-48 == 5: [0=pad0, 1=pad1, 2=User, 3=Asst0, 4=Res0, 5=Asst1]...
+	// 0=pad, 1=User, 2=Asst0, 3=Res0, 4=Asst1, 5=Res1: with 26 pairs (52) + User (1) = 53,
+	// prepend 0 pads and 1 User: index 1=Asst0, 2=Res0, ..., 5=Asst2, 6=Res2 -> add 27 pairs -> len=55 -> 55-48=7 (Asst3).
+	// Even simpler: prepend 1 pad to 25 pairs + User -> len 53: index 0=pad, 1=User, 2=Asst0, 3=Res0, 4=Asst1, 5=Res1 (TurnToolResults!).
+	longHistory = longHistory[:1+25*2]
+	longHistory = append([]schema.Turn{{Kind: schema.TurnSteering, Message: llm.User("pad")}}, longHistory...)
+	longHistory = append(longHistory, schema.Turn{Kind: schema.TurnUserInput, Message: llm.User("tail")})
+	if longHistory[len(longHistory)-goalProgressMaxHistoryTailTurns].Kind != schema.TurnToolResults {
+		t.Fatalf("precondition: raw cutoff kind = %q, want TurnToolResults", longHistory[len(longHistory)-goalProgressMaxHistoryTailTurns].Kind)
+	}
+	sliced := sliceGoalProgressHistoryTail(longHistory, goalProgressMaxHistoryTailTurns)
+	if sliced[0].Kind != schema.TurnAssistant {
+		t.Fatalf("aligned tail starts with %q, want TurnAssistant", sliced[0].Kind)
+	}
+	rendered := renderGoalProgressHistory(sliced, goalProgressMaxTranscriptBytes)
+	if !strings.Contains(rendered, "file_1.go") || !strings.Contains(rendered, "body_1") {
+		t.Fatalf("aligned tail lost boundary tool-call/result pair")
+	}
+
+	// An orphaned leading TurnToolResults with no preceding TurnAssistant must be omitted.
+	orphaned := []schema.Turn{
+		{
+			Kind: schema.TurnToolResults,
+			Message: llm.Message{
+				Role: llm.RoleTool,
+				Content: []llm.ContentPart{{
+					Kind:       llm.ContentToolResult,
+					ToolResult: &llm.ToolResultData{ToolCallID: "orphan", Name: "read_file", Content: "orphan_body_sentinel"},
+				}},
+			},
+		},
+		{Kind: schema.TurnUserInput, Message: llm.User("kept_user_sentinel")},
+	}
+	renderedOrphan := renderGoalProgressHistory(orphaned, goalProgressMaxTranscriptBytes)
+	if strings.Contains(renderedOrphan, "orphan_body_sentinel") {
+		t.Fatalf("orphaned leading TurnToolResults must be omitted, got: %s", renderedOrphan)
+	}
+	if !strings.Contains(renderedOrphan, "kept_user_sentinel") {
+		t.Fatalf("subsequent turn missing after dropping orphan: %s", renderedOrphan)
 	}
 }
 
@@ -675,6 +750,166 @@ func TestGoalProgressClassifier_IntraTurnLoopDetectionTriggersImmediately(t *tes
 	if !ok || eval.StallIntervention == nil || eval.StallIntervention.ImpedimentKey != "tool_loop" {
 		t.Fatalf("expected recorded StallIntervention after loop-triggered stall, got %+v ok=%v", eval, ok)
 	}
+}
+
+func TestGoalProgressClassifier_InterruptibleAndRespectsQueuedFollowUp(t *testing.T) {
+	t.Parallel()
+
+	t.Run("InterruptClientMutation accepted during in-flight classifier call", func(t *testing.T) {
+		t.Parallel()
+		evalStarted := make(chan struct{})
+		evalAdapter := &blockingEvalAdapter{
+			name: "goal-eval",
+			onComplete: func(ctx context.Context, _ llm.Request) (llm.Response, error) {
+				close(evalStarted)
+				<-ctx.Done()
+				return llm.Response{}, ctx.Err()
+			},
+		}
+		mainSteps := []func(llm.Request) llm.Response{
+			func(llm.Request) llm.Response { return agenttest.ToolCallResponse(communicateCall("c1", "step 1")) },
+			func(llm.Request) llm.Response { return agenttest.ToolCallResponse(communicateCall("c2", "step 2")) },
+			func(llm.Request) llm.Response { return agenttest.ToolCallResponse(communicateCall("c3", "step 3")) },
+		}
+		client := llm.NewClient()
+		client.Register(newFakeAdapter("openai", mainSteps...))
+		client.Register(evalAdapter)
+		profile := WithCheapModel(NewOpenAIProfile("gpt-5.2"), "goal-eval/model")
+		sess := newSession(t, withClient(client), withProfile(profile), withDir(t.TempDir()), withStateDir(t.TempDir()))
+		if err := sess.ensureClientMutationStore(); err != nil {
+			t.Fatalf("ensureClientMutationStore: %v", err)
+		}
+		sess.getOrCreateGoalStore().Set("interruptible goal", time.Now())
+
+		rootCtx := context.Background()
+		turnCtx, cancelTurn := context.WithCancel(rootCtx)
+		defer cancelTurn()
+		markedCtx := WithQueuedInputDrainOnInterrupt(turnCtx, rootCtx)
+
+		done := make(chan error, 1)
+		go func() {
+			_, err := sess.ProcessInputKind(markedCtx, "continue", nil, EntryContinuation)
+			done <- err
+		}()
+
+		select {
+		case <-evalStarted:
+		case <-time.After(10 * time.Second):
+			t.Fatal("classifier call never started")
+		}
+
+		if _, err := sess.InterruptClientMutation(context.Background(), appwire.TurnInterruptParams{
+			ClientMutationID: "stop-during-classifier",
+		}, func() {
+			cancelTurn()
+		}); err != nil {
+			t.Fatalf("InterruptClientMutation during classifier call failed: %v", err)
+		}
+
+		select {
+		case runErr := <-done:
+			if !errors.Is(runErr, context.Canceled) {
+				t.Fatalf("ProcessInputKind err = %v, want context.Canceled", runErr)
+			}
+		case <-time.After(10 * time.Second):
+			t.Fatal("ProcessInputKind did not stop promptly when canceled during classifier call")
+		}
+		if snap := goalSnapshot(t, sess); snap.Status != goal.StatusActive {
+			t.Fatalf("goal status after user Stop during classifier = %q, want active", snap.Status)
+		}
+		if eval, ok := sess.getOrCreateGoalStore().EvaluationSnapshot(); ok && eval.StallIntervention != nil {
+			t.Fatalf("canceled classifier call must not apply StallIntervention, got %+v", eval.StallIntervention)
+		}
+	})
+
+	t.Run("queued follow-up during in-flight classifier runs before next continuation", func(t *testing.T) {
+		t.Parallel()
+		evalStarted := make(chan struct{})
+		releaseEval := make(chan struct{})
+		evalAdapter := &blockingEvalAdapter{
+			name: "goal-eval",
+			onComplete: func(_ context.Context, _ llm.Request) (llm.Response, error) {
+				close(evalStarted)
+				<-releaseEval
+				return goalEvalResponse(goal.ProgressProgressing, "still researching", "", ""), nil
+			},
+		}
+		var turn4SawFollowUp bool
+		mainSteps := []func(llm.Request) llm.Response{
+			func(llm.Request) llm.Response { return agenttest.ToolCallResponse(communicateCall("c1", "step 1")) },
+			func(llm.Request) llm.Response { return agenttest.ToolCallResponse(communicateCall("c2", "step 2")) },
+			func(llm.Request) llm.Response { return agenttest.ToolCallResponse(communicateCall("c3", "step 3")) },
+			// Turn 4 must be the queued user follow-up, NOT another continuation.
+			func(req llm.Request) llm.Response {
+				for _, m := range req.Messages {
+					if strings.Contains(m.Text(), "urgent_user_followup_99") {
+						turn4SawFollowUp = true
+					}
+				}
+				return agenttest.ToolCallResponse(updateGoalCall("ug1", "complete"))
+			},
+			func(llm.Request) llm.Response {
+				return agenttest.ToolCallResponse(communicateCall("c4", "handled follow-up"))
+			},
+		}
+		client := llm.NewClient()
+		client.Register(newFakeAdapter("openai", mainSteps...))
+		client.Register(evalAdapter)
+		profile := WithCheapModel(NewOpenAIProfile("gpt-5.2"), "goal-eval/model")
+		sess := newSession(t, withClient(client), withProfile(profile), withDir(t.TempDir()))
+		sess.getOrCreateGoalStore().Set("respect queued input", time.Now())
+
+		done := make(chan error, 1)
+		go func() {
+			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+			defer cancel()
+			_, err := sess.ProcessInputKind(ctx, "continue", nil, EntryContinuation)
+			done <- err
+		}()
+
+		select {
+		case <-evalStarted:
+		case <-time.After(10 * time.Second):
+			t.Fatal("classifier call never started")
+		}
+
+		if err := sess.Enqueue(context.Background(), "urgent_user_followup_99"); err != nil {
+			t.Fatalf("Enqueue during classifier: %v", err)
+		}
+		close(releaseEval)
+
+		select {
+		case err := <-done:
+			if err != nil {
+				t.Fatalf("ProcessInputKind: %v", err)
+			}
+		case <-time.After(10 * time.Second):
+			t.Fatal("ProcessInputKind timed out")
+		}
+		if !turn4SawFollowUp {
+			t.Fatal("queued user follow-up arriving during classifier call was overtaken by another autonomous turn")
+		}
+	})
+}
+
+type blockingEvalAdapter struct {
+	name       string
+	onComplete func(context.Context, llm.Request) (llm.Response, error)
+}
+
+func (a *blockingEvalAdapter) Name() string { return a.name }
+func (a *blockingEvalAdapter) Complete(ctx context.Context, req llm.Request) (llm.Response, error) {
+	if isSessionNamerRequest(req) {
+		return llm.Response{
+			Model:   "eval-model",
+			Message: llm.Assistant(`{"name":"Test Goal Session"}`),
+			Finish:  llm.FinishReason{Reason: llm.FinishReasonStop},
+		}, nil
+	}
+	return a.onComplete(ctx, req)
+}
+func (a *blockingEvalAdapter) Stream(context.Context, llm.Request) (llm.Stream, error) {
+	return nil, errors.New("streaming not implemented")
 }
 
 type failingAdapter struct {

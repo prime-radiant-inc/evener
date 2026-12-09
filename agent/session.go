@@ -1367,6 +1367,14 @@ type Session struct {
 	// Guarded by s.mu.
 	goalParkedOnDependents bool
 	goalHoldEpoch          uint64
+	// prefetchedGoalEval carries a progress evaluation completed before the
+	// continuation turn finished processing (while s.state == SessionProcessing
+	// and runningTurnID was still held), consumed by armGoalContinuation and
+	// cleared on every turn entry. contEval tracks the active EntryContinuation
+	// turn so runPendingContinuationProgressEval can run before
+	// finishProcessingAtBoundary. Guarded by s.mu.
+	prefetchedGoalEval prefetchedGoalEval
+	contEval           continuationEvalState
 	// kickFunc, when set via SetKickFunc, lets an idle SetGoal start the goal
 	// loop immediately by feeding the first continuation prompt back into the
 	// serve loop's input channel. It is a callback because the agent module must

@@ -267,6 +267,39 @@ func (s *Store) ShouldEvaluateProgress(loopDetected bool) bool {
 		g.TurnsSinceEval >= ProgressCheckPeriodicTurns
 }
 
+// WillEvaluateAfterContinuation reports whether RecordContinuation(progressed)
+// will trigger ShouldEvaluateProgress(loopDetected), returning the projected
+// post-turn EvalState so the caller can run the bounded progress evaluation
+// while the continuation turn's interruptible execution is still active.
+func (s *Store) WillEvaluateAfterContinuation(progressed, loopDetected bool) (EvalState, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.goal == nil || s.goal.Status != StatusActive {
+		return EvalState{}, false
+	}
+	g := s.goal
+	nextStreak := 0
+	if !progressed {
+		nextStreak = g.NoProgressStreak + 1
+	}
+	nextTurnsSinceEval := g.TurnsSinceEval + 1
+	shouldEval := g.StallIntervention != nil ||
+		loopDetected ||
+		nextStreak >= ProgressCheckNonMutatingTurns ||
+		nextTurnsSinceEval >= ProgressCheckPeriodicTurns
+	if !shouldEval {
+		return EvalState{}, false
+	}
+	return EvalState{
+		Objective:         g.Objective,
+		Iterations:        g.Iterations + 1,
+		NoProgressStreak:  nextStreak,
+		TurnsSinceEval:    nextTurnsSinceEval,
+		StallIntervention: cloneStallIntervention(g.StallIntervention),
+		CreatedAt:         g.CreatedAt,
+	}, true
+}
+
 // EvaluationSnapshot captures the active goal's identity and evaluation context
 // so the caller can run the progress evaluator outside Store and Session locks.
 func (s *Store) EvaluationSnapshot() (EvalState, bool) {

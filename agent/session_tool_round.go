@@ -754,6 +754,11 @@ func (s *Session) finishReplyBoundaryAwait(ctx context.Context, state SessionSta
 		// on a later notification turn (#865).
 		s.acceptTerminalCommunicate()
 	}
+	if state == SessionIdle {
+		if evalErr := s.runPendingContinuationProgressEval(ctx); evalErr != nil {
+			return false, "", evalErr
+		}
+	}
 	s.finishProcessingAtBoundary(ctx, state)
 	if hook := s.cfg.testOnly.afterCommunicateBoundary; hook != nil {
 		hook(s)

@@ -266,6 +266,92 @@ func (s *Session) hasWakePendingDependents() bool {
 	return s.delegateController.hasWakePendingDelegateFor(s)
 }
 
+type prefetchedGoalEval struct {
+	state   goal.EvalState
+	verdict goal.ProgressVerdict
+	valid   bool
+}
+
+type continuationEvalState struct {
+	active     bool
+	progressed bool
+	loopBefore int
+}
+
+func (s *Session) takePrefetchedGoalEval() prefetchedGoalEval {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	p := s.prefetchedGoalEval
+	s.prefetchedGoalEval = prefetchedGoalEval{}
+	return p
+}
+
+// runPendingContinuationProgressEval runs any due cheap-model progress
+// evaluation for the active EntryContinuation turn BEFORE
+// finishProcessingAtBoundary transitions the session to SessionIdle and before
+// releaseRunningTurnID releases the active turn ID. Returns a non-nil error
+// only when ctx was canceled (e.g. by Stop / InterruptClientMutation) so the
+// turn unwinds through the standard cancellation path without applying a
+// verdict.
+func (s *Session) runPendingContinuationProgressEval(ctx context.Context) error {
+	s.mu.Lock()
+	st := s.contEval
+	if !st.active {
+		s.mu.Unlock()
+		return nil
+	}
+	s.contEval = continuationEvalState{}
+	loopDetected := s.loopDetectionCount > st.loopBefore
+	s.mu.Unlock()
+
+	eval, cancelErr := s.prefetchGoalProgressEvaluation(ctx, st.progressed, loopDetected)
+	if cancelErr != nil {
+		return cancelErr
+	}
+	if eval.valid {
+		s.mu.Lock()
+		s.prefetchedGoalEval = eval
+		s.mu.Unlock()
+	}
+	return nil
+}
+
+// prefetchGoalProgressEvaluation runs the bounded cheap-model progress
+// evaluation for a finishing EntryContinuation while the turn's interruptible
+// execution and active turn ID are still live (so Stop cancels it immediately
+// and drain selection sees follow-ups queued while it ran). Returns a non-nil
+// error only when ctx was canceled so the caller routes through the existing
+// Stop/interrupt path without applying a verdict.
+func (s *Session) prefetchGoalProgressEvaluation(ctx context.Context, progressed, loopDetected bool) (prefetchedGoalEval, error) {
+	awaiting, awaitingAnswer := s.awaitingDrainGates()
+	if awaiting || awaitingAnswer || s.hookStoppedTheInput() || s.steeringParkedNow() {
+		return prefetchedGoalEval{}, nil
+	}
+	s.mu.Lock()
+	quietYield := s.quietBoundaryLocked()
+	wired := s.kickFunc != nil && s.notifyFunc != nil
+	s.mu.Unlock()
+	if wired && (!progressed || quietYield) && s.hasWakePendingDependents() {
+		return prefetchedGoalEval{}, nil
+	}
+	evalState, shouldEval := s.getOrCreateGoalStore().WillEvaluateAfterContinuation(progressed, loopDetected)
+	if !shouldEval {
+		return prefetchedGoalEval{}, nil
+	}
+	verdict, evalErr := s.evaluateGoalProgress(ctx, evalState, loopDetected)
+	if ctx.Err() != nil {
+		return prefetchedGoalEval{}, ctx.Err()
+	}
+	if evalErr != nil {
+		verdict = goal.ProgressVerdict{Status: goal.ProgressUncertain}
+	}
+	return prefetchedGoalEval{
+		state:   evalState,
+		verdict: verdict,
+		valid:   true,
+	}, nil
+}
+
 // armGoalContinuation runs in the drain-loop gate (on the turn goroutine) after a
 // goal continuation turn completes. progressed reports whether the just-finished
 // turn executed a successful mutating tool call, and loopDetected reports
@@ -356,13 +442,22 @@ func (s *Session) armGoalContinuation(ctx context.Context, progressed, wasContin
 		return "", false
 	}
 
-	// Run the cheap-model progress evaluator outside goalUpdateMu and s.mu so
-	// concurrent Meta(), GoalStatus(), SetGoal(), and ClearGoal() calls never block.
-	verdict, evalErr := s.evaluateGoalProgress(ctx, evalState, loopDetected)
-	if evalErr != nil {
-		// Unavailable or malformed evaluator fails open (R06), leaving authorized
-		// work running subject to explicit resource limits and cancellation.
-		verdict = goal.ProgressVerdict{Status: goal.ProgressUncertain}
+	// Prefer the evaluation already run while the continuation's interruptible
+	// execution was active (if its goal identity still matches); fall back to
+	// evaluating directly for unit tests that invoke armGoalContinuation alone.
+	var verdict goal.ProgressVerdict
+	if prefetched := s.takePrefetchedGoalEval(); prefetched.valid &&
+		prefetched.state.Objective == evalState.Objective &&
+		prefetched.state.CreatedAt.Equal(evalState.CreatedAt) {
+		verdict = prefetched.verdict
+	} else {
+		var evalErr error
+		verdict, evalErr = s.evaluateGoalProgress(ctx, evalState, loopDetected)
+		if evalErr != nil {
+			// Unavailable or malformed evaluator fails open (R06), leaving authorized
+			// work running subject to explicit resource limits and cancellation.
+			verdict = goal.ProgressVerdict{Status: goal.ProgressUncertain}
+		}
 	}
 
 	s.goalUpdateMu.Lock()

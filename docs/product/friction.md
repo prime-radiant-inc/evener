@@ -1171,7 +1171,7 @@ operation recoverable. A relevant repair permits another attempt with identical
 inputs; temporary external failures permit later attempts after backoff. Old
 failure history must not require the agent to invent different arguments or ask
 the user to unlock an otherwise authorized operation. Suspected loops follow
-the [goal progress decision](#r06-read-only-goal-progress): allow an opportunity
+the [goal progress evaluation](subsystems.md#hub-hosts-and-sessions) contract: allow an opportunity
 to recover and establish a concrete unresolved impediment before declaring work
 blocked. Preserve explicit resource limits and cancellation. Implementation
 remains pending.

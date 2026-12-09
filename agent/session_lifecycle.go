@@ -1325,6 +1325,11 @@ func (s *Session) processOneInput(ctx context.Context, input string, images []Im
 	preserveUpdate := kind != EntryUserInput && kind != EntryDelegateAttention
 	updated := s.comm.updated
 	s.comm = communicateResult{}
+	s.prefetchedGoalEval = prefetchedGoalEval{}
+	s.contEval = continuationEvalState{
+		active:     kind == EntryContinuation,
+		loopBefore: s.loopDetectionCount,
+	}
 	if preserveUpdate {
 		s.comm.updated = updated
 	}
@@ -1378,7 +1383,12 @@ func (s *Session) processOneInput(ctx context.Context, input string, images []Im
 	// the name and releasing it; the closure reads the variable at unwind
 	// time, so this one defer covers whichever branch below does the minting.
 	var runningTurnID string
-	defer func() { s.releaseRunningTurnID(runningTurnID) }()
+	defer func() {
+		s.mu.Lock()
+		s.contEval = continuationEvalState{}
+		s.mu.Unlock()
+		s.releaseRunningTurnID(runningTurnID)
+	}()
 
 	if kind == EntryNotification {
 		// A Stop parked this rail: stand down BEFORE minting or consuming
@@ -2082,7 +2092,12 @@ func (s *Session) processOneInput(ctx context.Context, input string, images []Im
 		// result. Credited from the executed results, not the proposed calls,
 		// so an unknown name or a rejected write never resets the no-progress
 		// streak. Accumulated as a turn-level OR across the turn's rounds.
-		progressed = progressed || s.toolResultsMadeProgress(results)
+		if !progressed && s.toolResultsMadeProgress(results) {
+			progressed = true
+			s.mu.Lock()
+			s.contEval.progressed = true
+			s.mu.Unlock()
+		}
 
 		timings.ToolExec = time.Since(tPhaseStart)
 
@@ -2227,6 +2242,9 @@ func (s *Session) processOneInput(ctx context.Context, input string, images []Im
 		// delivery already: it folds the arrival in at the start of its next
 		// round, once that round is certain to make a model request.
 		if kind != EntryNotification && s.peekNotifications() > 0 {
+			if evalErr := s.runPendingContinuationProgressEval(ctx); evalErr != nil {
+				return "", progressed, evalErr
+			}
 			s.finishProcessingAtFailureBoundary(ctx)
 			return "", progressed, nil
 		}
@@ -2234,10 +2252,14 @@ func (s *Session) processOneInput(ctx context.Context, input string, images []Im
 
 	s.recordNotice(schema.NoticeInfo{Kind: schema.NoticeTurnLimit, TurnLimit: &schema.TurnLimitNotice{MaxToolRoundsPerInput: s.cfg.MaxToolRoundsPerInput}})
 	s.emit(events.TurnLimitData{MaxToolRoundsPerInput: s.cfg.MaxToolRoundsPerInput})
-	s.finishProcessingAtFailureBoundary(ctx)
 	if goalControlsCap {
+		if evalErr := s.runPendingContinuationProgressEval(ctx); evalErr != nil {
+			return "", progressed, evalErr
+		}
+		s.finishProcessingAtFailureBoundary(ctx)
 		return lastText, progressed, nil
 	}
+	s.finishProcessingAtFailureBoundary(ctx)
 	return lastText, progressed, &budgetExhaustionError{
 		Budget:    exhaustedBudgetToolRounds,
 		Limit:     s.cfg.MaxToolRoundsPerInput,
