@@ -2217,13 +2217,14 @@ func (s *Session) processOneInput(ctx context.Context, input string, images []Im
 		// turn, and multi-line shell stderr must not fill the transcript.
 		if batchBlocked {
 			// A block with no stated reason still ends the turn with a legible
-			// line, rather than a silent stop.
+			// line, rather than a silent stop. Settle through the plain failure
+			// boundary without running the goal progress classifier: PostToolBatch
+			// exit 2 stops the round before any further model call, leaving a due
+			// check for the next eligible continuation.
 			batchStop = s.hookStopText(firstLineClamp(batchStop, maxHookStopReasonRunes), "a tool hook stopped this round")
 			s.deliverHookUserMessage(batchStop)
 			s.appendSteeringTurn(batchStop, events.SteeringKindHookContext)
-			if evalErr := s.finishContinuationAtFailureBoundary(ctx); evalErr != nil {
-				return "", progressed, evalErr
-			}
+			s.finishProcessingAtFailureBoundary(ctx)
 			return "", progressed, nil
 		}
 		if s.communicated() {

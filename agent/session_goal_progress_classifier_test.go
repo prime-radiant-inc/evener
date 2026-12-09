@@ -285,60 +285,11 @@ func TestBuildGoalProgressPromptStructureAndBounds(t *testing.T) {
 		t.Fatalf("prompt exceeded expected size bound: %d bytes", len(prompt))
 	}
 
-	// Tail cutoff alignment: when len(history)-48 lands on a TurnToolResults,
-	// sliceGoalProgressHistoryTail must step back to include its TurnAssistant
-	// so the classifier keeps the file path and arguments paired with the result.
-	var longHistory []schema.Turn
-	longHistory = append(longHistory, schema.Turn{Kind: schema.TurnUserInput, Message: llm.User("start")})
-	for i := range 26 {
-		callID := fmt.Sprintf("call_%d", i)
-		path := fmt.Sprintf("file_%d.go", i)
-		longHistory = append(longHistory,
-			schema.Turn{
-				Kind: schema.TurnAssistant,
-				Message: llm.Message{
-					Role: llm.RoleAssistant,
-					Content: []llm.ContentPart{{
-						Kind:     llm.ContentToolCall,
-						ToolCall: &llm.ToolCallData{ID: callID, Name: "read_file", Arguments: json.RawMessage(fmt.Sprintf(`{"file_path":%q}`, path))},
-					}},
-				},
-			},
-			schema.Turn{
-				Kind: schema.TurnToolResults,
-				Message: llm.Message{
-					Role: llm.RoleTool,
-					Content: []llm.ContentPart{{
-						Kind:       llm.ContentToolResult,
-						ToolResult: &llm.ToolResultData{ToolCallID: callID, Name: "read_file", Content: fmt.Sprintf("body_%d", i)},
-					}},
-				},
-			},
-		)
-	}
-	// 25 pairs + User = 51 turns; prepending 1 pad turn yields 52 turns where
-	// index 52-48 == 4 is Asst1, so use 25 pairs + 2 pad turns -> len 53,
-	// index 53-48 == 5: [0=pad0, 1=pad1, 2=User, 3=Asst0, 4=Res0, 5=Asst1]...
-	// 0=pad, 1=User, 2=Asst0, 3=Res0, 4=Asst1, 5=Res1: with 26 pairs (52) + User (1) = 53,
-	// prepend 0 pads and 1 User: index 1=Asst0, 2=Res0, ..., 5=Asst2, 6=Res2 -> add 27 pairs -> len=55 -> 55-48=7 (Asst3).
-	// Even simpler: prepend 1 pad to 25 pairs + User -> len 53: index 0=pad, 1=User, 2=Asst0, 3=Res0, 4=Asst1, 5=Res1 (TurnToolResults!).
-	longHistory = longHistory[:1+25*2]
-	longHistory = append([]schema.Turn{{Kind: schema.TurnSteering, Message: llm.User("pad")}}, longHistory...)
-	longHistory = append(longHistory, schema.Turn{Kind: schema.TurnUserInput, Message: llm.User("tail")})
-	if longHistory[len(longHistory)-goalProgressMaxHistoryTailTurns].Kind != schema.TurnToolResults {
-		t.Fatalf("precondition: raw cutoff kind = %q, want TurnToolResults", longHistory[len(longHistory)-goalProgressMaxHistoryTailTurns].Kind)
-	}
-	sliced := sliceGoalProgressHistoryTail(longHistory, goalProgressMaxHistoryTailTurns)
-	if sliced[0].Kind != schema.TurnAssistant {
-		t.Fatalf("aligned tail starts with %q, want TurnAssistant", sliced[0].Kind)
-	}
-	rendered := renderGoalProgressHistory(sliced, goalProgressMaxTranscriptBytes)
-	if !strings.Contains(rendered, "file_1.go") || !strings.Contains(rendered, "body_1") {
-		t.Fatalf("aligned tail lost boundary tool-call/result pair")
-	}
-
-	// An orphaned leading TurnToolResults with no preceding TurnAssistant must be omitted.
+	// A boundary cut that starts with orphaned leading TurnToolResults (or
+	// TurnHookCompleted followed by orphaned TurnToolResults) omits the detached
+	// tool output as a unit while retaining subsequent complete exchanges.
 	orphaned := []schema.Turn{
+		{Kind: schema.TurnHookCompleted, Message: llm.User("PreToolUse ok")},
 		{
 			Kind: schema.TurnToolResults,
 			Message: llm.Message{
@@ -349,19 +300,22 @@ func TestBuildGoalProgressPromptStructureAndBounds(t *testing.T) {
 				}},
 			},
 		},
+		{Kind: schema.TurnEnvironment, Message: llm.User("env_scaffolding_should_be_omitted")},
 		{Kind: schema.TurnUserInput, Message: llm.User("kept_user_sentinel")},
 	}
 	renderedOrphan := renderGoalProgressHistory(orphaned, goalProgressMaxTranscriptBytes)
 	if strings.Contains(renderedOrphan, "orphan_body_sentinel") {
 		t.Fatalf("orphaned leading TurnToolResults must be omitted, got: %s", renderedOrphan)
 	}
+	if strings.Contains(renderedOrphan, "env_scaffolding_should_be_omitted") {
+		t.Fatalf("harness context turns must be omitted from classifier transcript, got: %s", renderedOrphan)
+	}
 	if !strings.Contains(renderedOrphan, "kept_user_sentinel") {
 		t.Fatalf("subsequent turn missing after dropping orphan: %s", renderedOrphan)
 	}
 
 	// Hook completion records (PreToolUse/PostToolUse) between TurnAssistant and
-	// TurnToolResults must be treated as transparent in both tail slicing and
-	// pair grouping so tool results are never dropped when hooks are enabled.
+	// TurnToolResults must not split assistant/tool-result exchanges.
 	hookedHistory := []schema.Turn{
 		{Kind: schema.TurnUserInput, Message: llm.User("inspect with hooks")},
 		{
@@ -389,13 +343,6 @@ func TestBuildGoalProgressPromptStructureAndBounds(t *testing.T) {
 	renderedHooked := renderGoalProgressHistory(hookedHistory, goalProgressMaxTranscriptBytes)
 	if !strings.Contains(renderedHooked, "hooked_file_1.go") || !strings.Contains(renderedHooked, "hooked_body_sentinel_1") {
 		t.Fatalf("hooked assistant/tool-result pair lost call or result, got: %s", renderedHooked)
-	}
-	// When the tail cutoff lands on the TurnHookCompleted record between the
-	// assistant call and tool result, sliceGoalProgressHistoryTail must still
-	// step back to include TurnAssistant.
-	hookCut := sliceGoalProgressHistoryTail(hookedHistory, 2)
-	if hookCut[0].Kind != schema.TurnAssistant {
-		t.Fatalf("tail cutoff landing on TurnHookCompleted started at %q, want TurnAssistant", hookCut[0].Kind)
 	}
 
 	// Verbose shell commands (>600 bytes) that exit nonzero have IsError=false
@@ -466,8 +413,8 @@ func TestBuildGoalProgressPromptStructureAndBounds(t *testing.T) {
 
 	// An async delegate report recorded as TurnSteering between a foreground
 	// shell TurnAssistant call and its TurnToolResults must preserve BOTH the
-	// delegate report and the complete shell exchange (including exit_code),
-	// even when the tail cutoff lands on the interleaved steering or result.
+	// delegate report and the complete shell exchange (including exit_code) via
+	// expandHistory's deferred-steering order.
 	interleavedDelegate := []schema.Turn{
 		{Kind: schema.TurnUserInput, Message: llm.User("verify while delegate runs")},
 		{
@@ -498,15 +445,94 @@ func TestBuildGoalProgressPromptStructureAndBounds(t *testing.T) {
 			},
 		},
 	}
-	slicedInterleaved := sliceGoalProgressHistoryTail(interleavedDelegate, 2)
-	if slicedInterleaved[0].Kind != schema.TurnAssistant {
-		t.Fatalf("tail cutoff on interleaved steering started at %q, want TurnAssistant", slicedInterleaved[0].Kind)
-	}
-	renderedInterleaved := renderGoalProgressHistory(slicedInterleaved, goalProgressMaxTranscriptBytes)
+	renderedInterleaved := renderGoalProgressHistory(interleavedDelegate, goalProgressMaxTranscriptBytes)
 	for _, want := range []string{"go test ./pkg", "exit_code=2", "pkg_test_failed_sentinel_55", "delegate_report_sentinel_55"} {
 		if !strings.Contains(renderedInterleaved, want) {
 			t.Fatalf("interleaved delegate report prompt missing %q, got:\n%s", want, renderedInterleaved)
 		}
+	}
+
+	// Legacy single-result-per-turn transcripts (schema.TurnTool) record one
+	// result per turn following a single TurnAssistant with multiple tool calls.
+	// Every result must remain paired with the assistant call, not only the first.
+	legacyMultiTool := []schema.Turn{
+		{
+			Kind: schema.TurnAssistant,
+			Message: llm.Message{
+				Role: llm.RoleAssistant,
+				Content: []llm.ContentPart{
+					{Kind: llm.ContentToolCall, ToolCall: &llm.ToolCallData{ID: "leg1", Name: "read_file", Arguments: json.RawMessage(`{"file_path":"legacy_a.go"}`)}},
+					{Kind: llm.ContentToolCall, ToolCall: &llm.ToolCallData{ID: "leg2", Name: "read_file", Arguments: json.RawMessage(`{"file_path":"legacy_b.go"}`)}},
+				},
+			},
+		},
+		{
+			Kind: schema.TurnTool,
+			Message: llm.Message{
+				Role:       llm.RoleTool,
+				ToolCallID: "leg1",
+				Content: []llm.ContentPart{{
+					Kind:       llm.ContentToolResult,
+					ToolResult: &llm.ToolResultData{ToolCallID: "leg1", Name: "read_file", Content: "legacy_body_a"},
+				}},
+			},
+		},
+		{
+			Kind: schema.TurnTool,
+			Message: llm.Message{
+				Role:       llm.RoleTool,
+				ToolCallID: "leg2",
+				Content: []llm.ContentPart{{
+					Kind:       llm.ContentToolResult,
+					ToolResult: &llm.ToolResultData{ToolCallID: "leg2", Name: "read_file", Content: "legacy_body_b"},
+				}},
+			},
+		},
+	}
+	renderedLegacy := renderGoalProgressHistory(legacyMultiTool, goalProgressMaxTranscriptBytes)
+	for _, want := range []string{"legacy_a.go", "legacy_body_a", "legacy_b.go", "legacy_body_b"} {
+		if !strings.Contains(renderedLegacy, want) {
+			t.Fatalf("legacy TurnTool rendering missing %q, got:\n%s", want, renderedLegacy)
+		}
+	}
+
+	// A single newest batch whose combined calls and results exceed maxBytes
+	// must budget whole (call+result) pairs rather than keeping all calls and
+	// slicing off the results at the end.
+	var hugeCalls, hugeResults []llm.ContentPart
+	for i := range 12 {
+		id := fmt.Sprintf("huge_%d", i)
+		hugeCalls = append(hugeCalls, llm.ContentPart{
+			Kind: llm.ContentToolCall,
+			ToolCall: &llm.ToolCallData{
+				ID:        id,
+				Name:      "read_file",
+				Arguments: json.RawMessage(fmt.Sprintf(`{"file_path":"dir_%02d/%s.go"}`, i, strings.Repeat("x", 90))),
+			},
+		})
+		hugeResults = append(hugeResults, llm.ContentPart{
+			Kind: llm.ContentToolResult,
+			ToolResult: &llm.ToolResultData{
+				ToolCallID: id,
+				Name:       "read_file",
+				Content:    fmt.Sprintf("result_sentinel_%02d_%s", i, strings.Repeat("y", 90)),
+			},
+		})
+	}
+	hugeBatch := []schema.Turn{
+		{Kind: schema.TurnAssistant, Message: llm.Message{Role: llm.RoleAssistant, Content: hugeCalls}},
+		{Kind: schema.TurnToolResults, Message: llm.Message{Role: llm.RoleTool, Content: hugeResults}},
+	}
+	renderedHuge := renderGoalProgressHistory(hugeBatch, 900)
+	if len(renderedHuge) > 900 {
+		t.Fatalf("oversized single batch exceeded budget: %d > 900", len(renderedHuge))
+	}
+	if !strings.Contains(renderedHuge, "dir_11/") || !strings.Contains(renderedHuge, "result_sentinel_11_") {
+		t.Fatalf("oversized single batch must retain newest paired call and result, got:\n%s", renderedHuge)
+	}
+	renderedTiny := renderGoalProgressHistory(hugeBatch, 140)
+	if len(renderedTiny) > 140 || !strings.Contains(renderedTiny, "TOOL_CALL") || !strings.Contains(renderedTiny, "TOOL_RESULT") {
+		t.Fatalf("tiny budget must retain both call and result within 140 bytes, got (%d bytes):\n%s", len(renderedTiny), renderedTiny)
 	}
 }
 
@@ -1287,6 +1313,83 @@ func TestGoalProgressClassifier_InterruptibleAndRespectsQueuedFollowUp(t *testin
 			}
 		case <-trip:
 			t.Fatal("ProcessInputKind did not stop promptly when canceled during observer-handoff classifier call")
+		}
+	})
+
+	t.Run("PostToolBatch exit 2 skips classifier and leaves check due", func(t *testing.T) {
+		t.Parallel()
+		workDir := t.TempDir()
+		probe := filepath.Join(workDir, "probe.txt")
+		if err := os.WriteFile(probe, []byte("probe data\n"), 0o600); err != nil {
+			t.Fatalf("write probe: %v", err)
+		}
+		flagFile := filepath.Join(workDir, "blocked_once.flag")
+		hookCmd := fmt.Sprintf(`if [ ! -f %q ]; then touch %q; echo "batch blocked once" >&2; exit 2; fi`, flagFile, flagFile)
+		hooksJSON, err := json.Marshal(map[string]any{
+			"hooks": map[string]any{
+				"PostToolBatch": []any{
+					map[string]any{"hooks": []any{map[string]any{"type": "command", "command": hookCmd}}},
+				},
+			},
+		})
+		if err != nil {
+			t.Fatalf("encode hooks.json: %v", err)
+		}
+		pluginDir := writePluginHooks(t, "post-tool-batch-goal-plugin", string(hooksJSON))
+
+		var evalCountAtTurn4 int
+		var evalAdapter *goalEvalDispatchAdapter
+		mainSteps := []func(llm.Request) llm.Response{
+			// Continuation 3: calls read_file; PostToolBatch exits 2 and stops the round
+			// before any further model call (including the goal progress classifier).
+			func(llm.Request) llm.Response {
+				return agenttest.ToolCallResponse(goalReadFileCall("pb1", probe))
+			},
+			// Continuation 4: starts after the hook-stopped turn; must observe 0 classifier
+			// requests so far, then finishes cleanly so the still-due check runs.
+			func(llm.Request) llm.Response {
+				evalCountAtTurn4 = len(evalAdapter.Requests())
+				return agenttest.ToolCallResponse(goalReadFileCall("pb2", probe))
+			},
+			func(llm.Request) llm.Response {
+				return agenttest.ToolCallResponse(communicateCall("c_pb2", "checked after hook"))
+			},
+			// Continuation 5: complete the goal.
+			func(llm.Request) llm.Response {
+				return agenttest.ToolCallResponse(updateGoalCall("pb_done", "complete"))
+			},
+			func(llm.Request) llm.Response {
+				return agenttest.ToolCallResponse(communicateCall("c_pb3", "all done"))
+			},
+		}
+		evalSteps := []func(llm.Request) llm.Response{
+			func(llm.Request) llm.Response {
+				return goalEvalResponse(goal.ProgressProgressing, "continuing after hook stop", "", "")
+			},
+		}
+		sess, ea := newGoalClassifierSession(t, mainSteps, evalSteps, withDir(workDir), withConfig(SessionConfig{
+			StateDir:   t.TempDir(),
+			PluginDirs: []string{pluginDir},
+			testOnly:   testConfig{skipGitSnapshot: true},
+		}))
+		evalAdapter = ea
+		if sess.hookRunner == nil {
+			t.Fatal("test setup: PostToolBatch hook did not reach hook runner")
+		}
+		store := sess.getOrCreateGoalStore()
+		store.Set("post-tool-batch goal", time.Now())
+		// Pre-load 2 non-mutating continuations so continuation 3 is due for evaluation.
+		store.RecordContinuation(false, time.Now())
+		store.RecordContinuation(false, time.Now())
+
+		if _, err := sess.ProcessInputKind(tripwireCtx(t), "continue", nil, EntryContinuation); err != nil {
+			t.Fatalf("ProcessInputKind: %v", err)
+		}
+		if evalCountAtTurn4 != 0 {
+			t.Fatalf("classifier ran %d time(s) on PostToolBatch exit-2 stopped turn, want 0", evalCountAtTurn4)
+		}
+		if got := len(evalAdapter.Requests()); got != 1 {
+			t.Fatalf("total classifier calls = %d, want 1 (deferred to next eligible continuation)", got)
 		}
 	})
 }

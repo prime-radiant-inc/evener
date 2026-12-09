@@ -110,7 +110,8 @@ func (s *Session) evaluateGoalProgress(ctx context.Context, eval goal.EvalState,
 	}
 
 	s.mu.Lock()
-	hist := sliceGoalProgressHistoryTail(s.history, goalProgressMaxHistoryTailTurns)
+	start := max(0, len(s.history)-goalProgressMaxHistoryTailTurns)
+	hist := append([]schema.Turn(nil), s.history[start:]...)
 	s.mu.Unlock()
 	// Older resident turns may carry stubbed bodies on sessions with a durable
 	// transcript; hydrate the bounded tail outside s.mu so the evaluator sees
@@ -174,126 +175,118 @@ func buildGoalProgressPrompt(eval goal.EvalState, rt goalProgressRuntimeState, h
 	return b.String()
 }
 
-func sliceGoalProgressHistoryTail(history []schema.Turn, maxTurns int) []schema.Turn {
-	start := max(0, len(history)-maxTurns)
-	first := start
-	for first < len(history) && (isGoalProgressTransparentTurn(history[first].Kind) || history[first].Kind == schema.TurnSteering) {
-		first++
+type goalProgressExchange struct {
+	header string
+	items  []string
+}
+
+func (ex goalProgressExchange) render() string {
+	if ex.header == "" {
+		return strings.Join(ex.items, "\n")
 	}
-	if first < len(history) && isToolResultTurnKind(history[first].Kind) {
-		for prev := first - 1; prev >= 0; prev-- {
-			if isGoalProgressTransparentTurn(history[prev].Kind) || history[prev].Kind == schema.TurnSteering {
-				continue
-			}
-			if history[prev].Kind == schema.TurnAssistant {
-				start = prev
+	if len(ex.items) == 0 {
+		return ex.header
+	}
+	return ex.header + "\n" + strings.Join(ex.items, "\n")
+}
+
+func (ex goalProgressExchange) fitNewest(maxBytes int) string {
+	if maxBytes <= 0 {
+		return ""
+	}
+	if len(ex.items) == 0 {
+		return runetrim.Cut(ex.header, maxBytes)
+	}
+	var kept []string
+	used := 0
+	for _, item := range slices.Backward(ex.items) {
+		need := len(item)
+		if len(kept) > 0 {
+			need++
+		}
+		if used+need > maxBytes {
+			if len(kept) == 0 {
+				kept = append(kept, fitGoalProgressItem(item, maxBytes))
 			}
 			break
 		}
+		kept = append(kept, item)
+		used += need
 	}
-	return append([]schema.Turn(nil), history[start:]...)
+	if ex.header != "" && used+1+len(ex.header) <= maxBytes {
+		kept = append(kept, ex.header)
+	}
+	slices.Reverse(kept)
+	return strings.Join(kept, "\n")
 }
 
-func isToolResultTurnKind(kind schema.TurnKind) bool {
-	return kind == schema.TurnToolResults || kind == schema.TurnTool
+func fitGoalProgressItem(item string, maxBytes int) string {
+	if len(item) <= maxBytes {
+		return item
+	}
+	callLine, resLine, hasPair := strings.Cut(item, "\n")
+	if !hasPair || maxBytes < 2 {
+		return runetrim.Cut(item, maxBytes)
+	}
+	avail := maxBytes - 1
+	callBudget := min(len(callLine), avail/2)
+	resBudget := avail - callBudget
+	if len(resLine) < resBudget {
+		resBudget = len(resLine)
+		callBudget = min(len(callLine), avail-resBudget)
+	}
+	return runetrim.Cut(callLine, callBudget) + "\n" + runetrim.Cut(resLine, resBudget)
 }
 
-// isGoalProgressTransparentTurn reports whether kind is a non-conversation
-// record (such as TurnHookCompleted, TurnEnvironment, or TurnNotesContext) that
-// does not enter the evaluator prompt and must not break assistant/tool-result
-// pairing.
-func isGoalProgressTransparentTurn(kind schema.TurnKind) bool {
-	switch kind {
-	case schema.TurnUserInput, schema.TurnSteering, schema.TurnCheckpoint, schema.TurnSummary,
-		schema.TurnAssistant, schema.TurnToolResults, schema.TurnTool:
-		return false
-	default:
-		return true
-	}
-}
-
-// orderGoalProgressTurns mirrors expandHistory's deferredSteering rule
-// (agent/session_model_call.go): drops transparent records and moves any
-// TurnSteering recorded while a tool round was in flight (such as an async
-// delegate report arriving during a foreground shell command) immediately after
-// the matching tool result so call/result pairs stay adjacent and both the
-// tool result and the interleaved steering remain visible.
-func orderGoalProgressTurns(turns []schema.Turn) []schema.Turn {
-	out := make([]schema.Turn, 0, len(turns))
-	var pendingToolCalls map[string]struct{}
-	var deferredSteering []schema.Turn
-
-	flushDeferred := func() {
-		out = append(out, deferredSteering...)
-		deferredSteering = nil
-	}
-
-	for _, t := range turns {
-		if isGoalProgressTransparentTurn(t.Kind) {
+func filterGoalProgressTurns(history []schema.Turn) []schema.Turn {
+	out := make([]schema.Turn, 0, len(history))
+	for _, t := range history {
+		if t.Kind.HarnessContext() || t.Kind == schema.TurnSystem {
 			continue
 		}
-		switch t.Kind {
-		case schema.TurnAssistant:
-			flushDeferred()
-			pendingToolCalls = nil
-			for _, p := range t.Message.Content {
-				if p.Kind == llm.ContentToolCall && p.ToolCall != nil && p.ToolCall.ID != "" {
-					if pendingToolCalls == nil {
-						pendingToolCalls = make(map[string]struct{})
-					}
-					pendingToolCalls[p.ToolCall.ID] = struct{}{}
-				}
-			}
-			out = append(out, t)
-		case schema.TurnSteering:
-			if len(pendingToolCalls) > 0 {
-				deferredSteering = append(deferredSteering, t)
-			} else {
-				out = append(out, t)
-			}
-		case schema.TurnToolResults, schema.TurnTool:
-			out = append(out, t)
-			for _, p := range t.Message.Content {
-				if p.Kind == llm.ContentToolResult && p.ToolResult != nil {
-					delete(pendingToolCalls, p.ToolResult.ToolCallID)
-				}
-			}
-			if len(pendingToolCalls) == 0 {
-				flushDeferred()
-			}
-		default:
-			flushDeferred()
-			pendingToolCalls = nil
-			out = append(out, t)
-		}
+		out = append(out, t)
 	}
-	flushDeferred()
 	return out
 }
 
-// renderGoalProgressHistory normalizes interleaved steering after tool results
-// and walks history backward from newest to oldest, formatting each
-// TurnAssistant paired with its following TurnToolResults or TurnTool as one
-// indivisible group until maxBytes is reached. Any orphaned tool result
-// without a preceding assistant turn is omitted so the evaluator never sees
-// tool output detached from its call.
+// renderGoalProgressHistory reuses expandHistory for tool-round, legacy
+// TurnTool, and deferred-steering order, groups each assistant message with all
+// of its following tool results into one exchange (omitting any leading
+// orphaned tool results whose call fell before the captured tail), and budgets
+// whole exchanges from newest to oldest within maxBytes.
 func renderGoalProgressHistory(history []schema.Turn, maxBytes int) string {
-	ordered := orderGoalProgressTurns(history)
+	msgs := expandHistory(filterGoalProgressTurns(history), replayScope{})
+	var exchanges []goalProgressExchange
+	for i := 0; i < len(msgs); {
+		m := msgs[i]
+		switch m.Role {
+		case llm.RoleUser:
+			if txt := strings.TrimSpace(m.Text()); txt != "" {
+				exchanges = append(exchanges, goalProgressExchange{
+					header: "USER: " + runetrim.Cut(txt, goalProgressMaxTextRunes),
+				})
+			}
+			i++
+		case llm.RoleAssistant:
+			j := i + 1
+			for j < len(msgs) && msgs[j].Role == llm.RoleTool {
+				j++
+			}
+			if ex := formatGoalProgressAssistantExchange(m, msgs[i+1:j]); ex.header != "" || len(ex.items) > 0 {
+				exchanges = append(exchanges, ex)
+			}
+			i = j
+		default:
+			// Leading RoleTool whose RoleAssistant fell outside the captured tail
+			// (or any non-conversation role) is omitted as a unit.
+			i++
+		}
+	}
+
 	var kept []string
 	used := 0
-	for i := len(ordered) - 1; i >= 0; i-- {
-		var entry string
-		if isToolResultTurnKind(ordered[i].Kind) {
-			if i == 0 || ordered[i-1].Kind != schema.TurnAssistant {
-				continue
-			}
-			a := formatGoalProgressTurn(ordered[i-1])
-			r := formatGoalProgressTurn(ordered[i])
-			i--
-			entry = strings.TrimSpace(a + "\n" + r)
-		} else {
-			entry = formatGoalProgressTurn(ordered[i])
-		}
+	for _, ex := range slices.Backward(exchanges) {
+		entry := ex.render()
 		if entry == "" {
 			continue
 		}
@@ -303,7 +296,7 @@ func renderGoalProgressHistory(history []schema.Turn, maxBytes int) string {
 		}
 		if used+need > maxBytes {
 			if len(kept) == 0 && maxBytes > 0 {
-				kept = append(kept, runetrim.Cut(entry, maxBytes))
+				kept = append(kept, ex.fitNewest(maxBytes))
 			}
 			break
 		}
@@ -314,50 +307,56 @@ func renderGoalProgressHistory(history []schema.Turn, maxBytes int) string {
 	return strings.Join(kept, "\n\n")
 }
 
-func formatGoalProgressTurn(t schema.Turn) string {
-	switch t.Kind {
-	case schema.TurnUserInput, schema.TurnSteering, schema.TurnCheckpoint, schema.TurnSummary:
-		txt := strings.TrimSpace(t.Message.Text())
-		if txt == "" {
-			return ""
-		}
-		label := "SUMMARY: "
-		switch t.Kind {
-		case schema.TurnUserInput:
-			label = "USER: "
-		case schema.TurnSteering:
-			label = "STEERING: "
-		}
-		return label + runetrim.Cut(txt, goalProgressMaxTextRunes)
-	case schema.TurnAssistant:
-		var lines []string
-		if txt := strings.TrimSpace(t.Message.Text()); txt != "" {
-			lines = append(lines, "ASSISTANT: "+runetrim.Cut(txt, goalProgressMaxTextRunes))
-		}
-		for _, p := range t.Message.Content {
-			if p.Kind != llm.ContentToolCall || p.ToolCall == nil {
-				continue
-			}
-			tc := p.ToolCall
-			args := runetrim.OneLine(runetrim.Cut(strings.TrimSpace(string(tc.Arguments)), goalProgressMaxToolArgsRunes))
-			lines = append(lines, fmt.Sprintf("  TOOL_CALL %s(%s)", tc.Name, args))
-		}
-		return strings.Join(lines, "\n")
-	case schema.TurnToolResults, schema.TurnTool:
-		var lines []string
-		for _, p := range t.Message.Content {
+func formatGoalProgressAssistantExchange(asst llm.Message, toolMsgs []llm.Message) goalProgressExchange {
+	var ex goalProgressExchange
+	if txt := strings.TrimSpace(asst.Text()); txt != "" {
+		ex.header = "ASSISTANT: " + runetrim.Cut(txt, goalProgressMaxTextRunes)
+	}
+	var results []*llm.ToolResultData
+	resultsByCallID := make(map[string][]*llm.ToolResultData)
+	for _, tm := range toolMsgs {
+		for _, p := range tm.Content {
 			if p.Kind != llm.ContentToolResult || p.ToolResult == nil {
 				continue
 			}
-			tr := p.ToolResult
-			status := formatToolResultStatus(tr)
-			out := runetrim.OneLine(runetrim.Cut(strings.TrimSpace(toolResultContentText(tr.Content)), goalProgressMaxToolOutputRunes))
-			lines = append(lines, fmt.Sprintf("  TOOL_RESULT %s [%s]: %s", tr.Name, status, out))
+			results = append(results, p.ToolResult)
+			if p.ToolResult.ToolCallID != "" {
+				resultsByCallID[p.ToolResult.ToolCallID] = append(resultsByCallID[p.ToolResult.ToolCallID], p.ToolResult)
+			}
 		}
-		return strings.Join(lines, "\n")
-	default:
-		return ""
 	}
+	consumed := make(map[*llm.ToolResultData]bool, len(results))
+	for _, p := range asst.Content {
+		if p.Kind != llm.ContentToolCall || p.ToolCall == nil {
+			continue
+		}
+		tc := p.ToolCall
+		args := runetrim.OneLine(runetrim.Cut(strings.TrimSpace(string(tc.Arguments)), goalProgressMaxToolArgsRunes))
+		unit := fmt.Sprintf("  TOOL_CALL %s(%s)", tc.Name, args)
+		if matched := resultsByCallID[tc.ID]; len(matched) > 0 {
+			lines := make([]string, 0, 1+len(matched))
+			lines = append(lines, unit)
+			for _, tr := range matched {
+				consumed[tr] = true
+				lines = append(lines, formatGoalProgressToolResultLine(tr))
+			}
+			delete(resultsByCallID, tc.ID)
+			unit = strings.Join(lines, "\n")
+		}
+		ex.items = append(ex.items, unit)
+	}
+	for _, tr := range results {
+		if !consumed[tr] {
+			ex.items = append(ex.items, formatGoalProgressToolResultLine(tr))
+		}
+	}
+	return ex
+}
+
+func formatGoalProgressToolResultLine(tr *llm.ToolResultData) string {
+	status := formatToolResultStatus(tr)
+	out := runetrim.OneLine(runetrim.Cut(strings.TrimSpace(toolResultContentText(tr.Content)), goalProgressMaxToolOutputRunes))
+	return fmt.Sprintf("  TOOL_RESULT %s [%s]: %s", tr.Name, status, out)
 }
 
 func formatToolResultStatus(tr *llm.ToolResultData) string {
