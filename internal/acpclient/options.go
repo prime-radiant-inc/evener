@@ -10,7 +10,6 @@ import (
 	"time"
 
 	acp "github.com/coder/acp-go-sdk"
-	"primeradiant.com/evener/internal/acpprofile"
 )
 
 // ProbeConfigOptions starts a harness briefly to read the config options it
@@ -71,37 +70,4 @@ func ProbeConfigOptions(ctx context.Context, cmd *exec.Cmd, cwd string) ([]acp.S
 	// Teardown always runs: a probe that leaked a harness process tree would
 	// outlive the hub operation that started it.
 	return options, errors.Join(err, s.Close())
-}
-
-// AdvertisedOptions projects a harness's advertised session config options
-// onto the persisted profile shape. Only single-value selectors survive;
-// nothing else has a New Session surface.
-func AdvertisedOptions(options []acp.SessionConfigOption) []acpprofile.AdvertisedOption {
-	var out []acpprofile.AdvertisedOption
-	for _, o := range options {
-		if o.Select == nil {
-			continue
-		}
-		opt := acpprofile.AdvertisedOption{ID: string(o.Select.Id), Name: o.Select.Name, CurrentValue: string(o.Select.CurrentValue)}
-		if o.Select.Category != nil {
-			opt.Category = string(*o.Select.Category)
-		}
-		if o.Select.Options.Ungrouped != nil {
-			for _, v := range *o.Select.Options.Ungrouped {
-				opt.Values = append(opt.Values, acpprofile.AdvertisedValue{Value: string(v.Value), Name: v.Name})
-			}
-		}
-		if o.Select.Options.Grouped != nil {
-			for _, g := range *o.Select.Options.Grouped {
-				for _, v := range g.Options {
-					// A grouped value keeps its header in the label so two
-					// same-named values stay distinguishable.
-					name := string(g.Group) + " / " + v.Name
-					opt.Values = append(opt.Values, acpprofile.AdvertisedValue{Value: string(v.Value), Name: name})
-				}
-			}
-		}
-		out = append(out, opt)
-	}
-	return out
 }

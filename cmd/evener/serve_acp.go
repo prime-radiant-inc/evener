@@ -119,7 +119,7 @@ func serveACP(ctx context.Context, cancel context.CancelFunc, deps serveDeps, pr
 		// advertises; pinning them keeps New Session selectors current the
 		// same way profile discovery re-reads the registry.
 		if resume == "" {
-			advertised := acpclient.AdvertisedOptions(child.ConfigOptions())
+			advertised := acpprofile.FromSessionConfigOptions(child.ConfigOptions())
 			if saveErr := acpprofile.SaveAdvertisedOptions(root, profile.ID, profile.Fingerprint(), advertised); saveErr != nil {
 				_, _ = fmt.Fprintln(deps.diagnosticOut(), "evener serve: could not record harness config options")
 			}

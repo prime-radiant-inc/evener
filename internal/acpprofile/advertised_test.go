@@ -6,6 +6,8 @@ import (
 	"path/filepath"
 	"reflect"
 	"testing"
+
+	acp "github.com/coder/acp-go-sdk"
 )
 
 func sampleOptions() []AdvertisedOption {
@@ -13,6 +15,31 @@ func sampleOptions() []AdvertisedOption {
 		ID: "model", Name: "Model", Category: "model", CurrentValue: "default",
 		Values: []AdvertisedValue{{Value: "default", Name: "Default"}, {Value: "opus", Name: "Opus"}},
 	}}
+}
+
+func TestFromSessionConfigOptions(t *testing.T) {
+	values := make(acp.SessionConfigSelectOptionsUngrouped, 0, 2)
+	values = append(values,
+		acp.SessionConfigSelectOption{Value: "default", Name: "Default"},
+		acp.SessionConfigSelectOption{Value: "opus", Name: "Opus"},
+	)
+	category := acp.SessionConfigOptionCategory("model")
+	selects := acp.SessionConfigSelectOptions{Ungrouped: &values}
+	options := []acp.SessionConfigOption{
+		{Select: &acp.SessionConfigOptionSelect{
+			Id: "model", Name: "Model", Category: &category,
+			CurrentValue: "default", Options: selects,
+		}},
+		// Boolean options have no New Session surface yet.
+		{Boolean: &acp.SessionConfigOptionBoolean{Id: "fast", Name: "Fast"}},
+	}
+	want := []AdvertisedOption{{
+		ID: "model", Name: "Model", Category: "model", CurrentValue: "default",
+		Values: []AdvertisedValue{{Value: "default", Name: "Default"}, {Value: "opus", Name: "Opus"}},
+	}}
+	if got := FromSessionConfigOptions(options); !reflect.DeepEqual(got, want) {
+		t.Fatalf("unexpected conversion: %+v", got)
+	}
 }
 
 func TestAdvertisedOptionsRoundtrip(t *testing.T) {

@@ -36,7 +36,7 @@ func probeResolvedHarness(ctx context.Context, cfg hubcore.WebConfig, profile ac
 	// A successful check also refreshes the config options this installation
 	// advertises, so New Session selectors stay current without a launch.
 	if root, rootErr := userdirs.DefaultStateRoot(); rootErr == nil {
-		_ = acpprofile.SaveAdvertisedOptions(root, profile.ID, profile.Fingerprint(), acpclient.AdvertisedOptions(child.ConfigOptions()))
+		_ = acpprofile.SaveAdvertisedOptions(root, profile.ID, profile.Fingerprint(), acpprofile.FromSessionConfigOptions(child.ConfigOptions()))
 	}
 	if closeErr != nil {
 		return "failed"

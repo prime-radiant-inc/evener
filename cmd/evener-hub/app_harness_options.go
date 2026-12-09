@@ -55,7 +55,7 @@ func hubHarnessOptions(ctx context.Context, cfg hubcore.WebConfig, params appwir
 	if err != nil {
 		return appwire.HarnessOptionsResponse{Options: []appwire.HarnessConfigOption{}}, appwire.Unavailable("The harness did not report its options.")
 	}
-	advertised := acpclient.AdvertisedOptions(options)
+	advertised := acpprofile.FromSessionConfigOptions(options)
 	// The cache is an optimization for later New Session opens; a harness
 	// whose options cannot be persisted still answers this call.
 	if err := acpprofile.SaveAdvertisedOptions(root, id, profile.Fingerprint(), advertised); err != nil {
