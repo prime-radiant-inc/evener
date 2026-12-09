@@ -1345,6 +1345,74 @@ func TestExecNestedTool_JobSettlementConservativeOnSwallowedResult(t *testing.T)
 			t.Fatalf("execRunCode surfaced result failed to consume job notification: notify=%q pending=%d output=%q", rec.NotifyState, s2.peekNotifications(), res2.Output)
 		}
 	})
+
+	t.Run("execRunCode omits settled-jobs footer when tight max_output_tokens cannot fit it and preserves pending notification", func(t *testing.T) {
+		t.Parallel()
+		stateDir := t.TempDir()
+		workDir := t.TempDir()
+		var jobID3 string
+
+		pool := newTestCodeWorkerPoolStub(t, func(epoch uint64, evalFrame codemodewire.Frame, fr *codemodewire.FrameReader, send func(codemodewire.Frame) error) {
+			argsJSON, _ := json.Marshal(map[string]any{
+				"name": "job_status",
+				"args": map[string]any{"target": jobID3, "intent": "Polling job status under tight budget"},
+			})
+			hc, _ := codemodewire.NewFrame(codemodewire.FrameHostCall, epoch, evalFrame.CellGen, "hc_js_tight", codemodewire.HostCallPayload{
+				Method: "tool",
+				Args:   argsJSON,
+			})
+			_ = send(hc)
+			rf, _ := fr.ReadFrame()
+			var hr codemodewire.HostResponsePayload
+			_ = codemodewire.DecodePayload(rf, &hr)
+
+			// Emit a reply sized right near the 160-byte (max_output_tokens=40) budget
+			// that surfaces both jobID3 and "completed", leaving no room for the footer.
+			body, _ := json.Marshal(map[string]any{
+				"job_id": jobID3,
+				"status": "completed",
+				"pad":    strings.Repeat("x", 80),
+			})
+			done, _ := codemodewire.NewFrame(codemodewire.FrameCellDone, epoch, evalFrame.CellGen, evalFrame.ReqID, codemodewire.CellDonePayload{
+				OK:     true,
+				Result: body,
+			})
+			_ = send(done)
+		})
+		defer pool.Close()
+
+		s3 := newSession(t, withDir(workDir), withConfig(SessionConfig{
+			StateDir:       stateDir,
+			CodeMode:       true,
+			codeWorkerPool: pool,
+		}))
+		w3 := newJobNotifyWatcher(s3, nil)
+		jobID3 = startBackgroundShellJob(t, s3, "echo tight-budget-job")
+		w3.await(t, "terminal notification queued for jobID3", func() bool {
+			return s3.peekNotifications() > 0
+		})
+
+		const maxTokens = 40
+		const maxChars = maxTokens * 4
+		ctxTight := context.WithValue(tripwireCtx(t), ctxToolCallID, "outer_rc_tight")
+		rawTight, err := s3.execRunCode(ctxTight, map[string]any{
+			"code":              "return await tools.job_status(...);",
+			"max_output_tokens": float64(maxTokens),
+		})
+		if err != nil {
+			t.Fatalf("execRunCode (tight): %v", err)
+		}
+		resTight := rawTight.(tool.ExecResult)
+		if len(resTight.Output) > maxChars {
+			t.Fatalf("execRunCode output len=%d exceeded max_output_tokens budget (%d chars): %q", len(resTight.Output), maxChars, resTight.Output)
+		}
+		if err := s3.persistToolResults(tripwireCtx(t), []llm.ToolCallData{{ID: "outer_rc_tight", Name: "run_code", Type: "function"}}, []tool.ExecResult{resTight}); err != nil {
+			t.Fatalf("persistToolResults (tight): %v", err)
+		}
+		if rec := loadShellRecord(t, s3.jobManager, jobID3); rec.NotifyState != jobstore.NotifyPending || s3.peekNotifications() == 0 {
+			t.Fatalf("tight-budget cell that omitted footer must leave job notification pending: notify=%q pending=%d output=%q", rec.NotifyState, s3.peekNotifications(), resTight.Output)
+		}
+	})
 }
 
 func TestExecNestedTool_QueuedShellExtendsCellTimeoutAfterAdmission(t *testing.T) {

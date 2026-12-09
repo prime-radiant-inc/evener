@@ -255,6 +255,7 @@ type CellResult struct {
 	OK                    bool
 	Status                string // "completed" | "error" | "timeout" | "canceled"
 	Output                string
+	OutputMaxChars        int
 	FullOutput            string
 	ErrorCode             string
 	ErrorMessage          string
@@ -1741,6 +1742,7 @@ loop:
 	if req.OutputLimit.MaxChars > 0 && req.OutputLimit.MaxChars < maxChars {
 		maxChars = req.OutputLimit.MaxChars
 	}
+	res.OutputMaxChars = maxChars
 	projected, retainedRef, retentionFailed, truncatedBy := projectCellOutput(rawOutput, maxChars, req.OutputLimit, manifestText, req.Host.RetainArtifact)
 	res.RetainedArtifactRef = retainedRef
 	res.RetentionFailed = retentionFailed

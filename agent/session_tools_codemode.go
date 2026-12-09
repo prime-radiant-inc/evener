@@ -249,7 +249,12 @@ func (s *Session) execRunCode(outerTurnCtx context.Context, args map[string]any)
 			}
 		}
 		if len(surfaced) > 0 {
-			attachCodeSettledJobs(&outerRes, surfaced)
+			footer := FormatCodeSettledJobsFooter(surfaced)
+			fitsChars := cellRes.OutputMaxChars <= 0 || len(outerRes.Output)+len(footer) <= cellRes.OutputMaxChars
+			fitsLines := toolLimit.MaxLines <= 0 || strings.Count(outerRes.Output+footer, "\n")+1 <= toolLimit.MaxLines
+			if footer != "" && fitsChars && fitsLines {
+				attachCodeSettledJobs(&outerRes, surfaced)
+			}
 		}
 	}
 	return outerRes, nil
