@@ -228,15 +228,10 @@ func (s *Session) callModel(ctx context.Context, policy llm.RetryPolicy, route r
 			group.observe(attemptRecord{Phase: llm.PhaseOpen, Err: deliveryErr, Duration: time.Since(attemptStart)}, nil)
 			return llm.AttemptReport{Phase: llm.PhaseOpen}, deliveryErr
 		}
-		var reconcileBudget func(int64)
-		rootBudget := s.effectiveRootCodeBudget(ctx)
-		if rootBudget != nil && s.shouldGateRootCodeBudget(ctx) {
-			var rbErr error
-			reconcileBudget, rbErr = rootBudget.ReserveModelTokens(codemode.EstimateLLMRequestTokens(dispatchReq))
-			if rbErr != nil {
-				group.observe(attemptRecord{Phase: llm.PhaseOpen, Err: rbErr, Duration: time.Since(attemptStart)}, nil)
-				return llm.AttemptReport{Phase: llm.PhaseOpen}, rbErr
-			}
+		finishBudget, rbErr := s.beginModelBudget(ctx, dispatchReq)
+		if rbErr != nil {
+			group.observe(attemptRecord{Phase: llm.PhaseOpen, Err: rbErr, Duration: time.Since(attemptStart)}, nil)
+			return llm.AttemptReport{Phase: llm.PhaseOpen}, rbErr
 		}
 		conversation := s.freezeConversationRequest()
 		st, err := s.client.Stream(ctx, dispatchReq)
@@ -244,29 +239,21 @@ func (s *Session) callModel(ctx context.Context, policy llm.RetryPolicy, route r
 			// Nothing was attempted against the provider: the call falls
 			// through to the non-streaming path below, so no attempt is
 			// recorded for it.
-			if reconcileBudget != nil {
-				reconcileBudget(0)
-			}
+			finishBudget(llm.Usage{})
 			streamUnavailableForProfile = true
 			return llm.AttemptReport{}, nil
 		}
 		if err != nil {
 			// Rejected before or at stream open — open-phase by definition;
 			// consumeModelStream never runs, so it cannot classify this one.
-			if reconcileBudget != nil {
-				reconcileBudget(0)
-			}
+			finishBudget(llm.Usage{})
 			group.observe(attemptRecord{Phase: llm.PhaseOpen, Err: err, Duration: time.Since(attemptStart)}, nil)
 			return llm.AttemptReport{Phase: llm.PhaseOpen}, err
 		}
 		var obs attemptObservation
 		var consumeErr error
 		result, obs, consumeErr = s.consumeModelStream(ctx, req, st)
-		if reconcileBudget != nil {
-			reconcileBudget(codemode.UsageBudgetTokens(result.Response.Usage))
-		} else if rootBudget != nil {
-			rootBudget.RecordTokens(codemode.UsageBudgetTokens(result.Response.Usage))
-		}
+		finishBudget(result.Response.Usage)
 		result.conversation = conversation
 		rememberPreviewCalls(result.CommunicatePreviewCallIDs)
 		if sessionCallModelAfterConsumeHook != nil {
@@ -310,28 +297,42 @@ func (s *Session) callModel(ctx context.Context, policy llm.RetryPolicy, route r
 		if deliveryErr := s.finalizeSkillDelivery(ctx, dispatchReq); deliveryErr != nil {
 			return llm.Response{}, deliveryErr
 		}
-		var reconcileBudget func(int64)
-		rootBudget := s.effectiveRootCodeBudget(ctx)
-		if rootBudget != nil && s.shouldGateRootCodeBudget(ctx) {
-			var rbErr error
-			reconcileBudget, rbErr = rootBudget.ReserveModelTokens(codemode.EstimateLLMRequestTokens(dispatchReq))
-			if rbErr != nil {
-				return llm.Response{}, rbErr
-			}
+		finishBudget, rbErr := s.beginModelBudget(ctx, dispatchReq)
+		if rbErr != nil {
+			return llm.Response{}, rbErr
 		}
 		conversation = s.freezeConversationRequest()
 		resp, compErr := s.client.Complete(ctx, dispatchReq)
-		if reconcileBudget != nil {
-			reconcileBudget(codemode.UsageBudgetTokens(resp.Usage))
-		} else if rootBudget != nil {
-			rootBudget.RecordTokens(codemode.UsageBudgetTokens(resp.Usage))
-		}
+		finishBudget(resp.Usage)
 		return resp, compErr
 	})
 	if err != nil {
 		return sessionModelResponse{}, err
 	}
 	return sessionModelResponse{Response: resp, conversation: conversation}, nil
+}
+
+// beginModelBudget prepares RootCodeBudget accounting for one outbound model
+// dispatch: gated sessions atomically reserve estimated tokens before the call
+// and reconcile actual usage afterward, while ungated root turns record actual
+// usage without refusing.
+func (s *Session) beginModelBudget(ctx context.Context, req llm.Request) (func(llm.Usage), error) {
+	rootBudget := s.effectiveRootCodeBudget(ctx)
+	if rootBudget == nil {
+		return func(llm.Usage) {}, nil
+	}
+	if s.shouldGateRootCodeBudget(ctx) {
+		reconcile, err := rootBudget.ReserveModelTokens(codemode.EstimateLLMRequestTokens(req))
+		if err != nil {
+			return nil, err
+		}
+		return func(u llm.Usage) {
+			reconcile(codemode.UsageBudgetTokens(u))
+		}, nil
+	}
+	return func(u llm.Usage) {
+		rootBudget.RecordTokens(codemode.UsageBudgetTokens(u))
+	}, nil
 }
 
 func isTurnCancellation(ctx context.Context, err error) bool {

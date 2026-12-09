@@ -575,19 +575,21 @@
     }
     if (s.length === 0) return [];
     const step = chunkLen - ovLen;
-    const offsets = [];
-    for (let i = 0; i < s.length; ) {
-      offsets.push(i);
-      const cp = s.codePointAt(i);
-      i += cp > 0xffff ? 2 : 1;
-    }
-    const total = offsets.length;
+    const advanceCodePoints = (pos, count) => {
+      let i = pos;
+      for (let c = 0; c < count && i < s.length; c++) {
+        const cp = s.codePointAt(i);
+        i += cp > 0xffff ? 2 : 1;
+      }
+      return i;
+    };
     const out = [];
-    for (let i = 0; i < total; i += step) {
-      const start = offsets[i];
-      const end = i + chunkLen < total ? offsets[i + chunkLen] : s.length;
+    let start = 0;
+    while (start < s.length) {
+      const end = advanceCodePoints(start, chunkLen);
       out.push(s.slice(start, end));
-      if (i + chunkLen >= total) break;
+      if (end >= s.length) break;
+      start = advanceCodePoints(start, step);
     }
     return out;
   };
@@ -659,14 +661,26 @@
   }
 
   const MAX_LLM_CONCURRENCY = 16;
+  const LLM_QUERY_OPT_KEYS = [
+    "system",
+    "model",
+    "schema",
+    "reasoning_effort",
+    "max_tokens",
+    "cache",
+    "repair",
+    "intent",
+    "phase",
+  ];
 
-  async function runBoundedPool(list, concurrency, onError, fn) {
+  async function runBoundedPool(list, concurrency, onError, fn, formatCollectedErr) {
     const n = list.length;
     if (n === 0) return [];
     const results = new Array(n);
     let nextIdx = 0;
     let firstErr = null;
     let aborted = false;
+    const isAborted = () => aborted;
 
     const workerCount = Math.min(concurrency, n);
     const workers = [];
@@ -677,15 +691,17 @@
             const idx = nextIdx++;
             if (idx >= n) break;
             try {
-              const val = await fn(list[idx], idx);
-              if (onError === "collect") {
-                results[idx] = { ok: true, value: val, error: undefined };
-              } else {
-                results[idx] = val;
+              const val = await fn(list[idx], idx, isAborted);
+              if (!aborted) {
+                results[idx] = onError === "collect"
+                  ? { ok: true, value: val, error: undefined }
+                  : val;
               }
             } catch (err) {
               if (onError === "collect" && !isPassThroughError(err)) {
-                results[idx] = { ok: false, value: undefined, error: err };
+                results[idx] = formatCollectedErr
+                  ? formatCollectedErr(err, idx)
+                  : { ok: false, value: undefined, error: err };
               } else {
                 if (!aborted) {
                   aborted = true;
@@ -750,15 +766,10 @@
       const onError = o.on_error === "collect" ? "collect" : "throw";
 
       const baseOpts = {};
-      if (o.system !== undefined) baseOpts.system = o.system;
-      if (o.model !== undefined) baseOpts.model = o.model;
-      if (o.schema !== undefined) baseOpts.schema = o.schema;
-      if (o.reasoning_effort !== undefined) baseOpts.reasoning_effort = o.reasoning_effort;
-      if (o.max_tokens !== undefined) baseOpts.max_tokens = o.max_tokens;
-      if (o.cache !== undefined) baseOpts.cache = o.cache;
-      if (o.repair !== undefined) baseOpts.repair = o.repair;
-      if (o.intent !== undefined) baseOpts.intent = o.intent;
-      if (o.phase !== undefined) baseOpts.phase = o.phase;
+      for (let i = 0; i < LLM_QUERY_OPT_KEYS.length; i++) {
+        const k = LLM_QUERY_OPT_KEYS[i];
+        if (o[k] !== undefined) baseOpts[k] = o[k];
+      }
 
       return runBoundedPool(list, concurrency, onError, async (item, idx) => {
         const built = await buildPrompt(item, idx);
@@ -875,56 +886,24 @@
       return runBoundedPool(list, concurrency, onError, (item, idx) => fn(item, idx));
     }
 
-    const n = list.length;
-    if (n === 0) return [];
-    const results = new Array(n);
-    let nextIdx = 0;
-    let firstErr = null;
-    let aborted = false;
-
-    const workerCount = Math.min(concurrency, n);
-    const workers = [];
-    for (let w = 0; w < workerCount; w++) {
-      workers.push(
-        (async () => {
-          while (!aborted) {
-            const idx = nextIdx++;
-            if (idx >= n) break;
-            const orig = list[idx];
-            let val = orig;
-            let stageIdx = 0;
-            try {
-              for (stageIdx = 0; stageIdx < stages.length; stageIdx++) {
-                if (aborted) break;
-                val = stageIdx === 0
-                  ? await stages[0](orig, idx)
-                  : await stages[stageIdx](val, orig, idx);
-              }
-              if (!aborted) {
-                results[idx] = onError === "collect"
-                  ? { ok: true, value: val, error: undefined }
-                  : val;
-              }
-            } catch (err) {
-              if (onError === "collect" && !isPassThroughError(err)) {
-                results[idx] = { ok: false, stage: stageIdx, value: undefined, error: err };
-              } else {
-                if (!aborted) {
-                  aborted = true;
-                  firstErr = err;
-                }
-                break;
-              }
-            }
-          }
-        })()
-      );
-    }
-    await Promise.all(workers);
-    if (aborted) {
-      throw firstErr;
-    }
-    return results;
+    const failedStage = new Array(list.length);
+    return runBoundedPool(
+      list,
+      concurrency,
+      onError,
+      async (orig, idx, isAborted) => {
+        let val = orig;
+        for (let stageIdx = 0; stageIdx < stages.length; stageIdx++) {
+          if (isAborted()) return undefined;
+          failedStage[idx] = stageIdx;
+          val = stageIdx === 0
+            ? await stages[0](orig, idx)
+            : await stages[stageIdx](val, orig, idx);
+        }
+        return val;
+      },
+      (err, idx) => ({ ok: false, stage: failedStage[idx], value: undefined, error: err })
+    );
   };
 
   globalThis.scheduleDAG = async function (tasks, opts) {
@@ -1027,10 +1006,26 @@
       if (indegree.get(order[i]) === 0) ready.push(order[i]);
     }
 
+    let readyHead = 0;
     let running = 0;
     let settled = 0;
     let aborted = false;
     let firstErr = null;
+
+    function releaseDependents(node, allowReady) {
+      for (let j = 0; j < node.dependents.length; j++) {
+        const childId = node.dependents[j];
+        const rem = indegree.get(childId) - 1;
+        indegree.set(childId, rem);
+        if (rem === 0) {
+          if (allowReady && !nodes.get(childId).deps.some((d) => failedOrSkipped.has(d))) {
+            ready.push(childId);
+          } else {
+            markSkipped(childId);
+          }
+        }
+      }
+    }
 
     function markSkipped(id) {
       if (failedOrSkipped.has(id)) return;
@@ -1039,28 +1034,13 @@
       failedOrSkipped.add(id);
       results[id] = { ok: false, skipped: true, blockedBy, value: undefined, error: undefined };
       settled++;
-      for (let j = 0; j < node.dependents.length; j++) {
-        const childId = node.dependents[j];
-        const rem = indegree.get(childId) - 1;
-        indegree.set(childId, rem);
-        if (rem === 0) {
-          markSkipped(childId);
-        }
-      }
+      releaseDependents(node, false);
     }
 
     await new Promise((resolve) => {
       function pump() {
-        if (aborted && running === 0) {
-          resolve();
-          return;
-        }
-        if (settled === order.length && running === 0) {
-          resolve();
-          return;
-        }
-        while (!aborted && running < concurrency && ready.length > 0) {
-          const id = ready.shift();
+        while (!aborted && running < concurrency && readyHead < ready.length) {
+          const id = ready[readyHead++];
           const node = nodes.get(id);
           const depResults = {};
           for (let j = 0; j < node.deps.length; j++) {
@@ -1076,18 +1056,7 @@
                 values.set(id, val);
                 results[id] = onError === "collect" ? { ok: true, value: val, error: undefined } : val;
                 settled++;
-                for (let j = 0; j < node.dependents.length; j++) {
-                  const childId = node.dependents[j];
-                  const rem = indegree.get(childId) - 1;
-                  indegree.set(childId, rem);
-                  if (rem === 0) {
-                    if (nodes.get(childId).deps.some((d) => failedOrSkipped.has(d))) {
-                      markSkipped(childId);
-                    } else {
-                      ready.push(childId);
-                    }
-                  }
-                }
+                releaseDependents(node, true);
               }
               pump();
             })
@@ -1097,14 +1066,7 @@
                 failedOrSkipped.add(id);
                 results[id] = { ok: false, value: undefined, error: err };
                 settled++;
-                for (let j = 0; j < node.dependents.length; j++) {
-                  const childId = node.dependents[j];
-                  const rem = indegree.get(childId) - 1;
-                  indegree.set(childId, rem);
-                  if (rem === 0) {
-                    markSkipped(childId);
-                  }
-                }
+                releaseDependents(node, false);
               } else {
                 if (!aborted) {
                   aborted = true;

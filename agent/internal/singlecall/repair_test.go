@@ -145,8 +145,8 @@ func TestCallerLosslessCoercionAndOneShotRepair(t *testing.T) {
 			},
 		}
 		caller := singlecall.New(singlecall.Config{
-			Client:        clientWith(adapter),
-			StaticProfile: provider.NewOpenAIProfile("gpt-5.2"),
+			Client:  clientWith(adapter),
+			Profile: staticProfile(provider.NewOpenAIProfile("gpt-5.2")),
 		})
 
 		res := caller.Query(context.Background(), singlecall.Request{
@@ -198,8 +198,8 @@ func TestCallerLosslessCoercionAndOneShotRepair(t *testing.T) {
 			},
 		}
 		caller := singlecall.New(singlecall.Config{
-			Client:        clientWith(adapter),
-			StaticProfile: provider.NewOpenAIProfile("gpt-5.2"),
+			Client:  clientWith(adapter),
+			Profile: staticProfile(provider.NewOpenAIProfile("gpt-5.2")),
 		})
 
 		res := caller.Query(context.Background(), singlecall.Request{
@@ -242,8 +242,8 @@ func TestCallerLosslessCoercionAndOneShotRepair(t *testing.T) {
 			},
 		}
 		caller := singlecall.New(singlecall.Config{
-			Client:        clientWith(adapter),
-			StaticProfile: provider.NewOpenAIProfile("gpt-5.2"),
+			Client:  clientWith(adapter),
+			Profile: staticProfile(provider.NewOpenAIProfile("gpt-5.2")),
 		})
 		res := caller.Query(context.Background(), singlecall.Request{
 			Prompt:           "score",
@@ -276,8 +276,8 @@ func TestCallerLosslessCoercionAndOneShotRepair(t *testing.T) {
 				},
 			}
 			caller := singlecall.New(singlecall.Config{
-				Client:        clientWith(adapter),
-				StaticProfile: provider.NewOpenAIProfile("gpt-5.2"),
+				Client:  clientWith(adapter),
+				Profile: staticProfile(provider.NewOpenAIProfile("gpt-5.2")),
 			})
 			res := caller.Query(context.Background(), singlecall.Request{Prompt: "amt", Schema: schema})
 			if _, ok := errors.AsType[*singlecall.SchemaValidationError](res.Err); !ok {
@@ -298,8 +298,8 @@ func TestCallerLosslessCoercionAndOneShotRepair(t *testing.T) {
 			},
 		}
 		caller := singlecall.New(singlecall.Config{
-			Client:        clientWith(adapter),
-			StaticProfile: provider.NewOpenAIProfile("gpt-5.2"),
+			Client:  clientWith(adapter),
+			Profile: staticProfile(provider.NewOpenAIProfile("gpt-5.2")),
 		})
 		res := caller.Query(context.Background(), singlecall.Request{Prompt: "utf8", Schema: schema, MaxSchemaRepairs: 1})
 		if res.Err != nil {
@@ -357,8 +357,8 @@ func TestCallerAutoFastForSimpleSchema(t *testing.T) {
 			},
 		}
 		caller := singlecall.New(singlecall.Config{
-			Client:        clientWith(adapter),
-			StaticProfile: base,
+			Client:  clientWith(adapter),
+			Profile: staticProfile(base),
 		})
 		res := caller.Query(context.Background(), singlecall.Request{
 			Prompt:                  "classify",
@@ -383,8 +383,8 @@ func TestCallerAutoFastForSimpleSchema(t *testing.T) {
 			},
 		}
 		caller := singlecall.New(singlecall.Config{
-			Client:        clientWith(adapter),
-			StaticProfile: base,
+			Client:  clientWith(adapter),
+			Profile: staticProfile(base),
 		})
 		res := caller.Query(context.Background(), singlecall.Request{
 			Prompt:                  "classify",
@@ -410,8 +410,8 @@ func TestCallerAutoFastForSimpleSchema(t *testing.T) {
 			},
 		}
 		caller := singlecall.New(singlecall.Config{
-			Client:        clientWith(adapter),
-			StaticProfile: base,
+			Client:  clientWith(adapter),
+			Profile: staticProfile(base),
 		})
 		res := caller.Query(context.Background(), singlecall.Request{
 			Prompt:                  "analyze",

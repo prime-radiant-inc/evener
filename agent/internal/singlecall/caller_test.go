@@ -25,6 +25,10 @@ type recordingAdapter struct {
 	requests []llm.Request
 }
 
+func staticProfile(p *provider.Profile) func() *provider.Profile {
+	return func() *provider.Profile { return p }
+}
+
 func (a *recordingAdapter) Name() string { return a.provider }
 
 func (a *recordingAdapter) Complete(ctx context.Context, req llm.Request) (llm.Response, error) {
@@ -88,8 +92,8 @@ func TestCallerRouting(t *testing.T) {
 		openai := &recordingAdapter{provider: "openai"}
 		profile := provider.NewOpenAIProfile("gpt-5.2")
 		caller := singlecall.New(singlecall.Config{
-			Client:        clientWith(openai),
-			StaticProfile: profile,
+			Client:  clientWith(openai),
+			Profile: staticProfile(profile),
 		})
 
 		for _, model := range []string{"", "session"} {
@@ -121,9 +125,9 @@ func TestCallerRouting(t *testing.T) {
 		anthropic := &recordingAdapter{provider: "anthropic"}
 		profile := provider.NewOpenAIProfile("gpt-5.2")
 		caller := singlecall.New(singlecall.Config{
-			Client:        clientWith(openai, anthropic),
-			StaticProfile: profile,
-			DefaultModel:  "gpt-4.1-mini",
+			Client:       clientWith(openai, anthropic),
+			Profile:      staticProfile(profile),
+			DefaultModel: "gpt-4.1-mini",
 		})
 
 		for _, model := range []string{"", "session"} {
@@ -187,8 +191,8 @@ func TestCallerRouting(t *testing.T) {
 		}
 
 		caller := singlecall.New(singlecall.Config{
-			Client:        clientWith(openai),
-			StaticProfile: profile,
+			Client:  clientWith(openai),
+			Profile: staticProfile(profile),
 		})
 
 		first := caller.Query(context.Background(), singlecall.Request{
@@ -230,8 +234,8 @@ func TestCallerRouting(t *testing.T) {
 		openai := &recordingAdapter{provider: "openai"}
 		anthropic := &recordingAdapter{provider: "anthropic"}
 		caller := singlecall.New(singlecall.Config{
-			Client:        clientWith(openai, anthropic),
-			StaticProfile: profile,
+			Client:  clientWith(openai, anthropic),
+			Profile: staticProfile(profile),
 		})
 
 		res := caller.Query(context.Background(), singlecall.Request{
@@ -267,8 +271,8 @@ func TestCallerAllowlistZeroToolsAndClamping(t *testing.T) {
 
 	openai := &recordingAdapter{provider: "openai"}
 	caller := singlecall.New(singlecall.Config{
-		Client:        clientWith(openai),
-		StaticProfile: profile,
+		Client:  clientWith(openai),
+		Profile: staticProfile(profile),
 	})
 
 	res := caller.Query(context.Background(), singlecall.Request{
@@ -322,8 +326,8 @@ func TestCallerAllowlistZeroToolsAndClamping(t *testing.T) {
 	// Verify clamping against route max output and effort ladder.
 	openaiLow := &recordingAdapter{provider: "openai"}
 	lowCaller := singlecall.New(singlecall.Config{
-		Client:        clientWith(openaiLow),
-		StaticProfile: lowCapProfile,
+		Client:  clientWith(openaiLow),
+		Profile: staticProfile(lowCapProfile),
 	})
 	lowRes := lowCaller.Query(context.Background(), singlecall.Request{
 		Prompt:          "hello",
@@ -386,8 +390,8 @@ func TestCallerDetachesAPIAttemptGroupPerConcurrentQuery(t *testing.T) {
 	}
 
 	caller := singlecall.New(singlecall.Config{
-		Client:        clientWith(adapter),
-		StaticProfile: provider.NewOpenAIProfile("gpt-5.2"),
+		Client:  clientWith(adapter),
+		Profile: staticProfile(provider.NewOpenAIProfile("gpt-5.2")),
 	})
 
 	parentGroup := llm.NewAPIAttemptGroup("ag_parent_turn")
@@ -475,8 +479,8 @@ func TestCallerSchemaValidation(t *testing.T) {
 			},
 		}
 		caller := singlecall.New(singlecall.Config{
-			Client:        clientWith(adapter),
-			StaticProfile: provider.NewOpenAIProfile("gpt-5.2"),
+			Client:  clientWith(adapter),
+			Profile: staticProfile(provider.NewOpenAIProfile("gpt-5.2")),
 		})
 
 		res := caller.Query(context.Background(), singlecall.Request{
@@ -509,8 +513,8 @@ func TestCallerSchemaValidation(t *testing.T) {
 			},
 		}
 		caller := singlecall.New(singlecall.Config{
-			Client:        clientWith(adapter),
-			StaticProfile: provider.NewOpenAIProfile("gpt-5.2"),
+			Client:  clientWith(adapter),
+			Profile: staticProfile(provider.NewOpenAIProfile("gpt-5.2")),
 		})
 
 		res := caller.Query(context.Background(), singlecall.Request{
@@ -542,8 +546,8 @@ func TestCallerSchemaValidation(t *testing.T) {
 			},
 		}
 		caller := singlecall.New(singlecall.Config{
-			Client:        clientWith(adapter),
-			StaticProfile: provider.NewOpenAIProfile("gpt-5.2"),
+			Client:  clientWith(adapter),
+			Profile: staticProfile(provider.NewOpenAIProfile("gpt-5.2")),
 		})
 
 		res := caller.Query(context.Background(), singlecall.Request{
@@ -565,8 +569,8 @@ func TestCallerSchemaValidation(t *testing.T) {
 		t.Parallel()
 		adapter := &recordingAdapter{provider: "openai"}
 		caller := singlecall.New(singlecall.Config{
-			Client:        clientWith(adapter),
-			StaticProfile: provider.NewOpenAIProfile("gpt-5.2"),
+			Client:  clientWith(adapter),
+			Profile: staticProfile(provider.NewOpenAIProfile("gpt-5.2")),
 		})
 
 		res := caller.Query(context.Background(), singlecall.Request{
@@ -606,8 +610,8 @@ func TestCallerSchemaValidation(t *testing.T) {
 					},
 				}
 				caller := singlecall.New(singlecall.Config{
-					Client:        clientWith(adapter),
-					StaticProfile: provider.NewOpenAIProfile("gpt-5.2"),
+					Client:  clientWith(adapter),
+					Profile: staticProfile(provider.NewOpenAIProfile("gpt-5.2")),
 				})
 				res := caller.Query(context.Background(), singlecall.Request{Prompt: "json", Schema: okSchema})
 				if tc.wantOK {
@@ -639,8 +643,8 @@ func TestCallerNonReasoningRouteOmitsEffort(t *testing.T) {
 
 	adapter := &recordingAdapter{provider: "openai"}
 	caller := singlecall.New(singlecall.Config{
-		Client:        clientWith(adapter),
-		StaticProfile: noReasonProfile,
+		Client:  clientWith(adapter),
+		Profile: staticProfile(noReasonProfile),
 	})
 
 	res := caller.Query(context.Background(), singlecall.Request{
@@ -686,8 +690,8 @@ func TestCallerDefaultLowEffortWithoutUpscaling(t *testing.T) {
 			t.Parallel()
 			adapter := &recordingAdapter{provider: "openai"}
 			caller := singlecall.New(singlecall.Config{
-				Client:        clientWith(adapter),
-				StaticProfile: makeProfile(tc.reasoning, tc.levels),
+				Client:  clientWith(adapter),
+				Profile: staticProfile(makeProfile(tc.reasoning, tc.levels)),
 			})
 			res := caller.Query(context.Background(), singlecall.Request{
 				Prompt:           "classify",

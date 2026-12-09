@@ -3,9 +3,11 @@ package codemode
 import (
 	"context"
 	"crypto/sha256"
+	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"io"
 	"sync"
 
 	"primeradiant.com/evener/llm"
@@ -42,30 +44,33 @@ func NewPromptCache(maxEntries int) *PromptCache {
 }
 
 // PromptCacheKey computes a canonical SHA-256 key over activeRoute and all
-// output-affecting fields of req. encoding/json sorts map keys canonically.
+// output-affecting fields of req, streaming length-prefixed strings directly
+// into the hash to avoid allocating a marshaled copy of large prompts.
 func PromptCacheKey(activeRoute string, req BridgeLLMRequest) string {
-	type keyPayload struct {
-		ActiveRoute     string         `json:"active_route"`
-		Model           string         `json:"model"`
-		ReasoningEffort string         `json:"reasoning_effort"`
-		System          string         `json:"system"`
-		Prompt          string         `json:"prompt"`
-		MaxTokens       int            `json:"max_tokens"`
-		HasSchema       bool           `json:"has_schema"`
-		Schema          map[string]any `json:"schema,omitempty"`
+	h := sha256.New()
+	var lenBuf [8]byte
+	writeStr := func(s string) {
+		binary.LittleEndian.PutUint64(lenBuf[:], uint64(len(s)))
+		_, _ = h.Write(lenBuf[:])
+		_, _ = io.WriteString(h, s)
 	}
-	raw, _ := json.Marshal(keyPayload{
-		ActiveRoute:     activeRoute,
-		Model:           req.Model,
-		ReasoningEffort: req.ReasoningEffort,
-		System:          req.System,
-		Prompt:          req.Prompt,
-		MaxTokens:       req.MaxTokens,
-		HasSchema:       req.Schema != nil,
-		Schema:          req.Schema,
-	})
-	sum := sha256.Sum256(raw)
-	return hex.EncodeToString(sum[:])
+	writeStr(activeRoute)
+	writeStr(req.Model)
+	writeStr(req.ReasoningEffort)
+	writeStr(req.System)
+	writeStr(req.Prompt)
+	binary.LittleEndian.PutUint64(lenBuf[:], uint64(req.MaxTokens))
+	_, _ = h.Write(lenBuf[:])
+	if req.Schema != nil {
+		_, _ = h.Write([]byte{1})
+		rawSchema, _ := json.Marshal(req.Schema)
+		binary.LittleEndian.PutUint64(lenBuf[:], uint64(len(rawSchema)))
+		_, _ = h.Write(lenBuf[:])
+		_, _ = h.Write(rawSchema)
+	} else {
+		_, _ = h.Write([]byte{0})
+	}
+	return hex.EncodeToString(h.Sum(nil))
 }
 
 // Do returns a cached or shared in-flight BridgeLLMResult for key, or executes
@@ -142,6 +147,7 @@ func (c *PromptCache) executeLeader(ctx context.Context, key string, entry *prom
 func (c *PromptCache) evictLocked() {
 	for len(c.entries) > c.maxEntries && len(c.order) > 0 {
 		oldest := c.order[0]
+		c.order[0] = ""
 		c.order = c.order[1:]
 		if ent, ok := c.entries[oldest]; ok {
 			select {
@@ -151,6 +157,9 @@ func (c *PromptCache) evictLocked() {
 				// Never evict an in-flight entry; keep scanning.
 			}
 		}
+	}
+	if cap(c.order) > 4*c.maxEntries && len(c.order) <= c.maxEntries {
+		c.order = append([]string(nil), c.order...)
 	}
 }
 
@@ -168,20 +177,30 @@ func cloneCachedLLMResult(res BridgeLLMResult) BridgeLLMResult {
 }
 
 func cloneJSONValue(v any) any {
-	if v == nil {
-		return nil
-	}
-	switch v.(type) {
-	case string, bool, float64, int, int64:
+	switch x := v.(type) {
+	case nil, string, bool, float64, int, int64, json.Number:
 		return v
+	case map[string]any:
+		out := make(map[string]any, len(x))
+		for k, val := range x {
+			out[k] = cloneJSONValue(val)
+		}
+		return out
+	case []any:
+		out := make([]any, len(x))
+		for i, val := range x {
+			out[i] = cloneJSONValue(val)
+		}
+		return out
+	default:
+		raw, err := json.Marshal(v)
+		if err != nil {
+			return v
+		}
+		var out any
+		if err := json.Unmarshal(raw, &out); err != nil {
+			return v
+		}
+		return out
 	}
-	raw, err := json.Marshal(v)
-	if err != nil {
-		return v
-	}
-	var out any
-	if err := json.Unmarshal(raw, &out); err != nil {
-		return v
-	}
-	return out
 }

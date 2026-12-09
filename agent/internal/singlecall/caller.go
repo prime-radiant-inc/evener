@@ -102,7 +102,6 @@ type RouteResolver func(ctx context.Context, base *provider.Profile, ref string)
 type Config struct {
 	Client         *llm.Client
 	Profile        func() *provider.Profile
-	StaticProfile  *provider.Profile
 	Cheap          *cheapmodel.Caller
 	DefaultModel   string
 	ResolveRoute   RouteResolver
@@ -113,10 +112,7 @@ type Config struct {
 
 // Caller executes clean, zero-tool, routed single-shot completions.
 type Caller struct {
-	// DefaultModel optionally overrides the active session profile when
-	// Request.Model is "" or "session". Set via Config.DefaultModel before use.
-	DefaultModel string
-
+	defaultModel   string
 	client         *llm.Client
 	profileFn      func() *provider.Profile
 	cheap          *cheapmodel.Caller
@@ -128,11 +124,6 @@ type Caller struct {
 
 // New returns a configured singlecall Caller.
 func New(cfg Config) *Caller {
-	profileFn := cfg.Profile
-	if profileFn == nil && cfg.StaticProfile != nil {
-		static := cfg.StaticProfile
-		profileFn = func() *provider.Profile { return static }
-	}
 	cheap := cfg.Cheap
 	if cheap == nil && cfg.Client != nil {
 		cheap = cheapmodel.New(cfg.Client)
@@ -142,14 +133,30 @@ func New(cfg Config) *Caller {
 		nowFn = time.Now
 	}
 	return &Caller{
-		DefaultModel:   cfg.DefaultModel,
+		defaultModel:   cfg.DefaultModel,
 		client:         cfg.Client,
-		profileFn:      profileFn,
+		profileFn:      cfg.Profile,
 		cheap:          cheap,
 		resolveRoute:   cfg.ResolveRoute,
 		adapterTimeout: cfg.AdapterTimeout,
 		applyMetadata:  cfg.ApplyMetadata,
 		now:            nowFn,
+	}
+}
+
+// StatusForError maps a single-shot completion error to its canonical
+// telemetry/evidence status string ("ok", "canceled", "schema_error", "error").
+func StatusForError(err error) string {
+	switch {
+	case err == nil:
+		return "ok"
+	case errors.Is(err, context.Canceled):
+		return "canceled"
+	default:
+		if _, ok := errors.AsType[*SchemaValidationError](err); ok {
+			return "schema_error"
+		}
+		return "error"
 	}
 }
 
@@ -196,7 +203,7 @@ func (c *Caller) Query(ctx context.Context, req Request) Result {
 	rawModel := strings.TrimSpace(req.Model)
 	effectiveModel := rawModel
 	if effectiveModel == "" || strings.EqualFold(effectiveModel, RouteSession) {
-		effectiveModel = strings.TrimSpace(c.DefaultModel)
+		effectiveModel = strings.TrimSpace(c.defaultModel)
 	}
 	if effectiveModel == "" && rawModel == "" && req.AutoFastForSimpleSchema && IsSimpleOutputSchema(req.Schema) {
 		effectiveModel = RouteFast
@@ -234,8 +241,6 @@ func (c *Caller) Query(ctx context.Context, req Request) Result {
 				llm.User(fmt.Sprintf("Your previous reply failed JSON Schema validation (%s). Reply with ONLY valid JSON matching the schema.", valErr.Error())),
 			)
 			repairReq.Messages = repairMsgs
-			repairReq.Tools, repairReq.ToolChoice, repairReq.WebSearch, repairReq.RequireNoTools = nil, nil, false, true
-			repairReq.PreviousResponseID, repairReq.ConversationID = "", ""
 
 			repairResp, repairGroupID, repairRoute, repairErr := c.executeAttempt(ctx, base, target, requestedRoute, repairReq)
 			res.Usage = res.Usage.Add(repairResp.Usage)

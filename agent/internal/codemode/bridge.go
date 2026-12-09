@@ -2256,20 +2256,9 @@ func classifyLLMErrorResponse(err error, rawReply string) codemodewire.HostRespo
 }
 
 func buildCodeLLMRecord(queryID, intent, phase string, res BridgeLLMResult) schema.CodeLLMCallRecord {
-	status := "ok"
 	errMsg := ""
 	if res.Err != nil {
 		errMsg = res.Err.Error()
-		switch {
-		case errors.Is(res.Err, context.Canceled):
-			status = "canceled"
-		default:
-			if _, ok := errors.AsType[*singlecall.SchemaValidationError](res.Err); ok {
-				status = "schema_error"
-			} else {
-				status = "error"
-			}
-		}
 	}
 	rec := schema.CodeLLMCallRecord{
 		QueryID:        queryID,
@@ -2282,7 +2271,7 @@ func buildCodeLLMRecord(queryID, intent, phase string, res BridgeLLMResult) sche
 		OutputTokens:   res.Usage.OutputTokens,
 		TotalTokens:    int(UsageTotalTokens(res.Usage)),
 		DurationMS:     res.DurationMS,
-		Status:         status,
+		Status:         singlecall.StatusForError(res.Err),
 		Error:          errMsg,
 	}
 	if res.Usage.CacheReadTokens != nil {

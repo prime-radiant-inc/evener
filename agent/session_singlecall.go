@@ -2,7 +2,6 @@ package agent
 
 import (
 	"context"
-	"errors"
 	"fmt"
 
 	"primeradiant.com/evener/agent/events"
@@ -69,24 +68,10 @@ func (s *Session) completeSingleShot(ctx context.Context, req singlecall.Request
 			ActualRoute:    res.ActualRoute,
 			Usage:          res.Usage,
 			DurationMS:     res.DurationMS,
-			Status:         singleCallStatus(res.Err),
+			Status:         singlecall.StatusForError(res.Err),
 		})
 	}
 	return res
-}
-
-func singleCallStatus(err error) string {
-	switch {
-	case err == nil:
-		return "ok"
-	case errors.Is(err, context.Canceled):
-		return "canceled"
-	default:
-		if _, ok := errors.AsType[*singlecall.SchemaValidationError](err); ok {
-			return "schema_error"
-		}
-		return "error"
-	}
 }
 
 func (s *Session) resolveSingleCallRoute(_ context.Context, base *provider.Profile, ref string) (*provider.Profile, error) {

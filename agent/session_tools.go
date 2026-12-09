@@ -884,7 +884,6 @@ func codeCallsAndUsageFromResults(results []tool.ExecResult) ([]schema.CodeCallE
 	var cacheRead int
 	var cacheWrite int
 	var reasoning int
-	var hasCacheRead, hasCacheWrite, hasReasoning bool
 	var lastGenID string
 
 	for i, res := range results {
@@ -914,26 +913,23 @@ func codeCallsAndUsageFromResults(results []tool.ExecResult) ([]schema.CodeCallE
 				}
 				if llmCall.CacheReadTokens > 0 {
 					cacheRead += llmCall.CacheReadTokens
-					hasCacheRead = true
 				}
 				if llmCall.CacheWriteTokens > 0 {
 					cacheWrite += llmCall.CacheWriteTokens
-					hasCacheWrite = true
 				}
 				if llmCall.ReasoningTokens > 0 {
 					reasoning += llmCall.ReasoningTokens
-					hasReasoning = true
 				}
 			}
 		}
 	}
-	if hasCacheRead {
+	if cacheRead > 0 {
 		usage.CacheReadTokens = &cacheRead
 	}
-	if hasCacheWrite {
+	if cacheWrite > 0 {
 		usage.CacheWriteTokens = &cacheWrite
 	}
-	if hasReasoning {
+	if reasoning > 0 {
 		usage.ReasoningTokens = &reasoning
 	}
 	return schema.BoundCodeCallsEvidence(codeCalls), usage, lastGenID

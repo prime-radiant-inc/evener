@@ -160,6 +160,10 @@ func (b *RootCodeBudget) checkDeadlineLocked() error {
 // dispatch. The returned reconcile closure is idempotent and replaces the
 // reservation with actualTokens upon completion.
 func (b *RootCodeBudget) ReserveLLMQuery(estTokens int64) (func(actualTokens int64), error) {
+	return b.reserveTokens(estTokens, true)
+}
+
+func (b *RootCodeBudget) reserveTokens(estTokens int64, countQuery bool) (func(actualTokens int64), error) {
 	if b == nil {
 		return func(int64) {}, nil
 	}
@@ -170,7 +174,7 @@ func (b *RootCodeBudget) ReserveLLMQuery(estTokens int64) (func(actualTokens int
 		b.mu.Unlock()
 		return nil, err
 	}
-	if b.maxLLMQueries > 0 && b.llmQueriesUsed+1 > b.maxLLMQueries {
+	if countQuery && b.maxLLMQueries > 0 && b.llmQueriesUsed+1 > b.maxLLMQueries {
 		used := int64(b.llmQueriesUsed)
 		limit := int64(b.maxLLMQueries)
 		b.mu.Unlock()
@@ -192,7 +196,9 @@ func (b *RootCodeBudget) ReserveLLMQuery(estTokens int64) (func(actualTokens int
 			Sentinel: ErrBudgetTokensExceeded,
 		}
 	}
-	b.llmQueriesUsed++
+	if countQuery {
+		b.llmQueriesUsed++
+	}
 	b.tokensReserved += estTokens
 	b.mu.Unlock()
 
@@ -252,40 +258,7 @@ func (b *RootCodeBudget) ReserveAgentRun() (func(), error) {
 // descendant compaction summarization). The returned reconcile closure is
 // idempotent and settles the reservation with actualTokens on completion.
 func (b *RootCodeBudget) ReserveModelTokens(estTokens int64) (func(actualTokens int64), error) {
-	if b == nil {
-		return func(int64) {}, nil
-	}
-	estTokens = max(estTokens, 0)
-
-	b.mu.Lock()
-	if err := b.checkDeadlineLocked(); err != nil {
-		b.mu.Unlock()
-		return nil, err
-	}
-	if b.maxTokens > 0 && b.tokensSpent+b.tokensReserved+estTokens > b.maxTokens {
-		used := b.tokensSpent + b.tokensReserved
-		limit := b.maxTokens
-		b.mu.Unlock()
-		return nil, &BudgetError{
-			Resource: "tokens",
-			Limit:    limit,
-			Used:     used,
-			Sentinel: ErrBudgetTokensExceeded,
-		}
-	}
-	b.tokensReserved += estTokens
-	b.mu.Unlock()
-
-	var once sync.Once
-	return func(actualTokens int64) {
-		once.Do(func() {
-			actualTokens = max(actualTokens, 0)
-			b.mu.Lock()
-			b.tokensReserved = max(b.tokensReserved-estTokens, 0)
-			b.tokensSpent += actualTokens
-			b.mu.Unlock()
-		})
-	}, nil
+	return b.reserveTokens(estTokens, false)
 }
 
 // RecordTokens adds actualTokens spent by an un-gated caller (such as the
@@ -388,25 +361,7 @@ func EstimateTextTokens(chars int) int64 {
 // EstimateLLMRequestTokens estimates input tokens for an outbound llm.Request
 // before dispatch so concurrent requests cannot race past MaxTokens.
 func EstimateLLMRequestTokens(req llm.Request) int64 {
-	totalChars := 0
-	for _, msg := range req.Messages {
-		for _, part := range msg.Content {
-			totalChars += len(part.Text)
-			if part.ToolCall != nil {
-				totalChars += len(part.ToolCall.Name) + len(part.ToolCall.Arguments)
-			}
-			if part.ToolResult != nil {
-				totalChars += len(part.ToolResult.Name)
-				switch c := part.ToolResult.Content.(type) {
-				case string:
-					totalChars += len(c)
-				case []byte:
-					totalChars += len(c)
-				}
-			}
-		}
-	}
-	return EstimateTextTokens(totalChars)
+	return max(int64(llm.EstimateInputTokens(req).Tokens), 1)
 }
 
 // UsageTotalTokens extracts total wire tokens from llm.Usage consistently
