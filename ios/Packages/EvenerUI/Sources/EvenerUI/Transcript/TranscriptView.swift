@@ -604,10 +604,11 @@ private struct TranscriptPage: View {
 
     private func keyboardScroll(by direction: CGFloat, page: Bool) {
         let line = bodyFont.lineHeight
+        let destination = max(0, readingWindow.top + direction * (page ? max(line, (viewportHeight ?? 0) - line) : line))
         opening = nil
         presentation.leftEnd()
-        setHeadingHidden(direction < 0)
-        position.scrollTo(y: max(0, readingWindow.top + direction * (page ? max(line, (viewportHeight ?? 0) - line) : line)))
+        setHeadingHidden(direction < 0 && destination < readingWindow.top - 0.5)
+        position.scrollTo(y: destination)
     }
 
     /// Takes the person to the live end, where they follow what arrives from

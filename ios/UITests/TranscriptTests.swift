@@ -1210,6 +1210,30 @@ final class TranscriptTests: EvenerUITestCase {
                              "reaching the latest message put the heading away")
     }
 
+    /// A page up at the first message has nowhere to go, so the heading
+    /// stays. The conversation fits on one screen: both messages are in
+    /// view, and a page up changes nothing.
+    func testAPageUpAtTheFirstMessageLeavesTheHeadingInPlace() {
+        launch("-demo", "-session", "ended")
+        let transcript = waitFor("transcript")
+        let area = readableArea()
+        for identifier in ["transcript.row.user", "transcript.row.assistant"] {
+            let row = waitFor(identifier)
+            XCTAssertFalse(row.frame.isEmpty, "\(identifier) has no frame")
+            XCTAssertTrue(area.contains(CGPoint(x: row.frame.midX, y: row.frame.midY)),
+                          "\(identifier) is not on screen")
+        }
+        let heading = waitFor("conversation.heading")
+        XCTAssertGreaterThan(heading.frame.height, 0, "the heading is not shown in the opening frame")
+        shot("heading-ends-top")
+
+        app.typeKey(XCUIKeyboardKey.upArrow.rawValue, modifierFlags: [.option, .shift])
+        waitUntilStill(transcript, "the transcript settles after a page up at the top")
+        XCTAssertTrue(heading.exists && heading.frame.height > 0,
+                      "a page up at the first message put the heading away")
+        shot("heading-ends-page-up")
+    }
+
     /// Drags the transcript `dy` points vertically, slowly enough that the
     /// list is following the finger rather than coasting.
     private func drag(_ transcript: XCUIElement, by dy: CGFloat) {
