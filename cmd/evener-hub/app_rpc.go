@@ -2286,6 +2286,9 @@ func registerMiscHandlers(server *appserver.Server, cfg hubcore.WebConfig, sourc
 		list, err := launchHarnessDescriptors()
 		return appwire.HarnessListResponse{Data: list}, err
 	})
+	appserver.HandleTyped(server.Router(), appwire.MethodEvenerHarnessOptions, func(ctx context.Context, params appwire.HarnessOptionsParams) (appwire.HarnessOptionsResponse, error) {
+		return hubHarnessOptions(ctx, cfg, params)
+	})
 	appserver.HandleTyped(server.Router(), appwire.MethodEvenerCommandList, func(ctx context.Context, _ appwire.EmptyParams) (appwire.CommandListResponse, error) {
 		return hubCommandList(ctx, cfg)
 	})

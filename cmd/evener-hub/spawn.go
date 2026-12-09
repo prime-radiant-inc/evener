@@ -530,7 +530,11 @@ func buildSpawnArgs(req hubcore.SpawnRequest) []string {
 		args = append(args, "--run-dir", req.RunDir)
 	}
 	if req.ACPHarness != "" {
-		return append(args, "--acp-harness", req.ACPHarness)
+		args = append(args, "--acp-harness", req.ACPHarness)
+		for _, choice := range req.ConfigOptions {
+			args = append(args, "--acp-config-option", choice.ConfigID+"="+choice.Value)
+		}
+		return args
 	}
 	if req.PluginRoot != "" {
 		args = append(args, "--plugin-root", req.PluginRoot)

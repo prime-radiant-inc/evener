@@ -6,6 +6,7 @@ import (
 	"os"
 
 	"primeradiant.com/evener/cmd/evener-hub/internal/hubcore"
+	"primeradiant.com/evener/envvars/userdirs"
 	"primeradiant.com/evener/internal/acpclient"
 	"primeradiant.com/evener/internal/acpprofile"
 )
@@ -28,7 +29,16 @@ func probeResolvedHarness(ctx context.Context, cfg hubcore.WebConfig, profile ac
 	if errors.Is(err, acpclient.ErrStartAuthRequired) {
 		return "loginRequired"
 	}
-	if err != nil || child.Close() != nil {
+	if err != nil {
+		return "failed"
+	}
+	closeErr := child.Close()
+	// A successful check also refreshes the config options this installation
+	// advertises, so New Session selectors stay current without a launch.
+	if root, rootErr := userdirs.DefaultStateRoot(); rootErr == nil {
+		_ = acpprofile.SaveAdvertisedOptions(root, profile.ID, profile.Fingerprint(), acpclient.AdvertisedOptions(child.ConfigOptions()))
+	}
+	if closeErr != nil {
 		return "failed"
 	}
 	return "opened"
