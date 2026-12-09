@@ -475,7 +475,7 @@ func newNoBackendDelegateSession(t *testing.T) *Session {
 // realTempDirForTest returns a fresh temp dir through its canonical path, so a
 // host symlink (macOS /var → /private/var) does not sit in a path the file-tool
 // layer must resolve without following symlinks.
-func realTempDirForTest(t *testing.T) string {
+func realTempDirForTest(t testing.TB) string {
 	t.Helper()
 	return testfs.CanonicalTempDir(t)
 }

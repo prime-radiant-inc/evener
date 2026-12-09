@@ -258,7 +258,7 @@ type findMetaSpec struct {
 
 // saveFindMeta writes a SessionMeta built from spec into the bucket's sessions
 // dir, without touching the transcript file.
-func saveFindMeta(t *testing.T, bucketDir string, spec findMetaSpec) {
+func saveFindMeta(t testing.TB, bucketDir string, spec findMetaSpec) {
 	t.Helper()
 	if spec.updated.IsZero() {
 		spec.updated = time.Now().UTC()
