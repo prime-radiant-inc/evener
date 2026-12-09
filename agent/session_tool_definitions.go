@@ -386,6 +386,7 @@ var defaultPreloadedTools = map[string]bool{
 	"update_goal":     true,
 	"tool_search":     true,
 	"session_control": true,
+	"run_code":        true,
 }
 
 func (s *Session) isConfiguredPreloadToolLocked(canonicalName string, nameMap map[string]string) bool {

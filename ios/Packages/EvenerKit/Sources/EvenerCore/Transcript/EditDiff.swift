@@ -1,4 +1,5 @@
 import AppWireTypes
+import EvenerMarkdown
 import Foundation
 
 // Ported from appwire-client/typescript/editDiff.ts. edit_file's diff is
@@ -40,19 +41,9 @@ func editOperations(_ args: [String: JSONValue]) -> [EditOperation]? {
     return [EditOperation(oldString: old ?? "", newString: new ?? "")]
 }
 
-/// The synthesized unified diff text for edits to one file: every old line
-/// prefixed "-", every new line "+", framed by "---"/"+++" headers, with an
-/// "@@ edit N @@" header before each edit of a batch.
-func editDiffText(path: String, edits: [EditOperation]) -> String {
-    guard !edits.isEmpty else { return "" }
-    var lines = ["--- \(path)", "+++ \(path)"]
-    let batch = edits.count > 1
-    for (index, edit) in edits.enumerated() {
-        if batch { lines.append("@@ edit \(index + 1) @@") }
-        lines += edit.oldString.components(separatedBy: "\n").map { "-" + $0 }
-        lines += edit.newString.components(separatedBy: "\n").map { "+" + $0 }
-    }
-    return lines.joined(separator: "\n")
+/// Recorded replacements identify their own sides, even when the text looks like a patch header.
+func editDiff(path: String, edits: [EditOperation]) -> UnifiedDiff {
+    UnifiedDiff(path: path, edits: edits.map { DiffEdit(old: $0.oldString, new: $0.newString) })
 }
 
 /// Lines a diff adds and removes.
@@ -64,6 +55,11 @@ public struct DiffStats: Hashable, Sendable {
         self.added = added
         self.removed = removed
     }
+
+    init(_ diff: UnifiedDiff) {
+        added = diff.lines.count { $0.kind == .added }
+        removed = diff.lines.count { $0.kind == .removed }
+    }
 }
 
 /// Counts added and removed lines with the reference client's header rule
@@ -71,14 +67,11 @@ public struct DiffStats: Hashable, Sendable {
 /// until a "---"/"+++" pair or an "@@" line, so a flat synthesized diff's
 /// own file headers never count as a change.
 func diffStats(_ text: String) -> DiffStats {
-    guard !text.isEmpty else { return DiffStats(added: 0, removed: 0) }
-    var lines = text.components(separatedBy: "\n").map { $0.hasSuffix("\r") ? String($0.dropLast()) : $0 }
-    if lines.last == "" { lines.removeLast() }
     var added = 0
     var removed = 0
     var inHeader = true
     var sawMinusHeader = false
-    for line in lines {
+    for line in splitDiffLines(text) {
         if line.hasPrefix("diff --git") || line.hasPrefix("index ") {
             inHeader = true
             sawMinusHeader = false
@@ -92,8 +85,6 @@ func diffStats(_ text: String) -> DiffStats {
                 inHeader = false
                 sawMinusHeader = false
             }
-        } else if line == "\\ No newline at end of file" {
-            continue
         } else if line.hasPrefix("+") {
             added += 1
         } else if line.hasPrefix("-") {

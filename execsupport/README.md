@@ -6,6 +6,8 @@ used by Evener's root, agent, auth, and LLM modules:
 - `valueexpr` evaluates configuration value expressions and command-backed
   values.
 - `procgroup` manages platform process groups.
+- `proclive` reports whether a pid names a live process (signal-0 probe;
+  EPERM is liveness, and a non-positive pid is not a process).
 - `orphanpipe` handles subprocess pipe-drain results, with test fixtures in
   `orphanpipe/orphanpipetest`.
 - `shellquote` renders POSIX shell words.

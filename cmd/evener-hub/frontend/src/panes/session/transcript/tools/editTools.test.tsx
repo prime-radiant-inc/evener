@@ -15,6 +15,7 @@ const diffStyles = {
   header: requireClass(rawDiffStyles.header, "diffblock.module.css", "header"),
   add: requireClass(rawDiffStyles.add, "diffblock.module.css", "add"),
   del: requireClass(rawDiffStyles.del, "diffblock.module.css", "del"),
+  meta: requireClass(rawDiffStyles.meta, "diffblock.module.css", "meta"),
 };
 
 function diffLines(container: HTMLElement): Element[] {
@@ -44,22 +45,33 @@ test("edit_file: an edit with identical line counts still reports both sides", (
   expect(d.summary(item({ toolName: "edit_file", argumentsJSON: args }))).toBe("Edited a.ts · +1 -1");
 });
 
-test("edit_file: an empty old_string/new_string still counts as one blank line per side (not a fabricated `ok`)", () => {
-  // "".split("\n") is ["" ] (one element, not zero) - a blank line is real
-  // diff content, same as DiffBlock's own semantics for an actual deleted/
-  // added blank line, so this reports +1 -1 rather than "ok".
+test.each([
+  { newString: "", counts: [] },
+  { newString: "\n", counts: ["+1", "-0"] },
+])("edit_file: summary distinguishes inserting empty text from a blank line ($counts)", ({ newString, counts }) => {
   const d = toolRendererFor("edit_file");
-  const args = JSON.stringify({ file_path: "a.ts", old_string: "", new_string: "" });
-  expect(d.summary(item({ toolName: "edit_file", argumentsJSON: args }))).toBe("Edited a.ts · +1 -1");
+  const args = JSON.stringify({ file_path: "a.ts", old_string: "", new_string: newString });
+  const summary = d.summary(item({ toolName: "edit_file", argumentsJSON: args }));
+  expect(summary.match(/[+-]\d+/g) ?? []).toEqual(counts);
 });
 
 test("edit_file: body renders a synthesized unified-style diff via DiffBlock", () => {
   const d = toolRendererFor("edit_file");
   const Body = d.body!;
   const args = JSON.stringify({ file_path: "a.ts", old_string: "old line", new_string: "new line" });
-  render(<Body item={item({ toolName: "edit_file", argumentsJSON: args })} live={false} />);
+  const { container, rerender } = render(
+    <Body item={item({ toolName: "edit_file", argumentsJSON: args })} live={false} />,
+  );
   expect(screen.getByText("old line")).toBeTruthy();
   expect(screen.getByText("new line")).toBeTruthy();
+
+  const newlineOnly = JSON.stringify({ file_path: "a.ts", edits: [{ old_string: "line", new_string: "line\n" }] });
+  rerender(<Body item={item({ toolName: "edit_file", argumentsJSON: newlineOnly })} live={false} />);
+  const rows = diffLines(container).slice(2);
+  expect(rows).toHaveLength(3);
+  expect(rows[0]?.classList.contains(diffStyles.del)).toBe(true);
+  expect(rows[1]?.classList.contains(diffStyles.meta)).toBe(true);
+  expect(rows[2]?.classList.contains(diffStyles.add)).toBe(true);
 });
 
 test("edit_file never auto-expands (no autoExpand on this descriptor)", () => {

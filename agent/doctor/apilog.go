@@ -168,6 +168,11 @@ func apiLog(ctx context.Context, stateBase, selector string, opts APILogOpts, mo
 	if err != nil {
 		return APILogResult{}, err
 	}
+	return apiLogForPaths(ctx, paths, opts, mode)
+}
+
+// apiLogForPaths decodes the API log of an already-resolved session.
+func apiLogForPaths(ctx context.Context, paths Paths, opts APILogOpts, mode apilog.DecodeMode) (APILogResult, error) {
 	f, err := os.Open(paths.APILogPath)
 	if err != nil {
 		return APILogResult{}, fmt.Errorf("open API log %s: %w", paths.APILogPath, err)
@@ -371,6 +376,14 @@ func APIHealth(ctx context.Context, stateBase, selector string) (APIHealthResult
 	if err != nil {
 		return APIHealthResult{}, err
 	}
+	return apiHealthForPaths(ctx, paths)
+}
+
+// apiHealthForPaths scans the API log of an already-resolved session. Like
+// APILog it decodes metadata-only: every health metric is a scalar recorded
+// field, and the refusal and model-fallback classifiers decode the specific
+// response bodies they need on demand.
+func apiHealthForPaths(ctx context.Context, paths Paths) (APIHealthResult, error) {
 	f, err := os.Open(paths.APILogPath)
 	if err != nil {
 		if !errors.Is(err, os.ErrNotExist) {
@@ -401,7 +414,7 @@ func APIHealth(ctx context.Context, stateBase, selector string) (APIHealthResult
 	}
 
 	if f != nil {
-		decoder := apilog.NewDecoder(f, doctorAPILogMaxLineBytes)
+		decoder := apilog.NewDecoder(f, doctorAPILogMaxLineBytes, apilog.WithMetadataOnly())
 		for {
 			if err := ctx.Err(); err != nil {
 				return APIHealthResult{}, err

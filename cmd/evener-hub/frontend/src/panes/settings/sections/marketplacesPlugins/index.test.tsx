@@ -243,11 +243,10 @@ test("the first-plugin journey adds a marketplace and explicitly browses its cat
   const user = userEvent.setup();
   render(<MarketplacesPluginsSection />);
   await user.click(await screen.findByRole("button", { name: "+ Add marketplace" }));
-  await user.type(screen.getByLabelText("Git URL"), "https://example.com/acme.git");
+  const sheet = screen.getByRole("dialog", { name: "Add marketplace" });
+  await user.type(within(sheet).getByLabelText("Git URL"), "https://example.com/acme.git");
   expect(fake.calls.filter((c) => c.method === "evener/marketplace/add")).toHaveLength(0);
-  await user.click(
-    within(screen.getByLabelText("Git URL").closest("form") as HTMLFormElement).getByRole("button", { name: "Add" }),
-  );
+  await user.click(within(sheet).getByRole("button", { name: "Add" }));
   expect(fake.calls.filter((c) => c.method === "evener/marketplace/add").map((c) => c.params)).toEqual([
     { name: "", source: { kind: "url", url: "https://example.com/acme.git" } },
   ]);

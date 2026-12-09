@@ -753,6 +753,14 @@ func (s *Session) foldWithForceCompact(ctx context.Context, instructions string,
 		snapRevision := s.historyRevision
 		snapAppends := s.persistedPairLogBase + len(s.persistedPairLog)
 		s.mu.Unlock()
+		// The summarizer reads turn bodies, so a stubbed snapshot is hydrated
+		// before it is folded. A damaged transcript refuses the fold rather than
+		// summarizing turns whose payloads it could not restore.
+		hydrated, hydrateErr := s.hydrateCapturedTurns(ctx, histCopy)
+		if hydrateErr != nil {
+			return false, hydrateErr
+		}
+		histCopy = hydrated
 
 		// snapLen is NOT recomputed from the filtered slice. It is the
 		// PUBLICATION MERGE BOUNDARY: publishFoldedHistory appends
@@ -1621,6 +1629,22 @@ func (s *Session) buildCompactionMeta() contextmgr.CompactionMeta {
 	for _, name := range []string{"read_transcript", "find_session_transcripts"} {
 		if s.canInstructTool(name) {
 			meta.AvailableTranscriptTools = append(meta.AvailableTranscriptTools, name)
+		}
+	}
+
+	s.mu.Lock()
+	ws := s.codeWorkspace
+	lastGen := s.lastCodeWorkspaceGenID
+	lastManifest := s.lastCodeWorkspaceManifest
+	codeEnabled := s.cfg.CodeMode
+	s.mu.Unlock()
+	if ws != nil || codeEnabled {
+		if headGen, _, err := s.codeWorkspaceStore().LoadHead(); err == nil && headGen != "" {
+			lastGen = headGen
+		}
+		meta.CodeWorkspaceGenID = lastGen
+		if lastGen != "" {
+			meta.CodeWorkspaceManifest = lastManifest
 		}
 	}
 

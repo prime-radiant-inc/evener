@@ -722,6 +722,7 @@ func runServeWithDeps(args []string, deps serveDeps) error {
 	if *lf.maxRetainedTerminal >= 0 {
 		sessionCfg.MaxRetainedTerminal = *lf.maxRetainedTerminal
 	}
+	applyCodeModeLaunchFlags(&sessionCfg, *lf.codeMode)
 	if effort.Set {
 		sessionCfg.ReasoningEffort = effort.Value
 	}
@@ -768,6 +769,8 @@ func runServeWithDeps(args []string, deps serveDeps) error {
 			CompactAtPercent:            *lf.compactAtPercent,
 			CommitProvenance:            *lf.commitProvenance,
 			PreloadTools:                sessionCfg.PreloadTools,
+			CodeMode:                    explicitBoolFlag(fs, "code-mode", *lf.codeMode),
+			CodeWorkerCommand:           defaultCodeWorkerCommand(),
 			AgentsDocPath:               *agentsDoc,
 			// See RestoreSessionConfig.ExportATIFPath.
 			ExportATIFPath:            sessionCfg.ExportATIFPath,
@@ -1064,6 +1067,11 @@ func runServeWithDeps(args []string, deps serveDeps) error {
 	} else {
 		reclaimStaleSessionEntries(runDir, rvEntry, diagOut)
 		defer func() {
+			// This removal runs after the deferred session close released the
+			// session livelock only because serveOwnerHTTP joins the drain that
+			// closes the session before this defer's turn comes; keep that order;
+			// a resume the hub launches when the entry disappears re-mints that
+			// livelock (the ACP path dies minting it, serve_acp.go's teardown).
 			removeRendezvousAtShutdown(rvRegistration.Remove, deps.rendezvousRetryPause, func(err error) {
 				serveLogf(diagOut, live.session().ID(), "rendezvous removal failed after %d attempts, entry may be stale: %v", rendezvousRemovalAttempts, err)
 			})

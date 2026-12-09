@@ -519,13 +519,13 @@ func TestTerminalWebSearchDeduplicatesByWireID(t *testing.T) {
 func TestRecoveredOutputKeepsUnindexedWebSearchOrder(t *testing.T) {
 	t.Parallel()
 	acc := newResponsesOutputAccumulator()
-	acc.HandleOutputItemDone(map[string]any{
-		"output_index": 1,
-		"item":         map[string]any{"type": "message", "content": []any{map[string]any{"type": "output_text", "text": "first"}}},
-	}, nil)
-	acc.HandleOutputItemDone(map[string]any{
-		"item": map[string]any{"type": "web_search_call", "action": map[string]any{"query": "second"}},
-	}, nil)
+	acc.HandleOutputItemDone(&responsesEvent{
+		OutputIndex: json.RawMessage(`1`),
+		Item:        json.RawMessage(`{"type":"message","content":[{"type":"output_text","text":"first"}]}`),
+	}, true)
+	acc.HandleOutputItemDone(&responsesEvent{
+		Item: json.RawMessage(`{"type":"web_search_call","action":{"query":"second"}}`),
+	}, true)
 	out, _ := acc.recoveredOutput(nil)
 	if len(out) != 2 {
 		t.Fatalf("len(out) = %d, want 2", len(out))

@@ -16,6 +16,8 @@ public struct ShellOutput: Hashable, Sendable {
     public var timedOut: Bool
     /// The command kept running as a background job.
     public var stillRunning: Bool
+    /// The command itself stopped at a time limit.
+    public var stoppedOnTimeout: Bool { timedOut && !stillRunning }
     /// The output was long, so only its start and end are here.
     public var windowed: Bool
 
@@ -244,16 +246,17 @@ public struct LineRange: Hashable, Sendable {
     public var last: Int
 }
 
-private func numberedLineNumber(_ line: String) -> Int? {
+/// The number in a read_file line's formatted prefix, including its tab.
+public func readFileLineNumber(_ line: String) -> Int? {
     guard numberedLine.matches(line) else { return nil }
     return Int(line.prefix { $0 == " " || $0.isNumber }.trimmingCharacters(in: .whitespaces))
 }
 
 private func numberedOrRawLineCount(_ output: String) -> Int {
-    guard let first = numberedLineNumber(output) else { return lineCount(output) }
+    guard let first = readFileLineNumber(output) else { return lineCount(output) }
     var last = first
     for line in output.components(separatedBy: "\n") {
-        if let number = numberedLineNumber(line), number > last { last = number }
+        if let number = readFileLineNumber(line), number > last { last = number }
     }
     return last - first + 1
 }

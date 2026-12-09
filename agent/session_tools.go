@@ -780,6 +780,29 @@ func skippedToolResult(call llm.ToolCallData, err error) tool.ExecResult {
 	}
 }
 
+func codeCallsFromResults(results []tool.ExecResult) ([]schema.CodeCallEvidence, string) {
+	var codeCalls []schema.CodeCallEvidence
+	var lastGenID string
+
+	for i, res := range results {
+		if res.CodeCallEvidence == nil {
+			continue
+		}
+		ev := res.CodeCallEvidence.Clone()
+		if ev.OuterCallID == "" {
+			ev.OuterCallID = res.CallID
+		}
+		if ev.ResultOrdinal == 0 {
+			ev.ResultOrdinal = i
+		}
+		codeCalls = append(codeCalls, ev)
+		if ev.WorkspaceGenID != "" {
+			lastGenID = ev.WorkspaceGenID
+		}
+	}
+	return schema.BoundCodeCallsEvidence(codeCalls), lastGenID
+}
+
 func (s *Session) appendCanceledToolResults(calls []llm.ToolCallData, results []tool.ExecResult, err error) {
 	if len(calls) == 0 {
 		return
@@ -820,11 +843,19 @@ func (s *Session) appendCanceledToolResults(calls []llm.ToolCallData, results []
 	}
 	persistedParts := projectToolResultsForTranscript(calls, results, parts)
 	liveParts := s.stageLiveToolResultParts(results, parts)
-	s.appendTurnWithTranscriptMessage(
-		schema.TurnToolResults,
-		llm.Message{Role: llm.RoleTool, Content: liveParts},
-		llm.Message{Role: llm.RoleTool, Content: persistedParts},
-	)
+	liveTurn := s.newToolResultsTurn(llm.Message{Role: llm.RoleTool, Content: liveParts})
+	persistedTurn := liveTurn
+	persistedTurn.Message = llm.Message{Role: llm.RoleTool, Content: persistedParts}
+	codeCalls, lastGenID := codeCallsFromResults(results)
+	if len(codeCalls) > 0 {
+		liveTurn.CodeCalls = schema.NewCodeCalls(codeCalls)
+		persistedTurn.CodeCalls = liveTurn.CodeCalls.Clone()
+	}
+	if lastGenID != "" {
+		_ = s.commitToolResultsSynced(liveTurn, persistedTurn, nil, false, lastGenID)
+		return
+	}
+	s.recordTurn(liveTurn, persistedTurn)
 }
 
 func (s *Session) appendToolResults(ctx context.Context, calls []llm.ToolCallData, results []tool.ExecResult, parts []llm.ContentPart) error {
@@ -833,6 +864,8 @@ func (s *Session) appendToolResults(ctx context.Context, calls []llm.ToolCallDat
 	// their pending identity in the tool-state side channel (or a typed error),
 	// and it attaches to the recorded turn's SkillTurnState first.
 	skillState := s.skillTurnStateForToolRound(results)
+	codeCalls, lastGenID := codeCallsFromResults(results)
+	workspaceCommit := lastGenID != ""
 	if abortErr := s.withResponseSideEffects(ctx, func() {
 		commits := s.takeDelegateDeliveryCommits(calls)
 		if len(commits) != 0 {
@@ -844,6 +877,9 @@ func (s *Session) appendToolResults(ctx context.Context, calls []llm.ToolCallDat
 			// finish rather than roll back a write that may already have started.
 			if persistErr = ctx.Err(); persistErr != nil {
 				abortDelegateToolCallDeliveryCommits(commits)
+				if workspaceCommit {
+					s.rollbackCodeWorkspace()
+				}
 				return
 			}
 		}
@@ -859,28 +895,29 @@ func (s *Session) appendToolResults(ctx context.Context, calls []llm.ToolCallDat
 			// it acquired before the failure and leave their durable heads
 			// replayable.
 			abortDelegateToolCallDeliveryCommits(commits)
+			if workspaceCommit {
+				s.rollbackCodeWorkspace()
+			}
 			return
 		}
 		persistedParts := projectToolResultsForTranscript(calls, results, parts)
 		liveParts := s.stageLiveToolResultParts(results, parts)
 		live := llm.Message{Role: llm.RoleTool, Content: liveParts}
 		persisted := llm.Message{Role: llm.RoleTool, Content: persistedParts}
-		if len(commits) != 0 {
-			persistErr = s.appendToolResultsWithDeliveryCommitsDurably(live, persisted, commits, skillState)
+		liveTurn := s.newToolResultsTurn(live)
+		liveTurn.SkillState = skillState.Clone()
+		persistedTurn := liveTurn
+		persistedTurn.Message = persisted
+		persistedTurn.SkillState = skillState.Clone()
+		if len(codeCalls) > 0 {
+			liveTurn.CodeCalls = schema.NewCodeCalls(codeCalls)
+			persistedTurn.CodeCalls = liveTurn.CodeCalls.Clone()
+		}
+		if len(commits) != 0 || skillState != nil || workspaceCommit {
+			persistErr = s.commitToolResultsSynced(liveTurn, persistedTurn, commits, skillState != nil, lastGenID)
 		} else if hasTerminalJobResult(calls, results) {
-			persistErr = s.appendToolResultsDurably(live, persisted, skillState)
-		} else if skillState != nil {
-			liveTurn := s.newToolResultsTurn(live)
-			liveTurn.SkillState = skillState
-			persistedTurn := s.newToolResultsTurn(persisted)
-			persistedTurn.SkillState = skillState
-			// The obligation is already durable above, so a failed carrier write
-			// returns rather than reporting a recorded round.
-			persistErr = s.recordSkillCarrierDurably(liveTurn, persistedTurn)
+			persistErr = s.appendToolResultsDurably(liveTurn, persistedTurn)
 		} else {
-			liveTurn := s.newToolResultsTurn(live)
-			persistedTurn := liveTurn
-			persistedTurn.Message = persisted
 			s.recordTurn(liveTurn, persistedTurn)
 		}
 		if persistErr != nil {
@@ -900,6 +937,8 @@ func (s *Session) appendToolResults(ctx context.Context, calls []llm.ToolCallDat
 		abortDelegateToolCallDeliveryCommits(s.takeDelegateDeliveryCommits(calls))
 		if ctx.Err() != nil && !s.isClosingOrClosed() {
 			s.appendCanceledToolResults(calls, results, abortErr)
+		} else if workspaceCommit {
+			s.rollbackCodeWorkspace()
 		}
 		return abortErr
 	}
@@ -976,12 +1015,8 @@ func (s *Session) takeDelegateDeliveryCommits(calls []llm.ToolCallData) []delega
 }
 
 // appendToolResultsDurably mirrors appendTurnWithDurableTranscriptMessage
-// (session.go) with the round's typed skill state attached to both copies.
-func (s *Session) appendToolResultsDurably(live, persisted llm.Message, skillState *schema.SkillTurnState) error {
-	liveTurn := s.newToolResultsTurn(live)
-	liveTurn.SkillState = skillState.Clone()
-	persistedTurn := s.newToolResultsTurn(persisted)
-	persistedTurn.SkillState = skillState.Clone()
+// (session.go) for terminal-job tool rounds.
+func (s *Session) appendToolResultsDurably(liveTurn, persistedTurn schema.Turn) error {
 	err := s.appendTurnAfterTranscriptWrite(
 		persistedTurn,
 		func() error { return s.writeTranscriptDurableLocked(persistedTurn) },
@@ -993,39 +1028,70 @@ func (s *Session) appendToolResultsDurably(live, persisted llm.Message, skillSta
 	return err
 }
 
-// appendToolResultsWithDeliveryCommitsDurably persists the round's tool
-// results durably with their delegate delivery commits and, when the round
-// included skill tool calls, the typed skill state on both turn copies.
-func (s *Session) appendToolResultsWithDeliveryCommitsDurably(live, persisted llm.Message, commits []delegateToolCallDeliveryCommit, skillState *schema.SkillTurnState) error {
-	liveTurn := s.newToolResultsTurn(live)
-	liveTurn.SkillState = skillState.Clone()
-	persistedTurn := liveTurn
-	persistedTurn.Message = persisted
-	persistedTurn.SkillState = skillState.Clone()
-	var deliveries []schema.DelegateDeliveryCommit
-	for _, binding := range commits {
-		if binding.commit != nil {
-			deliveries = append(deliveries, schema.DelegateDeliveryCommit{
-				ToolCallID: binding.toolCallID,
-				DeliveryID: binding.commit.deliveryID,
-			})
+// commitToolResultsSynced persists a durability-owning TurnToolResults via
+// DoorSynced (delegate deliveries, use_skill carriers, and/or code_workspace
+// generation commits). It separates the transcript commit point from
+// post-commit reconciliation:
+//   - synced (writeErr == nil): promotes code_workspace/head.json immediately
+//     after the transcript commit and before post-commit delivery plans run.
+//   - retained-unsynced (errors.Is(writeErr, transcript.ErrRetainedUnsynced)):
+//     adopts the turn into history without duplicating it, and defers head.json
+//     promotion until sync is confirmed.
+//   - absent (err != nil): aborts delivery commits, clears the round-local
+//     staged head so subsequent cells restore from durable head.json, and
+//     surfaces the error.
+func (s *Session) commitToolResultsSynced(liveTurn, persistedTurn schema.Turn, commits []delegateToolCallDeliveryCommit, hasSkillState bool, lastGenID string) error {
+	if len(commits) != 0 {
+		var deliveries []schema.DelegateDeliveryCommit
+		for _, binding := range commits {
+			if binding.commit != nil {
+				deliveries = append(deliveries, schema.DelegateDeliveryCommit{
+					ToolCallID: binding.toolCallID,
+					DeliveryID: binding.commit.deliveryID,
+				})
+			}
 		}
+		// The live history turn carries the commits too: inline cause adoption reads
+		// them off the history a later request presents (stagePresentedAttentionCoverage),
+		// and the live turn is what joins history. Only the provider projection is
+		// built from Message alone, so the private delivery IDs never reach the wire.
+		liveTurn.DelegateDeliveryCommits = deliveries
+		persistedTurn.DelegateDeliveryCommits = append([]schema.DelegateDeliveryCommit(nil), deliveries...)
 	}
-	// The live history turn carries the commits too: inline cause adoption reads
-	// them off the history a later request presents (stagePresentedAttentionCoverage),
-	// and the live turn is what joins history. Only the provider projection is
-	// built from Message alone, so the private delivery IDs never reach the wire.
-	liveTurn.DelegateDeliveryCommits = deliveries
-	persistedTurn.DelegateDeliveryCommits = append([]schema.DelegateDeliveryCommit(nil), deliveries...)
+	var writeErr error
 	if err := s.appendTurnAfterTranscriptWrite(
 		persistedTurn,
-		func() error { return s.writeTranscriptSyncedLocked(persistedTurn) },
-		func() { s.history = append(s.history, liveTurn) },
+		func() error {
+			writeErr = s.writeTranscriptSyncedLocked(persistedTurn)
+			return writeErr
+		},
+		func() {
+			s.history = append(s.history, liveTurn)
+			s.recordCommittedCodeWorkspaceLocked(liveTurn.CodeCalls.Slice())
+		},
 	); err != nil {
 		abortDelegateToolCallDeliveryCommits(commits)
+		if lastGenID != "" {
+			s.rollbackCodeWorkspace()
+		}
+		if hasSkillState {
+			s.emit(warningDataFromError("recording a skill carrier turn failed", err))
+		} else if len(commits) == 0 {
+			s.emit(events.WarningData{Message: fmt.Sprintf("transcript write failed: %v", err)})
+		}
 		return err
 	}
+	var promoteErr error
+	if lastGenID != "" && writeErr == nil {
+		if err := s.codeWorkspaceStore().PromoteHead(lastGenID); err != nil {
+			promoteErr = err
+			s.emit(events.WarningData{Message: fmt.Sprintf("code workspace head promotion failed: %v", err)})
+		}
+	}
 	var completionErrs []error
+	if promoteErr != nil {
+		completionErrs = append(completionErrs, promoteErr)
+	}
 	requeue := false
 	// commits come grouped by tool call; each call's run completes in order.
 	var run []*delegateToolResultCommit
@@ -1052,6 +1118,24 @@ func (s *Session) appendToolResultsWithDeliveryCommitsDurably(live, persisted ll
 		s.requeueReplayableDelegateDeliveries(nil)
 	}
 	return errors.Join(completionErrs...)
+}
+
+func (s *Session) rollbackCodeWorkspace() {
+	s.codeWorkspaceStore().ClearStagedHead()
+	if s.codeWorkerPool != nil {
+		s.codeWorkerPool.CloseSessionWorker(s.id)
+	}
+}
+
+func (s *Session) recordCommittedCodeWorkspaceLocked(codeCalls []schema.CodeCallEvidence) {
+	for _, cc := range codeCalls {
+		if cc.WorkspaceGenID != "" {
+			s.lastCodeWorkspaceGenID = cc.WorkspaceGenID
+			if cc.WorkspaceManifest != "" {
+				s.lastCodeWorkspaceManifest = cc.WorkspaceManifest
+			}
+		}
+	}
 }
 
 // announceReadableToolResultImages names the round's tool calls whose result

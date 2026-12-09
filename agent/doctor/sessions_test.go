@@ -1071,7 +1071,7 @@ func TestOutcomeHintHealedVisibleReply(t *testing.T) {
 	if got := outcomeHint(transcriptDoc{Entries: entries}, "communicate"); got != "end_turn=true decision=reject" {
 		t.Errorf("healed outcome=%q", got)
 	}
-	if got := finalEndTurnIndex(entries, "communicate"); got != 1 {
+	if got := finalEndTurnIndex(entries, "communicate", pairToolResults(entries)); got != 1 {
 		t.Errorf("healed final index=%d, want 1", got)
 	}
 }
@@ -1162,7 +1162,7 @@ func TestDoctorOutcomeAfterRejectedStructuredReply(t *testing.T) {
 					if got := outcomeHint(doc, "communicate"); got != wantOutcome {
 						t.Errorf("full outcome = %q, want %q", got, wantOutcome)
 					}
-					if got := finalEndTurnIndex(doc.Entries, "communicate"); got != wantBoundary {
+					if got := finalEndTurnIndex(doc.Entries, "communicate", pairToolResults(doc.Entries)); got != wantBoundary {
 						t.Errorf("final boundary = %d, want %d", got, wantBoundary)
 					}
 					rows, err := ListSessions(t.Context(), base, SessionsOpts{})

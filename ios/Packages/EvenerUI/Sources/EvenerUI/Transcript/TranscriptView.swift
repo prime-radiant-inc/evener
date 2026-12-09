@@ -339,6 +339,8 @@ private struct TranscriptPage: View {
         // The transcript opens at its live end and stays there while the
         // person does: new content pushes the old up, not off the bottom.
         .defaultScrollAnchor(.bottom)
+        // When reading back, opening a call grows the page below its title.
+        .defaultScrollAnchor(presentation.isFollowing ? .bottom : .top, for: .sizeChanges)
         // A transcript shorter than the screen starts at the top, as a page
         // does.
         .defaultScrollAnchor(.top, for: .alignment)

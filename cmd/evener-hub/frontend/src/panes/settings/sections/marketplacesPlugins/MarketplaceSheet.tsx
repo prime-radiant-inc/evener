@@ -14,7 +14,7 @@
 // where the page re-selects the new name and the sheet stays open.
 
 import type { AppwireClientLike, MarketplaceEntry } from "@evener/appwire-client";
-import { errorText, marketplaceSourcePin } from "@evener/appwire-client";
+import { errorText, marketplaceSourcePin, marketplaceSourceTakesRef } from "@evener/appwire-client";
 import { HUB_WRITE_BUSY, isHubWriteBusy, marketplaceRemovalOutcome } from "@evener/appwire-client/state/extensions";
 import { useEffect, useId, useRef, useState } from "react";
 import { useIsMobile } from "../../../../shell/useIsMobile";
@@ -35,7 +35,9 @@ import { requireClass } from "../../../../widgets/internal/requireClass";
 import { writeFailureText } from "../../../plugins/writeFailure";
 import { useExtensionsHostState, useExtensionsHostStore } from "./hostStore";
 import {
+  emptyMarketplaceDraft,
   type MarketplaceDraft,
+  marketplaceAddParams,
   marketplaceDraftFor,
   marketplaceDraftIncomplete,
   marketplaceEditParams,
@@ -63,6 +65,9 @@ export interface MarketplaceSheetProps {
   marketplaceName: string | null;
   open: boolean;
   onClose: () => void;
+  /** True while the page holds the add form open: the sheet's no-target
+   * mode, where a fresh draft posts evener/marketplace/add. */
+  adding?: boolean;
   /** After a successful rename: the page re-selects the new name so the
    * sheet stays open on the same marketplace. */
   onRenamed: (oldName: string, newName: string) => void;
@@ -78,6 +83,7 @@ export interface MarketplaceSheetProps {
 export function MarketplaceSheet({
   marketplaceName,
   open,
+  adding = false,
   onClose,
   onRenamed,
   appliedRemovalNames,
@@ -92,6 +98,7 @@ export function MarketplaceSheet({
   const isMobile = useIsMobile();
   const toasts = useToasts();
   const ids = useId();
+  const formId = `${ids}-form`;
   // Any commit that disables the body's focused control - Save going busy
   // mid-flight - keeps the keyboard in the sheet instead of dropping it to
   // <body>.
@@ -108,6 +115,9 @@ export function MarketplaceSheet({
   const [baseline, setBaseline] = useState<MarketplaceEntry | null>(null);
   const [formError, setFormError] = useState<string | null>(null);
   const [pendingRemove, setPendingRemove] = useState(false);
+  // The add form's branch-or-tag field: an edit cannot change a pin, so this
+  // belongs to the add mode alone.
+  const [refValue, setRefValue] = useState("");
   // Set for the span of a rename request: the old name vanishes from the
   // store when the response lands, and that vanish must not close the sheet.
   const pendingRename = useRef<string | null>(null);
@@ -145,17 +155,27 @@ export function MarketplaceSheet({
   // names that one and its Confirm removes it - so it goes with the draft
   // rather than retargeting itself at whatever the page selects next. A null
   // name (nothing open) clears the editor with it.
-  // biome-ignore lint/correctness/useExhaustiveDependencies: identity changes reset the editor, same-name refreshes reconcile separately below
+  const isAdd = entry === undefined && adding;
+  // The form's own name is the add sheet's title or the entry's name it
+  // edits: entry is defined on every non-add path that renders the form.
+  const formAriaLabel = isAdd ? "Add marketplace" : entry !== undefined ? `Edit ${entry.name}` : "";
+  // biome-ignore lint/correctness/useExhaustiveDependencies: identity changes reset the editor, same-name refreshes reconcile separately below - and toggling into add mode re-arms the fresh draft, so one add-after-add never inherits the last one's fields
   useEffect(() => {
     setPendingRemove(false);
     if (entry === undefined) {
       setBaseline(null);
-      setDraft(null);
-      setFormError(null);
+      if (isAdd) {
+        setDraft(emptyMarketplaceDraft());
+        setRefValue("");
+        setFormError(null);
+      } else {
+        setDraft(null);
+        setFormError(null);
+      }
       return;
     }
     seed(entry);
-  }, [entry?.name, store, connectionClient]);
+  }, [entry?.name, store, connectionClient, isAdd]);
 
   // The re-fetch warning tracks the source the form SHOWS, not the request: it
   // belongs on screen from the moment a kind is picked, which is before that
@@ -204,6 +224,8 @@ export function MarketplaceSheet({
   }, [open, marketplaceName, marketplaces, entry, readError, onClose]);
 
   const params = baseline !== null && draft !== null ? marketplaceEditParams(baseline, draft) : null;
+  // The add form carries no baseline: its own completeness is the only gate.
+  const canAdd = draft !== null && !marketplaceDraftIncomplete(draft);
   // A half-picked source is the one thing that blocks an otherwise valid save:
   // it would go out as a rename alone while the picker on screen says the
   // source moved too.
@@ -219,6 +241,26 @@ export function MarketplaceSheet({
 
   function update(patch: Partial<MarketplaceDraft>): void {
     setDraft((current) => (current === null ? current : { ...current, ...patch }));
+  }
+
+  async function handleAdd(): Promise<void> {
+    if (!isAdd || draft === null || !canAdd) return;
+    const addStore = store;
+    setFormError(null);
+    try {
+      await addStore.getState().addMarketplace(marketplaceAddParams(draft, refValue));
+      // Reported wherever the user has navigated to: the write landed, and
+      // the sheet closing is no reason to leave it unreported.
+      toasts.push("success", `Added marketplace${draft.name.trim() ? ` ${draft.name.trim()}` : ""}`);
+      onClose();
+    } catch (err) {
+      const wasBusyRefused = isHubWriteBusy(err);
+      const message = wasBusyRefused ? HUB_WRITE_BUSY : errorText(err);
+      // Inline only while the sheet still shows the form that caused it; the
+      // toast carries the failure either way.
+      if (alive.current) setFormError(message);
+      toasts.push("error", wasBusyRefused ? HUB_WRITE_BUSY : `Add marketplace failed: ${message}`);
+    }
   }
 
   async function handleSave(): Promise<void> {
@@ -339,40 +381,72 @@ export function MarketplaceSheet({
   return (
     <div ref={focusRoot}>
       <Sheet
-        open={open && entry !== undefined}
+        open={open && (entry !== undefined || isAdd)}
         onClose={onClose}
-        title={entry?.name ?? ""}
+        title={entry?.name ?? "Add marketplace"}
         side={isMobile ? "bottom" : "right"}
         size="wide"
         footer={
-          entry !== undefined && (
-            <Button onClick={() => void handleSave()} disabled={!canSave}>
-              Save
+          isAdd ? (
+            <Button type="submit" form={formId} disabled={!canAdd || busy}>
+              Add
             </Button>
+          ) : (
+            entry !== undefined && (
+              <Button onClick={() => void handleSave()} disabled={!canSave}>
+                Save
+              </Button>
+            )
           )
         }
       >
-        {entry !== undefined && draft !== null && (
+        {(entry !== undefined || isAdd) && draft !== null && (
           <>
-            {/* Save lives in the Sheet's footer, outside this form, so the
-                form has no submit button and Enter is not a save path -
-                consistently, for every source kind. The handler is here only
-                because a text field is exactly the shape HTML submits
-                implicitly, which without this would leave the page. */}
+            {/* The add sheet's footer Add is this form's submit button
+                (type=submit + form association): Enter in a field submits
+                the add, as the retired inline form always did. The edit
+                sheet keeps the opposite law - its footer Save never
+                associates, several fields block implicit submission, and
+                the handler below refuses to save - so Enter on an edit is
+                never a save path, consistently, for every source kind. */}
             <form
               className={CLASS.sheetForm}
-              aria-label={`Edit ${entry.name}`}
-              onSubmit={(event) => event.preventDefault()}
+              aria-label={formAriaLabel}
+              id={formId}
+              onSubmit={(event) => {
+                event.preventDefault();
+                if (isAdd) void handleAdd();
+              }}
             >
-              <FormRow label="Name" htmlFor={`${ids}-name`}>
+              <FormRow
+                label={isAdd ? "Name (optional)" : "Name"}
+                htmlFor={`${ids}-name`}
+                help={isAdd ? "Defaults to the marketplace's own name." : undefined}
+              >
                 <Input
                   id={`${ids}-name`}
                   value={draft.name}
                   onChange={(event) => update({ name: event.target.value })}
                   disabled={hubWriteBusy}
+                  placeholder={isAdd ? "defaults to the marketplace's own name" : undefined}
                 />
               </FormRow>
               <MarketplaceSourceFields value={draft} onChange={update} disabled={hubWriteBusy} />
+              {isAdd && marketplaceSourceTakesRef(draft.kind) && (
+                <FormRow
+                  label="Branch or tag (optional)"
+                  htmlFor={`${ids}-ref`}
+                  help="Defaults to the repository's default branch."
+                >
+                  <Input
+                    id={`${ids}-ref`}
+                    value={refValue}
+                    onChange={(event) => setRefValue(event.target.value)}
+                    placeholder="main"
+                    disabled={hubWriteBusy}
+                  />
+                </FormRow>
+              )}
               {sourceTouched && (
                 <InlineNotice data-testid="marketplace-refetch-note">
                   Saving re-fetches the marketplace. Installed plugins are unaffected.
@@ -413,6 +487,10 @@ export function MarketplaceSheet({
                 </InlineNotice>
               )}
             </form>
+          </>
+        )}
+        {entry !== undefined && (
+          <>
             <div className={CLASS.metaList}>
               <PropertyList
                 rows={[

@@ -62,12 +62,18 @@ function Harness({
 } & Partial<PluginsSectionProps>) {
   const [selectedMarketplace, setSelectedMarketplace] = useState<string | null>(initialMarketplace);
   const [selectedPlugin, setSelectedPlugin] = useState<PluginDetailTarget | null>(initialPlugin);
+  // The page's add-open law, mirrored here: opening the add sheet clears
+  // both row selections, and the sheet's own close clears it with them.
+  const [adding, setAdding] = useState(false);
   const props: PluginsSectionProps = {
     selectedMarketplace,
     selectedPlugin,
     onOpenMarketplace: setSelectedMarketplace,
     onOpenPlugin: setSelectedPlugin,
-    onCloseMarketplace: () => setSelectedMarketplace(null),
+    onCloseMarketplace: () => {
+      setSelectedMarketplace(null);
+      setAdding(false);
+    },
     onClosePlugin: () => setSelectedPlugin(null),
     onRenamedMarketplace: (oldName, newName) => {
       setSelectedMarketplace((current) => (current === oldName ? newName : current));
@@ -78,6 +84,12 @@ function Harness({
     appliedRemovalNames: new Set<string>(),
     connectionClient: connectionStore.getState().client ?? null,
     onAppliedRemoval: vi.fn(),
+    adding,
+    onOpenAdd: () => {
+      setSelectedMarketplace(null);
+      setSelectedPlugin(null);
+      setAdding(true);
+    },
     ...overrides,
   };
   return <PluginsSection {...props} />;
@@ -275,7 +287,7 @@ test("an open fold that lands on an empty catalog shows its own empty message", 
   await waitFor(() => expect(showsEmptyRow()).toBe(true));
 });
 
-test("the fold is skipped for a marketplace whose catalog has nothing left to install", () => {
+test("a marketplace whose catalog has nothing left to install keeps a counted fold", () => {
   connectReadyFakeClient();
   extensionsStore.setState({
     marketplaces: [MARKETPLACE_A, MARKETPLACE_B],
@@ -286,9 +298,10 @@ test("the fold is skipped for a marketplace whose catalog has nothing left to in
     }),
   });
   renderSection();
-  // acme's only catalog plugin is installed and sits flat above: no fold
-  // would render "0 more" and expand to nothing.
-  expect(groupOf("acme-plugins").querySelector("summary")).toBeNull();
+  // acme's only catalog plugin is installed and sits flat above: the
+  // landed-empty catalog says so under its fold instead of vanishing - a
+  // user who looks inside can see the empty answer, not a gone fold.
+  expect(foldSummary("acme-plugins").textContent).toContain("0");
   expect(foldSummary("other-plugins").textContent).toContain("1");
   expect(foldSummary("other-plugins").textContent).not.toContain("other-plugins");
 });
@@ -537,6 +550,27 @@ test("a query matching an installed plugin's catalog description keeps its insta
   expect(group.querySelector("summary")).toBeNull();
 });
 
+test("a fold whose catalog lands empty keeps its row after the user closes it", async () => {
+  const user = userEvent.setup();
+  const fake = connectReadyFakeClient();
+  fake.on("evener/marketplace/browse", () => ({ name: "acme-plugins", plugins: [] }));
+  extensionsStore.setState({
+    marketplaces: [MARKETPLACE_A],
+    plugins: [INSTALLED_LINTER],
+    browseCatalogs: seededCatalogs({}),
+  });
+  renderSection();
+  // The unloaded fold renders; opening it lands an empty catalog.
+  await user.click(foldSummary("acme-plugins"));
+  expect(foldOpen("acme-plugins")).toBe(true);
+  await user.click(foldSummary("acme-plugins"));
+  // The catalog landed empty and the user closed it: the fold keeps its
+  // row so the empty catalog can say so instead of vanishing.
+  const group = groupOf("acme-plugins");
+  expect(group.querySelector("summary")).toBeTruthy();
+  expect(foldSummary("acme-plugins").textContent).toContain("0");
+});
+
 test("a query alone does not browse before the debounce expires", async () => {
   useTestDrivenFakeTimers();
   const user = userEvent.setup({ delay: null, advanceTimers: vi.advanceTimersByTime });
@@ -585,15 +619,22 @@ test("a filter narrows orphan groups like registered ones", async () => {
   expect(document.querySelector('[data-marketplace="acme-plugins"]')).toBeTruthy();
 });
 
-test("the Add control opens the add form and lives only on this segment", async () => {
+test("the Add control opens the sheet's add form and lives only on this segment", async () => {
   const user = userEvent.setup();
   connectReadyFakeClient();
   extensionsStore.setState({ marketplaces: [], plugins: [] });
   renderSection();
-  expect(screen.getByRole("button", { name: "+ Add marketplace" })).toBeTruthy();
-  await user.click(screen.getByRole("button", { name: "+ Add marketplace" }));
-  expect(screen.queryByRole("button", { name: "+ Add marketplace" })).toBeNull();
-  expect(screen.getByRole("radiogroup", { name: "Source" })).toBeTruthy();
+  const add = screen.getByRole("button", { name: "+ Add marketplace" });
+  // The control sits at the top of the list: the section's first row, ahead
+  // of the groups, not a form at the bottom.
+  const section = add.closest("section");
+  if (section === null) throw new Error("no section around the Add control");
+  expect(section.firstElementChild?.contains(add)).toBe(true);
+  await user.click(add);
+  expect(screen.getByRole("dialog", { name: "Add marketplace" })).toBeTruthy();
+  expect(
+    within(screen.getByRole("dialog", { name: "Add marketplace" })).getByRole("radiogroup", { name: "Source" }),
+  ).toBeTruthy();
 });
 
 test("only the field matching the checked source radio is shown", async () => {
@@ -728,7 +769,7 @@ test("a failed add toasts failure and keeps the form open", async () => {
   expect(screen.getByRole("radiogroup", { name: "Source" })).toBeTruthy();
 });
 
-test("Cancel closes the form without calling addMarketplace", async () => {
+test("closing the add sheet without adding never calls addMarketplace", async () => {
   const user = userEvent.setup();
   const fake = connectReadyFakeClient();
   extensionsStore.setState({ marketplaces: [], plugins: [] });
@@ -736,7 +777,9 @@ test("Cancel closes the form without calling addMarketplace", async () => {
   fake.on("evener/marketplace/add", addSpy);
   renderSection();
   await user.click(screen.getByRole("button", { name: "+ Add marketplace" }));
-  await user.click(screen.getByRole("button", { name: "Cancel" }));
+  const sheet = screen.getByRole("dialog", { name: "Add marketplace" });
+  await user.click(within(sheet).getByRole("button", { name: "Close" }));
+  expect(screen.queryByRole("dialog", { name: "Add marketplace" })).toBeNull();
   expect(screen.getByRole("button", { name: "+ Add marketplace" })).toBeTruthy();
   expect(addSpy).not.toHaveBeenCalled();
 });

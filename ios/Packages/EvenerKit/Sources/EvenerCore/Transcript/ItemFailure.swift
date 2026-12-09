@@ -1,8 +1,8 @@
 import Foundation
 
 // Ported from appwire-client/typescript/itemFailure.ts: did a settled
-// transcript item fail, and is it still running? The projector, the rows and
-// the run summary all read these, so one call can never classify two ways.
+// transcript item fail, and is it still running? The projector and rows
+// share these rules so one call cannot classify two ways.
 
 /// Whether a shell call exited nonzero. The daemon never fabricates an exit
 /// code of 0, so a nonzero value is honest even when the item carries no

@@ -120,13 +120,12 @@ it to your draft. At the live end, the activity line above the composer opens
 the tool the agent is using or the delegates it is waiting for. In a multi-file
 patch, **Changed files** jumps to the chosen diff.
 
-Tap **ⓘ Session details** to see the session's agents, jobs, watches, tasks,
-saved links, notes and identifying information. Each opens its own list. The
-same ⓘ appears in a read-only subagent transcript. Open **Tasks** there for
-that agent’s checklist or **Agents** for the agents beneath it. The section
-menu switches lists from the current scroll position. Open a delegate
-or job there and Back returns to its list. Done returns to the passage and
-draft you left in the conversation.
+Open the conversation’s **Session details** menu to go straight to its agents,
+jobs, watches, tasks, saved links, notes or About. Choose the directory to
+browse the sections together. In a read-only subagent transcript the menu
+belongs to that agent: **Tasks** opens its checklist and **Agents** opens its
+children. Open a delegate or job from a list and Back returns to that list.
+Closing session details returns to the passage and draft you left.
 
 In **Notes**, leaving the field schedules a save after ten seconds. If the hub
 connection drops during a save, the iPhone keeps your note and retries when
@@ -182,10 +181,11 @@ between rendered text and source. Tap an image to zoom. **Share file** and
 unfolded Duo can keep the file beside its source. Back on a narrow screen
 returns to the folder, search results or message you opened it from.
 
-Open **Find** (⌘F with a keyboard) and type to search downloaded text. Tap the
-result count beside the query to search the whole conversation, including older
-pages, thoughts and collapsed tool output. Find distinguishes repeated
-occurrences and keeps the selected passage in view when you close it. Matches
+Open **Find** (⌘F with a keyboard) and type to search downloaded text. Open a
+tool call to fetch its missing result. Tap the result count beside the query to
+search the whole conversation, including older pages, thoughts and collapsed
+tool output. Find distinguishes repeated occurrences and keeps the selected
+passage in view when you close it. Matches
 inside a recorded agent receipt show the field and matching value. Offline,
 Previous and Next cycle through downloaded matches. Find marks results as
 partial when more history or item text remains on the hub. The open results
@@ -197,8 +197,13 @@ Notes, link changes and compaction requests have native evidence views showing
 the recorded text, additional arguments and diagnostics.
 
 Expanded tool steps show changed lines for edits, submitted source for writes,
-and recorded diagnostics for failures. Tap the tool title for its complete
-recorded evidence. A linked file path opens the current working file.
+and recorded diagnostics for failures. Patch previews keep file headers for
+new files, moves and changes to multiple files. An edit shows the old and new
+text under the file named in the call, even when a line looks like a patch
+header. Counts cover only that text. An empty replacement adds no lines; a
+blank line counts once. Tap the tool title for its complete recorded evidence.
+If both sides contain text and only one ends in a newline, the full diff marks
+the line missing the newline. A linked file path opens the current working file.
 
 In New Session or a conversation, choose a catalog skill or command to
 insert it as an inline pill. Its slash reference stays in the draft text and
@@ -209,10 +214,12 @@ removes its marked reference. File mentions retain their editable text. The
 completion list scrolls vertically. Choosing a built-in session action such as
 `/goal` inserts its invocation so you can edit the argument before sending.
 
-Three or more consecutive tool calls in a settled run share a summary.
-Show and Hide expand the summary in place. Tool titles, targets and previews
-start at the conversation margin. Failed calls stay visible when the run is
-collapsed. Full verbosity opens the run and shows short previews inline.
+In **Chat**, tap the action count between messages to see what the agent did.
+**Intent** opens the group and shows each action in italic. Tap an intent to
+inspect just that call without leaving the conversation. **Tools** adds each
+call’s command or target. **Activity** also opens its recorded results.
+**Full** includes recorded thinking. Failed calls stay outside the group.
+Open the details button on an expanded call to read its complete evidence.
 
 Routine updates and successful reports show the agent and one line of its finding.
 Tap that row to open the child transcript. The document button expands the full
@@ -416,7 +423,8 @@ carries an identifier: a dotted path, area first, in lower camel case.
 | `transcript` | The transcript, as a container |
 | `transcript.menu.quote` | Appends a quoted passage to the conversation draft |
 | `transcript.row.user`, `.assistant`, `.thought`, `.notice`, `.note`, `.warning`, `.failure`, `.time` | A row of the transcript by kind; a reply is one `.assistant` element for each paragraph, list item or block |
-| `transcript.step`, `transcript.fold`, `transcript.opened` | A tool call's line; the line a long run folds to; the text a thought or a notice opens to |
+| `transcript.actionGroup`, `transcript.call.<tool>.<key>`, `transcript.step`, `transcript.step.input`, `transcript.step.evidence` | The action count, a call and its controls, the intent disclosure, its input summary and the button for complete evidence |
+| `transcript.opened` | The text a thought or a notice opens to |
 | `transcript.step.file.<name>`, `transcript.toolChanges`, `transcript.writeSource` | The current working file link, changed lines and submitted source in expanded tool steps |
 | `transcript.card`, `transcript.image`, `transcript.seen`, `transcript.retry` | A delegate's, job's or watch's card; an image; the seen divider; Retry on a failure cap, in the dock in Chat |
 | `transcript.agentReport`, `transcript.agent.<target>`, `transcript.listAgent.<target>`, `evidence.agent.<target>` | A delegate’s full report, its tool step, and individual child transcripts in a recorded list or its details |
@@ -424,7 +432,8 @@ carries an identifier: a dotted path, area first, in lower camel case.
 | `transcript.jumpToLatest`, `transcript.newBelow`, `transcript.jumpToApproval` | Return to the live end or jump directly to a pending approval from history |
 | `transcript.loading`, `transcript.unavailable` | What stands in for a transcript that is slow to load, or cannot be |
 | `imageViewer`, `imageViewer.done` | An image opened to the full screen |
-| `conversation.overview`, `conversation.find`, `conversation.manage` | Conversation tools and session settings |
+| `conversation.overview`, `conversation.overview.details`, `conversation.section.<section>` | The session sections menu, its directory, and its direct section choices |
+| `conversation.find`, `conversation.manage` | Find in the transcript and open session settings |
 | `conversation.agentIdentity`, `conversation.identity.name`, `conversation.identity.parent`, `conversation.identity.close` | Child transcript title and its identity sheet |
 | `conversation.needsYou`, `conversation.needsYou.<ref>` | The floating triage button and the sessions its hold lists |
 | `conversation.heading`, `conversation.title`, `conversation.project`, `conversation.parent` | Transcript header, session title, and project or parent |

@@ -7,7 +7,9 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"sync"
+	"syscall"
 	"testing"
 
 	"primeradiant.com/evener/agent/schema"
@@ -520,5 +522,28 @@ func TestCompletedTurnSurvivesIndexWriteFailure(t *testing.T) {
 	t.Cleanup(func() { _ = os.Chmod(schema.SessionsDir(dir), 0o700) })
 	if err := s.Finish(r.TurnID, StatusCompleted, "end_turn"); err != nil {
 		t.Fatalf("completed turn reported failure because the index could not advance: %v", err)
+	}
+}
+
+// A resumed worker mints the session livelock before anything else, so a
+// refusal there is the one error a launch against a still-live owner can
+// report. It must name the contended session and keep the underlying
+// contention inspectable.
+func TestOpenNamesSessionWhoseLivelockIsHeld(t *testing.T) {
+	dir := t.TempDir()
+	release, applied, err := schema.AcquireSessionLivelock(dir, "contended-thread")
+	if err != nil || !applied {
+		t.Fatalf("take livelock: applied=%t err=%v", applied, err)
+	}
+	defer release()
+	_, err = Open(dir, "contended-thread", "pi", "/work")
+	if err == nil {
+		t.Fatal("open succeeded while the session livelock was held elsewhere")
+	}
+	if !strings.Contains(err.Error(), "contended-thread") {
+		t.Fatalf("refusal does not name the contended session: %v", err)
+	}
+	if !errors.Is(err, syscall.EWOULDBLOCK) {
+		t.Fatalf("refusal hides the underlying lock contention: %v", err)
 	}
 }

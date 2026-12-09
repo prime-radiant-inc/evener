@@ -13,10 +13,25 @@ import {
 
 test("editDiffText frames every old line as removed and every new line as added", () => {
   expect(editDiffText("a.go", "one\ntwo", "uno")).toBe("--- a.go\n+++ a.go\n-one\n-two\n+uno");
+  expect(editDiffText("a.go", "x\n", "")).toBe("--- a.go\n+++ a.go\n-x");
+  expect(editDiffText("a.go", "", "x")).toBe("--- a.go\n+++ a.go\n+x");
+  expect(editDiffText("a.go", "x\n", "z\n\n")).toBe("--- a.go\n+++ a.go\n-x\n+z\n+");
+  const blank = editDiffText("a.go", "\r", "\r\n");
+  expect(classifyDiffLineKinds(blank).slice(2)).toEqual(["del", "meta", "add"]);
+  for (const ending of ["\n", "\r\n"]) {
+    const addedEnding = editDiffText("a.go", "line", `line${ending}`);
+    const removedEnding = editDiffText("a.go", `line${ending}`, "line");
+    expect(classifyDiffLineKinds(addedEnding).slice(2)).toEqual(["del", "meta", "add"]);
+    expect(classifyDiffLineKinds(removedEnding).slice(2)).toEqual(["del", "add", "meta"]);
+    expect(diffStats(addedEnding)).toEqual({ added: 1, removed: 1 });
+    expect(diffStats(removedEnding)).toEqual({ added: 1, removed: 1 });
+  }
 });
 
 test("diffStats counts content lines and never the file headers", () => {
   expect(diffStats(editDiffText("a.go", "one\ntwo", "uno"))).toEqual({ added: 1, removed: 2 });
+  expect(diffStats(editDiffText("a.go", "x\n", ""))).toEqual({ added: 0, removed: 1 });
+  expect(diffStats(editDiffText("a.go", "-- x", ""))).toEqual({ added: 0, removed: 1 });
   expect(diffStats("*** Update File: a.go\n@@\n context\n+new\n-old\n+more")).toEqual({ added: 2, removed: 1 });
 });
 

@@ -91,8 +91,8 @@ extension ToolEvidence {
             }
         case "edit_file":
             if let path = filePath(args), let edits = editOperations(args) {
-                let text = editDiffText(path: path, edits: edits)
-                self = .edit(path: path, diff: UnifiedDiff(parsing: text), stats: diffStats(text))
+                let diff = editDiff(path: path, edits: edits)
+                self = .edit(path: path, diff: diff, stats: DiffStats(diff))
                 return
             }
         case "apply_patch":

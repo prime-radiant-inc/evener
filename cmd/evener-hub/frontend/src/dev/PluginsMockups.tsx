@@ -1414,6 +1414,9 @@ function PluginsSegmentList({
               onChange={(event) => setFilter(event.target.value)}
               placeholder="Filter plugins and marketplaces…"
             />
+            <Button variant="quiet" size="sm" onClick={() => {}}>
+              + Add marketplace
+            </Button>
           </div>
           <div className={mpStyles.groups}>
             {PLUGIN_GROUPS.map((group) => (
@@ -1428,11 +1431,6 @@ function PluginsSegmentList({
             ))}
           </div>
           {query !== "" && !anyMatch && <EmptyState size="compact" title={`No plugins match "${filter.trim()}".`} />}
-          <div className={mpStyles.addActionRow}>
-            <Button variant="quiet" onClick={() => {}}>
-              + Add marketplace
-            </Button>
-          </div>
         </>
       ) : (
         <ul aria-label="Plugin directories" className={styles.list}>

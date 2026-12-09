@@ -437,6 +437,18 @@ type ExecResult struct {
 	// Output by the repeated-call breaker. Never serialized.
 	BreakerHint string `json:"-"`
 
+	// CodeCallEvidence carries structured run_code provenance for durable
+	// persistence on TurnToolResults. Never serialized directly on ExecResult.
+	CodeCallEvidence *schema.CodeCallEvidence `json:"-"`
+
+	// PreRetainedArtifactRef and ArtifactRetentionHandled let tools that
+	// budget their own artifact retention notice inside Output (such as
+	// run_code) hand their single retained artifact reference to session tool
+	// completion without creating a duplicate artifact or appending a second
+	// footer past the output budget. Never serialized.
+	PreRetainedArtifactRef   string `json:"-"`
+	ArtifactRetentionHandled bool   `json:"-"`
+
 	// Err is the raw error the tool executor returned, preserved verbatim so a
 	// caller can type-inspect it after FullOutput has already been rendered —
 	// M7's escalation seam recovers the typed sandbox.DeniedError via
@@ -1050,6 +1062,19 @@ func dispatchedResult(name, callID string, lim schema.ToolOutputLimit, v any, er
 		return res
 	}
 
+	if er, ok := v.(ExecResult); ok {
+		if er.ToolName == "" {
+			er.ToolName = name
+		}
+		if er.CallID == "" {
+			er.CallID = callID
+		}
+		if er.FullOutput == "" {
+			er.FullOutput = er.Output
+		}
+		return er
+	}
+
 	// StateResult carries an LLM-facing Output plus a JSON-serializable
 	// State snapshot that rides along on the TOOL_CALL_END event.
 	if st, ok := v.(StateResult); ok {
@@ -1127,25 +1152,32 @@ func IsTruncatedOutput(text string) bool {
 	})
 }
 
-func truncateResult(toolName, callID, full string, isErr bool, lim schema.ToolOutputLimit) ExecResult {
-	out := full
-	var reason TruncationReason
+// ApplyOutputLimit applies lim's character limit, line limit, and truncation
+// strategy to text, returning the truncated text and the primary reason any
+// content was removed (empty when text fit within lim).
+func ApplyOutputLimit(text string, lim schema.ToolOutputLimit) (string, TruncationReason) {
 	if lim.Strategy == schema.TruncHeadCount {
-		out, reason = truncateHeadCountReason(out, lim.MaxLines, lim.MaxChars)
-	} else {
-		var charTruncated bool
-		out, charTruncated = truncateChars(out, lim.MaxChars, lim.Strategy)
-		if charTruncated {
-			reason = TruncatedByChars
-		}
-		if lim.MaxLines > 0 {
-			var lineTruncated bool
-			out, lineTruncated = truncateLines(out, lim.MaxLines)
-			if lineTruncated && reason == "" {
+		return truncateHeadCountReason(text, lim.MaxLines, lim.MaxChars)
+	}
+	out := text
+	var reason TruncationReason
+	if cut, charTruncated := truncateChars(out, lim.MaxChars, lim.Strategy); charTruncated {
+		out = cut
+		reason = TruncatedByChars
+	}
+	if lim.MaxLines > 0 {
+		if cut, lineTruncated := truncateLines(out, lim.MaxLines); lineTruncated {
+			out = cut
+			if reason == "" {
 				reason = TruncatedByLines
 			}
 		}
 	}
+	return out, reason
+}
+
+func truncateResult(toolName, callID, full string, isErr bool, lim schema.ToolOutputLimit) ExecResult {
+	out, reason := ApplyOutputLimit(full, lim)
 	truncated := reason != ""
 	var omitted *LineRange
 	if truncated && out != full {

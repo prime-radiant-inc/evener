@@ -3,7 +3,6 @@ import XCTest
 final class AgentNavigationTests: EvenerUITestCase {
     func testTappingAReportBodyOpensTheSameChildAsItsLaunch() {
         launch("-demo", "idle", "-session", "working")
-        let transcript = waitFor("transcript")
         let report = element("transcript.agentReport")
         let detail = visibleTranscriptAction("transcript.reportDetail", searchEarlier: true)
         detail.tap()
@@ -20,8 +19,7 @@ final class AgentNavigationTests: EvenerUITestCase {
         let passage = waitFor(replies.firstMatch).label
         back.tap()
         let prefix = "transcript.agent."
-        let launch = first(prefix)
-        for _ in 0..<12 where !launch.isHittable { transcript.swipeDown() }
+        let launch = first(prefix, in: revealRecordedCall("delegate"))
         let ref = String(waitFor(launch).identifier.dropFirst(prefix.count))
         self.launch("-demo", "idle", "-session", ref)
         waitFor(replies.matching(NSPredicate(format: "label == %@", passage)).firstMatch)

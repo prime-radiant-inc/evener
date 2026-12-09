@@ -8,6 +8,7 @@ import (
 
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/internal/clock"
+	"primeradiant.com/evener/agent/internal/codemode"
 	"primeradiant.com/evener/agent/internal/jobstore"
 	"primeradiant.com/evener/agent/mcpconfig"
 	"primeradiant.com/evener/agent/plugin"
@@ -51,6 +52,11 @@ type SessionConfig struct {
 	// its tree's retention either way: minting its own store would hand back
 	// artifact refs the root cannot read and delete them on the child's close.
 	artifactStoreInherited bool
+	codeWorkerPool         *codemode.WorkerPool
+	// codeWorkerPoolInherited marks a root-tree code worker pool handed down
+	// by the parent runtime so children share CPU/worker limits without owning
+	// pool-wide teardown.
+	codeWorkerPoolInherited bool
 
 	// MemoryStateRoot is the owning runtime host's binding, never persisted.
 	// An empty state root leaves library sessions without memory access.
@@ -327,6 +333,12 @@ type SessionConfig struct {
 	// Additive on top of the default preloaded set; never overrides denied,
 	// restricted, or unavailable tool ceilings.
 	PreloadTools []string `json:"preload_tools,omitempty"`
+
+	// CodeMode enables persistent sandboxed run_code workspace execution.
+	CodeMode bool `json:"code_mode,omitempty"`
+	// CodeWorkerCommand overrides the _code-worker subprocess argv for library
+	// callers and tests. Engine-only, never persisted.
+	CodeWorkerCommand []string `json:"-"`
 
 	// ResolveProfile, when non-nil, maps a "provider/model" ref to the
 	// corresponding *provider.Profile. Injected by cmd/evener so that
@@ -630,6 +642,7 @@ func (c SessionConfig) toSnapshot() schema.ConfigSnapshot {
 		CommitProvenance:            c.CommitProvenance,
 		VisionModel:                 c.VisionModel,
 		PreloadTools:                c.PreloadTools,
+		CodeMode:                    c.CodeMode,
 	}
 }
 
@@ -679,6 +692,7 @@ func configFromSnapshot(s schema.ConfigSnapshot) SessionConfig {
 		CommitProvenance:            s.CommitProvenance,
 		VisionModel:                 s.VisionModel,
 		PreloadTools:                s.PreloadTools,
+		CodeMode:                    s.CodeMode,
 	}
 }
 

@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"primeradiant.com/evener/agent/internal/tool"
+	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/skill"
 	"primeradiant.com/evener/llm"
 )
@@ -80,30 +81,49 @@ func (s *Session) classifyToolRoundDisclosures(calls []llm.ToolCallData, results
 			}
 		case "manage_worktree":
 			out.guideWants[2] = out.guideWants[2] || (!res.Rejected && !res.PrevalOnly)
+		case "run_code":
+			if res.Truncated || strings.Contains(res.Output, "artifact:") || strings.Contains(res.FullOutput, "artifact:") {
+				out.guideWants[1] = true
+				out.needReadTranscript = true
+			}
 		}
 	}
 	out.guideWants[1] = out.guideWants[1] && s.canInstructTool("read_transcript")
 	return out
 }
 
-// skillAlreadyDisclosedInLiveHistoryLocked reports whether name is already
-// active in live context via a frozen preload, a live history carrier matching
-// its recorded ordinary activation, or an in-flight delivery obligation.
-// Caller holds s.mu.
-func (s *Session) skillAlreadyDisclosedInLiveHistoryLocked(name string) bool {
+// skillAlreadyDisclosedInLiveHistory reports whether name is already active in
+// live context via a frozen preload, a live history carrier matching its
+// recorded ordinary activation, or an in-flight delivery obligation. The
+// history is hydrated for the carrier check: it reads skill content, which a
+// stub drops.
+func (s *Session) skillAlreadyDisclosedInLiveHistory(name string) bool {
+	s.mu.Lock()
 	entry := s.skillLifecycle.Inventory[name]
 	if entry.Preload != nil {
+		s.mu.Unlock()
 		return true
 	}
-	if entry.Ordinary != nil && completeSkillContentInTurns(s.history, entry.Ordinary.Identity) {
-		return true
+	var ordinary *schema.SkillContentIdentity
+	if entry.Ordinary != nil {
+		identity := entry.Ordinary.Identity
+		ordinary = &identity
 	}
+	obligated := false
 	for _, obligation := range s.skillLifecycle.Obligations {
 		if obligation.Identity.Name == name {
-			return true
+			obligated = true
+			break
 		}
 	}
-	return false
+	s.mu.Unlock()
+	if obligated {
+		return true
+	}
+	if ordinary == nil {
+		return false
+	}
+	return completeSkillContentInTurns(s.hydrateResidentTurns(func(schema.Turn) bool { return true }), *ordinary)
 }
 
 func (s *Session) pendingAutoDisclosedGuides(wants [3]bool) []string {
@@ -111,10 +131,16 @@ func (s *Session) pendingAutoDisclosedGuides(wants [3]bool) []string {
 		return nil
 	}
 	s.mu.Lock()
-	defer s.mu.Unlock()
-	var names []string
+	var candidates []string
 	for i, name := range autoDisclosedGuideSkills {
-		if wants[i] && s.isAutoDisclosedGuideLocked(name) && !s.skillAlreadyDisclosedInLiveHistoryLocked(name) {
+		if wants[i] && s.isAutoDisclosedGuideLocked(name) {
+			candidates = append(candidates, name)
+		}
+	}
+	s.mu.Unlock()
+	var names []string
+	for _, name := range candidates {
+		if !s.skillAlreadyDisclosedInLiveHistory(name) {
 			names = append(names, name)
 		}
 	}

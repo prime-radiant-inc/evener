@@ -487,6 +487,12 @@ func (s *Session) notifyStrategyAfterAction(ctx context.Context) error {
 	s.mu.Lock()
 	hist := append([]schema.Turn(nil), s.history...)
 	s.mu.Unlock()
+	// The strategy reasons over the turns themselves, so the stubs are read back
+	// first: it must see the payloads every other reader of these turns sees.
+	hist, err := s.hydrateCapturedTurns(ctx, hist)
+	if err != nil {
+		return err
+	}
 	// The strategy reasons over the same projection the next request will
 	// expand, so it obeys the same withholding rule: a still-pending watch row
 	// must not reach the strategy any more than it may reach an unleased

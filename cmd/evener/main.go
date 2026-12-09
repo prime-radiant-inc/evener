@@ -299,6 +299,8 @@ func mainWithDeps(deps mainDeps) {
 		commitProvenance:            *flags.commitProvenance,
 		apiLog:                      *flags.apiLog,
 		preloadTools:                []string(flags.preloadTools),
+		codeMode:                    *flags.codeMode,
+		codeModeExplicit:            explicitBoolFlag(fs, "code-mode", *flags.codeMode),
 		runTimeout:                  *flags.runTimeout,
 		askResponder:                *flags.askResponder,
 		stdout:                      deps.stdout,

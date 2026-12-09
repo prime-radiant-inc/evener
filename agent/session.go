@@ -21,6 +21,7 @@ import (
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/cheapmodel"
 	"primeradiant.com/evener/agent/internal/clock"
+	"primeradiant.com/evener/agent/internal/codemode"
 	"primeradiant.com/evener/agent/internal/contextmgr"
 	"primeradiant.com/evener/agent/internal/goal"
 	"primeradiant.com/evener/agent/internal/hooks"
@@ -196,16 +197,22 @@ type Session struct {
 	// a cross-package test that needs to tell two sessions' tally seams apart
 	// (SubagentTallyForTest) has no real value to seed short of running a
 	// whole delegate tree; this gives it one.
-	subagentTallyForTest     *appwire.SubagentTally
-	artifactStore            artifactStore
-	ownsArtifactStore        bool
-	client                   *llm.Client
-	cheap                    *cheapmodel.Caller
-	profile                  *provider.Profile
-	resolveProfile           func(ref string) (*provider.Profile, error) // cross-provider resolver; may be nil
-	savedModelFallbacks      bool                                        // true when cfg.ModelFallbacks came from persisted SessionMeta (not explicit CLI override)
-	delegateModelDescription string
-	modelSnapshot            *modelavailability.Snapshot
+	subagentTallyForTest      *appwire.SubagentTally
+	artifactStore             artifactStore
+	ownsArtifactStore         bool
+	codeWorkerPool            *codemode.WorkerPool
+	ownsCodeWorkerPool        bool
+	codeWorkspace             *codemode.WorkspaceStore
+	lastCodeWorkspaceGenID    string
+	lastCodeWorkspaceManifest string
+	codeCellSeq               atomic.Uint64
+	client                    *llm.Client
+	cheap                     *cheapmodel.Caller
+	profile                   *provider.Profile
+	resolveProfile            func(ref string) (*provider.Profile, error) // cross-provider resolver; may be nil
+	savedModelFallbacks       bool                                        // true when cfg.ModelFallbacks came from persisted SessionMeta (not explicit CLI override)
+	delegateModelDescription  string
+	modelSnapshot             *modelavailability.Snapshot
 	// lastDroppedModelFallbacks records the cfg.ModelFallbacks entries dropped
 	// by the most recent SetModel's post-switch revalidation (entries that no
 	// longer validate against the new profile). Nil until a switch drops any.
@@ -2197,29 +2204,37 @@ func (s *Session) ReportedModelRef() (model, provider string) {
 }
 
 // ReasoningEffort returns the session's current reasoning-effort configuration
-// (already normalized by SetReasoningEffort; empty means unset/default).
+// (already normalized by SetReasoningEffort; empty means unset/default). The
+// setting is written only at a turn boundary, so this is a pure read under
+// the read lock: concurrent readers proceed in parallel instead of
+// serializing on the write lock.
 func (s *Session) ReasoningEffort() string {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	s.mu.RLock()
+	defer s.mu.RUnlock()
 	return s.cfg.ReasoningEffort
 }
 
-// currentProfile returns the active profile under s.mu so reads never race
-// SetModel's swap (s.profile is reassigned under s.mu). Callers that already
-// hold s.mu must read s.profile directly instead of calling this.
+// currentProfile returns the active profile. The profile pointer is swapped
+// only by a writer (SetModel's admission path), so this is a pure read:
+// the read lock admits the concurrent readers the streaming and relay paths
+// take per tool-call event without serializing them against each other.
+// Callers that already hold s.mu must read s.profile directly instead of
+// calling this — s.mu is not reentrant, under either lock mode.
 func (s *Session) currentProfile() *provider.Profile {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	s.mu.RLock()
+	defer s.mu.RUnlock()
 	return s.profile
 }
 
-// currentEnv returns the active execution environment under s.mu so reads
-// never race a future env swap (a locked swap helper reassigns s.env under
-// s.mu). Callers that already hold s.mu must read s.env directly instead of
-// calling this — s.mu is not reentrant.
+// currentEnv returns the active execution environment. Only a writer (a
+// locked swap helper) reassigns s.env, so this is a pure read under the read
+// lock: concurrent readers — every env-consulting tool call — proceed in
+// parallel instead of serializing on the write lock. Callers that already
+// hold s.mu must read s.env directly instead of calling this — s.mu is not
+// reentrant, under either lock mode.
 func (s *Session) currentEnv() execenv.ExecutionEnvironment {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	s.mu.RLock()
+	defer s.mu.RUnlock()
 	return s.env
 }
 
@@ -3442,24 +3457,27 @@ func (s *Session) recordDelegateTerminalSeen(ctx context.Context) {
 // input of a root session. Inherited conversation does not redefine the task.
 func (s *Session) extractOriginalPrompt() string {
 	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.isSubagentSession() && s.cfg.spawn.subagentTask != "" {
+	task := s.cfg.spawn.subagentTask
+	s.mu.Unlock()
+	if s.isSubagentSession() && task != "" {
+		return task
+	}
+	// OriginalPrompt feeds titles and search, so the first user input's payload
+	// is read from the transcript when a stub dropped it.
+	turn, ok := s.hydrateResidentTurn(false, func(t schema.Turn) bool { return t.Kind == schema.TurnUserInput })
+	if !ok {
+		s.mu.Lock()
+		defer s.mu.Unlock()
 		return s.cfg.spawn.subagentTask
 	}
-	for _, t := range s.history {
-		if t.Kind == schema.TurnUserInput {
-			// The first user input may carry machinery note parts (the
-			// attachment manifest); OriginalPrompt feeds titles and search,
-			// so project the user's own words only. A file-only input has
-			// none, and is identified by its attachment names instead.
-			text := apptranscript.UserFacingTextForTurn(t.Message, len(t.Files) > 0)
-			if text == "" && len(t.Files) > 0 {
-				return attachedFileSummary(t.Files)
-			}
-			return text
-		}
+	// The first user input may carry machinery note parts (the attachment
+	// manifest); project the user's own words only. A file-only input has none,
+	// and is identified by its attachment names instead.
+	text := apptranscript.UserFacingTextForTurn(turn.Message, len(turn.Files) > 0)
+	if text == "" && len(turn.Files) > 0 {
+		return attachedFileSummary(turn.Files)
 	}
-	return s.cfg.spawn.subagentTask
+	return text
 }
 
 func (s *Session) appendTurn(kind schema.TurnKind, m llm.Message) {
@@ -4069,6 +4087,25 @@ func (s *Session) withEntryModel(t schema.Turn) schema.Turn {
 		}
 	}
 	return t
+}
+
+// codeWorkspaceStore returns this session's generation-pinned code_workspace
+// store, lazily rooted at <stateDir>/sessions/<sessionID>/code_workspace/ (or
+// in-memory when stateDir is empty).
+func (s *Session) codeWorkspaceStore() *codemode.WorkspaceStore {
+	if s == nil {
+		return nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.codeWorkspace == nil {
+		sessionDir := ""
+		if strings.TrimSpace(s.stateDir) != "" && strings.TrimSpace(s.id) != "" {
+			sessionDir = schema.SessionWorkDir(s.stateDir, s.id)
+		}
+		s.codeWorkspace = codemode.NewWorkspaceStore(sessionDir)
+	}
+	return s.codeWorkspace
 }
 
 // writeTranscriptDurableLocked records t in the transcript through the durable

@@ -94,6 +94,9 @@ func (s *Session) retainToolArtifact(res *tool.ExecResult) string {
 	if !res.Truncated {
 		return ""
 	}
+	if res.ArtifactRetentionHandled {
+		return res.PreRetainedArtifactRef
+	}
 	// A nil store is the degraded session: its retention is unavailable for the
 	// same reason a failed Put is, so both take the same tail.
 	ref, err := s.putArtifact(res.RecoverableOutput)
