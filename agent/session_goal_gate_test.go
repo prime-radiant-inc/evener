@@ -73,7 +73,7 @@ func TestArmGoalContinuation(t *testing.T) {
 	store := sess.getOrCreateGoalStore()
 	store.Set("ship the feature", time.Now())
 
-	prompt, ok := sess.armGoalContinuation(context.Background(), true, true, false)
+	prompt, ok := sess.armGoalContinuation(true, true)
 	if !ok {
 		t.Fatal("armGoalContinuation(true) on an active goal should return ok=true")
 	}
@@ -86,7 +86,7 @@ func TestArmGoalContinuation(t *testing.T) {
 		t.Fatal("SetTerminal(complete) should succeed on the active goal")
 	}
 
-	prompt, ok = sess.armGoalContinuation(context.Background(), false, true, false)
+	prompt, ok = sess.armGoalContinuation(false, true)
 	if ok || prompt != "" {
 		t.Fatalf("armGoalContinuation after complete = (%q, %v), want (\"\", false)", prompt, ok)
 	}
@@ -115,18 +115,28 @@ func TestArmGoalContinuationNoProgressBlocks(t *testing.T) {
 	store := sess.getOrCreateGoalStore()
 	store.Set("do the impossible", time.Now())
 
-	if _, ok := sess.armGoalContinuation(context.Background(), true, true, false); !ok {
+	if _, ok := sess.armGoalContinuation(true, true); !ok {
 		t.Fatal("first progressed continuation should keep the goal active")
 	}
 
 	// ProgressCheckNonMutatingTurns non-mutating turns trigger the first stall
 	// intervention (goal stays active); the next turn re-evaluates and blocks.
+	runGateTurn := func(progressed bool) bool {
+		sess.mu.Lock()
+		sess.contEval = continuationEvalState{active: true, progressed: progressed}
+		sess.mu.Unlock()
+		if err := sess.runPendingContinuationProgressEval(context.Background()); err != nil {
+			t.Fatalf("runPendingContinuationProgressEval: %v", err)
+		}
+		_, ok := sess.armGoalContinuation(progressed, true)
+		return ok
+	}
 	for i := range goal.ProgressCheckNonMutatingTurns {
-		if _, ok := sess.armGoalContinuation(context.Background(), false, true, false); !ok {
+		if !runGateTurn(false) {
 			t.Fatalf("non-mutating turn %d blocked before recovery opportunity", i+1)
 		}
 	}
-	if _, ok := sess.armGoalContinuation(context.Background(), false, true, false); ok {
+	if runGateTurn(false) {
 		t.Fatal("second stalled assessment after intervention should block (ok=false)")
 	}
 
@@ -163,7 +173,7 @@ func TestArmGoalContinuationNoIterationCap(t *testing.T) {
 
 	const continuations = 50 // far past the old DefaultMaxIterations of 10
 	for i := range continuations {
-		prompt, ok := sess.armGoalContinuation(context.Background(), true, true, false)
+		prompt, ok := sess.armGoalContinuation(true, true)
 		if !ok {
 			t.Fatalf("a progressing goal stopped at continuation %d; want no iteration cap", i+1)
 		}

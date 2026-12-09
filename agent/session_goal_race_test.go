@@ -71,7 +71,7 @@ func TestGoal_NoRaceSetClearVsGate(t *testing.T) {
 				return
 			default:
 			}
-			_, _ = sess.armGoalContinuation(context.Background(), true, true, false)
+			_, _ = sess.armGoalContinuation(true, true)
 		}
 	})
 

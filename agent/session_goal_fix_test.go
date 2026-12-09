@@ -1,7 +1,6 @@
 package agent
 
 import (
-	"context"
 	"testing"
 	"time"
 
@@ -21,7 +20,7 @@ func TestGoalTerminalReportEmittedOnce(t *testing.T) {
 	store.SetTerminal(goal.StatusComplete, "", time.Now()) // as update_goal("complete") would
 
 	for i := range 3 {
-		if _, ok := sess.armGoalContinuation(context.Background(), false, true, false); ok {
+		if _, ok := sess.armGoalContinuation(false, true); ok {
 			t.Fatalf("turn %d: a terminal goal must not continue", i)
 		}
 	}

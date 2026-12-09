@@ -297,10 +297,7 @@ func formatGoalProgressTurn(t schema.Turn) string {
 				continue
 			}
 			tr := p.ToolResult
-			status := "ok"
-			if tr.IsError {
-				status = "error"
-			}
+			status := formatToolResultStatus(tr)
 			out := runetrim.OneLine(runetrim.Cut(strings.TrimSpace(toolResultContentText(tr.Content)), goalProgressMaxToolOutputRunes))
 			lines = append(lines, fmt.Sprintf("  TOOL_RESULT %s [%s]: %s", tr.Name, status, out))
 		}
@@ -308,6 +305,35 @@ func formatGoalProgressTurn(t schema.Turn) string {
 	default:
 		return ""
 	}
+}
+
+func formatToolResultStatus(tr *llm.ToolResultData) string {
+	base := "ok"
+	if tr.IsError {
+		base = "error"
+	}
+	if len(tr.ToolState) == 0 {
+		return base
+	}
+	var st struct {
+		Status   string `json:"status"`
+		ExitCode *int   `json:"exit_code"`
+		TimedOut bool   `json:"timed_out"`
+	}
+	if json.Unmarshal(tr.ToolState, &st) != nil {
+		return base
+	}
+	parts := []string{base}
+	if status := strings.TrimSpace(st.Status); status != "" {
+		parts = append(parts, "status="+status)
+	}
+	if st.ExitCode != nil {
+		parts = append(parts, fmt.Sprintf("exit_code=%d", *st.ExitCode))
+	}
+	if st.TimedOut {
+		parts = append(parts, "timed_out=true")
+	}
+	return strings.Join(parts, " ")
 }
 
 func toolResultContentText(content any) string {

@@ -352,19 +352,30 @@ func (s *Session) prefetchGoalProgressEvaluation(ctx context.Context, progressed
 	}, nil
 }
 
+// finishContinuationAtFailureBoundary runs any due goal-progress evaluation
+// while the continuation turn is still processing and interruptible, then
+// settles through finishProcessingAtFailureBoundary.
+func (s *Session) finishContinuationAtFailureBoundary(ctx context.Context) error {
+	if err := s.runPendingContinuationProgressEval(ctx); err != nil {
+		return err
+	}
+	s.finishProcessingAtFailureBoundary(ctx)
+	return nil
+}
+
 // armGoalContinuation runs in the drain-loop gate (on the turn goroutine) after a
 // goal continuation turn completes. progressed reports whether the just-finished
-// turn executed a successful mutating tool call, and loopDetected reports
-// whether intra-turn loop detection fired during the turn. It folds the turn
-// into the goal store and, when due, runs the cheap-model progress evaluator
-// outside goalUpdateMu and s.mu to decide whether to continue, park on waiting
-// dependents, steer with stall evidence, or block on a persistent impediment.
+// turn executed a successful mutating tool call. It folds the turn into the goal
+// store and consumes any progress evaluation prefetched while the continuation's
+// interruptible execution was active — never issuing an out-of-band classifier
+// request from the drain gate (if no prefetched verdict is present, the check
+// remains due for the next interruptible continuation).
 //
 // It returns (renderedPrompt, true) to continue, or ("", false) when there is
 // nothing to drive right now: no goal is set, the goal is terminal (emitting
 // exactly one EventGoalEnded via the store's once-gate), or the wake-pending
 // hold parked the goal until a dependent's notification lands.
-func (s *Session) armGoalContinuation(ctx context.Context, progressed, wasContinuation, loopDetected bool) (string, bool) {
+func (s *Session) armGoalContinuation(progressed, wasContinuation bool) (string, bool) {
 	// Lazy, and computed before goalUpdateMu: the query takes delegate-controller
 	// and job-manager locks, which must never be held under the goal serializer.
 	// Only an active goal on a wired session ending with a non-progressed
@@ -380,6 +391,8 @@ func (s *Session) armGoalContinuation(ctx context.Context, progressed, wasContin
 			wakePending = s.hasWakePendingDependents()
 		}
 	}
+	prefetched := s.takePrefetchedGoalEval()
+
 	s.goalUpdateMu.Lock()
 	store := s.getOrCreateGoalStore()
 	snap, ok := store.Snapshot()
@@ -432,53 +445,18 @@ func (s *Session) armGoalContinuation(ctx context.Context, progressed, wasContin
 		s.maybeAutoSave()
 		return "", false
 	}
-	if !store.ShouldEvaluateProgress(loopDetected) {
+	curEval, curOK := store.EvaluationSnapshot()
+	if !curOK || !prefetched.valid ||
+		prefetched.state.Objective != curEval.Objective ||
+		!prefetched.state.CreatedAt.Equal(curEval.CreatedAt) {
+		// No matching prefetched verdict: either evaluation was not due, the
+		// goal was retargeted while evaluation ran, or this exit bypassed
+		// prefetch (leaving the check due for the next interruptible turn).
 		s.goalUpdateMu.Unlock()
 		return goal.Render(snap.Objective), true
 	}
-	evalState, evalOK := store.EvaluationSnapshot()
-	s.goalUpdateMu.Unlock()
-	if !evalOK {
-		return "", false
-	}
 
-	// Prefer the evaluation already run while the continuation's interruptible
-	// execution was active (if its goal identity still matches); fall back to
-	// evaluating directly for unit tests that invoke armGoalContinuation alone.
-	var verdict goal.ProgressVerdict
-	if prefetched := s.takePrefetchedGoalEval(); prefetched.valid &&
-		prefetched.state.Objective == evalState.Objective &&
-		prefetched.state.CreatedAt.Equal(evalState.CreatedAt) {
-		verdict = prefetched.verdict
-	} else {
-		var evalErr error
-		verdict, evalErr = s.evaluateGoalProgress(ctx, evalState, loopDetected)
-		if evalErr != nil {
-			// Unavailable or malformed evaluator fails open (R06), leaving authorized
-			// work running subject to explicit resource limits and cancellation.
-			verdict = goal.ProgressVerdict{Status: goal.ProgressUncertain}
-		}
-	}
-
-	s.goalUpdateMu.Lock()
-	curEval, curOK := store.EvaluationSnapshot()
-	if !curOK {
-		// Goal was cleared or became terminal while evaluation was in flight.
-		curSnap, hasGoal := store.Snapshot()
-		s.goalUpdateMu.Unlock()
-		if hasGoal && curSnap.Status != goal.StatusActive {
-			s.reportGoalEnded()
-		}
-		return "", false
-	}
-	if curEval.Objective != evalState.Objective || !curEval.CreatedAt.Equal(evalState.CreatedAt) {
-		// Goal was retargeted while evaluation was in flight: drop the stale
-		// verdict and continue driving the new objective.
-		s.goalUpdateMu.Unlock()
-		return goal.Render(curEval.Objective), true
-	}
-
-	snap, outcome := store.ApplyProgressAssessment(verdict, s.sclock().Now())
+	snap, outcome := store.ApplyProgressAssessment(prefetched.verdict, s.sclock().Now())
 	s.emitGoalUpdated(snap)
 	s.goalUpdateMu.Unlock()
 
@@ -490,7 +468,7 @@ func (s *Session) armGoalContinuation(ctx context.Context, progressed, wasContin
 		if canPark && s.hasWakePendingDependents() {
 			s.goalUpdateMu.Lock()
 			waitEval, waitOK := store.EvaluationSnapshot()
-			sameGoal := waitOK && waitEval.Objective == evalState.Objective && waitEval.CreatedAt.Equal(evalState.CreatedAt)
+			sameGoal := waitOK && waitEval.Objective == prefetched.state.Objective && waitEval.CreatedAt.Equal(prefetched.state.CreatedAt)
 			if sameGoal {
 				s.markGoalDependentsHeld()
 			}
@@ -509,7 +487,7 @@ func (s *Session) armGoalContinuation(ctx context.Context, progressed, wasContin
 		// First supported stall finding: surface specific evidence and next step
 		// to the working agent as durable steering and persist the intervention so
 		// a later assessment examines progress since this opportunity.
-		s.appendTurn(schema.TurnSteering, llm.User(formatGoalStallIntervention(verdict)))
+		s.appendTurn(schema.TurnSteering, llm.User(formatGoalStallIntervention(prefetched.verdict)))
 		s.maybeAutoSave()
 		return goal.Render(snap.Objective), true
 	case goal.OutcomeBlocked:
@@ -538,12 +516,6 @@ func (s *Session) recordExternalGoalProgress() {
 	if changed {
 		s.maybeAutoSave()
 	}
-}
-
-func (s *Session) loopDetectionCountSnapshot() int {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.loopDetectionCount
 }
 
 // markGoalDependentsHeld records that the just-finished turn held its goal

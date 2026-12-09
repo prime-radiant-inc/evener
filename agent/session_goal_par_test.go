@@ -43,11 +43,17 @@ func TestGoalGateBlockIsPersisted(t *testing.T) {
 
 	store := sess.getOrCreateGoalStore()
 	store.Set("do the impossible", time.Now())
-	if _, ok := sess.armGoalContinuation(context.Background(), true, true, false); !ok {
+	if _, ok := sess.armGoalContinuation(true, true); !ok {
 		t.Fatal("first progressed continuation should keep the goal active")
 	}
 	for range goal.ProgressCheckNonMutatingTurns + 1 {
-		sess.armGoalContinuation(context.Background(), false, true, false)
+		sess.mu.Lock()
+		sess.contEval = continuationEvalState{active: true, progressed: false}
+		sess.mu.Unlock()
+		if err := sess.runPendingContinuationProgressEval(context.Background()); err != nil {
+			t.Fatalf("runPendingContinuationProgressEval: %v", err)
+		}
+		sess.armGoalContinuation(false, true)
 	}
 
 	meta, err := schema.LoadSessionMeta(stateDir, sess.ID())

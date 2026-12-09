@@ -173,12 +173,12 @@ func TestGoalHoldRunningDelegateSkipsFoldAndRearm(t *testing.T) {
 	sess.getOrCreateGoalStore().Set("wait for the triage fleet", time.Now())
 	// One progressed fold so the two-tier breaker is in its strict regime
 	// (NoProgressLimit, not NeverProgressedLimit).
-	if _, ok := sess.armGoalContinuation(context.Background(), true, true, false); !ok {
+	if _, ok := sess.armGoalContinuation(true, true); !ok {
 		t.Fatal("progressed continuation should keep the goal active")
 	}
 
 	for i := range goal.ProgressCheckNonMutatingTurns + 2 {
-		prompt, ok := sess.armGoalContinuation(context.Background(), false, true, false)
+		prompt, ok := sess.armGoalContinuation(false, true)
 		if ok || prompt != "" {
 			t.Fatalf("held gate %d = (%q, %v), want (\"\", false): waiting on a running delegate must not re-arm", i, prompt, ok)
 		}
@@ -204,7 +204,7 @@ func TestGoalHoldProgressedTurnFoldsNormally(t *testing.T) {
 	seedSessionRunningDelegate(t, sess, "dlg_hold")
 
 	sess.getOrCreateGoalStore().Set("interleave fix waves", time.Now())
-	prompt, ok := sess.armGoalContinuation(context.Background(), true, true, false)
+	prompt, ok := sess.armGoalContinuation(true, true)
 	if !ok || prompt == "" {
 		t.Fatal("progressed continuation with dependents must fold and re-arm normally")
 	}
@@ -226,10 +226,10 @@ func TestGoalHoldIdleDelegateDoesNotHold(t *testing.T) {
 	seedSessionIdleDelegate(t, sess, "dlg_idle")
 
 	sess.getOrCreateGoalStore().Set("no wake will come", time.Now())
-	if _, ok := sess.armGoalContinuation(context.Background(), true, true, false); !ok {
+	if _, ok := sess.armGoalContinuation(true, true); !ok {
 		t.Fatal("progressed continuation should keep the goal active")
 	}
-	if _, ok := sess.armGoalContinuation(context.Background(), false, true, false); !ok {
+	if _, ok := sess.armGoalContinuation(false, true); !ok {
 		t.Fatal("non-progressed continuation with only an idle delegate must fold and re-arm (no hold)")
 	}
 	snap := goalSnapshot(t, sess)
@@ -251,11 +251,11 @@ func TestGoalHoldRunningBackgroundJobHolds(t *testing.T) {
 	seedProgressWatch(t, sess, "job_hold")
 
 	sess.getOrCreateGoalStore().Set("wait for the build", time.Now())
-	if _, ok := sess.armGoalContinuation(context.Background(), true, true, false); !ok {
+	if _, ok := sess.armGoalContinuation(true, true); !ok {
 		t.Fatal("progressed continuation should keep the goal active")
 	}
 	for i := range goal.ProgressCheckNonMutatingTurns + 1 {
-		if prompt, ok := sess.armGoalContinuation(context.Background(), false, true, false); ok || prompt != "" {
+		if prompt, ok := sess.armGoalContinuation(false, true); ok || prompt != "" {
 			t.Fatalf("gate %d with a watched running job = (%q, %v), want held", i, prompt, ok)
 		}
 	}
@@ -323,10 +323,10 @@ func TestGoalHoldQuietDeliveredProgressWatchDoesNotHold(t *testing.T) {
 		t.Fatal("a delivered progress watch over a silent job with exhausted silence reminders reported a guaranteed wake")
 	}
 	sess.getOrCreateGoalStore().Set("wait for the build", time.Now())
-	if _, ok := sess.armGoalContinuation(context.Background(), true, true, false); !ok {
+	if _, ok := sess.armGoalContinuation(true, true); !ok {
 		t.Fatal("progressed continuation should keep the goal active")
 	}
-	if _, ok := sess.armGoalContinuation(context.Background(), false, true, false); !ok {
+	if _, ok := sess.armGoalContinuation(false, true); !ok {
 		t.Fatal("non-progressed continuation with only a quiet delivered watch must fold and re-arm (no hold)")
 	}
 	snap := goalSnapshot(t, sess)
@@ -352,11 +352,11 @@ func TestGoalHoldUndeliveredOutputStillHolds(t *testing.T) {
 		t.Fatal("a watch with output it has not delivered reported no guaranteed wake")
 	}
 	sess.getOrCreateGoalStore().Set("wait for the build", time.Now())
-	if _, ok := sess.armGoalContinuation(context.Background(), true, true, false); !ok {
+	if _, ok := sess.armGoalContinuation(true, true); !ok {
 		t.Fatal("progressed continuation should keep the goal active")
 	}
 	for i := range goal.ProgressCheckNonMutatingTurns + 1 {
-		if prompt, ok := sess.armGoalContinuation(context.Background(), false, true, false); ok || prompt != "" {
+		if prompt, ok := sess.armGoalContinuation(false, true); ok || prompt != "" {
 			t.Fatalf("gate %d with undelivered output = (%q, %v), want held", i, prompt, ok)
 		}
 	}
@@ -397,11 +397,11 @@ func TestGoalHoldUnwatchedBackgroundJobHolds(t *testing.T) {
 	seedRunningBackgroundJob(t, sess, "job_unwatched")
 
 	sess.getOrCreateGoalStore().Set("wait for the build", time.Now())
-	if _, ok := sess.armGoalContinuation(context.Background(), true, true, false); !ok {
+	if _, ok := sess.armGoalContinuation(true, true); !ok {
 		t.Fatal("progressed continuation should keep the goal active")
 	}
 	for i := range goal.ProgressCheckNonMutatingTurns + 1 {
-		if prompt, ok := sess.armGoalContinuation(context.Background(), false, true, false); ok || prompt != "" {
+		if prompt, ok := sess.armGoalContinuation(false, true); ok || prompt != "" {
 			t.Fatalf("gate %d with unwatched background shell = (%q, %v), want held", i, prompt, ok)
 		}
 	}
@@ -410,7 +410,7 @@ func TestGoalHoldUnwatchedBackgroundJobHolds(t *testing.T) {
 	}
 
 	exhaustSilenceReminders(t, sess, "job_unwatched")
-	if _, ok := sess.armGoalContinuation(context.Background(), false, true, false); !ok {
+	if _, ok := sess.armGoalContinuation(false, true); !ok {
 		t.Fatal("once automatic silence reminders are exhausted, an unwatched silent shell must fold and re-arm")
 	}
 	if snap := goalSnapshot(t, sess); snap.Iterations != 2 || snap.NoProgressStreak != 1 {
@@ -460,7 +460,7 @@ func TestGoalHoldNoNotifyFuncDoesNotHold(t *testing.T) {
 	seedSessionRunningDelegate(t, sess, "dlg_hold")
 
 	sess.getOrCreateGoalStore().Set("kick but no notify", time.Now())
-	if _, ok := sess.armGoalContinuation(context.Background(), false, true, false); !ok {
+	if _, ok := sess.armGoalContinuation(false, true); !ok {
 		t.Fatal("with notifyFunc unset the gate must not hold")
 	}
 	if snap := goalSnapshot(t, sess); snap.Iterations != 1 || snap.NoProgressStreak != 1 {
@@ -480,7 +480,7 @@ func TestGoalHoldNoKickFuncDoesNotHold(t *testing.T) {
 	seedSessionRunningDelegate(t, sess, "dlg_hold")
 
 	sess.getOrCreateGoalStore().Set("one-shot run", time.Now())
-	if _, ok := sess.armGoalContinuation(context.Background(), false, true, false); !ok {
+	if _, ok := sess.armGoalContinuation(false, true); !ok {
 		t.Fatal("with kickFunc unset the gate must not hold: the defer chain is the only driver")
 	}
 	if snap := goalSnapshot(t, sess); snap.Iterations != 1 || snap.NoProgressStreak != 1 {

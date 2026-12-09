@@ -678,9 +678,7 @@ func (s *Session) processInputKindWithProvenance(ctx context.Context, input stri
 		// been admitted yet, so it opens on the picked model with the switch
 		// marker between the two turns.
 		s.applyPendingModelSwitch()
-		loopBefore := s.loopDetectionCountSnapshot()
 		out, progressed, err := s.processOneInput(processCtx, next, nextImages, nextKind, nextProvenance)
-		loopDetected := s.loopDetectionCountSnapshot() > loopBefore
 		// The durable name of the turn that just ran, read before this turn's
 		// completion below releases it. An interrupt's marker is that turn's
 		// last record, written after this function returns, so it must name
@@ -1011,12 +1009,12 @@ func (s *Session) processInputKindWithProvenance(ctx context.Context, input stri
 		// terminal/stop decision the gate emits the terminal report and leaves
 		// haveDeferredCont false, so we fall through to EventSessionEnd (idle).
 		if !skipGoalGate {
-			// The gate's fold + progress evaluation + terminal-report side effects
-			// happen here; the rendered prompt it returns is discarded because the
-			// inline-run site below re-renders the current objective from the store
-			// (so a clear/retarget during the interleaved notification turn cannot
-			// run a stale continuation).
-			if _, ok := s.armGoalContinuation(processCtx, progressed, ranKind == EntryContinuation, loopDetected); ok {
+			// The gate's fold + prefetched progress assessment + terminal-report
+			// side effects happen here; the rendered prompt it returns is discarded
+			// because the inline-run site below re-renders the current objective
+			// from the store (so a clear/retarget during the interleaved
+			// notification turn cannot run a stale continuation).
+			if _, ok := s.armGoalContinuation(progressed, ranKind == EntryContinuation); ok {
 				haveDeferredCont = true
 			}
 		} else if canDriveGoal && s.holdGoalForQuietYield() {
@@ -2021,11 +2019,15 @@ func (s *Session) processOneInput(ctx context.Context, input string, images []Im
 			timings.LoopOverhead = timings.TotalRound - timings.SystemPrompt - timings.ContextMgmt - timings.HistoryExpand - timings.ToolDefs - timings.RequestBuild - timings.LLMCall
 			s.emit(timings)
 			if yieldToObserverCallback || sessionLifecycleFault(ctx, "yield_observer") != nil {
-				s.finishProcessingAtFailureBoundary(ctx)
+				if evalErr := s.finishContinuationAtFailureBoundary(ctx); evalErr != nil {
+					return "", progressed, evalErr
+				}
 				return "", progressed, nil
 			}
 			if kind != EntryNotification && s.peekNotifications() > 0 {
-				s.finishProcessingAtFailureBoundary(ctx)
+				if evalErr := s.finishContinuationAtFailureBoundary(ctx); evalErr != nil {
+					return "", progressed, evalErr
+				}
 				return "", progressed, nil
 			}
 			continue
@@ -2044,6 +2046,9 @@ func (s *Session) processOneInput(ctx context.Context, input string, images []Im
 		if len(calls) == 0 {
 			route := routeNoToolCalls(kind, s.hasAcceptedTerminalCommunicate())
 			if route == finishIdle {
+				if evalErr := s.runPendingContinuationProgressEval(ctx); evalErr != nil {
+					return "", progressed, evalErr
+				}
 				s.finishProcessingAtBoundary(ctx, SessionIdle)
 				return "", progressed, nil
 			}
@@ -2215,7 +2220,9 @@ func (s *Session) processOneInput(ctx context.Context, input string, images []Im
 			batchStop = s.hookStopText(firstLineClamp(batchStop, maxHookStopReasonRunes), "a tool hook stopped this round")
 			s.deliverHookUserMessage(batchStop)
 			s.appendSteeringTurn(batchStop, events.SteeringKindHookContext)
-			s.finishProcessingAtFailureBoundary(ctx)
+			if evalErr := s.finishContinuationAtFailureBoundary(ctx); evalErr != nil {
+				return "", progressed, evalErr
+			}
 			return "", progressed, nil
 		}
 		if s.communicated() {
@@ -2233,7 +2240,9 @@ func (s *Session) processOneInput(ctx context.Context, input string, images []Im
 			}
 		}
 		if yieldToObserverCallback || sessionLifecycleFault(ctx, "yield_observer") != nil {
-			s.finishProcessingAtFailureBoundary(ctx)
+			if evalErr := s.finishContinuationAtFailureBoundary(ctx); evalErr != nil {
+				return "", progressed, evalErr
+			}
 			return "", progressed, nil
 		}
 		// A managed job can finish while this tool batch is running. An ordinary
@@ -2242,10 +2251,9 @@ func (s *Session) processOneInput(ctx context.Context, input string, images []Im
 		// delivery already: it folds the arrival in at the start of its next
 		// round, once that round is certain to make a model request.
 		if kind != EntryNotification && s.peekNotifications() > 0 {
-			if evalErr := s.runPendingContinuationProgressEval(ctx); evalErr != nil {
+			if evalErr := s.finishContinuationAtFailureBoundary(ctx); evalErr != nil {
 				return "", progressed, evalErr
 			}
-			s.finishProcessingAtFailureBoundary(ctx)
 			return "", progressed, nil
 		}
 	}
@@ -2253,10 +2261,9 @@ func (s *Session) processOneInput(ctx context.Context, input string, images []Im
 	s.recordNotice(schema.NoticeInfo{Kind: schema.NoticeTurnLimit, TurnLimit: &schema.TurnLimitNotice{MaxToolRoundsPerInput: s.cfg.MaxToolRoundsPerInput}})
 	s.emit(events.TurnLimitData{MaxToolRoundsPerInput: s.cfg.MaxToolRoundsPerInput})
 	if goalControlsCap {
-		if evalErr := s.runPendingContinuationProgressEval(ctx); evalErr != nil {
+		if evalErr := s.finishContinuationAtFailureBoundary(ctx); evalErr != nil {
 			return "", progressed, evalErr
 		}
-		s.finishProcessingAtFailureBoundary(ctx)
 		return lastText, progressed, nil
 	}
 	s.finishProcessingAtFailureBoundary(ctx)

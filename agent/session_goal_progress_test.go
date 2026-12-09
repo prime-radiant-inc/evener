@@ -143,7 +143,7 @@ func TestGoalNoProgressBreakerIgnoresFailedAndUnknownMutations(t *testing.T) {
 				if progressed {
 					t.Fatalf("continuation turn %d credited progress for %s", i, tc.name)
 				}
-				_, continued = sess.armGoalContinuation(context.Background(), progressed, true, false)
+				_, continued = sess.armGoalContinuation(progressed, true)
 			}
 			snap, ok := store.Snapshot()
 			if !ok || snap.Status != goal.StatusBlocked {
@@ -185,7 +185,7 @@ func TestGoalProgressCreditsAnExecutedSuccessfulMutation(t *testing.T) {
 	if !progressed {
 		t.Fatal("an executed successful write_file did not count as goal progress")
 	}
-	if _, continued := sess.armGoalContinuation(context.Background(), progressed, true, false); !continued {
+	if _, continued := sess.armGoalContinuation(progressed, true); !continued {
 		t.Fatal("a progressing goal should continue")
 	}
 	if snap, _ := store.Snapshot(); snap.NoProgressStreak != 0 {
@@ -238,7 +238,7 @@ func TestGoalReadOnlyInvestigationSurvivesWhileStallBlocks(t *testing.T) {
 		if err != nil {
 			t.Fatalf("continuation turn %d: %v", i, err)
 		}
-		_, continued := sess.armGoalContinuation(context.Background(), progressed, true, false)
+		_, continued := sess.armGoalContinuation(progressed, true)
 		switch i {
 		case 3:
 			snap, _ := store.Snapshot()
@@ -314,7 +314,7 @@ func TestGoalNoProgressBreakerIgnoresShellLaunchFailures(t *testing.T) {
 		if progressed {
 			t.Fatalf("continuation turn %d credited a failed shell launch as progress", turn)
 		}
-		if _, continued := sess.armGoalContinuation(context.Background(), progressed, true, false); !continued {
+		if _, continued := sess.armGoalContinuation(progressed, true); !continued {
 			break
 		}
 		if turn > goal.ProgressCheckNonMutatingTurns+2 {
@@ -378,7 +378,7 @@ func TestGoalNoProgressBreakerIgnoresShellWaitFailures(t *testing.T) {
 		if progressed {
 			t.Fatalf("continuation turn %d credited a failed shell wait as progress", turn)
 		}
-		if _, continued := sess.armGoalContinuation(context.Background(), progressed, true, false); !continued {
+		if _, continued := sess.armGoalContinuation(progressed, true); !continued {
 			break
 		}
 		if turn > goal.ProgressCheckNonMutatingTurns+2 {
@@ -451,7 +451,7 @@ func TestGoalNoProgressBreakerIgnoresDelegateSendConstructionFailures(t *testing
 		if progressed {
 			t.Fatalf("continuation turn %d credited a failed delegate restore as progress", turn)
 		}
-		if _, continued := sess.armGoalContinuation(context.Background(), progressed, true, false); !continued {
+		if _, continued := sess.armGoalContinuation(progressed, true); !continued {
 			break
 		}
 		if turn > goal.ProgressCheckNonMutatingTurns+2 {

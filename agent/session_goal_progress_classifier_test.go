@@ -397,6 +397,72 @@ func TestBuildGoalProgressPromptStructureAndBounds(t *testing.T) {
 	if hookCut[0].Kind != schema.TurnAssistant {
 		t.Fatalf("tail cutoff landing on TurnHookCompleted started at %q, want TurnAssistant", hookCut[0].Kind)
 	}
+
+	// Verbose shell commands (>600 bytes) that exit nonzero have IsError=false
+	// (the shell tool itself ran) with structured status/exit_code in ToolState.
+	// The renderer must surface status and exit_code separately from the bounded
+	// output excerpt and distinguish command failure from a tool failure.
+	verboseShell := []schema.Turn{
+		{
+			Kind: schema.TurnAssistant,
+			Message: llm.Message{
+				Role: llm.RoleAssistant,
+				Content: []llm.ContentPart{{
+					Kind:     llm.ContentToolCall,
+					ToolCall: &llm.ToolCallData{ID: "sh1", Name: "shell", Arguments: json.RawMessage(`{"command":"go test ./..."}`)},
+				}},
+			},
+		},
+		{
+			Kind: schema.TurnToolResults,
+			Message: llm.Message{
+				Role: llm.RoleTool,
+				Content: []llm.ContentPart{{
+					Kind: llm.ContentToolResult,
+					ToolResult: &llm.ToolResultData{
+						ToolCallID: "sh1",
+						Name:       "shell",
+						Content:    strings.Repeat("verbose_log_line\n", 80) + "\n[exit 1]",
+						IsError:    false,
+						ToolState:  json.RawMessage(`{"type":"shell","status":"command_exited_nonzero","exit_code":1}`),
+					},
+				}},
+			},
+		},
+		{
+			Kind: schema.TurnAssistant,
+			Message: llm.Message{
+				Role: llm.RoleAssistant,
+				Content: []llm.ContentPart{{
+					Kind:     llm.ContentToolCall,
+					ToolCall: &llm.ToolCallData{ID: "sh2", Name: "shell", Arguments: json.RawMessage(`{"command":"bad"}`)},
+				}},
+			},
+		},
+		{
+			Kind: schema.TurnToolResults,
+			Message: llm.Message{
+				Role: llm.RoleTool,
+				Content: []llm.ContentPart{{
+					Kind: llm.ContentToolResult,
+					ToolResult: &llm.ToolResultData{
+						ToolCallID: "sh2",
+						Name:       "shell",
+						Content:    "launch failed",
+						IsError:    true,
+						ToolState:  json.RawMessage(`{"type":"shell","status":"failed"}`),
+					},
+				}},
+			},
+		},
+	}
+	renderedShell := renderGoalProgressHistory(verboseShell, goalProgressMaxTranscriptBytes)
+	if !strings.Contains(renderedShell, "[ok status=command_exited_nonzero exit_code=1]") {
+		t.Fatalf("verbose nonzero shell result lost structured status/exit_code, got:\n%s", renderedShell)
+	}
+	if !strings.Contains(renderedShell, "[error status=failed]") {
+		t.Fatalf("shell tool failure lost error distinction, got:\n%s", renderedShell)
+	}
 }
 
 func TestEvaluateGoalProgressWireContractAndLockFreedom(t *testing.T) {
@@ -755,7 +821,13 @@ func TestGoalProgressClassifier_WaitingAndConcurrentRetarget(t *testing.T) {
 		store.RecordContinuation(false, time.Now())
 		store.ApplyProgressAssessment(goal.ProgressVerdict{Status: goal.ProgressStalled, Evidence: "prior"}, time.Now())
 
-		prompt, ok := sess.armGoalContinuation(context.Background(), false, true, false)
+		sess.mu.Lock()
+		sess.contEval = continuationEvalState{active: true, progressed: false}
+		sess.mu.Unlock()
+		if err := sess.runPendingContinuationProgressEval(context.Background()); err != nil {
+			t.Fatalf("runPendingContinuationProgressEval: %v", err)
+		}
+		prompt, ok := sess.armGoalContinuation(false, true)
 		if !ok || !strings.Contains(prompt, "brand new objective") {
 			t.Fatalf("armGoalContinuation after concurrent retarget = (%q, %v), want active continuation for new objective", prompt, ok)
 		}
@@ -763,10 +835,58 @@ func TestGoalProgressClassifier_WaitingAndConcurrentRetarget(t *testing.T) {
 			t.Fatalf("goal after concurrent retarget = %+v, want active brand new objective", snap)
 		}
 	})
+
+	t.Run("drain gate does not call classifier when no prefetched verdict exists", func(t *testing.T) {
+		t.Parallel()
+		evalCalls := 0
+		evalSteps := []func(llm.Request) llm.Response{
+			func(llm.Request) llm.Response {
+				evalCalls++
+				return goalEvalResponse(goal.ProgressStalled, "should not be called from drain gate", "", "oob")
+			},
+		}
+		sess, _ := newGoalClassifierSession(t, nil, evalSteps)
+		store := sess.getOrCreateGoalStore()
+		store.Set("stay non-blocking at gate", time.Now())
+		for range goal.ProgressCheckNonMutatingTurns {
+			store.RecordContinuation(false, time.Now())
+		}
+		if _, ok := sess.armGoalContinuation(false, true); !ok {
+			t.Fatal("drain gate without prefetched verdict must keep goal active and leave check due")
+		}
+		if evalCalls != 0 {
+			t.Fatalf("drain gate invoked classifier %d times out of band, want 0", evalCalls)
+		}
+		if !store.ShouldEvaluateProgress(false) {
+			t.Fatal("skipped drain gate must leave evaluation due for the next interruptible continuation")
+		}
+	})
 }
 
 func TestGoalProgressClassifier_IntraTurnLoopDetectionTriggersImmediately(t *testing.T) {
 	t.Parallel()
+	workDir := t.TempDir()
+	target := filepath.Join(workDir, "loop_target.txt")
+	if err := os.WriteFile(target, []byte("same contents"), 0o644); err != nil {
+		t.Fatalf("write fixture: %v", err)
+	}
+
+	// Repeat the exact same read_file call 4 times inside ONE continuation turn
+	// with LoopDetectionWindow=4 so real runtime loop detection bumps
+	// loopDetectionCount and triggers evaluation on Turn 1 (before the 3-turn
+	// non-mutating or 8-turn periodic thresholds).
+	mainSteps := []func(llm.Request) llm.Response{
+		func(llm.Request) llm.Response { return agenttest.ToolCallResponse(goalReadFileCall("r1", target)) },
+		func(llm.Request) llm.Response { return agenttest.ToolCallResponse(goalReadFileCall("r2", target)) },
+		func(llm.Request) llm.Response { return agenttest.ToolCallResponse(goalReadFileCall("r3", target)) },
+		func(llm.Request) llm.Response { return agenttest.ToolCallResponse(goalReadFileCall("r4", target)) },
+		func(llm.Request) llm.Response {
+			return agenttest.ToolCallResponse(communicateCall("c1", "finished turn 1"))
+		},
+		// Turn 2: complete the goal so the loop ends cleanly after verifying Turn 1.
+		func(llm.Request) llm.Response { return agenttest.ToolCallResponse(updateGoalCall("ug1", "complete")) },
+		func(llm.Request) llm.Response { return agenttest.ToolCallResponse(communicateCall("c2", "done")) },
+	}
 	evalSteps := []func(llm.Request) llm.Response{
 		func(req llm.Request) llm.Response {
 			if !strings.Contains(req.Messages[1].Text(), "loop_detected_this_turn: true") {
@@ -774,20 +894,28 @@ func TestGoalProgressClassifier_IntraTurnLoopDetectionTriggersImmediately(t *tes
 			}
 			return goalEvalResponse(goal.ProgressStalled, "loop detected in tool batch", "change tool arguments", "tool_loop")
 		},
+		func(llm.Request) llm.Response {
+			return goalEvalResponse(goal.ProgressProgressing, "pivoted", "", "")
+		},
 	}
-	sess, evalAdapter := newGoalClassifierSession(t, nil, evalSteps)
+	enableLoop := true
+	sess, evalAdapter := newGoalClassifierSession(t, mainSteps, evalSteps, withDir(workDir), withConfig(SessionConfig{
+		EnableLoopDetection: &enableLoop,
+		LoopDetectionWindow: 4,
+	}))
 	sess.getOrCreateGoalStore().Set("stop looping", time.Now())
 
-	// Even on turn 1 with progressed=true, loopDetected=true triggers evaluation immediately.
-	if _, ok := sess.armGoalContinuation(context.Background(), true, true, true); !ok {
-		t.Fatal("first stall intervention must keep goal active")
+	if _, err := sess.ProcessInputKind(tripwireCtx(t), "continue", nil, EntryContinuation); err != nil {
+		t.Fatalf("ProcessInputKind: %v", err)
 	}
-	if got := len(evalAdapter.Requests()); got != 1 {
-		t.Fatalf("classifier calls on loopDetected=true = %d, want 1", got)
+	if got := len(evalAdapter.Requests()); got < 1 {
+		t.Fatalf("classifier calls after real intra-turn loop = %d, want >= 1 on turn 1", got)
 	}
-	eval, ok := sess.getOrCreateGoalStore().EvaluationSnapshot()
-	if !ok || eval.StallIntervention == nil || eval.StallIntervention.ImpedimentKey != "tool_loop" {
-		t.Fatalf("expected recorded StallIntervention after loop-triggered stall, got %+v ok=%v", eval, ok)
+	if !strings.Contains(evalAdapter.Requests()[0].Messages[1].Text(), "goal_iterations: 1") {
+		t.Fatalf("expected classifier to fire on iteration 1, got:\n%s", evalAdapter.Requests()[0].Messages[1].Text())
+	}
+	if snap := goalSnapshot(t, sess); snap.Status != goal.StatusComplete {
+		t.Fatalf("goal status = %q, want complete", snap.Status)
 	}
 }
 
@@ -927,6 +1055,80 @@ func TestGoalProgressClassifier_InterruptibleAndRespectsQueuedFollowUp(t *testin
 		}
 		if !turn4SawFollowUp {
 			t.Fatal("queued user follow-up arriving during classifier call was overtaken by another autonomous turn")
+		}
+	})
+
+	t.Run("observer handoff yield evaluates while interruptible and drain gate never calls classifier", func(t *testing.T) {
+		t.Parallel()
+		workDir := t.TempDir()
+		target := filepath.Join(workDir, "obs.txt")
+		if err := os.WriteFile(target, []byte("obs"), 0o644); err != nil {
+			t.Fatalf("write fixture: %v", err)
+		}
+		evalStarted := make(chan struct{})
+		evalAdapter := &blockingEvalAdapter{
+			name: "goal-eval",
+			onComplete: func(ctx context.Context, _ llm.Request) (llm.Response, error) {
+				close(evalStarted)
+				<-ctx.Done()
+				return llm.Response{}, ctx.Err()
+			},
+		}
+		mainSteps := []func(llm.Request) llm.Response{
+			func(llm.Request) llm.Response { return agenttest.ToolCallResponse(goalReadFileCall("r1", target)) },
+		}
+		client := llm.NewClient()
+		client.Register(newFakeAdapter("openai", mainSteps...))
+		client.Register(evalAdapter)
+		profile := WithCheapModel(NewOpenAIProfile("gpt-5.2"), "goal-eval/model")
+		sess := newSession(t, withClient(client), withProfile(profile), withDir(workDir), withStateDir(t.TempDir()))
+		if err := sess.ensureClientMutationStore(); err != nil {
+			t.Fatalf("ensureClientMutationStore: %v", err)
+		}
+		store := sess.getOrCreateGoalStore()
+		store.Set("observer handoff goal", time.Now())
+		// Pre-load 2 non-mutating turns so the next continuation (turn 3, exiting
+		// via observer handoff) triggers progress evaluation.
+		store.RecordContinuation(false, time.Now())
+		store.RecordContinuation(false, time.Now())
+
+		rootCtx := context.Background()
+		turnCtx, cancelTurn := context.WithCancel(rootCtx)
+		defer cancelTurn()
+		faultCtx := context.WithValue(
+			WithQueuedInputDrainOnInterrupt(turnCtx, rootCtx),
+			sessionLifecycleFaultsKey{},
+			map[string]error{"yield_observer": errors.New("observer yield")},
+		)
+
+		done := make(chan error, 1)
+		go func() {
+			_, err := sess.ProcessInputKind(faultCtx, "continue", nil, EntryContinuation)
+			done <- err
+		}()
+
+		trip := tripwireCtx(t).Done()
+		select {
+		case <-evalStarted:
+		case <-trip:
+			t.Fatal("classifier call never started on observer handoff exit")
+		}
+
+		if _, err := sess.InterruptClientMutation(context.Background(), appwire.TurnInterruptParams{
+			ClientMutationID: "stop-during-observer-eval",
+		}, func() {
+			cancelTurn()
+		}); err != nil {
+			t.Fatalf("InterruptClientMutation during observer-handoff classifier call failed: %v", err)
+		}
+
+		select {
+		case runErr := <-done:
+			if !errors.Is(runErr, context.Canceled) {
+				t.Fatalf("ProcessInputKind err = %v, want context.Canceled", runErr)
+			}
+		case <-trip:
+			t.Fatal("ProcessInputKind did not stop promptly when canceled during observer-handoff classifier call")
 		}
 	})
 }
