@@ -26,14 +26,14 @@ const (
 
 // newStateHome creates a shared stateHome temp dir for all buckets in a test.
 // Returns the stateHome path.
-func newStateHome(t *testing.T) string {
+func newStateHome(t testing.TB) string {
 	t.Helper()
 	return realTempDirForTest(t)
 }
 
 // newBucketUnder creates a new project state dir under the given stateHome.
 // Returns the bucket state dir (i.e. <stateHome>/evener/projects/<projectID>).
-func newBucketUnder(t *testing.T, stateHome string) string {
+func newBucketUnder(t testing.TB, stateHome string) string {
 	t.Helper()
 	// Use a unique name based on a random temp dir suffix to avoid collisions.
 	tmp := t.TempDir()
@@ -46,7 +46,7 @@ func newBucketUnder(t *testing.T, stateHome string) string {
 }
 
 // newBucket creates a fresh stateHome and one bucket under it.
-func newBucket(t *testing.T) string {
+func newBucket(t testing.TB) string {
 	t.Helper()
 	return newBucketUnder(t, newStateHome(t))
 }
