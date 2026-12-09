@@ -183,19 +183,6 @@ func (s *nestedCallScheduler) dispatchLocked() {
 	}
 }
 
-// acquireCodeEnvReadBarrier acquires the shared environment barrier used by
-// nested agents.* environment selection so child launches wait while a
-// manage_worktree call swaps s.env.
-func (s *Session) acquireCodeEnvReadBarrier(ctx context.Context) (func(), error) {
-	return s.codeEnvBarrier.Admit(ctx, true)
-}
-
-// acquireCodeEnvWriteBarrier acquires the exclusive environment barrier held
-// across nested manage_worktree execution.
-func (s *Session) acquireCodeEnvWriteBarrier(ctx context.Context) (func(), error) {
-	return s.codeEnvBarrier.Admit(ctx, false)
-}
-
 // NestedToolRequest describes one nested tools.* invocation originating from a
 // run_code cell.
 type NestedToolRequest struct {
@@ -237,7 +224,6 @@ type nestedToolOutcome struct {
 	ErrorMessage    string
 	StructuredValue any
 	BreakerHint     string
-	PrivateEvidence bool
 	ArtifactRef     string
 	SettledJob      *NestedSettledJob
 	LaunchedHandle  string
@@ -414,9 +400,6 @@ func (s *Session) execNestedTool(cellCtx, outerTurnCtx context.Context, outerCal
 		if tErr != nil {
 			return failOutcome(codeErrValidation, tErr.Error(), tool.ExecResult{Err: tErr})
 		}
-		if hasNestedShellTimeout && req.ExtendTimeout != nil {
-			req.ExtendTimeout(time.Duration(nestedShellTimeoutMS)*time.Millisecond + 10*time.Second)
-		}
 	}
 
 	// Arrival-ordered FIFO scheduling across nested calls within the cell.
@@ -430,16 +413,6 @@ func (s *Session) execNestedTool(cellCtx, outerTurnCtx context.Context, outerCal
 			return failOutcome(codeErrCanceled, err.Error(), tool.ExecResult{Err: err})
 		}
 		defer releaseSched()
-	}
-
-	// manage_worktree swaps s.env via swapEnvAndRefresh; hold the exclusive
-	// session env barrier so concurrent agents.* launches wait until it settles.
-	if canonical == "manage_worktree" {
-		releaseBarrier, err := s.acquireCodeEnvWriteBarrier(cellCtx)
-		if err != nil {
-			return failOutcome(codeErrCanceled, err.Error(), tool.ExecResult{Err: err})
-		}
-		defer releaseBarrier()
 	}
 
 	// Re-check fences after waiting in the scheduler.
@@ -490,6 +463,13 @@ func (s *Session) execNestedTool(cellCtx, outerTurnCtx context.Context, outerCal
 	}
 	if err := cellCtx.Err(); err != nil {
 		return failOutcome(codeErrCanceled, err.Error(), tool.ExecResult{Err: err})
+	}
+
+	// Extend the default cell timeout right before dispatching an admitted
+	// shell command (after FIFO scheduler wait and PreToolUse hooks) so queued
+	// commands do not starve later serial shells out of their individual deadline.
+	if hasNestedShellTimeout && req.ExtendTimeout != nil {
+		req.ExtendTimeout(time.Duration(nestedShellTimeoutMS)*time.Millisecond + 10*time.Second)
 	}
 
 	s.emitCodeCallActivity(events.CodeCallActivityData{
@@ -565,7 +545,6 @@ func (s *Session) execNestedTool(cellCtx, outerTurnCtx context.Context, outerCal
 		ErrorMessage:    nestedErrorMessage(res),
 		StructuredValue: res.StructuredValue,
 		BreakerHint:     res.BreakerHint,
-		PrivateEvidence: res.PrivateEvidence,
 		ArtifactRef:     artifactRef,
 		SettledJob:      settledJob,
 		LaunchedHandle:  launchedHandle,
@@ -811,6 +790,22 @@ func ParseCodeSettledJobsFooter(output string) []NestedSettledJob {
 		return nil
 	}
 	return normalizeSettledJobs(payload.Jobs)
+}
+
+// outputSurfacedSettledJob reports whether the cell's model-facing output body
+// (excluding the trailing workspace manifest) actually surfaced both the job ID
+// and its terminal status, rather than keeping the polled status internal.
+func outputSurfacedSettledJob(output, workspaceManifest, jobID, status string) bool {
+	body := output
+	if workspaceManifest != "" {
+		body = strings.TrimSuffix(body, workspaceManifest)
+	}
+	jobID = strings.TrimSpace(jobID)
+	status = strings.TrimSpace(status)
+	if jobID == "" || status == "" {
+		return false
+	}
+	return strings.Contains(body, jobID) && strings.Contains(body, status)
 }
 
 // attachCodeSettledJobs records host-trusted settled terminal jobs onto an

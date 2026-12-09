@@ -209,7 +209,7 @@ func (s *Session) execRunCode(outerTurnCtx context.Context, args map[string]any)
 		Clock:           s.sclock(),
 	})
 
-	if cellRes.PrivateTainted || cellRes.DiscardWorker {
+	if cellRes.DiscardWorker {
 		lease.Discard()
 	} else {
 		lease.Release()
@@ -239,12 +239,16 @@ func (s *Session) execRunCode(outerTurnCtx context.Context, args map[string]any)
 			SourcePath: cellRes.ForwardedMedia.SourcePath,
 		})
 	}
-	if len(cellRes.SettledJobs) > 0 {
-		jobs := make([]NestedSettledJob, len(cellRes.SettledJobs))
-		for i, j := range cellRes.SettledJobs {
-			jobs[i] = NestedSettledJob{JobID: j.JobID, Status: j.Status}
+	if cellRes.OK && len(cellRes.SettledJobs) > 0 {
+		var surfaced []NestedSettledJob
+		for _, j := range cellRes.SettledJobs {
+			if outputSurfacedSettledJob(cellRes.Output, cellRes.WorkspaceManifest, j.JobID, j.Status) {
+				surfaced = append(surfaced, NestedSettledJob{JobID: j.JobID, Status: j.Status})
+			}
 		}
-		attachCodeSettledJobs(&outerRes, jobs)
+		if len(surfaced) > 0 {
+			attachCodeSettledJobs(&outerRes, surfaced)
+		}
 	}
 	return outerRes, nil
 }
@@ -372,7 +376,6 @@ func (h *sessionCodeBridgeHost) ExecTool(ctx context.Context, req codemode.Bridg
 		StructuredError: out.StructuredValue,
 		ArtifactRef:     out.ArtifactRef,
 		BreakerHint:     out.BreakerHint,
-		PrivateEvidence: out.PrivateEvidence,
 		LaunchedHandle:  out.LaunchedHandle,
 		HookStopped:     out.HookStopped,
 		HookStopReason:  out.HookStopReason,
@@ -808,18 +811,19 @@ func searchArtifactLines(r io.Reader, re *regexp.Regexp, limit, contextLines int
 			lineNum++
 			lineStart := byteOffset
 			byteOffset += int64(len(raw))
-			text := strings.TrimSuffix(strings.TrimSuffix(raw, "\n"), "\r")
-			if len(text) > maxArtifactLineBytes {
-				text = runetrim.Cut(text, maxArtifactLineBytes)
+			fullText := strings.TrimSuffix(strings.TrimSuffix(raw, "\n"), "\r")
+			contextText := fullText
+			if len(contextText) > maxArtifactLineBytes {
+				contextText = runetrim.Cut(contextText, maxArtifactLineBytes)
 			}
 
 			// Feed trailing context for recent matches within the encoded frame budget.
 			nextPending := pending[:0]
 			if len(pending) > 0 {
-				afterDelta := jsonEncodedBytes(text) + 12
+				afterDelta := jsonEncodedBytes(contextText) + 12
 				for _, p := range pending {
 					if usedBytes+afterDelta <= maxArtifactSearchEncodedBytes {
-						matches[p.idx].After = append(matches[p.idx].After, text)
+						matches[p.idx].After = append(matches[p.idx].After, contextText)
 						usedBytes += afterDelta
 						p.remaining--
 						if p.remaining > 0 {
@@ -836,47 +840,61 @@ func searchArtifactLines(r io.Reader, re *regexp.Regexp, limit, contextLines int
 			if truncated && len(pending) == 0 {
 				break
 			}
-			if !truncated && re.MatchString(text) {
-				if len(matches) >= limit || budgetFull {
-					truncated = true
-					if len(pending) == 0 {
-						break
-					}
-				} else {
-					m := artifactSearchMatch{
-						Line:       lineNum,
-						ByteOffset: lineStart,
-						Text:       text,
-					}
-					if contextLines > 0 && len(beforeRing) > 0 {
-						m.Before = append([]string(nil), beforeRing...)
-					}
-					mBytes := jsonEncodedBytes(m) + 1
-					if len(matches) == 0 && usedBytes+mBytes > maxArtifactSearchEncodedBytes {
+			if !truncated {
+				if loc := re.FindStringIndex(fullText); loc != nil {
+					if len(matches) >= limit || budgetFull {
 						truncated = true
-						for len(m.Before) > 0 && usedBytes+mBytes > maxArtifactSearchEncodedBytes {
-							m.Before = m.Before[1:]
-							mBytes = jsonEncodedBytes(m) + 1
-						}
-						if len(m.Before) == 0 {
-							m.Before = nil
-						}
-						for len(m.Text) > 0 && usedBytes+mBytes > maxArtifactSearchEncodedBytes {
-							m.Text = runetrim.Cut(m.Text, len(m.Text)/2)
-							mBytes = jsonEncodedBytes(m) + 1
-						}
-					}
-					if usedBytes+mBytes > maxArtifactSearchEncodedBytes {
-						truncated = true
-						budgetFull = true
 						if len(pending) == 0 {
 							break
 						}
 					} else {
-						matches = append(matches, m)
-						usedBytes += mBytes
-						if contextLines > 0 && !budgetFull {
-							pending = append(pending, pendingAfter{idx: len(matches) - 1, remaining: contextLines})
+						matchText := fullText
+						if len(matchText) > maxArtifactLineBytes {
+							start := 0
+							if loc[1] > maxArtifactLineBytes {
+								start = max(loc[0]-256, 0)
+							}
+							win := fullText[start:]
+							if start > 0 {
+								win = runetrim.TrimLeadingPartialString(win)
+							}
+							matchText = runetrim.Cut(win, maxArtifactLineBytes)
+						}
+						m := artifactSearchMatch{
+							Line:       lineNum,
+							ByteOffset: lineStart,
+							Text:       matchText,
+						}
+						if contextLines > 0 && len(beforeRing) > 0 {
+							m.Before = append([]string(nil), beforeRing...)
+						}
+						mBytes := jsonEncodedBytes(m) + 1
+						if len(matches) == 0 && usedBytes+mBytes > maxArtifactSearchEncodedBytes {
+							truncated = true
+							for len(m.Before) > 0 && usedBytes+mBytes > maxArtifactSearchEncodedBytes {
+								m.Before = m.Before[1:]
+								mBytes = jsonEncodedBytes(m) + 1
+							}
+							if len(m.Before) == 0 {
+								m.Before = nil
+							}
+							for len(m.Text) > 0 && usedBytes+mBytes > maxArtifactSearchEncodedBytes {
+								m.Text = runetrim.Cut(m.Text, len(m.Text)/2)
+								mBytes = jsonEncodedBytes(m) + 1
+							}
+						}
+						if usedBytes+mBytes > maxArtifactSearchEncodedBytes {
+							truncated = true
+							budgetFull = true
+							if len(pending) == 0 {
+								break
+							}
+						} else {
+							matches = append(matches, m)
+							usedBytes += mBytes
+							if contextLines > 0 && !budgetFull {
+								pending = append(pending, pendingAfter{idx: len(matches) - 1, remaining: contextLines})
+							}
 						}
 					}
 				}
@@ -885,9 +903,9 @@ func searchArtifactLines(r io.Reader, re *regexp.Regexp, limit, contextLines int
 			if contextLines > 0 {
 				if len(beforeRing) >= contextLines {
 					copy(beforeRing, beforeRing[1:])
-					beforeRing[len(beforeRing)-1] = text
+					beforeRing[len(beforeRing)-1] = contextText
 				} else {
-					beforeRing = append(beforeRing, text)
+					beforeRing = append(beforeRing, contextText)
 				}
 			}
 		}

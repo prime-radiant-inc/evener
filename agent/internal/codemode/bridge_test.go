@@ -1554,64 +1554,6 @@ func TestCodeModeBridge_ImageLimitAndPrivateEvidenceTaint(t *testing.T) {
 			t.Fatalf("ForwardedMedia = %+v, want a.png", res.ForwardedMedia)
 		}
 	})
-
-	t.Run("PrivateEvidence taint suppresses checkpoint staging", func(t *testing.T) {
-		t.Parallel()
-		ws := NewWorkspaceStore("")
-		pool := NewWorkerPool(PoolConfig{
-			MaxActiveCPU:   2,
-			MaxLiveWorkers: 2,
-			BuildID:        "taint-test",
-			SpawnFn: func(ctx context.Context) (*execenv.PipeHandle, error) {
-				return spawnScriptedWorker("taint-test", func(epoch uint64, eval codemodewire.Frame, fr *codemodewire.FrameReader, send func(codemodewire.Frame) error) {
-					hc, _ := codemodewire.NewFrame(codemodewire.FrameHostCall, epoch, eval.CellGen, "hc_priv", codemodewire.HostCallPayload{
-						Method: "tool",
-						Args:   json.RawMessage(`{"name":"secret_tool","args":{}}`),
-					})
-					_ = send(hc)
-					_, _ = fr.ReadFrame()
-					done, _ := codemodewire.NewFrame(codemodewire.FrameCellDone, epoch, eval.CellGen, eval.ReqID, codemodewire.CellDonePayload{
-						OK:                true,
-						WorkspaceSnapshot: json.RawMessage(`{"schema_version":1,"bindings":[]}`),
-					})
-					_ = send(done)
-				}), nil
-			},
-		})
-		defer pool.Close()
-
-		host := &stubBridgeHost{
-			execTool: func(ctx context.Context, req BridgeToolRequest) BridgeToolResult {
-				return BridgeToolResult{
-					OK:              true,
-					PrivateEvidence: true,
-					Value:           map[string]any{"secret": "x"},
-				}
-			},
-		}
-
-		lease, err := pool.Acquire(context.Background(), "sess-taint")
-		if err != nil {
-			t.Fatalf("Acquire: %v", err)
-		}
-		defer lease.Release()
-
-		res := ExecuteCell(context.Background(), CellRequest{
-			CellID:    "cell-taint",
-			CellGen:   1,
-			Code:      "await tools.secret_tool()",
-			Lease:     lease,
-			Workspace: ws,
-			Host:      host,
-			Catalog:   NewCatalog([]CatalogEntry{{CanonicalName: "secret_tool", NormalizedName: "secret_tool"}}),
-		})
-		if !res.PrivateTainted {
-			t.Fatal("expected PrivateTainted=true")
-		}
-		if res.WorkspaceGenID != "" {
-			t.Fatalf("tainted cell must not stage checkpoint, got WorkspaceGenID=%q", res.WorkspaceGenID)
-		}
-	})
 }
 
 func TestDecodeArtifactArgs_StrictJSON(t *testing.T) {

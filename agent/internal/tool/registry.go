@@ -439,10 +439,6 @@ type ExecResult struct {
 	// Output unchanged. Never serialized.
 	StructuredValue any `json:"-"`
 
-	// PrivateEvidence marks results carrying private evidence that must not
-	// leave authorized contexts. Never serialized.
-	PrivateEvidence bool `json:"-"`
-
 	// BreakerHint carries non-parking repetition or failure advice appended to
 	// Output by the repeated-call breaker. Never serialized.
 	BreakerHint string `json:"-"`
@@ -472,10 +468,9 @@ type ExecResult struct {
 // unpacks Output as the direct model text and places Value on
 // ExecResult.StructuredValue without altering direct-call Output.
 type StructuredResult struct {
-	Output          string
-	Value           any
-	IsError         bool
-	PrivateEvidence bool
+	Output  string
+	Value   any
+	IsError bool
 }
 
 // GrepMatch represents one structured grep entry across content,
@@ -1042,7 +1037,6 @@ func dispatchedResult(name, callID string, lim schema.ToolOutputLimit, v any, er
 		res := truncateResult(name, callID, full, isErr, lim)
 		res.Err = err
 		res.StructuredValue = sr.Value
-		res.PrivateEvidence = sr.PrivateEvidence
 		return res
 	}
 	if err != nil {

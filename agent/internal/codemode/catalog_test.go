@@ -34,8 +34,7 @@ func TestCatalog_SearchAndDescribeDTS(t *testing.T) {
 			NormalizedName: "mcp__github__list_pull_requests",
 			Namespace:      "github",
 			Summary:        "List GitHub pull requests for a repository.",
-			ReadOnly:       false,
-			ReadOnlyHint:   true,
+			ReadOnly:       true,
 			Parameters: map[string]any{
 				"type":     "object",
 				"required": []any{"owner", "repo"},
@@ -70,14 +69,14 @@ func TestCatalog_SearchAndDescribeDTS(t *testing.T) {
 
 	cat := NewCatalog(entries)
 
-	t.Run("list returns sorted entries and uses MCP ReadOnlyHint as discovery hint", func(t *testing.T) {
+	t.Run("list returns sorted entries with ReadOnly derived from registered tool", func(t *testing.T) {
 		t.Parallel()
 		items := cat.List()
 		if len(items) != 3 {
 			t.Fatalf("List() len = %d, want 3", len(items))
 		}
 		if items[0].Name != "mcp__github__list_pull_requests" || !items[0].ReadOnly {
-			t.Fatalf("items[0] = %+v, want github tool with readOnly discovery hint", items[0])
+			t.Fatalf("items[0] = %+v, want github tool with readOnly=true", items[0])
 		}
 		if items[1].Name != "mcp__slack__post_message" || items[1].ReadOnly {
 			t.Fatalf("items[1] = %+v, want slack tool with readOnly=false", items[1])

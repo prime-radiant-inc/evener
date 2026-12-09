@@ -31,17 +31,13 @@ var ErrToolNotFound = errors.New("codemode: tool not found in catalog")
 // CatalogEntry describes one code-callable tool registered in the live session
 // registry.
 type CatalogEntry struct {
-	CanonicalName  string `json:"canonical_name,omitempty"`
-	WireName       string `json:"wire_name,omitempty"`
-	NormalizedName string `json:"name"`
-	Namespace      string `json:"namespace,omitempty"`
-	Summary        string `json:"summary"`
-	ReadOnly       bool   `json:"readOnly"` //nolint:tagliatelle // JS tools.list() API contract is camelCase
-	// ReadOnlyHint carries an MCP server's Annotations.ReadOnlyHint as a
-	// discovery/ranking hint only; scheduling barriers strictly consult
-	// RegisteredTool.ReadOnly.
-	ReadOnlyHint bool           `json:"-"`
-	Parameters   map[string]any `json:"-"`
+	CanonicalName  string         `json:"canonical_name,omitempty"`
+	WireName       string         `json:"wire_name,omitempty"`
+	NormalizedName string         `json:"name"`
+	Namespace      string         `json:"namespace,omitempty"`
+	Summary        string         `json:"summary"`
+	ReadOnly       bool           `json:"readOnly"` //nolint:tagliatelle // JS tools.list() API contract is camelCase
+	Parameters     map[string]any `json:"-"`
 }
 
 // CatalogListItem is the compact projection returned by tools.list() and
@@ -200,7 +196,7 @@ func (c *Catalog) List() []CatalogListItem {
 		out[i] = CatalogListItem{
 			Name:     item.entry.NormalizedName,
 			Summary:  item.compactSummary,
-			ReadOnly: item.entry.ReadOnly || item.entry.ReadOnlyHint,
+			ReadOnly: item.entry.ReadOnly,
 		}
 	}
 	return out
@@ -240,7 +236,7 @@ func (c *Catalog) Search(query string, limit int, namespace string) []CatalogLis
 			out = append(out, CatalogListItem{
 				Name:     item.entry.NormalizedName,
 				Summary:  item.compactSummary,
-				ReadOnly: item.entry.ReadOnly || item.entry.ReadOnlyHint,
+				ReadOnly: item.entry.ReadOnly,
 			})
 			if len(out) >= limit {
 				break
@@ -308,7 +304,7 @@ func (c *Catalog) Search(query string, limit int, namespace string) []CatalogLis
 		out[i] = CatalogListItem{
 			Name:     r.item.entry.NormalizedName,
 			Summary:  r.item.compactSummary,
-			ReadOnly: r.item.entry.ReadOnly || r.item.entry.ReadOnlyHint,
+			ReadOnly: r.item.entry.ReadOnly,
 			Score:    math.Round(r.score*10000) / 10000,
 		}
 	}

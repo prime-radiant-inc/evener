@@ -238,10 +238,13 @@ func TestWorker_BootstrapToolResultGettersAndConcurrencyQueue(t *testing.T) {
 		h.send(codemodewire.FrameEvalCell, 1, "cell-getters", codemodewire.EvalCellPayload{
 			Code: `
 const sh = await tools.shell({ command: "echo hi", intent: "test" });
+const ec = await tools.exec_command({ command: "echo hi2", intent: "test" });
 const rf = await tools.read_file({ file_path: "a.txt", intent: "test" });
 return {
   shSame: sh.text === sh.stdout,
   shHasEnumText: Object.keys(sh).includes("text"),
+  ecSame: ec.text === ec.output,
+  ecHasEnumText: Object.keys(ec).includes("text"),
   rfRaw: rf.raw,
   rfHasEnumRaw: Object.keys(rf).includes("raw"),
 };
@@ -264,6 +267,8 @@ return {
 				switch args.Name {
 				case "shell":
 					raw = json.RawMessage(`{"stdout":"hi\n","exit_code":0}`)
+				case "exec_command":
+					raw = json.RawMessage(`{"output":"hi2\n","exit_code":0}`)
 				case "read_file":
 					raw = json.RawMessage(`{"content":"1\talpha\n2:\tbeta\n3\tgamma"}`)
 				}
@@ -286,6 +291,8 @@ return {
 		var out struct {
 			ShSame        bool   `json:"shSame"`
 			ShHasEnumText bool   `json:"shHasEnumText"`
+			EcSame        bool   `json:"ecSame"`
+			EcHasEnumText bool   `json:"ecHasEnumText"`
 			RfRaw         string `json:"rfRaw"`
 			RfHasEnumRaw  bool   `json:"rfHasEnumRaw"`
 		}
@@ -294,6 +301,9 @@ return {
 		}
 		if !out.ShSame || out.ShHasEnumText {
 			t.Fatalf("shell getter mismatch: %+v, want ShSame=true ShHasEnumText=false", out)
+		}
+		if !out.EcSame || out.EcHasEnumText {
+			t.Fatalf("exec_command getter mismatch: %+v, want EcSame=true EcHasEnumText=false", out)
 		}
 		if out.RfRaw != "alpha\n\tbeta\ngamma" || out.RfHasEnumRaw {
 			t.Fatalf("read_file raw getter mismatch: %+v, want RfRaw=%q RfHasEnumRaw=false", out, "alpha\n\tbeta\ngamma")
@@ -362,6 +372,40 @@ return { count: results.length, last: results[39].raw };
 		}
 		if maxInFlight > 16 {
 			t.Fatalf("maxInFlight = %d, want <= 16 (client-side concurrency queue)", maxInFlight)
+		}
+	})
+
+	t.Run("chunks rejects fractional widths that floor to zero or zero step", func(t *testing.T) {
+		done, calls := evalWithRealBootstrap(t, h, 3, `
+const checkErr = (fn) => {
+  try { fn(); return "no-error"; } catch (e) { return e.name; }
+};
+return {
+  subOneWidth: checkErr(() => chunks("abc", 0.5, 0)),
+  zeroStep: checkErr(() => chunks("abc", 1.9, 1.1)),
+  valid: chunks("abcdef", 3, 1),
+};
+`)
+		if !done.OK {
+			t.Fatalf("chunks validation cell failed: %+v", done)
+		}
+		if len(calls) != 0 {
+			t.Fatalf("expected zero host RPCs, got %d", len(calls))
+		}
+		//nolint:tagliatelle // Decodes camelCase properties returned by JS test cells.
+		var out struct {
+			SubOneWidth string   `json:"subOneWidth"`
+			ZeroStep    string   `json:"zeroStep"`
+			Valid       []string `json:"valid"`
+		}
+		if err := json.Unmarshal(done.Result, &out); err != nil {
+			t.Fatalf("unmarshal: %v", err)
+		}
+		if out.SubOneWidth != "RangeError" || out.ZeroStep != "RangeError" {
+			t.Fatalf("chunks invalid fractional args = %+v, want RangeError for both", out)
+		}
+		if strings.Join(out.Valid, ",") != "abc,cde,ef" {
+			t.Fatalf("chunks valid = %v, want [abc cde ef]", out.Valid)
 		}
 	})
 }

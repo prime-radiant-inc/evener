@@ -346,7 +346,7 @@
   }
   function __evenerDecorateToolResult__(toolName, val) {
     if (!val || typeof val !== "object" || Array.isArray(val)) return val;
-    if ((toolName === "shell" || toolName === "run_shell_command") && !Object.prototype.hasOwnProperty.call(val, "text")) {
+    if ((toolName === "shell" || toolName === "run_shell_command" || toolName === "exec_command") && !Object.prototype.hasOwnProperty.call(val, "text")) {
       if (typeof val.output === "string") {
         Object.defineProperty(val, "text", {
           get() { return this.output; },
@@ -507,15 +507,16 @@
     const s = str === undefined || str === null ? "" : String(str);
     const size = Number(maxChars);
     const ov = overlap === undefined ? 0 : Number(overlap);
-    if (!Number.isFinite(size) || size <= 0) {
-      throw new RangeError("chunks: maxChars must be a positive number");
+    const chunkLen = Math.floor(size);
+    const ovLen = Math.floor(ov);
+    if (!Number.isFinite(size) || chunkLen < 1) {
+      throw new RangeError("chunks: maxChars must be >= 1");
     }
-    if (!Number.isFinite(ov) || ov < 0 || ov >= size) {
-      throw new RangeError("chunks: overlap must satisfy 0 <= overlap < maxChars");
+    if (!Number.isFinite(ov) || ov < 0 || ovLen >= chunkLen) {
+      throw new RangeError("chunks: overlap must satisfy 0 <= Math.floor(overlap) < Math.floor(maxChars)");
     }
     if (s.length === 0) return [];
-    const step = Math.floor(size) - Math.floor(ov);
-    const chunkLen = Math.floor(size);
+    const step = chunkLen - ovLen;
     const out = [];
     for (let i = 0; i < s.length; i += step) {
       out.push(s.slice(i, i + chunkLen));

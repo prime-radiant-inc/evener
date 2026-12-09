@@ -151,7 +151,6 @@ type BridgeToolResult struct {
 	StructuredError any
 	ArtifactRef     string
 	BreakerHint     string
-	PrivateEvidence bool
 	SettledJob      *BridgeSettledJob
 	LaunchedHandle  string
 	Media           *BridgeMedia
@@ -231,15 +230,13 @@ type BridgeHost interface {
 
 // CellRequest configures one run_code cell execution over an acquired WorkerLease.
 type CellRequest struct {
-	CellID           string
-	OuterCallID      string
-	CellGen          uint64
-	Code             string
-	TimeoutMS        int
-	MaxOutputTokens  int
-	OutputLimit      schema.ToolOutputLimit
-	InitiallyTainted bool
-	SkipSnapshot     bool
+	CellID          string
+	OuterCallID     string
+	CellGen         uint64
+	Code            string
+	TimeoutMS       int
+	MaxOutputTokens int
+	OutputLimit     schema.ToolOutputLimit
 
 	Lease     *WorkerLease
 	Host      BridgeHost
@@ -263,7 +260,6 @@ type CellResult struct {
 	WorkspaceManifest     string
 	DurationMS            int64
 	DiscardWorker         bool
-	PrivateTainted        bool
 	HookStopped           bool
 	HookStopReason        string
 	OutputCappedAtIngress bool
@@ -772,7 +768,6 @@ func ExecuteCell(outerTurnCtx context.Context, req CellRequest) CellResult {
 	startTime := clk.Now()
 
 	res := CellResult{
-		PrivateTainted: req.InitiallyTainted,
 		Evidence: schema.CodeCallEvidence{
 			OuterCallID: req.OuterCallID,
 			CellID:      req.CellID,
@@ -827,8 +822,7 @@ func ExecuteCell(outerTurnCtx context.Context, req CellRequest) CellResult {
 	}
 
 	evalFrame, err := codemodewire.NewFrame(codemodewire.FrameEvalCell, epoch, cellGen, evalReqID, codemodewire.EvalCellPayload{
-		Code:         req.Code,
-		SkipSnapshot: req.SkipSnapshot || req.InitiallyTainted,
+		Code: req.Code,
 	})
 	if err != nil {
 		cellCancel()
@@ -840,9 +834,13 @@ func ExecuteCell(outerTurnCtx context.Context, req CellRequest) CellResult {
 	}
 
 	var timedOutFlag atomic.Bool
+	timeoutCh := make(chan struct{})
+	var timeoutOnce sync.Once
 	timer := newPauseableTimer(clk, time.Duration(timeoutMS)*time.Millisecond, func() {
 		timedOutFlag.Store(true)
-		cellCancel()
+		timeoutOnce.Do(func() {
+			close(timeoutCh)
+		})
 	})
 
 	frameCh := make(chan frameRead, 32)
@@ -885,8 +883,6 @@ func ExecuteCell(outerTurnCtx context.Context, req CellRequest) CellResult {
 	mediaHandles := make(map[string]*BridgeMedia)
 	var chosenMedia *BridgeMedia
 	var mediaSeq atomic.Uint64
-	var privateTainted atomic.Bool
-	privateTainted.Store(req.InitiallyTainted)
 	nestedToolCount := 0
 	recordPhase := func(phase string, tsMS int64) {
 		rec := schema.CodePhaseRecord{
@@ -1245,9 +1241,6 @@ func ExecuteCell(outerTurnCtx context.Context, req CellRequest) CellResult {
 					ExtendTimeout: extendTimeout,
 					OnHookStop:    notifyHookStop,
 				})
-				if out.PrivateEvidence {
-					privateTainted.Store(true)
-				}
 				if out.HookStopped {
 					notifyHookStop(out.HookStopReason)
 				}
@@ -1495,12 +1488,12 @@ loop:
 			hookReason = reason
 			break loop
 
-		case <-cellCtx.Done():
-			if timedOutFlag.Load() {
-				timedOut = true
-			} else {
-				outerCanceled = true
-			}
+		case <-timeoutCh:
+			timedOut = true
+			break loop
+
+		case <-outerTurnCtx.Done():
+			outerCanceled = true
 			break loop
 		}
 	}
@@ -1558,7 +1551,7 @@ loop:
 	// full frameCh can never deadlock the reader during teardown.
 	close(stopRead)
 
-	if pipeErr != nil || req.Lease.RSSKilled() || privateTainted.Load() || !gotCellDone {
+	if pipeErr != nil || req.Lease.RSSKilled() || !gotCellDone {
 		discardWorker = true
 	}
 
@@ -1579,7 +1572,6 @@ loop:
 	durMS := max(clk.Now().Sub(startTime).Milliseconds(), 0)
 	res.DurationMS = durMS
 	res.DiscardWorker = discardWorker
-	res.PrivateTainted = privateTainted.Load()
 	res.HookStopped = hookStopped
 	res.HookStopReason = hookReason
 	res.OutputCappedAtIngress = outputCapped
@@ -1651,9 +1643,9 @@ loop:
 		})
 	}
 
-	// Stage immutable workspace generation only on clean non-tainted success.
+	// Stage immutable workspace generation on clean success.
 	var checkpointWarning string
-	if res.OK && !res.PrivateTainted && !req.SkipSnapshot && req.Workspace != nil && len(donePayload.WorkspaceSnapshot) > 0 {
+	if res.OK && req.Workspace != nil && len(donePayload.WorkspaceSnapshot) > 0 {
 		if blobUploadErr != nil {
 			checkpointWarning = fmt.Sprintf("[workspace checkpoint skipped: %v]", blobUploadErr)
 		} else {

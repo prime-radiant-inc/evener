@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"image"
 	"image/color"
 	"image/png"
@@ -294,35 +295,10 @@ func TestNestedScheduler_SerializesEditsAndOrdersReadAfterWrite(t *testing.T) {
 		close(releaseRead)
 		<-readDone
 		<-wtEntered
-
-		// While manage_worktree is running, agents.* env selection must block on codeEnvBarrier.
-		agentSelected := make(chan struct{})
-		go func() {
-			release, err := sess.acquireCodeEnvReadBarrier(context.Background())
-			if err != nil {
-				t.Errorf("acquireCodeEnvReadBarrier: %v", err)
-				return
-			}
-			defer release()
-			close(agentSelected)
-		}()
-
-		testwait.Until(t, "agents env selection queued behind manage_worktree", func() bool {
-			sess.codeEnvBarrier.mu.Lock()
-			defer sess.codeEnvBarrier.mu.Unlock()
-			return len(sess.codeEnvBarrier.queue) == 1
-		})
-		select {
-		case <-agentSelected:
-			t.Fatal("agents env selection bypassed active manage_worktree barrier")
-		default:
-		}
-
 		close(releaseWT)
 		if out := <-wtDone; !out.OK {
 			t.Fatalf("manage_worktree failed: %+v", out)
 		}
-		<-agentSelected
 	})
 }
 
@@ -1144,6 +1120,189 @@ func TestExecNestedTool_JobSettlementConservativeOnSwallowedResult(t *testing.T)
 	}
 	if rec := loadShellRecord(t, s.jobManager, jobID); rec.NotifyState != jobstore.NotifyConsumed || s.peekNotifications() != 0 {
 		t.Fatal("surfaced nested terminal job in outer footer must consume pending job notification")
+	}
+
+	// Case 6 (through execRunCode): JS polls terminal job_status and keeps result internal ->
+	// execRunCode must NOT attach settled_jobs footer and notification stays pending;
+	// a subsequent execRunCode that surfaces job_id + status consumes it.
+	t.Run("execRunCode leaves notification pending when JS keeps terminal result internal and settles when surfaced", func(t *testing.T) {
+		t.Parallel()
+		stateDir := t.TempDir()
+		workDir := t.TempDir()
+		var jobID2 string
+		var cellStep atomic.Int32
+
+		pool := newTestCodeWorkerPoolStub(t, func(epoch uint64, evalFrame codemodewire.Frame, fr *codemodewire.FrameReader, send func(codemodewire.Frame) error) {
+			step := cellStep.Add(1)
+			argsJSON, _ := json.Marshal(map[string]any{
+				"name": "job_status",
+				"args": map[string]any{"target": jobID2, "intent": "Polling job status"},
+			})
+			hc, _ := codemodewire.NewFrame(codemodewire.FrameHostCall, epoch, evalFrame.CellGen, fmt.Sprintf("hc_js_%d", step), codemodewire.HostCallPayload{
+				Method: "tool",
+				Args:   argsJSON,
+			})
+			_ = send(hc)
+			rf, _ := fr.ReadFrame()
+			var hr codemodewire.HostResponsePayload
+			_ = codemodewire.DecodePayload(rf, &hr)
+
+			var resultJSON json.RawMessage
+			if step == 1 {
+				// Swallow the terminal job result and return an unrelated payload.
+				resultJSON = json.RawMessage(`{"done":true}`)
+			} else {
+				// Surface the terminal job result (job_id + status) in the cell output.
+				resultJSON = hr.Result
+			}
+			done, _ := codemodewire.NewFrame(codemodewire.FrameCellDone, epoch, evalFrame.CellGen, evalFrame.ReqID, codemodewire.CellDonePayload{
+				OK:     true,
+				Result: resultJSON,
+			})
+			_ = send(done)
+		})
+		defer pool.Close()
+
+		s2 := newSession(t, withDir(workDir), withConfig(SessionConfig{
+			StateDir:       stateDir,
+			CodeMode:       true,
+			codeWorkerPool: pool,
+		}))
+		w2 := newJobNotifyWatcher(s2, nil)
+		jobID2 = startBackgroundShellJob(t, s2, "echo done-via-execRunCode")
+		w2.await(t, "terminal notification queued for jobID2", func() bool {
+			return s2.peekNotifications() > 0
+		})
+
+		// Cell 1: JS swallows job_status result -> notification must stay pending.
+		ctx1 := context.WithValue(tripwireCtx(t), ctxToolCallID, "outer_rc_swallow_real")
+		raw1, err := s2.execRunCode(ctx1, map[string]any{"code": "await tools.job_status(...); return {done: true};"})
+		if err != nil {
+			t.Fatalf("execRunCode (swallow): %v", err)
+		}
+		res1 := raw1.(tool.ExecResult)
+		if err := s2.persistToolResults(tripwireCtx(t), []llm.ToolCallData{{ID: "outer_rc_swallow_real", Name: "run_code", Type: "function"}}, []tool.ExecResult{res1}); err != nil {
+			t.Fatalf("persistToolResults (swallow): %v", err)
+		}
+		if rec := loadShellRecord(t, s2.jobManager, jobID2); rec.NotifyState != jobstore.NotifyPending || s2.peekNotifications() == 0 {
+			t.Fatalf("execRunCode swallowed result unexpectedly consumed job notification: notify=%q pending=%d output=%q", rec.NotifyState, s2.peekNotifications(), res1.Output)
+		}
+
+		// Cell 2: JS surfaces terminal job result -> notification must settle.
+		ctx2 := context.WithValue(tripwireCtx(t), ctxToolCallID, "outer_rc_surface_real")
+		raw2, err := s2.execRunCode(ctx2, map[string]any{"code": "return await tools.job_status(...);"})
+		if err != nil {
+			t.Fatalf("execRunCode (surface): %v", err)
+		}
+		res2 := raw2.(tool.ExecResult)
+		if err := s2.persistToolResults(tripwireCtx(t), []llm.ToolCallData{{ID: "outer_rc_surface_real", Name: "run_code", Type: "function"}}, []tool.ExecResult{res2}); err != nil {
+			t.Fatalf("persistToolResults (surface): %v", err)
+		}
+		if rec := loadShellRecord(t, s2.jobManager, jobID2); rec.NotifyState != jobstore.NotifyConsumed || s2.peekNotifications() != 0 {
+			t.Fatalf("execRunCode surfaced result failed to consume job notification: notify=%q pending=%d output=%q", rec.NotifyState, s2.peekNotifications(), res2.Output)
+		}
+	})
+}
+
+func TestExecNestedTool_QueuedShellExtendsCellTimeoutAfterAdmission(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	clk := agenttest.NewFakeClock()
+	sess := newSession(t, withDir(dir), withConfig(SessionConfig{StateDir: dir, CodeMode: true, clock: clk}))
+	// Replace shell with a deterministic non-ReadOnly handler that advances
+	// the fake clock by 160s per call (matching two 3-minute shells under the
+	// default 5-minute cell timeout: 160s + 160s = 320s > 300s).
+	origShell := sess.reg.Get("shell")
+	sess.reg.Remove("shell")
+	if err := sess.reg.Register(tool.RegisteredTool{
+		Definition: origShell.Definition,
+		Schema:     origShell.Schema,
+		Limit:      origShell.Limit,
+		ReadOnly:   false,
+		Exec: func(ctx context.Context, _ execenv.ExecutionEnvironment, _ map[string]any) (any, error) {
+			clk.Advance(160 * time.Second)
+			select {
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			case <-time.After(30 * time.Millisecond):
+			}
+			return tool.StructuredResult{Output: "ok", Value: map[string]any{"output": "ok", "exit_code": 0}}, nil
+		},
+	}); err != nil {
+		t.Fatalf("register stub shell: %v", err)
+	}
+
+	pool := newTestCodeWorkerPoolStub(t, func(epoch uint64, evalFrame codemodewire.Frame, fr *codemodewire.FrameReader, send func(codemodewire.Frame) error) {
+		// Emit two concurrent shell calls in one batch (simulating Promise.all)
+		// each with timeout_ms=180000 (3 min) under default 300000 (5 min) cell timeout.
+		for i := range 2 {
+			rawArgs, _ := json.Marshal(map[string]any{
+				"name": "shell",
+				"args": map[string]any{
+					"command":    "echo ok",
+					"timeout_ms": 180_000,
+					"intent":     fmt.Sprintf("Queued shell %d", i+1),
+				},
+			})
+			hc, _ := codemodewire.NewFrame(codemodewire.FrameHostCall, epoch, evalFrame.CellGen, fmt.Sprintf("hc_qsh_%d", i+1), codemodewire.HostCallPayload{
+				Method: "tool",
+				Args:   rawArgs,
+			})
+			_ = send(hc)
+		}
+		for range 2 {
+			rf, err := fr.ReadFrame()
+			if err != nil {
+				return
+			}
+			if rf.Type == codemodewire.FrameCancelCell {
+				done, _ := codemodewire.NewFrame(codemodewire.FrameCellDone, epoch, evalFrame.CellGen, evalFrame.ReqID, codemodewire.CellDonePayload{
+					OK:        false,
+					ErrorCode: codemodewire.ErrCodeInterrupted,
+					Error:     "interrupted",
+				})
+				_ = send(done)
+				return
+			}
+			var hr codemodewire.HostResponsePayload
+			_ = codemodewire.DecodePayload(rf, &hr)
+			if !hr.OK {
+				done, _ := codemodewire.NewFrame(codemodewire.FrameCellDone, epoch, evalFrame.CellGen, evalFrame.ReqID, codemodewire.CellDonePayload{
+					OK:    false,
+					Error: fmt.Sprintf("shell failed: %+v", hr.Error),
+				})
+				_ = send(done)
+				return
+			}
+		}
+		done, _ := codemodewire.NewFrame(codemodewire.FrameCellDone, epoch, evalFrame.CellGen, evalFrame.ReqID, codemodewire.CellDonePayload{
+			OK:     true,
+			Result: json.RawMessage(`{"both":true}`),
+		})
+		_ = send(done)
+	})
+	defer pool.Close()
+
+	lease, err := pool.AcquireWithInit(tripwireCtx(t), "sess-qsh-ext", nil)
+	if err != nil {
+		t.Fatalf("AcquireWithInit: %v", err)
+	}
+	defer lease.Release()
+
+	sched := &nestedCallScheduler{}
+	host := sess.newCodeBridgeHost(tripwireCtx(t), "outer_qsh", "cell_qsh", sched)
+	res := codemode.ExecuteCell(tripwireCtx(t), codemode.CellRequest{
+		CellID:      "cell_qsh",
+		OuterCallID: "outer_qsh",
+		CellGen:     1,
+		Code:        "await Promise.all([tools.shell(...), tools.shell(...)])",
+		Lease:       lease,
+		Host:        host,
+		Catalog:     sess.buildCodeCatalog(),
+		Clock:       clk,
+	})
+	if !res.OK {
+		t.Fatalf("expected queued shell calls to extend cell timeout after admission, got status=%q err=%q", res.Status, res.ErrorMessage)
 	}
 }
 

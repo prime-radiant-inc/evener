@@ -752,6 +752,16 @@ func TestSearchArtifactLines_BoundsEncodedResultUnderFrameLimit(t *testing.T) {
 	if err := codemodewire.WriteFrame(&wire, frame); err != nil {
 		t.Fatalf("WriteFrame(host_response) rejected search result: %v (payload=%d bytes)", err, len(raw))
 	}
+
+	// Token beyond 512 KiB on a single long line (e.g. minified bundle) must still match.
+	longLine := strings.Repeat("a", 560*1024) + "NEEDLE_PAST_512K" + strings.Repeat("b", 1024) + "\n"
+	longMatches, _, err := searchArtifactLines(strings.NewReader(longLine), regexp.MustCompile(`NEEDLE_PAST_512K`), 10, 0)
+	if err != nil {
+		t.Fatalf("searchArtifactLines(longLine): %v", err)
+	}
+	if len(longMatches) != 1 || longMatches[0].Line != 1 || !strings.Contains(longMatches[0].Text, "NEEDLE_PAST_512K") {
+		t.Fatalf("searchArtifactLines(longLine) = %+v, want 1 match on line 1 containing NEEDLE_PAST_512K", longMatches)
+	}
 }
 
 func TestReadArtifactLineWindowAndGrep_BoundEncodedResultUnderFrameLimit(t *testing.T) {
