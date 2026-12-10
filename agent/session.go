@@ -214,6 +214,8 @@ type Session struct {
 	lastCodeWorkspaceManifest string
 	codeEscalationMu          sync.Mutex
 	codeCellSeq               atomic.Uint64
+	codeAgents                codeAgentHost
+	hasMutated                atomic.Bool
 	client                    *llm.Client
 	cheap                     *cheapmodel.Caller
 	profile                   *provider.Profile

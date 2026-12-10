@@ -99,10 +99,11 @@ type HealthResult struct {
 	// ToolErrors sub-keys each tool's error count by the coarse class
 	// classifyToolError assigns.
 	ToolErrors map[string]map[string]int `json:"tool_errors"`
-	// CodeNestedToolCalls and CodeNestedLLMCalls track nested calls inside
-	// Turn.CodeCalls separately from provider ToolCalls.
-	CodeNestedToolCalls map[string]int `json:"code_nested_tool_calls,omitempty"`
-	CodeNestedLLMCalls  int            `json:"code_nested_llm_calls,omitempty"`
+	// CodeNestedToolCalls, CodeNestedLLMCalls, and CodeNestedAgentCalls track
+	// nested calls inside Turn.CodeCalls separately from provider ToolCalls.
+	CodeNestedToolCalls  map[string]int `json:"code_nested_tool_calls,omitempty"`
+	CodeNestedLLMCalls   int            `json:"code_nested_llm_calls,omitempty"`
+	CodeNestedAgentCalls int            `json:"code_nested_agent_calls,omitempty"`
 
 	LongestIdenticalRun IdenticalRun `json:"longest_identical_run"`
 	// TruncationWarnings counts tool results whose content carries a marker the
@@ -244,6 +245,7 @@ func transcriptHealth(ctx context.Context, paths Paths) (HealthResult, error) {
 				res.CodeNestedToolCalls[resolver.canonicalize(tc.Tool)]++
 			}
 			res.CodeNestedLLMCalls += len(cc.LLMCalls)
+			res.CodeNestedAgentCalls += len(cc.AgentCalls)
 		}
 	}
 

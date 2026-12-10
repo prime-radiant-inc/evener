@@ -1117,6 +1117,39 @@ func (s *Session) abortDelegateDeliveryCommits() {
 	}
 }
 
+// abortQueuedDelegateDeliveryCommitsFor removes and aborts only the queued
+// delivery commits matching targets under callID, leaving commits belonging to
+// other (settled) inline children intact for appendToolResults.
+func (s *Session) abortQueuedDelegateDeliveryCommitsFor(callID string, targets map[*delegateToolResultCommit]bool) {
+	if s == nil || callID == "" || len(targets) == 0 {
+		return
+	}
+	s.delegateDeliveryMu.Lock()
+	pending := s.delegateDeliveryCommits[callID]
+	var toAbort []*delegateToolResultCommit
+	if len(pending) > 0 {
+		kept := pending[:0]
+		for _, commit := range pending {
+			if targets[commit] {
+				toAbort = append(toAbort, commit)
+			} else {
+				kept = append(kept, commit)
+			}
+		}
+		if len(kept) == 0 {
+			delete(s.delegateDeliveryCommits, callID)
+		} else {
+			s.delegateDeliveryCommits[callID] = kept
+		}
+	}
+	s.delegateDeliveryMu.Unlock()
+	for _, commit := range toAbort {
+		if commit != nil {
+			_, _ = commit.Complete(false)
+		}
+	}
+}
+
 type delegateToolCallDeliveryCommit struct {
 	toolCallID string
 	commit     *delegateToolResultCommit

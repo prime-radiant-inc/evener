@@ -416,6 +416,9 @@ func (s *Session) composeHubDelegateTool() {
 	registered.Execute = nil
 	registered.Exec = func(ctx context.Context, env execenv.ExecutionEnvironment, args map[string]any) (any, error) {
 		if _, ok := args["hub"]; ok {
+			if ctx.Value(ctxInlineDelegateSpecKey{}) != nil {
+				return nil, appwire.InvalidRequest("hub creation is unavailable for inline agents")
+			}
 			return s.createHubDelegate(ctx, args)
 		}
 		if !ordinary {

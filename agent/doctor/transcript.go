@@ -427,6 +427,7 @@ type CodeCallSummary struct {
 	DurationMS     int64    `json:"duration_ms,omitempty"`
 	NestedTools    int      `json:"nested_tools,omitempty"`
 	NestedLLMCalls int      `json:"nested_llm_calls,omitempty"`
+	NestedAgents   int      `json:"nested_agents,omitempty"`
 	Phases         int      `json:"phases,omitempty"`
 	OmittedCalls   int      `json:"omitted_calls,omitempty"`
 	ToolNames      []string `json:"tool_names,omitempty"`
@@ -655,6 +656,7 @@ func summarizeCodeCalls(codeCalls []schema.CodeCallEvidence) []CodeCallSummary {
 			DurationMS:     cc.DurationMS,
 			NestedTools:    len(cc.ToolCalls),
 			NestedLLMCalls: len(cc.LLMCalls),
+			NestedAgents:   len(cc.AgentCalls),
 			Phases:         len(cc.Phases),
 			OmittedCalls:   cc.OmittedCalls,
 		}
@@ -716,8 +718,8 @@ func RenderTranscript(r TranscriptResult, format string) string {
 				fmt.Fprintf(&b, "  results: %s", names)
 			}
 			if len(t.CodeCalls) > 0 {
-				nt, nl := sumNestedCodeCallCounts(t.CodeCalls)
-				fmt.Fprintf(&b, "  code_calls: %d (nested tools=%d, llm=%d)", len(t.CodeCalls), nt, nl)
+				nt, nl, na := sumNestedCodeCallCounts(t.CodeCalls)
+				fmt.Fprintf(&b, "  code_calls: %d (nested tools=%d, llm=%d, agents=%d)", len(t.CodeCalls), nt, nl, na)
 			}
 			if t.Text != "" {
 				fmt.Fprintf(&b, "  %q", runetrim.OneLine(t.Text))
@@ -752,7 +754,7 @@ func RenderTranscript(r TranscriptResult, format string) string {
 			if cc.Status != "" {
 				fmt.Fprintf(&b, " [%s]", cc.Status)
 			}
-			fmt.Fprintf(&b, " nested_tools=%d nested_llm=%d", cc.NestedTools, cc.NestedLLMCalls)
+			fmt.Fprintf(&b, " nested_tools=%d nested_llm=%d nested_agents=%d", cc.NestedTools, cc.NestedLLMCalls, cc.NestedAgents)
 			if cc.OmittedCalls > 0 {
 				fmt.Fprintf(&b, " omitted=%d", cc.OmittedCalls)
 			}
@@ -768,12 +770,13 @@ func RenderTranscript(r TranscriptResult, format string) string {
 	return b.String()
 }
 
-func sumNestedCodeCallCounts(ccs []CodeCallSummary) (tools, llms int) {
+func sumNestedCodeCallCounts(ccs []CodeCallSummary) (tools, llms, agents int) {
 	for _, cc := range ccs {
 		tools += cc.NestedTools
 		llms += cc.NestedLLMCalls
+		agents += cc.NestedAgents
 	}
-	return tools, llms
+	return tools, llms, agents
 }
 
 func toolCallNames(tcs []ToolCallSummary) string {

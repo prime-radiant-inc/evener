@@ -123,6 +123,9 @@ func delegateCreateTool(ctx context.Context, s *Session, args map[string]any, ma
 	if err != nil {
 		return "", err
 	}
+	if spec, ok := ctx.Value(ctxInlineDelegateSpecKey{}).(*inlineDelegateCreateSpec); ok && spec != nil && len(decoded.Tools) == 0 && len(spec.tools) > 0 {
+		decoded.Tools = spec.tools
+	}
 	result := s.createDelegate(ctx, decoded)
 	if result.Err != nil && result.DelegateID == "" {
 		return "", result.Err

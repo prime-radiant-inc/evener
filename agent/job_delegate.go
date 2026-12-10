@@ -39,6 +39,7 @@ type delegateArgs struct {
 	SandboxNet          *bool
 	ResultSchema        map[string]any
 	TaskList            []taskpkg.TaskTemplate
+	Tools               []string
 }
 
 // delegateWorktreeReport is the isolation lane's state as the delegate tool

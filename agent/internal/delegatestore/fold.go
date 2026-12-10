@@ -385,6 +385,9 @@ func applyRunStarted(state State, event Event) error {
 	aggregate.Trigger = payload.Trigger
 	aggregate.Phase = PhaseRunning
 	aggregate.CurrentRunOpen = true
+	aggregate.InlineOnly = payload.InlineOnly
+	aggregate.OwnerCellID = payload.OwnerCellID
+	aggregate.OwnerCallID = payload.OwnerCallID
 	aggregate.PreparedTerminal = nil
 	aggregate.RunStartedAt = payload.StartedAt
 	aggregate.LatestActivityAt = payload.StartedAt
@@ -462,7 +465,7 @@ func applyRunFinished(state State, event Event) error {
 		outcome := payload.Outcome
 		outcome.Status = OutcomeStopped
 		outcome.Reason = ReasonStoppedByParent
-		if !ownerCoveredByStop(state, aggregate) {
+		if !ownerCoveredByStop(state, aggregate) && !aggregate.InlineOnly {
 			if payload.Packet == nil || payload.Packet.Kind != PacketTerminalError {
 				// Bare, with no stopped outcome: changing it changes what old events fold to (#3114).
 				packet = &TerminalPacket{Kind: PacketTerminalError, Message: json.RawMessage(`"stopped by parent"`)}
@@ -1086,6 +1089,7 @@ func queueDelivery(aggregate *Aggregate, deliveryID string, generation uint64, p
 		DeliveryID:      deliveryID,
 		Generation:      generation,
 		OwnerDelegateID: aggregate.Descriptor.ParentDelegateID,
+		InlineOnly:      aggregate.InlineOnly,
 		Packet:          *cloneTerminalPacket(packet),
 	})
 	return nil

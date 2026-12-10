@@ -29,6 +29,10 @@ type stubBridgeHost struct {
 	execTool       func(ctx context.Context, req BridgeToolRequest) BridgeToolResult
 	artifactOp     func(ctx context.Context, req BridgeArtifactRequest) (any, error)
 	llmQuery       func(ctx context.Context, req BridgeLLMRequest) BridgeLLMResult
+	agentRun       func(ctx context.Context, req BridgeAgentRunRequest) (BridgeAgentResult, error)
+	agentSpawn     func(ctx context.Context, req BridgeAgentRunRequest) (BridgeAgentSpawnResult, error)
+	agentWait      func(ctx context.Context, id string) (BridgeAgentResult, error)
+	agentStop      func(ctx context.Context, id string) (any, error)
 	onPhase        func(phase string, timestampMS int64)
 	onLog          func(message, phase string)
 	retainArtifact func(data []byte) (string, error)
@@ -54,6 +58,34 @@ func (h *stubBridgeHost) LLMQuery(ctx context.Context, req BridgeLLMRequest) Bri
 		return h.llmQuery(ctx, req)
 	}
 	return BridgeLLMResult{Text: "ok"}
+}
+
+func (h *stubBridgeHost) AgentRun(ctx context.Context, req BridgeAgentRunRequest) (BridgeAgentResult, error) {
+	if h.agentRun != nil {
+		return h.agentRun(ctx, req)
+	}
+	return BridgeAgentResult{}, ErrAgentsUnavailable
+}
+
+func (h *stubBridgeHost) AgentSpawn(ctx context.Context, req BridgeAgentRunRequest) (BridgeAgentSpawnResult, error) {
+	if h.agentSpawn != nil {
+		return h.agentSpawn(ctx, req)
+	}
+	return BridgeAgentSpawnResult{}, ErrAgentsUnavailable
+}
+
+func (h *stubBridgeHost) AgentWait(ctx context.Context, id string) (BridgeAgentResult, error) {
+	if h.agentWait != nil {
+		return h.agentWait(ctx, id)
+	}
+	return BridgeAgentResult{}, ErrAgentsUnavailable
+}
+
+func (h *stubBridgeHost) AgentStop(ctx context.Context, id string) (any, error) {
+	if h.agentStop != nil {
+		return h.agentStop(ctx, id)
+	}
+	return nil, ErrAgentsUnavailable
 }
 
 func (h *stubBridgeHost) OnPhase(phase string, timestampMS int64) {
@@ -2366,5 +2398,279 @@ func TestClassifyLLMErrorResponseOutputTruncated(t *testing.T) {
 	}
 	if env.Tool != "llm.query" || env.StructuredContent.PartialText != "partial reply" {
 		t.Fatalf("structured payload = %+v, want tool llm.query with partial_text", env)
+	}
+}
+
+func TestCodeModeBridge_AgentCallsRecordEvidenceAndLaunchedHandles(t *testing.T) {
+	t.Parallel()
+	pool := NewWorkerPool(PoolConfig{
+		BuildID: "agent-evidence",
+		SpawnFn: func(ctx context.Context) (*execenv.PipeHandle, error) {
+			return spawnScriptedWorker("agent-evidence", func(epoch uint64, eval codemodewire.Frame, fr *codemodewire.FrameReader, send func(codemodewire.Frame) error) {
+				call := func(method string, args string) codemodewire.HostResponsePayload {
+					hc, _ := codemodewire.NewFrame(codemodewire.FrameHostCall, epoch, eval.CellGen, "hc-"+method, codemodewire.HostCallPayload{
+						Method: method,
+						Args:   json.RawMessage(args),
+					})
+					_ = send(hc)
+					rf, err := fr.ReadFrame()
+					if err != nil {
+						return codemodewire.HostResponsePayload{}
+					}
+					var hr codemodewire.HostResponsePayload
+					_ = codemodewire.DecodePayload(rf, &hr)
+					return hr
+				}
+				if hr := call("agent_run", `{"prompt":"do work","intent":"run-intent","phase":"run-phase"}`); !hr.OK {
+					return
+				}
+				if hr := call("agent_spawn", `{"prompt":"background"}`); !hr.OK {
+					return
+				}
+				if hr := call("agent_wait", `{"id":"dlg_spawn"}`); !hr.OK {
+					return
+				}
+				if hr := call("agent_stop", `{"id":"dlg_spawn"}`); !hr.OK {
+					return
+				}
+				done, _ := codemodewire.NewFrame(codemodewire.FrameCellDone, epoch, eval.CellGen, eval.ReqID, codemodewire.CellDonePayload{
+					OK:         true,
+					ResultText: "done",
+				})
+				_ = send(done)
+			}), nil
+		},
+	})
+	defer pool.Close()
+
+	lease, err := pool.AcquireWithInit(context.Background(), "sess-agent-evidence", nil)
+	if err != nil {
+		t.Fatalf("Acquire: %v", err)
+	}
+	defer lease.Release()
+
+	var stopMu sync.Mutex
+	stoppedID := ""
+	host := &stubBridgeHost{
+		agentRun: func(_ context.Context, req BridgeAgentRunRequest) (BridgeAgentResult, error) {
+			return BridgeAgentResult{
+				DelegateID: "dlg_run",
+				Status:     "completed",
+				Text:       "ran",
+				Record: &schema.CodeAgentCallRecord{
+					DelegateID: "dlg_run",
+					Intent:     req.Intent,
+					Phase:      req.Phase,
+					Status:     "completed",
+					Mutated:    true,
+				},
+			}, nil
+		},
+		agentSpawn: func(context.Context, BridgeAgentRunRequest) (BridgeAgentSpawnResult, error) {
+			return BridgeAgentSpawnResult{ID: "dlg_spawn", TranscriptRef: "delegate:dlg_spawn"}, nil
+		},
+		agentWait: func(_ context.Context, id string) (BridgeAgentResult, error) {
+			return BridgeAgentResult{
+				DelegateID: id,
+				Status:     "completed",
+				Text:       "waited",
+				Record:     &schema.CodeAgentCallRecord{DelegateID: id, Status: "completed"},
+			}, nil
+		},
+		agentStop: func(_ context.Context, id string) (any, error) {
+			stopMu.Lock()
+			stoppedID = id
+			stopMu.Unlock()
+			return map[string]any{"stopped": true}, nil
+		},
+	}
+
+	res := ExecuteCell(context.Background(), CellRequest{
+		CellID:  "cell-agent-evidence",
+		CellGen: 1,
+		Code:    "await agents.run({prompt:'do work'}); const h = await agents.spawn({prompt:'bg'}); await h.wait(); await h.stop();",
+		Lease:   lease,
+		Host:    host,
+	})
+	if !res.OK {
+		t.Fatalf("cell failed: status=%q err=%q", res.Status, res.ErrorMessage)
+	}
+	if len(res.Evidence.AgentCalls) != 2 {
+		t.Fatalf("Evidence.AgentCalls len = %d, want 2 (run + wait)", len(res.Evidence.AgentCalls))
+	}
+	if got := res.Evidence.AgentCalls[0]; got.DelegateID != "dlg_run" || got.Intent != "run-intent" || got.Phase != "run-phase" || !got.Mutated {
+		t.Fatalf("run record = %+v, want dlg_run with intent/phase and Mutated", got)
+	}
+	if got := res.Evidence.AgentCalls[1].DelegateID; got != "dlg_spawn" {
+		t.Fatalf("wait record delegate = %q, want dlg_spawn", got)
+	}
+	if len(res.LaunchedHandles) != 1 || res.LaunchedHandles[0] != "dlg_spawn" {
+		t.Fatalf("LaunchedHandles = %v, want [dlg_spawn]", res.LaunchedHandles)
+	}
+	stopMu.Lock()
+	defer stopMu.Unlock()
+	if stoppedID != "dlg_spawn" {
+		t.Fatalf("AgentStop id = %q, want dlg_spawn", stoppedID)
+	}
+}
+
+func TestCodeModeBridge_AgentSpawnDoesNotPauseCellTimeoutAfterReturningToJS(t *testing.T) {
+	t.Parallel()
+	pool := NewWorkerPool(PoolConfig{
+		MaxActiveCPU:   2,
+		MaxLiveWorkers: 2,
+		BuildID:        "spawn-timeout",
+		SpawnFn: func(ctx context.Context) (*execenv.PipeHandle, error) {
+			return spawnScriptedWorker("spawn-timeout", func(epoch uint64, eval codemodewire.Frame, fr *codemodewire.FrameReader, send func(codemodewire.Frame) error) {
+				hc, _ := codemodewire.NewFrame(codemodewire.FrameHostCall, epoch, eval.CellGen, "hc-spawn", codemodewire.HostCallPayload{
+					Method: "agent_spawn",
+					Args:   json.RawMessage(`{"prompt":"background helper"}`),
+				})
+				_ = send(hc)
+				// Read agent_spawn reply, then simulate JS looping locally without calling wait/stop.
+				_, _ = fr.ReadFrame()
+				for {
+					f, err := fr.ReadFrame()
+					if err != nil {
+						return
+					}
+					if f.Type == codemodewire.FrameCancelCell {
+						done, _ := codemodewire.NewFrame(codemodewire.FrameCellDone, epoch, eval.CellGen, eval.ReqID, codemodewire.CellDonePayload{
+							OK:        false,
+							ErrorCode: codemodewire.ErrCodeInterrupted,
+							Error:     "interrupted",
+						})
+						_ = send(done)
+						return
+					}
+				}
+			}), nil
+		},
+	})
+	defer pool.Close()
+
+	lease, err := pool.AcquireWithInit(context.Background(), "sess-spawn-timeout", nil)
+	if err != nil {
+		t.Fatalf("Acquire: %v", err)
+	}
+	defer lease.Release()
+
+	host := &stubBridgeHost{
+		agentSpawn: func(context.Context, BridgeAgentRunRequest) (BridgeAgentSpawnResult, error) {
+			return BridgeAgentSpawnResult{ID: "dlg_spawned_1"}, nil
+		},
+	}
+
+	doneCh := make(chan CellResult, 1)
+	go func() {
+		doneCh <- ExecuteCell(context.Background(), CellRequest{
+			CellID:    "cell-spawn-timeout",
+			CellGen:   1,
+			Code:      "await agents.spawn({prompt:'bg'}); while(true){}",
+			TimeoutMS: 80,
+			Limits:    CellLimits{CancelDrainTimeout: 200 * time.Millisecond},
+			Lease:     lease,
+			Host:      host,
+		})
+	}()
+	select {
+	case res := <-doneCh:
+		if res.OK || res.Status != "timeout" {
+			t.Fatalf("cell after agents.spawn = ok:%v status:%q err:%q, want timeout", res.OK, res.Status, res.ErrorMessage)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("cell hung past 80ms timeout because agents.spawn left the cell timer paused")
+	}
+}
+
+// TestCodeModeBridge_AgentRunHandsOffCPUPermitToChild proves a cell suspended
+// awaiting agents.run releases its CPU permit so a recursive run_code child on
+// the same pool with MaxActiveCPU=1 can acquire it instead of deadlocking.
+func TestCodeModeBridge_AgentRunHandsOffCPUPermitToChild(t *testing.T) {
+	t.Parallel()
+
+	const (
+		parentCode = "return await agents.run({ prompt: 'child' });"
+		childCode  = "return 41 + 1;"
+	)
+	childRan := make(chan struct{})
+	var childOnce sync.Once
+
+	pool := NewWorkerPool(PoolConfig{
+		MaxActiveCPU:   1,
+		MaxLiveWorkers: 4,
+		BuildID:        "cpu-handoff-test",
+		SpawnFn: func(context.Context) (*execenv.PipeHandle, error) {
+			return spawnScriptedWorker("cpu-handoff-test", func(epoch uint64, eval codemodewire.Frame, fr *codemodewire.FrameReader, send func(codemodewire.Frame) error) {
+				var evalPayload codemodewire.EvalCellPayload
+				_ = codemodewire.DecodePayload(eval, &evalPayload)
+				if evalPayload.Code != parentCode {
+					out, _ := codemodewire.NewFrame(codemodewire.FrameCellOutput, epoch, eval.CellGen, eval.ReqID, codemodewire.CellOutputPayload{Data: "42"})
+					_ = send(out)
+					done, _ := codemodewire.NewFrame(codemodewire.FrameCellDone, epoch, eval.CellGen, eval.ReqID, codemodewire.CellDonePayload{OK: true})
+					_ = send(done)
+					return
+				}
+				call, _ := codemodewire.NewFrame(codemodewire.FrameHostCall, epoch, eval.CellGen, "hc-agent-run", codemodewire.HostCallPayload{
+					Method: "agent_run",
+					Args:   json.RawMessage(`{"prompt":"child"}`),
+				})
+				if err := send(call); err != nil {
+					return
+				}
+				if _, err := fr.ReadFrame(); err != nil {
+					return
+				}
+				done, _ := codemodewire.NewFrame(codemodewire.FrameCellDone, epoch, eval.CellGen, eval.ReqID, codemodewire.CellDonePayload{OK: true})
+				_ = send(done)
+			}), nil
+		},
+	})
+	defer pool.Close()
+
+	host := &stubBridgeHost{agentRun: func(ctx context.Context, req BridgeAgentRunRequest) (BridgeAgentResult, error) {
+		childLease, err := pool.AcquireWithInit(ctx, "child-session", nil)
+		if err != nil {
+			return BridgeAgentResult{}, err
+		}
+		defer childLease.Release()
+		childRes := ExecuteCell(ctx, CellRequest{
+			CellID:  "child-cell",
+			CellGen: 1,
+			Code:    childCode,
+			Lease:   childLease,
+			Host:    &stubBridgeHost{},
+		})
+		if !childRes.OK {
+			return BridgeAgentResult{}, fmt.Errorf("child cell failed: %s", childRes.ErrorMessage)
+		}
+		childOnce.Do(func() { close(childRan) })
+		return BridgeAgentResult{Text: "42", Status: "completed"}, nil
+	}}
+
+	parentLease, err := pool.Acquire(context.Background(), "parent-session")
+	if err != nil {
+		t.Fatalf("Acquire(parent): %v", err)
+	}
+	defer parentLease.Release()
+
+	// TRIPWIRE: the permit handoff completes immediately; 3s only fires on the MaxActiveCPU=1 deadlock.
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	res := ExecuteCell(ctx, CellRequest{
+		CellID:    "parent-cell",
+		CellGen:   1,
+		Code:      parentCode,
+		TimeoutMS: 60000,
+		Lease:     parentLease,
+		Host:      host,
+	})
+	if !res.OK {
+		t.Fatalf("parent cell failed: %q", res.ErrorMessage)
+	}
+	select {
+	case <-childRan:
+	default:
+		t.Fatal("child never executed on the shared worker pool")
 	}
 }

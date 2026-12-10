@@ -1671,6 +1671,55 @@
     }
   );
 
+  function __evenerNormalizeAgentOpts__(method, opts) {
+    if (opts !== undefined && opts !== null && (typeof opts !== "object" || Array.isArray(opts))) {
+      throw new TypeError(
+        "agents." + method + "(opts): expected an options object { prompt, agent_type?, model?, reasoning_effort?, delegation_allowance?, isolation?, tools?, sandbox?, schema?, timeout_ms?, intent?, phase? }"
+      );
+    }
+    const o = Object.assign({}, opts);
+    if (o.phase === undefined) o.phase = __activePhase;
+    return o;
+  }
+
+  const agentsTarget = {
+    run(opts) {
+      return __evenerQueuedHostCall__("agent_run", JSON.stringify(__evenerNormalizeAgentOpts__("run", opts)));
+    },
+    async spawn(opts) {
+      const info = await __evenerQueuedHostCall__("agent_spawn", JSON.stringify(__evenerNormalizeAgentOpts__("spawn", opts)));
+      const id = info.id;
+      let waitPromise = null;
+      return {
+        id,
+        transcript_ref: info.transcript_ref || "",
+        wait() {
+          if (waitPromise === null) {
+            waitPromise = __evenerQueuedHostCall__("agent_wait", JSON.stringify({ id }));
+          }
+          return waitPromise;
+        },
+        stop() {
+          return __evenerQueuedHostCall__("agent_stop", JSON.stringify({ id }));
+        },
+      };
+    },
+  };
+
+  globalThis.agents = __evenerMakeNamespaceProxy__(
+    "agents",
+    agentsTarget,
+    "run(opts), spawn(opts)",
+    {
+      delegate: "agents.run",
+      exec: "agents.run",
+      call: "agents.run",
+      start: "agents.spawn",
+      launch: "agents.spawn",
+      fork: "agents.spawn",
+    }
+  );
+
   const CKPT_PREFIX = "__ckpt:";
   const pendingCheckpoints = new Map();
 

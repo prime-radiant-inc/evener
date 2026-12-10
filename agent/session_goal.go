@@ -227,8 +227,9 @@ func (s *Session) toolResultsMadeProgress(results []tool.ExecResult) bool {
 
 // codeCallMadeProgress reports whether a run_code cell completed at least one
 // real mutating nested action (a succeeded !ReadOnly nested tool other than the
-// result tool and task_list, even if outer JS later threw) OR successfully
-// persisted a changed workspace checkpoint relative to the committed head.
+// result tool and task_list, or a mutating nested child agent, even if outer JS
+// later threw) OR successfully persisted a changed workspace checkpoint
+// relative to the committed head.
 func (s *Session) codeCallMadeProgress(r tool.ExecResult, resultName string) bool {
 	ev := r.CodeCallEvidence
 	if ev == nil || s.reg == nil {
@@ -239,6 +240,11 @@ func (s *Session) codeCallMadeProgress(r tool.ExecResult, resultName string) boo
 			continue
 		}
 		if t := s.reg.Get(tc.Tool); t != nil && !t.ReadOnly {
+			return true
+		}
+	}
+	for _, ac := range ev.AgentCalls {
+		if ac.Mutated {
 			return true
 		}
 	}

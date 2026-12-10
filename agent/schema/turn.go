@@ -480,17 +480,18 @@ func (c *CodeCalls) Clone() *CodeCalls {
 // CodeCallEvidence records structured execution provenance for one run_code
 // tool call on its owning TurnToolResults entry.
 type CodeCallEvidence struct {
-	OuterCallID       string               `json:"outer_call_id"`
-	ResultOrdinal     int                  `json:"result_ordinal"`
-	CellID            string               `json:"cell_id,omitempty"`
-	WorkspaceGenID    string               `json:"workspace_gen_id,omitempty"`
-	DurationMS        int64                `json:"duration_ms,omitempty"`
-	Status            string               `json:"status,omitempty"`
-	WorkspaceManifest string               `json:"workspace_manifest,omitempty"`
-	Phases            []CodePhaseRecord    `json:"phases,omitempty"`
-	ToolCalls         []CodeToolCallRecord `json:"tool_calls,omitempty"`
-	LLMCalls          []CodeLLMCallRecord  `json:"llm_calls,omitempty"`
-	OmittedCalls      int                  `json:"omitted_calls,omitempty"`
+	OuterCallID       string                `json:"outer_call_id"`
+	ResultOrdinal     int                   `json:"result_ordinal"`
+	CellID            string                `json:"cell_id,omitempty"`
+	WorkspaceGenID    string                `json:"workspace_gen_id,omitempty"`
+	DurationMS        int64                 `json:"duration_ms,omitempty"`
+	Status            string                `json:"status,omitempty"`
+	WorkspaceManifest string                `json:"workspace_manifest,omitempty"`
+	Phases            []CodePhaseRecord     `json:"phases,omitempty"`
+	ToolCalls         []CodeToolCallRecord  `json:"tool_calls,omitempty"`
+	LLMCalls          []CodeLLMCallRecord   `json:"llm_calls,omitempty"`
+	AgentCalls        []CodeAgentCallRecord `json:"agent_calls,omitempty"`
+	OmittedCalls      int                   `json:"omitted_calls,omitempty"`
 }
 
 // Clone returns an independently mutable copy of CodeCallEvidence.
@@ -499,6 +500,7 @@ func (e CodeCallEvidence) Clone() CodeCallEvidence {
 	out.Phases = append([]CodePhaseRecord(nil), e.Phases...)
 	out.ToolCalls = append([]CodeToolCallRecord(nil), e.ToolCalls...)
 	out.LLMCalls = append([]CodeLLMCallRecord(nil), e.LLMCalls...)
+	out.AgentCalls = append([]CodeAgentCallRecord(nil), e.AgentCalls...)
 	return out
 }
 
@@ -550,6 +552,21 @@ type CodeLLMCallRecord struct {
 	DurationMS       int64  `json:"duration_ms,omitempty"`
 	Status           string `json:"status,omitempty"`
 	Error            string `json:"error,omitempty"`
+}
+
+// CodeAgentCallRecord records one nested delegate spawn or wait issued from inside a code cell.
+type CodeAgentCallRecord struct {
+	DelegateID     string `json:"delegate_id,omitempty"`
+	ChildSessionID string `json:"child_session_id,omitempty"`
+	AgentType      string `json:"agent_type,omitempty"`
+	Model          string `json:"model,omitempty"`
+	Intent         string `json:"intent,omitempty"`
+	Phase          string `json:"phase,omitempty"`
+	Status         string `json:"status,omitempty"`
+	TranscriptRef  string `json:"transcript_ref,omitempty"`
+	Worktree       string `json:"worktree,omitempty"`
+	DurationMS     int64  `json:"duration_ms,omitempty"`
+	Mutated        bool   `json:"mutated,omitempty"`
 }
 
 // HookInfo is the persisted detail of one completed hook: the same fields the

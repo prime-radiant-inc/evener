@@ -20,8 +20,8 @@ const (
 //   - Every CodeToolCallRecord.ArgsPreview is capped to <= MaxCodeCallArgsPreviewBytes UTF-8 bytes.
 //   - The serialized JSON of the returned slice is guaranteed <= MaxCodeCallsTurnBytes (64 KiB).
 //     When over budget, it strips oldest ArgsPreview and WorkspaceManifest previews first,
-//     then drops oldest individual Phases and ToolCalls records while incrementing
-//     OmittedCalls and preserving header fields.
+//     then drops oldest individual Phases/ToolCalls/AgentCalls/LLMCalls records
+//     while incrementing OmittedCalls and preserving header fields.
 //
 // The input slice and its nested slices are never mutated.
 func BoundCodeCallsEvidence(in []CodeCallEvidence) []CodeCallEvidence {
@@ -69,6 +69,12 @@ func BoundCodeCallsEvidence(in []CodeCallEvidence) []CodeCallEvidence {
 		if trimOldestSlice(out, i,
 			func(e *CodeCallEvidence) []CodeToolCallRecord { return e.ToolCalls },
 			func(e *CodeCallEvidence, v []CodeToolCallRecord) { e.ToolCalls = v },
+		) {
+			return out
+		}
+		if trimOldestSlice(out, i,
+			func(e *CodeCallEvidence) []CodeAgentCallRecord { return e.AgentCalls },
+			func(e *CodeCallEvidence, v []CodeAgentCallRecord) { e.AgentCalls = v },
 		) {
 			return out
 		}

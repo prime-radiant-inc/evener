@@ -558,6 +558,7 @@ func NewSession(client *llm.Client, profile *provider.Profile, env execenv.Execu
 		rootCodeBudget:                rootBudget,
 		subscriberCountFn:             cfg.spawn.subscriberCount,
 	}
+	s.codeAgents = newSessionCodeAgentHost(s)
 	s.bindDescendantTranscriptPublication()
 	defer func() {
 		if !initComplete {
@@ -1352,6 +1353,7 @@ func RestoreSessionFromMetaWithConfig(client *llm.Client, profile *provider.Prof
 		rootCodeBudget:              rootBudget,
 		subscriberCountFn:           cfg.spawn.subscriberCount,
 	}
+	s.codeAgents = newSessionCodeAgentHost(s)
 	s.bindDescendantTranscriptPublication()
 	defer func() {
 		if !restoreComplete {

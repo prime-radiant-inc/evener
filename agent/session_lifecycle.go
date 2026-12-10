@@ -2125,8 +2125,9 @@ func (s *Session) processOneInput(ctx context.Context, input string, images []Im
 		// result. Credited from the executed results, not the proposed calls,
 		// so an unknown name or a rejected write never resets the no-progress
 		// streak. Accumulated as a turn-level OR across the turn's rounds.
-		if !progressed && s.toolResultsMadeProgress(results) {
+		if s.toolResultsMadeProgress(results) {
 			progressed = true
+			s.hasMutated.Store(true)
 		}
 
 		timings.ToolExec = time.Since(tPhaseStart)
