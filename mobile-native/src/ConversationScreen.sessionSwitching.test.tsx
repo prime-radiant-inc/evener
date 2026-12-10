@@ -16,7 +16,7 @@ import {
 	thread,
 	type,
 	typeInComposer,
-} from "./conversationScreenHarness.testkit";
+} from "./conversationScreenHarnessTestUtils";
 import { subagentOutcomesDelegatesResponse } from "@evener/appwire-client/testing/subagentWireFixtures";
 
 import { activityChangedNotification } from "@evener/appwire-client/testing/notifications";

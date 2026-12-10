@@ -18,7 +18,7 @@ import {
 	thread,
 	type,
 	typeInComposer,
-} from "./conversationScreenHarness.testkit";
+} from "./conversationScreenHarnessTestUtils";
 
 // The Session's one Send and the tray's Stop, on the real ConversationScreen:
 // what a person presses, and which requests reach the hub through the durable

@@ -16,7 +16,7 @@ import {
 	thread,
 	type,
 	typeInComposer,
-} from "./conversationScreenHarness.testkit";
+} from "./conversationScreenHarnessTestUtils";
 import { FakeClient } from "@evener/appwire-client/testing/fakeClient";
 
 // The Session's one Send and the tray's Stop, on the real ConversationScreen:

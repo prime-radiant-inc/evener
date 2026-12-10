@@ -3,9 +3,12 @@
 // the file-level lifecycle around every case (console strictness, teardown,
 // sqlite close). Importing this module arms its mocks and hooks, so a suite
 // imports it before any module that reaches the mocked providers - the
-// pattern is conversationPlatform.testkit.tsx. The mutable singletons are
-// fresh per test file (the forks pool isolates files); suites keep their own
-// fixtures and describe blocks.
+// pattern is conversationPlatform.testkit.tsx. The name is the TestUtils
+// form rather than .testkit because the module imports the AppWire
+// testing/ subpath, which only *.test.*, __tests__/, src/dev/, and
+// *TestUtils.* files may do. The mutable singletons are fresh per test file
+// (the forks pool isolates files); suites keep their own fixtures and
+// describe blocks.
 
 import { nativePlatform } from "./conversationPlatform.testkit";
 import { FakeClient } from "@evener/appwire-client/testing/fakeClient";
