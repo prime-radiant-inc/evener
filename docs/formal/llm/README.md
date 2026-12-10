@@ -459,10 +459,10 @@ Run with `module=StreamSteer` using the TLC v1.7.4 command in [Reproduce](#repro
 
 | Configuration | Bounds / variant | Exit | Generated / distinct | Depth | Verdict |
 |---|---|---:|---:|---:|---|
-| `StreamSteer` | `MaxSteers=2`, `BugResendPending=FALSE`, `BugDropOnDisconnect=FALSE` | 0 | 658 / 226 | 10 | Passes `TypeOK`, `NoLostSteer`, `LocalMatchesPerceived`, `AtMostOnceDelivery`, `CausalOrderPreserved`, `ContextMeterMatchesLatest` |
-| `StreamSteerBugResendPending` | `MaxSteers=2`, `BugResendPending=TRUE` | 12 | 320 / 155 | 7 | Fails `AtMostOnceDelivery` (double-sends `steer.pending` on `chained_ws` Round `N+1`) |
+| `StreamSteer` | `MaxSteers=2`, `BugResendPending=FALSE`, `BugDropOnDisconnect=FALSE` | 0 | 1294 / 442 | 11 | Passes `TypeOK`, `NoLostSteer`, `LocalMatchesPerceived`, `AtMostOnceDelivery`, `CausalOrderPreserved`, `ContextMeterMatchesLatest` |
+| `StreamSteerBugResendPending` | `MaxSteers=2`, `BugResendPending=TRUE` | 12 | 675 / 319 | 8 | Fails `AtMostOnceDelivery` (double-sends `steer.pending` on `chained_ws` Round `N+1`) |
 | `StreamSteerBugDropOnDisconnect` | `MaxSteers=2`, `BugDropOnDisconnect=TRUE` | 12 | 32 / 23 | 4 | Fails `NoLostSteer` (drops uncommitted in-flight steer on socket disconnect) |
 
 Shortest negative-control traces:
-- `StreamSteerBugResendPending`: `AdmitSteer("S1")` -> `EnterToolCalls` -> `SendSteer` -> `SteerPendingOnToolCalls` -> `CompleteToolRound` -> `DispatchRoundNPlus1("chained_ws")` places `"S1"` twice in `modelPerceived`.
+- `StreamSteerBugResendPending`: `AdmitSteer("S1")` -> `EnterToolCalls` -> `SendSteer` -> `SteerPendingOnToolCalls` -> `CompleteToolRound` -> `DispatchRoundNPlus1("chained_ws")` -> `SettleRoundNPlus1` places `"S1"` twice in `modelPerceived`.
 - `StreamSteerBugDropOnDisconnect`: `AdmitSteer("S1")` -> `SendSteer` -> `SocketDrop` clears `inFlight` without returning `"S1"` to `pending`.

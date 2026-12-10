@@ -4,7 +4,6 @@ CONSTANTS MaxSteers, BugResendPending, BugDropOnDisconnect
 VARIABLES s
 
 vars == <<s>>
-SteerIDs == {"S1", "S2"}
 Item(k, id) == [kind |-> k, id |-> id]
 SeqContainsID(seq, id) == \E i \in 1..Len(seq) : seq[i] = id
 HistorySteerIDs(seq) == {seq[i].id : i \in {j \in 1..Len(seq) : seq[j].kind = "Steer"}}
@@ -12,14 +11,14 @@ AllSteers(seq) == [i \in 1..Len(seq) |-> Item("Steer", seq[i])]
 
 (* Bounded model of session-pinned Responses WebSocket live steering.
    Steers ("S1", "S2") are sent one in-flight steer at a time across
-   streaming_prose, streaming_tool_calls, socket_drop, steer_failed, and
-   user_stop, followed by Round N+1 over chained_ws, unchained_ws, or
-   full_replay_sse. Steers admitted during streaming_part2 stay queued until
-   Part 2 commits. *)
+   streaming_prose, streaming_tool_calls, socket_drop, steer_failed,
+   user_stop, and Round N+1 dispatch/settlement (chained_ws, unchained_ws,
+   or full_replay_sse). *)
 Init == s = [
     phase |-> "streaming_prose", wsConnected |-> TRUE, admitted |-> <<>>,
     pending |-> <<>>, inFlight |-> <<>>, serverPrepended |-> <<>>,
     heldByStop |-> <<>>, localHistory |-> <<>>, modelPerceived |-> <<>>,
+    r2Mode |-> "", r2Pending |-> <<>>, r2Steers |-> <<>>, r2Local |-> <<>>,
     part1Usage |-> 0, contextMeter |-> 0, cumBilled |-> 0, lastTokens |-> 0
 ]
 
@@ -33,33 +32,26 @@ SendSteer ==
     /\ s.phase \in {"streaming_prose", "streaming_tool_calls"}
     /\ s' = [s EXCEPT !.pending = Tail(@), !.inFlight = Append(@, Head(s.pending))]
 
-(* Branch C: response.steer.failed rolls uncommitted steer back to front of pending. *)
 SteerFailed ==
     /\ s.wsConnected /\ Len(s.inFlight) > 0
     /\ s.phase \in {"streaming_prose", "streaming_tool_calls"}
     /\ s' = [s EXCEPT !.pending = <<Head(s.inFlight)>> \o @, !.inFlight = Tail(@)]
 
-(* Branch A: response.incomplete(reason:"steered") + continuation response.created. *)
 SteerIncompleteAndContinue(u) ==
     /\ s.wsConnected /\ s.phase = "streaming_prose" /\ Len(s.inFlight) > 0
     /\ u \in 1..2
     /\ s' = [s EXCEPT !.phase = "streaming_part2", !.part1Usage = u]
 
-(* Continuation commits [Part1, Steer(s), Part2]. Context meter uses Part2 only;
-   Part1 usage is billed to cumBilled only. *)
 CommitPart2(u, nextPhase) ==
     /\ s.wsConnected /\ s.phase = "streaming_part2" /\ u \in 3..4
     /\ nextPhase \in {"done", "streaming_tool_calls"}
-    /\ LET part1 == <<Item("AssistantPart1", "")>>
-           steers == AllSteers(s.inFlight)
-           part2 == <<Item("AssistantPart2", "")>>
-           added == part1 \o steers \o part2 IN
+    /\ LET added == <<Item("AssistantPart1", "")>> \o AllSteers(s.inFlight)
+                    \o <<Item("AssistantPart2", "")>> IN
        s' = [s EXCEPT !.phase = nextPhase, !.inFlight = <<>>,
                        !.localHistory = @ \o added, !.modelPerceived = @ \o added,
                        !.part1Usage = 0, !.contextMeter = u,
                        !.lastTokens = u, !.cumBilled = @ + s.part1Usage + u]
 
-(* Normal prose completion with no uncommitted in-flight steers. *)
 CompleteProseNormal(u) ==
     /\ s.wsConnected /\ s.phase = "streaming_prose" /\ Len(s.inFlight) = 0
     /\ u \in 1..2
@@ -68,69 +60,75 @@ CompleteProseNormal(u) ==
                        !.modelPerceived = @ \o fin, !.contextMeter = u,
                        !.lastTokens = u, !.cumBilled = @ + u]
 
-(* Model emits function_call items directly in Round N. *)
 EnterToolCalls ==
     /\ s.wsConnected /\ s.phase = "streaming_prose" /\ Len(s.inFlight) = 0
     /\ s' = [s EXCEPT !.phase = "streaming_tool_calls"]
 
-(* Branch B: server accepts steer as steer.pending for next previous_response_id. *)
 SteerPendingOnToolCalls ==
     /\ s.wsConnected /\ s.phase = "streaming_tool_calls" /\ Len(s.inFlight) > 0
-    /\ s' = [s EXCEPT !.serverPrepended = @ \o <<Head(s.inFlight)>>,
-                       !.inFlight = Tail(@)]
+    /\ s' = [s EXCEPT !.serverPrepended = @ \o <<Head(s.inFlight)>>, !.inFlight = Tail(@)]
 
-(* Round N finishes tool calls; [AssistantToolCalls, ToolOutputs] commit while
-   serverPrepended steers stay in pending store until Round N+1 settles or Stop. *)
 CompleteToolRound(u) ==
     /\ s.wsConnected /\ s.phase = "streaming_tool_calls" /\ Len(s.inFlight) = 0
     /\ u \in 1..2
     /\ LET tc == <<Item("AssistantToolCalls", ""), Item("ToolOutputs", "")>> IN
        s' = [s EXCEPT !.phase = "round_n_plus_1_ready",
-                       !.localHistory = @ \o tc,
-                       !.modelPerceived = @ \o tc,
+                       !.localHistory = @ \o tc, !.modelPerceived = @ \o tc,
                        !.contextMeter = u, !.lastTokens = u, !.cumBilled = @ + u]
 
-(* Round N+1 dispatch:
-   - chained_ws: uses previous_response_id on owning socket; omits serverPrepended
-     from wire delta unless BugResendPending=TRUE.
-   - unchained_ws / full_replay_sse: sends full history without chaining anchor
-     (e.g. continuation=off or after socket drop), including serverPrepended. *)
-DispatchRoundNPlus1(mode, u) ==
-    /\ s.phase = "round_n_plus_1_ready" /\ u \in 3..4
+(* Dispatch Round N+1 while keeping dispatched steers unretired until SettleRoundNPlus1. *)
+DispatchRoundNPlus1(mode) ==
+    /\ s.phase = "round_n_plus_1_ready"
     /\ (mode \in {"chained_ws", "unchained_ws"} => s.wsConnected)
     /\ LET wireDelta == IF mode = "chained_ws"
-                        THEN IF BugResendPending
-                             THEN s.serverPrepended \o s.pending
+                        THEN IF BugResendPending THEN s.serverPrepended \o s.pending
                              ELSE s.pending
                         ELSE s.serverPrepended \o s.pending
-           serverPrepend == IF mode = "chained_ws" THEN s.serverPrepended ELSE <<>>
-           perceivedSteers == AllSteers(serverPrepend \o wireDelta)
-           localSteers == AllSteers(s.serverPrepended \o s.pending)
-           newLocal == localSteers \o <<Item("AssistantFinal", "")>>
-           finalItem == <<Item("AssistantFinal", "")>> IN
-       s' = [s EXCEPT !.phase = "done", !.pending = <<>>, !.serverPrepended = <<>>,
-                       !.localHistory = @ \o newLocal,
-                       !.modelPerceived = @ \o perceivedSteers \o finalItem,
+           serverPrepend == IF mode = "chained_ws" THEN s.serverPrepended ELSE <<>> IN
+       s' = [s EXCEPT !.phase = "streaming_round_n_plus_1", !.r2Mode = mode,
+                       !.r2Pending = s.pending, !.pending = <<>>,
+                       !.r2Steers = AllSteers(serverPrepend \o wireDelta),
+                       !.r2Local = AllSteers(s.serverPrepended \o s.pending)]
+
+(* Commit TurnSteering and retire dispatched steers once Round N+1 settles; steers
+   admitted mid-Round-N+1 remain in s.pending. *)
+SettleRoundNPlus1(u) ==
+    /\ s.phase = "streaming_round_n_plus_1" /\ u \in 3..4
+    /\ (s.r2Mode \in {"chained_ws", "unchained_ws"} => s.wsConnected)
+    /\ LET fin == <<Item("AssistantFinal", "")>> IN
+       s' = [s EXCEPT !.phase = "done", !.serverPrepended = <<>>,
+                       !.r2Mode = "", !.r2Pending = <<>>, !.r2Steers = <<>>, !.r2Local = <<>>,
+                       !.localHistory = @ \o s.r2Local \o fin,
+                       !.modelPerceived = @ \o s.r2Steers \o fin,
                        !.contextMeter = u, !.lastTokens = u, !.cumBilled = @ + u]
 
-(* Socket drop/stall: before Round N commits, rollback uncommitted steers in
-   FIFO order unless BugDropOnDisconnect=TRUE; after tool round commits, forces full_replay_sse. *)
+(* Socket drop: before Round N commits, rollback uncommitted steers; during
+   Round N+1 streaming, return to round_n_plus_1_ready for full_replay_sse unless
+   BugDropOnDisconnect drops serverPrepended. *)
 SocketDrop ==
     /\ s.wsConnected /\ s.phase # "done"
     /\ IF s.phase = "round_n_plus_1_ready"
        THEN s' = [s EXCEPT !.wsConnected = FALSE]
+       ELSE IF s.phase = "streaming_round_n_plus_1"
+       THEN IF BugDropOnDisconnect
+            THEN s' = [s EXCEPT !.wsConnected = FALSE, !.phase = "done",
+                            !.pending = s.r2Pending \o @, !.serverPrepended = <<>>,
+                            !.r2Mode = "", !.r2Pending = <<>>, !.r2Steers = <<>>, !.r2Local = <<>>]
+            ELSE s' = [s EXCEPT !.wsConnected = FALSE, !.phase = "round_n_plus_1_ready",
+                            !.pending = (s.serverPrepended \o s.r2Pending) \o @, !.serverPrepended = <<>>,
+                            !.r2Mode = "", !.r2Pending = <<>>, !.r2Steers = <<>>, !.r2Local = <<>>]
        ELSE LET rolledBack == IF BugDropOnDisconnect THEN <<>>
                               ELSE s.serverPrepended \o s.inFlight IN
             s' = [s EXCEPT !.wsConnected = FALSE, !.phase = "done",
-                            !.pending = rolledBack \o @,
-                            !.inFlight = <<>>, !.serverPrepended = <<>>]
+                            !.pending = rolledBack \o @, !.inFlight = <<>>, !.serverPrepended = <<>>]
 
-(* Branch C: user Stop rolls back uncommitted steers in FIFO order and parks in heldByStop. *)
+(* Stop parks pending and un-settled steers in heldByStop without recording TurnSteering. *)
 UserStop ==
     /\ s.phase # "done"
-    /\ LET parked == s.serverPrepended \o s.inFlight \o s.pending IN
+    /\ LET parked == s.serverPrepended \o s.r2Pending \o s.inFlight \o s.pending IN
        s' = [s EXCEPT !.phase = "done", !.heldByStop = @ \o parked,
-                       !.pending = <<>>, !.inFlight = <<>>, !.serverPrepended = <<>>]
+                       !.pending = <<>>, !.inFlight = <<>>, !.serverPrepended = <<>>,
+                       !.r2Mode = "", !.r2Pending = <<>>, !.r2Steers = <<>>, !.r2Local = <<>>]
 
 Done == /\ s.phase = "done" /\ UNCHANGED vars
 
@@ -139,13 +137,14 @@ Next ==
     \/ SteerPendingOnToolCalls \/ SocketDrop \/ UserStop \/ Done
     \/ (\E u \in 1..2 : SteerIncompleteAndContinue(u) \/ CompleteProseNormal(u) \/ CompleteToolRound(u))
     \/ (\E u \in 3..4, p \in {"done", "streaming_tool_calls"} : CommitPart2(u, p))
-    \/ (\E m \in {"chained_ws", "unchained_ws", "full_replay_sse"}, u \in 3..4 : DispatchRoundNPlus1(m, u))
+    \/ (\E m \in {"chained_ws", "unchained_ws", "full_replay_sse"} : DispatchRoundNPlus1(m))
+    \/ (\E u \in 3..4 : SettleRoundNPlus1(u))
 
 Spec == Init /\ [][Next]_vars
 
 TypeOK ==
     /\ s.phase \in {"streaming_prose", "streaming_tool_calls", "streaming_part2",
-                    "round_n_plus_1_ready", "done"}
+                    "round_n_plus_1_ready", "streaming_round_n_plus_1", "done"}
     /\ s.wsConnected \in BOOLEAN
     /\ BugResendPending \in BOOLEAN /\ BugDropOnDisconnect \in BOOLEAN
     /\ Len(s.admitted) <= MaxSteers
