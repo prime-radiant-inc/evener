@@ -3,9 +3,9 @@
 The repository's root `AGENTS.md` applies here too. This file adds what is
 specific to the native iOS app.
 
-Read [the design](../docs/superpowers/specs/2026-12-01-evener-ios-native-design.md)
-before changing anything under `ios/`. It says what the app is for, how it
-should feel, and how it is put together.
+Before changing anything under `ios/`, read the [native architecture](../docs/superpowers/specs/2026-12-01-evener-ios-native-design.md)
+for app structure and interactions, and [Evener’s visual voice](../docs/product/visual-voice.md)
+for current design rules. Use the latter when an older type or spacing rule differs.
 
 ## Layout
 
@@ -150,11 +150,11 @@ Duo` closed, open, and rotated. The simulator tool can set the Duo's posture.
   primary actions, links and selection, with the fixed indigo fill for delivered
   messages. Amber means attention, green means working, and red marks failure
   or a destructive action. Pair status colors with a shape or words.
-- New York (the system serif) for agent prose and large titles, SF for
-  controls, SF Mono for code and paths. Use text styles that inherit the
-  device's Evener text size. Code, file contents, and output use the code
-  size. Both respect the person's iOS accessibility size as a minimum.
-  Keep fixed point sizes inside `EvenerDesign`.
+- Use upright SF for both speakers and for intents, thoughts and counts. Reserve
+  New York for one full-size place title and optionally a document reader.
+  Use tabular SF for totals and system mono for machine text. Keep fixed
+  sizes in `EvenerDesign`. Respect the person’s text and code sizes, spacing
+  and any explicit reading face. iOS accessibility size is the minimum.
 - SF Symbols for icons. System controls, sheets, and menus before custom
   ones.
 - Only three things move continuously: the working ring, the pulse trace,

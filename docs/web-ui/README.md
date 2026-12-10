@@ -9,15 +9,10 @@ Design documentation for the web hub (`cmd/evener-hub`).
 - **[Session activity](../product/session-activity.md)** — ownership of scoped
   delegate, shell-job and watch reads, compact navigation, pagination and shared
   recovery. Use this contract when changing activity surfaces or subscriptions.
-- **[design-system.md](design-system.md)** — the authoritative design law, starting with
-  the [editorial-instrument rationale](design-system.md#design-model-an-editorial-instrument):
-  conversation for understanding, evidence for verification and controls for intervention.
-  It records behavioral consequences, tradeoffs and review questions, then tokens,
-  the editorial system (cool neutral paper/ink with an indigo accent, serif reading, a flat
-  frame with rounded, quietly raised objects), inline tool/delegate
-  grammar and provenance, source coverage, type, space, motion, the cadence instrument,
-  the widget library under `cmd/evener-hub/frontend/src/widgets/`, and the
-  [cross-platform shell navigation contract](design-system.md#13-cross-platform-shell-navigation-and-chrome).
+- **[Evener’s visual voice](../product/visual-voice.md)** sets the target for type, spacing and
+  emphasis across clients. It shows the same work in a healthy session and a failed one.
+- **[Web design system](design-system.md)** covers interaction contracts, inline tools and
+  delegates, shipped tokens, widgets, motion and [shell navigation](design-system.md#13-cross-platform-shell-navigation-and-chrome).
 - **[iPhone Duo layouts](../design/mobile/iphone-duo.md)** — Duo cover, inner
   portrait, and inner landscape chrome, edge-toolbar slot order, and iOS Home
   Screen standalone viewport support.
@@ -33,8 +28,7 @@ Design documentation for the web hub (`cmd/evener-hub`).
   it. Cited from live source comments.
 - **[typography-spacing-critique-2026-09-06.md](typography-spacing-critique-2026-09-06.md)** —
   measured critique of type scale, measure, rhythm and balance on desktop and
-  phone. The ramp, measure and rhythm work landed; the current editorial system
-  supersedes its two-face premise. See the canonical guide for shipped values.
+  phone. See the web design system for shipped values and the visual voice for the target.
 - **[keybindings.md](keybindings.md)** — the keybindings dispatcher: registry,
   scope stack, precedence layers, per-binding policy flags, and how to
   register an action or a chord, the shipped default binding map (including
@@ -552,11 +546,8 @@ There is no static example gallery to keep in sync. Run the dev server and open
 rendered from the real tokens. `src/dev/WidgetGallery.test.tsx` fails the build
 the day a widget has no section, so it cannot silently go stale.
 
-**`/dev/type`** does the same for the type system itself: Inter operations, Source Serif 4
-reading (normal and italic), JetBrains Mono evidence, the size ramp, the
-three line-heights, the eyebrow recipe, the four rhythm steps and a paragraph
-at each measure, in both themes, so a ramp change is reviewed as a picture
-rather than a diff.
+**`/dev/type`** shows the implemented faces, sizes, leading, rhythm and reading measures
+in both themes. Compare the gallery with the visual target when reviewing a change.
 
 **`/dev/surfaces`** renders real composite surfaces, including transcript evidence,
 for checking the implemented editorial system in context. The guide's

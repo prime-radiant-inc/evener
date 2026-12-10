@@ -1,19 +1,18 @@
 # Building hub web UI with the design system
 
 How to build or change UI in the hub frontend (`cmd/evener-hub/frontend/src`)
-so it stays on the design system. The design law itself (why the palette,
-type, motion, and widget contracts are what they are) lives in
-[docs/web-ui/design-system.md](../web-ui/design-system.md); this page is the
-working procedure.
+so it stays on the design system. Use [Evener’s visual voice](../product/visual-voice.md)
+for the target hierarchy, type, spacing and emphasis. The [web design system](../web-ui/design-system.md)
+owns interaction, tokens, motion and widget contracts; this page is the working procedure.
 
 ## Where the truth lives
 
 - **Palette:** `@evener/appwire-client/palette` (source:
   `appwire-client/typescript/palette.ts`) is the one color source for the web
-  and the phone, and owns the shared OKLab mix. The web
+  and the React Native Android client, and owns the shared OKLab mix. The web
   declares those colors as custom properties in `src/styles/tokens.css`, in
   both themes; `src/styles/token-contract.test.ts` fails when that file
-  drifts from the shared source. The phone aliases the same roles in
+  drifts from the shared source. The Android client aliases the same roles in
   `mobile-native/src/design/tokens.ts`. Non-color tokens (space, radius,
   type size, z-index, shadow, motion duration) are declared in `tokens.css`
   alone.
@@ -43,11 +42,11 @@ working procedure.
 
 1. **Compose from widgets.** A button is `Button` or `IconButton`, a text
    field is `Input` or `Textarea`, a choice is `Select`, `SegmentedControl`,
-   `RadioGroup`, or `Switch`, a count is `Badge`, a label pill is `Chip`, an
-   empty pane is `EmptyState` (`size="compact"` inside a list or section), a
+   `RadioGroup`, or `Switch`. Keep passive counts in tabular sans. Use `Badge` or `Chip`
+   for an independently meaningful state. An empty pane is `EmptyState` (`size="compact"` inside a list or section), a
    modal is `Dialog`/`Sheet`/`ConfirmDialog`. An inline status, hint, or
-   error is `InlineNotice`; a list row is `ListRow`; an uppercase group label
-   is `Eyebrow`; label/value facts are `PropertyList`; a shortcut reference
+   error is `InlineNotice`; a list row is `ListRow`. Use one sentence-case section
+   name. Label/value facts are `PropertyList`; a shortcut reference
    is `ShortcutList`; an inline text action is `Button variant="link"`;
    screen-reader-only text is `VisuallyHidden`.
    Do not write a raw `<button>`, `<input>`, `<select>`, or `<textarea>`

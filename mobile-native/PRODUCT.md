@@ -2,6 +2,8 @@
 
 <!-- impeccable:product-schema 1 -->
 
+This brief and its [generated design preview](.impeccable/design.json) record the former Expo iPhone shell. For current design decisions use [Evener’s visual voice](../docs/product/visual-voice.md); for the shipping iPhone app see the [SwiftUI guide](../ios/README.md).
+
 ## Platform
 
 ios

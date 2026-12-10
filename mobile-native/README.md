@@ -2,6 +2,8 @@
 
 This directory contains the Expo-based Android development client.
 
+Use [Evener’s visual voice](../docs/product/visual-voice.md) for type and spacing, and the [React Native design guide](DESIGN.md) for this client’s controls.
+
 The shipping iPhone app is the [native Swift client](../ios/README.md).
 For its TestFlight build and signing instructions, see the
 [iPhone distribution guide](../docs/design/mobile/ios-build-distribution.md).

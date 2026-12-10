@@ -220,8 +220,8 @@ completion list scrolls vertically. Choosing a built-in session action such as
 `/goal` inserts its invocation so you can edit the argument before sending.
 
 In **Chat**, tap the action count between messages to see what the agent did.
-**Intent** opens the group and shows each action in italic. Tap an intent to
-inspect just that call without leaving the conversation. **Tools** adds each
+**Intent** opens the group and shows what each action set out to do. Tap an
+intent to inspect that call without leaving the conversation. **Tools** adds each
 call’s command or target. **Activity** also opens its recorded results.
 **Full** includes recorded thinking. Failed calls stay outside the group.
 Open the details button on an expanded call to read its complete evidence.
@@ -489,7 +489,8 @@ and adds its own under the same first word.
 
 A debug build carries a gallery of everything in `EvenerDesign`: a mock
 Board, a mock conversation, and each part on its own with the palette's
-measured contrast.
+measured contrast. Compare the Board’s hierarchy and both speakers’ text in
+this build with [Evener’s visual voice](../docs/product/visual-voice.md).
 
 ```sh
 ios/scripts/build-app.sh --launch -- -screen gallery
@@ -535,5 +536,5 @@ This writes the light, dark and tinted icons into the asset catalog's
 ## Where things are
 
 See [AGENTS.md](AGENTS.md) for the module layout and the rules the code
-follows, and [the design](../docs/superpowers/specs/2026-12-01-evener-ios-native-design.md)
+follows, and [the native architecture](../docs/superpowers/specs/2026-12-01-evener-ios-native-design.md)
 for what the app is and why.

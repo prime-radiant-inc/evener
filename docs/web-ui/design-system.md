@@ -1,22 +1,16 @@
 # Evener Web Hub — Design System & Style Guide (v3)
 
-Status: **current editorial design system**. The canonical
-system for the React + CSS Modules frontend under `cmd/evener-hub/frontend/src/`.
-The real `/dev/widgets`, `/dev/type`, and `/dev/surfaces` galleries show it in both themes.
+**[Evener’s visual voice](../product/visual-voice.md)** sets the design target across clients.
+This guide owns web interaction, widget contracts and implementation recipes. `/dev/widgets`,
+`/dev/type`, and `/dev/surfaces` show the current build in both themes.
 
-**Platform scope.** This guide governs the web frontend, including its phone browser
-layout. The native iPhone app is governed by [mobile-native/DESIGN.md](../../mobile-native/DESIGN.md)
-and its [native tokens](../../mobile-native/src/design/tokens.ts). Both clients render the
-one palette in [the shared palette source](../../appwire-client/typescript/palette.ts); the native tokens alias its
-roles onto the phone's surface vocabulary, so the palette and its semantic meanings are
-shared rather than transcribed twice. Typography, geometry, and navigation remain
-platform-native: do not copy this guide's type sizes, radii, or breakpoint rules literally
-onto iOS. The native app uses neutral light/dark surfaces, SF interface text, optional
-Source Serif reading text, Menlo evidence, and native stacks and sheets.
+**Platform scope.** The hub runs in desktop and mobile browsers and as a Home Screen web app.
+The [SwiftUI iPhone app](../../ios/README.md) speaks AppWire directly and has no web view.
+The [React Native client](../../mobile-native/README.md) is for Android development. References
+below to a native *host* describe the retained web-host integration, separate from SwiftUI.
 
-The iPhone app hosts this same mobile workspace. Its shell draws the ordinary
-conversation header with iOS controls. The web composer, navigation, Find,
-Sessions, Overview, sheets and menus share a material palette with translucent
+In that hosted workspace the shell draws the ordinary conversation header with iOS controls.
+The web composer, navigation, Find, Sessions, Overview, sheets and menus share a material palette with translucent
 fills, highlights and edges. Safari, other iPhone and iPad browsers, and the
 Home Screen web app use these same controls. Long lists, messages, code and
 documents keep their reading surfaces. The native shell starts opaque until
@@ -24,7 +18,7 @@ iOS reports glass availability. Browsers use their backdrop support and
 reported transparency and contrast preferences. Settings changes take effect
 in place.
 
-In an iPhone or iPad conversation, the composer and its floating menus use a
+In a web conversation on iPhone or iPad, the composer and its floating menus use a
 single Glass-HQ scene over the visible transcript. A worker served by the hub
 draws the material. WebKit keeps the editable field, action labels and touch
 targets above it. The controls retain their CSS material until the renderer
@@ -46,15 +40,11 @@ keyboard. Value selectors use the platform picker. Command menus and inline
 completions use the shared web actions, with system text, thumb-sized rows
 and a denser glass surface so commands stay readable over a conversation.
 
-The approved [editorial-instrument design](../superpowers/specs/2026-09-09-tufte-webui-design.md)
-supersedes the Beautiful UI aesthetic mandate for palette and typography; shape, enclosure
-and elevation follow the radius ladder and elevation steps in §2.
-It does **not** replace the interaction law, widget APIs, semantic color meanings,
-accessibility floors or honest-liveness rules. Source now implements tokens, shared
-widgets, typography, inline tool/delegate hierarchy, shell, forms, composer and ledgers.
-Some surfaces inherit shared styling rather than a separate redesign; see
-[source coverage](#editorial-source-coverage). Release verification is recorded separately
-under [acceptance and limits](#acceptance-and-limits); this guide is not a release certificate.
+The [editorial-instrument design](../superpowers/specs/2026-09-09-tufte-webui-design.md)
+explains the existing web recipes. Where a recipe differs from the visual voice, use the
+visual voice for new work. Preserve widget APIs, accessibility, disclosure and liveness.
+See [source coverage](#editorial-source-coverage) and [acceptance and limits](#acceptance-and-limits)
+for implementation and verification evidence.
 
 **Provenance and attribution.** The 2026-08-13 system adapted
 [Beautiful UI](https://www.beautifului.dev), MIT License, Copyright (c) 2026 Shane Levine.
@@ -122,9 +112,8 @@ losing the conversation that made the evidence relevant.
 - **Shared desktop icon rail (Option A).** Above `700px`, every transcript run row sits inside `.runContent` or `.intentGroupItems` (`--speaker-gutter`, 34px) and seats its leading icon in the `0–24px` speaker-avatar column via `styles/railseat.module.css` (`.seat` + `.gutterPull`) — live/compact/settled thoughts, tool calls, folded tool runs, static and collapsible notifications, steering dividers, and turn failures — so every line of readable text aligns on one unbroken vertical margin at `34px`. Below `700px`, the gutter collapses and leading icons sit inline ahead of their line.
 - **Keep thinking at intent density.** Chat omits reasoning rows. At Intent and above,
   compact live and settled summaries share the icon rail, the transcript activity
-  type, and a `--rhythm-item` vertical inset. Their chevrons disclose the same quiet,
-  italic reading text. Full keeps the richer reasoning presentation with its settled
-  bulb seated in the same icon rail.
+  type, and a `--rhythm-item` vertical inset. Set the disclosed explanation in upright sans.
+  Full keeps the richer reasoning presentation with its settled bulb in the same icon rail.
 - **Keep different facts distinct.** Delegate lifecycle, attention, immutable launch receipt
   and child-authored report answer different questions. A successful launch is not finished
   work; an earlier report is not current activity. Prefer an honest unknown to an inferred
@@ -178,18 +167,17 @@ losing the conversation that made the evidence relevant.
   The phone shell (`StackHost`) slides between panes as the Slide recipe
   (recipe 4 in [motion.md](motion.md)).
 - **Quiet the frame, lift what you act on.** Pane scaffolds and tables stay square and flat;
-  fine rules and aligned columns carry the structure. A section is a `Card`. The composer,
-  selected rail row and secondary buttons keep their lift. One object gets one edge. Fields
+  spacing and aligned columns group sections. Reserve a surface for an object you edit or inspect.
+  The composer, selected rail row and secondary buttons keep their lift. One object gets one edge. Fields
   look editable, overlays retain boundaries and keyboard focus remains visible. Distinguish
   attention, activity, failure and selection with text or shape as well as color.
-- **Let the conversation read as conversation.** At every width, the speaker row
-  introduces the words that follow. Delivered messages sit directly on the page. Spacing
+- **Let the conversation read as conversation.** Identify the speaker by name and position.
+  Give both speakers’ words the same upright sans and reading measure. Spacing
   and aligned icons group routine tool calls. A failed call stands out before the reader
   opens it. Keep native evidence inspectable and the Open action separate from the
   disclosure. Pending delivery keeps its own cue.
-- **Optimize readable density, not maximum density.** Prose gets a reading face and measure;
-  operations use compact sans; machine evidence uses mono. Larger prose occupies more space
-  but separates reading from scanning. Shared size and width preferences remain available.
+- **Optimize readable density.** Keep exact commands and output distinct from their explanation.
+  Honor font, size, width and density preferences.
   Phones reflow speaker rows, controls and evidence rather than shrinking a desktop page;
   wide evidence scrolls within its surface instead of widening the page or shrinking targets.
 - **Keep session reading controls in the header.** On desktop, Find in session occupies the
@@ -347,30 +335,27 @@ Keep disclosure separate from file/transcript opening; retain existing folding a
 disclosure persistence. Evidence stays in its native code, diff, output or structured
 renderer rather than becoming a second prose summary.
 
-**Match counts to what they count.** Tool intents and action counts use the same
-regular italic sans: 15px on a 21px line at the default text size, scaled with the
-reader's font setting (`--font-transcript-activity`). Use `--ink-hi` for both.
-Compact thoughts, their token counts, and steering labels use the same type in
-`--ink-mid`. Expanded evidence keeps its own typography.
+**Match counts to what they count.** Set intent, thought summaries and steering labels in
+upright sans. Use tabular sans digits for a count: Work when it opens the group, Note
+when it accompanies another label. An expanded command, diff or output uses Work-sized mono.
 
-**Group routine work by spacing and alignment.** Leave the page visible between calls,
-with no card or vertical line around the run. A prose or notification row breaks the
-run. Keep the action divider even for a single call. Its hairline header has 2px of
-vertical padding per edge, and its open body starts at the header's bottom. A collapsed
-Thought takes only the space its disclosure needs. On narrow screens and coarse pointers,
+**Group routine work by spacing and alignment.** Put the disclosure on the leading text
+edge below the sentence it supports. A single call can name its intent. Leave space around
+the count without flanking rules or per-call cards. A prose or notification row breaks the run.
+A collapsed Thought takes only the space its disclosure needs. On narrow screens and coarse pointers,
 each disclosure and separate Open control owns at least 44px in the layout, including Open
 on a wrapped summary's last line. Let larger text and expanded evidence grow the row.
 
-Keep each kind icon at the head of its row. A failed call gets a quiet `--surface-1`
-band and its failure glyph even while collapsed. Opening evidence reveals it directly
-under the call on `--surface-inset`, with one hairline above. Keep the native code,
-diff and output boundaries, including their internal scrolling.
+Keep each kind icon at the head of its row. Even while collapsed, a failed call names
+the operation and its known consequence. A quiet `--surface-1` band and failure glyph
+mark the same row. Opening it reveals evidence directly underneath on `--surface-inset`.
+Keep the native code, diff and output renderers, including their internal scrolling.
 
 A failed call badges its kind icon: the `--danger` ✗ overlays the icon's
 bottom-right corner instead of opening a second inline column beside it, so the
 failure marks the glyph the reader is already scanning. The badge is a sibling
-of the aria-hidden icon seat, not a child, so the seat's hidden state never
-hides the one signal on the row that says the call failed. A descriptor with no
+of the aria-hidden icon seat so the seat’s hidden state does not hide the failure
+mark from assistive technology. A descriptor with no
 kind icon keeps the inline cross; a failure is never unmarked.
 
 **Delegates are durable collaborators, not launch-tool status.** The inline
@@ -490,10 +475,14 @@ quiet lift, and a floating layer retains a boundary and depth. Use whitespace, a
 columns and fine rules for structure; use one rounded surface for one object, and never a
 box inside a box.
 
-**Three faces with distinct jobs.** Source Serif 4 for reading prose and editorial page
-headings; Schibsted Grotesk for controls, labels, tables and compact operations; JetBrains Mono for code,
-commands, paths and machine identifiers. Comparable operational figures use tabular sans,
-not monospace. Keep authored text and machine evidence visibly distinct.
+**Web type.** Apply the [type roles and default sizes](../product/visual-voice.md#type-one-voice-for-the-conversation)
+with Schibsted Grotesk upright for conversation, controls and section names. Reserve Source Serif 4
+for the place title or a standalone document by choice. Use JetBrains Mono for literals a reader
+might type, copy or compare; counts stay in tabular sans. Honor authored emphasis and font preferences.
+
+Use the [spacing relationships](../product/visual-voice.md#space-show-what-belongs-together) inside
+each pane. Align a wrapped disclosure with its first word and its evidence below. In a busy list,
+let related rows share a leading edge instead of giving each fact a chip or each row a card.
 
 **Geometry is not decoration.** Preserve the shared reading/wide measure, alignment,
 font-size preferences, timestamp rail, safe-area/keyboard rules and 899px mobile boundary.
@@ -508,8 +497,8 @@ phone top bar. The header takes this from the
 pane's existing scaffold marker, not a second layout prop, so the session title stays
 aligned with the reading column.
 
-**Color is meaning.** Attention = a human/action is needed; alive = active work;
-danger = failure/destruction; accent = links, focus, selection and the one primary action
+**Color is meaning.** Amber means a person is needed; green means actual ongoing work;
+red marks failure or destruction; indigo marks links, focus, selection and the one primary action
 on a surface. Accent is the brand hue, an indigo, and it is never a status. No decorative status
 hues, invented activity, speculative progress bars or color-only distinctions.
 
@@ -546,14 +535,13 @@ Settings, Search and the hide control sit hard right as one cluster with no gap 
 them, so the app's name and its global actions
 share a line. The mark is decorative (`aria-hidden`); the wordmark names the product. The
 wordmark never truncates: the row is sized to fit at the 200px sidebar minimum, where the
-mark's gap to the wordmark tightens. No rule closes the header: it
-shares the rail's one surface with the tree, and the first section's eyebrow does the
-dividing. The rail names the product once; it does not also print the hub's advertised
+mark's gap to the wordmark tightens. Space separates the header from the first sentence-case
+section name. The rail names the product once; it does not also print the hub's advertised
 server name, which is the constant `evener-hub` on every hub. Whenever the docked rail or tablet board is hidden, the shared decorative `EvenerMark`
 tile stays anchored at the same far top-left corner (`x = 16px`, row 1) ahead of
 navigation controls: leading `Show sidebar` in the desktop/wide-tablet collapsed chip
 (`--collapsed-rail-inset` widens horizontally while keeping the header band at
-`--collapsed-chip-inset`), leading the top bar in `StackHost` and native iPhone
+`--collapsed-chip-inset`), leading the top bar in `StackHost` and the iOS web host’s
 `SessionHeader` (fading with the title while the reading bar collapses), and leading the
 Sessions drawer's top row via `Sheet`'s `headerLeading` prop (or the compact brand strip
 on edge-gutter Duo drawers) instead of sitting beside the filter input.
@@ -562,8 +550,8 @@ on edge-gutter Duo drawers) instead of sitting beside the filter input.
 and a press is `--hover-2`. The selected row, the session the workspace is showing, lifts
 onto `--surface-1` with `--shadow-card-ringed` and semibold ink, the one selected-row
 recipe `Tree` and `ListRow` share. `Tree` owns the inset, all three states, the press and
-the nested levels' guide rails (§3); the rail contributes row content only. Section
-headings stay full-bleed above the rows. On desktop, the session list and transcript
+the nested levels' guide rails (§3); the rail contributes row content only. Align section
+names with row names. On desktop, the session list and transcript
 scroll independently. Rows below the fold, including their unread labels, never
 extend the page or move the composer out of view.
 
@@ -587,14 +575,13 @@ active tab lifts onto `--surface-1` with `--shadow-card`, the way the selected r
 does; another group's active tab stays on the strip, so one tab lifts at a time. A
 splitter shows an `--accent` line while a pointer is over or dragging it, the same line
 the rail's resize handle draws. A floating group takes `--shadow-overlay`. The session
-status bar sits on the pane's own surface, and each activity counter is a
-`--surface-canvas` pill on it.
+status bar sits on the pane's own surface. Keep passive counts in tabular sans; a counter
+that opens details still needs a recognizable control and an accessible target.
 
 Compact shows the indicator, title, and age/actions on the top line, with any
 Live reason or quota wait spanning the full row width below. When a session has
-unread replies, its title reads one weight rung above the row's baseline:
-semibold on Compact, and bold where the baseline is already semibold (Three
-lines, phone). The row carries no unread glyph, and timestamps stay right-aligned.
+unread replies, the current row uses title weight as its single unread cue. Keep one
+such cue rather than also highlighting the age or adding a badge. Timestamps stay right-aligned.
 The full title and facts are available in a shared `HoverCard` on
 the title. Hovering the title or focusing the owning tree row exposes it. On a touchscreen,
 a finger hold exposes it and a tap activates the row. Session pin stars
@@ -638,7 +625,7 @@ height without an external footer bar while in-flow end placement lets the final
 scroll clear above the button at maximum scroll. The strip stays pointer-transparent except over
 the button itself, pads clear of `--dock-clearance` (`0px` on desktop), and on tablet split
 (`--composer-action-inset`) and wide iPad (`body[data-docked-composer-action]`) aligns vertically
-with Send or Stop in the focused bottom-docked conversation while preserving native iPhone
+with Send or Stop in the focused bottom-docked conversation while preserving the iOS web host’s
 `createButton` glass frame reporting via `useIPhoneCreateButton`. On Duo single-pane edge-gutter
 hosts (Home Screen PWA safe edge and native `EdgeSessionToolbar`), New session moves into the top
 slot of the open drawer's edge gutter and suppresses `.newSessionRow` via `RailCreateActionProvider`.
@@ -677,8 +664,8 @@ viewport. Other HoverCards and tooltips keep their default placement.
 
 ## 2. Tokens as shipped
 
-The one palette lives in [the shared palette source](../../appwire-client/typescript/palette.ts),
-which the phone aliases and which owns the shared OKLab mix. `src/styles/tokens.css` declares that palette
+The [shared palette source](../../appwire-client/typescript/palette.ts) owns the OKLab mix
+for web and the React Native Android client. `src/styles/tokens.css` declares that palette
 as custom properties for the web, alongside the type, space, radius, and motion values the
 web app uses; consumers only ever write `var(--name)` — no component CSS branches on theme,
 the light-theme block (`[data-theme="light"]`) redeclares every color token under the same
@@ -717,14 +704,13 @@ colors are `#9C4908` / `#0F6E36` / `#BD1B21` / `#3A44D6`, darkened to preserve A
 own tinted grounds.
 The tests compute every semantic pairing, including each hue's own wash, at ≥4.5:1.
 
-Accent is the brand indigo. It carries focus, selection, links and the one primary action:
-the filled primary `Button` (which is also the composer's Send) and the agent's
+In the current web build, the filled primary `Button` (also the composer's Send) and the agent's
 `SpeakerAvatar` tile are solid `--accent` with `--on-accent` content. `--on-accent` is the
 only ink that may sit on a solid `--accent` fill; it turns with the theme because `--accent`
 does (white on the deep light indigo, the dark page ground on the pale dark one) and the
 contract holds the pair to ≥4.5:1 (light 5.06, dark 7.04) and the fill to ≥3:1 against the
 page, well and evidence grounds. Where a filled accent surface stays white-on-indigo in
-both themes (delivered user message bubbles on both clients, and filled native actions), it
+both themes (such as the web’s delivered user message bubble), it
 uses `--accent-fill` (`#4F5BF5`) with `--on-fill` (`#FFFFFF`), clearing 5.06:1 text contrast
 and ≥3:1 surface separation in both light and dark themes. The primary's hover and pressed fills mix the accent toward
 `--ink-hi`, which is away from `--on-accent` in both themes, so each state gains contrast.
@@ -742,7 +728,7 @@ may replace them. The accent is the one chromatic signature laid over them. The 
 the Overview sidebar share the page's `--surface-0`; their split from it is the 1px `--edge`
 hairline plus the one-sided `--shadow-rail`/`--shadow-overview` casts, and `--surface-canvas`
 belongs to wells (the dock tab strip and its inactive tabs, status bar pills, the
-segmented-control track, diagram and preview wells). Delivered agent messages share the page
+segmented-control track, diagram and preview wells). In the current web build, delivered agent messages share the page
 ground, while delivered user messages sit in a `fit-content` rounded `--accent-fill` bubble
 with `--on-fill` white text (`--radius-chip` toward the avatar, `--radius-pane` on the other
 three corners) in both light and dark themes; non-user `UserMessageView` callers (`delegate_send`)
@@ -752,43 +738,38 @@ message awaiting delivery.
 pin the palette; change them together
 with the tokens, never one at a time.
 
-**Type** — three shared families, no CDN font requests:
+**Type assets in the web build.** The tokens name three locally served families:
 
-- `--font-sans`: `"Schibsted Grotesk Variable"` plus system sans fallbacks. Controls, labels, operational tables.
-- `--font-prose`: `"Source Serif 4 Variable", Georgia, "Times New Roman", serif`. Reading and page headings.
-- `--font-mono`: `"JetBrains Mono Variable"` plus system monospace fallbacks. Machine evidence.
+- `--font-sans`: `"Schibsted Grotesk Variable"` plus system sans fallbacks.
+- `--font-prose`: `"Source Serif 4 Variable", Georgia, "Times New Roman", serif`.
+- `--font-mono`: `"JetBrains Mono Variable"` plus system monospace fallbacks.
 
 Schibsted Grotesk, JetBrains Mono and Source Serif 4 are wired to their package Latin variable WOFF2 files. Source Serif 4
 uses the package's actual exported normal CSS and `wght-italic.css` for real italics; all assets
 are served locally by Vite/the built frontend, with package Unicode-range subsetting.
-
-The reading face is not negotiable against a sans swap: prose stays Source Serif at every
-density. Making the app denser means changing the shared size and leading tokens —
-`--font-size-prose` and `--line-height-prose` — never replacing `--font-prose`. Duo composer
-and status compaction is a separate width treatment and never touches the reading ramp.
 
 After any face, size-step, or tracking change, visually inspect `/dev/widgets`,
 `/dev/surfaces`, `/dev/type`, and the running app across light/dark themes and phone/desktop
 widths, and run `make test-web-browser` for end-to-end smoke verification (see
 [web-testing.md](../developing-evener/web-testing.md)).
 
-The `--font-size-caption/ui/body/pane-title/page-title/display` ramp is
+The implemented `--font-size-caption/ui/body/pane-title/page-title/display` ramp is
 12/13/15/20/26/34px. **`--font-size-prose: calc(16px * var(--font-scale))`**, declared on
 `body` alongside that ramp so S/M/L/XL (0.9/1/1.1/1.25) scale reading text too. Phone body remains
-16px; editable phone controls use `max(16px, var(--font-size-body))`, even under S. The serif
+16px; editable phone controls use `max(16px, var(--font-size-body))`, even under S. The current
 reading step is 16px at M in both viewports. Weights are 400/500/600/700; leading body/ui/title is
 1.6/1.4/1.25. Reading surfaces use `--line-height-prose`, declared on `body` beside the size ramp so the
 comfortable-density preference scales its default 1.45 leading, independently of editor and general UI geometry. Display tracking remains −0.02em.
 
-Markdown keeps the prose face but composes with its host's size (the root falls back to `1em`);
+Current Markdown composes with its host’s size (the root falls back to `1em`);
 reading surfaces pin `--prose-font-size: var(--font-size-prose)` on the host that owns their
 prose, `--markdown-ink` stays the ink hook, and `--markdown-strong-weight` is the emphasis hook:
 strong defaults to semibold, so a host that already renders its body semibold (the ask question
 cards) opts strong into the bold token. `--markdown-heading-size` is the caption-sized host's
 opt-out from the document heading ramp: a host that renders Markdown at caption size sets it to
 `max(1em, var(--font-size-body))`, and h1/h2 then compose with that host exactly as h3 already
-does. Unset means the fixed page-title/pane-title ramp, so every reading surface (agent messages,
-the doc pane) keeps the document ramp unchanged. Inline code stays JetBrains Mono at 0.86em with a quiet underline; fenced code
+does. Unset uses the existing page-title/pane-title ramp; headings within a reply keep their
+structure but should not compete with the place title. Inline code uses JetBrains Mono at 0.86em; fenced code
 explicitly keeps the mono face. Markdown tables use the sans face at UI size (`--font-size-ui`,
 `--line-height-ui`), tabular figures, content-sized columns (`table-layout: auto` with word-level
 wrapping and horizontal scroll fallback for very wide tables; the renderer tags long inline code
@@ -797,25 +778,13 @@ column instead of widening the table while short code tokens and plain words kee
 word-level floor), transparent headers and fine
 horizontal rules; wide tables (five or more columns with body rows) reflow into bordered
 list-style record cards when their container narrows to 559px or below, while four-column and
-narrower tables stay tabular. PaneScaffold and EmptyState headings use the serif;
-buttons, fields, dialog labels and other compact operational headings do not inherit it globally.
-`faces.test.ts` pins the new contract and the unchanged operational sans rules; `/dev/type`
-shows all three faces (including real serif italic), the ramp and both measures.
+narrower tables stay tabular. `faces.test.ts` and `/dev/type` cover the implemented faces.
 
-**The eyebrow recipe.** `--tracking-eyebrow` (0.06em) replaced `--tracking-micro` and the four
-other tracking values that were in use, and it is now THE uppercase tracking in the app. The
-recipe it backs is one rule with no variants: `--font-size-caption`, `--font-weight-medium` (or
-semibold where a header band wants more), `--ink-mid` or darker, `text-transform: uppercase`,
-`letter-spacing: var(--tracking-eyebrow)`, at most two words. It is reserved for short labels inside a
-page (existing rail/settings section labels); DiffTable
-headers remain sentence-case. An eyebrow is NEVER a pane title: a PaneScaffold title
-is the page's own heading, set sentence-case at `--font-size-pane-title`, semibold, `--ink-hi`
-(§6). Literal `font-size` values outside `tokens.css`, `letter-spacing` outside the
-`--tracking-*` tokens, and any uppercase rule that is not a complete eyebrow are all enforced by
-`src/styles/token-contract.test.ts`.
+**Section names.** Existing `Eyebrow` call sites use `--tracking-eyebrow`; §4 describes
+their CSS check. Use upright sentence-case names at Work size for new sections.
 
-**Faces and figures.** Mono is for machine text and nothing else: code, paths, shell command
-summaries, diffs, and the identifiers in the Details panel. The chrome a reader looks at
+**Faces and figures.** Mono is for exact literals: code, paths, commands, diffs, output
+and identifiers. Keep their human-readable summaries in sans. The chrome a reader looks at
 constantly stays on the sans face with `font-variant-numeric: tabular-nums`, which buys column
 alignment without switching faces: the model chip (`chrome/modelswitch.module.css:.value`), the
 status row's percent/clock/queue figures, the rail's relative ages, and the turn footer.
@@ -856,7 +825,7 @@ clear of, `max(0px, env(safe-area-inset-bottom) - var(--keyboard-inset, 0px))`:
 0 off a phone, and it yields as the on-screen keyboard rises so a dock spends
 the band once rather than padding under it.
 
-**Transcript rhythm** is four named steps over that same grid: `--rhythm-line` (2px, inside
+**Transcript rhythm in the current build** uses four steps: `--rhythm-line` (2px, inside
 one item), `--rhythm-item` (4px, between related items), `--rhythm-group` (8px, at a group
 boundary) and `--rhythm-exchange` (16px, before a new exchange). These are gaps, not control
 heights. `src/styles/rhythm.test.ts` checks where the steps are used, and the
@@ -866,8 +835,8 @@ heights. `src/styles/rhythm.test.ts` checks where the steps are used, and the
 `<body data-transcript-measure="wide">`. Settings → Theme → Transcript width is what writes that
 attribute, through `stores/prefs.ts`. The transcript column, the composer, the cold start, the
 spawn form and the settings content all read the same token, so they widen together and can
-never drift apart the way a hand-copied literal did, keeping plain agent paragraphs centered
-within a readable line length on wide panes. Pane bodies pad `--space-5` on desktop and `--space-4`
+never drift apart. Both speakers’ paragraphs align to the leading edge of that measure
+on wide panes. Pane bodies pad `--space-5` on desktop and `--space-4`
 below 900px (`panescaffold.module.css`).
 
 **Motion** — the duration, easing and scale tokens are tabulated in §5 and declared in
@@ -959,8 +928,8 @@ re-exports them and would form a cycle. Many app modules still import widget dir
 widget-internal modules (`internal/requireClass`, `toast/store`, `disclosure/disclosureStore`)
 directly; the barrel is the documented import path, not yet an enforced one.
 
-This table is the actual shipped surface, not the plan's original sketch — a few shapes evolved
-during implementation (noted inline); this table is the one to trust.
+The table records the shipped widget API and its current appearance. Use the visual voice
+to choose emphasis when composing those widgets.
 
 | Widget | Props | Notes |
 |---|---|---|
@@ -988,7 +957,7 @@ during implementation (noted inline); this table is the one to trust.
 | **Select** | `{value: string; onChange; options: {value; label; disabled?: boolean}[]; disabled?; id?; name?}` | Native `<select>`, restyled — no custom listbox (the richer pickers, PathField and ModelCatalog, own their own floating panels). A `disabled` option is listed but cannot be picked; say why in its `label`, since a native option has room for nothing else. |
 | **SegmentedControl** | `{label: string; hideLabel?: boolean; value: T; options: readonly {value: T; label; detail?; accessibleLabel?; disabled?}[]; onChange(value: T); disabled?; size?: "sm"\|"md"; fullWidth?; id?; "aria-describedby"?}` (`T extends string`) | Two-to-six concise choices; horizontal radiogroup of native buttons with roving focus, `md` default, and optional full-width track. The track is a sunken `--surface-canvas` pill; the chosen option is a raised `--surface-1` thumb with a `--edge` hairline and `--shadow-card`, a neutral selected state. `hideLabel` drops the visible label and names the group with `aria-label` instead. An option's `detail` is a second, quieter line (`--font-size-caption`, `--ink-mid`, tabular figures, regular weight) under its label; when any option has one the whole control is stacked: the track and thumb retain their capsule ends, each option is a content-height two-row column, and the fixed `sm`/`md` block size no longer applies. In the stacked shape the label takes `--font-size-caption` and the detail takes the same size capped at the unscaled caption size (12px), so a count such as `100/100` stays whole in one of five equal columns on a 320px sidebar at every font-size setting. The chosen thumb travels between options as the Move recipe (recipe 6 in [motion.md](motion.md)). Options without a detail centre their label in the same height. `accessibleLabel` still names the option. |
 | **RadioGroup** | `{label: string; value: string; onChange(value: string); options: {value; label; accessibleLabel?; disabled?}[]; disabled?; description?: ReactNode}` | Custom `role="radio"` buttons under an always-visible legend that names the group (required). `description` is help text set under the options and wired to the radiogroup via `aria-describedby`. Roving tabindex keeps the group one Tab stop; arrow keys move focus AND check, wrapping and skipping disabled options (the APG radiogroup bindings, unlike Menu/Tree's move-then-Enter); Home/End jump to the ends. |
-| **Disclosure** | `{summary: ReactNode; children: ReactNode; variant?: "default"\|"quiet"\|"rule"; disabled?; "data-testid"?} & ({id: string; defaultOpen?; ignoreBaseline?: boolean; open?: never; onOpenChange?: never} \| {open: boolean; onOpenChange(open: boolean); id?: never; defaultOpen?: never; ignoreBaseline?: never})` | Native `<details>/<summary>` with persistent store-backed or controlled state; the body mounts only while open. Every variant's summary draws the token focus ring inset (`outline-offset: -2px`), so flush rows inside a clipping scroll port keep all four sides. `variant` is reported as `data-variant` on the `<details>`. `variant="quiet"` drops the hover fill, the open-state wash and the summary's inline inset, so the chevron and summary text sit in the content column with the body below; the focus ring stays. Every transcript row uses it except action groups. `variant="rule"` renders the summary as an italic action count centred between two `--edge` hairlines that span the column, with no chevron, hover fill or open wash; the summary stays a keyboard-operable `<summary>` with the token focus ring. Use it to group a run of transcript actions under a divider (TurnBlock's "N actions" intent group); keep the label short, since it is the only affordance. A store-backed click flips the state the reader sees, so it also closes a row the transcript's expand-all baseline is holding open. `ignoreBaseline` keeps a row on `defaultOpen` through expand-all/collapse-all while a reader's click still wins (shared-notes snapshots, steering and memory dividers). Icons and transcript glyphs go inside `summary`. Interactive controls never go there: put them in the body or beside the disclosure. Disabled summaries are inert, removed from the tab order, and attenuated without dimming an open body. |
+| **Disclosure** | `{summary: ReactNode; children: ReactNode; variant?: "default"\|"quiet"\|"rule"; disabled?; "data-testid"?} & ({id: string; defaultOpen?; ignoreBaseline?: boolean; open?: never; onOpenChange?: never} \| {open: boolean; onOpenChange(open: boolean); id?: never; defaultOpen?: never; ignoreBaseline?: never})` | Native `<details>/<summary>` with persistent store-backed or controlled state; the body mounts only while open. Every variant keeps native keyboard operation and an inset token focus ring (`outline-offset: -2px`) visible in a clipping scroll port. `data-variant` reports the variant. `quiet` puts the chevron and text in the content column without hover fill, open wash or inline inset. `rule` is the existing TurnBlock variant; for the visual target see [Inline tools and delegates](#inline-tools-and-delegates). A store-backed click flips the state the reader sees, including a row held open by expand-all. `ignoreBaseline` keeps `defaultOpen` through expand-all/collapse-all while a reader's click still wins (shared-notes snapshots, steering and memory dividers). Icons go in `summary`; put interactive controls beside the disclosure or in its body. Disabled summaries are inert, outside the tab order and attenuated without dimming an open body. |
 | **Switch** | `{checked: boolean; onChange: (checked: boolean) => void; pending?; disabled?; label: string; description?: ReactNode}` | `role="switch"` on a real `<button>`, not a styled checkbox; the off track is `--field` with a 1px `--edge-strong` edge so it reads on the page ground in both themes, and the on track is solid `--accent` under an `--on-accent` thumb; `label` is required and always-visible, wired via `aria-labelledby`. `description` is secondary text set under the label (aligned with it, not the track, at every control width) and wired via `aria-describedby`; it is not a click target. `pending` (the switch's own activation started the work) is an `aria-disabled` refusal that keeps focus on the switch; `disabled` is the native attribute, inert and out of the tab order. |
 | **FormRow** | `{label: string; htmlFor?: string; help?: string; error?: string; children: ReactNode}` | The standard settings-field row: a label, the caller's control(s) in `children`, then a help line, or instead an `error` line (`role="alert"`, error-state styling). With `htmlFor` it renders `<label htmlFor>` naming the caller's own control, and the messages' ids are `${htmlFor}-help` / `${htmlFor}-error` for the caller to wire `aria-describedby`. Without `htmlFor` it is group mode, for several controls or a composite with no single labelable element (ModelCatalog, a CollectionEditor): the row is `role="group"` named by the label and described by its own help/error line. Not for Switch/RadioGroup, which carry their own visible label. |
 | **CollectionEditor** | `{label: string; items: readonly T[]; getKey; renderItem; removeLabel(item); onRemove(item); emptyMessage: string; inheritedItems?; addPlaceholder?; addButtonLabel?; renderAddField?; onAdd(value): CollectionAddResult \| Promise<…>}` (generic over `T`) | The add-row/remove-row list editor for settings lists. `items` is fully caller-owned; the widget owns only the add draft, inline error and busy state. `renderAddField({value, onChange, disabled})` replaces only the built-in text field: the widget still renders the Add submit beside it (disabled while the draft is blank or busy) and gives the field the row's free width, so the caller returns just its field and names it itself. The Add button bottom-aligns with the field, so a field may carry a visible label above it. `onAdd` gets the trimmed non-blank value and resolves `{ok: true}` (clears the field) or `{ok: false, error}` (keeps it, shows the error). `onRemove` fires immediately with no built-in confirm — gate it behind a ConfirmDialog. `inheritedItems` render below as grayed "(default)" rows with no remove button. |
@@ -1020,14 +989,14 @@ during implementation (noted inline); this table is the one to trust.
 | **SpeakerAvatar** | `{speaker: "user"\|"agent"; size?: number (24)}` | The transcript's round speaker tile at exchange-boundary headers, glyph scaled with the tile. The user wears ToolIcon `person` in `--ink-mid` on a hairline-edged tile. The agent wears ToolIcon `mark`, the evener mark (two level bars, an equals sign), in `--on-accent` on a solid `--accent` tile: the product's own sign, the same glyph the rail header leads with. Decorative (`aria-hidden`) because the header beside it names the speaker in words. |
 | **SendIcon** | none | Send and Start share the paper airplane across platforms. The decorative stroke inherits the button's text colour, and the glyph's shared action-symbol size matches the Steer wheel and the Stop sign beside it. When the card hides its label, the plane sits in a round button. |
 | **VisuallyHidden** | `{children: ReactNode}` | Text for assistive tech only: the accessible name of an icon-only control, or a live-region announcement with no visible twin. Use it instead of a local `.srOnly` recipe. |
-| **InlineNotice** | `{tone?: "neutral"\|"danger"; live?: "status"\|"alert"\|"off"; title?: ReactNode; action?: ReactNode; children: ReactNode} & Omit<HTMLAttributes<HTMLDivElement>, "className"\|"role"\|"title"\|"children">` | In-flow status/hint/error message with no box of its own: message wraps, `action` (Retry, Connect, a dismiss IconButton) holds the trailing edge and drops below on narrow rows; `title` heads a list body (Warnings, plugin errors). Ink follows §2: neutral `--ink-mid` (title `--ink-hi`), danger `--danger-ink` — never the bare hue, never `--ink-hi` for an error. `live` defaults by tone (danger → `role="alert"`, neutral → `role="status"`); `"off"` for a notice inside a region that already announces. `forwardRef` + rest-spread like Button (aria-label, data-testid, `tabIndex={-1}` for focus-on-error). No attention tone: no inline site expresses "a human is needed". On the semantic allowlist for its danger tone. Banner stays the overlay strip for connection state. |
-| **Eyebrow** | `{as?: "div"\|"span"\|"h3"; children: ReactNode}` | The one eyebrow recipe (§2): `--font-size-caption`, `--font-weight-medium`, `--ink-mid`, uppercase, `--tracking-eyebrow`, at most two words, copy sentence-case in source. Titles a group inside a page, never a pane title. `as="h3"` when the label heads a section readers navigate by heading (cheatsheet groups, rail sections); `"span"` inline beside other text (a hover card's kind label). Layout around it (rules, margins, padding in a list) stays the caller's. |
-| **PropertyList** | `{layout?: "inline"; eyebrowLabels?: boolean; rows: {label: string; value: ReactNode; mono?: boolean; tabular?: boolean; wrap?: boolean}[]} \| {layout: "stacked"; rows: {label: string; value: ReactNode; mono?: boolean; tabular?: boolean; help?: ReactNode}[]}` | Read-only label/value facts: §10's meta table idiom as a semantic `<dl>` (one `<div>` per term and its definitions). Values `--font-size-ui` `--ink-hi` in the UI face, `mono` for machine-shaped values (versions, sources, paths). `tabular` keeps an operational figure a reader compares (a timestamp, an age, a count) on the sans face with tabular-nums alignment - the faces law keeps such figures out of `mono`. `label` is the row key and must be unique. **Inline** (default): fixed 96px caption `--ink-mid` label column beside the value; values truncate with an ellipsis, except a row with `wrap`, whose value shows in full, breaking anywhere — for a value the reader is confirming before acting (the hosts deploy plan, the rail's session context card). `eyebrowLabels` sets the label column in §2's eyebrow recipe — uppercase caption, `--tracking-eyebrow`, medium weight — for a fact list that reads as a card's rows (the provider card's access-review Was/Now). **Stacked**: label over value, each value wrapping on its own line, rows further apart, and an optional per-row `help` sentence (caption, `--ink-mid`) under the value as a second `<dd>` of the same term — for settings overview fields (SettingsField and its consumers) and the session DetailsPanel. `help` exists only on stacked rows, `wrap` and `eyebrowLabels` only on inline ones; the union type enforces it. |
+| **InlineNotice** | `{tone?: "neutral"\|"danger"; live?: "status"\|"alert"\|"off"; title?: ReactNode; action?: ReactNode; children: ReactNode} & Omit<HTMLAttributes<HTMLDivElement>, "className"\|"role"\|"title"\|"children">` | In-flow status/hint/error message with no box of its own: message wraps, `action` (Retry, Connect, a dismiss IconButton) holds the trailing edge and drops below on narrow rows; `title` heads a list body (Warnings, plugin errors). Current CSS uses `--ink-mid` (title `--ink-hi`) for neutral and `--danger-ink` for danger. `live` defaults by tone (danger → `role="alert"`, neutral → `role="status"`); `"off"` for a notice inside a region that already announces. `forwardRef` + rest-spread like Button (aria-label, data-testid, `tabIndex={-1}` for focus-on-error). No attention tone: no inline site expresses "a human is needed". On the semantic allowlist for its danger tone. Banner stays the overlay strip for connection state. |
+| **Eyebrow** | `{as?: "div"\|"span"\|"h3"; children: ReactNode}` | Existing compact label treatment (§2). `as="h3"` gives a section its heading semantics; `"span"` is inline. For new work use one visible, sentence-case section name. |
+| **PropertyList** | `{layout?: "inline"; eyebrowLabels?: boolean; rows: {label: string; value: ReactNode; mono?: boolean; tabular?: boolean; wrap?: boolean}[]} \| {layout: "stacked"; rows: {label: string; value: ReactNode; mono?: boolean; tabular?: boolean; help?: ReactNode}[]}` | Read-only label/value facts as a semantic `<dl>` (one `<div>` per term and its definitions). Values use UI text, `mono` for exact literals such as paths, `tabular` for comparable times and counts in sans. `label` is the row key and must be unique. **Inline** (default): a fixed 96px caption `--ink-mid` label column beside the value. Values truncate with an ellipsis unless `wrap` breaks the value anywhere, as in a deploy plan or rail context card. `eyebrowLabels` selects the existing label treatment used by access review. **Stacked**: label over wrapping value, rows further apart; optional `help` (caption, `--ink-mid`) is a second `<dd>` of the same term, as in settings and the session DetailsPanel. `help` is only for stacked rows; `wrap` and `eyebrowLabels` are only for inline rows. |
 | **ShortcutList** | `{items: {keys: string[]; label: ReactNode}[]; layout?: "table"\|"inline"}` | A list of keyboard shortcuts: a `<dl>` whose terms are KeyHint chords and whose definitions are the action, in `--ink-mid`. `layout="table"` (default) is the reference listing: chords right-aligned in a max-content column, definitions at `--font-size-ui`. `layout="inline"` is the aside under a cold start's one action (Welcome and New session's three hints): a centred row of chord-and-definition pairs at caption size that wraps between pairs, never inside one. The layout is reported as `data-layout` on the `<dl>`. One chord per item; the same chord may repeat with different meanings. Not for editable bindings (keybindings settings) or rows with alternative/multi-press chords (cheatsheet). |
 | **ListRow** | `{label: ReactNode; leading?: ReactNode; chips?: ReactNode; meta?: ReactNode; variant?: "collection"\|"plain"} & ({onSelect: () => void; disabled?: boolean; trailingAction?: ReactNode; action?: never} \| {onSelect?: undefined; disabled?: never; action?: ReactNode; trailingAction?: never}) & Omit<HTMLAttributes, "children"\|"className"\|"onClick"\|"onSelect">` | The full-width list row. With `onSelect` the row is interactive, in two shapes: without `trailingAction` the whole row is one real `<button>` (§10: one target on desktop and touch); with `trailingAction` it is a container `<div>` that keeps the row frame and the `--hover-1` wash (hover and focus-within), whose main area (`leading`, `label`, `chips`, `meta`) is the `<button>` that runs `onSelect`, and whose trailing slot holds the `trailingAction` followed by the drill-in chevron — no nested buttons, a click on the control never fires `onSelect` (the container carries no click handler), and two tab stops (main, then control) is the accepted keyboard shape. Without `onSelect` the row is a passive `<div>` that may carry ONE trailing `action` (§10 caps a row there; a cluster of row buttons belongs in the item's detail sheet; the interactive arm takes `trailingAction` — `action` is `never` there). Layout: `leading` glyph on the label's line, `label` one truncating line followed by `chips`, `meta` one truncating line under the label. The chips never squeeze the label below a readable floor (12ch): when the label's floor and the chips do not fit on one line the chips wrap under the label (and among themselves), so a narrow phone row keeps its name legible; a short label keeps its chips right beside it. An interactive row gives slightly under a press (`--press-scale-row`, reduced-motion gated). An interactive row that carries `aria-current` is the selected one ("you are here" in a navigation list, the settings nav): its button lifts into the shared selected-row pill (`--surface-1`, `--shadow-card-ringed`, semibold ink — one recipe with Tree's selected row), and the hover wash stays off it. `variant="collection"` (default) is §10's collection row: framed `--surface-1` row, mono `--ink-mid` meta, trailing drill-in Chevron when interactive (after the `trailingAction` slot when one is given). `variant="plain"` is a row inside another surface (a picker's choice, an activity-sidebar entry): no frame, no chevron, denser padding, sans `--ink-low` meta. An interactive row with `aria-disabled="true"` refuses activation the way Button does (`refuseClick`), keeps focus, and is styled like a disabled one. Both: `--hover-1` wash, inset focus ring, `--tap-min` floor on phones and coarse pointers (interactive rows and all collection rows); in the `trailingAction` shape the wash rides the container while the main button keeps the inset ring and the floor, and the frame stays unwashed while that button is refused so the trailing control remains usable. `forwardRef` to the row's focusable control (the whole-row `<button>` when interactive without `trailingAction`, the split row's main `<button>` with it; a read-only row's ref names its container) and rest-spread of native attributes (data-\*, title, handlers) onto the root, with the control-describing ARIA (`aria-label`, `aria-labelledby`, `aria-describedby`, `aria-description`, `aria-disabled`, `aria-expanded`, `aria-controls`, `aria-haspopup`, `aria-current`) on that main button, before its own type/className/onClick/disabled, mirroring Button. Callers own the `<ul>/<li>` and the gap between rows. |
 | **CloseIcon** | none | The close ✕ glyph Dialog and Sheet draw in their close button (lives at `src/widgets/dialog/CloseIcon.tsx`), for any other icon-only close or dismiss control (the settings pane's close, Spawn's dismiss, an InlineNotice dismiss action). Decorative (`aria-hidden`), stroke in currentColor; the IconButton's `label` names the action. |
 | **DirectoryIcon** | none | The folder glyph DirectoryPicker draws beside folder rows (exported from `src/widgets/directorypicker`), for a control that opens or names a directory (Spawn's working-directory tile): ToolIcon `folder` at 16px, so it shares the icon grammar. Decorative (`aria-hidden`), stroke in currentColor. |
-| **DisclosureHeading** | `{level: 2\|3\|4\|5\|6; label: string; open: boolean; onOpenChange(open: boolean); eyebrow?: boolean; action?: ReactNode}` | A heading that folds the group below it: an `<hN>` wrapping an `aria-expanded` button with a trailing Chevron, plus an optional `action` (a section's icon-only Menu) rendered beside the heading, never inside it. Controlled only; the caller renders the group, and only while `open`. The heading's name is the label (the chevron is `aria-hidden`). `eyebrow` sets the label as an Eyebrow group label; leave it off for an authored name that keeps its casing (a pinned section). Inset focus ring; phones and coarse pointers get the 44px tap floor. It is not a Disclosure variant because a heading inside `<summary>` loses its heading role and a summary may not hold the action. Used by the rail's Live, Hosts/Projects, pinned and Archived sections. |
+| **DisclosureHeading** | `{level: 2\|3\|4\|5\|6; label: string; open: boolean; onOpenChange(open: boolean); eyebrow?: boolean; action?: ReactNode}` | A heading that folds the group below it: an `<hN>` wrapping an `aria-expanded` button with a trailing Chevron, plus an optional `action` (a section's icon-only Menu) rendered beside the heading, never inside it. Controlled only; the caller renders the group, and only while `open`. The heading's name is the label (the chevron is `aria-hidden`). `eyebrow` selects the existing compact treatment; leave it off for sentence-case section names and preserve authored casing. Inset focus ring; phones and coarse pointers get the 44px tap floor. It is not a Disclosure variant because a heading inside `<summary>` loses its heading role and a summary may not hold the action. Used by the rail's Live, Hosts/Projects, pinned and Archived sections. |
 | **ZoomableMedia** | `{label?: string; onOpen(): void; children: ReactNode} & Omit<ButtonHTMLAttributes, "type"\|"onClick"\|"className"\|"aria-label"\|"children"\|"disabled">` | Media that opens a larger view of itself: the whole image or diagram is one block `<button>` with every user-agent control default neutralized, a zoom-in cursor and an inset focus ring (thumbnail tiles clip their overflow). Fills its container's width, and its height when the container has one (a fixed thumbnail tile). `label` becomes `aria-label` ("Zoom image", "View shot.png", "Open diagram fullscreen"); omit it only when the media's own text alternative plus any caption inside already names it (the transcript gallery's thumbnails). The larger view stays the caller's — a single image's `Dialog size="large"`, the gallery's stepping lightbox, the mermaid DiagramViewer — so this owns only the trigger. `forwardRef` + rest-spread (`data-testid`, `data-mermaid-diagram`). Used by ImageThumbnail, DocPane and MermaidDiagram. |
 | **ImageThumbnail** | `{src?; alt?; onOpen?; label?; frameClassName?; imageClassName?; caption?; captionClassName?; captionTestId?; width?; height?; loading?; decoding?; onImageError?; overlay?; placeholder?; frameTestId?; triggerTestId?; fill? (true); radius?}` | One image in a framed tile: the caller's frame class around a `ZoomableMedia` trigger, the `<img>` (optional intrinsic box, lazy-decode hints and an error callback), and an optional caption inside the trigger. Two slots keep caller chrome without copying the markup: `overlay` renders in the frame after the trigger (a remove control, dimensions), and `placeholder` replaces the trigger while the image is not ready. The placeholder keeps the frame and overlay at the same positions, so a focused overlay control is updated rather than remounted across the pending-to-settled transition (kata 39xe). The larger view stays the caller's: pair it with MediaLightbox. Used by the transcript's ImageGallery and the composer's AttachmentTile. |
 | **MediaLightbox** | `{open; onClose; title; src; alt; caption?; captionTestId?; imageTestId?; children?}` | The one-image lightbox: `Dialog size="large"` around the whole image at the shared lightbox size (`widgets/internal/lightbox.module.css`), with an optional caption line and caller-supplied content below the image (a gallery's Previous/Next). The trigger and any stepping between images stay with the caller. |
@@ -1061,9 +1030,8 @@ task-rendering rework put on one grammar. It is a 16px square box drawn in the s
 contract ToolIcon uses (stroke currentColor, 1.75, round caps/joins), the inner mark naming the
 state: plus = added, check = done, ✕ = cancelled, arrow = started, empty box = pending (not
 started yet — distinct from cancelled's ✕, so "won't happen" reads differently from "hasn't
-happened yet"). The glyph alone carries subtle semantic colour — the one scoped, user-approved
-exception to the cards' neutral ground (2026-07-31 tasklist renderer spec): done = `--alive`,
-started = `--accent`, added/cancelled/pending = `--ink-mid`. Text stays on the ink scale;
+happened yet"). The current glyph recipe uses `--alive` for done, `--accent` for started
+and `--ink-mid` for other states. The target reserves green for actual work. Text stays on the ink scale;
 done and cancelled read through strikethrough + low ink, never colour, and a cancelled glyph
 stays neutral — the attention hues are off limits for a routine reprioritization.
 
@@ -1077,8 +1045,8 @@ that line for a recap sentence of the call's whole change
 (`Completed "Decide the folded line"; started "Build the harness"` — verbs Completed, Started,
 Added, Dropped, sentence case) and the body shows at most three slots joined by a hairline
 spine: most-recently-settled (done or cancelled; timestamps order it, list position breaks
-ties), in-progress, next. A note renders only when THIS call added it, set in the prose face —
-the note is the agent's own sentence. The footer keeps the aggregate sentence + meter and
+ties), in-progress, next. A note renders only when this call added it. Treat it as the agent’s
+own sentence. The footer keeps the aggregate sentence + meter and
 carries the whole-list affordance: an "Open task list" control that opens (and focuses) the
 session's Tasks pane and never closes it — an open operation, not the `/tasks` palette
 command's toggle — hidden where no session owns the card. An update that changes no task
@@ -1089,8 +1057,7 @@ suppressed when the status itself earns no row (a reopen or a suppressed reasser
 tasks pane keeps its grouped
 full-list structure — settled/in-progress/open groups, timestamps, meta, prompt disclosure,
 the full notes timeline — but renders its rows on the same TaskCheck family, its live row's
-latest note bare in the prose face (the "latest" label chip is gone), and its notes timeline
-in the same prose treatment.
+latest note and notes timeline in the same reading treatment as the agent’s other words.
 
 ---
 
@@ -1207,9 +1174,8 @@ six independent checks:
    is why `em` stays.
 9. **`letter-spacing` only through the two tracking tokens** (`--tracking-display`,
    `--tracking-eyebrow`), `inherit`, or `normal`.
-10. **Uppercase means the eyebrow recipe.** Any rule block with `text-transform: uppercase`
-    must also declare `font-size: var(--font-size-caption)` and
-    `letter-spacing: var(--tracking-eyebrow)`, and must not set `color: var(--ink-low)`.
+10. **Existing uppercase CSS** is checked for `--font-size-caption` and `--tracking-eyebrow`;
+    the check rejects `color: var(--ink-low)`. New section labels keep sentence case (§6).
 
 Every mechanism above is poison-tested against hand-written snippets proving both what it
 catches and what it must not flag (see the test file itself) — not just asserted to work.
@@ -1307,30 +1273,10 @@ the same control.
 
 ## 6. Copy rules
 
-Sentence case for all UI copy; no ALL-CAPS **in copy** (button labels, headings, messages,
-hints). Active-voice labels ("Save changes", not "Changes saved" or "Save Changes"). Mono is
-for machine text only — code, tool output, paths, commands, identifiers — never chrome labels,
-captions, or any text a human authored. (This tripped up even this wave's own gallery scaffold
-once: three caption labels shipped on `--font-mono` in the foundation task and were caught and
-fixed in wave-close review — see git history for `gallery-section.module.css` and
-`theme-flip.module.css`. If it happened once, watch for it.)
-
-**The eyebrow recipe (2026-09-06, replacing the 2026-07-24 "section eyebrow" clarification
-and the separate micro-label pattern it was distinguished from).** Small-caps *eyebrows* are a
-sanctioned pattern, distinct from ALL-CAPS copy: the copy stays sentence-case in the source and
-the transform is presentation-only. There is now exactly one recipe, one tracking token and one
-size for it: `--font-size-caption`, `--font-weight-medium` (or semibold where a header band
-wants more), `--ink-mid` or darker, `text-transform: uppercase`,
-`letter-spacing: var(--tracking-eyebrow)` (0.06em, which replaced a spread of
-0.02/0.04/0.05/0.08em), and **at most two words**. An eyebrow titles a container INSIDE a page:
-existing rail/settings section labels. DiffTable
-column labels are sentence-case, not eyebrows. Three-word labels were the tell that the rule was being
-broken, so "Agents & models" became **"Agent setup"**.
-
-Never an eyebrow: buttons, sentences, and above all **titles**. A pane title is the page's own
-heading, sentence-case in `--font-prose` at `--font-size-pane-title`, semibold, `--ink-hi` (§2); a session title is
-the user's own prompt and is never transformed at all. Before this, both rendered as a 12px
-uppercase micro-label, which turned a whole prompt into a shouted sentence.
+Use sentence case for UI headings, controls, hints and messages. Name actions with verbs
+(“Save changes”). Give a section one upright sans heading. Omit the label above the label.
+Preserve the spelling, case and meaningful emphasis of authored text, acronyms and machine
+literals. A title drawn from the user’s prompt keeps the user’s casing.
 
 ---
 
@@ -1538,8 +1484,8 @@ expensive to rebuild (the browse tree's expansion and its lazy catalog cache) is
 page so it survives the round trip.
 
 **Rows are single tappable targets; the detail sheet is the item's editor.** A collection row
-carries identity and status only — `StatusDot`, name, state chips, one mono meta line
-(`@ marketplace · v1.2.0`) — and a trailing chevron; it is one full-width `<button>`, so the
+carries a name, status and quiet context, with a trailing chevron. Keep a version or other
+exact literal in mono; leave surrounding metadata in sans. It is one full-width `<button>`, so the
 whole row is the target on desktop and touch alike. A row NEVER grows a trailing cluster of
 small action buttons (the pre-redesign installed row had four): everything about the item lives
 in its **detail sheet**, a `Sheet` with `side="right"` on desktop and `side="bottom"` at the
@@ -1562,8 +1508,8 @@ opens or its own save lands, so another client's refresh never clobbers a draft.
 
 **The meta table idiom.** Inside a detail sheet, read-only facts render as label/value rows: a
 fixed-width (96px) caption-color label column, values in the UI font, and `var(--font-mono)` for
-anything machine-shaped — versions, sources, paths — truncating with ellipsis rather than
-wrapping. This is the same vocabulary as the list row's meta line, one zoom level up.
+exact versions, identifiers and paths. Use tabular sans for comparable figures. Inline values
+truncate unless the row opts into wrapping.
 
 **A detail sheet is only as alive as its subject.** The detail sheet reads its entity from the
 store rather than a prop snapshot, so cross-client changes land while it is open; when the
@@ -1750,8 +1696,8 @@ in-header Hide Overview control and uses the side-edge Overview and reveal
 controls defined in §13. Dismissing
 Overview returns focus to its opener when it still belongs to that session.
 
-On narrow phones (< 600px wide or < 600px tall, including native iPhone and
-the 466×678 Duo exterior cover), the resting composer stays a compact one-line
+In a narrow mobile web viewport (< 600px wide or < 600px tall, including the
+466×678 Duo exterior cover), the resting composer stays a compact one-line
 pill with Attach, Session actions, and Send or Stop; tapping or focusing the
 editor or entering content expands the card to reveal the Model and reasoning
 effort controls in the status row below the field. Duo inner views (669×951
@@ -1788,9 +1734,8 @@ Pressing `Escape` clears a non-empty query before dismissing the drawer, and
 `ArrowDown` moves focus into the filtered tree. Desktop (`>= 900px`) keeps the
 header Search palette trigger (`rail-search`) and global `⌘K` shortcut unchanged.
 
-In the mobile workspace, the collapsed whiteboard (session notes) rests as one quiet
-centered line above the transcript — an em-dash-framed count in caption ink
-with no card chrome, keeping the body's own top spacing and growing to the
+In the mobile workspace, the collapsed whiteboard (session notes) is a quiet disclosure
+above the transcript. Align the count with the text and preserve the
 44px tap floor on touch. The mobile reader tucks the summary away while
 scrolling in the initial reading direction. A deliberate reversal of 8px
 returns the summary over the current reading position. While reading, the title
@@ -1809,14 +1754,15 @@ read and edit controls; desktop keeps its collapsed preview card.
 
 ## 13. Cross-platform shell navigation and chrome
 
-Every navigation panel across desktop, tablet, phone, and iPhone Duo follows one
+Each web workspace navigation panel, including on the iPhone Duo, follows one
 toggle contract: one panel-specific icon (`SidebarIcon` for Sessions/Board,
 `OverviewIcon` for Overview) both opens and closes its panel without flipping
 into an `X` close glyph or jumping to the opposite side of the screen.
 
 ### Layout routing, Board fit, and edge-control placement
 
-The routing rules and placement matrix below describe the ordinary workspace.
+The routing rules and placement matrix describe the web workspace. Native host entries
+refer to the web host bridge; SwiftUI navigation belongs to the [iPhone app](../../ios/README.md).
 Single-pane `/thread/{ref}` share links use the same responsive host selection
 (`AppShell` desktop vs. `StackHost`), omit `RailHost`, the docked Board, and
 the `Sessions` drawer (along with their Search, New session, and Settings
@@ -1840,7 +1786,7 @@ chrome sits:
      and Duo inner landscape `951x669` in Safari and preserves tablets when the
      soft keyboard shrinks viewport height, while keeping short landscape phones
      such as `844x390` single-pane), or
-   - an installed workspace (native iPhone host or Home Screen PWA) meets
+   - an installed web workspace (iOS web host or Home Screen PWA) meets
      `useHasTabletHeight()` and its usable viewport width fits
      `BOARD_MIN_WIDTH` (`SIDEBAR_WIDTH_MIN_TOUCH`, `256px`) plus
      `READER_MIN_WIDTH[fontSize]` (`392px` at `s`/`m` for `648px` total, `408px`
@@ -1929,7 +1875,7 @@ Home Screen standalone viewport behavior, and native saved-hub integration.
   `MobileOverlayPortalProvider` (`[data-mobile-overlay-host]`) outside
   `.content`'s `overflow-x: clip` and before `CommandPalette`, keeping its fixed
   web edge gutter visible without stacking above the command palette. On the
-  native iPhone Duo edge-toolbar path, mobile Overview remains inside the
+  iOS web host’s Duo edge-toolbar path, mobile Overview remains inside the
   WebView (omitting its in-header close control) and delegates its `Hide
   Overview` and `Sessions` edge actions to native `EdgeSessionToolbar` through
   the `IPhoneSessionsToolbar` bridge.

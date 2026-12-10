@@ -1,6 +1,6 @@
 ---
-name: Evener Native
-description: "The native iPhone app: the Board orders live sessions by who needs you, and the Session is one conversation with its agent."
+name: Evener React Native
+description: "The Android development client's Board, conversation and sheets, with measurements from the Expo implementation."
 colors:
   light-background: "#F6F7F9"
   light-surface: "#F2F4F7"
@@ -53,15 +53,20 @@ colors:
   dark-accent-bg: "#2B3041"
   dark-accent-edge: "#545C89"
 typography:
+  place:
+    fontFamily: "ui-serif, Georgia, serif"
+    fontSize: "26px"
+    fontWeight: 600
+    lineHeight: "32px"
   your-message:
-    fontFamily: "Source Serif 4, Georgia, serif"
-    fontSize: "17px"
-    lineHeight: "25px"
+    fontFamily: "SF system, system-ui, sans-serif"
+    fontSize: "16px"
+    lineHeight: "24px"
   board-title:
     fontFamily: "SF system, system-ui, sans-serif"
-    fontSize: "17px"
+    fontSize: "15px"
     fontWeight: 600
-    lineHeight: "22px"
+    lineHeight: "20px"
   why-line:
     fontFamily: "SF system, system-ui, sans-serif"
     fontSize: "15px"
@@ -73,23 +78,24 @@ typography:
   age:
     fontFamily: "SF system, system-ui, sans-serif"
     fontSize: "13px"
+    lineHeight: "18px"
   band-header:
     fontFamily: "SF system, system-ui, sans-serif"
     fontSize: "15px"
     fontWeight: 600
     lineHeight: "20px"
   body:
-    fontFamily: "Source Serif 4, Georgia, serif"
-    fontSize: "17px"
-    lineHeight: "26px"
+    fontFamily: "SF system, system-ui, sans-serif"
+    fontSize: "16px"
+    lineHeight: "24px"
   document:
-    fontFamily: "Source Serif 4, Georgia, serif"
-    fontSize: "18px"
-    lineHeight: "28px"
+    fontFamily: "ui-serif, Georgia, serif"
+    fontSize: "16px"
+    lineHeight: "24px"
   machine:
     fontFamily: "Menlo, monospace"
-    fontSize: "13px"
-    lineHeight: "18px"
+    fontSize: "15px"
+    lineHeight: "20px"
   group-label:
     fontFamily: "SF system, system-ui, sans-serif"
     fontSize: "15px"
@@ -97,8 +103,8 @@ typography:
     lineHeight: "20px"
   sheet-row:
     fontFamily: "SF system, system-ui, sans-serif"
-    fontSize: "17px"
-    lineHeight: "22px"
+    fontSize: "15px"
+    lineHeight: "20px"
   sheet-value:
     fontFamily: "SF system, system-ui, sans-serif"
     fontSize: "15px"
@@ -175,22 +181,15 @@ components:
     typography: "{typography.sheet-footer}"
 ---
 
-# Design System: Evener Native
+# Evener React Native design guide
 
 ## Overview
 
-The paired iPhone opens its hub’s mobile workspace. Navigation and controls
-carry Liquid Glass throughout the app. UIKit and Expo draw the native
-material, and the hosted workspace draws its shared controls in matching
-materials. Light and dark follow the active workspace. Reduce Transparency
-uses opaque surfaces with visible edges. Transcript text, code, documents,
-and the rows of a settings page sit on a legible reading surface.
+This guide records Board, Session and sheet behavior in the [Expo Android development client](README.md). The [shipping iPhone app](../ios/README.md) uses SwiftUI and talks to the hub directly. The former Expo iPhone shell hosted the hub’s mobile workspace; the [hub website](../docs/web-ui/design-system.md) runs in a browser.
 
-The [shared workspace design guide](../docs/web-ui/design-system.md) governs the iPhone Board, conversations, launcher, and settings. Hubs opens the saved connections list directly. The phone also presents the [share destination picker](#share-to-evener). The native Board, Session, and administration sheet specifications below describe the retained Android development client.
+Use [Evener’s visual voice](../docs/product/visual-voice.md) for typography, spacing and emphasis across all three clients. Component measurements below describe Expo. Its iOS-specific components, including the [share picker](#share-to-evener), belong to the former iPhone app.
 
-**Creative North Star: "Attention is the product"** (spec principle 1)
-
-This records the native iPhone implementation, not visual or release acceptance. For on-device work the Board orders live sessions by who needs you, followed by the user’s own organization. The settled direction is a quiet native instrument: neutral light/dark surfaces, SF interface text, familiar native navigation and touch-sized controls. The current visual direction is `docs/superpowers/specs/2026-10-19-native-apple-design.md`; the interaction foundation remains `docs/superpowers/specs/2026-09-25-mobile-app-redesign-design.md`.
+The Board orders live sessions by who needs you, followed by the person’s own categories and projects. Keep text on a steady surface in either appearance. Floating controls can use platform materials; Reduce Transparency needs an opaque surface with visible edges.
 
 The Board is one native scrolling list: Live’s bands, then pinned categories and inline expandable Projects, Test runs and Archived sections when present. Category and project disclosures reveal their rows in place; they are not placeholder links to separate screens.
 
@@ -227,14 +226,16 @@ The implementation follows the phone’s appearance unless Display selects Light
 
 ## Typography
 
-Dimensions below describe React Native logical units (points on iOS). The `px` values in the serialized tokens support documentation previews; they are not physical screen pixels or CSS used by the app. The sidecar’s HTML, SVG approximations and generated tonal strips are illustrative browser aids, not native captures or additional palette tokens.
+The [shared type roles](../docs/product/visual-voice.md#type-one-voice-for-the-conversation) map to scaled native styles. The tokens above use CSS pixels for browser previews; [`typeRoles`](src/design/tokens.ts) records the Expo implementation. A person’s explicit reading face, text or code size, and density take precedence within their scope.
 
-**Interface Font:** SF system (with the platform system fallback), not a decorative display face
-**Body Font:** Source Serif 4 by default for conversation prose (agent prose 17/26, your messages 17/25) and documents (18/28), with the existing Sans reading preference preserved. Headings inside a reply use SF Pro semibold at 20/17/15; machine evidence uses Menlo (13/18). See `typeRoles` in `src/design/tokens.ts`. Serialized family stacks are browser-preview fallbacks; the iPhone embeds the Source Serif 4 faces and uses their PostScript names.
+- **Place:** one full-size serif heading for the open Board, session or document. Use a scaled native title (`.title` on iOS); keep a compact navigation title native.
+- **Reading:** both speakers, questions and the composer use the same upright system sans (`.body`, about 17 pt on iOS). A dedicated document reader may use serif.
+- **Work:** intents, tool summaries, disclosures and controls use upright system sans at subheadline scale. Use semibold for a section or row name. Thoughts stay upright; reserve monospace for commands, paths, identifiers and literal output.
+- **Note:** place the age beside the speaker or receipt and group supporting facts as footnote text. Use tabular sans for counts and totals, without decorative rules or a badge for each fact.
 
-**Character:** A compact hierarchy gives the row title priority, the why line room to explain itself, and metadata the smallest, quietest type.
+Use the [shared spacing rhythm](../docs/product/visual-voice.md#space-show-what-belongs-together) in native units. Keep touch targets at least 44 pt on iOS and 48 dp on Android as rows wrap or density changes.
 
-### Hierarchy
+### Expo Board measurements
 - **Title** (SF Pro semibold, 17/22): Board titles allow two lines in signal rows and one in quiet rows at ordinary text sizes. Above a 1.2 text scale, titles have no line cap and age/unread metadata moves below them.
 - **Why line** (SF Pro, 15px, 20px line-height): The state word and reason for Needs you, or the current activity for Working: the intent of the newest tool call the session itself made ("Reading the board's row tests."), else the job the session is running, else the bare "Working".
 - **Last line** (SF Pro, 13/18, ink-low): A wrapping metadata row: task progress with a checklist symbol, project and host when they differ from the usual fleet context, and the model when the existing Display preference requests it. Each fact can wrap rather than consume the title’s width.
@@ -263,11 +264,11 @@ Board rows and section rows stay open on the page; no enclosing card. Section ch
 
 ## Components
 
-Use SF Symbols for the actions in the [shared design guide](../docs/web-ui/design-system.md) under **Action icons**. Apply them in native toolbars, saved Hubs, and the share flow. Keep the action's accessible name on the button and center the symbol in its tap target. Text-only commands such as Start in a sheet header keep their labels.
+Use platform drawings of the [shared action icons](../docs/web-ui/design-system.md#action-icons). Expo used SF Symbols in its iPhone toolbars, saved Hubs and share flow. Keep the action's accessible name on the button and center the symbol in its tap target. Text-only commands such as Start in a sheet header keep their labels.
 
 ### Hubs and Settings
 
-In Sessions, Hubs opens the saved connections sheet. A person can pair, switch, edit, or forget a hub there. Settings opens the selected hub’s web settings. Give each action its own accessible name and preserve its position when the Duo moves the controls to the side rail.
+In the former hosted iPhone workspace, Hubs opened the saved connections sheet to pair, switch, edit or forget a hub. Settings opened that hub’s web settings. Each action kept its accessible name when the Duo moved the controls to the side rail.
 
 ### Section chips
 - **Shape:** A horizontal row, sticky under the header; fully rounded capsules with a hairline border. The row fades at its trailing edge, so a cut-off chip reads as "there's more."
@@ -309,7 +310,7 @@ In Sessions, Hubs opens the saved connections sheet. A person can pair, switch, 
 
 ### The notice row
 - **Shape:** Sits on the page like a row: a mark, one sentence, a bottom hairline.
-- **Behavior:** The incompatible-version warning, "This app and the hub need compatible versions. Update the app from TestFlight, or update Evener on the hub.", shown with an amber `exclamationmark.triangle.fill` mark; and, while a close a retry can fix lasts, the connection's own sentence for why it closed ("Couldn't reach the hub. Check its address, its token and your network."), which goes when the connection returns. The row takes no action of its own.
+- **Behavior:** The incompatible-version warning carries an amber `exclamationmark.triangle.fill` mark. The Expo iPhone version directed people to TestFlight for an app update or to their hub for a hub update. A retryable connection failure shows its own reason until the connection returns. The row takes no action of its own.
 
 ### Skeleton, empty and failed-first-read states
 - **Skeleton:** Three still placeholder rows, 64 units tall with a 10-unit rounded fill, on the very first load only.
@@ -318,7 +319,7 @@ In Sessions, Hubs opens the saved connections sheet. A person can pair, switch, 
 
 ### Message actions
 - **Style:** A three-dot 44-unit action beside eligible user messages.
-- **Behavior:** iOS uses the native `ActionSheetIOS` action surface with the selected message title, Fork from here, and Cancel. The Fork preview is read-only; explanatory copy says the created fork opens with an editable draft.
+- **Behavior:** The Expo iPhone app used `ActionSheetIOS` with the selected message title, Fork from here, and Cancel. The Fork preview is read-only; explanatory copy says the created fork opens with an editable draft.
 
 ## Do's and Don'ts
 
@@ -358,14 +359,14 @@ The Session is one conversation, what the agent is doing now, and the place you 
 
 #### The transcript
 - **Detail levels:** Chat (just the conversation), Intent (plus one line for each action, saying what it set out to do, as the web draws it), Tools (plus every command it ran; tap one for its output), Activity (plus every command's output, open as it arrives) and Full (everything, including the agent's reasoning). The level is chosen per session in the ⋯ menu and remembered on this device; with none chosen, the session shows the hub's display setting. A toast confirms a change, since it often lands above the visible part of the transcript.
-- **Your message:** A right-aligned bubble in the solid brand accent fill (`#4F5BF5`) with white (`#FFFFFF`) text in both themes, Source Serif 17/25. A message steered into a running turn carries "Steered in mid-turn" beneath it.
-- **Agent message:** Source Serif 17/26 on the page, no bubble; headings in SF Pro, code in Menlo.
-- **Time markers:** A centered 13pt marker ("Today 3:00 PM") before the first turn, before a turn that starts after ten quiet minutes, and at a new day.
-- **Runs:** Consecutive steps fold into one line behind a chevron that points right folded and turns down open: "3 steps · 1m · read 1 file, edited 1 file, ran npm test", with "(1 failed)" in danger ink. The duration shows only when every step carries its times. Expanded, each step is a line with a check or `xmark.octagon.fill`, its intent and its target in Menlo; a step with evidence opens under its line: command output in a Menlo inset (the first 40 lines, then "Show all 60 lines"), an edit as a diff, the file a write wrote, an error, and the step's images. The step in progress is the live status line's, never the transcript's; the run still growing never folds.
+- **Your message:** A right-aligned bubble in the solid brand accent fill (`#4F5BF5`) with white (`#FFFFFF`) text in both themes. A message steered into a running turn carries "Steered in mid-turn" beneath it.
+- **Agent message:** On the page, without a bubble. Use Reading for both speakers. Keep headings within the reply’s hierarchy and code in monospace.
+- **Time markers:** A 13pt marker ("Today 3:00 PM") before the first turn, before a turn that starts after ten quiet minutes, and at a new day. Keep it with the turn it introduces.
+- **Runs:** Consecutive steps fold into one line behind a chevron that points right folded and turns down open: "3 steps · 1m · read 1 file, edited 1 file, ran npm test", with "(1 failed)" in danger ink. The duration shows only when every step carries its times. Expanded, each step pairs its check or `xmark.octagon.fill` with an upright intent. Set only literal targets, such as paths or commands, in monospace. Evidence opens beneath its step: command output (the first 40 lines, then "Show all 60 lines"), an edit as a diff, the file a write wrote, an error, or images. The step in progress belongs to the live status line; the run still growing never folds.
 - **Subagent:** The web's shape: a 2pt left rail in the state's hue, no card. The title and "running · 10m" or "failed · 11m" share one line, the latest activity ("Quiet 5m", "Waiting on 3 subagents", or the failure's reason) beneath. Tapping opens its own transcript.
-- **Thought:** A settled thought reads "Thought for 12s" with the runs' chevron, folded, and opens to the thought in the serif. A live thought is the live status line's.
-- **Question (history):** An amber left rule, each question in the reading serif, and "You answered: Drop them" beneath. While a question is still open, the dock is the question, and the transcript leaves it out.
-- **Your note:** A saved note shows as its own row where the agent was told: a 2pt left rule in the strong edge color, "You updated your note" in 13pt ink-mid, and the note in the your-message serif ("You cleared your note" alone when it was emptied).
+- **Thought:** A settled thought reads "Thought for 12s" with the runs' chevron, folded. It opens to upright text. A live thought is the live status line's.
+- **Question (history):** An amber left rule, the question in Reading, and "You answered: Drop them" beneath. While a question is still open, the dock is the question, and the transcript leaves it out.
+- **Your note:** A saved note shows as its own row where the agent was told: a 2pt left rule in the strong edge color, "You updated your note" in 13pt ink-mid, and the note in the same face as your message ("You cleared your note" alone when it was emptied).
 - **Document chip:** A document the agent named sits under its message: its kind and title, the file name, and how long ago the session wrote it. Tapping opens the Reader.
 - **System event:** A diamond in a 16pt gutter and the event in 13pt ink-low, two lines at most until tapped.
 - **Error:** A red left rule, the hub's words as they are, and at most one action: Resume when the session is paused, Sign in when a sign-in failed, otherwise Retry on the latest turn's own failure while Send can act and the input that opened the turn can be re-sent. Retry re-sends that input — your words and images, not a sentence invented for you; with no input to re-send there is no Retry.
@@ -380,13 +381,13 @@ The Session is one conversation, what the agent is doing now, and the place you 
 
 #### The ghosts
 - **Place:** The transcript's last rows, after its last message and just above the composer. They scroll with it, so they take none of its room; scrolled up in history, you don't see them.
-- **Shape:** A dashed, unfilled bubble (1pt strong-border, 18-unit radius, at most 85% wide) where your message will land, its text in the your-message serif (17/25) in ink-mid, a 13pt ink-low caption beneath (danger ink for a refused message), and its actions as text buttons: Cancel and Discard in ink, the rest in accent ink.
+- **Shape:** A dashed, unfilled bubble (1pt strong-border, 18-unit radius, at most 85% wide) where your message will land, in the same Reading role. Its text uses ink-mid, with a 13pt ink-low caption beneath (danger ink for a refused message). Cancel and Discard use ink, the other text buttons accent ink.
 - **States:** Queued ("Queued · sends when this turn ends", with Steer now), held after a Stop ("Held · you stopped this turn", with Send now and Cancel), steering ("Steering · arrives at the next step"), sending ("Sending…"), unconfirmed ("Couldn't confirm this was sent", with Check and Discard) and refused ("Couldn't send this", with Edit and Discard).
 - **Behavior:** At most three queued messages show; the rest read "2 more queued", which opens the Queued messages sheet with every one and Steer all now. Tapping a bubble opens the rest of its actions (Edit, "Cancel message"). A queued or held message swipes left to Cancel. A queued message's actions hide while the hub is away; the message itself stays.
 
 #### The ask dock
 - **Shape:** An amber-edged card (1pt attention-edge, 12-unit radius, raised fill) above the composer, the same card for both kinds.
-- **Question:** "Question 1 of 2", one question at a time in the reading serif with its why beneath, then its options as radio rows (checkboxes for a multi-select), the recommended one first and marked "Recommended". "Other answer…" answers in your own words through the composer; one primary button reads "Next question", then "Send answers". A chevron folds the dock to one bar that says what waits ("Answer 2 questions"), and the composer returns.
+- **Question:** "Question 1 of 2", one question at a time in Reading with its why beneath, then its options as radio rows (checkboxes for a multi-select), the recommended one first and marked "Recommended". "Other answer…" answers in your own words through the composer; one primary button reads "Next question", then "Send answers". A chevron folds the dock to one bar that says what waits ("Answer 2 questions"), and the composer returns.
 - **Approval:** "Wants to write outside the workspace" with an amber hand, the tool and its target in Menlo (a path wraps only at its slashes), the session's scope ("This session can only write inside its project folder."), then "Allow this file only" (with "It will ask again for the next one") and Deny. There is no redirect, and the composer stays away while an approval waits.
 
 #### The composer
@@ -434,13 +435,13 @@ New session sets up and starts a session; the Hub looks after the hub and this p
 
 ### The grouped list
 - **Page:** The sheet canvas behind, rows on the raised surface in groups with a 12-unit radius, inset 16 units from each side. Hairlines sit between rows, never around a group: inset 50 units when both adjacent direct rows have symbols (16 + 22 + 12), otherwise 16. No shadows.
-- **Section label:** SF Pro semibold 15/20, sentence case, no added tracking, ink-mid, inset 32 units ("Where", "Fleet"). A machine label (a marketplace or provider profile) stays as typed in Menlo, without the semibold interface treatment.
+- **Section label:** SF Pro semibold 15/20, sentence case, no added tracking, ink-mid, inset 32 units ("Where", "Fleet"). Keep marketplace and provider names as typed. A literal identifier uses monospace; a human-readable name uses sans.
 - **Row:** At least 44 units, with 16 units of horizontal and 12 units of vertical padding. A bare SF Symbol in ink-mid at 17pt leads it in a 22-unit column, never a colored tile. The label is SF Pro 17/22 in ink-hi, with an optional second line at 13/18 in ink-mid (Menlo for a path/id, danger ink for a problem). A value uses ink-mid 15/20 with tabular figures; label and value share a wrapping line, so a long value can move beneath its label. A 13pt chevron in ink-low remains separate when the row opens a page. Action labels use accent ink; destructive labels use danger ink. Picker checks occupy the leading symbol slot, with the same space reserved when unchecked. Disabled rows keep retained values opaque and use secondary ink for the label; native disabled state blocks activation.
 - **Switch row:** The label and second line stay opaque, then a switch in the accent color, never the working green. When disabled, the label uses secondary ink unless it remains a separately actionable detail opener. The native switch carries its disabled state and is the VoiceOver control; an independently actionable row label remains its own element.
 - **Editable row:** `TextFieldRow` keeps its value visible when editing is unavailable: secondary ink at full opacity, with `editable={false}`. Machine values stay in Menlo; empty placeholders retain the interface face.
 - **Segmented control:** An inset container with a 12-unit radius and 2-unit padding/gaps; each segment has 10-unit corners, a 44pt minimum height and wrapping 15/20 text. Selection is a neutral raised surface in light appearance or pressed surface in dark, with semibold primary ink, not an accent or ink-filled pill. It becomes a vertical set of checked rows when text scale exceeds 1.2 or measured width per option is below 88 units; stacked rows reserve a leading check slot. Disabled labels use secondary ink. Choosing a different segment plays the selection tick; tapping the chosen segment does nothing.
 - **Tag:** A small capsule beside a value, 11pt semibold: amber for something a human must see ("Offline", "1 offline"), gray for version drift ("Hub runs 0.9.412", "1 on another version").
-- **Footer:** 13/18 under a group, inset 32 units, in ink-mid; in attention ink when it names something that needs a human, danger ink for a failure, and Menlo for text the hub wrote (a host's last error).
+- **Footer:** 13/18 under a group, inset 32 units, in ink-mid; in attention ink when it names something that needs a human, danger ink for a failure. Use monospace for literal output such as a host’s recorded error, and sans for its explanation.
 - **Search field:** A rounded inset well (10-unit radius) drawn inside a 44pt-minimum input row; the fill is inset 4 units at top and bottom. The containing page supplies the shared 16pt horizontal inset, including Launch defaults. Text follows the 17pt interface role, with quiet placeholder ink. A nonempty field shows a separate 44×44pt-minimum clear button inside the row. It filters as typed, with no capitalization or autocorrection.
 - **Header buttons:** Accent ink at 17pt in a 44-unit target: "Cancel", "Done", "Save", "Start". The one that finishes the page is semibold; one that can't act reads in ink-low and does nothing.
 
@@ -449,7 +450,7 @@ New session sets up and starts a session; the Hub looks after the hub and this p
 **The Retained Value Rule.** Disabling editing must not fade retained values. `Row`, `SwitchRow` and `TextFieldRow` keep content opaque and use secondary ink for disabled labels or input, while native disabled/editable semantics prevent changes. Button-only disabled opacity remains unchanged.
 
 ### The calm connection line
-- One centered line at the top of a sheet page, 13/18 in ink-mid, with the Board's words: "Reconnecting…" after 2 seconds down, "Offline · updated 3m ago" after 30, and "Update needed" at once for an incompatible hub. A close a retry can fix shows the connection's own sentence for why it closed in place of Reconnecting/Offline while the connection stays down. A live connection shows nothing.
+- The Expo sheet centers its connection notice at the top, 13/18 in ink-mid, with the Board's words: "Reconnecting…" after 2 seconds down, "Offline · updated 3m ago" after 30, and "Update needed" at once for an incompatible hub. A close a retry can fix shows the connection's own sentence for why it closed in place of Reconnecting/Offline while the connection stays down. A live connection shows nothing.
 - The page underneath keeps its last data. A page that has never loaded says "Connecting to magic-kingdom…" in its place, or the incompatible-versions sentence when no retry can help.
 - Controls that need the hub stay on screen, disabled; the line already says why. There is no Reconnect, Refresh or pull-to-refresh anywhere in either sheet.
 
@@ -473,7 +474,7 @@ New session sets up and starts a session; the Hub looks after the hub and this p
 - **The pickers**, each pushed inside the sheet:
   - Host: the hub's own machine first, then each host, the chosen one checked. A connected host shows its system and live sessions ("macOS · arm64 · 1 live"); an offline one shows its state, can't be chosen, and carries an accent "Connect" of its own (reading "Connecting…" while it works) when the hub isn't already reaching for it. A refused Connect is said under the list.
   - Project: a search field ("Projects on paradise-park"), "Recent on paradise-park" with each project's name over its path in Menlo, and "Browse folders on paradise-park…" in accent ink.
-  - Browse folders: one page whose folder changes in place, headed by the folder in Menlo (or "Home"), with "Up one folder", each folder with a chevron, then "Use this folder" (hidden at home, which the phone can't name) and "New folder", which asks for a name (iOS only) and moves into the folder it made.
+  - Browse folders: one page whose folder changes in place, headed by the folder path (or "Home"), with "Up one folder", each folder with a chevron, then "Use this folder" (hidden at home, which the phone can't name). The Expo iPhone app also offered "New folder", asked for a name and moved into the folder it made.
   - Model: a search field, "Hub default" first, up to five recent models, then one group per provider as typed. Each row reserves the same 24pt leading check column as the Session model list, then shows the display name, its context and price per million tokens, the registry's notes in attention ink, and `eye` ("Sees images") and `wrench.and.screwdriver` ("Uses tools") glyphs in ink-mid. There is no effort control here; effort lives on the form.
   - Plugins: a search field, "All" and "None" in accent ink, then the host's plugins grouped by marketplace (Menlo, as typed) or "Other plugins". Each row carries its name, description, what it brings in ink-low ("38 skills · 3 agents"), its warnings in attention ink, any blocking problem in danger ink, and a switch. The preview's other diagnostics show on the page in attention ink; a chosen plugin the host no longer has is named with "Remove <name>". The footer: "10 of 14 on. Plugins can't be changed after the session starts."
   - Access: the four levels (Full access, Workspace write, Read-only, Restricted) as checked rows with what each allows, and a Network switch ("Lets the session's commands reach the internet") only inside a sandbox. Choosing what the hub already defaults to follows the hub again. The footer: "Access is fixed once the session starts."
@@ -486,7 +487,7 @@ New session sets up and starts a session; the Hub looks after the hub and this p
   - Setup: Providers (`key`), the provider count; Plugins (`puzzlepiece.extension`), the installed count.
   - This phone: Display (`textformat.size`, valued System, Light or Dark), In-app alerts (`bubble.left`) and Hubs (`point.3.connected.trianglepath.dotted`, the saved count).
   - More: Web keyboard shortcuts, Launch defaults and Hub settings push inside `HubSheet`’s native stack. Back returns within the sheet; these pages use the same grouped canvas, rows and footers as the Hub home.
-  - About: "Evener for iPhone" with the app's version and build; "Install update" in accent ink only when a pending artifact is available, and "Restart hub" when the hub supports it. Install never restarts; Restart confirms the on-disk build, the app reconnects on its own, and a footer says when the hub is restarting or did not come back.
+  - About: The Expo iPhone app showed its version and build, "Install update" when an artifact was pending, and "Restart hub" when supported. Install did not restart the hub. Restart confirmed the on-disk build; the app reconnected on its own, and a footer reported when the hub was restarting or had not come back.
 - **Hosts:** The hub's own machine first, named after the hub ("Connected · 2 live" and the hub's version), then each host with its state in words ("Connected", "Connecting…", "Offline · reconnecting", "Offline"), system and live sessions ("3 live", or "3 live, out of reach" while offline), and its version with a gray "Hub runs 0.9.412" tag when it differs. The page polls every 2 seconds while it is in front. A host's detail lists Status, Version, System, Sessions and Project roots, then its last error in danger Menlo while offline, then Connect, Edit and Remove. Edit is its own page with Cancel and Save: the SSH address keeps its help line, each optional field says in its placeholder what empty means, and one footer says only the SSH address is required.
 - **Providers:** Each provider with its sign-in state in words: "Signed in", "Key set", "Not signed in", "No key", "No sign-in needed", or "Sign-in expired", the only one in amber. A provider’s detail pushes inside the Hub stack, with sign-in in the in-app browser. Manage keeps adding, editing, making default, clearing and removing on the phone.
 - **Plugins:** The hub's installed plugins grouped by marketplace, each with its "On by default" switch and a detail sheet; the marketplaces; and Browse, to install from their catalogs.
@@ -517,14 +518,14 @@ New session sets up and starts a session; the Hub looks after the hub and this p
 
 ## Share to Evener
 
-The iOS share sheet offers Evener for text and web links. The extension saves what was shared and opens the app; the choice of where it goes happens here, in one sheet over whatever was in front. Nothing is sent by picking a destination.
+The former Expo iPhone share extension saved text and web links and opened the destination picker over the app. Choosing a destination did not send anything. For the SwiftUI app’s share flow, see [Evener for iPhone](../ios/README.md).
 
 ### The Share target sheet
 - **Header:** the title "Share to Evener" and Cancel. Cancel asks before dropping the share.
 - **The shared text:** up to four lines at the top, in 15pt ink-mid, the same quiet inset the sheets use for a summary. It is the content being placed, not an editable field.
 - **New session:** a row under it with a `plus` glyph opens the hub’s launcher with the shared text in its prompt. The extension keeps its copy until the session starts.
 - **The search field:** "Search sessions", the Board's own field and its 250ms debounce. A query replaces the live list with the Board's grouped results: live matches first, then past ones. A past session is a normal result and opens the same way.
-- **Live:** a LIVE band of the active hub's sessions in the Board's attention order (Needs you, Working, Idle), each row a title, its state word and its project. No swipes, no Row menu: this sheet chooses, it doesn't manage.
+- **Live:** Lists the active hub’s sessions in the Board’s attention order (Needs you, Working, Idle). Each row shows its title, state and project. No swipes or Row menu: this sheet chooses a destination.
 - **States:** with no ready hub it says the session list waits for one and the share stays put. A share that can't be written to a draft stays in the sheet with the reason, and its file is kept.
 
 ### Share Do's and Don'ts

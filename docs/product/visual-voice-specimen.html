@@ -1,0 +1,142 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <meta name="description" content="A working specimen for Evener’s visual voice: the same conversation in a healthy run and a failed one.">
+  <title>Evener’s visual voice · Design specimen</title>
+  <style>
+    :root {
+      color-scheme: light dark;
+      --paper: light-dark(#f6f7f9, #16181c); --ink: light-dark(#1a1d23, #e3e3e8);
+      --quiet: light-dark(#555b66, #b2b7c0); --edge: light-dark(#cbd0d8, #4c535f);
+      --well: light-dark(#eaedf2, #24272e); --link: light-dark(#3a44d6, #a8afff);
+      --failure: light-dark(#ad1d28, #f17478);
+      --sans: "Schibsted Grotesk Variable", system-ui, sans-serif;
+      --serif: "Source Serif 4 Variable", ui-serif, Georgia, serif;
+      --mono: "JetBrains Mono Variable", ui-monospace, monospace;
+      --place: 600 1.625rem/2rem var(--serif); --reading: 400 1rem/1.5rem var(--sans);
+      --work: 400 .9375rem/1.25rem var(--sans); --note: 400 .8125rem/1.125rem var(--sans);
+    }
+    * { box-sizing: border-box; }
+    body { margin: 0; background: var(--paper); color: var(--ink); font: var(--reading); }
+    main { max-inline-size: 72rem; margin: auto; padding: 2rem clamp(1rem, 4vw, 3rem); }
+    h1, h2, h3, p, dl, dd, pre { margin: 0; }
+    h1, .place { font: var(--place); }
+    h2, h3, .work, summary { font: var(--work); }
+    h2, h3, .name, strong { font-weight: 600; }
+    .note, dt { color: var(--quiet); font: var(--note); font-variant-numeric: tabular-nums; }
+    a, summary:is(:hover, :focus-visible) { color: var(--link); text-underline-offset: .18em; }
+    :focus-visible { outline: 2px solid var(--link); outline-offset: 2px; }
+    .mast { display: flex; flex-wrap: wrap; align-items: baseline; gap: .25rem 1rem; border-block-end: 1px solid var(--edge); padding-block-end: .75rem; }
+    .mast strong { font-size: 1rem; }
+    header { margin-block: 2rem; }
+    header p { max-inline-size: 65ch; margin-block-start: .5rem; }
+    nav { display: flex; flex-wrap: wrap; gap: 0 1rem; margin-block-start: .5rem; font: var(--work); }
+    nav a { display: inline-flex; align-items: center; min-block-size: 44px; }
+    section { margin-block-start: 2rem; scroll-margin: 1rem; }
+    .intro { color: var(--quiet); max-inline-size: 67ch; margin-block: .25rem 1rem; }
+    .pair { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); border-block: 1px solid var(--edge); }
+    .case { min-inline-size: 0; padding-block: 1.5rem; }
+    .case + .case { border-inline-start: 1px solid var(--edge); padding-inline-start: 1.5rem; }
+    .case:first-child { padding-inline-end: 1.5rem; }
+    .case h3 { color: var(--quiet); margin-block-end: 1rem; }
+    .turn { padding-inline-start: 1.5rem; }
+    .turn + .turn { margin-block-start: 1.5rem; }
+    .by { display: flex; flex-wrap: wrap; align-items: baseline; gap: .25rem .5rem; margin-block-end: .25rem; }
+    .name { font: var(--work); font-weight: 600; }
+    .evidence { margin-block-start: 1rem; }
+    summary { display: list-item; list-style-position: outside; min-block-size: 44px; padding-block: .75rem; cursor: pointer; color: var(--quiet); }
+    summary::marker { color: var(--quiet); }
+    pre { font: .9375rem/1.25rem var(--mono); padding: .75rem; background: var(--well); white-space: pre-wrap; overflow-wrap: anywhere; }
+    .consequence { position: relative; }
+    .consequence svg { position: absolute; inset-inline-start: -1.5rem; inset-block-start: .25rem; width: 1rem; height: 1rem; color: var(--failure); }
+    .consequence p + p { margin-block-start: .25rem; }
+    .old { font-family: var(--serif); }
+    .old-count { display: flex; align-items: center; gap: .75rem; margin-block: .75rem; color: var(--quiet); font: italic 1rem/1.5 var(--sans); }
+    .old-count::before, .old-count::after { content: ""; flex: 1; border-block-start: 1px solid var(--edge); }
+    .old-age { text-align: end; color: var(--quiet); font: italic .8125rem/1.125rem var(--sans); }
+    .key { max-inline-size: 44rem; }
+    .key > div { display: grid; grid-template-columns: minmax(8rem, 1fr) 3fr; gap: .5rem 1rem; align-items: baseline; border-block-start: 1px solid var(--edge); padding-block: .75rem; }
+    @media (max-width: 48rem) {
+      .pair { grid-template-columns: 1fr; }
+      .case:first-child { padding-inline-end: 0; }
+      .case + .case { padding-inline-start: 0; border-inline: 0; border-block-start: 1px solid var(--edge); }
+    }
+    @media (max-width: 32rem) {
+      main { padding-block: 1rem; }
+      .key > div { grid-template-columns: 1fr; gap: .25rem; }
+    }
+  </style>
+</head>
+<body>
+<main>
+  <div class="mast"><strong>Evener</strong><span class="note">Design reference</span></div>
+  <header>
+    <h1>Evener’s visual voice</h1>
+    <p>Follow the conversation first. When something breaks, see exactly where it broke and what still works.</p>
+    <nav aria-label="Specimen sections"><a href="#sessions">Session states</a><a href="#rhythm">Reading rhythm</a><a href="#type">Type key</a></nav>
+  </header>
+
+  <section id="sessions" aria-labelledby="sessions-title">
+    <h2 id="sessions-title">One request, two outcomes</h2>
+    <p class="intro">Twenty checks passed in both runs. Only the publish step changed. Open a line to inspect its evidence.</p>
+    <div class="pair">
+      <article class="case" aria-labelledby="healthy-title">
+        <h3 id="healthy-title">Healthy run</h3>
+        <div class="turn"><div class="by"><span class="name">You</span><span class="note">10:12</span></div><p>Update the preview after the checks pass.</p></div>
+        <div class="turn"><div class="by"><span class="name">Agent</span><span class="note">10:14</span></div><p>The revised preview is live.</p>
+          <div class="evidence">
+            <details><summary>20 checks passed</summary><pre>checks: 20 passed, 0 failed</pre></details>
+            <details><summary>Published preview</summary><pre>201 Created
+current: preview-42</pre></details>
+          </div>
+        </div>
+      </article>
+      <article class="case" aria-labelledby="failed-title">
+        <h3 id="failed-title">Failed run</h3>
+        <div class="turn"><div class="by"><span class="name">You</span><span class="note">10:12</span></div><p>Update the preview after the checks pass.</p></div>
+        <div class="turn"><div class="by"><span class="name">Agent</span><span class="note">10:14</span></div>
+          <div class="consequence"><svg aria-hidden="true" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="m5 1 6 0 4 4v6l-4 4H5l-4-4V5zM5.5 5.5l5 5m0-5-5 5"/></svg><div><p><strong>Publish failed.</strong> The previous preview is still live.</p><p>Sign in to the preview service before publishing again.</p></div></div>
+          <div class="evidence">
+            <details><summary>20 checks passed</summary><pre>checks: 20 passed, 0 failed</pre></details>
+            <details><summary>Show publish output</summary><pre>401 Unauthorized
+GET /previews/current: 200 OK
+current: preview-41</pre></details>
+          </div>
+        </div>
+      </article>
+    </div>
+  </section>
+
+  <section id="rhythm" aria-labelledby="rhythm-title">
+    <h2 id="rhythm-title">Keep the reading line intact</h2>
+    <p class="intro">Same words, count and time. Look at where your eye goes between sentences.</p>
+    <div class="pair">
+      <article class="case" aria-labelledby="before-title"><h3 id="before-title">Before: the count cuts the page in two</h3>
+        <div class="old"><div class="by"><span class="name">Agent</span></div><p>I found the preview settings.</p><p class="old-count">4 actions</p><p>I’ll check the output directory next.</p><p class="old-age">2m ago</p></div>
+      </article>
+      <article class="case" aria-labelledby="after-title"><h3 id="after-title">After: the count belongs to the passage</h3>
+        <div class="turn"><div class="by"><span class="name">Agent</span><span class="note">2m ago</span></div><p>I found the preview settings.</p>
+        <details><summary>4 actions</summary><pre>read preview.json
+read build/settings.json
+read build/paths.json
+read package.json</pre></details><p>I’ll check the output directory next.</p></div>
+      </article>
+    </div>
+  </section>
+
+  <section id="type" aria-labelledby="type-title">
+    <h2 id="type-title">Type key</h2>
+    <p class="intro">Default web size and line height. This portable sheet uses local faces or their system fallbacks; text and controls scale with the reader.</p>
+    <dl class="key">
+      <div><dt>Place · 26/32</dt><dd class="place">Preview site</dd></div>
+      <div><dt>Reading · 16/24</dt><dd>The revised preview is live.</dd></div>
+      <div><dt>Work · 15/20</dt><dd class="work">Inspect publish output</dd></div>
+      <div><dt>Note · 13/18</dt><dd class="note">Updated 2m ago</dd></div>
+    </dl>
+  </section>
+</main>
+</body>
+</html>

@@ -9,6 +9,8 @@ These are living references. Update the relevant page when behavior or ownership
 changes; keep implementation history in Git and pull requests.
 
 - [Product principles](principles.md): the experience changes should produce.
+- [Visual voice](visual-voice.md): how type, spacing and emphasis distinguish
+  the conversation, its evidence and the work that needs a person.
 - [Subsystem map](subsystems.md): responsibilities, sources of truth, entry
   points, dependencies, and recovery ownership across the product.
 - [Lifecycles](lifecycles.md): the declared state machine for sessions, turns,

@@ -1,5 +1,7 @@
 # Native branding provenance
 
+For the visual identity inside the app, use [Evener’s visual voice](../docs/product/visual-voice.md). This page covers the Expo app icon and launch artwork.
+
 The native app reuses the existing production Evener PWA mark byte-for-byte:
 `assets/evener-icon.png` is copied from
 `../cmd/evener-hub/assets/icon-512.png` (SHA-256
