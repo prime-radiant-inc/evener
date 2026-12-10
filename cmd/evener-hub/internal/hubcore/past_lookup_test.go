@@ -29,7 +29,7 @@ func TestPastIndexFindRejectsAnInvalidID(t *testing.T) {
 	// Seed the cache with the invalid key. If validation moves behind the cache
 	// lookup, this fixture makes the test fail instead of reaching the same
 	// false result through an empty index.
-	idx.byID["not-a-valid-ulid"] = PastEntry{Meta: schema.SessionMeta{ID: "not-a-valid-ulid"}}
+	idx.byID["not-a-valid-ulid"] = NewPastEntryFromMeta(schema.SessionMeta{ID: "not-a-valid-ulid"}, "")
 	if _, ok := idx.Find("not-a-valid-ulid"); ok {
 		t.Fatal("Find admitted an invalid ID already present in the cache")
 	}

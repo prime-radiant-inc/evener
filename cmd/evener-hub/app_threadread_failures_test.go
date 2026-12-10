@@ -157,7 +157,7 @@ func TestPastThreadRead_ForkFailureCountExcludesTheInheritedParentPrefix(t *test
 // count exists to prevent.
 func TestPastThreadRead_LegacyTranscriptLeavesTheFailureCountAbsent(t *testing.T) {
 	cfg, entry := seedPastSessionWithShellExits(t, 0, []shellRound{{isError: true}})
-	path := filepath.Join(entry.StateDir, "sessions", entry.Meta.ID+".transcript.jsonl")
+	path := filepath.Join(entry.StateDir, "sessions", entry.Row().ID+".transcript.jsonl")
 	if err := os.WriteFile(path, []byte(`{"kind":"header","format_version":1}`+"\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -167,14 +167,14 @@ func TestPastThreadRead_LegacyTranscriptLeavesTheFailureCountAbsent(t *testing.T
 	if thread.Evener.FailedToolCalls != nil {
 		t.Fatalf("thread.Evener.FailedToolCalls = %d, want absent for an unreadable transcript", *thread.Evener.FailedToolCalls)
 	}
-	if thread.ID != entry.Meta.ID {
+	if thread.ID != entry.Row().ID {
 		t.Fatalf("thread.ID = %q, want the rest of the projection intact", thread.ID)
 	}
 }
 
 func TestPastThreadRead_MissingTranscriptLeavesTheFailureCountAbsent(t *testing.T) {
 	cfg, entry := seedPastSessionWithShellExits(t, 0, []shellRound{{isError: true}})
-	if err := os.Remove(filepath.Join(entry.StateDir, "sessions", entry.Meta.ID+".transcript.jsonl")); err != nil {
+	if err := os.Remove(filepath.Join(entry.StateDir, "sessions", entry.Row().ID+".transcript.jsonl")); err != nil {
 		t.Fatal(err)
 	}
 
@@ -192,10 +192,10 @@ func TestPastThreadRead_FailureCountIsIndependentOfTheTurnWindow(t *testing.T) {
 	cfg, entry := seedPastSessionWithShellExits(t, 0, []shellRound{{exitCode: 1}, {isError: true}, {exitCode: 1}, {isError: true}, {exitCode: 1}})
 
 	resp, ok := requirePastThreadReadResponse(t, cfg, appwire.ThreadReadParams{
-		Ref: "local:" + entry.Meta.ID, IncludeTurns: true, ItemLimit: 1,
+		Ref: "local:" + entry.Row().ID, IncludeTurns: true, ItemLimit: 1,
 	})
 	if !ok {
-		t.Fatalf("past thread %s not found", entry.Meta.ID)
+		t.Fatalf("past thread %s not found", entry.Row().ID)
 	}
 
 	if resp.OlderCursor == "" {
@@ -216,7 +216,7 @@ func TestPastThreadRead_FailureCountIsIndependentOfTheTurnWindow(t *testing.T) {
 func TestPastEntryThread_DoesNotDeriveTheFailureCountOnTheListSweepPath(t *testing.T) {
 	cfg, entry := seedPastSessionWithShellExits(t, 0, []shellRound{{isError: true}, {isError: true}})
 
-	thread, err := pastEntryThread(context.Background(), cfg, entry, false)
+	thread, err := pastEntryThread(context.Background(), cfg, entry, pastThreadMeta(t, entry), false)
 	if err != nil {
 		t.Fatalf("pastEntryThread: %v", err)
 	}
@@ -230,13 +230,13 @@ func TestPastThreadListDoesNotDiscoverSkills(t *testing.T) {
 	cfg, entry := seedPastSessionWithSkillFixtures(t)
 	var calls int
 	previous := discoverPastThreadSkillCatalog
-	discoverPastThreadSkillCatalog = func(hubcore.PastEntry) pastThreadSkillCatalog {
+	discoverPastThreadSkillCatalog = func(schema.SessionMeta) pastThreadSkillCatalog {
 		calls++
 		return pastThreadSkillCatalog{Skills: []appwire.EvenerSkillInfo{{Name: "unexpected"}}}
 	}
 	t.Cleanup(func() { discoverPastThreadSkillCatalog = previous })
 
-	if _, err := pastEntryThread(context.Background(), cfg, entry, false); err != nil {
+	if _, err := pastEntryThread(context.Background(), cfg, entry, pastThreadMeta(t, entry), false); err != nil {
 		t.Fatal(err)
 	}
 	sources := appsource.NewRegistry()
@@ -257,13 +257,13 @@ func TestPastThreadTurnsListDoesNotDiscoverSkills(t *testing.T) {
 	cfg, entry := seedPastSessionWithSkillFixtures(t)
 	var calls int
 	previous := discoverPastThreadSkillCatalog
-	discoverPastThreadSkillCatalog = func(hubcore.PastEntry) pastThreadSkillCatalog {
+	discoverPastThreadSkillCatalog = func(schema.SessionMeta) pastThreadSkillCatalog {
 		calls++
 		return pastThreadSkillCatalog{Skills: []appwire.EvenerSkillInfo{{Name: "unexpected"}}}
 	}
 	t.Cleanup(func() { discoverPastThreadSkillCatalog = previous })
 
-	_, ok, err := pastThreadTurnsList(context.Background(), cfg, appwire.ThreadTurnsListParams{Ref: "local:" + entry.Meta.ID, ItemLimit: 1})
+	_, ok, err := pastThreadTurnsList(context.Background(), cfg, appwire.ThreadTurnsListParams{Ref: "local:" + entry.Row().ID, ItemLimit: 1})
 	if err != nil || !ok {
 		t.Fatalf("pastThreadTurnsList = %v, %v", err, ok)
 	}
@@ -276,14 +276,14 @@ func TestMergePastThreadForReadKeepsLiveDiagnostics(t *testing.T) {
 	cfg, entry := seedPastSessionWithSkillFixtures(t)
 	var calls int
 	previous := discoverPastThreadSkillCatalog
-	discoverPastThreadSkillCatalog = func(hubcore.PastEntry) pastThreadSkillCatalog {
+	discoverPastThreadSkillCatalog = func(schema.SessionMeta) pastThreadSkillCatalog {
 		calls++
 		return pastThreadSkillCatalog{Skills: []appwire.EvenerSkillInfo{{Name: "unexpected"}}}
 	}
 	t.Cleanup(func() { discoverPastThreadSkillCatalog = previous })
 	liveDiagnostics := &appwire.EvenerDiagnostics{Tools: []appwire.EvenerToolInfo{{Name: "live-tool"}}}
-	got, err := mergePastThreadForRead(context.Background(), cfg, appwire.ThreadReadParams{Ref: "local:" + entry.Meta.ID}, appwire.Thread{
-		ID: entry.Meta.ID, SessionID: entry.Meta.ID, Evener: appwire.EvenerThread{Diagnostics: liveDiagnostics},
+	got, err := mergePastThreadForRead(context.Background(), cfg, appwire.ThreadReadParams{Ref: "local:" + entry.Row().ID}, appwire.Thread{
+		ID: entry.Row().ID, SessionID: entry.Row().ID, Evener: appwire.EvenerThread{Diagnostics: liveDiagnostics},
 	}, false)
 	if err != nil {
 		t.Fatal(err)
@@ -298,8 +298,8 @@ func TestMergePastThreadForReadKeepsLiveDiagnostics(t *testing.T) {
 
 func TestMergePastThreadForReadUsesPastDiagnosticsWhenLiveAbsent(t *testing.T) {
 	cfg, entry := seedPastSessionWithSkillFixtures(t)
-	got, err := mergePastThreadForRead(context.Background(), cfg, appwire.ThreadReadParams{Ref: "local:" + entry.Meta.ID}, appwire.Thread{
-		ID: entry.Meta.ID, SessionID: entry.Meta.ID,
+	got, err := mergePastThreadForRead(context.Background(), cfg, appwire.ThreadReadParams{Ref: "local:" + entry.Row().ID}, appwire.Thread{
+		ID: entry.Row().ID, SessionID: entry.Row().ID,
 	}, false)
 	if err != nil {
 		t.Fatal(err)

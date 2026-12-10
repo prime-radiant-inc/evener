@@ -18,10 +18,22 @@ import (
 	"primeradiant.com/evener/agent/internal/delegatestore"
 	"primeradiant.com/evener/agent/internal/jobstore"
 	"primeradiant.com/evener/agent/plugin"
+	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/skill"
 	"primeradiant.com/evener/agent/transcript"
 	"primeradiant.com/evener/llm"
 )
+
+// mustSessionMetaForTest loads a session's stored metadata for a call to
+// LoadSessionDelegateStatus, which never reads meta.json itself.
+func mustSessionMetaForTest(t *testing.T, stateDir, sessionID string) schema.SessionMeta {
+	t.Helper()
+	meta, err := schema.LoadSessionMeta(stateDir, sessionID)
+	if err != nil {
+		t.Fatalf("load meta for %s: %v", sessionID, err)
+	}
+	return meta
+}
 
 func TestDetailedStatusUsesNamespacedSkillCatalogKey(t *testing.T) {
 	t.Parallel()
@@ -44,7 +56,7 @@ func TestSession_DetailedStatus_DelegatesMatchControllerFoldAfterReopen(t *testi
 		descriptor.ParentWatchGranted = true
 		descriptor.DelegationAllowance = 2
 	})
-	want, _, err := LoadSessionDelegateStatus(context.Background(), fixture.stateDir, fixture.meta.ID)
+	want, _, err := LoadSessionDelegateStatus(context.Background(), fixture.stateDir, fixture.meta.ID, fixture.meta)
 	if err != nil {
 		t.Fatalf("cold stable status: %v", err)
 	}
@@ -200,7 +212,7 @@ func TestDelegateAttention_RestoreAndColdRead(t *testing.T) {
 				}
 			}
 
-			cold, _, coldErr := LoadSessionDelegateStatus(context.Background(), fixture.stateDir, fixture.meta.ID)
+			cold, _, coldErr := LoadSessionDelegateStatus(context.Background(), fixture.stateDir, fixture.meta.ID, fixture.meta)
 			if tt.wantColdError {
 				if coldErr == nil {
 					t.Fatal("cold delegate status accepted an eligible missing/unreadable transcript")
@@ -868,7 +880,7 @@ func TestLoadSessionDelegateStatus_OversizedDelegateJournalLineDegradesWithDiagn
 	}
 	defer func() { scanDelegateJournal = original }()
 
-	status, diagnostics, err := LoadSessionDelegateStatus(context.Background(), stateDir, rootID)
+	status, diagnostics, err := LoadSessionDelegateStatus(context.Background(), stateDir, rootID, mustSessionMetaForTest(t, stateDir, rootID))
 	if err != nil {
 		t.Fatalf("LoadSessionDelegateStatus: %v, want nil error -- an oversized delegate journal line must degrade, not fail the whole ThreadRead RPC this feeds", err)
 	}
@@ -1067,7 +1079,7 @@ func TestSessionDelegateStatus_SubagentListsItsOwnSubtree(t *testing.T) {
 		{name: "middle subagent lists its child", sessionID: middleID, live: tree.parentRuntime, want: []string{tree.grandchildID}},
 		{name: "leaf subagent lists nothing", sessionID: tree.grandchildSessionID, live: tree.grandchildRuntime, want: []string{}},
 	} {
-		cold, _, err := LoadSessionDelegateStatus(t.Context(), tree.s.StateDir(), tc.sessionID)
+		cold, _, err := LoadSessionDelegateStatus(t.Context(), tree.s.StateDir(), tc.sessionID, mustSessionMetaForTest(t, tree.s.StateDir(), tc.sessionID))
 		if err != nil {
 			t.Fatalf("%s: cold status: %v", tc.name, err)
 		}

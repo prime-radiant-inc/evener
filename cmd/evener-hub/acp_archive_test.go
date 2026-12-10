@@ -88,8 +88,9 @@ func TestIndexedACPArchiveListCostIndependentOfReceipts(t *testing.T) {
 func TestSavedACPReadResolvesOwnerDespiteStaleIndex(t *testing.T) {
 	cfg, id, _ := savedACPThread(t)
 	entry, _ := cfg.Past.Find(id)
-	entry.Meta.ACPHarness = "stale"
-	thread, err := pastEntryThread(t.Context(), cfg, entry, false)
+	stale := entry.Row()
+	stale.ACPHarness = "stale"
+	thread, err := pastEntryThread(t.Context(), cfg, entry, pastThreadMeta(t, entry), false)
 	if err != nil || thread.Evener.Harness != "fixture" {
 		t.Fatalf("saved read harness=%q, err=%v", thread.Evener.Harness, err)
 	}
@@ -97,13 +98,13 @@ func TestSavedACPReadResolvesOwnerDespiteStaleIndex(t *testing.T) {
 
 func TestListedACPArchiveWithPartialIdentity(t *testing.T) {
 	for _, tc := range []struct {
-		name, journal, metadata, harness string
+		name, journal, metadata string
 	}{
-		{"marker only", "valid", "missing", "fixture"},
-		{"corrupt marker only", "corrupt", "missing", ""},
-		{"corrupt metadata", "valid", "corrupt", ""},
-		{"missing marker", "missing", "valid", "fixture"},
-		{"corrupt marker", "corrupt", "valid", "fixture"},
+		{"marker only", "valid", "missing"},
+		{"corrupt marker only", "corrupt", "missing"},
+		{"corrupt metadata", "valid", "corrupt"},
+		{"missing marker", "missing", "valid"},
+		{"corrupt marker", "corrupt", "valid"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			cfg, id, _ := savedACPThread(t)
@@ -123,11 +124,12 @@ func TestListedACPArchiveWithPartialIdentity(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			if tc.metadata != "valid" {
-				entry.Meta = schema.SessionMeta{ID: id}
-			}
-			row, err := pastEntryThreadForList(t.Context(), cfg, entry)
-			if err != nil || row.Evener.Harness != tc.harness || !row.Evener.ResumeRequired || row.Evener.Capabilities != savedACPCapabilities() {
+			// The listed row is the resident skeleton: its archive label was baked
+			// when the index read the session, and a later damaged journal or
+			// meta.json cannot relabel it or fail the read. Identity and the
+			// archive capability set still answer every case.
+			row, err := pastEntryThreadSkeleton(t.Context(), cfg, entry)
+			if err != nil || row.Evener.Harness != "fixture" || !row.Evener.ResumeRequired || row.Evener.Capabilities != savedACPCapabilities() {
 				t.Fatalf("archive row: %+v, %v", row.Evener, err)
 			}
 		})

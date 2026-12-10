@@ -13,6 +13,12 @@ import (
 // session's recorded meta the same way the archiving removal path finds its
 // tree; see resolveSessionFile for the shared serving rule.
 
+// loadSessionMetaForScratch reads the recorded meta the scratch resolver
+// consults for a session the roster is running. It is a variable so the
+// decode-count tests can observe this path: it sits beside the PastIndex seam,
+// and a direct call would be invisible to that counter.
+var loadSessionMetaForScratch = schema.LoadSessionMeta
+
 // sessionScratchRoot is the local session's named scratch directory, or ""
 // when this hub serves none for it. The argument may be a session id or the
 // stable workspace ref a thread keeps across Clear; a scratch belongs to the
@@ -34,12 +40,16 @@ func sessionScratchRoot(ctx context.Context, cfg hubcore.WebConfig, ref string) 
 		if entry, found := cfg.Past.FindIndexed(session); found {
 			meta, err := entry.MetaFor()
 			if err != nil {
-				return ""
+				// A stopped session's metadata file can be unreadable while
+				// its scratch directory is retained. The resident row carries
+				// the recorded scratch base and identity, so it answers the same
+				// directory the unreadable meta would have.
+				return scratchDirFromMeta(entry.Row().Meta())
 			}
 			return scratchDirFromMeta(meta)
 		}
 	}
-	meta, err := schema.LoadSessionMeta(stateDir, session)
+	meta, err := loadSessionMetaForScratch(stateDir, session)
 	if err != nil {
 		return ""
 	}

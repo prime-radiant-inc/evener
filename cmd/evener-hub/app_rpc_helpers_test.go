@@ -575,7 +575,7 @@ func newHubRPCTestServerWithWeb(t *testing.T, cfg hubcore.WebConfig) (*httptest.
 	// rather than the first index of it.
 	if cfg.Past != nil {
 		for _, entry := range cfg.Past.All() {
-			indexPastTranscriptForTest(t, entry.StateDir, entry.Meta.ID)
+			indexPastTranscriptForTest(t, entry.StateDir, entry.Row().ID)
 		}
 	}
 	return startHubRPCTestServer(t, cfg)

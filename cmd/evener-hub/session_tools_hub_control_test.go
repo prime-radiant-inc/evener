@@ -59,7 +59,7 @@ func TestManagerHumanControlsParity(t *testing.T) {
 			if !ok {
 				t.Fatal("rename target missing")
 			}
-			meta, err := schema.LoadSessionMeta(entry.StateDir, entry.ID)
+			meta, err := schema.LoadSessionMeta(entry.StateDir, entry.Row().ID)
 			if err != nil {
 				t.Fatal(err)
 			}
