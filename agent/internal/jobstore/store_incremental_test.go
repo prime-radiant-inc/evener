@@ -61,6 +61,13 @@ func requireIncrementalMatchesFullReread(t *testing.T, s *Store, path, when stri
 		t.Fatalf("%s: incremental events differ from full reread:\n got %d events\nwant %d events\n got %+v\nwant %+v",
 			when, len(got), len(want), got, want)
 	}
+	loaded, err := s.Load()
+	if err != nil {
+		t.Fatalf("%s: Load: %v", when, err)
+	}
+	if wantFold := Fold(want); !reflect.DeepEqual(loaded, wantFold) {
+		t.Fatalf("%s: Load differs from a fold of the full reread", when)
+	}
 	if !reflect.DeepEqual(Fold(got), Fold(want)) {
 		t.Fatalf("%s: Fold differs between incremental and full reread", when)
 	}
