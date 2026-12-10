@@ -160,7 +160,7 @@ final class ShellTests: EvenerUITestCase {
     }
 
     func testOpeningASessionAndSendingALine() {
-        launch("-demo")
+        launch("-demo", "idle")
         waitFor("board.title")
         shot("shell-board")
 
