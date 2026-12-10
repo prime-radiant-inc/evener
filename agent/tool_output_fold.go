@@ -25,19 +25,88 @@ func boundOneTurnPreview(raw string, total, dropped int64, transcriptRef string,
 		return raw
 	}
 	effTotal := max(total, int64(len(raw)))
+	jsonShape := tool.SummarizeJSONShape(raw)
+	var cachedHints string
+	hintsComputed := false
 	markerSlack := 320
-	for range 3 {
+	for range 4 {
 		avail := max(maxBytes-markerSlack, 512)
 		headBudget := (avail * 3) / 10
 		tailBudget := max(avail-headBudget, 256)
 		head, _, tail, _ := shellInlineDigestSlices(raw, headBudget, tailBudget, 1000, 1500)
-		assembled := assembleOutputDigestWithRef(head, tail, effTotal, dropped, transcriptRef)
+		if !hintsComputed {
+			omitted := tool.OmittedSlice(raw, schema.TruncHeadTail, len(head), len(tail))
+			notable := filterAbsentFromEnds(tool.ExtractNotableMiddleLines(omitted, 8, 2048), string(head), string(tail))
+			cachedHints = tool.FormatTruncationHints(jsonShape, notable, max(maxBytes/4, 256))
+			hintsComputed = true
+		}
+		digest := assembleOutputDigestWithRef(head, tail, effTotal, dropped, transcriptRef)
+		assembled := digest
+		if _, tailPart, ok := splitDigestAt(digest, len(head), false); ok && cachedHints != "" {
+			assembled = digest[:len(digest)-len(tailPart)] + cachedHints + tailPart
+		}
 		if len(assembled) <= maxBytes {
 			return assembled
 		}
 		markerSlack += (len(assembled) - maxBytes) + 64
 	}
 	return runetrim.Cut(raw, maxBytes)
+}
+
+func filterAbsentFromEnds(notable []string, headPart, tailPart string) []string {
+	if len(notable) == 0 {
+		return nil
+	}
+	want := make(map[string]struct{}, len(notable))
+	for _, l := range notable {
+		want[l] = struct{}{}
+	}
+	for _, part := range []string{headPart, tailPart} {
+		for l := range strings.SplitSeq(part, "\n") {
+			if len(want) == 0 {
+				return nil
+			}
+			delete(want, strings.TrimSpace(l))
+		}
+	}
+	return slices.DeleteFunc(notable, func(l string) bool { _, keep := want[l]; return !keep })
+}
+
+func splitDigestAt(digest string, searchFrom int, requireElisionMarker bool) (headPart, tailPart string, ok bool) {
+	base := min(max(searchFrom, 0), len(digest))
+	for offset := base; offset < len(digest); {
+		rel := strings.Index(digest[offset:], "…[")
+		if rel < 0 {
+			return "", "", false
+		}
+		mStart := offset + rel
+		marker, tailPart, closed := strings.Cut(digest[mStart:], "]…")
+		if !closed {
+			return "", "", false
+		}
+		if !requireElisionMarker || (strings.Contains(marker, "elided") && strings.Contains(marker, "read_transcript(")) {
+			return digest[:mStart], strings.TrimPrefix(tailPart, "\n"), true
+		}
+		offset = mStart + len("…[")
+	}
+	return "", "", false
+}
+
+func enrichFoldDigest(digest, full string, maxChars int) string {
+	budget := maxChars - len(digest) - 1
+	headPart, tailPart, ok := splitDigestAt(digest, 0, true)
+	if !ok || budget <= 0 {
+		return digest
+	}
+	omitted := full
+	if strings.HasPrefix(full, headPart) && strings.HasSuffix(full, tailPart) {
+		omitted = tool.OmittedSlice(full, schema.TruncHeadTail, len(headPart), len(tailPart))
+	}
+	notable := filterAbsentFromEnds(tool.ExtractNotableMiddleLines(omitted, 8, 2048), headPart, tailPart)
+	if hints := tool.FormatTruncationHints(tool.SummarizeJSONShape(full), notable, budget); hints != "" {
+		return digest[:len(digest)-len(tailPart)] + hints + tailPart
+	}
+	return digest
 }
 
 func formatOneTurnPreview(raw string, total, dropped int64, transcriptRef, footer string) string {
@@ -104,7 +173,8 @@ func (s *Session) stageToolOutputFold(call llm.ToolCallData, res *tool.ExecResul
 					interventionSuffix = res.FullOutput[len(res.RecoverableOutput):]
 				}
 				footer := artifactTranscriptFooter(navRef) + interventionSuffix
-				res.EphemeralPostFold = shellInlineDigestWithinWithRef(raw, int64(len(raw)), 0, 0, shellToolResultDefaultMaxChars, navRef) + "\n" + footer
+				digest := shellInlineDigestWithinWithRef(raw, int64(len(raw)), 0, 0, shellToolResultDefaultMaxChars, navRef)
+				res.EphemeralPostFold = enrichFoldDigest(digest, raw, shellToolResultDefaultMaxChars) + "\n" + footer
 				res.UncachedTurnOutput = formatOneTurnPreview(raw, int64(len(raw)), 0, navRef, footer)
 			}
 		}
@@ -439,9 +509,12 @@ func foldTranscriptGrepResults(
 			}
 			var digest string
 			if cleanBody, artRef, artSize, live := extractLiveArtifactRef(raw, store); live {
-				digest = shellInlineDigestWithinWithRef(cleanBody, artSize, 0, 0, shellToolResultDefaultMaxChars, artRef) + "\n" + artifactTranscriptFooter(artRef)
+				d := shellInlineDigestWithinWithRef(cleanBody, artSize, 0, 0, shellToolResultDefaultMaxChars, artRef)
+				digest = enrichFoldDigest(d, cleanBody, shellToolResultDefaultMaxChars) + "\n" + artifactTranscriptFooter(artRef)
 			} else {
+				cleanRaw, _, _ := strings.CutLast(raw, "\nFull output: artifact:")
 				digest = shellInlineDigestForTranscriptTurn(raw, pubSeq, shellToolResultDefaultMaxChars)
+				digest = enrichFoldDigest(digest, cleanRaw, shellToolResultDefaultMaxChars)
 				if firstColdDigestRewrite < 0 {
 					firstColdDigestRewrite = i
 				}

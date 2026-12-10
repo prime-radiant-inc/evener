@@ -9,6 +9,7 @@ import (
 	"regexp"
 	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/execenv"
@@ -1945,5 +1946,196 @@ func TestToolOutputFold_MeasuredBaselineHeadroomDeclinesPreview(t *testing.T) {
 		if artifactRefTokenRe.FindString(delivered) == "" && jobRefTokenRe.FindString(delivered) == "" {
 			t.Fatalf("request %d (%s) declined preview left no recoverable digest ref:\n%s", check.reqIdx, check.callID, delivered)
 		}
+	}
+}
+
+func TestToolOutputFold_TruncatedPreviewRescuesMiddleFailuresWithoutDuplicatingHeadOrTail(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	var lines []string
+	lines = append(lines, "ERROR: visible in head only")
+	for i := range 600 {
+		switch i {
+		case 300:
+			lines = append(lines, "--- FAIL: TestWidgetCrash (0.01s)")
+		case 301:
+			lines = append(lines, "panic: nil pointer dereference")
+		case 302:
+			lines = append(lines, "ERROR: visible in head only")
+		case 303:
+			lines = append(lines, "ERROR: visible in tail only")
+		default:
+			lines = append(lines, fmt.Sprintf("ok  \tprimeradiant.com/evener/pkg%03d\t0.01s\t%s", i, strings.Repeat("p", 40)))
+		}
+	}
+	lines = append(lines, "ERROR: visible in tail only")
+	fullLog := strings.Join(lines, "\n") + "\n"
+	if len(fullLog) < 40*1024 {
+		t.Fatalf("fixture len = %d, want >= 40 KiB", len(fullLog))
+	}
+	if err := os.WriteFile(filepath.Join(dir, "test.log"), []byte(fullLog), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	c := llm.NewClient()
+	adapter := newFakeAdapter("anthropic",
+		func(llm.Request) llm.Response {
+			return agenttest.ToolCallResponse(llm.ToolCallData{
+				ID:        "sh_fail_mid",
+				Name:      "shell",
+				Arguments: json.RawMessage(`{"command":"cat test.log","intent":"Running test suite"}`),
+				Type:      "function",
+			})
+		},
+		func(llm.Request) llm.Response {
+			return agenttest.ToolCallResponse(communicateCall("done", "ok"))
+		},
+	)
+	c.Register(adapter)
+
+	sess := newSession(t, withClient(c), withProfile(newAnthropicProfile("claude-test")), withDir(dir), withConfig(SessionConfig{
+		StateDir:        t.TempDir(),
+		MemoryStateRoot: t.TempDir(),
+		MemoryProjectID: "fold-middle-fail-test",
+		AgentsDocPath:   filepath.Join(t.TempDir(), "no-AGENTS.md"),
+	}))
+	defer sess.Close()
+
+	if _, err := sess.ProcessInput(tripwireCtx(t), "inspect test.log", nil); err != nil {
+		t.Fatalf("ProcessInput: %v", err)
+	}
+	reqs := adapter.Requests()
+	if len(reqs) < 2 {
+		t.Fatalf("requests = %d, want >= 2", len(reqs))
+	}
+	preview := toolResultTextForCall(reqs[1], "sh_fail_mid")
+	if len(preview) > oneTurnPreviewItemMaxBytes {
+		t.Fatalf("preview len = %d, want <= %d", len(preview), oneTurnPreviewItemMaxBytes)
+	}
+	if !strings.Contains(preview, "TestWidgetCrash") || !strings.Contains(preview, "panic: nil pointer dereference") {
+		t.Fatalf("preview did not rescue middle failure lines:\n%s", preview)
+	}
+	if strings.Count(preview, "ERROR: visible in head only") != 1 {
+		t.Fatalf("head failure line duplicated in preview:\n%s", preview)
+	}
+	if strings.Count(preview, "ERROR: visible in tail only") != 1 {
+		t.Fatalf("tail failure line duplicated in preview:\n%s", preview)
+	}
+}
+
+func TestToolOutputFold_TruncatedJSONPreviewIncludesShapeAndRejectsLogText(t *testing.T) {
+	t.Parallel()
+	var items []string
+	for i := range 150 {
+		items = append(items, fmt.Sprintf(`{"identifier":"ISS-%d","createdAt":"2026-12-09T00:00:00Z","title":"Item %d","body":%q}`, i+1, i+1, strings.Repeat("b", 320)))
+	}
+	jsonPayload := "[" + strings.Join(items, ",") + "]"
+	if len(jsonPayload) < 40*1024 {
+		t.Fatalf("jsonPayload len = %d, want >= 40 KiB", len(jsonPayload))
+	}
+	footer := `[exit 0 · output windowed · read_transcript(transcript_ref="job:job_0123456789abcdef_0123456789ab")]`
+	preview := formatOneTurnPreview(jsonPayload, int64(len(jsonPayload)), 0, "job:job_0123456789abcdef_0123456789ab", footer)
+	if len(preview) > oneTurnPreviewItemMaxBytes {
+		t.Fatalf("preview len = %d, want <= %d", len(preview), oneTurnPreviewItemMaxBytes)
+	}
+	for _, want := range []string{"150", "identifier", "createdAt", "title", "body"} {
+		if !strings.Contains(preview, want) {
+			t.Fatalf("JSON preview missing %q:\n%s", want, preview)
+		}
+	}
+
+	// Plain log text starting with "[INFO]" must emit no JSON shape hint.
+	logText := "[INFO] " + strings.Repeat("ordinary line without json or errors\n", 1400)
+	logPreview := formatOneTurnPreview(logText, int64(len(logText)), 0, "job:job_0123456789abcdef_0123456789ab", footer)
+	_, rest, hasMarker := strings.Cut(logPreview, "]…\n")
+	if !hasMarker || !strings.HasPrefix(rest, "ordinary line without json or errors\n") {
+		t.Fatalf("plain [INFO] log unexpectedly emitted JSON hint:\n%s", logPreview)
+	}
+
+	// Single-line 50 KiB minified log with "error" and multi-byte runes stays <= 32 KiB and valid UTF-8.
+	singleLine := strings.Repeat("x語", 10_000) + ` {"msg":"error 🚀"} ` + strings.Repeat("y🚀", 10_000)
+	singlePreview := formatOneTurnPreview(singleLine, int64(len(singleLine)), 0, "job:job_0123456789abcdef_0123456789ab", footer)
+	if len(singlePreview) > oneTurnPreviewItemMaxBytes {
+		t.Fatalf("single-line preview len = %d, want <= %d", len(singlePreview), oneTurnPreviewItemMaxBytes)
+	}
+	if !utf8.ValidString(singlePreview) {
+		t.Fatalf("single-line preview is not valid UTF-8")
+	}
+	if !strings.Contains(singlePreview, "error") {
+		t.Fatalf("single-line preview dropped error excerpt")
+	}
+}
+
+func TestToolOutputFold_GrepDigestRescuesMiddleFailureAndPreservesTranscript(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	stateDir := t.TempDir()
+	var lines []string
+	for i := range 160 {
+		line := fmt.Sprintf("MATCH_FOLD %04d %s", i, strings.Repeat("k", 60))
+		if i == 80 {
+			line = "MATCH_FOLD --- FAIL: TestGrepMiddleCrash (0.02s)"
+		}
+		lines = append(lines, line)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "grepfail.log"), []byte(strings.Join(lines, "\n")+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	c := llm.NewClient()
+	adapter := newFakeAdapter("anthropic",
+		func(llm.Request) llm.Response {
+			return agenttest.ToolCallResponse(llm.ToolCallData{
+				ID:        "gr_fail",
+				Name:      "grep",
+				Arguments: json.RawMessage(`{"pattern":"MATCH_FOLD","max_results":200,"intent":"Searching grepfail.log"}`),
+				Type:      "function",
+			})
+		},
+		func(llm.Request) llm.Response {
+			return agenttest.ToolCallResponse(llm.ToolCallData{
+				ID:        "ls_after_gr",
+				Name:      "list_dir",
+				Arguments: json.RawMessage(`{"intent":"Checking dir"}`),
+				Type:      "function",
+			})
+		},
+		func(llm.Request) llm.Response {
+			return agenttest.ToolCallResponse(communicateCall("done", "ok"))
+		},
+	)
+	c.Register(adapter)
+
+	sess := newSession(t, withClient(c), withProfile(newAnthropicProfile("claude-test")), withDir(dir), withConfig(SessionConfig{
+		StateDir:        stateDir,
+		MemoryStateRoot: t.TempDir(),
+		MemoryProjectID: "fold-grep-middle-fail",
+		AgentsDocPath:   filepath.Join(t.TempDir(), "no-AGENTS.md"),
+	}))
+	defer sess.Close()
+
+	if _, err := sess.ProcessInput(tripwireCtx(t), "grep MATCH_FOLD", nil); err != nil {
+		t.Fatalf("ProcessInput: %v", err)
+	}
+	reqs := adapter.Requests()
+	if len(reqs) < 3 {
+		t.Fatalf("requests = %d, want >= 3", len(reqs))
+	}
+	folded := toolResultTextForCall(reqs[2], "gr_fail")
+	if !strings.Contains(folded, "TestGrepMiddleCrash") {
+		t.Fatalf("folded grep digest dropped middle failure line:\n%s", folded)
+	}
+
+	// Saved transcript must preserve full untruncated output byte-for-byte.
+	matches, err := filepath.Glob(filepath.Join(stateDir, "sessions", "*.transcript.jsonl"))
+	if err != nil || len(matches) != 1 {
+		t.Fatalf("transcript files = %v, err=%v", matches, err)
+	}
+	savedBytes, err := os.ReadFile(matches[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(savedBytes), "MATCH_FOLD 0081") || !strings.Contains(string(savedBytes), "TestGrepMiddleCrash") {
+		t.Fatal("saved transcript did not preserve full grep output")
 	}
 }
