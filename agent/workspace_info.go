@@ -57,17 +57,14 @@ func ScanWorkspace(root string) schema.WorkspaceInfo {
 
 // treeEntry represents a file or directory in the workspace.
 type treeEntry struct {
-	RelPath      string // relative to workspace root
-	IsDir        bool
-	Size         int64
-	Depth        int
-	omittedBelow int
-	omittedRoot  int
+	RelPath string // relative to workspace root
+	IsDir   bool
+	Size    int64
+	Depth   int
 }
 
 type treeNode struct {
 	entry    treeEntry
-	top      *treeNode
 	children []*treeNode
 }
 
@@ -90,6 +87,17 @@ func walkTree(root string, entryLimit int) ([]treeEntry, bool) {
 	truncated := false
 
 	for depth := 0; depth <= maxDirDepth && len(parents) > 0 && (selectedCount < entryLimit || !truncated); depth++ {
+		if selectedCount >= entryLimit {
+			for _, p := range parents {
+				dirEntries, _ := workspaceReadDir(filepath.Join(root, p.entry.RelPath))
+				if slices.ContainsFunc(dirEntries, func(de os.DirEntry) bool { return isEligibleWorkspaceEntry(de, depth) }) {
+					truncated = true
+					break
+				}
+			}
+			break
+		}
+
 		candidates := make([][]os.DirEntry, len(parents))
 		for pi, p := range parents {
 			dirEntries, err := workspaceReadDir(filepath.Join(root, p.entry.RelPath))
@@ -102,15 +110,6 @@ func walkTree(root string, entryLimit int) ([]treeEntry, bool) {
 					eligible = append(eligible, de)
 				}
 			}
-			if selectedCount >= entryLimit {
-				if len(eligible) > 0 {
-					truncated = true
-					if depth > 0 && p.top != nil {
-						p.top.entry.omittedBelow += len(eligible)
-					}
-				}
-				continue
-			}
 			slices.SortFunc(eligible, func(a, b os.DirEntry) int {
 				if a.IsDir() != b.IsDir() {
 					if a.IsDir() {
@@ -121,9 +120,6 @@ func walkTree(root string, entryLimit int) ([]treeEntry, bool) {
 				return strings.Compare(a.Name(), b.Name())
 			})
 			candidates[pi] = eligible
-		}
-		if selectedCount >= entryLimit {
-			break
 		}
 
 		var nextParents []*treeNode
@@ -143,10 +139,7 @@ func walkTree(root string, entryLimit int) ([]treeEntry, bool) {
 				if fi, err := workspaceEntryInfo(de); err == nil {
 					size = fi.Size()
 				}
-				child := &treeNode{entry: treeEntry{RelPath: filepath.Join(p.entry.RelPath, de.Name()), IsDir: de.IsDir(), Size: size, Depth: depth}, top: p.top}
-				if depth == 0 {
-					child.top = child
-				}
+				child := &treeNode{entry: treeEntry{RelPath: filepath.Join(p.entry.RelPath, de.Name()), IsDir: de.IsDir(), Size: size, Depth: depth}}
 				p.children = append(p.children, child)
 				selectedCount++
 				if child.entry.IsDir {
@@ -154,14 +147,10 @@ func walkTree(root string, entryLimit int) ([]treeEntry, bool) {
 				}
 			}
 		}
-		for pi, p := range parents {
-			if rem := len(candidates[pi]) - nextIdx[pi]; rem > 0 {
+		for pi := range parents {
+			if len(candidates[pi]) > nextIdx[pi] {
 				truncated = true
-				if depth == 0 && len(p.children) > 0 {
-					p.children[0].entry.omittedRoot += rem
-				} else if depth > 0 && p.top != nil {
-					p.top.entry.omittedBelow += rem
-				}
+				break
 			}
 		}
 		parents = nextParents
@@ -224,26 +213,7 @@ func formatTree(root string, entries []treeEntry, truncated bool, entryLimit int
 	flushFiles()
 
 	if truncated {
-		_, _ = fmt.Fprintf(&b, "  ... (truncated, >%d entries", entryLimit)
-		confirmedOmitted := 0
-		var partial []string
-		for _, e := range entries {
-			confirmedOmitted += e.omittedRoot + e.omittedBelow
-			if e.Depth == 0 && e.IsDir && e.omittedBelow > 0 {
-				partial = append(partial, e.RelPath+"/")
-			}
-		}
-		if confirmedOmitted > 0 {
-			_, _ = fmt.Fprintf(&b, "; at least %d omitted", confirmedOmitted)
-		}
-		if len(partial) > 12 {
-			partial = append(partial[:12], fmt.Sprintf("and %d more", len(partial)-12))
-		}
-		if len(partial) > 0 {
-			_, _ = fmt.Fprintf(&b, "; confirmed not fully expanded: %s", strings.Join(partial, ", "))
-		}
-		b.WriteString("; deeper or additional entries may also be omitted")
-		b.WriteString(")\n")
+		_, _ = fmt.Fprintf(&b, "  ... (truncated, >%d entries)\n", entryLimit)
 	}
 	return strings.TrimRight(b.String(), "\n")
 }

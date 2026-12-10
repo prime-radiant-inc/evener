@@ -5,7 +5,6 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"syscall"
 	"testing"
@@ -54,22 +53,11 @@ func TestScanWorkspace_BreadthFirstRoundRobin(t *testing.T) {
 		t.Errorf("tree should have truncated fat directory tail f24.go:\n%s", ws.Tree)
 	}
 
-	// Truncation footer names partially-expanded fat directories, not fully-expanded siblings.
+	// Truncation footer is present.
 	lines := strings.Split(ws.Tree, "\n")
 	footer := lines[len(lines)-1]
 	if !strings.Contains(footer, "truncated") {
 		t.Fatalf("expected truncation footer, got %q", footer)
-	}
-	for d := range 10 {
-		wantDir := fmt.Sprintf("fat%d/", d)
-		if !strings.Contains(footer, wantDir) {
-			t.Errorf("truncation footer missing partially-expanded %q: %q", wantDir, footer)
-		}
-	}
-	for _, fullDir := range []string{"llm/", "server/"} {
-		if strings.Contains(footer, fullDir) {
-			t.Errorf("truncation footer should not name fully-expanded %q: %q", fullDir, footer)
-		}
 	}
 
 	t.Run("nested fat early directory with 250 files across 10 subdirs", func(t *testing.T) {
@@ -91,29 +79,8 @@ func TestScanWorkspace_BreadthFirstRoundRobin(t *testing.T) {
 				t.Errorf("tree missing %q:\n%s", want, got.Tree)
 			}
 		}
-		lines := strings.Split(got.Tree, "\n")
-		footer := lines[len(lines)-1]
-		if !strings.Contains(footer, "agent/") || strings.Contains(footer, "server/") {
-			t.Errorf("unexpected truncation footer %q", footer)
-		}
-	})
-
-	t.Run("truncation footer caps named partial directories at 12", func(t *testing.T) {
-		t.Parallel()
-		many := t.TempDir()
-		for d := range 14 {
-			for f := range 20 {
-				touchFile(t, filepath.Join(many, fmt.Sprintf("p%02d", d), fmt.Sprintf("f%02d.go", f)), "package p\n")
-			}
-		}
-		got := ScanWorkspace(many)
-		lines := strings.Split(got.Tree, "\n")
-		footer := lines[len(lines)-1]
-		if !strings.Contains(footer, "p11/") {
-			t.Errorf("expected 12th partial dir p11/ in footer, got %q", footer)
-		}
-		if strings.Contains(footer, "p12/") || strings.Contains(footer, "p13/") {
-			t.Errorf("expected partial dirs beyond 12 to be collapsed in footer, got %q", footer)
+		if !strings.Contains(got.Tree, "truncated") {
+			t.Errorf("expected truncation footer in:\n%s", got.Tree)
 		}
 	})
 }
@@ -181,11 +148,6 @@ func TestScanWorkspace_TopLevelOverflow(t *testing.T) {
 	}
 	if !strings.Contains(ws.Tree, "truncated") {
 		t.Errorf("missing truncation marker:\n%s", ws.Tree)
-	}
-	lines := strings.Split(ws.Tree, "\n")
-	footer := lines[len(lines)-1]
-	if !strings.Contains(footer, strconv.Itoa(extra)) {
-		t.Errorf("truncation footer missing confirmed top-level omission count %d: %q", extra, footer)
 	}
 }
 
