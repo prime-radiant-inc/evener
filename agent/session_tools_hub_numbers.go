@@ -4,8 +4,8 @@ import (
 	"bytes"
 	"encoding/json"
 	"maps"
-	"strconv"
 
+	"primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/appwire"
 )
 
@@ -80,7 +80,7 @@ func unmarshalManagerQuestionArguments(raw []byte, args *map[string]any) error {
 				if managerQuestionHubNumber(hubKey) {
 					continue
 				}
-				converted, ok := ordinaryJSONNumbers(hubValue)
+				converted, ok := tool.NumbersAsFloat64Value(hubValue)
 				if !ok {
 					return json.Unmarshal(raw, args)
 				}
@@ -88,7 +88,7 @@ func unmarshalManagerQuestionArguments(raw []byte, args *map[string]any) error {
 			}
 			continue
 		}
-		converted, ok := ordinaryJSONNumbers(value)
+		converted, ok := tool.NumbersAsFloat64Value(value)
 		if !ok {
 			// Keep the untouched input's diagnostic offsets and partial
 			// argument view when an ordinary number fails default decoding.
@@ -113,39 +113,4 @@ func managerQuestionHubNumber(hubKey string) bool {
 		return true
 	}
 	return false
-}
-
-// ordinaryJSONNumbers converts the values a number-preserving decode produced
-// into the shapes encoding/json's default interface decode would have produced.
-// A number outside float64's range fails: the caller replays the default decode
-// so encoding/json supplies the exact error and its partial argument view.
-func ordinaryJSONNumbers(value any) (any, bool) {
-	switch v := value.(type) {
-	case json.Number:
-		number, err := strconv.ParseFloat(v.String(), 64)
-		if err != nil {
-			return nil, false
-		}
-		return number, true
-	case map[string]any:
-		for key, item := range v {
-			converted, ok := ordinaryJSONNumbers(item)
-			if !ok {
-				return nil, false
-			}
-			v[key] = converted
-		}
-		return v, true
-	case []any:
-		for i, item := range v {
-			converted, ok := ordinaryJSONNumbers(item)
-			if !ok {
-				return nil, false
-			}
-			v[i] = converted
-		}
-		return v, true
-	default:
-		return value, true
-	}
 }
