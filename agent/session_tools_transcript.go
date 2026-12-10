@@ -10,6 +10,7 @@ import (
 	"io"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"unicode/utf8"
 
@@ -162,6 +163,7 @@ func projectToolResultsForTranscript(calls []llm.ToolCallData, results []tool.Ex
 		toolResult := *parts[i].ToolResult
 		toolResult.Content = placeholder
 		projected[i].ToolResult = &toolResult
+		projected[i].SchemaDisclosureKeys = nil
 	}
 	if projected == nil {
 		return parts
@@ -1067,6 +1069,18 @@ func publicTranscriptEntry(entry transcript.Entry) (transcript.Entry, bool) {
 	entry.Turn.AttentionID = ""
 	entry.Turn.AttentionResolution = nil
 	entry.Turn.DelegateDeliveryCommits = nil
+	var content []llm.ContentPart
+	for i, part := range entry.Turn.Message.Content {
+		if part.SchemaDisclosureKeys != nil {
+			if content == nil {
+				content = append([]llm.ContentPart(nil), entry.Turn.Message.Content...)
+			}
+			content[i].SchemaDisclosureKeys = nil
+		}
+	}
+	if content != nil {
+		entry.Turn.Message.Content = content
+	}
 	return entry, true
 }
 
@@ -1098,7 +1112,7 @@ func publicTranscriptData(data transcriptData) transcriptData {
 		entry.Seq = len(public.Entries)
 		public.Entries = append(public.Entries, entry)
 		if retainLines {
-			line, include, err := publicTranscriptLine(data.EntryLines[i], entry.Seq, entry.Turn)
+			line, include, err := publicTranscriptLine(data.EntryLines[i], entry.Seq, data.Entries[i].Turn)
 			if err != nil || !include {
 				// The retained line was strictly decoded into entry above, and its
 				// turn already passed the same inclusion check.
@@ -1144,6 +1158,7 @@ func publicTranscriptLine(line []byte, seq int, turn schema.Turn) ([]byte, bool,
 	delete(rawTurn, "attention_id")
 	delete(rawTurn, "attention_resolution")
 	delete(rawTurn, "delegate_delivery_commits")
+	stripPublicSchemaKeys(rawTurn, turn.Message.Content)
 	dropOriginalOrdinalSpellings(rawTurn)
 	encodedTurn, err := json.Marshal(rawTurn)
 	if err != nil {
@@ -1159,6 +1174,38 @@ func publicTranscriptLine(line []byte, seq int, turn schema.Turn) ([]byte, bool,
 		return nil, false, fmt.Errorf("encode public transcript entry: %w", err)
 	}
 	return encoded, true, nil
+}
+
+func stripPublicSchemaKeys(rawTurn map[string]json.RawMessage, parts []llm.ContentPart) {
+	if !slices.ContainsFunc(parts, func(p llm.ContentPart) bool { return p.SchemaDisclosureKeys != nil }) {
+		return
+	}
+	var message map[string]json.RawMessage
+	if json.Unmarshal(rawTurn["message"], &message) != nil {
+		return
+	}
+	var content []json.RawMessage
+	if json.Unmarshal(message["content"], &content) != nil {
+		return
+	}
+	for i := range content {
+		var part map[string]json.RawMessage
+		if json.Unmarshal(content[i], &part) != nil {
+			return
+		}
+		changed := false
+		for key := range part {
+			if strings.EqualFold(key, "schema_disclosure_keys") {
+				delete(part, key)
+				changed = true
+			}
+		}
+		if changed {
+			content[i], _ = json.Marshal(part)
+		}
+	}
+	message["content"], _ = json.Marshal(content)
+	rawTurn["message"], _ = json.Marshal(message)
 }
 
 // dropOriginalOrdinalSpellings deletes every key naming original_ordinal,
