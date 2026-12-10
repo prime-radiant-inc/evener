@@ -19,8 +19,8 @@ import (
 	"primeradiant.com/evener/agent/internal/codemode"
 	"primeradiant.com/evener/agent/internal/jobstore"
 	"primeradiant.com/evener/agent/internal/tool"
-	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/identifier"
+	"primeradiant.com/evener/internal/testwait"
 	"primeradiant.com/evener/llm"
 )
 
@@ -273,17 +273,12 @@ func TestOuterToolResultsExcludedAtCapture(t *testing.T) {
 	sess, host := transparentResultsSession(t)
 
 	sess.noteOuterToolResult(transparentResultsCall("c-ok", "shell", `{}`), transparentResultsExecResult("shell", "c-ok", "visible output", false), "")
-	private := transparentResultsExecResult("shell", "c-priv", "secret output", false)
-	private.PrivateEvidence = true
-	sess.noteOuterToolResult(transparentResultsCall("c-priv", "shell", `{}`), private, "")
 	sess.noteOuterToolResult(transparentResultsCall("c-apilog", "read_transcript", `{"transcript_ref":"current","source":"api_log"}`), transparentResultsExecResult("read_transcript", "c-apilog", "api log envelope", false), "")
 
-	for _, id := range []string{"c-priv", "c-apilog"} {
-		_, err := host.ArtifactOp(context.Background(), codemode.BridgeArtifactRequest{Op: "read", Ref: "call:" + id})
-		var artErr *codemode.ArtifactHostError
-		if !errors.As(err, &artErr) || artErr.Code != codeErrPolicyDenied {
-			t.Fatalf("read call:%s err = %v, want ArtifactHostError(code=%q)", id, err, codeErrPolicyDenied)
-		}
+	_, err := host.ArtifactOp(context.Background(), codemode.BridgeArtifactRequest{Op: "read", Ref: "call:c-apilog"})
+	var artErr *codemode.ArtifactHostError
+	if !errors.As(err, &artErr) || artErr.Code != codeErrPolicyDenied {
+		t.Fatalf("read call:c-apilog err = %v, want ArtifactHostError(code=%q)", err, codeErrPolicyDenied)
 	}
 
 	last, err := transparentResultsArtifactOp(t, host, codemode.BridgeArtifactRequest{Op: "last"})
@@ -292,6 +287,15 @@ func TestOuterToolResultsExcludedAtCapture(t *testing.T) {
 	}
 	if last["callId"] != "c-ok" || last["data"] != "visible output" {
 		t.Fatalf("last = %#v, want the visible shell output only", last)
+	}
+
+	list, err := transparentResultsArtifactOp(t, host, codemode.BridgeArtifactRequest{Op: "list"})
+	if err != nil {
+		t.Fatalf("list: %v", err)
+	}
+	entries, _ := list["entries"].([]map[string]any)
+	if len(entries) != 1 || entries[0]["ref"] != "call:c-ok" {
+		t.Fatalf("list entries = %#v, want only visible call:c-ok", entries)
 	}
 }
 
@@ -320,26 +324,6 @@ func TestExecToolCapturesOuterToolResults(t *testing.T) {
 		}
 	})
 
-	t.Run("private evidence exec result is excluded and denied", func(t *testing.T) {
-		t.Parallel()
-		sess, host := transparentResultsSession(t)
-		sess.registerTool("tr_secret", "transparent-results private probe", map[string]any{
-			"type":       "object",
-			"properties": map[string]any{},
-		}, func(_ context.Context, _ any) (any, error) {
-			return tool.StructuredResult{Output: "hidden", Value: map[string]any{"v": 1}, PrivateEvidence: true}, nil
-		})
-		res := sess.execTool(context.Background(), transparentResultsCall("c-secret", "tr_secret", `{}`), "")
-		if res.IsError {
-			t.Fatalf("secret call failed: %s", res.Output)
-		}
-		_, err := host.ArtifactOp(context.Background(), codemode.BridgeArtifactRequest{Op: "read", Ref: "call:c-secret"})
-		var artErr *codemode.ArtifactHostError
-		if !errors.As(err, &artErr) || artErr.Code != codeErrPolicyDenied {
-			t.Fatalf("read call:c-secret err = %v, want ArtifactHostError(code=%q)", err, codeErrPolicyDenied)
-		}
-	})
-
 	t.Run("api_log transcript read is excluded at capture", func(t *testing.T) {
 		t.Parallel()
 		sess, host := transparentResultsSession(t)
@@ -349,6 +333,16 @@ func TestExecToolCapturesOuterToolResults(t *testing.T) {
 		var artErr *codemode.ArtifactHostError
 		if !errors.As(err, &artErr) || artErr.Code != codeErrPolicyDenied {
 			t.Fatalf("read call:c-apilog-exec err = %v, want ArtifactHostError(code=%q)", err, codeErrPolicyDenied)
+		}
+		list, err := transparentResultsArtifactOp(t, host, codemode.BridgeArtifactRequest{Op: "list"})
+		if err != nil {
+			t.Fatalf("list: %v", err)
+		}
+		if entries, _ := list["entries"].([]map[string]any); len(entries) != 0 {
+			t.Fatalf("list entries = %#v, want empty when only excluded api_log call ran", entries)
+		}
+		if _, err := host.ArtifactOp(context.Background(), codemode.BridgeArtifactRequest{Op: "last"}); !errors.As(err, &artErr) || artErr.Code != codeErrToolError {
+			t.Fatalf("last with only excluded api_log call err = %v, want %q", err, codeErrToolError)
 		}
 	})
 
@@ -448,9 +442,7 @@ func TestArtifactsListOp(t *testing.T) {
 	sess, host := transparentResultsSession(t)
 	sess.noteOuterToolResult(transparentResultsCall("c-1", "shell", `{}`), transparentResultsExecResult("shell", "c-1", "one", false), "")
 	sess.noteOuterToolResult(transparentResultsCall("c-2", "grep", `{}`), transparentResultsExecResult("grep", "c-2", "two", false), "")
-	private := transparentResultsExecResult("shell", "c-3", "secret", false)
-	private.PrivateEvidence = true
-	sess.noteOuterToolResult(transparentResultsCall("c-3", "shell", `{}`), private, "")
+	sess.noteOuterToolResult(transparentResultsCall("c-3", "read_transcript", `{"transcript_ref":"current","source":"api_log"}`), transparentResultsExecResult("read_transcript", "c-3", "secret", false), "")
 	sess.noteOuterToolResult(transparentResultsCall("c-4", "read_file", `{}`), transparentResultsExecResult("read_file", "c-4", "four", false), "")
 
 	list, err := transparentResultsArtifactOp(t, host, codemode.BridgeArtifactRequest{Op: "list"})
@@ -709,6 +701,94 @@ func TestArtifactsLastShellExposesRawOutput(t *testing.T) {
 			t.Fatalf("artifacts.search(last, ^2500$) matches = %#v, want line 2500 in the middle of un-elided job output", matches)
 		}
 	})
+
+	t.Run("job_status preserves its JSON metadata instead of resolving to the shell job output", func(t *testing.T) {
+		t.Parallel()
+		dir := t.TempDir()
+		stateDir := t.TempDir()
+		sess := newSession(t, withEnv(execenv.NewLocalExecutionEnvironment(dir)), withStateDir(stateDir), withConfig(SessionConfig{
+			CodeMode:       true,
+			AgentsDocPath:  filepath.Join(t.TempDir(), "no-personal-AGENTS.md"),
+			codeWorkerPool: newTestCodeWorkerPoolStub(t, nil),
+		}))
+		_ = drainEvents(sess)
+		host := sess.newCodeBridgeHost(context.Background(), "outer-js", "cell-js", nil)
+
+		bgArgs, _ := json.Marshal(map[string]any{
+			"command": "printf 'shell-bg-stdout-marker\\n'",
+			"mode":    "background",
+			"intent":  "Launching background shell job for job_status capture test",
+		})
+		bgRes := sess.execTool(context.Background(), transparentResultsCall("c-bg-sh", "shell", string(bgArgs)), "")
+		if bgRes.IsError {
+			t.Fatalf("background shell failed: %s", bgRes.Output)
+		}
+		var bgState struct {
+			JobID string `json:"job_id"`
+		}
+		if err := json.Unmarshal(bgRes.ToolState, &bgState); err != nil || bgState.JobID == "" {
+			t.Fatalf("background shell ToolState missing job_id: err=%v state=%s", err, string(bgRes.ToolState))
+		}
+		testwait.Until(t, "background shell job to complete", func() bool {
+			rec, err := findJobRecord(sess.jobManager, bgState.JobID)
+			return err == nil && rec != nil && rec.Status.IsTerminal()
+		})
+
+		statusArgs, _ := json.Marshal(map[string]any{"target": bgState.JobID, "intent": "Inspecting job status"})
+		statusRes := sess.execTool(context.Background(), transparentResultsCall("c-job-status", "job_status", string(statusArgs)), "")
+		if statusRes.IsError {
+			t.Fatalf("job_status failed: %s", statusRes.Output)
+		}
+
+		lastStatus, err := transparentResultsArtifactOp(t, host, codemode.BridgeArtifactRequest{Op: "last", Ref: "job_status"})
+		if err != nil {
+			t.Fatalf("artifacts.last(job_status): %v", err)
+		}
+		if handle, _ := lastStatus["handle"].(string); handle != "" {
+			t.Fatalf("artifacts.last(job_status) unexpectedly resolved to handle %q (full=%#v)", handle, lastStatus)
+		}
+		lastData, _ := lastStatus["data"].(string)
+		var decodedLast map[string]any
+		if err := json.Unmarshal([]byte(lastData), &decodedLast); err != nil || decodedLast["job_id"] != bgState.JobID {
+			t.Fatalf("artifacts.last(job_status) data = %q (err=%v), want job_status JSON metadata with job_id=%q", lastData, err, bgState.JobID)
+		}
+
+		readStatus, err := transparentResultsArtifactOp(t, host, codemode.BridgeArtifactRequest{Op: "read", Ref: "call:c-job-status"})
+		if err != nil {
+			t.Fatalf("artifacts.read(call:c-job-status): %v", err)
+		}
+		readData, _ := readStatus["data"].(string)
+		var decodedRead map[string]any
+		if err := json.Unmarshal([]byte(readData), &decodedRead); err != nil || decodedRead["job_id"] != bgState.JobID {
+			t.Fatalf("artifacts.read(call:c-job-status) data = %q (err=%v), want job_status JSON metadata with job_id=%q", readData, err, bgState.JobID)
+		}
+	})
+
+	t.Run("canonical shell prefers durable job ref over preview artifactRef", func(t *testing.T) {
+		t.Parallel()
+		sess, host := transparentResultsSession(t)
+		owner := identifier.MustNewSessionID()
+		jobID, _, _ := transparentResultsSeedJob(t, sess, owner, "durable-job-output\n", 1<<20)
+		previewRef, err := sess.artifactStore.Put([]byte("preview-artifact-only\n"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		res := tool.ExecResult{
+			ToolName:   "shell",
+			CallID:     "c-both-refs",
+			Output:     "preview",
+			FullOutput: "preview",
+			ToolState:  json.RawMessage(`{"job_id":"` + jobID + `","total_bytes":19}`),
+		}
+		sess.noteOuterToolResult(transparentResultsCall("c-both-refs", "shell", `{}`), res, previewRef)
+		last, err := transparentResultsArtifactOp(t, host, codemode.BridgeArtifactRequest{Op: "last", Ref: "shell"})
+		if err != nil {
+			t.Fatalf("artifacts.last(shell): %v", err)
+		}
+		if last["handle"] != "job:"+jobID || last["data"] != "durable-job-output\n" {
+			t.Fatalf("artifacts.last(shell) = %#v, want handle=%q and durable job output", last, "job:"+jobID)
+		}
+	})
 }
 
 func TestOuterToolResultRingOnlyCapturesInCodeMode(t *testing.T) {
@@ -760,27 +840,8 @@ func TestOuterToolResultRingOnlyCapturesInCodeMode(t *testing.T) {
 	})
 }
 
-func TestPrivateEvidenceNeverRetainedAsArtifactAndApiLogTombstoned(t *testing.T) {
+func TestOuterToolResultApiLogTombstonedAtCapture(t *testing.T) {
 	t.Parallel()
-
-	t.Run("retainToolArtifact skips PrivateEvidence outputs", func(t *testing.T) {
-		t.Parallel()
-		sess, _ := transparentResultsSession(t)
-		res := tool.ExecResult{
-			ToolName:          "tr_secret",
-			CallID:            "c-priv-trunc",
-			Output:            "truncated",
-			RecoverableOutput: strings.Repeat("secret", 100),
-			Truncated:         true,
-			PrivateEvidence:   true,
-		}
-		if ref := sess.retainToolArtifact(&res); ref != "" {
-			t.Fatalf("retainToolArtifact returned %q for PrivateEvidence result, want empty", ref)
-		}
-		if strings.Contains(res.Output, "artifact:") {
-			t.Fatalf("PrivateEvidence output got artifact footer: %q", res.Output)
-		}
-	})
 
 	t.Run("trimmed api_log source and attempt_id args tombstone call refs", func(t *testing.T) {
 		t.Parallel()
@@ -801,6 +862,16 @@ func TestPrivateEvidenceNeverRetainedAsArtifactAndApiLogTombstoned(t *testing.T)
 			if !errors.As(err, &artErr) || artErr.Code != codeErrPolicyDenied {
 				t.Fatalf("read call:%s err = %v, want policy_denied", id, err)
 			}
+		}
+		list, err := transparentResultsArtifactOp(t, host, codemode.BridgeArtifactRequest{Op: "list"})
+		if err != nil {
+			t.Fatalf("list: %v", err)
+		}
+		if entries, _ := list["entries"].([]map[string]any); len(entries) != 0 {
+			t.Fatalf("list entries = %#v, want tombstoned api_log calls omitted", entries)
+		}
+		if _, err := host.ArtifactOp(context.Background(), codemode.BridgeArtifactRequest{Op: "last"}); err == nil {
+			t.Fatal("last unexpectedly returned tombstoned api_log call")
 		}
 	})
 }
@@ -906,6 +977,88 @@ func TestArtifactsHooksParityAndIndirection(t *testing.T) {
 			t.Fatalf("PostToolUse earlyPost err = %v, want ArtifactHostError(code=%q)", opErr, codeErrRejected)
 		}
 	})
+
+	t.Run("PreToolUse updatedInput offset_bytes on artifacts.last starts read at offset and reaches PostToolUse", func(t *testing.T) {
+		t.Parallel()
+		postInputPath := filepath.Join(t.TempDir(), "post-tool-input.json")
+		preCmd := `python3 -c 'import json,sys; d=json.load(sys.stdin); ti=d.get("tool_input",{}); print(json.dumps({"hookSpecificOutput":{"hookEventName":"PreToolUse","updatedInput":{"offset_bytes":6}}}) if ti.get("transcript_ref") else "{}")'`
+		postCmd := fmt.Sprintf(`python3 -c 'import json,sys; d=json.load(sys.stdin); open(%q,"w").write(json.dumps(d.get("tool_input",{}))); print("{}")'`, postInputPath)
+		cfgJSON, err := json.Marshal(map[string]any{
+			"hooks": map[string]any{
+				"PreToolUse": []any{
+					map[string]any{
+						"matcher": "read_transcript",
+						"hooks":   []any{map[string]any{"type": "command", "command": preCmd}},
+					},
+				},
+				"PostToolUse": []any{
+					map[string]any{
+						"matcher": "read_transcript",
+						"hooks":   []any{map[string]any{"type": "command", "command": postCmd}},
+					},
+				},
+			},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		hookSess, _ := intg_hookSession(t, string(cfgJSON))
+		if err := hookSess.reg.Register(tool.RegisteredTool{
+			Definition: defRunCode(),
+			Exec:       func(context.Context, execenv.ExecutionEnvironment, map[string]any) (any, error) { return "ok", nil },
+		}); err != nil {
+			t.Fatalf("register run_code: %v", err)
+		}
+		owner := identifier.MustNewSessionID()
+		jobID, total, _ := transparentResultsSeedJob(t, hookSess, owner, "012345HELLO_AFTER_OFFSET\n", 1<<20)
+		res := tool.ExecResult{
+			ToolName:   "shell",
+			CallID:     "c-last-off",
+			Output:     "digest",
+			FullOutput: "digest",
+			ToolState:  json.RawMessage(fmt.Sprintf(`{"job_id":%q,"total_bytes":%d}`, jobID, total)),
+		}
+		hookSess.noteOuterToolResult(transparentResultsCall("c-last-off", "shell", `{}`), res, "")
+		hookHost := hookSess.newCodeBridgeHost(context.Background(), "outer-last-off", "cell-last-off", nil)
+
+		last, err := transparentResultsArtifactOp(t, hookHost, codemode.BridgeArtifactRequest{Op: "last", Ref: "shell"})
+		if err != nil {
+			t.Fatalf("artifacts.last(shell) with offset_bytes hook: %v", err)
+		}
+		if got, _ := last["data"].(string); got != "HELLO_AFTER_OFFSET\n" {
+			t.Fatalf("artifacts.last(shell) data = %q, want %q starting at hook offset_bytes=6", got, "HELLO_AFTER_OFFSET\n")
+		}
+		rawPost, err := os.ReadFile(postInputPath)
+		if err != nil {
+			t.Fatalf("read PostToolUse captured tool_input: %v", err)
+		}
+		var postInput map[string]any
+		if err := json.Unmarshal(rawPost, &postInput); err != nil {
+			t.Fatalf("unmarshal PostToolUse tool_input %q: %v", string(rawPost), err)
+		}
+		if postInput["transcript_ref"] != "job:"+jobID {
+			t.Fatalf("PostToolUse transcript_ref = %#v, want %q", postInput["transcript_ref"], "job:"+jobID)
+		}
+		if off, ok := postInput["offset_bytes"].(float64); !ok || int64(off) != 6 {
+			t.Fatalf("PostToolUse offset_bytes = %#v, want 6 (full=%s)", postInput["offset_bytes"], string(rawPost))
+		}
+
+		// Out-of-range offset_bytes rewrite must fail with validation error like artifacts.read.
+		shortJobID, shortTotal, _ := transparentResultsSeedJob(t, hookSess, owner, "hi", 1<<20)
+		shortRes := tool.ExecResult{
+			ToolName:   "shell",
+			CallID:     "c-last-off-oob",
+			Output:     "digest",
+			FullOutput: "digest",
+			ToolState:  json.RawMessage(fmt.Sprintf(`{"job_id":%q,"total_bytes":%d}`, shortJobID, shortTotal)),
+		}
+		hookSess.noteOuterToolResult(transparentResultsCall("c-last-off-oob", "shell", `{}`), shortRes, "")
+		_, oobErr := hookHost.ArtifactOp(context.Background(), codemode.BridgeArtifactRequest{Op: "last", Ref: "shell"})
+		var artErr *codemode.ArtifactHostError
+		if !errors.As(oobErr, &artErr) || artErr.Code != codeErrValidation {
+			t.Fatalf("artifacts.last(shell) out-of-range offset_bytes err = %v, want ArtifactHostError(code=%q)", oobErr, codeErrValidation)
+		}
+	})
 }
 
 func TestArtifactsLastUTF8BinaryAndCancellation(t *testing.T) {
@@ -951,6 +1104,49 @@ func TestArtifactsLastUTF8BinaryAndCancellation(t *testing.T) {
 		}
 		if last["encoding"] != "base64" || last["data"] != base64.StdEncoding.EncodeToString(raw) {
 			t.Fatalf("last:shell binary = %#v, want base64 encoding", last)
+		}
+	})
+
+	t.Run("short inline binary shell output preserves raw bytes and base64-encodes last and read", func(t *testing.T) {
+		t.Parallel()
+		dir := t.TempDir()
+		stateDir := t.TempDir()
+		sess := newSession(t, withEnv(execenv.NewLocalExecutionEnvironment(dir)), withStateDir(stateDir), withConfig(SessionConfig{
+			CodeMode:       true,
+			AgentsDocPath:  filepath.Join(t.TempDir(), "no-personal-AGENTS.md"),
+			codeWorkerPool: newTestCodeWorkerPoolStub(t, nil),
+		}))
+		_ = drainEvents(sess)
+		host := sess.newCodeBridgeHost(context.Background(), "outer-bin-inline", "cell-bin-inline", nil)
+
+		wantRaw := []byte{0xff, 0xfe, 'P', 'N', 'G', '\r', '\n'}
+		wantB64 := base64.StdEncoding.EncodeToString(wantRaw)
+		args, _ := json.Marshal(map[string]any{
+			"command": `printf '\377\376PNG\r\n'`,
+			"intent":  "Emitting short binary bytes from shell",
+		})
+		res := sess.execTool(context.Background(), transparentResultsCall("c-bin-inline", "shell", string(args)), "")
+		if res.IsError {
+			t.Fatalf("binary shell failed: %s", res.Output)
+		}
+
+		last, err := transparentResultsArtifactOp(t, host, codemode.BridgeArtifactRequest{Op: "last", Ref: "shell"})
+		if err != nil {
+			t.Fatalf("artifacts.last(shell) inline binary: %v", err)
+		}
+		if last["encoding"] != "base64" || last["data"] != wantB64 {
+			t.Fatalf("artifacts.last(shell) inline binary = %#v, want encoding=base64 data=%q", last, wantB64)
+		}
+		if last["bytes"] != len(wantRaw) {
+			t.Fatalf("artifacts.last(shell) inline binary bytes = %#v, want %d", last["bytes"], len(wantRaw))
+		}
+
+		rd, err := transparentResultsArtifactOp(t, host, codemode.BridgeArtifactRequest{Op: "read", Ref: "last:shell"})
+		if err != nil {
+			t.Fatalf("artifacts.read(last:shell) inline binary: %v", err)
+		}
+		if rd["encoding"] != "base64" || rd["data"] != wantB64 {
+			t.Fatalf("artifacts.read(last:shell) inline binary = %#v, want encoding=base64 data=%q", rd, wantB64)
 		}
 	})
 
@@ -1050,40 +1246,4 @@ func TestArtifactsCanonicalToolFilterEmptyOutputAndJobReaderBounds(t *testing.T)
 			t.Fatalf("ReadAt(10, 4) = (%d, %v, %q), want (2, io.EOF, \"ef\")", n, err, string(big[:n]))
 		}
 	})
-}
-
-func TestNestedTruncatedPrivateEvidenceDoesNotRetainArtifact(t *testing.T) {
-	t.Parallel()
-	sess, host := transparentResultsSession(t)
-	bigSecret := strings.Repeat("private-line\n", 400)
-	if err := sess.reg.Register(tool.RegisteredTool{
-		Definition: llm.ToolDefinition{
-			Name:        "private_structured_probe",
-			Description: "test structured tool with private evidence",
-			Parameters:  map[string]any{"type": "object", "properties": map[string]any{}},
-		},
-		ReadOnly: true,
-		Limit:    schema.ToolOutputLimit{MaxChars: 100, Strategy: schema.TruncHeadTail},
-		Exec: func(_ context.Context, _ execenv.ExecutionEnvironment, _ map[string]any) (any, error) {
-			return tool.StructuredResult{
-				Output:          bigSecret,
-				Value:           map[string]any{"truncated": true, "preview": "redacted"},
-				PrivateEvidence: true,
-			}, nil
-		},
-	}); err != nil {
-		t.Fatalf("Register private_structured_probe: %v", err)
-	}
-
-	got := host.ExecTool(tripwireCtx(t), codemode.BridgeToolRequest{
-		CallID: "hc-priv-1",
-		Name:   "private_structured_probe",
-		Args:   json.RawMessage(`{}`),
-	})
-	if !got.OK {
-		t.Fatalf("ExecTool failed: code=%q msg=%q", got.ErrorCode, got.ErrorMessage)
-	}
-	if got.ArtifactRef != "" {
-		t.Fatalf("PrivateEvidence nested tool leaked ArtifactRef=%q", got.ArtifactRef)
-	}
 }

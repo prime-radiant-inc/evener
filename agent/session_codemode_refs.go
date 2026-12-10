@@ -43,13 +43,13 @@ func (s *Session) noteOuterToolResult(call llm.ToolCallData, res tool.ExecResult
 		IsError: res.IsError,
 		Bytes:   len(res.FullOutput),
 	}
-	if res.PrivateEvidence || isAPILogToolCall(entry.Tool, call.Arguments) {
+	if isAPILogToolCall(entry.Tool, call.Arguments) {
 		entry.Excluded = true
 	} else {
-		if artifactRef != "" {
-			entry.Ref = artifactRef
-		} else if jobID, totalBytes := shellResultJobInfo(res); jobID != "" {
+		if jobID, totalBytes := shellResultJobInfo(entry.Tool, res); jobID != "" {
 			entry.Ref, entry.Bytes = "job:"+jobID, max(entry.Bytes, int(totalBytes))
+		} else if artifactRef != "" {
+			entry.Ref = artifactRef
 		} else if entry.Bytes <= outerToolResultEntryInlineCap {
 			entry.Output = shellFamilyRawOutput(entry.Tool, res, res.FullOutput)
 			entry.Bytes = len(entry.Output)
@@ -84,7 +84,10 @@ func isAPILogToolCall(canonicalTool string, rawArgs json.RawMessage) bool {
 		(strings.TrimSpace(probe.Source) == apiLogSource || strings.TrimSpace(probe.AttemptID) != "")
 }
 
-func shellResultJobInfo(res tool.ExecResult) (string, int64) {
+func shellResultJobInfo(canonicalTool string, res tool.ExecResult) (string, int64) {
+	if canonicalTool != "shell" {
+		return "", 0
+	}
 	var probe struct {
 		JobID      string `json:"job_id"`
 		TotalBytes int64  `json:"total_bytes"`
@@ -93,10 +96,16 @@ func shellResultJobInfo(res tool.ExecResult) (string, int64) {
 	return probe.JobID, probe.TotalBytes
 }
 
-// shellFamilyRawOutput extracts raw command output from shell ToolState without [exit N] footers.
+// shellFamilyRawOutput extracts raw command output from shell StructuredValue
+// (preserving raw non-UTF-8 bytes) before falling back to ToolState JSON.
 func shellFamilyRawOutput(toolName string, res tool.ExecResult, fallback string) string {
 	if toolName != "shell" && toolName != "run_shell_command" && toolName != "exec_command" && toolName != "exec" {
 		return fallback
+	}
+	if m, ok := res.StructuredValue.(map[string]any); ok {
+		if raw, ok := m["output"].(string); ok {
+			return raw
+		}
 	}
 	var probe struct {
 		Output *string `json:"output"`
@@ -159,7 +168,11 @@ func outerToolResultLastValue(e outerToolResult) map[string]any {
 	if e.Ref != "" {
 		out["handle"] = e.Ref
 	} else {
-		out["data"] = e.Output
+		encoding, data := encodeRawOutputBytes([]byte(e.Output))
+		out["data"] = data
+		if encoding == "base64" {
+			out["encoding"] = encoding
+		}
 	}
 	return out
 }

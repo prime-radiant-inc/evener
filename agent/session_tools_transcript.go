@@ -288,14 +288,6 @@ func readTranscriptTool(deps *toolDeps) tool.RegisteredTool {
 				}
 				return tool.StateResult{Output: string(encoded), RequireCompleteOutput: true}, nil
 			}
-			switch value.(type) {
-			case apiLogReadEnvelope, apiLogAttemptEnvelope:
-				encoded, err := json.MarshalIndent(value, "", "  ")
-				if err != nil {
-					return nil, err
-				}
-				return tool.StructuredResult{Output: string(encoded), Value: value, PrivateEvidence: true}, nil
-			}
 			return value, nil
 		},
 	}

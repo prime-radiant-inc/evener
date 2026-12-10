@@ -599,7 +599,7 @@ func (s *Session) execNestedTool(cellCtx, outerTurnCtx context.Context, outerCal
 	}
 
 	var artifactRef string
-	if !res.PrivateEvidence && !hasJobTranscriptRef(res.StructuredValue) {
+	if !hasJobTranscriptRef(res.StructuredValue) {
 		artifactRef = s.retainToolArtifact(&res)
 		if artifactRef == "" && structuredValueTruncated(res.StructuredValue) && len(res.RecoverableOutput) > 0 {
 			if ref, err := s.putArtifact(res.RecoverableOutput); err == nil {

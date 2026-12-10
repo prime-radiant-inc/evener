@@ -91,7 +91,7 @@ func (s *Session) bufferArtifactStoreWarning(err error) {
 }
 
 func (s *Session) retainToolArtifact(res *tool.ExecResult) string {
-	if res == nil || res.PrivateEvidence || !res.Truncated {
+	if res == nil || !res.Truncated {
 		return ""
 	}
 	if res.ArtifactRetentionHandled {

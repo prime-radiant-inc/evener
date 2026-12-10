@@ -31,7 +31,7 @@ var (
 	ambientNodeGlobalRegex = regexp.MustCompile(`ReferenceError:[^\n]*\b(fs|require|process|fetch|Buffer|__dirname|__filename)\b`)
 	importSyntaxErrorRegex = regexp.MustCompile(`(?:SyntaxError:[^\n]*\b(?:import|export)\b|cannot use import statement|module import)`)
 	rawShellArgRegex       = regexp.MustCompile(`^(?:--[A-Za-z0-9]|-[A-Za-z0-9]|\.\.?/|[A-Za-z0-9/~_'"])`)
-	rawShellHeredocRegex   = regexp.MustCompile(`^[A-Za-z/][A-Za-z0-9_/-]*(?:\s+[^"'` + "`" + `(){}\[\]=,;:\n]+)?\s+<<-?(?:'EOF'|"EOF"|EOF)`)
+	rawShellHeredocRegex   = regexp.MustCompile(`^[A-Za-z/][A-Za-z0-9_./-]*(?:\s+[^"'` + "`" + `(){}\[\]=,;:\n]+)?\s+<<(-)?(?:\\([A-Za-z_][A-Za-z0-9_]*)|'([A-Za-z_][A-Za-z0-9_]*)'|"([A-Za-z_][A-Za-z0-9_]*)"|([A-Za-z_][A-Za-z0-9_]*))(?:\s|$|[;|&>])`)
 )
 
 // FormatCellError enriches a failed cell's error message with an original-code
@@ -120,11 +120,11 @@ func renderSourceExcerpt(code string, failLine int) string {
 }
 
 func isRawShellOrPythonPasteError(code string) bool {
-	trimmed := strings.TrimSpace(code)
+	trimmed := strings.TrimSpace(strings.ReplaceAll(code, "\r\n", "\n"))
 	if trimmed == "" {
 		return false
 	}
-	firstLine, _, hasNL := strings.Cut(trimmed, "\n")
+	firstLine, rest, hasNL := strings.Cut(trimmed, "\n")
 	firstLine = strings.TrimSpace(firstLine)
 	if strings.HasPrefix(firstLine, "#!/") {
 		return true
@@ -138,7 +138,7 @@ func isRawShellOrPythonPasteError(code string) bool {
 	if len(fields) >= 2 {
 		switch fields[0] {
 		case "python3", "python", "bash", "pytest", "cargo":
-			if rawShellArgRegex.MatchString(fields[1]) {
+			if rawShellArgRegex.MatchString(fields[1]) || isShellStdinDash(fields) {
 				return true
 			}
 		case "sh":
@@ -147,7 +147,45 @@ func isRawShellOrPythonPasteError(code string) bool {
 			return fields[1] == "test"
 		}
 	}
-	return hasNL && rawShellHeredocRegex.MatchString(firstLine)
+	return hasNL && hasShellHeredoc(firstLine, rest)
+}
+
+func isShellStdinDash(fields []string) bool {
+	if len(fields) < 2 || fields[1] != "-" {
+		return false
+	}
+	if len(fields) == 2 {
+		return true
+	}
+	next := fields[2]
+	return strings.HasPrefix(next, "<") || strings.HasPrefix(next, ">") ||
+		strings.HasPrefix(next, "|") || strings.HasPrefix(next, ";") || strings.HasPrefix(next, "&")
+}
+
+func hasShellHeredoc(firstLine, rest string) bool {
+	m := rawShellHeredocRegex.FindStringSubmatch(firstLine)
+	if len(m) == 0 {
+		return false
+	}
+	stripTabs := m[1] == "-"
+	delim := m[2]
+	for _, candidate := range m[3:] {
+		if delim == "" && candidate != "" {
+			delim = candidate
+		}
+	}
+	if delim == "" {
+		return false
+	}
+	for line := range strings.SplitSeq(rest, "\n") {
+		if stripTabs {
+			line = strings.TrimLeft(line, "\t")
+		}
+		if line == delim {
+			return true
+		}
+	}
+	return false
 }
 
 func isAmbientNodeOrImportError(errCode, errMsg, code string) bool {

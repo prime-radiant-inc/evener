@@ -569,9 +569,6 @@ func (s *Session) execToolWithAdmitted(ctx context.Context, call llm.ToolCallDat
 		closeToolEvent()
 		return skippedToolResult(call, err)
 	}
-	if !res.PrivateEvidence && (isAPILogToolCall(canonicalToolName(call.Name, nameMap), originalArgs) || isAPILogToolCall(canonicalToolName(call.Name, nameMap), call.Arguments)) {
-		res.PrivateEvidence = true
-	}
 	outputRef := s.retainToolArtifact(&res)
 	outputRef = s.stageToolOutputFold(call, &res, outputRef)
 	// Emit output deltas (best-effort). Even for non-streaming tools, this gives consumers a uniform
@@ -626,10 +623,6 @@ func (s *Session) execToolWithAdmitted(ctx context.Context, call llm.ToolCallDat
 	closeToolEvent()
 
 	if early := s.runPostToolHooks(ctx, call, res); early != nil {
-		if res.PrivateEvidence {
-			early.PrivateEvidence = true
-		}
-		s.noteOuterToolResult(call, *early, outputRef)
 		return *early
 	}
 

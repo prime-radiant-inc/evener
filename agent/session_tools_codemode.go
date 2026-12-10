@@ -544,8 +544,9 @@ func (h *sessionCodeBridgeHost) ArtifactOp(ctx context.Context, req codemode.Bri
 			return nil, err
 		}
 		backingRef = targetReq.Ref
+		req.OffsetBytes = targetReq.OffsetBytes
 		if req.Op != "last" {
-			req.OffsetBytes, req.Pattern, req.ContextLines = targetReq.OffsetBytes, targetReq.Pattern, targetReq.ContextLines
+			req.Pattern, req.ContextLines = targetReq.Pattern, targetReq.ContextLines
 		}
 	}
 
@@ -728,6 +729,7 @@ func (s *Session) execArtifactReadOp(ctx context.Context, ref string, req codemo
 		}
 		out := outerToolResultLastValue(*preResolved)
 		if backingRef != "" {
+			out["handle"] = backingRef
 			reader, total, rErr := s.openArtifactsReader(deps, backingRef)
 			if rErr != nil {
 				if ctx.Err() != nil {
@@ -737,7 +739,14 @@ func (s *Session) execArtifactReadOp(ctx context.Context, ref string, req codemo
 				return out, nil
 			}
 			defer func() { _ = reader.Close() }()
-			page, pErr := readArtifactUTF8SafePage(ctx, reader, total, 0, outerToolResultEntryInlineCap)
+			offset := req.OffsetBytes
+			if offset < 0 || offset > total {
+				return nil, &codemode.ArtifactHostError{
+					Code:    codeErrValidation,
+					Message: fmt.Sprintf("invalid_request: offsetBytes %d out of range [0,%d]", offset, total),
+				}
+			}
+			page, pErr := readArtifactUTF8SafePage(ctx, reader, total, offset, outerToolResultEntryInlineCap)
 			if pErr != nil {
 				return nil, pErr
 			}
