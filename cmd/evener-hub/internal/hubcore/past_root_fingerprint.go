@@ -97,11 +97,14 @@ var shownMetaFieldIndexes = func() [][]int {
 // because a subagent's autosave moves it within the index. So a subagent
 // appearing or disappearing moves the fingerprint, and nothing else about a
 // subagent does.
-func rootFingerprint(rows []PastRow) uint64 {
+//
+// It folds the resident entries directly, so a publish hashes the index
+// without materializing a second whole-index row slice.
+func rootFingerprint(entries []PastEntry) uint64 {
 	roots := fnv.New64a()
 	var subagents uint64
-	for n := range rows {
-		r := &rows[n]
+	for n := range entries {
+		r := &entries[n].row
 		if r.IsSubagent {
 			h := fnv.New64a()
 			writeHashString(h, r.ID)

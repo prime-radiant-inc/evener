@@ -60,7 +60,7 @@ func hasListedLeaf(prefix string) bool {
 
 // Every shown field moves the fingerprint, so a listed field is really hashed.
 func TestRootFingerprintMovesForEveryShownField(t *testing.T) {
-	entry := func(m schema.SessionMeta) []PastRow { return pastRows([]PastEntry{{row: rowFromMeta(m)}}) }
+	entry := func(m schema.SessionMeta) []PastEntry { return []PastEntry{{row: rowFromMeta(m)}} }
 	base := rootFingerprint(entry(schema.SessionMeta{ID: "s1"}))
 	for _, path := range shownMetaFields {
 		var meta schema.SessionMeta
@@ -98,11 +98,11 @@ func TestRootFingerprintSubagentContributesIdentityOnly(t *testing.T) {
 	sub := func(name string, at int64) PastEntry {
 		return PastEntry{row: rowFromMeta(schema.SessionMeta{ID: "s", Name: name, IsSubagent: true, ParentSessionID: "r", UpdatedAt: time.Unix(at, 0)})}
 	}
-	before := rootFingerprint(pastRows([]PastEntry{root, sub("a", 1)}))
-	if got := rootFingerprint(pastRows([]PastEntry{sub("b", 2), root})); got != before {
+	before := rootFingerprint([]PastEntry{root, sub("a", 1)})
+	if got := rootFingerprint([]PastEntry{sub("b", 2), root}); got != before {
 		t.Fatal("a subagent's title, UpdatedAt or position moved the root fingerprint")
 	}
-	if got := rootFingerprint(pastRows([]PastEntry{root})); got == before {
+	if got := rootFingerprint([]PastEntry{root}); got == before {
 		t.Fatal("removing a subagent did not move the root fingerprint")
 	}
 }
@@ -110,7 +110,7 @@ func TestRootFingerprintSubagentContributesIdentityOnly(t *testing.T) {
 // A field on notShownMetaFields never moves the fingerprint, so a write that
 // touches only such fields cannot rebuild navigation.
 func TestRootFingerprintIgnoresNotShownFields(t *testing.T) {
-	entry := func(m schema.SessionMeta) []PastRow { return pastRows([]PastEntry{{row: rowFromMeta(m)}}) }
+	entry := func(m schema.SessionMeta) []PastEntry { return []PastEntry{{row: rowFromMeta(m)}} }
 	base := rootFingerprint(entry(schema.SessionMeta{ID: "s1"}))
 	for _, path := range notShownMetaFields {
 		index, ok := metaFieldIndex(path)

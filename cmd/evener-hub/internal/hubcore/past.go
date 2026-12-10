@@ -720,7 +720,7 @@ func (i *PastIndex) publishAndSignal(all []PastEntry, gen uint64) bool {
 	if i.dbPath != "" {
 		i.publishFTS(all, gen)
 	}
-	rootFP := rootFingerprint(pastRows(all))
+	rootFP := rootFingerprint(all)
 	i.mu.Lock()
 	if i.gen != gen {
 		i.mu.Unlock()
