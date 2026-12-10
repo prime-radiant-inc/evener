@@ -1,11 +1,11 @@
-import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeAll, beforeEach, describe, expect, test, vi } from "vitest";
 import { MOBILE_QUERY, resetMobileViewportForTests, TABLET_QUERY } from "../../../shell/useIsMobile";
 import { installLocalStorage, MemoryStorage } from "../../../storageTestUtils";
 import { prefsStore, resetPrefsStoreForTests } from "../../../stores/prefs";
-import { Toast } from "../../../widgets";
 import { getToasts, resetToastStoreForTests } from "../../../widgets/toast/store";
+import { renderWithToasts } from "./settingsTestUtils";
 import { ThemeSection } from "./theme";
 
 beforeAll(() => {
@@ -28,24 +28,15 @@ async function themeToasted(value: string): Promise<void> {
   expect(getToasts().at(-1)?.text).toContain(value);
 }
 
-function renderWithToasts() {
-  render(
-    <>
-      <ThemeSection />
-      <Toast />
-    </>,
-  );
-}
-
 describe("Color theme", () => {
   test("defaults to the System option checked", () => {
-    renderWithToasts();
+    renderWithToasts(<ThemeSection />);
     expect(screen.getByRole("radio", { name: "System" }).getAttribute("aria-checked")).toBe("true");
   });
 
   test("choosing Light persists the pref, applies data-theme, and toasts 'Theme: light'", async () => {
     const user = userEvent.setup();
-    renderWithToasts();
+    renderWithToasts(<ThemeSection />);
 
     await user.click(screen.getByRole("radio", { name: "Light" }));
 
@@ -56,7 +47,7 @@ describe("Color theme", () => {
 
   test("choosing System after a concrete theme removes data-theme and does not toast a stale value", async () => {
     const user = userEvent.setup();
-    renderWithToasts();
+    renderWithToasts(<ThemeSection />);
     await user.click(screen.getByRole("radio", { name: "Dark" }));
     await themeToasted("dark");
 
@@ -71,7 +62,7 @@ describe("Color theme", () => {
 describe("Phone density", () => {
   test("defaults to Compact and does not toast on change (unlike Color theme)", async () => {
     const user = userEvent.setup();
-    renderWithToasts();
+    renderWithToasts(<ThemeSection />);
     expect(screen.getByRole("radio", { name: "Compact" }).getAttribute("aria-checked")).toBe("true");
 
     await user.click(screen.getByRole("radio", { name: "Comfortable" }));
@@ -85,7 +76,7 @@ describe("Phone density", () => {
 describe("Font size", () => {
   test("defaults to M and updates the pref plus document.body.dataset.fontSize", async () => {
     const user = userEvent.setup();
-    renderWithToasts();
+    renderWithToasts(<ThemeSection />);
     expect(screen.getByRole("radio", { name: "M" }).getAttribute("aria-checked")).toBe("true");
 
     await user.click(screen.getByRole("radio", { name: "XL" }));
@@ -98,7 +89,7 @@ describe("Font size", () => {
 describe("Transcript width", () => {
   test("defaults to Reading and updates the pref plus document.body.dataset.transcriptMeasure", async () => {
     const user = userEvent.setup();
-    renderWithToasts();
+    renderWithToasts(<ThemeSection />);
     expect(screen.getByRole("radio", { name: "Reading" }).getAttribute("aria-checked")).toBe("true");
 
     await user.click(screen.getByRole("radio", { name: "Wide" }));
@@ -111,7 +102,7 @@ describe("Transcript width", () => {
 describe("Project session order", () => {
   test("defaults to Newest created and switching to Recent activity persists it without a toast", async () => {
     const user = userEvent.setup();
-    renderWithToasts();
+    renderWithToasts(<ThemeSection />);
     const group = screen.getByRole("radiogroup", { name: "Project session order" });
     expect(within(group).getByRole("radio", { name: "Newest created" }).getAttribute("aria-checked")).toBe("true");
     expect(within(group).getByRole("radio", { name: "Recent activity" }).getAttribute("aria-checked")).toBe("false");
@@ -141,7 +132,7 @@ test("the session list remembers only the choice made for the active layout", as
     ["phone", "tablet", "desktop"].map((layout) => localStorage.getItem(`evener.prefs.sessionListStyle.${layout}`));
 
   try {
-    renderWithToasts();
+    renderWithToasts(<ThemeSection />);
     const controls = within(screen.getByTestId("session-list-style")).getByRole("radiogroup");
     const [automatic, threeLines, compact] = within(controls).getAllByRole("radio");
     if (!automatic || !threeLines || !compact) throw new Error("expected three style options");
