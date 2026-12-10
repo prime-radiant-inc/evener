@@ -273,6 +273,22 @@ func TestLoopSignature_NormalizesJitter(t *testing.T) {
 	if rc1 == rc2 {
 		t.Fatalf("run_code stripped semantic timeout_ms: %q == %q", rc1, rc2)
 	}
+
+	// Round 4 Finding 1: preserve space separator before escaped arg and quotes inside $(...).
+	esc1 := loopToolSignature("shell", json.RawMessage(`{"command":"cat \\ foo"}`))
+	esc2 := loopToolSignature("shell", json.RawMessage(`{"command":"cat\\ foo"}`))
+	esc3 := loopToolSignature("shell", json.RawMessage(`{"command":"cat  \\ foo"}`))
+	if esc1 == esc2 {
+		t.Fatalf("dropped space before escaped arg: %q == %q", esc1, esc2)
+	}
+	if esc1 != esc3 {
+		t.Fatalf("unquoted whitespace before escaped arg did not collapse: %q != %q", esc1, esc3)
+	}
+	sub1 := loopToolSignature("shell", json.RawMessage(`{"command":"echo \"$(printf \"a  b\")\""}`))
+	sub2 := loopToolSignature("shell", json.RawMessage(`{"command":"echo \"$(printf \"a    b\")\""}`))
+	if sub1 == sub2 {
+		t.Fatalf("collapsed whitespace inside command substitution quotes: %q == %q", sub1, sub2)
+	}
 }
 
 func TestLoopDetection_ShellIdenticalNonEmptyOutputStreak(t *testing.T) {

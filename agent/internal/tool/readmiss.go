@@ -315,9 +315,17 @@ func readMissKey(env execenv.ExecutionEnvironment, rawPath string) (dir, stem st
 func readMissRawFilePath(raw string) string {
 	var args struct {
 		FilePath string `json:"file_path"`
+		Path     string `json:"path"`
+		Filepath string `json:"filepath"`
+		Filename string `json:"filename"`
 	}
 	_ = json.Unmarshal([]byte(raw), &args)
-	return args.FilePath
+	for _, p := range []string{args.FilePath, args.Path, args.Filepath, args.Filename} {
+		if p != "" {
+			return p
+		}
+	}
+	return ""
 }
 
 func readMissParkText(env execenv.ExecutionEnvironment, rawPath string) string {

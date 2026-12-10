@@ -195,13 +195,19 @@ func normalizeShellCommandWhitespace(cmd string) string {
 			if i+1 >= len(trimmed) {
 				return cmd
 			}
-			inSpace = false
+			if inSpace {
+				b.WriteByte(' ')
+				inSpace = false
+			}
 			b.WriteByte(c)
 			i++
 			b.WriteByte(trimmed[i])
 			continue
 		}
 		if quote == '"' {
+			if c == '$' || c == '`' {
+				return cmd
+			}
 			b.WriteByte(c)
 			if c == '"' {
 				quote = 0
@@ -213,6 +219,9 @@ func normalizeShellCommandWhitespace(cmd string) string {
 			continue
 		}
 		if c == '<' && i+1 < len(trimmed) && trimmed[i+1] == '<' {
+			return cmd
+		}
+		if c == '`' || (c == '$' && i+1 < len(trimmed) && trimmed[i+1] == '(') {
 			return cmd
 		}
 		if inSpace {

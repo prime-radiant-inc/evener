@@ -359,4 +359,18 @@ func TestReadMiss_LRUBoundsAndWaveSplit(t *testing.T) {
 	if len(mixedWave1) != 1 || len(mixedDeferred) != 9 {
 		t.Fatalf("discovery+latched-reads wave1=%d deferred=%d, want 1 and 9", len(mixedWave1), len(mixedDeferred))
 	}
+
+	// Round 4 Finding 2: alias-form calls ("path") in an unlatched directory must
+	// still be charged against the wave budget rather than bypassing wave splitting.
+	aliasCalls := make([]llm.ToolCallData, 0, 10)
+	aliasBatch := make([]int, 0, 10)
+	for i := 1; i <= 10; i++ {
+		args, _ := json.Marshal(map[string]any{"path": fmt.Sprintf("alias_dir/f%d.md", i)})
+		aliasCalls = append(aliasCalls, llm.ToolCallData{ID: fmt.Sprintf("a%d", i), Name: "read_file", Arguments: args, Type: "function"})
+		aliasBatch = append(aliasBatch, i-1)
+	}
+	aliasWave, aliasDeferred := r.SplitReadMissWave(nil, aliasCalls, aliasBatch)
+	if len(aliasWave) != 3 || len(aliasDeferred) != 7 {
+		t.Fatalf("alias-form wave=%d deferred=%d, want 3 and 7", len(aliasWave), len(aliasDeferred))
+	}
 }
