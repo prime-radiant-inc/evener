@@ -4149,10 +4149,12 @@ async function readThreadHydration(
   const tracked = read.kind === "thread";
   const signal = tracked ? read.signal : undefined;
   const includeTurns = tracked || read.includeTurns;
+  // Ownership without this attempt's pending marker: the commit re-checks it
+  // after a deferred lookup, when the attempt may already be retired.
+  const ownsRef = (): boolean => (tracked ? canonicalThreadOwnerActive(ref) : (watchRefCounts.get(ref) ?? 0) > 0);
   const stillOwned = (): boolean =>
-    tracked
-      ? pendingThreadHydrations.get(ref) === pending && canonicalThreadOwnerActive(ref)
-      : pendingWatchedHydrations.get(ref) === pending && (watchRefCounts.get(ref) ?? 0) > 0;
+    (tracked ? pendingThreadHydrations.get(ref) === pending : pendingWatchedHydrations.get(ref) === pending) &&
+    ownsRef();
   let response: ThreadReadResponse;
   // A cached display is never a source baseline: the outline open below either
   // produces a fence-verified held snapshot or nothing at all.
@@ -4424,10 +4426,7 @@ async function readThreadHydration(
       ...(openedOutline?.session === undefined
         ? {}
         : { cachedKey: openedOutline.session.cacheKey, requestedRefs: openedOutline.session.requestedRefs }),
-      stillValid: () =>
-        (tracked ? canonicalThreadOwnerActive(ref) : (watchRefCounts.get(ref) ?? 0) > 0) &&
-        !threadsStore.getState().deletedRefs.has(ref) &&
-        !outlineWritesSuppressed(ref),
+      stillValid: () => ownsRef() && !threadsStore.getState().deletedRefs.has(ref) && !outlineWritesSuppressed(ref),
     });
   }
   applyHydrationResponseCut(pending, ref, cutModel);
