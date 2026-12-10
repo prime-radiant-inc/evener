@@ -481,21 +481,37 @@ func pastEntryItemReadResponseOwned(
 	}
 	fullDiagnostics := params.ItemsView != appwire.ItemsViewOutline
 	// One read, one revision: the projection, skill catalog, page totals, and
-	// derived stamps all consume the meta decoded here.
-	meta, err := entry.MetaFor()
-	if err != nil {
-		return appwire.ThreadReadResponse{}, true, err
+	// derived stamps all consume the meta decoded here. The metadata file is a
+	// detail read, though: the roster offers this session from its resident row
+	// when the file cannot be read, so the read degrades to that same row
+	// projection — the transcript and its targets stay readable from the index,
+	// and only the fields and totals the metadata carried are omitted.
+	meta, metaErr := entry.MetaFor()
+	degraded := metaErr != nil
+	includeTotals := !degraded
+	divergenceTurn := 0
+	if !degraded {
+		divergenceTurn = meta.DivergenceTurn
 	}
-	thread, err := projectPastEntryThread(ctx, cfg, entry, meta, pastEntryThreadProjection{
-		turns:       false,
-		tasks:       true,
-		diagnostics: fullDiagnostics,
-		projects:    true,
-	})
-	if err != nil {
-		return appwire.ThreadReadResponse{}, true, err
+	var thread appwire.Thread
+	if degraded {
+		degradedThread, err := pastEntryThreadForDegradedRead(ctx, cfg, entry)
+		if err != nil {
+			return appwire.ThreadReadResponse{}, true, err
+		}
+		thread = degradedThread
+	} else {
+		projected, err := projectPastEntryThread(ctx, cfg, entry, meta, pastEntryThreadProjection{
+			turns:       false,
+			tasks:       true,
+			diagnostics: fullDiagnostics,
+			projects:    true,
+		})
+		if err != nil {
+			return appwire.ThreadReadResponse{}, true, err
+		}
+		thread = attachPastThreadSkills(meta, projected, fullDiagnostics)
 	}
-	thread = attachPastThreadSkills(meta, thread, fullDiagnostics)
 	if query := params.AnswerContinuation; query != nil {
 		verdict := appwire.AnswerContinuationVerdict{AncestorTurnID: query.AncestorTurnID, CandidateTurnID: query.CandidateTurnID}
 		var snapshot appwire.SnapshotIdentity
@@ -524,10 +540,16 @@ func pastEntryItemReadResponseOwned(
 				return appwire.ThreadReadResponse{}, true, err
 			}
 			thread.Evener.LatestExecutionTurnID = page.LatestExecutionTurnID
-			return appwire.ThreadReadResponse{Thread: stampDerivedTotals(cfg, entry, meta, thread), RequestGeneration: params.RequestGeneration, BootGeneration: appwire.DaemonlessBootGeneration, ServingFacts: savedServingFacts(page.AsOf)}, true, nil
+			if includeTotals {
+				thread = stampDerivedTotals(cfg, entry, meta, thread)
+			}
+			return appwire.ThreadReadResponse{Thread: thread, RequestGeneration: params.RequestGeneration, BootGeneration: appwire.DaemonlessBootGeneration, ServingFacts: savedServingFacts(page.AsOf)}, true, nil
+		}
+		if includeTotals {
+			thread = stampDerivedTotals(cfg, entry, meta, thread)
 		}
 		return appwire.ThreadReadResponse{
-			Thread:            stampDerivedTotals(cfg, entry, meta, thread),
+			Thread:            thread,
 			RequestGeneration: params.RequestGeneration,
 			BootGeneration:    appwire.DaemonlessBootGeneration,
 		}, true, nil
@@ -539,13 +561,13 @@ func pastEntryItemReadResponseOwned(
 		return appwire.ThreadReadResponse{}, true, err
 	}
 	if params.ItemsView == appwire.ItemsViewOutline {
-		return pastEntryOutlineReadResponse(ctx, cfg, params, entry, meta, thread, itemLimit)
+		return pastEntryOutlineReadResponse(ctx, cfg, params, entry, meta, thread, itemLimit, includeTotals)
 	}
 	var page pastItemPage
 	if params.TurnWindow != nil {
-		page, err = pastEntryTurnWindowItems(ctx, entry, *params.TurnWindow, true, meta.DivergenceTurn, params.Ref)
+		page, err = pastEntryTurnWindowItems(ctx, entry, *params.TurnWindow, includeTotals, divergenceTurn, params.Ref)
 	} else {
-		page, err = pastEntryLatestItems(ctx, entry, params.ItemsView, itemLimit, params.HeldSnapshot, true, meta.DivergenceTurn, params.Ref)
+		page, err = pastEntryLatestItems(ctx, entry, params.ItemsView, itemLimit, params.HeldSnapshot, includeTotals, divergenceTurn, params.Ref)
 	}
 	if err != nil {
 		return appwire.ThreadReadResponse{}, true, err
@@ -569,7 +591,9 @@ func pastEntryItemReadResponseOwned(
 			return packThreadReadWindowItemCandidates(candidates, func(response appwire.ThreadReadResponse) (appwire.ThreadReadResponse, error) {
 				thread.Turns = response.Thread.Turns
 				stampPastTurnCosts(pastEntryCost(cfg, entry), thread.Turns)
-				thread = stampDerivedTotalsWith(cfg, entry, meta, thread, page.Derived)
+				if includeTotals {
+					thread = stampDerivedTotalsWith(cfg, entry, meta, thread, page.Derived)
+				}
 				response.Thread = thread
 				response.LatestExecutionTurnID = page.LatestExecutionTurnID
 				return response, nil
@@ -587,7 +611,9 @@ func pastEntryItemReadResponseOwned(
 	}
 	packed, packErr := pack(page.candidateResult(), func(response appwire.ThreadReadResponse) (appwire.ThreadReadResponse, error) {
 		thread.Turns = response.Thread.Turns
-		thread = stampDerivedTotalsWith(cfg, entry, meta, thread, page.Derived)
+		if includeTotals {
+			thread = stampDerivedTotalsWith(cfg, entry, meta, thread, page.Derived)
+		}
 		response.Thread = thread
 		response.LatestExecutionTurnID = page.LatestExecutionTurnID
 		return response, nil
@@ -615,13 +641,20 @@ func pastEntryOutlineReadResponse(
 	meta schema.SessionMeta,
 	thread appwire.Thread,
 	itemLimit int,
+	includeTotals bool,
 ) (appwire.ThreadReadResponse, bool, error) {
-	page, err := pastEntryOutlineItems(ctx, entry, itemLimit, params.HeldSnapshot, true, meta.DivergenceTurn, params.Ref)
+	divergenceTurn := 0
+	if includeTotals {
+		divergenceTurn = meta.DivergenceTurn
+	}
+	page, err := pastEntryOutlineItems(ctx, entry, itemLimit, params.HeldSnapshot, includeTotals, divergenceTurn, params.Ref)
 	if err != nil {
 		return appwire.ThreadReadResponse{}, true, err
 	}
 	thread.Turns = nil
-	thread = stampDerivedTotalsWith(cfg, entry, meta, thread, page.Derived)
+	if includeTotals {
+		thread = stampDerivedTotalsWith(cfg, entry, meta, thread, page.Derived)
+	}
 	if page.DeltaOnly {
 		response := stampSavedOutlineRead(appwire.ThreadReadResponse{Thread: thread}, page, params)
 		response.Changes = pastHistoryChanges(cfg, entry, page.Changes, nil)
@@ -629,7 +662,9 @@ func pastEntryOutlineReadResponse(
 	}
 	packed, packErr := packThreadReadItemCandidatesWithOptions(page.candidateResult(), func(response appwire.ThreadReadResponse) (appwire.ThreadReadResponse, error) {
 		thread.Turns = response.Thread.Turns
-		thread = stampDerivedTotalsWith(cfg, entry, meta, thread, page.Derived)
+		if includeTotals {
+			thread = stampDerivedTotalsWith(cfg, entry, meta, thread, page.Derived)
+		}
 		response.Thread = thread
 		response.LatestExecutionTurnID = page.LatestExecutionTurnID
 		return response, nil
@@ -2060,6 +2095,15 @@ func pastEntryThreadSkeleton(ctx context.Context, cfg hubcore.WebConfig, entry h
 		thread.Evener.Capabilities = readablePastCapabilities()
 	}
 	return thread, nil
+}
+
+func pastEntryThreadForDegradedRead(ctx context.Context, cfg hubcore.WebConfig, entry hubcore.PastEntry) (appwire.Thread, error) {
+	thread, err := pastEntryThreadSkeleton(ctx, cfg, entry)
+	if err != nil {
+		return appwire.Thread{}, err
+	}
+	thread.Evener.Tasks = persistedTaskAggregate(entry.StateDir, entry.Row().ID)
+	return annotateThreadProject(thread), nil
 }
 
 func pastEntryThreadForList(ctx context.Context, cfg hubcore.WebConfig, entry hubcore.PastEntry) (appwire.Thread, error) {
