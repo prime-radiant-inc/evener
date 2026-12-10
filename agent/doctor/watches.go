@@ -120,35 +120,85 @@ func Watches(ctx context.Context, stateBase, selector string, opts WatchOpts) (W
 		return WatchReport{}, err
 	}
 	report := buildWatchReport(paths, events, opts)
-	report.Failures = legacyDelegateFailures(events)
 	return report, nil
 }
 
 func buildWatchReport(paths Paths, events []jobstore.Event, opts WatchOpts) WatchReport {
-	registry := jobstore.FoldWatches(events)
-	pending := jobstore.FoldWatchSends(events).Pending
-	jobs := jobstore.Fold(events)
+	fold := foldWatchReport(events)
 
-	terminals := map[string]map[string]settledDelivery{} // watchID -> deliveryID -> settled
-	pendingLines := map[string]int{}
-	stillPending := map[string]int{}
-
-	for key := range pending {
-		stillPending[key.WatchID]++
+	report := WatchReport{SessionID: paths.SessionID, JobsPath: paths.JobsPath, Watches: []WatchView{}}
+	report.Filtered = filterLabel(opts)
+	for _, wID := range orderedWatchIDs(fold.registry, fold.terminals) {
+		if opts.WatchID != "" && wID != opts.WatchID {
+			continue
+		}
+		view := buildWatchView(wID, fold.registry[wID], fold.terminals[wID], fold.pendingLines[wID], fold.stillPending[wID])
+		attachTargetJob(&view, fold.jobs)
+		if opts.SelfLoopsOnly && view.RunawayDrops == 0 {
+			continue
+		}
+		report.Watches = append(report.Watches, view)
 	}
-	for _, e := range events {
+	report.Failures = legacyDelegateFailuresFromFolds(fold.jobs, fold.registry)
+	return report
+}
+
+// watchReportFolds is the watch report's whole read of the journal.
+type watchReportFolds struct {
+	registry     map[string]*jobstore.WatchRecord
+	jobs         map[string]*jobstore.JobRecord
+	pendingLines map[string]int
+	stillPending map[string]int
+	terminals    map[string]map[string]settledDelivery // watchID -> deliveryID -> settled
+}
+
+// foldWatchReport folds every view the watch report reads from the journal in
+// one seq-ordered pass: watch registrations, job records, raw pending-line
+// counts, surviving pending frames, and settled deliveries. jobstore's
+// individual folds each sort and walk the whole log on their own; this report
+// needs all of them, so it applies the same reducers once. Registrations and
+// job records go through jobstore.Apply; pending-frame survival replays
+// FoldWatchSends's key rule (a terminal frame at or past a pending frame's
+// update settles it, and an older pending update never replaces a newer one).
+func foldWatchReport(events []jobstore.Event) watchReportFolds {
+	ordered := append([]jobstore.Event(nil), events...)
+	sort.SliceStable(ordered, func(i, j int) bool { return ordered[i].Seq < ordered[j].Seq })
+
+	fold := watchReportFolds{
+		registry:     make(map[string]*jobstore.WatchRecord),
+		jobs:         make(map[string]*jobstore.JobRecord),
+		pendingLines: map[string]int{},
+		terminals:    map[string]map[string]settledDelivery{},
+	}
+	pendingUpdateSeq := map[jobstore.WatchSendKey]uint64{}
+	terminalUpdateSeq := map[jobstore.WatchSendKey]uint64{}
+	for _, e := range ordered {
+		jobstore.Apply(fold.jobs, fold.registry, e)
 		if e.WatchSend == nil {
 			continue
 		}
-		wID := e.WatchSend.Key.WatchID
+		key := e.WatchSend.Key
 		switch e.Kind {
 		case jobstore.EventWatchSendPending:
-			pendingLines[wID]++
+			fold.pendingLines[key.WatchID]++
+			if settled, ok := terminalUpdateSeq[key]; ok && e.WatchSend.UpdateSeq <= settled {
+				continue
+			}
+			if update, ok := pendingUpdateSeq[key]; ok && e.WatchSend.UpdateSeq < update {
+				continue
+			}
+			pendingUpdateSeq[key] = e.WatchSend.UpdateSeq
 		case jobstore.EventWatchSendDelivered, jobstore.EventWatchSendDropped, jobstore.EventWatchSendEvicted:
-			byID := terminals[wID]
+			if settled, ok := terminalUpdateSeq[key]; !ok || e.WatchSend.UpdateSeq > settled {
+				terminalUpdateSeq[key] = e.WatchSend.UpdateSeq
+			}
+			if update, ok := pendingUpdateSeq[key]; ok && e.WatchSend.UpdateSeq >= update {
+				delete(pendingUpdateSeq, key)
+			}
+			byID := fold.terminals[key.WatchID]
 			if byID == nil {
 				byID = map[string]settledDelivery{}
-				terminals[wID] = byID
+				fold.terminals[key.WatchID] = byID
 			}
 			id := e.WatchSend.DeliveryID
 			if prev, ok := byID[id]; !ok || e.Seq > prev.ev.Seq {
@@ -156,21 +206,11 @@ func buildWatchReport(paths Paths, events []jobstore.Event, opts WatchOpts) Watc
 			}
 		}
 	}
-
-	report := WatchReport{SessionID: paths.SessionID, JobsPath: paths.JobsPath, Watches: []WatchView{}}
-	report.Filtered = filterLabel(opts)
-	for _, wID := range orderedWatchIDs(registry, terminals) {
-		if opts.WatchID != "" && wID != opts.WatchID {
-			continue
-		}
-		view := buildWatchView(wID, registry[wID], terminals[wID], pendingLines[wID], stillPending[wID])
-		attachTargetJob(&view, jobs)
-		if opts.SelfLoopsOnly && view.RunawayDrops == 0 {
-			continue
-		}
-		report.Watches = append(report.Watches, view)
+	fold.stillPending = map[string]int{}
+	for key := range pendingUpdateSeq {
+		fold.stillPending[key.WatchID]++
 	}
-	return report
+	return fold
 }
 
 func buildWatchView(wID string, rec *jobstore.WatchRecord, settledByID map[string]settledDelivery, pendingLines, stillPending int) WatchView {

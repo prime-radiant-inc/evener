@@ -300,8 +300,15 @@ func projectDoctorDelegates(stateBase, ownerSessionID string, state delegatestor
 }
 
 func legacyDelegateFailures(events []jobstore.Event) []StateFailure {
+	return legacyDelegateFailuresFromFolds(jobstore.Fold(events), jobstore.FoldWatches(events))
+}
+
+// legacyDelegateFailuresFromFolds reports retired delegate activation records
+// from folds a caller already built, so a report that carries those folds does
+// not re-read the journal for them.
+func legacyDelegateFailuresFromFolds(jobs map[string]*jobstore.JobRecord, watches map[string]*jobstore.WatchRecord) []StateFailure {
 	legacyIDs := make(map[string]bool)
-	for _, record := range jobstore.Fold(events) {
+	for _, record := range jobs {
 		if record != nil && string(record.Type) == "delegate" {
 			legacyIDs[record.JobID] = true
 		}
@@ -316,7 +323,7 @@ func legacyDelegateFailures(events []jobstore.Event) []StateFailure {
 		failures = append(failures, StateFailure{Code: "legacy_delegate_state", Detail: "retired delegate activation jobs: " + strings.Join(ids, ", ")})
 	}
 	var watchIDs []string
-	for id, watch := range jobstore.FoldWatches(events) {
+	for id, watch := range watches {
 		if watch == nil {
 			continue
 		}
