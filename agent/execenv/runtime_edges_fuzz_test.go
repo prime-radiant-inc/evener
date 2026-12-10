@@ -206,7 +206,7 @@ func FuzzRuntimeBoundaryEdges(f *testing.F) {
 			t.Fatal("directory walk on invalid descriptor succeeded")
 		}
 		_ = sfs.recheckMaskedFd("read_file", filepath.Join(t.TempDir(), "x"), -1)
-		_ = sfs.recheckWriteTargetFd("write_file", filepath.Join(t.TempDir(), "x"), -1, "x")
+		_ = sfs.recheckFdPolicy("write_file", filepath.Join(t.TempDir(), "x"), -1, "x", false)
 		if _, err := sfs.openAnywhereMinusMasked("read_file", filepath.Join(t.TempDir(), "missing"), os.O_RDONLY); err == nil {
 			t.Fatal("missing anywhere path unexpectedly opened")
 		}
@@ -232,7 +232,7 @@ func FuzzRuntimeBoundaryEdges(f *testing.F) {
 		if _, err := rootFS.openInRoot("read_file", file, root, "file", os.O_RDONLY); err == nil {
 			t.Fatal("canonical recheck failure did not deny rooted read")
 		}
-		_ = rootFS.recheckWriteTargetFd("write_file", file, -1, "file")
+		_ = rootFS.recheckFdPolicy("write_file", file, -1, "file", false)
 		if _, _, err := rootFS.openWriteParent("write_file", filepath.Join(root, "file"), false); err == nil {
 			t.Fatal("canonical recheck failure did not deny rooted write")
 		}
@@ -250,9 +250,9 @@ func FuzzRuntimeBoundaryEdges(f *testing.F) {
 		rootPolicy.Git.ProtectedPaths = []string{filepath.Join(root, "protected")}
 		canonicalPathForFd = func(int) (string, error) { return masked, nil }
 		_ = rootFS.recheckMaskedFd("read_file", file, -1)
-		_ = rootFS.recheckWriteTargetFd("write_file", file, -1, "leaf")
+		_ = rootFS.recheckFdPolicy("write_file", file, -1, "leaf", false)
 		canonicalPathForFd = func(int) (string, error) { return root, nil }
-		_ = rootFS.recheckWriteTargetFd("write_file", file, -1, "protected")
+		_ = rootFS.recheckFdPolicy("write_file", file, -1, "protected", false)
 		canonicalPathForFd = canonicalOrig
 		pathRelOrig := securePathRel
 		securePathRel = func(string, string) (string, error) { return "", errors.New("scripted rel failure") }

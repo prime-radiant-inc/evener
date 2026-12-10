@@ -229,11 +229,9 @@ type FileMutator interface {
 }
 
 // FileStater is an optional execution-environment capability for the
-// run_code fs module's stat, lstat, and realpath operations. It is separate
-// from ExecutionEnvironment like the other optional capabilities, and it
-// follows the same admission rules as the file tools: stat, lstat, and
-// realpath admit as reads, so sandbox ceilings, masked surfaces, and
-// protected paths apply identically.
+// run_code fs module's read-only stat, lstat, and realpath operations. It is
+// separate from ExecutionEnvironment like the other optional capabilities,
+// and it follows the same read admission rules as the file tools.
 type FileStater interface {
 	// StatPath stats path, following symlinks where the environment allows.
 	StatPath(path string) (DirEntry, error)
@@ -248,6 +246,16 @@ type FileStater interface {
 // denials name read_file rather than apply_patch.
 type NodeFileReader interface {
 	ReadNodeFileCtx(ctx context.Context, path string) ([]byte, error)
+}
+
+// NodeFileMutator provides Node fs mutation semantics under the active policy.
+type NodeFileMutator interface {
+	WriteNodeFile(path string, data []byte, perm fs.FileMode, explicitPerm, exclusive bool) error
+	AppendNodeFile(path string, data []byte, perm fs.FileMode, explicitPerm, exclusive bool) error
+	MkdirNode(path string, perm fs.FileMode, explicitPerm, recursive bool) error
+	UnlinkNode(path string) error
+	RmNode(path string, recursive, force bool) error
+	RenameNode(oldPath, newPath string) error
 }
 
 // ContextualFileReader is an optional execution-environment capability: the

@@ -486,6 +486,20 @@ func TestCodeMode_RealQuickJSWorkerNodeBuiltinsAndConfinement(t *testing.T) {
 			const names = fs.readdirSync('notes').sort();
 			const st = fs.statSync('notes/alpha.txt');
 			const viaPromises = await fs.promises.readFile('notes/alpha.txt', 'utf8');
+			fs.writeFileSync('notes/out.txt', 'line1\n');
+			fs.appendFileSync('notes/out.txt', 'line2\n');
+			fs.mkdirSync('notes/sub/deep', { recursive: true });
+			fs.writeFileSync('notes/sub/deep/tmp.txt', 'tmp');
+			fs.rmSync('notes/sub/deep/tmp.txt');
+			fs.renameSync('notes/out.txt', 'notes/final.txt');
+			const finalText = fs.readFileSync('notes/final.txt', 'utf8');
+			let wxCode = '';
+			try { fs.writeFileSync('notes/alpha.txt', 'clobber', { flag: 'wx' }); } catch (e) { wxCode = e.code; }
+			await fs.promises.writeFile('notes/promised.txt', 'ok');
+			fs.writeFileSync('notes/del.txt', 'gone');
+			fs.unlinkSync('notes/del.txt');
+			const [, ordRead1] = await Promise.all([fs.promises.writeFile('notes/w.txt', 'v1'), fs.promises.readFile('notes/w.txt', 'utf8')]);
+			const [, ordRead2] = await Promise.all([fs.promises.writeFile('notes/w2.txt', 'v2'), tools.read_file({file_path: 'notes/w2.txt', intent: 'read'})]);
 			return {
 				fsiOK: fsi === fs && fsi.default === fs && typeof fsi.readFileSync === 'function',
 				reqFsSame: reqFs === fs,
@@ -519,6 +533,8 @@ func TestCodeMode_RealQuickJSWorkerNodeBuiltinsAndConfinement(t *testing.T) {
 					(await fs.promises.readFile('b64u.bin', 'base64url')) === '-_8' &&
 					(await fs.promises.readFile('trunc-utf8.bin', 'utf8')) === 'a\ufffd' &&
 					Buffer.isBuffer(await fs.promises.readFile('bytes.bin')),
+				writeRenameOK: finalText === 'line1\nline2\n' && !fs.existsSync('notes/out.txt') && !fs.existsSync('notes/del.txt') && wxCode === 'EEXIST',
+				promiseOrderOK: ordRead1 === 'v1' && ordRead2.raw === 'v2',
 			};
 		`
 		cell1Args, err := json.Marshal(map[string]string{"code": cell1Code})
@@ -617,10 +633,15 @@ func TestCodeMode_RealQuickJSWorkerNodeBuiltinsAndConfinement(t *testing.T) {
 			`"pathNsOK":true`, `"reqSame":true`, `"pathOK":true`, `"bufOK":true`,
 			`"utf8OK":true`, `"cwdOK":true`, `"platOK":true`, `"procOK":true`,
 			`"rawOK":true`, `"utf8ParityOK":true`, `"encSyncOK":true`, `"encPromisesOK":true`,
+			`"writeRenameOK":true`,
+			`"promiseOrderOK":true`,
 		} {
 			if !strings.Contains(out1, want) {
 				t.Fatalf("cell 1 output = %q, missing %s", out1, want)
 			}
+		}
+		if got, err := os.ReadFile(filepath.Join(workDir, "notes", "final.txt")); err != nil || string(got) != "line1\nline2\n" {
+			t.Fatalf("notes/final.txt = %q err=%v, want line1\\nline2\\n", string(got), err)
 		}
 
 		meta, err := schema.LoadSessionMeta(stateDir, sessID)
@@ -675,9 +696,17 @@ func TestCodeMode_RealQuickJSWorkerNodeBuiltinsAndConfinement(t *testing.T) {
 				try { fs.statSync('../../secret.txt'); } catch (e) { travCode = e.code; }
 				let escCode = '';
 				try { fs.readFileSync('/etc/hostname', 'utf8'); } catch (e) { escCode = e.code; }
+				let writeLinkCode = '';
+				try { fs.writeFileSync('link.txt', 'escape'); } catch (e) { writeLinkCode = e.code; }
+				let writeOutCode = '';
+				try { fs.writeFileSync('../../secret.txt', 'escape'); } catch (e) { writeOutCode = e.code; }
+				let wxCode = '';
+				try { fs.writeFileSync('inside.txt', 'clobber', { flag: 'wx' }); } catch (e) { wxCode = e.code; }
+				fs.writeFileSync('made.txt', 'made');
+				const made = fs.readFileSync('made.txt', 'utf8');
 				let inside = '';
 				try { inside = fs.readFileSync('inside.txt', 'utf8'); } catch (e) { inside = 'err:' + e.code; }
-				return { symlinkCode, travCode, escCode, inside };
+				return { symlinkCode, travCode, escCode, writeLinkCode, writeOutCode, wxCode, made, inside };
 			`,
 		})
 		if err != nil {
@@ -734,10 +763,13 @@ func TestCodeMode_RealQuickJSWorkerNodeBuiltinsAndConfinement(t *testing.T) {
 		if err != nil {
 			t.Fatalf("ProcessInput: %v", err)
 		}
-		for _, want := range []string{`"symlinkCode":"EACCES"`, `"travCode":"EACCES"`, `"escCode":"EACCES"`, `"inside":"inside\n"`} {
+		for _, want := range []string{`"symlinkCode":"EACCES"`, `"travCode":"EACCES"`, `"escCode":"EACCES"`, `"writeLinkCode":"EACCES"`, `"writeOutCode":"EACCES"`, `"wxCode":"EEXIST"`, `"made":"made"`, `"inside":"inside\n"`} {
 			if !strings.Contains(out, want) {
 				t.Fatalf("confined output = %q, missing %s", out, want)
 			}
+		}
+		if s, _ := os.ReadFile(filepath.Join(stateRoot, "secret.txt")); string(s) != "HOST_SIDE_SECRET" {
+			t.Fatal("the confined write surface must never touch the host-side secret")
 		}
 	})
 

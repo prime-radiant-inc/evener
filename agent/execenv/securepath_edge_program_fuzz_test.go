@@ -187,7 +187,7 @@ func runSecurePathEdgeContractProgram(t *testing.T, program []byte) securePathEd
 	if err := s.recheckMaskedFd("edge", "missing", -1); err != nil {
 		t.Fatalf("linux recheck missing fd = %v, want best-effort nil", err)
 	}
-	if err := s.recheckWriteTargetFd("edge", "missing", -1, "leaf"); err != nil {
+	if err := s.recheckFdPolicy("edge", "missing", -1, "leaf", false); err != nil {
 		t.Fatalf("linux write recheck missing fd = %v, want best-effort nil", err)
 	}
 
@@ -281,13 +281,13 @@ func runSecurePathEdgeContractProgram(t *testing.T, program []byte) securePathEd
 		t.Fatalf("open root fd: %v", err)
 	}
 	defer unix.Close(rootFD) //nolint:errcheck
-	if err := ensureDirsBeneath(rootFD, "nested/"+securePathEdgeComponent(program)); err != nil {
+	if err := s.ensureDirsBeneath("edge", worktree, rootFD, "nested/"+securePathEdgeComponent(program), 0o755, false, false); err != nil {
 		t.Fatalf("ensure in-root dirs: %v", err)
 	}
-	if err := ensureDirsBeneath(rootFD, "../outside"); !errors.Is(err, errEscapesRoot) {
+	if err := s.ensureDirsBeneath("edge", worktree, rootFD, "../outside", 0o755, false, false); !errors.Is(err, errEscapesRoot) {
 		t.Fatalf("ensureDirsBeneath escape = %v, want errEscapesRoot", err)
 	}
-	if err := ensureDirsBeneath(-1, "child"); err == nil {
+	if err := s.ensureDirsBeneath("edge", worktree, -1, "child", 0o755, false, false); err == nil {
 		t.Fatal("ensureDirsBeneath invalid fd unexpectedly succeeded")
 	}
 	if _, err := os.Stat(filepath.Join(worktree, "outside")); !os.IsNotExist(err) {

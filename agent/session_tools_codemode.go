@@ -138,9 +138,9 @@ func (s *Session) canRunCode() bool {
 }
 
 const (
-	runCodeHybridDescription = `Run ES2020 async JS in a persistent QuickJS workspace (no TS/network; read-only fs/fs.promises/path/Buffer/process globals/require/import; top-level await/return; structured-cloneable const/let/var survive restore/compaction; functions live only in warm worker; tools.*, artifacts.*, llm.query/llm.map, phase, log, globalThis.image, globalThis.chunks, lines, grepLines, store/load, checkpoint, pipeline, scheduleDAG, parallel). Tools: await tools.shell({command,intent}) -> .output/.stdout; artifacts.last(tool?)/artifacts.list() or artifact:/job:/call:/"last". MCP tools (tools.<server>__<tool>) live here: tools.search(q) or tools.list().`
+	runCodeHybridDescription = `Run ES2020 async JS in a persistent QuickJS workspace (no TS/network; confined fs/fs.promises/path/Buffer/process globals/require/import; top-level await/return; structured-cloneable const/let/var survive restore/compaction; functions live only in warm worker; tools.*, artifacts.*, llm.query/llm.map, phase, log, globalThis.image, globalThis.chunks, lines, grepLines, store/load, checkpoint, pipeline, scheduleDAG, parallel). Tools: await tools.shell({command,intent}) -> .output/.stdout; artifacts.last(tool?)/artifacts.list() or artifact:/job:/call:/"last". MCP tools (tools.<server>__<tool>) live here: tools.search(q) or tools.list().`
 
-	runCodeOnlyDescription = `Run plain ES2020 async JS in a persistent QuickJS workspace (no TS or network; confined read-only Node built-ins: fs.readFileSync/readdirSync/statSync/lstatSync/existsSync/realpathSync + fs.promises, path, Buffer, process, and require()/import() for 'fs'/'node:fs'/'fs/promises'/'path'/'buffer'/'process'; top-level await/return; structured-cloneable const/let/var values survive checkpoint restore & compaction, while functions/closures live only in the warm worker; never bind reserved globals: tools, artifacts, llm, workspace, phase, communicate, console, store, load, exit).
+	runCodeOnlyDescription = `Run plain ES2020 async JS in a persistent QuickJS workspace (no TS or network; confined Node built-ins: fs.readFileSync/writeFileSync/appendFileSync/readdirSync/statSync/lstatSync/existsSync/mkdirSync/rmSync/unlinkSync/renameSync/realpathSync + fs.promises, path, Buffer, process, and require()/import() for 'fs'/'node:fs'/'fs/promises'/'path'/'buffer'/'process'; top-level await/return; structured-cloneable const/let/var values survive checkpoint restore & compaction, while functions/closures live only in the warm worker; never bind reserved globals: tools, artifacts, llm, workspace, phase, communicate, console, store, load, exit).
 APIs (pass intent on nested calls; call phase(name) at stage boundaries):
 - const r = await tools.shell({command,cwd?,mode?,timeout_ms?,intent}) -> {output,exit_code,truncated,job_id?,transcript_ref?,artifactRef?} with r.stdout aliasing r.output directly (buffered envs also populate stderr); when job-backed, pass r.transcript_ref ("job:<id>") to await artifacts.search(r.transcript_ref, pat) / artifacts.read(r.transcript_ref) or tools.read_transcript({transcript_ref})
 - tools.read_file({file_path,offset?,limit?,intent}) -> returns {content,raw,truncated,artifactRef?} (result.raw strips line numbers)
@@ -206,6 +206,9 @@ func registerCodeModeTools(reg *tool.Registry, s *Session) error {
 func (s *Session) execRunCode(outerTurnCtx context.Context, args map[string]any) (any, error) {
 	if !s.canRunCode() {
 		return nil, errors.New("run_code is unavailable in this session")
+	}
+	if s.isToolHookStopped() {
+		return nil, errors.New("run_code fenced after a post-tool hook requested stop")
 	}
 	code, _ := args["code"].(string)
 	if strings.TrimSpace(code) == "" {
