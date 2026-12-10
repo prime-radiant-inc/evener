@@ -1,9 +1,18 @@
-import { parseTimestampMs } from "@evener/appwire-client";
+import { friendlyErrorMessage, parseTimestampMs } from "@evener/appwire-client";
 import { useState } from "react";
 import { usePaneDocument } from "../../shell/paneDocument";
 import type { PaneProps } from "../../shell/paneRegistry";
 import { useVisibleInterval } from "../../shell/useVisibleInterval";
-import { Button, CodeBlock, CopyButton, EmptyState, InlineNotice, PaneScaffold, Skeleton } from "../../widgets";
+import {
+  Button,
+  CodeBlock,
+  CopyButton,
+  EmptyState,
+  InlineNotice,
+  PaneScaffold,
+  Skeleton,
+  useToasts,
+} from "../../widgets";
 import type { SchedulesPaneParams } from "./index";
 import { JobRow } from "./JobRow";
 import styles from "./schedulesPane.module.css";
@@ -22,18 +31,23 @@ const EXAMPLE_SCHEDULE_TOML = [
   'prompt = "Review pull requests opened since the last run."',
 ].join("\n");
 
-function keyedWarnings(warnings: readonly string[]): Array<{ key: string; text: string }> {
+const ORPHAN_ACTIVE_RUN_RE = /^schedule (\S+) has an uncancelled \S+ run while its definition is absent or invalid$/;
+
+function keyedWarnings(warnings: readonly string[]): Array<{ key: string; text: string; orphanJobId: string | null }> {
   const counts = new Map<string, number>();
   return warnings.map((text) => {
     const next = (counts.get(text) ?? 0) + 1;
     counts.set(text, next);
-    return { key: next === 1 ? text : `${text}#${next}`, text };
+    const match = ORPHAN_ACTIVE_RUN_RE.exec(text);
+    return { key: next === 1 ? text : `${text}#${next}`, text, orphanJobId: match?.[1] ?? null };
   });
 }
 
 export default function SchedulesPane({ paneId, focused }: PaneProps<SchedulesPaneParams>) {
-  const { state, refreshing, refresh, runs, runNow, setEnabled, deleteJob } = useSchedules();
+  const { state, refreshing, isReady, refresh, runs, runNow, setEnabled, deleteJob } = useSchedules();
+  const toasts = useToasts();
   const [now, setNow] = useState(() => Date.now());
+  const [retryingOrphanId, setRetryingOrphanId] = useState<string | null>(null);
   const ownerDocument = usePaneDocument();
   useVisibleInterval(() => setNow(Date.now()), NOW_TICK_MS, state.jobs.length > 0, ownerDocument);
   const hasActiveRun = state.jobs.some((job) => job.activeRun !== undefined);
@@ -46,6 +60,19 @@ export default function SchedulesPane({ paneId, focused }: PaneProps<SchedulesPa
   useVisibleInterval(refresh, ACTIVE_RUN_POLL_MS, shouldPoll, ownerDocument);
 
   const warnings = keyedWarnings(state.warnings);
+  const activeJobIds = new Set(state.jobs.map((job) => job.id));
+
+  async function handleRetryOrphanCancel(jobId: string) {
+    if (retryingOrphanId !== null) return;
+    setRetryingOrphanId(jobId);
+    try {
+      await deleteJob(jobId);
+    } catch (err: unknown) {
+      toasts.push("error", friendlyErrorMessage(err), "schedule-delete-error");
+    } finally {
+      setRetryingOrphanId(null);
+    }
+  }
 
   return (
     <PaneScaffold title="Schedules" paneId={paneId} focused={focused}>
@@ -60,9 +87,19 @@ export default function SchedulesPane({ paneId, focused }: PaneProps<SchedulesPa
           <InlineNotice tone="danger" title="Schedule warnings">
             <div className={styles.warningList}>
               {warnings.map((warning) => (
-                <p key={warning.key} className={styles.warningItem}>
-                  {warning.text}
-                </p>
+                <div key={warning.key} className={styles.warningRow}>
+                  <p className={styles.warningItem}>{warning.text}</p>
+                  {warning.orphanJobId && !activeJobIds.has(warning.orphanJobId) && (
+                    <Button
+                      variant="secondary"
+                      size="sm"
+                      disabled={retryingOrphanId !== null}
+                      onClick={() => void handleRetryOrphanCancel(warning.orphanJobId as string)}
+                    >
+                      Retry cancel
+                    </Button>
+                  )}
+                </div>
               ))}
             </div>
           </InlineNotice>
@@ -123,6 +160,7 @@ export default function SchedulesPane({ paneId, focused }: PaneProps<SchedulesPa
                 key={job.id}
                 job={job}
                 now={now}
+                isReady={isReady}
                 onLoadRuns={runs}
                 onRunNow={runNow}
                 onSetEnabled={setEnabled}

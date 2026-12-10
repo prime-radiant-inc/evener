@@ -64,13 +64,14 @@ function refusalMessageFor(cause: RunNowRefusalCause): string {
 export interface JobRowProps {
   job: ScheduleJobView;
   now: number;
+  isReady?: boolean;
   onLoadRuns(id: string, limit: number, offset: number): Promise<ScheduleRun[]>;
   onRunNow(id: string): Promise<ScheduleRun>;
   onSetEnabled(id: string, enabled: boolean): Promise<void>;
   onDelete(id: string): Promise<void>;
 }
 
-export function JobRow({ job, now, onLoadRuns, onRunNow, onSetEnabled, onDelete }: JobRowProps) {
+export function JobRow({ job, now, isReady = true, onLoadRuns, onRunNow, onSetEnabled, onDelete }: JobRowProps) {
   const toasts = useToasts();
   const [pendingAction, setPendingAction] = useState<PendingRowAction>(null);
   const [rowNotice, setRowNotice] = useState<RowNotice | null>(null);
@@ -295,6 +296,8 @@ export function JobRow({ job, now, onLoadRuns, onRunNow, onSetEnabled, onDelete 
           jobId={job.id}
           jobName={displayName}
           latestRunId={job.lastRun?.runId}
+          keepRuns={job.keepRuns}
+          isReady={isReady}
           now={now}
           onLoadRuns={onLoadRuns}
         />
@@ -312,7 +315,11 @@ export function JobRow({ job, now, onLoadRuns, onRunNow, onSetEnabled, onDelete 
           if (pendingAction !== "delete") setConfirmDeleteOpen(false);
         }}
       >
-        {`Remove "${job.id}.toml" and cancel any active run? If a run is active in a sticky session, its active turn will be interrupted.`}
+        {job.activeRun !== undefined
+          ? target.label === "fresh"
+            ? `Remove "${job.id}.toml" and cancel its active run?`
+            : `Remove "${job.id}.toml" and cancel its active run? The shared session's active turn will be interrupted.`
+          : `Remove "${job.id}.toml"?`}
       </ConfirmDialog>
     </li>
   );

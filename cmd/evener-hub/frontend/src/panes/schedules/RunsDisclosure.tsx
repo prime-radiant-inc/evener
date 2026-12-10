@@ -21,13 +21,23 @@ export interface RunsDisclosureProps {
   jobId: string;
   jobName: string;
   latestRunId?: string;
+  keepRuns?: number;
+  isReady?: boolean;
   now: number;
   onLoadRuns(id: string, limit: number, offset: number): Promise<ScheduleRun[]>;
 }
 
 type RunsLoadStatus = "idle" | "loading" | "ready" | "error";
 
-export function RunsDisclosure({ jobId, jobName, latestRunId, now, onLoadRuns }: RunsDisclosureProps) {
+export function RunsDisclosure({
+  jobId,
+  jobName,
+  latestRunId,
+  keepRuns,
+  isReady = true,
+  now,
+  onLoadRuns,
+}: RunsDisclosureProps) {
   const [open, setOpen] = useState(false);
   const [runs, setRuns] = useState<ScheduleRun[]>([]);
   const [status, setStatus] = useState<RunsLoadStatus>("idle");
@@ -40,6 +50,10 @@ export function RunsDisclosure({ jobId, jobName, latestRunId, now, onLoadRuns }:
   const inFlightRef = useRef(false);
   const generationRef = useRef(0);
   const lastSeenRunIdRef = useRef(latestRunId);
+  const lastSeenKeepRunsRef = useRef(keepRuns);
+  const lastReadyRef = useRef(isReady);
+  const statusRef = useRef<RunsLoadStatus>(status);
+  statusRef.current = status;
   const openRef = useRef(open);
   openRef.current = open;
 
@@ -90,8 +104,11 @@ export function RunsDisclosure({ jobId, jobName, latestRunId, now, onLoadRuns }:
   );
 
   useEffect(() => {
-    if (lastSeenRunIdRef.current === latestRunId) return;
+    const runChanged = lastSeenRunIdRef.current !== latestRunId;
+    const keepChanged = lastSeenKeepRunsRef.current !== keepRuns;
+    if (!runChanged && !keepChanged) return;
     lastSeenRunIdRef.current = latestRunId;
+    lastSeenKeepRunsRef.current = keepRuns;
     if (!loadedRef.current && !inFlightRef.current) return;
     generationRef.current += 1;
     inFlightRef.current = false;
@@ -99,10 +116,29 @@ export function RunsDisclosure({ jobId, jobName, latestRunId, now, onLoadRuns }:
     setHasMore(false);
     setNextOffset(0);
     setLoadingMore(false);
+    if (!openRef.current || latestRunId === undefined) {
+      setRuns([]);
+      setError(null);
+      setStatus("idle");
+    }
     if (openRef.current) {
       void loadPage(0, false);
     }
-  }, [latestRunId, loadPage]);
+  }, [latestRunId, keepRuns, loadPage]);
+
+  useEffect(() => {
+    const wasReady = lastReadyRef.current;
+    lastReadyRef.current = isReady;
+    if (!wasReady && isReady && openRef.current && (statusRef.current === "error" || loadedRef.current)) {
+      generationRef.current += 1;
+      inFlightRef.current = false;
+      loadedRef.current = false;
+      setHasMore(false);
+      setNextOffset(0);
+      setLoadingMore(false);
+      void loadPage(0, false);
+    }
+  }, [isReady, loadPage]);
 
   function handleOpenChange(nextOpen: boolean) {
     setOpen(nextOpen);

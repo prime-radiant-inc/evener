@@ -569,3 +569,24 @@ test("does not poll list while status is loading on initial load or active-run r
     vi.useRealTimers();
   }
 });
+
+test("orphaned active-run warning exposes retry cancel button that invokes delete RPC", async () => {
+  client.on("evener/hub/schedule/list", () => ({
+    jobs: [],
+    warnings: ["schedule orphan_1 has an uncancelled running run while its definition is absent or invalid"],
+    schedulesDir: "/tmp/schedules",
+  }));
+  const deleteCalls: unknown[] = [];
+  client.on("evener/hub/schedule/delete", (params) => {
+    deleteCalls.push(params);
+    return {};
+  });
+
+  renderPane();
+  const alert = await screen.findByRole("alert");
+  const retryCancel = within(alert).getByRole("button");
+  const user = userEvent.setup();
+  await user.click(retryCancel);
+
+  await waitFor(() => expect(deleteCalls).toEqual([{ id: "orphan_1" }]));
+});

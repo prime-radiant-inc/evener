@@ -20,6 +20,7 @@ export interface SchedulesState {
 export interface UseSchedulesResult {
   state: SchedulesState;
   refreshing: boolean;
+  isReady: boolean;
   refresh(): void;
   runs(id: string, limit: number, offset: number): Promise<ScheduleRun[]>;
   runNow(id: string): Promise<ScheduleRun>;
@@ -194,6 +195,7 @@ export function useSchedules(): UseSchedulesResult {
       (err: unknown) => {
         if (generationRef.current !== generation) return;
         setRefreshing(false);
+        if (connectionStore.getState().state !== "ready") return;
         setState((prev) => ({
           ...prev,
           status: "error",
@@ -217,5 +219,5 @@ export function useSchedules(): UseSchedulesResult {
     });
   }, [client, isReady]);
 
-  return { state, refreshing, refresh, runs, runNow, setEnabled, deleteJob };
+  return { state, refreshing, isReady, refresh, runs, runNow, setEnabled, deleteJob };
 }

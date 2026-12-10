@@ -34,10 +34,14 @@ function Harness({
   jobId = "morning",
   jobName = "Morning PR review",
   latestRunId,
+  keepRuns,
+  isReady = true,
 }: {
   jobId?: string;
   jobName?: string;
   latestRunId?: string;
+  keepRuns?: number;
+  isReady?: boolean;
 }) {
   const { runs } = useSchedules();
   return (
@@ -45,6 +49,8 @@ function Harness({
       jobId={jobId}
       jobName={jobName}
       latestRunId={latestRunId}
+      keepRuns={keepRuns}
+      isReady={isReady}
       now={Date.parse("2026-12-07T17:00:00Z")}
       onLoadRuns={runs}
     />
@@ -338,4 +344,47 @@ test("retrying a failed auto-reload replaces page 0 in newest-first order instea
   });
   await screen.findByRole("listitem", { name: "run_2" });
   expect(screen.getAllByRole("listitem").map((el) => el.getAttribute("aria-label"))).toEqual(["run_2", "run_1"]);
+});
+
+test("clears stale runs when latestRunId resets to undefined and reloads open disclosure on keepRuns change or reconnect", async () => {
+  const settlements = gateSettlements(client, "evener/hub/schedule/runs");
+
+  const { rerender } = render(<Harness latestRunId="run_2" keepRuns={20} isReady={true} />);
+  const user = userEvent.setup();
+  const trigger = screen.getByLabelText("Run history for Morning PR review");
+
+  await user.click(trigger);
+  await waitFor(() => expect(settlements).toHaveLength(1));
+  act(() => {
+    settlements[0]?.resolve({
+      runs: [makeRun({ runId: "run_2" }), makeRun({ runId: "run_1" })],
+    } satisfies ScheduleRunsResponse);
+  });
+  await screen.findByRole("listitem", { name: "run_2" });
+
+  // Reducing keepRuns with the same latestRunId reloads the open disclosure.
+  rerender(<Harness latestRunId="run_2" keepRuns={1} isReady={true} />);
+  await waitFor(() => expect(settlements).toHaveLength(2));
+  act(() => {
+    settlements[1]?.resolve({ runs: [makeRun({ runId: "run_2" })] } satisfies ScheduleRunsResponse);
+  });
+  await waitFor(() => expect(screen.queryByRole("listitem", { name: "run_1" })).toBeNull());
+
+  // When latestRunId drops to undefined and runs fails (corrupt state.json), stale rows are cleared.
+  rerender(<Harness latestRunId={undefined} keepRuns={1} isReady={true} />);
+  await waitFor(() => expect(settlements).toHaveLength(3));
+  act(() => {
+    settlements[2]?.reject(new Error("state unreadable"));
+  });
+  await screen.findByRole("alert");
+  expect(screen.queryByRole("listitem", { name: "run_2" })).toBeNull();
+
+  // Reconnecting (isReady false -> true) automatically retries the failed open disclosure.
+  rerender(<Harness latestRunId={undefined} keepRuns={1} isReady={false} />);
+  rerender(<Harness latestRunId={undefined} keepRuns={1} isReady={true} />);
+  await waitFor(() => expect(settlements).toHaveLength(4));
+  act(() => {
+    settlements[3]?.resolve({ runs: [makeRun({ runId: "run_recovered" })] } satisfies ScheduleRunsResponse);
+  });
+  await screen.findByRole("listitem", { name: "run_recovered" });
 });
