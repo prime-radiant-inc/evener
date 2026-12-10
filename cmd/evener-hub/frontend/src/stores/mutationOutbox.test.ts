@@ -1427,8 +1427,7 @@ describe("MutationOutbox discovery", () => {
     const { storage, scans } = countingDiscoveryStorage(() => []);
     const { outbox, intervals } = recordingOutbox(storage);
     await outbox.start();
-    await flushDiscovery();
-    expect(scans()).toBe(1);
+    await discovered(() => scans() === 1);
     for (let tick = 0; tick < 30; tick += 1) {
       intervals[0]?.();
       await flushDiscovery();
@@ -1440,12 +1439,12 @@ describe("MutationOutbox discovery", () => {
 
   test("an outbox with waiting work keeps the two-second scan cadence", async () => {
     const { storage, scans } = countingDiscoveryStorage(() => [TARGET]);
-    const { outbox, intervals } = recordingOutbox(storage);
+    const { outbox, intervals, discoveries } = recordingOutbox(storage);
     await outbox.start();
-    await flushDiscovery();
+    await discovered(() => discoveries.length >= 1);
     for (let tick = 0; tick < 30; tick += 1) {
       intervals[0]?.();
-      await flushDiscovery();
+      await discovered(() => discoveries.length >= tick + 2);
     }
     await outbox.stop();
     expect(scans()).toBe(31);
@@ -1458,15 +1457,17 @@ describe("MutationOutbox discovery", () => {
   test("an interval scan reads each outbox store once", async () => {
     const storage = new MutationOutboxIndexedDB({ indexedDB, databaseName, createMutationId: idSequence() });
     await storage.enqueueIntent(intent("waiting work"));
-    const { outbox, intervals } = recordingOutbox(storage);
+    const { outbox, intervals, discoveries } = recordingOutbox(storage);
     const listOutbox = vi.spyOn(storage, "listOutbox");
     const listOptimistic = vi.spyOn(storage, "listOptimistic");
     await outbox.start();
-    await flushDiscovery();
+    // The startup scan's own reads must land before the spies are cleared, or
+    // they satisfy the interval assertion on the startup scan's behalf.
+    await discovered(() => discoveries.length >= 1);
     listOutbox.mockClear();
     listOptimistic.mockClear();
     intervals[0]?.();
-    await flushDiscovery();
+    await discovered(() => discoveries.length >= 2);
     await outbox.stop();
     expect(listOutbox).toHaveBeenCalledTimes(1);
     expect(listOptimistic).toHaveBeenCalledTimes(1);
@@ -1485,9 +1486,9 @@ describe("MutationOutbox discovery", () => {
       }
     }
     const storage = new CountingStorage({ indexedDB, databaseName, createMutationId: idSequence() });
-    const { outbox, intervals } = recordingOutbox(storage);
+    const { outbox, intervals, discoveries } = recordingOutbox(storage);
     await outbox.start();
-    await flushDiscovery();
+    await discovered(() => discoveries.length >= 1);
     await outbox.enqueueIntent(intent("queued before the stop"));
     const interrupt = await outbox.enqueueInterruptAndCancel({
       ...intent("stop the turn"),
@@ -1520,7 +1521,7 @@ describe("MutationOutbox discovery", () => {
     const { storage, scans } = countingDiscoveryStorage(() => []);
     const { outbox, intervals, discoveries, lifecycleWindow } = recordingOutbox(storage);
     await outbox.start();
-    await flushDiscovery();
+    await discovered(() => discoveries.length >= 1);
     // Eight idle ticks leave the timer partway through a backed-off wait (period
     // 16, seven ticks still to go), so only a reset makes the next tick scan.
     for (let tick = 0; tick < 8; tick += 1) {
@@ -1531,8 +1532,7 @@ describe("MutationOutbox discovery", () => {
     await discovered(() => discoveries.some(({ reason }) => reason === "focus"));
     const scansAfterFocus = scans();
     intervals[0]?.();
-    await flushDiscovery();
-    expect(scans()).toBe(scansAfterFocus + 1);
+    await discovered(() => scans() === scansAfterFocus + 1);
 
     const scansAtEnqueue = scans();
     await outbox.enqueueIntent(intent("after a long idle"));
@@ -1542,8 +1542,7 @@ describe("MutationOutbox discovery", () => {
     // The commit itself is activity: the timer returns to its base cadence
     // rather than waiting out the idle backoff's remaining ticks.
     intervals[0]?.();
-    await flushDiscovery();
-    expect(scans()).toBe(scansAtEnqueue + 1);
+    await discovered(() => scans() === scansAtEnqueue + 1);
     await outbox.stop();
   });
 });
