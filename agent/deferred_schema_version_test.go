@@ -11,6 +11,40 @@ import (
 	"primeradiant.com/evener/llm"
 )
 
+func TestDeferredSchemaLookupSuppliesLaterSkill(t *testing.T) {
+	t.Parallel()
+	const name = "doctor_evener"
+	adapter := newFakeAdapter("openai",
+		func(llm.Request) llm.Response {
+			return agenttest.ToolCallResponse(llm.ToolCallData{ID: "lookup", Name: "tool_search", Arguments: json.RawMessage(`{"names":["doctor_evener"],"intent":"Inspecting the doctor tool"}`)})
+		},
+		func(llm.Request) llm.Response {
+			return agenttest.ToolCallResponse(useSkillCall("skill", "doctoring-evener"))
+		},
+		func(llm.Request) llm.Response { return agenttest.FinalResponse("done") },
+	)
+	sess := newSession(t, withAdapter(adapter), withStateDir(t.TempDir()))
+	if _, err := sess.ProcessInput(tripwireCtx(t), "inspect then load", nil); err != nil {
+		t.Fatal(err)
+	}
+	reqs := adapter.Requests()
+	if len(reqs) != 3 {
+		t.Fatalf("got %d requests, want 3", len(reqs))
+	}
+	if result, ok := liveDelegateToolResult(reqs[2], "skill"); !ok || result.IsError {
+		t.Fatalf("skill load failed: present=%v result=%+v", ok, result)
+	}
+	want := encodeLiveToolSchema(wireDeferredToolDef(sess.reg.Get(name).Definition, sess.toolNameMap()))
+	for _, req := range reqs[1:] {
+		if items := schemaItemsInText(requestToolResult(req, "lookup"), name); len(items) != 1 || string(items[0]) != want {
+			t.Fatal("request lost the complete explicit definition")
+		}
+		if got := len(requestNoticeSchemas(req, name)); got != 0 {
+			t.Fatalf("got %d automatic definitions alongside the retained lookup, want 0", got)
+		}
+	}
+}
+
 func TestDeferredSchemaTracksLatestVisibleVersion(t *testing.T) {
 	t.Parallel()
 	const name = "read_transcript"
