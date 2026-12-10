@@ -139,17 +139,7 @@ func toolResultsEntry(turnID, callID, name, content string) schema.Turn {
 func dispatchDaemonlessThreadRead(t *testing.T, cfg hubcore.WebConfig, params appwire.ThreadReadParams) (appwire.ThreadReadResponse, error) {
 	t.Helper()
 	server := newHubAppServer(cfg, appsource.NewRegistry())
-	value, err := server.Router().Dispatch(context.Background(), appwire.Request{
-		ID: appwire.NewIntID(1), Method: appwire.MethodThreadRead, Params: mustPagingJSON(t, params),
-	})
-	if err != nil {
-		return appwire.ThreadReadResponse{}, err
-	}
-	response, ok := value.(appwire.ThreadReadResponse)
-	if !ok {
-		t.Fatalf("thread/read response = %T", value)
-	}
-	return response, nil
+	return dispatchAppwire[appwire.ThreadReadResponse](context.Background(), t, server.Router(), appwire.MethodThreadRead, mustPagingJSON(t, params))
 }
 
 func indexLatestWindow(t *testing.T, path string, limit int) transcriptindex.Window {
