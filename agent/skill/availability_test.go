@@ -19,7 +19,7 @@ func TestSessionAvailability(t *testing.T) {
 	if unavailable.SkillAvailable(GardeningMemorySkillName) {
 		t.Fatal("session without save tools must not be offered gardening-memory")
 	}
-	for _, name := range []string{"plain", "doctoring-evener", "plugin:skill"} {
+	for _, name := range []string{"plain", "doctoring-evener", "plugin:skill", BuildingJSWorkbenchesSkillName} {
 		if !unavailable.SkillAvailable(name) {
 			t.Fatalf("session availability narrowed unrelated skill %q", name)
 		}
@@ -32,6 +32,8 @@ func TestSessionAvailability(t *testing.T) {
 		{RunningJobsSkillName, SessionAvailability{RunningJobsAvailable: true}},
 		{UsingWorktreesSkillName, SessionAvailability{WorktreeAvailable: true}},
 		{ReadingTranscriptsSkillName, SessionAvailability{TranscriptsAvailable: true}},
+		{UsingCodeModeSkillName, SessionAvailability{CodeModeAvailable: true}},
+		{WritingCodeWorkflowsSkillName, SessionAvailability{CodeModeAvailable: true}},
 	} {
 		if !tc.available.SkillAvailable(tc.name) {
 			t.Fatalf("capable session must be offered %q", tc.name)
@@ -43,11 +45,25 @@ func TestSessionAvailability(t *testing.T) {
 			t.Fatalf("MemorySaveAvailable must not unlock %q", tc.name)
 		}
 	}
+	for _, name := range []string{UsingCodeModeSkillName, WritingCodeWorkflowsSkillName} {
+		if !unavailable.DescriptorAvailable(Descriptor{CatalogName: name, Bundled: false}) {
+			t.Fatalf("non-bundled override %q must stay available without CodeModeAvailable", name)
+		}
+		if unavailable.DescriptorAvailable(Descriptor{CatalogName: name, Bundled: true}) {
+			t.Fatalf("bundled %q must stay hidden without CodeModeAvailable", name)
+		}
+	}
 }
 
 func TestIsAutoDisclosedGuideSkill(t *testing.T) {
 	t.Parallel()
-	for _, name := range []string{RunningJobsSkillName, UsingWorktreesSkillName, ReadingTranscriptsSkillName} {
+	for _, name := range []string{
+		RunningJobsSkillName,
+		UsingWorktreesSkillName,
+		ReadingTranscriptsSkillName,
+		UsingCodeModeSkillName,
+		WritingCodeWorkflowsSkillName,
+	} {
 		if !IsAutoDisclosedGuideSkill(Descriptor{CatalogName: name, Bundled: true}) {
 			t.Fatalf("IsAutoDisclosedGuideSkill(bundled %q) = false, want true", name)
 		}
@@ -55,7 +71,7 @@ func TestIsAutoDisclosedGuideSkill(t *testing.T) {
 			t.Fatalf("IsAutoDisclosedGuideSkill(non-bundled override %q) = true, want false", name)
 		}
 	}
-	for _, name := range []string{GardeningMemorySkillName, "doctoring-evener", "custom-skill"} {
+	for _, name := range []string{GardeningMemorySkillName, BuildingJSWorkbenchesSkillName, "doctoring-evener", "custom-skill"} {
 		if IsAutoDisclosedGuideSkill(Descriptor{CatalogName: name, Bundled: true}) {
 			t.Fatalf("IsAutoDisclosedGuideSkill(bundled %q) = true, want false", name)
 		}

@@ -2,7 +2,6 @@ package hub
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -37,15 +36,7 @@ func (s *renameNavigationSource) SetThreadName(_ context.Context, params appwire
 
 func dispatchThreadNameSet(t *testing.T, server *appserver.Server, params appwire.ThreadNameSetParams) error {
 	t.Helper()
-	raw, err := json.Marshal(params)
-	if err != nil {
-		t.Fatalf("marshal thread name params: %v", err)
-	}
-	_, err = server.Router().Dispatch(t.Context(), appwire.Request{
-		ID:     appwire.NewIntID(1),
-		Method: appwire.MethodEvenerThreadNameSet,
-		Params: raw,
-	})
+	_, err := dispatchAppwire[appwire.EmptyResponse](t.Context(), t, server.Router(), appwire.MethodEvenerThreadNameSet, params)
 	return err
 }
 

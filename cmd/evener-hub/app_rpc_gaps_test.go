@@ -136,9 +136,7 @@ func requireSavedHistoryFailureStamp(t *testing.T, err error, wantGeneration str
 func dispatchThreadReadOver(t *testing.T, cfg hubcore.WebConfig, sources *appsource.Registry, params appwire.ThreadReadParams) error {
 	t.Helper()
 	server := newHubAppServer(cfg, sources)
-	_, err := server.Router().Dispatch(context.Background(), appwire.Request{
-		ID: appwire.NewIntID(1), Method: appwire.MethodThreadRead, Params: mustPagingJSON(t, params),
-	})
+	_, err := dispatchAppwire[appwire.ThreadReadResponse](context.Background(), t, server.Router(), appwire.MethodThreadRead, mustPagingJSON(t, params))
 	return err
 }
 

@@ -2,6 +2,7 @@ package hub
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http/httptest"
 	"testing"
@@ -9,6 +10,7 @@ import (
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/cmd/evener-hub/internal/appsource"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hubcore"
+	"primeradiant.com/evener/internal/appserver"
 	daemonserver "primeradiant.com/evener/server"
 )
 
@@ -87,4 +89,27 @@ func newWebSourceTestServer(t *testing.T, sources ...appsource.Source) *httptest
 	srv.Start()
 	t.Cleanup(srv.Close)
 	return srv
+}
+
+// dispatchAppwire sends one AppWire request through router and returns the
+// decoded response, failing the test on a marshal failure or a response of
+// the wrong type. It is the one shape behind the package's typed dispatch*
+// helpers: each keeps its name and passes its own receiver, context, and
+// method.
+func dispatchAppwire[T any](ctx context.Context, t *testing.T, router *appserver.Router, method string, params any) (T, error) {
+	t.Helper()
+	var zero T
+	raw, err := json.Marshal(params)
+	if err != nil {
+		t.Fatalf("marshal %s params: %v", method, err)
+	}
+	result, err := router.Dispatch(ctx, appwire.Request{ID: appwire.NewIntID(1), Method: method, Params: raw})
+	if err != nil {
+		return zero, err
+	}
+	response, ok := result.(T)
+	if !ok {
+		t.Fatalf("%s response type = %T, want %T", method, result, zero)
+	}
+	return response, nil
 }
