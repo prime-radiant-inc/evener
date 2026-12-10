@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"hash"
+	"strings"
 	"time"
 
 	"primeradiant.com/evener/llm/apilog"
@@ -14,12 +15,11 @@ import (
 
 // Cache-miss attribution causes stamped on APICallRow.CacheMissCause.
 const (
-	CacheMissFirstRequest  = "first_request"
-	CacheMissModelChanged  = "model_changed"
-	CacheMissPrefixChanged = "prefix_changed"
-	CacheMissIdleGap       = "idle_gap"
-	CacheMissUnexplained   = "unexplained"
-
+	CacheMissFirstRequest      = "first_request"
+	CacheMissModelChanged      = "model_changed"
+	CacheMissPrefixChanged     = "prefix_changed"
+	CacheMissIdleGap           = "idle_gap"
+	CacheMissUnexplained       = "unexplained"
 	cacheMissMinUncachedTokens = 1024
 	cacheMissIdleGapMs         = int64(5 * time.Minute / time.Millisecond)
 )
@@ -34,6 +34,9 @@ type cacheMissTracker map[string]cacheMissPredecessor
 
 func (t cacheMissTracker) observe(record apilog.APIAttemptRecord, row *APICallRow, threshold int, matched bool) {
 	model := cmp.Or(record.RequestModel, record.Request.Model)
+	if model == "*" || strings.EqualFold(record.Request.Method, "GET") {
+		return
+	}
 	prev, hasPrev := t[record.ProviderInstance]
 	t[record.ProviderInstance] = cacheMissPredecessor{timestamp: record.Timestamp, model: model, body: record.Request.Body}
 	if !matched || row.UncachedInput == nil || *row.UncachedInput < cacheMissMinUncachedTokens || (row.CacheRead != nil && *row.CacheRead > 0 && *row.UncachedInput < threshold) {
@@ -56,12 +59,11 @@ func (t cacheMissTracker) observe(record apilog.APIAttemptRecord, row *APICallRo
 		return
 	}
 	if prevHash, prevOK := extractStaticPrefixHash(prev.body); prevOK {
-		if curHash, curOK := extractStaticPrefixHash(record.Request.Body); curOK {
-			if curHash != prevHash {
-				row.CacheMissCause = CacheMissPrefixChanged
-			} else if row.GapMs != nil && *row.GapMs >= cacheMissIdleGapMs {
-				row.CacheMissCause = CacheMissIdleGap
-			}
+		curHash, curOK := extractStaticPrefixHash(record.Request.Body)
+		if curOK && curHash != prevHash {
+			row.CacheMissCause = CacheMissPrefixChanged
+		} else if curOK && row.GapMs != nil && *row.GapMs >= cacheMissIdleGapMs {
+			row.CacheMissCause = CacheMissIdleGap
 		}
 	}
 }
@@ -74,29 +76,18 @@ func extractStaticPrefixHash(encoded apilog.EncodedBody) ([32]byte, bool) {
 	if raw = bytes.TrimSpace(raw); err != nil || len(raw) == 0 || raw[0] != '{' {
 		return [32]byte{}, false
 	}
-	var env struct {
-		System            json.RawMessage `json:"system"`
-		Instructions      json.RawMessage `json:"instructions"`
-		SystemInstruction json.RawMessage `json:"system_instruction"`
-		Tools             json.RawMessage `json:"tools"`
-		Messages          json.RawMessage `json:"messages"`
-		Input             json.RawMessage `json:"input"`
-	}
+	var env map[string]json.RawMessage
 	if err := json.Unmarshal(raw, &env); err != nil {
 		return [32]byte{}, false
 	}
 	h := sha256.New()
 	var buf bytes.Buffer
-	writeCompactHash(h, &buf, "system", env.System)
-	writeCompactHash(h, &buf, "instructions", env.Instructions)
-	writeCompactHash(h, &buf, "system_instruction", env.SystemInstruction)
-	writeCompactHash(h, &buf, "tools", env.Tools)
-	for _, prefix := range [2]struct {
-		tag string
-		raw json.RawMessage
-	}{{"msg", env.Messages}, {"input", env.Input}} {
+	for _, key := range [4]string{"system", "instructions", "system_instruction", "tools"} {
+		writeCompactHash(h, &buf, key, env[key])
+	}
+	for _, key := range [2]string{"messages", "input"} {
 		var items []json.RawMessage
-		_ = json.Unmarshal(prefix.raw, &items)
+		_ = json.Unmarshal(env[key], &items)
 		for _, item := range items {
 			var meta struct {
 				Type string `json:"type"`
@@ -105,7 +96,7 @@ func extractStaticPrefixHash(encoded apilog.EncodedBody) ([32]byte, bool) {
 			if err := json.Unmarshal(item, &meta); err != nil || (meta.Role != "system" && meta.Role != "developer" && meta.Type != "additional_tools") {
 				break
 			}
-			writeCompactHash(h, &buf, prefix.tag, item)
+			writeCompactHash(h, &buf, key, item)
 		}
 	}
 	return [32]byte(h.Sum(nil)), true

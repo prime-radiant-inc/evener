@@ -2080,4 +2080,34 @@ func TestAPILogCacheMissCauseClassification(t *testing.T) {
 			t.Errorf("call[1] JSON = %v, want cache_miss_cause=%q gap_ms=60000", doc.Calls[1], CacheMissPrefixChanged)
 		}
 	})
+
+	t.Run("startup_model_listing_does_not_become_predecessor", func(t *testing.T) {
+		t.Parallel()
+		base := t.TempDir()
+		bucket := stateHomeBucket(base, hash1)
+		listing := doctorAttempt("ag_list", 1, apilog.AttemptSuccess, 40, 0, 0, 0, 0, 0)
+		listing.Timestamp = t0
+		listing.ProviderInstance = "openai-primary"
+		listing.RequestModel = "*"
+		listing.Request.Model = "*"
+		listing.Request.Method = "GET"
+		listing.Request.EndpointFamily = "openai_models"
+		listing.Response.Usage = apilog.Usage{}
+		firstCompletion := cacheSpikeAttempt("openai-primary", "gpt-5.2", t0.Add(2*time.Second), 2000, 0, apilog.EncodeBody([]byte(`{"instructions":"sys"}`)))
+		writeRichSession(t, bucket, sidA, nil, []apilog.APILogRecord{listing, doctorSettlement(listing, 1), firstCompletion, doctorSettlement(firstCompletion, 1)}, schema.SessionMeta{})
+
+		res, err := APILog(context.Background(), base, sidA, APILogOpts{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(res.Calls) != 2 || res.Totals.Calls != 2 {
+			t.Fatalf("calls/totals = %d/%d, want 2/2", len(res.Calls), res.Totals.Calls)
+		}
+		if res.Calls[0].CacheMissCause != "" || res.Calls[0].GapMs != nil {
+			t.Errorf("model listing row = (%q, %v), want empty/nil", res.Calls[0].CacheMissCause, res.Calls[0].GapMs)
+		}
+		if res.Calls[1].CacheMissCause != CacheMissFirstRequest || res.Calls[1].GapMs != nil {
+			t.Errorf("first completion after listing = (%q, %v), want (%q, nil)", res.Calls[1].CacheMissCause, res.Calls[1].GapMs, CacheMissFirstRequest)
+		}
+	})
 }
