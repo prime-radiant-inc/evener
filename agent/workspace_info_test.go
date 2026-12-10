@@ -5,6 +5,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"syscall"
 	"testing"
@@ -147,7 +148,8 @@ func TestScanWorkspace_TreeOrderEmission(t *testing.T) {
 // Not parallel: wraps package-level workspaceReadDir seam to verify depth-1 is not visited on depth-0 overflow.
 func TestScanWorkspace_TopLevelOverflow(t *testing.T) {
 	dir := t.TempDir()
-	for i := range maxEntries + 15 {
+	const extra = 17
+	for i := range maxEntries + extra {
 		touchFile(t, filepath.Join(dir, fmt.Sprintf("d%03d", i), "child.txt"), "x")
 	}
 
@@ -179,6 +181,11 @@ func TestScanWorkspace_TopLevelOverflow(t *testing.T) {
 	}
 	if !strings.Contains(ws.Tree, "truncated") {
 		t.Errorf("missing truncation marker:\n%s", ws.Tree)
+	}
+	lines := strings.Split(ws.Tree, "\n")
+	footer := lines[len(lines)-1]
+	if !strings.Contains(footer, strconv.Itoa(extra)) {
+		t.Errorf("truncation footer missing confirmed top-level omission count %d: %q", extra, footer)
 	}
 }
 

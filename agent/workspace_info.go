@@ -61,7 +61,8 @@ type treeEntry struct {
 	IsDir        bool
 	Size         int64
 	Depth        int
-	OmittedBelow int
+	omittedBelow int
+	omittedRoot  int
 }
 
 type treeNode struct {
@@ -105,7 +106,7 @@ func walkTree(root string, entryLimit int) ([]treeEntry, bool) {
 				if len(eligible) > 0 {
 					truncated = true
 					if depth > 0 && p.top != nil {
-						p.top.entry.OmittedBelow += len(eligible)
+						p.top.entry.omittedBelow += len(eligible)
 					}
 				}
 				continue
@@ -156,8 +157,10 @@ func walkTree(root string, entryLimit int) ([]treeEntry, bool) {
 		for pi, p := range parents {
 			if rem := len(candidates[pi]) - nextIdx[pi]; rem > 0 {
 				truncated = true
-				if depth > 0 && p.top != nil {
-					p.top.entry.OmittedBelow += rem
+				if depth == 0 && len(p.children) > 0 {
+					p.children[0].entry.omittedRoot += rem
+				} else if depth > 0 && p.top != nil {
+					p.top.entry.omittedBelow += rem
 				}
 			}
 		}
@@ -225,8 +228,8 @@ func formatTree(root string, entries []treeEntry, truncated bool, entryLimit int
 		confirmedOmitted := 0
 		var partial []string
 		for _, e := range entries {
-			if e.Depth == 0 && e.IsDir && e.OmittedBelow > 0 {
-				confirmedOmitted += e.OmittedBelow
+			confirmedOmitted += e.omittedRoot + e.omittedBelow
+			if e.Depth == 0 && e.IsDir && e.omittedBelow > 0 {
 				partial = append(partial, e.RelPath+"/")
 			}
 		}
