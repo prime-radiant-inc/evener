@@ -742,6 +742,19 @@ export class MutationOutboxSQLite<A extends MutationAttachmentRef = MutationAtta
 		return rows.map((row) => row.target_ref).sort();
 	}
 
+	// The discovery union above keeps a canceled row's ref nameable for Retry,
+	// but such a row can never move on its own, so it answers no waiting work.
+	// Optimistic copies keep their refs discoverable and count as work, the
+	// same answer the web adapter gives.
+	async scanTargetRefs(): Promise<{ targetRefs: string[]; hasWaitingWork: boolean }> {
+		const targetRefs = await this.listTargetRefs();
+		const waiting = this.db.getFirstSync<{ present: number }>(
+			`SELECT 1 AS present FROM ${TABLES.outbox} WHERE state NOT IN ('canceled', 'superseded')
+			 UNION SELECT 1 FROM ${TABLES.optimistic} LIMIT 1`,
+		);
+		return { targetRefs, hasWaitingWork: waiting !== null };
+	}
+
 	async listOutbox(targetRef?: string): Promise<MutationOutboxRecord<A>[]> {
 		return this.list<MutationOutboxRecord<A>>(TABLES.outbox, targetRef);
 	}
