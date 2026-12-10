@@ -4307,11 +4307,18 @@ async function readThreadHydration(
     // read to succeed, never auto-retrying in a loop. Applied only against
     // this hydration's own base model (superseded generations are ignored by
     // applyHistoryReadFailure itself).
-    // The terminal diagnostic needs a model to carry it. When the fast read
-    // beat the preview, the cache is the only base available; waiting for it
-    // here costs a disk lookup only on a path that already failed.
+    // A cold read has no wire baseline. Its terminal diagnostic belongs on the
+    // preview this reader can actually see, including a late cache hit.
     if (isTranscriptHistoryFailedError(err) && pending.baseModel === undefined && cachedOpen !== undefined) {
       await cachedOpen.catch(() => undefined);
+      const state = threadsStore.getState();
+      if (
+        hydrationAttemptOwnsRef(ref, pending, tracked) &&
+        !state.deletedRefs.has(ref) &&
+        !outlineWritesSuppressed(ref)
+      ) {
+        pending.baseModel ??= (tracked ? state.threads : state.watchedThreads).get(ref);
+      }
     }
     if (isTranscriptHistoryFailedError(err) && pending.baseModel) {
       const ownsAttempt = hydrationAttemptOwnsRef(ref, pending, tracked);

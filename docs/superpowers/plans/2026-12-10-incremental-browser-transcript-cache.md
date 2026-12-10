@@ -6,7 +6,7 @@
 
 ## Global constraints
 
-TDD against real cache and store behavior. Keep existing scope/authority/fence and partial-window rules. No native storage redesign, new dependency, migrations, deployment, unrelated edits or changes to drafts/outbox. Size the combined design against 400 added or substantially rewritten production lines; tests/docs excluded. Report out-of-scope defects. Run the four existing cache suites and web gates, and verify real browser behavior separately from Safari CPU measurements.
+TDD against real cache and store behavior. Keep existing scope/authority/fence and partial-window rules. No native storage redesign, new dependency, migrations, deployment, unrelated edits or changes to drafts/outbox. The 475-line production ceiling includes changed-row deltas, retention of verified older pages, and terminal-error recovery; tests/docs are excluded. Report out-of-scope defects. Run the four existing cache suites and web gates, and verify real browser behavior separately from Safari CPU measurements.
 
 ### Task 1: Open without waiting for disk
 

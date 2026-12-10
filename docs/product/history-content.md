@@ -454,9 +454,12 @@ An online session open starts the hub read without waiting for disk. A cached
 page that arrives first can paint after a second fence check. A late page
 cannot displace newer history or cross a Clear or deletion. Only a window
 the client already holds can be a baseline for the hub request. An empty
-`deltaOnly` response confirms the held snapshot in place,
-a non-empty delta merges from the committed outline, and a replaced or first
-history writes a fresh outline. A delta whose predecessor rows are missing
+`deltaOnly` response confirms the held snapshot in place; a non-empty delta
+writes only the rows the hub names. A bounded recent window keeps verified
+older pages on disk when it confirms the same history. An explicit replacement
+or a different history starts a fresh outline. A terminal history error over a
+readable preview leaves the conversation on screen and ends its automatic retry.
+A delta whose predecessor rows are missing
 pauses the session and requests a repair read instead of writing a gap. The
 reader's older-page midpoint prefetches the next outline chunk into the cache,
 so that page can paint locally when the reader asks for it.

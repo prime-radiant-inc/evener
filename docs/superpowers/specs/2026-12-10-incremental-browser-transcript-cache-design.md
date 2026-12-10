@@ -16,6 +16,8 @@ Use a 512 MiB soft disk target per origin. An infrequent idle check after growth
 
 Start the hub request without waiting for disk or unrelated writes. A local preview can win first paint. A late cache result cannot displace newer history, cross a deletion, or claim coverage the client does not hold. Offline, show the available pages without implying a partial window is complete.
 
+Keep previously loaded older pages on disk when a bounded hub response confirms the same history. An explicit replacement or a different history discards them. A terminal history error leaves the readable preview in place and ends the retry; a later reconnect can refresh it.
+
 ```mermaid
 flowchart LR
   Stream[Unfinished reply] --> RAM[Memory]
