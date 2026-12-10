@@ -11,6 +11,7 @@ import (
 
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/identifier"
+	"primeradiant.com/evener/internal/apptranscript"
 )
 
 // SessionTreeStamp summarizes the on-disk state the past index's rebuild reads,
@@ -36,7 +37,8 @@ import (
 // The digest covers, per project directory the glob matches:
 //
 //   - the project path itself, so a project appearing or disappearing counts;
-//   - every *.meta.json entry's name, size and modification time.
+//   - every *.meta.json entry's name, mode, size, modification time, inode
+//     identity and inode change time.
 //
 // That is the rebuild's entire input. The transcripts, api and job logs, boot
 // generations and meta locks beside the metas all move on ordinary turns
@@ -44,11 +46,12 @@ import (
 // digest rather than sharpen it.
 //
 // Every writer of a covered file moves at least one folded fact: a covered
-// entry's name, its size or its modification time. A meta write is a temp file
-// renamed into place (schema.writeSessionMetaLocked), which installs a fresh
-// inode with a new modification time. A transcript-index rebuild writes only
-// inside its own .index-<projection> directory, so it correctly does not move
-// the digest.
+// entry's name, mode, size, modification time, inode identity or change time.
+// A meta write is a temp file renamed into place
+// (schema.writeSessionMetaLocked), which installs a fresh inode; an in-place
+// rewrite moves the change time even when it holds size and modification time.
+// A transcript-index rebuild writes only inside its own .index-<projection>
+// directory, so it correctly does not move the digest.
 //
 // An entry that cannot be stat'd is folded in by name with a fixed marker, so a
 // file appearing or disappearing still moves the digest and a transient stat
@@ -119,6 +122,11 @@ func foldSessionDirStamp(h hash.Hash64, sessionsDir string) {
 		binary.LittleEndian.PutUint64(b[0:8], uint64(info.Size()))
 		binary.LittleEndian.PutUint64(b[8:16], uint64(info.ModTime().UnixNano()))
 		_, _ = h.Write(b[:])
+		var mode [8]byte
+		binary.LittleEndian.PutUint64(mode[:], uint64(info.Mode()))
+		_, _ = h.Write(mode[:])
+		foldStampString(h, apptranscript.FileIdentity(info))
+		foldStampString(h, apptranscript.FileChangeIdentity(info))
 	}
 }
 
