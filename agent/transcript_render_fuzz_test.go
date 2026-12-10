@@ -160,7 +160,7 @@ func trender_isOmittedKind(line string) bool {
 // source side (redactPrivate) - the private turn keys and every spelling of
 // original_ordinal dropped. The rendered side keeps original_ordinal, so a
 // render that leaks it cannot match. The key loop mirrors production's
-// dropOriginalOrdinalSpellings rather than calling it, which keeps the oracle an
+// case-insensitive redaction rather than calling it, which keeps the oracle an
 // independent definition.
 //
 // The shallow map round-trip matches the renderer's own, so object key order and

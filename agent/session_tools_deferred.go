@@ -387,9 +387,9 @@ func schemaKeyName(key string) string {
 }
 
 func latestSchemaKeyForName(keys []string, canonical string) (string, bool) {
-	for i := len(keys) - 1; i >= 0; i-- {
-		if schemaKeyName(keys[i]) == canonical {
-			return keys[i], true
+	for _, key := range slices.Backward(keys) {
+		if schemaKeyName(key) == canonical {
+			return key, true
 		}
 	}
 	return "", false
@@ -406,14 +406,14 @@ func schemaKeysForPart(keys []string) *[]string {
 // disclosure of canonical in retained model context or the pending steering
 // queue is exactly key. Caller holds s.mu.
 func (s *Session) schemaKeyVisibleOrPendingLocked(canonical, key string) bool {
-	for i := len(s.steeringQueue) - 1; i >= 0; i-- {
+	for i := range slices.Backward(s.steeringQueue) {
 		if queued, ok := latestSchemaKeyForName(s.steeringQueue[i].SchemaDisclosureKeys, canonical); ok {
 			return queued == key
 		}
 	}
-	for i := len(s.history) - 1; i >= 0; i-- {
+	for i := range slices.Backward(s.history) {
 		parts := s.history[i].Message.Content
-		for j := len(parts) - 1; j >= 0; j-- {
+		for j := range slices.Backward(parts) {
 			if keys := parts[j].SchemaDisclosureKeys; keys != nil {
 				if visible, ok := latestSchemaKeyForName(*keys, canonical); ok {
 					return visible == key
@@ -427,7 +427,7 @@ func (s *Session) schemaKeyVisibleOrPendingLocked(canonical, key string) bool {
 // missingDeferredSchemaLocked returns the exact rendered item and key if the
 // current deferred definition needs delivery. Caller holds s.mu.
 func (s *Session) missingDeferredSchemaLocked(canonical string) (string, string) {
-	def, ok := s.cachedDeferredFullDefs[canonical]
+	def, ok := s.deferredToolDefinitionLocked(canonical)
 	if !ok {
 		return "", ""
 	}
@@ -520,7 +520,7 @@ func (s *Session) schemaKeysInRenderedTextLocked(output string) []string {
 			continue
 		}
 		canonical := canonicalToolName(def.Name, nameMap)
-		if _, ok := s.cachedDeferredFullDefs[canonical]; !ok {
+		if _, ok := s.deferredToolDefinitionLocked(canonical); !ok {
 			continue
 		}
 		keys = append(keys, schemaKeyForItem(canonical, raw))

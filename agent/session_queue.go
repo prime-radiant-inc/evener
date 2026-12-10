@@ -234,8 +234,7 @@ func (s *Session) Steer(msg string) error {
 // (events.SteeringKind*). Prefer it over Steer at every daemon injection site:
 // the kind is what a reader's label is built from, and only the site knows it.
 func (s *Session) steerKind(msg, kind string) error {
-	_, err := s.trySteerEnqueue(msg, nil, nil, "", kind)
-	return err
+	return s.steerKindWithSchemaKeys(msg, kind, nil)
 }
 
 // steerKindWithSchemaKeys queues daemon steering that carries complete
@@ -243,11 +242,7 @@ func (s *Session) steerKind(msg, kind string) error {
 // puts them on the steering turn; an entry that is never accepted, or is
 // abandoned before delivery, contributes no keys.
 func (s *Session) steerKindWithSchemaKeys(msg, kind string, keys []string) error {
-	entry := steeringMessage{Text: msg, Kind: kind}
-	if len(keys) > 0 {
-		entry.SchemaDisclosureKeys = append([]string(nil), keys...)
-	}
-	_, err := s.trySteerMessage(entry)
+	_, err := s.trySteerMessage(steeringMessage{Text: msg, Kind: kind, SchemaDisclosureKeys: slices.Clone(keys)})
 	return err
 }
 

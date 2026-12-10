@@ -1159,7 +1159,7 @@ func publicTranscriptLine(line []byte, seq int, turn schema.Turn) ([]byte, bool,
 	delete(rawTurn, "attention_resolution")
 	delete(rawTurn, "delegate_delivery_commits")
 	stripPublicSchemaKeys(rawTurn, turn.Message.Content)
-	dropOriginalOrdinalSpellings(rawTurn)
+	dropJSONFieldSpellings(rawTurn, "original_ordinal")
 	encodedTurn, err := json.Marshal(rawTurn)
 	if err != nil {
 		return nil, false, fmt.Errorf("encode public transcript turn: %w", err)
@@ -1193,14 +1193,7 @@ func stripPublicSchemaKeys(rawTurn map[string]json.RawMessage, parts []llm.Conte
 		if json.Unmarshal(content[i], &part) != nil {
 			return
 		}
-		changed := false
-		for key := range part {
-			if strings.EqualFold(key, "schema_disclosure_keys") {
-				delete(part, key)
-				changed = true
-			}
-		}
-		if changed {
+		if dropJSONFieldSpellings(part, "schema_disclosure_keys") {
 			content[i], _ = json.Marshal(part)
 		}
 	}
@@ -1208,18 +1201,15 @@ func stripPublicSchemaKeys(rawTurn map[string]json.RawMessage, parts []llm.Conte
 	rawTurn["message"], _ = json.Marshal(message)
 }
 
-// dropOriginalOrdinalSpellings deletes every key naming original_ordinal,
-// however it is cased: encoding/json matches field names case-insensitively, so
-// any spelling left in the map would decode into the field. An absent key and a
-// null both decode to nil, and omitting it keeps an ordinary turn's line
-// unchanged. Only this field is touched: it is the one the projection decided,
-// and no other key contradicts that decision.
-func dropOriginalOrdinalSpellings(m map[string]json.RawMessage) {
+// encoding/json accepts any casing of a field name, so public redaction must too.
+func dropJSONFieldSpellings(m map[string]json.RawMessage, field string) bool {
+	before := len(m)
 	for key := range m {
-		if strings.EqualFold(key, "original_ordinal") {
+		if strings.EqualFold(key, field) {
 			delete(m, key)
 		}
 	}
+	return len(m) != before
 }
 
 // readMarkdownPage builds the markdown envelope for the resolved transcript.
