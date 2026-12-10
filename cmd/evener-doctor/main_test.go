@@ -732,13 +732,13 @@ prompt = "morning check"
 		if f.JobID == "morning" && f.Condition == schedule.ConditionJobSummary {
 			sawSummary = true
 		}
-		if f.JobID == "morning" && f.Condition == schedule.ConditionTargetCWDDiffers &&
-			f.Detail["file"] == "/work/new" && f.Detail["session"] == "/work/old" {
+		if f.JobID == "morning" && f.Condition == schedule.ConditionTargetDrift &&
+			f.Detail["cwd"] == "file=/work/new session=/work/old" {
 			sawCWDDiff = true
 		}
 	}
 	if !sawSummary || !sawCWDDiff {
-		t.Fatalf("expected job_summary and target_cwd_differs; got %+v", findings)
+		t.Fatalf("expected job_summary and target_drift; got %+v", findings)
 	}
 
 	out.Reset()
@@ -746,7 +746,7 @@ prompt = "morning check"
 	if code := run([]string{"schedules", "--hub-config", hubToml}, &out, &errb); code != 0 {
 		t.Fatalf("schedules human exit %d, stderr=%s", code, errb.String())
 	}
-	if !strings.Contains(out.String(), "morning") || !strings.Contains(out.String(), schedule.ConditionTargetCWDDiffers) {
+	if !strings.Contains(out.String(), "morning") || !strings.Contains(out.String(), schedule.ConditionTargetDrift) {
 		t.Errorf("schedules human output missing job id or condition token:\n%s", out.String())
 	}
 }
@@ -809,13 +809,13 @@ prompt = "nightly check"
 		if f.JobID == "nightly" && f.Condition == schedule.ConditionStickySessionGone {
 			t.Fatalf("falsely reported sticky_session_gone when session exists in default state root: %+v", findings)
 		}
-		if f.JobID == "nightly" && f.Condition == schedule.ConditionTargetCWDDiffers &&
-			f.Detail["file"] == "/work/default-new" && f.Detail["session"] == "/work/default-old" {
+		if f.JobID == "nightly" && f.Condition == schedule.ConditionTargetDrift &&
+			f.Detail["cwd"] == "file=/work/default-new session=/work/default-old" {
 			sawCWDDiff = true
 		}
 	}
 	if !sawCWDDiff {
-		t.Fatalf("expected target_cwd_differs from default state root session; got %+v", findings)
+		t.Fatalf("expected target_drift from default state root session; got %+v", findings)
 	}
 }
 
