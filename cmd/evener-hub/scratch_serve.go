@@ -40,7 +40,11 @@ func sessionScratchRoot(ctx context.Context, cfg hubcore.WebConfig, ref string) 
 		if entry, found := cfg.Past.FindIndexed(session); found {
 			meta, err := entry.MetaFor()
 			if err != nil {
-				return ""
+				// A stopped session's metadata file can be unreadable while
+				// its scratch directory is retained. The resident row carries
+				// the recorded scratch base and identity, so it answers the same
+				// directory the unreadable meta would have.
+				return scratchDirFromMeta(entry.Row().Meta())
 			}
 			return scratchDirFromMeta(meta)
 		}

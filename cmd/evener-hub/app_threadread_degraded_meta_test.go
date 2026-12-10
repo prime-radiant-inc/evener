@@ -10,6 +10,7 @@ import (
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/appwire/appwiretest"
+	"primeradiant.com/evener/internal/testfs"
 	"primeradiant.com/evener/llm"
 )
 
@@ -28,7 +29,18 @@ func TestSavedReadServesTurnsWhenTheMetaFileIsUnreadable(t *testing.T) {
 	}
 	meta.VisionModel = "fixture-vision"
 	meta.CumulativeUsage = schema.CumulativeUsage{InputTokens: 7, OutputTokens: 5, TotalTokens: 12}
+	scratchBase := testfs.CanonicalTempDir(t)
+	meta.ScratchTempDir = scratchBase
+	scratchDir := scratchTreePath(scratchBase, entry.Row().ID, entry.Row().ID)
+	if err := os.MkdirAll(scratchDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
 	if err := schema.SaveSessionMeta(entry.StateDir, meta); err != nil {
+		t.Fatal(err)
+	}
+	// Re-index the saved revision so the resident row carries the scratch
+	// identity it recorded, the way a stopped session's scan sees it.
+	if _, err := cfg.Past.Rebuild(); err != nil {
 		t.Fatal(err)
 	}
 	hub, _ := newHubRPCTestServerWithWeb(t, cfg)
@@ -50,6 +62,9 @@ func TestSavedReadServesTurnsWhenTheMetaFileIsUnreadable(t *testing.T) {
 	if healthy.Thread.Evener.Usage == nil {
 		t.Fatal("healthy read dropped the metadata's cumulative usage")
 	}
+	if healthy.Thread.Evener.ScratchDir != scratchDir {
+		t.Fatalf("healthy read ScratchDir = %q, want the retained directory %q", healthy.Thread.Evener.ScratchDir, scratchDir)
+	}
 	metaPath := filepath.Join(entry.StateDir, "sessions", entry.Row().ID+".meta.json")
 	if err := os.WriteFile(metaPath, []byte("{"), 0o644); err != nil {
 		t.Fatal(err)
@@ -63,6 +78,9 @@ func TestSavedReadServesTurnsWhenTheMetaFileIsUnreadable(t *testing.T) {
 	}
 	if degraded.Thread.Evener.ArtifactsDir != healthy.Thread.Evener.ArtifactsDir || degraded.Thread.Evener.ArtifactsDir == "" {
 		t.Fatalf("degraded read ArtifactsDir = %q, want the healthy read's %q", degraded.Thread.Evener.ArtifactsDir, healthy.Thread.Evener.ArtifactsDir)
+	}
+	if degraded.Thread.Evener.ScratchDir != healthy.Thread.Evener.ScratchDir {
+		t.Fatalf("degraded read ScratchDir = %q, want the healthy read's %q", degraded.Thread.Evener.ScratchDir, healthy.Thread.Evener.ScratchDir)
 	}
 	if degraded.Thread.Evener.VisionModel != "" {
 		t.Fatalf("degraded read fabricated metadata-derived VisionModel %q", degraded.Thread.Evener.VisionModel)

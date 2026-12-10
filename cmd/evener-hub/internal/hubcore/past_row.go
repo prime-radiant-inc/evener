@@ -48,6 +48,13 @@ type PastRow struct {
 	WorktreeManaged     bool
 	WorktreeRestoreRoot string
 	ScratchTempDir      string
+	// ScratchTreeRootID and ScratchDirSessionID name the scratch tree and the
+	// session whose directory this one occupies. The doc route resolves a
+	// stopped session's scratch from these facts, so they stay resident beside
+	// the scratch base; a metadata file that cannot be read must not cost a
+	// retained scratch directory its document links.
+	ScratchTreeRootID   string
+	ScratchDirSessionID string
 }
 
 // rowFromMeta projects a session's metadata onto its resident row.
@@ -81,6 +88,8 @@ func rowFromMeta(meta schema.SessionMeta) PastRow {
 		WorktreeManaged:      meta.WorktreeManaged,
 		WorktreeRestoreRoot:  meta.WorktreeRestoreRoot,
 		ScratchTempDir:       meta.ScratchTempDir,
+		ScratchTreeRootID:    meta.ScratchTreeRootID,
+		ScratchDirSessionID:  meta.ScratchDirSessionID,
 	}
 }
 
@@ -117,6 +126,8 @@ func (r PastRow) Meta() schema.SessionMeta {
 		WorktreeManaged:      r.WorktreeManaged,
 		WorktreeRestoreRoot:  r.WorktreeRestoreRoot,
 		ScratchTempDir:       r.ScratchTempDir,
+		ScratchTreeRootID:    r.ScratchTreeRootID,
+		ScratchDirSessionID:  r.ScratchDirSessionID,
 	}
 }
 

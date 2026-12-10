@@ -1731,19 +1731,31 @@ func hubScratchDir(cfg hubcore.WebConfig, ref string) string {
 	return sessionScratchRoot(context.Background(), cfg, ref)
 }
 
-// hubScratchDirForSavedEntry is hubScratchDir for a saved thread whose meta
-// the caller already decoded. When the stable ref still names that session in
-// the same state directory, the decoded meta is the fresh read the resolver
-// would perform — a roster-live session keeps the fresh read only because a
-// resume may have rewritten its recorded scratch base — so it answers
-// directly. A ref that followed a Clear to another session keeps the
-// resolver.
-func hubScratchDirForSavedEntry(cfg hubcore.WebConfig, ref, session, stateDir string, meta schema.SessionMeta) string {
+// hubScratchDirForSavedEntry is hubScratchDir for a saved thread whose scratch
+// answer the caller already resolved from the session's own recorded facts:
+// its meta, or the resident row when the metadata file cannot be read. When
+// the stable ref still names that session in the same state directory, that
+// answer is the fresh read the resolver would perform — a roster-live session
+// keeps the fresh read only because a resume may have rewritten its recorded
+// scratch base — so it answers directly. A ref that followed a Clear to
+// another session keeps the resolver.
+func hubScratchDirForSavedEntry(cfg hubcore.WebConfig, ref, session, stateDir, saved string) string {
 	resolvedStateDir, resolvedSession, ok := docSessionScope(context.Background(), cfg, ref)
 	if ok && resolvedSession == session && resolvedStateDir == stateDir {
-		return scratchDirFromMeta(meta)
+		return saved
 	}
 	return hubScratchDir(cfg, ref)
+}
+
+// stampSavedScratchDir stamps the scratch directory a saved session's document
+// route serves: the caller's resolution from the session's own recorded facts
+// when it names one, else the resolver's answer.
+func stampSavedScratchDir(cfg hubcore.WebConfig, entry hubcore.PastEntry, thread appwire.Thread, saved string) appwire.Thread {
+	thread.Evener.ScratchDir = hubScratchDirForSavedEntry(cfg, thread.Evener.Ref, entry.Row().ID, entry.StateDir, saved)
+	if thread.Evener.ScratchDir == "" {
+		thread.Evener.ScratchDir = saved
+	}
+	return thread
 }
 
 // hubPagesBefore is the hub's answer to ThreadCapabilities.PageBefore: whether
@@ -2121,6 +2133,11 @@ func pastEntryThreadForDegradedRead(ctx context.Context, cfg hubcore.WebConfig, 
 	}
 	thread.Evener.Tasks = persistedTaskAggregate(entry.StateDir, entry.Row().ID)
 	thread = stampSavedArtifactsDir(cfg, entry, thread)
+	// The scratch identity is resident (ScratchTempDir, tree, owner), so the
+	// degraded read answers the same directory the unreadable metadata would
+	// have. A ref that followed a Clear keeps the resolver, as on a healthy
+	// read.
+	thread = stampSavedScratchDir(cfg, entry, thread, scratchDirFromMeta(entry.Row().Meta()))
 	return annotateThreadProject(thread), nil
 }
 
@@ -2227,15 +2244,9 @@ func pastEntryThreadSummary(ctx context.Context, cfg hubcore.WebConfig, entry hu
 	// the daemon: a saved read whose daemon is unavailable or on an older build
 	// still names the root the document routes serve from, so its links work.
 	thread = stampSavedArtifactsDir(cfg, entry, thread)
-	// The scratch directory is the same kind of place, and the saved entry's
-	// own meta already carries what resolves it. A ref that still names this
-	// session answers from that same decode — the fresh read a resume needs;
-	// a ref that followed a Clear to another session keeps the resolver, so the
-	// announcement follows the doc route to the replacement's root.
-	thread.Evener.ScratchDir = hubScratchDirForSavedEntry(cfg, thread.Evener.Ref, row.ID, entry.StateDir, meta)
-	if thread.Evener.ScratchDir == "" {
-		thread.Evener.ScratchDir = scratchDirFromMeta(meta)
-	}
+	// The scratch directory is the same kind of place, and its recorded facts —
+	// from the metadata on a healthy read — resolve it without a second decode.
+	thread = stampSavedScratchDir(cfg, entry, thread, scratchDirFromMeta(meta))
 	thread.Evener.VisionModel = meta.VisionModel
 	thread.Evener.Access = appwire.SessionAccess(meta.Config.Sandbox, meta.Config.SandboxNet)
 	return thread, nil

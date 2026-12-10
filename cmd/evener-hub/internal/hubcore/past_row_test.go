@@ -123,6 +123,7 @@ func TestSlimRowsDoNotRetainDetailFields(t *testing.T) {
 		"Manager", "MCPToolsEnabled", "LastMessage", "LastTurnEndedAt", "TurnCount",
 		"AcceptedInputTurns", "ObservedBy", "WorkingDir", "GitBranch",
 		"WorktreePath", "WorktreeManaged", "WorktreeRestoreRoot", "ScratchTempDir",
+		"ScratchTreeRootID", "ScratchDirSessionID",
 	}
 	want := make(map[string]bool, len(resident))
 	for _, name := range resident {
@@ -416,5 +417,26 @@ func TestFTSPublishBaselineSharesTheInstalledSlice(t *testing.T) {
 	}
 	if &published[0] != &installed[0] {
 		t.Fatalf("baseline is a second copy of the rows, not the installed slice")
+	}
+}
+
+// The scratch doc route serves a stopped session whose metadata file cannot be
+// read from the resident row's scratch identity: the tree and owner it records
+// decide which directory the session may be served, so they live beside the
+// recorded scratch base.
+func TestRowRetainsScratchIdentity(t *testing.T) {
+	meta := schema.SessionMeta{
+		ID:                  hubtest.SessionID(t),
+		IsSubagent:          true,
+		ScratchTempDir:      "/tmp/scratch-base",
+		ScratchTreeRootID:   hubtest.SessionID(t),
+		ScratchDirSessionID: hubtest.SessionID(t),
+	}
+	row := rowFromMeta(meta)
+	rendered := row.Meta()
+	if rendered.ScratchTreeRootID != meta.ScratchTreeRootID || rendered.ScratchDirSessionID != meta.ScratchDirSessionID {
+		t.Fatalf("resident row renders scratch identity (%q, %q), want (%q, %q)",
+			rendered.ScratchTreeRootID, rendered.ScratchDirSessionID,
+			meta.ScratchTreeRootID, meta.ScratchDirSessionID)
 	}
 }
