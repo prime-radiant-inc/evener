@@ -681,6 +681,7 @@ type Request struct {
 
 	HistoryMode                    HistoryMode           `json:"-"`
 	UncachedTailMessages           int                   `json:"-"`
+	DisablePromptCache             bool                  `json:"-"`
 	Continuation                   *ContinuationMetadata `json:"-"`
 	InputTokensEstimate            int                   `json:"-"`
 	FullHistoryInputTokensEstimate int                   `json:"-"`

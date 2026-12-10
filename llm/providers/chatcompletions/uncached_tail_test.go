@@ -113,3 +113,38 @@ func TestBuildBody_AnthropicCacheControlWithToolImageBeforeUncachedTail(t *testi
 		t.Fatalf("msgs[3] durable tool c1 not marked: %#v", msgs[3])
 	}
 }
+
+func TestBuildBody_DisablePromptCacheOmitsAnthropicCacheControl(t *testing.T) {
+	t.Parallel()
+	ccMode := "anthropic"
+	ttl := "5m"
+	res := resolved(func(c *registry.Caps) {
+		c.CacheControl = &ccMode
+		c.CacheTTL = &ttl
+	})
+	req := llm.Request{
+		Model:              "anthropic/claude-opus-5",
+		Messages:           []llm.Message{llm.System("sys"), llm.User("summarize this")},
+		DisablePromptCache: true,
+	}
+
+	body := build(t, req, res)
+	if _, hasTop := body["cache_control"]; hasTop {
+		t.Fatalf("top-level cache_control must be omitted when DisablePromptCache is true: %#v", body["cache_control"])
+	}
+	msgs, ok := body["messages"].([]map[string]any)
+	if !ok {
+		t.Fatalf("messages = %#v, want []map[string]any", body["messages"])
+	}
+	for i, msg := range msgs {
+		parts, ok := msg["content"].([]map[string]any)
+		if !ok {
+			continue
+		}
+		for _, part := range parts {
+			if _, hasCC := part["cache_control"]; hasCC {
+				t.Fatalf("messages[%d] part unexpectedly carries cache_control: %#v", i, part)
+			}
+		}
+	}
+}
