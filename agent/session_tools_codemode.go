@@ -49,6 +49,7 @@ const (
 type codeAgentHost interface {
 	Run(ctx context.Context, outerTurnCtx context.Context, outerCallID, cellID string, req codemode.BridgeAgentRunRequest) (codemode.BridgeAgentResult, error)
 	Spawn(ctx context.Context, outerTurnCtx context.Context, outerCallID, cellID string, req codemode.BridgeAgentRunRequest) (codemode.BridgeAgentSpawnResult, error)
+	Send(ctx context.Context, outerTurnCtx context.Context, outerCallID, cellID string, req codemode.BridgeAgentSendRequest) (codemode.BridgeAgentResult, error)
 	Wait(ctx context.Context, id string) (codemode.BridgeAgentResult, error)
 	Stop(ctx context.Context, id string) (any, error)
 	TeardownCell(ctx context.Context, cellID string) []string
@@ -148,9 +149,9 @@ func (s *Session) canRunCode() bool {
 }
 
 const (
-	runCodeHybridDescription = `Run ES2020 async JS in a persistent QuickJS workspace (no TS/network; confined fs/fs.promises/path/Buffer/process globals/require/import; top-level await/return; structured-cloneable const/let/var survive restore/compaction; tools.*, artifacts.*, llm.query/llm.map, agents.run, agents.spawn, phase, log, globalThis.image, globalThis.chunks, lines, grepLines, store/load, checkpoint, pipeline, scheduleDAG, parallel). Tools: await tools.shell({command,intent}) -> .output/.stdout; artifacts.last(tool?)/artifacts.list() or artifact:/job:/call:/"last". MCP tools (tools.<server>__<tool>) live here: tools.search(q) or tools.list().`
+	runCodeHybridDescription = `Run ES2020 async JS in a persistent QuickJS workspace (no TS/network; confined fs/fs.promises/path/Buffer/process globals/require/import; top-level await/return; structured-cloneable const/let/var survive restore/compaction; tools.*, artifacts.*, llm.query/llm.map, agents.run, agents.spawn, agents.send, phase, log, globalThis.image, globalThis.chunks, lines, grepLines, store/load, checkpoint, pipeline, scheduleDAG, parallel). Tools: await tools.shell({command,intent}) -> .output/.stdout; artifacts.last(tool?)/artifacts.list() or artifact:/job:/call:/"last". MCP tools (tools.<server>__<tool>) live here: tools.search(q) or tools.list().`
 
-	runCodeOnlyDescription = `Run plain ES2020 async JS in a persistent QuickJS workspace (no TS or network; confined Node built-ins: fs.readFileSync/writeFileSync/appendFileSync/readdirSync/statSync/lstatSync/existsSync/mkdirSync/rmSync/unlinkSync/renameSync/realpathSync + fs.promises, path, Buffer, process, and require()/import() for 'fs'/'node:fs'/'fs/promises'/'path'/'buffer'/'process'; top-level await/return; structured-cloneable const/let/var values survive checkpoint restore & compaction, while functions/closures live only in the warm worker; never bind reserved globals: tools, artifacts, llm, agents, workspace, phase, communicate, console, store, load, exit; agents.run(opts)/agents.spawn(opts) launch inline delegates within the cell).
+	runCodeOnlyDescription = `Run plain ES2020 async JS in a persistent QuickJS workspace (no TS or network; confined Node built-ins: fs.readFileSync/writeFileSync/appendFileSync/readdirSync/statSync/lstatSync/existsSync/mkdirSync/rmSync/unlinkSync/renameSync/realpathSync + fs.promises, path, Buffer, process, and require()/import() for 'fs'/'node:fs'/'fs/promises'/'path'/'buffer'/'process'; top-level await/return; structured-cloneable const/let/var values survive checkpoint restore & compaction, while functions/closures live only in the warm worker; never bind reserved globals: tools, artifacts, llm, agents, workspace, phase, communicate, console, store, load, exit; agents.run(opts)/agents.spawn(opts)/agents.send(id, msg) launch or resume inline delegates within the cell).
 APIs (pass intent on nested calls; call phase(name) at stage boundaries):
 - const r = await tools.shell({command,cwd?,mode?,timeout_ms?,intent}) -> {output,exit_code,truncated,job_id?,transcript_ref?,artifactRef?} with r.stdout aliasing r.output directly (buffered envs also populate stderr); when job-backed, pass r.transcript_ref ("job:<id>") to await artifacts.search(r.transcript_ref, pat) / artifacts.read(r.transcript_ref) or tools.read_transcript({transcript_ref})
 - tools.read_file({file_path,offset?,limit?,intent}) -> returns {content,raw,truncated,artifactRef?} (result.raw strips line numbers)
@@ -273,7 +274,7 @@ func (s *Session) execRunCode(outerTurnCtx context.Context, args map[string]any)
 		tornDownAgents = s.codeAgents.TeardownCell(outerTurnCtx, cellID)
 	}
 	if len(tornDownAgents) > 0 {
-		notice := fmt.Sprintf("[torn_down_agents] stopped unawaited agents.spawn handle(s) on cell exit: %s (await handle.wait() inside the same cell or use agents.run())", strings.Join(tornDownAgents, ", "))
+		notice := fmt.Sprintf("[torn_down_agents] stopped unawaited agents.spawn handle(s) on cell exit: %s (await handle.wait() inside the same cell or use agents.run(); resume settled delegates via agents.send(id, msg))", strings.Join(tornDownAgents, ", "))
 		for _, out := range []*string{&cellRes.Output, &cellRes.FullOutput} {
 			if *out != "" && !strings.HasSuffix(*out, "\n") {
 				*out += "\n"
@@ -1453,6 +1454,14 @@ func (h *sessionCodeBridgeHost) AgentSpawn(ctx context.Context, req codemode.Bri
 		return codemode.BridgeAgentSpawnResult{}, err
 	}
 	return host.Spawn(ctx, h.outerTurnCtx, h.outerCallID, h.cellID, req)
+}
+
+func (h *sessionCodeBridgeHost) AgentSend(ctx context.Context, req codemode.BridgeAgentSendRequest) (codemode.BridgeAgentResult, error) {
+	host, err := h.agentsHost()
+	if err != nil {
+		return codemode.BridgeAgentResult{}, err
+	}
+	return host.Send(ctx, h.outerTurnCtx, h.outerCallID, h.cellID, req)
 }
 
 func (h *sessionCodeBridgeHost) AgentWait(ctx context.Context, id string) (codemode.BridgeAgentResult, error) {

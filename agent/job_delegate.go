@@ -113,6 +113,7 @@ type sendMessageResult struct {
 	StructuredResult         any
 	StructuredResultValid    bool
 	StructuredResultValidSet bool
+	StructuredResultSource   delegatestore.StructuredResultSource
 	StructuredResultReason   string
 	Worktree                 *delegateWorktreeReport
 	Warnings                 []string

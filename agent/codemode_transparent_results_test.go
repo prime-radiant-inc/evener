@@ -978,6 +978,7 @@ func TestRunCodeDescriptionsExposeShippedAPIsOnly(t *testing.T) {
 			"llm.map",
 			"agents.run",
 			"agents.spawn",
+			"agents.send",
 		} {
 			if !strings.Contains(tc.desc, wantToken) {
 				t.Errorf("%s run_code description missing shipped API token %q:\n%s", tc.name, wantToken, tc.desc)
