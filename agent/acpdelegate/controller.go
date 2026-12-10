@@ -13,6 +13,7 @@ import (
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/internal/delegatestore"
 	"primeradiant.com/evener/agent/schema"
+	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/identifier"
 )
 
@@ -966,6 +967,29 @@ func (c *Controller) transitionDataLocked(delegateID string, child *childRecord)
 		}
 	}
 	return data
+}
+
+// SummaryCounts reports live delegate counts directly from the controller's
+// folded state so activity/read never serves stale retained-journal counts
+// after a running child settles.
+func (c *Controller) SummaryCounts() appwire.SessionActivityCounts {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	counts := appwire.SessionActivityCounts{Known: true}
+	for _, row := range c.state {
+		if row == nil {
+			continue
+		}
+		counts.Total++
+		if !appwire.DelegateRunTerminal(row.LatestOutcome != nil, row.CurrentRunOpen) {
+			counts.Active++
+		} else if appwire.DelegateOutcomeRollup(row.LatestOutcome.Status) == "failure" {
+			counts.Failed++
+		} else {
+			counts.Completed++
+		}
+	}
+	return counts
 }
 
 // indexEvent folds one committed event into the index, for load and append alike.

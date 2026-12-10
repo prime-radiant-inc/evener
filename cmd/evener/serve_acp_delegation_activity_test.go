@@ -5,6 +5,7 @@ package main
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"slices"
 	"testing"
 	"time"
@@ -261,5 +262,58 @@ func TestServeACPDelegationRootStreamsChildHistory(t *testing.T) {
 	}
 	if updated.ThreadID != delegationChildSessionID(t, receipt) {
 		t.Fatalf("child history update thread = %q, want the child session", updated.ThreadID)
+	}
+}
+
+// TestServeACPDelegationActivitySummaryReflectsSettlement pins that a live ACP
+// root's evener/thread/activity/read updates its delegate counts after a child
+// transitions from running to settled even when the retained activity index
+// was warmed while the child was running.
+func TestServeACPDelegationActivitySummaryReflectsSettlement(t *testing.T) {
+	const harnessID = "child-activity-settle"
+	recordDir := t.TempDir()
+	f := newACPMCPFixture(t)
+	f.writeHarnesses(f.wireHarness("acp-wire-peer") +
+		f.delegationChildHarness(harnessID, recordDir, "block") +
+		fmt.Sprintf("\n[mcp.fixture]\nchildren = [%q]\n", harnessID))
+	client, entry, closeOwner := f.boot("--acp-harness", "fixture")
+	defer closeOwner()
+	held := f.startHeldTurn(client, entry)
+	defer f.cancelHeldTurn(client, entry, held.Turn)
+
+	stdio := requireEvenerStdio(t, f.recordedServers("session-new-mcp.json"))
+	session := launchMCPHelperAfterBinding(t, stdio)
+	defer session.close()
+	initializeMCPHelper(t, session)
+
+	child := startDelegation(t, session, 10, map[string]any{
+		"harness": harnessID, "name": "summary-child",
+		"brief": "hold until stopped", "request_id": "req-summary-settle-1",
+	})
+	waitDelegationChildRecord(t, recordDir, "prompt-seen.json")
+
+	// Warm the retained activity index while the child is still running.
+	if _, err := client.ThreadDelegatesList(f.ctx, appwire.SessionActivityListParams{Ref: entry.WorkspaceRef}); err != nil {
+		t.Fatalf("warm delegates/list while running: %v", err)
+	}
+	runningSummary, err := client.ThreadActivityRead(f.ctx, appwire.SessionActivityReadParams{Ref: entry.WorkspaceRef})
+	if err != nil {
+		t.Fatalf("activity/read while running: %v", err)
+	}
+	if !runningSummary.Delegates.Known || runningSummary.Delegates.Total != 1 || runningSummary.Delegates.Active != 1 {
+		t.Fatalf("running summary delegates = %+v, want known total=1 active=1", runningSummary.Delegates)
+	}
+
+	// Stop the child so its run settles on disk, then read activity/read
+	// BEFORE any new delegates/list call.
+	if _, err := delegationJobsStop(t, f, client, entry.WorkspaceRef, child.ChildID, 5000); err != nil {
+		t.Fatalf("stop child: %v", err)
+	}
+	settledSummary, err := client.ThreadActivityRead(f.ctx, appwire.SessionActivityReadParams{Ref: entry.WorkspaceRef})
+	if err != nil {
+		t.Fatalf("activity/read after settlement: %v", err)
+	}
+	if !settledSummary.Delegates.Known || settledSummary.Delegates.Total != 1 || settledSummary.Delegates.Active != 0 {
+		t.Fatalf("settled summary delegates = %+v, want known total=1 active=0", settledSummary.Delegates)
 	}
 }

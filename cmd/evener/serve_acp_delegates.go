@@ -723,7 +723,18 @@ func (w *acpWorker) installActivityHooks(srv *server.Server) {
 		if err != nil {
 			return appwire.SessionActivitySummary{}, err
 		}
-		return agent.LoadSessionActivitySummary(ctx, w.stateDir, id, params)
+		summary, err := agent.LoadSessionActivitySummary(ctx, w.stateDir, id, params)
+		if err != nil {
+			return appwire.SessionActivitySummary{}, err
+		}
+		if controller := w.delegates.Load(); controller != nil {
+			if id == w.id {
+				summary.Delegates = controller.SummaryCounts()
+			} else {
+				summary.Delegates = appwire.SessionActivityCounts{Known: true}
+			}
+		}
+		return summary, nil
 	})
 	srv.SetThreadDelegatesListFunc(func(ctx context.Context, params appwire.SessionActivityListParams) (appwire.SessionDelegatesResponse, error) {
 		id, err := w.activitySessionID(params.Ref)
