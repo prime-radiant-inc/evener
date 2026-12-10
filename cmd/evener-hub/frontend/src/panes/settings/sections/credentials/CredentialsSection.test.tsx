@@ -23,7 +23,6 @@ import { connectionStore, resetConnectionStoreForTests } from "../../../../store
 import { credentialsStore, resetCredentialsStoreForTests } from "../../../../stores/credentials";
 import { setMutationClientIdentityForTests } from "../../../../stores/mutationClientIdentity";
 import { connectReadyFakeClient } from "../../../../testing/connectionTestUtils";
-import { Toast } from "../../../../widgets";
 import { emptyStateReasons } from "../../../../widgets/emptystate/emptyStateTestUtils";
 import { resetToastStoreForTests } from "../../../../widgets/toast/store";
 import { toastKinds, toastReasons } from "../../../../widgets/toast/toastTestUtils";
