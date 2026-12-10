@@ -18,7 +18,7 @@ import (
 	"primeradiant.com/evener/llm"
 )
 
-// windowDecodes counts the entries and bytes the last:N read hands its strict
+// windowDecodes counts the entries and bytes the window read hands its strict
 // decoder.
 var windowDecodes, windowDecodedBytes atomic.Int64
 
@@ -150,16 +150,28 @@ func fullDecodeTranscriptReference(t *testing.T, base, selector, spec string) Tr
 	return res
 }
 
-// TestTranscriptLastNDecodesOnlyTheWindow pins the point of the windowed read:
-// a small last:N window of a large transcript decodes only the window's
+// windowMidFoldTurns places a compaction fold copy between public turns, so a
+// window that numbers entries against the physical file instead of the
+// recorded view misnumbers every turn after the copy.
+func windowMidFoldTurns() []schema.Turn {
+	fold := uint64(1)
+	return []schema.Turn{
+		schema.NewTurn(schema.TurnUserInput, llm.User("u0")),
+		{Kind: schema.TurnUserInput, OriginalOrdinal: &fold, Message: llm.User("fold-copy")},
+		schema.NewTurn(schema.TurnUserInput, llm.User("u1")),
+		schema.NewTurn(schema.TurnUserInput, llm.User("u2")),
+	}
+}
+
+// TestTranscriptRangeDecodesOnlyTheWindow pins the point of the windowed read:
+// a small range window of a large transcript decodes only the window's
 // entries, not the whole document.
-func TestTranscriptLastNDecodesOnlyTheWindow(t *testing.T) {
+func TestTranscriptRangeDecodesOnlyTheWindow(t *testing.T) {
 	const bodyBytes = 8 << 10
-	turns := make([]schema.Turn, 40)
-	bodies := make([]string, len(turns))
+	const turnCount = 40
+	turns := make([]schema.Turn, turnCount)
 	for i := range turns {
-		bodies[i] = fmt.Sprintf("body-%02d-", i) + strings.Repeat("x", bodyBytes)
-		turns[i] = schema.NewTurn(schema.TurnUserInput, llm.User(bodies[i]))
+		turns[i] = schema.NewTurn(schema.TurnUserInput, llm.User(fmt.Sprintf("body-%02d-", i)+strings.Repeat("x", bodyBytes)))
 	}
 	base, sid := writeWindowSession(t, turns, "")
 	path := filepath.Join(stateHomeBucket(base, hash1), "sessions", sid+".transcript.jsonl")
@@ -168,33 +180,44 @@ func TestTranscriptLastNDecodesOnlyTheWindow(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	countWindowDecodes(t)
-	res, err := Transcript(context.Background(), base, sid, TranscriptOpts{Range: "last:2"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if res.TurnsTotal != len(turns) || res.TurnsRendered != 2 || len(res.Turns) != 2 {
-		t.Fatalf("last:2 totals = %d/%d/%d, want %d/2/2", res.TurnsTotal, res.TurnsRendered, len(res.Turns), len(turns))
-	}
-	if want := fmt.Sprintf("body-%02d-", len(bodies)-1); !strings.HasPrefix(res.Turns[1].Text, want) {
-		t.Fatalf("last:2 rendered the wrong final turn")
-	}
+	for _, tc := range []struct {
+		spec  string
+		first int
+	}{
+		{spec: "last:2", first: turnCount - 2},
+		{spec: "start:2", first: 0},
+		{spec: "20-21", first: 20},
+	} {
+		t.Run(tc.spec, func(t *testing.T) {
+			countWindowDecodes(t)
+			res, err := Transcript(context.Background(), base, sid, TranscriptOpts{Range: tc.spec})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if res.TurnsTotal != turnCount || res.TurnsRendered != 2 || len(res.Turns) != 2 {
+				t.Fatalf("%s totals = %d/%d/%d, want %d/2/2", tc.spec, res.TurnsTotal, res.TurnsRendered, len(res.Turns), turnCount)
+			}
+			if res.Turns[0].Turn == nil || *res.Turns[0].Turn != tc.first {
+				t.Fatalf("%s first rendered turn = %v, want %d", tc.spec, res.Turns[0].Turn, tc.first)
+			}
 
-	decodes := windowDecodes.Load()
-	decoded := windowDecodedBytes.Load()
-	if decodes != 2 {
-		t.Fatalf("last:2 decoded %d entries, want only the 2-entry window", decodes)
+			decodes := windowDecodes.Load()
+			decoded := windowDecodedBytes.Load()
+			if decodes != 2 {
+				t.Fatalf("%s decoded %d entries, want only the 2-entry window", tc.spec, decodes)
+			}
+			if decoded > info.Size()/4 {
+				t.Fatalf("%s decoded %d of %d transcript bytes", tc.spec, decoded, info.Size())
+			}
+			t.Logf("%s decoded %d entries (%d bytes) of %d bytes", tc.spec, decodes, decoded, info.Size())
+		})
 	}
-	if decoded > info.Size()/4 {
-		t.Fatalf("last:2 decoded %d of %d transcript bytes", decoded, info.Size())
-	}
-	t.Logf("last:2 decoded %d entries (%d bytes) of %d bytes", decodes, decoded, info.Size())
 }
 
-// TestTranscriptLastNMatchesFullDecode proves the windowed read's result is
+// TestTranscriptRangeMatchesFullDecode proves the windowed read's result is
 // byte-identical to the full-decode-then-window answer for every window shape
-// a last:N spec can select.
-func TestTranscriptLastNMatchesFullDecode(t *testing.T) {
+// the range grammar can select.
+func TestTranscriptRangeMatchesFullDecode(t *testing.T) {
 	fixtures := []struct {
 		name  string
 		turns []schema.Turn
@@ -203,6 +226,7 @@ func TestTranscriptLastNMatchesFullDecode(t *testing.T) {
 		{name: "empty"},
 		{name: "single", turns: []schema.Turn{schema.NewTurn(schema.TurnUserInput, llm.User("only"))}},
 		{name: "mixed", turns: windowFixtureTurns()},
+		{name: "mid-fold-copy", turns: windowMidFoldTurns()},
 		{name: "mixed-torn-tail", turns: windowFixtureTurns(), tail: `{"kind":"entry","seq":99`},
 		{name: "mixed-blank-lines", turns: windowFixtureTurns(), tail: "\n\n"},
 		{name: "trailing-completion", turns: []schema.Turn{
@@ -219,7 +243,11 @@ func TestTranscriptLastNMatchesFullDecode(t *testing.T) {
 		t.Run(fixture.name, func(t *testing.T) {
 			base, sid := writeWindowSession(t, fixture.turns, fixture.tail)
 			countWindowDecodes(t)
-			for _, spec := range []string{"last:1", "last:2", "last:3", "last:6", "last:7", "last:99"} {
+			for _, spec := range []string{
+				"last:1", "last:2", "last:3", "last:6", "last:7", "last:99",
+				"start:1", "start:2", "start:3", "start:6", "start:7", "start:99",
+				"0-0", "0-1", "1-1", "1-2", "2-2", "2-4", "3-2", "5-7", "6-8", "8-8", "0-99", "9-12",
+			} {
 				windowDecodes.Store(0)
 				got, err := Transcript(context.Background(), base, sid, TranscriptOpts{Range: spec})
 				if err != nil {
@@ -229,7 +257,7 @@ func TestTranscriptLastNMatchesFullDecode(t *testing.T) {
 				if !reflect.DeepEqual(got, want) {
 					t.Fatalf("%s differs from the full decode:\nwindowed: %#v\nfull:     %#v", spec, got, want)
 				}
-				if want.TurnsTotal > 0 && want.TurnsRendered < want.TurnsTotal && windowDecodes.Load() == 0 {
+				if want.TurnsRendered > 0 && want.TurnsRendered < want.TurnsTotal && windowDecodes.Load() == 0 {
 					t.Fatalf("%s did not read through the transcript window", spec)
 				}
 			}

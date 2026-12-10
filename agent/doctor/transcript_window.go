@@ -14,10 +14,10 @@ import (
 	"primeradiant.com/evener/agent/transcript"
 )
 
-// transcriptTailWindow is a last:N render read without decoding the whole
-// document: one skim for the header, each entry line's byte offset, and its
-// public position, then a strict decode of only the entries the window renders.
-type transcriptTailWindow struct {
+// transcriptWindow is a range render read without decoding the whole document:
+// one skim for the header, each entry line's byte offset, and its public
+// position, then a strict decode of only the entries the window renders.
+type transcriptWindow struct {
 	entries  []transcript.Entry
 	turns    []int // parallel to entries; -1 for an unnumbered entry
 	total    int   // public entries in the whole transcript
@@ -33,21 +33,21 @@ type transcriptWindowLine struct {
 	public bool
 }
 
-// loadTranscriptTailWindow serves a last:N render from one skim of the
-// transcript plus a strict decode of the window's entries. ok is false when
-// the spec does not select a proper tail window (a malformed spec, no turns,
-// or N covering the whole document), leaving the caller's full scan to answer
-// with its warning and whole-document behavior.
-func loadTranscriptTailWindow(ctx context.Context, path, spec string) (transcriptTailWindow, bool, error) {
+// loadTranscriptWindow serves a last:N, start:N, or N-M render from one skim
+// of the transcript plus a strict decode of the window's entries. ok is false
+// when the spec does not select a proper window (a malformed spec, no turns,
+// or a range covering the whole document), leaving the caller's full scan to
+// answer with its warning and whole-document behavior.
+func loadTranscriptWindow(ctx context.Context, path, spec string) (transcriptWindow, bool, error) {
 	file, err := openDoctorTranscriptFile(path)
 	if err != nil {
-		return transcriptTailWindow{}, false, fmt.Errorf("read transcript %s: %w", path, err)
+		return transcriptWindow{}, false, fmt.Errorf("read transcript %s: %w", path, err)
 	}
 	defer file.Close() //nolint:errcheck // read-only file
 
 	lines, err := skimTranscriptWindowEntries(ctx, file)
 	if err != nil {
-		return transcriptTailWindow{}, false, err
+		return transcriptWindow{}, false, err
 	}
 	total := 0
 	for _, line := range lines {
@@ -55,27 +55,41 @@ func loadTranscriptTailWindow(ctx context.Context, path, spec string) (transcrip
 			total++
 		}
 	}
-	first, _, err := turnwindow.Parse(spec, total)
-	if err != nil || first <= 0 {
-		return transcriptTailWindow{}, false, nil
+	first, last, err := turnwindow.Parse(spec, total)
+	if err != nil || (first == 0 && last == total-1) {
+		return transcriptWindow{}, false, nil
+	}
+	if last < first {
+		return transcriptWindow{total: total}, true, nil
 	}
 	start := 0
-	for i, line := range lines {
-		if line.turn == first {
-			start = i
-			break
-		}
+	if first > 0 {
+		start = windowLineIndex(lines, first)
 	}
-	entries, turns, err := materializeTranscriptWindowEntries(ctx, file, lines, start)
+	end := len(lines)
+	if last+1 < total {
+		end = windowLineIndex(lines, last+1)
+	}
+	entries, turns, err := materializeTranscriptWindowEntries(ctx, file, lines, start, end)
 	if err != nil {
-		return transcriptTailWindow{}, false, err
+		return transcriptWindow{}, false, err
 	}
-	return transcriptTailWindow{
+	return transcriptWindow{
 		entries:  entries,
 		turns:    turns,
 		total:    total,
-		rendered: total - first,
+		rendered: last - first + 1,
 	}, true, nil
+}
+
+// windowLineIndex finds the skim line carrying the given read_transcript turn.
+func windowLineIndex(lines []transcriptWindowLine, turn int) int {
+	for i, line := range lines {
+		if line.turn == turn {
+			return i
+		}
+	}
+	return 0
 }
 
 // skimTranscriptWindowEntries is the window read's one pass. Its framing,
@@ -170,12 +184,12 @@ func skimTranscriptWindowLine(raw []byte) (transcriptWindowLine, bool, error) {
 }
 
 // materializeTranscriptWindowEntries strictly decodes every line from start to
-// the end of the transcript, keeping each entry's read_transcript turn number.
-func materializeTranscriptWindowEntries(ctx context.Context, file io.ReadSeeker, lines []transcriptWindowLine, start int) ([]transcript.Entry, []int, error) {
+// end, keeping each entry's read_transcript turn number.
+func materializeTranscriptWindowEntries(ctx context.Context, file io.ReadSeeker, lines []transcriptWindowLine, start, end int) ([]transcript.Entry, []int, error) {
 	reader := bufio.NewReaderSize(file, 64*1024)
-	entries := make([]transcript.Entry, 0, len(lines)-start)
-	turns := make([]int, 0, len(lines)-start)
-	for i := start; i < len(lines); i++ {
+	entries := make([]transcript.Entry, 0, end-start)
+	turns := make([]int, 0, end-start)
+	for i := start; i < end; i++ {
 		if err := ctx.Err(); err != nil {
 			return nil, nil, err
 		}

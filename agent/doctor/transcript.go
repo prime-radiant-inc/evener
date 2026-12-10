@@ -478,10 +478,11 @@ func Transcript(ctx context.Context, stateBase, selector string, opts Transcript
 		rangeWarning string
 	)
 	windowed := false
-	// A last:N window reads only the entries it renders; every other range and
-	// the whole-transcript render take the full scan below.
-	if spec != "" && strings.HasPrefix(spec, "last:") {
-		window, ok, err := loadTranscriptTailWindow(ctx, paths.TranscriptPath, spec)
+	// A range window reads only the entries it renders; a malformed or
+	// whole-document range and the whole-transcript render take the full scan
+	// below.
+	if spec != "" {
+		window, ok, err := loadTranscriptWindow(ctx, paths.TranscriptPath, spec)
 		if err != nil {
 			return TranscriptResult{}, err
 		}
