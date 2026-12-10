@@ -15,12 +15,21 @@ import (
 // arm call the same service instance (spec §11.2).
 func registerScheduleHandlers(server *appserver.Server, schedules *hubSchedules) {
 	appserver.HandleTyped(server.Router(), appwire.MethodEvenerHubScheduleList, func(ctx context.Context, _ appwire.EmptyParams) (appwire.ScheduleListResponse, error) {
+		if err := refuseRemoteOrigin(ctx, "manage this hub's schedules"); err != nil {
+			return appwire.ScheduleListResponse{}, err
+		}
 		return handleScheduleList(ctx, schedules)
 	})
 	appserver.HandleTyped(server.Router(), appwire.MethodEvenerHubScheduleRuns, func(ctx context.Context, params appwire.ScheduleRunsParams) (appwire.ScheduleRunsResponse, error) {
+		if err := refuseRemoteOrigin(ctx, "manage this hub's schedules"); err != nil {
+			return appwire.ScheduleRunsResponse{}, err
+		}
 		return handleScheduleRuns(ctx, schedules, params.ID, params.Limit, params.Offset)
 	})
 	appserver.HandleTyped(server.Router(), appwire.MethodEvenerHubScheduleSetEnabled, func(ctx context.Context, params appwire.ScheduleSetEnabledParams) (appwire.EmptyResponse, error) {
+		if err := refuseRemoteOrigin(ctx, "manage this hub's schedules"); err != nil {
+			return appwire.EmptyResponse{}, err
+		}
 		svc, err := requireScheduleService(schedules)
 		if err != nil {
 			return appwire.EmptyResponse{}, err
@@ -31,6 +40,9 @@ func registerScheduleHandlers(server *appserver.Server, schedules *hubSchedules)
 		return appwire.EmptyResponse{}, nil
 	})
 	appserver.HandleTyped(server.Router(), appwire.MethodEvenerHubScheduleRunNow, func(ctx context.Context, params appwire.ScheduleRunNowParams) (appwire.ScheduleRunNowResponse, error) {
+		if err := refuseRemoteOrigin(ctx, "manage this hub's schedules"); err != nil {
+			return appwire.ScheduleRunNowResponse{}, err
+		}
 		run, err := handleScheduleRunNow(ctx, schedules, params.ID)
 		if err != nil {
 			return appwire.ScheduleRunNowResponse{}, err
@@ -38,6 +50,9 @@ func registerScheduleHandlers(server *appserver.Server, schedules *hubSchedules)
 		return appwire.ScheduleRunNowResponse{Run: run}, nil
 	})
 	appserver.HandleTyped(server.Router(), appwire.MethodEvenerHubScheduleDelete, func(ctx context.Context, params appwire.ScheduleDeleteParams) (appwire.EmptyResponse, error) {
+		if err := refuseRemoteOrigin(ctx, "manage this hub's schedules"); err != nil {
+			return appwire.EmptyResponse{}, err
+		}
 		svc, err := requireScheduleService(schedules)
 		if err != nil {
 			return appwire.EmptyResponse{}, err

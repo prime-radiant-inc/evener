@@ -1018,3 +1018,129 @@ func TestScheduleUpdatedBroadcastOnMutations(t *testing.T) {
 	}
 	waitForReason("deleted")
 }
+
+func TestScheduleRunNowDoesNotSubscribeCallerConnection(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+	defer cancel()
+
+	prov := &scheduleScriptedProvider{
+		handler: func(_ context.Context, _ int, _ llm.Request) (llm.Response, error) {
+			return activityRelayTool("communicate", map[string]any{
+				"message": "manual run ok",
+				"next":    "send_and_end_turn",
+			}), nil
+		},
+	}
+	_, workDir, _, web, _, client := newScheduleRPCWebFixture(t, prov)
+
+	created, err := web.schedules.service.Create(ctx, schedule.JobInput{
+		Name:     "No Sub Leak",
+		Cron:     "0 9 * * *",
+		Timezone: "UTC",
+		Session:  schedule.SessionSticky,
+		Model:    "openai/gpt-5.2",
+		CWD:      workDir,
+		Prompt:   "run now without subscribing browser",
+	})
+	if err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+	jobID := created.Job.Definition.ID
+
+	// Fire 1: CreateSession path via browser WS connection.
+	var resp1 appwire.ScheduleRunNowResponse
+	if err := client.Request(ctx, appwire.MethodEvenerHubScheduleRunNow, appwire.ScheduleRunNowParams{ID: jobID}, &resp1); err != nil {
+		t.Fatalf("run_now (create): %v", err)
+	}
+	if resp1.Run.Ref == "" {
+		t.Fatal("expected non-empty Run.Ref from create run_now")
+	}
+	if got := web.appRPC.SubscriberCount(resp1.Run.Ref); got != 0 {
+		t.Fatalf("SubscriberCount(%q) after create run_now = %d, want 0", resp1.Run.Ref, got)
+	}
+
+	// Wait for Fire 1 to settle so Fire 2 takes the StartTurn path on the sticky session.
+	testwait.Until(t, "fire 1 settles", func() bool {
+		_ = web.schedules.loop.Tick(ctx)
+		st, err := web.schedules.store.Load()
+		return err == nil && st.Jobs[jobID] != nil && st.Jobs[jobID].ActiveRun == nil
+	})
+
+	// Fire 2: StartTurn path via browser WS connection.
+	var resp2 appwire.ScheduleRunNowResponse
+	if err := client.Request(ctx, appwire.MethodEvenerHubScheduleRunNow, appwire.ScheduleRunNowParams{ID: jobID}, &resp2); err != nil {
+		t.Fatalf("run_now (start turn): %v", err)
+	}
+	if got := web.appRPC.SubscriberCount(resp1.Run.Ref); got != 0 {
+		t.Fatalf("SubscriberCount(%q) after start_turn run_now = %d, want 0", resp1.Run.Ref, got)
+	}
+}
+
+func TestScheduleRPCRefusesBridgeOrigin(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+
+	_, workDir, _, web, _, _ := newScheduleRPCWebFixture(t, nil)
+	created, err := web.schedules.service.Create(ctx, schedule.JobInput{
+		Name:     "Bridge Guard Target",
+		Cron:     "0 9 * * *",
+		Timezone: "UTC",
+		Model:    "openai/gpt-5.2",
+		CWD:      workDir,
+		Prompt:   "guarded",
+	})
+	if err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+	jobID := created.Job.Definition.ID
+	bridgeCtx := withHostRoutingOrigin(ctx, hostRoutingOriginBridge)
+
+	methods := []struct {
+		method string
+		params any
+	}{
+		{appwire.MethodEvenerHubScheduleList, appwire.EmptyParams{}},
+		{appwire.MethodEvenerHubScheduleRuns, appwire.ScheduleRunsParams{ID: jobID}},
+		{appwire.MethodEvenerHubScheduleSetEnabled, appwire.ScheduleSetEnabledParams{ID: jobID, Enabled: false}},
+		{appwire.MethodEvenerHubScheduleRunNow, appwire.ScheduleRunNowParams{ID: jobID}},
+		{appwire.MethodEvenerHubScheduleDelete, appwire.ScheduleDeleteParams{ID: jobID}},
+	}
+	for _, tc := range methods {
+		t.Run(tc.method, func(t *testing.T) {
+			raw, err := json.Marshal(tc.params)
+			if err != nil {
+				t.Fatalf("marshal: %v", err)
+			}
+			_, callErr := web.appRPC.Router().Dispatch(bridgeCtx, appwire.Request{
+				ID:     appwire.NewIntID(1),
+				Method: tc.method,
+				Params: raw,
+			})
+			var wire appwire.WireError
+			if !errors.As(callErr, &wire) || wire.Code != appwire.CodeInvalidParams {
+				t.Fatalf("Dispatch(%s, bridge) = %v, want CodeInvalidParams", tc.method, callErr)
+			}
+		})
+	}
+	// Confirm bridge calls did not disable or delete the job.
+	listed, err := web.schedules.service.List(ctx)
+	if err != nil || len(listed) != 1 || !listed[0].Definition.Enabled {
+		t.Fatalf("job mutated by bridge calls: listed=%+v err=%v", listed, err)
+	}
+}
+
+func TestIsScheduleThreadBusyIncludesPendingStartAndQueue(t *testing.T) {
+	for _, method := range []string{appwire.MethodTurnStart, appwire.MethodTurnQueue} {
+		thread := appwire.Thread{
+			Status: appwire.ThreadStatus{Type: appwire.ThreadStatusIdle},
+			Evener: appwire.EvenerThread{
+				PendingMutations: []appwire.PendingMutation{
+					{ClientMutationID: "m-1", Method: method, ExecutionState: "accepted"},
+				},
+			},
+		}
+		if !isScheduleThreadBusy(thread) {
+			t.Fatalf("isScheduleThreadBusy(%s accepted) = false, want true", method)
+		}
+	}
+}

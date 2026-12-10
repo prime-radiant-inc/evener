@@ -700,10 +700,10 @@ func consumedMutationIDsFromResult(raw json.RawMessage) []string {
 	return slices.Clone(envelope.Receipt.ConsumedClientMutationIDs)
 }
 
-func hasParkedSteeringOrWhiteboard(snapshot *clientMutationSnapshot) bool {
+func hasPendingClientExecution(snapshot *clientMutationSnapshot) bool {
 	for _, pending := range snapshot.PendingExecutions {
 		switch pending.Method {
-		case appwire.MethodTurnSteer, appwire.MethodTurnPromoteQueuedAsSteer, appwire.MethodTurnDrainAsSteer, appwire.MethodNotesHumanSet:
+		case clientMutationMethodStart, clientMutationMethodQueue, appwire.MethodTurnSteer, appwire.MethodTurnPromoteQueuedAsSteer, appwire.MethodTurnDrainAsSteer, appwire.MethodNotesHumanSet:
 			if pending.ExecutionState != "incorporated" {
 				return true
 			}
@@ -740,7 +740,7 @@ func (s *Session) AcceptClientMutationStartAs(params appwire.TurnStartParams, ac
 			return nil
 		}
 		if params.RequireIdle {
-			if snapshot.ActiveTurnID != "" || len(snapshot.InputQueue) > 0 || hasParkedSteeringOrWhiteboard(snapshot) {
+			if snapshot.ActiveTurnID != "" || len(snapshot.InputQueue) > 0 || hasPendingClientExecution(snapshot) {
 				rejectClientMutation(record, appwire.TargetBusy("target session is busy"))
 				return nil
 			}

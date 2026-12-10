@@ -169,6 +169,8 @@ func TestAcceptClientMutationStart_RequireIdle(t *testing.T) {
 			name   string
 			method string
 		}{
+			{"start", appwire.MethodTurnStart},
+			{"queue", appwire.MethodTurnQueue},
 			{"steer", appwire.MethodTurnSteer},
 			{"promote", appwire.MethodTurnPromoteQueuedAsSteer},
 			{"drain", appwire.MethodTurnDrainAsSteer},

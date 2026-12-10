@@ -13,6 +13,7 @@ import (
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/cmd/evener-hub/internal/appsource"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hubcore"
+	"primeradiant.com/evener/internal/appserver"
 	"primeradiant.com/evener/internal/schedule"
 )
 
@@ -195,7 +196,7 @@ func (a *hubScheduleAdapter) CreateSession(ctx context.Context, in schedule.Laun
 		return schedule.LaunchResult{}, classifyScheduleCreateError(err)
 	}
 	if a.relays != nil {
-		_ = a.relays.startRelayForThread(ctx, resp.Thread)
+		_ = a.relays.startRelayForThread(appserver.WithoutConnection(ctx), resp.Thread)
 	}
 
 	sessionID := strings.TrimSpace(cmp.Or(resp.Thread.SessionID, resp.Thread.ID))
@@ -216,7 +217,7 @@ func (a *hubScheduleAdapter) StartTurn(ctx context.Context, in schedule.TurnInpu
 	if a.operations == nil {
 		return schedule.TurnResult{}, appwire.Unavailable("session operations unavailable")
 	}
-	ctx = appsource.WithManagerInputCaller(ctx, "")
+	ctx = appserver.WithoutConnection(appsource.WithManagerInputCaller(ctx, ""))
 	expectedInstanceID := strings.TrimSpace(in.ExpectedInstanceID)
 	if expectedInstanceID == "" {
 		return schedule.TurnResult{}, fmt.Errorf("%w: expectedInstanceId is required", schedule.ErrMutationRejected)
@@ -698,7 +699,7 @@ func isScheduleThreadBusy(thread appwire.Thread) bool {
 	}
 	for _, pending := range ev.PendingMutations {
 		switch pending.Method {
-		case appwire.MethodTurnSteer, appwire.MethodTurnPromoteQueuedAsSteer, appwire.MethodTurnDrainAsSteer, appwire.MethodNotesHumanSet:
+		case appwire.MethodTurnStart, appwire.MethodTurnQueue, appwire.MethodTurnSteer, appwire.MethodTurnPromoteQueuedAsSteer, appwire.MethodTurnDrainAsSteer, appwire.MethodNotesHumanSet:
 			if pending.ExecutionState != "incorporated" {
 				return true
 			}
