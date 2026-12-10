@@ -1003,14 +1003,17 @@ func DefTaskList(effortLevels []string) llm.ToolDefinition {
 }
 
 func DefUseSkill() llm.ToolDefinition {
+	strictFalse := false
 	return llm.ToolDefinition{
 		Name:        "use_skill",
-		Description: "Load a catalog skill.",
+		Description: "Load a catalog skill, or a relative file inside its directory.",
+		Strict:      &strictFalse,
 		Parameters: map[string]any{
 			"type":                 "object",
 			"additionalProperties": false,
 			"properties": map[string]any{
-				"skill_name": map[string]any{"type": "string", "description": "Name."},
+				"skill_name": map[string]any{"type": "string", "description": "Catalog skill name."},
+				"doc":        map[string]any{"type": "string", "description": "Optional path relative to (or inside) the skill's base_directory (e.g. references/spec.md)."},
 			},
 			"required": []string{"skill_name"},
 		},

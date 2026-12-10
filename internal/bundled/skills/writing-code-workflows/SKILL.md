@@ -1,0 +1,39 @@
+---
+name: writing-code-workflows
+description: Use when designing multi-step programmatic workflows, barrier-free multi-stage pipelines, adversarial verification, exhaustive loops, or subagent-driven development orchestration inside run_code.
+---
+# Writing Code Workflows in `run_code`
+
+Orchestrate multi-step work in deterministic ES2020 JavaScript inside `run_code`, combining direct `tools.*`/`artifacts.*`, zero-tool `llm.query`/`llm.map`, and resumable stateful `agents.run`/`agents.spawn`/`agents.send`.
+
+## Choosing a workflow pattern
+
+| Pattern | When to pick it | Primary primitives |
+| --- | --- | --- |
+| **Barrier-free multi-stage `pipeline()` (default)** | Processing N items through 2+ stages (discover -> analyze -> transform -> verify) where fast items should never wait on slow items | `pipeline(items, s1, s2, ..., { concurrency, on_error: "collect" })` |
+| **Explicit `parallel()` barrier** | Justified only when the next stage needs global dedup/merge across all results, early exit on zero hits, or prompts referencing other lanes' findings | `parallel([...])`, `Promise.allSettled([...])` |
+| **Prompt chaining + programmatic gates** | Sequential stages where JS validates invariants or routes via closed-enum JSON schemas between steps | `llm.query(..., { schema })`, JS checks, `phase()` |
+| **Adversarial verify / Judge panel** | Filtering false positives (N skeptics prompted to refute; majority kills) or choosing among N independent designs via a judge | `llm.map(..., { schema })` or `parallel()` + `agents.run()` |
+| **Exhaustive loop-until-dry / loop-until-budget** | Repeatedly hunting defects or iterating until convergence or budget floor | `for`/`while`, `seen` set, `workspace.budget()`, `tools.shell` |
+| **Resumable multi-phase / checkpointed workflow** | Long pipelines needing restart/compaction resilience or human review between phases | `await checkpoint(key, fn)`, `store()`/`load()`, single-phase cells across turns |
+| **Dependency-graph `scheduleDAG()`** | Multi-task plans where tasks have prerequisite dependencies (`deps`) and should launch maximally as soon as their prerequisites complete | `scheduleDAG(tasks, { deps, run, concurrency, on_error })` |
+| **Verify-then-escalate** | Extracting or classifying cheaply on `fast` with a deterministic JS invariant check, escalating to a stronger model only on failure | `llm.query(..., { model: "fast", schema })` + JS check + fallback |
+| **Monotone best-so-far refine loop** | Iterative critique/revision where noisy revisions can regress quality; track `best` by score so more iterations never worsen output | bounded `for` loop + score comparator |
+| **Subagent-Driven Development (SDD) orchestrator** | Executing a multi-task implementation plan with per-task review, warm fix rounds 1-3, escalated fresh fix rounds 4-5, and whole-branch final review | `agents.run({ delegation_allowance: 0, schema })`, `agents.send()`, `scheduleDAG()`, `checkpoint()`, `tools.shell` |
+
+## Discipline for reliable workflows
+
+- **Prefer `pipeline()` over unnecessary barriers:** `parallel` -> transform -> `parallel` wastes wall-clock waiting for the slowest straggler; chain the stages in one `pipeline(items, stage1, stage2, ...)` so each item flows end-to-end independently.
+- **Never mutate global `phase()` inside concurrent callbacks:** global `phase("name")` races across concurrent lanes; pass `phase: "stage-name"` explicitly inside each `llm.*` and `agents.*` options object, and pass clear verb-first `intent` lines everywhere.
+- **Checkpoint by semantic key, not call order:** wrap expensive stages or per-task units in `await checkpoint("task:3:review", async () => ...)` so editing earlier code or adding `log()` lines never invalidates completed checkpoints across turns, restarts, or compaction.
+- **Dedup exhaustive loops against ALL seen items:** in a loop-until-dry review/hunt workflow, track every candidate ever seen (both confirmed and rejected) in a `seen` set; deduping only against confirmed findings causes rejected false positives to recur forever.
+- **Never cap silently:** whenever slicing or sampling (`items.slice(0, N)`), emit `log(...)` stating exact dropped counts so downstream synthesis never treats a sample as exhaustive coverage.
+- **Guard every loop and fan-out on `workspace.budget()`:** check `budget.tokens_remaining` and `budget.agent_runs_remaining` before each wave, bound iterations (`MAX_ITERS`), exit immediately on zero failures, and stop early on identical repeated failures.
+- **Enforce least privilege and leaf discipline:** pass `agent_type: "explorer"` for read-only audits (`tools: ["read_file", "grep", "glob", "list_dir", "run_code"]` for strict shell-less read-only confinement), set `delegation_allowance: 0` on leaf implementers and reviewers so workers cannot spawn duplicate reviewers, and require `isolation: "worktree"` for every concurrent writer in a git repo.
+- **Resume warm workers before replacing them:** use `await agents.send(res.delegate_id, msg, { intent, phase })` for SDD fix rounds 1 to 3 (retaining full worker context without consuming a tree-wide `RootCodeBudget` agent-run slot), and escalate to a fresh `agents.run({ model: higherTier, delegation_allowance: 0, ... })` on rounds 4 to 5.
+- **Put the rules in code and the judgment in the model:** keep state transitions, retries, budgets, review-round bounds, and invariant checks in deterministic JS while reserving `llm.*` and `agents.*` strictly for open-ended judgment.
+- **Summaries are not a monoid:** never tree-fold LLM summaries hierarchically (earlier chunks get down-weighted). Run parallel `llm.map()` extraction/summaries, join results deterministically in JS, and run one final synthesis call.
+- **Never swallow pass-through errors:** `cancelled`, `budget`, `policy`, `approval`, and `LimitError` (`isPassThroughError(err)`) must abort loops and retries immediately (`pipeline`, `llm.map`, and `scheduleDAG` rethrow them automatically even under `on_error: "collect"`).
+- **Split human-review checkpoints across turns:** there is no interactive approval pause inside a cell; end the cell with a compact structured summary and checkpointed state so the outer turn and human partner can review before launching the next phase.
+
+For complete runnable JS patterns (including multi-stage `pipeline`, adversarial verify, loop-until-dry, and full SDD orchestration), read `using-code-mode`'s `references/workflows.md` and `references/api-reference.md`.

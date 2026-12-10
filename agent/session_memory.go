@@ -124,6 +124,7 @@ func (s *Session) skillAvailability() skill.SessionAvailability {
 		RunningJobsAvailable: s.canInstructTool("delegate") || s.canInstructTool("job_watch") || s.canInstructTool("job_list"),
 		WorktreeAvailable:    s.canInstructTool("manage_worktree") && !s.worktreeDisposeOnlySurface(),
 		TranscriptsAvailable: s.canInstructTool("read_transcript") || s.canInstructTool("find_session_transcripts"),
+		CodeModeAvailable:    s.canInstructTool("run_code"),
 	}
 }
 

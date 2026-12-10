@@ -15,11 +15,49 @@ import (
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/agenttest"
 	"primeradiant.com/evener/agent/internal/artifactstore"
+	"primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/skill"
 	"primeradiant.com/evener/internal/testwait"
 	"primeradiant.com/evener/llm"
 )
+
+func TestGuideDisclosures_RunCodeAgentCallsWantJobGuides(t *testing.T) {
+	t.Parallel()
+	s := newTestSession(t)
+	out := s.classifyToolRoundDisclosures(
+		[]llm.ToolCallData{{ID: "call_1", Name: "run_code", Type: "function"}},
+		[]tool.ExecResult{{
+			Output: "cell finished",
+			CodeCallEvidence: &schema.CodeCallEvidence{
+				AgentCalls: []schema.CodeAgentCallRecord{{DelegateID: "dlg_1"}},
+			},
+		}},
+	)
+	if !out.guideWants[0] {
+		t.Fatal("run_code result carrying AgentCalls did not request the delegate/job guide")
+	}
+	if !out.guideWants[4] {
+		t.Fatal("run_code result carrying AgentCalls did not request writing-code-workflows")
+	}
+	if !out.needReadTranscript {
+		t.Fatal("run_code result carrying AgentCalls did not request read_transcript")
+	}
+	if out.jobLeadNote == "" {
+		t.Fatal("run_code result carrying AgentCalls did not set a job lead note")
+	}
+
+	errOut := s.classifyToolRoundDisclosures(
+		[]llm.ToolCallData{{ID: "call_err", Name: "run_code", Type: "function"}},
+		[]tool.ExecResult{{
+			Output:  "TypeError: bad option",
+			IsError: true,
+		}},
+	)
+	if !errOut.guideWants[3] {
+		t.Fatal("failed run_code result did not request using-code-mode auto-disclosure")
+	}
+}
 
 func countSkillContextEnvelopesInText(t *testing.T, content, skillName string) int {
 	t.Helper()

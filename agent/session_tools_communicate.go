@@ -635,7 +635,18 @@ func registerSkillTool(reg *tool.Registry, deps *toolDeps) {
 			Definition: tool.DefUseSkill(),
 			Exec: func(ctx context.Context, env execenv.ExecutionEnvironment, args map[string]any) (any, error) {
 				_ = env
-				return deps.skillActivate(ctx, fmt.Sprint(args["skill_name"]), callIDFromContext(ctx))
+				skillName := fmt.Sprint(args["skill_name"])
+				docPath, err := optionalStringArg(args, "doc")
+				if err != nil {
+					return nil, err
+				}
+				if deps.skillActivateDoc != nil {
+					return deps.skillActivateDoc(ctx, skillName, docPath, callIDFromContext(ctx))
+				}
+				if strings.TrimSpace(docPath) != "" {
+					return nil, errors.New("invalid_request: companion skill docs are unavailable in this session")
+				}
+				return deps.skillActivate(ctx, skillName, callIDFromContext(ctx))
 			},
 		})
 	}

@@ -12,18 +12,28 @@ import (
 	"primeradiant.com/evener/llm"
 )
 
-var autoDisclosedGuideSkills = [3]string{
+var autoDisclosedGuideSkills = [5]string{
 	skill.RunningJobsSkillName,
 	skill.ReadingTranscriptsSkillName,
 	skill.UsingWorktreesSkillName,
+	skill.UsingCodeModeSkillName,
+	skill.WritingCodeWorkflowsSkillName,
 }
 
 type toolRoundDisclosures struct {
-	guideWants         [3]bool
+	guideWants         [5]bool
 	skillNames         []string
 	jobLeadNote        string
 	needReadTranscript bool
 	needDelegateSend   bool
+}
+
+func (d *toolRoundDisclosures) wantDelegateGuide(note string, overwriteNote bool) {
+	d.guideWants[0] = true
+	d.needReadTranscript = true
+	if overwriteNote || d.jobLeadNote == "" {
+		d.jobLeadNote = note
+	}
 }
 
 func (d toolRoundDisclosures) hasSchemaTriggers() bool {
@@ -73,38 +83,35 @@ func (s *Session) classifyToolRoundDisclosures(calls []llm.ToolCallData, results
 					DelegateID string `json:"delegate_id"`
 				}
 				if json.Unmarshal([]byte(cmp.Or(res.FullOutput, res.Output)), &created) == nil && created.DelegateID != "" {
-					out.guideWants[0] = true
-					out.needReadTranscript = true
+					out.wantDelegateGuide("Delegate started. Manage or inspect delegates directly:", true)
 					out.needDelegateSend = true
-					out.jobLeadNote = "Delegate started. Manage or inspect delegates directly:"
 				}
 			}
 		case "manage_worktree":
 			out.guideWants[2] = out.guideWants[2] || (!res.Rejected && !res.PrevalOnly)
 		case "run_code":
+			if res.IsError && !res.Rejected && !res.PrevalOnly {
+				out.guideWants[3] = true
+			}
 			if res.Truncated || strings.Contains(res.Output, "artifact:") || strings.Contains(res.FullOutput, "artifact:") {
 				out.guideWants[1] = true
 				out.needReadTranscript = true
 			}
-			if res.CodeCallEvidence != nil {
+			if res.CodeCallEvidence != nil && !res.Rejected && !res.PrevalOnly {
+				if len(res.CodeCallEvidence.AgentCalls) > 0 {
+					out.wantDelegateGuide("Delegate started. Manage or inspect delegates directly:", false)
+					out.guideWants[4] = true
+				}
 				for _, tc := range res.CodeCallEvidence.ToolCalls {
 					if !tc.OK {
 						continue
 					}
 					switch tc.Tool {
 					case "delegate":
-						out.guideWants[0] = true
-						out.needReadTranscript = true
-						if out.jobLeadNote == "" {
-							out.jobLeadNote = "Delegate started. Manage or inspect delegates directly:"
-						}
+						out.wantDelegateGuide("Delegate started. Manage or inspect delegates directly:", false)
 					case "shell":
 						if tc.LaunchedHandle != "" {
-							out.guideWants[0] = true
-							out.needReadTranscript = true
-							if out.jobLeadNote == "" {
-								out.jobLeadNote = "Background job started. Manage or inspect jobs directly:"
-							}
+							out.wantDelegateGuide("Background job started. Manage or inspect jobs directly:", false)
 						}
 					case "manage_worktree":
 						out.guideWants[2] = true
@@ -151,8 +158,15 @@ func (s *Session) skillAlreadyDisclosedInLiveHistory(name string) bool {
 	return completeSkillContentInTurns(s.hydrateResidentTurns(func(schema.Turn) bool { return true }), *ordinary)
 }
 
-func (s *Session) pendingAutoDisclosedGuides(wants [3]bool) []string {
-	if !wants[0] && !wants[1] && !wants[2] {
+func (s *Session) pendingAutoDisclosedGuides(wants [5]bool) []string {
+	anyWant := false
+	for _, w := range wants {
+		if w {
+			anyWant = true
+			break
+		}
+	}
+	if !anyWant {
 		return nil
 	}
 	s.mu.Lock()

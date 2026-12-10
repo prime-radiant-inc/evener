@@ -4,8 +4,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
+	"os"
 	"path/filepath"
+	"strings"
 
+	"primeradiant.com/evener/agent/internal/frontmatter"
 	"primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/skill"
@@ -387,73 +391,85 @@ func unavailableSkillActivationError(invocation skillInvocation, canonicalName s
 // prepareSkillActivations reads complete sources and checks current controls.
 // It neither changes inventory/obligations nor persists or publishes success.
 // Final admission and obligation satisfaction are separate transactions.
+// admitSkillInvocationSource performs the shared admission ladder for one
+// skill invocation (resolve, collision warning, session availability, live
+// source load, and route-scoped invocation controls) without rendering the
+// body or mutating durable operation counters.
+func (s *Session) admitSkillInvocationSource(ctx context.Context, invocation skillInvocation) (skill.LoadedSkill, skillInvocation, error) {
+	if err := ctx.Err(); err != nil {
+		return skill.LoadedSkill{}, invocation, err
+	}
+	var descriptor skill.Descriptor
+	if source := invocation.Source; source != nil {
+		// A legacy name/body has no reliable declared identity or source. Never
+		// infer these from the current catalog or silently retarget a collision.
+		if source.Name == "" || source.DeclaredName == "" || source.Source == "" {
+			return skill.LoadedSkill{}, invocation, &skillActivationError{Invocation: invocation, Code: "invalid_metadata", Err: errors.New("continuation requires recorded name, declared name and source")}
+		}
+		copiedSource := *source
+		invocation.Source = &copiedSource
+		descriptor = skill.Descriptor{CatalogName: source.Name, Meta: skill.SkillMeta{Name: source.DeclaredName, SkillFile: source.Source, Dir: filepath.Dir(source.Source)}}
+	} else {
+		s.mu.Lock()
+		resolved, err := s.skills.Resolve(invocation.Name)
+		s.mu.Unlock()
+		if err != nil {
+			code := "source_missing"
+			var resolution *skill.ResolutionError
+			if errors.As(err, &resolution) && resolution.Kind == "ambiguous" {
+				code = "invalid_metadata"
+			}
+			return skill.LoadedSkill{}, invocation, &skillActivationError{Invocation: invocation, Code: code, Err: err}
+		}
+		descriptor = resolved
+	}
+	// A genuine activation that resolves the name reports the catalog choice
+	// before any source read or control check can refuse it: the collision is
+	// about which copy the catalog selected, not about whether this route may
+	// use it.
+	s.warnFirstSkillCollision(invocation, descriptor)
+	// A skill this session cannot follow is refused before its source is
+	// read, on every route, whatever the source controls say.
+	if !s.skillAvailableToSession(descriptor.CatalogName) {
+		return skill.LoadedSkill{}, invocation, unavailableSkillActivationError(invocation, descriptor.CatalogName)
+	}
+	loaded, diagnostics, err := loadSkillInvocationSource(invocation, descriptor)
+	if err != nil {
+		code := "invalid_metadata"
+		for _, diagnostic := range diagnostics {
+			switch diagnostic.Category {
+			case "unreadable_source":
+				code = "source_missing"
+			case "source_identity_changed":
+				code = "source_changed"
+			}
+		}
+		return skill.LoadedSkill{}, invocation, &skillActivationError{Invocation: invocation, Code: code, Err: err}
+	}
+	s.mu.Lock()
+	entry := s.skillLifecycle.Inventory[loaded.Descriptor.CatalogName]
+	authorized := entry.Ordinary != nil && entry.Ordinary.UserAuthorized &&
+		entry.Ordinary.Identity.Name == loaded.Descriptor.CatalogName &&
+		entry.Ordinary.Identity.Source == loaded.Descriptor.Meta.SkillFile
+	s.mu.Unlock()
+	if !skillInvocationAllowed(invocation.Route, loaded.Descriptor.Controls, authorized) {
+		return skill.LoadedSkill{}, invocation, &skillActivationError{Invocation: invocation, Code: "policy_denied", Err: errors.New("current invocation controls deny this route")}
+	}
+	return loaded, invocation, nil
+}
+
 func (s *Session) prepareSkillActivations(ctx context.Context, invocations []skillInvocation) (*skillActivationBatch, error) {
 	batch := &skillActivationBatch{Items: make([]preparedSkillActivation, 0, len(invocations))}
 	for _, invocation := range invocations {
-		if err := ctx.Err(); err != nil {
-			return nil, err
-		}
-		var descriptor skill.Descriptor
-		if source := invocation.Source; source != nil {
-			// A legacy name/body has no reliable declared identity or source. Never
-			// infer these from the current catalog or silently retarget a collision.
-			if source.Name == "" || source.DeclaredName == "" || source.Source == "" {
-				return nil, &skillActivationError{Invocation: invocation, Code: "invalid_metadata", Err: errors.New("continuation requires recorded name, declared name and source")}
-			}
-			copiedSource := *source
-			invocation.Source = &copiedSource
-			descriptor = skill.Descriptor{CatalogName: source.Name, Meta: skill.SkillMeta{Name: source.DeclaredName, SkillFile: source.Source, Dir: filepath.Dir(source.Source)}}
-		} else {
-			s.mu.Lock()
-			resolved, err := s.skills.Resolve(invocation.Name)
-			s.mu.Unlock()
-			if err != nil {
-				code := "source_missing"
-				var resolution *skill.ResolutionError
-				if errors.As(err, &resolution) && resolution.Kind == "ambiguous" {
-					code = "invalid_metadata"
-				}
-				return nil, &skillActivationError{Invocation: invocation, Code: code, Err: err}
-			}
-			descriptor = resolved
-		}
-		// A genuine activation that resolves the name reports the catalog choice
-		// before any source read or control check can refuse it: the collision is
-		// about which copy the catalog selected, not about whether this route may
-		// use it.
-		s.warnFirstSkillCollision(invocation, descriptor)
-		// A skill this session cannot follow is refused before its source is
-		// read, on every route, whatever the source controls say.
-		if !s.skillAvailableToSession(descriptor.CatalogName) {
-			return nil, unavailableSkillActivationError(invocation, descriptor.CatalogName)
-		}
-		loaded, diagnostics, err := loadSkillInvocationSource(invocation, descriptor)
+		loaded, normalized, err := s.admitSkillInvocationSource(ctx, invocation)
 		if err != nil {
-			code := "invalid_metadata"
-			for _, diagnostic := range diagnostics {
-				switch diagnostic.Category {
-				case "unreadable_source":
-					code = "source_missing"
-				case "source_identity_changed":
-					code = "source_changed"
-				}
-			}
-			return nil, &skillActivationError{Invocation: invocation, Code: code, Err: err}
-		}
-		s.mu.Lock()
-		entry := s.skillLifecycle.Inventory[loaded.Descriptor.CatalogName]
-		authorized := entry.Ordinary != nil && entry.Ordinary.UserAuthorized &&
-			entry.Ordinary.Identity.Name == loaded.Descriptor.CatalogName &&
-			entry.Ordinary.Identity.Source == loaded.Descriptor.Meta.SkillFile
-		s.mu.Unlock()
-		if !skillInvocationAllowed(invocation.Route, loaded.Descriptor.Controls, authorized) {
-			return nil, &skillActivationError{Invocation: invocation, Code: "policy_denied", Err: errors.New("current invocation controls deny this route")}
+			return nil, err
 		}
 		rendered := skill.Render(loaded)
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		batch.Items = append(batch.Items, preparedSkillActivation{Invocation: invocation, Loaded: loaded, Rendered: rendered})
+		batch.Items = append(batch.Items, preparedSkillActivation{Invocation: normalized, Loaded: loaded, Rendered: rendered})
 	}
 	return batch, nil
 }
@@ -873,4 +889,116 @@ func (s *Session) skillToolActivate(ctx context.Context, skillName, toolCallID s
 		RequireCompleteOutput: true,
 		State:                 skillToolState{Outcome: outcome, Obligation: obligation},
 	}, nil
+}
+
+const maxSkillCompanionDocBytes = 256 << 10
+
+// skillToolActivateDoc handles use_skill({ skill_name, doc? }). Empty doc or
+// "SKILL.md" delegates to ordinary skillToolActivate. Any companion path first
+// passes full ordinary skill admission (live source reload, availability, and
+// source-scoped invocation controls) without minting an unused durable
+// operation ID or rendering SKILL.md, then reads the target through an
+// os.OpenRoot handle capped at maxSkillCompanionDocBytes.
+func (s *Session) skillToolActivateDoc(ctx context.Context, skillName, docPath, toolCallID string) (any, error) {
+	docPath = strings.TrimSpace(docPath)
+	if docPath == "" || strings.EqualFold(filepath.Clean(docPath), "SKILL.md") {
+		return s.skillToolActivate(ctx, skillName, toolCallID)
+	}
+	loaded, _, err := s.admitSkillInvocationSource(ctx, skillInvocation{
+		Name:       skillName,
+		Route:      "model_tool",
+		ToolCallID: toolCallID,
+	})
+	if err != nil {
+		return nil, err
+	}
+	admitted := loaded.Descriptor
+	cleaned, realBase, err := resolveSkillCompanionRelPath(admitted, docPath)
+	if err != nil {
+		return nil, err
+	}
+	if strings.EqualFold(cleaned, "SKILL.md") {
+		return s.skillToolActivate(ctx, admitted.CatalogName, toolCallID)
+	}
+	body, err := readSkillCompanionDoc(admitted, realBase, cleaned)
+	if err != nil {
+		return nil, err
+	}
+	return fmt.Sprintf("<skill-doc name=%q path=%q>\n%s\n</skill-doc>", admitted.CatalogName, filepath.ToSlash(cleaned), strings.TrimRight(body, "\n")), nil
+}
+
+func resolveSkillCompanionRelPath(descriptor skill.Descriptor, rawPath string) (cleaned, realBase string, err error) {
+	baseDir := strings.TrimSpace(descriptor.Meta.Dir)
+	if baseDir == "" {
+		return "", "", fmt.Errorf("skill %q has no base_directory for companion docs", descriptor.CatalogName)
+	}
+	realBase, err = filepath.EvalSymlinks(baseDir)
+	if err != nil {
+		return "", "", fmt.Errorf("resolve skill base_directory: %w", err)
+	}
+	relInput := rawPath
+	if filepath.IsAbs(rawPath) {
+		realIn, rerr := filepath.EvalSymlinks(rawPath)
+		if rerr != nil {
+			return "", "", fmt.Errorf("doc path %q must be relative to the skill base_directory", rawPath)
+		}
+		rel, relErr := filepath.Rel(realBase, realIn)
+		if relErr != nil || !filepath.IsLocal(rel) || rel == "." {
+			return "", "", fmt.Errorf("doc path %q resolves outside skill base_directory", rawPath)
+		}
+		relInput = rel
+	}
+	cleaned = filepath.Clean(relInput)
+	if !filepath.IsLocal(cleaned) || cleaned == "." {
+		return "", "", fmt.Errorf("doc path %q escapes skill base_directory", rawPath)
+	}
+	return cleaned, realBase, nil
+}
+
+func readSkillCompanionDoc(descriptor skill.Descriptor, realBase, cleaned string) (string, error) {
+	root, err := os.OpenRoot(realBase)
+	if err != nil {
+		return "", fmt.Errorf("open skill base_directory: %w", err)
+	}
+	defer func() { _ = root.Close() }()
+
+	// Stat before Open so a FIFO or device node inside a skill directory is
+	// rejected immediately without blocking on open(2), and oversized files
+	// fail fast before allocating read buffers.
+	preInfo, err := root.Stat(cleaned)
+	if err != nil {
+		return "", fmt.Errorf("companion doc %q not accessible in skill %q: %w", cleaned, descriptor.CatalogName, err)
+	}
+	if !preInfo.Mode().IsRegular() {
+		return "", fmt.Errorf("doc path %q is not a regular file", cleaned)
+	}
+	if preInfo.Size() > maxSkillCompanionDocBytes {
+		return "", fmt.Errorf("companion doc %q exceeds %d bytes", cleaned, maxSkillCompanionDocBytes)
+	}
+
+	f, err := root.Open(cleaned)
+	if err != nil {
+		return "", fmt.Errorf("companion doc %q not accessible in skill %q: %w", cleaned, descriptor.CatalogName, err)
+	}
+	defer func() { _ = f.Close() }()
+
+	info, err := f.Stat()
+	if err != nil {
+		return "", err
+	}
+	if !info.Mode().IsRegular() {
+		return "", fmt.Errorf("doc path %q is not a regular file", cleaned)
+	}
+	data, err := io.ReadAll(io.LimitReader(f, maxSkillCompanionDocBytes+1))
+	if err != nil {
+		return "", err
+	}
+	if len(data) > maxSkillCompanionDocBytes {
+		return "", fmt.Errorf("companion doc %q exceeds %d bytes", cleaned, maxSkillCompanionDocBytes)
+	}
+	text := string(data)
+	if parsed, perr := frontmatter.Parse(text); perr == nil && parsed.Framing == frontmatter.Framed {
+		text = parsed.Body
+	}
+	return text, nil
 }
