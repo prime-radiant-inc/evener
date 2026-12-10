@@ -259,6 +259,17 @@ func TestBuildProtocolBody_DisablePromptCacheStripsAllMarkers(t *testing.T) {
 			if blocks, ok := body["system"].([]map[string]any); ok && len(blocks) != 1 {
 				t.Fatalf("DisablePromptCache system should stay single block, got %d", len(blocks))
 			}
+
+			resWithBodyConst := res
+			resWithBodyConst.Transport = registry.Transport{
+				Body: map[string]any{"cache_control": map[string]any{"type": "ephemeral"}},
+			}
+			registry.ApplyBodyConstants(body, resWithBodyConst.Transport.Body)
+			call := (&Protocol{}).completionCall("complete", "POST", "https://api.anthropic.com/v1/messages", body, shaped, resWithBodyConst)
+			if err := call.FinalizeBody(context.Background(), body); err != nil {
+				t.Fatalf("FinalizeBody: %v", err)
+			}
+			assertNoCacheControlAnywhere(t, "finalBody", body)
 		})
 	}
 }

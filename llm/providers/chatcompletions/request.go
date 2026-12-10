@@ -174,7 +174,7 @@ func buildBody(req llm.Request, res registry.Resolved, stream bool) (out map[str
 		}
 		body[k] = v
 	}
-	if registry.StringValue(caps.CacheControl) == "anthropic" {
+	if !req.DisablePromptCache && registry.StringValue(caps.CacheControl) == "anthropic" {
 		anthropicCacheControl(body, registry.StringValue(caps.CacheTTL), durableWireEnd, hasUncached)
 	}
 	reconcileOutputField(body, maxTokensField(caps), req.MaxTokens, caps.MaxOutputTokens)
