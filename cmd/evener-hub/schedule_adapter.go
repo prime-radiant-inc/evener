@@ -159,10 +159,16 @@ func (a *hubScheduleAdapter) PollTurn(ctx context.Context, ref, sessionID, turnI
 		// cannot be tracked through the new instance.
 		return schedule.RunStatus{DaemonDead: true}, nil
 	}
+	cold := liveResp.BootGeneration == appwire.DaemonlessBootGeneration ||
+		liveResp.Thread.Status.Type == appwire.ThreadStatusClosed ||
+		liveResp.Thread.Status.Type == appwire.ThreadStatusNotLoaded
 	if status, errMsg, found := findTurnStatus(liveResp.Thread.Turns, turnID); found {
-		return schedule.RunStatus{Status: status, Error: errMsg}, nil
+		if cold && status == schedule.StatusRunning {
+			return schedule.RunStatus{DaemonDead: true}, nil
+		}
+		return schedule.RunStatus{Status: status, Error: errMsg, DaemonDead: cold}, nil
 	}
-	active := turnID != "" && (strings.TrimSpace(liveResp.Thread.Evener.ActiveTurnID) == turnID ||
+	active := !cold && turnID != "" && (strings.TrimSpace(liveResp.Thread.Evener.ActiveTurnID) == turnID ||
 		slices.ContainsFunc(liveResp.Thread.Evener.PendingMutations, func(m appwire.PendingMutation) bool { return m.TurnID == turnID }))
 	if active {
 		return schedule.RunStatus{Status: schedule.StatusRunning}, nil
@@ -172,9 +178,15 @@ func (a *hubScheduleAdapter) PollTurn(ctx context.Context, ref, sessionID, turnI
 		listed, listErr := source.ListTurns(pollCtx, appwire.ThreadTurnsListParams{Ref: ref, ThreadID: cmp.Or(sessionID, liveSessionID), TurnWindow: &appwire.ThreadTurnWindow{Turn: turnID}})
 		if listErr == nil {
 			if status, errMsg, found := findTurnStatus(listed.Data, turnID); found {
-				return schedule.RunStatus{Status: status, Error: errMsg}, nil
+				if cold && status == schedule.StatusRunning {
+					return schedule.RunStatus{DaemonDead: true}, nil
+				}
+				return schedule.RunStatus{Status: status, Error: errMsg, DaemonDead: cold}, nil
 			}
 		}
+	}
+	if cold {
+		return schedule.RunStatus{DaemonDead: true}, nil
 	}
 	// A live miss past the bounded scan settles instead of wedging past max_run.
 	return schedule.RunStatus{Status: schedule.StatusInterrupted}, nil
@@ -188,7 +200,7 @@ func (a *hubScheduleAdapter) pollTurnWithoutLive(ctx context.Context, ref, sessi
 	if isScheduleDeadSessionError(liveErr) && sessionFound {
 		return schedule.RunStatus{DaemonDead: true}, nil
 	}
-	if isTargetDeletedError(liveErr) || isScheduleTargetMissingError(liveErr) {
+	if isTargetDeletedError(liveErr) || isScheduleTargetMissingError(liveErr) || (isLocalScheduleRef(ref) && isScheduleDeadSessionError(liveErr)) {
 		return schedule.RunStatus{}, fmt.Errorf("%w: %w", schedule.ErrTargetMissing, liveErr)
 	}
 	return schedule.RunStatus{}, liveErr

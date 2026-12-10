@@ -1064,3 +1064,30 @@ func TestIsScheduleThreadBusyIncludesPendingStartAndQueue(t *testing.T) {
 		}
 	}
 }
+
+func TestScheduleAdapter_PollTurnColdRemoteCrashedAndLocalVanished(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+
+	t.Run("cold_remote_inProgress_turn_reports_DaemonDead", func(t *testing.T) {
+		f := newScheduleRPCWebFixture(t, nil)
+		f.web.sources.Add(&scriptedSource{id: "peer-cold", onRead: func(_ context.Context, _ appwire.ThreadReadParams) (appwire.ThreadReadResponse, error) {
+			resp := stubThreadReadResp(appwire.DaemonlessBootGeneration, "sess-crashed", "peer-cold:sess-crashed", "sess-crashed", appwire.ThreadStatusNotLoaded)
+			resp.Thread.Turns = []appwire.Turn{{ID: "turn-crashed", Status: appwire.TurnStatusInProgress}}
+			resp.ServingFacts = &appwire.HistoryServingFacts{ServedFrom: "saved-index"}
+			return resp, nil
+		}})
+		rs, err := f.adapter.PollTurn(ctx, "peer-cold:sess-crashed", "sess-crashed", "turn-crashed")
+		if err != nil || !rs.DaemonDead {
+			t.Fatalf("PollTurn(cold remote crashed) = (%+v, %v), want DaemonDead=true, nil err", rs, err)
+		}
+	})
+
+	t.Run("vanished_local_session_without_past_returns_ErrTargetMissing", func(t *testing.T) {
+		f := newScheduleRPCWebFixture(t, nil)
+		_, err := f.adapter.PollTurn(ctx, "local:02wMz5Txv5aIxgf9yVdd9Z", "02wMz5Txv5aIxgf9yVdd9Z", "turn-gone")
+		if !errors.Is(err, schedule.ErrTargetMissing) {
+			t.Fatalf("PollTurn(vanished local) = %v, want ErrTargetMissing", err)
+		}
+	})
+}

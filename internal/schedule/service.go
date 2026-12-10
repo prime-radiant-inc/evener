@@ -199,6 +199,10 @@ func (s *Service) Delete(ctx context.Context, id string) error {
 		return err
 	}
 	s.writeMu.Lock()
+	var keepRuns int
+	if def, loadErr := LoadDefinition(s.jobPath(id)); loadErr == nil {
+		keepRuns = def.KeepRuns
+	}
 	err := os.Remove(s.jobPath(id))
 	s.writeMu.Unlock()
 	if errors.Is(err, os.ErrNotExist) {
@@ -208,7 +212,7 @@ func (s *Service) Delete(ctx context.Context, id string) error {
 		return notFoundOrErr(id, err)
 	}
 	if s.loop != nil {
-		if err := s.loop.Cancel(ctx, id); err != nil {
+		if err := s.loop.cancelWithKeepRuns(ctx, id, keepRuns); err != nil {
 			return err
 		}
 	}

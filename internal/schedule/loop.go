@@ -207,27 +207,65 @@ func (l *Loop) cancelLocked(ctx context.Context, jobID string) error {
 	if js == nil || js.ActiveRun == nil {
 		return nil
 	}
-	run := *js.ActiveRun
 	def, loadErr := LoadDefinition(filepath.Join(l.dir, jobID+".toml"))
 	if loadErr != nil {
-		def = Definition{ID: jobID}
+		def = Definition{ID: jobID, KeepRuns: DefaultKeepRuns}
 	}
+	return l.cancelLockedWithKeepRuns(ctx, def, js)
+}
+
+func (l *Loop) cancelWithKeepRuns(ctx context.Context, jobID string, keepRuns int) error {
+	if err := l.acquirePass(ctx); err != nil {
+		return err
+	}
+	defer l.releasePass()
+	st, roErr := l.store.Load()
+	if roErr != nil {
+		return roErr
+	}
+	js := st.Jobs[jobID]
+	if js == nil || js.ActiveRun == nil {
+		return nil
+	}
+	def := Definition{ID: jobID, KeepRuns: cmp.Or(keepRuns, DefaultKeepRuns)}
+	return l.cancelLockedWithKeepRuns(ctx, def, js)
+}
+
+func (l *Loop) cancelLockedWithKeepRuns(ctx context.Context, def Definition, js *JobState) error {
+	run := *js.ActiveRun
+	finalStatus, finalErr := StatusCancelled, ""
 	if ref := refForRun(def, js, &run); run.Status == StatusRunning && ref != "" {
 		target, readErr := l.adapter.ReadTarget(ctx, ref)
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		if readErr == nil && target.Exists && sameActiveTurn(run, target) {
-			intErr := l.adapter.Interrupt(ctx, ref, cmp.Or(run.InstanceID, target.InstanceID), jobID+"|"+run.RunID+"|cancel")
-			if ctx.Err() != nil {
-				return ctx.Err()
+		needPoll := false
+		if readErr == nil && target.Exists {
+			if sameActiveTurn(run, target) {
+				intErr := l.adapter.Interrupt(ctx, ref, cmp.Or(run.InstanceID, target.InstanceID), def.ID+"|"+run.RunID+"|cancel")
+				if ctx.Err() != nil {
+					return ctx.Err()
+				}
+				switch {
+				case intErr == nil, errors.Is(intErr, ErrTargetMissing):
+				case errors.Is(intErr, ErrInterruptConflict):
+					needPoll = true
+				default:
+					return intErr
+				}
+			} else {
+				needPoll = true
 			}
-			if intErr != nil && !errors.Is(intErr, ErrInterruptConflict) && !errors.Is(intErr, ErrTargetMissing) {
-				return intErr
+		}
+		if needPoll {
+			if rs, pollErr := l.adapter.PollTurn(ctx, ref, run.SessionID, run.TurnID); pollErr == nil {
+				if terminal, ok := mapTurnStatus(rs.Status); ok {
+					finalStatus, finalErr = terminal, rs.Error
+				}
 			}
 		}
 	}
-	_, err := l.finishRun(def, run.RunID, StatusCancelled, "", "", l.adapter.Now().UTC().Truncate(time.Second))
+	_, err := l.finishRun(def, run.RunID, finalStatus, "", finalErr, l.adapter.Now().UTC().Truncate(time.Second))
 	return err
 }
 

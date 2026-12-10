@@ -286,3 +286,38 @@ func TestWrittenDefinitionRoundTrips(t *testing.T) {
 		t.Fatalf("round trip = %+v", got)
 	}
 }
+
+func TestDeletePreservesKeepRunsAndAlreadyCompletedOutcome(t *testing.T) {
+	def := testDef("job")
+	def.KeepRuns = 2
+	js := &JobState{
+		LastSlot:      baseNow.Add(-time.Hour),
+		TargetSession: "local:s1",
+		ActiveRun: &Run{
+			RunID: "run_live", Slot: baseNow.Add(-time.Minute), Ref: "local:s1",
+			SessionID: "s1", InstanceID: "i1", TurnID: "t1", Status: StatusRunning, StartedAt: baseNow.Add(-time.Minute),
+		},
+		Runs: []Run{
+			{RunID: "r2", Status: StatusSucceeded, EndedAt: baseNow.Add(-2 * time.Hour)},
+			{RunID: "r1", Status: StatusSucceeded, EndedAt: baseNow.Add(-3 * time.Hour)},
+		},
+	}
+	svc, h := newService(t, &def, js)
+	// Target already finished t1 before Delete ran (ActiveTurnID empty).
+	h.ad.targets["local:s1"] = Target{Exists: true, InstanceID: "i1", ActiveTurnID: ""}
+	h.ad.pollFn = func(_, _, _ string) (RunStatus, error) { return RunStatus{Status: StatusSucceeded}, nil }
+
+	if err := svc.Delete(context.Background(), "job"); err != nil {
+		t.Fatalf("Delete: %v", err)
+	}
+	got := h.state(t)
+	if got.ActiveRun != nil {
+		t.Fatalf("ActiveRun = %+v, want nil", got.ActiveRun)
+	}
+	if len(got.Runs) != 2 {
+		t.Fatalf("len(Runs) = %d, want 2 (KeepRuns must prune on Delete)", len(got.Runs))
+	}
+	if got.Runs[0].RunID != "run_live" || got.Runs[0].Status != StatusSucceeded {
+		t.Fatalf("Runs[0] = %+v, want run_live preserved as StatusSucceeded", got.Runs[0])
+	}
+}
