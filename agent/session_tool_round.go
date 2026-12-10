@@ -15,7 +15,6 @@ import (
 	"primeradiant.com/evener/agent/provenance"
 	"primeradiant.com/evener/agent/provider"
 	"primeradiant.com/evener/agent/schema"
-	"primeradiant.com/evener/internal/shorthash"
 	"primeradiant.com/evener/llm"
 )
 
@@ -568,7 +567,7 @@ func (s *Session) injectPostToolSteering(ctx context.Context, calls []llm.ToolCa
 	for i, call := range calls {
 		// RawArguments is always empty here: calls come from resp.ToolCalls()
 		// (value copies), before assistantHistoryMessage sets RawArguments.
-		*toolSigs = append(*toolSigs, call.Name+":"+shorthash.Sum(call.Arguments))
+		*toolSigs = append(*toolSigs, loopToolSignature(call.Name, call.Arguments))
 		failed := haveResults && results[i].IsError
 		*toolSigFailed = append(*toolSigFailed, failed)
 		if failed {
