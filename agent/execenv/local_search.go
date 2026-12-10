@@ -748,6 +748,7 @@ func ripgrepOutputEntries(stdout, dir, displayRoot string, oneFile bool, outputM
 	prefix := strings.TrimSuffix(dir, string(filepath.Separator)) + string(filepath.Separator)
 	type fileBlock struct {
 		rel     string
+		parts   []string // rel split into path segments: the sort key, computed once
 		entries []ripgrepEntry
 	}
 	var blocks []fileBlock
@@ -797,7 +798,11 @@ func ripgrepOutputEntries(stdout, dir, displayRoot string, oneFile bool, outputM
 			blocks[n-1].entries = append(blocks[n-1].entries, ent)
 		} else {
 			separated = separated || pendingSeparator
-			blocks = append(blocks, fileBlock{rel: rel, entries: []ripgrepEntry{ent}})
+			blocks = append(blocks, fileBlock{
+				rel:     rel,
+				parts:   strings.Split(rel, string(filepath.Separator)),
+				entries: []ripgrepEntry{ent},
+			})
 		}
 		pendingSeparator = false
 	}
@@ -805,7 +810,7 @@ func ripgrepOutputEntries(stdout, dir, displayRoot string, oneFile bool, outputM
 	// directory's files come before a sibling file whose name extends the
 	// directory's ("ctx/m.txt" before "ctx.txt").
 	slices.SortStableFunc(blocks, func(a, b fileBlock) int {
-		return slices.Compare(strings.Split(a.rel, string(filepath.Separator)), strings.Split(b.rel, string(filepath.Separator)))
+		return slices.Compare(a.parts, b.parts)
 	})
 	var entries []ripgrepEntry
 	for i, block := range blocks {

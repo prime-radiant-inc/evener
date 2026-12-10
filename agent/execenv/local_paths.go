@@ -248,6 +248,35 @@ func filteredEnvFrom(extra map[string]string, inherited []string) []string {
 	return out
 }
 
+// layerCommandEnv copies the cached base child environment and layers the
+// caller's per-command extra map over it. A key present in extra replaces the
+// base's entry (skipped rather than duplicated), matching filteredEnvFrom's
+// overlay precedence, and under the default and core-only policies a
+// secret-named extra key is dropped just as filteredEnvFrom drops it.
+//
+// The result is always non-nil: an empty non-nil Env tells os/exec to start the
+// child with an empty environment, while a nil Env means "inherit this
+// process's", which would bypass EnvPolicyNone entirely.
+func layerCommandEnv(policy EnvVarPolicy, base []string, extra map[string]string) []string {
+	out := make([]string, 0, len(base)+len(extra))
+	for _, kv := range base {
+		if k, _, ok := strings.Cut(kv, "="); ok {
+			if _, overridden := extra[k]; overridden {
+				continue
+			}
+		}
+		out = append(out, kv)
+	}
+	filterSecrets := policy == EnvPolicyDefault || policy == EnvPolicyCoreOnly
+	for k, v := range extra {
+		if filterSecrets && sandbox.IsSecretEnvName(k) {
+			continue
+		}
+		out = append(out, k+"="+v)
+	}
+	return out
+}
+
 // ShellEscapeArgs joins args into a single POSIX-shell command string, quoting
 // each token so it survives the shell word-splitting ExecCommand performs for a
 // POSIX shell. It is the argv-discipline helper used to assemble shell command

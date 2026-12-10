@@ -4,6 +4,7 @@ import (
 	"maps"
 	"os"
 	"os/exec"
+	"slices"
 	"sync"
 	"time"
 
@@ -148,6 +149,21 @@ type LocalExecutionEnvironment struct {
 	// when the probe never ran or answered with no usable PATH.
 	LoginPATHProbeError string
 
+	// envMu guards the derived child environment below. baseEnvironment derives
+	// the filtered inherited environment plus this environment's overlay once
+	// and reuses it while every input is unchanged: EnvPolicy, the overlay
+	// inputs (LoginPATH, sandbox shape, scratch and temp paths), and the
+	// inherited entries themselves. The inherited entries are re-read on every
+	// spawn and compared, so a process-environment change, a moved scratch, or
+	// a test source that answers differently is seen by the next spawn rather
+	// than cached past. baseEnvironment always returns a shared slice; callers
+	// get a per-call copy from layerCommandEnv.
+	envMu            sync.Mutex
+	baseEnv          []string
+	baseEnvPolicy    EnvVarPolicy
+	baseEnvSession   sessionOverlay
+	baseEnvInherited []string
+
 	// scratchMu guards both per-session scratch fields, ownedSessionTmp above
 	// and unsandboxedScratch below: a session's environment swap moves them
 	// between environment objects (AdoptSessionScratch) while a child sharing
@@ -271,20 +287,84 @@ func (e *LocalExecutionEnvironment) commands() commandRuntimeFactory {
 }
 
 func (e *LocalExecutionEnvironment) commandEnvironment(extra map[string]string) []string {
+	return layerCommandEnv(e.EnvPolicy, e.baseEnvironment(), extra)
+}
+
+// baseEnvironment derives the filtered child environment this environment
+// contributes to every spawn — the inherited entries, filtered by EnvPolicy,
+// with the session overlay (login PATH, scratch and TMPDIR) on top — and
+// caches it until one of its inputs changes. Deriving it fresh scans every
+// inherited variable against the secret-name rules and allocates a full
+// output slice per spawn; the inputs are the policy, the overlay paths, and
+// the inherited entries themselves, all of which are re-read here so no
+// change can be cached past.
+//
+// The returned slice is shared with the cache: callers must not mutate it.
+// commandEnvironment is the only caller, and layerCommandEnv copies.
+func (e *LocalExecutionEnvironment) baseEnvironment() []string {
+	policy := e.EnvPolicy
+	session := e.readSessionOverlay()
 	inherited := os.Environ()
 	if e.inheritedEnv != nil {
 		inherited = e.inheritedEnv()
 	}
-	return filteredEnvWithSource(e.EnvPolicy, e.overlaySessionEnv(extra), inherited)
+	e.envMu.Lock()
+	defer e.envMu.Unlock()
+	if e.baseEnv != nil &&
+		e.baseEnvPolicy == policy &&
+		e.baseEnvSession == session &&
+		slices.Equal(e.baseEnvInherited, inherited) {
+		return e.baseEnv
+	}
+	e.baseEnv = filteredEnvWithSource(policy, session.overlay(nil), inherited)
+	e.baseEnvPolicy = policy
+	e.baseEnvSession = session
+	// Clone: an inherited source may hand back its own backing slice and change
+	// it in place, which would make the next comparison trivially equal against
+	// a snapshot the base was not derived from.
+	e.baseEnvInherited = slices.Clone(inherited)
+	return e.baseEnv
 }
 
-// overlaySessionEnv layers this environment's developer-PATH override
-// (LoginPATH) and, for an unsandboxed session, its always-on scratch vars
-// onto extra, without mutating the caller's map. A caller-supplied value in
-// extra always wins — this only fills in what the caller left unset. A
-// sandboxed env (Wrapper != nil) never gets scratch vars here: those come
-// from sandbox.ApplyEnvFloor at the spawn site instead, so sandboxed
-// behavior is byte-identical to before.
+// sessionOverlay is the overlay this environment contributes to every spawn: the
+// developer-PATH override (LoginPATH) and, for an unsandboxed session, its
+// always-on scratch vars. It is also the cache key for the derived base: every
+// field changes what that base contains. The caller's per-command extra map is
+// layered on later and never part of this value.
+type sessionOverlay struct {
+	loginPATH string
+	sandboxed bool
+	scratch   string
+	tmpDir    string
+}
+
+// readSessionOverlay reads the current overlay inputs, provisioning the lazy
+// unsandboxed scratch and temp container on first use. Provisioning happens on
+// every spawn's path so a scratch moved (AdoptSessionScratch), replaced
+// (DisposeUnsandboxedScratch), or newly provisioned after a failure changes
+// the value the next spawn exports instead of leaving a stale one cached.
+func (e *LocalExecutionEnvironment) readSessionOverlay() sessionOverlay {
+	s := sessionOverlay{loginPATH: e.LoginPATH, sandboxed: e.Wrapper != nil}
+	if s.sandboxed {
+		return s
+	}
+	s.scratch = e.unsandboxedScratchDir()
+	if e.tmpDirNamesScratch() {
+		// The confined shape's temp IS its scratch, so an unprovisioned scratch
+		// leaves TMPDIR inherited rather than inventing a path the file tools
+		// cannot write.
+		s.tmpDir = s.scratch
+	} else {
+		s.tmpDir = e.unsandboxedTmpDir()
+	}
+	return s
+}
+
+// overlay layers the environment's overlay variables under extra, without
+// mutating the caller's map. A caller-supplied value in extra always wins —
+// this only fills in what the caller left unset. A sandboxed env (Wrapper !=
+// nil) never gets scratch vars here: those come from sandbox.ApplyEnvFloor at
+// the spawn site instead, so sandboxed behavior is byte-identical to before.
 //
 // EVENER_SCRATCH_DIR always names this env's private session scratch. TMPDIR
 // names the same directory only while this env's file tools are confined; an
@@ -293,33 +373,23 @@ func (e *LocalExecutionEnvironment) commandEnvironment(extra map[string]string) 
 // children may become another uid and a 0700 scratch is unwritable by it (#495).
 // The amended decision record — docs/superpowers/specs/2026-07-15-session-scratch-and-orchestration-posture-design.md,
 // "Environment" — is the normative statement of that rule.
-func (e *LocalExecutionEnvironment) overlaySessionEnv(extra map[string]string) map[string]string {
+func (s sessionOverlay) overlay(extra map[string]string) map[string]string {
 	overlay := map[string]string{}
-	if e.LoginPATH != "" {
-		overlay[envvars.Path.Name] = e.LoginPATH
+	if s.loginPATH != "" {
+		overlay[envvars.Path.Name] = s.loginPATH
 	}
-	if e.Wrapper == nil {
+	if !s.sandboxed {
 		// EVENER_SCRATCH_DIR and TMPDIR are provisioned INDEPENDENTLY. They answer
 		// different needs, so one failing must not suppress the other: a host that
 		// cannot serve a private scratch can still serve a world-usable temp, and
 		// inheriting an ambient TMPDIR — which may itself be a private directory — is
 		// exactly the failure #495 is about. Each failure leaves only its OWN
 		// variable unset (inherited) rather than re-pointing it at the other.
-		scratch := e.unsandboxedScratchDir()
-		if scratch != "" {
-			overlay[envvars.EVENERScratchDir.Name] = scratch
+		if s.scratch != "" {
+			overlay[envvars.EVENERScratchDir.Name] = s.scratch
 		}
-		tmpDir := ""
-		if e.tmpDirNamesScratch() {
-			// The confined shape's temp IS its scratch, so an unprovisioned scratch
-			// leaves TMPDIR inherited (today's behavior) rather than inventing a path
-			// the file tools cannot write.
-			tmpDir = scratch
-		} else {
-			tmpDir = e.unsandboxedTmpDir()
-		}
-		if tmpDir != "" {
-			overlay[envvars.TmpDir.Name] = tmpDir
+		if s.tmpDir != "" {
+			overlay[envvars.TmpDir.Name] = s.tmpDir
 		}
 	}
 	if len(overlay) == 0 {
