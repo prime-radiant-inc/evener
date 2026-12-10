@@ -96,15 +96,15 @@ func (s *Session) canRunCode() bool {
 }
 
 const (
-	runCodeHybridDescription = `Run plain ES2020 async JS in a persistent QuickJS workspace (no TS/Node/fs/require/fetch/import; top-level await/return; structured-cloneable const/let/var survive checkpoint restore/compaction; functions live only in the warm worker; tools.*, artifacts.*, phase, log, globalThis.image, globalThis.chunks, lines, grepLines, store/load). Tools: await tools.shell({command,intent}) -> .output/.stdout; artifacts.last("shell"), artifacts.list(), or stat/read/lines/search on artifact:/job:/call:/"last". All MCP tools (tools.<server>__<tool>) live here: discover via tools.search(q) or tools.list().`
+	runCodeHybridDescription = `Run plain ES2020 async JS in a persistent QuickJS workspace (no TS/Node/fs/require/fetch/import; top-level await/return; structured-cloneable const/let/var survive checkpoint restore/compaction; functions live only in the warm worker; tools.*, artifacts.*, phase, log, globalThis.image, globalThis.chunks, lines, grepLines, store/load). Tools: await tools.shell({command,intent}) -> .output/.stdout; outer-call lookups via artifacts.last(tool?)/artifacts.list(), or stat/read/lines/search on artifact:/job:/call:/"last". All MCP tools (tools.<server>__<tool>) live here: discover via tools.search(q) or tools.list().`
 
 	runCodeOnlyDescription = `Run plain ES2020 async JS in a persistent QuickJS workspace (no TS/Node/fs/require/fetch/import; top-level await/return; structured-cloneable const/let/var values survive checkpoint restore & compaction, while functions/closures live only in the warm worker; never bind reserved globals: tools, artifacts, workspace, phase, communicate, console, store, load, exit).
 APIs (pass intent on nested calls; call phase(name) at stage boundaries):
-- tools.shell({command,cwd?,mode?,timeout_ms?,intent}) -> {output,stdout,exit_code,truncated,job_id?,transcript_ref?,artifactRef?} (job-backed output: use artifacts.* on job:<job_id> or tools.read_transcript({transcript_ref}); buffered envs also populate stderr)
+- const r = await tools.shell({command,cwd?,mode?,timeout_ms?,intent}) -> {output,exit_code,truncated,job_id?,transcript_ref?,artifactRef?} with r.stdout aliasing r.output directly (buffered envs also populate stderr); when job-backed, pass r.transcript_ref ("job:<id>") to await artifacts.search(r.transcript_ref, pat) / artifacts.read(r.transcript_ref) or tools.read_transcript({transcript_ref})
 - tools.read_file({file_path,offset?,limit?,intent}) -> returns {content,raw,truncated,artifactRef?} (result.raw strips line numbers)
 - tools.apply_patch({patch,intent}) | tools.edit_file({file_path,edits:[{old_string,new_string,replace_all?}],intent}) | tools.write_file({file_path,content,intent}) (new files/short scripts; use String.raw for backslashes/\x00)
 - tools.web_fetch({url,question,intent}) | tools.task_list({add?,update?,intent}) | tools.grep/glob/list_dir | await tools.search(q) -> [{name,summary,...}], describe(n), list(); invoke MCP/other tools as tools.<name>(args)
-- artifacts.stat(ref) | artifacts.read(ref,{offsetBytes?,maxBytes?}) | artifacts.lines(ref,{startLine?,count?}) | artifacts.search(ref,pat,{offsetBytes?,limit?,ignoreCase?,contextLines?}) | artifacts.list({limit?}) | artifacts.last(tool?) — ref accepts artifact:<id>, job:<job_id>, call:<tool_call_id>, or "last"/"last:<tool>"; await artifacts.last("shell") resolves to {bytes,callId,data,ref,tool,truncated} with .stdout aliasing .data for shell results
+- artifacts.stat(ref) | artifacts.read(ref,{offsetBytes?,maxBytes?}) | artifacts.lines(ref,{startLine?,count?}) | artifacts.search(ref,pat,{offsetBytes?,limit?,ignoreCase?,contextLines?}) | artifacts.list({limit?}) | artifacts.last(tool?) — ref accepts artifact:<id>, job:<job_id>, call:<tool_call_id>, or "last"/"last:<tool>"; artifacts.last(tool?) and artifacts.list() are outer-call lookups (prior outer turns before switching modes or outer allowed tools), resolving to {bytes,callId,data,ref,tool,truncated} with .stdout aliasing .data for outer shell calls
 - helpers: phase, log, globalThis.image, sleep, setTimeout, globalThis.chunks, lines, grepLines, store/load.
 Reach for this on repeated loops (multi-step build/diff/verify harnesses, cross-file scans/rewrites, combinatoric checks) and keep parsed datasets in named top-level [workspace] variables across turns.`
 )
@@ -908,6 +908,9 @@ func (s *Session) execArtifactReadOp(ctx context.Context, ref string, req codemo
 			)
 			if err != nil {
 				return nil, artifactReadHostError(err)
+			}
+			if env.SkippedPartialPrefix {
+				baseLine++
 			}
 			return formatArtifactSearchResult(env, baseLine), nil
 		}

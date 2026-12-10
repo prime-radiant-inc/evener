@@ -19,6 +19,8 @@ import (
 	"primeradiant.com/evener/agent/internal/codemode"
 	"primeradiant.com/evener/agent/internal/jobstore"
 	"primeradiant.com/evener/agent/internal/tool"
+	"primeradiant.com/evener/agent/provider"
+	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/identifier"
 	"primeradiant.com/evener/internal/testwait"
 	"primeradiant.com/evener/llm"
@@ -377,6 +379,83 @@ func TestArtifactsJobRefs(t *testing.T) {
 		}
 	})
 
+	t.Run("mid-line-pruned job search line numbers match artifacts.lines across page 1 and continuation pages", func(t *testing.T) {
+		t.Parallel()
+		sess, host := transparentResultsSession(t)
+		owner := identifier.MustNewSessionID()
+		var b strings.Builder
+		for i := 1; i <= 100; i++ {
+			fmt.Fprintf(&b, "line %03d %s payload padding padding padding\n", i, strings.Repeat("x", 60))
+		}
+		payload := b.String()
+		jobID, _, retained := transparentResultsSeedJob(t, sess, owner, payload, 2048)
+		target, err := locateLocalJobRetainedTarget(sess.stateDir, jobID)
+		if err != nil {
+			t.Fatalf("locate job: %v", err)
+		}
+		meta, err := readLocalJobRetainedMetadata(target)
+		if err != nil {
+			t.Fatalf("read metadata: %v", err)
+		}
+		if retained <= 0 || !meta.RetainedStartPartial {
+			t.Fatalf("fixture must prune mid-line: retained=%d partial=%v", retained, meta.RetainedStartPartial)
+		}
+
+		jobRef := "job:" + jobID
+		sr1, err := transparentResultsArtifactOp(t, host, codemode.BridgeArtifactRequest{
+			Op:      "search",
+			Ref:     jobRef,
+			Pattern: `line 09[56]`,
+			Limit:   1,
+		})
+		if err != nil {
+			t.Fatalf("search page 1 from default offset: %v", err)
+		}
+		m1, _ := sr1["matches"].([]artifactSearchMatch)
+		if len(m1) != 1 {
+			t.Fatalf("page 1 matches = %#v, want 1 match", m1)
+		}
+		wantOff95 := int64(strings.Index(payload, "line 095 "))
+		if m1[0].ByteOffset != wantOff95 {
+			t.Fatalf("page 1 ByteOffset = %d, want lifetime offset %d", m1[0].ByteOffset, wantOff95)
+		}
+		contMap, _ := sr1["continuation"].(map[string]any)
+		nextOff, _ := contMap["offsetBytes"].(int64)
+		sr2, err := transparentResultsArtifactOp(t, host, codemode.BridgeArtifactRequest{
+			Op:          "search",
+			Ref:         jobRef,
+			Pattern:     `line 09[56]`,
+			OffsetBytes: nextOff,
+			OffsetSet:   true,
+			Limit:       1,
+		})
+		if err != nil {
+			t.Fatalf("search page 2 from continuation offset %d: %v", nextOff, err)
+		}
+		m2, _ := sr2["matches"].([]artifactSearchMatch)
+		if len(m2) != 1 {
+			t.Fatalf("page 2 matches = %#v, want 1 match", m2)
+		}
+		if m2[0].Line != m1[0].Line+1 {
+			t.Fatalf("adjacent matches have non-adjacent line numbers: page1=%d page2=%d", m1[0].Line, m2[0].Line)
+		}
+		for idx, match := range []artifactSearchMatch{m1[0], m2[0]} {
+			ln, err := transparentResultsArtifactOp(t, host, codemode.BridgeArtifactRequest{
+				Op:        "lines",
+				Ref:       jobRef,
+				StartLine: match.Line,
+				Count:     1,
+			})
+			if err != nil {
+				t.Fatalf("lines(startLine=%d) for match %d: %v", match.Line, idx+1, err)
+			}
+			gotLines, _ := ln["lines"].([]string)
+			if len(gotLines) != 1 || gotLines[0] != match.Text {
+				t.Fatalf("match %d line=%d text=%q != artifacts.lines(%d)=%#v", idx+1, match.Line, match.Text, match.Line, gotLines)
+			}
+		}
+	})
+
 	t.Run("unknown and non-artifact refs stay rejected", func(t *testing.T) {
 		t.Parallel()
 		_, host := transparentResultsSession(t)
@@ -517,6 +596,87 @@ func TestExecToolCapturesOuterToolResults(t *testing.T) {
 		}
 		if last["tool"] != "tr_probe" || last["callId"] != "c-exec" || last["data"] != "probe output" {
 			t.Fatalf("last = %#v, want the execTool probe result", last)
+		}
+	})
+
+	t.Run("unbacked non-error output over 256 KiB offloads to artifact store instead of returning stale prior call", func(t *testing.T) {
+		t.Parallel()
+		sess, host := transparentResultsSession(t)
+		bigPayload := strings.Repeat("😀", 80_000) // 80k runes (< 100k char limit), 320,000 bytes (> 256 KiB inline cap)
+		callNum := 0
+		if err := sess.reg.Register(tool.RegisteredTool{
+			Definition: llm.ToolDefinition{
+				Name:        "tr_big_utf8",
+				Description: "oversized non-truncated utf8 test tool",
+				Parameters:  map[string]any{"type": "object", "properties": map[string]any{}},
+			},
+			Limit: schema.ToolOutputLimit{MaxChars: 100_000, Strategy: schema.TruncHeadTail},
+			Exec: func(_ context.Context, _ execenv.ExecutionEnvironment, _ map[string]any) (any, error) {
+				callNum++
+				if callNum == 1 {
+					return "old output", nil
+				}
+				return bigPayload, nil
+			},
+		}); err != nil {
+			t.Fatalf("register tr_big_utf8: %v", err)
+		}
+
+		res1 := sess.execTool(context.Background(), transparentResultsCall("c-utf8-1", "tr_big_utf8", `{}`), "")
+		if res1.IsError || res1.Truncated {
+			t.Fatalf("call 1 failed or truncated: err=%v trunc=%v", res1.IsError, res1.Truncated)
+		}
+		res2 := sess.execTool(context.Background(), transparentResultsCall("c-utf8-2", "tr_big_utf8", `{}`), "")
+		if res2.IsError || res2.Truncated {
+			t.Fatalf("call 2 failed or truncated: err=%v trunc=%v outLen=%d", res2.IsError, res2.Truncated, len(res2.FullOutput))
+		}
+
+		list, err := transparentResultsArtifactOp(t, host, codemode.BridgeArtifactRequest{Op: "list"})
+		if err != nil {
+			t.Fatalf("artifacts.list: %v", err)
+		}
+		entries, _ := list["entries"].([]map[string]any)
+		if len(entries) < 2 || entries[0]["ref"] != "call:c-utf8-2" {
+			t.Fatalf("artifacts.list entries = %#v, want call:c-utf8-2 newest", entries)
+		}
+		listHandle, _ := entries[0]["handle"].(string)
+		if !strings.HasPrefix(listHandle, "artifact:") || entries[0]["bytes"] != len(bigPayload) {
+			t.Fatalf("call:c-utf8-2 list entry = %#v, want artifact:<id> handle and bytes=%d", entries[0], len(bigPayload))
+		}
+
+		last, err := transparentResultsArtifactOp(t, host, codemode.BridgeArtifactRequest{Op: "last", Ref: "tr_big_utf8"})
+		if err != nil {
+			t.Fatalf("artifacts.last(tr_big_utf8): %v", err)
+		}
+		lastHandle, _ := last["handle"].(string)
+		lastData, _ := last["data"].(string)
+		if last["callId"] != "c-utf8-2" || lastHandle != listHandle || last["bytes"] != len(bigPayload) ||
+			last["truncated"] != true || !utf8.ValidString(lastData) || !strings.HasPrefix(bigPayload, lastData) {
+			t.Fatalf("artifacts.last(tr_big_utf8) = callId=%v handle=%q bytes=%v trunc=%v dataLen=%d, want call 2 via %q",
+				last["callId"], lastHandle, last["bytes"], last["truncated"], len(lastData), listHandle)
+		}
+
+		rd, err := transparentResultsArtifactOp(t, host, codemode.BridgeArtifactRequest{
+			Op:       "read",
+			Ref:      "call:c-utf8-2",
+			MaxBytes: maxArtifactReadBytes,
+		})
+		if err != nil {
+			t.Fatalf("artifacts.read(call:c-utf8-2): %v", err)
+		}
+		if rd["data"] != bigPayload || rd["eof"] != true {
+			t.Fatalf("artifacts.read(call:c-utf8-2) len=%d eof=%v, want full %d bytes and eof=true", len(fmt.Sprint(rd["data"])), rd["eof"], len(bigPayload))
+		}
+
+		// Oversized error outputs without an existing artifactRef remain skipped.
+		sess.noteOuterToolResult(
+			transparentResultsCall("c-utf8-err", "tr_big_utf8", `{}`),
+			nil,
+			transparentResultsExecResult("tr_big_utf8", "c-utf8-err", bigPayload, true),
+			"",
+		)
+		if _, err := host.ArtifactOp(context.Background(), codemode.BridgeArtifactRequest{Op: "read", Ref: "call:c-utf8-err"}); err == nil {
+			t.Fatal("oversized error without artifactRef must not be offloaded into outerToolResults")
 		}
 	})
 
@@ -808,6 +968,14 @@ func TestRunCodeDescriptionsExposeShippedAPIsOnly(t *testing.T) {
 		} {
 			if strings.Contains(tc.desc, absentToken) {
 				t.Errorf("%s run_code description advertises unshipped API token %q:\n%s", tc.name, absentToken, tc.desc)
+			}
+		}
+		if tc.name == "code_mode_only" {
+			if strings.Contains(tc.desc, `artifacts.last("shell")`) {
+				t.Errorf("code_mode_only run_code description must not advertise misleading artifacts.last(\"shell\"):\n%s", tc.desc)
+			}
+			if !strings.Contains(tc.desc, "r.transcript_ref") {
+				t.Errorf("code_mode_only run_code description missing r.transcript_ref API token:\n%s", tc.desc)
 			}
 		}
 	}
@@ -1438,6 +1606,66 @@ func TestArtifactsCanonicalToolFilterEmptyOutputAndJobReaderBounds(t *testing.T)
 		_, err = host.ArtifactOp(context.Background(), codemode.BridgeArtifactRequest{Op: "last", Ref: "grep"})
 		if err == nil || !strings.Contains(err.Error(), `"last:grep"`) {
 			t.Fatalf("missing last:grep err = %v, want quoted \"last:grep\"", err)
+		}
+	})
+
+	t.Run("cross-provider wire aliases resolve on Google and OpenAI profiles", func(t *testing.T) {
+		t.Parallel()
+		for _, tc := range []struct {
+			name        string
+			profile     *provider.Profile
+			captureName string
+			queryAlias  string
+		}{
+			{
+				name:        "google session resolves openai exec_command alias",
+				profile:     newGeminiProfile("gemini-2.5-pro"),
+				captureName: "run_shell_command",
+				queryAlias:  "exec_command",
+			},
+			{
+				name:        "openai session resolves google run_shell_command alias",
+				profile:     NewOpenAIProfile("gpt-5.2"),
+				captureName: "exec_command",
+				queryAlias:  "run_shell_command",
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				sess := newSession(t,
+					withProfile(tc.profile),
+					withStateDir(t.TempDir()),
+					withConfig(SessionConfig{
+						CodeMode:       true,
+						AgentsDocPath:  filepath.Join(t.TempDir(), "no-personal-AGENTS.md"),
+						codeWorkerPool: newTestCodeWorkerPoolStub(t, nil),
+					}),
+				)
+				_ = drainEvents(sess)
+				host := sess.newCodeBridgeHost(context.Background(), "outer-alias", "cell-alias", nil)
+
+				sess.noteOuterToolResult(
+					transparentResultsCall("c-cross", tc.captureName, `{}`),
+					nil,
+					transparentResultsExecResult("shell", "c-cross", "cross-provider-ok", false),
+					"",
+				)
+
+				last, err := transparentResultsArtifactOp(t, host, codemode.BridgeArtifactRequest{Op: "last", Ref: tc.queryAlias})
+				if err != nil {
+					t.Fatalf("artifacts.last(%q): %v", tc.queryAlias, err)
+				}
+				if last["callId"] != "c-cross" || last["data"] != "cross-provider-ok" {
+					t.Fatalf("artifacts.last(%q) = %#v, want c-cross", tc.queryAlias, last)
+				}
+				rd, err := transparentResultsArtifactOp(t, host, codemode.BridgeArtifactRequest{Op: "read", Ref: "last:" + tc.queryAlias})
+				if err != nil {
+					t.Fatalf("artifacts.read(last:%s): %v", tc.queryAlias, err)
+				}
+				if rd["data"] != "cross-provider-ok" {
+					t.Fatalf("artifacts.read(last:%s) = %#v, want cross-provider-ok", tc.queryAlias, rd)
+				}
+			})
 		}
 	})
 

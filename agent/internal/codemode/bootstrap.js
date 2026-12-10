@@ -397,8 +397,13 @@
   function __evenerDecorateToolResult__(toolName, val) {
     if (!val || typeof val !== "object" || Array.isArray(val) || !Object.isExtensible(val)) return val;
     if (__evenerIsShellTool__(toolName)) {
-      if (typeof val.stdout !== "string" && typeof val.output === "string") {
-        val.stdout = val.output;
+      if (!Object.prototype.hasOwnProperty.call(val, "stdout") && typeof val.output === "string") {
+        Object.defineProperty(val, "stdout", {
+          value: val.output,
+          writable: true,
+          enumerable: false,
+          configurable: true,
+        });
       }
       if (!Object.prototype.hasOwnProperty.call(val, "text")) {
         if (typeof val.output === "string") {
@@ -458,15 +463,21 @@
     },
   });
 
-  // Expose .stdout on artifacts.last results: shell-family text aliases .data, else "".
+  // Expose non-enumerable .stdout on artifacts.last results: shell-family text aliases .data, else "".
   function __evenerDecorateLastResult(val) {
     if (!val || typeof val !== "object" || Array.isArray(val) || !Object.isExtensible(val)) return val;
     if (Object.prototype.hasOwnProperty.call(val, "stdout")) return val;
     const tool = typeof val.tool === "string" ? val.tool : "";
-    val.stdout =
+    const stdout =
       __evenerIsShellTool__(tool) && val.encoding !== "base64" && typeof val.data === "string"
         ? val.data
         : "";
+    Object.defineProperty(val, "stdout", {
+      value: stdout,
+      writable: true,
+      enumerable: false,
+      configurable: true,
+    });
     return val;
   }
 

@@ -11,6 +11,7 @@ import (
 	"primeradiant.com/evener/agent/internal/codemode"
 	"primeradiant.com/evener/agent/internal/jobstore"
 	"primeradiant.com/evener/agent/internal/tool"
+	"primeradiant.com/evener/agent/internal/tool/wirenames"
 	"primeradiant.com/evener/llm"
 )
 
@@ -47,13 +48,21 @@ func (s *Session) noteOuterToolResult(call llm.ToolCallData, originalArgs json.R
 	if isAPILogToolCall(entry.Tool, originalArgs) || isAPILogToolCall(entry.Tool, call.Arguments) {
 		entry.Excluded = true
 	} else {
+		raw := shellFamilyRawOutput(entry.Tool, res, res.FullOutput)
 		if jobID, totalBytes := shellResultJobInfo(entry.Tool, res); jobID != "" {
 			entry.Ref, entry.Bytes = "job:"+jobID, max(entry.Bytes, int(totalBytes))
 		} else if artifactRef != "" {
 			entry.Ref = artifactRef
-		} else if entry.Bytes <= outerToolResultEntryInlineCap {
-			entry.Output = shellFamilyRawOutput(entry.Tool, res, res.FullOutput)
-			entry.Bytes = len(entry.Output)
+		} else if len(raw) <= outerToolResultEntryInlineCap {
+			entry.Output = raw
+			entry.Bytes = len(raw)
+		} else if !entry.IsError {
+			ref, err := s.putArtifact(raw)
+			if err != nil || ref == "" {
+				return
+			}
+			entry.Ref = ref
+			entry.Bytes = len(raw)
 		} else {
 			return
 		}
@@ -119,7 +128,7 @@ func shellFamilyRawOutput(toolName string, res tool.ExecResult, fallback string)
 
 // lastOuterToolResult resolves the newest non-error, non-excluded outer result.
 func (s *Session) lastOuterToolResult(toolFilter string) (outerToolResult, bool) {
-	toolFilter = canonicalToolName(toolFilter, s.currentToolNameMap())
+	toolFilter = wirenames.Canonical(canonicalToolName(toolFilter, s.currentToolNameMap()))
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for _, e := range slices.Backward(s.outerToolResults) {

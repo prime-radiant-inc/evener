@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -337,5 +338,130 @@ func TestCodeMode_RealQuickJSWorkerEndToEndPersistenceAndRestore(t *testing.T) {
 	}
 	if !strings.Contains(finalMsg, `"base":40`) || !strings.Contains(finalMsg, `"label":"alpha"`) || !strings.Contains(finalMsg, `"sum":48`) || !strings.Contains(finalMsg, `"bigLen":300002`) || !strings.Contains(finalMsg, `"rejoined":true`) || !strings.Contains(finalMsg, `"keyedOK":true`) || !strings.Contains(finalMsg, `"bytesOK":true`) {
 		t.Fatalf("restored QuickJS workspace output = %q, want base=40, label=alpha, sum=48, bigLen=300002, rejoined=true, keyedOK=true, bytesOK=true", finalMsg)
+	}
+}
+
+func TestCodeMode_RealQuickJSWorkerShellReturnNotDoubleSerialized(t *testing.T) {
+	if runtime.GOOS != "linux" && runtime.GOOS != "darwin" {
+		t.Skip("OS code-worker sandbox supported on linux/darwin only")
+	}
+	t.Parallel()
+
+	exePath, err := os.Executable()
+	if err != nil {
+		t.Fatalf("os.Executable: %v", err)
+	}
+	workerCmd := []string{exePath, "_code-worker"}
+
+	stateDir := t.TempDir()
+	workDir := t.TempDir()
+
+	findToolResult := func(msgs []llm.Message, callID string) string {
+		for _, msg := range slices.Backward(msgs) {
+			for _, p := range msg.Content {
+				if p.ToolResult != nil && p.ToolResult.ToolCallID == callID {
+					if s, ok := p.ToolResult.Content.(string); ok {
+						return s
+					}
+				}
+			}
+		}
+		return ""
+	}
+	var cell1Result, cell2Result string
+	prov := &scriptedProvider{
+		name: "openai",
+		steps: []func(llm.Request) llm.Response{
+			func(req llm.Request) llm.Response {
+				return llm.Response{
+					Provider: "openai",
+					Model:    req.Model,
+					Message: llm.Message{
+						Role: llm.RoleAssistant,
+						Content: []llm.ContentPart{{
+							Kind: llm.ContentToolCall,
+							ToolCall: &llm.ToolCallData{
+								ID:        "rc-sh-check",
+								Name:      "run_code",
+								Type:      "function",
+								Arguments: json.RawMessage(`{"code":"const r = await tools.shell({ command: \"awk 'BEGIN { for (i=0;i<100;i++) printf \\\"%0100d\\\\n\\\", i }'\", intent: \"Generating 10 KiB shell output\" }); return { same: r.stdout === r.output, len: r.output.length, enumStdout: Object.keys(r).includes('stdout'), serializedHasStdout: JSON.stringify(r).includes('\"stdout\"') };","intent":"Checking tools.shell stdout alias non-enumerability"}`),
+							},
+						}},
+					},
+					Finish: llm.FinishReason{Reason: llm.FinishReasonToolCalls},
+				}
+			},
+			func(req llm.Request) llm.Response {
+				cell1Result = findToolResult(req.Messages, "rc-sh-check")
+				return llm.Response{
+					Provider: "openai",
+					Model:    req.Model,
+					Message: llm.Message{
+						Role: llm.RoleAssistant,
+						Content: []llm.ContentPart{{
+							Kind: llm.ContentToolCall,
+							ToolCall: &llm.ToolCallData{
+								ID:        "rc-sh-ret",
+								Name:      "run_code",
+								Type:      "function",
+								Arguments: json.RawMessage(`{"code":"return await tools.shell({ command: \"awk 'BEGIN { for (i=0;i<100;i++) printf \\\"%0100d\\\\n\\\", i }'\", intent: \"Returning 10 KiB shell result directly\" });","intent":"Returning 10 KiB tools.shell result from run_code"}`),
+							},
+						}},
+					},
+					Finish: llm.FinishReason{Reason: llm.FinishReasonToolCalls},
+				}
+			},
+			func(req llm.Request) llm.Response {
+				cell2Result = findToolResult(req.Messages, "rc-sh-ret")
+				return scriptedCommunicate("done")
+			},
+		},
+	}
+
+	client := llm.NewClient()
+	client.Register(prov)
+	profile := provider.NewOpenAIProfile("gpt-test")
+
+	sess, err := agent.NewSession(client, profile, execenv.NewLocalExecutionEnvironment(workDir), agent.SessionConfig{
+		StateDir:          stateDir,
+		CodeMode:          true,
+		CodeWorkerCommand: workerCmd,
+		ForceRealIO:       true,
+	})
+	if err != nil {
+		t.Fatalf("NewSession: %v", err)
+	}
+	defer sess.Close()
+
+	if _, err := sess.ProcessInput(context.Background(), "run shell via run_code", nil); err != nil {
+		t.Fatalf("ProcessInput: %v", err)
+	}
+
+	if !strings.Contains(cell1Result, `"same":true`) || !strings.Contains(cell1Result, `"len":10100`) ||
+		!strings.Contains(cell1Result, `"enumStdout":false`) || !strings.Contains(cell1Result, `"serializedHasStdout":false`) {
+		t.Fatalf("cell1Result = %q, want same=true len=10100 enumStdout=false serializedHasStdout=false", cell1Result)
+	}
+
+	// Cell 2 returns the raw ~10 KiB tools.shell object directly; without
+	// double-serializing synthesized stdout, it fits under the 16,000-byte
+	// projection budget without truncation.
+	if strings.Contains(cell2Result, "artifact:") || len(cell2Result) >= 16000 {
+		t.Fatalf("cell2Result exceeded 16 KiB budget or was truncated (len=%d): %s", len(cell2Result), cell2Result[:min(len(cell2Result), 400)])
+	}
+	if strings.Contains(cell2Result, `"stdout"`) {
+		t.Fatalf("cell2Result serialized synthesized stdout key (len=%d)", len(cell2Result))
+	}
+	var decoded struct {
+		Output    string `json:"output"`
+		ExitCode  int    `json:"exit_code"`
+		JobID     string `json:"job_id"`
+		Truncated bool   `json:"truncated"`
+	}
+	jsonLine, _, _ := strings.Cut(cell2Result, "\n[")
+	if err := json.Unmarshal([]byte(jsonLine), &decoded); err != nil {
+		t.Fatalf("unmarshal cell2Result JSON: %v\nraw=%q", err, cell2Result[:min(len(cell2Result), 400)])
+	}
+	if len(decoded.Output) != 10100 || decoded.ExitCode != 0 || decoded.Truncated || decoded.JobID == "" {
+		t.Fatalf("decoded cell2Result = len(output)=%d exit_code=%d truncated=%v job_id=%q, want len=10100 exit_code=0 truncated=false non-empty job_id", len(decoded.Output), decoded.ExitCode, decoded.Truncated, decoded.JobID)
 	}
 }
