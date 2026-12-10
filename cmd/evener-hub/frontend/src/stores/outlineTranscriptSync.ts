@@ -1138,10 +1138,7 @@ export function captureOutlineHistory(
       return outline;
     });
     if (turnChanged) changed = true;
-    if (
-      queueLiveWrites &&
-      ((previousTurnVersions.get(turn.id) ?? -1) < (turn.version ?? 0) || (turnChanged && previous !== undefined))
-    ) {
+    if (queueLiveWrites && (previousTurnVersions.get(turn.id) ?? -1) < (turn.version ?? 0)) {
       session.pending.turns.set(turn.id, turnScalarOf(turn));
     }
     return turnChanged ? { ...turn, items } : turn;

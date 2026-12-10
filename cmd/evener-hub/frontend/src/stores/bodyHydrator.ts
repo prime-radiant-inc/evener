@@ -440,7 +440,7 @@ export class BodyHydrator {
   readonly #bodies = new Map<string, ResidentBody>();
   readonly #pending = new Map<string, PendingBodyRequest>();
   readonly #pins = new Map<BodyPinCategory, Set<string>>();
-  readonly #offered = new Set<string>();
+  readonly #offered = new WeakSet<ItemModel>();
   readonly #listeners = new Set<() => void>();
   // While a Find typing landing owns the view, every automatic body read stays
   // local. Only an explicit step, gesture, or Find close releases them. See
@@ -654,7 +654,6 @@ export class BodyHydrator {
     }
     this.#pending.clear();
     this.#bodies.clear();
-    this.#offered.clear();
     this.#bytes = 0;
     this.#listeners.clear();
   }
@@ -669,9 +668,8 @@ export class BodyHydrator {
   #offerResident(request: BodyHydrationRequest): void {
     const resident = this.bodyFor(request);
     if (resident?.transcriptKey === undefined) return;
-    const key = `${resident.transcriptKey}\0${resident.version ?? 0}`;
-    if (this.#offered.has(key)) return;
-    this.#offered.add(key);
+    if (this.#offered.has(resident)) return;
+    this.#offered.add(resident);
     this.#persist([resident]);
   }
 

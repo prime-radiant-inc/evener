@@ -15,6 +15,7 @@ import type {
   ThreadModel,
   ThreadReadResponse,
   Turn,
+  TurnModel,
 } from "@evener/appwire-client";
 import {
   acquireThreadSubscription,
@@ -271,6 +272,7 @@ async function flushUntil(check: () => boolean, label: string): Promise<void> {
 
 class RecordingPort extends MemoryTranscriptCachePort {
   readonly writes: string[] = [];
+  readonly outlines: OutlineCacheWrite[] = [];
   readonly bodies: string[] = [];
   readonly readFences: string[] = [];
   override async readFence(hubScope: string, refs: readonly string[]) {
@@ -278,6 +280,7 @@ class RecordingPort extends MemoryTranscriptCachePort {
     return super.readFence(hubScope, refs);
   }
   override async putOutline(write: OutlineCacheWrite) {
+    this.outlines.push(write);
     this.writes.push(write.mode);
     return super.putOutline(write);
   }
@@ -3250,6 +3253,73 @@ describe("outline review regressions", () => {
     session.hydrator.remember(filler);
     expect(session.hydrator.bodyFor({ transcriptKey: "key_burst_0", version: 1 })).toBeUndefined();
     expect(session.hydrator.bodyFor({ transcriptKey: "key_burst_69", version: 1 })).toBeUndefined();
+  });
+
+  it("queues only a changed turn when a preserved sibling turn is unchanged", async () => {
+    connectOutlineClient((client) => {
+      client.on("thread/read", () =>
+        responseFixture({
+          turns: [turnFixture("turn_seed", [itemFixture({ id: "item_seed", turnId: "turn_seed" })])],
+        }),
+      );
+    });
+    await threadsStore.getState().ensureThread(REF);
+    await settleOutlineWritesForTests();
+    const session = outlineSessionForTests(REF);
+    if (session === undefined) throw new Error("missing outline session");
+
+    const previousTurns = ["turn_0", "turn_1", "turn_2"].map(
+      (turnId, index) =>
+        ({
+          id: turnId,
+          status: "completed",
+          itemsView: "full",
+          version: 1,
+          items: [
+            wireItemToModel(
+              itemFixture({
+                id: `item_${index}`,
+                turnId,
+                position: { entry: index + 1, item: 0 },
+                transcriptKey: `key_${index}`,
+                text: `body ${index}`,
+                version: 1,
+              }),
+            ),
+          ],
+        }) as TurnModel,
+    );
+    const previous = { ...testThread(REF), ref: REF, threadId: THREAD_ID } as unknown as ThreadModel;
+    previous.turns = previousTurns;
+    previous.history = {
+      bootGeneration: "1",
+      epoch: 1,
+      incarnation: INCARNATION,
+      length: 40,
+      appliedGeneration: 0,
+      issuedGeneration: 0,
+      deferredPages: [],
+      turns: previousTurns,
+    };
+
+    const nextTurns = previousTurns.map((turn) => ({
+      ...turn,
+      items: turn.items.map((item) => ({ ...item })),
+    }));
+    nextTurns[1]!.version = 2;
+    nextTurns[1]!.items[0]!.version = 2;
+    nextTurns[1]!.items[0]!.text = "confirmed body";
+    const next = {
+      ...previous,
+      turns: nextTurns,
+      history: { ...previous.history, turns: nextTurns },
+    } as ThreadModel;
+
+    captureOutlineHistory(REF, next, previous, true);
+
+    expect([...session.pending.turns.keys()]).toEqual(["turn_1"]);
+    await flushLiveWrite(session);
+    expect(port.outlines.at(-1)?.turns.map((turn) => turn.turnId)).toEqual(["turn_1"]);
   });
 
   it("keeps a background multi-page session's slim rows in memory and avoids heldSnapshot empty-delta when a pruned cache is missing", async () => {

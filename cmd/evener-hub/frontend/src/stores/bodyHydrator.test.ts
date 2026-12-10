@@ -404,6 +404,30 @@ describe("BodyHydrator", () => {
     expect(hydrator.bodyFor(scanned)).toBeUndefined();
     expect(hydrator.isPinned("liveWrite", "tk7")).toBe(false);
   });
+
+  test("persists a resident body once for each resident item lifetime", async () => {
+    const putBodies = vi.fn(async (): Promise<CacheWriteOutcome> => "applied");
+    const { hydrator } = makeHydrator({ port: fakePort({ putBodies }) });
+    const resident = bodyOf(wireItem(9, "FULL BODY"));
+    hydrator.remember([resident]);
+    const request = bodyOf(wireItem(9, ""));
+
+    hydrator.requestItems([request], "disclosure");
+    hydrator.requestItems([request], "disclosure");
+    await vi.advanceTimersByTimeAsync(0);
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(putBodies).toHaveBeenCalledTimes(1);
+
+    const replacement = bodyOf(wireItem(9, "REPLACED BODY"));
+    hydrator.remember([replacement]);
+    hydrator.requestItems([request], "disclosure");
+    await vi.advanceTimersByTimeAsync(0);
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(putBodies).toHaveBeenCalledTimes(2);
+    expect(hydrator.bodyFor(request)?.text).toBe("REPLACED BODY");
+  });
 });
 
 describe("normalizeItemToOutline", () => {
