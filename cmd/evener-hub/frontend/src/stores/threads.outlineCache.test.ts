@@ -401,7 +401,7 @@ class FailingArchivePort extends MemoryTranscriptCachePort {
 // Holds the next cached-outline lookup open until the test releases it, so a
 // second ensureThread claim can supersede the first while it is still looking
 // up the durable row.
-class GatedOpenPort extends RecordingPort {
+class GatedOpenPort extends AbortOncePort {
   private gate: Promise<void> | undefined;
   private releaseGate: (() => void) | undefined;
   gateReached = false;
@@ -1584,7 +1584,7 @@ describe("outline live history", () => {
 
   it("pauses and reconciles from the last committed cache snapshot after an aborted live write", async () => {
     resetThreadsStoreForTests();
-    const abortPort = new AbortOncePort();
+    const abortPort = new GatedOpenPort();
     setTranscriptCachePortForTests(abortPort);
     await seedCachedOutline(abortPort, 40);
 
@@ -1655,6 +1655,7 @@ describe("outline live history", () => {
     // Batch 1 arrives live at length 41, stays visible in memory, and aborts its durable write.
     serverLog.push({ length: 41, item: itemAborted });
     abortPort.abortNext = true;
+    abortPort.holdNextOpen();
     holdRepair = true;
     fake.emitNotification({
       method: "history/updated",
@@ -1669,6 +1670,12 @@ describe("outline live history", () => {
     });
     const abortedOutcome = await flushLiveWrite(session as never);
     expect(abortedOutcome).toBe("skipped");
+    try {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      expect(readHeldLengths).toEqual([undefined, 40]);
+    } finally {
+      abortPort.openReleased();
+    }
     expect(
       (threadsStore.getState().threads.get(REF)?.turns ?? []).flatMap((turn) => turn.items.map((item) => item.id)),
     ).toContain("item_aborted");

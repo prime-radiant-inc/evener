@@ -812,9 +812,10 @@ export function hasOutlineSession(ref: string): boolean {
   return sessions.has(ref);
 }
 
-/** Whether durable outline writes for this ref are paused pending cache repair. */
-export function outlineSessionPaused(ref: string): boolean {
-  return sessions.get(ref)?.paused === true;
+/** The session whose failed batch needs replay from its last committed cut. */
+export function pausedOutlineSession(ref: string): OutlineSession | undefined {
+  const session = sessions.get(ref);
+  return session?.paused ? session : undefined;
 }
 
 function clearPendingLive(session: OutlineSession): void {

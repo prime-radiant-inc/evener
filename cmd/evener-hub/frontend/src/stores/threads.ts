@@ -173,7 +173,7 @@ import {
   outlineProtocolEnabled,
   outlineReadParams,
   outlineReadsDisabled,
-  outlineSessionPaused,
+  pausedOutlineSession,
   prefetchOlderOutlineChunk,
   reclaimOutlineBodiesForBackground,
   resetOutlineTranscriptSyncForTests,
@@ -4232,30 +4232,31 @@ async function readThreadHydration(
   };
   let displayedPreview: ThreadModel | undefined;
   if (outlineProtocolEnabled(client) && includeTurns) {
+    const repair = pausedOutlineSession(ref);
+    if (repair) {
+      // Replay the failed batch from the last committed cut the display still holds.
+      held =
+        repair.cacheWritten && held?.incarnation === repair.incarnation && held.length >= repair.cacheSnapshotLength
+          ? { incarnation: repair.incarnation, length: repair.cacheSnapshotLength }
+          : undefined;
+    }
     if (tracked && ownsRef()) openingToken = beginLocalOpening(ref);
     displayedPreview = threadsStore.getState().threads.get(ref);
     cachedOpen = openCachedOutline(client, ref, {
       readerOpened: foregroundHolds(ref) > 0,
       stillValid: () =>
-        !wireAnswered && stillOwned() && !threadsStore.getState().deletedRefs.has(ref) && !outlineWritesSuppressed(ref),
+        !repair &&
+        !wireAnswered &&
+        stillOwned() &&
+        !threadsStore.getState().deletedRefs.has(ref) &&
+        !outlineWritesSuppressed(ref),
     });
-    if (outlineSessionPaused(ref)) {
-      // A paused session is recovering from a failed batch: its last committed
-      // snapshot is the only baseline that re-fetches the missing rows, so this
-      // recovery path (never a healthy open) still waits for it.
-      openedOutline = await cachedOpen.catch(() => undefined);
-      applyCachedOpen(openedOutline);
-      held = openedOutline?.heldSnapshot ?? held;
-      settleOpening();
-    } else {
-      void cachedOpen
-        .then(applyCachedOpen)
-        .catch(() => undefined)
-        .finally(settleOpening);
-    }
+    void cachedOpen
+      .then(applyCachedOpen)
+      .catch(() => undefined)
+      .finally(settleOpening);
   }
-  // The cache open may have straddled a deletion. A durably deleted ref must
-  // not reach the wire at all: the pane's own mount is what would repopulate it.
+  // A durably deleted ref must not reach the wire: the pane's mount would repopulate it.
   if (threadsStore.getState().deletedRefs.has(ref)) throw new Error("Thread hydration target was deleted");
   try {
     try {
