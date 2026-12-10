@@ -22,42 +22,11 @@ class NonWinnerHoldoutError(ValueError):
     """Raised when holdout data is supplied for a non-winning or extra candidate."""
 
 
-class TrialRow(NamedTuple):
-    unit_id: str
-    passed: bool
-    critical_failure: bool = False
-    tool_calls: int = 0
-    tokens: int = 0
-    rep: int = 0
-    variant: str = ""
-    wall_seconds: float = 0.0
-
-
-class UnitSummary(NamedTuple):
-    unit_id: str
-    pass_rate: Fraction
-    critical_failure: bool
-    tool_calls: Fraction
-    tokens: Fraction
-    count: int
-
-
-class CandidateResult(NamedTuple):
-    name: str
-    pass_rate: Fraction
-    train_delta: float
-    wins: int
-    losses: int
-    ties: int
-    n_units: int
-    raw_p: float
-    bonferroni_p: float
-    critical_failures: int
-    critical_regressions: int
-    tool_calls: Fraction
-    tokens: Fraction
-    holdout_delta: float | None = None
-    verdict: Verdict = Verdict.REJECT_NOISE
+TrialRow = NamedTuple("TrialRow", [("unit_id", str), ("passed", bool), ("critical_failure", bool), ("tool_calls", int), ("tokens", int), ("rep", int), ("variant", str), ("wall_seconds", float)])
+TrialRow.__new__.__defaults__ = (False, 0, 0, 0, "", 0.0)
+UnitSummary = NamedTuple("UnitSummary", [("unit_id", str), ("pass_rate", Fraction), ("critical_failure", bool), ("tool_calls", Fraction), ("tokens", Fraction), ("count", int)])
+CandidateResult = NamedTuple("CandidateResult", [("name", str), ("pass_rate", Fraction), ("train_delta", float), ("wins", int), ("losses", int), ("ties", int), ("n_units", int), ("raw_p", float), ("bonferroni_p", float), ("critical_failures", int), ("critical_regressions", int), ("tool_calls", Fraction), ("tokens", Fraction), ("holdout_delta", float | None), ("verdict", Verdict)])
+CandidateResult.__new__.__defaults__ = (None, Verdict.REJECT_NOISE)
 
 
 class TournamentResult(NamedTuple):
@@ -163,9 +132,10 @@ def evaluate_tournament(
         if hc.keys() != hb.keys():
             raise ValueError(f"holdout unit_id mismatch for {winner!r}")
         h_delta = float(_means(hc)[0] - _means(hb)[0])
+        h_losses = any(hc[u].pass_rate < hb[u].pass_rate for u in hb)
         if any(hc[u].critical_failure and not hb[u].critical_failure for u in hb):
             verdict = Verdict.REJECT_CRITICAL_REGRESSION
-        elif (not is_economy and h_delta <= 0.0) or (is_economy and h_delta < 0.0):
+        elif (not is_economy and h_delta <= 0.0) or (is_economy and (h_delta < 0.0 or h_losses)):
             verdict = Verdict.REJECT_OVERFIT
     scored[winner] = w._replace(holdout_delta=h_delta, verdict=verdict)
     return TournamentResult(winner, verdict, band, alpha, planned, base_pass, scored, h_delta)

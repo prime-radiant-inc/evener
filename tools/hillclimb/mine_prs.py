@@ -47,7 +47,7 @@ def _default_ref(repo: str | Path) -> str:
 
 def mine_commits(repo: str | Path, *, limit: int = 50, seed: str = "0", holdout_fraction: float = 0.3, ref: str | None = None) -> list[dict[str, Any]]:
     target = ref or _default_ref(repo)
-    cmd = ["git", "-C", str(repo), "log", "--first-parent", "-m", f"-n{limit}", "--no-renames", "--src-prefix=a/", "--dst-prefix=b/", "--unified=0", "--format=%x00%H\t%s", "-p", target]
+    cmd = ["git", "-C", str(repo), "log", "--first-parent", "-m", f"-n{limit}", "-M", "--src-prefix=a/", "--dst-prefix=b/", "--unified=0", "--format=%x00%H\t%s", "-p", target]
     out = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", check=True).stdout
     tasks: list[dict[str, Any]] = []
     for block in out.split("\x00"):

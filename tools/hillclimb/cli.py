@@ -4,13 +4,31 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
+import tempfile
 from pathlib import Path
 from typing import Sequence
 
 from tools.hillclimb.mine_prs import mine_commits
 from tools.hillclimb.snapshot import pin_executable_or_file
 from tools.hillclimb.stats import evaluate_tournament
+
+
+def _write_atomic(dst: Path, content: str) -> None:
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    tmp: str | None = None
+    try:
+        with tempfile.NamedTemporaryFile("w", encoding="utf-8", dir=dst.parent, prefix=".hillclimb.", suffix=".tmp", delete=False) as tf:
+            tmp = tf.name
+            tf.write(content)
+            tf.flush()
+            os.fsync(tf.fileno())
+        os.replace(tmp, dst)
+    except BaseException:
+        if tmp is not None:
+            Path(tmp).unlink(missing_ok=True)
+        raise
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -30,7 +48,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         if args.dry_run or not args.out:
             print(payload)
         else:
-            Path(args.out).write_text(payload + "\n", encoding="utf-8")
+            _write_atomic(Path(args.out), payload + "\n")
     elif args.cmd == "evaluate":
         data = json.loads(Path(args.input).read_text(encoding="utf-8"))
         print(evaluate_tournament(data["baseline"], data["candidates"], data.get("holdout"), alpha=args.alpha, planned_candidates=args.planned_candidates).render_report())

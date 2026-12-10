@@ -181,6 +181,19 @@ class TestClusteredStats(unittest.TestCase):
             )
 
 
+    def test_economy_holdout_rejects_any_unit_loss_even_on_mean_tie(self) -> None:
+        train_units = ["t1", "t2", "t3", "t4"]
+        base_train = _make_rep_rows(train_units, {u: True for u in train_units}, reps=1, tool_calls=20, tokens=2000)
+        cand_train = _make_rep_rows(train_units, {u: True for u in train_units}, reps=1, tool_calls=10, tokens=1000)
+        base_holdout = [TrialRow("h1", True, tool_calls=20), TrialRow("h2", False, tool_calls=20)]
+        cand_holdout = [TrialRow("h1", False, tool_calls=10), TrialRow("h2", True, tool_calls=10)]
+        res = evaluate_tournament(
+            base_train,
+            {"econ": cand_train},
+            holdout_loader={"baseline": base_holdout, "econ": cand_holdout},
+        )
+        self.assertEqual(res.verdict, Verdict.REJECT_OVERFIT)
+
     def test_planned_candidates_never_below_actual_candidate_count(self) -> None:
         units = ["u1", "u2", "u3", "u4", "u5"]
         base = _make_rep_rows(units, {u: False for u in units}, reps=1)
@@ -428,6 +441,35 @@ class TestGoDiffMining(unittest.TestCase):
             parsed = json.loads(proc.stdout)
             self.assertEqual(len(parsed), 1)
             self.assertEqual(parsed[0]["public_test"], ".:TestPublicCase")
+
+            # Cross-package pure rename does not count unchanged tests as newly added
+            (repo / "oldpkg").mkdir()
+            (repo / "oldpkg" / "mod.go").write_text("package oldpkg\nfunc M() {}\n")
+            (repo / "oldpkg" / "mod_test.go").write_text("package oldpkg\nimport \"testing\"\nfunc TestKeepA(t *testing.T) {}\nfunc TestKeepB(t *testing.T) {}\n")
+            subprocess.run(["git", "add", "."], cwd=repo, check=True)
+            subprocess.run(["git", "commit", "-q", "-m", "add oldpkg"], cwd=repo, check=True)
+            count_before = len(mine_commits(repo, limit=20))
+            (repo / "newpkg").mkdir()
+            subprocess.run(["git", "mv", "oldpkg/mod.go", "newpkg/mod.go"], cwd=repo, check=True)
+            subprocess.run(["git", "mv", "oldpkg/mod_test.go", "newpkg/mod_test.go"], cwd=repo, check=True)
+            subprocess.run(["git", "add", "."], cwd=repo, check=True)
+            subprocess.run(["git", "commit", "-q", "-m", "rename oldpkg to newpkg"], cwd=repo, check=True)
+            self.assertEqual(len(mine_commits(repo, limit=20)), count_before)
+
+    def test_cli_out_write_failure_preserves_existing_file(self) -> None:
+        from tools.hillclimb import cli as hillclimb_cli
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            out_file = root / "manifest.json"
+            out_file.write_text('{"sentinel": true}\n', encoding="utf-8")
+            with mock.patch("tools.hillclimb.cli.mine_commits", return_value=[{"task_id": "t1"}]), mock.patch(
+                "tools.hillclimb.cli.os.replace", side_effect=OSError(28, "No space left on device")
+            ):
+                with self.assertRaises(OSError):
+                    hillclimb_cli.main(["mine", "--repo", ".", "--limit", "1", "--out", str(out_file)])
+            self.assertEqual(out_file.read_text(encoding="utf-8"), '{"sentinel": true}\n')
+            self.assertEqual([p.name for p in root.glob(".hillclimb.*")], [])
 
 
 if __name__ == "__main__":
