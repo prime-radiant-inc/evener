@@ -1,8 +1,12 @@
 package hubcore
 
 import (
+	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
+	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -153,6 +157,46 @@ func TestProjectMapCacheDoesNotRetryAMissingPathWhileItsAncestorHolds(t *testing
 	}
 	if counter.attempts != 2 {
 		t.Fatalf("resolution attempts = %d after a second missing path, want 2: a negative entry must answer only its own path", counter.attempts)
+	}
+}
+
+// TestProjectMapCacheDoesNotMemoizeUnreachableMissingPaths pins the failure
+// class to a genuine absence. A mount that cannot be traversed also fails the
+// resolution with a path error, but remounting changes nothing about the
+// ancestor the failure would be pinned to, so the next call must retry.
+func TestProjectMapCacheDoesNotMemoizeUnreachableMissingPaths(t *testing.T) {
+	base := testfs.CanonicalTempDir(t)
+	missing := filepath.Join(base, "mounted", "leaf")
+	cache := NewProjectMapCache()
+	counter := &resolveCounter{}
+	counter.install(cache)
+	cache.resolve = func(path string) (identifier.Project, error) {
+		counter.attempts++
+		return identifier.Project{}, fmt.Errorf("resolve project symlinks: %w", &fs.PathError{
+			Op:   "lstat",
+			Path: path,
+			Err:  syscall.ENOTCONN,
+		})
+	}
+
+	for attempt := 1; attempt <= 2; attempt++ {
+		if _, err := cache.ResolveProject(missing); err == nil {
+			t.Fatalf("call %d resolved an unreachable path", attempt)
+		}
+	}
+	if counter.attempts != 2 {
+		t.Fatalf("resolution attempts = %d for two calls on an unreachable path, want 2: only a genuine absence may be memoized", counter.attempts)
+	}
+}
+
+// TestNearestExistingProjectMapDirRefusesUnstattablePrefixes pins the walk's
+// admission rule: a component that cannot be statted is not the same as a
+// missing component, and the directory above it cannot guard the failure.
+func TestNearestExistingProjectMapDirRefusesUnstattablePrefixes(t *testing.T) {
+	base := testfs.CanonicalTempDir(t)
+	path := filepath.Join(base, strings.Repeat("x", 300), "leaf")
+	if ancestor, info, ok := nearestExistingProjectMapDir(path); ok {
+		t.Fatalf("ancestor scan admitted %q as the guard for %q (%v) past a component it could not stat", ancestor, path, info)
 	}
 }
 

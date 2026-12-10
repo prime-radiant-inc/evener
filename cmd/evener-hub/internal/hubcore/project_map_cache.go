@@ -2,6 +2,8 @@ package hubcore
 
 import (
 	"bytes"
+	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"sync"
@@ -64,7 +66,10 @@ type projectMapCacheEntry struct {
 // question: creating any missing component changes that ancestor's entries,
 // and any mutation of the ancestor itself moves a stamped dimension. A path
 // whose existing prefix is a symlink or a non-directory is not memoized,
-// because the failure then depends on where that entry points.
+// because the failure then depends on where that entry points. A component
+// that cannot be statted at all (an unreachable mount, a permissions failure)
+// is not absence either: the failure is not memoized, because the ancestor's
+// stat cannot describe the repair.
 type projectMapFailure struct {
 	ancestor string
 	info     os.FileInfo
@@ -73,23 +78,26 @@ type projectMapFailure struct {
 
 // nearestExistingProjectMapDir returns the nearest ancestor of path that
 // exists as a real directory, with its stat snapshot, when path itself does
-// not exist. It uses Lstat so a symlink anywhere in the existing prefix
+// not exist. Only fs.ErrNotExist walks up; any other Lstat error refuses
+// admission, because the path's existence is unknown rather than absent.
+// It uses Lstat so a symlink anywhere in the existing prefix
 // refuses admission: a failure behind a link depends on the link's target,
 // which this stat identity cannot express. ok is false when path exists in any
-// form, when a prefix is not a directory, or when no directory prefix exists.
+// form, when a prefix cannot be statted or is not a directory, or when no
+// directory prefix exists.
 func nearestExistingProjectMapDir(path string) (string, os.FileInfo, bool) {
 	cleanPath := filepath.Clean(path)
-	if _, err := os.Lstat(cleanPath); err == nil {
-		return "", nil, false
-	}
-	dir := filepath.Dir(cleanPath)
+	dir := cleanPath
 	for {
 		info, err := os.Lstat(dir)
 		if err == nil {
-			if !info.IsDir() {
+			if dir == cleanPath || !info.IsDir() {
 				return "", nil, false
 			}
 			return dir, info, true
+		}
+		if !errors.Is(err, fs.ErrNotExist) {
+			return "", nil, false
 		}
 		parent := filepath.Dir(dir)
 		if parent == dir {
@@ -226,7 +234,7 @@ func (c *ProjectMapCache) ResolveProject(path string) (identifier.Project, error
 		ancestor, ancestorInfo, okAncestor := nearestExistingProjectMapDir(path)
 		project, err := c.resolve(path)
 		if err != nil {
-			if okAncestor {
+			if okAncestor && errors.Is(err, fs.ErrNotExist) {
 				afterAncestor, afterInfo, okAfter := nearestExistingProjectMapDir(path)
 				if okAfter && afterAncestor == ancestor && sameStat(afterInfo, ancestorInfo) {
 					c.storeFailure(path, projectMapFailure{ancestor: ancestor, info: afterInfo, err: err})
