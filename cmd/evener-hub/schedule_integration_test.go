@@ -609,11 +609,18 @@ func TestScheduleIntegration_TwoHubRemoteDispatchBusyAndFence(t *testing.T) {
 		t.Fatalf("state while peer rests on ask_user = %+v, want StatusPending", js)
 	}
 
-	// 3. Stop peer daemon and place a Force-Stop ResumeRequired fence on peerWeb:
-	//    controller StartTurn (RequireIdle: true) must refuse with ErrLaunchRejected
-	//    and leave peer's ResumeRequired fence intact.
+	// 3. Stop peer daemon cleanly (cold/archived remote session, NO Force-Stop fence yet):
+	//    controller ReadTarget must succeed with Exists=true, Busy=false so cold-resume works.
 	peerSpawner.stopDaemon(peerSessID)
 	peerWeb.cfg.Past.RefreshOne(peerSessID)
+	coldTarget, err := ctrlWeb.schedules.adapter.ReadTarget(ctx, remoteRef)
+	if err != nil || !coldTarget.Exists || coldTarget.Busy {
+		t.Fatalf("ReadTarget(cold archived remote session) = (%+v, %v), want Exists=true, Busy=false, nil err", coldTarget, err)
+	}
+
+	// 4. Place a Force-Stop ResumeRequired fence on peerWeb:
+	//    controller StartTurn (RequireIdle: true) must refuse with ErrLaunchRejected
+	//    and leave peer's ResumeRequired fence intact.
 	finishStop := peerLocks.BeginForceStop([]string{peerSessID})
 	if _, err := peerLocks.PersistForceStop([]string{peerSessID}, peerSessID, daemonprocess.Target{}); err != nil {
 		t.Fatal(err)

@@ -1598,9 +1598,10 @@ func (o *sessionOperations) readCore(ctx context.Context, params appwire.ThreadR
 		if !recovered && allowPast {
 			// A dead local route with the roster establishing absence is an
 			// archived session, not a live read that failed: serve its saved
-			// index with the request's own view, limits and held snapshot
-			// instead of answering with the live-failure full-body fallback.
-			archived := needsOwnSavedReadShape(params) && rosterEstablishesAbsence(ctx, cfg, params)
+			// index without a live-read-failed fallback marker, and preserve
+			// the request's own view/limits/held snapshot when requested.
+			absenceConfirmed := rosterEstablishesAbsence(ctx, cfg, params)
+			archived := needsOwnSavedReadShape(params) && absenceConfirmed
 			savedParams := savedFallbackReadParams(params)
 			if archived {
 				savedParams = params
@@ -1614,6 +1615,9 @@ func (o *sessionOperations) readCore(ctx context.Context, params appwire.ThreadR
 			if ok {
 				if archived {
 					return saved, nil
+				}
+				if absenceConfirmed {
+					return withoutHeldHistoryFlags(saved), nil
 				}
 				return fallbackServingFacts(withoutHeldHistoryFlags(saved), "live-read-failed"), nil
 			}

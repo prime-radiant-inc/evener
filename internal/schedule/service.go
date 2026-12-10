@@ -334,7 +334,7 @@ func (s *Service) Update(ctx context.Context, id string, in JobInput) (retErr er
 			existingErr = nil
 		}
 	}
-	createdBy := cmp.Or(in.CreatedBy, "user")
+	var createdBy string
 	createdAt := now
 	wasDisabled := false
 	if existingErr == nil {

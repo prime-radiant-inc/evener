@@ -34,7 +34,8 @@ func newScheduleRPCWebFixture(t *testing.T, prov *scheduleScriptedProvider) (hub
 	stateDir := filepath.Join(root, "projects", "proj-rpc-0123456789")
 	workDir = filepath.Join(root, "work")
 	launchRoot := filepath.Join(root, "launch")
-	for _, dir := range []string{hubStateRoot, stateDir, workDir, launchRoot} {
+	runDir := filepath.Join(root, "run")
+	for _, dir := range []string{hubStateRoot, stateDir, workDir, launchRoot, runDir} {
 		if err := os.MkdirAll(dir, 0o700); err != nil {
 			t.Fatal(err)
 		}
@@ -44,6 +45,8 @@ func newScheduleRPCWebFixture(t *testing.T, prov *scheduleScriptedProvider) (hub
 	}
 	spawner = &scheduleTestSpawner{t: t, stateDir: stateDir, provider: prov}
 	localSrc := appsource.NewLocalDaemonSourceWithEntries(appwire.LocalSourceID, spawner.localEntries, &http.Client{})
+	roster := hubcore.NewRoster(runDir, &hubcore.StatusProber{})
+	roster.Refresh()
 
 	cfg := hubcore.WebConfig{
 		HubID:            "hub-schedule-test",
@@ -51,6 +54,7 @@ func newScheduleRPCWebFixture(t *testing.T, prov *scheduleScriptedProvider) (hub
 		LaunchConfigRoot: launchRoot,
 		StateDir:         filepath.Join(root, "projects"),
 		Past:             hubcore.NewPastIndex(filepath.Join(root, "projects", "*")),
+		Roster:           roster,
 		Spawner:          spawner,
 	}
 	// Wire our in-process local source into the hub server built by NewWebServer.

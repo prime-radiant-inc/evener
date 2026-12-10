@@ -168,7 +168,7 @@ func readTolerantRootMeta(path string) tolerantRootMeta {
 }
 
 func readRootQuotedString(src []byte, key string) string {
-	for _, line := range strings.Split(string(src), "\n") {
+	for line := range strings.SplitSeq(string(src), "\n") {
 		trimmed := strings.TrimSpace(line)
 		if trimmed == "" || strings.HasPrefix(trimmed, "#") {
 			continue
