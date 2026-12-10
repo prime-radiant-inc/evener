@@ -143,6 +143,8 @@ type WorkerPool struct {
 	workers        map[string]*workerEntry
 	spawning       map[string]chan struct{}
 	inFlightSpawns int
+	namedReserved  map[string]int
+	totalNamedRes  int
 	slotNotify     chan struct{}
 	idleSeq        uint64
 	idleTimer      clock.Timer
@@ -211,6 +213,7 @@ func NewWorkerPool(cfg PoolConfig) *WorkerPool {
 
 	return &WorkerPool{
 		maxLiveWorkers:   maxLive,
+		namedReserved:    make(map[string]int),
 		idleTTL:          idleTTL,
 		rssCeilingBytes:  rssCeiling,
 		watchdogInterval: watchdogInterval,
@@ -303,9 +306,13 @@ func (p *WorkerPool) AcquireWithInit(ctx context.Context, sessionID string, init
 		}
 
 		// Cold path: ensure live worker headroom (evicting oldest idle if needed).
+		otherNamed := p.totalNamedRes
+		if p.namedReserved[sessionID] > 0 {
+			otherNamed--
+		}
 		var victim *workerEntry
-		if len(p.workers)+p.inFlightSpawns >= p.maxLiveWorkers {
-			victim = p.oldestIdleWorkerLocked()
+		if len(p.workers)+p.inFlightSpawns+otherNamed >= p.maxLiveWorkers {
+			victim = p.evictIdleLocked()
 			if victim == nil {
 				waitCh := p.slotNotify
 				p.mu.Unlock()
@@ -314,10 +321,6 @@ func (p *WorkerPool) AcquireWithInit(ctx context.Context, sessionID string, init
 				}
 				continue
 			}
-			delete(p.workers, victim.sessionID)
-			p.rescheduleIdleTimerLocked()
-			p.notifyWaitersLocked()
-			p.reapWG.Add(1)
 		}
 
 		// Reserve the spawn slot atomically before unlocking.
@@ -423,6 +426,74 @@ func (p *WorkerPool) returnUnleasedWorker(sessionID string, w *workerEntry) {
 	p.rescheduleIdleTimerLocked()
 	p.notifyWaitersLocked()
 	p.mu.Unlock()
+}
+
+func (p *WorkerPool) evictIdleLocked() *workerEntry {
+	victim := p.oldestIdleWorkerLocked()
+	if victim == nil {
+		return nil
+	}
+	delete(p.workers, victim.sessionID)
+	p.rescheduleIdleTimerLocked()
+	p.notifyWaitersLocked()
+	p.reapWG.Add(1)
+	return victim
+}
+
+// ReserveDescendantSlotFor atomically reserves worker headroom specifically
+// for descendant sessionID. While held, cold Acquire calls for other sessions
+// cannot consume the reserved slot, while sessionID itself can Acquire cleanly.
+func (p *WorkerPool) ReserveDescendantSlotFor(sessionID string) (release func(), ok bool) {
+	if sessionID == "" {
+		return nil, false
+	}
+	p.mu.Lock()
+	if p.closed {
+		p.mu.Unlock()
+		return nil, false
+	}
+
+	activeCount := 0
+	for _, w := range p.workers {
+		if w.active {
+			activeCount++
+		}
+	}
+	if activeCount+p.inFlightSpawns+p.totalNamedRes >= p.maxLiveWorkers {
+		p.mu.Unlock()
+		return nil, false
+	}
+
+	var victim *workerEntry
+	if len(p.workers)+p.inFlightSpawns+p.totalNamedRes >= p.maxLiveWorkers {
+		victim = p.evictIdleLocked()
+	}
+	p.namedReserved[sessionID]++
+	p.totalNamedRes++
+	p.mu.Unlock()
+
+	if victim != nil {
+		p.reapWorker(victim, true)
+	}
+
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			p.mu.Lock()
+			if n := p.namedReserved[sessionID]; n > 0 {
+				if n == 1 {
+					delete(p.namedReserved, sessionID)
+				} else {
+					p.namedReserved[sessionID] = n - 1
+				}
+				if p.totalNamedRes > 0 {
+					p.totalNamedRes--
+				}
+			}
+			p.notifyWaitersLocked()
+			p.mu.Unlock()
+		})
+	}, true
 }
 
 // CloseSessionWorker closes and removes only sessionID's worker without

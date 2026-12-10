@@ -9,7 +9,6 @@ import (
 	"maps"
 	"path/filepath"
 	"slices"
-	"sort"
 	"strings"
 	"time"
 
@@ -145,23 +144,21 @@ func (c *delegateTreeController) owedAttentionStartsFromTranscripts() ([]delegat
 		if err != nil {
 			return nil, fmt.Errorf("delegate %s attention transcript: %w", ref.delegateID, err)
 		}
-		resumes := make([]struct {
+		type owedResume struct {
 			attentionID string
 			generation  uint64
-		}, 0, len(fold.resumeGenerations))
+		}
+		resumes := make([]owedResume, 0, len(fold.resumeGenerations))
 		for attentionID, generation := range fold.resumeGenerations {
 			if generation != 0 {
-				resumes = append(resumes, struct {
-					attentionID string
-					generation  uint64
-				}{attentionID: attentionID, generation: generation})
+				resumes = append(resumes, owedResume{attentionID: attentionID, generation: generation})
 			}
 		}
-		sort.Slice(resumes, func(i, j int) bool {
-			if resumes[i].generation != resumes[j].generation {
-				return resumes[i].generation < resumes[j].generation
+		slices.SortFunc(resumes, func(a, b owedResume) int {
+			if a.generation != b.generation {
+				return cmp.Compare(a.generation, b.generation)
 			}
-			return resumes[i].attentionID < resumes[j].attentionID
+			return cmp.Compare(a.attentionID, b.attentionID)
 		})
 		journalGeneration := generations[ref.delegateID]
 		for _, resume := range resumes {
@@ -1151,6 +1148,8 @@ func (c *delegateTreeController) reconcileRuntimeLostFromEvidenceLocked() (deleg
 			continue
 		}
 		endedAt := c.now()
+		inlineOnly := aggregate.InlineOnly
+		deliveryID := delegateDeliveryID(lease.delegateID, lease.generation)
 		var events []delegatestore.Event
 		switch aggregate.Phase {
 		case delegatestore.PhaseRunning:
@@ -1160,6 +1159,15 @@ func (c *delegateTreeController) reconcileRuntimeLostFromEvidenceLocked() (deleg
 			}
 			terminal, finish := terminalFinishBatch(lease, delegatestore.OutcomeFailed, "runtime_lost", endedAt, packet)
 			events = []delegatestore.Event{terminal, finish}
+			if inlineOnly {
+				events = append(events, delegatestore.Event{
+					Kind:       delegatestore.EventDelegateDeliveryAcknowledged,
+					DelegateID: lease.delegateID,
+					DeliveryAcknowledged: &delegatestore.DeliveryAcknowledged{
+						DeliveryID: deliveryID,
+					},
+				})
+			}
 		case delegatestore.PhaseSettling:
 			if aggregate.PreparedTerminal == nil {
 				return delegateMutationPlans{}, fmt.Errorf("reconcile delegate %s: settling without prepared terminal", lease.delegateID)
@@ -1174,10 +1182,19 @@ func (c *delegateTreeController) reconcileRuntimeLostFromEvidenceLocked() (deleg
 				settled.disposition,
 				settled.reason,
 				endedAt,
-				delegateDeliveryID(lease.delegateID, lease.generation),
+				deliveryID,
 				nil,
 			)}
 			events = delegateFinishMetadataEvents(events, lease, settled.meta, settled.outcome, settled.reason)
+			if inlineOnly && settled.disposition != delegatestore.DispositionCompletedNoAction {
+				events = append(events, delegatestore.Event{
+					Kind:       delegatestore.EventDelegateDeliveryAcknowledged,
+					DelegateID: lease.delegateID,
+					DeliveryAcknowledged: &delegatestore.DeliveryAcknowledged{
+						DeliveryID: deliveryID,
+					},
+				})
+			}
 		case delegatestore.PhaseStopping:
 			event, _ := stoppedGenerationFinishEvent(lease, nil, endedAt)
 			events = []delegatestore.Event{event}
@@ -1189,12 +1206,38 @@ func (c *delegateTreeController) reconcileRuntimeLostFromEvidenceLocked() (deleg
 		}
 		c.evidenceVersion++
 		plans.updates = append(plans.updates, c.capturedPlanLocked(lease.delegateID))
-		if delivery := c.newHeadDeliveryPlanLocked(lease.delegateID, delegateDeliveryID(lease.delegateID, lease.generation)); delivery != nil {
-			plans.deliveries = append(plans.deliveries, *delivery)
+		if !inlineOnly {
+			if delivery := c.newHeadDeliveryPlanLocked(lease.delegateID, deliveryID); delivery != nil {
+				plans.deliveries = append(plans.deliveries, *delivery)
+			}
 		}
 		plans.deliveries = append(plans.deliveries, c.replayDeliveriesForOwnerLocked(lease.delegateID)...)
 	}
 	c.reconcileOrder = remaining
+	// Dismiss any orphaned InlineOnly pending deliveries left behind by a crash
+	// after RunFinished so they never emit an L1 wake or block later generations.
+	hasInlinePending := false
+	for _, agg := range c.durable {
+		if agg != nil && !agg.CurrentRunOpen && len(agg.PendingDeliveries) > 0 && agg.PendingDeliveries[0].InlineOnly {
+			hasInlinePending = true
+			break
+		}
+	}
+	if hasInlinePending {
+		for _, id := range slices.Sorted(maps.Keys(c.durable)) {
+			agg := c.durable[id]
+			if agg == nil || agg.CurrentRunOpen {
+				continue
+			}
+			n, err := c.dismissInlineOnlyPendingDeliveriesLocked(id, 0)
+			if err != nil {
+				return delegateMutationPlans{}, fmt.Errorf("reconcile orphan inline delivery for %s: %w", id, err)
+			}
+			if n > 0 {
+				c.signalStopProgressLocked()
+			}
+		}
+	}
 	return plans, nil
 }
 

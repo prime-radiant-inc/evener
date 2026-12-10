@@ -876,6 +876,9 @@ func TestDoctorAndApptranscript_ProjectCodeCallsWithoutShiftingTurnNumbers(t *te
 		LLMCalls: []schema.CodeLLMCallRecord{
 			{QueryID: "q_1", ActualRoute: "openai/gpt-mini", InputTokens: 40, OutputTokens: 10, CacheReadTokens: 12, TotalTokens: 62, Status: "ok"},
 		},
+		AgentCalls: []schema.CodeAgentCallRecord{
+			{DelegateID: "dlg_1", AgentType: "explorer", Status: "ok"},
+		},
 		OmittedCalls: 1,
 	}})
 
@@ -907,8 +910,8 @@ func TestDoctorAndApptranscript_ProjectCodeCallsWithoutShiftingTurnNumbers(t *te
 		if len(cc) != 1 {
 			t.Fatalf("res.Turns[2].CodeCalls len = %d, want 1", len(cc))
 		}
-		if cc[0].OuterCallID != "tc-run_code" || cc[0].NestedTools != 3 || cc[0].NestedLLMCalls != 1 || cc[0].OmittedCalls != 1 {
-			t.Fatalf("CodeCallSummary = %+v, want outer=tc-run_code tools=3 llm=1 omitted=1", cc[0])
+		if cc[0].OuterCallID != "tc-run_code" || cc[0].NestedTools != 3 || cc[0].NestedLLMCalls != 1 || cc[0].NestedAgents != 1 || cc[0].OmittedCalls != 1 {
+			t.Fatalf("CodeCallSummary = %+v, want outer=tc-run_code tools=3 llm=1 agents=1 omitted=1", cc[0])
 		}
 	})
 
@@ -947,8 +950,8 @@ func TestDoctorAndApptranscript_ProjectCodeCallsWithoutShiftingTurnNumbers(t *te
 		if health.ToolCalls["run_code"] != 1 || health.ToolCalls["read_file"] != 0 {
 			t.Fatalf("health.ToolCalls = %#v, want run_code=1 read_file=0", health.ToolCalls)
 		}
-		if health.CodeNestedToolCalls["read_file"] != 2 || health.CodeNestedToolCalls["grep"] != 1 || health.CodeNestedLLMCalls != 1 {
-			t.Fatalf("health nested counts = tools=%#v llm=%d", health.CodeNestedToolCalls, health.CodeNestedLLMCalls)
+		if health.CodeNestedToolCalls["read_file"] != 2 || health.CodeNestedToolCalls["grep"] != 1 || health.CodeNestedLLMCalls != 1 || health.CodeNestedAgentCalls != 1 {
+			t.Fatalf("health nested counts = tools=%#v llm=%d agents=%d", health.CodeNestedToolCalls, health.CodeNestedLLMCalls, health.CodeNestedAgentCalls)
 		}
 	})
 

@@ -88,6 +88,11 @@ func TestWorker_BootstrapProxyDiagnosticsAndValidation(t *testing.T) {
 				wantHints: []string{"llm.query_batched", "llm.map", "query"},
 			},
 			{
+				name:      "agents.delegate suggests agents.run",
+				code:      `await agents.delegate({ prompt: "hi" });`,
+				wantHints: []string{"agents.delegate", "agents.run", "spawn"},
+			},
+			{
 				name:      "workspace.set suggests store",
 				code:      `workspace.set("k", 1);`,
 				wantHints: []string{"workspace.set", "store", "reset"},
@@ -111,21 +116,47 @@ func TestWorker_BootstrapProxyDiagnosticsAndValidation(t *testing.T) {
 		}
 	})
 
+	t.Run("llm.map and agents.run/spawn validate argument shapes client-side", func(t *testing.T) {
+		for _, tc := range []struct {
+			code      string
+			wantToken string
+		}{
+			{`await llm.map(["a"], "not-a-fn");`, "buildPrompt"},
+			{`await llm.map(["a"], () => ({ system: "missing prompt" }));`, "prompt"},
+			{`await agents.run("audit pkg/auth");`, "prompt"},
+			{`await agents.spawn("audit pkg/auth");`, "prompt"},
+		} {
+			done, calls := evalWithRealBootstrap(t, h, nextGen(), tc.code)
+			if done.OK {
+				t.Fatalf("expected error for %s, got OK=%s", tc.code, string(done.Result))
+			}
+			if len(calls) != 0 {
+				t.Fatalf("expected zero host RPCs for %s, got %d", tc.code, len(calls))
+			}
+			if !strings.Contains(done.Error, tc.wantToken) {
+				t.Errorf("error %q for %s missing %q", done.Error, tc.code, tc.wantToken)
+			}
+		}
+	})
+
 	t.Run("namespace proxies preserve enumeration and non-thenable Promise resolution", func(t *testing.T) {
 		done, calls := evalWithRealBootstrap(t, h, nextGen(), `
 const wsKeys = Object.keys(workspace).sort();
 const artKeys = Object.keys(artifacts).sort();
 const llmKeys = Object.keys(llm).sort();
+const agKeys = Object.keys(agents).sort();
 const resolved = await Promise.all([
   Promise.resolve(artifacts),
   Promise.resolve(workspace),
   Promise.resolve(llm),
+  Promise.resolve(agents),
 ]);
 return {
   wsKeys,
   artKeys,
   llmKeys,
-  sameRefs: resolved[0] === artifacts && resolved[1] === workspace && resolved[2] === llm,
+  agKeys,
+  sameRefs: resolved[0] === artifacts && resolved[1] === workspace && resolved[2] === llm && resolved[3] === agents,
 };
 `)
 		if !done.OK {
@@ -139,6 +170,7 @@ return {
 			WSKeys   []string `json:"wsKeys"`
 			ArtKeys  []string `json:"artKeys"`
 			LLMKeys  []string `json:"llmKeys"`
+			AgKeys   []string `json:"agKeys"`
 			SameRefs bool     `json:"sameRefs"`
 		}
 		if err := json.Unmarshal(done.Result, &out); err != nil {
@@ -155,6 +187,9 @@ return {
 		}
 		if strings.Join(out.LLMKeys, ",") != "map,query" {
 			t.Fatalf("llm keys = %v, want [map query]", out.LLMKeys)
+		}
+		if strings.Join(out.AgKeys, ",") != "run,spawn" {
+			t.Fatalf("agents keys = %v, want [run spawn]", out.AgKeys)
 		}
 	})
 

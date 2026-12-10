@@ -47,6 +47,12 @@ const (
 	// DefaultMaxLLMPromptChars caps the prompt length (in runes) of one llm.query call.
 	DefaultMaxLLMPromptChars = 120_000
 
+	// DefaultMaxAgentRuns caps agents.run / agents.spawn calls per cell.
+	DefaultMaxAgentRuns = 64
+
+	// DefaultMaxAgentConcurrency caps simultaneous in-flight agent calls per cell.
+	DefaultMaxAgentConcurrency = 8
+
 	// DefaultOutputTokens is the default projected output token budget for run_code.
 	DefaultOutputTokens = 4_000
 
@@ -79,6 +85,10 @@ const (
 	maxPhaseLabelBytes = 256
 )
 
+// ErrAgentsUnavailable is returned when agents.* is invoked on a host without
+// inline delegate support wired.
+var ErrAgentsUnavailable = errors.New("codemode: agents runtime unavailable")
+
 // CellLimits configures per-cell execution and ingress bounds. Zero fields
 // fall back to Default* constants.
 type CellLimits struct {
@@ -88,6 +98,8 @@ type CellLimits struct {
 	MaxLLMQueries              int
 	MaxLLMConcurrency          int
 	MaxLLMPromptChars          int
+	MaxAgentRuns               int
+	MaxAgentConcurrency        int
 	DefaultOutputTokens        int
 	MaxOutputTokens            int
 	DefaultTimeoutMS           int
@@ -113,6 +125,12 @@ func (l CellLimits) withDefaults() CellLimits {
 	}
 	if l.MaxLLMPromptChars <= 0 {
 		l.MaxLLMPromptChars = DefaultMaxLLMPromptChars
+	}
+	if l.MaxAgentRuns <= 0 {
+		l.MaxAgentRuns = DefaultMaxAgentRuns
+	}
+	if l.MaxAgentConcurrency <= 0 {
+		l.MaxAgentConcurrency = DefaultMaxAgentConcurrency
 	}
 	if l.DefaultOutputTokens <= 0 {
 		l.DefaultOutputTokens = DefaultOutputTokens
@@ -296,11 +314,57 @@ type BridgeLLMResult struct {
 	Err            error
 }
 
+// BridgeAgentRunRequest describes one agents.run or agents.spawn host RPC.
+type BridgeAgentRunRequest struct {
+	Prompt              string              `json:"prompt"`
+	AgentType           string              `json:"agent_type,omitempty"`
+	Model               string              `json:"model,omitempty"`
+	ReasoningEffort     string              `json:"reasoning_effort,omitempty"`
+	DelegationAllowance *int                `json:"delegation_allowance,omitempty"`
+	Schema              map[string]any      `json:"schema,omitempty"`
+	Isolation           string              `json:"isolation,omitempty"`
+	Tools               []string            `json:"tools,omitempty"`
+	Sandbox             string              `json:"sandbox,omitempty"`
+	TimeoutMS           int                 `json:"timeout_ms,omitempty"`
+	Intent              string              `json:"intent,omitempty"`
+	Phase               string              `json:"phase,omitempty"`
+	OnHookStop          func(reason string) `json:"-"`
+}
+
+// BridgeAgentSpawnResult is returned by BridgeHost.AgentSpawn.
+type BridgeAgentSpawnResult struct {
+	ID            string `json:"id"`
+	TranscriptRef string `json:"transcript_ref"`
+}
+
+// BridgeAgentResult is returned by BridgeHost.AgentRun and BridgeHost.AgentWait.
+type BridgeAgentResult struct {
+	DelegateID      string                      `json:"delegate_id"`
+	ChildSessionID  string                      `json:"-"`
+	AgentType       string                      `json:"-"`
+	Model           string                      `json:"-"`
+	Status          string                      `json:"status"`
+	Text            string                      `json:"text"`
+	Data            any                         `json:"data,omitempty"`
+	StructuredValid bool                        `json:"structured_valid,omitempty"`
+	ArtifactsDir    string                      `json:"artifacts_dir,omitempty"`
+	TranscriptRef   string                      `json:"transcript_ref,omitempty"`
+	Worktree        string                      `json:"worktree,omitempty"`
+	Usage           llm.Usage                   `json:"usage"`
+	Warnings        []string                    `json:"warnings,omitempty"`
+	DurationMS      int64                       `json:"-"`
+	Record          *schema.CodeAgentCallRecord `json:"-"`
+}
+
 // BridgeHost provides the session-side callbacks invoked by ExecuteCell.
 type BridgeHost interface {
 	ExecTool(ctx context.Context, req BridgeToolRequest) BridgeToolResult
 	ArtifactOp(ctx context.Context, req BridgeArtifactRequest) (any, error)
 	LLMQuery(ctx context.Context, req BridgeLLMRequest) BridgeLLMResult
+	AgentRun(ctx context.Context, req BridgeAgentRunRequest) (BridgeAgentResult, error)
+	AgentSpawn(ctx context.Context, req BridgeAgentRunRequest) (BridgeAgentSpawnResult, error)
+	AgentWait(ctx context.Context, id string) (BridgeAgentResult, error)
+	AgentStop(ctx context.Context, id string) (any, error)
 	OnPhase(phase string, timestampMS int64)
 	OnLog(message, phase string)
 	RetainArtifact(data []byte) (string, error)
@@ -974,6 +1038,7 @@ func ExecuteCell(outerTurnCtx context.Context, req CellRequest) CellResult {
 	omittedPhases := 0
 	var toolCalls []schema.CodeToolCallRecord
 	var llmCalls []schema.CodeLLMCallRecord
+	var agentCalls []schema.CodeAgentCallRecord
 	var settledJobs []BridgeSettledJob
 	var launchedHandles []string
 	mediaHandles := make(map[string]*BridgeMedia)
@@ -982,7 +1047,9 @@ func ExecuteCell(outerTurnCtx context.Context, req CellRequest) CellResult {
 	var querySeq atomic.Uint64
 	nestedToolCount := 0
 	llmQueryCount := 0
+	agentRunCount := 0
 	llmSem := make(chan struct{}, limits.MaxLLMConcurrency)
+	agentSem := make(chan struct{}, limits.MaxAgentConcurrency)
 	recordPhase := func(phase string, tsMS int64) {
 		rec := schema.CodePhaseRecord{
 			Phase:       clampPhaseLabel(phase),
@@ -1575,6 +1642,134 @@ func ExecuteCell(outerTurnCtx context.Context, req CellRequest) CellResult {
 				sendReply(frame.ReqID, okJSONResponse(qRes.Text))
 			})
 
+		case "agent_run", "agent_spawn":
+			isSpawn := hc.Method == "agent_spawn"
+			opName := "agents.run"
+			if isSpawn {
+				opName = "agents.spawn"
+			}
+			if agentRunCount >= limits.MaxAgentRuns {
+				_ = writeHostResponse(hostReply{
+					reqID:   frame.ReqID,
+					payload: limitErrorResponse("max_agent_runs", fmt.Sprintf("max agent runs (%d) exceeded for cell", limits.MaxAgentRuns)),
+				})
+				return
+			}
+			var agentReq BridgeAgentRunRequest
+			if err := json.Unmarshal(hc.Args, &agentReq); err != nil {
+				_ = writeHostResponse(hostReply{
+					reqID:   frame.ReqID,
+					payload: toolErrorResponse(opName, "validation", err.Error(), nil, ""),
+				})
+				return
+			}
+			agentRunCount++
+			inFlight++
+			hostCallWG.Go(func() {
+				untrack := trackInFlight(frame.ReqID, opName)
+				defer untrack()
+				select {
+				case agentSem <- struct{}{}:
+					defer func() { <-agentSem }()
+				case <-cellCtx.Done():
+					sendReply(frame.ReqID, toolErrorResponse(opName, "canceled", cellCtx.Err().Error(), nil, ""))
+					return
+				}
+				agentReq.OnHookStop = notifyHookStop
+				if isSpawn {
+					spawned, err := req.Host.AgentSpawn(cellCtx, agentReq)
+					if err != nil {
+						if !hookStoppedFlag.Load() {
+							sendReply(frame.ReqID, classifyAgentErrorResponse(opName, err))
+						}
+						return
+					}
+					if spawned.ID != "" {
+						stateMu.Lock()
+						launchedHandles = append(launchedHandles, spawned.ID)
+						stateMu.Unlock()
+					}
+					if hookStoppedFlag.Load() {
+						return
+					}
+					sendReply(frame.ReqID, okJSONResponse(spawned))
+					return
+				}
+				timer.Pause(true)
+				defer timer.Pause(false)
+				aRes, err := req.Host.AgentRun(cellCtx, agentReq)
+				if err != nil {
+					if !hookStoppedFlag.Load() {
+						sendReply(frame.ReqID, classifyAgentErrorResponse(opName, err))
+					}
+					return
+				}
+				if rec, ok := agentCallRecord(aRes, agentReq.Intent, agentReq.Phase); ok {
+					stateMu.Lock()
+					agentCalls = append(agentCalls, rec)
+					stateMu.Unlock()
+				}
+				if hookStoppedFlag.Load() {
+					return
+				}
+				sendReply(frame.ReqID, okJSONResponse(aRes))
+			})
+
+		case "agent_wait":
+			var args struct {
+				ID string `json:"id"`
+			}
+			if err := json.Unmarshal(hc.Args, &args); err != nil {
+				_ = writeHostResponse(hostReply{
+					reqID:   frame.ReqID,
+					payload: toolErrorResponse("agents.wait", "validation", err.Error(), nil, ""),
+				})
+				return
+			}
+			inFlight++
+			hostCallWG.Go(func() {
+				untrack := trackInFlight(frame.ReqID, "agents.wait")
+				defer untrack()
+				timer.Pause(true)
+				defer timer.Pause(false)
+				aRes, err := req.Host.AgentWait(cellCtx, args.ID)
+				if err != nil {
+					sendReply(frame.ReqID, classifyAgentErrorResponse("agents.wait", err))
+					return
+				}
+				if rec, ok := agentCallRecord(aRes, "", ""); ok {
+					stateMu.Lock()
+					agentCalls = append(agentCalls, rec)
+					stateMu.Unlock()
+				}
+				sendReply(frame.ReqID, okJSONResponse(aRes))
+			})
+
+		case "agent_stop":
+			var args struct {
+				ID string `json:"id"`
+			}
+			if err := json.Unmarshal(hc.Args, &args); err != nil {
+				_ = writeHostResponse(hostReply{
+					reqID:   frame.ReqID,
+					payload: toolErrorResponse("agents.stop", "validation", err.Error(), nil, ""),
+				})
+				return
+			}
+			inFlight++
+			hostCallWG.Go(func() {
+				untrack := trackInFlight(frame.ReqID, "agents.stop")
+				defer untrack()
+				timer.Pause(true)
+				defer timer.Pause(false)
+				out, err := req.Host.AgentStop(cellCtx, args.ID)
+				if err != nil {
+					sendReply(frame.ReqID, classifyAgentErrorResponse("agents.stop", err))
+					return
+				}
+				sendReply(frame.ReqID, okJSONResponse(out))
+			})
+
 		case "sleep":
 			var args struct {
 				MS float64 `json:"ms"`
@@ -1835,6 +2030,7 @@ loop:
 	res.LaunchedHandles = slices.Clone(launchedHandles)
 	res.Evidence.ToolCalls = slices.Clone(toolCalls)
 	res.Evidence.LLMCalls = slices.Clone(llmCalls)
+	res.Evidence.AgentCalls = slices.Clone(agentCalls)
 	stateMu.Unlock()
 
 	finalTimeoutMS := int(effectiveTimeoutMS.Load())
@@ -2306,12 +2502,30 @@ func limitErrorResponse(code, msg string) codemodewire.HostResponsePayload {
 	}
 }
 
-func classifyLLMErrorResponse(err error, rawReply string) codemodewire.HostResponsePayload {
-	if errors.Is(err, ErrBudgetExceeded) {
-		return limitErrorResponse("budget_exceeded", err.Error())
+func agentCallRecord(aRes BridgeAgentResult, intent, phase string) (schema.CodeAgentCallRecord, bool) {
+	if aRes.Record != nil {
+		return *aRes.Record, true
 	}
-	if errors.Is(err, singlecall.ErrOutputTruncated) {
-		return toolErrorResponse("llm.query", "output_truncated", err.Error(), map[string]any{"partial_text": rawReply}, "")
+	if aRes.DelegateID == "" {
+		return schema.CodeAgentCallRecord{}, false
+	}
+	return schema.CodeAgentCallRecord{
+		DelegateID:     aRes.DelegateID,
+		ChildSessionID: aRes.ChildSessionID,
+		AgentType:      aRes.AgentType,
+		Model:          aRes.Model,
+		Intent:         intent,
+		Phase:          phase,
+		Status:         aRes.Status,
+		TranscriptRef:  aRes.TranscriptRef,
+		Worktree:       aRes.Worktree,
+		DurationMS:     aRes.DurationMS,
+	}, true
+}
+
+func classifyCommonCallError(err error, rawReply string) (codemodewire.HostResponsePayload, bool) {
+	if errors.Is(err, ErrBudgetExceeded) {
+		return limitErrorResponse("budget_exceeded", err.Error()), true
 	}
 	if sv, ok := errors.AsType[*singlecall.SchemaValidationError](err); ok {
 		msg, structured := EnrichSchemaValidationError(sv, rawReply)
@@ -2323,13 +2537,36 @@ func classifyLLMErrorResponse(err error, rawReply string) codemodewire.HostRespo
 				Message:           msg,
 				StructuredContent: structured,
 			},
-		}
+		}, true
+	}
+	return codemodewire.HostResponsePayload{}, false
+}
+
+func classifyLLMErrorResponse(err error, rawReply string) codemodewire.HostResponsePayload {
+	if errors.Is(err, singlecall.ErrOutputTruncated) {
+		return toolErrorResponse("llm.query", "output_truncated", err.Error(), map[string]any{"partial_text": rawReply}, "")
+	}
+	if payload, ok := classifyCommonCallError(err, rawReply); ok {
+		return payload
 	}
 	code := "llm_error"
 	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 		code = "canceled"
 	}
 	return toolErrorResponse("llm.query", code, err.Error(), nil, "")
+}
+
+func classifyAgentErrorResponse(op string, err error) codemodewire.HostResponsePayload {
+	if payload, ok := classifyCommonCallError(err, ""); ok {
+		return payload
+	}
+	if errors.Is(err, ErrAgentsUnavailable) {
+		return toolErrorResponse(op, "unavailable", err.Error(), nil, "")
+	}
+	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return toolErrorResponse(op, "canceled", err.Error(), nil, "")
+	}
+	return toolErrorResponse(op, "agent_error", err.Error(), nil, "")
 }
 
 func buildCodeLLMRecord(queryID, intent, phase string, res BridgeLLMResult) schema.CodeLLMCallRecord {

@@ -271,6 +271,9 @@ func (c *delegateTreeController) BeginQuietAttention(receiver *Session, lease de
 	if err != nil {
 		return nil, err
 	}
+	if aggregate.InlineOnly {
+		return nil, errDelegateNotControllable
+	}
 	if c.hasSettlementClaimLocked(lease) {
 		return nil, errDelegateTargetBusy
 	}

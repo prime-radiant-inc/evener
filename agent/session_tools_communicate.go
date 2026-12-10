@@ -215,7 +215,9 @@ func registerCommunicateTool(reg *tool.Registry, deps *toolDeps) error {
 			// The message is already in this transcript, so delivery never
 			// fails the call; the result says where the update stands.
 			var update *delegateUpdateDelivery
-			if !endTurn && deps.postDelegateUpdate != nil {
+			// InlineOnly generations forward concise progress telemetry to the
+			// owning cell without touching PendingDeliveries.
+			if !endTurn && deps.postDelegateUpdate != nil && (deps.inlineDelegateProgress == nil || !deps.inlineDelegateProgress(ctx, message)) {
 				update = deps.postDelegateUpdate(ctx, message)
 			}
 

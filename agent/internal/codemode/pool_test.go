@@ -1109,3 +1109,77 @@ func TestWorkerPool_DeadWorkerDuringCPUPermitWaitRespawnsWithoutWedging(t *testi
 		}
 	})
 }
+
+func TestWorkerPool_ReserveDescendantSlotFor(t *testing.T) {
+	t.Parallel()
+
+	synctest.Test(t, func(t *testing.T) {
+		var nextID atomic.Int64
+		pool := NewWorkerPool(PoolConfig{
+			MaxActiveCPU:   2,
+			MaxLiveWorkers: 2,
+			BuildID:        "reserve-test",
+			SpawnFn: func(ctx context.Context) (*execenv.PipeHandle, error) {
+				id := nextID.Add(1)
+				h, _ := spawnFakePipeWorker(id, int(9000+id), fakeWorkerBehavior{buildID: "reserve-test"})
+				return h, nil
+			},
+		})
+		defer pool.Close()
+
+		ctx := context.Background()
+		if rel, ok := pool.ReserveDescendantSlotFor(""); ok || rel != nil {
+			t.Fatal("ReserveDescendantSlotFor(\"\") succeeded, want false")
+		}
+
+		// Parent occupies 1 of 2 live worker slots.
+		parentLease, err := pool.Acquire(ctx, "parent")
+		if err != nil {
+			t.Fatalf("Acquire(parent): %v", err)
+		}
+		defer parentLease.Release()
+
+		// Reserve the remaining slot specifically for childA.
+		releaseChildA, ok := pool.ReserveDescendantSlotFor("childA")
+		if !ok || releaseChildA == nil {
+			t.Fatal("ReserveDescendantSlotFor(childA) failed, want ok")
+		}
+		defer releaseChildA()
+
+		// Headroom is now exhausted for any second descendant.
+		if rel, ok := pool.ReserveDescendantSlotFor("childB"); ok || rel != nil {
+			t.Fatal("ReserveDescendantSlotFor(childB) succeeded while pool full, want false")
+		}
+
+		// An unrelated cold session must not steal childA's reserved slot.
+		otherCtx, cancelOther := context.WithTimeout(ctx, 50*time.Millisecond)
+		defer cancelOther()
+		otherDone := make(chan error, 1)
+		go func() {
+			_, err := pool.Acquire(otherCtx, "other")
+			otherDone <- err
+		}()
+		time.Sleep(60 * time.Millisecond)
+		synctest.Wait()
+		if err := <-otherDone; !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("Acquire(other) = %v, want context.DeadlineExceeded while slot reserved for childA", err)
+		}
+
+		// childA itself can Acquire cleanly into its reserved slot.
+		childALease, err := pool.Acquire(ctx, "childA")
+		if err != nil {
+			t.Fatalf("Acquire(childA): %v", err)
+		}
+		childALease.Release()
+
+		// Idempotent double release frees headroom for another descendant.
+		releaseChildA()
+		releaseChildA()
+
+		releaseChildB, ok := pool.ReserveDescendantSlotFor("childB")
+		if !ok || releaseChildB == nil {
+			t.Fatal("ReserveDescendantSlotFor(childB) after childA release failed, want ok")
+		}
+		releaseChildB()
+	})
+}

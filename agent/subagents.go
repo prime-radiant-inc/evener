@@ -552,6 +552,45 @@ func (s *Session) subagentToolNameCeilingAndExcluded(ctx context.Context, agent 
 	return kept, diffToolNames(ceiling, kept)
 }
 
+// narrowSubagentToolCeiling intersects an already-resolved role/parent ceiling
+// with caller-requested tool names (normalizing wire names to canonical names).
+// It never widens past ceiling, always retains resultToolName when present in
+// ceiling, and keeps the recovery reader when narrowed tools can truncate
+// output. Returned names are sorted and deduplicated so the narrowed list can
+// feed directly into subagentToolScopeIsReadOnly and durable descriptors.
+func (s *Session) narrowSubagentToolCeiling(ceiling, requested []string) []string {
+	if len(requested) == 0 || len(ceiling) == 0 {
+		return ceiling
+	}
+	allowedSet := make(map[string]bool, len(ceiling))
+	for _, name := range ceiling {
+		allowedSet[name] = true
+	}
+	selected := make(map[string]bool, len(requested)+2)
+	for _, raw := range requested {
+		trimmed := strings.TrimSpace(raw)
+		if trimmed == "" {
+			continue
+		}
+		canonical := s.canonicalToolName(trimmed)
+		if allowedSet[canonical] {
+			selected[canonical] = true
+		} else if allowedSet[trimmed] {
+			selected[trimmed] = true
+		}
+	}
+	resultName := s.resultToolName()
+	if allowedSet[resultName] {
+		selected[resultName] = true
+	}
+	narrowed := slices.Collect(maps.Keys(selected))
+	if allowedSet["read_transcript"] {
+		narrowed = ensureRecoveryReader(narrowed, s.reg)
+	}
+	slices.Sort(narrowed)
+	return narrowed
+}
+
 // probeExclusionForSpawn resolves the CLI-MCP half of the exclusion a spawn
 // applies to its own ceiling, for the workspace that child will spawn in.
 //

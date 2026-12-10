@@ -162,6 +162,37 @@ func (runtime delegateRuntime) create(ctx context.Context, args delegateArgs) de
 	if err != nil {
 		return delegateStartFailed(err)
 	}
+	inlineSpec, _ := ctx.Value(ctxInlineDelegateSpecKey{}).(*inlineDelegateCreateSpec)
+	var (
+		inlineWaiter    *delegateInlineWaiter
+		releaseCodeSlot func()
+		slotTransferred bool
+	)
+	defer func() {
+		if releaseCodeSlot != nil && !slotTransferred {
+			releaseCodeSlot()
+		}
+	}()
+	if inlineSpec != nil {
+		abortInlineStart := func(cause error) delegateResult {
+			abortErr := s.delegateController.AbortStart(reservation)
+			return delegateStartFailed(errors.Join(cause, abortErr))
+		}
+		if slices.Contains(toolNameCeiling, "run_code") && s.codeWorkerPool != nil && s.codeWorkerPool.HasSpawnFn() {
+			rel, ok := s.codeWorkerPool.ReserveDescendantSlotFor(reservation.descriptor.ChildSessionID)
+			if !ok {
+				return abortInlineStart(errCodeWorkerHeadroomExhausted)
+			}
+			releaseCodeSlot = rel
+		}
+		if err := s.delegateController.markReservationInlineOnly(reservation, inlineSpec.cellID, inlineSpec.outerCallID); err != nil {
+			return abortInlineStart(err)
+		}
+		inlineWaiter, err = s.delegateController.RegisterInlineWaiter(reservation)
+		if err != nil {
+			return abortInlineStart(err)
+		}
+	}
 	// The lane this spawn is about to cut is taken back by every failure below,
 	// and each of those rollbacks forks git on the PARENT's environment, whose
 	// process table a close reaps. prepareIsolation admits its own create, but
@@ -290,7 +321,9 @@ func (runtime delegateRuntime) create(ctx context.Context, args delegateArgs) de
 		return createResult(startedDelegateResult(started.descriptor, started.lease.delegateID, started.plan, plans, err))
 	}
 	bindDelegateActivity(prepared.sub.sess, s.delegateController, started.lease)
-	s.startDelegateQuietWatchdog(started.ctx, started.lease)
+	if inlineSpec == nil {
+		s.startDelegateQuietWatchdog(started.ctx, started.lease)
+	}
 	degradedSandboxAdvisory := degradedReadOnlyDelegateAdvisory(prepared.sub.sess.currentEnv())
 	s.launchSubagentRun(prepared.runCtx, prepared.sub, prepared.runCancel, prepared.input, started.descriptor.Provenance)
 	agentLaunched = true
@@ -302,6 +335,28 @@ func (runtime delegateRuntime) create(ctx context.Context, args delegateArgs) de
 	// host, so the parent learns the boundary is advisory for the child's shell
 	// rather than discovering it from a clobbered file.
 	result.Warnings = appendUniqueStrings(result.Warnings, sharedWorkspaceAdvisory, degradedSandboxAdvisory)
+	if inlineSpec != nil {
+		slotTransferred = true
+		inlineSpec.handle = &InlineDelegateHandle{
+			DelegateID:     started.lease.delegateID,
+			ChildSessionID: started.descriptor.ChildSessionID,
+			Generation:     started.lease.generation,
+			AgentType:      started.descriptor.AgentType,
+			Model:          started.descriptor.ResolvedModel,
+			TranscriptRef:  started.descriptor.TranscriptRef,
+			ArtifactsDir:   result.ArtifactsDir,
+			Isolation:      started.descriptor.Isolation,
+			WorktreePath:   started.descriptor.WorkingDir,
+			OuterCallID:    inlineSpec.outerCallID,
+			CellID:         inlineSpec.cellID,
+			HasSchema:      len(started.descriptor.ResultSchema) > 0,
+			state: &inlineDelegateState{
+				waiter:          inlineWaiter,
+				releaseCodeSlot: releaseCodeSlot,
+				childSession:    prepared.sub.sess,
+			},
+		}
+	}
 	return result
 }
 
@@ -334,7 +389,11 @@ func (s *Session) delegateActor(ctx context.Context) (delegateActor, error) {
 // wait past Stop cancelling the turn. An expired probe answers "unknown", which
 // keeps the names eligible and lets the spawn proceed.
 func (s *Session) delegateEffectiveToolNameCeiling(ctx context.Context, selection subagentModelSelection, args delegateArgs, isolationName string) (ceiling, reachabilityExcluded []string) {
-	return s.subagentToolNameCeilingAndExcluded(ctx, selection.agent, args.grantsDelegation(), isolationName)
+	ceiling, reachabilityExcluded = s.subagentToolNameCeilingAndExcluded(ctx, selection.agent, args.grantsDelegation(), isolationName)
+	if len(args.Tools) > 0 {
+		ceiling = s.narrowSubagentToolCeiling(ceiling, args.Tools)
+	}
+	return ceiling, reachabilityExcluded
 }
 
 func (runtime delegateRuntime) describe(ctx context.Context, args delegateArgs, brief, isolationName string, requestedSandbox *sandbox.SandboxPolicy, selection subagentModelSelection, toolNameCeiling []string) (delegatestore.Descriptor, identifier.Project, error) {
