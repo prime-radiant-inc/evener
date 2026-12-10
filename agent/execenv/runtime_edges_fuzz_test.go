@@ -216,8 +216,8 @@ func FuzzRuntimeBoundaryEdges(f *testing.F) {
 		if err := os.WriteFile(file, rawOrOne(raw), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		canonicalOrig, requiredOrig := canonicalPathForFd, canonicalRecheckRequired
-		canonicalRecheckRequired = true
+		canonicalOrig := canonicalPathForFd
+		sfs.canonicalRecheck = true
 		canonicalPathForFd = func(int) (string, error) { return "", errors.New("scripted canonical failure") }
 		if _, err := sfs.openAnywhereMinusMasked("read_file", file, os.O_RDONLY); err == nil {
 			t.Fatal("canonical recheck failure did not deny anywhere read")
@@ -225,6 +225,7 @@ func FuzzRuntimeBoundaryEdges(f *testing.F) {
 		rootPolicy := sandbox.ResolvedPolicy{Mode: sandbox.ModeRestricted, FileTool: sandbox.AccessScope{Read: sandbox.ReadWorktreeOnly, ReadRoots: []string{root}, WriteRoots: []string{root}}}
 		rootFS := newSandboxFS(&rootPolicy, "")
 		defer rootFS.close()
+		rootFS.canonicalRecheck = true
 		if err := os.Chmod(file, 0o700); err != nil {
 			t.Fatal(err)
 		}
@@ -237,11 +238,13 @@ func FuzzRuntimeBoundaryEdges(f *testing.F) {
 		}
 		grantPolicy := sandbox.ResolvedPolicy{FileTool: sandbox.AccessScope{Read: sandbox.ReadAnywhere}}
 		grantFS := newSandboxFS(&grantPolicy, "")
+		grantFS.canonicalRecheck = true
 		grantFS.grant = literalGrant(file)
 		if _, _, err := grantFS.grantedWriteParent("write_file", file); err == nil {
 			t.Fatal("canonical recheck failure did not deny granted write")
 		}
-		canonicalRecheckRequired = false
+		sfs.canonicalRecheck = false
+		rootFS.canonicalRecheck = false
 		masked := filepath.Join(root, "masked")
 		rootPolicy.MaskedPaths = []string{masked}
 		rootPolicy.Git.ProtectedPaths = []string{filepath.Join(root, "protected")}
@@ -250,7 +253,7 @@ func FuzzRuntimeBoundaryEdges(f *testing.F) {
 		_ = rootFS.recheckWriteTargetFd("write_file", file, -1, "leaf")
 		canonicalPathForFd = func(int) (string, error) { return root, nil }
 		_ = rootFS.recheckWriteTargetFd("write_file", file, -1, "protected")
-		canonicalPathForFd, canonicalRecheckRequired = canonicalOrig, requiredOrig
+		canonicalPathForFd = canonicalOrig
 		pathRelOrig := securePathRel
 		securePathRel = func(string, string) (string, error) { return "", errors.New("scripted rel failure") }
 		_, _, _ = containingRoot([]string{root}, filepath.Join(root, "child"))

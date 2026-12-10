@@ -223,6 +223,14 @@ type BridgeArtifactRequest struct {
 	OnHookStop   func(reason string)
 }
 
+// BridgeFSRequest describes one confined Node fs.* host RPC.
+type BridgeFSRequest struct {
+	CallID      string
+	Payload     codemodewire.FSCallPayload
+	OrderTicket any
+	OnHookStop  func(reason string)
+}
+
 // ArtifactHostError allows BridgeHost.ArtifactOp implementations to report a
 // structured ToolError code (e.g., "rejected" for PreToolUse hook denial).
 type ArtifactHostError struct {
@@ -244,7 +252,7 @@ type BridgeHost interface {
 	OnPhase(phase string, timestampMS int64)
 	OnLog(message, phase string)
 	RetainArtifact(data []byte) (string, error)
-	FSOp(ctx context.Context, req codemodewire.FSCallPayload) (any, error)
+	FSOp(ctx context.Context, req BridgeFSRequest) (any, error)
 }
 
 // CellRequest configures one run_code cell execution over an acquired WorkerLease.
@@ -758,6 +766,7 @@ type hostReply struct {
 	toolName    string
 	artifactRef string
 	payload     codemodewire.HostResponsePayload
+	onTooLarge  func() codemodewire.HostResponsePayload
 }
 
 type blobUploadResult struct {
@@ -998,26 +1007,23 @@ func ExecuteCell(outerTurnCtx context.Context, req CellRequest) CellResult {
 		}
 	}
 
-	sendReply := func(reqID string, payload codemodewire.HostResponsePayload) {
+	sendHostReply := func(rep hostReply) {
 		if hookStoppedFlag.Load() {
 			return
 		}
 		select {
-		case replyCh <- hostReply{reqID: reqID, payload: payload}:
+		case replyCh <- rep:
 		case <-cellCtx.Done():
 		case <-loopDone:
 		}
 	}
 
+	sendReply := func(reqID string, payload codemodewire.HostResponsePayload) {
+		sendHostReply(hostReply{reqID: reqID, payload: payload})
+	}
+
 	sendToolReply := func(reqID, toolName, artifactRef string, payload codemodewire.HostResponsePayload) {
-		if hookStoppedFlag.Load() {
-			return
-		}
-		select {
-		case replyCh <- hostReply{reqID: reqID, toolName: toolName, artifactRef: artifactRef, payload: payload}:
-		case <-cellCtx.Done():
-		case <-loopDone:
-		}
+		sendHostReply(hostReply{reqID: reqID, toolName: toolName, artifactRef: artifactRef, payload: payload})
 	}
 
 	writeHostResponse := func(rep hostReply) error {
@@ -1027,11 +1033,16 @@ func ExecuteCell(outerTurnCtx context.Context, req CellRequest) CellResult {
 		}
 		err = req.Lease.WriteFrame(frame)
 		if errors.Is(err, codemodewire.ErrFrameTooLarge) {
-			msg := fmt.Sprintf("host response exceeded wire frame limit (%d bytes)", codemodewire.MaxFrameBytes)
-			if rep.artifactRef != "" {
-				msg += fmt.Sprintf("; inspect retained output via artifacts.read(%q) or artifacts.search(%q, pattern)", rep.artifactRef, rep.artifactRef)
+			var fallback codemodewire.HostResponsePayload
+			if rep.onTooLarge != nil {
+				fallback = rep.onTooLarge()
+			} else {
+				msg := fmt.Sprintf("host response exceeded wire frame limit (%d bytes)", codemodewire.MaxFrameBytes)
+				if rep.artifactRef != "" {
+					msg += fmt.Sprintf("; inspect retained output via artifacts.read(%q) or artifacts.search(%q, pattern)", rep.artifactRef, rep.artifactRef)
+				}
+				fallback = toolErrorResponse(rep.toolName, "response_too_large", msg, nil, rep.artifactRef)
 			}
-			fallback := toolErrorResponse(rep.toolName, "response_too_large", msg, nil, rep.artifactRef)
 			frame, err = codemodewire.NewFrame(codemodewire.FrameHostResponse, epoch, cellGen, rep.reqID, fallback)
 			if err != nil {
 				return err
@@ -1475,16 +1486,38 @@ func ExecuteCell(outerTurnCtx context.Context, req CellRequest) CellResult {
 				})
 				return
 			}
+			var orderTicket any
+			if fsClass, ok := codemodewire.FSClass(fsReq.Op); ok && fsClass != "" {
+				if enqueuer, ok := req.Host.(ToolOrderEnqueuer); ok {
+					orderTicket = enqueuer.EnqueueTool(fsClass)
+				}
+			}
 			inFlight++
 			hostCallWG.Go(func() {
 				untrack := trackInFlight(frame.ReqID, "fs:"+fsReq.Op)
 				defer untrack()
-				val, err := req.Host.FSOp(cellCtx, fsReq)
+				val, err := req.Host.FSOp(cellCtx, BridgeFSRequest{
+					CallID:      frame.ReqID,
+					Payload:     fsReq,
+					OrderTicket: orderTicket,
+					OnHookStop:  notifyHookStop,
+				})
 				if err != nil {
 					sendReply(frame.ReqID, fsErrorResponse(err))
 					return
 				}
-				sendReply(frame.ReqID, okJSONResponse(val))
+				payload := okJSONResponse(val)
+				resultLen := len(payload.Result)
+				sendHostReply(hostReply{
+					reqID:   frame.ReqID,
+					payload: payload,
+					onTooLarge: func() codemodewire.HostResponsePayload {
+						return fsErrorResponse(&FSHostError{
+							Code:    "EFBIG",
+							Message: fmt.Sprintf("EFBIG: fs.%s result (%d bytes) exceeds the single-response frame cap; read it via the read_file, list_dir, or shell tool instead", fsReq.Op, resultLen),
+						})
+					},
+				})
 			})
 
 		default:
@@ -2082,7 +2115,13 @@ func FormatWorkspaceManifest(entries []codemodewire.ManifestEntry, maxChars int)
 }
 
 func okJSONResponse(val any) codemodewire.HostResponsePayload {
-	raw, err := json.Marshal(val)
+	if raw, ok := val.(json.RawMessage); ok && len(raw) > 0 {
+		return codemodewire.HostResponsePayload{OK: true, Result: raw}
+	}
+	// The cell decodes with JSON.parse, so '<'/'>'/'&' stay raw: escaping each
+	// to a six-byte \u00XX form multiplies markup-heavy results past the frame
+	// cap the raw bytes fit.
+	raw, err := codemodewire.MarshalNoEscapeHTML(val)
 	if err != nil {
 		return codemodewire.HostResponsePayload{
 			OK:    false,

@@ -60,6 +60,12 @@ type sandboxFS struct {
 	// durable env, so it cannot outlive the invocation.
 	grant invocationGrant
 
+	// canonicalRecheck mirrors canonicalRecheckRequired by default and lives
+	// per-instance so tests exercising case/normalization-insensitive rechecks
+	// on Linux never mutate a package global (which would race under
+	// parallel go test -race runs).
+	canonicalRecheck bool
+
 	mu      sync.Mutex
 	rootFds map[string]int // canonical root path → cached O_DIRECTORY fd
 	// staleFds are carve-out root fds dropped from rootFds once they no longer
@@ -152,7 +158,7 @@ func newSandboxFS(p *sandbox.ResolvedPolicy, scratchDir string) *sandboxFS {
 		granted := p.WithSessionScratch(scratchDir)
 		policy = &granted
 	}
-	return &sandboxFS{policy: policy, rootFds: map[string]int{}}
+	return &sandboxFS{policy: policy, canonicalRecheck: canonicalRecheckRequired, rootFds: map[string]int{}}
 }
 
 // newScratchSandboxFS builds the narrow fd-anchored layer used by an

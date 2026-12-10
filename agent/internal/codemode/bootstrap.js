@@ -102,11 +102,13 @@
     return err;
   };
 
-  // ---- Node built-in surface: path, Buffer, process, require ----
+  // ---- Confined Node module surface: fs, path, Buffer, process, require ----
   // These are pre-bound globals; require() resolves the same built-ins for
-  // pasted Node code. process.cwd() queries the host session's current working
-  // directory synchronously on every call so mid-cell worktree switches take
-  // effect immediately.
+  // pasted Node code. Every fs operation is one synchronous host call routed
+  // through the session's confined execution environment (sandbox ceilings
+  // and read-before-edit tracking); the worker never touches the filesystem
+  // itself. The surface carries the read-only ops; every mutating method
+  // reads as undefined.
 
   function __evenerHostCallSync(method, args) {
     const raw = globalThis.__hostCallSync(method, JSON.stringify(args === undefined ? {} : args));
@@ -555,6 +557,185 @@
     return path;
   })();
 
+  function __evenerNormalizeFsEncoding(encoding) {
+    if (encoding === undefined || encoding === null) return null;
+    if (typeof encoding === "object") {
+      if (encoding.encoding === undefined || encoding.encoding === null) return null;
+      return __evenerNormalizeFsEncoding(encoding.encoding);
+    }
+    const enc = String(encoding).toLowerCase();
+    if (enc === "" || enc === "buffer") return null;
+    return enc;
+  }
+
+  function __evenerDecodeReadFile(filePath, enc, res) {
+    if (enc === null) {
+      const bytes = base64ToU8(String((res && res.dataB64) || ""));
+      // The decoded bytes are a fresh exactly-sized ArrayBuffer: building
+      // the Buffer over it directly shares the storage with no copy.
+      return new Buffer(bytes.buffer);
+    }
+    if (!res || typeof res.data !== "string") {
+      throw new Error("fs read of " + filePath + " returned no text payload");
+    }
+    return res.data;
+  }
+
+  const __evenerKindSym = Symbol("kind");
+  const __evenerFsEntryProto = {
+    isFile() { return this[__evenerKindSym] === "file"; },
+    isDirectory() { return this[__evenerKindSym] === "dir"; },
+    isSymbolicLink() { return this[__evenerKindSym] === "symlink"; },
+    isBlockDevice() { return this[__evenerKindSym] === "blockdev"; },
+    isCharacterDevice() { return this[__evenerKindSym] === "chardev"; },
+    isFIFO() { return this[__evenerKindSym] === "fifo"; },
+    isSocket() { return this[__evenerKindSym] === "socket"; },
+  };
+
+  function __evenerEntryKind(e) {
+    return e && typeof e.kind === "string" && e.kind !== "" ? e.kind : "other";
+  }
+
+  function __evenerMakeDirent(nameVal, e) {
+    const d = Object.create(__evenerFsEntryProto);
+    d[__evenerKindSym] = __evenerEntryKind(e);
+    d.name = nameVal;
+    return d;
+  }
+
+  function __evenerReaddirRequest(dirPath, opts) {
+    const o = opts && typeof opts === "object" ? opts : {};
+    const withTypes = !!(o.withFileTypes === true || o.withTypes === true);
+    const encStr = typeof opts === "string" ? opts : o.encoding == null ? "" : String(o.encoding);
+    const asBuffer = encStr.toLowerCase() === "buffer";
+    const payload = { op: "readdir", path: String(dirPath) };
+    if (encStr !== "") payload.encoding = asBuffer ? "buffer" : encStr;
+    return { payload, withTypes, asBuffer };
+  }
+
+  function __evenerDecodeReaddir(res, withTypes, asBuffer) {
+    const entries = (res && res.entries) || [];
+    const name = (e) => (asBuffer ? new Buffer(base64ToU8(String((e && e.name) || "")).buffer) : e.name);
+    if (!withTypes) return entries.map(name);
+    return entries.map((e) => __evenerMakeDirent(name(e), e));
+  }
+
+  function __evenerDecodeRealpath(res) {
+    return String((res && res.path) || "");
+  }
+
+  const fs = {
+    readFileSync(filePath, encoding) {
+      const enc = __evenerNormalizeFsEncoding(encoding);
+      const res = __evenerHostCallSync("fs", { op: "readFile", path: String(filePath), encoding: enc });
+      return __evenerDecodeReadFile(filePath, enc, res);
+    },
+    readdirSync(dirPath, opts) {
+      const req = __evenerReaddirRequest(dirPath, opts);
+      const res = __evenerHostCallSync("fs", req.payload);
+      return __evenerDecodeReaddir(res, req.withTypes, req.asBuffer);
+    },
+    statSync(filePath, opts) {
+      return __evenerStatCall("stat", filePath, opts);
+    },
+    lstatSync(filePath, opts) {
+      return __evenerStatCall("lstat", filePath, opts);
+    },
+    existsSync(filePath) {
+      try {
+        const res = __evenerHostCallSync("fs", { op: "exists", path: String(filePath) });
+        return !!(res && res.exists);
+      } catch (_) {
+        // existsSync answers false for any failure, matching Node.
+        return false;
+      }
+    },
+    realpathSync(filePath) {
+      const res = __evenerHostCallSync("fs", { op: "realpath", path: String(filePath) });
+      return __evenerDecodeRealpath(res);
+    },
+  };
+  function __evenerStatCall(op, filePath, opts) {
+    const noEntryOk = !!(opts && typeof opts === "object" && opts.throwIfNoEntry === false);
+    let res;
+    try {
+      res = __evenerHostCallSync("fs", { op: op, path: String(filePath) });
+    } catch (e) {
+      if (noEntryOk && e && e.code === "ENOENT") return undefined;
+      throw e;
+    }
+    return __evenerMakeStats(res || {});
+  }
+
+  function __evenerMakeStats(s) {
+    const st = Object.create(__evenerFsEntryProto);
+    st[__evenerKindSym] = __evenerEntryKind(s);
+    st.size = s.size || 0;
+    st.mode = s.mode || 0;
+    st.mtimeMs = s.mtimeMs || 0;
+    st.mtime = new Date(s.mtimeMs || 0);
+    return st;
+  }
+
+  function __evenerQueuedFS(buildPayload, decode) {
+    let payloadStr;
+    try {
+      payloadStr = JSON.stringify(buildPayload());
+    } catch (err) {
+      return Promise.reject(err);
+    }
+    return __evenerQueuedHostCall__("fs", payloadStr, decode);
+  }
+
+  function __evenerFsPromiseStat(op, filePath, opts) {
+    let noEntryOk = false;
+    const p = __evenerQueuedFS(
+      () => {
+        noEntryOk = !!(opts && typeof opts === "object" && opts.throwIfNoEntry === false);
+        return { op: op, path: String(filePath) };
+      },
+      (res) => __evenerMakeStats(res || {})
+    );
+    if (!noEntryOk) return p;
+    return p.catch((e) => {
+      if (e && e.code === "ENOENT") return undefined;
+      throw e;
+    });
+  }
+
+  const fsPromises = {
+    readFile(filePath, encoding) {
+      let enc;
+      return __evenerQueuedFS(
+        () => {
+          enc = __evenerNormalizeFsEncoding(encoding);
+          return { op: "readFile", path: String(filePath), encoding: enc };
+        },
+        (res) => __evenerDecodeReadFile(filePath, enc, res)
+      );
+    },
+    readdir(dirPath, opts) {
+      let req;
+      return __evenerQueuedFS(
+        () => {
+          req = __evenerReaddirRequest(dirPath, opts);
+          return req.payload;
+        },
+        (res) => __evenerDecodeReaddir(res, req.withTypes, req.asBuffer)
+      );
+    },
+    stat(filePath, opts) {
+      return __evenerFsPromiseStat("stat", filePath, opts);
+    },
+    lstat(filePath, opts) {
+      return __evenerFsPromiseStat("lstat", filePath, opts);
+    },
+    realpath(filePath) {
+      return __evenerQueuedFS(() => ({ op: "realpath", path: String(filePath) }), __evenerDecodeRealpath);
+    },
+  };
+  fs.promises = fsPromises;
+
   let __evenerProcessPlatform = null;
   function __evenerFetchProcessCwd() {
     const res = __evenerHostCallSync("fs", { op: "cwd" });
@@ -583,7 +764,7 @@
   // non-enumerable .default self-reference so both default and named imports
   // resolve to the same live singleton across cold-worker snapshot restores.
   const bufferMod = { Buffer: Buffer };
-  for (const mod of [path, bufferMod, process]) {
+  for (const mod of [fs, fsPromises, path, bufferMod, process]) {
     Object.defineProperty(mod, "default", {
       value: mod,
       writable: true,
@@ -592,6 +773,10 @@
     });
   }
   const __evenerBuiltinModules = {
+    fs: fs,
+    "node:fs": fs,
+    "fs/promises": fsPromises,
+    "node:fs/promises": fsPromises,
     path: path,
     "node:path": path,
     buffer: bufferMod,
@@ -607,7 +792,7 @@
     const err = new Error(
       "Cannot find module '" +
         key +
-        "'. Built-in modules available inside run_code: path, node:path, buffer, node:buffer, process, node:process"
+        "'. Built-in modules available inside run_code: fs, node:fs, fs/promises, node:fs/promises, path, node:path, buffer, node:buffer, process, node:process"
     );
     err.code = "MODULE_NOT_FOUND";
     throw err;
@@ -616,6 +801,7 @@
   globalThis.Buffer = Buffer;
   globalThis.path = path;
   globalThis.process = process;
+  globalThis.fs = fs;
   globalThis.require = require;
   globalThis.__evener_imp__ = function (spec) {
     if (arguments.length === 0) {

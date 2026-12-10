@@ -48,7 +48,16 @@ var coreEnvVars = []envvars.Var{
 }
 
 func (e *LocalExecutionEnvironment) resolve(path string) string {
-	p := strings.TrimSpace(path)
+	return e.resolveNormalized(strings.TrimSpace(path))
+}
+
+// resolveLiteral resolves path relative to RootDir while preserving leading
+// and trailing whitespace; only the empty path names RootDir.
+func (e *LocalExecutionEnvironment) resolveLiteral(path string) string {
+	return e.resolveNormalized(path)
+}
+
+func (e *LocalExecutionEnvironment) resolveNormalized(p string) string {
 	if p == "" {
 		return e.RootDir
 	}
@@ -63,7 +72,14 @@ func (e *LocalExecutionEnvironment) resolve(path string) string {
 // workspace restriction; confined policies retain their workspace and scratch
 // limits.
 func (e *LocalExecutionEnvironment) resolveWrite(path string) (string, error) {
-	p := strings.TrimSpace(path)
+	return e.resolveWriteNormalized(path, strings.TrimSpace(path))
+}
+
+func (e *LocalExecutionEnvironment) resolveWriteLiteral(path string) (string, error) {
+	return e.resolveWriteNormalized(path, path)
+}
+
+func (e *LocalExecutionEnvironment) resolveWriteNormalized(origPath, p string) (string, error) {
 	if p == "" {
 		return "", errors.New("empty path")
 	}
@@ -73,7 +89,7 @@ func (e *LocalExecutionEnvironment) resolveWrite(path string) (string, error) {
 	}
 	abs = filepath.Clean(abs)
 	if err := e.ensureWritePath(abs); err != nil {
-		return "", fmt.Errorf("%s: %w", path, err)
+		return "", fmt.Errorf("%s: %w", origPath, err)
 	}
 	return abs, nil
 }

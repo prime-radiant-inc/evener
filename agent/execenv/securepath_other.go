@@ -22,6 +22,8 @@ import (
 // hand back a delegate whose every file operation errors. If a third shape ever
 // gains file-tool confinement, it must be refused here too.
 
+const canonicalRecheckRequired = false
+
 func openBeneathRoot(rootFd int, rel string, flags int, mode uint32) (int, error) {
 	return -1, errSandboxUnsupported()
 }
@@ -92,6 +94,14 @@ func (s *sandboxFS) link(tool, oldAbs, newAbs string) error {
 
 func (s *sandboxFS) mkdirAll(tool, abs string) error {
 	return errSandboxUnsupported()
+}
+
+func (s *sandboxFS) stat(tool, abs string, follow bool) (DirEntry, error) {
+	return DirEntry{}, errSandboxUnsupported()
+}
+
+func (s *sandboxFS) realpath(tool, abs string) (string, error) {
+	return "", errSandboxUnsupported()
 }
 
 func (s *sandboxFS) exists(tool, abs string) bool { return false }

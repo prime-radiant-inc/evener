@@ -54,6 +54,15 @@ func fstatatEntryInfo(dirFd int, name string) (int64, os.FileMode, time.Time, er
 func statFileMode[M uint16 | uint32](st M) os.FileMode {
 	raw := uint32(st)
 	mode := os.FileMode(raw & 0o777)
+	if raw&unix.S_ISUID != 0 {
+		mode |= os.ModeSetuid
+	}
+	if raw&unix.S_ISGID != 0 {
+		mode |= os.ModeSetgid
+	}
+	if raw&unix.S_ISVTX != 0 {
+		mode |= os.ModeSticky
+	}
 	switch raw & unix.S_IFMT {
 	case unix.S_IFREG:
 	case unix.S_IFDIR:
@@ -299,7 +308,7 @@ func (s *sandboxFS) recheckMaskedFd(tool, orig string, fd int) error {
 func (s *sandboxFS) recheckFdAgainst(tool, orig string, fd int, masked func(string) bool) error {
 	canon, err := canonicalPathForFd(fd)
 	if err != nil || canon == "" {
-		if canonicalRecheckRequired {
+		if s.canonicalRecheck {
 			return s.deny(tool, orig, denyReasonMasked)
 		}
 		return nil
@@ -318,7 +327,7 @@ func (s *sandboxFS) recheckFdAgainst(tool, orig string, fd int, masked func(stri
 func (s *sandboxFS) recheckWriteTargetFd(tool, orig string, parentFd int, leaf string) error {
 	canon, err := canonicalPathForFd(parentFd)
 	if err != nil || canon == "" {
-		if canonicalRecheckRequired {
+		if s.canonicalRecheck {
 			return s.deny(tool, orig, denyReasonProtected)
 		}
 		return nil
@@ -751,7 +760,141 @@ func (s *sandboxFS) exists(tool, abs string) bool {
 	if err := unix.Fstatat(fd, leaf, &st, unix.AT_SYMLINK_NOFOLLOW); err != nil {
 		return false
 	}
-	return st.Mode&unix.S_IFMT != unix.S_IFLNK
+	if st.Mode&unix.S_IFMT == unix.S_IFLNK {
+		return false
+	}
+	_, rerr := s.recheckMaskedLeaf(tool, abs, fd, leaf)
+	return rerr == nil
+}
+
+// stat reports the entry at abs without following the final symlink, using
+// the same fd-anchored parent admission exists() performs. follow is honored
+// by refusing a symlink leaf exactly like the sandbox read surface, so a
+// following stat on a symlink answers the denial while lstat reports the
+// link itself.
+func (s *sandboxFS) stat(tool, abs string, follow bool) (DirEntry, error) {
+	abs = filepath.Clean(abs)
+	if s.underMasked(abs) {
+		return DirEntry{}, s.deny(tool, abs, denyReasonMasked)
+	}
+	// A granted root's parent lies outside the policy (statSync(".") on the
+	// workspace root), so the root itself is judged by opening it directly
+	// and fstat-ing the fd — the same shape exists() uses.
+	if s.isGrantedRoot(abs) || abs == "/" {
+		return s.statOpenedFd(tool, abs)
+	}
+	leaf, size, mode, modTime, _, err := s.statNonRootLeaf(tool, abs)
+	if err != nil {
+		return DirEntry{}, err
+	}
+	if follow && mode&os.ModeSymlink != 0 {
+		return DirEntry{}, s.deny(tool, abs, denyReasonSymlink)
+	}
+	return dirEntryFromStat(leaf, size, mode, modTime), nil
+}
+
+// statOpenedFd stats abs by opening it directly and fstat-ing the fd, for
+// targets whose parent is not resolvable under the policy (granted roots).
+func (s *sandboxFS) statOpenedFd(tool, abs string) (DirEntry, error) {
+	fd, err := s.openRead(tool, abs, unix.O_RDONLY|unix.O_DIRECTORY)
+	if err != nil {
+		return DirEntry{}, err
+	}
+	defer func() { _ = unix.Close(fd) }()
+	var st unix.Stat_t
+	if ferr := unix.Fstat(fd, &st); ferr != nil {
+		return DirEntry{}, ferr
+	}
+	return dirEntryFromStat(filepath.Base(abs), st.Size, statFileMode(st.Mode), time.Unix(st.Mtim.Unix())), nil
+}
+
+// statNonRootLeaf resolves a non-root target's parent directory under read
+// admission, reads the leaf's metadata beneath the parent fd, and runs the
+// masked-leaf canonical recheck. Shared by stat and realpath.
+func (s *sandboxFS) statNonRootLeaf(tool, abs string) (leaf string, size int64, mode os.FileMode, modTime time.Time, canonLeaf string, err error) {
+	parent := filepath.Dir(abs)
+	leaf = filepath.Base(abs)
+	parentFd, err := s.openRead(tool, parent, unix.O_RDONLY|unix.O_DIRECTORY)
+	if err != nil {
+		return "", 0, 0, time.Time{}, "", err
+	}
+	defer func() { _ = unix.Close(parentFd) }()
+	size, mode, modTime, err = secureEntryInfo(parentFd, leaf)
+	if err != nil {
+		return "", 0, 0, time.Time{}, "", err
+	}
+	canonLeaf, err = s.recheckMaskedLeaf(tool, abs, parentFd, leaf)
+	if err != nil {
+		return "", 0, 0, time.Time{}, "", err
+	}
+	return leaf, size, mode, modTime, canonLeaf, nil
+}
+
+// recheckMaskedLeaf re-runs the masked denylist against the leaf itself,
+// through an fd: on a case- or normalization-insensitive filesystem the
+// pre-open textual check judged the REQUESTED spelling, which can differ from
+// the stored spelling enough to miss a mask (s.canonicalRecheck), and on
+// any Unix platform a workspace reached through a symlinked ancestor has a
+// canonical parent path that differs from the requested spelling. Checking the
+// admitted parent fd's canonical path joined with leaf closes symlinked-ancestor
+// masks with no extra leaf open; platforms that require leaf canonicalization
+// also open the leaf non-blocking + no-follow and return its kernel-canonical
+// path so realpath reuses it without a second openat or canonicalPathForFd.
+func (s *sandboxFS) recheckMaskedLeaf(tool, abs string, parentFd int, leaf string) (string, error) {
+	canonJoined := ""
+	if canonParent, err := canonicalPathForFd(parentFd); err == nil && canonParent != "" {
+		canonJoined = filepath.Join(canonParent, leaf)
+		if s.underMasked(canonJoined) {
+			return "", s.deny(tool, abs, denyReasonMasked)
+		}
+	}
+	if !s.canonicalRecheck {
+		return canonJoined, nil
+	}
+	leafFd, err := secureOpenat(parentFd, leaf, unix.O_RDONLY|unix.O_NONBLOCK|secureStatLeafFlags, 0)
+	if err != nil {
+		return "", err
+	}
+	defer func() { _ = unix.Close(leafFd) }()
+	canonLeaf, err := canonicalPathForFd(leafFd)
+	if err != nil || canonLeaf == "" {
+		return "", s.deny(tool, abs, denyReasonMasked)
+	}
+	if s.underMasked(canonLeaf) {
+		return "", s.deny(tool, abs, denyReasonMasked)
+	}
+	return canonLeaf, nil
+}
+
+// realpath resolves abs to its canonical path under read admission, refusing
+// masked, missing, out-of-root, and symlink targets just like stat(follow=true).
+func (s *sandboxFS) realpath(tool, abs string) (string, error) {
+	abs = filepath.Clean(abs)
+	if s.underMasked(abs) {
+		return "", s.deny(tool, abs, denyReasonMasked)
+	}
+	if s.isGrantedRoot(abs) || abs == "/" {
+		fd, err := s.openRead(tool, abs, unix.O_RDONLY|unix.O_DIRECTORY)
+		if err != nil {
+			return "", err
+		}
+		defer func() { _ = unix.Close(fd) }()
+		if canon, err := canonicalPathForFd(fd); err == nil && canon != "" {
+			return canon, nil
+		}
+		return resolveDanglingSymlinks(abs), nil
+	}
+	_, _, mode, _, canonLeaf, err := s.statNonRootLeaf(tool, abs)
+	if err != nil {
+		return "", err
+	}
+	if mode&os.ModeSymlink != 0 {
+		return "", s.deny(tool, abs, denyReasonSymlink)
+	}
+	if canonLeaf != "" {
+		return canonLeaf, nil
+	}
+	return resolveDanglingSymlinks(abs), nil
 }
 
 // listDir returns the entries beneath abs, recursing up to depth levels, using

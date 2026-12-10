@@ -342,7 +342,7 @@ func TestCodeMode_RealQuickJSWorkerEndToEndPersistenceAndRestore(t *testing.T) {
 	}
 }
 
-func TestCodeMode_RealQuickJSWorkerNodeBuiltins(t *testing.T) {
+func TestCodeMode_RealQuickJSWorkerNodeBuiltinsAndConfinement(t *testing.T) {
 	if runtime.GOOS != "linux" && runtime.GOOS != "darwin" {
 		t.Skip("OS code-worker sandbox supported on linux/darwin only")
 	}
@@ -358,6 +358,30 @@ func TestCodeMode_RealQuickJSWorkerNodeBuiltins(t *testing.T) {
 		t.Parallel()
 		stateDir := t.TempDir()
 		workDir := t.TempDir()
+		if err := os.MkdirAll(filepath.Join(workDir, "notes"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(workDir, "notes", "alpha.txt"), []byte("alpha body\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(workDir, "notes", "beta.txt"), []byte("beta body\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(workDir, "trunc-utf8.bin"), []byte{0x61, 0xe1, 0x80}, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		hasRawDir := false
+		if runtime.GOOS == "linux" {
+			rawDir := filepath.Join(workDir, "rawbytes")
+			if err := os.MkdirAll(rawDir, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			rawName := string([]byte{0xff, 0xfe}) + ".bin"
+			if err := os.WriteFile(filepath.Join(rawDir, rawName), []byte("raw"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			hasRawDir = true
+		}
 
 		env := execenv.NewLocalExecutionEnvironment(workDir)
 		rootLit, err := json.Marshal(env.WorkingDirectory())
@@ -368,15 +392,31 @@ func TestCodeMode_RealQuickJSWorkerNodeBuiltins(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		rawCheck := `true`
+		if hasRawDir {
+			rawCheck = `(() => { const b = fs.readdirSync('rawbytes', { encoding: 'buffer' }); return b.length === 1 && Buffer.isBuffer(b[0]) && b[0].length === 6 && b[0][0] === 0xff && b[0][1] === 0xfe; })()`
+		}
 		cell1Code := `
+			const fsi = await import('node:fs');
+			const reqFs = require('fs');
+			const fsp = await import('fs/promises');
 			const pathNs = await import('path');
 			const reqPath = require('node:path');
 			const bufMod = await import('node:buffer');
 			const procNs = await import('process');
 			const savedBuf = Buffer.from('hello world');
-			let fsMissingCode = '';
-			try { require('fs'); } catch (e) { fsMissingCode = e.code; }
+			const text = fs.readFileSync('notes/alpha.txt', 'utf8');
+			const names = fs.readdirSync('notes').sort();
+			const st = fs.statSync('notes/alpha.txt');
+			const viaPromises = await fs.promises.readFile('notes/alpha.txt', 'utf8');
 			return {
+				fsiOK: fsi === fs && fsi.default === fs && typeof fsi.readFileSync === 'function',
+				reqFsSame: reqFs === fs,
+				fspOK: fsp === fs.promises && fsp.default === fs.promises && typeof fsp.readFile === 'function',
+				textOK: text === 'alpha body\n',
+				namesOK: JSON.stringify(names) === JSON.stringify(['alpha.txt', 'beta.txt']),
+				statOK: st.isFile() === true && st.isDirectory() === false && st.mtime instanceof Date && st.ctimeMs === undefined && st.atimeMs === undefined,
+				promisesOK: viaPromises === 'alpha body\n',
 				pathNsOK: pathNs === path && pathNs.default === path && pathNs.join('notes', 'alpha.txt') === 'notes/alpha.txt',
 				reqSame: reqPath === path,
 				pathOK: path.join('notes', 'alpha.txt') === 'notes/alpha.txt',
@@ -385,7 +425,8 @@ func TestCodeMode_RealQuickJSWorkerNodeBuiltins(t *testing.T) {
 				cwdOK: process.cwd() === ` + string(rootLit) + ` && procNs.cwd() === ` + string(rootLit) + `,
 				platOK: process.platform === ` + string(platLit) + `,
 				procOK: Array.isArray(process.argv) && process.argv[0] === 'evener' && process.version === 'v22.0.0',
-				noFsOK: typeof globalThis.fs === 'undefined' && fsMissingCode === 'MODULE_NOT_FOUND',
+				rawOK: ` + rawCheck + `,
+				utf8ParityOK: fs.readFileSync('trunc-utf8.bin', 'utf8') === 'a\ufffd' && fs.readFileSync('trunc-utf8.bin', 'utf8') === fs.readFileSync('trunc-utf8.bin').toString('utf8'),
 			};
 		`
 		cell1Args, err := json.Marshal(map[string]string{"code": cell1Code})
@@ -393,7 +434,9 @@ func TestCodeMode_RealQuickJSWorkerNodeBuiltins(t *testing.T) {
 			t.Fatal(err)
 		}
 		cell2Args, err := json.Marshal(map[string]string{
-			"code": `return {
+			"code": `const restoredFsText = await fsp.readFile('notes/alpha.txt', 'utf8'); return {
+				restoredFs: fsi === fs && fsp === fs.promises && typeof fsp.readFile === 'function',
+				restoredText: restoredFsText === 'alpha body\n',
 				restoredPathNs: pathNs === path && typeof pathNs.join === 'function' && pathNs.default === path && pathNs.join('a', 'b') === 'a/b',
 				restoredProcNs: typeof procNs.cwd === 'function' && procNs.cwd() === ` + string(rootLit) + `,
 				restoredBufMod: bufMod.Buffer === Buffer,
@@ -477,9 +520,11 @@ func TestCodeMode_RealQuickJSWorkerNodeBuiltins(t *testing.T) {
 		}
 		sess1.Close()
 		for _, want := range []string{
+			`"fsiOK":true`, `"reqFsSame":true`, `"fspOK":true`, `"textOK":true`,
+			`"namesOK":true`, `"statOK":true`, `"promisesOK":true`,
 			`"pathNsOK":true`, `"reqSame":true`, `"pathOK":true`, `"bufOK":true`,
 			`"utf8OK":true`, `"cwdOK":true`, `"platOK":true`, `"procOK":true`,
-			`"noFsOK":true`,
+			`"rawOK":true`, `"utf8ParityOK":true`,
 		} {
 			if !strings.Contains(out1, want) {
 				t.Fatalf("cell 1 output = %q, missing %s", out1, want)
@@ -504,9 +549,102 @@ func TestCodeMode_RealQuickJSWorkerNodeBuiltins(t *testing.T) {
 		if err != nil {
 			t.Fatalf("sess2 ProcessInput: %v", err)
 		}
-		for _, want := range []string{`"restoredPathNs":true`, `"restoredProcNs":true`, `"restoredBufMod":true`, `"restoredBuf":true`} {
+		for _, want := range []string{`"restoredFs":true`, `"restoredText":true`, `"restoredPathNs":true`, `"restoredProcNs":true`, `"restoredBufMod":true`, `"restoredBuf":true`} {
 			if !strings.Contains(out2, want) {
 				t.Fatalf("restored worker output = %q, missing %s", out2, want)
+			}
+		}
+	})
+
+	t.Run("confined_eacces", func(t *testing.T) {
+		t.Parallel()
+		stateRoot := t.TempDir()
+		if err := os.WriteFile(filepath.Join(stateRoot, "secret.txt"), []byte("HOST_SIDE_SECRET"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		confined, err := execenv.NewConfinedFileEnvironment(stateRoot, "ws")
+		if err != nil {
+			t.Fatalf("NewConfinedFileEnvironment: %v", err)
+		}
+		t.Cleanup(confined.Cleanup)
+		wsRoot := filepath.Join(stateRoot, "ws")
+		if err := os.WriteFile(filepath.Join(wsRoot, "inside.txt"), []byte("inside\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink("../secret.txt", filepath.Join(wsRoot, "link.txt")); err != nil {
+			t.Fatal(err)
+		}
+
+		cellArgs, err := json.Marshal(map[string]string{
+			"code": `
+				let symlinkCode = '';
+				try { fs.readFileSync('link.txt', 'utf8'); } catch (e) { symlinkCode = e.code; }
+				let travCode = '';
+				try { fs.statSync('../../secret.txt'); } catch (e) { travCode = e.code; }
+				let escCode = '';
+				try { fs.readFileSync('/etc/hostname', 'utf8'); } catch (e) { escCode = e.code; }
+				let inside = '';
+				try { inside = fs.readFileSync('inside.txt', 'utf8'); } catch (e) { inside = 'err:' + e.code; }
+				return { symlinkCode, travCode, escCode, inside };
+			`,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		prov := &scriptedProvider{
+			name: "openai",
+			steps: []func(llm.Request) llm.Response{
+				func(req llm.Request) llm.Response {
+					return llm.Response{
+						Provider: "openai",
+						Model:    req.Model,
+						Message: llm.Message{
+							Role: llm.RoleAssistant,
+							Content: []llm.ContentPart{{
+								Kind: llm.ContentToolCall,
+								ToolCall: &llm.ToolCallData{
+									ID: "rc-conf-1", Name: "run_code", Type: "function", Arguments: cellArgs,
+								},
+							}},
+						},
+						Finish: llm.FinishReason{Reason: llm.FinishReasonToolCalls},
+					}
+				},
+				func(req llm.Request) llm.Response {
+					lastMsg := req.Messages[len(req.Messages)-1]
+					var gotText strings.Builder
+					for _, p := range lastMsg.Content {
+						if p.ToolResult != nil {
+							if s, ok := p.ToolResult.Content.(string); ok {
+								gotText.WriteString(s)
+							}
+						}
+					}
+					return scriptedCommunicate(gotText.String())
+				},
+			},
+		}
+		client := llm.NewClient()
+		client.Register(prov)
+		profile := provider.NewOpenAIProfile("gpt-test")
+
+		sess, err := agent.NewSession(client, profile, confined, agent.SessionConfig{
+			StateDir:          t.TempDir(),
+			CodeMode:          true,
+			CodeWorkerCommand: workerCmd,
+			ForceRealIO:       true,
+		})
+		if err != nil {
+			t.Fatalf("NewSession: %v", err)
+		}
+		defer sess.Close()
+		out, err := sess.ProcessInput(context.Background(), "check confinement", nil)
+		if err != nil {
+			t.Fatalf("ProcessInput: %v", err)
+		}
+		for _, want := range []string{`"symlinkCode":"EACCES"`, `"travCode":"EACCES"`, `"escCode":"EACCES"`, `"inside":"inside\n"`} {
+			if !strings.Contains(out, want) {
+				t.Fatalf("confined output = %q, missing %s", out, want)
 			}
 		}
 	})
@@ -546,11 +684,11 @@ func TestCodeMode_RealQuickJSWorkerNodeBuiltins(t *testing.T) {
 				const after = process.cwd();
 				await tools.write_file({ file_path: 'f.txt', content: 'from-worktree', intent: 'Writing file in new worktree' });
 				const resolved = path.resolve('f.txt');
-				const readRes = await tools.read_file({ file_path: 'f.txt', intent: 'Reading file in new worktree' });
+				const text = fs.readFileSync('f.txt', 'utf8');
 				return {
 					changed: after !== before,
 					resolvedMatches: resolved === path.join(after, 'f.txt'),
-					textMatches: readRes.raw === 'from-worktree',
+					textMatches: text === 'from-worktree',
 				};
 			`,
 		})
@@ -617,6 +755,105 @@ func TestCodeMode_RealQuickJSWorkerNodeBuiltins(t *testing.T) {
 			}
 		}
 	})
+
+	t.Run("fs_ordered_behind_write_file", func(t *testing.T) {
+		t.Parallel()
+		workDir := t.TempDir()
+		if err := os.WriteFile(filepath.Join(workDir, "read-first.txt"), []byte("original-v0"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		env := &slowWriteExecEnv{
+			LocalExecutionEnvironment: execenv.NewLocalExecutionEnvironment(workDir),
+			delay:                     50 * time.Millisecond,
+		}
+		cellArgs, err := json.Marshal(map[string]string{
+			"code": `
+				const r = fs.promises.readFile('read-first.txt', 'utf8');
+				const w = tools.write_file({ file_path: 'read-first.txt', content: 'overwritten-v2', intent: 'Overwriting file' });
+				const [readBeforeWrite] = await Promise.all([r, w]);
+				const afterOverwrite = await fs.promises.readFile('read-first.txt', 'utf8');
+				const [, asyncText] = await Promise.all([
+					tools.write_file({ file_path: 'ordered-async.txt', content: 'async-v1', intent: 'Writing async file' }),
+					fs.promises.readFile('ordered-async.txt', 'utf8'),
+				]);
+				const p = tools.write_file({ file_path: 'ordered-sync.txt', content: 'sync-v1', intent: 'Writing sync file' });
+				const syncText = fs.readFileSync('ordered-sync.txt', 'utf8');
+				await p;
+				return { readBeforeWrite, afterOverwrite, asyncText, syncText };
+			`,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var cellOut string
+		prov := &scriptedProvider{
+			name: "openai",
+			steps: []func(llm.Request) llm.Response{
+				func(req llm.Request) llm.Response {
+					return llm.Response{
+						Provider: "openai",
+						Model:    req.Model,
+						Message: llm.Message{
+							Role: llm.RoleAssistant,
+							Content: []llm.ContentPart{{
+								Kind: llm.ContentToolCall,
+								ToolCall: &llm.ToolCallData{
+									ID: "rc-ord-1", Name: "run_code", Type: "function", Arguments: cellArgs,
+								},
+							}},
+						},
+						Finish: llm.FinishReason{Reason: llm.FinishReasonToolCalls},
+					}
+				},
+				func(req llm.Request) llm.Response {
+					var gotText strings.Builder
+					for i := len(req.Messages) - 1; i >= 0 && gotText.Len() == 0; i-- {
+						for _, p := range req.Messages[i].Content {
+							if p.ToolResult != nil {
+								if s, ok := p.ToolResult.Content.(string); ok {
+									gotText.WriteString(s)
+								}
+							}
+						}
+					}
+					cellOut = gotText.String()
+					return scriptedCommunicate(gotText.String())
+				},
+			},
+		}
+		client := llm.NewClient()
+		client.Register(prov)
+		profile := provider.NewOpenAIProfile("gpt-test")
+
+		sess, err := agent.NewSession(client, profile, env, agent.SessionConfig{
+			StateDir:          t.TempDir(),
+			CodeMode:          true,
+			CodeWorkerCommand: workerCmd,
+			ForceRealIO:       true,
+		})
+		if err != nil {
+			t.Fatalf("NewSession: %v", err)
+		}
+		defer sess.Close()
+		if _, err := sess.ProcessInput(context.Background(), "order fs behind write_file", nil); err != nil {
+			t.Fatalf("ProcessInput: %v", err)
+		}
+		for _, want := range []string{`"readBeforeWrite":"original-v0"`, `"afterOverwrite":"overwritten-v2"`, `"asyncText":"async-v1"`, `"syncText":"sync-v1"`} {
+			if !strings.Contains(cellOut, want) {
+				t.Fatalf("ordered fs output = %q, missing %s", cellOut, want)
+			}
+		}
+	})
+}
+
+type slowWriteExecEnv struct {
+	*execenv.LocalExecutionEnvironment
+	delay time.Duration
+}
+
+func (e *slowWriteExecEnv) WriteFile(path, content string) (string, error) {
+	time.Sleep(e.delay)
+	return e.LocalExecutionEnvironment.WriteFile(path, content)
 }
 
 func TestCodeMode_RealQuickJSWorkerShellReturnNotDoubleSerialized(t *testing.T) {
