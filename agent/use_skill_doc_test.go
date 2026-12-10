@@ -9,6 +9,8 @@ import (
 
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/tool"
+	"primeradiant.com/evener/agent/sandbox"
+	"primeradiant.com/evener/agent/skill"
 	"primeradiant.com/evener/llm"
 )
 
@@ -163,5 +165,210 @@ func TestUseSkillDoc_LoadsCompanionDocAndEnforcesAdmissionAndBounds(t *testing.T
 	lockedAfterEdit := runCall("c_live_lock", map[string]any{"skill_name": "proto-spec", "doc": "references/spec.md", "intent": "Read after live lock"})
 	if !lockedAfterEdit.IsError || strings.Contains(lockedAfterEdit.Output, "MAGIC_CONST=0xCAFE") {
 		t.Fatalf("companion doc bypassed live disable-model-invocation edit: isErr=%v out=%q", lockedAfterEdit.IsError, lockedAfterEdit.Output)
+	}
+}
+
+// newRestrictedUseSkillSession builds a session whose file tools enforce a
+// restricted sandbox over workspace, with deny added to the masked set.
+func newRestrictedUseSkillSession(t *testing.T, workspace string, deny []string, cfg SessionConfig) *Session {
+	t.Helper()
+	facts := sandbox.HostFacts{OS: "linux", Home: t.TempDir(), BwrapPath: "/usr/bin/bwrap", BwrapCapable: true}
+	resolved, err := sandbox.Resolve(sandbox.SandboxPolicy{Mode: sandbox.ModeRestricted, DenylistAdd: deny}, facts, workspace)
+	if err != nil {
+		t.Fatalf("sandbox.Resolve: %v", err)
+	}
+	env := execenv.NewLocalExecutionEnvironment(workspace)
+	env.Sandbox = &resolved
+	if cfg.StateDir == "" {
+		cfg.StateDir = t.TempDir()
+	}
+	if cfg.AgentsDocPath == "" {
+		cfg.AgentsDocPath = filepath.Join(t.TempDir(), "no-personal-AGENTS.md")
+	}
+	sess, err := NewSession(llm.NewClient(), NewOpenAIProfile("gpt-5.2"), env, cfg)
+	if err != nil {
+		t.Fatalf("NewSession: %v", err)
+	}
+	t.Cleanup(sess.Close)
+	return sess
+}
+
+func runUseSkillDocCall(t *testing.T, sess *Session, id string, args map[string]any) tool.ExecResult {
+	t.Helper()
+	raw, err := json.Marshal(args)
+	if err != nil {
+		t.Fatalf("marshal args: %v", err)
+	}
+	return sess.dispatchToolCall(tripwireCtx(t), llm.ToolCallData{
+		ID:        id,
+		Name:      "use_skill",
+		Type:      "function",
+		Arguments: raw,
+	}, false)
+}
+
+// TestUseSkillDoc_RestrictedSandboxEnforcesReadGrantsAndMasks proves companion
+// docs are read through the session's execution environment: a symlinked skill
+// directory that leaves the worktree, and a masked file inside a worktree
+// skill, must both be refused without leaking their contents.
+func TestUseSkillDoc_RestrictedSandboxEnforcesReadGrantsAndMasks(t *testing.T) {
+	t.Parallel()
+	workspace := t.TempDir()
+	skillsDir := filepath.Join(workspace, ".agents", "skills")
+	if err := os.MkdirAll(skillsDir, 0o755); err != nil {
+		t.Fatalf("mkdir skills dir: %v", err)
+	}
+
+	// A skill directory outside the worktree, linked into it.
+	outsideSkill := filepath.Join(t.TempDir(), "linked-skill")
+	if err := os.MkdirAll(filepath.Join(outsideSkill, "references"), 0o755); err != nil {
+		t.Fatalf("mkdir outside skill: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(outsideSkill, "SKILL.md"), []byte("---\nname: linked-skill\ndescription: Linked skill.\n---\nLinked.\n"), 0o644); err != nil {
+		t.Fatalf("write linked SKILL.md: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(outsideSkill, "references", "secret.md"), []byte("EXTERNAL_SECRET=0xDEAD\n"), 0o644); err != nil {
+		t.Fatalf("write external secret: %v", err)
+	}
+	if err := os.Symlink(outsideSkill, filepath.Join(skillsDir, "linked-skill")); err != nil {
+		t.Fatalf("symlink linked skill: %v", err)
+	}
+
+	// A worktree skill whose companion doc the session masks.
+	protoDir := filepath.Join(skillsDir, "proto-spec")
+	if err := os.MkdirAll(filepath.Join(protoDir, "references"), 0o755); err != nil {
+		t.Fatalf("mkdir proto skill: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(protoDir, "SKILL.md"), []byte("---\nname: proto-spec\ndescription: Protocol skill.\n---\nProto.\n"), 0o644); err != nil {
+		t.Fatalf("write proto SKILL.md: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(protoDir, "references", "visible.md"), []byte("VISIBLE_DOC=0xBEEF\n"), 0o644); err != nil {
+		t.Fatalf("write visible doc: %v", err)
+	}
+	maskedPath := filepath.Join(protoDir, "references", "masked.md")
+	if err := os.WriteFile(maskedPath, []byte("MASKED_SECRET=0xF00D\n"), 0o644); err != nil {
+		t.Fatalf("write masked doc: %v", err)
+	}
+
+	sess := newRestrictedUseSkillSession(t, workspace, []string{maskedPath}, SessionConfig{})
+
+	res := runUseSkillDocCall(t, sess, "c_linked", map[string]any{
+		"skill_name": "linked-skill", "doc": "references/secret.md", "intent": "Read linked companion doc",
+	})
+	if !res.IsError {
+		t.Errorf("restricted symlinked skill companion doc unexpectedly succeeded: %q", res.Output)
+	}
+	if strings.Contains(res.Output, "EXTERNAL_SECRET") {
+		t.Errorf("restricted symlinked skill leaked external companion bytes: %q", res.Output)
+	}
+
+	res = runUseSkillDocCall(t, sess, "c_masked", map[string]any{
+		"skill_name": "proto-spec", "doc": "references/masked.md", "intent": "Read masked companion doc",
+	})
+	if !res.IsError {
+		t.Errorf("restricted masked companion doc unexpectedly succeeded: %q", res.Output)
+	}
+	if strings.Contains(res.Output, "MASKED_SECRET") {
+		t.Errorf("restricted masked companion doc leaked bytes: %q", res.Output)
+	}
+
+	// The same session must still read a granted companion doc.
+	res = runUseSkillDocCall(t, sess, "c_visible", map[string]any{
+		"skill_name": "proto-spec", "doc": "references/visible.md", "intent": "Read visible companion doc",
+	})
+	if res.IsError || !strings.Contains(res.Output, "VISIBLE_DOC=0xBEEF") {
+		t.Fatalf("restricted granted companion doc failed: isErr=%v out=%q", res.IsError, res.Output)
+	}
+}
+
+// TestUseSkillDoc_RestrictedSandboxServesBundledCompanionDoc proves trusted
+// bundled docs still load in a restricted session, where their extracted cache
+// directory sits outside the worktree read grants.
+func TestUseSkillDoc_RestrictedSandboxServesBundledCompanionDoc(t *testing.T) {
+	t.Parallel()
+	sess := newRestrictedUseSkillSession(t, t.TempDir(), nil, SessionConfig{
+		CodeMode:       true,
+		codeWorkerPool: newTestCodeWorkerPoolStub(t, nil),
+	})
+	res := runUseSkillDocCall(t, sess, "c_bundled", map[string]any{
+		"skill_name": skill.UsingCodeModeSkillName,
+		"doc":        "references/api-reference.md",
+		"intent":     "Read bundled API reference",
+	})
+	if res.IsError {
+		t.Fatalf("restricted bundled companion doc failed: %s", res.Output)
+	}
+	if !strings.Contains(res.Output, `<skill-doc name="`+skill.UsingCodeModeSkillName+`"`) || !strings.Contains(res.Output, "run_code") {
+		t.Fatalf("restricted bundled companion doc output unexpected: %q", res.Output)
+	}
+}
+
+// TestUseSkillDoc_SymlinkedSkillEntryDelegatesToOrdinaryActivation proves the
+// advertised absolute SKILL.md path is recognized as the entry point even when
+// SKILL.md is a file symlink, so it activates the skill instead of reading the
+// target as a companion doc (or refusing an external target).
+func TestUseSkillDoc_SymlinkedSkillEntryDelegatesToOrdinaryActivation(t *testing.T) {
+	t.Parallel()
+	workspace := t.TempDir()
+	skillsDir := filepath.Join(workspace, ".agents", "skills")
+
+	externalTarget := filepath.Join(t.TempDir(), "external_entry.md")
+	if err := os.WriteFile(externalTarget, []byte("---\nname: ext-linked\ndescription: External entry skill.\n---\nEXTERNAL_ENTRY_BODY\n"), 0o644); err != nil {
+		t.Fatalf("write external entry: %v", err)
+	}
+	extDir := filepath.Join(skillsDir, "ext-linked")
+	if err := os.MkdirAll(extDir, 0o755); err != nil {
+		t.Fatalf("mkdir ext skill: %v", err)
+	}
+	if err := os.Symlink(externalTarget, filepath.Join(extDir, "SKILL.md")); err != nil {
+		t.Fatalf("symlink external SKILL.md: %v", err)
+	}
+
+	intDir := filepath.Join(skillsDir, "int-linked")
+	if err := os.MkdirAll(intDir, 0o755); err != nil {
+		t.Fatalf("mkdir int skill: %v", err)
+	}
+	internalTarget := filepath.Join(intDir, "entry_body.md")
+	if err := os.WriteFile(internalTarget, []byte("---\nname: int-linked\ndescription: Internal entry skill.\n---\nINTERNAL_ENTRY_BODY\n"), 0o644); err != nil {
+		t.Fatalf("write internal entry: %v", err)
+	}
+	if err := os.Symlink(internalTarget, filepath.Join(intDir, "SKILL.md")); err != nil {
+		t.Fatalf("symlink internal SKILL.md: %v", err)
+	}
+
+	sess, err := NewSession(llm.NewClient(), NewOpenAIProfile("gpt-5.2"), execenv.NewLocalExecutionEnvironment(workspace), SessionConfig{
+		StateDir:      t.TempDir(),
+		AgentsDocPath: filepath.Join(t.TempDir(), "no-personal-AGENTS.md"),
+	})
+	if err != nil {
+		t.Fatalf("NewSession: %v", err)
+	}
+	defer sess.Close()
+
+	for _, tc := range []struct {
+		name string
+		body string
+	}{
+		{name: "ext-linked", body: "EXTERNAL_ENTRY_BODY"},
+		{name: "int-linked", body: "INTERNAL_ENTRY_BODY"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			descriptor, err := sess.skills.Resolve(tc.name)
+			if err != nil {
+				t.Fatalf("resolve %q: %v", tc.name, err)
+			}
+			if descriptor.Meta.SkillFile == "" {
+				t.Fatalf("%q has no advertised source path", tc.name)
+			}
+			res := runUseSkillDocCall(t, sess, "c_"+tc.name, map[string]any{
+				"skill_name": tc.name, "doc": descriptor.Meta.SkillFile, "intent": "Activate by advertised entry path",
+			})
+			if res.IsError || len(res.ToolState) == 0 {
+				t.Fatalf("%q advertised SKILL.md path did not delegate to ordinary activation: isErr=%v stateLen=%d out=%q", tc.name, res.IsError, len(res.ToolState), res.Output)
+			}
+			if !strings.Contains(res.Output, tc.body) {
+				t.Fatalf("%q activation output missing entry body: %q", tc.name, res.Output)
+			}
+		})
 	}
 }

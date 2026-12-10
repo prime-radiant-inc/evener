@@ -154,7 +154,7 @@ phase("rlm-incident-audit");
 const ref = "artifact:01J9XYZ";
 const stat = await artifacts.stat(ref); // { ref, bytes, lines }
 const found = await artifacts.search(ref, "WARN|ERROR|FAIL|panic|killed|timeout|expired|refused", {
-  limit: 1000,
+  limit: 100,
   ignoreCase: true,
   contextLines: 1,
 });

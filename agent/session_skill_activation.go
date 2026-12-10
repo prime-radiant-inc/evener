@@ -9,11 +9,13 @@ import (
 	"path/filepath"
 	"strings"
 
+	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/frontmatter"
 	"primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/skill"
 	"primeradiant.com/evener/agent/transcript"
+	"primeradiant.com/evener/internal/bundled"
 	"primeradiant.com/evener/llm"
 )
 
@@ -894,11 +896,14 @@ func (s *Session) skillToolActivate(ctx context.Context, skillName, toolCallID s
 const maxSkillCompanionDocBytes = 256 << 10
 
 // skillToolActivateDoc handles use_skill({ skill_name, doc? }). Empty doc or
-// "SKILL.md" delegates to ordinary skillToolActivate. Any companion path first
-// passes full ordinary skill admission (live source reload, availability, and
-// source-scoped invocation controls) without minting an unused durable
-// operation ID or rendering SKILL.md, then reads the target through an
-// os.OpenRoot handle capped at maxSkillCompanionDocBytes.
+// the advertised SKILL.md entry path delegates to ordinary skillToolActivate.
+// Any companion path first passes full ordinary skill admission (live source
+// reload, availability, and source-scoped invocation controls) without minting
+// an unused durable operation ID or rendering SKILL.md. Filesystem docs are
+// read through the session's execution environment so its sandbox read grants
+// and masks apply; trusted bundled docs come from the embedded asset FS, which
+// stays readable in a restricted session whose extracted cache sits outside
+// the worktree grants.
 func (s *Session) skillToolActivateDoc(ctx context.Context, skillName, docPath, toolCallID string) (any, error) {
 	docPath = strings.TrimSpace(docPath)
 	if docPath == "" || strings.EqualFold(filepath.Clean(docPath), "SKILL.md") {
@@ -913,75 +918,122 @@ func (s *Session) skillToolActivateDoc(ctx context.Context, skillName, docPath, 
 		return nil, err
 	}
 	admitted := loaded.Descriptor
-	cleaned, realBase, err := resolveSkillCompanionRelPath(admitted, docPath)
+	// A SKILL.md that is itself a symlink must still be recognized as the entry
+	// point: following it would either reject an external target or return an
+	// internal target as a companion doc instead of the ordinary activation.
+	cleanDoc := filepath.Clean(docPath)
+	if admitted.Meta.SkillFile != "" {
+		cleanEntry := filepath.Clean(admitted.Meta.SkillFile)
+		if cleanDoc == cleanEntry || (admitted.Meta.Dir != "" && !filepath.IsAbs(cleanDoc) && filepath.Clean(filepath.Join(admitted.Meta.Dir, cleanDoc)) == cleanEntry) {
+			return s.skillToolActivate(ctx, admitted.CatalogName, toolCallID)
+		}
+	}
+	cleaned, err := resolveSkillCompanionRelPath(admitted, docPath)
 	if err != nil {
 		return nil, err
 	}
 	if strings.EqualFold(cleaned, "SKILL.md") {
 		return s.skillToolActivate(ctx, admitted.CatalogName, toolCallID)
 	}
-	body, err := readSkillCompanionDoc(admitted, realBase, cleaned)
+	body, err := s.readSkillCompanionDoc(ctx, admitted, cleaned)
 	if err != nil {
 		return nil, err
 	}
 	return fmt.Sprintf("<skill-doc name=%q path=%q>\n%s\n</skill-doc>", admitted.CatalogName, filepath.ToSlash(cleaned), strings.TrimRight(body, "\n")), nil
 }
 
-func resolveSkillCompanionRelPath(descriptor skill.Descriptor, rawPath string) (cleaned, realBase string, err error) {
+// resolveSkillCompanionRelPath turns a requested doc path into a clean path
+// relative to the skill base_directory, rejecting escapes. Absolute paths are
+// accepted lexically when they already name a location inside the base dir;
+// otherwise canonical symlink resolution is tried, so a path that reaches the
+// base through a symlinked ancestor still works.
+func resolveSkillCompanionRelPath(descriptor skill.Descriptor, rawPath string) (string, error) {
 	baseDir := strings.TrimSpace(descriptor.Meta.Dir)
 	if baseDir == "" {
-		return "", "", fmt.Errorf("skill %q has no base_directory for companion docs", descriptor.CatalogName)
-	}
-	realBase, err = filepath.EvalSymlinks(baseDir)
-	if err != nil {
-		return "", "", fmt.Errorf("resolve skill base_directory: %w", err)
+		return "", fmt.Errorf("skill %q has no base_directory for companion docs", descriptor.CatalogName)
 	}
 	relInput := rawPath
 	if filepath.IsAbs(rawPath) {
-		realIn, rerr := filepath.EvalSymlinks(rawPath)
-		if rerr != nil {
-			return "", "", fmt.Errorf("doc path %q must be relative to the skill base_directory", rawPath)
-		}
-		rel, relErr := filepath.Rel(realBase, realIn)
+		rel, relErr := filepath.Rel(filepath.Clean(baseDir), filepath.Clean(rawPath))
 		if relErr != nil || !filepath.IsLocal(rel) || rel == "." {
-			return "", "", fmt.Errorf("doc path %q resolves outside skill base_directory", rawPath)
+			realBase, baseErr := filepath.EvalSymlinks(baseDir)
+			if baseErr != nil {
+				return "", fmt.Errorf("doc path %q must be relative to the skill base_directory", rawPath)
+			}
+			realIn, inErr := filepath.EvalSymlinks(rawPath)
+			if inErr != nil {
+				return "", fmt.Errorf("doc path %q must be relative to the skill base_directory", rawPath)
+			}
+			rel, relErr = filepath.Rel(realBase, realIn)
+			if relErr != nil || !filepath.IsLocal(rel) || rel == "." {
+				return "", fmt.Errorf("doc path %q resolves outside skill base_directory", rawPath)
+			}
 		}
 		relInput = rel
 	}
-	cleaned = filepath.Clean(relInput)
+	cleaned := filepath.Clean(relInput)
 	if !filepath.IsLocal(cleaned) || cleaned == "." {
-		return "", "", fmt.Errorf("doc path %q escapes skill base_directory", rawPath)
+		return "", fmt.Errorf("doc path %q escapes skill base_directory", rawPath)
 	}
-	return cleaned, realBase, nil
+	return cleaned, nil
 }
 
-func readSkillCompanionDoc(descriptor skill.Descriptor, realBase, cleaned string) (string, error) {
+// readSkillCompanionDoc reads one companion doc and returns it with YAML
+// frontmatter stripped. Bundled docs are trusted assets read from the embedded
+// FS. Filesystem docs are read through the session environment first — which
+// enforces read grants, masks, symlink resolution, and regular-file admission —
+// then cross-checked against the skill directory, so an in-workspace symlink
+// cannot escape the skill.
+func (s *Session) readSkillCompanionDoc(ctx context.Context, descriptor skill.Descriptor, cleaned string) (string, error) {
+	if descriptor.Bundled {
+		return readBundledSkillCompanionDoc(descriptor, cleaned)
+	}
+	env := s.currentEnv()
+	targetPath := filepath.Join(descriptor.Meta.Dir, cleaned)
+	var (
+		data []byte
+		err  error
+	)
+	switch r := env.(type) {
+	case execenv.NodeFileReader:
+		data, err = r.ReadNodeFileCtx(ctx, targetPath)
+	case execenv.ContextualFileMutator:
+		data, err = r.ReadFileRawCtx(ctx, targetPath)
+	case execenv.FileMutator:
+		data, err = r.ReadFileRaw(targetPath)
+	default:
+		return "", errors.New("companion doc read requires a file-capable execution environment")
+	}
+	if err != nil {
+		return "", fmt.Errorf("companion doc %q not accessible in skill %q: %w", cleaned, descriptor.CatalogName, err)
+	}
+	realBase, err := filepath.EvalSymlinks(descriptor.Meta.Dir)
+	if err != nil {
+		return "", fmt.Errorf("resolve skill base_directory: %w", err)
+	}
 	root, err := os.OpenRoot(realBase)
 	if err != nil {
 		return "", fmt.Errorf("open skill base_directory: %w", err)
 	}
 	defer func() { _ = root.Close() }()
 
-	// Stat before Open so a FIFO or device node inside a skill directory is
-	// rejected immediately without blocking on open(2), and oversized files
-	// fail fast before allocating read buffers.
-	preInfo, err := root.Stat(cleaned)
+	info, err := root.Stat(cleaned)
 	if err != nil {
 		return "", fmt.Errorf("companion doc %q not accessible in skill %q: %w", cleaned, descriptor.CatalogName, err)
 	}
-	if !preInfo.Mode().IsRegular() {
+	if !info.Mode().IsRegular() {
 		return "", fmt.Errorf("doc path %q is not a regular file", cleaned)
 	}
-	if preInfo.Size() > maxSkillCompanionDocBytes {
-		return "", fmt.Errorf("companion doc %q exceeds %d bytes", cleaned, maxSkillCompanionDocBytes)
-	}
+	return skillCompanionDocText(cleaned, data)
+}
 
-	f, err := root.Open(cleaned)
+func readBundledSkillCompanionDoc(descriptor skill.Descriptor, cleaned string) (string, error) {
+	name := descriptor.CatalogName + "/" + filepath.ToSlash(cleaned)
+	f, err := bundled.Skills().Open(name)
 	if err != nil {
 		return "", fmt.Errorf("companion doc %q not accessible in skill %q: %w", cleaned, descriptor.CatalogName, err)
 	}
 	defer func() { _ = f.Close() }()
-
 	info, err := f.Stat()
 	if err != nil {
 		return "", err
@@ -989,10 +1041,17 @@ func readSkillCompanionDoc(descriptor skill.Descriptor, realBase, cleaned string
 	if !info.Mode().IsRegular() {
 		return "", fmt.Errorf("doc path %q is not a regular file", cleaned)
 	}
+	if info.Size() > maxSkillCompanionDocBytes {
+		return "", fmt.Errorf("companion doc %q exceeds %d bytes", cleaned, maxSkillCompanionDocBytes)
+	}
 	data, err := io.ReadAll(io.LimitReader(f, maxSkillCompanionDocBytes+1))
 	if err != nil {
 		return "", err
 	}
+	return skillCompanionDocText(cleaned, data)
+}
+
+func skillCompanionDocText(cleaned string, data []byte) (string, error) {
 	if len(data) > maxSkillCompanionDocBytes {
 		return "", fmt.Errorf("companion doc %q exceeds %d bytes", cleaned, maxSkillCompanionDocBytes)
 	}

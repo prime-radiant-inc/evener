@@ -68,6 +68,7 @@ func Load(d Descriptor) (LoadedSkill, []Diagnostic, error) {
 		return LoadedSkill{}, diagnostics, fmt.Errorf("parsing skill frontmatter: %w", err)
 	}
 	current.CatalogName = d.CatalogName
+	current.Bundled = d.Bundled
 	digest := sha256.Sum256(data)
 	return LoadedSkill{
 		Descriptor: current,

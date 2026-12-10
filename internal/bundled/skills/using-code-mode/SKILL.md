@@ -97,7 +97,7 @@ return { ok: true, summary: lines(run.stdout).slice(-10) };
 ```js
 // RLM map-reduce: narrow artifact -> fat chunks -> schema llm.map -> JS rank
 phase("rlm-classify");
-const found = await artifacts.search(ref, "FAIL|ERROR|panic:", { limit: 500, contextLines: 3 });
+const found = await artifacts.search(ref, "FAIL|ERROR|panic:", { limit: 100, contextLines: 3 });
 const batches = chunks(JSON.stringify(found.matches), 40000, 500);
 const mapped = await llm.map(batches, (c, i) => ({
   prompt: `Classify failure root causes and counts (${i + 1}/${batches.length}):\n${c}`,

@@ -11,10 +11,12 @@ import (
 	"testing"
 	"time"
 
+	"primeradiant.com/evener/agent/codemodewire"
 	"primeradiant.com/evener/agent/envctx"
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/agenttest"
 	"primeradiant.com/evener/agent/internal/artifactstore"
+	"primeradiant.com/evener/agent/internal/codemode"
 	"primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/skill"
@@ -56,6 +58,138 @@ func TestGuideDisclosures_RunCodeAgentCallsWantJobGuides(t *testing.T) {
 	)
 	if !errOut.guideWants[3] {
 		t.Fatal("failed run_code result did not request using-code-mode auto-disclosure")
+	}
+}
+
+// stubCodeAgentHost keeps only the child-session launch out of the E2E test:
+// the code worker frame, the bridge's AgentCalls evidence, and the disclosure
+// delivery are the production paths.
+type stubCodeAgentHost struct{}
+
+func (stubCodeAgentHost) Run(context.Context, context.Context, string, string, codemode.BridgeAgentRunRequest) (codemode.BridgeAgentResult, error) {
+	return codemode.BridgeAgentResult{
+		DelegateID: "dlg_stub",
+		Status:     "completed",
+		Text:       "inline agent finished",
+		Record:     &schema.CodeAgentCallRecord{DelegateID: "dlg_stub", Status: "completed"},
+	}, nil
+}
+
+func (stubCodeAgentHost) Spawn(context.Context, context.Context, string, string, codemode.BridgeAgentRunRequest) (codemode.BridgeAgentSpawnResult, error) {
+	return codemode.BridgeAgentSpawnResult{ID: "dlg_stub"}, nil
+}
+
+func (stubCodeAgentHost) Send(context.Context, context.Context, string, string, codemode.BridgeAgentSendRequest) (codemode.BridgeAgentResult, error) {
+	return codemode.BridgeAgentResult{DelegateID: "dlg_stub", Status: "completed"}, nil
+}
+
+func (stubCodeAgentHost) Wait(_ context.Context, id string) (codemode.BridgeAgentResult, error) {
+	return codemode.BridgeAgentResult{DelegateID: id, Status: "completed"}, nil
+}
+
+func (stubCodeAgentHost) Stop(context.Context, string) (any, error) { return nil, nil }
+
+func (stubCodeAgentHost) TeardownCell(context.Context, string) []string { return nil }
+
+// TestGuideDisclosures_RunCodeFailedCellAutoDisclosesUsingCodeMode runs a real
+// tool round: a failed run_code cell must deliver the bundled using-code-mode
+// guide on the next model request.
+func TestGuideDisclosures_RunCodeFailedCellAutoDisclosesUsingCodeMode(t *testing.T) {
+	t.Parallel()
+	pool := newTestCodeWorkerPoolStub(t, func(epoch uint64, eval codemodewire.Frame, _ *codemodewire.FrameReader, send func(codemodewire.Frame) error) {
+		done, _ := codemodewire.NewFrame(codemodewire.FrameCellDone, epoch, eval.CellGen, eval.ReqID, codemodewire.CellDonePayload{
+			OK:        false,
+			ErrorCode: "cell_error",
+			Error:     "TypeError: boom",
+		})
+		_ = send(done)
+	})
+	c := llm.NewClient()
+	adapter := newFakeAdapter("openai",
+		func(llm.Request) llm.Response {
+			return agenttest.ToolCallResponse(makeRunCodeToolCall("rc_fail", "throw new Error('boom')", "run a failing cell"))
+		},
+		func(llm.Request) llm.Response {
+			return agenttest.ToolCallResponse(communicateCall("done", "ok"))
+		},
+	)
+	c.Register(adapter)
+	sess := newSession(t, withClient(c), withDir(t.TempDir()), withConfig(SessionConfig{
+		StateDir:       t.TempDir(),
+		CodeMode:       true,
+		codeWorkerPool: pool,
+		AgentsDocPath:  filepath.Join(t.TempDir(), "no-personal-AGENTS.md"),
+	}))
+	defer sess.Close()
+
+	if _, err := sess.ProcessInput(tripwireCtx(t), "run a failing cell", nil); err != nil {
+		t.Fatalf("ProcessInput: %v", err)
+	}
+	reqs := adapter.Requests()
+	if len(reqs) < 2 {
+		t.Fatalf("expected at least 2 model requests, got %d", len(reqs))
+	}
+	if got := countSkillContextEnvelopes(t, reqs[1], skill.UsingCodeModeSkillName); got != 1 {
+		t.Fatalf("after failed run_code cell: using-code-mode envelopes = %d, want 1; result=%q", got, toolResultTextForCall(reqs[1], "rc_fail"))
+	}
+	requireSkillInventoryOrdinary(t, sess, skill.UsingCodeModeSkillName, "auto_disclosure")
+}
+
+// TestGuideDisclosures_RunCodeInlineAgentDisclosesJobAndWorkflowGuides runs a
+// real tool round: a run_code cell whose evidence records an inline agent call
+// must deliver both the running-jobs and writing-code-workflows guides on the
+// next model request.
+func TestGuideDisclosures_RunCodeInlineAgentDisclosesJobAndWorkflowGuides(t *testing.T) {
+	t.Parallel()
+	pool := newTestCodeWorkerPoolStub(t, func(epoch uint64, eval codemodewire.Frame, fr *codemodewire.FrameReader, send func(codemodewire.Frame) error) {
+		args, _ := json.Marshal(map[string]any{"prompt": "inline child", "intent": "run inline agent"})
+		call, _ := codemodewire.NewFrame(codemodewire.FrameHostCall, epoch, eval.CellGen, "hc_agent", codemodewire.HostCallPayload{
+			Method: "agent_run",
+			Args:   args,
+		})
+		if err := send(call); err != nil {
+			return
+		}
+		if _, err := fr.ReadFrame(); err != nil {
+			return
+		}
+		done, _ := codemodewire.NewFrame(codemodewire.FrameCellDone, epoch, eval.CellGen, eval.ReqID, codemodewire.CellDonePayload{
+			OK:         true,
+			ResultText: "agent finished",
+		})
+		_ = send(done)
+	})
+	c := llm.NewClient()
+	adapter := newFakeAdapter("openai",
+		func(llm.Request) llm.Response {
+			return agenttest.ToolCallResponse(makeRunCodeToolCall("rc_agent", "await agents.run({ prompt: 'inline child' })", "run an inline agent"))
+		},
+		func(llm.Request) llm.Response {
+			return agenttest.ToolCallResponse(communicateCall("done", "ok"))
+		},
+	)
+	c.Register(adapter)
+	sess := newSession(t, withClient(c), withDir(t.TempDir()), withConfig(SessionConfig{
+		StateDir:       t.TempDir(),
+		CodeMode:       true,
+		codeWorkerPool: pool,
+		AgentsDocPath:  filepath.Join(t.TempDir(), "no-personal-AGENTS.md"),
+	}))
+	defer sess.Close()
+	sess.codeAgents = stubCodeAgentHost{}
+
+	if _, err := sess.ProcessInput(tripwireCtx(t), "run an inline agent", nil); err != nil {
+		t.Fatalf("ProcessInput: %v", err)
+	}
+	reqs := adapter.Requests()
+	if len(reqs) < 2 {
+		t.Fatalf("expected at least 2 model requests, got %d", len(reqs))
+	}
+	for _, name := range []string{skill.RunningJobsSkillName, skill.WritingCodeWorkflowsSkillName} {
+		if got := countSkillContextEnvelopes(t, reqs[1], name); got != 1 {
+			t.Fatalf("after inline agents.run: %s envelopes = %d, want 1; result=%q", name, got, toolResultTextForCall(reqs[1], "rc_agent"))
+		}
+		requireSkillInventoryOrdinary(t, sess, name, "auto_disclosure")
 	}
 }
 

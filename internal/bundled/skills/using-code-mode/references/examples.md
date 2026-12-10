@@ -16,9 +16,14 @@ const listing = await tools.glob({
   intent: "List Go source files under agent/",
 });
 const files = listing.paths.filter((f) => f && !f.endsWith("_test.go"));
+const MAX_FILES = 100;
+const sample = files.slice(0, MAX_FILES);
+if (files.length > sample.length) {
+  log(`scanning ${sample.length} of ${files.length} files`);
+}
 
 const hits = await pipeline(
-  files.slice(0, 200),
+  sample,
   async (filePath) => {
     const res = await tools.read_file({
       file_path: filePath,
@@ -31,9 +36,10 @@ const hits = await pipeline(
   { concurrency: 8, on_error: "collect" }
 );
 
+const completed = hits.filter((r) => r.ok);
 const summary = hits.filter((r) => r.ok && r.value).map((r) => r.value);
 store("todo_summary", summary);
-return { scanned: Math.min(files.length, 200), files_with_todos: summary.length, top: summary.slice(0, 10) };
+return { total_files: files.length, sampled: sample.length, scanned: completed.length, files_with_todos: summary.length, top: summary.slice(0, 10) };
 ```
 
 ## 2. Multi-MB `artifact:` chunking + strict JSON `llm.map` extraction
@@ -47,7 +53,7 @@ const info = await artifacts.stat(ref);
 log(`artifact size: ${info.bytes} bytes`);
 
 // Narrow first with RE2 regex search on the host, then pack fat chunks for llm.map.
-const found = await artifacts.search(ref, "FAIL:|panic:", { limit: 200, contextLines: 3 });
+const found = await artifacts.search(ref, "FAIL:|panic:", { limit: 100, contextLines: 3 });
 const rawSlice = JSON.stringify(found.matches);
 const slices = chunks(rawSlice, 40000, 500);
 
