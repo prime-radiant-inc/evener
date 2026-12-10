@@ -79,7 +79,9 @@ func (s *Service) ListWithWarnings(ctx context.Context) ([]JobView, []string, er
 	st, roErr := s.loadState()
 	now := s.now()
 	views := make([]JobView, 0, len(defs))
+	defIDs := make(map[string]bool, len(defs))
 	for _, def := range defs {
+		defIDs[def.ID] = true
 		views = append(views, s.buildView(def, st.Jobs[def.ID], now))
 	}
 	var warnings []string
@@ -88,6 +90,14 @@ func (s *Service) ListWithWarnings(ctx context.Context) ([]JobView, []string, er
 	}
 	if roErr != nil {
 		warnings = append(warnings, roErr.Error())
+	}
+	for _, jobID := range sortedKeys(st.Jobs) {
+		if defIDs[jobID] {
+			continue
+		}
+		if js := st.Jobs[jobID]; js != nil && js.ActiveRun != nil {
+			warnings = append(warnings, fmt.Sprintf("schedule %s has an uncancelled %s run while its definition is absent or invalid", jobID, js.ActiveRun.Status))
+		}
 	}
 	return views, warnings, nil
 }
@@ -139,9 +149,14 @@ func (s *Service) Create(ctx context.Context, in JobInput) (JobView, error) {
 }
 
 // Update replaces the definition for id, preserving created_by and created_at.
+// Omitting Enabled preserves existing.Enabled without unpausing a streak pause.
 func (s *Service) Update(ctx context.Context, id string, in JobInput) error {
-	return s.updateDefinition(ctx, id, "updated", func(existing Definition) (Definition, error) {
-		enabled := in.Enabled == nil || *in.Enabled
+	explicitEnable := in.Enabled != nil && *in.Enabled
+	return s.updateDefinition(ctx, id, "updated", explicitEnable, func(existing Definition) (Definition, error) {
+		enabled := existing.Enabled
+		if in.Enabled != nil {
+			enabled = *in.Enabled
+		}
 		def, err := buildDefinition(id, in, enabled, existing.CreatedBy, existing.CreatedAt)
 		if err != nil {
 			return Definition{}, fmt.Errorf("%w: %w", ErrValidation, err)
@@ -154,12 +169,12 @@ func (s *Service) Update(ctx context.Context, id string, in JobInput) error {
 // and fail streak and rebases last_slot; disabling records a user pause. Invalid
 // TOML returns ErrValidation.
 func (s *Service) SetEnabled(ctx context.Context, id string, enabled bool) error {
-	return s.updateDefinition(ctx, id, "enabled_changed", func(existing Definition) (Definition, error) {
+	return s.updateDefinition(ctx, id, "enabled_changed", enabled, func(existing Definition) (Definition, error) {
 		existing.Enabled = enabled
 		return existing, nil
 	})
 }
-func (s *Service) updateDefinition(ctx context.Context, id, reason string, build func(Definition) (Definition, error)) error {
+func (s *Service) updateDefinition(ctx context.Context, id, reason string, explicitEnable bool, build func(Definition) (Definition, error)) error {
 	if err := validateIDCall(ctx, id); err != nil {
 		return err
 	}
@@ -186,7 +201,7 @@ func (s *Service) updateDefinition(ctx context.Context, id, reason string, build
 	if err := writeDefinitionFile(s.jobPath(id), def); err != nil {
 		return err
 	}
-	if _, err := s.mutateJob(id, def.KeepRuns, applyEnabledTransition(existing.Enabled, def.Enabled, now)); err != nil {
+	if _, err := s.mutateJob(id, def.KeepRuns, applyEnabledTransition(existing.Enabled, def.Enabled, explicitEnable, now)); err != nil {
 		return err
 	}
 	s.committed(id, reason)

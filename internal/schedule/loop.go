@@ -363,9 +363,14 @@ func (l *Loop) handleDispatchError(ctx context.Context, job loadedJob, run Run, 
 		}
 		return l.finishRun(job.def.ID, kd, job.def.Enabled, run.RunID, StatusInterrupted, ReasonTargetMissing, "", now)
 	case errors.Is(err, ErrMutationUnknown):
-		if landed, res, lookupErr := l.lookupLanded(ctx, job.def, &JobState{ActiveRun: &run}, run); lookupErr == nil && landed {
-			updated, _, mErr := l.adoptRunning(job, run, res, now)
-			return updated, mErr
+		if landed, res, lookupErr := l.lookupLanded(ctx, job.def, &JobState{ActiveRun: &run}, run); lookupErr == nil {
+			if landed {
+				updated, _, mErr := l.adoptRunning(job, run, res, now)
+				return updated, mErr
+			}
+			if res.ref != "" && job.def.Session == SessionSticky {
+				return l.finishRunWithSticky(job.def.ID, kd, job.def.Enabled, run.RunID, StatusInterrupted, "", err.Error(), res.ref, now)
+			}
 		}
 		return l.finishRun(job.def.ID, kd, job.def.Enabled, run.RunID, StatusInterrupted, "", err.Error(), now)
 	}
@@ -445,11 +450,37 @@ func (l *Loop) lookupLanded(ctx context.Context, def Definition, js *JobState, r
 		if err != nil && !errors.Is(err, ErrTargetMissing) {
 			return false, landedTurn{}, err
 		}
-		if err == nil && found && strings.TrimSpace(created.TurnID) != "" {
-			return true, landedTurn{ref: normalizeRef(created.Ref, created.SessionID), sessionID: cmp.Or(created.SessionID, sessionIDFromRef(created.Ref)), instanceID: created.InstanceID, turnID: created.TurnID}, nil
+		if err == nil && found {
+			cRef := normalizeRef(created.Ref, created.SessionID)
+			cSess := cmp.Or(created.SessionID, sessionIDFromRef(created.Ref))
+			lt := landedTurn{ref: cRef, sessionID: cSess, instanceID: created.InstanceID, turnID: strings.TrimSpace(created.TurnID)}
+			return lt.turnID != "", lt, nil
 		}
 	}
 	return false, landedTurn{}, nil
+}
+
+func (l *Loop) finishRunWithSticky(jobID string, keepRuns int, enabled bool, runID, status, reason, errText, stickyRef string, now time.Time) (*JobState, error) {
+	return l.mutateActiveRun(jobID, keepRuns, runID, func(cur *JobState, ar *Run) bool {
+		if stickyRef != "" && cur.TargetSession == "" {
+			cur.TargetSession = stickyRef
+		}
+		done := *ar
+		done.Status, done.Reason, done.Error, done.EndedAt = status, reason, errText, now
+		done.MaxRun, done.Grace = 0, 0
+		cur.Runs = append([]Run{done}, cur.Runs...)
+		cur.ActiveRun = nil
+		switch status {
+		case StatusSucceeded:
+			cur.FailStreak = 0
+		case StatusFailed, StatusInterrupted:
+			cur.FailStreak++
+			if cur.FailStreak >= failStreakLimit && cur.PausedBy == "" && enabled {
+				cur.PausedBy = PausedByFailStreak
+			}
+		}
+		return true
+	})
 }
 func (l *Loop) adoptRunning(job loadedJob, run Run, res landedTurn, now time.Time) (*JobState, Run, error) {
 	ref := res.ref
@@ -559,11 +590,24 @@ func (l *Loop) Reconcile(ctx context.Context) error {
 					errs = append(errs, err)
 				}
 			case run.Manual:
+				if res.ref != "" && job.def.Session == SessionSticky {
+					_, _ = l.mutateJob(jobID, job.def.KeepRuns, func(cur *JobState) bool {
+						if cur.TargetSession == "" {
+							cur.TargetSession = res.ref
+							return true
+						}
+						return false
+					})
+				}
 				if _, err := l.clearActiveRun(jobID, job.def.KeepRuns, run.RunID); err != nil {
 					errs = append(errs, err)
 				}
 			default:
-				if _, err := l.finishRun(jobID, job.def.KeepRuns, job.def.Enabled, run.RunID, StatusInterrupted, "", "", now); err != nil {
+				stickyRef := ""
+				if job.def.Session == SessionSticky {
+					stickyRef = res.ref
+				}
+				if _, err := l.finishRunWithSticky(jobID, job.def.KeepRuns, job.def.Enabled, run.RunID, StatusInterrupted, "", "", stickyRef, now); err != nil {
 					errs = append(errs, err)
 				}
 			}
@@ -657,9 +701,20 @@ func (l *Loop) RunNow(ctx context.Context, job Definition) (Run, error) {
 	if ctx.Err() != nil {
 		return Run{}, ctx.Err()
 	}
-	if landed, res, lookupErr := l.lookupLanded(ctx, job, js, run); lookupErr == nil && landed {
-		_, running, mErr := l.adoptRunning(loaded, run, res, now)
-		return running, mErr
+	if landed, res, lookupErr := l.lookupLanded(ctx, job, js, run); lookupErr == nil {
+		if landed {
+			_, running, mErr := l.adoptRunning(loaded, run, res, now)
+			return running, mErr
+		}
+		if res.ref != "" && job.Session == SessionSticky {
+			_, _ = l.mutateJob(job.ID, job.KeepRuns, func(cur *JobState) bool {
+				if cur.TargetSession == "" {
+					cur.TargetSession = res.ref
+					return true
+				}
+				return false
+			})
+		}
 	}
 	_, _ = l.clearActiveRun(job.ID, job.KeepRuns, run.RunID)
 	return Run{}, startErr
@@ -689,6 +744,7 @@ func (l *Loop) cancelLocked(ctx context.Context, jobID string, fallbackDef *Defi
 	} else if fallbackDef != nil {
 		def = *fallbackDef
 	}
+	finalStatus, finalErr := StatusCancelled, ""
 	if run.Status == StatusRunning {
 		ref := refForRun(def, js, &run)
 		if ref != "" {
@@ -696,19 +752,33 @@ func (l *Loop) cancelLocked(ctx context.Context, jobID string, fallbackDef *Defi
 			if ctx.Err() != nil {
 				return ctx.Err()
 			}
-			if readErr == nil && target.Exists && sameActiveTurn(run, target) {
-				intErr := l.adapter.Interrupt(ctx, ref, cmp.Or(run.InstanceID, target.InstanceID), interruptMutationID(jobID, run.RunID, "cancel"))
-				switch {
-				case ctx.Err() != nil:
-					return ctx.Err()
-				case intErr == nil, errors.Is(intErr, ErrInterruptConflict), errors.Is(intErr, ErrTargetMissing):
-				default:
-					return intErr
+			needPoll := false
+			if readErr == nil && target.Exists {
+				if sameActiveTurn(run, target) {
+					intErr := l.adapter.Interrupt(ctx, ref, cmp.Or(run.InstanceID, target.InstanceID), interruptMutationID(jobID, run.RunID, "cancel"))
+					switch {
+					case ctx.Err() != nil:
+						return ctx.Err()
+					case intErr == nil, errors.Is(intErr, ErrTargetMissing):
+					case errors.Is(intErr, ErrInterruptConflict):
+						needPoll = true
+					default:
+						return intErr
+					}
+				} else {
+					needPoll = true
+				}
+			}
+			if needPoll {
+				if rs, pollErr := l.adapter.PollTurn(ctx, ref, run.SessionID, run.TurnID); pollErr == nil {
+					if terminal, ok := mapTurnStatus(rs.Status); ok {
+						finalStatus, finalErr = terminal, rs.Error
+					}
 				}
 			}
 		}
 	}
-	_, err := l.finishRun(jobID, def.KeepRuns, false, run.RunID, StatusCancelled, "", "", l.adapter.Now().UTC())
+	_, err := l.finishRun(jobID, def.KeepRuns, false, run.RunID, finalStatus, "", finalErr, l.adapter.Now().UTC())
 	return err
 }
 func (l *Loop) refreshDefinitions() map[string]loadedJob {
@@ -935,9 +1005,9 @@ func sortedKeys[V any](m map[string]V) []string {
 }
 
 // applyEnabledTransition clears pauses and rebases last_slot when enabling.
-func applyEnabledTransition(wasEnabled, enabled bool, now time.Time) func(*JobState) bool {
+func applyEnabledTransition(wasEnabled, enabled, explicitEnable bool, now time.Time) func(*JobState) bool {
 	return func(cur *JobState) bool {
-		if enabled && (!wasEnabled || cur.PausedBy != "") {
+		if enabled && (!wasEnabled || (explicitEnable && cur.PausedBy != "")) {
 			cur.PausedBy, cur.FailStreak, cur.LastSlot = "", 0, now
 			return true
 		}

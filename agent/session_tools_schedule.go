@@ -245,21 +245,20 @@ func (s *Session) invokeHubSchedule(ctx context.Context, args map[string]any) (a
 }
 
 type scheduleToolRun struct {
-	RunID           string `json:"run_id"`
-	Slot            string `json:"slot"`
-	Manual          bool   `json:"manual,omitempty"`
-	CollapsedCount  int    `json:"collapsed_count,omitempty"`
-	Status          string `json:"status"`
-	Reason          string `json:"reason,omitempty"`
-	SessionID       string `json:"session_id,omitempty"`
-	InstanceID      string `json:"instance_id,omitempty"`
-	Ref             string `json:"ref,omitempty"`
-	TurnID          string `json:"turn_id,omitempty"`
-	Attempt         int    `json:"attempt,omitempty"`
-	TargetRecreated bool   `json:"target_recreated,omitempty"`
-	StartedAt       string `json:"started_at,omitempty"`
-	EndedAt         string `json:"ended_at,omitempty"`
-	Error           string `json:"error,omitempty"`
+	RunID          string `json:"run_id"`
+	Slot           string `json:"slot"`
+	Manual         bool   `json:"manual,omitempty"`
+	CollapsedCount int    `json:"collapsed_count,omitempty"`
+	Status         string `json:"status"`
+	Reason         string `json:"reason,omitempty"`
+	SessionID      string `json:"session_id,omitempty"`
+	InstanceID     string `json:"instance_id,omitempty"`
+	Ref            string `json:"ref,omitempty"`
+	TurnID         string `json:"turn_id,omitempty"`
+	Attempt        int    `json:"attempt,omitempty"`
+	StartedAt      string `json:"started_at,omitempty"`
+	EndedAt        string `json:"ended_at,omitempty"`
+	Error          string `json:"error,omitempty"`
 }
 
 type scheduleToolJobView struct {
@@ -340,21 +339,20 @@ type scheduleToolError struct {
 
 func mapScheduleToolRun(run appwire.ScheduleRun) scheduleToolRun {
 	return scheduleToolRun{
-		RunID:           run.RunID,
-		Slot:            run.Slot,
-		Manual:          run.Manual,
-		CollapsedCount:  run.CollapsedCount,
-		Status:          run.Status,
-		Reason:          run.Reason,
-		SessionID:       run.SessionID,
-		InstanceID:      run.InstanceID,
-		Ref:             run.Ref,
-		TurnID:          run.TurnID,
-		Attempt:         run.Attempt,
-		TargetRecreated: run.TargetRecreated,
-		StartedAt:       run.StartedAt,
-		EndedAt:         run.EndedAt,
-		Error:           run.Error,
+		RunID:          run.RunID,
+		Slot:           run.Slot,
+		Manual:         run.Manual,
+		CollapsedCount: run.CollapsedCount,
+		Status:         run.Status,
+		Reason:         run.Reason,
+		SessionID:      run.SessionID,
+		InstanceID:     run.InstanceID,
+		Ref:            run.Ref,
+		TurnID:         run.TurnID,
+		Attempt:        run.Attempt,
+		StartedAt:      run.StartedAt,
+		EndedAt:        run.EndedAt,
+		Error:          run.Error,
 	}
 }
 

@@ -83,11 +83,21 @@ func writeScheduleJob(t *testing.T, dir string, j scheduleJobSpec) {
 	if cron == "" {
 		cron = "0 20 * * *"
 	}
+	session := j.session
+	model, cwd := j.model, j.cwd
+	if session == "" || session == schedule.SessionSticky || session == schedule.SessionFresh {
+		if model == "" {
+			model = "anthropic/claude-sonnet-4.5"
+		}
+		if cwd == "" {
+			cwd = "/tmp/repo"
+		}
+	}
 	var b strings.Builder
 	fmt.Fprintf(&b, "id = %q\nenabled = %v\ncron = %q\ntimezone = \"UTC\"\nprompt = \"check\"\ncreated_at = \"2026-12-01T00:00:00Z\"\n",
 		j.id, !j.disabled, cron)
 	for _, field := range []struct{ key, value string }{
-		{"session", j.session}, {"model", j.model}, {"cwd", j.cwd},
+		{"session", session}, {"model", model}, {"cwd", cwd},
 		{"sandbox", j.sandbox}, {"grace", j.grace}, {"max_run", j.maxRun},
 	} {
 		if field.value != "" {

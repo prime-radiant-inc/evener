@@ -114,7 +114,7 @@ func (a *hubScheduleAdapter) CreateSession(ctx context.Context, in schedule.Laun
 	}
 	resp, err := hubThreadStart(ctx, a.cfg, a.sources, params)
 	if err != nil {
-		return schedule.LaunchResult{}, classifyScheduleTurnError(err)
+		return schedule.LaunchResult{}, classifyScheduleTurnError(err, true)
 	}
 	if a.relays != nil { // never subscribe the caller's WebSocket
 		_ = a.relays.startRelayForThread(appserver.WithoutConnection(ctx), resp.Thread)
@@ -165,7 +165,7 @@ func (a *hubScheduleAdapter) StartTurn(ctx context.Context, in schedule.TurnInpu
 		resp, err = a.operations.Start(ctx, params)
 	}
 	if err != nil {
-		return schedule.TurnResult{}, classifyScheduleTurnError(err)
+		return schedule.TurnResult{}, classifyScheduleTurnError(err, false)
 	}
 	return schedule.TurnResult{
 		SessionID:  strings.TrimSpace(resp.Receipt.ThreadID),
@@ -329,8 +329,12 @@ func (a *hubScheduleAdapter) Interrupt(ctx context.Context, ref, instanceID, mut
 		return nil
 	case isScheduleTargetMissingError(err):
 		return fmt.Errorf("%w: %w", schedule.ErrTargetMissing, err)
-	case isStaleInstanceError(err), isInterruptPendingOrQuiescedError(err), isScheduleDeadSessionError(err):
-		// A dead daemon whose session is in Past must poll saved history.
+	case isScheduleDeadSessionError(err):
+		if isLocalScheduleRef(ref) && !hubSessionSaved(a.cfg, ref) {
+			return fmt.Errorf("%w: %w", schedule.ErrTargetMissing, err)
+		}
+		return fmt.Errorf("%w: %w", schedule.ErrInterruptConflict, err)
+	case isStaleInstanceError(err), isInterruptPendingOrQuiescedError(err):
 		return fmt.Errorf("%w: %w", schedule.ErrInterruptConflict, err)
 	default:
 		return err
@@ -349,12 +353,42 @@ func (a *hubScheduleAdapter) LookupCreated(ctx context.Context, mutationID strin
 		return schedule.Created{}, false, nil
 	}
 	ref, sessionID := strings.TrimSpace(rec.CreatedRef), strings.TrimSpace(rec.CreatedSessionID)
+	instanceID := strings.TrimSpace(rec.CreatedInstanceID)
+	if rec.ThreadSnapshot != nil {
+		if sessionID == "" {
+			sessionID = strings.TrimSpace(cmp.Or(rec.ThreadSnapshot.SessionID, rec.ThreadSnapshot.ID))
+		}
+		if ref == "" {
+			ref = strings.TrimSpace(rec.ThreadSnapshot.Evener.Ref)
+		}
+		if instanceID == "" {
+			instanceID = strings.TrimSpace(rec.ThreadSnapshot.Evener.InstanceID)
+		}
+	}
 	if ref == "" && sessionID == "" {
 		return schedule.Created{}, false, nil
 	}
-	created := schedule.Created{Ref: ref, SessionID: sessionID, InstanceID: strings.TrimSpace(rec.CreatedInstanceID)}
+	if ref == "" && sessionID != "" {
+		ref = appwire.LocalRef(sessionID).String()
+	}
+	created := schedule.Created{Ref: ref, SessionID: sessionID, InstanceID: instanceID}
 	if rec.TurnSnapshot != nil {
 		created.TurnID = strings.TrimSpace(rec.TurnSnapshot.ID)
+	}
+	if created.TurnID == "" && strings.TrimSpace(rec.InitialTurnMutationID) != "" && ref != "" {
+		res, found, err := a.LookupTurn(ctx, ref, strings.TrimSpace(rec.InitialTurnMutationID))
+		if err != nil && !errors.Is(err, schedule.ErrTargetMissing) {
+			return schedule.Created{}, false, err
+		}
+		if err == nil && found && strings.TrimSpace(res.TurnID) != "" {
+			created.TurnID = strings.TrimSpace(res.TurnID)
+			if created.InstanceID == "" {
+				created.InstanceID = strings.TrimSpace(res.InstanceID)
+			}
+			if created.SessionID == "" {
+				created.SessionID = strings.TrimSpace(res.SessionID)
+			}
+		}
 	}
 	return created, true, nil
 }
@@ -471,7 +505,7 @@ func isInterruptPendingOrQuiescedError(err error) bool {
 	return ok && wire.Code == appwire.CodeConflict &&
 		(strings.Contains(wire.Message, "turn interrupt is already pending") || strings.Contains(wire.Message, "session is not processing"))
 }
-func classifyScheduleTurnError(err error) error {
+func classifyScheduleTurnError(err error, isCreate bool) error {
 	if err == nil || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 		return err
 	}
@@ -483,13 +517,22 @@ func classifyScheduleTurnError(err error) error {
 	}
 	wire, hasWire := wireErrorFromError(err)
 	data, hasData := typedWireErrorData(err)
+	if hasData && (data.RetryDisposition == appwire.RetryDispositionAutomatic || data.EvenerErrorInfo == appwire.ErrorConnectionBackpressure) {
+		return err
+	}
 	switch {
 	case hasData && data.MutationOutcome == appwire.MutationOutcomeUnknown:
-		return fmt.Errorf("%w: %w", schedule.ErrMutationUnknown, err)
+		if isCreate && data.RetryDisposition == appwire.RetryDispositionBlocked {
+			return fmt.Errorf("%w: %w", schedule.ErrMutationUnknown, err)
+		}
+		return err
 	case hasData && (data.EvenerErrorInfo == appwire.ErrorTargetBusy || data.EvenerErrorInfo == appwire.ErrorAskFenceMismatch):
 		return fmt.Errorf("%w: %w", schedule.ErrTargetBusy, err)
 	case isDaemonRestartRequiredError(err):
 		return err
+	case hasWire && wire.Code == appwire.CodeConflict &&
+		(strings.Contains(wire.Message, "turn is already active") || strings.Contains(wire.Message, "turn interrupt is pending")):
+		return fmt.Errorf("%w: %w", schedule.ErrTargetBusy, err)
 	case hasData && (data.Cause == appwire.JournaledRejectionCause || data.MutationOutcome == appwire.MutationOutcomeNotAccepted):
 		return fmt.Errorf("%w: %w", schedule.ErrLaunchRejected, err)
 	case hasWire && wire.Code == appwire.CodeConflict:
@@ -526,7 +569,13 @@ func findTurnStatus(turns []appwire.Turn, turnID string) (status, errMsg string,
 	return "", "", false
 }
 func (a *hubScheduleAdapter) pollSavedTurn(ctx context.Context, ref, sessionID, turnID string) (status schedule.RunStatus, turnFound, sessionFound bool, err error) {
-	params := appwire.ThreadReadParams{Ref: ref, ThreadID: sessionID, IncludeTurns: true}
+	params := appwire.ThreadReadParams{
+		Ref:          ref,
+		ThreadID:     sessionID,
+		IncludeTurns: true,
+		ItemsView:    appwire.ItemsViewOutline,
+		ItemLimit:    appwire.OutlineTranscriptItemPageLimit,
+	}
 	resp, ok, readErr := pastThreadReadResponse(ctx, a.cfg, params)
 	if !ok && readErr == nil && a.cfg.Past != nil {
 		if targetID, local := localPastThreadID(params); local && targetID != "" {
@@ -545,6 +594,18 @@ func (a *hubScheduleAdapter) pollSavedTurn(ctx context.Context, ref, sessionID, 
 	}
 	if mapped, errMsg, found := findTurnStatus(resp.Thread.Turns, turnID); found {
 		return schedule.RunStatus{Status: mapped, Error: errMsg}, true, true, nil
+	}
+	if resp.OlderCursor != "" && turnID != "" {
+		winParams := appwire.ThreadTurnsListParams{
+			Ref:        ref,
+			ThreadID:   sessionID,
+			TurnWindow: &appwire.ThreadTurnWindow{Turn: turnID},
+		}
+		if listed, listOK, listErr := pastThreadTurnsList(ctx, a.cfg, winParams); listErr == nil && listOK {
+			if mapped, errMsg, found := findTurnStatus(listed.Data, turnID); found {
+				return schedule.RunStatus{Status: mapped, Error: errMsg}, true, true, nil
+			}
+		}
 	}
 	return schedule.RunStatus{}, false, true, nil
 }

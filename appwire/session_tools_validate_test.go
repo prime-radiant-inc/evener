@@ -158,20 +158,19 @@ func TestSessionOperationResponseScheduleRoundTrip(t *testing.T) {
 	}
 
 	run := ScheduleRun{
-		RunID:           "run_5q2n7c",
-		Slot:            "2026-12-07T16:30:00Z",
-		Manual:          true,
-		CollapsedCount:  2,
-		Status:          "succeeded",
-		Reason:          "",
-		SessionID:       "01J8Z4K7Q2",
-		InstanceID:      "01J8Z4K7Q2-i3",
-		Ref:             "local:01J8Z4K7Q2",
-		TurnID:          "01J8Z4K7Q2-t9",
-		Attempt:         1,
-		TargetRecreated: true,
-		StartedAt:       "2026-12-07T16:30:01Z",
-		EndedAt:         "2026-12-07T16:31:12Z",
+		RunID:          "run_5q2n7c",
+		Slot:           "2026-12-07T16:30:00Z",
+		Manual:         true,
+		CollapsedCount: 2,
+		Status:         "succeeded",
+		Reason:         "",
+		SessionID:      "01J8Z4K7Q2",
+		InstanceID:     "01J8Z4K7Q2-i3",
+		Ref:            "local:01J8Z4K7Q2",
+		TurnID:         "01J8Z4K7Q2-t9",
+		Attempt:        1,
+		StartedAt:      "2026-12-07T16:30:01Z",
+		EndedAt:        "2026-12-07T16:31:12Z",
 	}
 	view := ScheduleJobView{
 		ID:              "sch_morning",

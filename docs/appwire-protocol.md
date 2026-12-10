@@ -4274,7 +4274,6 @@ Underlying Go kind: `string` (no struct fields).
 | `ref` | string | yes |  |
 | `turnId` | string | yes |  |
 | `attempt` | int | yes |  |
-| `targetRecreated` | bool | yes |  |
 | `startedAt` | string | yes |  |
 | `endedAt` | string | yes |  |
 | `error` | string | yes |  |

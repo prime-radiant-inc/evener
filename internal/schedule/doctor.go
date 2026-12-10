@@ -282,8 +282,8 @@ func inspectJobTarget(ctx context.Context, def Definition, targetMode, targetSes
 		identifier.ResolveClean(defCWD) != identifier.ResolveClean(sessCWD) {
 		drift["cwd"] = "file=" + identifier.ResolveClean(defCWD) + " session=" + identifier.ResolveClean(sessCWD)
 	}
-	if defModel, sessModel := strings.TrimSpace(def.Model), strings.TrimSpace(info.Model); defModel != "" && sessModel != "" && defModel != sessModel {
-		drift["model"] = "file=" + defModel + " session=" + sessModel
+	if defModel, sessModel := strings.TrimSpace(def.Model), strings.TrimSpace(info.Model); defModel != "" && sessModel != "" && !modelsMatch(defModel, info.ProfileID, sessModel) {
+		drift["model"] = "file=" + defModel + " session=" + formatSessionModel(info.ProfileID, sessModel)
 	}
 	if defSandbox := strings.TrimSpace(def.Sandbox); defSandbox != "" {
 		if sessSandbox := cmp.Or(strings.TrimSpace(info.Sandbox), SandboxOff); defSandbox != sessSandbox {
@@ -294,6 +294,27 @@ func inspectJobTarget(ctx context.Context, def Definition, targetMode, targetSes
 		return nil, nil
 	}
 	return singleFinding(def.ID, ConditionTargetDrift, SeverityWarn, drift), nil
+}
+
+func formatSessionModel(profileID, model string) string {
+	profileID, model = strings.TrimSpace(profileID), strings.TrimSpace(model)
+	if profileID == "" || strings.Contains(model, "/") {
+		return model
+	}
+	return profileID + "/" + model
+}
+
+func modelsMatch(defModel, profileID, sessModel string) bool {
+	if defModel == sessModel {
+		return true
+	}
+	if formatted := formatSessionModel(profileID, sessModel); formatted == defModel {
+		return true
+	}
+	if _, bare, ok := strings.Cut(defModel, "/"); ok && strings.TrimSpace(profileID) == "" {
+		return bare == sessModel
+	}
+	return false
 }
 
 func computeDoctorNextFire(schedulesDir string, def Definition, js *JobState, effectivelyEnabled bool, now time.Time) (nextFire, overdueSlot time.Time) {

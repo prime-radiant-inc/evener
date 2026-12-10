@@ -67,21 +67,20 @@ type ScheduleJobInput struct {
 // (evener/runtime/session/invoke, ScopeConnection). Timestamps are RFC3339 UTC
 // strings.
 type ScheduleRun struct {
-	RunID           string `json:"runId"`
-	Slot            string `json:"slot"`
-	Manual          bool   `json:"manual,omitempty"`
-	CollapsedCount  int    `json:"collapsedCount,omitempty"`
-	Status          string `json:"status"`
-	Reason          string `json:"reason,omitempty"`
-	SessionID       string `json:"sessionId,omitempty"`
-	InstanceID      string `json:"instanceId,omitempty"`
-	Ref             string `json:"ref,omitempty"`
-	TurnID          string `json:"turnId,omitempty"`
-	Attempt         int    `json:"attempt,omitempty"`
-	TargetRecreated bool   `json:"targetRecreated,omitempty"`
-	StartedAt       string `json:"startedAt,omitempty"`
-	EndedAt         string `json:"endedAt,omitempty"`
-	Error           string `json:"error,omitempty"`
+	RunID          string `json:"runId"`
+	Slot           string `json:"slot"`
+	Manual         bool   `json:"manual,omitempty"`
+	CollapsedCount int    `json:"collapsedCount,omitempty"`
+	Status         string `json:"status"`
+	Reason         string `json:"reason,omitempty"`
+	SessionID      string `json:"sessionId,omitempty"`
+	InstanceID     string `json:"instanceId,omitempty"`
+	Ref            string `json:"ref,omitempty"`
+	TurnID         string `json:"turnId,omitempty"`
+	Attempt        int    `json:"attempt,omitempty"`
+	StartedAt      string `json:"startedAt,omitempty"`
+	EndedAt        string `json:"endedAt,omitempty"`
+	Error          string `json:"error,omitempty"`
 }
 
 // ScheduleJobView is the read projection of one scheduled job returned by

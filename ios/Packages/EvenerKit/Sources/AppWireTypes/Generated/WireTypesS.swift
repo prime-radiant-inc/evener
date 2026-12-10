@@ -746,7 +746,6 @@ public struct ScheduleRun: Codable, Hashable, Sendable {
     public var ref: String
     public var turnId: String
     public var attempt: Int
-    public var targetRecreated: Bool
     public var startedAt: String
     public var endedAt: String
     public var error: String
@@ -763,7 +762,6 @@ public struct ScheduleRun: Codable, Hashable, Sendable {
         ref: String = "",
         turnId: String = "",
         attempt: Int = 0,
-        targetRecreated: Bool = false,
         startedAt: String = "",
         endedAt: String = "",
         error: String = ""
@@ -779,7 +777,6 @@ public struct ScheduleRun: Codable, Hashable, Sendable {
         self.ref = ref
         self.turnId = turnId
         self.attempt = attempt
-        self.targetRecreated = targetRecreated
         self.startedAt = startedAt
         self.endedAt = endedAt
         self.error = error
@@ -797,7 +794,6 @@ public struct ScheduleRun: Codable, Hashable, Sendable {
         case ref
         case turnId
         case attempt
-        case targetRecreated
         case startedAt
         case endedAt
         case error
@@ -820,7 +816,6 @@ public struct ScheduleRun: Codable, Hashable, Sendable {
         self.ref = try container.decodeIfPresent(String.self, forKey: .ref) ?? ""
         self.turnId = try container.decodeIfPresent(String.self, forKey: .turnId) ?? ""
         self.attempt = try container.decodeIfPresent(Int.self, forKey: .attempt) ?? 0
-        self.targetRecreated = try container.decodeIfPresent(Bool.self, forKey: .targetRecreated) ?? false
         self.startedAt = try container.decodeIfPresent(String.self, forKey: .startedAt) ?? ""
         self.endedAt = try container.decodeIfPresent(String.self, forKey: .endedAt) ?? ""
         self.error = try container.decodeIfPresent(String.self, forKey: .error) ?? ""
@@ -854,9 +849,6 @@ public struct ScheduleRun: Codable, Hashable, Sendable {
         }
         if self.attempt != 0 {
             try container.encode(self.attempt, forKey: .attempt)
-        }
-        if self.targetRecreated {
-            try container.encode(self.targetRecreated, forKey: .targetRecreated)
         }
         if !self.startedAt.isEmpty {
             try container.encode(self.startedAt, forKey: .startedAt)

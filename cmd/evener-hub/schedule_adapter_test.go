@@ -1170,26 +1170,29 @@ func TestScheduleAdapter_ClassifyTurnErrors(t *testing.T) {
 		return w
 	}
 	cases := []struct {
-		name string
-		err  error
-		want error
+		name     string
+		err      error
+		isCreate bool
+		want     error
 	}{
-		{"hub_launch_error", appwire.HubLaunchError("expired credentials"), schedule.ErrLaunchRejected},
-		{"provider_unavailable", appwire.WireError{Code: appwire.CodeUnavailable, Message: "provider unavailable", Data: appwire.ErrorData{EvenerErrorInfo: appwire.ErrorProviderUnavailable}}, schedule.ErrLaunchRejected},
-		{"invalid_params", appwire.InvalidParams("invalid input"), schedule.ErrLaunchRejected},
-		{"not_accepted_non_conflict", appwire.InternalError("refused").NotAccepted("mut-refused"), schedule.ErrLaunchRejected},
-		{"typed_budget_exhausted", withJournaledCause(appwire.BudgetExhausted("max_turns exhausted at limit 25"), "mut-budget"), schedule.ErrLaunchRejected},
-		{"acp_owner_disconnected", appwire.Unavailable("ACP owner disconnected; resume the thread explicitly"), schedule.ErrLaunchRejected},
-		{"typed_target_busy", withJournaledCause(appwire.TargetBusy("target session is busy"), "mut-busy"), schedule.ErrTargetBusy},
-		{"unknown_outcome", appwire.WireError{Code: appwire.CodeConflict, Message: "turn outcome unknown", Data: appwire.ErrorData{EvenerErrorInfo: appwire.ErrorConflict, MutationOutcome: appwire.MutationOutcomeUnknown}}, schedule.ErrMutationUnknown},
-		{"payload_hash_conflict", appwire.Conflict("payload hash mismatch"), schedule.ErrMutationRejected},
-		{"resource_not_found", appwire.ResourceNotFound("session not found: peer-1:sess-start-classify"), schedule.ErrTargetMissing},
-		{"remote_dead_session_stays_transient", appwire.SessionUnavailable("thread not found: sess-start-classify"), nil},
-		{"peer_disconnected_stays_transient", appwire.Unavailable("peer disconnected"), nil},
+		{"hub_launch_error", appwire.HubLaunchError("expired credentials"), false, schedule.ErrLaunchRejected},
+		{"provider_unavailable", appwire.WireError{Code: appwire.CodeUnavailable, Message: "provider unavailable", Data: appwire.ErrorData{EvenerErrorInfo: appwire.ErrorProviderUnavailable}}, false, schedule.ErrLaunchRejected},
+		{"invalid_params", appwire.InvalidParams("invalid input"), false, schedule.ErrLaunchRejected},
+		{"not_accepted_non_conflict", appwire.InternalError("refused").NotAccepted("mut-refused"), false, schedule.ErrLaunchRejected},
+		{"typed_budget_exhausted", withJournaledCause(appwire.BudgetExhausted("max_turns exhausted at limit 25"), "mut-budget"), false, schedule.ErrLaunchRejected},
+		{"acp_owner_disconnected", appwire.Unavailable("ACP owner disconnected; resume the thread explicitly"), false, schedule.ErrLaunchRejected},
+		{"typed_target_busy", withJournaledCause(appwire.TargetBusy("target session is busy"), "mut-busy"), false, schedule.ErrTargetBusy},
+		{"legacy_active_conflict_maps_busy", appwire.Conflict("turn is already active"), false, schedule.ErrTargetBusy},
+		{"start_unknown_outcome_stays_retryable", appwire.WireError{Code: appwire.CodeConflict, Message: "turn outcome unknown", Data: appwire.ErrorData{EvenerErrorInfo: appwire.ErrorConflict, MutationOutcome: appwire.MutationOutcomeUnknown}}, false, nil},
+		{"create_blocked_unknown_maps_mutation_unknown", appwire.WireError{Code: appwire.CodeConflict, Message: "create outcome unknown", Data: appwire.ErrorData{EvenerErrorInfo: appwire.ErrorConflict, MutationOutcome: appwire.MutationOutcomeUnknown, RetryDisposition: appwire.RetryDispositionBlocked}}, true, schedule.ErrMutationUnknown},
+		{"payload_hash_conflict", appwire.Conflict("payload hash mismatch"), false, schedule.ErrMutationRejected},
+		{"resource_not_found", appwire.ResourceNotFound("session not found: peer-1:sess-start-classify"), false, schedule.ErrTargetMissing},
+		{"remote_dead_session_stays_transient", appwire.SessionUnavailable("thread not found: sess-start-classify"), false, nil},
+		{"peer_disconnected_stays_transient", appwire.Unavailable("peer disconnected"), false, nil},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			got := classifyScheduleTurnError(tc.err)
+			got := classifyScheduleTurnError(tc.err, tc.isCreate)
 			if tc.want != nil {
 				if !errors.Is(got, tc.want) {
 					t.Fatalf("classifyScheduleTurnError = %v, want %v", got, tc.want)
@@ -1203,7 +1206,7 @@ func TestScheduleAdapter_ClassifyTurnErrors(t *testing.T) {
 			}
 		})
 	}
-	if got := classifyScheduleTurnError(context.Canceled); !errors.Is(got, context.Canceled) {
+	if got := classifyScheduleTurnError(context.Canceled, false); !errors.Is(got, context.Canceled) {
 		t.Fatalf("classifyScheduleTurnError(context.Canceled) = %v, want context.Canceled", got)
 	}
 }

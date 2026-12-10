@@ -4268,7 +4268,6 @@ export interface ScheduleRun {
   ref?: string;
   turnId?: string;
   attempt?: number;
-  targetRecreated?: boolean;
   startedAt?: string;
   endedAt?: string;
   error?: string;

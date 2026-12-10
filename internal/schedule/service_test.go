@@ -105,8 +105,18 @@ func TestUpdateEnablingClearsStreakAndRebases(t *testing.T) {
 	def.Enabled = false
 	js := &JobState{LastSlot: baseNow.Add(-8 * time.Hour), FailStreak: 5, PausedBy: PausedByFailStreak}
 	svc, h := newService(t, &def, js)
+	// Omitting Enabled preserves existing disabled state without clearing streak.
 	if err := svc.Update(context.Background(), "job", validInput()); err != nil {
-		t.Fatalf("update: %v", err)
+		t.Fatalf("update (omit enabled): %v", err)
+	}
+	if loaded, _ := LoadDefinition(filepath.Join(h.dir, "job.toml")); loaded.Enabled {
+		t.Fatal("omitting Enabled unexpectedly re-enabled a disabled job")
+	}
+	in := validInput()
+	en := true
+	in.Enabled = &en
+	if err := svc.Update(context.Background(), "job", in); err != nil {
+		t.Fatalf("update (enabled=true): %v", err)
 	}
 	got := h.state(t)
 	if got.FailStreak != 0 || got.PausedBy != "" || !got.LastSlot.Equal(baseNow) {

@@ -316,7 +316,7 @@ created_at = "2026-12-07T05:00:00Z"
 				ActiveRun: &schedule.Run{
 					RunID:   "run_boot_1",
 					Slot:    slot,
-					Status:  schedule.StatusRunning,
+					Status:  schedule.StatusPending,
 					Attempt: 1,
 				},
 			},
@@ -547,7 +547,7 @@ func TestScheduleWireError_LaunchAndMutationRejected(t *testing.T) {
 	}
 
 	// 4. Interrupt-pending conflict surfaces CodeConflict with Cause: target_busy.
-	intPending := classifyScheduleTurnError(appwire.TargetBusy("turn interrupt is pending"))
+	intPending := classifyScheduleTurnError(appwire.TargetBusy("turn interrupt is pending"), false)
 	wire = appwire.WireError{}
 	if got := scheduleWireError(intPending); !errors.As(got, &wire) || wire.Code != appwire.CodeConflict {
 		t.Fatalf("scheduleWireError(interrupt-pending) = %v, want CodeConflict", got)
