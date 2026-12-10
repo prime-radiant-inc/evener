@@ -181,15 +181,33 @@ func resumeHistoryIndexed(entries []transcript.Entry) ([]schema.Turn, []int) {
 // the same fold to the coordinate mappers: a restore reads those facts once,
 // whatever number of reopen markers and boundaries it maps over them.
 func resumeHistoryIndexedWithSuperseded(entries []transcript.Entry, superseded map[string]bool) ([]schema.Turn, []int) {
+	return resumeHistoryIndexedWithSupersededStored(entries, superseded, nil)
+}
+
+// resumeHistoryIndexedWithSupersededStored is
+// resumeHistoryIndexedWithSuperseded with seed ranges: stored holds the byte
+// ranges a caller's seed writes produced, one per entry index in the full
+// entries slice (a zero range means that entry recorded no line). A turn
+// copied from a retained entry keeps that entry's range, so a compacted
+// parent's suffix never shifts provenance onto a different seed line.
+// Everything downstream — the superseded-attention drop and the repair splice
+// — keeps the range with the turn it copied.
+func resumeHistoryIndexedWithSupersededStored(entries []transcript.Entry, superseded map[string]bool, stored []schema.TurnStored) ([]schema.Turn, []int) {
 	// The whole transcript when it never compacted, else the last compaction
 	// turn and everything after it. Transcript-only entries never enter
 	// history: they exist for the history projection alone.
-	retained := entries[retainedFrom(entries):]
+	start := retainedFrom(entries)
+	retained := entries[start:]
 	turns := make([]schema.Turn, 0, len(retained))
-	for _, e := range retained {
-		if !e.Turn.Kind.TranscriptOnly() {
-			turns = append(turns, e.Turn)
+	for i, e := range retained {
+		if e.Turn.Kind.TranscriptOnly() {
+			continue
 		}
+		turn := e.Turn
+		if at := start + i; at < len(stored) && stored[at].Length > 0 {
+			turn.Stored = &stored[at]
+		}
+		turns = append(turns, turn)
 	}
 	turns = dropSupersededDelegateAttentionTurns(superseded, turns)
 
