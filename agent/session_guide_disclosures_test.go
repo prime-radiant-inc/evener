@@ -193,6 +193,61 @@ func TestGuideDisclosures_RunCodeInlineAgentDisclosesJobAndWorkflowGuides(t *tes
 	}
 }
 
+func TestCodeModeSkills_ProjectOverrideAndFrozenPreloadStayAvailableWithoutCodeMode(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	for _, name := range []string{skill.UsingCodeModeSkillName, skill.WritingCodeWorkflowsSkillName} {
+		skillDir := filepath.Join(dir, ".agents", "skills", name)
+		if err := os.MkdirAll(skillDir, 0o755); err != nil {
+			t.Fatalf("mkdir %s: %v", name, err)
+		}
+		content := "---\nname: " + name + "\ndescription: Project override for " + name + ".\n---\nPROJECT_OVERRIDE_" + name + "\n"
+		if err := os.WriteFile(filepath.Join(skillDir, "SKILL.md"), []byte(content), 0o644); err != nil {
+			t.Fatalf("write %s SKILL.md: %v", name, err)
+		}
+	}
+
+	sess := newSession(t, withDir(dir), withConfig(SessionConfig{
+		StateDir:      t.TempDir(),
+		CodeMode:      false,
+		AgentsDocPath: filepath.Join(t.TempDir(), "no-personal-AGENTS.md"),
+	}))
+	defer sess.Close()
+
+	prompt, _, _ := sess.renderSystemPrompt(sess.currentEnv())
+	for _, name := range []string{skill.UsingCodeModeSkillName, skill.WritingCodeWorkflowsSkillName} {
+		if !strings.Contains(prompt, "- "+name+": Project override for "+name+".") {
+			t.Fatalf("CodeMode=false prompt omitted project override %q", name)
+		}
+		rawArgs, _ := json.Marshal(map[string]any{"skill_name": name, "intent": "Load project override"})
+		res := sess.dispatchToolCall(tripwireCtx(t), llm.ToolCallData{ID: "c_" + name, Name: "use_skill", Type: "function", Arguments: rawArgs}, false)
+		if res.IsError || !strings.Contains(res.Output, "PROJECT_OVERRIDE_"+name) {
+			t.Fatalf("project override %q failed in CodeMode=false session: isErr=%v out=%q", name, res.IsError, res.Output)
+		}
+	}
+
+	// A child whose checkout only discovers the bundled copy must still keep a
+	// frozen project preload whose recorded Source differs from the bundled path,
+	// while dropping a genuinely bundled preload when CodeMode=false.
+	child := newSession(t, withDir(t.TempDir()), withConfig(SessionConfig{
+		StateDir:      t.TempDir(),
+		CodeMode:      false,
+		AgentsDocPath: filepath.Join(t.TempDir(), "no-personal-AGENTS.md"),
+	}))
+	defer child.Close()
+	bundledEntry := child.skills.Entries[skill.WritingCodeWorkflowsSkillName]
+	child.cfg.spawn.activatedSkillNames = []string{skill.UsingCodeModeSkillName, skill.WritingCodeWorkflowsSkillName}
+	child.cfg.spawn.activatedSkillBodies = []string{"PROJECT_OVERRIDE", "BUNDLED_BODY"}
+	child.cfg.spawn.frozenSkillMetadata = []schema.FrozenSkillPreload{
+		{Name: skill.UsingCodeModeSkillName, Source: filepath.Join(dir, ".agents", "skills", skill.UsingCodeModeSkillName, "SKILL.md")},
+		{Name: skill.WritingCodeWorkflowsSkillName, Source: bundledEntry.Meta.SkillFile},
+	}
+	child.dropUnavailableSkillPreloads()
+	if len(child.cfg.spawn.activatedSkillNames) != 1 || child.cfg.spawn.activatedSkillNames[0] != skill.UsingCodeModeSkillName {
+		t.Fatalf("dropUnavailableSkillPreloads kept %v, want only frozen project override [%s]", child.cfg.spawn.activatedSkillNames, skill.UsingCodeModeSkillName)
+	}
+}
+
 func countSkillContextEnvelopesInText(t *testing.T, content, skillName string) int {
 	t.Helper()
 	const open, closeTag = "<skill-context>\n", "\n</skill-context>"

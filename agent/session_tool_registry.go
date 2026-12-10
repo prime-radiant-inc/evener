@@ -174,8 +174,7 @@ type toolDeps struct {
 	// activation pipeline (Session.skillToolActivate): full-catalog
 	// resolution, current policy, shared loading/rendering, and the typed
 	// pending identity for the delivery pipeline.
-	skillActivate    func(ctx context.Context, skillName, toolCallID string) (any, error)
-	skillActivateDoc func(ctx context.Context, skillName, docPath, toolCallID string) (any, error)
+	skillActivate func(ctx context.Context, skillName, toolCallID string) (any, error)
 
 	// reasoningEffortLevels is captured once for the task_list tool definition.
 	reasoningEffortLevels []string
@@ -421,7 +420,6 @@ func newToolDeps(s *Session) *toolDeps {
 			return descriptor.Meta, ok
 		},
 		skillActivate:         s.skillToolActivate,
-		skillActivateDoc:      s.skillToolActivateDoc,
 		reasoningEffortLevels: s.profile.ReasoningEffortLevels(),
 		stateDir:              s.stateDir,
 		sessionID:             s.id,

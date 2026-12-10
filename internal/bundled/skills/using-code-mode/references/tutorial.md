@@ -290,11 +290,13 @@ const settled = await Promise.allSettled([
   ),
 ]);
 
-const summary = settled.map((s, idx) =>
-  s.status === "fulfilled"
-    ? { lane: idx, ok: true, data: s.value.data || null, text: s.value.text, worktree: s.value.worktree || null }
-    : { lane: idx, ok: false, error: String(s.reason) }
-);
+const summary = settled.map((s, idx) => {
+  if (s.status !== "fulfilled") return { lane: idx, ok: false, error: String(s.reason) };
+  const r = s.value;
+  const schemaOK = idx >= 3 || Boolean(r.structured_valid);
+  const ok = r.status === "completed" && schemaOK;
+  return { lane: idx, ok, status: r.status, data: schemaOK ? (r.data || null) : null, text: r.text, worktree: r.worktree || null };
+});
 store("fanout_results", summary);
 return { ok: summary.every((x) => x.ok), lanes: summary };
 ```

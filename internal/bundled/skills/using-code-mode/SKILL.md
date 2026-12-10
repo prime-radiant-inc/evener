@@ -123,7 +123,15 @@ const settled = await Promise.allSettled([
   agents.run({ agent_type: "subagent", isolation: "worktree", prompt: "Fix and test pkg B", intent: "Fix pkg B" }),
   agents.run({ agent_type: "subagent", isolation: "worktree", prompt: "Fix and test pkg C", intent: "Fix pkg C" }),
 ]);
-return { budget_left: budget.agent_runs_remaining, lanes: settled.map((s, i) => s.status === "fulfilled" ? { i, ok: true, out: s.value.data || s.value.text, worktree: s.value.worktree } : { i, ok: false, err: String(s.reason) }) };
+return {
+  budget_left: budget.agent_runs_remaining,
+  lanes: settled.map((s, i) => {
+    if (s.status !== "fulfilled") return { i, ok: false, err: String(s.reason) };
+    const r = s.value;
+    const valid = r.status === "completed" && (i !== 0 || r.structured_valid);
+    return { i, ok: valid, status: r.status, out: valid ? (r.data || r.text) : r.text, worktree: r.worktree };
+  }),
+};
 ```
 
 Helpers: `pipeline`, `scheduleDAG`, `parallel`, `checkpoint`, `chunks`, `lines`, `grepLines`, `store`/`load`, `image`, `exit`, `workspace.budget()`.

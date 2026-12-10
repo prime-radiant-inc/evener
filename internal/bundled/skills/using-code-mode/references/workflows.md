@@ -50,13 +50,15 @@ Wrap expensive or multi-phase steps in `await checkpoint(key, fn)`. Checkpoints 
 
 ```js
 phase("resumable-release");
-const scan = await checkpoint("release:scan", async () => {
-  const r = await tools.shell({ command: "go test ./...", timeout_ms: 120000, intent: "Run full test suite" });
-  return { exit_code: r.exit_code, tail: lines(r.stdout).slice(-25) };
-});
-if (scan.exit_code !== 0) return { ok: false, step: "scan", scan };
+// Always run test gates against the current tree; reserve checkpoint() for expensive
+// read-only analysis or completed stages keyed by commit SHA / semantic identity.
+const testRun = await tools.shell({ command: "go test ./...", timeout_ms: 120000, intent: "Run full test suite" });
+if (testRun.exit_code !== 0) {
+  return { ok: false, step: "test", exit_code: testRun.exit_code, tail: lines(testRun.stdout).slice(-25) };
+}
 
-const audit = await checkpoint("release:audit", async () => {
+const head = (await tools.shell({ command: "git rev-parse --short HEAD", intent: "Read HEAD SHA for checkpoint key" })).stdout.trim();
+const audit = await checkpoint(`release:audit:${head}`, async () => {
   const res = await agents.run({
     agent_type: "explorer",
     delegation_allowance: 0,
@@ -64,6 +66,9 @@ const audit = await checkpoint("release:audit", async () => {
     intent: "Audit exported API compatibility",
     phase: "audit",
   });
+  if (res.status !== "completed") {
+    throw new Error(`release audit ended ${res.status}: ${res.text}`);
+  }
   return { status: res.status, text: res.text };
 });
 return { ok: true, checkpoints: checkpoint.keys(), audit };

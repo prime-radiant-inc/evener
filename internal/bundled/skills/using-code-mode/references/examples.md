@@ -144,10 +144,14 @@ const [reader, fixer] = await parallel([
 const [auditLane, fixLane] = await Promise.allSettled([reader.wait(), fixer.wait()]);
 return {
   audit: auditLane.status === "fulfilled"
-    ? { ok: true, value: auditLane.value.data || auditLane.value.text }
+    ? {
+        ok: auditLane.value.status === "completed" && Boolean(auditLane.value.structured_valid),
+        status: auditLane.value.status,
+        value: auditLane.value.structured_valid ? auditLane.value.data : auditLane.value.text,
+      }
     : { ok: false, error: String(auditLane.reason) },
   fix: fixLane.status === "fulfilled"
-    ? { ok: true, status: fixLane.value.status, worktree: fixLane.value.worktree, summary: fixLane.value.text }
+    ? { ok: fixLane.value.status === "completed", status: fixLane.value.status, worktree: fixLane.value.worktree, summary: fixLane.value.text }
     : { ok: false, error: String(fixLane.reason) },
 };
 ```
