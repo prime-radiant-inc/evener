@@ -87,12 +87,8 @@ func hubThreadListWithSourceTimeout(ctx context.Context, cfg hubcore.WebConfig, 
 }
 
 func hubThreadListWithSourceTimeoutAndStates(ctx context.Context, cfg hubcore.WebConfig, sources *appsource.Registry, params appwire.ThreadListParams, sourceTimeout time.Duration, states map[string]appwire.SessionSourceState) (appwire.ThreadListResponse, error) {
-	response, pending, err := hubThreadListCore(ctx, cfg, sources, params, sourceTimeout, states, true)
-	if err != nil {
-		return response, err
-	}
-	stampLocalThreadRoots(cfg, response.Data, pending)
-	return response, nil
+	response, _, err := hubThreadListCore(ctx, cfg, sources, params, sourceTimeout, states, true)
+	return response, err
 }
 
 // stampLocalThreadRoots resolves the hub-owned artifact and scratch directories
@@ -101,7 +97,7 @@ func hubThreadListWithSourceTimeoutAndStates(ctx context.Context, cfg hubcore.We
 // decode meta.json for a session the caller never sees. Past-entry skeletons
 // resolve their roots with the detail fill, and a remote row keeps its serving
 // host's answer.
-func stampLocalThreadRoots(cfg hubcore.WebConfig, threads []appwire.Thread, pastPending map[string]bool) {
+func stampLocalThreadRoots(ctx context.Context, cfg hubcore.WebConfig, threads []appwire.Thread, pastPending map[string]bool) {
 	for n := range threads {
 		if pastPending[threadListSourceKey(appwire.LocalSourceID, threads[n].ID)] {
 			continue
@@ -109,8 +105,8 @@ func stampLocalThreadRoots(cfg hubcore.WebConfig, threads []appwire.Thread, past
 		if ref, err := appwire.ParseRef(threads[n].Evener.Ref); err == nil && ref.SourceID != appwire.LocalSourceID && ref.SourceID == threads[n].Source {
 			continue
 		}
-		threads[n].Evener.ArtifactsDir = hubArtifactsDir(cfg, threads[n].Evener.Ref)
-		threads[n].Evener.ScratchDir = hubScratchDir(cfg, threads[n].Evener.Ref)
+		threads[n].Evener.ArtifactsDir = sessionArtifactsRoot(ctx, cfg, threads[n].Evener.Ref)
+		threads[n].Evener.ScratchDir = sessionScratchRoot(ctx, cfg, threads[n].Evener.Ref)
 	}
 }
 
@@ -228,6 +224,12 @@ func hubThreadListCore(ctx context.Context, cfg hubcore.WebConfig, sources *apps
 		return appwire.ThreadListResponse{}, nil, err
 	}
 	slices.SortFunc(listed, func(a, b sourceResult) int { return a.index - b.index })
+	// One roster publication answers every row this request stamps. Reading the
+	// roster per row would make the request O(rows×roster); the facts resolve
+	// the request's answers once and every row looks them up. This is a new
+	// variable, not a reassignment of ctx: the source workers spawned above may
+	// still read ctx, and writing the captured interface races them.
+	rowCtx := withHubThreadFacts(ctx, requestThreadFacts(cfg))
 	for _, result := range listed {
 		source := allSources[result.index]
 		resp, err := result.resp, result.err
@@ -251,7 +253,7 @@ func hubThreadListCore(ctx context.Context, cfg hubcore.WebConfig, sources *apps
 				}
 			}
 			var err error
-			thread, err = mergePastMetadataForList(ctx, cfg, source.ID(), thread)
+			thread, err = mergePastMetadataForList(rowCtx, cfg, source.ID(), thread)
 			if err != nil {
 				return appwire.ThreadListResponse{}, nil, err
 			}
@@ -260,7 +262,7 @@ func hubThreadListCore(ctx context.Context, cfg hubcore.WebConfig, sources *apps
 			// metadata, so they resolve after paging in stampLocalThreadRoots for
 			// the page the caller actually receives.
 			if appThreadMatches(thread, params) {
-				threads = append(threads, applyHubThreadFacts(cfg, thread))
+				threads = append(threads, applyHubThreadFacts(rowCtx, cfg, thread))
 			}
 		}
 	}
@@ -276,7 +278,7 @@ func hubThreadListCore(ctx context.Context, cfg hubcore.WebConfig, sources *apps
 			// The filters and both list orders read only resident row fields, so
 			// the whole roster is projected without a detail load here; the page
 			// that survives paging gets its detail filled below.
-			thread, err := pastEntryThreadSkeleton(ctx, cfg, entry)
+			thread, err := pastEntryThreadSkeleton(rowCtx, cfg, entry)
 			if err != nil {
 				if ctxErr := ctx.Err(); ctxErr != nil {
 					return appwire.ThreadListResponse{}, nil, ctxErr
@@ -300,11 +302,14 @@ func hubThreadListCore(ctx context.Context, cfg hubcore.WebConfig, sources *apps
 		threads = threads[:params.Limit]
 	}
 	if fillDetail {
-		if err := fillPastThreadDetails(ctx, cfg, threads, pastPending); err != nil {
+		if err := fillPastThreadDetails(rowCtx, cfg, threads, pastPending); err != nil {
 			return appwire.ThreadListResponse{}, nil, err
 		}
 	}
 	annotateThreadProjects(threads, threadProjectResolver(cfg))
+	if fillDetail {
+		stampLocalThreadRoots(rowCtx, cfg, threads, pastPending)
+	}
 	return appwire.ThreadListResponse{Data: threads}, pastPending, nil
 }
 
@@ -344,7 +349,7 @@ func fillPastThreadDetails(ctx context.Context, cfg hubcore.WebConfig, threads [
 			// not cost the caller every other row on the page. The artifacts root
 			// and the client-mutation note resolve without the metadata, so they
 			// survive.
-			threads[n] = stampSavedArtifactsDir(cfg, entry, threads[n])
+			threads[n] = stampSavedArtifactsDir(ctx, cfg, entry, threads[n])
 			threads[n] = stampPastHumanNote(entry, threads[n])
 			continue
 		}

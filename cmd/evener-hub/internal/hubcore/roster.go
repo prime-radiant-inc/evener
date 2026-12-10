@@ -1282,6 +1282,35 @@ func (r *Roster) SubagentOwner(sessionID string) (LiveEntry, bool) {
 	return CloneLiveEntry(entry), true
 }
 
+// SubagentOwners maps every session a live daemon currently runs as an
+// in-process child to an entry that reports it, from one pass under the read
+// lock. bySess keeps child ids out, so a reader answering for many rows asks
+// this once instead of SubagentOwner per row. The map is a copy, the entries
+// are not: like Snapshot's, they share the roster's published data and are
+// read-only.
+func (r *Roster) SubagentOwners() map[string]LiveEntry {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	var owners map[string]LiveEntry
+	for _, entry := range r.byPID {
+		if entry.Crashed {
+			continue
+		}
+		for _, child := range entry.RunningSubagentIDs {
+			if child == "" {
+				continue
+			}
+			if owners == nil {
+				owners = make(map[string]LiveEntry)
+			}
+			if _, ok := owners[child]; !ok {
+				owners[child] = entry
+			}
+		}
+	}
+	return owners
+}
+
 // subagentOwnerLocked returns the entry that lists sessionID as a running
 // child. The caller holds the read lock, so the result must not escape
 // uncloned.

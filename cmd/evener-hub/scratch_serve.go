@@ -36,7 +36,7 @@ func sessionScratchRoot(ctx context.Context, cfg hubcore.WebConfig, ref string) 
 	// may have rewritten the recorded scratch temp base — and the worst a
 	// stale cached copy can do is name a base that holds no directory, which
 	// answers no root rather than a wrong one.
-	if !rosterOwnsLiveSession(cfg.Roster, session) && cfg.Past != nil {
+	if !hubThreadFactsFor(ctx, cfg).liveSessionOrSubagent(session) && cfg.Past != nil {
 		if entry, found := cfg.Past.FindIndexed(session); found {
 			meta, err := entry.MetaFor()
 			if err != nil {
