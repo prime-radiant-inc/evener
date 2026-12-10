@@ -254,6 +254,43 @@ func TestTruncPreview_SummarizeJSONShape(t *testing.T) {
 	})
 }
 
+func TestTruncPreview_FormatTruncationHintsPrioritizesFailuresAndCompleteKeys(t *testing.T) {
+	t.Parallel()
+	var pairs []string
+	for i := range 12 {
+		pairs = append(pairs, fmt.Sprintf(`%q:"ok"`, fmt.Sprintf("trace_%02d_%s", i, strings.Repeat("k", 2400))))
+	}
+	shape := SummarizeJSONShape("{" + strings.Join(pairs, ",") + "}")
+	if shape == "" {
+		t.Fatal("expected non-empty JSON shape")
+	}
+	notable := []string{"--- FAIL: TestHiddenInJSON (0.01s)"}
+	got := FormatTruncationHints(shape, notable, 8192)
+	if len(got) > 8192 {
+		t.Fatalf("len = %d, want <= 8192", len(got))
+	}
+	if !strings.Contains(got, "TestHiddenInJSON") {
+		t.Fatalf("long JSON shape crowded out failure excerpt:\n%s", got)
+	}
+	// Kept keys must remain complete quoted literals and report omitted key count.
+	if !strings.Contains(got, "trace_00_") || !strings.Contains(got, "+9 more)") {
+		t.Fatalf("shape line did not preserve complete keys and +M more count:\n%s", got)
+	}
+	if strings.Contains(got, "trace_03_") {
+		t.Fatalf("unexpected partial 4th key in bounded shape:\n%s", got)
+	}
+
+	// Even when the first key alone exceeds the remaining shape budget, failure lines survive cleanly.
+	hugeFirst := SummarizeJSONShape(fmt.Sprintf(`{%q:"x","b":"y"}`, strings.Repeat("z", 5000)))
+	gotHuge := FormatTruncationHints(hugeFirst, notable, 2048)
+	if len(gotHuge) > 2048 || !strings.Contains(gotHuge, "TestHiddenInJSON") {
+		t.Fatalf("huge single key broke budget or dropped failure line:\n%s", gotHuge)
+	}
+	if shapeLine, _, _ := strings.Cut(gotHuge, "\n"); strings.Contains(shapeLine, `"`) && !strings.HasSuffix(shapeLine, ")") {
+		t.Fatalf("shape line left unclosed quote/paren: %q", shapeLine)
+	}
+}
+
 func TestTruncPreview_OmittedSliceBoundsSafety(t *testing.T) {
 	t.Parallel()
 	full := "0123456789"

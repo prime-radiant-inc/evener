@@ -252,21 +252,94 @@ func FormatTruncationHints(jsonShape string, notable []string, maxBytes int) str
 	if jsonShape == "" && len(notable) == 0 {
 		return ""
 	}
-	var b strings.Builder
-	if jsonShape != "" {
-		b.WriteString("Shape: " + jsonShape + "\n")
+	notableBlock := formatNotableBlock(notable, maxBytes)
+	if jsonShape == "" {
+		return notableBlock
 	}
-	if len(notable) > 0 {
-		b.WriteString("Notable middle lines:\n")
-		b.WriteString(strings.Join(notable, "\n"))
+	shapeBudget := 0
+	if maxBytes > 0 {
+		shapeBudget = maxBytes - len(notableBlock)
+		if shapeBudget <= len("Shape: ") {
+			return notableBlock
+		}
+	}
+	return fitJSONShapeLine(jsonShape, shapeBudget) + notableBlock
+}
+
+func formatNotableBlock(notable []string, maxBytes int) string {
+	if len(notable) == 0 || maxBytes == 1 {
+		return ""
+	}
+	var b strings.Builder
+	const hdr = "Notable middle lines:\n"
+	if maxBytes <= 0 || len(hdr)+len(notable[0])+1 <= maxBytes {
+		b.WriteString(hdr)
+	}
+	for _, line := range notable {
+		if maxBytes > 0 && b.Len()+len(line)+1 > maxBytes {
+			if b.Len() == 0 || b.Len() == len(hdr) {
+				if cut := runetrim.Cut(line, maxBytes-b.Len()-1); cut != "" {
+					b.WriteString(cut)
+					b.WriteByte('\n')
+				}
+			}
+			break
+		}
+		b.WriteString(line)
 		b.WriteByte('\n')
 	}
-	out := b.String()
-	if maxBytes > 0 && len(out) > maxBytes {
-		if maxBytes == 1 {
-			return ""
-		}
-		return strings.TrimRight(runetrim.Cut(out, maxBytes-1), "\n") + "\n"
+	return b.String()
+}
+
+func fitJSONShapeLine(jsonShape string, maxBytes int) string {
+	full := "Shape: " + jsonShape + "\n"
+	if maxBytes <= 0 || len(full) <= maxBytes {
+		return full
 	}
-	return out
+	prefix, rest, ok := strings.Cut(jsonShape, "keys: ")
+	if !ok || !strings.HasSuffix(rest, ")") {
+		return ""
+	}
+	body := strings.TrimSuffix(rest, ")")
+	var quoted []string
+	omitted := 0
+	for body != "" {
+		if strings.HasPrefix(body, "+") {
+			if n, err := fmt.Sscanf(body, "+%d more", &omitted); n == 1 && err == nil {
+				break
+			}
+		}
+		q, err := strconv.QuotedPrefix(body)
+		if err != nil {
+			break
+		}
+		quoted = append(quoted, q)
+		body = strings.TrimPrefix(body[len(q):], ", ")
+	}
+	total := len(quoted) + omitted
+	hdr := "Shape: " + prefix + "keys: "
+	kept := 0
+	for used := len(hdr); kept < len(quoted); kept++ {
+		sep := min(kept, 1) * 2
+		suffix := ")\n"
+		if kept+1 < total {
+			suffix = fmt.Sprintf(", +%d more)\n", total-(kept+1))
+		}
+		if used+sep+len(quoted[kept])+len(suffix) > maxBytes {
+			break
+		}
+		used += sep + len(quoted[kept])
+	}
+	if kept > 0 {
+		suffix := ")\n"
+		if kept < total {
+			suffix = fmt.Sprintf(", +%d more)\n", total-kept)
+		}
+		return hdr + strings.Join(quoted[:kept], ", ") + suffix
+	}
+	fallback := fmt.Sprintf("Shape: %s%d keys)\n", prefix, total)
+	if len(fallback) <= maxBytes {
+		return fallback
+	}
+	return ""
 }
