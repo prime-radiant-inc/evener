@@ -312,6 +312,10 @@ func TestLoadCacheMissLeavesCursorEventsIntact(t *testing.T) {
 // Load result and then reads both sides again: Load (cache hit or refold) and
 // LoadEvents must still report the fixture's values, not the caller's. The
 // concurrent pass repeats that across interleaved readers.
+//
+// The cache miss also pins the cache's side of the boundary: the cache keeps
+// the fold it just computed, so the cached record aliases the terminal
+// event's payload. A cache-side clone would give it its own ExitCode.
 func TestLoadBorrowedViewIsIndependentAcrossReaders(t *testing.T) {
 	s := newFoldInputStore(t)
 
@@ -327,6 +331,22 @@ func TestLoadBorrowedViewIsIndependentAcrossReaders(t *testing.T) {
 		t.Fatalf("load: %v", err)
 	}
 	requireFoldInputRecord(t, recs, "cache-miss load")
+	var terminal *Event
+	for i := range s.cursor.events {
+		if s.cursor.events[i].Kind == EventJobFinished {
+			terminal = &s.cursor.events[i]
+		}
+	}
+	if terminal == nil {
+		t.Fatal("fixture has no job_finished event")
+	}
+	cached := s.folds.jobs["job_probe"]
+	if cached == nil {
+		t.Fatal("cache-miss load did not cache the folded job")
+	}
+	if cached.ExitCode != terminal.ExitCode {
+		t.Fatal("cached record owns its exit code instead of aliasing the decoded event")
+	}
 	probe := recs["job_probe"]
 	if probe == nil {
 		t.Fatalf("Load dropped the fixture's job")
