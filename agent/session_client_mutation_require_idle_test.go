@@ -83,11 +83,39 @@ func TestAcceptClientMutationStart_RequireIdle(t *testing.T) {
 		assertBusyError(t, err)
 	})
 
+	t.Run("accepts empty-queue post-Stop session and preserves QueueHeld", func(t *testing.T) {
+		t.Parallel()
+		s := newSess(t)
+		// Simulate InterruptClientMutation + finalizeClientMutationInterrupt leaving
+		// QueueHeld=true on an empty queue (e.g. after max_run timeout or empty-queue Stop).
+		if err := s.clientMutations.mutate(func(snap *clientMutationSnapshot) error {
+			snap.QueueHeld = true
+			snap.InputQueue = nil
+			return nil
+		}); err != nil {
+			t.Fatalf("mutate: %v", err)
+		}
+		res, err := s.AcceptClientMutationStart(startParams("mut-empty-queue-held"))
+		if err != nil {
+			t.Fatalf("AcceptClientMutationStart(empty queue with QueueHeld=true) = %v, want nil", err)
+		}
+		if res.Turn.ID == "" {
+			t.Fatal("expected non-empty Turn.ID")
+		}
+		var held bool
+		s.clientMutations.read(func(snap *clientMutationSnapshot) {
+			held = snap.QueueHeld
+		})
+		if !held {
+			t.Fatal("QueueHeld was cleared by accepted RequireIdle start; must preserve Stop hold")
+		}
+	})
+
 	t.Run("rejects pending ask_user without clearing state", func(t *testing.T) {
 		t.Parallel()
 		s := newSess(t)
 		s.mu.Lock()
-		s.askPending = []askQuestion{{Header: "q", Question: "Proceed?"}}
+		s.setAskPendingLocked([]askQuestion{{Header: "q", Question: "Proceed?"}})
 		s.mu.Unlock()
 		_, err := s.AcceptClientMutationStart(startParams("mut-ask"))
 		assertBusyError(t, err)
@@ -97,8 +125,7 @@ func TestAcceptClientMutationStart_RequireIdle(t *testing.T) {
 		t.Parallel()
 		s := newSess(t)
 		s.mu.Lock()
-		s.awaitingAnswer = true
-		s.awaitingAnswerTurnID = "turn-await"
+		s.applyAwaitingAnswerLocked(true, "turn-await")
 		s.mu.Unlock()
 		_, err := s.AcceptClientMutationStart(startParams("mut-await"))
 		assertBusyError(t, err)
@@ -109,6 +136,7 @@ func TestAcceptClientMutationStart_RequireIdle(t *testing.T) {
 		s := newSess(t)
 		s.mu.Lock()
 		s.pendingEscalations = map[string]*escalationWaiter{"esc-1": {}}
+		s.syncIdleBlockedLocked()
 		s.mu.Unlock()
 		_, err := s.AcceptClientMutationStart(startParams("mut-esc"))
 		assertBusyError(t, err)

@@ -197,6 +197,7 @@ func (s *Session) escalateOnSandboxDenial(ctx context.Context, callName string, 
 		s.pendingEscalations = map[string]*escalationWaiter{}
 	}
 	s.pendingEscalations[id] = &escalationWaiter{ch: ch, data: data, seq: seq}
+	s.syncIdleBlockedLocked()
 	s.mu.Unlock()
 
 	// Remove the waiter on every exit path (resolve, interrupt, close). Idempotent
@@ -213,6 +214,7 @@ func (s *Session) escalateOnSandboxDenial(ctx context.Context, callName string, 
 	defer func() {
 		s.mu.Lock()
 		delete(s.pendingEscalations, id)
+		s.syncIdleBlockedLocked()
 		s.mu.Unlock()
 		s.emit(events.SandboxEscalationResolvedData{EscalationID: id})
 	}()
@@ -256,6 +258,7 @@ func (s *Session) ResolveSandboxEscalationAs(id string, approve bool, actor sche
 	w, ok := s.pendingEscalations[id]
 	if ok {
 		delete(s.pendingEscalations, id)
+		s.syncIdleBlockedLocked()
 	}
 	s.mu.Unlock()
 	if !ok {
@@ -318,6 +321,7 @@ func (s *Session) cancelAllEscalations() {
 	s.mu.Lock()
 	pending := s.pendingEscalations
 	s.pendingEscalations = nil
+	s.syncIdleBlockedLocked()
 	s.mu.Unlock()
 	// Closing, not sending a deny: the waiter tells a human's decision from
 	// the session going away by whether the channel delivered one, and only a

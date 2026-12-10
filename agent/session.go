@@ -1057,6 +1057,10 @@ type Session struct {
 	// escalation is invisible to the model and never replayed, so a crash leaves an
 	// interrupted tool call for orphan-repair, not a pending escalation.
 	pendingEscalations map[string]*escalationWaiter
+	// idleBlocked mirrors len(askPending)>0 || awaitingAnswer || awaitingAnswerTurnID!="" || len(pendingEscalations)>0
+	// so RequireIdle admission can inspect live idle blockers atomically inside
+	// executeAtomic without acquiring s.mu.
+	idleBlocked atomic.Bool
 
 	// subscriberCountFn probes whether a human is actually watching this thread
 	// over AppWire (the daemon injects it via SetSubscriberCountFunc). A denial in
@@ -3323,12 +3327,19 @@ func (s *Session) AwaitingAnswerState() (bool, string) {
 	return true, s.awaitingAnswerTurnID
 }
 
+// syncIdleBlockedLocked updates the lock-free mirror of mu-guarded idle
+// blockers; callers hold mu.
+func (s *Session) syncIdleBlockedLocked() {
+	s.idleBlocked.Store(len(s.askPending) > 0 || s.awaitingAnswer || strings.TrimSpace(s.awaitingAnswerTurnID) != "" || len(s.pendingEscalations) > 0)
+}
+
 // applyAwaitingAnswerLocked sets or clears the awaiting-answer pause; the
 // caller holds mu.
 func (s *Session) applyAwaitingAnswerLocked(awaiting bool, turnID string) {
 	if awaiting {
 		s.awaitingAnswer = true
 		s.awaitingAnswerTurnID = turnID
+		s.syncIdleBlockedLocked()
 		return
 	}
 	s.clearAwaitingAnswerLocked()
@@ -3339,6 +3350,7 @@ func (s *Session) applyAwaitingAnswerLocked(awaiting bool, turnID string) {
 func (s *Session) clearAwaitingAnswerLocked() {
 	s.awaitingAnswer = false
 	s.awaitingAnswerTurnID = ""
+	s.syncIdleBlockedLocked()
 }
 
 func (s *Session) beginCommunicateRound() {

@@ -421,7 +421,6 @@ func (s *Session) acceptClientMutation(spec clientMutationSpec, prepare, effect 
 	if spec.preconditions.ExpectedAskRevision != nil || spec.preconditions.ExpectedAskBootGeneration != "" {
 		askQuestion, askState = s.PendingAskSnapshot()
 	}
-	idleBlocked := spec.requireIdle && s.captureIdleBlockers()
 	effectWithFiles := effect
 	if len(canonicalFiles) > 0 {
 		effectWithFiles = func(snapshot *clientMutationSnapshot, record *clientMutationRecord) error {
@@ -460,7 +459,7 @@ func (s *Session) acceptClientMutation(spec clientMutationSpec, prepare, effect 
 			}
 			return nil
 		}
-		if spec.requireIdle && idleBlocked {
+		if spec.requireIdle && s.idleBlocked.Load() {
 			rejectClientMutation(record, appwire.TargetBusy("target session is busy"))
 			return nil
 		}
@@ -701,12 +700,6 @@ func consumedMutationIDsFromResult(raw json.RawMessage) []string {
 	return slices.Clone(envelope.Receipt.ConsumedClientMutationIDs)
 }
 
-func (s *Session) captureIdleBlockers() bool {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return len(s.askPending) > 0 || s.awaitingAnswer || strings.TrimSpace(s.awaitingAnswerTurnID) != "" || len(s.pendingEscalations) > 0
-}
-
 func hasParkedSteeringOrWhiteboard(snapshot *clientMutationSnapshot) bool {
 	for _, pending := range snapshot.PendingExecutions {
 		switch pending.Method {
@@ -747,7 +740,7 @@ func (s *Session) AcceptClientMutationStartAs(params appwire.TurnStartParams, ac
 			return nil
 		}
 		if params.RequireIdle {
-			if snapshot.ActiveTurnID != "" || len(snapshot.InputQueue) > 0 || snapshot.QueueHeld || snapshot.SteeringHeld || hasParkedSteeringOrWhiteboard(snapshot) {
+			if snapshot.ActiveTurnID != "" || len(snapshot.InputQueue) > 0 || hasParkedSteeringOrWhiteboard(snapshot) {
 				rejectClientMutation(record, appwire.TargetBusy("target session is busy"))
 				return nil
 			}
@@ -777,14 +770,16 @@ func (s *Session) AcceptClientMutationStartAs(params appwire.TurnStartParams, ac
 			}).Error()))
 			return nil
 		}
-		// The user is speaking again, so the wait a Stop started is over. Their
-		// new turn runs first and the drain loop takes the parked messages after
-		// it, which is the ordinary queue behaviour they were promised (wms7).
-		snapshot.QueueHeld = false
-		// A user-initiated run releases the parked steer too: the opening turn
-		// will drain the steering queue at its boundary, so the steer the Stop
-		// parked is delivered into it (issue #174).
-		snapshot.SteeringHeld = false
+		if !params.RequireIdle {
+			// The user is speaking again, so the wait a Stop started is over. Their
+			// new turn runs first and the drain loop takes the parked messages after
+			// it, which is the ordinary queue behaviour they were promised (wms7).
+			snapshot.QueueHeld = false
+			// A user-initiated run releases the parked steer too: the opening turn
+			// will drain the steering queue at its boundary, so the steer the Stop
+			// parked is delivered into it (issue #174).
+			snapshot.SteeringHeld = false
+		}
 		reserveClientMutationTurnID(snapshot, record)
 		record.ExecutionState = "accepted"
 		snapshot.BudgetReservations[record.ClientMutationID] = clientMutationBudgetReservation{
@@ -831,7 +826,7 @@ func (s *Session) AcceptClientMutationStartAs(params appwire.TurnStartParams, ac
 	// Only a FRESH application unparks: a replayed accept re-runs no effect
 	// callback, so it releases no QueueHeld, and a Stop that landed after the
 	// original must keep the rail parked.
-	if lookup.Disposition != clientMutationDispositionReplayed {
+	if lookup.Disposition != clientMutationDispositionReplayed && !params.RequireIdle {
 		s.unparkRootDelegateAttention()
 	}
 	if lookup.Disposition == clientMutationDispositionReplayed {
