@@ -21,6 +21,10 @@ const (
 )
 
 func boundOneTurnPreview(raw string, total, dropped int64, transcriptRef string, maxBytes int) string {
+	return boundOneTurnPreviewMode(raw, total, dropped, transcriptRef, maxBytes, false)
+}
+
+func boundOneTurnPreviewMode(raw string, total, dropped int64, transcriptRef string, maxBytes int, grepRows bool) string {
 	if len(raw) <= maxBytes {
 		return raw
 	}
@@ -32,13 +36,17 @@ func boundOneTurnPreview(raw string, total, dropped int64, transcriptRef string,
 		shapeReserve = min(len("Shape: \n")+len(jsonShape), hintBudget)
 	}
 	markerSlack := 320 + shapeReserve
+	extractNotable := tool.ExtractNotableMiddleLines
+	if grepRows {
+		extractNotable = tool.ExtractNotableGrepMiddleLines
+	}
 	for range 4 {
 		avail := max(maxBytes-markerSlack, 512)
 		headBudget := (avail * 3) / 10
 		tailBudget := max(avail-headBudget, 256)
 		head, _, tail, _ := shellInlineDigestSlices(raw, headBudget, tailBudget, 1000, 1500)
 		omitted := tool.OmittedSlice(raw, schema.TruncHeadTail, len(head), len(tail))
-		notable := tool.ExtractNotableMiddleLines(omitted, 8, 2048, string(head), string(tail))
+		notable := extractNotable(omitted, 8, 2048, string(head), string(tail))
 		hints := tool.FormatTruncationHints(jsonShape, notable, hintBudget)
 		digest := assembleOutputDigestWithRef(head, tail, effTotal, dropped, transcriptRef)
 		assembled := digest
@@ -91,12 +99,16 @@ func enrichFoldDigest(digest, full string, maxChars int) string {
 }
 
 func formatOneTurnPreview(raw string, total, dropped int64, transcriptRef, footer string) string {
+	return formatOneTurnPreviewMode(raw, total, dropped, transcriptRef, footer, false)
+}
+
+func formatOneTurnPreviewMode(raw string, total, dropped int64, transcriptRef, footer string, grepRows bool) string {
 	footerBytes := 0
 	if footer != "" {
 		footerBytes = len(footer) + 1
 	}
 	budget := max(oneTurnPreviewItemMaxBytes-footerBytes, 512)
-	body := strings.TrimRight(boundOneTurnPreview(raw, total, dropped, transcriptRef, budget), "\n")
+	body := strings.TrimRight(boundOneTurnPreviewMode(raw, total, dropped, transcriptRef, budget, grepRows), "\n")
 	if footer != "" {
 		out := body + "\n" + footer
 		if len(out) <= oneTurnPreviewItemMaxBytes {
@@ -156,7 +168,7 @@ func (s *Session) stageToolOutputFold(call llm.ToolCallData, res *tool.ExecResul
 				footer := artifactTranscriptFooter(navRef) + interventionSuffix
 				digest := shellInlineDigestWithinWithRef(raw, int64(len(raw)), 0, 0, shellToolResultDefaultMaxChars, navRef)
 				res.EphemeralPostFold = enrichFoldDigest(digest, raw, shellToolResultDefaultMaxChars) + "\n" + footer
-				res.UncachedTurnOutput = formatOneTurnPreview(raw, int64(len(raw)), 0, navRef, footer)
+				res.UncachedTurnOutput = formatOneTurnPreviewMode(raw, int64(len(raw)), 0, navRef, footer, true)
 			}
 		}
 	}

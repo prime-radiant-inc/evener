@@ -2212,4 +2212,62 @@ func TestToolOutputFold_GrepDigestRescuesMiddleFailureAndPreservesTranscript(t *
 	if !strings.Contains(string(savedBytes), "MATCH_FOLD 0081") || !strings.Contains(string(savedBytes), "TestGrepMiddleCrash") {
 		t.Fatal("saved transcript did not preserve full grep output")
 	}
+
+	t.Run("one_turn_preview_over_32kib_ignores_error_filename", func(t *testing.T) {
+		t.Parallel()
+		gdir := t.TempDir()
+		var errLines []string
+		for i := range 220 {
+			errLines = append(errLines, fmt.Sprintf("MATCH_BIG %04d %s", i, strings.Repeat("e", 80)))
+		}
+		if err := os.WriteFile(filepath.Join(gdir, "error.log"), []byte(strings.Join(errLines, "\n")+"\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		var appLines []string
+		for i := range 220 {
+			line := fmt.Sprintf("MATCH_BIG %04d %s", i+220, strings.Repeat("a", 80))
+			if i == 0 {
+				line = "MATCH_BIG --- FAIL: TestOneTurnGrepMiddleCrash (0.02s)"
+			}
+			appLines = append(appLines, line)
+		}
+		if err := os.WriteFile(filepath.Join(gdir, "z_app.log"), []byte(strings.Join(appLines, "\n")+"\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+
+		gc := llm.NewClient()
+		ga := newFakeAdapter("anthropic",
+			func(llm.Request) llm.Response {
+				return agenttest.ToolCallResponse(llm.ToolCallData{
+					ID:        "gr_big_one_turn",
+					Name:      "grep",
+					Arguments: json.RawMessage(`{"pattern":"MATCH_BIG","max_results":500,"intent":"Searching >32 KiB logs"}`),
+					Type:      "function",
+				})
+			},
+			func(llm.Request) llm.Response {
+				return agenttest.ToolCallResponse(communicateCall("done", "ok"))
+			},
+		)
+		gc.Register(ga)
+		gsess := newSession(t, withClient(gc), withProfile(newAnthropicProfile("claude-test")), withDir(gdir), withConfig(SessionConfig{
+			StateDir:        t.TempDir(),
+			MemoryStateRoot: t.TempDir(),
+			MemoryProjectID: "fold-grep-big-one-turn",
+			AgentsDocPath:   filepath.Join(t.TempDir(), "no-AGENTS.md"),
+		}))
+		defer gsess.Close()
+
+		if _, err := gsess.ProcessInput(tripwireCtx(t), "grep MATCH_BIG", nil); err != nil {
+			t.Fatalf("ProcessInput: %v", err)
+		}
+		gReqs := ga.Requests()
+		if len(gReqs) < 2 {
+			t.Fatalf("requests = %d, want >= 2", len(gReqs))
+		}
+		preview := toolResultTextForCall(gReqs[1], "gr_big_one_turn")
+		if !strings.Contains(preview, "TestOneTurnGrepMiddleCrash") {
+			t.Fatalf("one-turn >32 KiB grep preview dropped middle failure behind error.log rows:\n%s", preview)
+		}
+	})
 }
