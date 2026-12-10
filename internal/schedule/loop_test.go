@@ -15,19 +15,17 @@ import (
 var baseNow = time.Date(2026, 1, 2, 10, 0, 0, 0, time.UTC)
 
 type fakeAdapter struct {
-	mu              sync.Mutex
-	now             time.Time
-	targets         map[string]Target
-	readErr         error
-	createFn        func(LaunchInput) (LaunchResult, error)
-	startFn         func(TurnInput) (TurnResult, error)
-	pollFn          func(ref, sessionID, turnID string) (RunStatus, error)
-	lookupTurnFn    func(ref, mutationID string) (TurnResult, bool, error)
-	lookupCreatedFn func(mutationID string) (Created, bool, error)
-	creates         []LaunchInput
-	starts          []TurnInput
-	interrupts      []string
-	polls           int
+	mu         sync.Mutex
+	now        time.Time
+	targets    map[string]Target
+	readErr    error
+	createFn   func(LaunchInput) (LaunchResult, error)
+	startFn    func(TurnInput) (TurnResult, error)
+	pollFn     func(ref, sessionID, turnID string) (RunStatus, error)
+	creates    []LaunchInput
+	starts     []TurnInput
+	interrupts []string
+	polls      int
 }
 
 func (a *fakeAdapter) Now() time.Time {
@@ -89,26 +87,6 @@ func (a *fakeAdapter) Interrupt(_ context.Context, ref, instanceID, mutationID s
 	return nil
 }
 
-func (a *fakeAdapter) LookupTurn(_ context.Context, ref, mutationID string) (TurnResult, bool, error) {
-	a.mu.Lock()
-	fn := a.lookupTurnFn
-	a.mu.Unlock()
-	if fn != nil {
-		return fn(ref, mutationID)
-	}
-	return TurnResult{}, false, nil
-}
-
-func (a *fakeAdapter) LookupCreated(_ context.Context, mutationID string) (Created, bool, error) {
-	a.mu.Lock()
-	fn := a.lookupCreatedFn
-	a.mu.Unlock()
-	if fn != nil {
-		return fn(mutationID)
-	}
-	return Created{}, false, nil
-}
-
 func (a *fakeAdapter) setNow(now time.Time) {
 	a.mu.Lock()
 	a.now = now
@@ -126,16 +104,9 @@ func testDef(id string) Definition {
 
 func runningRun(slot, startedAt time.Time) *Run {
 	return &Run{
-		RunID: "run_running", Slot: slot, Status: StatusRunning, Attempt: 1,
+		RunID: "run_running", Slot: slot, Status: StatusRunning,
 		Ref: "local:s1", SessionID: "s1", InstanceID: "i1", TurnID: "t1",
-		StartedAt: startedAt, MaxRun: 45 * time.Minute, Grace: time.Hour,
-	}
-}
-
-func pendingRun(slot time.Time) *Run {
-	return &Run{
-		RunID: "run_pending", Slot: slot, Status: StatusPending, Attempt: 1,
-		Ref: "local:s1", SessionID: "s1", MaxRun: 45 * time.Minute, Grace: time.Hour,
+		StartedAt: startedAt,
 	}
 }
 
@@ -210,6 +181,39 @@ func TestTickFirstFireCreatesSessionAndRuns(t *testing.T) {
 	}
 }
 
+func TestTickBusyTargetSkipsSlot(t *testing.T) {
+	h := newHarness(t, testDef("job"), &JobState{LastSlot: baseNow.Add(-time.Hour), TargetSession: "local:s1"})
+	h.ad.targets["local:s1"] = Target{Exists: true, Busy: true}
+	mustTick(t, h)
+	js := h.state(t)
+	if js.ActiveRun != nil {
+		t.Fatalf("active run = %+v, want nil", js.ActiveRun)
+	}
+	if len(js.Runs) != 1 || js.Runs[0].Status != StatusSkipped || js.Runs[0].Reason != ReasonTargetBusy {
+		t.Fatalf("runs = %+v, want one target_busy skip", js.Runs)
+	}
+	if !js.LastSlot.Equal(baseNow) {
+		t.Fatalf("last slot = %v, want slot advanced", js.LastSlot)
+	}
+	if len(h.ad.starts)+len(h.ad.creates) != 0 {
+		t.Fatalf("busy target must not be started")
+	}
+}
+
+func TestTickTargetBusyRefusalSkipsSlot(t *testing.T) {
+	h := newHarness(t, testDef("job"), &JobState{LastSlot: baseNow.Add(-time.Hour), TargetSession: "local:s1"})
+	h.ad.targets["local:s1"] = Target{Exists: true, InstanceID: "i1"}
+	h.ad.startFn = func(TurnInput) (TurnResult, error) { return TurnResult{}, ErrTargetBusy }
+	mustTick(t, h)
+	js := h.state(t)
+	if js.ActiveRun != nil || len(js.Runs) != 1 || js.Runs[0].Status != StatusSkipped || js.Runs[0].Reason != ReasonTargetBusy {
+		t.Fatalf("runs = %+v, want one target_busy skip", js.Runs)
+	}
+	if !js.LastSlot.Equal(baseNow) {
+		t.Fatalf("last slot = %v, want slot advanced", js.LastSlot)
+	}
+}
+
 func TestTickOverlapSkipsNewSlot(t *testing.T) {
 	def := testDef("job")
 	def.MaxRun = 10 * time.Hour
@@ -247,58 +251,6 @@ func TestTickMissesPastGrace(t *testing.T) {
 	}
 	if !js.LastSlot.Equal(baseNow.Add(-time.Hour)) {
 		t.Fatalf("last slot = %v, want last due slot", js.LastSlot)
-	}
-}
-
-func TestTickStartsPendingWhenTargetIdle(t *testing.T) {
-	slot := baseNow.Add(-10 * time.Minute)
-	h := newHarness(t, testDef("job"), &JobState{ActiveRun: pendingRun(slot), TargetSession: "local:s1"})
-	h.ad.targets["local:s1"] = Target{Exists: true, InstanceID: "i1"}
-	mustTick(t, h)
-	if len(h.ad.starts) != 1 {
-		t.Fatalf("start calls = %d, want 1", len(h.ad.starts))
-	}
-	js := h.state(t)
-	if js.ActiveRun == nil || js.ActiveRun.Status != StatusRunning {
-		t.Fatalf("active run = %+v", js.ActiveRun)
-	}
-	if js.ActiveRun.Attempt != 1 {
-		t.Fatalf("attempt = %d, want unchanged", js.ActiveRun.Attempt)
-	}
-}
-
-func TestTickBusyTargetStaysPending(t *testing.T) {
-	h := newHarness(t, testDef("job"), &JobState{ActiveRun: pendingRun(baseNow.Add(-10 * time.Minute)), TargetSession: "local:s1"})
-	h.ad.targets["local:s1"] = Target{Exists: true, Busy: true}
-	mustTick(t, h)
-	js := h.state(t)
-	if js.ActiveRun == nil || js.ActiveRun.Status != StatusPending {
-		t.Fatalf("active run = %+v, want pending", js.ActiveRun)
-	}
-	if len(h.ad.starts) != 0 {
-		t.Fatalf("starts = %d, want none", len(h.ad.starts))
-	}
-}
-
-func TestTickMutationRejectedBumpsAttempt(t *testing.T) {
-	h := newHarness(t, testDef("job"), &JobState{ActiveRun: pendingRun(baseNow.Add(-10 * time.Minute)), TargetSession: "local:s1"})
-	h.ad.targets["local:s1"] = Target{Exists: true, InstanceID: "i1"}
-	h.ad.startFn = func(TurnInput) (TurnResult, error) { return TurnResult{}, ErrMutationRejected }
-	mustTick(t, h)
-	js := h.state(t)
-	if js.ActiveRun == nil || js.ActiveRun.Attempt != 2 || js.ActiveRun.Status != StatusPending {
-		t.Fatalf("active run = %+v, want pending attempt 2", js.ActiveRun)
-	}
-}
-
-func TestTickTargetBusyRefusalStaysPending(t *testing.T) {
-	h := newHarness(t, testDef("job"), &JobState{ActiveRun: pendingRun(baseNow.Add(-10 * time.Minute)), TargetSession: "local:s1"})
-	h.ad.targets["local:s1"] = Target{Exists: true, InstanceID: "i1"}
-	h.ad.startFn = func(TurnInput) (TurnResult, error) { return TurnResult{}, ErrTargetBusy }
-	mustTick(t, h)
-	js := h.state(t)
-	if js.ActiveRun == nil || js.ActiveRun.Attempt != 1 {
-		t.Fatalf("active run = %+v, want pending attempt 1", js.ActiveRun)
 	}
 }
 
@@ -356,9 +308,7 @@ func TestTickPollTargetMissingInterrupts(t *testing.T) {
 }
 
 func TestTickStickyTargetGoneCreatesSession(t *testing.T) {
-	h := newHarness(t, testDef("job"), &JobState{
-		ActiveRun: pendingRun(baseNow.Add(-10 * time.Minute)), TargetSession: "local:gone",
-	})
+	h := newHarness(t, testDef("job"), &JobState{LastSlot: baseNow.Add(-time.Hour), TargetSession: "local:gone"})
 	mustTick(t, h)
 	if len(h.ad.creates) != 1 {
 		t.Fatalf("create calls = %d, want 1", len(h.ad.creates))
@@ -372,10 +322,7 @@ func TestTickStickyTargetGoneCreatesSession(t *testing.T) {
 func TestTickExplicitTargetMissingInterrupts(t *testing.T) {
 	def := testDef("job")
 	def.Session = "local:gone"
-	run := pendingRun(baseNow.Add(-10 * time.Minute))
-	run.Ref = ""
-	run.SessionID = ""
-	h := newHarness(t, def, &JobState{ActiveRun: run})
+	h := newHarness(t, def, &JobState{LastSlot: baseNow.Add(-time.Hour)})
 	mustTick(t, h)
 	js := h.state(t)
 	if js.ActiveRun != nil || js.Runs[0].Status != StatusInterrupted || js.Runs[0].Reason != ReasonTargetMissing {
@@ -384,74 +331,12 @@ func TestTickExplicitTargetMissingInterrupts(t *testing.T) {
 }
 
 func TestTickResumeRequiredFails(t *testing.T) {
-	h := newHarness(t, testDef("job"), &JobState{ActiveRun: pendingRun(baseNow.Add(-10 * time.Minute)), TargetSession: "local:s1"})
+	h := newHarness(t, testDef("job"), &JobState{LastSlot: baseNow.Add(-time.Hour), TargetSession: "local:s1"})
 	h.ad.targets["local:s1"] = Target{Exists: true, ResumeRequired: true}
 	mustTick(t, h)
 	js := h.state(t)
 	if js.Runs[0].Status != StatusFailed {
 		t.Fatalf("runs = %+v, want failed", js.Runs)
-	}
-}
-
-func TestTickAdoptsLandedTurn(t *testing.T) {
-	h := newHarness(t, testDef("job"), &JobState{ActiveRun: pendingRun(baseNow.Add(-10 * time.Minute)), TargetSession: "local:s1"})
-	h.ad.lookupTurnFn = func(ref, _ string) (TurnResult, bool, error) {
-		return TurnResult{SessionID: "s1", InstanceID: "i1", TurnID: "t9"}, true, nil
-	}
-	mustTick(t, h)
-	js := h.state(t)
-	if js.ActiveRun == nil || js.ActiveRun.Status != StatusRunning || js.ActiveRun.TurnID != "t9" {
-		t.Fatalf("active run = %+v", js.ActiveRun)
-	}
-	if len(h.ad.starts) != 0 {
-		t.Fatalf("starts = %d, want none", len(h.ad.starts))
-	}
-}
-
-func TestTickAdoptsLandedCreation(t *testing.T) {
-	def := testDef("job")
-	def.Session = SessionFresh
-	run := pendingRun(baseNow.Add(-10 * time.Minute))
-	run.Ref, run.SessionID = "", ""
-	h := newHarness(t, def, &JobState{ActiveRun: run})
-	h.ad.lookupCreatedFn = func(string) (Created, bool, error) {
-		return Created{Ref: "local:s2", SessionID: "s2", InstanceID: "i2", TurnID: "t2"}, true, nil
-	}
-	mustTick(t, h)
-	js := h.state(t)
-	if js.ActiveRun == nil || js.ActiveRun.Status != StatusRunning || js.ActiveRun.Ref != "local:s2" {
-		t.Fatalf("active run = %+v", js.ActiveRun)
-	}
-}
-
-func TestReconcileSettlesLiveRuns(t *testing.T) {
-	h := newHarness(t, testDef("job"), nil)
-	for _, id := range []string{"manual", "lost"} {
-		if err := writeDefinitionFile(filepath.Join(h.dir, id+".toml"), testDef(id)); err != nil {
-			t.Fatal(err)
-		}
-	}
-	st := emptyState()
-	st.Jobs["job"] = &JobState{
-		ActiveRun: runningRun(baseNow.Add(-time.Hour), baseNow.Add(-5*time.Minute)),
-	}
-	st.Jobs["manual"] = &JobState{ActiveRun: &Run{RunID: "r2", Status: StatusPending, Manual: true, Slot: baseNow}}
-	st.Jobs["lost"] = &JobState{ActiveRun: &Run{RunID: "r3", Status: StatusPending, Slot: baseNow}}
-	if err := h.store.Save(st); err != nil {
-		t.Fatal(err)
-	}
-	if err := h.loop.Reconcile(h.ctx); err != nil {
-		t.Fatal(err)
-	}
-	got, _ := h.store.Load()
-	if run := got.Jobs["job"].ActiveRun; run != nil {
-		t.Fatalf("completed run still active: %+v", run)
-	}
-	if run := got.Jobs["manual"].ActiveRun; run != nil {
-		t.Fatalf("manual pending run = %+v, want cleared", run)
-	}
-	if runs := got.Jobs["lost"].Runs; len(runs) != 1 || runs[0].Status != StatusInterrupted {
-		t.Fatalf("lost runs = %+v", runs)
 	}
 }
 
@@ -535,7 +420,7 @@ func TestTickSkipsBrokenDefinition(t *testing.T) {
 }
 
 func TestTickCancelsRunWhenFileRemoved(t *testing.T) {
-	h := newHarness(t, testDef("job"), &JobState{ActiveRun: pendingRun(baseNow.Add(-time.Minute))})
+	h := newHarness(t, testDef("job"), &JobState{ActiveRun: runningRun(baseNow.Add(-time.Hour), baseNow.Add(-time.Minute))})
 	if err := os.Remove(filepath.Join(h.dir, "job.toml")); err != nil {
 		t.Fatal(err)
 	}
@@ -549,17 +434,36 @@ func TestTickCancelsRunWhenFileRemoved(t *testing.T) {
 func TestOnChangeFiresForStateTransitions(t *testing.T) {
 	h := newHarness(t, testDef("job"), &JobState{LastSlot: baseNow.Add(-time.Hour)})
 	var mu sync.Mutex
-	var reasons []string
-	h.loop.SetOnChange(func(_ string, reason string) {
+	count := 0
+	h.loop.SetOnChange(func() {
 		mu.Lock()
-		reasons = append(reasons, reason)
+		count++
 		mu.Unlock()
 	})
 	mustTick(t, h)
 	mu.Lock()
 	defer mu.Unlock()
-	if len(reasons) == 0 {
+	if count == 0 {
 		t.Fatal("onChange never fired")
+	}
+}
+
+func TestStartTicksImmediately(t *testing.T) {
+	h := newHarness(t, testDef("job"), &JobState{LastSlot: baseNow.Add(-time.Hour)})
+	dispatched := make(chan struct{}, 1)
+	h.ad.createFn = func(LaunchInput) (LaunchResult, error) {
+		select {
+		case dispatched <- struct{}{}:
+		default:
+		}
+		return LaunchResult{Ref: "local:s1", SessionID: "s1", InstanceID: "i1", TurnID: "t1"}, nil
+	}
+	h.loop.Start(h.ctx)
+	defer h.loop.Stop()
+	select {
+	case <-dispatched:
+	case <-time.After(2 * time.Second):
+		t.Fatal("loop did not tick on start")
 	}
 }
 

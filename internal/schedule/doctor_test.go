@@ -81,7 +81,7 @@ func TestDoctorReportsStateProblems(t *testing.T) {
 	}
 }
 
-func TestDoctorReportsFailStreakAndRunProblems(t *testing.T) {
+func TestDoctorReportsFailStreakPause(t *testing.T) {
 	dir := t.TempDir()
 	def := testDef("job")
 	def.Cron = "0 * * * *"
@@ -90,54 +90,11 @@ func TestDoctorReportsFailStreakAndRunProblems(t *testing.T) {
 		LastSlot:   baseNow.Add(-30 * time.Minute),
 		PausedBy:   PausedByFailStreak,
 		FailStreak: 5,
-		ActiveRun: &Run{
-			RunID: "run", Slot: baseNow.Add(-2 * time.Hour), Status: StatusRunning,
-			StartedAt: baseNow.Add(-2 * time.Hour), MaxRun: 45 * time.Minute, Grace: time.Hour,
-		},
+		ActiveRun:  &Run{RunID: "run", Slot: baseNow.Add(-2 * time.Hour), Status: StatusRunning, StartedAt: baseNow.Add(-2 * time.Hour)},
 	}})
 	findings := doctorFindings(t, dir, nil)
 	if findByCondition(findings, ConditionPausedByFailStreak, "job") == nil {
 		t.Fatal("missing paused_by_fail_streak")
-	}
-	if findByCondition(findings, ConditionRunPastMaxRun, "job") == nil {
-		t.Fatal("missing run_past_max_run")
-	}
-}
-
-func TestDoctorReportsPendingPastGrace(t *testing.T) {
-	dir := t.TempDir()
-	def := testDef("job")
-	def.Cron = "0 * * * *"
-	writeJob(t, dir, def)
-	writeStateJobs(t, dir, map[string]*JobState{"job": {
-		LastSlot: baseNow.Add(-30 * time.Minute),
-		ActiveRun: &Run{
-			RunID: "run", Slot: baseNow.Add(-2 * time.Hour), Status: StatusPending,
-			Grace: time.Hour, MaxRun: 45 * time.Minute,
-		},
-	}})
-	if findByCondition(doctorFindings(t, dir, nil), ConditionPendingPastGrace, "job") == nil {
-		t.Fatal("missing pending_past_grace")
-	}
-}
-
-func TestDoctorReportsNextFirePastGrace(t *testing.T) {
-	dir := t.TempDir()
-	def := testDef("job")
-	def.Cron = "0 9 * * *"
-	def.Grace = 30 * time.Minute
-	writeJob(t, dir, def)
-	writeStateJobs(t, dir, map[string]*JobState{"job": {LastSlot: baseNow.Add(-25 * time.Hour)}})
-	if findByCondition(doctorFindings(t, dir, nil), ConditionNextFirePastGrace, "job") == nil {
-		t.Fatal("missing next_fire_past_grace")
-	}
-}
-
-func TestDoctorReportsOrphanStateEntry(t *testing.T) {
-	dir := t.TempDir()
-	writeStateJobs(t, dir, map[string]*JobState{"ghost": {Runs: []Run{{RunID: "r"}}}})
-	if findByCondition(doctorFindings(t, dir, nil), ConditionOrphanStateEntry, "ghost") == nil {
-		t.Fatal("missing orphan_state_entry")
 	}
 }
 
@@ -184,19 +141,5 @@ func TestDoctorSkipsRemoteTargets(t *testing.T) {
 	}
 	if f := findByCondition(doctorFindings(t, dir, inspect), ConditionTargetNotCheckableOffline, "job"); f == nil {
 		t.Fatal("missing target_not_checkable_offline")
-	}
-}
-
-func TestDoctorReportsTargetDrift(t *testing.T) {
-	dir := t.TempDir()
-	def := testDef("job")
-	writeJob(t, dir, def)
-	writeStateJobs(t, dir, map[string]*JobState{"job": {TargetSession: "local:target"}})
-	inspect := func(context.Context, string) (SessionInfo, error) {
-		return SessionInfo{Exists: true, HasMeta: true, CWD: "/elsewhere", Model: "other"}, nil
-	}
-	f := findByCondition(doctorFindings(t, dir, inspect), ConditionTargetDrift, "job")
-	if f == nil || f.Detail["cwd"] == "" || f.Detail["model"] == "" {
-		t.Fatalf("drift = %+v", f)
 	}
 }

@@ -10,7 +10,6 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"strings"
 	"sync"
 	"time"
 
@@ -41,155 +40,28 @@ type State struct { // top-level versioned schedule runtime state
 
 // JobState is the persisted runtime state for one scheduled job.
 type JobState struct {
-	LastSlot      time.Time
-	FailStreak    int
-	PausedBy      string
-	TargetSession string
-	ActiveRun     *Run
-	Runs          []Run
+	LastSlot      time.Time `json:"last_slot,omitzero"`
+	FailStreak    int       `json:"fail_streak,omitempty"`
+	PausedBy      string    `json:"paused_by,omitempty"`
+	TargetSession string    `json:"target_session,omitempty"`
+	ActiveRun     *Run      `json:"active_run,omitempty"`
+	Runs          []Run     `json:"runs,omitempty"`
 }
 
 // Run records one scheduled or manual execution attempt.
 type Run struct {
-	RunID          string
-	Slot           time.Time
-	Manual         bool
-	CollapsedCount int
-	Status         string
-	Reason         string
-	SessionID      string
-	InstanceID     string
-	Ref            string
-	TurnID         string
-	Attempt        int
-	MaxRun         time.Duration
-	Grace          time.Duration
-	StartedAt      time.Time
-	EndedAt        time.Time
-	Error          string
-}
-type jobStateJSON struct {
-	LastSlot      string `json:"last_slot"`
-	FailStreak    int    `json:"fail_streak"`
-	PausedBy      string `json:"paused_by"`
-	TargetSession string `json:"target_session"`
-	ActiveRun     *Run   `json:"active_run"`
-	Runs          []Run  `json:"runs"`
-}
-type runJSON struct {
-	RunID          string `json:"run_id"`
-	Slot           string `json:"slot"`
-	Manual         bool   `json:"manual"`
-	CollapsedCount int    `json:"collapsed_count"`
-	Status         string `json:"status"`
-	Reason         string `json:"reason"`
-	SessionID      string `json:"session_id"`
-	InstanceID     string `json:"instance_id"`
-	Ref            string `json:"ref,omitempty"`
-	TurnID         string `json:"turn_id"`
-	Attempt        int    `json:"attempt"`
-	MaxRun         string `json:"max_run,omitempty"`
-	Grace          string `json:"grace,omitempty"`
-	StartedAt      string `json:"started_at"`
-	EndedAt        string `json:"ended_at"`
-	Error          string `json:"error"`
-}
-
-// MarshalJSON emits RFC3339 UTC timestamps and always emits runs as an array.
-func (j JobState) MarshalJSON() ([]byte, error) {
-	runs := j.Runs
-	if runs == nil {
-		runs = []Run{}
-	}
-	return json.Marshal(jobStateJSON{FormatUTCTime(j.LastSlot), j.FailStreak, j.PausedBy, j.TargetSession, j.ActiveRun, runs})
-}
-
-func (j *JobState) UnmarshalJSON(data []byte) error { // normalizes timestamps to UTC
-	trimmed := bytes.TrimSpace(data)
-	if len(trimmed) == 0 || trimmed[0] != '{' {
-		return errors.New("job state must be a JSON object")
-	}
-	var raw jobStateJSON
-	if err := json.Unmarshal(trimmed, &raw); err != nil {
-		return err
-	}
-	lastSlot, err := parseUTCTime(raw.LastSlot)
-	if err != nil {
-		return fmt.Errorf("last_slot: %w", err)
-	}
-	runs := raw.Runs
-	if runs == nil {
-		runs = []Run{}
-	}
-	if raw.ActiveRun != nil && raw.ActiveRun.Status == "claimed" {
-		raw.ActiveRun.Status = StatusPending
-	}
-	*j = JobState{lastSlot, raw.FailStreak, raw.PausedBy, raw.TargetSession, raw.ActiveRun, runs}
-	return nil
-}
-
-// MarshalJSON emits RFC3339 UTC timestamps and duration strings.
-func (r Run) MarshalJSON() ([]byte, error) {
-	var maxRun, grace string
-	if r.MaxRun > 0 {
-		maxRun = FormatDuration(r.MaxRun)
-	}
-	if r.Grace > 0 {
-		grace = FormatDuration(r.Grace)
-	}
-	return json.Marshal(runJSON{
-		r.RunID, FormatUTCTime(r.Slot), r.Manual, r.CollapsedCount, r.Status,
-		r.Reason, r.SessionID, r.InstanceID, r.Ref, r.TurnID, r.Attempt,
-		maxRun, grace, FormatUTCTime(r.StartedAt), FormatUTCTime(r.EndedAt), r.Error,
-	})
-}
-
-// UnmarshalJSON decodes a Run object, normalizing timestamps to UTC.
-func (r *Run) UnmarshalJSON(data []byte) error {
-	trimmed := bytes.TrimSpace(data)
-	if len(trimmed) == 0 || trimmed[0] != '{' {
-		return errors.New("run must be a JSON object")
-	}
-	var raw runJSON
-	if err := json.Unmarshal(trimmed, &raw); err != nil {
-		return err
-	}
-	slot, err := parseUTCTime(raw.Slot)
-	if err != nil {
-		return fmt.Errorf("slot: %w", err)
-	}
-	startedAt, err := parseUTCTime(raw.StartedAt)
-	if err != nil {
-		return fmt.Errorf("started_at: %w", err)
-	}
-	endedAt, err := parseUTCTime(raw.EndedAt)
-	if err != nil {
-		return fmt.Errorf("ended_at: %w", err)
-	}
-	maxRun, err := parseOptionalStateDuration(raw.MaxRun, "max_run")
-	if err != nil {
-		return err
-	}
-	grace, err := parseOptionalStateDuration(raw.Grace, "grace")
-	if err != nil {
-		return err
-	}
-	*r = Run{
-		raw.RunID, slot, raw.Manual, raw.CollapsedCount, raw.Status, raw.Reason,
-		raw.SessionID, raw.InstanceID, raw.Ref, raw.TurnID, raw.Attempt,
-		maxRun, grace, startedAt, endedAt, raw.Error,
-	}
-	return nil
-}
-func parseOptionalStateDuration(raw, field string) (time.Duration, error) {
-	if strings.TrimSpace(raw) == "" {
-		return 0, nil
-	}
-	d, err := time.ParseDuration(strings.TrimSpace(raw))
-	if err != nil {
-		return 0, fmt.Errorf("%s: %w", field, err)
-	}
-	return d, nil
+	RunID      string    `json:"run_id"`
+	Slot       time.Time `json:"slot,omitzero"`
+	Manual     bool      `json:"manual,omitempty"`
+	Status     string    `json:"status"`
+	Reason     string    `json:"reason,omitempty"`
+	SessionID  string    `json:"session_id,omitempty"`
+	InstanceID string    `json:"instance_id,omitempty"`
+	Ref        string    `json:"ref,omitempty"`
+	TurnID     string    `json:"turn_id,omitempty"`
+	StartedAt  time.Time `json:"started_at,omitzero"`
+	EndedAt    time.Time `json:"ended_at,omitzero"`
+	Error      string    `json:"error,omitempty"`
 }
 
 type stateEnvelope struct {
@@ -232,20 +104,21 @@ func LoadState(path string) (State, error) {
 	}
 	return State{Version: StateVersion, Jobs: env.Jobs}, nil
 }
+
 func emptyState() State {
 	return State{Version: StateVersion, Jobs: make(map[string]*JobState)}
 }
 
-// Store persists state atomically and refuses to overwrite a corrupt file.
+// Store persists state atomically and refuses to overwrite a corrupt file after
+// Load has latched a read-only reason.
 type Store struct {
 	mu             sync.Mutex
 	path           string
 	readOnlyReason error
-	keepRuns       map[string]int
 }
 
 func NewStore(path string) *Store { // creates a Store bound to path
-	return &Store{path: path, keepRuns: make(map[string]int)}
+	return &Store{path: path}
 }
 
 func (s *Store) Load() (State, error) { // latches any read-only reason
@@ -256,48 +129,22 @@ func (s *Store) Load() (State, error) { // latches any read-only reason
 	return state, reason
 }
 
-func (s *Store) SetKeepRuns(jobID string, keep int) { // below 1 restores the default cap
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if keep < 1 {
-		delete(s.keepRuns, jobID)
-		return
-	}
-	s.keepRuns[jobID] = keep
-}
-
-// Save writes state atomically, trimming terminal runs to each job's bound.
+// Save writes state atomically. Callers Load first, so a corrupt file is
+// already latched read-only and cannot be overwritten.
 func (s *Store) Save(state State) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.readOnlyReason != nil {
 		return s.readOnlyReason
 	}
-	if _, reason := LoadState(s.path); reason != nil {
-		s.readOnlyReason = reason
-		return reason
-	}
 	if state.Version != 0 && state.Version != StateVersion {
 		return fmt.Errorf("%w: %w: got %d, want %d", ErrReadOnly, ErrUnsupportedVersion, state.Version, StateVersion)
 	}
-	wire := State{Version: StateVersion, Jobs: make(map[string]*JobState, len(state.Jobs))}
-	for id, job := range state.Jobs {
-		if job == nil {
-			continue
-		}
-		cp := *job
-		cp.Runs = append([]Run(nil), job.Runs...)
-		if keep, ok := s.keepRuns[id]; ok && len(cp.Runs) > keep {
-			cp.Runs = cp.Runs[:keep]
-		}
-		job.Runs = cp.Runs
-		if job.ActiveRun != nil {
-			active := *job.ActiveRun
-			cp.ActiveRun = &active
-		}
-		wire.Jobs[id] = &cp
+	state.Version = StateVersion
+	if state.Jobs == nil {
+		state.Jobs = make(map[string]*JobState)
 	}
-	encoded, err := json.MarshalIndent(wire, "", "  ")
+	encoded, err := json.MarshalIndent(state, "", "  ")
 	if err != nil {
 		return fmt.Errorf("marshal schedule state: %w", err)
 	}
@@ -317,19 +164,15 @@ func FormatUTCTime(t time.Time) string { // RFC3339 UTC, "" for the zero time
 	}
 	return t.UTC().Format(time.RFC3339)
 }
-func parseUTCTime(s string) (time.Time, error) {
-	if s == "" {
-		return time.Time{}, nil
+
+func maxTime(a, b time.Time) time.Time {
+	if b.After(a) {
+		return b.UTC()
 	}
-	t, err := time.Parse(time.RFC3339, s)
-	if err != nil {
-		return time.Time{}, err
-	}
-	return t.UTC(), nil
+	return a.UTC()
 }
 
 func NewRunID() string { return newBase32ID("run_") } // mints a run_ identifier
-
 func NewJobID() string { return newBase32ID("sch_") } // mints a sch_ identifier
 func newBase32ID(prefix string) string {
 	var buf [idRandomBytes]byte

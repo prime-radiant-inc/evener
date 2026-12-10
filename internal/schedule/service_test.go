@@ -50,7 +50,7 @@ func TestCreateMintsIDAndWritesDefinition(t *testing.T) {
 	}
 }
 
-func TestCreateDisabledPausesForUser(t *testing.T) {
+func TestCreateDisabledWritesDisabledDefinition(t *testing.T) {
 	svc, h := newService(t, &Definition{ID: "seed"}, nil)
 	in := validInput()
 	disabled := false
@@ -60,7 +60,7 @@ func TestCreateDisabledPausesForUser(t *testing.T) {
 		t.Fatalf("create: %v", err)
 	}
 	js := h.stateFor(t, view.Definition.ID)
-	if js == nil || js.PausedBy != PausedByUser {
+	if js == nil || js.PausedBy != "" {
 		t.Fatalf("state = %+v", js)
 	}
 	if view.Definition.Enabled {
@@ -144,7 +144,7 @@ func TestSetEnabledTogglesPauseAndRebases(t *testing.T) {
 		t.Fatalf("disable: %v", err)
 	}
 	got = h.state(t)
-	if got.PausedBy != PausedByUser {
+	if got.PausedBy != "" {
 		t.Fatalf("after disable paused_by = %q", got.PausedBy)
 	}
 	loaded, _ := LoadDefinition(filepath.Join(h.dir, "job.toml"))
@@ -176,7 +176,7 @@ func TestSetEnabledMissingJob(t *testing.T) {
 }
 
 func TestDeleteRemovesFileAndCancelsRun(t *testing.T) {
-	js := &JobState{ActiveRun: pendingRun(baseNow.Add(-time.Minute))}
+	js := &JobState{ActiveRun: runningRun(baseNow.Add(-time.Hour), baseNow.Add(-time.Minute))}
 	svc, h := newService(t, new(testDef("job")), js)
 	if err := svc.Delete(context.Background(), "job"); err != nil {
 		t.Fatalf("delete: %v", err)
@@ -190,18 +190,18 @@ func TestDeleteRemovesFileAndCancelsRun(t *testing.T) {
 	}
 }
 
-func TestDeleteRetryCancelsWhenFileGone(t *testing.T) {
-	js := &JobState{ActiveRun: pendingRun(baseNow.Add(-time.Minute))}
+func TestDeleteMissingFileReturnsNotFound(t *testing.T) {
+	js := &JobState{ActiveRun: runningRun(baseNow.Add(-time.Hour), baseNow.Add(-time.Minute))}
 	svc, h := newService(t, new(testDef("job")), js)
 	if err := os.Remove(filepath.Join(h.dir, "job.toml")); err != nil {
 		t.Fatal(err)
 	}
-	if err := svc.Delete(context.Background(), "job"); err != nil {
-		t.Fatalf("retry delete: %v", err)
+	if err := svc.Delete(context.Background(), "job"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("delete err = %v, want ErrNotFound", err)
 	}
 	got := h.state(t)
-	if got.ActiveRun != nil || got.Runs[0].Status != StatusCancelled {
-		t.Fatalf("runs = %+v", got.Runs)
+	if got.ActiveRun == nil {
+		t.Fatalf("active run cleared without a delete")
 	}
 }
 

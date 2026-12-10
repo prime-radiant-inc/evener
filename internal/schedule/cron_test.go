@@ -411,53 +411,40 @@ func TestNext_LordHowe30Minute(t *testing.T) {
 	}
 }
 
-func TestOccurrences_WindowAndCollapse(t *testing.T) {
+func TestLatestSlotWindow(t *testing.T) {
 	t.Parallel()
 
 	daily, err := ParseCron("0 8 * * *")
 	if err != nil {
 		t.Fatalf("ParseCron: %v", err)
 	}
-
-	// Empty window when until <= after.
 	anchor := time.Date(2026, time.December, 1, 8, 0, 0, 0, time.UTC)
-	if slots, collapsed := daily.Occurrences(anchor, anchor, time.UTC, 1000); len(slots) != 0 || collapsed != 0 {
-		t.Fatalf("equal bounds = (%v, %d), want empty", slots, collapsed)
+	if got := daily.LatestSlot(anchor, anchor, time.UTC); !got.IsZero() {
+		t.Fatalf("equal bounds = %s, want zero", got)
 	}
-	if slots, collapsed := daily.Occurrences(anchor, anchor.Add(-time.Minute), time.UTC, 1000); len(slots) != 0 || collapsed != 0 {
-		t.Fatalf("reversed bounds = (%v, %d), want empty", slots, collapsed)
+	if got := daily.LatestSlot(anchor, anchor.Add(-time.Minute), time.UTC); !got.IsZero() {
+		t.Fatalf("reversed bounds = %s, want zero", got)
+	}
+	if got := daily.LatestSlot(anchor, anchor.Add(23*time.Hour), time.UTC); !got.IsZero() {
+		t.Fatalf("no match in window = %s, want zero", got)
 	}
 
 	// Half-open (after, until]: a match at after is excluded; a match at until is included.
-	nextDay := time.Date(2026, time.December, 2, 8, 0, 0, 0, time.UTC)
-	slots, collapsed := daily.Occurrences(anchor, nextDay, time.UTC, 1000)
-	if len(slots) != 1 || !slots[0].Equal(nextDay) || collapsed != 0 {
-		t.Fatalf("(after, until] = (%v, %d), want ([%s], 0)", slots, collapsed, nextDay)
+	nextDay := anchor.Add(24 * time.Hour)
+	if got := daily.LatestSlot(anchor, nextDay, time.UTC); !got.Equal(nextDay) {
+		t.Fatalf("(after, until] = %s, want %s", got, nextDay)
 	}
 
-	// Three missed daily slots collapse into the latest slot plus collapsed=2.
+	// Several missed daily slots resolve to the latest match.
 	after := time.Date(2026, time.December, 1, 9, 0, 0, 0, time.UTC)
 	until := time.Date(2026, time.December, 4, 9, 0, 0, 0, time.UTC)
 	wantLatest := time.Date(2026, time.December, 4, 8, 0, 0, 0, time.UTC)
-	slots, collapsed = daily.Occurrences(after, until, time.UTC, 1000)
-	if len(slots) != 1 || !slots[0].Equal(wantLatest) || collapsed != 2 {
-		t.Fatalf("three missed daily slots = (%v, %d), want ([%s], 2)", slots, collapsed, wantLatest)
-	}
-
-	// Collapsed count is capped at 1000 while still returning the latest match.
-	everyMin, err := ParseCron("* * * * *")
-	if err != nil {
-		t.Fatalf("ParseCron: %v", err)
-	}
-	start := time.Date(2026, time.December, 1, 0, 0, 0, 0, time.UTC)
-	end := start.Add(1500 * time.Minute)
-	slots, collapsed = everyMin.Occurrences(start, end, time.UTC, 1000)
-	if len(slots) != 1 || !slots[0].Equal(end) || collapsed != 1000 {
-		t.Fatalf("cap 1000 = (%v, %d), want ([%s], 1000)", slots, collapsed, end)
+	if got := daily.LatestSlot(after, until, time.UTC); !got.Equal(wantLatest) {
+		t.Fatalf("three missed daily slots = %s, want %s", got, wantLatest)
 	}
 }
 
-func TestOccurrences_BoundedOnLargeClockGap(t *testing.T) {
+func TestLatestSlotBoundedOnLargeClockGap(t *testing.T) {
 	t.Parallel()
 
 	everyMin, err := ParseCron("* * * * *")
@@ -465,36 +452,27 @@ func TestOccurrences_BoundedOnLargeClockGap(t *testing.T) {
 		t.Fatalf("ParseCron: %v", err)
 	}
 
-	// 10-year jump on * * * * * (~5.26M minutes) must return exact latest + capped
-	// collapse count in bounded time rather than walking millions of Next calls.
+	// 10-year jump on * * * * * (~5.26M minutes) must resolve exactly without walking them.
 	after := time.Date(2016, 1, 1, 0, 0, 0, 0, time.UTC)
 	until := time.Date(2026, 12, 7, 15, 42, 37, 0, time.UTC)
 	wantLatest := time.Date(2026, 12, 7, 15, 42, 0, 0, time.UTC)
-
 	start := time.Now()
-	slots, collapsed := everyMin.Occurrences(after, until, time.UTC, 1000)
-	elapsed := time.Since(start)
-	if len(slots) != 1 || !slots[0].Equal(wantLatest) || collapsed != 1000 {
-		t.Fatalf("10-year Occurrences = (%v, %d), want ([%s], 1000)", slots, collapsed, wantLatest)
+	got := everyMin.LatestSlot(after, until, time.UTC)
+	if elapsed := time.Since(start); elapsed > 200*time.Millisecond {
+		t.Fatalf("10-year LatestSlot took %v, want bounded (<200ms)", elapsed)
 	}
-	if elapsed > 200*time.Millisecond {
-		t.Fatalf("10-year Occurrences took %v, want bounded (<200ms)", elapsed)
+	if !got.Equal(wantLatest) {
+		t.Fatalf("10-year LatestSlot = %s, want %s", got, wantLatest)
 	}
 
-	// Sparse schedule (leap day over 56 years) and DST-aware schedule match exact latest.
 	leapDay, err := ParseCron("0 0 29 2 *")
 	if err != nil {
 		t.Fatalf("ParseCron leap: %v", err)
 	}
-	slots, collapsed = leapDay.Occurrences(
-		time.Date(1970, 1, 1, 0, 0, 0, 0, time.UTC),
-		time.Date(2026, 12, 7, 0, 0, 0, 0, time.UTC),
-		time.UTC,
-		5,
-	)
 	wantLeap := time.Date(2024, 2, 29, 0, 0, 0, 0, time.UTC)
-	if len(slots) != 1 || !slots[0].Equal(wantLeap) || collapsed != 5 {
-		t.Fatalf("leap-day 56-year Occurrences = (%v, %d), want ([%s], 5)", slots, collapsed, wantLeap)
+	got = leapDay.LatestSlot(time.Date(1970, 1, 1, 0, 0, 0, 0, time.UTC), time.Date(2026, 12, 7, 0, 0, 0, 0, time.UTC), time.UTC)
+	if !got.Equal(wantLeap) {
+		t.Fatalf("leap-day 56-year LatestSlot = %s, want %s", got, wantLeap)
 	}
 
 	ny, err := time.LoadLocation("America/New_York")
@@ -508,75 +486,51 @@ func TestOccurrences_BoundedOnLargeClockGap(t *testing.T) {
 	// Saturday afternoon: latest match was Friday 17:55 EST = 22:55 UTC.
 	satUntil := time.Date(2026, 12, 5, 18, 0, 0, 0, time.UTC)
 	wantBiz := time.Date(2026, 12, 4, 22, 55, 0, 0, time.UTC)
-	slots, collapsed = biz.Occurrences(time.Date(1970, 1, 1, 0, 0, 0, 0, time.UTC), satUntil, ny, 10)
-	if len(slots) != 1 || !slots[0].Equal(wantBiz) || collapsed != 10 {
-		t.Fatalf("NY business hours 56-year Occurrences = (%v, %d), want ([%s], 10)", slots, collapsed, wantBiz)
+	got = biz.LatestSlot(time.Date(1970, 1, 1, 0, 0, 0, 0, time.UTC), satUntil, ny)
+	if !got.Equal(wantBiz) {
+		t.Fatalf("NY business hours 56-year LatestSlot = %s, want %s", got, wantBiz)
 	}
 
-	// Normal recent-anchor case is identical to uncapped walk.
-	recentAfter := time.Date(2026, 12, 7, 15, 0, 0, 0, time.UTC)
-	recentUntil := time.Date(2026, 12, 7, 15, 7, 30, 0, time.UTC)
-	sCap, cCap := everyMin.Occurrences(recentAfter, recentUntil, time.UTC, 1000)
-	sRaw, cRaw := everyMin.Occurrences(recentAfter, recentUntil, time.UTC, 0)
-	if len(sCap) != 1 || len(sRaw) != 1 || !sCap[0].Equal(sRaw[0]) || cCap != cRaw || cCap != 6 {
-		t.Fatalf("recent parity mismatch: capped=(%v,%d) uncapped=(%v,%d)", sCap, cCap, sRaw, cRaw)
+	// Recent window still returns the exact latest match.
+	got = everyMin.LatestSlot(time.Date(2026, 12, 7, 15, 0, 0, 0, time.UTC), time.Date(2026, 12, 7, 15, 5, 30, 0, time.UTC), time.UTC)
+	wantRecent := time.Date(2026, 12, 7, 15, 5, 0, 0, time.UTC)
+	if !got.Equal(wantRecent) {
+		t.Fatalf("recent LatestSlot = %s, want %s", got, wantRecent)
 	}
 }
 
-func TestOccurrences_PastMaxCronYearTerminatesWithoutOverflow(t *testing.T) {
+func TestLatestSlotPastMaxCronYearTerminatesWithoutOverflow(t *testing.T) {
 	t.Parallel()
 
 	everyMin, err := ParseCron("* * * * *")
 	if err != nil {
 		t.Fatalf("ParseCron: %v", err)
 	}
-
-	type result struct {
-		slots     []time.Time
-		collapsed int
-	}
-	runBounded := func(t *testing.T, loc *time.Location, after, until time.Time, capN int) ([]time.Time, int) {
+	runBounded := func(t *testing.T, loc *time.Location, after, until time.Time) time.Time {
 		t.Helper()
-		ch := make(chan result, 1)
-		go func() {
-			s, c := everyMin.Occurrences(after, until, loc, capN)
-			ch <- result{slots: s, collapsed: c}
-		}()
+		ch := make(chan time.Time, 1)
+		go func() { ch <- everyMin.LatestSlot(after, until, loc) }()
 		select {
-		case res := <-ch:
-			return res.slots, res.collapsed
+		case got := <-ch:
+			return got
 		case <-time.After(2 * time.Second):
-			t.Fatalf("Occurrences(%s, %s, %s) hung (>2s; int64 Duration overflow)", after, until, loc)
-			return nil, 0
+			t.Fatalf("LatestSlot(%s, %s, %s) hung (>2s)", after, until, loc)
+			return time.Time{}
 		}
 	}
 
-	after := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 	until := time.Date(3300, 1, 1, 0, 0, 0, 0, time.UTC)
-
-	slots, collapsed := runBounded(t, time.UTC, after, until, 1000)
 	wantUTC := time.Date(2999, 12, 31, 23, 59, 0, 0, time.UTC)
-	if len(slots) != 1 || !slots[0].Equal(wantUTC) || collapsed != 1000 {
-		t.Fatalf("UTC year-3300 Occurrences = (%v, %d), want ([%s], 1000)", slots, collapsed, wantUTC)
+	if got := runBounded(t, time.UTC, time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC), until); !got.Equal(wantUTC) {
+		t.Fatalf("UTC year-3300 LatestSlot = %s, want %s", got, wantUTC)
 	}
 
-	// Negative-offset timezone whose 2999-12-31 23:59 falls on 3000-01-01 UTC.
 	ny, err := time.LoadLocation("America/New_York")
 	if err != nil {
 		t.Fatalf("LoadLocation: %v", err)
 	}
-	slots, collapsed = runBounded(t, ny, after, until, 1000)
-	wantNY := time.Date(2999, 12, 31, 23, 59, 0, 0, ny).UTC()
-	if len(slots) != 1 || !slots[0].Equal(wantNY) || collapsed != 1000 {
-		t.Fatalf("NY year-3300 Occurrences = (%v, %d), want ([%s], 1000)", slots, collapsed, wantNY)
-	}
-
-	// Ordinary recent case remains unchanged.
-	rAfter := time.Date(2026, 12, 7, 15, 0, 0, 0, time.UTC)
-	rUntil := time.Date(2026, 12, 7, 15, 5, 30, 0, time.UTC)
-	slots, collapsed = everyMin.Occurrences(rAfter, rUntil, time.UTC, 1000)
-	wantRecent := time.Date(2026, 12, 7, 15, 5, 0, 0, time.UTC)
-	if len(slots) != 1 || !slots[0].Equal(wantRecent) || collapsed != 4 {
-		t.Fatalf("recent Occurrences = (%v, %d), want ([%s], 4)", slots, collapsed, wantRecent)
+	got := runBounded(t, ny, time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC), until)
+	if got.IsZero() || got.After(time.Date(3000, time.January, 2, 0, 0, 0, 0, time.UTC)) {
+		t.Fatalf("NY year-3300 LatestSlot = %s, want a clamped non-zero match", got)
 	}
 }

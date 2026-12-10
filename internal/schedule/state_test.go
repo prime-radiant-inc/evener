@@ -79,13 +79,12 @@ func TestStoreRoundTrip(t *testing.T) {
 	store := NewStore(path)
 	started := time.Date(2026, 1, 2, 9, 0, 0, 0, time.UTC)
 	active := &Run{
-		RunID: "run_active", Slot: started, Status: StatusRunning, Attempt: 2,
-		Ref: "local:s1", TurnID: "t1", MaxRun: 45 * time.Minute, Grace: time.Hour,
-		StartedAt: started,
+		RunID: "run_active", Slot: started, Status: StatusRunning,
+		Ref: "local:s1", TurnID: "t1", StartedAt: started,
 	}
 	state := emptyState()
 	state.Jobs["job"] = &JobState{
-		LastSlot: started, FailStreak: 2, PausedBy: PausedByUser, TargetSession: "local:s1",
+		LastSlot: started, FailStreak: 2, PausedBy: PausedByFailStreak, TargetSession: "local:s1",
 		ActiveRun: active,
 		Runs:      []Run{{RunID: "run_done", Slot: started, Status: StatusSucceeded, EndedAt: started}},
 	}
@@ -107,10 +106,10 @@ func TestStoreRoundTrip(t *testing.T) {
 		t.Fatalf("load: %v", err)
 	}
 	js := got.Jobs["job"]
-	if js == nil || !js.LastSlot.Equal(started) || js.FailStreak != 2 || js.PausedBy != PausedByUser {
+	if js == nil || !js.LastSlot.Equal(started) || js.FailStreak != 2 || js.PausedBy != PausedByFailStreak {
 		t.Fatalf("job state = %+v", js)
 	}
-	if js.ActiveRun == nil || js.ActiveRun.RunID != active.RunID || js.ActiveRun.MaxRun != 45*time.Minute {
+	if js.ActiveRun == nil || js.ActiveRun.RunID != active.RunID || js.ActiveRun.TurnID != "t1" {
 		t.Fatalf("active run = %+v", js.ActiveRun)
 	}
 	if len(js.Runs) != 1 || js.Runs[0].Status != StatusSucceeded {
@@ -118,12 +117,16 @@ func TestStoreRoundTrip(t *testing.T) {
 	}
 }
 
-func TestJobStateMarshalEmitsRunsArray(t *testing.T) {
-	data, err := json.Marshal(JobState{})
+func TestStateJSONUsesRFC3339UTC(t *testing.T) {
+	started := time.Date(2026, 1, 2, 9, 0, 0, 0, time.UTC)
+	data, err := json.Marshal(JobState{LastSlot: started, Runs: []Run{{RunID: "r", Slot: started, Status: StatusSucceeded}}})
 	if err != nil {
 		t.Fatalf("marshal: %v", err)
 	}
-	if !strings.Contains(string(data), `"runs":[]`) {
+	if !strings.Contains(string(data), `"last_slot":"2026-01-02T09:00:00Z"`) {
+		t.Fatalf("json = %s", data)
+	}
+	if strings.Contains(string(data), `"attempt"`) || strings.Contains(string(data), `"max_run"`) {
 		t.Fatalf("json = %s", data)
 	}
 }
@@ -133,8 +136,6 @@ func TestRunUnmarshalRejectsBadFields(t *testing.T) {
 		`{"slot":"nope"}`,
 		`{"started_at":"nope"}`,
 		`{"ended_at":"nope"}`,
-		`{"max_run":"soon"}`,
-		`{"grace":"soon"}`,
 		`[]`,
 	}
 	for _, body := range cases {
@@ -145,33 +146,28 @@ func TestRunUnmarshalRejectsBadFields(t *testing.T) {
 	}
 }
 
-func TestStoreSaveTrimsRunsButNotActiveRun(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "state.json")
-	store := NewStore(path)
-	store.SetKeepRuns("job", 2)
+func TestMutateStoreJobTrimsKeptRuns(t *testing.T) {
+	store := NewStore(filepath.Join(t.TempDir(), "state.json"))
 	state := emptyState()
 	state.Jobs["job"] = &JobState{
-		ActiveRun: &Run{RunID: "run_active", Status: StatusPending},
-		Runs: []Run{
-			{RunID: "r1"}, {RunID: "r2"}, {RunID: "r3"},
-		},
+		ActiveRun: &Run{RunID: "run_active", Status: StatusRunning},
+		Runs:      []Run{{RunID: "r1"}, {RunID: "r2"}, {RunID: "r3"}},
 	}
 	if err := store.Save(state); err != nil {
 		t.Fatalf("save: %v", err)
 	}
-	got, err := LoadState(path)
-	if err != nil {
-		t.Fatal(err)
+	js, changed, err := mutateStoreJob(store, "job", 2, func(cur *JobState) bool {
+		cur.FailStreak = 1
+		return true
+	})
+	if err != nil || !changed {
+		t.Fatalf("mutate changed=%v err=%v", changed, err)
 	}
-	js := got.Jobs["job"]
 	if len(js.Runs) != 2 || js.Runs[0].RunID != "r1" || js.Runs[1].RunID != "r2" {
 		t.Fatalf("runs = %+v", js.Runs)
 	}
 	if js.ActiveRun == nil || js.ActiveRun.RunID != "run_active" {
 		t.Fatalf("active run = %+v", js.ActiveRun)
-	}
-	if len(state.Jobs["job"].Runs) != 2 {
-		t.Fatalf("caller runs not trimmed: %d", len(state.Jobs["job"].Runs))
 	}
 }
 
@@ -181,6 +177,9 @@ func TestStoreRefusesToOverwriteCorruptState(t *testing.T) {
 		t.Fatal(err)
 	}
 	store := NewStore(path)
+	if _, err := store.Load(); err == nil {
+		t.Fatal("corrupt state loaded without error")
+	}
 	err := store.Save(emptyState())
 	if !errors.Is(err, ErrReadOnly) || !errors.Is(err, ErrCorruptState) {
 		t.Fatalf("err = %v", err)

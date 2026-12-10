@@ -1,6 +1,7 @@
 package schedule
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"os"
@@ -10,7 +11,9 @@ import (
 	"time"
 
 	"github.com/BurntSushi/toml"
+
 	"primeradiant.com/evener/appwire"
+	"primeradiant.com/evener/execsupport/fsatomic"
 )
 
 const (
@@ -88,6 +91,7 @@ func LoadDefinition(path string) (Definition, error) {
 	}
 	return def, nil
 }
+
 func parseDefinition(path string, data []byte) (Definition, error) {
 	var raw rawDefinition
 	md, err := toml.Decode(string(data), &raw)
@@ -261,6 +265,7 @@ func validate(d Definition) error { // enforces semantic invariants without file
 	}
 	return nil
 }
+
 func isCanonicalSessionRef(s string) bool {
 	if !strings.Contains(s, ":") {
 		return false
@@ -268,6 +273,7 @@ func isCanonicalSessionRef(s string) bool {
 	ref, err := appwire.ParseRef(s)
 	return err == nil && ref.String() == s
 }
+
 func validCreatedBy(s string) bool {
 	if s == "user" || s == DefaultCreatedBy {
 		return true
@@ -277,4 +283,84 @@ func validCreatedBy(s string) bool {
 		return false
 	}
 	return isCanonicalSessionRef(rawRef)
+}
+
+func buildDefinition(id string, in JobInput, enabled bool, createdBy string, createdAt time.Time) (Definition, error) {
+	def := Definition{
+		ID: id, Name: cmp.Or(in.Name, id), Enabled: enabled, Cron: in.Cron, Timezone: in.Timezone,
+		Session: cmp.Or(in.Session, DefaultSession), Model: in.Model, Effort: in.Effort,
+		CWD: in.CWD, Prompt: in.Prompt, Sandbox: in.Sandbox, Grace: DefaultGrace,
+		MaxRun: DefaultMaxRun, KeepRuns: DefaultKeepRuns, CreatedBy: createdBy, CreatedAt: createdAt.UTC(),
+	}
+	var err error
+	if def.Grace, err = parseOptionalDuration(in.Grace, "grace", DefaultGrace); err != nil {
+		return Definition{}, err
+	}
+	if def.MaxRun, err = parseOptionalDuration(in.MaxRun, "max_run", DefaultMaxRun); err != nil {
+		return Definition{}, err
+	}
+	if in.KeepRuns != nil {
+		def.KeepRuns = *in.KeepRuns
+	}
+	if err := validate(def); err != nil {
+		return Definition{}, err
+	}
+	return def, nil
+}
+
+func parseOptionalDuration(raw, field string, fallback time.Duration) (time.Duration, error) {
+	d, err := time.ParseDuration(cmp.Or(raw, fallback.String()))
+	if err != nil {
+		return 0, fmt.Errorf("%s: %w", field, err)
+	}
+	return d, nil
+}
+
+type tomlDefinition struct {
+	ID        string `toml:"id"`
+	Name      string `toml:"name"`
+	Enabled   bool   `toml:"enabled"`
+	Cron      string `toml:"cron"`
+	Timezone  string `toml:"timezone"`
+	Session   string `toml:"session"`
+	Model     string `toml:"model,omitempty"`
+	Effort    string `toml:"effort,omitempty"`
+	CWD       string `toml:"cwd,omitempty"`
+	Prompt    string `toml:"prompt"`
+	Sandbox   string `toml:"sandbox,omitempty"`
+	Grace     string `toml:"grace"`
+	MaxRun    string `toml:"max_run"`
+	KeepRuns  int    `toml:"keep_runs"`
+	CreatedBy string `toml:"created_by"`
+	CreatedAt string `toml:"created_at,omitempty"`
+}
+
+func writeDefinitionFile(path string, def Definition) error {
+	doc := tomlDefinition{
+		ID: def.ID, Name: def.Name, Enabled: def.Enabled, Cron: def.Cron, Timezone: def.Timezone,
+		Session: def.Session, Model: def.Model, Effort: def.Effort, CWD: def.CWD, Prompt: def.Prompt,
+		Sandbox: def.Sandbox, Grace: FormatDuration(def.Grace), MaxRun: FormatDuration(def.MaxRun),
+		KeepRuns: def.KeepRuns, CreatedBy: def.CreatedBy, CreatedAt: FormatUTCTime(def.CreatedAt),
+	}
+	data, err := toml.Marshal(doc)
+	if err != nil {
+		return fmt.Errorf("encode schedule %s: %w", def.ID, err)
+	}
+	if err := os.MkdirAll(filepath.Dir(path), stateDirMode); err != nil {
+		return fmt.Errorf("create schedule dir: %w", err)
+	}
+	if err := fsatomic.Write(path, data, stateFileMode); err != nil && !errors.Is(err, fsatomic.ErrPublished) {
+		return fmt.Errorf("write schedule %s: %w", path, err)
+	}
+	return nil
+}
+
+func FormatDuration(d time.Duration) string { // renders d as hours or minutes when exact
+	if d > 0 && d%time.Hour == 0 {
+		return fmt.Sprintf("%dh", d/time.Hour)
+	}
+	if d > 0 && d%time.Minute == 0 {
+		return fmt.Sprintf("%dm", d/time.Minute)
+	}
+	return d.String()
 }

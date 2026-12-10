@@ -10,9 +10,6 @@ import (
 	"strings"
 	"sync"
 	"time"
-
-	"github.com/BurntSushi/toml"
-	"primeradiant.com/evener/execsupport/fsatomic"
 )
 
 const nextOccurrencesCount = 3
@@ -28,9 +25,9 @@ type JobInput struct { // fields accepted by Create and Update
 	Enabled                                                                           *bool
 	CreatedBy                                                                         string
 }
+
 type JobView struct { // read projection returned by List, Get, and Create
 	Definition      Definition
-	ContentHash     string
 	NextOccurrences []time.Time
 	TargetSession   string
 	FailStreak      int
@@ -38,39 +35,38 @@ type JobView struct { // read projection returned by List, Get, and Create
 	ActiveRun       *Run
 	LastRun         *Run
 }
+
 type Service struct { // owns CRUD, enabled toggling, manual runs, and deletes
 	dir      string
 	store    *Store
 	loop     *Loop
 	writeMu  sync.Mutex
 	stateMu  sync.Mutex
-	onChange func(jobID, reason string)
+	onChange func()
 }
 
-func (s *Service) SetOnChange(fn func(jobID, reason string)) { // registers a callback invoked after definition mutations
+func (s *Service) SetOnChange(fn func()) { // registers a callback invoked after definition mutations
 	s.stateMu.Lock()
 	s.onChange = fn
 	s.stateMu.Unlock()
 }
-func (s *Service) notifyChange(jobID, reason string) {
+
+func (s *Service) notifyChange() {
 	s.stateMu.Lock()
 	fn := s.onChange
 	s.stateMu.Unlock()
 	if fn != nil {
-		fn(jobID, reason)
+		fn()
 	}
 }
+
 func NewService(dir string, store *Store, loop *Loop) *Service { // constructs a Service backed by dir, store, and loop
 	if loop != nil {
-		if dir == "" {
-			dir = loop.dir
-		}
-		if store == nil {
-			store = loop.store
-		}
+		dir, store = cmp.Or(dir, loop.dir), cmp.Or(store, loop.store)
 	}
 	return &Service{dir: dir, store: store, loop: loop}
 }
+
 func (s *Service) ListWithWarnings(ctx context.Context) ([]JobView, []string, error) { // returns views plus warnings for invalid files and state
 	if err := ctx.Err(); err != nil {
 		return nil, nil, err
@@ -79,9 +75,7 @@ func (s *Service) ListWithWarnings(ctx context.Context) ([]JobView, []string, er
 	st, roErr := s.loadState()
 	now := s.now()
 	views := make([]JobView, 0, len(defs))
-	defIDs := make(map[string]bool, len(defs))
 	for _, def := range defs {
-		defIDs[def.ID] = true
 		views = append(views, s.buildView(def, st.Jobs[def.ID], now))
 	}
 	var warnings []string
@@ -91,16 +85,9 @@ func (s *Service) ListWithWarnings(ctx context.Context) ([]JobView, []string, er
 	if roErr != nil {
 		warnings = append(warnings, roErr.Error())
 	}
-	for _, jobID := range sortedKeys(st.Jobs) {
-		if defIDs[jobID] {
-			continue
-		}
-		if js := st.Jobs[jobID]; js != nil && js.ActiveRun != nil {
-			warnings = append(warnings, fmt.Sprintf("schedule %s has an uncancelled %s run while its definition is absent or invalid", jobID, js.ActiveRun.Status))
-		}
-	}
 	return views, warnings, nil
 }
+
 func (s *Service) Get(ctx context.Context, id string) (JobView, error) { // returns the view for one definition by id
 	if err := validateIDCall(ctx, id); err != nil {
 		return JobView{}, err
@@ -136,15 +123,12 @@ func (s *Service) Create(ctx context.Context, in JobInput) (JobView, error) {
 	_ = os.Chtimes(s.jobPath(id), now, now)
 	js, err := s.mutateJob(id, def.KeepRuns, func(cur *JobState) bool {
 		cur.LastSlot = now
-		if !def.Enabled {
-			cur.PausedBy = PausedByUser
-		}
 		return true
 	})
 	if err != nil {
 		return JobView{}, err
 	}
-	s.committed(id, "created")
+	s.notifyChange()
 	return s.buildView(def, js, now), nil
 }
 
@@ -152,7 +136,7 @@ func (s *Service) Create(ctx context.Context, in JobInput) (JobView, error) {
 // Omitting Enabled preserves existing.Enabled without unpausing a streak pause.
 func (s *Service) Update(ctx context.Context, id string, in JobInput) error {
 	explicitEnable := in.Enabled != nil && *in.Enabled
-	return s.updateDefinition(ctx, id, "updated", explicitEnable, func(existing Definition) (Definition, error) {
+	return s.updateDefinition(ctx, id, explicitEnable, func(existing Definition) (Definition, error) {
 		enabled := existing.Enabled
 		if in.Enabled != nil {
 			enabled = *in.Enabled
@@ -166,15 +150,16 @@ func (s *Service) Update(ctx context.Context, id string, in JobInput) error {
 }
 
 // SetEnabled rewrites enabled in the definition file. Enabling clears any pause
-// and fail streak and rebases last_slot; disabling records a user pause. Invalid
+// and fail streak and rebases last_slot; disabling only flips the file. Invalid
 // TOML returns ErrValidation.
 func (s *Service) SetEnabled(ctx context.Context, id string, enabled bool) error {
-	return s.updateDefinition(ctx, id, "enabled_changed", enabled, func(existing Definition) (Definition, error) {
+	return s.updateDefinition(ctx, id, enabled, func(existing Definition) (Definition, error) {
 		existing.Enabled = enabled
 		return existing, nil
 	})
 }
-func (s *Service) updateDefinition(ctx context.Context, id, reason string, explicitEnable bool, build func(Definition) (Definition, error)) error {
+
+func (s *Service) updateDefinition(ctx context.Context, id string, explicitEnable bool, build func(Definition) (Definition, error)) error {
 	if err := validateIDCall(ctx, id); err != nil {
 		return err
 	}
@@ -204,39 +189,33 @@ func (s *Service) updateDefinition(ctx context.Context, id, reason string, expli
 	if _, err := s.mutateJob(id, def.KeepRuns, applyEnabledTransition(existing.Enabled, def.Enabled, explicitEnable, now)); err != nil {
 		return err
 	}
-	s.committed(id, reason)
+	s.notifyChange()
 	return nil
 }
 
-// Delete removes the definition file, then cancels any live run. A retry with
-// the file already gone still attempts cancellation.
+// Delete removes the definition file and cancels any live run.
 func (s *Service) Delete(ctx context.Context, id string) error {
 	if err := validateIDCall(ctx, id); err != nil {
-		return err
-	}
-	if _, err := s.loadState(); err != nil {
 		return err
 	}
 	s.writeMu.Lock()
 	err := os.Remove(s.jobPath(id))
 	s.writeMu.Unlock()
-	missing := errors.Is(err, os.ErrNotExist)
-	if err != nil && !missing {
+	if errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("%w: %s", ErrNotFound, id)
+	}
+	if err != nil {
 		return notFoundOrErr(id, err)
 	}
-	st, _ := s.loadState()
-	hadRun := st.Jobs[id] != nil && st.Jobs[id].ActiveRun != nil
 	if s.loop != nil {
 		if err := s.loop.Cancel(ctx, id); err != nil {
 			return err
 		}
 	}
-	if missing && !hadRun {
-		return fmt.Errorf("%w: %s", ErrNotFound, id)
-	}
-	s.notifyChange(id, "deleted")
+	s.notifyChange()
 	return nil
 }
+
 func (s *Service) RunNow(ctx context.Context, id string) (Run, error) { // delegates a manual execution to Loop.RunNow
 	if err := validateIDCall(ctx, id); err != nil {
 		return Run{}, err
@@ -250,6 +229,7 @@ func (s *Service) RunNow(ctx context.Context, id string) (Run, error) { // deleg
 	}
 	return s.loop.RunNow(ctx, def)
 }
+
 func (s *Service) Runs(ctx context.Context, id string, limit, offset int) ([]Run, error) { // returns a newest-first page of terminal run records for id
 	if err := validateIDCall(ctx, id); err != nil {
 		return nil, err
@@ -275,18 +255,14 @@ func (s *Service) Runs(ctx context.Context, id string, limit, offset int) ([]Run
 	}
 	return []Run{}, nil
 }
-func (s *Service) committed(id, reason string) { // wakes the loop and notifies listeners
-	if s.loop != nil {
-		s.loop.wake()
-	}
-	s.notifyChange(id, reason)
-}
+
 func (s *Service) now() time.Time {
 	if s.loop != nil && s.loop.adapter != nil {
 		return s.loop.adapter.Now().UTC()
 	}
 	return time.Now().UTC()
 }
+
 func (s *Service) jobPath(id string) string { return filepath.Join(s.dir, id+".toml") }
 func (s *Service) loadState() (State, error) {
 	if s.store == nil {
@@ -298,6 +274,7 @@ func (s *Service) loadState() (State, error) {
 	}
 	return st, err
 }
+
 func (s *Service) mutateJob(jobID string, keepRuns int, fn func(*JobState) bool) (*JobState, error) {
 	if s.loop != nil {
 		return s.loop.mutateJob(jobID, keepRuns, fn)
@@ -307,19 +284,12 @@ func (s *Service) mutateJob(jobID string, keepRuns int, fn func(*JobState) bool)
 	js, _, err := mutateStoreJob(s.store, jobID, keepRuns, fn)
 	return js, err
 }
+
 func (s *Service) buildView(def Definition, js *JobState, now time.Time) JobView {
-	hash, mtime, _ := fileHashAndMtime(s.jobPath(def.ID))
-	view := JobView{Definition: def, ContentHash: hash}
+	view := JobView{Definition: def}
 	if cron, err := ParseCron(def.Cron); err == nil {
 		if loc, err := time.LoadLocation(def.Timezone); err == nil {
-			for cur := maxTime(now, jobSlotAnchor(def.CreatedAt, mtime, js, time.Time{})); len(view.NextOccurrences) < nextOccurrencesCount; {
-				next := cron.Next(cur, loc)
-				if next.IsZero() {
-					break
-				}
-				view.NextOccurrences = append(view.NextOccurrences, next)
-				cur = next
-			}
+			view.NextOccurrences = nextOccurrences(cron, maxTime(now, def.CreatedAt), loc, nextOccurrencesCount)
 		}
 	}
 	if js != nil {
@@ -335,6 +305,7 @@ func (s *Service) buildView(def Definition, js *JobState, now time.Time) JobView
 	}
 	return view
 }
+
 func validateIDCall(ctx context.Context, id string) error {
 	if err := ctx.Err(); err != nil {
 		return err
@@ -344,89 +315,14 @@ func validateIDCall(ctx context.Context, id string) error {
 	}
 	return nil
 }
+
 func notFoundOrErr(id string, err error) error {
 	if errors.Is(err, os.ErrNotExist) {
 		return fmt.Errorf("%w: %s", ErrNotFound, id)
 	}
 	return err
 }
+
 func isValidJobID(id string) bool {
 	return jobIDPattern.MatchString(id) && !strings.Contains(id, "..")
-}
-func buildDefinition(id string, in JobInput, enabled bool, createdBy string, createdAt time.Time) (Definition, error) {
-	def := Definition{
-		ID: id, Name: cmp.Or(in.Name, id), Enabled: enabled, Cron: in.Cron, Timezone: in.Timezone,
-		Session: cmp.Or(in.Session, DefaultSession), Model: in.Model, Effort: in.Effort,
-		CWD: in.CWD, Prompt: in.Prompt, Sandbox: in.Sandbox, Grace: DefaultGrace,
-		MaxRun: DefaultMaxRun, KeepRuns: DefaultKeepRuns, CreatedBy: createdBy, CreatedAt: createdAt.UTC(),
-	}
-	var err error
-	if def.Grace, err = parseOptionalDuration(in.Grace, "grace", DefaultGrace); err != nil {
-		return Definition{}, err
-	}
-	if def.MaxRun, err = parseOptionalDuration(in.MaxRun, "max_run", DefaultMaxRun); err != nil {
-		return Definition{}, err
-	}
-	if in.KeepRuns != nil {
-		def.KeepRuns = *in.KeepRuns
-	}
-	if err := validate(def); err != nil {
-		return Definition{}, err
-	}
-	return def, nil
-}
-func parseOptionalDuration(raw, field string, fallback time.Duration) (time.Duration, error) {
-	d, err := time.ParseDuration(cmp.Or(raw, fallback.String()))
-	if err != nil {
-		return 0, fmt.Errorf("%s: %w", field, err)
-	}
-	return d, nil
-}
-
-type tomlDefinition struct {
-	ID        string `toml:"id"`
-	Name      string `toml:"name"`
-	Enabled   bool   `toml:"enabled"`
-	Cron      string `toml:"cron"`
-	Timezone  string `toml:"timezone"`
-	Session   string `toml:"session"`
-	Model     string `toml:"model,omitempty"`
-	Effort    string `toml:"effort,omitempty"`
-	CWD       string `toml:"cwd,omitempty"`
-	Prompt    string `toml:"prompt"`
-	Sandbox   string `toml:"sandbox,omitempty"`
-	Grace     string `toml:"grace"`
-	MaxRun    string `toml:"max_run"`
-	KeepRuns  int    `toml:"keep_runs"`
-	CreatedBy string `toml:"created_by"`
-	CreatedAt string `toml:"created_at,omitempty"`
-}
-
-func writeDefinitionFile(path string, def Definition) error {
-	doc := tomlDefinition{
-		ID: def.ID, Name: def.Name, Enabled: def.Enabled, Cron: def.Cron, Timezone: def.Timezone,
-		Session: def.Session, Model: def.Model, Effort: def.Effort, CWD: def.CWD, Prompt: def.Prompt,
-		Sandbox: def.Sandbox, Grace: FormatDuration(def.Grace), MaxRun: FormatDuration(def.MaxRun),
-		KeepRuns: def.KeepRuns, CreatedBy: def.CreatedBy, CreatedAt: FormatUTCTime(def.CreatedAt),
-	}
-	data, err := toml.Marshal(doc)
-	if err != nil {
-		return fmt.Errorf("encode schedule %s: %w", def.ID, err)
-	}
-	if err := os.MkdirAll(filepath.Dir(path), stateDirMode); err != nil {
-		return fmt.Errorf("create schedule dir: %w", err)
-	}
-	if err := fsatomic.Write(path, data, stateFileMode); err != nil && !errors.Is(err, fsatomic.ErrPublished) {
-		return fmt.Errorf("write schedule %s: %w", path, err)
-	}
-	return nil
-}
-func FormatDuration(d time.Duration) string { // renders d as hours or minutes when exact
-	if d > 0 && d%time.Hour == 0 {
-		return fmt.Sprintf("%dh", d/time.Hour)
-	}
-	if d > 0 && d%time.Minute == 0 {
-		return fmt.Sprintf("%dm", d/time.Minute)
-	}
-	return d.String()
 }
