@@ -110,7 +110,8 @@ const mapped = await llm.map(batches, (c, i) => ({
 }), { model: "fast", schema: causeSchema, concurrency: 6, on_error: "collect" });
 const totals = {};
 for (const r of mapped) if (r.ok) for (const c of r.value.categories) totals[c.name] = (totals[c.name] || 0) + c.count;
-return { batches: batches.length, ranked: Object.entries(totals).sort((a, b) => b[1] - a[1]) };
+const failedBatches = mapped.filter((r) => !r.ok).length;
+return { batches: batches.length, partial: found.truncated || failedBatches > 0, truncated: found.truncated, continuation: found.continuation, failed_batches: failedBatches, ranked: Object.entries(totals).sort((a, b) => b[1] - a[1]) };
 ```
 
 ```js

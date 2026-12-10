@@ -754,10 +754,9 @@ func (s *Session) dropUnavailableSkillPreloads() {
 	if len(candidates) == 0 {
 		return
 	}
-	availability := s.skillAvailability()
 	dropped := make(map[string]bool)
 	for _, name := range candidates {
-		if !availability.SkillAvailable(name) {
+		if !s.skillAvailableToSession(name) {
 			dropped[name] = true
 		}
 	}

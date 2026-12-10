@@ -96,9 +96,10 @@ const extracted = await llm.map(
 const allFailures = extracted
   .filter((r) => r.ok)
   .flatMap((r) => r.value.failures);
+const failedSlices = extracted.filter((r) => !r.ok).length;
 
 store("extracted_failures", allFailures);
-return { slice_count: slices.length, failure_count: allFailures.length, failures: allFailures.slice(0, 20) };
+return { slice_count: slices.length, partial: found.truncated || failedSlices > 0, truncated: found.truncated, continuation: found.continuation, failed_slices: failedSlices, failure_count: allFailures.length, failures: allFailures.slice(0, 20) };
 ```
 
 ## 3. Parallel `agents.spawn` + worktree isolation and `opts.tools` narrowing

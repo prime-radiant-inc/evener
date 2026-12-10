@@ -327,7 +327,7 @@ async function runSDDTask(cfg, task) {
 Use `scheduleDAG(tasks, { deps, run, concurrency, on_error })` when tasks form a dependency graph: cycles and missing dependencies fail upfront with `DAGError` before spending a token, independent tasks run in parallel, and dependent tasks start the instant their prerequisites settle. Put rules, invariants, and budgets in JS and reserve `llm.*`/`agents.*` for judgment:
 
 ```js
-// Dependency DAG with nested per-task sub-budgets
+// Dependency DAG across worktree-isolated subagents
 const dagOut = await scheduleDAG(
   [
     { id: "auth", deps: [], prompt: "Implement pkg/auth fix and tests" },
@@ -346,6 +346,9 @@ const dagOut = await scheduleDAG(
         prompt: `${task.prompt}\nUpstream: ${JSON.stringify(depResults)}`,
         intent: `Execute DAG task ${task.id}`,
       });
+      if (res.status !== "completed") {
+        throw new Error(`task ${task.id} ended ${res.status}: ${res.text}`);
+      }
       return { status: res.status, worktree: res.worktree, text: res.text };
     },
   }

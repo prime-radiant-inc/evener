@@ -409,4 +409,13 @@ func TestUseSkill_ProjectOverrideOfCodeModeSkillWorksWithoutCodeMode(t *testing.
 			t.Fatalf("project override %q failed in CodeMode=false session: isErr=%v out=%q", name, res.IsError, res.Output)
 		}
 	}
+
+	// Verify dropUnavailableSkillPreloads also preserves a non-bundled project
+	// preload under CodeMode=false.
+	sess.cfg.spawn.activatedSkillNames = []string{"using-code-mode"}
+	sess.cfg.spawn.activatedSkillBodies = []string{"PROJECT_OVERRIDE_using-code-mode"}
+	sess.dropUnavailableSkillPreloads()
+	if len(sess.cfg.spawn.activatedSkillNames) != 1 || sess.cfg.spawn.activatedSkillNames[0] != "using-code-mode" {
+		t.Fatalf("dropUnavailableSkillPreloads dropped project override preload: %v", sess.cfg.spawn.activatedSkillNames)
+	}
 }

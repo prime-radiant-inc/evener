@@ -83,6 +83,10 @@ return { rdflib_ok: env.exit_code === 0, line_count: rawLines.length, prefixes }
 phase("write-and-verify-sparql");
 const cleanTtl = lines(graphTtl).map((l) => l.replace(/^\d+[\t:]/, "")).join("\n");
 const depts = [...new Set((cleanTtl.match(/uni:[A-Za-z0-9_]+(?=\s+a\s+uni:Department)/g) || []))];
+const sparqlQuery = [
+  ...prefixes.map((p) => p.replace(/^@prefix\s+/, "PREFIX ").replace(/\.\s*$/, "")),
+  "SELECT ?dept WHERE { ?dept a uni:Department } ORDER BY ?dept",
+].join("\n") + "\n";
 
 await tools.write_file({
   file_path: "/app/solution.sparql",
@@ -206,8 +210,10 @@ for (const item of mapped) {
   }
 }
 const ranked = Object.entries(totals).sort((a, b) => b[1] - a[1]);
-store("incident_ranking", { stat, matches: found.matches.length, truncated: found.truncated, ranked });
-return { stat, matches: found.matches.length, batches: batches.length, failed_batches: mapped.filter((x) => !x.ok).length, ranked };
+const failedBatches = mapped.filter((x) => !x.ok).length;
+const partial = found.truncated || failedBatches > 0;
+store("incident_ranking", { stat, matches: found.matches.length, partial, truncated: found.truncated, continuation: found.continuation, ranked });
+return { stat, matches: found.matches.length, batches: batches.length, partial, truncated: found.truncated, continuation: found.continuation, failed_batches: failedBatches, ranked };
 ```
 
 ---
