@@ -47,6 +47,13 @@ func benchThreadListHub(b testing.TB, liveEntries, pastOnly int) hubcore.WebConf
 		for i := 0; i < perProject && written < total; i++ {
 			id := writeMeta(written, projectDir)
 			if written < liveEntries {
+				// A daemon that runs one in-process child is the shape the
+				// clone residual costs: the child id belongs to no row, so
+				// every command answer stays where this fixture put it.
+				child, err := identifier.NewSessionID()
+				if err != nil {
+					b.Fatal(err)
+				}
 				live = append(live, hubcore.LiveEntry{
 					Entry: rendezvous.Entry{
 						PID:       10000 + written,
@@ -59,8 +66,10 @@ func benchThreadListHub(b testing.TB, liveEntries, pastOnly int) hubcore.WebConf
 						Provider:  "lunaroute",
 						StartedAt: time.Unix(int64(written)*60, 0),
 					},
-					SessionID: id,
-					Status:    appwire.ThreadStatusIdle,
+					SessionID:             id,
+					Status:                appwire.ThreadStatusIdle,
+					RunningSubagentIDs:    []string{child},
+					RunningSubagentStates: map[string]string{child: appwire.ThreadStatusActive},
 				})
 			}
 			written++

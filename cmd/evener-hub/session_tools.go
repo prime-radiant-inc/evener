@@ -1804,7 +1804,7 @@ func (o *sessionOperations) readCore(ctx context.Context, params appwire.ThreadR
 	// response merged from the saved page already carries that page's roots, so
 	// only the hub-owned capability bits are stamped on top.
 	if savedPageMerged {
-		resp.Thread = applyHubThreadFacts(cfg, resp.Thread)
+		resp.Thread = applyHubThreadFacts(ctx, cfg, resp.Thread)
 	} else {
 		resp.Thread = applyHubCapabilities(cfg, resp.Thread)
 	}
