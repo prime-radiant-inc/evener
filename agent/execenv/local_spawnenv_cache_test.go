@@ -237,4 +237,19 @@ func TestCommandEnvironment_CallerExtraLayersOverCachedBase(t *testing.T) {
 	if _, ok := again["EVENER_CALLER_ONLY"]; ok {
 		t.Fatal("a caller-only variable leaked into the cached base")
 	}
+
+	// CoreOnly restricts inherited entries to the core set but has always
+	// passed explicitly supplied entries through, secret-named or not: the
+	// caller named the variable, so the policy does not second-guess it.
+	env.EnvPolicy = EnvPolicyCoreOnly
+	t.Setenv("EVENER_INHERITED_ONLY", "1")
+	core := envToMap(env.commandEnvironment(map[string]string{
+		"EXTRA_SECRET": "explicit-is-allowed",
+	}))
+	if core["EXTRA_SECRET"] != "explicit-is-allowed" {
+		t.Fatalf("EnvPolicyCoreOnly dropped an explicitly supplied secret-named variable: %q", core["EXTRA_SECRET"])
+	}
+	if _, ok := core["EVENER_INHERITED_ONLY"]; ok {
+		t.Fatal("EnvPolicyCoreOnly passed a non-core inherited variable through")
+	}
 }

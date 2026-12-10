@@ -251,8 +251,10 @@ func filteredEnvFrom(extra map[string]string, inherited []string) []string {
 // layerCommandEnv copies the cached base child environment and layers the
 // caller's per-command extra map over it. A key present in extra replaces the
 // base's entry (skipped rather than duplicated), matching filteredEnvFrom's
-// overlay precedence, and under the default and core-only policies a
-// secret-named extra key is dropped just as filteredEnvFrom drops it.
+// overlay precedence. Under the default policy a secret-named extra key is
+// dropped just as filteredEnvFrom drops it; the core-only and all policies
+// pass explicitly supplied entries through, secret-named or not, and only
+// restrict which inherited entries they keep.
 //
 // The result is always non-nil: an empty non-nil Env tells os/exec to start the
 // child with an empty environment, while a nil Env means "inherit this
@@ -267,7 +269,7 @@ func layerCommandEnv(policy EnvVarPolicy, base []string, extra map[string]string
 		}
 		out = append(out, kv)
 	}
-	filterSecrets := policy == EnvPolicyDefault || policy == EnvPolicyCoreOnly
+	filterSecrets := policy == EnvPolicyDefault
 	for k, v := range extra {
 		if filterSecrets && sandbox.IsSecretEnvName(k) {
 			continue
