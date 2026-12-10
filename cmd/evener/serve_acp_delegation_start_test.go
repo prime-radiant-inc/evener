@@ -85,6 +85,21 @@ func awaitDelegationExit(recordDir string) {
 	}
 }
 
+// awaitDelegationFile holds a child peer until the test creates one release
+// file, so a caller can observe a negotiation or a cancel answer in flight.
+func awaitDelegationFile(recordDir, name string) {
+	deadline := time.Now().Add(30 * time.Second)
+	for {
+		if _, err := os.Stat(filepath.Join(recordDir, name)); err == nil {
+			return
+		}
+		if time.Now().After(deadline) {
+			os.Exit(24)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
 // writeDelegationChildRaw records one raw payload beside the child peer's
 // session exchange. The peer owns these files, so a failed write is the peer's
 // own failure, never the worker's.
@@ -202,6 +217,12 @@ func TestServeACPDelegationChildPeer(t *testing.T) {
 		}
 		switch msg.Method {
 		case "initialize":
+			if mode == "negotiate-pause" {
+				// Hold the ACP negotiation open until the test releases it, so a
+				// stop that arrives before a session binds is observable.
+				writeDelegationChildRaw(recordDir, "initialize-seen.json", json.RawMessage(`{"seen":true}`))
+				awaitDelegationFile(recordDir, "negotiate-release")
+			}
 			caps := map[string]any{}
 			if mode == "resume-capable" || mode == "resume-retired" || mode == "resume-failed" || mode == "settle-then-block" {
 				caps["sessionCapabilities"] = map[string]any{"resume": map[string]any{}}
@@ -293,6 +314,17 @@ func TestServeACPDelegationChildPeer(t *testing.T) {
 				// Stay inside the run: follow-up and concurrency cases need a
 				// child that has not ended its prompt.
 				continue
+			case "slow-cancel":
+				// Stay inside the run until the owner cancels it; the cancel
+				// answer waits for the test's release, so a stop can be
+				// observed while the prompt is still live. A follow-up
+				// generation echoes its brief and settles.
+				if prompted == 1 {
+					active = msg.ID
+					continue
+				}
+				chunk(brief)
+				reply(msg.ID, map[string]string{"stopReason": "end_turn"})
 			case "deadline-partial":
 				// A partial report the run deadline cancels; the child answers
 				// the cancel, so the grace path settles on the vendor's answer.
@@ -382,6 +414,10 @@ func TestServeACPDelegationChildPeer(t *testing.T) {
 			}
 		case "session/cancel":
 			writeDelegationChildRaw(recordDir, "cancel-seen.json", json.RawMessage(`{"cancelled":true}`))
+			if mode == "slow-cancel" {
+				awaitDelegationFile(recordDir, "cancel-release")
+				writeDelegationChildRaw(recordDir, "cancel-replied.json", json.RawMessage(`{"replied":true}`))
+			}
 			if active != nil {
 				reply(active, map[string]string{"stopReason": "cancelled"})
 				active = nil

@@ -52,9 +52,17 @@ type acpDelegateDriver struct {
 
 	mu       sync.Mutex
 	children map[string]*acpDelegateChild
+	// spawning holds the children still negotiating their first vendor session.
+	spawning map[string]*acpDelegateSpawn
 	// reasons records a closure a completed run requires, keyed by child, so
 	// the controller can put it in the settlement batch.
 	reasons map[string]string
+}
+
+// acpDelegateSpawn is one child's in-flight first binding; Close waits on done.
+type acpDelegateSpawn struct {
+	cancel context.CancelFunc
+	done   chan struct{}
 }
 
 // acpDelegateChild is one live child process and the archive it records into.
@@ -72,8 +80,11 @@ type acpDelegateChild struct {
 }
 
 func newACPDelegateDriver(stateDir, workingDir string) *acpDelegateDriver {
-	return &acpDelegateDriver{stateDir: stateDir, workingDir: workingDir, children: map[string]*acpDelegateChild{}, reasons: map[string]string{}}
+	return &acpDelegateDriver{stateDir: stateDir, workingDir: workingDir, children: map[string]*acpDelegateChild{}, spawning: map[string]*acpDelegateSpawn{}, reasons: map[string]string{}}
 }
+
+// errSpawnCancelled is the pre-bind stop's refusal: no prompt was sent.
+var errSpawnCancelled = errors.New("acpdelegate: the child was stopped while binding")
 
 // bindWorker names the root that hosts this driver's children, so their rows
 // and live history project onto it.
@@ -257,6 +268,9 @@ func delegateLaunchConfigRoot() string {
 func (d *acpDelegateDriver) Spawn(ctx context.Context, child acpdelegate.Child) (acpdelegate.Ending, error) {
 	live, err := d.bindChild(ctx, ctx, child, false)
 	if err != nil {
+		if errors.Is(err, errSpawnCancelled) {
+			return acpdelegate.Ending{Status: acpdelegate.OutcomeCancelled, Reason: "parent_interrupt"}, nil
+		}
 		return spawnFailed(spawnReason(err), err), err
 	}
 	return d.run(ctx, child, live)
@@ -275,20 +289,33 @@ func (d *acpDelegateDriver) Send(ctx context.Context, child acpdelegate.Child) (
 
 // Cancel ends the child's current run. The child stays resident.
 func (d *acpDelegateDriver) Cancel(ctx context.Context, childID string) error {
-	live := d.child(childID)
-	if live == nil {
-		return nil
+	if live, _ := d.stopHandles(childID); live != nil {
+		return live.session.Cancel(ctx)
 	}
-	return live.session.Cancel(ctx)
+	return nil
 }
 
 // Close tears down one child's runtime handles and retires its vendor group.
 func (d *acpDelegateDriver) Close(_ context.Context, childID string) error {
-	live := d.child(childID)
-	if live == nil {
-		return nil
+	live, spawn := d.stopHandles(childID)
+	switch {
+	case live != nil:
+		return d.retire(childID, live)
+	case spawn != nil:
+		<-spawn.done // The binding owns its process until it has torn it down.
 	}
-	return d.retire(childID, live)
+	return nil
+}
+
+// stopHandles marks one child stopped and reports its session or its binding.
+func (d *acpDelegateDriver) stopHandles(childID string) (*acpDelegateChild, *acpDelegateSpawn) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	live, spawn := d.children[childID], d.spawning[childID]
+	if spawn != nil {
+		spawn.cancel()
+	}
+	return live, spawn
 }
 
 // ReconcileChild restores one child's archive through its recorded session id.
@@ -345,6 +372,18 @@ func (d *acpDelegateDriver) ResumeChild(ctx context.Context, child acpdelegate.C
 // A resumed binding resigns the archived vendor claim first, so a process from
 // the previous worker can never answer for the live one.
 func (d *acpDelegateDriver) bindChild(ctx, watch context.Context, child acpdelegate.Child, resume bool) (*acpDelegateChild, error) {
+	startup, stop := context.WithTimeout(ctx, acpDelegateSpawnBudget)
+	defer stop()
+	spawn := &acpDelegateSpawn{cancel: stop, done: make(chan struct{})}
+	d.mu.Lock()
+	d.spawning[child.ChildID] = spawn
+	d.mu.Unlock()
+	defer func() {
+		d.mu.Lock()
+		delete(d.spawning, child.ChildID)
+		d.mu.Unlock()
+		close(spawn.done)
+	}()
 	store, err := d.openChildStore(child)
 	if err != nil {
 		return nil, err
@@ -370,11 +409,12 @@ func (d *acpDelegateDriver) bindChild(ctx, watch context.Context, child acpdeleg
 	}
 	// The command runs under Background: a child is resident across requests.
 	cmd := profile.NewCommand(context.Background(), child.WorkingDir)
-	startup, stop := context.WithTimeout(ctx, acpDelegateSpawnBudget)
-	defer stop()
 	observer := &acpDelegateObserver{store: store}
 	session, err := acpclient.Open(startup, cmd, child.WorkingDir, vendorID, []acp.McpServer{}, observer)
 	if err != nil {
+		if errors.Is(context.Cause(startup), context.Canceled) {
+			return fail(errSpawnCancelled)
+		}
 		return fail(err)
 	}
 	if pgid, started, ok := session.ProcessIdentity(); ok {
@@ -407,6 +447,11 @@ func (d *acpDelegateDriver) bindChild(ctx, watch context.Context, child acpdeleg
 	}
 	live := &acpDelegateChild{sessionID: child.ChildSessionID, session: session, store: store, observer: observer}
 	d.mu.Lock()
+	if startup.Err() != nil {
+		d.mu.Unlock()
+		_ = d.retire(child.ChildID, live)
+		return nil, errSpawnCancelled
+	}
 	d.children[child.ChildID] = live
 	d.mu.Unlock()
 	go d.retireWhenDone(watch, child.ChildID, live)
@@ -426,7 +471,15 @@ func (d *acpDelegateDriver) run(ctx context.Context, child acpdelegate.Child, li
 			d.escalate(child.ChildID, live)
 		}
 	}()
+	// Adding under the registry lock keeps a retiring Wait from starting first,
+	// and refusing a retired session keeps store.Begin off a closing store.
+	d.mu.Lock()
+	if d.children[child.ChildID] != live {
+		d.mu.Unlock()
+		return spawnFailed("unavailable", errors.New("acpdelegate: child session has already retired")), nil
+	}
 	live.runWG.Add(1)
+	d.mu.Unlock()
 	defer live.runWG.Done()
 
 	capture := newACPTrailingText()
@@ -531,7 +584,7 @@ func (d *acpDelegateDriver) classify(childID string, live *acpDelegateChild, cap
 		if errors.Is(result.Err, acpclient.ErrAuthenticationRequired) {
 			ending.Reason = "auth"
 		}
-		if exited(live.session.Done()) && !live.session.SupportsResume() {
+		if !live.session.SupportsResume() && (exited(live.session.TransportDone()) || exited(live.session.Done())) {
 			// An unexpected exit spends the resume opportunity only for a
 			// harness that never offered one.
 			d.markCloseReason(childID, "no_resume")
@@ -645,6 +698,15 @@ func (d *acpDelegateDriver) retire(childID string, live *acpDelegateChild) error
 // only after its children's processes and archives are closed.
 func (d *acpDelegateDriver) closeAll() {
 	d.mu.Lock()
+	spawns := slices.Collect(maps.Values(d.spawning))
+	for _, spawn := range spawns {
+		spawn.cancel()
+	}
+	d.mu.Unlock()
+	for _, spawn := range spawns {
+		<-spawn.done
+	}
+	d.mu.Lock()
 	ids := slices.Collect(maps.Keys(d.children))
 	d.mu.Unlock()
 	for _, id := range ids {
@@ -664,7 +726,8 @@ func (d *acpDelegateDriver) child(childID string) *acpDelegateChild {
 // session. A child retired outside its settlement answers false, so the
 // controller resumes it instead of sending to a session nobody holds.
 func (d *acpDelegateDriver) ChildLive(childID string) bool {
-	return d.child(childID) != nil
+	live := d.child(childID)
+	return live != nil && !exited(live.session.TransportDone()) && !exited(live.session.Done())
 }
 
 // publishChild records one hosted child's event on the root that serves it.

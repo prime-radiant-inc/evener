@@ -241,6 +241,9 @@ func (s *Session) supervise(cmd *exec.Cmd, output *os.File) {
 }
 func (s *Session) Done() <-chan struct{} { return s.done }
 
+// TransportDone reports the vendor connection's exit, which precedes Done.
+func (s *Session) TransportDone() <-chan struct{} { return s.conn.Done() }
+
 // ProcessIdentity reports the harness process group's id and its leader's
 // start time. ok is false where process groups are unsupported or the start
 // time could not be read; a worker that cannot claim the group cannot offer a

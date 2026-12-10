@@ -221,7 +221,14 @@ func (c *Controller) finishStop(plan *stopPlan, stop ChildStop, err error) {
 func (c *Controller) StopRun(_ context.Context, req StopRequest) (RunStop, error) {
 	digest := stopDigest(req)
 	c.mu.Lock()
-	defer c.mu.Unlock()
+	// The cancel waits outside the lock, after the answer is committed.
+	var stopped *runRecord
+	defer func() {
+		c.mu.Unlock()
+		if stopped != nil {
+			c.stopOpenRun(stopped, delegatestore.OutcomeCancelled, interruptedReason)
+		}
+	}()
 	if c.closed {
 		return RunStop{}, ErrClosed
 	}
@@ -253,9 +260,7 @@ func (c *Controller) StopRun(_ context.Context, req StopRequest) (RunStop, error
 	if err != nil {
 		return RunStop{}, err
 	}
-	if err := c.settleStoppedRunLocked(req.ChildID, rec.generation, delegatestore.OutcomeCancelled, interruptedReason); err != nil {
-		return RunStop{}, err
-	}
+	rec.stopping = true
 	if err := c.appendLocked(delegatestore.Event{
 		Kind:       delegatestore.EventDelegateAdmissionRecorded,
 		DelegateID: req.ChildID,
@@ -266,9 +271,10 @@ func (c *Controller) StopRun(_ context.Context, req StopRequest) (RunStop, error
 			Receipt:   raw,
 		},
 	}); err != nil {
+		rec.stopping = false
 		return RunStop{}, err
 	}
-	c.cancelChildLocked(req.ChildID)
+	stopped = rec
 	return answer, nil
 }
 
@@ -276,7 +282,13 @@ func (c *Controller) StopRun(_ context.Context, req StopRequest) (RunStop, error
 // which has no request id to replay. It answers whether a run was stopped.
 func (c *Controller) StopLatestRun(_ context.Context, childID string) (bool, error) {
 	c.mu.Lock()
-	defer c.mu.Unlock()
+	var stopped *runRecord
+	defer func() {
+		c.mu.Unlock()
+		if stopped != nil {
+			c.stopOpenRun(stopped, delegatestore.OutcomeCancelled, interruptedReason)
+		}
+	}()
 	switch {
 	case c.closed:
 		return false, ErrClosed
@@ -291,14 +303,39 @@ func (c *Controller) StopLatestRun(_ context.Context, childID string) (bool, err
 		return false, unknownChild(childID)
 	}
 	rec := child.runs[child.generation]
-	if rec == nil || rec.settled {
+	if rec == nil || rec.settled || rec.stopping {
 		return false, nil
 	}
-	if err := c.settleStoppedRunLocked(childID, rec.generation, delegatestore.OutcomeCancelled, interruptedReason); err != nil {
-		return false, err
-	}
-	c.cancelChildLocked(childID)
+	rec.stopping = true
+	stopped = rec
 	return true, nil
+}
+
+// stopOpenRun drives one open run's cancel to completion, then settles it.
+func (c *Controller) stopOpenRun(rec *runRecord, status delegatestore.OutcomeStatus, reason string) {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(c.ctx), acpStopBudget)
+	defer cancel()
+	if err := c.driver.Cancel(ctx, rec.childID); err != nil {
+		c.reportError(err)
+	}
+	select {
+	case <-rec.done:
+	case <-ctx.Done():
+		// A driver that never answers its cancel is closed.
+		closeCtx, closeCancel := context.WithTimeout(context.WithoutCancel(c.ctx), acpStopBudget)
+		defer closeCancel()
+		if err := c.driver.Close(closeCtx, rec.childID); err != nil {
+			c.reportError(err)
+		}
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if rec.settled {
+		return
+	}
+	if err := c.settleStoppedRunLocked(rec.childID, rec.generation, status, reason); err != nil {
+		c.reportError(err)
+	}
 }
 
 // ShutdownChildren closes every child this controller still lists. Each open
@@ -395,26 +432,6 @@ func stoppedRunEvents(childID string, generation uint64, status delegatestore.Ou
 		DeliveryAcknowledged: &delegatestore.DeliveryAcknowledged{DeliveryID: deliveryID},
 	}
 	return finished, ack
-}
-
-// cancelChild starts one child's cancel outside the controller lock. The
-// cancel outlives the request that asked for it.
-func (c *Controller) cancelChild(childID string) {
-	c.mu.Lock()
-	c.cancelChildLocked(childID)
-	c.mu.Unlock()
-}
-
-// cancelChildLocked starts one child's cancel goroutine. The caller holds the
-// mutex; the driver call happens outside it.
-func (c *Controller) cancelChildLocked(childID string) {
-	c.wg.Go(func() {
-		ctx, cancel := context.WithTimeout(context.WithoutCancel(c.ctx), acpStopBudget)
-		defer cancel()
-		if err := c.driver.Cancel(ctx, childID); err != nil {
-			c.reportError(err)
-		}
-	})
 }
 
 // shuttingDownRefusal is the typed refusal every delegation verb answers once

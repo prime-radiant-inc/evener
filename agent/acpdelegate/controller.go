@@ -187,6 +187,8 @@ type runRecord struct {
 	// turn ends the run; another turn leaves it alone.
 	parentTurn string
 	done       chan struct{}
+	// stopping marks a run whose cancel is in flight, so it stays unsettled.
+	stopping bool
 }
 
 // New opens the parent's delegate journal and rebuilds the controller index. It
@@ -449,6 +451,9 @@ func (c *Controller) beginSend(ctx context.Context, req SendRequest, digest stri
 		// admitting a new generation now would race the close.
 		return sendPlan{}, stopPendingRefusal(req.ChildID)
 	}
+	if c.runStoppingLocked(child) {
+		return sendPlan{}, stopPendingRefusal(req.ChildID)
+	}
 	if err := checkAfterRun(req.ChildID, req.AfterRun, child, c.runs); err != nil {
 		return sendPlan{}, err
 	}
@@ -535,6 +540,9 @@ func (c *Controller) commitSend(req SendRequest, digest string, plan sendPlan) (
 			Message: fmt.Sprintf("child %q changed while its follow-up was admitted", req.ChildID),
 		}
 	}
+	if c.runStoppingLocked(child) {
+		return Receipt{}, true, stopPendingRefusal(req.ChildID)
+	}
 	if running := c.runningLocked(); running >= delegateConcurrencyLimit {
 		return Receipt{}, true, &RefusalError{
 			Code:    RefusalConcurrencyLimit,
@@ -598,6 +606,12 @@ func (c *Controller) childLiveLocked(childID string) bool {
 	return c.live[childID]
 }
 
+// runStoppingLocked reports whether the child's open generation is stopping.
+func (c *Controller) runStoppingLocked(child *childRecord) bool {
+	rec := child.runs[child.generation]
+	return rec != nil && !rec.settled && rec.stopping
+}
+
 // childInputLocked rebuilds the driver's view of one child for a generation.
 func (c *Controller) childInputLocked(childID string, generation uint64) Child {
 	child := c.children[childID]
@@ -641,7 +655,7 @@ func (c *Controller) InterruptParentTurn(turnID string) {
 	if turnID == "" {
 		return
 	}
-	var targets []string
+	var targets []*runRecord
 	c.mu.Lock()
 	c.interrupted[turnID] = struct{}{}
 	for _, childID := range c.order {
@@ -650,18 +664,15 @@ func (c *Controller) InterruptParentTurn(turnID string) {
 			continue
 		}
 		rec := child.runs[child.generation]
-		if rec == nil || rec.settled || rec.parentTurn != turnID {
+		if rec == nil || rec.settled || rec.stopping || rec.parentTurn != turnID {
 			continue
 		}
-		if err := c.settleStoppedRunLocked(childID, rec.generation, delegatestore.OutcomeCancelled, interruptedReason); err != nil {
-			c.reportError(err)
-			continue
-		}
-		targets = append(targets, childID)
+		rec.stopping = true
+		targets = append(targets, rec)
 	}
 	c.mu.Unlock()
-	for _, childID := range targets {
-		c.cancelChild(childID)
+	for _, rec := range targets {
+		c.stopOpenRun(rec, delegatestore.OutcomeCancelled, interruptedReason)
 	}
 }
 
@@ -737,6 +748,19 @@ func (c *Controller) Close() error {
 // runChild drives one admitted generation to its durable settlement.
 func (c *Controller) runChild(child Child) {
 	defer c.wg.Done()
+	c.mu.Lock()
+	rec := c.runs[runReceipt(child.ChildID, child.Generation)]
+	stoppedEarly := rec != nil && (rec.settled || rec.stopping)
+	if !stoppedEarly {
+		_, stoppedEarly = c.stopping[child.ChildID]
+	}
+	c.mu.Unlock()
+	if stoppedEarly {
+		if settleErr := c.settle(child, Ending{Status: OutcomeCancelled, Reason: interruptedReason}, ""); settleErr != nil {
+			c.reportError(settleErr)
+		}
+		return
+	}
 	var ending Ending
 	var err error
 	if child.Generation > 1 {
@@ -790,6 +814,10 @@ func (c *Controller) settle(child Child, ending Ending, closeReason string) erro
 	}
 	if c.closed {
 		return ErrClosed
+	}
+	if rec.stopping && ending.Status != OutcomeCompleted {
+		// A parent-requested stop owns this run's settlement and its resumability.
+		return c.settleStoppedRunLocked(child.ChildID, child.Generation, delegatestore.OutcomeCancelled, interruptedReason)
 	}
 	packet, outcome, disposition := terminalFor(ending, c.now())
 	deliveryID := runDeliveryID(child.ChildID, child.Generation)

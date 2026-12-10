@@ -73,14 +73,18 @@ func (d *gatedStopDriver) Send(ctx context.Context, child Child) (Ending, error)
 
 func (d *gatedStopDriver) Cancel(context.Context, string) error { return nil }
 
-func (d *gatedStopDriver) Close(_ context.Context, childID string) error {
+func (d *gatedStopDriver) Close(ctx context.Context, childID string) error {
 	gate := d.gate(d.closes, childID)
 	d.mu.Lock()
 	d.order = append(d.order, childID)
 	d.mu.Unlock()
 	d.closing <- childID
-	<-gate.ch
-	return nil
+	select {
+	case <-gate.ch:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
 }
 
 func (d *gatedStopDriver) ReconcileChild(context.Context, Child, bool) (bool, error) {
