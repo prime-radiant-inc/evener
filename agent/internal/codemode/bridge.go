@@ -162,7 +162,7 @@ type BridgeToolResult struct {
 type artifactWireArgs struct {
 	Op           string `json:"op"`
 	Ref          string `json:"ref"`
-	OffsetBytes  int64  `json:"offsetBytes"` //nolint:tagliatelle // JS artifacts.* API contract is camelCase
+	OffsetBytes  *int64 `json:"offsetBytes"` //nolint:tagliatelle // JS artifacts.* API contract is camelCase
 	MaxBytes     int    `json:"maxBytes"`    //nolint:tagliatelle // JS artifacts.* API contract is camelCase
 	StartLine    int    `json:"startLine"`   //nolint:tagliatelle // JS artifacts.* API contract is camelCase
 	Count        int    `json:"count"`
@@ -192,9 +192,10 @@ func decodeArtifactArgs(data []byte) (artifactWireArgs, error) {
 // BridgeArtifactRequest describes one artifacts.* host RPC.
 type BridgeArtifactRequest struct {
 	CallID       string
-	Op           string // "stat" | "read" | "lines" | "search"
+	Op           string // "stat" | "read" | "lines" | "search" | "list" | "last"
 	Ref          string
 	OffsetBytes  int64
+	OffsetSet    bool
 	MaxBytes     int
 	StartLine    int
 	Count        int
@@ -1365,11 +1366,16 @@ func ExecuteCell(outerTurnCtx context.Context, req CellRequest) CellResult {
 				untrack := trackInFlight(frame.ReqID, "artifact:"+raw.Op)
 				defer untrack()
 				artStart := clk.Now()
+				var offsetBytes int64
+				if raw.OffsetBytes != nil {
+					offsetBytes = *raw.OffsetBytes
+				}
 				val, err := req.Host.ArtifactOp(cellCtx, BridgeArtifactRequest{
 					CallID:       frame.ReqID,
 					Op:           raw.Op,
 					Ref:          raw.Ref,
-					OffsetBytes:  raw.OffsetBytes,
+					OffsetBytes:  offsetBytes,
+					OffsetSet:    raw.OffsetBytes != nil,
 					MaxBytes:     raw.MaxBytes,
 					StartLine:    raw.StartLine,
 					Count:        raw.Count,

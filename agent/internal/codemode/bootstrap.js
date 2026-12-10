@@ -299,7 +299,11 @@
           .then(
             (res) => {
               release();
-              resolve(decorate ? decorate(res) : res);
+              try {
+                resolve(decorate ? decorate(res) : res);
+              } catch (err) {
+                reject(err);
+              }
             },
             (err) => {
               release();
@@ -387,18 +391,41 @@
     }
     return content.replace(/^\d+[\t:]/gm, "");
   }
+  function __evenerIsShellTool__(name) {
+    return name === "shell" || name === "run_shell_command" || name === "exec_command" || name === "exec";
+  }
   function __evenerDecorateToolResult__(toolName, val) {
-    if (!val || typeof val !== "object" || Array.isArray(val)) return val;
-    if ((toolName === "shell" || toolName === "run_shell_command" || toolName === "exec_command") && !Object.prototype.hasOwnProperty.call(val, "text")) {
-      if (typeof val.output === "string") {
-        Object.defineProperty(val, "text", {
-          get() { return this.output; },
+    if (!val || typeof val !== "object" || Array.isArray(val) || !Object.isExtensible(val)) return val;
+    if (__evenerIsShellTool__(toolName)) {
+      if (!Object.prototype.hasOwnProperty.call(val, "stdout") && typeof val.output === "string") {
+        Object.defineProperty(val, "stdout", {
+          value: val.output,
+          writable: true,
           enumerable: false,
           configurable: true,
         });
-      } else if (typeof val.stdout === "string") {
-        Object.defineProperty(val, "text", {
-          get() { return this.stdout; },
+      }
+      if (!Object.prototype.hasOwnProperty.call(val, "text")) {
+        if (typeof val.output === "string") {
+          Object.defineProperty(val, "text", {
+            get() { return this.output; },
+            enumerable: false,
+            configurable: true,
+          });
+        } else if (typeof val.stdout === "string") {
+          Object.defineProperty(val, "text", {
+            get() { return this.stdout; },
+            enumerable: false,
+            configurable: true,
+          });
+        }
+      }
+      if (!Object.prototype.hasOwnProperty.call(val, "data")) {
+        Object.defineProperty(val, "data", {
+          get() { return this; },
+          set(v) {
+            Object.defineProperty(this, "data", { value: v, writable: true, enumerable: true, configurable: true });
+          },
           enumerable: false,
           configurable: true,
         });
@@ -435,6 +462,24 @@
       };
     },
   });
+
+  // Expose non-enumerable .stdout on artifacts.last results: shell-family text aliases .data, else "".
+  function __evenerDecorateLastResult(val) {
+    if (!val || typeof val !== "object" || Array.isArray(val) || !Object.isExtensible(val)) return val;
+    if (Object.prototype.hasOwnProperty.call(val, "stdout")) return val;
+    const tool = typeof val.tool === "string" ? val.tool : "";
+    const stdout =
+      __evenerIsShellTool__(tool) && val.encoding !== "base64" && typeof val.data === "string"
+        ? val.data
+        : "";
+    Object.defineProperty(val, "stdout", {
+      value: stdout,
+      writable: true,
+      enumerable: false,
+      configurable: true,
+    });
+    return val;
+  }
 
   const artifactsTarget = {
     stat(ref, opts) {
@@ -497,12 +542,33 @@
       );
       return __evenerQueuedHostCall__("artifact", JSON.stringify(payload));
     },
+    list(opts) {
+      __evenerValidateArtifactOpts__(
+        "list",
+        opts,
+        { limit: true },
+        { max_results: "limit" },
+        "artifacts.list({ limit? }) -> { entries: [{ ref, tool, bytes, isError, handle? }], truncated }"
+      );
+      return __evenerQueuedHostCall__(
+        "artifact",
+        JSON.stringify(Object.assign({ op: "list", ref: "", phase: __activePhase }, opts && typeof opts === "object" ? opts : null))
+      );
+    },
+    last(toolOrOpts) {
+      let filter = typeof toolOrOpts === "string" ? toolOrOpts : "";
+      if (!filter && toolOrOpts && typeof toolOrOpts === "object") {
+        const v = toolOrOpts.tool ?? toolOrOpts.name;
+        if (v !== undefined && v !== null) filter = String(v);
+      }
+      return __evenerQueuedHostCall__("artifact", JSON.stringify({ op: "last", ref: filter, phase: __activePhase }), __evenerDecorateLastResult);
+    },
   };
 
   globalThis.artifacts = __evenerMakeNamespaceProxy__(
     "artifacts",
     artifactsTarget,
-    "stat(ref), read(ref, { offsetBytes?, maxBytes? }), lines(ref, { startLine?, count? }), search(ref, pattern, { limit?, ignoreCase?, contextLines? })",
+    "stat(ref), read(ref, { offsetBytes?, maxBytes? }), lines(ref, { startLine?, count? }), search(ref, pattern, { limit?, ignoreCase?, contextLines? }), list({ limit? }), last(tool?) — ref may be artifact:<id>, job:<job_id>, call:<tool_call_id>, or \"last\"/\"last:<tool>\"",
     {
       info: "artifacts.stat",
       meta: "artifacts.stat",

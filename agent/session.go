@@ -197,11 +197,17 @@ type Session struct {
 	// a cross-package test that needs to tell two sessions' tally seams apart
 	// (SubagentTallyForTest) has no real value to seed short of running a
 	// whole delegate tree; this gives it one.
-	subagentTallyForTest      *appwire.SubagentTally
-	artifactStore             artifactStore
-	ownsArtifactStore         bool
-	codeWorkerPool            *codemode.WorkerPool
-	ownsCodeWorkerPool        bool
+	subagentTallyForTest *appwire.SubagentTally
+	artifactStore        artifactStore
+	ownsArtifactStore    bool
+	codeWorkerPool       *codemode.WorkerPool
+	ownsCodeWorkerPool   bool
+	// outerToolResults is the bounded newest-last ring of settled outer tool
+	// calls retained for transparent artifacts.* access from code cells
+	// (call:/last refs); outerToolResultsBytes tracks its inline UTF-8 total.
+	// Both are guarded by mu.
+	outerToolResults          []outerToolResult
+	outerToolResultsBytes     int
 	codeWorkspace             *codemode.WorkspaceStore
 	lastCodeWorkspaceGenID    string
 	lastCodeWorkspaceManifest string
