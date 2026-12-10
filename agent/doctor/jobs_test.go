@@ -648,3 +648,175 @@ func TestJobs_DelegateChildRefMatchesRootProjScheme(t *testing.T) {
 		t.Errorf("Delegates[1].TranscriptRef = %q, want empty", got)
 	}
 }
+
+// jobsDelegateFixture builds the delegate shape a jobs command meets on a
+// real state root: a root session whose journal names children in its own
+// bucket, children in a sibling project bucket, and children whose sessions
+// are gone. The six rows are what made the command re-enumerate the bucket
+// set once per child.
+func jobsDelegateFixture(t *testing.T) (base, rootSID string) {
+	t.Helper()
+	base = t.TempDir()
+	rootBucket := stateHomeBucket(base, hash1)
+	otherBucket := stateHomeBucket(base, hash2)
+	rootSID = sidA
+	writeSession(t, rootBucket, rootSID)
+	writeSession(t, rootBucket, sidB)
+	writeSession(t, rootBucket, childSID)
+	writeSession(t, otherBucket, grandchildSID)
+	writeSession(t, otherBucket, obsSID)
+
+	descriptors := []delegatestore.Descriptor{
+		{ChildSessionID: sidB, TranscriptRef: "local:" + sidB},
+		{ChildSessionID: childSID, TranscriptRef: "local:" + childSID},
+		{ChildSessionID: grandchildSID, TranscriptRef: "proj:" + hash2 + ":" + grandchildSID},
+		{ChildSessionID: obsSID, TranscriptRef: "local:" + obsSID},
+		{ChildSessionID: "01MISSINGCHILDSESSIONXXXXXX", TranscriptRef: "local:01MISSINGCHILDSESSIONXXXXXX"},
+		{ChildSessionID: "02MISSINGCHILDSESSIONYYYYYY", TranscriptRef: "proj:" + hash1 + ":02MISSINGCHILDSESSIONYYYYYY"},
+	}
+	events := make([]delegatestore.Event, 0, len(descriptors))
+	for i := range descriptors {
+		descriptors[i].OwnerSessionID = rootSID
+		descriptors[i].VisibleSessionID = rootSID
+		descriptors[i].Task = "inspect a child"
+		descriptors[i].AgentType = "worker"
+		descriptors[i].ToolNameCeiling = []string{"communicate"}
+		events = append(events, delegatestore.Event{
+			Kind:       delegatestore.EventDelegateCreated,
+			DelegateID: fmt.Sprintf("dlg_%d", i),
+			Created:    &delegatestore.DelegateCreated{Descriptor: descriptors[i]},
+		})
+	}
+	writeDelegateEvents(t, filepath.Join(rootBucket, "sessions", rootSID, "delegates.jsonl"), events)
+	return base, rootSID
+}
+
+// One jobs command resolves the bucket set once, not once per delegate row.
+func TestJobsEnumeratesBucketsOnce(t *testing.T) {
+	base, rootSID := jobsDelegateFixture(t)
+
+	originalGlob := globProjectBuckets
+	globs := 0
+	globProjectBuckets = func(pattern string) ([]string, error) {
+		globs++
+		return originalGlob(pattern)
+	}
+	t.Cleanup(func() { globProjectBuckets = originalGlob })
+
+	report, err := Jobs(context.Background(), base, rootSID, JobOpts{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(report.Delegates) != 6 {
+		t.Fatalf("delegates = %d, want 6: %+v", len(report.Delegates), report.Delegates)
+	}
+	if globs != 1 {
+		t.Fatalf("project bucket enumerations = %d, want 1 for the whole jobs command", globs)
+	}
+}
+
+// delegateRefsByPerCallLocate is the retired per-child resolution: Locate
+// re-enumerates the bucket set for every delegate row. The report's
+// TranscriptRef values must match exactly what that path produced.
+func delegateRefsByPerCallLocate(t *testing.T, base string, report JobReport) map[string]string {
+	t.Helper()
+	paths, err := Locate(base, report.SessionID)
+	if err != nil {
+		t.Fatalf("Locate(%q): %v", report.SessionID, err)
+	}
+	_, state, _, err := stableDoctorDelegates(context.Background(), paths)
+	if err != nil {
+		t.Fatalf("stableDoctorDelegates: %v", err)
+	}
+	want := map[string]string{}
+	for id, aggregate := range state {
+		if aggregate == nil || aggregate.Descriptor.OwnerSessionID != report.SessionID {
+			continue
+		}
+		sel := strings.TrimSpace(aggregate.Descriptor.TranscriptRef)
+		if sel == "" {
+			sel = aggregate.Descriptor.ChildSessionID
+		}
+		ref := ""
+		if sel != "" {
+			if childPaths, err := Locate(base, sel); err == nil {
+				ref = childPaths.TranscriptRef
+			}
+		}
+		want[id] = ref
+	}
+	return want
+}
+
+// Jobs' delegate refs are byte-identical to the per-call Locate path across
+// the layouts the resolver accepts: a state home with cross-bucket children,
+// an override/scratch root, and a session whose delegates come from its
+// job-tree root.
+func TestJobs_DelegateRefsMatchPerCallLocateOracle(t *testing.T) {
+	tests := []struct {
+		name    string
+		fixture func(t *testing.T) (base, sid string)
+	}{
+		{
+			name:    "state home with cross-bucket children",
+			fixture: jobsDelegateFixture,
+		},
+		{
+			name: "override scratch root",
+			fixture: func(t *testing.T) (string, string) {
+				base := t.TempDir()
+				rootSID := sidA
+				writeSession(t, base, rootSID)
+				writeSession(t, base, sidB)
+				writeDelegateEvents(t, filepath.Join(base, "sessions", rootSID, "delegates.jsonl"), []delegatestore.Event{
+					{Kind: delegatestore.EventDelegateCreated, DelegateID: "dlg_scratch", Created: &delegatestore.DelegateCreated{Descriptor: delegatestore.Descriptor{
+						OwnerSessionID: rootSID, VisibleSessionID: rootSID, ChildSessionID: sidB,
+						TranscriptRef: "local:" + sidB,
+						Task:          "inspect a child", AgentType: "worker", ToolNameCeiling: []string{"communicate"},
+					}}},
+				})
+				return base, rootSID
+			},
+		},
+		{
+			name: "delegates from the job-tree root",
+			fixture: func(t *testing.T) (string, string) {
+				base := t.TempDir()
+				bucket := stateHomeBucket(base, hash1)
+				rootSID, delegatedSID := sidA, sidB
+				writeSession(t, bucket, rootSID)
+				writeSession(t, bucket, delegatedSID)
+				writeSession(t, bucket, obsSID)
+				if err := schema.SaveSessionMeta(bucket, schema.SessionMeta{ID: delegatedSID, JobTreeRootSessionID: rootSID}); err != nil {
+					t.Fatal(err)
+				}
+				writeDelegateEvents(t, filepath.Join(bucket, "sessions", rootSID, "delegates.jsonl"), []delegatestore.Event{
+					{Kind: delegatestore.EventDelegateCreated, DelegateID: "dlg_redirect", Created: &delegatestore.DelegateCreated{Descriptor: delegatestore.Descriptor{
+						OwnerSessionID: delegatedSID, VisibleSessionID: delegatedSID, ChildSessionID: obsSID,
+						TranscriptRef: "proj:" + hash1 + ":" + obsSID,
+						Task:          "inspect a child", AgentType: "worker", ToolNameCeiling: []string{"communicate"},
+					}}},
+				})
+				return base, delegatedSID
+			},
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			base, sid := tc.fixture(t)
+			report, err := Jobs(context.Background(), base, sid, JobOpts{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			want := delegateRefsByPerCallLocate(t, base, report)
+			if len(want) != len(report.Delegates) {
+				t.Fatalf("delegates = %d, per-call oracle rows = %d", len(report.Delegates), len(want))
+			}
+			for _, row := range report.Delegates {
+				if row.TranscriptRef != want[row.DelegateID] {
+					t.Errorf("delegate %s TranscriptRef = %q, per-call Locate oracle = %q", row.DelegateID, row.TranscriptRef, want[row.DelegateID])
+				}
+			}
+		})
+	}
+}
