@@ -56,12 +56,12 @@ typography:
   place:
     fontFamily: "ui-serif, Georgia, serif"
     fontSize: "26px"
-    fontWeight: 600
+    fontWeight: 400
     lineHeight: "32px"
   your-message:
-    fontFamily: "SF system, system-ui, sans-serif"
-    fontSize: "16px"
-    lineHeight: "24px"
+    fontFamily: "ui-serif, Georgia, serif"
+    fontSize: "17px"
+    lineHeight: "26px"
   board-title:
     fontFamily: "SF system, system-ui, sans-serif"
     fontSize: "15px"
@@ -85,16 +85,16 @@ typography:
     fontWeight: 600
     lineHeight: "20px"
   body:
-    fontFamily: "SF system, system-ui, sans-serif"
-    fontSize: "16px"
-    lineHeight: "24px"
+    fontFamily: "ui-serif, Georgia, serif"
+    fontSize: "17px"
+    lineHeight: "26px"
   document:
     fontFamily: "ui-serif, Georgia, serif"
-    fontSize: "16px"
-    lineHeight: "24px"
+    fontSize: "17px"
+    lineHeight: "26px"
   machine:
     fontFamily: "Menlo, monospace"
-    fontSize: "15px"
+    fontSize: "14px"
     lineHeight: "20px"
   group-label:
     fontFamily: "SF system, system-ui, sans-serif"
@@ -205,7 +205,8 @@ A row opens the Session, one conversation with its agent, recorded in "The Sessi
 The implementation follows the phone’s appearance unless Display selects Light or Dark. `@evener/appwire-client/palette` is the one palette the web and the phone render, and owns the one OKLab mix the tints are derived with. `src/design/tokens.ts` aliases its roles onto the phone’s surface vocabulary; the frontmatter records the resulting values. The platform surfaces (page, grouped canvas, raised surface, inset field, pressed wash) take the shared values rather than a second transcription of iOS system colors. The pressed wash is the shared pressed/selected ground (`hover-2`); its light value and the light ink companions are tuned together so every ink clears 4.5:1 on it and the wash stays visibly distinct from the page. Only the reading ink is a native-only role. `useColors()` in `src/ui.tsx` retains compatibility aliases: its `surface` is `palette.inset`, and its `accent` is `palette.accentInk`; the guide’s `raised` tokens are `palette.surface`.
 
 ### Primary
-- **Accent ink:** Links, actions and checks. Accent-fill with on-fill text is the primary button and user message bubble pair; the brighter accent mark identifies interactive or unread state.
+- **Accent ink:** In Expo, actions and checks use accent ink. The primary button and sent-message bubble use accent fill and on-fill text; the brighter accent mark identifies interactive or unread state.
+- **Links:** Use one quiet link ink per theme. Keep the size and weight of the words around the link. Position or a familiar glyph can identify a destination in the UI. In prose, attach a destination glyph or underline the linked words.
 
 ### Neutral
 - **Page:** Near-white in light appearance, near-black in dark; the reading and Board ground. On the Duo's split it is both panes' ground: the Board sidebar and the conversation share it, the 1-unit edge hairline divides them, and the sidebar casts the shared float-family shadow recipe (`design/floatingShadow.ts`, the one owner for the under-bar's, the transcript stack's and the sidebar's lifts) turned sideways (`duoSurfaceStyles`) so it reads as a layer over the detail.
@@ -226,12 +227,12 @@ The implementation follows the phone’s appearance unless Display selects Light
 
 ## Typography
 
-The [shared type roles](../docs/product/visual-voice.md#type-one-voice-for-the-conversation) map to scaled native styles. The tokens above use CSS pixels for browser previews; [`typeRoles`](src/design/tokens.ts) records the Expo implementation. A person’s explicit reading face, text or code size, and density take precedence within their scope.
+The [shared type roles](../docs/product/visual-voice.md#type-one-voice-for-the-conversation) set the design target: only Reading and Work appear in the transcript. The frontmatter gives browser preview sizes in CSS pixels. Board, session and sheet measurements below describe Expo, including its smaller metadata labels; see [`typeRoles`](src/design/tokens.ts). A person’s explicit reading face, text or code size, and density take precedence within their scope.
 
 - **Place:** one full-size serif heading for the open Board, session or document. Use a scaled native title (`.title` on iOS); keep a compact navigation title native.
-- **Reading:** both speakers, questions and the composer use the same upright system sans (`.body`, about 17 pt on iOS). A dedicated document reader may use serif.
-- **Work:** intents, tool summaries, disclosures and controls use upright system sans at subheadline scale. Use semibold for a section or row name. Thoughts stay upright; reserve monospace for commands, paths, identifiers and literal output.
-- **Note:** keep a receipt’s age with the receipt. In the reading view mark a gap in the conversation once; make exact message times available in detail. Use tabular sans for counts and totals.
+- **Reading:** set both speakers in the same regular, upright serif, including questions and text in the composer. Use the iOS system serif scaled with `.body` (about 17 pt at the standard setting), or the Android platform serif at body scale. A dedicated document reader may use serif.
+- **Work:** use regular system sans at subheadline scale for the interface, including supporting rows, timestamps and receipts. Action counts, tool summaries, raw-evidence controls and fallbacks stay upright. Only an explicitly recorded tool intent takes the real italic of that same sans, at its summary’s size, weight and ink. Use mono at the surrounding size for literal commands, paths, identifiers and output.
+- Mark a long gap once, keep exact message times available in detail and use tabular figures for comparable counts and totals.
 
 Use the [shared spacing rhythm](../docs/product/visual-voice.md#space-show-what-belongs-together) in native units. Keep touch targets at least 44 pt on iOS and 48 dp on Android as rows wrap or density changes.
 
@@ -243,7 +244,7 @@ Use the [shared spacing rhythm](../docs/product/visual-voice.md#space-show-what-
 - **Section headings** (SF Pro semibold, 15/20, no added tracking): Sentence case for authored headings such as "Needs you · 4", "Working · 9" and "Where". Board bands use ink-hi; grouped sheets and model section labels use ink-mid. Machine labels remain as typed.
 
 ### Named Rules
-**The Sentence-case Section Rule.** Set section names in Work, semibold and untracked. Preserve user and machine names as typed.
+**The Sentence-case Section Rule.** Set section names in regular Work without extra tracking. Preserve user and machine names as typed.
 
 **Navigation text:** The fixed-height bar caps title and Back text at `23 / 17` of the default size (`src/headerText.ts`). Session title, Back count and the separate live-jump button expose the iOS Large Content Viewer and full accessibility labels. Body text and grouped rows retain their own Dynamic Type scaling; the header cap is not a general text-size limit.
 
@@ -282,7 +283,7 @@ In the former hosted iPhone workspace, Hubs opened the saved connections sheet t
 
 ### Band headers
 - **Shape:** Open text, no rule or card.
-- **Typography:** The shared 15/20 semibold section role, sentence case, ink-hi, without added tracking.
+- **Typography:** Expo uses its 15/20 semibold section style, sentence case, ink-hi, without added tracking.
 - **Behavior:** "Needs you · 4", "Working · 9". A band with nothing in it has no header.
 
 ### Board rows (signal and quiet)
@@ -360,10 +361,11 @@ The Session is one conversation, what the agent is doing now, and the place you 
 #### The transcript
 - **Detail levels:** Chat (just the conversation), Intent (plus one line for each action, saying what it set out to do, as the web draws it), Tools (plus every command it ran; tap one for its output), Activity (plus every command's output, open as it arrives) and Full (everything, including the agent's reasoning). The level is chosen per session in the ⋯ menu and remembered on this device; with none chosen, the session shows the hub's display setting. A toast confirms a change, since it often lands above the visible part of the transcript.
 - **Your message:** A right-aligned bubble in the solid brand accent fill (`#4F5BF5`) with white (`#FFFFFF`) text in both themes. A message steered into a running turn carries "Steered in mid-turn" beneath it.
-- **Agent message:** On the page, without a bubble. Keep consecutive updates on one text edge; name the speaker at a handoff. Use Reading for both speakers. Inline links, including their icons, keep the same link ink in prose and quiet status lines.
+- **Agent message:** Set replies on one leading edge, without a bubble. The sent bubble and its position distinguish speakers without rails or repeated bylines. Name a handoff and keep the author available to assistive technology. Preserve authored emphasis; never turn an agent update into an italic aside.
 - **Time markers:** A 13pt marker ("Today 3:00 PM") before the first turn, before a turn that starts after ten quiet minutes, and at a new day. Keep it with the turn it introduces.
-- **Runs:** Between updates, center the count in a fine ruled break. The full strip opens the steps and announces its expanded state; no triangle is needed. Include duration only when every step has timing. If a step failed, keep its name and known consequence beside one failure mark, visible even when the run is closed. Opening the run reveals each upright intent. Opening a step reveals its command output (the first 40 lines, then “Show all”), diff, file, error or images. Only literals use mono. A growing run stays open; the step in progress belongs to the live status line.
-- **Subagent:** The web's shape: a 2pt left rail in the state's hue, no card. The title and "running · 10m" or "failed · 11m" share one line, the latest activity ("Quiet 5m", "Waiting on 3 subagents", or the failure's reason) beneath. Tapping opens its own transcript.
+- **Runs:** Put the action count on the leading text edge between updates. Give the count and every nested disclosure one small, unfilled trailing chevron: right when closed, down when open. Align it with the first line in the same trailing slot at every depth; indent only the text. The whole row takes the tap and announces its expanded state.
+- **Evidence:** Include duration only when every step has timing. Keep a failed step’s name and known consequence beside one failure mark, even when the run is closed. With no recorded intent, show the upright tool summary alone. Opening a step reveals its command output (in Expo, the first 40 lines, then “Show all”), diff, file, error or images. A growing run stays open; the step in progress belongs to the live status line.
+- **Subagent:** Expo marks this status row with a 2pt edge in the state’s color. The title and "running · 10m" or "failed · 11m" share one line, the latest activity ("Quiet 5m", "Waiting on 3 subagents", or the failure's reason) beneath. Tapping opens its own transcript.
 - **Thought:** A settled thought reads "Thought for 12s", folded. The label opens the upright text. A live thought belongs to the live status line.
 - **Question (history):** Keep the question in Reading with the recorded answer beneath: “You answered: Drop them.” Reserve the attention mark for an open question in the dock.
 - **Your note:** A saved note shows as its own row where the agent was told: a 2pt left rule in the strong edge color, "You updated your note" in 13pt ink-mid, and the note in the same face as your message ("You cleared your note" alone when it was emptied).
@@ -381,7 +383,7 @@ The Session is one conversation, what the agent is doing now, and the place you 
 
 #### The ghosts
 - **Place:** The transcript's last rows, after its last message and just above the composer. They scroll with it, so they take none of its room; scrolled up in history, you don't see them.
-- **Shape:** A dashed, unfilled bubble (1pt strong-border, 18-unit radius, at most 85% wide) where your message will land, in the same Reading role. A routine receipt uses Note. A refused send keeps its failure mark, explanation and available actions beside the original message. Cancel and Discard use ink, the other text buttons accent ink.
+- **Shape:** A dashed, unfilled bubble (1pt strong-border, 18-unit radius, at most 85% wide) where your message will land, in the same Reading role. A routine receipt uses Work. A refused send keeps its failure mark, explanation and available actions beside the original message. Cancel and Discard use ink, the other text buttons accent ink.
 - **States:** Queued ("Queued · sends when this turn ends", with Steer now), held after a Stop ("Held · you stopped this turn", with Send now and Cancel), steering ("Steering · arrives at the next step"), sending ("Sending…"), unconfirmed ("Couldn't confirm this was sent", with Check and Discard) and refused ("Couldn't send this", with Edit and Discard).
 - **Behavior:** At most three queued messages show; the rest read "2 more queued", which opens the Queued messages sheet with every one and Steer all now. Tapping a bubble opens the rest of its actions (Edit, "Cancel message"). A queued or held message swipes left to Cancel. A queued message's actions hide while the hub is away; the message itself stays.
 
@@ -395,7 +397,7 @@ The Session is one conversation, what the agent is doing now, and the place you 
 - **Send:** A 44pt paper airplane (`paperplane.fill`) on the accent fill. Its placeholder and VoiceOver label say what it will do: "Message" and Send, "Tell the agent something…" and Queue message while the agent works, "Message to resume" and Send and resume on a shut-down session, "Answer or ask…" and Send answer while a question is open.
 - **Stop:** While the agent works and the draft is empty (no text and no image), Stop (a stop-sign octagon, `octagon.fill`, on the danger fill, in the same 44pt slot) replaces Send: with nothing to send, stopping is the immediate action. Any text or an attached image brings Send back. Stop needs the hub, so it hides while disconnected, and is disabled while a stop is in flight.
 - **+ menu:** Photo library, Camera, and Commands and skills, which opens a sheet of the built-in commands, then skills and plugin commands grouped by plugin; a choice puts its "/name" at the start of the draft.
-- **Model chip:** "DeepSeek 4.1 Flash · XHigh ⌄" opens the model sheet with search pinned under its title. Effort choices (Low to Max, "Applies from the next turn") and errors scroll above Recent and each provider’s models, so stacked choices at large text sizes cannot consume the list's viewport. A rejected change brings its error into view above the effort choices, including repeated refusals. Choices reserve a 24pt leading check column: selected rows draw an accent check, unchecked rows keep the same space; selection does not tint the whole row. Provider headings use the shared 15/20 section role without case transformation. It steps aside while the composer answers an open question.
+- **Model chip:** "DeepSeek 4.1 Flash · XHigh ⌄" opens the model sheet with search pinned under its title. Effort choices (Low to Max, "Applies from the next turn") and errors scroll above Recent and each provider’s models, so stacked choices at large text sizes cannot consume the list's viewport. A rejected change brings its error into view above the effort choices, including repeated refusals. Choices reserve a 24pt leading check column: selected rows draw an accent check, unchecked rows keep the same space; selection does not tint the whole row. Expo uses its 15/20 section style for provider headings without case transformation. It steps aside while the composer answers an open question.
 - **In the composer's place:** A session that runs an older Evener and needs a restart, or one that is paused, shows plain text with its one button instead.
 
 #### The Session sheet
@@ -436,12 +438,12 @@ New session sets up and starts a session; the Hub looks after the hub and this p
 ### The grouped list
 - **Page:** The sheet canvas behind, rows on the raised surface in groups with a 12-unit radius, inset 16 units from each side. Hairlines sit between rows, never around a group: inset 50 units when both adjacent direct rows have symbols (16 + 22 + 12), otherwise 16. No shadows.
 - **Section label:** SF Pro semibold 15/20, sentence case, no added tracking, ink-mid, inset 32 units ("Where", "Fleet"). Keep marketplace and provider names as typed. A literal identifier uses monospace; a human-readable name uses sans.
-- **Row:** Give an actionable row its platform touch minimum. Reserve a leading column for the symbol or picker check, including when unchecked. Let the value wrap beneath its label; use tabular figures for comparable values and mono for a literal path or identifier. Keep the trailing disclosure separate. A supporting line uses Note; a failure uses the footer treatment below. Action labels use accent ink and destructive actions use danger ink. Disabled rows retain their values and expose native disabled state.
+- **Row:** Give an actionable row its platform touch minimum. Reserve a leading column for the symbol or picker check, including when unchecked. Let the value wrap beneath its label; use tabular figures for comparable values and mono for a literal path or identifier. Keep the trailing disclosure separate. A supporting line uses Work; a failure uses the footer treatment below. Action labels use accent ink and destructive actions use danger ink. Disabled rows retain their values and expose native disabled state.
 - **Switch row:** The label and second line stay opaque, then a switch in the accent color, never the working green. When disabled, the label uses secondary ink unless it remains a separately actionable detail opener. The native switch carries its disabled state and is the VoiceOver control; an independently actionable row label remains its own element.
 - **Editable row:** `TextFieldRow` keeps its value visible when editing is unavailable: secondary ink at full opacity, with `editable={false}`. Machine values stay in Menlo; empty placeholders retain the interface face.
 - **Segmented control:** An inset container with a 12-unit radius and 2-unit padding/gaps; each segment has 10-unit corners, a 44pt minimum height and wrapping 15/20 text. Selection is a neutral raised surface in light appearance or pressed surface in dark, with semibold primary ink, not an accent or ink-filled pill. It becomes a vertical set of checked rows when text scale exceeds 1.2 or measured width per option is below 88 units; stacked rows reserve a leading check slot. Disabled labels use secondary ink. Choosing a different segment plays the selection tick; tapping the chosen segment does nothing.
 - **Tag:** A small capsule beside a value, 11pt semibold: amber for something a human must see ("Offline", "1 offline"), gray for version drift ("Hub runs 0.9.412", "1 on another version").
-- **Footer:** Put a routine receipt in Note under its group. A failure gets a mark and a Reading sentence in ordinary ink: what failed, what remains usable and what the person can do. Set only literal host output in mono.
+- **Footer:** Put a routine receipt in Work under its group. A failure gets a mark and a Reading sentence in ordinary ink: what failed, what remains usable and what the person can do. Set only literal host output in mono.
 - **Search field:** Set the rounded inset well inside a full-height input row with the page’s horizontal inset. A nonempty field has a separate Clear action. Give both targets their platform minimum. Filter as typed, with no capitalization or autocorrection.
 - **Header buttons:** Give Cancel, Done, Save and Start their own full-size targets. The action that finishes the page is semibold. A disabled action keeps its label and exposes its disabled state.
 

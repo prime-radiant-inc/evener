@@ -8,20 +8,19 @@ Download the [HTML specimen](visual-voice-specimen.html) from GitHub, or open it
 
 ## Type: one voice for the conversation
 
-Both people write in the **same upright sans**. Identify the speaker with a name, position or native message treatment, never by changing the alphabet halfway down the page. Use one serif title to say *where I am*. Use mono where the exact characters matter. A normal screen should be recognisable as Evener with the logo covered.
+**Two sizes in the transcript. One regular weight.** Read what either person said in upright serif. Read the work beneath it in smaller sans. Within that work, italic means *why the agent called the tool*; upright tells you what it did. Mono preserves the characters someone may need to copy.
 
 | Role | Web size / line¹ | Use it for | Native equivalent |
 | --- | --- | --- | --- |
-| Place | 26 / 32, semibold serif | The title of the Board, session or document you opened. One per reading surface. | Scaled serif title. A compact navigation bar keeps its native title. |
-| Reading | 16 / 24, regular sans | Your message, the agent’s reply, questions, explanations, the composer. | System body; on iPhone, Body (17 pt at the standard setting). |
-| Work | 15 / 20, regular sans | Intent, disclosure, control, row label. Semibold for a section or row name. | System subheadline or control style with the same relative prominence. |
-| Note | 13 / 18, regular sans | Age, owner, count or receipt attached to something you can already identify. | System footnote; tabular digits for figures you compare. |
+| Reading | 17 / 26, regular serif | What either person says: messages, updates, questions and the words being composed. | Scaled system serif body; on iPhone, Body (17 pt at the standard setting). |
+| Work | 14 / 20, regular sans | Counts, intents, tool summaries, timestamps, waits, controls and their labels. Metadata uses this same size. | One scaled system sans style, quieter than the reading body. |
+| Place, outside the transcript | 26 / 32, regular serif | One title for the Board, session or document you opened. | Scaled serif title. A compact navigation bar keeps its native title. |
 
-¹ Size and line height in CSS pixels at the default setting. Implement relative to the reader’s text setting. These are roles, not four fixed heights. **A count that *is* a control uses Work; a count beside a label uses Note.** A question or an error never shrinks to Note because a row is busy.
+¹ Size and line height in CSS pixels at the default setting. Scale with the reader. Use spacing, placement and secondary ink to distinguish a time from a label. Links inherit the size and weight of their sentence. A question or a failure consequence stays at reading size.
 
-- **Web:** Schibsted Grotesk for the working surface, Source Serif 4 for Place, JetBrains Mono for literals, with system fallbacks. **iPhone:** SF, New York and the system mono. **Android:** use platform sans, serif and mono. Match the apparent size and order, not identical pixels. A dedicated document reader may use serif body throughout. An explicit reading-face preference wins in its scope.
+- **Web:** Source Serif 4 for Reading and Place, Schibsted Grotesk for the interface, JetBrains Mono for literals. **iPhone:** the system serif (New York) for Reading and Place, SF for controls, system mono for literals. **Android:** use the corresponding platform serif, sans and mono. Honor an explicit reading-face preference. Both speakers keep one reading voice.
 - **Literal or language?** In “Couldn’t write `preview.json`”, only the filename is mono. Commands, code, diffs, exact output and opaque identifiers qualify. Use the Work size for an evidence block; optically match an inline literal to the sentence. A time, a count, a tool’s human-readable intent and an entire error explanation are not code.
-- **Emphasis:** regular text carries the story; semibold picks out a name or a consequence. Preserve an author’s meaningful *emphasis*, acronym, code or heading structure. The interface never italicises a whole class of entries, uppercases a section label, or turns every heading in a reply into another page title. Use sentence case; skip the label above the label.
+- **Italic has a source.** Set the tool call’s explicitly recorded intent in the real italic cut of the Work face, at the same size, weight and ink as its upright tool summary. If no intent was recorded, show the upright tool summary alone. Preserve emphasis the author put in a message. The transcript has no paragraph-level “aside” marker: progress updates, waits and timestamps stay upright.
 
 ## Space: show what belongs together
 
@@ -40,16 +39,16 @@ Use CSS px on web, pt on iOS and dp on Android as starting units. Safe areas, te
 
 ## A transcript under load
 
-1. **Let a run of replies read like paragraphs.** Your prompt has a quiet “You” or the native sent-message treatment. The agent replies in plain paragraphs on one left edge. Consecutive updates from the same agent need no new byline, avatar or box. Name a different agent when they take over, or when a search result drops the reader into an ambiguous passage. Keep the author available to assistive technology for every message. A timestamp does not identify a speaker.
-2. **Let the work between updates be a pause.** Center an upright “4 actions” in a fine, low-contrast rule across the text column. Make the whole break operable, give the count a subtle dotted underline at rest and a visible keyboard focus ring. A reader can pass straight over it or open it in place. Leave the triangle out. One call beside a sentence can simply name its intent. In richer detail modes, show every requested step on the leading edge; keep commands, diffs and output intact. Expanding evidence and opening a destination are separate actions.
+1. **Let a run of replies read like paragraphs.** Set a sent message apart by position or its native chat shape. Leave the received reply on the reading edge. Skip the speaker stripe, repeated “Agent:” labels and boxes around successive replies. Name a different agent when they take over or when the speaker would otherwise be ambiguous. Keep the author available to assistive technology for every message. A timestamp does not identify a speaker.
+2. **Let the work between updates be a pause.** Start “4 actions” at the reading edge. Open it to see each *recorded intent*, then its upright tool summary, then the arguments and result. All use the Work size. Keep secondary text legible. At every level put one small outline chevron at the trailing edge of the first line: right when closed, down when open. Indent the nested **words**; keep every mark in the same column. The whole row opens by touch or keyboard and exposes its expanded state. A recorded wait is a separate sentence; its job link goes to the job.
 3. **A consequence earns emphasis.** Leave a failed step’s scope and impact visible at the summary level. Show one failure mark and a plain sentence; name who can act and what they can do when known. Keep long diagnostics in the disclosure. Cluster repeats by common cause only when the record supports it. Different failures with different consequences stay distinguishable. A tool failure the agent recovered from is history, not a standing request for help.
 
-**Time marks a pause.** Put a small upright time in the reading column after a long gap or at a day change. Skip the column of italic ages beside consecutive messages. Exact times belong to individual messages: let a reader reveal them in place or open message details by touch, keyboard or screen reader. Hover alone is insufficient.
+**Time marks a pause.** Put one upright Work-size time in the reading column after a long gap or at a day change. Skip the column of ages beside consecutive messages. Exact times belong to individual messages: let a reader reveal them in place or open message details by touch, keyboard or screen reader. Hover alone is insufficient.
 
 | Same session, different outcome | What is visible before opening details |
 | --- | --- |
 | Healthy | “The revised preview is live.” Below: “20 checks passed” and “Published preview”, both inspectable. No success banner. |
-| Failed publish after the same checks | **Publish failed.** “The previous preview is still live. Sign in to the preview service before publishing again.” Below: “20 checks passed” and “Show publish output”. The expanded output contains the literal `401 Unauthorized`. |
+| Failed publish after the same checks | **Publish failed.** “The previous preview is still live. Sign in to the preview service before publishing again.” Below: “20 checks passed” and “Publish output”. The expanded output contains the literal `401 Unauthorized`. |
 
 The second example assumes the previous preview was verified. If its state is unknown, say so. If automatic recovery is underway, say what is retrying instead of asking the person to retry it too. Preserve the chosen detail level, the evidence and the user’s place. Volume changes how much is shown, never the typographic language.
 
@@ -63,9 +62,9 @@ On a wide workspace the open session gets the Place title. The session list and 
 
 ## Color, shape and access
 
-Cool neutral ground, clear ink, restrained indigo. Use indigo for links, selection, focus and the primary action. A native sent-message bubble may also use indigo to distinguish your words; keep its position and speaker identification when color is unavailable. Amber means a person is needed; green means verified activity; red marks failure or a destructive act. Completion usually needs words alone. A status word or distinct glyph must survive grayscale. Keep the text of an error in ordinary reading ink; spend the red on its mark. A pill belongs to a control or an independently meaningful state, not every noun. Motion reports a real change; respect reduced motion.
+Cool neutral ground, clear ink, restrained indigo. Save the accent for selection, focus and the primary action. Keep sent-message position and speaker identification when color is unavailable. Amber means a person is needed; green means verified activity; red marks failure or a destructive act. Completion usually needs words alone. A status word or distinct glyph must survive grayscale. Keep the text of an error in ordinary reading ink; spend the red on its mark. A pill belongs to a control or an independently meaningful state, not every noun. Motion reports a real change; respect reduced motion.
 
-**One destination, one ink.** Give inline links a solid underline and the same link color within each theme. That includes visited links, files, jobs and external URLs. In “Waiting for the publish job”, the surrounding words may be quiet; the linked words “publish job” keep their link ink. An icon inside that link inherits its color. Omit it if it adds no information. An unlinked icon takes the ink of its label unless it signals a real status.
+**Make the destination clear without brightening the whole sentence.** A navigation row in a list of destinations already looks operable. A link inside prose needs a cue beyond color: a small attached destination glyph or a restrained underline. Use one quiet link ink per theme for files, jobs, URLs and visited links. The glyph in “Waiting for the publish job” takes the ink of the linked words; a disclosure chevron takes the ink of its row. Keep keyboard focus unmistakable.
 
 Use the same glyph for the same action across clients; use a platform-native drawing of that glyph. Put glass or elevation on controls that float over work. Words and evidence need a steady ground even when content scrolls behind the controls.
 
@@ -73,6 +72,6 @@ Keep ordinary text, including metadata, at **4.5:1** contrast or better against 
 
 ## The review proof
 
-Review the same session on a wide screen and a narrow phone, in light and dark, at default and enlarged text. Read three consecutive updates. Can you tell who spoke without three bylines? Can you find an exact time, open the action break, and recognize the link inside a muted sentence? Now put one failure after twenty completed actions. Find what failed and what still works before opening the evidence. Reach and leave that evidence with a keyboard or screen reader without losing your place.
+Review the same session on a wide screen and a narrow phone, in light and dark, at default and enlarged text. Open a group of wrapping intents and one tool inside it. Does the reply still catch your eye first? Can you run your eye straight down the chevrons? Sample the reply, link, intent, summary and time: two sizes, one regular weight, italic only on the recorded reason or the author’s emphasis. Read three successive updates and follow the job link in its sentence. Then put one failure after twenty completed actions. Find what failed and what still works before opening the evidence. Reach and leave that evidence without losing your place.
 
 For platform mechanics see the [web style guide](../web-ui/design-system.md), [iPhone design gallery](../../ios/README.md#look-at-the-design) and [React Native design guide](../../mobile-native/DESIGN.md).

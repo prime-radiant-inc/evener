@@ -100,7 +100,7 @@ of measured usability improvement. Typography and spacing serve that division of
 The reader should be able to follow a claim, inspect what happened, and act without
 losing the conversation that made the evidence relevant.
 
-- **Put evidence beside claims.** A tool row leads with authored intent, then the exact
+- **Put evidence below the reply it supports.** A tool row leads with authored intent, then the exact
   action and target, then native code, diff, output or structured evidence. Intent explains
   why; it does not replace the action or prove the result. This adds hierarchy rather than
   another generated summary for the reader to trust.
@@ -112,7 +112,7 @@ losing the conversation that made the evidence relevant.
 - **Shared desktop icon rail (Option A).** Above `700px`, every transcript run row sits inside `.runContent` or `.intentGroupItems` (`--speaker-gutter`, 34px) and seats its leading icon in the `0–24px` speaker-avatar column via `styles/railseat.module.css` (`.seat` + `.gutterPull`) — live/compact/settled thoughts, tool calls, folded tool runs, static and collapsible notifications, steering dividers, and turn failures — so every line of readable text aligns on one unbroken vertical margin at `34px`. Below `700px`, the gutter collapses and leading icons sit inline ahead of their line.
 - **Keep thinking at intent density.** Chat omits reasoning rows. At Intent and above,
   compact live and settled summaries share the icon rail, the transcript activity
-  type, and a `--rhythm-item` vertical inset. Set the disclosed explanation in upright sans.
+  type, and a `--rhythm-item` vertical inset. Keep the summary label quiet and upright.
   Full keeps the richer reasoning presentation with its settled bulb in the same icon rail.
 - **Keep different facts distinct.** Delegate lifecycle, attention, immutable launch receipt
   and child-authored report answer different questions. A successful launch is not finished
@@ -171,8 +171,9 @@ losing the conversation that made the evidence relevant.
   The composer, selected rail row and secondary buttons keep their lift. One object gets one edge. Fields
   look editable, overlays retain boundaries and keyboard focus remains visible. Distinguish
   attention, activity, failure and selection with text or shape as well as color.
-- **Let the conversation read as conversation.** Identify the speaker by name and position.
-  Give both speakers’ words the same upright sans and reading measure. Spacing
+- **Let the conversation read as conversation.** Set both speakers’ words in upright Source Serif 4.
+  Sent and received placement identifies the speaker; name a different agent when needed.
+  Omit repeated `Agent:` bylines and preserve authored emphasis without inferring italic commentary. Spacing
   and aligned icons group routine tool calls. A failed call stands out before the reader
   opens it. Keep native evidence inspectable and the Open action separate from the
   disclosure. Pending delivery keeps its own cue.
@@ -335,24 +336,27 @@ Keep disclosure separate from file/transcript opening; retain existing folding a
 disclosure persistence. Evidence stays in its native code, diff, output or structured
 renderer rather than becoming a second prose summary.
 
-**Match counts to what they count.** Set intent, thought summaries and steering labels in
-upright sans. Use tabular sans digits for a count: Work when it opens the group, Note
-when it accompanies another label. An expanded command, diff or output uses Work-sized mono.
+**Disclose the work below the reply.** Follow [A transcript under load](../product/visual-voice.md#a-transcript-under-load).
+Set counts, tool summaries and raw-evidence labels in upright, muted Schibsted Grotesk at Work size.
+The renderer adds italics only to an explicitly recorded tool intent. Use the real Schibsted Grotesk
+italic at the same size, regular weight and ink as its upright summary. The intent labels a disclosure,
+not a heading. If no intent was recorded, show the upright summary alone. Use tabular digits for counts
+and Work-sized mono for commands, diffs and exact output.
 
-**In reading mode, let the count mark a pause.** Between updates by the same agent, use
-one fine ruled break with an upright, centered count. The whole break opens the work;
-the dotted underline and focus ring give it an affordance without a leading caret. Keep
-successive paragraphs free of repeated agent headers. In detailed views, align individual
-intents at the leading text edge. A prose or notification row breaks the run.
+Give each disclosure one small, unfilled trailing chevron: right when closed, down when open.
+Right-align it in the same fixed slot on the first line of every summary, from count to raw
+evidence. Indent only the text at each depth; wrapping never moves the chevron. The whole
+summary row toggles by pointer or keyboard and retains a visible focus ring. A prose or notification
+row breaks the run. The [widget inventory](#3-widget-inventory-locked-api) records the shipped variants.
 A collapsed Thought takes only the space its disclosure needs. On narrow screens and coarse pointers,
 each disclosure and separate Open control owns at least 44px in the layout, including Open
 on a wrapped summary's last line. Let larger text and expanded evidence grow the row.
 
-Inline destinations keep one underlined link treatment, including in quiet notices.
-Use the same link ink for visited and unvisited destinations within the theme. Draw a
-reference icon inside its link in `currentColor`; dim only the surrounding sentence.
+Make ordinary UI destinations recognizable by wording, position or a familiar glyph. Use the
+same quiet ink for visited and unvisited links and their icons. In running prose attach a destination
+glyph or underline the linked words so the destination is visible without hovering.
 
-Keep each kind icon at the head of its row. Even while collapsed, a failed call names
+The current tool row puts its kind icon at the leading edge. Even while collapsed, a failed call names
 the operation and its known consequence. A quiet `--surface-1` band and failure glyph
 mark the same row. Opening it reveals evidence directly underneath on `--surface-inset`.
 Keep the native code, diff and output renderers, including their internal scrolling.
@@ -481,18 +485,20 @@ quiet lift, and a floating layer retains a boundary and depth. Use whitespace, a
 columns and fine rules for structure; use one rounded surface for one object, and never a
 box inside a box.
 
-**Web type.** Apply the [type roles and default sizes](../product/visual-voice.md#type-one-voice-for-the-conversation)
-with Schibsted Grotesk upright for conversation, controls and section names. Reserve Source Serif 4
-for the place title or a standalone document by choice. Use JetBrains Mono for literals a reader
-might type, copy or compare; counts stay in tabular sans. Honor authored emphasis and font preferences.
+**Web type.** Use just two [text sizes](../product/visual-voice.md#type-one-voice-for-the-conversation) inside a transcript.
+Set both speakers in upright Source Serif 4 at Reading size. Set supporting text, including metadata,
+in Schibsted Grotesk at Work size. Routine text has one regular weight. Links inherit their sentence’s
+size and weight; counts, timestamps, controls and wait status stay upright. Use JetBrains Mono for literals
+a reader might type, copy or compare. An optional place title outside the stream uses Source Serif 4,
+as can a standalone document. Honor font and size preferences.
 
 Use the [spacing relationships](../product/visual-voice.md#space-show-what-belongs-together) inside
 each pane. Align a wrapped disclosure with its first word and its evidence below. In a busy list,
 let related rows share a leading edge instead of giving each fact a chip or each row a card.
 
 **Geometry is not decoration.** Preserve the shared reading/wide measure, alignment,
-font-size preferences, safe-area/keyboard rules and 899px mobile boundary. In reading
-mode, mark a pause within the text column; let readers reveal exact message times.
+font-size preferences, safe-area/keyboard rules and 899px mobile boundary. Let readers
+reveal exact message times in reading mode.
 Corners come from the radius ladder (§2) and nest concentrically: an inner corner is the
 outer corner less the inset between them, so a control inside a card never crowds the
 card's arc.
@@ -505,8 +511,8 @@ pane's existing scaffold marker, not a second layout prop, so the session title 
 aligned with the reading column.
 
 **Color is meaning.** Amber means a person is needed; green means actual ongoing work;
-red marks failure or destruction; indigo marks links, focus, selection and the one primary action
-on a surface. Accent is the brand hue, an indigo, and it is never a status. No decorative status
+red marks failure or destruction. Indigo marks focus, selection and the primary action.
+Links share one quiet ink per theme. Accent is never a status. No decorative status
 hues, invented activity, speculative progress bars or color-only distinctions.
 
 **Motion is evidence.** Nothing moves on its own. Preserve measured cadence and
@@ -1148,7 +1154,7 @@ six independent checks:
    widget earns a place on this list only when it has a state that genuinely needs one of the
    three hues — never for decoration. **`--accent` is deliberately exempt from this check
    entirely** — it's interaction chrome by definition (every interactive widget needs an accent
-   `:focus-visible` ring; accent also carries selection, links and the primary action's fill),
+   `:focus-visible` ring; accent also carries selection and the primary action's fill),
    so gating it would grow the
    allowlist by one entry per interactive widget forever while protecting nothing. The
    color-is-attention thesis guards the three *attention-class* hues' meanings; focus/selection

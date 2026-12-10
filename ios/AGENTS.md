@@ -147,14 +147,19 @@ Duo` closed, open, and rotated. The simulator tool can set the Duo's posture.
 
 - Colors come from `EvenerDesign`. No color literals in feature code.
 - Match the roles in `appwire-client/typescript/palette.ts`. Use indigo for
-  primary actions, links and selection, with the fixed indigo fill for delivered
+  primary actions and selection. The app also uses a fixed indigo fill for sent
   messages. Amber means attention, green means working, and red marks failure
   or a destructive action. Pair status colors with a shape or words.
-- Use upright SF for both speakers and for intents, thoughts and counts. Reserve
-  New York for one full-size place title and optionally a document reader.
+- Keep links regular in one quiet ink. Use position or a familiar glyph in the UI.
+  In prose, attach a destination glyph or underline the linked words.
+- Use upright system serif for both speakers (Body) and the place title, optionally for a reader.
+- Use regular Work-size SF for controls and metadata. Only an explicitly recorded tool
+  intent takes its real italic; its summary stays upright. Preserve authored emphasis.
   Use tabular SF for totals and system mono for machine text. Keep fixed
   sizes in `EvenerDesign`. Respect the person’s text and code sizes, spacing
   and any explicit reading face. iOS accessibility size is the minimum.
+- Make the whole row tappable. One small unfilled chevron points right when closed,
+  down when open. Indent only the text; keep its first-line trailing slot fixed at every depth.
 - SF Symbols for icons. System controls, sheets, and menus before custom
   ones.
 - Only three things move continuously: the working ring, the pulse trace,

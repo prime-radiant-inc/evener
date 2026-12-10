@@ -11,27 +11,28 @@
       color-scheme: light dark;
       --paper: light-dark(#f6f7f9, #16181c); --ink: light-dark(#1a1d23, #e3e3e8);
       --quiet: light-dark(#555b66, #b2b7c0); --edge: light-dark(#cbd0d8, #4c535f);
-      --well: light-dark(#eaedf2, #24272e); --link: light-dark(#3a44d6, #a8afff);
+      --well: light-dark(#eaedf2, #24272e); --link: light-dark(#405365, #bdcbd8);
+      --evidence: light-dark(#676b64, #a3a8b0); --focus: light-dark(#3a44d6, #a8afff);
       --failure: light-dark(#ad1d28, #f17478);
       --sans: "Schibsted Grotesk Variable", system-ui, sans-serif;
       --serif: "Source Serif 4 Variable", ui-serif, Georgia, serif;
       --mono: "JetBrains Mono Variable", ui-monospace, monospace;
-      --place: 600 1.625rem/2rem var(--serif); --reading: 400 1rem/1.5rem var(--sans);
-      --work: 400 .9375rem/1.25rem var(--sans); --note: 400 .8125rem/1.125rem var(--sans);
+      --place: 400 1.625rem/2rem var(--serif); --reading: 400 1.0625rem/1.625rem var(--serif);
+      --work: 400 .875rem/1.25rem var(--sans);
     }
     * { box-sizing: border-box; }
-    body { margin: 0; background: var(--paper); color: var(--ink); font: var(--reading); }
+    body { margin: 0; background: var(--paper); color: var(--ink); font: var(--work); }
     main { max-inline-size: 72rem; margin: auto; padding: 2rem clamp(1rem, 4vw, 3rem); }
     h1, h2, h3, p, dl, dd, pre { margin: 0; }
     h1, .place { font: var(--place); }
     h2, h3, .work, summary { font: var(--work); }
-    h2, h3, strong { font-weight: 600; }
-    .note, dt { color: var(--quiet); font: var(--note); font-variant-numeric: tabular-nums; }
-    a:any-link { color: var(--link); text-decoration: underline solid; text-underline-offset: .15em; }
+    .note, dt { color: var(--quiet); font: var(--work); font-variant-numeric: tabular-nums; }
+    a { color: var(--link); text-decoration: underline solid; text-underline-offset: .15em; }
+    nav a, a:has(svg) { text-decoration: none; }
+    a:any-link:is(:hover, :focus-visible) { text-decoration: underline; }
     a svg { width: .9em; height: .9em; margin-inline-end: .25em; vertical-align: -.08em; stroke: currentColor; fill: none; }
-    :focus-visible { outline: 2px solid var(--link); outline-offset: 2px; }
+    :focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
     .mast { display: flex; flex-wrap: wrap; align-items: baseline; gap: .25rem 1rem; border-block-end: 1px solid var(--edge); padding-block-end: .75rem; }
-    .mast strong { font-size: 1rem; }
     header { margin-block: 2rem; }
     header p { max-inline-size: 65ch; margin-block-start: .5rem; }
     nav { display: flex; flex-wrap: wrap; gap: 0 1rem; margin-block-start: .5rem; font: var(--work); }
@@ -44,9 +45,10 @@
     .case:first-child { padding-inline-end: 1.5rem; }
     .case h3 { color: var(--quiet); margin-block-end: 1rem; }
     .passage { max-inline-size: 65ch; }
-    .prompt { padding-inline-start: .75rem; border-inline-start: 2px solid var(--edge); margin-block-end: 1.5rem; }
+    .prompt { inline-size: fit-content; max-inline-size: 90%; margin: 0 0 1.5rem auto; padding: .625rem .875rem; border-radius: .875rem .875rem .25rem .875rem; background: var(--well); }
+    .prompt p, article[aria-label] > p:not(.note), .consequence p, .reading { font: var(--reading); }
     .sender { display: block; margin-block-end: .25rem; }
-    .aside { color: var(--quiet); margin-block-start: .5rem; }
+    article[aria-label] > p + p { margin-block-start: .5rem; }
     .pause { margin-block: 1.5rem .25rem; }
     .stamp { display: none; margin-block-start: .25rem; }
     .passage:has(input:checked) .stamp { display: block; }
@@ -54,16 +56,17 @@
     .times { display: inline-flex; align-items: center; gap: .5rem; min-block-size: 44px; margin-block-start: .75rem; cursor: pointer; }
     .times input { margin: 0; accent-color: var(--link); }
     .evidence { margin-block-start: 1rem; }
-    summary { display: flex; align-items: center; list-style: none; min-block-size: 44px; padding-block: .5rem; cursor: pointer; color: var(--quiet); text-decoration: underline dotted; text-underline-offset: .22em; }
+    summary { display: grid; grid-template-columns: minmax(0, 1fr) .875rem; gap: .75rem; align-content: center; align-items: start; min-block-size: 44px; padding: .375rem .25rem .375rem var(--inset, 0px); list-style: none; cursor: pointer; color: var(--evidence); }
     summary::marker { content: ""; }
     summary::-webkit-details-marker { display: none; }
-    summary:is(:hover, :focus-visible) { text-decoration-style: solid; }
-    .action-break > summary { gap: .75rem; }
-    .action-break > summary::before, .action-break > summary::after { content: ""; flex: 1; border-block-start: 1px solid var(--edge); }
-    .when-open, details[open] > summary .when-closed { display: none; }
-    details[open] > summary .when-open { display: inline; }
-    .steps { margin: 0 0 .75rem; padding-inline-start: 1.5rem; font: var(--work); }
-    pre { font: .9375rem/1.25rem var(--mono); padding: .75rem; background: var(--well); white-space: pre-wrap; overflow-wrap: anywhere; }
+    summary:hover { background: var(--well); }
+    .cue { grid-area: 1 / 2; place-self: start center; display: grid; place-items: center; width: .75rem; height: 1.25rem; pointer-events: none; }
+    .cue::before { content: ""; width: .35rem; height: .35rem; border: solid currentColor; border-width: 1.25px 1.25px 0 0; transform: rotate(45deg); }
+    details[open] > summary > .cue::before { transform: rotate(135deg); }
+    .action-break { margin-block: 1rem; }
+    .action-break > details { --inset: .75rem; }
+    .action-break > details > details { --inset: 1.5rem; }
+    pre { font: .875rem/1.25rem var(--mono); margin-inline-start: var(--inset, 0px); padding: .75rem; background: var(--well); white-space: pre-wrap; overflow-wrap: anywhere; }
     .consequence { display: grid; grid-template-columns: 1rem 1fr; gap: .5rem; }
     .consequence svg { margin-block-start: .25rem; width: 1rem; height: 1rem; color: var(--failure); }
     .consequence p + p { margin-block-start: .25rem; }
@@ -82,7 +85,7 @@
 </head>
 <body>
 <main>
-  <div class="mast"><strong>Evener</strong><span class="note">Design reference</span></div>
+  <div class="mast">Evener<span class="note">Design reference</span></div>
   <header>
     <h1>Evener’s visual voice</h1>
     <p>Follow the conversation first. When something breaks, see exactly where it broke and what still works.</p>
@@ -91,17 +94,25 @@
 
   <section id="rhythm" aria-labelledby="rhythm-title">
     <h2 id="rhythm-title">Reading a session</h2>
-    <p class="intro">Three updates from one agent. The work between them opens in place.</p>
+    <p class="intro">Three updates from one agent. Open a count, then an intent, then its tool to inspect this fictional run.</p>
     <div class="passage">
       <div class="prompt"><span class="note sender">You</span><p>Which preview can I share with the team?</p>
         <time class="note stamp" datetime="2026-06-12T10:12:08Z">10:12:08 UTC</time></div>
       <article aria-label="Agent update"><p>Both builds passed the same twenty checks. I’ll compare the publish results in the <a href="#sessions">preview report</a> to see which one went live.</p>
         <time class="note stamp" datetime="2026-06-12T10:13:26Z">10:13:26 UTC</time></article>
-      <details class="action-break"><summary><span><span class="when-open">Hide </span>4 actions</span></summary>
-        <ol class="steps"><li>Read the check results.</li><li>Compare the two builds.</li><li>Inspect the failed publish.</li><li>Verify the live preview.</li></ol>
+      <details class="action-break"><summary>4 actions<span class="cue" aria-hidden="true"></span></summary>
+        <details><summary><i>Read the check results.</i><span class="cue" aria-hidden="true"></span></summary>
+          <details><summary>Read checks.json<span class="cue" aria-hidden="true"></span></summary><pre>checks.json: 20 passed, 0 failed</pre></details></details>
+        <details><summary><i>Compare the two builds.</i><span class="cue" aria-hidden="true"></span></summary>
+          <details><summary>Read build records<span class="cue" aria-hidden="true"></span></summary><pre>builds.json: preview-41, preview-42</pre></details></details>
+        <details><summary><i>Inspect the failed publish.</i><span class="cue" aria-hidden="true"></span></summary>
+          <details><summary>Read publish result<span class="cue" aria-hidden="true"></span></summary><pre>preview-42: 401 Unauthorized</pre></details></details>
+        <details><summary><i>Verify the live preview.</i><span class="cue" aria-hidden="true"></span></summary>
+          <details><summary>Checked current preview<span class="cue" aria-hidden="true"></span></summary><pre>GET /previews/current: 200 OK
+current: preview-41</pre></details></details>
       </details>
       <article aria-label="Agent update"><p>Share the previous preview. The new build stopped at sign-in, so it never replaced the version that’s live.</p>
-        <p class="aside">Recorded in the <a href="#publish-output"><svg viewBox="0 0 16 16" aria-hidden="true" stroke-width="1.5" stroke-linejoin="round"><path d="M2 2.5h12v3H2zM2 7h9v3H2zM2 11.5h6v2H2z"/></svg>publish job</a>.</p>
+        <p>Recorded in the <a href="#publish-output"><svg viewBox="0 0 16 16" aria-hidden="true" stroke-width="1.5" stroke-linejoin="round"><path d="M2 2.5h12v3H2zM2 7h9v3H2zM2 11.5h6v2H2z"/></svg>publish job</a>.</p>
         <time class="note stamp" datetime="2026-06-12T10:14:03Z">10:14:03 UTC</time></article>
       <article aria-label="Agent update"><p class="note pause"><time datetime="2026-06-12T10:48:17Z"><span class="short-time">10:48</span><span class="stamp">10:48:17 UTC</span></time></p>
         <p>I checked again after sign-in. The new build is live at the same address. The link you sent still works.</p></article>
@@ -118,8 +129,8 @@
         <div class="prompt"><span class="note sender">You</span><p>Update the preview after the checks pass.</p></div>
         <article aria-label="Agent reply"><p>The revised preview is live.</p>
           <div class="evidence">
-            <details><summary>20 checks passed</summary><pre>checks: 20 passed, 0 failed</pre></details>
-            <details><summary>Published preview</summary><pre>201 Created
+            <details><summary>20 checks passed<span class="cue" aria-hidden="true"></span></summary><pre>checks: 20 passed, 0 failed</pre></details>
+            <details><summary>Published preview<span class="cue" aria-hidden="true"></span></summary><pre>201 Created
 current: preview-42</pre></details>
           </div>
         </article>
@@ -128,10 +139,10 @@ current: preview-42</pre></details>
         <h3 id="failed-title">Failed run</h3>
         <div class="prompt"><span class="note sender">You</span><p>Update the preview after the checks pass.</p></div>
         <article aria-label="Agent reply">
-          <div class="consequence"><svg aria-hidden="true" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="m5 1 6 0 4 4v6l-4 4H5l-4-4V5zM5.5 5.5l5 5m0-5-5 5"/></svg><div><p><strong>Publish failed.</strong> The previous preview is still live.</p><p>Sign in to the preview service before publishing again.</p></div></div>
+          <div class="consequence"><svg aria-hidden="true" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="m5 1 6 0 4 4v6l-4 4H5l-4-4V5zM5.5 5.5l5 5m0-5-5 5"/></svg><div><p>Publish failed. The previous preview is still live.</p><p>Sign in to the preview service before publishing again.</p></div></div>
           <div class="evidence">
-            <details><summary>20 checks passed</summary><pre>checks: 20 passed, 0 failed</pre></details>
-            <details><summary><span><span class="when-closed">Show</span><span class="when-open">Hide</span> publish output</span></summary><pre id="publish-output">401 Unauthorized
+            <details><summary>20 checks passed<span class="cue" aria-hidden="true"></span></summary><pre>checks: 20 passed, 0 failed</pre></details>
+            <details><summary>Publish output<span class="cue" aria-hidden="true"></span></summary><pre id="publish-output">401 Unauthorized
 GET /previews/current: 200 OK
 current: preview-41</pre></details>
           </div>
@@ -142,12 +153,11 @@ current: preview-41</pre></details>
 
   <section id="type" aria-labelledby="type-title">
     <h2 id="type-title">Type key</h2>
-    <p class="intro">Default web size and line height. This portable sheet uses local faces or their system fallbacks; text and controls scale with the reader.</p>
+    <p class="intro">Two sizes inside the transcript. Both use regular weight. This offline sheet uses installed faces or system fallbacks; the reader’s text setting scales both.</p>
     <dl class="key">
-      <div><dt>Place · 26/32</dt><dd class="place">Preview site</dd></div>
-      <div><dt>Reading · 16/24</dt><dd>The revised preview is live.</dd></div>
-      <div><dt>Work · 15/20</dt><dd class="work">Inspect publish output</dd></div>
-      <div><dt>Note · 13/18</dt><dd class="note">Updated 2m ago</dd></div>
+      <div><dt>Reading · 17/26</dt><dd class="reading">The revised preview is live.</dd></div>
+      <div><dt>Work · 14/20</dt><dd class="work"><i>Inspect the failed publish.</i><br>Read publish result<br><span class="note">Updated 2m ago</span></dd></div>
+      <div><dt>Place title · outside the transcript</dt><dd class="place">Preview site</dd></div>
     </dl>
   </section>
 </main>
