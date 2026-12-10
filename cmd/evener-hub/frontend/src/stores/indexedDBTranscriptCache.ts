@@ -60,16 +60,17 @@ const LEGACY_TRANSCRIPT_STORE_NAMES = [
   "transcriptMeta",
 ] as const;
 
-// Version 5 carried these derived stores. A version 4 database has none of
-// them, so their presence tells the upgrade which rows to reset. The two
-// fence stores survive every upgrade.
-const DERIVED_TRANSCRIPT_STORE_NAMES = [
+// Every derived store the upgrade resets. The two fence stores survive.
+export const DERIVED_TRANSCRIPT_STORE_NAMES = [
   SESSION_META_STORE,
   SESSION_REF_STORE,
   OUTLINE_ITEM_STORE,
   TURN_STORE,
   ITEM_BODY_STORE,
 ] as const;
+
+// Whole-session deletes range over every store whose key starts with cacheKey.
+const SESSION_RANGE_STORE_NAMES = [OUTLINE_ITEM_STORE, TURN_STORE, ITEM_BODY_STORE] as const;
 
 const OUTLINE_INDEX = "cacheKey";
 const IDENTITY_INDEX = "identity";
@@ -87,54 +88,6 @@ const OPTIONAL_COOLDOWN_MS = 60 * 1000;
 
 export function isQuotaExceededError(error: unknown): boolean {
   return error instanceof Error && error.name === "QuotaExceededError";
-}
-
-/**
- * One bounded metadata-only pass. Cold sessions lose optional bodies first;
- * whole cold sessions are dropped only when the browser rejected a write.
- * The triggering session is never whole-deleted.
- */
-function planHousekeeping(input: {
-  readonly sessions: readonly CachedSessionMeta[];
-  readonly activeCacheKey: string;
-  readonly targetBytes: number;
-  readonly pressure: boolean;
-  readonly maxSessions: number;
-}): { resetBodies: readonly CachedSessionMeta[]; deleteSessions: readonly CachedSessionMeta[] } {
-  let total = 0;
-  for (const session of input.sessions) total += session.outlineBytes + session.bodyBytes;
-  const goal = input.pressure ? Math.min(input.targetBytes, Math.floor(total * 0.9)) : input.targetBytes;
-  const order = input.sessions
-    .filter((session) => session.cacheKey !== input.activeCacheKey)
-    .sort(
-      (a, b) =>
-        Number(b.archived === true) - Number(a.archived === true) ||
-        a.accessedAt - b.accessedAt ||
-        a.cacheKey.localeCompare(b.cacheKey),
-    )
-    .slice(0, Math.max(0, input.maxSessions));
-  const resetBodies: CachedSessionMeta[] = [];
-  const reset = new Set<string>();
-  for (const session of order) {
-    if (total <= goal) break;
-    if (session.bodyBytes === 0) continue;
-    resetBodies.push(session);
-    reset.add(session.cacheKey);
-    total -= session.bodyBytes;
-  }
-  const deleteSessions: CachedSessionMeta[] = [];
-  if (!input.pressure) return { resetBodies, deleteSessions };
-  for (const session of order) {
-    if (total <= goal) break;
-    deleteSessions.push(session);
-    total -= session.outlineBytes + (reset.has(session.cacheKey) ? 0 : session.bodyBytes);
-  }
-  const active = input.sessions.find((session) => session.cacheKey === input.activeCacheKey);
-  if (active !== undefined && total > goal && active.bodyBytes > 0) {
-    resetBodies.push(active);
-  }
-  const deleted = new Set(deleteSessions.map((session) => session.cacheKey));
-  return { resetBodies: resetBodies.filter((session) => !deleted.has(session.cacheKey)), deleteSessions };
 }
 
 function hasStore(database: IDBDatabase, name: string): boolean {
@@ -204,12 +157,13 @@ export class IndexedDBTranscriptCachePort implements TranscriptCachePort {
   readonly #keyRange: typeof IDBKeyRange;
   readonly #now: () => number;
   readonly #lookupDeadlineMs: number;
-  readonly #softTargetBytes: number;
+  readonly #maxBytes: number;
   readonly #listeners = new Set<() => void>();
   #housekeepingTimer: ReturnType<typeof setTimeout> | undefined;
   #housekeepingRunning = false;
   #housekeepingPressure = false;
   #housekeepingKey = "";
+  #foregroundKey = "";
   #housekeepingAt = 0;
   #skipOptionalUntil = 0;
 
@@ -219,7 +173,7 @@ export class IndexedDBTranscriptCachePort implements TranscriptCachePort {
     this.#keyRange = options.keyRange ?? globalThis.IDBKeyRange;
     this.#now = options.now ?? Date.now;
     this.#lookupDeadlineMs = options.lookupDeadlineMs ?? TRANSCRIPT_CACHE_LOOKUP_DEADLINE_MS;
-    this.#softTargetBytes = options.softTargetBytes ?? options.maxBytes ?? TRANSCRIPT_CACHE_SOFT_TARGET_BYTES;
+    this.#maxBytes = options.maxBytes ?? TRANSCRIPT_CACHE_SOFT_TARGET_BYTES;
     this.#connection = new IDBConnection({
       indexedDB,
       databaseName: options.databaseName ?? SESSION_CACHE_DATABASE_NAME,
@@ -343,9 +297,7 @@ export class IndexedDBTranscriptCachePort implements TranscriptCachePort {
   async #deleteSessionRows(transaction: IDBTransaction, cacheKey: string): Promise<void> {
     // Every per-session key starts with cacheKey, so one range bounds all rows.
     const range = this.#keyRange.bound([cacheKey], [cacheKey, []], false, true);
-    transaction.objectStore(OUTLINE_ITEM_STORE).delete(range);
-    transaction.objectStore(TURN_STORE).delete(range);
-    transaction.objectStore(ITEM_BODY_STORE).delete(range);
+    for (const name of SESSION_RANGE_STORE_NAMES) transaction.objectStore(name).delete(range);
     await this.#deleteByIndex(transaction, SESSION_REF_STORE, OUTLINE_INDEX, cacheKey);
     transaction.objectStore(SESSION_META_STORE).delete(cacheKey);
   }
@@ -379,7 +331,8 @@ export class IndexedDBTranscriptCachePort implements TranscriptCachePort {
 
   async #housekeep(): Promise<void> {
     if (this.#housekeepingRunning) return;
-    const cacheKey = this.#housekeepingKey;
+    const triggerKey = this.#housekeepingKey;
+    const foregroundKey = this.#foregroundKey;
     const pressure = this.#housekeepingPressure;
     this.#housekeepingRunning = true;
     this.#housekeepingPressure = false;
@@ -391,20 +344,37 @@ export class IndexedDBTranscriptCachePort implements TranscriptCachePort {
         async (transaction, complete) => {
           const metaStore = transaction.objectStore(SESSION_META_STORE);
           const metas = (await requestResult(metaStore.getAll())) as CachedSessionMeta[];
-          const plan = planHousekeeping({
-            sessions: metas,
-            activeCacheKey: cacheKey,
-            targetBytes: this.#softTargetBytes,
-            pressure,
-            maxSessions: HOUSEKEEPING_MAX_SESSIONS,
-          });
-          const deletedSessions = new Set(plan.deleteSessions.map((meta) => meta.cacheKey));
-          for (const meta of plan.deleteSessions) await this.#deleteSessionRows(transaction, meta.cacheKey);
-          for (const meta of plan.resetBodies) {
-            if (deletedSessions.has(meta.cacheKey)) continue;
+          const order = metas
+            .map((meta) => ({ ...meta }))
+            .sort(
+              (a, b) =>
+                Number(b.archived === true) - Number(a.archived === true) ||
+                a.accessedAt - b.accessedAt ||
+                a.cacheKey.localeCompare(b.cacheKey),
+            );
+          let total = 0;
+          for (const meta of order) total += meta.outlineBytes + meta.bodyBytes;
+          const goal = pressure ? Math.min(this.#maxBytes, Math.floor(total * 0.9)) : this.#maxBytes;
+          const protectedKeys = new Set([triggerKey, foregroundKey]);
+          let victims = 0;
+          for (const meta of order) {
+            if (total <= goal || victims >= HOUSEKEEPING_MAX_SESSIONS) break;
+            if (meta.bodyBytes === 0 || (!pressure && protectedKeys.has(meta.cacheKey))) continue;
             const range = this.#keyRange.bound([meta.cacheKey], [meta.cacheKey, []], false, true);
             transaction.objectStore(ITEM_BODY_STORE).delete(range);
             metaStore.put({ ...meta, bodyBytes: 0 });
+            total -= meta.bodyBytes;
+            meta.bodyBytes = 0;
+            victims += 1;
+          }
+          if (pressure) {
+            for (const meta of order) {
+              if (total <= goal || victims >= HOUSEKEEPING_MAX_SESSIONS) break;
+              if (protectedKeys.has(meta.cacheKey) || meta.outlineBytes + meta.bodyBytes === 0) continue;
+              await this.#deleteSessionRows(transaction, meta.cacheKey);
+              total -= meta.outlineBytes + meta.bodyBytes;
+              victims += 1;
+            }
           }
           await complete;
         },
@@ -436,9 +406,10 @@ export class IndexedDBTranscriptCachePort implements TranscriptCachePort {
     if (!isQuotaExceededError(error)) return false;
     const now = this.#now();
     const wasSuspended = this.#skipOptionalUntil > now;
+    if (wasSuspended) return true;
     this.#skipOptionalUntil = now + OPTIONAL_COOLDOWN_MS;
     this.#housekeepingKey = cacheKey;
-    if (!wasSuspended) this.#scheduleHousekeeping(true, QUOTA_CLEANUP_DELAY_MS);
+    this.#scheduleHousekeeping(true, QUOTA_CLEANUP_DELAY_MS);
     return true;
   }
 
@@ -483,6 +454,7 @@ export class IndexedDBTranscriptCachePort implements TranscriptCachePort {
           await complete;
           return { fence };
         }
+        if (readerOpened) this.#foregroundKey = meta.cacheKey;
         const items = await this.#outlineRows(transaction, meta.cacheKey);
         const turns = await this.#turnRows(transaction, meta.cacheKey);
         const bumped = readerOpened ? this.#touch(meta, now) : meta;
@@ -628,7 +600,7 @@ export class IndexedDBTranscriptCachePort implements TranscriptCachePort {
           )) as TranscriptBodyRow[];
           const stored = new Map<string, CachedItemBody>();
           for (const row of storedRows) stored.set(row.transcriptKey, row);
-          const bodyPlan = planBodyWrite({ bodies, stored, maxBytes: this.#softTargetBytes });
+          const bodyPlan = planBodyWrite({ bodies, stored, maxBytes: this.#maxBytes });
           if (bodyPlan.outcome === "skipped") {
             await complete;
             return "skipped" as const;
