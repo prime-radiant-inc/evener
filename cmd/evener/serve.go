@@ -724,7 +724,7 @@ func runServeWithDeps(args []string, deps serveDeps) error {
 	if *lf.maxRetainedTerminal >= 0 {
 		sessionCfg.MaxRetainedTerminal = *lf.maxRetainedTerminal
 	}
-	if err := applyCodeModeLaunchFlags(&sessionCfg, *lf.codeMode, *lf.toolMode); err != nil {
+	if err := applyCodeModeLaunchFlags(&sessionCfg, *lf.codeMode, *lf.toolMode, *lf.codeLLMModel); err != nil {
 		return err
 	}
 	if effort.Set {
@@ -775,6 +775,7 @@ func runServeWithDeps(args []string, deps serveDeps) error {
 			PreloadTools:                sessionCfg.PreloadTools,
 			CodeMode:                    explicitBoolFlag(fs, "code-mode", *lf.codeMode),
 			ToolMode:                    sessionCfg.ToolMode,
+			CodeLLMModel:                sessionCfg.CodeLLMModel,
 			CodeWorkerCommand:           defaultCodeWorkerCommand(),
 			AgentsDocPath:               *agentsDoc,
 			// See RestoreSessionConfig.ExportATIFPath.

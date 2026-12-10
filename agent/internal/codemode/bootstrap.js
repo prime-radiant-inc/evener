@@ -9,7 +9,7 @@
     limit: true,
   };
 
-  function __evenerErrorKind__(name, code) {
+  function __evenerErrorKind__(name, code, tool) {
     const c = String(code || "").toLowerCase();
     if (c === "canceled" || c === "cancelled") return "cancelled";
     if (c === "budget" || c === "budget_exceeded") return "budget";
@@ -17,6 +17,9 @@
     if (c === "approval" || c === "approval_denied") return "approval";
     if (c === "timeout" || c === "run_timeout") return "timeout";
     if (name === "LimitError") return "limit";
+    if (name === "SchemaValidationError") return "schema";
+    if (name === "DAGError") return "dag";
+    if (tool === "llm.query" || c === "llm_error") return "llm";
     return "tool";
   }
 
@@ -27,7 +30,7 @@
       const o = opts || {};
       this.tool = o.tool || "";
       this.code = o.code || "tool_error";
-      this.kind = o.kind || __evenerErrorKind__(this.name, this.code);
+      this.kind = o.kind || __evenerErrorKind__(this.name, this.code, this.tool);
       this.passThrough = Boolean(PASSTHRU_KINDS[this.kind]);
       if (o.structuredContent !== undefined) {
         this.structuredContent = o.structuredContent;
@@ -38,17 +41,44 @@
     }
   }
 
+  class SchemaValidationError extends Error {
+    constructor(message, opts) {
+      super(message || "schema validation failed");
+      this.name = "SchemaValidationError";
+      const o = opts || {};
+      this.code = o.code || "schema_error";
+      this.kind = "schema";
+      this.passThrough = false;
+      if (o.structuredContent !== undefined) {
+        this.structuredContent = o.structuredContent;
+      }
+    }
+  }
+
   class LimitError extends Error {
     constructor(message, opts) {
       super(message || "limit exceeded");
       this.name = "LimitError";
       const o = opts || {};
       this.code = o.code || "limit_exceeded";
-      this.kind = o.kind || __evenerErrorKind__(this.name, this.code);
+      this.kind = o.kind || __evenerErrorKind__(this.name, this.code, "");
       this.passThrough = true;
       if (o.structuredContent !== undefined) {
         this.structuredContent = o.structuredContent;
       }
+    }
+  }
+
+  class DAGError extends Error {
+    constructor(message, opts) {
+      super(message || "invalid dependency graph");
+      this.name = "DAGError";
+      const o = opts || {};
+      this.code = "dag";
+      this.kind = "dag";
+      this.passThrough = false;
+      if (o.cycle !== undefined) this.cycle = o.cycle;
+      if (o.missing !== undefined) this.missing = o.missing;
     }
   }
 
@@ -61,7 +91,9 @@
   }
 
   globalThis.ToolError = ToolError;
+  globalThis.SchemaValidationError = SchemaValidationError;
   globalThis.LimitError = LimitError;
+  globalThis.DAGError = DAGError;
   globalThis.isPassThroughError = isPassThroughError;
 
   globalThis.__evenerMakeHostError__ = function __evenerMakeHostError__(name, code, message, structuredJSON) {
@@ -86,6 +118,11 @@
         code: code || "tool_error",
         structuredContent,
         artifactRef,
+      });
+    } else if (name === "SchemaValidationError") {
+      err = new SchemaValidationError(message, {
+        code: code || "schema_error",
+        structuredContent: parsed,
       });
     } else if (name === "LimitError") {
       err = new LimitError(message, {
@@ -787,10 +824,13 @@
   }
 
   if (globalThis.workspace && typeof globalThis.workspace === "object") {
+    globalThis.workspace.budget = function () {
+      return globalThis.__hostCall("budget", "{}");
+    };
     globalThis.workspace = __evenerMakeNamespaceProxy__(
       "workspace",
       globalThis.workspace,
-      "keys(), reset() (top-level store(key, val), load(key))",
+      "keys(), reset(), budget() (top-level store(key, val), load(key))",
       {
         get: "top-level load(key)",
         read: "top-level load(key)",
@@ -1215,4 +1255,495 @@
       return next;
     };
   }
+
+  const MAX_LLM_CONCURRENCY = 16;
+  const LLM_QUERY_OPT_KEYS = [
+    "system",
+    "model",
+    "schema",
+    "reasoning_effort",
+    "max_tokens",
+    "repair",
+    "intent",
+    "phase",
+  ];
+
+  async function runBoundedPool(list, concurrency, onError, fn, formatCollectedErr) {
+    const n = list.length;
+    if (n === 0) return [];
+    const results = new Array(n);
+    let nextIdx = 0;
+    let firstErr = null;
+    let aborted = false;
+    const isAborted = () => aborted;
+
+    const workerCount = Math.min(concurrency, n);
+    const workers = [];
+    for (let w = 0; w < workerCount; w++) {
+      workers.push(
+        (async () => {
+          while (!aborted) {
+            const idx = nextIdx++;
+            if (idx >= n) break;
+            try {
+              const val = await fn(list[idx], idx, isAborted);
+              if (!aborted) {
+                results[idx] = onError === "collect"
+                  ? { ok: true, value: val, error: undefined }
+                  : val;
+              }
+            } catch (err) {
+              if (onError === "collect" && !isPassThroughError(err)) {
+                results[idx] = formatCollectedErr
+                  ? formatCollectedErr(err, idx)
+                  : { ok: false, value: undefined, error: err };
+              } else {
+                if (!aborted) {
+                  aborted = true;
+                  firstErr = err;
+                }
+                break;
+              }
+            }
+          }
+        })()
+      );
+    }
+    await Promise.all(workers);
+    if (aborted) {
+      throw firstErr;
+    }
+    return results;
+  }
+
+  const llmTarget = {
+    query(prompt, opts) {
+      let promptStr;
+      let o;
+      if (prompt && typeof prompt === "object" && !Array.isArray(prompt)) {
+        if (typeof prompt.prompt !== "string") {
+          throw new TypeError(
+            "llm.query(prompt, opts?): expected a prompt string or { prompt: string, model?, reasoning_effort?, schema?, system?, max_tokens?, intent? }"
+          );
+        }
+        promptStr = prompt.prompt;
+        o = Object.assign({}, prompt, opts && typeof opts === "object" ? opts : null);
+      } else {
+        promptStr = prompt === undefined || prompt === null ? "" : String(prompt);
+        o = opts && typeof opts === "object" ? opts : {};
+      }
+      const payload = {
+        prompt: promptStr,
+        phase: o.phase !== undefined ? String(o.phase) : __activePhase,
+      };
+      if (o.system !== undefined) payload.system = String(o.system);
+      if (o.model !== undefined) payload.model = String(o.model);
+      if (o.reasoning_effort !== undefined) payload.reasoning_effort = String(o.reasoning_effort);
+      if (o.schema !== undefined) payload.schema = o.schema;
+      if (o.max_tokens !== undefined) payload.max_tokens = o.max_tokens;
+      if (o.repair !== undefined) payload.repair = Boolean(o.repair);
+      if (o.intent !== undefined) payload.intent = String(o.intent);
+      return __evenerQueuedHostCall__("llm_query", JSON.stringify(payload));
+    },
+    async map(items, buildPrompt, opts) {
+      if (typeof buildPrompt !== "function") {
+        throw new TypeError(
+          "llm.map(items, buildPrompt, opts?): second argument buildPrompt must be a function (item, index) => promptOrOpts"
+        );
+      }
+      const list = Array.from(items || []);
+      const o = opts && typeof opts === "object" ? opts : {};
+      let concurrency = o.concurrency !== undefined ? Number(o.concurrency) : 8;
+      if (!Number.isFinite(concurrency) || concurrency < 1) concurrency = 1;
+      if (concurrency > MAX_LLM_CONCURRENCY) concurrency = MAX_LLM_CONCURRENCY;
+      concurrency = Math.floor(concurrency);
+      const onError = o.on_error === "collect" ? "collect" : "throw";
+
+      const baseOpts = {};
+      for (let i = 0; i < LLM_QUERY_OPT_KEYS.length; i++) {
+        const k = LLM_QUERY_OPT_KEYS[i];
+        if (o[k] !== undefined) baseOpts[k] = o[k];
+      }
+
+      return runBoundedPool(list, concurrency, onError, async (item, idx) => {
+        const built = await buildPrompt(item, idx);
+        if (built && typeof built === "object" && !Array.isArray(built)) {
+          const merged = Object.assign({}, baseOpts, built);
+          return globalThis.llm.query(merged);
+        }
+        return globalThis.llm.query(built, baseOpts);
+      });
+    },
+  };
+
+  globalThis.llm = __evenerMakeNamespaceProxy__(
+    "llm",
+    llmTarget,
+    "query(prompt, opts?), map(items, buildPrompt, opts?)",
+    {
+      query_batched: "llm.map",
+      queryBatched: "llm.map",
+      batch: "llm.map",
+      map_batched: "llm.map",
+      parallel: "llm.map",
+      complete: "llm.query",
+      ask: "llm.query",
+      call: "llm.query",
+      chat: "llm.query",
+      generate: "llm.query",
+    }
+  );
+
+  const CKPT_PREFIX = "__ckpt:";
+  const pendingCheckpoints = new Map();
+
+  async function checkpoint(key, fn) {
+    const k = key === undefined || key === null ? "" : String(key);
+    if (k.trim() === "") {
+      throw new TypeError("checkpoint(key, fn): key must be a non-empty string");
+    }
+    if (typeof fn !== "function") {
+      throw new TypeError("checkpoint(key, fn): fn must be a function");
+    }
+    const ws = globalThis.__evener_ws__;
+    const slot = CKPT_PREFIX + k;
+    if (ws && Object.prototype.hasOwnProperty.call(ws, slot)) {
+      return ws[slot];
+    }
+    const pending = pendingCheckpoints.get(slot);
+    if (pending && pending.ws === ws) {
+      return pending.promise;
+    }
+    const entry = { cleared: false, ws, promise: null };
+    entry.promise = Promise.resolve().then(() => fn()).then(
+      (val) => {
+        if (pendingCheckpoints.get(slot) === entry) {
+          pendingCheckpoints.delete(slot);
+        }
+        if (!entry.cleared && globalThis.__evener_ws__ === ws) {
+          if (ws) {
+            ws[slot] = val;
+          } else {
+            globalThis.store(slot, val);
+          }
+        }
+        return val;
+      },
+      (err) => {
+        if (pendingCheckpoints.get(slot) === entry) {
+          pendingCheckpoints.delete(slot);
+        }
+        throw err;
+      }
+    );
+    pendingCheckpoints.set(slot, entry);
+    return entry.promise;
+  }
+
+  checkpoint.has = function (key) {
+    const ws = globalThis.__evener_ws__;
+    if (!ws || key === undefined || key === null) return false;
+    return Object.prototype.hasOwnProperty.call(ws, CKPT_PREFIX + String(key));
+  };
+
+  checkpoint.keys = function () {
+    const ws = globalThis.__evener_ws__;
+    if (!ws) return [];
+    const out = [];
+    const ks = Object.keys(ws);
+    for (let i = 0; i < ks.length; i++) {
+      if (ks[i].startsWith(CKPT_PREFIX)) {
+        out.push(ks[i].slice(CKPT_PREFIX.length));
+      }
+    }
+    return out.sort();
+  };
+
+  checkpoint.clear = function (prefix) {
+    const match = prefix === undefined || prefix === null ? CKPT_PREFIX : CKPT_PREFIX + String(prefix);
+    const pendingSlots = Array.from(pendingCheckpoints.keys());
+    for (let i = 0; i < pendingSlots.length; i++) {
+      const slot = pendingSlots[i];
+      if (slot.startsWith(match)) {
+        pendingCheckpoints.get(slot).cleared = true;
+        pendingCheckpoints.delete(slot);
+      }
+    }
+    const ws = globalThis.__evener_ws__;
+    if (!ws) return 0;
+    const ks = Object.keys(ws);
+    let removed = 0;
+    for (let i = 0; i < ks.length; i++) {
+      if (ks[i].startsWith(match)) {
+        delete ws[ks[i]];
+        removed++;
+      }
+    }
+    return removed;
+  };
+
+  globalThis.checkpoint = checkpoint;
+
+  globalThis.pipeline = async function (items, ...rest) {
+    const list = Array.from(items || []);
+    let opts = {};
+    let stages = rest;
+    if (stages.length > 0 && typeof stages[stages.length - 1] === "object" && stages[stages.length - 1] !== null && !Array.isArray(stages[stages.length - 1])) {
+      opts = stages[stages.length - 1];
+      stages = stages.slice(0, -1);
+    }
+    if (stages.length === 0) {
+      throw new TypeError("pipeline(items, ...stages, opts?): at least one stage function is required");
+    }
+    for (let i = 0; i < stages.length; i++) {
+      if (typeof stages[i] !== "function") {
+        throw new TypeError("pipeline(items, ...stages, opts?): stage " + i + " must be a function");
+      }
+    }
+    let concurrency = opts.concurrency !== undefined ? Number(opts.concurrency) : 8;
+    if (!Number.isFinite(concurrency) || concurrency < 1) concurrency = 1;
+    concurrency = Math.floor(concurrency);
+    const onError = opts.on_error === "collect" ? "collect" : "throw";
+
+    if (stages.length === 1) {
+      const fn = stages[0];
+      return runBoundedPool(list, concurrency, onError, (item, idx) => fn(item, idx));
+    }
+
+    const failedStage = new Array(list.length);
+    return runBoundedPool(
+      list,
+      concurrency,
+      onError,
+      async (orig, idx, isAborted) => {
+        let val = orig;
+        for (let stageIdx = 0; stageIdx < stages.length; stageIdx++) {
+          if (isAborted()) return undefined;
+          failedStage[idx] = stageIdx;
+          val = stageIdx === 0
+            ? await stages[0](orig, idx)
+            : await stages[stageIdx](val, orig, idx);
+        }
+        return val;
+      },
+      (err, idx) => ({ ok: false, stage: failedStage[idx], value: undefined, error: err })
+    );
+  };
+
+  // A "__proto__" task id must stay an own data property instead of reaching
+  // Object.prototype's setter, which would silently drop the entry.
+  function setOwnDataProp(obj, key, value) {
+    Object.defineProperty(obj, key, {
+      value,
+      enumerable: true,
+      writable: true,
+      configurable: true,
+    });
+  }
+
+  globalThis.scheduleDAG = async function (tasks, opts) {
+    const list = Array.from(tasks || []);
+    if (!opts || typeof opts !== "object" || typeof opts.run !== "function") {
+      throw new TypeError("scheduleDAG(tasks, opts): opts.run must be a function (task, depResults) => value");
+    }
+    const idFn = typeof opts.id === "function"
+      ? opts.id
+      : (t) => (typeof t === "string" ? t : t && typeof t === "object" ? t.id : undefined);
+    const depFn = typeof opts.by === "function"
+      ? opts.by
+      : typeof opts.deps === "function"
+        ? opts.deps
+        : (t) => (t && typeof t === "object" && Array.isArray(t.deps) ? t.deps : []);
+    let concurrency = opts.concurrency !== undefined ? Number(opts.concurrency) : 8;
+    if (!Number.isFinite(concurrency) || concurrency < 1) concurrency = 1;
+    concurrency = Math.floor(concurrency);
+    const onError = opts.on_error === "collect" ? "collect" : "throw";
+
+    if (list.length === 0) return {};
+
+    // Build graph and validate IDs and edges before executing a single task.
+    const nodes = new Map();
+    const order = [];
+    for (let i = 0; i < list.length; i++) {
+      const task = list[i];
+      const rawId = idFn(task, i);
+      if (typeof rawId !== "string" || rawId.trim() === "") {
+        throw new DAGError("scheduleDAG: task at index " + i + " must have a non-empty string id");
+      }
+      if (nodes.has(rawId)) {
+        throw new DAGError('scheduleDAG: duplicate task id "' + rawId + '"');
+      }
+      const rawDeps = Array.from(depFn(task, i) || []);
+      const seenDeps = new Set();
+      const deps = [];
+      for (let j = 0; j < rawDeps.length; j++) {
+        const d = String(rawDeps[j]);
+        if (!seenDeps.has(d)) {
+          seenDeps.add(d);
+          deps.push(d);
+        }
+      }
+      nodes.set(rawId, { id: rawId, task, deps, dependents: [] });
+      order.push(rawId);
+    }
+
+    const indegree = new Map();
+    for (let i = 0; i < order.length; i++) {
+      const id = order[i];
+      const node = nodes.get(id);
+      indegree.set(id, node.deps.length);
+      for (let j = 0; j < node.deps.length; j++) {
+        const depId = node.deps[j];
+        const depNode = nodes.get(depId);
+        if (!depNode) {
+          throw new DAGError(
+            'scheduleDAG: task "' + id + '" depends on unknown task "' + depId + '"',
+            { missing: [depId] }
+          );
+        }
+        depNode.dependents.push(id);
+      }
+    }
+
+    // Kahn's topological sort detects cycles upfront before spending a token.
+    const kahnIndeg = new Map(indegree);
+    const kahnQ = [];
+    for (let i = 0; i < order.length; i++) {
+      if (kahnIndeg.get(order[i]) === 0) kahnQ.push(order[i]);
+    }
+    let visited = 0;
+    for (let head = 0; head < kahnQ.length; head++) {
+      visited++;
+      const cur = nodes.get(kahnQ[head]);
+      for (let j = 0; j < cur.dependents.length; j++) {
+        const depId = cur.dependents[j];
+        const nextIn = kahnIndeg.get(depId) - 1;
+        kahnIndeg.set(depId, nextIn);
+        if (nextIn === 0) kahnQ.push(depId);
+      }
+    }
+    if (visited < order.length) {
+      const cycle = [];
+      for (let i = 0; i < order.length; i++) {
+        if (kahnIndeg.get(order[i]) > 0) cycle.push(order[i]);
+      }
+      throw new DAGError(
+        "scheduleDAG: dependency cycle involving " + cycle.join(", "),
+        { cycle }
+      );
+    }
+
+    const results = {};
+    const values = new Map();
+    const failedOrSkipped = new Set();
+    const ready = [];
+    for (let i = 0; i < order.length; i++) {
+      if (indegree.get(order[i]) === 0) ready.push(order[i]);
+    }
+
+    let readyHead = 0;
+    let running = 0;
+    let settled = 0;
+    let aborted = false;
+    let firstErr = null;
+
+    function releaseDependents(node, allowReady) {
+      for (let j = 0; j < node.dependents.length; j++) {
+        const childId = node.dependents[j];
+        const rem = indegree.get(childId) - 1;
+        indegree.set(childId, rem);
+        if (rem === 0) {
+          if (allowReady && !nodes.get(childId).deps.some((d) => failedOrSkipped.has(d))) {
+            ready.push(childId);
+          } else {
+            markSkipped(childId);
+          }
+        }
+      }
+    }
+
+    function markSkipped(id) {
+      if (failedOrSkipped.has(id)) return;
+      const node = nodes.get(id);
+      const blockedBy = node.deps.filter((d) => failedOrSkipped.has(d));
+      failedOrSkipped.add(id);
+      setOwnDataProp(results, id, { ok: false, skipped: true, blockedBy, value: undefined, error: undefined });
+      settled++;
+      releaseDependents(node, false);
+    }
+
+    await new Promise((resolve) => {
+      function pump() {
+        while (!aborted && running < concurrency && readyHead < ready.length) {
+          const id = ready[readyHead++];
+          const node = nodes.get(id);
+          const depResults = {};
+          for (let j = 0; j < node.deps.length; j++) {
+            const d = node.deps[j];
+            setOwnDataProp(depResults, d, values.get(d));
+          }
+          running++;
+          Promise.resolve()
+            .then(() => opts.run(node.task, depResults))
+            .then((val) => {
+              running--;
+              if (!aborted) {
+                values.set(id, val);
+                setOwnDataProp(results, id, onError === "collect" ? { ok: true, value: val, error: undefined } : val);
+                settled++;
+                releaseDependents(node, true);
+              }
+              pump();
+            })
+            .catch((err) => {
+              running--;
+              if (onError === "collect" && !isPassThroughError(err)) {
+                failedOrSkipped.add(id);
+                setOwnDataProp(results, id, { ok: false, value: undefined, error: err });
+                settled++;
+                releaseDependents(node, false);
+              } else {
+                if (!aborted) {
+                  aborted = true;
+                  firstErr = err;
+                }
+              }
+              pump();
+            });
+        }
+        if ((aborted || settled === order.length) && running === 0) {
+          resolve();
+        }
+      }
+      pump();
+    });
+
+    if (aborted) {
+      throw firstErr;
+    }
+    return results;
+  };
+
+  globalThis.parallel = async function (tasks) {
+    if (Array.isArray(tasks)) {
+      return Promise.all(
+        tasks.map((t) => (typeof t === "function" ? Promise.resolve().then(() => t()) : Promise.resolve(t)))
+      );
+    }
+    if (tasks && typeof tasks === "object") {
+      const keys = Object.keys(tasks);
+      const values = await Promise.all(
+        keys.map((k) => {
+          const t = tasks[k];
+          return typeof t === "function" ? Promise.resolve().then(() => t()) : Promise.resolve(t);
+        })
+      );
+      const out = {};
+      for (let i = 0; i < keys.length; i++) {
+        setOwnDataProp(out, keys[i], values[i]);
+      }
+      return out;
+    }
+    throw new TypeError("parallel: tasks must be an array or plain object");
+  };
 })();

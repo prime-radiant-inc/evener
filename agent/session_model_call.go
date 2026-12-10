@@ -12,6 +12,7 @@ import (
 
 	"primeradiant.com/evener/agent/diagnostic"
 	"primeradiant.com/evener/agent/events"
+	"primeradiant.com/evener/agent/internal/codemode"
 	"primeradiant.com/evener/agent/internal/contextmgr"
 	"primeradiant.com/evener/agent/internal/hooks"
 	"primeradiant.com/evener/agent/internal/tool"
@@ -2335,6 +2336,11 @@ func (s *Session) callModelWithFallback(ctx context.Context, profile *provider.P
 	s.roundIDForModelCall()
 	group := llm.NewAPIAttemptGroup(attempt.AttemptGroupID)
 	callCtx := llm.WithAPIAttemptGroup(ctx, group)
+	if s.cfg.rootCodeBudgetInherited {
+		if budget := s.effectiveRootCodeBudget(callCtx); budget != nil {
+			callCtx = codemode.WithRootBudget(callCtx, budget)
+		}
+	}
 	// Each callModel invocation is one retry group; the round's recorder keeps
 	// them all so settlement can see the largest partial the round produced,
 	// whichever group produced it. Groups are appended whole (never held by

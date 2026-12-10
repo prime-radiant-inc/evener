@@ -8,9 +8,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
-	"slices"
 	"strconv"
-	"strings"
 	"unicode/utf8"
 
 	"primeradiant.com/evener/invariant"
@@ -62,7 +60,7 @@ func JSONObjectFallbackInstruction(schema map[string]any) (string, error) {
 	if err := CheckAcyclicSchema(schema, ""); err != nil {
 		return "", err
 	}
-	if !allowsObjectRootSchema(schema, schema, nil) {
+	if !llm.SchemaAllowsObjectRoot(schema) {
 		return "", &llm.ConfigurationError{
 			Message: "json_object fallback requires an object-compatible root JSON schema",
 		}
@@ -84,104 +82,6 @@ func JSONObjectFallbackInstruction(schema map[string]any) (string, error) {
 		avail--
 	}
 	return prefix + string(raw[:avail]) + suffix, nil
-}
-
-func allowsObjectRootSchema(root, cur map[string]any, visited map[string]struct{}) bool {
-	if cur == nil {
-		return true
-	}
-	if rawType, exists := cur["type"]; exists {
-		if !schemaTypeAllowsObject(rawType) {
-			return false
-		}
-	}
-	if constVal, exists := cur["const"]; exists {
-		decoded, ok := encodedScalarValue(constVal)
-		if !ok {
-			return false
-		}
-		if _, isObj := decoded.(map[string]any); !isObj {
-			return false
-		}
-	}
-	if rawEnum, exists := cur["enum"]; exists {
-		if members, ok := enumMembers(rawEnum); ok && len(members) > 0 {
-			if !slices.ContainsFunc(members, func(v any) bool { _, isObj := v.(map[string]any); return isObj }) {
-				return false
-			}
-		}
-	}
-	for _, unionKey := range []string{"anyOf", "oneOf"} {
-		if rawUnion, exists := cur[unionKey]; exists {
-			if branches, ok := schemaBranches(rawUnion); ok && len(branches) > 0 {
-				if !slices.ContainsFunc(branches, func(b map[string]any) bool {
-					return allowsObjectRootSchema(root, b, visited)
-				}) {
-					return false
-				}
-			}
-		}
-	}
-	if rawAllOf, exists := cur["allOf"]; exists {
-		if branches, ok := schemaBranches(rawAllOf); ok {
-			for _, b := range branches {
-				if !allowsObjectRootSchema(root, b, visited) {
-					return false
-				}
-			}
-		}
-	}
-	if ref, ok := cur["$ref"].(string); ok && strings.HasPrefix(ref, "#/") {
-		if visited == nil {
-			visited = map[string]struct{}{}
-		}
-		if _, seen := visited[ref]; !seen {
-			visited[ref] = struct{}{}
-			defer delete(visited, ref)
-			if target := resolveLocalJSONPointer(root, ref); target != nil {
-				if !allowsObjectRootSchema(root, target, visited) {
-					return false
-				}
-			}
-		}
-	}
-	return true
-}
-
-func schemaTypeAllowsObject(raw any) bool {
-	decoded, ok := encodedScalarValue(raw)
-	if !ok {
-		return false
-	}
-	switch t := decoded.(type) {
-	case string:
-		return t == "object"
-	case []any:
-		return slices.Contains(t, any("object"))
-	default:
-		return false
-	}
-}
-
-func resolveLocalJSONPointer(root map[string]any, ref string) map[string]any {
-	if !strings.HasPrefix(ref, "#/") {
-		return nil
-	}
-	var cur any = root
-	for part := range strings.SplitSeq(ref[2:], "/") {
-		part = strings.ReplaceAll(strings.ReplaceAll(part, "~1", "/"), "~0", "~")
-		m, ok := cur.(map[string]any)
-		if !ok {
-			return nil
-		}
-		next, exists := m[part]
-		if !exists {
-			return nil
-		}
-		cur = next
-	}
-	target, _ := cur.(map[string]any)
-	return target
 }
 
 // ToChatResponseFormat maps an llm.ResponseFormat onto the Chat Completions

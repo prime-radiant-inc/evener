@@ -183,8 +183,11 @@ const (
 	// EventExecutionEnded marks an execution over, after its completion entry
 	// is recorded.
 	EventExecutionEnded EventKind = "EXECUTION_ENDED"
+	// EventSubLMUsage reports billed token usage from a single-shot sub-LM call
+	// (including schema-validation failures where tokens were billed).
+	EventSubLMUsage EventKind = "sub_lm_usage"
 	// EventCodeCallActivity reports live activity inside a run_code cell
-	// (such as phase transitions and log lines).
+	// (such as host tool calls, sub-LM queries, phase transitions, and log lines).
 	EventCodeCallActivity EventKind = "code_call_activity"
 )
 

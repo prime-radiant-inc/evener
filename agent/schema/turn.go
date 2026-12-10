@@ -489,6 +489,7 @@ type CodeCallEvidence struct {
 	WorkspaceManifest string               `json:"workspace_manifest,omitempty"`
 	Phases            []CodePhaseRecord    `json:"phases,omitempty"`
 	ToolCalls         []CodeToolCallRecord `json:"tool_calls,omitempty"`
+	LLMCalls          []CodeLLMCallRecord  `json:"llm_calls,omitempty"`
 	OmittedCalls      int                  `json:"omitted_calls,omitempty"`
 }
 
@@ -497,6 +498,7 @@ func (e CodeCallEvidence) Clone() CodeCallEvidence {
 	out := e
 	out.Phases = append([]CodePhaseRecord(nil), e.Phases...)
 	out.ToolCalls = append([]CodeToolCallRecord(nil), e.ToolCalls...)
+	out.LLMCalls = append([]CodeLLMCallRecord(nil), e.LLMCalls...)
 	return out
 }
 
@@ -529,6 +531,25 @@ type CodeToolCallRecord struct {
 	DurationMS     int64  `json:"duration_ms,omitempty"`
 	ErrorCode      string `json:"error_code,omitempty"`
 	LaunchedHandle string `json:"launched_handle,omitempty"`
+}
+
+// CodeLLMCallRecord records one sub-LM query issued from inside a code cell.
+type CodeLLMCallRecord struct {
+	QueryID          string `json:"query_id,omitempty"`
+	AttemptGroupID   string `json:"attempt_group_id,omitempty"`
+	Intent           string `json:"intent,omitempty"`
+	Phase            string `json:"phase,omitempty"`
+	RequestedRoute   string `json:"requested_route,omitempty"`
+	ActualRoute      string `json:"actual_route,omitempty"`
+	InputTokens      int    `json:"input_tokens,omitempty"`
+	OutputTokens     int    `json:"output_tokens,omitempty"`
+	CacheReadTokens  int    `json:"cache_read_tokens,omitempty"`
+	CacheWriteTokens int    `json:"cache_write_tokens,omitempty"`
+	ReasoningTokens  int    `json:"reasoning_tokens,omitempty"`
+	TotalTokens      int    `json:"total_tokens,omitempty"`
+	DurationMS       int64  `json:"duration_ms,omitempty"`
+	Status           string `json:"status,omitempty"`
+	Error            string `json:"error,omitempty"`
 }
 
 // HookInfo is the persisted detail of one completed hook: the same fields the

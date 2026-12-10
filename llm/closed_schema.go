@@ -2,9 +2,12 @@ package llm
 
 import (
 	"bytes"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"slices"
+	"strings"
 
 	"github.com/santhosh-tekuri/jsonschema/v5"
 )
@@ -130,4 +133,165 @@ func WithinJSONDepth(raw []byte, maxDepth int) bool {
 		}
 	}
 	return true
+}
+
+// SchemaAllowsObjectRoot reports whether a JSON object can satisfy schema at
+// its root. Routes whose structured-output fallback downgrades json_schema to
+// json_object share this predicate with singlecall so both agree on which
+// schemas require prompt-only instructions instead of json_object mode.
+func SchemaAllowsObjectRoot(schema map[string]any) bool {
+	return schemaNodeAllowsObjectRoot(schema, schema, nil)
+}
+
+func schemaNodeAllowsObjectRoot(root, cur map[string]any, visited map[string]struct{}) bool {
+	if cur == nil {
+		return true
+	}
+	if rawType, exists := cur["type"]; exists {
+		if !schemaTypeAllowsObject(rawType) {
+			return false
+		}
+	}
+	if constVal, exists := cur["const"]; exists {
+		decoded, ok := decodeSchemaJSONValue(constVal)
+		if !ok {
+			return false
+		}
+		if _, isObj := decoded.(map[string]any); !isObj {
+			return false
+		}
+	}
+	if rawEnum, exists := cur["enum"]; exists {
+		if members, ok := decodeSchemaJSONArray(rawEnum); ok && len(members) > 0 {
+			if !slices.ContainsFunc(members, func(v any) bool { _, isObj := v.(map[string]any); return isObj }) {
+				return false
+			}
+		}
+	}
+	for _, unionKey := range []string{"anyOf", "oneOf"} {
+		if rawUnion, exists := cur[unionKey]; exists {
+			if branches, ok := decodeSchemaBranches(rawUnion); ok && len(branches) > 0 {
+				if !slices.ContainsFunc(branches, func(b map[string]any) bool {
+					return schemaNodeAllowsObjectRoot(root, b, visited)
+				}) {
+					return false
+				}
+			}
+		}
+	}
+	if rawAllOf, exists := cur["allOf"]; exists {
+		if branches, ok := decodeSchemaBranches(rawAllOf); ok {
+			for _, b := range branches {
+				if !schemaNodeAllowsObjectRoot(root, b, visited) {
+					return false
+				}
+			}
+		}
+	}
+	if ref, ok := cur["$ref"].(string); ok && strings.HasPrefix(ref, "#/") {
+		if visited == nil {
+			visited = map[string]struct{}{}
+		}
+		if _, seen := visited[ref]; !seen {
+			visited[ref] = struct{}{}
+			defer delete(visited, ref)
+			if target := resolveLocalSchemaJSONPointer(root, ref); target != nil {
+				if !schemaNodeAllowsObjectRoot(root, target, visited) {
+					return false
+				}
+			}
+		}
+	}
+	return true
+}
+
+func schemaTypeAllowsObject(raw any) bool {
+	decoded, ok := decodeSchemaJSONValue(raw)
+	if !ok {
+		return false
+	}
+	switch t := decoded.(type) {
+	case string:
+		return t == "object"
+	case []any:
+		return slices.Contains(t, any("object"))
+	default:
+		return false
+	}
+}
+
+func decodeSchemaJSONValue(value any) (any, bool) {
+	encoded, err := json.Marshal(value)
+	if err != nil {
+		return nil, false
+	}
+	var decoded any
+	dec := json.NewDecoder(bytes.NewReader(encoded))
+	dec.UseNumber()
+	if err := dec.Decode(&decoded); err != nil {
+		return nil, false
+	}
+	return decoded, true
+}
+
+func decodeSchemaJSONArray(raw any) ([]any, bool) {
+	if raw == nil {
+		return nil, false
+	}
+	encoded, err := json.Marshal(raw)
+	if err != nil {
+		return nil, false
+	}
+	var decoded []any
+	dec := json.NewDecoder(bytes.NewReader(encoded))
+	dec.UseNumber()
+	if err := dec.Decode(&decoded); err != nil {
+		return nil, false
+	}
+	return decoded, true
+}
+
+func decodeSchemaBranches(raw any) ([]map[string]any, bool) {
+	switch list := raw.(type) {
+	case []any:
+		out := make([]map[string]any, 0, len(list))
+		for _, item := range list {
+			branch, ok := item.(map[string]any)
+			if !ok || branch == nil {
+				return nil, false
+			}
+			out = append(out, branch)
+		}
+		return out, true
+	case []map[string]any:
+		for _, branch := range list {
+			if branch == nil {
+				return nil, false
+			}
+		}
+		return list, true
+	default:
+		return nil, false
+	}
+}
+
+func resolveLocalSchemaJSONPointer(root map[string]any, ref string) map[string]any {
+	if !strings.HasPrefix(ref, "#/") {
+		return nil
+	}
+	var cur any = root
+	for part := range strings.SplitSeq(ref[2:], "/") {
+		part = strings.ReplaceAll(strings.ReplaceAll(part, "~1", "/"), "~0", "~")
+		m, ok := cur.(map[string]any)
+		if !ok {
+			return nil
+		}
+		next, exists := m[part]
+		if !exists {
+			return nil
+		}
+		cur = next
+	}
+	target, _ := cur.(map[string]any)
+	return target
 }

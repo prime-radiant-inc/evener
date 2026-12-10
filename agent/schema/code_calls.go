@@ -12,6 +12,8 @@ const (
 	MaxCodeCallArgsPreviewBytes = 256
 	// MaxCodeCallsTurnBytes caps the total serialized JSON size of Turn.CodeCalls.
 	MaxCodeCallsTurnBytes = 64 << 10
+
+	codeCallErrorTailCapBytes = 128
 )
 
 // BoundCodeCallsEvidence returns a deep-copied, bounded projection of in:
@@ -36,7 +38,7 @@ func BoundCodeCallsEvidence(in []CodeCallEvidence) []CodeCallEvidence {
 		return out
 	}
 
-	// Phase 1: strip oldest detail previews (ArgsPreview, WorkspaceManifest).
+	// Phase 1: strip oldest detail previews (ArgsPreview, WorkspaceManifest, LLM error tails).
 	if stripOldestArgsPreviews(out) {
 		return out
 	}
@@ -48,6 +50,12 @@ func BoundCodeCallsEvidence(in []CodeCallEvidence) []CodeCallEvidence {
 		if marshaledCodeCallsLen(out) <= MaxCodeCallsTurnBytes {
 			return out
 		}
+	}
+	if stripOldestLLMErrorTails(out, codeCallErrorTailCapBytes) {
+		return out
+	}
+	if stripOldestLLMErrorTails(out, 0) {
+		return out
 	}
 
 	// Phase 2: drop oldest individual records while incrementing OmittedCalls.
@@ -61,6 +69,12 @@ func BoundCodeCallsEvidence(in []CodeCallEvidence) []CodeCallEvidence {
 		if trimOldestSlice(out, i,
 			func(e *CodeCallEvidence) []CodeToolCallRecord { return e.ToolCalls },
 			func(e *CodeCallEvidence, v []CodeToolCallRecord) { e.ToolCalls = v },
+		) {
+			return out
+		}
+		if trimOldestSlice(out, i,
+			func(e *CodeCallEvidence) []CodeLLMCallRecord { return e.LLMCalls },
+			func(e *CodeCallEvidence, v []CodeLLMCallRecord) { e.LLMCalls = v },
 		) {
 			return out
 		}
@@ -121,6 +135,22 @@ func stripOldestArgsPreviews(out []CodeCallEvidence) bool {
 			}
 		}
 		return true
+	}
+	return marshaledCodeCallsLen(out) <= MaxCodeCallsTurnBytes
+}
+
+func stripOldestLLMErrorTails(out []CodeCallEvidence, maxBytes int) bool {
+	for i := range out {
+		changed := false
+		for j := range out[i].LLMCalls {
+			if len(out[i].LLMCalls[j].Error) > maxBytes {
+				out[i].LLMCalls[j].Error = runetrim.Cut(out[i].LLMCalls[j].Error, maxBytes)
+				changed = true
+			}
+		}
+		if changed && marshaledCodeCallsLen(out) <= MaxCodeCallsTurnBytes {
+			return true
+		}
 	}
 	return marshaledCodeCallsLen(out) <= MaxCodeCallsTurnBytes
 }

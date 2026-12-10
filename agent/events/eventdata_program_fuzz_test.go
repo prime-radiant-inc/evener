@@ -105,6 +105,7 @@ func eventDataProgramCases(text string, n int, flag bool) []eventDataProgramCase
 		{ExecutionStartedData{TurnID: text}, EventExecutionStarted},
 		{ExecutionFirstRecordedData{TurnID: text}, EventExecutionFirstRecorded},
 		{ExecutionEndedData{TurnID: text, Status: text}, EventExecutionEnded},
+		{SubLMUsageData{QueryID: text, AttemptGroupID: text, CellID: text, OuterCallID: text, RequestedRoute: text, ActualRoute: text, DurationMS: int64(n), Status: text}, EventSubLMUsage},
 		{CodeCallActivityData{OuterCallID: text, InnerCallID: text, CellID: text, Kind: "tool", Name: text, Intent: text, Phase: text, Status: "completed", DurationMS: int64(n), Error: text, LaunchedHandle: text}, EventCodeCallActivity},
 	}
 }
