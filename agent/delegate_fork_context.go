@@ -37,25 +37,6 @@ func (s *Session) snapshotDelegateContextWithWorkspace() (delegateForkSnapshot, 
 	}, nil
 }
 
-// childHasCodeWorkspaceAccess reports whether a forked delegate child can use
-// a copied code_workspace/. When run_code is registered on either session,
-// child registry presence (and non-direct ToolMode) is authoritative. When
-// neither session has a worker command configured (unit tests), fall back to
-// child.cfg.CodeMode with non-direct ToolMode (already resolved by
-// applyChildCodeToolMode).
-func childHasCodeWorkspaceAccess(parent, child *Session) bool {
-	if child == nil {
-		return false
-	}
-	if child.reg != nil && child.reg.Get("run_code") != nil {
-		return child.effectiveToolMode() != ToolModeDirect
-	}
-	if parent != nil && parent.reg != nil && parent.reg.Get("run_code") != nil {
-		return false
-	}
-	return child.cfg.CodeMode && child.effectiveToolMode() != ToolModeDirect
-}
-
 // applyForkedDelegateWorkspace gives a forked delegate child its own copy of the
 // parent's active code_workspace generation. A child without code workspace
 // access (or whose completed generation was already pruned) gets a steering
@@ -65,7 +46,7 @@ func (s *Session) applyForkedDelegateWorkspace(child *Session, activeGenID strin
 	if child == nil || activeGenID == "" {
 		return nil
 	}
-	if childHasCodeWorkspaceAccess(s, child) {
+	if child.canRunCode() && child.reg != nil && child.reg.Get("run_code") != nil {
 		srcSessionDir := schema.SessionWorkDir(s.stateDir, s.id)
 		dstSessionDir := schema.SessionWorkDir(child.stateDir, child.id)
 		dstWorkspaceDir := filepath.Join(dstSessionDir, codemode.WorkspaceDirName)

@@ -171,7 +171,7 @@ func TestWorkspacePrefixCopy(t *testing.T) {
 	t.Run("delegate fork_context copies the completed generation when child has code workspace access", func(t *testing.T) {
 		t.Parallel()
 		root, client, _ := newDelegateResourceBootstrapSession(t)
-		root.cfg.CodeMode = true
+		enableRunCodeOnRoot(t, root)
 		adapter := newTask6FrozenDescriptorAdapter()
 		client.Register(adapter)
 		t.Cleanup(adapter.releaseRun)
@@ -217,7 +217,7 @@ func TestWorkspacePrefixCopy(t *testing.T) {
 	t.Run("delegate fork_context degrades when the completed generation was reclaimed", func(t *testing.T) {
 		t.Parallel()
 		root, client, _ := newDelegateResourceBootstrapSession(t)
-		root.cfg.CodeMode = true
+		enableRunCodeOnRoot(t, root)
 		adapter := newTask6FrozenDescriptorAdapter()
 		client.Register(adapter)
 		t.Cleanup(adapter.releaseRun)
@@ -287,6 +287,45 @@ func TestWorkspacePrefixCopy(t *testing.T) {
 		assertGenerationFileAbsent(t, root.stateDir, result.ChildSessionID, g1)
 
 		// Child transcript must carry an extra Steering boundary notice after the inherited context boundary.
+		if got := steeringTurnCount(t, root.stateDir, result.ChildSessionID); got < 2 {
+			t.Fatalf("child TurnSteering count = %d, want >= 2 (inherited context boundary + workspace-empty boundary notice)", got)
+		}
+	})
+
+	// Production can request CodeMode with no worker spawn capability
+	// configured. The child cannot run code then, so it must not inherit a
+	// workspace it cannot use; it gets the boundary notice instead.
+	t.Run("delegate fork_context with CodeMode but no worker spawn capability skips copy and emits boundary notice", func(t *testing.T) {
+		t.Parallel()
+		root, client, _ := newDelegateResourceBootstrapSession(t)
+		// CodeMode alone does not make run_code usable: the bootstrap root's
+		// pool has no spawn function, so neither parent nor child registers it.
+		root.cfg.CodeMode = true
+		adapter := newTask6FrozenDescriptorAdapter()
+		client.Register(adapter)
+		t.Cleanup(adapter.releaseRun)
+
+		g1, _ := appendCodeCell(t, root, "c1", "seed-without-spawn-capability", `{"private":1}`, []byte("blob-unusable"))
+		root.appendTurn(schema.TurnAssistant, forkContextToolCall("pending-spawn", "delegate"))
+
+		args, err := decodeDelegateArgs(map[string]any{
+			"prompt":               "child-without-spawn-capability",
+			"fork_context":         true,
+			"delegation_allowance": float64(0),
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		result := root.createDelegate(context.Background(), args)
+		if result.Err != nil {
+			t.Fatalf("createDelegate: %v", result.Err)
+		}
+		awaitChildRequest(t, adapter)
+
+		// An unusable workspace must not be copied, and the boundary notice
+		// must stand in for it.
+		assertNoCodeWorkspaceDir(t, root.stateDir, result.ChildSessionID)
+		assertGenerationFileAbsent(t, root.stateDir, result.ChildSessionID, g1)
 		if got := steeringTurnCount(t, root.stateDir, result.ChildSessionID); got < 2 {
 			t.Fatalf("child TurnSteering count = %d, want >= 2 (inherited context boundary + workspace-empty boundary notice)", got)
 		}
@@ -495,6 +534,20 @@ func awaitChildRequest(t *testing.T, adapter *task6FrozenDescriptorAdapter) {
 	case <-adapter.entered:
 	case <-tripwireCtx(t).Done():
 		t.Fatal("child did not issue a request")
+	}
+}
+
+// enableRunCodeOnRoot gives a bootstrap root a spawnable code worker pool and
+// registers run_code the way NewSession does when CodeMode is configured, so a
+// forked delegate inherits real run_code availability rather than a bare
+// CodeMode flag.
+func enableRunCodeOnRoot(t *testing.T, root *Session) {
+	t.Helper()
+	root.cfg.CodeMode = true
+	root.codeWorkerPool.Close()
+	root.codeWorkerPool = newTestCodeWorkerPoolStub(t, nil)
+	if err := registerCodeModeTools(root.reg, root); err != nil {
+		t.Fatalf("register run_code on root: %v", err)
 	}
 }
 
