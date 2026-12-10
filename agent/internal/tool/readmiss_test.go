@@ -342,4 +342,21 @@ func TestReadMiss_LRUBoundsAndWaveSplit(t *testing.T) {
 	if *execCalls != 3 {
 		t.Fatalf("execCalls after wave2 = %d, want 3", *execCalls)
 	}
+
+	// Round 3 Finding 3: when discovery (list_dir/glob) shares a batch with reads in
+	// a latched directory, latched reads must be deferred behind the discovery wave
+	// so discovery cannot clear the latch mid-wave and let >3 misses execute.
+	mixedCalls := make([]llm.ToolCallData, 0, 10)
+	mixedBatch := make([]int, 0, 10)
+	ldArgs, _ := json.Marshal(map[string]any{"path": "docs/adr"})
+	mixedCalls = append(mixedCalls, llm.ToolCallData{ID: "ld", Name: "list_dir", Arguments: ldArgs, Type: "function"})
+	mixedBatch = append(mixedBatch, 0)
+	for i := 1; i <= 9; i++ {
+		mixedCalls = append(mixedCalls, readMissCall(fmt.Sprintf("m%d", i), fmt.Sprintf("docs/adr/g%d.md", i)))
+		mixedBatch = append(mixedBatch, i)
+	}
+	mixedWave1, mixedDeferred := r.SplitReadMissWave(nil, mixedCalls, mixedBatch)
+	if len(mixedWave1) != 1 || len(mixedDeferred) != 9 {
+		t.Fatalf("discovery+latched-reads wave1=%d deferred=%d, want 1 and 9", len(mixedWave1), len(mixedDeferred))
+	}
 }

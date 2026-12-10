@@ -162,6 +162,9 @@ func (t *readMissTracker) splitWave(env execenv.ExecutionEnvironment, calls []ll
 	if len(batch) <= 1 {
 		return batch, nil
 	}
+	hasDiscovery := slices.ContainsFunc(batch, func(idx int) bool {
+		return calls[idx].Name == "list_dir" || calls[idx].Name == "glob"
+	})
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	var dirBudget, stemBudget map[string]int
@@ -171,8 +174,16 @@ func (t *readMissTracker) splitWave(env execenv.ExecutionEnvironment, calls []ll
 			continue
 		}
 		dir, stem, num, hasNum := readMissKey(env, readMissRawFilePath(calls[idx].WireArguments()))
-		if dir == "" || t.isLatchedLocked(dir, stem, num, hasNum) {
+		if dir == "" {
 			wave = append(wave, idx)
+			continue
+		}
+		if t.isLatchedLocked(dir, stem, num, hasNum) {
+			if hasDiscovery {
+				deferred = append(deferred, idx)
+			} else {
+				wave = append(wave, idx)
+			}
 			continue
 		}
 		if dirBudget == nil {

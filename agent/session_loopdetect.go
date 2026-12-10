@@ -147,8 +147,11 @@ func canonicalLoopArgs(name string, rawArgs []byte) []byte {
 	if _, eof := dec.Token(); eof != io.EOF {
 		return rawArgs
 	}
-	for _, k := range []string{"intent", "timeout", "timeout_ms", "description"} {
-		delete(obj, k)
+	delete(obj, "intent")
+	delete(obj, "description")
+	if name != "run_code" {
+		delete(obj, "timeout")
+		delete(obj, "timeout_ms")
 	}
 	if rawCmd, ok := obj["command"]; ok && slices.Contains(transcript.ShellToolNames, name) {
 		var cmd string
@@ -171,6 +174,9 @@ func normalizeShellCommandWhitespace(cmd string) string {
 	trimmed := strings.Trim(cmd, " \t\r\n")
 	if trimmed == "" {
 		return ""
+	}
+	if strings.ContainsAny(trimmed, "\r\n") {
+		return cmd
 	}
 	var b strings.Builder
 	b.Grow(len(trimmed))
@@ -205,6 +211,9 @@ func normalizeShellCommandWhitespace(cmd string) string {
 		if c == ' ' || c == '\t' {
 			inSpace = true
 			continue
+		}
+		if c == '<' && i+1 < len(trimmed) && trimmed[i+1] == '<' {
+			return cmd
 		}
 		if inSpace {
 			b.WriteByte(' ')

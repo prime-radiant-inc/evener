@@ -111,6 +111,43 @@ func TestSession_ReadMissParallelBatchStopsAtMissLimit(t *testing.T) {
 	if rejectedCount != 12 {
 		t.Fatalf("rejectedCount = %d, want 12", rejectedCount)
 	}
+
+	// Round 3 Finding 3: a batch pairing list_dir with 9 guesses in the latched dir
+	// runs list_dir first, re-budgets from settled state (3), and rejects the rest.
+	beforeReads := env.totalReads()
+	mixedCalls := make([]llm.ToolCallData, 0, 10)
+	listArgs, _ := json.Marshal(map[string]any{"path": filepath.Join("docs", "adr")})
+	if err := os.MkdirAll(filepath.Join(dir, "docs", "adr"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	mixedCalls = append(mixedCalls, llm.ToolCallData{ID: "ld0", Name: "list_dir", Arguments: listArgs, Type: "function"})
+	for i := 1; i <= 9; i++ {
+		args, _ := json.Marshal(map[string]any{
+			"file_path": filepath.Join("docs", "adr", fmt.Sprintf("guess_%d.md", i)),
+		})
+		mixedCalls = append(mixedCalls, llm.ToolCallData{
+			ID:        fmt.Sprintf("g_%d", i),
+			Name:      "read_file",
+			Arguments: args,
+			Type:      "function",
+		})
+	}
+	mixedResults, err := s.execToolBatch(context.Background(), mixedCalls, s.currentProfile(), "")
+	if err != nil {
+		t.Fatalf("execToolBatch mixed: %v", err)
+	}
+	if gotDelta := env.totalReads() - beforeReads; gotDelta > 3 {
+		t.Fatalf("filesystem ReadFile calls after discovery+guesses batch = %d, want <= 3", gotDelta)
+	}
+	mixedRejected := 0
+	for _, res := range mixedResults[1:] {
+		if res.Rejected {
+			mixedRejected++
+		}
+	}
+	if mixedRejected != 6 {
+		t.Fatalf("mixedRejected = %d, want 6", mixedRejected)
+	}
 }
 
 func TestSession_ReadMissInterleavedHitAndTurnReset(t *testing.T) {
@@ -221,6 +258,20 @@ func TestLoopSignature_NormalizesJitter(t *testing.T) {
 	}
 	if q1 != q3 {
 		t.Fatalf("shell unquoted whitespace did not normalize: %q != %q", q1, q3)
+	}
+
+	// Round 3 Finding 1: here-document bodies must keep their indentation distinct.
+	h1 := loopToolSignature("shell", json.RawMessage(`{"command":"parser <<'EOF'\n  key: 1\nEOF"}`))
+	h2 := loopToolSignature("shell", json.RawMessage(`{"command":"parser <<'EOF'\n    key: 1\nEOF"}`))
+	if h1 == h2 {
+		t.Fatalf("shell collapsed here-document indentation: %q == %q", h1, h2)
+	}
+
+	// Round 3 Finding 2: run_code executes timeout_ms, so differing deadlines stay distinct.
+	rc1 := loopToolSignature("run_code", json.RawMessage(`{"code":"return 1","timeout_ms":1000,"intent":"try 1"}`))
+	rc2 := loopToolSignature("run_code", json.RawMessage(`{"code":"return 1","timeout_ms":5000,"intent":"try 2"}`))
+	if rc1 == rc2 {
+		t.Fatalf("run_code stripped semantic timeout_ms: %q == %q", rc1, rc2)
 	}
 }
 
