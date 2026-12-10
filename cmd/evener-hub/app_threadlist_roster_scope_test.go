@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"primeradiant.com/evener/appwire"
+	"primeradiant.com/evener/cmd/evener-hub/internal/appsource"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hubcore"
 	"primeradiant.com/evener/rendezvous"
 )
@@ -42,23 +43,91 @@ func TestThreadListResolvesRosterAnswersOncePerRequest(t *testing.T) {
 	}
 }
 
-// Discovery stamps rows in the list core and again after paging. Both passes
-// must answer from the publication the request bound, not from a second
-// capture: a refresh between them could otherwise return a row selected under
-// one publication and stamped under another.
-func TestThreadFactsReuseTheBoundPublication(t *testing.T) {
-	live := hubcore.LiveEntry{
-		Entry:              rendezvous.Entry{PID: 1, SourceID: "local", ThreadID: "parent", SessionID: "parent"},
-		SessionID:          "parent",
-		RunningSubagentIDs: []string{"child"},
+// The ACP probe that decides whether a merged row keeps its negotiated
+// capabilities must answer from the request's publication. A live roster read
+// could authorize mutations from a publication the rest of the row did not
+// come from — for a delegate the roster published after the request captured
+// its facts, that turns archive resume off for a row the hub cannot vouch for.
+func TestACPMergeProbesTheBoundPublication(t *testing.T) {
+	cfg, id := savedACPMCPThread(t, true)
+	cfg.Roster = hubcore.NewRosterWithEntries(hubcore.LiveEntry{
+		Entry:             rendezvous.Entry{SourceID: "local", ThreadID: id, SessionID: id},
+		SessionID:         id,
+		CapabilitiesKnown: true,
+	})
+	live := appwire.Thread{
+		ID:        id,
+		SessionID: id,
+		Source:    "local",
+		Evener:    appwire.EvenerThread{Ref: appwire.LocalRef(id).String()},
 	}
-	bound := requestThreadFacts(hubcore.WebConfig{Roster: hubcore.NewRosterWithEntries(live)})
-	empty := hubcore.WebConfig{Roster: hubcore.NewRosterWithEntries()}
-	if requestThreadFacts(empty).subagentActive("child") {
-		t.Fatal("fixture bound a child the empty roster does not run")
+	probed, err := mergePastMetadataForList(withHubThreadFacts(t.Context(), requestThreadFacts(cfg)), cfg, "local", live)
+	if err != nil {
+		t.Fatalf("merge a row whose bound publication knows its owner: %v", err)
 	}
-	ctx := withHubThreadFacts(context.Background(), bound)
-	if !requestThreadFactsFor(ctx, empty).subagentActive("child") {
-		t.Fatal("a request that already bound its roster publication captured a second one; both stamping passes must answer from the bound facts")
+	if probed.Evener.ResumeRequired {
+		t.Fatalf("a row whose bound publication knows its owner was forced into archive resume: %+v", probed.Evener)
+	}
+	stale := cfg
+	stale.Roster = hubcore.NewRosterWithEntries()
+	unprobed, err := mergePastMetadataForList(withHubThreadFacts(t.Context(), requestThreadFacts(stale)), cfg, "local", live)
+	if err != nil {
+		t.Fatalf("merge a row whose bound publication lacks its owner: %v", err)
+	}
+	if !unprobed.Evener.ResumeRequired || !unprobed.Evener.Capabilities.PageBefore {
+		t.Fatalf("a row whose bound publication cannot establish its owner kept mutation capabilities: %+v", unprobed.Evener)
+	}
+}
+
+// publishingChildSource publishes a daemon that runs one child as part of
+// answering a list, the way a parent daemon can start a delegate while the
+// hub is collecting its sources.
+type publishingChildSource struct {
+	*scriptedAppSource
+	publish func()
+}
+
+func (s *publishingChildSource) ListThreads(context.Context, appwire.ThreadListParams) (appwire.ThreadListResponse, error) {
+	s.publish()
+	return s.scriptedAppSource.ListThreads(context.Background(), appwire.ThreadListParams{})
+}
+
+// A row the local source lists must be stamped from the publication the
+// request captured after collecting its sources. A delegate the parent daemon
+// published while it was listing is a live child then, and the row stays
+// daemon-owned and read-only; facts captured before the fan-out would let it
+// offer a fork the fork RPC refuses.
+func TestDiscoveryStampsADelegatePublishedWhileListing(t *testing.T) {
+	runDir := t.TempDir()
+	const child = "child-session"
+	parent := residentEntryForTest(t, 6401)
+	prober := forceStopProberFunc(func(e rendezvous.Entry) hubcore.ProbeResult {
+		return hubcore.ProbeResult{
+			OK:                 true,
+			SessionID:          e.SessionID,
+			Status:             "active",
+			RunningSubagentIDs: []string{child},
+		}
+	})
+	roster := hubcore.NewRoster(runDir, prober).SetProcessAlive(func(int) bool { return true })
+	roster.Refresh()
+	cfg := hubcore.WebConfig{RunDir: runDir, Roster: roster, Past: hubcore.NewPastIndex("")}
+	sources := appsource.NewRegistry()
+	sources.Add(&publishingChildSource{
+		scriptedAppSource: &scriptedAppSource{id: "local", thread: appwire.Thread{
+			ID:        child,
+			SessionID: child,
+			Source:    "local",
+			Evener:    appwire.EvenerThread{Ref: appwire.LocalRef(child).String()},
+		}},
+		publish: func() {
+			writeRendezvous(t, runDir, parent)
+			roster.Refresh()
+		},
+	})
+	if _, _, _, facts, err := hubThreadListForDiscovery(t.Context(), cfg, sources, appwire.ThreadListParams{SourceIDs: []string{"local"}}); err != nil {
+		t.Fatalf("discovery over a delegate published while listing: %v", err)
+	} else if !facts.subagentActive(child) {
+		t.Fatal("discovery stamped its page from a publication older than the rows it listed; a child published during the list must be a live child")
 	}
 }

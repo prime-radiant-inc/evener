@@ -71,17 +71,6 @@ func hubThreadFactsFor(ctx context.Context, cfg hubcore.WebConfig) *hubThreadFac
 	return liveThreadFacts(cfg)
 }
 
-// requestThreadFactsFor answers with the publication the caller already bound,
-// or binds one. Discovery stamps rows through the list core and again after
-// paging; reusing its binding keeps both passes on one publication and one
-// index build.
-func requestThreadFactsFor(ctx context.Context, cfg hubcore.WebConfig) *hubThreadFacts {
-	if f, ok := ctx.Value(hubThreadFactsKey{}).(*hubThreadFacts); ok && f != nil && f.view.fromSnapshot {
-		return f
-	}
-	return requestThreadFacts(cfg)
-}
-
 // viewOf is the roster view the facts answer ownership questions from.
 func (f *hubThreadFacts) viewOf() rosterView {
 	return f.view
