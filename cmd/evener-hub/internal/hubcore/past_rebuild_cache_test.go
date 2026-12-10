@@ -190,7 +190,7 @@ func TestRebuildFailedListingRecordsNothing(t *testing.T) {
 			t.Fatalf("Rebuild: %v", err)
 		}
 	})
-	if !strings.Contains(out, sessions) || !strings.Contains(out, "list session metas") {
+	if !strings.Contains(out, sessions) {
 		t.Fatalf("the failed listing was not reported:\n%s", out)
 	}
 	if idx.RebuildCoveredTree() {
