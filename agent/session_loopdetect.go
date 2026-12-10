@@ -5,22 +5,15 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
-	"slices"
 	"strings"
 
 	"primeradiant.com/evener/agent/internal/tool"
-	"primeradiant.com/evener/agent/transcript"
 	"primeradiant.com/evener/internal/shorthash"
 )
 
 // failureLoopExcerptRunes bounds the failure excerpt carried by the structural
 // intervention, so a huge tool output cannot swamp the steering message.
 const failureLoopExcerptRunes = 500
-
-const (
-	shellOutputLoopStreak = 6
-	loopOutputSep         = "|out="
-)
 
 // stuckEscalation returns the steering message for the nth loop detection.
 // Later detections get increasingly direct about abandoning the current
@@ -106,7 +99,7 @@ func allFailed(failed []bool, windowSize int) bool {
 // detectLoop checks the last windowSize tool call signatures for repeating
 // patterns of length 1, 2, or 3.
 func detectLoop(signatures []string, windowSize int) bool {
-	if windowSize <= 0 || len(signatures) < windowSize {
+	if len(signatures) < windowSize {
 		return false
 	}
 	recent := signatures[len(signatures)-windowSize:]
@@ -117,7 +110,7 @@ func detectLoop(signatures []string, windowSize int) bool {
 		pattern := recent[:patLen]
 		allMatch := true
 		for i := patLen; i < windowSize; i++ {
-			if loopBaseSignature(recent[i]) != loopBaseSignature(pattern[i%patLen]) {
+			if recent[i] != pattern[i%patLen] {
 				allMatch = false
 				break
 			}
@@ -129,16 +122,13 @@ func detectLoop(signatures []string, windowSize int) bool {
 	return false
 }
 
-func loopBaseSignature(sig string) string {
-	base, _, _ := strings.Cut(sig, loopOutputSep)
-	return base
-}
-
+// loopToolSignature hashes a tool call after stripping non-semantic top-level
+// intent and description prose and canonicalizing top-level JSON key order.
 func loopToolSignature(name string, rawArgs []byte) string {
-	return name + ":" + shorthash.Sum(canonicalLoopArgs(name, rawArgs))
+	return name + ":" + shorthash.Sum(canonicalLoopArgs(rawArgs))
 }
 
-func canonicalLoopArgs(name string, rawArgs []byte) []byte {
+func canonicalLoopArgs(rawArgs []byte) []byte {
 	dec := json.NewDecoder(bytes.NewReader(rawArgs))
 	var obj map[string]json.RawMessage
 	if err := dec.Decode(&obj); err != nil || obj == nil {
@@ -149,128 +139,9 @@ func canonicalLoopArgs(name string, rawArgs []byte) []byte {
 	}
 	delete(obj, "intent")
 	delete(obj, "description")
-	if name != "run_code" {
-		delete(obj, "timeout")
-		delete(obj, "timeout_ms")
-	}
-	if rawCmd, ok := obj["command"]; ok && slices.Contains(transcript.ShellToolNames, name) {
-		var cmd string
-		if json.Unmarshal(rawCmd, &cmd) == nil {
-			if norm, err := json.Marshal(normalizeShellCommandWhitespace(cmd)); err == nil {
-				obj["command"] = norm
-			}
-		}
-	}
 	canonical, err := json.Marshal(obj)
 	if err != nil {
 		return rawArgs
 	}
 	return canonical
-}
-
-// normalizeShellCommandWhitespace collapses unquoted runs of spaces/tabs and
-// trims outer ASCII whitespace while preserving quoted or escaped content.
-func normalizeShellCommandWhitespace(cmd string) string {
-	trimmed := strings.Trim(cmd, " \t\r\n")
-	if trimmed == "" {
-		return ""
-	}
-	if strings.ContainsAny(trimmed, "\r\n") {
-		return cmd
-	}
-	var b strings.Builder
-	b.Grow(len(trimmed))
-	var quote byte
-	inSpace := false
-	for i := 0; i < len(trimmed); i++ {
-		c := trimmed[i]
-		if quote == '\'' {
-			b.WriteByte(c)
-			if c == '\'' {
-				quote = 0
-			}
-			continue
-		}
-		if c == '\\' {
-			if i+1 >= len(trimmed) {
-				return cmd
-			}
-			if inSpace {
-				b.WriteByte(' ')
-				inSpace = false
-			}
-			b.WriteByte(c)
-			i++
-			b.WriteByte(trimmed[i])
-			continue
-		}
-		if quote == '"' {
-			if c == '$' || c == '`' {
-				return cmd
-			}
-			b.WriteByte(c)
-			if c == '"' {
-				quote = 0
-			}
-			continue
-		}
-		if c == ' ' || c == '\t' {
-			inSpace = true
-			continue
-		}
-		if c == '<' && i+1 < len(trimmed) && trimmed[i+1] == '<' {
-			return cmd
-		}
-		if c == '`' || (c == '$' && i+1 < len(trimmed) && trimmed[i+1] == '(') {
-			return cmd
-		}
-		if inSpace {
-			b.WriteByte(' ')
-			inSpace = false
-		}
-		if c == '\'' || c == '"' {
-			quote = c
-		}
-		b.WriteByte(c)
-	}
-	if quote != 0 {
-		return cmd
-	}
-	return b.String()
-}
-
-func shellComparableOutput(res tool.ExecResult) string {
-	if sv, ok := res.StructuredValue.(map[string]any); ok {
-		if rawOut, hasOut := sv["output"].(string); hasOut {
-			if strings.TrimSpace(rawOut) == "" {
-				return ""
-			}
-			return rawOut
-		}
-	}
-	out := res.FullOutput
-	if out == "" {
-		out = res.Output
-	}
-	if strings.TrimSpace(out) == "" {
-		return ""
-	}
-	return out
-}
-
-func detectShellOutputLoop(signatures []string, streak int) bool {
-	if streak <= 0 || len(signatures) < streak {
-		return false
-	}
-	recent := signatures[len(signatures)-streak:]
-	_, firstOut, ok := strings.Cut(recent[0], loopOutputSep)
-	if !ok || firstOut == "" {
-		return false
-	}
-	for _, sig := range recent[1:] {
-		if _, out, ok := strings.Cut(sig, loopOutputSep); !ok || out != firstOut {
-			return false
-		}
-	}
-	return true
 }
