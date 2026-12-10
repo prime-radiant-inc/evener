@@ -526,7 +526,7 @@ func (s *Session) execFSWriteOp(env execenv.ExecutionEnvironment, req codemodewi
 				if !existed || wasRead {
 					s.recordFileState(path, true, false)
 				} else {
-					s.recordFileState(path, true, true)
+					s.clearSubtreeReadStateIn(env, path)
 				}
 			}
 		} else {

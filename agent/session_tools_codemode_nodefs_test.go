@@ -1595,6 +1595,33 @@ func TestCodeFSOpMutationOps(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(root, "a", "f.txt")); !errors.Is(err, os.ErrNotExist) {
 		t.Fatal("unlink must not recreate or follow the symlink target")
 	}
+
+	// Recursive mkdir with an explicit mode must leave an existing directory's
+	// permissions untouched while applying the mode to a newly created directory.
+	existingDir := filepath.Join(root, "keep_mode")
+	if err := os.Mkdir(existingDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(existingDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	mode700 := uint32(0o700)
+	if _, err := fsOp(t, host, codemodewire.FSCallPayload{Op: "mkdir", Path: "keep_mode", Recursive: true, Mode: &mode700}); err != nil {
+		t.Fatalf("mkdir(keep_mode, recursive, 0700): %v", err)
+	}
+	if fi, err := os.Stat(existingDir); err != nil {
+		t.Fatalf("stat keep_mode: %v", err)
+	} else if got := fi.Mode().Perm(); got != 0o755 {
+		t.Fatalf("keep_mode mode = %04o, want 0755 preserved", got)
+	}
+	if _, err := fsOp(t, host, codemodewire.FSCallPayload{Op: "mkdir", Path: "new_mode/leaf", Recursive: true, Mode: &mode700}); err != nil {
+		t.Fatalf("mkdir(new_mode/leaf, recursive, 0700): %v", err)
+	}
+	if fi, err := os.Stat(filepath.Join(root, "new_mode", "leaf")); err != nil {
+		t.Fatalf("stat new_mode/leaf: %v", err)
+	} else if got := fi.Mode().Perm(); got != 0o700 {
+		t.Fatalf("new_mode/leaf mode = %04o, want 0700", got)
+	}
 }
 
 // TestCodeFSOpExclusiveWriteFlags pins Node's exclusive write flags: 'wx'/'wx+'

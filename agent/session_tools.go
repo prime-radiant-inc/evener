@@ -1375,9 +1375,7 @@ func (s *Session) recordFileState(path string, invalidateReads, deleted bool) {
 	if invalidateReads {
 		delete(s.priorReads, abs)
 	}
-	if deleted {
-		delete(s.readFiles, abs)
-	} else {
+	if !deleted {
 		s.readFiles[abs] = true
 	}
 	if hasStamp {

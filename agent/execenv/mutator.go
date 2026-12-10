@@ -388,14 +388,18 @@ func (e *LocalExecutionEnvironment) MkdirNode(path string, perm fs.FileMode, exp
 			mode = perm.Perm()
 		}
 		var err error
+		alreadyExisted := false
 		if !recursive {
 			err = os.Mkdir(t.abs, mode)
-		} else if fi, lerr := os.Lstat(t.abs); lerr == nil && !fi.IsDir() {
-			return syscall.EEXIST
+		} else if fi, lerr := os.Lstat(t.abs); lerr == nil {
+			if !fi.IsDir() {
+				return syscall.EEXIST
+			}
+			alreadyExisted = true
 		} else {
 			err = os.MkdirAll(t.abs, mode)
 		}
-		if err == nil && explicitPerm {
+		if err == nil && explicitPerm && !alreadyExisted {
 			_ = os.Chmod(t.abs, perm.Perm())
 		}
 		return err

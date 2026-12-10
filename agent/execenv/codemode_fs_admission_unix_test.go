@@ -395,4 +395,62 @@ func TestPlainArmExclusiveWriteAndAppend(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(worktree, "a")); !errors.Is(err, os.ErrNotExist) {
 		t.Fatal("plain RmNode(a, recursive) left directory behind")
 	}
+
+	// Recursive MkdirNode with an explicit mode must leave an already-existing
+	// directory's permissions untouched while applying the mode to a newly
+	// created directory.
+	existingDir := filepath.Join(worktree, "existing_dir")
+	if err := os.Mkdir(existingDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(existingDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := env.MkdirNode("existing_dir", 0o700, true, true); err != nil {
+		t.Fatalf("plain MkdirNode(existing_dir, 0700, recursive): %v", err)
+	}
+	if fi, err := os.Stat(existingDir); err != nil {
+		t.Fatalf("stat existing_dir: %v", err)
+	} else if got := fi.Mode().Perm(); got != 0o755 {
+		t.Fatalf("existing_dir mode = %04o, want 0755 preserved", got)
+	}
+	if err := env.MkdirNode("fresh_dir/leaf", 0o700, true, true); err != nil {
+		t.Fatalf("plain MkdirNode(fresh_dir/leaf, 0700, recursive): %v", err)
+	}
+	if fi, err := os.Stat(filepath.Join(worktree, "fresh_dir", "leaf")); err != nil {
+		t.Fatalf("stat fresh_dir/leaf: %v", err)
+	} else if got := fi.Mode().Perm(); got != 0o700 {
+		t.Fatalf("fresh_dir/leaf mode = %04o, want 0700", got)
+	}
+}
+
+// TestSandboxEnsureDirsPreservesDefaultPermUnderZeroUmask pins that
+// write_file creating missing parent directories preserves its 0755 default
+// mode even under umask 000, while recursive MkdirNode with default 0777
+// creates with 0777 (masked only by umask).
+func TestSandboxEnsureDirsPreservesDefaultPermUnderZeroUmask(t *testing.T) {
+	oldUmask := syscall.Umask(0)
+	defer syscall.Umask(oldUmask)
+
+	env, _, worktree := confinedWriteEnv(t, true)
+
+	if _, err := env.WriteFile("newparent/file.txt", "hello"); err != nil {
+		t.Fatalf("WriteFile(newparent/file.txt): %v", err)
+	}
+	if fi, err := os.Stat(filepath.Join(worktree, "newparent")); err != nil {
+		t.Fatalf("stat newparent: %v", err)
+	} else if got := fi.Mode().Perm(); got != 0o755 {
+		t.Fatalf("newparent mode under umask 000 = %04o, want 0755", got)
+	}
+
+	if err := env.MkdirNode("sub/leaf", 0o777, false, true); err != nil {
+		t.Fatalf("MkdirNode(sub/leaf, 0777, recursive): %v", err)
+	}
+	for _, rel := range []string{"sub", filepath.Join("sub", "leaf")} {
+		if fi, err := os.Stat(filepath.Join(worktree, rel)); err != nil {
+			t.Fatalf("stat %s: %v", rel, err)
+		} else if got := fi.Mode().Perm(); got != 0o777 {
+			t.Fatalf("%s mode under umask 000 = %04o, want 0777", rel, got)
+		}
+	}
 }

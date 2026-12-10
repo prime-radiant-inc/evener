@@ -842,37 +842,25 @@ func (s *sandboxFS) rmNode(tool, abs string, recursive, force bool) error {
 		return ignoreAbsent(s.mapOpenErr(tool, abs, oerr))
 	}
 	defer func() { _ = unix.Close(dirFd) }()
-	for _, dryRun := range []bool{true, false} {
-		if err := s.walkRemoveTreeFd(tool, abs, dirFd, dryRun); err != nil {
-			return err
-		}
+	if err := s.recheckFdPolicy(tool, abs, dirFd, "", true); err != nil {
+		return err
+	}
+	if err := s.walkRemoveTreeFd(tool, abs, dirFd); err != nil {
+		return err
 	}
 	return ignoreAbsent(secureUnlinkat(parentFd, leaf, unix.AT_REMOVEDIR))
 }
 
-func (s *sandboxFS) walkRemoveTreeFd(tool, orig string, dirFd int, dryRun bool) error {
-	canonDir, canonErr := canonicalPathForFd(dirFd)
-	if canonErr != nil || canonDir == "" {
-		if s.canonicalRecheck {
-			return s.deny(tool, orig, denyReasonProtected)
-		}
-	} else if err := s.denyPathPolicy(tool, orig, canonDir, s.canonicalRecheck, true); err != nil {
-		return err
-	}
+func (s *sandboxFS) walkRemoveTreeFd(tool, orig string, dirFd int) error {
 	ents, err := readDirEntries(dirFd)
 	if err != nil {
 		return err
 	}
 	for _, ent := range ents {
 		name := ent.Name()
-		if canonErr == nil && canonDir != "" {
-			if err := s.denyPathPolicy(tool, orig, filepath.Join(canonDir, name), s.canonicalRecheck, true); err != nil {
-				return err
-			}
-		}
 		var st unix.Stat_t
 		if serr := unix.Fstatat(dirFd, name, &st, unix.AT_SYMLINK_NOFOLLOW); serr != nil {
-			if !dryRun && isAbsentRemove(serr) {
+			if isAbsentRemove(serr) {
 				continue
 			}
 			return serr
@@ -881,22 +869,20 @@ func (s *sandboxFS) walkRemoveTreeFd(tool, orig string, dirFd int, dryRun bool) 
 		if st.Mode&unix.S_IFMT == unix.S_IFDIR {
 			childFd, oerr := secureOpenat(dirFd, name, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
 			if oerr != nil {
-				if !dryRun && isAbsentRemove(oerr) {
+				if isAbsentRemove(oerr) {
 					continue
 				}
 				return s.mapOpenErr(tool, orig, oerr)
 			}
-			rerr := s.walkRemoveTreeFd(tool, orig, childFd, dryRun)
+			rerr := s.walkRemoveTreeFd(tool, orig, childFd)
 			_ = unix.Close(childFd)
 			if rerr != nil {
 				return rerr
 			}
 			unlinkFlag = unix.AT_REMOVEDIR
 		}
-		if !dryRun {
-			if uerr := secureUnlinkat(dirFd, name, unlinkFlag); uerr != nil && !isAbsentRemove(uerr) {
-				return uerr
-			}
+		if uerr := secureUnlinkat(dirFd, name, unlinkFlag); uerr != nil && !isAbsentRemove(uerr) {
+			return uerr
 		}
 	}
 	return nil
@@ -1417,7 +1403,6 @@ func readDirEntries(dirFd int) ([]os.DirEntry, error) {
 	if err != nil {
 		return nil, err
 	}
-	_, _ = unix.Seek(dup, 0, 0)
 	f := os.NewFile(uintptr(dup), "")
 	defer func() { _ = f.Close() }()
 	return f.ReadDir(-1)
@@ -1440,7 +1425,7 @@ func (s *sandboxFS) ensureDirsBeneath(tool, orig string, rootFd int, relDir stri
 			_ = unix.Close(cur)
 		}
 	}
-	createMode := createModeFor(perm, explicitPerm, 0o777)
+	createMode := uint32(perm.Perm())
 	for i, comp := range comps {
 		if comp == ".." {
 			closeCur()
