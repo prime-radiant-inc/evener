@@ -5111,3 +5111,224 @@ func TestCancel_ResolvesLandedTurnForUncertainAndClaimedRuns(t *testing.T) {
 		})
 	}
 }
+
+func TestLoop_BrokenTOMLSettlesClaimedAndPreservesRetainedHistory(t *testing.T) {
+	t.Parallel()
+	base := time.Date(2026, 12, 10, 9, 0, 0, 0, time.UTC)
+
+	t.Run("preserves_runs_beyond_DefaultKeepRuns_while_TOML_is_corrupt", func(t *testing.T) {
+		t.Parallel()
+		h := newLoopHarness(t, base.Add(2*time.Minute))
+		const jobID = "broken-keep"
+		if err := os.WriteFile(filepath.Join(h.dir, jobID+".toml"), []byte("not valid = = toml\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		prior := make([]Run, 25)
+		for i := range prior {
+			prior[i] = Run{
+				RunID:   fmt.Sprintf("run_hist_%02d", i),
+				Slot:    base.Add(-time.Duration(i+1) * time.Hour),
+				Status:  StatusSucceeded,
+				EndedAt: base.Add(-time.Duration(i+1) * time.Hour),
+			}
+		}
+		ref := "local:sess-broken-keep"
+		h.fake.addTarget(ref, "inst-bk", false)
+		h.fake.setTurn(ref, "turn-bk", RunStatus{Status: StatusSucceeded})
+		h.seedJob(jobID, &JobState{
+			LastSlot:      base,
+			TargetSession: ref,
+			Runs:          prior,
+			ActiveRun: &Run{
+				RunID:      "run_active_bk",
+				Slot:       base,
+				Ref:        ref,
+				SessionID:  "sess-broken-keep",
+				InstanceID: "inst-bk",
+				TurnID:     "turn-bk",
+				Status:     StatusRunning,
+				StartedAt:  base,
+			},
+		})
+
+		if err := h.loop.Tick(context.Background()); err != nil {
+			t.Fatalf("Tick: %v", err)
+		}
+		js := h.state(jobID)
+		if js.ActiveRun != nil {
+			t.Fatalf("ActiveRun = %+v, want nil", js.ActiveRun)
+		}
+		if len(js.Runs) != 26 {
+			t.Fatalf("len(Runs) = %d, want 26 (must not truncate retained history to DefaultKeepRuns)", len(js.Runs))
+		}
+	})
+
+	t.Run("settles_manual_claimed_run_on_corrupt_TOML", func(t *testing.T) {
+		t.Parallel()
+		h := newLoopHarness(t, base.Add(2*time.Minute))
+		const jobID = "broken-manual-claimed"
+		if err := os.WriteFile(filepath.Join(h.dir, jobID+".toml"), []byte("not valid = = toml\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		h.seedJob(jobID, &JobState{
+			LastSlot: base,
+			ActiveRun: &Run{
+				RunID:   "run_man_claimed",
+				Slot:    base,
+				Manual:  true,
+				Status:  StatusClaimed,
+				Attempt: 1,
+			},
+		})
+
+		if err := h.loop.Tick(context.Background()); err != nil {
+			t.Fatalf("Tick: %v", err)
+		}
+		js := h.state(jobID)
+		if js.ActiveRun != nil {
+			t.Fatalf("ActiveRun = %+v, want nil (manual claimed run must settle on corrupt TOML)", js.ActiveRun)
+		}
+	})
+
+	t.Run("reconciles_scheduled_claimed_run_on_corrupt_TOML_and_clears_bootReconciling", func(t *testing.T) {
+		t.Parallel()
+		h := newLoopHarness(t, base.Add(2*time.Minute))
+		const jobID = "broken-sched-claimed"
+		if err := os.WriteFile(filepath.Join(h.dir, jobID+".toml"), []byte("not valid = = toml\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		run := Run{
+			RunID:   "run_sched_claimed",
+			Slot:    base,
+			Status:  StatusClaimed,
+			Attempt: 1,
+		}
+		h.seedJob(jobID, &JobState{
+			LastSlot:      base,
+			TargetSession: "local:sess-prev",
+			ActiveRun:     &run,
+		})
+
+		if err := h.loop.Reconcile(context.Background()); err != nil {
+			t.Fatalf("Reconcile: %v", err)
+		}
+		js := h.state(jobID)
+		if js.ActiveRun != nil {
+			t.Fatalf("ActiveRun = %+v, want nil (scheduled claimed run must settle on corrupt TOML)", js.ActiveRun)
+		}
+		if len(js.Runs) != 1 || js.Runs[0].Status != StatusInterrupted {
+			t.Fatalf("Runs = %+v, want 1 StatusInterrupted run", js.Runs)
+		}
+		if h.loop.isBootReconciling(jobID, run.RunID) {
+			t.Fatal("bootReconciling was not cleared after settling broken-TOML StatusClaimed run")
+		}
+	})
+}
+
+func TestLoop_CreateSessionMutationUnknownTransientLookupMarksStartUncertain(t *testing.T) {
+	t.Parallel()
+	base := time.Date(2026, 12, 10, 9, 0, 0, 0, time.UTC)
+	h := newLoopHarness(t, base)
+	const jobID = "create-unknown-lookup-err"
+	h.writeJob(jobID, jobSpec{
+		cron:    "* * * * *",
+		session: SessionSticky,
+	})
+	h.seedJob(jobID, &JobState{LastSlot: base})
+
+	createCalls := 0
+	var createdMutID string
+	h.fake.onCreate = func(in LaunchInput) (LaunchResult, error, bool) {
+		createCalls++
+		createdMutID = in.ClientMutationID
+		return LaunchResult{}, fmt.Errorf("%w: ambiguous create", ErrMutationUnknown), true
+	}
+	lookupFailing := true
+	h.fake.onLookup = func(mutID string) (Created, bool, error, bool) {
+		if lookupFailing {
+			return Created{}, false, errors.New("transient lookup failure"), true
+		}
+		if mutID == createdMutID {
+			return Created{
+				Ref:        "local:sess-landed-1",
+				SessionID:  "sess-landed-1",
+				InstanceID: "inst-landed-1",
+				TurnID:     "turn-landed-1",
+			}, true, nil, true
+		}
+		return Created{}, false, nil, true
+	}
+
+	// Tick 1: CreateSession returns ErrMutationUnknown and LookupCreated fails transiently.
+	h.fake.setNow(base.Add(time.Minute))
+	_ = h.loop.Tick(context.Background())
+
+	js1 := h.state(jobID)
+	if js1.ActiveRun == nil || !js1.ActiveRun.StartUncertain {
+		t.Fatalf("ActiveRun after transient lookup failure = %+v, want StartUncertain=true", js1.ActiveRun)
+	}
+	if createCalls != 1 {
+		t.Fatalf("createCalls after tick 1 = %d, want 1", createCalls)
+	}
+
+	// Tick 2: LookupCreated recovers; loop must adopt the landed session without calling CreateSession again.
+	lookupFailing = false
+	h.fake.setNow(base.Add(time.Minute + 10*time.Second))
+	if err := h.loop.Tick(context.Background()); err != nil {
+		t.Fatalf("Tick 2: %v", err)
+	}
+	if createCalls != 1 {
+		t.Fatalf("createCalls after tick 2 = %d, want 1 (must adopt via LookupCreated, not re-create)", createCalls)
+	}
+	js2 := h.state(jobID)
+	if js2.ActiveRun == nil || js2.ActiveRun.Status != StatusRunning || js2.ActiveRun.TurnID != "turn-landed-1" {
+		t.Fatalf("ActiveRun after tick 2 = %+v, want adopted StatusRunning turn-landed-1", js2.ActiveRun)
+	}
+	if js2.TargetSession != "local:sess-landed-1" {
+		t.Fatalf("TargetSession = %q, want local:sess-landed-1", js2.TargetSession)
+	}
+}
+
+func TestLoop_Step3SkipsMissedOrOverlapWriteWhenDeleting(t *testing.T) {
+	t.Parallel()
+	base := time.Date(2026, 12, 10, 9, 0, 0, 0, time.UTC)
+	h := newLoopHarness(t, base.Add(30*time.Minute))
+	const jobID = "delete-race-step3"
+	h.writeJob(jobID, jobSpec{
+		cron:  "* * * * *",
+		grace: "1m",
+	})
+	ref := "local:sess-del-step3"
+	h.fake.addTarget(ref, "inst-ds3", true)
+	h.fake.setTurn(ref, "turn-ds3", RunStatus{Status: StatusRunning})
+	// Simulate Delete marking jobID as deleting while Step 1's PollTurn is in flight,
+	// so Step 3 observes an overlapping active run / expired grace slot while deleting=true.
+	h.fake.onPoll = func(_, _, _ string) (RunStatus, error, bool) {
+		h.loop.mu.Lock()
+		h.loop.deleting[jobID] = true
+		h.loop.mu.Unlock()
+		return RunStatus{Status: StatusRunning}, nil, true
+	}
+	h.seedJob(jobID, &JobState{
+		LastSlot:      base,
+		TargetSession: ref,
+		ActiveRun: &Run{
+			RunID:      "run_ds3",
+			Slot:       base,
+			Ref:        ref,
+			SessionID:  "sess-del-step3",
+			InstanceID: "inst-ds3",
+			TurnID:     "turn-ds3",
+			Status:     StatusRunning,
+			StartedAt:  base,
+		},
+	})
+
+	if err := h.loop.Tick(context.Background()); err != nil {
+		t.Fatalf("Tick: %v", err)
+	}
+	js := h.state(jobID)
+	if len(js.Runs) != 0 || !js.LastSlot.Equal(base) {
+		t.Fatalf("Step 3 mutated deleting job: Runs=%+v LastSlot=%v (want 0 runs, LastSlot=%v)", js.Runs, js.LastSlot, base)
+	}
+}

@@ -365,20 +365,25 @@ func (l *Loop) settleBrokenJob(ctx context.Context, jobID string, js *JobState, 
 		return nil
 	}
 	now := l.adapter.Now().UTC()
+	sessionMode := ""
+	if js.TargetSession != "" {
+		sessionMode = SessionSticky
+	}
 	synth := loadedJob{
 		def: Definition{
 			ID:       jobID,
 			Enabled:  false,
+			Session:  sessionMode,
 			Grace:    DefaultGrace,
 			MaxRun:   DefaultMaxRun,
-			KeepRuns: DefaultKeepRuns,
+			KeepRuns: 0, // preserve existing store keep_runs / retained history while TOML is unreadable
 		},
 	}
 	switch js.ActiveRun.Status {
 	case StatusRunning:
 		_, err := l.settleRunning(ctx, synth, js, now)
 		return err
-	case StatusPending:
+	case StatusClaimed:
 		if js.ActiveRun.Manual {
 			_, err := l.reconcileManualActiveRun(ctx, synth, js, now)
 			if err != nil && !returnLookupErr && ctx.Err() == nil && !errors.Is(err, ErrReadOnly) {
@@ -386,6 +391,22 @@ func (l *Loop) settleBrokenJob(ctx context.Context, jobID string, js *JobState, 
 			}
 			return err
 		}
+		// Without a persisted Ref or sticky TargetSession, a corrupt TOML
+		// cannot distinguish an explicit session target from a fresh create;
+		// keep bootReconciling armed until the definition file is repaired.
+		if js.ActiveRun.Ref == "" && js.TargetSession == "" {
+			return nil
+		}
+		err := l.reconcileJob(ctx, synth, *js.ActiveRun, js.TargetSession, js.PausedBy)
+		if err == nil {
+			l.clearBootReconciling(jobID, js.ActiveRun.RunID)
+			return nil
+		}
+		if !returnLookupErr && ctx.Err() == nil && !errors.Is(err, ErrReadOnly) {
+			return nil
+		}
+		return err
+	case StatusPending:
 		_, err := l.settleInactivePending(ctx, synth, js, now, returnLookupErr)
 		return err
 	default:
@@ -751,7 +772,7 @@ func (l *Loop) tickJob(ctx context.Context, job loadedJob) error {
 	}
 
 	// Step 3: Decide occurrences in (last_slot, now].
-	if !job.def.Enabled || js.PausedBy != "" || l.isDisabledOverride(job.def.ID) {
+	if !job.def.Enabled || js.PausedBy != "" || l.isDisabledOverride(job.def.ID) || l.isDeleting(job.def.ID) {
 		return nil
 	}
 	if err := ctx.Err(); err != nil {
@@ -770,6 +791,9 @@ func (l *Loop) tickJob(ctx context.Context, job loadedJob) error {
 			status, reason = StatusMissed, ReasonGraceExpired
 		}
 		_, err := l.mutateJob(job.def.ID, job.def.KeepRuns, func(cur *JobState) bool {
+			if l.deleting[job.def.ID] {
+				return false
+			}
 			cur.Runs = append([]Run{{
 				RunID:          NewRunID(),
 				Slot:           slot,
@@ -1341,6 +1365,9 @@ func (l *Loop) createAndStart(ctx context.Context, job loadedJob, run Run, now t
 			recreated:    recreated,
 		})
 		if lookupErr != nil {
+			if !errors.Is(lookupErr, ErrReadOnly) {
+				_, _ = l.markStartUncertain(job, run.RunID)
+			}
 			return nil, lookupErr
 		}
 		if out.adopted {
