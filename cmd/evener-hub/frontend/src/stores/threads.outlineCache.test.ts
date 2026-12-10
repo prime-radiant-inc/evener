@@ -1196,6 +1196,58 @@ describe("outline read commits", () => {
     expect((await portsSession())?.items).toHaveLength(2);
   });
 
+  it("writes only the rows a non-empty delta names", async () => {
+    const cached = {
+      ...wireItemToModel(
+        itemFixture({ id: "item_cached", turnId: "turn_0", position: { entry: 1, item: 0 }, text: "cached hello" }),
+      ),
+      transcriptKey: "key_cached",
+    };
+    const changed = {
+      ...wireItemToModel(itemFixture({ id: "item_new", turnId: "turn_1", position: { entry: 2, item: 0 } })),
+      transcriptKey: "key_new",
+    };
+    const model = testThread(REF) as unknown as ThreadModel;
+    model.history = {
+      bootGeneration: "1",
+      epoch: 1,
+      incarnation: INCARNATION,
+      length: 41,
+      appliedGeneration: 0,
+      issuedGeneration: 0,
+      deferredPages: [],
+      turns: [
+        { id: "turn_0", items: [cached] },
+        { id: "turn_1", items: [changed] },
+      ] as never,
+    };
+    await commitResponse(
+      responseFixture({
+        response: {
+          deltaOnly: true,
+          changes: {
+            turns: [
+              turnFixture("turn_1", [
+                itemFixture({
+                  id: "item_new",
+                  turnId: "turn_1",
+                  position: { entry: 2, item: 0 },
+                  transcriptKey: "key_new",
+                }),
+              ]),
+            ],
+          },
+        },
+        snapshot: { incarnation: INCARNATION, length: 41 },
+      }),
+      model as never,
+    );
+    const write = port.outlines.at(-1);
+    expect(write?.mode).toBe("delta");
+    expect(write?.items.map((row) => row.transcriptKey)).toEqual(["key_new"]);
+    expect(write?.turns.map((row) => row.turnId)).toEqual(["turn_1"]);
+  });
+
   it("replaces held history while keeping resident bodies addressable", async () => {
     const session = outlineSessionForTests(REF);
     expect(session).toBeDefined();
@@ -2723,6 +2775,144 @@ describe("outline review regressions", () => {
       turn.items.map((item) => item.text),
     );
     expect(texts).toContain("prefetched older");
+  });
+
+  it("keeps durable older pages when a bounded cold read answers the same cut", async () => {
+    const windowItem = itemFixture({
+      id: "item_2",
+      turnId: "turn_2",
+      position: { entry: 20, item: 0 },
+      text: "newer",
+    });
+    const olderItem = itemFixture({
+      id: "item_1",
+      turnId: "turn_1",
+      position: { entry: 10, item: 0 },
+      text: "older page",
+    });
+    connectOutlineClient((client) => {
+      client.on("thread/read", () =>
+        responseFixture({
+          response: { olderCursor: "older-1" },
+          turns: [turnFixture("turn_2", [windowItem])],
+        }),
+      );
+      client.on("thread/turns/list", () => ({
+        data: [turnFixture("turn_1", [olderItem])],
+        bootGeneration: "1",
+        epoch: 1,
+        snapshot: { incarnation: INCARNATION, length: 40 },
+      }));
+    });
+
+    await threadsStore.getState().ensureThread(REF);
+    await prefetchOlderOutlineChunk(REF, "older-1");
+    await settleOutlineWritesForTests();
+    const seeded = (await port.getSessionByRef(HUB, REF)).session;
+    expect(seeded?.meta.oldestOutlinePosition).toEqual({ entry: 10, item: 0 });
+
+    // An ordinary reload: the page's outline session is gone, the durable row
+    // is still on disk, and the hub answers the same cut with its bounded
+    // window only.
+    closeOutlineSession(REF);
+    await settleOutlineWritesForTests();
+    const model = testThread(REF) as unknown as ThreadModel;
+    model.history = {
+      bootGeneration: "1",
+      epoch: 1,
+      incarnation: INCARNATION,
+      length: 40,
+      appliedGeneration: 0,
+      issuedGeneration: 0,
+      deferredPages: [],
+      turns: [
+        {
+          id: "turn_2",
+          items: [{ ...wireItemToModel(windowItem), transcriptKey: "item_2" }],
+        },
+      ] as never,
+    };
+    await commitOutlineRead({
+      client: featureClient(),
+      ref: REF,
+      model: model as never,
+      response: responseFixture({
+        response: { olderCursor: "older-1" },
+        turns: [turnFixture("turn_2", [windowItem])],
+      }),
+      pendingOpen: openCachedOutline(featureClient(), REF),
+    });
+    await settleOutlineWritesForTests();
+
+    const reloaded = (await port.getSessionByRef(HUB, REF)).session;
+    expect(port.outlines.at(-1)?.mode).toBe("delta");
+    expect(reloaded?.meta.oldestOutlinePosition).toEqual({ entry: 10, item: 0 });
+    expect(reloaded?.items.map((row) => row.transcriptKey)).toContain("item_1");
+    const offline = await openCachedOutline(undefined, REF);
+    const offlineIds = (offline?.model?.history?.turns ?? []).flatMap((turn) => turn.items.map((item) => item.id));
+    expect(offlineIds).toContain("item_1");
+  });
+
+  it("replaces the stored older pages when the hub says it replaced the held history", async () => {
+    const windowItem = itemFixture({
+      id: "item_2",
+      turnId: "turn_2",
+      position: { entry: 20, item: 0 },
+      text: "newer",
+    });
+    const olderItem = itemFixture({
+      id: "item_1",
+      turnId: "turn_1",
+      position: { entry: 10, item: 0 },
+      text: "older page",
+    });
+    connectOutlineClient((client) => {
+      client.on("thread/read", () =>
+        responseFixture({
+          response: { olderCursor: "older-1" },
+          turns: [turnFixture("turn_2", [windowItem])],
+        }),
+      );
+      client.on("thread/turns/list", () => ({
+        data: [turnFixture("turn_1", [olderItem])],
+        bootGeneration: "1",
+        epoch: 1,
+        snapshot: { incarnation: INCARNATION, length: 40 },
+      }));
+    });
+
+    await threadsStore.getState().ensureThread(REF);
+    await prefetchOlderOutlineChunk(REF, "older-1");
+    await settleOutlineWritesForTests();
+    closeOutlineSession(REF);
+    await settleOutlineWritesForTests();
+    const model = testThread(REF) as unknown as ThreadModel;
+    model.history = {
+      bootGeneration: "1",
+      epoch: 1,
+      incarnation: INCARNATION,
+      length: 40,
+      appliedGeneration: 0,
+      issuedGeneration: 0,
+      deferredPages: [],
+      turns: [{ id: "turn_2", items: [{ ...wireItemToModel(windowItem), transcriptKey: "item_2" }] }] as never,
+    };
+    await commitOutlineRead({
+      client: featureClient(),
+      ref: REF,
+      model: model as never,
+      response: responseFixture({
+        response: { olderCursor: "older-1", replacedHeldHistory: true },
+        turns: [turnFixture("turn_2", [windowItem])],
+      }),
+      pendingOpen: openCachedOutline(featureClient(), REF),
+    });
+    await settleOutlineWritesForTests();
+
+    const reloaded = (await port.getSessionByRef(HUB, REF)).session;
+    expect(port.outlines.at(-1)?.mode).toBe("replace");
+    expect(reloaded?.meta.oldestOutlinePosition).toEqual({ entry: 20, item: 0 });
+    expect(reloaded?.items.map((row) => row.transcriptKey)).not.toContain("item_1");
   });
 
   it("reuses a prefetched older page when only a newer live watermark prevented caching it", async () => {
