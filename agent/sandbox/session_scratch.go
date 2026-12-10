@@ -29,6 +29,26 @@ const (
 	sessionScratchLeaseName = ".evener-session.lock"
 )
 
+// IsSessionScopedPath reports whether path lies inside a directory Evener
+// reserves for one session: a disposable scratch or temp container
+// (evener-sandbox-*) or a session scratch tree (evener-scratch-*). A
+// long-lived process must not keep such a path as its temp dir: the owning
+// session's teardown or archive reclaims it.
+func IsSessionScopedPath(path string) bool {
+	if strings.TrimSpace(path) == "" {
+		return false
+	}
+	for dir := filepath.Clean(path); ; dir = filepath.Dir(dir) {
+		if strings.HasPrefix(filepath.Base(dir), sessionScratchPrefix) || isSessionScratchTree(dir) {
+			return true
+		}
+		parent := filepath.Dir(dir)
+		if parent == dir {
+			return false
+		}
+	}
+}
+
 var crashedSessionScratchMaxAge = 24 * time.Hour
 
 type scratchLease interface {

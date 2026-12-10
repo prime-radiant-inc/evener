@@ -113,6 +113,27 @@ func ResolveTarget(requested, currentChannel string) (Target, error) {
 	}
 }
 
+// upgradeTempDir creates the scratch directory an upgrade downloads and
+// extracts into. The ambient temp dir can be a session-scoped directory that
+// was reclaimed after this process started (a hub launched from a session
+// inherits that session's TMPDIR), so a missing one falls back to the user
+// cache dir rather than failing the upgrade.
+func upgradeTempDir() (string, error) {
+	dir, err := os.MkdirTemp("", "evener-upgrade-*")
+	if err == nil || !errors.Is(err, os.ErrNotExist) {
+		return dir, err
+	}
+	cache, cacheErr := os.UserCacheDir()
+	if cacheErr != nil {
+		return "", err
+	}
+	base := filepath.Join(cache, "evener", "upgrade")
+	if mkErr := os.MkdirAll(base, 0o700); mkErr != nil {
+		return "", err
+	}
+	return os.MkdirTemp(base, "evener-upgrade-*")
+}
+
 func Upgrade(ctx context.Context, opts Options) (Result, error) {
 	target, err := ResolveTarget(opts.Requested, opts.CurrentChannel)
 	if err != nil {
@@ -137,7 +158,7 @@ func Upgrade(ctx context.Context, opts Options) (Result, error) {
 		client = &http.Client{Timeout: defaultUpgradeTimeout}
 	}
 
-	tmpDir, err := os.MkdirTemp("", "evener-upgrade-*")
+	tmpDir, err := upgradeTempDir()
 	if err != nil {
 		return Result{}, err
 	}
