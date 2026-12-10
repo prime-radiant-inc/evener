@@ -70,7 +70,12 @@ func TestSnapshotWakeGateRetainsOnlyProjectResolutionInputs(t *testing.T) {
 	runtime.KeepAlive(gate)
 	gate = nil
 	afterDrop := settledHubHeapAlloc(t)
-	retained := withGate - afterDrop
+	// The package's other tests share this process heap, and background
+	// goroutines they started can allocate between the two readings. A heap
+	// that grew after the gate dropped is that noise, not retention, so the
+	// difference clamps at zero; the ceiling only has to separate kilobytes
+	// of noise from the megabytes a row-retaining gate holds.
+	retained := max(int64(withGate)-int64(afterDrop), 0)
 	t.Logf("gate-retained heap across %d sessions: %d bytes (ceiling %d)",
 		navigationWakeRetentionSessions, retained, navigationWakeRetentionCeiling)
 	if retained > navigationWakeRetentionCeiling {
