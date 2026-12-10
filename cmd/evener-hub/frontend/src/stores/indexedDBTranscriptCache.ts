@@ -40,16 +40,10 @@ const TURN_STORE = "turns";
 const ITEM_BODY_STORE = "itemBodies";
 const MESSAGE_TEXT_STORE = "messageText";
 
-const TRANSCRIPT_CACHE_STORES = [
-  CACHE_STATE_STORE,
-  REF_GENERATION_STORE,
-  SESSION_META_STORE,
-  SESSION_REF_STORE,
-  OUTLINE_ITEM_STORE,
-  TURN_STORE,
-  ITEM_BODY_STORE,
-  MESSAGE_TEXT_STORE,
-] as const;
+// These stores use compound keys starting with the session cache key.
+const SESSION_RANGE_STORES = [OUTLINE_ITEM_STORE, TURN_STORE, ITEM_BODY_STORE, MESSAGE_TEXT_STORE] as const;
+const DERIVED_TRANSCRIPT_STORES = [SESSION_META_STORE, SESSION_REF_STORE, ...SESSION_RANGE_STORES] as const;
+const TRANSCRIPT_CACHE_STORES = [CACHE_STATE_STORE, REF_GENERATION_STORE, ...DERIVED_TRANSCRIPT_STORES] as const;
 
 // Every store version 4 or earlier could have left behind. The cache is
 // rebuilt from the server, so the upgrade discards these instead of migrating.
@@ -62,18 +56,6 @@ const LEGACY_TRANSCRIPT_STORE_NAMES = [
   "transcriptTurns",
   "transcriptCoverage",
   "transcriptMeta",
-] as const;
-
-// Version 5 carried these derived stores. A version 4 database has none of
-// them, so their presence tells the upgrade which rows to reset. The two
-// fence stores survive every upgrade.
-const DERIVED_TRANSCRIPT_STORE_NAMES = [
-  SESSION_META_STORE,
-  SESSION_REF_STORE,
-  OUTLINE_ITEM_STORE,
-  TURN_STORE,
-  ITEM_BODY_STORE,
-  MESSAGE_TEXT_STORE,
 ] as const;
 
 const OUTLINE_INDEX = "cacheKey";
@@ -92,54 +74,6 @@ const OPTIONAL_COOLDOWN_MS = 60 * 1000;
 
 export function isQuotaExceededError(error: unknown): boolean {
   return error instanceof Error && error.name === "QuotaExceededError";
-}
-
-/**
- * One bounded metadata-only pass. Cold sessions lose optional bodies first;
- * whole cold sessions are dropped only when the browser rejected a write.
- * The triggering session is never whole-deleted.
- */
-function planHousekeeping(input: {
-  readonly sessions: readonly CachedSessionMeta[];
-  readonly activeCacheKey: string;
-  readonly targetBytes: number;
-  readonly pressure: boolean;
-  readonly maxSessions: number;
-}): { resetBodies: readonly CachedSessionMeta[]; deleteSessions: readonly CachedSessionMeta[] } {
-  let total = 0;
-  for (const session of input.sessions) total += session.outlineBytes + session.bodyBytes;
-  const goal = input.pressure ? Math.min(input.targetBytes, Math.floor(total * 0.9)) : input.targetBytes;
-  const order = input.sessions
-    .filter((session) => session.cacheKey !== input.activeCacheKey)
-    .sort(
-      (a, b) =>
-        Number(b.archived === true) - Number(a.archived === true) ||
-        a.accessedAt - b.accessedAt ||
-        a.cacheKey.localeCompare(b.cacheKey),
-    )
-    .slice(0, Math.max(0, input.maxSessions));
-  const resetBodies: CachedSessionMeta[] = [];
-  const reset = new Set<string>();
-  for (const session of order) {
-    if (total <= goal) break;
-    if (session.bodyBytes === 0) continue;
-    resetBodies.push(session);
-    reset.add(session.cacheKey);
-    total -= session.bodyBytes;
-  }
-  const deleteSessions: CachedSessionMeta[] = [];
-  if (!input.pressure) return { resetBodies, deleteSessions };
-  for (const session of order) {
-    if (total <= goal) break;
-    deleteSessions.push(session);
-    total -= session.outlineBytes + (reset.has(session.cacheKey) ? 0 : session.bodyBytes);
-  }
-  const active = input.sessions.find((session) => session.cacheKey === input.activeCacheKey);
-  if (active !== undefined && total > goal && active.bodyBytes > 0) {
-    resetBodies.push(active);
-  }
-  const deleted = new Set(deleteSessions.map((session) => session.cacheKey));
-  return { resetBodies: resetBodies.filter((session) => !deleted.has(session.cacheKey)), deleteSessions };
 }
 
 function hasStore(database: IDBDatabase, name: string): boolean {
@@ -163,16 +97,9 @@ function itemAt(transaction: IDBTransaction, cacheKey: string, key: string): Pro
   );
 }
 
-/** Creates the v5 stores and drops every legacy v4 store on upgrade. */
+/** Rebuild only derived transcript data; fences and unrelated stores survive. */
 export function upgradeTranscriptCache(database: IDBDatabase): void {
-  for (const name of LEGACY_TRANSCRIPT_STORE_NAMES) {
-    if (hasStore(database, name)) database.deleteObjectStore(name);
-  }
-  // A version 5 database is the only schema that carries these stores, so
-  // their presence marks rows derived from a pre-v6 layout. Recreating them
-  // clears the rows in one versionchange transaction while cacheState and
-  // refGenerations keep their fences.
-  for (const name of DERIVED_TRANSCRIPT_STORE_NAMES) {
+  for (const name of [...LEGACY_TRANSCRIPT_STORE_NAMES, ...DERIVED_TRANSCRIPT_STORES]) {
     if (hasStore(database, name)) database.deleteObjectStore(name);
   }
   if (!hasStore(database, CACHE_STATE_STORE)) {
@@ -227,13 +154,11 @@ export class IndexedDBTranscriptCachePort implements TranscriptCachePort {
   readonly #keyRange: typeof IDBKeyRange;
   readonly #now: () => number;
   readonly #lookupDeadlineMs: number;
-  readonly #softTargetBytes: number;
+  readonly #maxBytes: number;
   readonly #listeners = new Set<() => void>();
   #housekeepingTimer: ReturnType<typeof setTimeout> | undefined;
-  #housekeepingRunning = false;
-  #housekeepingPressure = false;
-  #housekeepingKey = "";
-  #housekeepingAt = 0;
+  #isForeground: (meta: CachedSessionMeta) => boolean = () => false;
+  #nextHousekeeping = 0;
   #skipOptionalUntil = 0;
 
   constructor(options: IndexedDBTranscriptCachePortOptions = {}) {
@@ -242,7 +167,7 @@ export class IndexedDBTranscriptCachePort implements TranscriptCachePort {
     this.#keyRange = options.keyRange ?? globalThis.IDBKeyRange;
     this.#now = options.now ?? Date.now;
     this.#lookupDeadlineMs = options.lookupDeadlineMs ?? TRANSCRIPT_CACHE_LOOKUP_DEADLINE_MS;
-    this.#softTargetBytes = options.softTargetBytes ?? options.maxBytes ?? TRANSCRIPT_CACHE_SOFT_TARGET_BYTES;
+    this.#maxBytes = options.maxBytes ?? TRANSCRIPT_CACHE_SOFT_TARGET_BYTES;
     this.#connection = new IDBConnection({
       indexedDB,
       databaseName: options.databaseName ?? SESSION_CACHE_DATABASE_NAME,
@@ -363,9 +288,8 @@ export class IndexedDBTranscriptCachePort implements TranscriptCachePort {
   }
 
   async #deleteSessionRows(transaction: IDBTransaction, cacheKey: string): Promise<void> {
-    const range = this.#keyRange.bound([cacheKey], [cacheKey, []]);
-    for (const name of [OUTLINE_ITEM_STORE, TURN_STORE, ITEM_BODY_STORE, MESSAGE_TEXT_STORE])
-      transaction.objectStore(name).delete(range);
+    const range = this.#keyRange.bound([cacheKey], [cacheKey, []], false, true);
+    for (const name of SESSION_RANGE_STORES) transaction.objectStore(name).delete(range);
     await this.#deleteByIndex(transaction, SESSION_REF_STORE, OUTLINE_INDEX, cacheKey);
     transaction.objectStore(SESSION_META_STORE).delete(cacheKey);
   }
@@ -377,73 +301,59 @@ export class IndexedDBTranscriptCachePort implements TranscriptCachePort {
   }
 
   /** One pending pass at a time; a quota rejection may pull it forward. */
-  #scheduleHousekeeping(pressure: boolean, delayMs: number): void {
-    if (this.#housekeepingTimer !== undefined) {
-      if (!pressure) return;
-      clearTimeout(this.#housekeepingTimer);
-      this.#housekeepingTimer = undefined;
-    }
-    if (this.#housekeepingRunning) {
-      if (pressure) this.#housekeepingPressure = true;
+  #scheduleHousekeeping(quotaKey?: string): void {
+    if (quotaKey === undefined && (this.#housekeepingTimer !== undefined || this.#now() < this.#nextHousekeeping))
       return;
-    }
-    this.#housekeepingPressure = pressure;
+    clearTimeout(this.#housekeepingTimer);
     this.#housekeepingTimer = setTimeout(
       () => {
         this.#housekeepingTimer = undefined;
-        void this.#housekeep();
+        this.#nextHousekeeping = this.#now() + HOUSEKEEPING_INTERVAL_MS;
+        void this.#housekeep(quotaKey);
       },
-      Math.max(0, delayMs),
+      quotaKey === undefined ? HOUSEKEEPING_IDLE_DELAY_MS : QUOTA_CLEANUP_DELAY_MS,
     );
   }
 
-  async #housekeep(): Promise<void> {
-    if (this.#housekeepingRunning) return;
-    const cacheKey = this.#housekeepingKey;
-    const pressure = this.#housekeepingPressure;
-    this.#housekeepingRunning = true;
-    this.#housekeepingPressure = false;
+  async #housekeep(quotaKey?: string): Promise<void> {
+    const pressure = quotaKey !== undefined;
     try {
       await this.#run(
-        DERIVED_TRANSCRIPT_STORE_NAMES,
+        DERIVED_TRANSCRIPT_STORES,
         "readwrite",
         TRANSCRIPT_CACHE_WRITE_DEADLINE_MS,
         async (transaction, complete) => {
           const metaStore = transaction.objectStore(SESSION_META_STORE);
-          const metas = (await requestResult(metaStore.getAll())) as CachedSessionMeta[];
-          const plan = planHousekeeping({
-            sessions: metas,
-            activeCacheKey: cacheKey,
-            targetBytes: this.#softTargetBytes,
-            pressure,
-            maxSessions: HOUSEKEEPING_MAX_SESSIONS,
-          });
-          const deletedSessions = new Set(plan.deleteSessions.map((meta) => meta.cacheKey));
-          for (const meta of plan.deleteSessions) await this.#deleteSessionRows(transaction, meta.cacheKey);
-          for (const meta of plan.resetBodies) {
-            if (deletedSessions.has(meta.cacheKey)) continue;
+          const order = (await requestResult(metaStore.getAll())) as CachedSessionMeta[];
+          let total = order.reduce((sum, meta) => sum + meta.outlineBytes + meta.bodyBytes, 0);
+          const goal = pressure ? Math.min(this.#maxBytes, Math.floor(total * 0.9)) : this.#maxBytes;
+          if (total <= goal) return complete;
+          order.sort((a, b) => Number(!!b.archived) - Number(!!a.archived) || a.accessedAt - b.accessedAt);
+          let victims = 0;
+          for (const meta of order) {
+            if (total <= goal || victims >= HOUSEKEEPING_MAX_SESSIONS) break;
+            if (meta.bodyBytes === 0 || (!pressure && this.#isForeground(meta))) continue;
             const range = this.#keyRange.bound([meta.cacheKey], [meta.cacheKey, []], false, true);
             transaction.objectStore(ITEM_BODY_STORE).delete(range);
             metaStore.put({ ...meta, bodyBytes: 0 });
+            total -= meta.bodyBytes;
+            victims += 1;
+          }
+          if (pressure) {
+            for (const meta of order) {
+              if (total <= goal || victims >= HOUSEKEEPING_MAX_SESSIONS) break;
+              if (meta.cacheKey === quotaKey || this.#isForeground(meta) || meta.outlineBytes === 0) continue;
+              await this.#deleteSessionRows(transaction, meta.cacheKey);
+              total -= meta.outlineBytes;
+              victims += 1;
+            }
           }
           await complete;
         },
       );
     } catch {
       // Cleanup is opportunistic; a fault leaves the cache usable for the next pass.
-    } finally {
-      this.#housekeepingRunning = false;
-      this.#housekeepingAt = this.#now();
-      if (this.#housekeepingPressure) this.#scheduleHousekeeping(true, QUOTA_CLEANUP_DELAY_MS);
     }
-  }
-
-  /** Called after a write grew stored rows; excess may wait for the idle pass. */
-  #afterGrowth(cacheKey: string): void {
-    if (!this.#housekeepingPressure) this.#housekeepingKey = cacheKey;
-    const now = this.#now();
-    if (this.#housekeepingRunning || now - this.#housekeepingAt < HOUSEKEEPING_INTERVAL_MS) return;
-    this.#scheduleHousekeeping(false, HOUSEKEEPING_IDLE_DELAY_MS);
   }
 
   /**
@@ -453,10 +363,9 @@ export class IndexedDBTranscriptCachePort implements TranscriptCachePort {
   #quotaFailure(error: unknown, cacheKey: string): boolean {
     if (!isQuotaExceededError(error)) return false;
     const now = this.#now();
-    const wasSuspended = this.#skipOptionalUntil > now;
+    if (this.#skipOptionalUntil > now) return true;
     this.#skipOptionalUntil = now + OPTIONAL_COOLDOWN_MS;
-    this.#housekeepingKey = cacheKey;
-    if (!wasSuspended) this.#scheduleHousekeeping(true, QUOTA_CLEANUP_DELAY_MS);
+    this.#scheduleHousekeeping(cacheKey);
     return true;
   }
 
@@ -481,6 +390,7 @@ export class IndexedDBTranscriptCachePort implements TranscriptCachePort {
     ref: string,
     readerOpened = false,
   ): Promise<{ fence: CacheFence; session?: CachedSessionOutline }> {
+    if (readerOpened) this.#isForeground = (meta) => meta.hubScope === hubScope && meta.requestedRefs.includes(ref);
     const now = this.#now();
     return this.#run(
       [CACHE_STATE_STORE, REF_GENERATION_STORE, SESSION_REF_STORE, SESSION_META_STORE, OUTLINE_ITEM_STORE, TURN_STORE],
@@ -611,7 +521,7 @@ export class IndexedDBTranscriptCachePort implements TranscriptCachePort {
           .objectStore(SESSION_META_STORE)
           .put({ ...plan.meta, bodyBytes: same?.bodyBytes ?? 0, accessedAt: same?.accessedAt ?? now });
         await complete;
-        if (!same || plan.meta.outlineBytes > same.outlineBytes) this.#afterGrowth(cacheKey);
+        if (!same || plan.meta.outlineBytes > same.outlineBytes) this.#scheduleHousekeeping();
         return "applied" as const;
       },
     ).catch((error: unknown) => {
@@ -732,7 +642,7 @@ export class IndexedDBTranscriptCachePort implements TranscriptCachePort {
           if (bodyBytes !== meta.bodyBytes || outlineBytes !== meta.outlineBytes)
             metaStore.put({ ...meta, bodyBytes, outlineBytes });
           await complete;
-          if (addedChat || bodyBytes > meta.bodyBytes) this.#afterGrowth(cacheKey);
+          if (addedChat || bodyBytes > meta.bodyBytes) this.#scheduleHousekeeping();
           return "applied" as const;
         },
       );

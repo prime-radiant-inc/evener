@@ -55,8 +55,7 @@ export const TRANSCRIPT_CACHE_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 export const TRANSCRIPT_CACHE_LOOKUP_DEADLINE_MS = 5_000;
 
 export interface TranscriptCachePortOptions {
-  /** Disk target for idle cleanup; excess may live between passes. */
-  softTargetBytes?: number;
+  /** Disk target for cleanup; excess may live between passes. */
   maxBytes?: number;
   ttlMs?: number;
   now?: () => number;
