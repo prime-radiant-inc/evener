@@ -13,53 +13,19 @@ private struct ConversationTitle: ViewModifier {
     let scope: SessionScope
     let stateLine: String
     @State private var showingIdentity = false
+    /// Whether the transcript has scrolled the heading out of its way. The
+    /// transcript sets it from the person's reading direction.
+    @State private var hidden = false
 
     func body(content: Content) -> some View {
         content
+            .environment(\.conversationHeadingHidden, $hidden)
             .navigationTitle(Text(verbatim: scope.title))
             .toolbar(removing: .title)
             .safeAreaInset(edge: .top, spacing: 0) {
-                let identity = scope.delegateIdentity
-                let name = identity?.alias ?? scope.title
-                if !name.isEmpty || scope.boardRow != nil || scope.thread.model != nil {
-                    let heading = name.isEmpty
-                        ? scope.boardRow?.titleText ?? Text("Untitled session")
-                        : Text(verbatim: name)
-                    VStack(alignment: .leading, spacing: 3) {
-                        if let identity {
-                            Button {
-                                showingIdentity = true
-                            } label: {
-                                HStack(alignment: .firstTextBaseline, spacing: 8) {
-                                    title(heading)
-                                    Image(systemName: "chevron.down")
-                                        .font(.caption2)
-                                        .accessibilityHidden(true)
-                                }
-                                .frame(minHeight: Metrics.minimumTarget)
-                                .contentShape(Rectangle())
-                            }
-                            .buttonStyle(.plain)
-                            .accessibilityHint("Shows the conversation name and parent")
-                            .accessibilityIdentifier("conversation.agentIdentity")
-
-                            Text("Parent: \(identity.parentName ?? identity.parentRef)")
-                                .textStyle(.caption)
-                                .foregroundStyle(Theme.inkSecondary)
-                                .lineLimit(1)
-                                .accessibilityIdentifier("conversation.parent")
-                        } else {
-                            title(heading)
-                                .accessibilityIdentifier("conversation.title")
-                        }
-                        metadata(project: identity == nil ? project : nil)
-                    }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.horizontal, Metrics.pageMargin)
-                    .padding(.vertical, 6)
-                    .background(Theme.paper)
-                    .accessibilityElement(children: .contain)
-                    .accessibilityIdentifier("conversation.heading")
+                if !hidden {
+                    heading
+                        .transition(.move(edge: .top).combined(with: .opacity))
                 }
             }
             .sheet(isPresented: $showingIdentity) {
@@ -87,6 +53,51 @@ private struct ConversationTitle: ViewModifier {
                 }
                 .presentationDetents([.medium, .large])
             }
+    }
+
+    @ViewBuilder private var heading: some View {
+        let identity = scope.delegateIdentity
+        let name = identity?.alias ?? scope.title
+        if !name.isEmpty || scope.boardRow != nil || scope.thread.model != nil {
+            let titleText = name.isEmpty
+                ? scope.boardRow?.titleText ?? Text("Untitled session")
+                : Text(verbatim: name)
+            VStack(alignment: .leading, spacing: 3) {
+                if let identity {
+                    Button {
+                        showingIdentity = true
+                    } label: {
+                        HStack(alignment: .firstTextBaseline, spacing: 8) {
+                            title(titleText)
+                            Image(systemName: "chevron.down")
+                                .font(.caption2)
+                                .accessibilityHidden(true)
+                        }
+                        .frame(minHeight: Metrics.minimumTarget)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityHint("Shows the conversation name and parent")
+                    .accessibilityIdentifier("conversation.agentIdentity")
+
+                    Text("Parent: \(identity.parentName ?? identity.parentRef)")
+                        .textStyle(.caption)
+                        .foregroundStyle(Theme.inkSecondary)
+                        .lineLimit(1)
+                        .accessibilityIdentifier("conversation.parent")
+                } else {
+                    title(titleText)
+                        .accessibilityIdentifier("conversation.title")
+                }
+                metadata(project: identity == nil ? project : nil)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, Metrics.pageMargin)
+            .padding(.vertical, 6)
+            .background(Theme.paper)
+            .accessibilityElement(children: .contain)
+            .accessibilityIdentifier("conversation.heading")
+        }
     }
 
     private var project: String? {
@@ -129,4 +140,11 @@ private struct ConversationTitle: ViewModifier {
             .lineLimit(2)
             .accessibilityAddTraits(.isHeader)
     }
+}
+
+extension EnvironmentValues {
+    /// Whether the transcript has scrolled the session's heading out of the
+    /// way while the person reads earlier messages. Transcripts outside a
+    /// conversation with a heading leave it false.
+    @Entry var conversationHeadingHidden: Binding<Bool> = .constant(false)
 }

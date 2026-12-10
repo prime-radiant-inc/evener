@@ -17,7 +17,6 @@ struct BoardSessionRow: View {
     var isLast = false
 
     @Environment(AppModel.self) private var app
-    @State private var managing = false
 
     var body: some View {
         let board = hub.board
@@ -51,11 +50,12 @@ struct BoardSessionRow: View {
                 }
             }
             if row.unseen { BoardMarkReadButton(board: board, row: row) }
-            SessionSettingsButton { managing = true }
-                .accessibilityIdentifier("board.rowAction.manage")
+            Button("Session info", systemImage: "info.circle") {
+                app.router.present(.overview(ref: row.ref, section: .info, boardRow: row.summary))
+            }
+            .accessibilityIdentifier("board.rowAction.info")
             if canArchive { BoardArchiveButton(board: board, row: row) }
         }
-        .sheet(isPresented: $managing) { BoardManagementSheet(hub: hub, target: .session(row.ref, row.summary)) }
     }
 }
 

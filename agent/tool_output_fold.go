@@ -139,6 +139,7 @@ func (s *Session) stageLiveToolResultParts(results []tool.ExecResult, parts []ll
 			tr := *p.ToolResult
 			tr.Content = r.EphemeralPostFold
 			live[i].ToolResult = &tr
+			live[i].SchemaDisclosureKeys = nil
 		}
 		if r.UncachedTurnOutput != "" && p.ToolResult.ToolCallID != "" {
 			if usedBytes+len(r.UncachedTurnOutput) <= oneTurnPreviewBatchMaxBytes || usedBytes == 0 {

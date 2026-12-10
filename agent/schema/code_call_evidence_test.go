@@ -34,6 +34,16 @@ func TestTurnCodeCalls_JSONRoundTrip(t *testing.T) {
 			Status:            "completed",
 			WorkspaceManifest: "[workspace] rows=array(10)",
 			Phases:            []CodePhaseRecord{{Phase: "load", TimestampMS: 1700000000000}},
+			ToolCalls: []CodeToolCallRecord{{
+				CallID:         "inner-1",
+				Tool:           "read_file",
+				Intent:         "Reading config",
+				Phase:          "load",
+				ArgsPreview:    `{"file_path":"go.mod"}`,
+				OK:             true,
+				DurationMS:     12,
+				LaunchedHandle: "job_123",
+			}},
 		}}),
 	}
 
@@ -56,12 +66,16 @@ func TestTurnCodeCalls_JSONRoundTrip(t *testing.T) {
 	if len(got.Phases) != 1 || got.Phases[0].Phase != "load" {
 		t.Fatalf("phases mismatch: %+v", got.Phases)
 	}
+	if len(got.ToolCalls) != 1 || got.ToolCalls[0].Tool != "read_file" || got.ToolCalls[0].LaunchedHandle != "job_123" {
+		t.Fatalf("tool_calls mismatch: %+v", got.ToolCalls)
+	}
 
 	// Mutating Clone must never mutate the original.
 	cloned := orig.CodeCalls.Clone()
 	cloned.Slice()[0].Phases[0].Phase = "mutated"
-	if orig.CodeCalls.Slice()[0].Phases[0].Phase != "load" {
-		t.Fatal("CodeCalls.Clone aliased Phases slice")
+	cloned.Slice()[0].ToolCalls[0].Tool = "mutated"
+	if orig.CodeCalls.Slice()[0].Phases[0].Phase != "load" || orig.CodeCalls.Slice()[0].ToolCalls[0].Tool != "read_file" {
+		t.Fatal("CodeCalls.Clone aliased nested slices")
 	}
 }
 
@@ -133,6 +147,41 @@ func TestBoundCodeCallsEvidence_CapsManifestPhasesAndTurnBytes(t *testing.T) {
 		}
 		if len(in[0].Phases) != 2000 {
 			t.Fatal("BoundCodeCallsEvidence mutated input slice")
+		}
+	})
+
+	t.Run("caps ArgsPreview to 256 bytes and strips oldest previews before dropping ToolCalls", func(t *testing.T) {
+		t.Parallel()
+		calls := make([]CodeToolCallRecord, 0, 500)
+		for i := range 500 {
+			calls = append(calls, CodeToolCallRecord{
+				CallID:      fmt.Sprintf("inner-%04d", i),
+				Tool:        "read_file",
+				ArgsPreview: fmt.Sprintf(`{"n":%d,"pad":%q}`, i, strings.Repeat("é", 200)),
+				OK:          true,
+				DurationMS:  1,
+			})
+		}
+		in := []CodeCallEvidence{{
+			OuterCallID: "call-tc",
+			CellID:      "cell-tc",
+			Status:      "completed",
+			ToolCalls:   calls,
+		}}
+		out := BoundCodeCallsEvidence(in)
+		if b, _ := json.Marshal(out); len(b) > MaxCodeCallsTurnBytes {
+			t.Fatalf("bounded ToolCalls len = %d > %d", len(b), MaxCodeCallsTurnBytes)
+		}
+		for i, tc := range out[0].ToolCalls {
+			if len(tc.ArgsPreview) > MaxCodeCallArgsPreviewBytes {
+				t.Fatalf("ToolCalls[%d].ArgsPreview len = %d > %d", i, len(tc.ArgsPreview), MaxCodeCallArgsPreviewBytes)
+			}
+		}
+		if out[0].ToolCalls[0].ArgsPreview != "" {
+			t.Fatal("expected oldest ArgsPreview stripped first")
+		}
+		if len(out[0].ToolCalls) != len(calls) || out[0].OmittedCalls != 0 {
+			t.Fatalf("expected all ToolCalls kept when stripping previews fits budget: kept=%d omitted=%d", len(out[0].ToolCalls), out[0].OmittedCalls)
 		}
 	})
 

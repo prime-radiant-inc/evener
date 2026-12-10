@@ -27,6 +27,10 @@ extension SessionCommand {
     }
 }
 
+func reasoningEffortLabel(_ effort: String) -> Text {
+    effort.isEmpty ? Text("Model default") : Text(verbatim: effort.capitalized)
+}
+
 extension AppModel {
     @MainActor
     func fork(_ scope: SessionScope, at sourceItemKey: String?) async throws {
@@ -69,7 +73,7 @@ struct SessionCommandSheet: View {
     }
 }
 
-/// Slash commands present this editor in a sheet; session settings push it onto their stack.
+/// Slash commands present this editor in a sheet; Session info pushes it onto its stack.
 struct SessionCommandEditor: View {
     let command: SessionCommand
     let scope: SessionScope
@@ -139,7 +143,7 @@ struct SessionCommandEditor: View {
                             perform { try await scope.setEffort(level) }
                         } label: {
                             HStack {
-                                if level.isEmpty { Text("Model default") } else { Text(verbatim: level.capitalized) }
+                                reasoningEffortLabel(level)
                                 Spacer()
                                 if level == (scope.thread.model?.reasoningEffort ?? "") { Image(systemName: "checkmark") }
                             }

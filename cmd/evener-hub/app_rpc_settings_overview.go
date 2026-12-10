@@ -1,13 +1,14 @@
 package hub
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
-	"sort"
+	"slices"
 	"strings"
 
 	"primeradiant.com/evener/agent/execenv"
@@ -154,7 +155,7 @@ func settingsMCPOverview(ctx context.Context, cfg hubcore.WebConfig) *appwire.Se
 			Error:     results[i].Error,
 		})
 	}
-	sort.Slice(servers, func(i, j int) bool { return servers[i].Name < servers[j].Name })
+	slices.SortFunc(servers, func(a, b appwire.SettingsMCPServerEntry) int { return cmp.Compare(a.Name, b.Name) })
 	return &appwire.SettingsMCPOverview{Servers: servers, Error: strings.Join(diagnostics, "\n")}
 }
 

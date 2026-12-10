@@ -2099,6 +2099,9 @@ func (s *Session) providerWebSearchEnabled(profile *provider.Profile) bool {
 	if !profile.SupportsWebSearch() {
 		return false
 	}
+	if s.isCodeModeOnlySurface() {
+		return false
+	}
 	if w := s.sandboxWrapper(); w != nil && !w.Policy().Network {
 		return sandbox.ProviderWebAllowedUnderNetOff(profile.ProviderID())
 	}
@@ -2136,8 +2139,9 @@ func (s *Session) buildModelRequest(profile *provider.Profile, sys string, histo
 		// advance. The result-tool contract is enforced in software instead —
 		// decideNoToolCalls steers bare text back, and a delegate that ends
 		// without communicating gets communicateNudge.
-		ToolChoice: &llm.ToolChoice{Mode: "auto"},
-		WebSearch:  s.providerWebSearchEnabled(profile) && protocolInjectsNativeWebSearch(profile.Protocol()),
+		ToolChoice:         &llm.ToolChoice{Mode: "auto"},
+		WebSearch:          s.providerWebSearchEnabled(profile) && protocolInjectsNativeWebSearch(profile.Protocol()),
+		AuthoritativeTools: s.isCodeModeOnlySurface(),
 		AdapterTimeout: &llm.AdapterTimeout{
 			Connect:    10 * time.Second,
 			StreamRead: idleTimeout,

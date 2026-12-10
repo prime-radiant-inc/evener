@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -132,7 +133,7 @@ func (c *delegateTreeController) owedAttentionStartsFromTranscripts() ([]delegat
 		parents[id] = aggregate.Descriptor.ParentDelegateID
 	}
 	c.mu.Unlock()
-	sort.Slice(refs, func(i, j int) bool { return refs[i].delegateID < refs[j].delegateID })
+	slices.SortFunc(refs, func(a, b coldDelegateAttentionRef) int { return cmp.Compare(a.delegateID, b.delegateID) })
 
 	owed := make([]delegateOwedAttentionStart, 0)
 	for _, ref := range refs {
@@ -488,11 +489,11 @@ func (c *delegateTreeController) reconcileRecoveryRequiredStopLocked() (delegate
 	for lease := range stop.active {
 		leases = append(leases, lease)
 	}
-	sort.Slice(leases, func(i, j int) bool {
-		if leases[i].delegateID != leases[j].delegateID {
-			return leases[i].delegateID < leases[j].delegateID
+	slices.SortFunc(leases, func(a, b delegateLease) int {
+		if c := cmp.Compare(a.delegateID, b.delegateID); c != 0 {
+			return c
 		}
-		return leases[i].generation < leases[j].generation
+		return cmp.Compare(a.generation, b.generation)
 	})
 	for _, lease := range leases {
 		if _, covered := stop.members[lease.delegateID]; !covered {
@@ -552,7 +553,7 @@ type delegateDeliveryWake struct {
 // post-commit wake for the caller to run outside c.mu. The caller holds c.mu.
 func (c *delegateTreeController) acknowledgeRetryableStopDeliveriesLocked(stop *delegateStopState) (delegateMutationPlans, []delegateDeliveryWake, error) {
 	tokens := slices.Collect(maps.Keys(stop.deliveries))
-	sort.Slice(tokens, func(i, j int) bool { return tokens[i].processID < tokens[j].processID })
+	slices.SortFunc(tokens, func(a, b delegateDeliveryToken) int { return cmp.Compare(a.processID, b.processID) })
 	updated := make(map[string]struct{})
 	owners := make(map[string]struct{})
 	var lost []events.WarningData

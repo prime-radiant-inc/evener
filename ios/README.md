@@ -6,6 +6,8 @@ speaks AppWire to the hub directly. There is no web view.
 On the Board, tap a section count under the hub name to jump to its sessions.
 In a conversation, the title has room to wrap above the transcript. The header
 shows the project when known, or the parent conversation for a delegate.
+Scroll toward earlier messages to hide the heading and make room to read.
+Scroll back toward the latest messages to bring it back.
 **Needs you** floats over the content on the waiting or refused pill's
 line, above the composer: tapping opens the next session that needs you,
 holding lists every session that does, and it is gone when nothing does or
@@ -72,7 +74,7 @@ transcripts across paired hubs. The conversation you have open stays readable.
 Drafts and pending messages stay on the phone. Reopening a conversation online
 downloads its history again.
 
-On a paired hub, **Session details → About → Share web link** opens the system
+On a paired hub, **Session info → Share web link** opens the system
 share sheet with the conversation's web address. **Saved links** holds URLs
 the session collected, such as pull requests and documentation.
 
@@ -103,9 +105,8 @@ a request is pending. Stop is available when the turn can be interrupted.
 Each request needs its own decision. After the last one clears, the composer
 returns with its unsent draft.
 
-Hold a Board row or open **Session settings** from the conversation's toolbar to
-rename a session, pin it into a named section, or shut it down. Local
-sessions also offer force shutdown and, once stopped, permanent deletion.
+Hold a Board row and choose **Session info** to inspect it without opening its
+conversation. Close Info to return to the Board.
 Use the menu beside **Projects** to browse test runs and archived projects
 or choose host grouping on a multi-host hub. Hold a project for its favorite,
 archive and deletion actions. Expand a project to browse its archived sessions.
@@ -120,9 +121,9 @@ it to your draft. At the live end, the activity line above the composer opens
 the tool the agent is using or the delegates it is waiting for. In a multi-file
 patch, **Changed files** jumps to the chosen diff.
 
-Open the conversation’s **Session details** menu to go straight to its agents,
-jobs, watches, tasks, saved links, notes or About. Choose the directory to
-browse the sections together. In a read-only subagent transcript the menu
+Open the conversation’s sections menu to go straight to **Session info**,
+Agents, Jobs, Watches, Tasks, Saved links or Notes. Choose **Session details**
+to browse the directory, including Files. In a read-only subagent transcript the menu
 belongs to that agent: **Tasks** opens its checklist and **Agents** opens its
 children. Open a delegate or job from a list and Back returns to that list.
 Closing session details returns to the passage and draft you left.
@@ -131,21 +132,23 @@ In **Notes**, leaving the field schedules a save after ten seconds. If the hub
 connection drops during a save, the iPhone keeps your note and retries when
 the same session can take notes again. Reconnecting leaves active typing alone.
 
-**Session settings** shows the current model, reasoning effort and goal.
-Open it from the gear in the conversation's toolbar or by holding a Board row.
-Choose a setting to edit it. The same screen offers compaction, clear and a
-side fork when the host supports them, and Archive for an eligible stopped
-top-level session. In the composer, `/model`, `/effort` and
-`/goal` open the same editors or accept a value directly. Touch and hold a
+In **Session info**, tap the name or goal to edit it in place. Choose a model
+from the host’s catalog, a reasoning effort or default, or a Board pin section.
+**Session actions** offers commands the session supports, including forking,
+compaction, clearing context and shutdown. Archive is available from an
+eligible stopped session’s own conversation. In the composer, `/model`,
+`/effort` and `/goal` open their editors or accept a value directly. Touch and hold a
 sent message to fork at that point and edit its original text in the child.
 
 The model picker groups the host’s catalog by provider instance. Search by name,
 model ID, or full `provider/model` identity. Recent entries use the current
 catalog’s metadata. Each row shows the capabilities, context window, pricing,
 and warnings the host reports. A provider notice leaves the rest of the catalog
-available. New session, a conversation’s model command, and launch defaults
+available. New session, Session info, the model command, and launch defaults
 use the same picker.
 
+Tap **+** at the left end of the conversation’s message field to attach a
+photo or file, paste from the clipboard, or browse commands and mentions.
 Both message fields complete `@file` references and offer the target’s skills
 and plugin commands under `/`. Selected skills and commands stay in the
 draft as removable items. In New session, attach photos or files to the
@@ -168,7 +171,7 @@ draft keeps its choices, text and attachments. Choose **Later** to keep the item
 in **Shared items** on the Board. You decide when to send the draft.
 
 Choose **… → Browse files** in a conversation, or tap the working directory
-under **Session details → About**. Tap a folder to browse it, tap the eye to
+under **Session info**. Tap a folder to browse it, tap the eye to
 include hidden files, or search by filename or path across the workspace.
 Matches show their enclosing folder. Search returns up to 50 ranked entries.
 Folder listings and file reads come from the session’s host and need a
@@ -235,8 +238,8 @@ when supplied. Open the watch for its rule or the source job for its log.
 
 Tap a task to read its dependencies, prompt and progress notes, or a watch
 to see its recipient, schedule and recent deliveries. A live delegate opens
-its own conversation and draft. About includes token usage, estimated cost
-and the launch settings the hub reports. Under **Settings → Manage hub →
+its own conversation and draft. **Technical details** in Session info includes
+token usage, estimated cost and the access settings the hub reports. Under **Settings → Manage hub →
 Plugins**, browse the selected host's marketplaces and manage its installed
 plugins.
 
@@ -435,11 +438,11 @@ carries an identifier: a dotted path, area first, in lower camel case.
 | `transcript.loading`, `transcript.unavailable` | What stands in for a transcript that is slow to load, or cannot be |
 | `imageViewer`, `imageViewer.done` | An image opened to the full screen |
 | `conversation.overview`, `conversation.overview.details`, `conversation.section.<section>` | The session sections menu, its directory, and its direct section choices |
-| `conversation.find`, `conversation.manage` | Find in the transcript and open session settings |
+| `conversation.find` | Find in the transcript |
 | `conversation.agentIdentity`, `conversation.identity.name`, `conversation.identity.parent`, `conversation.identity.close` | Child transcript title and its identity sheet |
 | `conversation.needsYou`, `conversation.needsYou.<ref>` | The floating triage button and the sessions its hold lists |
 | `conversation.heading`, `conversation.title`, `conversation.project`, `conversation.parent` | Transcript header, session title, and project or parent |
-| `board.rowAction.manage`, `session.settings.<command>`, `session.settings.archive`, `manage.close` | Shared session settings and commands |
+| `board.rowAction.info`, `overview.info.actions`, `overview.info.action.<command>` | Session info from the Board and its command menu |
 | `conversation.empty`, `conversation.landing.reply`, `.review`, `.resume`, `.newSession` | The unselected conversation column and its suggested action |
 | `find.field`, `find.count`, `find.previous`, `find.next`, `find.done` | Find's bar |
 | `conversation.dock.bar`, `conversation.dock.belowFold` | The dock's region: in its bar, or below a Duo's fold |
@@ -457,7 +460,7 @@ carries an identifier: a dotted path, area first, in lower camel case.
 | `overview.sections`, `overview.jump.<section>`, `overview.more.agents`, `.jobs`, `.watches` | Section navigation and additional activity pages |
 | `overview.agent`, `overview.agent.stop`, `overview.agent.stop.confirm`, `overview.job`, `overview.watch`, `overview.task` | Overview rows; Stop on a running agent and its confirmation |
 | `overview.note`, `overview.note.count`, `overview.agentNote`, `overview.link`, `overview.link.remove` | Overview notes and links |
-| `overview.about.goal`, `.context`, `.directory`, `.host`, `.branch`, `.model`, `.effort` | Overview's About facts |
+| `overview.info.name`, `.goal`, `.model`, `.effort`, `.pin`, `.context`, `.directory`, `.technical` | Session info controls and facts |
 | `overview.copy` | Copy in the long-press menu of a fact or the agent's note |
 | `overview.directory.files`, `files.folder.<name>`, `files.file.<name>`, `files.result.<path>`, `files.showHidden`, `files.more` | The inspected workspace, folders, recursive search and hidden files |
 | `file.contents`, `file.save`, `file.share`, `file.closeBeside` | Current contents, full-file exports and closing the companion reader |

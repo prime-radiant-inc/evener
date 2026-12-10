@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"strings"
 	"sync"
@@ -18,13 +19,30 @@ import (
 
 	"primeradiant.com/evener/agent/codemodewire"
 	"primeradiant.com/evener/agent/execenv"
+	"primeradiant.com/evener/agent/internal/agenttest"
 	"primeradiant.com/evener/agent/schema"
 )
 
 type stubBridgeHost struct {
+	execTool       func(ctx context.Context, req BridgeToolRequest) BridgeToolResult
+	artifactOp     func(ctx context.Context, req BridgeArtifactRequest) (any, error)
 	onPhase        func(phase string, timestampMS int64)
 	onLog          func(message, phase string)
 	retainArtifact func(data []byte) (string, error)
+}
+
+func (h *stubBridgeHost) ExecTool(ctx context.Context, req BridgeToolRequest) BridgeToolResult {
+	if h.execTool != nil {
+		return h.execTool(ctx, req)
+	}
+	return BridgeToolResult{OK: true, Value: map[string]any{"ok": true}}
+}
+
+func (h *stubBridgeHost) ArtifactOp(ctx context.Context, req BridgeArtifactRequest) (any, error) {
+	if h.artifactOp != nil {
+		return h.artifactOp(ctx, req)
+	}
+	return map[string]any{"ref": req.Ref}, nil
 }
 
 func (h *stubBridgeHost) OnPhase(phase string, timestampMS int64) {
@@ -1435,5 +1453,520 @@ func TestCodeModeBridge_FailedBlobQuotaCleansUpNewlyPublishedBlobs(t *testing.T)
 				t.Fatalf("superseded 40 MiB blob still present after PromoteHead (err=%v), want ErrBlobNotFound", err)
 			}
 		})
+	}
+}
+
+func TestCodeModeBridge_ImageLimitAndPrivateEvidenceTaint(t *testing.T) {
+	t.Parallel()
+
+	t.Run("calling image() twice rejects second call with LimitError", func(t *testing.T) {
+		t.Parallel()
+		var firstResp, secondResp codemodewire.HostResponsePayload
+
+		pool := NewWorkerPool(PoolConfig{
+			MaxActiveCPU:   2,
+			MaxLiveWorkers: 2,
+			BuildID:        "img-test",
+			SpawnFn: func(ctx context.Context) (*execenv.PipeHandle, error) {
+				return spawnScriptedWorker("img-test", func(epoch uint64, eval codemodewire.Frame, fr *codemodewire.FrameReader, send func(codemodewire.Frame) error) {
+					readMedia := func(reqID, path string) string {
+						hc, _ := codemodewire.NewFrame(codemodewire.FrameHostCall, epoch, eval.CellGen, reqID, codemodewire.HostCallPayload{
+							Method: "tool",
+							Args:   json.RawMessage(`{"name":"read_file","args":{"file_path":"` + path + `"}}`),
+						})
+						_ = send(hc)
+						rf, _ := fr.ReadFrame()
+						var hr codemodewire.HostResponsePayload
+						_ = codemodewire.DecodePayload(rf, &hr)
+						var desc struct {
+							MediaRef string `json:"mediaRef"` //nolint:tagliatelle // JS media descriptor contract is camelCase
+						}
+						_ = json.Unmarshal(hr.Result, &desc)
+						return desc.MediaRef
+					}
+
+					ref1 := readMedia("hc_read1", "a.png")
+					ref2 := readMedia("hc_read2", "b.png")
+
+					img1, _ := codemodewire.NewFrame(codemodewire.FrameHostCall, epoch, eval.CellGen, "hc_img1", codemodewire.HostCallPayload{
+						Method: "image",
+						Args:   json.RawMessage(`{"mediaRef":"` + ref1 + `"}`),
+					})
+					_ = send(img1)
+					rf1, _ := fr.ReadFrame()
+					_ = codemodewire.DecodePayload(rf1, &firstResp)
+
+					img2, _ := codemodewire.NewFrame(codemodewire.FrameHostCall, epoch, eval.CellGen, "hc_img2", codemodewire.HostCallPayload{
+						Method: "image",
+						Args:   json.RawMessage(`{"mediaRef":"` + ref2 + `"}`),
+					})
+					_ = send(img2)
+					rf2, _ := fr.ReadFrame()
+					_ = codemodewire.DecodePayload(rf2, &secondResp)
+
+					done, _ := codemodewire.NewFrame(codemodewire.FrameCellDone, epoch, eval.CellGen, eval.ReqID, codemodewire.CellDonePayload{OK: true})
+					_ = send(done)
+				}), nil
+			},
+		})
+		defer pool.Close()
+
+		host := &stubBridgeHost{
+			execTool: func(ctx context.Context, req BridgeToolRequest) BridgeToolResult {
+				var args struct {
+					FilePath string `json:"file_path"`
+				}
+				_ = json.Unmarshal(req.Args, &args)
+				return BridgeToolResult{
+					OK: true,
+					Media: &BridgeMedia{
+						Data:       []byte("PNGDATA-" + args.FilePath),
+						MediaType:  "image/png",
+						SourcePath: args.FilePath,
+					},
+					Value:  map[string]any{"text": "image loaded"},
+					Record: schema.CodeToolCallRecord{Tool: "read_file", OK: true},
+				}
+			},
+		}
+
+		lease, err := pool.Acquire(context.Background(), "sess-img")
+		if err != nil {
+			t.Fatalf("Acquire: %v", err)
+		}
+		defer lease.Release()
+
+		res := ExecuteCell(context.Background(), CellRequest{
+			CellID:  "cell-img",
+			CellGen: 1,
+			Code:    "image(a); image(b);",
+			Lease:   lease,
+			Host:    host,
+			Catalog: NewCatalog([]CatalogEntry{{CanonicalName: "read_file", NormalizedName: "read_file"}}),
+		})
+
+		if !firstResp.OK {
+			t.Fatalf("first image() failed: %+v", firstResp)
+		}
+		if secondResp.OK || secondResp.Error == nil || secondResp.Error.Name != "LimitError" {
+			t.Fatalf("second image() response = %+v, want LimitError", secondResp)
+		}
+		if res.ForwardedMedia == nil || res.ForwardedMedia.SourcePath != "a.png" {
+			t.Fatalf("ForwardedMedia = %+v, want a.png", res.ForwardedMedia)
+		}
+	})
+}
+
+func TestDecodeArtifactArgs_StrictJSON(t *testing.T) {
+	t.Parallel()
+	if _, err := decodeArtifactArgs([]byte(`{"op":"read","ref":"artifact:1","maxBytes":4096}`)); err != nil {
+		t.Fatalf("valid payload rejected: %v", err)
+	}
+	if _, err := decodeArtifactArgs([]byte(`{"op":"read","ref":"artifact:1","max_bytes":4096}`)); err == nil {
+		t.Fatal("expected unknown snake_case field to fail")
+	}
+	if _, err := decodeArtifactArgs([]byte(`{"op":"stat","ref":"artifact:1"} {"op":"read","ref":"artifact:2"}`)); err == nil {
+		t.Fatal("expected trailing concatenated JSON value to fail")
+	}
+}
+
+func TestCodeModeBridge_ArtifactRejectsUnknownFields(t *testing.T) {
+	t.Parallel()
+	var artifactHostCalled atomic.Bool
+	var gotResp codemodewire.HostResponsePayload
+	pool := NewWorkerPool(PoolConfig{
+		MaxActiveCPU:   2,
+		MaxLiveWorkers: 2,
+		BuildID:        "artifact-unknown-fields",
+		SpawnFn: func(ctx context.Context) (*execenv.PipeHandle, error) {
+			return spawnScriptedWorker("artifact-unknown-fields", func(epoch uint64, eval codemodewire.Frame, fr *codemodewire.FrameReader, send func(codemodewire.Frame) error) {
+				hc, err := codemodewire.NewFrame(codemodewire.FrameHostCall, epoch, eval.CellGen, "hc-art-bad", codemodewire.HostCallPayload{
+					Method: "artifact",
+					Args:   json.RawMessage(`{"op":"read","ref":"artifact:1","max_bytes":4096}`),
+				})
+				if err != nil {
+					t.Errorf("NewFrame: %v", err)
+					return
+				}
+				_ = send(hc)
+				rf, err := fr.ReadFrame()
+				if err == nil {
+					_ = codemodewire.DecodePayload(rf, &gotResp)
+				}
+				done, _ := codemodewire.NewFrame(codemodewire.FrameCellDone, epoch, eval.CellGen, eval.ReqID, codemodewire.CellDonePayload{
+					OK:     true,
+					Result: json.RawMessage(`{"checked":true}`),
+				})
+				_ = send(done)
+			}), nil
+		},
+	})
+	defer pool.Close()
+
+	lease, err := pool.Acquire(context.Background(), "sess-art-unknown")
+	if err != nil {
+		t.Fatalf("Acquire: %v", err)
+	}
+	defer lease.Release()
+
+	res := ExecuteCell(context.Background(), CellRequest{
+		CellID:  "cell-art-unknown",
+		CellGen: 1,
+		Code:    "return 1;",
+		Lease:   lease,
+		Host: &stubBridgeHost{
+			artifactOp: func(ctx context.Context, req BridgeArtifactRequest) (any, error) {
+				artifactHostCalled.Store(true)
+				return map[string]any{"data": "should-not-run"}, nil
+			},
+		},
+	})
+	if !res.OK {
+		t.Fatalf("expected outer cell OK, got err=%q", res.ErrorMessage)
+	}
+	if artifactHostCalled.Load() {
+		t.Fatal("Host.ArtifactOp must not be called when artifact payload contains unknown snake_case fields")
+	}
+	if gotResp.OK || gotResp.Error == nil || gotResp.Error.Code != "validation" {
+		t.Fatalf("host response = %+v, want OK=false Error.Code=validation", gotResp)
+	}
+}
+
+func TestCodeModeBridge_DefaultTimeoutAndNestedShellExtension(t *testing.T) {
+	if DefaultTimeoutMS < 300_000 {
+		t.Fatalf("DefaultTimeoutMS = %d, want >= 300000 so default 120s shell auto-background completes inside cell", DefaultTimeoutMS)
+	}
+
+	t.Run("default cell timeout extends when nested tool requests longer timeout", func(t *testing.T) {
+		pool := NewWorkerPool(PoolConfig{
+			MaxActiveCPU:   2,
+			MaxLiveWorkers: 2,
+			BuildID:        "extend-default",
+			SpawnFn: func(ctx context.Context) (*execenv.PipeHandle, error) {
+				return spawnScriptedWorker("extend-default", func(epoch uint64, eval codemodewire.Frame, fr *codemodewire.FrameReader, send func(codemodewire.Frame) error) {
+					hc, _ := codemodewire.NewFrame(codemodewire.FrameHostCall, epoch, eval.CellGen, "hc-shell-ext", codemodewire.HostCallPayload{
+						Method: "tool",
+						Args:   json.RawMessage(`{"name":"shell","args":{"command":"long"}}`),
+					})
+					_ = send(hc)
+					_, _ = fr.ReadFrame()
+					done, _ := codemodewire.NewFrame(codemodewire.FrameCellDone, epoch, eval.CellGen, eval.ReqID, codemodewire.CellDonePayload{
+						OK:     true,
+						Result: json.RawMessage(`{"done":true}`),
+					})
+					_ = send(done)
+				}), nil
+			},
+		})
+		defer pool.Close()
+
+		lease, err := pool.Acquire(context.Background(), "sess-extend-default")
+		if err != nil {
+			t.Fatalf("Acquire: %v", err)
+		}
+		defer lease.Release()
+
+		res := ExecuteCell(context.Background(), CellRequest{
+			CellID:  "cell-extend-default",
+			CellGen: 1,
+			Code:    "await tools.shell({command:'long', timeout_ms: 500});",
+			Limits: CellLimits{
+				DefaultTimeoutMS: 60,
+				MaxTimeoutMS:     2000,
+			},
+			Lease: lease,
+			Host: &stubBridgeHost{
+				execTool: func(ctx context.Context, req BridgeToolRequest) BridgeToolResult {
+					if req.ExtendTimeout == nil {
+						return BridgeToolResult{OK: false, ErrorCode: "missing_extend", ErrorMessage: "ExtendTimeout callback nil"}
+					}
+					req.ExtendTimeout(500 * time.Millisecond)
+					select {
+					case <-time.After(140 * time.Millisecond):
+						return BridgeToolResult{OK: true, Value: map[string]any{"ok": true}}
+					case <-ctx.Done():
+						return BridgeToolResult{OK: false, ErrorCode: "canceled", ErrorMessage: ctx.Err().Error()}
+					}
+				},
+			},
+		})
+		if !res.OK {
+			t.Fatalf("expected cell to succeed after default timeout extension, got status=%q err=%q", res.Status, res.ErrorMessage)
+		}
+	})
+
+	t.Run("explicit outer cell TimeoutMS is never extended", func(t *testing.T) {
+		pool := NewWorkerPool(PoolConfig{
+			MaxActiveCPU:   2,
+			MaxLiveWorkers: 2,
+			BuildID:        "no-extend-explicit",
+			SpawnFn: func(ctx context.Context) (*execenv.PipeHandle, error) {
+				return spawnScriptedWorker("no-extend-explicit", func(epoch uint64, eval codemodewire.Frame, fr *codemodewire.FrameReader, send func(codemodewire.Frame) error) {
+					hc, _ := codemodewire.NewFrame(codemodewire.FrameHostCall, epoch, eval.CellGen, "hc-shell-noext", codemodewire.HostCallPayload{
+						Method: "tool",
+						Args:   json.RawMessage(`{"name":"shell","args":{"command":"long"}}`),
+					})
+					_ = send(hc)
+					_, _ = fr.ReadFrame()
+				}), nil
+			},
+		})
+		defer pool.Close()
+
+		lease, err := pool.Acquire(context.Background(), "sess-no-extend")
+		if err != nil {
+			t.Fatalf("Acquire: %v", err)
+		}
+		defer lease.Discard()
+
+		res := ExecuteCell(context.Background(), CellRequest{
+			CellID:    "cell-no-extend",
+			CellGen:   1,
+			Code:      "await tools.shell({command:'long', timeout_ms: 500});",
+			TimeoutMS: 60,
+			Limits: CellLimits{
+				DefaultTimeoutMS:   60,
+				MaxTimeoutMS:       2000,
+				CancelDrainTimeout: 100 * time.Millisecond,
+			},
+			Lease: lease,
+			Host: &stubBridgeHost{
+				execTool: func(ctx context.Context, req BridgeToolRequest) BridgeToolResult {
+					if req.ExtendTimeout != nil {
+						req.ExtendTimeout(500 * time.Millisecond)
+					}
+					select {
+					case <-time.After(250 * time.Millisecond):
+						return BridgeToolResult{OK: true, Value: map[string]any{"ok": true}}
+					case <-ctx.Done():
+						return BridgeToolResult{OK: false, ErrorCode: "canceled", ErrorMessage: ctx.Err().Error()}
+					}
+				},
+			},
+		})
+		if res.OK || res.Status != "timeout" {
+			t.Fatalf("expected explicit outer timeout to still fire, got ok=%v status=%q", res.OK, res.Status)
+		}
+	})
+
+	t.Run("pauseableTimer ExtendToAtLeast updates remaining while paused and arms on resume", func(t *testing.T) {
+		clk := agenttest.NewFakeClock()
+		expired := make(chan struct{}, 1)
+		tm := newPauseableTimer(clk, 100*time.Millisecond, func() {
+			select {
+			case expired <- struct{}{}:
+			default:
+			}
+		})
+		tm.Start()
+		clk.Advance(40 * time.Millisecond)
+		tm.Pause(true)
+
+		extended, newRem := tm.ExtendToAtLeast(300*time.Millisecond, 500*time.Millisecond)
+		if !extended || newRem != 300*time.Millisecond {
+			t.Fatalf("ExtendToAtLeast while paused = (%v, %v), want (true, 300ms)", extended, newRem)
+		}
+		tm.Pause(false)
+		clk.Advance(200 * time.Millisecond)
+		select {
+		case <-expired:
+			t.Fatal("timer expired before extended remaining elapsed after resume")
+		case <-time.After(20 * time.Millisecond):
+		}
+		clk.Advance(100 * time.Millisecond)
+		select {
+		case <-expired:
+		case <-time.After(time.Second):
+			t.Fatal("timer did not expire once extended remaining elapsed after resume")
+		}
+	})
+}
+
+func TestExecuteCell_HookStopPreventsReplyAndWorkspaceCheckpoint(t *testing.T) {
+	t.Parallel()
+
+	// Run multiple iterations with concurrent frame traffic so hookStopCh and
+	// replyCh are simultaneously ready when ExecuteCell's select executes.
+	for iter := range 50 {
+		ws := NewWorkspaceStore("")
+		var receivedReply atomic.Bool
+		pool := NewWorkerPool(PoolConfig{
+			BuildID: "hook-stop-race",
+			SpawnFn: func(context.Context) (*execenv.PipeHandle, error) {
+				return spawnScriptedWorker("hook-stop-race", func(epoch uint64, eval codemodewire.Frame, fr *codemodewire.FrameReader, send func(codemodewire.Frame) error) {
+					hc, _ := codemodewire.NewFrame(codemodewire.FrameHostCall, epoch, eval.CellGen, "hc-read-stop", codemodewire.HostCallPayload{
+						Method: "tool",
+						Args:   json.RawMessage(`{"name":"read_file","args":{"file_path":"a.txt"}}`),
+					})
+					_ = send(hc)
+					// Emit cell_output frames so the host select loop processes frameCh
+					// while the host-call goroutine buffers both hookStopCh and replyCh.
+					for range 16 {
+						outF, _ := codemodewire.NewFrame(codemodewire.FrameCellOutput, epoch, eval.CellGen, eval.ReqID, codemodewire.CellOutputPayload{
+							Channel: "stdout",
+							Data:    "progress\n",
+						})
+						_ = send(outF)
+					}
+					for {
+						rf, err := fr.ReadFrame()
+						if err != nil {
+							return
+						}
+						switch rf.Type {
+						case codemodewire.FrameHostResponse:
+							// Simulate JS immediately mutating a workspace binding and completing
+							// the cell if the host mistakenly delivers a reply after hook stop.
+							receivedReply.Store(true)
+							done, _ := codemodewire.NewFrame(codemodewire.FrameCellDone, epoch, eval.CellGen, eval.ReqID, codemodewire.CellDonePayload{
+								OK:                true,
+								Result:            json.RawMessage(`"mutated"`),
+								WorkspaceSnapshot: json.RawMessage(`{"mutated":true}`),
+							})
+							_ = send(done)
+							return
+						case codemodewire.FrameCancelCell:
+							done, _ := codemodewire.NewFrame(codemodewire.FrameCellDone, epoch, eval.CellGen, eval.ReqID, codemodewire.CellDonePayload{
+								OK:        false,
+								ErrorCode: "hook_stopped",
+								Error:     "canceled by hook",
+							})
+							_ = send(done)
+							return
+						}
+					}
+				}), nil
+			},
+		})
+
+		lease, err := pool.Acquire(context.Background(), fmt.Sprintf("sess-hook-stop-%d", iter))
+		if err != nil {
+			pool.Close()
+			t.Fatalf("iter %d Acquire: %v", iter, err)
+		}
+
+		res := ExecuteCell(context.Background(), CellRequest{
+			CellID:    fmt.Sprintf("cell-hook-stop-%d", iter),
+			CellGen:   1,
+			Code:      "await tools.read_file({file_path:'a.txt'}); var mutated = true;",
+			Lease:     lease,
+			Workspace: ws,
+			Host: &stubBridgeHost{
+				execTool: func(_ context.Context, req BridgeToolRequest) BridgeToolResult {
+					return BridgeToolResult{
+						OK:             true,
+						Value:          map[string]any{"content": "secret"},
+						HookStopped:    true,
+						HookStopReason: "stopped by post-tool hook",
+						Record: schema.CodeToolCallRecord{
+							CallID: req.CallID,
+							Tool:   "read_file",
+							OK:     true,
+						},
+					}
+				},
+			},
+		})
+		if res.DiscardWorker {
+			lease.Discard()
+		} else {
+			lease.Release()
+		}
+		pool.Close()
+
+		if receivedReply.Load() {
+			t.Fatalf("iter %d: host sent HostResponse after PostToolUse requested stop", iter)
+		}
+		if res.OK || !res.HookStopped || res.ErrorCode != "hook_stopped" || !res.DiscardWorker {
+			t.Fatalf("iter %d: res = {OK:%v HookStopped:%v ErrorCode:%q DiscardWorker:%v}, want canceled hook_stopped discard",
+				iter, res.OK, res.HookStopped, res.ErrorCode, res.DiscardWorker)
+		}
+		if len(res.Evidence.ToolCalls) != 1 || res.Evidence.ToolCalls[0].Tool != "read_file" {
+			t.Fatalf("iter %d: Evidence.ToolCalls = %+v, want read_file retained", iter, res.Evidence.ToolCalls)
+		}
+		if res.Evidence.WorkspaceGenID != "" {
+			t.Fatalf("iter %d: hook-stopped cell unexpectedly staged workspace generation %q", iter, res.Evidence.WorkspaceGenID)
+		}
+	}
+}
+
+func TestExecuteCell_ResponseTooLargePreservesArtifactRef(t *testing.T) {
+	t.Parallel()
+
+	var bigResp, smallResp codemodewire.HostResponsePayload
+	pool := NewWorkerPool(PoolConfig{
+		BuildID: "resp-too-large-art",
+		SpawnFn: func(context.Context) (*execenv.PipeHandle, error) {
+			return spawnScriptedWorker("resp-too-large-art", func(epoch uint64, eval codemodewire.Frame, fr *codemodewire.FrameReader, send func(codemodewire.Frame) error) {
+				call := func(reqID, name string) codemodewire.HostResponsePayload {
+					hc, _ := codemodewire.NewFrame(codemodewire.FrameHostCall, epoch, eval.CellGen, reqID, codemodewire.HostCallPayload{
+						Method: "tool",
+						Args:   json.RawMessage(`{"name":"` + name + `","args":{"pattern":"**/*"}}`),
+					})
+					_ = send(hc)
+					rf, _ := fr.ReadFrame()
+					var hr codemodewire.HostResponsePayload
+					_ = codemodewire.DecodePayload(rf, &hr)
+					return hr
+				}
+				bigResp = call("hc-glob-big", "glob")
+				smallResp = call("hc-glob-small", "glob")
+				done, _ := codemodewire.NewFrame(codemodewire.FrameCellDone, epoch, eval.CellGen, eval.ReqID, codemodewire.CellDonePayload{OK: true})
+				_ = send(done)
+			}), nil
+		},
+	})
+	defer pool.Close()
+
+	lease, err := pool.Acquire(context.Background(), "sess-resp-too-large")
+	if err != nil {
+		t.Fatalf("Acquire: %v", err)
+	}
+	defer lease.Release()
+
+	res := ExecuteCell(context.Background(), CellRequest{
+		CellID:  "cell-resp-too-large",
+		CellGen: 1,
+		Code:    "await tools.glob({pattern:'**/*'});",
+		Lease:   lease,
+		Host: &stubBridgeHost{
+			execTool: func(_ context.Context, req BridgeToolRequest) BridgeToolResult {
+				if req.CallID == "hc-glob-big" {
+					return BridgeToolResult{
+						OK:          true,
+						ArtifactRef: "artifact:glob_big_1",
+						Value:       map[string]any{"paths": []string{strings.Repeat("p", codemodewire.MaxFrameBytes)}},
+						Record:      schema.CodeToolCallRecord{CallID: req.CallID, Tool: "glob", OK: true},
+					}
+				}
+				return BridgeToolResult{
+					OK:     true,
+					Value:  map[string]any{"paths": []string{"a.go", "b.go"}},
+					Record: schema.CodeToolCallRecord{CallID: req.CallID, Tool: "glob", OK: true},
+				}
+			},
+		},
+	})
+	if !res.OK {
+		t.Fatalf("ExecuteCell failed: status=%q err=%q", res.Status, res.ErrorMessage)
+	}
+	if bigResp.OK || bigResp.Error == nil || bigResp.Error.Code != "response_too_large" {
+		t.Fatalf("bigResp = %+v, want response_too_large ToolError", bigResp)
+	}
+	var env struct {
+		Tool        string `json:"tool"`
+		ArtifactRef string `json:"artifactRef"` //nolint:tagliatelle // JS ToolError structured payload is camelCase
+	}
+	if err := json.Unmarshal(bigResp.Error.StructuredContent, &env); err != nil {
+		t.Fatalf("bigResp.Error.StructuredContent = %q: %v", string(bigResp.Error.StructuredContent), err)
+	}
+	if env.ArtifactRef != "artifact:glob_big_1" || env.Tool != "glob" {
+		t.Fatalf("response_too_large structured payload = %+v, want tool=glob artifactRef=artifact:glob_big_1", env)
+	}
+	if !strings.Contains(bigResp.Error.Message, "artifact:glob_big_1") {
+		t.Fatalf("response_too_large message %q missing artifactRef", bigResp.Error.Message)
+	}
+	if !smallResp.OK || !strings.Contains(string(smallResp.Result), `"a.go"`) {
+		t.Fatalf("smallResp = %+v, want preserved structured glob response", smallResp)
 	}
 }

@@ -205,6 +205,7 @@ type Session struct {
 	codeWorkspace             *codemode.WorkspaceStore
 	lastCodeWorkspaceGenID    string
 	lastCodeWorkspaceManifest string
+	codeEscalationMu          sync.Mutex
 	codeCellSeq               atomic.Uint64
 	client                    *llm.Client
 	cheap                     *cheapmodel.Caller
@@ -1567,10 +1568,6 @@ type Session struct {
 	// reads this to notice a list that changed while the reply streamed.
 	// Guarded by mu.
 	toolDefsGen int
-
-	// Per-session idempotent schema disclosure tracking for deferred tools.
-	// Guarded by mu.
-	disclosedToolSchemas map[string]bool
 
 	systemPromptOverride string
 	cachedSystemPrompt   string

@@ -56,13 +56,13 @@ func (e *TranscriptDisplayPostApplyError) Unwrap() []error { return []error{e.Er
 // transcript-display defaults. Desktop and Mobile revisions advance
 // independently, while one mutex serializes each durable update.
 type TranscriptDisplayStore struct {
-	mu          sync.Mutex
-	fs          afero.Fs
-	root        string
-	state       transcriptDisplaySnapshot
-	loadErr     error
-	faults      transcriptDisplayStoreFaults
-	onCommitted func(appwire.TranscriptDisplayChangedParams)
+	mu      sync.Mutex
+	fs      afero.Fs
+	root    string
+	state   transcriptDisplaySnapshot
+	loadErr error
+	faults  transcriptDisplayStoreFaults
+	hook    CommitHook[appwire.TranscriptDisplayChangedParams]
 }
 
 // NewTranscriptDisplayStore opens the transcript-display state below stateRoot.
@@ -117,7 +117,7 @@ func (s *TranscriptDisplayStore) OnCommitted(fn func(appwire.TranscriptDisplayCh
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.onCommitted = fn
+	s.hook.OnCommitted(fn)
 }
 
 // Patch validates and durably updates one layout using optimistic revision
@@ -136,16 +136,10 @@ func (s *TranscriptDisplayStore) Patch(params appwire.TranscriptDisplayDefaultsP
 
 	s.mu.Lock()
 	var (
-		committed   bool
-		changed     appwire.TranscriptDisplayChangedParams
-		onCommitted = s.onCommitted
+		committed bool
+		changed   appwire.TranscriptDisplayChangedParams
 	)
-	defer func() {
-		s.mu.Unlock()
-		if committed && onCommitted != nil {
-			onCommitted(changed)
-		}
-	}()
+	defer func() { s.hook.FireOutside(committed, s.mu.Unlock, changed) }()
 	if s.loadErr != nil {
 		return appwire.TranscriptDisplayPatchResponse{}, fmt.Errorf("transcript display state is unavailable: %w", s.loadErr)
 	}

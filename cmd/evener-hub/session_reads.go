@@ -1,13 +1,14 @@
 package hub
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"sort"
+	"slices"
 	"strings"
 	"time"
 
@@ -161,11 +162,11 @@ func decodeDiscoveryCursor(cursor string) (discoveryCursor, error) {
 // names a fixed position; update time does change and would reshuffle rows
 // under a paging reader.
 func sortDiscoveryThreads(rows []appwire.Thread) []appwire.Thread {
-	sort.SliceStable(rows, func(i, j int) bool {
-		if rows[i].CreatedAt != rows[j].CreatedAt {
-			return rows[i].CreatedAt > rows[j].CreatedAt
+	slices.SortStableFunc(rows, func(a, b appwire.Thread) int {
+		if c := cmp.Compare(b.CreatedAt, a.CreatedAt); c != 0 {
+			return c
 		}
-		return discoveryThreadRef(rows[i]) < discoveryThreadRef(rows[j])
+		return cmp.Compare(discoveryThreadRef(a), discoveryThreadRef(b))
 	})
 	return rows
 }

@@ -154,6 +154,10 @@ func execFileReadWithMeta(ctx context.Context, args map[string]any, guard readGu
 			sv["start_line"] = meta.StartLine
 			sv["end_line"] = meta.EndLine
 		}
+		if unnumberedTail && meta.ShownLines > 0 {
+			sv["header_lines"] = meta.HeaderLines
+			sv["shown_lines"] = meta.ShownLines
+		}
 		text := tool.TextResult{
 			Output:             result,
 			FullOutput:         result,

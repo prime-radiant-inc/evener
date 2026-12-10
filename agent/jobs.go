@@ -2,6 +2,7 @@ package agent
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -12,7 +13,6 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
-	"sort"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -886,9 +886,7 @@ func (jm *jobManager) rehydrateHistoricalWatchesFromLog() error {
 		}
 		ended = append(ended, rec)
 	}
-	sort.SliceStable(ended, func(i, j int) bool {
-		return ended[i].EndedSeq < ended[j].EndedSeq
-	})
+	slices.SortStableFunc(ended, func(a, b *jobstore.WatchRecord) int { return cmp.Compare(a.EndedSeq, b.EndedSeq) })
 	if len(ended) > watchHistoryCap {
 		ended = ended[len(ended)-watchHistoryCap:]
 	}
@@ -1200,11 +1198,11 @@ func (jm *jobManager) listWithError(filter listFilter) ([]*jobstore.JobRecord, i
 		}
 		jobs = append(jobs, rec.Clone())
 	}
-	sort.Slice(jobs, func(i, j int) bool {
-		if jobs[i].StartedAt.Equal(jobs[j].StartedAt) {
-			return jobs[i].JobID < jobs[j].JobID
+	slices.SortFunc(jobs, func(a, b *jobstore.JobRecord) int {
+		if c := b.StartedAt.Compare(a.StartedAt); c != 0 {
+			return c
 		}
-		return jobs[i].StartedAt.After(jobs[j].StartedAt)
+		return cmp.Compare(a.JobID, b.JobID)
 	})
 	total := len(jobs)
 	if filter.Offset > 0 {
@@ -2323,11 +2321,11 @@ func (jm *jobManager) armPendingTerminalNotifications() error {
 			jobs = append(jobs, rec)
 		}
 	}
-	sort.Slice(jobs, func(i, j int) bool {
-		if jobs[i].StartedAt.Equal(jobs[j].StartedAt) {
-			return jobs[i].JobID < jobs[j].JobID
+	slices.SortFunc(jobs, func(a, b *jobstore.JobRecord) int {
+		if c := b.StartedAt.Compare(a.StartedAt); c != 0 {
+			return c
 		}
-		return jobs[i].StartedAt.After(jobs[j].StartedAt)
+		return cmp.Compare(a.JobID, b.JobID)
 	})
 
 	for _, rec := range jobs {

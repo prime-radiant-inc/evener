@@ -1,11 +1,12 @@
 package agent
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"fmt"
-	"sort"
+	"slices"
 	"sync/atomic"
 
 	"primeradiant.com/evener/agent/events"
@@ -173,6 +174,10 @@ func (s *Session) escalationAllowed(callName string, denied *sandbox.DeniedError
 // close it returns the original typed denial, exactly as a non-interactive session
 // already does. It NEVER touches s.history.
 func (s *Session) escalateOnSandboxDenial(ctx context.Context, callName string, res tool.ExecResult, rerun func(context.Context) tool.ExecResult) tool.ExecResult {
+	return s.escalateOnSandboxDenialWithIDs(ctx, callName, "", "", res, rerun)
+}
+
+func (s *Session) escalateOnSandboxDenialWithIDs(ctx context.Context, callName, outerCallID, innerCallID string, res tool.ExecResult, rerun func(context.Context) tool.ExecResult) tool.ExecResult {
 	denied, ok := sandbox.AsDenied(res.Err)
 	if !ok || !s.escalationAllowed(callName, denied) {
 		return res
@@ -187,6 +192,8 @@ func (s *Session) escalateOnSandboxDenial(ctx context.Context, callName string, 
 	ch := make(chan sandbox.EscalationDecision, 1)
 	req := sandbox.NewEscalationRequest(id, denied)
 	data := escalationRequestedData(req)
+	data.OuterCallID = outerCallID
+	data.InnerCallID = innerCallID
 
 	s.mu.Lock()
 	if s.closing {
@@ -302,7 +309,7 @@ func (s *Session) PendingEscalations() []events.SandboxEscalationRequestedData {
 	}
 	// Stable raise-order (not Go's random map order), so a fresh-entry client queues
 	// and answers escalations in the same FIFO a client that saw them live does.
-	sort.Slice(waiters, func(i, j int) bool { return waiters[i].seq < waiters[j].seq })
+	slices.SortFunc(waiters, func(a, b *escalationWaiter) int { return cmp.Compare(a.seq, b.seq) })
 	out := make([]events.SandboxEscalationRequestedData, 0, len(waiters))
 	for _, w := range waiters {
 		out = append(out, w.data)

@@ -1009,8 +1009,9 @@ ancestors of loaded descendants visible. Routine finished agents sit behind
 a count of the loaded rows in that group. More agents stays above that history
 and reports loaded and hub totals when the hub knows the total. Jobs and
 Watches show activity owned by that session. Files browses the workspace of
-the session being read, including a delegate's workspace. Tasks, Links, Notes
-and About also open separately.
+the session being read, including a delegate's workspace. Session info is
+the first direct shortcut and section-switcher choice. It shows and, where
+eligible, edits that session's name, goal, model, reasoning effort and Board pin.
 The activity lists have a category switcher. Opening a job or delegate
 from a list keeps that list in the sheet's navigation stack. Closing the sheet
 reveals the underlying transcript at its reading position with its unsent draft.
@@ -1027,10 +1028,11 @@ question's card is a row of the transcript and scrolls with it, while its
 Send stays above the composer. Where the device draws a vertical rail, as
 the Duo cover and open poses do, the control lives in the rail with the
 conversation's other toolbar actions. The Board keeps recent conversations
-and New session; the system chevron and edge swipe return there. Session
-settings sits in the toolbar beside the Session details menu and Find, and offers
-Archive for an eligible stopped top-level session, including a fork
-continuation. Delegate identity comes from the thread type or the matching
+and New session; the system chevron and edge swipe return there. A Board row's
+Session info shortcut inspects that row without selecting its conversation.
+The Session actions menu offers Archive only from an eligible stopped top-level
+session's own selected conversation, including a fork continuation. Delegate
+identity comes from the thread type or the matching
 activity record. Settings holds the iPhone's transcript verbosity and the hub
 defaults.
 

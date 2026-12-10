@@ -869,6 +869,9 @@ type RestoreSessionConfig struct {
 	// resume (for example upgrading an older session with --code-mode). Nil
 	// preserves the saved setting from SessionMeta.
 	CodeMode *bool
+	// ToolMode, when non-empty, overrides the persisted ToolMode setting on
+	// resume (validated via NormalizeToolMode; code_mode_only also enables CodeMode).
+	ToolMode string
 	// CodeWorkerCommand supplies the _code-worker subprocess argv for a
 	// restored CodeMode session. Engine-only like SessionConfig.CodeWorkerCommand,
 	// so launchers pass it on resume just like ExportATIFPath.
@@ -1116,6 +1119,16 @@ func RestoreSessionFromMetaWithConfig(client *llm.Client, profile *provider.Prof
 	cfg.ExportATIFProviderHandles = restoreCfg.ExportATIFProviderHandles
 	if restoreCfg.CodeMode != nil {
 		cfg.CodeMode = *restoreCfg.CodeMode
+	}
+	if strings.TrimSpace(restoreCfg.ToolMode) != "" {
+		normalized, err := NormalizeToolMode(restoreCfg.ToolMode)
+		if err != nil {
+			return nil, err
+		}
+		cfg.ToolMode = normalized
+		if normalized == ToolModeCodeModeOnly && (restoreCfg.CodeMode == nil || *restoreCfg.CodeMode) {
+			cfg.CodeMode = true
+		}
 	}
 	if len(restoreCfg.CodeWorkerCommand) > 0 {
 		cfg.CodeWorkerCommand = append([]string(nil), restoreCfg.CodeWorkerCommand...)
@@ -2453,11 +2466,7 @@ func (s *Session) initPlugins(sessionStartKind plugin.SessionStartKind, runSessi
 		// Queue a loud warning per UNKNOWN event name: not a recognized Claude or
 		// evener event (likely a typo), so the hook will never fire. This is the
 		// headline diagnostic — an unknown event must never fail silently.
-		unknown := make([]string, 0, len(p.UnknownHooks))
-		for event := range p.UnknownHooks {
-			unknown = append(unknown, event)
-		}
-		slices.Sort(unknown)
+		unknown := slices.Sorted(maps.Keys(p.UnknownHooks))
 		for _, event := range unknown {
 			s.pendingHookWarnings = append(s.pendingHookWarnings, events.WarningData{
 				Source:     "hooks",
@@ -2975,11 +2984,7 @@ func skillDiagnosticWarning(d skill.Diagnostic) events.WarningData {
 // with the session's default model and full tool access. Warned once per
 // command at load time, not per invocation.
 func commandUnenforcedFieldWarnings(p plugin.Instance) []events.WarningData {
-	names := make([]string, 0, len(p.Commands))
-	for name := range p.Commands {
-		names = append(names, name)
-	}
-	slices.Sort(names)
+	names := slices.Sorted(maps.Keys(p.Commands))
 
 	var out []events.WarningData
 	for _, name := range names {

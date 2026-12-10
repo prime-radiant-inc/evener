@@ -1,13 +1,14 @@
 package agent
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"slices"
-	"sort"
 	"time"
 
 	"primeradiant.com/evener/agent/events"
@@ -243,11 +244,7 @@ func (s *Session) DetailedStatus() DetailedStatus {
 	now := s.sclock().Now().UTC()
 	// Loaded winners, not a fresh filesystem scan: completion advertises exactly
 	// the inventory this session resolves when it consumes a selected name.
-	names := make([]string, 0, len(s.pluginCommands))
-	for name := range s.pluginCommands {
-		names = append(names, name)
-	}
-	slices.Sort(names)
+	names := slices.Sorted(maps.Keys(s.pluginCommands))
 	for _, name := range names {
 		cmd := s.pluginCommands[name]
 		ds.Commands = append(ds.Commands, appwire.CommandDescriptor{
@@ -333,9 +330,7 @@ func (s *Session) DetailedStatus() DetailedStatus {
 		})
 	}
 	// Sort HookEvents by event name for deterministic output.
-	sort.Slice(ds.HookEvents, func(i, j int) bool {
-		return ds.HookEvents[i].Event < ds.HookEvents[j].Event
-	})
+	slices.SortFunc(ds.HookEvents, func(a, b HookEventStatus) int { return cmp.Compare(a.Event, b.Event) })
 
 	// Jobs.
 	if s.jobManager != nil {
@@ -481,11 +476,7 @@ func LoadSessionDelegateStatus(ctx context.Context, stateDir, sessionID string, 
 	if err != nil {
 		return nil, nil, err
 	}
-	ids := make([]string, 0, len(rows))
-	for id := range rows {
-		ids = append(ids, id)
-	}
-	slices.Sort(ids)
+	ids := slices.Sorted(maps.Keys(rows))
 	out := make([]DelegateStatusInfo, 0, len(ids))
 	now := time.Now().UTC()
 	for _, id := range ids {

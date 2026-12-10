@@ -9,7 +9,6 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
-	"time"
 
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/execenv"
@@ -28,6 +27,12 @@ type ctxKey string
 
 // ctxToolCallID carries the tool call ID into tool execution closures via context.
 const ctxToolCallID ctxKey = "toolCallID"
+
+// ctxOuterToolCallID carries the enclosing provider tool call ID (such as
+// run_code's call.ID) into nested tool executions so round-level commit queues
+// bind to the outer tool-result turn while ctxToolCallID retains the inner
+// call ID for hooks and audit records.
+const ctxOuterToolCallID ctxKey = "outerToolCallID"
 
 // ctxToolItemID carries the provider/tool item ID into tool execution closures via context.
 const ctxToolItemID ctxKey = "toolItemID"
@@ -272,14 +277,87 @@ func providerVisibleToolNames(names []string, nameMap map[string]string) []strin
 	return out
 }
 
-func (s *Session) execTool(ctx context.Context, call llm.ToolCallData, finishReason string) tool.ExecResult {
+// admitToolExecution enforces session-closing and delegate-lease tool admission
+// shared by direct execTool and nested execNestedTool calls.
+func (s *Session) admitToolExecution(ctx context.Context) error {
 	if err := s.abortIfClosing(ctx); err != nil {
-		return skippedToolResult(call, err)
+		return err
 	}
 	if lease, ok := ctx.Value(delegateRunLeaseContextKey{}).(delegateLease); ok && s.delegateController != nil {
 		if err := s.delegateController.BeginTool(lease); err != nil {
-			return skippedToolResult(call, err)
+			return err
 		}
+	}
+	return nil
+}
+
+// admittedDirectTools captures the exact direct-wire tool surface advertised
+// on a prepared model request, keyed by canonical tool name -> wire name.
+type admittedDirectTools struct {
+	canonicalToWire map[string]string
+}
+
+func snapshotAdmittedDirectTools(defs []llm.ToolDefinition, nameMap map[string]string) *admittedDirectTools {
+	admitted := &admittedDirectTools{
+		canonicalToWire: make(map[string]string, len(defs)),
+	}
+	for _, td := range defs {
+		wire := strings.TrimSpace(td.Name)
+		if wire == "" {
+			continue
+		}
+		canonical := canonicalToolName(wire, nameMap)
+		admitted.canonicalToWire[canonical] = wire
+	}
+	return admitted
+}
+
+func (a *admittedDirectTools) allowsCanonical(canonicalName string) bool {
+	if a == nil {
+		return true
+	}
+	_, ok := a.canonicalToWire[canonicalName]
+	return ok
+}
+
+func (a *admittedDirectTools) visibleRegisteredNames(reg *tool.Registry) []string {
+	if a == nil || reg == nil {
+		return nil
+	}
+	seen := make(map[string]bool, len(a.canonicalToWire))
+	out := make([]string, 0, len(a.canonicalToWire))
+	for canonical, wire := range a.canonicalToWire {
+		if reg.Get(canonical) == nil || wire == "" || seen[wire] {
+			continue
+		}
+		seen[wire] = true
+		out = append(out, wire)
+	}
+	slices.Sort(out)
+	return out
+}
+
+func (s *Session) currentAdmittedDirectTools() *admittedDirectTools {
+	if s == nil {
+		return nil
+	}
+	s.mu.Lock()
+	defs := append([]llm.ToolDefinition(nil), s.cachedToolDefs...)
+	var nameMap map[string]string
+	if s.profile != nil {
+		nameMap = s.profile.ToolNameMap()
+	}
+	s.mu.Unlock()
+	return snapshotAdmittedDirectTools(defs, nameMap)
+}
+
+func (s *Session) execTool(ctx context.Context, call llm.ToolCallData, finishReason string) tool.ExecResult {
+	return s.execToolWithAdmitted(ctx, call, finishReason, nil)
+}
+
+func (s *Session) execToolWithAdmitted(ctx context.Context, call llm.ToolCallData, finishReason string, admitted *admittedDirectTools) tool.ExecResult {
+	if err := s.admitToolExecution(ctx); err != nil {
+		return skippedToolResult(call, err)
 	}
 	// There is deliberately no separate unleased-tool refusal here. Tool
 	// admission cannot read the queue: a watch notice that arrives
@@ -299,7 +377,20 @@ func (s *Session) execTool(ctx context.Context, call llm.ToolCallData, finishRea
 	// provider name-map here (execTool runs outside s.mu) — never lock inside
 	// providerToolName, which has under-lock callers (SetModel).
 	nameMap := s.currentProfile().ToolNameMap()
-	visibleNames := providerVisibleToolNames(s.reg.Names(), nameMap)
+	effectiveAdmitted := admitted
+	if effectiveAdmitted == nil && (s.isCodeModeOnlySurface() || (s.cfg.CodeMode && s.effectiveToolMode() == ToolModeDirect)) {
+		effectiveAdmitted = s.currentAdmittedDirectTools()
+	}
+	var visibleNames []string
+	regTool := s.reg.Get(call.Name)
+	if effectiveAdmitted != nil {
+		visibleNames = effectiveAdmitted.visibleRegisteredNames(s.reg)
+		if !effectiveAdmitted.allowsCanonical(canonicalToolName(call.Name, nameMap)) {
+			regTool = nil
+		}
+	} else {
+		visibleNames = providerVisibleToolNames(s.reg.Names(), nameMap)
+	}
 	requestedVisible := providerToolName(call.Name, nameMap)
 	// Snapshot the model's original argument bytes before prepareToolCall may
 	// replace them with the repaired form. The live tool-call events carry
@@ -317,7 +408,7 @@ func (s *Session) execTool(ctx context.Context, call llm.ToolCallData, finishRea
 			argsJSON = string(canonical)
 		}
 	}
-	prep := prepareToolCall(call, s.shellToolForDiagnostics(s.reg.Get(call.Name)), visibleNames, requestedVisible, s.resultToolName(), finishReason)
+	prep := prepareToolCall(call, s.shellToolForDiagnostics(regTool), visibleNames, requestedVisible, s.resultToolName(), finishReason)
 	call = prep.Call
 	prevalidated := true
 	if len(prep.Changes) > 0 {
@@ -413,21 +504,11 @@ func (s *Session) execTool(ctx context.Context, call llm.ToolCallData, finishRea
 	if call.ItemID != "" {
 		ctx = context.WithValue(ctx, ctxToolItemID, call.ItemID)
 	}
-	toolStart := s.sclock().Now()
 	if err := s.abortIfClosing(ctx); err != nil {
 		emitCanceledEnd(err)
 		return skippedToolResult(call, err)
 	}
 	var res tool.ExecResult
-	var readPath string
-	var readBefore readStamp
-	trackRepeat := false
-	if call.Name == "read_file" && prep.PrevalErr == "" {
-		if path, ok := s.readFilePath(call.Arguments); ok {
-			readBefore, trackRepeat = statReadStamp(path)
-			readPath = path
-		}
-	}
 	if prep.PrevalErr != "" {
 		res = tool.ExecResult{
 			ToolName:   call.Name,
@@ -439,31 +520,7 @@ func (s *Session) execTool(ctx context.Context, call llm.ToolCallData, finishRea
 			Err:        prep.Err,
 		}
 	} else {
-		// A tool call is the work a Stop hook's block asked for, so it ends the
-		// continuation that block started: the next Stop dispatch in this turn
-		// reports stop_hook_active false. The flag is per turn and per session; a
-		// tool that never ran cannot clear it, so the clear sits here — past both
-		// closing checks and past a validation-only result, at the call that
-		// actually dispatches.
-		// The result tool's own call is the completion the next Stop dispatch
-		// judges, not work a block asked for. Clearing the flag here would make a
-		// hook that blocks once and then permits on stop_hook_active=true block
-		// again forever, until the round budget ran out.
-		if prevalidated {
-			res = s.reg.ExecutePreparedCall(ctx, s.currentEnv(), call)
-		} else {
-			res = s.reg.ExecuteCall(ctx, s.currentEnv(), call)
-		}
-		// The result tool's own call is the completion the next Stop dispatch
-		// judges, not work a block asked for. A call the breaker parked never
-		// ran either, so it is not work a block asked for.
-		if call.Name != s.resultToolName() && !res.Rejected {
-			s.stopHookActive.Store(false)
-		}
-	}
-	res.DurationMS = time.Since(toolStart).Milliseconds()
-	if trackRepeat && !res.IsError {
-		s.noteReadFileRepeat(readPath, readBefore, &res)
+		res = s.dispatchToolCall(ctx, call, prevalidated)
 	}
 	// M7: on a sandbox denial in an interactive root session, raise a human approval
 	// card and block HERE — between dispatch and the TOOL_CALL_END emit, so the tool
@@ -474,23 +531,9 @@ func (s *Session) execTool(ctx context.Context, call llm.ToolCallData, finishRea
 	// all pass through untouched (escalateOnSandboxDenial is a no-op for them).
 	res = s.escalateOnSandboxDenial(ctx, call.Name, res, toolCallRerunner{session: s, call: call}.run)
 	droppedUnknown := slices.ContainsFunc(prep.Changes, func(c repair.Change) bool { return c.Kind == repair.ChangeDropUnknown })
-	if s.isDeferredTool(call.Name) {
-		if prep.PrevalErr != "" || res.Rejected || (droppedUnknown && res.IsError) {
-			if notice := s.discloseDeferredToolsNotification("", []string{call.Name}); notice != "" {
-				res.Output += "\n" + notice
-				res.FullOutput += "\n" + notice
-			}
-		} else if droppedUnknown {
-			if notice, claimed := s.discloseDeferredTools("", []string{call.Name}); notice != "" {
-				if err := s.steerKind(notice, events.SteeringKindNotification); err != nil {
-					s.mu.Lock()
-					for _, name := range claimed {
-						delete(s.disclosedToolSchemas, name)
-					}
-					s.mu.Unlock()
-				}
-			}
-		}
+	if (prep.PrevalErr != "" || res.Rejected || droppedUnknown) && s.isDeferredTool(call.Name) {
+		res.DeferredSchemaRecovery = true
+		res.DeferredSchemaRecoverySteer = prep.PrevalErr == "" && !res.Rejected && !res.IsError
 	}
 	s.execToolCheckpoint("after_execute")
 	if err := s.errIfClosing(); err != nil {
@@ -572,6 +615,37 @@ func (s *Session) execTool(ctx context.Context, call llm.ToolCallData, finishRea
 	return res
 }
 
+// dispatchToolCall executes one registered tool call through the registry and
+// applies the session-level dispatch invariants shared by execTool and
+// execNestedTool: stop_hook_active clearing, duration measurement, and repeat
+// read_file tracking.
+func (s *Session) dispatchToolCall(ctx context.Context, call llm.ToolCallData, prevalidated bool) tool.ExecResult {
+	toolStart := s.sclock().Now()
+	var readPath string
+	var readBefore readStamp
+	trackRepeat := false
+	if call.Name == "read_file" {
+		if path, ok := s.readFilePath(call.Arguments); ok {
+			readBefore, trackRepeat = statReadStamp(path)
+			readPath = path
+		}
+	}
+	var res tool.ExecResult
+	if prevalidated {
+		res = s.reg.ExecutePreparedCall(ctx, s.currentEnv(), call)
+	} else {
+		res = s.reg.ExecuteCall(ctx, s.currentEnv(), call)
+	}
+	if call.Name != s.resultToolName() && !res.Rejected {
+		s.stopHookActive.Store(false)
+	}
+	res.DurationMS = s.sclock().Now().Sub(toolStart).Milliseconds()
+	if trackRepeat && !res.IsError {
+		s.noteReadFileRepeat(readPath, readBefore, &res)
+	}
+	return res
+}
+
 // errorResult is a tool result that reports msg as the call's failed output.
 func errorResult(call llm.ToolCallData, msg string) tool.ExecResult {
 	return tool.ExecResult{
@@ -647,10 +721,18 @@ func (s *Session) runPreToolHooks(ctx context.Context, call *llm.ToolCallData, p
 // non-nil early result replaces res because a hook's context could not be
 // delivered.
 func (s *Session) runPostToolHooks(ctx context.Context, call llm.ToolCallData, res tool.ExecResult) *tool.ExecResult {
+	early, _, _ := s.runPostToolHooksWithStatus(ctx, call, res)
+	return early
+}
+
+// runPostToolHooksWithStatus runs PostToolUse or PostToolUseFailure and also
+// reports whether a hook requested continue:false (which latches
+// s.toolHookStop) along with its trimmed stop reason.
+func (s *Session) runPostToolHooksWithStatus(ctx context.Context, call llm.ToolCallData, res tool.ExecResult) (*tool.ExecResult, bool, string) {
 	// A runner with neither post-tool event registered skips building an input
 	// for a dispatch that cannot match; every result it would carry is zero.
 	if s.hookRunner == nil || (!s.hookRunner.Has(plugin.HookPostToolUse) && !s.hookRunner.Has(plugin.HookPostToolUseFailure)) {
-		return nil
+		return nil, false, ""
 	}
 	// PostToolUse is Claude's success event: a call that errored after
 	// dispatch reports PostToolUseFailure instead, and a pre-execution refusal
@@ -685,7 +767,7 @@ func (s *Session) runPostToolHooks(ctx context.Context, call llm.ToolCallData, r
 			// Preserve execution state when a hook fails after the tool ran.
 			failed := errorResult(call, err.Error())
 			failed.ToolState = res.ToolState
-			return &failed
+			return &failed, false, ""
 		}
 	}
 	for _, m := range hookResult.UserMessages {
@@ -697,14 +779,16 @@ func (s *Session) runPostToolHooks(ctx context.Context, call llm.ToolCallData, r
 	// finishProcessingAtFailureBoundary (the same tail PostToolBatch's block
 	// uses). The reason becomes a user warning and a steering turn there.
 	if hookResult.Stopped {
+		stopReason := strings.TrimSpace(hookResult.StopReason)
 		s.mu.Lock()
 		if !s.toolHookStop {
 			s.toolHookStop = true
-			s.toolHookStopReason = strings.TrimSpace(hookResult.StopReason)
+			s.toolHookStopReason = stopReason
 		}
 		s.mu.Unlock()
+		return nil, true, stopReason
 	}
-	return nil
+	return nil, false, ""
 }
 
 func (s *Session) execToolCheckpoint(name string) {
@@ -810,6 +894,7 @@ func (s *Session) appendCanceledToolResults(calls []llm.ToolCallData, results []
 	if err == nil {
 		err = context.Canceled
 	}
+	s.resolveToolRoundSchemas(calls, results)
 	parts := make([]llm.ContentPart, 0, len(calls))
 	for i, call := range calls {
 		res := tool.ExecResult{}
@@ -827,7 +912,8 @@ func (s *Session) appendCanceledToolResults(calls []llm.ToolCallData, results []
 			}
 		}
 		parts = append(parts, llm.ContentPart{
-			Kind: llm.ContentToolResult,
+			Kind:                 llm.ContentToolResult,
+			SchemaDisclosureKeys: schemaKeysForPart(res.SchemaDisclosureKeys),
 			ToolResult: &llm.ToolResultData{
 				ToolCallID:     res.CallID,
 				Name:           res.ToolName,

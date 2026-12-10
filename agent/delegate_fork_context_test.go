@@ -38,6 +38,8 @@ func TestDelegateForkContext_OptInHistory(t *testing.T) {
 			completed.Usage = llm.Usage{TotalTokens: 999}
 			root.recordTurn(completed, completed)
 			root.appendTurn(schema.TurnTool, llm.ToolResult("completed", "parent-result-sentinel", true))
+			root.steerToolRoundSchemaDisclosures(toolRoundDisclosures{needReadTranscript: true})
+			recordDrainedSteering(t, root, root.drainSteeringForCommunicate())
 			root.appendTurn(schema.TurnUserInput, llm.User("current-input-sentinel"))
 			root.appendTurn(schema.TurnAssistant, forkContextToolCall("pending-spawn", "delegate"))
 			// A model setting can change while a tool is still executing.
@@ -92,6 +94,15 @@ func TestDelegateForkContext_OptInHistory(t *testing.T) {
 				t.Errorf("inherited image = %v, want %v", foundImage, wantHistory)
 			}
 			child := root.getSub(result.ChildSessionID).sess
+			inherited := len(requestNoticeSchemas(request, "read_transcript"))
+			child.steerToolRoundSchemaDisclosures(toolRoundDisclosures{needReadTranscript: true})
+			fresh := 0
+			for _, notice := range child.SteeringQueueSnapshot() {
+				fresh += len(schemaItemsInText(notice.Text, "read_transcript"))
+			}
+			if (inherited == 1) != wantHistory || inherited+fresh != 1 {
+				t.Errorf("fork_context=%v: inherited %d definitions, queued %d", option, inherited, fresh)
+			}
 			meta := child.Meta()
 			if !meta.IsSubagent || meta.OriginalPrompt != "child-assignment-sentinel" || meta.CumulativeUsage.TotalTokens != 0 {
 				t.Errorf("child identity or accounting inherited: %+v", meta)

@@ -1,9 +1,9 @@
 package repair
 
 import (
+	"cmp"
 	"fmt"
 	"slices"
-	"sort"
 	"strings"
 
 	"primeradiant.com/evener/agent/internal/tool/wirenames"
@@ -45,11 +45,11 @@ func TopMatches(requested string, candidates []string, n int) []string {
 			matches = append(matches, scored{c, d})
 		}
 	}
-	sort.Slice(matches, func(i, j int) bool {
-		if matches[i].dist != matches[j].dist {
-			return matches[i].dist < matches[j].dist
+	slices.SortFunc(matches, func(a, b scored) int {
+		if c := cmp.Compare(a.dist, b.dist); c != 0 {
+			return c
 		}
-		return matches[i].name < matches[j].name
+		return cmp.Compare(a.name, b.name)
 	})
 	if len(matches) > n {
 		matches = matches[:n]

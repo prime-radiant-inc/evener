@@ -17,7 +17,7 @@
 // control for the path it rejected.
 
 import type { ItemModel } from "@evener/appwire-client";
-import { hasItemFailure, intentDisposition, parseArgs, str } from "@evener/appwire-client";
+import { hasItemFailure, intentDisposition, isRecord, parseArgs, str } from "@evener/appwire-client";
 import { fileURLToPath } from "@evener/appwire-client/docContent";
 import { CodeBlock } from "../../../../widgets";
 import { isWebHref } from "../../../../widgets/contextcard";
@@ -38,10 +38,6 @@ const CLASS = {
 
 function nonblank(value: string | undefined): string | undefined {
   return typeof value === "string" && value.trim() !== "" ? value : undefined;
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
 /** One session URL entry as the row can render it: the settled state's

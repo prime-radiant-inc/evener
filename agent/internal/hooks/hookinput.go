@@ -61,10 +61,23 @@ type Effort struct {
 
 // BatchToolCall is one entry of PostToolBatch's tool_calls array.
 type BatchToolCall struct {
-	ToolName     string         `json:"tool_name"`
-	ToolInput    map[string]any `json:"tool_input,omitempty"`
-	ToolUseID    string         `json:"tool_use_id"`
-	ToolResponse string         `json:"tool_response"`
+	ToolName     string                `json:"tool_name"`
+	ToolInput    map[string]any        `json:"tool_input,omitempty"`
+	ToolUseID    string                `json:"tool_use_id"`
+	ToolResponse string                `json:"tool_response"`
+	NestedCalls  []BatchNestedToolCall `json:"nested_calls,omitempty"`
+}
+
+// BatchNestedToolCall summarizes one settled nested host tool call executed
+// inside an outer run_code cell for PostToolBatch hooks.
+type BatchNestedToolCall struct {
+	ToolName       string `json:"tool_name"`
+	ToolUseID      string `json:"tool_use_id,omitempty"`
+	ArgsPreview    string `json:"args_preview,omitempty"`
+	OK             bool   `json:"ok"`
+	DurationMS     int64  `json:"duration_ms,omitempty"`
+	ErrorCode      string `json:"error_code,omitempty"`
+	LaunchedHandle string `json:"launched_handle,omitempty"`
 }
 
 // continueDiscardedEvents are the events where Claude discards continue/stopReason.

@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/bmatcuk/doublestar/v4"
 	gitignore "github.com/sabhiram/go-gitignore"
@@ -74,6 +75,126 @@ type compiledIgnoreRule struct {
 	anchored        bool
 	dirChildrenOnly string
 	matcher         *gitignore.GitIgnore
+	// fast names the literal test that answers this rule without its regex,
+	// and literal the literal it answers with; fastNone leaves the regex to
+	// decide.
+	fast    ruleFast
+	literal string
+	// The fast tests stitch the literal together with slashes at every
+	// candidate they answer, and each rule runs once per candidate path, so
+	// the stitched forms are precomputed here rather than rebuilt per match.
+	litSlash string
+	slashLit string
+	slashMid string
+}
+
+// ruleFast is which literal shape answers a rule without its regex.
+type ruleFast uint8
+
+const (
+	fastNone ruleFast = iota
+	// fastName: a "name" rule. The test asks whether the name sits at a path
+	// segment boundary; the anchored form ("/name") matches only at the base.
+	fastName
+	// fastDirName: a "name/" rule. The compile keeps the trailing slash,
+	// so the test asks for the name as a path segment with its slash —
+	// "build/" matches the directory build and everything under it, and
+	// nothing else. The anchored form ("/name/") matches only at the base.
+	fastDirName
+	// fastSuffix: a "*.ext" rule. The test asks for the extension at a
+	// segment end, with anything after a following slash.
+	fastSuffix
+	// fastDirChild: a "dir/*" rule. The compile matches the whole subtree
+	// below dir (not one segment, as git would read it), so the test asks for
+	// the directory at any segment boundary with a slash after it.
+	fastDirChild
+	// fastBare: the strips left the line bare ("!" alone, or "!!"), which
+	// the parser compiles into a pattern matching only the empty path and
+	// slash-only shapes. Never a literal the segment tests reproduce, so the
+	// file holding it answers through its whole matcher.
+	fastBare
+)
+
+// literalSafe reports whether s compiles to a pattern with no regex syntax in
+// it, so a string test can stand in for the match. The library escapes "."
+// and makes "?" a literal, so both are safe; a character the regex would read
+// as syntax is not, and neither is a byte sequence the compile would reject
+// outright — the library drops a pattern whose regexp fails to build, and a
+// fast test must drop with it rather than answer for a rule that does not
+// exist.
+func literalSafe(s string) bool {
+	return utf8.ValidString(s) && !strings.ContainsAny(s, `\*[](){}+|^$`)
+}
+
+// classifyRuleFast reports the literal test that answers line without its
+// regex, when it has one. The shapes it recognizes are the ones whose
+// compiled pattern is exactly a segment-boundary literal check — the forms
+// real rules files use — and every gate excludes a line the regex would read
+// as syntax, so anything unrecognized falls back to the regex instead of
+// guessing.
+func classifyRuleFast(line string, anchored bool) (ruleFast, string) {
+	body := strings.TrimPrefix(line, "/")
+	switch {
+	case body == "":
+		return fastNone, "" // a bare "/" matches everything; the regex answers it
+	case strings.HasSuffix(body, "/"):
+		name := strings.TrimSuffix(body, "/")
+		if name == "" || !literalSafe(name) {
+			return fastNone, ""
+		}
+		return fastDirName, name
+	case strings.HasPrefix(body, "*"):
+		ext := body[1:]
+		if ext == "" || strings.ContainsAny(ext, "*/") || !literalSafe(ext) {
+			return fastNone, "" // a bare "*" matches every segment; the regex answers it
+		}
+		if anchored {
+			return fastNone, "" // "/*.ext" anchors at the base; the regex answers it
+		}
+		return fastSuffix, ext
+	case strings.HasSuffix(body, "/*"):
+		dir := strings.TrimSuffix(body, "/*")
+		if dir == "" || strings.Contains(dir, "/") || !literalSafe(dir) {
+			return fastNone, ""
+		}
+		return fastDirChild, dir
+	default:
+		if !literalSafe(body) {
+			return fastNone, ""
+		}
+		return fastName, body
+	}
+}
+
+// matchesRel reports whether the rule matches rel, the candidate's path
+// relative to the rule's own directory (with a trailing "/" for a directory
+// entry). Only rules fastRulesIfLiteral accepted reach here, so the four
+// literal shapes are the whole answer; every other rule — bare markers,
+// regex — answers through its directory's whole matcher instead. A rule the
+// qualifier rejects would return false, under-excluding rather than
+// guessing.
+func (r compiledIgnoreRule) matchesRel(rel string) bool {
+	switch r.fast {
+	case fastName:
+		if r.anchored {
+			return rel == r.literal || strings.HasPrefix(rel, r.litSlash)
+		}
+		return rel == r.literal || strings.HasPrefix(rel, r.litSlash) ||
+			strings.Contains(rel, r.slashMid) || strings.HasSuffix(rel, r.slashLit)
+	case fastDirName:
+		if r.anchored {
+			return strings.HasPrefix(rel, r.litSlash)
+		}
+		return strings.HasPrefix(rel, r.litSlash) || strings.Contains(rel, r.slashMid)
+	case fastSuffix:
+		return strings.HasSuffix(rel, r.literal) || strings.Contains(rel, r.litSlash)
+	case fastDirChild:
+		if r.anchored {
+			return strings.HasPrefix(rel, r.litSlash)
+		}
+		return strings.HasPrefix(rel, r.litSlash) || strings.Contains(rel, r.slashMid)
+	}
+	return false
 }
 
 func compileIgnoreRuleList(lines []string) []compiledIgnoreRule {
@@ -87,24 +208,61 @@ func compileIgnoreRuleList(lines []string) []compiledIgnoreRule {
 		if line == "" {
 			continue
 		}
+		// The library's parser, from here on: strip one "!", then one more
+		// "#" or "!" — "!!x" negates a plain "x" rule, "!#x" the same — and
+		// never trim again. The per-rule tests therefore classify the
+		// stripped line.
+		stripped := line
 		negate := false
-		if line[0] == '!' {
+		if stripped[0] == '!' {
 			negate = true
-			line = line[1:]
+			stripped = stripped[1:]
 		}
-		if line == "" {
+		if stripped != "" && (stripped[0] == '#' || stripped[0] == '!') {
+			stripped = stripped[1:]
+		}
+		if stripped == "" {
+			rules = append(rules, compiledIgnoreRule{
+				negate:  negate,
+				fast:    fastBare,
+				matcher: gitignore.CompileIgnoreLines(""),
+			})
 			continue
 		}
-		var dirChildrenOnly string
-		anchored := strings.HasPrefix(line, "/")
-		if strings.HasSuffix(line, "/*") && !strings.HasSuffix(line, "/**") && !strings.HasSuffix(line, "\\/*") {
-			dirChildrenOnly = strings.TrimPrefix(strings.TrimSuffix(line, "*"), "/")
+		// The one-line matcher compiles from the pre-strip line for an
+		// indented comment (the library's own "#" check reads only the
+		// untrimmed line, so "  #*.md" compiles live there and grep has always
+		// excluded it, while the walk's one-line compiler saw "#*.md" and
+		// skipped it) and for any stripped line that begins with a character
+		// that compiler would process again — a "#" it skips, a "!" it
+		// strips, or a space it trims. The library strips exactly one "#" or
+		// "!" after the negation and never trims again, so the remainder
+		// keeps that character as pattern text ("!##*.md" is a live, negated
+		// rule matching "#"-prefixed names), and CompileIgnoreLines would
+		// discard or reshape it. Those rules keep the walk's old answers;
+		// "!!" and "!#" keep their stripped, live negations.
+		headComment := strings.HasPrefix(line, "#")
+		reprocessed := strings.HasPrefix(stripped, "#") || strings.HasPrefix(stripped, "!") || strings.HasPrefix(stripped, " ")
+		matcherLine := stripped
+		if headComment || reprocessed {
+			matcherLine = line
 		}
+		var dirChildrenOnly string
+		anchored := strings.HasPrefix(stripped, "/")
+		if strings.HasSuffix(stripped, "/*") && !strings.HasSuffix(stripped, "/**") && !strings.HasSuffix(stripped, "\\/*") {
+			dirChildrenOnly = strings.TrimPrefix(strings.TrimSuffix(stripped, "*"), "/")
+		}
+		fast, literal := classifyRuleFast(stripped, anchored)
 		rules = append(rules, compiledIgnoreRule{
 			negate:          negate,
 			anchored:        anchored,
 			dirChildrenOnly: dirChildrenOnly,
-			matcher:         gitignore.CompileIgnoreLines(line),
+			fast:            fast,
+			literal:         literal,
+			litSlash:        literal + "/",
+			slashLit:        "/" + literal,
+			slashMid:        "/" + literal + "/",
+			matcher:         gitignore.CompileIgnoreLines(matcherLine),
 		})
 	}
 	return rules
@@ -281,8 +439,30 @@ type ignoreSet struct {
 }
 
 type ignoreDir struct {
-	rel     string // "." for the base itself, else slash-separated relative dir
-	matcher *gitignore.GitIgnore
+	rel string // "." for the base itself, else slash-separated relative dir
+	// fastRules is the file's rules when every one of them is a positive
+	// literal the segment tests answer exactly, and nil otherwise — a file
+	// mixing negations, regex, or marker-quoting falls back to its whole
+	// matcher below.
+	fastRules []compiledIgnoreRule
+	// wholeFile is the file's whole matcher. It answers a mixed file's
+	// every candidate, and a literal file's candidates holding a newline,
+	// the one shape the segment tests cannot reproduce.
+	wholeFile *gitignore.GitIgnore
+}
+
+// fastRulesIfLiteral returns rules when every rule is a positive literal
+// whose segment test answers exactly, and nil otherwise. A file mixing
+// negations, regex shapes, or markers the tests do not reproduce answers
+// through its whole matcher, exactly as every search did before the fast
+// path existed.
+func fastRulesIfLiteral(rules []compiledIgnoreRule) []compiledIgnoreRule {
+	for _, r := range rules {
+		if r.negate || r.fast == fastNone || r.fast == fastBare {
+			return nil
+		}
+	}
+	return rules
 }
 
 // ignoreScope is one region of the base discovery has to inspect: a literal
@@ -687,7 +867,7 @@ func loadIgnoreSetCached(ctx context.Context, fsys fs.FS, skip func(relPath stri
 			if cerr := ctx.Err(); cerr != nil {
 				return set, cerr
 			}
-			matcher, _, read, berr := readIgnoreRules(ctx, fsys, root, p, budget, cache)
+			matcher, rules, read, berr := readIgnoreRules(ctx, fsys, root, p, budget, cache)
 			if berr != nil {
 				return set, berr
 			}
@@ -697,10 +877,10 @@ func loadIgnoreSetCached(ctx context.Context, fsys fs.FS, skip func(relPath stri
 			if read {
 				loadedRules[p] = true
 			}
-			if matcher == nil {
+			if len(rules) == 0 {
 				continue
 			}
-			set.dirs = append(set.dirs, ignoreDir{rel: dir, matcher: matcher})
+			set.dirs = append(set.dirs, ignoreDir{rel: dir, fastRules: fastRulesIfLiteral(rules), wholeFile: matcher})
 		}
 	}
 
@@ -794,7 +974,7 @@ func loadIgnoreSetCached(ctx context.Context, fsys fs.FS, skip func(relPath stri
 			if loadedRules[p] {
 				return nil
 			}
-			matcher, _, read, berr := readIgnoreRules(ctx, fsys, root, p, budget, cache)
+			matcher, rules, read, berr := readIgnoreRules(ctx, fsys, root, p, budget, cache)
 			if berr != nil {
 				budgetErr = berr
 				return berr
@@ -802,11 +982,11 @@ func loadIgnoreSetCached(ctx context.Context, fsys fs.FS, skip func(relPath stri
 			if read {
 				loadedRules[p] = true
 			}
-			if matcher == nil {
+			if len(rules) == 0 {
 				return nil
 			}
 			dir := path.Dir(p)
-			set.dirs = append(set.dirs, ignoreDir{rel: dir, matcher: matcher})
+			set.dirs = append(set.dirs, ignoreDir{rel: dir, fastRules: fastRulesIfLiteral(rules), wholeFile: matcher})
 			return nil
 		})
 		// The walk's own return is the backstop for a failure the callback
@@ -854,8 +1034,24 @@ func (s *ignoreSet) matches(relPath string, isDir bool) bool {
 		if isDir {
 			rel += "/"
 		}
-		if id.matcher.MatchesPath(rel) {
-			return true
+		if id.fastRules == nil || strings.ContainsRune(rel, '\n') {
+			// The whole matcher answers a mixed file, and a literal file's
+			// one untouchable candidate: the library's wrapper expressions
+			// do not cross a newline, so a segment test could say yes where
+			// its regex says no. Either way this is exactly the answer every
+			// search received before the fast path existed.
+			if id.wholeFile.MatchesPath(rel) {
+				return true
+			}
+			continue
+		}
+		// Every rule in this file is a positive literal, so any one of them
+		// matching excludes — the whole-file fold over positives is the
+		// same OR.
+		for _, rule := range id.fastRules {
+			if rule.matchesRel(rel) {
+				return true
+			}
 		}
 	}
 	return false

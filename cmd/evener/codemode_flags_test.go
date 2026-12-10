@@ -51,7 +51,7 @@ func TestCLI_CodeModeFlagsReachSessionConfig(t *testing.T) {
 		fs, flags := newRunFlagSet(&bytes.Buffer{})
 		if err := fs.Parse([]string{
 			"--model", "openai/gpt-test",
-			"--code-mode",
+			"--tool-mode", "code_mode_only",
 			"hello",
 		}); err != nil {
 			t.Fatalf("parse run flags: %v", err)
@@ -63,6 +63,7 @@ func TestCLI_CodeModeFlagsReachSessionConfig(t *testing.T) {
 			stateDir:              t.TempDir(),
 			codeMode:              *flags.codeMode,
 			codeModeExplicit:      explicitBoolFlag(fs, "code-mode", *flags.codeMode),
+			toolMode:              *flags.toolMode,
 			noDefaultMarketplaces: true,
 			stdout:                &bytes.Buffer{},
 			stderr:                &bytes.Buffer{},
@@ -70,14 +71,37 @@ func TestCLI_CodeModeFlagsReachSessionConfig(t *testing.T) {
 		if !errors.Is(err, stopCreate) {
 			t.Fatalf("run error = %v, want %v", err, stopCreate)
 		}
-		if !got.CodeMode {
-			t.Fatal("run SessionConfig.CodeMode = false, want true")
+		if !got.CodeMode || got.ToolMode != agent.ToolModeCodeModeOnly {
+			t.Fatalf("run SessionConfig = (CodeMode=%v, ToolMode=%q), want (true, code_mode_only)", got.CodeMode, got.ToolMode)
 		}
 		if len(got.CodeWorkerCommand) != 2 || got.CodeWorkerCommand[0] != "/opt/evener/bin/evener" || got.CodeWorkerCommand[1] != "_code-worker" {
 			t.Fatalf("run CodeWorkerCommand = %v, want [/opt/evener/bin/evener _code-worker]", got.CodeWorkerCommand)
 		}
 
-		// Resume with explicit --code-mode propagates RestoreSessionConfig.CodeMode=&true.
+		// Invalid --tool-mode is rejected before session construction.
+		if badErr := run(context.Background(), runConfig{
+			prompt:                "hello",
+			model:                 "openai/gpt-test",
+			workDir:               t.TempDir(),
+			stateDir:              t.TempDir(),
+			toolMode:              "bogus_mode",
+			noDefaultMarketplaces: true,
+			stdout:                &bytes.Buffer{},
+			stderr:                &bytes.Buffer{},
+		}); badErr == nil || errors.Is(badErr, stopCreate) {
+			t.Fatalf("expected invalid --tool-mode error, got %v", badErr)
+		}
+
+		// Resume with explicit --code-mode propagates RestoreSessionConfig.CodeMode=&true
+		// and --tool-mode propagates RestoreSessionConfig.ToolMode.
+		fsResume, flagsResume := newRunFlagSet(&bytes.Buffer{})
+		if err := fsResume.Parse([]string{
+			"--code-mode",
+			"--tool-mode", "hybrid",
+			"hello",
+		}); err != nil {
+			t.Fatalf("parse resume flags: %v", err)
+		}
 		stateDir := t.TempDir()
 		const sessionID = "02wMz5Txv1C3Hut0M8GCeD"
 		if err := schema.SaveSessionMeta(stateDir, schema.SessionMeta{
@@ -100,8 +124,9 @@ func TestCLI_CodeModeFlagsReachSessionConfig(t *testing.T) {
 			resume:                sessionID,
 			workDir:               t.TempDir(),
 			stateDir:              stateDir,
-			codeMode:              *flags.codeMode,
-			codeModeExplicit:      explicitBoolFlag(fs, "code-mode", *flags.codeMode),
+			codeMode:              *flagsResume.codeMode,
+			codeModeExplicit:      explicitBoolFlag(fsResume, "code-mode", *flagsResume.codeMode),
+			toolMode:              *flagsResume.toolMode,
 			noDefaultMarketplaces: true,
 			stdout:                &bytes.Buffer{},
 			stderr:                &bytes.Buffer{},
@@ -109,8 +134,8 @@ func TestCLI_CodeModeFlagsReachSessionConfig(t *testing.T) {
 		if !errors.Is(err, stopCreate) {
 			t.Fatalf("run resume error = %v, want %v", err, stopCreate)
 		}
-		if gotRestore.CodeMode == nil || !*gotRestore.CodeMode {
-			t.Fatalf("run resume RestoreSessionConfig.CodeMode = %v, want &true", gotRestore.CodeMode)
+		if gotRestore.CodeMode == nil || !*gotRestore.CodeMode || gotRestore.ToolMode != agent.ToolModeHybrid {
+			t.Fatalf("run resume RestoreSessionConfig = (CodeMode=%v, ToolMode=%q), want (&true, hybrid)", gotRestore.CodeMode, gotRestore.ToolMode)
 		}
 	})
 
@@ -135,13 +160,13 @@ func TestCLI_CodeModeFlagsReachSessionConfig(t *testing.T) {
 			"--dir", t.TempDir(),
 			"--state-dir", t.TempDir(),
 			"--run-dir", t.TempDir(),
-			"--code-mode",
+			"--tool-mode", "code_mode_only",
 		}
 		if err := runServeWithDeps(args, deps); !errors.Is(err, errStop) {
 			t.Fatalf("serve error = %v, want %v", err, errStop)
 		}
-		if !got.CodeMode {
-			t.Fatal("serve SessionConfig.CodeMode = false, want true")
+		if !got.CodeMode || got.ToolMode != agent.ToolModeCodeModeOnly {
+			t.Fatalf("serve SessionConfig = (CodeMode=%v, ToolMode=%q), want (true, code_mode_only)", got.CodeMode, got.ToolMode)
 		}
 		if len(got.CodeWorkerCommand) != 2 || got.CodeWorkerCommand[0] != "/opt/evener/bin/evener" || got.CodeWorkerCommand[1] != "_code-worker" {
 			t.Fatalf("serve CodeWorkerCommand = %v, want [/opt/evener/bin/evener _code-worker]", got.CodeWorkerCommand)

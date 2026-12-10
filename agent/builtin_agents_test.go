@@ -204,6 +204,7 @@ func TestBuiltinAgents_ExplorerTools(t *testing.T) {
 		"grep":      true,
 		"read_file": true,
 		"shell":     true,
+		"run_code":  true,
 	}
 	if len(explorer.Tools) != len(wantTools) {
 		t.Fatalf("Tools = %v, want exactly %v", explorer.Tools, wantTools)

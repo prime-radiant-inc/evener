@@ -1,10 +1,16 @@
 package codemode
 
 import (
+	"context"
+	"encoding/json"
 	"strings"
 	"testing"
+	"time"
 
 	"primeradiant.com/evener/agent/codemodewire"
+	"primeradiant.com/evener/agent/execenv"
+	"primeradiant.com/evener/agent/internal/agenttest"
+	"primeradiant.com/evener/agent/schema"
 )
 
 func TestFormatCellError_SourceExcerptAndHints(t *testing.T) {
@@ -147,6 +153,308 @@ func TestFormatCellError_TemplateLiteralEscapingHint(t *testing.T) {
 		})
 		if strings.Contains(got, "String.raw") {
 			t.Fatalf("unexpected template-literal hint on ordinary ReferenceError:\n%s", got)
+		}
+	})
+}
+
+func TestCodeModeBridge_SelfCorrectingErrorEnrichment(t *testing.T) {
+	t.Parallel()
+
+	catalog := NewCatalog([]CatalogEntry{
+		{
+			CanonicalName:  "mcp__github__list_pull_requests",
+			NormalizedName: "mcp__github__list_pull_requests",
+			Summary:        "List pull requests for a GitHub repository.",
+			Parameters: map[string]any{
+				"type":     "object",
+				"required": []any{"owner", "repo"},
+				"properties": map[string]any{
+					"owner": map[string]any{"type": "string"},
+					"repo":  map[string]any{"type": "string"},
+				},
+			},
+		},
+		{
+			CanonicalName:  "mcp__github__get_pull_request",
+			NormalizedName: "mcp__github__get_pull_request",
+			Summary:        "Get details for a single GitHub pull request.",
+			Parameters:     map[string]any{"type": "object"},
+		},
+		{
+			CanonicalName:  "read_file",
+			NormalizedName: "read_file",
+			Summary:        "Read file contents from workspace.",
+			Parameters: map[string]any{
+				"type":     "object",
+				"required": []any{"file_path"},
+				"properties": map[string]any{
+					"file_path": map[string]any{"type": "string"},
+					"offset":    map[string]any{"type": "integer"},
+				},
+			},
+		},
+	})
+
+	t.Run("unknown tool returns top BM25 matches and tools.describe hint; validation error appends inline .d.ts", func(t *testing.T) {
+		t.Parallel()
+		var unknownResp, validationResp codemodewire.HostResponsePayload
+
+		pool := NewWorkerPool(PoolConfig{
+			MaxActiveCPU:   2,
+			MaxLiveWorkers: 2,
+			BuildID:        "err-enrich-test",
+			SpawnFn: func(ctx context.Context) (*execenv.PipeHandle, error) {
+				return spawnScriptedWorker("err-enrich-test", func(epoch uint64, eval codemodewire.Frame, fr *codemodewire.FrameReader, send func(codemodewire.Frame) error) {
+					call := func(reqID, method string, args any) codemodewire.HostResponsePayload {
+						raw, _ := json.Marshal(args)
+						hc, _ := codemodewire.NewFrame(codemodewire.FrameHostCall, epoch, eval.CellGen, reqID, codemodewire.HostCallPayload{
+							Method: method,
+							Args:   raw,
+						})
+						_ = send(hc)
+						rf, _ := fr.ReadFrame()
+						var hr codemodewire.HostResponsePayload
+						_ = codemodewire.DecodePayload(rf, &hr)
+						return hr
+					}
+
+					unknownResp = call("hc_unk", "tool", map[string]any{"name": "list_pull_requests", "args": map[string]any{}})
+					validationResp = call("hc_val", "tool", map[string]any{"name": "read_file", "args": map[string]any{}})
+
+					done, _ := codemodewire.NewFrame(codemodewire.FrameCellDone, epoch, eval.CellGen, eval.ReqID, codemodewire.CellDonePayload{OK: true})
+					_ = send(done)
+				}), nil
+			},
+		})
+		defer pool.Close()
+
+		host := &stubBridgeHost{
+			execTool: func(ctx context.Context, req BridgeToolRequest) BridgeToolResult {
+				if req.Name == "read_file" {
+					return BridgeToolResult{
+						OK:           false,
+						ErrorCode:    "validation",
+						ErrorMessage: "missing required property file_path",
+						Record:       schema.CodeToolCallRecord{Tool: "read_file", OK: false, ErrorCode: "validation"},
+					}
+				}
+				return BridgeToolResult{
+					OK:           false,
+					ErrorCode:    "rejected",
+					ErrorMessage: "unknown tool " + req.Name,
+					Record:       schema.CodeToolCallRecord{Tool: req.Name, OK: false, ErrorCode: "rejected"},
+				}
+			},
+		}
+
+		lease, err := pool.Acquire(context.Background(), "sess-enrich")
+		if err != nil {
+			t.Fatalf("Acquire: %v", err)
+		}
+		defer lease.Release()
+
+		_ = ExecuteCell(context.Background(), CellRequest{
+			CellID:  "cell-enrich",
+			CellGen: 1,
+			Code:    "return 1",
+			Lease:   lease,
+			Host:    host,
+			Catalog: catalog,
+		})
+
+		if unknownResp.OK || unknownResp.Error == nil {
+			t.Fatalf("expected unknown tool error, got %+v", unknownResp)
+		}
+		if !strings.Contains(unknownResp.Error.Message, "mcp__github__list_pull_requests") ||
+			!strings.Contains(unknownResp.Error.Message, `tools.describe("mcp__github__list_pull_requests")`) {
+			t.Fatalf("unknown tool error missing BM25 suggestion / tools.describe hint:\n%s", unknownResp.Error.Message)
+		}
+
+		if validationResp.OK || validationResp.Error == nil {
+			t.Fatalf("expected validation error, got %+v", validationResp)
+		}
+		if !strings.Contains(validationResp.Error.Message, "declare function read_file(") ||
+			!strings.Contains(validationResp.Error.Message, "file_path: string") {
+			t.Fatalf("validation error missing inline .d.ts signature:\n%s", validationResp.Error.Message)
+		}
+	})
+
+	t.Run("validation error on aliased tool resolves canonical name for inline .d.ts", func(t *testing.T) {
+		t.Parallel()
+		aliasCat := NewCatalog([]CatalogEntry{
+			{
+				CanonicalName:  "shell",
+				WireName:       "shell",
+				NormalizedName: "shell",
+				Summary:        "Run a shell command.",
+				Parameters: map[string]any{
+					"type":     "object",
+					"required": []any{"command"},
+					"properties": map[string]any{
+						"command": map[string]any{"type": "string"},
+					},
+				},
+			},
+		})
+		var aliasValResp codemodewire.HostResponsePayload
+		pool := NewWorkerPool(PoolConfig{
+			MaxActiveCPU:   2,
+			MaxLiveWorkers: 2,
+			BuildID:        "alias-val-test",
+			SpawnFn: func(ctx context.Context) (*execenv.PipeHandle, error) {
+				return spawnScriptedWorker("alias-val-test", func(epoch uint64, eval codemodewire.Frame, fr *codemodewire.FrameReader, send func(codemodewire.Frame) error) {
+					raw, _ := json.Marshal(map[string]any{"name": "run_shell_command", "args": map[string]any{"timeout_ms": 1000}})
+					hc, _ := codemodewire.NewFrame(codemodewire.FrameHostCall, epoch, eval.CellGen, "hc_alias", codemodewire.HostCallPayload{
+						Method: "tool",
+						Args:   raw,
+					})
+					_ = send(hc)
+					rf, _ := fr.ReadFrame()
+					_ = codemodewire.DecodePayload(rf, &aliasValResp)
+					done, _ := codemodewire.NewFrame(codemodewire.FrameCellDone, epoch, eval.CellGen, eval.ReqID, codemodewire.CellDonePayload{OK: true})
+					_ = send(done)
+				}), nil
+			},
+		})
+		defer pool.Close()
+
+		host := &stubBridgeHost{
+			execTool: func(ctx context.Context, req BridgeToolRequest) BridgeToolResult {
+				return BridgeToolResult{
+					OK:           false,
+					ErrorCode:    "validation",
+					ErrorMessage: "additional properties 'timeout_ms' not allowed",
+					Record:       schema.CodeToolCallRecord{Tool: "shell", OK: false, ErrorCode: "validation"},
+				}
+			},
+		}
+		lease, err := pool.Acquire(context.Background(), "sess-alias-val")
+		if err != nil {
+			t.Fatalf("Acquire: %v", err)
+		}
+		defer lease.Release()
+		_ = ExecuteCell(context.Background(), CellRequest{
+			CellID: "cell-alias-val", CellGen: 1, Code: "return 1",
+			Lease: lease, Host: host, Catalog: aliasCat,
+		})
+		if aliasValResp.OK || aliasValResp.Error == nil || !strings.Contains(aliasValResp.Error.Message, "declare function shell(") {
+			t.Fatalf("aliased validation error missing canonical .d.ts signature: %+v", aliasValResp)
+		}
+	})
+
+	t.Run("timeout error includes limit, cancelled in-flight calls, partial output, and launched handles", func(t *testing.T) {
+		t.Parallel()
+		inFlightReady := make(chan struct{})
+		pool := NewWorkerPool(PoolConfig{
+			MaxActiveCPU:   2,
+			MaxLiveWorkers: 2,
+			BuildID:        "timeout-diag-test",
+			SpawnFn: func(ctx context.Context) (*execenv.PipeHandle, error) {
+				return spawnScriptedWorker("timeout-diag-test", func(epoch uint64, eval codemodewire.Frame, fr *codemodewire.FrameReader, send func(codemodewire.Frame) error) {
+					out, _ := codemodewire.NewFrame(codemodewire.FrameCellOutput, epoch, eval.CellGen, eval.ReqID, codemodewire.CellOutputPayload{
+						Channel: "log",
+						Data:    "partial-progress-marker",
+					})
+					_ = send(out)
+
+					hcLaunch, _ := codemodewire.NewFrame(codemodewire.FrameHostCall, epoch, eval.CellGen, "hc_launch", codemodewire.HostCallPayload{
+						Method: "tool",
+						Args:   json.RawMessage(`{"name":"shell","args":{"command":"sleep 10"}}`),
+					})
+					_ = send(hcLaunch)
+					_, _ = fr.ReadFrame()
+
+					hcSlow, _ := codemodewire.NewFrame(codemodewire.FrameHostCall, epoch, eval.CellGen, "hc_slow", codemodewire.HostCallPayload{
+						Method: "tool",
+						Args:   json.RawMessage(`{"name":"read_file","args":{"file_path":"slow.txt"}}`),
+					})
+					_ = send(hcSlow)
+
+					for {
+						rf, err := fr.ReadFrame()
+						if err != nil {
+							return
+						}
+						if rf.Type == codemodewire.FrameCancelCell {
+							done, _ := codemodewire.NewFrame(codemodewire.FrameCellDone, epoch, eval.CellGen, eval.ReqID, codemodewire.CellDonePayload{
+								OK:        false,
+								ErrorCode: codemodewire.ErrCodeInterrupted,
+								Error:     "InternalError: interrupted",
+							})
+							_ = send(done)
+							return
+						}
+					}
+				}), nil
+			},
+		})
+		defer pool.Close()
+
+		host := &stubBridgeHost{
+			execTool: func(ctx context.Context, req BridgeToolRequest) BridgeToolResult {
+				if req.Name == "shell" {
+					return BridgeToolResult{
+						OK:             true,
+						Value:          map[string]any{"job_id": "job_bg_77"},
+						LaunchedHandle: "job_bg_77",
+						Record:         schema.CodeToolCallRecord{Tool: "shell", OK: true, LaunchedHandle: "job_bg_77"},
+					}
+				}
+				close(inFlightReady)
+				<-ctx.Done()
+				return BridgeToolResult{OK: false, ErrorCode: "canceled", ErrorMessage: ctx.Err().Error()}
+			},
+		}
+
+		lease, err := pool.Acquire(context.Background(), "sess-timeout-diag")
+		if err != nil {
+			t.Fatalf("Acquire: %v", err)
+		}
+		defer lease.Release()
+
+		clk := agenttest.NewFakeClock()
+		resCh := make(chan CellResult, 1)
+		go func() {
+			resCh <- ExecuteCell(context.Background(), CellRequest{
+				CellID:    "cell-timeout-diag",
+				CellGen:   1,
+				Code:      "await tools.read_file({file_path: 'slow.txt'})",
+				TimeoutMS: 60,
+				Limits: CellLimits{
+					CancelDrainTimeout: 200 * time.Millisecond,
+				},
+				Lease:   lease,
+				Host:    host,
+				Catalog: catalog,
+				Clock:   clk,
+			})
+		}()
+
+		select {
+		case <-inFlightReady:
+		case <-time.After(10 * time.Second):
+			t.Fatal("timed out waiting for in-flight tool call")
+		}
+		clk.Advance(60 * time.Millisecond)
+
+		var res CellResult
+		select {
+		case res = <-resCh:
+		case <-time.After(10 * time.Second):
+			t.Fatal("timed out waiting for ExecuteCell after fake-clock timeout")
+		}
+		if res.OK || res.Status != "timeout" {
+			t.Fatalf("expected timeout, got ok=%v status=%q", res.OK, res.Status)
+		}
+		for _, want := range []string{
+			"partial-progress-marker",
+			"job_bg_77",
+			"tool:read_file",
+			"60",
+		} {
+			if !strings.Contains(res.Output, want) {
+				t.Fatalf("timeout output missing %q:\n%s", want, res.Output)
+			}
 		}
 	})
 }

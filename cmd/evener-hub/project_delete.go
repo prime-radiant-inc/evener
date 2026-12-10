@@ -1,13 +1,13 @@
 package hub
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
-	"sort"
 	"strings"
 
 	agentsandbox "primeradiant.com/evener/agent/sandbox"
@@ -376,7 +376,7 @@ func (s *WebServer) acquireProjectDeletionCandidates(
 	stateDirs map[string]string,
 ) ([]hubcore.DeletionTarget, []projectDeleteSkip, func()) {
 	targets = append([]hubcore.DeletionTarget(nil), targets...)
-	sort.Slice(targets, func(i, j int) bool { return targets[i].ThreadID < targets[j].ThreadID })
+	slices.SortFunc(targets, func(a, b hubcore.DeletionTarget) int { return cmp.Compare(a.ThreadID, b.ThreadID) })
 	var owned []hubcore.DeletionTarget
 	var skipped []projectDeleteSkip
 	var releases []func()
@@ -429,7 +429,7 @@ func (s *WebServer) acquireProjectDeletionOwnership(
 	stateDirs map[string]string,
 ) (func(), *projectDeletionOwnershipError) {
 	targets := append([]hubcore.DeletionTarget(nil), record.Targets...)
-	sort.Slice(targets, func(i, j int) bool { return targets[i].ThreadID < targets[j].ThreadID })
+	slices.SortFunc(targets, func(a, b hubcore.DeletionTarget) int { return cmp.Compare(a.ThreadID, b.ThreadID) })
 	var locks []*hubcore.ResumeMutex
 	var owners []*llm.APILogger
 	release := func() {

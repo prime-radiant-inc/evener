@@ -376,10 +376,10 @@ private struct SheetContent: View {
             SharedItemsSheet()
         case .newSession:
             if let hub = app.hub { NewSessionSheet(hub: hub) }
-        case let .overview(ref, _):
+        case let .overview(ref, _, boardRow):
             if let hub = app.hub {
                 SessionScopeReader(hub: hub, ref: ref) { scope in
-                    OverviewSheet(scope: scope)
+                    OverviewSheet(scope: scope, hub: hub, boardRow: boardRow)
                 }
             }
         case .settings:
