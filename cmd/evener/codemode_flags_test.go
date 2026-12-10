@@ -377,7 +377,7 @@ func TestCodeMode_RealQuickJSWorkerNodeBuiltins(t *testing.T) {
 			let fsMissingCode = '';
 			try { require('fs'); } catch (e) { fsMissingCode = e.code; }
 			return {
-				pathNsOK: pathNs !== path && pathNs.default === path && pathNs.join('notes', 'alpha.txt') === 'notes/alpha.txt',
+				pathNsOK: pathNs === path && pathNs.default === path && pathNs.join('notes', 'alpha.txt') === 'notes/alpha.txt',
 				reqSame: reqPath === path,
 				pathOK: path.join('notes', 'alpha.txt') === 'notes/alpha.txt',
 				bufOK: bufMod.Buffer === Buffer && Buffer.from('hi').toString('base64') === 'aGk=' && Buffer.from('aGk=', 'base64').toString('utf8') === 'hi',
@@ -394,7 +394,7 @@ func TestCodeMode_RealQuickJSWorkerNodeBuiltins(t *testing.T) {
 		}
 		cell2Args, err := json.Marshal(map[string]string{
 			"code": `return {
-				restoredPathNs: typeof pathNs.join === 'function' && pathNs.default === path && pathNs.join('a', 'b') === 'a/b',
+				restoredPathNs: pathNs === path && typeof pathNs.join === 'function' && pathNs.default === path && pathNs.join('a', 'b') === 'a/b',
 				restoredProcNs: typeof procNs.cwd === 'function' && procNs.cwd() === ` + string(rootLit) + `,
 				restoredBufMod: bufMod.Buffer === Buffer,
 				restoredBuf: Buffer.isBuffer(savedBuf) && savedBuf.toString('utf8') === 'hello world',

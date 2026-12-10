@@ -375,6 +375,9 @@
     }
     return b;
   };
+  Buffer.allocUnsafe = function (size) {
+    return new Buffer(size);
+  };
   Buffer.isBuffer = function (v) {
     return v instanceof Buffer;
   };
@@ -575,17 +578,19 @@
     },
   };
 
-  // require() hands out ONE shared module object per built-in (buffer and
-  // node:buffer are the same module), and dynamic import() resolves a
-  // separate cached ESM namespace per module: a null-prototype object
-  // carrying the module's members plus default, registered in the same
-  // registry the snapshot codec tags built-ins against so a bound namespace
-  // survives a cold-worker restore without mutating the require() singletons.
-  // The namespace copies each member's own property descriptor, never reading
-  // a value: a getter member (process.platform) stays a lazy getter instead
-  // of firing — a host call here, during bootstrap load, would deadlock the
-  // init handshake waiting for a reader that only exists inside a cell.
+  // require() and dynamic import() hand out ONE shared module singleton per
+  // built-in (buffer and node:buffer are the same module), each carrying a
+  // non-enumerable .default self-reference so both default and named imports
+  // resolve to the same live singleton across cold-worker snapshot restores.
   const bufferMod = { Buffer: Buffer };
+  for (const mod of [path, bufferMod, process]) {
+    Object.defineProperty(mod, "default", {
+      value: mod,
+      writable: true,
+      enumerable: false,
+      configurable: true,
+    });
+  }
   const __evenerBuiltinModules = {
     path: path,
     "node:path": path,
@@ -594,16 +599,6 @@
     process: process,
     "node:process": process,
   };
-  for (const key of Object.keys(__evenerBuiltinModules)) {
-    const mod = __evenerBuiltinModules[key];
-    __evenerBuiltinModules["esm:" + key] = __evenerEsmNamespace(mod);
-  }
-
-  function __evenerEsmNamespace(mod) {
-    const ns = Object.defineProperties(Object.create(null), Object.getOwnPropertyDescriptors(mod));
-    Object.defineProperty(ns, "default", { value: mod, enumerable: true, configurable: true, writable: true });
-    return ns;
-  }
   const require = function require(module) {
     const key = String(module);
     if (Object.prototype.hasOwnProperty.call(__evenerBuiltinModules, key)) {
@@ -622,6 +617,12 @@
   globalThis.path = path;
   globalThis.process = process;
   globalThis.require = require;
+  globalThis.__evener_imp__ = function (spec) {
+    if (arguments.length === 0) {
+      return Promise.reject(new TypeError("import() requires a specifier"));
+    }
+    return Promise.resolve().then(() => require(`${spec}`));
+  };
   // The workspace codec tags these module singletons so a checkpoint
   // round-trip rebinds the live objects instead of stranding valueless copies.
   globalThis.__evenerBuiltinModules__ = __evenerBuiltinModules;
