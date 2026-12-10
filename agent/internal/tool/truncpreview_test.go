@@ -72,6 +72,22 @@ func TestTruncPreview_ExtractNotableMiddleLines(t *testing.T) {
 		}
 	})
 
+	t.Run("grep_mode_ignores_failure_words_in_filename_and_keeps_full_row", func(t *testing.T) {
+		t.Parallel()
+		var rows []string
+		for i := range 10 {
+			rows = append(rows, fmt.Sprintf("logs/error.log:%d:INFO heartbeat ok", i+1))
+		}
+		rows = append(rows,
+			"logs/error.log-11-context line ok",
+			"svc/handler.go:42:--- FAIL: TestActualFailure (0.02s)",
+		)
+		got := ExtractNotableGrepMiddleLines(strings.Join(rows, "\n"), 8, 2048)
+		if len(got) != 1 || got[0] != "svc/handler.go:42:--- FAIL: TestActualFailure (0.02s)" {
+			t.Fatalf("got = %v, want only full handler.go row", got)
+		}
+	})
+
 	t.Run("ignores_non_boundary_words_and_deduplicates", func(t *testing.T) {
 		t.Parallel()
 		omitted := strings.Join([]string{
@@ -170,6 +186,16 @@ func TestTruncPreview_SummarizeJSONShape(t *testing.T) {
 		}
 		if strings.Contains(got, "k13") || strings.Contains(got, "nested") {
 			t.Fatalf("SummarizeJSONShape(object) leaked >12th or nested key: %q", got)
+		}
+	})
+
+	t.Run("quotes_and_escapes_keys_containing_commas", func(t *testing.T) {
+		t.Parallel()
+		got := SummarizeJSONShape(`{"Portland, OR":1,"Seattle, WA":2}`)
+		for _, want := range []string{`"Portland, OR"`, `"Seattle, WA"`} {
+			if !strings.Contains(got, want) {
+				t.Fatalf("SummarizeJSONShape = %q, missing quoted key %q", got, want)
+			}
 		}
 	})
 

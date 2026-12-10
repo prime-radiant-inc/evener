@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"regexp"
+	"strconv"
 	"strings"
 	"unicode/utf8"
 
@@ -19,7 +20,10 @@ const (
 	truncMaxJSONKeys  = 12
 )
 
-var notableLineRe = regexp.MustCompile(`(?i)(?:\b(?:fail|error|panic|fatal|traceback|exception)\b|(?:error|exception):)`)
+var (
+	notableLineRe   = regexp.MustCompile(`(?i)(?:\b(?:fail|error|panic|fatal|traceback|exception)\b|(?:error|exception):)`)
+	grepRowPrefixRe = regexp.MustCompile(`^(?:\d+[:-]|[^:\n]+:\d+:|.+?-\d+-)`)
+)
 
 // OmittedSlice returns the omitted byte range of full for strategy given head
 // and tail keep lengths, clamped to valid bounds.
@@ -40,6 +44,17 @@ func OmittedSlice(full string, strategy schema.TruncationStrategy, headKeepBytes
 // skipping lines already visible in visibleEnds before capping at 256 UTF-8 runes
 // within maxLines and maxBytes.
 func ExtractNotableMiddleLines(omitted string, maxLines, maxBytes int, visibleEnds ...string) []string {
+	return extractNotableMiddleLines(omitted, maxLines, maxBytes, false, visibleEnds...)
+}
+
+// ExtractNotableGrepMiddleLines behaves like ExtractNotableMiddleLines, but for
+// grep output rows ("path:line:text" / "line:text") matches failure markers in
+// the row text after the path and line number while keeping the full row.
+func ExtractNotableGrepMiddleLines(omitted string, maxLines, maxBytes int, visibleEnds ...string) []string {
+	return extractNotableMiddleLines(omitted, maxLines, maxBytes, true, visibleEnds...)
+}
+
+func extractNotableMiddleLines(omitted string, maxLines, maxBytes int, grepRows bool, visibleEnds ...string) []string {
 	if omitted == "" || maxLines <= 0 || maxBytes <= 0 {
 		return nil
 	}
@@ -49,11 +64,20 @@ func ExtractNotableMiddleLines(omitted string, maxLines, maxBytes int, visibleEn
 		var rawLine string
 		rawLine, rest, _ = strings.Cut(rest, "\n")
 		trimmed := strings.TrimSpace(rawLine)
-		loc := notableLineRe.FindStringIndex(trimmed)
-		if trimmed == "" || loc == nil || containsTrimmedLine(visibleEnds, trimmed) {
+		if trimmed == "" {
 			continue
 		}
-		capped := capNotableLine(trimmed, loc[0], loc[1], truncMaxLineRunes)
+		prefixLen := 0
+		if grepRows {
+			if p := grepRowPrefixRe.FindStringIndex(trimmed); p != nil {
+				prefixLen = p[1]
+			}
+		}
+		loc := notableLineRe.FindStringIndex(trimmed[prefixLen:])
+		if loc == nil || containsTrimmedLine(visibleEnds, trimmed) {
+			continue
+		}
+		capped := capNotableLine(trimmed, prefixLen+loc[0], prefixLen+loc[1], truncMaxLineRunes)
 		if _, dup := seen[capped]; dup {
 			continue
 		}
@@ -211,7 +235,11 @@ func skipJSONVal(dec *json.Decoder, tok json.Token, depth int) error {
 }
 
 func formatKeyList(keys []string, total int) string {
-	s := strings.Join(keys, ", ")
+	quoted := make([]string, len(keys))
+	for i, k := range keys {
+		quoted[i] = strconv.Quote(k)
+	}
+	s := strings.Join(quoted, ", ")
 	if total > len(keys) {
 		return fmt.Sprintf("%s, +%d more", s, total-len(keys))
 	}

@@ -2099,6 +2099,21 @@ func TestToolOutputFold_TruncatedJSONPreviewIncludesShapeAndRejectsLogText(t *te
 		t.Fatalf("JSON object preview missing elided middle key secretMidKey_9941:\n%s", objPreview)
 	}
 
+	// Large JSON keys (~32 KiB across 12 keys) must cap shape slack at hint budget
+	// so head+tail retain >16 KiB of payload instead of collapsing to ~512 bytes.
+	var bigKeys []string
+	for i := range 12 {
+		bigKeys = append(bigKeys, fmt.Sprintf(`%q:%q`, fmt.Sprintf("stack_%02d_%s", i, strings.Repeat("k", 2700)), strings.Repeat("v", 500)))
+	}
+	bigKeyJSON := "{" + strings.Join(bigKeys, ",") + "}"
+	bigKeyPreview := boundOneTurnPreview(bigKeyJSON, int64(len(bigKeyJSON)), 0, "job:job_0123456789abcdef_0123456789ab", oneTurnPreviewItemMaxBytes)
+	if len(bigKeyPreview) > oneTurnPreviewItemMaxBytes {
+		t.Fatalf("bigKeyPreview len = %d, want <= %d", len(bigKeyPreview), oneTurnPreviewItemMaxBytes)
+	}
+	if len(bigKeyPreview) < 16*1024 {
+		t.Fatalf("bigKeyPreview collapsed to %d bytes due to uncapped shape slack, want >= 16 KiB", len(bigKeyPreview))
+	}
+
 	// Plain log text starting with "[INFO]" must emit no JSON shape hint.
 	logText := "[INFO] " + strings.Repeat("ordinary line without json or errors\n", 1400)
 	logPreview := formatOneTurnPreview(logText, int64(len(logText)), 0, "job:job_0123456789abcdef_0123456789ab", footer)
@@ -2128,12 +2143,16 @@ func TestToolOutputFold_GrepDigestRescuesMiddleFailureAndPreservesTranscript(t *
 	var lines []string
 	for i := range 160 {
 		line := fmt.Sprintf("MATCH_FOLD %04d %s", i, strings.Repeat("k", 60))
-		if i == 80 {
-			line = "MATCH_FOLD --- FAIL: TestGrepMiddleCrash (0.02s)"
-		}
 		lines = append(lines, line)
 	}
-	if err := os.WriteFile(filepath.Join(dir, "grepfail.log"), []byte(strings.Join(lines, "\n")+"\n"), 0o644); err != nil {
+	// Put 10 ordinary matches in error.log before the real failure in app.log so
+	// filename matches cannot crowd out the middle failure excerpt.
+	if err := os.WriteFile(filepath.Join(dir, "error.log"), []byte(strings.Join(lines[:80], "\n")+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	appLines := append([]string(nil), lines[80:]...)
+	appLines[0] = "MATCH_FOLD --- FAIL: TestGrepMiddleCrash (0.02s)"
+	if err := os.WriteFile(filepath.Join(dir, "grepfail.log"), []byte(strings.Join(appLines, "\n")+"\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 

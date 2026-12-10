@@ -26,7 +26,12 @@ func boundOneTurnPreview(raw string, total, dropped int64, transcriptRef string,
 	}
 	effTotal := max(total, int64(len(raw)))
 	jsonShape := tool.SummarizeJSONShape(raw)
-	markerSlack := 320 + len(jsonShape)
+	hintBudget := max(maxBytes/4, 256)
+	shapeReserve := 0
+	if jsonShape != "" {
+		shapeReserve = min(len("Shape: \n")+len(jsonShape), hintBudget)
+	}
+	markerSlack := 320 + shapeReserve
 	for range 4 {
 		avail := max(maxBytes-markerSlack, 512)
 		headBudget := (avail * 3) / 10
@@ -34,7 +39,7 @@ func boundOneTurnPreview(raw string, total, dropped int64, transcriptRef string,
 		head, _, tail, _ := shellInlineDigestSlices(raw, headBudget, tailBudget, 1000, 1500)
 		omitted := tool.OmittedSlice(raw, schema.TruncHeadTail, len(head), len(tail))
 		notable := tool.ExtractNotableMiddleLines(omitted, 8, 2048, string(head), string(tail))
-		hints := tool.FormatTruncationHints(jsonShape, notable, max(maxBytes/4, 256))
+		hints := tool.FormatTruncationHints(jsonShape, notable, hintBudget)
 		digest := assembleOutputDigestWithRef(head, tail, effTotal, dropped, transcriptRef)
 		assembled := digest
 		if hints != "" {
@@ -78,7 +83,7 @@ func enrichFoldDigest(digest, full string, maxChars int) string {
 	if strings.HasPrefix(full, headPart) && strings.HasSuffix(full, tailPart) {
 		omitted = tool.OmittedSlice(full, schema.TruncHeadTail, len(headPart), len(tailPart))
 	}
-	notable := tool.ExtractNotableMiddleLines(omitted, 8, 2048, headPart, tailPart)
+	notable := tool.ExtractNotableGrepMiddleLines(omitted, 8, 2048, headPart, tailPart)
 	if hints := tool.FormatTruncationHints(tool.SummarizeJSONShape(full), notable, budget); hints != "" {
 		return digest[:len(digest)-len(tailPart)] + hints + tailPart
 	}
