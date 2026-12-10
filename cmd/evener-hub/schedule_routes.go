@@ -99,13 +99,12 @@ func handleScheduleArm(ctx context.Context, schedules *hubSchedules, caller appw
 		if ref := strings.TrimSpace(caller.Ref); ref != "" {
 			createdBy = "model:" + ref
 		}
-		res, err := svc.Create(ctx, scheduleJobInputFromWire(*req.Job, createdBy))
+		view, err := svc.Create(ctx, scheduleJobInputFromWire(*req.Job, createdBy))
 		if err != nil {
 			return appwire.ScheduleResponse{}, scheduleWireError(err)
 		}
 		resp.Created = &appwire.ScheduleCreateResult{
-			Job:     wireScheduleJobView(res.Job),
-			Outcome: res.Outcome,
+			Job: wireScheduleJobView(view),
 		}
 		return resp, nil
 
@@ -243,7 +242,7 @@ func scheduleWireError(err error) error {
 		}
 	case errors.Is(err, schedule.ErrNotFound):
 		return appwire.ResourceNotFound(err.Error())
-	case errors.Is(err, schedule.ErrValidation), errors.Is(err, schedule.ErrDuplicateDeclarationKey):
+	case errors.Is(err, schedule.ErrValidation):
 		return appwire.InvalidParams(err.Error())
 	case errors.Is(err, schedule.ErrReadOnly):
 		return appwire.Unavailable(err.Error())
@@ -267,21 +266,20 @@ func scheduleWireError(err error) error {
 
 func scheduleJobInputFromWire(in appwire.ScheduleJobInput, createdBy string) schedule.JobInput {
 	return schedule.JobInput{
-		Name:           in.Name,
-		DeclarationKey: in.DeclarationKey,
-		Cron:           in.Cron,
-		Timezone:       in.Timezone,
-		Session:        in.Session,
-		Model:          in.Model,
-		Effort:         in.Effort,
-		CWD:            in.CWD,
-		Prompt:         in.Prompt,
-		Sandbox:        in.Sandbox,
-		Grace:          in.Grace,
-		MaxRun:         in.MaxRun,
-		KeepRuns:       in.KeepRuns,
-		Enabled:        in.Enabled,
-		CreatedBy:      createdBy,
+		Name:      in.Name,
+		Cron:      in.Cron,
+		Timezone:  in.Timezone,
+		Session:   in.Session,
+		Model:     in.Model,
+		Effort:    in.Effort,
+		CWD:       in.CWD,
+		Prompt:    in.Prompt,
+		Sandbox:   in.Sandbox,
+		Grace:     in.Grace,
+		MaxRun:    in.MaxRun,
+		KeepRuns:  in.KeepRuns,
+		Enabled:   in.Enabled,
+		CreatedBy: createdBy,
 	}
 }
 
@@ -306,7 +304,6 @@ func wireScheduleJobView(view schedule.JobView) appwire.ScheduleJobView {
 		Grace:           schedule.FormatDuration(def.Grace),
 		MaxRun:          schedule.FormatDuration(def.MaxRun),
 		KeepRuns:        def.KeepRuns,
-		DeclarationKey:  def.DeclarationKey,
 		CreatedBy:       def.CreatedBy,
 		CreatedAt:       schedule.FormatUTCTime(def.CreatedAt),
 		ContentHash:     view.ContentHash,
@@ -314,7 +311,6 @@ func wireScheduleJobView(view schedule.JobView) appwire.ScheduleJobView {
 		TargetSession:   view.TargetSession,
 		FailStreak:      view.FailStreak,
 		PausedBy:        view.PausedBy,
-		RepairError:     view.RepairError,
 	}
 	if view.ActiveRun != nil {
 		ar := wireScheduleRun(*view.ActiveRun)
@@ -329,20 +325,19 @@ func wireScheduleJobView(view schedule.JobView) appwire.ScheduleJobView {
 
 func wireScheduleRun(run schedule.Run) appwire.ScheduleRun {
 	return appwire.ScheduleRun{
-		RunID:           run.RunID,
-		Slot:            schedule.FormatUTCTime(run.Slot),
-		Manual:          run.Manual,
-		CollapsedCount:  run.CollapsedCount,
-		Status:          run.Status,
-		Reason:          run.Reason,
-		SessionID:       run.SessionID,
-		InstanceID:      run.InstanceID,
-		Ref:             run.Ref,
-		TurnID:          run.TurnID,
-		Attempt:         run.Attempt,
-		TargetRecreated: run.TargetRecreated,
-		StartedAt:       schedule.FormatUTCTime(run.StartedAt),
-		EndedAt:         schedule.FormatUTCTime(run.EndedAt),
-		Error:           run.Error,
+		RunID:          run.RunID,
+		Slot:           schedule.FormatUTCTime(run.Slot),
+		Manual:         run.Manual,
+		CollapsedCount: run.CollapsedCount,
+		Status:         run.Status,
+		Reason:         run.Reason,
+		SessionID:      run.SessionID,
+		InstanceID:     run.InstanceID,
+		Ref:            run.Ref,
+		TurnID:         run.TurnID,
+		Attempt:        run.Attempt,
+		StartedAt:      schedule.FormatUTCTime(run.StartedAt),
+		EndedAt:        schedule.FormatUTCTime(run.EndedAt),
+		Error:          run.Error,
 	}
 }

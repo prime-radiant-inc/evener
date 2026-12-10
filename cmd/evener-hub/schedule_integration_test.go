@@ -113,18 +113,15 @@ func TestScheduleIntegration_StickyLifecycleOverlapAndBoundedRuns(t *testing.T) 
 	if err != nil {
 		t.Fatalf("service.Create: %v", err)
 	}
-	if created.Outcome != schedule.CreateOutcomeCreated {
-		t.Fatalf("Create outcome = %q, want %q", created.Outcome, schedule.CreateOutcomeCreated)
-	}
-	jobID := created.Job.Definition.ID
+	jobID := created.Definition.ID
 	if !strings.HasPrefix(jobID, "sch_") {
 		t.Fatalf("created job ID = %q, want sch_ prefix", jobID)
 	}
-	if created.Job.Definition.Session != schedule.SessionSticky {
-		t.Fatalf("created job Session = %q, want %q", created.Job.Definition.Session, schedule.SessionSticky)
+	if created.Definition.Session != schedule.SessionSticky {
+		t.Fatalf("created job Session = %q, want %q", created.Definition.Session, schedule.SessionSticky)
 	}
-	if created.Job.Definition.KeepRuns != keepRuns {
-		t.Fatalf("created job KeepRuns = %d, want %d", created.Job.Definition.KeepRuns, keepRuns)
+	if created.Definition.KeepRuns != keepRuns {
+		t.Fatalf("created job KeepRuns = %d, want %d", created.Definition.KeepRuns, keepRuns)
 	}
 	if _, err := os.Stat(filepath.Join(schedDir, jobID+".toml")); err != nil {
 		t.Fatalf("expected TOML definition file on disk: %v", err)
@@ -201,7 +198,7 @@ func TestScheduleIntegration_StickyLifecycleOverlapAndBoundedRuns(t *testing.T) 
 	run1 := js1.Runs[0]
 	if run1.Status != schedule.StatusSucceeded || !run1.Slot.Equal(t1) || run1.Manual ||
 		run1.Ref != daemon.ref || run1.SessionID != daemon.entry.SessionID || run1.TurnID == "" ||
-		run1.Attempt != 1 || run1.TargetRecreated {
+		run1.Attempt != 1 {
 		t.Fatalf("fire 1 run record = %+v, want succeeded turn 1 on %s/%s", run1, daemon.ref, daemon.entry.SessionID)
 	}
 
@@ -444,7 +441,7 @@ func TestScheduleIntegration_HubRestartReconcilesRunningAndCompletedTurns(t *tes
 	if err != nil {
 		t.Fatalf("Create: %v", err)
 	}
-	jobID := created.Job.Definition.ID
+	jobID := created.Definition.ID
 
 	// Fire 1 at 11:00: turn stays running while we tear down and recreate hubSchedules.
 	clock.Set(t0.Add(time.Hour))
@@ -556,7 +553,7 @@ func TestScheduleIntegration_TwoHubRemoteDispatchBusyAndFence(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Create(remote): %v", err)
 	}
-	jobID := created.Job.Definition.ID
+	jobID := created.Definition.ID
 
 	// 1. Healthy idle remote target: dispatches turn 1 over RemoteHubSource and settles succeeded.
 	clock.Set(t0.Add(time.Minute))
@@ -684,7 +681,7 @@ func TestScheduleIntegration_StickyMaxRunTimeoutDoesNotWedgeNextFire(t *testing.
 	if err != nil {
 		t.Fatalf("service.Create: %v", err)
 	}
-	jobID := created.Job.Definition.ID
+	jobID := created.Definition.ID
 
 	// Fire 1 starts the sticky session at 09:05 and blocks until max_run interrupts it.
 	clock.Set(t0.Add(5 * time.Minute))

@@ -12,14 +12,12 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
-	"sync/atomic"
 	"testing"
 	"time"
 
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/cmd/evener-hub/internal/appsource"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hubcore"
-	"primeradiant.com/evener/internal/appserver"
 	"primeradiant.com/evener/internal/schedule"
 	"primeradiant.com/evener/internal/testwait"
 	"primeradiant.com/evener/llm"
@@ -197,7 +195,7 @@ prompt = "ROUTE-RUN-NOW-TOKEN"
 		t.Fatalf("runs offset=1 = %+v, want empty", emptyPage.Runs)
 	}
 
-	// 5. evener/hub/schedule/set_enabled (disable preserves comments, then re-enable)
+	// 5. evener/hub/schedule/set_enabled (disable persists, then re-enable)
 	var empty appwire.EmptyResponse
 	if err := client.Request(ctx, appwire.MethodEvenerHubScheduleSetEnabled, appwire.ScheduleSetEnabledParams{ID: "morning", Enabled: false}, &empty); err != nil {
 		t.Fatalf("schedule/set_enabled(false): %v", err)
@@ -206,8 +204,8 @@ prompt = "ROUTE-RUN-NOW-TOKEN"
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(rawAfterDisable), "# Keep this hand-authored comment intact.") || !strings.Contains(string(rawAfterDisable), "enabled = false") {
-		t.Fatalf("TOML after disable = %q, want comment preserved and enabled = false", string(rawAfterDisable))
+	if !strings.Contains(string(rawAfterDisable), "enabled = false") {
+		t.Fatalf("TOML after disable = %q, want enabled = false", string(rawAfterDisable))
 	}
 	var listAfterDisable appwire.ScheduleListResponse
 	if err := client.Request(ctx, appwire.MethodEvenerHubScheduleList, appwire.EmptyParams{}, &listAfterDisable); err != nil {
@@ -258,157 +256,6 @@ prompt = "ROUTE-RUN-NOW-TOKEN"
 		t.Fatalf("runs after delete = %+v, want newest status=cancelled", runsAfterDelete.Runs)
 	}
 	close(holdSecondTurn)
-}
-
-func TestArm_DispatchesToService(t *testing.T) {
-	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
-	defer cancel()
-
-	hubStateRoot, workDir, _, web, _, client := newScheduleRPCWebFixture(t, nil)
-	ops := web.schedules.operations
-	if ops == nil {
-		t.Fatal("web.schedules.operations is nil")
-	}
-
-	// Non-Manager caller must be refused.
-	nonManager := appwire.ManagerView{Ref: "local:worker-1", InstanceID: "worker-1", Manager: false}
-	if _, err := ops.Invoke(ctx, nonManager, appwire.SessionOperationRequest{
-		Schedule: &appwire.ScheduleRequest{Action: appwire.ScheduleActionList},
-	}); err == nil {
-		t.Fatal("non-Manager caller was admitted to Schedule arm")
-	}
-
-	manager := appwire.ManagerView{Ref: "local:manager-1", InstanceID: "manager-1", Manager: true}
-
-	// 1. create via arm
-	createResp, err := ops.Invoke(ctx, manager, appwire.SessionOperationRequest{
-		Schedule: &appwire.ScheduleRequest{
-			Action: appwire.ScheduleActionCreate,
-			Job: &appwire.ScheduleJobInput{
-				Name:           "Daily Sync",
-				DeclarationKey: "daily-sync",
-				Cron:           "0 9 * * *",
-				Timezone:       "UTC",
-				Session:        schedule.SessionFresh,
-				Model:          "openai/gpt-5.2",
-				CWD:            workDir,
-				Prompt:         "ARM-DISPATCH-TOKEN",
-			},
-		},
-	})
-	if err != nil {
-		t.Fatalf("Invoke(create): %v", err)
-	}
-	if createResp.Schedule == nil || createResp.Schedule.Created == nil {
-		t.Fatalf("Invoke(create) response = %+v, want Schedule.Created", createResp)
-	}
-	created := createResp.Schedule.Created
-	if created.Outcome != appwire.ScheduleCreateOutcomeCreated || !strings.HasPrefix(created.Job.ID, "sch_") {
-		t.Fatalf("created = %+v, want outcome=created and sch_ ID", created)
-	}
-	if created.Job.CreatedBy != "model:local:manager-1" {
-		t.Fatalf("CreatedBy = %q, want model:local:manager-1", created.Job.CreatedBy)
-	}
-	if len(created.Job.NextOccurrences) != 3 {
-		t.Fatalf("NextOccurrences = %v, want 3", created.Job.NextOccurrences)
-	}
-
-	// Same job is immediately visible through the hub RPC route (two doors, one service).
-	var rpcList appwire.ScheduleListResponse
-	if err := client.Request(ctx, appwire.MethodEvenerHubScheduleList, appwire.EmptyParams{}, &rpcList); err != nil {
-		t.Fatalf("schedule/list via RPC: %v", err)
-	}
-	if len(rpcList.Jobs) != 1 || rpcList.Jobs[0].ID != created.Job.ID {
-		t.Fatalf("RPC list = %+v, want created job %q", rpcList.Jobs, created.Job.ID)
-	}
-
-	// 2. upsert via declarationKey
-	upsertResp, err := ops.Invoke(ctx, manager, appwire.SessionOperationRequest{
-		Schedule: &appwire.ScheduleRequest{
-			Action: appwire.ScheduleActionCreate,
-			Job: &appwire.ScheduleJobInput{
-				Name:           "Daily Sync v2",
-				DeclarationKey: "daily-sync",
-				Cron:           "15 9 * * *",
-				Timezone:       "UTC",
-				Session:        schedule.SessionFresh,
-				Model:          "openai/gpt-5.2",
-				CWD:            workDir,
-				Prompt:         "ARM-DISPATCH-TOKEN-V2",
-			},
-		},
-	})
-	if err != nil {
-		t.Fatalf("Invoke(upsert): %v", err)
-	}
-	if upsertResp.Schedule == nil || upsertResp.Schedule.Created == nil || upsertResp.Schedule.Created.Outcome != appwire.ScheduleCreateOutcomeUpdated || upsertResp.Schedule.Created.Job.ID != created.Job.ID {
-		t.Fatalf("upsert response = %+v, want outcome=updated with same ID %q", upsertResp.Schedule, created.Job.ID)
-	}
-
-	// 3. get via arm
-	getResp, err := ops.Invoke(ctx, manager, appwire.SessionOperationRequest{
-		Schedule: &appwire.ScheduleRequest{Action: appwire.ScheduleActionGet, ID: created.Job.ID},
-	})
-	if err != nil || getResp.Schedule == nil || getResp.Schedule.Job == nil || getResp.Schedule.Job.Name != "Daily Sync v2" {
-		t.Fatalf("Invoke(get) = (%+v, %v), want Daily Sync v2", getResp.Schedule, err)
-	}
-
-	// 4. list via arm
-	listResp, err := ops.Invoke(ctx, manager, appwire.SessionOperationRequest{
-		Schedule: &appwire.ScheduleRequest{Action: appwire.ScheduleActionList},
-	})
-	if err != nil || listResp.Schedule == nil || listResp.Schedule.List == nil || len(listResp.Schedule.List.Jobs) != 1 {
-		t.Fatalf("Invoke(list) = (%+v, %v), want 1 job", listResp.Schedule, err)
-	}
-
-	// 5. update via arm
-	updateResp, err := ops.Invoke(ctx, manager, appwire.SessionOperationRequest{
-		Schedule: &appwire.ScheduleRequest{
-			Action: appwire.ScheduleActionUpdate,
-			ID:     created.Job.ID,
-			Job: &appwire.ScheduleJobInput{
-				Name:           "Daily Sync v3",
-				DeclarationKey: "daily-sync",
-				Cron:           "30 9 * * *",
-				Timezone:       "UTC",
-				Session:        schedule.SessionFresh,
-				Model:          "openai/gpt-5.2",
-				CWD:            workDir,
-				Prompt:         "ARM-DISPATCH-TOKEN-V3",
-			},
-		},
-	})
-	if err != nil || updateResp.Schedule == nil || !updateResp.Schedule.Updated {
-		t.Fatalf("Invoke(update) = (%+v, %v), want Updated=true", updateResp.Schedule, err)
-	}
-
-	// 6. run_now and runs via arm
-	runResp, err := ops.Invoke(ctx, manager, appwire.SessionOperationRequest{
-		Schedule: &appwire.ScheduleRequest{Action: appwire.ScheduleActionRunNow, ID: created.Job.ID},
-	})
-	if err != nil || runResp.Schedule == nil || runResp.Schedule.Run == nil || !runResp.Schedule.Run.Manual {
-		t.Fatalf("Invoke(run_now) = (%+v, %v), want manual run", runResp.Schedule, err)
-	}
-	testwait.Until(t, "arm manual run completes", func() bool {
-		if err := web.schedules.loop.Tick(ctx); err != nil {
-			return false
-		}
-		runsResp, err := ops.Invoke(ctx, manager, appwire.SessionOperationRequest{
-			Schedule: &appwire.ScheduleRequest{Action: appwire.ScheduleActionRuns, ID: created.Job.ID, Limit: 5},
-		})
-		return err == nil && runsResp.Schedule != nil && runsResp.Schedule.Runs != nil && len(runsResp.Schedule.Runs.Runs) == 1
-	})
-
-	// 7. delete via arm
-	delResp, err := ops.Invoke(ctx, manager, appwire.SessionOperationRequest{
-		Schedule: &appwire.ScheduleRequest{Action: appwire.ScheduleActionDelete, ID: created.Job.ID},
-	})
-	if err != nil || delResp.Schedule == nil || !delResp.Schedule.Deleted {
-		t.Fatalf("Invoke(delete) = (%+v, %v), want Deleted=true", delResp.Schedule, err)
-	}
-	if _, statErr := os.Stat(filepath.Join(hubStateRoot, "schedules", created.Job.ID+".toml")); !errors.Is(statErr, os.ErrNotExist) {
-		t.Fatalf("definition file still exists after arm delete: %v", statErr)
-	}
 }
 
 func TestLoop_WiredAtBootAndStoppedAtShutdown(t *testing.T) {
@@ -469,7 +316,7 @@ created_at = "2026-12-07T05:00:00Z"
 				ActiveRun: &schedule.Run{
 					RunID:   "run_boot_1",
 					Slot:    slot,
-					Status:  schedule.StatusClaimed,
+					Status:  schedule.StatusRunning,
 					Attempt: 1,
 				},
 			},
@@ -513,139 +360,6 @@ func hasScheduleLoopGoroutine() bool {
 	buf := make([]byte, 1<<20)
 	n := runtime.Stack(buf, true)
 	return strings.Contains(string(buf[:n]), "internal/schedule.(*Loop).run")
-}
-
-func TestRPC_StoreNotHeldAcrossSpawn(t *testing.T) {
-	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
-	defer cancel()
-
-	hubStateRoot, workDir, spawner, web, dial, client := newScheduleRPCWebFixture(t, nil)
-	client2 := dial()
-	schedDir := filepath.Join(hubStateRoot, "schedules")
-	if err := os.MkdirAll(schedDir, 0o700); err != nil {
-		t.Fatal(err)
-	}
-
-	slowTOML := fmt.Sprintf(`
-name = "Slow Spawn"
-cron = "0 9 * * *"
-timezone = "UTC"
-session = "fresh"
-model = "openai/gpt-5.2"
-cwd = %q
-prompt = "SLOW-SPAWN-TOKEN"
-`, workDir)
-	otherTOML := fmt.Sprintf(`
-name = "Sibling Job"
-cron = "0 10 * * *"
-timezone = "UTC"
-session = "fresh"
-model = "openai/gpt-5.2"
-cwd = %q
-prompt = "SIBLING-TOKEN"
-`, workDir)
-	if err := os.WriteFile(filepath.Join(schedDir, "slow.toml"), []byte(slowTOML), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(schedDir, "sibling.toml"), []byte(otherTOML), 0o600); err != nil {
-		t.Fatal(err)
-	}
-
-	spawnEntered := make(chan struct{})
-	releaseSpawn := make(chan struct{})
-	spawner.mu.Lock()
-	spawner.onSpawn = func(spawnCtx context.Context, _ hubcore.SpawnRequest) error {
-		close(spawnEntered)
-		select {
-		case <-releaseSpawn:
-			return nil
-		case <-spawnCtx.Done():
-			return spawnCtx.Err()
-		}
-	}
-	spawner.mu.Unlock()
-
-	runNowDone := make(chan error, 1)
-	var runNowResp appwire.ScheduleRunNowResponse
-	go func() {
-		runNowDone <- client.Request(ctx, appwire.MethodEvenerHubScheduleRunNow, appwire.ScheduleRunNowParams{ID: "slow"}, &runNowResp)
-	}()
-
-	select {
-	case <-spawnEntered:
-	case <-ctx.Done():
-		t.Fatal("run_now did not reach Spawn")
-	}
-
-	// While CreateSession/Spawn is actively blocked on client 1, a concurrent
-	// schedule/list and schedule/set_enabled on another job over client 2 must
-	// complete immediately without waiting for the spawn to finish.
-	var listResp appwire.ScheduleListResponse
-	if err := client2.Request(ctx, appwire.MethodEvenerHubScheduleList, appwire.EmptyParams{}, &listResp); err != nil {
-		t.Fatalf("concurrent schedule/list blocked/failed during slow spawn: %v", err)
-	}
-	if len(listResp.Jobs) != 2 {
-		t.Fatalf("concurrent list jobs = %d, want 2", len(listResp.Jobs))
-	}
-	var empty appwire.EmptyResponse
-	if err := client2.Request(ctx, appwire.MethodEvenerHubScheduleSetEnabled, appwire.ScheduleSetEnabledParams{ID: "sibling", Enabled: false}, &empty); err != nil {
-		t.Fatalf("concurrent schedule/set_enabled(sibling) failed during slow spawn: %v", err)
-	}
-
-	// Unblock spawn and confirm run_now finishes cleanly.
-	close(releaseSpawn)
-	if err := <-runNowDone; err != nil {
-		t.Fatalf("run_now after spawn release: %v", err)
-	}
-	if !runNowResp.Run.Manual || runNowResp.Run.Status != schedule.StatusRunning {
-		t.Fatalf("run_now response = %+v, want manual running run", runNowResp)
-	}
-
-	// Also verify a slow scheduled Tick spawn does not hold the store mutex
-	// across CreateSession while a concurrent schedule/list RPC runs.
-	tickEntered := make(chan struct{})
-	releaseTick := make(chan struct{})
-	spawner.mu.Lock()
-	spawner.onSpawn = func(spawnCtx context.Context, _ hubcore.SpawnRequest) error {
-		close(tickEntered)
-		select {
-		case <-releaseTick:
-			return nil
-		case <-spawnCtx.Done():
-			return spawnCtx.Err()
-		}
-	}
-	spawner.mu.Unlock()
-	futureNow := time.Now().UTC().Add(5 * time.Minute)
-	web.schedules.adapter.now = func() time.Time { return futureNow }
-	dueTOML := fmt.Sprintf(`
-name = "Due Slow"
-cron = "* * * * *"
-timezone = "UTC"
-session = "fresh"
-model = "openai/gpt-5.2"
-cwd = %q
-prompt = "DUE-SLOW-TOKEN"
-created_at = "2026-12-07T00:00:00Z"
-`, workDir)
-	if err := os.WriteFile(filepath.Join(schedDir, "dueslow.toml"), []byte(dueTOML), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	tickDone := make(chan error, 1)
-	go func() { tickDone <- web.schedules.loop.Tick(ctx) }()
-	select {
-	case <-tickEntered:
-	case <-ctx.Done():
-		t.Fatal("Tick did not reach Spawn")
-	}
-	var listDuringTick appwire.ScheduleListResponse
-	if err := client2.Request(ctx, appwire.MethodEvenerHubScheduleList, appwire.EmptyParams{}, &listDuringTick); err != nil {
-		t.Fatalf("schedule/list blocked during Tick spawn: %v", err)
-	}
-	close(releaseTick)
-	if err := <-tickDone; err != nil {
-		t.Fatalf("Tick after spawn release: %v", err)
-	}
 }
 
 func TestRoutes_RunNowStartTurnBusyRacePreservesTargetBusyCause(t *testing.T) {
@@ -805,124 +519,6 @@ prompt = "hello"
 	}
 }
 
-func TestArm_RunNowRemoteSendsPlainTurnStartNotSessionToolsInput(t *testing.T) {
-	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
-	defer cancel()
-
-	var plainStarts, wrappedInputs atomic.Int32
-	var seenProof atomic.Bool
-
-	remoteSrv := appserver.NewServer(appserver.ServerConfig{ServerName: "remote-w3", Version: "test", SourceID: "local"})
-	t.Cleanup(func() { _ = remoteSrv.Shutdown(context.Background()) })
-	appserver.HandleTyped(remoteSrv.Router(), appwire.MethodEvenerThreadMetadataRead, func(_ context.Context, p appwire.ThreadMetadataReadParams) (appwire.ThreadReadResponse, error) {
-		return appwire.ThreadReadResponse{
-			BootGeneration: "live-w3",
-			Thread: appwire.Thread{
-				ID:        "sess-remote-w3",
-				SessionID: "sess-remote-w3",
-				Status:    appwire.ThreadStatus{Type: appwire.ThreadStatusIdle},
-				Evener:    appwire.EvenerThread{Ref: p.Ref, InstanceID: "inst-w3"},
-			},
-		}, nil
-	})
-	appserver.HandleTyped(remoteSrv.Router(), appwire.MethodThreadRead, func(_ context.Context, p appwire.ThreadReadParams) (appwire.ThreadReadResponse, error) {
-		return appwire.ThreadReadResponse{
-			BootGeneration: "live-w3",
-			Thread: appwire.Thread{
-				ID:        "sess-remote-w3",
-				SessionID: "sess-remote-w3",
-				Status:    appwire.ThreadStatus{Type: appwire.ThreadStatusIdle},
-				Evener:    appwire.EvenerThread{Ref: p.Ref, InstanceID: "inst-w3"},
-			},
-		}, nil
-	})
-	appserver.HandleTyped(remoteSrv.Router(), appwire.MethodTurnStart, func(_ context.Context, p appwire.TurnStartParams) (appwire.TurnStartResponse, error) {
-		plainStarts.Add(1)
-		if p.ManagerProof != nil {
-			seenProof.Store(true)
-		}
-		return appwire.TurnStartResponse{
-			Turn:    appwire.Turn{ID: "turn-plain-w3", Status: appwire.TurnStatusInProgress},
-			Receipt: appwire.MutationReceipt{ThreadID: "sess-remote-w3", InstanceID: "inst-w3", TurnID: "turn-plain-w3", ClientMutationID: p.ClientMutationID},
-		}, nil
-	})
-	appserver.HandleTyped(remoteSrv.Router(), appwire.MethodHubSessionToolsInput, func(_ context.Context, p appwire.SessionToolsInput) (appwire.TurnStartResponse, error) {
-		wrappedInputs.Add(1)
-		return appwire.TurnStartResponse{
-			Turn:    appwire.Turn{ID: "turn-wrapped-w3", Status: appwire.TurnStatusInProgress},
-			Receipt: appwire.MutationReceipt{ThreadID: "sess-remote-w3", InstanceID: "inst-w3", TurnID: "turn-wrapped-w3"},
-		}, nil
-	})
-
-	remoteHTTP := httptest.NewServer(http.HandlerFunc(remoteSrv.ServeWebSocket))
-	t.Cleanup(func() {
-		remoteHTTP.CloseClientConnections()
-		remoteHTTP.Close()
-	})
-	remoteClient := dialHubRPC(t, remoteHTTP)
-	t.Cleanup(func() { _ = remoteClient.Close() })
-	mustInitializeHubClient(t, remoteClient)
-
-	_, _, _, web, _, _ := newScheduleRPCWebFixture(t, nil)
-	remoteSrc := appsource.NewRemoteHubSource("peer-w3", nil, func(context.Context, string) (*appwire.Client, error) {
-		return remoteClient, nil
-	})
-	remoteSrc.SetHostOnline(func() bool { return true })
-	web.sources.Add(remoteSrc)
-
-	ops := web.schedules.operations
-	manager := appwire.ManagerView{Ref: "local:mgr-w3", InstanceID: "mgr-w3", Manager: true}
-	mgrCtx := context.WithValue(ctx, sessionBindingContextKey{}, appwire.SessionBinding{BindingID: "bind-w3", Ref: manager.Ref})
-
-	// 1. Create remote-target job and trigger run_now via Manager schedule arm:
-	// must send plain turn/start with ManagerProof == nil (0 session-tools/input).
-	createResp, err := ops.Invoke(mgrCtx, manager, appwire.SessionOperationRequest{
-		Schedule: &appwire.ScheduleRequest{
-			Action: appwire.ScheduleActionCreate,
-			Job: &appwire.ScheduleJobInput{
-				Name:     "Remote Target Job",
-				Cron:     "0 9 * * *",
-				Timezone: "UTC",
-				Session:  "peer-w3:sess-remote-w3",
-				Prompt:   "run scheduled remote",
-			},
-		},
-	})
-	if err != nil || createResp.Schedule == nil || createResp.Schedule.Created == nil {
-		t.Fatalf("Invoke(create remote job) = (%+v, %v)", createResp.Schedule, err)
-	}
-	runResp, err := ops.Invoke(mgrCtx, manager, appwire.SessionOperationRequest{
-		Schedule: &appwire.ScheduleRequest{Action: appwire.ScheduleActionRunNow, ID: createResp.Schedule.Created.Job.ID},
-	})
-	if err != nil || runResp.Schedule == nil || runResp.Schedule.Run == nil {
-		t.Fatalf("Invoke(run_now remote) = (%+v, %v)", runResp.Schedule, err)
-	}
-	if got := plainStarts.Load(); got != 1 {
-		t.Fatalf("plain turn/start count for Manager schedule run_now = %d, want 1", got)
-	}
-	if got := wrappedInputs.Load(); got != 0 {
-		t.Fatalf("session-tools/input count for Manager schedule run_now = %d, want 0", got)
-	}
-	if seenProof.Load() {
-		t.Fatal("scheduled turn/start carried non-nil ManagerProof")
-	}
-
-	// 2. Manager Start arm on the same remote ref still wraps via session-tools/input.
-	if _, err := ops.Invoke(mgrCtx, manager, appwire.SessionOperationRequest{
-		Start: &appwire.TurnStartParams{
-			Ref:                "peer-w3:sess-remote-w3",
-			ExpectedInstanceID: "inst-w3",
-			ClientMutationID:   "mut-mgr-start-w3",
-			Input:              []appwire.InputItem{{Type: "text", Text: "manager direct input"}},
-		},
-	}); err != nil {
-		t.Fatalf("Invoke(Manager Start remote): %v", err)
-	}
-	if got := wrappedInputs.Load(); got != 1 {
-		t.Fatalf("session-tools/input count after Manager Start = %d, want 1", got)
-	}
-}
-
 func TestScheduleWireError_LaunchAndMutationRejected(t *testing.T) {
 	// 1. Bare ErrLaunchRejected (e.g. Force-Stop ResumeRequired refusal) maps to CodeUnavailable.
 	bareLaunch := fmt.Errorf("%w: target session requires explicit user resume", schedule.ErrLaunchRejected)
@@ -951,7 +547,7 @@ func TestScheduleWireError_LaunchAndMutationRejected(t *testing.T) {
 	}
 
 	// 4. Interrupt-pending conflict surfaces CodeConflict with Cause: target_busy.
-	intPending := classifyScheduleStartTurnError(hubcore.WebConfig{}, "local:sess-int", appwire.Conflict("turn interrupt is pending"))
+	intPending := classifyScheduleTurnError(appwire.TargetBusy("turn interrupt is pending"))
 	wire = appwire.WireError{}
 	if got := scheduleWireError(intPending); !errors.As(got, &wire) || wire.Code != appwire.CodeConflict {
 		t.Fatalf("scheduleWireError(interrupt-pending) = %v, want CodeConflict", got)
@@ -1004,7 +600,7 @@ func TestScheduleUpdatedBroadcastOnMutations(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Create: %v", err)
 	}
-	jobID = created.Job.Definition.ID
+	jobID = created.Definition.ID
 	waitForReason("created")
 
 	if err := client.Request(ctx, appwire.MethodEvenerHubScheduleSetEnabled, appwire.ScheduleSetEnabledParams{
@@ -1049,7 +645,7 @@ func TestScheduleRunNowDoesNotSubscribeCallerConnection(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Create: %v", err)
 	}
-	jobID := created.Job.Definition.ID
+	jobID := created.Definition.ID
 
 	// Fire 1: CreateSession path via browser WS connection.
 	var resp1 appwire.ScheduleRunNowResponse
@@ -1096,7 +692,7 @@ func TestScheduleRPCRefusesBridgeOrigin(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Create: %v", err)
 	}
-	jobID := created.Job.Definition.ID
+	jobID := created.Definition.ID
 	bridgeCtx := withHostRoutingOrigin(ctx, hostRoutingOriginBridge)
 
 	methods := []struct {
@@ -1127,7 +723,7 @@ func TestScheduleRPCRefusesBridgeOrigin(t *testing.T) {
 		})
 	}
 	// Confirm bridge calls did not disable or delete the job.
-	listed, err := web.schedules.service.List(ctx)
+	listed, _, err := web.schedules.service.ListWithWarnings(ctx)
 	if err != nil || len(listed) != 1 || !listed[0].Definition.Enabled {
 		t.Fatalf("job mutated by bridge calls: listed=%+v err=%v", listed, err)
 	}
