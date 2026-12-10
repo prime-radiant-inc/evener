@@ -648,6 +648,30 @@ func searchArtifactTranscript(deps *toolDeps, args retainedReadArgs) (any, error
 	return boundedRetainedSearchResult(args, "", result)
 }
 
+// flushLiveJobOutput pays a running job's output barrier before a path-based
+// read resolves its log. The output store publishes at most once per sync
+// interval, so without this read a running job's transcript or artifact tools
+// serve the last published prefix and miss every byte appended since, even
+// when the tool runs in the process that owns the job. Flush is that same
+// barrier taken now; closed jobs have no live owner and need none.
+func flushLiveJobOutput(deps *toolDeps, jobID string) error {
+	if deps == nil || deps.flushLiveJobOutput == nil {
+		return nil
+	}
+	return deps.flushLiveJobOutput(jobID)
+}
+
+// flushLiveJobOutput publishes the output metadata of a job this process is
+// still running. Path readers clamp to the published window, so the publish is
+// what makes bytes appended since the last barrier visible to them.
+func (s *Session) flushLiveJobOutput(jobID string) error {
+	run, _, err := s.jobManager.recordForRead(jobID)
+	if err != nil || run == nil || run.output == nil {
+		return err
+	}
+	return run.output.Flush()
+}
+
 func pageJobTranscript(deps *toolDeps, args retainedReadArgs) (any, error) {
 	if deps == nil {
 		// Preserve the legacy nil-dependency validation contract used by callers
@@ -656,6 +680,9 @@ func pageJobTranscript(deps *toolDeps, args retainedReadArgs) (any, error) {
 	}
 	jobID, err := parseJobTranscriptID(args.Ref)
 	if err != nil {
+		return nil, err
+	}
+	if err := flushLiveJobOutput(deps, jobID); err != nil {
 		return nil, err
 	}
 	target, err := locateLocalJobRetainedTarget(deps.stateDir, jobID)
@@ -679,6 +706,9 @@ func searchJobTranscript(deps *toolDeps, args retainedReadArgs) (any, error) {
 	}
 	jobID, err := parseJobTranscriptID(args.Ref)
 	if err != nil {
+		return nil, err
+	}
+	if err := flushLiveJobOutput(deps, jobID); err != nil {
 		return nil, err
 	}
 	compiled, err := compileOutputMatch(args.OutputMatch)
@@ -932,6 +962,9 @@ func readJobTranscript(deps *toolDeps, ref, rangeArg, format string) (any, error
 	jobID := strings.TrimSpace(strings.TrimPrefix(ref, "job:"))
 	if jobID == "" {
 		return nil, errors.New("invalid_request: job transcript_ref must be job:<job_id>")
+	}
+	if err := flushLiveJobOutput(deps, jobID); err != nil {
+		return nil, err
 	}
 	snap, err := readLocalJobSnapshot(deps.stateDir, jobID, maxJobOutputRetentionBytes)
 	if err != nil {
