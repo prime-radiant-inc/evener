@@ -130,7 +130,7 @@ func TestServeACPDelegationJobsStopRunningChildFence(t *testing.T) {
 	})
 	waitDelegationChildRecord(t, recordDir, "prompt-seen.json")
 
-	response, err := delegationJobsStop(t, f, client, entry.SessionID, child.ChildID, 0)
+	response, err := delegationJobsStop(t, f, client, entry.WorkspaceRef, child.ChildID, 0)
 	if err != nil {
 		t.Fatalf("owned-delegate stop of a running child: %v", err)
 	}
@@ -265,7 +265,7 @@ func TestServeACPDelegationJobsStopIdleChildCloses(t *testing.T) {
 		t.Fatalf("generation-1 report = %+v, want a completed resumable child", settled)
 	}
 
-	response, err := delegationJobsStop(t, f, client, entry.SessionID, child.ChildID, 5000)
+	response, err := delegationJobsStop(t, f, client, entry.WorkspaceRef, child.ChildID, 5000)
 	if err != nil {
 		t.Fatalf("owned-delegate stop of an idle child: %v", err)
 	}
@@ -301,7 +301,7 @@ func TestServeACPDelegationJobsStopIdleChildCloses(t *testing.T) {
 		t.Fatalf("idle close rewrote generation-1 report: %+v, want outcome %q text %q", report, settled.Outcome, settled.Text)
 	}
 
-	again, err := delegationJobsStop(t, f, client, entry.SessionID, child.ChildID, 5000)
+	again, err := delegationJobsStop(t, f, client, entry.WorkspaceRef, child.ChildID, 5000)
 	if err != nil {
 		t.Fatalf("repeated owned-delegate stop: %v", err)
 	}
@@ -324,7 +324,7 @@ func TestServeACPDelegationJobsStopRefusals(t *testing.T) {
 	held := f.startHeldTurn(client, entry)
 	defer f.cancelHeldTurn(client, entry, held.Turn)
 
-	_, err := delegationJobsStop(t, f, client, entry.SessionID, "dlg_unknown", 0)
+	_, err := delegationJobsStop(t, f, client, entry.WorkspaceRef, "dlg_unknown", 0)
 	if err == nil {
 		t.Fatal("stopping an unknown delegate succeeded")
 	}
@@ -335,7 +335,7 @@ func TestServeACPDelegationJobsStopRefusals(t *testing.T) {
 	var response appwire.SessionStopResponse
 	err = client.Request(f.ctx, appwire.MethodEvenerJobsStop, appwire.SessionStopRequest{
 		Mode: "job",
-		Job:  &appwire.SessionJobStopParams{Ref: entry.SessionID, JobID: "job_unknown", MaxWaitMS: 0},
+		Job:  &appwire.SessionJobStopParams{Ref: entry.WorkspaceRef, JobID: "job_unknown", MaxWaitMS: 0},
 	}, &response)
 	if err == nil {
 		t.Fatal("a job-shaped stop request was admitted")

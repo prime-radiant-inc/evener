@@ -50,7 +50,7 @@ func (s *Server) registerAppWireHandlers() {
 			// activity, delegate, job and watch collections all resolve here.
 			s.registerSessionActivityHandlers()
 			appserver.HandleTyped(router, appwire.MethodEvenerDelegateStop, s.handleAppDelegateStop)
-			appserver.HandleTyped(router, appwire.MethodEvenerJobsStop, s.handleAppACPSessionStop)
+			appserver.HandleTyped(router, appwire.MethodEvenerJobsStop, s.handleAppJobsStop)
 		}
 		return
 	}

@@ -30,21 +30,18 @@ func TestServeACPDelegationStopVerbsRequireDelegation(t *testing.T) {
 
 			requests := []struct {
 				method  string
-				request appwire.SessionStopRequest
+				request any
 			}{
 				{
 					method: appwire.MethodEvenerJobsStop,
 					request: appwire.SessionStopRequest{
 						Mode:          "owned_delegate",
-						OwnedDelegate: &appwire.SessionOwnedDelegateStopParams{Ref: entry.SessionID, DelegateID: "dlg_absent"},
+						OwnedDelegate: &appwire.SessionOwnedDelegateStopParams{Ref: entry.WorkspaceRef, DelegateID: "dlg_absent"},
 					},
 				},
 				{
-					method: appwire.MethodEvenerDelegateStop,
-					request: appwire.SessionStopRequest{
-						Mode:     "delegate",
-						Delegate: &appwire.DelegateStopParams{ThreadID: entry.SessionID, DelegateID: "dlg_absent"},
-					},
+					method:  appwire.MethodEvenerDelegateStop,
+					request: appwire.DelegateStopParams{Ref: entry.WorkspaceRef, DelegateID: "dlg_absent"},
 				},
 			}
 			for _, tc := range requests {

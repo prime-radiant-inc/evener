@@ -176,7 +176,7 @@ func TestServeACPDelegationLoopbackHarnessLifecycle(t *testing.T) {
 			}); status != "already_settled" {
 				t.Fatalf("%s recovered delegate_stop status = %q, want %q", harnessID, status, "already_settled")
 			}
-			response, err := delegationJobsStop(t, f, client, entry.SessionID, child.ChildID, 5000)
+			response, err := delegationJobsStop(t, f, client, entry.WorkspaceRef, child.ChildID, 5000)
 			if err != nil {
 				t.Fatalf("%s recovered owned-delegate stop: %v", harnessID, err)
 			}

@@ -3,16 +3,17 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/appwire"
-	"primeradiant.com/evener/internal/testwait"
 )
 
 // writeLiveOpenCodeProvider points the fixture home's OpenCode at the included
@@ -71,6 +72,12 @@ func TestServeACPMCPLiveDelegatedTurn(t *testing.T) {
 	}
 
 	f := newACPMCPFixture(t)
+	// Nested live model turns (parent start -> child inference -> parent read ->
+	// parent reply) routinely exceed testwait.Budget(t)'s 30s local budget under
+	// remote provider latency, so give the live fixture its own 180s context.
+	liveCtx, liveCancel := context.WithTimeout(t.Context(), 180*time.Second)
+	defer liveCancel()
+	f.ctx = liveCtx
 	f.writeHarnesses(fmt.Sprintf(`[[harness]]
 id = "opencode"
 command = %q
@@ -87,8 +94,8 @@ children = ["opencode"]
 
 	prompt := "Use the evener delegate_start tool with harness \"opencode\", name \"live-child\", " +
 		"brief \"reply with the single word pong\", and request_id \"live-delegation-1\". " +
-		"Then call evener delegate_read with that run and wait_ms 60000 until its outcome is not empty. " +
-		"Reply with the child's report text."
+		"Then call evener delegate_read with that run and wait_ms 5000 repeatedly until its outcome is not empty. " +
+		"Once completed, reply with the child's report text."
 	response, err := client.TurnStart(f.ctx, appwire.TurnStartParams{
 		Ref:                entry.WorkspaceRef,
 		ExpectedInstanceID: entry.SessionID,
@@ -100,29 +107,43 @@ children = ["opencode"]
 	}
 
 	var toolNames []string
-	testwait.Until(f.t, "the live delegating turn to complete", func() bool {
-		page, err := client.ThreadRead(f.ctx, appwire.ThreadReadParams{
+	var lastReadErr error
+	completed := false
+	for liveCtx.Err() == nil {
+		page, err := client.ThreadRead(liveCtx, appwire.ThreadReadParams{
 			Ref:          entry.WorkspaceRef,
 			IncludeTurns: true,
 			ItemsView:    string(appwire.TurnItemsViewFull),
 		})
 		if err != nil {
-			return false
-		}
-		for _, turn := range page.Thread.Turns {
-			if turn.ID != response.Turn.ID || turn.Status != "completed" {
-				continue
-			}
-			toolNames = toolNames[:0]
-			for _, item := range turn.Items {
-				if item.ToolName != "" {
-					toolNames = append(toolNames, item.ToolName)
+			lastReadErr = err
+		} else {
+			lastReadErr = nil
+			for _, turn := range page.Thread.Turns {
+				if turn.ID != response.Turn.ID || turn.Status == "inProgress" {
+					continue
 				}
+				toolNames = toolNames[:0]
+				for _, item := range turn.Items {
+					if item.ToolName != "" {
+						toolNames = append(toolNames, item.ToolName)
+					}
+				}
+				if turn.Status != "completed" {
+					t.Fatalf("live delegating turn %s ended with status %q (tools: %q)", turn.ID, turn.Status, toolNames)
+				}
+				completed = true
+				break
 			}
-			return true
 		}
-		return false
-	})
+		if completed {
+			break
+		}
+		time.Sleep(500 * time.Millisecond)
+	}
+	if !completed {
+		t.Fatalf("live delegating turn %s did not complete within 180s (last read err: %v)", response.Turn.ID, lastReadErr)
+	}
 
 	// The durable proof is the delegate journal: the parent's tool call
 	// admitted a child and its run settled completed.

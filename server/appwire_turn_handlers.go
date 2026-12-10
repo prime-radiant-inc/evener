@@ -178,48 +178,6 @@ func appStopRefusal(err error) error {
 	return err
 }
 
-// handleAppACPSessionStop serves both human stop verbs on a root that hosts
-// delegated children. The envelope names the stop mode, so the single-run
-// delegate stop and the owned-delegate close share one typed entry point.
-func (s *Server) handleAppACPSessionStop(ctx context.Context, request appwire.SessionStopRequest) (appwire.SessionStopResponse, error) {
-	if err := request.Validate(); err != nil {
-		return appwire.SessionStopResponse{}, err
-	}
-	ref, threadID := "", ""
-	switch {
-	case request.Delegate != nil:
-		ref, threadID = request.Delegate.Ref, request.Delegate.ThreadID
-	case request.OwnedDelegate != nil:
-		ref = request.OwnedDelegate.Ref
-	case request.Job != nil:
-		ref = request.Job.Ref
-	}
-	if err := s.requireACPRootStopTarget(ref, threadID); err != nil {
-		return appwire.SessionStopResponse{}, err
-	}
-	if request.Delegate != nil {
-		outcome, err := s.stopDelegate(request.Delegate.DelegateID)
-		if err != nil {
-			return appwire.SessionStopResponse{}, err
-		}
-		return appwire.SessionStopResponse{Delegate: &appwire.DelegateStopResponse{Outcome: outcome}}, nil
-	}
-	if request.OwnedDelegate == nil {
-		return appwire.SessionStopResponse{}, appwire.InvalidParams("this thread stops delegated children only")
-	}
-	return s.stopJob(ctx, request)
-}
-
-// requireACPRootStopTarget accepts the root's stable ref or the bare thread id
-// a rendezvous publishes, and verifies it names the root this daemon serves.
-func (s *Server) requireACPRootStopTarget(rawRef, threadID string) error {
-	ref := strings.TrimSpace(rawRef)
-	if ref != "" && !strings.Contains(ref, "/") {
-		return s.requireRootMutationTarget("", ref)
-	}
-	return s.requireRootMutationTarget(rawRef, threadID)
-}
-
 func (s *Server) handleAppTurnInterrupt(ctx context.Context, params appwire.TurnInterruptParams) (appwire.TurnInterruptResponse, error) {
 	unlock, err := s.admitRetrySafeMutation(params.Ref, params.ThreadID, &params.ExpectedInstanceID, &params.ClientMutationID)
 	if err != nil {
