@@ -3,29 +3,33 @@ package doctor
 import (
 	"context"
 	"fmt"
-	"path/filepath"
+	"maps"
 	"slices"
 	"strings"
+	"time"
 
-	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/appwire"
-	"primeradiant.com/evener/envvars/userdirs"
 	"primeradiant.com/evener/internal/schedule"
 )
 
-// Schedules runs internal/schedule.Doctor read-only, wiring agent/doctor's
-// local session locator and metadata reader when StateRoot or StateGlob is provided.
-func Schedules(ctx context.Context, in schedule.DoctorInput) ([]schedule.Finding, error) {
-	if in.InspectSession == nil && (strings.TrimSpace(in.StateRoot) != "" || strings.TrimSpace(in.StateGlob) != "") {
-		in.InspectSession = localSessionInspector(in.StateRoot, in.StateGlob)
-	}
-	return schedule.Doctor(ctx, in)
+// SchedulesInput configures a read-only scheduled-jobs inspection.
+type SchedulesInput struct {
+	SchedulesDir string
+	StateRoot    string
+	Now          func() time.Time
 }
 
-// localSessionInspector returns a read-only SessionInspector that resolves
-// local session refs under stateBase or stateGlob using agent/doctor's locate
-// and selector plumbing and loads persisted SessionMeta for setting comparisons.
-func localSessionInspector(stateBase, stateGlob string) schedule.SessionInspector {
+// Schedules runs internal/schedule.Doctor read-only with a local session inspector.
+func Schedules(ctx context.Context, in SchedulesInput) ([]schedule.Finding, error) {
+	din := schedule.DoctorInput{SchedulesDir: in.SchedulesDir, Now: in.Now}
+	if strings.TrimSpace(in.StateRoot) != "" {
+		din.InspectSession = localSessionInspector(in.StateRoot)
+	}
+	return schedule.Doctor(ctx, din)
+}
+
+// localSessionInspector resolves session refs under stateBase read-only.
+func localSessionInspector(stateBase string) schedule.SessionInspector {
 	return func(ctx context.Context, ref string) (schedule.SessionInfo, error) {
 		if err := ctx.Err(); err != nil {
 			return schedule.SessionInfo{}, err
@@ -35,96 +39,26 @@ func localSessionInspector(stateBase, stateGlob string) schedule.SessionInspecto
 		}
 		sel, err := parseSelector(ref)
 		if err != nil {
-			// Local-scheme or bare ref that cannot parse as a local session id
-			// cannot resolve to any session on disk.
 			return schedule.SessionInfo{Exists: false}, nil //nolint:nilerr // unparseable local selector cannot exist on disk
 		}
-
-		bucketDir, sid, found, err := locateScheduleSession(stateBase, stateGlob, ref, sel)
+		if _, err := Locate(stateBase, ref); err == nil {
+			return schedule.SessionInfo{Exists: true}, nil
+		}
+		// Locate matches transcripts only; restore rebuilds a missing transcript
+		// from metadata, so a sticky target that lost its transcript is alive.
+		buckets, _, err := resolveBuckets(stateBase)
 		if err != nil {
-			return schedule.SessionInfo{Exists: found}, err
+			return schedule.SessionInfo{}, err
 		}
-		if !found {
-			return schedule.SessionInfo{Exists: false}, nil
+		holds := func(b bucket, sid string) bool {
+			return sessionInBucket(b, sid) || sessionResumableInBucket(b, sid)
 		}
-
-		meta, err := schema.LoadSessionMeta(bucketDir, sid)
-		if err != nil {
-			return schedule.SessionInfo{ //nolint:nilerr // error is surfaced via MetaError while preserving Exists=true
-				Exists:    true,
-				HasMeta:   false,
-				MetaError: err.Error(),
-			}, nil
+		if sel.projectID != "" {
+			b, ok := bucketByProjectID(buckets, sel.projectID)
+			return schedule.SessionInfo{Exists: ok && holds(b, sel.sid)}, nil
 		}
-		return schedule.SessionInfo{
-			Exists:    true,
-			HasMeta:   true,
-			CWD:       strings.TrimSpace(meta.EnvInfo.WorkingDir),
-			ProfileID: strings.TrimSpace(meta.ProfileID),
-			Model:     strings.TrimSpace(meta.Model),
-			Sandbox:   strings.TrimSpace(meta.Config.Sandbox),
-		}, nil
+		return schedule.SessionInfo{Exists: len(bucketsHolding(buckets, sel.sid, holds)) > 0}, nil
 	}
-}
-
-func locateScheduleSession(stateBase, stateGlob, rawRef string, sel selector) (bucketDir, sid string, found bool, err error) {
-	if strings.TrimSpace(stateGlob) == "" {
-		if paths, locErr := Locate(stateBase, rawRef); locErr == nil {
-			return paths.BucketDir, paths.SessionID, true, nil
-		}
-	}
-
-	buckets, err := resolveScheduleBuckets(stateBase, stateGlob)
-	if err != nil {
-		return "", "", false, err
-	}
-
-	hasSession := func(b bucket, id string) bool {
-		return sessionInBucket(b, id) || sessionResumableInBucket(b, id)
-	}
-
-	if sel.projectID != "" {
-		b, ok := bucketByProjectID(buckets, sel.projectID)
-		if !ok || !hasSession(b, sel.sid) {
-			return "", "", false, nil
-		}
-		return b.dir, sel.sid, true, nil
-	}
-
-	matches := bucketsHolding(buckets, sel.sid, hasSession)
-	switch len(matches) {
-	case 0:
-		return "", "", false, nil
-	case 1:
-		return matches[0].dir, sel.sid, true, nil
-	default:
-		return "", "", true, fmt.Errorf("session %s is ambiguous across %d buckets", sel.sid, len(matches))
-	}
-}
-
-// resolveScheduleBuckets evaluates an explicit stateGlob directly when set,
-// otherwise extending resolveBuckets with a flat <stateBase>/projects/* layout.
-func resolveScheduleBuckets(stateBase, stateGlob string) ([]bucket, error) {
-	if glob := strings.TrimSpace(stateGlob); glob != "" {
-		matches, err := globProjectBuckets(glob)
-		if err != nil {
-			return nil, fmt.Errorf("glob state buckets %q: %w", glob, err)
-		}
-		var buckets []bucket
-		for _, match := range matches {
-			if isDir(match) {
-				buckets = append(buckets, bucket{dir: match, projectID: filepath.Base(match)})
-			}
-		}
-		return buckets, nil
-	}
-	if !isDir(filepath.Join(stateBase, "evener", "projects")) &&
-		userdirs.StateHomeForBucketDir(stateBase) == "" &&
-		isDir(filepath.Join(stateBase, "projects")) {
-		return globBuckets(filepath.Join(stateBase, "projects"))
-	}
-	buckets, _, err := resolveBuckets(stateBase)
-	return buckets, err
 }
 
 // RenderSchedules renders schedule doctor findings as a human-readable report.
@@ -141,10 +75,10 @@ func RenderSchedules(findings []schedule.Finding) string {
 			summaries = append(summaries, f)
 			continue
 		}
-		switch f.Severity {
-		case schedule.SeverityWarn:
+		if f.Severity == schedule.SeverityWarn {
 			warns++
-		case schedule.SeverityFail:
+		}
+		if f.Severity == schedule.SeverityFail {
 			fails++
 		}
 		diagnostics = append(diagnostics, f)
@@ -183,10 +117,9 @@ func RenderSchedules(findings []schedule.Finding) string {
 			if level == "" {
 				level = "INFO"
 			}
+			fmt.Fprintf(&b, "  %-4s  %s", level, f.Condition)
 			if f.JobID != "" {
-				fmt.Fprintf(&b, "  %-4s  %s  job=%s", level, f.Condition, f.JobID)
-			} else {
-				fmt.Fprintf(&b, "  %-4s  %s", level, f.Condition)
+				fmt.Fprintf(&b, "  job=%s", f.JobID)
 			}
 			if detail := formatScheduleFindingDetail(f.Detail); detail != "" {
 				fmt.Fprintf(&b, "  %s", detail)
@@ -198,16 +131,8 @@ func RenderSchedules(findings []schedule.Finding) string {
 }
 
 func formatScheduleFindingDetail(detail map[string]string) string {
-	if len(detail) == 0 {
-		return ""
-	}
-	keys := make([]string, 0, len(detail))
-	for k := range detail {
-		keys = append(keys, k)
-	}
-	slices.Sort(keys)
-	parts := make([]string, 0, len(keys))
-	for _, k := range keys {
+	parts := make([]string, 0, len(detail))
+	for _, k := range slices.Sorted(maps.Keys(detail)) {
 		parts = append(parts, fmt.Sprintf("%s=%s", k, detail[k]))
 	}
 	return strings.Join(parts, "  ")

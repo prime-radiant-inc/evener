@@ -682,13 +682,16 @@ func TestRun_APILogHealthHuman(t *testing.T) {
 
 func TestRun_SchedulesWithHubConfig(t *testing.T) {
 	hubRoot := t.TempDir()
+	stateHome := t.TempDir()
+	t.Setenv("XDG_STATE_HOME", stateHome)
+	t.Setenv("EVENER_STATE_DIR", "")
 	schedDir := filepath.Join(hubRoot, "schedules")
 	if err := os.MkdirAll(schedDir, 0o755); err != nil {
 		t.Fatal(err)
 	}
 
 	sid := identifier.MustNewSessionID()
-	bucket := filepath.Join(hubRoot, "projects", "project-sched-0123456789")
+	bucket := filepath.Join(stateHome, "evener", "projects", "project-sched-0123456789")
 	if err := os.MkdirAll(filepath.Join(bucket, "sessions"), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -717,7 +720,7 @@ prompt = "morning check"
 		`{"version":1,"jobs":{"morning":{"last_slot":"2099-01-01T00:00:00Z","target_session":"local:`+sid+`","runs":[]}}}`+"\n")
 
 	hubToml := filepath.Join(t.TempDir(), "hub.toml")
-	mustWrite(t, hubToml, fmt.Sprintf("hub_state_root = %q\nstate_glob = %q\n", hubRoot, filepath.Join(hubRoot, "projects", "*")))
+	mustWrite(t, hubToml, fmt.Sprintf("hub_state_root = %q\n", hubRoot))
 
 	var out, errb bytes.Buffer
 	if code := run([]string{"schedules", "--hub-config", hubToml, "--json"}, &out, &errb); code != 0 {
@@ -727,18 +730,17 @@ prompt = "morning check"
 	if err := json.Unmarshal(out.Bytes(), &findings); err != nil {
 		t.Fatalf("invalid json: %v\n%s", err, out.String())
 	}
-	var sawSummary, sawCWDDiff bool
+	var sawSummary bool
 	for _, f := range findings {
 		if f.JobID == "morning" && f.Condition == schedule.ConditionJobSummary {
 			sawSummary = true
 		}
-		if f.JobID == "morning" && f.Condition == schedule.ConditionTargetDrift &&
-			f.Detail["cwd"] == "file=/work/new session=/work/old" {
-			sawCWDDiff = true
+		if f.JobID == "morning" && f.Condition == schedule.ConditionStickySessionGone {
+			t.Fatalf("falsely reported sticky_session_gone: %+v", findings)
 		}
 	}
-	if !sawSummary || !sawCWDDiff {
-		t.Fatalf("expected job_summary and target_drift; got %+v", findings)
+	if !sawSummary {
+		t.Fatalf("expected job_summary; got %+v", findings)
 	}
 
 	out.Reset()
@@ -746,12 +748,12 @@ prompt = "morning check"
 	if code := run([]string{"schedules", "--hub-config", hubToml}, &out, &errb); code != 0 {
 		t.Fatalf("schedules human exit %d, stderr=%s", code, errb.String())
 	}
-	if !strings.Contains(out.String(), "morning") || !strings.Contains(out.String(), schedule.ConditionTargetDrift) {
-		t.Errorf("schedules human output missing job id or condition token:\n%s", out.String())
+	if !strings.Contains(out.String(), "morning") {
+		t.Errorf("schedules human output missing job id:\n%s", out.String())
 	}
 }
 
-func TestRun_SchedulesHubStateRootWithoutStateGlobUsesDefaultStateRoot(t *testing.T) {
+func TestRun_SchedulesHubConfigUsesDefaultStateRoot(t *testing.T) {
 	hubRoot := t.TempDir()
 	defaultStateHome := t.TempDir()
 	t.Setenv("XDG_STATE_HOME", defaultStateHome)
@@ -791,8 +793,8 @@ prompt = "nightly check"
 	mustWrite(t, filepath.Join(schedDir, "state.json"),
 		`{"version":1,"jobs":{"nightly":{"last_slot":"2099-01-01T00:00:00Z","target_session":"local:`+sid+`","runs":[]}}}`+"\n")
 
-	// hub.toml overrides only hub_state_root (no state_glob): sessions must still
-	// resolve under the default state root, not under hub_state_root.
+	// hub.toml overrides only hub_state_root: sessions must still resolve under
+	// the default state home, not under hub_state_root.
 	hubToml := filepath.Join(t.TempDir(), "hub.toml")
 	mustWrite(t, hubToml, fmt.Sprintf("hub_state_root = %q\n", hubRoot))
 
@@ -804,71 +806,17 @@ prompt = "nightly check"
 	if err := json.Unmarshal(out.Bytes(), &findings); err != nil {
 		t.Fatalf("invalid json: %v\n%s", err, out.String())
 	}
-	var sawCWDDiff bool
+	var sawSummary bool
 	for _, f := range findings {
+		if f.JobID == "nightly" && f.Condition == schedule.ConditionJobSummary {
+			sawSummary = true
+		}
 		if f.JobID == "nightly" && f.Condition == schedule.ConditionStickySessionGone {
 			t.Fatalf("falsely reported sticky_session_gone when session exists in default state root: %+v", findings)
 		}
-		if f.JobID == "nightly" && f.Condition == schedule.ConditionTargetDrift &&
-			f.Detail["cwd"] == "file=/work/default-new session=/work/default-old" {
-			sawCWDDiff = true
-		}
 	}
-	if !sawCWDDiff {
-		t.Fatalf("expected target_drift from default state root session; got %+v", findings)
-	}
-}
-
-func TestRun_SchedulesCustomStateGlobInspectsBucketsWithoutAmbientFallback(t *testing.T) {
-	hubRoot := t.TempDir()
-	defaultStateHome := t.TempDir()
-	customRoot := t.TempDir()
-	t.Setenv("XDG_STATE_HOME", defaultStateHome)
-	t.Setenv("EVENER_STATE_DIR", "")
-
-	schedDir := filepath.Join(hubRoot, "schedules")
-	if err := os.MkdirAll(schedDir, 0o755); err != nil {
-		t.Fatal(err)
-	}
-
-	sid := identifier.MustNewSessionID()
-	customBucket := filepath.Join(customRoot, "custom-buckets", "team-alpha")
-	if err := os.MkdirAll(filepath.Join(customBucket, "sessions"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	mustWrite(t, filepath.Join(customBucket, "sessions", sid+".meta.json"),
-		`{"id":"`+sid+`","model":"openai/gpt-5.2","env_info":{"working_dir":"/work/custom"},"config":{}}`+"\n")
-
-	mustWrite(t, filepath.Join(schedDir, "custom.toml"), `
-id = "custom"
-enabled = true
-cron = "0 8 * * *"
-timezone = "UTC"
-session = "sticky"
-model = "openai/gpt-5.2"
-cwd = "/work/custom"
-prompt = "custom check"
-`)
-	mustWrite(t, filepath.Join(schedDir, "state.json"),
-		`{"version":1,"jobs":{"custom":{"last_slot":"2099-01-01T00:00:00Z","target_session":"local:`+sid+`","runs":[]}}}`+"\n")
-
-	// Non-projects/* state_glob must be evaluated directly against its matched
-	// buckets instead of failing with session_check_unavailable or scanning XDG.
-	hubToml := filepath.Join(t.TempDir(), "hub.toml")
-	mustWrite(t, hubToml, fmt.Sprintf("hub_state_root = %q\nstate_glob = %q\n", hubRoot, filepath.Join(customRoot, "custom-buckets", "team-*")))
-
-	var out, errb bytes.Buffer
-	if code := run([]string{"schedules", "--hub-config", hubToml, "--json"}, &out, &errb); code != 0 {
-		t.Fatalf("schedules --json exit %d, stderr=%s", code, errb.String())
-	}
-	var findings []schedule.Finding
-	if err := json.Unmarshal(out.Bytes(), &findings); err != nil {
-		t.Fatalf("invalid json: %v\n%s", err, out.String())
-	}
-	for _, f := range findings {
-		if f.Condition == schedule.ConditionStickySessionGone || f.Condition == schedule.ConditionSessionCheckUnavailable {
-			t.Fatalf("unexpected missing/unavailable finding for custom state_glob session: %+v", findings)
-		}
+	if !sawSummary {
+		t.Fatalf("expected job_summary from default state root session; got %+v", findings)
 	}
 }
 
