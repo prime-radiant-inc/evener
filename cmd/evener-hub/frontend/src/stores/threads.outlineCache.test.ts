@@ -30,10 +30,12 @@ import {
 } from "@evener/appwire-client";
 import { deferred } from "@evener/appwire-client/testing/deferred";
 import type { FakeClient } from "@evener/appwire-client/testing/fakeClient";
+import { IDBFactory } from "fake-indexeddb";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { connectReadyFakeClient } from "../testing/connectionTestUtils";
 import { testThread } from "../threadTestUtils";
 import { connectionStore, resetConnectionStoreForTests } from "./connection";
+import { IndexedDBTranscriptCachePort } from "./indexedDBTranscriptCache";
 import {
   captureOutlineHistory,
   clearOutlineCache,
@@ -59,6 +61,7 @@ import {
   shouldPrefetchOlderOutline,
   transcriptCacheHubScope,
 } from "./outlineTranscriptSync";
+import { holdNextTransaction } from "./testing/stalledIndexedDB";
 import {
   acquireBackgroundThread,
   clearCachedSessions,
@@ -2784,7 +2787,15 @@ describe("outline review regressions", () => {
     expect(texts).toContain("prefetched older");
   });
 
-  it("keeps durable older pages when a bounded cold read answers the same cut", async () => {
+  it.each([
+    { first: "cache", replacement: false },
+    { first: "hub", replacement: false },
+    { first: "cache", replacement: true },
+    { first: "hub", replacement: true },
+  ])("reopens older pages with $first first and explicit replacement $replacement", async ({ first, replacement }) => {
+    const indexedDB = new IDBFactory();
+    const firstTab = new IndexedDBTranscriptCachePort({ indexedDB });
+    setTranscriptCachePortForTests(firstTab);
     const windowItem = itemFixture({
       id: "item_2",
       turnId: "turn_2",
@@ -2797,13 +2808,12 @@ describe("outline review regressions", () => {
       position: { entry: 10, item: 0 },
       text: "older page",
     });
+    const latest = responseFixture({
+      response: { olderCursor: "older-1" },
+      turns: [turnFixture("turn_2", [windowItem])],
+    });
     connectOutlineClient((client) => {
-      client.on("thread/read", () =>
-        responseFixture({
-          response: { olderCursor: "older-1" },
-          turns: [turnFixture("turn_2", [windowItem])],
-        }),
-      );
+      client.on("thread/read", () => latest);
       client.on("thread/turns/list", () => ({
         data: [turnFixture("turn_1", [olderItem])],
         bootGeneration: "1",
@@ -2813,113 +2823,49 @@ describe("outline review regressions", () => {
     });
 
     await threadsStore.getState().ensureThread(REF);
+    await settleOutlineWritesForTests();
     await prefetchOlderOutlineChunk(REF, "older-1");
     await settleOutlineWritesForTests();
-    const seeded = (await port.getSessionByRef(HUB, REF)).session;
+    const seeded = (await firstTab.getSessionByRef(HUB, REF)).session;
     expect(seeded?.meta.oldestOutlinePosition).toEqual({ entry: 10, item: 0 });
 
-    // An ordinary reload: the page's outline session is gone, the durable row
-    // is still on disk, and the hub answers the same cut with its bounded
-    // window only.
-    closeOutlineSession(REF);
-    await settleOutlineWritesForTests();
-    const model = testThread(REF) as unknown as ThreadModel;
-    model.history = {
-      bootGeneration: "1",
-      epoch: 1,
-      incarnation: INCARNATION,
-      length: 40,
-      appliedGeneration: 0,
-      issuedGeneration: 0,
-      deferredPages: [],
-      turns: [
-        {
-          id: "turn_2",
-          items: [{ ...wireItemToModel(windowItem), transcriptKey: "item_2" }],
-        },
-      ] as never,
-    };
-    await commitOutlineRead({
-      client: featureClient(),
-      ref: REF,
-      model: model as never,
-      response: responseFixture({
-        response: { olderCursor: "older-1" },
-        turns: [turnFixture("turn_2", [windowItem])],
-      }),
-      pendingOpen: openCachedOutline(featureClient(), REF),
+    // A cold tab keeps only the disk contents. The hub serves the latest window.
+    resetConnectionStoreForTests();
+    resetThreadsStoreForTests();
+    const disk = new IndexedDBTranscriptCachePort({ indexedDB });
+    setTranscriptCachePortForTests(disk);
+    const answer = deferred<ThreadReadResponse>();
+    connectOutlineClient((client) => {
+      client.on("thread/read", () => answer.promise);
     });
+    const hold = first === "hub" ? holdNextTransaction(["cacheState", "refGenerations"], "readonly") : undefined;
+    const reopening = threadsStore.getState().ensureThread(REF);
+    try {
+      if (hold) await hold.reached;
+      else {
+        await flushUntil(
+          () =>
+            threadsStore
+              .getState()
+              .threads.get(REF)
+              ?.turns.some((t) => t.items.some((i) => i.id === olderItem.id)) === true,
+          "older cached page to paint",
+        );
+      }
+      answer.resolve({ ...latest, replacedHeldHistory: replacement });
+      await reopening;
+    } finally {
+      hold?.release();
+    }
     await settleOutlineWritesForTests();
 
-    const reloaded = (await port.getSessionByRef(HUB, REF)).session;
-    expect(port.outlines.at(-1)?.mode).toBe("delta");
-    expect(reloaded?.meta.oldestOutlinePosition).toEqual({ entry: 10, item: 0 });
-    expect(reloaded?.items.map((row) => row.transcriptKey)).toContain("item_1");
+    const reloaded = (await disk.getSessionByRef(HUB, REF)).session;
+    const expected = replacement ? [windowItem.id] : [olderItem.id, windowItem.id];
+    expect(reloaded?.items.map((row) => row.transcriptKey)).toEqual(expected);
+    expect(reloaded?.meta.oldestOutlinePosition).toEqual(replacement ? windowItem.position : olderItem.position);
     const offline = await openCachedOutline(undefined, REF);
     const offlineIds = (offline?.model?.history?.turns ?? []).flatMap((turn) => turn.items.map((item) => item.id));
-    expect(offlineIds).toContain("item_1");
-  });
-
-  it("replaces the stored older pages when the hub says it replaced the held history", async () => {
-    const windowItem = itemFixture({
-      id: "item_2",
-      turnId: "turn_2",
-      position: { entry: 20, item: 0 },
-      text: "newer",
-    });
-    const olderItem = itemFixture({
-      id: "item_1",
-      turnId: "turn_1",
-      position: { entry: 10, item: 0 },
-      text: "older page",
-    });
-    connectOutlineClient((client) => {
-      client.on("thread/read", () =>
-        responseFixture({
-          response: { olderCursor: "older-1" },
-          turns: [turnFixture("turn_2", [windowItem])],
-        }),
-      );
-      client.on("thread/turns/list", () => ({
-        data: [turnFixture("turn_1", [olderItem])],
-        bootGeneration: "1",
-        epoch: 1,
-        snapshot: { incarnation: INCARNATION, length: 40 },
-      }));
-    });
-
-    await threadsStore.getState().ensureThread(REF);
-    await prefetchOlderOutlineChunk(REF, "older-1");
-    await settleOutlineWritesForTests();
-    closeOutlineSession(REF);
-    await settleOutlineWritesForTests();
-    const model = testThread(REF) as unknown as ThreadModel;
-    model.history = {
-      bootGeneration: "1",
-      epoch: 1,
-      incarnation: INCARNATION,
-      length: 40,
-      appliedGeneration: 0,
-      issuedGeneration: 0,
-      deferredPages: [],
-      turns: [{ id: "turn_2", items: [{ ...wireItemToModel(windowItem), transcriptKey: "item_2" }] }] as never,
-    };
-    await commitOutlineRead({
-      client: featureClient(),
-      ref: REF,
-      model: model as never,
-      response: responseFixture({
-        response: { olderCursor: "older-1", replacedHeldHistory: true },
-        turns: [turnFixture("turn_2", [windowItem])],
-      }),
-      pendingOpen: openCachedOutline(featureClient(), REF),
-    });
-    await settleOutlineWritesForTests();
-
-    const reloaded = (await port.getSessionByRef(HUB, REF)).session;
-    expect(port.outlines.at(-1)?.mode).toBe("replace");
-    expect(reloaded?.meta.oldestOutlinePosition).toEqual({ entry: 20, item: 0 });
-    expect(reloaded?.items.map((row) => row.transcriptKey)).not.toContain("item_1");
+    expect(offlineIds).toEqual(expected);
   });
 
   it("reuses a prefetched older page when only a newer live watermark prevented caching it", async () => {

@@ -1041,8 +1041,7 @@ async function commitOutlineReadNow(
   // The fence is read once, when the read attempt starts; a lookup still in
   // flight supplies it here without re-reading, so a Clear that landed in
   // between yields a stale fence and is rejected instead of being adopted.
-  const deferredOpen =
-    input.cachedKey === undefined && input.pendingOpen !== undefined ? await input.pendingOpen : undefined;
+  const deferredOpen = await input.pendingOpen;
   const fence =
     input.fence ??
     deferredOpen?.fence ??
