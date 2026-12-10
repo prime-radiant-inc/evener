@@ -345,6 +345,164 @@ func TestInlineDelegate_ParallelSpawnAbortAvoidsStopSlotBusyAndDeliveriesSelfDea
 	}
 }
 
+// TestInlineDelegate_AncestorStopDuringNestedInlineAgentDoesNotDeadlock proves
+// that an ancestor stop covering a child's whole subtree does not deadlock
+// against the child's own run_code teardown of an in-flight inline grandchild.
+//
+// The ancestor stop installs a single stop whose target is the child and whose
+// members are the child and grandchild. The child then unwinds a code cell
+// exactly as execRunCode does on exit, tearing the cell down with
+// TeardownCell. That teardown asks to stop the grandchild, which is already
+// covered by the ancestor's stop: it must observe the cover and return at
+// once rather than parking on the ancestor stop's done channel, which cannot
+// close until the child's own lease leaves the stop.
+func TestInlineDelegate_AncestorStopDuringNestedInlineAgentDoesNotDeadlock(t *testing.T) {
+	t.Parallel()
+
+	childSessReady := make(chan struct{})
+	grandchildRunning := make(chan struct{})
+	ancestorStopInstalled := make(chan struct{})
+	childTeardownDone := make(chan struct{})
+	var childSessPtr atomic.Pointer[Session]
+	var grandchildOnce sync.Once
+
+	adapter := &inlineBlockingAdapter{
+		childScripts: []func(context.Context, llm.Request) (llm.Response, error){
+			// Child turn: launch an inline grandchild that stays in flight,
+			// then unwind its code cell once the ancestor stop is in place.
+			func(ctx context.Context, _ llm.Request) (llm.Response, error) {
+				<-childSessReady
+				child := childSessPtr.Load()
+				if child == nil {
+					return llm.Response{}, errors.New("child session pointer was not set")
+				}
+				if _, err := child.codeAgents.Spawn(ctx, ctx, "outer-nested", "cell-nested", codemode.BridgeAgentRunRequest{
+					Prompt: "grandchild blocks until canceled",
+				}); err != nil {
+					return llm.Response{}, err
+				}
+				<-grandchildRunning
+				<-ancestorStopInstalled
+				child.codeAgents.TeardownCell(ctx, "cell-nested")
+				close(childTeardownDone)
+				return communicateOutputResponse("child-final", "child unwound", nil), nil
+			},
+			// Grandchild: in flight until the ancestor stop cancels it.
+			func(ctx context.Context, _ llm.Request) (llm.Response, error) {
+				grandchildOnce.Do(func() { close(grandchildRunning) })
+				<-ctx.Done()
+				return llm.Response{}, ctx.Err()
+			},
+		},
+	}
+	root := newInlineTestSession(t, adapter, func(cfg *SessionConfig) {
+		cfg.CodeMode = true
+		cfg.codeWorkerPool = makeStubCodeWorkerPool(t, 4)
+	})
+
+	allowance := 1
+	childHandle, err := root.codeAgents.Spawn(context.Background(), context.Background(), "outer-root", "cell-root", codemode.BridgeAgentRunRequest{
+		Prompt:              "child launches a nested inline agent and unwinds its cell",
+		DelegationAllowance: &allowance,
+	})
+	if err != nil {
+		t.Fatalf("spawn child: %v", err)
+	}
+
+	host, ok := root.codeAgents.(*sessionCodeAgentHost)
+	if !ok {
+		t.Fatalf("root code agent host = %T, want *sessionCodeAgentHost", root.codeAgents)
+	}
+	host.mu.Lock()
+	stored := host.byID[childHandle.ID]
+	host.mu.Unlock()
+	if stored == nil || stored.state == nil || stored.state.childSession == nil {
+		t.Fatal("spawned child handle has no child session")
+	}
+	childSess := stored.state.childSession
+	childSessPtr.Store(childSess)
+	close(childSessReady)
+
+	select {
+	case <-grandchildRunning:
+	case <-time.After(testwait.Budget(t)):
+		t.Fatal("grandchild never started")
+	}
+
+	// Stop the child from the parent while the grandchild is in flight. This
+	// installs the single controller stop whose target is the child and whose
+	// members cover the grandchild too.
+	stopDone := make(chan struct{})
+	var (
+		stopResult any
+		stopErr    error
+	)
+	go func() {
+		defer close(stopDone)
+		stopResult, stopErr = root.codeAgents.Stop(context.Background(), childHandle.ID)
+	}()
+	testwait.Until(t, "ancestor stop installed over the child subtree", func() bool {
+		root.delegateController.mu.Lock()
+		defer root.delegateController.mu.Unlock()
+		return root.delegateController.stopCoversLocked(childHandle.ID)
+	})
+	close(ancestorStopInstalled)
+
+	select {
+	case <-stopDone:
+	// TRIPWIRE: every provider turn here is scripted and answered in-process,
+	// so this normally settles in milliseconds; 5s only fires on the
+	// covered-stop self-deadlock this test exists to catch.
+	case <-time.After(5 * time.Second):
+		t.Fatal("ancestor Stop deadlocked while the child unwound its nested inline cell")
+	}
+	select {
+	case <-childTeardownDone:
+	// TRIPWIRE: the child's TeardownCell runs on the same scripted path; 5s
+	// only fires on a nested teardown parked behind the ancestor stop.
+	case <-time.After(5 * time.Second):
+		t.Fatal("child TeardownCell deadlocked behind the ancestor stop")
+	}
+
+	if stopErr != nil {
+		t.Fatalf("ancestor Stop: %v", stopErr)
+	}
+	out, ok := stopResult.(map[string]any)
+	if !ok {
+		t.Fatalf("ancestor Stop result = %#v (%T), want map[string]any", stopResult, stopResult)
+	}
+	if got := out["status"]; got != "stopped" {
+		t.Fatalf("ancestor Stop status = %v, want stopped", got)
+	}
+
+	// A covered teardown emits no warning at either level. Every warning the
+	// sessions emit is buffered on their event channels, so draining them
+	// after both paths settle observes every warning that was emitted.
+	var warnings []events.WarningData
+	warnings = append(warnings, drainWarningEvents(root.Events())...)
+	warnings = append(warnings, drainWarningEvents(childSess.Events())...)
+	if len(warnings) != 0 {
+		t.Fatalf("ancestor-covered nested teardown emitted %d warning(s): %+v", len(warnings), warnings)
+	}
+}
+
+func drainWarningEvents(ch <-chan events.SessionEvent) []events.WarningData {
+	var warnings []events.WarningData
+	for {
+		select {
+		case ev, ok := <-ch:
+			if !ok {
+				return warnings
+			}
+			if w, isWarning := ev.Data.(events.WarningData); isWarning {
+				warnings = append(warnings, w)
+			}
+		default:
+			return warnings
+		}
+	}
+}
+
 // TestInlineDelegate_CompareAndStopRejectsStaleTeardownAfterDelegateSendReactivation
 // proves that StopSubtreeGeneration with expectedGen=1 refuses to stop a child
 // that has since been reactivated via delegate_send at generation 2, and that

@@ -98,7 +98,6 @@ type delegateDeliveryClaim struct {
 	delegateID string
 	ownerID    string
 	waiter     *delegateInlineWaiter
-	inlineOnly bool
 	cold       bool
 	// settledGeneration is the owner's settled generation at claim creation.
 	// A deferred claim can wait a whole owner turn before its acknowledgment
@@ -936,7 +935,6 @@ func (c *delegateTreeController) newHeadDeliveryPlanLocked(delegateID, deliveryI
 		delegateID:           delegateID,
 		ownerID:              head.OwnerDelegateID,
 		waiter:               waiter,
-		inlineOnly:           head.InlineOnly,
 		cold:                 cold,
 		settledGeneration:    settledGeneration,
 		hasSettledGeneration: hasSettledGeneration,

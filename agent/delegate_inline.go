@@ -26,6 +26,23 @@ import (
 
 const inlineTeardownTimeout = 30 * time.Second
 
+// inlineStopOutcome reports how an inline handle's generation-fenced stop
+// settled.
+type inlineStopOutcome uint8
+
+const (
+	// inlineStopCompleted means this call's generation stop was admitted and
+	// drained, so the handle's lane is this call's to dispose.
+	inlineStopCompleted inlineStopOutcome = iota
+	// inlineStopStale means the delegate advanced to a later generation, so
+	// this teardown has nothing left to stop.
+	inlineStopStale
+	// inlineStopCoveredByAncestor means an ancestor subtree stop already owns
+	// the target's cancellation; nothing here may wait on that stop or
+	// dispose its lane.
+	inlineStopCoveredByAncestor
+)
+
 // errCodeWorkerHeadroomExhausted is returned when a recursive child carrying
 // run_code cannot reserve a descendant worker slot in the root code worker pool.
 var errCodeWorkerHeadroomExhausted = errors.New("code worker pool headroom exhausted for recursive child delegate")
@@ -586,19 +603,19 @@ func (h *sessionCodeAgentHost) Stop(ctx context.Context, id string) (any, error)
 	handle.state.mu.Unlock()
 
 	h.withdrawAndAbortHandle(handle)
-	stale, stopErr := h.stopHandleGeneration(teardownCtx, handle)
+	outcome, stopErr := h.stopHandleGeneration(teardownCtx, handle)
 	if stopErr != nil {
 		return nil, stopErr
 	}
 	worktreeInfo := ""
-	if !stale && handle.Isolation == "worktree" {
+	if outcome == inlineStopCompleted && handle.Isolation == "worktree" {
 		worktreeInfo = h.session.disposeAbortedInlineWorktree(teardownCtx, handle.DelegateID)
 	}
 	out := map[string]any{
 		"delegate_id": handle.DelegateID,
 		"status":      "stopped",
 	}
-	if stale {
+	if outcome == inlineStopStale {
 		out["status"] = "generation_superseded"
 	}
 	if worktreeInfo != "" {
@@ -682,13 +699,13 @@ func (h *sessionCodeAgentHost) TeardownCell(ctx context.Context, cellID string) 
 	// controller's single c.stop / c.stopDriver slot.
 	skipDispose := make(map[string]bool, len(aborted))
 	for _, handle := range aborted {
-		stale, err := h.stopHandleGeneration(teardownCtx, handle)
+		outcome, err := h.stopHandleGeneration(teardownCtx, handle)
 		if err != nil {
 			skipDispose[handle.DelegateID] = true
 			h.reportTeardownStopError(handle, err)
 			continue
 		}
-		if stale {
+		if outcome != inlineStopCompleted {
 			skipDispose[handle.DelegateID] = true
 		}
 	}
@@ -763,20 +780,26 @@ func (h *sessionCodeAgentHost) withdrawAndAbortHandle(handle *InlineDelegateHand
 	}
 }
 
-func (h *sessionCodeAgentHost) stopHandleGeneration(ctx context.Context, handle *InlineDelegateHandle) (stale bool, err error) {
+func (h *sessionCodeAgentHost) stopHandleGeneration(ctx context.Context, handle *InlineDelegateHandle) (inlineStopOutcome, error) {
 	if handle == nil || h.session == nil || h.session.delegateController == nil {
-		return false, nil
+		return inlineStopCompleted, nil
 	}
 	actor, err := h.session.delegateActor(ctx)
 	if err != nil {
-		return false, err
+		return inlineStopCompleted, err
 	}
 	res, cancelPlan, plans, err := h.session.delegateController.StopSubtreeGeneration(ctx, actor, handle.DelegateID, handle.Generation)
 	if errors.Is(err, errDelegateGenerationMismatch) {
-		return true, nil
+		return inlineStopStale, nil
+	}
+	if errors.Is(err, errDelegateStopCoveredByAncestor) {
+		// The ancestor's stop already owns this target's cancellation. Waiting
+		// on its done channel from inside the subtree the ancestor is stopped
+		// with would wait for this very teardown to finish, so return at once.
+		return inlineStopCoveredByAncestor, nil
 	}
 	if err != nil {
-		return false, err
+		return inlineStopCompleted, err
 	}
 	h.session.delegateController.emitDelegateUpdates(plans)
 	executeDelegateCancelPlan(cancelPlan)
@@ -784,17 +807,17 @@ func (h *sessionCodeAgentHost) stopHandleGeneration(ctx context.Context, handle 
 		select {
 		case <-res.done:
 		case <-ctx.Done():
-			return false, ctx.Err()
+			return inlineStopCompleted, ctx.Err()
 		}
 	}
 	if err := h.session.delegateController.waitFinalizationQuiesced(ctx, handle.DelegateID); err != nil {
-		return false, err
+		return inlineStopCompleted, err
 	}
 	if err := h.session.delegateController.waitStopDriverSettled(ctx); err != nil {
-		return false, err
+		return inlineStopCompleted, err
 	}
 	h.session.delegateController.dismissInlineOnlyPendingDeliveries(handle.DelegateID, handle.Generation)
-	return false, nil
+	return inlineStopCompleted, nil
 }
 
 func abortResolutionCommits(res delegateInlineResolution) {
@@ -877,9 +900,6 @@ func (h *sessionCodeAgentHost) buildBridgeAgentResult(handle *InlineDelegateHand
 
 	return codemode.BridgeAgentResult{
 		DelegateID:      handle.DelegateID,
-		ChildSessionID:  handle.ChildSessionID,
-		AgentType:       agentType,
-		Model:           modelName,
 		Status:          statusStr,
 		Text:            parsed.Output,
 		Data:            dataVal,

@@ -260,8 +260,6 @@ type PendingDelivery struct {
 	Generation      uint64         `json:"generation"`
 	OwnerDelegateID string         `json:"owner_delegate_id,omitempty"`
 	InlineOnly      bool           `json:"inline_only,omitempty"`
-	OwnerCellID     string         `json:"owner_cell_id,omitempty"`
-	OwnerCallID     string         `json:"owner_call_id,omitempty"`
 	Packet          TerminalPacket `json:"packet"`
 }
 

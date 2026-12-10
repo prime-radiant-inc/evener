@@ -16,6 +16,12 @@ import (
 // target delegate has advanced past the caller's expected generation.
 var errDelegateGenerationMismatch = errors.New("delegate generation mismatch")
 
+// errDelegateStopCoveredByAncestor reports a generation-fenced stop whose
+// target is already a member of an in-flight ancestor subtree stop. The
+// ancestor's stop owns the target's cancellation, so waiting on it from
+// inside that subtree would wait for the waiter.
+var errDelegateStopCoveredByAncestor = errors.New("delegate already covered by ancestor subtree stop")
+
 type delegateStopState struct {
 	requestSeq        uint64
 	targetID          string
@@ -223,6 +229,19 @@ func (c *delegateTreeController) StopSubtreeGeneration(ctx context.Context, acto
 				cancelPlan := c.cancelPlanForStopLocked(c.stop)
 				c.mu.Unlock()
 				return result, cancelPlan, delegateMutationPlans{}, nil
+			}
+			if c.stopCoversLocked(targetID) {
+				if err := c.authorizeMutationLocked(actor, targetID); err != nil {
+					c.mu.Unlock()
+					return delegateStopResult{}, delegateCancelPlan{}, delegateMutationPlans{}, err
+				}
+				agg := c.durable[targetID]
+				if agg == nil || agg.Generation != expectedGen {
+					c.mu.Unlock()
+					return delegateStopResult{}, delegateCancelPlan{}, delegateMutationPlans{}, errDelegateGenerationMismatch
+				}
+				c.mu.Unlock()
+				return delegateStopResult{}, delegateCancelPlan{}, delegateMutationPlans{}, errDelegateStopCoveredByAncestor
 			}
 			doneCh := c.stop.done
 			c.mu.Unlock()

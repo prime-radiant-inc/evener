@@ -1090,8 +1090,6 @@ func queueDelivery(aggregate *Aggregate, deliveryID string, generation uint64, p
 		Generation:      generation,
 		OwnerDelegateID: aggregate.Descriptor.ParentDelegateID,
 		InlineOnly:      aggregate.InlineOnly,
-		OwnerCellID:     aggregate.OwnerCellID,
-		OwnerCallID:     aggregate.OwnerCallID,
 		Packet:          *cloneTerminalPacket(packet),
 	})
 	return nil

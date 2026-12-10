@@ -340,9 +340,6 @@ type BridgeAgentSpawnResult struct {
 // BridgeAgentResult is returned by BridgeHost.AgentRun and BridgeHost.AgentWait.
 type BridgeAgentResult struct {
 	DelegateID      string                      `json:"delegate_id"`
-	ChildSessionID  string                      `json:"-"`
-	AgentType       string                      `json:"-"`
-	Model           string                      `json:"-"`
 	Status          string                      `json:"status"`
 	Text            string                      `json:"text"`
 	Data            any                         `json:"data,omitempty"`
@@ -1704,7 +1701,7 @@ func ExecuteCell(outerTurnCtx context.Context, req CellRequest) CellResult {
 					}
 					return
 				}
-				if rec, ok := agentCallRecord(aRes, agentReq.Intent, agentReq.Phase); ok {
+				if rec, ok := agentCallRecord(aRes); ok {
 					stateMu.Lock()
 					agentCalls = append(agentCalls, rec)
 					stateMu.Unlock()
@@ -1737,7 +1734,7 @@ func ExecuteCell(outerTurnCtx context.Context, req CellRequest) CellResult {
 					sendReply(frame.ReqID, classifyAgentErrorResponse("agents.wait", err))
 					return
 				}
-				if rec, ok := agentCallRecord(aRes, "", ""); ok {
+				if rec, ok := agentCallRecord(aRes); ok {
 					stateMu.Lock()
 					agentCalls = append(agentCalls, rec)
 					stateMu.Unlock()
@@ -2502,25 +2499,11 @@ func limitErrorResponse(code, msg string) codemodewire.HostResponsePayload {
 	}
 }
 
-func agentCallRecord(aRes BridgeAgentResult, intent, phase string) (schema.CodeAgentCallRecord, bool) {
-	if aRes.Record != nil {
-		return *aRes.Record, true
-	}
-	if aRes.DelegateID == "" {
+func agentCallRecord(aRes BridgeAgentResult) (schema.CodeAgentCallRecord, bool) {
+	if aRes.Record == nil {
 		return schema.CodeAgentCallRecord{}, false
 	}
-	return schema.CodeAgentCallRecord{
-		DelegateID:     aRes.DelegateID,
-		ChildSessionID: aRes.ChildSessionID,
-		AgentType:      aRes.AgentType,
-		Model:          aRes.Model,
-		Intent:         intent,
-		Phase:          phase,
-		Status:         aRes.Status,
-		TranscriptRef:  aRes.TranscriptRef,
-		Worktree:       aRes.Worktree,
-		DurationMS:     aRes.DurationMS,
-	}, true
+	return *aRes.Record, true
 }
 
 func classifyCommonCallError(err error, rawReply string) (codemodewire.HostResponsePayload, bool) {
