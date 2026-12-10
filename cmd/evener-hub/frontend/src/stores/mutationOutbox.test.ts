@@ -1,6 +1,7 @@
 // @vitest-environment node
 
 import type { ComposerMention, InputItem } from "@evener/appwire-client";
+import type { MutationOutboxRecord, MutationOutboxStorage } from "@evener/appwire-client/state/mutation";
 import { FakeClient } from "@evener/appwire-client/testing/fakeClient";
 import { IDBFactory, IDBObjectStore } from "fake-indexeddb";
 import { beforeEach, describe, expect, test, vi } from "vitest";
@@ -1379,5 +1380,108 @@ describe("MutationOutbox discovery", () => {
     ]);
     expect((await storage.getOutbox(first.clientMutationId))?.state).toBe("blockedUnknown");
     expect(await storage.listOutbox()).toHaveLength(2);
+  });
+
+  // Discovery's recurring cost is the storage scan behind the interval, so a
+  // port whose scan is a counted promise measures exactly the work the timer
+  // spends while the outbox is empty.
+  function countingDiscoveryStorage(list: () => string[]) {
+    let scans = 0;
+    const record = (targetRef: string) =>
+      ({ clientMutationId: "mutation-discovery", targetRef }) as MutationOutboxRecord;
+    const storage = {
+      listTargetRefs: async () => {
+        scans += 1;
+        return list();
+      },
+      enqueueIntent: async (pending: MutationIntent) => record(pending.targetRef),
+      enqueueInterruptAndCancel: async (pending: MutationIntent) => record(pending.targetRef),
+    } as unknown as MutationOutboxStorage;
+    return { storage, scans: () => scans };
+  }
+
+  const flushDiscovery = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
+
+  function recordingOutbox(storage: MutationOutboxStorage) {
+    const intervals: Array<() => void> = [];
+    const discoveries: Array<{ targets: string[]; reason: string }> = [];
+    const lifecycleWindow = new EventTarget();
+    const outbox = new MutationOutbox(storage, {
+      getClient: () => READY_CLIENT,
+      onDiscover: (targets, reason) => {
+        discoveries.push({ targets, reason });
+      },
+      lifecycleWindow,
+      setInterval(callback) {
+        intervals.push(callback);
+        return intervals.length;
+      },
+      clearInterval() {},
+    });
+    return { outbox, intervals, discoveries, lifecycleWindow };
+  }
+
+  // Thirty ticks are one idle minute at the two-second base interval. The
+  // pre-backoff outbox reads storage on every one of them.
+  test("an idle interval backs off its storage scans instead of reading every two seconds", async () => {
+    const { storage, scans } = countingDiscoveryStorage(() => []);
+    const { outbox, intervals } = recordingOutbox(storage);
+    await outbox.start();
+    await flushDiscovery();
+    expect(scans()).toBe(1);
+    for (let tick = 0; tick < 30; tick += 1) {
+      intervals[0]?.();
+      await flushDiscovery();
+    }
+    await outbox.stop();
+    // 2s, 4s, 8s, 16s, 32s, 60s: five scans plus startup, not thirty.
+    expect(scans()).toBeLessThanOrEqual(6);
+  });
+
+  test("an outbox with waiting work keeps the two-second scan cadence", async () => {
+    const { storage, scans } = countingDiscoveryStorage(() => [TARGET]);
+    const { outbox, intervals } = recordingOutbox(storage);
+    await outbox.start();
+    await flushDiscovery();
+    for (let tick = 0; tick < 30; tick += 1) {
+      intervals[0]?.();
+      await flushDiscovery();
+    }
+    await outbox.stop();
+    expect(scans()).toBe(31);
+  });
+
+  // Reset-on-activity is load-bearing twice over: a lifecycle wake returns the
+  // timer to its base cadence, and a newly committed mutation discovers on its
+  // own path rather than waiting out an idle backoff.
+  test("activity resets the idle backoff and an enqueue flushes without a scan tick", async () => {
+    const { storage, scans } = countingDiscoveryStorage(() => []);
+    const { outbox, intervals, discoveries, lifecycleWindow } = recordingOutbox(storage);
+    await outbox.start();
+    await flushDiscovery();
+    // Eight idle ticks leave the timer partway through a backed-off wait (period
+    // 16, seven ticks still to go), so only a reset makes the next tick scan.
+    for (let tick = 0; tick < 8; tick += 1) {
+      intervals[0]?.();
+      await flushDiscovery();
+    }
+    lifecycleWindow.dispatchEvent(new Event("focus"));
+    await discovered(() => discoveries.some(({ reason }) => reason === "focus"));
+    const scansAfterFocus = scans();
+    intervals[0]?.();
+    await flushDiscovery();
+    expect(scans()).toBe(scansAfterFocus + 1);
+
+    const scansAtEnqueue = scans();
+    await outbox.enqueueIntent(intent("after a long idle"));
+    await discovered(() => discoveries.some(({ reason }) => reason === "enqueue"));
+    expect(discoveries.find(({ reason }) => reason === "enqueue")?.targets).toEqual([TARGET]);
+    expect(scans()).toBe(scansAtEnqueue);
+    // The commit itself is activity: the timer returns to its base cadence
+    // rather than waiting out the idle backoff's remaining ticks.
+    intervals[0]?.();
+    await flushDiscovery();
+    expect(scans()).toBe(scansAtEnqueue + 1);
+    await outbox.stop();
   });
 });
