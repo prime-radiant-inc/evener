@@ -146,7 +146,7 @@ return { ok: true, done: Object.keys(etlIR.stages).filter((k) => etlIR.stages[k]
 Use Recursive Language Model (RLM) map-reduce when a retained `artifact:` or large file (>30 KB) is too big for chat history and requires semantic classification, extraction, or root-cause grouping that plain regex cannot settle:
 
 1. **Narrow deterministically first** using `artifacts.search(ref, pattern, { limit, ignoreCase, contextLines })` (camelCase options; returns `{ matches, truncated }`) or `artifacts.lines(ref, { startLine, count })` (returns `{ lines, totalLines, eof }`).
-2. **Pack substantial chunks** (20K to 80K chars via `chunks(text, 40000, 500)`) into modest concurrent batches (`concurrency: 4..8`) so each sub-LM call amortizes prompt overhead.
+2. **Pack substantial disjoint batches** (20K to 80K chars of whole primary match records, or `chunks(text, 40000, 0)` for plain text) into modest concurrent calls (`concurrency: 4..8`) so each sub-LM call amortizes prompt overhead without double-counting matches across batch boundaries.
 3. **Require a strict JSON `schema`** on `llm.map` so JavaScript can merge, deduplicate, and rank counts deterministically without fragile string parsing.
 
 ```js
@@ -156,7 +156,7 @@ const stat = await artifacts.stat(ref); // { ref, bytes, lines }
 const found = await artifacts.search(ref, "WARN|ERROR|FAIL|panic|killed|timeout|expired|refused", {
   limit: 100,
   ignoreCase: true,
-  contextLines: 1,
+  contextLines: 0,
 });
 const batches = [];
 for (const m of found.matches) {

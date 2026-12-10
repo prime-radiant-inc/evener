@@ -45,6 +45,14 @@ func TestSessionAvailability(t *testing.T) {
 			t.Fatalf("MemorySaveAvailable must not unlock %q", tc.name)
 		}
 	}
+	for _, name := range []string{UsingCodeModeSkillName, WritingCodeWorkflowsSkillName} {
+		if !unavailable.DescriptorAvailable(Descriptor{CatalogName: name, Bundled: false}) {
+			t.Fatalf("non-bundled override %q must stay available without CodeModeAvailable", name)
+		}
+		if unavailable.DescriptorAvailable(Descriptor{CatalogName: name, Bundled: true}) {
+			t.Fatalf("bundled %q must stay hidden without CodeModeAvailable", name)
+		}
+	}
 }
 
 func TestIsAutoDisclosedGuideSkill(t *testing.T) {

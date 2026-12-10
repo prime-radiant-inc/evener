@@ -136,7 +136,10 @@ for (let wave = 1; wave <= MAX_WAVES; wave++) {
     schema: findingsSchema,
     intent: `Hunt wave ${wave} excluding ${seenIds.size} seen findings`,
   });
-  const fresh = (res.data?.findings || []).filter((f) => !seenIds.has(f.id));
+  if (!res.structured_valid || !res.data || !Array.isArray(res.data.findings)) {
+    return { incomplete: true, wave, status: res.status, structured_valid: res.structured_valid, text: res.text, seen: seenIds.size, confirmed };
+  }
+  const fresh = res.data.findings.filter((f) => !seenIds.has(f.id));
   if (fresh.length === 0) {
     log(`converged dry on wave ${wave}`);
     break;

@@ -112,6 +112,9 @@ const gardeningMemorySkillName = skill.GardeningMemorySkillName
 // profile that denies a save tool) must neither see it in its catalog nor
 // activate it. Every other skill is available as the catalog advertises it.
 func (s *Session) skillAvailableToSession(name string) bool {
+	if d, ok := s.skills.Entries[name]; ok {
+		return s.skillAvailability().DescriptorAvailable(d)
+	}
 	return s.skillAvailability().SkillAvailable(name)
 }
 

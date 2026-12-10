@@ -95,13 +95,13 @@ return { ok: true, summary: lines(run.stdout).slice(-10) };
 ## RLM and parallel decomposition patterns
 
 ```js
-// RLM map-reduce: narrow artifact -> disjoint whole-record batches -> schema llm.map -> JS rank
+// RLM map-reduce: narrow artifact -> disjoint primary-match batches -> schema llm.map -> JS rank
 phase("rlm-classify");
-const found = await artifacts.search(ref, "FAIL|ERROR|panic:", { limit: 100, contextLines: 3 });
+const found = await artifacts.search(ref, "FAIL|ERROR|panic:", { limit: 100, contextLines: 0 });
 const batches = [];
 for (const m of found.matches) {
-  const rec = JSON.stringify(m);
-  if (!batches.length || batches[batches.length - 1].length + rec.length > 40000) batches.push(rec);
+  const rec = (m.line ? `L${m.line}: ` : "") + m.text;
+  if (!batches.length || batches[batches.length - 1].length + rec.length + 1 > 40000) batches.push(rec);
   else batches[batches.length - 1] += "\n" + rec;
 }
 const mapped = await llm.map(batches, (c, i) => ({

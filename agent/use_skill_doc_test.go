@@ -372,3 +372,41 @@ func TestUseSkillDoc_SymlinkedSkillEntryDelegatesToOrdinaryActivation(t *testing
 		})
 	}
 }
+
+func TestUseSkill_ProjectOverrideOfCodeModeSkillWorksWithoutCodeMode(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	for _, name := range []string{"using-code-mode", "writing-code-workflows"} {
+		skillDir := filepath.Join(dir, ".agents", "skills", name)
+		if err := os.MkdirAll(skillDir, 0o755); err != nil {
+			t.Fatalf("mkdir %s: %v", name, err)
+		}
+		content := "---\nname: " + name + "\ndescription: Project override for " + name + ".\n---\nPROJECT_OVERRIDE_" + name + "\n"
+		if err := os.WriteFile(filepath.Join(skillDir, "SKILL.md"), []byte(content), 0o644); err != nil {
+			t.Fatalf("write %s SKILL.md: %v", name, err)
+		}
+	}
+
+	sess, err := NewSession(llm.NewClient(), NewOpenAIProfile("gpt-5.2"), execenv.NewLocalExecutionEnvironment(dir), SessionConfig{
+		StateDir:      t.TempDir(),
+		CodeMode:      false,
+		AgentsDocPath: filepath.Join(t.TempDir(), "no-personal-AGENTS.md"),
+	})
+	if err != nil {
+		t.Fatalf("NewSession: %v", err)
+	}
+	defer sess.Close()
+
+	prompt, _, _ := sess.renderSystemPrompt(sess.currentEnv())
+	for _, name := range []string{"using-code-mode", "writing-code-workflows"} {
+		if !strings.Contains(prompt, "- "+name+": Project override for "+name+".") {
+			t.Fatalf("CodeMode=false prompt omitted project override %q", name)
+		}
+		res := runUseSkillDocCall(t, sess, "c_override_"+name, map[string]any{
+			"skill_name": name, "intent": "Load project skill override",
+		})
+		if res.IsError || !strings.Contains(res.Output, "PROJECT_OVERRIDE_"+name) {
+			t.Fatalf("project override %q failed in CodeMode=false session: isErr=%v out=%q", name, res.IsError, res.Output)
+		}
+	}
+}

@@ -78,13 +78,29 @@ func IsAutoDisclosedGuideSkill(d Descriptor) bool {
 	}
 }
 
+// DescriptorAvailable reports whether a session with this availability may
+// advertise and load d. Code Mode's bundled guides require CodeModeAvailable
+// only when the winning descriptor is bundled, so project and user skills with
+// those names retain their precedence in non-Code-Mode sessions.
+func (a SessionAvailability) DescriptorAvailable(d Descriptor) bool {
+	switch d.CatalogName {
+	case UsingCodeModeSkillName, WritingCodeWorkflowsSkillName:
+		if !d.Bundled {
+			return true
+		}
+		return a.CodeModeAvailable
+	default:
+		return a.SkillAvailable(d.CatalogName)
+	}
+}
+
 // UserEntriesForSession is UserEntries narrowed by a session's availability,
 // preserving canonical order.
 func (c Catalog) UserEntriesForSession(availability SessionAvailability) []Descriptor {
 	entries := c.UserEntries()
 	result := make([]Descriptor, 0, len(entries))
 	for _, entry := range entries {
-		if availability.SkillAvailable(entry.CatalogName) {
+		if availability.DescriptorAvailable(entry) {
 			result = append(result, entry)
 		}
 	}
