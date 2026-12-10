@@ -453,6 +453,8 @@ export interface OutlineOpen {
   readonly heldSnapshot?: SnapshotIdentity;
   readonly model?: ThreadModel;
   readonly session?: OutlineSession;
+  /** The row the fence came from, so a caller may write against it without adopting it. */
+  readonly cached?: CachedSessionOutline;
 }
 
 /**
@@ -468,7 +470,7 @@ export interface OutlineOpen {
 export async function openCachedOutline(
   client: AppwireClientLike | undefined,
   ref: string,
-  options: { now?: number; stillValid?: () => boolean; threadId?: string } = {},
+  options: { now?: number; readerOpened?: boolean; stillValid?: () => boolean; threadId?: string } = {},
 ): Promise<OutlineOpen | undefined> {
   if (client !== undefined && !outlineProtocolEnabled(client)) return undefined;
   if (outlineReadsDisabled(ref)) return undefined;
@@ -487,7 +489,10 @@ export async function openCachedOutline(
     undefined as CacheFence | undefined,
   );
   if (liveFence === undefined || !fencesEqual(captured.fence, liveFence)) return undefined;
-  if (options.stillValid?.() === false) return undefined;
+  // A caller that lost its claim still learns the fence the rows were read
+  // under, so a later authoritative read can replace the row; it must not
+  // install a session or a model for rows the caller already retired.
+  if (options.stillValid?.() === false) return { fence: captured.fence, cached: captured.session };
   const cached = captured.session;
   if (cached === undefined || cached.meta.cachedHeader === undefined) return { fence: captured.fence };
   const authority = authorityFromMeta(cached.meta);
@@ -1068,6 +1073,8 @@ export interface OutlineCommitInput {
   model: ThreadModel;
   response: ThreadReadResponse;
   fence?: CacheFence;
+  /** Cache lookup started with the read; its row supplies the fence and the delta baseline. */
+  pendingOpen?: Promise<OutlineOpen | undefined>;
   /** Reads a fresh fence when committing a qualifying post-Clear foreground open. */
   readFreshFence?: boolean;
   cachedKey?: string;
@@ -1130,11 +1137,35 @@ async function commitOutlineReadNow(
   authorizedSession: OutlineSession | undefined,
 ): Promise<OutlineCommit | undefined> {
   if (outlineReadsDisabled(input.ref) || suppressionReader(input.ref)) return undefined;
-  const fence = input.fence ?? (input.readFreshFence === true ? await readOutlineFenceNow(input.ref) : undefined);
-  if ((input.readFreshFence === true && input.stillValid?.() === false) || suppressionReader(input.ref)) {
+  // The fence is read once, when the read attempt starts; a lookup still in
+  // flight supplies it here without re-reading, so a Clear that landed in
+  // between yields a stale fence and is rejected instead of being adopted.
+  const deferredOpen =
+    input.cachedKey === undefined && input.pendingOpen !== undefined ? await input.pendingOpen : undefined;
+  const fence =
+    input.fence ??
+    deferredOpen?.fence ??
+    (input.readFreshFence === true ? await readOutlineFenceNow(input.ref) : undefined);
+  if (
+    (deferredOpen !== undefined || input.readFreshFence === true) &&
+    (input.stillValid?.() === false || suppressionReader(input.ref))
+  ) {
     return undefined;
   }
   const session = authorizedSession ?? sessionForCommit(input, authority, fence);
+  // A read that outran its lookup still writes against the row the lookup
+  // found: the delta patch needs that row's baseline length and paging state,
+  // and a row that exists may be patched even when this attempt's own replace
+  // never landed.
+  const disk = deferredOpen?.cached;
+  if (disk !== undefined && !session.cacheWritten && disk.meta.incarnation === authority.incarnation) {
+    session.cacheWritten = true;
+    session.cacheSnapshotLength = disk.meta.snapshotLength;
+    session.outlineComplete = disk.meta.outlineComplete;
+    session.oldest = disk.meta.oldestOutlinePosition;
+    session.olderCursor = disk.meta.cachedHeader?.olderCursor;
+    session.storedAuthority = authorityFromMeta(disk.meta);
+  }
   if (fence !== undefined) session.fence = fence;
   session.authority = authority;
   session.held = { incarnation: authority.incarnation, length: authority.snapshotLength };

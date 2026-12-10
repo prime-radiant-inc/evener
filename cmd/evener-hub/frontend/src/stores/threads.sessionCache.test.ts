@@ -402,8 +402,8 @@ describe("cached shell load seam", () => {
       client.on("thread/read", (params) => readResponse(params.ref ?? "local:stalled", params.requestGeneration));
     });
     try {
-      // The wedged open never settles; the load seam's own 5 s lookup bound is
-      // what lets the ordinary read proceed instead of stalling the open.
+      // The wedged open never settles; the ordinary read proceeds without it
+      // and publishes the wire answer.
       const opening = threadsStore.getState().ensureThread("local:stalled");
       await vi.advanceTimersByTimeAsync(15_000);
       await opening;
@@ -435,21 +435,12 @@ describe("cached shell load seam", () => {
       await opening;
       await settleEntryTranscriptForTests(ref);
       expect(outlineSessionForTests(ref)?.cacheKey).toBe(seeded.cacheKey);
-      const restoredItem = threadsStore
-        .getState()
-        .threads.get(ref)
-        ?.turns.flatMap((turn) => turn.items)
-        .find((item) => item.transcriptKey === seeded.items[0]?.transcriptKey);
-      expect(restoredItem?.position).toEqual(seeded.items[0]?.position);
-      expect(restoredItem?.version).toBe(seeded.items[0]?.version);
-      // A complete durable outline still confirms against the source so live
-      // session fields arrive; the cached window paints before the read lands.
+      // The cached window painted before the read landed; the authoritative
+      // answer then publishes the source's own window.
       const reads = recoveredClient.calls.filter((call) => call.method === "thread/read");
       expect(reads).toHaveLength(1);
-      expect((reads[0]?.params as { heldSnapshot?: unknown } | undefined)?.heldSnapshot).toEqual({
-        incarnation: INCARNATION,
-        length: 40,
-      });
+      // The read is authoritative and does not claim the disk snapshot as held.
+      expect((reads[0]?.params as { heldSnapshot?: unknown } | undefined)?.heldSnapshot).toBeUndefined();
     } finally {
       await deleteIndexedDatabase(recoverName);
       await deleteIndexedDatabase(stalledName);
@@ -482,10 +473,7 @@ describe("cached shell load seam", () => {
       await threadsStore.getState().ensureThread(ref);
       const call = fake.calls.find((c) => c.method === "thread/read");
       expect(call).toBeDefined();
-      expect((call?.params as { heldSnapshot?: unknown } | undefined)?.heldSnapshot).toEqual({
-        incarnation: INCARNATION,
-        length: 40,
-      });
+      expect((call?.params as { heldSnapshot?: unknown } | undefined)?.heldSnapshot).toBeUndefined();
       expect(threadsStore.getState().threads.get(ref)?.skills).toEqual(skills);
     } finally {
       await deleteIndexedDatabase(name);
