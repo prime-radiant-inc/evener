@@ -15,6 +15,8 @@
 // person chooses (see its own top comment), while this is unbounded
 // machine-generated row state with no Settings UI.
 
+import { keepRecentEntries, readStorageJSON, writeStorageJSON } from "../../stores/localStoragePort";
+
 /** The localStorage key. Exported for tests, which seed corrupt values
  * directly to prove the load path tolerates them. */
 export const EXPANSION_STORAGE_KEY = "evener.rail.expanded.v1";
@@ -32,19 +34,7 @@ export const EXPANSION_LIMIT = 2000;
  * never the sidebar. */
 export function loadExpansion(): Map<string, boolean> {
   const out = new Map<string, boolean>();
-  let raw: string | null;
-  try {
-    raw = localStorage.getItem(EXPANSION_STORAGE_KEY);
-  } catch {
-    return out; // storage unavailable (private mode, blocked cookies)
-  }
-  if (raw === null) return out;
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(raw);
-  } catch {
-    return out;
-  }
+  const parsed: unknown = readStorageJSON(EXPANSION_STORAGE_KEY);
   // Arrays and null are both typeof "object"; neither is the record shape.
   if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) return out;
   for (const [id, value] of Object.entries(parsed)) {
@@ -60,12 +50,8 @@ export function saveExpansion(overrides: ReadonlyMap<string, boolean>): void {
   // Map iterates in insertion order, so the tail is the most recently toggled
   // - which is what a person is most likely to come back to.
   const entries = [...overrides];
-  const kept = entries.length > EXPANSION_LIMIT ? entries.slice(entries.length - EXPANSION_LIMIT) : entries;
-  try {
-    localStorage.setItem(EXPANSION_STORAGE_KEY, JSON.stringify(Object.fromEntries(kept)));
-  } catch {
-    // Best-effort, same rationale as stores/prefs.ts's writeRaw.
-  }
+  const kept = keepRecentEntries(entries, EXPANSION_LIMIT);
+  writeStorageJSON(EXPANSION_STORAGE_KEY, Object.fromEntries(kept));
 }
 
 // Section-fold keys. Archived is the only one that starts collapsed; every
