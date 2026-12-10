@@ -4,7 +4,7 @@ Evener should read like a colleague’s well-kept work notes. You can find your 
 
 This is the design standard for the hub in a browser, the SwiftUI iPhone app and the React Native Android development client. The platform guides own their controls and navigation. This guide settles questions of visual hierarchy, type, spacing and emphasis. It describes the target; a screenshot, a token name or a gallery shows what a particular build does.
 
-[Open the visual specimen](visual-voice-specimen.html) to compare two versions of the same passage and inspect a healthy and a failed run. The examples use fictional session content.
+Download the [HTML specimen](visual-voice-specimen.html) from GitHub, or open it from a checkout in your browser. It works offline. Compare two treatments of the same passage, then inspect a healthy run and a failed run. Both use fictional session content.
 
 ## Type: one voice for the conversation
 
