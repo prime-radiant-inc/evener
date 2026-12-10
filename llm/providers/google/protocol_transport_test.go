@@ -17,39 +17,16 @@ import (
 
 	"primeradiant.com/evener/llm"
 	"primeradiant.com/evener/llm/apilog"
+	"primeradiant.com/evener/llm/internal/transporttest"
 	"primeradiant.com/evener/llm/registry"
 )
 
 type captureSink struct {
-	mu       sync.Mutex
-	attempts []apilog.APIAttemptRecord
-}
-
-func (s *captureSink) AppendAttempt(_ context.Context, r apilog.APIAttemptRecord) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.attempts = append(s.attempts, r)
-	return nil
-}
-
-func (s *captureSink) AppendSettlement(context.Context, apilog.APIAttemptGroupSettlement) error {
-	return nil
+	transporttest.CaptureSink
 }
 
 func (s *captureSink) records() []apilog.APIAttemptRecord {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return append([]apilog.APIAttemptRecord(nil), s.attempts...)
-}
-
-func (s *captureSink) families() []string {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	out := make([]string, 0, len(s.attempts))
-	for _, a := range s.attempts {
-		out = append(out, a.Request.EndpointFamily)
-	}
-	return out
+	return s.Records()
 }
 
 const interactionsJSON = `{"id":"int_ok","model":"gemini-3.8-flash","status":"completed","steps":[{"type":"model_output","content":[{"type":"text","text":"hello"}]}],"usage":{"total_input_tokens":5,"total_output_tokens":2,"total_tokens":7}}`
@@ -527,7 +504,7 @@ func TestProtocolEndpointFamilies(t *testing.T) {
 				t.Fatal(err)
 			}
 			llm.WaitForPriorAPIAttempts(ctx)
-			if got := sink.families(); len(got) != 1 || got[0] != tc.want {
+			if got := sink.Families(); len(got) != 1 || got[0] != tc.want {
 				t.Fatalf("endpoint families = %v, want [%s]", got, tc.want)
 			}
 		})
