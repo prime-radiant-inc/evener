@@ -108,7 +108,7 @@ func expandNode(ctx context.Context, locate func(string) (Paths, error), node Tr
 }
 
 func delegateChildren(ctx context.Context, locate func(string) (Paths, error), ownerSessionID string, state delegatestore.State, opts TreeOpts, depthRemaining int, visited map[string]bool, delegates delegateCache) ([]TreeNode, error) {
-	rows := projectDoctorDelegates("", ownerSessionID, state)
+	rows := projectDoctorDelegates(nil, ownerSessionID, state)
 	children := make([]TreeNode, 0, len(rows))
 	for _, row := range rows {
 		if err := ctx.Err(); err != nil {
@@ -164,7 +164,7 @@ func stableDepthLimitNote(ctx context.Context, paths Paths, delegates delegateCa
 		}
 		return "", nil
 	}
-	if len(projectDoctorDelegates("", paths.SessionID, state)) != 0 {
+	if len(projectDoctorDelegates(nil, paths.SessionID, state)) != 0 {
 		return "depth limit (children not expanded)", nil
 	}
 	return "", nil
