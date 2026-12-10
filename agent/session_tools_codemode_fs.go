@@ -13,10 +13,14 @@ import (
 	"syscall"
 	"unicode/utf8"
 
+	"github.com/oklog/ulid/v2"
+
 	"primeradiant.com/evener/agent/codemodewire"
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/codemode"
+	"primeradiant.com/evener/agent/internal/tool"
+	"primeradiant.com/evener/agent/plugin"
 	"primeradiant.com/evener/agent/sandbox"
 	"primeradiant.com/evener/llm"
 )
@@ -160,7 +164,17 @@ func codeFSModeBits(kind string, mode fs.FileMode) uint32 {
 	case "blockdev":
 		typeBits = 0o60000
 	}
-	return typeBits | uint32(mode.Perm())
+	bits := typeBits | uint32(mode.Perm())
+	if mode&fs.ModeSetuid != 0 {
+		bits |= 0o4000
+	}
+	if mode&fs.ModeSetgid != 0 {
+		bits |= 0o2000
+	}
+	if mode&fs.ModeSticky != 0 {
+		bits |= 0o1000
+	}
+	return bits
 }
 
 func codeFSDirentFrom(e execenv.DirEntry) codeFSDirent {
@@ -297,40 +311,90 @@ func codeFSReaddirEncoding(enc string) (string, error) {
 // vice versa. Operations riding on the read_file or list_dir classes run the
 // session's PreToolUse hooks first, honoring deny and stop decisions exactly
 // like the tool call they stand in for.
-func (h *sessionCodeBridgeHost) FSOp(ctx context.Context, req codemodewire.FSCallPayload) (any, error) {
+func (h *sessionCodeBridgeHost) FSOp(ctx context.Context, req codemode.BridgeFSRequest) (any, error) {
+	ticket, _ := req.OrderTicket.(*nestedCallTicket)
+	if ticket != nil {
+		defer ticket.Release()
+	}
+	payload := req.Payload
 	s := h.session
 	if s == nil {
-		return nil, &codemode.FSHostError{Code: "EACCES", Message: "EACCES: session unavailable for fs." + req.Op}
+		return nil, &codemode.FSHostError{Code: "EACCES", Message: "EACCES: session unavailable for fs." + payload.Op}
 	}
-	class, known := codeFSClass(req.Op)
-	if req.Op != "cwd" && !known {
-		return nil, &codemode.FSHostError{Code: "EINVAL", Message: "EINVAL: unknown fs operation " + req.Op}
+	class, known := codeFSClass(payload.Op)
+	if payload.Op != "cwd" && !known {
+		return nil, &codemode.FSHostError{Code: "EINVAL", Message: "EINVAL: unknown fs operation " + payload.Op}
 	}
 	// The path's literal bytes are preserved: leading/trailing spaces are
 	// legal filename characters. An empty path names no entry at all: exists
 	// answers false and every other op reports it missing, before hooks or
 	// any filesystem touch.
-	path := req.Path
-	if req.Op != "cwd" && path == "" {
-		if req.Op == "exists" {
+	path := payload.Path
+	if payload.Op != "cwd" && path == "" {
+		if payload.Op == "exists" {
 			return map[string]any{"exists": false}, nil
 		}
-		return nil, fsHostErr(req.Op, "", os.ErrNotExist)
+		return nil, fsHostErr(payload.Op, "", os.ErrNotExist)
 	}
 
-	if err := s.abortIfClosing(ctx); err != nil {
-		return nil, &codemode.FSHostError{Code: "ECANCELED", Message: "ECANCELED: " + err.Error()}
+	checkFence := func() error {
+		if class != "" && s.isToolHookStopped() {
+			return &codemode.FSHostError{Code: "EACCES", Message: "EACCES: fs." + payload.Op + " fenced after post-tool hook requested stop"}
+		}
+		if err := s.abortIfClosing(ctx); err != nil {
+			return &codemode.FSHostError{Code: "ECANCELED", Message: "ECANCELED: " + err.Error()}
+		}
+		if err := ctx.Err(); err != nil {
+			return &codemode.FSHostError{Code: "ECANCELED", Message: "ECANCELED: " + err.Error()}
+		}
+		return nil
+	}
+	if err := checkFence(); err != nil {
+		return nil, err
 	}
 	if class != "" && (s.reg == nil || s.reg.Get(class) == nil) {
-		return nil, &codemode.FSHostError{Code: "EACCES", Message: "EACCES: " + class + " is not authorized in this session, so fs." + req.Op + " is unavailable"}
+		return nil, &codemode.FSHostError{Code: "EACCES", Message: "EACCES: " + class + " is not authorized in this session, so fs." + payload.Op + " is unavailable"}
+	}
+	if ticket != nil {
+		if err := ticket.Await(ctx); err != nil {
+			return nil, &codemode.FSHostError{Code: "ECANCELED", Message: "ECANCELED: " + err.Error()}
+		}
+	} else if class != "" && h.scheduler != nil {
+		releaseSched, err := h.scheduler.Admit(ctx, true)
+		if err != nil {
+			return nil, &codemode.FSHostError{Code: "ECANCELED", Message: "ECANCELED: " + err.Error()}
+		}
+		defer releaseSched()
+	}
+	if err := checkFence(); err != nil {
+		return nil, err
 	}
 
-	intent := "fs." + req.Op
+	innerCallID := strings.TrimSpace(req.CallID)
+	if innerCallID == "" {
+		innerCallID = "code-" + ulid.Make().String()
+	}
+	dispatchCtx := nestedDispatchContext(ctx, h.outerTurnCtx, h.outerCallID, innerCallID)
+
+	var call llm.ToolCallData
+	if class != "" {
+		var preErr error
+		call, path, preErr = h.runFSOpPreToolHooks(dispatchCtx, innerCallID, class, payload)
+		if preErr != nil {
+			return nil, preErr
+		}
+		if err := checkFence(); err != nil {
+			return nil, err
+		}
+	}
+
+	intent := "fs." + payload.Op
 	if path != "" {
 		intent += " " + path
 	}
 	activity := events.CodeCallActivityData{
 		OuterCallID: h.outerCallID,
+		InnerCallID: innerCallID,
 		CellID:      h.cellID,
 		Kind:        "tool",
 		Name:        class,
@@ -339,18 +403,34 @@ func (h *sessionCodeBridgeHost) FSOp(ctx context.Context, req codemodewire.FSCal
 	}
 	s.emitCodeCallActivity(activity)
 
-	var val any
-	var opErr error
-	if class != "" {
-		path, opErr = h.runFSOpPreToolHooks(ctx, class, req)
-	}
-	if opErr == nil {
-		val, opErr = s.execFSOp(ctx, req, path)
+	startTime := s.sclock().Now()
+	val, opErr := s.execFSOp(ctx, payload, path)
+	durMS := max(s.sclock().Now().Sub(startTime).Milliseconds(), 0)
+
+	fsErr, hasFSErr := errors.AsType[*codemode.FSHostError](opErr)
+	isValidationErr := hasFSErr && fsErr.Code == "EINVAL"
+	if class != "" && !isValidationErr && s.hookRunner != nil && (s.hookRunner.Has(plugin.HookPostToolUse) || s.hookRunner.Has(plugin.HookPostToolUseFailure)) {
+		execRes := tool.ExecResult{ToolName: class, CallID: innerCallID, DurationMS: durMS, IsError: opErr != nil, Err: opErr}
+		if opErr != nil {
+			execRes.Output, execRes.FullOutput = opErr.Error(), opErr.Error()
+		} else if encoded, err := json.Marshal(val); err == nil {
+			execRes.Output, execRes.FullOutput = string(encoded), string(encoded)
+		}
+		earlyPost, hookStopped, hookStopReason := s.runPostToolHooksWithStatus(dispatchCtx, call, execRes)
+		if hookStopped && req.OnHookStop != nil {
+			req.OnHookStop(hookStopReason)
+		}
+		if earlyPost != nil && opErr == nil {
+			val = nil
+			opErr = &codemode.FSHostError{Code: "EACCES", Message: "EACCES: " + earlyPost.Output}
+		}
 	}
 
 	activity.Status = "completed"
+	activity.DurationMS = durMS
 	if opErr != nil {
 		activity.Status = "error"
+		activity.Error = opErr.Error()
 	}
 	s.emitCodeCallActivity(activity)
 	return val, opErr
@@ -361,29 +441,29 @@ func (h *sessionCodeBridgeHost) FSOp(ctx context.Context, req codemodewire.FSCal
 // input shape a read_file or list_dir tool call produces. A deny or stop
 // decision refuses the operation with EACCES before the filesystem is
 // touched; a hook that rewrites the input can retarget the path.
-func (h *sessionCodeBridgeHost) runFSOpPreToolHooks(ctx context.Context, class string, req codemodewire.FSCallPayload) (string, error) {
+func (h *sessionCodeBridgeHost) runFSOpPreToolHooks(ctx context.Context, innerCallID, class string, req codemodewire.FSCallPayload) (llm.ToolCallData, string, error) {
 	argKey := "path"
 	if class == "read_file" {
 		argKey = "file_path"
 	}
 	args, _ := json.Marshal(map[string]any{argKey: req.Path})
-	call := llm.ToolCallData{ID: h.outerCallID, Name: class, Arguments: args}
-	early, changed := h.session.runPreToolHooks(ctx, &call, prepareResult{})
+	call := llm.ToolCallData{ID: innerCallID, Name: class, Type: "function", Arguments: args}
+	early, changed := h.session.runPreToolHooks(ctx, &call, prepareResult{Call: call})
 	if early != nil {
-		return "", &codemode.FSHostError{Code: "EACCES", Message: "EACCES: " + early.Output}
+		return call, "", &codemode.FSHostError{Code: "EACCES", Message: "EACCES: " + early.Output}
 	}
 	if changed {
 		var updated map[string]any
 		if err := json.Unmarshal(call.Arguments, &updated); err != nil {
-			return "", &codemode.FSHostError{Code: "EINVAL", Message: "EINVAL: PreToolUse hook produced invalid arguments for " + class}
+			return call, "", &codemode.FSHostError{Code: "EINVAL", Message: "EINVAL: PreToolUse hook produced invalid arguments for " + class}
 		}
 		rewritten, ok := updated[argKey].(string)
 		if !ok || rewritten == "" {
-			return "", &codemode.FSHostError{Code: "EINVAL", Message: "EINVAL: PreToolUse hook rewrote " + argKey + " to an invalid or empty value"}
+			return call, "", &codemode.FSHostError{Code: "EINVAL", Message: "EINVAL: PreToolUse hook rewrote " + argKey + " to an invalid or empty value"}
 		}
-		return rewritten, nil
+		return call, rewritten, nil
 	}
-	return req.Path, nil
+	return call, req.Path, nil
 }
 
 // execFSOp performs req's filesystem operation on the session's current

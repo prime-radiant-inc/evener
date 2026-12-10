@@ -1345,12 +1345,8 @@ func (s *Session) readBeforeWriteWarning(path string) string {
 
 func (s *Session) readBeforeWriteWarningIn(env execenv.ExecutionEnvironment, path string) string {
 	abs := s.resolveFilePath(path)
-	lit := resolveLiteralPathIn(s.currentEnv(), path)
 	s.readFilesMu.RLock()
 	_, seen := s.readFiles[abs]
-	if !seen && lit != abs {
-		_, seen = s.readFiles[lit]
-	}
 	s.readFilesMu.RUnlock()
 	if seen {
 		return ""

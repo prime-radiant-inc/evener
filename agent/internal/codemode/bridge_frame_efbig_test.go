@@ -65,7 +65,7 @@ func TestCodeModeBridge_OversizedFSReplyAnswersEFBIG(t *testing.T) {
 	defer pool.Close()
 
 	host := &stubBridgeHost{
-		fsOp: func(ctx context.Context, req codemodewire.FSCallPayload) (any, error) {
+		fsOp: func(ctx context.Context, req BridgeFSRequest) (any, error) {
 			// The payload alone fits the cap; the full frame envelope does not.
 			return map[string]any{"data": strings.Repeat("a", 4_194_230)}, nil
 		},
@@ -139,7 +139,7 @@ func TestCodeModeBridge_XMLHeavyFSReplyRidesUnescaped(t *testing.T) {
 	// 700 KiB of markup: raw it fits the frame cap easily; with each '<'
 	// HTML-escaped to a six-byte form it would blow past it.
 	host := &stubBridgeHost{
-		fsOp: func(ctx context.Context, req codemodewire.FSCallPayload) (any, error) {
+		fsOp: func(ctx context.Context, req BridgeFSRequest) (any, error) {
 			return map[string]any{"data": strings.Repeat("<tag>&", 100_000)}, nil
 		},
 	}
@@ -219,7 +219,7 @@ func TestCodeModeBridge_SequentialFSCallsBeyondOutstandingLimitAllSucceed(t *tes
 	defer pool.Close()
 
 	host := &stubBridgeHost{
-		fsOp: func(ctx context.Context, req codemodewire.FSCallPayload) (any, error) {
+		fsOp: func(ctx context.Context, req BridgeFSRequest) (any, error) {
 			hostCalls.Add(1)
 			return map[string]any{"data": "note body"}, nil
 		},

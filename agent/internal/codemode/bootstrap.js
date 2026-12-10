@@ -694,13 +694,13 @@
   }
   fs.promises = fsPromises;
 
-  let __evenerProcessFacts = null;
-  function __evenerLoadProcessFacts() {
+  let __evenerProcessPlatform = null;
+  function __evenerFetchProcessCwd() {
     const res = __evenerHostCallSync("fs", { op: "cwd" });
-    __evenerProcessFacts = {
-      path: String((res && res.path) || ""),
-      platform: String((res && res.platform) || ""),
-    };
+    if (__evenerProcessPlatform === null) {
+      __evenerProcessPlatform = String((res && res.platform) || "");
+    }
+    return String((res && res.path) || "");
   }
   const process = {
     env: {},
@@ -709,12 +709,11 @@
     },
     version: "v22.0.0",
     get platform() {
-      if (__evenerProcessFacts === null) __evenerLoadProcessFacts();
-      return __evenerProcessFacts.platform;
+      if (__evenerProcessPlatform === null) __evenerFetchProcessCwd();
+      return __evenerProcessPlatform;
     },
     cwd() {
-      if (__evenerProcessFacts === null) __evenerLoadProcessFacts();
-      return __evenerProcessFacts.path;
+      return __evenerFetchProcessCwd();
     },
   };
 
@@ -781,7 +780,7 @@
 
   globalThis.__evenerResetCellPhase__ = function () {
     __activePhase = "";
-    __evenerProcessFacts = null; // process.cwd()/platform re-fetch per cell
+    __evenerProcessPlatform = null; // process.platform re-fetches per cell
     __timerGen++;
     __activeTimers = Object.create(null);
   };
@@ -967,9 +966,15 @@
       };
       const start = () => {
         __evenerToolActive++;
-        Promise.resolve()
-          .then(() => globalThis.__hostCall(method, payloadStr))
-          .then(
+        let p;
+        try {
+          p = Promise.resolve(globalThis.__hostCall(method, payloadStr));
+        } catch (err) {
+          release();
+          reject(err);
+          return;
+        }
+        p.then(
             (res) => {
               release();
               resolve(decorate ? decorate(res) : res);

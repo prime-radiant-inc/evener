@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -623,4 +624,200 @@ func TestCodeMode_RealQuickJSWorkerNodeBuiltinsAndConfinement(t *testing.T) {
 			}
 		}
 	})
+
+	t.Run("mid_cell_worktree_switch_refreshes_cwd", func(t *testing.T) {
+		t.Parallel()
+		repoDir := t.TempDir()
+		runGit := func(args ...string) {
+			t.Helper()
+			cmd := exec.Command("git", args...)
+			cmd.Dir = repoDir
+			cmd.Env = append(os.Environ(),
+				"GIT_AUTHOR_NAME=test",
+				"GIT_AUTHOR_EMAIL=test@example.com",
+				"GIT_COMMITTER_NAME=test",
+				"GIT_COMMITTER_EMAIL=test@example.com",
+			)
+			if out, err := cmd.CombinedOutput(); err != nil {
+				t.Fatalf("git %v: %v\n%s", args, err, out)
+			}
+		}
+		runGit("init", "-b", "main")
+		if err := os.WriteFile(filepath.Join(repoDir, "f.txt"), []byte("from-main"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		runGit("add", "f.txt")
+		runGit("commit", "-m", "init")
+
+		env := execenv.NewLocalExecutionEnvironment(repoDir)
+		cellArgs, err := json.Marshal(map[string]string{
+			"code": `
+				const before = process.cwd();
+				await tools.manage_worktree({ operation: 'create', name: 'wt-cwd', intent: 'Creating isolated worktree' });
+				const after = process.cwd();
+				await tools.write_file({ file_path: 'f.txt', content: 'from-worktree', intent: 'Writing file in new worktree' });
+				const resolved = path.resolve('f.txt');
+				const text = fs.readFileSync('f.txt', 'utf8');
+				return {
+					changed: after !== before,
+					resolvedMatches: resolved === path.join(after, 'f.txt'),
+					textMatches: text === 'from-worktree',
+				};
+			`,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var cellOut string
+		prov := &scriptedProvider{
+			name: "openai",
+			steps: []func(llm.Request) llm.Response{
+				func(req llm.Request) llm.Response {
+					return llm.Response{
+						Provider: "openai",
+						Model:    req.Model,
+						Message: llm.Message{
+							Role: llm.RoleAssistant,
+							Content: []llm.ContentPart{{
+								Kind: llm.ContentToolCall,
+								ToolCall: &llm.ToolCallData{
+									ID: "rc-wt-1", Name: "run_code", Type: "function", Arguments: cellArgs,
+								},
+							}},
+						},
+						Finish: llm.FinishReason{Reason: llm.FinishReasonToolCalls},
+					}
+				},
+				func(req llm.Request) llm.Response {
+					var gotText strings.Builder
+					for i := len(req.Messages) - 1; i >= 0 && gotText.Len() == 0; i-- {
+						for _, p := range req.Messages[i].Content {
+							if p.ToolResult != nil {
+								if s, ok := p.ToolResult.Content.(string); ok {
+									gotText.WriteString(s)
+								}
+							}
+						}
+					}
+					cellOut = gotText.String()
+					return scriptedCommunicate(gotText.String())
+				},
+			},
+		}
+		client := llm.NewClient()
+		client.Register(prov)
+		profile := provider.NewOpenAIProfile("gpt-test")
+
+		sess, err := agent.NewSession(client, profile, env, agent.SessionConfig{
+			StateDir:          t.TempDir(),
+			CodeMode:          true,
+			CodeWorkerCommand: workerCmd,
+			ForceRealIO:       true,
+		})
+		if err != nil {
+			t.Fatalf("NewSession: %v", err)
+		}
+		defer sess.Close()
+		_, err = sess.ProcessInput(context.Background(), "switch worktree mid-cell", nil)
+		if err != nil {
+			t.Fatalf("ProcessInput: %v", err)
+		}
+		for _, want := range []string{`"changed":true`, `"resolvedMatches":true`, `"textMatches":true`} {
+			if !strings.Contains(cellOut, want) {
+				t.Fatalf("mid-cell worktree output = %q, missing %s", cellOut, want)
+			}
+		}
+	})
+
+	t.Run("fs_ordered_behind_write_file", func(t *testing.T) {
+		t.Parallel()
+		workDir := t.TempDir()
+		env := &slowWriteExecEnv{
+			LocalExecutionEnvironment: execenv.NewLocalExecutionEnvironment(workDir),
+			delay:                     50 * time.Millisecond,
+		}
+		cellArgs, err := json.Marshal(map[string]string{
+			"code": `
+				const [, asyncText] = await Promise.all([
+					tools.write_file({ file_path: 'ordered-async.txt', content: 'async-v1', intent: 'Writing async file' }),
+					fs.promises.readFile('ordered-async.txt', 'utf8'),
+				]);
+				const p = tools.write_file({ file_path: 'ordered-sync.txt', content: 'sync-v1', intent: 'Writing sync file' });
+				const syncText = fs.readFileSync('ordered-sync.txt', 'utf8');
+				await p;
+				return { asyncText, syncText };
+			`,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var cellOut string
+		prov := &scriptedProvider{
+			name: "openai",
+			steps: []func(llm.Request) llm.Response{
+				func(req llm.Request) llm.Response {
+					return llm.Response{
+						Provider: "openai",
+						Model:    req.Model,
+						Message: llm.Message{
+							Role: llm.RoleAssistant,
+							Content: []llm.ContentPart{{
+								Kind: llm.ContentToolCall,
+								ToolCall: &llm.ToolCallData{
+									ID: "rc-ord-1", Name: "run_code", Type: "function", Arguments: cellArgs,
+								},
+							}},
+						},
+						Finish: llm.FinishReason{Reason: llm.FinishReasonToolCalls},
+					}
+				},
+				func(req llm.Request) llm.Response {
+					var gotText strings.Builder
+					for i := len(req.Messages) - 1; i >= 0 && gotText.Len() == 0; i-- {
+						for _, p := range req.Messages[i].Content {
+							if p.ToolResult != nil {
+								if s, ok := p.ToolResult.Content.(string); ok {
+									gotText.WriteString(s)
+								}
+							}
+						}
+					}
+					cellOut = gotText.String()
+					return scriptedCommunicate(gotText.String())
+				},
+			},
+		}
+		client := llm.NewClient()
+		client.Register(prov)
+		profile := provider.NewOpenAIProfile("gpt-test")
+
+		sess, err := agent.NewSession(client, profile, env, agent.SessionConfig{
+			StateDir:          t.TempDir(),
+			CodeMode:          true,
+			CodeWorkerCommand: workerCmd,
+			ForceRealIO:       true,
+		})
+		if err != nil {
+			t.Fatalf("NewSession: %v", err)
+		}
+		defer sess.Close()
+		if _, err := sess.ProcessInput(context.Background(), "order fs behind write_file", nil); err != nil {
+			t.Fatalf("ProcessInput: %v", err)
+		}
+		for _, want := range []string{`"asyncText":"async-v1"`, `"syncText":"sync-v1"`} {
+			if !strings.Contains(cellOut, want) {
+				t.Fatalf("ordered fs output = %q, missing %s", cellOut, want)
+			}
+		}
+	})
+}
+
+type slowWriteExecEnv struct {
+	*execenv.LocalExecutionEnvironment
+	delay time.Duration
+}
+
+func (e *slowWriteExecEnv) WriteFile(path, content string) (string, error) {
+	time.Sleep(e.delay)
+	return e.LocalExecutionEnvironment.WriteFile(path, content)
 }

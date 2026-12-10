@@ -222,6 +222,14 @@ type BridgeArtifactRequest struct {
 	OnHookStop   func(reason string)
 }
 
+// BridgeFSRequest describes one confined Node fs.* host RPC.
+type BridgeFSRequest struct {
+	CallID      string
+	Payload     codemodewire.FSCallPayload
+	OrderTicket any
+	OnHookStop  func(reason string)
+}
+
 // ArtifactHostError allows BridgeHost.ArtifactOp implementations to report a
 // structured ToolError code (e.g., "rejected" for PreToolUse hook denial).
 type ArtifactHostError struct {
@@ -243,7 +251,7 @@ type BridgeHost interface {
 	OnPhase(phase string, timestampMS int64)
 	OnLog(message, phase string)
 	RetainArtifact(data []byte) (string, error)
-	FSOp(ctx context.Context, req codemodewire.FSCallPayload) (any, error)
+	FSOp(ctx context.Context, req BridgeFSRequest) (any, error)
 }
 
 // CellRequest configures one run_code cell execution over an acquired WorkerLease.
@@ -1469,11 +1477,26 @@ func ExecuteCell(outerTurnCtx context.Context, req CellRequest) CellResult {
 				})
 				return
 			}
+			var orderTicket any
+			if fsReq.Op != "cwd" {
+				if enqueuer, ok := req.Host.(ToolOrderEnqueuer); ok {
+					fsClass := "read_file"
+					if fsReq.Op == "readdir" {
+						fsClass = "list_dir"
+					}
+					orderTicket = enqueuer.EnqueueTool(fsClass)
+				}
+			}
 			inFlight++
 			hostCallWG.Go(func() {
 				untrack := trackInFlight(frame.ReqID, "fs:"+fsReq.Op)
 				defer untrack()
-				val, err := req.Host.FSOp(cellCtx, fsReq)
+				val, err := req.Host.FSOp(cellCtx, BridgeFSRequest{
+					CallID:      frame.ReqID,
+					Payload:     fsReq,
+					OrderTicket: orderTicket,
+					OnHookStop:  notifyHookStop,
+				})
 				if err != nil {
 					sendReply(frame.ReqID, fsErrorResponse(err))
 					return

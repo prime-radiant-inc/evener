@@ -29,7 +29,7 @@ type stubBridgeHost struct {
 	onPhase        func(phase string, timestampMS int64)
 	onLog          func(message, phase string)
 	retainArtifact func(data []byte) (string, error)
-	fsOp           func(ctx context.Context, req codemodewire.FSCallPayload) (any, error)
+	fsOp           func(ctx context.Context, req BridgeFSRequest) (any, error)
 }
 
 func (h *stubBridgeHost) ExecTool(ctx context.Context, req BridgeToolRequest) BridgeToolResult {
@@ -65,7 +65,7 @@ func (h *stubBridgeHost) RetainArtifact(data []byte) (string, error) {
 	return "artifact:0123456789abcdef0123456789abcdef", nil
 }
 
-func (h *stubBridgeHost) FSOp(ctx context.Context, req codemodewire.FSCallPayload) (any, error) {
+func (h *stubBridgeHost) FSOp(ctx context.Context, req BridgeFSRequest) (any, error) {
 	if h.fsOp != nil {
 		return h.fsOp(ctx, req)
 	}
@@ -981,7 +981,7 @@ func TestCodeModeBridge_OversizedHostResponseReturnsCatchableErrorAndKeepsWorker
 	defer pool.Close()
 
 	oversizedHost := &stubBridgeHost{
-		fsOp: func(ctx context.Context, req codemodewire.FSCallPayload) (any, error) {
+		fsOp: func(ctx context.Context, req BridgeFSRequest) (any, error) {
 			return map[string]any{"data": strings.Repeat("x", codemodewire.MaxFrameBytes+64*1024)}, nil
 		},
 	}

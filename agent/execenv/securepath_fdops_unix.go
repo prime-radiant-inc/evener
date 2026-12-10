@@ -54,6 +54,15 @@ func fstatatEntryInfo(dirFd int, name string) (int64, os.FileMode, time.Time, er
 func statFileMode[M uint16 | uint32](st M) os.FileMode {
 	raw := uint32(st)
 	mode := os.FileMode(raw & 0o777)
+	if raw&unix.S_ISUID != 0 {
+		mode |= os.ModeSetuid
+	}
+	if raw&unix.S_ISGID != 0 {
+		mode |= os.ModeSetgid
+	}
+	if raw&unix.S_ISVTX != 0 {
+		mode |= os.ModeSticky
+	}
 	switch raw & unix.S_IFMT {
 	case unix.S_IFREG:
 	case unix.S_IFDIR:
