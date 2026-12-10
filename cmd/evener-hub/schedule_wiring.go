@@ -13,8 +13,7 @@ import (
 	"primeradiant.com/evener/internal/schedule"
 )
 
-// hubSchedules owns the hub's scheduled-jobs directory, state store, adapter,
-// dispatch loop, and shared CRUD service.
+// hubSchedules owns the hub's scheduled-jobs directory and its state, adapter, loop, and service.
 type hubSchedules struct {
 	dir        string
 	store      *schedule.Store
@@ -24,10 +23,8 @@ type hubSchedules struct {
 	operations *sessionOperations
 }
 
-// newHubSchedules constructs the hub's scheduled-jobs stack rooted under
-// <cfg.HubStateRoot>/schedules. When HubStateRoot is empty (synthetic tests
-// without a state root), no filesystem paths are touched and service/loop stay
-// nil while RPC routes remain registered.
+// newHubSchedules builds the scheduled-jobs stack under <cfg.HubStateRoot>/schedules;
+// an empty HubStateRoot leaves service/loop nil while RPC routes stay registered.
 func newHubSchedules(
 	cfg hubcore.WebConfig,
 	sources *appsource.Registry,
@@ -45,12 +42,7 @@ func newHubSchedules(
 	loop := schedule.NewLoop(dir, store, adapter)
 	service := schedule.NewService(dir, store, loop)
 	if server != nil {
-		broadcast := func(jobID, reason string) {
-			server.BroadcastAll(appwire.NotifyEvenerHubScheduleUpdated, appwire.ScheduleUpdatedNotification{
-				JobID:  jobID,
-				Reason: reason,
-			})
-		}
+		broadcast := func() { server.BroadcastAll(appwire.NotifyEvenerHubScheduleUpdated, appwire.EmptyParams{}) }
 		loop.SetOnChange(broadcast)
 		service.SetOnChange(broadcast)
 	}
@@ -64,8 +56,7 @@ func newHubSchedules(
 	}
 }
 
-// startScheduleLoop launches the single hub-owned scheduled-jobs loop goroutine
-// on the hub's background WaitGroup so shutdown cancels it and waits for exit.
+// startScheduleLoop runs the hub's single scheduled-jobs loop on startBackground.
 func startScheduleLoop(ctx context.Context, web *WebServer, startBackground func(func())) {
 	if web == nil || web.schedules == nil || web.schedules.loop == nil {
 		return

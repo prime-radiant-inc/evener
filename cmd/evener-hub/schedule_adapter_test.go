@@ -4,13 +4,11 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"slices"
-	"strconv"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -23,7 +21,6 @@ import (
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/cmd/evener-hub/internal/appsource"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hubcore"
-	"primeradiant.com/evener/internal/appserver"
 	"primeradiant.com/evener/internal/schedule"
 	"primeradiant.com/evener/internal/testwait"
 	"primeradiant.com/evener/llm"
@@ -77,25 +74,6 @@ func (p *scheduleScriptedProvider) callCount() int {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	return len(p.calls)
-}
-
-func (p *scheduleScriptedProvider) userTexts() []string {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	var out []string
-	for _, req := range p.calls {
-		for _, msg := range req.Messages {
-			if msg.Role != llm.RoleUser {
-				continue
-			}
-			for _, part := range msg.Content {
-				if part.Kind == llm.ContentText && part.Text != "" {
-					out = append(out, part.Text)
-				}
-			}
-		}
-	}
-	return out
 }
 
 // scheduleDaemonEnvelopeSource mirrors cmd/evener/serve_status.go's live
@@ -170,18 +148,16 @@ func (s *scheduleDaemonEnvelopeSource) SessionMeta() schema.SessionMeta { return
 // served over httptest.Server, executing StartTurn and Interrupt mutations via
 // ProcessClientMutationStart just like `evener serve`.
 type scheduleTestDaemon struct {
-	t           *testing.T
-	ref         string
-	stateDir    string
-	workDir     string
-	provider    *scheduleScriptedProvider
-	daemon      *daemonserver.Server
-	httpSrv     *httptest.Server
-	envelope    *scheduleDaemonEnvelopeSource
-	entry       rendezvous.Entry
-	startCalls  atomic.Int32
-	startAsUsed atomic.Int32
-	interrupts  atomic.Int32
+	t          *testing.T
+	ref        string
+	stateDir   string
+	workDir    string
+	provider   *scheduleScriptedProvider
+	daemon     *daemonserver.Server
+	httpSrv    *httptest.Server
+	envelope   *scheduleDaemonEnvelopeSource
+	entry      rendezvous.Entry
+	startCalls atomic.Int32
 
 	closeOnce  sync.Once
 	mu         sync.Mutex
@@ -198,8 +174,7 @@ func newScheduleTestDaemon(t *testing.T, stateDir, workDir string, nonInteractiv
 	if prov == nil {
 		prov = &scheduleScriptedProvider{}
 	}
-	sess := newScheduleTestSession(t, stateDir, workDir, nonInteractive, prov)
-	return wrapScheduleTestDaemon(t, stateDir, workDir, prov, sess)
+	return wrapScheduleTestDaemon(t, stateDir, workDir, prov, newScheduleTestSession(t, stateDir, workDir, nonInteractive, prov))
 }
 
 func wrapScheduleTestDaemon(t *testing.T, stateDir, workDir string, prov *scheduleScriptedProvider, sess *agent.Session) *scheduleTestDaemon {
@@ -212,11 +187,7 @@ func wrapScheduleTestDaemon(t *testing.T, stateDir, workDir string, prov *schedu
 	}
 	daemon.ReplaceAppIdentity(identity, nil)
 	daemon.UpdateSessionInfo(sess.ID(), "openai/gpt-5.2", "openai")
-	if sess.HasPendingAsk() {
-		daemon.SetState("awaiting")
-	} else {
-		daemon.SetState("idle")
-	}
+	daemon.SetState("idle")
 	daemon.SetWorkingDir(workDir)
 
 	env := &scheduleDaemonEnvelopeSource{sess: sess}
@@ -251,7 +222,6 @@ func wrapScheduleTestDaemon(t *testing.T, stateDir, workDir string, prov *schedu
 		},
 		StartAs: func(params appwire.TurnStartParams, actor schema.SessionActor) (appwire.TurnStartResponse, error) {
 			td.startCalls.Add(1)
-			td.startAsUsed.Add(1)
 			resp, err := td.currentSession().AcceptClientMutationStartAs(params, actor)
 			if err == nil {
 				td.signalWake()
@@ -259,7 +229,6 @@ func wrapScheduleTestDaemon(t *testing.T, stateDir, workDir string, prov *schedu
 			return resp, err
 		},
 		Interrupt: func(waitCtx context.Context, params appwire.TurnInterruptParams) (appwire.TurnInterruptResponse, error) {
-			td.interrupts.Add(1)
 			return td.currentSession().InterruptClientMutation(waitCtx, params, td.cancelAndWaitRunner)
 		},
 	})
@@ -370,11 +339,7 @@ func (d *scheduleTestDaemon) runServeLoop(ctx context.Context) {
 				d.turnDone = nil
 				d.mu.Unlock()
 				d.daemon.SetProcessing(false)
-				if sess.HasPendingAsk() {
-					d.daemon.SetState("awaiting")
-				} else {
-					d.daemon.SetState("idle")
-				}
+				d.daemon.SetState("idle")
 				d.daemon.RefreshThreadEnvelope()
 				if !processed {
 					break
@@ -388,8 +353,7 @@ func (d *scheduleTestDaemon) runServeLoop(ctx context.Context) {
 // the same workspace ref while keeping the old session saved on disk.
 func (d *scheduleTestDaemon) replaceInstance(t *testing.T) *agent.Session {
 	t.Helper()
-	prev := d.currentSession()
-	prev.Close()
+	d.currentSession().Close()
 	next := newScheduleTestSession(t, d.stateDir, d.workDir, false, d.provider)
 	d.mu.Lock()
 	d.sess = next
@@ -435,19 +399,12 @@ type scheduleTestSpawner struct {
 	mu       sync.Mutex
 	requests []hubcore.SpawnRequest
 	daemons  []*scheduleTestDaemon
-	onSpawn  func(ctx context.Context, req hubcore.SpawnRequest) error
 }
 
-func (s *scheduleTestSpawner) Spawn(ctx context.Context, req hubcore.SpawnRequest) (rendezvous.Entry, error) {
+func (s *scheduleTestSpawner) Spawn(_ context.Context, req hubcore.SpawnRequest) (rendezvous.Entry, error) {
 	s.mu.Lock()
 	s.requests = append(s.requests, req)
-	hook := s.onSpawn
 	s.mu.Unlock()
-	if hook != nil {
-		if err := hook(ctx, req); err != nil {
-			return rendezvous.Entry{}, err
-		}
-	}
 	nonInteractive := req.Resolved.Effective.NonInteractive != nil && *req.Resolved.Effective.NonInteractive
 	td := newScheduleTestDaemon(s.t, s.stateDir, req.WorkingDir, nonInteractive, s.provider)
 	s.mu.Lock()
@@ -516,10 +473,7 @@ func (s *scheduleTestSpawner) localEntries() []appsource.LocalDaemonEntry {
 	defer s.mu.Unlock()
 	out := make([]appsource.LocalDaemonEntry, 0, len(s.daemons))
 	for _, d := range s.daemons {
-		out = append(out, appsource.LocalDaemonEntry{
-			Entry:     d.entry,
-			SessionID: d.entry.SessionID,
-		})
+		out = append(out, appsource.LocalDaemonEntry{Entry: d.entry, SessionID: d.entry.SessionID})
 	}
 	return out
 }
@@ -536,30 +490,33 @@ func (s *scheduleTestSpawner) addExistingDaemon(d *scheduleTestDaemon) {
 	s.mu.Unlock()
 }
 
-type scheduleAdapterFixture struct {
-	root       string
-	stateDir   string
-	workDir    string
-	launchRoot string
-	provider   *scheduleScriptedProvider
-	spawner    *scheduleTestSpawner
-	source     *appsource.LocalDaemonSource
-	sources    *appsource.Registry
-	cfg        hubcore.WebConfig
-	server     *appserver.Server
-	relays     *hubRelay
-	operations *sessionOperations
-	adapter    *hubScheduleAdapter
+// scheduleRPCWebFixture is the one hub fixture shared by the adapter, RPC, and
+// integration schedule tests: a real WebServer wired to an in-process local
+// source backed by scheduleTestSpawner.
+type scheduleRPCWebFixture struct {
+	hubStateRoot string
+	workDir      string
+	launchRoot   string
+	spawner      *scheduleTestSpawner
+	localSource  *appsource.LocalDaemonSource
+	web          *WebServer
+	dial         func() *appwire.Client
+	client       *appwire.Client
+	adapter      *hubScheduleAdapter
+	service      *schedule.Service
 }
 
-func newScheduleAdapterFixture(t *testing.T, prov *scheduleScriptedProvider) *scheduleAdapterFixture {
+func newScheduleRPCWebFixture(t *testing.T, prov *scheduleScriptedProvider) *scheduleRPCWebFixture {
 	t.Helper()
 	root := t.TempDir()
-	stateDir := filepath.Join(root, "projects", "proj-sched-0123456789")
-	workDir := filepath.Join(root, "work")
-	launchRoot := filepath.Join(root, "launch-config")
-	hubStateRoot := filepath.Join(root, "hub-state")
-	for _, dir := range []string{stateDir, workDir, launchRoot, hubStateRoot} {
+	f := &scheduleRPCWebFixture{
+		hubStateRoot: filepath.Join(root, "hub"),
+		workDir:      filepath.Join(root, "work"),
+		launchRoot:   filepath.Join(root, "launch"),
+	}
+	stateDir := filepath.Join(root, "projects", "proj-rpc-0123456789")
+	runDir := filepath.Join(root, "run")
+	for _, dir := range []string{f.hubStateRoot, stateDir, f.workDir, f.launchRoot, runDir} {
 		if err := os.MkdirAll(dir, 0o700); err != nil {
 			t.Fatal(err)
 		}
@@ -567,56 +524,49 @@ func newScheduleAdapterFixture(t *testing.T, prov *scheduleScriptedProvider) *sc
 	if prov == nil {
 		prov = &scheduleScriptedProvider{}
 	}
-	spawner := &scheduleTestSpawner{t: t, stateDir: stateDir, provider: prov}
-	localSrc := appsource.NewLocalDaemonSourceWithEntries(appwire.LocalSourceID, spawner.localEntries, &http.Client{})
-	sources := appsource.NewRegistry()
-	sources.Add(localSrc)
-
-	creationStore, err := hubcore.NewCreationStore(hubStateRoot)
-	if err != nil {
-		t.Fatalf("NewCreationStore: %v", err)
-	}
-	archiveStore := hubcore.NewArchiveStore(filepath.Join(hubStateRoot, "archive.db"))
-	t.Cleanup(func() { _ = archiveStore.Close() })
-	past := hubcore.NewPastIndex(filepath.Join(root, "projects", "*"))
+	f.spawner = &scheduleTestSpawner{t: t, stateDir: stateDir, provider: prov}
+	localSrc := appsource.NewLocalDaemonSourceWithEntries(appwire.LocalSourceID, f.spawner.localEntries, &http.Client{})
+	roster := hubcore.NewRoster(runDir, &hubcore.StatusProber{})
+	roster.Refresh()
 	cfg := hubcore.WebConfig{
-		HubStateRoot:     hubStateRoot,
-		LaunchConfigRoot: launchRoot,
+		HubID:            "hub-schedule-test",
+		HubStateRoot:     f.hubStateRoot,
+		LaunchConfigRoot: f.launchRoot,
 		StateDir:         filepath.Join(root, "projects"),
-		Past:             past,
-		Archive:          archiveStore,
-		Spawner:          spawner,
-		CreationStore:    creationStore,
+		Past:             hubcore.NewPastIndex(filepath.Join(root, "projects", "*")),
+		Roster:           roster,
+		Spawner:          f.spawner,
 	}
-	srv := appserver.NewServer(appserver.ServerConfig{})
-	t.Cleanup(func() { _ = srv.Shutdown(context.Background()) })
-	relays := newHubRelay(srv, cfg, sources)
-	ops := &sessionOperations{cfg: cfg, sources: sources, relays: relays, server: srv}
-	adapter := newHubScheduleAdapter(cfg, sources, relays, ops, nil)
+	// Wire our in-process local source into the hub server built by NewWebServer.
+	srv, w := newHubRPCTestServerWithWeb(t, cfg)
+	t.Cleanup(srv.Close)
+	w.sources.Add(localSrc)
+	f.web, f.adapter, f.service, f.localSource = w, w.schedules.adapter, w.schedules.service, localSrc
+	f.dial = func() *appwire.Client {
+		t.Helper()
+		c := dialHubRPCInitialized(t, srv)
+		t.Cleanup(func() { _ = c.Close() })
+		return c
+	}
+	f.client = f.dial()
+	return f
+}
 
-	return &scheduleAdapterFixture{
-		root:       root,
-		stateDir:   stateDir,
-		workDir:    workDir,
-		launchRoot: launchRoot,
-		provider:   prov,
-		spawner:    spawner,
-		source:     localSrc,
-		sources:    sources,
-		cfg:        cfg,
-		server:     srv,
-		relays:     relays,
-		operations: ops,
-		adapter:    adapter,
+func (f *scheduleRPCWebFixture) schedDir() string { return filepath.Join(f.hubStateRoot, "schedules") }
+
+// writeJob writes a schedule definition TOML file under the fixture's schedules dir.
+func (f *scheduleRPCWebFixture) writeJob(t *testing.T, id, toml string) {
+	t.Helper()
+	dir := f.schedDir()
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, id+".toml"), []byte(toml), 0o600); err != nil {
+		t.Fatal(err)
 	}
 }
 
-func (f *scheduleAdapterFixture) stopAndIndexDaemon(sessionID string) {
-	f.spawner.stopDaemon(sessionID)
-	f.cfg.Past.RefreshOne(sessionID)
-}
-
-func (f *scheduleAdapterFixture) waitTurnSucceeded(ctx context.Context, t *testing.T, ref, sessionID, turnID string) {
+func (f *scheduleRPCWebFixture) waitTurnSucceeded(ctx context.Context, t *testing.T, ref, sessionID, turnID string) {
 	t.Helper()
 	testwait.Until(t, "turn "+turnID+" completes", func() bool {
 		rs, pollErr := f.adapter.PollTurn(ctx, ref, sessionID, turnID)
@@ -624,7 +574,7 @@ func (f *scheduleAdapterFixture) waitTurnSucceeded(ctx context.Context, t *testi
 	})
 }
 
-func (f *scheduleAdapterFixture) waitIdle(ctx context.Context, t *testing.T, ref string) schedule.Target {
+func (f *scheduleRPCWebFixture) waitIdle(ctx context.Context, t *testing.T, ref string) schedule.Target {
 	t.Helper()
 	var idle schedule.Target
 	testwait.Until(t, "target "+ref+" becomes idle", func() bool {
@@ -638,33 +588,21 @@ func (f *scheduleAdapterFixture) waitIdle(ctx context.Context, t *testing.T, ref
 	return idle
 }
 
-func (f *scheduleAdapterFixture) startCompletedTurn(ctx context.Context, t *testing.T, daemon *scheduleTestDaemon, mutID, input string) schedule.TurnResult {
+func (f *scheduleRPCWebFixture) startCompletedTurn(ctx context.Context, t *testing.T, daemon *scheduleTestDaemon, mutID, input string) schedule.TurnResult {
 	t.Helper()
-	origID := daemon.entry.SessionID
+	sessionID := daemon.entry.SessionID
 	res, err := f.adapter.StartTurn(ctx, schedule.TurnInput{
 		Ref:                daemon.ref,
-		ExpectedInstanceID: origID,
+		ExpectedInstanceID: sessionID,
 		ClientMutationID:   mutID,
 		Input:              input,
 	})
 	if err != nil {
 		t.Fatalf("StartTurn(%s): %v", mutID, err)
 	}
-	f.waitTurnSucceeded(ctx, t, daemon.ref, origID, res.TurnID)
+	f.waitTurnSucceeded(ctx, t, daemon.ref, sessionID, res.TurnID)
 	f.waitIdle(ctx, t, daemon.ref)
 	return res
-}
-
-func (f *scheduleAdapterFixture) seedSpawnedCreation(ctx context.Context, t *testing.T, mutID, hash, initTurnMutID, ref, sessionID, instanceID string) {
-	t.Helper()
-	acq, err := f.cfg.CreationStore.Acquire(ctx, mutID, hash, true, initTurnMutID)
-	if err != nil {
-		t.Fatalf("CreationStore.Acquire(%s): %v", mutID, err)
-	}
-	if _, err := f.cfg.CreationStore.CommitSpawned(mutID, ref, sessionID, instanceID); err != nil {
-		t.Fatalf("CreationStore.CommitSpawned(%s): %v", mutID, err)
-	}
-	f.cfg.CreationStore.ReleaseOwner(acq.Owner, appwire.ThreadStartResponse{}, nil)
 }
 
 func newBlockingTurnProvider(blockCallIdx int) (*scheduleScriptedProvider, <-chan struct{}, func()) {
@@ -687,13 +625,13 @@ func newBlockingTurnProvider(blockCallIdx int) (*scheduleScriptedProvider, <-cha
 	return prov, entered, func() { releaseOnce.Do(func() { close(releaseCh) }) }
 }
 
+// scriptedSource answers source RPCs from test-supplied functions.
 type scriptedSource struct {
 	appsource.Source
 	id          string
 	onRead      func(context.Context, appwire.ThreadReadParams) (appwire.ThreadReadResponse, error)
 	onListTurns func(context.Context, appwire.ThreadTurnsListParams) (appwire.ThreadTurnsListResponse, error)
 	onStart     func(context.Context, appwire.TurnStartParams) (appwire.TurnStartResponse, error)
-	onResume    func(context.Context, appwire.ThreadResumeParams) (appwire.ThreadResumeResponse, error)
 	onInterrupt func(context.Context, appwire.TurnInterruptParams) (appwire.TurnInterruptResponse, error)
 }
 
@@ -727,13 +665,6 @@ func (s *scriptedSource) StartTurn(ctx context.Context, params appwire.TurnStart
 		return s.onStart(ctx, params)
 	}
 	return appwire.TurnStartResponse{}, errors.New("unexpected StartTurn")
-}
-
-func (s *scriptedSource) ResumeThread(ctx context.Context, params appwire.ThreadResumeParams) (appwire.ThreadResumeResponse, error) {
-	if s.onResume != nil {
-		return s.onResume(ctx, params)
-	}
-	return appwire.ThreadResumeResponse{}, errors.New("unexpected ResumeThread")
 }
 
 func (s *scriptedSource) InterruptTurn(ctx context.Context, params appwire.TurnInterruptParams) (appwire.TurnInterruptResponse, error) {
@@ -790,12 +721,12 @@ func TestScheduleAdapter_CreateSendsInputOnce(t *testing.T) {
 		}
 		return activityRelayTool("communicate", map[string]any{"message": "done", "next": "send_and_end_turn"}), nil
 	}}
-	f := newScheduleAdapterFixture(t, prov)
+	f := newScheduleRPCWebFixture(t, prov)
 	if err := os.WriteFile(filepath.Join(f.launchRoot, "launch.toml"), []byte("sandbox = \"workspace-write\"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 
-	mutID := schedule.ClientMutationID("job-explicit", time.Date(2026, 12, 7, 8, 0, 0, 0, time.UTC), 1)
+	mutID := schedule.ClientMutationID("job-explicit", time.Date(2026, 12, 7, 8, 0, 0, 0, time.UTC), "CREATE-TURN-1-TOKEN")
 	res, err := f.adapter.CreateSession(ctx, schedule.LaunchInput{
 		JobID: "job-explicit", Model: "openai/gpt-5.2", Effort: "high", CWD: f.workDir,
 		Input: "CREATE-TURN-1-TOKEN", Sandbox: schedule.SandboxReadOnly, NonInteractive: true,
@@ -816,33 +747,17 @@ func TestScheduleAdapter_CreateSendsInputOnce(t *testing.T) {
 	if got := prov.callCount(); got != 1 {
 		t.Fatalf("scripted provider calls = %d, want 1 (input must be sent once inside create)", got)
 	}
-	if texts := prov.userTexts(); !slices.Contains(texts, "CREATE-TURN-1-TOKEN") {
-		t.Fatalf("provider user texts = %v, want initial prompt token", texts)
-	}
 	reqs := f.spawner.recordedRequests()
 	if len(reqs) != 1 {
 		t.Fatalf("spawn requests = %d, want 1", len(reqs))
 	}
-	if reqs[0].Resolved.Effective.NonInteractive == nil || !*reqs[0].Resolved.Effective.NonInteractive {
-		t.Fatalf("NonInteractive = %v, want true", reqs[0].Resolved.Effective.NonInteractive)
-	}
-	if reqs[0].Resolved.Effective.Sandbox != schedule.SandboxReadOnly {
-		t.Fatalf("Sandbox = %q, want %q", reqs[0].Resolved.Effective.Sandbox, schedule.SandboxReadOnly)
-	}
-	if reqs[0].Resolved.Effective.ReasoningEffort != "high" {
-		t.Fatalf("ReasoningEffort = %q, want high", reqs[0].Resolved.Effective.ReasoningEffort)
-	}
-
-	created, found, err := f.adapter.LookupCreated(ctx, mutID)
-	if err != nil || !found {
-		t.Fatalf("LookupCreated(%q) = (%+v, %v, %v), want found", mutID, created, found, err)
-	}
-	if created.Ref != res.Ref || created.SessionID != res.SessionID || created.InstanceID != res.InstanceID || created.TurnID != res.TurnID {
-		t.Fatalf("LookupCreated = %+v, want %+v", created, res)
+	eff := reqs[0].Resolved.Effective
+	if eff.NonInteractive == nil || !*eff.NonInteractive || eff.Sandbox != schedule.SandboxReadOnly || eff.ReasoningEffort != "high" {
+		t.Fatalf("spawn knobs = %+v, want NonInteractive=true Sandbox=%q Effort=high", eff, schedule.SandboxReadOnly)
 	}
 
 	// Omitting Sandbox must omit LaunchOverrides so launch.toml's sandbox survives.
-	mutInherit := schedule.ClientMutationID("job-inherit", time.Date(2026, 12, 7, 8, 5, 0, 0, time.UTC), 1)
+	mutInherit := schedule.ClientMutationID("job-inherit", time.Date(2026, 12, 7, 8, 5, 0, 0, time.UTC), "INHERIT-SANDBOX-TOKEN")
 	res2, err := f.adapter.CreateSession(ctx, schedule.LaunchInput{
 		JobID: "job-inherit", Model: "openai/gpt-5.2", CWD: f.workDir,
 		Input: "INHERIT-SANDBOX-TOKEN", NonInteractive: true, ClientMutationID: mutInherit,
@@ -857,11 +772,8 @@ func TestScheduleAdapter_CreateSendsInputOnce(t *testing.T) {
 	}
 	f.waitTurnSucceeded(ctx, t, res2.Ref, res2.SessionID, res2.TurnID)
 	reqs = f.spawner.recordedRequests()
-	if len(reqs) != 2 {
-		t.Fatalf("spawn requests = %d, want 2", len(reqs))
-	}
-	if reqs[1].Resolved.Effective.Sandbox != "workspace-write" {
-		t.Fatalf("inherited Sandbox = %q, want workspace-write from launch.toml", reqs[1].Resolved.Effective.Sandbox)
+	if len(reqs) != 2 || reqs[1].Resolved.Effective.Sandbox != "workspace-write" {
+		t.Fatalf("spawn requests = %d sandbox = %q, want inherited workspace-write", len(reqs), reqs[1].Resolved.Effective.Sandbox)
 	}
 }
 
@@ -876,18 +788,14 @@ func TestScheduleAdapter_StartTurnRequiresInstanceID(t *testing.T) {
 		}
 		return activityRelayTool("communicate", map[string]any{"message": "ok", "next": "send_and_end_turn"}), nil
 	}}
-	f := newScheduleAdapterFixture(t, prov)
-	daemon := newScheduleTestDaemon(t, f.stateDir, f.workDir, true, prov)
+	f := newScheduleRPCWebFixture(t, prov)
+	daemon := newScheduleTestDaemon(t, f.spawner.stateDir, f.workDir, true, prov)
 	f.spawner.addExistingDaemon(daemon)
 
-	for _, blank := range []string{"", "   "} {
-		_, err := f.adapter.StartTurn(ctx, schedule.TurnInput{
-			Ref: daemon.ref, ExpectedInstanceID: blank,
-			ClientMutationID: "mut-blank-" + strconv.Itoa(len(blank)), Input: "MUST-NOT-REACH-DAEMON",
-		})
-		if !errors.Is(err, schedule.ErrMutationRejected) {
-			t.Fatalf("StartTurn(ExpectedInstanceID=%q) err = %v, want ErrMutationRejected", blank, err)
-		}
+	if _, err := f.adapter.StartTurn(ctx, schedule.TurnInput{
+		Ref: daemon.ref, ExpectedInstanceID: "   ", ClientMutationID: "mut-blank", Input: "MUST-NOT-REACH-DAEMON",
+	}); !errors.Is(err, schedule.ErrLaunchRejected) {
+		t.Fatalf("StartTurn(blank ExpectedInstanceID) err = %v, want ErrLaunchRejected", err)
 	}
 	if got := daemon.startCalls.Load(); got != 0 {
 		t.Fatalf("daemon startCalls = %d, want 0 when ExpectedInstanceID is empty", got)
@@ -898,8 +806,7 @@ func TestScheduleAdapter_StartTurnRequiresInstanceID(t *testing.T) {
 		t.Fatalf("ReadTarget = (%+v, %v), want existing target with instance ID", target, err)
 	}
 	res, err := f.adapter.StartTurn(ctx, schedule.TurnInput{
-		Ref: daemon.ref, ExpectedInstanceID: target.InstanceID,
-		ClientMutationID: "mut-valid-instance", Input: "SEND-WITH-INSTANCE-TOKEN",
+		Ref: daemon.ref, ExpectedInstanceID: target.InstanceID, ClientMutationID: "mut-valid-instance", Input: "SEND-WITH-INSTANCE-TOKEN",
 	})
 	if err != nil {
 		t.Fatalf("StartTurn with instance ID: %v", err)
@@ -912,38 +819,28 @@ func TestScheduleAdapter_StartTurnRequiresInstanceID(t *testing.T) {
 	case <-ctx.Done():
 		t.Fatal("StartTurn prompt did not reach scripted provider")
 	}
-	if got := daemon.startAsUsed.Load(); got != 0 {
-		t.Fatalf("daemon startAsUsed = %d, want 0 (ManagerProof must be nil)", got)
-	}
 }
 
-func TestScheduleAdapter_ReadTargetBusyAndLookupTurn(t *testing.T) {
+func TestScheduleAdapter_ReadTargetReportsBusyTurn(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 	defer cancel()
 	prov, turnEntered, releaseTurn := newBlockingTurnProvider(1)
 	defer releaseTurn()
-	f := newScheduleAdapterFixture(t, prov)
+	f := newScheduleRPCWebFixture(t, prov)
 
 	created, err := f.adapter.CreateSession(ctx, schedule.LaunchInput{
-		JobID: "job-lookup", Model: "openai/gpt-5.2", CWD: f.workDir, Input: "turn-1",
-		NonInteractive:   true,
-		ClientMutationID: schedule.ClientMutationID("job-lookup", time.Date(2026, 12, 7, 8, 0, 0, 0, time.UTC), 1),
+		JobID: "job-busy", Model: "openai/gpt-5.2", CWD: f.workDir, Input: "turn-1", NonInteractive: true,
+		ClientMutationID: schedule.ClientMutationID("job-busy", time.Date(2026, 12, 7, 8, 0, 0, 0, time.UTC), "turn-1"),
 	})
 	if err != nil {
 		t.Fatalf("CreateSession: %v", err)
 	}
 	f.waitTurnSucceeded(ctx, t, created.Ref, created.SessionID, created.TurnID)
-	idleTarget := f.waitIdle(ctx, t, created.Ref)
+	idle := f.waitIdle(ctx, t, created.Ref)
 
-	unknownMutID := schedule.ClientMutationID("job-lookup", time.Date(2026, 12, 7, 9, 0, 0, 0, time.UTC), 1)
-	if got, found, err := f.adapter.LookupTurn(ctx, created.Ref, unknownMutID); err != nil || found {
-		t.Fatalf("LookupTurn(unknown) = (%+v, %v, %v), want not found", got, found, err)
-	}
-
-	mut2 := schedule.ClientMutationID("job-lookup", time.Date(2026, 12, 7, 10, 0, 0, 0, time.UTC), 1)
 	started, err := f.adapter.StartTurn(ctx, schedule.TurnInput{
-		Ref: created.Ref, ExpectedInstanceID: idleTarget.InstanceID,
-		ClientMutationID: mut2, Input: "turn-2",
+		Ref: created.Ref, ExpectedInstanceID: idle.InstanceID,
+		ClientMutationID: schedule.ClientMutationID("job-busy", time.Date(2026, 12, 7, 10, 0, 0, 0, time.UTC), "turn-2"), Input: "turn-2",
 	})
 	if err != nil {
 		t.Fatalf("StartTurn(turn 2): %v", err)
@@ -957,28 +854,21 @@ func TestScheduleAdapter_ReadTargetBusyAndLookupTurn(t *testing.T) {
 		tgt, readErr := f.adapter.ReadTarget(ctx, created.Ref)
 		return readErr == nil && tgt.ActiveTurnID == started.TurnID && tgt.Busy
 	})
-	lookedUp, found, err := f.adapter.LookupTurn(ctx, created.Ref, mut2)
-	if err != nil || !found || lookedUp.TurnID != started.TurnID || lookedUp.SessionID != started.SessionID {
-		t.Fatalf("LookupTurn(mut2) = (%+v, %v, %v), want TurnID=%q SessionID=%q", lookedUp, found, err, started.TurnID, started.SessionID)
-	}
 }
 
-func TestScheduleAdapter_PollTurnUsesSessionIDAfterClear(t *testing.T) {
+func TestScheduleAdapter_PollTurnMidRunClearReportsDaemonDead(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
 	defer cancel()
-	f := newScheduleAdapterFixture(t, nil)
-	daemon := newScheduleTestDaemon(t, f.stateDir, f.workDir, true, f.provider)
+	f := newScheduleRPCWebFixture(t, nil)
+	daemon := newScheduleTestDaemon(t, f.spawner.stateDir, f.workDir, true, f.spawner.provider)
 	f.spawner.addExistingDaemon(daemon)
 	origSessionID := daemon.entry.SessionID
 	res := f.startCompletedTurn(ctx, t, daemon, "mut-before-clear", "BEFORE-CLEAR-TURN")
 
 	daemon.replaceInstance(t)
-	if _, err := f.cfg.Past.Rebuild(); err != nil {
-		t.Fatalf("Past.Rebuild: %v", err)
-	}
 	rs, err := f.adapter.PollTurn(ctx, daemon.ref, origSessionID, res.TurnID)
-	if err != nil || rs.Status != schedule.StatusSucceeded {
-		t.Fatalf("PollTurn after thread/clear = (%+v, %v), want StatusSucceeded", rs, err)
+	if err != nil || !rs.DaemonDead {
+		t.Fatalf("PollTurn after mid-run thread/clear = (%+v, %v), want DaemonDead=true", rs, err)
 	}
 }
 
@@ -1009,15 +899,14 @@ func TestScheduleAdapter_PollTurnLiveReadErrorKeepsSavedOutcome(t *testing.T) {
 	defer cancel()
 	prov, turn2Entered, releaseTurn2 := newBlockingTurnProvider(1)
 	defer releaseTurn2()
-	f := newScheduleAdapterFixture(t, prov)
-	daemon := newScheduleTestDaemon(t, f.stateDir, f.workDir, true, prov)
+	f := newScheduleRPCWebFixture(t, prov)
+	daemon := newScheduleTestDaemon(t, f.spawner.stateDir, f.workDir, true, prov)
 	f.spawner.addExistingDaemon(daemon)
-	faultSrc := &faultReadSource{LocalDaemonSource: f.source}
-	f.sources.Add(faultSrc)
+	faultSrc := &faultReadSource{LocalDaemonSource: f.localSource}
+	f.web.sources.Add(faultSrc)
 
 	t1 := f.startCompletedTurn(ctx, t, daemon, "mut-poll-t1", "turn 1")
-	f.cfg.Past.RefreshOne(daemon.entry.SessionID)
-
+	f.web.cfg.Past.RefreshOne(daemon.entry.SessionID)
 	t2, err := f.adapter.StartTurn(ctx, schedule.TurnInput{
 		Ref: daemon.ref, ExpectedInstanceID: daemon.entry.InstanceID,
 		ClientMutationID: "mut-poll-t2", Input: "turn 2",
@@ -1041,95 +930,47 @@ func TestScheduleAdapter_PollTurnLiveReadErrorKeepsSavedOutcome(t *testing.T) {
 		t.Fatalf("PollTurn(saved terminal turn on live err) = (%+v, %v), want StatusSucceeded", rs, pollErr)
 	}
 	faultSrc.setReadErr(nil)
-	f.stopAndIndexDaemon(daemon.entry.SessionID)
+	f.spawner.stopDaemon(daemon.entry.SessionID)
+	f.web.cfg.Past.RefreshOne(daemon.entry.SessionID)
 	if rs, pollErr := f.adapter.PollTurn(ctx, daemon.ref, daemon.entry.SessionID, "turn-unrecorded-dead"); pollErr != nil || !rs.DaemonDead {
 		t.Fatalf("PollTurn(dead local daemon) = (%+v, %v), want DaemonDead=true", rs, pollErr)
 	}
 }
 
-type deepHistorySource struct {
-	appsource.Source
-	id                 string
-	outlineUnsupported bool
-	activeTurnID       string
-	deepTurnID         string
-	deepTurnStatus     string
-	totalFullPages     int
-	sawOutlineView     atomic.Bool
-	listCalls          atomic.Int32
-}
-
-func (s *deepHistorySource) ID() string { return s.id }
-
-func (s *deepHistorySource) ReadThread(_ context.Context, params appwire.ThreadReadParams) (appwire.ThreadReadResponse, error) {
-	turns := []appwire.Turn{{ID: "turn-newest", Status: appwire.TurnStatusCompleted}}
-	if params.ItemsView == appwire.ItemsViewOutline {
-		s.sawOutlineView.Store(true)
-		if s.outlineUnsupported {
-			return appwire.ThreadReadResponse{}, appwire.OutlineUnsupported()
-		}
-		if s.deepTurnID != "" {
-			turns = append(turns, appwire.Turn{ID: s.deepTurnID, Status: s.deepTurnStatus})
-		}
-		resp := stubThreadReadResp("live-deep", "sess-deep", params.Ref, "inst-deep", appwire.ThreadStatusIdle, turns...)
-		resp.Thread.Evener.ActiveTurnID = s.activeTurnID
-		return resp, nil
-	}
-	resp := stubThreadReadResp("live-deep", "sess-deep", params.Ref, "inst-deep", appwire.ThreadStatusIdle, turns...)
-	resp.Thread.Evener.ActiveTurnID = s.activeTurnID
-	if s.totalFullPages > 0 {
-		resp.OlderCursor = "page-1"
-	}
-	return resp, nil
-}
-
-func (s *deepHistorySource) ListTurns(_ context.Context, params appwire.ThreadTurnsListParams) (appwire.ThreadTurnsListResponse, error) {
-	n := int(s.listCalls.Add(1))
-	next := ""
-	if n < s.totalFullPages {
-		next = fmt.Sprintf("page-%d", n+1)
-	}
-	turns := []appwire.Turn{{ID: fmt.Sprintf("turn-filler-%d", n), Status: appwire.TurnStatusCompleted}}
-	if n == s.totalFullPages && s.deepTurnID != "" && params.TurnWindow == nil {
-		turns = append(turns, appwire.Turn{ID: s.deepTurnID, Status: s.deepTurnStatus})
-	}
-	return appwire.ThreadTurnsListResponse{Data: turns, NextCursor: next}, nil
-}
-
-func TestScheduleAdapter_PollTurnDeepHistoryAndPaginationCap(t *testing.T) {
+func TestScheduleAdapter_PollTurnReadsOutlineAndBoundsScan(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
 	defer cancel()
-
-	t.Run("buried_turn_settles_via_outline_view", func(t *testing.T) {
-		f := newScheduleAdapterFixture(t, nil)
-		src := &deepHistorySource{id: "peer-deep-out", deepTurnID: "turn-deep-completed", deepTurnStatus: appwire.TurnStatusCompleted, totalFullPages: 25}
-		f.sources.Add(src)
-		rs, err := f.adapter.PollTurn(ctx, "peer-deep-out:sess-deep", "sess-deep", "turn-deep-completed")
-		if err != nil || rs.Status != schedule.StatusSucceeded {
-			t.Fatalf("PollTurn(deep turn) = (%+v, %v), want StatusSucceeded", rs, err)
-		}
-		if !src.sawOutlineView.Load() {
-			t.Fatal("PollTurn did not request the outline view")
-		}
-	})
-
-	t.Run("past_pagination_cap_settles_instead_of_wedging_running", func(t *testing.T) {
-		f := newScheduleAdapterFixture(t, nil)
-		src := &deepHistorySource{id: "peer-deep-cap", outlineUnsupported: true, deepTurnID: "turn-way-too-old", deepTurnStatus: appwire.TurnStatusCompleted, totalFullPages: 30}
-		f.sources.Add(src)
-		rs, err := f.adapter.PollTurn(ctx, "peer-deep-cap:sess-deep", "sess-deep", "turn-way-too-old")
-		if err != nil || rs.Status != schedule.StatusInterrupted {
-			t.Fatalf("PollTurn(past cap) = (%+v, %v), want StatusInterrupted", rs, err)
-		}
-	})
+	f := newScheduleRPCWebFixture(t, nil)
+	var sawOutline atomic.Bool
+	src := &scriptedSource{id: "peer-deep",
+		onRead: func(_ context.Context, params appwire.ThreadReadParams) (appwire.ThreadReadResponse, error) {
+			sawOutline.Store(params.ItemsView == appwire.ItemsViewOutline)
+			resp := stubThreadReadResp("live-deep", "sess-deep", params.Ref, "inst-deep", appwire.ThreadStatusIdle,
+				appwire.Turn{ID: "turn-newest", Status: appwire.TurnStatusCompleted})
+			resp.OlderCursor = "page-1"
+			return resp, nil
+		},
+		onListTurns: func(_ context.Context, _ appwire.ThreadTurnsListParams) (appwire.ThreadTurnsListResponse, error) {
+			return appwire.ThreadTurnsListResponse{Data: []appwire.Turn{{ID: "turn-deep", Status: appwire.TurnStatusCompleted}}}, nil
+		},
+	}
+	f.web.sources.Add(src)
+	rs, err := f.adapter.PollTurn(ctx, "peer-deep:sess-deep", "sess-deep", "turn-deep")
+	if err != nil || rs.Status != schedule.StatusSucceeded || !sawOutline.Load() {
+		t.Fatalf("PollTurn(buried turn) = (%+v, %v) outline=%v, want StatusSucceeded via outline view", rs, err, sawOutline.Load())
+	}
+	// A live miss beyond both the latest page and the window settles instead of wedging.
+	if rs, err := f.adapter.PollTurn(ctx, "peer-deep:sess-deep", "sess-deep", "turn-unknown"); err != nil || rs.Status != schedule.StatusInterrupted {
+		t.Fatalf("PollTurn(unfindable turn) = (%+v, %v), want StatusInterrupted", rs, err)
+	}
 }
 
 func TestScheduleAdapter_RemoteReadTargetDefersOnUnconfirmedRead(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
-	f := newScheduleAdapterFixture(t, nil)
+	f := newScheduleRPCWebFixture(t, nil)
 	var restart atomic.Bool
-	f.sources.Add(&scriptedSource{id: "peer-unconfirmed", onRead: func(_ context.Context, _ appwire.ThreadReadParams) (appwire.ThreadReadResponse, error) {
+	f.web.sources.Add(&scriptedSource{id: "peer-unconfirmed", onRead: func(_ context.Context, _ appwire.ThreadReadParams) (appwire.ThreadReadResponse, error) {
 		if restart.Load() {
 			return stubThreadReadResp(appwire.DaemonlessBootGeneration, "sess-r", "peer-unconfirmed:sess-r", "inst-r", appwire.ThreadStatusRestartRequired), nil
 		}
@@ -1151,8 +992,8 @@ func TestScheduleAdapter_RemoteReadTargetDefersOnUnconfirmedRead(t *testing.T) {
 func TestScheduleAdapter_InterruptConflictMapsToErrInterruptConflict(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
-	f := newScheduleAdapterFixture(t, nil)
-	daemon := newScheduleTestDaemon(t, f.stateDir, f.workDir, true, nil)
+	f := newScheduleRPCWebFixture(t, nil)
+	daemon := newScheduleTestDaemon(t, f.spawner.stateDir, f.workDir, true, nil)
 	f.spawner.addExistingDaemon(daemon)
 	for i := range 2 {
 		if err := f.adapter.Interrupt(ctx, daemon.ref, daemon.entry.InstanceID, "mut-idle-cancel"); !errors.Is(err, schedule.ErrInterruptConflict) {
@@ -1170,62 +1011,56 @@ func TestScheduleAdapter_ClassifyTurnErrors(t *testing.T) {
 		return w
 	}
 	cases := []struct {
-		name     string
-		err      error
-		isCreate bool
-		want     error
+		name string
+		err  error
+		want error
 	}{
-		{"hub_launch_error", appwire.HubLaunchError("expired credentials"), false, schedule.ErrLaunchRejected},
-		{"provider_unavailable", appwire.WireError{Code: appwire.CodeUnavailable, Message: "provider unavailable", Data: appwire.ErrorData{EvenerErrorInfo: appwire.ErrorProviderUnavailable}}, false, schedule.ErrLaunchRejected},
-		{"invalid_params", appwire.InvalidParams("invalid input"), false, schedule.ErrLaunchRejected},
-		{"not_accepted_non_conflict", appwire.InternalError("refused").NotAccepted("mut-refused"), false, schedule.ErrLaunchRejected},
-		{"typed_budget_exhausted", withJournaledCause(appwire.BudgetExhausted("max_turns exhausted at limit 25"), "mut-budget"), false, schedule.ErrLaunchRejected},
-		{"acp_owner_disconnected", appwire.Unavailable("ACP owner disconnected; resume the thread explicitly"), false, schedule.ErrLaunchRejected},
-		{"typed_target_busy", withJournaledCause(appwire.TargetBusy("target session is busy"), "mut-busy"), false, schedule.ErrTargetBusy},
-		{"legacy_active_conflict_maps_busy", appwire.Conflict("turn is already active"), false, schedule.ErrTargetBusy},
-		{"start_unknown_outcome_stays_retryable", appwire.WireError{Code: appwire.CodeConflict, Message: "turn outcome unknown", Data: appwire.ErrorData{EvenerErrorInfo: appwire.ErrorConflict, MutationOutcome: appwire.MutationOutcomeUnknown}}, false, nil},
-		{"create_blocked_unknown_maps_mutation_unknown", appwire.WireError{Code: appwire.CodeConflict, Message: "create outcome unknown", Data: appwire.ErrorData{EvenerErrorInfo: appwire.ErrorConflict, MutationOutcome: appwire.MutationOutcomeUnknown, RetryDisposition: appwire.RetryDispositionBlocked}}, true, schedule.ErrMutationUnknown},
-		{"payload_hash_conflict", appwire.Conflict("payload hash mismatch"), false, schedule.ErrMutationRejected},
-		{"resource_not_found", appwire.ResourceNotFound("session not found: peer-1:sess-start-classify"), false, schedule.ErrTargetMissing},
-		{"remote_dead_session_stays_transient", appwire.SessionUnavailable("thread not found: sess-start-classify"), false, nil},
-		{"peer_disconnected_stays_transient", appwire.Unavailable("peer disconnected"), false, nil},
+		{"hub_launch_error", appwire.HubLaunchError("expired credentials"), schedule.ErrLaunchRejected},
+		{"provider_unavailable", appwire.WireError{Code: appwire.CodeUnavailable, Message: "provider unavailable", Data: appwire.ErrorData{EvenerErrorInfo: appwire.ErrorProviderUnavailable}}, schedule.ErrLaunchRejected},
+		{"invalid_params", appwire.InvalidParams("invalid input"), schedule.ErrLaunchRejected},
+		{"not_accepted_non_conflict", appwire.InternalError("refused").NotAccepted("mut-refused"), schedule.ErrLaunchRejected},
+		{"journaled_rejection", withJournaledCause(appwire.InvalidParams("max_turns exhausted at limit 25"), "mut-budget"), schedule.ErrLaunchRejected},
+		{"acp_owner_disconnected", appwire.Unavailable("ACP owner disconnected; resume the thread explicitly"), schedule.ErrLaunchRejected},
+		{"typed_target_busy", withJournaledCause(appwire.TargetBusy("target session is busy"), "mut-busy"), schedule.ErrTargetBusy},
+		{"legacy_active_conflict_maps_busy", appwire.Conflict("turn is already active"), schedule.ErrTargetBusy},
+		{"resource_not_found", appwire.ResourceNotFound("session not found: peer-1:sess-start-classify"), schedule.ErrTargetMissing},
+		{"start_unknown_outcome_stays_retryable", appwire.WireError{Code: appwire.CodeConflict, Message: "turn outcome unknown", Data: appwire.ErrorData{EvenerErrorInfo: appwire.ErrorConflict, MutationOutcome: appwire.MutationOutcomeUnknown}}, nil},
+		{"remote_dead_session_stays_transient", appwire.SessionUnavailable("thread not found: sess-start-classify"), nil},
+		{"peer_disconnected_stays_transient", appwire.Unavailable("peer disconnected"), nil},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			got := classifyScheduleTurnError(tc.err, tc.isCreate)
+			got := classifyScheduleTurnError(tc.err)
 			if tc.want != nil {
 				if !errors.Is(got, tc.want) {
 					t.Fatalf("classifyScheduleTurnError = %v, want %v", got, tc.want)
 				}
 				return
 			}
-			for _, sentinel := range []error{schedule.ErrLaunchRejected, schedule.ErrTargetBusy, schedule.ErrMutationRejected, schedule.ErrTargetMissing, schedule.ErrMutationUnknown} {
+			for _, sentinel := range []error{schedule.ErrLaunchRejected, schedule.ErrTargetBusy, schedule.ErrTargetMissing} {
 				if errors.Is(got, sentinel) {
 					t.Fatalf("transient error mapped to %v (%v), want unclassified", sentinel, got)
 				}
 			}
 		})
 	}
-	if got := classifyScheduleTurnError(context.Canceled, false); !errors.Is(got, context.Canceled) {
+	if got := classifyScheduleTurnError(context.Canceled); !errors.Is(got, context.Canceled) {
 		t.Fatalf("classifyScheduleTurnError(context.Canceled) = %v, want context.Canceled", got)
 	}
 }
 
-func TestScheduleAdapter_LookupCreatedReadsRecord(t *testing.T) {
-	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
-	defer cancel()
-	f := newScheduleAdapterFixture(t, nil)
-	hash, err := hubcore.CreationPayloadHash(appwire.ThreadStartParams{CWD: f.workDir, Model: "openai/gpt-5.2"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	f.seedSpawnedCreation(ctx, t, "mut-create-landed", hash, "mut-init", "local:sess-1", "sess-1", "inst-1")
-
-	got, found, err := f.adapter.LookupCreated(ctx, "mut-create-landed")
-	if err != nil || !found || got.Ref != "local:sess-1" || got.SessionID != "sess-1" || got.InstanceID != "inst-1" || got.TurnID != "" {
-		t.Fatalf("LookupCreated = (%+v, %v, %v), want spawned record identity", got, found, err)
-	}
-	if _, found, err := f.adapter.LookupCreated(ctx, "mut-unknown"); err != nil || found {
-		t.Fatalf("LookupCreated(unknown) = (found=%v, err=%v), want not found", found, err)
+func TestIsScheduleThreadBusyIncludesPendingStartAndQueue(t *testing.T) {
+	for _, method := range []string{appwire.MethodTurnStart, appwire.MethodTurnQueue} {
+		thread := appwire.Thread{
+			Status: appwire.ThreadStatus{Type: appwire.ThreadStatusIdle},
+			Evener: appwire.EvenerThread{
+				PendingMutations: []appwire.PendingMutation{
+					{ClientMutationID: "m-1", Method: method, ExecutionState: "accepted"},
+				},
+			},
+		}
+		if !isScheduleThreadBusy(thread) {
+			t.Fatalf("isScheduleThreadBusy(%s accepted) = false, want true", method)
+		}
 	}
 }

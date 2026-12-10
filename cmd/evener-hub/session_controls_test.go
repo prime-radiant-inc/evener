@@ -31,17 +31,17 @@ func TestSessionOperationsControl_ResumeHonorsAutomaticFlag(t *testing.T) {
 	defer cancel()
 
 	prov := &scheduleScriptedProvider{}
-	f := newScheduleAdapterFixture(t, prov)
+	f := newScheduleRPCWebFixture(t, prov)
 	locks := hubcore.NewResumeLocks()
-	f.cfg.ResumeLocks = locks
-	f.cfg.Roster = hubcore.NewRoster("", nil)
-	f.operations.cfg = f.cfg
+	f.web.cfg.ResumeLocks = locks
+	f.web.cfg.Roster = hubcore.NewRoster("", nil)
+	f.web.schedules.operations.cfg = f.web.cfg
 
-	daemon := newScheduleTestDaemon(t, f.stateDir, f.workDir, true, prov)
+	daemon := newScheduleTestDaemon(t, f.spawner.stateDir, f.workDir, true, prov)
 	f.spawner.addExistingDaemon(daemon)
 	sessID := daemon.entry.SessionID
 	f.spawner.stopDaemon(sessID)
-	f.cfg.Past.RefreshOne(sessID)
+	f.web.cfg.Past.RefreshOne(sessID)
 
 	finish := locks.BeginForceStop([]string{sessID})
 	if _, err := locks.PersistForceStop([]string{sessID}, sessID, daemonprocess.Target{}); err != nil {
@@ -53,7 +53,7 @@ func TestSessionOperationsControl_ResumeHonorsAutomaticFlag(t *testing.T) {
 	finish.Finish(true)
 
 	// Automatic: true must be refused with sessionRecoveryAdmissionError and leave the Force-Stop fence intact.
-	if _, err := f.operations.Control(ctx, appwire.SessionControlRequest{
+	if _, err := f.web.schedules.operations.Control(ctx, appwire.SessionControlRequest{
 		Action: "resume",
 		Resume: &appwire.ThreadResumeParams{Ref: "local:" + sessID, Automatic: true},
 	}); !isSessionRecoveryAdmissionError(err) {
@@ -64,7 +64,7 @@ func TestSessionOperationsControl_ResumeHonorsAutomaticFlag(t *testing.T) {
 	}
 
 	// Without Automatic, explicit resume still clears the fence and resumes the session.
-	res, err := f.operations.Control(ctx, appwire.SessionControlRequest{
+	res, err := f.web.schedules.operations.Control(ctx, appwire.SessionControlRequest{
 		Action: "resume",
 		Resume: &appwire.ThreadResumeParams{Ref: "local:" + sessID},
 	})

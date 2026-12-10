@@ -814,12 +814,6 @@ func TestMutationStatusColdBareRefResolvesReplacementAlias(t *testing.T) {
 		if resp.Receipts[0].ThreadID != replacementID {
 			t.Fatalf("receipt threadId = %q, want %q", resp.Receipts[0].ThreadID, replacementID)
 		}
-
-		adapter := newHubScheduleAdapter(cfg, registry, nil, nil, nil)
-		res, found, err := adapter.LookupTurn(t.Context(), "local:"+originalID, "cm_after_clear")
-		if err != nil || !found || res.TurnID != "turn_cold" || res.SessionID != replacementID {
-			t.Fatalf("LookupTurn = (%+v, found=%v, err=%v), want turn_cold on %s", res, found, err, replacementID)
-		}
 	})
 
 	t.Run("exited_rendezvous_alias_marker", func(t *testing.T) {

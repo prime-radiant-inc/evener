@@ -80,8 +80,6 @@ func handleScheduleArm(ctx context.Context, schedules *hubSchedules, caller appw
 			return appwire.ScheduleResponse{}, err
 		}
 		resp.List = &listed
-		return resp, nil
-
 	case appwire.ScheduleActionGet:
 		view, err := svc.Get(ctx, req.ID)
 		if err != nil {
@@ -89,65 +87,53 @@ func handleScheduleArm(ctx context.Context, schedules *hubSchedules, caller appw
 		}
 		wireView := wireScheduleJobView(view)
 		resp.Job = &wireView
-		return resp, nil
-
 	case appwire.ScheduleActionCreate:
 		if req.Job == nil {
 			return appwire.ScheduleResponse{}, appwire.InvalidParams("job is required")
 		}
-		createdBy := "user"
-		if ref := strings.TrimSpace(caller.Ref); ref != "" {
-			createdBy = "model:" + ref
-		}
-		view, err := svc.Create(ctx, scheduleJobInputFromWire(*req.Job, createdBy))
+		view, err := svc.Create(ctx, scheduleJobInputFromWire(*req.Job, scheduleCreatedBy(caller)))
 		if err != nil {
 			return appwire.ScheduleResponse{}, scheduleWireError(err)
 		}
-		resp.Created = &appwire.ScheduleCreateResult{
-			Job: wireScheduleJobView(view),
-		}
-		return resp, nil
-
+		wireView := wireScheduleJobView(view)
+		resp.Job = &wireView
 	case appwire.ScheduleActionUpdate:
 		if req.Job == nil {
 			return appwire.ScheduleResponse{}, appwire.InvalidParams("job is required")
 		}
-		createdBy := "user"
-		if ref := strings.TrimSpace(caller.Ref); ref != "" {
-			createdBy = "model:" + ref
-		}
-		if err := svc.Update(ctx, req.ID, scheduleJobInputFromWire(*req.Job, createdBy)); err != nil {
+		if err := svc.Update(ctx, req.ID, scheduleJobInputFromWire(*req.Job, scheduleCreatedBy(caller))); err != nil {
 			return appwire.ScheduleResponse{}, scheduleWireError(err)
 		}
 		resp.Updated = true
-		return resp, nil
-
 	case appwire.ScheduleActionDelete:
 		if err := svc.Delete(ctx, req.ID); err != nil {
 			return appwire.ScheduleResponse{}, scheduleWireError(err)
 		}
 		resp.Deleted = true
-		return resp, nil
-
 	case appwire.ScheduleActionRunNow:
 		run, err := handleScheduleRunNow(ctx, schedules, req.ID)
 		if err != nil {
 			return appwire.ScheduleResponse{}, err
 		}
 		resp.Run = &run
-		return resp, nil
-
 	case appwire.ScheduleActionRuns:
 		runs, err := handleScheduleRuns(ctx, schedules, req.ID, req.Limit, req.Offset)
 		if err != nil {
 			return appwire.ScheduleResponse{}, err
 		}
 		resp.Runs = &runs
-		return resp, nil
 
 	default:
 		return appwire.ScheduleResponse{}, appwire.InvalidParams("unknown schedule action")
 	}
+	return resp, nil
+}
+
+func scheduleCreatedBy(caller appwire.ManagerView) string {
+	if ref := strings.TrimSpace(caller.Ref); ref != "" {
+		return "model:" + ref
+	}
+	return "user"
 }
 
 func handleScheduleList(ctx context.Context, schedules *hubSchedules) (appwire.ScheduleListResponse, error) {
@@ -163,11 +149,7 @@ func handleScheduleList(ctx context.Context, schedules *hubSchedules) (appwire.S
 	for _, view := range views {
 		jobs = append(jobs, wireScheduleJobView(view))
 	}
-	return appwire.ScheduleListResponse{
-		Jobs:         jobs,
-		Warnings:     warnings,
-		SchedulesDir: schedules.dir,
-	}, nil
+	return appwire.ScheduleListResponse{Jobs: jobs, Warnings: warnings, SchedulesDir: schedules.dir}, nil
 }
 
 func handleScheduleRuns(ctx context.Context, schedules *hubSchedules, id string, limit, offset int) (appwire.ScheduleRunsResponse, error) {
@@ -212,33 +194,23 @@ func scheduleWireError(err error) error {
 	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 		return err
 	}
+	conflict := func(cause string) error {
+		return appwire.WireError{
+			Code:    appwire.CodeConflict,
+			Message: err.Error(),
+			Data:    appwire.ErrorData{EvenerErrorInfo: appwire.ErrorConflict, Cause: cause},
+		}
+	}
 	switch {
 	case errors.Is(err, schedule.ErrActiveRun):
-		return appwire.WireError{
-			Code:    appwire.CodeConflict,
-			Message: err.Error(),
-			Data: appwire.ErrorData{
-				EvenerErrorInfo: appwire.ErrorConflict,
-				Cause:           schedule.ReasonActiveRun,
-			},
-		}
+		return conflict(schedule.ReasonActiveRun)
 	case errors.Is(err, schedule.ErrTargetBusy):
-		return appwire.WireError{
-			Code:    appwire.CodeConflict,
-			Message: err.Error(),
-			Data: appwire.ErrorData{
-				EvenerErrorInfo: appwire.ErrorConflict,
-				Cause:           schedule.ReasonTargetBusy,
-			},
-		}
+		return conflict(schedule.ReasonTargetBusy)
 	case errors.Is(err, schedule.ErrTargetMissing):
 		return appwire.WireError{
 			Code:    appwire.CodeUnavailable,
 			Message: err.Error(),
-			Data: appwire.ErrorData{
-				EvenerErrorInfo: appwire.ErrorResourceNotFound,
-				Cause:           schedule.ReasonTargetMissing,
-			},
+			Data:    appwire.ErrorData{EvenerErrorInfo: appwire.ErrorResourceNotFound, Cause: schedule.ReasonTargetMissing},
 		}
 	case errors.Is(err, schedule.ErrNotFound):
 		return appwire.ResourceNotFound(err.Error())
@@ -246,40 +218,23 @@ func scheduleWireError(err error) error {
 		return appwire.InvalidParams(err.Error())
 	case errors.Is(err, schedule.ErrReadOnly):
 		return appwire.Unavailable(err.Error())
-	case errors.Is(err, schedule.ErrLaunchRejected):
-		if wire, ok := errors.AsType[appwire.WireError](err); ok {
-			return wire
-		}
-		return appwire.Unavailable(err.Error())
-	case errors.Is(err, schedule.ErrMutationRejected):
-		if wire, ok := errors.AsType[appwire.WireError](err); ok {
-			return wire
-		}
-		return appwire.Conflict(err.Error())
-	default:
-		if wire, ok := errors.AsType[appwire.WireError](err); ok {
-			return wire
-		}
-		return appwire.InternalError(err.Error())
 	}
+	if wire, ok := errors.AsType[appwire.WireError](err); ok {
+		return wire
+	}
+	if errors.Is(err, schedule.ErrLaunchRejected) {
+		return appwire.Unavailable(err.Error())
+	}
+	return appwire.InternalError(err.Error())
 }
 
 func scheduleJobInputFromWire(in appwire.ScheduleJobInput, createdBy string) schedule.JobInput {
 	return schedule.JobInput{
-		Name:      in.Name,
-		Cron:      in.Cron,
-		Timezone:  in.Timezone,
-		Session:   in.Session,
-		Model:     in.Model,
-		Effort:    in.Effort,
-		CWD:       in.CWD,
-		Prompt:    in.Prompt,
-		Sandbox:   in.Sandbox,
-		Grace:     in.Grace,
-		MaxRun:    in.MaxRun,
-		KeepRuns:  in.KeepRuns,
-		Enabled:   in.Enabled,
-		CreatedBy: createdBy,
+		Name: in.Name, Cron: in.Cron, Timezone: in.Timezone,
+		Session: in.Session, Model: in.Model, Effort: in.Effort,
+		CWD: in.CWD, Prompt: in.Prompt, Sandbox: in.Sandbox,
+		Grace: in.Grace, MaxRun: in.MaxRun, KeepRuns: in.KeepRuns,
+		Enabled: in.Enabled, CreatedBy: createdBy,
 	}
 }
 
@@ -290,27 +245,14 @@ func wireScheduleJobView(view schedule.JobView) appwire.ScheduleJobView {
 		next = append(next, schedule.FormatUTCTime(ts))
 	}
 	out := appwire.ScheduleJobView{
-		ID:              def.ID,
-		Name:            def.Name,
-		Enabled:         def.Enabled,
-		Cron:            def.Cron,
-		Timezone:        def.Timezone,
-		Session:         def.Session,
-		Model:           def.Model,
-		Effort:          def.Effort,
-		CWD:             def.CWD,
-		Prompt:          def.Prompt,
-		Sandbox:         def.Sandbox,
-		Grace:           schedule.FormatDuration(def.Grace),
-		MaxRun:          schedule.FormatDuration(def.MaxRun),
-		KeepRuns:        def.KeepRuns,
-		CreatedBy:       def.CreatedBy,
-		CreatedAt:       schedule.FormatUTCTime(def.CreatedAt),
-		ContentHash:     view.ContentHash,
-		NextOccurrences: next,
-		TargetSession:   view.TargetSession,
-		FailStreak:      view.FailStreak,
-		PausedBy:        view.PausedBy,
+		ID: def.ID, Name: def.Name, Enabled: def.Enabled,
+		Cron: def.Cron, Timezone: def.Timezone, Session: def.Session,
+		Model: def.Model, Effort: def.Effort, CWD: def.CWD,
+		Prompt: def.Prompt, Sandbox: def.Sandbox,
+		Grace: schedule.FormatDuration(def.Grace), MaxRun: schedule.FormatDuration(def.MaxRun),
+		KeepRuns: def.KeepRuns, CreatedBy: def.CreatedBy,
+		CreatedAt: schedule.FormatUTCTime(def.CreatedAt), NextOccurrences: next,
+		TargetSession: view.TargetSession, FailStreak: view.FailStreak, PausedBy: view.PausedBy,
 	}
 	if view.ActiveRun != nil {
 		ar := wireScheduleRun(*view.ActiveRun)
@@ -325,19 +267,17 @@ func wireScheduleJobView(view schedule.JobView) appwire.ScheduleJobView {
 
 func wireScheduleRun(run schedule.Run) appwire.ScheduleRun {
 	return appwire.ScheduleRun{
-		RunID:          run.RunID,
-		Slot:           schedule.FormatUTCTime(run.Slot),
-		Manual:         run.Manual,
-		CollapsedCount: run.CollapsedCount,
-		Status:         run.Status,
-		Reason:         run.Reason,
-		SessionID:      run.SessionID,
-		InstanceID:     run.InstanceID,
-		Ref:            run.Ref,
-		TurnID:         run.TurnID,
-		Attempt:        run.Attempt,
-		StartedAt:      schedule.FormatUTCTime(run.StartedAt),
-		EndedAt:        schedule.FormatUTCTime(run.EndedAt),
-		Error:          run.Error,
+		RunID:      run.RunID,
+		Slot:       schedule.FormatUTCTime(run.Slot),
+		Manual:     run.Manual,
+		Status:     run.Status,
+		Reason:     run.Reason,
+		SessionID:  run.SessionID,
+		InstanceID: run.InstanceID,
+		Ref:        run.Ref,
+		TurnID:     run.TurnID,
+		StartedAt:  schedule.FormatUTCTime(run.StartedAt),
+		EndedAt:    schedule.FormatUTCTime(run.EndedAt),
+		Error:      run.Error,
 	}
 }

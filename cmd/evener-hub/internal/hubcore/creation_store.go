@@ -207,21 +207,6 @@ func (s *CreationStore) LookupExisting(ctx context.Context, id, payloadHash stri
 	return res, true, err
 }
 
-// LookupRecord returns a read-only snapshot of the persisted CreationRecord
-// for id without requiring a payload hash or acquiring execution ownership.
-func (s *CreationStore) LookupRecord(id string) (CreationRecord, bool) {
-	if s == nil {
-		return CreationRecord{}, false
-	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	rec, ok := s.records[id]
-	if !ok {
-		return CreationRecord{}, false
-	}
-	return cloneCreationRecord(rec), true
-}
-
 func (s *CreationStore) acquireExistingLocked(id, payloadHash string) (res CreationAcquireResult, waitOwner *CreationOwner, onWait func(), handled bool, err error) {
 	if owner := s.owners[id]; owner != nil {
 		if owner.payloadHash != payloadHash {
