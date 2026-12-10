@@ -611,15 +611,7 @@ func (s *LocalDaemonSource) ListThreads(ctx context.Context, _ appwire.ThreadLis
 	if err := ctx.Err(); err != nil {
 		return appwire.ThreadListResponse{}, err
 	}
-	slices.SortStableFunc(out.Data, func(a, b appwire.Thread) int {
-		if localThreadLess(a, b) {
-			return -1
-		}
-		if localThreadLess(b, a) {
-			return 1
-		}
-		return 0
-	})
+	slices.SortStableFunc(out.Data, localThreadCompare)
 	if err := ctx.Err(); err != nil {
 		return appwire.ThreadListResponse{}, err
 	}
@@ -2355,6 +2347,18 @@ func localThreadLess(a, b appwire.Thread) bool {
 		return cmp < 0
 	}
 	return compareLocalOrderText(firstLocalNonEmpty(a.ID, a.SessionID), firstLocalNonEmpty(b.ID, b.SessionID)) < 0
+}
+
+// localThreadCompare is the three-way form of localThreadLess for
+// slices.SortFunc.
+func localThreadCompare(a, b appwire.Thread) int {
+	if localThreadLess(a, b) {
+		return -1
+	}
+	if localThreadLess(b, a) {
+		return 1
+	}
+	return 0
 }
 
 func localThreadUpdatedAt(thread appwire.Thread) int64 {

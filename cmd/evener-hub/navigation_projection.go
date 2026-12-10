@@ -357,15 +357,7 @@ func navigationMergeProjectBucketsContext(ctx context.Context, buckets navigatio
 // navigationSortProjectsByName orders projects by name, matching hubcore's
 // project order. The comparator is total over distinct projects.
 func navigationSortProjectsByName(projects []hubcore.TreeProject) {
-	slices.SortStableFunc(projects, func(a, b hubcore.TreeProject) int {
-		if hubcore.ProjectNameLess(a, b) {
-			return -1
-		}
-		if hubcore.ProjectNameLess(b, a) {
-			return 1
-		}
-		return 0
-	})
+	slices.SortStableFunc(projects, hubcore.ProjectNameCompare)
 }
 
 // navigationMergeProjectGroupsContext merges the projects that share a Key
@@ -564,15 +556,7 @@ func navigationMergeProjectTierContext(ctx context.Context, first hubcore.TreePr
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	slices.SortStableFunc(rows, func(a, b hubcore.TreeNode) int {
-		if hubcore.ProjectTreeNodeLess(a, b) {
-			return -1
-		}
-		if hubcore.ProjectTreeNodeLess(b, a) {
-			return 1
-		}
-		return 0
-	})
+	slices.SortStableFunc(rows, hubcore.ProjectTreeNodeCompare)
 	return rows, nil
 }
 
@@ -1573,15 +1557,7 @@ func (p *navigationProjector) projectTier(project hubcore.TreeProject, tier stri
 	// recent-activity page continues exactly where the previous one stopped.
 	if sortKey == "lastActivity" {
 		rows = slices.Clone(rows)
-		slices.SortStableFunc(rows, func(a, b hubcore.TreeNode) int {
-			if hubcore.TreeNodeLess(a, b) {
-				return -1
-			}
-			if hubcore.TreeNodeLess(b, a) {
-				return 1
-			}
-			return 0
-		})
+		slices.SortStableFunc(rows, hubcore.TreeNodeCompare)
 	}
 	page, sourceRemaining := navigationPage(rows, offset, limit, maxNavigationSectionRows)
 	sessions := p.projectNodes(page, maxNavigationSectionRows)

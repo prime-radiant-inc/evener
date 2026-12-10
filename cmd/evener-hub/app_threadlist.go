@@ -255,15 +255,7 @@ func hubThreadListWithSourceTimeoutAndStates(ctx context.Context, cfg hubcore.We
 			}
 		}
 	}
-	slices.SortStableFunc(threads, func(a, b appwire.Thread) int {
-		if hubcore.AppwireThreadLess(a, b) {
-			return -1
-		}
-		if hubcore.AppwireThreadLess(b, a) {
-			return 1
-		}
-		return 0
-	})
+	slices.SortStableFunc(threads, hubcore.AppwireThreadCompare)
 	if params.Limit > 0 && len(threads) > params.Limit {
 		threads = threads[:params.Limit]
 	}

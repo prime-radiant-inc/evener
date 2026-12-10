@@ -1160,15 +1160,7 @@ func (r *Roster) listLocked() []LiveEntry {
 	for _, e := range bySession {
 		out = append(out, e)
 	}
-	slices.SortStableFunc(out, func(a, b LiveEntry) int {
-		if liveEntryLess(a, b) {
-			return -1
-		}
-		if liveEntryLess(b, a) {
-			return 1
-		}
-		return 0
-	})
+	slices.SortStableFunc(out, liveEntryCompare)
 	return out
 }
 

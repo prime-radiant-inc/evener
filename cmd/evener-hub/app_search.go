@@ -447,13 +447,7 @@ func searchInSessions(ctx context.Context, cfg hubcore.WebConfig, query, scope s
 
 func sortLiveForSearch(live []hubcore.LiveEntry, past *hubcore.PastIndex) {
 	slices.SortStableFunc(live, func(a, b hubcore.LiveEntry) int {
-		if hubcore.LiveEntryWithPastLess(a, b, past) {
-			return -1
-		}
-		if hubcore.LiveEntryWithPastLess(b, a, past) {
-			return 1
-		}
-		return 0
+		return hubcore.LiveEntryWithPastCompare(a, b, past)
 	})
 }
 

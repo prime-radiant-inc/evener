@@ -233,15 +233,7 @@ func (p navigationProjection) archivedList(ctx context.Context, catalog navigati
 	rows, _ := project.TierRows("archived")
 	if sortKey == "lastActivity" {
 		rows = slices.Clone(rows)
-		slices.SortFunc(rows, func(a, b hubcore.TreeNode) int {
-			if hubcore.TreeNodeLess(a, b) {
-				return -1
-			}
-			if hubcore.TreeNodeLess(b, a) {
-				return 1
-			}
-			return 0
-		})
+		slices.SortFunc(rows, hubcore.TreeNodeCompare)
 	}
 	logical, err := navigationLogicalNodesContext(ctx, p, rows)
 	if err != nil {
