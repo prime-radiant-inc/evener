@@ -18,14 +18,14 @@ External prior-art retrieval experiments in `codegraff`'s `codedb` integration (
 | --- | --- | --- | --- |
 | Execution locus | In-process inside `agent/execenv` | Child process via `agent/internal/mcp/manager.go` | Per-call `gopls`/`tsserver` spawn, or remote/cheap-LLM calls |
 | Startup and tail latency | Sub-second bounded walk per call | 10s `connectOne` / `reconnectDialTimeout`, 30s `reconnectBackoff` | Multi-second monorepo cold LSP load (`ADR 0344`); O(N) HTTP latency |
-| Sandbox confinement | Direct `sandboxFS`, `underMasked`, and `openBeneathRoot` | `WithSandboxWrapper` and `confineCommandUnderSandbox` | Egress risk for remote rerankers; cache/tmp friction under `bwrap` |
+| Sandbox confinement | Native grep traversal (`sandboxFS` + `grepAdmitFS`) | `WithSandboxWrapper` and `confineCommandUnderSandbox` | Egress risk for remote rerankers; cache/tmp friction under `bwrap` |
 | Worktree live edits | Reads active `LocalExecutionEnvironment.RootDir` | Requires re-rooting or per-worktree daemon on `enterWorktree` | Stale LSP workspace or re-index on `WithWorkingDirectory` |
 | Network egress | Zero egress | Zero when stdio local-only (`DenyNetworkException` safe) | Remote embedding/rerank violates local-only default |
 | Structural fidelity | Exact Go AST (`go/ast`) plus lexical scan for TS/Swift/Python/Rust | Depends on external index binary (such as `codedb mcp .`) | Full compiler types (LSP) at prohibitive cold-start cost |
 
 ### Option A: In-process lexical and AST extractor (Recommended Phase 1)
 
-Expose optional structural navigation backed by an in-process capability on `agent/execenv.LocalExecutionEnvironment`, parallel to `StructuredGrepExecutor`, `GlobBudgeter`, and `DirListBudgeter` (`agent/execenv/execenv.go`). For Go files, parse directly with Go standard library `go/ast` and `go/parser` (zero external binaries, zero CGo). For TypeScript/JavaScript, Swift, Python, and Rust, run a lightweight ctags-free line/brace/indentation scanner that extracts top-level declarations, signatures, receiver/class scopes, and line ranges. Traversal selects its filesystem layer through `e.sandbox()` (`agent/execenv/local_scratch.go`): confined environments (including `WriteBlocked` `ModeOff` delegates) route through `sandboxFS` base checks (`openReadBaseFd` / `openRead`), `secureDirFS` with `openBeneathRoot`, and descendant `underMasked` pruning; only unconfined environments (`e.sandbox() == nil`) walk via `boundedDirFS`. Both paths enforce chunked `GlobBudget` limits, single-walk `readIgnoreRules` `.gitignore` loading, and a pre-filter `<= 10,000` examined-entry visit cap (`agent/execenv/securepath_browse.go`, `agent/execenv/search_patterns.go`).
+Expose optional structural navigation backed by an in-process capability on `agent/execenv.LocalExecutionEnvironment`, parallel to `StructuredGrepExecutor`, `GlobBudgeter`, and `DirListBudgeter` (`agent/execenv/execenv.go`). For Go files, parse directly with Go standard library `go/ast` and `go/parser` (zero external binaries, zero CGo). For TypeScript/JavaScript, Swift, Python, and Rust, run a lightweight ctags-free line/brace/indentation scanner that extracts top-level declarations, signatures, receiver/class scopes, and line ranges. File discovery, policy confinement, nonblocking stream admission, and `.gitignore` loading reuse native grep's existing traversal (`grepTreeWalk` via `sandboxFS.grepNativeInternal` or `grepNativeSkippingStructured` in `agent/execenv/local_search.go`, `agent/execenv/securepath_browse_fdops_unix.go`, and `agent/execenv/securepath_browse.go`), attaching a file-byte parser callback where `grepTreeWalk` consumes file bytes plus a pre-filter `<= 10,000` entry visit limit.
 
 ### Option B: Managed local MCP integration
 
@@ -48,18 +48,14 @@ flowchart TD
     Model[Model request with frozen req.Tools] --> Dispatch{Deferred tool or tool_search}
     Dispatch -->|tool_search / reactive disclosure| Schema[Full schema delivered in conversation tail]
     Dispatch -->|symbol_around / code_outline / callpath| Handler[agent tool handler via reg.Register]
-    Handler --> Cap{Check e.sandbox}
-    Cap -->|non-nil sandboxFS| BaseOpen[sandboxFS.openReadBaseFd or openRead + secureDirFS]
-    Cap -->|nil unconfined| UnconfinedWalk[boundedDirFS over RootDir]
-    BaseOpen --> MaskGate[underMasked prunes masked dirs and files before ignore read or descend]
-    UnconfinedWalk --> Filter[Single walk: pre-filter 10k visit cap + readDirChunked + readIgnoreRules]
-    MaskGate --> Filter
-    Filter --> Read[openBeneathRoot or DirFS Open + readBounded]
-    Read --> ParseGo[Go files: go/parser + go/ast]
-    Read --> ParseLex[TS / Swift / Python / Rust: lexical block scanner]
-    ParseGo --> Composer[One-shot composer: mark partial if visit cap hit]
+    Handler --> Cap{Optional execenv capability}
+    Cap -->|LocalExecutionEnvironment| GrepWalk[Shared native grep traversal: grepTreeWalk + pre-filter 10k visit stop]
+    GrepWalk -->|Go file bytes| ParseGo[go/parser + go/ast]
+    GrepWalk -->|TS / Swift / Python / Rust bytes| ParseLex[Lexical block scanner]
+    ParseGo --> Composer[One-shot composer: build-tag distinct + mark partial if visit cap hit]
     ParseLex --> Composer
-    Composer --> Result[Bounded StructuredResult under registry limits]
+    Composer --> Bound[Bound Output via registry limits and Value via 2 MiB JSON cap]
+    Bound --> Result[StructuredResult]
 ```
 
 ## Tool surface and KV-cache discipline
@@ -76,31 +72,30 @@ Following the composer pattern (`ADR 0019`, `codedb_around.zig`), Phase 1 propos
 
 Each verb compresses a 2-to-4-turn search-and-read sequence into one bounded call while leaving full body edits anchored on exact line numbers for `read_file`, `edit_file`, or `apply_patch`. Platform-specific and build-constrained definitions stay distinct: `symbol_around` and `callpath` key symbols by defining file and record parsed `//go:build` headers or OS/arch filename suffixes (`_linux.go`, `_darwin.go`), reporting multi-target paths as source-level candidates whenever every hop's build constraint remains unverified for the active host. For example, `secureDirFS.Open` (`agent/execenv/securepath_browse_fdops_unix.go`, `linux || darwin`) calls `openBeneathRoot`, which resolves to `openat2Retry` on Linux (`agent/execenv/securepath_linux.go`) and reaches `walkComponents` strictly on Darwin (`agent/execenv/securepath_darwin.go`).
 
-### Deferred surface and KV-cache preservation
+### Deferred surface, KV-cache preservation, and structured output bounds
 
 Evener freezes `systemPromptFrozen` (`agent/session_prompts.go`) at launch and builds one immutable wire `req.Tools` slice via `rebuildToolDefsCache` (`agent/session_tool_definitions.go`). Adding verbose JSON schemas to `defaultPreloadedTools` inflates Turn-1 input tokens across every session, including prose, ops, and small-repo tasks that skip structural navigation.
 
-To preserve the KV-cache prefix and zero Turn-1 prompt-prose bloat:
+To preserve the KV-cache prefix, keep Turn-1 prose unchanged, and bound code-mode responses:
 
 1. **Register as deferred built-in tools:** Exclude `code_outline`, `symbol_around`, and `callpath` from `defaultPreloadedTools` (`agent/session_tool_definitions.go`). Each emits only a bare `deferredToolStub` (name, empty description, open object schema) in `cachedToolDefs`, keeping full parameter schemas out of Turn 1.
 2. **Discover via `tool_search` and `--preload-tool`:** Models load full schemas on demand via `execToolSearch` (`agent/session_tools_deferred.go`), which emits schema JSON into the tool-result tail while leaving `cachedToolDefs` byte-identical across turns. Workflows that rely heavily on structural navigation can opt in upfront via `SessionConfig.PreloadTools` (`agent/session_config.go`).
-3. **Integrate cleanly with `run_code`:** Under `ToolModeCodeModeOnly` (`agent/session_tool_definitions.go`, `agent/session_tools_codemode.go`), structural tools join `tools.<name>` inside `run_code` via `isCodeModeOnlySurfaceLocked`, matching `grep`, `glob`, and `list_dir`.
+3. **Integrate cleanly with `run_code` and bound `StructuredResult.Value`:** Under `ToolModeCodeModeOnly` (`agent/session_tool_definitions.go`, `agent/session_tools_codemode.go`), structural tools join `tools.<name>` inside `run_code` via `isCodeModeOnlySurfaceLocked`. Because `dispatchedResult` (`agent/internal/tool/registry.go`) truncates `StructuredResult.Output` while passing `StructuredResult.Value` verbatim to `run_code` (whose bridge enforces a 4 MiB frame cap), the tool adapter bounds `StructuredResult.Value` to `<= 2 MiB` JSON-encoded bytes before returning (mirroring `maxGrepStructuredEncodedBytes` and `boundGrepStructuredMatches` in `agent/session_tools_shell.go`), preserving leading rows and setting `truncated: true` when clipped.
 4. **Keep `grep` and `shell` unobstructed:** Leave `grep` (`grep_search`), `glob`, and `shell` unconditionally available and unintercepted (avoiding `codedb_guard_scope.zig` blocking friction). Regex search and shell pipelines handle string literals, comments, templates, configuration files, and cross-language queries that structural symbol scanners omit.
 
 ## Sandbox, symlink, and worktree contracts (S13, S14)
 
-Structural navigation reads user source trees and must obey Evener's S13 worktree and S14 sandbox invariants (`agent/sandbox/resolve.go`, `agent/execenv/securepath.go`):
+Structural navigation reads user source trees through native grep's existing traversal and admission pipeline (`grepTreeWalk` in `agent/execenv/securepath_browse.go`, `agent/execenv/local_search.go`, `agent/execenv/securepath_browse_fdops_unix.go`) so it inherits S13 worktree and S14 sandbox invariants directly:
 
-1. **Root, symlink, and descendant-mask confinement:** Traversal checks `e.sandbox()` (`agent/execenv/local_scratch.go`), which returns non-nil whenever `ResolvedPolicy.FileToolConfined()` holds (every enforced mode plus write-blocked `ModeOff` delegates). Confined environments open base targets via `sandboxFS.openReadBaseFd` or `openRead` (`agent/execenv/securepath_fdops_unix.go`) and walk via `secureDirFS` (`agent/execenv/securepath_browse_fdops_unix.go`), opening every directory and source file via `openBeneathRoot` (`RESOLVE_BENEATH | RESOLVE_NO_SYMLINKS` on Linux in `agent/execenv/securepath_linux.go`, component-wise `O_NOFOLLOW` on Darwin in `agent/execenv/securepath_darwin.go`). Unconfined environments where `e.sandbox()` returns nil walk via `boundedDirFS` (`agent/execenv/search_patterns.go`). Because `secureDirFS` enforces root containment and symlink refusal while leaving descendant mask checks to the walker, the structural walker applies `s.underMasked` (`ResolvedPolicy.Masks`) identically to `grepTreeWalk` (`agent/execenv/securepath_browse.go`): pruning masked directories (`fs.SkipDir`) before descending and skipping masked files before reading `.gitignore` rules or source bytes. Pseudo-filesystems (`pseudoFsRoots` in `agent/execenv/securepath_browse.go`) and symlink escapes fail closed or stay invisible.
-2. **Work and byte bounds:** Directory listings reuse `GlobBudget` and `readDirChunked` (`agent/execenv/search_patterns.go`) for chunked directory reads, per-directory entry limits, live-entry ceilings, and `.gitignore` rule budgets. Because `GlobBudget.match()` counts only matched results up to `maxGlobMatches` (`10_000`), the structural walker adds an explicit pre-filter examined-entry visit counter capped at `<= 10,000` entries per call (charged before language/symbol filtering). Reaching the visit cap stops the scan cleanly, marks the response as partial/truncated, and scopes any `callpath` shortest-path claim strictly to the examined files. File reads use `readBounded` (`grepMaxFileBytes = 16 << 20`, cancellation-checked, stall-deadline armed via `armStreamDeadline`) and skip NUL-bearing binary files.
-3. **Single-walk `.gitignore` and dotfile alignment:** The walker loads each admitted directory's `.gitignore` incrementally during its single visit-capped walk via `readIgnoreRules` and `e.ignoreMatcherCacheFor()` (`agent/execenv/gitignore.go`, backed by `ignoreMatchers` in `agent/execenv/local.go`), matching `grepTreeWalk.loadDirIgnores` (`agent/execenv/securepath_browse.go`) and avoiding the separate `fs.WalkDir` pass in `loadIgnoreSetCached`. Mask checks run on each `.gitignore` path before calling `readIgnoreRules`, and dotfile or ignored subtrees skip before charging downstream source reads.
-4. **Live working-tree freshness across worktree swaps:** Uncommitted edits are parsed directly from the active filesystem on each call, avoiding stale background index snapshots. When `manage_worktree` switches lanes via `enterWorktree` or `exitWorktree` (`agent/session_worktree_state.go`), the updated `LocalExecutionEnvironment` (from `WithWorkingDirectory`) immediately anchors all `outline`, `around`, and `callpath` queries to the new worktree root. Any optional per-environment AST/symbol cache must key entries by full stat identity `(canonical_path, dev, ino, size, mtime_ns, ctime_ns)` on Linux and Darwin (falling back to `(canonical_path, size, mtime_ns)` only where those dimensions are absent) so rapid same-size, same-mtime edits or `mv` swaps invalidate cleanly.
+1. **Shared policy confinement, symlink refusal, and nonblocking reads:** Reusing native grep's setup (`e.sandbox()` in `agent/execenv/local_scratch.go`, `openReadBaseFd` / `openRead`, `secureDirFS` + `openBeneathRoot`, `underMasked` pruning in `grepTreeWalk`, and `grepAdmitFS` + `readBounded` with `grepMaxFileBytes = 16 << 20` and `armStreamDeadline` on the unconfined `e.sandbox() == nil` arm) ensures write-blocked `ModeOff` delegates and enforced modes alike keep symlink refusal, descendant mask pruning, pseudo-filesystem skips (`pseudoFsRoots`), and nonblocking special-file admission without a duplicate traversal stack.
+2. **Pre-filter visit stop and single-pass `.gitignore`:** `grepTreeWalk` already performs single-pass `.gitignore` discovery via `loadDirIgnores` (`readIgnoreRules` and `e.ignoreMatcherCacheFor()` in `agent/execenv/gitignore.go`, backed by `ignoreMatchers` in `agent/execenv/local.go`) and bounds directory materialization via `GlobBudget` / `readDirChunked` (`agent/execenv/search_patterns.go`). Adding a pre-filter visit counter (`<= 10,000` entries per call) stops the `grepTreeWalk` visitor before language parsing once reached, marks the response partial/truncated, and scopes any `callpath` shortest-path claim strictly to examined files.
+3. **Live working-tree freshness across worktree swaps:** Uncommitted edits are parsed directly from the active filesystem on each call, avoiding stale background index snapshots. When `manage_worktree` switches lanes via `enterWorktree` or `exitWorktree` (`agent/session_worktree_state.go`), the updated `LocalExecutionEnvironment` (from `WithWorkingDirectory`) immediately anchors all `outline`, `around`, and `callpath` queries to the new worktree root. Any optional per-environment AST/symbol cache must key entries by full stat identity `(canonical_path, dev, ino, size, mtime_ns, ctime_ns)` on Linux and Darwin (falling back to `(canonical_path, size, mtime_ns)` only where those dimensions are absent) so rapid same-size, same-mtime edits or `mv` swaps invalidate cleanly.
 
 ## Evaluation gate before shipping
 
 No structural tool or prompt mention enters `agent/` without passing the three-tier verification protocol in `docs/developing-evener/system-prompting.md` ("Testing and evaluating prompt changes"):
 
-1. **Deterministic structural and confinement tests:** Verify `TestShippedPromptsOnlyNameToolsTheSessionHas` (`agent/bundled_prompt_tool_mentions_test.go`), `TestSystemPromptRendersForEveryConfiguration` and `TestSystemPromptRendersTheSessionData` (`agent/system_prompt_test.go`), and `TestOneShotOmitsCeremonyTools` (`agent/oneshot_ceremony_test.go`), plus `execenv` sandbox arm-parity tests covering `openBeneathRoot`, `Masks`, pre-filter visit caps and partial-result reporting, and live uncommitted edits.
+1. **Deterministic structural and confinement tests:** Verify `TestShippedPromptsOnlyNameToolsTheSessionHas` (`agent/bundled_prompt_tool_mentions_test.go`), `TestSystemPromptRendersForEveryConfiguration` and `TestSystemPromptRendersTheSessionData` (`agent/system_prompt_test.go`), and `TestOneShotOmitsCeremonyTools` (`agent/oneshot_ceremony_test.go`), plus `execenv` sandbox arm-parity tests covering `openBeneathRoot`, `Masks`, pre-filter visit caps, `StructuredResult.Value` truncation under `run_code`, and live uncommitted edits.
 2. **Zero-container prefix replay:** Replay recorded `.api.jsonl` Turn 1 through Turn 3 traces comparing baseline vs. deferred-stub `req.Tools` to verify zero Turn-1 overthinking or reasoning-token inflation.
 3. **Paired AB/BA container benchmark and model checks:** Run wave-interleaved AB/BA trials with `--api-log on` across multiple model families and large Go, TypeScript, and Swift suites against identical base commits, plus weak-model schema microbenchmarks and `evener doctor` session-health audits. Promotion requires `>=` raw pass parity, zero reasoning-replay loss, and a net reduction in total normalized input tokens (uncached + cache read + cache write), output tokens (including reasoning tokens and peak single-round output), and tool-call round counts, excluding provider rate-limit/outage pairs from efficiency deltas while reporting all raw outcomes side by side.
 
@@ -108,9 +103,9 @@ No structural tool or prompt mention enters `agent/` without passing the three-t
 
 | Component | Estimated size (LOC) | Scope |
 | --- | --- | --- |
-| `agent/execenv` capability + Go/lexical extractors | ~350 to 500 LOC | `go/ast` parser, TS/Swift/Python/Rust scanner, `sandboxFS` + `underMasked` + visit-capped walk |
-| `agent/internal/tool` + `agent/` deferred wiring | ~120 to 180 LOC | `DefCodeOutline`, `DefSymbolAround`, `DefCallpath`, `execenv` dispatch, `StructuredResult` |
-| Unit, sandbox-parity, and fuzz tests | ~500 to 800 LOC | Arm-parity, symlink/mask refusal, visit-cap truncation, parser fuzzing |
+| `agent/execenv` capability + Go/lexical extractors | ~280 to 420 LOC | `go/ast` parser, TS/Swift/Python/Rust scanner, `grepTreeWalk` file-visitor + visit-cap hook |
+| `agent/internal/tool` + `agent/` deferred wiring | ~140 to 200 LOC | `DefCodeOutline`, `DefSymbolAround`, `DefCallpath`, 2 MiB `StructuredResult.Value` bound |
+| Unit, sandbox-parity, and fuzz tests | ~500 to 800 LOC | Arm-parity, symlink/mask refusal, visit-cap and `run_code` size bounds, parser fuzzing |
 
 ## Known gaps (deferred to implementation)
 
