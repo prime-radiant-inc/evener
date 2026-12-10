@@ -320,13 +320,12 @@ test("client swap mid-mutation ignores late settlement from the old client and k
   expect(result.current.state.jobs.map((job) => job.id)).toEqual(["new-job"]);
 });
 
-test("setEnabled sets pausedBy to user when disabling a fail-streak job and clears pause and repairError on enable", async () => {
+test("setEnabled sets pausedBy to user when disabling a fail-streak job and clears pause on enable", async () => {
   let hubJob = makeJob({
     id: "broken",
     enabled: true,
     pausedBy: "fail_streak",
     failStreak: 5,
-    repairError: "creator session deleted",
   });
   client.on("evener/hub/schedule/list", () => ({
     jobs: [hubJob],
@@ -335,7 +334,7 @@ test("setEnabled sets pausedBy to user when disabling a fail-streak job and clea
   }));
   client.on("evener/hub/schedule/set_enabled", (params) => {
     hubJob = params.enabled
-      ? { ...hubJob, enabled: true, pausedBy: "", failStreak: 0, repairError: "" }
+      ? { ...hubJob, enabled: true, pausedBy: "", failStreak: 0 }
       : { ...hubJob, enabled: false, pausedBy: "user" };
     return {};
   });
@@ -354,7 +353,6 @@ test("setEnabled sets pausedBy to user when disabling a fail-streak job and clea
   expect(result.current.state.jobs[0]?.enabled).toBe(true);
   expect(result.current.state.jobs[0]?.pausedBy).toBe("");
   expect(result.current.state.jobs[0]?.failStreak).toBe(0);
-  expect(result.current.state.jobs[0]?.repairError).toBe("");
 });
 
 test("swapping to a non-ready client immediately resets stale jobs and status to loading", async () => {

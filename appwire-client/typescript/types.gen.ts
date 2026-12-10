@@ -4183,7 +4183,6 @@ export interface SandboxEscalationResolved {
 
 export interface ScheduleCreateResult {
   job: ScheduleJobView;
-  outcome: string;
 }
 
 export interface ScheduleDeleteParams {
@@ -4192,7 +4191,6 @@ export interface ScheduleDeleteParams {
 
 export interface ScheduleJobInput {
   name?: string;
-  declarationKey?: string;
   cron?: string;
   timezone?: string;
   session?: string;
@@ -4222,7 +4220,6 @@ export interface ScheduleJobView {
   grace: string;
   maxRun: string;
   keepRuns: number;
-  declarationKey?: string;
   createdBy: string;
   createdAt?: string;
   contentHash?: string;
@@ -4230,7 +4227,6 @@ export interface ScheduleJobView {
   targetSession?: string;
   failStreak?: number;
   pausedBy?: string;
-  repairError?: string;
   activeRun?: ScheduleRun;
   lastRun?: ScheduleRun;
 }

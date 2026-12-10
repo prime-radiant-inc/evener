@@ -202,19 +202,15 @@ public struct SandboxEscalationResolved: Codable, Hashable, Sendable {
 
 public struct ScheduleCreateResult: Codable, Hashable, Sendable {
     public var job: ScheduleJobView
-    public var outcome: String
 
     public init(
-        job: ScheduleJobView = ScheduleJobView(),
-        outcome: String = ""
+        job: ScheduleJobView = ScheduleJobView()
     ) {
         self.job = job
-        self.outcome = outcome
     }
 
     private enum CodingKeys: String, CodingKey {
         case job
-        case outcome
     }
 
     public init(from decoder: any Decoder) throws {
@@ -224,13 +220,11 @@ public struct ScheduleCreateResult: Codable, Hashable, Sendable {
         }
         let container: KeyedDecodingContainer<CodingKeys> = try decoder.container(keyedBy: CodingKeys.self)
         self.job = try container.decodeIfPresent(ScheduleJobView.self, forKey: .job) ?? ScheduleJobView()
-        self.outcome = try container.decodeIfPresent(String.self, forKey: .outcome) ?? ""
     }
 
     public func encode(to encoder: any Encoder) throws {
         var container: KeyedEncodingContainer<CodingKeys> = encoder.container(keyedBy: CodingKeys.self)
         try container.encode(self.job, forKey: .job)
-        try container.encode(self.outcome, forKey: .outcome)
     }
 }
 
@@ -264,7 +258,6 @@ public struct ScheduleDeleteParams: Codable, Hashable, Sendable {
 
 public struct ScheduleJobInput: Codable, Hashable, Sendable {
     public var name: String
-    public var declarationKey: String
     public var cron: String
     public var timezone: String
     public var session: String
@@ -280,7 +273,6 @@ public struct ScheduleJobInput: Codable, Hashable, Sendable {
 
     public init(
         name: String = "",
-        declarationKey: String = "",
         cron: String = "",
         timezone: String = "",
         session: String = "",
@@ -295,7 +287,6 @@ public struct ScheduleJobInput: Codable, Hashable, Sendable {
         enabled: Bool? = nil
     ) {
         self.name = name
-        self.declarationKey = declarationKey
         self.cron = cron
         self.timezone = timezone
         self.session = session
@@ -312,7 +303,6 @@ public struct ScheduleJobInput: Codable, Hashable, Sendable {
 
     private enum CodingKeys: String, CodingKey {
         case name
-        case declarationKey
         case cron
         case timezone
         case session
@@ -334,7 +324,6 @@ public struct ScheduleJobInput: Codable, Hashable, Sendable {
         }
         let container: KeyedDecodingContainer<CodingKeys> = try decoder.container(keyedBy: CodingKeys.self)
         self.name = try container.decodeIfPresent(String.self, forKey: .name) ?? ""
-        self.declarationKey = try container.decodeIfPresent(String.self, forKey: .declarationKey) ?? ""
         self.cron = try container.decodeIfPresent(String.self, forKey: .cron) ?? ""
         self.timezone = try container.decodeIfPresent(String.self, forKey: .timezone) ?? ""
         self.session = try container.decodeIfPresent(String.self, forKey: .session) ?? ""
@@ -353,9 +342,6 @@ public struct ScheduleJobInput: Codable, Hashable, Sendable {
         var container: KeyedEncodingContainer<CodingKeys> = encoder.container(keyedBy: CodingKeys.self)
         if !self.name.isEmpty {
             try container.encode(self.name, forKey: .name)
-        }
-        if !self.declarationKey.isEmpty {
-            try container.encode(self.declarationKey, forKey: .declarationKey)
         }
         if !self.cron.isEmpty {
             try container.encode(self.cron, forKey: .cron)
@@ -407,7 +393,6 @@ public struct ScheduleJobView: Codable, Hashable, Sendable {
     public var grace: String
     public var maxRun: String
     public var keepRuns: Int
-    public var declarationKey: String
     public var createdBy: String
     public var createdAt: String
     public var contentHash: String
@@ -415,7 +400,6 @@ public struct ScheduleJobView: Codable, Hashable, Sendable {
     public var targetSession: String
     public var failStreak: Int
     public var pausedBy: String
-    public var repairError: String
     public var activeRun: ScheduleRun?
     public var lastRun: ScheduleRun?
 
@@ -434,7 +418,6 @@ public struct ScheduleJobView: Codable, Hashable, Sendable {
         grace: String = "",
         maxRun: String = "",
         keepRuns: Int = 0,
-        declarationKey: String = "",
         createdBy: String = "",
         createdAt: String = "",
         contentHash: String = "",
@@ -442,7 +425,6 @@ public struct ScheduleJobView: Codable, Hashable, Sendable {
         targetSession: String = "",
         failStreak: Int = 0,
         pausedBy: String = "",
-        repairError: String = "",
         activeRun: ScheduleRun? = nil,
         lastRun: ScheduleRun? = nil
     ) {
@@ -460,7 +442,6 @@ public struct ScheduleJobView: Codable, Hashable, Sendable {
         self.grace = grace
         self.maxRun = maxRun
         self.keepRuns = keepRuns
-        self.declarationKey = declarationKey
         self.createdBy = createdBy
         self.createdAt = createdAt
         self.contentHash = contentHash
@@ -468,7 +449,6 @@ public struct ScheduleJobView: Codable, Hashable, Sendable {
         self.targetSession = targetSession
         self.failStreak = failStreak
         self.pausedBy = pausedBy
-        self.repairError = repairError
         self.activeRun = activeRun
         self.lastRun = lastRun
     }
@@ -488,7 +468,6 @@ public struct ScheduleJobView: Codable, Hashable, Sendable {
         case grace
         case maxRun
         case keepRuns
-        case declarationKey
         case createdBy
         case createdAt
         case contentHash
@@ -496,7 +475,6 @@ public struct ScheduleJobView: Codable, Hashable, Sendable {
         case targetSession
         case failStreak
         case pausedBy
-        case repairError
         case activeRun
         case lastRun
     }
@@ -521,7 +499,6 @@ public struct ScheduleJobView: Codable, Hashable, Sendable {
         self.grace = try container.decodeIfPresent(String.self, forKey: .grace) ?? ""
         self.maxRun = try container.decodeIfPresent(String.self, forKey: .maxRun) ?? ""
         self.keepRuns = try container.decodeIfPresent(Int.self, forKey: .keepRuns) ?? 0
-        self.declarationKey = try container.decodeIfPresent(String.self, forKey: .declarationKey) ?? ""
         self.createdBy = try container.decodeIfPresent(String.self, forKey: .createdBy) ?? ""
         self.createdAt = try container.decodeIfPresent(String.self, forKey: .createdAt) ?? ""
         self.contentHash = try container.decodeIfPresent(String.self, forKey: .contentHash) ?? ""
@@ -529,7 +506,6 @@ public struct ScheduleJobView: Codable, Hashable, Sendable {
         self.targetSession = try container.decodeIfPresent(String.self, forKey: .targetSession) ?? ""
         self.failStreak = try container.decodeIfPresent(Int.self, forKey: .failStreak) ?? 0
         self.pausedBy = try container.decodeIfPresent(String.self, forKey: .pausedBy) ?? ""
-        self.repairError = try container.decodeIfPresent(String.self, forKey: .repairError) ?? ""
         self.activeRun = try container.decodeIfPresent(ScheduleRun.self, forKey: .activeRun)
         self.lastRun = try container.decodeIfPresent(ScheduleRun.self, forKey: .lastRun)
     }
@@ -558,9 +534,6 @@ public struct ScheduleJobView: Codable, Hashable, Sendable {
         try container.encode(self.grace, forKey: .grace)
         try container.encode(self.maxRun, forKey: .maxRun)
         try container.encode(self.keepRuns, forKey: .keepRuns)
-        if !self.declarationKey.isEmpty {
-            try container.encode(self.declarationKey, forKey: .declarationKey)
-        }
         try container.encode(self.createdBy, forKey: .createdBy)
         if !self.createdAt.isEmpty {
             try container.encode(self.createdAt, forKey: .createdAt)
@@ -579,9 +552,6 @@ public struct ScheduleJobView: Codable, Hashable, Sendable {
         }
         if !self.pausedBy.isEmpty {
             try container.encode(self.pausedBy, forKey: .pausedBy)
-        }
-        if !self.repairError.isEmpty {
-            try container.encode(self.repairError, forKey: .repairError)
         }
         try container.encodeIfPresent(self.activeRun, forKey: .activeRun)
         try container.encodeIfPresent(self.lastRun, forKey: .lastRun)

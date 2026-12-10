@@ -99,7 +99,6 @@ export function JobRow({ job, now, isReady = true, onLoadRuns, onRunNow, onSetEn
   const nextMs = parseTimestampMs(nextIso);
   const lastRunEndedMs = parseTimestampMs(job.lastRun?.endedAt);
   const failStreak = job.failStreak ?? 0;
-  const repairError = job.repairError?.trim() ?? "";
 
   const hasChips = job.activeRun !== undefined || job.lastRun !== undefined || failStreak > 0 || Boolean(job.pausedBy);
 
@@ -274,14 +273,6 @@ export function JobRow({ job, now, isReady = true, onLoadRuns, onRunNow, onSetEn
           onClick={handleOpenDelete}
         />
       </div>
-
-      {repairError !== "" && (
-        <div className={styles.rowNotice}>
-          <InlineNotice tone="danger" data-kind="repair-error">
-            {repairError}
-          </InlineNotice>
-        </div>
-      )}
 
       {rowNotice !== null && (
         <div className={styles.rowNotice}>

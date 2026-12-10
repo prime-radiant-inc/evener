@@ -4168,7 +4168,6 @@ Underlying Go kind: `string` (no struct fields).
 | Field | Go type | Omitempty | Embedded |
 |-------|---------|-----------|----------|
 | `job` | [appwire.ScheduleJobView](#schedulejobview) |  |  |
-| `outcome` | string |  |  |
 
 
 ### `ScheduleDeleteParams`
@@ -4183,7 +4182,6 @@ Underlying Go kind: `string` (no struct fields).
 | Field | Go type | Omitempty | Embedded |
 |-------|---------|-----------|----------|
 | `name` | string | yes |  |
-| `declarationKey` | string | yes |  |
 | `cron` | string | yes |  |
 | `timezone` | string | yes |  |
 | `session` | string | yes |  |
@@ -4216,7 +4214,6 @@ Underlying Go kind: `string` (no struct fields).
 | `grace` | string |  |  |
 | `maxRun` | string |  |  |
 | `keepRuns` | int |  |  |
-| `declarationKey` | string | yes |  |
 | `createdBy` | string |  |  |
 | `createdAt` | string | yes |  |
 | `contentHash` | string | yes |  |
@@ -4224,7 +4221,6 @@ Underlying Go kind: `string` (no struct fields).
 | `targetSession` | string | yes |  |
 | `failStreak` | int | yes |  |
 | `pausedBy` | string | yes |  |
-| `repairError` | string | yes |  |
 | `activeRun` | \*[appwire.ScheduleRun](#schedulerun) | yes |  |
 | `lastRun` | \*[appwire.ScheduleRun](#schedulerun) | yes |  |
 

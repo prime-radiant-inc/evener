@@ -12,12 +12,6 @@ const (
 	ScheduleActionRuns   = "runs"
 )
 
-// Outcomes reported by ScheduleCreateResult.Outcome.
-const (
-	ScheduleCreateOutcomeCreated = "created"
-	ScheduleCreateOutcomeUpdated = "updated"
-)
-
 // ScheduleRequest carries one scheduled-job operation on the Manager
 // session-tools arm (evener/runtime/session/invoke, ScopeConnection). Action
 // selects one of list, get, create, update, delete, run_now, or runs.
@@ -52,20 +46,19 @@ func (r ScheduleRequest) Validate() error {
 // (evener/runtime/session/invoke, ScopeConnection). Pointer fields preserve the
 // distinction between omitted defaults and explicit values.
 type ScheduleJobInput struct {
-	Name           string `json:"name,omitempty"`
-	DeclarationKey string `json:"declarationKey,omitempty"`
-	Cron           string `json:"cron,omitempty"`
-	Timezone       string `json:"timezone,omitempty"`
-	Session        string `json:"session,omitempty"`
-	Model          string `json:"model,omitempty"`
-	Effort         string `json:"effort,omitempty"`
-	CWD            string `json:"cwd,omitempty"`
-	Prompt         string `json:"prompt,omitempty"`
-	Sandbox        string `json:"sandbox,omitempty"`
-	Grace          string `json:"grace,omitempty"`
-	MaxRun         string `json:"maxRun,omitempty"`
-	KeepRuns       *int   `json:"keepRuns,omitempty"`
-	Enabled        *bool  `json:"enabled,omitempty"`
+	Name     string `json:"name,omitempty"`
+	Cron     string `json:"cron,omitempty"`
+	Timezone string `json:"timezone,omitempty"`
+	Session  string `json:"session,omitempty"`
+	Model    string `json:"model,omitempty"`
+	Effort   string `json:"effort,omitempty"`
+	CWD      string `json:"cwd,omitempty"`
+	Prompt   string `json:"prompt,omitempty"`
+	Sandbox  string `json:"sandbox,omitempty"`
+	Grace    string `json:"grace,omitempty"`
+	MaxRun   string `json:"maxRun,omitempty"`
+	KeepRuns *int   `json:"keepRuns,omitempty"`
+	Enabled  *bool  `json:"enabled,omitempty"`
 }
 
 // ScheduleRun is the wire representation of one scheduled or manual execution
@@ -111,7 +104,6 @@ type ScheduleJobView struct {
 	Grace           string       `json:"grace"`
 	MaxRun          string       `json:"maxRun"`
 	KeepRuns        int          `json:"keepRuns"`
-	DeclarationKey  string       `json:"declarationKey,omitempty"`
 	CreatedBy       string       `json:"createdBy"`
 	CreatedAt       string       `json:"createdAt,omitempty"`
 	ContentHash     string       `json:"contentHash,omitempty"`
@@ -119,17 +111,14 @@ type ScheduleJobView struct {
 	TargetSession   string       `json:"targetSession,omitempty"`
 	FailStreak      int          `json:"failStreak,omitempty"`
 	PausedBy        string       `json:"pausedBy,omitempty"`
-	RepairError     string       `json:"repairError,omitempty"`
 	ActiveRun       *ScheduleRun `json:"activeRun,omitempty"`
 	LastRun         *ScheduleRun `json:"lastRun,omitempty"`
 }
 
-// ScheduleCreateResult reports whether a schedule create action on
-// evener/runtime/session/invoke (ScopeConnection) minted a new job ("created")
-// or updated an existing job matched by declarationKey ("updated").
+// ScheduleCreateResult carries the newly created job from a schedule create
+// action on evener/runtime/session/invoke (ScopeConnection).
 type ScheduleCreateResult struct {
-	Job     ScheduleJobView `json:"job"`
-	Outcome string          `json:"outcome"`
+	Job ScheduleJobView `json:"job"`
 }
 
 // ScheduleListResponse is the result of evener/hub/schedule/list (ScopeHub) and

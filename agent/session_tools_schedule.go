@@ -64,10 +64,6 @@ func DefSchedule() llm.ToolDefinition {
 						"name": map[string]any{
 							"type": "string",
 						},
-						"declaration_key": map[string]any{
-							"type":        "string",
-							"description": "Unique upsert key across jobs. Action 'create' with an existing declaration_key updates that job in place and preserves its current enabled state when enabled is omitted.",
-						},
 						"cron": map[string]any{
 							"type":        "string",
 							"description": "5-field cron, e.g. '30 8 * * MON-FRI'. Descriptors @daily, @hourly, @weekly, @monthly accepted.",
@@ -139,20 +135,19 @@ func (s *Session) composeHubScheduleTool() {
 }
 
 type scheduleToolJobArgs struct {
-	Name           string `json:"name"`
-	DeclarationKey string `json:"declaration_key"`
-	Cron           string `json:"cron"`
-	Timezone       string `json:"timezone"`
-	Session        string `json:"session"`
-	Model          string `json:"model"`
-	Effort         string `json:"effort"`
-	CWD            string `json:"cwd"`
-	Prompt         string `json:"prompt"`
-	Sandbox        string `json:"sandbox"`
-	Grace          string `json:"grace"`
-	MaxRun         string `json:"max_run"`
-	KeepRuns       *int   `json:"keep_runs"`
-	Enabled        *bool  `json:"enabled"`
+	Name     string `json:"name"`
+	Cron     string `json:"cron"`
+	Timezone string `json:"timezone"`
+	Session  string `json:"session"`
+	Model    string `json:"model"`
+	Effort   string `json:"effort"`
+	CWD      string `json:"cwd"`
+	Prompt   string `json:"prompt"`
+	Sandbox  string `json:"sandbox"`
+	Grace    string `json:"grace"`
+	MaxRun   string `json:"max_run"`
+	KeepRuns *int   `json:"keep_runs"`
+	Enabled  *bool  `json:"enabled"`
 }
 
 type scheduleToolArgs struct {
@@ -182,20 +177,19 @@ func decodeScheduleToolRequest(args map[string]any) (appwire.ScheduleRequest, er
 	}
 	if decoded.Job != nil {
 		req.Job = &appwire.ScheduleJobInput{
-			Name:           decoded.Job.Name,
-			DeclarationKey: decoded.Job.DeclarationKey,
-			Cron:           decoded.Job.Cron,
-			Timezone:       decoded.Job.Timezone,
-			Session:        decoded.Job.Session,
-			Model:          decoded.Job.Model,
-			Effort:         decoded.Job.Effort,
-			CWD:            decoded.Job.CWD,
-			Prompt:         decoded.Job.Prompt,
-			Sandbox:        decoded.Job.Sandbox,
-			Grace:          decoded.Job.Grace,
-			MaxRun:         decoded.Job.MaxRun,
-			KeepRuns:       decoded.Job.KeepRuns,
-			Enabled:        decoded.Job.Enabled,
+			Name:     decoded.Job.Name,
+			Cron:     decoded.Job.Cron,
+			Timezone: decoded.Job.Timezone,
+			Session:  decoded.Job.Session,
+			Model:    decoded.Job.Model,
+			Effort:   decoded.Job.Effort,
+			CWD:      decoded.Job.CWD,
+			Prompt:   decoded.Job.Prompt,
+			Sandbox:  decoded.Job.Sandbox,
+			Grace:    decoded.Job.Grace,
+			MaxRun:   decoded.Job.MaxRun,
+			KeepRuns: decoded.Job.KeepRuns,
+			Enabled:  decoded.Job.Enabled,
 		}
 	}
 	if err := req.Validate(); err != nil {
@@ -283,7 +277,6 @@ type scheduleToolJobView struct {
 	Grace           string           `json:"grace"`
 	MaxRun          string           `json:"max_run"`
 	KeepRuns        int              `json:"keep_runs"`
-	DeclarationKey  string           `json:"declaration_key,omitempty"`
 	CreatedBy       string           `json:"created_by"`
 	CreatedAt       string           `json:"created_at,omitempty"`
 	ContentHash     string           `json:"content_hash,omitempty"`
@@ -291,7 +284,6 @@ type scheduleToolJobView struct {
 	TargetSession   string           `json:"target_session,omitempty"`
 	FailStreak      int              `json:"fail_streak,omitempty"`
 	PausedBy        string           `json:"paused_by,omitempty"`
-	RepairError     string           `json:"repair_error,omitempty"`
 	ActiveRun       *scheduleToolRun `json:"active_run,omitempty"`
 	LastRun         *scheduleToolRun `json:"last_run,omitempty"`
 }
@@ -310,7 +302,6 @@ type scheduleGetToolResult struct {
 
 type scheduleCreateToolResult struct {
 	Action          string              `json:"action"`
-	Outcome         string              `json:"outcome"`
 	Job             scheduleToolJobView `json:"job"`
 	NextOccurrences []string            `json:"next_occurrences,omitempty"`
 }
@@ -383,7 +374,6 @@ func mapScheduleToolJobView(view appwire.ScheduleJobView) scheduleToolJobView {
 		Grace:           view.Grace,
 		MaxRun:          view.MaxRun,
 		KeepRuns:        view.KeepRuns,
-		DeclarationKey:  view.DeclarationKey,
 		CreatedBy:       view.CreatedBy,
 		CreatedAt:       view.CreatedAt,
 		ContentHash:     view.ContentHash,
@@ -391,7 +381,6 @@ func mapScheduleToolJobView(view appwire.ScheduleJobView) scheduleToolJobView {
 		TargetSession:   view.TargetSession,
 		FailStreak:      view.FailStreak,
 		PausedBy:        view.PausedBy,
-		RepairError:     view.RepairError,
 	}
 	if view.ActiveRun != nil {
 		ar := mapScheduleToolRun(*view.ActiveRun)
@@ -450,7 +439,6 @@ func mapScheduleToolResult(req appwire.ScheduleRequest, resp *appwire.ScheduleRe
 		}
 		return scheduleCreateToolResult{
 			Action:          action,
-			Outcome:         resp.Created.Outcome,
 			Job:             job,
 			NextOccurrences: next,
 		}, nil

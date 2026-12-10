@@ -96,20 +96,19 @@ func TestDefSchedule_SchemaStrict(t *testing.T) {
 	jobSchema := props["job"].(map[string]any)
 	jobProps := jobSchema["properties"].(map[string]any)
 	wantJobTypes := map[string]string{
-		"name":            "string",
-		"declaration_key": "string",
-		"cron":            "string",
-		"timezone":        "string",
-		"session":         "string",
-		"model":           "string",
-		"effort":          "string",
-		"cwd":             "string",
-		"prompt":          "string",
-		"sandbox":         "string",
-		"grace":           "string",
-		"max_run":         "string",
-		"keep_runs":       "integer",
-		"enabled":         "boolean",
+		"name":      "string",
+		"cron":      "string",
+		"timezone":  "string",
+		"session":   "string",
+		"model":     "string",
+		"effort":    "string",
+		"cwd":       "string",
+		"prompt":    "string",
+		"sandbox":   "string",
+		"grace":     "string",
+		"max_run":   "string",
+		"keep_runs": "integer",
+		"enabled":   "boolean",
 	}
 	if got, want := slices.Sorted(maps.Keys(jobProps)), slices.Sorted(maps.Keys(wantJobTypes)); !slices.Equal(got, want) {
 		t.Fatalf("job properties = %v, want %v", got, want)
@@ -152,7 +151,7 @@ func TestDefSchedule_SchemaStrict(t *testing.T) {
 		valid bool
 	}{
 		{"list", `{"action":"list"}`, true},
-		{"create_full", `{"action":"create","job":{"name":"Morning","declaration_key":"morning","cron":"30 8 * * MON-FRI","timezone":"America/Los_Angeles","session":"sticky","model":"openai/gpt-5.2","effort":"high","cwd":"/repo","prompt":"Check PRs","sandbox":"read-only","grace":"6h","max_run":"45m","keep_runs":20,"enabled":true}}`, true},
+		{"create_full", `{"action":"create","job":{"name":"Morning","cron":"30 8 * * MON-FRI","timezone":"America/Los_Angeles","session":"sticky","model":"openai/gpt-5.2","effort":"high","cwd":"/repo","prompt":"Check PRs","sandbox":"read-only","grace":"6h","max_run":"45m","keep_runs":20,"enabled":true}}`, true},
 		{"runs_paged", `{"action":"runs","id":"morning","limit":10,"offset":5}`, true},
 		{"missing_action", `{"id":"morning"}`, false},
 		{"invalid_action", `{"action":"pause"}`, false},
@@ -310,7 +309,6 @@ func TestScheduleTool_HandlerReachesArm(t *testing.T) {
 				Schedule: &appwire.ScheduleResponse{
 					Action: appwire.ScheduleActionCreate,
 					Created: &appwire.ScheduleCreateResult{
-						Outcome: appwire.ScheduleCreateOutcomeCreated,
 						Job: appwire.ScheduleJobView{
 							ID:              "sch_abc123",
 							Name:            "Morning PR review",
@@ -326,7 +324,6 @@ func TestScheduleTool_HandlerReachesArm(t *testing.T) {
 							Grace:           "6h",
 							MaxRun:          "45m",
 							KeepRuns:        15,
-							DeclarationKey:  "pr-review",
 							CreatedBy:       "model:local:manager",
 							ContentHash:     "sha256:deadbeef",
 							NextOccurrences: nextThree,
@@ -336,7 +333,7 @@ func TestScheduleTool_HandlerReachesArm(t *testing.T) {
 			}, nil
 		}
 
-		args := `{"action":"create","job":{"name":"Morning PR review","declaration_key":"pr-review","cron":"30 8 * * MON-FRI","timezone":"America/Los_Angeles","session":"sticky","model":"openai/gpt-5.2","effort":"high","cwd":"/repo","prompt":"Check PRs","sandbox":"read-only","grace":"6h","max_run":"45m","keep_runs":15,"enabled":false},"intent":"Creating morning review schedule"}`
+		args := `{"action":"create","job":{"name":"Morning PR review","cron":"30 8 * * MON-FRI","timezone":"America/Los_Angeles","session":"sticky","model":"openai/gpt-5.2","effort":"high","cwd":"/repo","prompt":"Check PRs","sandbox":"read-only","grace":"6h","max_run":"45m","keep_runs":15,"enabled":false},"intent":"Creating morning review schedule"}`
 		res := root.reg.ExecuteCall(ctx, root.currentEnv(), llm.ToolCallData{
 			ID:        "create-1",
 			Name:      "schedule",
@@ -354,7 +351,7 @@ func TestScheduleTool_HandlerReachesArm(t *testing.T) {
 			t.Fatalf("recorded schedule request = %+v", req.Schedule)
 		}
 		j := req.Schedule.Job
-		if j.Name != "Morning PR review" || j.DeclarationKey != "pr-review" ||
+		if j.Name != "Morning PR review" ||
 			j.Cron != "30 8 * * MON-FRI" || j.Timezone != "America/Los_Angeles" ||
 			j.Session != "sticky" || j.Model != "openai/gpt-5.2" ||
 			j.Effort != "high" || j.CWD != "/repo" || j.Prompt != "Check PRs" ||
@@ -365,7 +362,6 @@ func TestScheduleTool_HandlerReachesArm(t *testing.T) {
 
 		var out struct {
 			Action          string   `json:"action"`
-			Outcome         string   `json:"outcome"`
 			NextOccurrences []string `json:"next_occurrences"`
 			Job             struct {
 				ID              string   `json:"id"`
@@ -376,8 +372,8 @@ func TestScheduleTool_HandlerReachesArm(t *testing.T) {
 		if err := json.Unmarshal([]byte(res.Output), &out); err != nil {
 			t.Fatalf("unmarshal create output: %v\noutput=%s", err, res.Output)
 		}
-		if out.Action != appwire.ScheduleActionCreate || out.Outcome != appwire.ScheduleCreateOutcomeCreated {
-			t.Fatalf("create output action/outcome = (%q, %q)", out.Action, out.Outcome)
+		if out.Action != appwire.ScheduleActionCreate {
+			t.Fatalf("create output action = %q", out.Action)
 		}
 		if out.Job.ID != "sch_abc123" || out.Job.ContentHash != "sha256:deadbeef" {
 			t.Fatalf("create output job = %+v", out.Job)
@@ -410,7 +406,6 @@ func TestScheduleTool_HandlerReachesArm(t *testing.T) {
 								CreatedBy:       "user",
 								FailStreak:      2,
 								PausedBy:        "fail_streak",
-								RepairError:     "creator_busy",
 								NextOccurrences: []string{"2026-12-08T00:00:00Z"},
 								LastRun:         &appwire.ScheduleRun{RunID: "run_1", Slot: "2026-12-07T00:00:00Z", Status: "missed", Reason: "grace_expired"},
 							}},

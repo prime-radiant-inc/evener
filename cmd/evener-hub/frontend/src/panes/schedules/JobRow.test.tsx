@@ -354,38 +354,6 @@ test("expanded RunsDisclosure reloads when a refresh advances job.lastRun.runId"
   await within(row).findByRole("listitem", { name: "run_settled_9" });
 });
 
-test("surfaces non-empty repairError on the row and renders no repair notice when empty", async () => {
-  const repairMessage = "creator session local:gone is no longer present";
-  client.on("evener/hub/schedule/list", () => ({
-    jobs: [
-      makeJob({
-        id: "repair-failed",
-        name: "Repair failed job",
-        enabled: true,
-        pausedBy: "fail_streak",
-        failStreak: 5,
-        repairError: repairMessage,
-      }),
-      makeJob({
-        id: "healthy",
-        name: "Healthy job",
-        repairError: "",
-      }),
-    ],
-    warnings: [],
-    schedulesDir: "/tmp/schedules",
-  }));
-
-  renderPaneWithToasts();
-  const failedRow = await screen.findByRole("listitem", { name: "Repair failed job" });
-  const healthyRow = screen.getByRole("listitem", { name: "Healthy job" });
-
-  const repairAlert = within(failedRow).getByRole("alert");
-  expect(repairAlert.getAttribute("data-kind")).toBe("repair-error");
-  expect(repairAlert.textContent).toContain(repairMessage);
-  expect(within(healthyRow).queryByRole("alert")).toBeNull();
-});
-
 test("streak-paused job renders switch unchecked and one click issues set_enabled(true) to resume and re-read rebased Next", async () => {
   const staleNext = "2026-12-07T08:00:00Z";
   const rebasedNext = "2026-12-08T08:30:00Z";
@@ -398,7 +366,6 @@ test("streak-paused job renders switch unchecked and one click issues set_enable
         enabled: true,
         pausedBy: resumed ? "" : "fail_streak",
         failStreak: resumed ? 0 : 5,
-        repairError: resumed ? "" : "creator session gone",
         nextOccurrences: [resumed ? rebasedNext : staleNext],
       }),
     ],
