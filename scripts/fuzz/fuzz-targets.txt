@@ -43,6 +43,7 @@ native:execsupport:./valueexpr:FuzzValueexprScan
 native:execsupport:./valueexpr:FuzzValueexprTokenExpiry
 native:.:./cmd/evener-migrate:FuzzConvertProvidersConfig
 native:agent:.:FuzzToolArgsValidate:./internal/tool,.
+native:agent:./acpdelegate:FuzzDecodePacketAndAdmissionReceipt
 native:agent:./activitybound:FuzzReportPreview
 native:agent:./argrepair:FuzzNormalizeWriteArguments
 native:agent:./schema:FuzzSessionMetaRoundTrip
