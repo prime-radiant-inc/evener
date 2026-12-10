@@ -12,6 +12,7 @@ import (
 
 	acp "github.com/coder/acp-go-sdk"
 	"primeradiant.com/evener/agent"
+	"primeradiant.com/evener/agent/acpdelegate"
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/appwire"
@@ -42,7 +43,16 @@ type acpWorker struct {
 	// MCP surface reads it from its HTTP goroutines, which can serve calls
 	// before the install, so both sides go through the atomic pointer and an
 	// early emit just sees nil.
-	srv            atomic.Pointer[server.Server]
+	srv atomic.Pointer[server.Server]
+	// delegates is the delegate lifecycle controller this worker hosts, and
+	// driver the runtime it drives. Both are published once setup binds them.
+	delegates atomic.Pointer[acpdelegate.Controller]
+	driver    *acpDelegateDriver
+	// shuttingDown fences new admissions and new turns once the shutdown starts.
+	shuttingDown atomic.Bool
+	// intentional records that the shutdown was requested, not signalled: only a
+	// requested shutdown durably closes every child.
+	intentional    atomic.Bool
 	mu             sync.Mutex // Serializes admission, observed items, and the terminal boundary.
 	child          *acpclient.Session
 	active         *acpRun
@@ -109,6 +119,13 @@ func (w *acpWorker) start(p appwire.TurnStartParams) (appwire.TurnStartResponse,
 	}
 	w.mu.Lock()
 	defer w.mu.Unlock()
+	if w.shuttingDown.Load() {
+		// A turn admitted before the shutdown replays its receipt; a new one is
+		// refused, so the drain never races a fresh prompt.
+		if _, known := w.store.Lookup(p.ClientMutationID); !known {
+			return out, acpShuttingDownRefusal()
+		}
+	}
 	if w.unavailableLocked() {
 		if _, known := w.store.Lookup(p.ClientMutationID); !known {
 			return out, appwire.Unavailable("the ACP harness is unavailable; saved history is readable")
@@ -153,6 +170,18 @@ func (w *acpWorker) promptLive() bool {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	return w.active != nil
+}
+
+// activeTurnID names the parent turn a delegated start belongs to. It is read
+// while the turn is live, so the delegate journal records the turn that
+// admitted the child.
+func (w *acpWorker) activeTurnID() string {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.active == nil {
+		return ""
+	}
+	return w.active.id
 }
 
 func (w *acpWorker) settleLocked(run *acpRun, result acpclient.PromptResult) {
@@ -246,6 +275,13 @@ func (w *acpWorker) interrupt(_ context.Context, p appwire.TurnInterruptParams) 
 		return out, acpAdmissionError(err)
 	}
 	out.Receipt = r.MutationReceipt(w.id, p.ClientMutationID, !fresh)
+	if controller := w.delegates.Load(); controller != nil {
+		// The children a turn admitted end with that turn. A redelivered
+		// interrupt keeps the target it recorded, so it never reaches the
+		// turn now running. The controller never calls back into the worker,
+		// so this stays inside w.mu.
+		controller.InterruptParentTurn(r.TurnID)
+	}
 	if fresh && !w.unavailableLocked() && w.active.stop != nil {
 		close(w.active.stop)
 		w.active.stop = nil
@@ -300,6 +336,7 @@ func (w *acpWorker) observeExit(child *acpclient.Session) {
 }
 
 func (w *acpWorker) close() {
+	w.drainDelegates()
 	w.mu.Lock()
 	w.dead = true
 	child := w.child
@@ -308,4 +345,19 @@ func (w *acpWorker) close() {
 		_ = child.Close()
 	}
 	w.wg.Wait()
+}
+
+// drainDelegates closes every resident delegated child before the worker
+// returns. A requested shutdown also durably closes each child, so a later
+// worker finds nothing to resume; a bare signal retires the processes and
+// leaves a resumable child re-enterable.
+func (w *acpWorker) drainDelegates() {
+	controller := w.delegates.Load()
+	if controller == nil || w.driver == nil {
+		return
+	}
+	if w.intentional.Load() {
+		controller.ShutdownChildren(context.Background())
+	}
+	w.driver.closeAll()
 }

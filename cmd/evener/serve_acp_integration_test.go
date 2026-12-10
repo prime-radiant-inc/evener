@@ -149,6 +149,16 @@ func TestServeACPWirePeer(t *testing.T) {
 				active = msg.ID
 				send(map[string]any{"method": "session/update", "params": map[string]any{"sessionId": "vendor-wire-id", "update": map[string]any{"sessionUpdate": "tool_call", "toolCallId": "vendor-tool", "title": "Write marker", "kind": "edit", "status": "pending"}}})
 				send(map[string]any{"id": 91, "method": "session/request_permission", "params": map[string]any{"sessionId": "vendor-wire-id", "toolCall": map[string]any{"toolCallId": "vendor-tool", "title": "Write marker"}, "options": []map[string]string{{"optionId": "only-once-72", "kind": "allow_once", "name": "Once"}, {"optionId": "decline-97", "kind": "reject_once", "name": "Skip"}}}})
+			case "many-tool-calls":
+				// One root turn announcing every call the test needs, each
+				// completed before the next starts so only the distinct-call
+				// ceiling applies.
+				for i := range rootObservedActivityToolCalls {
+					id := fmt.Sprintf("root-tool-%03d", i)
+					send(map[string]any{"method": "session/update", "params": map[string]any{"sessionId": "vendor-wire-id", "update": map[string]any{"sessionUpdate": "tool_call", "toolCallId": id, "title": "Observe a root call", "kind": "other", "status": "pending"}}})
+					send(map[string]any{"method": "session/update", "params": map[string]any{"sessionId": "vendor-wire-id", "update": map[string]any{"sessionUpdate": "tool_call_update", "toolCallId": id, "status": "completed", "rawOutput": "observed"}}})
+				}
+				reply(msg.ID, map[string]string{"stopReason": "end_turn"})
 			case "mcp-approval":
 				// A harness's approval prompt for an MCP tool call: the tool call
 				// names the surface tool and carries an allow-once option, the shape

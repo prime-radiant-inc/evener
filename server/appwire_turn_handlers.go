@@ -116,20 +116,7 @@ func (s *Server) handleAppDelegateStop(_ context.Context, params appwire.Delegat
 	if err := s.requireRootMutationTarget(params.Ref, params.ThreadID); err != nil {
 		return appwire.DelegateStopResponse{}, err
 	}
-	delegateID := strings.TrimSpace(params.DelegateID)
-	if delegateID == "" {
-		return appwire.DelegateStopResponse{}, appwire.InvalidParams("delegateId is required")
-	}
-	s.mu.RLock()
-	fn := s.delegateStopFunc
-	s.mu.RUnlock()
-	if fn == nil {
-		return appwire.DelegateStopResponse{}, appwire.Unavailable("delegate stop not available")
-	}
-	outcome, err := fn(delegateID)
-	if errors.Is(err, agent.ErrUnknownDelegate) {
-		return appwire.DelegateStopResponse{}, appwire.ResourceNotFound(err.Error())
-	}
+	outcome, err := s.stopDelegate(params.DelegateID)
 	if err != nil {
 		return appwire.DelegateStopResponse{}, err
 	}
@@ -151,13 +138,86 @@ func (s *Server) handleAppJobsStop(ctx context.Context, request appwire.SessionS
 	if err := s.requireRootMutationTarget(ref, ""); err != nil {
 		return appwire.SessionStopResponse{}, err
 	}
+	return s.stopJob(ctx, request)
+}
+
+func (s *Server) stopDelegate(rawID string) (appwire.DelegateStopOutcome, error) {
+	delegateID := strings.TrimSpace(rawID)
+	if delegateID == "" {
+		return "", appwire.InvalidParams("delegateId is required")
+	}
+	s.mu.RLock()
+	fn := s.delegateStopFunc
+	s.mu.RUnlock()
+	if fn == nil {
+		return "", appwire.Unavailable("delegate stop not available")
+	}
+	outcome, err := fn(delegateID)
+	if err != nil {
+		return "", appStopRefusal(err)
+	}
+	return outcome, nil
+}
+
+func (s *Server) stopJob(ctx context.Context, request appwire.SessionStopRequest) (appwire.SessionStopResponse, error) {
 	s.mu.RLock()
 	fn := s.jobStopFunc
 	s.mu.RUnlock()
 	if fn == nil {
 		return appwire.SessionStopResponse{}, appwire.Unavailable("job stop not available")
 	}
-	return fn(ctx, request)
+	response, err := fn(ctx, request)
+	return response, appStopRefusal(err)
+}
+
+// appStopRefusal maps the app server's unknown-delegate identity onto the wire.
+func appStopRefusal(err error) error {
+	if errors.Is(err, agent.ErrUnknownDelegate) {
+		return appwire.ResourceNotFound(err.Error())
+	}
+	return err
+}
+
+// handleAppACPSessionStop serves both human stop verbs on a root that hosts
+// delegated children. The envelope names the stop mode, so the single-run
+// delegate stop and the owned-delegate close share one typed entry point.
+func (s *Server) handleAppACPSessionStop(ctx context.Context, request appwire.SessionStopRequest) (appwire.SessionStopResponse, error) {
+	if err := request.Validate(); err != nil {
+		return appwire.SessionStopResponse{}, err
+	}
+	ref, threadID := "", ""
+	switch {
+	case request.Delegate != nil:
+		ref, threadID = request.Delegate.Ref, request.Delegate.ThreadID
+	case request.OwnedDelegate != nil:
+		ref = request.OwnedDelegate.Ref
+	case request.Job != nil:
+		ref = request.Job.Ref
+	}
+	if err := s.requireACPRootStopTarget(ref, threadID); err != nil {
+		return appwire.SessionStopResponse{}, err
+	}
+	if request.Delegate != nil {
+		outcome, err := s.stopDelegate(request.Delegate.DelegateID)
+		if err != nil {
+			return appwire.SessionStopResponse{}, err
+		}
+		return appwire.SessionStopResponse{Delegate: &appwire.DelegateStopResponse{Outcome: outcome}}, nil
+	}
+	if request.OwnedDelegate == nil {
+		return appwire.SessionStopResponse{}, appwire.InvalidParams("this thread stops delegated children only")
+	}
+	return s.stopJob(ctx, request)
+}
+
+// requireACPRootStopTarget accepts the root's stable ref or the bare thread id
+// a rendezvous publishes, and verifies it names the root this daemon serves.
+func (s *Server) requireACPRootStopTarget(rawRef, threadID string) error {
+	ref := strings.TrimSpace(rawRef)
+	if ref != "" && !strings.Contains(ref, "/") {
+		return s.requireRootMutationTarget("", ref)
+	}
+	return s.requireRootMutationTarget(rawRef, threadID)
 }
 
 func (s *Server) handleAppTurnInterrupt(ctx context.Context, params appwire.TurnInterruptParams) (appwire.TurnInterruptResponse, error) {

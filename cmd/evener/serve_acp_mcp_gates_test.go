@@ -50,11 +50,18 @@ func listMCPTools(t *testing.T, session *mcpSession, id int) []string {
 // mid-prompt. It returns once the peer has read the prompt, so a relayed call
 // cannot race the prompt's arrival at the vendor.
 func (f *acpMCPFixture) startHeldTurn(client *appwire.Client, entry rendezvous.Entry) appwire.TurnStartResponse {
+	return f.startHeldTurnAs(client, entry, "mcp-hold")
+}
+
+// startHeldTurnAs starts the held turn under an explicit client mutation id. A
+// resumed root replays a mutation the previous worker already admitted, so a
+// case that needs the vendor to read a fresh prompt picks an unused id.
+func (f *acpMCPFixture) startHeldTurnAs(client *appwire.Client, entry rendezvous.Entry, mutationID string) appwire.TurnStartResponse {
 	f.t.Helper()
 	response, err := client.TurnStart(f.ctx, appwire.TurnStartParams{
 		Ref:                entry.WorkspaceRef,
 		ExpectedInstanceID: entry.SessionID,
-		ClientMutationID:   "mcp-hold",
+		ClientMutationID:   mutationID,
 		Input:              []appwire.InputItem{{Type: "text", Text: "hold"}},
 	})
 	if err != nil {
@@ -78,12 +85,17 @@ func (f *acpMCPFixture) startHeldTurn(client *appwire.Client, entry rendezvous.E
 // cancelHeldTurn interrupts the held turn and waits for it to settle, so no
 // prompt is left in flight when the test ends.
 func (f *acpMCPFixture) cancelHeldTurn(client *appwire.Client, entry rendezvous.Entry, turn appwire.Turn) {
+	f.cancelHeldTurnAs(client, entry, turn, "mcp-hold")
+}
+
+// cancelHeldTurnAs interrupts the held turn started under mutationID.
+func (f *acpMCPFixture) cancelHeldTurnAs(client *appwire.Client, entry rendezvous.Entry, turn appwire.Turn, mutationID string) {
 	f.t.Helper()
 	var response appwire.TurnInterruptResponse
 	if err := client.Request(f.ctx, appwire.MethodTurnInterrupt, appwire.TurnInterruptParams{
 		Ref:                entry.WorkspaceRef,
 		ExpectedInstanceID: entry.SessionID,
-		ClientMutationID:   "mcp-hold-stop",
+		ClientMutationID:   mutationID + "-stop",
 	}, &response); err != nil {
 		f.t.Fatalf("interrupt the held turn: %v", err)
 	}

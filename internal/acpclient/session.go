@@ -37,6 +37,7 @@ type Session struct {
 	mu         sync.Mutex
 	id         acp.SessionId
 	advertised []acp.SessionConfigOption
+	resume     bool
 	turn       context.Context
 	cancelAsks context.CancelFunc
 	pgid       int
@@ -192,8 +193,13 @@ func (s *Session) bind(ctx context.Context, cwd, resumeID string, mcpServers []a
 	if err != nil {
 		return err
 	}
+	// The resume advertisement is a session-local fact: a caller decides what it
+	// means for the session's resumability. Binding never changes it.
+	s.mu.Lock()
+	s.resume = init.AgentCapabilities.SessionCapabilities.Resume != nil
+	s.mu.Unlock()
 	if resumeID != "" {
-		if init.AgentCapabilities.SessionCapabilities.Resume == nil {
+		if !s.SupportsResume() {
 			return errors.New("harness cannot resume ACP sessions")
 		}
 		_, err = s.conn.ResumeSession(ctx, acp.ResumeSessionRequest{SessionId: acp.SessionId(resumeID), Cwd: cwd, McpServers: mcpServers})
@@ -262,6 +268,15 @@ func (s *Session) ConfigOptions() []acp.SessionConfigOption {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return slices.Clone(s.advertised)
+}
+
+// SupportsResume reports whether the harness advertised sessionCapabilities.resume
+// on initialize. It is the peer's capability, not this session's resumability:
+// reading it never closes or spends a resume opportunity.
+func (s *Session) SupportsResume() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.resume
 }
 
 type PromptResult struct {

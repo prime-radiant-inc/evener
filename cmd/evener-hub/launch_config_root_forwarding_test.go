@@ -1,0 +1,212 @@
+package hub
+
+import (
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"primeradiant.com/evener/cmd/evener-hub/internal/hubcore"
+	"primeradiant.com/evener/identifier"
+	"primeradiant.com/evener/internal/credentials"
+)
+
+// captureEnvEvenerScript is a fake `evener` that records the environment the
+// hub handed it and then registers a rendezvous entry.
+func captureEnvEvenerScript(envOut string) string {
+	return fmt.Sprintf(`#!/bin/sh
+if [ "$1" = "serve" ]; then
+  env > %q
+  mkdir -p "$EVENER_RUN_DIR"
+  cat > "$EVENER_RUN_DIR/$$.json" <<EOF
+{"pid":$$,"address":"127.0.0.1:1","started_at":"2999-01-01T00:00:00Z"}
+EOF
+  sleep 1
+  exit 0
+fi
+exit 2
+`, envOut)
+}
+
+// installHarnessAdapter writes an installed-but-never-executed ACP adapter so a
+// manual harness row resolves through acpprofile.Lookup.
+func installHarnessAdapter(t *testing.T, dir, name string) string {
+	t.Helper()
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, name)
+	if err := os.WriteFile(path, []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+func writeHarnessRegistry(t *testing.T, root, body string) {
+	t.Helper()
+	if err := os.MkdirAll(root, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "acp-harnesses.toml"), []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// envEntryValue reports one variable's value and whether the spawned env
+// carried it at all. Presence matters: an explicitly-empty tri-state value is
+// forwarded as KEY=, not dropped.
+func envEntryValue(t *testing.T, envOut, key string) (string, bool) {
+	t.Helper()
+	data, err := os.ReadFile(envOut)
+	if err != nil {
+		t.Fatalf("read spawned env: %v", err)
+	}
+	for line := range strings.SplitSeq(string(data), "\n") {
+		k, v, ok := strings.Cut(line, "=")
+		if ok && k == key {
+			return v, true
+		}
+	}
+	return "", false
+}
+
+func unsetLaunchConfigRoot(t *testing.T) {
+	t.Helper()
+	t.Setenv("EVENER_LAUNCH_CONFIG_ROOT", "")
+	if err := os.Unsetenv("EVENER_LAUNCH_CONFIG_ROOT"); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// envCaptureRuntime builds a hubRuntime whose loadProviders() has run and whose
+// spawner launches the env-capturing fake evener for an ACP harness.
+func envCaptureRuntime(t *testing.T, harnessBody string) (*hubRuntime, string) {
+	t.Helper()
+	root := t.TempDir()
+	stateRoot := filepath.Join(root, "state")
+	t.Setenv("XDG_STATE_HOME", stateRoot)
+	t.Setenv("EVENER_PROVIDERS_CONFIG", filepath.Join(root, "providers.toml"))
+	t.Setenv("EVENER_CREDENTIALS_CONFIG", filepath.Join(root, "credentials.toml"))
+	writeHarnessRegistry(t, filepath.Join(stateRoot, "evener"), harnessBody)
+
+	envOut := filepath.Join(root, "env.out")
+	binary := filepath.Join(root, "fake-evener")
+	writeFakeEvener(t, binary, captureEnvEvenerScript(envOut))
+
+	r := &hubRuntime{
+		opts: hubOptions{evenerBinary: binary},
+		deps: mainDeps{
+			loadCredentials: func(string) (*credentials.Store, error) { return &credentials.Store{}, nil },
+			loadRegistry:    hermeticRegistryLoader,
+		},
+		stderr: io.Discard,
+	}
+	r.cfg = DefaultConfig()
+	r.cfg.SpawnTimeout = 2 * time.Second
+	r.runDir = filepath.Join(root, "run")
+	r.hubToken = "hub-token"
+	if err := r.loadProviders(); err != nil {
+		t.Fatalf("loadProviders: %v", err)
+	}
+	return r, envOut
+}
+
+func singleFixtureHarness(t *testing.T) string {
+	t.Helper()
+	adapter := installHarnessAdapter(t, t.TempDir(), "fixture-acp")
+	return fmt.Sprintf("[[harness]]\nid='fixture'\ncommand=%q\nargs=[]\n", adapter)
+}
+
+// TestHubSpawnerForwardsLaunchConfigRoot pins that a hub worker forwards the
+// paired launch-config root to the sessions it spawns: the resolved absolute
+// default when the root is unset, and explicitly-empty when the operator turned
+// the user layer off.
+func TestHubSpawnerForwardsLaunchConfigRoot(t *testing.T) {
+	t.Run("XDG config home", func(t *testing.T) {
+		t.Setenv("HOME", t.TempDir())
+		xdg := filepath.Join(t.TempDir(), "config")
+		t.Setenv("XDG_CONFIG_HOME", xdg)
+		unsetLaunchConfigRoot(t)
+		r, envOut := envCaptureRuntime(t, singleFixtureHarness(t))
+		if _, err := r.spawner.Spawn(t.Context(), hubcore.SpawnRequest{
+			ACPHarness: "fixture",
+			WorkingDir: t.TempDir(),
+			StateDir:   t.TempDir(),
+		}); err != nil {
+			t.Fatalf("Spawn: %v", err)
+		}
+		want := filepath.Join(xdg, "evener")
+		got, ok := envEntryValue(t, envOut, "EVENER_LAUNCH_CONFIG_ROOT")
+		if !ok || got != want {
+			t.Fatalf("EVENER_LAUNCH_CONFIG_ROOT present=%v value=%q, want %q", ok, got, want)
+		}
+	})
+
+	t.Run("HOME fallback", func(t *testing.T) {
+		home := t.TempDir()
+		t.Setenv("HOME", home)
+		t.Setenv("XDG_CONFIG_HOME", filepath.Join(t.TempDir(), "unused"))
+		if err := os.Unsetenv("XDG_CONFIG_HOME"); err != nil {
+			t.Fatal(err)
+		}
+		unsetLaunchConfigRoot(t)
+		r, envOut := envCaptureRuntime(t, singleFixtureHarness(t))
+		if _, err := r.spawner.Spawn(t.Context(), hubcore.SpawnRequest{
+			ACPHarness: "fixture",
+			WorkingDir: t.TempDir(),
+			StateDir:   t.TempDir(),
+		}); err != nil {
+			t.Fatalf("Spawn: %v", err)
+		}
+		want := filepath.Join(home, ".config", "evener")
+		got, ok := envEntryValue(t, envOut, "EVENER_LAUNCH_CONFIG_ROOT")
+		if !ok || got != want {
+			t.Fatalf("EVENER_LAUNCH_CONFIG_ROOT present=%v value=%q, want %q", ok, got, want)
+		}
+	})
+
+	t.Run("explicit empty means no user layer", func(t *testing.T) {
+		t.Setenv("HOME", t.TempDir())
+		t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+		t.Setenv("EVENER_LAUNCH_CONFIG_ROOT", "")
+		r, envOut := envCaptureRuntime(t, singleFixtureHarness(t))
+		if _, err := r.spawner.Spawn(t.Context(), hubcore.SpawnRequest{
+			ACPHarness: "fixture",
+			WorkingDir: t.TempDir(),
+			StateDir:   t.TempDir(),
+		}); err != nil {
+			t.Fatalf("Spawn: %v", err)
+		}
+		got, ok := envEntryValue(t, envOut, "EVENER_LAUNCH_CONFIG_ROOT")
+		if !ok || got != "" {
+			t.Fatalf("EVENER_LAUNCH_CONFIG_ROOT present=%v value=%q, want present with an empty value", ok, got)
+		}
+	})
+
+	t.Run("Resume forwards the root", func(t *testing.T) {
+		t.Setenv("HOME", t.TempDir())
+		xdg := filepath.Join(t.TempDir(), "config")
+		t.Setenv("XDG_CONFIG_HOME", xdg)
+		unsetLaunchConfigRoot(t)
+		r, envOut := envCaptureRuntime(t, singleFixtureHarness(t))
+		previous := resumeRendezvousTimeout
+		resumeRendezvousTimeout = 3 * time.Second
+		t.Cleanup(func() { resumeRendezvousTimeout = previous })
+		if _, err := r.spawner.Resume(t.Context(), hubcore.ResumeRequest{
+			ACPHarness: "fixture",
+			SessionID:  identifier.MustNewSessionID(),
+			WorkingDir: t.TempDir(),
+			StateDir:   t.TempDir(),
+		}); err != nil {
+			t.Fatalf("Resume: %v", err)
+		}
+		want := filepath.Join(xdg, "evener")
+		got, ok := envEntryValue(t, envOut, "EVENER_LAUNCH_CONFIG_ROOT")
+		if !ok || got != want {
+			t.Fatalf("EVENER_LAUNCH_CONFIG_ROOT present=%v value=%q, want %q", ok, got, want)
+		}
+	})
+}

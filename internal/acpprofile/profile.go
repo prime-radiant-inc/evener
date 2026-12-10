@@ -20,11 +20,17 @@ type Profile struct {
 	env                []string
 	binDir             string
 	mcpTools           bool
+	mcpChildren        []string
 }
 
 // MCPToolsEnabled reports whether this profile opted in to session-supplied
 // MCP tool surfaces.
 func (p Profile) MCPToolsEnabled() bool { return p.mcpTools }
+
+// MCPChildren returns the harness ids this profile's [mcp.<id>] block names as
+// child surfaces. It is the configured allowlist, not a check of what is
+// installed; discovery never strips an id.
+func (p Profile) MCPChildren() []string { return slices.Clone(p.mcpChildren) }
 
 var recipes = map[string]Profile{
 	"opencode":    {Label: "OpenCode", Command: "opencode", Args: []string{"acp"}},
@@ -52,7 +58,7 @@ func Load(stateDir string) ([]Profile, error) {
 	return out, nil
 }
 
-func manualProfiles(stateDir string) ([]Profile, map[string]bool, error) {
+func manualProfiles(stateDir string) ([]Profile, map[string]mcpPolicy, error) {
 	if !filepath.IsAbs(stateDir) {
 		return nil, nil, errors.New("ACP profile registry requires an absolute host state directory")
 	}
@@ -78,13 +84,13 @@ func manualProfiles(stateDir string) ([]Profile, map[string]bool, error) {
 	if len(keys) > 0 {
 		return nil, nil, fmt.Errorf("unknown ACP registry key %q", keys[0])
 	}
-	toolOptIns := map[string]bool{}
+	policies := map[string]mcpPolicy{}
 	if md.IsDefined("mcp") {
 		var blocks map[string]toml.Primitive
 		if err := md.PrimitiveDecode(config.MCP, &blocks); err == nil {
 			for id, block := range blocks {
-				if tools, ok := decodeMCPTools(&md, block); ok {
-					toolOptIns[id] = tools
+				if policy, ok := decodeMCPBlock(&md, block); ok {
+					policies[id] = policy
 				}
 			}
 		}
@@ -96,7 +102,8 @@ func manualProfiles(stateDir string) ([]Profile, map[string]bool, error) {
 			return nil, nil, fmt.Errorf("invalid or duplicate ACP profile id %q", h.ID)
 		}
 		seen[h.ID] = true
-		p := Profile{ID: h.ID, Label: h.Label, Args: h.Args, env: h.Env, mcpTools: toolOptIns[h.ID]}
+		policy := policies[h.ID]
+		p := Profile{ID: h.ID, Label: h.Label, Args: h.Args, env: h.Env, mcpTools: policy.tools, mcpChildren: policy.children}
 		if h.Command != "" {
 			if !filepath.IsAbs(h.Command) {
 				return nil, nil, fmt.Errorf("ACP profile %q needs an absolute executable", h.ID)
@@ -118,29 +125,47 @@ func manualProfiles(stateDir string) ([]Profile, map[string]bool, error) {
 		}
 		out = append(out, p)
 	}
-	return out, toolOptIns, nil
+	return out, policies, nil
 }
 
-// decodeMCPTools decodes one [mcp.<id>] block. The allowlist is exactly
-// "tools", a boolean; any other key, or a non-boolean value, fails this
-// profile's policy without affecting the rest of the registry.
-func decodeMCPTools(md *toml.MetaData, block toml.Primitive) (bool, bool) {
+// mcpPolicy is one [mcp.<id>] block's surviving keys.
+type mcpPolicy struct {
+	tools    bool
+	children []string
+}
+
+// decodeMCPBlock decodes one [mcp.<id>] block. tools is a boolean opt-in and
+// children a string-array allowlist. Each known key decodes independently, so
+// a malformed value fails only its own key: a bad children list leaves tools
+// in force, and a bad tools value leaves children. An unknown key, or a block
+// with no keys, fails the whole block without affecting the rest of the
+// registry. Decoding is syntax-only; installed harness ids are never consulted.
+func decodeMCPBlock(md *toml.MetaData, block toml.Primitive) (mcpPolicy, bool) {
 	var keys map[string]toml.Primitive
 	if err := md.PrimitiveDecode(block, &keys); err != nil {
-		return false, false
+		return mcpPolicy{}, false
 	}
-	if len(keys) != 1 {
-		return false, false
+	if len(keys) == 0 {
+		return mcpPolicy{}, false
 	}
-	tools, ok := keys["tools"]
-	if !ok {
-		return false, false
+	var policy mcpPolicy
+	for key, primitive := range keys {
+		switch key {
+		case "tools":
+			var enabled bool
+			if err := md.PrimitiveDecode(primitive, &enabled); err == nil {
+				policy.tools = enabled
+			}
+		case "children":
+			var children []string
+			if err := md.PrimitiveDecode(primitive, &children); err == nil {
+				policy.children = children
+			}
+		default:
+			return mcpPolicy{}, false
+		}
 	}
-	var enabled bool
-	if err := md.PrimitiveDecode(tools, &enabled); err != nil {
-		return false, false
-	}
-	return enabled, true
+	return policy, true
 }
 
 func Lookup(stateDir, id string) (Profile, error) {
@@ -200,4 +225,19 @@ func (p Profile) Environment(parent []string) []string {
 		out = append(out, "CODEX_PATH="+filepath.Join(p.binDir, "codex"))
 	}
 	return out
+}
+
+// OwnerEnvironment selects the environment the evener serve owner of a parent
+// session receives: the clean host environment filtered through the parent
+// profile, extended with the declared env keys of every resolved child profile.
+// A child contributes only keys it names, so a child can hand its own token to
+// the parent's vendor process without granting it the whole host environment.
+func OwnerEnvironment(hostEnv []string, parent Profile, children []Profile) []string {
+	declared := slices.Clone(parent.env)
+	for _, child := range children {
+		declared = append(declared, child.env...)
+	}
+	owner := parent
+	owner.env = declared
+	return owner.Environment(hostEnv)
 }

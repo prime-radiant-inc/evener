@@ -600,25 +600,7 @@ type localSpawnPlan struct {
 // admitACPLaunch reads launch layers only to detect isolation the owner cannot
 // enforce. A checkout cannot change the profile, its process env, or its state root.
 func admitACPLaunch(cfg hubcore.WebConfig, workingDir string) (identifier.Project, error) {
-	resolved, err := hubResolveLaunch(hubLaunchConfigRoot(cfg), workingDir, launchconfig.Layer{})
-	if err != nil {
-		return identifier.Project{}, err
-	}
-	// Network egress is a sandbox setting; it has no effect with the mode off.
-	// A checkout can request confinement but cannot waive the host's mode.
-	host := launchconfig.Resolved{Effective: resolved.Layers[launchconfig.LayerGlobal]}
-	host = launchconfig.ApplyRuntimeDefaults(host, os.Getenv, launchconfig.LaunchOptionSchema())
-	needsSandbox := !launchconfig.SandboxIsOff(host.Effective.Sandbox)
-	for _, layer := range resolved.Layers {
-		if layer.Sandbox != "" && !launchconfig.SandboxIsOff(layer.Sandbox) {
-			needsSandbox = true
-			break
-		}
-	}
-	if needsSandbox {
-		return identifier.Project{}, appwire.InvalidParams("the ACP process cannot enforce the configured native sandbox")
-	}
-	return resolved.Project, nil
+	return launchconfig.AdmitACPLaunch(hubLaunchConfigRoot(cfg), workingDir)
 }
 
 // validateHarnessConfigOptions normalizes the client's chosen config option
@@ -1027,7 +1009,7 @@ func resumeThreadLockedLaunch(ctx context.Context, cfg hubcore.WebConfig, source
 	// a lost acknowledgement. Only thread/resume may replace an ACP owner.
 	if launch.reason != explicitResume {
 		if archiveErr != nil {
-			return appwire.ThreadResumeResponse{}, appwire.Unavailable(archiveErr.Error())
+			return appwire.ThreadResumeResponse{}, archiveResumeRefusal(archiveErr, appwire.Unavailable)
 		}
 		if resumeReq.ACPHarness != "" {
 			return appwire.ThreadResumeResponse{}, appwire.Unavailable("ACP owner disconnected; resume the thread explicitly")
@@ -1202,7 +1184,7 @@ func resumeThreadLockedLaunch(ctx context.Context, cfg hubcore.WebConfig, source
 		}
 	}
 	if archiveErr != nil {
-		return appwire.ThreadResumeResponse{}, appwire.HubLaunchError(archiveErr.Error())
+		return appwire.ThreadResumeResponse{}, archiveResumeRefusal(archiveErr, appwire.HubLaunchError)
 	}
 	if resumeReq.ACPHarness != "" {
 		if _, err := admitACPLaunch(cfg, resumeReq.WorkingDir); err != nil {

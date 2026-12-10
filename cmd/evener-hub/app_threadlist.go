@@ -556,7 +556,7 @@ func mergePastMetadataForList(ctx context.Context, cfg hubcore.WebConfig, source
 			// No single entry names this owner, so the live row's own
 			// answer is the only per-thread state left to keep.
 			sharedNotes := archiveSharedNotes(live.Evener.Capabilities.SharedNotes, false)
-			requireArchiveResume(&live)
+			requireArchiveResume(&live, false)
 			live.Evener.Capabilities.SharedNotes = sharedNotes
 			return live, ctx.Err()
 		}
@@ -629,11 +629,16 @@ func mergePastMetadataForList(ctx context.Context, cfg hubcore.WebConfig, source
 		// owner's negotiated answer authorizes mutations for an ACP row.
 		var probed bool
 		if cfg.Roster != nil {
-			owner, ok := cfg.Roster.Find(live.SessionID)
-			probed = ok && owner.CapabilitiesKnown && !owner.Crashed
+			// A child the root still runs is live, not archived: its row keeps
+			// the live alias capabilities its owner already negotiates.
+			if _, owned := cfg.Roster.SubagentOwner(live.SessionID); owned {
+				probed = true
+			} else if owner, ok := cfg.Roster.Find(live.SessionID); ok {
+				probed = owner.CapabilitiesKnown && !owner.Crashed
+			}
 		}
 		if !probed {
-			requireArchiveResume(&live)
+			requireArchiveResume(&live, entry.Row().IsSubagent)
 			live.Evener.Capabilities.SharedNotes = archiveSharedNotes(entry.Row().MCPToolsEnabled, false)
 		}
 	}

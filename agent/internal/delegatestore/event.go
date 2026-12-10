@@ -22,6 +22,7 @@ const (
 	EventDelegateAttentionQueued       EventKind = "delegate_attention_queued"
 	EventDelegateAttentionResolved     EventKind = "delegate_attention_resolved"
 	EventDelegateAttentionHeld         EventKind = "delegate_attention_held"
+	EventDelegateAdmissionRecorded     EventKind = "delegate_admission_recorded"
 )
 
 type Event struct {
@@ -45,6 +46,7 @@ type Event struct {
 	AttentionQueued       *AttentionQueued          `json:"attention_queued,omitempty"`
 	AttentionResolved     *AttentionResolved        `json:"attention_resolved,omitempty"`
 	AttentionHeld         *AttentionHeld            `json:"attention_held,omitempty"`
+	AdmissionRecorded     *AdmissionRecorded        `json:"admission_recorded,omitempty"`
 }
 
 type DelegateCreated struct {
@@ -52,12 +54,23 @@ type DelegateCreated struct {
 }
 
 type RunStarted struct {
-	Generation  uint64     `json:"generation"`
-	Trigger     RunTrigger `json:"trigger"`
-	StartedAt   time.Time  `json:"started_at"`
-	InlineOnly  bool       `json:"inline_only,omitempty"`
-	OwnerCellID string     `json:"owner_cell_id,omitempty"`
-	OwnerCallID string     `json:"owner_call_id,omitempty"`
+	Generation   uint64     `json:"generation"`
+	Trigger      RunTrigger `json:"trigger"`
+	StartedAt    time.Time  `json:"started_at"`
+	InlineOnly   bool       `json:"inline_only,omitempty"`
+	OwnerCellID  string     `json:"owner_cell_id,omitempty"`
+	OwnerCallID  string     `json:"owner_call_id,omitempty"`
+	ParentTurnID string     `json:"parent_turn_id,omitempty"`
+}
+
+// AdmissionRecorded records one ACP admission's identity, so a restart can
+// recognize a receipt it already admitted. Operation, Key and Digest name the
+// admission; Receipt carries its raw bytes.
+type AdmissionRecorded struct {
+	Operation string `json:"operation"`
+	Key       string `json:"key"`
+	Digest    string `json:"digest"`
+	Receipt   []byte `json:"receipt,omitempty"`
 }
 
 type TerminalPrepared struct {
