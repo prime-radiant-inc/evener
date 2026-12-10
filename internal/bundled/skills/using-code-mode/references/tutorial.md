@@ -158,8 +158,15 @@ const found = await artifacts.search(ref, "WARN|ERROR|FAIL|panic|killed|timeout|
   ignoreCase: true,
   contextLines: 1,
 });
-const narrowText = found.matches.map((m) => (m.line ? `L${m.line}: ` : "") + m.text).join("\n");
-const batches = chunks(narrowText, 40000, 500);
+const batches = [];
+for (const m of found.matches) {
+  const rec = (m.line ? `L${m.line}: ` : "") + m.text;
+  if (!batches.length || batches[batches.length - 1].length + rec.length + 1 > 40000) {
+    batches.push(rec);
+  } else {
+    batches[batches.length - 1] += "\n" + rec;
+  }
+}
 
 const schema = {
   type: "object",

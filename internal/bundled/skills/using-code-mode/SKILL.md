@@ -15,7 +15,7 @@ When direct tools (`read_file`, `apply_patch`/`edit_file`, `shell`/`exec_command
 
 - **Use `run_code` for:**
   - **Stateful workflows & process management (where shell scripts fall short):** multi-stage pipelines (`pipeline`/`scheduleDAG`/`checkpoint`), retry/convergence loops, or iterative analysis over a dataset where parsed structures, failure ledgers, and handles stay in persistent `[workspace]` variables across turns and survive compaction instead of being re-parsed from disk or pasted into chat history.
-  - **Native orchestration (`llm.*`, `agents.*`, `artifacts.*`, `tools.mcp__*`):** anything combining programmatic control flow with zero-tool sub-LM calls (`llm.query`/`llm.map` with JSON schemas), parallel worktree-isolated subagents (`Promise.allSettled` over `agents.run`/`agents.spawn`), host-retained `artifact:` refs, or large MCP tool catalogs (`tools.search`/`tools.describe`). A bash/Python script in `shell` cannot call these APIs at all.
+  - **Native orchestration (`llm.*`, `agents.*`, `artifacts.*`, `tools.<server>__<tool>`):** anything combining programmatic control flow with zero-tool sub-LM calls (`llm.query`/`llm.map` with JSON schemas), parallel worktree-isolated subagents (`Promise.allSettled` over `agents.run`/`agents.spawn`), host-retained `artifact:` refs, or large MCP tool catalogs (use exact names returned by `tools.search()` / `tools.list()`). A bash/Python script in `shell` cannot call these APIs at all.
   - **High data-reduction ratio:** >30 KB logs, tables, or corpora where megabytes of raw text filter down in JS or via `artifacts.*` + `llm.map` into a compact verdict without entering chat context.
   - **High fan-out batching:** looping across many files, endpoints, or test matrix cells in one turn instead of N sequential round trips.
 - **Use direct tools for:**
@@ -95,10 +95,15 @@ return { ok: true, summary: lines(run.stdout).slice(-10) };
 ## RLM and parallel decomposition patterns
 
 ```js
-// RLM map-reduce: narrow artifact -> fat chunks -> schema llm.map -> JS rank
+// RLM map-reduce: narrow artifact -> disjoint whole-record batches -> schema llm.map -> JS rank
 phase("rlm-classify");
 const found = await artifacts.search(ref, "FAIL|ERROR|panic:", { limit: 100, contextLines: 3 });
-const batches = chunks(JSON.stringify(found.matches), 40000, 500);
+const batches = [];
+for (const m of found.matches) {
+  const rec = JSON.stringify(m);
+  if (!batches.length || batches[batches.length - 1].length + rec.length > 40000) batches.push(rec);
+  else batches[batches.length - 1] += "\n" + rec;
+}
 const mapped = await llm.map(batches, (c, i) => ({
   prompt: `Classify failure root causes and counts (${i + 1}/${batches.length}):\n${c}`,
   intent: `Classify chunk ${i + 1}`,

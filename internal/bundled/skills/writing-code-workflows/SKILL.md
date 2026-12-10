@@ -1,6 +1,7 @@
 ---
 name: writing-code-workflows
 description: Use when designing multi-step programmatic workflows, barrier-free multi-stage pipelines, adversarial verification, exhaustive loops, or subagent-driven development orchestration inside run_code.
+user-invocable: false
 ---
 # Writing Code Workflows in `run_code`
 

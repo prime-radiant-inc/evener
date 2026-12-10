@@ -52,10 +52,17 @@ const ref = "artifact:01J..."; // replace with the retained artifact ref
 const info = await artifacts.stat(ref);
 log(`artifact size: ${info.bytes} bytes`);
 
-// Narrow first with RE2 regex search on the host, then pack fat chunks for llm.map.
+// Narrow first with RE2 regex search on the host, then pack disjoint whole-match batches for llm.map.
 const found = await artifacts.search(ref, "FAIL:|panic:", { limit: 100, contextLines: 3 });
-const rawSlice = JSON.stringify(found.matches);
-const slices = chunks(rawSlice, 40000, 500);
+const slices = [];
+for (const m of found.matches) {
+  const rec = JSON.stringify(m);
+  if (!slices.length || slices[slices.length - 1].length + rec.length + 1 > 40000) {
+    slices.push(rec);
+  } else {
+    slices[slices.length - 1] += "\n" + rec;
+  }
+}
 
 const itemSchema = {
   type: "object",

@@ -227,7 +227,10 @@ async function runSDDTask(cfg, task) {
     prompt: `${task.contextLine}\nRead ${briefPath} first — it is your requirements with exact values.\nWrite full report to ${reportPath}. Never dispatch subagents or reviewers.`,
     intent: `Implement task ${task.num}: ${task.title}`,
   });
-  const implReport = impl.data || { status: "BLOCKED", concerns: [impl.text] };
+  if (!impl.structured_valid || !impl.data) {
+    return { interrupt: "implementer_invalid_report", task: task.num, status: impl.status, delegate_id: impl.delegate_id, reportPath, text: impl.text };
+  }
+  const implReport = impl.data;
   if (implReport.status !== "DONE") {
     return { interrupt: "implementer_status", task: task.num, status: implReport.status, delegate_id: impl.delegate_id, reportPath, implReport };
   }
@@ -254,10 +257,10 @@ async function runSDDTask(cfg, task) {
     prompt: `Review task ${task.num} for spec compliance and task quality.\nBrief: ${briefPath}\nReport: ${reportPath}\nDiff package: ${pkgPath}\nGlobal constraints:\n${cfg.globalConstraints}`,
     intent: `Review task ${task.num} spec and quality`,
   });
-  let verdict = rev.data;
-  if (!verdict) {
-    return { interrupt: "reviewer_failed", task: task.num, status: rev.status, text: rev.text };
+  if (!rev.structured_valid || !rev.data) {
+    return { interrupt: "reviewer_failed", task: task.num, status: rev.status, structured_valid: rev.structured_valid, text: rev.text };
   }
+  let verdict = rev.data;
   const blocking = (v) => !v.spec_pass || !v.approved || v.findings.some((f) => f.severity === "Critical" || f.severity === "Important");
 
   // 3. Fix loop: Rounds 1-3 resume warm implementer via agents.send; Rounds 4-5 escalate fresh implementer
@@ -301,10 +304,10 @@ async function runSDDTask(cfg, task) {
       prompt: `Scoped re-review round ${round}/5. Verify only these open findings and any new breakage in ${fixPkg}:\n${JSON.stringify(openBlocking, null, 2)}\nBrief: ${briefPath}\nReport: ${reportPath}`,
       intent: `Scoped re-review task ${task.num} round ${round}`,
     });
-    verdict = reRev.data;
-    if (!verdict) {
-      return { interrupt: "reviewer_failed", task: task.num, round, status: reRev.status, text: reRev.text };
+    if (!reRev.structured_valid || !reRev.data) {
+      return { interrupt: "reviewer_failed", task: task.num, round, status: reRev.status, structured_valid: reRev.structured_valid, text: reRev.text };
     }
+    verdict = reRev.data;
     if (round === 5 && blocking(verdict)) {
       return { interrupt: "breaker_cap_reached", task: task.num, commits: `${baseSHA.slice(0, 7)}..${headSHA.slice(0, 7)}`, open: verdict.findings };
     }
