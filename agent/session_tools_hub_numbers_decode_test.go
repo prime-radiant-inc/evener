@@ -62,6 +62,9 @@ func BenchmarkManagerQuestionFencedDecode(b *testing.B) {
 //
 // Not parallel: AllocsPerRun pins GOMAXPROCS to 1.
 func TestManagerQuestionFencedDecodeAllocations(t *testing.T) {
+	if raceDetectorEnabled {
+		t.Skip("race instrumentation adds allocations of its own, so counts under -race do not represent the decoder's passes")
+	}
 	const maxAllocs = 55
 	for _, payload := range managerQuestionFencedPayloads {
 		t.Run(payload.name, func(t *testing.T) {
