@@ -1154,26 +1154,33 @@ func TestAPIHealth_ModelFallbacks(t *testing.T) {
 // Class classifies from the adapter's typed error), so this bucket counts real
 // traffic rather than standing reserved for a future fix.
 func TestAPIHealthQuotaClassCountsExplicitQuotaExceeded(t *testing.T) {
-	base := t.TempDir()
-	bucket := stateHomeBucket(base, hash1)
-	attempt := apiHealthAttempt("ag_quota", 1, apilog.AttemptProviderReject)
-	attempt.ErrorClass = llm.KindQuotaExceeded.String()
-	attempt.ErrorMessage = "quota exceeded"
-	attempt.Response = &apilog.APIAttemptResponse{
-		StatusCode: intp(http.StatusTooManyRequests),
-		Body:       apilog.EncodeBody([]byte("{}")),
-	}
-	writeRichSession(t, bucket, sidA, nil, []apilog.APILogRecord{attempt, doctorSettlement(attempt, 1)}, schema.SessionMeta{})
+	for _, status := range []int{http.StatusTooManyRequests, http.StatusPaymentRequired} {
+		t.Run(fmt.Sprintf("status_%d", status), func(t *testing.T) {
+			base := t.TempDir()
+			bucket := stateHomeBucket(base, hash1)
+			attempt := apiHealthAttempt("ag_quota", 1, apilog.AttemptProviderReject)
+			attempt.ErrorClass = llm.KindQuotaExceeded.String()
+			attempt.ErrorMessage = "quota exceeded"
+			attempt.Response = &apilog.APIAttemptResponse{
+				StatusCode: intp(status),
+				Body:       apilog.EncodeBody([]byte("{}")),
+			}
+			writeRichSession(t, bucket, sidA, nil, []apilog.APILogRecord{attempt, doctorSettlement(attempt, 1)}, schema.SessionMeta{})
 
-	res, err := APIHealth(context.Background(), base, sidA)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if res.ErrorsByClass[apiErrorClassQuota] != 1 {
-		t.Fatalf("quota errors = %d, want 1 (explicit error_class=quota_exceeded overrides the 429 status)", res.ErrorsByClass[apiErrorClassQuota])
-	}
-	if res.ErrorsByClass[apiErrorClassRetryable] != 0 {
-		t.Fatalf("retryable errors = %d, want 0", res.ErrorsByClass[apiErrorClassRetryable])
+			res, err := APIHealth(context.Background(), base, sidA)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if res.ErrorsByClass[apiErrorClassQuota] != 1 {
+				t.Fatalf("quota errors = %d, want 1 (explicit error_class=quota_exceeded overrides status %d)", res.ErrorsByClass[apiErrorClassQuota], status)
+			}
+			if res.ErrorsByClass[apiErrorClassRetryable] != 0 {
+				t.Fatalf("retryable errors = %d, want 0", res.ErrorsByClass[apiErrorClassRetryable])
+			}
+			if res.ErrorsByClass[apiErrorClassPermanent] != 0 {
+				t.Fatalf("permanent errors = %d, want 0", res.ErrorsByClass[apiErrorClassPermanent])
+			}
+		})
 	}
 }
 
@@ -1416,6 +1423,7 @@ func TestAPIHealth_HonorsContextCancellation(t *testing.T) {
 // code, then the error kind, and retryable when nothing says otherwise.
 func TestClassifyAPIErrorClass_AllBranches(t *testing.T) {
 	sc400 := 400
+	sc402 := 402
 	sc429 := 429
 	sc500 := 500
 	sc200 := 200 // unknown status code
@@ -1428,6 +1436,7 @@ func TestClassifyAPIErrorClass_AllBranches(t *testing.T) {
 		want       string
 	}{
 		{"quota class", apilog.AttemptProviderReject, &sc429, llm.KindQuotaExceeded.String(), apiErrorClassQuota},
+		{"402 quota class", apilog.AttemptProviderReject, &sc402, llm.KindQuotaExceeded.String(), apiErrorClassQuota},
 		{"caller cancel", apilog.AttemptCallerCancel, nil, "", apiErrorClassPermanent},
 		{"400 permanent", apilog.AttemptProviderReject, &sc400, "", apiErrorClassPermanent},
 		{"429 retryable by status", apilog.AttemptProviderReject, &sc429, "", apiErrorClassRetryable},
