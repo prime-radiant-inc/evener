@@ -2065,7 +2065,7 @@ func TestToolOutputFold_TruncatedPreviewRescuesMiddleFailuresWithoutDuplicatingH
 			}
 		}
 		raw := strings.Join(slines, "\n") + "\n"
-		got := boundOneTurnPreview(raw, int64(len(raw)), 0, "job:job_0123456789abcdef_0123456789ab", 8192)
+		got := boundOneTurnPreview(raw, int64(len(raw)), 0, "job:job_0123456789abcdef_0123456789ab", 8192, false)
 		if !strings.Contains(got, "EDGE_FAILURE_ON_SHRINK") {
 			t.Fatalf("failure line pushed from tail into omitted on retry disappeared:\n%s", got)
 		}
@@ -2106,7 +2106,7 @@ func TestToolOutputFold_TruncatedJSONPreviewIncludesShapeAndRejectsLogText(t *te
 		bigKeys = append(bigKeys, fmt.Sprintf(`%q:%q`, fmt.Sprintf("stack_%02d_%s", i, strings.Repeat("k", 2700)), strings.Repeat("v", 500)))
 	}
 	bigKeyJSON := "{" + strings.Join(bigKeys, ",") + "}"
-	bigKeyPreview := boundOneTurnPreview(bigKeyJSON, int64(len(bigKeyJSON)), 0, "job:job_0123456789abcdef_0123456789ab", oneTurnPreviewItemMaxBytes)
+	bigKeyPreview := boundOneTurnPreview(bigKeyJSON, int64(len(bigKeyJSON)), 0, "job:job_0123456789abcdef_0123456789ab", oneTurnPreviewItemMaxBytes, false)
 	if len(bigKeyPreview) > oneTurnPreviewItemMaxBytes {
 		t.Fatalf("bigKeyPreview len = %d, want <= %d", len(bigKeyPreview), oneTurnPreviewItemMaxBytes)
 	}

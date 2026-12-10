@@ -20,11 +20,7 @@ const (
 	oneTurnGrepFoldMinBytes     = 6 * 1024
 )
 
-func boundOneTurnPreview(raw string, total, dropped int64, transcriptRef string, maxBytes int) string {
-	return boundOneTurnPreviewMode(raw, total, dropped, transcriptRef, maxBytes, false)
-}
-
-func boundOneTurnPreviewMode(raw string, total, dropped int64, transcriptRef string, maxBytes int, grepRows bool) string {
+func boundOneTurnPreview(raw string, total, dropped int64, transcriptRef string, maxBytes int, grepRows bool) string {
 	if len(raw) <= maxBytes {
 		return raw
 	}
@@ -108,7 +104,7 @@ func formatOneTurnPreviewMode(raw string, total, dropped int64, transcriptRef, f
 		footerBytes = len(footer) + 1
 	}
 	budget := max(oneTurnPreviewItemMaxBytes-footerBytes, 512)
-	body := strings.TrimRight(boundOneTurnPreviewMode(raw, total, dropped, transcriptRef, budget, grepRows), "\n")
+	body := strings.TrimRight(boundOneTurnPreview(raw, total, dropped, transcriptRef, budget, grepRows), "\n")
 	if footer != "" {
 		out := body + "\n" + footer
 		if len(out) <= oneTurnPreviewItemMaxBytes {

@@ -80,11 +80,19 @@ func TestTruncPreview_ExtractNotableMiddleLines(t *testing.T) {
 		}
 		rows = append(rows,
 			"logs/error.log-11-context line ok",
+			`"2026-07-01T10:30:00-error.log":12:INFO heartbeat ok`,
+			`"2026-07-01T10:30:00\"-error.log"-13-context line ok`,
 			"svc/handler.go:42:--- FAIL: TestActualFailure (0.02s)",
 		)
 		got := ExtractNotableGrepMiddleLines(strings.Join(rows, "\n"), 8, 2048)
 		if len(got) != 1 || got[0] != "svc/handler.go:42:--- FAIL: TestActualFailure (0.02s)" {
 			t.Fatalf("got = %v, want only full handler.go row", got)
+		}
+
+		quotedFail := `"2026-07-01T10:30:00-app.log":14:--- FAIL: TestQuotedPathFailure (0.01s)`
+		gotFail := ExtractNotableGrepMiddleLines(quotedFail, 8, 2048)
+		if len(gotFail) != 1 || gotFail[0] != quotedFail {
+			t.Fatalf("gotFail = %v, want full quoted row %q", gotFail, quotedFail)
 		}
 	})
 

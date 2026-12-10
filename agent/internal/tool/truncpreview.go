@@ -22,7 +22,7 @@ const (
 
 var (
 	notableLineRe   = regexp.MustCompile(`(?i)(?:\b(?:fail|error|panic|fatal|traceback|exception)\b|(?:error|exception):)`)
-	grepRowPrefixRe = regexp.MustCompile(`^(?:\d+[:-]|[^:\n]+:\d+:|.+?-\d+-)`)
+	grepRowPrefixRe = regexp.MustCompile(`^(?:"(?:\\.|[^"\\\n])*"[:-]\d+[:-]|\d+[:-]|[^:\n]+:\d+:|.+?-\d+-)`)
 )
 
 // OmittedSlice returns the omitted byte range of full for strategy given head
