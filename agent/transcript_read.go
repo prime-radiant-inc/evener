@@ -180,6 +180,10 @@ func resumeHistoryIndexed(entries []transcript.Entry) ([]schema.Turn, []int) {
 // that already folded the entries' superseded attention identities and hands
 // the same fold to the coordinate mappers: a restore reads those facts once,
 // whatever number of reopen markers and boundaries it maps over them.
+// resumeHistoryIndexedWithSuperseded is resumeHistoryIndexed for a caller
+// that already folded the entries' superseded attention identities and hands
+// the same fold to the coordinate mappers: a restore reads those facts once,
+// whatever number of reopen markers and boundaries it maps over them.
 func resumeHistoryIndexedWithSuperseded(entries []transcript.Entry, superseded map[string]bool) ([]schema.Turn, []int) {
 	// The whole transcript when it never compacted, else the last compaction
 	// turn and everything after it. Transcript-only entries never enter
