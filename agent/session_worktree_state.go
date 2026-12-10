@@ -343,6 +343,18 @@ func (e *gitCmdError) Error() string {
 
 func (e *gitCmdError) ExitCode() int { return e.code }
 
+// safeWorktreeGitArgs disables repository hooks, fsmonitor daemons, and LFS
+// smudges on internal managed-worktree git subprocesses so untrusted hooks or
+// missing LFS filters cannot execute or block worktree operations. User shell
+// git commands remain untouched so normal pre-commit hooks still run.
+var safeWorktreeGitArgs = []string{
+	"-c", "core.hooksPath=/dev/null",
+	"-c", "core.fsmonitor=false",
+	"-c", "filter.lfs.smudge=",
+	"-c", "filter.lfs.process=",
+	"-c", "filter.lfs.required=false",
+}
+
 // gitRunner builds a worktree.GitRunner that executes git through env (the
 // control env, rooted at the main repo root). RunGit execs git directly from
 // this argv when env supports it (production always does), so a worktree
@@ -361,7 +373,10 @@ func (e *gitCmdError) ExitCode() int { return e.code }
 // just created.
 func gitRunner(ctx context.Context, env execenv.ExecutionEnvironment) worktree.GitRunner {
 	return func(args ...string) (string, error) {
-		res, err := execenv.RunGit(ctx, env, "", worktreeGitTimeoutMS, args...)
+		fullArgs := make([]string, 0, len(safeWorktreeGitArgs)+len(args))
+		fullArgs = append(fullArgs, safeWorktreeGitArgs...)
+		fullArgs = append(fullArgs, args...)
+		res, err := execenv.RunGit(ctx, env, "", worktreeGitTimeoutMS, fullArgs...)
 		if res.ExitCode != 0 {
 			return res.Stdout, &gitCmdError{code: res.ExitCode, args: args, stderr: strings.TrimSpace(res.Stderr)}
 		}

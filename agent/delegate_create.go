@@ -12,6 +12,7 @@ import (
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/delegatestore"
 	"primeradiant.com/evener/agent/internal/jobstore"
+	"primeradiant.com/evener/agent/internal/worktree"
 	"primeradiant.com/evener/agent/sandbox"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/task"
@@ -186,6 +187,11 @@ func (runtime delegateRuntime) create(ctx context.Context, args delegateArgs) de
 		isolation.cleanup(s, reservation.delegateID)
 		return delegateStartFailed(errors.Join(err, abortErr))
 	}
+	dirtyParentEntries := 0
+	if isolation.worktreePath != "" {
+		dirtyParentEntries = s.parentWorktreeDirtyCount(ctx)
+	}
+	childInput := formatDelegateInitialInput(task, dirtyParentEntries)
 	// The arms reached from here own the rename, because they are where a
 	// rollback actually starts.
 	isolation.laneAdmission, isolation.laneFenced = laneAdmission, laneFenced
@@ -246,6 +252,10 @@ func (runtime delegateRuntime) create(ctx context.Context, args delegateArgs) de
 		removeArtifacts()
 		return createResult(runtime.failCommittedStart(started, isolation, nil, false, err, "construction_failed"))
 	}
+	if childInput != task {
+		prepared.input = childInput
+		prepared.runCtx = context.WithValue(prepared.runCtx, delegatePreseededInputContextKey{}, delegatePreseededInput{sessionID: prepared.sub.id, input: childInput})
+	}
 	if err := s.delegateController.AttachRuntime(started.lease, prepared.sub.sess); err != nil {
 		return createResult(runtime.failCommittedStart(started, isolation, prepared, false, err, "construction_failed"))
 	}
@@ -256,7 +266,7 @@ func (runtime delegateRuntime) create(ctx context.Context, args delegateArgs) de
 	if err != nil {
 		return createResult(runtime.failAdoptedStart(started, isolation, prepared, err, "input_admission_failed"))
 	}
-	preseedErr := runtime.preseedInput(prepared.sub.sess, task, started.transcriptPath, s.transcriptAuthor())
+	preseedErr := runtime.preseedInput(prepared.sub.sess, childInput, started.transcriptPath, s.transcriptAuthor())
 	if preseedErr != nil {
 		finish := delegatePermanentStartFailure(preseedErr, "input_persist_failed")
 		plans, completeErr := s.delegateController.CompleteStartInput(claim, false, finish)
@@ -285,7 +295,8 @@ func (runtime delegateRuntime) create(ctx context.Context, args delegateArgs) de
 	// The sandbox one fires when a derived read-only scope had to degrade on this
 	// host, so the parent learns the boundary is advisory for the child's shell
 	// rather than discovering it from a clobbered file.
-	result.Warnings = appendUniqueStrings(result.Warnings, sharedWorkspaceAdvisory, degradedSandboxAdvisory)
+	dirtyParentAdvisory := dirtyParentWorktreeAdvisory(dirtyParentEntries)
+	result.Warnings = appendUniqueStrings(result.Warnings, sharedWorkspaceAdvisory, degradedSandboxAdvisory, dirtyParentAdvisory)
 	return result
 }
 
@@ -910,4 +921,43 @@ func applyChildCodeToolMode(codeMode *bool, toolMode *string, childDropsRunCode 
 	if roleName == "explorer" && *codeMode && strings.EqualFold(strings.TrimSpace(*toolMode), ToolModeCodeModeOnly) {
 		*toolMode = ToolModeHybrid
 	}
+}
+
+// parentWorktreeDirtyCount probes the parent checkout's uncommitted entries
+// with a bounded timeout, returning 0 on error or non-local environments so
+// worktree-isolated spawns never fail on an advisory check.
+func (s *Session) parentWorktreeDirtyCount(ctx context.Context) int {
+	local, ok := s.currentEnv().(*execenv.LocalExecutionEnvironment)
+	if !ok {
+		return 0
+	}
+	probeCtx, cancel := context.WithTimeout(ctx, gitExecTimeout)
+	defer cancel()
+	run := s.newWorktreeGitRunner(probeCtx, local)
+	clean, entries, err := worktree.CleanTree(run, local.WorkingDirectory())
+	if err != nil || clean {
+		return 0
+	}
+	return len(entries)
+}
+
+func dirtyParentWorktreeAdvisory(dirtyCount int) string {
+	if dirtyCount <= 0 {
+		return ""
+	}
+	return fmt.Sprintf(
+		"parent checkout has %d uncommitted change(s); the isolated worktree was branched from committed HEAD and does not include them",
+		dirtyCount,
+	)
+}
+
+func formatDelegateInitialInput(task string, dirtyParentEntries int) string {
+	if dirtyParentEntries <= 0 {
+		return task
+	}
+	return fmt.Sprintf(
+		"<environment_context>\nparent checkout has %d uncommitted change(s); this isolated worktree was branched from committed HEAD and does not include those uncommitted changes.\n</environment_context>\n\n%s",
+		dirtyParentEntries,
+		task,
+	)
 }

@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -1193,6 +1194,60 @@ func TestWorktreeCreate_WorktreeParentMkdirFailsWhenPathComponentIsAFile(t *test
 	if _, rerr := worktree.ReadSidecar(metaDir, "blocked/nested"); !os.IsNotExist(rerr) {
 		t.Errorf("sidecar survived a failed worktree-parent mkdir: err=%v, want it cleaned up", rerr)
 	}
+}
+
+func stripSafeWorktreeGitArgs(args []string) []string {
+	if len(args) >= len(safeWorktreeGitArgs) && slices.Equal(args[:len(safeWorktreeGitArgs)], safeWorktreeGitArgs) {
+		return args[len(safeWorktreeGitArgs):]
+	}
+	return args
+}
+
+// TestWorktreeCreate_HardenedGitFlagsSuppressHooksAndLFS pins that internal
+// managed-worktree git commands disable repo hooks and LFS smudge filters so
+// untrusted post-checkout hooks never run and missing LFS binaries cannot fail
+// worktree creation.
+func TestWorktreeCreate_HardenedGitFlagsSuppressHooksAndLFS(t *testing.T) {
+	t.Parallel()
+	r := newWorktreeRepo(t)
+	sentinel := seedPoisonousHookAndLFSRepo(t, r.mainRoot)
+
+	res, err := r.create(t, map[string]any{"name": "hardened-lane"})
+	if err != nil {
+		t.Fatalf("create with poisonous post-checkout hook and required LFS filter: %v", err)
+	}
+	if _, statErr := os.Stat(sentinel); !errors.Is(statErr, os.ErrNotExist) {
+		t.Fatalf("post-checkout hook executed during manage_worktree create: sentinel stat=%v", statErr)
+	}
+	lanePath, _ := res["path"].(string)
+	if _, statErr := os.Stat(filepath.Join(lanePath, "asset.bin")); statErr != nil {
+		t.Fatalf("created worktree missing LFS-attributed file: %v", statErr)
+	}
+}
+
+func seedPoisonousHookAndLFSRepo(t *testing.T, repoRoot string) string {
+	t.Helper()
+	if err := os.WriteFile(filepath.Join(repoRoot, ".gitattributes"), []byte("*.bin filter=lfs diff=lfs merge=lfs -text\n"), 0o644); err != nil {
+		t.Fatalf("write .gitattributes: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(repoRoot, "asset.bin"), []byte("binary-payload\n"), 0o644); err != nil {
+		t.Fatalf("write asset.bin: %v", err)
+	}
+	wtGit(t, repoRoot, "add", ".gitattributes", "asset.bin")
+	wtGit(t, repoRoot, "commit", "-m", "add lfs-attributed asset")
+
+	wtGit(t, repoRoot, "config", "filter.lfs.required", "true")
+	wtGit(t, repoRoot, "config", "filter.lfs.smudge", "false")
+	wtGit(t, repoRoot, "config", "filter.lfs.process", "false")
+
+	hooksDir := filepath.Join(repoRoot, ".git", "hooks")
+	if err := os.MkdirAll(hooksDir, 0o755); err != nil {
+		t.Fatalf("mkdir hooks: %v", err)
+	}
+	sentinel := filepath.Join(repoRoot, ".git", "post-checkout-pwned")
+	hookScript := "#!/bin/sh\necho pwned > '" + sentinel + "'\nexit 1\n"
+	writeExecUnderForkLock(t, filepath.Join(hooksDir, "post-checkout"), hookScript)
+	return sentinel
 }
 
 // branchExistsInRepo reports whether refs/heads/<name> exists in the repo at
