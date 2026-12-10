@@ -263,23 +263,9 @@ func (e *LocalExecutionEnvironment) ReadFileRawCtx(ctx context.Context, path str
 	if err != nil {
 		return nil, err
 	}
-	return e.readFileRawTarget(ctx, "apply_patch", t)
-}
-
-// ReadFileLiteralCtx reads path's raw bytes using its literal bytes without
-// trimming leading or trailing whitespace.
-func (e *LocalExecutionEnvironment) ReadFileLiteralCtx(ctx context.Context, path string) ([]byte, error) {
-	t, err := e.fileTargetLiteral("read_file", path, targetReadRaw)
-	if err != nil {
-		return nil, err
-	}
-	return e.readFileRawTarget(ctx, "read_file", t)
-}
-
-func (e *LocalExecutionEnvironment) readFileRawTarget(ctx context.Context, tool string, t fileTarget) ([]byte, error) {
 	defer t.release()
 	if t.sfs != nil {
-		return t.sfs.readFileCtx(ctx, tool, t.abs)
+		return t.sfs.readFileCtx(ctx, "apply_patch", t.abs)
 	}
 	return readFileCappedCtx(ctx, e.filesystem(), t.abs)
 }
@@ -332,63 +318,6 @@ func (e *LocalExecutionEnvironment) RemovePath(path string) error {
 // as a no-op success; every other failure must propagate (issue #2376).
 func isAbsentRemove(err error) bool {
 	return errors.Is(err, os.ErrNotExist) || errors.Is(err, syscall.ENOTDIR)
-}
-
-// The local environment implements the fs module's stat surface.
-var (
-	_ FileStater     = (*LocalExecutionEnvironment)(nil)
-	_ NodeFileReader = (*LocalExecutionEnvironment)(nil)
-)
-
-// StatPath stats path under read admission, following symlinks on the plain
-// arm; the sandbox arm refuses a symlink leaf for follow=true, matching its
-// symlink-refusing read surface.
-func (e *LocalExecutionEnvironment) StatPath(path string) (DirEntry, error) {
-	return e.statAs(path, true)
-}
-
-// LstatPath stats path itself without following a final symlink.
-func (e *LocalExecutionEnvironment) LstatPath(path string) (DirEntry, error) {
-	return e.statAs(path, false)
-}
-
-func (e *LocalExecutionEnvironment) statAs(path string, follow bool) (DirEntry, error) {
-	t, err := e.fileTargetLiteral("read_file", path, targetRead)
-	if err != nil {
-		return DirEntry{}, err
-	}
-	defer t.release()
-	if t.sfs != nil {
-		return t.sfs.stat("read_file", t.abs, follow)
-	}
-	var fi os.FileInfo
-	if follow {
-		fi, err = os.Stat(t.abs)
-	} else {
-		fi, err = os.Lstat(t.abs)
-	}
-	if err != nil {
-		return DirEntry{}, err
-	}
-	return dirEntryFromStat(filepath.Base(t.abs), fi.Size(), fi.Mode(), fi.ModTime()), nil
-}
-
-// RealpathPath resolves path to its canonical absolute form under read
-// admission; a missing target reports os.ErrNotExist like Node's realpath.
-func (e *LocalExecutionEnvironment) RealpathPath(path string) (string, error) {
-	t, err := e.fileTargetLiteral("read_file", path, targetRead)
-	if err != nil {
-		return "", err
-	}
-	defer t.release()
-	if t.sfs != nil {
-		return t.sfs.realpath("read_file", t.abs)
-	}
-	rp, err := filepath.EvalSymlinks(t.abs)
-	if err != nil {
-		return "", err
-	}
-	return rp, nil
 }
 
 // RenamePath moves oldPath to newPath, creating newPath's parents. Both endpoints

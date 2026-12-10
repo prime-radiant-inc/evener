@@ -222,14 +222,6 @@ type BridgeArtifactRequest struct {
 	OnHookStop   func(reason string)
 }
 
-// BridgeFSRequest describes one confined Node fs.* host RPC.
-type BridgeFSRequest struct {
-	CallID      string
-	Payload     codemodewire.FSCallPayload
-	OrderTicket any
-	OnHookStop  func(reason string)
-}
-
 // ArtifactHostError allows BridgeHost.ArtifactOp implementations to report a
 // structured ToolError code (e.g., "rejected" for PreToolUse hook denial).
 type ArtifactHostError struct {
@@ -251,7 +243,7 @@ type BridgeHost interface {
 	OnPhase(phase string, timestampMS int64)
 	OnLog(message, phase string)
 	RetainArtifact(data []byte) (string, error)
-	FSOp(ctx context.Context, req BridgeFSRequest) (any, error)
+	FSOp(ctx context.Context, req codemodewire.FSCallPayload) (any, error)
 }
 
 // CellRequest configures one run_code cell execution over an acquired WorkerLease.
@@ -1477,46 +1469,16 @@ func ExecuteCell(outerTurnCtx context.Context, req CellRequest) CellResult {
 				})
 				return
 			}
-			var orderTicket any
-			if fsReq.Op != "cwd" {
-				if enqueuer, ok := req.Host.(ToolOrderEnqueuer); ok {
-					fsClass := "read_file"
-					if fsReq.Op == "readdir" {
-						fsClass = "list_dir"
-					}
-					orderTicket = enqueuer.EnqueueTool(fsClass)
-				}
-			}
 			inFlight++
 			hostCallWG.Go(func() {
 				untrack := trackInFlight(frame.ReqID, "fs:"+fsReq.Op)
 				defer untrack()
-				val, err := req.Host.FSOp(cellCtx, BridgeFSRequest{
-					CallID:      frame.ReqID,
-					Payload:     fsReq,
-					OrderTicket: orderTicket,
-					OnHookStop:  notifyHookStop,
-				})
+				val, err := req.Host.FSOp(cellCtx, fsReq)
 				if err != nil {
 					sendReply(frame.ReqID, fsErrorResponse(err))
 					return
 				}
-				payload := okJSONResponse(val)
-				// A reply the frame cap would refuse is lost, which would hang a
-				// blocked __hostCallSync__ until the cell times out; answer EFBIG
-				// instead so the cell fails fast with a usable message. Every
-				// reply drains through the reply channel so the main loop
-				// releases the in-flight slot. The encoded result is sized
-				// directly against the frame cap with headroom for the request
-				// id and envelope, with no second marshal: a reply that passes
-				// here never dies at the writer.
-				if size := len(payload.Result) + len(frame.ReqID) + 256; size > codemodewire.MaxFrameBytes {
-					payload = fsErrorResponse(&FSHostError{
-						Code:    "EFBIG",
-						Message: fmt.Sprintf("EFBIG: fs read result (%d bytes) exceeds the single-response frame cap; read it via the read_file or shell tool instead", len(payload.Result)),
-					})
-				}
-				sendReply(frame.ReqID, payload)
+				sendReply(frame.ReqID, okJSONResponse(val))
 			})
 
 		default:
@@ -2114,10 +2076,7 @@ func FormatWorkspaceManifest(entries []codemodewire.ManifestEntry, maxChars int)
 }
 
 func okJSONResponse(val any) codemodewire.HostResponsePayload {
-	// The cell decodes with JSON.parse, so '<'/'>"/'&' stay raw: escaping each
-	// to a six-byte \u00XX form multiplies markup-heavy results past the frame
-	// cap the raw bytes fit.
-	raw, err := codemodewire.MarshalNoEscapeHTML(val)
+	raw, err := json.Marshal(val)
 	if err != nil {
 		return codemodewire.HostResponsePayload{
 			OK:    false,

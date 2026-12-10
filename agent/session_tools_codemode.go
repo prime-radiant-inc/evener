@@ -10,6 +10,7 @@ import (
 	"io"
 	"maps"
 	"regexp"
+	"runtime"
 	"strings"
 	"unicode/utf8"
 
@@ -95,9 +96,9 @@ func (s *Session) canRunCode() bool {
 }
 
 const (
-	runCodeHybridDescription = `Run plain ES2020 async JS in a persistent QuickJS workspace (no TS or network; confined read-only fs/fs.promises/path/Buffer/process via globals or require/import; top-level await/return; structured-cloneable const/let/var values survive checkpoint restore and compaction, while functions/closures live only in the warm worker; tools.*, artifacts.*, phase, log, globalThis.image, globalThis.chunks, lines, grepLines, store/load). All MCP server tools (tools.<server>__<tool>) live in run_code: discover via await tools.search(q) -> [{name,summary,...}] or tools.list(), then invoke tools.<name>(args).`
+	runCodeHybridDescription = `Run plain ES2020 async JS in a persistent QuickJS workspace (no TS or network; Node built-ins: path/Buffer/process via globals or require/import; top-level await/return; structured-cloneable const/let/var values survive checkpoint restore and compaction, while functions/closures live only in the warm worker; tools.*, artifacts.*, phase, log, globalThis.image, globalThis.chunks, lines, grepLines, store/load). All MCP server tools (tools.<server>__<tool>) live in run_code: discover via await tools.search(q) -> [{name,summary,...}] or tools.list(), then invoke tools.<name>(args).`
 
-	runCodeOnlyDescription = `Run plain ES2020 async JS in a persistent QuickJS workspace (no TS or network; confined read-only Node built-ins: fs.readFileSync/readdirSync/statSync/lstatSync/existsSync/realpathSync + fs.promises, path, Buffer, process, and require()/import() for 'fs'/'node:fs'/'fs/promises'/'path'/'buffer'/'process'; top-level await/return; structured-cloneable const/let/var values survive checkpoint restore & compaction, while functions/closures live only in the warm worker; never bind reserved globals: tools, artifacts, workspace, phase, communicate, console, store, load, exit, fs, path, Buffer, process, require).
+	runCodeOnlyDescription = `Run plain ES2020 async JS in a persistent QuickJS workspace (no TS or network; Node built-ins: path, Buffer, process, and require()/import() for 'path'/'node:path'/'buffer'/'node:buffer'/'process'/'node:process'; top-level await/return; structured-cloneable const/let/var values survive checkpoint restore & compaction, while functions/closures live only in the warm worker; never bind reserved globals: tools, artifacts, workspace, phase, communicate, console, store, load, exit, path, Buffer, process, require).
 APIs (pass intent on nested calls; call phase(name) at stage boundaries):
 - tools.shell({command,cwd?,mode?,timeout_ms?,intent}) -> {output,exit_code,truncated,job_id?,transcript_ref?,artifactRef?} (job-backed output: use tools.read_transcript({transcript_ref}); buffered envs also populate stdout,stderr)
 - tools.read_file({file_path,offset?,limit?,intent}) -> returns {content,raw,truncated,artifactRef?} (result.raw strips line numbers)
@@ -1098,4 +1099,30 @@ func (h *sessionCodeBridgeHost) RetainArtifact(data []byte) (string, error) {
 		return "", artifactstore.ErrExpired
 	}
 	return h.session.artifactStore.Put(data)
+}
+
+func (h *sessionCodeBridgeHost) FSOp(ctx context.Context, req codemodewire.FSCallPayload) (any, error) {
+	s := h.session
+	if s == nil {
+		return nil, &codemode.FSHostError{Code: "EACCES", Message: "EACCES: session unavailable for fs." + req.Op}
+	}
+	if err := s.abortIfClosing(ctx); err != nil {
+		return nil, &codemode.FSHostError{Code: "ECANCELED", Message: "ECANCELED: " + err.Error()}
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, &codemode.FSHostError{Code: "ECANCELED", Message: "ECANCELED: " + err.Error()}
+	}
+	if req.Op != "cwd" {
+		return nil, &codemode.FSHostError{Code: "EINVAL", Message: "EINVAL: unknown fs operation " + req.Op}
+	}
+	env := s.currentEnv()
+	cwd := ""
+	platform := runtime.GOOS
+	if env != nil {
+		cwd = env.WorkingDirectory()
+		if p := env.Platform(); p != "" {
+			platform = p
+		}
+	}
+	return map[string]any{"path": cwd, "platform": platform}, nil
 }

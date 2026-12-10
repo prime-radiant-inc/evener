@@ -340,14 +340,14 @@ func TestDefaultWorkerKeepsNodeGlobalNamesUsableForDeclarationsStoreAndRestore(t
 // store() on non-inherited optional Node globals, and skip built-in singletons.
 func TestUpgradedWorkerPreservesLegacyOptionalNodeBindings(t *testing.T) {
 	t.Parallel()
-	// Step 1: Pre-upgrade worker (no BootstrapJS) saves user values under path and fs.
+	// Step 1: Pre-upgrade worker (no BootstrapJS) saves user values under path, process, and Buffer.
 	legacy := startWorker(t, "test-legacy-upgrade", 1)
 	legacy.initOK(nil, nil)
 	done1, blobs1 := legacy.evalSimple(1, `
 		const path = '/saved/dir';
-		store('fs', { custom: 1 });
+		store('process', { custom: 1 });
 		store('Buffer', 'legacy-buffer');
-		return [path, load('path'), load('fs').custom].join('|');
+		return [path, load('path'), load('process').custom].join('|');
 	`)
 	if !done1.OK {
 		t.Fatalf("legacy cell failed: code=%q err=%q", done1.ErrorCode, done1.Error)
@@ -364,18 +364,18 @@ func TestUpgradedWorkerPreservesLegacyOptionalNodeBindings(t *testing.T) {
 	done2, _ := upgraded.evalSimple(1, `
 		const loadedPath = load('path');
 		const shadowedPath = path;
-		const loadedFs = load('fs');
+		const loadedProcess = load('process');
 		const reqPathJoin = require('path').join('a', 'b');
 		const impPathJoin = (await import('path')).join('c', 'd');
 		store('path', '/updated/dir');
-		fs = { custom: 2 };
+		process = { custom: 2 };
 		let freshStoreRejected = false;
 		try {
-			store('process', 'blocked');
+			store('require', 'blocked');
 		} catch (e) {
 			freshStoreRejected = e instanceof TypeError;
 		}
-		return JSON.stringify([loadedPath, shadowedPath, loadedFs && loadedFs.custom, reqPathJoin, impPathJoin, load('path'), fs.custom, freshStoreRejected]);
+		return JSON.stringify([loadedPath, shadowedPath, loadedProcess && loadedProcess.custom, reqPathJoin, impPathJoin, load('path'), process.custom, freshStoreRejected]);
 	`)
 	if !done2.OK {
 		t.Fatalf("upgraded cell failed: code=%q err=%q", done2.ErrorCode, done2.Error)
@@ -451,8 +451,8 @@ func TestUpgradedWorkerPreservesLegacyOptionalNodeBindings(t *testing.T) {
 		WorkspaceSnapshot: done2Final.WorkspaceSnapshot,
 	}, blobs2)
 	done3, blobs3 := next.evalSimple(1, `
-		const summary = [path, load('path'), load('fs').custom].join('|');
-		store('fs', require('fs'));
+		const summary = [path, load('path'), load('process').custom].join('|');
+		store('process', require('process'));
 		return summary;
 	`)
 	if !done3.OK {
@@ -471,7 +471,7 @@ func TestUpgradedWorkerPreservesLegacyOptionalNodeBindings(t *testing.T) {
 		BootstrapJS:       readEmbeddedBootstrapForWorkerTest(t),
 		WorkspaceSnapshot: done3.WorkspaceSnapshot,
 	}, blobs3)
-	done4, _ := clean.evalSimple(1, `return String(Object.prototype.hasOwnProperty.call(globalThis.__evener_ws__, 'fs'));`)
+	done4, _ := clean.evalSimple(1, `return String(Object.prototype.hasOwnProperty.call(globalThis.__evener_ws__, 'process'));`)
 	var got4 string
 	if !done4.OK || json.Unmarshal(done4.Result, &got4) != nil || got4 != "false" {
 		t.Fatalf("built-in singleton restore check = (ok=%v res=%s err=%q), want \"false\"", done4.OK, string(done4.Result), done4.Error)

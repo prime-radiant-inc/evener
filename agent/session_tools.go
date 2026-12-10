@@ -1270,19 +1270,10 @@ func (s *Session) hasTranscriptWriter() bool {
 // trackReadFile records that a file has been read in this session.
 func (s *Session) trackReadFile(path string) { s.recordFileState(path, false, false) }
 
-// trackLiteralReadFile records a read using the path's literal bytes without
-// trimming leading or trailing whitespace.
-func (s *Session) trackLiteralReadFile(path string) {
-	s.recordResolvedFileState(resolveLiteralPathIn(s.currentEnv(), path), false, false)
-}
-
 func (s *Session) recordFileState(path string, invalidateReads, deleted bool) {
 	// Resolve and stat before taking readFilesMu: resolveFilePath takes s.mu,
 	// and clearPriorReads takes readFilesMu under s.mu.
-	s.recordResolvedFileState(s.resolveFilePath(path), invalidateReads, deleted)
-}
-
-func (s *Session) recordResolvedFileState(abs string, invalidateReads, deleted bool) {
+	abs := s.resolveFilePath(path)
 	stamp, hasStamp := readStamp{}, false
 	if !deleted {
 		stamp, hasStamp = statReadStamp(abs)
@@ -1353,14 +1344,6 @@ func resolvePathIn(env execenv.ExecutionEnvironment, path string) string {
 	if p == "" {
 		return ""
 	}
-	return resolveLiteralPathIn(env, p)
-}
-
-func resolveLiteralPathIn(env execenv.ExecutionEnvironment, path string) string {
-	if path == "" {
-		return ""
-	}
-	p := path
 	if !filepath.IsAbs(p) && env != nil {
 		p = filepath.Join(env.WorkingDirectory(), p)
 	}

@@ -682,7 +682,7 @@ func nestedDispatchContext(cellCtx, outerTurnCtx context.Context, outerCallID, i
 	if outerCallID != "" {
 		ctx = context.WithValue(ctx, ctxOuterToolCallID, outerCallID)
 	}
-	if outerTurnCtx != nil && ctx.Value(delegateRunLeaseContextKey{}) == nil {
+	if ctx.Value(delegateRunLeaseContextKey{}) == nil {
 		if lease, ok := outerTurnCtx.Value(delegateRunLeaseContextKey{}).(delegateLease); ok {
 			ctx = context.WithValue(ctx, delegateRunLeaseContextKey{}, lease)
 		}

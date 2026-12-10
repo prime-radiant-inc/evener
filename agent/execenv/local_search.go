@@ -55,16 +55,6 @@ func (e *LocalExecutionEnvironment) listDirectory(path string, depth int, visibl
 // MaxListDirDepth. What the walk collected is returned whole; slicing it
 // into the rendered page is the caller's.
 func (e *LocalExecutionEnvironment) ListDirectoryWithBudget(ctx context.Context, path string, depth int, budget *DirListBudget) ([]DirEntry, error) {
-	return e.listDirectoryWithBudgetResolved(ctx, e.resolve(path), depth, budget)
-}
-
-// ListDirectoryLiteralWithBudget lists entries under path using its literal
-// bytes without trimming leading or trailing whitespace.
-func (e *LocalExecutionEnvironment) ListDirectoryLiteralWithBudget(ctx context.Context, path string, depth int, budget *DirListBudget) ([]DirEntry, error) {
-	return e.listDirectoryWithBudgetResolved(ctx, e.resolveLiteral(path), depth, budget)
-}
-
-func (e *LocalExecutionEnvironment) listDirectoryWithBudgetResolved(ctx context.Context, root string, depth int, budget *DirListBudget) ([]DirEntry, error) {
 	if budget == nil {
 		return nil, errors.New("list_dir requires a budget: pass execenv.NewDirListBudget(offset, limit, charBudget)")
 	}
@@ -77,8 +67,9 @@ func (e *LocalExecutionEnvironment) listDirectoryWithBudgetResolved(ctx context.
 		// Sandboxed: fd-anchored recursive walk (each subdir re-opened beneath
 		// its parent fd with O_NOFOLLOW; masked entries skipped; symlinks not
 		// followed) under the same bounds.
-		return sfs.listDirBudgeted(ctx, "list_dir", root, depth, budget)
+		return sfs.listDirBudgeted(ctx, "list_dir", e.resolve(path), depth, budget)
 	}
+	root := e.resolve(path)
 	var out []DirEntry
 	if err := listDirWalk(ctx, root, "", depth, &out, budget, false); err != nil {
 		return nil, err

@@ -29,7 +29,7 @@ type stubBridgeHost struct {
 	onPhase        func(phase string, timestampMS int64)
 	onLog          func(message, phase string)
 	retainArtifact func(data []byte) (string, error)
-	fsOp           func(ctx context.Context, req BridgeFSRequest) (any, error)
+	fsOp           func(ctx context.Context, req codemodewire.FSCallPayload) (any, error)
 }
 
 func (h *stubBridgeHost) ExecTool(ctx context.Context, req BridgeToolRequest) BridgeToolResult {
@@ -65,7 +65,7 @@ func (h *stubBridgeHost) RetainArtifact(data []byte) (string, error) {
 	return "artifact:0123456789abcdef0123456789abcdef", nil
 }
 
-func (h *stubBridgeHost) FSOp(ctx context.Context, req BridgeFSRequest) (any, error) {
+func (h *stubBridgeHost) FSOp(ctx context.Context, req codemodewire.FSCallPayload) (any, error) {
 	if h.fsOp != nil {
 		return h.fsOp(ctx, req)
 	}
@@ -939,18 +939,18 @@ func TestCodeModeBridge_OversizedHostResponseReturnsCatchableErrorAndKeepsWorker
 	t.Parallel()
 
 	var respCount atomic.Int32
-	// The stub host answers an fs read with a result whose raw bytes already
-	// exceed MaxFrameBytes (no escaping tricks: the reply is sized and
-	// delivered without HTML expansion). The bridge answers EFBIG instead of
-	// losing the reply, so the worker observes exactly one host response and
-	// the cell settles.
-	rawArgs := json.RawMessage(`{"op":"readFile","path":"big.txt","encoding":"utf8"}`)
+	// Send raw '<' characters in the inbound phase args (well under
+	// MaxFrameBytes); okJSONResponse uses json.Marshal which escapes each '<'
+	// to '\u003c' (6x expansion), pushing the outbound HostResponsePayload over
+	// MaxFrameBytes so writeHostResponse delivers a catchable response_too_large.
+	bigPhase := strings.Repeat("<", codemodewire.MaxFrameBytes/5+1024)
+	rawArgs := json.RawMessage(`{"phase":"` + bigPhase + `"}`)
 	pool := NewWorkerPool(PoolConfig{
 		BuildID: "oversized-reply",
 		SpawnFn: func(ctx context.Context) (*execenv.PipeHandle, error) {
 			return spawnScriptedWorker("oversized-reply", func(epoch uint64, eval codemodewire.Frame, fr *codemodewire.FrameReader, send func(codemodewire.Frame) error) {
 				hc, _ := codemodewire.NewFrame(codemodewire.FrameHostCall, epoch, eval.CellGen, "hc-big", codemodewire.HostCallPayload{
-					Method: codemodewire.MethodFS,
+					Method: "phase",
 					Args:   rawArgs,
 				})
 				_ = send(hc)
@@ -980,11 +980,6 @@ func TestCodeModeBridge_OversizedHostResponseReturnsCatchableErrorAndKeepsWorker
 	})
 	defer pool.Close()
 
-	oversizedHost := &stubBridgeHost{
-		fsOp: func(ctx context.Context, req BridgeFSRequest) (any, error) {
-			return map[string]any{"data": strings.Repeat("x", codemodewire.MaxFrameBytes+64*1024)}, nil
-		},
-	}
 	lease, err := pool.Acquire(context.Background(), "sess-oversized-reply")
 	if err != nil {
 		t.Fatalf("Acquire: %v", err)
@@ -994,10 +989,10 @@ func TestCodeModeBridge_OversizedHostResponseReturnsCatchableErrorAndKeepsWorker
 	res := ExecuteCell(context.Background(), CellRequest{
 		CellID:    "cell-oversized-reply",
 		CellGen:   1,
-		Code:      "try { fs.readFileSync('big.txt', 'utf8'); } catch (e) { return e.code; }",
+		Code:      "try { await phase(bigPhase); } catch (e) { return e.code; }",
 		TimeoutMS: 30000,
 		Lease:     lease,
-		Host:      oversizedHost,
+		Host:      &stubBridgeHost{},
 	})
 	if !res.OK {
 		t.Fatalf("cell aborted instead of delivering catchable error: status=%q code=%q err=%q", res.Status, res.ErrorCode, res.ErrorMessage)
@@ -1005,8 +1000,70 @@ func TestCodeModeBridge_OversizedHostResponseReturnsCatchableErrorAndKeepsWorker
 	if respCount.Load() != 1 {
 		t.Fatalf("worker received %d host responses, want 1", respCount.Load())
 	}
-	if !strings.Contains(res.Output, `"EFBIG"`) {
-		t.Fatalf("cell output = %q, want catchable EFBIG error", res.Output)
+	if !strings.Contains(res.Output, `"response_too_large"`) {
+		t.Fatalf("cell output = %q, want catchable response_too_large error", res.Output)
+	}
+}
+
+func TestCodeModeBridge_MethodFSCwdAndErrnoPropagation(t *testing.T) {
+	t.Parallel()
+
+	var okResp, errResp codemodewire.HostResponsePayload
+	pool := NewWorkerPool(PoolConfig{
+		BuildID: "fs-cwd-test",
+		SpawnFn: func(ctx context.Context) (*execenv.PipeHandle, error) {
+			return spawnScriptedWorker("fs-cwd-test", func(epoch uint64, eval codemodewire.Frame, fr *codemodewire.FrameReader, send func(codemodewire.Frame) error) {
+				hc1, _ := codemodewire.NewFrame(codemodewire.FrameHostCall, epoch, eval.CellGen, "hc-cwd", codemodewire.HostCallPayload{
+					Method: codemodewire.MethodFS,
+					Args:   json.RawMessage(`{"op":"cwd"}`),
+				})
+				_ = send(hc1)
+				if rf, err := fr.ReadFrame(); err == nil {
+					_ = codemodewire.DecodePayload(rf, &okResp)
+				}
+				hc2, _ := codemodewire.NewFrame(codemodewire.FrameHostCall, epoch, eval.CellGen, "hc-bad", codemodewire.HostCallPayload{
+					Method: codemodewire.MethodFS,
+					Args:   json.RawMessage(`{"op":"unknown"}`),
+				})
+				_ = send(hc2)
+				if rf, err := fr.ReadFrame(); err == nil {
+					_ = codemodewire.DecodePayload(rf, &errResp)
+				}
+				done, _ := codemodewire.NewFrame(codemodewire.FrameCellDone, epoch, eval.CellGen, eval.ReqID, codemodewire.CellDonePayload{OK: true})
+				_ = send(done)
+			}), nil
+		},
+	})
+	defer pool.Close()
+
+	lease, err := pool.Acquire(context.Background(), "sess-fs-cwd")
+	if err != nil {
+		t.Fatalf("Acquire: %v", err)
+	}
+	defer lease.Release()
+
+	res := ExecuteCell(context.Background(), CellRequest{
+		CellID:  "cell-fs-cwd",
+		CellGen: 1,
+		Code:    "process.cwd();",
+		Lease:   lease,
+		Host: &stubBridgeHost{
+			fsOp: func(ctx context.Context, req codemodewire.FSCallPayload) (any, error) {
+				if req.Op == "cwd" {
+					return map[string]any{"path": "/work/tree", "platform": "linux"}, nil
+				}
+				return nil, &FSHostError{Code: "EINVAL", Message: "EINVAL: unknown fs operation " + req.Op}
+			},
+		},
+	})
+	if !res.OK {
+		t.Fatalf("expected cell OK, got status=%q err=%q", res.Status, res.ErrorMessage)
+	}
+	if !okResp.OK || !strings.Contains(string(okResp.Result), `"/work/tree"`) {
+		t.Fatalf("cwd response = %+v, want OK with /work/tree", okResp)
+	}
+	if errResp.OK || errResp.Error == nil || errResp.Error.Code != "EINVAL" {
+		t.Fatalf("unknown op response = %+v, want EINVAL FSHostError", errResp)
 	}
 }
 

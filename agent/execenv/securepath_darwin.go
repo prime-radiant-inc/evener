@@ -15,11 +15,6 @@ import (
 // mandatory here; if it cannot be performed, the operation fails closed.
 const canonicalRecheckRequired = true
 
-// secureStatLeafFlags open a stat's leaf beneath its admitted parent fd
-// without following it: O_SYMLINK opens a symlink leaf as itself (not its
-// target), and O_EVTONLY opens without requiring read permission.
-const secureStatLeafFlags = unix.O_SYMLINK | unix.O_EVTONLY | unix.O_CLOEXEC
-
 // canonicalPathOfFd returns the kernel's canonical path for an open fd via
 // fcntl(F_GETPATH), which reports the path with its real on-disk casing and
 // normalization — defeating case/normalization-insensitive masking bypasses.

@@ -94,14 +94,6 @@ func (s *sandboxFS) mkdirAll(tool, abs string) error {
 	return errSandboxUnsupported()
 }
 
-func (s *sandboxFS) stat(tool, abs string, follow bool) (DirEntry, error) {
-	return DirEntry{}, errSandboxUnsupported()
-}
-
-func (s *sandboxFS) realpath(tool, abs string) (string, error) {
-	return "", errSandboxUnsupported()
-}
-
 func (s *sandboxFS) exists(tool, abs string) bool { return false }
 
 func (s *sandboxFS) listDir(tool, abs string, depth int, visibleOnly bool) ([]DirEntry, error) {
