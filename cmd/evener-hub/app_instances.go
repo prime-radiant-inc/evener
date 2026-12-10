@@ -1795,11 +1795,7 @@ func effectiveAccessIdentity(key []byte, r *registry.Registry, name string, auth
 	var b strings.Builder
 	b.WriteString(hubcore.CredentialConfigRevisionResolved(key, res))
 	if authoredOK && len(authored.CredentialHeaders) > 0 {
-		keys := make([]string, 0, len(authored.CredentialHeaders))
-		for header := range authored.CredentialHeaders {
-			keys = append(keys, header)
-		}
-		slices.Sort(keys)
+		keys := slices.Sorted(maps.Keys(authored.CredentialHeaders))
 		b.WriteString("\x00credentialHeaders")
 		for _, header := range keys {
 			b.WriteByte(0)

@@ -18,10 +18,11 @@ package hub
 // exceeded — never one whose name holds an open teardown remnant.
 
 import (
+	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"sort"
+	"slices"
 	"strings"
 	"time"
 
@@ -228,11 +229,11 @@ func projectTombstoneRows(rows []appwire.Thread, maxRows int, maxBytes int64) (p
 		}
 		candidates = append(candidates, candidate{rowID: tombstoneRowID(row), updated: row.UpdatedAt, serialed: string(encoded)})
 	}
-	sort.SliceStable(candidates, func(i, j int) bool {
-		if candidates[i].updated != candidates[j].updated {
-			return candidates[i].updated > candidates[j].updated
+	slices.SortStableFunc(candidates, func(a, b candidate) int {
+		if c := cmp.Compare(b.updated, a.updated); c != 0 {
+			return c
 		}
-		return candidates[i].rowID < candidates[j].rowID
+		return cmp.Compare(a.rowID, b.rowID)
 	})
 	projected = make([]string, 0, len(candidates))
 	var bytes int64

@@ -2,6 +2,7 @@ package tool
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/base64"
 	"encoding/json"
@@ -11,7 +12,6 @@ import (
 	"log/slog"
 	"reflect"
 	"slices"
-	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -852,7 +852,7 @@ func (r *Registry) Definitions() []llm.ToolDefinition {
 	for _, t := range r.tools {
 		out = append(out, t.Definition)
 	}
-	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
+	slices.SortFunc(out, func(a, b llm.ToolDefinition) int { return cmp.Compare(a.Name, b.Name) })
 	return out
 }
 

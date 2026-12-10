@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"os"
@@ -406,11 +407,11 @@ func repairStableWatchStoreForBootstrap(snapshot stableWatchBootstrapSnapshot, s
 			current[stableWatchDeliveryIdentity{deliveryID: state.DeliveryID, updateSeq: state.UpdateSeq}] = struct{}{}
 		}
 	}
-	sort.Slice(pending, func(i, j int) bool {
-		if pending[i].DeliveryID != pending[j].DeliveryID {
-			return pending[i].DeliveryID < pending[j].DeliveryID
+	slices.SortFunc(pending, func(a, b jobstore.WatchSendState) int {
+		if c := cmp.Compare(a.DeliveryID, b.DeliveryID); c != 0 {
+			return c
 		}
-		return pending[i].UpdateSeq < pending[j].UpdateSeq
+		return cmp.Compare(a.UpdateSeq, b.UpdateSeq)
 	})
 	for _, state := range exactUnacknowledgedStableWatchSends(eventsLog) {
 		identity := stableWatchDeliveryIdentity{deliveryID: state.DeliveryID, updateSeq: state.UpdateSeq}

@@ -7,7 +7,6 @@ import (
 	"path/filepath"
 	"reflect"
 	"slices"
-	"sort"
 	"strings"
 	"testing"
 
@@ -190,7 +189,7 @@ func checkCompletePaths(t *testing.T) {
 		if len(resp.Data) < 2 {
 			t.Skip("not enough entries to verify sorting")
 		}
-		if !sort.StringsAreSorted(resp.Data) {
+		if !slices.IsSorted(resp.Data) {
 			t.Fatalf("expected sorted results, got %v", resp.Data)
 		}
 	})

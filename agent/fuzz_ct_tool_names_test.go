@@ -3,7 +3,7 @@
 package agent
 
 import (
-	"sort"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -152,7 +152,7 @@ func FuzzCtProviderVisibleToolNames(f *testing.F) {
 		if len(out) > len(names) {
 			t.Fatalf("len(out)=%d > len(in)=%d", len(out), len(names))
 		}
-		if !sort.StringsAreSorted(out) {
+		if !slices.IsSorted(out) {
 			t.Fatalf("output not sorted: %v", out)
 		}
 		if again := providerVisibleToolNames(out, nameMap); !ctEqual(again, out) {

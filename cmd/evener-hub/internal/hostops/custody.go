@@ -2,6 +2,7 @@ package hostops
 
 import (
 	"bytes"
+	"cmp"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -11,7 +12,6 @@ import (
 	"math"
 	"os"
 	"slices"
-	"sort"
 	"time"
 
 	"github.com/spf13/afero"
@@ -153,7 +153,7 @@ func custodyImports(custody custodyFile) ([]Record, error) {
 			UpdatedAt:         at,
 		})
 	}
-	sort.Slice(records, func(i, j int) bool { return records[i].ID < records[j].ID })
+	slices.SortFunc(records, func(a, b Record) int { return cmp.Compare(a.ID, b.ID) })
 	for _, record := range records {
 		if err := validateRecord(record); err != nil {
 			return nil, err
@@ -673,7 +673,7 @@ func custodyFromStore(state snapshot, path string, epoch uint64, now time.Time, 
 		ownership[i].QuarantineRecordID = freshIDs[next]
 		next++
 	}
-	sort.Slice(ownership, func(i, j int) bool { return ownership[i].Host < ownership[j].Host })
+	slices.SortFunc(ownership, func(a, b custodyOwnership) int { return cmp.Compare(a.Host, b.Host) })
 
 	recordIDs := make([]custodyRecordID, 0, len(fences)+len(ownership))
 	for _, fence := range fences {
@@ -685,7 +685,7 @@ func custodyFromStore(state snapshot, path string, epoch uint64, now time.Time, 
 		}
 		recordIDs = append(recordIDs, custodyRecordID{RecordID: entry.QuarantineRecordID, Host: entry.Host})
 	}
-	sort.Slice(recordIDs, func(i, j int) bool { return recordIDs[i].RecordID < recordIDs[j].RecordID })
+	slices.SortFunc(recordIDs, func(a, b custodyRecordID) int { return cmp.Compare(a.RecordID, b.RecordID) })
 
 	var familyRegion json.RawMessage
 	if state.HostRecords != nil {

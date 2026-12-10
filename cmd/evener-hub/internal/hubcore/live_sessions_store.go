@@ -1,12 +1,12 @@
 package hubcore
 
 import (
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
-	"sort"
 	"sync"
 
 	"github.com/spf13/afero"
@@ -32,7 +32,7 @@ type LiveSessionRow struct {
 // store records and every producer of rows follows, so a caller-derived set
 // and the last written set compare equal element for element.
 func SortLiveSessionRows(rows []LiveSessionRow) {
-	sort.Slice(rows, func(i, j int) bool { return rows[i].SessionID < rows[j].SessionID })
+	slices.SortFunc(rows, func(a, b LiveSessionRow) int { return cmp.Compare(a.SessionID, b.SessionID) })
 }
 
 type liveSessionsSnapshot struct {

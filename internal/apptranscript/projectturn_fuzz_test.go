@@ -44,6 +44,14 @@ func FuzzProjectTurn(f *testing.F) {
 	f.Add([]byte(`{"kind":"TOOL","message":{"content":[{"kind":"text"},{"kind":"tool_result"},{"kind":"tool_result","tool_result":{"tool_call_id":"c2","name":"communicate"}},{"kind":"tool_result","tool_result":{"tool_call_id":"c3","name":"shell","is_error":true,"content":{"error":"bad"}}}]}}`))
 
 	f.Fuzz(func(t *testing.T, raw []byte) {
+		// Differential over arbitrary bytes: the one-decode communicate readers
+		// must agree with the retired normalize-then-extract composition.
+		if got, want := communicateMessageFromArguments(raw), CommunicateMessageFromArguments(NormalizeCommunicateArguments(raw)); got != want {
+			t.Fatalf("one-decode message = %q, want %q\n raw=%q", got, want, raw)
+		}
+		if got, want := CommunicateArgumentsWithoutMessage(raw), normalizedCommunicateArgumentsWithoutMessage(raw); got != want {
+			t.Fatalf("one-decode without-message = %v, want %v\n raw=%q", got, want, raw)
+		}
 		var turn schema.Turn
 		if err := json.Unmarshal(raw, &turn); err != nil {
 			return // rejected input

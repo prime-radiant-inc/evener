@@ -1,13 +1,14 @@
 package hubcore
 
 import (
+	"cmp"
 	"encoding/binary"
 	"hash"
 	"hash/fnv"
 	"io"
 	"math"
 	"reflect"
-	"sort"
+	"slices"
 	"strings"
 	"time"
 
@@ -134,7 +135,7 @@ func writeHashString(h hash.Hash64, s string) {
 // same however it was built.
 func sortedMapKeys(m reflect.Value) []reflect.Value {
 	keys := m.MapKeys()
-	sort.Slice(keys, func(i, j int) bool { return keys[i].String() < keys[j].String() })
+	slices.SortFunc(keys, func(a, b reflect.Value) int { return cmp.Compare(a.String(), b.String()) })
 	return keys
 }
 
