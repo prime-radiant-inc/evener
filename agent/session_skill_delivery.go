@@ -141,17 +141,22 @@ func (s *Session) skillTurnStateForToolRound(results []tool.ExecResult) *schema.
 				continue
 			}
 		}
-		if state == nil {
-			state = &schema.SkillTurnState{}
-		}
 		if !res.IsError {
 			if recorded.Outcome.InvocationID == "" {
 				continue
+			}
+			if state == nil {
+				state = &schema.SkillTurnState{}
 			}
 			state.Outcomes = append(state.Outcomes, recorded.Outcome)
 			if recorded.Obligation != nil {
 				state.Obligations = append(state.Obligations, *recorded.Obligation)
 			}
+			continue
+		}
+		// A companion-doc read is not an activation: its failure must not
+		// project a failed skill outcome into the turn.
+		if _, isDoc := errors.AsType[*skillDocError](res.Err); isDoc {
 			continue
 		}
 		// Failure: shape the typed outcome from the tool-state identity when
@@ -170,6 +175,9 @@ func (s *Session) skillTurnStateForToolRound(results []tool.ExecResult) *schema.
 		outcome.SessionID = s.id
 		outcome.Status = "failed"
 		outcome.ErrorCode = skillToolErrorCode(res.Err)
+		if state == nil {
+			state = &schema.SkillTurnState{}
+		}
 		state.Outcomes = append(state.Outcomes, outcome)
 	}
 	return state

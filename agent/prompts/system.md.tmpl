@@ -33,7 +33,7 @@ Build:
 {{- if $showSkills }}
 
 <skill-catalog>
-{{ if .HasUseSkill }}Load via `use_skill` when relevant or `/skill` (ignore paths, URLs, code, literals); resolve relative paths from `base_directory`.
+{{ if .HasUseSkill }}Load via `use_skill` when relevant or `/skill` (ignore paths, URLs, code, literals); load companion docs with `use_skill(skill_name, doc)` or relative to `base_directory`.
 {{ else }}Load by reading its SKILL.md path with read_file.
 {{ end }}{{ range .Skills }}{{ if $.HasUseSkill }}- {{ .CatalogNameOrName }}: {{ .Description }}
 {{ else }}- {{ .CatalogNameOrName }}: {{ .Description }} [{{ .SkillFile }}]

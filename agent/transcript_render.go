@@ -2365,7 +2365,7 @@ func toolInputSummary(name string, args json.RawMessage) string {
 		summary = joinSummary(get("to"), quoteIfSet(truncRunes(get("message"), 80)))
 
 	case "use_skill":
-		summary = get("skill_name")
+		summary = joinSummary(get("skill_name"), get("doc"))
 
 	default:
 		return unknownToolSummary(m)

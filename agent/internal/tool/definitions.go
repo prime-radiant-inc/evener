@@ -1005,12 +1005,13 @@ func DefTaskList(effortLevels []string) llm.ToolDefinition {
 func DefUseSkill() llm.ToolDefinition {
 	return llm.ToolDefinition{
 		Name:        "use_skill",
-		Description: "Load a catalog skill.",
+		Description: "Load a catalog skill or a skill's companion doc (pass doc relative to the skill directory).",
 		Parameters: map[string]any{
 			"type":                 "object",
 			"additionalProperties": false,
 			"properties": map[string]any{
 				"skill_name": map[string]any{"type": "string", "description": "Name."},
+				"doc":        map[string]any{"type": "string", "description": "Optional relative companion doc path (e.g. references/api-reference.md)."},
 			},
 			"required": []string{"skill_name"},
 		},
