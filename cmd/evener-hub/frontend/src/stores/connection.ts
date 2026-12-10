@@ -179,6 +179,18 @@ export function onConnectionReplacedOrRecovered(handler: () => void): () => void
 }
 
 /**
+ * followConnection hands every client and connection-state transition of the
+ * one connection store to onChange, and also replays the current state so a
+ * module that loads after a connect still sees the live client. extensions
+ * keeps its own wiring instead: its sync functions are named primitives with
+ * host-registry and reset call sites, and its initial pass runs only after
+ * its mirrors exist. */
+export function followConnection(onChange: (state: Pick<ConnectionStoreState, "client" | "state">) => void): void {
+  connectionStore.subscribe(onChange);
+  onChange(connectionStore.getState());
+}
+
+/**
  * readyConnectionTransition reports whether a connectionStore publish ENTERED
  * a ready, client-wired connection: a first connect, a client replacement
  * while ready, or a recovery back to ready. A republish over an already-ready
