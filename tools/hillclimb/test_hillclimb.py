@@ -372,6 +372,17 @@ class TestGoDiffMining(unittest.TestCase):
         prod_files, test_files, added_tests = extract_go_tests_from_diff(diff)
         self.assertEqual((prod_files, test_files, added_tests), ([], ["pkg/new_test.go"], []))
 
+    def test_extract_go_tests_excludes_cross_package_moved_tests(self) -> None:
+        diff = "\n".join([
+            "diff --git a/pkg_a/emit_test.go b/pkg_a/emit_test.go",
+            "+++ b/pkg_a/emit_test.go",
+            "-func TestMovedAcrossPkgs(t *testing.T) {}",
+            "diff --git a/pkg_b/source_test.go b/pkg_b/source_test.go",
+            "+++ b/pkg_b/source_test.go",
+            "+func TestMovedAcrossPkgs(t *testing.T) {}",
+        ])
+        self.assertEqual(extract_go_tests_from_diff(diff)[2], [])
+
     def test_extract_go_tests_preserves_same_name_across_packages(self) -> None:
         diff = "\n".join([
             "diff --git a/a/foo.go b/a/foo.go",
@@ -443,8 +454,9 @@ class TestGoDiffMining(unittest.TestCase):
             self.assertEqual(task["split"], assign_split(task["task_id"], seed="seed-42", holdout_fraction=0.3))
             self.assertIn(task["split"], ("train", "holdout"))
 
-            # diff.noprefix=true still mines identically
+            # diff.noprefix=true and color.diff=always still mine identically
             subprocess.run(["git", "config", "diff.noprefix", "true"], cwd=repo, check=True)
+            subprocess.run(["git", "config", "color.diff", "always"], cwd=repo, check=True)
             self.assertEqual(len(mine_commits(repo, limit=10, seed="seed-42")), 1)
 
             # Feature-branch unmerged commit is excluded by default integration-branch mining, included with ref=HEAD
