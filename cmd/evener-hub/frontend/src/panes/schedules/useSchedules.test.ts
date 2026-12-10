@@ -173,7 +173,7 @@ test("runs, runNow, setEnabled, and deleteJob issue exact RPC params and update 
         ? {
             ...job,
             enabled: params.enabled,
-            pausedBy: params.enabled ? "" : "user",
+            pausedBy: params.enabled ? "" : job.pausedBy,
             failStreak: params.enabled ? 0 : job.failStreak,
           }
         : job,
@@ -272,7 +272,7 @@ test("mutation settling during a post-error list retry re-fetches and lands in r
   });
   act(() => {
     listSettlements[3]?.resolve({
-      jobs: [makeJob({ id: "morning", enabled: false, pausedBy: "user" })],
+      jobs: [makeJob({ id: "morning", enabled: false, pausedBy: "fail_streak" })],
       warnings: [],
       schedulesDir: "/tmp/schedules",
     } satisfies ScheduleListResponse);
@@ -320,7 +320,7 @@ test("client swap mid-mutation ignores late settlement from the old client and k
   expect(result.current.state.jobs.map((job) => job.id)).toEqual(["new-job"]);
 });
 
-test("setEnabled sets pausedBy to user when disabling a fail-streak job and clears pause on enable", async () => {
+test("setEnabled never invents a user pause and clears a fail-streak pause on enable", async () => {
   let hubJob = makeJob({
     id: "broken",
     enabled: true,
@@ -333,9 +333,7 @@ test("setEnabled sets pausedBy to user when disabling a fail-streak job and clea
     schedulesDir: "/tmp/schedules",
   }));
   client.on("evener/hub/schedule/set_enabled", (params) => {
-    hubJob = params.enabled
-      ? { ...hubJob, enabled: true, pausedBy: "", failStreak: 0 }
-      : { ...hubJob, enabled: false, pausedBy: "user" };
+    hubJob = params.enabled ? { ...hubJob, enabled: true, pausedBy: "", failStreak: 0 } : { ...hubJob, enabled: false };
     return {};
   });
 
@@ -345,13 +343,14 @@ test("setEnabled sets pausedBy to user when disabling a fail-streak job and clea
   await act(async () => {
     await result.current.setEnabled("broken", false);
   });
-  expect(result.current.state.jobs[0]?.pausedBy).toBe("user");
+  expect(result.current.state.jobs[0]?.enabled).toBe(false);
+  expect(result.current.state.jobs[0]?.pausedBy).toBe("fail_streak");
 
   await act(async () => {
     await result.current.setEnabled("broken", true);
   });
+  await waitFor(() => expect(result.current.state.jobs[0]?.pausedBy).toBe(""));
   expect(result.current.state.jobs[0]?.enabled).toBe(true);
-  expect(result.current.state.jobs[0]?.pausedBy).toBe("");
   expect(result.current.state.jobs[0]?.failStreak).toBe(0);
 });
 

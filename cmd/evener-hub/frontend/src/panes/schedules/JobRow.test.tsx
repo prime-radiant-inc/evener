@@ -78,7 +78,7 @@ function renderPaneWithToasts() {
 test("switch issues set_enabled with next value and reflects it only after the scripted response", async () => {
   let enabled = true;
   client.on("evener/hub/schedule/list", () => ({
-    jobs: [makeJob({ id: "morning", name: "Morning PR review", enabled, pausedBy: enabled ? "" : "user" })],
+    jobs: [makeJob({ id: "morning", name: "Morning PR review", enabled })],
     warnings: [],
     schedulesDir: "/tmp/schedules",
   }));

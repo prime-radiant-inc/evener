@@ -215,14 +215,10 @@ func (w *acpWorker) interrupt(_ context.Context, p appwire.TurnInterruptParams) 
 	if w.active != nil {
 		id = w.active.id
 	}
-	_, knownBefore := w.store.Lookup(p.ClientMutationID)
 	r, fresh, err := w.store.Interrupt(p.ClientMutationID, id)
 	if err != nil {
 		if !w.unavailableLocked() && w.store.Fault() != nil {
 			w.retireLocked(id, p.ClientMutationID)
-		}
-		if id == "" && p.ClientMutationID != "" && !knownBefore && errors.Is(err, acpbridge.ErrConflict) {
-			return out, appwire.Conflict("session is not processing")
 		}
 		return out, acpAdmissionError(err)
 	}

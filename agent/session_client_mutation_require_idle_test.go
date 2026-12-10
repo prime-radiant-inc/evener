@@ -203,7 +203,7 @@ func TestAcceptClientMutationStart_RequireIdle(t *testing.T) {
 		}
 	})
 
-	t.Run("maps MaxTurns exhaustion to ErrorBudgetExhausted", func(t *testing.T) {
+	t.Run("maps MaxTurns exhaustion to a journaled conflict", func(t *testing.T) {
 		t.Parallel()
 		s := newSess(t)
 		s.cfg.MaxTurns = 1
@@ -219,8 +219,14 @@ func TestAcceptClientMutationStart_RequireIdle(t *testing.T) {
 			t.Fatalf("err = %v, want WireError", err)
 		}
 		data, ok := appwire.ErrorDataOf(wire.Data)
-		if !ok || data.EvenerErrorInfo != appwire.ErrorBudgetExhausted {
-			t.Fatalf("wire.Data = %#v, want EvenerErrorInfo == %q", wire.Data, appwire.ErrorBudgetExhausted)
+		if !ok || data.EvenerErrorInfo != appwire.ErrorConflict {
+			t.Fatalf("wire.Data = %#v, want EvenerErrorInfo == %q", wire.Data, appwire.ErrorConflict)
+		}
+		if wire.Code != appwire.CodeConflict || data.MutationOutcome != appwire.MutationOutcomeNotAccepted {
+			t.Fatalf("wire.Code = %d outcome = %q, want conflict + not accepted", wire.Code, data.MutationOutcome)
+		}
+		if data.Cause != appwire.JournaledRejectionCause {
+			t.Fatalf("Cause = %q, want %q", data.Cause, appwire.JournaledRejectionCause)
 		}
 	})
 }

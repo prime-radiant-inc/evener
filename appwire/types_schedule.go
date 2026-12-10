@@ -67,27 +67,25 @@ type ScheduleJobInput struct {
 // (evener/runtime/session/invoke, ScopeConnection). Timestamps are RFC3339 UTC
 // strings.
 type ScheduleRun struct {
-	RunID          string `json:"runId"`
-	Slot           string `json:"slot"`
-	Manual         bool   `json:"manual,omitempty"`
-	CollapsedCount int    `json:"collapsedCount,omitempty"`
-	Status         string `json:"status"`
-	Reason         string `json:"reason,omitempty"`
-	SessionID      string `json:"sessionId,omitempty"`
-	InstanceID     string `json:"instanceId,omitempty"`
-	Ref            string `json:"ref,omitempty"`
-	TurnID         string `json:"turnId,omitempty"`
-	Attempt        int    `json:"attempt,omitempty"`
-	StartedAt      string `json:"startedAt,omitempty"`
-	EndedAt        string `json:"endedAt,omitempty"`
-	Error          string `json:"error,omitempty"`
+	RunID      string `json:"runId"`
+	Slot       string `json:"slot"`
+	Manual     bool   `json:"manual,omitempty"`
+	Status     string `json:"status"`
+	Reason     string `json:"reason,omitempty"`
+	SessionID  string `json:"sessionId,omitempty"`
+	InstanceID string `json:"instanceId,omitempty"`
+	Ref        string `json:"ref,omitempty"`
+	TurnID     string `json:"turnId,omitempty"`
+	StartedAt  string `json:"startedAt,omitempty"`
+	EndedAt    string `json:"endedAt,omitempty"`
+	Error      string `json:"error,omitempty"`
 }
 
 // ScheduleJobView is the read projection of one scheduled job returned by
 // evener/hub/schedule/list (ScopeHub) and the list, get, and create actions on
 // the schedule session-tools arm (evener/runtime/session/invoke,
-// ScopeConnection). It flattens the validated definition alongside its content
-// hash, next three derived occurrences, and runtime state summary.
+// ScopeConnection). It flattens the validated definition alongside its next
+// three derived occurrences and runtime state summary.
 type ScheduleJobView struct {
 	ID              string       `json:"id"`
 	Name            string       `json:"name"`
@@ -105,19 +103,12 @@ type ScheduleJobView struct {
 	KeepRuns        int          `json:"keepRuns"`
 	CreatedBy       string       `json:"createdBy"`
 	CreatedAt       string       `json:"createdAt,omitempty"`
-	ContentHash     string       `json:"contentHash,omitempty"`
 	NextOccurrences []string     `json:"nextOccurrences,omitempty"`
 	TargetSession   string       `json:"targetSession,omitempty"`
 	FailStreak      int          `json:"failStreak,omitempty"`
 	PausedBy        string       `json:"pausedBy,omitempty"`
 	ActiveRun       *ScheduleRun `json:"activeRun,omitempty"`
 	LastRun         *ScheduleRun `json:"lastRun,omitempty"`
-}
-
-// ScheduleCreateResult carries the newly created job from a schedule create
-// action on evener/runtime/session/invoke (ScopeConnection).
-type ScheduleCreateResult struct {
-	Job ScheduleJobView `json:"job"`
 }
 
 // ScheduleListResponse is the result of evener/hub/schedule/list (ScopeHub) and
@@ -145,8 +136,8 @@ type ScheduleRunsResponse struct {
 }
 
 // ScheduleSetEnabledParams is the evener/hub/schedule/set_enabled (ScopeHub)
-// payload: patches only the root enabled key in the job's TOML definition and
-// updates pause state.
+// payload: rewrites the enabled field in the job's TOML definition and updates
+// pause state.
 type ScheduleSetEnabledParams struct {
 	ID      string `json:"id"`
 	Enabled bool   `json:"enabled"`
@@ -170,13 +161,6 @@ type ScheduleDeleteParams struct {
 	ID string `json:"id"`
 }
 
-// ScheduleUpdatedNotification is the payload of evener/hub/schedule/updated:
-// hints open Schedules panes to refresh after a definition or run-state change.
-type ScheduleUpdatedNotification struct {
-	JobID  string `json:"jobId,omitempty"`
-	Reason string `json:"reason,omitempty"`
-}
-
 // ScheduleResponse carries the result of one Manager schedule tool action on
 // SessionOperationResponse.Schedule (evener/runtime/session/invoke,
 // ScopeConnection). Action echoes the executed ScheduleRequest.Action and the
@@ -185,7 +169,6 @@ type ScheduleResponse struct {
 	Action  string                `json:"action"`
 	List    *ScheduleListResponse `json:"list,omitempty"`
 	Job     *ScheduleJobView      `json:"job,omitempty"`
-	Created *ScheduleCreateResult `json:"created,omitempty"`
 	Run     *ScheduleRun          `json:"run,omitempty"`
 	Runs    *ScheduleRunsResponse `json:"runs,omitempty"`
 	Updated bool                  `json:"updated,omitempty"`

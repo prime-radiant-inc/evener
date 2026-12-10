@@ -286,7 +286,7 @@ no router (reserved).
 | `evener/hub/restart` | hub | [HubRestartParams](#hubrestartparams) | [HubRestartResponse](#hubrestartresponse) | Execs the binary at the hub's recorded launch path in place, after verifying it is a working Evener binary; refused when the platform has no in-place exec or the launch path is unusable. |
 | `evener/hub/schedule/list` | hub | [EmptyParams](#emptyparams) | [ScheduleListResponse](#schedulelistresponse) | Lists scheduled jobs on this hub with definitions, derived next occurrences, runtime summaries, schedules directory, and load warnings. |
 | `evener/hub/schedule/runs` | hub | [ScheduleRunsParams](#schedulerunsparams) | [ScheduleRunsResponse](#schedulerunsresponse) | Pages one scheduled job's terminal run records, newest first. |
-| `evener/hub/schedule/set_enabled` | hub | [ScheduleSetEnabledParams](#schedulesetenabledparams) | [EmptyResponse](#emptyresponse) | Patches only the root enabled key in one scheduled job's TOML definition, clearing a streak pause when enabling and confirming Disable only once the job can no longer dispatch. |
+| `evener/hub/schedule/set_enabled` | hub | [ScheduleSetEnabledParams](#schedulesetenabledparams) | [EmptyResponse](#emptyresponse) | Rewrites enabled in one scheduled job's TOML definition, clearing a streak pause and rebasing last_slot when enabling, and confirms Disable only once the job can no longer dispatch. |
 | `evener/hub/schedule/run_now` | hub | [ScheduleRunNowParams](#schedulerunnowparams) | [ScheduleRunNowResponse](#schedulerunnowresponse) | Starts one manual run for a scheduled job without modifying last_slot; refuses with active_run while a run is live or target_busy when the target is busy. |
 | `evener/hub/schedule/delete` | hub | [ScheduleDeleteParams](#scheduledeleteparams) | [EmptyResponse](#emptyresponse) | Removes a scheduled job's TOML definition file and cancels any live run. |
 | `evener/auth/status` | hub | [AuthStatusParams](#authstatusparams) | [AuthStatusResponse](#authstatusresponse) | Reports auth/credential status for a provider. |
@@ -400,7 +400,7 @@ the shared [TypeScript client](../appwire-client/typescript/README.md).
 | `evener/marketplace/updated` | [EmptyParams](#emptyparams) | Broadcast after a marketplace mutation (add/edit/remove, or a refresh that moved a clone to another commit or repaired it); no payload. Clients refresh the marketplace list. A refresh that changed nothing moves only lastUpdated and does not broadcast. |
 | `evener/plugin/updated` | [EmptyParams](#emptyparams) | Broadcast after a plugin mutation (install/upgrade/remove/enable/disable/setAutoUpgrade, or a marketplace edit that can re-key installs); no payload. Clients refresh the plugin list. |
 | `evener/notices/changed` | [NoticesListResponse](#noticeslistresponse) | Hub-derived: the hub's notices changed (a notice appeared, cleared, or its session count moved); carries the whole new list, as evener/notices/list returns it. Hub-originated; never sent by daemons. |
-| `evener/hub/schedule/updated` | [ScheduleUpdatedNotification](#scheduleupdatednotification) | Hub-derived: a scheduled job definition or its run state changed; open Schedules panes refresh immediately. Hub-originated; never sent by daemons. |
+| `evener/hub/schedule/updated` | [EmptyParams](#emptyparams) | Hub-derived: a scheduled job definition or its run state changed; open Schedules panes refresh immediately. Hub-originated; never sent by daemons. |
 | `evener/thread/resync` | [ThreadResyncParams](#threadresyncparams) | Hub-originated hint asking clients to re-read one thread after relay recovery or a hub-owned setting change. |
 | `evener/thread/activity/changed` | [SessionActivityChangedParams](#sessionactivitychangedparams) | Scoped activity invalidation; clients revalidate the named observed resources for the addressed session. |
 | `evener/task/updated` | [TaskUpdatedParams](#taskupdatedparams) | The session's task-list outcome counts (total/done/cancelled/remaining) changed. |
@@ -4163,13 +4163,6 @@ Underlying Go kind: `string` (no struct fields).
 | `escalationId` | string |  |  |
 
 
-### `ScheduleCreateResult`
-
-| Field | Go type | Omitempty | Embedded |
-|-------|---------|-----------|----------|
-| `job` | [appwire.ScheduleJobView](#schedulejobview) |  |  |
-
-
 ### `ScheduleDeleteParams`
 
 | Field | Go type | Omitempty | Embedded |
@@ -4216,7 +4209,6 @@ Underlying Go kind: `string` (no struct fields).
 | `keepRuns` | int |  |  |
 | `createdBy` | string |  |  |
 | `createdAt` | string | yes |  |
-| `contentHash` | string | yes |  |
 | `nextOccurrences` | []string | yes |  |
 | `targetSession` | string | yes |  |
 | `failStreak` | int | yes |  |
@@ -4252,7 +4244,6 @@ Underlying Go kind: `string` (no struct fields).
 | `action` | string |  |  |
 | `list` | \*[appwire.ScheduleListResponse](#schedulelistresponse) | yes |  |
 | `job` | \*[appwire.ScheduleJobView](#schedulejobview) | yes |  |
-| `created` | \*[appwire.ScheduleCreateResult](#schedulecreateresult) | yes |  |
 | `run` | \*[appwire.ScheduleRun](#schedulerun) | yes |  |
 | `runs` | \*[appwire.ScheduleRunsResponse](#schedulerunsresponse) | yes |  |
 | `updated` | bool | yes |  |
@@ -4266,14 +4257,12 @@ Underlying Go kind: `string` (no struct fields).
 | `runId` | string |  |  |
 | `slot` | string |  |  |
 | `manual` | bool | yes |  |
-| `collapsedCount` | int | yes |  |
 | `status` | string |  |  |
 | `reason` | string | yes |  |
 | `sessionId` | string | yes |  |
 | `instanceId` | string | yes |  |
 | `ref` | string | yes |  |
 | `turnId` | string | yes |  |
-| `attempt` | int | yes |  |
 | `startedAt` | string | yes |  |
 | `endedAt` | string | yes |  |
 | `error` | string | yes |  |
@@ -4315,14 +4304,6 @@ Underlying Go kind: `string` (no struct fields).
 |-------|---------|-----------|----------|
 | `id` | string |  |  |
 | `enabled` | bool |  |  |
-
-
-### `ScheduleUpdatedNotification`
-
-| Field | Go type | Omitempty | Embedded |
-|-------|---------|-----------|----------|
-| `jobId` | string | yes |  |
-| `reason` | string | yes |  |
 
 
 ### `SearchHit`

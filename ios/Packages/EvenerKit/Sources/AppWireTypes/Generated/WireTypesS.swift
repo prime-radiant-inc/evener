@@ -200,34 +200,6 @@ public struct SandboxEscalationResolved: Codable, Hashable, Sendable {
     }
 }
 
-public struct ScheduleCreateResult: Codable, Hashable, Sendable {
-    public var job: ScheduleJobView
-
-    public init(
-        job: ScheduleJobView = ScheduleJobView()
-    ) {
-        self.job = job
-    }
-
-    private enum CodingKeys: String, CodingKey {
-        case job
-    }
-
-    public init(from decoder: any Decoder) throws {
-        if try decoder.singleValueContainer().decodeNil() {
-            self = ScheduleCreateResult()
-            return
-        }
-        let container: KeyedDecodingContainer<CodingKeys> = try decoder.container(keyedBy: CodingKeys.self)
-        self.job = try container.decodeIfPresent(ScheduleJobView.self, forKey: .job) ?? ScheduleJobView()
-    }
-
-    public func encode(to encoder: any Encoder) throws {
-        var container: KeyedEncodingContainer<CodingKeys> = encoder.container(keyedBy: CodingKeys.self)
-        try container.encode(self.job, forKey: .job)
-    }
-}
-
 public struct ScheduleDeleteParams: Codable, Hashable, Sendable {
     public var id: String
 
@@ -395,7 +367,6 @@ public struct ScheduleJobView: Codable, Hashable, Sendable {
     public var keepRuns: Int
     public var createdBy: String
     public var createdAt: String
-    public var contentHash: String
     public var nextOccurrences: [String]
     public var targetSession: String
     public var failStreak: Int
@@ -420,7 +391,6 @@ public struct ScheduleJobView: Codable, Hashable, Sendable {
         keepRuns: Int = 0,
         createdBy: String = "",
         createdAt: String = "",
-        contentHash: String = "",
         nextOccurrences: [String] = [],
         targetSession: String = "",
         failStreak: Int = 0,
@@ -444,7 +414,6 @@ public struct ScheduleJobView: Codable, Hashable, Sendable {
         self.keepRuns = keepRuns
         self.createdBy = createdBy
         self.createdAt = createdAt
-        self.contentHash = contentHash
         self.nextOccurrences = nextOccurrences
         self.targetSession = targetSession
         self.failStreak = failStreak
@@ -470,7 +439,6 @@ public struct ScheduleJobView: Codable, Hashable, Sendable {
         case keepRuns
         case createdBy
         case createdAt
-        case contentHash
         case nextOccurrences
         case targetSession
         case failStreak
@@ -501,7 +469,6 @@ public struct ScheduleJobView: Codable, Hashable, Sendable {
         self.keepRuns = try container.decodeIfPresent(Int.self, forKey: .keepRuns) ?? 0
         self.createdBy = try container.decodeIfPresent(String.self, forKey: .createdBy) ?? ""
         self.createdAt = try container.decodeIfPresent(String.self, forKey: .createdAt) ?? ""
-        self.contentHash = try container.decodeIfPresent(String.self, forKey: .contentHash) ?? ""
         self.nextOccurrences = try container.decodeIfPresent([String].self, forKey: .nextOccurrences) ?? []
         self.targetSession = try container.decodeIfPresent(String.self, forKey: .targetSession) ?? ""
         self.failStreak = try container.decodeIfPresent(Int.self, forKey: .failStreak) ?? 0
@@ -537,9 +504,6 @@ public struct ScheduleJobView: Codable, Hashable, Sendable {
         try container.encode(self.createdBy, forKey: .createdBy)
         if !self.createdAt.isEmpty {
             try container.encode(self.createdAt, forKey: .createdAt)
-        }
-        if !self.contentHash.isEmpty {
-            try container.encode(self.contentHash, forKey: .contentHash)
         }
         if !self.nextOccurrences.isEmpty {
             try container.encode(self.nextOccurrences, forKey: .nextOccurrences)
@@ -664,7 +628,6 @@ public struct ScheduleResponse: Codable, Hashable, Sendable {
     public var action: String
     public var list: ScheduleListResponse?
     public var job: ScheduleJobView?
-    public var created: ScheduleCreateResult?
     public var run: ScheduleRun?
     public var runs: ScheduleRunsResponse?
     public var updated: Bool
@@ -674,7 +637,6 @@ public struct ScheduleResponse: Codable, Hashable, Sendable {
         action: String = "",
         list: ScheduleListResponse? = nil,
         job: ScheduleJobView? = nil,
-        created: ScheduleCreateResult? = nil,
         run: ScheduleRun? = nil,
         runs: ScheduleRunsResponse? = nil,
         updated: Bool = false,
@@ -683,7 +645,6 @@ public struct ScheduleResponse: Codable, Hashable, Sendable {
         self.action = action
         self.list = list
         self.job = job
-        self.created = created
         self.run = run
         self.runs = runs
         self.updated = updated
@@ -694,7 +655,6 @@ public struct ScheduleResponse: Codable, Hashable, Sendable {
         case action
         case list
         case job
-        case created
         case run
         case runs
         case updated
@@ -710,7 +670,6 @@ public struct ScheduleResponse: Codable, Hashable, Sendable {
         self.action = try container.decodeIfPresent(String.self, forKey: .action) ?? ""
         self.list = try container.decodeIfPresent(ScheduleListResponse.self, forKey: .list)
         self.job = try container.decodeIfPresent(ScheduleJobView.self, forKey: .job)
-        self.created = try container.decodeIfPresent(ScheduleCreateResult.self, forKey: .created)
         self.run = try container.decodeIfPresent(ScheduleRun.self, forKey: .run)
         self.runs = try container.decodeIfPresent(ScheduleRunsResponse.self, forKey: .runs)
         self.updated = try container.decodeIfPresent(Bool.self, forKey: .updated) ?? false
@@ -722,7 +681,6 @@ public struct ScheduleResponse: Codable, Hashable, Sendable {
         try container.encode(self.action, forKey: .action)
         try container.encodeIfPresent(self.list, forKey: .list)
         try container.encodeIfPresent(self.job, forKey: .job)
-        try container.encodeIfPresent(self.created, forKey: .created)
         try container.encodeIfPresent(self.run, forKey: .run)
         try container.encodeIfPresent(self.runs, forKey: .runs)
         if self.updated {
@@ -738,14 +696,12 @@ public struct ScheduleRun: Codable, Hashable, Sendable {
     public var runId: String
     public var slot: String
     public var manual: Bool
-    public var collapsedCount: Int
     public var status: String
     public var reason: String
     public var sessionId: String
     public var instanceId: String
     public var ref: String
     public var turnId: String
-    public var attempt: Int
     public var startedAt: String
     public var endedAt: String
     public var error: String
@@ -754,14 +710,12 @@ public struct ScheduleRun: Codable, Hashable, Sendable {
         runId: String = "",
         slot: String = "",
         manual: Bool = false,
-        collapsedCount: Int = 0,
         status: String = "",
         reason: String = "",
         sessionId: String = "",
         instanceId: String = "",
         ref: String = "",
         turnId: String = "",
-        attempt: Int = 0,
         startedAt: String = "",
         endedAt: String = "",
         error: String = ""
@@ -769,14 +723,12 @@ public struct ScheduleRun: Codable, Hashable, Sendable {
         self.runId = runId
         self.slot = slot
         self.manual = manual
-        self.collapsedCount = collapsedCount
         self.status = status
         self.reason = reason
         self.sessionId = sessionId
         self.instanceId = instanceId
         self.ref = ref
         self.turnId = turnId
-        self.attempt = attempt
         self.startedAt = startedAt
         self.endedAt = endedAt
         self.error = error
@@ -786,14 +738,12 @@ public struct ScheduleRun: Codable, Hashable, Sendable {
         case runId
         case slot
         case manual
-        case collapsedCount
         case status
         case reason
         case sessionId
         case instanceId
         case ref
         case turnId
-        case attempt
         case startedAt
         case endedAt
         case error
@@ -808,14 +758,12 @@ public struct ScheduleRun: Codable, Hashable, Sendable {
         self.runId = try container.decodeIfPresent(String.self, forKey: .runId) ?? ""
         self.slot = try container.decodeIfPresent(String.self, forKey: .slot) ?? ""
         self.manual = try container.decodeIfPresent(Bool.self, forKey: .manual) ?? false
-        self.collapsedCount = try container.decodeIfPresent(Int.self, forKey: .collapsedCount) ?? 0
         self.status = try container.decodeIfPresent(String.self, forKey: .status) ?? ""
         self.reason = try container.decodeIfPresent(String.self, forKey: .reason) ?? ""
         self.sessionId = try container.decodeIfPresent(String.self, forKey: .sessionId) ?? ""
         self.instanceId = try container.decodeIfPresent(String.self, forKey: .instanceId) ?? ""
         self.ref = try container.decodeIfPresent(String.self, forKey: .ref) ?? ""
         self.turnId = try container.decodeIfPresent(String.self, forKey: .turnId) ?? ""
-        self.attempt = try container.decodeIfPresent(Int.self, forKey: .attempt) ?? 0
         self.startedAt = try container.decodeIfPresent(String.self, forKey: .startedAt) ?? ""
         self.endedAt = try container.decodeIfPresent(String.self, forKey: .endedAt) ?? ""
         self.error = try container.decodeIfPresent(String.self, forKey: .error) ?? ""
@@ -827,9 +775,6 @@ public struct ScheduleRun: Codable, Hashable, Sendable {
         try container.encode(self.slot, forKey: .slot)
         if self.manual {
             try container.encode(self.manual, forKey: .manual)
-        }
-        if self.collapsedCount != 0 {
-            try container.encode(self.collapsedCount, forKey: .collapsedCount)
         }
         try container.encode(self.status, forKey: .status)
         if !self.reason.isEmpty {
@@ -846,9 +791,6 @@ public struct ScheduleRun: Codable, Hashable, Sendable {
         }
         if !self.turnId.isEmpty {
             try container.encode(self.turnId, forKey: .turnId)
-        }
-        if self.attempt != 0 {
-            try container.encode(self.attempt, forKey: .attempt)
         }
         if !self.startedAt.isEmpty {
             try container.encode(self.startedAt, forKey: .startedAt)
@@ -1021,44 +963,6 @@ public struct ScheduleSetEnabledParams: Codable, Hashable, Sendable {
         var container: KeyedEncodingContainer<CodingKeys> = encoder.container(keyedBy: CodingKeys.self)
         try container.encode(self.id, forKey: .id)
         try container.encode(self.enabled, forKey: .enabled)
-    }
-}
-
-public struct ScheduleUpdatedNotification: Codable, Hashable, Sendable {
-    public var jobId: String
-    public var reason: String
-
-    public init(
-        jobId: String = "",
-        reason: String = ""
-    ) {
-        self.jobId = jobId
-        self.reason = reason
-    }
-
-    private enum CodingKeys: String, CodingKey {
-        case jobId
-        case reason
-    }
-
-    public init(from decoder: any Decoder) throws {
-        if try decoder.singleValueContainer().decodeNil() {
-            self = ScheduleUpdatedNotification()
-            return
-        }
-        let container: KeyedDecodingContainer<CodingKeys> = try decoder.container(keyedBy: CodingKeys.self)
-        self.jobId = try container.decodeIfPresent(String.self, forKey: .jobId) ?? ""
-        self.reason = try container.decodeIfPresent(String.self, forKey: .reason) ?? ""
-    }
-
-    public func encode(to encoder: any Encoder) throws {
-        var container: KeyedEncodingContainer<CodingKeys> = encoder.container(keyedBy: CodingKeys.self)
-        if !self.jobId.isEmpty {
-            try container.encode(self.jobId, forKey: .jobId)
-        }
-        if !self.reason.isEmpty {
-            try container.encode(self.reason, forKey: .reason)
-        }
     }
 }
 

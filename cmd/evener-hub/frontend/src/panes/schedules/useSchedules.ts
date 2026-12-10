@@ -124,7 +124,6 @@ export function useSchedules(): UseSchedulesResult {
             ? {
                 ...job,
                 enabled,
-                pausedBy: enabled ? "" : "user",
                 failStreak: enabled ? 0 : job.failStreak,
               }
             : job,

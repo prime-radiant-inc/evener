@@ -182,10 +182,6 @@ const (
 	// awaiting answer, escalation, ACP permission, resting queue, or parked
 	// steering/whiteboard mutation. Shares CodeConflict with other conflicts.
 	ErrorTargetBusy ErrorInfo = "targetBusy"
-	// ErrorBudgetExhausted marks a permanent session turn-budget exhaustion
-	// refusal (e.g. max_turns reached). Shares CodeConflict with retryable
-	// conflicts so callers must match this discriminant instead of retrying.
-	ErrorBudgetExhausted ErrorInfo = "budgetExhausted"
 	// ErrorConflictingOperationID marks a client operation ID already used up
 	// by a current-generation record of a different host or kind, or by a
 	// current-generation `host-removed` record (deploy pipeline 08b §§4, 11).
@@ -1041,14 +1037,6 @@ func TargetBusy(message string) WireError {
 		Code:    CodeConflict,
 		Message: message,
 		Data:    ErrorData{EvenerErrorInfo: ErrorTargetBusy},
-	}
-}
-
-func BudgetExhausted(message string) WireError {
-	return WireError{
-		Code:    CodeConflict,
-		Message: message,
-		Data:    ErrorData{EvenerErrorInfo: ErrorBudgetExhausted},
 	}
 }
 

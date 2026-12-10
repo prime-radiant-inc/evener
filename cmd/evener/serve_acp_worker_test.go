@@ -100,27 +100,9 @@ func TestACPWorkerStartRequireIdleRejectsActiveAndPendingPermission(t *testing.T
 	}
 }
 
-func TestACPWorkerInterruptWhenIdleDistinguishesQuiescedFromMutationCollision(t *testing.T) {
+func TestACPWorkerInterruptWhenIdleReturnsConflict(t *testing.T) {
 	t.Parallel()
 	w := newTestACPWorker(t)
-
-	// Record a completed turn/start receipt so we can compare a real
-	// mutation-ID collision against an idle quiesced interrupt.
-	r, _, err := w.store.Begin("mut-start-1", "hi", []byte(`[{"type":"text","text":"hi"}]`))
-	if err != nil {
-		t.Fatalf("store.Begin: %v", err)
-	}
-	if err := w.store.Finish(r.TurnID, acpbridge.StatusCompleted, ""); err != nil {
-		t.Fatalf("store.Finish: %v", err)
-	}
-
-	_, collisionErr := w.interrupt(context.Background(), appwire.TurnInterruptParams{
-		ClientMutationID: "mut-start-1",
-	})
-	var collisionWire appwire.WireError
-	if !errors.As(collisionErr, &collisionWire) || collisionWire.Code != appwire.CodeConflict {
-		t.Fatalf("collision err = %v, want CodeConflict WireError", collisionErr)
-	}
 
 	_, idleErr := w.interrupt(context.Background(), appwire.TurnInterruptParams{
 		ClientMutationID: "mut-stop-idle",
@@ -129,20 +111,13 @@ func TestACPWorkerInterruptWhenIdleDistinguishesQuiescedFromMutationCollision(t 
 	if !errors.As(idleErr, &idleWire) || idleWire.Code != appwire.CodeConflict {
 		t.Fatalf("idle interrupt err = %v, want CodeConflict WireError", idleErr)
 	}
-	if idleWire.Message == collisionWire.Message {
-		t.Fatalf("idle quiesced interrupt returned mutation-collision wire error (%q); must report quiesced conflict", idleWire.Message)
-	}
 
-	// Replaying the same rejected idle interrupt ID must produce the same
-	// quiesced conflict rather than mutating into a mutation-ID collision.
+	// Replaying the rejected idle interrupt keeps refusing it.
 	_, replayErr := w.interrupt(context.Background(), appwire.TurnInterruptParams{
 		ClientMutationID: "mut-stop-idle",
 	})
 	var replayWire appwire.WireError
 	if !errors.As(replayErr, &replayWire) || replayWire.Code != appwire.CodeConflict {
 		t.Fatalf("replay idle interrupt err = %v, want CodeConflict WireError", replayErr)
-	}
-	if replayWire.Message != idleWire.Message {
-		t.Fatalf("replay idle interrupt message = %q, want %q", replayWire.Message, idleWire.Message)
 	}
 }

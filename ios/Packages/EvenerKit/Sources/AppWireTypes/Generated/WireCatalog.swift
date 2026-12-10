@@ -530,7 +530,7 @@ extension WireMethod where Params == ScheduleRunsParams, Result == ScheduleRunsR
 }
 
 extension WireMethod where Params == ScheduleSetEnabledParams, Result == EmptyResponse {
-    /// Patches only the root enabled key in one scheduled job's TOML definition, clearing a streak pause when enabling and confirming Disable only once the job can no longer dispatch.
+    /// Rewrites enabled in one scheduled job's TOML definition, clearing a streak pause and rebasing last_slot when enabling, and confirms Disable only once the job can no longer dispatch.
     public static var evenerHubScheduleSetEnabled: WireMethod<ScheduleSetEnabledParams, EmptyResponse> { WireMethod<ScheduleSetEnabledParams, EmptyResponse>("evener/hub/schedule/set_enabled") }
 }
 
@@ -1064,9 +1064,9 @@ extension WireNotification where Params == NoticesListResponse {
     public static var evenerNoticesChanged: WireNotification<NoticesListResponse> { WireNotification<NoticesListResponse>("evener/notices/changed") }
 }
 
-extension WireNotification where Params == ScheduleUpdatedNotification {
+extension WireNotification where Params == NoParams {
     /// Hub-derived: a scheduled job definition or its run state changed; open Schedules panes refresh immediately. Hub-originated; never sent by daemons.
-    public static var evenerHubScheduleUpdated: WireNotification<ScheduleUpdatedNotification> { WireNotification<ScheduleUpdatedNotification>("evener/hub/schedule/updated") }
+    public static var evenerHubScheduleUpdated: WireNotification<NoParams> { WireNotification<NoParams>("evener/hub/schedule/updated") }
 }
 
 extension WireNotification where Params == ThreadResyncParams {

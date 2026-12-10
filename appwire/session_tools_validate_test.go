@@ -158,19 +158,17 @@ func TestSessionOperationResponseScheduleRoundTrip(t *testing.T) {
 	}
 
 	run := ScheduleRun{
-		RunID:          "run_5q2n7c",
-		Slot:           "2026-12-07T16:30:00Z",
-		Manual:         true,
-		CollapsedCount: 2,
-		Status:         "succeeded",
-		Reason:         "",
-		SessionID:      "01J8Z4K7Q2",
-		InstanceID:     "01J8Z4K7Q2-i3",
-		Ref:            "local:01J8Z4K7Q2",
-		TurnID:         "01J8Z4K7Q2-t9",
-		Attempt:        1,
-		StartedAt:      "2026-12-07T16:30:01Z",
-		EndedAt:        "2026-12-07T16:31:12Z",
+		RunID:      "run_5q2n7c",
+		Slot:       "2026-12-07T16:30:00Z",
+		Manual:     true,
+		Status:     "succeeded",
+		Reason:     "",
+		SessionID:  "01J8Z4K7Q2",
+		InstanceID: "01J8Z4K7Q2-i3",
+		Ref:        "local:01J8Z4K7Q2",
+		TurnID:     "01J8Z4K7Q2-t9",
+		StartedAt:  "2026-12-07T16:30:01Z",
+		EndedAt:    "2026-12-07T16:31:12Z",
 	}
 	view := ScheduleJobView{
 		ID:              "sch_morning",
@@ -189,11 +187,10 @@ func TestSessionOperationResponseScheduleRoundTrip(t *testing.T) {
 		KeepRuns:        20,
 		CreatedBy:       "model:local:manager",
 		CreatedAt:       "2026-12-07T16:04:00Z",
-		ContentHash:     "sha256:abc",
 		NextOccurrences: []string{"2026-12-08T16:30:00Z", "2026-12-09T16:30:00Z", "2026-12-10T16:30:00Z"},
 		TargetSession:   "local:01J8Z4K7Q2",
 		FailStreak:      2,
-		PausedBy:        "user",
+		PausedBy:        "fail_streak",
 		LastRun:         &run,
 	}
 
@@ -201,9 +198,7 @@ func TestSessionOperationResponseScheduleRoundTrip(t *testing.T) {
 		Actor: SessionActor{Kind: "manager", ManagerRef: "local:manager"},
 		Schedule: &ScheduleResponse{
 			Action: ScheduleActionCreate,
-			Created: &ScheduleCreateResult{
-				Job: view,
-			},
+			Job:    &view,
 		},
 	}
 	encodedResp, err := json.Marshal(resp)

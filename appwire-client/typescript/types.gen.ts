@@ -4181,10 +4181,6 @@ export interface SandboxEscalationResolved {
   escalationId: string;
 }
 
-export interface ScheduleCreateResult {
-  job: ScheduleJobView;
-}
-
 export interface ScheduleDeleteParams {
   id: string;
 }
@@ -4222,7 +4218,6 @@ export interface ScheduleJobView {
   keepRuns: number;
   createdBy: string;
   createdAt?: string;
-  contentHash?: string;
   nextOccurrences?: string[];
   targetSession?: string;
   failStreak?: number;
@@ -4249,7 +4244,6 @@ export interface ScheduleResponse {
   action: string;
   list?: ScheduleListResponse;
   job?: ScheduleJobView;
-  created?: ScheduleCreateResult;
   run?: ScheduleRun;
   runs?: ScheduleRunsResponse;
   updated?: boolean;
@@ -4260,14 +4254,12 @@ export interface ScheduleRun {
   runId: string;
   slot: string;
   manual?: boolean;
-  collapsedCount?: number;
   status: string;
   reason?: string;
   sessionId?: string;
   instanceId?: string;
   ref?: string;
   turnId?: string;
-  attempt?: number;
   startedAt?: string;
   endedAt?: string;
   error?: string;
@@ -4294,11 +4286,6 @@ export interface ScheduleRunsResponse {
 export interface ScheduleSetEnabledParams {
   id: string;
   enabled: boolean;
-}
-
-export interface ScheduleUpdatedNotification {
-  jobId?: string;
-  reason?: string;
 }
 
 export interface SearchHit {
@@ -7833,7 +7820,7 @@ export interface NotificationTypes {
   "evener/marketplace/updated": EmptyParams;
   "evener/plugin/updated": EmptyParams;
   "evener/notices/changed": NoticesListResponse;
-  "evener/hub/schedule/updated": ScheduleUpdatedNotification;
+  "evener/hub/schedule/updated": EmptyParams;
   "evener/thread/resync": ThreadResyncParams;
   "evener/thread/activity/changed": SessionActivityChangedParams;
   "evener/task/updated": TaskUpdatedParams;

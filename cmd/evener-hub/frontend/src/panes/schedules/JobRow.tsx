@@ -50,9 +50,7 @@ function targetModeFor(session: string): { label: string; isExplicitRef: boolean
 }
 
 function activeRunTone(status: string): ChipTone {
-  if (status === "running") return "alive";
-  if (status === "pending" || status === "claimed") return "attention";
-  return "neutral";
+  return status === "running" ? "alive" : "neutral";
 }
 
 function refusalMessageFor(cause: RunNowRefusalCause): string {

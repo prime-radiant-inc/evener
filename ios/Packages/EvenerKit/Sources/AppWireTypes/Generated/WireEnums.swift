@@ -346,10 +346,6 @@ public struct ErrorInfo: RawRepresentable, Codable, Hashable, Sendable {
     /// awaiting answer, escalation, ACP permission, resting queue, or parked
     /// steering/whiteboard mutation. Shares CodeConflict with other conflicts.
     public static let targetBusy: ErrorInfo = ErrorInfo(rawValue: "targetBusy")
-    /// ErrorBudgetExhausted marks a permanent session turn-budget exhaustion
-    /// refusal (e.g. max_turns reached). Shares CodeConflict with retryable
-    /// conflicts so callers must match this discriminant instead of retrying.
-    public static let budgetExhausted: ErrorInfo = ErrorInfo(rawValue: "budgetExhausted")
     /// ErrorConflictingOperationID marks a client operation ID already used up
     /// by a current-generation record of a different host or kind, or by a
     /// current-generation `host-removed` record (deploy pipeline 08b §§4, 11).
@@ -461,7 +457,6 @@ public struct ErrorInfo: RawRepresentable, Codable, Hashable, Sendable {
         .tokenSuperseded,
         .tokenExpired,
         .targetBusy,
-        .budgetExhausted,
         .conflictingOperationId,
         .conflictingMutationId,
         .hostDetached,

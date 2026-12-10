@@ -765,7 +765,7 @@ func (s *Session) AcceptClientMutationStartAs(params appwire.TurnStartParams, ac
 			return nil
 		}
 		if s.cfg.MaxTurns > 0 && snapshot.AcceptedTurns+reservedClientMutationTurns(snapshot) >= uint64(s.cfg.MaxTurns) {
-			rejectClientMutation(record, appwire.BudgetExhausted((&budgetExhaustionError{
+			rejectClientMutation(record, appwire.Conflict((&budgetExhaustionError{
 				Budget: exhaustedBudgetTurns, Limit: s.cfg.MaxTurns, Resumable: true,
 			}).Error()))
 			return nil
