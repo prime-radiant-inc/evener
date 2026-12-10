@@ -649,7 +649,7 @@ func cmdSchedules(args []string, stdout, stderr io.Writer) int {
 		return fail(stderr, "schedules", errors.New("--hub-config and --schedules-dir are mutually exclusive"))
 	}
 
-	resolvedSchedulesDir, resolvedStateRoot, err := resolveScheduleDoctorPaths(*hubConfig, *schedulesDir, *stateDir)
+	resolvedSchedulesDir, resolvedStateRoot, resolvedStateGlob, err := resolveScheduleDoctorPaths(*hubConfig, *schedulesDir, *stateDir)
 	if err != nil {
 		return fail(stderr, "schedules", err)
 	}
@@ -657,6 +657,7 @@ func cmdSchedules(args []string, stdout, stderr io.Writer) int {
 	findings, err := doctor.Schedules(context.Background(), schedule.DoctorInput{
 		SchedulesDir: resolvedSchedulesDir,
 		StateRoot:    resolvedStateRoot,
+		StateGlob:    resolvedStateGlob,
 	})
 	if err != nil {
 		return fail(stderr, "schedules", err)
@@ -667,23 +668,23 @@ func cmdSchedules(args []string, stdout, stderr io.Writer) int {
 	return writeText(stdout, doctor.RenderSchedules(findings))
 }
 
-func resolveScheduleDoctorPaths(hubConfigFlag, schedulesDirFlag, stateDirFlag string) (schedulesDir, stateRoot string, err error) {
+func resolveScheduleDoctorPaths(hubConfigFlag, schedulesDirFlag, stateDirFlag string) (schedulesDir, stateRoot, stateGlob string, err error) {
 	if schedulesDirFlag != "" {
 		// Without --state-dir alongside --schedules-dir, keep stateRoot empty
 		// so session checks report unavailable instead of scanning ambient state.
-		return schedulesDirFlag, stateDirFlag, nil
+		return schedulesDirFlag, stateDirFlag, "", nil
 	}
 
 	cfg, err := readScheduleHubConfig(hubConfigFlag)
 	if err != nil {
-		return "", "", err
+		return "", "", "", err
 	}
 
 	hubStateRoot := strings.TrimSpace(cfg.HubStateRoot)
 	if hubStateRoot == "" {
 		hubStateRoot, err = userdirs.DefaultStateRoot()
 		if err != nil {
-			return "", "", fmt.Errorf("hub state root: %w", err)
+			return "", "", "", fmt.Errorf("hub state root: %w", err)
 		}
 	}
 	schedulesDir = filepath.Join(hubStateRoot, "schedules")
@@ -692,17 +693,16 @@ func resolveScheduleDoctorPaths(hubConfigFlag, schedulesDirFlag, stateDirFlag st
 	case stateDirFlag != "":
 		stateRoot = stateDirFlag
 	case strings.TrimSpace(cfg.StateGlob) != "":
-		// When hub.toml specifies a custom state_glob that does not map to a
-		// projects/* root, keep stateRoot empty so doctor reports session checks
-		// unavailable instead of scanning the ambient root.
-		stateRoot = stateRootFromGlob(cfg.StateGlob)
+		stateGlob = strings.TrimSpace(cfg.StateGlob)
 	default:
-		stateRoot, err = doctor.ResolveStateBase("")
+		// Match evener-hub's DefaultStateGlob (XDG_STATE_HOME / ~/.local/state),
+		// ignoring EVENER_STATE_DIR which is a per-session bucket override.
+		stateRoot, err = userdirs.DefaultStateHome()
 		if err != nil {
-			return "", "", err
+			return "", "", "", err
 		}
 	}
-	return schedulesDir, stateRoot, nil
+	return schedulesDir, stateRoot, stateGlob, nil
 }
 
 func readScheduleHubConfig(explicitPath string) (scheduleHubConfig, error) {
@@ -727,26 +727,6 @@ func readScheduleHubConfig(explicitPath string) (scheduleHubConfig, error) {
 		return scheduleHubConfig{}, fmt.Errorf("parse hub config %s: %w", path, err)
 	}
 	return cfg, nil
-}
-
-func stateRootFromGlob(glob string) string {
-	glob = strings.TrimSpace(glob)
-	if glob == "" {
-		return ""
-	}
-	cleaned := filepath.Clean(glob)
-	if filepath.Base(cleaned) != "*" {
-		return ""
-	}
-	projectsDir := filepath.Dir(cleaned)
-	if filepath.Base(projectsDir) != "projects" {
-		return ""
-	}
-	parent := filepath.Dir(projectsDir)
-	if filepath.Base(parent) == "evener" {
-		return filepath.Dir(parent)
-	}
-	return parent
 }
 
 // cmdLifecycle prints the compiled lifecycle registry. It takes no selector and

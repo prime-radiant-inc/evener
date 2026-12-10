@@ -66,6 +66,7 @@ type SessionInspector func(ctx context.Context, ref string) (SessionInfo, error)
 type DoctorInput struct {
 	SchedulesDir   string
 	StateRoot      string
+	StateGlob      string
 	Now            func() time.Time
 	InspectSession SessionInspector
 }
@@ -210,7 +211,8 @@ func Doctor(ctx context.Context, in DoctorInput) ([]Finding, error) {
 func inspectJob(ctx context.Context, schedulesDir string, def Definition, js *JobState, stateReadOnly bool, now time.Time, inspect SessionInspector) ([]Finding, error) {
 	var findings []Finding
 
-	nextFire := computeNextFire(schedulesDir, def, js, now)
+	effectivelyEnabled := def.Enabled && (js == nil || js.PausedBy == "")
+	nextFire, overdueSlot := computeDoctorNextFire(schedulesDir, def, js, effectivelyEnabled, now)
 	targetMode, targetSession := resolveJobTarget(def, js)
 
 	summaryDetail := map[string]string{
@@ -221,7 +223,9 @@ func inspectJob(ctx context.Context, schedulesDir string, def Definition, js *Jo
 		"target_mode": targetMode,
 	}
 	setNonEmpty(summaryDetail, "target_session", targetSession)
-	setNonEmpty(summaryDetail, "next_fire", FormatUTCTime(nextFire))
+	if effectivelyEnabled {
+		setNonEmpty(summaryDetail, "next_fire", FormatUTCTime(nextFire))
+	}
 	if js != nil {
 		setNonEmpty(summaryDetail, "paused_by", js.PausedBy)
 		if js.ActiveRun != nil {
@@ -239,13 +243,12 @@ func inspectJob(ctx context.Context, schedulesDir string, def Definition, js *Jo
 	}
 	findings = append(findings, Finding{JobID: def.ID, Condition: ConditionJobSummary, Severity: SeverityInfo, Detail: summaryDetail})
 
-	effectivelyEnabled := def.Enabled && (js == nil || js.PausedBy == "")
 	// When state.json could not be decoded and yielded no entry for this job,
 	// last_slot and pause state are unknown; skip overdue checks rather than
 	// fabricating them from unreadable state.
-	if effectivelyEnabled && (!stateReadOnly || js != nil) && !nextFire.IsZero() && now.Sub(nextFire) > def.Grace {
+	if effectivelyEnabled && (!stateReadOnly || js != nil) && !overdueSlot.IsZero() {
 		findings = append(findings, Finding{JobID: def.ID, Condition: ConditionNextFirePastGrace, Severity: SeverityWarn, Detail: map[string]string{
-			"next_fire": FormatUTCTime(nextFire), "grace": FormatDuration(def.Grace), "overdue_by": now.Sub(nextFire).Truncate(time.Second).String(),
+			"next_fire": FormatUTCTime(overdueSlot), "grace": FormatDuration(def.Grace), "overdue_by": now.Sub(overdueSlot).Truncate(time.Second).String(),
 		}})
 	}
 
@@ -399,21 +402,31 @@ func inspectJobTarget(ctx context.Context, def Definition, targetMode, targetSes
 	return findings, nil
 }
 
-func computeNextFire(schedulesDir string, def Definition, js *JobState, now time.Time) time.Time {
+func computeDoctorNextFire(schedulesDir string, def Definition, js *JobState, effectivelyEnabled bool, now time.Time) (nextFire, overdueSlot time.Time) {
 	cron, err := ParseCron(def.Cron)
 	if err != nil {
-		return time.Time{}
+		return time.Time{}, time.Time{}
 	}
 	loc, err := time.LoadLocation(def.Timezone)
 	if err != nil {
-		return time.Time{}
+		return time.Time{}, time.Time{}
 	}
 
 	var fileMtime time.Time
 	if info, statErr := os.Stat(filepath.Join(schedulesDir, def.ID+".toml")); statErr == nil {
 		fileMtime = info.ModTime().UTC()
 	}
-	return cron.Next(jobSlotAnchor(def.CreatedAt, fileMtime, js, now), loc)
+	anchor := jobSlotAnchor(def.CreatedAt, fileMtime, js, now)
+	if effectivelyEnabled {
+		if slots, _ := cron.Occurrences(anchor, now, loc, 1); len(slots) > 0 {
+			latest := slots[0]
+			if now.Sub(latest) > def.Grace {
+				return cron.Next(maxTime(now, anchor), loc), latest
+			}
+			return latest, time.Time{}
+		}
+	}
+	return cron.Next(maxTime(now, anchor), loc), time.Time{}
 }
 
 func resolveJobTarget(def Definition, js *JobState) (mode, sessionRef string) {

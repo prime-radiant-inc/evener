@@ -14,18 +14,18 @@ import (
 )
 
 // Schedules runs internal/schedule.Doctor read-only, wiring agent/doctor's
-// local session locator and metadata reader when StateRoot is provided.
+// local session locator and metadata reader when StateRoot or StateGlob is provided.
 func Schedules(ctx context.Context, in schedule.DoctorInput) ([]schedule.Finding, error) {
-	if in.InspectSession == nil && strings.TrimSpace(in.StateRoot) != "" {
-		in.InspectSession = localSessionInspector(in.StateRoot)
+	if in.InspectSession == nil && (strings.TrimSpace(in.StateRoot) != "" || strings.TrimSpace(in.StateGlob) != "") {
+		in.InspectSession = localSessionInspector(in.StateRoot, in.StateGlob)
 	}
 	return schedule.Doctor(ctx, in)
 }
 
 // localSessionInspector returns a read-only SessionInspector that resolves
-// local session refs under stateBase using agent/doctor's locate and selector
-// plumbing and loads persisted SessionMeta for setting comparisons.
-func localSessionInspector(stateBase string) schedule.SessionInspector {
+// local session refs under stateBase or stateGlob using agent/doctor's locate
+// and selector plumbing and loads persisted SessionMeta for setting comparisons.
+func localSessionInspector(stateBase, stateGlob string) schedule.SessionInspector {
 	return func(ctx context.Context, ref string) (schedule.SessionInfo, error) {
 		if err := ctx.Err(); err != nil {
 			return schedule.SessionInfo{}, err
@@ -40,7 +40,7 @@ func localSessionInspector(stateBase string) schedule.SessionInspector {
 			return schedule.SessionInfo{Exists: false}, nil //nolint:nilerr // unparseable local selector cannot exist on disk
 		}
 
-		bucketDir, sid, found, err := locateScheduleSession(stateBase, ref, sel)
+		bucketDir, sid, found, err := locateScheduleSession(stateBase, stateGlob, ref, sel)
 		if err != nil {
 			return schedule.SessionInfo{Exists: found}, err
 		}
@@ -67,12 +67,14 @@ func localSessionInspector(stateBase string) schedule.SessionInspector {
 	}
 }
 
-func locateScheduleSession(stateBase, rawRef string, sel selector) (bucketDir, sid string, found bool, err error) {
-	if paths, locErr := Locate(stateBase, rawRef); locErr == nil {
-		return paths.BucketDir, paths.SessionID, true, nil
+func locateScheduleSession(stateBase, stateGlob, rawRef string, sel selector) (bucketDir, sid string, found bool, err error) {
+	if strings.TrimSpace(stateGlob) == "" {
+		if paths, locErr := Locate(stateBase, rawRef); locErr == nil {
+			return paths.BucketDir, paths.SessionID, true, nil
+		}
 	}
 
-	buckets, err := resolveScheduleBuckets(stateBase)
+	buckets, err := resolveScheduleBuckets(stateBase, stateGlob)
 	if err != nil {
 		return "", "", false, err
 	}
@@ -100,10 +102,22 @@ func locateScheduleSession(stateBase, rawRef string, sel selector) (bucketDir, s
 	}
 }
 
-// resolveScheduleBuckets extends resolveBuckets with a flat
-// <stateBase>/projects/* layout when state_glob or --state-dir names a
-// directory that is not rooted under <stateHome>/evener.
-func resolveScheduleBuckets(stateBase string) ([]bucket, error) {
+// resolveScheduleBuckets evaluates an explicit stateGlob directly when set,
+// otherwise extending resolveBuckets with a flat <stateBase>/projects/* layout.
+func resolveScheduleBuckets(stateBase, stateGlob string) ([]bucket, error) {
+	if glob := strings.TrimSpace(stateGlob); glob != "" {
+		matches, err := globProjectBuckets(glob)
+		if err != nil {
+			return nil, fmt.Errorf("glob state buckets %q: %w", glob, err)
+		}
+		var buckets []bucket
+		for _, match := range matches {
+			if isDir(match) {
+				buckets = append(buckets, bucket{dir: match, projectID: filepath.Base(match)})
+			}
+		}
+		return buckets, nil
+	}
 	if !isDir(filepath.Join(stateBase, "evener", "projects")) &&
 		userdirs.StateHomeForBucketDir(stateBase) == "" &&
 		isDir(filepath.Join(stateBase, "projects")) {
