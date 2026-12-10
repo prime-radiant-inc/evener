@@ -450,6 +450,10 @@ screenshot or report a tool named by path opens the same way on every client.
 
 ## Capabilities and configuration
 
+S14 [tool disclosure](../developing-evener/system-prompting.md#tool-surface-design-progressive-disclosure-and-kv-cache-invariance)
+follows the model's context: a pending or retained definition suppresses another
+copy. If the last copy is lost, the next matching trigger supplies it again.
+
 Manager is an immutable session start property, not another management
 subsystem. Anyone authorized to start a session may pass `manager: true` to
 `thread/start`. S08–S09 persist the bit in session metadata and preserve it
