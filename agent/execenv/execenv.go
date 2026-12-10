@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"io/fs"
 	"os"
 	"time"
 )
@@ -86,6 +87,9 @@ type DirEntry struct {
 	Size      int64  `json:"size,omitempty"`
 	// ModTime is the modification time; files only, zero when unknown.
 	ModTime time.Time `json:"-"`
+	// Mode is the entry's full Go file mode (type and permission bits) when the
+	// listing or stat reported it; zero when only the type bits are known.
+	Mode fs.FileMode `json:"-"`
 	// IsRegular is true for a regular file: not a directory, symlink, FIFO,
 	// socket or device.
 	IsRegular bool `json:"-"`
@@ -222,6 +226,28 @@ type FileMutator interface {
 	RemovePath(path string) error
 	// RenamePath moves oldPath to newPath, creating newPath's parents.
 	RenamePath(oldPath, newPath string) error
+}
+
+// FileStater is an optional execution-environment capability for the
+// run_code fs module's stat, lstat, and realpath operations. It is separate
+// from ExecutionEnvironment like the other optional capabilities, and it
+// follows the same admission rules as the file tools: stat, lstat, and
+// realpath admit as reads, so sandbox ceilings, masked surfaces, and
+// protected paths apply identically.
+type FileStater interface {
+	// StatPath stats path, following symlinks where the environment allows.
+	StatPath(path string) (DirEntry, error)
+	// LstatPath stats path itself without following a final symlink.
+	LstatPath(path string) (DirEntry, error)
+	// RealpathPath resolves path to its canonical absolute form.
+	RealpathPath(path string) (string, error)
+}
+
+// NodeFileReader is an optional execution-environment capability for the
+// run_code fs module's raw read operation, attributed to read_file so sandbox
+// denials name read_file rather than apply_patch.
+type NodeFileReader interface {
+	ReadNodeFileCtx(ctx context.Context, path string) ([]byte, error)
 }
 
 // ContextualFileReader is an optional execution-environment capability: the

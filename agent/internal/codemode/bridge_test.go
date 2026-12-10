@@ -32,7 +32,7 @@ type stubBridgeHost struct {
 	onPhase        func(phase string, timestampMS int64)
 	onLog          func(message, phase string)
 	retainArtifact func(data []byte) (string, error)
-	fsOp           func(ctx context.Context, req codemodewire.FSCallPayload) (any, error)
+	fsOp           func(ctx context.Context, req BridgeFSRequest) (any, error)
 }
 
 func (h *stubBridgeHost) ExecTool(ctx context.Context, req BridgeToolRequest) BridgeToolResult {
@@ -75,7 +75,7 @@ func (h *stubBridgeHost) RetainArtifact(data []byte) (string, error) {
 	return "artifact:0123456789abcdef0123456789abcdef", nil
 }
 
-func (h *stubBridgeHost) FSOp(ctx context.Context, req codemodewire.FSCallPayload) (any, error) {
+func (h *stubBridgeHost) FSOp(ctx context.Context, req BridgeFSRequest) (any, error) {
 	if h.fsOp != nil {
 		return h.fsOp(ctx, req)
 	}
@@ -948,70 +948,96 @@ func TestCodeModeBridge_SleepHostCallAndCancel(t *testing.T) {
 func TestCodeModeBridge_OversizedHostResponseReturnsCatchableErrorAndKeepsWorkerAlive(t *testing.T) {
 	t.Parallel()
 
-	var respCount atomic.Int32
-	// Send raw '<' characters in the inbound phase args (well under
-	// MaxFrameBytes); okJSONResponse uses json.Marshal which escapes each '<'
-	// to '\u003c' (6x expansion), pushing the outbound HostResponsePayload over
-	// MaxFrameBytes so writeHostResponse delivers a catchable response_too_large.
-	bigPhase := strings.Repeat("<", codemodewire.MaxFrameBytes/5+1024)
-	rawArgs := json.RawMessage(`{"phase":"` + bigPhase + `"}`)
-	pool := NewWorkerPool(PoolConfig{
-		BuildID: "oversized-reply",
-		SpawnFn: func(ctx context.Context) (*execenv.PipeHandle, error) {
-			return spawnScriptedWorker("oversized-reply", func(epoch uint64, eval codemodewire.Frame, fr *codemodewire.FrameReader, send func(codemodewire.Frame) error) {
-				hc, _ := codemodewire.NewFrame(codemodewire.FrameHostCall, epoch, eval.CellGen, "hc-big", codemodewire.HostCallPayload{
-					Method: "phase",
-					Args:   rawArgs,
-				})
-				_ = send(hc)
-				resp, err := fr.ReadFrame()
-				if err != nil {
-					return
-				}
-				respCount.Add(1)
-				var hr codemodewire.HostResponsePayload
-				_ = codemodewire.DecodePayload(resp, &hr)
-				result, _ := json.Marshal(map[string]any{
-					"ok": hr.OK,
-					"code": func() string {
-						if hr.Error != nil {
-							return hr.Error.Code
-						}
-						return ""
-					}(),
-				})
-				done, _ := codemodewire.NewFrame(codemodewire.FrameCellDone, epoch, eval.CellGen, eval.ReqID, codemodewire.CellDonePayload{
-					OK:     true,
-					Result: result,
-				})
-				_ = send(done)
-			}), nil
+	// Raw 0x80 bytes copy verbatim (1 byte each) through json.RawMessage on the
+	// inbound phase host_call frame, then decode to U+FFFD (3 UTF-8 bytes each)
+	// on json.Unmarshal — pushing the outbound HostResponsePayload over MaxFrameBytes.
+	bigPhase := strings.Repeat("\x80", codemodewire.MaxFrameBytes/2)
+	cases := []struct {
+		name     string
+		method   string
+		rawArgs  json.RawMessage
+		wantCode string
+		host     *stubBridgeHost
+	}{
+		{
+			name:     "phase_returns_response_too_large",
+			method:   "phase",
+			rawArgs:  json.RawMessage(`{"phase":"` + bigPhase + `"}`),
+			wantCode: "response_too_large",
+			host:     &stubBridgeHost{},
 		},
-	})
-	defer pool.Close()
+	}
 
-	lease, err := pool.Acquire(context.Background(), "sess-oversized-reply")
-	if err != nil {
-		t.Fatalf("Acquire: %v", err)
-	}
-	defer lease.Release()
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			var respCount atomic.Int32
+			pool := NewWorkerPool(PoolConfig{
+				BuildID: "oversized-reply-" + tc.name,
+				SpawnFn: func(ctx context.Context) (*execenv.PipeHandle, error) {
+					return spawnScriptedWorker("oversized-reply-"+tc.name, func(epoch uint64, eval codemodewire.Frame, fr *codemodewire.FrameReader, send func(codemodewire.Frame) error) {
+						hc, _ := codemodewire.NewFrame(codemodewire.FrameHostCall, epoch, eval.CellGen, "hc-big", codemodewire.HostCallPayload{
+							Method: tc.method,
+							Args:   tc.rawArgs,
+						})
+						if err := send(hc); err != nil {
+							done, _ := codemodewire.NewFrame(codemodewire.FrameCellDone, epoch, eval.CellGen, eval.ReqID, codemodewire.CellDonePayload{
+								OK:    false,
+								Error: "send host_call failed: " + err.Error(),
+							})
+							_ = send(done)
+							return
+						}
+						resp, err := fr.ReadFrame()
+						if err != nil {
+							return
+						}
+						respCount.Add(1)
+						var hr codemodewire.HostResponsePayload
+						_ = codemodewire.DecodePayload(resp, &hr)
+						result, _ := json.Marshal(map[string]any{
+							"ok": hr.OK,
+							"code": func() string {
+								if hr.Error != nil {
+									return hr.Error.Code
+								}
+								return ""
+							}(),
+						})
+						done, _ := codemodewire.NewFrame(codemodewire.FrameCellDone, epoch, eval.CellGen, eval.ReqID, codemodewire.CellDonePayload{
+							OK:     true,
+							Result: result,
+						})
+						_ = send(done)
+					}), nil
+				},
+			})
+			defer pool.Close()
 
-	res := ExecuteCell(context.Background(), CellRequest{
-		CellID:    "cell-oversized-reply",
-		CellGen:   1,
-		Code:      "try { await phase(bigPhase); } catch (e) { return e.code; }",
-		TimeoutMS: 30000,
-		Lease:     lease,
-		Host:      &stubBridgeHost{},
-	})
-	if !res.OK {
-		t.Fatalf("cell aborted instead of delivering catchable error: status=%q code=%q err=%q", res.Status, res.ErrorCode, res.ErrorMessage)
-	}
-	if respCount.Load() != 1 {
-		t.Fatalf("worker received %d host responses, want 1", respCount.Load())
-	}
-	if !strings.Contains(res.Output, `"response_too_large"`) {
-		t.Fatalf("cell output = %q, want catchable response_too_large error", res.Output)
+			lease, err := pool.Acquire(context.Background(), "sess-"+tc.name)
+			if err != nil {
+				t.Fatalf("Acquire: %v", err)
+			}
+			defer lease.Release()
+
+			res := ExecuteCell(context.Background(), CellRequest{
+				CellID:    "cell-" + tc.name,
+				CellGen:   1,
+				Code:      "oversized host reply test",
+				TimeoutMS: 30000,
+				Lease:     lease,
+				Host:      tc.host,
+			})
+			if !res.OK {
+				t.Fatalf("cell aborted instead of delivering catchable error: status=%q code=%q err=%q", res.Status, res.ErrorCode, res.ErrorMessage)
+			}
+			if respCount.Load() != 1 {
+				t.Fatalf("worker received %d host responses, want 1", respCount.Load())
+			}
+			if !strings.Contains(res.Output, `"`+tc.wantCode+`"`) {
+				t.Fatalf("cell output = %q, want catchable %s error", res.Output, tc.wantCode)
+			}
+		})
 	}
 }
 
@@ -1058,11 +1084,11 @@ func TestCodeModeBridge_MethodFSCwdAndErrnoPropagation(t *testing.T) {
 		Code:    "process.cwd();",
 		Lease:   lease,
 		Host: &stubBridgeHost{
-			fsOp: func(ctx context.Context, req codemodewire.FSCallPayload) (any, error) {
-				if req.Op == "cwd" {
+			fsOp: func(ctx context.Context, req BridgeFSRequest) (any, error) {
+				if req.Payload.Op == "cwd" {
 					return map[string]any{"path": "/work/tree", "platform": "linux"}, nil
 				}
-				return nil, &FSHostError{Code: "EINVAL", Message: "EINVAL: unknown fs operation " + req.Op}
+				return nil, &FSHostError{Code: "EINVAL", Message: "EINVAL: unknown fs operation " + req.Payload.Op}
 			},
 		},
 	})
@@ -1074,6 +1100,164 @@ func TestCodeModeBridge_MethodFSCwdAndErrnoPropagation(t *testing.T) {
 	}
 	if errResp.OK || errResp.Error == nil || errResp.Error.Code != "EINVAL" {
 		t.Fatalf("unknown op response = %+v, want EINVAL FSHostError", errResp)
+	}
+}
+
+// TestCodeModeBridge_XMLHeavyFSReplyRidesUnescaped pins that an fs reply
+// carrying markup-heavy text is sized and encoded without Go's default JSON
+// HTML escaping: '<'/'>"/'&' are legal inside JSON strings, and escaping each
+// to a six-byte \u00XX form multiplies markup files past the frame cap that
+// the raw bytes fit comfortably.
+func TestCodeModeBridge_XMLHeavyFSReplyRidesUnescaped(t *testing.T) {
+	defer goleak.VerifyNone(t, goleak.IgnoreCurrent())
+
+	pool := NewWorkerPool(PoolConfig{
+		MaxActiveCPU:   1,
+		MaxLiveWorkers: 1,
+		BuildID:        "bridge-test",
+		SpawnFn: func(ctx context.Context) (*execenv.PipeHandle, error) {
+			return spawnScriptedWorker("bridge-test", func(epoch uint64, eval codemodewire.Frame, fr *codemodewire.FrameReader, send func(codemodewire.Frame) error) {
+				hc, _ := codemodewire.NewFrame(codemodewire.FrameHostCall, epoch, eval.CellGen, "hc_xml", codemodewire.HostCallPayload{
+					Method: codemodewire.MethodFS,
+					Args:   json.RawMessage(`{"op":"readFile","path":"index.xml","encoding":"utf8"}`),
+				})
+				_ = send(hc)
+				ok := false
+				for {
+					f, err := fr.ReadFrame()
+					if err != nil {
+						break
+					}
+					if f.Type != codemodewire.FrameHostResponse || f.ReqID != "hc_xml" {
+						continue
+					}
+					var rep codemodewire.HostResponsePayload
+					if codemodewire.DecodePayload(f, &rep) == nil && rep.OK {
+						ok = !bytes.Contains(rep.Result, []byte(`\u003c`)) && len(rep.Result) < 3_000_000
+					}
+					break
+				}
+				done := codemodewire.CellDonePayload{Manifest: []codemodewire.ManifestEntry{}}
+				if ok {
+					done.OK = true
+				} else {
+					done.Error = "xml reply was escaped or oversized"
+				}
+				doneFrame, _ := codemodewire.NewFrame(codemodewire.FrameCellDone, epoch, eval.CellGen, eval.ReqID, done)
+				_ = send(doneFrame)
+			}), nil
+		},
+	})
+	defer pool.Close()
+
+	// 700 KiB of markup: raw it fits the frame cap easily; with each '<'
+	// HTML-escaped to a six-byte form it would blow past it.
+	host := &stubBridgeHost{
+		fsOp: func(ctx context.Context, req BridgeFSRequest) (any, error) {
+			return map[string]any{"data": strings.Repeat("<tag>&", 100_000)}, nil
+		},
+	}
+
+	lease, err := pool.Acquire(context.Background(), "sess-fs-xml")
+	if err != nil {
+		t.Fatalf("Acquire: %v", err)
+	}
+	defer lease.Release()
+
+	res := ExecuteCell(context.Background(), CellRequest{
+		CellID:  "cell-fs-xml",
+		CellGen: 1,
+		Code:    "fs.readFileSync('index.xml', 'utf8')",
+		Lease:   lease,
+		Host:    host,
+	})
+	if !res.OK {
+		t.Fatalf("cell result = ok:%v status:%q code:%q err:%q, want the markup-heavy read delivered unescaped", res.OK, res.Status, res.ErrorCode, res.ErrorMessage)
+	}
+}
+
+// TestCodeModeBridge_SequentialFSCallsBeyondOutstandingLimitAllSucceed pins
+// the in-flight slot budget: sequential fs host calls (the __hostCallSync__
+// path behind fs.readFileSync) must not accumulate against
+// max_outstanding_host_calls, because every reply drains through the reply
+// channel like every other host method.
+func TestCodeModeBridge_SequentialFSCallsBeyondOutstandingLimitAllSucceed(t *testing.T) {
+	defer goleak.VerifyNone(t, goleak.IgnoreCurrent())
+
+	const fsCalls = codemodewire.MaxOutstandingHostCalls + 8
+	var hostCalls atomic.Int64
+
+	pool := NewWorkerPool(PoolConfig{
+		MaxActiveCPU:   1,
+		MaxLiveWorkers: 1,
+		BuildID:        "bridge-test",
+		SpawnFn: func(ctx context.Context) (*execenv.PipeHandle, error) {
+			return spawnScriptedWorker("bridge-test", func(epoch uint64, eval codemodewire.Frame, fr *codemodewire.FrameReader, send func(codemodewire.Frame) error) {
+				for i := range fsCalls {
+					reqID := fmt.Sprintf("hc_fs_%d", i)
+					hc, _ := codemodewire.NewFrame(codemodewire.FrameHostCall, epoch, eval.CellGen, reqID, codemodewire.HostCallPayload{
+						Method: codemodewire.MethodFS,
+						Args:   json.RawMessage(fmt.Sprintf(`{"op":"readFile","path":"note_%d.md"}`, i)),
+					})
+					_ = send(hc)
+					// __hostCallSync__ semantics: block until this call's reply lands.
+					for {
+						respFrame, err := fr.ReadFrame()
+						if err != nil {
+							return
+						}
+						if respFrame.Type != codemodewire.FrameHostResponse || respFrame.ReqID != reqID {
+							continue
+						}
+						var resp codemodewire.HostResponsePayload
+						if err := codemodewire.DecodePayload(respFrame, &resp); err != nil || !resp.OK {
+							done, _ := codemodewire.NewFrame(codemodewire.FrameCellDone, epoch, eval.CellGen, eval.ReqID, codemodewire.CellDonePayload{
+								OK:        false,
+								ErrorCode: codemodewire.ErrCodeRuntime,
+								Error:     fmt.Sprintf("fs call %d rejected: decode_err=%v ok=%v error=%+v", i, err, resp.OK, resp.Error),
+							})
+							_ = send(done)
+							return
+						}
+						break
+					}
+				}
+				done, _ := codemodewire.NewFrame(codemodewire.FrameCellDone, epoch, eval.CellGen, eval.ReqID, codemodewire.CellDonePayload{
+					OK:       true,
+					Manifest: []codemodewire.ManifestEntry{},
+				})
+				_ = send(done)
+			}), nil
+		},
+	})
+	defer pool.Close()
+
+	host := &stubBridgeHost{
+		fsOp: func(ctx context.Context, req BridgeFSRequest) (any, error) {
+			hostCalls.Add(1)
+			return map[string]any{"data": "note body"}, nil
+		},
+	}
+
+	lease, err := pool.Acquire(context.Background(), "sess-fs-sync")
+	if err != nil {
+		t.Fatalf("Acquire: %v", err)
+	}
+	defer lease.Release()
+
+	res := ExecuteCell(context.Background(), CellRequest{
+		CellID:  "cell-1",
+		CellGen: 1,
+		Code:    "fs.readFileSync loop over 40 notes via __hostCallSync__",
+		Lease:   lease,
+		Host:    host,
+	})
+
+	if !res.OK {
+		t.Fatalf("expected cell to succeed with %d sequential fs calls, got status=%s code=%s msg=%s", fsCalls, res.Status, res.ErrorCode, res.ErrorMessage)
+	}
+	if got := hostCalls.Load(); got != fsCalls {
+		t.Fatalf("host fs calls = %d, want %d (later calls were rejected before reaching the host)", got, fsCalls)
 	}
 }
 

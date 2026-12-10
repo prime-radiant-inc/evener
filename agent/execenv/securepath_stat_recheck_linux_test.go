@@ -1,0 +1,209 @@
+//go:build linux
+
+package execenv
+
+import (
+	"errors"
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"golang.org/x/sys/unix"
+
+	"primeradiant.com/evener/agent/sandbox"
+)
+
+// TestSandboxStatResolvesEntryInfoThroughTheSeam pins that a confined stat
+// resolves a non-root entry's metadata through the package's entry-info seam,
+// the same indirection the directory walk uses, so a test can observe (or a
+// platform can replace) how stat reads metadata beneath the opened parent fd.
+func TestSandboxStatResolvesEntryInfoThroughTheSeam(t *testing.T) {
+	s, _, worktree := newSB(t, sandbox.ModeRestricted)
+	if err := os.WriteFile(filepath.Join(worktree, "f.txt"), []byte("hello"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	inner := secureEntryInfo
+	called := false
+	secureEntryInfo = func(dirFd int, name string) (int64, os.FileMode, time.Time, error) {
+		called = true
+		return inner(dirFd, name)
+	}
+	t.Cleanup(func() { secureEntryInfo = inner })
+
+	if _, err := s.stat("read_file", filepath.Join(worktree, "f.txt"), true); err != nil {
+		t.Fatalf("stat beneath root: %v", err)
+	}
+	if !called {
+		t.Fatal("stat resolved entry metadata without the secureEntryInfo seam")
+	}
+}
+
+// TestSandboxStatRechecksMaskedLeafAgainstCanonicalPath pins the
+// case/normalization-insensitive masking bypass stat must close: a leaf whose
+// REQUESTED spelling is not textually masked (the request arrives through a
+// symlinked ancestor while the denylist entry is spelled canonically) must not
+// leak existence or stat metadata. The kernel's canonical path for the opened
+// leaf is the spelling the denylist holds, so a canonical recheck denies it.
+// The recheck requirement is darwin's; it is flipped on here so the divergence
+// is exercised on this case-sensitive volume too.
+func TestSandboxStatRechecksMaskedLeafAgainstCanonicalPath(t *testing.T) {
+	base := realTempDir(t)
+	realParent := filepath.Join(base, "real")
+	wtReal := filepath.Join(realParent, "project")
+	if err := os.MkdirAll(wtReal, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	secret := filepath.Join(wtReal, "netrc")
+	if err := os.WriteFile(secret, []byte("HOST_SIDE_SECRET"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(base, "link")
+	if err := os.Symlink(realParent, link); err != nil {
+		t.Fatal(err)
+	}
+	wtViaLink := filepath.Join(link, "project")
+
+	s := newSandboxFS(&sandbox.ResolvedPolicy{
+		Mode:    sandbox.ModeWorkspaceWrite,
+		Backend: sandbox.BackendBwrap,
+		FileTool: sandbox.AccessScope{
+			Read:       sandbox.ReadAnywhere,
+			ReadRoots:  []string{wtViaLink},
+			WriteRoots: []string{wtViaLink},
+		},
+		MaskedPaths: []string{secret},
+	}, "")
+	t.Cleanup(s.close)
+
+	s.canonicalRecheck = true
+
+	st, err := s.stat("read_file", filepath.Join(wtViaLink, "netrc"), true)
+	var denied *sandbox.DeniedError
+	if !errors.As(err, &denied) || denied.ReasonKind != sandbox.DenialMasked {
+		t.Fatalf("stat through the non-masked spelling = %+v err=%v, want a masked denial", st, err)
+	}
+	if s.exists("read_file", filepath.Join(wtViaLink, "netrc")) {
+		t.Fatal("exists through the non-masked spelling = true, want false")
+	}
+	// The textual spelling of the same leaf stays untouched: the recheck only
+	// judges what the kernel resolved.
+	if s.underMasked(filepath.Join(wtViaLink, "netrc")) {
+		t.Fatal("the via-link spelling must not be textually masked for this case to prove the recheck")
+	}
+}
+
+// TestSandboxStatExistsRealpathDenyMaskedLeafViaSymlinkedAncestorOnLinux pins
+// that on Linux (canonicalRecheckRequired == false), a masked leaf under a
+// symlinked workspace ancestor is still denied by stat/exists/realpath via the
+// admitted parent descriptor's canonical path, without needing an extra leaf open.
+func TestSandboxStatExistsRealpathDenyMaskedLeafViaSymlinkedAncestorOnLinux(t *testing.T) {
+	base := realTempDir(t)
+	realParent := filepath.Join(base, "real")
+	wtReal := filepath.Join(realParent, "project")
+	if err := os.MkdirAll(wtReal, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	secret := filepath.Join(wtReal, "secret")
+	if err := os.WriteFile(secret, []byte("HOST_SIDE_SECRET"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(base, "link")
+	if err := os.Symlink(realParent, link); err != nil {
+		t.Fatal(err)
+	}
+	wtViaLink := filepath.Join(link, "project")
+
+	s := newSandboxFS(&sandbox.ResolvedPolicy{
+		Mode:    sandbox.ModeRestricted,
+		Backend: sandbox.BackendBwrap,
+		FileTool: sandbox.AccessScope{
+			Read:       sandbox.ReadWorktreeOnly,
+			ReadRoots:  []string{wtViaLink},
+			WriteRoots: []string{wtViaLink},
+		},
+		MaskedPaths: []string{secret},
+	}, "")
+	t.Cleanup(s.close)
+
+	if canonicalRecheckRequired {
+		t.Fatal("expected canonicalRecheckRequired == false on Linux")
+	}
+	viaLinkSecret := filepath.Join(wtViaLink, "secret")
+	st, err := s.stat("read_file", viaLinkSecret, true)
+	var denied *sandbox.DeniedError
+	if !errors.As(err, &denied) || denied.ReasonKind != sandbox.DenialMasked {
+		t.Fatalf("stat(%q) = %+v err=%v, want masked denial", viaLinkSecret, st, err)
+	}
+	if s.exists("read_file", viaLinkSecret) {
+		t.Fatalf("exists(%q) = true, want false for masked leaf via symlinked ancestor", viaLinkSecret)
+	}
+	if rp, err := s.realpath("read_file", viaLinkSecret); !errors.As(err, &denied) || denied.ReasonKind != sandbox.DenialMasked {
+		t.Fatalf("realpath(%q) = %q err=%v, want masked denial", viaLinkSecret, rp, err)
+	}
+}
+
+// TestSandboxStatAndRealpathRecheckNonBlockAndSingleLeafOpen pins that the
+// canonical-recheck leaf open passes O_NONBLOCK (so a FIFO leaf never blocks
+// openat) and that realpath reuses the rechecked leaf's canonical path without
+// opening or canonicalizing the leaf a second time.
+func TestSandboxStatAndRealpathRecheckNonBlockAndSingleLeafOpen(t *testing.T) {
+	s, _, worktree := newSB(t, sandbox.ModeRestricted)
+	fifoPath := filepath.Join(worktree, "pipe")
+	if err := unix.Mkfifo(fifoPath, 0o600); err != nil {
+		t.Fatalf("Mkfifo: %v", err)
+	}
+	filePath := filepath.Join(worktree, "plain.txt")
+	if err := os.WriteFile(filePath, []byte("ok"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	s.canonicalRecheck = true
+
+	origOpenat := secureOpenat
+	var leafOpenFlags []int
+	secureOpenat = func(dirfd int, path string, flags int, mode uint32) (int, error) {
+		if path == "pipe" || path == "plain.txt" {
+			leafOpenFlags = append(leafOpenFlags, flags)
+			if path == "pipe" && flags&unix.O_NONBLOCK == 0 {
+				return -1, errors.New("leaf open on FIFO omitted O_NONBLOCK")
+			}
+		}
+		return origOpenat(dirfd, path, flags, mode)
+	}
+	t.Cleanup(func() { secureOpenat = origOpenat })
+
+	if _, err := s.stat("read_file", fifoPath, true); err != nil {
+		t.Fatalf("stat(FIFO) with canonical recheck failed: %v", err)
+	}
+	if len(leafOpenFlags) != 1 || leafOpenFlags[0]&unix.O_NONBLOCK == 0 {
+		t.Fatalf("stat(FIFO) leaf open flags = %v, want single O_NONBLOCK open", leafOpenFlags)
+	}
+
+	leafOpenFlags = nil
+	origCanon := canonicalPathForFd
+	leafCanonCalls := 0
+	canonicalPathForFd = func(fd int) (string, error) {
+		p, err := origCanon(fd)
+		if err == nil && p == filePath {
+			leafCanonCalls++
+		}
+		return p, err
+	}
+	t.Cleanup(func() { canonicalPathForFd = origCanon })
+
+	got, err := s.realpath("read_file", filePath)
+	if err != nil {
+		t.Fatalf("realpath(plain.txt): %v", err)
+	}
+	if got != filePath {
+		t.Fatalf("realpath(plain.txt) = %q, want %q", got, filePath)
+	}
+	if len(leafOpenFlags) != 1 {
+		t.Fatalf("realpath opened leaf %d times, want 1", len(leafOpenFlags))
+	}
+	if leafCanonCalls != 1 {
+		t.Fatalf("realpath canonicalized leaf fd %d times, want 1", leafCanonCalls)
+	}
+}

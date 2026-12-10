@@ -982,7 +982,6 @@ func TestRunCodeDescriptionsExposeShippedAPIsOnly(t *testing.T) {
 			}
 		}
 		for _, absentToken := range []string{
-			"fs.readFileSync",
 			"fs.writeFileSync",
 			"agents.run",
 			"agents.spawn",

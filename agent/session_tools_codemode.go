@@ -11,7 +11,6 @@ import (
 	"io"
 	"maps"
 	"regexp"
-	"runtime"
 	"strings"
 	"unicode/utf8"
 
@@ -139,9 +138,9 @@ func (s *Session) canRunCode() bool {
 }
 
 const (
-	runCodeHybridDescription = `Run ES2020 async JS in a persistent QuickJS workspace (no TS/network; Node path/Buffer/process globals or require/import; top-level await/return; structured-cloneable const/let/var survive restore/compaction; functions live only in warm worker; tools.*, artifacts.*, llm.query/llm.map, phase, log, globalThis.image, globalThis.chunks, lines, grepLines, store/load, checkpoint, pipeline, scheduleDAG, parallel). Tools: await tools.shell({command,intent}) -> .output/.stdout; artifacts.last(tool?)/artifacts.list() or artifact:/job:/call:/"last". MCP tools (tools.<server>__<tool>) live here: tools.search(q) or tools.list().`
+	runCodeHybridDescription = `Run ES2020 async JS in a persistent QuickJS workspace (no TS/network; read-only fs/fs.promises/path/Buffer/process globals/require/import; top-level await/return; structured-cloneable const/let/var survive restore/compaction; functions live only in warm worker; tools.*, artifacts.*, llm.query/llm.map, phase, log, globalThis.image, globalThis.chunks, lines, grepLines, store/load, checkpoint, pipeline, scheduleDAG, parallel). Tools: await tools.shell({command,intent}) -> .output/.stdout; artifacts.last(tool?)/artifacts.list() or artifact:/job:/call:/"last". MCP tools (tools.<server>__<tool>) live here: tools.search(q) or tools.list().`
 
-	runCodeOnlyDescription = `Run plain ES2020 async JS in a persistent QuickJS workspace (no TS or network; Node built-ins: path, Buffer, process, and require()/import() for 'path'/'node:path'/'buffer'/'node:buffer'/'process'/'node:process'; top-level await/return; structured-cloneable const/let/var values survive checkpoint restore & compaction, while functions/closures live only in the warm worker; never bind reserved globals: tools, artifacts, llm, workspace, phase, communicate, console, store, load, exit).
+	runCodeOnlyDescription = `Run plain ES2020 async JS in a persistent QuickJS workspace (no TS or network; confined read-only Node built-ins: fs.readFileSync/readdirSync/statSync/lstatSync/existsSync/realpathSync + fs.promises, path, Buffer, process, and require()/import() for 'fs'/'node:fs'/'fs/promises'/'path'/'buffer'/'process'; top-level await/return; structured-cloneable const/let/var values survive checkpoint restore & compaction, while functions/closures live only in the warm worker; never bind reserved globals: tools, artifacts, llm, workspace, phase, communicate, console, store, load, exit).
 APIs (pass intent on nested calls; call phase(name) at stage boundaries):
 - const r = await tools.shell({command,cwd?,mode?,timeout_ms?,intent}) -> {output,exit_code,truncated,job_id?,transcript_ref?,artifactRef?} with r.stdout aliasing r.output directly (buffered envs also populate stderr); when job-backed, pass r.transcript_ref ("job:<id>") to await artifacts.search(r.transcript_ref, pat) / artifacts.read(r.transcript_ref) or tools.read_transcript({transcript_ref})
 - tools.read_file({file_path,offset?,limit?,intent}) -> returns {content,raw,truncated,artifactRef?} (result.raw strips line numbers)
@@ -413,6 +412,28 @@ func (s *Session) newCodeBridgeHost(outerTurnCtx context.Context, outerCallID, c
 	}
 }
 
+func (h *sessionCodeBridgeHost) outerCtx() context.Context {
+	if h != nil && h.outerTurnCtx != nil {
+		return h.outerTurnCtx
+	}
+	return context.Background()
+}
+
+// checkCellFence enforces post-tool hook stops (when checkHookStop is true),
+// session-close / outer-turn cancellation, and per-call context cancellation.
+func (h *sessionCodeBridgeHost) checkCellFence(ctx context.Context, checkHookStop bool) (hookStopped bool, cancelErr error) {
+	if checkHookStop && h.session.isToolHookStopped() {
+		return true, nil
+	}
+	if err := h.session.abortIfClosing(h.outerCtx()); err != nil {
+		return false, err
+	}
+	if ctx != nil && ctx.Err() != nil {
+		return false, ctx.Err()
+	}
+	return false, nil
+}
+
 // EnqueueTool reserves a FIFO slot in the cell's nestedCallScheduler
 // synchronously upon host_call arrival so concurrent Promise.all tool calls
 // preserve arrival-ordered read-after-write barriers regardless of Go goroutine
@@ -486,14 +507,12 @@ func (h *sessionCodeBridgeHost) ArtifactOp(ctx context.Context, req codemode.Bri
 		return nil, &codemode.ArtifactHostError{Code: codeErrRejected, Message: "session unavailable"}
 	}
 	checkFences := func() error {
-		if s.isToolHookStopped() {
+		hookStopped, cancelErr := h.checkCellFence(ctx, true)
+		if hookStopped {
 			return &codemode.ArtifactHostError{Code: codeErrHookStopped, Message: "artifact read fenced after post-tool hook requested stop"}
 		}
-		if err := s.abortIfClosing(h.outerTurnCtx); err != nil {
-			return &codemode.ArtifactHostError{Code: codeErrCanceled, Message: err.Error()}
-		}
-		if err := ctx.Err(); err != nil {
-			return &codemode.ArtifactHostError{Code: codeErrCanceled, Message: err.Error()}
+		if cancelErr != nil {
+			return &codemode.ArtifactHostError{Code: codeErrCanceled, Message: cancelErr.Error()}
 		}
 		return nil
 	}
@@ -518,7 +537,7 @@ func (h *sessionCodeBridgeHost) ArtifactOp(ctx context.Context, req codemode.Bri
 	if err := checkFences(); err != nil {
 		return nil, err
 	}
-	if err := s.admitToolExecution(h.outerTurnCtx); err != nil {
+	if err := s.admitToolExecution(h.outerCtx()); err != nil {
 		return nil, &codemode.ArtifactHostError{Code: codeErrCanceled, Message: err.Error()}
 	}
 
@@ -1414,30 +1433,4 @@ func (h *sessionCodeBridgeHost) RetainArtifact(data []byte) (string, error) {
 		return "", artifactstore.ErrExpired
 	}
 	return h.session.artifactStore.Put(data)
-}
-
-func (h *sessionCodeBridgeHost) FSOp(ctx context.Context, req codemodewire.FSCallPayload) (any, error) {
-	s := h.session
-	if s == nil {
-		return nil, &codemode.FSHostError{Code: "EACCES", Message: "EACCES: session unavailable for fs." + req.Op}
-	}
-	if err := s.abortIfClosing(ctx); err != nil {
-		return nil, &codemode.FSHostError{Code: "ECANCELED", Message: "ECANCELED: " + err.Error()}
-	}
-	if err := ctx.Err(); err != nil {
-		return nil, &codemode.FSHostError{Code: "ECANCELED", Message: "ECANCELED: " + err.Error()}
-	}
-	if req.Op != "cwd" {
-		return nil, &codemode.FSHostError{Code: "EINVAL", Message: "EINVAL: unknown fs operation " + req.Op}
-	}
-	env := s.currentEnv()
-	cwd := ""
-	platform := runtime.GOOS
-	if env != nil {
-		cwd = env.WorkingDirectory()
-		if p := env.Platform(); p != "" {
-			platform = p
-		}
-	}
-	return map[string]any{"path": cwd, "platform": platform}, nil
 }

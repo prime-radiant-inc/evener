@@ -75,9 +75,25 @@ const (
 	ErrCodeCheckpointLimit  = "checkpoint_limit"
 )
 
-// MethodFS is the host_call method carrying one confined Node host query from
-// a run_code cell (op: cwd).
+// MethodFS is the host_call method carrying one confined Node fs operation
+// from a run_code cell (ops: readFile, readdir, stat, lstat, exists,
+// realpath, cwd).
 const MethodFS = "fs"
+
+// FSClass maps a MethodFS operation onto the canonical tool class its
+// admission and scheduling ride on. ok is false for an unknown operation; an
+// ok op with an empty class ("cwd") needs no tool admission.
+func FSClass(op string) (class string, ok bool) {
+	switch op {
+	case "readFile", "stat", "lstat", "exists", "realpath":
+		return "read_file", true
+	case "readdir":
+		return "list_dir", true
+	case "cwd":
+		return "", true
+	}
+	return "", false
+}
 
 // ErrFrameTooLarge is returned when an inbound NDJSON frame exceeds MaxFrameBytes.
 var ErrFrameTooLarge = errors.New("codemodewire: frame exceeds max byte limit")
@@ -135,9 +151,13 @@ type HostCallPayload struct {
 	Args   json.RawMessage `json:"args,omitempty"`
 }
 
-// FSCallPayload is the args of a MethodFS host call.
+// FSCallPayload is the args of a MethodFS host call: the op name, its path,
+// and the caller's requested text encoding. An empty Encoding means binary
+// mode, which answers DataB64 instead of Data.
 type FSCallPayload struct {
-	Op string `json:"op"`
+	Op       string `json:"op"`
+	Path     string `json:"path"`
+	Encoding string `json:"encoding,omitempty"`
 }
 
 // HostError carries structured error metadata from host back to JS Promises.

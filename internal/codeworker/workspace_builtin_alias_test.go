@@ -370,10 +370,12 @@ func TestUpgradedWorkerPreservesLegacyOptionalNodeBindings(t *testing.T) {
 		const loadedProcess = load('process');
 		const reqPathJoin = require('path').join('a', 'b');
 		const impPathJoin = (await import('path')).join('c', 'd');
+		const impFsSame = (await import('node:fs')) === require('fs');
+		const impFspSame = (await import('fs/promises')) === require('fs/promises');
 		store('path', '/updated/dir');
 		process = { custom: 2 };
 		store('fs', 'custom-fs');
-		return JSON.stringify([loadedPath, shadowedPath, loadedProcess && loadedProcess.custom, reqPathJoin, impPathJoin, load('path'), process.custom, load('fs')]);
+		return JSON.stringify([loadedPath, shadowedPath, loadedProcess && loadedProcess.custom, reqPathJoin, impPathJoin, impFsSame, impFspSame, load('path'), process.custom, load('fs')]);
 	`)
 	if !done2.OK {
 		t.Fatalf("upgraded cell failed: code=%q err=%q", done2.ErrorCode, done2.Error)
@@ -382,7 +384,7 @@ func TestUpgradedWorkerPreservesLegacyOptionalNodeBindings(t *testing.T) {
 	if err := json.Unmarshal(done2.Result, &got2); err != nil {
 		t.Fatalf("decode upgraded result: %v", err)
 	}
-	want2 := `["/saved/dir","/saved/dir",1,"a/b","c/d","/updated/dir",2,"custom-fs"]`
+	want2 := `["/saved/dir","/saved/dir",1,"a/b","c/d",true,true,"/updated/dir",2,"custom-fs"]`
 	if got2 != want2 {
 		t.Fatalf("upgraded worker bindings = %s, want %s", got2, want2)
 	}
@@ -420,11 +422,11 @@ func TestUpgradedWorkerPreservesLegacyOptionalNodeBindings(t *testing.T) {
 		{
 			const before = path === globalThis.path && path.join('a', 'b') === 'a/b';
 			workspace.reset();
-			return JSON.stringify([before, path === globalThis.path, process === globalThis.process, Buffer === globalThis.Buffer]);
+			return JSON.stringify([before, fs === globalThis.fs, path === globalThis.path, process === globalThis.process, Buffer === globalThis.Buffer]);
 		}
 	`)
 	var got4 string
-	if !done4.OK || json.Unmarshal(done4.Result, &got4) != nil || got4 != `[true,true,true,true]` {
-		t.Fatalf("restored + reset check = (ok=%v res=%s err=%q), want [true,true,true,true]", done4.OK, string(done4.Result), done4.Error)
+	if !done4.OK || json.Unmarshal(done4.Result, &got4) != nil || got4 != `[true,true,true,true,true]` {
+		t.Fatalf("restored + reset check = (ok=%v res=%s err=%q), want [true,true,true,true,true]", done4.OK, string(done4.Result), done4.Error)
 	}
 }

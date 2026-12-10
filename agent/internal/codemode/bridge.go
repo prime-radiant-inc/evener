@@ -247,6 +247,14 @@ type BridgeArtifactRequest struct {
 	OnHookStop   func(reason string)
 }
 
+// BridgeFSRequest describes one confined Node fs.* host RPC.
+type BridgeFSRequest struct {
+	CallID      string
+	Payload     codemodewire.FSCallPayload
+	OrderTicket any
+	OnHookStop  func(reason string)
+}
+
 // ArtifactHostError allows BridgeHost.ArtifactOp implementations to report a
 // structured ToolError code (e.g., "rejected" for PreToolUse hook denial).
 type ArtifactHostError struct {
@@ -296,7 +304,7 @@ type BridgeHost interface {
 	OnPhase(phase string, timestampMS int64)
 	OnLog(message, phase string)
 	RetainArtifact(data []byte) (string, error)
-	FSOp(ctx context.Context, req codemodewire.FSCallPayload) (any, error)
+	FSOp(ctx context.Context, req BridgeFSRequest) (any, error)
 }
 
 // CellRequest configures one run_code cell execution over an acquired WorkerLease.
@@ -1058,26 +1066,23 @@ func ExecuteCell(outerTurnCtx context.Context, req CellRequest) CellResult {
 		}
 	}
 
-	sendReply := func(reqID string, payload codemodewire.HostResponsePayload) {
+	sendHostReply := func(rep hostReply) {
 		if hookStoppedFlag.Load() {
 			return
 		}
 		select {
-		case replyCh <- hostReply{reqID: reqID, payload: payload}:
+		case replyCh <- rep:
 		case <-cellCtx.Done():
 		case <-loopDone:
 		}
 	}
 
+	sendReply := func(reqID string, payload codemodewire.HostResponsePayload) {
+		sendHostReply(hostReply{reqID: reqID, payload: payload})
+	}
+
 	sendToolReply := func(reqID, toolName, artifactRef string, payload codemodewire.HostResponsePayload) {
-		if hookStoppedFlag.Load() {
-			return
-		}
-		select {
-		case replyCh <- hostReply{reqID: reqID, toolName: toolName, artifactRef: artifactRef, payload: payload}:
-		case <-cellCtx.Done():
-		case <-loopDone:
-		}
+		sendHostReply(hostReply{reqID: reqID, toolName: toolName, artifactRef: artifactRef, payload: payload})
 	}
 
 	writeHostResponse := func(rep hostReply) error {
@@ -1616,11 +1621,22 @@ func ExecuteCell(outerTurnCtx context.Context, req CellRequest) CellResult {
 				})
 				return
 			}
+			var orderTicket any
+			if fsClass, ok := codemodewire.FSClass(fsReq.Op); ok && fsClass != "" {
+				if enqueuer, ok := req.Host.(ToolOrderEnqueuer); ok {
+					orderTicket = enqueuer.EnqueueTool(fsClass)
+				}
+			}
 			inFlight++
 			hostCallWG.Go(func() {
 				untrack := trackInFlight(frame.ReqID, "fs:"+fsReq.Op)
 				defer untrack()
-				val, err := req.Host.FSOp(cellCtx, fsReq)
+				val, err := req.Host.FSOp(cellCtx, BridgeFSRequest{
+					CallID:      frame.ReqID,
+					Payload:     fsReq,
+					OrderTicket: orderTicket,
+					OnHookStop:  notifyHookStop,
+				})
 				if err != nil {
 					sendReply(frame.ReqID, fsErrorResponse(err))
 					return
@@ -2225,7 +2241,13 @@ func FormatWorkspaceManifest(entries []codemodewire.ManifestEntry, maxChars int)
 }
 
 func okJSONResponse(val any) codemodewire.HostResponsePayload {
-	raw, err := json.Marshal(val)
+	if raw, ok := val.(json.RawMessage); ok && len(raw) > 0 {
+		return codemodewire.HostResponsePayload{OK: true, Result: raw}
+	}
+	// The cell decodes with JSON.parse, so '<'/'>'/'&' stay raw: escaping each
+	// to a six-byte \u00XX form multiplies markup-heavy results past the frame
+	// cap the raw bytes fit.
+	raw, err := codemodewire.MarshalNoEscapeHTML(val)
 	if err != nil {
 		return codemodewire.HostResponsePayload{
 			OK:    false,

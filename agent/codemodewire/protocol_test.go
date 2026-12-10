@@ -137,11 +137,14 @@ func TestWriteFrame_PreservesXMLWithoutHTMLEscapingExpansion(t *testing.T) {
 func TestMethodFSHostCallRoundTrip(t *testing.T) {
 	t.Parallel()
 
-	args, err := json.Marshal(codemodewire.FSCallPayload{Op: "cwd"})
+	args, err := json.Marshal(codemodewire.FSCallPayload{Op: "readFile", Path: "notes/a.txt"})
 	if err != nil {
 		t.Fatalf("marshal fs call args: %v", err)
 	}
 
+	// A confined Node fs host call carries its op, path, and requested text
+	// encoding; an empty encoding decodes back as the binary-mode (Buffer)
+	// shape.
 	frame, err := codemodewire.NewFrame(codemodewire.FrameHostCall, 1, 1, "req-fs", codemodewire.HostCallPayload{
 		Method: codemodewire.MethodFS,
 		Args:   args,
@@ -163,7 +166,31 @@ func TestMethodFSHostCallRoundTrip(t *testing.T) {
 	if err := json.Unmarshal(hc.Args, &call); err != nil {
 		t.Fatalf("decode fs call args: %v", err)
 	}
-	if call.Op != "cwd" {
-		t.Fatalf("fs call = %+v, want op cwd", call)
+	if call.Op != "readFile" || call.Path != "notes/a.txt" || call.Encoding != "" {
+		t.Fatalf("fs call = %+v, want op readFile path notes/a.txt with no encoding", call)
+	}
+}
+
+func TestFSClass(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		op        string
+		wantClass string
+		wantOK    bool
+	}{
+		{"readFile", "read_file", true},
+		{"stat", "read_file", true},
+		{"lstat", "read_file", true},
+		{"exists", "read_file", true},
+		{"realpath", "read_file", true},
+		{"readdir", "list_dir", true},
+		{"cwd", "", true},
+		{"writeFile", "", false},
+		{"unknown", "", false},
+	}
+	for _, tc := range cases {
+		if got, ok := codemodewire.FSClass(tc.op); got != tc.wantClass || ok != tc.wantOK {
+			t.Errorf("FSClass(%q) = (%q, %v), want (%q, %v)", tc.op, got, ok, tc.wantClass, tc.wantOK)
+		}
 	}
 }
