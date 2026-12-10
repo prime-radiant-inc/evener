@@ -5,8 +5,8 @@ final class WorkspaceBrowserTests: EvenerUITestCase {
         launch("-demo", "idle", "-session", "working")
         tap("conversation.overview")
         tap("conversation.overview.details")
-        tap("overview.directory.about")
-        tap("overview.about.directory")
+        tap("overview.directory.info")
+        tap("overview.info.directory")
         waitFor("files.folder.docs")
 
         let hidden = element("files.file..editorconfig")
@@ -26,6 +26,8 @@ final class WorkspaceBrowserTests: EvenerUITestCase {
         tap("files.showHidden")
         waitUntilGone(hidden)
         tap("BackButton")
-        waitFor("overview.about.directory")
+        waitFor("overview.info.name")
+        rotate(to: .portrait)
+        waitFor("overview.info.directory")
     }
 }

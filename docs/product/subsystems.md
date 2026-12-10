@@ -217,7 +217,8 @@ Directory listings run on the selected host, recursive file search uses
 the session reference, and preview, save and share use the session-owned document
 route. Its Session details sheet owns scoped activity navigation, delegate
 triage, and task-link focus while the conversation retains the reader's place
-and draft. Returning to the Board while
+and draft. Session info uses the same inspector and applies edits to the
+inspected session, including when opened from the Board. Returning to the Board while
 wide stays on the Board; if the Board is selected when the window widens from
 compact, the most recent session reopens. Session input and drafts persist per
 hub on the device. New Session and the conversation composer share an editor
@@ -449,6 +450,10 @@ by the same containment check and announced on the thread it serves), so a
 screenshot or report a tool named by path opens the same way on every client.
 
 ## Capabilities and configuration
+
+S14 [tool disclosure](../developing-evener/system-prompting.md#tool-surface-design-progressive-disclosure-and-kv-cache-invariance)
+follows the model's context: a pending or retained definition suppresses another
+copy. If the last copy is lost, the next matching trigger supplies it again.
 
 Manager is an immutable session start property, not another management
 subsystem. Anyone authorized to start a session may pass `manager: true` to

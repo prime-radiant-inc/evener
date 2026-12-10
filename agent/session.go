@@ -1575,10 +1575,6 @@ type Session struct {
 	// Guarded by mu.
 	toolDefsGen int
 
-	// Per-session idempotent schema disclosure tracking for deferred tools.
-	// Guarded by mu.
-	disclosedToolSchemas map[string]bool
-
 	systemPromptOverride string
 	cachedSystemPrompt   string
 	promptSourceLog      []promptSource
