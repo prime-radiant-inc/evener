@@ -20,6 +20,7 @@ import (
 	"primeradiant.com/evener/agent/codemodewire"
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/agenttest"
+	"primeradiant.com/evener/agent/internal/singlecall"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/llm"
 )
@@ -2079,5 +2080,30 @@ func TestExecuteCell_LLMQueryLimitsBudgetRPCAndEvidence(t *testing.T) {
 		res.Evidence.LLMCalls[0].CacheReadTokens != 8 || res.Evidence.LLMCalls[0].TotalTokens != 38 ||
 		res.Evidence.LLMCalls[0].Intent != "Greet" || res.Evidence.LLMCalls[0].Phase != "p1" {
 		t.Fatalf("Evidence.LLMCalls = %+v", res.Evidence.LLMCalls)
+	}
+}
+
+func TestClassifyLLMErrorResponseOutputTruncated(t *testing.T) {
+	t.Parallel()
+
+	resp := classifyLLMErrorResponse(fmt.Errorf("query failed: %w", singlecall.ErrOutputTruncated), "partial reply")
+	if resp.OK {
+		t.Fatalf("resp = %+v, want a tool error", resp)
+	}
+	if resp.Error == nil || resp.Error.Name != "ToolError" || resp.Error.Code != "output_truncated" {
+		t.Fatalf("resp.Error = %+v, want ToolError(output_truncated)", resp.Error)
+	}
+	//nolint:tagliatelle // Decodes camelCase fields of the JS ToolError envelope.
+	var env struct {
+		Tool              string `json:"tool"`
+		StructuredContent struct {
+			PartialText string `json:"partial_text"`
+		} `json:"structuredContent"`
+	}
+	if err := json.Unmarshal(resp.Error.StructuredContent, &env); err != nil {
+		t.Fatalf("StructuredContent = %q: %v", string(resp.Error.StructuredContent), err)
+	}
+	if env.Tool != "llm.query" || env.StructuredContent.PartialText != "partial reply" {
+		t.Fatalf("structured payload = %+v, want tool llm.query with partial_text", env)
 	}
 }

@@ -2,6 +2,7 @@ package singlecall_test
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"reflect"
@@ -17,6 +18,8 @@ import (
 	"primeradiant.com/evener/llm"
 	apilog "primeradiant.com/evener/llm/apilog"
 	"primeradiant.com/evener/llm/providers/chatcompletions"
+	"primeradiant.com/evener/llm/providers/responses"
+	"primeradiant.com/evener/llm/registry"
 )
 
 type recordingAdapter struct {
@@ -103,6 +106,56 @@ func (a *chatBodyAdapter) Requests() []llm.Request {
 }
 
 func (a *chatBodyAdapter) Bodies() []map[string]any {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return append([]map[string]any(nil), a.bodies...)
+}
+
+// responsesBodyAdapter dispatches through the real Responses request builder
+// for the route it serves, so a request the wire adapter cannot emit fails
+// before any canned reply is returned.
+type responsesBodyAdapter struct {
+	provider string
+	respond  func(ctx context.Context, req llm.Request) (llm.Response, error)
+
+	mu       sync.Mutex
+	requests []llm.Request
+	bodies   []map[string]any
+}
+
+func (a *responsesBodyAdapter) Name() string { return a.provider }
+
+func (a *responsesBodyAdapter) Complete(ctx context.Context, req llm.Request) (llm.Response, error) {
+	res, err := llm.EmbeddedRegistry().Resolve(a.provider + "/" + req.Model)
+	if err != nil {
+		return llm.Response{}, err
+	}
+	body, err := responses.DefaultProtocol.BuildBody(llm.ShapeRequest(req, res), res)
+	if err != nil {
+		return llm.Response{}, err
+	}
+	a.mu.Lock()
+	a.requests = append(a.requests, req)
+	a.bodies = append(a.bodies, body)
+	fn := a.respond
+	a.mu.Unlock()
+	if fn != nil {
+		return fn(ctx, req)
+	}
+	return llm.Response{Provider: a.provider, Model: req.Model, Message: llm.Assistant("ok")}, nil
+}
+
+func (a *responsesBodyAdapter) Stream(context.Context, llm.Request) (llm.Stream, error) {
+	return nil, llm.ErrStreamUnsupported
+}
+
+func (a *responsesBodyAdapter) Requests() []llm.Request {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return append([]llm.Request(nil), a.requests...)
+}
+
+func (a *responsesBodyAdapter) Bodies() []map[string]any {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	return append([]map[string]any(nil), a.bodies...)
@@ -1049,6 +1102,241 @@ func TestCallerScalarSchemaOnJSONObjectFallbackRoute(t *testing.T) {
 					t.Fatalf("ResponseFormat present = %v, want %v (%#v)", gotFormat, tc.wantFormat, reqs[0].ResponseFormat)
 				}
 			})
+		}
+	})
+
+	t.Run("responses route without structured output carries a scalar schema in the system prompt", func(t *testing.T) {
+		t.Parallel()
+		routeRes, err := llm.EmbeddedRegistry().Resolve("openai/gpt-5.4-pro")
+		if err != nil {
+			t.Fatalf("resolve openai/gpt-5.4-pro: %v", err)
+		}
+		if routeRes.Protocol != registry.ProtocolOpenAIResponses {
+			t.Fatalf("openai/gpt-5.4-pro protocol = %q, want %q", routeRes.Protocol, registry.ProtocolOpenAIResponses)
+		}
+		adapter := &responsesBodyAdapter{
+			provider: "openai",
+			respond: func(_ context.Context, req llm.Request) (llm.Response, error) {
+				return llm.Response{Provider: "openai", Model: req.Model, Message: llm.Assistant("true")}, nil
+			},
+		}
+		caller := singlecall.New(singlecall.Config{
+			Client:  clientWith(adapter),
+			Profile: staticProfile(provider.FromResolved(routeRes, llm.EmbeddedRegistry())),
+		})
+
+		schema := map[string]any{"type": "boolean"}
+		res := caller.Query(context.Background(), singlecall.Request{
+			Prompt: "answer yes or no",
+			Schema: schema,
+		})
+		if res.Err != nil {
+			t.Fatalf("Query error: %v", res.Err)
+		}
+		if res.Data != true {
+			t.Fatalf("Data = %#v, want true", res.Data)
+		}
+		reqs := adapter.Requests()
+		if len(reqs) != 1 {
+			t.Fatalf("requests = %d, want 1", len(reqs))
+		}
+		if reqs[0].ResponseFormat != nil {
+			t.Fatalf("ResponseFormat = %#v, want nil on a Responses json_object fallback route with a scalar schema", reqs[0].ResponseFormat)
+		}
+		rawSchema, err := json.Marshal(schema)
+		if err != nil {
+			t.Fatalf("marshal schema: %v", err)
+		}
+		if system := firstSystemText(t, reqs[0]); !strings.Contains(system, string(rawSchema)) {
+			t.Fatalf("system prompt does not carry the JSON schema %s: %q", rawSchema, system)
+		}
+		bodies := adapter.Bodies()
+		if len(bodies) != 1 {
+			t.Fatalf("built bodies = %d, want 1", len(bodies))
+		}
+		if _, ok := bodies[0]["text"]; ok {
+			t.Fatalf("wire body carries a text format for an omitted response_format: %#v", bodies[0]["text"])
+		}
+	})
+
+	t.Run("responses route without structured output keeps json_schema for object schemas", func(t *testing.T) {
+		t.Parallel()
+		routeRes, err := llm.EmbeddedRegistry().Resolve("openai/gpt-5.4-pro")
+		if err != nil {
+			t.Fatalf("resolve openai/gpt-5.4-pro: %v", err)
+		}
+		adapter := &responsesBodyAdapter{
+			provider: "openai",
+			respond: func(_ context.Context, req llm.Request) (llm.Response, error) {
+				return llm.Response{Provider: "openai", Model: req.Model, Message: llm.Assistant(`{"ok":true}`)}, nil
+			},
+		}
+		caller := singlecall.New(singlecall.Config{
+			Client:  clientWith(adapter),
+			Profile: staticProfile(provider.FromResolved(routeRes, llm.EmbeddedRegistry())),
+		})
+
+		res := caller.Query(context.Background(), singlecall.Request{
+			Prompt: "return an object",
+			Schema: map[string]any{
+				"type":                 "object",
+				"additionalProperties": false,
+				"properties":           map[string]any{"ok": map[string]any{"type": "boolean"}},
+				"required":             []any{"ok"},
+			},
+		})
+		if res.Err != nil {
+			t.Fatalf("Query error: %v", res.Err)
+		}
+		reqs := adapter.Requests()
+		if len(reqs) != 1 {
+			t.Fatalf("requests = %d, want 1", len(reqs))
+		}
+		if reqs[0].ResponseFormat == nil || reqs[0].ResponseFormat.Type != "json_schema" {
+			t.Fatalf("ResponseFormat = %#v, want json_schema preserved", reqs[0].ResponseFormat)
+		}
+		bodies := adapter.Bodies()
+		if len(bodies) != 1 {
+			t.Fatalf("built bodies = %d, want 1", len(bodies))
+		}
+		text, _ := bodies[0]["text"].(map[string]any)
+		format, _ := text["format"].(map[string]any)
+		if format["type"] != "json_object" {
+			t.Fatalf("wire text.format = %#v, want the json_object fallback", format)
+		}
+	})
+
+	t.Run("native responses structured-output route keeps json_schema for scalar schemas", func(t *testing.T) {
+		t.Parallel()
+		routeRes, err := llm.EmbeddedRegistry().Resolve("openai/gpt-5.2")
+		if err != nil {
+			t.Fatalf("resolve openai/gpt-5.2: %v", err)
+		}
+		adapter := &responsesBodyAdapter{
+			provider: "openai",
+			respond: func(_ context.Context, req llm.Request) (llm.Response, error) {
+				return llm.Response{Provider: "openai", Model: req.Model, Message: llm.Assistant("true")}, nil
+			},
+		}
+		caller := singlecall.New(singlecall.Config{
+			Client:  clientWith(adapter),
+			Profile: staticProfile(provider.FromResolved(routeRes, llm.EmbeddedRegistry())),
+		})
+
+		res := caller.Query(context.Background(), singlecall.Request{
+			Prompt: "answer yes or no",
+			Schema: map[string]any{"type": "boolean"},
+		})
+		if res.Err != nil {
+			t.Fatalf("Query error: %v", res.Err)
+		}
+		reqs := adapter.Requests()
+		if len(reqs) != 1 {
+			t.Fatalf("requests = %d, want 1", len(reqs))
+		}
+		if reqs[0].ResponseFormat == nil || reqs[0].ResponseFormat.Type != "json_schema" {
+			t.Fatalf("ResponseFormat = %#v, want json_schema on a native structured-output Responses route", reqs[0].ResponseFormat)
+		}
+		bodies := adapter.Bodies()
+		if len(bodies) != 1 {
+			t.Fatalf("built bodies = %d, want 1", len(bodies))
+		}
+		text, _ := bodies[0]["text"].(map[string]any)
+		format, _ := text["format"].(map[string]any)
+		if format["type"] != "json_schema" {
+			t.Fatalf("wire text.format = %#v, want json_schema", format)
+		}
+	})
+}
+
+func TestCallerOutputTruncation(t *testing.T) {
+	t.Parallel()
+
+	t.Run("text-only completion reports truncation with its partial text and billed usage", func(t *testing.T) {
+		t.Parallel()
+		adapter := &recordingAdapter{
+			provider: "openai",
+			respond: func(_ context.Context, req llm.Request) (llm.Response, error) {
+				return llm.Response{
+					Provider: "openai",
+					Model:    req.Model,
+					Message:  llm.Assistant("partial answer"),
+					Finish:   llm.FinishReason{Reason: llm.FinishReasonLength},
+					Usage:    llm.Usage{InputTokens: 30, OutputTokens: 4, TotalTokens: 34},
+				}, nil
+			},
+		}
+		caller := singlecall.New(singlecall.Config{
+			Client:  clientWith(adapter),
+			Profile: staticProfile(provider.NewOpenAIProfile("gpt-5.2")),
+		})
+
+		res := caller.Query(context.Background(), singlecall.Request{Prompt: "write an essay"})
+		if !errors.Is(res.Err, singlecall.ErrOutputTruncated) {
+			t.Fatalf("Err = %v, want singlecall.ErrOutputTruncated", res.Err)
+		}
+		if res.Text != "partial answer" {
+			t.Fatalf("Text = %q, want the partial reply", res.Text)
+		}
+		if res.Usage.InputTokens != 30 || res.Usage.OutputTokens != 4 || res.Usage.TotalTokens != 34 {
+			t.Fatalf("Usage = %+v, want billed 30/4/34", res.Usage)
+		}
+		if res.ActualRoute != "openai/gpt-5.2" || res.AttemptGroupID == "" {
+			t.Fatalf("route provenance = (%q, %q), want openai/gpt-5.2 and a group id", res.ActualRoute, res.AttemptGroupID)
+		}
+	})
+
+	t.Run("schema completion still repairs a truncated reply", func(t *testing.T) {
+		t.Parallel()
+		var calls int
+		adapter := &recordingAdapter{
+			provider: "openai",
+			respond: func(_ context.Context, req llm.Request) (llm.Response, error) {
+				calls++
+				if calls == 1 {
+					return llm.Response{
+						Provider: "openai",
+						Model:    req.Model,
+						Message:  llm.Assistant(`{"score":`),
+						Finish:   llm.FinishReason{Reason: llm.FinishReasonLength},
+						Usage:    llm.Usage{InputTokens: 10, OutputTokens: 2, TotalTokens: 12},
+					}, nil
+				}
+				return llm.Response{
+					Provider: "openai",
+					Model:    req.Model,
+					Message:  llm.Assistant(`{"score":7}`),
+					Usage:    llm.Usage{InputTokens: 12, OutputTokens: 4, TotalTokens: 16},
+				}, nil
+			},
+		}
+		caller := singlecall.New(singlecall.Config{
+			Client:  clientWith(adapter),
+			Profile: staticProfile(provider.NewOpenAIProfile("gpt-5.2")),
+		})
+
+		res := caller.Query(context.Background(), singlecall.Request{
+			Prompt: "return a score",
+			Schema: map[string]any{
+				"type":                 "object",
+				"additionalProperties": false,
+				"properties":           map[string]any{"score": map[string]any{"type": "integer"}},
+				"required":             []any{"score"},
+			},
+			MaxSchemaRepairs: 1,
+		})
+		if res.Err != nil {
+			t.Fatalf("Query error = %v, want the repaired schema reply", res.Err)
+		}
+		data, ok := res.Data.(map[string]any)
+		if !ok || data["score"] != float64(7) {
+			t.Fatalf("Data = %#v, want repaired {score:7}", res.Data)
+		}
+		if calls != 2 {
+			t.Fatalf("outbound calls = %d, want 2 (query plus repair)", calls)
+		}
+		if res.Usage.InputTokens != 22 || res.Usage.OutputTokens != 6 || res.Usage.TotalTokens != 28 {
+			t.Fatalf("Usage = %+v, want both attempts summed to 22/6/28", res.Usage)
 		}
 	})
 }

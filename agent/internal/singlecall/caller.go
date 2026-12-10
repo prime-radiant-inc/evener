@@ -39,6 +39,9 @@ var (
 	ErrEmptyPrompt = errors.New("singlecall: prompt is required")
 	// ErrInvalidRoute reports a malformed or unresolvable model route.
 	ErrInvalidRoute = errors.New("singlecall: invalid model route")
+	// ErrOutputTruncated reports a text-only completion cut off at the
+	// route's output token limit.
+	ErrOutputTruncated = errors.New("singlecall: output truncated at token limit")
 )
 
 // SchemaValidationError reports a schema compilation, JSON parsing, or schema
@@ -268,6 +271,10 @@ func (c *Caller) Query(ctx context.Context, req Request) Result {
 		return res
 	}
 	res.Text = resp.Text()
+	if compiledSchema == nil && resp.Finish.Reason == llm.FinishReasonLength {
+		res.Err = ErrOutputTruncated
+		return res
+	}
 	if compiledSchema != nil {
 		data, valErr := validateResponseJSON(res.Text, compiledSchema, wireSchema)
 		if valErr != nil && req.MaxSchemaRepairs > 0 && ctx.Err() == nil {
@@ -435,8 +442,8 @@ func (c *Caller) routeCapabilities(base *provider.Profile, providerName, modelID
 }
 
 // routeRequiresObjectForJSONSchema reports whether the route's Chat Completions
-// adapter downgrades json_schema to json_object and therefore rejects roots that
-// cannot be a JSON object before dispatch.
+// or Responses adapter downgrades json_schema to json_object and therefore
+// rejects roots that cannot be a JSON object before dispatch.
 func (c *Caller) routeRequiresObjectForJSONSchema(providerName, modelID string) bool {
 	if c == nil || c.client == nil || providerName == "" || modelID == "" {
 		return false
@@ -449,7 +456,7 @@ func (c *Caller) routeRequiresObjectForJSONSchema(providerName, modelID string) 
 }
 
 func requiresObjectForStructuredFallback(res registry.Resolved) bool {
-	return res.Protocol == registry.ProtocolOpenAIChat &&
+	return (res.Protocol == registry.ProtocolOpenAIChat || res.Protocol == registry.ProtocolOpenAIResponses) &&
 		res.Caps.StructuredOutput != nil && !*res.Caps.StructuredOutput
 }
 

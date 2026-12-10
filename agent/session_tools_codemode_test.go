@@ -3288,3 +3288,86 @@ func TestRunCode_LLMQueryCacheAutoFastAndOneShotRepair(t *testing.T) {
 		t.Fatalf("total outbound calls = %d, want 4 (1 dedup + 1 nocache + 2 repair)", finalCalls)
 	}
 }
+
+func TestRunCode_LLMQueryOutputTruncationBillsUsageSkipsCacheAndRetriesFresh(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+
+	var mu sync.Mutex
+	var reqs []llm.Request
+	adapter := &codeModeCallbackAdapter{
+		provider: "openai",
+		handle: func(_ context.Context, req llm.Request) (llm.Response, error) {
+			mu.Lock()
+			reqs = append(reqs, req)
+			n := len(reqs)
+			mu.Unlock()
+			if n == 1 {
+				return llm.Response{
+					Provider: "openai",
+					Model:    req.Model,
+					Message:  llm.Assistant("partial answer"),
+					Finish:   llm.FinishReason{Reason: llm.FinishReasonLength},
+					Usage:    llm.Usage{InputTokens: 30, OutputTokens: 4, TotalTokens: 34},
+				}, nil
+			}
+			return llm.Response{
+				Provider: "openai",
+				Model:    req.Model,
+				Message:  llm.Assistant("complete answer"),
+				Usage:    llm.Usage{InputTokens: 30, OutputTokens: 5, TotalTokens: 35},
+			}, nil
+		},
+	}
+	client := llm.NewClient()
+	client.Register(adapter)
+
+	sess, err := NewSession(client, NewOpenAIProfile("gpt-5.2"), execenv.NewLocalExecutionEnvironment(dir), SessionConfig{
+		StateDir:       dir,
+		CodeMode:       true,
+		codeWorkerPool: newTestCodeWorkerPoolStub(t, nil),
+		testOnly:       testConfig{skipGitSnapshot: true, noSyncJobStore: true},
+	})
+	if err != nil {
+		t.Fatalf("NewSession: %v", err)
+	}
+	t.Cleanup(sess.Close)
+	host := &sessionCodeBridgeHost{session: sess, outerTurnCtx: tripwireCtx(t), outerCallID: "outer-trunc", cellID: "cell-trunc"}
+
+	first := host.LLMQuery(tripwireCtx(t), codemode.BridgeLLMRequest{QueryID: "q-trunc-1", Prompt: "TRUNCATION_PROMPT"})
+	if !errors.Is(first.Err, singlecall.ErrOutputTruncated) {
+		t.Fatalf("first Err = %v, want singlecall.ErrOutputTruncated", first.Err)
+	}
+	if first.Text != "partial answer" {
+		t.Fatalf("first Text = %q, want the partial reply", first.Text)
+	}
+	if first.Usage.TotalTokens != 34 || first.Usage.InputTokens != 30 || first.Usage.OutputTokens != 4 {
+		t.Fatalf("first Usage = %+v, want billed 30/4/34", first.Usage)
+	}
+	if first.ActualRoute == "" || first.AttemptGroupID == "" {
+		t.Fatalf("first provenance = route %q group %q, want both populated", first.ActualRoute, first.AttemptGroupID)
+	}
+	if got := sess.contextMgr.CumulativeUsage(); got.TotalTokens != 34 {
+		t.Fatalf("contextMgr usage after truncated reply = %+v, want 34 total tokens billed", got)
+	}
+	if snap := sess.rootCodeBudget.Snapshot(); snap.LLMQueriesUsed != 1 || snap.TokensUsed != 34 {
+		t.Fatalf("RootCodeBudget after truncated reply = %+v, want queries=1 tokens=34", snap)
+	}
+
+	second := host.LLMQuery(tripwireCtx(t), codemode.BridgeLLMRequest{QueryID: "q-trunc-2", Prompt: "TRUNCATION_PROMPT"})
+	if second.Err != nil {
+		t.Fatalf("retry Err = %v, want a fresh complete completion", second.Err)
+	}
+	if second.Text != "complete answer" {
+		t.Fatalf("retry Text = %q, want a fresh complete answer", second.Text)
+	}
+	mu.Lock()
+	outbound := len(reqs)
+	mu.Unlock()
+	if outbound != 2 {
+		t.Fatalf("outbound requests = %d, want 2 (the truncated reply must not be cached)", outbound)
+	}
+	if snap := sess.rootCodeBudget.Snapshot(); snap.LLMQueriesUsed != 2 || snap.TokensUsed != 69 {
+		t.Fatalf("RootCodeBudget after retry = %+v, want queries=2 tokens=69", snap)
+	}
+}

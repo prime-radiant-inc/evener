@@ -600,6 +600,233 @@ return {
 			t.Fatalf("parallel results = arr:%v obj:%v", out.ParArr, out.ParObj)
 		}
 	})
+
+	t.Run("scheduleDAG and object-form parallel keep __proto__ ids as own data properties", func(t *testing.T) {
+		done, calls := evalWithRealBootstrap(t, h, nextGen(), `
+let depSeen = null;
+const dag = await scheduleDAG([
+  { id: "__proto__" },
+  { id: "after", deps: ["__proto__"] },
+], {
+  run: (task, depResults) => {
+    if (task.id === "__proto__") return "proto-value";
+    depSeen = {
+      has: Object.prototype.hasOwnProperty.call(depResults, "__proto__"),
+      value: depResults["__proto__"],
+    };
+    return "after-value";
+  },
+});
+const dagJSON = JSON.parse(JSON.stringify(dag));
+
+const collected = await scheduleDAG([
+  { id: "__proto__" },
+], {
+  on_error: "collect",
+  run: () => { throw new Error("boom"); },
+});
+
+const skipped = await scheduleDAG([
+  { id: "root" },
+  { id: "__proto__", deps: ["root"] },
+], {
+  on_error: "collect",
+  run: () => { throw new Error("boom"); },
+});
+
+const par = await parallel({ ["__proto__"]: async () => "proto-par", normal: () => 2 });
+const parJSON = JSON.parse(JSON.stringify(par));
+
+return {
+  dagHas: Object.prototype.hasOwnProperty.call(dag, "__proto__"),
+  dagValue: dag["__proto__"],
+  depHas: depSeen.has,
+  depValue: depSeen.value,
+  dagJSONHas: Object.prototype.hasOwnProperty.call(dagJSON, "__proto__"),
+  dagJSONValue: dagJSON["__proto__"],
+  collectedHas: Object.prototype.hasOwnProperty.call(collected, "__proto__"),
+  collectedOK: collected["__proto__"].ok,
+  skippedHas: Object.prototype.hasOwnProperty.call(skipped, "__proto__"),
+  skippedFlag: skipped["__proto__"].skipped,
+  parHas: Object.prototype.hasOwnProperty.call(par, "__proto__"),
+  parValue: par["__proto__"],
+  parNormal: par.normal,
+  parJSONHas: Object.prototype.hasOwnProperty.call(parJSON, "__proto__"),
+  parJSONValue: parJSON["__proto__"],
+};
+`)
+		if !done.OK {
+			t.Fatalf("__proto__ key cell failed: %+v", done)
+		}
+		if len(calls) != 0 {
+			t.Fatalf("expected 0 host RPCs, got %d", len(calls))
+		}
+		//nolint:tagliatelle // Decodes camelCase properties returned by JS test cells.
+		var res struct {
+			DagHas       bool `json:"dagHas"`
+			DagValue     any  `json:"dagValue"`
+			DepHas       bool `json:"depHas"`
+			DepValue     any  `json:"depValue"`
+			DagJSONHas   bool `json:"dagJSONHas"`
+			DagJSONValue any  `json:"dagJSONValue"`
+			CollectedHas bool `json:"collectedHas"`
+			CollectedOK  any  `json:"collectedOK"`
+			SkippedHas   bool `json:"skippedHas"`
+			SkippedFlag  any  `json:"skippedFlag"`
+			ParHas       bool `json:"parHas"`
+			ParValue     any  `json:"parValue"`
+			ParNormal    any  `json:"parNormal"`
+			ParJSONHas   bool `json:"parJSONHas"`
+			ParJSONValue any  `json:"parJSONValue"`
+		}
+		if err := json.Unmarshal(done.Result, &res); err != nil {
+			t.Fatalf("unmarshal: %v", err)
+		}
+		if !res.DagHas || res.DagValue != "proto-value" || !res.DepHas || res.DepValue != "proto-value" {
+			t.Fatalf("scheduleDAG lost the __proto__ id: %+v", res)
+		}
+		if !res.DagJSONHas || res.DagJSONValue != "proto-value" {
+			t.Fatalf("scheduleDAG JSON lost the __proto__ id: %+v", res)
+		}
+		if !res.CollectedHas || res.CollectedOK != false {
+			t.Fatalf("scheduleDAG collect error lost the __proto__ id: %+v", res)
+		}
+		if !res.SkippedHas || res.SkippedFlag != true {
+			t.Fatalf("scheduleDAG skipped result lost the __proto__ id: %+v", res)
+		}
+		if !res.ParHas || res.ParValue != "proto-par" || res.ParNormal != float64(2) {
+			t.Fatalf("object-form parallel lost the __proto__ key: %+v", res)
+		}
+		if !res.ParJSONHas || res.ParJSONValue != "proto-par" {
+			t.Fatalf("object-form parallel JSON lost the __proto__ key: %+v", res)
+		}
+	})
+
+	t.Run("concurrent checkpoints singleflight, retry after rejection, and clear while in flight", func(t *testing.T) {
+		done, calls := evalWithRealBootstrap(t, h, nextGen(), `
+let dupRuns = 0;
+let releaseDup;
+const dupGate = new Promise((resolve) => { releaseDup = resolve; });
+const dupP = pipeline([1, 2], () => checkpoint("dup", async () => {
+  dupRuns++;
+  await dupGate;
+  return "shared";
+}), { concurrency: 2 });
+releaseDup();
+const dup = await dupP;
+
+let errRuns = 0;
+let releaseErr;
+const errGate = new Promise((resolve) => { releaseErr = resolve; });
+const errP1 = checkpoint("err", async () => { errRuns++; await errGate; throw new Error("boom"); });
+const errP2 = checkpoint("err", async () => { errRuns++; return "second"; });
+releaseErr();
+const errSettled = await Promise.allSettled([errP1, errP2]);
+const errRunsBeforeRetry = errRuns;
+const recovered = await checkpoint("err", async () => { errRuns++; return "recovered"; });
+
+let inflightRuns = 0;
+let releaseInflight;
+const inflightGate = new Promise((resolve) => { releaseInflight = resolve; });
+const inflightP = checkpoint("inflight", async () => {
+  inflightRuns++;
+  await inflightGate;
+  return "stale";
+});
+let unrelatedRuns = 0;
+let releaseUnrelated;
+const unrelatedGate = new Promise((resolve) => { releaseUnrelated = resolve; });
+const unrelatedP = checkpoint("unrelated", async () => {
+  unrelatedRuns++;
+  await unrelatedGate;
+  return "keep";
+});
+const clearedCount = checkpoint.clear("inflight");
+const hasWhilePending = checkpoint.has("inflight");
+releaseInflight();
+const staleValue = await inflightP;
+const hasAfterSettle = checkpoint.has("inflight");
+const fresh = await checkpoint("inflight", async () => {
+  inflightRuns++;
+  return "fresh";
+});
+const freshHas = checkpoint.has("inflight");
+releaseUnrelated();
+const unrelatedValue = await unrelatedP;
+const unrelatedHas = checkpoint.has("unrelated");
+
+return {
+  dupRuns,
+  dup,
+  dupHas: checkpoint.has("dup"),
+  errRuns,
+  errRunsBeforeRetry,
+  errStatuses: errSettled.map((r) => r.status),
+  recovered,
+  clearedCount,
+  hasWhilePending,
+  staleValue,
+  hasAfterSettle,
+  fresh,
+  freshHas,
+  inflightRuns,
+  unrelatedValue,
+  unrelatedHas,
+  unrelatedRuns,
+};
+`)
+		if !done.OK {
+			t.Fatalf("checkpoint concurrency cell failed: %+v", done)
+		}
+		if len(calls) != 0 {
+			t.Fatalf("expected 0 host RPCs, got %d", len(calls))
+		}
+		//nolint:tagliatelle // Decodes camelCase properties returned by JS test cells.
+		var res struct {
+			DupRuns            int      `json:"dupRuns"`
+			Dup                []string `json:"dup"`
+			DupHas             bool     `json:"dupHas"`
+			ErrRuns            int      `json:"errRuns"`
+			ErrRunsBeforeRetry int      `json:"errRunsBeforeRetry"`
+			ErrStatuses        []string `json:"errStatuses"`
+			Recovered          string   `json:"recovered"`
+			ClearedCount       int      `json:"clearedCount"`
+			HasWhilePending    bool     `json:"hasWhilePending"`
+			StaleValue         string   `json:"staleValue"`
+			HasAfterSettle     bool     `json:"hasAfterSettle"`
+			Fresh              string   `json:"fresh"`
+			FreshHas           bool     `json:"freshHas"`
+			InflightRuns       int      `json:"inflightRuns"`
+			UnrelatedValue     string   `json:"unrelatedValue"`
+			UnrelatedHas       bool     `json:"unrelatedHas"`
+			UnrelatedRuns      int      `json:"unrelatedRuns"`
+		}
+		if err := json.Unmarshal(done.Result, &res); err != nil {
+			t.Fatalf("unmarshal: %v", err)
+		}
+		if res.DupRuns != 1 || len(res.Dup) != 2 || res.Dup[0] != "shared" || res.Dup[1] != "shared" || !res.DupHas {
+			t.Fatalf("concurrent checkpoints = %+v, want one shared resolved value persisted", res)
+		}
+		if res.ErrRunsBeforeRetry != 1 || len(res.ErrStatuses) != 2 ||
+			res.ErrStatuses[0] != "rejected" || res.ErrStatuses[1] != "rejected" {
+			t.Fatalf("concurrent rejected checkpoint = %+v, want both callers to share one rejection", res)
+		}
+		if res.Recovered != "recovered" {
+			t.Fatalf("checkpoint retry after rejection = %q, want a fresh success", res.Recovered)
+		}
+		if res.ClearedCount != 0 || res.HasWhilePending || res.StaleValue != "stale" {
+			t.Fatalf("clear while pending = %+v, want no persisted slot and the in-flight value still returned", res)
+		}
+		if res.HasAfterSettle {
+			t.Fatalf("checkpoint.clear while in flight allowed a stale write: %+v", res)
+		}
+		if res.Fresh != "fresh" || !res.FreshHas || res.InflightRuns != 2 {
+			t.Fatalf("checkpoint after clear = %+v, want a fresh execution persisted", res)
+		}
+		if res.UnrelatedValue != "keep" || !res.UnrelatedHas || res.UnrelatedRuns != 1 {
+			t.Fatalf("unrelated in-flight checkpoint = %+v, want it untouched", res)
+		}
+	})
 }
 
 func TestWorker_BootstrapToolResultGettersAndConcurrencyQueue(t *testing.T) {

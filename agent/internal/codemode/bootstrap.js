@@ -799,6 +799,7 @@
   );
 
   const CKPT_PREFIX = "__ckpt:";
+  const pendingCheckpoints = new Map();
 
   async function checkpoint(key, fn) {
     const k = key === undefined || key === null ? "" : String(key);
@@ -813,13 +814,34 @@
     if (ws && Object.prototype.hasOwnProperty.call(ws, slot)) {
       return ws[slot];
     }
-    const val = await fn();
-    if (ws) {
-      ws[slot] = val;
-    } else {
-      globalThis.store(slot, val);
+    const pending = pendingCheckpoints.get(slot);
+    if (pending && pending.ws === ws) {
+      return pending.promise;
     }
-    return val;
+    const entry = { cleared: false, ws, promise: null };
+    entry.promise = Promise.resolve().then(() => fn()).then(
+      (val) => {
+        if (pendingCheckpoints.get(slot) === entry) {
+          pendingCheckpoints.delete(slot);
+        }
+        if (!entry.cleared && globalThis.__evener_ws__ === ws) {
+          if (ws) {
+            ws[slot] = val;
+          } else {
+            globalThis.store(slot, val);
+          }
+        }
+        return val;
+      },
+      (err) => {
+        if (pendingCheckpoints.get(slot) === entry) {
+          pendingCheckpoints.delete(slot);
+        }
+        throw err;
+      }
+    );
+    pendingCheckpoints.set(slot, entry);
+    return entry.promise;
   }
 
   checkpoint.has = function (key) {
@@ -842,9 +864,17 @@
   };
 
   checkpoint.clear = function (prefix) {
+    const match = prefix === undefined || prefix === null ? CKPT_PREFIX : CKPT_PREFIX + String(prefix);
+    const pendingSlots = Array.from(pendingCheckpoints.keys());
+    for (let i = 0; i < pendingSlots.length; i++) {
+      const slot = pendingSlots[i];
+      if (slot.startsWith(match)) {
+        pendingCheckpoints.get(slot).cleared = true;
+        pendingCheckpoints.delete(slot);
+      }
+    }
     const ws = globalThis.__evener_ws__;
     if (!ws) return 0;
-    const match = prefix === undefined || prefix === null ? CKPT_PREFIX : CKPT_PREFIX + String(prefix);
     const ks = Object.keys(ws);
     let removed = 0;
     for (let i = 0; i < ks.length; i++) {
@@ -903,6 +933,17 @@
       (err, idx) => ({ ok: false, stage: failedStage[idx], value: undefined, error: err })
     );
   };
+
+  // A "__proto__" task id must stay an own data property instead of reaching
+  // Object.prototype's setter, which would silently drop the entry.
+  function setOwnDataProp(obj, key, value) {
+    Object.defineProperty(obj, key, {
+      value,
+      enumerable: true,
+      writable: true,
+      configurable: true,
+    });
+  }
 
   globalThis.scheduleDAG = async function (tasks, opts) {
     const list = Array.from(tasks || []);
@@ -1030,7 +1071,7 @@
       const node = nodes.get(id);
       const blockedBy = node.deps.filter((d) => failedOrSkipped.has(d));
       failedOrSkipped.add(id);
-      results[id] = { ok: false, skipped: true, blockedBy, value: undefined, error: undefined };
+      setOwnDataProp(results, id, { ok: false, skipped: true, blockedBy, value: undefined, error: undefined });
       settled++;
       releaseDependents(node, false);
     }
@@ -1043,7 +1084,7 @@
           const depResults = {};
           for (let j = 0; j < node.deps.length; j++) {
             const d = node.deps[j];
-            depResults[d] = values.get(d);
+            setOwnDataProp(depResults, d, values.get(d));
           }
           running++;
           Promise.resolve()
@@ -1052,7 +1093,7 @@
               running--;
               if (!aborted) {
                 values.set(id, val);
-                results[id] = onError === "collect" ? { ok: true, value: val, error: undefined } : val;
+                setOwnDataProp(results, id, onError === "collect" ? { ok: true, value: val, error: undefined } : val);
                 settled++;
                 releaseDependents(node, true);
               }
@@ -1062,7 +1103,7 @@
               running--;
               if (onError === "collect" && !isPassThroughError(err)) {
                 failedOrSkipped.add(id);
-                results[id] = { ok: false, value: undefined, error: err };
+                setOwnDataProp(results, id, { ok: false, value: undefined, error: err });
                 settled++;
                 releaseDependents(node, false);
               } else {
@@ -1103,7 +1144,7 @@
       );
       const out = {};
       for (let i = 0; i < keys.length; i++) {
-        out[keys[i]] = values[i];
+        setOwnDataProp(out, keys[i], values[i]);
       }
       return out;
     }

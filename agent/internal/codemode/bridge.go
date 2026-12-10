@@ -2236,6 +2236,9 @@ func classifyLLMErrorResponse(err error, rawReply string) codemodewire.HostRespo
 	if errors.Is(err, ErrBudgetExceeded) {
 		return limitErrorResponse("budget_exceeded", err.Error())
 	}
+	if errors.Is(err, singlecall.ErrOutputTruncated) {
+		return toolErrorResponse("llm.query", "output_truncated", err.Error(), map[string]any{"partial_text": rawReply}, "")
+	}
 	if sv, ok := errors.AsType[*singlecall.SchemaValidationError](err); ok {
 		msg, structured := EnrichSchemaValidationError(sv, rawReply)
 		return codemodewire.HostResponsePayload{
