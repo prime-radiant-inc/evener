@@ -71,18 +71,11 @@ class TournamentResult(NamedTuple):
     holdout_delta: float | None = None
 
     def render_report(self) -> str:
-        lines = [f"verdict={self.verdict.value} winner={self.winner or 'none'} baseline_pass={float(self.baseline_pass_rate):.4f} band={self.noise_band:.4f} alpha={self.alpha:.4f} planned={self.planned_candidates}"]
-        if self.holdout_delta is not None:
-            lines.append(f"holdout_delta={self.holdout_delta:+.4f}")
-        for c in self.candidates.values():
-            lines.append(f"  {c.name}: pass={float(c.pass_rate):.4f} delta={c.train_delta:+.4f} W/L/T={c.wins}/{c.losses}/{c.ties} p={c.raw_p:.5g} bonf_p={c.bonferroni_p:.5g} crit_reg={c.critical_regressions} calls={float(c.tool_calls):.2f} tokens={float(c.tokens):.1f}")
-        return "\n".join(lines)
+        return "\n".join([f"verdict={self.verdict.value} winner={self.winner or 'none'} baseline_pass={float(self.baseline_pass_rate):.4f} band={self.noise_band:.4f} alpha={self.alpha:.4f} planned={self.planned_candidates}"] + ([f"holdout_delta={self.holdout_delta:+.4f}"] if self.holdout_delta is not None else []) + [f"  {c.name}: pass={float(c.pass_rate):.4f} delta={c.train_delta:+.4f} W/L/T={c.wins}/{c.losses}/{c.ties} p={c.raw_p:.5g} bonf_p={c.bonferroni_p:.5g} crit_reg={c.critical_regressions} calls={float(c.tool_calls):.2f} tokens={float(c.tokens):.1f}" for c in self.candidates.values()])
 
 
 def _row(r: TrialRow | Mapping[str, Any]) -> TrialRow:
-    if isinstance(r, TrialRow):
-        return r
-    return TrialRow(str(r["unit_id"]), bool(r["passed"]), bool(r.get("critical_failure", False)), int(r.get("tool_calls", 0)), int(r.get("tokens", 0)), int(r.get("rep", 0)), str(r.get("variant", "")), float(r.get("wall_seconds", 0.0)))
+    return r if isinstance(r, TrialRow) else TrialRow(str(r["unit_id"]), bool(r["passed"]), bool(r.get("critical_failure", False)), int(r.get("tool_calls", 0)), int(r.get("tokens", 0)), int(r.get("rep", 0)), str(r.get("variant", "")), float(r.get("wall_seconds", 0.0)))
 
 
 def cluster_by_unit(rows: Sequence[TrialRow | Mapping[str, Any]]) -> dict[str, UnitSummary]:
@@ -103,9 +96,7 @@ def paired_binomial_tail(wins: int, losses: int) -> float:
 
 def noise_band(train_scores_by_rep: Sequence[float]) -> float:
     reps = len(train_scores_by_rep)
-    if reps < 2:
-        return 0.0
-    return 2.0 * statistics.stdev(train_scores_by_rep) * math.sqrt(2.0 / reps)
+    return 0.0 if reps < 2 else 2.0 * statistics.stdev(train_scores_by_rep) * math.sqrt(2.0 / reps)
 
 
 def _means(units: dict[str, UnitSummary]) -> tuple[Fraction, Fraction, Fraction, int]:
@@ -133,7 +124,7 @@ def evaluate_tournament(
     base_rows = [_row(r) for r in baseline]
     base_units = cluster_by_unit(base_rows)
     base_pass, base_calls, base_tokens, _ = _means(base_units)
-    planned = max(1, planned_candidates if planned_candidates is not None else len(candidates))
+    planned = max(len(candidates), planned_candidates or 0)
     if train_scores_by_rep is None:
         by_rep: dict[int, list[TrialRow]] = defaultdict(list)
         for row in base_rows:

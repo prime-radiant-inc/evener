@@ -5,7 +5,7 @@ from __future__ import annotations
 import hashlib
 import re
 import subprocess
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any
 
 _DIFF_HDR_RE = re.compile(r"^diff --git a/(.+?) b/(.+)$")
@@ -18,10 +18,11 @@ def assign_split(task_id: str, seed: str = "0", holdout_fraction: float = 0.3) -
 
 
 def extract_go_tests_from_diff(diff_text: str) -> tuple[list[str], list[str], list[str]]:
-    prod_files, test_files, added, removed, in_test = [], [], [], set(), False
+    prod_files, test_files, added, removed, cur_pkg, in_test = [], [], [], set(), ".", False
     for line in diff_text.splitlines():
         if m := _DIFF_HDR_RE.match(line):
-            in_test = m.group(1).endswith("_test.go") or m.group(2).endswith("_test.go")
+            p = m.group(2)
+            in_test, cur_pkg = m.group(1).endswith("_test.go") or p.endswith("_test.go"), PurePosixPath(p).parent.as_posix()
         elif line.startswith("+++ b/"):
             cur = line[6:]
             if cur.endswith("_test.go") and cur not in test_files:
@@ -29,15 +30,24 @@ def extract_go_tests_from_diff(diff_text: str) -> tuple[list[str], list[str], li
             elif cur.endswith(".go") and not cur.endswith("_test.go") and cur not in prod_files:
                 prod_files.append(cur)
         elif in_test and (m := _GO_TEST_FN_RE.match(line)) and m.group(2) != "TestMain":
-            if m.group(1) == "+" and m.group(2) not in added:
-                added.append(m.group(2))
+            sel = f"{cur_pkg}:{m.group(2)}"
+            if m.group(1) == "+" and sel not in added:
+                added.append(sel)
             elif m.group(1) == "-":
-                removed.add(m.group(2))
-    return prod_files, test_files, [n for n in added if n not in removed]
+                removed.add(sel)
+    return prod_files, test_files, [s for s in added if s not in removed]
 
 
-def mine_commits(repo: str | Path, *, limit: int = 50, seed: str = "0", holdout_fraction: float = 0.3) -> list[dict[str, Any]]:
-    cmd = ["git", "-C", str(repo), "log", "--first-parent", "-m", f"-n{limit}", "--no-renames", "--unified=0", "--format=%x00%H\t%s", "-p"]
+def _default_ref(repo: str | Path) -> str:
+    for c in ("origin/HEAD", "refs/heads/main", "refs/heads/master"):
+        if subprocess.run(["git", "-C", str(repo), "rev-parse", "--verify", "--quiet", c], capture_output=True).returncode == 0:
+            return c
+    return "HEAD"
+
+
+def mine_commits(repo: str | Path, *, limit: int = 50, seed: str = "0", holdout_fraction: float = 0.3, ref: str | None = None) -> list[dict[str, Any]]:
+    target = ref or _default_ref(repo)
+    cmd = ["git", "-C", str(repo), "log", "--first-parent", "-m", f"-n{limit}", "--no-renames", "--src-prefix=a/", "--dst-prefix=b/", "--unified=0", "--format=%x00%H\t%s", "-p", target]
     out = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", check=True).stdout
     tasks: list[dict[str, Any]] = []
     for block in out.split("\x00"):
@@ -48,10 +58,5 @@ def mine_commits(repo: str | Path, *, limit: int = 50, seed: str = "0", holdout_
         prod_files, test_files, added = extract_go_tests_from_diff(diff_text)
         if prod_files and len(added) >= 2:
             tid = sha[:12]
-            tasks.append({
-                "task_id": tid, "commit": sha, "subject": subject,
-                "split": assign_split(tid, seed=seed, holdout_fraction=holdout_fraction),
-                "prod_files": prod_files, "test_files": test_files,
-                "public_test": added[0], "holdout_test": added[1:],
-            })
+            tasks.append({"task_id": tid, "commit": sha, "subject": subject, "split": assign_split(tid, seed=seed, holdout_fraction=holdout_fraction), "prod_files": prod_files, "test_files": test_files, "public_test": added[0], "holdout_test": added[1:]})
     return tasks

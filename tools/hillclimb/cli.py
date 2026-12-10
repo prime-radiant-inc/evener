@@ -17,7 +17,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     p = argparse.ArgumentParser(prog="python3 -m tools.hillclimb.cli", description="PR-mined hillclimber tools.")
     sub = p.add_subparsers(dest="cmd", required=True)
     for cmd, h, opts in [
-        ("mine", "Mine Go PR commits with >= 2 added Test* functions.", [("--repo", {"default": "."}), ("--limit", {"type": int, "default": 50}), ("--seed", {"default": "0"}), ("--holdout-fraction", {"type": float, "default": 0.3}), ("--dry-run", {"action": "store_true"}), ("--out", {})]),
+        ("mine", "Mine Go PR commits with >= 2 added Test* functions.", [("--repo", {"default": "."}), ("--limit", {"type": int, "default": 50}), ("--seed", {"default": "0"}), ("--holdout-fraction", {"type": float, "default": 0.3}), ("--ref", {}), ("--dry-run", {"action": "store_true"}), ("--out", {})]),
         ("evaluate", "Evaluate candidate arms with clustered sign-test and gates.", [("--input", {"required": True}), ("--alpha", {"type": float, "default": 0.05}), ("--planned-candidates", {"type": int})]),
         ("pin", "Pin an evaluator file or executable into an isolated directory.", [("--src", {"required": True}), ("--dst-dir", {"required": True}), ("--sha256", {}), ("--executable", {"action": "store_true"})]),
     ]:
@@ -26,7 +26,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             sp.add_argument(f, **k)
     args = p.parse_args(argv)
     if args.cmd == "mine":
-        payload = json.dumps(mine_commits(args.repo, limit=args.limit, seed=args.seed, holdout_fraction=args.holdout_fraction), indent=2)
+        payload = json.dumps(mine_commits(args.repo, limit=args.limit, seed=args.seed, holdout_fraction=args.holdout_fraction, ref=args.ref), indent=2)
         if args.dry_run or not args.out:
             print(payload)
         else:

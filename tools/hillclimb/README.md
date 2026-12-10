@@ -14,14 +14,14 @@ Stdlib-only Python 3.11+ toolkit for mining Go PR evaluation tasks, pinning eval
 
 ```bash
 python3 -m tools.hillclimb.cli --help
-python3 -m tools.hillclimb.cli mine --repo . --limit 50 --dry-run
+python3 -m tools.hillclimb.cli mine --repo . --limit 50 --dry-run   # defaults to origin/HEAD or main; pass --ref to override
 python3 -m tools.hillclimb.cli evaluate --input results.json --alpha 0.05
 python3 -m tools.hillclimb.cli pin --src eval.sh --dst-dir /tmp/pinned --executable
 ```
 
 ## Snapshot Pinning
 
-`pin_executable_or_file` opens sources with `O_NOFOLLOW`, rejects non-regular files and group/world-writable modes (`st_mode & 0o022 != 0`), checks `fstat` identity before and after reading, verifies SHA-256 when provided, and writes a private `0700` or `0600` copy into the target directory.
+`pin_executable_or_file` opens sources with `O_NOFOLLOW | O_NONBLOCK`, rejects non-regular files (including named pipes) and group/world-writable sources or destination directories (`st_mode & 0o022 != 0`), checks `fstat` identity before and after reading, verifies SHA-256 when provided, and writes a private `0700` or `0600` copy via `dir_fd` (preserving existing non-writable directory modes and unlinking partial files on write failure).
 
 ## Tests
 

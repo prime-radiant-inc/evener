@@ -10,6 +10,7 @@ import subprocess
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from tools.hillclimb.mine_prs import assign_split, extract_go_tests_from_diff, mine_commits
 from tools.hillclimb.snapshot import pin_executable_or_file
@@ -180,6 +181,21 @@ class TestClusteredStats(unittest.TestCase):
             )
 
 
+    def test_planned_candidates_never_below_actual_candidate_count(self) -> None:
+        units = ["u1", "u2", "u3", "u4", "u5"]
+        base = _make_rep_rows(units, {u: False for u in units}, reps=1)
+        cand_a = _make_rep_rows(units, {u: True for u in units}, reps=1)
+        cand_b = _make_rep_rows(units, {u: False for u in units}, reps=1)
+        res = evaluate_tournament(
+            base,
+            {"a": cand_a, "b": cand_b},
+            planned_candidates=1,
+            alpha=0.05,
+        )
+        self.assertEqual(res.planned_candidates, 2)
+        self.assertEqual(res.candidates["a"].bonferroni_p, 0.0625)
+        self.assertEqual(res.verdict, Verdict.REJECT_BONFERRONI)
+
     def test_mismatched_unit_ids_raise_value_error(self) -> None:
         base = [TrialRow("u1", True), TrialRow("u2", False)]
         partial_cand = [TrialRow("u1", True)]
@@ -233,6 +249,39 @@ class TestSnapshotPinning(unittest.TestCase):
             with self.assertRaises(PermissionError):
                 pin_executable_or_file(src, link_dir)
 
+            # Named pipe rejected immediately via O_NONBLOCK without hanging
+            fifo = root / "pipe.sh"
+            os.mkfifo(fifo)
+            with self.assertRaises(PermissionError):
+                pin_executable_or_file(fifo, dst_dir / "s4")
+
+            # Existing non-writable directory keeps its mode; writable directory is refused
+            existing_dir = root / "existing_0755"
+            existing_dir.mkdir()
+            existing_dir.chmod(0o755)
+            pinned2 = pin_executable_or_file(src, existing_dir)
+            self.assertEqual(stat.S_IMODE(existing_dir.stat().st_mode), 0o755)
+            self.assertEqual(stat.S_IMODE(pinned2.path.stat().st_mode), 0o700)
+
+            writable_dir = root / "writable_0777"
+            writable_dir.mkdir()
+            writable_dir.chmod(0o777)
+            if (writable_dir.stat().st_mode & 0o022) != 0:
+                with self.assertRaises(PermissionError):
+                    pin_executable_or_file(src, writable_dir)
+
+            # Failed write unlinks partial file so retry succeeds
+            retry_dir = root / "retry_dir"
+            real_write = os.write
+            def fail_write(fd: int, buf: bytes) -> int:
+                raise OSError(28, "No space left on device")
+            with mock.patch("tools.hillclimb.snapshot.os.write", side_effect=fail_write):
+                with self.assertRaises(OSError):
+                    pin_executable_or_file(src, retry_dir)
+            self.assertFalse((retry_dir / src.name).exists())
+            pinned3 = pin_executable_or_file(src, retry_dir)
+            self.assertTrue(pinned3.path.exists())
+
 
 class TestGoDiffMining(unittest.TestCase):
     def test_extract_go_tests_filters_non_unit_tests(self) -> None:
@@ -257,7 +306,7 @@ class TestGoDiffMining(unittest.TestCase):
         prod_files, test_files, added_tests = extract_go_tests_from_diff(diff)
         self.assertEqual(prod_files, ["pkg/calc.go"])
         self.assertEqual(test_files, ["pkg/calc_test.go"])
-        self.assertEqual(added_tests, ["TestAddPositive", "TestAddNegative", "TestAddZero"])
+        self.assertEqual(added_tests, ["pkg:TestAddPositive", "pkg:TestAddNegative", "pkg:TestAddZero"])
 
     def test_extract_go_tests_ignores_deleted_files_and_moved_tests(self) -> None:
         diff = "\n".join([
@@ -282,6 +331,21 @@ class TestGoDiffMining(unittest.TestCase):
         ])
         prod_files, test_files, added_tests = extract_go_tests_from_diff(diff)
         self.assertEqual((prod_files, test_files, added_tests), ([], ["pkg/new_test.go"], []))
+
+    def test_extract_go_tests_preserves_same_name_across_packages(self) -> None:
+        diff = "\n".join([
+            "diff --git a/a/foo.go b/a/foo.go",
+            "+++ b/a/foo.go",
+            "+package a",
+            "diff --git a/a/foo_test.go b/a/foo_test.go",
+            "+++ b/a/foo_test.go",
+            "+func TestSharedName(t *testing.T) {}",
+            "diff --git a/b/foo_test.go b/b/foo_test.go",
+            "+++ b/b/foo_test.go",
+            "+func TestSharedName(t *testing.T) {}",
+        ])
+        _, _, added_tests = extract_go_tests_from_diff(diff)
+        self.assertEqual(added_tests, ["a:TestSharedName", "b:TestSharedName"])
 
     def test_mine_commits_skips_insufficient_and_assigns_deterministic_split(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -333,11 +397,26 @@ class TestGoDiffMining(unittest.TestCase):
             self.assertEqual(len(tasks), 1)
             task = tasks[0]
             self.assertEqual(task["subject"], "qualifying __COMMIT__ pr commit")
-            self.assertEqual(task["public_test"], "TestPublicCase")
-            self.assertEqual(task["holdout_test"], ["TestHoldoutCase1", "TestHoldoutCase2"])
+            self.assertEqual(task["public_test"], ".:TestPublicCase")
+            self.assertEqual(task["holdout_test"], [".:TestHoldoutCase1", ".:TestHoldoutCase2"])
             self.assertEqual(task["prod_files"], ["lib.go"])
             self.assertEqual(task["split"], assign_split(task["task_id"], seed="seed-42", holdout_fraction=0.3))
             self.assertIn(task["split"], ("train", "holdout"))
+
+            # diff.noprefix=true still mines identically
+            subprocess.run(["git", "config", "diff.noprefix", "true"], cwd=repo, check=True)
+            self.assertEqual(len(mine_commits(repo, limit=10, seed="seed-42")), 1)
+
+            # Feature-branch unmerged commit is excluded by default integration-branch mining, included with ref=HEAD
+            base_branch = subprocess.run(["git", "branch", "--show-current"], cwd=repo, capture_output=True, text=True, check=True).stdout.strip()
+            subprocess.run(["git", "checkout", "-q", "-b", "feature-unmerged"], cwd=repo, check=True)
+            (repo / "lib.go").write_text("package p\nfunc Unmerged() int { return 9 }\n")
+            (repo / "unmerged_test.go").write_text("package p\nimport \"testing\"\nfunc TestUnmergedA(t *testing.T) {}\nfunc TestUnmergedB(t *testing.T) {}\n")
+            subprocess.run(["git", "add", "."], cwd=repo, check=True)
+            subprocess.run(["git", "commit", "-q", "-m", "unmerged feature work"], cwd=repo, check=True)
+            self.assertEqual(len(mine_commits(repo, limit=10)), 1)
+            self.assertEqual(len(mine_commits(repo, limit=10, ref="HEAD")), 2)
+            subprocess.run(["git", "checkout", "-q", base_branch], cwd=repo, check=True)
 
             # Verify CLI dry-run produces valid JSON
             proc = subprocess.run(
@@ -348,7 +427,7 @@ class TestGoDiffMining(unittest.TestCase):
             )
             parsed = json.loads(proc.stdout)
             self.assertEqual(len(parsed), 1)
-            self.assertEqual(parsed[0]["public_test"], "TestPublicCase")
+            self.assertEqual(parsed[0]["public_test"], ".:TestPublicCase")
 
 
 if __name__ == "__main__":
