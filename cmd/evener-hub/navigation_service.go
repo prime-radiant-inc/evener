@@ -1,6 +1,7 @@
 package hub
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
@@ -14,7 +15,6 @@ import (
 	"math"
 	"reflect"
 	"slices"
-	"sort"
 	"sync"
 	"time"
 
@@ -1384,7 +1384,7 @@ func writeNavigationFingerprintValue(ctx context.Context, digest hash.Hash, valu
 		}
 		writeNavigationFingerprintByte(digest, 'm')
 		keys := value.MapKeys()
-		sort.Slice(keys, func(i, j int) bool { return keys[i].String() < keys[j].String() })
+		slices.SortFunc(keys, func(a, b reflect.Value) int { return cmp.Compare(a.String(), b.String()) })
 		writeNavigationFingerprintUint(digest, uint64(len(keys)))
 		for _, key := range keys {
 			if err := ctx.Err(); err != nil {
@@ -1489,8 +1489,8 @@ func (s *NavigationService) commitTargetsLocked(changes map[navigationResourceKe
 	for _, target := range targetSet {
 		targets = append(targets, target)
 	}
-	sort.Slice(targets, func(i, j int) bool {
-		return navigationTargetIdentity(targets[i]) < navigationTargetIdentity(targets[j])
+	slices.SortFunc(targets, func(a, b appwire.NavigationInvalidationTarget) int {
+		return cmp.Compare(navigationTargetIdentity(a), navigationTargetIdentity(b))
 	})
 	if hint.AllLoadedProjects {
 		targets = append(targets, appwire.NavigationInvalidationTarget{Kind: appwire.NavigationTargetAllLoadedProjects})

@@ -1,13 +1,13 @@
 package hub
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
-	"sort"
 	"sync"
 	"time"
 
@@ -297,7 +297,7 @@ func (n *hubNotices) signInNotices() ([]appwire.HubNotice, error) {
 			AffectedSessions: sessions[provider.Provider],
 		})
 	}
-	sort.Slice(notices, func(i, j int) bool { return notices[i].Subject < notices[j].Subject })
+	slices.SortFunc(notices, func(a, b appwire.HubNotice) int { return cmp.Compare(a.Subject, b.Subject) })
 	return notices, nil
 }
 

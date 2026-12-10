@@ -1,9 +1,10 @@
 package agent
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
-	"sort"
+	"slices"
 	"time"
 
 	"primeradiant.com/evener/agent/internal/jobstore"
@@ -77,11 +78,11 @@ func (s *Session) walkDescendantJobs(filter listFilter) ([]jobListEntry, int, er
 	}
 	// Match listWithError's ordering: started_at descending, tie-broken by
 	// job_id, applied once over the fully merged set.
-	sort.Slice(rows, func(i, j int) bool {
-		if rows[i].rec.StartedAt.Equal(rows[j].rec.StartedAt) {
-			return rows[i].rec.JobID < rows[j].rec.JobID
+	slices.SortFunc(rows, func(a, b descendantWalkRow) int {
+		if c := b.rec.StartedAt.Compare(a.rec.StartedAt); c != 0 {
+			return c
 		}
-		return rows[i].rec.StartedAt.After(rows[j].rec.StartedAt)
+		return cmp.Compare(a.rec.JobID, b.rec.JobID)
 	})
 	total := len(rows)
 	if filter.Offset > 0 {

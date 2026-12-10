@@ -572,8 +572,12 @@ func (i *PastIndex) UpdateMeta(id string, meta schema.SessionMeta) bool {
 // sortPastEntries orders entries by the rail's order, the rule the live rail
 // and the web tree share.
 func sortPastEntries(entries []PastEntry) {
-	sort.SliceStable(entries, func(a, b int) bool { return sessionRowLess(entries[a].Row(), entries[b].Row()) })
+	slices.SortStableFunc(entries, sessionRowCompare)
 }
+
+// sessionRowCompare is the three-way form of sessionRowLess over past entries
+// for slices.SortFunc.
+func sessionRowCompare(a, b PastEntry) int { return compareFromLess(a.Row(), b.Row(), sessionRowLess) }
 
 // insertSorted returns a new slice with pe inserted at its sorted position
 // (per sessionMetaLess). Callers own the lock; the input slice must not be

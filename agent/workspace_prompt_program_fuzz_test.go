@@ -9,7 +9,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"sort"
+	"slices"
 	"strings"
 	"testing"
 
@@ -108,7 +108,7 @@ func wppWorkspace(t *testing.T, token string) {
 		t.Fatalf("missing makefile targets = %#v, want nil", got)
 	}
 	scripts := parsePackageJsonScripts(filepath.Join(root, "package.json"))
-	if !sort.StringsAreSorted(scripts) || strings.Join(scripts, ",") != "build,lint,z" {
+	if !slices.IsSorted(scripts) || strings.Join(scripts, ",") != "build,lint,z" {
 		t.Fatalf("package scripts = %#v", scripts)
 	}
 	wppWrite(t, root, "bad-package.json", "not json")
