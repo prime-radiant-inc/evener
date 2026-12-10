@@ -30,6 +30,8 @@ var (
 	cellLinePattern        = regexp.MustCompile(`(?:\(cell:|<eval>:|<input>:|\bline\s+)(\d+)`)
 	ambientNodeGlobalRegex = regexp.MustCompile(`ReferenceError:[^\n]*\b(fs|require|process|fetch|Buffer|__dirname|__filename)\b`)
 	importSyntaxErrorRegex = regexp.MustCompile(`(?:SyntaxError:[^\n]*\b(?:import|export)\b|cannot use import statement|module import)`)
+	rawShellArgRegex       = regexp.MustCompile(`^(?:--[A-Za-z0-9]|-[A-Za-z0-9]|\.\.?/|[A-Za-z0-9/~_'"])`)
+	rawShellHeredocRegex   = regexp.MustCompile(`^[A-Za-z/][A-Za-z0-9_./-]*(?:\s+[^"'` + "`" + `(){}\[\]=,;:\n]+)?[ \t]*<<(-)?[ \t]*(?:\\([A-Za-z_][A-Za-z0-9_]*)|'([A-Za-z_][A-Za-z0-9_]*)'|"([A-Za-z_][A-Za-z0-9_]*)"|([A-Za-z_][A-Za-z0-9_]*))(?:\s|$|[;|&>])`)
 )
 
 // FormatCellError enriches a failed cell's error message with an original-code
@@ -40,11 +42,15 @@ func FormatCellError(ctx CellErrorContext) string {
 	base := strings.TrimRight(ctx.ErrorMessage, "\r\n")
 	lineNum := extractCellErrorLine(ctx.ErrorMessage)
 	ambientHint := ""
-	if isAmbientNodeOrImportError(ctx.ErrorCode, ctx.ErrorMessage, ctx.Code) {
+	templateEscape := isTemplateLiteralEscapeError(ctx.ErrorMessage, ctx.Code, lineNum)
+	switch {
+	case isRawShellOrPythonPasteError(ctx.ErrorCode, ctx.ErrorMessage, ctx.Code):
+		ambientHint = `Hint: run_code executes JavaScript (ES2020), not shell or Python; run shell or Python commands via: const r = await tools.shell({ command: "...", intent: "..." }); return r.output;`
+	case isAmbientNodeOrImportError(ctx.ErrorCode, ctx.ErrorMessage, ctx.Code):
 		ambientHint = "Hint: this sandbox has no Node/FS/network globals or ES module imports; use tools.* (e.g. tools.write_file({file_path, content}) directly without Buffer/base64, or tools.list()/tools.search()) and artifacts.* instead."
-	} else if isTemplateLiteralEscapeError(ctx.ErrorMessage, ctx.Code, lineNum) {
+	case templateEscape:
 		ambientHint = `Hint: JS template literals evaluate ${...}, unescape \n/\x00/\0, and break on unescaped backticks. When embedding source text, use String.raw` + "`...`" + ` (escaping only backticks and ${), Array.join("\n") with plain strings, or tools.edit_file on smaller hunks.`
-	} else if ctx.ErrorCode == "timeout" {
+	case ctx.ErrorCode == "timeout":
 		ambientHint = `Hint: pass a larger timeout_ms on run_code (up to 1800000 ms), or launch long builds/tests with tools.shell({ command, mode: "background", intent }) and track the returned job_id.`
 	}
 
@@ -111,6 +117,98 @@ func renderSourceExcerpt(code string, failLine int) string {
 		fmt.Fprintf(&b, "%s%*d | %s", prefix, width, ln, lines[ln-1])
 	}
 	return b.String()
+}
+
+func isRawShellOrPythonPasteError(errCode, errMsg, code string) bool {
+	isSyntax := errCode == codemodewire.ErrCodeSyntax
+	isUndefRuntime := errCode == codemodewire.ErrCodeRuntime && isUndefinedNameError(errMsg)
+	if !isSyntax && !isUndefRuntime {
+		return false
+	}
+	trimmed := strings.TrimSpace(strings.ReplaceAll(code, "\r\n", "\n"))
+	if trimmed == "" {
+		return false
+	}
+	firstLine, rest, hasNL := strings.Cut(trimmed, "\n")
+	firstLine = strings.TrimSpace(firstLine)
+	if isSyntax && strings.HasPrefix(firstLine, "#!/") {
+		return true
+	}
+	if startsWithJSLinePrefix(firstLine) {
+		return false
+	}
+	if isSyntax && hasRawShellCommandPrefix(firstLine) {
+		return true
+	}
+	return hasNL && hasShellHeredoc(firstLine, rest)
+}
+
+func isUndefinedNameError(errMsg string) bool {
+	return strings.Contains(errMsg, "ReferenceError") && strings.Contains(errMsg, "is not defined")
+}
+
+func startsWithJSLinePrefix(firstLine string) bool {
+	for _, jsPrefix := range []string{"const ", "let ", "var ", "return ", "await ", "function ", "async ", "import ", "export ", "(", "{", "[", "//", "/*"} {
+		if strings.HasPrefix(firstLine, jsPrefix) {
+			return true
+		}
+	}
+	return false
+}
+
+func hasRawShellCommandPrefix(firstLine string) bool {
+	fields := strings.Fields(firstLine)
+	if len(fields) < 2 {
+		return false
+	}
+	switch fields[0] {
+	case "python3", "python", "bash", "pytest", "cargo":
+		return rawShellArgRegex.MatchString(fields[1]) || isShellStdinDash(fields)
+	case "sh":
+		return fields[1] == "-c"
+	case "go":
+		return fields[1] == "test"
+	default:
+		return false
+	}
+}
+
+func isShellStdinDash(fields []string) bool {
+	if len(fields) < 2 || fields[1] != "-" {
+		return false
+	}
+	if len(fields) == 2 {
+		return true
+	}
+	next := fields[2]
+	return strings.HasPrefix(next, "<") || strings.HasPrefix(next, ">") ||
+		strings.HasPrefix(next, "|") || strings.HasPrefix(next, ";") || strings.HasPrefix(next, "&")
+}
+
+func hasShellHeredoc(firstLine, rest string) bool {
+	m := rawShellHeredocRegex.FindStringSubmatch(firstLine)
+	if len(m) == 0 {
+		return false
+	}
+	stripTabs := m[1] == "-"
+	delim := m[2]
+	for _, candidate := range m[3:] {
+		if delim == "" && candidate != "" {
+			delim = candidate
+		}
+	}
+	if delim == "" {
+		return false
+	}
+	for line := range strings.SplitSeq(rest, "\n") {
+		if stripTabs {
+			line = strings.TrimLeft(line, "\t")
+		}
+		if line == delim {
+			return true
+		}
+	}
+	return false
 }
 
 func isAmbientNodeOrImportError(errCode, errMsg, code string) bool {

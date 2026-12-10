@@ -844,8 +844,17 @@ export class MutationOutboxIndexedDB implements WebQueuedMessageStorage<Mutation
   }
 
   async listTargetRefs(): Promise<string[]> {
+    return (await this.scanTargetRefs()).targetRefs;
+  }
+
+  // Canceled and superseded rows are retained for display - a canceled one
+  // only until an explicit Retry - and can never move on their own, so their
+  // refs stay discoverable while they answer no waiting work.
+  async scanTargetRefs(): Promise<{ targetRefs: string[]; hasWaitingWork: boolean }> {
     const [outbox, optimistic] = await Promise.all([this.listOutbox(), this.listOptimistic()]);
-    return [...new Set([...outbox, ...optimistic].map((record) => record.targetRef))].sort();
+    const targetRefs = [...new Set([...outbox, ...optimistic].map((record) => record.targetRef))].sort();
+    const waiting = outbox.some((record) => record.state !== "canceled" && record.state !== "superseded");
+    return { targetRefs, hasWaitingWork: waiting || optimistic.length > 0 };
   }
 
   // R09: a store-driven resume can return a different identity, and the rows

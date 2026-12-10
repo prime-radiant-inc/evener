@@ -52,10 +52,10 @@ func TestLiveReplyOwnerRidesTheEnrichmentFailure(t *testing.T) {
 		t.Fatal(err)
 	}
 	sources := appsource.NewRegistry()
-	sources.Add(&liveOwnerRelaySource{threadID: entry.Meta.ID, bootGeneration: appwire.BootGeneration(7), epoch: 3})
+	sources.Add(&liveOwnerRelaySource{threadID: entry.Row().ID, bootGeneration: appwire.BootGeneration(7), epoch: 3})
 
 	err := dispatchThreadReadOver(t, cfg, sources, appwire.ThreadReadParams{
-		Ref: "local:" + entry.Meta.ID, IncludeTurns: true, ItemLimit: 40, RequestGeneration: 1,
+		Ref: "local:" + entry.Row().ID, IncludeTurns: true, ItemLimit: 40, RequestGeneration: 1,
 	})
 	wire, ok := errors.AsType[appwire.WireError](err)
 	if !ok {
@@ -91,10 +91,10 @@ func TestOwnerlessLiveReplyKeepsUnknownOwner(t *testing.T) {
 		t.Fatal(err)
 	}
 	sources := appsource.NewRegistry()
-	sources.Add(&liveOwnerRelaySource{threadID: entry.Meta.ID, bootGeneration: appwire.DaemonlessBootGeneration})
+	sources.Add(&liveOwnerRelaySource{threadID: entry.Row().ID, bootGeneration: appwire.DaemonlessBootGeneration})
 
 	err := dispatchThreadReadOver(t, cfg, sources, appwire.ThreadReadParams{
-		Ref: "local:" + entry.Meta.ID, IncludeTurns: true, ItemLimit: 40, RequestGeneration: 1,
+		Ref: "local:" + entry.Row().ID, IncludeTurns: true, ItemLimit: 40, RequestGeneration: 1,
 	})
 	requireSavedHistoryFailureStamp(t, err, appwire.UnknownOwnerBootGeneration)
 }

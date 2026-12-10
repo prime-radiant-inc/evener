@@ -73,6 +73,9 @@ func TestSummarizationRecoversOnALaterSampleWithoutFallingBack(t *testing.T) {
 func TestSummarizationFallsBackToSessionModelAfterCheapRouteRetries(t *testing.T) {
 	t.Parallel()
 	client, calls := summarizerScript(func(call int, req llm.Request) (llm.Response, error) {
+		if !req.DisablePromptCache {
+			t.Errorf("call %d (%s) DisablePromptCache = false, want true", call, req.Model)
+		}
 		if req.Model == "cheap-fixture" {
 			return rejectedSummaryReply, nil
 		}

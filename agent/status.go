@@ -465,14 +465,12 @@ func SessionOwnedDelegateIDs(ctx context.Context, stateDir, sessionID string) ([
 
 // LoadSessionDelegateStatus projects a cold session's stable delegate rows
 // from the root journal without constructing a Session or opening an
-// append-capable store. ctx is checked between decoded delegate-journal
-// records the same way the job-activity tree loader's scans are; pass
-// context.Background() when no request-scoped context is available.
-func LoadSessionDelegateStatus(ctx context.Context, stateDir, sessionID string) ([]DelegateStatusInfo, []string, error) {
-	meta, err := schema.LoadSessionMeta(stateDir, sessionID)
-	if err != nil {
-		return nil, nil, err
-	}
+// append-capable store. meta is the metadata the caller already decoded for
+// sessionID; it carries the activity root, so the projection never reopens
+// meta.json. ctx is checked between decoded delegate-journal records the same
+// way the job-activity tree loader's scans are; pass context.Background() when
+// no request-scoped context is available.
+func LoadSessionDelegateStatus(ctx context.Context, stateDir, sessionID string, meta schema.SessionMeta) ([]DelegateStatusInfo, []string, error) {
 	rootID := activityRootIDFromMeta(sessionID, meta)
 	rows, diagnostics, err := loadHistoricalStableActivityWithAttention(ctx, stateDir, rootID, sessionID)
 	if err != nil {

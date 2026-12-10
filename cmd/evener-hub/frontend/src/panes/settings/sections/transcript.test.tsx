@@ -12,7 +12,7 @@ import {
 } from "@evener/appwire-client";
 import { deferred } from "@evener/appwire-client/testing/deferred";
 import { FakeClient } from "@evener/appwire-client/testing/fakeClient";
-import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterAll, afterEach, beforeAll, beforeEach, expect, test, vi } from "vitest";
 import { installLocalStorage, MemoryStorage } from "../../../storageTestUtils";
@@ -24,9 +24,9 @@ import {
   transcriptDisplayStore,
 } from "../../../stores/transcriptDisplay";
 import { makeSourceId } from "../../../stores/transcriptDisplay/crossTabSync";
-import { Toast } from "../../../widgets";
 import { resetToastStoreForTests } from "../../../widgets/toast/store";
 import { toastKinds } from "../../../widgets/toast/toastTestUtils";
+import { renderWithToasts } from "./settingsTestUtils";
 import { TranscriptSection } from "./transcript";
 
 const originalPatchHubDefault = transcriptDisplayStore.getState().patchHubDefault;
@@ -120,15 +120,6 @@ async function savedOnce(): Promise<void> {
   await waitFor(() => expect(successToasts()).toHaveLength(1));
 }
 
-function renderWithToasts() {
-  render(
-    <>
-      <TranscriptSection />
-      <Toast />
-    </>,
-  );
-}
-
 async function mountReadySection(
   client: FakeClient,
   confirmed = makeTranscriptDisplayConfig({ kind: "preset", level: "tools" }),
@@ -139,7 +130,7 @@ async function mountReadySection(
   }));
   connectionStore.getState().connect(client);
   connectionStore.setState({ features: { ...(await client.connect()).features, transcriptDisplaySettings: true } });
-  renderWithToasts();
+  renderWithToasts(<TranscriptSection />);
   await waitFor(() => expect(transcriptDisplayStore.getState().hub.desktop?.revision).toBe(1));
   await waitFor(() => expect(transcriptDisplayStore.getState().hubLoading).toBe(false));
 }
@@ -147,7 +138,7 @@ async function mountReadySection(
 test.each([false, true])("shows one layout initialized from the current viewport, mobile=%s", async (mobile) => {
   vi.stubGlobal("matchMedia", () => ({ matches: mobile, addEventListener() {}, removeEventListener() {} }));
   transcriptDisplayStore.setState({ hubSupport: "supported" });
-  renderWithToasts();
+  renderWithToasts(<TranscriptSection />);
   expect(screen.getAllByRole("article").map((card) => card.getAttribute("data-testid"))).toEqual([
     `transcript-display-card-${mobile ? "mobile" : "desktop"}`,
   ]);
@@ -163,7 +154,7 @@ test.each([false, true])("shows one layout initialized from the current viewport
 // defaults above it.
 test("open at unread replies is off by default and persists without the hub", async () => {
   transcriptDisplayStore.setState({ hubSupport: "unsupported" });
-  renderWithToasts();
+  renderWithToasts(<TranscriptSection />);
 
   const control = screen.getByRole("switch", { name: "Open at unread replies" });
   expect(control.getAttribute("aria-checked")).toBe("false");
@@ -279,13 +270,13 @@ test("keeps this file's cross-tab channel apart from a sibling file's", async ()
 });
 
 test("shows an accessible status for an unknown or older hub", () => {
-  renderWithToasts();
+  renderWithToasts(<TranscriptSection />);
   expect(screen.getAllByRole("status")).toHaveLength(1);
   expect(screen.getByRole("status").getAttribute("data-reason")).toBe("hub-unknown");
 
   cleanup();
   transcriptDisplayStore.setState({ hubSupport: "unsupported" });
-  renderWithToasts();
+  renderWithToasts(<TranscriptSection />);
   expect(screen.getByRole("status").getAttribute("data-reason")).toBe("unsupported");
   expect(
     within(screen.getByTestId("transcript-display-card-desktop"))
@@ -314,7 +305,7 @@ test("keeps the preview on the draft until the hub acknowledges the canonical re
   client.on("evener/settings/transcriptDisplay/patch", () => pendingPatch);
   connectionStore.getState().connect(client);
   connectionStore.setState({ features: { ...(await client.connect()).features, transcriptDisplaySettings: true } });
-  renderWithToasts();
+  renderWithToasts(<TranscriptSection />);
 
   await waitFor(() => expect(transcriptDisplayStore.getState().hub.desktop?.revision).toBe(1));
   await userEvent.setup().click(screen.getAllByRole("radio", { name: "Full detail" })[0]!);
@@ -330,7 +321,7 @@ test("keeps the preview on the draft until the hub acknowledges the canonical re
 
 test("renders a server error as an alert with retry instead of a saved state", () => {
   transcriptDisplayStore.setState({ hubSupport: "supported", hubError: "server unavailable" });
-  renderWithToasts();
+  renderWithToasts(<TranscriptSection />);
   expect(screen.getAllByRole("alert")).toHaveLength(1);
   expect(screen.getByRole("alert").textContent).toContain("server unavailable");
   expect(screen.getAllByText(/server unavailable/)).toHaveLength(1);
@@ -341,7 +332,7 @@ test("renders a server error as an alert with retry instead of a saved state", (
 
 test("keeps browser-storage failure inline without a failure notification", async () => {
   transcriptDisplayStore.setState({ hubSupport: "supported" });
-  renderWithToasts();
+  renderWithToasts(<TranscriptSection />);
   vi.stubGlobal("localStorage", new FailingStorage());
   act(() => {
     transcriptDisplayStore
@@ -372,7 +363,7 @@ test("reverts a failed hub mutation and retries the last draft", async () => {
   });
   connectionStore.getState().connect(client);
   connectionStore.setState({ features: { ...(await client.connect()).features, transcriptDisplaySettings: true } });
-  renderWithToasts();
+  renderWithToasts(<TranscriptSection />);
   await waitFor(() => expect(transcriptDisplayStore.getState().hub.desktop?.revision).toBe(1));
 
   const alertInsertions = observeAlertInsertions();
@@ -418,7 +409,7 @@ test("does not acknowledge a canonical response for a different requested config
     revision: 2,
     config: canonicalWinner,
   });
-  renderWithToasts();
+  renderWithToasts(<TranscriptSection />);
   await waitFor(() => expect(transcriptDisplayStore.getState().hub.desktop?.revision).toBe(1));
 
   await userEvent.setup().click(screen.getAllByRole("radio", { name: "Full detail" })[0]!);
@@ -444,7 +435,7 @@ test("acknowledges an ordinary same-config response after the store clears its d
   connectionStore.getState().connect(client);
   connectionStore.setState({ features: { ...(await client.connect()).features, transcriptDisplaySettings: true } });
   vi.spyOn(transcriptDisplayStore.getState(), "patchHubDefault").mockResolvedValue({ revision: 2, config: requested });
-  renderWithToasts();
+  renderWithToasts(<TranscriptSection />);
   await waitFor(() => expect(transcriptDisplayStore.getState().hub.desktop?.revision).toBe(1));
   await waitFor(() => expect(transcriptDisplayStore.getState().hubLoading).toBe(false));
 
@@ -476,7 +467,7 @@ test("acknowledges an older hub's four-field resolution of a custom save", async
   const patched = vi
     .spyOn(transcriptDisplayStore.getState(), "patchHubDefault")
     .mockResolvedValue({ revision: 2, config: acknowledged });
-  renderWithToasts();
+  renderWithToasts(<TranscriptSection />);
   await waitFor(() => expect(transcriptDisplayStore.getState().hub.desktop?.revision).toBe(1));
   await waitFor(() => expect(transcriptDisplayStore.getState().hubLoading).toBe(false));
 
@@ -528,7 +519,7 @@ test("keeps an existing browser-local choice through a downgraded hub save", asy
     revision: 2,
     config: acknowledged,
   });
-  renderWithToasts();
+  renderWithToasts(<TranscriptSection />);
   await waitFor(() => expect(transcriptDisplayStore.getState().hub.desktop?.revision).toBe(1));
   await waitFor(() => expect(transcriptDisplayStore.getState().hubLoading).toBe(false));
   // The reader already keeps their own desktop view.
@@ -565,7 +556,7 @@ test("does not add a local override when the hub acknowledges the request exactl
     revision: 2,
     config: divergent,
   });
-  renderWithToasts();
+  renderWithToasts(<TranscriptSection />);
   await waitFor(() => expect(transcriptDisplayStore.getState().hub.desktop?.revision).toBe(1));
   await waitFor(() => expect(transcriptDisplayStore.getState().hubLoading).toBe(false));
 
@@ -701,7 +692,7 @@ test("does not acknowledge a save from a stale client generation", async () => {
   connectionStore.getState().connect(client);
   const initialize = await client.connect();
   client.emitReady({ ...initialize, features: { ...initialize.features, transcriptDisplaySettings: true } });
-  renderWithToasts();
+  renderWithToasts(<TranscriptSection />);
   await waitFor(() => expect(transcriptDisplayStore.getState().hub.desktop?.revision).toBe(1));
   await waitFor(() => expect(transcriptDisplayStore.getState().hubLoading).toBe(false));
   await userEvent.setup().click(screen.getAllByRole("radio", { name: "Full detail" })[0]!);
@@ -783,7 +774,7 @@ test("does not toast when an overlapping PATCH conflicts with the committed winn
   });
   connectionStore.getState().connect(client);
   connectionStore.setState({ features: { ...(await client.connect()).features, transcriptDisplaySettings: true } });
-  renderWithToasts();
+  renderWithToasts(<TranscriptSection />);
   await waitFor(() => expect(transcriptDisplayStore.getState().hub.desktop?.revision).toBe(1));
 
   await userEvent.setup().click(screen.getAllByRole("radio", { name: "Full detail" })[0]!);
@@ -831,7 +822,7 @@ test("reports a conflict instead of acknowledging two patches with one expected 
   });
   connectionStore.getState().connect(client);
   connectionStore.setState({ features: { ...(await client.connect()).features, transcriptDisplaySettings: true } });
-  renderWithToasts();
+  renderWithToasts(<TranscriptSection />);
   await waitFor(() => expect(transcriptDisplayStore.getState().hub.desktop?.revision).toBe(1));
 
   const user = userEvent.setup();
@@ -868,7 +859,7 @@ test.each([
   });
   connectionStore.getState().connect(client);
   connectionStore.setState({ features: { ...(await client.connect()).features, transcriptDisplaySettings: true } });
-  renderWithToasts();
+  renderWithToasts(<TranscriptSection />);
   await waitFor(() => expect(transcriptDisplayStore.getState().hubError).not.toBeNull());
   expect(document.body.textContent).toContain(friendlyErrorMessage(err));
   expect(screen.queryByText(/AppwireClient/)).toBeNull();
@@ -891,7 +882,7 @@ test.each([
   });
   connectionStore.getState().connect(client);
   connectionStore.setState({ features: { ...(await client.connect()).features, transcriptDisplaySettings: true } });
-  renderWithToasts();
+  renderWithToasts(<TranscriptSection />);
   await waitFor(() => expect(transcriptDisplayStore.getState().hub.desktop?.revision).toBe(1));
 
   await userEvent.setup().click(screen.getAllByRole("radio", { name: "Full detail" })[0]!);

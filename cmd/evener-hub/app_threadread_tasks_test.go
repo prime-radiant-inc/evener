@@ -89,9 +89,11 @@ func TestPastThreadReadProjectsPersistedGoal(t *testing.T) {
 	if !ok {
 		t.Fatal("past entry not found")
 	}
-	entry.Meta.Goal = &schema.GoalSnapshot{Objective: "past goal objective", Status: "active", Iterations: 2}
+	updatePastDetail(t, entry, func(meta *schema.SessionMeta) {
+		meta.Goal = &schema.GoalSnapshot{Objective: "past goal objective", Status: "active", Iterations: 2}
+	})
 
-	thread, err := pastEntryThread(context.Background(), cfg, entry, false)
+	thread, err := pastEntryThread(context.Background(), cfg, entry, pastThreadMeta(t, entry), false)
 	if err != nil {
 		t.Fatalf("pastEntryThread: %v", err)
 	}

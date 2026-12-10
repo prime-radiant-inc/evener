@@ -61,16 +61,12 @@ func effortRegistry(tb testing.TB) *hubcore.ProviderRegistry {
 // server/appwire_runtime.go's TestAppThread_CarriesReasoningInfoFromLiveSessionState
 // for the daemonless read path.
 func TestPastEntryThread_CarriesReasoningFacts(t *testing.T) {
-	entry := hubcore.PastEntry{
-		ID:       "01EFFORT",
-		StateDir: t.TempDir(),
-		Meta: schema.SessionMeta{
-			ID:        "01EFFORT",
-			ProfileID: "openai-codex",
-			Model:     "gpt-6-luna",
-			Config:    schema.ConfigSnapshot{ReasoningEffort: "high"},
-		},
-	}
+	entry := pastEntryWithMeta(t, schema.SessionMeta{
+		ID:        "01EFFORT",
+		ProfileID: "openai-codex",
+		Model:     "gpt-6-luna",
+		Config:    schema.ConfigSnapshot{ReasoningEffort: "high"},
+	})
 
 	thread := requirePastEntryThread(t, hubcore.WebConfig{Registry: effortRegistry(t)}, entry, false)
 
@@ -91,16 +87,12 @@ func TestPastEntryThread_CarriesReasoningFacts(t *testing.T) {
 // cold read that answered false would hide the effort picker the live session
 // offers, and the model's empty ladder is what earns the web's fallback ladder.
 func TestPastEntryThread_ReasoningFactsUnspecifiedModel(t *testing.T) {
-	entry := hubcore.PastEntry{
-		ID:       "01EFFORT",
-		StateDir: t.TempDir(),
-		Meta: schema.SessionMeta{
-			ID:        "01EFFORT",
-			ProfileID: "gateway",
-			Model:     "house-model",
-			Config:    schema.ConfigSnapshot{ReasoningEffort: "high"},
-		},
-	}
+	entry := pastEntryWithMeta(t, schema.SessionMeta{
+		ID:        "01EFFORT",
+		ProfileID: "gateway",
+		Model:     "house-model",
+		Config:    schema.ConfigSnapshot{ReasoningEffort: "high"},
+	})
 
 	thread := requirePastEntryThread(t, hubcore.WebConfig{Registry: effortRegistry(t)}, entry, false)
 
@@ -117,14 +109,10 @@ func TestPastEntryThread_ReasoningFactsUnspecifiedModel(t *testing.T) {
 // support. The current effort still reports — it is the session's own
 // persisted setting, a fact of the saved state, not a registry lookup.
 func TestPastEntryThread_ReasoningFactsHonestWithoutRegistry(t *testing.T) {
-	entry := hubcore.PastEntry{
-		ID:       "01EFFORT",
-		StateDir: t.TempDir(),
-		Meta: schema.SessionMeta{
-			ID:     "01EFFORT",
-			Config: schema.ConfigSnapshot{ReasoningEffort: "high"},
-		},
-	}
+	entry := pastEntryWithMeta(t, schema.SessionMeta{
+		ID:     "01EFFORT",
+		Config: schema.ConfigSnapshot{ReasoningEffort: "high"},
+	})
 
 	thread := requirePastEntryThread(t, hubcore.WebConfig{}, entry, false)
 
@@ -161,15 +149,11 @@ func TestPastEntryThread_DefaultReasoningEffort(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			entry := hubcore.PastEntry{
-				ID:       "01EFFORT",
-				StateDir: t.TempDir(),
-				Meta: schema.SessionMeta{
-					ID:        "01EFFORT",
-					ProfileID: "gateway",
-					Model:     tc.model,
-				},
-			}
+			entry := pastEntryWithMeta(t, schema.SessionMeta{
+				ID:        "01EFFORT",
+				ProfileID: "gateway",
+				Model:     tc.model,
+			})
 			cfg := hubcore.WebConfig{}
 			if tc.registry {
 				cfg.Registry = effortRegistry(t)

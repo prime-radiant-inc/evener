@@ -2081,12 +2081,12 @@ describe("retry-safe mutation outbox integration", () => {
     // first one, and handleReady's is the second, issued after the runtime
     // initializes - so this removes the race's variance, not its existence.
     const storage = new MutationOutboxIndexedDB();
-    const discovery = deferred<string[]>();
-    const realListTargetRefs = storage.listTargetRefs.bind(storage);
+    const discovery = deferred<{ targetRefs: string[]; hasWaitingWork: boolean }>();
+    const realScanTargetRefs = storage.scanTargetRefs.bind(storage);
     let scans = 0;
-    vi.spyOn(storage, "listTargetRefs").mockImplementation(() => {
+    vi.spyOn(storage, "scanTargetRefs").mockImplementation(() => {
       scans += 1;
-      return scans === 2 ? discovery.promise : realListTargetRefs();
+      return scans === 2 ? discovery.promise : realScanTargetRefs();
     });
     setMutationStorageForTests(storage);
 
@@ -2108,7 +2108,7 @@ describe("retry-safe mutation outbox integration", () => {
 
     // Releasing the scan resumes the dead generation. It may record the pin -
     // that is a storage fact - but it must put nothing on the wire.
-    discovery.resolve(["ref_a"]);
+    discovery.resolve({ targetRefs: ["ref_a"], hasWaitingWork: true });
     await flushIndexedDBUntil(() => fake.calls.some((call) => call.method === "turn/queue"));
 
     expect(fake.calls.filter((call) => call.method === "thread/read")).toHaveLength(1);

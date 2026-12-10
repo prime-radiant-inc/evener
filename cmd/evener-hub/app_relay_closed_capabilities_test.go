@@ -154,11 +154,7 @@ func TestRelayedCloseFrameRechecksRecoveryLocksAfterSubscription(t *testing.T) {
 // healed it by asking the hub — so the pushed set has to BE the hub's answer,
 // not a second opinion that drifts away from it.
 func TestClosedThreadCapabilitiesMatchTheReadThatWouldAnswerTheReload(t *testing.T) {
-	entry := hubcore.PastEntry{
-		ID:       "sess_ended",
-		Meta:     schema.SessionMeta{ID: "sess_ended", Model: "claude-opus-4-5"},
-		StateDir: t.TempDir(),
-	}
+	entry := pastEntryWithMeta(t, schema.SessionMeta{Model: "claude-opus-4-5"})
 	read := requirePastEntryThread(t, hubcore.WebConfig{StateDir: entry.StateDir}, entry, false)
 
 	if got := pastThreadCapabilities(); got != read.Evener.Capabilities {

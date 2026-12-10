@@ -80,9 +80,9 @@ func seedPastSessionWithUsage(t testing.TB, divergenceTurn int, usages []llm.Usa
 
 func readSeededThread(t testing.TB, cfg hubcore.WebConfig, entry hubcore.PastEntry) appwire.Thread {
 	t.Helper()
-	thread, ok := requirePastThreadForRead(t, cfg, appwire.ThreadReadParams{Ref: "local:" + entry.Meta.ID})
+	thread, ok := requirePastThreadForRead(t, cfg, appwire.ThreadReadParams{Ref: "local:" + entry.Row().ID})
 	if !ok {
-		t.Fatalf("past thread %s not found", entry.Meta.ID)
+		t.Fatalf("past thread %s not found", entry.Row().ID)
 	}
 	return thread
 }
@@ -144,8 +144,12 @@ func TestPastThreadRead_PersistedCumulativeUsageWinsOverTheDerivedSum(t *testing
 	cfg, entry := seedPastSessionWithUsage(t, 0, []llm.Usage{
 		{InputTokens: 1000, OutputTokens: 100, TotalTokens: 1100},
 	})
-	entry.Meta.CumulativeUsage = schema.CumulativeUsage{InputTokens: 7777, OutputTokens: 777, TotalTokens: 8554}
-	if err := schema.SaveSessionMeta(entry.StateDir, entry.Meta); err != nil {
+	meta, err := entry.MetaFor()
+	if err != nil {
+		t.Fatal(err)
+	}
+	meta.CumulativeUsage = schema.CumulativeUsage{InputTokens: 7777, OutputTokens: 777, TotalTokens: 8554}
+	if err := schema.SaveSessionMeta(entry.StateDir, meta); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := cfg.Past.Rebuild(); err != nil {
@@ -187,7 +191,7 @@ func TestPastThreadRead_LegacyTranscriptLeavesUsageAbsentWithoutFailing(t *testi
 	cfg, entry := seedPastSessionWithUsage(t, 0, []llm.Usage{
 		{InputTokens: 1000, OutputTokens: 100, TotalTokens: 1100},
 	})
-	path := filepath.Join(entry.StateDir, "sessions", entry.Meta.ID+".transcript.jsonl")
+	path := filepath.Join(entry.StateDir, "sessions", entry.Row().ID+".transcript.jsonl")
 	if err := os.WriteFile(path, []byte(`{"kind":"header","format_version":1}`+"\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -197,7 +201,7 @@ func TestPastThreadRead_LegacyTranscriptLeavesUsageAbsentWithoutFailing(t *testi
 	if thread.Evener.Usage != nil || thread.Evener.Cost != "" {
 		t.Fatalf("legacy-transcript thread usage=%+v cost=%q, want both absent", thread.Evener.Usage, thread.Evener.Cost)
 	}
-	if thread.ID != entry.Meta.ID {
+	if thread.ID != entry.Row().ID {
 		t.Fatalf("thread.ID = %q, want the rest of the projection intact", thread.ID)
 	}
 }
@@ -208,7 +212,7 @@ func TestPastThreadRead_MissingTranscriptLeavesUsageAbsentWithoutFailing(t *test
 	cfg, entry := seedPastSessionWithUsage(t, 0, []llm.Usage{
 		{InputTokens: 1000, OutputTokens: 100, TotalTokens: 1100},
 	})
-	if err := os.Remove(filepath.Join(entry.StateDir, "sessions", entry.Meta.ID+".transcript.jsonl")); err != nil {
+	if err := os.Remove(filepath.Join(entry.StateDir, "sessions", entry.Row().ID+".transcript.jsonl")); err != nil {
 		t.Fatal(err)
 	}
 
@@ -231,7 +235,7 @@ func TestPastThreadRead_DerivedUsageIsIndependentOfTheTurnWindow(t *testing.T) {
 	cfg, entry := seedPastSessionWithUsage(t, 0, usages)
 
 	windowed, ok := requirePastThreadReadResponse(t, cfg, appwire.ThreadReadParams{
-		Ref: "local:" + entry.Meta.ID, IncludeTurns: true, ItemLimit: 10,
+		Ref: "local:" + entry.Row().ID, IncludeTurns: true, ItemLimit: 10,
 	})
 	if !ok {
 		t.Fatal("past thread not found")

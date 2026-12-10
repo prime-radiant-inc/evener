@@ -48,7 +48,7 @@ func (o *sessionOperations) discover(ctx context.Context, params appwire.ThreadL
 	// then resume in the wrong place.
 	listParams := params
 	listParams.Limit = discoveryRosterLimit
-	threads, sourceStates, err := hubThreadListWithSourceStates(ctx, o.cfg, o.sources, listParams)
+	threads, sourceStates, pastPending, err := hubThreadListForDiscovery(ctx, o.cfg, o.sources, listParams)
 	if err != nil {
 		return appwire.SessionDiscovery{}, err
 	}
@@ -58,9 +58,6 @@ func (o *sessionOperations) discover(ctx context.Context, params appwire.ThreadL
 		}
 	}
 	o.rosterBroker().enrichDiscovery(threads.Data)
-	if params.StatusOnly {
-		trimDiscoveryRows(threads.Data)
-	}
 	threads.Data = sortDiscoveryThreads(threads.Data)
 	if params.Cursor != "" {
 		key, err := decodeDiscoveryCursor(params.Cursor)
@@ -77,6 +74,24 @@ func (o *sessionOperations) discover(ctx context.Context, params appwire.ThreadL
 	if more {
 		threads.Data = threads.Data[:pageLimit]
 		threads.NextCursor = encodeDiscoveryCursor(threads.Data[len(threads.Data)-1])
+	}
+	// The list pipeline deliberately leaves local roots unresolved: discovery
+	// owns its page boundary, so only the rows this read returns read their
+	// saved metadata for the artifact and scratch directories.
+	stampLocalThreadRoots(o.cfg, threads.Data, pastPending)
+	// Detail is owed only to the page that survives paging: the roster was
+	// ordered on resident rows, so one meta.json per returned row is the whole
+	// disk cost of a discovery read.
+	if err := fillPastThreadDetails(ctx, o.cfg, threads.Data, pastPending); err != nil {
+		return appwire.SessionDiscovery{}, err
+	}
+	// The page fill replaces a skeleton with the summary read from meta.json,
+	// which does not carry the canonical project identity the roster annotates
+	// before paging. Re-annotate the returned page so discovery answers the same
+	// project fields as thread/list for the same saved session.
+	annotateThreadProjects(threads.Data, threadProjectResolver(o.cfg))
+	if params.StatusOnly {
+		trimDiscoveryRows(threads.Data)
 	}
 	discovery := appwire.SessionDiscovery{Threads: threads, Sources: []appwire.SessionSource{{ID: "local", State: sourceStates["local"]}}, BuiltAt: builtAt}
 	seen := map[string]bool{"local": true}

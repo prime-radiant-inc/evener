@@ -2,6 +2,7 @@ package agent
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/json"
@@ -96,17 +97,17 @@ func (s *Session) canRunCode() bool {
 }
 
 const (
-	runCodeHybridDescription = `Run plain ES2020 async JS in a persistent QuickJS workspace (no TS or network; Node built-ins: path/Buffer/process via globals or require/import; top-level await/return; structured-cloneable const/let/var values survive checkpoint restore and compaction, while functions/closures live only in the warm worker; tools.*, artifacts.*, phase, log, globalThis.image, globalThis.chunks, lines, grepLines, store/load). All MCP server tools (tools.<server>__<tool>) live in run_code: discover via await tools.search(q) -> [{name,summary,...}] or tools.list(), then invoke tools.<name>(args).`
+	runCodeHybridDescription = `Run plain ES2020 async JS in a persistent QuickJS workspace (no TS/network; Node path/Buffer/process globals or require/import; top-level await/return; structured-cloneable const/let/var survive restore/compaction; functions live only in warm worker; tools.*, artifacts.*, phase, log, globalThis.image, globalThis.chunks, lines, grepLines, store/load). Tools: await tools.shell({command,intent}) -> .output/.stdout; outer-call lookups via artifacts.last(tool?)/artifacts.list(), or stat/read/lines/search on artifact:/job:/call:/"last". All MCP tools (tools.<server>__<tool>) live here: discover via tools.search(q) or tools.list().`
 
 	runCodeOnlyDescription = `Run plain ES2020 async JS in a persistent QuickJS workspace (no TS or network; Node built-ins: path, Buffer, process, and require()/import() for 'path'/'node:path'/'buffer'/'node:buffer'/'process'/'node:process'; top-level await/return; structured-cloneable const/let/var values survive checkpoint restore & compaction, while functions/closures live only in the warm worker; never bind reserved globals: tools, artifacts, workspace, phase, communicate, console, store, load, exit, path, Buffer, process, require).
 APIs (pass intent on nested calls; call phase(name) at stage boundaries):
-- tools.shell({command,cwd?,mode?,timeout_ms?,intent}) -> {output,exit_code,truncated,job_id?,transcript_ref?,artifactRef?} (job-backed output: use tools.read_transcript({transcript_ref}); buffered envs also populate stdout,stderr)
+- const r = await tools.shell({command,cwd?,mode?,timeout_ms?,intent}) -> {output,exit_code,truncated,job_id?,transcript_ref?,artifactRef?} with r.stdout aliasing r.output directly (buffered envs also populate stderr); when job-backed, pass r.transcript_ref ("job:<id>") to await artifacts.search(r.transcript_ref, pat) / artifacts.read(r.transcript_ref) or tools.read_transcript({transcript_ref})
 - tools.read_file({file_path,offset?,limit?,intent}) -> returns {content,raw,truncated,artifactRef?} (result.raw strips line numbers)
 - tools.apply_patch({patch,intent}) | tools.edit_file({file_path,edits:[{old_string,new_string,replace_all?}],intent}) | tools.write_file({file_path,content,intent}) (new files/short scripts; use String.raw for backslashes/\x00)
 - tools.web_fetch({url,question,intent}) | tools.task_list({add?,update?,intent}) | tools.grep/glob/list_dir | await tools.search(q) -> [{name,summary,...}], describe(n), list(); invoke MCP/other tools as tools.<name>(args)
-- artifacts.stat(ref) | artifacts.read(ref,{offsetBytes?,maxBytes?}) | artifacts.lines(ref,{startLine?,count?}) | artifacts.search(ref,pat,{limit?,contextLines?})
+- artifacts.stat(ref) | artifacts.read(ref,{offsetBytes?,maxBytes?}) | artifacts.lines(ref,{startLine?,count?}) | artifacts.search(ref,pat,{offsetBytes?,limit?,ignoreCase?,contextLines?}) | artifacts.list({limit?}) | artifacts.last(tool?) — ref accepts artifact:<id>, job:<job_id>, call:<tool_call_id>, or "last"/"last:<tool>"; artifacts.last(tool?) and artifacts.list() are outer-call lookups (prior outer turns before switching modes or outer allowed tools), resolving to {bytes,callId,data,ref,tool,truncated} with .stdout aliasing .data for outer shell calls
 - helpers: phase, log, globalThis.image, sleep, setTimeout, globalThis.chunks, lines, grepLines, store/load.
-Keep parsed datasets in named top-level [workspace] variables across turns.`
+Reach for this on repeated loops (multi-step build/diff/verify harnesses, cross-file scans/rewrites, combinatoric checks) and keep parsed datasets in named top-level [workspace] variables across turns.`
 )
 
 // defRunCode builds the default (hybrid) tool definition for run_code.
@@ -427,10 +428,10 @@ func (h *sessionCodeBridgeHost) ExecTool(ctx context.Context, req codemode.Bridg
 	return res
 }
 
-// ArtifactOp executes artifacts.stat/read/lines/search routed through shared
-// read_transcript admission (registry presence, PreToolUse/PostToolUse hooks
-// under canonical tool name "read_transcript", and strict artifact:<id> ref
-// validation) so policies denying or rewriting read_transcript apply identically.
+// ArtifactOp executes artifacts.stat/read/lines/search/list/last routed through
+// shared read_transcript admission (registry presence, PreToolUse/PostToolUse
+// hooks under canonical tool name "read_transcript", and ref validation) so
+// policies denying or rewriting read_transcript apply identically.
 func (h *sessionCodeBridgeHost) ArtifactOp(ctx context.Context, req codemode.BridgeArtifactRequest) (any, error) {
 	ticket, _ := req.OrderTicket.(*nestedCallTicket)
 	if ticket != nil {
@@ -440,14 +441,20 @@ func (h *sessionCodeBridgeHost) ArtifactOp(ctx context.Context, req codemode.Bri
 	if s == nil {
 		return nil, &codemode.ArtifactHostError{Code: codeErrRejected, Message: "session unavailable"}
 	}
-	if s.isToolHookStopped() {
-		return nil, &codemode.ArtifactHostError{Code: codeErrHookStopped, Message: "artifact read fenced after post-tool hook requested stop"}
+	checkFences := func() error {
+		if s.isToolHookStopped() {
+			return &codemode.ArtifactHostError{Code: codeErrHookStopped, Message: "artifact read fenced after post-tool hook requested stop"}
+		}
+		if err := s.abortIfClosing(h.outerTurnCtx); err != nil {
+			return &codemode.ArtifactHostError{Code: codeErrCanceled, Message: err.Error()}
+		}
+		if err := ctx.Err(); err != nil {
+			return &codemode.ArtifactHostError{Code: codeErrCanceled, Message: err.Error()}
+		}
+		return nil
 	}
-	if err := s.abortIfClosing(h.outerTurnCtx); err != nil {
-		return nil, &codemode.ArtifactHostError{Code: codeErrCanceled, Message: err.Error()}
-	}
-	if err := ctx.Err(); err != nil {
-		return nil, &codemode.ArtifactHostError{Code: codeErrCanceled, Message: err.Error()}
+	if err := checkFences(); err != nil {
+		return nil, err
 	}
 	if s.reg == nil || s.reg.Get("read_transcript") == nil {
 		return nil, &codemode.ArtifactHostError{Code: codeErrRejected, Message: "read_transcript is not authorized in this session"}
@@ -464,60 +471,88 @@ func (h *sessionCodeBridgeHost) ArtifactOp(ctx context.Context, req codemode.Bri
 		defer releaseSched()
 	}
 	// Re-check fences after waiting in the FIFO scheduler.
-	if s.isToolHookStopped() {
-		return nil, &codemode.ArtifactHostError{Code: codeErrHookStopped, Message: "artifact read fenced after post-tool hook requested stop"}
-	}
-	if err := s.abortIfClosing(h.outerTurnCtx); err != nil {
-		return nil, &codemode.ArtifactHostError{Code: codeErrCanceled, Message: err.Error()}
-	}
-	if err := ctx.Err(); err != nil {
-		return nil, &codemode.ArtifactHostError{Code: codeErrCanceled, Message: err.Error()}
+	if err := checkFences(); err != nil {
+		return nil, err
 	}
 	if err := s.admitToolExecution(h.outerTurnCtx); err != nil {
 		return nil, &codemode.ArtifactHostError{Code: codeErrCanceled, Message: err.Error()}
+	}
+
+	req.Ref = strings.TrimSpace(req.Ref)
+	if req.Op != "list" && req.Op != "last" {
+		req.Ref = normalizeArtifactsRef(req.Ref)
 	}
 
 	innerCallID := strings.TrimSpace(req.CallID)
 	if innerCallID == "" {
 		innerCallID = "code-" + ulid.Make().String()
 	}
-	hookArgs := map[string]any{
-		"transcript_ref": strings.TrimSpace(req.Ref),
+	if req.Op == "search" && req.IgnoreCase && req.Pattern != "" {
+		req.Pattern = "(?i)" + req.Pattern
+		req.IgnoreCase = false
 	}
-	if (req.Op == "read" || req.Op == "search") && req.OffsetBytes > 0 {
+	dispatchCtx := nestedDispatchContext(ctx, h.outerTurnCtx, h.outerCallID, innerCallID)
+	var preResolved *outerToolResult
+	var backingRef string
+	var resolveErr error
+	if req.Op == "last" || (req.Op != "list" && isSelectorArtifactsRef(req.Ref)) {
+		preResolved, backingRef, resolveErr = s.resolveSelectorForArtifactOp(req.Op, req.Ref)
+	}
+
+	hookArgs := map[string]any{}
+	initialHookRef := ""
+	switch {
+	case req.Op == "list":
+	case preResolved != nil:
+		if backingRef != "" {
+			initialHookRef = backingRef
+		} else {
+			initialHookRef = "call:" + preResolved.CallID
+		}
+		hookArgs["transcript_ref"] = initialHookRef
+	case req.Op == "last":
+		if req.Ref != "" {
+			hookArgs["tool"] = req.Ref
+		}
+	default:
+		initialHookRef = req.Ref
+		hookArgs["transcript_ref"] = req.Ref
+	}
+	if (req.Op == "read" || req.Op == "search") && (req.OffsetSet || req.OffsetBytes > 0) {
 		hookArgs["offset_bytes"] = req.OffsetBytes
 	}
 	if req.Op == "search" {
-		if req.IgnoreCase && req.Pattern != "" {
-			req.Pattern = "(?i)" + req.Pattern
-			req.IgnoreCase = false
-		}
 		hookArgs["output_match"] = req.Pattern
 		if req.ContextLines > 0 {
 			hookArgs["context_lines"] = req.ContextLines
 		}
 	}
 	rawArgs, _ := json.Marshal(hookArgs)
-	call := llm.ToolCallData{
-		ID:        innerCallID,
-		Name:      "read_transcript",
-		Type:      "function",
-		Arguments: rawArgs,
-	}
-	dispatchCtx := nestedDispatchContext(ctx, h.outerTurnCtx, h.outerCallID, innerCallID)
-
+	call := llm.ToolCallData{ID: innerCallID, Name: "read_transcript", Type: "function", Arguments: rawArgs}
 	if early, changed := s.runPreToolHooks(dispatchCtx, &call, prepareResult{Call: call}); early != nil {
 		return nil, &codemode.ArtifactHostError{Code: codeErrRejected, Message: early.Output}
 	} else if changed {
-		if err := applyArtifactHookUpdatedInput(&req, call.Arguments); err != nil {
+		if resolveErr != nil {
+			return nil, &codemode.ArtifactHostError{Code: codeErrValidation, Message: "invalid_request: PreToolUse updatedInput cannot rewrite an unresolved selector"}
+		}
+		var backingPtr *string
+		if preResolved != nil {
+			backingPtr = &backingRef
+		}
+		if err := applyArtifactHookUpdatedInput(&req, backingPtr, initialHookRef, call.Arguments); err != nil {
 			return nil, &codemode.ArtifactHostError{Code: codeErrValidation, Message: err.Error()}
 		}
 	}
-
-	ref := strings.TrimSpace(req.Ref)
-	if !validArtifactTranscriptRef(ref) {
-		return nil, &codemode.ArtifactHostError{Code: codeErrValidation, Message: "invalid_request: artifact ref must be a valid artifact:<id>"}
+	if err := checkFences(); err != nil {
+		return nil, err
 	}
+	if resolveErr != nil {
+		return nil, resolveErr
+	}
+	if req.Op != "list" && preResolved == nil && !isConcreteArtifactsRef(req.Ref) {
+		return nil, &codemode.ArtifactHostError{Code: codeErrValidation, Message: `invalid_request: artifact ref must be a valid artifact:<id>, job:<job_id>, call:<tool_call_id>, or "last"/"last:<tool>"`}
+	}
+	ref := req.Ref
 
 	s.emitCodeCallActivity(events.CodeCallActivityData{
 		OuterCallID: h.outerCallID,
@@ -531,7 +566,7 @@ func (h *sessionCodeBridgeHost) ArtifactOp(ctx context.Context, req codemode.Bri
 	})
 
 	startTime := s.sclock().Now()
-	val, opErr := s.execArtifactReadOp(ctx, ref, req)
+	val, opErr := s.execArtifactReadOp(ctx, ref, req, preResolved, backingRef)
 	durMS := max(s.sclock().Now().Sub(startTime).Milliseconds(), 0)
 
 	var encodedOut string
@@ -558,9 +593,12 @@ func (h *sessionCodeBridgeHost) ArtifactOp(ctx context.Context, req codemode.Bri
 			execRes.FullOutput = encodedOut
 		}
 
-		_, hookStopped, hookStopReason := s.runPostToolHooksWithStatus(dispatchCtx, call, execRes)
+		earlyPost, hookStopped, hookStopReason := s.runPostToolHooksWithStatus(dispatchCtx, call, execRes)
 		if hookStopped && req.OnHookStop != nil {
 			req.OnHookStop(hookStopReason)
+		}
+		if earlyPost != nil && opErr == nil {
+			opErr = &codemode.ArtifactHostError{Code: codeErrRejected, Message: earlyPost.Output}
 		}
 	}
 
@@ -633,7 +671,249 @@ func artifactReadHostError(err error) *codemode.ArtifactHostError {
 	return &codemode.ArtifactHostError{Code: codeErrToolError, Message: err.Error()}
 }
 
-func (s *Session) execArtifactReadOp(ctx context.Context, ref string, req codemode.BridgeArtifactRequest) (any, error) {
+func readArtifactUTF8SafePage(ctx context.Context, reader io.ReaderAt, retainedStart, total, offset int64, maxBytes int) (retainedPage, error) {
+	ra := ctxReaderAt{ctx: ctx, r: reader}
+	page, err := readRetainedPageWithMaxBytes(ra, retainedStart, total, offset, maxBytes)
+	if err != nil {
+		return retainedPage{}, artifactReadHostError(err)
+	}
+	// When paging across a valid UTF-8 stream (not at EOF), trim a split
+	// trailing multibyte rune so consecutive UTF-8 pages concatenate cleanly;
+	// mid-rune starts or binary bytes stay lossless base64 from readRetainedPage.
+	if page.Encoding == "base64" && page.Continuation != nil {
+		if raw, decErr := base64.StdEncoding.DecodeString(page.Data); decErr == nil && len(raw) > 0 {
+			trimmed := runetrim.TrimTrailingPartial(raw)
+			switch {
+			case len(trimmed) > 0 && len(trimmed) < len(raw) && utf8.Valid(trimmed):
+				page, err = readRetainedPageWithMaxBytes(ra, retainedStart, total, offset, len(trimmed))
+				if err != nil {
+					return retainedPage{}, artifactReadHostError(err)
+				}
+			case len(trimmed) == 0 && !utf8.FullRune(raw):
+				// Tiny maxBytes smaller than one leading multibyte rune: expand up to UTFMax
+				// so UTF-8 paging still advances by one complete character.
+				if runePage, rErr := readRetainedPageWithMaxBytes(ra, retainedStart, total, offset, utf8.UTFMax); rErr == nil {
+					var runeRaw []byte
+					if runePage.Encoding == "utf8" {
+						runeRaw = []byte(runePage.Data)
+					} else if d, dErr := base64.StdEncoding.DecodeString(runePage.Data); dErr == nil {
+						runeRaw = d
+					}
+					if _, sz := utf8.DecodeRune(runeRaw); sz > 0 && utf8.Valid(runeRaw[:sz]) {
+						if exact, eErr := readRetainedPageWithMaxBytes(ra, retainedStart, total, offset, sz); eErr == nil {
+							page = exact
+						}
+					}
+				}
+			}
+		}
+	}
+	return page, nil
+}
+
+func formatArtifactReadResult(page retainedPage) map[string]any {
+	res := map[string]any{
+		"data":        page.Data,
+		"encoding":    page.Encoding,
+		"offsetBytes": page.OffsetBytes,
+		"bytesRead":   int(page.BytesReturned),
+		"totalBytes":  page.TotalBytes,
+		"eof":         page.Continuation == nil,
+	}
+	if page.Continuation != nil {
+		res["continuation"] = map[string]any{
+			"offsetBytes": page.Continuation.OffsetBytes,
+		}
+	}
+	return res
+}
+
+func formatArtifactSearchResult(env retainedSearchEnvelope, baseLine int) map[string]any {
+	matches := make([]artifactSearchMatch, 0, len(env.Matches))
+	for _, m := range env.Matches {
+		matches = append(matches, artifactSearchMatch{
+			Line:       baseLine + 1 + m.LineOffset,
+			ByteOffset: m.LineStartByte,
+			Text:       m.Line,
+			Before:     m.Before,
+			After:      m.After,
+		})
+	}
+	truncated := !env.SearchComplete || len(env.SkippedOversized) > 0
+	res := map[string]any{
+		"matches":   matches,
+		"truncated": truncated,
+	}
+	if env.Continuation != nil {
+		res["continuation"] = map[string]any{
+			"offsetBytes": env.Continuation.OffsetBytes,
+		}
+	}
+	if len(env.SkippedOversized) > 0 {
+		skipped := make([]map[string]any, 0, len(env.SkippedOversized))
+		for _, sk := range env.SkippedOversized {
+			skipped = append(skipped, map[string]any{
+				"startByte": sk.StartByte,
+				"endByte":   sk.EndByte,
+			})
+		}
+		res["skippedOversized"] = skipped
+		res["hint"] = "oversized line(s) were skipped; use artifacts.read(ref, { offsetBytes, maxBytes }) to inspect those byte ranges"
+	}
+	return res
+}
+
+func (s *Session) openResolvedArtifactsSource(deps *toolDeps, preResolved *outerToolResult, effectiveRef string) (artifactsSource, int64, error) {
+	if effectiveRef == "" && preResolved != nil {
+		return closeWrapReaderAt{strings.NewReader(preResolved.Output)}, int64(len(preResolved.Output)), nil
+	}
+	return s.openArtifactsReader(deps, effectiveRef)
+}
+
+func (s *Session) readResolvedArtifactPage(
+	ctx context.Context,
+	deps *toolDeps,
+	preResolved *outerToolResult,
+	effectiveRef string,
+	req codemode.BridgeArtifactRequest,
+	maxBytes int,
+) (retainedPage, int64, error) {
+	if isCanonicalJobRef(effectiveRef) {
+		jobID, target, meta, err := s.openJobRetainedTarget(deps, effectiveRef)
+		if err != nil {
+			return retainedPage{}, 0, err
+		}
+		offset, err := resolveJobLifetimeOffset(jobID, meta, req)
+		if err != nil {
+			return retainedPage{}, 0, err
+		}
+		snapshot, err := (ctxSearchSource{ctx: ctx, src: localJobSearchSource{target: target}}).ReadWindow(offset, max(maxBytes, utf8.UTFMax))
+		if err != nil {
+			return retainedPage{}, 0, artifactReadHostError(err)
+		}
+		page, err := readArtifactUTF8SafePage(ctx, bytes.NewReader(snapshot.Content), snapshot.Start, snapshot.TotalBytes, offset, maxBytes)
+		if err != nil {
+			return retainedPage{}, 0, err
+		}
+		return page, snapshot.TotalBytes, nil
+	}
+	reader, total, err := s.openResolvedArtifactsSource(deps, preResolved, effectiveRef)
+	if err != nil {
+		return retainedPage{}, 0, err
+	}
+	defer func() { _ = reader.Close() }()
+	offset := req.OffsetBytes
+	if offset < 0 || offset > total {
+		return retainedPage{}, 0, &codemode.ArtifactHostError{
+			Code:    codeErrValidation,
+			Message: fmt.Sprintf("invalid_request: offsetBytes %d out of range [0,%d]", offset, total),
+		}
+	}
+	page, err := readArtifactUTF8SafePage(ctx, reader, 0, total, offset, maxBytes)
+	if err != nil {
+		return retainedPage{}, 0, err
+	}
+	return page, total, nil
+}
+
+func (s *Session) searchResolvedArtifact(
+	ctx context.Context,
+	deps *toolDeps,
+	preResolved *outerToolResult,
+	effectiveRef string,
+	req codemode.BridgeArtifactRequest,
+) (map[string]any, error) {
+	if req.Pattern == "" {
+		return nil, &codemode.ArtifactHostError{Code: codeErrValidation, Message: "invalid_request: pattern is required"}
+	}
+	pat := req.Pattern
+	if req.IgnoreCase {
+		pat = "(?i)" + pat
+	}
+	re, err := regexp.Compile(pat)
+	if err != nil {
+		return nil, &codemode.ArtifactHostError{Code: codeErrValidation, Message: fmt.Sprintf("invalid_request: invalid RE2 pattern: %v", err)}
+	}
+	limit := req.Limit
+	if limit <= 0 {
+		limit = retainedSearchMaxMatches
+	}
+	if limit > retainedSearchMaxMatches {
+		limit = retainedSearchMaxMatches
+	}
+	ctxLines := min(max(req.ContextLines, 0), 10)
+
+	var (
+		src         searchSource
+		startOff    int64
+		skipPartial bool
+		deferEOF    bool
+		baseLine    int
+	)
+	if isCanonicalJobRef(effectiveRef) {
+		jobID, target, meta, err := s.openJobRetainedTarget(deps, effectiveRef)
+		if err != nil {
+			return nil, err
+		}
+		startOff, err = resolveJobLifetimeOffset(jobID, meta, req)
+		if err != nil {
+			return nil, err
+		}
+		jobSrc := localJobSearchSource{target: target}
+		if startOff > meta.RetainedStart {
+			rAt := &jobRetainedReaderAt{source: jobSrc, base: meta.RetainedStart, total: meta.TotalBytes}
+			baseLine, err = countNewlinesBefore(ctx, ctxReader{ctx: ctx, r: io.NewSectionReader(rAt, 0, startOff-meta.RetainedStart)})
+			if err != nil {
+				return nil, artifactReadHostError(err)
+			}
+		}
+		src = jobSrc
+		skipPartial = meta.RetainedStartPartial && startOff == meta.RetainedStart
+		deferEOF = target.Record != nil && !target.Record.Status.IsTerminal()
+	} else {
+		reader, total, err := s.openResolvedArtifactsSource(deps, preResolved, effectiveRef)
+		if err != nil {
+			return nil, err
+		}
+		defer func() { _ = reader.Close() }()
+		if req.OffsetBytes < 0 || req.OffsetBytes > total {
+			return nil, &codemode.ArtifactHostError{
+				Code:    codeErrValidation,
+				Message: fmt.Sprintf("invalid_request: offsetBytes %d out of range [0,%d]", req.OffsetBytes, total),
+			}
+		}
+		startOff = req.OffsetBytes
+		if startOff > 0 {
+			baseLine, err = countNewlinesBefore(ctx, ctxReader{ctx: ctx, r: io.NewSectionReader(reader, 0, startOff)})
+			if err != nil {
+				return nil, artifactReadHostError(err)
+			}
+		}
+		src = artifactSearchSource{reader: reader, total: total}
+	}
+
+	env, err := searchRetainedOutput(
+		ctxSearchSource{ctx: ctx, src: src},
+		retainedSearchOptions{
+			Ctx:               ctx,
+			Regexp:            re,
+			StartOffset:       startOff,
+			MaxMatches:        limit,
+			ContextLines:      ctxLines,
+			SkipPartialPrefix: skipPartial,
+			DeferEOFFragment:  deferEOF,
+		},
+	)
+	if err != nil {
+		return nil, artifactReadHostError(err)
+	}
+	if env.SkippedPartialPrefix {
+		baseLine++
+	}
+	return formatArtifactSearchResult(env, baseLine), nil
+}
+
+func (s *Session) execArtifactReadOp(ctx context.Context, ref string, req codemode.BridgeArtifactRequest, preResolved *outerToolResult, backingRef string) (any, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -641,15 +921,67 @@ func (s *Session) execArtifactReadOp(ctx context.Context, ref string, req codemo
 		return nil, &codemode.ArtifactHostError{Code: codeErrCanceled, Message: err.Error()}
 	}
 	deps := newToolDeps(s)
-	reader, total, err := openArtifactTranscript(deps, ref)
+	effectiveRef := ""
+	switch {
+	case preResolved != nil && backingRef != "":
+		effectiveRef = normalizeArtifactsRef(backingRef)
+	case preResolved == nil:
+		effectiveRef = normalizeArtifactsRef(ref)
+	}
+
+	switch req.Op {
+	case "list":
+		entries, visible := s.listOuterToolResults(req.Limit)
+		out := make([]map[string]any, 0, len(entries))
+		for _, e := range entries {
+			out = append(out, outerToolResultListValue(e))
+		}
+		return map[string]any{"entries": out, "truncated": visible > len(out)}, nil
+	case "last":
+		if preResolved == nil {
+			return nil, &codemode.ArtifactHostError{Code: codeErrToolError, Message: fmt.Sprintf("invalid_request: no captured non-error outer tool result matches %q", lastRefLabel(ref))}
+		}
+		out := outerToolResultLastValue(*preResolved)
+		if effectiveRef != "" || req.OffsetSet || req.OffsetBytes > 0 {
+			page, totalBytes, err := s.readResolvedArtifactPage(ctx, deps, preResolved, effectiveRef, req, outerToolResultEntryInlineCap)
+			if err != nil {
+				return nil, err
+			}
+			if effectiveRef != "" {
+				out["handle"] = effectiveRef
+			}
+			out["bytes"] = int(totalBytes)
+			out["data"], out["encoding"], out["truncated"] = page.Data, page.Encoding, page.Continuation != nil
+		}
+		return out, nil
+
+	case "read":
+		maxBytes := req.MaxBytes
+		if maxBytes <= 0 {
+			maxBytes = defaultArtifactReadBytes
+		}
+		if maxBytes > maxArtifactReadBytes {
+			maxBytes = maxArtifactReadBytes
+		}
+		page, _, err := s.readResolvedArtifactPage(ctx, deps, preResolved, effectiveRef, req, maxBytes)
+		if err != nil {
+			return nil, err
+		}
+		return formatArtifactReadResult(page), nil
+
+	case "search":
+		return s.searchResolvedArtifact(ctx, deps, preResolved, effectiveRef, req)
+	}
+
+	reader, total, err := s.openResolvedArtifactsSource(deps, preResolved, effectiveRef)
 	if err != nil {
-		return nil, &codemode.ArtifactHostError{Code: codeErrToolError, Message: err.Error()}
+		return nil, err
 	}
 	defer func() { _ = reader.Close() }()
 
 	switch req.Op {
 	case "stat":
-		linesCount, err := countReaderLines(ctx, ctxReader{ctx: ctx, r: io.NewSectionReader(reader, 0, total)})
+		linesCount, err := countReaderLines(ctx, ctxReader{ctx: ctx, r: io.NewSectionReader(ctxReaderAt{ctx: ctx, r: reader}, 0, total)})
 		if err != nil {
 			return nil, artifactReadHostError(err)
 		}
@@ -658,72 +990,6 @@ func (s *Session) execArtifactReadOp(ctx context.Context, ref string, req codemo
 			"bytes": total,
 			"lines": linesCount,
 		}, nil
-
-	case "read":
-		offset := req.OffsetBytes
-		if offset < 0 || offset > total {
-			return nil, &codemode.ArtifactHostError{
-				Code:    codeErrValidation,
-				Message: fmt.Sprintf("invalid_request: offsetBytes %d out of range [0,%d]", offset, total),
-			}
-		}
-		maxBytes := req.MaxBytes
-		if maxBytes <= 0 {
-			maxBytes = defaultArtifactReadBytes
-		}
-		if maxBytes > maxArtifactReadBytes {
-			maxBytes = maxArtifactReadBytes
-		}
-		ra := ctxReaderAt{ctx: ctx, r: reader}
-		page, err := readRetainedPageWithMaxBytes(ra, 0, total, offset, maxBytes)
-		if err != nil {
-			return nil, artifactReadHostError(err)
-		}
-		// When paging across a valid UTF-8 stream (not at EOF), trim a split
-		// trailing multibyte rune so consecutive UTF-8 pages concatenate cleanly;
-		// mid-rune starts or binary bytes stay lossless base64 from readRetainedPage.
-		if page.Encoding == "base64" && page.Continuation != nil {
-			if raw, decErr := base64.StdEncoding.DecodeString(page.Data); decErr == nil && len(raw) > 0 {
-				trimmed := runetrim.TrimTrailingPartial(raw)
-				switch {
-				case len(trimmed) > 0 && len(trimmed) < len(raw) && utf8.Valid(trimmed):
-					page, err = readRetainedPageWithMaxBytes(ra, 0, total, offset, len(trimmed))
-					if err != nil {
-						return nil, artifactReadHostError(err)
-					}
-				case len(trimmed) == 0 && !utf8.FullRune(raw):
-					// Tiny maxBytes smaller than one leading multibyte rune: expand up to UTFMax
-					// so UTF-8 paging still advances by one complete character.
-					if runePage, rErr := readRetainedPageWithMaxBytes(ra, 0, total, offset, utf8.UTFMax); rErr == nil {
-						var runeRaw []byte
-						if runePage.Encoding == "utf8" {
-							runeRaw = []byte(runePage.Data)
-						} else if d, dErr := base64.StdEncoding.DecodeString(runePage.Data); dErr == nil {
-							runeRaw = d
-						}
-						if _, sz := utf8.DecodeRune(runeRaw); sz > 0 && utf8.Valid(runeRaw[:sz]) {
-							if exact, eErr := readRetainedPageWithMaxBytes(ra, 0, total, offset, sz); eErr == nil {
-								page = exact
-							}
-						}
-					}
-				}
-			}
-		}
-		res := map[string]any{
-			"data":        page.Data,
-			"encoding":    page.Encoding,
-			"offsetBytes": page.OffsetBytes,
-			"bytesRead":   int(page.BytesReturned),
-			"totalBytes":  page.TotalBytes,
-			"eof":         page.Continuation == nil,
-		}
-		if page.Continuation != nil {
-			res["continuation"] = map[string]any{
-				"offsetBytes": page.Continuation.OffsetBytes,
-			}
-		}
-		return res, nil
 
 	case "lines":
 		startLine := req.StartLine
@@ -737,7 +1003,7 @@ func (s *Session) execArtifactReadOp(ctx context.Context, ref string, req codemo
 		if count > maxArtifactLineCount {
 			count = maxArtifactLineCount
 		}
-		selected, totalLines, clippedLines, eof, err := readArtifactLineWindow(ctx, ctxReader{ctx: ctx, r: io.NewSectionReader(reader, 0, total)}, startLine, count)
+		selected, totalLines, clippedLines, eof, err := readArtifactLineWindow(ctx, ctxReader{ctx: ctx, r: io.NewSectionReader(ctxReaderAt{ctx: ctx, r: reader}, 0, total)}, startLine, count)
 		if err != nil {
 			return nil, artifactReadHostError(err)
 		}
@@ -751,85 +1017,6 @@ func (s *Session) execArtifactReadOp(ctx context.Context, ref string, req codemo
 			res["truncated"] = true
 			res["clippedLines"] = clippedLines
 			res["hint"] = "one or more returned lines were clipped to fit line/frame limits; use artifacts.read(ref, { offsetBytes, maxBytes }) to read their complete content"
-		}
-		return res, nil
-
-	case "search":
-		if req.Pattern == "" {
-			return nil, &codemode.ArtifactHostError{Code: codeErrValidation, Message: "invalid_request: pattern is required"}
-		}
-		if req.OffsetBytes < 0 || req.OffsetBytes > total {
-			return nil, &codemode.ArtifactHostError{
-				Code:    codeErrValidation,
-				Message: fmt.Sprintf("invalid_request: offsetBytes %d out of range [0,%d]", req.OffsetBytes, total),
-			}
-		}
-		pat := req.Pattern
-		if req.IgnoreCase {
-			pat = "(?i)" + pat
-		}
-		re, err := regexp.Compile(pat)
-		if err != nil {
-			return nil, &codemode.ArtifactHostError{Code: codeErrValidation, Message: fmt.Sprintf("invalid_request: invalid RE2 pattern: %v", err)}
-		}
-		limit := req.Limit
-		if limit <= 0 {
-			limit = retainedSearchMaxMatches
-		}
-		if limit > retainedSearchMaxMatches {
-			limit = retainedSearchMaxMatches
-		}
-		ctxLines := min(max(req.ContextLines, 0), 10)
-		baseLine := 0
-		if req.OffsetBytes > 0 {
-			baseLine, err = countNewlinesBefore(ctx, ctxReader{ctx: ctx, r: io.NewSectionReader(reader, 0, req.OffsetBytes)})
-			if err != nil {
-				return nil, artifactReadHostError(err)
-			}
-		}
-		env, err := searchRetainedOutput(
-			ctxSearchSource{ctx: ctx, src: artifactSearchSource{reader: reader, total: total}},
-			retainedSearchOptions{
-				Ctx:          ctx,
-				Regexp:       re,
-				StartOffset:  req.OffsetBytes,
-				MaxMatches:   limit,
-				ContextLines: ctxLines,
-			},
-		)
-		if err != nil {
-			return nil, artifactReadHostError(err)
-		}
-		matches := make([]artifactSearchMatch, 0, len(env.Matches))
-		for _, m := range env.Matches {
-			matches = append(matches, artifactSearchMatch{
-				Line:       baseLine + 1 + m.LineOffset,
-				ByteOffset: m.LineStartByte,
-				Text:       m.Line,
-				Before:     m.Before,
-				After:      m.After,
-			})
-		}
-		truncated := !env.SearchComplete || len(env.SkippedOversized) > 0
-		res := map[string]any{
-			"matches":   matches,
-			"truncated": truncated,
-		}
-		if env.Continuation != nil {
-			res["continuation"] = map[string]any{
-				"offsetBytes": env.Continuation.OffsetBytes,
-			}
-		}
-		if len(env.SkippedOversized) > 0 {
-			skipped := make([]map[string]any, 0, len(env.SkippedOversized))
-			for _, sk := range env.SkippedOversized {
-				skipped = append(skipped, map[string]any{
-					"startByte": sk.StartByte,
-					"endByte":   sk.EndByte,
-				})
-			}
-			res["skippedOversized"] = skipped
-			res["hint"] = "oversized line(s) were skipped; use artifacts.read(ref, { offsetBytes, maxBytes }) to inspect those byte ranges"
 		}
 		return res, nil
 
@@ -1001,7 +1188,7 @@ type artifactSearchMatch struct {
 	After      []string `json:"after,omitempty"`
 }
 
-func applyArtifactHookUpdatedInput(req *codemode.BridgeArtifactRequest, rawArgs json.RawMessage) error {
+func applyArtifactHookUpdatedInput(req *codemode.BridgeArtifactRequest, backingRef *string, initialHookRef string, rawArgs json.RawMessage) error {
 	var updated map[string]any
 	if err := json.Unmarshal(rawArgs, &updated); err != nil {
 		return fmt.Errorf("invalid_request: invalid hook updatedInput JSON: %w", err)
@@ -1027,19 +1214,34 @@ func applyArtifactHookUpdatedInput(req *codemode.BridgeArtifactRequest, rawArgs 
 			if !ok {
 				return errors.New("invalid_request: transcript_ref must be a string")
 			}
-			req.Ref = strings.TrimSpace(s)
+			if req.Op == "list" {
+				return fmt.Errorf("invalid_request: transcript_ref rewrite cannot be honored by artifacts.%s", req.Op)
+			}
+			s = normalizeArtifactsRef(s)
+			if backingRef != nil && *backingRef == "" && isCallResultRef(initialHookRef) && s == initialHookRef {
+				continue
+			}
+			if !isConcreteArtifactsRef(s) {
+				return errors.New("invalid_request: PreToolUse updatedInput.transcript_ref must be a concrete artifact:<id> or job:<job_id>")
+			}
+			if backingRef != nil {
+				*backingRef = s
+			} else {
+				req.Ref = s
+			}
 		case "offset_bytes":
 			off, err := parseNonNegInt64(k, v)
 			if err != nil {
 				return err
 			}
-			if req.Op != "read" && req.Op != "search" {
+			if req.Op != "read" && req.Op != "search" && req.Op != "last" {
 				if off != 0 {
 					return fmt.Errorf("invalid_request: offset_bytes rewrite cannot be honored by artifacts.%s", req.Op)
 				}
 				continue
 			}
 			req.OffsetBytes = off
+			req.OffsetSet = true
 		case "output_match":
 			s, ok := v.(string)
 			if !ok {

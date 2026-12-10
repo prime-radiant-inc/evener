@@ -162,9 +162,10 @@ func (cm *Manager) completeSummarization(ctx context.Context, profile *provider.
 		return accept(resp)
 	}
 	req := llm.Request{
-		Messages:       []llm.Message{llm.User(prompt)},
-		AdapterTimeout: cm.AdapterTimeout,
-		RequireNoTools: true,
+		Messages:           []llm.Message{llm.User(prompt)},
+		AdapterTimeout:     cm.AdapterTimeout,
+		RequireNoTools:     true,
+		DisablePromptCache: true,
 	}
 	callCtx, attemptGroupScope := llm.BeginAPIAttemptGroupScope(ctx)
 

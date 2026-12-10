@@ -141,8 +141,8 @@ return {
 		if strings.Join(out.WSKeys, ",") != "keys,reset" {
 			t.Fatalf("workspace keys = %v, want [keys reset]", out.WSKeys)
 		}
-		if strings.Join(out.ArtKeys, ",") != "lines,read,search,stat" {
-			t.Fatalf("artifacts keys = %v, want [lines read search stat]", out.ArtKeys)
+		if strings.Join(out.ArtKeys, ",") != "last,lines,list,read,search,stat" {
+			t.Fatalf("artifacts keys = %v, want [last lines list read search stat]", out.ArtKeys)
 		}
 	})
 
@@ -166,6 +166,10 @@ return {
 			{
 				code:       `await artifacts.search("artifact:1", "ERR", { context_lines: 2, ignore_case: true });`,
 				wantTokens: []string{"context_lines", "contextLines", "ignore_case", "ignoreCase", "matches"},
+			},
+			{
+				code:       `await artifacts.list({ max_results: 5 });`,
+				wantTokens: []string{"max_results", "limit"},
 			},
 		}
 		for _, tc := range cases {
@@ -203,19 +207,21 @@ try {
 		}
 
 		okDone, okCalls := evalWithRealBootstrap(t, h, nextGen(), `
-const [st, rd, ln, sr] = await Promise.all([
+const [st, rd, ln, sr, ls, lt] = await Promise.all([
   artifacts.stat("artifact:1"),
   artifacts.read("artifact:1", { offsetBytes: 12, maxBytes: 40000 }),
   artifacts.lines("artifact:1", { startLine: 5, count: 20 }),
   artifacts.search("artifact:1", "ERR", { limit: 10, ignoreCase: true, contextLines: 2 }),
+  artifacts.list({ limit: 5 }),
+  artifacts.last("shell"),
 ]);
-return { st, rd, ln, sr };
+return { st, rd, ln, sr, ls, lt };
 `)
 		if !okDone.OK {
 			t.Fatalf("valid camelCase artifacts.* calls failed: %+v", okDone)
 		}
-		if len(okCalls) != 4 {
-			t.Fatalf("valid artifacts.* host RPCs = %d, want 4", len(okCalls))
+		if len(okCalls) != 6 {
+			t.Fatalf("valid artifacts.* host RPCs = %d, want 6", len(okCalls))
 		}
 	})
 }
@@ -670,6 +676,206 @@ return {
 		wantNoOverlap := []string{"😀🚀", "🎉"}
 		if strings.Join(got.NoOverlap, "|") != strings.Join(wantNoOverlap, "|") {
 			t.Fatalf("chunks noOverlap = %q, want %q", got.NoOverlap, wantNoOverlap)
+		}
+	})
+
+	t.Run("shell .stdout/.data aliases stay snapshot-safe and artifacts.last decorates .stdout", func(t *testing.T) {
+		h.send(codemodewire.FrameEvalCell, 10, "cell-shell-shape", codemodewire.EvalCellPayload{
+			Code: `
+const shellRes = await tools.shell({ command: "echo ok", intent: "probe shell shape" });
+const bufShell = await tools.shell({ command: "echo buf", intent: "probe buffered shell" });
+const shellSet = await tools.shell({ command: "echo set", intent: "probe .data setter" });
+shellSet.data = "custom";
+const mcpRes = await tools.mcp__demo__op({ x: 1 });
+const lastShell = await artifacts.last("shell");
+const lastShellBin = await artifacts.last("exec_command");
+const lastRead = await artifacts.last({ tool: "read_file" });
+return {
+  shellSetData: shellSet.data,
+  mcpHasData: "data" in mcpRes,
+  output: shellRes.output,
+  stdout: shellRes.stdout,
+  text: shellRes.text,
+  dataOutput: shellRes.data.output,
+  dataStdout: shellRes.data.stdout,
+  dataSameRef: shellRes.data === shellRes,
+  hasEnumStdout: Object.keys(shellRes).includes("stdout"),
+  shellJSONHasStdout: JSON.stringify(shellRes).includes('"stdout"'),
+  bufStdout: bufShell.stdout,
+  bufStderr: bufShell.stderr,
+  bufHasEnumStdout: Object.keys(bufShell).includes("stdout"),
+  bufHasEnumStderr: Object.keys(bufShell).includes("stderr"),
+  bufJSONHasStdout: JSON.stringify(bufShell).includes('"stdout"'),
+  hasEnumData: Object.keys(shellRes).includes("data"),
+  hasEnumText: Object.keys(shellRes).includes("text"),
+  lastShellStdout: lastShell.stdout,
+  lastShellData: lastShell.data,
+  lastShellBinStdout: lastShellBin.stdout,
+  lastShellBinData: lastShellBin.data,
+  lastShellHasEnumStdout: Object.keys(lastShell).includes("stdout"),
+  lastShellJSONHasStdout: JSON.stringify(lastShell).includes('"stdout"'),
+  lastReadStdout: lastRead.stdout,
+  lastReadData: lastRead.data,
+  lastReadHasEnumStdout: Object.keys(lastRead).includes("stdout"),
+  lastReadJSONHasStdout: JSON.stringify(lastRead).includes('"stdout"'),
+};
+`,
+		})
+		var done1 codemodewire.CellDonePayload
+		for {
+			f := h.readFrame()
+			switch f.Type {
+			case codemodewire.FrameHostCall:
+				var hc codemodewire.HostCallPayload
+				if err := codemodewire.DecodePayload(f, &hc); err != nil {
+					t.Fatalf("decode host_call: %v", err)
+				}
+				var raw json.RawMessage
+				switch hc.Method {
+				case "tool":
+					var call struct {
+						Name string `json:"name"`
+						Args struct {
+							Command string `json:"command"`
+						} `json:"args"`
+					}
+					_ = json.Unmarshal(hc.Args, &call)
+					if call.Name == "mcp__demo__op" {
+						raw = json.RawMessage(`{"ok":true}`)
+					} else if call.Args.Command == "echo buf" {
+						raw = json.RawMessage(`{"stdout":"buf-out\n","stderr":"buf-err\n","exit_code":0,"status":"completed","mode":"foreground"}`)
+					} else {
+						raw = json.RawMessage(`{"output":"ok\n","stderr":"","exit_code":0,"status":"completed","mode":"foreground"}`)
+					}
+				case "artifact":
+					var a struct {
+						Op  string `json:"op"`
+						Ref string `json:"ref"`
+					}
+					_ = json.Unmarshal(hc.Args, &a)
+					switch {
+					case a.Op == "last" && a.Ref == "shell":
+						raw = json.RawMessage(`{"tool":"shell","callId":"c-1","data":"ls out\n","bytes":7,"ref":"call:c-1"}`)
+					case a.Op == "last" && a.Ref == "exec_command":
+						raw = json.RawMessage(`{"tool":"shell","callId":"c-bin","data":"//8=","encoding":"base64","bytes":2,"ref":"call:c-bin"}`)
+					default:
+						raw = json.RawMessage(`{"tool":"read_file","callId":"c-2","data":"1\tfile line","bytes":12,"ref":"call:c-2"}`)
+					}
+				}
+				h.send(codemodewire.FrameHostResponse, 10, f.ReqID, codemodewire.HostResponsePayload{
+					OK:     true,
+					Result: raw,
+				})
+			case codemodewire.FrameCellDone:
+				if err := codemodewire.DecodePayload(f, &done1); err != nil {
+					t.Fatalf("decode cell_done: %v", err)
+				}
+				goto gotShellShape
+			}
+		}
+	gotShellShape:
+		if !done1.OK {
+			t.Fatalf("shell shape cell failed: %+v", done1)
+		}
+		//nolint:tagliatelle // Decodes camelCase properties returned by JS test cells.
+		var out struct {
+			ShellSetData           string `json:"shellSetData"`
+			MCPHasData             bool   `json:"mcpHasData"`
+			Output                 string `json:"output"`
+			Stdout                 string `json:"stdout"`
+			Text                   string `json:"text"`
+			DataOutput             string `json:"dataOutput"`
+			DataStdout             string `json:"dataStdout"`
+			DataSameRef            bool   `json:"dataSameRef"`
+			HasEnumStdout          bool   `json:"hasEnumStdout"`
+			ShellJSONHasStdout     bool   `json:"shellJSONHasStdout"`
+			BufStdout              string `json:"bufStdout"`
+			BufStderr              string `json:"bufStderr"`
+			BufHasEnumStdout       bool   `json:"bufHasEnumStdout"`
+			BufHasEnumStderr       bool   `json:"bufHasEnumStderr"`
+			BufJSONHasStdout       bool   `json:"bufJSONHasStdout"`
+			HasEnumData            bool   `json:"hasEnumData"`
+			HasEnumText            bool   `json:"hasEnumText"`
+			LastShellStdout        string `json:"lastShellStdout"`
+			LastShellData          string `json:"lastShellData"`
+			LastShellBinStdout     string `json:"lastShellBinStdout"`
+			LastShellBinData       string `json:"lastShellBinData"`
+			LastShellHasEnumStdout bool   `json:"lastShellHasEnumStdout"`
+			LastShellJSONHasStdout bool   `json:"lastShellJSONHasStdout"`
+			LastReadStdout         string `json:"lastReadStdout"`
+			LastReadData           string `json:"lastReadData"`
+			LastReadHasEnumStdout  bool   `json:"lastReadHasEnumStdout"`
+			LastReadJSONHasStdout  bool   `json:"lastReadJSONHasStdout"`
+		}
+		if err := json.Unmarshal(done1.Result, &out); err != nil {
+			t.Fatalf("unmarshal: %v (%s)", err, string(done1.Result))
+		}
+		if out.ShellSetData != "custom" || out.MCPHasData {
+			t.Fatalf("shell .data setter or MCP .data scoping mismatch: %+v", out)
+		}
+		if out.Output != "ok\n" || out.Stdout != "ok\n" || out.Text != "ok\n" ||
+			out.DataOutput != "ok\n" || out.DataStdout != "ok\n" || !out.DataSameRef ||
+			out.HasEnumStdout || out.ShellJSONHasStdout ||
+			out.HasEnumData || out.HasEnumText {
+			t.Fatalf("shell result decoration mismatch: %+v", out)
+		}
+		if out.BufStdout != "buf-out\n" || out.BufStderr != "buf-err\n" ||
+			!out.BufHasEnumStdout || !out.BufHasEnumStderr || !out.BufJSONHasStdout {
+			t.Fatalf("buffered shell native stdout/stderr must remain enumerable: %+v", out)
+		}
+		if out.LastShellStdout != "ls out\n" || out.LastShellData != "ls out\n" || out.LastShellHasEnumStdout || out.LastShellJSONHasStdout ||
+			out.LastShellBinStdout != "" || out.LastShellBinData != "//8=" ||
+			out.LastReadStdout != "" || out.LastReadData != "1\tfile line" || out.LastReadHasEnumStdout || out.LastReadJSONHasStdout {
+			t.Fatalf("artifacts.last stdout decoration mismatch: %+v", out)
+		}
+		if len(done1.WorkspaceSnapshot) == 0 {
+			t.Fatal("expected non-empty WorkspaceSnapshot after binding shellRes")
+		}
+
+		// Restore the snapshot in a fresh worker to prove non-enumerable .data never causes circularity.
+		h2 := startWorker(t, "test-getters-restore", 1)
+		h2.send(codemodewire.FrameInit, 0, "init-restore", codemodewire.InitPayload{
+			ProtocolVersion:   codemodewire.ProtocolVersion,
+			BuildID:           "test-getters-restore",
+			BootstrapJS:       bootstrapJS,
+			WorkspaceSnapshot: done1.WorkspaceSnapshot,
+		})
+		if rf := h2.readFrame(); rf.Type != codemodewire.FrameReady {
+			t.Fatalf("expected ready on restored worker, got %q", rf.Type)
+		}
+		done2, _ := evalWithRealBootstrap(t, h2, 1, `return { output: shellRes.output, bufStdout: bufShell.stdout, bufStderr: bufShell.stderr };`)
+		if !done2.OK {
+			t.Fatalf("restored worker cell failed: %+v", done2)
+		}
+		//nolint:tagliatelle // Decodes camelCase properties returned by JS test cells.
+		var restored struct {
+			Output    string `json:"output"`
+			BufStdout string `json:"bufStdout"`
+			BufStderr string `json:"bufStderr"`
+		}
+		if err := json.Unmarshal(done2.Result, &restored); err != nil || restored.Output != "ok\n" || restored.BufStdout != "buf-out\n" || restored.BufStderr != "buf-err\n" {
+			t.Fatalf("restored shell results = %s (err=%v), want output=ok\\n bufStdout=buf-out\\n bufStderr=buf-err\\n", string(done2.Result), err)
+		}
+
+		// Verify frozen/non-extensible host return objects and throwing decorators never hang or crash.
+		done3, _ := evalWithRealBootstrap(t, h2, 2, `
+const orig = globalThis.__hostCall;
+globalThis.__hostCall = () => Promise.resolve(Object.freeze({ output: "frozen" }));
+try {
+  const fr = await tools.shell({ command: "true", intent: "frozen" });
+  globalThis.__hostCall = () => Promise.resolve({ get output() { throw new Error("boom-getter"); } });
+  let caught = "";
+  try { await tools.shell({ command: "true", intent: "throw" }); } catch (e) { caught = e.message; }
+  return { frozenOut: fr.output, caught };
+} finally {
+  globalThis.__hostCall = orig;
+}
+`)
+		if !done3.OK {
+			t.Fatalf("frozen/throwing decorator cell failed: %+v", done3)
+		}
+		if !strings.Contains(string(done3.Result), `"frozenOut":"frozen"`) || !strings.Contains(string(done3.Result), `"caught":"boom-getter"`) {
+			t.Fatalf("frozen/throwing decorator result = %s", string(done3.Result))
 		}
 	})
 }

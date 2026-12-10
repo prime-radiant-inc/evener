@@ -212,12 +212,12 @@ func unindexedEntry(ctx context.Context, cfg hubcore.WebConfig, threadID string)
 		if err != nil {
 			return hubcore.PastEntry{}, false, err
 		}
-		if found.ID != "" {
+		if found.Row().ID != "" {
 			return hubcore.PastEntry{}, false, fmt.Errorf("session %s has ambiguous project ownership", threadID)
 		}
-		found = hubcore.PastEntry{ID: threadID, Meta: meta, StateDir: dir}
+		found = hubcore.NewPastEntryFromMeta(meta, dir)
 	}
-	return found, found.ID != "", nil
+	return found, found.Row().ID != "", nil
 }
 
 // rosterView answers the ownership questions an ancestry walk asks, either

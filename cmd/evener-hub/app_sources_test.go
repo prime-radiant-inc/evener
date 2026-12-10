@@ -26,7 +26,7 @@ func TestHubKnowsRefDoesNotScanSavedTranscript(t *testing.T) {
 	}
 	defer func() { pastDerivedTotalsScan = original }()
 
-	if !hubKnowsRef(cfg, localAppRef(entry.Meta.ID)) {
+	if !hubKnowsRef(cfg, localAppRef(entry.Row().ID)) {
 		t.Fatal("known session rejected")
 	}
 	if scanCalls != 0 {
@@ -48,7 +48,7 @@ func TestHubKnowsRefKeepsKnownSessionWithoutTranscript(t *testing.T) {
 		if _, err := os.Stat(path); !os.IsNotExist(err) {
 			t.Fatalf("fixture transcript still present: %v", err)
 		}
-		if !hubKnowsRef(cfg, localAppRef(entry.Meta.ID)) {
+		if !hubKnowsRef(cfg, localAppRef(entry.Row().ID)) {
 			t.Fatal("known session with no transcript rejected")
 		}
 	})
@@ -72,7 +72,7 @@ func TestHubKnowsRefKeepsKnownSessionWithoutTranscript(t *testing.T) {
 // the answer is about this hub's saved local past, not about any ref shape.
 func TestHubKnowsRefRejectsUnknownReferences(t *testing.T) {
 	cfg, entry, _ := seedIndexedPastSession(t, completedExecution("turn_known"))
-	ref := localAppRef(entry.Meta.ID)
+	ref := localAppRef(entry.Row().ID)
 	if !hubKnowsRef(cfg, ref) {
 		t.Fatalf("known local reference %q rejected", ref)
 	}
@@ -84,7 +84,7 @@ func TestHubKnowsRefRejectsUnknownReferences(t *testing.T) {
 	}{
 		{name: "nil past", cfg: hubcore.WebConfig{}, ref: ref},
 		{name: "missing local id", cfg: cfg, ref: localAppRef("02wMz5Txv47YP64RR3B9YJ")},
-		{name: "remote ref with existing local id", cfg: cfg, ref: "remote:" + entry.Meta.ID},
+		{name: "remote ref with existing local id", cfg: cfg, ref: "remote:" + entry.Row().ID},
 		{name: "malformed ref", cfg: cfg, ref: "not-a-ref"},
 		{name: "empty ref", cfg: cfg, ref: ""},
 	}

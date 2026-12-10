@@ -53,7 +53,7 @@ func TestSavedACPMCPReadAdvertisesSharedNotes(t *testing.T) {
 			if !ok {
 				t.Fatalf("saved ACP fixture is not indexed")
 			}
-			thread, err := pastEntryThread(t.Context(), cfg, entry, false)
+			thread, err := pastEntryThread(t.Context(), cfg, entry, pastThreadMeta(t, entry), false)
 			if err != nil {
 				t.Fatalf("saved ACP read: %v", err)
 			}
@@ -113,7 +113,11 @@ func TestAmbiguousACPMCPListRowKeepsThreadSharedNotes(t *testing.T) {
 			// owner by giving the same session a second project root.
 			cfg.Past = hubcore.NewPastIndex("")
 			second := filepath.Join(cfg.StateDir, "projects", "project-second-0000000000")
-			if err := schema.SaveSessionMeta(second, entry.Meta); err != nil {
+			entryMeta, err := entry.MetaFor()
+			if err != nil {
+				t.Fatalf("load the saved fixture's meta: %v", err)
+			}
+			if err := schema.SaveSessionMeta(second, entryMeta); err != nil {
 				t.Fatalf("save the second owner's meta: %v", err)
 			}
 			live := appwire.Thread{
