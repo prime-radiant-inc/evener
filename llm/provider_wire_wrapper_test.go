@@ -4,34 +4,20 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
-	"sync"
 	"testing"
 
 	"primeradiant.com/evener/llm"
 	"primeradiant.com/evener/llm/apilog"
+	"primeradiant.com/evener/llm/internal/transporttest"
 	"primeradiant.com/evener/llm/registry"
 )
 
 type wrapperWireCaptureSink struct {
-	mu       sync.Mutex
-	attempts []apilog.APIAttemptRecord
-}
-
-func (s *wrapperWireCaptureSink) AppendAttempt(_ context.Context, record apilog.APIAttemptRecord) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.attempts = append(s.attempts, record)
-	return nil
-}
-
-func (*wrapperWireCaptureSink) AppendSettlement(context.Context, apilog.APIAttemptGroupSettlement) error {
-	return nil
+	transporttest.CaptureSink
 }
 
 func (s *wrapperWireCaptureSink) snapshot() []apilog.APIAttemptRecord {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return append([]apilog.APIAttemptRecord(nil), s.attempts...)
+	return s.Records()
 }
 
 // TestVendorInstancesInheritWireCaptureExactlyOnce is the wrapper-factory

@@ -6,39 +6,22 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
-	"sync"
 	"testing"
 	"testing/synctest"
 	"time"
 
 	"primeradiant.com/evener/llm"
 	"primeradiant.com/evener/llm/apilog"
+	"primeradiant.com/evener/llm/internal/transporttest"
 )
 
 // captureSink collects the api-log attempt records a call emits.
 type captureSink struct {
-	mu       sync.Mutex
-	attempts []apilog.APIAttemptRecord
+	transporttest.CaptureSink
 }
 
-func (s *captureSink) AppendAttempt(_ context.Context, r apilog.APIAttemptRecord) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.attempts = append(s.attempts, r)
-	return nil
-}
-
-func (s *captureSink) AppendSettlement(context.Context, apilog.APIAttemptGroupSettlement) error {
-	return nil
-}
-
-// records returns a copy of the attempts appended so far. Every read goes
-// through it: the producer appends from its own goroutine, so an unguarded
-// read is only accidentally safe.
 func (s *captureSink) records() []apilog.APIAttemptRecord {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return append([]apilog.APIAttemptRecord(nil), s.attempts...)
+	return s.Records()
 }
 
 // twoChatChunks is the opening of a Chat Completions stream: two content
