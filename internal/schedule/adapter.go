@@ -11,7 +11,6 @@ import (
 
 // Run statuses persisted in state.json.
 const (
-	StatusClaimed     = "claimed"
 	StatusPending     = "pending"
 	StatusRunning     = "running"
 	StatusSucceeded   = "succeeded"
@@ -68,12 +67,6 @@ var (
 	// ErrActiveRun reports that a manual run was refused because the job already
 	// has a live active_run.
 	ErrActiveRun = errors.New("schedule job already has an active run")
-
-	// ErrLivenessUnconfirmed reports that a remote peer permanently lacks
-	// serving-facts attestation (e.g. an older peer) and returned a cold,
-	// non-terminal projection. The loop defers while within max_run, then
-	// settles once max_run elapses or Delete cancels the run.
-	ErrLivenessUnconfirmed = errors.New("schedule remote peer liveness unconfirmed")
 )
 
 // Target describes the observed state of an existing session target.
@@ -119,7 +112,6 @@ type TurnInput struct {
 	ExpectedInstanceID string
 	ClientMutationID   string
 	Input              string
-	Repair             bool
 }
 
 // TurnResult identifies the turn accepted by StartTurn.

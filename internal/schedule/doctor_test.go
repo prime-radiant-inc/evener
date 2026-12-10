@@ -2,176 +2,201 @@ package schedule
 
 import (
 	"context"
-	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
 	"time"
 )
 
-func TestDoctor_CorruptTOMLSurfacesStuckActiveRuns(t *testing.T) {
-	t.Parallel()
-
-	dir := t.TempDir()
-	slot := time.Date(2026, 12, 7, 8, 0, 0, 0, time.UTC)
-	now := slot.Add(DefaultGrace + time.Hour)
-
-	writeJobFile(t, dir, "corrupt-running", `cron = [unclosed`, slot)
-	writeJobFile(t, dir, "corrupt-pending", `cron = [unclosed`, slot)
-
+func writeStateJobs(t *testing.T, dir string, jobs map[string]*JobState) {
+	t.Helper()
 	store := NewStore(filepath.Join(dir, "state.json"))
-	runR := Run{
-		RunID: "run_dr", Slot: slot, StartedAt: slot,
-		Status: StatusRunning, Ref: "local:sess-dr", SessionID: "sess-dr", TurnID: "turn-dr",
-	}
-	runP := Run{
-		RunID: "run_dp", Slot: slot, Status: StatusPending, Attempt: 1,
-	}
-	if err := store.Save(State{
-		Version: StateVersion,
-		Jobs: map[string]*JobState{
-			"corrupt-running": {LastSlot: slot, ActiveRun: &runR},
-			"corrupt-pending": {LastSlot: slot, ActiveRun: &runP},
-		},
-	}); err != nil {
-		t.Fatal(err)
-	}
-
-	findings, err := Doctor(context.Background(), DoctorInput{
-		SchedulesDir: dir,
-		Now:          func() time.Time { return now },
-	})
-	if err != nil {
-		t.Fatalf("Doctor: %v", err)
-	}
-
-	hasFinding := func(jobID, cond string) bool {
-		for _, f := range findings {
-			if f.JobID == jobID && f.Condition == cond {
-				return true
-			}
-		}
-		return false
-	}
-
-	for _, want := range []struct {
-		jobID string
-		cond  string
-	}{
-		{"corrupt-running", ConditionTOMLParseError},
-		{"corrupt-running", ConditionRunPastMaxRun},
-		{"corrupt-pending", ConditionTOMLParseError},
-		{"corrupt-pending", ConditionPendingPastGrace},
-	} {
-		if !hasFinding(want.jobID, want.cond) {
-			t.Errorf("missing finding (%s, %s) in %+v", want.jobID, want.cond, findings)
-		}
-	}
-	if hasFinding("corrupt-running", ConditionOrphanStateEntry) || hasFinding("corrupt-pending", ConditionOrphanStateEntry) {
-		t.Errorf("unexpected orphan_state_entry for corrupt TOML files: %+v", findings)
+	st := emptyState()
+	st.Jobs = jobs
+	if err := store.Save(st); err != nil {
+		t.Fatalf("write state: %v", err)
 	}
 }
 
-func TestDoctor_NextFireUsesLatestCollapsedOccurrenceAndFlagsClaimedPastGrace(t *testing.T) {
-	t.Parallel()
-	dir := t.TempDir()
-	// Daily at 08:00 UTC with 6h grace.
-	// Job A (within_grace): LastSlot = Monday 08:00, now = Wednesday 08:05.
-	// Tuesday 08:00 collapses; latest due slot is Wednesday 08:00 (5m old <= 6h grace) -> NO next_fire_past_grace!
-	// Job B (past_grace): LastSlot = Monday 08:00, now = Wednesday 15:00.
-	// Latest due slot is Wednesday 08:00 (7h old > 6h grace) -> next_fire_past_grace for Wednesday 08:00, summary next_fire = Thursday 08:00!
-	// Job C (disabled): enabled = false, LastSlot = Monday 08:00 -> omits next_fire in summary and emits no overdue warning.
-	// Job D (claimed_past_grace): ActiveRun StatusClaimed past grace -> emits ConditionPendingPastGrace.
-	for _, spec := range []struct {
-		id      string
-		enabled bool
-	}{
-		{"within-grace", true},
-		{"past-grace", true},
-		{"disabled-job", false},
-		{"claimed-stuck", true},
-	} {
-		tomlSrc := fmt.Sprintf("id = %q\nenabled = %t\ncron = \"0 8 * * *\"\ntimezone = \"UTC\"\nsession = \"fresh\"\nmodel = \"anthropic/claude-sonnet-4-5\"\ncwd = \"/srv/repo\"\ngrace = \"6h\"\nprompt = \"hi\"\n", spec.id, spec.enabled)
-		if err := os.WriteFile(filepath.Join(dir, spec.id+".toml"), []byte(tomlSrc), 0o600); err != nil {
-			t.Fatal(err)
+func doctorFindings(t *testing.T, dir string, inspect SessionInspector) []Finding {
+	t.Helper()
+	findings, err := Doctor(context.Background(), DoctorInput{
+		SchedulesDir: dir, Now: func() time.Time { return baseNow }, InspectSession: inspect,
+	})
+	if err != nil {
+		t.Fatalf("doctor: %v", err)
+	}
+	return findings
+}
+
+func findByCondition(findings []Finding, condition, jobID string) *Finding {
+	for i := range findings {
+		if findings[i].Condition == condition && (jobID == "" || findings[i].JobID == jobID) {
+			return &findings[i]
 		}
 	}
+	return nil
+}
 
-	mon := time.Date(2026, 12, 7, 8, 0, 0, 0, time.UTC)
-	wedMorning := time.Date(2026, 12, 9, 8, 5, 0, 0, time.UTC)
-	wedAfternoon := time.Date(2026, 12, 9, 15, 0, 0, 0, time.UTC)
+func writeJob(t *testing.T, dir string, def Definition) {
+	t.Helper()
+	if err := writeDefinitionFile(filepath.Join(dir, def.ID+".toml"), def); err != nil {
+		t.Fatalf("write job: %v", err)
+	}
+}
 
-	store := NewStore(filepath.Join(dir, "state.json"))
-	claimedRun := Run{RunID: "run_claimed_old", Slot: mon, Status: StatusClaimed, Attempt: 1}
-	if err := store.Save(State{
-		Version: StateVersion,
-		Jobs: map[string]*JobState{
-			"within-grace":  {LastSlot: mon},
-			"past-grace":    {LastSlot: mon},
-			"disabled-job":  {LastSlot: mon},
-			"claimed-stuck": {LastSlot: mon, ActiveRun: &claimedRun},
-		},
-	}); err != nil {
+func TestDoctorReportsParseErrorsAndSummaries(t *testing.T) {
+	dir := t.TempDir()
+	def := testDef("job")
+	def.Cron = "0 * * * *"
+	writeJob(t, dir, def)
+	if err := os.WriteFile(filepath.Join(dir, "broken.toml"), []byte("not = ["), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	writeStateJobs(t, dir, map[string]*JobState{"job": {LastSlot: baseNow.Add(-30 * time.Minute)}})
+	findings := doctorFindings(t, dir, nil)
+	if findByCondition(findings, ConditionTOMLParseError, "broken") == nil {
+		t.Fatalf("missing toml_parse_error: %+v", findings)
+	}
+	summary := findByCondition(findings, ConditionJobSummary, "job")
+	if summary == nil || summary.Detail["next_fire"] == "" {
+		t.Fatalf("summary = %+v", summary)
+	}
+}
 
-	// Check at Wednesday 08:05 UTC: within-grace must report next_fire = Wed 08:00 and NO overdue warning.
-	fMorning, err := Doctor(context.Background(), DoctorInput{
-		SchedulesDir: dir,
-		Now:          func() time.Time { return wedMorning },
-	})
-	if err != nil {
-		t.Fatalf("Doctor(morning): %v", err)
+func TestDoctorReportsStateProblems(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "state.json"), []byte("{"), 0o600); err != nil {
+		t.Fatal(err)
 	}
-	var sawWithinSummary, sawDisabledSummary, sawClaimedPastGrace bool
-	for _, f := range fMorning {
-		if f.JobID == "within-grace" && f.Condition == ConditionNextFirePastGrace {
-			t.Fatalf("unexpected next_fire_past_grace for within-grace at Wed 08:05: %+v", f)
-		}
-		if f.JobID == "within-grace" && f.Condition == ConditionJobSummary {
-			sawWithinSummary = true
-			if got := f.Detail["next_fire"]; got != "2026-12-09T08:00:00Z" {
-				t.Fatalf("within-grace next_fire = %q, want 2026-12-09T08:00:00Z", got)
-			}
-		}
-		if f.JobID == "disabled-job" && f.Condition == ConditionJobSummary {
-			sawDisabledSummary = true
-			if got := f.Detail["next_fire"]; got != "" {
-				t.Fatalf("disabled-job next_fire = %q, want empty", got)
-			}
-		}
-		if f.JobID == "claimed-stuck" && f.Condition == ConditionPendingPastGrace {
-			sawClaimedPastGrace = true
-		}
+	if findByCondition(doctorFindings(t, dir, nil), ConditionStateCorrupt, "") == nil {
+		t.Fatal("missing state_corrupt")
 	}
-	if !sawWithinSummary || !sawDisabledSummary || !sawClaimedPastGrace {
-		t.Fatalf("missing expected findings: within=%v disabled=%v claimedPastGrace=%v", sawWithinSummary, sawDisabledSummary, sawClaimedPastGrace)
+	if err := os.WriteFile(filepath.Join(dir, "state.json"), []byte(`{"version":9,"jobs":{}}`), 0o600); err != nil {
+		t.Fatal(err)
 	}
+	mismatch := findByCondition(doctorFindings(t, dir, nil), ConditionStateVersionMismatch, "")
+	if mismatch == nil || mismatch.Detail["version"] != "9" {
+		t.Fatalf("version mismatch = %+v", mismatch)
+	}
+}
 
-	// Check at Wednesday 15:00 UTC: past-grace must report overdue for Wed 08:00 and summary next_fire = Thu 08:00.
-	fAfternoon, err := Doctor(context.Background(), DoctorInput{
-		SchedulesDir: dir,
-		Now:          func() time.Time { return wedAfternoon },
-	})
-	if err != nil {
-		t.Fatalf("Doctor(afternoon): %v", err)
+func TestDoctorReportsFailStreakAndRunProblems(t *testing.T) {
+	dir := t.TempDir()
+	def := testDef("job")
+	def.Cron = "0 * * * *"
+	writeJob(t, dir, def)
+	writeStateJobs(t, dir, map[string]*JobState{"job": {
+		LastSlot:   baseNow.Add(-30 * time.Minute),
+		PausedBy:   PausedByFailStreak,
+		FailStreak: 5,
+		ActiveRun: &Run{
+			RunID: "run", Slot: baseNow.Add(-2 * time.Hour), Status: StatusRunning,
+			StartedAt: baseNow.Add(-2 * time.Hour), MaxRun: 45 * time.Minute, Grace: time.Hour,
+		},
+	}})
+	findings := doctorFindings(t, dir, nil)
+	if findByCondition(findings, ConditionPausedByFailStreak, "job") == nil {
+		t.Fatal("missing paused_by_fail_streak")
 	}
-	var sawPastOverdue, sawPastNext bool
-	for _, f := range fAfternoon {
-		if f.JobID == "past-grace" && f.Condition == ConditionNextFirePastGrace {
-			sawPastOverdue = true
-			if got := f.Detail["next_fire"]; got != "2026-12-09T08:00:00Z" {
-				t.Fatalf("past-grace overdue next_fire = %q, want latest missed 2026-12-09T08:00:00Z", got)
-			}
-		}
-		if f.JobID == "past-grace" && f.Condition == ConditionJobSummary {
-			sawPastNext = true
-			if got := f.Detail["next_fire"]; got != "2026-12-10T08:00:00Z" {
-				t.Fatalf("past-grace summary next_fire = %q, want future 2026-12-10T08:00:00Z", got)
-			}
-		}
+	if findByCondition(findings, ConditionRunPastMaxRun, "job") == nil {
+		t.Fatal("missing run_past_max_run")
 	}
-	if !sawPastOverdue || !sawPastNext {
-		t.Fatalf("missing past-grace findings: overdue=%v next=%v", sawPastOverdue, sawPastNext)
+}
+
+func TestDoctorReportsPendingPastGrace(t *testing.T) {
+	dir := t.TempDir()
+	def := testDef("job")
+	def.Cron = "0 * * * *"
+	writeJob(t, dir, def)
+	writeStateJobs(t, dir, map[string]*JobState{"job": {
+		LastSlot: baseNow.Add(-30 * time.Minute),
+		ActiveRun: &Run{
+			RunID: "run", Slot: baseNow.Add(-2 * time.Hour), Status: StatusPending,
+			Grace: time.Hour, MaxRun: 45 * time.Minute,
+		},
+	}})
+	if findByCondition(doctorFindings(t, dir, nil), ConditionPendingPastGrace, "job") == nil {
+		t.Fatal("missing pending_past_grace")
+	}
+}
+
+func TestDoctorReportsNextFirePastGrace(t *testing.T) {
+	dir := t.TempDir()
+	def := testDef("job")
+	def.Cron = "0 9 * * *"
+	def.Grace = 30 * time.Minute
+	writeJob(t, dir, def)
+	writeStateJobs(t, dir, map[string]*JobState{"job": {LastSlot: baseNow.Add(-25 * time.Hour)}})
+	if findByCondition(doctorFindings(t, dir, nil), ConditionNextFirePastGrace, "job") == nil {
+		t.Fatal("missing next_fire_past_grace")
+	}
+}
+
+func TestDoctorReportsOrphanStateEntry(t *testing.T) {
+	dir := t.TempDir()
+	writeStateJobs(t, dir, map[string]*JobState{"ghost": {Runs: []Run{{RunID: "r"}}}})
+	if findByCondition(doctorFindings(t, dir, nil), ConditionOrphanStateEntry, "ghost") == nil {
+		t.Fatal("missing orphan_state_entry")
+	}
+}
+
+func TestDoctorReportsMissingTargets(t *testing.T) {
+	dir := t.TempDir()
+	explicit := testDef("explicit")
+	explicit.Session = "local:target"
+	writeJob(t, dir, explicit)
+	sticky := testDef("sticky")
+	writeJob(t, dir, sticky)
+	writeStateJobs(t, dir, map[string]*JobState{"sticky": {TargetSession: "local:target"}})
+	inspect := func(context.Context, string) (SessionInfo, error) { return SessionInfo{Exists: false}, nil }
+	findings := doctorFindings(t, dir, inspect)
+	if f := findByCondition(findings, ConditionExplicitSessionMissing, "explicit"); f == nil || f.Severity != SeverityFail {
+		t.Fatalf("explicit finding = %+v", f)
+	}
+	if f := findByCondition(findings, ConditionStickySessionGone, "sticky"); f == nil || f.Severity != SeverityWarn {
+		t.Fatalf("sticky finding = %+v", f)
+	}
+}
+
+func TestDoctorReportsUnavailableSessionChecks(t *testing.T) {
+	dir := t.TempDir()
+	def := testDef("job")
+	writeJob(t, dir, def)
+	writeStateJobs(t, dir, map[string]*JobState{"job": {TargetSession: "local:target"}})
+	if f := findByCondition(doctorFindings(t, dir, nil), ConditionSessionCheckUnavailable, "job"); f == nil || f.Severity != SeverityInfo {
+		t.Fatalf("nil inspector finding = %+v", f)
+	}
+	fail := func(context.Context, string) (SessionInfo, error) { return SessionInfo{}, os.ErrPermission }
+	if f := findByCondition(doctorFindings(t, dir, fail), ConditionSessionCheckUnavailable, "job"); f == nil || f.Severity != SeverityWarn {
+		t.Fatalf("error inspector finding = %+v", f)
+	}
+}
+
+func TestDoctorSkipsRemoteTargets(t *testing.T) {
+	dir := t.TempDir()
+	def := testDef("job")
+	def.Session = "remote:target"
+	writeJob(t, dir, def)
+	inspect := func(context.Context, string) (SessionInfo, error) {
+		t.Fatal("remote target should not be inspected")
+		return SessionInfo{}, nil
+	}
+	if f := findByCondition(doctorFindings(t, dir, inspect), ConditionTargetNotCheckableOffline, "job"); f == nil {
+		t.Fatal("missing target_not_checkable_offline")
+	}
+}
+
+func TestDoctorReportsTargetDrift(t *testing.T) {
+	dir := t.TempDir()
+	def := testDef("job")
+	writeJob(t, dir, def)
+	writeStateJobs(t, dir, map[string]*JobState{"job": {TargetSession: "local:target"}})
+	inspect := func(context.Context, string) (SessionInfo, error) {
+		return SessionInfo{Exists: true, HasMeta: true, CWD: "/elsewhere", Model: "other"}, nil
+	}
+	f := findByCondition(doctorFindings(t, dir, inspect), ConditionTargetDrift, "job")
+	if f == nil || f.Detail["cwd"] == "" || f.Detail["model"] == "" {
+		t.Fatalf("drift = %+v", f)
 	}
 }
