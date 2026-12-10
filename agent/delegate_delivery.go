@@ -46,6 +46,7 @@ type delegateToolResultCommit struct {
 	controller *delegateTreeController
 	token      delegateDeliveryToken
 	deliveryID string
+	delegateID string
 }
 
 type delegateDeliveryToken struct {
@@ -752,13 +753,13 @@ func deliverDelegatePacket(plan delegateDeliveryPlan, receiver delegateDeliveryR
 		packet := cloneDelegateTerminalPacket(plan.packet)
 		resolution := delegateInlineResolution{
 			packet: &packet,
-			commit: &delegateToolResultCommit{controller: plan.controller, token: token, deliveryID: plan.deliveryID},
+			commit: &delegateToolResultCommit{controller: plan.controller, token: token, deliveryID: plan.deliveryID, delegateID: plan.delegateID},
 		}
 		for _, earlier := range plan.carried {
 			earlierToken := plan.controller.admittedDeliveryToken(earlier.DeliveryID)
 			resolution.earlier = append(resolution.earlier, delegateInlineEarlier{
 				packet: cloneDelegateTerminalPacket(earlier.Packet),
-				commit: &delegateToolResultCommit{controller: plan.controller, token: earlierToken, deliveryID: earlierToken.deliveryID},
+				commit: &delegateToolResultCommit{controller: plan.controller, token: earlierToken, deliveryID: earlierToken.deliveryID, delegateID: plan.delegateID},
 			})
 		}
 		resolveDelegateInlineClaim(plan.waiter, resolution)

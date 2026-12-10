@@ -1704,12 +1704,43 @@
         },
       };
     },
+    send(delegateId, message, opts) {
+      if (typeof delegateId !== "string" || delegateId.trim() === "") {
+        throw new TypeError(
+          "agents.send(delegate_id, message, opts?): delegate_id must be a non-empty string"
+        );
+      }
+      if (typeof message !== "string" || message.trim() === "") {
+        throw new TypeError(
+          "agents.send(delegate_id, message, opts?): message must be a non-empty string"
+        );
+      }
+      if (opts !== undefined && opts !== null && (typeof opts !== "object" || Array.isArray(opts))) {
+        throw new TypeError(
+          "agents.send(delegate_id, message, opts?): opts must be an object { timeout_ms?, intent?, phase? }"
+        );
+      }
+      const o = opts ?? {};
+      const payload = {
+        delegate_id: delegateId.trim(),
+        message,
+        phase: o.phase !== undefined ? String(o.phase) : __activePhase,
+      };
+      if (o.timeout_ms !== undefined) {
+        if (typeof o.timeout_ms !== "number" || !Number.isFinite(o.timeout_ms) || o.timeout_ms <= 0 || Math.floor(o.timeout_ms) !== o.timeout_ms) {
+          throw new TypeError("agents.send(delegate_id, message, opts?): opts.timeout_ms must be a positive integer");
+        }
+        payload.timeout_ms = o.timeout_ms;
+      }
+      if (o.intent !== undefined) payload.intent = String(o.intent);
+      return __evenerQueuedHostCall__("agent_send", JSON.stringify(payload));
+    },
   };
 
   globalThis.agents = __evenerMakeNamespaceProxy__(
     "agents",
     agentsTarget,
-    "run(opts), spawn(opts)",
+    "run(opts), spawn(opts), send(delegate_id, message, opts?)",
     {
       delegate: "agents.run",
       exec: "agents.run",
@@ -1717,6 +1748,11 @@
       start: "agents.spawn",
       launch: "agents.spawn",
       fork: "agents.spawn",
+      resume: "agents.send",
+      followup: "agents.send",
+      follow_up: "agents.send",
+      message: "agents.send",
+      steer: "agents.send",
     }
   );
 

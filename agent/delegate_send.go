@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"slices"
 	"strings"
 	"time"
 
@@ -222,6 +223,10 @@ func (runtime delegateRuntime) send(ctx context.Context, delegateID, message str
 	if err != nil {
 		return failed(err)
 	}
+	abortStart := func(cause error) delegateSendOutcome {
+		abortErr := s.delegateController.AbortStart(reservation)
+		return failed(errors.Join(cause, abortErr))
+	}
 	// Claim the send-start window by CHILD SESSION ID, here, BEFORE the durable
 	// commit rather than after it (#940). Claiming after CommitStart returned
 	// left a window in which a wake-edge drive read the child as idle and could
@@ -235,8 +240,7 @@ func (runtime delegateRuntime) send(ctx context.Context, delegateID, message str
 	committedClaimHeld := false
 	if committedChildID != "" {
 		if !s.claimChildCommittedSendStart(committedChildID) {
-			_ = s.delegateController.AbortStart(reservation)
-			return failed(busyBecause(delegateBusyConcurrentSend))
+			return abortStart(busyBecause(delegateBusyConcurrentSend))
 		}
 		committedClaimHeld = true
 	}
@@ -284,18 +288,39 @@ func (runtime delegateRuntime) send(ctx context.Context, delegateID, message str
 	if committedChildID != "" {
 		if resident := s.subagents.get(committedChildID); resident != nil && resident.sess != nil {
 			if !s.takeSendDriveGuard(resident) {
-				_ = s.delegateController.AbortStart(reservation)
-				return failed(busyBecause(delegateBusyConcurrentSend))
+				return abortStart(busyBecause(delegateBusyConcurrentSend))
 			}
 			guarded = resident
+		}
+	}
+	var (
+		sendSpec        *inlineDelegateSendSpec
+		releaseCodeSlot func()
+		slotTransferred bool
+	)
+	defer func() {
+		if releaseCodeSlot != nil && !slotTransferred {
+			releaseCodeSlot()
+		}
+	}()
+	if spec, ok := ctx.Value(ctxInlineDelegateSendSpecKey{}).(*inlineDelegateSendSpec); ok && spec != nil {
+		sendSpec = spec
+		if slices.Contains(reservation.descriptor.ToolNameCeiling, "run_code") && s.codeWorkerPool != nil && s.codeWorkerPool.HasSpawnFn() {
+			rel, ok := s.codeWorkerPool.ReserveDescendantSlotFor(reservation.descriptor.ChildSessionID)
+			if !ok {
+				return abortStart(errCodeWorkerHeadroomExhausted)
+			}
+			releaseCodeSlot = rel
+		}
+		if err := s.delegateController.markReservationInlineOnly(reservation, sendSpec.cellID, sendSpec.outerCallID); err != nil {
+			return abortStart(err)
 		}
 	}
 	var waiter *delegateInlineWaiter
 	if maxWaitMS > 0 {
 		waiter, err = s.delegateController.RegisterInlineWaiter(reservation)
 		if err != nil {
-			_ = s.delegateController.AbortStart(reservation)
-			return failed(err)
+			return abortStart(err)
 		}
 	}
 	started, err := s.delegateController.CommitStart(reservation)
@@ -447,7 +472,13 @@ func (runtime delegateRuntime) send(ctx context.Context, delegateID, message str
 	}
 	s.launchSubagentRun(runCtx, sub, runCancel, message, descriptorProvenance(started.descriptor))
 	agentLaunched = true
-	s.startDelegateQuietWatchdog(started.ctx, started.lease)
+	if sendSpec != nil && sendSpec.onCommitted != nil {
+		slotTransferred = true
+		sendSpec.onCommitted(started.descriptor, started.lease.generation, waiter, sub.sess, releaseCodeSlot)
+	}
+	if sendSpec == nil {
+		s.startDelegateQuietWatchdog(started.ctx, started.lease)
+	}
 	result := sendMessageResult{
 		Target:              delegateID,
 		DelegateID:          delegateID,
@@ -501,6 +532,7 @@ func populateDelegateSendResult(result *sendMessageResult, packet delegatestore.
 	}
 	if len(packet.StructuredResult) != 0 || packet.StructuredResultValid != nil {
 		result.StructuredResultValidSet = true
+		result.StructuredResultSource = packet.StructuredResultSource
 		if packet.StructuredResultValid != nil {
 			result.StructuredResultValid = *packet.StructuredResultValid
 		}

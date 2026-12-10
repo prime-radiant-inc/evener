@@ -93,6 +93,11 @@ func TestWorker_BootstrapProxyDiagnosticsAndValidation(t *testing.T) {
 				wantHints: []string{"agents.delegate", "agents.run", "spawn"},
 			},
 			{
+				name:      "agents.resume suggests agents.send",
+				code:      `await agents.resume("dlg_1", "hi");`,
+				wantHints: []string{"agents.resume", "agents.send"},
+			},
+			{
 				name:      "workspace.set suggests store",
 				code:      `workspace.set("k", 1);`,
 				wantHints: []string{"workspace.set", "store", "reset"},
@@ -125,6 +130,10 @@ func TestWorker_BootstrapProxyDiagnosticsAndValidation(t *testing.T) {
 			{`await llm.map(["a"], () => ({ system: "missing prompt" }));`, "prompt"},
 			{`await agents.run("audit pkg/auth");`, "prompt"},
 			{`await agents.spawn("audit pkg/auth");`, "prompt"},
+			{`await agents.send("", "follow up");`, "delegate_id"},
+			{`await agents.send("dlg_1", "   ");`, "message"},
+			{`await agents.send("dlg_1", "follow up", { timeout_ms: 0 });`, "positive integer"},
+			{`await agents.send("dlg_1", "follow up", "opts");`, "opts"},
 		} {
 			done, calls := evalWithRealBootstrap(t, h, nextGen(), tc.code)
 			if done.OK {
@@ -188,8 +197,8 @@ return {
 		if strings.Join(out.LLMKeys, ",") != "map,query" {
 			t.Fatalf("llm keys = %v, want [map query]", out.LLMKeys)
 		}
-		if strings.Join(out.AgKeys, ",") != "run,spawn" {
-			t.Fatalf("agents keys = %v, want [run spawn]", out.AgKeys)
+		if strings.Join(out.AgKeys, ",") != "run,send,spawn" {
+			t.Fatalf("agents keys = %v, want [run send spawn]", out.AgKeys)
 		}
 	})
 

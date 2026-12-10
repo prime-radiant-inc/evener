@@ -73,22 +73,41 @@ func delegateSendTool(ctx context.Context, s *Session, args map[string]any, maxC
 	if wait > 0 {
 		wait = int(clampJobBlockTimeout(wait).Milliseconds())
 	}
+	// Inline agents.send inside run_code supplies an explicit wait ceiling and
+	// capture slot via context so long-running resumed subagent turns are bounded
+	// by the cell timeout (or explicit opts.timeout_ms) rather than the 60s direct cap,
+	// and can unwrap StructuredResult with exact StructuredResultSource fidelity.
+	var sendSpec *inlineDelegateSendSpec
+	if spec, ok := ctx.Value(ctxInlineDelegateSendSpecKey{}).(*inlineDelegateSendSpec); ok && spec != nil {
+		sendSpec = spec
+		if spec.waitMS > 0 {
+			wait = spec.waitMS
+		}
+	}
 	outcome := (delegateRuntime{owner: s}).send(ctx, target, message, wait)
+	if sendSpec != nil {
+		copied := outcome.result
+		sendSpec.result = &copied
+	}
 	if outcome.result.Err != nil && outcome.result.DelegateID == "" {
 		return nil, outcome.result.Err
 	}
 	if outcome.commit != nil {
 		commits := append(slices.Clone(outcome.earlierCommits), outcome.commit)
-		if outerCallID, _ := ctx.Value(ctxOuterToolCallID).(string); outerCallID != "" {
-			// A nested run_code call can filter, discard, or truncate the delegate
-			// reply before the outer tool result persists, and may send to the same
-			// delegate again in the same cell. Release the inline receipt and replay
-			// the durable delivery through the owner's normal notification path so
-			// reports and earlier updates are acknowledged only once durably written
-			// onto the parent transcript.
+		outerCallID, _ := ctx.Value(ctxOuterToolCallID).(string)
+		if sendSpec == nil && outerCallID != "" {
+			// A nested run_code tools.delegate_send call can filter, discard, or
+			// truncate the delegate reply before the outer tool result persists,
+			// and may send to the same delegate again in the same cell. Release
+			// the inline receipt and replay the durable delivery through the
+			// owner's normal notification path so reports and earlier updates are
+			// acknowledged only once durably written onto the parent transcript.
 			releaseNestedDelegateDeliveryCommits(s, commits)
 		} else {
 			callID, _ := ctx.Value(ctxToolCallID).(string)
+			if sendSpec != nil && sendSpec.outerCallID != "" {
+				callID = sendSpec.outerCallID
+			}
 			if callID == "" {
 				for _, commit := range commits {
 					_, _ = commit.Complete(false)

@@ -1117,6 +1117,30 @@ func (s *Session) abortDelegateDeliveryCommits() {
 	}
 }
 
+func (s *Session) drainQueuedDelegateDeliveryCommits(callID string, match func(*delegateToolResultCommit) bool) []*delegateToolResultCommit {
+	s.delegateDeliveryMu.Lock()
+	defer s.delegateDeliveryMu.Unlock()
+	pending := s.delegateDeliveryCommits[callID]
+	if len(pending) == 0 {
+		return nil
+	}
+	var drained []*delegateToolResultCommit
+	kept := pending[:0]
+	for _, commit := range pending {
+		if match(commit) {
+			drained = append(drained, commit)
+		} else {
+			kept = append(kept, commit)
+		}
+	}
+	if len(kept) == 0 {
+		delete(s.delegateDeliveryCommits, callID)
+	} else {
+		s.delegateDeliveryCommits[callID] = kept
+	}
+	return drained
+}
+
 // abortQueuedDelegateDeliveryCommitsFor removes and aborts only the queued
 // delivery commits matching targets under callID, leaving commits belonging to
 // other (settled) inline children intact for appendToolResults.
@@ -1124,25 +1148,9 @@ func (s *Session) abortQueuedDelegateDeliveryCommitsFor(callID string, targets m
 	if s == nil || callID == "" || len(targets) == 0 {
 		return
 	}
-	s.delegateDeliveryMu.Lock()
-	pending := s.delegateDeliveryCommits[callID]
-	var toAbort []*delegateToolResultCommit
-	if len(pending) > 0 {
-		kept := pending[:0]
-		for _, commit := range pending {
-			if targets[commit] {
-				toAbort = append(toAbort, commit)
-			} else {
-				kept = append(kept, commit)
-			}
-		}
-		if len(kept) == 0 {
-			delete(s.delegateDeliveryCommits, callID)
-		} else {
-			s.delegateDeliveryCommits[callID] = kept
-		}
-	}
-	s.delegateDeliveryMu.Unlock()
+	toAbort := s.drainQueuedDelegateDeliveryCommits(callID, func(commit *delegateToolResultCommit) bool {
+		return targets[commit]
+	})
 	for _, commit := range toAbort {
 		if commit != nil {
 			_, _ = commit.Complete(false)
@@ -1161,6 +1169,41 @@ func abortDelegateToolCallDeliveryCommits(commits []delegateToolCallDeliveryComm
 			_, _ = binding.commit.Complete(false)
 		}
 	}
+}
+
+// flushQueuedDelegateDeliveryCommitsFor acknowledges already-received inline
+// delivery commits belonging to delegateID under callID so a follow-up
+// agents.send to that same child within the same run_code cell is not blocked
+// behind its own prior generation's uncommitted head delivery.
+func (s *Session) flushQueuedDelegateDeliveryCommitsFor(callID, delegateID string) error {
+	if s == nil || callID == "" || delegateID == "" {
+		return nil
+	}
+	toCommit := s.drainQueuedDelegateDeliveryCommits(callID, func(commit *delegateToolResultCommit) bool {
+		return commit != nil && commit.delegateID == delegateID
+	})
+	if len(toCommit) == 0 {
+		return nil
+	}
+	for _, commit := range toCommit {
+		if commit != nil && commit.controller != nil {
+			commit.controller.noteDelegateDeliveryCommitTaken(commit.token)
+		}
+	}
+	completed, err := completeDelegateDeliveryCommits(toCommit)
+	var errs []error
+	if err != nil {
+		errs = append(errs, err)
+	}
+	for _, plans := range completed {
+		if pErr := s.executeDelegateMutationPlans(plans); pErr != nil {
+			errs = append(errs, pErr)
+		}
+	}
+	if err != nil {
+		s.requeueReplayableDelegateDeliveries(nil)
+	}
+	return errors.Join(errs...)
 }
 
 func (s *Session) takeDelegateDeliveryCommits(calls []llm.ToolCallData) []delegateToolCallDeliveryCommit {

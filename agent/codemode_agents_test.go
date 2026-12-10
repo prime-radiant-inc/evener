@@ -1048,3 +1048,129 @@ try {
 		t.Fatalf("cell 2 cross-cell wait did not throw an error naming handle %s: %+v", spawnedID, waitOut)
 	}
 }
+
+func TestCodeModeAgentsE2E_DelegationAllowanceAndAgentsSend(t *testing.T) {
+	t.Parallel()
+	bin := realCodeModeEvenerBinary(t)
+	wsDir := t.TempDir()
+	stateDir := t.TempDir()
+
+	jsCode := `
+const first = await agents.run({
+  agent_type: "subagent",
+  delegation_allowance: 0,
+  prompt: "SDD_IMPL_TASK: implement feature X",
+  intent: "Running leaf implementer",
+});
+const second = await agents.send(first.delegate_id, "SDD_FIX_ROUND_1: fix finding A", {
+  intent: "Sending fix round 1 to warm implementer",
+  phase: "fix-round-1",
+});
+const third = await agents.send(first.delegate_id, "SDD_FIX_ROUND_2: fix finding B", {
+  intent: "Sending fix round 2 to warm implementer",
+  phase: "fix-round-2",
+});
+return {
+  id1: first.delegate_id,
+  id2: second.delegate_id,
+  id3: third.delegate_id,
+  text1: first.text,
+  text2: second.text,
+  text3: third.text,
+  data2: second.data,
+  valid2: second.structured_valid,
+  status3: third.status,
+};
+`
+	var childTurn atomic.Int32
+	var childHadDelegateTool atomic.Bool
+	var childSawHistoryOnRound2 atomic.Bool
+	var rootRound atomic.Int32
+	var toolOutMu sync.Mutex
+	var toolOut string
+	var toolErr bool
+
+	adapter := &codeModeCallbackAdapter{
+		provider: "openai",
+		handle: func(_ context.Context, req llm.Request) (llm.Response, error) {
+			if requestContainsUserMarker(req, "SDD_IMPL_TASK") {
+				n := childTurn.Add(1)
+				for _, td := range req.Tools {
+					if td.Name == "delegate" {
+						childHadDelegateTool.Store(true)
+					}
+				}
+				if n == 1 {
+					return agenttest.FinalResponse("implemented-v1"), nil
+				}
+				if n == 2 {
+					if requestContainsUserMarker(req, "SDD_FIX_ROUND_1") {
+						childSawHistoryOnRound2.Store(true)
+					}
+					rawOut, _ := json.Marshal(map[string]any{
+						"message": "fixed-round-1",
+						"output": map[string]any{
+							"message": "fixed-round-1",
+							"data":    map[string]any{"round": 1, "unwrapped": true},
+						},
+					})
+					return agenttest.ToolCallResponse(llm.ToolCallData{
+						ID:        "comm_round2",
+						Name:      "communicate",
+						Type:      "function",
+						Arguments: rawOut,
+					}), nil
+				}
+				return agenttest.FinalResponse("fixed-round-2"), nil
+			}
+			if rootRound.Add(1) == 1 {
+				return agenttest.ToolCallResponse(makeRunCodeToolCall("rc_sdd_send", jsCode, "Running leaf implementer and resuming via agents.send")), nil
+			}
+			out, isErr := extractToolResultContent(req, "rc_sdd_send")
+			toolOutMu.Lock()
+			toolOut, toolErr = out, isErr
+			toolOutMu.Unlock()
+			return agenttest.FinalResponse("sdd-complete"), nil
+		},
+	}
+
+	c := llm.NewClient()
+	c.Register(adapter)
+	root, err := NewSession(c, withTestSessionNamer(c, NewOpenAIProfile("gpt-5.2")), execenv.NewLocalExecutionEnvironment(wsDir), SessionConfig{
+		StateDir:          stateDir,
+		CodeMode:          true,
+		TurnEndsProcess:   true,
+		MaxSubagentDepth:  2,
+		CodeWorkerCommand: []string{bin, "_code-worker"},
+		testOnly:          testConfig{skipGitSnapshot: true, noSyncJobStore: true},
+	})
+	if err != nil {
+		t.Fatalf("NewSession: %v", err)
+	}
+	t.Cleanup(root.Close)
+
+	if _, err := root.ProcessInput(tripwireCtx(t), "run sdd send e2e", nil); err != nil {
+		t.Fatalf("ProcessInput: %v", err)
+	}
+	if childHadDelegateTool.Load() {
+		t.Fatal("leaf implementer with delegation_allowance=0 unexpectedly received delegate tool")
+	}
+	if childTurn.Load() != 3 || !childSawHistoryOnRound2.Load() {
+		t.Fatalf("child turns=%d sawHistoryOnRound2=%v, want 3 and true", childTurn.Load(), childSawHistoryOnRound2.Load())
+	}
+	toolOutMu.Lock()
+	gotOut, gotErr := toolOut, toolErr
+	toolOutMu.Unlock()
+	if gotErr || !strings.Contains(gotOut, "implemented-v1") || !strings.Contains(gotOut, "fixed-round-1") || !strings.Contains(gotOut, "fixed-round-2") {
+		t.Fatalf("unexpected rc_sdd_send output (isErr=%v):\n%s", gotErr, gotOut)
+	}
+	if !strings.Contains(gotOut, `"unwrapped":true`) || !strings.Contains(gotOut, `"valid2":true`) || strings.Contains(gotOut, `"data2":{"message"`) {
+		t.Fatalf("expected agents.send to unwrap default_envelope into data2 and mark valid2=true:\n%s", gotOut)
+	}
+	root.delegateDeliveryMu.Lock()
+	stranded := len(root.delegateDeliveryCommits)
+	root.delegateDeliveryMu.Unlock()
+	if stranded != 0 {
+		t.Fatalf("stranded delegateDeliveryCommits = %d, want 0", stranded)
+	}
+}

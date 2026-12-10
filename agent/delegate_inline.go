@@ -16,6 +16,7 @@ import (
 	"primeradiant.com/evener/agent/internal/codemode"
 	"primeradiant.com/evener/agent/internal/delegatestore"
 	"primeradiant.com/evener/agent/internal/jobstore"
+	"primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/llm"
@@ -45,6 +46,19 @@ const (
 var errCodeWorkerHeadroomExhausted = errors.New("code worker pool headroom exhausted for recursive child delegate")
 
 type ctxInlineDelegateSpecKey struct{}
+
+type ctxInlineDelegateSendSpecKey struct{}
+
+// inlineDelegateSendSpec carries one agents.send follow-up through the inner
+// delegate_send dispatch: its wait ceiling, owning cell, the handle published
+// on launch, and the raw result used to build the BridgeAgentResult cleanly.
+type inlineDelegateSendSpec struct {
+	waitMS      int
+	cellID      string
+	outerCallID string
+	onCommitted func(desc delegatestore.Descriptor, generation uint64, waiter *delegateInlineWaiter, child *Session, releaseCodeSlot func())
+	result      *sendMessageResult
+}
 
 type inlineDelegateCreateSpec struct {
 	outerCallID string
@@ -156,16 +170,9 @@ func (s *Session) forwardInlineDelegateProgress(ctx context.Context, message str
 	return true
 }
 
-// runInlineDelegateWithOuterCtx authorizes and starts one InlineOnly
-// cell-owned child delegate strictly through the authorized local ordinary
-// branch of canonical delegate dispatch (PreToolUse/PostToolUse hooks,
-// PreValidate, hub-only Manager refusal), validating opts.schema with
-// CompileUntrustedJSONSchema, holding the shared codeEnvBarrier across
-// environment selection, reserving descendant code worker headroom, and
-// attaching RegisterInlineWaiter before CommitStart.
-func (s *Session) runInlineDelegateWithOuterCtx(cellCtx, outerTurnCtx context.Context, outerCallID, cellID string, args inlineDelegateArgs) (InlineDelegateHandle, error) {
+func (s *Session) inlineToolPreflight(cellCtx, outerTurnCtx context.Context, toolName, fenceMsg string) (context.Context, context.Context, error) {
 	if s == nil {
-		return InlineDelegateHandle{}, codemode.ErrAgentsUnavailable
+		return nil, nil, codemode.ErrAgentsUnavailable
 	}
 	if outerTurnCtx == nil {
 		outerTurnCtx = context.Background()
@@ -174,16 +181,53 @@ func (s *Session) runInlineDelegateWithOuterCtx(cellCtx, outerTurnCtx context.Co
 		cellCtx = outerTurnCtx
 	}
 	if s.isToolHookStopped() {
-		return InlineDelegateHandle{}, errors.New("inline delegate fenced after post-tool hook requested stop")
+		return nil, nil, errors.New(fenceMsg)
 	}
 	if err := s.abortIfClosing(outerTurnCtx); err != nil {
-		return InlineDelegateHandle{}, err
+		return nil, nil, err
 	}
 	if err := cellCtx.Err(); err != nil {
-		return InlineDelegateHandle{}, err
+		return nil, nil, err
 	}
-	if s.reg == nil || s.reg.Get("delegate") == nil {
-		return InlineDelegateHandle{}, codemode.ErrAgentsUnavailable
+	if s.reg == nil || s.reg.Get(toolName) == nil {
+		return nil, nil, codemode.ErrAgentsUnavailable
+	}
+	return cellCtx, outerTurnCtx, nil
+}
+
+func (s *Session) dispatchInlineToolCall(dispatchCtx context.Context, call llm.ToolCallData) (res tool.ExecResult, hookStopped bool, hookStopReason string, err error) {
+	prep := prepareResult{Call: call}
+	if early, _ := s.runPreToolHooks(dispatchCtx, &call, prep); early != nil {
+		if early.Err != nil {
+			return tool.ExecResult{}, false, "", early.Err
+		}
+		return tool.ExecResult{}, false, "", errors.New(early.Output)
+	}
+	res = s.dispatchToolCall(dispatchCtx, call, false)
+	earlyPost, hookStopped, hookStopReason := s.runPostToolHooksWithStatus(dispatchCtx, call, res)
+	if earlyPost != nil {
+		res = *earlyPost
+	}
+	if res.IsError {
+		if res.Err != nil {
+			return res, hookStopped, hookStopReason, res.Err
+		}
+		return res, hookStopped, hookStopReason, errors.New(res.Output)
+	}
+	return res, hookStopped, hookStopReason, nil
+}
+
+// runInlineDelegateWithOuterCtx authorizes and starts one InlineOnly
+// cell-owned child delegate strictly through the authorized local ordinary
+// branch of canonical delegate dispatch (PreToolUse/PostToolUse hooks,
+// PreValidate, hub-only Manager refusal), validating opts.schema with
+// CompileUntrustedJSONSchema, holding the shared codeEnvBarrier across
+// environment selection, reserving descendant code worker headroom, and
+// attaching RegisterInlineWaiter before CommitStart.
+func (s *Session) runInlineDelegateWithOuterCtx(cellCtx, outerTurnCtx context.Context, outerCallID, cellID string, args inlineDelegateArgs) (InlineDelegateHandle, error) {
+	cellCtx, outerTurnCtx, err := s.inlineToolPreflight(cellCtx, outerTurnCtx, "delegate", "inline delegate fenced after post-tool hook requested stop")
+	if err != nil {
+		return InlineDelegateHandle{}, err
 	}
 	if strings.TrimSpace(args.Prompt) == "" {
 		return InlineDelegateHandle{}, errors.New("invalid_request: prompt is required")
@@ -244,8 +288,6 @@ func (s *Session) runInlineDelegateWithOuterCtx(cellCtx, outerTurnCtx context.Co
 		Type:      "function",
 		Arguments: rawArgs,
 	}
-	prep := prepareResult{Call: call}
-
 	spec := &inlineDelegateCreateSpec{
 		outerCallID: outerCallID,
 		cellID:      cellID,
@@ -254,27 +296,12 @@ func (s *Session) runInlineDelegateWithOuterCtx(cellCtx, outerTurnCtx context.Co
 	dispatchCtx := nestedDispatchContext(cellCtx, outerTurnCtx, outerCallID, innerCallID)
 	dispatchCtx = context.WithValue(dispatchCtx, ctxInlineDelegateSpecKey{}, spec)
 
-	if early, _ := s.runPreToolHooks(dispatchCtx, &call, prep); early != nil {
-		if early.Err != nil {
-			return InlineDelegateHandle{}, early.Err
-		}
-		return InlineDelegateHandle{}, errors.New(early.Output)
-	}
-
-	res := s.dispatchToolCall(dispatchCtx, call, false)
-	earlyPost, hookStopped, hookStopReason := s.runPostToolHooksWithStatus(dispatchCtx, call, res)
-	if earlyPost != nil {
-		res = *earlyPost
-	}
-
-	if res.IsError {
+	_, hookStopped, hookStopReason, dispatchErr := s.dispatchInlineToolCall(dispatchCtx, call)
+	if dispatchErr != nil {
 		if hookStopped && args.OnHookStop != nil {
 			args.OnHookStop(hookStopReason)
 		}
-		if res.Err != nil {
-			return InlineDelegateHandle{}, res.Err
-		}
-		return InlineDelegateHandle{}, errors.New(res.Output)
+		return InlineDelegateHandle{}, dispatchErr
 	}
 	if spec.handle == nil {
 		if hookStopped && args.OnHookStop != nil {
@@ -318,7 +345,7 @@ func newSessionCodeAgentHost(s *Session) *sessionCodeAgentHost {
 // handles live only for their spawning cell, so a lookup from another cell can
 // never resolve one.
 func unknownInlineHandleError(id string) error {
-	return fmt.Errorf("unknown inline agent handle %q: inline handles live only for their spawning cell; await handle.wait() inside the same cell or use agents.run()", id)
+	return fmt.Errorf("unknown inline agent handle %q: inline handles live only for their spawning cell; await handle.wait() inside the same cell, use agents.run(), or resume a settled delegate with agents.send(id, msg)", id)
 }
 
 func inlineArgsFromBridge(req codemode.BridgeAgentRunRequest) inlineDelegateArgs {
@@ -337,6 +364,218 @@ func inlineArgsFromBridge(req codemode.BridgeAgentRunRequest) inlineDelegateArgs
 		Phase:               req.Phase,
 		OnHookStop:          req.OnHookStop,
 	}
+}
+
+// Send resumes a settled inline delegate with a follow-up message. The resumed
+// generation stays InlineOnly under the same cell, bounded by opts.timeout_ms
+// (or the cell's own timeout), and answerable by a later wait()/stop().
+func (h *sessionCodeAgentHost) Send(cellCtx, outerTurnCtx context.Context, outerCallID, cellID string, req codemode.BridgeAgentSendRequest) (codemode.BridgeAgentResult, error) {
+	s := h.session
+	cellCtx, outerTurnCtx, err := s.inlineToolPreflight(cellCtx, outerTurnCtx, "delegate_send", "inline delegate send fenced after post-tool hook requested stop")
+	if err != nil {
+		return codemode.BridgeAgentResult{}, err
+	}
+	target := strings.TrimSpace(req.DelegateID)
+	message := strings.TrimSpace(req.Message)
+	if target == "" || message == "" {
+		return codemode.BridgeAgentResult{}, errors.New("invalid_request: delegate_id and message are required")
+	}
+	if err := s.admitToolExecution(outerTurnCtx); err != nil {
+		return codemode.BridgeAgentResult{}, err
+	}
+
+	var prevAgentType string
+	h.mu.Lock()
+	if prev := h.byID[target]; prev != nil {
+		prevAgentType = prev.AgentType
+		if prev.state != nil {
+			prev.state.mu.Lock()
+			unawaited := !prev.state.settled && !prev.state.stopped && !prev.state.aborted
+			prev.state.mu.Unlock()
+			if unawaited {
+				// Resuming over an unawaited spawn handle would leave this send
+				// parked on its wait ceiling: the first generation's inline
+				// delivery receipt is still undrained in that handle's waiter.
+				h.mu.Unlock()
+				return codemode.BridgeAgentResult{}, fmt.Errorf("invalid_request: inline agent handle %q has not been awaited yet; call await handle.wait() or handle.stop() before agents.send()", target)
+			}
+		}
+	}
+	h.mu.Unlock()
+	if err := s.flushQueuedDelegateDeliveryCommitsFor(outerCallID, target); err != nil {
+		return codemode.BridgeAgentResult{}, err
+	}
+	h.mu.Lock()
+	if prev := h.byID[target]; prev != nil && prev.state != nil {
+		prev.state.mu.Lock()
+		prev.state.commits = nil
+		prev.state.mu.Unlock()
+	}
+	h.mu.Unlock()
+
+	waitMS := codemode.MaxTimeoutMS
+	if req.TimeoutMS > 0 {
+		waitMS = min(req.TimeoutMS, codemode.MaxTimeoutMS)
+	}
+	intent := strings.TrimSpace(req.Intent)
+	if intent == "" {
+		intent = appwire.Excerpt(message, appwire.MaxIntentRunes)
+	}
+	rawArgs, err := json.Marshal(map[string]any{
+		"to":          target,
+		"message":     message,
+		"max_wait_ms": 1,
+		"intent":      intent,
+	})
+	if err != nil {
+		return codemode.BridgeAgentResult{}, fmt.Errorf("invalid_request: marshal delegate_send args: %w", err)
+	}
+	innerCallID := "code-agent-send-" + ulid.Make().String()
+	call := llm.ToolCallData{
+		ID:        innerCallID,
+		Name:      "delegate_send",
+		Type:      "function",
+		Arguments: rawArgs,
+	}
+
+	dispatchCtx := nestedDispatchContext(cellCtx, outerTurnCtx, outerCallID, innerCallID)
+	var sendHandle *InlineDelegateHandle
+	sendSpec := &inlineDelegateSendSpec{
+		waitMS:      waitMS,
+		cellID:      cellID,
+		outerCallID: outerCallID,
+		onCommitted: func(desc delegatestore.Descriptor, generation uint64, waiter *delegateInlineWaiter, child *Session, releaseCodeSlot func()) {
+			childSessionID := desc.ChildSessionID
+			if childSessionID == "" && child != nil {
+				childSessionID = child.ID()
+			}
+			var artifactsDir string
+			if dir, dirErr := delegateArtifactsDir(s.stateDir, childSessionID); dirErr == nil {
+				artifactsDir = advertiseArtifactsDir(dir)
+			}
+			handle := &InlineDelegateHandle{
+				DelegateID:     target,
+				ChildSessionID: childSessionID,
+				Generation:     generation,
+				AgentType:      desc.AgentType,
+				Model:          desc.ResolvedModel,
+				TranscriptRef:  desc.TranscriptRef,
+				ArtifactsDir:   artifactsDir,
+				Isolation:      desc.Isolation,
+				WorktreePath:   desc.WorkingDir,
+				OuterCallID:    outerCallID,
+				CellID:         cellID,
+				Intent:         intent,
+				Phase:          req.Phase,
+				StartedAt:      s.sclock().Now(),
+				HasSchema:      len(desc.ResultSchema) > 0,
+				state: &inlineDelegateState{
+					waiter:          waiter,
+					releaseCodeSlot: releaseCodeSlot,
+					childSession:    child,
+				},
+			}
+			h.mu.Lock()
+			h.byID[target] = handle
+			replaced := false
+			for i, existing := range h.cells[cellID] {
+				if existing != nil && existing.DelegateID == target {
+					h.cells[cellID][i] = handle
+					replaced = true
+					break
+				}
+			}
+			if !replaced {
+				h.cells[cellID] = append(h.cells[cellID], handle)
+			}
+			sendHandle = handle
+			h.mu.Unlock()
+		},
+	}
+	dispatchCtx = context.WithValue(dispatchCtx, ctxInlineDelegateSendSpecKey{}, sendSpec)
+
+	act := &InlineDelegateHandle{
+		DelegateID:  target,
+		OuterCallID: outerCallID,
+		CellID:      cellID,
+		AgentType:   prevAgentType,
+		Intent:      intent,
+		Phase:       req.Phase,
+	}
+	startedAt := s.sclock().Now()
+	h.emitAgentActivity(act, "started", 0, "")
+
+	_, hookStopped, hookStopReason, dispatchErr := s.dispatchInlineToolCall(dispatchCtx, call)
+	durMS := max(s.sclock().Now().Sub(startedAt).Milliseconds(), 0)
+	if dispatchErr != nil {
+		if sendHandle != nil && sendHandle.state != nil {
+			// The resumed generation already settled and queued its delivery
+			// commit under outerCallID even though the send result is an error
+			// (failed status, or a PostToolUse hook rejected the result). Mark
+			// the handle settled so TeardownCell leaves that commit for
+			// appendToolResults instead of stalling on a stop.
+			if sendSpec.result != nil && !sendSpec.result.TimedOut && !sendSpec.result.RunningInBackground {
+				sendHandle.state.mu.Lock()
+				sendHandle.state.settled = true
+				sendHandle.state.mu.Unlock()
+			}
+			sendHandle.state.releaseSlotOnce()
+		}
+		if hookStopped && req.OnHookStop != nil {
+			req.OnHookStop(hookStopReason)
+		}
+		h.emitAgentActivity(act, "error", durMS, appwire.Excerpt(dispatchErr.Error(), appwire.MaxIntentRunes))
+		return codemode.BridgeAgentResult{}, dispatchErr
+	}
+	if sendSpec.result == nil {
+		return codemode.BridgeAgentResult{}, errors.New("inline delegate send did not return structured state")
+	}
+	parsed := *sendSpec.result
+
+	// A wait that expired while the cell is still alive must stop the resumed
+	// generation here so a JS try/catch cannot leave the child running in the
+	// background. A canceled cell leaves sendHandle for TeardownCell to stop.
+	if parsed.TimedOut {
+		err := context.DeadlineExceeded
+		if cellErr := cellCtx.Err(); cellErr != nil {
+			err = cellErr
+		} else {
+			if _, stopErr := h.Stop(context.WithoutCancel(cellCtx), target); stopErr != nil {
+				h.reportTeardownStopError(sendHandle, stopErr)
+			}
+		}
+		h.emitAgentActivity(act, "error", durMS, err.Error())
+		return codemode.BridgeAgentResult{}, err
+	}
+
+	var childSess *Session
+	resultHandle := sendHandle
+	if sendHandle != nil && sendHandle.state != nil {
+		sendHandle.state.mu.Lock()
+		sendHandle.state.settled = true
+		childSess = sendHandle.state.childSession
+		sendHandle.state.mu.Unlock()
+		sendHandle.state.releaseSlotOnce()
+	}
+	if resultHandle == nil {
+		resultHandle = act
+	}
+
+	out := h.buildBridgeAgentResultFromParsed(resultHandle, parsed, childSess, durMS)
+
+	endStatus := "completed"
+	endErr := ""
+	if out.Status != string(jobstore.StatusCompleted) {
+		endStatus = "error"
+		endErr = appwire.Excerpt(out.Text, appwire.MaxIntentRunes)
+	}
+	act.DelegateID = out.DelegateID
+	act.AgentType = out.Record.AgentType
+	h.emitAgentActivity(act, endStatus, durMS, endErr)
+	if hookStopped && req.OnHookStop != nil {
+		req.OnHookStop(hookStopReason)
+	}
+	return out, nil
 }
 
 func (h *sessionCodeAgentHost) emitAgentActivity(handle *InlineDelegateHandle, status string, durMS int64, errMsg string) {
@@ -795,14 +1034,23 @@ func abortResolutionCommits(res delegateInlineResolution) {
 func (h *sessionCodeAgentHost) buildBridgeAgentResult(handle *InlineDelegateHandle, packet delegatestore.TerminalPacket, childSess *Session) codemode.BridgeAgentResult {
 	var parsed sendMessageResult
 	populateDelegateSendResult(&parsed, packet)
-
 	durMS := max(h.session.sclock().Now().Sub(handle.StartedAt).Milliseconds(), 0)
+	return h.buildBridgeAgentResultFromParsed(handle, parsed, childSess, durMS)
+}
+
+func (h *sessionCodeAgentHost) buildBridgeAgentResultFromParsed(handle *InlineDelegateHandle, parsed sendMessageResult, childSess *Session, durMS int64) codemode.BridgeAgentResult {
 	var dataVal any
-	if len(packet.StructuredResult) > 0 {
-		var decoded any
-		if json.Unmarshal(packet.StructuredResult, &decoded) == nil {
-			dataVal = unwrapInlineStructuredData(decoded, packet.StructuredResultSource)
+	switch raw := parsed.StructuredResult.(type) {
+	case json.RawMessage:
+		if len(raw) > 0 {
+			var decoded any
+			if json.Unmarshal(raw, &decoded) == nil {
+				dataVal = unwrapInlineStructuredData(decoded, parsed.StructuredResultSource)
+			}
 		}
+	case nil:
+	default:
+		dataVal = unwrapInlineStructuredData(raw, parsed.StructuredResultSource)
 	}
 	structuredValid := parsed.StructuredResultValid
 	if !handle.HasSchema && dataVal != nil && !parsed.StructuredResultValidSet {
@@ -832,6 +1080,14 @@ func (h *sessionCodeAgentHost) buildBridgeAgentResult(handle *InlineDelegateHand
 		}
 	}
 
+	delegateID := handle.DelegateID
+	if delegateID == "" {
+		delegateID = parsed.DelegateID
+	}
+	transcriptRef := handle.TranscriptRef
+	if parsed.TranscriptRef != "" {
+		transcriptRef = parsed.TranscriptRef
+	}
 	modelName := handle.Model
 	if parsed.ResolvedModel != "" {
 		modelName = parsed.ResolvedModel
@@ -846,30 +1102,30 @@ func (h *sessionCodeAgentHost) buildBridgeAgentResult(handle *InlineDelegateHand
 	}
 
 	rec := &schema.CodeAgentCallRecord{
-		DelegateID:     handle.DelegateID,
+		DelegateID:     delegateID,
 		ChildSessionID: handle.ChildSessionID,
 		AgentType:      agentType,
 		Model:          modelName,
 		Intent:         handle.Intent,
 		Phase:          handle.Phase,
 		Status:         statusStr,
-		TranscriptRef:  handle.TranscriptRef,
+		TranscriptRef:  transcriptRef,
 		Worktree:       worktreePath,
 		DurationMS:     durMS,
 		Mutated:        mutated,
 	}
 
 	return codemode.BridgeAgentResult{
-		DelegateID:      handle.DelegateID,
+		DelegateID:      delegateID,
 		Status:          statusStr,
 		Text:            parsed.Output,
 		Data:            dataVal,
 		StructuredValid: structuredValid,
 		ArtifactsDir:    handle.ArtifactsDir,
-		TranscriptRef:   handle.TranscriptRef,
+		TranscriptRef:   transcriptRef,
 		Worktree:        worktreePath,
 		Usage:           usage,
-		Warnings:        append([]string(nil), parsed.Warnings...),
+		Warnings:        slices.Clone(parsed.Warnings),
 		DurationMS:      durMS,
 		Record:          rec,
 	}

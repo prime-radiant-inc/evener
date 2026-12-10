@@ -331,6 +331,17 @@ type BridgeAgentRunRequest struct {
 	OnHookStop          func(reason string) `json:"-"`
 }
 
+// BridgeAgentSendRequest describes one agents.send host RPC resuming a settled
+// inline delegate with a follow-up message.
+type BridgeAgentSendRequest struct {
+	DelegateID string              `json:"delegate_id"`
+	Message    string              `json:"message"`
+	TimeoutMS  int                 `json:"timeout_ms,omitempty"`
+	Intent     string              `json:"intent,omitempty"`
+	Phase      string              `json:"phase,omitempty"`
+	OnHookStop func(reason string) `json:"-"`
+}
+
 // BridgeAgentSpawnResult is returned by BridgeHost.AgentSpawn.
 type BridgeAgentSpawnResult struct {
 	ID            string `json:"id"`
@@ -360,6 +371,7 @@ type BridgeHost interface {
 	LLMQuery(ctx context.Context, req BridgeLLMRequest) BridgeLLMResult
 	AgentRun(ctx context.Context, req BridgeAgentRunRequest) (BridgeAgentResult, error)
 	AgentSpawn(ctx context.Context, req BridgeAgentRunRequest) (BridgeAgentSpawnResult, error)
+	AgentSend(ctx context.Context, req BridgeAgentSendRequest) (BridgeAgentResult, error)
 	AgentWait(ctx context.Context, id string) (BridgeAgentResult, error)
 	AgentStop(ctx context.Context, id string) (any, error)
 	OnPhase(phase string, timestampMS int64)
@@ -1662,11 +1674,14 @@ func ExecuteCell(outerTurnCtx context.Context, req CellRequest) CellResult {
 				sendReply(frame.ReqID, okJSONResponse(qRes.Text))
 			})
 
-		case "agent_run", "agent_spawn":
+		case "agent_run", "agent_spawn", "agent_send":
 			isSpawn := hc.Method == "agent_spawn"
+			isSend := hc.Method == "agent_send"
 			opName := "agents.run"
 			if isSpawn {
 				opName = "agents.spawn"
+			} else if isSend {
+				opName = "agents.send"
 			}
 			if agentRunCount >= limits.MaxAgentRuns {
 				_ = writeHostResponse(hostReply{
@@ -1675,8 +1690,26 @@ func ExecuteCell(outerTurnCtx context.Context, req CellRequest) CellResult {
 				})
 				return
 			}
-			var agentReq BridgeAgentRunRequest
-			if err := json.Unmarshal(hc.Args, &agentReq); err != nil {
+			var (
+				agentReq BridgeAgentRunRequest
+				sendReq  BridgeAgentSendRequest
+			)
+			if isSend {
+				if err := json.Unmarshal(hc.Args, &sendReq); err != nil {
+					_ = writeHostResponse(hostReply{
+						reqID:   frame.ReqID,
+						payload: toolErrorResponse(opName, "validation", err.Error(), nil, ""),
+					})
+					return
+				}
+				if strings.TrimSpace(sendReq.DelegateID) == "" || strings.TrimSpace(sendReq.Message) == "" {
+					_ = writeHostResponse(hostReply{
+						reqID:   frame.ReqID,
+						payload: toolErrorResponse(opName, "validation", "delegate_id and message are required", nil, ""),
+					})
+					return
+				}
+			} else if err := json.Unmarshal(hc.Args, &agentReq); err != nil {
 				_ = writeHostResponse(hostReply{
 					reqID:   frame.ReqID,
 					payload: toolErrorResponse(opName, "validation", err.Error(), nil, ""),
@@ -1700,8 +1733,8 @@ func ExecuteCell(outerTurnCtx context.Context, req CellRequest) CellResult {
 					sendReply(frame.ReqID, toolErrorResponse(opName, "canceled", cellCtx.Err().Error(), nil, ""))
 					return
 				}
-				agentReq.OnHookStop = notifyHookStop
 				if isSpawn {
+					agentReq.OnHookStop = notifyHookStop
 					spawned, err := req.Host.AgentSpawn(cellCtx, agentReq)
 					if err != nil {
 						if !hookStoppedFlag.Load() {
@@ -1722,7 +1755,17 @@ func ExecuteCell(outerTurnCtx context.Context, req CellRequest) CellResult {
 				}
 				timer.Pause(true)
 				defer timer.Pause(false)
-				aRes, err := req.Host.AgentRun(cellCtx, agentReq)
+				var (
+					aRes BridgeAgentResult
+					err  error
+				)
+				if isSend {
+					sendReq.OnHookStop = notifyHookStop
+					aRes, err = req.Host.AgentSend(cellCtx, sendReq)
+				} else {
+					agentReq.OnHookStop = notifyHookStop
+					aRes, err = req.Host.AgentRun(cellCtx, agentReq)
+				}
 				if err != nil {
 					if !hookStoppedFlag.Load() {
 						sendReply(frame.ReqID, classifyAgentErrorResponse(opName, err))
