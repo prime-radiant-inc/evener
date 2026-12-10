@@ -1205,7 +1205,12 @@ func (r *Roster) listLocked() []LiveEntry {
 		out = append(out, e)
 	}
 	slices.SortStableFunc(out, liveEntryCompare)
-	return out
+	// Clip so the publication's listing has no capacity past its length: a
+	// reader that appends to it (navigation appends remote and
+	// restart-required rows) must allocate its own backing array instead of
+	// writing into the shared one, which happens whenever two PIDs name one
+	// session and deduplication leaves capacity to spare.
+	return slices.Clip(out)
 }
 
 // IsSubagentActive reports whether a live parent daemon currently owns a

@@ -9,6 +9,30 @@ import (
 	"primeradiant.com/evener/rendezvous"
 )
 
+// TestRosterListingLeavesNoSpareCapacityForAppends pins the shared listing's
+// immutability at the caller that appends rows to Snapshot().Live: an append
+// must copy, never write into the publication's backing array. Two PIDs naming
+// one session leave the listing capacity to spare unless the builder clips it.
+func TestRosterListingLeavesNoSpareCapacityForAppends(t *testing.T) {
+	roster := NewRosterWithEntries(
+		LiveEntry{Entry: rendezvous.Entry{PID: 1, SessionID: "a", ThreadID: "a"}, SessionID: "a"},
+		LiveEntry{Entry: rendezvous.Entry{PID: 2, SessionID: "a", ThreadID: "a"}, SessionID: "a"},
+	)
+	live := roster.Snapshot().Live
+	if len(live) != 1 {
+		t.Fatalf("listing holds %d entries, want the one deduplicated session", len(live))
+	}
+	live = append(live, LiveEntry{SessionID: "first"})
+	again := roster.Snapshot().Live
+	again = append(again, LiveEntry{SessionID: "second"})
+	if again[1].SessionID != "second" {
+		t.Fatalf("this caller's own appended row = %q, want second", again[1].SessionID)
+	}
+	if live[1].SessionID != "first" {
+		t.Fatalf("another caller's append overwrote the shared listing's spare capacity: %q", live[1].SessionID)
+	}
+}
+
 // TestRosterReadersDoNotWriteUnderTheReadLock pins that concurrent readers -
 // including the defensive-copy List - only read roster state. The race
 // detector is the oracle: a reader that writes a roster field under the read
