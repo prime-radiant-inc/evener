@@ -29,6 +29,8 @@ func TestSavedReadServesTurnsWhenTheMetaFileIsUnreadable(t *testing.T) {
 	}
 	meta.VisionModel = "fixture-vision"
 	meta.CumulativeUsage = schema.CumulativeUsage{InputTokens: 7, OutputTokens: 5, TotalTokens: 12}
+	const savedNote = "Saved: keep this."
+	writeReflectedHumanNoteSnapshot(t, entry.StateDir, entry.Row().ID, "degraded-note", savedNote)
 	scratchBase := testfs.CanonicalTempDir(t)
 	meta.ScratchTempDir = scratchBase
 	scratchDir := scratchTreePath(scratchBase, entry.Row().ID, entry.Row().ID)
@@ -62,6 +64,9 @@ func TestSavedReadServesTurnsWhenTheMetaFileIsUnreadable(t *testing.T) {
 	if healthy.Thread.Evener.Usage == nil {
 		t.Fatal("healthy read dropped the metadata's cumulative usage")
 	}
+	if healthy.Thread.Evener.HumanNote != savedNote {
+		t.Fatalf("healthy read HumanNote = %q, want the saved note", healthy.Thread.Evener.HumanNote)
+	}
 	if healthy.Thread.Evener.ScratchDir != scratchDir {
 		t.Fatalf("healthy read ScratchDir = %q, want the retained directory %q", healthy.Thread.Evener.ScratchDir, scratchDir)
 	}
@@ -81,6 +86,9 @@ func TestSavedReadServesTurnsWhenTheMetaFileIsUnreadable(t *testing.T) {
 	}
 	if degraded.Thread.Evener.ScratchDir != healthy.Thread.Evener.ScratchDir {
 		t.Fatalf("degraded read ScratchDir = %q, want the healthy read's %q", degraded.Thread.Evener.ScratchDir, healthy.Thread.Evener.ScratchDir)
+	}
+	if degraded.Thread.Evener.HumanNote != healthy.Thread.Evener.HumanNote {
+		t.Fatalf("degraded read HumanNote = %q, want the healthy read's %q", degraded.Thread.Evener.HumanNote, healthy.Thread.Evener.HumanNote)
 	}
 	if degraded.Thread.Evener.VisionModel != "" {
 		t.Fatalf("degraded read fabricated metadata-derived VisionModel %q", degraded.Thread.Evener.VisionModel)
@@ -123,6 +131,8 @@ func TestThreadListKeepsTheArtifactsDirWhenTheMetaFileIsUnreadable(t *testing.T)
 	cfg, entry, _ := seedIndexedPastSession(t,
 		schema.NewTurn(schema.TurnUserInput, llm.User("fixture-question")),
 	)
+	const savedNote = "Saved: keep this."
+	writeReflectedHumanNoteSnapshot(t, entry.StateDir, entry.Row().ID, "degraded-note", savedNote)
 	hub, _ := newHubRPCTestServerWithWeb(t, cfg)
 	t.Cleanup(hub.Close)
 	client := dialHubRPCInitialized(t, hub)
@@ -146,6 +156,9 @@ func TestThreadListKeepsTheArtifactsDirWhenTheMetaFileIsUnreadable(t *testing.T)
 	if healthy.Evener.ArtifactsDir == "" {
 		t.Fatal("healthy row lost the artifacts dir")
 	}
+	if healthy.Evener.HumanNote != savedNote {
+		t.Fatalf("healthy row HumanNote = %q, want the saved note", healthy.Evener.HumanNote)
+	}
 	metaPath := filepath.Join(entry.StateDir, "sessions", entry.Row().ID+".meta.json")
 	if err := os.WriteFile(metaPath, []byte("{"), 0o644); err != nil {
 		t.Fatal(err)
@@ -153,5 +166,8 @@ func TestThreadListKeepsTheArtifactsDirWhenTheMetaFileIsUnreadable(t *testing.T)
 	degraded := listRow("degraded")
 	if degraded.Evener.ArtifactsDir != healthy.Evener.ArtifactsDir {
 		t.Fatalf("degraded row ArtifactsDir = %q, want the healthy row's %q", degraded.Evener.ArtifactsDir, healthy.Evener.ArtifactsDir)
+	}
+	if degraded.Evener.HumanNote != healthy.Evener.HumanNote {
+		t.Fatalf("degraded row HumanNote = %q, want the healthy row's %q", degraded.Evener.HumanNote, healthy.Evener.HumanNote)
 	}
 }

@@ -2138,6 +2138,7 @@ func pastEntryThreadForDegradedRead(ctx context.Context, cfg hubcore.WebConfig, 
 	// have. A ref that followed a Clear keeps the resolver, as on a healthy
 	// read.
 	thread = stampSavedScratchDir(cfg, entry, thread, scratchDirFromMeta(entry.Row().Meta()))
+	thread = stampPastHumanNote(entry, thread)
 	return annotateThreadProject(thread), nil
 }
 
@@ -2155,24 +2156,28 @@ func pastEntryThreadForList(ctx context.Context, cfg hubcore.WebConfig, entry hu
 // leg, count, and assert the cheap path never reaches it).
 var readPersistedHumanNote = agent.ReadPersistedHumanNote
 
+// stampPastHumanNote stamps the canonical human note from the session's
+// client mutation snapshot. A single unreadable or undecodable snapshot must
+// not fail the whole roster: every sibling per-entry read degrades instead,
+// and a corrupt journal reads as "no canonical note". The read is the
+// lightweight top-level projection, not the strict authority decode: it runs
+// once per past entry, only displays the note, and must not decode a
+// journal-sized snapshot.
+func stampPastHumanNote(entry hubcore.PastEntry, thread appwire.Thread) appwire.Thread {
+	note, _, err := readPersistedHumanNote(entry.StateDir, entry.Row().ID)
+	if err != nil {
+		thread.Evener.HumanNote = ""
+		return thread
+	}
+	thread.Evener.HumanNote = note
+	return thread
+}
+
 func pastEntryThreadSummary(ctx context.Context, cfg hubcore.WebConfig, entry hubcore.PastEntry, meta schema.SessionMeta, archiveHarness func(hubcore.PastEntry) (string, error)) (appwire.Thread, error) {
 	if err := ctx.Err(); err != nil {
 		return appwire.Thread{}, err
 	}
 	row := entry.Row()
-	// A single unreadable or undecodable mutations journal must not fail the
-	// whole roster. Every sibling per-entry read in this function degrades
-	// instead (pastEntryCost returns nil, ownership errors are swallowed,
-	// mergePastMetadataForList tolerates non-ctx errors), so a corrupt journal
-	// reads as "no canonical note" here too. The read itself is the lightweight
-	// top-level projection, not the strict authority decode: this function runs
-	// once per past entry, only displays the note, and must not decode and
-	// validate a journal-sized snapshot for it.
-	if note, _, err := readPersistedHumanNote(entry.StateDir, row.ID); err == nil {
-		meta.HumanNote = note
-	} else {
-		meta.HumanNote = ""
-	}
 	status, discoveryFailure, statusErr := pastRowThreadStatus(ctx, cfg, row)
 	// cumulativeUsage is the persisted full-session token total; the cost stamp
 	// derives its "~$X.XX" from it at the session model's price (empty when
@@ -2205,7 +2210,7 @@ func pastEntryThreadSummary(ctx context.Context, cfg hubcore.WebConfig, entry hu
 	thread.Evener.InstanceID = row.ID
 	thread.Evener.Manager = row.Manager
 	thread.Evener.Goal = persistedGoalState(meta.Goal)
-	thread.Evener.HumanNote = meta.HumanNote
+	thread = stampPastHumanNote(entry, thread)
 	thread.Evener.AgentNote = agent.SanitizeNoteTextForDisplay(meta.AgentNote)
 	thread.Evener.SessionURLs = persistedSessionURLs(meta.SessionURLs)
 	thread.Evener.Capabilities = pastThreadCapabilities()

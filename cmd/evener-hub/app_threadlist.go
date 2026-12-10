@@ -345,8 +345,10 @@ func fillPastThreadDetails(ctx context.Context, cfg hubcore.WebConfig, threads [
 			// A meta.json that vanished or cannot be decoded degrades this row to
 			// the skeleton the roster already ordered: one unreadable file must
 			// not cost the caller every other row on the page. The artifacts root
-			// resolves without the metadata, so its document actions survive.
+			// and the client-mutation note resolve without the metadata, so they
+			// survive.
 			threads[n] = stampSavedArtifactsDir(cfg, entry, threads[n])
+			threads[n] = stampPastHumanNote(entry, threads[n])
 			continue
 		}
 		threads[n] = filled
