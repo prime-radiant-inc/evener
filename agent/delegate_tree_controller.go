@@ -1,12 +1,12 @@
 package agent
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
-	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -633,7 +633,7 @@ func (c *delegateTreeController) stableWorktreeSnapshots() []delegateWorktreeSna
 		}
 		rows = append(rows, c.stableWorktreeSnapshotLocked(id, aggregate))
 	}
-	sort.Slice(rows, func(i, j int) bool { return rows[i].delegateID < rows[j].delegateID })
+	slices.SortFunc(rows, func(a, b delegateWorktreeSnapshot) int { return cmp.Compare(a.delegateID, b.delegateID) })
 	return rows
 }
 
@@ -699,7 +699,7 @@ func (c *delegateTreeController) ownedStableSnapshots(owner *Session) []delegate
 		}
 		rows = append(rows, c.stableWorktreeSnapshotLocked(id, aggregate))
 	}
-	sort.Slice(rows, func(i, j int) bool { return rows[i].delegateID < rows[j].delegateID })
+	slices.SortFunc(rows, func(a, b delegateWorktreeSnapshot) int { return cmp.Compare(a.delegateID, b.delegateID) })
 	return rows
 }
 

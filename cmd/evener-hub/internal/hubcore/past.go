@@ -572,7 +572,15 @@ func (i *PastIndex) UpdateMeta(id string, meta schema.SessionMeta) bool {
 // sortPastEntries orders entries by the rail's order, the rule the live rail
 // and the web tree share.
 func sortPastEntries(entries []PastEntry) {
-	sort.SliceStable(entries, func(a, b int) bool { return sessionRowLess(entries[a].Row(), entries[b].Row()) })
+	slices.SortStableFunc(entries, func(a, b PastEntry) int {
+		if sessionRowLess(a.Row(), b.Row()) {
+			return -1
+		}
+		if sessionRowLess(b.Row(), a.Row()) {
+			return 1
+		}
+		return 0
+	})
 }
 
 // insertSorted returns a new slice with pe inserted at its sorted position

@@ -1,6 +1,7 @@
 package hub
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/json"
@@ -8,7 +9,6 @@ import (
 	"math"
 	"regexp"
 	"slices"
-	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -357,7 +357,15 @@ func navigationMergeProjectBucketsContext(ctx context.Context, buckets navigatio
 // navigationSortProjectsByName orders projects by name, matching hubcore's
 // project order. The comparator is total over distinct projects.
 func navigationSortProjectsByName(projects []hubcore.TreeProject) {
-	sort.SliceStable(projects, func(i, j int) bool { return hubcore.ProjectNameLess(projects[i], projects[j]) })
+	slices.SortStableFunc(projects, func(a, b hubcore.TreeProject) int {
+		if hubcore.ProjectNameLess(a, b) {
+			return -1
+		}
+		if hubcore.ProjectNameLess(b, a) {
+			return 1
+		}
+		return 0
+	})
 }
 
 // navigationMergeProjectGroupsContext merges the projects that share a Key
@@ -556,7 +564,15 @@ func navigationMergeProjectTierContext(ctx context.Context, first hubcore.TreePr
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	sort.SliceStable(rows, func(i, j int) bool { return hubcore.ProjectTreeNodeLess(rows[i], rows[j]) })
+	slices.SortStableFunc(rows, func(a, b hubcore.TreeNode) int {
+		if hubcore.ProjectTreeNodeLess(a, b) {
+			return -1
+		}
+		if hubcore.ProjectTreeNodeLess(b, a) {
+			return 1
+		}
+		return 0
+	})
 	return rows, nil
 }
 
@@ -1428,25 +1444,23 @@ func (p navigationProjection) buildPinSectionsContext(ctx context.Context) ([]na
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		sort.SliceStable(out[index].rows, func(left, right int) bool {
-			leftNode, rightNode := out[index].rows[left], out[index].rows[right]
-			if !leftNode.UpdatedAt.Equal(rightNode.UpdatedAt) {
-				return leftNode.UpdatedAt.After(rightNode.UpdatedAt)
+		slices.SortStableFunc(out[index].rows, func(a, b hubcore.TreeNode) int {
+			if c := b.UpdatedAt.Compare(a.UpdatedAt); c != 0 {
+				return c
 			}
-			leftRef, _ := navigationNodeRef(leftNode)
-			rightRef, _ := navigationNodeRef(rightNode)
-			if leftRef.String() != rightRef.String() {
-				return leftRef.String() < rightRef.String()
+			aRef, _ := navigationNodeRef(a)
+			bRef, _ := navigationNodeRef(b)
+			if c := cmp.Compare(aRef.String(), bRef.String()); c != 0 {
+				return c
 			}
-			return leftNode.ID < rightNode.ID
+			return cmp.Compare(a.ID, b.ID)
 		})
 	}
-	sort.SliceStable(out, func(i, j int) bool {
-		left, right := strings.ToLower(out[i].name), strings.ToLower(out[j].name)
-		if left == right {
-			return out[i].id < out[j].id
+	slices.SortStableFunc(out, func(a, b navigationPinSection) int {
+		if c := cmp.Compare(strings.ToLower(a.name), strings.ToLower(b.name)); c != 0 {
+			return c
 		}
-		return left < right
+		return cmp.Compare(a.id, b.id)
 	})
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -1559,7 +1573,15 @@ func (p *navigationProjector) projectTier(project hubcore.TreeProject, tier stri
 	// recent-activity page continues exactly where the previous one stopped.
 	if sortKey == "lastActivity" {
 		rows = slices.Clone(rows)
-		sort.SliceStable(rows, func(i, j int) bool { return hubcore.TreeNodeLess(rows[i], rows[j]) })
+		slices.SortStableFunc(rows, func(a, b hubcore.TreeNode) int {
+			if hubcore.TreeNodeLess(a, b) {
+				return -1
+			}
+			if hubcore.TreeNodeLess(b, a) {
+				return 1
+			}
+			return 0
+		})
 	}
 	page, sourceRemaining := navigationPage(rows, offset, limit, maxNavigationSectionRows)
 	sessions := p.projectNodes(page, maxNavigationSectionRows)

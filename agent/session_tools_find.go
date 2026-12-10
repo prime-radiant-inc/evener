@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -750,12 +751,11 @@ func contentSnippets(ctx context.Context, bucketDir, sessionID, query, needle st
 	// reader wants first, then the assistant, then tool output; sequence is the
 	// stable tie-break within a rank.
 	out := collector.out
-	sort.SliceStable(out, func(i, j int) bool {
-		ri, rj := snippetRoleRank(out[i].Role), snippetRoleRank(out[j].Role)
-		if ri != rj {
-			return ri < rj
+	slices.SortStableFunc(out, func(a, b snippet) int {
+		if c := cmp.Compare(snippetRoleRank(a.Role), snippetRoleRank(b.Role)); c != 0 {
+			return c
 		}
-		return out[i].Seq < out[j].Seq
+		return cmp.Compare(a.Seq, b.Seq)
 	})
 	return out, true
 }

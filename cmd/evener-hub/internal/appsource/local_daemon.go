@@ -8,7 +8,6 @@ import (
 	"net/http"
 	"path/filepath"
 	"slices"
-	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -612,8 +611,14 @@ func (s *LocalDaemonSource) ListThreads(ctx context.Context, _ appwire.ThreadLis
 	if err := ctx.Err(); err != nil {
 		return appwire.ThreadListResponse{}, err
 	}
-	sort.SliceStable(out.Data, func(i, j int) bool {
-		return localThreadLess(out.Data[i], out.Data[j])
+	slices.SortStableFunc(out.Data, func(a, b appwire.Thread) int {
+		if localThreadLess(a, b) {
+			return -1
+		}
+		if localThreadLess(b, a) {
+			return 1
+		}
+		return 0
 	})
 	if err := ctx.Err(); err != nil {
 		return appwire.ThreadListResponse{}, err

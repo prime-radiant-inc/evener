@@ -7,7 +7,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
-	"sort"
+	"slices"
 	"strings"
 	"testing"
 
@@ -391,5 +391,5 @@ func srspToolsSorted(tools []ToolInfo) bool {
 	for _, tool := range tools {
 		names = append(names, tool.Name)
 	}
-	return sort.StringsAreSorted(names)
+	return slices.IsSorted(names)
 }

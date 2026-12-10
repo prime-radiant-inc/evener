@@ -1461,8 +1461,24 @@ func splitProjectsByArchive(treeProjects []TreeProject) (activeProjects, archive
 			activeProjects = append(activeProjects, p)
 		}
 	}
-	sort.SliceStable(activeProjects, func(i, j int) bool { return ProjectNameLess(activeProjects[i], activeProjects[j]) })
-	sort.SliceStable(archivedProjects, func(i, j int) bool { return ProjectNameLess(archivedProjects[i], archivedProjects[j]) })
+	slices.SortStableFunc(activeProjects, func(a, b TreeProject) int {
+		if ProjectNameLess(a, b) {
+			return -1
+		}
+		if ProjectNameLess(b, a) {
+			return 1
+		}
+		return 0
+	})
+	slices.SortStableFunc(archivedProjects, func(a, b TreeProject) int {
+		if ProjectNameLess(a, b) {
+			return -1
+		}
+		if ProjectNameLess(b, a) {
+			return 1
+		}
+		return 0
+	})
 	return activeProjects, archivedProjects
 }
 

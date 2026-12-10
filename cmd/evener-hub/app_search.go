@@ -4,7 +4,7 @@ import (
 	"context"
 	"fmt"
 	"path/filepath"
-	"sort"
+	"slices"
 	"strings"
 	"time"
 
@@ -446,8 +446,14 @@ func searchInSessions(ctx context.Context, cfg hubcore.WebConfig, query, scope s
 }
 
 func sortLiveForSearch(live []hubcore.LiveEntry, past *hubcore.PastIndex) {
-	sort.SliceStable(live, func(i, j int) bool {
-		return hubcore.LiveEntryWithPastLess(live[i], live[j], past)
+	slices.SortStableFunc(live, func(a, b hubcore.LiveEntry) int {
+		if hubcore.LiveEntryWithPastLess(a, b, past) {
+			return -1
+		}
+		if hubcore.LiveEntryWithPastLess(b, a, past) {
+			return 1
+		}
+		return 0
 	})
 }
 
