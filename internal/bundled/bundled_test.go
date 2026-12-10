@@ -86,6 +86,31 @@ func TestMemoryGardeningBundled(t *testing.T) {
 	_ = bundledMetaString(t, meta, "description")
 }
 
+// Not parallel: Skills reads the package-wide subFS seam.
+func TestCodeModeSkillsBundled(t *testing.T) {
+	for _, name := range []string{"using-code-mode", "writing-code-workflows", "building-js-workbenches"} {
+		meta := bundledMeta(t, Skills(), name+"/SKILL.md")
+		if got := bundledMetaString(t, meta, "name"); got != name {
+			t.Fatalf("skill name=%q, want %q", got, name)
+		}
+		_ = bundledMetaString(t, meta, "description")
+	}
+}
+
+// Not parallel: Skills reads the package-wide subFS seam.
+func TestCodeModeSkillReferencesBundled(t *testing.T) {
+	for _, name := range []string{"api-reference.md", "examples.md", "tutorial.md", "workflows.md"} {
+		path := "using-code-mode/references/" + name
+		raw, err := fs.ReadFile(Skills(), path)
+		if err != nil {
+			t.Fatalf("read bundled reference %s: %v", path, err)
+		}
+		if len(strings.TrimSpace(string(raw))) == 0 {
+			t.Fatalf("bundled reference %s is empty", path)
+		}
+	}
+}
+
 // bundledMetaStringList returns a required list-of-strings frontmatter field,
 // as YAML decodes a flow or block sequence.
 func bundledMetaStringList(t *testing.T, meta map[string]any, key string) []string {

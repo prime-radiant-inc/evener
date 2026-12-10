@@ -736,10 +736,15 @@ func (s *Session) dropUnavailableSkillPreloads() {
 	if len(candidates) == 0 {
 		return
 	}
-	availability := s.skillAvailability()
+	frozenSource := make(map[string]string, len(s.cfg.spawn.frozenSkillMetadata))
+	for _, metadata := range s.cfg.spawn.frozenSkillMetadata {
+		if metadata.Source != "" {
+			frozenSource[metadata.Name] = metadata.Source
+		}
+	}
 	dropped := make(map[string]bool)
 	for _, name := range candidates {
-		if !availability.SkillAvailable(name) {
+		if !s.skillPreloadAvailableToSession(name, frozenSource[name]) {
 			dropped[name] = true
 		}
 	}
@@ -790,6 +795,19 @@ func (s *Session) dropUnavailableSkillPreloads() {
 		s.skillLifecycle.Revision++
 	}
 	s.mu.Unlock()
+}
+
+func (s *Session) skillPreloadAvailableToSession(name, recordedSource string) bool {
+	if d, ok := s.skills.Entries[name]; ok {
+		// If the parent froze a non-bundled source (for example, an uncommitted
+		// project override absent from a worktree child's checkout), keep the
+		// frozen preload available even when the child's catalog winner is bundled.
+		if recordedSource != "" && d.Bundled && filepath.Clean(recordedSource) != filepath.Clean(d.Meta.SkillFile) {
+			d.Bundled = false
+		}
+		return s.skillAvailability().DescriptorAvailable(d)
+	}
+	return s.skillAvailability().SkillAvailable(name)
 }
 
 // skillToolState is the typed pending identity a use_skill execution hands
