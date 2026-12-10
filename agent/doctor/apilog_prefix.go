@@ -36,8 +36,7 @@ func (t cacheMissTracker) observe(record apilog.APIAttemptRecord, row *APICallRo
 	model := cmp.Or(record.RequestModel, record.Request.Model)
 	prev, hasPrev := t[record.ProviderInstance]
 	t[record.ProviderInstance] = cacheMissPredecessor{timestamp: record.Timestamp, model: model, body: record.Request.Body}
-	if !matched || row.UncachedInput == nil || *row.UncachedInput < cacheMissMinUncachedTokens ||
-		(row.CacheRead != nil && *row.CacheRead > 0 && *row.UncachedInput < threshold) {
+	if !matched || row.UncachedInput == nil || *row.UncachedInput < cacheMissMinUncachedTokens || (row.CacheRead != nil && *row.CacheRead > 0 && *row.UncachedInput < threshold) {
 		return
 	}
 	if !hasPrev {
@@ -48,25 +47,23 @@ func (t cacheMissTracker) observe(record apilog.APIAttemptRecord, row *APICallRo
 	if bothTS && !record.Timestamp.Before(prev.timestamp) {
 		row.GapMs = new(record.Timestamp.Sub(prev.timestamp).Milliseconds())
 	}
+	row.CacheMissCause = CacheMissUnexplained
 	if prev.model != "" && model != "" && model != prev.model {
 		row.CacheMissCause = CacheMissModelChanged
 		return
 	}
 	if bothTS && row.GapMs == nil {
-		row.CacheMissCause = CacheMissUnexplained
 		return
 	}
-	prevHash, prevOK := extractStaticPrefixHash(prev.body)
-	curHash, curOK := extractStaticPrefixHash(record.Request.Body)
-	if prevOK && curOK && curHash != prevHash {
-		row.CacheMissCause = CacheMissPrefixChanged
-		return
+	if prevHash, prevOK := extractStaticPrefixHash(prev.body); prevOK {
+		if curHash, curOK := extractStaticPrefixHash(record.Request.Body); curOK {
+			if curHash != prevHash {
+				row.CacheMissCause = CacheMissPrefixChanged
+			} else if row.GapMs != nil && *row.GapMs >= cacheMissIdleGapMs {
+				row.CacheMissCause = CacheMissIdleGap
+			}
+		}
 	}
-	if prevOK && curOK && row.GapMs != nil && *row.GapMs >= cacheMissIdleGapMs {
-		row.CacheMissCause = CacheMissIdleGap
-		return
-	}
-	row.CacheMissCause = CacheMissUnexplained
 }
 
 func extractStaticPrefixHash(encoded apilog.EncodedBody) ([32]byte, bool) {
@@ -74,18 +71,16 @@ func extractStaticPrefixHash(encoded apilog.EncodedBody) ([32]byte, bool) {
 		return [32]byte{}, false
 	}
 	raw, err := apilog.DecodeBody(encoded)
-	if err != nil {
-		return [32]byte{}, false
-	}
-	if raw = bytes.TrimSpace(raw); len(raw) == 0 || raw[0] != '{' {
+	if raw = bytes.TrimSpace(raw); err != nil || len(raw) == 0 || raw[0] != '{' {
 		return [32]byte{}, false
 	}
 	var env struct {
-		System            json.RawMessage   `json:"system"`
-		Instructions      json.RawMessage   `json:"instructions"`
-		SystemInstruction json.RawMessage   `json:"system_instruction"`
-		Tools             json.RawMessage   `json:"tools"`
-		Messages          []json.RawMessage `json:"messages"`
+		System            json.RawMessage `json:"system"`
+		Instructions      json.RawMessage `json:"instructions"`
+		SystemInstruction json.RawMessage `json:"system_instruction"`
+		Tools             json.RawMessage `json:"tools"`
+		Messages          json.RawMessage `json:"messages"`
+		Input             json.RawMessage `json:"input"`
 	}
 	if err := json.Unmarshal(raw, &env); err != nil {
 		return [32]byte{}, false
@@ -96,14 +91,22 @@ func extractStaticPrefixHash(encoded apilog.EncodedBody) ([32]byte, bool) {
 	writeCompactHash(h, &buf, "instructions", env.Instructions)
 	writeCompactHash(h, &buf, "system_instruction", env.SystemInstruction)
 	writeCompactHash(h, &buf, "tools", env.Tools)
-	for _, msg := range env.Messages {
-		var meta struct {
-			Role string `json:"role"`
+	for _, prefix := range [2]struct {
+		tag string
+		raw json.RawMessage
+	}{{"msg", env.Messages}, {"input", env.Input}} {
+		var items []json.RawMessage
+		_ = json.Unmarshal(prefix.raw, &items)
+		for _, item := range items {
+			var meta struct {
+				Type string `json:"type"`
+				Role string `json:"role"`
+			}
+			if err := json.Unmarshal(item, &meta); err != nil || (meta.Role != "system" && meta.Role != "developer" && meta.Type != "additional_tools") {
+				break
+			}
+			writeCompactHash(h, &buf, prefix.tag, item)
 		}
-		if err := json.Unmarshal(msg, &meta); err != nil || (meta.Role != "system" && meta.Role != "developer") {
-			break
-		}
-		writeCompactHash(h, &buf, "msg", msg)
 	}
 	return [32]byte(h.Sum(nil)), true
 }

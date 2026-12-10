@@ -1853,6 +1853,43 @@ func TestAPILogCacheMissCauseClassification(t *testing.T) {
 			},
 		},
 		{
+			name: "responses_lite_leading_additional_tools_and_developer_input",
+			opts: APILogOpts{},
+			steps: []step{
+				{
+					provider:  "openai-codex",
+					model:     "gpt-5.6-sol",
+					ts:        t0,
+					input:     2000,
+					cacheRead: 0,
+					body:      apilog.EncodeBody([]byte(`{"instructions":"","input":[{"type":"additional_tools","role":"developer","tools":[{"name":"read_file"}]},{"type":"message","role":"developer","content":[{"type":"input_text","text":"sys1"}]},{"type":"message","role":"user","content":[{"type":"input_text","text":"hi"}]}]}`)),
+					wantCause: CacheMissFirstRequest,
+				},
+				{
+					// Appending user/assistant turns keeps leading additional_tools and developer items identical -> unexplained.
+					provider:  "openai-codex",
+					model:     "gpt-5.6-sol",
+					ts:        t0.Add(10 * time.Second),
+					input:     2000,
+					cacheRead: 0,
+					body:      apilog.EncodeBody([]byte(`{"instructions":"","input":[{"type":"additional_tools","role":"developer","tools":[{"name":"read_file"}]},{"type":"message","role":"developer","content":[{"type":"input_text","text":"sys1"}]},{"type":"message","role":"user","content":[{"type":"input_text","text":"hi"}]},{"type":"message","role":"assistant","content":[{"type":"output_text","text":"ok"}]}]}`)),
+					wantCause: CacheMissUnexplained,
+					wantGapMs: new(int64(10000)),
+				},
+				{
+					// MCP server recovers and adds a tool in additional_tools -> prefix_changed.
+					provider:  "openai-codex",
+					model:     "gpt-5.6-sol",
+					ts:        t0.Add(20 * time.Second),
+					input:     2000,
+					cacheRead: 0,
+					body:      apilog.EncodeBody([]byte(`{"instructions":"","input":[{"type":"additional_tools","role":"developer","tools":[{"name":"read_file"},{"name":"mcp_tool"}]},{"type":"message","role":"developer","content":[{"type":"input_text","text":"sys1"}]},{"type":"message","role":"user","content":[{"type":"input_text","text":"hi"}]}]}`)),
+					wantCause: CacheMissPrefixChanged,
+					wantGapMs: new(int64(10000)),
+				},
+			},
+		},
+		{
 			name: "idle_gap_threshold_and_spike_above_threshold",
 			opts: APILogOpts{CacheSpikes: true, SpikeThreshold: 50000},
 			steps: []step{
