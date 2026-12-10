@@ -1186,9 +1186,9 @@ fires but whose output is dropped without an error is the failure class to test 
 
 ## 7. Design for Evener
 
-The implementation design, with the decisions settled and the definition/state/history split, is
-[`docs/design/2026-12-07-scheduled-jobs.md`](../design/2026-12-07-scheduled-jobs.md). This section
-is the reasoning behind it.
+The evergreen product guide describing the implemented hub-global scheduled
+jobs architecture is [`docs/product/scheduled-jobs.md`](../product/scheduled-jobs.md).
+This section preserves the initial design exploration and reasoning.
 
 ### 7.1 Decisions
 
