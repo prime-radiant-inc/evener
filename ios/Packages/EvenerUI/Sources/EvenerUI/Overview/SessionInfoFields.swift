@@ -278,7 +278,7 @@ struct SessionInfoFields: View {
 
     private func saveName() {
         guard canRename, !trimmed.isEmpty, trimmed != name else { return }
-        perform(.name) { try await hub.organization.rename(scope.ref, name: trimmed); editing = nil }
+        perform(.name) { try await scope.rename(trimmed); editing = nil }
     }
 
     private func updatePin(_ pin: PinSection) {
