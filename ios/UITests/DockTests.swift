@@ -59,8 +59,8 @@ final class DockTests: EvenerUITestCase {
         XCTAssertFalse(element("transcript.row.user", holding: command).exists)
         tap("conversation.overview")
         tap("conversation.overview.details")
-        tap("overview.directory.about")
-        waitFor(element("overview.about.goal", holding: objective))
+        tap("overview.directory.info")
+        waitFor(element("overview.info.goal", holding: objective))
     }
 
     func testInlineProseDoesNotOfferTheSessionGoalCommand() {
@@ -77,22 +77,41 @@ final class DockTests: EvenerUITestCase {
         waitFor("completion.skill.test-plan")
     }
 
-    func testSessionSettingsChangesTheGoalWithoutLosingTheDraft() {
+    func testSessionInfoOnlySetsTheGoalOnSubmitAndKeepsTheComposerDraft() {
         launch("-demo", "-session", "long")
         waitFor(first("transcript.row."))
         type(message, into: "dock.field")
-        tap("conversation.manage")
-        tap("session.settings.goal")
+        tap("conversation.overview")
+        tap("conversation.section.info")
+        tap("overview.info.goal")
         let objective = String(UUID().uuidString.prefix(8))
-        type(objective, into: "session.goal.editor")
-        tap("session.goal.save")
-        waitFor(element("session.settings.goal", holding: objective))
-        tap("manage.close")
+        type(objective + "\nNext line", into: "overview.info.goal.editor")
+        let editor = waitFor("overview.info.goal.editor")
+        XCTAssertTrue((editor.value as? String ?? "").contains(objective + "\nNext line"))
+        // Swipe the List's gutter, clear of the multiline field, row controls, and keyboard.
+        let start = app.coordinate(withNormalizedOffset: CGVector(dx: 0.025, dy: 0.49))
+        let end = app.coordinate(withNormalizedOffset: CGVector(dx: 0.025, dy: 0.29))
+        start.press(forDuration: 0, thenDragTo: end)
+        waitUntilGone(app.keyboards.firstMatch)
+        XCTAssertTrue(element("overview.info.goal.editor").exists)
+        scrolledTo("overview.info.goal.cancel").tap()
+        XCTAssertFalse(element("overview.info.goal", holding: objective).exists)
+
+        scrolledTo("overview.info.goal").tap()
+        type(objective, into: "overview.info.goal.editor")
+        tap("overview.info.goal.submit")
+        waitFor(element("overview.info.goal", holding: objective))
+        tap("sheet.overview.done")
         waitForField(message)
         tap("conversation.overview")
         tap("conversation.overview.details")
-        tap("overview.directory.about")
-        waitFor(element("overview.about.goal", holding: objective))
+        tap("overview.directory.info")
+        waitFor(element("overview.info.goal", holding: objective))
+        tap("overview.info.goal")
+        type(String(repeating: XCUIKeyboardKey.delete.rawValue, count: objective.count), into: "overview.info.goal.editor")
+        tap("overview.info.goal.submit")
+        waitFor("overview.info.goal")
+        XCTAssertFalse(element("overview.info.goal", holding: objective).exists)
     }
 
     func testQualifiedModelSearchChangesAndRemembersTheSelectedModel() {

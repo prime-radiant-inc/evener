@@ -40,7 +40,7 @@ final class OverviewTests: EvenerUITestCase {
         for (section, content) in [
             ("agents", "overview.agent"), ("jobs", "overview.job"), ("watches", "overview.watch"),
             ("tasks", "overview.task"), ("links", "overview.link"), ("notes", "overview.note"),
-            ("about", "overview.about.directory")
+            ("info", "overview.info.directory")
         ] {
             scrollTo("overview.directory.\(section)").tap()
             scrollTo(content)
@@ -142,6 +142,9 @@ final class OverviewTests: EvenerUITestCase {
         tap("overview.directory.agents")
         waitFor("overview.agent")
         tap("overview.sections")
+        tap("overview.jump.info")
+        waitFor("overview.info.name")
+        tap("overview.sections")
         tap("overview.jump.notes")
         waitFor("overview.note")
         tap("BackButton")
@@ -167,7 +170,7 @@ final class OverviewTests: EvenerUITestCase {
         tap("sheet.overview.done")
         waitUntilGone(element("sheet.overview"))
 
-        for (section, row) in [("jobs", "overview.job"), ("tasks", "overview.task")] {
+        for (section, row) in [("info", "overview.info.name"), ("jobs", "overview.job"), ("tasks", "overview.task")] {
             tap("conversation.overview")
             tap("conversation.section.\(section)")
             scrollTo(row)
@@ -283,24 +286,24 @@ final class OverviewTests: EvenerUITestCase {
     }
 
     func testALongPressOnAPathOffersCopy() {
-        openOverview("about")
-        let directory = scrollTo("overview.about.directory")
+        openOverview("info")
+        let directory = scrollTo("overview.info.directory")
         directory.press(forDuration: 1)
         let copy = waitFor("overview.copy")
         shot("overview-copy-menu")
         copy.tap()
         waitUntilGone(copy)
         // The menu closed without taking the sheet with it.
-        XCTAssertTrue(element("overview.about.directory").exists)
+        XCTAssertTrue(element("overview.info.directory").exists)
     }
 
     func testTheSheetSurvivesARotation() {
-        openOverview("about")
+        openOverview("info")
         XCUIDevice.shared.orientation = .landscapeLeft
-        waitFor("overview.about.goal")
+        waitFor("overview.info.goal")
         shot("overview-landscape")
-        scrollTo("overview.about.directory")
-        shot("overview-landscape-about")
+        scrollTo("overview.info.directory")
+        shot("overview-landscape-info")
         XCUIDevice.shared.orientation = .portrait
         waitFor("sheet.overview.done")
     }

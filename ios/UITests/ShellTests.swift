@@ -135,7 +135,6 @@ final class ShellTests: EvenerUITestCase {
         waitFor("find.field")
         waitUntilGone(element("conversation.needsYou"))
         XCTAssertFalse(element("conversation.overview").isHittable)
-        XCTAssertFalse(element("conversation.manage").isHittable)
         waitFor("conversation.title")
         waitFor("conversation.project")
         shot("conversation-focused-find", wholeScreen: true)

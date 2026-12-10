@@ -12,7 +12,7 @@ extension OverviewSection {
         case .tasks: "Tasks"
         case .links: "Saved links"
         case .notes: "Notes"
-        case .about: "About"
+        case .info: "Session info"
         }
     }
 
@@ -24,7 +24,7 @@ extension OverviewSection {
         case .tasks: "checklist"
         case .links: "link"
         case .notes: "note.text"
-        case .about: "info.circle"
+        case .info: "info.circle"
         }
     }
 }
