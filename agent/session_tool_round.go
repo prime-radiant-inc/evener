@@ -368,11 +368,13 @@ func (s *Session) persistToolResults(ctx context.Context, calls []llm.ToolCallDa
 			s.removeAllTurnOwnedSteering()
 		}
 	}()
+	s.resolveToolRoundSchemas(calls, results)
 	// Aggregate all tool results into a single TurnToolResults turn.
 	var parts []llm.ContentPart
 	for _, r := range results {
 		parts = append(parts, llm.ContentPart{
-			Kind: llm.ContentToolResult,
+			Kind:                 llm.ContentToolResult,
+			SchemaDisclosureKeys: schemaKeysForPart(r.SchemaDisclosureKeys),
 			ToolResult: &llm.ToolResultData{
 				ToolCallID:     r.CallID,
 				Name:           r.ToolName,

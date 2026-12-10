@@ -2,6 +2,7 @@ package tool
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/base64"
 	"encoding/json"
@@ -11,7 +12,6 @@ import (
 	"log/slog"
 	"reflect"
 	"slices"
-	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -502,6 +502,9 @@ type ExecResult struct {
 	// Output unchanged. Never serialized.
 	StructuredValue any `json:"-"`
 
+	// SchemaDisclosureKeys identifies complete deferred schemas delivered in Output.
+	SchemaDisclosureKeys []string `json:"-"`
+
 	// BreakerHint carries non-parking repetition or failure advice appended to
 	// Output by the repeated-call breaker. Never serialized.
 	BreakerHint string `json:"-"`
@@ -528,6 +531,12 @@ type ExecResult struct {
 	// sandbox.AsDenied(res.Err). Nil on success. Never serialized (it rides only
 	// in-process, between ExecuteCall and its immediate caller).
 	Err error `json:"-"`
+
+	// DeferredSchemaRecovery requests the call's schema after the batch is
+	// resolved. DeferredSchemaRecoverySteer selects
+	// steering delivery instead of appending to this result.
+	DeferredSchemaRecovery      bool `json:"-"`
+	DeferredSchemaRecoverySteer bool `json:"-"`
 }
 
 // StructuredResult is returned by tool executors that carry a native Go
@@ -574,6 +583,15 @@ type StateResult struct {
 	// programmatic consumers (such as code mode) while keeping model-facing
 	// Output unchanged. Never serialized.
 	StructuredValue any `json:"-"`
+
+	// SchemaDisclosures locates trusted items in a single-line JSON object Output.
+	SchemaDisclosures []SchemaDisclosureSpan `json:"-"`
+}
+
+// SchemaDisclosureSpan identifies a complete tool schema at its source position.
+type SchemaDisclosureSpan struct {
+	Key        string
+	Start, End int // half-open byte range in Output
 }
 
 // TextResult is returned by executors that need different text for the model
@@ -834,7 +852,7 @@ func (r *Registry) Definitions() []llm.ToolDefinition {
 	for _, t := range r.tools {
 		out = append(out, t.Definition)
 	}
-	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
+	slices.SortFunc(out, func(a, b llm.ToolDefinition) int { return cmp.Compare(a.Name, b.Name) })
 	return out
 }
 
@@ -1189,6 +1207,9 @@ func dispatchedResult(name, callID string, lim schema.ToolOutputLimit, v any, er
 		} else {
 			res.StructuredValue = st.StructuredValue
 		}
+		if !res.IsError && len(st.SchemaDisclosures) > 0 {
+			res.SchemaDisclosureKeys = retainedJSONSchemaKeys(st.Output, res.Output, st.SchemaDisclosures)
+		}
 		if st.State != nil {
 			if data, err := json.Marshal(st.State); err == nil {
 				res.ToolState = data
@@ -1218,6 +1239,29 @@ func dispatchedResult(name, callID string, lim schema.ToolOutputLimit, v any, er
 
 	full := toolValueToString(v)
 	return truncateResult(name, callID, full, false, lim)
+}
+
+// Clipping one-line JSON leaves its prefix on line one and its suffix (if
+// any) after the cut marker. Other lines are registry prose, not JSON bytes.
+// Count only items whose original byte range is wholly on one retained side.
+func retainedJSONSchemaKeys(full, output string, spans []SchemaDisclosureSpan) []string {
+	head, rest, _ := strings.Cut(output, "\n")
+	headEnd, tailStart := 0, len(full)
+	if strings.HasPrefix(full, head) {
+		headEnd = len(head)
+	}
+	for line := range strings.SplitSeq(rest, "\n") {
+		if strings.HasSuffix(full, line) {
+			tailStart = min(tailStart, len(full)-len(line))
+		}
+	}
+	var keys []string
+	for _, span := range spans {
+		if span.End <= headEnd || span.Start >= tailStart {
+			keys = append(keys, span.Key)
+		}
+	}
+	return keys
 }
 
 // legacyTruncationMarker is the wording the registry used before the current

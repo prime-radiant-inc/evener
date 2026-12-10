@@ -837,16 +837,23 @@ final class TranscriptTests: EvenerUITestCase {
         XCTAssertNotNil(row(reading: reading))
     }
 
-    // MARK: Session settings
+    // MARK: Session info
 
     func testArchivingAStoppedForkLeavesTheConversationForTheBoard() {
         launch("-demo", "-session", "ended")
         waitFor(first("transcript.row."))
         XCTAssertFalse(element("conversation.agentIdentity").exists)
         // The fork carries a parent ref, but its organization location is top-level.
-        tap("conversation.manage")
-        shot("transcript-session-settings")
-        scrolledTo("session.settings.archive").tap()
+        tap("conversation.overview")
+        tap("conversation.section.info")
+        shot("transcript-session-info")
+        scrolledTo("overview.info.actions").tap()
+        tap("overview.info.action.delete")
+        let confirm = waitFor("overview.info.confirm.delete")
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.15)).tap()
+        waitUntilGone(confirm)
+        scrolledTo("overview.info.actions").tap()
+        tap("overview.info.action.archive")
 
         waitFor("board.title")
         waitUntilGone(element("transcript"))
@@ -855,9 +862,10 @@ final class TranscriptTests: EvenerUITestCase {
 
     func testLiveConversationDoesNotOfferArchive() {
         openLongConversation()
-        tap("conversation.manage")
-        waitFor("manage.close")
-        XCTAssertFalse(element("session.settings.archive").exists)
+        tap("conversation.overview")
+        tap("conversation.section.info")
+        scrolledTo("overview.info.actions").tap()
+        XCTAssertFalse(element("overview.info.action.archive").exists)
     }
 
     func testALinkedStoppedConversationDoesNotOfferArchive() {
@@ -868,10 +876,11 @@ final class TranscriptTests: EvenerUITestCase {
             self.element("transcript").exists && !guide.exists
         }
         // The linked conversation is stopped, but it is a push inside the
-        // session the router selected, so its settings are not its own
-        // conversation's and Archive stays away.
-        tap("conversation.manage")
-        XCTAssertFalse(element("session.settings.archive").exists)
+        // selected session, so its Info must not offer Archive.
+        tap("conversation.overview")
+        tap("conversation.section.info")
+        scrolledTo("overview.info.actions").tap()
+        XCTAssertFalse(element("overview.info.action.archive").exists)
     }
 
     // MARK: Find

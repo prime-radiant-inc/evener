@@ -39,16 +39,20 @@ public struct BoardOrganization {
         _ = try await session.call(.evenerThreadNameSet, ThreadNameSetParams(ref: ref, name: name))
     }
 
-    public func setPin(ref: String, section: String) async throws {
+    @discardableResult
+    public func setPin(ref: String, section: String) async throws -> PinSection {
         try await assign(SessionPinAssignParams(sessionRef: ref, sectionId: section))
     }
 
-    public func setPin(ref: String, newSection: String) async throws {
+    @discardableResult
+    public func setPin(ref: String, newSection: String) async throws -> PinSection {
         try await assign(SessionPinAssignParams(sessionRef: ref, sectionName: newSection))
     }
 
-    private func assign(_ params: SessionPinAssignParams) async throws {
-        guard try await session.call(.evenerSessionPinAssign, params).ok else { throw Failure.unavailable }
+    private func assign(_ params: SessionPinAssignParams) async throws -> PinSection {
+        let result = try await session.call(.evenerSessionPinAssign, params)
+        guard result.ok else { throw Failure.unavailable }
+        return result.assignment.section
     }
 
     public func unpin(_ ref: String) async throws {

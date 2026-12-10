@@ -1,12 +1,12 @@
 package hubcore
 
 import (
+	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"path/filepath"
 	"slices"
-	"sort"
 	"sync"
 
 	"github.com/spf13/afero"
@@ -292,7 +292,7 @@ func normalizeDeletionTargets(targets []DeletionTarget) ([]DeletionTarget, error
 	for _, target := range unique {
 		out = append(out, target)
 	}
-	sort.Slice(out, func(i, j int) bool { return out[i].Ref < out[j].Ref })
+	slices.SortFunc(out, func(a, b DeletionTarget) int { return cmp.Compare(a.Ref, b.Ref) })
 	return out, nil
 }
 

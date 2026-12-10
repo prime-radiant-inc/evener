@@ -59,8 +59,8 @@ final class DockTests: EvenerUITestCase {
         XCTAssertFalse(element("transcript.row.user", holding: command).exists)
         tap("conversation.overview")
         tap("conversation.overview.details")
-        tap("overview.directory.about")
-        waitFor(element("overview.about.goal", holding: objective))
+        tap("overview.directory.info")
+        waitFor(element("overview.info.goal", holding: objective))
     }
 
     func testInlineProseDoesNotOfferTheSessionGoalCommand() {
@@ -77,22 +77,58 @@ final class DockTests: EvenerUITestCase {
         waitFor("completion.skill.test-plan")
     }
 
-    func testSessionSettingsChangesTheGoalWithoutLosingTheDraft() {
+    func testSessionInfoOnlySetsTheGoalOnSubmitAndKeepsTheComposerDraft() {
         launch("-demo", "-session", "long")
         waitFor(first("transcript.row."))
         type(message, into: "dock.field")
-        tap("conversation.manage")
-        tap("session.settings.goal")
+        tap("conversation.overview")
+        tap("conversation.section.info")
+        tap("overview.info.goal")
         let objective = String(UUID().uuidString.prefix(8))
-        type(objective, into: "session.goal.editor")
-        tap("session.goal.save")
-        waitFor(element("session.settings.goal", holding: objective))
-        tap("manage.close")
+        let abandoned = objective + "\nNext line"
+        type(abandoned, into: "overview.info.goal.editor")
+        XCTAssertEqual(waitFor("overview.info.goal.editor").value as? String, abandoned)
+        tap("sheet.overview.done")
+        waitUntilGone(element("overview.info.goal.editor"))
+        waitForField(message)
+        tap("conversation.overview")
+        tap("conversation.section.info")
+        waitFor("overview.info.goal")
+        XCTAssertFalse(element("overview.info.goal", holding: objective).exists)
+
+        let cancelled = "Cancel " + objective
+        tap("overview.info.goal")
+        type(cancelled, into: "overview.info.goal.editor")
+        let goalEditor = waitFor("overview.info.goal.editor")
+        let name = waitFor("overview.info.name")
+        XCTAssertEqual(goalEditor.value as? String, cancelled)
+        name.tap()
+        let retainedGoal = element("overview.info.goal.editor")
+        XCTAssertEqual(retainedGoal.exists ? retainedGoal.value as? String : nil, cancelled)
+        XCTAssertFalse(element("overview.info.name").isEnabled)
+        tap("overview.info.goal.cancel")
+        waitFor("overview.info.goal")
+        XCTAssertFalse(element("overview.info.goal", holding: objective).exists)
+        tap("overview.info.name")
+        waitFor("overview.info.name.editor")
+        tap("overview.info.name.cancel")
+
+        tap("overview.info.goal")
+        type(objective, into: "overview.info.goal.editor")
+        tap("overview.info.goal.submit")
+        waitFor(element("overview.info.goal", holding: objective))
+        XCTAssertTrue(element("overview.info.name").isEnabled)
+        tap("sheet.overview.done")
         waitForField(message)
         tap("conversation.overview")
         tap("conversation.overview.details")
-        tap("overview.directory.about")
-        waitFor(element("overview.about.goal", holding: objective))
+        tap("overview.directory.info")
+        waitFor(element("overview.info.goal", holding: objective))
+        tap("overview.info.goal")
+        type(String(repeating: XCUIKeyboardKey.delete.rawValue, count: objective.count), into: "overview.info.goal.editor")
+        tap("overview.info.goal.submit")
+        waitFor("overview.info.goal")
+        waitUntilGone(element("overview.info.goal", holding: objective))
     }
 
     func testQualifiedModelSearchChangesAndRemembersTheSelectedModel() {

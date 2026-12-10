@@ -1,9 +1,10 @@
 package hub
 
 import (
+	"cmp"
 	"context"
 	"fmt"
-	"sort"
+	"slices"
 	"sync"
 	"time"
 
@@ -68,7 +69,7 @@ func hubActivityRead(ctx context.Context, cfg hubcore.WebConfig, sources *appsou
 		}
 		sessions = append(sessions, activity)
 	}
-	sort.Slice(sessions, func(i, j int) bool { return sessions[i].Ref < sessions[j].Ref })
+	slices.SortFunc(sessions, func(a, b appwire.SessionActivity) int { return cmp.Compare(a.Ref, b.Ref) })
 	return appwire.ActivityReadResponse{Sessions: sessions}, nil
 }
 

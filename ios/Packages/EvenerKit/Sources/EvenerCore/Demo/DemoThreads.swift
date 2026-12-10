@@ -107,7 +107,7 @@ extension DemoWorld {
                 failedToolCalls: 0, askPending: session.askPending, pendingQuestion: session.pendingQuestion,
                 failure: session.status == .failed ? session.failure : nil,
                 pendingEscalations: session.escalations,
-                reasoningEffort: session.reasoningEffort ?? session.model.defaultEffort,
+                reasoningEffort: session.reasoningEffort ?? "",
                 reasoningEffortLevels: session.model.effortLevels, supportsReasoning: true,
                 defaultReasoningEffort: session.model.defaultEffort, lastTurnEndedAt: session.turnEndedAt ?? 0,
                 lastMessage: session.lastMessage,

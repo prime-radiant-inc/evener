@@ -226,6 +226,16 @@ struct DemoSettingsTests {
         let changed = try await h.client.next(.threadReasoningEffortChanged) { $0.threadId == read.thread.id }
         #expect(changed.reasoningEffort == "low")
         #expect(try await h.client.history(row.ref).thread.evener.reasoningEffort == "low")
+        let reportedDefault = read.thread.evener.defaultReasoningEffort
+        #expect(!reportedDefault.isEmpty)
+        _ = try await h.client.call(.threadReasoningEffortSet, ThreadReasoningEffortSetParams(
+            ref: row.ref, reasoningEffort: reportedDefault))
+        #expect(try await h.client.history(row.ref).thread.evener.reasoningEffort == reportedDefault)
+        _ = try await h.client.call(.threadReasoningEffortSet, ThreadReasoningEffortSetParams(
+            ref: row.ref, reasoningEffort: ""))
+        let reset = try await h.client.history(row.ref).thread.evener
+        #expect(reset.reasoningEffort.isEmpty)
+        #expect(reset.defaultReasoningEffort == reportedDefault)
         do {
             _ = try await h.client.call(.threadReasoningEffortSet, ThreadReasoningEffortSetParams(
                 ref: row.ref, reasoningEffort: "enormous"))

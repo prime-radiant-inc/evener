@@ -8,7 +8,6 @@ import (
 	"path/filepath"
 	"reflect"
 	"slices"
-	"sort"
 	"strings"
 	"testing"
 	"testing/synctest"
@@ -710,7 +709,7 @@ func TestSession_DetailedStatus_ToolsSorted(t *testing.T) {
 	for i, tool := range ds.Tools {
 		names[i] = tool.Name
 	}
-	if !sort.StringsAreSorted(names) {
+	if !slices.IsSorted(names) {
 		t.Errorf("tools not sorted: %v", names)
 	}
 }

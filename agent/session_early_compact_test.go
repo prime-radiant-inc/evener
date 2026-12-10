@@ -74,22 +74,19 @@ func TestEarlyCompactDisclosure_ThresholdAndLatch(t *testing.T) {
 		t.Fatal("fired a second time despite per-compaction latch")
 	}
 
+	recordUsedTokens(t, s, 800_000)
+	if !s.maybeNudgeSelfCompact(0) {
+		t.Fatal("missing warning after early disclosure")
+	}
 	steered := s.drainSteering()
-	if len(steered) != 1 {
-		t.Fatalf("steered len = %d, want 1", len(steered))
+	if len(steered) != 2 || steered[0].Kind != events.SteeringKindCompactNudge || steered[1].Kind != events.SteeringKindCompactNudge {
+		t.Fatalf("expected both early and warning reminders, got %+v", steered)
 	}
-	if steered[0].Kind != events.SteeringKindCompactNudge {
-		t.Fatalf("steered kind = %q, want %q", steered[0].Kind, events.SteeringKindCompactNudge)
+	if items := schemaItemsInText(steered[0].Text, "compact_context"); len(items) != 1 || !strings.Contains(string(items[0]), `"note_to_self"`) {
+		t.Fatalf("early compact_context definitions: %s", items)
 	}
-	if !strings.Contains(steered[0].Text, "compact_context") || !strings.Contains(steered[0].Text, "note_to_self") {
-		t.Fatalf("early disclosure missing compact_context schema payload: %q", steered[0].Text)
-	}
-
-	s.mu.Lock()
-	disclosed := s.disclosedToolSchemas["compact_context"]
-	s.mu.Unlock()
-	if !disclosed {
-		t.Fatal("expected compact_context to be marked disclosed")
+	if items := schemaItemsInText(steered[1].Text, "compact_context"); len(items) != 0 {
+		t.Fatalf("warning repeated the pending compact_context definition: %s", items)
 	}
 }
 
@@ -245,7 +242,7 @@ func TestEarlyCompactDisclosure_ResetsAfterCompaction(t *testing.T) {
 	}
 	_ = s.drainSteering()
 
-	// Compacting history resets both the early disclosure latch and disclosed tool schemas.
+	// The fold resets the early reminder. The drained notice never reached history.
 	if ok, refusal := s.foldWithForceCompact(context.Background(), "", nil, triggerAuto, false); !ok {
 		t.Fatalf("foldWithForceCompact failed: %v", refusal)
 	}

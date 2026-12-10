@@ -1,13 +1,13 @@
 package agent
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
 	"maps"
 	"path/filepath"
 	"slices"
-	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -287,7 +287,7 @@ func sortJobEventsBySeq(ctx context.Context, events []jobstore.Event) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	sort.SliceStable(events, func(i, j int) bool { return events[i].Seq < events[j].Seq })
+	slices.SortStableFunc(events, func(a, b jobstore.Event) int { return cmp.Compare(a.Seq, b.Seq) })
 	return ctx.Err()
 }
 

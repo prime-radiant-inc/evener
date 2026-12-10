@@ -231,10 +231,25 @@ func (a *grepAccum) emitLine(name, rawPath string, singleFile bool, k int, sep, 
 		Text:      text,
 		IsContext: sep == "-",
 	}
-	if singleFile {
-		return a.emitRow(fmt.Sprintf("%d%s%s", k+1, sep, text), row)
+	return a.emitRow(renderGrepLine(name, singleFile, k+1, sep, text), row)
+}
+
+// renderGrepLine renders one content line: "12:text" for a single-file or
+// unnamed search, else "path:12:text", with sep in place of ":" on a context
+// line. It appends into one builder instead of Sprintf's reflection so a
+// search emitting many rows does not pay a format parse per row.
+func renderGrepLine(name string, singleFile bool, line int, sep, text string) string {
+	var b strings.Builder
+	b.Grow(len(name) + len(text) + 2*len(sep) + digitCount(line))
+	if !singleFile {
+		b.WriteString(name)
+		b.WriteString(sep)
 	}
-	return a.emitRow(fmt.Sprintf("%s%s%d%s%s", name, sep, k+1, sep, text), row)
+	var num [24]byte
+	b.Write(strconv.AppendInt(num[:0], int64(line), 10))
+	b.WriteString(sep)
+	b.WriteString(text)
+	return b.String()
 }
 
 // emit adds one content output line, or reports the cap cut it off.
@@ -727,12 +742,20 @@ func (w grepTreeWalk) runCounts() (excludedByIgnore, oversized int, err error) {
 		if w.namedFile {
 			rel = "."
 		}
-		abs := filepath.Join(w.root, p)
-		if w.isMasked(abs) {
-			if d.IsDir() {
-				return fs.SkipDir // never descend into a masked subtree
+		// abs is needed only by the mask check and, for a directory that
+		// survives the dot/gitignore skips below, the pseudo-filesystem check.
+		// Off the sandbox there is no mask, so a file never needs it at all;
+		// joining lazily keeps that per-entry allocation off the walk's hot
+		// path.
+		var abs string
+		if w.masked != nil {
+			abs = filepath.Join(w.root, p)
+			if w.isMasked(abs) {
+				if d.IsDir() {
+					return fs.SkipDir // never descend into a masked subtree
+				}
+				return nil
 			}
-			return nil
 		}
 		if d.IsDir() {
 			if p != "." {
@@ -742,6 +765,9 @@ func (w grepTreeWalk) runCounts() (excludedByIgnore, oversized int, err error) {
 				if ignores.matches(rel, true) {
 					excludedByIgnore++
 					return fs.SkipDir
+				}
+				if abs == "" {
+					abs = filepath.Join(w.root, p)
 				}
 				if walkSkipsPseudoDir(w.root, abs) {
 					return fs.SkipDir
@@ -833,12 +859,12 @@ func (w grepTreeWalk) loadDirIgnores(set *ignoreSet, dir string) error {
 	if w.isMasked(filepath.Join(w.root, rel)) {
 		return nil
 	}
-	matcher, _, _, err := readIgnoreRules(w.ctx, w.ignoreFS, w.ignoreRoot, rel, w.budget, w.ignoreCache)
+	matcher, rules, _, err := readIgnoreRules(w.ctx, w.ignoreFS, w.ignoreRoot, rel, w.budget, w.ignoreCache)
 	if err != nil {
 		return err
 	}
-	if matcher != nil {
-		set.dirs = append(set.dirs, ignoreDir{rel: dir, matcher: matcher})
+	if len(rules) > 0 {
+		set.dirs = append(set.dirs, ignoreDir{rel: dir, fastRules: fastRulesIfLiteral(rules), wholeFile: matcher})
 	}
 	return nil
 }

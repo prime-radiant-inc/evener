@@ -161,6 +161,8 @@ func dr2_reportEqual(a, b WatchReport) bool { return reflect.DeepEqual(a, b) }
 // fuzzed jobstore event log and watch-filter opts. Oracles beyond never-panic:
 //   - determinism: the same event log + opts fold to a DeepEqual-identical report
 //     (no map-iteration order or unstable-sort leaks into the output);
+//   - differential: the single-pass report is DeepEqual-identical to the retired
+//     multi-pass construction (multiPassWatchReport);
 //   - structural reflection: the report carries the session id, jobs path, and
 //     the opts-derived filter label unchanged;
 //   - per-view internal consistency: the delivery-row count equals
@@ -193,6 +195,9 @@ func FuzzDr2BuildWatchReport(f *testing.F) {
 		oracle.Deterministic(t, build, events, dr2_reportEqual)
 
 		rep := buildWatchReport(paths, events, opts)
+		if want := multiPassWatchReport(paths, events, opts); !dr2_reportEqual(rep, want) {
+			t.Fatalf("single-pass watch report differs from the multi-pass oracle\n got: %#v\nwant: %#v", rep, want)
+		}
 
 		if rep.SessionID != paths.SessionID {
 			t.Fatalf("report session id %q != paths %q", rep.SessionID, paths.SessionID)
