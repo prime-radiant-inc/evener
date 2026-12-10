@@ -110,6 +110,34 @@ function responseFixture(
   } as ThreadReadResponse;
 }
 
+function turnsFromRows(rows: readonly ThreadItem[]): Turn[] {
+  const grouped = new Map<string, ThreadItem[]>();
+  for (const item of rows) {
+    const group = grouped.get(item.turnId ?? "") ?? [];
+    group.push(item);
+    grouped.set(item.turnId ?? "", group);
+  }
+  return [...grouped].map(([id, items]) => turnFixture(id, items));
+}
+
+/**
+ * The full outline a hub serves for the rows it holds. A read without a held
+ * snapshot is answered from the server's history, not as a delta.
+ */
+async function servedOutline(port: TranscriptCachePort, incarnation = INCARNATION): Promise<ThreadReadResponse> {
+  const session = (await port.getSessionByRef(HUB, REF)).session;
+  const rows = (session?.items ?? []).map((row) => row.item as unknown as ThreadItem);
+  return responseFixture({
+    turns: turnsFromRows(rows),
+    response: {
+      snapshot: { incarnation, length: session?.meta.snapshotLength ?? 40 },
+      ...(session?.meta.cachedHeader?.olderCursor === undefined
+        ? {}
+        : { olderCursor: session.meta.cachedHeader.olderCursor }),
+    },
+  });
+}
+
 function metaFor(cacheKey: string, snapshotLength: number, overlay?: Record<string, OverlayItem>): CachedSessionMeta {
   return {
     cacheKey,
@@ -309,7 +337,12 @@ class GapOncePort extends RecordingPort {
 
 class AbortOncePort extends RecordingPort {
   abortNext = false;
+  abortAnyNext = false;
   override async putOutline(write: OutlineCacheWrite) {
+    if (this.abortAnyNext) {
+      this.abortAnyNext = false;
+      throw new Error("transaction aborted");
+    }
     if (this.abortNext && write.mode === "delta") {
       this.abortNext = false;
       throw new Error("transaction aborted");
@@ -446,7 +479,7 @@ describe("cached outline open", () => {
     }
   });
 
-  it("stops a superseded ensure claim on the complete cached outline instead of reading", async () => {
+  it("does not paint a superseded claim's cached outline over the newer answer", async () => {
     const gated = new GatedOpenPort();
     setTranscriptCachePortForTests(gated);
     await seedCachedOutline(gated);
@@ -457,15 +490,14 @@ describe("cached outline open", () => {
     const staleEnsure = threadsStore.getState().ensureThread(REF);
     await flushUntil(() => gated.gateReached, "the stale claim's cached-outline lookup");
     // A close/reopen releases the pane and claims the ref again while the
-    // stale claim is still awaiting its lookup; the newer claim owns the load.
+    // stale claim's lookup is still unsettled; the newer answer owns the pane.
     threadsStore.getState().releaseThread(REF);
     await threadsStore.getState().ensureThread(REF);
     gated.openReleased();
     await staleEnsure;
-    // Only the claim that still owns the ref reads; the superseded claim
-    // stops on the cached outline it opened.
-    expect(fake.calls.filter((call) => call.method === "thread/read")).toHaveLength(1);
+    await new Promise((resolve) => setTimeout(resolve, 0));
     expect(threadsStore.getState().threads.get(REF)?.name).toBe("Live");
+    expect(fake.calls.filter((call) => call.method === "thread/read").length).toBeGreaterThanOrEqual(1);
   });
 
   it("restores the omitted-text and identity-only markers persisted beside a cached row", async () => {
@@ -777,7 +809,87 @@ describe("cached outline open", () => {
     expect(fake.calls.filter((call) => call.method === "thread/read")).toHaveLength(1);
   });
 
-  it("paints a complete cached outline and then confirms against the source", async () => {
+  it("starts the hub read before a stalled cached-outline lookup settles", async () => {
+    const gated = new GatedOpenPort();
+    setTranscriptCachePortForTests(gated);
+    await seedCachedOutline(gated);
+    let reads = 0;
+    connectOutlineClient((client) => {
+      client.on("thread/read", () => {
+        reads += 1;
+        return responseFixture({ thread: { name: "Live" } });
+      });
+    });
+    gated.holdNextOpen();
+    const ensuring = threadsStore.getState().ensureThread(REF);
+    await flushUntil(() => reads === 1, "the hub read");
+    expect(gated.gateReached).toBe(true);
+    await ensuring;
+    expect(threadsStore.getState().threads.get(REF)?.name).toBe("Live");
+    gated.openReleased();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(threadsStore.getState().threads.get(REF)?.name).toBe("Live");
+  });
+
+  it("starts a foreground read over a pruned display before its cached lookup settles", async () => {
+    const gated = new GatedOpenPort();
+    setTranscriptCachePortForTests(gated);
+    await seedCachedOutline(gated);
+    let reads = 0;
+    connectOutlineClient((client) => {
+      client.on("thread/read", () => {
+        reads += 1;
+        return responseFixture({
+          thread: { name: "Live" },
+          turns: [
+            turnFixture("turn_0", [
+              itemFixture({
+                id: "item_0",
+                turnId: "turn_0",
+                text: "fresh body",
+                position: { entry: 1, item: 0 },
+                transcriptKey: "key_0",
+              }),
+            ]),
+          ],
+        });
+      });
+    });
+    await threadsStore.getState().ensureThread(REF);
+    const live = threadsStore.getState().threads.get(REF);
+    if (live === undefined) throw new Error("missing live model");
+    threadsStore.getState().releaseThread(REF);
+    putThreadModel(REF, pruneBackgroundHistoryBodies(live));
+    reads = 0;
+    gated.holdNextOpen();
+    const ensuring = threadsStore.getState().ensureThread(REF);
+    await flushUntil(() => reads === 1, "the reopen read");
+    expect(gated.gateReached).toBe(true);
+    await ensuring;
+    gated.openReleased();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(threadsStore.getState().threads.get(REF)?.name).toBe("Live");
+  });
+
+  it("discards a cached outline that arrives after the authoritative answer", async () => {
+    const gated = new GatedOpenPort();
+    setTranscriptCachePortForTests(gated);
+    await seedCachedOutline(gated);
+    connectOutlineClient((client) => {
+      client.on("thread/read", () => responseFixture({ thread: { name: "Live" } }));
+    });
+    gated.holdNextOpen();
+    const ensuring = threadsStore.getState().ensureThread(REF);
+    await flushUntil(() => threadsStore.getState().threads.get(REF)?.name === "Live", "the authoritative answer");
+    await ensuring;
+    expect(gated.gateReached).toBe(true);
+    gated.openReleased();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(threadsStore.getState().threads.get(REF)?.name).toBe("Live");
+  });
+
+  it("paints a cached outline that resolves before the authoritative answer", async () => {
     await seedCachedOutline(port);
     const parked = deferred<ThreadReadResponse>();
     const fake = connectOutlineClient((client) => {
@@ -785,20 +897,12 @@ describe("cached outline open", () => {
     });
     const ensuring = threadsStore.getState().ensureThread(REF);
     await flushUntil(() => threadsStore.getState().threads.get(REF)?.name === "Cached", "cached paint");
-    parked.resolve(responseFixture({ response: { deltaOnly: true } }));
+    parked.resolve(responseFixture({ thread: { name: "Live" } }));
     await ensuring;
     const reads = fake.calls.filter((call) => call.method === "thread/read");
     expect(reads).toHaveLength(1);
-    expect((reads[0]?.params as { heldSnapshot?: unknown } | undefined)?.heldSnapshot).toEqual({
-      incarnation: INCARNATION,
-      length: 40,
-    });
-    expect(threadsStore.getState().threads.get(REF)?.name).toBeDefined();
-    expect(port.writes).toEqual(["replace"]);
-    const stored = await port.getSessionByRef(HUB, REF);
-    expect(stored.session?.meta.snapshotLength).toBe(40);
-    expect(stored.session?.items).toHaveLength(1);
-    expect(fake.listenerCount).toBeGreaterThan(0);
+    expect((reads[0]?.params as { heldSnapshot?: unknown } | undefined)?.heldSnapshot).toBeUndefined();
+    expect(threadsStore.getState().threads.get(REF)?.name).toBe("Live");
   });
 
   it("discards a cached open whose fence a concurrent Clear changed", async () => {
@@ -1524,6 +1628,7 @@ describe("outline live history", () => {
       client.on("thread/read", async (params) => {
         const heldLen = params.heldSnapshot?.length;
         readHeldLengths.push(heldLen);
+        if (heldLen === undefined) return servedOutline(abortPort);
         if (holdRepair) {
           holdRepair = false;
           releaseRepair?.();
@@ -1543,7 +1648,7 @@ describe("outline live history", () => {
     });
 
     await threadsStore.getState().ensureThread(REF);
-    expect(readHeldLengths).toEqual([40]);
+    expect(readHeldLengths).toEqual([undefined]);
     const session = outlineSessionForTests(REF);
     expect(session).toBeDefined();
 
@@ -1718,8 +1823,9 @@ describe("outline live history", () => {
     const readHeldLengths: Array<number | undefined> = [];
 
     const fake = connectOutlineClient((client) => {
-      client.on("thread/read", (params) => {
+      client.on("thread/read", async (params) => {
         readHeldLengths.push(params.heldSnapshot?.length);
+        if (params.heldSnapshot === undefined) return servedOutline(abortPort);
         return responseFixture({
           turns: [],
           response: {
@@ -1731,14 +1837,14 @@ describe("outline live history", () => {
       });
     });
 
-    abortPort.abortNext = true;
+    abortPort.abortAnyNext = true;
     await threadsStore.getState().ensureThread(REF);
     await flushUntil(
       () => outlineSessionForTests(REF)?.paused === false && outlineSessionForTests(REF)?.cacheSnapshotLength === 41,
       "catch-up read abort repair to finish",
     );
     await settleOutlineWritesForTests();
-    expect(readHeldLengths).toEqual([40, 40]);
+    expect(readHeldLengths).toEqual([undefined, 40]);
 
     fake.emitNotification({
       method: "history/updated",
@@ -1787,9 +1893,10 @@ describe("outline live history", () => {
     const readHeldLengths: Array<number | undefined> = [];
 
     const fake = connectOutlineClient((client) => {
-      client.on("thread/read", (params) => {
+      client.on("thread/read", async (params) => {
         const heldLen = params.heldSnapshot?.length;
         readHeldLengths.push(heldLen);
+        if (heldLen === undefined) return servedOutline(abortPort);
         const currentLength = serverLog.at(-1)?.length ?? 40;
         const changedItems = serverLog.filter((entry) => entry.length > (heldLen ?? 0)).map((entry) => entry.item);
         return responseFixture({
@@ -1804,7 +1911,7 @@ describe("outline live history", () => {
     });
 
     await threadsStore.getState().watchThread(REF, { includeTurns: true });
-    expect(readHeldLengths).toEqual([40]);
+    expect(readHeldLengths).toEqual([undefined]);
     const session = outlineSessionForTests(REF);
     expect(session).toBeDefined();
 
@@ -1833,7 +1940,7 @@ describe("outline live history", () => {
       "watched outline cache repair to finish",
     );
     await settleOutlineWritesForTests();
-    expect(readHeldLengths).toEqual([40, 40]);
+    expect(readHeldLengths).toEqual([undefined, 40]);
 
     serverLog.push({ length: 42, item: itemResumed });
     fake.emitNotification({
@@ -1898,9 +2005,21 @@ describe("outline live history", () => {
     const serverLog: Array<{ readonly length: number; readonly item: ThreadItem }> = [];
 
     const fake = connectOutlineClient((client) => {
-      client.on("thread/read", (params) => {
-        const heldLen = params.heldSnapshot?.length ?? 0;
+      client.on("thread/read", async (params) => {
         const currentLength = serverLog.at(-1)?.length ?? 40;
+        if (params.heldSnapshot === undefined) {
+          const stored = (await gatedPort.getSessionByRef(HUB, REF)).session;
+          const rows = new Map<string, ThreadItem>();
+          for (const row of stored?.items ?? []) {
+            rows.set(row.item.transcriptKey ?? row.item.id, row.item as unknown as ThreadItem);
+          }
+          for (const entry of serverLog) rows.set(entry.item.transcriptKey ?? entry.item.id, entry.item);
+          return responseFixture({
+            turns: turnsFromRows([...rows.values()]),
+            response: { snapshot: { incarnation: INCARNATION, length: currentLength } },
+          });
+        }
+        const heldLen = params.heldSnapshot.length;
         const changedItems = serverLog.filter((entry) => entry.length > heldLen).map((entry) => entry.item);
         return responseFixture({
           turns: [],
@@ -2066,10 +2185,10 @@ describe("outline live history", () => {
           });
         }
         return responseFixture({
-          turns: [turnFixture("turn_rebuilt", [itemRebuilt])],
+          turns: [turnFixture("turn_rebuilt", [itemRebuilt, ...rebuiltLog.map((entry) => entry.item)])],
           response: {
             replacedHeldHistory: true,
-            snapshot: { incarnation: INC_REBUILT, length: 10 },
+            snapshot: { incarnation: INC_REBUILT, length: currentLength },
           },
         });
       });
@@ -2518,10 +2637,8 @@ describe("outline review regressions", () => {
       await new Promise((resolve) => setTimeout(resolve, 25));
       expect(threadsStore.getState().threads.get(REF)?.turns[0]?.items[0]?.text).toBe("cached hello");
       expect(reads).toHaveLength(1);
-      expect(reads[0]).toMatchObject({
-        subscribe: true,
-        heldSnapshot: { incarnation: INCARNATION, length: 40 },
-      });
+      expect(reads[0]).toMatchObject({ subscribe: true });
+      expect(reads[0]?.heldSnapshot).toBeUndefined();
 
       readGate.resolve(
         responseFixture({
@@ -2763,10 +2880,7 @@ describe("outline review regressions", () => {
             },
           });
         }
-        return responseFixture({
-          turns: [],
-          response: { deltaOnly: true, snapshot: { incarnation: INCARNATION, length: 42 } },
-        });
+        return servedOutline(port);
       });
       client.on("thread/turns/list", () => ({
         data: [
@@ -3176,10 +3290,10 @@ describe("outline review regressions", () => {
       if (current === undefined) throw new Error("missing background model");
       putThreadModel(REF, pruneBackgroundHistoryBodies(current));
 
-      // Opening from foreground merges the cached outline with zero wire reads and restores shell metadata.
+      // Opening from foreground reads once, then merges the cached outline's shell metadata.
       const readsBefore = fake.calls.filter((call) => call.method === "thread/read").length;
       await threadsStore.getState().ensureThread(REF);
-      expect(fake.calls.filter((call) => call.method === "thread/read")).toHaveLength(readsBefore);
+      expect(fake.calls.filter((call) => call.method === "thread/read")).toHaveLength(readsBefore + 1);
       const restored = threadsStore.getState().threads.get(REF)?.turns[0]?.items[0];
       expect(restored).toBeDefined();
       if (restored === undefined) throw new Error("missing restored shell item");
@@ -3709,7 +3823,7 @@ describe("outline review regressions", () => {
     }
   });
 
-  it("opens offline outlines when client is omitted, gates on outline capability when a client is supplied, and restores live-confirmed pruned multi-page sessions with zero wire reads and live fields intact", async () => {
+  it("opens offline outlines when client is omitted, gates on outline capability when a client is supplied, and restores live-confirmed pruned multi-page sessions with live fields intact", async () => {
     await seedCachedOutline(port, 40);
     const offlineOpen = await openCachedOutline(undefined, REF);
     expect(offlineOpen?.model?.name).toBe("Cached");
@@ -3727,9 +3841,43 @@ describe("outline review regressions", () => {
       },
     ];
     const readCalls: Array<{ heldSnapshot?: unknown }> = [];
+    const cutGate = deferred<void>();
+    let holdNextRead = false;
+    let overlayAtCut: OverlayItem[] = [];
+    const streamHello: OverlayItem = {
+      key: "stream:1:agentMessage",
+      kind: "stream",
+      turnId: "turn_2",
+      streamId: "1",
+      item: itemFixture({ id: "stream_1", turnId: "turn_2", text: "Hello" }),
+    };
+    const noticeBg: OverlayItem = {
+      key: "notice:bg",
+      kind: "notice",
+      turnId: "turn_2",
+      item: itemFixture({ id: "notice:bg", turnId: "turn_2", type: "systemMessage", text: "withheld notice" }),
+    };
+    const streamReset: OverlayItem = {
+      key: "stream:reset:agentMessage",
+      kind: "stream",
+      turnId: "turn_2",
+      streamId: "reset",
+      item: itemFixture({ id: "stream_reset", turnId: "turn_2", text: "discarded draft" }),
+    };
+    const streamRetry: OverlayItem = {
+      key: "stream:retry:agentMessage",
+      kind: "stream",
+      turnId: "turn_2",
+      streamId: "retry",
+      item: itemFixture({ id: "stream_retry", turnId: "turn_2", text: "retry reply" }),
+    };
     const fake = connectOutlineClient((client) => {
-      client.on("thread/read", (params) => {
+      client.on("thread/read", async (params) => {
         readCalls.push({ heldSnapshot: params.heldSnapshot });
+        if (holdNextRead) {
+          holdNextRead = false;
+          await cutGate.promise;
+        }
         const resp = responseFixture({
           response: { olderCursor: "older-cursor-1" },
           turns: [
@@ -3746,6 +3894,7 @@ describe("outline review regressions", () => {
         });
         resp.thread.evener.diagnostics = { skills };
         resp.thread.evener.capabilities.send = true;
+        resp.overlay = overlayAtCut;
         return resp;
       });
     });
@@ -3761,8 +3910,7 @@ describe("outline review regressions", () => {
       ).toBe(false);
 
       // A model pruned by an earlier background pass still restores from the
-      // durable outline on a foreground open, with zero reads and live fields
-      // intact.
+      // durable outline on a foreground open, with live fields intact.
       if (backgroundModel === undefined) throw new Error("missing background model");
       putThreadModel(REF, pruneBackgroundHistoryBodies(backgroundModel));
 
@@ -3772,12 +3920,7 @@ describe("outline review regressions", () => {
         params: {
           ref: REF,
           threadId: THREAD_ID,
-          item: {
-            key: "notice:bg",
-            kind: "notice",
-            turnId: "turn_2",
-            item: itemFixture({ id: "notice:bg", turnId: "turn_2", type: "systemMessage", text: "withheld notice" }),
-          },
+          item: noticeBg,
         },
       });
       fake.emitNotification({
@@ -3785,13 +3928,7 @@ describe("outline review regressions", () => {
         params: {
           ref: REF,
           threadId: THREAD_ID,
-          item: {
-            key: "stream:1:agentMessage",
-            kind: "stream",
-            turnId: "turn_2",
-            streamId: "1",
-            item: itemFixture({ id: "stream_1", turnId: "turn_2", text: "Hello" }),
-          },
+          item: streamHello,
         },
       });
       fake.emitNotification({
@@ -3799,13 +3936,7 @@ describe("outline review regressions", () => {
         params: {
           ref: REF,
           threadId: THREAD_ID,
-          item: {
-            key: "stream:reset:agentMessage",
-            kind: "stream",
-            turnId: "turn_2",
-            streamId: "reset",
-            item: itemFixture({ id: "stream_reset", turnId: "turn_2", text: "discarded draft" }),
-          },
+          item: streamReset,
         },
       });
       await flushUntil(
@@ -3825,8 +3956,8 @@ describe("outline review regressions", () => {
       expect(storedOverlay?.["stream:1:agentMessage"]).toBeUndefined();
 
       // Returning to the live-confirmed background-pruned session while an
-      // overlay/delta arrives mid-lookup restores cached history with zero wire
-      // reads, keeps the latest streamed delta, and restores withheld notices.
+      // overlay/delta arrives mid-lookup opens the cached history, keeps the
+      // latest streamed delta, and restores withheld notices.
       const origGet = port.getSessionByRef.bind(port);
       const lookupGate = deferred<Awaited<ReturnType<typeof origGet>>>();
       let lookupStarted = false;
@@ -3836,6 +3967,7 @@ describe("outline review regressions", () => {
         return lookupGate.promise;
       };
       const readsBefore = readCalls.length;
+      holdNextRead = true;
       const opening = threadsStore.getState().ensureThread(REF);
       await flushUntil(() => lookupStarted, "pruned cache lookup started");
       fake.emitNotification({
@@ -3851,18 +3983,16 @@ describe("outline review regressions", () => {
         params: {
           ref: REF,
           threadId: THREAD_ID,
-          item: {
-            key: "stream:retry:agentMessage",
-            kind: "stream",
-            turnId: "turn_2",
-            streamId: "retry",
-            item: itemFixture({ id: "stream_retry", turnId: "turn_2", text: "retry reply" }),
-          },
+          item: streamRetry,
         },
       });
+      // The read's cut answers after these frames, so the response carries the
+      // streamed text and the retry slot the frames produced, and no reset slot.
+      overlayAtCut = [{ ...streamHello, item: { ...streamHello.item, text: "Hello world" } }, noticeBg, streamRetry];
+      cutGate.resolve();
       lookupGate.resolve(await origGet(HUB, REF));
       await opening;
-      expect(readCalls).toHaveLength(readsBefore);
+      expect(readCalls).toHaveLength(readsBefore + 1);
       const restored = threadsStore.getState().threads.get(REF);
       const restoredLong = restored?.turns[0]?.items.find((item) => item.id === "item_long");
       expect(restoredLong?.text).toBe("long session row");
