@@ -78,7 +78,7 @@ func TestResumeRequestForConfigDoesNotSweepThePastIndex(t *testing.T) {
 	// the index snapshot rather than a second Find, which would itself
 	// probe (and legitimately fold) the session.
 	for _, e := range past.All() {
-		if e.ID == otherID {
+		if e.Row().ID == otherID {
 			t.Fatal("the resume window swept an unrelated session into the index; the miss path must be a targeted probe, not a full rebuild")
 		}
 	}

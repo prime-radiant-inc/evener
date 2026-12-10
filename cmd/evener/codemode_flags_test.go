@@ -6,8 +6,10 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -409,4 +411,482 @@ func (p *codeModeEndToEndProvider) Complete(ctx context.Context, req llm.Request
 		}
 	}
 	return p.scriptedProvider.Complete(ctx, req)
+}
+
+func TestCodeMode_RealQuickJSWorkerNodeBuiltins(t *testing.T) {
+	if runtime.GOOS != "linux" && runtime.GOOS != "darwin" {
+		t.Skip("OS code-worker sandbox supported on linux/darwin only")
+	}
+	t.Parallel()
+
+	exePath, err := os.Executable()
+	if err != nil {
+		t.Fatalf("os.Executable: %v", err)
+	}
+	workerCmd := []string{exePath, "_code-worker"}
+
+	t.Run("builtins_and_cold_restore", func(t *testing.T) {
+		t.Parallel()
+		stateDir := t.TempDir()
+		workDir := t.TempDir()
+
+		env := execenv.NewLocalExecutionEnvironment(workDir)
+		rootLit, err := json.Marshal(env.WorkingDirectory())
+		if err != nil {
+			t.Fatal(err)
+		}
+		platLit, err := json.Marshal(runtime.GOOS)
+		if err != nil {
+			t.Fatal(err)
+		}
+		cell1Code := `
+			const pathNs = await import('path');
+			const reqPath = require('node:path');
+			const bufMod = await import('node:buffer');
+			const procNs = await import('process');
+			const savedBuf = Buffer.from('hello world');
+			let fsMissingCode = '';
+			try { require('fs'); } catch (e) { fsMissingCode = e.code; }
+			return {
+				pathNsOK: pathNs === path && pathNs.default === path && pathNs.join('notes', 'alpha.txt') === 'notes/alpha.txt',
+				reqSame: reqPath === path,
+				pathOK: path.join('notes', 'alpha.txt') === 'notes/alpha.txt',
+				bufOK: bufMod.Buffer === Buffer && Buffer.from('hi').toString('base64') === 'aGk=' && Buffer.from('aGk=', 'base64').toString('utf8') === 'hi',
+				utf8OK: Buffer.from([0x61, 0xe1, 0x80]).toString('utf8') === 'a\ufffd',
+				cwdOK: process.cwd() === ` + string(rootLit) + ` && procNs.cwd() === ` + string(rootLit) + `,
+				platOK: process.platform === ` + string(platLit) + `,
+				procOK: Array.isArray(process.argv) && process.argv[0] === 'evener' && process.version === 'v22.0.0',
+				noFsOK: typeof globalThis.fs === 'undefined' && fsMissingCode === 'MODULE_NOT_FOUND',
+			};
+		`
+		cell1Args, err := json.Marshal(map[string]string{"code": cell1Code})
+		if err != nil {
+			t.Fatal(err)
+		}
+		cell2Args, err := json.Marshal(map[string]string{
+			"code": `return {
+				restoredPathNs: pathNs === path && typeof pathNs.join === 'function' && pathNs.default === path && pathNs.join('a', 'b') === 'a/b',
+				restoredProcNs: typeof procNs.cwd === 'function' && procNs.cwd() === ` + string(rootLit) + `,
+				restoredBufMod: bufMod.Buffer === Buffer,
+				restoredBuf: Buffer.isBuffer(savedBuf) && savedBuf.toString('utf8') === 'hello world',
+			};`,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		collectToolResult := func(req llm.Request) llm.Response {
+			lastMsg := req.Messages[len(req.Messages)-1]
+			var gotText strings.Builder
+			for _, p := range lastMsg.Content {
+				if p.ToolResult != nil {
+					if s, ok := p.ToolResult.Content.(string); ok {
+						gotText.WriteString(s)
+					}
+				}
+			}
+			return scriptedCommunicate(gotText.String())
+		}
+		prov := &scriptedProvider{
+			name: "openai",
+			steps: []func(llm.Request) llm.Response{
+				func(req llm.Request) llm.Response {
+					return llm.Response{
+						Provider: "openai",
+						Model:    req.Model,
+						Message: llm.Message{
+							Role: llm.RoleAssistant,
+							Content: []llm.ContentPart{{
+								Kind: llm.ContentToolCall,
+								ToolCall: &llm.ToolCallData{
+									ID: "rc-node-1", Name: "run_code", Type: "function", Arguments: cell1Args,
+								},
+							}},
+						},
+						Finish: llm.FinishReason{Reason: llm.FinishReasonToolCalls},
+					}
+				},
+				collectToolResult,
+				func(req llm.Request) llm.Response {
+					return llm.Response{
+						Provider: "openai",
+						Model:    req.Model,
+						Message: llm.Message{
+							Role: llm.RoleAssistant,
+							Content: []llm.ContentPart{{
+								Kind: llm.ContentToolCall,
+								ToolCall: &llm.ToolCallData{
+									ID: "rc-node-2", Name: "run_code", Type: "function", Arguments: cell2Args,
+								},
+							}},
+						},
+						Finish: llm.FinishReason{Reason: llm.FinishReasonToolCalls},
+					}
+				},
+				collectToolResult,
+			},
+		}
+
+		client := llm.NewClient()
+		client.Register(prov)
+		profile := provider.NewOpenAIProfile("gpt-test")
+
+		sess1, err := agent.NewSession(client, profile, env, agent.SessionConfig{
+			StateDir:          stateDir,
+			CodeMode:          true,
+			CodeWorkerCommand: workerCmd,
+			ForceRealIO:       true,
+		})
+		if err != nil {
+			t.Fatalf("NewSession: %v", err)
+		}
+		sessID := sess1.ID()
+		out1, err := sess1.ProcessInput(context.Background(), "check node builtins", nil)
+		if err != nil {
+			sess1.Close()
+			t.Fatalf("sess1 ProcessInput: %v", err)
+		}
+		sess1.Close()
+		for _, want := range []string{
+			`"pathNsOK":true`, `"reqSame":true`, `"pathOK":true`, `"bufOK":true`,
+			`"utf8OK":true`, `"cwdOK":true`, `"platOK":true`, `"procOK":true`,
+			`"noFsOK":true`,
+		} {
+			if !strings.Contains(out1, want) {
+				t.Fatalf("cell 1 output = %q, missing %s", out1, want)
+			}
+		}
+
+		meta, err := schema.LoadSessionMeta(stateDir, sessID)
+		if err != nil {
+			t.Fatalf("LoadSessionMeta: %v", err)
+		}
+		sess2, err := agent.RestoreSessionFromMetaWithConfig(client, profile, execenv.NewLocalExecutionEnvironment(workDir), meta, agent.RestoreSessionConfig{
+			StateDir:          stateDir,
+			CodeWorkerCommand: workerCmd,
+			ForceRealIO:       true,
+		})
+		if err != nil {
+			t.Fatalf("RestoreSessionFromMetaWithConfig: %v", err)
+		}
+		defer sess2.Close()
+
+		out2, err := sess2.ProcessInput(context.Background(), "check restored builtins", nil)
+		if err != nil {
+			t.Fatalf("sess2 ProcessInput: %v", err)
+		}
+		for _, want := range []string{`"restoredPathNs":true`, `"restoredProcNs":true`, `"restoredBufMod":true`, `"restoredBuf":true`} {
+			if !strings.Contains(out2, want) {
+				t.Fatalf("restored worker output = %q, missing %s", out2, want)
+			}
+		}
+	})
+
+	t.Run("mid_cell_worktree_switch_refreshes_cwd", func(t *testing.T) {
+		t.Parallel()
+		repoDir := t.TempDir()
+		runGit := func(args ...string) {
+			t.Helper()
+			gitArgs := append([]string{"-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null"}, args...)
+			cmd := exec.Command("git", gitArgs...)
+			cmd.Dir = repoDir
+			cmd.Env = append(os.Environ(),
+				"GIT_CONFIG_GLOBAL=/dev/null",
+				"GIT_CONFIG_SYSTEM=/dev/null",
+				"GIT_AUTHOR_NAME=test",
+				"GIT_AUTHOR_EMAIL=test@example.com",
+				"GIT_COMMITTER_NAME=test",
+				"GIT_COMMITTER_EMAIL=test@example.com",
+			)
+			if out, err := cmd.CombinedOutput(); err != nil {
+				t.Fatalf("git %v: %v\n%s", args, err, out)
+			}
+		}
+		runGit("init", "-b", "main")
+		if err := os.WriteFile(filepath.Join(repoDir, "f.txt"), []byte("from-main"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		runGit("add", "f.txt")
+		runGit("commit", "-m", "init")
+
+		env := execenv.NewLocalExecutionEnvironment(repoDir)
+		cellArgs, err := json.Marshal(map[string]string{
+			"code": `
+				const before = process.cwd();
+				await tools.manage_worktree({ operation: 'create', name: 'wt-cwd', intent: 'Creating isolated worktree' });
+				const after = process.cwd();
+				await tools.write_file({ file_path: 'f.txt', content: 'from-worktree', intent: 'Writing file in new worktree' });
+				const resolved = path.resolve('f.txt');
+				const readRes = await tools.read_file({ file_path: 'f.txt', intent: 'Reading file in new worktree' });
+				return {
+					changed: after !== before,
+					resolvedMatches: resolved === path.join(after, 'f.txt'),
+					textMatches: readRes.raw === 'from-worktree',
+				};
+			`,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var cellOut string
+		prov := &scriptedProvider{
+			name: "openai",
+			steps: []func(llm.Request) llm.Response{
+				func(req llm.Request) llm.Response {
+					return llm.Response{
+						Provider: "openai",
+						Model:    req.Model,
+						Message: llm.Message{
+							Role: llm.RoleAssistant,
+							Content: []llm.ContentPart{{
+								Kind: llm.ContentToolCall,
+								ToolCall: &llm.ToolCallData{
+									ID: "rc-wt-1", Name: "run_code", Type: "function", Arguments: cellArgs,
+								},
+							}},
+						},
+						Finish: llm.FinishReason{Reason: llm.FinishReasonToolCalls},
+					}
+				},
+				func(req llm.Request) llm.Response {
+					var gotText strings.Builder
+					for i := len(req.Messages) - 1; i >= 0 && gotText.Len() == 0; i-- {
+						for _, p := range req.Messages[i].Content {
+							if p.ToolResult != nil {
+								if s, ok := p.ToolResult.Content.(string); ok {
+									gotText.WriteString(s)
+								}
+							}
+						}
+					}
+					cellOut = gotText.String()
+					return scriptedCommunicate(gotText.String())
+				},
+			},
+		}
+		client := llm.NewClient()
+		client.Register(prov)
+		profile := provider.NewOpenAIProfile("gpt-test")
+
+		sess, err := agent.NewSession(client, profile, env, agent.SessionConfig{
+			StateDir:          t.TempDir(),
+			CodeMode:          true,
+			CodeWorkerCommand: workerCmd,
+			ForceRealIO:       true,
+		})
+		if err != nil {
+			t.Fatalf("NewSession: %v", err)
+		}
+		defer sess.Close()
+		_, err = sess.ProcessInput(context.Background(), "switch worktree mid-cell", nil)
+		if err != nil {
+			t.Fatalf("ProcessInput: %v", err)
+		}
+		for _, want := range []string{`"changed":true`, `"resolvedMatches":true`, `"textMatches":true`} {
+			if !strings.Contains(cellOut, want) {
+				t.Fatalf("mid-cell worktree output = %q, missing %s", cellOut, want)
+			}
+		}
+	})
+}
+
+func TestCodeMode_RealQuickJSWorkerShellReturnNotDoubleSerialized(t *testing.T) {
+	if runtime.GOOS != "linux" && runtime.GOOS != "darwin" {
+		t.Skip("OS code-worker sandbox supported on linux/darwin only")
+	}
+	t.Parallel()
+
+	exePath, err := os.Executable()
+	if err != nil {
+		t.Fatalf("os.Executable: %v", err)
+	}
+	workerCmd := []string{exePath, "_code-worker"}
+
+	stateDir := t.TempDir()
+	workDir := t.TempDir()
+
+	findToolResult := func(msgs []llm.Message, callID string) string {
+		for _, msg := range slices.Backward(msgs) {
+			for _, p := range msg.Content {
+				if p.ToolResult != nil && p.ToolResult.ToolCallID == callID {
+					if s, ok := p.ToolResult.Content.(string); ok {
+						return s
+					}
+				}
+			}
+		}
+		return ""
+	}
+	var cell1Result, cell2Result string
+	prov := &scriptedProvider{
+		name: "openai",
+		steps: []func(llm.Request) llm.Response{
+			func(req llm.Request) llm.Response {
+				return llm.Response{
+					Provider: "openai",
+					Model:    req.Model,
+					Message: llm.Message{
+						Role: llm.RoleAssistant,
+						Content: []llm.ContentPart{{
+							Kind: llm.ContentToolCall,
+							ToolCall: &llm.ToolCallData{
+								ID:        "rc-sh-check",
+								Name:      "run_code",
+								Type:      "function",
+								Arguments: json.RawMessage(`{"code":"const r = await tools.shell({ command: \"awk 'BEGIN { for (i=0;i<100;i++) printf \\\"%0100d\\\\n\\\", i }'\", intent: \"Generating 10 KiB shell output\" }); return { same: r.stdout === r.output, len: r.output.length, enumStdout: Object.keys(r).includes('stdout'), serializedHasStdout: JSON.stringify(r).includes('\"stdout\"') };","intent":"Checking tools.shell stdout alias non-enumerability"}`),
+							},
+						}},
+					},
+					Finish: llm.FinishReason{Reason: llm.FinishReasonToolCalls},
+				}
+			},
+			func(req llm.Request) llm.Response {
+				cell1Result = findToolResult(req.Messages, "rc-sh-check")
+				return llm.Response{
+					Provider: "openai",
+					Model:    req.Model,
+					Message: llm.Message{
+						Role: llm.RoleAssistant,
+						Content: []llm.ContentPart{{
+							Kind: llm.ContentToolCall,
+							ToolCall: &llm.ToolCallData{
+								ID:        "rc-sh-ret",
+								Name:      "run_code",
+								Type:      "function",
+								Arguments: json.RawMessage(`{"code":"return await tools.shell({ command: \"awk 'BEGIN { for (i=0;i<100;i++) printf \\\"%0100d\\\\n\\\", i }'\", intent: \"Returning 10 KiB shell result directly\" });","intent":"Returning 10 KiB tools.shell result from run_code"}`),
+							},
+						}},
+					},
+					Finish: llm.FinishReason{Reason: llm.FinishReasonToolCalls},
+				}
+			},
+			func(req llm.Request) llm.Response {
+				cell2Result = findToolResult(req.Messages, "rc-sh-ret")
+				return scriptedCommunicate("done")
+			},
+		},
+	}
+
+	client := llm.NewClient()
+	client.Register(prov)
+	profile := provider.NewOpenAIProfile("gpt-test")
+
+	sess, err := agent.NewSession(client, profile, execenv.NewLocalExecutionEnvironment(workDir), agent.SessionConfig{
+		StateDir:          stateDir,
+		CodeMode:          true,
+		CodeWorkerCommand: workerCmd,
+		ForceRealIO:       true,
+	})
+	if err != nil {
+		t.Fatalf("NewSession: %v", err)
+	}
+	defer sess.Close()
+
+	if _, err := sess.ProcessInput(context.Background(), "run shell via run_code", nil); err != nil {
+		t.Fatalf("ProcessInput: %v", err)
+	}
+
+	if !strings.Contains(cell1Result, `"same":true`) || !strings.Contains(cell1Result, `"len":10100`) ||
+		!strings.Contains(cell1Result, `"enumStdout":false`) || !strings.Contains(cell1Result, `"serializedHasStdout":false`) {
+		t.Fatalf("cell1Result = %q, want same=true len=10100 enumStdout=false serializedHasStdout=false", cell1Result)
+	}
+
+	// Cell 2 returns the raw ~10 KiB tools.shell object directly; without
+	// double-serializing synthesized stdout, it fits under the 16,000-byte
+	// projection budget without truncation.
+	if strings.Contains(cell2Result, "artifact:") || len(cell2Result) >= 16000 {
+		t.Fatalf("cell2Result exceeded 16 KiB budget or was truncated (len=%d): %s", len(cell2Result), cell2Result[:min(len(cell2Result), 400)])
+	}
+	if strings.Contains(cell2Result, `"stdout"`) {
+		t.Fatalf("cell2Result serialized synthesized stdout key (len=%d)", len(cell2Result))
+	}
+	var decoded struct {
+		Output    string `json:"output"`
+		ExitCode  int    `json:"exit_code"`
+		JobID     string `json:"job_id"`
+		Truncated bool   `json:"truncated"`
+	}
+	jsonLine, _, _ := strings.Cut(cell2Result, "\n[")
+	if err := json.Unmarshal([]byte(jsonLine), &decoded); err != nil {
+		t.Fatalf("unmarshal cell2Result JSON: %v\nraw=%q", err, cell2Result[:min(len(cell2Result), 400)])
+	}
+	if len(decoded.Output) != 10100 || decoded.ExitCode != 0 || decoded.Truncated || decoded.JobID == "" {
+		t.Fatalf("decoded cell2Result = len(output)=%d exit_code=%d truncated=%v job_id=%q, want len=10100 exit_code=0 truncated=false non-empty job_id", len(decoded.Output), decoded.ExitCode, decoded.Truncated, decoded.JobID)
+	}
+}
+
+func TestCodeMode_RealQuickJSWorkerRawShellHeredocRuntimeHint(t *testing.T) {
+	if runtime.GOOS != "linux" && runtime.GOOS != "darwin" {
+		t.Skip("OS code-worker sandbox supported on linux/darwin only")
+	}
+	t.Parallel()
+
+	exePath, err := os.Executable()
+	if err != nil {
+		t.Fatalf("os.Executable: %v", err)
+	}
+	workerCmd := []string{exePath, "_code-worker"}
+
+	stateDir := t.TempDir()
+	workDir := t.TempDir()
+
+	var cellErrResult string
+	prov := &scriptedProvider{
+		name: "openai",
+		steps: []func(llm.Request) llm.Response{
+			func(req llm.Request) llm.Response {
+				args, _ := json.Marshal(map[string]any{
+					"code":   "cat <<EOF\nhello\nEOF",
+					"intent": "Testing raw shell heredoc runtime error hint",
+				})
+				return llm.Response{
+					Provider: "openai",
+					Model:    req.Model,
+					Message: llm.Message{
+						Role: llm.RoleAssistant,
+						Content: []llm.ContentPart{{
+							Kind: llm.ContentToolCall,
+							ToolCall: &llm.ToolCallData{
+								ID:        "rc-heredoc-rt",
+								Name:      "run_code",
+								Type:      "function",
+								Arguments: args,
+							},
+						}},
+					},
+					Finish: llm.FinishReason{Reason: llm.FinishReasonToolCalls},
+				}
+			},
+			func(req llm.Request) llm.Response {
+				for _, msg := range slices.Backward(req.Messages) {
+					for _, p := range msg.Content {
+						if p.ToolResult != nil && p.ToolResult.ToolCallID == "rc-heredoc-rt" {
+							cellErrResult, _ = p.ToolResult.Content.(string)
+						}
+					}
+				}
+				return scriptedCommunicate("done")
+			},
+		},
+	}
+
+	client := llm.NewClient()
+	client.Register(prov)
+	sess, err := agent.NewSession(client, provider.NewOpenAIProfile("gpt-test"), execenv.NewLocalExecutionEnvironment(workDir), agent.SessionConfig{
+		StateDir:          stateDir,
+		CodeMode:          true,
+		CodeWorkerCommand: workerCmd,
+		ForceRealIO:       true,
+	})
+	if err != nil {
+		t.Fatalf("NewSession: %v", err)
+	}
+	defer sess.Close()
+
+	if _, err := sess.ProcessInput(context.Background(), "run heredoc", nil); err != nil {
+		t.Fatalf("ProcessInput: %v", err)
+	}
+	if !strings.Contains(cellErrResult, "ReferenceError") || !strings.Contains(cellErrResult, "tools.shell") {
+		t.Fatalf("cellErrResult = %q, want ReferenceError and tools.shell hint", cellErrResult)
+	}
 }

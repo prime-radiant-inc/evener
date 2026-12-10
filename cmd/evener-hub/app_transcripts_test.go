@@ -91,19 +91,19 @@ func TestHubTranscriptListPastFallbackDoesNotDiscoverSkills(t *testing.T) {
 	sources.Add(&pastFallbackRelaySource{readErr: appwire.SessionUnavailable("live source unavailable")})
 	var calls int
 	previous := discoverPastThreadSkillCatalog
-	discoverPastThreadSkillCatalog = func(hubcore.PastEntry) pastThreadSkillCatalog {
+	discoverPastThreadSkillCatalog = func(schema.SessionMeta) pastThreadSkillCatalog {
 		calls++
 		return pastThreadSkillCatalog{Skills: []appwire.EvenerSkillInfo{{Name: "unexpected"}}}
 	}
 	t.Cleanup(func() { discoverPastThreadSkillCatalog = previous })
 
 	response, err := hubThreadTranscriptList(context.Background(), cfg, sources, appwire.ThreadTranscriptListParams{
-		Ref: "local:" + entry.Meta.ID,
+		Ref: "local:" + entry.Row().ID,
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(response.Data) == 0 || response.Data[0].Ref != "local:"+entry.Meta.ID {
+	if len(response.Data) == 0 || response.Data[0].Ref != "local:"+entry.Row().ID {
 		t.Fatalf("transcript targets = %+v", response.Data)
 	}
 	if calls != 0 {

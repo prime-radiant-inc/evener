@@ -71,9 +71,6 @@ type worker struct {
 	deferredFrames []codemodewire.Frame
 	// incomingErr holds a non-EOF read-loop error observed by a sync host call, so Run reports it.
 	incomingErr error
-	// installedNodeGlobals records which optional Node runtime globals
-	// (fs, path, Buffer, process, require) BootstrapJS installed at init.
-	installedNodeGlobals map[string]bool
 
 	// Coordinates frame-reader cancel_cell arrival (including cancels arriving
 	// before evalCell starts) with the VM goroutine's goroutine-safe
@@ -360,7 +357,9 @@ func (w *worker) performHandshake(fr *codemodewire.FrameReader) error {
 		if _, err := w.vm.Eval(initPayload.BootstrapJS, quickjs.EvalGlobal); err != nil {
 			return fail(codemodewire.ErrCodeRestoreFailed, fmt.Errorf("bootstrap_js failed: %w", err))
 		}
-		w.installedNodeGlobals = w.probeInstalledNodeGlobals()
+	}
+	if _, err := w.vm.Eval(`delete globalThis.__evenerTakeBootstrapCodecs__;`, quickjs.EvalGlobal); err != nil {
+		return fail(codemodewire.ErrCodeRestoreFailed, fmt.Errorf("clear bootstrap codec handoff: %w", err))
 	}
 
 	blobs, err := w.readInitBlobs(fr, initPayload.BlobIDs)
@@ -520,16 +519,7 @@ func (w *worker) evalCell(frame codemodewire.Frame) error {
 		return w.finishAfterCancel(frame, preKeys)
 	}
 
-	var (
-		compiled string
-		lineMap  []int
-		err      error
-	)
-	if len(w.installedNodeGlobals) == 0 {
-		compiled, lineMap, err = CompileCellMapped(payload.Code)
-	} else {
-		compiled, lineMap, err = CompileCellMappedWithGlobals(payload.Code, w.installedNodeGlobals)
-	}
+	compiled, lineMap, err := CompileCellMapped(payload.Code)
 	if err != nil {
 		w.markSettled()
 		return w.sendCellDoneBounded(cellGen, frame.ReqID, codemodewire.CellDonePayload{
@@ -972,31 +962,6 @@ func hostCallArgJSON(raw string) json.RawMessage {
 // cellFenced reports whether the active cell is settled or cancelled — the fence every VM-to-host emission checks.
 func (w *worker) cellFenced() bool {
 	return w.cellSettled || w.activeCellGen == 0 || w.isCancelled(w.activeCellGen) || w.isJSCellSettled()
-}
-
-func (w *worker) probeInstalledNodeGlobals() map[string]bool {
-	val, err := w.vm.Eval(`(() => {
-		const out = [];
-		for (const k of ["fs", "path", "Buffer", "process", "require"]) {
-			if (typeof globalThis[k] !== "undefined") out.push(k);
-		}
-		return JSON.stringify(out);
-	})()`, quickjs.EvalGlobal)
-	if err != nil {
-		return nil
-	}
-	var names []string
-	if s, ok := val.(string); ok {
-		_ = json.Unmarshal([]byte(s), &names)
-	}
-	if len(names) == 0 {
-		return nil
-	}
-	installed := make(map[string]bool, len(names))
-	for _, name := range names {
-		installed[name] = true
-	}
-	return installed
 }
 
 // hostCallSync performs one synchronous host-call RPC on the VM goroutine.

@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"path/filepath"
@@ -13,6 +14,7 @@ import (
 	"primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/agent/plugin"
 	"primeradiant.com/evener/agent/sandbox"
+	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/llm"
 )
 
@@ -116,14 +118,16 @@ func TestDelegateCapabilityRosterHonorsReadOnlyParentSandbox(t *testing.T) {
 func TestDelegateSendDeferredUntilDelegateStarts(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
-	childClient := llm.NewClient()
-	childClient.Register(newFakeAdapter("openai", repeatFinalResponse(8, "child done")...))
-	registerTestSessionNamer(childClient)
+	childClient := func() *llm.Client {
+		c := llm.NewClient()
+		c.Register(&blockingAdapter{name: "openai", blocked: make(chan struct{})})
+		registerTestSessionNamer(c)
+		return c
+	}
 
 	delArgs := json.RawMessage(`{"prompt":"return ok","delegation_allowance":0}`)
-	bgShellArgs := json.RawMessage(`{"command":"echo bg-job-one","mode":"background","intent":"Testing background shell disclosure"}`)
+	bgShellArgs := idleShellJSON(`,"mode":"background","intent":"Testing background shell disclosure"`)
 	c := llm.NewClient()
-	var sess *Session
 	adapter := newFakeAdapter("openai",
 		func(llm.Request) llm.Response {
 			return agenttest.ToolCallResponse(llm.ToolCallData{ID: "sh1", Name: "exec_command", Arguments: bgShellArgs, Type: "function"})
@@ -132,40 +136,73 @@ func TestDelegateSendDeferredUntilDelegateStarts(t *testing.T) {
 			return agenttest.ToolCallResponse(llm.ToolCallData{ID: "d1", Name: "delegate", Arguments: delArgs, Type: "function"})
 		},
 		func(llm.Request) llm.Response {
-			// Simulate compaction clearing disclosedToolSchemas before another delegate starts.
-			sess.mu.Lock()
-			sess.disclosedToolSchemas = nil
-			sess.mu.Unlock()
+			return agenttest.ToolCallResponse(communicateCall("c1", "done"))
+		},
+		func(llm.Request) llm.Response {
 			return agenttest.ToolCallResponse(llm.ToolCallData{ID: "d2", Name: "delegate", Arguments: delArgs, Type: "function"})
 		},
 		func(llm.Request) llm.Response {
-			return agenttest.ToolCallResponse(communicateCall("c1", "done"))
+			return agenttest.ToolCallResponse(communicateCall("c2", "done"))
+		},
+		func(llm.Request) llm.Response {
+			return agenttest.ToolCallResponse(llm.ToolCallData{ID: "d3", Name: "delegate", Arguments: delArgs, Type: "function"})
+		},
+		func(llm.Request) llm.Response {
+			return agenttest.ToolCallResponse(communicateCall("c3", "done"))
 		},
 	)
 	c.Register(adapter)
 
-	var err error
-	sess, err = NewSession(c, withTestSessionNamer(c, NewOpenAIProfile("gpt-5.2")), execenv.NewLocalExecutionEnvironment(dir), SessionConfig{
+	sess, err := NewSession(c, withTestSessionNamer(c, NewOpenAIProfile("gpt-5.2")), execenv.NewLocalExecutionEnvironment(dir), SessionConfig{
 		StateDir:         t.TempDir(),
 		MaxSubagentDepth: 2,
 		AgentsDocPath:    filepath.Join(t.TempDir(), "no-personal-AGENTS.md"),
-		testOnly:         testConfig{childClientFactory: func() *llm.Client { return childClient }},
+		testOnly:         testConfig{childClientFactory: childClient},
 	})
 	if err != nil {
 		t.Fatalf("NewSession: %v", err)
 	}
 	defer sess.Close()
 
-	if _, err := sess.ProcessInput(tripwireCtx(t), "run shell then two delegates", nil); err != nil {
+	ctx := tripwireCtx(t)
+	sess.contextMgr.PreserveRecentTurns = 24
+	seedNumberedSessionHistory(t, sess, 48)
+	if _, err := sess.ProcessInput(ctx, "run shell then delegate", nil); err != nil {
 		t.Fatalf("ProcessInput: %v", err)
 	}
+	if err := sess.Compact(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.ContainsFunc(sess.delegateModelHistorySnapshot(), func(turn schema.Turn) bool {
+		return turn.Kind == schema.TurnSummary || turn.Kind == schema.TurnCheckpoint
+	}) {
+		t.Fatal("fixture did not fold")
+	}
+	if _, err := sess.ProcessInput(ctx, "launch another delegate", nil); err != nil {
+		t.Fatal(err)
+	}
+	seedNumberedSessionHistory(t, sess, 48)
+	if err := sess.Compact(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := sess.ProcessInput(ctx, "launch a third delegate", nil); err != nil {
+		t.Fatal(err)
+	}
 	reqs := adapter.Requests()
-	if len(reqs) < 4 {
-		t.Fatalf("requests = %d, want at least 4", len(reqs))
+	if len(reqs) != 7 {
+		t.Fatalf("requests = %d, want 7", len(reqs))
 	}
 
 	// delegate_send stays an empty deferred stub across all captured provider requests.
-	for roundIdx, req := range reqs[:4] {
+	initialTools, err := json.Marshal(reqs[0].Tools)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for roundIdx, req := range reqs {
+		wireTools, err := json.Marshal(req.Tools)
+		if err != nil || !bytes.Equal(wireTools, initialTools) {
+			t.Fatalf("req[%d].Tools changed after delivery: %v", roundIdx, err)
+		}
 		var foundDS *llm.ToolDefinition
 		for i := range req.Tools {
 			if req.Tools[i].Name == "delegate_send" {
@@ -179,47 +216,59 @@ func TestDelegateSendDeferredUntilDelegateStarts(t *testing.T) {
 		assertDeferredStubDef(t, *foundDS, "")
 	}
 
-	countDisclosures := func(msgs []llm.Message, needle string) int {
-		n := 0
-		for _, m := range msgs {
-			if m.Role == llm.RoleUser && strings.Contains(m.Text(), "<system-notification>") && strings.Contains(m.Text(), needle) {
-				n++
-			}
-		}
-		return n
-	}
-
-	// After background shell (reqs[1]): job controls disclosed, delegate_send NOT disclosed.
-	if got := countDisclosures(reqs[1].Messages, `"name":"job_watch"`); got != 1 {
+	if got := len(requestNoticeSchemas(reqs[1], "job_watch")); got != 1 {
 		t.Errorf("after background shell: job_watch disclosures = %d, want 1", got)
 	}
-	if got := countDisclosures(reqs[1].Messages, `"name":"delegate_send"`); got != 0 {
+	if got := len(requestNoticeSchemas(reqs[1], "delegate_send")); got != 0 {
 		t.Errorf("after background shell: delegate_send disclosures = %d, want 0", got)
 	}
+	before := requestNoticeSchemas(reqs[2], "delegate_send")
+	if len(before) != 1 || !bytes.Contains(before[0], []byte(`"max_wait_ms"`)) {
+		t.Fatalf("after first launch: expected one complete delegate_send definition, got %v", before)
+	}
+	retained := requestNoticeSchemas(reqs[3], "delegate_send")
+	if len(retained) != 1 || !bytes.Equal(retained[0], before[0]) {
+		t.Fatalf("fold failed to retain the first definition: %v", retained)
+	}
+	after := requestNoticeSchemas(reqs[4], "delegate_send")
+	if len(after) != 1 || !bytes.Equal(after[0], before[0]) {
+		t.Errorf("second launch with the first definition still visible: got %d copies, want 1", len(after))
+	}
+	if got := len(requestNoticeSchemas(reqs[5], "delegate_send")); got != 0 {
+		t.Fatalf("second fold kept %d definitions, want none", got)
+	}
+	restored := requestNoticeSchemas(reqs[6], "delegate_send")
+	if len(restored) != 1 || !bytes.Equal(restored[0], before[0]) {
+		t.Errorf("third launch without any retained definition: got %d copies, want 1", len(restored))
+	}
+}
 
-	// After first real delegate launch (reqs[2]): full delegate_send schema
-	// (including max_wait_ms) reaches the next captured provider request even
-	// though job_watch was already disclosed.
-	countDelegateSendSchema := func(msgs []llm.Message) int {
-		n := 0
-		for _, m := range msgs {
-			txt := m.Text()
-			if m.Role == llm.RoleUser && strings.Contains(txt, "<system-notification>") &&
-				strings.Contains(txt, `"name":"delegate_send"`) && strings.Contains(txt, `"max_wait_ms"`) {
-				n++
+func requestNoticeSchemas(req llm.Request, name string) []json.RawMessage {
+	var found []json.RawMessage
+	for _, m := range req.Messages {
+		if m.Role != llm.RoleUser || !strings.Contains(m.Text(), llm.SystemNotificationOpenTag) {
+			continue
+		}
+		found = append(found, schemaItemsInText(m.Text(), name)...)
+	}
+	return found
+}
+
+func schemaItemsInText(text, name string) []json.RawMessage {
+	var found []json.RawMessage
+	for line := range strings.SplitSeq(text, "\n") {
+		var items []json.RawMessage
+		if json.Unmarshal([]byte(strings.TrimSuffix(line, llm.SystemNotificationCloseTag)), &items) != nil {
+			continue
+		}
+		for _, item := range items {
+			var def liveToolSchema
+			if json.Unmarshal(item, &def) == nil && def.Name == name {
+				found = append(found, item)
 			}
 		}
-		return n
 	}
-	if got := countDelegateSendSchema(reqs[2].Messages); got != 1 {
-		t.Errorf("after first delegate: full delegate_send schema disclosures = %d, want 1", got)
-	}
-
-	// After compaction clears disclosedToolSchemas and a second real delegate launches
-	// (reqs[3]): full delegate_send schema is re-disclosed in the next captured request.
-	if got := countDelegateSendSchema(reqs[3].Messages); got != 2 {
-		t.Errorf("after post-compaction delegate: full delegate_send schema disclosures = %d, want 2", got)
-	}
+	return found
 }
 
 func TestDelegateSandboxSchemaOmitsRedundantModeProse(t *testing.T) {

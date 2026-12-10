@@ -5,7 +5,7 @@ import SwiftUI
 
 extension View {
     /// The conversation's title, its one state line, and its toolbar:
-    /// the Session details menu, Find, and Session settings. `rail` says whether
+    /// the session sections menu and Find. `rail` says whether
     /// the system's vertical rail carries the toolbar's items, as it does on
     /// the Duo cover and open poses: the triage button joins them there.
     /// `showsQuestion` is the same value the dock receives, so the control
@@ -24,6 +24,9 @@ struct TranscriptToolbar: ToolbarContent {
         if scope.presentation.find == nil {
             ToolbarItem(placement: .topBarTrailing) {
                 Menu {
+                    OverviewSectionMenuItems(current: nil, identifierPrefix: "conversation.section") { section in
+                        app.router.present(.overview(ref: scope.ref, section: section))
+                    }
                     Button {
                         app.router.present(.overview(ref: scope.ref))
                     } label: {
@@ -34,9 +37,6 @@ struct TranscriptToolbar: ToolbarContent {
                         }
                     }
                     .accessibilityIdentifier("conversation.overview.details")
-                    OverviewSectionMenuItems(current: nil, identifierPrefix: "conversation.section") { section in
-                        app.router.present(.overview(ref: scope.ref, section: section))
-                    }
                 } label: {
                     Label {
                         Text("Session details", comment: "Toolbar menu that opens the session inspector or one of its lists.")
@@ -44,6 +44,7 @@ struct TranscriptToolbar: ToolbarContent {
                         Image(systemName: "list.bullet")
                     }
                 }
+                .menuOrder(.fixed)
                 .accessibilityIdentifier("conversation.overview")
             }
             ToolbarItem(placement: .topBarTrailing) {
@@ -64,8 +65,6 @@ private struct ConversationChrome: ViewModifier {
     /// conversation computed for the dock: one rule decides the control is
     /// away, whichever pose would carry it.
     let showsQuestion: Bool
-    @State private var managing = false
-
     @Environment(AppModel.self) private var app
 
     /// The triage queue for the rail, where the system holds the button
@@ -78,11 +77,6 @@ private struct ConversationChrome: ViewModifier {
     func body(content: Content) -> some View {
         content
             .toolbarTitleDisplayMode(.inline)
-            .sheet(isPresented: $managing) {
-                if let hub = app.hub {
-                    BoardManagementSheet(hub: hub, target: .session(scope.ref, scope.boardRow?.summary), conversation: true)
-                }
-            }
             .modifier(TitleAndStateLine(scope: scope))
             .toolbar {
                 TranscriptToolbar(scope: scope)
@@ -92,12 +86,6 @@ private struct ConversationChrome: ViewModifier {
                             .equatable()
                     }
                     .visibilityPriority(.high)
-                }
-                if scope.presentation.find == nil {
-                    ToolbarItem(placement: .topBarTrailing) {
-                        SessionSettingsButton { managing = true }
-                            .accessibilityIdentifier("conversation.manage")
-                    }
                 }
             }
     }

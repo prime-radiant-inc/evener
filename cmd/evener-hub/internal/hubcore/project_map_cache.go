@@ -2,6 +2,8 @@ package hubcore
 
 import (
 	"bytes"
+	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"sync"
@@ -10,19 +12,30 @@ import (
 
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/identifier"
+	"primeradiant.com/evener/internal/apptranscript"
 )
 
-// projectMapCacheMaxEntries bounds the memoized resolutions. Overflow
-// evicts one entry per admission, so a capture over a history past the bound
-// re-resolves only the overflow, never the entries that still fit.
+// projectMapCacheMaxEntries bounds each memoized set (answers and failures).
+// Overflow evicts one entry per admission, so a capture over a history past
+// the bound re-resolves only the overflow, never the entries that still fit.
 const projectMapCacheMaxEntries = 16384
 
 // sameStat reports whether two FileInfos describe the same file in the same
 // state: os.SameFile compares device and inode (volume and file index where
-// the platform uses those), and modification time and size separate a
-// recreated directory that landed the same inode from its predecessor.
+// the platform uses those), and sameStatState compares every state dimension
+// a consumer of the entry can read.
 func sameStat(a, b os.FileInfo) bool {
-	return os.SameFile(a, b) && a.ModTime().Equal(b.ModTime()) && a.Size() == b.Size()
+	return os.SameFile(a, b) && sameStatState(a, b)
+}
+
+// sameStatState compares the state a resolution can depend on: mode separates
+// a permission change from an unchanged entry, modification time and size
+// separate a recreated directory that landed the same inode from its
+// predecessor, and the inode change time separates a metadata mutation that
+// moves neither.
+func sameStatState(a, b os.FileInfo) bool {
+	return a.Mode() == b.Mode() && a.ModTime().Equal(b.ModTime()) && a.Size() == b.Size() &&
+		apptranscript.FileChangeIdentity(a) == apptranscript.FileChangeIdentity(b)
 }
 
 // projectMapGuard pins one path a resolution depended on. A directory guard
@@ -39,7 +52,22 @@ type projectMapGuard struct {
 
 type projectMapCacheEntry struct {
 	project identifier.Project
-	guards  []projectMapGuard
+	// inputCanonical is the input path's symlink-resolved form when the answer
+	// was stored. A hit requires the input path to resolve there still: stat
+	// guards compare the input's final inode, so a parent relocated behind a
+	// symlink leaves them all matching while the resolution question changed.
+	inputCanonical string
+	guards         []projectMapGuard
+}
+
+// pathIsAbsent reports whether path itself is absent, without following a
+// symlink at the leaf. A missing working directory cannot resolve to a
+// canonical form; while it stays absent, that failure answers the same
+// question. Any other stat error (an unreachable mount, a permission
+// failure) is not absence and never pins a failure.
+func pathIsAbsent(path string) bool {
+	_, err := os.Lstat(filepath.Clean(path))
+	return errors.Is(err, fs.ErrNotExist)
 }
 
 // projectMapInputs is the resolvable read set of one working directory:
@@ -86,34 +114,45 @@ func projectMapInputsEqual(a, b projectMapInputs) bool {
 // resolution stays inside the stat-guardable read set: a repository root, a
 // symlink to one, or a linked worktree with an absolute gitdir pointer.
 // Resolutions decided by an ancestor's .git, non-git directories, relative
-// gitdir pointers whose meaning moves with the worktree, pointer shapes that
-// fall through to the git binary (submodules), and failures are never cached,
-// so they keep
-// capture-by-capture freshness. A cached answer is guarded by the paths the
-// resolution read — the working directory, its .git entry (a pointer file
-// by content), the resolved canonical root, the root's .git, and the admin
-// directory a worktree pointer names — and by the canonical path resolving
-// through all of its components to itself — so a retargeted symlink, a
+// gitdir pointers whose meaning moves with the worktree, and pointer shapes
+// that fall through to the git binary (submodules) are never cached, so they
+// keep capture-by-capture freshness. A failure because the working directory
+// itself is absent is memoized while the path stays absent; every other
+// failure retries on the next call.
+// A cached answer is guarded by the paths the resolution read — the working
+// directory, its .git entry (a pointer file by content), the resolved
+// canonical root, the root's .git, and the admin directory a worktree pointer
+// names — and by the input path and the canonical path each resolving through
+// all of their components to themselves — so a retargeted symlink, a
 // rewritten worktree pointer, a pruned admin directory, a deleted main
 // checkout, or a checkout relocated behind a symlink (its own leaf or any
 // parent) resolves anew on the next capture. Concurrent misses share one
 // resolution, so a cold cache does not multiply git execs across hub-start
 // captures.
 type ProjectMapCache struct {
-	mu      sync.Mutex
-	entries map[string]projectMapCacheEntry
-	group   singleflight.Group
-	// maxEntries bounds the memoized resolutions. Admitting a new key at
-	// the bound evicts one entry rather than flushing, so a history larger
-	// than the cache costs the overflow per capture — the entries that
-	// still fit stay warm — instead of re-resolving everything every
-	// capture once the history passes the bound.
+	mu       sync.Mutex
+	entries  map[string]projectMapCacheEntry
+	failures map[string]error
+	group    singleflight.Group
+	// resolve is the resolution the cache memoizes. Tests replace it to count
+	// attempts; production always runs identifier.ResolveProject.
+	resolve func(string) (identifier.Project, error)
+	// maxEntries bounds each of entries and failures independently. Admitting
+	// a new key at the bound evicts one entry rather than flushing, so a
+	// history larger than the cache costs the overflow per capture — the
+	// entries that still fit stay warm — instead of re-resolving everything
+	// every capture once the history passes the bound.
 	maxEntries int
 }
 
 // NewProjectMapCache returns an empty cache.
 func NewProjectMapCache() *ProjectMapCache {
-	return &ProjectMapCache{entries: make(map[string]projectMapCacheEntry), maxEntries: projectMapCacheMaxEntries}
+	return &ProjectMapCache{
+		entries:    make(map[string]projectMapCacheEntry),
+		failures:   make(map[string]error),
+		resolve:    identifier.ResolveProject,
+		maxEntries: projectMapCacheMaxEntries,
+	}
 }
 
 // ResolveProjectMap resolves every distinct live/past working directory once
@@ -130,21 +169,39 @@ func (c *ProjectMapCache) ResolveProjectMap(metas []schema.SessionMeta, live []L
 // request path can substitute it wholesale. Misses run under singleflight — a
 // cold cache serves several callers at once (hub start runs the periodic
 // wake, the prefetch, and a first request together), and one resolution may
-// exec git. Failures are never cached: like an uncached resolution, they
-// retry on the next call.
+// exec git. A failure because path is missing is served from the cache while
+// its nearest existing ancestor's identity holds; every other failure, like
+// an uncached resolution, retries on the next call.
 func (c *ProjectMapCache) ResolveProject(path string) (identifier.Project, error) {
 	if entry, ok := c.lookup(path); ok {
 		return entry.project, nil
 	}
+	if ok, failure := c.lookupFailure(path); ok {
+		return identifier.Project{}, failure
+	}
 	project, err, _ := c.group.Do(path, func() (any, error) {
 		// Recheck under the flight: a concurrent capture may have stored the
-		// answer while this caller was between its own miss and the flight.
+		// answer or the failure while this caller was between its own miss
+		// and the flight.
 		if entry, ok := c.lookup(path); ok {
 			return entry.project, nil
 		}
+		if ok, failure := c.lookupFailure(path); ok {
+			return identifier.Project{}, failure
+		}
 		before, okBefore := readProjectMapGuardInputs(path)
-		project, err := identifier.ResolveProject(path)
+		// The nearest existing ancestor is the state a missing-path failure
+		// depends on. Read it before and after the resolution, like the
+		// answer's inputs: a path created mid-resolution must not be pinned
+		// as missing.
+		project, err := c.resolve(path)
 		if err != nil {
+			// A failure is memoized only when the path itself is absent and the
+			// resolution agrees: a path that exists (a dangling symlink, a
+			// malformed pointer, an unreachable mount) retries every call.
+			if errors.Is(err, fs.ErrNotExist) && pathIsAbsent(path) {
+				c.storeFailure(path, err)
+			}
 			return project, err
 		}
 		// The answer describes the state the resolution read, so the inputs
@@ -170,15 +227,20 @@ func (c *ProjectMapCache) lookup(path string) (projectMapCacheEntry, bool) {
 	if !ok {
 		return projectMapCacheEntry{}, false
 	}
-	// A rename keeps device, inode, mtime, and size, so a checkout that
-	// moved behind a symlink — its own leaf or any parent directory — still
-	// satisfies every stat guard: os.Stat follows the symlink back to the
-	// same inode, and Lstat refuses only the leaf. The cached canonical
-	// path must resolve through all of its components to itself; anything
-	// else means the answer changed underneath the entry, so miss and
-	// re-resolve.
-	if resolved, ok := identifier.ResolveCleanOK(entry.project.CanonicalPath); !ok || resolved != entry.project.CanonicalPath {
+	// A parent renamed behind a symlink leaves the input's final inode
+	// untouched — same device, inode, mtime, size, mode, and ctime — and
+	// os.Stat follows the link back to it, so every stat guard still matches.
+	// Re-prove the input path's own chain, which the guards cannot express,
+	// then — when the answer's root is not the input's canonical form (a
+	// linked worktree) — the root's.
+	inputCanonical, ok := identifier.ResolveCleanOK(path)
+	if !ok || inputCanonical != entry.inputCanonical {
 		return projectMapCacheEntry{}, false
+	}
+	if entry.inputCanonical != entry.project.CanonicalPath {
+		if resolved, ok := identifier.ResolveCleanOK(entry.project.CanonicalPath); !ok || resolved != entry.project.CanonicalPath {
+			return projectMapCacheEntry{}, false
+		}
 	}
 	for _, guard := range entry.guards {
 		if guard.content != nil {
@@ -199,16 +261,49 @@ func (c *ProjectMapCache) lookup(path string) (projectMapCacheEntry, bool) {
 	return entry, true
 }
 
+// lookupFailure serves a memoized failure while its path stays absent. A miss
+// deletes nothing: the next resolution overwrites the entry with a fresh
+// answer or a fresh failure.
+func (c *ProjectMapCache) lookupFailure(path string) (bool, error) {
+	c.mu.Lock()
+	failure, ok := c.failures[path]
+	c.mu.Unlock()
+	if !ok {
+		return false, nil
+	}
+	if !pathIsAbsent(path) {
+		return false, nil
+	}
+	return true, failure
+}
+
 func (c *ProjectMapCache) store(path string, entry projectMapCacheEntry) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if _, exists := c.entries[path]; !exists && len(c.entries) >= c.maxEntries {
-		for victim := range c.entries {
-			delete(c.entries, victim)
-			break
-		}
-	}
+	delete(c.failures, path)
+	admitAtBound(c.entries, path, c.maxEntries)
 	c.entries[path] = entry
+}
+
+func (c *ProjectMapCache) storeFailure(path string, failure error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	delete(c.entries, path)
+	admitAtBound(c.failures, path, c.maxEntries)
+	c.failures[path] = failure
+}
+
+// admitAtBound evicts one entry when admitting key would pass the bound, so a
+// history larger than the cache re-resolves only the overflow, never the
+// entries that still fit.
+func admitAtBound[V any](entries map[string]V, key string, maxEntries int) {
+	if _, exists := entries[key]; exists || len(entries) < maxEntries {
+		return
+	}
+	for victim := range entries {
+		delete(entries, victim)
+		return
+	}
 }
 
 // newProjectMapCacheEntry builds the guarded entry for a successful
@@ -222,12 +317,22 @@ func (c *ProjectMapCache) store(path string, entry projectMapCacheEntry) {
 //     to the git binary, whose read set no stat guard can mirror;
 //   - or any path the answer depends on cannot be stat'd now, so a guard
 //     would be missing rather than merely stale.
+//   - or the input path does not resolve through its symlinks now, so a hit
+//     could not re-prove the chain the answer was derived from.
 //
 // The guard set otherwise mirrors identifier.mainCheckoutLocal's read set;
 // change the paths that resolution walks and this mirror must move with it.
 func newProjectMapCacheEntry(path string, project identifier.Project, inputs projectMapInputs) (projectMapCacheEntry, bool) {
+	// A hit re-proves the input path's resolution on every call, so the path
+	// must resolve now; the same resolved form is the directory a worktree
+	// pointer's relative target would join against.
+	inputCanonical, ok := identifier.ResolveCleanOK(path)
+	if !ok {
+		return projectMapCacheEntry{}, false
+	}
 	entry := projectMapCacheEntry{
-		project: project,
+		project:        project,
+		inputCanonical: inputCanonical,
 		guards: []projectMapGuard{
 			{path: path, info: inputs.pathInfo},
 			{path: filepath.Join(path, ".git"), info: inputs.gitInfo},
@@ -263,10 +368,7 @@ func newProjectMapCacheEntry(path string, project identifier.Project, inputs pro
 		return entry, true
 	}
 	entry.guards[1].content = inputs.pointer
-	pointerDir := path
-	if resolved, err := filepath.EvalSymlinks(path); err == nil {
-		pointerDir = resolved
-	}
+	pointerDir := inputCanonical
 	// A relative gitdir pointer names its admin directory relative to the
 	// worktree's physical location, so the absolute paths this entry guards
 	// cannot re-check what a fresh resolution would join today: after the

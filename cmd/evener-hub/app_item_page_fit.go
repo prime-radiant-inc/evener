@@ -36,6 +36,96 @@ const (
 	transcriptReadStampLimitBytes = 8 << 10
 )
 
+// transcriptTurnMarshal encodes the transcript turns the page fitter measures.
+// It is a variable so a test can count one fit's encodings and prove the fitter
+// reuses a turn's size instead of re-encoding every probed window.
+var transcriptTurnMarshal = json.Marshal
+
+// transcriptItemTurnKey names an item-page turn by the candidate range that
+// built it. Candidate positions are immutable and unique inside the fit's
+// slice, so the range determines the turn's bytes; the stripped flag separates
+// the omit-stamps retry, which encodes the same range differently.
+type transcriptItemTurnKey struct {
+	turnID   string
+	first    appwire.ThreadItemPosition
+	last     appwire.ThreadItemPosition
+	stripped bool
+}
+
+func transcriptItemTurnKeyOf(turn appwire.Turn, stripped bool) (transcriptItemTurnKey, bool) {
+	if len(turn.Items) == 0 || turn.Items[0].Position == nil || turn.Items[len(turn.Items)-1].Position == nil {
+		return transcriptItemTurnKey{}, false
+	}
+	return transcriptItemTurnKey{
+		turnID:   turn.ID,
+		first:    *turn.Items[0].Position,
+		last:     *turn.Items[len(turn.Items)-1].Position,
+		stripped: stripped,
+	}, true
+}
+
+// transcriptTurnSizeCache reuses the encoded lengths one fit computation has
+// already measured. The item-page fit probes several windows of the same
+// immutable candidate slice, and a turn's bytes depend only on the candidates
+// that built it, so a later window measures the turn from the recorded size
+// instead of encoding it again. The fit's enrich callback runs before a page
+// is measured, so the recorded size is the enriched one; enrichment must
+// derive each turn's bytes from the turn itself, not from the window that
+// carries it.
+type transcriptTurnSizeCache struct {
+	sizes map[transcriptItemTurnKey]int
+}
+
+func (c *transcriptTurnSizeCache) turnSize(key transcriptItemTurnKey, turn appwire.Turn) (int, error) {
+	if size, ok := c.sizes[key]; ok {
+		return size, nil
+	}
+	encoded, err := transcriptTurnMarshal(turn)
+	if err != nil {
+		return 0, err
+	}
+	if c.sizes == nil {
+		c.sizes = make(map[transcriptItemTurnKey]int)
+	}
+	c.sizes[key] = len(encoded)
+	return len(encoded), nil
+}
+
+// transcriptTurnsSize returns len(json.Marshal(turns)). encoding/json encodes
+// an array as its bracketed elements separated by commas, and encodes one
+// element identically alone, so the page length is the sum of its turn lengths
+// plus one separator per turn and two brackets.
+func transcriptTurnsSize(cache *transcriptTurnSizeCache, turns []appwire.Turn, keys []transcriptItemTurnKey) (int, error) {
+	if len(turns) == 0 {
+		return len("[]"), nil
+	}
+	total := 1 + len(turns)
+	for i := range turns {
+		size, err := cache.turnSize(keys[i], turns[i])
+		if err != nil {
+			return 0, err
+		}
+		total += size
+	}
+	return total, nil
+}
+
+// transcriptItemTurnsSize measures one item-page window. A turn whose items
+// carry no position encodes the page whole, which is the size the fitted page
+// was measured by before per-turn sizes were reused.
+func transcriptItemTurnsSize(cache *transcriptTurnSizeCache, turns []appwire.Turn, stripped bool) (int, error) {
+	keys := make([]transcriptItemTurnKey, len(turns))
+	for i := range turns {
+		key, ok := transcriptItemTurnKeyOf(turns[i], stripped)
+		if !ok {
+			encoded, err := transcriptTurnMarshal(turns)
+			return len(encoded), err
+		}
+		keys[i] = key
+	}
+	return transcriptTurnsSize(cache, turns, keys)
+}
+
 type transcriptWindowContinuationDirection string
 
 const (
@@ -1378,15 +1468,28 @@ func packItemCandidates[T any](
 	// result too large. The nearest item is always retained, even if it alone
 	// exceeds the soft target.
 	selectedStart := len(candidates) - len(selected)
+	// The probe stamp bound depends only on the item and the fit's one read
+	// limit, so bound each item once instead of re-marshaling its call list for
+	// every probed window. Probes start at selectedStart or later, so entries
+	// before it are never read.
+	probeItems := make([]appwire.ThreadItem, len(candidates))
+	for i := selectedStart; i < len(candidates); i++ {
+		probeItems[i] = boundTranscriptItemStamp(candidates[i].Item, transcriptReadStampLimitBytes)
+	}
+	turnSizes := &transcriptTurnSizeCache{}
 	// buildPage builds one candidate window. stampLimit bounds the per-call
 	// resolution stamps alone: a page carries every selected item, so several
 	// sub-limit call lists can add up past the soft limit, and costing the
 	// reader an item for metadata it does not need is worse than serving the
 	// page without the lists.
-	buildPage := func(items []appitempaging.TranscriptItemCandidate, stampLimit int) (T, int, bool, error) {
-		page := append([]appitempaging.TranscriptItemCandidate(nil), items...)
+	buildPage := func(start, stampLimit int, measure bool) (T, int, bool, error) {
+		page := append([]appitempaging.TranscriptItemCandidate(nil), candidates[start:]...)
 		for i := range page {
-			page[i].Item = boundTranscriptItemStamp(page[i].Item, stampLimit)
+			if stampLimit == transcriptReadStampLimitBytes {
+				page[i].Item = probeItems[start+i]
+			} else {
+				page[i].Item = boundTranscriptItemStamp(page[i].Item, stampLimit)
+			}
 		}
 		// Whether THIS built page kept any call list. The caller's candidates
 		// are not the answer: the per-item bound may already have removed a
@@ -1410,11 +1513,14 @@ func packItemCandidates[T any](
 				return zero, 0, false, enrichErr
 			}
 		}
-		encoded, marshalErr := json.Marshal(contentTurns(response))
+		if !measure {
+			return response, 0, retainedLists, nil
+		}
+		size, marshalErr := transcriptItemTurnsSize(turnSizes, contentTurns(response), false)
 		if marshalErr != nil {
 			return zero, 0, false, fmt.Errorf("marshal transcript item turns: %w", marshalErr)
 		}
-		return response, len(encoded), retainedLists, nil
+		return response, size, retainedLists, nil
 	}
 	// Each probe builds one candidate suffix. The candidate slice was
 	// canonicalized once above, so a probe never rereads a mutable image file.
@@ -1429,8 +1535,7 @@ func packItemCandidates[T any](
 	}
 	probe := func(start int) (packProbe, error) {
 		selectedStart = start
-		window := candidates[start:]
-		response, size, retainedLists, buildErr := buildPage(window, transcriptReadStampLimitBytes)
+		response, size, retainedLists, buildErr := buildPage(start, transcriptReadStampLimitBytes, true)
 		if buildErr != nil {
 			return packProbe{}, buildErr
 		}
@@ -1438,11 +1543,11 @@ func packItemCandidates[T any](
 		if retainedLists {
 			strippedTurns, changed := transcriptWindowTurnsOmitStamps(contentTurns(response))
 			if changed {
-				encoded, marshalErr := json.Marshal(strippedTurns)
+				strippedSize, marshalErr := transcriptItemTurnsSize(turnSizes, strippedTurns, true)
 				if marshalErr != nil {
 					return packProbe{}, fmt.Errorf("marshal transcript item turns: %w", marshalErr)
 				}
-				result.strippedSize = len(encoded)
+				result.strippedSize = strippedSize
 			}
 		}
 		return result, nil
@@ -1460,7 +1565,7 @@ func packItemCandidates[T any](
 		return start == len(candidates)-1
 	}
 	buildStripped := func(start int) (T, error) {
-		stripped, _, _, buildErr := buildPage(candidates[start:], 0)
+		stripped, _, _, buildErr := buildPage(start, 0, false)
 		return stripped, buildErr
 	}
 	serve := func(pack packProbe, start int) (T, error) {

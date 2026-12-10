@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"os"
 	"slices"
-	"sort"
 
 	"primeradiant.com/evener/agent/internal/delegatestore"
 	"primeradiant.com/evener/agent/schema"
@@ -125,7 +124,7 @@ func (c *delegateTreeController) reconcileDelegateAttentionFromTranscriptsPreser
 		refs = append(refs, coldDelegateAttentionRef{delegateID: id, transcriptRef: aggregate.Descriptor.TranscriptRef})
 	}
 	c.mu.Unlock()
-	sort.Slice(refs, func(i, j int) bool { return refs[i].delegateID < refs[j].delegateID })
+	slices.SortFunc(refs, func(a, b coldDelegateAttentionRef) int { return cmp.Compare(a.delegateID, b.delegateID) })
 
 	pending := make(map[string][]string, len(refs))
 	for _, ref := range refs {
@@ -871,7 +870,7 @@ func (c *delegateTreeController) pendingDelegateAttentionRefusals() []delegateAt
 			refusals = append(refusals, delegateAttentionRefusal{delegateID: delegateID, predicate: predicate})
 		}
 	}
-	sort.Slice(refusals, func(i, j int) bool { return refusals[i].delegateID < refusals[j].delegateID })
+	slices.SortFunc(refusals, func(a, b delegateAttentionRefusal) int { return cmp.Compare(a.delegateID, b.delegateID) })
 	return refusals
 }
 
@@ -1113,7 +1112,7 @@ func (c *delegateTreeController) permanentlyFencedDelegateAttention() []delegate
 		}
 		plans = append(plans, plan)
 	}
-	sort.Slice(plans, func(i, j int) bool { return plans[i].delegateID < plans[j].delegateID })
+	slices.SortFunc(plans, func(a, b delegateFencedAttentionEscalation) int { return cmp.Compare(a.delegateID, b.delegateID) })
 	return plans
 }
 

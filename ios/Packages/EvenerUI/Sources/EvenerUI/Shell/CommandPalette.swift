@@ -183,7 +183,7 @@ struct CommandPalette: View {
             finish { scope.presentation.beginFind() }
         })
         for (section, title, icon) in [
-            (OverviewSection.about, String(localized: "Session details"), "info.circle"),
+            (OverviewSection.info, String(localized: "Session info"), "info.circle"),
             (.tasks, String(localized: "Show tasks"), "checklist"),
             (.notes, String(localized: "Open session notes"), "note.text"),
             (.agents, String(localized: "Show agents"), "person.2"),

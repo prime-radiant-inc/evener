@@ -670,7 +670,7 @@ func sessionCWD(ctx context.Context, cfg hubcore.WebConfig, sources *appsource.R
 		return "", appwire.ResourceNotFound("session not found")
 	}
 	return withDeletionTargetOwnership(ctx, cfg, ref, session, "", func() (string, error) {
-		meta, err := schema.LoadSessionMeta(entry.StateDir, entry.ID)
+		meta, err := schema.LoadSessionMeta(entry.StateDir, entry.Row().ID)
 		if errors.Is(err, os.ErrNotExist) {
 			return "", appwire.ResourceNotFound("session not found")
 		}

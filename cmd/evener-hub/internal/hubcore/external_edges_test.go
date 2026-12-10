@@ -182,7 +182,7 @@ func (s *FavoriteStore) openOnly() error {
 }
 
 func fuzzScenarioPastIndexSQLLifecycleErrors(t *testing.T) {
-	entry := PastEntry{ID: "id", Meta: schema.SessionMeta{ID: "id"}}
+	entry := NewPastEntryFromMeta(schema.SessionMeta{ID: "id"}, "")
 	for _, stage := range []string{"open", "exec", "begin", "tx-exec", "prepare", "stmt-exec", "commit", "close"} {
 		i := closeOnCleanup(t, NewPastIndexWithDB("", "x").SetFs(afero.NewMemMapFs()))
 		i.openDB = edgeOpen(stage)

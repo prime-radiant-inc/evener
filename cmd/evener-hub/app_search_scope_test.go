@@ -367,7 +367,7 @@ func TestHubSearchInSessionsFollowsTheScope(t *testing.T) {
 			t.Fatal(err)
 		}
 		if got := searchIDs(resp.InSessions); !reflect.DeepEqual(got, want) {
-			t.Errorf("%s: inSessions %v, want %v (recent %s)", scope, got, want, recent.ID)
+			t.Errorf("%s: inSessions %v, want %v (recent %s)", scope, got, want, recent.Row().ID)
 		}
 	}
 }
@@ -468,7 +468,7 @@ func TestHubSearchInSessionsIncludesALiveSessionMatchedOnlyByMessage(t *testing.
 		t.Fatal(err)
 	}
 	roster := hubcore.NewRosterWithEntries(hubcore.LiveEntry{
-		PID: 1, WorkingDir: liveEntry.Meta.EnvInfo.WorkingDir, SessionID: liveID, Status: appwire.ThreadStatusIdle,
+		PID: 1, WorkingDir: liveEntry.Row().WorkingDir, SessionID: liveID, Status: appwire.ThreadStatusIdle,
 	})
 	cfg := hubcore.WebConfig{Past: past, Roster: roster, MessageSearch: index}
 
@@ -565,11 +565,7 @@ func TestPastSearchResultSkipsAMalformedStateDirProjectID(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	entry := hubcore.PastEntry{
-		ID:       sessionID,
-		Meta:     schema.SessionMeta{ID: sessionID, UpdatedAt: now},
-		StateDir: filepath.Join(t.TempDir(), "stray-dir"),
-	}
+	entry := hubcore.NewPastEntryFromMeta(schema.SessionMeta{ID: sessionID, UpdatedAt: now}, filepath.Join(t.TempDir(), "stray-dir"))
 	// A decision keyed by the malformed basename, as a stray store row could
 	// be. The tree never builds a candidate from this basename, so search must
 	// not apply its project decision either.

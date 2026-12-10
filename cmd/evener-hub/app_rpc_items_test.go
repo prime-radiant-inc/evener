@@ -239,7 +239,7 @@ func TestHubRPCInitialItemReadRejectsCompleteLegacyV3Metadata(t *testing.T) {
 
 func TestHubRPCItemListPreservesSavedErrorsAndCursorFallback(t *testing.T) {
 	cfg, entry := seedPastItemPagingThread(t)
-	sessionID := entry.Meta.ID
+	sessionID := entry.Row().ID
 	ref := appwire.Ref{SourceID: "local", ThreadID: sessionID}.String()
 	savedFirst, found, err := pastThreadReadResponse(context.Background(), cfg, appwire.ThreadReadParams{
 		Ref: ref, IncludeTurns: true, ItemLimit: 40,

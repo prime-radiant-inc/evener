@@ -215,8 +215,9 @@ func TestNavigationLocationRemoteFreshChildAndForkRefresh(t *testing.T) {
 	if !ok {
 		t.Fatal("root missing")
 	}
-	entry.Meta.ForkLabel = "original"
-	f.save(t, entry.Meta)
+	row := entry.Row()
+	row.ForkLabel = "original"
+	f.save(t, row.Meta())
 	continuation := hubtest.SessionID(t)
 	f.save(t, schema.SessionMeta{ID: continuation, ProfileID: "local", ParentSessionID: f.root})
 	f.refresh(t)

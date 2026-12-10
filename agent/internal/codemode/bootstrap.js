@@ -139,6 +139,531 @@
     return err;
   };
 
+  // ---- Node built-in surface: path, Buffer, process, require ----
+  // These are pre-bound globals; require() resolves the same built-ins for
+  // pasted Node code. process.cwd() queries the host session's current working
+  // directory synchronously on every call so mid-cell worktree switches take
+  // effect immediately.
+
+  function __evenerHostCallSync(method, args) {
+    const raw = globalThis.__hostCallSync(method, JSON.stringify(args === undefined ? {} : args));
+    let env;
+    try {
+      env = JSON.parse(raw);
+    } catch (_) {
+      throw new Error("host call " + method + " returned an unreadable envelope: " + String(raw).slice(0, 200));
+    }
+    if (!env.ok) {
+      const e = env.error || {};
+      throw globalThis.__evenerMakeHostError__(
+        e.name || "Error",
+        e.code || "",
+        e.message || "host call failed",
+        e.structured_content === undefined ? "" : JSON.stringify(e.structured_content)
+      );
+    }
+    return env.result;
+  }
+
+  function __evenerUtf8Encode(str) {
+    const out = new Uint8Array(str.length * 3);
+    let oi = 0;
+    for (let i = 0; i < str.length; i++) {
+      let c = str.codePointAt(i);
+      if (c > 0xffff) i++;
+      else if (c >= 0xd800 && c <= 0xdfff) c = 0xfffd; // lone surrogate
+      if (c < 0x80) {
+        out[oi++] = c;
+      } else if (c < 0x800) {
+        out[oi++] = 0xc0 | (c >> 6);
+        out[oi++] = 0x80 | (c & 63);
+      } else if (c < 0x10000) {
+        out[oi++] = 0xe0 | (c >> 12);
+        out[oi++] = 0x80 | ((c >> 6) & 63);
+        out[oi++] = 0x80 | (c & 63);
+      } else {
+        out[oi++] = 0xf0 | (c >> 18);
+        out[oi++] = 0x80 | ((c >> 12) & 63);
+        out[oi++] = 0x80 | ((c >> 6) & 63);
+        out[oi++] = 0x80 | (c & 63);
+      }
+    }
+    return out.subarray(0, oi);
+  }
+
+  function __evenerUtf8Decode(bytes) {
+    // Decoding follows the WHATWG UTF-8 algorithm: each invalid sequence is
+    // replaced by ONE U+FFFD covering its maximal valid prefix, and output is
+    // assembled in chunks so a multi-megabyte Buffer decodes in linear time.
+    const units = [];
+    const n = bytes.length;
+    let i = 0;
+    while (i < n) {
+      const b = bytes[i];
+      let cp, size, lo = 0x80, hi = 0xbf;
+      if (b < 0x80) {
+        cp = b;
+        size = 1;
+      } else if (b < 0xc2) {
+        units.push(0xfffd);
+        i++;
+        continue;
+      } else if (b < 0xe0) {
+        cp = b & 0x1f;
+        size = 2;
+      } else if (b >= 0xe0 && b < 0xf0) {
+        cp = b & 0x0f;
+        size = 3;
+        if (b === 0xe0) lo = 0xa0;
+        else if (b === 0xed) hi = 0x9f;
+      } else if (b >= 0xf0 && b < 0xf5) {
+        cp = b & 0x07;
+        size = 4;
+        if (b === 0xf0) lo = 0x90;
+        else if (b === 0xf4) hi = 0x8f;
+      } else {
+        units.push(0xfffd);
+        i++;
+        continue;
+      }
+      let k = 1;
+      let bad = false;
+      for (; k < size; k++) {
+        if (i + k >= n) {
+          bad = true;
+          break;
+        }
+        const cb = bytes[i + k];
+        const clo = k === 1 ? lo : 0x80;
+        const chi = k === 1 ? hi : 0xbf;
+        if (cb < clo || cb > chi) {
+          bad = true;
+          break;
+        }
+        cp = (cp << 6) | (cb & 0x3f);
+      }
+      if (bad) {
+        units.push(0xfffd);
+        i += k; // consume the maximal valid prefix with one replacement
+        continue;
+      }
+      if (cp > 0xffff) {
+        cp -= 0x10000;
+        units.push(0xd800 + (cp >> 10), 0xdc00 + (cp & 0x3ff));
+      } else {
+        units.push(cp);
+      }
+      i += size;
+    }
+    const CHUNK = 8192;
+    const parts = [];
+    for (let off = 0; off < units.length; off += CHUNK) {
+      parts.push(String.fromCharCode.apply(null, units.slice(off, Math.min(off + CHUNK, units.length))));
+    }
+    return parts.join("");
+  }
+
+  // Claim the worker runtime's base64 and UTF-8 byte-length codecs via its
+  // one-shot handoff so one implementation serves both clone/spill and Buffer/fs.
+  const __evenerCodecs =
+    typeof globalThis.__evenerTakeBootstrapCodecs__ === "function"
+      ? globalThis.__evenerTakeBootstrapCodecs__()
+      : null;
+  if (!__evenerCodecs) {
+    throw new Error("code worker runtime did not provide bootstrap codecs");
+  }
+  const { u8ToBase64, base64ToU8, utf8ByteLength } = __evenerCodecs;
+
+  function __evenerEncodeString(str, encoding) {
+    const enc = encoding === undefined || encoding === null ? "utf8" : String(encoding).toLowerCase();
+    if (enc === "utf8" || enc === "utf-8") return __evenerUtf8Encode(str);
+    if (enc === "base64" || enc === "base64url") return base64ToU8(str);
+    if (enc === "hex") {
+      // Node's hex decoder stops at the first incomplete or invalid pair.
+      const s = String(str);
+      const out = [];
+      for (let i = 0; i + 1 < s.length; i += 2) {
+        const hi = hexVal(s.charCodeAt(i));
+        const lo = hexVal(s.charCodeAt(i + 1));
+        if (hi < 0 || lo < 0) break;
+        out.push((hi << 4) | lo);
+      }
+      const bytes = new Uint8Array(out.length);
+      for (let i = 0; i < out.length; i++) bytes[i] = out[i];
+      return bytes;
+    }
+    if (enc === "latin1" || enc === "binary" || enc === "ascii") {
+      const out = new Uint8Array(str.length);
+      for (let i = 0; i < str.length; i++) out[i] = str.charCodeAt(i) & 0xff;
+      return out;
+    }
+    throw new TypeError("unsupported encoding '" + encoding + "' (use utf8, base64, base64url, hex, latin1, binary, or ascii)");
+  }
+
+  function hexVal(c) {
+    if (c >= 48 && c <= 57) return c - 48;
+    if (c >= 97 && c <= 102) return c - 87;
+    if (c >= 65 && c <= 70) return c - 55;
+    return -1;
+  }
+
+  function __evenerBytesToHex(bytes) {
+    const HEX = "0123456789abcdef";
+    const parts = [];
+    const CHUNK = 8192;
+    for (let off = 0; off < bytes.length; off += CHUNK) {
+      let out = "";
+      const end = Math.min(off + CHUNK, bytes.length);
+      for (let i = off; i < end; i++) {
+        out += HEX[bytes[i] >> 4] + HEX[bytes[i] & 15];
+      }
+      parts.push(out);
+    }
+    return parts.join("");
+  }
+
+  const Buffer = class Buffer extends Uint8Array {
+    constructor(arg, encodingOrOffset, length) {
+      if (arg instanceof ArrayBuffer) {
+        // Species protocol from inherited subarray(): a view of the same
+        // buffer at the given byte offset and element length.
+        super(arg, encodingOrOffset, length);
+      } else if (typeof arg === "number") {
+        super(arg > 0 ? arg : 0);
+      } else if (arg instanceof Uint8Array) {
+        super(arg.length);
+        this.set(arg);
+      } else if (typeof arg === "string") {
+        const bytes = __evenerEncodeString(arg, encodingOrOffset);
+        super(bytes.length);
+        this.set(bytes);
+      } else if (Array.isArray(arg)) {
+        super(arg.length);
+        for (let i = 0; i < arg.length; i++) this[i] = arg[i] & 0xff;
+      } else {
+        super(0);
+      }
+    }
+
+    slice(start, end) {
+      return this.subarray(start, end);
+    }
+
+    toString(encoding, start, end) {
+      const enc = (encoding === undefined || encoding === null ? "utf8" : String(encoding)).toLowerCase();
+      const view = this.subarray(start === undefined ? 0 : start, end === undefined ? this.length : end);
+      if (enc === "utf8" || enc === "utf-8") return __evenerUtf8Decode(view);
+      if (enc === "base64") return u8ToBase64(view);
+      if (enc === "base64url") return u8ToBase64(view).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+      if (enc === "hex") return __evenerBytesToHex(view);
+      if (enc === "latin1" || enc === "binary" || enc === "ascii") {
+        // Chunked assembly keeps a multi-megabyte decode linear-time; ascii
+        // masks each byte to its seven low bits like Node's 7-bit decode.
+        const mask = enc === "ascii" ? 0x7f : 0xff;
+        const parts = [];
+        const CHUNK = 8192;
+        for (let off = 0; off < view.length; off += CHUNK) {
+          const chunk = [];
+          const end = Math.min(off + CHUNK, view.length);
+          for (let i = off; i < end; i++) chunk.push(view[i] & mask);
+          parts.push(String.fromCharCode.apply(null, chunk));
+        }
+        return parts.join("");
+      }
+      throw new TypeError("Buffer.toString: unsupported encoding '" + encoding + "' (use utf8, base64, base64url, hex, latin1, binary, or ascii)");
+    }
+
+    fill(value, offset, end, encoding) {
+      if (typeof offset === "string") {
+        encoding = offset;
+        offset = 0;
+        end = this.length;
+      } else if (typeof end === "string") {
+        encoding = end;
+        end = this.length;
+      }
+      const start = offset === undefined || offset === null ? 0 : Math.trunc(Number(offset)) || 0;
+      const stop = end === undefined || end === null ? this.length : Math.trunc(Number(end)) || 0;
+      if (start < 0 || start >= this.length || start >= stop) return this;
+      let pattern;
+      if (typeof value === "string" && value !== "") {
+        pattern = __evenerEncodeString(value, encoding);
+      } else if (value instanceof Uint8Array) {
+        pattern = value;
+      } else {
+        pattern = [Number(value) & 0xff];
+      }
+      if (pattern.length === 0) return this;
+      const limit = Math.min(stop, this.length);
+      // The pattern repeats from the fill's start, not the buffer's.
+      for (let i = start; i < limit; i++) {
+        this[i] = pattern[(i - start) % pattern.length];
+      }
+      return this;
+    }
+  };
+  Buffer.from = function (arg, encodingOrOffset, length) {
+    return new Buffer(arg, encodingOrOffset, length);
+  };
+  Buffer.alloc = function (size, fill, encoding) {
+    const b = new Buffer(size);
+    if (fill !== undefined && fill !== null) {
+      if (encoding !== undefined) b.fill(fill, 0, b.length, encoding); else b.fill(fill);
+    }
+    return b;
+  };
+  Buffer.allocUnsafe = function (size) {
+    return new Buffer(size);
+  };
+  Buffer.isBuffer = function (v) {
+    return v instanceof Buffer;
+  };
+  Buffer.isEncoding = function (encoding) {
+    if (typeof encoding !== "string") return false;
+    switch (encoding.toLowerCase()) {
+      case "utf8":
+      case "utf-8":
+      case "base64":
+      case "base64url":
+      case "hex":
+      case "latin1":
+      case "binary":
+      case "ascii":
+        return true;
+      default:
+        return false;
+    }
+  };
+  Buffer.byteLength = function (str, encoding) {
+    if (str instanceof ArrayBuffer) return str.byteLength;
+    if (typeof str === "object" && str !== null && typeof str.byteLength === "number") return str.byteLength;
+    const enc = encoding === undefined || encoding === null ? "utf8" : String(encoding).toLowerCase();
+    if (enc === "utf8" || enc === "utf-8") return utf8ByteLength(String(str));
+    return __evenerEncodeString(String(str), encoding).length;
+  };
+  Buffer.concat = function (list) {
+    const parts = Array.from(list || []);
+    let total = 0;
+    for (const p of parts) {
+      if (!(p instanceof Uint8Array)) throw new TypeError("Buffer.concat: items must be Uint8Arrays");
+      total += p.length;
+    }
+    const out = new Buffer(total);
+    let off = 0;
+    for (const p of parts) {
+      out.set(p, off);
+      off += p.length;
+    }
+    return out;
+  };
+
+  const path = (function () {
+    function normalize(p) {
+      const s = String(p);
+      if (s === "") return ".";
+      const isAbs = s.charCodeAt(0) === 47;
+      const endsSlash = s.charCodeAt(s.length - 1) === 47;
+      const out = [];
+      for (const seg of s.split("/")) {
+        if (seg === "" || seg === ".") continue;
+        if (seg === "..") {
+          if (out.length > 0 && out[out.length - 1] !== "..") {
+            out.pop();
+            continue;
+          }
+          if (isAbs) continue;
+          out.push("..");
+          continue;
+        }
+        out.push(seg);
+      }
+      let res = out.join("/");
+      if (isAbs) res = "/" + res;
+      if (res === "") return isAbs ? "/" : endsSlash ? "./" : ".";
+      if (endsSlash && res.charCodeAt(res.length - 1) !== 47) res += "/";
+      return res;
+    }
+    function join(...parts) {
+      let joined = "";
+      for (const part of parts) {
+        if (typeof part !== "string") throw new TypeError("path.join: arguments must be strings");
+        if (part !== "") joined = joined === "" ? part : joined + "/" + part;
+      }
+      return joined === "" ? "." : normalize(joined);
+    }
+    function isAbsolute(p) {
+      return typeof p === "string" && p.charCodeAt(0) === 47;
+    }
+    function resolve(...parts) {
+      let abs = "";
+      for (const part of parts) {
+        if (typeof part !== "string") throw new TypeError("path.resolve: arguments must be strings");
+        if (part !== "") abs = isAbsolute(part) ? part : abs === "" ? part : abs + "/" + part;
+      }
+      if (!isAbsolute(abs)) abs = (globalThis.process.cwd() || "/") + "/" + abs;
+      const r = normalize(abs);
+      // resolve never answers a trailing separator.
+      return r.length > 1 && r.charCodeAt(r.length - 1) === 47 ? r.slice(0, -1) : r;
+    }
+    function relative(from, to) {
+      const absFrom = resolve(from);
+      const absTo = resolve(to);
+      if (absFrom === absTo) return "";
+      const fromSegs = absFrom.split("/").filter((s) => s !== "");
+      const toSegs = absTo.split("/").filter((s) => s !== "");
+      let i = 0;
+      while (i < fromSegs.length && i < toSegs.length && fromSegs[i] === toSegs[i]) i++;
+      const up = [];
+      for (let u = i; u < fromSegs.length; u++) up.push("..");
+      const down = toSegs.slice(i).join("/");
+      const rel = up.length ? up.join("/") + (down ? "/" + down : "") : down;
+      return rel === "" ? "." : rel;
+    }
+    function basename(p, ext) {
+      let s = String(p);
+      while (s.length > 1 && s.charCodeAt(s.length - 1) === 47) s = s.slice(0, -1);
+      const at = s.lastIndexOf("/");
+      let name = at >= 0 ? s.slice(at + 1) : s;
+      if (
+        typeof ext === "string" &&
+        ext !== "" &&
+        name.length > ext.length &&
+        name.slice(name.length - ext.length) === ext
+      ) {
+        name = name.slice(0, name.length - ext.length);
+      }
+      return name;
+    }
+    function dirname(p) {
+      const s = String(p);
+      if (s === "") return ".";
+      // Trailing separators belong to the basename, not the directory: the
+      // split happens at the last separator BEFORE them, and the result keeps
+      // interior separators (and a leading double slash) as spelled.
+      let end = s.length;
+      while (end > 0 && s.charCodeAt(end - 1) === 47) end--;
+      if (end === 0) return "/";
+      let at = -1;
+      for (let i = end - 1; i >= 0; i--) {
+        if (s.charCodeAt(i) === 47) {
+          at = i;
+          break;
+        }
+      }
+      if (at < 0) return ".";
+      if (at === 0) return "/";
+      if (at === 1 && s.charCodeAt(0) === 47) return "//";
+      return s.slice(0, at);
+    }
+    function extname(p) {
+      const s = String(p);
+      // The basename is the last non-separator run; a dot starts the
+      // extension unless it is the basename's leading dotfile marker (or the
+      // whole basename is exactly "..").
+      let end = s.length;
+      while (end > 1 && s.charCodeAt(end - 1) === 47) end--;
+      let start = -1;
+      for (let i = end - 1; i >= 0; i--) {
+        if (s.charCodeAt(i) === 47) {
+          start = i + 1;
+          break;
+        }
+      }
+      if (start < 0) start = 0;
+      const base = s.slice(start, end);
+      if (base === "" || base === "..") return "";
+      const at = base.lastIndexOf(".");
+      if (at <= 0) return "";
+      return base.slice(at);
+    }
+    const path = {
+      join,
+      resolve,
+      normalize,
+      relative,
+      basename,
+      dirname,
+      extname,
+      isAbsolute,
+      sep: "/",
+      delimiter: ":",
+    };
+    path.posix = path;
+    return path;
+  })();
+
+  let __evenerProcessPlatform = null;
+  function __evenerFetchProcessCwd() {
+    const res = __evenerHostCallSync("fs", { op: "cwd" });
+    if (__evenerProcessPlatform === null) {
+      __evenerProcessPlatform = String((res && res.platform) || "");
+    }
+    return String((res && res.path) || "");
+  }
+  const process = {
+    env: {},
+    get argv() {
+      return ["evener"];
+    },
+    version: "v22.0.0",
+    get platform() {
+      if (__evenerProcessPlatform === null) __evenerFetchProcessCwd();
+      return __evenerProcessPlatform;
+    },
+    cwd() {
+      return __evenerFetchProcessCwd();
+    },
+  };
+
+  // require() and dynamic import() hand out ONE shared module singleton per
+  // built-in (buffer and node:buffer are the same module), each carrying a
+  // non-enumerable .default self-reference so both default and named imports
+  // resolve to the same live singleton across cold-worker snapshot restores.
+  const bufferMod = { Buffer: Buffer };
+  for (const mod of [path, bufferMod, process]) {
+    Object.defineProperty(mod, "default", {
+      value: mod,
+      writable: true,
+      enumerable: false,
+      configurable: true,
+    });
+  }
+  const __evenerBuiltinModules = {
+    path: path,
+    "node:path": path,
+    buffer: bufferMod,
+    "node:buffer": bufferMod,
+    process: process,
+    "node:process": process,
+  };
+  const require = function require(module) {
+    const key = String(module);
+    if (Object.prototype.hasOwnProperty.call(__evenerBuiltinModules, key)) {
+      return __evenerBuiltinModules[key];
+    }
+    const err = new Error(
+      "Cannot find module '" +
+        key +
+        "'. Built-in modules available inside run_code: path, node:path, buffer, node:buffer, process, node:process"
+    );
+    err.code = "MODULE_NOT_FOUND";
+    throw err;
+  };
+
+  globalThis.Buffer = Buffer;
+  globalThis.path = path;
+  globalThis.process = process;
+  globalThis.require = require;
+  globalThis.__evener_imp__ = function (spec) {
+    if (arguments.length === 0) {
+      return Promise.reject(new TypeError("import() requires a specifier"));
+    }
+    return Promise.resolve().then(() => require(`${spec}`));
+  };
+  // The workspace codec tags these module singletons so a checkpoint
+  // round-trip rebinds the live objects instead of stranding valueless copies.
+  globalThis.__evenerBuiltinModules__ = __evenerBuiltinModules;
+
   let __activePhase = "";
   let __timerGen = 0;
   let __nextTimerID = 0;
@@ -146,6 +671,7 @@
 
   globalThis.__evenerResetCellPhase__ = function () {
     __activePhase = "";
+    __evenerProcessPlatform = null; // process.platform re-fetches per cell
     __timerGen++;
     __activeTimers = Object.create(null);
   };
@@ -334,12 +860,22 @@
       };
       const start = () => {
         __evenerToolActive++;
-        Promise.resolve()
-          .then(() => globalThis.__hostCall(method, payloadStr))
-          .then(
+        let p;
+        try {
+          p = Promise.resolve(globalThis.__hostCall(method, payloadStr));
+        } catch (err) {
+          release();
+          reject(err);
+          return;
+        }
+        p.then(
             (res) => {
               release();
-              resolve(decorate ? decorate(res) : res);
+              try {
+                resolve(decorate ? decorate(res) : res);
+              } catch (err) {
+                reject(err);
+              }
             },
             (err) => {
               release();
@@ -427,18 +963,41 @@
     }
     return content.replace(/^\d+[\t:]/gm, "");
   }
+  function __evenerIsShellTool__(name) {
+    return name === "shell" || name === "run_shell_command" || name === "exec_command" || name === "exec";
+  }
   function __evenerDecorateToolResult__(toolName, val) {
-    if (!val || typeof val !== "object" || Array.isArray(val)) return val;
-    if ((toolName === "shell" || toolName === "run_shell_command" || toolName === "exec_command") && !Object.prototype.hasOwnProperty.call(val, "text")) {
-      if (typeof val.output === "string") {
-        Object.defineProperty(val, "text", {
-          get() { return this.output; },
+    if (!val || typeof val !== "object" || Array.isArray(val) || !Object.isExtensible(val)) return val;
+    if (__evenerIsShellTool__(toolName)) {
+      if (!Object.prototype.hasOwnProperty.call(val, "stdout") && typeof val.output === "string") {
+        Object.defineProperty(val, "stdout", {
+          value: val.output,
+          writable: true,
           enumerable: false,
           configurable: true,
         });
-      } else if (typeof val.stdout === "string") {
-        Object.defineProperty(val, "text", {
-          get() { return this.stdout; },
+      }
+      if (!Object.prototype.hasOwnProperty.call(val, "text")) {
+        if (typeof val.output === "string") {
+          Object.defineProperty(val, "text", {
+            get() { return this.output; },
+            enumerable: false,
+            configurable: true,
+          });
+        } else if (typeof val.stdout === "string") {
+          Object.defineProperty(val, "text", {
+            get() { return this.stdout; },
+            enumerable: false,
+            configurable: true,
+          });
+        }
+      }
+      if (!Object.prototype.hasOwnProperty.call(val, "data")) {
+        Object.defineProperty(val, "data", {
+          get() { return this; },
+          set(v) {
+            Object.defineProperty(this, "data", { value: v, writable: true, enumerable: true, configurable: true });
+          },
           enumerable: false,
           configurable: true,
         });
@@ -475,6 +1034,24 @@
       };
     },
   });
+
+  // Expose non-enumerable .stdout on artifacts.last results: shell-family text aliases .data, else "".
+  function __evenerDecorateLastResult(val) {
+    if (!val || typeof val !== "object" || Array.isArray(val) || !Object.isExtensible(val)) return val;
+    if (Object.prototype.hasOwnProperty.call(val, "stdout")) return val;
+    const tool = typeof val.tool === "string" ? val.tool : "";
+    const stdout =
+      __evenerIsShellTool__(tool) && val.encoding !== "base64" && typeof val.data === "string"
+        ? val.data
+        : "";
+    Object.defineProperty(val, "stdout", {
+      value: stdout,
+      writable: true,
+      enumerable: false,
+      configurable: true,
+    });
+    return val;
+  }
 
   const artifactsTarget = {
     stat(ref, opts) {
@@ -537,12 +1114,33 @@
       );
       return __evenerQueuedHostCall__("artifact", JSON.stringify(payload));
     },
+    list(opts) {
+      __evenerValidateArtifactOpts__(
+        "list",
+        opts,
+        { limit: true },
+        { max_results: "limit" },
+        "artifacts.list({ limit? }) -> { entries: [{ ref, tool, bytes, isError, handle? }], truncated }"
+      );
+      return __evenerQueuedHostCall__(
+        "artifact",
+        JSON.stringify(Object.assign({ op: "list", ref: "", phase: __activePhase }, opts && typeof opts === "object" ? opts : null))
+      );
+    },
+    last(toolOrOpts) {
+      let filter = typeof toolOrOpts === "string" ? toolOrOpts : "";
+      if (!filter && toolOrOpts && typeof toolOrOpts === "object") {
+        const v = toolOrOpts.tool ?? toolOrOpts.name;
+        if (v !== undefined && v !== null) filter = String(v);
+      }
+      return __evenerQueuedHostCall__("artifact", JSON.stringify({ op: "last", ref: filter, phase: __activePhase }), __evenerDecorateLastResult);
+    },
   };
 
   globalThis.artifacts = __evenerMakeNamespaceProxy__(
     "artifacts",
     artifactsTarget,
-    "stat(ref), read(ref, { offsetBytes?, maxBytes? }), lines(ref, { startLine?, count? }), search(ref, pattern, { limit?, ignoreCase?, contextLines? })",
+    "stat(ref), read(ref, { offsetBytes?, maxBytes? }), lines(ref, { startLine?, count? }), search(ref, pattern, { limit?, ignoreCase?, contextLines? }), list({ limit? }), last(tool?) — ref may be artifact:<id>, job:<job_id>, call:<tool_call_id>, or \"last\"/\"last:<tool>\"",
     {
       info: "artifacts.stat",
       meta: "artifacts.stat",

@@ -60,7 +60,7 @@ func hasListedLeaf(prefix string) bool {
 
 // Every shown field moves the fingerprint, so a listed field is really hashed.
 func TestRootFingerprintMovesForEveryShownField(t *testing.T) {
-	entry := func(m schema.SessionMeta) []PastRow { return pastRows([]PastEntry{{ID: "s1", Meta: m}}) }
+	entry := func(m schema.SessionMeta) []PastRow { return pastRows([]PastEntry{{row: rowFromMeta(m)}}) }
 	base := rootFingerprint(entry(schema.SessionMeta{ID: "s1"}))
 	for _, path := range shownMetaFields {
 		var meta schema.SessionMeta
@@ -94,9 +94,9 @@ func TestRootFingerprintMovesForEveryShownField(t *testing.T) {
 // A subagent contributes only its identity: nothing else about it, and not its
 // position among the entries, moves the fingerprint.
 func TestRootFingerprintSubagentContributesIdentityOnly(t *testing.T) {
-	root := PastEntry{ID: "r", Meta: schema.SessionMeta{ID: "r", Name: "root"}}
+	root := PastEntry{row: rowFromMeta(schema.SessionMeta{ID: "r", Name: "root"})}
 	sub := func(name string, at int64) PastEntry {
-		return PastEntry{ID: "s", Meta: schema.SessionMeta{ID: "s", Name: name, IsSubagent: true, ParentSessionID: "r", UpdatedAt: time.Unix(at, 0)}}
+		return PastEntry{row: rowFromMeta(schema.SessionMeta{ID: "s", Name: name, IsSubagent: true, ParentSessionID: "r", UpdatedAt: time.Unix(at, 0)})}
 	}
 	before := rootFingerprint(pastRows([]PastEntry{root, sub("a", 1)}))
 	if got := rootFingerprint(pastRows([]PastEntry{sub("b", 2), root})); got != before {
@@ -110,7 +110,7 @@ func TestRootFingerprintSubagentContributesIdentityOnly(t *testing.T) {
 // A field on notShownMetaFields never moves the fingerprint, so a write that
 // touches only such fields cannot rebuild navigation.
 func TestRootFingerprintIgnoresNotShownFields(t *testing.T) {
-	entry := func(m schema.SessionMeta) []PastRow { return pastRows([]PastEntry{{ID: "s1", Meta: m}}) }
+	entry := func(m schema.SessionMeta) []PastRow { return pastRows([]PastEntry{{row: rowFromMeta(m)}}) }
 	base := rootFingerprint(entry(schema.SessionMeta{ID: "s1"}))
 	for _, path := range notShownMetaFields {
 		index, ok := metaFieldIndex(path)

@@ -63,7 +63,7 @@ func mutateThreadName(ctx context.Context, cfg hubcore.WebConfig, sources *appso
 	if err := refuseACPArchiveMutation(entry); err != nil {
 		return threadNameMutation{}, err
 	}
-	meta, err := loadSessionMetaForRename(entry.StateDir, entry.ID)
+	meta, err := loadSessionMetaForRename(entry.StateDir, entry.Row().ID)
 	if err != nil {
 		return threadNameMutation{}, appwire.InternalError("load meta: " + err.Error())
 	}
@@ -82,7 +82,7 @@ func mutateThreadName(ctx context.Context, cfg hubcore.WebConfig, sources *appso
 	// make UpdateMeta's staleness guard reject this rename. Surface a reload
 	// failure instead of falling through with the stale in-memory revision, which
 	// would leave the index serving the old name with no error reported.
-	persisted, err := loadSessionMetaForRename(entry.StateDir, entry.ID)
+	persisted, err := loadSessionMetaForRename(entry.StateDir, entry.Row().ID)
 	if err != nil {
 		return threadNameMutation{}, appwire.InternalError("reload meta: " + err.Error())
 	}
@@ -90,7 +90,7 @@ func mutateThreadName(ctx context.Context, cfg hubcore.WebConfig, sources *appso
 	// UpdateMeta keeps the past index entry coherent with the saved meta; the
 	// OnChange notification it fires is consumed by the main wiring (see
 	// main.go), not by the rename completion below.
-	cfg.Past.UpdateMeta(entry.ID, meta)
+	cfg.Past.UpdateMeta(entry.Row().ID, meta)
 	return threadNameMutation{projectKey: projectKeyForStateDir(entry.StateDir)}, nil
 }
 
@@ -121,13 +121,15 @@ func refreshThreadNameMeta(cfg hubcore.WebConfig, ref appwire.Ref, name string) 
 		return mutation
 	}
 	mutation.projectKey = projectKeyForStateDir(entry.StateDir)
-	meta, err := loadSessionMetaForRename(entry.StateDir, entry.ID)
+	meta, err := loadSessionMetaForRename(entry.StateDir, entry.Row().ID)
 	if err != nil {
-		meta = entry.Meta
-		meta.Name = name
-		meta.NameSource = "user"
+		// The rename is already durable in the daemon's own save. The index
+		// stores rows, not detail, so it cannot rebuild the row from the entry;
+		// leaving the old row for the next RefreshOne/Rebuild to fold is safer
+		// than writing a meta whose detail fields were never loaded.
+		return mutation
 	}
-	cfg.Past.UpdateMeta(entry.ID, meta)
+	cfg.Past.UpdateMeta(entry.Row().ID, meta)
 	return mutation
 }
 

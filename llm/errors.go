@@ -270,10 +270,10 @@ type contextLengthError struct{ httpBaseError }
 type contentFilterError struct{ httpBaseError }
 
 // quotaExceededError reports that a quota or billing limit was exceeded,
-// detected from a "quota" or "billing" message, or from a usage-limit error
-// code on an HTTP 429. It is not retryable. Its category is [KindQuotaExceeded].
+// detected from an HTTP 402 status, a "quota" or "billing" message, or a
+// usage-limit body on an HTTP 403 or 429. It is not retryable. Its category is [KindQuotaExceeded].
 //
-// usageLimitResetsAt is when the exhausted allowance returns, for the 429
+// usageLimitResetsAt is when the exhausted allowance returns, for a
 // usage-limit form that names one; it is the zero time otherwise. Read it
 // through [UsageLimitResetAt].
 type quotaExceededError struct {
@@ -445,6 +445,12 @@ func errorFromHTTPStatus(base httpBaseError) error {
 	case 401:
 		base.retryable = false
 		return &authenticationError{base}
+	case 402:
+		base.retryable = false
+		if err := usageLimitError(base); err != nil {
+			return err
+		}
+		return &quotaExceededError{httpBaseError: base}
 	case 403:
 		base.retryable = false
 		// OpenAI cyber_policy_violation is a temporary account-level ban that
@@ -463,10 +469,8 @@ func errorFromHTTPStatus(base httpBaseError) error {
 		// Without this check the failure surfaces as generic access-denied,
 		// and an orchestrator keeps re-dispatching delegate waves into a spent
 		// quota instead of stopping.
-		now := time.Now()
-		if limit, ok := parseUsageLimit(base.rawResponse, now); ok {
-			base.message = usageLimitMessage(limit, now)
-			return &quotaExceededError{httpBaseError: base, usageLimitResetsAt: limit.resetsAt}
+		if err := usageLimitError(base); err != nil {
+			return err
 		}
 		return &accessDeniedError{base}
 	case 404:
@@ -483,11 +487,8 @@ func errorFromHTTPStatus(base httpBaseError) error {
 		// worth the full retry budget; "your allowance is spent" can be hours
 		// or days from clearing, so retrying it just burns the budget and
 		// delays the error the user needs to see.
-		now := time.Now()
-		if limit, ok := parseUsageLimit(base.rawResponse, now); ok {
-			base.retryable = false
-			base.message = usageLimitMessage(limit, now)
-			return &quotaExceededError{httpBaseError: base, usageLimitResetsAt: limit.resetsAt}
+		if err := usageLimitError(base); err != nil {
+			return err
 		}
 		base.retryable = true
 		return &rateLimitError{base}
@@ -499,6 +500,17 @@ func errorFromHTTPStatus(base httpBaseError) error {
 		base.retryable = true
 		return &unknownHTTPError{base}
 	}
+}
+
+func usageLimitError(base httpBaseError) *quotaExceededError {
+	now := time.Now()
+	limit, ok := parseUsageLimit(base.rawResponse, now)
+	if !ok {
+		return nil
+	}
+	base.retryable = false
+	base.message = usageLimitMessage(limit, now)
+	return &quotaExceededError{httpBaseError: base, usageLimitResetsAt: limit.resetsAt}
 }
 
 // classifyByMessage checks the error message for classification signals when

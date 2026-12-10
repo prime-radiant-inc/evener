@@ -168,6 +168,35 @@ struct SessionCommandsTests {
         wire.reply(frame, answer)
     }
 
+    @Test func renamingAStoppedSessionRefreshesTheHeldTitle() async throws {
+        let ref = "local:session"
+        let oldName = "Before rename"
+        let newName = "After rename"
+        var history = Kit.read([])
+        history.thread.evener.ref = ref
+        history.thread.name = oldName
+        history.thread.status = ThreadStatus(type: ThreadStatusValue.closed)
+        let wire = try BoardHarness(results: [WireMethod.evenerThreadNameSet.name: "{}"])
+        let storage = InMemoryPersistence()
+        let hub = try HubScope(hub: savedHub(), isDemo: false, session: wire.session, persistence: storage,
+                               settings: AppSettings(persistence: storage), conversationCache: ConversationCache(persistence: storage))
+        try await wire.connect()
+        let handle = hub.open(ref)
+        defer { handle.release() }
+        let scope = handle.scope
+        try await answerRead(wire, history)
+        try await settled("the stopped thread gets its original title") { scope.title == oldName && !scope.thread.isReading }
+
+        // The stopped hub persists the name without a live thread event.
+        try await scope.rename(newName)
+        let rereading = scope.thread.isReading
+        try #require(rereading, "Rename succeeded but the held title is still \(scope.title) with no read pending")
+        history.thread.name = newName
+        try await answerRead(wire, history)
+        try await settled("the held scope gets the title from the new snapshot") { scope.title == newName }
+        await wire.close()
+    }
+
     @Test func resumingAHarnessHoldsItsWaitingRowsForAnExplicitSendNow() async throws {
         let ref = "builder:session"
         var history = Kit.read([])

@@ -336,7 +336,7 @@ func TestPastFallbackAfterLiveFailureStampsOwnerUnknown(t *testing.T) {
 	sources.Add(&pastFallbackRelaySource{readErr: appwire.Unavailable("relay route publication failed")})
 
 	err := dispatchThreadReadOver(t, cfg, sources, appwire.ThreadReadParams{
-		Ref: "local:" + entry.Meta.ID, IncludeTurns: true, ItemLimit: 40, RequestGeneration: 1,
+		Ref: "local:" + entry.Row().ID, IncludeTurns: true, ItemLimit: 40, RequestGeneration: 1,
 	})
 	requireSavedHistoryFailureStamp(t, err, appwire.UnknownOwnerBootGeneration)
 }
@@ -409,7 +409,7 @@ func TestPastFallbackWithoutServingSourceStampsDaemonless(t *testing.T) {
 	// roster), and its saved reads already answer as daemonless when they
 	// succeed.
 	err := dispatchThreadReadOver(t, cfg, appsource.NewRegistry(), appwire.ThreadReadParams{
-		Ref: "local:" + entry.Meta.ID, IncludeTurns: true, ItemLimit: 40, RequestGeneration: 1,
+		Ref: "local:" + entry.Row().ID, IncludeTurns: true, ItemLimit: 40, RequestGeneration: 1,
 	})
 	data := requireSavedHistoryFailureStamp(t, err, appwire.DaemonlessBootGeneration)
 	// The hub established the absence, so the stamp must say so. A forwarding
@@ -440,7 +440,7 @@ func TestSuccessfulSavedFallbackAfterRelayOutageStaysDaemonless(t *testing.T) {
 	server := newHubAppServer(cfg, sources)
 	value, err := server.Router().Dispatch(context.Background(), appwire.Request{
 		ID: appwire.NewIntID(1), Method: appwire.MethodThreadRead,
-		Params: mustPagingJSON(t, appwire.ThreadReadParams{Ref: "local:" + entry.Meta.ID, IncludeTurns: true, ItemLimit: 40}),
+		Params: mustPagingJSON(t, appwire.ThreadReadParams{Ref: "local:" + entry.Row().ID, IncludeTurns: true, ItemLimit: 40}),
 	})
 	if err != nil {
 		t.Fatalf("saved fallback after a relay outage was refused: %v", err)
@@ -500,7 +500,7 @@ func TestThreadReadServesSavedHistoryDuringIncompleteDiscovery(t *testing.T) {
 	server := newHubAppServer(cfg, sources)
 	value, err := server.Router().Dispatch(context.Background(), appwire.Request{
 		ID: appwire.NewIntID(1), Method: appwire.MethodThreadRead,
-		Params: mustPagingJSON(t, appwire.ThreadReadParams{Ref: "local:" + entry.Meta.ID, IncludeTurns: true, ItemLimit: 40}),
+		Params: mustPagingJSON(t, appwire.ThreadReadParams{Ref: "local:" + entry.Row().ID, IncludeTurns: true, ItemLimit: 40}),
 	})
 	if err != nil {
 		t.Fatalf("read with incomplete discovery refused readable saved history: %v", err)
@@ -535,11 +535,11 @@ func TestSessionOperationsStampsFailedWindowContinuation(t *testing.T) {
 	// continuation fails as a dead session — the shape that sends the request
 	// to the saved index.
 	sources := appsource.NewRegistry()
-	sources.Add(&pastFallbackRelaySource{readErr: appwire.SessionUnavailable(threadNotFoundMessagePrefix + entry.Meta.ID)})
+	sources.Add(&pastFallbackRelaySource{readErr: appwire.SessionUnavailable(threadNotFoundMessagePrefix + entry.Row().ID)})
 	server := newHubAppServer(cfg, sources)
 	operations := &sessionOperations{cfg: cfg, sources: sources, relays: newHubRelay(server, cfg, sources), server: server}
 	_, err := operations.turns(t.Context(), appwire.ThreadTurnsListParams{
-		Ref:        "local:" + entry.Meta.ID,
+		Ref:        "local:" + entry.Row().ID,
 		Cursor:     "a-cursor-the-saved-index-does-not-own",
 		TurnWindow: &appwire.ThreadTurnWindow{Turn: "turn_m1"},
 	})
@@ -592,7 +592,7 @@ func TestSuccessfulSavedFallbackTakesNoRosterSnapshot(t *testing.T) {
 	server := newHubAppServer(cfg, sources)
 	value, err := server.Router().Dispatch(context.Background(), appwire.Request{
 		ID: appwire.NewIntID(1), Method: appwire.MethodThreadRead,
-		Params: mustPagingJSON(t, appwire.ThreadReadParams{Ref: "local:" + entry.Meta.ID, IncludeTurns: true, ItemLimit: 40}),
+		Params: mustPagingJSON(t, appwire.ThreadReadParams{Ref: "local:" + entry.Row().ID, IncludeTurns: true, ItemLimit: 40}),
 	})
 	if err != nil {
 		t.Fatalf("saved fallback after a relay outage was refused: %v", err)

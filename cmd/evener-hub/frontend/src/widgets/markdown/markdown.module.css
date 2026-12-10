@@ -384,3 +384,27 @@
   --markdown-ink: var(--ink-mid);
   font-size: var(--font-size-caption);
 }
+
+/* The live windowed render keeps the settled head and the streaming tail in
+ * two sibling containers so a tail-only delta never rewrites the head's DOM
+ * (index.tsx). Plain block wrappers collapse margins through, so spacing
+ * between the parts still matches one container; these rules restore the two
+ * declarations the wrappers change: the head's last paragraph/table no longer
+ * ends the message, and the tail's first heading no longer starts it. They sit
+ * last so their specificity follows the bare-tag and last-child rules above. */
+.streamHead,
+.streamTail {
+  display: block;
+}
+
+.root .streamTail > :where(h1, h2, h3, h4, h5, h6):first-child {
+  margin-top: var(--space-5);
+}
+
+.root .streamHead > p:last-child {
+  margin-bottom: var(--space-3);
+}
+
+.root .streamHead > .tableWrap:last-child {
+  margin-bottom: var(--space-3);
+}

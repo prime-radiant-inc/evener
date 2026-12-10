@@ -132,6 +132,21 @@ func (l CellLimits) withDefaults() CellLimits {
 	return l
 }
 
+// FSHostError is one Node-shaped fs failure: Code is the errno name the JS
+// runtime surfaces as err.code (ENOENT, ENOTDIR, EISDIR, EACCES, ...) and
+// Message the full human-readable line.
+type FSHostError struct {
+	Code    string
+	Message string
+}
+
+func (e *FSHostError) Error() string {
+	if e == nil {
+		return ""
+	}
+	return e.Message
+}
+
 // BridgeMedia carries a binary image or PDF attachment returned by a nested
 // tool call (such as read_file) for single-attachment forwarding via image().
 type BridgeMedia struct {
@@ -186,7 +201,7 @@ type BridgeToolResult struct {
 type artifactWireArgs struct {
 	Op           string `json:"op"`
 	Ref          string `json:"ref"`
-	OffsetBytes  int64  `json:"offsetBytes"` //nolint:tagliatelle // JS artifacts.* API contract is camelCase
+	OffsetBytes  *int64 `json:"offsetBytes"` //nolint:tagliatelle // JS artifacts.* API contract is camelCase
 	MaxBytes     int    `json:"maxBytes"`    //nolint:tagliatelle // JS artifacts.* API contract is camelCase
 	StartLine    int    `json:"startLine"`   //nolint:tagliatelle // JS artifacts.* API contract is camelCase
 	Count        int    `json:"count"`
@@ -216,9 +231,10 @@ func decodeArtifactArgs(data []byte) (artifactWireArgs, error) {
 // BridgeArtifactRequest describes one artifacts.* host RPC.
 type BridgeArtifactRequest struct {
 	CallID       string
-	Op           string // "stat" | "read" | "lines" | "search"
+	Op           string // "stat" | "read" | "lines" | "search" | "list" | "last"
 	Ref          string
 	OffsetBytes  int64
+	OffsetSet    bool
 	MaxBytes     int
 	StartLine    int
 	Count        int
@@ -281,6 +297,7 @@ type BridgeHost interface {
 	OnPhase(phase string, timestampMS int64)
 	OnLog(message, phase string)
 	RetainArtifact(data []byte) (string, error)
+	FSOp(ctx context.Context, req codemodewire.FSCallPayload) (any, error)
 }
 
 // CellRequest configures one run_code cell execution over an acquired WorkerLease.
@@ -1433,11 +1450,16 @@ func ExecuteCell(outerTurnCtx context.Context, req CellRequest) CellResult {
 				untrack := trackInFlight(frame.ReqID, "artifact:"+raw.Op)
 				defer untrack()
 				artStart := clk.Now()
+				var offsetBytes int64
+				if raw.OffsetBytes != nil {
+					offsetBytes = *raw.OffsetBytes
+				}
 				val, err := req.Host.ArtifactOp(cellCtx, BridgeArtifactRequest{
 					CallID:       frame.ReqID,
 					Op:           raw.Op,
 					Ref:          raw.Ref,
-					OffsetBytes:  raw.OffsetBytes,
+					OffsetBytes:  offsetBytes,
+					OffsetSet:    raw.OffsetBytes != nil,
 					MaxBytes:     raw.MaxBytes,
 					StartLine:    raw.StartLine,
 					Count:        raw.Count,
@@ -1586,6 +1608,27 @@ func ExecuteCell(outerTurnCtx context.Context, req CellRequest) CellResult {
 				case <-cellCtx.Done():
 					sendReply(frame.ReqID, toolErrorResponse("sleep", "canceled", cellCtx.Err().Error(), nil, ""))
 				}
+			})
+
+		case codemodewire.MethodFS:
+			var fsReq codemodewire.FSCallPayload
+			if err := json.Unmarshal(hc.Args, &fsReq); err != nil {
+				_ = writeHostResponse(hostReply{
+					reqID:   frame.ReqID,
+					payload: toolErrorResponse("fs", "validation", err.Error(), nil, ""),
+				})
+				return
+			}
+			inFlight++
+			hostCallWG.Go(func() {
+				untrack := trackInFlight(frame.ReqID, "fs:"+fsReq.Op)
+				defer untrack()
+				val, err := req.Host.FSOp(cellCtx, fsReq)
+				if err != nil {
+					sendReply(frame.ReqID, fsErrorResponse(err))
+					return
+				}
+				sendReply(frame.ReqID, okJSONResponse(val))
 			})
 
 		default:
@@ -2193,6 +2236,18 @@ func okJSONResponse(val any) codemodewire.HostResponsePayload {
 		}
 	}
 	return codemodewire.HostResponsePayload{OK: true, Result: raw}
+}
+
+// fsErrorResponse maps an FSOp failure onto the wire as a Node-shaped error
+// so bootstrap.js rebuilds it with its errno on err.code.
+func fsErrorResponse(err error) codemodewire.HostResponsePayload {
+	if fsErr, ok := errors.AsType[*FSHostError](err); ok {
+		return codemodewire.HostResponsePayload{
+			OK:    false,
+			Error: &codemodewire.HostError{Name: "Error", Code: fsErr.Code, Message: fsErr.Message},
+		}
+	}
+	return toolErrorResponse("fs", "io_error", err.Error(), nil, "")
 }
 
 func toolErrorResponse(toolName, code, msg string, structured any, artifactRef string) codemodewire.HostResponsePayload {

@@ -34,6 +34,11 @@ var openDoctorTranscriptFile = func(path string) (io.ReadSeekCloser, error) {
 	return os.Open(path)
 }
 
+// decodeDoctorTranscriptEntry decodes one entry line a transcript window
+// materializes. It is a seam so a test can measure how much of a transcript a
+// window read decodes.
+var decodeDoctorTranscriptEntry = transcript.DecodeEntry
+
 // transcriptDoc is the semantic transcript header and conversation entries.
 type transcriptDoc struct {
 	Header  transcript.Header
@@ -458,53 +463,78 @@ func Transcript(ctx context.Context, stateBase, selector string, opts Transcript
 	if err != nil {
 		return TranscriptResult{}, err
 	}
+	spec := strings.TrimSpace(opts.Range)
 	// The recorded view: fold copies are out, exactly as read_transcript leaves
 	// them out. A copy holds no public position, so numbering this document
 	// against the physical file would run one ahead of read_transcript for
 	// every entry after a copy — and a turn number doctor showed would then
 	// fail expand_turn as out of range.
-	doc, err := loadRecordedTranscriptContext(ctx, paths.TranscriptPath)
-	if err != nil {
-		return TranscriptResult{}, err
+	var (
+		doc          transcriptDoc
+		turnOf       []int
+		total        int
+		lo, hi       int
+		rendered     int
+		rangeWarning string
+	)
+	windowed := false
+	// A range window reads only the entries it renders; a malformed or
+	// whole-document range and the whole-transcript render take the full scan
+	// below.
+	if spec != "" {
+		window, ok, err := loadTranscriptWindow(ctx, paths.TranscriptPath, spec)
+		if err != nil {
+			return TranscriptResult{}, err
+		}
+		if ok {
+			windowed = true
+			doc, turnOf = transcriptDoc{Entries: window.entries}, window.turns
+			total, rendered = window.total, window.rendered
+			lo, hi = 0, len(doc.Entries)
+		}
+	}
+	if !windowed {
+		doc, err = loadRecordedTranscriptContext(ctx, paths.TranscriptPath)
+		if err != nil {
+			return TranscriptResult{}, err
+		}
+		// turnOf[i] is entry i's read_transcript turn number, or -1 for an entry
+		// read_transcript omits; turnStarts[n] is the entry index of Turn n.
+		turnOf = make([]int, len(doc.Entries))
+		var turnStarts []int
+		for i, e := range doc.Entries {
+			turnOf[i] = -1
+			if e.Turn.InPublicTranscript() {
+				turnOf[i] = len(turnStarts)
+				turnStarts = append(turnStarts, i)
+			}
+		}
+		total = len(turnStarts)
+		lo, hi, rendered = 0, len(doc.Entries), total
+		// Surrounding whitespace is ignored, as read_transcript ignores it.
+		if spec != "" {
+			first, last, err := turnwindow.Parse(spec, total)
+			switch {
+			case err != nil:
+				rangeWarning = fmt.Sprintf("invalid range %q; rendered the whole transcript instead. Accepted: %s", opts.Range, turnwindow.Grammar)
+			case last < first:
+				lo, hi, rendered = 0, 0, 0
+			default:
+				// The entry window runs from the first selected turn to just
+				// before the turn after the last, so unnumbered entries ride with
+				// the turn they follow. Entries before Turn 0 belong to a window
+				// that starts there.
+				rendered = last - first + 1
+				if first > 0 {
+					lo = turnStarts[first]
+				}
+				if last+1 < total {
+					hi = turnStarts[last+1]
+				}
+			}
+		}
 	}
 	resultTool := resolveResultTool(paths)
-
-	// turnOf[i] is entry i's read_transcript turn number, or -1 for an entry
-	// read_transcript omits; turnStarts[n] is the entry index of Turn n.
-	turnOf := make([]int, len(doc.Entries))
-	var turnStarts []int
-	for i, e := range doc.Entries {
-		turnOf[i] = -1
-		if e.Turn.InPublicTranscript() {
-			turnOf[i] = len(turnStarts)
-			turnStarts = append(turnStarts, i)
-		}
-	}
-	total := len(turnStarts)
-	lo, hi, rendered := 0, len(doc.Entries), total
-	var rangeWarning string
-	// Surrounding whitespace is ignored, as read_transcript ignores it.
-	if spec := strings.TrimSpace(opts.Range); spec != "" {
-		first, last, err := turnwindow.Parse(spec, total)
-		switch {
-		case err != nil:
-			rangeWarning = fmt.Sprintf("invalid range %q; rendered the whole transcript instead. Accepted: %s", opts.Range, turnwindow.Grammar)
-		case last < first:
-			lo, hi, rendered = 0, 0, 0
-		default:
-			// The entry window runs from the first selected turn to just
-			// before the turn after the last, so unnumbered entries ride with
-			// the turn they follow. Entries before Turn 0 belong to a window
-			// that starts there.
-			rendered = last - first + 1
-			if first > 0 {
-				lo = turnStarts[first]
-			}
-			if last+1 < total {
-				hi = turnStarts[last+1]
-			}
-		}
-	}
 	res := TranscriptResult{
 		SessionID:     paths.SessionID,
 		ResultTool:    resultTool,

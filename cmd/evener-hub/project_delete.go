@@ -1,13 +1,13 @@
 package hub
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
-	"sort"
 	"strings"
 
 	agentsandbox "primeradiant.com/evener/agent/sandbox"
@@ -212,12 +212,12 @@ func (s *WebServer) projectDelete(ctx context.Context, params appwire.ProjectDel
 		}
 		var liveNames []string
 		for _, e := range entries {
-			live, err := projectSessionOwnership(ctx, s.cfg, e.ID)
+			live, err := projectSessionOwnership(ctx, s.cfg, e.Row().ID)
 			if err != nil {
 				return appwire.ProjectDeleteResponse{}, appwire.Unavailable(err.Error())
 			}
 			if live {
-				liveNames = append(liveNames, hubcore.ShortID(e.ID))
+				liveNames = append(liveNames, hubcore.ShortID(e.Row().ID))
 			}
 		}
 		if len(liveNames) > 0 {
@@ -239,14 +239,14 @@ func (s *WebServer) projectDelete(ctx context.Context, params appwire.ProjectDel
 	stateDirs := make(map[string]string, len(entries))
 	for _, entry := range entries {
 		target := hubcore.DeletionTarget{
-			Ref:      localAppRef(entry.ID),
-			ThreadID: entry.ID,
+			Ref:      localAppRef(entry.Row().ID),
+			ThreadID: entry.Row().ID,
 		}
 		if owner, ok := stateDirProjectID(entry.StateDir); ok && owner != project.ID {
 			target.StateProjectID = owner
 		}
 		targets = append(targets, target)
-		stateDirs[entry.ID] = entry.StateDir
+		stateDirs[entry.Row().ID] = entry.StateDir
 	}
 	ownedTargets, skipped, releaseOwnership := s.acquireProjectDeletionCandidates(ctx, targets, stateDirs)
 	defer func() {
@@ -306,7 +306,7 @@ func projectDeleteEntries(all []hubcore.PastEntry, inProject func(hubcore.PastEn
 	for len(pending) > 0 {
 		i := pending[len(pending)-1]
 		pending = pending[:len(pending)-1]
-		for _, child := range subagentsUnder[all[i].ID] {
+		for _, child := range subagentsUnder[all[i].Row().ID] {
 			if !selected[child] {
 				selected[child] = true
 				pending = append(pending, child)
@@ -376,7 +376,7 @@ func (s *WebServer) acquireProjectDeletionCandidates(
 	stateDirs map[string]string,
 ) ([]hubcore.DeletionTarget, []projectDeleteSkip, func()) {
 	targets = append([]hubcore.DeletionTarget(nil), targets...)
-	sort.Slice(targets, func(i, j int) bool { return targets[i].ThreadID < targets[j].ThreadID })
+	slices.SortFunc(targets, func(a, b hubcore.DeletionTarget) int { return cmp.Compare(a.ThreadID, b.ThreadID) })
 	var owned []hubcore.DeletionTarget
 	var skipped []projectDeleteSkip
 	var releases []func()
@@ -429,7 +429,7 @@ func (s *WebServer) acquireProjectDeletionOwnership(
 	stateDirs map[string]string,
 ) (func(), *projectDeletionOwnershipError) {
 	targets := append([]hubcore.DeletionTarget(nil), record.Targets...)
-	sort.Slice(targets, func(i, j int) bool { return targets[i].ThreadID < targets[j].ThreadID })
+	slices.SortFunc(targets, func(a, b hubcore.DeletionTarget) int { return cmp.Compare(a.ThreadID, b.ThreadID) })
 	var locks []*hubcore.ResumeMutex
 	var owners []*llm.APILogger
 	release := func() {

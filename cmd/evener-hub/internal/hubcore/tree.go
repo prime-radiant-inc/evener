@@ -1461,8 +1461,8 @@ func splitProjectsByArchive(treeProjects []TreeProject) (activeProjects, archive
 			activeProjects = append(activeProjects, p)
 		}
 	}
-	sort.SliceStable(activeProjects, func(i, j int) bool { return ProjectNameLess(activeProjects[i], activeProjects[j]) })
-	sort.SliceStable(archivedProjects, func(i, j int) bool { return ProjectNameLess(archivedProjects[i], archivedProjects[j]) })
+	slices.SortStableFunc(activeProjects, ProjectNameCompare)
+	slices.SortStableFunc(archivedProjects, ProjectNameCompare)
 	return activeProjects, archivedProjects
 }
 
@@ -1475,6 +1475,10 @@ func ProjectNameLess(a, b TreeProject) bool {
 	}
 	return compareOrderText(a.Key, b.Key) < 0
 }
+
+// ProjectNameCompare is the three-way form of ProjectNameLess for
+// slices.SortFunc.
+func ProjectNameCompare(a, b TreeProject) int { return compareFromLess(a, b, ProjectNameLess) }
 
 // sortLiveNodes orders the Live tier by attention rank, highest first, then by
 // the Hub session ordering contract.

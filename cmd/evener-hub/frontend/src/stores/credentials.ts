@@ -22,9 +22,9 @@ import {
 import { useEffect, useRef } from "react";
 import { createStore, useStore } from "zustand";
 import {
-  type ConnectionStoreState,
   connectedClientPort,
   connectionStore,
+  followConnection,
   onConnectionNotification,
   useConnectionStore,
 } from "./connection";
@@ -58,17 +58,7 @@ export function useCredentialsStore<T>(selector?: (state: CredentialsStoreState)
   return selector ? useStore(credentialsStore, selector) : useStore(credentialsStore);
 }
 
-// Watches connectionStore for the client becoming available and hands every
-// client or connection-state transition to the core - see stores/extensions.ts's
-// identical wiring for the full "why react to the store instead of reading it
-// once" rationale (a mount-order race between this module and AppShell's own
-// connect() effect).
-function syncConnection(state: Pick<ConnectionStoreState, "client" | "state">): void {
-  credentialsStore.connectionChanged(state.client, state.state);
-}
-
-connectionStore.subscribe(syncConnection);
-syncConnection(connectionStore.getState());
+followConnection(({ client, state }) => credentialsStore.connectionChanged(client, state));
 
 // resetCredentialsStoreForTests resets this singleton store between tests,
 // mirroring resetThreadsStoreForTests/resetTreeStoreForTests. No production

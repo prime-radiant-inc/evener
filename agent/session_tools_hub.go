@@ -500,11 +500,7 @@ func managerListHubPrevalidator(params map[string]any, previous func(map[string]
 		}
 		if len(extras) > 0 {
 			slices.Sort(extras)
-			accepted := make([]string, 0, len(arm.props))
-			for field := range arm.props {
-				accepted = append(accepted, field)
-			}
-			slices.Sort(accepted)
+			accepted := slices.Sorted(maps.Keys(arm.props))
 			return hubListRefusal(arm, hub, "hub does not accept %s for mode %s; hub.%s accepts %s",
 				strings.Join(extras, ", "), mode, mode, strings.Join(accepted, ", "))
 		}

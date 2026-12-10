@@ -197,13 +197,19 @@ type Session struct {
 	// a cross-package test that needs to tell two sessions' tally seams apart
 	// (SubagentTallyForTest) has no real value to seed short of running a
 	// whole delegate tree; this gives it one.
-	subagentTallyForTest      *appwire.SubagentTally
-	artifactStore             artifactStore
-	ownsArtifactStore         bool
-	codeWorkerPool            *codemode.WorkerPool
-	ownsCodeWorkerPool        bool
-	rootCodeBudget            *codemode.RootCodeBudget
-	codeLLMPromptCache        *codemode.PromptCache
+	subagentTallyForTest *appwire.SubagentTally
+	artifactStore        artifactStore
+	ownsArtifactStore    bool
+	codeWorkerPool       *codemode.WorkerPool
+	ownsCodeWorkerPool   bool
+	rootCodeBudget       *codemode.RootCodeBudget
+	codeLLMPromptCache   *codemode.PromptCache
+	// outerToolResults is the bounded newest-last ring of settled outer tool
+	// calls retained for transparent artifacts.* access from code cells
+	// (call:/last refs); outerToolResultsBytes tracks its inline UTF-8 total.
+	// Both are guarded by mu.
+	outerToolResults          []outerToolResult
+	outerToolResultsBytes     int
 	codeWorkspace             *codemode.WorkspaceStore
 	lastCodeWorkspaceGenID    string
 	lastCodeWorkspaceManifest string
@@ -1570,10 +1576,6 @@ type Session struct {
 	// reads this to notice a list that changed while the reply streamed.
 	// Guarded by mu.
 	toolDefsGen int
-
-	// Per-session idempotent schema disclosure tracking for deferred tools.
-	// Guarded by mu.
-	disclosedToolSchemas map[string]bool
 
 	systemPromptOverride string
 	cachedSystemPrompt   string

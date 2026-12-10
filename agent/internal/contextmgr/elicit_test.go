@@ -26,6 +26,9 @@ func TestElicitNote_ListsLoadedSkills(t *testing.T) {
 			if !strings.Contains(prompt, "skill-reload-selection") {
 				t.Errorf("elicitation prompt missing the selection-block protocol token")
 			}
+			if !req.DisablePromptCache {
+				t.Errorf("ElicitNote DisablePromptCache = false, want true")
+			}
 			return llm.Response{Message: llm.Assistant("- keep it")}, nil
 		},
 	}

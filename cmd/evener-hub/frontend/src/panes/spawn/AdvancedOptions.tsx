@@ -517,6 +517,8 @@ function CollectionSection({ option, children }: { option: LaunchOption; childre
   );
 }
 
+// Narrows to the string-valued map the spawn form's defaults need; the SDK's
+// isRecord narrows to unknown values and does not type these consumers.
 function isRecord(v: unknown): v is Record<string, string> {
   return typeof v === "object" && v !== null && !Array.isArray(v);
 }

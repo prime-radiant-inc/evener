@@ -2,7 +2,7 @@ package agent
 
 import (
 	"path/filepath"
-	"sort"
+	"slices"
 	"testing"
 )
 
@@ -15,7 +15,7 @@ func TestCoreToolNamesAreSortedNonEmptyAndKnown(t *testing.T) {
 	if len(names) == 0 {
 		t.Fatal("expected at least one core tool name")
 	}
-	if !sort.StringsAreSorted(names) {
+	if !slices.IsSorted(names) {
 		t.Fatalf("names not sorted: %v", names)
 	}
 	// read_file is a stable core tool with a schema; its presence guards against

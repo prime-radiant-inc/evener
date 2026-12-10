@@ -1,27 +1,33 @@
 import SwiftUI
 
-/// The composer's Liquid Glass capsule: a field that grows with its text and
-/// one action at its trailing edge.
+/// The composer's Liquid Glass capsule: Add, a field that grows with its
+/// text, and the action at its trailing edge.
 ///
 /// At one line it is a capsule 44 points tall. As the field grows, with more
 /// text or with larger type, the corners keep their radius and the action
 /// stays in the bottom trailing corner, where an `InkIconButton` is
 /// concentric with it.
-public struct ComposerCapsule<Field: View, Action: View>: View {
+public struct ComposerCapsule<Add: View, Field: View, Action: View>: View {
+    private let add: Add
     private let field: Field
     private let action: Action
 
-    public init(@ViewBuilder field: () -> Field, @ViewBuilder action: () -> Action) {
+    public init(@ViewBuilder add: () -> Add, @ViewBuilder field: () -> Field, @ViewBuilder action: () -> Action) {
+        self.add = add()
         self.field = field()
         self.action = action()
     }
 
     public var body: some View {
         HStack(alignment: .bottom, spacing: 0) {
+            add
+                .labelStyle(.iconOnly)
+                .buttonStyle(.plain)
+                .foregroundStyle(Theme.ink)
+                .frame(width: Metrics.minimumTarget, height: Metrics.minimumTarget)
             field
                 .textStyle(.message)
                 .foregroundStyle(Theme.ink)
-                .padding(.leading, 16)
                 .padding(.vertical, 11)
                 .frame(maxWidth: .infinity, alignment: .leading)
             action

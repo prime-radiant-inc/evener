@@ -176,7 +176,7 @@ func TestDaemonlessThreadReadIsTheIndexLatestWindow(t *testing.T) {
 		completedExecution("turn_m2"),
 	)
 	response, err := dispatchDaemonlessThreadRead(t, cfg, appwire.ThreadReadParams{
-		Ref: "local:" + entry.Meta.ID, IncludeTurns: true, ItemLimit: 3, RequestGeneration: 7,
+		Ref: "local:" + entry.Row().ID, IncludeTurns: true, ItemLimit: 3, RequestGeneration: 7,
 	})
 	if err != nil {
 		t.Fatalf("daemonless thread/read: %v", err)
@@ -211,7 +211,7 @@ func TestDaemonlessThreadReadIsTheIndexLatestWindow(t *testing.T) {
 	if response.OlderCursor == "" {
 		t.Fatal("a window short of the whole history carries no older cursor")
 	}
-	older, found, err := pastThreadTurnsList(context.Background(), cfg, appwire.ThreadTurnsListParams{Ref: "local:" + entry.Meta.ID, Cursor: response.OlderCursor, ItemLimit: 10})
+	older, found, err := pastThreadTurnsList(context.Background(), cfg, appwire.ThreadTurnsListParams{Ref: "local:" + entry.Row().ID, Cursor: response.OlderCursor, ItemLimit: 10})
 	if err != nil || !found {
 		t.Fatalf("daemonless backfill = (%v, %v)", found, err)
 	}
@@ -247,7 +247,7 @@ func TestDaemonlessThreadReadHonorsTurnWindows(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			response, err := dispatchDaemonlessThreadRead(t, cfg, appwire.ThreadReadParams{
-				Ref: "local:" + entry.Meta.ID, IncludeTurns: true,
+				Ref: "local:" + entry.Row().ID, IncludeTurns: true,
 				TurnWindow: &tc.window, ItemTypes: []string{"messages"},
 			})
 			if err != nil {
@@ -274,7 +274,7 @@ func TestDaemonlessThreadReadHonorsTurnWindows(t *testing.T) {
 	}
 
 	_, err := dispatchDaemonlessThreadRead(t, cfg, appwire.ThreadReadParams{
-		Ref: "local:" + entry.Meta.ID, IncludeTurns: true,
+		Ref: "local:" + entry.Row().ID, IncludeTurns: true,
 		TurnWindow: &appwire.ThreadTurnWindow{Turn: "missing"},
 	})
 	var wireErr appwire.WireError
@@ -293,7 +293,7 @@ func TestSessionOperationsFetchesSavedItemCanonicalRanges(t *testing.T) {
 		execution("turn_m1", schema.NewTurn(schema.TurnAssistant, llm.Assistant(text))),
 		completedExecution("turn_m1"),
 	)
-	ref := "local:" + entry.Meta.ID
+	ref := "local:" + entry.Row().ID
 	operations := &sessionOperations{cfg: cfg, sources: appsource.NewRegistry()}
 	window, found, err := pastThreadItemReadResponseOwned(t.Context(), cfg, appwire.ThreadReadParams{
 		Ref: ref, IncludeTurns: true,
@@ -344,7 +344,7 @@ func TestPreludeSystemPromptElisionIsFetchable(t *testing.T) {
 		completedExecution("turn_m1"),
 	)
 	operations := &sessionOperations{cfg: cfg, sources: newExitedLocalRegistry()}
-	ref := "local:" + entry.Meta.ID
+	ref := "local:" + entry.Row().ID
 	response, err := operations.turns(t.Context(), appwire.ThreadTurnsListParams{
 		Ref:               ref,
 		TurnWindow:        &appwire.ThreadTurnWindow{Turn: appwire.SystemPreludeTurnID},
@@ -416,7 +416,7 @@ func TestDaemonlessThreadTurnsContinuesInsideWindowedTurn(t *testing.T) {
 	entries = append(entries, completedExecution("turn_many"))
 	cfg, entry, _ := seedIndexedPastSession(t, entries...)
 	operations := &sessionOperations{cfg: cfg, sources: newExitedLocalRegistry()}
-	ref := "local:" + entry.Meta.ID
+	ref := "local:" + entry.Row().ID
 	window := appwire.ThreadWindowParams{
 		TurnWindow:   &appwire.ThreadTurnWindow{Turn: "turn_many"},
 		ItemTypes:    []string{"messages"},
@@ -490,7 +490,7 @@ func TestDaemonlessThreadTurnsServesThreadIDOnlyWindowRequest(t *testing.T) {
 	)
 	operations := &sessionOperations{cfg: cfg, sources: newExitedLocalRegistry()}
 	page, err := operations.turns(t.Context(), appwire.ThreadTurnsListParams{
-		ThreadID:   entry.Meta.ID,
+		ThreadID:   entry.Row().ID,
 		TurnWindow: &appwire.ThreadTurnWindow{Turn: "turn_id_only"},
 	})
 	if err != nil {
@@ -517,7 +517,7 @@ func TestDaemonlessLatestContinuationIgnoresLaterAppend(t *testing.T) {
 	sources := newExitedLocalRegistry()
 	server := appserver.NewServer(appserver.ServerConfig{})
 	operations := &sessionOperations{cfg: cfg, sources: sources, server: server, relays: newHubRelay(server, cfg, sources)}
-	ref := "local:" + entry.Meta.ID
+	ref := "local:" + entry.Row().ID
 	params := appwire.ThreadTurnsListParams{
 		Ref:               ref,
 		TurnWindow:        &appwire.ThreadTurnWindow{Latest: 3},
@@ -577,7 +577,7 @@ func TestSessionOperationsContinuesAcrossEmptyBoundarySaved(t *testing.T) {
 	server := appserver.NewServer(appserver.ServerConfig{})
 	operations := &sessionOperations{cfg: cfg, sources: sources, server: server, relays: newHubRelay(server, cfg, sources)}
 	params := appwire.ThreadTurnsListParams{
-		Ref:               "local:" + entry.Meta.ID,
+		Ref:               "local:" + entry.Row().ID,
 		TurnWindow:        &appwire.ThreadTurnWindow{Latest: 3},
 		WindowBudgetBytes: 1,
 	}
@@ -619,7 +619,7 @@ func TestDaemonlessClientHoldingPageWhenToolResultsLands(t *testing.T) {
 		execution("turn_m1", schema.NewTurn(schema.TurnUserInput, llm.User("list it"))),
 		toolCallEntry("turn_m1", "call_ls", "shell", `{"cmd":"ls"}`),
 	)
-	ref := "local:" + entry.Meta.ID
+	ref := "local:" + entry.Row().ID
 	held, err := dispatchDaemonlessThreadRead(t, cfg, appwire.ThreadReadParams{Ref: ref, IncludeTurns: true, ItemLimit: 10, RequestGeneration: 1})
 	if err != nil {
 		t.Fatalf("first read: %v", err)
@@ -702,7 +702,7 @@ func TestDaemonlessClientHoldingBelowFloorSnapshotGetsCursorStale(t *testing.T) 
 		execution("turn_m1", schema.NewTurn(schema.TurnAssistant, llm.Assistant("first answer"))),
 		completedExecution("turn_m1"),
 	)
-	ref := "local:" + entry.Meta.ID
+	ref := "local:" + entry.Row().ID
 	held, err := dispatchDaemonlessThreadRead(t, cfg, appwire.ThreadReadParams{Ref: ref, IncludeTurns: true, ItemLimit: 10, RequestGeneration: 1})
 	if err != nil {
 		t.Fatalf("first read: %v", err)
@@ -741,7 +741,7 @@ func TestDaemonlessOpenExecutionReadsInProgressWithNoRunningTurn(t *testing.T) {
 		execution("turn_m1", schema.NewTurn(schema.TurnUserInput, llm.User("start"))),
 		execution("turn_m1", schema.NewTurn(schema.TurnAssistant, llm.Assistant("working on it"))),
 	)
-	response, err := dispatchDaemonlessThreadRead(t, cfg, appwire.ThreadReadParams{Ref: "local:" + entry.Meta.ID, IncludeTurns: true})
+	response, err := dispatchDaemonlessThreadRead(t, cfg, appwire.ThreadReadParams{Ref: "local:" + entry.Row().ID, IncludeTurns: true})
 	if err != nil {
 		t.Fatalf("daemonless thread/read: %v", err)
 	}
@@ -758,7 +758,7 @@ func TestDaemonlessReadErrorCarriesTheDaemonlessGenerationAndNoSnapshot(t *testi
 	if err := os.WriteFile(path, []byte(`{"kind":"header","format_version":1}`+"\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	_, err := dispatchDaemonlessThreadRead(t, cfg, appwire.ThreadReadParams{Ref: "local:" + entry.Meta.ID, IncludeTurns: true})
+	_, err := dispatchDaemonlessThreadRead(t, cfg, appwire.ThreadReadParams{Ref: "local:" + entry.Row().ID, IncludeTurns: true})
 	wire, ok := errors.AsType[appwire.WireError](err)
 	if !ok {
 		t.Fatalf("daemonless read error = %T %v, want a WireError", err, err)
@@ -828,7 +828,7 @@ func TestDaemonlessSubagentPreviewReadsTheIndexNotTheWholeTranscript(t *testing.
 	server := newHubAppServer(cfg, appsource.NewRegistry())
 	value, err := server.Router().Dispatch(context.Background(), appwire.Request{
 		ID: appwire.NewIntID(1), Method: appwire.MethodEvenerSubagentPreview,
-		Params: mustPagingJSON(t, appwire.EvenerSubagentPreviewParams{Ref: "local:" + entry.Meta.ID, Limit: 2}),
+		Params: mustPagingJSON(t, appwire.EvenerSubagentPreviewParams{Ref: "local:" + entry.Row().ID, Limit: 2}),
 	})
 	if err != nil {
 		t.Fatalf("subagent preview: %v", err)
@@ -852,12 +852,12 @@ func TestDaemonlessReadRoutesAPastedImage(t *testing.T) {
 			{Kind: llm.ContentImage, Image: &llm.ImageData{Data: png, MediaType: "image/png"}},
 		}})),
 	)
-	response, err := dispatchDaemonlessThreadRead(t, cfg, appwire.ThreadReadParams{Ref: "local:" + entry.Meta.ID, IncludeTurns: true})
+	response, err := dispatchDaemonlessThreadRead(t, cfg, appwire.ThreadReadParams{Ref: "local:" + entry.Row().ID, IncludeTurns: true})
 	if err != nil {
 		t.Fatalf("daemonless thread/read: %v", err)
 	}
 	items := flattenTestItems(response.Thread.Turns)
-	want := "/s/" + entry.Meta.ID + "/images/" + imageSha(png)
+	want := "/s/" + entry.Row().ID + "/images/" + imageSha(png)
 	if len(items) != 1 || len(items[0].Images) != 1 || items[0].Images[0].URL != want {
 		t.Fatalf("items = %+v, want the pasted image routed at %s", items, want)
 	}
@@ -874,10 +874,10 @@ func TestLiveReadWithNoItemsFallsBackUnderTheDaemonIdentity(t *testing.T) {
 		execution("turn_m1", schema.NewTurn(schema.TurnUserInput, llm.User("hello"))),
 		execution("turn_m1", schema.NewTurn(schema.TurnAssistant, llm.Assistant("hi"))),
 	)
-	ref := "local:" + entry.Meta.ID
+	ref := "local:" + entry.Row().ID
 	source := &localItemPackingRPCSource{itemPackingRPCSource{
 		read: appwire.ThreadReadResponse{
-			Thread:         appwire.Thread{ID: entry.Meta.ID, SessionID: entry.Meta.ID, Source: "local", Evener: appwire.EvenerThread{Ref: ref}},
+			Thread:         appwire.Thread{ID: entry.Row().ID, SessionID: entry.Row().ID, Source: "local", Evener: appwire.EvenerThread{Ref: ref}},
 			BootGeneration: "4",
 			Epoch:          2,
 		},
@@ -982,7 +982,7 @@ func TestDeletingASessionRemovesItsTranscriptIndex(t *testing.T) {
 		t.Fatalf("the read left no sidecar: %v", err)
 	}
 
-	if err := (&WebServer{}).removeProjectDeletionArtifacts(entry.StateDir, entry.Meta.ID); err != nil {
+	if err := (&WebServer{}).removeProjectDeletionArtifacts(entry.StateDir, entry.Row().ID); err != nil {
 		t.Fatalf("removeProjectDeletionArtifacts: %v", err)
 	}
 	if _, err := os.Stat(transcriptindex.DirFor(path)); !os.IsNotExist(err) {

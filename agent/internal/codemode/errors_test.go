@@ -87,6 +87,129 @@ func TestFormatCellError_SourceExcerptAndHints(t *testing.T) {
 		}
 	})
 
+	t.Run("raw shell or Python pastes get tools.shell hint instead of ES module import hint", func(t *testing.T) {
+		t.Parallel()
+		cases := []struct {
+			name string
+			code string
+		}{
+			{"python_heredoc", "python3 - <<'EOF'\nimport numpy as np\nprint(np.zeros(2))\nEOF"},
+			{"python_dash_py_heredoc", "python3 - <<'PY'\nimport os\nprint(1)\nPY"},
+			{"python_dash_double_quoted_heredoc", "python3 - <<\"END\"\nimport sys\nprint(2)\nEND"},
+			{"python_dash_bare", "python -\nimport sys"},
+			{"shebang", "#!/usr/bin/env python3\nimport sys\nprint(sys.version)"},
+			{"bash_cmd", "bash -lc 'echo ok'"},
+			{"pytest_cmd", "pytest -q tests/"},
+			{"cargo_cmd", "cargo test --workspace"},
+			{"go_test_cmd", "go test ./..."},
+			{"bare_heredoc", "cat <<EOF\nimport foo\nEOF"},
+			{"cat_backslash_heredoc", "cat <<\\SCRIPT\nimport foo\nSCRIPT"},
+			{"cat_tab_heredoc", "cat <<-SCRIPT\n\timport foo\n\tSCRIPT"},
+			{"cat_spaced_single_quoted_heredoc", "cat << 'PY'\nimport os\nprint(1)\nPY"},
+			{"python_spaced_double_quoted_heredoc", "python3 - << \"END\"\nimport sys\nEND"},
+			{"cat_tab_spaced_heredoc", "cat <<- 'PY'\n\timport os\n\tPY"},
+			{"tee_spaced_double_quoted_heredoc", "tee out.py << \"END\"\nimport sys\nEND"},
+			{"cat_nospace_single_quoted_heredoc", "cat<<'PY'\nimport sys\nPY"},
+			{"cat_nospace_bare_heredoc", "cat<<EOF\nhello\nEOF"},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				got := FormatCellError(CellErrorContext{
+					Code:         tc.code,
+					ErrorCode:    codemodewire.ErrCodeSyntax,
+					ErrorMessage: "SyntaxError: unexpected syntax at cell:1:11",
+				})
+				if !strings.Contains(got, "tools.shell") {
+					t.Fatalf("case %s missing tools.shell guidance:\n%s", tc.name, got)
+				}
+				if strings.Contains(got, "ES module") {
+					t.Fatalf("case %s misfired ES module import hint:\n%s", tc.name, got)
+				}
+			})
+		}
+	})
+
+	t.Run("raw shell heredoc failing with runtime ReferenceError gets tools.shell hint", func(t *testing.T) {
+		t.Parallel()
+		cases := []struct {
+			name   string
+			code   string
+			errMsg string
+		}{
+			{"bare_heredoc_runtime", "cat <<EOF\nhello\nEOF", "ReferenceError: 'cat' is not defined\n    at <anonymous> (cell:1:1)"},
+			{"single_quoted_heredoc_runtime", "cat <<'EOF'\nhello\nEOF", "ReferenceError: 'cat' is not defined\n    at <anonymous> (cell:1:1)"},
+			{"double_quoted_heredoc_runtime", "cat <<\"EOF\"\nhello\nEOF", "ReferenceError: 'cat' is not defined\n    at <anonymous> (cell:1:1)"},
+			{"tab_stripped_heredoc_runtime", "cat <<-EOF\n\thello\n\tEOF", "ReferenceError: 'cat' is not defined\n    at <anonymous> (cell:1:1)"},
+			{"cat_nospace_single_quoted_heredoc_runtime", "cat<<'PY'\nimport sys\nPY", "ReferenceError: 'cat' is not defined\n    at <anonymous> (cell:1:1)"},
+			{"cat_nospace_bare_heredoc_runtime", "cat<<EOF\nhello\nEOF", "ReferenceError: 'cat' is not defined\n    at <anonymous> (cell:1:1)"},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				got := FormatCellError(CellErrorContext{
+					Code:         tc.code,
+					ErrorCode:    codemodewire.ErrCodeRuntime,
+					ErrorMessage: tc.errMsg,
+				})
+				if !strings.Contains(got, "tools.shell") {
+					t.Fatalf("case %s missing tools.shell guidance:\n%s", tc.name, got)
+				}
+				lines := strings.Split(got, "\n")
+				if len(lines) < 2 || !strings.HasPrefix(lines[1], "Hint:") {
+					t.Fatalf("case %s expected Hint line immediately after error header:\n%s", tc.name, got)
+				}
+			})
+		}
+	})
+
+	t.Run("valid JS patterns and runtime JSON.parse SyntaxError do not false-positive raw shell paste hint", func(t *testing.T) {
+		t.Parallel()
+		cases := []struct {
+			name    string
+			code    string
+			errCode string
+			errMsg  string
+		}{
+			{"runtime_json_parse", "python3 -c 'ok'\nJSON.parse('{bad}')", codemodewire.ErrCodeRuntime, "SyntaxError: unexpected token in JSON"},
+			{"js_const_heredoc", "const x = await tools.shell({ command: \"cat <<'EOF'\\nhi\\nEOF\", intent: 'x' });\nreturn x;", codemodewire.ErrCodeSyntax, "SyntaxError: unexpected token"},
+			{"js_return_prefix", "return python3 + 1;", codemodewire.ErrCodeSyntax, "SyntaxError: unexpected token"},
+			{"js_comment_prefix", "// python3 -c 'hi'\nconst x = {;", codemodewire.ErrCodeSyntax, "SyntaxError: unexpected token"},
+			{"js_bitshift_heredoc", "1<<EOF\nconst x = {;", codemodewire.ErrCodeSyntax, "SyntaxError: unexpected token"},
+			{"js_tools_shell_call", "tools.shell({command: \"cat <<'EOF'\"})\nconst x = {;", codemodewire.ErrCodeSyntax, "SyntaxError: unexpected token"},
+			{"js_python_assign", "python = 1 +;\n", codemodewire.ErrCodeSyntax, "SyntaxError: unexpected token"},
+			{"js_sh_minus_c", "sh - c +;\n", codemodewire.ErrCodeSyntax, "SyntaxError: unexpected token"},
+			{"js_bash_op", "bash + 1 =;\n", codemodewire.ErrCodeSyntax, "SyntaxError: unexpected token"},
+			{"js_python_minus_num", "python - 1 +;\n", codemodewire.ErrCodeSyntax, "SyntaxError: unexpected token"},
+			{"js_const_bitshift_eof", "const EOF = 2; const x = 1 << EOF;\nreturn JSON.parse(\"{\");", codemodewire.ErrCodeSyntax, "SyntaxError: unexpected token"},
+			{"js_const_tools_shell_py_heredoc", "const r = await tools.shell({command: \"python3 - <<'PY'\\nprint(1)\\nPY\"});\nconst x = {;", codemodewire.ErrCodeSyntax, "SyntaxError: unexpected token"},
+			{"js_bitshift_no_closing_delim", "flags << END;\nconst x = {;", codemodewire.ErrCodeSyntax, "SyntaxError: unexpected token"},
+			{"js_assign_shift_no_closing_delim", "x = a << PY\nconst y = {;", codemodewire.ErrCodeSyntax, "SyntaxError: unexpected token"},
+			{"js_const_shift_with_py_line", "const x = 1 << PY\nPY", codemodewire.ErrCodeSyntax, "SyntaxError: unexpected token"},
+			{"js_flags_shift_spaced_no_closing_delim", "flags << MASK\nconst y = {;", codemodewire.ErrCodeSyntax, "SyntaxError: unexpected token"},
+			{"runtime_ref_assign_shift_with_delim_line", "x = missingVar << PY\nPY", codemodewire.ErrCodeRuntime, "ReferenceError: 'missingVar' is not defined"},
+			{"runtime_ref_const_shift_with_delim_line", "const PY = 1;\nconst x = missingVar << PY;\nPY", codemodewire.ErrCodeRuntime, "ReferenceError: 'missingVar' is not defined"},
+			{"runtime_ref_nospace_assign_shift_with_delim_line", "x=missingVar<<PY\nPY", codemodewire.ErrCodeRuntime, "ReferenceError: 'missingVar' is not defined"},
+			{"js_nospace_assign_shift_with_delim_line", "x=1<<PY\nPY", codemodewire.ErrCodeSyntax, "SyntaxError: unexpected token"},
+			{"js_nospace_const_shift_with_delim_line", "const x=1<<PY\nPY", codemodewire.ErrCodeSyntax, "SyntaxError: unexpected token"},
+			{"runtime_ref_shell_prefix_without_heredoc", "python - 1", codemodewire.ErrCodeRuntime, "ReferenceError: 'python' is not defined"},
+			{"runtime_typeerror_not_undefined_name", "cat <<EOF\nhello\nEOF", codemodewire.ErrCodeRuntime, "TypeError: not a function"},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				got := FormatCellError(CellErrorContext{
+					Code:         tc.code,
+					ErrorCode:    tc.errCode,
+					ErrorMessage: tc.errMsg,
+				})
+				if strings.Contains(got, "not shell or Python") {
+					t.Fatalf("case %s falsely emitted raw shell/Python paste hint:\n%s", tc.name, got)
+				}
+			})
+		}
+	})
+
 	t.Run("timeout and limit errors append limit diagnostics and sorted cancelled in-flight calls", func(t *testing.T) {
 		t.Parallel()
 		got := FormatCellError(CellErrorContext{

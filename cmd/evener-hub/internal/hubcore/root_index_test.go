@@ -124,7 +124,7 @@ func TestLookupDoesNotProbeDiskOrMutateTheIndex(t *testing.T) {
 	if _, ok := idx.Find(id); !ok {
 		t.Fatal("Find should still probe the row Lookup left alone")
 	}
-	if got, ok := idx.Lookup(id); !ok || got.ID != id {
+	if got, ok := idx.Lookup(id); !ok || got.Row().ID != id {
 		t.Fatalf("Lookup after Find = %+v, %v", got, ok)
 	}
 }

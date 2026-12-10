@@ -50,7 +50,7 @@ func TestHubHistoryContentSavedOverlapReleasesOwnership(t *testing.T) {
 	}
 	no := false
 	options := appwire.ThreadContentParams{IncludeThinking: &no}
-	params := appwire.ThreadReadParams{ThreadContentParams: options, Ref: "local:" + entry.ID, IncludeTurns: true, Subscribe: true, ItemLimit: 1}
+	params := appwire.ThreadReadParams{ThreadContentParams: options, Ref: "local:" + entry.Row().ID, IncludeTurns: true, Subscribe: true, ItemLimit: 1}
 	selected := make(chan appwire.ThreadReadResponse, 1)
 	results := make(chan error, 2)
 	go func() {

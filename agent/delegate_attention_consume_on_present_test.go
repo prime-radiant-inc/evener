@@ -6,7 +6,6 @@ import (
 	"errors"
 	"path/filepath"
 	"slices"
-	"sort"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -626,7 +625,7 @@ func TestPendingAttentionTurnsKeepTranscriptArrivalOrder(t *testing.T) {
 	)
 	updateID := delegateAttentionID(delegatestore.UpdateDeliveryID(delegateID, 1))
 	reportID := delegateAttentionID(delegateDeliveryID(delegateID, 1))
-	if !sort.StringsAreSorted([]string{reportID, updateID}) {
+	if !slices.IsSorted([]string{reportID, updateID}) {
 		t.Fatalf("test setup: %q should sort before %q, so sorted selection cannot prove arrival order", reportID, updateID)
 	}
 	_, runtime, _ := newDelegateAttentionAcceptanceHarness(t, sessionID, nil, updateID, reportID)
@@ -658,7 +657,7 @@ func TestRetainPendingAttentionTurnsKeepTranscriptArrivalOrder(t *testing.T) {
 	updateID := delegateAttentionID(delegatestore.UpdateDeliveryID(delegateID, 1))
 	reportID := delegateAttentionID(delegateDeliveryID(delegateID, 1))
 	ids := []string{reportID, updateID}
-	if !sort.StringsAreSorted(ids) {
+	if !slices.IsSorted(ids) {
 		t.Fatalf("test setup: %v is not the drive's id-sorted selection", ids)
 	}
 	_, runtime, _ := newDelegateAttentionAcceptanceHarness(t, sessionID, nil, updateID, reportID)

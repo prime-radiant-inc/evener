@@ -1033,7 +1033,7 @@ func TestHubRPCItemTurnsListLegacyZeroItemTurnDoesNotUseSavedFallback(t *testing
 				if !ok {
 					t.Fatal("saved entry fixture missing")
 				}
-				path := filepath.Join(entry.StateDir, "sessions", entry.Meta.ID+".transcript.jsonl")
+				path := filepath.Join(entry.StateDir, "sessions", entry.Row().ID+".transcript.jsonl")
 				if writeErr := os.WriteFile(path, []byte(`{"kind":"header","format_version":1}`+"\n"), 0o644); writeErr != nil {
 					t.Fatal(writeErr)
 				}

@@ -206,7 +206,7 @@ func fuzzScenarioPastIndex_StrayProjectDirectoryDoesNotBlockCoverage(t *testing.
 	if !strings.Contains(out, stray) {
 		t.Fatalf("the stray directory is not named in the skip report:\n%s", out)
 	}
-	if all := idx.All(); len(all) != 1 || all[0].ID != id {
+	if all := idx.All(); len(all) != 1 || all[0].Row().ID != id {
 		t.Fatalf("index holds %d entries, want only the valid project's session", len(all))
 	}
 }
@@ -317,7 +317,7 @@ func fuzzScenarioPastIndex_UnlistableProjectDoesNotCoverTheTree(t *testing.T) {
 	}
 	// Pin that the scan really was partial rather than empty: the readable
 	// project is indexed and the unreadable one is not.
-	if all := idx.All(); len(all) != 1 || all[0].ID != readableID {
+	if all := idx.All(); len(all) != 1 || all[0].Row().ID != readableID {
 		t.Fatalf("index holds %d entries (want only the readable project's session), so the unreadable project was not the reason coverage is false", len(all))
 	}
 }

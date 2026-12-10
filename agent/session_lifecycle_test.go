@@ -720,23 +720,15 @@ func TestSession_ExecToolEmitsEndWhenCloseBeginsAfterStart(t *testing.T) {
 func TestSession_AppendCanceledToolResultsPreservesCompletedStatus(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
-	c := llm.NewClient()
-	c.Register(&fakeAdapter{name: "openai"})
-	sess := newSession(t, withClient(c), withProfile(NewOpenAIProfile("test-model")), withDir(dir), withConfig(SessionConfig{}))
-	defer sess.Close()
+	sess := newQueuePersistTestSession(t, dir)
+	t.Cleanup(sess.Close)
 	drainSessionEvents(sess)
 
 	calls := []llm.ToolCallData{
-		{ID: "ok_call", Name: "ok_tool"},
-		{ID: "canceled_call", Name: "slow_tool"},
+		{ID: "ok_call", Name: "tool_search", Arguments: json.RawMessage(`{"names":["job_status"],"intent":"Inspecting status"}`)},
+		{ID: "canceled_call", Name: "tool_search", Arguments: json.RawMessage(`{"names":["job_watch"],"intent":"Watching progress"}`)},
 	}
-	results := []tool.ExecResult{{
-		ToolName:   "ok_tool",
-		CallID:     "ok_call",
-		Output:     "ok",
-		FullOutput: "ok",
-		IsError:    false,
-	}}
+	results := []tool.ExecResult{sess.execTool(t.Context(), calls[0], "tool_calls")}
 	sess.appendCanceledToolResults(calls, results, context.Canceled)
 
 	sess.mu.Lock()
@@ -754,6 +746,14 @@ func TestSession_AppendCanceledToolResultsPreservesCompletedStatus(t *testing.T)
 	}
 	if parts[1].ToolResult == nil || !parts[1].ToolResult.IsError {
 		t.Fatalf("synthetic canceled result was not marked error: %+v", parts[1].ToolResult)
+	}
+	sess.Close()
+	restored := restoreQueuePersistTestSession(t, dir, sess.ID())
+	t.Cleanup(restored.Close)
+	restored.steerToolRoundSchemaDisclosures(toolRoundDisclosures{skillNames: []string{"running-jobs"}})
+	notices := restored.SteeringQueueSnapshot()
+	if len(notices) != 1 || len(schemaItemsInText(notices[0].Text, "job_status")) != 0 || len(schemaItemsInText(notices[0].Text, "job_watch")) != 1 {
+		t.Fatal("after restart, the jobs notice must supply the canceled lookup and omit the completed definition")
 	}
 }
 

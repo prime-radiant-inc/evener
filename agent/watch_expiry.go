@@ -3,6 +3,7 @@ package agent
 import (
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 
@@ -227,11 +228,7 @@ func (jm *jobManager) notifyRestartCancelledCallbackWatches() error {
 		return nil
 	}
 
-	ids := make([]string, 0, len(receivers))
-	for receiver := range receivers {
-		ids = append(ids, receiver)
-	}
-	slices.Sort(ids)
+	ids := slices.Sorted(maps.Keys(receivers))
 	// One receiver's route being unavailable must not stop the rest from being
 	// told: collect every failure and keep notifying the remaining receivers,
 	// so a single unroutable session can never suppress a legitimate notice to

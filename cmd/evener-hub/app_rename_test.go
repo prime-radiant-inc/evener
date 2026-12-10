@@ -270,8 +270,8 @@ func TestAppWireRenameKeepsNonLocalRefSeparateFromMatchingLocalSession(t *testin
 	if !ok {
 		t.Fatalf("local past session %q not found", sessionID)
 	}
-	if entry.Meta.Name != localMeta.Name {
-		t.Fatalf("local past name=%q, want preserved %q", entry.Meta.Name, localMeta.Name)
+	if entry.Row().Name != localMeta.Name {
+		t.Fatalf("local past name=%q, want preserved %q", entry.Row().Name, localMeta.Name)
 	}
 }
 

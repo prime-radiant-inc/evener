@@ -36,6 +36,14 @@ function copyStatus(status: ThreadStatus): ThreadStatus {
   return { type: status.type, ...(status.activeFlags ? { activeFlags: [...status.activeFlags] } : {}) };
 }
 
+/** Equal statuses let a status frame keep the metadata object it already has. */
+export function sameThreadStatus(left: ThreadStatus, right: ThreadStatus): boolean {
+  if (left.type !== right.type) return false;
+  const leftFlags = left.activeFlags ?? [];
+  const rightFlags = right.activeFlags ?? [];
+  return leftFlags.length === rightFlags.length && leftFlags.every((flag, index) => flag === rightFlags[index]);
+}
+
 interface Membership {
   ref: string;
   holders: number;
@@ -172,6 +180,16 @@ class ThreadSubscriptions {
     member.pendingStatus = undefined;
     if (askPending !== undefined) member.askAuthoritative = true;
     if (awaitingAnswer !== undefined) member.awaitingAnswerAuthoritative = true;
+    // A status frame that changes nothing keeps the shared metadata object, so
+    // subscribers and selectors keyed on it do not wake or re-render for a
+    // restatement of the status they already hold.
+    if (
+      member.metadata.threadId === threadId &&
+      sameThreadStatus(member.metadata.status, status) &&
+      (askPending === undefined || member.metadata.askPending === askPending) &&
+      (awaitingAnswer === undefined || member.metadata.awaitingAnswer === awaitingAnswer)
+    )
+      return;
     member.metadata = {
       ...member.metadata,
       status: copyStatus(status),

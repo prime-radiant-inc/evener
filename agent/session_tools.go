@@ -531,23 +531,9 @@ func (s *Session) execToolWithAdmitted(ctx context.Context, call llm.ToolCallDat
 	// all pass through untouched (escalateOnSandboxDenial is a no-op for them).
 	res = s.escalateOnSandboxDenial(ctx, call.Name, res, toolCallRerunner{session: s, call: call}.run)
 	droppedUnknown := slices.ContainsFunc(prep.Changes, func(c repair.Change) bool { return c.Kind == repair.ChangeDropUnknown })
-	if s.isDeferredTool(call.Name) {
-		if prep.PrevalErr != "" || res.Rejected || (droppedUnknown && res.IsError) {
-			if notice := s.discloseDeferredToolsNotification("", []string{call.Name}); notice != "" {
-				res.Output += "\n" + notice
-				res.FullOutput += "\n" + notice
-			}
-		} else if droppedUnknown {
-			if notice, claimed := s.discloseDeferredTools("", []string{call.Name}); notice != "" {
-				if err := s.steerKind(notice, events.SteeringKindNotification); err != nil {
-					s.mu.Lock()
-					for _, name := range claimed {
-						delete(s.disclosedToolSchemas, name)
-					}
-					s.mu.Unlock()
-				}
-			}
-		}
+	if (prep.PrevalErr != "" || res.Rejected || droppedUnknown) && s.isDeferredTool(call.Name) {
+		res.DeferredSchemaRecovery = true
+		res.DeferredSchemaRecoverySteer = prep.PrevalErr == "" && !res.Rejected && !res.IsError
 	}
 	s.execToolCheckpoint("after_execute")
 	if err := s.errIfClosing(); err != nil {
@@ -626,6 +612,7 @@ func (s *Session) execToolWithAdmitted(ctx context.Context, call llm.ToolCallDat
 		return *early
 	}
 
+	s.noteOuterToolResult(call, originalArgs, res, outputRef)
 	return res
 }
 
@@ -942,6 +929,7 @@ func (s *Session) appendCanceledToolResults(calls []llm.ToolCallData, results []
 	if err == nil {
 		err = context.Canceled
 	}
+	s.resolveToolRoundSchemas(calls, results)
 	parts := make([]llm.ContentPart, 0, len(calls))
 	for i, call := range calls {
 		res := tool.ExecResult{}
@@ -959,7 +947,8 @@ func (s *Session) appendCanceledToolResults(calls []llm.ToolCallData, results []
 			}
 		}
 		parts = append(parts, llm.ContentPart{
-			Kind: llm.ContentToolResult,
+			Kind:                 llm.ContentToolResult,
+			SchemaDisclosureKeys: schemaKeysForPart(res.SchemaDisclosureKeys),
 			ToolResult: &llm.ToolResultData{
 				ToolCallID:     res.CallID,
 				Name:           res.ToolName,

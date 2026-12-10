@@ -107,10 +107,10 @@ empty the Board says so in one quiet line.
 
 ### Conversation
 
-**Header.** Title, and under it one state line ("Working · 2 agents · 3m").
-Toolbar: Session details (ⓘ), Find, and a menu (rename, model and effort, fork, compact,
-archive, shut down). On Duo the system moves these into its
-vertical bar.
+**Header.** Scrolling toward earlier messages hides the session title and its
+metadata. A short scroll toward newer messages brings them back. The toolbar
+stays in reach: Session details, Find, and Session settings. On Duo the system
+moves these controls into its vertical bar.
 
 **Transcript.** Agent prose is set in New York (the system serif) at a
 reading size with generous leading, full width, no bubble. The person's
@@ -143,8 +143,9 @@ allowed, "Something else…" for free text, then Send answers).
 transcript. Keep the full target, permission scope, Allow once and Deny
 together. Hide the composer while any approval is pending and keep its draft.
 
-**Composer.** A glass capsule that grows with the text. Leading "+" menu:
-Photo Library, Camera, Files, Paste. Trailing action:
+**Composer.** A glass capsule that grows with the text. Inside its leading
+edge, the "+" menu offers attachments, Paste, slash commands, and mentions.
+The trailing action depends on the draft and session:
 
 - Idle: Send.
 - Working, empty draft: Stop, armed 500 ms after it appears.

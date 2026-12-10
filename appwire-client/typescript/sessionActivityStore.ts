@@ -12,6 +12,7 @@ import { isThreadNotFound } from "./sessionErrors";
 import { activityAfter, activityInstant, joinDelegateState, revisionOf } from "./stableDelegate";
 import {
   acquireThreadSubscription,
+  sameThreadStatus,
   type ThreadSubscriptionLease,
   type ThreadSubscriptionMetadata,
 } from "./threadSubscription";
@@ -55,6 +56,27 @@ export interface SessionActivityCollectionState<Row> extends SessionActivityRead
 }
 
 export type SessionActivityRuntime = ThreadSubscriptionMetadata;
+
+function sameEscalationIds(left: readonly string[] | undefined, right: readonly string[] | undefined): boolean {
+  if (left === right) return true;
+  if (left === undefined || right === undefined) return false;
+  return left.length === right.length && left.every((id, index) => id === right[index]);
+}
+
+/** Equal runtimes let a status frame keep the published runtime identity. */
+function sameRuntime(left: SessionActivityRuntime | null, right: SessionActivityRuntime | null): boolean {
+  if (left === right) return true;
+  if (left === null || right === null) return false;
+  return (
+    left.threadId === right.threadId &&
+    left.sessionId === right.sessionId &&
+    left.askPending === right.askPending &&
+    left.awaitingAnswer === right.awaitingAnswer &&
+    left.approvalPending === right.approvalPending &&
+    sameEscalationIds(left.pendingEscalationIds, right.pendingEscalationIds) &&
+    sameThreadStatus(left.status, right.status)
+  );
+}
 
 export interface SessionActivitySnapshot {
   ref: string;
@@ -1709,17 +1731,21 @@ export class SessionActivityStore {
           metadata &&
           notification.params.threadId === metadata.threadId &&
           this.state.context?.sessionId === metadata.sessionId
-        )
-          this.publish({
-            runtime: this.seedEscalations({
-              ...metadata,
-              status: this.statusUpdate.status,
-              ...(this.statusUpdate.askPending === undefined ? {} : { askPending: this.statusUpdate.askPending }),
-              ...(this.statusUpdate.awaitingAnswer === undefined
-                ? {}
-                : { awaitingAnswer: this.statusUpdate.awaitingAnswer }),
-            }),
+        ) {
+          const runtime = this.seedEscalations({
+            ...metadata,
+            status: this.statusUpdate.status,
+            ...(this.statusUpdate.askPending === undefined ? {} : { askPending: this.statusUpdate.askPending }),
+            ...(this.statusUpdate.awaitingAnswer === undefined
+              ? {}
+              : { awaitingAnswer: this.statusUpdate.awaitingAnswer }),
           });
+          // A frame restating the status the runtime already carries changes
+          // nothing downstream; publishing anyway would mint a runtime identity,
+          // wake every subscriber, and re-render each row keyed on it. Keep the
+          // published identity when the content is equal.
+          if (!sameRuntime(runtime, this.state.runtime)) this.publish({ runtime });
+        }
         return;
       }
       case "evener/sandbox/escalation/requested":

@@ -86,10 +86,10 @@ func SessionPinIdentity(identity string) ArchiveKey {
 // PinSectionStore persists named pin sections and their session assignments in
 // the same SQLite index DB as archive/favorite decisions.
 type PinSectionStore struct {
-	dbPath   string
-	fs       afero.Fs
-	openDB   func(driverName, dataSourceName string) (*sql.DB, error)
-	onChange func()
+	dbPath string
+	fs     afero.Fs
+	openDB func(driverName, dataSourceName string) (*sql.DB, error)
+	hook   onChangeHook
 
 	// readHandle_ is the store's process-lifetime read handle, created by the
 	// first read and reused by every later one, so both navigation reads pay
@@ -107,12 +107,10 @@ func NewPinSectionStore(dbPath string) *PinSectionStore {
 }
 
 // SetOnChange registers a callback invoked after a committed content change.
-func (s *PinSectionStore) SetOnChange(fn func()) { s.onChange = fn }
+func (s *PinSectionStore) SetOnChange(fn func()) { s.hook.Set(fn) }
 
 func (s *PinSectionStore) fireChange() {
-	if s.onChange != nil {
-		s.onChange()
-	}
+	s.hook.Fire()
 }
 
 // SetFs overrides the store filesystem seam for directory checks.

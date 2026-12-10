@@ -144,6 +144,10 @@ type ContentPart struct {
 	// build user-facing text (apptranscript.UserFacingTextForTurn) rely on it
 	// exclusively instead of matching the part's text shape.
 	Machinery bool `json:"machinery,omitempty"`
+
+	// SchemaDisclosureKeys is internal transcript metadata for complete
+	// deferred schemas carried by this part, including when its body is stubbed.
+	SchemaDisclosureKeys *[]string `json:"schema_disclosure_keys,omitempty"`
 }
 
 // ImageData holds an image content part, supplied either by URL or inline bytes.
@@ -677,6 +681,7 @@ type Request struct {
 
 	HistoryMode                    HistoryMode           `json:"-"`
 	UncachedTailMessages           int                   `json:"-"`
+	DisablePromptCache             bool                  `json:"-"`
 	Continuation                   *ContinuationMetadata `json:"-"`
 	InputTokensEstimate            int                   `json:"-"`
 	FullHistoryInputTokensEstimate int                   `json:"-"`

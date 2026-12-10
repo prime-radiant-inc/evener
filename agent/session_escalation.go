@@ -1,11 +1,12 @@
 package agent
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"fmt"
-	"sort"
+	"slices"
 	"sync/atomic"
 
 	"primeradiant.com/evener/agent/events"
@@ -308,7 +309,7 @@ func (s *Session) PendingEscalations() []events.SandboxEscalationRequestedData {
 	}
 	// Stable raise-order (not Go's random map order), so a fresh-entry client queues
 	// and answers escalations in the same FIFO a client that saw them live does.
-	sort.Slice(waiters, func(i, j int) bool { return waiters[i].seq < waiters[j].seq })
+	slices.SortFunc(waiters, func(a, b *escalationWaiter) int { return cmp.Compare(a.seq, b.seq) })
 	out := make([]events.SandboxEscalationRequestedData, 0, len(waiters))
 	for _, w := range waiters {
 		out = append(out, w.data)
