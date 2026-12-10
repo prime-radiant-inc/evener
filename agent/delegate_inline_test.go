@@ -19,6 +19,7 @@ import (
 	"primeradiant.com/evener/agent/internal/agenttest"
 	"primeradiant.com/evener/agent/internal/codemode"
 	"primeradiant.com/evener/agent/internal/delegatestore"
+	"primeradiant.com/evener/agent/internal/jobstore"
 	"primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/agent/provider"
 	"primeradiant.com/evener/agent/schema"
@@ -1646,6 +1647,250 @@ func TestInlineDelegate_SendTimeoutStopsFollowUpGeneration(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("expired agents.send opts.timeout_ms left the follow-up generation running")
 	}
+}
+
+// TestInlineDelegate_SendFailedFollowUpMarksHandleSettledForTeardown proves a
+// resumed generation that settles failed (so agents.send itself returns an
+// error) still leaves its handle settled: the failed generation's delivery
+// commit is already queued under the outer call, and TeardownCell must leave
+// that commit for appendToolResults instead of treating the child as in-flight
+// and stalling on a stop that waits for the same uncommitted receipt.
+func TestInlineDelegate_SendFailedFollowUpMarksHandleSettledForTeardown(t *testing.T) {
+	t.Parallel()
+	adapter := &inlineBlockingAdapter{
+		childScripts: []func(context.Context, llm.Request) (llm.Response, error){
+			// Generation 1 (agents.run): completes.
+			func(context.Context, llm.Request) (llm.Response, error) {
+				return communicateOutputResponse("gen1-fail", "gen1 done", nil), nil
+			},
+			// Generation 2 (agents.send): a permanent provider error ends the
+			// resumed generation failed without retries.
+			func(context.Context, llm.Request) (llm.Response, error) {
+				return llm.Response{}, llm.ErrorFromHTTPStatus("openai", 403, "gen2 provider failure", nil, nil)
+			},
+		},
+	}
+	root := newInlineTestSession(t, adapter, func(cfg *SessionConfig) {
+		cfg.CodeMode = true
+	})
+
+	const outerCallID = "outer-send-failed"
+	const cellID = "cell-send-failed"
+	runRes, err := root.codeAgents.Run(tripwireCtx(t), tripwireCtx(t), outerCallID, cellID, codemode.BridgeAgentRunRequest{
+		Prompt: "first gen",
+	})
+	if err != nil {
+		t.Fatalf("agents.run: %v", err)
+	}
+
+	sendRes, sendErr := root.codeAgents.Send(tripwireCtx(t), tripwireCtx(t), outerCallID, cellID, codemode.BridgeAgentSendRequest{
+		DelegateID: runRes.DelegateID,
+		Message:    "second gen fails",
+	})
+	if sendErr == nil {
+		t.Fatalf("agents.send of a failed resumed generation returned nil error, want failure (status=%q text=%q)", sendRes.Status, sendRes.Text)
+	}
+
+	// TRIPWIRE: a settled failed child needs no stop, so teardown returns at
+	// once; 5s only fires while TeardownCell stalls on its 30s stop ceiling.
+	teardownCtx, cancelTeardown := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancelTeardown()
+	teardownDone := make(chan []string, 1)
+	go func() {
+		teardownDone <- root.codeAgents.TeardownCell(teardownCtx, cellID)
+	}()
+	var tornDown []string
+	select {
+	case tornDown = <-teardownDone:
+	case <-teardownCtx.Done():
+		t.Fatal("TeardownCell stalled on a settled failed agents.send child instead of returning promptly")
+	}
+	if len(tornDown) != 0 {
+		t.Fatalf("TeardownCell reported torn-down agents %v, want none for a settled failed child", tornDown)
+	}
+	if warnings := drainWarningEvents(root.Events()); len(warnings) != 0 {
+		t.Fatalf("TeardownCell emitted %d warning(s) for a settled failed child: %+v", len(warnings), warnings)
+	}
+
+	// The failed generation's delivery stays queued for appendToolResults, and
+	// committing it clears the child's PendingDeliveries.
+	commits := root.takeDelegateDeliveryCommits([]llm.ToolCallData{{ID: outerCallID}})
+	if len(commits) != 1 {
+		t.Fatalf("queued commits for %s = %d, want 1 (the failed generation's delivery)", outerCallID, len(commits))
+	}
+	if _, err := completeDelegateDeliveryCommits([]*delegateToolResultCommit{commits[0].commit}); err != nil {
+		t.Fatalf("completeDelegateDeliveryCommits: %v", err)
+	}
+	agg := delegateAggregateSnapshot(t, root.delegateController, runRes.DelegateID)
+	if len(agg.PendingDeliveries) != 0 {
+		t.Fatalf("PendingDeliveries after committing the failed delivery = %+v, want empty", agg.PendingDeliveries)
+	}
+}
+
+// TestInlineDelegate_SendRejectsUnawaitedSpawnHandle proves agents.send refuses
+// a spawn handle whose first generation was never awaited. That handle's inline
+// delivery receipt is still undrained, and resuming over it would leave the
+// send parked on its wait ceiling with the cell timer paused. Settled handles
+// (same cell, or settled in an earlier cell) must still resume.
+func TestInlineDelegate_SendRejectsUnawaitedSpawnHandle(t *testing.T) {
+	t.Parallel()
+
+	t.Run("unawaited spawn handle is refused before a resumed generation starts", func(t *testing.T) {
+		t.Parallel()
+		var gen2Started atomic.Int32
+		adapter := &inlineBlockingAdapter{
+			childScripts: []func(context.Context, llm.Request) (llm.Response, error){
+				func(context.Context, llm.Request) (llm.Response, error) {
+					return communicateOutputResponse("gen1-unawaited", "gen1 done", nil), nil
+				},
+				func(context.Context, llm.Request) (llm.Response, error) {
+					gen2Started.Add(1)
+					return agenttest.FinalResponse("must not run"), nil
+				},
+			},
+		}
+		root := newInlineTestSession(t, adapter, func(cfg *SessionConfig) {
+			cfg.CodeMode = true
+		})
+
+		const outerCallID = "outer-send-unawaited"
+		const cellID = "cell-send-unawaited"
+		spawned, err := root.codeAgents.Spawn(tripwireCtx(t), tripwireCtx(t), outerCallID, cellID, codemode.BridgeAgentRunRequest{
+			Prompt: "spawned but never awaited",
+		})
+		if err != nil {
+			t.Fatalf("agents.spawn: %v", err)
+		}
+		// Let generation 1 settle without awaiting the handle: its inline
+		// delivery receipt stays undrained in the waiter.
+		testwait.Until(t, "spawned generation to settle unawaited", func() bool {
+			return len(delegateAggregateSnapshot(t, root.delegateController, spawned.ID).PendingDeliveries) == 1
+		})
+
+		// TRIPWIRE: a refused send returns at once; 2s only fires while it
+		// blocks on the unawaited handle's undrained receipt.
+		sendCtx, cancelSend := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancelSend()
+		_, sendErr := root.codeAgents.Send(sendCtx, tripwireCtx(t), outerCallID, cellID, codemode.BridgeAgentSendRequest{
+			DelegateID: spawned.ID,
+			Message:    "follow up",
+		})
+		if sendErr == nil {
+			t.Fatal("agents.send on an unawaited spawn handle succeeded, want invalid_request")
+		}
+		if errors.Is(sendErr, context.DeadlineExceeded) {
+			t.Fatalf("agents.send on an unawaited spawn handle blocked until its context deadline: %v", sendErr)
+		}
+		if gen2Started.Load() != 0 {
+			t.Fatal("agents.send started a resumed generation for an unawaited spawn handle")
+		}
+
+		// The handle still belongs to Wait/TeardownCell: awaiting it now
+		// consumes generation 1's delivery and settles the handle cleanly.
+		res, err := root.codeAgents.Wait(tripwireCtx(t), spawned.ID)
+		if err != nil {
+			t.Fatalf("agents.wait after the refused send: %v", err)
+		}
+		if res.Status != string(jobstore.StatusCompleted) {
+			t.Fatalf("wait status = %q, want completed", res.Status)
+		}
+		if tornDown := root.codeAgents.TeardownCell(context.Background(), cellID); len(tornDown) != 0 {
+			t.Fatalf("TeardownCell reported torn-down agents %v after awaiting the refused handle, want none", tornDown)
+		}
+	})
+
+	t.Run("settled same-cell handle still resumes", func(t *testing.T) {
+		t.Parallel()
+		adapter := &inlineBlockingAdapter{
+			childScripts: []func(context.Context, llm.Request) (llm.Response, error){
+				func(context.Context, llm.Request) (llm.Response, error) {
+					return communicateOutputResponse("gen1-same-cell", "gen1 done", nil), nil
+				},
+				func(context.Context, llm.Request) (llm.Response, error) {
+					return communicateOutputResponse("gen2-same-cell", "gen2 done", nil), nil
+				},
+			},
+		}
+		root := newInlineTestSession(t, adapter, func(cfg *SessionConfig) {
+			cfg.CodeMode = true
+		})
+		const outerCallID = "outer-same-cell"
+		const cellID = "cell-same-cell"
+		runRes, err := root.codeAgents.Run(tripwireCtx(t), tripwireCtx(t), outerCallID, cellID, codemode.BridgeAgentRunRequest{
+			Prompt: "first gen",
+		})
+		if err != nil {
+			t.Fatalf("agents.run: %v", err)
+		}
+		sendRes, err := root.codeAgents.Send(tripwireCtx(t), tripwireCtx(t), outerCallID, cellID, codemode.BridgeAgentSendRequest{
+			DelegateID: runRes.DelegateID,
+			Message:    "second gen",
+		})
+		if err != nil {
+			t.Fatalf("agents.send to a settled same-cell handle: %v", err)
+		}
+		if sendRes.Status != string(jobstore.StatusCompleted) {
+			t.Fatalf("resumed status = %q, want completed", sendRes.Status)
+		}
+		for _, commit := range root.takeDelegateDeliveryCommits([]llm.ToolCallData{{ID: outerCallID}}) {
+			if _, err := commit.commit.Complete(true); err != nil {
+				t.Fatalf("complete resumed delivery: %v", err)
+			}
+		}
+		if tornDown := root.codeAgents.TeardownCell(context.Background(), cellID); len(tornDown) != 0 {
+			t.Fatalf("TeardownCell reported torn-down agents %v, want none", tornDown)
+		}
+	})
+
+	t.Run("delegate settled in an earlier cell still resumes", func(t *testing.T) {
+		t.Parallel()
+		adapter := &inlineBlockingAdapter{
+			childScripts: []func(context.Context, llm.Request) (llm.Response, error){
+				func(context.Context, llm.Request) (llm.Response, error) {
+					return communicateOutputResponse("gen1-earlier", "gen1 done", nil), nil
+				},
+				func(context.Context, llm.Request) (llm.Response, error) {
+					return communicateOutputResponse("gen2-earlier", "gen2 done", nil), nil
+				},
+			},
+		}
+		root := newInlineTestSession(t, adapter, func(cfg *SessionConfig) {
+			cfg.CodeMode = true
+		})
+		runRes, err := root.codeAgents.Run(tripwireCtx(t), tripwireCtx(t), "outer-earlier", "cell-earlier", codemode.BridgeAgentRunRequest{
+			Prompt: "first gen",
+		})
+		if err != nil {
+			t.Fatalf("agents.run: %v", err)
+		}
+		// The earlier cell's turn persisted, acknowledging generation 1, and its
+		// teardown removed the cell's live handle.
+		for _, commit := range root.takeDelegateDeliveryCommits([]llm.ToolCallData{{ID: "outer-earlier"}}) {
+			if _, err := commit.commit.Complete(true); err != nil {
+				t.Fatalf("complete generation 1 delivery: %v", err)
+			}
+		}
+		root.codeAgents.TeardownCell(context.Background(), "cell-earlier")
+
+		sendRes, err := root.codeAgents.Send(tripwireCtx(t), tripwireCtx(t), "outer-later", "cell-later", codemode.BridgeAgentSendRequest{
+			DelegateID: runRes.DelegateID,
+			Message:    "second gen",
+		})
+		if err != nil {
+			t.Fatalf("agents.send to a delegate settled in an earlier cell: %v", err)
+		}
+		if sendRes.Status != string(jobstore.StatusCompleted) {
+			t.Fatalf("resumed status = %q, want completed", sendRes.Status)
+		}
+		for _, commit := range root.takeDelegateDeliveryCommits([]llm.ToolCallData{{ID: "outer-later"}}) {
+			if _, err := commit.commit.Complete(true); err != nil {
+				t.Fatalf("complete resumed delivery: %v", err)
+			}
+		}
+		if tornDown := root.codeAgents.TeardownCell(context.Background(), "cell-later"); len(tornDown) != 0 {
+			t.Fatalf("TeardownCell reported torn-down agents %v, want none", tornDown)
+		}
+	})
 }
 
 func TestInlineDelegate_StopUnblocksConcurrentWaitWithoutHanging(t *testing.T) {

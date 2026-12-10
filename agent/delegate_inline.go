@@ -383,9 +383,6 @@ func (h *sessionCodeAgentHost) Send(cellCtx, outerTurnCtx context.Context, outer
 	if err := s.admitToolExecution(outerTurnCtx); err != nil {
 		return codemode.BridgeAgentResult{}, err
 	}
-	if err := s.flushQueuedDelegateDeliveryCommitsFor(outerCallID, target); err != nil {
-		return codemode.BridgeAgentResult{}, err
-	}
 
 	var prevAgentType string
 	h.mu.Lock()
@@ -393,9 +390,26 @@ func (h *sessionCodeAgentHost) Send(cellCtx, outerTurnCtx context.Context, outer
 		prevAgentType = prev.AgentType
 		if prev.state != nil {
 			prev.state.mu.Lock()
-			prev.state.commits = nil
+			unawaited := !prev.state.settled && !prev.state.stopped && !prev.state.aborted
 			prev.state.mu.Unlock()
+			if unawaited {
+				// Resuming over an unawaited spawn handle would leave this send
+				// parked on its wait ceiling: the first generation's inline
+				// delivery receipt is still undrained in that handle's waiter.
+				h.mu.Unlock()
+				return codemode.BridgeAgentResult{}, fmt.Errorf("invalid_request: inline agent handle %q has not been awaited yet; call await handle.wait() or handle.stop() before agents.send()", target)
+			}
 		}
+	}
+	h.mu.Unlock()
+	if err := s.flushQueuedDelegateDeliveryCommitsFor(outerCallID, target); err != nil {
+		return codemode.BridgeAgentResult{}, err
+	}
+	h.mu.Lock()
+	if prev := h.byID[target]; prev != nil && prev.state != nil {
+		prev.state.mu.Lock()
+		prev.state.commits = nil
+		prev.state.mu.Unlock()
 	}
 	h.mu.Unlock()
 
@@ -495,6 +509,16 @@ func (h *sessionCodeAgentHost) Send(cellCtx, outerTurnCtx context.Context, outer
 	durMS := max(s.sclock().Now().Sub(startedAt).Milliseconds(), 0)
 	if dispatchErr != nil {
 		if sendHandle != nil && sendHandle.state != nil {
+			// The resumed generation already settled and queued its delivery
+			// commit under outerCallID even though the send result is an error
+			// (failed status, or a PostToolUse hook rejected the result). Mark
+			// the handle settled so TeardownCell leaves that commit for
+			// appendToolResults instead of stalling on a stop.
+			if sendSpec.result != nil && !sendSpec.result.TimedOut && !sendSpec.result.RunningInBackground {
+				sendHandle.state.mu.Lock()
+				sendHandle.state.settled = true
+				sendHandle.state.mu.Unlock()
+			}
 			sendHandle.state.releaseSlotOnce()
 		}
 		if hookStopped && req.OnHookStop != nil {
