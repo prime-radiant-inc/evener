@@ -626,7 +626,7 @@ func (s *Session) execToolWithAdmitted(ctx context.Context, call llm.ToolCallDat
 		return *early
 	}
 
-	s.noteOuterToolResult(call, res, outputRef)
+	s.noteOuterToolResult(call, originalArgs, res, outputRef)
 	return res
 }
 

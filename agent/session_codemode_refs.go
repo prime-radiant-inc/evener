@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"primeradiant.com/evener/agent/internal/codemode"
+	"primeradiant.com/evener/agent/internal/jobstore"
 	"primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/llm"
 )
@@ -33,7 +34,7 @@ type outerToolResult struct {
 }
 
 // noteOuterToolResult records one settled outer tool call in the bounded ring.
-func (s *Session) noteOuterToolResult(call llm.ToolCallData, res tool.ExecResult, artifactRef string) {
+func (s *Session) noteOuterToolResult(call llm.ToolCallData, originalArgs json.RawMessage, res tool.ExecResult, artifactRef string) {
 	if s == nil || call.ID == "" || s.reg == nil || s.reg.Get("run_code") == nil {
 		return
 	}
@@ -43,7 +44,7 @@ func (s *Session) noteOuterToolResult(call llm.ToolCallData, res tool.ExecResult
 		IsError: res.IsError,
 		Bytes:   len(res.FullOutput),
 	}
-	if isAPILogToolCall(entry.Tool, call.Arguments) {
+	if isAPILogToolCall(entry.Tool, originalArgs) || isAPILogToolCall(entry.Tool, call.Arguments) {
 		entry.Excluded = true
 	} else {
 		if jobID, totalBytes := shellResultJobInfo(entry.Tool, res); jobID != "" {
@@ -313,21 +314,55 @@ func (r *jobRetainedReaderAt) ReadAt(p []byte, off int64) (int, error) {
 	return n, nil
 }
 
-func (s *Session) openJobRetainedReader(deps *toolDeps, ref string) (io.ReaderAt, int64, error) {
+func (s *Session) openJobRetainedTarget(deps *toolDeps, ref string) (string, localJobRetainedTarget, jobstore.OutputSnapshot, error) {
 	if deps == nil {
-		return nil, 0, &codemode.ArtifactHostError{Code: codeErrToolError, Message: "job transcript unavailable: session state is not readable"}
+		return "", localJobRetainedTarget{}, jobstore.OutputSnapshot{}, &codemode.ArtifactHostError{Code: codeErrToolError, Message: "job transcript unavailable: session state is not readable"}
 	}
 	jobID, err := parseJobTranscriptID(normalizeArtifactsRef(ref))
 	if err != nil {
-		return nil, 0, &codemode.ArtifactHostError{Code: codeErrValidation, Message: err.Error()}
+		return "", localJobRetainedTarget{}, jobstore.OutputSnapshot{}, &codemode.ArtifactHostError{Code: codeErrValidation, Message: err.Error()}
 	}
 	target, err := locateLocalJobRetainedTarget(deps.stateDir, jobID)
 	if err != nil {
-		return nil, 0, &codemode.ArtifactHostError{Code: codeErrToolError, Message: err.Error()}
+		return "", localJobRetainedTarget{}, jobstore.OutputSnapshot{}, &codemode.ArtifactHostError{Code: codeErrToolError, Message: err.Error()}
 	}
 	meta, err := readLocalJobRetainedMetadata(target)
 	if err != nil {
-		return nil, 0, &codemode.ArtifactHostError{Code: codeErrToolError, Message: err.Error()}
+		return "", localJobRetainedTarget{}, jobstore.OutputSnapshot{}, &codemode.ArtifactHostError{Code: codeErrToolError, Message: err.Error()}
+	}
+	return jobID, target, meta, nil
+}
+
+func resolveJobLifetimeOffset(jobID string, meta jobstore.OutputSnapshot, req codemode.BridgeArtifactRequest) (int64, error) {
+	if !req.OffsetSet && req.OffsetBytes == 0 {
+		return meta.RetainedStart, nil
+	}
+	offset := req.OffsetBytes
+	if offset < 0 {
+		return 0, &codemode.ArtifactHostError{
+			Code:    codeErrValidation,
+			Message: fmt.Sprintf("invalid_request: offsetBytes %d is out of range; valid byte interval is [%d,%d]", offset, meta.RetainedStart, meta.TotalBytes),
+		}
+	}
+	if offset < meta.RetainedStart {
+		return 0, &codemode.ArtifactHostError{
+			Code:    codeErrToolError,
+			Message: fmt.Sprintf("output_unavailable: job %q offset %d is no longer retained; first available offset is %d", jobID, offset, meta.RetainedStart),
+		}
+	}
+	if offset > meta.TotalBytes {
+		return 0, &codemode.ArtifactHostError{
+			Code:    codeErrValidation,
+			Message: fmt.Sprintf("invalid_request: offsetBytes %d is beyond EOF %d; valid byte interval is [%d,%d]", offset, meta.TotalBytes, meta.RetainedStart, meta.TotalBytes),
+		}
+	}
+	return offset, nil
+}
+
+func (s *Session) openJobRetainedReader(deps *toolDeps, ref string) (io.ReaderAt, int64, error) {
+	_, target, meta, err := s.openJobRetainedTarget(deps, ref)
+	if err != nil {
+		return nil, 0, err
 	}
 	return &jobRetainedReaderAt{source: localJobSearchSource{target: target}, base: meta.RetainedStart, total: meta.TotalBytes}, meta.TotalBytes - meta.RetainedStart, nil
 }

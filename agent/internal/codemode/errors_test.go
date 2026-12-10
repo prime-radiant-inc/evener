@@ -103,6 +103,10 @@ func TestFormatCellError_SourceExcerptAndHints(t *testing.T) {
 			{"bare_heredoc", "cat <<EOF\nimport foo\nEOF"},
 			{"cat_backslash_heredoc", "cat <<\\SCRIPT\nimport foo\nSCRIPT"},
 			{"cat_tab_heredoc", "cat <<-SCRIPT\n\timport foo\n\tSCRIPT"},
+			{"cat_spaced_single_quoted_heredoc", "cat << 'PY'\nimport os\nprint(1)\nPY"},
+			{"python_spaced_double_quoted_heredoc", "python3 - << \"END\"\nimport sys\nEND"},
+			{"cat_tab_spaced_heredoc", "cat <<- 'PY'\n\timport os\n\tPY"},
+			{"tee_spaced_double_quoted_heredoc", "tee out.py << \"END\"\nimport sys\nEND"},
 		}
 		for _, tc := range cases {
 			t.Run(tc.name, func(t *testing.T) {
@@ -143,6 +147,9 @@ func TestFormatCellError_SourceExcerptAndHints(t *testing.T) {
 			{"js_const_bitshift_eof", "const EOF = 2; const x = 1 << EOF;\nreturn JSON.parse(\"{\");", codemodewire.ErrCodeSyntax, "SyntaxError: unexpected token"},
 			{"js_const_tools_shell_py_heredoc", "const r = await tools.shell({command: \"python3 - <<'PY'\\nprint(1)\\nPY\"});\nconst x = {;", codemodewire.ErrCodeSyntax, "SyntaxError: unexpected token"},
 			{"js_bitshift_no_closing_delim", "flags << END;\nconst x = {;", codemodewire.ErrCodeSyntax, "SyntaxError: unexpected token"},
+			{"js_assign_shift_no_closing_delim", "x = a << PY\nconst y = {;", codemodewire.ErrCodeSyntax, "SyntaxError: unexpected token"},
+			{"js_const_shift_with_py_line", "const x = 1 << PY\nPY", codemodewire.ErrCodeSyntax, "SyntaxError: unexpected token"},
+			{"js_flags_shift_spaced_no_closing_delim", "flags << MASK\nconst y = {;", codemodewire.ErrCodeSyntax, "SyntaxError: unexpected token"},
 		}
 		for _, tc := range cases {
 			t.Run(tc.name, func(t *testing.T) {

@@ -1559,8 +1559,15 @@ func TestCodeModeBridge_ImageLimitAndPrivateEvidenceTaint(t *testing.T) {
 
 func TestDecodeArtifactArgs_StrictJSON(t *testing.T) {
 	t.Parallel()
-	if _, err := decodeArtifactArgs([]byte(`{"op":"read","ref":"artifact:1","maxBytes":4096}`)); err != nil {
+	omitted, err := decodeArtifactArgs([]byte(`{"op":"read","ref":"artifact:1","maxBytes":4096}`))
+	if err != nil {
 		t.Fatalf("valid payload rejected: %v", err)
+	}
+	if omitted.OffsetBytes != nil {
+		t.Fatalf("omitted offsetBytes decoded as %d, want nil", *omitted.OffsetBytes)
+	}
+	if explicitZero, err := decodeArtifactArgs([]byte(`{"op":"read","ref":"job:1","offsetBytes":0}`)); err != nil || explicitZero.OffsetBytes == nil || *explicitZero.OffsetBytes != 0 {
+		t.Fatalf("explicit offsetBytes=0 decoded as (%+v, %v), want non-nil pointer to 0", explicitZero.OffsetBytes, err)
 	}
 	if _, err := decodeArtifactArgs([]byte(`{"op":"read","ref":"artifact:1","max_bytes":4096}`)); err == nil {
 		t.Fatal("expected unknown snake_case field to fail")

@@ -2,6 +2,7 @@ package agent
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/json"
@@ -501,7 +502,7 @@ func (h *sessionCodeBridgeHost) ArtifactOp(ctx context.Context, req codemode.Bri
 		default:
 			hookArgs["transcript_ref"] = target.Ref
 		}
-		if (target.Op == "read" || target.Op == "search") && target.OffsetBytes > 0 {
+		if (target.Op == "read" || target.Op == "search") && (target.OffsetSet || target.OffsetBytes > 0) {
 			hookArgs["offset_bytes"] = target.OffsetBytes
 		}
 		if target.Op == "search" {
@@ -545,6 +546,7 @@ func (h *sessionCodeBridgeHost) ArtifactOp(ctx context.Context, req codemode.Bri
 		}
 		backingRef = targetReq.Ref
 		req.OffsetBytes = targetReq.OffsetBytes
+		req.OffsetSet = targetReq.OffsetSet
 		if req.Op != "last" {
 			req.Pattern, req.ContextLines = targetReq.Pattern, targetReq.ContextLines
 		}
@@ -667,9 +669,9 @@ func artifactReadHostError(err error) *codemode.ArtifactHostError {
 	return &codemode.ArtifactHostError{Code: codeErrToolError, Message: err.Error()}
 }
 
-func readArtifactUTF8SafePage(ctx context.Context, reader io.ReaderAt, total, offset int64, maxBytes int) (retainedPage, error) {
+func readArtifactUTF8SafePage(ctx context.Context, reader io.ReaderAt, retainedStart, total, offset int64, maxBytes int) (retainedPage, error) {
 	ra := ctxReaderAt{ctx: ctx, r: reader}
-	page, err := readRetainedPageWithMaxBytes(ra, 0, total, offset, maxBytes)
+	page, err := readRetainedPageWithMaxBytes(ra, retainedStart, total, offset, maxBytes)
 	if err != nil {
 		return retainedPage{}, artifactReadHostError(err)
 	}
@@ -681,14 +683,14 @@ func readArtifactUTF8SafePage(ctx context.Context, reader io.ReaderAt, total, of
 			trimmed := runetrim.TrimTrailingPartial(raw)
 			switch {
 			case len(trimmed) > 0 && len(trimmed) < len(raw) && utf8.Valid(trimmed):
-				page, err = readRetainedPageWithMaxBytes(ra, 0, total, offset, len(trimmed))
+				page, err = readRetainedPageWithMaxBytes(ra, retainedStart, total, offset, len(trimmed))
 				if err != nil {
 					return retainedPage{}, artifactReadHostError(err)
 				}
 			case len(trimmed) == 0 && !utf8.FullRune(raw):
 				// Tiny maxBytes smaller than one leading multibyte rune: expand up to UTFMax
 				// so UTF-8 paging still advances by one complete character.
-				if runePage, rErr := readRetainedPageWithMaxBytes(ra, 0, total, offset, utf8.UTFMax); rErr == nil {
+				if runePage, rErr := readRetainedPageWithMaxBytes(ra, retainedStart, total, offset, utf8.UTFMax); rErr == nil {
 					var runeRaw []byte
 					if runePage.Encoding == "utf8" {
 						runeRaw = []byte(runePage.Data)
@@ -696,7 +698,7 @@ func readArtifactUTF8SafePage(ctx context.Context, reader io.ReaderAt, total, of
 						runeRaw = d
 					}
 					if _, sz := utf8.DecodeRune(runeRaw); sz > 0 && utf8.Valid(runeRaw[:sz]) {
-						if exact, eErr := readRetainedPageWithMaxBytes(ra, 0, total, offset, sz); eErr == nil {
+						if exact, eErr := readRetainedPageWithMaxBytes(ra, retainedStart, total, offset, sz); eErr == nil {
 							page = exact
 						}
 					}
@@ -705,6 +707,58 @@ func readArtifactUTF8SafePage(ctx context.Context, reader io.ReaderAt, total, of
 		}
 	}
 	return page, nil
+}
+
+func formatArtifactReadResult(page retainedPage) map[string]any {
+	res := map[string]any{
+		"data":        page.Data,
+		"encoding":    page.Encoding,
+		"offsetBytes": page.OffsetBytes,
+		"bytesRead":   int(page.BytesReturned),
+		"totalBytes":  page.TotalBytes,
+		"eof":         page.Continuation == nil,
+	}
+	if page.Continuation != nil {
+		res["continuation"] = map[string]any{
+			"offsetBytes": page.Continuation.OffsetBytes,
+		}
+	}
+	return res
+}
+
+func formatArtifactSearchResult(env retainedSearchEnvelope, baseLine int) map[string]any {
+	matches := make([]artifactSearchMatch, 0, len(env.Matches))
+	for _, m := range env.Matches {
+		matches = append(matches, artifactSearchMatch{
+			Line:       baseLine + 1 + m.LineOffset,
+			ByteOffset: m.LineStartByte,
+			Text:       m.Line,
+			Before:     m.Before,
+			After:      m.After,
+		})
+	}
+	truncated := !env.SearchComplete || len(env.SkippedOversized) > 0
+	res := map[string]any{
+		"matches":   matches,
+		"truncated": truncated,
+	}
+	if env.Continuation != nil {
+		res["continuation"] = map[string]any{
+			"offsetBytes": env.Continuation.OffsetBytes,
+		}
+	}
+	if len(env.SkippedOversized) > 0 {
+		skipped := make([]map[string]any, 0, len(env.SkippedOversized))
+		for _, sk := range env.SkippedOversized {
+			skipped = append(skipped, map[string]any{
+				"startByte": sk.StartByte,
+				"endByte":   sk.EndByte,
+			})
+		}
+		res["skippedOversized"] = skipped
+		res["hint"] = "oversized line(s) were skipped; use artifacts.read(ref, { offsetBytes, maxBytes }) to inspect those byte ranges"
+	}
+	return res
 }
 
 func (s *Session) execArtifactReadOp(ctx context.Context, ref string, req codemode.BridgeArtifactRequest, preResolved *outerToolResult, backingRef string) (any, error) {
@@ -730,6 +784,31 @@ func (s *Session) execArtifactReadOp(ctx context.Context, ref string, req codemo
 		out := outerToolResultLastValue(*preResolved)
 		if backingRef != "" {
 			out["handle"] = backingRef
+			if norm := normalizeArtifactsRef(backingRef); strings.HasPrefix(norm, "job:") {
+				jobID, target, meta, jErr := s.openJobRetainedTarget(deps, norm)
+				if jErr != nil {
+					if ctx.Err() != nil {
+						return nil, artifactReadHostError(ctx.Err())
+					}
+					out["truncated"] = preResolved.Bytes > 0
+					return out, nil
+				}
+				offset, offErr := resolveJobLifetimeOffset(jobID, meta, req)
+				if offErr != nil {
+					return nil, offErr
+				}
+				snapshot, wErr := (ctxSearchSource{ctx: ctx, src: localJobSearchSource{target: target}}).ReadWindow(offset, max(outerToolResultEntryInlineCap, utf8.UTFMax))
+				if wErr != nil {
+					return nil, artifactReadHostError(wErr)
+				}
+				page, pErr := readArtifactUTF8SafePage(ctx, bytes.NewReader(snapshot.Content), snapshot.Start, snapshot.TotalBytes, offset, outerToolResultEntryInlineCap)
+				if pErr != nil {
+					return nil, pErr
+				}
+				out["bytes"] = int(snapshot.TotalBytes)
+				out["data"], out["encoding"], out["truncated"] = page.Data, page.Encoding, page.Continuation != nil
+				return out, nil
+			}
 			reader, total, rErr := s.openArtifactsReader(deps, backingRef)
 			if rErr != nil {
 				if ctx.Err() != nil {
@@ -746,14 +825,94 @@ func (s *Session) execArtifactReadOp(ctx context.Context, ref string, req codemo
 					Message: fmt.Sprintf("invalid_request: offsetBytes %d out of range [0,%d]", offset, total),
 				}
 			}
-			page, pErr := readArtifactUTF8SafePage(ctx, reader, total, offset, outerToolResultEntryInlineCap)
+			page, pErr := readArtifactUTF8SafePage(ctx, reader, 0, total, offset, outerToolResultEntryInlineCap)
 			if pErr != nil {
 				return nil, pErr
 			}
+			out["bytes"] = int(total)
 			out["data"], out["encoding"], out["truncated"] = page.Data, page.Encoding, page.Continuation != nil
 		}
 		return out, nil
 	}
+
+	effectiveRef := ref
+	if preResolved != nil && backingRef != "" {
+		effectiveRef = backingRef
+	}
+	if (preResolved == nil || backingRef != "") && (req.Op == "read" || req.Op == "search") {
+		if norm := normalizeArtifactsRef(effectiveRef); strings.HasPrefix(norm, "job:") {
+			if req.Op == "search" && req.Pattern == "" {
+				return nil, &codemode.ArtifactHostError{Code: codeErrValidation, Message: "invalid_request: pattern is required"}
+			}
+			jobID, target, meta, err := s.openJobRetainedTarget(deps, norm)
+			if err != nil {
+				return nil, err
+			}
+			offset, err := resolveJobLifetimeOffset(jobID, meta, req)
+			if err != nil {
+				return nil, err
+			}
+			if req.Op == "read" {
+				maxBytes := req.MaxBytes
+				if maxBytes <= 0 {
+					maxBytes = defaultArtifactReadBytes
+				}
+				if maxBytes > maxArtifactReadBytes {
+					maxBytes = maxArtifactReadBytes
+				}
+				snapshot, err := (ctxSearchSource{ctx: ctx, src: localJobSearchSource{target: target}}).ReadWindow(offset, max(maxBytes, utf8.UTFMax))
+				if err != nil {
+					return nil, artifactReadHostError(err)
+				}
+				page, err := readArtifactUTF8SafePage(ctx, bytes.NewReader(snapshot.Content), snapshot.Start, snapshot.TotalBytes, offset, maxBytes)
+				if err != nil {
+					return nil, err
+				}
+				return formatArtifactReadResult(page), nil
+			}
+			pat := req.Pattern
+			if req.IgnoreCase {
+				pat = "(?i)" + pat
+			}
+			re, err := regexp.Compile(pat)
+			if err != nil {
+				return nil, &codemode.ArtifactHostError{Code: codeErrValidation, Message: fmt.Sprintf("invalid_request: invalid RE2 pattern: %v", err)}
+			}
+			limit := req.Limit
+			if limit <= 0 {
+				limit = retainedSearchMaxMatches
+			}
+			if limit > retainedSearchMaxMatches {
+				limit = retainedSearchMaxMatches
+			}
+			ctxLines := min(max(req.ContextLines, 0), 10)
+			baseLine := 0
+			if offset > meta.RetainedStart {
+				rAt := &jobRetainedReaderAt{source: localJobSearchSource{target: target}, base: meta.RetainedStart, total: meta.TotalBytes}
+				baseLine, err = countNewlinesBefore(ctx, ctxReader{ctx: ctx, r: io.NewSectionReader(rAt, 0, offset-meta.RetainedStart)})
+				if err != nil {
+					return nil, artifactReadHostError(err)
+				}
+			}
+			env, err := searchRetainedOutput(
+				ctxSearchSource{ctx: ctx, src: localJobSearchSource{target: target}},
+				retainedSearchOptions{
+					Ctx:               ctx,
+					Regexp:            re,
+					StartOffset:       offset,
+					MaxMatches:        limit,
+					ContextLines:      ctxLines,
+					SkipPartialPrefix: meta.RetainedStartPartial && offset == meta.RetainedStart,
+					DeferEOFFragment:  target.Record != nil && !target.Record.Status.IsTerminal(),
+				},
+			)
+			if err != nil {
+				return nil, artifactReadHostError(err)
+			}
+			return formatArtifactSearchResult(env, baseLine), nil
+		}
+	}
+
 	var reader artifactsSource
 	var total int64
 	var err error
@@ -797,24 +956,11 @@ func (s *Session) execArtifactReadOp(ctx context.Context, ref string, req codemo
 		if maxBytes > maxArtifactReadBytes {
 			maxBytes = maxArtifactReadBytes
 		}
-		page, err := readArtifactUTF8SafePage(ctx, reader, total, offset, maxBytes)
+		page, err := readArtifactUTF8SafePage(ctx, reader, 0, total, offset, maxBytes)
 		if err != nil {
 			return nil, err
 		}
-		res := map[string]any{
-			"data":        page.Data,
-			"encoding":    page.Encoding,
-			"offsetBytes": page.OffsetBytes,
-			"bytesRead":   int(page.BytesReturned),
-			"totalBytes":  page.TotalBytes,
-			"eof":         page.Continuation == nil,
-		}
-		if page.Continuation != nil {
-			res["continuation"] = map[string]any{
-				"offsetBytes": page.Continuation.OffsetBytes,
-			}
-		}
-		return res, nil
+		return formatArtifactReadResult(page), nil
 
 	case "lines":
 		startLine := req.StartLine
@@ -891,38 +1037,7 @@ func (s *Session) execArtifactReadOp(ctx context.Context, ref string, req codemo
 		if err != nil {
 			return nil, artifactReadHostError(err)
 		}
-		matches := make([]artifactSearchMatch, 0, len(env.Matches))
-		for _, m := range env.Matches {
-			matches = append(matches, artifactSearchMatch{
-				Line:       baseLine + 1 + m.LineOffset,
-				ByteOffset: m.LineStartByte,
-				Text:       m.Line,
-				Before:     m.Before,
-				After:      m.After,
-			})
-		}
-		truncated := !env.SearchComplete || len(env.SkippedOversized) > 0
-		res := map[string]any{
-			"matches":   matches,
-			"truncated": truncated,
-		}
-		if env.Continuation != nil {
-			res["continuation"] = map[string]any{
-				"offsetBytes": env.Continuation.OffsetBytes,
-			}
-		}
-		if len(env.SkippedOversized) > 0 {
-			skipped := make([]map[string]any, 0, len(env.SkippedOversized))
-			for _, sk := range env.SkippedOversized {
-				skipped = append(skipped, map[string]any{
-					"startByte": sk.StartByte,
-					"endByte":   sk.EndByte,
-				})
-			}
-			res["skippedOversized"] = skipped
-			res["hint"] = "oversized line(s) were skipped; use artifacts.read(ref, { offsetBytes, maxBytes }) to inspect those byte ranges"
-		}
-		return res, nil
+		return formatArtifactSearchResult(env, baseLine), nil
 
 	default:
 		return nil, &codemode.ArtifactHostError{Code: codeErrValidation, Message: fmt.Sprintf("invalid_request: unsupported artifact op %q", req.Op)}
@@ -1143,6 +1258,7 @@ func applyArtifactHookUpdatedInput(req *codemode.BridgeArtifactRequest, rawArgs 
 				continue
 			}
 			req.OffsetBytes = off
+			req.OffsetSet = true
 		case "output_match":
 			s, ok := v.(string)
 			if !ok {
