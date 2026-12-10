@@ -85,19 +85,26 @@ final class DockTests: EvenerUITestCase {
         tap("conversation.section.info")
         tap("overview.info.goal")
         let objective = String(UUID().uuidString.prefix(8))
-        type(objective + "\nNext line", into: "overview.info.goal.editor")
-        let editor = waitFor("overview.info.goal.editor")
-        XCTAssertTrue((editor.value as? String ?? "").contains(objective + "\nNext line"))
-        // Swipe the List's gutter, clear of the multiline field, row controls, and keyboard.
-        let start = app.coordinate(withNormalizedOffset: CGVector(dx: 0.025, dy: 0.49))
-        let end = app.coordinate(withNormalizedOffset: CGVector(dx: 0.025, dy: 0.29))
-        start.press(forDuration: 0, thenDragTo: end)
-        waitUntilGone(app.keyboards.firstMatch)
-        XCTAssertTrue(element("overview.info.goal.editor").exists)
-        scrolledTo("overview.info.goal.cancel").tap()
+        let abandoned = objective + "\nNext line"
+        type(abandoned, into: "overview.info.goal.editor")
+        XCTAssertEqual(waitFor("overview.info.goal.editor").value as? String, abandoned)
+        tap("sheet.overview.done")
+        waitUntilGone(element("overview.info.goal.editor"))
+        waitForField(message)
+        tap("conversation.overview")
+        tap("conversation.section.info")
+        waitFor("overview.info.goal")
         XCTAssertFalse(element("overview.info.goal", holding: objective).exists)
 
-        scrolledTo("overview.info.goal").tap()
+        let cancelled = "Cancel " + objective
+        tap("overview.info.goal")
+        type(cancelled, into: "overview.info.goal.editor")
+        XCTAssertEqual(waitFor("overview.info.goal.editor").value as? String, cancelled)
+        tap("overview.info.goal.cancel")
+        waitFor("overview.info.goal")
+        XCTAssertFalse(element("overview.info.goal", holding: objective).exists)
+
+        tap("overview.info.goal")
         type(objective, into: "overview.info.goal.editor")
         tap("overview.info.goal.submit")
         waitFor(element("overview.info.goal", holding: objective))
@@ -111,7 +118,7 @@ final class DockTests: EvenerUITestCase {
         type(String(repeating: XCUIKeyboardKey.delete.rawValue, count: objective.count), into: "overview.info.goal.editor")
         tap("overview.info.goal.submit")
         waitFor("overview.info.goal")
-        XCTAssertFalse(element("overview.info.goal", holding: objective).exists)
+        waitUntilGone(element("overview.info.goal", holding: objective))
     }
 
     func testQualifiedModelSearchChangesAndRemembersTheSelectedModel() {
