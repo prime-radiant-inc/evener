@@ -71,6 +71,17 @@ func linearPackOutline(
 	}
 	for {
 		window := candidates[selectedStart:]
+		if len(window) == 0 {
+			response := appwire.ThreadReadResponse{Thread: appwire.Thread{Turns: []appwire.Turn{}}}
+			if enrich != nil {
+				var err error
+				response, err = enrich(response)
+				if err != nil {
+					return appwire.ThreadReadResponse{}, err
+				}
+			}
+			return response, nil
+		}
 		response, size, retainedLists, buildErr := buildPage(window, transcriptReadStampLimitBytes)
 		if buildErr != nil {
 			return appwire.ThreadReadResponse{}, buildErr
