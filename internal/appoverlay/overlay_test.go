@@ -991,3 +991,97 @@ func TestOverlayAccessorsStartCleanAndClosedIgnoresRecords(t *testing.T) {
 		t.Fatalf("a record after Close changed the snapshot: %d -> %d", len(before), len(after))
 	}
 }
+
+func TestCodeCallActivityAppendsProgressLinesToRunningOuterCall(t *testing.T) {
+	t.Parallel()
+	o := newOverlay()
+	o.Event(events.New(events.ExecutionStartedData{TurnID: "t_1"}))
+	o.Event(events.New(events.RoundStartedData{RoundID: "r_1"}))
+	o.Recorded(assistantRecord(0, "t_1", "r_1", callPart("c_rc", "run_code")))
+	o.Event(events.New(events.ToolCallStartData{ToolName: "run_code", CallID: "c_rc"}))
+
+	// An activity event with no outer call is ignored.
+	none(t, o.Event(events.New(events.CodeCallActivityData{})))
+
+	// Unknown outer call produces no changes.
+	none(t, o.Event(events.New(events.CodeCallActivityData{
+		OuterCallID: "c_unknown",
+		Kind:        "tool",
+		Name:        "read_file",
+		Intent:      "Reading file",
+		Status:      "started",
+	})))
+
+	// Phase and nested tool start append single-line deltas onto the running outer call.
+	dPhase := delta(t, one(t, o.Event(events.New(events.CodeCallActivityData{
+		OuterCallID: "c_rc",
+		Kind:        "phase",
+		Phase:       "scan",
+		Intent:      "Scanning repository",
+		Status:      "started",
+	}))))
+	if dPhase.Field != appwire.OverlayDeltaOutput || dPhase.Delta == "" || !strings.HasSuffix(dPhase.Delta, "\n") {
+		t.Fatalf("phase delta = %+v, want non-empty newline-terminated output delta", dPhase)
+	}
+
+	dTool := delta(t, one(t, o.Event(events.New(events.CodeCallActivityData{
+		OuterCallID: "c_rc",
+		InnerCallID: "inner_1",
+		Kind:        "tool",
+		Name:        "read_file",
+		Intent:      "Reading config",
+		Status:      "started",
+	}))))
+	if dTool.Field != appwire.OverlayDeltaOutput || dTool.Key != dPhase.Key || dTool.Delta == "" || !strings.HasSuffix(dTool.Delta, "\n") {
+		t.Fatalf("tool delta = %+v, want non-empty newline-terminated output delta on same key", dTool)
+	}
+
+	dLog := delta(t, one(t, o.Event(events.New(events.CodeCallActivityData{
+		OuterCallID: "c_rc",
+		Kind:        "log",
+		Intent:      "Processed batch 1",
+	}))))
+	if dLog.Key != dPhase.Key || !strings.HasSuffix(dLog.Delta, "\n") {
+		t.Fatalf("log delta = %+v, want newline-terminated output delta on same key", dLog)
+	}
+
+	dErr := delta(t, one(t, o.Event(events.New(events.CodeCallActivityData{
+		OuterCallID: "c_rc",
+		Kind:        "tool",
+		Name:        "shell",
+		Status:      "error",
+		Error:       "exit status 1",
+	}))))
+	if dErr.Key != dPhase.Key || !strings.HasSuffix(dErr.Delta, "\n") {
+		t.Fatalf("error delta = %+v, want newline-terminated output delta on same key", dErr)
+	}
+
+	dDone := delta(t, one(t, o.Event(events.New(events.CodeCallActivityData{
+		OuterCallID:    "c_rc",
+		Kind:           "tool",
+		Name:           "shell",
+		Status:         "completed",
+		LaunchedHandle: "job_123",
+	}))))
+	if dDone.Key != dPhase.Key || !strings.Contains(dDone.Delta, "job_123") || !strings.HasSuffix(dDone.Delta, "\n") {
+		t.Fatalf("completed handle delta = %+v, want handle line on same key", dDone)
+	}
+
+	// Completed without a launched handle emits no extra line.
+	none(t, o.Event(events.New(events.CodeCallActivityData{
+		OuterCallID: "c_rc",
+		Kind:        "tool",
+		Name:        "read_file",
+		Status:      "completed",
+	})))
+
+	// Once the outer tool ends, late activity events are ignored.
+	o.Event(events.New(events.ToolCallEndData{ToolName: "run_code", CallID: "c_rc", Output: "done"}))
+	none(t, o.Event(events.New(events.CodeCallActivityData{
+		OuterCallID: "c_rc",
+		Kind:        "tool",
+		Name:        "read_file",
+		Intent:      "Late event",
+		Status:      "started",
+	})))
+}
