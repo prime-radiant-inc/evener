@@ -227,8 +227,9 @@ func (s *Session) prepareModelRequestWithError(ctx context.Context, round int, t
 	tPhaseStart = s.sclock().Now()
 
 	// Establish the in-flight-turn boundary (spec N4 exemption) for the
-	// paths that published no fold above — no strategy configured, or both
-	// fold attempts lost the race. Initialize round zero's boundary under
+	// paths that published no fold above — no strategy configured, the pass
+	// found nothing to install, or both fold attempts lost the race. Initialize
+	// round zero's boundary under
 	// the history lock before the notes refresh; the final snapshot below
 	// captures history and its boundary together. A winning fold already
 	// initialized the boundary atomically with publication. Round > 0 has
@@ -796,6 +797,23 @@ func (s *Session) foldHistoryBeforeRequest(ctx context.Context, round, sysLen in
 			}
 			managedLen := len(historyTurns)
 			injectedTurns := foldInjectedCount()
+
+			// A pass that found nothing to fold publishes nothing. The resident
+			// history keeps the stubs the sweep installed — the memory the
+			// session holds between requests — and this round's request hydrates
+			// its own clone from them. Publication installs a rewrite and claims
+			// the compaction operation that staged it; with no staged
+			// EventContextCompaction (and no attention turn dropped or steering
+			// turn injected) there is neither a rewrite to install nor an
+			// operation to claim, so the only thing publishing would do is
+			// replace an unchanged history and advance historyRevision, which
+			// invalidates the request measurement and the estimate memo keyed on
+			// it. A strategy that rewrites history stages the event that marks it
+			// actual compaction, so an empty stage plus an unchanged length is
+			// exactly "nothing folded".
+			if commit.stagedCompactionCount() == 0 && len(filteredDroppedAt) == 0 && injectedTurns == 0 && managedLen == filteredPreLen {
+				return baselineSynced
+			}
 
 			// publishFoldTransaction commits publish + baseline + note claim
 			// + transcript entries + flush as one transaction (see its

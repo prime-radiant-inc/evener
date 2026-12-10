@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"sync"
 
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/llm"
@@ -14,20 +15,67 @@ import (
 // range there are no bytes to restore.
 var errNoStoredBytes = errors.New("turn has no stored transcript range")
 
+// transcriptHydration memoizes the payloads decoded from recorded transcript
+// lines for the turn that reads them, keyed by the range that names them. A
+// recorded line is immutable (readTranscriptEntryAt), so within that window the
+// memo needs no invalidation and every round after the turn's first request
+// serves hydration without decoding. The processed boundary resets it, so
+// between turns the session holds stubs, not bodies. The stored parts are
+// shared read-only — hydrateTurn copies the part and its ToolResultData struct
+// into the turn it serves, so a caller that rewrites its own hydrated turn
+// cannot reach the memo.
+type transcriptHydration struct {
+	mu      sync.Mutex
+	content map[schema.TurnStored][]llm.ContentPart
+}
+
+// hydrationLookup returns the payloads already decoded from the line range.
+func (s *Session) hydrationLookup(stored schema.TurnStored) ([]llm.ContentPart, bool) {
+	s.hydration.mu.Lock()
+	defer s.hydration.mu.Unlock()
+	content, ok := s.hydration.content[stored]
+	return content, ok
+}
+
+// hydrationStore records the payloads decoded from the line range.
+func (s *Session) hydrationStore(stored schema.TurnStored, content []llm.ContentPart) {
+	s.hydration.mu.Lock()
+	defer s.hydration.mu.Unlock()
+	if s.hydration.content == nil {
+		s.hydration.content = make(map[schema.TurnStored][]llm.ContentPart)
+	}
+	s.hydration.content[stored] = content
+}
+
+// hydrationReset releases the payloads the turn decoded. The sweep calls it
+// before minting the next turn's stubs: decoded bodies are the running turn's
+// working set, not resident history.
+func (s *Session) hydrationReset() {
+	s.hydration.mu.Lock()
+	defer s.hydration.mu.Unlock()
+	s.hydration.content = nil
+}
+
 // hydrateTurn restores the payload fields a stub dropped from the resident
 // turn t by re-reading the exact line t.Stored names. The resident turn keeps
 // its own identity and metadata — the written copy carries a placement TurnID
 // and the entry model — and only the dropped payload sub-values are copied
-// from the decoded entry.
+// from the decoded entry. A line already decoded in the running turn is served
+// from the memo instead of the transcript.
 func (s *Session) hydrateTurn(ctx context.Context, t schema.Turn) (schema.Turn, error) {
 	if t.Stored == nil {
 		return schema.Turn{}, errNoStoredBytes
 	}
-	entry, err := readTranscriptEntryAt(ctx, s.TranscriptPath(), s.stateDir, t.Stored.Offset, t.Stored.Length)
-	if err != nil {
-		return schema.Turn{}, err
+	stored := *t.Stored
+	written, ok := s.hydrationLookup(stored)
+	if !ok {
+		entry, err := readTranscriptEntryAt(ctx, s.TranscriptPath(), s.stateDir, stored.Offset, stored.Length)
+		if err != nil {
+			return schema.Turn{}, err
+		}
+		written = entry.Turn.Message.Content
+		s.hydrationStore(stored, written)
 	}
-	written := entry.Turn.Message.Content
 	if len(written) != len(t.Message.Content) {
 		return schema.Turn{}, fmt.Errorf("hydrate turn: entry has %d parts, resident turn has %d", len(written), len(t.Message.Content))
 	}

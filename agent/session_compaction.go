@@ -402,9 +402,12 @@ func (s *Session) publishFoldTransaction(snapLen, snapRevision, snapAppends int,
 	// losing fold, or a fold with no captured operation claims nothing.
 	commit.actualCompaction = commit.stagedCompactionCount() > 0
 	// A count recorded before a fold that rewrote history covers a prefix that no
-	// longer exists, so drop it in this same lock hold. An unchanged publication
-	// — the per-request fold that found nothing to fold — keeps it: the history
-	// the provider measured is still the one resident.
+	// longer exists, so drop it in this same lock hold. A request-time fold that
+	// found nothing to fold never reaches this transaction (the request path
+	// publishes only a rewrite), so the resident history keeps its stubs between
+	// requests, no publication advances historyRevision, and the prefix the
+	// provider measured is still the one resident — by construction, not by this
+	// branch keeping a count it would otherwise drop.
 	if commit.actualCompaction {
 		s.prunePendingToolPreviewsLocked()
 		if s.contextMgr != nil {
@@ -467,14 +470,13 @@ func (s *Session) publishFoldTransaction(snapLen, snapRevision, snapAppends int,
 	markerLanded := commit.commitTranscriptsLocked()
 	// The rewrite exists only to carry these pairs PAST a marker this fold
 	// landed, because ResumeHistory anchors on the last one and discards
-	// everything before it. A model request publishes a fold whether or not a
-	// layer folded anything (session_model_call.go's ManageContext block is
-	// gated only on s.strategy != nil), and a fold that landed no marker moved
-	// no anchor, so the pairs' own entries are already on the surviving side
-	// and a copy of them is a pure duplicate: written anyway, an earlier
-	// fold's marker would make the anchored read return the pair twice. A
-	// staged write that already failed means the markers are coming back out,
-	// so there is no anchor to carry past either.
+	// everything before it. A fold that landed no marker moved no anchor — the
+	// request path publishes no fold at all when nothing folded — so the pairs'
+	// own entries are already on the surviving side and a copy of them is a pure
+	// duplicate: written anyway, an earlier fold's marker would make the
+	// anchored read return the pair twice. A staged write that already failed
+	// means the markers are coming back out, so there is no anchor to carry past
+	// either.
 	if markerLanded && !commit.stagedTailWriteFailed {
 		for _, ref := range pairTail {
 			if !ref.recorded && ref.form == nil {
@@ -1284,10 +1286,9 @@ func (s *Session) stageCompactionEffects(ctx context.Context, history *[]schema.
 		if hook := s.cfg.testOnly.afterFoldSideEffectsFlush; hook != nil {
 			hook()
 		}
-		// PostCompact fires once per WINNING fold that actually compacted: a
-		// request-time fold publishes on every model request whether or not a
-		// layer folded anything, so actualCompaction (the staged
-		// EventContextCompaction payloads) is the gate. Fairness is judged
+		// PostCompact fires once per WINNING fold that actually compacted:
+		// actualCompaction (the staged EventContextCompaction payloads) is the
+		// gate. Fairness is judged
 		// HERE, not from the flag sampled above: the events, turn effects,
 		// steering writes, note commit and nudge latch in between can take
 		// long enough for a newer fold to publish, and this hook's
