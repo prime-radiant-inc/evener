@@ -48,8 +48,8 @@ var (
 func ScanWorkspace(root string) schema.WorkspaceInfo {
 	var ws schema.WorkspaceInfo
 
-	entries, truncated, omitted, rootOmitted := walkTreeWithSummary(root, maxEntries)
-	ws.Tree = formatTreeWithSummary(root, entries, truncated, omitted, rootOmitted, maxEntries)
+	entries, truncated := walkTree(root, maxEntries)
+	ws.Tree = formatTree(root, entries, truncated, maxEntries)
 	ws.BuildInfo = detectBuildSystem(root)
 
 	return ws
@@ -75,32 +75,18 @@ func isEligibleWorkspaceEntry(de os.DirEntry, depth int) bool {
 	return !strings.HasPrefix(name, ".") && (de.IsDir() && !excludedDirs[name] || !de.IsDir() && depth <= maxFileDepth)
 }
 
-// walkTree collects directory entries up to maxDirDepth and entryLimit.
+// walkTree collects directory entries breadth-first with round-robin sibling
+// selection up to maxDirDepth and entryLimit, returning them in tree order.
 func walkTree(root string, entryLimit int) ([]treeEntry, bool) {
-	entries, truncated, _, _ := walkTreeWithSummary(root, entryLimit)
-	return entries, truncated
-}
-
-func walkTreeWithSummary(root string, entryLimit int) ([]treeEntry, bool, int, int) {
 	info, err := os.Stat(root)
 	if err != nil || !info.IsDir() {
-		return nil, false, 0, 0
+		return nil, false
 	}
 
 	rootNode := &treeNode{}
 	parents := []*treeNode{rootNode}
 	selectedCount := 0
-	var truncated bool
-	var omitted, rootOmitted int
-	recordOmission := func(depth int, top *treeNode, count int) {
-		truncated = true
-		omitted += count
-		if depth == 0 {
-			rootOmitted += count
-		} else if top != nil {
-			top.entry.OmittedBelow += count
-		}
-	}
+	truncated := false
 
 	for depth := 0; depth <= maxDirDepth && len(parents) > 0 && (selectedCount < entryLimit || !truncated); depth++ {
 		candidates := make([][]os.DirEntry, len(parents))
@@ -117,7 +103,10 @@ func walkTreeWithSummary(root string, entryLimit int) ([]treeEntry, bool, int, i
 			}
 			if selectedCount >= entryLimit {
 				if len(eligible) > 0 {
-					recordOmission(depth, p.top, len(eligible))
+					truncated = true
+					if depth > 0 && p.top != nil {
+						p.top.entry.OmittedBelow += len(eligible)
+					}
 				}
 				continue
 			}
@@ -166,7 +155,10 @@ func walkTreeWithSummary(root string, entryLimit int) ([]treeEntry, bool, int, i
 		}
 		for pi, p := range parents {
 			if rem := len(candidates[pi]) - nextIdx[pi]; rem > 0 {
-				recordOmission(depth, p.top, rem)
+				truncated = true
+				if depth > 0 && p.top != nil {
+					p.top.entry.OmittedBelow += rem
+				}
 			}
 		}
 		parents = nextParents
@@ -183,16 +175,12 @@ func walkTreeWithSummary(root string, entryLimit int) ([]treeEntry, bool, int, i
 		}
 	}
 	emit(rootNode)
-	return entries, truncated, omitted, rootOmitted
+	return entries, truncated
 }
 
 // formatTree renders entries as a compact indented tree. Directories get their
 // own lines; files within a directory are grouped on one comma-separated line.
 func formatTree(root string, entries []treeEntry, truncated bool, entryLimit int) string {
-	return formatTreeWithSummary(root, entries, truncated, 0, 0, entryLimit)
-}
-
-func formatTreeWithSummary(root string, entries []treeEntry, truncated bool, omitted, rootOmitted, entryLimit int) string {
 	if len(entries) == 0 {
 		return ""
 	}
@@ -234,24 +222,24 @@ func formatTreeWithSummary(root string, entries []treeEntry, truncated bool, omi
 
 	if truncated {
 		_, _ = fmt.Fprintf(&b, "  ... (truncated, >%d entries", entryLimit)
-		if omitted > 0 {
-			_, _ = fmt.Fprintf(&b, "; %d omitted", omitted)
-			if rootOmitted > 0 {
-				_, _ = fmt.Fprintf(&b, " (%d top-level)", rootOmitted)
-			}
-		}
+		confirmedOmitted := 0
 		var partial []string
 		for _, e := range entries {
 			if e.Depth == 0 && e.IsDir && e.OmittedBelow > 0 {
+				confirmedOmitted += e.OmittedBelow
 				partial = append(partial, e.RelPath+"/")
 			}
+		}
+		if confirmedOmitted > 0 {
+			_, _ = fmt.Fprintf(&b, "; at least %d omitted", confirmedOmitted)
 		}
 		if len(partial) > 12 {
 			partial = append(partial[:12], fmt.Sprintf("and %d more", len(partial)-12))
 		}
 		if len(partial) > 0 {
-			_, _ = fmt.Fprintf(&b, "; not fully expanded: %s", strings.Join(partial, ", "))
+			_, _ = fmt.Fprintf(&b, "; confirmed not fully expanded: %s", strings.Join(partial, ", "))
 		}
+		b.WriteString("; deeper or additional entries may also be omitted")
 		b.WriteString(")\n")
 	}
 	return strings.TrimRight(b.String(), "\n")
