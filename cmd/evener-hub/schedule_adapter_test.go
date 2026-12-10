@@ -4128,3 +4128,140 @@ func TestScheduleAdapter_LookupTurnLocalDeadSessionGatesOnRosterAndPostClearAltE
 		}
 	})
 }
+
+func TestScheduleAdapter_RemoteDeletionMissingPostClearPagingAndACPUnavailable(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+	defer cancel()
+
+	t.Run("hubMutationStatus_enforces_deletion_fence", func(t *testing.T) {
+		const sessionID = "02wMz5Txv5aIxgf9yVdd9M"
+		const ref = "local:" + sessionID
+
+		f := newScheduleAdapterFixture(t, nil)
+		deletions, err := hubcore.NewDeletionStore(t.TempDir())
+		if err != nil {
+			t.Fatalf("NewDeletionStore: %v", err)
+		}
+		if _, err := deletions.Begin("deleted-proj-0123456789", []hubcore.DeletionTarget{{Ref: ref, ThreadID: sessionID}}); err != nil {
+			t.Fatalf("deletions.Begin: %v", err)
+		}
+		f.applyCfg(func(cfg *hubcore.WebConfig) {
+			cfg.DeletionStore = deletions
+		})
+
+		_, err = hubMutationStatus(ctx, f.cfg, f.sources, appwire.MutationStatusParams{
+			Ref:               ref,
+			ClientMutationIDs: []string{"mut-deleted-1"},
+		})
+		if !isTargetDeletedError(err) {
+			t.Fatalf("hubMutationStatus(deleted target) = %v, want ErrorTargetDeleted", err)
+		}
+	})
+
+	t.Run("remote_LookupTurn_maps_dead_session_error_to_ErrTargetMissing", func(t *testing.T) {
+		f := newScheduleAdapterFixture(t, nil)
+		attachStubRemoteHub(t, f, "peer-miss", func(srv *appserver.Server) {
+			appserver.HandleTyped(srv.Router(), appwire.MethodEvenerMutationStatus, func(_ context.Context, _ appwire.MutationStatusParams) (appwire.MutationStatusResponse, error) {
+				return appwire.MutationStatusResponse{}, appwire.SessionUnavailable(threadNotFoundMessagePrefix + "sess-gone")
+			})
+		})
+
+		_, found, err := f.adapter.LookupTurn(ctx, "peer-miss:sess-gone", "mut-missing")
+		if found || !errors.Is(err, schedule.ErrTargetMissing) {
+			t.Fatalf("LookupTurn(remote dead session) = (found=%v, err=%v), want found=false, ErrTargetMissing", found, err)
+		}
+	})
+
+	t.Run("remote_post_clear_PollTurn_paginates_older_pages_with_outline_and_bare_thread_id", func(t *testing.T) {
+		f := newScheduleAdapterFixture(t, nil)
+		var sawAltOutline bool
+		var sawListBareThread bool
+		remoteSrv := appserver.NewServer(appserver.ServerConfig{
+			ServerName: "peer-page",
+			Version:    "test",
+			SourceID:   "local",
+			Features:   appwire.FeatureSet{HistoryOutlineV1: true},
+		})
+		t.Cleanup(func() { _ = remoteSrv.Shutdown(context.Background()) })
+		appserver.HandleTyped(remoteSrv.Router(), appwire.MethodThreadHistoryRead, func(_ context.Context, params appwire.ThreadReadParams) (appwire.ThreadHistoryReadResponse, error) {
+			if params.ThreadID == "sess-orig" {
+				if params.Ref != "" {
+					t.Errorf("alt ReadThread Ref = %q, want empty", params.Ref)
+				}
+				if params.ItemsView == appwire.ItemsViewOutline {
+					sawAltOutline = true
+				}
+				resp := stubThreadReadResp(appwire.DaemonlessBootGeneration, "sess-orig", "local:sess-orig", "sess-orig", appwire.ThreadStatusClosed)
+				resp.OlderCursor = "alt-page-2"
+				return stubHistoryResp(resp, "saved", ""), nil
+			}
+			return stubHistoryResp(
+				stubThreadReadResp("live-repl", "sess-repl", "local:sess-orig", "sess-repl", appwire.ThreadStatusIdle),
+				"live", "",
+			), nil
+		})
+		appserver.HandleTyped(remoteSrv.Router(), appwire.MethodThreadTurnsList, func(_ context.Context, params appwire.ThreadTurnsListParams) (appwire.ThreadTurnsListResponse, error) {
+			if params.Ref == "" && params.ThreadID == "sess-orig" && params.Cursor == "alt-page-2" {
+				sawListBareThread = true
+			}
+			return appwire.ThreadTurnsListResponse{
+				Data: []appwire.Turn{{ID: "turn-old", Status: appwire.TurnStatusCompleted}},
+			}, nil
+		})
+		attachRemoteAppServer(t, f, "peer-page", remoteSrv)
+
+		rs, err := f.adapter.PollTurn(ctx, "peer-page:sess-orig", "sess-orig", "turn-old")
+		if err != nil || rs.Status != schedule.StatusSucceeded || !rs.DaemonDead {
+			t.Fatalf("PollTurn(remote post-clear paged) = (%+v, %v), want StatusSucceeded + DaemonDead=true", rs, err)
+		}
+		if !sawAltOutline {
+			t.Fatal("alt ReadThread did not request ItemsViewOutline")
+		}
+		if !sawListBareThread {
+			t.Fatal("alt ListTurns did not paginate with empty Ref and bare ThreadID")
+		}
+	})
+
+	t.Run("remote_post_clear_PollTurn_treats_dead_alt_as_absent_when_confirmed", func(t *testing.T) {
+		f := newScheduleAdapterFixture(t, nil)
+		attachStubRemoteHub(t, f, "peer-dead-alt", func(srv *appserver.Server) {
+			appserver.HandleTyped(srv.Router(), appwire.MethodThreadHistoryRead, func(_ context.Context, params appwire.ThreadReadParams) (appwire.ThreadHistoryReadResponse, error) {
+				if params.ThreadID == "sess-orig" {
+					return appwire.ThreadHistoryReadResponse{}, appwire.SessionUnavailable(threadNotFoundMessagePrefix + "sess-orig")
+				}
+				return stubHistoryResp(
+					stubThreadReadResp("live-repl", "sess-repl", "local:sess-orig", "sess-repl", appwire.ThreadStatusIdle),
+					"live", "",
+				), nil
+			})
+		})
+
+		rs, err := f.adapter.PollTurn(ctx, "peer-dead-alt:sess-orig", "sess-orig", "turn-orig")
+		if err != nil || !rs.DaemonDead || rs.Status != "" {
+			t.Fatalf("PollTurn(remote post-clear dead alt) = (%+v, %v), want DaemonDead=true, empty Status, nil err", rs, err)
+		}
+	})
+
+	t.Run("StartTurn_maps_unavailable_ACP_harness_to_ErrLaunchRejected", func(t *testing.T) {
+		for _, tc := range []struct {
+			name string
+			err  error
+		}{
+			{
+				name: "not_accepted_acp_unavailable",
+				err:  appwire.Unavailable("the ACP harness is unavailable; saved history is readable").NotAccepted("mut-acp-1"),
+			},
+			{
+				name: "legacy_bare_acp_unavailable",
+				err:  appwire.Unavailable("the ACP harness is unavailable; saved history is readable"),
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				got := classifyScheduleStartTurnError(hubcore.WebConfig{}, "local:sess-acp", tc.err)
+				if !errors.Is(got, schedule.ErrLaunchRejected) {
+					t.Fatalf("classifyScheduleStartTurnError(%s) = %v, want ErrLaunchRejected", tc.name, got)
+				}
+			})
+		}
+	})
+}

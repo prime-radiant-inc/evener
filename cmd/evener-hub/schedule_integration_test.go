@@ -634,3 +634,109 @@ func TestScheduleIntegration_TwoHubRemoteDispatchBusyAndFence(t *testing.T) {
 		t.Fatal("peer Force-Stop ResumeRequired fence was cleared by controller StartTurn")
 	}
 }
+
+func TestScheduleIntegration_StickyMaxRunTimeoutDoesNotWedgeNextFire(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+
+	turn1Entered := make(chan struct{}, 1)
+	prov := &scheduleScriptedProvider{
+		handler: func(callCtx context.Context, callIndex int, _ llm.Request) (llm.Response, error) {
+			if callIndex == 0 {
+				select {
+				case turn1Entered <- struct{}{}:
+				default:
+				}
+				<-callCtx.Done()
+				return llm.Response{}, callCtx.Err()
+			}
+			return activityRelayTool("communicate", map[string]any{
+				"message": "turn after timeout succeeded",
+				"next":    "send_and_end_turn",
+			}), nil
+		},
+	}
+
+	_, workDir, _, web, _, _ := newScheduleRPCWebFixture(t, prov)
+
+	t0 := time.Date(2026, 12, 10, 9, 0, 0, 0, time.UTC)
+	clock := &scheduleIntegrationClock{now: t0}
+	web.schedules.adapter.now = clock.Now
+
+	created, err := web.schedules.service.Create(ctx, schedule.JobInput{
+		Name:      "Sticky Timeout Recovery",
+		Cron:      "*/5 * * * *",
+		Timezone:  "UTC",
+		Session:   schedule.SessionSticky,
+		Model:     "openai/gpt-5.2",
+		CWD:       workDir,
+		Prompt:    "TIMED-RUN-PROMPT",
+		MaxRun:    "1m",
+		CreatedBy: "user",
+	})
+	if err != nil {
+		t.Fatalf("service.Create: %v", err)
+	}
+	jobID := created.Job.Definition.ID
+
+	// Fire 1 starts the sticky session at 09:05 and blocks until max_run interrupts it.
+	clock.Set(t0.Add(5 * time.Minute))
+	if err := web.schedules.loop.Tick(ctx); err != nil {
+		t.Fatalf("Tick(fire 1): %v", err)
+	}
+	select {
+	case <-turn1Entered:
+	case <-ctx.Done():
+		t.Fatal("timed out waiting for turn 1 to enter provider")
+	}
+
+	// Exceed max_run at 09:06:05 so the loop interrupts turn 1 (which sets QueueHeld=true on empty queue).
+	clock.Set(t0.Add(6*time.Minute + 5*time.Second))
+	if err := web.schedules.loop.Tick(ctx); err != nil {
+		t.Fatalf("Tick(max_run interrupt): %v", err)
+	}
+	testwait.Until(t, "turn 1 settles after max_run interrupt", func() bool {
+		if err := web.schedules.loop.Tick(ctx); err != nil {
+			return false
+		}
+		st, err := web.schedules.store.Load()
+		if err != nil {
+			return false
+		}
+		js := st.Jobs[jobID]
+		return js != nil && js.ActiveRun == nil && len(js.Runs) == 1 && js.Runs[0].Status == schedule.StatusInterrupted
+	})
+	st, err := web.schedules.store.Load()
+	if err != nil {
+		t.Fatalf("store.Load(after timeout): %v", err)
+	}
+	stickyRef := st.Jobs[jobID].TargetSession
+	if stickyRef == "" {
+		t.Fatal("expected TargetSession to be persisted after fire 1")
+	}
+
+	// Fire 2 at 09:10 MUST succeed on the same sticky session rather than
+	// permanently wedging in StatusPending behind QueueHeld=true.
+	clock.Set(t0.Add(10 * time.Minute))
+	if err := web.schedules.loop.Tick(ctx); err != nil {
+		t.Fatalf("Tick(fire 2): %v", err)
+	}
+	testwait.Until(t, "fire 2 settles succeeded on the same sticky session", func() bool {
+		if err := web.schedules.loop.Tick(ctx); err != nil {
+			return false
+		}
+		stNow, err := web.schedules.store.Load()
+		if err != nil {
+			return false
+		}
+		js := stNow.Jobs[jobID]
+		return js != nil && js.ActiveRun == nil && len(js.Runs) == 2 && js.Runs[0].Status == schedule.StatusSucceeded
+	})
+	st, err = web.schedules.store.Load()
+	if err != nil {
+		t.Fatalf("store.Load(after fire 2): %v", err)
+	}
+	if st.Jobs[jobID].TargetSession != stickyRef {
+		t.Fatalf("TargetSession = %q, want %q (same sticky session reused)", st.Jobs[jobID].TargetSession, stickyRef)
+	}
+}

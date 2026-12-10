@@ -74,7 +74,7 @@ func (a *hubScheduleAdapter) ReadTarget(ctx context.Context, ref string) (schedu
 		LiveOnly:     isLocal,
 	}, false, true)
 	if err != nil {
-		if isDeadSessionError(err) {
+		if isScheduleDeadSessionError(err) {
 			if isLocalDeadSessionUnconfirmed(ctx, a.cfg, ref) {
 				return schedule.Target{}, err
 			}
@@ -93,7 +93,7 @@ func (a *hubScheduleAdapter) ReadTarget(ctx context.Context, ref string) (schedu
 				}
 				err = savedErr
 			}
-			if isDeadSessionError(err) {
+			if isScheduleDeadSessionError(err) {
 				if isLocal && (isLocalSessionKnownInPast(a.cfg, ref) || isLocalDeadSessionUnconfirmed(ctx, a.cfg, ref)) {
 					return schedule.Target{}, err
 				}
@@ -328,7 +328,21 @@ func (a *hubScheduleAdapter) PollTurn(ctx context.Context, ref, sessionID, turnI
 				return schedule.RunStatus{}, unconfirmedPollError(readState)
 			}
 			if parsed, parseErr := appwire.ParseRef(ref); parseErr == nil && parsed.SourceID != appwire.LocalSourceID {
-				altResp, altErr := source.ReadThread(pollCtx, appwire.ThreadReadParams{ThreadID: sessionID, IncludeTurns: true, Subscribe: false})
+				altReadParams := appwire.ThreadReadParams{
+					ThreadID:     sessionID,
+					IncludeTurns: true,
+					Subscribe:    false,
+					ItemsView:    appwire.ItemsViewOutline,
+					ItemLimit:    appwire.OutlineTranscriptItemPageLimit,
+				}
+				altUseOutline := true
+				altResp, altErr := source.ReadThread(pollCtx, altReadParams)
+				if appwire.IsOutlineUnsupported(altErr) {
+					altUseOutline = false
+					altReadParams.ItemsView = ""
+					altReadParams.ItemLimit = 0
+					altResp, altErr = source.ReadThread(pollCtx, altReadParams)
+				}
 				if altErr == nil {
 					altDead := isColdThreadRead(altResp)
 					altReadState := classifyPollRead(altResp)
@@ -342,10 +356,42 @@ func (a *hubScheduleAdapter) PollTurn(ctx context.Context, ref, sessionID, turnI
 					if !altDead && turnID != "" && (altResp.Thread.Evener.ActiveTurnID == turnID || hasPendingTurnMutation(altResp.Thread.Evener.PendingMutations, turnID)) {
 						return schedule.RunStatus{Status: schedule.StatusRunning, DaemonDead: false}, nil
 					}
+					if cursor := altResp.OlderCursor; cursor != "" {
+						for page := 0; page < maxSavedTurnPollPages && cursor != ""; page++ {
+							listParams := appwire.ThreadTurnsListParams{
+								ThreadID: sessionID,
+								Cursor:   cursor,
+							}
+							if altUseOutline {
+								listParams.ItemsView = appwire.ItemsViewOutline
+								listParams.ItemLimit = appwire.OutlineTranscriptItemPageLimit
+							}
+							listed, listErr := source.ListTurns(pollCtx, listParams)
+							if altUseOutline && appwire.IsOutlineUnsupported(listErr) {
+								altUseOutline = false
+								listParams.ItemsView = ""
+								listParams.ItemLimit = 0
+								listed, listErr = source.ListTurns(pollCtx, listParams)
+							}
+							if listErr != nil {
+								return schedule.RunStatus{}, listErr
+							}
+							if status, errMsg, found := findTurnStatus(listed.Data, turnID); found {
+								if !altUnconfirmed || isTerminalRunStatus(status) {
+									return schedule.RunStatus{Status: status, Error: errMsg, DaemonDead: altDead}, nil
+								}
+								return schedule.RunStatus{}, unconfirmedPollError(altReadState)
+							}
+							if listed.NextCursor == "" || listed.NextCursor == cursor {
+								break
+							}
+							cursor = listed.NextCursor
+						}
+					}
 					if altUnconfirmed {
 						return schedule.RunStatus{}, unconfirmedPollError(altReadState)
 					}
-				} else if !isScheduleTargetMissingError(a.cfg, ref, altErr) {
+				} else if !isScheduleTargetMissingError(a.cfg, ref, altErr) && !isScheduleDeadSessionError(altErr) {
 					return schedule.RunStatus{}, altErr
 				}
 			}
@@ -451,7 +497,7 @@ func (a *hubScheduleAdapter) PollTurn(ctx context.Context, ref, sessionID, turnI
 	if savedErr == nil && turnFound && isTerminalRunStatus(rs.Status) {
 		return rs, nil
 	}
-	if isDeadSessionError(liveErr) {
+	if isScheduleDeadSessionError(liveErr) {
 		if savedErr != nil {
 			return schedule.RunStatus{}, savedErr
 		}
@@ -504,7 +550,7 @@ func (a *hubScheduleAdapter) Interrupt(ctx context.Context, ref, instanceID, mut
 	if isStaleInstanceError(err) {
 		return fmt.Errorf("%w: %w", schedule.ErrInterruptConflict, err)
 	}
-	if isDeadSessionError(err) {
+	if isScheduleDeadSessionError(err) {
 		if parsed, parseErr := appwire.ParseRef(ref); parseErr == nil && parsed.SourceID != appwire.LocalSourceID {
 			return fmt.Errorf("%w: %w", schedule.ErrInterruptConflict, err)
 		}
@@ -599,7 +645,7 @@ func (a *hubScheduleAdapter) LookupTurn(ctx context.Context, ref, mutationID str
 		if isScheduleTargetMissingError(a.cfg, ref, err) {
 			return schedule.TurnResult{}, false, fmt.Errorf("%w: %w", schedule.ErrTargetMissing, err)
 		}
-		if isDeadSessionError(err) && isLocalScheduleRef(ref) && !isLocalSessionKnownInPast(a.cfg, ref) && !isLocalDeadSessionUnconfirmed(ctx, a.cfg, ref) {
+		if isScheduleDeadSessionError(err) && (!isLocalScheduleRef(ref) || (!isLocalSessionKnownInPast(a.cfg, ref) && !isLocalDeadSessionUnconfirmed(ctx, a.cfg, ref))) {
 			return schedule.TurnResult{}, false, fmt.Errorf("%w: %w", schedule.ErrTargetMissing, err)
 		}
 		return schedule.TurnResult{}, false, err
@@ -719,6 +765,31 @@ func isLocalDeadSessionUnconfirmed(ctx context.Context, cfg hubcore.WebConfig, r
 	return cfg.Roster != nil && !rosterEstablishesAbsence(ctx, cfg, appwire.ThreadReadParams{Ref: ref})
 }
 
+// isScheduleDeadSessionError matches both local thread-not-found errors and the
+// same SessionUnavailable error forwarded over a remote hub RPC (whose wire
+// message appwire.Client prefixes with "appwire <method>: ").
+func isScheduleDeadSessionError(err error) bool {
+	if isDeadSessionError(err) {
+		return true
+	}
+	if !isSessionUnavailableError(err) {
+		return false
+	}
+	wire, ok := wireErrorFromError(err)
+	if !ok {
+		return false
+	}
+	msg := wire.Message
+	for strings.HasPrefix(msg, "appwire ") {
+		idx := strings.Index(msg, ": ")
+		if idx < 0 {
+			break
+		}
+		msg = msg[idx+2:]
+	}
+	return strings.HasPrefix(msg, threadNotFoundMessagePrefix)
+}
+
 func isStaleInstanceError(err error) bool {
 	wire, ok := wireErrorFromError(err)
 	if !ok || wire.Code != appwire.CodeConflict {
@@ -739,7 +810,8 @@ func isResumeRequiredWireError(err error) bool {
 	return strings.Contains(wire.Message, "explicit thread/resume") ||
 		strings.Contains(wire.Message, "session recovery requires Resume on a fresh connection") ||
 		strings.Contains(wire.Message, "ACP owner disconnected; resume the thread explicitly") ||
-		strings.Contains(wire.Message, "saved ACP history is read-only; explicitly resume the owning harness to continue")
+		strings.Contains(wire.Message, "saved ACP history is read-only; explicitly resume the owning harness to continue") ||
+		strings.Contains(wire.Message, "the ACP harness is unavailable")
 }
 
 func isInterruptPendingOrQuiescedError(err error) bool {

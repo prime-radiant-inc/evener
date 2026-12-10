@@ -839,3 +839,34 @@ func TestRemoteHubSourceReadThreadTranslatesPendingEscalationRefs(t *testing.T) 
 		t.Fatalf("opaque escalation ref = %q, want job:job_abc untouched", got)
 	}
 }
+
+func TestRemoteHubSourceListTurnsBareThreadIDOmitsRef(t *testing.T) {
+	source, calls := newScriptedRemote(t, "host", func(method string, _ json.RawMessage) scriptedReply {
+		if method != appwire.MethodThreadTurnsList {
+			t.Errorf("method = %q, want %q", method, appwire.MethodThreadTurnsList)
+		}
+		return scriptedReply{result: appwire.ThreadTurnsListResponse{NextCursor: "cur-2"}}
+	})
+
+	resp, err := source.ListTurns(context.Background(), appwire.ThreadTurnsListParams{
+		ThreadID: "pre-clear-sess",
+		Cursor:   "cur-1",
+	})
+	if err != nil {
+		t.Fatalf("ListTurns: %v", err)
+	}
+
+	var remote appwire.ThreadTurnsListParams
+	if err := json.Unmarshal(lastMethodCall(t, calls(), appwire.MethodThreadTurnsList), &remote); err != nil {
+		t.Fatalf("decode remote params: %v", err)
+	}
+	if remote.Ref != "" {
+		t.Fatalf("remote Ref = %q, want empty for bare ThreadID lookup", remote.Ref)
+	}
+	if remote.ThreadID != "pre-clear-sess" {
+		t.Fatalf("remote ThreadID = %q, want pre-clear-sess", remote.ThreadID)
+	}
+	if resp.NextCursor != "cur-2" {
+		t.Fatalf("NextCursor = %q, want cur-2", resp.NextCursor)
+	}
+}

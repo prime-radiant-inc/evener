@@ -26,6 +26,9 @@ func hubMutationStatus(ctx context.Context, cfg hubcore.WebConfig, sources *apps
 	if err := appwire.ValidateMutationStatusParams(params); err != nil {
 		return appwire.MutationStatusResponse{}, err
 	}
+	if err := deletionFenceError(cfg, params.Ref, params.ThreadID, ""); err != nil {
+		return appwire.MutationStatusResponse{}, err
+	}
 	source, srcErr := sourceForThread(sources, params.Ref, params.ThreadID)
 	if srcErr == nil {
 		status, ok := source.(appsource.MutationStatusSource)
