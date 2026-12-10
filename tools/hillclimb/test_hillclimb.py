@@ -510,6 +510,22 @@ class TestGoDiffMining(unittest.TestCase):
             subprocess.run(["git", "commit", "-q", "-m", "raw string fixture with 1 real test"], cwd=repo, check=True)
             self.assertEqual(len(mine_commits(repo, limit=1)), 0)
 
+            # Live opt-in guarded tests are excluded before assigning public/holdout selectors
+            (repo / "livepkg").mkdir()
+            (repo / "livepkg" / "l.go").write_text("package livepkg\nfunc L() {}\n")
+            (repo / "livepkg" / "l_test.go").write_text(
+                'package livepkg\nimport ("os"; "testing")\n'
+                'func TestLiveSkipped(t *testing.T) { if os.Getenv("EVENER_LIVE_TESTS") != "1" { t.Skip() } }\n'
+                'func TestOfflineA(t *testing.T) {}\n'
+                'func TestOfflineB(t *testing.T) {}\n'
+            )
+            subprocess.run(["git", "add", "."], cwd=repo, check=True)
+            subprocess.run(["git", "commit", "-q", "-m", "live plus two offline tests"], cwd=repo, check=True)
+            live_tasks = mine_commits(repo, limit=1)
+            self.assertEqual(len(live_tasks), 1)
+            self.assertEqual(live_tasks[0]["public_test"], "livepkg:TestOfflineA")
+            self.assertEqual(live_tasks[0]["holdout_test"], ["livepkg:TestOfflineB"])
+
     def test_cli_out_write_failure_preserves_existing_file(self) -> None:
         from tools.hillclimb import cli as hillclimb_cli
 

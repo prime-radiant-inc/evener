@@ -27,7 +27,6 @@ def _write_atomic(dst: Path, content: str) -> None:
         if tmp is not None: Path(tmp).unlink(missing_ok=True)
         raise
 
-
 def main(argv: Sequence[str] | None = None) -> int:
     p = argparse.ArgumentParser(prog="python3 -m tools.hillclimb.cli", description="PR-mined hillclimber tools.")
     sub = p.add_subparsers(dest="cmd", required=True)
@@ -54,6 +53,4 @@ def main(argv: Sequence[str] | None = None) -> int:
         print(json.dumps({"path": str(pinned.path), "sha256": pinned.sha256, "mode": oct(pinned.mode)}))
     return 0
 
-
-if __name__ == "__main__":
-    sys.exit(main())
+if __name__ == "__main__": sys.exit(main())
