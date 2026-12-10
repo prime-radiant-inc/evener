@@ -1019,6 +1019,12 @@ func allowsPastFallbackAfterLiveReadFailure(source appsource.Source, params appw
 // repository control the hub's launch config. An empty result means "no user
 // config root": launchconfig then applies no user-level layers.
 func hubLaunchConfigRoot(cfg hubcore.WebConfig) string {
+	if cfg.NoLaunchConfigUserLayer {
+		// An explicitly empty root applies no user-level layer; do not fall
+		// back to the default root and read a launch.toml the spawned worker
+		// never applies.
+		return ""
+	}
 	root := cfg.LaunchConfigRoot
 	if root == "" {
 		// userdirs, not cmdutil: this one reports an unresolvable root as
