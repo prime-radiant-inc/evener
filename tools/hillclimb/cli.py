@@ -21,13 +21,10 @@ def _write_atomic(dst: Path, content: str) -> None:
     try:
         with tempfile.NamedTemporaryFile("w", encoding="utf-8", dir=dst.parent, prefix=".hillclimb.", suffix=".tmp", delete=False) as tf:
             tmp = tf.name
-            tf.write(content)
-            tf.flush()
-            os.fsync(tf.fileno())
+            tf.write(content); tf.flush(); os.fsync(tf.fileno())
         os.replace(tmp, dst)
     except BaseException:
-        if tmp is not None:
-            Path(tmp).unlink(missing_ok=True)
+        if tmp is not None: Path(tmp).unlink(missing_ok=True)
         raise
 
 

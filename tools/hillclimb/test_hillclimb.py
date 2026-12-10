@@ -194,6 +194,13 @@ class TestClusteredStats(unittest.TestCase):
         )
         self.assertEqual(res.verdict, Verdict.REJECT_OVERFIT)
 
+    def test_economy_rejects_omitted_cost_measurements(self) -> None:
+        units = ["u1", "u2", "u3", "u4"]
+        base = [{"unit_id": u, "passed": True, "tool_calls": 10, "tokens": 500} for u in units]
+        cand = [{"unit_id": u, "passed": True, "tool_calls": 10} for u in units]
+        res = evaluate_tournament(base, {"unmeasured": cand})
+        self.assertEqual(res.verdict, Verdict.REJECT_NOISE)
+
     def test_planned_candidates_never_below_actual_candidate_count(self) -> None:
         units = ["u1", "u2", "u3", "u4", "u5"]
         base = _make_rep_rows(units, {u: False for u in units}, reps=1)
@@ -455,6 +462,21 @@ class TestGoDiffMining(unittest.TestCase):
             subprocess.run(["git", "add", "."], cwd=repo, check=True)
             subprocess.run(["git", "commit", "-q", "-m", "rename oldpkg to newpkg"], cwd=repo, check=True)
             self.assertEqual(len(mine_commits(repo, limit=20)), count_before)
+
+            # Test declarations inside raw string literals are ignored when mining full repo commits
+            (repo / "strpkg").mkdir()
+            (repo / "strpkg" / "s.go").write_text("package strpkg\nfunc S() {}\n")
+            (repo / "strpkg" / "s_test.go").write_text(
+                'package strpkg\nimport "testing"\n'
+                'const fixture = `\n'
+                'func TestFakeInStringA(t *testing.T) {}\n'
+                'func TestFakeInStringB(t *testing.T) {}\n'
+                '`\n'
+                'func TestRealOnlyOne(t *testing.T) {}\n'
+            )
+            subprocess.run(["git", "add", "."], cwd=repo, check=True)
+            subprocess.run(["git", "commit", "-q", "-m", "raw string fixture with 1 real test"], cwd=repo, check=True)
+            self.assertEqual(len(mine_commits(repo, limit=1)), 0)
 
     def test_cli_out_write_failure_preserves_existing_file(self) -> None:
         from tools.hillclimb import cli as hillclimb_cli

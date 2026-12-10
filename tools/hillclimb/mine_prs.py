@@ -10,6 +10,7 @@ from typing import Any
 
 _DIFF_HDR_RE = re.compile(r"^diff --git a/(.+?) b/(.+)$")
 _GO_TEST_FN_RE = re.compile(r"^([+-])func\s+(Test(?:[^a-z\s(][A-Za-z0-9_]*)?)\s*\(\s*[A-Za-z_][A-Za-z0-9_]*\s+\*testing\.T\s*\)")
+_GO_LEX_RE = re.compile(r"//[^\n]*|/\*[\s\S]*?\*/|`[^`]*`|\"(?:\\.|[^\"\\])*\"|'(?:\\.|[^'\\])*'|([{}])|^func\s+(Test(?:[^a-z\s(][A-Za-z0-9_]*)?)\s*\(\s*[A-Za-z_][A-Za-z0-9_]*\s+\*testing\.T\s*\)", re.M)
 
 
 def assign_split(task_id: str, seed: str = "0", holdout_fraction: float = 0.3) -> str:
@@ -38,6 +39,14 @@ def extract_go_tests_from_diff(diff_text: str) -> tuple[list[str], list[str], li
     return prod_files, test_files, [s for s in added if s not in removed]
 
 
+def _top_level_tests(src: str) -> set[str]:
+    out, depth = set(), 0
+    for m in _GO_LEX_RE.finditer(src):
+        if m.group(1): depth += 1 if m.group(1) == "{" else -1
+        elif m.group(2) and depth == 0 and m.group(2) != "TestMain": out.add(m.group(2))
+    return out
+
+
 def _default_ref(repo: str | Path) -> str:
     for c in ("origin/HEAD", "refs/heads/main", "refs/heads/master"):
         if subprocess.run(["git", "-C", str(repo), "rev-parse", "--verify", "--quiet", c], capture_output=True).returncode == 0:
@@ -56,6 +65,13 @@ def mine_commits(repo: str | Path, *, limit: int = 50, seed: str = "0", holdout_
         header, _, diff_text = block.partition("\n")
         sha, _, subject = header.partition("\t")
         prod_files, test_files, added = extract_go_tests_from_diff(diff_text)
+        if not prod_files or len(added) < 2:
+            continue
+        verified = set()
+        for tf in test_files:
+            res = subprocess.run(["git", "-C", str(repo), "show", f"{sha}:{tf}"], capture_output=True, text=True, encoding="utf-8", errors="replace")
+            if res.returncode == 0: verified.update(f"{PurePosixPath(tf).parent.as_posix()}:{n}" for n in _top_level_tests(res.stdout))
+        added = [s for s in added if s in verified]
         if prod_files and len(added) >= 2:
             tid = sha[:12]
             tasks.append({"task_id": tid, "commit": sha, "subject": subject, "split": assign_split(tid, seed=seed, holdout_fraction=holdout_fraction), "prod_files": prod_files, "test_files": test_files, "public_test": added[0], "holdout_test": added[1:]})

@@ -23,7 +23,7 @@ class NonWinnerHoldoutError(ValueError):
 
 
 TrialRow = NamedTuple("TrialRow", [("unit_id", str), ("passed", bool), ("critical_failure", bool), ("tool_calls", int), ("tokens", int), ("rep", int), ("variant", str), ("wall_seconds", float)])
-TrialRow.__new__.__defaults__ = (False, 0, 0, 0, "", 0.0)
+TrialRow.__new__.__defaults__ = (False, None, None, 0, "", 0.0)
 UnitSummary = NamedTuple("UnitSummary", [("unit_id", str), ("pass_rate", Fraction), ("critical_failure", bool), ("tool_calls", Fraction), ("tokens", Fraction), ("count", int)])
 CandidateResult = NamedTuple("CandidateResult", [("name", str), ("pass_rate", Fraction), ("train_delta", float), ("wins", int), ("losses", int), ("ties", int), ("n_units", int), ("raw_p", float), ("bonferroni_p", float), ("critical_failures", int), ("critical_regressions", int), ("tool_calls", Fraction), ("tokens", Fraction), ("holdout_delta", float | None), ("verdict", Verdict)])
 CandidateResult.__new__.__defaults__ = (None, Verdict.REJECT_NOISE)
@@ -31,20 +31,18 @@ CandidateResult.__new__.__defaults__ = (None, Verdict.REJECT_NOISE)
 
 class TournamentResult(NamedTuple):
     winner: str | None
-    verdict: Verdict
-    noise_band: float
-    alpha: float
-    planned_candidates: int
-    baseline_pass_rate: Fraction
-    candidates: dict[str, CandidateResult]
+    verdict: Verdict; noise_band: float; alpha: float
+    planned_candidates: int; baseline_pass_rate: Fraction; candidates: dict[str, CandidateResult]
     holdout_delta: float | None = None
-
     def render_report(self) -> str:
-        return "\n".join([f"verdict={self.verdict.value} winner={self.winner or 'none'} baseline_pass={float(self.baseline_pass_rate):.4f} band={self.noise_band:.4f} alpha={self.alpha:.4f} planned={self.planned_candidates}"] + ([f"holdout_delta={self.holdout_delta:+.4f}"] if self.holdout_delta is not None else []) + [f"  {c.name}: pass={float(c.pass_rate):.4f} delta={c.train_delta:+.4f} W/L/T={c.wins}/{c.losses}/{c.ties} p={c.raw_p:.5g} bonf_p={c.bonferroni_p:.5g} crit_reg={c.critical_regressions} calls={float(c.tool_calls):.2f} tokens={float(c.tokens):.1f}" for c in self.candidates.values()])
+        return "\n".join([f"verdict={self.verdict.value} winner={self.winner or 'none'} baseline_pass={float(self.baseline_pass_rate):.4f} band={self.noise_band:.4f} alpha={self.alpha:.4f} planned={self.planned_candidates}"] + ([f"holdout_delta={self.holdout_delta:+.4f}"] if self.holdout_delta is not None else []) + [f"  {c.name}: pass={float(c.pass_rate):.4f} delta={c.train_delta:+.4f} W/L/T={c.wins}/{c.losses}/{c.ties} p={c.raw_p:.5g} bonf_p={c.bonferroni_p:.5g} crit_reg={c.critical_regressions} calls={f'{float(c.tool_calls):.2f}' if c.tool_calls is not None else 'n/a'} tokens={f'{float(c.tokens):.1f}' if c.tokens is not None else 'n/a'}" for c in self.candidates.values()])
 
 
 def _row(r: TrialRow | Mapping[str, Any]) -> TrialRow:
-    return r if isinstance(r, TrialRow) else TrialRow(str(r["unit_id"]), bool(r["passed"]), bool(r.get("critical_failure", False)), int(r.get("tool_calls", 0)), int(r.get("tokens", 0)), int(r.get("rep", 0)), str(r.get("variant", "")), float(r.get("wall_seconds", 0.0)))
+    if isinstance(r, TrialRow):
+        return r
+    tc, tk = r.get("tool_calls"), r.get("tokens")
+    return TrialRow(str(r["unit_id"]), bool(r["passed"]), bool(r.get("critical_failure", False)), None if tc is None else int(tc), None if tk is None else int(tk), int(r.get("rep", 0)), str(r.get("variant", "")), float(r.get("wall_seconds", 0.0)))
 
 
 def cluster_by_unit(rows: Sequence[TrialRow | Mapping[str, Any]]) -> dict[str, UnitSummary]:
@@ -52,7 +50,7 @@ def cluster_by_unit(rows: Sequence[TrialRow | Mapping[str, Any]]) -> dict[str, U
     for r in rows:
         row = _row(r)
         grouped[row.unit_id].append(row)
-    return {uid: UnitSummary(uid, Fraction(sum(x.passed for x in items), len(items)), any(x.critical_failure for x in items), Fraction(sum(x.tool_calls for x in items), len(items)), Fraction(sum(x.tokens for x in items), len(items)), len(items)) for uid, items in sorted(grouped.items())}
+    return {uid: UnitSummary(uid, Fraction(sum(x.passed for x in items), len(items)), any(x.critical_failure for x in items), Fraction(sum(x.tool_calls for x in items), len(items)) if all(x.tool_calls is not None for x in items) else None, Fraction(sum(x.tokens for x in items), len(items)) if all(x.tokens is not None for x in items) else None, len(items)) for uid, items in sorted(grouped.items())}
 
 
 def paired_binomial_tail(wins: int, losses: int) -> float:
@@ -68,11 +66,12 @@ def noise_band(train_scores_by_rep: Sequence[float]) -> float:
     return 0.0 if reps < 2 else 2.0 * statistics.stdev(train_scores_by_rep) * math.sqrt(2.0 / reps)
 
 
-def _means(units: dict[str, UnitSummary]) -> tuple[Fraction, Fraction, Fraction, int]:
+def _means(units: dict[str, UnitSummary]) -> tuple[Fraction, Fraction | None, Fraction | None, int]:
     n = len(units)
     if not n:
-        return Fraction(0), Fraction(0), Fraction(0), 0
-    return Fraction(sum(u.pass_rate for u in units.values()), n), Fraction(sum(u.tool_calls for u in units.values()), n), Fraction(sum(u.tokens for u in units.values()), n), sum(u.critical_failure for u in units.values())
+        return Fraction(0), None, None, 0
+    vals = units.values()
+    return Fraction(sum(u.pass_rate for u in vals), n), Fraction(sum(u.tool_calls for u in vals), n) if all(u.tool_calls is not None for u in vals) else None, Fraction(sum(u.tokens for u in vals), n) if all(u.tokens is not None for u in vals) else None, sum(u.critical_failure for u in vals)
 
 
 def _check_holdout(m: Mapping[str, Any], winner: str) -> tuple[Sequence, Sequence]:
@@ -114,12 +113,14 @@ def evaluate_tournament(
             creg += int(c.critical_failure and not b.critical_failure)
         raw_p, nu = paired_binomial_tail(wins, losses), len(base_units)
         scored[name] = CandidateResult(name, cp, float(cp - base_pass), wins, losses, nu - wins - losses, nu, raw_p, min(1.0, raw_p * planned), cf, creg, cc, ct)
-        rank_keys.append((cf, creg, -cp, cc, ct, name))  # wall-clock excluded
+        rank_keys.append((cf, creg, -cp, cc is None, cc or Fraction(0), ct is None, ct or Fraction(0), name))  # wall-clock excluded
     winner = min(rank_keys)[-1]
     if isinstance(holdout_loader, Mapping):
         _check_holdout(holdout_loader, winner)
     w = scored[winner]
-    is_economy = w.pass_rate == base_pass and w.losses == 0 and w.critical_regressions == 0 and (w.tool_calls < base_calls or (w.tool_calls == base_calls and w.tokens < base_tokens))
+    calls_lt, calls_eq = w.tool_calls is not None and base_calls is not None and w.tool_calls < base_calls, w.tool_calls == base_calls
+    toks_lt = w.tokens is not None and base_tokens is not None and w.tokens < base_tokens
+    is_economy = w.pass_rate == base_pass and w.losses == 0 and w.critical_regressions == 0 and (calls_lt or (calls_eq and toks_lt))
     verdict = Verdict.PROMOTE
     if w.critical_regressions > 0: verdict = Verdict.REJECT_CRITICAL_REGRESSION
     elif not is_economy and (w.pass_rate <= base_pass or w.train_delta <= band): verdict = Verdict.REJECT_NOISE
