@@ -164,6 +164,14 @@ func (c *ProjectMapCache) ResolveProjectMap(metas []schema.SessionMeta, live []L
 	return projects
 }
 
+// ResolveProjectMapInputs resolves the identities ResolveProjectMap resolved
+// for the same working directories and carried live identities, from the
+// projection a caller retained instead of the rows.
+func (c *ProjectMapCache) ResolveProjectMapInputs(inputs ProjectMapInputs) map[string]identifier.Project {
+	projects, _ := resolveProjectMapInputs(c, inputs, false)
+	return projects
+}
+
 // ResolveProject answers one working directory, serving guarded answers
 // from the cache. It matches identifier.ResolveProject's signature so a
 // request path can substitute it wholesale. Misses run under singleflight — a

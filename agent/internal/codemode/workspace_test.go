@@ -4,10 +4,13 @@ import (
 	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
+	"sync"
 	"testing"
 )
 
@@ -43,7 +46,7 @@ func TestWorkspaceStore_DaemonHashedConfinedBlobsRejectSymlinks(t *testing.T) {
 		}
 
 		// Corrupt one byte on disk; ReadBlob must fail closed with ErrBlobDigestMismatch.
-		blobPath := filepath.Join(sessionDir, workspaceDirName, "blobs", gotHash)
+		blobPath := filepath.Join(sessionDir, WorkspaceDirName, "blobs", gotHash)
 		corrupted := append([]byte(nil), payload...)
 		corrupted[0] ^= 0xff
 		if err := os.WriteFile(blobPath, corrupted, 0o600); err != nil {
@@ -86,7 +89,7 @@ func TestWorkspaceStore_DaemonHashedConfinedBlobsRejectSymlinks(t *testing.T) {
 		sum := sha256.Sum256(secretPayload)
 		targetHash := hex.EncodeToString(sum[:])
 
-		blobsDir := filepath.Join(sessionDir, workspaceDirName, "blobs")
+		blobsDir := filepath.Join(sessionDir, WorkspaceDirName, "blobs")
 		if err := os.MkdirAll(blobsDir, 0o700); err != nil {
 			t.Fatalf("mkdir blobs: %v", err)
 		}
@@ -107,7 +110,7 @@ func TestWorkspaceStore_DaemonHashedConfinedBlobsRejectSymlinks(t *testing.T) {
 
 		// A symlinked blobs/ directory itself must also be refused.
 		sessionDir2 := t.TempDir()
-		wsRoot2 := filepath.Join(sessionDir2, workspaceDirName)
+		wsRoot2 := filepath.Join(sessionDir2, WorkspaceDirName)
 		if err := os.MkdirAll(wsRoot2, 0o700); err != nil {
 			t.Fatalf("mkdir wsRoot2: %v", err)
 		}
@@ -128,7 +131,7 @@ func TestWorkspaceStore_DaemonHashedConfinedBlobsRejectSymlinks(t *testing.T) {
 		sum := sha256.Sum256([]byte("dir-collision"))
 		hash := hex.EncodeToString(sum[:])
 
-		dirEntry := filepath.Join(sessionDir, workspaceDirName, "blobs", hash)
+		dirEntry := filepath.Join(sessionDir, WorkspaceDirName, "blobs", hash)
 		if err := os.MkdirAll(dirEntry, 0o700); err != nil {
 			t.Fatalf("mkdir blob dir: %v", err)
 		}
@@ -187,6 +190,253 @@ func TestWorkspaceStore_DaemonHashedConfinedBlobsRejectSymlinks(t *testing.T) {
 			})
 		}
 	})
+}
+
+func TestCopyGeneration(t *testing.T) {
+	t.Parallel()
+
+	t.Run("copies the generation and only its referenced blobs", func(t *testing.T) {
+		t.Parallel()
+		srcDir := t.TempDir()
+		dstDir := t.TempDir()
+		src := NewWorkspaceStore(srcDir)
+
+		b1Payload := []byte("blob-for-g1")
+		b1, _, err := src.PutBlobStream(bytes.NewReader(b1Payload), MaxBlobBytes)
+		if err != nil {
+			t.Fatalf("PutBlobStream b1: %v", err)
+		}
+		g1 := stageAndPromote(t, src, `{"g":1}`, []string{b1})
+
+		b2Payload := []byte("blob-for-g2")
+		b2, _, err := src.PutBlobStream(bytes.NewReader(b2Payload), MaxBlobBytes)
+		if err != nil {
+			t.Fatalf("PutBlobStream b2: %v", err)
+		}
+		// g2 stays staged: it is a live generation and blob that this copy was
+		// not asked to carry.
+		g2, err := src.StageGeneration([]byte(`{"g":2}`), []string{b2})
+		if err != nil {
+			t.Fatalf("StageGeneration g2: %v", err)
+		}
+
+		if err := CopyGeneration(srcDir, dstDir, g1); err != nil {
+			t.Fatalf("CopyGeneration: %v", err)
+		}
+
+		dst := NewWorkspaceStore(dstDir)
+		if err := dst.PromoteHead(g1); err != nil {
+			t.Fatalf("dst PromoteHead: %v", err)
+		}
+		gotGen, gotSnap, err := dst.LoadHead()
+		if err != nil || gotGen != g1 || string(gotSnap) != `{"g":1}` {
+			t.Fatalf("dst LoadHead = (%q, %q, %v), want (%q, g1, nil)", gotGen, gotSnap, err, g1)
+		}
+		gotB1, err := dst.ReadBlob(b1)
+		if err != nil || !bytes.Equal(gotB1, b1Payload) {
+			t.Fatalf("dst ReadBlob(b1) = (%q, %v), want %q", gotB1, err, b1Payload)
+		}
+		if _, err := dst.ReadBlob(b2); !errors.Is(err, ErrBlobNotFound) {
+			t.Fatalf("dst ReadBlob(uncopied b2) err = %v, want ErrBlobNotFound", err)
+		}
+		if _, err := dst.loadGeneration(g2); !errors.Is(err, ErrGenerationNotFound) {
+			t.Fatalf("dst LoadGeneration(uncopied g2) err = %v, want ErrGenerationNotFound", err)
+		}
+
+		genEntries, err := os.ReadDir(filepath.Join(dstDir, WorkspaceDirName, "generations"))
+		if err != nil {
+			t.Fatalf("ReadDir dst generations: %v", err)
+		}
+		if len(genEntries) != 1 || genEntries[0].Name() != g1+".json" {
+			t.Fatalf("dst generations = %v, want only %s.json", names(genEntries), g1)
+		}
+		blobEntries, err := os.ReadDir(filepath.Join(dstDir, WorkspaceDirName, "blobs"))
+		if err != nil {
+			t.Fatalf("ReadDir dst blobs: %v", err)
+		}
+		if len(blobEntries) != 1 || blobEntries[0].Name() != b1 {
+			t.Fatalf("dst blobs = %v, want only %s", names(blobEntries), b1)
+		}
+
+		for _, path := range []string{
+			filepath.Join(dstDir, WorkspaceDirName),
+			filepath.Join(dstDir, WorkspaceDirName, "generations"),
+			filepath.Join(dstDir, WorkspaceDirName, "blobs"),
+		} {
+			info, err := os.Stat(path)
+			if err != nil {
+				t.Fatalf("stat %s: %v", path, err)
+			}
+			if info.Mode().Perm() != 0o700 {
+				t.Fatalf("mode of %s = %#o, want 0o700", path, info.Mode().Perm())
+			}
+		}
+		for _, path := range []string{
+			filepath.Join(dstDir, WorkspaceDirName, "generations", g1+".json"),
+			filepath.Join(dstDir, WorkspaceDirName, "blobs", b1),
+		} {
+			info, err := os.Stat(path)
+			if err != nil {
+				t.Fatalf("stat %s: %v", path, err)
+			}
+			if info.Mode().Perm() != 0o600 {
+				t.Fatalf("mode of %s = %#o, want 0o600", path, info.Mode().Perm())
+			}
+		}
+
+		// The destination must be self-contained once the source is gone.
+		if err := os.RemoveAll(srcDir); err != nil {
+			t.Fatalf("remove srcDir: %v", err)
+		}
+		gotGen, gotSnap, err = dst.LoadHead()
+		if err != nil || gotGen != g1 || string(gotSnap) != `{"g":1}` {
+			t.Fatalf("dst LoadHead after deleting srcDir = (%q, %q, %v), want (%q, g1, nil)", gotGen, gotSnap, err, g1)
+		}
+		if gotB1, err := dst.ReadBlob(b1); err != nil || !bytes.Equal(gotB1, b1Payload) {
+			t.Fatalf("dst ReadBlob(b1) after deleting srcDir = (%q, %v), want %q", gotB1, err, b1Payload)
+		}
+
+		if err := CopyGeneration(dstDir, dstDir, g1); err != nil {
+			t.Fatalf("same-directory CopyGeneration: %v", err)
+		}
+	})
+
+	t.Run("missing source generation returns ErrPrunedGeneration", func(t *testing.T) {
+		t.Parallel()
+		srcDir, src := newCopySource(t)
+		stageAndPromote(t, src, `{"g":1}`, nil)
+
+		dstDir := t.TempDir()
+		if err := CopyGeneration(srcDir, dstDir, "gen_missing"); !errors.Is(err, ErrPrunedGeneration) {
+			t.Fatalf("missing generation err = %v, want ErrPrunedGeneration", err)
+		}
+
+		emptySrcDir := t.TempDir()
+		if err := CopyGeneration(emptySrcDir, dstDir, "gen_missing"); !errors.Is(err, ErrPrunedGeneration) {
+			t.Fatalf("missing source workspace err = %v, want ErrPrunedGeneration", err)
+		}
+	})
+
+	t.Run("missing referenced blob returns ErrPrunedGeneration", func(t *testing.T) {
+		t.Parallel()
+		srcDir, src := newCopySource(t)
+		hash, _, err := src.PutBlobStream(bytes.NewReader([]byte("soon-missing")), MaxBlobBytes)
+		if err != nil {
+			t.Fatalf("PutBlobStream: %v", err)
+		}
+		g1 := stageAndPromote(t, src, `{"g":1}`, []string{hash})
+		if err := os.Remove(filepath.Join(srcDir, WorkspaceDirName, "blobs", hash)); err != nil {
+			t.Fatalf("remove blob: %v", err)
+		}
+		if err := CopyGeneration(srcDir, t.TempDir(), g1); !errors.Is(err, ErrPrunedGeneration) {
+			t.Fatalf("missing blob err = %v, want ErrPrunedGeneration", err)
+		}
+	})
+
+	t.Run("corrupt referenced blob returns ErrBlobDigestMismatch", func(t *testing.T) {
+		t.Parallel()
+		srcDir, src := newCopySource(t)
+		payload := []byte("blob-that-will-be-corrupted")
+		hash, _, err := src.PutBlobStream(bytes.NewReader(payload), MaxBlobBytes)
+		if err != nil {
+			t.Fatalf("PutBlobStream: %v", err)
+		}
+		g1 := stageAndPromote(t, src, `{"g":1}`, []string{hash})
+		corrupted := append([]byte(nil), payload...)
+		corrupted[0] ^= 0xff
+		if err := os.WriteFile(filepath.Join(srcDir, WorkspaceDirName, "blobs", hash), corrupted, 0o600); err != nil {
+			t.Fatalf("corrupt blob: %v", err)
+		}
+		if err := CopyGeneration(srcDir, t.TempDir(), g1); !errors.Is(err, ErrBlobDigestMismatch) {
+			t.Fatalf("corrupt blob err = %v, want ErrBlobDigestMismatch", err)
+		}
+	})
+
+	t.Run("rejects invalid generation and blob identifiers", func(t *testing.T) {
+		t.Parallel()
+		srcDir, _ := newCopySource(t)
+
+		if err := CopyGeneration(srcDir, t.TempDir(), "../escape"); !errors.Is(err, ErrInvalidGenerationID) {
+			t.Fatalf("invalid generation err = %v, want ErrInvalidGenerationID", err)
+		}
+		if err := CopyGeneration(srcDir, t.TempDir(), ""); !errors.Is(err, ErrInvalidGenerationID) {
+			t.Fatalf("empty generation ID err = %v, want ErrInvalidGenerationID", err)
+		}
+
+		badGenID := "gen_badblob"
+		badHash := strings.Repeat("z", 64)
+		rec := generationRecord{GenID: badGenID, BlobHashes: []string{badHash}, Snapshot: json.RawMessage(`{}`)}
+		encoded, err := json.Marshal(rec)
+		if err != nil {
+			t.Fatalf("marshal generation: %v", err)
+		}
+		genDir := filepath.Join(srcDir, WorkspaceDirName, "generations")
+		if err := os.MkdirAll(genDir, 0o700); err != nil {
+			t.Fatalf("mkdir generations: %v", err)
+		}
+		if err := os.WriteFile(filepath.Join(genDir, badGenID+".json"), encoded, 0o600); err != nil {
+			t.Fatalf("write bad generation: %v", err)
+		}
+		if err := CopyGeneration(srcDir, t.TempDir(), badGenID); !errors.Is(err, ErrInvalidBlobHash) {
+			t.Fatalf("invalid blob hash err = %v, want ErrInvalidBlobHash", err)
+		}
+	})
+
+	t.Run("concurrent copies of one generation serialize under the gc lock", func(t *testing.T) {
+		t.Parallel()
+		srcDir, src := newCopySource(t)
+		g1 := stageAndPromote(t, src, `{"g":1}`, nil)
+		dstDir := t.TempDir()
+
+		var wg sync.WaitGroup
+		errs := make([]error, 4)
+		for i := range errs {
+			wg.Add(1)
+			go func(idx int) {
+				defer wg.Done()
+				errs[idx] = CopyGeneration(srcDir, dstDir, g1)
+			}(i)
+		}
+		wg.Wait()
+		for i, err := range errs {
+			if err != nil {
+				t.Fatalf("concurrent CopyGeneration[%d]: %v", i, err)
+			}
+		}
+		dst := NewWorkspaceStore(dstDir)
+		if err := dst.PromoteHead(g1); err != nil {
+			t.Fatalf("dst PromoteHead: %v", err)
+		}
+		if gotGen, _, err := dst.LoadHead(); err != nil || gotGen != g1 {
+			t.Fatalf("dst LoadHead = (%q, %v), want %q", gotGen, err, g1)
+		}
+	})
+}
+
+func newCopySource(t *testing.T) (string, *WorkspaceStore) {
+	t.Helper()
+	dir := t.TempDir()
+	return dir, NewWorkspaceStore(dir)
+}
+
+func stageAndPromote(t *testing.T, store *WorkspaceStore, snapshot string, blobHashes []string) string {
+	t.Helper()
+	genID, err := store.StageGeneration([]byte(snapshot), blobHashes)
+	if err != nil {
+		t.Fatalf("StageGeneration(%s): %v", snapshot, err)
+	}
+	if err := store.PromoteHead(genID); err != nil {
+		t.Fatalf("PromoteHead(%s): %v", genID, err)
+	}
+	return genID
+}
+
+func names(entries []os.DirEntry) []string {
+	out := make([]string, len(entries))
+	for i, entry := range entries {
+		out[i] = entry.Name()
+	}
+	return out
 }
 
 func TestWorkspaceStore_StagePromoteAndActiveHead(t *testing.T) {
@@ -309,7 +559,7 @@ func TestWorkspaceStore_StagePromoteAndActiveHead(t *testing.T) {
 					t.Fatalf("identical durable snapshot minted %q, want reused %q", g1AfterPromote, g1)
 				}
 				if !inMemory {
-					entries, err := os.ReadDir(filepath.Join(sessionDir, workspaceDirName, "generations"))
+					entries, err := os.ReadDir(filepath.Join(sessionDir, WorkspaceDirName, "generations"))
 					if err != nil {
 						t.Fatalf("ReadDir generations: %v", err)
 					}
@@ -349,7 +599,7 @@ func TestWorkspaceStore_StagePromoteAndActiveHead(t *testing.T) {
 					if inMemory {
 						return len(store.memGenerations)
 					}
-					entries, err := os.ReadDir(filepath.Join(tc.sessionDir, workspaceDirName, "generations"))
+					entries, err := os.ReadDir(filepath.Join(tc.sessionDir, WorkspaceDirName, "generations"))
 					if err != nil {
 						t.Fatalf("ReadDir generations: %v", err)
 					}
