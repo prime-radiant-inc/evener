@@ -468,7 +468,7 @@ export interface OutlineOpen {
 export async function openCachedOutline(
   client: AppwireClientLike | undefined,
   ref: string,
-  options: { now?: number; stillValid?: () => boolean; threadId?: string } = {},
+  options: { now?: number; readerOpened?: boolean; stillValid?: () => boolean; threadId?: string } = {},
 ): Promise<OutlineOpen | undefined> {
   if (client !== undefined && !outlineProtocolEnabled(client)) return undefined;
   if (outlineReadsDisabled(ref)) return undefined;
@@ -476,7 +476,7 @@ export async function openCachedOutline(
   if (port === undefined) return undefined;
   const hubScope = transcriptCacheHubScope();
   const captured = await withTimeout(
-    port.getSessionByRef(hubScope, ref).catch(() => undefined),
+    port.getSessionByRef(hubScope, ref, options.readerOpened === true).catch(() => undefined),
     OUTLINE_OPEN_LOOKUP_MS,
     undefined as { fence: CacheFence; session?: CachedSessionOutline } | undefined,
   );

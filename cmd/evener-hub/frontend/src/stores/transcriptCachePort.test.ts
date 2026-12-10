@@ -9,9 +9,14 @@ import type {
   OutlineCacheWrite,
   ThreadItemPosition,
 } from "@evener/appwire-client";
-import { IDBFactory, IDBKeyRange } from "fake-indexeddb";
+import { IDBDatabase, IDBFactory, IDBKeyRange, IDBObjectStore } from "fake-indexeddb";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { IndexedDBTranscriptCachePort, TRANSCRIPT_CACHE_DATABASE_VERSION } from "./indexedDBTranscriptCache";
+import {
+  IndexedDBTranscriptCachePort,
+  isQuotaExceededError,
+  TRANSCRIPT_CACHE_DATABASE_VERSION,
+  upgradeTranscriptCache,
+} from "./indexedDBTranscriptCache";
 import { SESSION_CACHE_DATABASE_VERSION } from "./sessionCacheSchema";
 import {
   bumpCacheEpochRow,
@@ -19,7 +24,13 @@ import {
   holdNextTransaction,
   neverSettlingFactory,
 } from "./testing/stalledIndexedDB";
-import { MemoryTranscriptCachePort, type TranscriptCachePort, transcriptCacheKey } from "./transcriptCachePort";
+import {
+  MemoryTranscriptCachePort,
+  outlineRow,
+  type TranscriptCachePort,
+  transcriptCacheKey,
+  turnRow,
+} from "./transcriptCachePort";
 
 const HUB = "hub-1";
 const OTHER_HUB = "hub-2";
@@ -31,6 +42,7 @@ const NOW = 1_000;
 
 interface CacheTestOptions {
   maxBytes?: number;
+  softTargetBytes?: number;
   ttlMs?: number;
   now?: () => number;
   lookupDeadlineMs?: number;
@@ -150,13 +162,19 @@ function turn(turnId: string, version = 1): CachedTurnScalars {
   return { turnId, version, metadata: { status: "completed", startedAt: undefined } };
 }
 
-function body(transcriptKey: string, version: number, encodedBytes: number, text = transcriptKey): CachedItemBody {
+function body(
+  transcriptKey: string,
+  version: number,
+  encodedBytes: number,
+  text = transcriptKey,
+  type: "commandExecution" | "agentMessage" = "commandExecution",
+): CachedItemBody {
   return {
     transcriptKey,
     version,
     encodedBytes,
     accessedAt: NOW,
-    item: { id: transcriptKey, turnId: "turn-1", type: "agentMessage", text },
+    item: { id: transcriptKey, turnId: "turn-1", type, text },
   };
 }
 
@@ -190,6 +208,8 @@ function otherSessionWrite(
   sessionId: string,
   incarnation: string,
   archived?: boolean,
+  items: readonly CachedOutlineItem[] = [outlineItem(1)],
+  accessedAt = NOW,
 ): OutlineCacheWrite {
   return outlineWrite({
     hubScope: HUB,
@@ -200,9 +220,10 @@ function otherSessionWrite(
       sessionId,
       requestedRefs: [ref],
       resolvedIdentity: { hubScope: HUB, hostId: HOST, sessionId, incarnation },
+      accessedAt,
       ...(archived === undefined ? {} : { archived }),
     }),
-    items: [outlineItem(1)],
+    items,
   });
 }
 
@@ -210,7 +231,7 @@ function entries(items: readonly CachedOutlineItem[]): number[] {
   return items.map((item) => item.position.entry);
 }
 
-describe.each(CACHE_CASES)("%s transcript cache", (_kind, create) => {
+describe.each(CACHE_CASES)("%s transcript cache", (kind, create) => {
   const opened: CacheHarness[] = [];
 
   afterEach(async () => {
@@ -271,8 +292,8 @@ describe.each(CACHE_CASES)("%s transcript cache", (_kind, create) => {
     expect((await cache.getSessionByRef(HUB, "missing-ref")).session).toBeUndefined();
   });
 
-  it("refuses writes captured before a ref deletion and keeps the tombstone across eviction", async () => {
-    const cache = port({ maxBytes: 200 });
+  it("refuses writes captured before a ref deletion and keeps the tombstone across deletion", async () => {
+    const cache = port();
     const beforeDelete = await cache.readFence(HUB, [REF]);
     await cache.deleteSessionsByRefs(HUB, [REF]);
     const afterDelete = await cache.readFence(HUB, [REF]);
@@ -299,8 +320,12 @@ describe.each(CACHE_CASES)("%s transcript cache", (_kind, create) => {
         turns: [],
       }),
     ).toBe("applied");
+    expect((await cache.getSession(HUB, transcriptCacheKey(HUB, HOST, SESSION, INCARNATION))).session).toBeDefined();
+    await cache.deleteSessionsByRefs(HUB, [REF]);
     expect((await cache.getSession(HUB, transcriptCacheKey(HUB, HOST, SESSION, INCARNATION))).session).toBeUndefined();
-    expect((await cache.readFence(HUB, [REF])).refGenerations[REF]).toBe(1);
+    expect((await cache.getSession(HUB, otherKey)).session).toBeDefined();
+    expect((await cache.readFence(HUB, [REF])).refGenerations[REF]).toBe(2);
+    expect((await cache.readFence(HUB, [otherRef])).refGenerations[otherRef]).toBe(0);
   });
 
   it("orders source authority by boot, epoch, incarnation and snapshot length", async () => {
@@ -534,7 +559,17 @@ describe.each(CACHE_CASES)("%s transcript cache", (_kind, create) => {
     const key = transcriptCacheKey(HUB, HOST, SESSION, INCARNATION);
     const fence = await cache.readFence(HUB, [REF]);
     expect(await cache.putBodies(HUB, key, [body("transcript-1", 1, 100)], fence, [REF])).toBe("session-missing");
-    expect(await cache.putOutline(outlineWrite({ items: [outlineItem(1)] }))).toBe("applied");
+    expect(
+      await cache.putOutline(
+        outlineWrite({
+          items: [
+            outlineItem(1, {
+              item: { id: "item-1", turnId: "turn-1", type: "commandExecution", text: "" },
+            }),
+          ],
+        }),
+      ),
+    ).toBe("applied");
     expect((await cache.getBodies(HUB, key, ["transcript-1"])).size).toBe(0);
     expect(await cache.putBodies(HUB, key, [body("transcript-1", 1, 100)], fence, [REF])).toBe("applied");
     const fresh = await cache.readFence(HUB, [REF]);
@@ -557,198 +592,205 @@ describe.each(CACHE_CASES)("%s transcript cache", (_kind, create) => {
     expect(await cache.putBodies(HUB, key, [body("transcript-2", 4, 100)], fresh, [REF])).toBe("session-missing");
   });
 
-  it("evicts expired sessions, then non-active bodies, active bodies, and whole non-active sessions", async () => {
-    let now = NOW;
-    const expiring = port({ ttlMs: 1_000, now: () => now });
-    expect(
-      await expiring.putOutline(
-        outlineWrite({ meta: sessionMeta(INCARNATION, { archived: true }), items: [outlineItem(1)] }),
-      ),
-    ).toBe("applied");
-    now = NOW + 5_000;
-    const secondKey = transcriptCacheKey(HUB, HOST, "session-2", "inc-2");
-    expect(
-      await expiring.putOutline({
-        hubScope: HUB,
-        cacheKey: secondKey,
-        mode: "replace",
-        fence: await expiring.readFence(HUB, ["ref-2"]),
-        sourceAuthority: authority({ incarnation: "inc-2" }),
-        meta: sessionMeta("inc-2", {
+  // The memory port keeps the legacy strict budget and TTL policy. The web
+  // port makes the same decisions in metadata-only housekeeping, covered by
+  // its own checks below.
+  if (kind === "memory") {
+    it("evicts expired sessions, then non-active bodies, active bodies, and whole non-active sessions", async () => {
+      let now = NOW;
+      const expiring = port({ ttlMs: 1_000, now: () => now });
+      expect(
+        await expiring.putOutline(
+          outlineWrite({ meta: sessionMeta(INCARNATION, { archived: true }), items: [outlineItem(1)] }),
+        ),
+      ).toBe("applied");
+      now = NOW + 5_000;
+      const secondKey = transcriptCacheKey(HUB, HOST, "session-2", "inc-2");
+      expect(
+        await expiring.putOutline({
+          hubScope: HUB,
           cacheKey: secondKey,
-          sessionId: "session-2",
-          requestedRefs: ["ref-2"],
-          resolvedIdentity: { hubScope: HUB, hostId: HOST, sessionId: "session-2", incarnation: "inc-2" },
-          savedAt: now,
-          accessedAt: now,
+          mode: "replace",
+          fence: await expiring.readFence(HUB, ["ref-2"]),
+          sourceAuthority: authority({ incarnation: "inc-2" }),
+          meta: sessionMeta("inc-2", {
+            cacheKey: secondKey,
+            sessionId: "session-2",
+            requestedRefs: ["ref-2"],
+            resolvedIdentity: { hubScope: HUB, hostId: HOST, sessionId: "session-2", incarnation: "inc-2" },
+            savedAt: now,
+            accessedAt: now,
+          }),
+          items: [outlineItem(1)],
+          turns: [],
         }),
-        items: [outlineItem(1)],
-        turns: [],
-      }),
-    ).toBe("applied");
-    expect(
-      (await expiring.getSession(HUB, transcriptCacheKey(HUB, HOST, SESSION, INCARNATION))).session,
-    ).toBeUndefined();
-    expect(await expiring.count(HUB)).toBe(1);
+      ).toBe("applied");
+      expect(
+        (await expiring.getSession(HUB, transcriptCacheKey(HUB, HOST, SESSION, INCARNATION))).session,
+      ).toBeUndefined();
+      expect(await expiring.count(HUB)).toBe(1);
 
-    const budget = 80_000;
-    const bodies = port({ maxBytes: budget });
-    const keyA = transcriptCacheKey(HUB, HOST, SESSION, INCARNATION);
-    const keyB = transcriptCacheKey(HUB, HOST, "session-2", "inc-2");
-    const otherWrite = (key: string, ref: string) => ({
-      hubScope: HUB,
-      cacheKey: key,
-      mode: "replace" as const,
-      fence: { clearEpoch: 0, refGenerations: { [ref]: 0 } },
-      sourceAuthority: authority({ incarnation: "inc-2" }),
-      meta: sessionMeta("inc-2", {
-        cacheKey: key,
-        sessionId: "session-2",
-        requestedRefs: [ref],
-        resolvedIdentity: { hubScope: HUB, hostId: HOST, sessionId: "session-2", incarnation: "inc-2" },
-      }),
-      items: [outlineItem(1)],
-      turns: [],
-    });
-    expect(await bodies.putOutline(outlineWrite({ items: [outlineItem(1)] }))).toBe("applied");
-    expect(await bodies.putBodies(HUB, keyA, [body("a-1", 1, 50_000)], await bodies.readFence(HUB, [REF]), [REF])).toBe(
-      "applied",
-    );
-    expect(await bodies.putOutline(otherWrite(keyB, "ref-2"))).toBe("applied");
-    expect(
-      await bodies.putBodies(HUB, keyB, [body("b-1", 1, 50_000)], await bodies.readFence(HUB, ["ref-2"]), ["ref-2"]),
-    ).toBe("applied");
-    expect((await bodies.getBodies(HUB, keyA, ["a-1"])).size).toBe(0);
-    expect((await bodies.getBodies(HUB, keyB, ["b-1"])).has("b-1")).toBe(true);
-    expect((await bodies.getSession(HUB, keyA)).session).toBeDefined();
-    expect(await bodies.putBodies(HUB, keyA, [body("a-2", 1, 50_000)], await bodies.readFence(HUB, [REF]), [REF])).toBe(
-      "applied",
-    );
-    expect((await bodies.getBodies(HUB, keyA, ["a-1"])).size).toBe(0);
-    expect((await bodies.getBodies(HUB, keyA, ["a-2"])).has("a-2")).toBe(true);
-    expect((await bodies.getSession(HUB, keyA)).session).toBeDefined();
-    expect(await bodies.putBodies(HUB, keyA, [body("a-3", 1, 50_000)], await bodies.readFence(HUB, [REF]), [REF])).toBe(
-      "applied",
-    );
-    expect((await bodies.getBodies(HUB, keyA, ["a-2"])).size).toBe(0);
-    expect((await bodies.getBodies(HUB, keyA, ["a-3"])).has("a-3")).toBe(true);
-    expect((await bodies.getSession(HUB, keyA)).session).toBeDefined();
-
-    const tiny = port({ maxBytes: 200 });
-    const tinyKeyA = transcriptCacheKey(HUB, HOST, SESSION, INCARNATION);
-    const tinyKeyB = transcriptCacheKey(HUB, HOST, "session-2", "inc-2");
-    expect(await tiny.putOutline(outlineWrite({ items: [outlineItem(1)] }))).toBe("applied");
-    expect(await tiny.putOutline(otherWrite(tinyKeyB, "ref-2"))).toBe("applied");
-    expect((await tiny.getSession(HUB, tinyKeyA)).session).toBeUndefined();
-    expect((await tiny.getSession(HUB, tinyKeyB)).session).toBeDefined();
-    expect(await tiny.putOutline(outlineWrite({ items: [outlineItem(1)] }))).toBe("applied");
-    const tinySession = (await tiny.getSession(HUB, tinyKeyA)).session;
-    expect(tinySession === undefined ? 0 : tinySession.meta.outlineBytes).toBeGreaterThan(200);
-    expect(await tiny.putBodies(HUB, tinyKeyA, [body("a-1", 1, 10)], await tiny.readFence(HUB, [REF]), [REF])).toBe(
-      "skipped",
-    );
-    expect((await tiny.getBodies(HUB, tinyKeyA, ["a-1"])).size).toBe(0);
-  });
-
-  it("skips a body write that cannot fit after eviction", async () => {
-    const cache = port({ maxBytes: 50 });
-    const key = transcriptCacheKey(HUB, HOST, SESSION, INCARNATION);
-    expect(await cache.putOutline(outlineWrite({ items: [outlineItem(1)] }))).toBe("applied");
-    const outline = (await cache.getSession(HUB, key)).session;
-    expect(outline === undefined ? 0 : outline.meta.outlineBytes).toBeGreaterThan(50);
-    expect(await cache.putBodies(HUB, key, [body("a-1", 1, 10)], await cache.readFence(HUB, [REF]), [REF])).toBe(
-      "skipped",
-    );
-    expect((await cache.getBodies(HUB, key, ["a-1"])).size).toBe(0);
-  });
-
-  it("evicts a whole non-active session to fit a body write", async () => {
-    const maxBytes = 4_000;
-    const cache = port({ maxBytes });
-    const keyA = transcriptCacheKey(HUB, HOST, SESSION, INCARNATION);
-    const keyB = transcriptCacheKey(HUB, HOST, "session-2", "inc-2");
-    expect(await cache.putOutline(outlineWrite({ items: [outlineItem(1)] }))).toBe("applied");
-    expect(
-      await cache.putOutline({
+      const budget = 80_000;
+      const bodies = port({ maxBytes: budget });
+      const keyA = transcriptCacheKey(HUB, HOST, SESSION, INCARNATION);
+      const keyB = transcriptCacheKey(HUB, HOST, "session-2", "inc-2");
+      const otherWrite = (key: string, ref: string) => ({
         hubScope: HUB,
-        cacheKey: keyB,
-        mode: "replace",
-        fence: await cache.readFence(HUB, ["ref-2"]),
+        cacheKey: key,
+        mode: "replace" as const,
+        fence: { clearEpoch: 0, refGenerations: { [ref]: 0 } },
         sourceAuthority: authority({ incarnation: "inc-2" }),
         meta: sessionMeta("inc-2", {
-          cacheKey: keyB,
+          cacheKey: key,
           sessionId: "session-2",
-          requestedRefs: ["ref-2"],
+          requestedRefs: [ref],
           resolvedIdentity: { hubScope: HUB, hostId: HOST, sessionId: "session-2", incarnation: "inc-2" },
         }),
         items: [outlineItem(1)],
         turns: [],
-      }),
-    ).toBe("applied");
-    const outlineBytesA = (await cache.getSession(HUB, keyA)).session?.meta.outlineBytes ?? 0;
-    // This body fits only once the other session's outline is gone.
-    const size = maxBytes - outlineBytesA;
-    expect(size).toBeGreaterThan(0);
-    expect(await cache.putBodies(HUB, keyA, [body("a-1", 1, size)], await cache.readFence(HUB, [REF]), [REF])).toBe(
-      "applied",
-    );
-    expect((await cache.getSession(HUB, keyB)).session).toBeUndefined();
-    expect((await cache.getBodies(HUB, keyA, ["a-1"])).has("a-1")).toBe(true);
-  });
+      });
+      expect(await bodies.putOutline(outlineWrite({ items: [outlineItem(1)] }))).toBe("applied");
+      expect(
+        await bodies.putBodies(HUB, keyA, [body("a-1", 1, 50_000)], await bodies.readFence(HUB, [REF]), [REF]),
+      ).toBe("applied");
+      expect(await bodies.putOutline(otherWrite(keyB, "ref-2"))).toBe("applied");
+      expect(
+        await bodies.putBodies(HUB, keyB, [body("b-1", 1, 50_000)], await bodies.readFence(HUB, ["ref-2"]), ["ref-2"]),
+      ).toBe("applied");
+      expect((await bodies.getBodies(HUB, keyA, ["a-1"])).size).toBe(0);
+      expect((await bodies.getBodies(HUB, keyB, ["b-1"])).has("b-1")).toBe(true);
+      expect((await bodies.getSession(HUB, keyA)).session).toBeDefined();
+      expect(
+        await bodies.putBodies(HUB, keyA, [body("a-2", 1, 50_000)], await bodies.readFence(HUB, [REF]), [REF]),
+      ).toBe("applied");
+      expect((await bodies.getBodies(HUB, keyA, ["a-1"])).size).toBe(0);
+      expect((await bodies.getBodies(HUB, keyA, ["a-2"])).has("a-2")).toBe(true);
+      expect((await bodies.getSession(HUB, keyA)).session).toBeDefined();
+      expect(
+        await bodies.putBodies(HUB, keyA, [body("a-3", 1, 50_000)], await bodies.readFence(HUB, [REF]), [REF]),
+      ).toBe("applied");
+      expect((await bodies.getBodies(HUB, keyA, ["a-2"])).size).toBe(0);
+      expect((await bodies.getBodies(HUB, keyA, ["a-3"])).has("a-3")).toBe(true);
+      expect((await bodies.getSession(HUB, keyA)).session).toBeDefined();
 
-  it("keeps a replaced body out of eviction and skips net growth that still exceeds the cap", async () => {
-    const maxBytes = 4_000;
-    const cache = port({ maxBytes });
-    const key = transcriptCacheKey(HUB, HOST, SESSION, INCARNATION);
-    expect(await cache.putOutline(outlineWrite({ items: [outlineItem(1)] }))).toBe("applied");
-    const outlineBytes = (await cache.getSession(HUB, key)).session?.meta.outlineBytes ?? 0;
-    expect(await cache.putBodies(HUB, key, [body("a-1", 1, 50)], await cache.readFence(HUB, [REF]), [REF])).toBe(
-      "applied",
-    );
-    const grown = maxBytes - outlineBytes + 10;
-    expect(grown).toBeGreaterThan(50);
-    expect(grown).toBeLessThanOrEqual(maxBytes);
-    expect(await cache.putBodies(HUB, key, [body("a-1", 2, grown)], await cache.readFence(HUB, [REF]), [REF])).toBe(
-      "skipped",
-    );
-    const stored = (await cache.getBodies(HUB, key, ["a-1"])).get("a-1");
-    expect(stored?.version).toBe(1);
-    expect(stored?.encodedBytes).toBe(50);
-  });
+      const tiny = port({ maxBytes: 200 });
+      const tinyKeyA = transcriptCacheKey(HUB, HOST, SESSION, INCARNATION);
+      const tinyKeyB = transcriptCacheKey(HUB, HOST, "session-2", "inc-2");
+      expect(await tiny.putOutline(outlineWrite({ items: [outlineItem(1)] }))).toBe("applied");
+      expect(await tiny.putOutline(otherWrite(tinyKeyB, "ref-2"))).toBe("applied");
+      expect((await tiny.getSession(HUB, tinyKeyA)).session).toBeUndefined();
+      expect((await tiny.getSession(HUB, tinyKeyB)).session).toBeDefined();
+      expect(await tiny.putOutline(outlineWrite({ items: [outlineItem(1)] }))).toBe("applied");
+      const tinySession = (await tiny.getSession(HUB, tinyKeyA)).session;
+      expect(tinySession === undefined ? 0 : tinySession.meta.outlineBytes).toBeGreaterThan(200);
+      expect(await tiny.putBodies(HUB, tinyKeyA, [body("a-1", 1, 10)], await tiny.readFence(HUB, [REF]), [REF])).toBe(
+        "skipped",
+      );
+      expect((await tiny.getBodies(HUB, tinyKeyA, ["a-1"])).size).toBe(0);
+    });
 
-  it("expires archived sessions past the TTL while keeping unarchived sessions", async () => {
-    let now = NOW;
-    const cache = port({ ttlMs: 1_000, now: () => now });
-    const archivedKey = transcriptCacheKey(HUB, HOST, "session-archived", "inc-a");
-    const unarchivedKey = transcriptCacheKey(HUB, HOST, "session-unarchived", "inc-u");
-    expect(
-      await cache.putOutline(otherSessionWrite(archivedKey, "ref-archived", "session-archived", "inc-a", true)),
-    ).toBe("applied");
-    expect(
-      await cache.putOutline(otherSessionWrite(unarchivedKey, "ref-unarchived", "session-unarchived", "inc-u")),
-    ).toBe("applied");
-    now = NOW + 5_000;
-    const freshKey = transcriptCacheKey(HUB, HOST, "session-fresh", "inc-f");
-    expect(await cache.putOutline(otherSessionWrite(freshKey, "ref-fresh", "session-fresh", "inc-f"))).toBe("applied");
-    expect((await cache.getSession(HUB, archivedKey)).session).toBeUndefined();
-    expect((await cache.getSession(HUB, unarchivedKey)).session).toBeDefined();
-    expect((await cache.getSession(HUB, freshKey)).session).toBeDefined();
-  });
+    it("skips a body write that cannot fit after eviction", async () => {
+      const cache = port({ maxBytes: 50 });
+      const key = transcriptCacheKey(HUB, HOST, SESSION, INCARNATION);
+      expect(await cache.putOutline(outlineWrite({ items: [outlineItem(1)] }))).toBe("applied");
+      const outline = (await cache.getSession(HUB, key)).session;
+      expect(outline === undefined ? 0 : outline.meta.outlineBytes).toBeGreaterThan(50);
+      expect(await cache.putBodies(HUB, key, [body("a-1", 1, 10)], await cache.readFence(HUB, [REF]), [REF])).toBe(
+        "skipped",
+      );
+      expect((await cache.getBodies(HUB, key, ["a-1"])).size).toBe(0);
+    });
 
-  it("counts an unarchived session past the TTL but not an archived one", async () => {
-    let now = NOW;
-    const cache = port({ ttlMs: 1_000, now: () => now });
-    const archivedKey = transcriptCacheKey(HUB, HOST, "session-archived", "inc-a");
-    const unarchivedKey = transcriptCacheKey(HUB, HOST, "session-unarchived", "inc-u");
-    expect(
-      await cache.putOutline(otherSessionWrite(archivedKey, "ref-archived", "session-archived", "inc-a", true)),
-    ).toBe("applied");
-    expect(
-      await cache.putOutline(otherSessionWrite(unarchivedKey, "ref-unarchived", "session-unarchived", "inc-u")),
-    ).toBe("applied");
-    now = NOW + 5_000;
-    expect(await cache.count(HUB)).toBe(1);
-  });
+    it("evicts a whole non-active session to fit a body write", async () => {
+      const maxBytes = 4_000;
+      const cache = port({ maxBytes });
+      const keyA = transcriptCacheKey(HUB, HOST, SESSION, INCARNATION);
+      const keyB = transcriptCacheKey(HUB, HOST, "session-2", "inc-2");
+      expect(await cache.putOutline(outlineWrite({ items: [outlineItem(1)] }))).toBe("applied");
+      expect(
+        await cache.putOutline({
+          hubScope: HUB,
+          cacheKey: keyB,
+          mode: "replace",
+          fence: await cache.readFence(HUB, ["ref-2"]),
+          sourceAuthority: authority({ incarnation: "inc-2" }),
+          meta: sessionMeta("inc-2", {
+            cacheKey: keyB,
+            sessionId: "session-2",
+            requestedRefs: ["ref-2"],
+            resolvedIdentity: { hubScope: HUB, hostId: HOST, sessionId: "session-2", incarnation: "inc-2" },
+          }),
+          items: [outlineItem(1)],
+          turns: [],
+        }),
+      ).toBe("applied");
+      const outlineBytesA = (await cache.getSession(HUB, keyA)).session?.meta.outlineBytes ?? 0;
+      // This body fits only once the other session's outline is gone.
+      const size = maxBytes - outlineBytesA;
+      expect(size).toBeGreaterThan(0);
+      expect(await cache.putBodies(HUB, keyA, [body("a-1", 1, size)], await cache.readFence(HUB, [REF]), [REF])).toBe(
+        "applied",
+      );
+      expect((await cache.getSession(HUB, keyB)).session).toBeUndefined();
+      expect((await cache.getBodies(HUB, keyA, ["a-1"])).has("a-1")).toBe(true);
+    });
+
+    it("keeps a replaced body out of eviction and skips net growth that still exceeds the cap", async () => {
+      const maxBytes = 4_000;
+      const cache = port({ maxBytes });
+      const key = transcriptCacheKey(HUB, HOST, SESSION, INCARNATION);
+      expect(await cache.putOutline(outlineWrite({ items: [outlineItem(1)] }))).toBe("applied");
+      const outlineBytes = (await cache.getSession(HUB, key)).session?.meta.outlineBytes ?? 0;
+      expect(await cache.putBodies(HUB, key, [body("a-1", 1, 50)], await cache.readFence(HUB, [REF]), [REF])).toBe(
+        "applied",
+      );
+      const grown = maxBytes - outlineBytes + 10;
+      expect(grown).toBeGreaterThan(50);
+      expect(grown).toBeLessThanOrEqual(maxBytes);
+      expect(await cache.putBodies(HUB, key, [body("a-1", 2, grown)], await cache.readFence(HUB, [REF]), [REF])).toBe(
+        "skipped",
+      );
+      const stored = (await cache.getBodies(HUB, key, ["a-1"])).get("a-1");
+      expect(stored?.version).toBe(1);
+      expect(stored?.encodedBytes).toBe(50);
+    });
+
+    it("expires archived sessions past the TTL while keeping unarchived sessions", async () => {
+      let now = NOW;
+      const cache = port({ ttlMs: 1_000, now: () => now });
+      const archivedKey = transcriptCacheKey(HUB, HOST, "session-archived", "inc-a");
+      const unarchivedKey = transcriptCacheKey(HUB, HOST, "session-unarchived", "inc-u");
+      expect(
+        await cache.putOutline(otherSessionWrite(archivedKey, "ref-archived", "session-archived", "inc-a", true)),
+      ).toBe("applied");
+      expect(
+        await cache.putOutline(otherSessionWrite(unarchivedKey, "ref-unarchived", "session-unarchived", "inc-u")),
+      ).toBe("applied");
+      now = NOW + 5_000;
+      const freshKey = transcriptCacheKey(HUB, HOST, "session-fresh", "inc-f");
+      expect(await cache.putOutline(otherSessionWrite(freshKey, "ref-fresh", "session-fresh", "inc-f"))).toBe(
+        "applied",
+      );
+      expect((await cache.getSession(HUB, archivedKey)).session).toBeUndefined();
+      expect((await cache.getSession(HUB, unarchivedKey)).session).toBeDefined();
+      expect((await cache.getSession(HUB, freshKey)).session).toBeDefined();
+    });
+
+    it("counts an unarchived session past the TTL but not an archived one", async () => {
+      let now = NOW;
+      const cache = port({ ttlMs: 1_000, now: () => now });
+      const archivedKey = transcriptCacheKey(HUB, HOST, "session-archived", "inc-a");
+      const unarchivedKey = transcriptCacheKey(HUB, HOST, "session-unarchived", "inc-u");
+      expect(
+        await cache.putOutline(otherSessionWrite(archivedKey, "ref-archived", "session-archived", "inc-a", true)),
+      ).toBe("applied");
+      expect(
+        await cache.putOutline(otherSessionWrite(unarchivedKey, "ref-unarchived", "session-unarchived", "inc-u")),
+      ).toBe("applied");
+      now = NOW + 5_000;
+      expect(await cache.count(HUB)).toBe(1);
+    });
+  }
 
   it("marks a cached session archived by ref and ignores uncached refs", async () => {
     const cache = port();
@@ -773,9 +815,31 @@ describe.each(CACHE_CASES)("%s transcript cache", (_kind, create) => {
 });
 
 describe("IndexedDBTranscriptCachePort", () => {
-  it("drops every legacy v4 store on the v5 upgrade and opens usable v5 stores", async () => {
-    expect(SESSION_CACHE_DATABASE_VERSION).toBe(5);
-    expect(TRANSCRIPT_CACHE_DATABASE_VERSION).toBe(5);
+  const opened: CacheHarness[] = [];
+
+  afterEach(async () => {
+    for (const harness of opened.splice(0)) await harness.dispose();
+  });
+
+  function port(options: CacheTestOptions = {}): CachePortWithSessionLookup {
+    const harness = indexedDBHarness(options);
+    opened.push(harness);
+    return harness.port;
+  }
+
+  async function settleIdleHousekeeping(): Promise<void> {
+    const hold = holdNextTransaction(
+      ["sessionMeta", "itemBodies", "sessionRefs", "outlineItems", "turns"],
+      "readwrite",
+    );
+    await vi.advanceTimersByTimeAsync(30_000);
+    await hold.reached;
+    hold.release();
+  }
+
+  it("drops every legacy v4 store on the v6 upgrade and opens usable v6 stores", async () => {
+    expect(SESSION_CACHE_DATABASE_VERSION).toBe(6);
+    expect(TRANSCRIPT_CACHE_DATABASE_VERSION).toBe(6);
     const indexedDB = new IDBFactory();
     const name = `transcript-cache-upgrade-${crypto.randomUUID()}`;
     // The synthetic predecessor is a literal v4 database, so the port's open
@@ -858,12 +922,68 @@ describe("IndexedDBTranscriptCachePort", () => {
     }
   });
 
-  it("bumps the stored clear epoch through the v5 cacheState row", async () => {
+  it("resets v5 derived rows on the v6 upgrade while keeping both fences", async () => {
+    const indexedDB = new IDBFactory();
+    const name = `transcript-cache-v5-reset-${crypto.randomUUID()}`;
+    const key = transcriptCacheKey(HUB, HOST, SESSION, INCARNATION);
+    const seed = new Promise<void>((resolve, reject) => {
+      const request = indexedDB.open(name, 5);
+      request.addEventListener(
+        "upgradeneeded",
+        () => {
+          upgradeTranscriptCache(request.result);
+        },
+        { once: true },
+      );
+      request.addEventListener(
+        "success",
+        () => {
+          const database = request.result;
+          const transaction = database.transaction(
+            ["cacheState", "refGenerations", "sessionMeta", "sessionRefs", "outlineItems", "turns", "itemBodies"],
+            "readwrite",
+          );
+          transaction.objectStore("cacheState").put({ hubScope: HUB, clearEpoch: 7 });
+          transaction.objectStore("refGenerations").put({ hubScope: HUB, ref: REF, generation: 3 });
+          transaction.objectStore("sessionMeta").put(sessionMeta());
+          transaction.objectStore("sessionRefs").put({ hubScope: HUB, ref: REF, cacheKey: key, updatedAt: NOW });
+          transaction.objectStore("outlineItems").put(outlineRow(key, outlineItem(1)));
+          transaction.objectStore("turns").put(turnRow(key, turn("turn-1")));
+          transaction.objectStore("itemBodies").put({ cacheKey: key, ...body("transcript-1", 1, 100) });
+          transactionDone(transaction).then(() => {
+            database.close();
+            resolve();
+          }, reject);
+        },
+        { once: true },
+      );
+      request.addEventListener("error", () => reject(request.error), { once: true });
+    });
+    await seed;
+    const cache = new IndexedDBTranscriptCachePort({
+      indexedDB,
+      keyRange: IDBKeyRange,
+      databaseName: name,
+      now: () => NOW,
+    });
+    try {
+      expect(await cache.readFence(HUB, [REF])).toEqual({ clearEpoch: 7, refGenerations: { [REF]: 3 } });
+      expect(await cache.count(HUB)).toBe(0);
+      expect((await cache.getSessionByRef(HUB, REF)).session).toBeUndefined();
+      expect(await cache.putOutline(outlineWrite({ fence: await cache.readFence(HUB, [REF]) }))).toBe("applied");
+      expect(await cache.count(HUB)).toBe(1);
+    } finally {
+      cache.close();
+      await deleteDatabase(indexedDB, name);
+    }
+  });
+
+  it("bumps the stored clear epoch through the v6 cacheState row", async () => {
     const indexedDB = new IDBFactory();
     const name = `transcript-cache-epoch-${crypto.randomUUID()}`;
     const cache = new IndexedDBTranscriptCachePort({ indexedDB, keyRange: IDBKeyRange, databaseName: name });
     try {
-      // Create the v5 stores through the port, then move the epoch row behind
+      // Create the v6 stores through the port, then move the epoch row behind
       // its back the way a sibling tab's committed clear would.
       expect(await cache.readFence(HUB, [REF])).toEqual({ clearEpoch: 0, refGenerations: { [REF]: 0 } });
       await bumpCacheEpochRow(indexedDB, 7, HUB, name);
@@ -936,7 +1056,7 @@ describe("IndexedDBTranscriptCachePort", () => {
     }
   });
 
-  it("round-trips paged outline rows across a reopen and evicts them durably", async () => {
+  it("round-trips paged outline rows across a reopen and keeps them without a write-time sweep", async () => {
     const indexedDB = new IDBFactory();
     const name = `transcript-cache-reopen-${crypto.randomUUID()}`;
     const open = (options: CacheTestOptions = {}) =>
@@ -983,8 +1103,8 @@ describe("IndexedDBTranscriptCachePort", () => {
     } finally {
       second.close();
     }
-    // A budget the stored session cannot fit evicts it durably once another
-    // session is written, and the next reopen cannot find it.
+    // A small configured target is a soft idle-cleanup target, not a write-time
+    // cap: writing another session keeps both until housekeeping says otherwise.
     const third = open({ maxBytes: 200 });
     try {
       expect(await third.count(HUB)).toBe(1);
@@ -1011,11 +1131,280 @@ describe("IndexedDBTranscriptCachePort", () => {
     }
     const fourth = open();
     try {
-      expect((await fourth.getSessionByRef(HUB, REF)).session).toBeUndefined();
-      expect(await fourth.count(HUB)).toBe(1);
+      const session = (await fourth.getSessionByRef(HUB, REF)).session;
+      expect(session === undefined ? [] : entries(session.items)).toEqual([3, 4, 5, 6]);
+      expect(await fourth.count(HUB)).toBe(2);
     } finally {
       fourth.close();
       await deleteDatabase(indexedDB, name);
     }
+  });
+
+  it("refreshes recency only for foreground opens and at most once an hour", async () => {
+    let now = NOW;
+    const cache = port({ now: () => now });
+    await cache.putOutline(outlineWrite({ items: [outlineItem(1)] }));
+    now += 2 * 60 * 60 * 1000;
+    expect((await cache.getSessionByRef(HUB, REF)).session?.meta.accessedAt).toBe(NOW);
+    expect((await cache.getSessionByRef(HUB, REF, true)).session?.meta.accessedAt).toBe(now);
+    const refreshed = now;
+    now += 60 * 1000;
+    expect((await cache.getSessionByRef(HUB, REF, true)).session?.meta.accessedAt).toBe(refreshed);
+  });
+
+  it("counts a cold archived session instead of expiring it on read", async () => {
+    let now = NOW;
+    const cache = port({ now: () => now });
+    await cache.putOutline(
+      outlineWrite({ meta: sessionMeta(INCARNATION, { archived: true }), items: [outlineItem(1)] }),
+    );
+    now += 365 * 24 * 60 * 60 * 1000;
+    expect(await cache.count(HUB)).toBe(1);
+    expect((await cache.getSessionByRef(HUB, REF)).session).toBeDefined();
+  });
+
+  it("keeps old sessions and optional bodies while total size stays between passes", async () => {
+    let now = NOW;
+    const cache = port({ maxBytes: 100, now: () => now });
+    const archivedKey = transcriptCacheKey(HUB, HOST, "session-archived", "inc-a");
+    const unarchivedKey = transcriptCacheKey(HUB, HOST, "session-unarchived", "inc-u");
+    expect(
+      await cache.putOutline(otherSessionWrite(archivedKey, "ref-archived", "session-archived", "inc-a", true)),
+    ).toBe("applied");
+    expect(
+      await cache.putOutline(otherSessionWrite(unarchivedKey, "ref-unarchived", "session-unarchived", "inc-u")),
+    ).toBe("applied");
+    const unarchivedFence = await cache.readFence(HUB, ["ref-unarchived"]);
+    expect(
+      await cache.putBodies(HUB, unarchivedKey, [body("optional-1", 1, 60)], unarchivedFence, ["ref-unarchived"]),
+    ).toBe("applied");
+    now += 365 * 24 * 60 * 60 * 1000;
+    expect(await cache.count(HUB)).toBe(2);
+    expect((await cache.getSession(HUB, archivedKey)).session).toBeDefined();
+    expect((await cache.getBodies(HUB, unarchivedKey, ["optional-1"])).has("optional-1")).toBe(true);
+  });
+
+  it("keeps a full chat outline when housekeeping clears optional payloads", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const now = 2 * 60 * 60 * 1000;
+      const cache = port({ softTargetBytes: 100, now: () => now });
+      const coldKey = transcriptCacheKey(HUB, HOST, "session-cold", "inc-c");
+      const coldRef = "ref-cold";
+      expect(
+        await cache.putOutline(
+          otherSessionWrite(coldKey, coldRef, "session-cold", "inc-c", false, [
+            outlineItem(1, {
+              item: { id: "item-1", turnId: "turn-1", type: "agentMessage", text: "the retained chat" },
+            }),
+          ]),
+        ),
+      ).toBe("applied");
+      expect(
+        await cache.putBodies(HUB, coldKey, [body("optional-1", 1, 60)], await cache.readFence(HUB, [coldRef]), [
+          coldRef,
+        ]),
+      ).toBe("applied");
+      expect(await cache.putOutline(outlineWrite({ items: [outlineItem(1)] }))).toBe("applied");
+
+      const hold = holdNextTransaction(
+        ["sessionMeta", "itemBodies", "sessionRefs", "outlineItems", "turns"],
+        "readwrite",
+      );
+      await vi.advanceTimersByTimeAsync(30_000);
+      await hold.reached;
+      hold.release();
+
+      expect((await cache.getBodies(HUB, coldKey, ["optional-1"])).size).toBe(0);
+      const cold = (await cache.getSession(HUB, coldKey)).session;
+      expect(cold?.meta.bodyBytes).toBe(0);
+      expect(cold?.items.map((item) => item.item.text)).toEqual(["the retained chat"]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("leaves optional bodies alone under the soft target", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      let now = NOW;
+      const cache = port({ softTargetBytes: 1_000_000, now: () => now });
+      const coldKey = transcriptCacheKey(HUB, HOST, "session-cold", "inc-c");
+      const coldRef = "ref-cold";
+      expect(
+        await cache.putOutline(otherSessionWrite(coldKey, coldRef, "session-cold", "inc-c", false, [outlineItem(1)])),
+      ).toBe("applied");
+      expect(
+        await cache.putBodies(HUB, coldKey, [body("cold-1", 1, 60)], await cache.readFence(HUB, [coldRef]), [coldRef]),
+      ).toBe("applied");
+      now = 2 * 60 * 60 * 1000;
+      expect(await cache.putOutline(outlineWrite({ items: [outlineItem(1)] }))).toBe("applied");
+      await settleIdleHousekeeping();
+      expect((await cache.getBodies(HUB, coldKey, ["cold-1"])).has("cold-1")).toBe(true);
+      expect((await cache.getSession(HUB, coldKey)).session?.meta.bodyBytes).toBeGreaterThan(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("clears archived optional bodies first and bounds one pass", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      let now = NOW;
+      const cache = port({ softTargetBytes: 10, now: () => now });
+      const archivedKey = transcriptCacheKey(HUB, HOST, "session-archived", "inc-a");
+      const archivedRef = "ref-archived";
+      now = NOW - 1_000;
+      expect(
+        await cache.putOutline(
+          otherSessionWrite(archivedKey, archivedRef, "session-archived", "inc-a", true, [outlineItem(1)]),
+        ),
+      ).toBe("applied");
+      expect(
+        await cache.putBodies(HUB, archivedKey, [body("archived-1", 1, 1)], await cache.readFence(HUB, [archivedRef]), [
+          archivedRef,
+        ]),
+      ).toBe("applied");
+      const liveKeys: string[] = [];
+      for (let index = 0; index < 19; index += 1) {
+        now = NOW + index;
+        const key = transcriptCacheKey(HUB, HOST, `live-${index}`, "inc");
+        const ref = `ref-${index}`;
+        liveKeys.push(key);
+        expect(
+          await cache.putOutline(
+            otherSessionWrite(key, ref, `live-${index}`, "inc", false, [outlineItem(1)], NOW + index),
+          ),
+        ).toBe("applied");
+        expect(
+          await cache.putBodies(HUB, key, [body(`body-${index}`, 1, 1)], await cache.readFence(HUB, [ref]), [ref]),
+        ).toBe("applied");
+      }
+      now = 2 * 60 * 60 * 1000;
+      expect(await cache.putOutline(outlineWrite({ items: [outlineItem(1)] }))).toBe("applied");
+      await settleIdleHousekeeping();
+
+      expect((await cache.getBodies(HUB, archivedKey, ["archived-1"])).size).toBe(0);
+      expect((await cache.getBodies(HUB, liveKeys[0]!, ["body-0"])).size).toBe(0);
+      expect((await cache.getBodies(HUB, liveKeys[18]!, ["body-18"])).has("body-18")).toBe(true);
+      let remaining = 0;
+      for (const [index, key] of liveKeys.entries()) {
+        if ((await cache.getBodies(HUB, key, [`body-${index}`])).size > 0) remaining += 1;
+      }
+      expect(remaining).toBe(4);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("runs one early cleanup pass and backs off after a quota-rejected write", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    let now = NOW;
+    const cache = port({ softTargetBytes: 1_000, now: () => now });
+    const coldKey = transcriptCacheKey(HUB, HOST, "session-cold", "inc-c");
+    const coldRef = "ref-cold";
+    const largeKey = transcriptCacheKey(HUB, HOST, "session-large", "inc-l");
+    const largeRef = "ref-large";
+    const activeKey = transcriptCacheKey(HUB, HOST, SESSION, INCARNATION);
+    let cleanupPasses = 0;
+    let cleanupCommitted = Promise.resolve();
+    let transactionSpy: ReturnType<typeof vi.spyOn> | undefined;
+    let putSpy: ReturnType<typeof vi.spyOn> | undefined;
+    try {
+      expect(
+        await cache.putOutline(otherSessionWrite(coldKey, coldRef, "session-cold", "inc-c", false, [outlineItem(1)])),
+      ).toBe("applied");
+      expect(
+        await cache.putBodies(HUB, coldKey, [body("cold-1", 1, 100)], await cache.readFence(HUB, [coldRef]), [coldRef]),
+      ).toBe("applied");
+      expect(
+        await cache.putOutline(
+          otherSessionWrite(largeKey, largeRef, "session-large", "inc-l", false, [
+            outlineItem(1, {
+              item: { id: "item-1", turnId: "turn-1", type: "agentMessage", text: "x".repeat(5_000) },
+            }),
+          ]),
+        ),
+      ).toBe("applied");
+      expect(await cache.putOutline(outlineWrite({ items: [outlineItem(1)] }))).toBe("applied");
+
+      const transact = IDBDatabase.prototype.transaction;
+      transactionSpy = vi.spyOn(IDBDatabase.prototype, "transaction").mockImplementation(function (
+        this: IDBDatabase,
+        ...args: Parameters<IDBDatabase["transaction"]>
+      ) {
+        const transaction = transact.apply(this, args);
+        if (transaction.mode === "readwrite" && transaction.objectStoreNames.length === 5) {
+          cleanupPasses += 1;
+          cleanupCommitted = new Promise<void>((resolve, reject) => {
+            transaction.addEventListener("complete", () => resolve(), { once: true });
+            transaction.addEventListener("abort", () => reject(transaction.error), { once: true });
+          });
+        }
+        return transaction;
+      });
+      const put = IDBObjectStore.prototype.put;
+      putSpy = vi.spyOn(IDBObjectStore.prototype, "put").mockImplementation(function (
+        this: IDBObjectStore,
+        ...args: Parameters<IDBObjectStore["put"]>
+      ) {
+        const request = put.apply(this, args) as IDBRequest;
+        if (this.name === "itemBodies") {
+          // fake-indexeddb queues each put as an operation run by the real
+          // transaction. Replacing that operation makes the transaction
+          // itself abort with a QuotaExceededError, the storage rejection a
+          // browser delivers when its quota is full.
+          const requests = (
+            this.transaction as unknown as {
+              _requests: { request: IDBRequest; operation: () => unknown }[];
+            }
+          )._requests;
+          const queued = requests.find((entry) => entry.request === request);
+          if (queued !== undefined) {
+            queued.operation = () => {
+              throw new DOMException("storage full", "QuotaExceededError");
+            };
+          }
+        }
+        return request;
+      });
+      const fence = await cache.readFence(HUB, [REF]);
+      expect(await cache.putBodies(HUB, activeKey, [body("active-fail-1", 1, 100)], fence, [REF])).toBe("skipped");
+      expect(await cache.putBodies(HUB, activeKey, [body("active-fail-2", 1, 100)], fence, [REF])).toBe("skipped");
+      // A metadata write still commits while optional bodies are cooling down.
+      expect(await cache.putOutline(outlineWrite({ items: [outlineItem(2)] }))).toBe("applied");
+
+      putSpy.mockRestore();
+      putSpy = undefined;
+      now += 1_000;
+      expect(await cache.putBodies(HUB, activeKey, [body("active-backoff", 1, 60)], fence, [REF])).toBe("skipped");
+      await vi.advanceTimersByTimeAsync(100);
+      await cleanupCommitted;
+      const passesAfterRejection = cleanupPasses;
+      transactionSpy.mockRestore();
+      transactionSpy = undefined;
+      expect(passesAfterRejection).toBe(1);
+      expect((await cache.getBodies(HUB, coldKey, ["cold-1"])).size).toBe(0);
+      expect((await cache.getSession(HUB, coldKey)).session).toBeUndefined();
+      expect((await cache.getSession(HUB, largeKey)).session).toBeUndefined();
+      expect((await cache.getSession(HUB, activeKey)).session).toBeDefined();
+      expect(await cache.count(HUB)).toBe(1);
+
+      now += 61_000;
+      expect(
+        await cache.putBodies(HUB, activeKey, [body("active-1", 1, 60)], await cache.readFence(HUB, [REF]), [REF]),
+      ).toBe("applied");
+      expect((await cache.getBodies(HUB, activeKey, ["active-1"])).has("active-1")).toBe(true);
+    } finally {
+      putSpy?.mockRestore();
+      transactionSpy?.mockRestore();
+      vi.useRealTimers();
+    }
+  });
+
+  it("recognizes only a quota rejection as storage pressure", () => {
+    expect(isQuotaExceededError(new DOMException("full", "QuotaExceededError"))).toBe(true);
+    expect(isQuotaExceededError(new Error("full"))).toBe(false);
+    expect(isQuotaExceededError({ name: "QuotaExceededError" })).toBe(false);
   });
 });
