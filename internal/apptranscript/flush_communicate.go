@@ -32,8 +32,7 @@ func flushUnpairedCommunicateItems(reg *ToolCallRegistry, turnID string) []appwi
 			continue
 		}
 		repaired := argrepair.RepairJSON([]byte(rawArgs))
-		normalized := NormalizeCommunicateArguments(repaired)
-		msg := CommunicateMessageFromArguments(normalized)
+		msg := communicateMessageFromArguments(repaired)
 		if msg == "" || (turnID == reg.LastAssistantTurnID && EchoesAssistantText(reg.LastAssistantText, msg)) {
 			continue
 		}
