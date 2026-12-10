@@ -1063,10 +1063,12 @@ func projectTurn(turnID string, turnIndex int, turn schema.Turn, reg *ToolCallRe
 		return items
 	case schema.TurnTool, schema.TurnToolResults:
 		var items []appwire.ThreadItem
+		resultOrdinal := -1
 		for i, part := range turn.Message.Content {
 			if part.Kind != llm.ContentToolResult || part.ToolResult == nil {
 				continue
 			}
+			resultOrdinal++
 			name := part.ToolResult.Name
 			if name == "" {
 				name = reg.Names[part.ToolResult.ToolCallID]
@@ -1174,6 +1176,10 @@ func projectTurn(turnID string, turnIndex int, turn schema.Turn, reg *ToolCallRe
 				delete(reg.CommAwaitingText, part.ToolResult.ToolCallID)
 				continue
 			}
+			raw := part.ToolResult.ToolState
+			if ev, ok := matchingCodeCallEvidence(turn.CodeCalls.Slice(), part.ToolResult.ToolCallID, resultOrdinal); ok {
+				raw = attachCodeCallEvidence(raw, ev)
+			}
 			item := appwire.ThreadItem{
 				Type:     "commandExecution",
 				ID:       turnPartItemID("item_tool_result_", turnIndex, i),
@@ -1181,7 +1187,7 @@ func projectTurn(turnID string, turnIndex int, turn schema.Turn, reg *ToolCallRe
 				ToolName: name,
 				CallID:   part.ToolResult.ToolCallID,
 				Status:   SettledToolStatus(part.ToolResult.IsError),
-				Raw:      part.ToolResult.ToolState,
+				Raw:      raw,
 				ExitCode: ExitCodeFromToolState(part.ToolResult.ToolState),
 			}
 			// The entry's recorded timestamp is the server truth for when the
@@ -1208,6 +1214,54 @@ func projectTurn(turnID string, turnIndex int, turn schema.Turn, reg *ToolCallRe
 	default:
 		return nil
 	}
+}
+
+// matchingCodeCallEvidence finds the CodeCallEvidence belonging to the tool
+// result identified by callID and 0-based tool-result ordinal. Callers treat
+// the returned value as read-only (slices alias codeCalls).
+func matchingCodeCallEvidence(codeCalls []schema.CodeCallEvidence, callID string, resultOrdinal int) (schema.CodeCallEvidence, bool) {
+	var firstIDMatch, firstUnnamedMatch *schema.CodeCallEvidence
+	for i := range codeCalls {
+		ev := &codeCalls[i]
+		if callID != "" && ev.OuterCallID == callID {
+			if ev.ResultOrdinal == resultOrdinal {
+				return *ev, true
+			}
+			if firstIDMatch == nil {
+				firstIDMatch = ev
+			}
+		} else if ev.OuterCallID == "" && ev.ResultOrdinal == resultOrdinal && firstUnnamedMatch == nil {
+			firstUnnamedMatch = ev
+		}
+	}
+	if firstIDMatch != nil {
+		return *firstIDMatch, true
+	}
+	if firstUnnamedMatch != nil {
+		return *firstUnnamedMatch, true
+	}
+	return schema.CodeCallEvidence{}, false
+}
+
+// attachCodeCallEvidence embeds ev under the "code_call" key of a tool item's
+// Raw JSON payload while preserving any existing ToolState fields.
+func attachCodeCallEvidence(existing json.RawMessage, ev schema.CodeCallEvidence) json.RawMessage {
+	encodedEv, err := json.Marshal(ev)
+	if err != nil {
+		return existing
+	}
+	obj := map[string]json.RawMessage{}
+	if len(existing) > 0 {
+		if err := json.Unmarshal(existing, &obj); err != nil || obj == nil {
+			obj = map[string]json.RawMessage{"tool_state": existing}
+		}
+	}
+	obj["code_call"] = encodedEv
+	merged, err := json.Marshal(obj)
+	if err != nil {
+		return existing
+	}
+	return merged
 }
 
 // answerObservation exposes only admission's recorded relationship. Older
