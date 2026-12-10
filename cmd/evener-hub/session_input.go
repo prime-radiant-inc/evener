@@ -108,7 +108,7 @@ func (o *sessionOperations) Start(ctx context.Context, params appwire.TurnStartP
 			return appwire.TurnStartResponse{}, err
 		}
 		if params.RequireIdle {
-			if missingErr, stop := requireIdleMissingTargetError(ctx, cfg, params, err); stop {
+			if stop, missingErr := requireIdleMissingTargetError(ctx, cfg, params, err); stop {
 				return appwire.TurnStartResponse{}, missingErr
 			}
 		}
@@ -136,7 +136,7 @@ func (o *sessionOperations) Start(ctx context.Context, params appwire.TurnStartP
 		return retryAfterResume()
 	}
 	if params.RequireIdle && isSessionUnavailableError(err) {
-		if missingErr, stop := requireIdleMissingTargetError(ctx, cfg, params, err); stop {
+		if stop, missingErr := requireIdleMissingTargetError(ctx, cfg, params, err); stop {
 			return appwire.TurnStartResponse{}, missingErr
 		}
 	}
@@ -163,25 +163,25 @@ func (o *sessionOperations) Start(ctx context.Context, params appwire.TurnStartP
 // local and remote callers alike distinguish nonexistent targets from live
 // daemon exits. When absent with unconfirmed roster state, it returns the
 // original transient error without attempting to spawn a nonexistent session.
-func requireIdleMissingTargetError(ctx context.Context, cfg hubcore.WebConfig, params appwire.TurnStartParams, origErr error) (error, bool) {
+func requireIdleMissingTargetError(ctx context.Context, cfg hubcore.WebConfig, params appwire.TurnStartParams, origErr error) (bool, error) {
 	readParams := appwire.ThreadReadParams{Ref: params.Ref, ThreadID: params.ThreadID}
 	targetID, local := localPastThreadID(readParams)
 	if !local {
-		return nil, false
+		return false, nil
 	}
 	if _, ok := savedEntryForRead(ctx, cfg, readParams); ok {
-		return nil, false
+		return false, nil
 	}
 	if cfg.Past != nil && targetID != "" {
 		cfg.Past.RefreshOne(targetID)
 		if _, ok := savedEntryForRead(ctx, cfg, readParams); ok {
-			return nil, false
+			return false, nil
 		}
 	}
 	if cfg.Roster != nil && !rosterEstablishesAbsence(ctx, cfg, readParams) {
-		return origErr, true
+		return true, origErr
 	}
-	return appwire.ResourceNotFound("session not found: " + params.Ref), true
+	return true, appwire.ResourceNotFound("session not found: " + params.Ref)
 }
 
 func (o *sessionOperations) Steer(ctx context.Context, params appwire.TurnSteerParams) (appwire.TurnSteerResponse, error) {
