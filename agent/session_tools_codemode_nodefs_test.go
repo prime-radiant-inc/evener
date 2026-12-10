@@ -93,16 +93,12 @@ type recordingReadEnv struct {
 	readErr   error
 }
 
-func (e *recordingReadEnv) ReadFileRawCtx(_ context.Context, _ string) ([]byte, error) {
+func (e *recordingReadEnv) ReadNodeFileCtx(_ context.Context, _ string) ([]byte, error) {
 	e.readCalls++
 	if e.readErr != nil {
 		return nil, e.readErr
 	}
 	return []byte("recorded"), nil
-}
-
-func (e *recordingReadEnv) ReadFileLiteralCtx(ctx context.Context, path string) ([]byte, error) {
-	return e.ReadFileRawCtx(ctx, path)
 }
 
 // budgetRecorderEnv records whether readdir went through the context-aware
@@ -115,11 +111,6 @@ type budgetRecorderEnv struct {
 func (e *budgetRecorderEnv) ListDirectoryWithBudget(ctx context.Context, path string, depth int, budget *execenv.DirListBudget) ([]execenv.DirEntry, error) {
 	e.budgetedCalls++
 	return e.LocalExecutionEnvironment.ListDirectoryWithBudget(ctx, path, depth, budget)
-}
-
-func (e *budgetRecorderEnv) ListDirectoryLiteralWithBudget(ctx context.Context, path string, depth int, budget *execenv.DirListBudget) ([]execenv.DirEntry, error) {
-	e.budgetedCalls++
-	return e.LocalExecutionEnvironment.ListDirectoryLiteralWithBudget(ctx, path, depth, budget)
 }
 
 // platformStubEnv answers a platform the host OS never reports, so a test can
@@ -140,93 +131,6 @@ func fsHostWithEnv(t *testing.T, env execenv.ExecutionEnvironment) (*Session, *s
 		t.Fatal("test session has no working directory")
 	}
 	return sess, host, wd
-}
-
-// TestCodeFSOpPreservesLiteralPathBytes pins that a run_code fs operation
-// keeps the path's literal bytes: filenames with leading or trailing spaces
-// are legal and must not be trimmed, and an EMPTY path names no entry at all —
-// exists answers false and every other op reports it missing.
-func TestCodeFSOpPreservesLiteralPathBytes(t *testing.T) {
-	t.Parallel()
-	sess, host, root := fsTestSession(t)
-	spaced := " spaced.txt "
-	if err := os.WriteFile(filepath.Join(root, spaced), []byte("spaced body"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	spacedDir := "dir "
-	if err := os.MkdirAll(filepath.Join(root, spacedDir), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(root, spacedDir, "inside.txt"), []byte("in"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-
-	read, err := fsOp(t, host, codemodewire.FSCallPayload{Op: "readFile", Path: spaced, Encoding: "utf8"})
-	if err != nil {
-		t.Fatalf("readFile(spaced): %v", err)
-	}
-	if got, _ := read["data"].(string); got != "spaced body" {
-		t.Fatalf("readFile(spaced) = %q, want the literal-space filename's body", got)
-	}
-	if got := fsErrCode(t, host, codemodewire.FSCallPayload{Op: "readFile", Path: " " + spaced + " ", Encoding: "utf8"}); got != "ENOENT" {
-		t.Fatalf("readFile(over-spaced) code = %q, want ENOENT", got)
-	}
-
-	exists, err := fsOp(t, host, codemodewire.FSCallPayload{Op: "exists", Path: spaced})
-	if err != nil || exists["exists"] != true {
-		t.Fatalf("exists(spaced) = %#v err=%v, want true", exists, err)
-	}
-	if _, err := fsOp(t, host, codemodewire.FSCallPayload{Op: "stat", Path: spaced}); err != nil {
-		t.Fatalf("stat(spaced): %v", err)
-	}
-	if _, err := fsOp(t, host, codemodewire.FSCallPayload{Op: "lstat", Path: spaced}); err != nil {
-		t.Fatalf("lstat(spaced): %v", err)
-	}
-	if _, err := fsOp(t, host, codemodewire.FSCallPayload{Op: "realpath", Path: spaced}); err != nil {
-		t.Fatalf("realpath(spaced): %v", err)
-	}
-	list, err := fsReaddir(t, host, codemodewire.FSCallPayload{Op: "readdir", Path: spacedDir})
-	if err != nil {
-		t.Fatalf("readdir(spacedDir): %v", err)
-	}
-	if len(list) != 1 || list[0].Name != "inside.txt" {
-		t.Fatalf("readdir(spacedDir) = %+v, want [inside.txt]", list)
-	}
-
-	// Existing file tools (write_file) still trim accidental surrounding spaces
-	// and credit the trimmed path on the read-before-write rail.
-	writeArgs, err := json.Marshal(map[string]any{"file_path": "foo.go ", "content": "package foo\n"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	writeRes := sess.execTool(context.Background(), llm.ToolCallData{ID: "wf-trim", Name: "write_file", Arguments: writeArgs}, "")
-	if writeRes.IsError {
-		t.Fatalf("write_file(foo.go ) failed: %s", writeRes.Output)
-	}
-	gotTrimmed, err := os.ReadFile(filepath.Join(root, "foo.go"))
-	if err != nil {
-		t.Fatalf("write_file(\"foo.go \") must write trimmed \"foo.go\": %v", err)
-	}
-	if string(gotTrimmed) != "package foo\n" {
-		t.Fatalf("foo.go content = %q, want %q", gotTrimmed, "package foo\n")
-	}
-	if _, err := os.Stat(filepath.Join(root, "foo.go ")); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("write_file(\"foo.go \") must not create literal trailing-space file, stat err = %v", err)
-	}
-	if warn := sess.fileReadGuard(sess.currentEnv()).ReadBeforeWriteWarning("foo.go"); warn != "" {
-		t.Fatalf("write_file(\"foo.go \") must credit \"foo.go\" on the read rail, got warning %q", warn)
-	}
-
-	// The empty path names no entry: exists false, everything else ENOENT.
-	emptyExists, err := fsOp(t, host, codemodewire.FSCallPayload{Op: "exists", Path: ""})
-	if err != nil || emptyExists["exists"] != false {
-		t.Fatalf("exists(empty) = %#v err=%v, want exists=false without error", emptyExists, err)
-	}
-	for _, op := range []string{"readFile", "readdir", "stat", "lstat", "realpath"} {
-		if got := fsErrCode(t, host, codemodewire.FSCallPayload{Op: op, Path: ""}); got != "ENOENT" {
-			t.Fatalf("%s(empty) code = %q, want ENOENT", op, got)
-		}
-	}
 }
 
 // TestCodeFSOpReadFileValidatesEncodingBeforeReading pins the encoding
@@ -639,7 +543,7 @@ func TestCodeFSOpPreToolUseHookUsesSchemaArgKeyAndValidatesRewrite(t *testing.T)
 		t.Fatalf("readFile(empty rewrite) code = %q, want EINVAL", got)
 	}
 	if env.readCalls != 0 {
-		t.Fatalf("invalid/denied hook decisions still reached ReadFileRawCtx %d times, want 0", env.readCalls)
+		t.Fatalf("invalid/denied hook decisions still reached ReadNodeFileCtx %d times, want 0", env.readCalls)
 	}
 
 	// Real filesystem read via a plain env to verify file_path rewrite and list_dir path rewrite.
@@ -810,53 +714,38 @@ func TestCodeFSOpReadTracksOnTheReadRail(t *testing.T) {
 		t.Fatalf("an fs read must clear the read-first warning, got %q", warn)
 	}
 
-	// Reading a filename with trailing whitespace must credit only that literal
-	// filename, leaving the trimmed neighbor unread — and because write_file
-	// trims whitespace and overwrites "notes.txt", calling write_file with
-	// "notes.txt " must still emit the unread-overwrite warning.
-	if err := os.WriteFile(filepath.Join(root, "notes.txt"), []byte("plain"), 0o644); err != nil {
+	// Surrounding whitespace is trimmed just like read_file: reading
+	// "  note.txt  " reads note.txt and credits note.txt on edit_file's
+	// read-before-write rail.
+	if err := os.WriteFile(filepath.Join(root, "note.txt"), []byte("trimmed-body"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(root, "notes.txt "), []byte("trailing-space"), 0o644); err != nil {
-		t.Fatal(err)
+	if warn := guard.ReadBeforeWriteWarning("note.txt"); warn == "" {
+		t.Fatal("note.txt must carry a read-first warning before being read")
 	}
-	if _, err := fsOp(t, host, codemodewire.FSCallPayload{Op: "readFile", Path: "notes.txt ", Encoding: "utf8"}); err != nil {
-		t.Fatalf("readFile of trailing-space filename: %v", err)
-	}
-	if warn := guard.ReadBeforeWriteWarning("notes.txt"); warn == "" {
-		t.Fatal("reading \"notes.txt \" must not credit \"notes.txt\" on the read-before-write rail")
-	}
-	if warn := guard.ReadBeforeWriteWarning("notes.txt "); warn == "" {
-		t.Fatal("write_file(\"notes.txt \") targets trimmed \"notes.txt\", so reading \"notes.txt \" must not suppress its warning")
-	}
-	writeSpacedArgs, err := json.Marshal(map[string]any{"file_path": "notes.txt ", "content": "overwritten"})
+	read, err := fsOp(t, host, codemodewire.FSCallPayload{Op: "readFile", Path: "  note.txt  ", Encoding: "utf8"})
 	if err != nil {
-		t.Fatal(err)
+		t.Fatalf("readFile(\"  note.txt  \"): %v", err)
 	}
-	writeSpacedRes := sess.execTool(context.Background(), llm.ToolCallData{ID: "wf-notes-spaced", Name: "write_file", Arguments: writeSpacedArgs}, "")
-	if writeSpacedRes.IsError {
-		t.Fatalf("write_file(notes.txt ) failed: %s", writeSpacedRes.Output)
+	if got, _ := read["data"].(string); got != "trimmed-body" {
+		t.Fatalf("readFile(\"  note.txt  \") = %q, want %q", got, "trimmed-body")
 	}
-	if got, _ := os.ReadFile(filepath.Join(root, "notes.txt")); string(got) != "overwritten" {
-		t.Fatalf("notes.txt = %q, want overwritten", got)
-	}
-	if got, _ := os.ReadFile(filepath.Join(root, "notes.txt ")); string(got) != "trailing-space" {
-		t.Fatalf("notes.txt  = %q, want untouched trailing-space", got)
-	}
-	if !bytes.Contains([]byte(writeSpacedRes.Output), []byte("WARNING:")) {
-		t.Fatalf("write_file(\"notes.txt \") output = %q, want unread-overwrite warning", writeSpacedRes.Output)
+	if warn := guard.ReadBeforeWriteWarning("note.txt"); warn != "" {
+		t.Fatalf("reading \"  note.txt  \" must credit note.txt on edit_file's read-before-write rail, got %q", warn)
 	}
 
-	// Conversely, reading "cleared.txt" credits the trimmed target, so writing
-	// via "cleared.txt" or "cleared.txt " emits no unread-overwrite warning.
-	if err := os.WriteFile(filepath.Join(root, "cleared.txt"), []byte("orig"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := fsOp(t, host, codemodewire.FSCallPayload{Op: "readFile", Path: "cleared.txt", Encoding: "utf8"}); err != nil {
-		t.Fatalf("readFile of cleared.txt: %v", err)
-	}
-	if warn := guard.ReadBeforeWriteWarning("cleared.txt "); warn != "" {
-		t.Fatalf("reading \"cleared.txt\" must clear warning for write_file(\"cleared.txt \"), got %q", warn)
+	// Empty and whitespace-only paths name no entry: exists answers false and
+	// every other path op answers ENOENT before touching the filesystem.
+	for _, empty := range []string{"", "   "} {
+		emptyExists, err := fsOp(t, host, codemodewire.FSCallPayload{Op: "exists", Path: empty})
+		if err != nil || emptyExists["exists"] != false {
+			t.Fatalf("exists(%q) = %#v err=%v, want exists=false without error", empty, emptyExists, err)
+		}
+		for _, op := range []string{"readFile", "readdir", "stat", "lstat", "realpath"} {
+			if got := fsErrCode(t, host, codemodewire.FSCallPayload{Op: op, Path: empty}); got != "ENOENT" {
+				t.Fatalf("%s(%q) code = %q, want ENOENT", op, empty, got)
+			}
+		}
 	}
 }
 
@@ -1360,14 +1249,14 @@ func TestCodeFSOpNilEnvReturnsStructuredError(t *testing.T) {
 	}
 }
 
-// largeReaddirStubEnv returns synthetic readdir entries whose raw names stay
-// under codeFSMaxReaddirNameBytes but whose JSON encoding exceeds MaxFrameBytes.
+// largeReaddirStubEnv returns synthetic readdir entries whose JSON encoding
+// exceeds MaxFrameBytes.
 type largeReaddirStubEnv struct {
 	*execenv.LocalExecutionEnvironment
 	entries []execenv.DirEntry
 }
 
-func (e *largeReaddirStubEnv) ListDirectoryLiteralWithBudget(_ context.Context, _ string, _ int, _ *execenv.DirListBudget) ([]execenv.DirEntry, error) {
+func (e *largeReaddirStubEnv) ListDirectoryWithBudget(_ context.Context, _ string, _ int, _ *execenv.DirListBudget) ([]execenv.DirEntry, error) {
 	return e.entries, nil
 }
 

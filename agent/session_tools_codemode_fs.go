@@ -28,13 +28,10 @@ import (
 // single wire frame, so a larger file refuses with EFBIG before reading.
 const codeFSMaxReadBytes = 2 << 20
 
-const (
-	// One below execenv's 10,000 DirListBudget retention clamp so
-	// NewDirListBudget(0, codeFSMaxReaddirEntries, 0) keeps limit+1 lookahead
-	// and detects overflow in a single walk.
-	codeFSMaxReaddirEntries   = 9_999
-	codeFSMaxReaddirNameBytes = 2 << 20
-)
+// One below execenv's 10,000 DirListBudget retention clamp so
+// NewDirListBudget(0, codeFSMaxReaddirEntries, 0) keeps limit+1 lookahead
+// and detects overflow in a single walk.
+const codeFSMaxReaddirEntries = 9_999
 
 // codeFSDirent is one readdir entry a run_code cell receives: the name, the
 // file type kind bootstrap.js builds its Dirent predicates on, and the
@@ -213,12 +210,11 @@ func (h *sessionCodeBridgeHost) FSOp(ctx context.Context, req codemode.BridgeFSR
 	if !known {
 		return nil, &codemode.FSHostError{Code: "EINVAL", Message: "EINVAL: unknown fs operation " + payload.Op}
 	}
-	// The path's literal bytes are preserved: leading/trailing spaces are
-	// legal filename characters. An empty path names no entry at all: exists
-	// answers false and every other op reports it missing, before hooks or
-	// any filesystem touch.
+	// An empty or whitespace-only path names no entry at all: exists answers
+	// false and every other op reports it missing, before hooks or any
+	// filesystem touch.
 	path := payload.Path
-	if payload.Op != "cwd" && path == "" {
+	if payload.Op != "cwd" && strings.TrimSpace(path) == "" {
 		if payload.Op == "exists" {
 			return json.RawMessage(`{"exists":false}`), nil
 		}
@@ -382,7 +378,7 @@ func (h *sessionCodeBridgeHost) runFSOpPreToolHooks(ctx context.Context, innerCa
 			}
 		}
 		rewritten, ok := updated[argKey].(string)
-		if !ok || rewritten == "" {
+		if !ok || strings.TrimSpace(rewritten) == "" {
 			return call, "", &codemode.FSHostError{Code: "EINVAL", Message: "EINVAL: PreToolUse hook rewrote " + argKey + " to an invalid or empty value"}
 		}
 		return call, rewritten, nil
@@ -435,20 +431,11 @@ func (s *Session) execFSOp(ctx context.Context, req codemodewire.FSCallPayload, 
 				}
 			}
 		}
-		var data []byte
-		var err error
-		switch reader := env.(type) {
-		case execenv.NodeFileReader:
-			data, err = reader.ReadFileLiteralCtx(ctx, path)
-		case execenv.ContextualFileMutator:
-			data, err = reader.ReadFileRawCtx(ctx, path)
-		default:
-			fm, ok := env.(execenv.FileMutator)
-			if !ok {
-				return nil, &codemode.FSHostError{Code: "EOPNOTSUPP", Message: "EOPNOTSUPP: this execution environment does not support fs.readFile"}
-			}
-			data, err = fm.ReadFileRaw(path)
+		reader, ok := env.(execenv.NodeFileReader)
+		if !ok {
+			return nil, &codemode.FSHostError{Code: "EOPNOTSUPP", Message: "EOPNOTSUPP: this execution environment does not support fs.readFile"}
 		}
+		data, err := reader.ReadNodeFileCtx(ctx, path)
 		if err != nil {
 			return nil, fsHostErr(req.Op, path, err)
 		}
@@ -474,7 +461,7 @@ func (s *Session) execFSOp(ctx context.Context, req codemodewire.FSCallPayload, 
 		if mErr != nil {
 			return nil, mErr
 		}
-		s.trackLiteralReadFile(path)
+		s.trackReadFile(path)
 		return encoded, nil
 
 	case "readdir":
@@ -485,46 +472,22 @@ func (s *Session) execFSOp(ctx context.Context, req codemodewire.FSCallPayload, 
 		if cerr := ctx.Err(); cerr != nil {
 			return nil, &codemode.FSHostError{Code: "ECANCELED", Message: "ECANCELED: " + cerr.Error()}
 		}
-		// The budgeted lister is cancellation-aware and entry-capped, so a
-		// readerless FIFO or a huge directory cannot deadlock or flood the
-		// cell; environments without the budgeted seam fall back to the
-		// plain listing.
-		var entries []execenv.DirEntry
-		var err error
-		var budget *execenv.DirListBudget
-		var listBudgeted func(context.Context, string, int, *execenv.DirListBudget) ([]execenv.DirEntry, error)
-		switch lister := env.(type) {
-		case execenv.NodeFileReader:
-			listBudgeted = lister.ListDirectoryLiteralWithBudget
-		case execenv.DirListBudgeter:
-			listBudgeted = lister.ListDirectoryWithBudget
+		lister, ok := env.(execenv.DirListBudgeter)
+		if !ok {
+			return nil, &codemode.FSHostError{Code: "EOPNOTSUPP", Message: "EOPNOTSUPP: this execution environment does not support fs.readdir"}
 		}
-		if listBudgeted != nil {
-			budget = execenv.NewDirListBudget(0, codeFSMaxReaddirEntries, 0)
-			entries, err = listBudgeted(ctx, path, 1, budget)
-		} else {
-			entries, err = env.ListDirectory(path, 1)
-		}
+		budget := execenv.NewDirListBudget(0, codeFSMaxReaddirEntries, 0)
+		entries, err := lister.ListDirectoryWithBudget(ctx, path, 1, budget)
 		if err != nil {
 			return nil, fsHostErr(req.Op, path, err)
 		}
 		// Bound the listing before serializing entries. With codeFSMaxReaddirEntries
 		// below DirListBudget's 10,000 retention clamp, the single walk's +1
 		// lookahead distinguishes exact-cap directories from overflowing ones.
-		if len(entries) > codeFSMaxReaddirEntries || (budget != nil && budget.TruncatedAt() > 0) {
+		if len(entries) > codeFSMaxReaddirEntries || budget.TruncatedAt() > 0 {
 			return nil, &codemode.FSHostError{
 				Code:    "EFBIG",
 				Message: fmt.Sprintf("EFBIG: directory exceeds %d entries; in-cell fs.readdir caps at %d — page through the list_dir or shell tool instead", codeFSMaxReaddirEntries, codeFSMaxReaddirEntries),
-			}
-		}
-		nameBytes := 0
-		for _, e := range entries {
-			nameBytes += len(e.Name)
-		}
-		if nameBytes > codeFSMaxReaddirNameBytes {
-			return nil, &codemode.FSHostError{
-				Code:    "EFBIG",
-				Message: fmt.Sprintf("EFBIG: directory entry names total %d bytes; in-cell fs.readdir caps at %d — page through the list_dir or shell tool instead", nameBytes, codeFSMaxReaddirNameBytes),
 			}
 		}
 		out := make([]codeFSDirent, 0, len(entries))
@@ -561,9 +524,6 @@ func (s *Session) execFSOp(ctx context.Context, req codemodewire.FSCallPayload, 
 		})
 
 	case "exists":
-		if nfr, ok := env.(execenv.NodeFileReader); ok {
-			return encodeFSResult(req.Op, path, map[string]any{"exists": nfr.FileExistsLiteral(path)})
-		}
 		return encodeFSResult(req.Op, path, map[string]any{"exists": env.FileExists(path)})
 
 	case "realpath":

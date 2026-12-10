@@ -58,20 +58,6 @@ func TestFileStaterStatLstatRealpath(t *testing.T) {
 	if _, err := env.RealpathPath("missing.txt"); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("RealpathPath(missing) err = %v, want os.ErrNotExist", err)
 	}
-
-	// File tools trim accidental surrounding whitespace while FileStater preserves literal bytes.
-	if _, err := env.WriteFile("trim.go ", "package trim\n"); err != nil {
-		t.Fatalf("WriteFile(trim.go ): %v", err)
-	}
-	if _, err := os.Stat(filepath.Join(worktree, "trim.go")); err != nil {
-		t.Fatalf("WriteFile(\"trim.go \") must write trimmed trim.go: %v", err)
-	}
-	if _, err := os.Stat(filepath.Join(worktree, "trim.go ")); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("WriteFile(\"trim.go \") must not create literal trailing-space file, stat err = %v", err)
-	}
-	if !env.FileExists("trim.go ") {
-		t.Fatal("FileExists(\"trim.go \") = false, want true for trimmed file-tool path")
-	}
 }
 
 // symlinkedAncestorEnv builds a restricted sandbox whose granted root is

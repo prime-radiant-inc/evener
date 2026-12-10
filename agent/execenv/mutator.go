@@ -266,10 +266,10 @@ func (e *LocalExecutionEnvironment) ReadFileRawCtx(ctx context.Context, path str
 	return e.readFileRawTarget(ctx, "apply_patch", t)
 }
 
-// ReadFileLiteralCtx reads path's raw bytes using its literal bytes without
-// trimming leading or trailing whitespace.
-func (e *LocalExecutionEnvironment) ReadFileLiteralCtx(ctx context.Context, path string) ([]byte, error) {
-	t, err := e.fileTargetLiteral("read_file", path, targetReadRaw)
+// ReadNodeFileCtx reads path's raw bytes attributed to read_file so sandbox
+// denials name read_file rather than apply_patch.
+func (e *LocalExecutionEnvironment) ReadNodeFileCtx(ctx context.Context, path string) ([]byte, error) {
+	t, err := e.fileTarget("read_file", path, targetReadRaw)
 	if err != nil {
 		return nil, err
 	}
@@ -353,7 +353,7 @@ func (e *LocalExecutionEnvironment) LstatPath(path string) (DirEntry, error) {
 }
 
 func (e *LocalExecutionEnvironment) statAs(path string, follow bool) (DirEntry, error) {
-	t, err := e.fileTargetLiteral("read_file", path, targetRead)
+	t, err := e.fileTarget("read_file", path, targetRead)
 	if err != nil {
 		return DirEntry{}, err
 	}
@@ -376,7 +376,7 @@ func (e *LocalExecutionEnvironment) statAs(path string, follow bool) (DirEntry, 
 // RealpathPath resolves path to its canonical absolute form under read
 // admission; a missing target reports os.ErrNotExist like Node's realpath.
 func (e *LocalExecutionEnvironment) RealpathPath(path string) (string, error) {
-	t, err := e.fileTargetLiteral("read_file", path, targetRead)
+	t, err := e.fileTarget("read_file", path, targetRead)
 	if err != nil {
 		return "", err
 	}
