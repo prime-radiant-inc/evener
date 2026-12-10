@@ -10,8 +10,10 @@ import (
 	"testing"
 	"time"
 
+	"primeradiant.com/evener/agent/internal/agenttest"
 	"primeradiant.com/evener/agent/internal/delegatestore"
 	"primeradiant.com/evener/agent/internal/worktree"
+	"primeradiant.com/evener/llm"
 )
 
 func TestDelegateWorktree_LiveGuardUsesDelegateState(t *testing.T) {
@@ -590,4 +592,26 @@ func reopenStableWorktreeController(t *testing.T, root *Session, events []delega
 		t.Fatal(err)
 	}
 	return controller
+}
+
+func TestDelegateWorktree_HardenedGitFlagsSuppressHooks(t *testing.T) {
+	t.Parallel()
+	cfg := worktreeTestSessionConfig()
+	cfg.testOnly.minimalWorktreeToolRegistry = false
+	r := newWorktreeRepoWithConfig(t, cfg, withSteps(func(llm.Request) llm.Response { return agenttest.FinalResponse("done") }))
+	sentinel := seedPoisonousHookRepo(t, r.mainRoot)
+
+	result := r.s.createDelegate(context.Background(), delegateArgs{
+		Task:      "inspect lane",
+		Isolation: "worktree",
+	})
+	if result.Err != nil {
+		t.Fatalf("createDelegate isolation=worktree with poisonous hook: %v", result.Err)
+	}
+	if sub := r.s.getSub(result.ChildSessionID); sub != nil {
+		<-sub.done
+	}
+	if _, statErr := os.Stat(sentinel); !errors.Is(statErr, os.ErrNotExist) {
+		t.Fatalf("post-checkout hook executed during delegate worktree creation: sentinel stat=%v", statErr)
+	}
 }

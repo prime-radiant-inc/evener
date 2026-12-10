@@ -222,8 +222,9 @@ func gitFailOnArgsRepoShim(t *testing.T, repoRoot string, failArgs ...string) {
 		t.Skip("git not available")
 	}
 	match := strings.Join(failArgs, " ")
+	safeMatch := strings.Join(safeWorktreeGitArgs, " ") + " " + match
 	script := "#!/bin/sh\n" +
-		"if [ \"$*\" = '" + match + "' ]; then echo 'shim: forced failure' >&2; exit 1; fi\n" +
+		"if [ \"$*\" = '" + match + "' ] || [ \"$*\" = '" + safeMatch + "' ]; then echo 'shim: forced failure' >&2; exit 1; fi\n" +
 		"exec '" + realGit + "' \"$@\"\n"
 	writeRepoGitShim(t, repoRoot, script)
 }
@@ -502,13 +503,15 @@ func assertNoGitCherry(t *testing.T, logPath string) {
 	if err != nil {
 		t.Fatalf("git call log %s missing; the git shim intercepted no calls, so the no-cherry assertion is vacuous: %v", logPath, err)
 	}
+	safePrefix := strings.Join(safeWorktreeGitArgs, " ") + " "
 	sawCall := false
 	for line := range strings.SplitSeq(string(b), "\n") {
 		if strings.TrimSpace(line) == "" {
 			continue
 		}
 		sawCall = true
-		if line == "cherry" || strings.HasPrefix(line, "cherry ") {
+		trimmed := strings.TrimPrefix(line, safePrefix)
+		if trimmed == "cherry" || strings.HasPrefix(trimmed, "cherry ") {
 			t.Fatalf("git cherry must never run at close; call log:\n%s", string(b))
 		}
 	}
