@@ -28,15 +28,9 @@ import (
 // invisible to every reader.
 func seedPastSessionWithUsage(t testing.TB, divergenceTurn int, usages []llm.Usage) (hubcore.WebConfig, hubcore.PastEntry) {
 	t.Helper()
-	sessionID := identifier.MustNewSessionID()
-	root := t.TempDir()
-	stateDir := filepath.Join(root, "projects", "project-usage-0000000000")
-	if err := os.MkdirAll(filepath.Join(stateDir, "sessions"), 0o755); err != nil {
-		t.Fatal(err)
-	}
 	now := time.Unix(1700000000, 0).UTC()
 	meta := schema.SessionMeta{
-		ID: sessionID, ProfileID: "anthropic", Model: "claude-opus-4-5",
+		ProfileID: "anthropic", Model: "claude-opus-4-5",
 		CreatedAt: now, UpdatedAt: now, TurnCount: len(usages),
 		EnvInfo:        schema.EnvironmentInfo{WorkingDir: "/tmp/project"},
 		DivergenceTurn: divergenceTurn,
@@ -44,33 +38,31 @@ func seedPastSessionWithUsage(t testing.TB, divergenceTurn int, usages []llm.Usa
 	if divergenceTurn > 0 {
 		meta.ParentSessionID = identifier.MustNewSessionID()
 	}
-	if err := schema.SaveSessionMeta(stateDir, meta); err != nil {
-		t.Fatal(err)
-	}
-	w, err := transcript.NewWriter(filepath.Join(stateDir, "sessions", sessionID+".transcript.jsonl"), transcript.Header{
-		SessionID: sessionID, CreatedAt: now, ProfileID: "anthropic", Model: "claude-opus-4-5",
+	idx, sessionID, _ := seedPastProjectState(t, "project-usage", "", meta, func(stateDir, sessionID string) {
+		w, err := transcript.NewWriter(filepath.Join(stateDir, "sessions", sessionID+".transcript.jsonl"), transcript.Header{
+			SessionID: sessionID, CreatedAt: now, ProfileID: "anthropic", Model: "claude-opus-4-5",
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		// Fixture, not a durability test: batch the writes so seeding does not pay
+		// one fsync per Append (same reason seedBoundedPastThread does).
+		w.SyncInterval = time.Hour
+		for _, u := range usages {
+			// One logical turn per usage: a user input opens the turn and the
+			// assistant reply (carrying the usage) continues it.
+			if _, err := w.Record(schema.Turn{Kind: schema.TurnUserInput, Message: llm.User("in")}, transcript.RecordOptions{Door: transcript.DoorBuffered}); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := w.Record(schema.Turn{Kind: schema.TurnAssistant, Message: llm.Assistant("saved turn"), Usage: u}, transcript.RecordOptions{Door: transcript.DoorBuffered}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := w.Close(); err != nil {
+			t.Fatal(err)
+		}
+		indexPastTranscriptForTest(t, stateDir, sessionID)
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	// Fixture, not a durability test: batch the writes so seeding does not pay
-	// one fsync per Append (same reason seedBoundedPastThread does).
-	w.SyncInterval = time.Hour
-	for _, u := range usages {
-		// One logical turn per usage: a user input opens the turn and the
-		// assistant reply (carrying the usage) continues it.
-		if _, err := w.Record(schema.Turn{Kind: schema.TurnUserInput, Message: llm.User("in")}, transcript.RecordOptions{Door: transcript.DoorBuffered}); err != nil {
-			t.Fatal(err)
-		}
-		if _, err := w.Record(schema.Turn{Kind: schema.TurnAssistant, Message: llm.Assistant("saved turn"), Usage: u}, transcript.RecordOptions{Door: transcript.DoorBuffered}); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if err := w.Close(); err != nil {
-		t.Fatal(err)
-	}
-	indexPastTranscriptForTest(t, stateDir, sessionID)
-	idx := newRebuiltPastIndex(t, filepath.Join(root, "projects", "*"))
 	entry, ok := idx.Find(sessionID)
 	if !ok {
 		t.Fatalf("past index did not find seeded session %s", sessionID)

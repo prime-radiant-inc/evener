@@ -53,33 +53,22 @@ func newExitedLocalRegistry() *appsource.Registry {
 // on-disk JSON can never drift from what agent/task actually writes.
 func seedPastSessionWithTasks(t *testing.T, tasks []task.TaskInput) (hubcore.WebConfig, string, string) {
 	t.Helper()
-	root := t.TempDir()
-	stateDir := filepath.Join(root, "projects", "project-tasks-0000000000")
-	if err := os.MkdirAll(filepath.Join(stateDir, "sessions"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	sessionID, err := identifier.NewSessionID()
-	if err != nil {
-		t.Fatal(err)
-	}
 	now := time.Unix(1700000000, 0).UTC()
-	if err := schema.SaveSessionMeta(stateDir, schema.SessionMeta{
-		ID: sessionID, ProfileID: "openai", Model: "gpt-5",
+	idx, sessionID, stateDir := seedPastProjectState(t, "project-tasks", "", schema.SessionMeta{
+		ProfileID: "openai", Model: "gpt-5",
 		EnvInfo: schema.EnvironmentInfo{WorkingDir: "/tmp/project"}, CreatedAt: now, UpdatedAt: now,
-	}); err != nil {
-		t.Fatal(err)
-	}
-	if tasks != nil {
-		store := task.NewTaskStore(stateDir, sessionID)
-		if err := store.Load(); err != nil {
-			t.Fatal(err)
+	}, func(stateDir, sessionID string) {
+		if tasks != nil {
+			store := task.NewTaskStore(stateDir, sessionID)
+			if err := store.Load(); err != nil {
+				t.Fatal(err)
+			}
+			store.SetClock(func() time.Time { return now })
+			if _, err := store.Append(tasks); err != nil {
+				t.Fatal(err)
+			}
 		}
-		store.SetClock(func() time.Time { return now })
-		if _, err := store.Append(tasks); err != nil {
-			t.Fatal(err)
-		}
-	}
-	idx := newRebuiltPastIndex(t, filepath.Join(root, "projects", "*"))
+	})
 	return hubcore.WebConfig{Past: idx}, sessionID, stateDir
 }
 

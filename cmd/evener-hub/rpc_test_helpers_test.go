@@ -5,11 +5,15 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"testing"
 
+	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/cmd/evener-hub/internal/appsource"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hubcore"
+	"primeradiant.com/evener/identifier"
 	"primeradiant.com/evener/internal/appserver"
 	daemonserver "primeradiant.com/evener/server"
 )
@@ -72,6 +76,37 @@ func newRebuiltPastIndex(t testing.TB, glob string) *hubcore.PastIndex {
 		t.Fatal(err)
 	}
 	return past
+}
+
+// seedPastProjectState seeds one saved session's state directory the way the
+// package's past-thread fixtures do: a fresh temp root, a
+// projects/<slug>-0000000000/sessions tree, one session meta, and the rebuilt
+// past index over the root's projects. An empty sessionID mints a fresh one;
+// meta.ID is always set to the chosen id before saving. payload runs after the
+// meta save and before the index rebuild so it can write the transcript, jobs
+// log, or task store the index reads; it must be non-nil (pass an empty
+// closure to seed state only).
+func seedPastProjectState(t testing.TB, slug, sessionID string, meta schema.SessionMeta, payload func(stateDir, sessionID string)) (*hubcore.PastIndex, string, string) {
+	t.Helper()
+	root := t.TempDir()
+	stateDir := filepath.Join(root, "projects", slug+"-0000000000")
+	if err := os.MkdirAll(filepath.Join(stateDir, "sessions"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if sessionID == "" {
+		minted, err := identifier.NewSessionID()
+		if err != nil {
+			t.Fatal(err)
+		}
+		sessionID = minted
+	}
+	meta.ID = sessionID
+	if err := schema.SaveSessionMeta(stateDir, meta); err != nil {
+		t.Fatal(err)
+	}
+	payload(stateDir, sessionID)
+	idx := newRebuiltPastIndex(t, filepath.Join(root, "projects", "*"))
+	return idx, sessionID, stateDir
 }
 
 // newWebSourceTestServer starts a hub web server over the given sources on a
