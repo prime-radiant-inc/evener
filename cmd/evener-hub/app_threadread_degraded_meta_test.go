@@ -61,6 +61,9 @@ func TestSavedReadServesTurnsWhenTheMetaFileIsUnreadable(t *testing.T) {
 	if len(degraded.Thread.Turns) == 0 {
 		t.Fatal("degraded read served no turns from the readable index")
 	}
+	if degraded.Thread.Evener.ArtifactsDir != healthy.Thread.Evener.ArtifactsDir || degraded.Thread.Evener.ArtifactsDir == "" {
+		t.Fatalf("degraded read ArtifactsDir = %q, want the healthy read's %q", degraded.Thread.Evener.ArtifactsDir, healthy.Thread.Evener.ArtifactsDir)
+	}
 	if degraded.Thread.Evener.VisionModel != "" {
 		t.Fatalf("degraded read fabricated metadata-derived VisionModel %q", degraded.Thread.Evener.VisionModel)
 	}
@@ -92,5 +95,45 @@ func TestTranscriptTargetsServeWhenTheMetaFileIsUnreadable(t *testing.T) {
 	wantRef := "local:" + sessionID
 	if len(resp.Data) == 0 || resp.Data[0].Ref != wantRef {
 		t.Fatalf("transcript targets = %+v, want the saved session's root target %q", resp.Data, wantRef)
+	}
+}
+
+// The artifacts root resolves from the indexed session and its state
+// directory, not from the metadata file, so a returned list row keeps the
+// directory its documents are served from when the metadata cannot be read.
+func TestThreadListKeepsTheArtifactsDirWhenTheMetaFileIsUnreadable(t *testing.T) {
+	cfg, entry, _ := seedIndexedPastSession(t,
+		schema.NewTurn(schema.TurnUserInput, llm.User("fixture-question")),
+	)
+	hub, _ := newHubRPCTestServerWithWeb(t, cfg)
+	t.Cleanup(hub.Close)
+	client := dialHubRPCInitialized(t, hub)
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	listRow := func(label string) appwire.Thread {
+		t.Helper()
+		var resp appwire.ThreadListResponse
+		if err := client.Request(ctx, appwire.MethodThreadList, appwire.ThreadListParams{Limit: 10}, &resp); err != nil {
+			t.Fatalf("%s thread/list: %v", label, err)
+		}
+		for _, thread := range resp.Data {
+			if thread.ID == entry.Row().ID {
+				return thread
+			}
+		}
+		t.Fatalf("%s thread/list did not return the saved session %q", label, entry.Row().ID)
+		return appwire.Thread{}
+	}
+	healthy := listRow("healthy")
+	if healthy.Evener.ArtifactsDir == "" {
+		t.Fatal("healthy row lost the artifacts dir")
+	}
+	metaPath := filepath.Join(entry.StateDir, "sessions", entry.Row().ID+".meta.json")
+	if err := os.WriteFile(metaPath, []byte("{"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	degraded := listRow("degraded")
+	if degraded.Evener.ArtifactsDir != healthy.Evener.ArtifactsDir {
+		t.Fatalf("degraded row ArtifactsDir = %q, want the healthy row's %q", degraded.Evener.ArtifactsDir, healthy.Evener.ArtifactsDir)
 	}
 }

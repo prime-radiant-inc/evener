@@ -1705,6 +1705,23 @@ func hubArtifactsDir(cfg hubcore.WebConfig, ref string) string {
 	return sessionArtifactsRoot(context.Background(), cfg, ref)
 }
 
+// stampSavedArtifactsDir stamps the artifacts root a saved session's document
+// route serves. It resolves from the indexed session and its state directory,
+// never from the metadata file, so a row whose metadata cannot be read still
+// advertises the directory its retained artifacts live in.
+func stampSavedArtifactsDir(cfg hubcore.WebConfig, entry hubcore.PastEntry, thread appwire.Thread) appwire.Thread {
+	thread.Evener.ArtifactsDir = hubArtifactsDir(cfg, thread.Evener.Ref)
+	if thread.Evener.ArtifactsDir == "" {
+		// An incompatible daemon is not in the roster's live set, so resolving
+		// the stable ref finds nothing. The saved entry's own state directory
+		// is the same root the document route serves these files from.
+		if dir, dirErr := schema.SessionArtifactsDir(entry.StateDir, entry.Row().ID); dirErr == nil {
+			thread.Evener.ArtifactsDir = dir
+		}
+	}
+	return thread
+}
+
 // hubScratchDir is the session's named scratch directory, announced on the
 // thread beside ArtifactsDir. It answers from sessionScratchRoot
 // (scratch_serve.go), the same resolver the doc routes serve from, so the
@@ -2103,6 +2120,7 @@ func pastEntryThreadForDegradedRead(ctx context.Context, cfg hubcore.WebConfig, 
 		return appwire.Thread{}, err
 	}
 	thread.Evener.Tasks = persistedTaskAggregate(entry.StateDir, entry.Row().ID)
+	thread = stampSavedArtifactsDir(cfg, entry, thread)
 	return annotateThreadProject(thread), nil
 }
 
@@ -2208,15 +2226,7 @@ func pastEntryThreadSummary(ctx context.Context, cfg hubcore.WebConfig, entry hu
 	// The artifacts directory is a place the hub serves, not a capability of
 	// the daemon: a saved read whose daemon is unavailable or on an older build
 	// still names the root the document routes serve from, so its links work.
-	thread.Evener.ArtifactsDir = hubArtifactsDir(cfg, thread.Evener.Ref)
-	if thread.Evener.ArtifactsDir == "" {
-		// An incompatible daemon is not in the roster's live set, so resolving
-		// the stable ref finds nothing. The saved entry's own state directory
-		// is the same root the document route serves these files from.
-		if dir, dirErr := schema.SessionArtifactsDir(entry.StateDir, row.ID); dirErr == nil {
-			thread.Evener.ArtifactsDir = dir
-		}
-	}
+	thread = stampSavedArtifactsDir(cfg, entry, thread)
 	// The scratch directory is the same kind of place, and the saved entry's
 	// own meta already carries what resolves it. A ref that still names this
 	// session answers from that same decode — the fresh read a resume needs;
