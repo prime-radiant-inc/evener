@@ -92,7 +92,17 @@ struct SessionInfoFields: View {
                     perform(.goal) { try await scope.setGoal(trimmed); editing = nil }
                 }
             }
-        } else if canSetGoal {
+        } else {
+            Group {
+                if objective.isEmpty { displayedGoal }
+                else { displayedGoal.copiesOnLongPress(objective) }
+            }
+            .accessibilityIdentifier("overview.info.goal")
+        }
+    }
+
+    @ViewBuilder private var displayedGoal: some View {
+        if canSetGoal {
             Button { edit(.goal, value: objective) } label: {
                 if objective.isEmpty {
                     SessionInfoValue(label: Text("Goal"), value: Text("Add a goal"), valueInk: Theme.accentInk)
@@ -102,9 +112,8 @@ struct SessionInfoFields: View {
             }
             .buttonStyle(.plain)
             .accessibilityHint(objective.isEmpty ? Text("Add a goal") : Text("Edit goal"))
-            .accessibilityIdentifier("overview.info.goal")
         } else {
-            goalText.copiesOnLongPress(objective).accessibilityIdentifier("overview.info.goal")
+            goalText
         }
     }
 

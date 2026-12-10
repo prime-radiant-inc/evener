@@ -285,11 +285,21 @@ final class OverviewTests: EvenerUITestCase {
         shot("overview-note-unrotated")
     }
 
-    func testALongPressOnAPathOffersCopy() {
+    func testALongPressOnAGoalOrAPathOffersCopy() {
         openOverview("info")
+        let goal = waitFor("overview.info.goal")
+        goal.press(forDuration: 1)
+        let copy = waitFor("overview.copy")
+        copy.tap()
+        waitUntilGone(copy)
+        XCTAssertFalse(element("overview.info.goal.editor").exists)
+        goal.tap()
+        waitFor("overview.info.goal.editor")
+        tap("overview.info.goal.cancel")
+
         let directory = scrollTo("overview.info.directory")
         directory.press(forDuration: 1)
-        let copy = waitFor("overview.copy")
+        waitFor(copy)
         shot("overview-copy-menu")
         copy.tap()
         waitUntilGone(copy)
